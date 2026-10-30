@@ -377,7 +377,7 @@ ALWAYS_INLINE JSString* fastArrayJoin(JSGlobalObject* globalObject, JSObject* th
         if (length > originalLength) [[unlikely]]
             break;
         auto data = butterfly.contiguous().data();
-        StructureID originalStructureID = thisObject->structureID();
+        IndexingType originalIndexingMode = thisObject->indexingMode();
         bool holesKnownToBeOK = false;
 
         JSExactLengthJoiner exactLengthJoiner(separator);
@@ -392,7 +392,7 @@ ALWAYS_INLINE JSString* fastArrayJoin(JSGlobalObject* globalObject, JSObject* th
                 if (!withoutSideEffect) {
                     genericCase = true;
                     holesKnownToBeOK = false;
-                    if (thisObject->structureID() == originalStructureID && thisObject->butterfly() == &butterfly && originalLength == butterfly.publicLength()) [[likely]]
+                    if (thisObject->indexingMode() == originalIndexingMode && thisObject->butterfly() == &butterfly && originalLength == butterfly.publicLength()) [[likely]]
                         continue;
                     ++i;
                     goto generalCase;
