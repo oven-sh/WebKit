@@ -138,6 +138,23 @@ String appendSourceToErrorMessage(CodeBlock* codeBlock, BytecodeIndex bytecodeIn
 
 void ErrorInstance::setStackFrames(VM& vm, WTF::Vector<StackFrame>&& stackFrames)
 {
+    // materializeErrorInfoIfNeeded() is formatting m_stackTrace right now: it set the flag and the host's
+    // formatter still reads the frames. A capture from inside the formatter's callback (Error.prepareStackTrace)
+    // on the error being formatted keeps the frames the callback was given.
+    if (m_errorInfoMaterialized && m_stackTrace)
+        return;
+    // The properties are there, and new frames replace them only where a store could.
+    if (m_errorInfoMaterialized) {
+        if (!isStructureExtensible())
+            return;
+        for (auto* name : { vm.propertyNames->stack.impl(), vm.propertyNames->line.impl(), vm.propertyNames->column.impl(), vm.propertyNames->sourceURL.impl() }) {
+            unsigned attributes = 0;
+            structure()->get(vm, name, attributes);
+            if (structure()->isImmutableProperty(name) || (attributes & (PropertyAttribute::ReadOnly | PropertyAttribute::DontDelete)))
+                return;
+        }
+    }
+
     std::unique_ptr<Vector<StackFrame>> stackTrace = makeUnique<Vector<StackFrame>>(WTF::move(stackFrames));
 
     Locker locker { cellLock() };
@@ -149,6 +166,10 @@ void ErrorInstance::setStackFrames(VM& vm, WTF::Vector<StackFrame>&& stackFrames
 #if USE(BUN_JSC_ADDITIONS)
     m_stackStringIsFramesOnly = false;
 #endif
+    // New frames arm the lazy error info again: the next lookup of stack, line, column or sourceURL formats
+    // them, with the name, message and Error.prepareStackTrace of that moment, even if an earlier lookup
+    // already materialized the old frames.
+    m_errorInfoMaterialized = false;
     vm.writeBarrier(this);
     locker.unlockEarly();
     reportStackTraceMemory(vm);

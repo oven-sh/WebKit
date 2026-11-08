@@ -2394,6 +2394,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionWeakBlockCount);
 static JSC_DECLARE_HOST_FUNCTION(functionAsyncContext);
 static JSC_DECLARE_HOST_FUNCTION(functionSetAsyncContext);
 static JSC_DECLARE_HOST_FUNCTION(functionSetPromiseHooks);
+static JSC_DECLARE_HOST_FUNCTION(functionSetStackFramesOfError);
 static JSC_DECLARE_HOST_FUNCTION(functionSetHeapSizeLimit);
 static JSC_DECLARE_HOST_FUNCTION(functionHeapSizeLimit);
 static JSC_DECLARE_HOST_FUNCTION(functionSetMaxStackUsage);
@@ -4572,6 +4573,18 @@ JSC_DEFINE_HOST_FUNCTION(functionSetPromiseHooks, (JSGlobalObject* globalObject,
     return JSValue::encode(jsUndefined());
 }
 
+// Usage: $vm.setStackFramesOfError(error). They are the frames of the caller.
+JSC_DEFINE_HOST_FUNCTION(functionSetStackFramesOfError, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    if (auto* error = dynamicDowncast<ErrorInstance>(callFrame->argument(0))) {
+        Vector<StackFrame> frames;
+        globalObject->vm().interpreter.getStackTrace(error, frames, 1);
+        error->setStackFrames(globalObject->vm(), WTF::move(frames));
+    }
+    return JSValue::encode(jsUndefined());
+}
+
 // Usage: $vm.setHeapSizeLimit(bytes, maxEdenBytes). $vm.heapSizeLimit() is zero once the limit is reached.
 JSC_DEFINE_HOST_FUNCTION(functionSetHeapSizeLimit, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
@@ -6627,6 +6640,7 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, alwaysAllow, "asyncContext"_s, functionAsyncContext, 0);
     addFunction(vm, alwaysAllow, "setAsyncContext"_s, functionSetAsyncContext, 1);
     addFunction(vm, alwaysAllow, "setPromiseHooks"_s, functionSetPromiseHooks, 4);
+    addFunction(vm, alwaysAllow, "setStackFramesOfError"_s, functionSetStackFramesOfError, 1);
     addFunction(vm, alwaysAllow, "setHeapSizeLimit"_s, functionSetHeapSizeLimit, 2);
     addFunction(vm, alwaysAllow, "heapSizeLimit"_s, functionHeapSizeLimit, 0);
     addFunction(vm, alwaysAllow, "setMaxStackUsage"_s, functionSetMaxStackUsage, 1);
