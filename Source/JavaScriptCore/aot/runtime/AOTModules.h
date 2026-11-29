@@ -348,6 +348,7 @@ public:
     void recordVariantRequest(ModuleID moduleOrFacade)
     {
         ModuleID form = fileOf(moduleOrFacade);
+        m_variantsImportedSinceMock.set(form.index());
         if (!isMocked(moduleOrFacade) && !isMocked(form) && m_variantsEvictedByMock.clear(form.index()))
             m_variantsFetchedByTestFile.set(form.index());
         if (m_importersEvictedWithVariants.clear(moduleOrFacade.index()))
@@ -888,6 +889,7 @@ public:
     Vector<ModuleID> libraryModulesInRequireCache();
     bool isLibraryModuleInRequireCache(ModuleID);
     std::optional<ModuleID> findVariantToMock(StringView path, std::optional<ModuleID> file) const;
+    void retainImportersBesideVariants(StringView path, std::optional<ModuleID> file);
     void deferMock(ModuleID, FactoryFailurePolicy, bool isFromPreload = false);
     void forgetMockThatWaits(ModuleID);
     void leaveImportersAbove(ModuleID mocked);
@@ -3160,6 +3162,7 @@ private:
     BitVector m_modulesWithOrphanedFetch;
     BitVector m_entriesRemovedAfterTestFile;
     BitVector m_variantsEvictedByMock;
+    BitVector m_variantsImportedSinceMock;
     BitVector m_variantsRegisteredByPreload;
     BitVector m_variantsFetchedByTestFile;
     BitVector m_importersEvictedWithVariants;
