@@ -341,7 +341,8 @@ void Modules::innerModuleEvaluation(ModuleID root, EvaluationContext& context)
             noteSecondInstanceOfOriginal(module);
             didEvaluateOriginalUnderMock(module);
             m_originalsDueUnderMock.clear(module.index());
-            m_importsMadeByOwnFactory.removeAll(module);
+            if (m_importsMadeByOwnFactory.removeAll(module) && !frames.isEmpty() && host().didRunOriginal)
+                host().didRunOriginal(m_instance.globalObject, m_table.fullPath(fileOf(module)), OriginalRun::RunsAmongLoads);
             m_modulesThatOwnFactoryMayLoad.clear(module.index());
         }
 
