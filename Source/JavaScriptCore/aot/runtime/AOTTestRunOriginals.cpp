@@ -1779,6 +1779,19 @@ void Modules::noteSecondInstanceOfOriginal(ModuleID module)
         noteCompiledOriginal(module, OriginalRun::SecondInstance);
 }
 
+// The links of those who import a mocked module end at the mock.
+Vector<ModuleID, 16> Modules::linkOriginalBesideMock(ModuleID module)
+{
+    auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
+    bool wasOriginalDue = m_originalsDueUnderMock.get(module.index());
+    m_originalsDueUnderMock.set(module.index());
+    setStatus(module, ModuleStatus::Unlinked);
+    link(module);
+    m_originalsDueUnderMock.set(module.index(), wasOriginalDue);
+    RETURN_IF_EXCEPTION(scope, { });
+    RELEASE_AND_RETURN(scope, linkInstances(module));
+}
+
 void Modules::bindNamesRequiredByOriginal(ModuleID module)
 {
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);

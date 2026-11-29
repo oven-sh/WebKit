@@ -307,6 +307,10 @@ void Modules::innerModuleEvaluation(ModuleID root, EvaluationContext& context)
         bool runsBesideMock = runsBesideMockFor(module, frames.isEmpty() ? std::nullopt : std::optional(frames.last().module));
         if (runsBesideMock && status(module) == ModuleStatus::Evaluated) [[unlikely]]
             setStatus(module, ModuleStatus::Unlinked);
+        if (runsBesideMock && !frames.isEmpty() && status(module) <= ModuleStatus::Linked) [[unlikely]] {
+            newlyLinked.appendVector(linkOriginalBesideMock(module));
+            RETURN_IF_EXCEPTION(scope, false);
+        }
 
         ModuleStatus moduleStatus = status(module);
         if (moduleStatus == ModuleStatus::Unlinked && !frames.isEmpty())
