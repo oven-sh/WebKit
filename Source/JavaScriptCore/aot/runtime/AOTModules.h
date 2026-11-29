@@ -295,6 +295,7 @@ public:
         }
         runScheduledVariantRestores();
         m_variantsFetchedByTestFile.clearAll();
+        m_filesLetGoAtUnmock.clearAll();
         BitVector evictedFailures = m_modulesReleasedByLoader;
         evictedFailures.filter(m_loadedInPreload);
         for (BitVector* letGo : { &m_modulesReleasedByLoader, &m_importersOfMockThatEnded }) {
@@ -348,6 +349,8 @@ public:
     void recordVariantRequest(ModuleID moduleOrFacade)
     {
         ModuleID form = fileOf(moduleOrFacade);
+        if (m_table.mayHaveAttributeVariants()) [[unlikely]]
+            m_variantsImportedSinceMock.set(form.index());
         if (!isMocked(moduleOrFacade) && !isMocked(form) && m_variantsEvictedByMock.clear(form.index()))
             m_variantsFetchedByTestFile.set(form.index());
         if (m_importersEvictedWithVariants.clear(moduleOrFacade.index()))
@@ -675,7 +678,11 @@ public:
     BitVector m_modulesToReleaseAfterEvaluation;
     BitVector m_modulesToReleaseAtNextTestFile;
     bool wasReleasedByLoader(ModuleID module) const { return m_modulesReleasedByLoader.get(module.index()); }
-    void letGoUntilEndOfTestFile(ModuleID module) { m_modulesReleasedByLoader.set(module.index()); }
+    void letGoUntilEndOfTestFile(ModuleID module)
+    {
+        m_modulesReleasedByLoader.set(module.index());
+        m_filesLetGoAtUnmock.set(module.index());
+    }
     void releaseFailedESModules(std::optional<ModuleID> patched);
     void clearFailedCommonJSFiles();
     void willFetchESModules(ModuleID root);
@@ -888,6 +895,20 @@ public:
     Vector<ModuleID> libraryModulesInRequireCache();
     bool isLibraryModuleInRequireCache(ModuleID);
     std::optional<ModuleID> findVariantToMock(StringView path, std::optional<ModuleID> file) const;
+    void releaseImportersBesideVariants(StringView path, std::optional<ModuleID> file);
+    bool holdsEntryLeftBesideVariant(ModuleID file, ModuleID importer) const;
+    void noteRequirersBehindMock(ModuleID file);
+    void forgetRequirersBehindMock(ModuleID file);
+    void forgetRequirersBehindMocks() { m_requirersBehindMocks.clear(); }
+    // In `bun test` the next test file gets the run of the preload back.
+    void tellOfFilesRunAgainBehindUnmock()
+    {
+        m_filesRunAgainBehindUnmock.forEachSetBit([&](size_t file) { tellThatFileDidNotRunAgain(ModuleID(static_cast<uint32_t>(file))); });
+        m_filesRunAgainBehindUnmock.clearAll();
+    }
+    void keepRequirersLoadedSince(ModuleID file, uint32_t since);
+    bool isRequirerBehindMock(ModuleID file, ModuleID requirer) const;
+    bool requiresBesidePendingFactory(ModuleID file) const;
     void deferMock(ModuleID, FactoryFailurePolicy, bool isFromPreload = false);
     void forgetMockThatWaits(ModuleID);
     void leaveImportersAbove(ModuleID mocked);
@@ -1212,6 +1233,7 @@ public:
     bool isReexportedByUnlistedName(ModuleID facade);
     bool isHandedOnOverDynamicStar(ModuleID, uint32_t name) const;
     void releaseCommonJSFile(ModuleID file);
+    void evictCommonJSFile(ModuleID file);
     bool tryReleaseCommonJSFileDroppedByLoader(ModuleID);
     bool keepCommonJSFileDroppedByLoader(ModuleID);
     void releaseExportsOfLoad(ModuleID facade);
@@ -3162,7 +3184,18 @@ private:
     BitVector m_entriesRemovedForMock;
     BitVector m_modulesWithOrphanedFetch;
     BitVector m_entriesRemovedAfterTestFile;
+    BitVector m_filesLetGoAtUnmock;
+    BitVector m_filesRunAgainBehindUnmock;
     BitVector m_variantsEvictedByMock;
+    BitVector m_variantsImportedSinceMock;
+    struct RequirersBehindMock {
+        BitVector loadedBefore;
+        BitVector loadedSince;
+        uint32_t momentOfReset { 0 };
+    };
+    BitVector m_packagesWithPendingFactory;
+    UncheckedKeyHashMap<ModuleID, RequirersBehindMock> m_requirersBehindMocks;
+    UncheckedKeyHashMap<uint64_t, uint32_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_importersOfEntriesLeftBesideVariants;
     BitVector m_variantsRegisteredByPreload;
     BitVector m_variantsFetchedByTestFile;
     BitVector m_importersEvictedWithVariants;

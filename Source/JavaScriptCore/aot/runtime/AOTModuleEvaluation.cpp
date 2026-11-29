@@ -5033,6 +5033,8 @@ JSValue Modules::require(ModuleID target, ModuleID referrer, RequiredBy required
         willLoad(m_instance.globalObject, referrer ? fileOf(referrer) : ModuleID(), fileOf(target), LoadKind::Require);
     if (referrer && m_loadsModulesIndividually) [[unlikely]]
         noteRequireThatRunTimeAnswers(target, referrer);
+    if (referrer && data(target).kind == ModuleKind::CommonJs && !m_mockedFilesWithReleasedRequirers.isEmpty() && requiresBesidePendingFactory(fileOf(target))) [[unlikely]]
+        tellIfMockedFileWasKept(target);
     if (mayRecordRequireEdges(target) && referrer && recordsRequireEdges(referrer) && (!staleRequirerObject || requirerIndex(referrer) != referrer.index())) [[unlikely]]
         noteRequireEdge(target, referrer);
     if (mayRecordRequireEdges(target) && referrer && recordsRequireEdges(referrer) && (m_activeMockCount || isMockPending(fileOf(target))) && !m_showsWaysBetweenModuleObjects) [[unlikely]] {

@@ -233,6 +233,8 @@ bool Modules::releaseImportersOf(ModuleID mocked, ReleasedImporters which, std::
             if (Environment* original = keepsImporter ? nullptr : originalBesideMock(importer); original && isLinkedToCurrentEntry(importer, ModuleID(imported), original).value_or(false)) [[unlikely]]
                 releaseOriginal(importer, original);
             std::optional<bool> isLinked = isLinkedToCurrentEntry(importer, ModuleID(imported));
+            if (which == ReleasedImporters::All && asImported.quickGet(imported) && holdsEntryLeftBesideVariant(fileOf(mocked), importer)) [[unlikely]]
+                continue;
             if (isLinked && (!*isLinked || (keepsImporter && (m_isDisplacingOriginal || !activeMock(fileOf(mocked))))))
                 continue;
             if (!isLinked && asImported.quickGet(imported) && isLinkedToRetainedMock(m_table.moduleBehindFacade(mocked).value_or(mocked), importer))
@@ -271,6 +273,8 @@ bool Modules::releaseImportersOf(ModuleID mocked, ReleasedImporters which, std::
             if ((asImported.quickGet(imported) && keepsImportersOfTestFile && wasLoadedByThisTestFile) || seen.quickGet(requirer.index()))
                 return;
             if (m_stashesRestoredByPass.get(requirer.index()))
+                return;
+            if (asImported.quickGet(imported) && isRequirerBehindMock(fileOf(mocked), requirer)) [[unlikely]]
                 return;
             if (asImported.quickGet(imported) && ((keepsPackages && isOfPackage(requirer)) || requiresOriginalUnderMock(fileOf(mocked), requirer)))
                 return;
@@ -805,6 +809,17 @@ void Modules::bringBackWhatLoaderLetGoBelow(ModuleID root)
         if (wasLetGo)
             tellOfReleaseWhereTestFilesRunAgain(fileOf(module));
         bool isReleased = wasLetGo && tryReleaseModule(module);
+        // A static import of the test file keeps its run here, so it runs again in place.
+        if (wasLetGo && m_filesLetGoAtUnmock.clear(fileOf(module).index()) && !isReleased && data(fileOf(module)).isReloadable() && status(fileOf(module)) == ModuleStatus::Evaluated) {
+            ModuleID commonJSFile = fileOf(module);
+            ModuleID facade = moduleWithExportsOf(commonJSFile);
+            bool keepsExports = facade != commonJSFile && !mayReleaseCommonJSFile(commonJSFile);
+            m_filesRunAgainBehindUnmock.set(commonJSFile.index());
+            evictCommonJSFile(commonJSFile);
+            if (keepsExports)
+                releaseExportsOfLoad(facade);
+            isReleased = true;
+        }
         if (isReleased && m_linksBeforeLoadInFlight)
             m_linksBeforeLoadInFlight->modulesReleasedByLoader.clear(module.index());
         if (wasLetGo && !isReleased && !m_mockedEvictedDataFiles.clear(module.index()))

@@ -1716,7 +1716,8 @@ std::optional<ModuleID> Modules::findVariantToMock(StringView path, std::optiona
 {
     Vector<ModuleID, 2> forms = m_table.importAttributeVariants(path);
     size_t numberLoaded = std::ranges::count_if(forms, [&](ModuleID form) { return hasStartedLoading(form); }) + (file && hasStartedLoading(*file));
-    if (numberLoaded > 1)
+    // A mock patches a CommonJS file in the cache of require(), which holds it whatever types the loader has it under.
+    if (numberLoaded > 1 && !(file && data(*file).kind == ModuleKind::CommonJs && wasPatchedAfterEvaluation(*file) && !activeMock(*file) && !hasIntactOriginal(*file)))
         return std::nullopt;
     if (file && hasStartedLoading(*file))
         return file;
@@ -1731,6 +1732,132 @@ std::optional<ModuleID> Modules::findVariantToMock(StringView path, std::optiona
     if (json || file || forms.isEmpty())
         return json ? json : file;
     return forms[0];
+}
+
+// An import of a file with another type leaves both under its key. In `bun test` the next mock then evicts the importers. Those that this test file has loaded keep their run here.
+void Modules::releaseImportersBesideVariants(StringView path, std::optional<ModuleID> file)
+{
+    if (!m_table.mayHaveAttributeVariants()) [[likely]]
+        return;
+    bool wasVariantImported = false;
+    for (ModuleID form : m_table.importAttributeVariants(path))
+        wasVariantImported |= form != file && m_variantsImportedSinceMock.clear(form.index()) && hasStartedLoading(form);
+    if (!wasVariantImported || !file || data(*file).kind != ModuleKind::CommonJs || !wasPatchedAfterEvaluation(*file))
+        return;
+    releaseImportersOf(*file, ReleasedImporters::AllButThoseThatThisTestFileLinkedToModule);
+    listImportersAndRequirers();
+    for (ModuleID each : { *file, moduleWithExportsOf(*file) }) {
+        for (uint32_t importer : m_importersByStatement[each.index()]) {
+            if (status(ModuleID(importer)) <= ModuleStatus::Linked || m_loadedInPreload.get(importer))
+                continue;
+            m_importersRetainedAboveMock.set(importer);
+            if (uint32_t moment = m_momentsOfLoads.isEmpty() ? 0 : m_momentsOfLoads[importer])
+                m_importersOfEntriesLeftBesideVariants.set(static_cast<uint64_t>(file->index()) << 32 | importer, moment);
+        }
+    }
+}
+
+// The mock has taken the entry out of the loader, so the end of the mock finds no importer there.
+bool Modules::holdsEntryLeftBesideVariant(ModuleID file, ModuleID importer) const
+{
+    if (m_importersOfEntriesLeftBesideVariants.isEmpty()) [[likely]]
+        return false;
+    auto moment = m_importersOfEntriesLeftBesideVariants.getOptional(static_cast<uint64_t>(file.index()) << 32 | importer.index());
+    return moment && m_momentsOfLoads[importer.index()] == *moment;
+}
+
+// In `bun test` a Vitest mock puts the entry of a package aside, and the end of the mock finds no file there that required the package before.
+void Modules::noteRequirersBehindMock(ModuleID file)
+{
+    RequirersBehindMock noted;
+    noted.momentOfReset = m_momentOfModuleReset;
+    if (const ModuleIndexSet* requirers = requirersOfEntry(file)) {
+        for (uint32_t index : *requirers) {
+            if (index < m_table.size() && data(ModuleID(index)).kind == ModuleKind::CommonJs && wasFileLoadedByTest(ModuleID(index)))
+                noted.loadedBefore.set(index);
+        }
+    }
+    m_requirersBehindMocks.set(file, WTF::move(noted));
+}
+
+void Modules::forgetRequirersBehindMock(ModuleID file)
+{
+    if (auto noted = m_requirersBehindMocks.find(file); noted != m_requirersBehindMocks.end())
+        noted->value.loadedBefore.clearAll();
+}
+
+// Nor one that required it beside the pending factory, which gets the original.
+void Modules::keepRequirersLoadedSince(ModuleID file, uint32_t since)
+{
+    auto noted = m_requirersBehindMocks.find(file);
+    if (noted == m_requirersBehindMocks.end())
+        return;
+    m_packagesWithPendingFactory.set(file.index());
+    if (const ModuleIndexSet* requirers = requirersOfEntry(file)) {
+        for (uint32_t index : *requirers) {
+            if (index < m_table.size() && data(ModuleID(index)).kind == ModuleKind::CommonJs && !noted->value.loadedBefore.get(index) && wasFileLoadedByTest(ModuleID(index)))
+                noted->value.loadedSince.set(index);
+        }
+    }
+    if (m_momentsOfLoads.isEmpty())
+        return;
+    listImportersAndRequirers();
+    for (ModuleID each : { file, moduleWithExportsOf(file) }) {
+        for (uint32_t importer : m_importersByStatement[each.index()]) {
+            // In `bun test` its require() throws, and the next one runs it.
+            if (data(ModuleID(importer)).isESModuleOfProgram() && status(ModuleID(importer)) > ModuleStatus::Linked && !m_loadedInPreload.get(importer) && m_momentsOfLoads[importer] > since)
+                tellThatFileDidNotRunAgain(ModuleID(importer));
+        }
+    }
+}
+
+bool Modules::isRequirerBehindMock(ModuleID file, ModuleID requirer) const
+{
+    if (m_requirersBehindMocks.isEmpty()) [[likely]]
+        return false;
+    auto noted = m_requirersBehindMocks.find(file);
+    return noted != m_requirersBehindMocks.end() && noted->value.momentOfReset == m_momentOfModuleReset && (noted->value.loadedBefore.get(requirer.index()) || noted->value.loadedSince.get(requirer.index()));
+}
+
+bool Modules::requiresBesidePendingFactory(ModuleID file) const
+{
+    return m_packagesWithPendingFactory.get(file.index());
+}
+
+void noteRequirersBehindMock(JSGlobalObject* realm, ModuleID file)
+{
+    if (Modules* modules = modulesOf(realm))
+        modules->noteRequirersBehindMock(file);
+}
+
+void forgetRequirersBehindMock(JSGlobalObject* realm, ModuleID file)
+{
+    if (Modules* modules = modulesOf(realm))
+        modules->forgetRequirersBehindMock(file);
+}
+
+void forgetRequirersBehindMocks(JSGlobalObject* realm)
+{
+    if (Modules* modules = modulesOf(realm))
+        modules->forgetRequirersBehindMocks();
+}
+
+void tellOfFilesRunAgainBehindUnmock(JSGlobalObject* realm)
+{
+    if (Modules* modules = modulesOf(realm))
+        modules->tellOfFilesRunAgainBehindUnmock();
+}
+
+void keepRequirersLoadedSince(JSGlobalObject* realm, ModuleID file, uint32_t since)
+{
+    if (Modules* modules = modulesOf(realm))
+        modules->keepRequirersLoadedSince(file, since);
+}
+
+void releaseImportersBesideVariants(JSGlobalObject* realm, StringView path, std::optional<ModuleID> file)
+{
+    if (Modules* modules = modulesOf(realm))
+        modules->releaseImportersBesideVariants(path, file);
 }
 
 void Modules::didEvictLibraryEntry(ModuleID module)
@@ -2929,8 +3056,13 @@ bool Modules::mayTakeRunUnderActualKey(ModuleID file)
 
 void Modules::stashActualKeyExports(ModuleID file)
 {
+    ensureLoaded(file).stashedActualKeyExports.set(*this, commonJSExports(file));
+    evictCommonJSFile(file);
+}
+
+void Modules::evictCommonJSFile(ModuleID file)
+{
     LoadedModule& loaded = ensureLoaded(file);
-    loaded.stashedActualKeyExports.set(*this, commonJSExports(file));
     startLoadingModulesIndividually();
     noteDisplacedRunImporters(file);
     if (data(file).isReloadable() && mayReleaseCommonJSFile(file) && !isImportedByTestFile(file)) {

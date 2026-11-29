@@ -358,6 +358,12 @@ JS_EXPORT_PRIVATE void scheduleVariantRestore(JSGlobalObject*, ModuleID restored
 JS_EXPORT_PRIVATE void didRestoreEntryForPreload(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE bool isEntryOwnedByTestFile(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE std::optional<ModuleID> findVariantToMock(JSGlobalObject*, StringView path, std::optional<ModuleID> file);
+JS_EXPORT_PRIVATE void releaseImportersBesideVariants(JSGlobalObject*, StringView path, std::optional<ModuleID> file);
+JS_EXPORT_PRIVATE void noteRequirersBehindMock(JSGlobalObject*, ModuleID file);
+JS_EXPORT_PRIVATE void forgetRequirersBehindMock(JSGlobalObject*, ModuleID file);
+JS_EXPORT_PRIVATE void forgetRequirersBehindMocks(JSGlobalObject*);
+JS_EXPORT_PRIVATE void tellOfFilesRunAgainBehindUnmock(JSGlobalObject*);
+JS_EXPORT_PRIVATE void keepRequirersLoadedSince(JSGlobalObject*, ModuleID file, uint32_t since);
 JS_EXPORT_PRIVATE Vector<ModuleID, 2> importAttributeVariants(JSGlobalObject*, StringView path);
 JS_EXPORT_PRIVATE bool isFormOfType(JSGlobalObject*, ModuleID, ASCIILiteral queryOfType);
 enum class FactoryFailurePolicy : bool { CacheError, RetryFactory };
