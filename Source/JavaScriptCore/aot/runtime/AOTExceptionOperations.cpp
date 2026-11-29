@@ -639,8 +639,6 @@ static bool isKnownToSayLessOfSecondDigest(uint32_t operationAndCalleeRows, uint
         { "runtime:operationAOTObjectCreate"_s, { Lane::NamedProperties } },
         { "built-in:Object.create"_s, { Lane::NamedProperties } },
         { "stub:BuiltinCell"_s, { Lane::Structure, Lane::NamedProperties } },
-        { "stub:AllocateInstance"_s, { Lane::Structure } },
-        { "stub:AllocateCell"_s, { Lane::Structure } },
         { "stub:DidCreateFieldOfSlot"_s, { Lane::Structure } },
         { "stub:PutSlotOrAdd"_s, { Lane::Structure } },
         { "runtime:operationAOTDidCreateField"_s, { Lane::Structure } },

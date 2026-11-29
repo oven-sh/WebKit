@@ -23,8 +23,6 @@ constexpr uint8_t lanesNotWrittenInEffectsNet(const Effects& effects)
 {
     uint8_t lanes = 0;
     for (unsigned lane = 0; lane < heapsOfDigestInEffectsNet.size(); ++lane) {
-        if (heapsOfDigestInEffectsNet[lane] == AbstractHeap::ArrayStorage && effects.writes.containsAny(AbstractHeapSet { AbstractHeap::ArrayCapacity, AbstractHeap::ArrayLengths }))
-            continue;
         if (!effects.writes.contains(heapsOfDigestInEffectsNet[lane]))
             lanes |= static_cast<uint8_t>(1u << lane);
     }
