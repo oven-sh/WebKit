@@ -2012,6 +2012,8 @@ public:
     void noteDeedOnMockUnderCallsOfImportSlow(ModuleID, DeedOnMock);
     enum class MockChange : bool { Removed, Replaced };
     void keepMockForPendingImports(ModuleID, MockChange);
+    void keepEndingMockForImportsInFlight(ModuleID);
+    enum class EndedMockRetention : uint8_t { IsForgotten, IsKeptUntilRequire, IsKept };
     void scheduleImportBinding(JSPromise*);
     void didBindImportToMock(JSPromise*);
     void advanceMockedImportsThrough(unsigned serial);
@@ -2026,7 +2028,7 @@ public:
             noteDeedOnMockUnderCallsOfImportSlow(module, deed);
     }
     void clearRetainedImportNamespaces();
-    JSObject* takeRetainedImportNamespace(JSPromise*);
+    JSObject* takeRetainedImportNamespace(JSPromise*, bool* isViewOfEndedMock = nullptr);
 
     enum class RecordHolder : uint8_t { Anyone, Loader };
     ModuleRecord* exposeRecord(ModuleID, RecordHolder = RecordHolder::Anyone);
@@ -3505,6 +3507,7 @@ private:
         unsigned serial { 0 };
         bool isBoundToMock { false };
         bool hasProvisionalView { false };
+        EndedMockRetention endedMock { EndedMockRetention::IsForgotten };
     };
     UncheckedKeyHashMap<JSPromise*, MockedImport> m_mockedImports;
     unsigned m_retainedImportNamespaceCount { 0 };

@@ -6257,8 +6257,9 @@ void Modules::finishImportOfEvaluatedModule(JSPromise* importPromise, ModuleID m
     auto scope = DECLARE_THROW_SCOPE(vm);
     if (importPromise == m_promiseOfJobInWhichLoadAsksForOriginal.get()) [[unlikely]]
         RELEASE_AND_RETURN(scope, letLoadInFlightAskForOriginal(module));
-    JSObject* namespaceKept = m_mockedImports.isEmpty() ? nullptr : takeRetainedImportNamespace(importPromise);
-    if (JSObject* released = takeReleasedImportNamespace(importPromise, module); released && !namespaceKept)
+    bool isViewOfEndedMock = false;
+    JSObject* namespaceKept = m_mockedImports.isEmpty() ? nullptr : takeRetainedImportNamespace(importPromise, &isViewOfEndedMock);
+    if (JSObject* released = takeReleasedImportNamespace(importPromise, module); released && (!namespaceKept || isViewOfEndedMock))
         namespaceKept = released;
     if (scope.exception()) [[unlikely]] {
         importPromise->rejectWithCaughtException(vm, scope);
@@ -9994,6 +9995,7 @@ void didRemoveMock(JSGlobalObject* realm, ModuleID module, RetainedOriginalPolic
         modules->noteRestoredModule(module);
     modules->discardDetachedLoadErrorsReaching(module);
     modules->keepMockForPendingImports(module, Modules::MockChange::Removed);
+    modules->keepEndingMockForImportsInFlight(module);
     modules->noteDeedOnMockUnderCallsOfImport(module, Modules::DeedOnMock::Ends);
     modules->forgetLinksInRefusedLoadsThatCameTo(module);
     if (original == RetainedOriginalPolicy::DiscardWithMock && modules->isPatchedByMock(module))

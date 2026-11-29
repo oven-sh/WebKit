@@ -607,7 +607,7 @@ void Modules::updateRetainedImportNamespaces(ModuleID module)
         return;
     JSObject* namespaceHeld = isChangedByImport ? namespaceIfCreated(module, ModulePhase::Evaluation) : nullptr;
     for (MockedImport& call : m_mockedImports.values()) {
-        if (call.module != module)
+        if (call.module != module || call.endedMock != EndedMockRetention::IsForgotten)
             continue;
         if (!isChangedByImport) {
             if (call.namespaceBeforeImportChangedMock)
@@ -644,6 +644,10 @@ void Modules::advanceMockedImportsThrough(unsigned serial)
             continue;
         MockedImport& call = found->value;
         scheduleImportBinding(call.promise.get());
+        if (call.endedMock != EndedMockRetention::IsForgotten) [[unlikely]] {
+            call.endedMock = EndedMockRetention::IsKept;
+            continue;
+        }
         auto deed = m_lastDeedsOnMocksUnderCallsOfImport.find(fileOf(call.module));
         if (deed == m_lastDeedsOnMocksUnderCallsOfImport.end() || call.serial > deed->value.lastCallInFrontOfIt)
             continue;
@@ -707,6 +711,36 @@ void Modules::keepMockForPendingImports(ModuleID module, MockChange change)
     }
 }
 
+// Nothing that the module ran comes back when the mock ends.
+void Modules::keepEndingMockForImportsInFlight(ModuleID module)
+{
+    if (m_mockedImports.isEmpty()) [[likely]]
+        return;
+    ModuleID mocked = moduleWithExportsOf(module);
+    JSObject* mock = activeMock(mocked);
+    if (!mock || hasIntactOriginal(module) || displacedRecord(module) || isPatchedByMock(module))
+        return;
+    ModuleNamespace* view = nullptr;
+    for (MockedImport& call : m_mockedImports.values()) {
+        if (call.module != mocked || call.endedMock != EndedMockRetention::IsForgotten)
+            continue;
+        bool awaitsFirstStep = m_importsAwaitingFirstStep.containsIf([&](const auto& waiting) { return waiting.first == call.serial; });
+        call.endedMock = awaitsFirstStep ? EndedMockRetention::IsKeptUntilRequire : EndedMockRetention::IsKept;
+        if (call.namespaceBeforeImportChangedMock)
+            continue;
+        JSObject* kept = awaitsFirstStep ? nullptr : namespaceIfCreated(mocked, ModulePhase::Evaluation);
+        if (!kept) {
+            if (!view) {
+                view = ModuleNamespace::create(*m_instance.vm, namespaceStructure(true), mocked, ModulePhase::Evaluation, { });
+                view->setMockOfView(*m_instance.vm, mock);
+            }
+            kept = view;
+        }
+        call.namespaceBeforeImportChangedMock.set(*m_instance.vm, kept);
+        ++m_retainedImportNamespaceCount;
+    }
+}
+
 static JSC_DECLARE_HOST_FUNCTION(importBindingJob);
 
 JSC_DEFINE_HOST_FUNCTION(importBindingJob, (JSGlobalObject* realm, CallFrame* callFrame))
@@ -745,11 +779,17 @@ void Modules::clearRetainedImportNamespaces()
     if (!m_retainedImportNamespaceCount)
         return;
     m_retainedImportNamespaceCount = 0;
-    for (MockedImport& call : m_mockedImports.values())
+    for (MockedImport& call : m_mockedImports.values()) {
+        if (call.endedMock == EndedMockRetention::IsKept) {
+            m_retainedImportNamespaceCount += !!call.namespaceBeforeImportChangedMock;
+            continue;
+        }
+        call.endedMock = EndedMockRetention::IsForgotten;
         call.namespaceBeforeImportChangedMock.clear();
+    }
 }
 
-JSObject* Modules::takeRetainedImportNamespace(JSPromise* importPromise)
+JSObject* Modules::takeRetainedImportNamespace(JSPromise* importPromise, bool* isViewOfEndedMock)
 {
     auto call = m_mockedImports.find(importPromise);
     if (call == m_mockedImports.end())
@@ -757,6 +797,8 @@ JSObject* Modules::takeRetainedImportNamespace(JSPromise* importPromise)
     JSObject* namespaceObject = call->value.namespaceBeforeImportChangedMock.get();
     if (namespaceObject)
         --m_retainedImportNamespaceCount;
+    if (isViewOfEndedMock)
+        *isViewOfEndedMock = call->value.endedMock != EndedMockRetention::IsForgotten;
     m_mockedImports.remove(call);
     return namespaceObject;
 }
