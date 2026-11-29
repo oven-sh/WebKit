@@ -15323,6 +15323,8 @@ bool tryReadAtSiteOfItsOpcodes(Walker& walker, const BodyValue& read)
             readAgain = std::nullopt;
         while (Reference checked = !isReadInFront && found.isValue() ? walker.state().checkedNameOf(found) : Reference())
             found = checked;
+        if (walker.checksWalk() && !looksUpCallee && found.isRecord() && (!found.isValue() || found.id().index() < numberOfRecordsInFront))
+            walker.noteAnswerThatStateGave(found);
     }
     if (writtenDefault && !isReadInFront && !lookedUpBefore && bindNumberOrWrittenDefault(walker, read, found, *writtenDefault, origin)) {
         if (readAgain)

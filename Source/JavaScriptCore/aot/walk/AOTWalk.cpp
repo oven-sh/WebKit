@@ -9502,9 +9502,9 @@ void Walker::askClassAgainForChainAbovePrototype(Reference classObject, Function
 void Walker::askObjectAgainWhereStateHasAnswered(const BodyValue& read, PropertyKeyID key)
 {
     Reference object = referenceOf(read.objectOperand());
-    Reference answered = referenceOf(read.id());
+    Reference answered = m_answerThatStateGave ? m_answerThatStateGave : referenceOf(read.id());
     TypeID type = answered && answered.isRecord() ? typeOf(answered) : TypeID();
-    if (!object || !object.isRecord() || !type || !m_types.at(type).isJavaScriptValue() || (m_types.at(type).primitives & Primitive::Absent) || program().at(key).kind == PropertyKeyKind::PrivateName)
+    if (!object || !object.isRecord() || !type || !m_types.at(type).isJavaScriptValue() || (!m_answerThatStateGave && (m_types.at(type).primitives & Primitive::Absent)) || program().at(key).kind == PropertyKeyKind::PrivateName)
         return;
     auto isCellOfBuiltin = [&](Reference reference) {
         const Operation* record = &m_code.at(reference.id());
@@ -9871,6 +9871,7 @@ ALWAYS_INLINE void Walker::walkMaterializedOperation(const BodyValue& value, uin
         RecordCounts before = recordCounts();
         if (isAnsweredByBuilder)
             before.values = UINT32_MAX;
+        SetForScope answerThatStateGave(m_answerThatStateGave, Reference());
         if (!hasBoundOperation && walkThroughChain(value))
             return;
         if (checkWalkedOperation(value, before, isAnsweredByBuilder))

@@ -2013,6 +2013,7 @@ public:
     ALWAYS_INLINE bool checksProofs() const { return m_positionsWithoutProofs && m_inputs.options.sourcesOfProofsChecked == everySourceOfProofs && walksBodyWhoseProofsAreChecked(); }
     bool checksProofsOf(ProofSource source) const { return m_positionsWithoutProofs && (m_inputs.options.sourcesOfProofsChecked & bitOfSourceOfProofs(source)); }
     bool checksWalk() const { return m_inputs.options.checksWalk; }
+    void noteAnswerThatStateGave(Reference answer) { m_answerThatStateGave = answer; }
     bool hasUnprovenSecondCounter();
     void refuseSecondCounters() { m_refusesSecondCounters = true; }
     bool verifiesCode() const { return m_inputs.options.verifiesCode; }
@@ -3369,6 +3370,7 @@ private:
     void checkProofThatSlotIsFilled(const Draft& read);
     bool checkWhatIsRememberedOf(const BodyValue& read);
     void askObjectAgainWhereStateHasAnswered(const BodyValue& read, PropertyKeyID);
+    Reference m_answerThatStateGave;
     bool isTypedByWhatLinkSaysOfContents(const Draft&) const;
     ProofSource sourceOfProofOf(const Draft&) const;
     void checkProofOfRecord(ValueID record, const Draft&, TypeID proven);
