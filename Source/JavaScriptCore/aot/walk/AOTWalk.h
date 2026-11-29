@@ -2533,6 +2533,8 @@ public:
         VariableID variableOfKey;
         ValueID holderField;
         Reference fieldHolder;
+        const BodyIndex* body { nullptr };
+        size_t frameIndex { 0 };
     };
     const RowFoundUnderKey& rowOfCopyFoundUnderKey() const { return m_rowOfCopyFoundUnderKey; }
     bool isBuiltInRestartableIteration(Reference) const;

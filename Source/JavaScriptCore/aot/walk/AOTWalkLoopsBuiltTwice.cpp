@@ -4996,7 +4996,9 @@ bool Walker::buildLoopForEachMember(BlockID inputHead, const LoopPreview& previe
             m_state.noteSlot(proofOfHolderOfSlot, slot.field, start.proof);
         }
         bool rowIsFoundUnderKey = start.proof && members[0].readOfRowInLoop && operandsOfRow.holder && operandsOfRow.key && !readTakesIndexOfProvenList(m_types, typeOf(operandsOfRow.holder), typeOf(operandsOfRow.key));
-        SetForScope rowOfCopy(m_rowOfCopyFoundUnderKey, start.proof && members[0].readOfRowInLoop ? RowFoundUnderKey { operandsOfRow.holder, operandsOfRow.key, rowIsFoundUnderKey ? start.proof : Reference(), operandsOfRow.variableOfHolder, operandsOfRow.variableOfKey, operandsOfRow.holderField, operandsOfRow.fieldHolder } : RowFoundUnderKey { });
+        RowFoundUnderKey rowOfStart = start.proof && members[0].readOfRowInLoop ? operandsOfRow : RowFoundUnderKey { };
+        rowOfStart.row = rowIsFoundUnderKey ? start.proof : Reference();
+        SetForScope rowOfCopy(m_rowOfCopyFoundUnderKey, rowOfStart);
         if (start.proof && members[0].readOfRowInLoop)
             noteRowReadInFrontOfLoop(*this, index.value(members[0].readOfRowInLoop), start.proof);
         bool hoistsField = start.proof && members[0].readOfRowInLoop && operandsOfRow.holderField && operandsOfRow.fieldHolder && operandsOfRow.holder;

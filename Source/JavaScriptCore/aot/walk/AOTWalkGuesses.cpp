@@ -19773,7 +19773,7 @@ static Reference operandOfRowInLookForGuesses(Walker& walker, const BodyValue& r
         return row.holder;
     if (variable && variable == row.variableOfKey)
         return row.key;
-    if (row.holderField && row.holder) {
+    if (row.holderField && row.holder && row.body == &index && row.frameIndex == walker.currentFrameIndex()) {
         LoopID loopOfField = index.loopOf(index.blockOf(read.id()));
         if (loopOfField && readsSameField(index, operand, row.holderField, index.block(index.loop(loopOfField).head).firstParameter().index()))
             return row.holder;
@@ -20050,6 +20050,8 @@ Walker::RowFoundUnderKey readVariablesOfRowInFrontOfLoop(Walker& walker, const B
     if (ValueID field = findFieldRead(index, read.objectOperand(), firstValueOfLoop)) {
         operands.holder = readHoistedArrayField(walker, index.value(field), whereRowIsNotFound);
         operands.holderField = field;
+        operands.body = &index;
+        operands.frameIndex = walker.currentFrameIndex();
         ValueID holder = valueBehindCastsOfLoopForGuesses(index, index.value(field).objectOperand(), firstValueOfLoop);
         operands.fieldHolder = holder.index() < firstValueOfLoop ? walker.referenceOf(holder) : Reference();
     } else
