@@ -1708,8 +1708,7 @@ std::optional<ModuleID> Modules::findVariantToMock(StringView path, std::optiona
 {
     Vector<ModuleID, 2> forms = m_table.importAttributeVariants(path);
     size_t numberLoaded = std::ranges::count_if(forms, [&](ModuleID form) { return hasStartedLoading(form); }) + (file && hasStartedLoading(*file));
-    // A mock patches a CommonJS file in the cache of require(), which holds it whatever types the loader has it under.
-    if (numberLoaded > 1 && !(file && data(*file).kind == ModuleKind::CommonJs && wasPatchedAfterEvaluation(*file) && !activeMock(*file) && !hasIntactOriginal(*file)))
+    if (numberLoaded > 1)
         return std::nullopt;
     if (file && hasStartedLoading(*file))
         return file;
@@ -1724,29 +1723,6 @@ std::optional<ModuleID> Modules::findVariantToMock(StringView path, std::optiona
     if (json || file || forms.isEmpty())
         return json ? json : file;
     return forms[0];
-}
-
-// An import of a file with another type leaves both under its key. In `bun test` the next mock then evicts the importers, which a load here keeps.
-void Modules::retainImportersBesideVariants(StringView path, std::optional<ModuleID> file)
-{
-    bool wasVariantImported = false;
-    for (ModuleID form : m_table.importAttributeVariants(path))
-        wasVariantImported |= form != file && m_variantsImportedSinceMock.clear(form.index()) && hasStartedLoading(form);
-    if (!wasVariantImported || !file || data(*file).kind != ModuleKind::CommonJs || !wasPatchedAfterEvaluation(*file))
-        return;
-    listImportersAndRequirers();
-    for (ModuleID each : { *file, moduleWithExportsOf(*file) }) {
-        for (uint32_t importer : m_importersByStatement[each.index()]) {
-            if (status(ModuleID(importer)) > ModuleStatus::Linked && !m_loadedInPreload.get(importer))
-                m_importersRetainedAboveMock.set(importer);
-        }
-    }
-}
-
-void retainImportersBesideVariants(JSGlobalObject* realm, StringView path, std::optional<ModuleID> file)
-{
-    if (Modules* modules = modulesOf(realm))
-        modules->retainImportersBesideVariants(path, file);
 }
 
 void Modules::didEvictLibraryEntry(ModuleID module)
