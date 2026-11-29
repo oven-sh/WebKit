@@ -42,6 +42,7 @@ class JSPromise;
 class JSModuleNamespaceObject;
 class JSModuleRecord;
 class JSSourceCode;
+class ModuleLoadingContext;
 class ModuleRegistryEntry;
 class SourceOrigin;
 
@@ -226,6 +227,7 @@ public:
         // Keyed by the specifier that was asked for, which resolve() may have turned into another key.
         m_loadedModules.removeIf([&](auto& entry) { return entry.key.first == impl || entry.value.m_module->moduleKey().impl() == impl; });
         m_resolutionFailures.removeIf([&](auto& entry) { return entry.key.first == impl || entry.key.second == impl; });
+        m_fetchesOfImportCalls.removeIf([&](auto& entry) { return entry.key.first == impl; });
         return m_moduleMap.removeIf([&](auto& entry) {
             if (entry.key.first != impl)
                 return false;
@@ -241,7 +243,36 @@ public:
         m_moduleMap.clear();
         m_nonJavaScriptEntryCount = 0;
         m_resolutionFailures.clear();
+        m_fetchesOfImportCalls.clear();
     }
+    // The registry has no entry for a module while the fetch that an import() started for it is in flight. The loader
+    // keeps that fetch here, and a top-level load of the module that starts meanwhile waits on it and asks the host for
+    // nothing. removeEntry() and clearAll() drop it with the module. A host that wants the next load of a module to reach
+    // its fetch hook where the registry has nothing to remove (the module got a mock, say) calls this.
+    void forgetFetchOfImportCall(const Identifier& key)
+    {
+        if (m_fetchesOfImportCalls.isEmpty()) [[likely]]
+            return;
+        Locker locker { cellLock() };
+        m_fetchesOfImportCalls.removeIf([&](auto& entry) { return entry.key.first == key.impl(); });
+    }
+    void forgetFetchesOfImportCalls()
+    {
+        if (m_fetchesOfImportCalls.isEmpty()) [[likely]]
+            return;
+        Locker locker { cellLock() };
+        m_fetchesOfImportCalls.clear();
+    }
+    // For runModuleLoadTopSettled(). The first load that a settled fetch wakes drops it: from there on the registry has
+    // the module, or the fetch has failed and the next load fetches again.
+    void didSettleFetchOfImportCall(const Identifier& key, ScriptFetchParameters::Type type)
+    {
+        if (!m_fetchesOfImportCalls.isEmpty()) [[unlikely]]
+            forgetSettledFetchOfImportCall(key, type);
+    }
+    // For runModuleLoadTopSettled(): the fetch that the load joined has failed. The load fetches for itself, as it would
+    // have if it had not found that fetch, and goes on from the promise of that.
+    void refetchForLoadThatJoinedFetch(JSGlobalObject*, ModuleLoadingContext*, JSPromise* intermediatePromise);
     JS_EXPORT_PRIVATE JSPromise* loadModuleSync(JSGlobalObject*, const Identifier& moduleName, RefPtr<ScriptFetchParameters>&&, RefPtr<ScriptFetcher>&&);
 #if ENABLE(AOT)
     bool isMakingModuleInline(const Identifier& key) const { return m_moduleBeingMadeInline && m_moduleBeingMadeInline == key.impl(); }
@@ -287,6 +318,11 @@ private:
     void finishCreation(JSGlobalObject*, VM&);
 
 #if USE(BUN_JSC_ADDITIONS)
+    void forgetSettledFetchOfImportCall(const Identifier& key, ScriptFetchParameters::Type);
+    // What a top-level load of a module without a usable registry entry waits on: the fetch that an import() of the
+    // module has in flight, or else a fetch of its own, which it records for later loads if an import() started it.
+    JSPromise* fetchForTopLevelLoad(JSGlobalObject*, const Identifier& key, ScriptFetchParameters::Type, const String& referrer, RefPtr<ScriptFetchParameters>&&, RefPtr<ScriptFetcher>&&, OptionSet<ModuleLoadFlag>, bool& joined);
+
     void forgetPrelinkedRecordsWithKey(UniquedStringImpl* keyOrNullForAll);
     void pinPrelinkedEdgesOf(AbstractModuleRecord* importer, uint32_t onlyTarget);
 
@@ -336,6 +372,13 @@ private:
         RefPtr<UniquedStringImpl> specifier;
     };
     ResolutionMap<ResolutionFailure> m_resolutionFailures;
+#if USE(BUN_JSC_ADDITIONS)
+    struct FetchOfImportCall {
+        WriteBarrier<JSPromise> promise; // the one that the host's fetch hook returned
+        RefPtr<UniquedStringImpl> key;
+    };
+    ModuleMap<FetchOfImportCall> m_fetchesOfImportCalls; // visited under cellLock()
+#endif
 };
 
 // Validates the host-defined payload threaded through HostLoadImportedModule / FinishLoadingImportedModule.

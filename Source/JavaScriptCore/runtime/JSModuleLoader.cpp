@@ -289,6 +289,10 @@ void JSModuleLoader::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     visitor.append(moduleMapValues.begin(), moduleMapValues.end());
     for (auto& failure : thisObject->m_resolutionFailures.values())
         visitor.append(failure.error);
+#if USE(BUN_JSC_ADDITIONS)
+    for (auto& fetch : thisObject->m_fetchesOfImportCalls.values())
+        visitor.append(fetch.promise);
+#endif
     for (auto& [key, loadedModule] : thisObject->m_loadedModules)
         visitor.append(loadedModule.m_module);
 #if USE(BUN_JSC_ADDITIONS)
@@ -398,12 +402,120 @@ void JSModuleLoader::fetchSynchronously(JSGlobalObject* globalObject, JSPromise*
 }
 #endif
 
+#if USE(BUN_JSC_ADDITIONS)
+JSPromise* JSModuleLoader::fetchForTopLevelLoad(JSGlobalObject* globalObject, const Identifier& key, ScriptFetchParameters::Type type, const String& referrer, RefPtr<ScriptFetchParameters>&& parameters, RefPtr<ScriptFetcher>&& scriptFetcher, OptionSet<ModuleLoadFlag> flags, bool& joined)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    joined = false;
+    ModuleMapKey fetchKey { key.impl(), type };
+    // A synchronous load cannot wait for a fetch in flight, and a later load could not wait for what it fetches.
+    const bool canWait = !vm.synchronousModuleQueue();
+    if (canWait && !m_fetchesOfImportCalls.isEmpty()) {
+        if (auto iter = m_fetchesOfImportCalls.find(fetchKey); iter != m_fetchesOfImportCalls.end()) {
+            JSPromise* inFlight = iter->value.promise.get();
+            if (inFlight->status() != JSPromise::Status::Rejected) {
+#if ENABLE(AOT)
+                // This load does not reach the host, so the AOT runtime checks access here, as for a registry hit.
+                if (vm.hasCompiledCode() && this == globalObject->moduleLoader()) {
+                    AOT::ModuleRecord::checkAccessOnRegistryHit(globalObject, key, referrer);
+                    RETURN_IF_EXCEPTION(scope, nullptr);
+                }
+#endif
+                joined = true;
+                return inFlight;
+            }
+            // A failure is for the loads that waited on the fetch. A load that starts behind it fetches again.
+            Locker locker { cellLock() };
+            m_fetchesOfImportCalls.remove(iter);
+        }
+    }
+
+    JSPromise* promise = fetch(globalObject, identifierToJSValue(vm, key), referrer, WTF::move(parameters), WTF::move(scriptFetcher));
+    RETURN_IF_EXCEPTION(scope, nullptr);
+
+    // Only after the hook has returned: script that it runs (a plugin) and that loads the module again goes to the hook
+    // again. Only for an import(): the host starts every other top-level load, and starts none while one is in flight.
+    if (canWait && flags.contains(ModuleLoadFlag::Dynamic) && promise->status() != JSPromise::Status::Rejected) {
+        // That script may have loaded the module, and the registry has it then.
+        ModuleRegistryEntry* entry = getRegisteredMayBeNull(key, type);
+        if (!entry || entry->status() == ModuleRegistryEntry::Status::New) {
+            Locker locker { cellLock() };
+            m_fetchesOfImportCalls.add(fetchKey, FetchOfImportCall { WriteBarrier<JSPromise>(vm, this, promise), key.impl() });
+        }
+    }
+    return promise;
+}
+
+void JSModuleLoader::forgetSettledFetchOfImportCall(const Identifier& key, ScriptFetchParameters::Type type)
+{
+    auto iter = m_fetchesOfImportCalls.find({ key.impl(), type });
+    if (iter == m_fetchesOfImportCalls.end() || iter->value.promise->status() == JSPromise::Status::Pending)
+        return;
+    Locker locker { cellLock() };
+    m_fetchesOfImportCalls.remove(iter);
+}
+
+void JSModuleLoader::refetchForLoadThatJoinedFetch(JSGlobalObject* globalObject, ModuleLoadingContext* context, JSPromise* intermediatePromise)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    const Identifier& specifier = context->moduleRequest().m_specifier;
+    auto type = context->moduleRequest().type();
+    JSString* referrerString = asString(context->referrerOfJoinedFetch());
+    String referrer = referrerString->value(globalObject);
+    if (scope.exception()) [[unlikely]] {
+        intermediatePromise->rejectWithCaughtException(vm, scope);
+        return;
+    }
+    context->clearReferrerOfJoinedFetch();
+
+    // As loadModule() does for a load that starts now.
+    JSPromise* promise = nullptr;
+    ModuleRegistryEntry* entry = getRegisteredMayBeNull(specifier, type);
+    if (entry && entry->fetchError())
+        removeFailedFetchEntry(entry);
+    else if (entry) {
+        JSValue error = entry->error(globalObject);
+        if (scope.exception()) [[unlikely]] {
+            intermediatePromise->rejectWithCaughtException(vm, scope);
+            return;
+        }
+        if (error) {
+            intermediatePromise->reject(vm, error);
+            return;
+        }
+        if (entry->status() != ModuleRegistryEntry::Status::New)
+            promise = entry->ensureFetchPromise(globalObject);
+    }
+    if (!promise) {
+        bool joined = false;
+        OptionSet<ModuleLoadFlag> flags;
+        if (context->dynamic())
+            flags.add(ModuleLoadFlag::Dynamic);
+        promise = fetchForTopLevelLoad(globalObject, specifier, type, referrer, RefPtr { context->moduleRequest().m_attributes }, RefPtr { context->scriptFetcher() }, flags, joined);
+        if (scope.exception()) [[unlikely]] {
+            intermediatePromise->rejectWithCaughtException(vm, scope);
+            return;
+        }
+        if (joined)
+            context->setReferrerOfJoinedFetch(vm, referrerString);
+    }
+    promise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::ModuleLoadTopSettled, intermediatePromise, context);
+}
+#endif
+
 JSPromise* JSModuleLoader::loadModule(JSGlobalObject* globalObject, const Identifier& specifier, RefPtr<ScriptFetchParameters> parameters, RefPtr<ScriptFetcher> scriptFetcher, OptionSet<ModuleLoadFlag> flags, int64_t referrerAsyncOrder, const String& referrer, AbstractModuleRecord* providedRecord)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     JSPromise* promise = nullptr;
+#if USE(BUN_JSC_ADDITIONS)
+    bool joinedFetch = false;
+#endif
 
     ScriptFetchParameters::Type type = parameters ? parameters->type() : ScriptFetchParameters::Type::JavaScript;
 #if USE(BUN_JSC_ADDITIONS)
@@ -446,7 +558,11 @@ JSPromise* JSModuleLoader::loadModule(JSGlobalObject* globalObject, const Identi
         promise->fulfill(vm, providedRecord);
     }
     if (!promise) {
+#if USE(BUN_JSC_ADDITIONS)
+        promise = fetchForTopLevelLoad(globalObject, specifier, type, referrer, WTF::move(parameters), scriptFetcher.copyRef(), flags, joinedFetch);
+#else
         promise = fetch(globalObject, identifierToJSValue(vm, specifier), referrer, WTF::move(parameters), scriptFetcher);
+#endif
         RETURN_IF_EXCEPTION(scope, nullptr);
     }
 
@@ -456,6 +572,10 @@ JSPromise* JSModuleLoader::loadModule(JSGlobalObject* globalObject, const Identi
     AbstractModuleRecord::ModuleRequest request { specifier, ScriptFetchParameters::create(type) };
 #endif
     auto* context = ModuleLoadingContext::create(vm, this, request, WTF::move(scriptFetcher), flags, referrerAsyncOrder);
+#if USE(BUN_JSC_ADDITIONS)
+    if (joinedFetch)
+        context->setReferrerOfJoinedFetch(vm, jsString(vm, referrer));
+#endif
 
     JSPromise* intermediatePromise = JSPromise::create(vm, globalObject->promiseStructure());
     intermediatePromise->markAsHandled();
@@ -1000,7 +1120,15 @@ JSPromise* JSModuleLoader::hostLoadImportedModule(JSGlobalObject* globalObject, 
         JSPromise* promise = mapEntry->loadPromise();
 #endif
         if (promise && (!deferredPromise || mapEntry->record())) {
+#if USE(BUN_JSC_ADDITIONS)
+            // An import() of a module whose graph is loading waits on the load promise through a step of its own, below,
+            // also once the module has its record. The import() calls that came before the record wait that way, and one
+            // that waited on the load promise itself would settle ahead of them.
+            const bool isImportCallOfModuleBeingLoaded = referrer.isRealm() && !deferredPromise && promise->status() == JSPromise::Status::Pending && payload->inherits<ModuleLoaderPayload>();
+            if (mapEntry->record() && !deferredPromise && !isImportCallOfModuleBeingLoaded) {
+#else
             if (mapEntry->record() && !deferredPromise) {
+#endif
 #if ENABLE(AOT)
                 // A module that imports the entry point while the entry point's graph is loading is notified one loader step before the caller that loaded the program, so it gets its own load promise.
                 if (auto* compiled = promise->status() == JSPromise::Status::Pending ? dynamicDowncast<AOT::ModuleRecord>(mapEntry->record()) : nullptr; compiled && compiled->takeMainPromiseSplit()) {

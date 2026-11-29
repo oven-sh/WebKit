@@ -1475,6 +1475,9 @@ static void runModuleLoadTopSettled(JSGlobalObject* globalObject, VM& vm, Intern
     auto* context = uncheckedDowncast<ModuleLoadingContext>(argument2);
     auto* intermediatePromise = uncheckedDowncast<JSPromise>(argument0);
     auto status = static_cast<JSPromise::Status>(payload);
+#if USE(BUN_JSC_ADDITIONS)
+    context->loader()->didSettleFetchOfImportCall(context->moduleRequest().m_specifier, context->moduleRequest().type());
+#endif
     if (status == JSPromise::Status::Fulfilled) {
         auto moduleData = argument1;
 
@@ -1551,6 +1554,9 @@ static void runModuleLoadTopSettled(JSGlobalObject* globalObject, VM& vm, Intern
         const Identifier& specifier = context->moduleRequest().m_specifier;
         auto type = context->moduleRequest().type();
         JSValue errorValue = argument1;
+#if USE(BUN_JSC_ADDITIONS)
+        bool isEvaluationError = false;
+#endif
         if (auto* error = dynamicDowncast<ErrorInstance>(errorValue)) {
             auto failure = JSModuleLoader::getErrorInfo(globalObject, error);
             // https://html.spec.whatwg.org/multipage/webappapis.html#fetch-a-single-module-script step 13.1
@@ -1562,8 +1568,17 @@ static void runModuleLoadTopSettled(JSGlobalObject* globalObject, VM& vm, Intern
                     return;
                 }
                 entry->setEvaluationError(globalObject, error);
+#if USE(BUN_JSC_ADDITIONS)
+                isEvaluationError = true;
+#endif
             }
         }
+#if USE(BUN_JSC_ADDITIONS)
+        // The error of a failed fetch is for the load that started it. A load that only waited on that fetch fetches
+        // for itself, as if it had found no fetch in flight: it gets the module, or an error of its own.
+        if (context->referrerOfJoinedFetch() && !isEvaluationError)
+            RELEASE_AND_RETURN(scope, context->loader()->refetchForLoadThatJoinedFetch(globalObject, context, intermediatePromise));
+#endif
         intermediatePromise->reject(vm, errorValue);
     }
 }

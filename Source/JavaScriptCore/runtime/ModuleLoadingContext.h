@@ -81,6 +81,12 @@ public:
     bool deferred() const { return m_flags.contains(ModuleLoadFlag::Deferred); }
 #if USE(BUN_JSC_ADDITIONS)
     int64_t referrerAsyncOrder() const { return m_referrerAsyncOrder; }
+    // Of a top-level load that waits on the fetch that another load started (JSModuleLoader::fetchForTopLevelLoad()):
+    // the referrer that it would have fetched with, a JSString. It fetches with it if that fetch fails. Empty for every
+    // other load. A top-level load has no module that refers to it, so it shares the field of referrer().
+    JSValue referrerOfJoinedFetch() const { return m_referrer.get(); }
+    void setReferrerOfJoinedFetch(VM& vm, JSValue referrer) { m_referrer.set(vm, this, referrer); }
+    void clearReferrerOfJoinedFetch() { m_referrer.clear(); }
 #endif
 
 private:
