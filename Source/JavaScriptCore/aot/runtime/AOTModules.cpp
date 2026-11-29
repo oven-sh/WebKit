@@ -139,6 +139,8 @@ void Modules::visitRoots(Visitor& visitor)
                 visitor.appendUnbarriered(value);
             }
         }
+        for (JSObject* moduleObject : m_discardedModuleObjects.values())
+            visitor.appendUnbarriered(moduleObject);
         visitor.appendUnbarriered(m_namespaceStructure);
         visitor.appendUnbarriered(m_prototypeOfModuleObjects);
         visitor.appendUnbarriered(m_errorsOfExportsThatBuildFoundAbsent);
@@ -2757,6 +2759,10 @@ bool Modules::setActiveMock(ModuleID fileOrModule, JSObject* mock, JSValue requi
     m_originalsDueUnderMock.clear(fileOrModule.index());
     if (!mock && !stoodInPlace)
         return false;
+    if (!mock) {
+        discardModuleObjectOfMock(fileOrModule);
+        RETURN_IF_EXCEPTION(scope, false);
+    }
     if (!m_mockedImports.isEmpty()) [[unlikely]]
         updateRetainedImportNamespaces(module);
     JSObject* endedMock = mock ? nullptr : activeMock(fileOrModule);
@@ -3048,6 +3054,9 @@ void Modules::clearMockWord(ModuleID fileOrModule)
 
 void Modules::didRemoveActiveMockEntry(ModuleID fileOrModule)
 {
+    auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
+    discardModuleObjectOfMock(fileOf(fileOrModule));
+    RETURN_IF_EXCEPTION(scope, void());
     LoadedModule& loaded = ensureLoaded(moduleWithExportsOf(fileOrModule));
     loaded.nextRequestReloadsActiveMock = true;
     didChangeLinkState();
@@ -3056,6 +3065,7 @@ void Modules::didRemoveActiveMockEntry(ModuleID fileOrModule)
     clearMockWord(fileOrModule);
     held.wasRequiredUnderPreloadMock &= isPreloadMockDisplaced(fileOf(fileOrModule));
     held.wasImportedUnderPreloadMock = false;
+    takeMockGivenBack(fileOrModule);
     if (std::exchange(held.returnsPreloadMockNamespace, false))
         setCommonJSExports(fileOf(fileOrModule), held.preloadMockRequireValue.get());
     for (auto* moments : { &m_activeMockCalls, &m_preloadMockCalls }) {
@@ -8151,7 +8161,7 @@ static bool hasRequireCacheEntry(Modules* modules, ModuleID module, bool& import
         return modules->isLibraryModuleInRequireCache(module);
     if (data.isFacade() || !modules->table().hasFilePath(module) || modules->isEvicted(module) || modules->hasNoEntryBehindMock(module))
         return false;
-    if (!modules->hasRun(module, importsAreFollowed) && !modules->isListedBeforeItHasRun(module))
+    if (!modules->hasRun(module, importsAreFollowed) && !modules->isListedBeforeItHasRun(module) && !(modules->activeMock(module) && modules->hasMockGivenBack(module)))
         return false;
     return !isNamedByNumber(modules->table().fullPath(module), module);
 }
@@ -9396,6 +9406,18 @@ bool tryKeepActiveMock(JSGlobalObject* realm, ModuleID module, bool remainsOrigi
     modules->forgetWhoLoadedItUnderMockInPlace(module);
     modules->releaseImportersOf(module, Modules::ReleasedImporters::All);
     return true;
+}
+
+void didGiveBackMockInPlace(JSGlobalObject* realm, ModuleID module)
+{
+    if (Modules* modules = modulesOf(realm))
+        modules->didGiveBackMockInPlace(module);
+}
+
+bool takeMockGivenBack(JSGlobalObject* realm, ModuleID module)
+{
+    Modules* modules = modulesOf(realm);
+    return modules && modules->takeMockGivenBack(module);
 }
 
 ActiveMockExports retainedActiveMockExports(JSGlobalObject* realm, ModuleID module)

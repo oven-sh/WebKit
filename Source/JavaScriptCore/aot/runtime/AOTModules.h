@@ -1047,6 +1047,10 @@ public:
     std::optional<ModuleID> retainedEntryParent(ModuleID target);
     BitVector transitiveImportersOf(std::span<const ModuleID> files);
     bool wasEvictedFromRequireCache(ModuleID testFile);
+    // A mock of a test file stood over the mock of a preload, and its end gave the entry back. The entry stays that of the test file that loaded it.
+    void didGiveBackMockInPlace(ModuleID fileOrModule) { m_filesWithMockGivenBack.set(fileOf(fileOrModule).index()); }
+    bool hasMockGivenBack(ModuleID fileOrModule) { return m_filesWithMockGivenBack.get(fileOf(fileOrModule).index()); }
+    bool takeMockGivenBack(ModuleID fileOrModule) { return m_filesWithMockGivenBack.clear(fileOf(fileOrModule).index()); }
     void noteMockEnd(ModuleID);
     BitVector transitiveImportersOf(ModuleID file) { return transitiveImportersOf(std::span(&file, 1)); }
     bool importsStatically(ModuleID importer, ModuleID imported) const;
@@ -2108,6 +2112,7 @@ private:
         bool isAnsweredWithNamespace { false };
     bool isCreatedByRequireCache { false };
     bool hasStaleFirstRequire { false };
+    bool hasLostModuleObjectOfMock { false };
         bool bindsEarlierCapture { false };
         bool didDropError { false };
         bool exportsWhatMockNamesAlone { false };
@@ -2169,6 +2174,9 @@ private:
             ways->firstRequirer = std::nullopt;
     }
     UncheckedKeyHashMap<ModuleID, std::unique_ptr<WaysToModule>> m_waysToModules;
+    // Module objects that their modules let go of before the requirer showed them as children, by the requirer and the place among the modules it required.
+    static uint64_t placeOfChild(ModuleID requirer, unsigned place) { return static_cast<uint64_t>(requirer.index()) << 32 | place; }
+    UncheckedKeyHashMap<uint64_t, JSObject*, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_discardedModuleObjects;
 
     struct DynamicExport {
         Identifier name;
@@ -2439,6 +2447,8 @@ private:
     void noteLoadOfGraph(ModuleID root);
     enum class ModuleObjectCreator : bool { Require, RequireCache };
     JSObject* moduleObjectMadeByRequire(ModuleID, ModuleObjectCreator = ModuleObjectCreator::Require);
+    JSObject* createModuleObjectFromRequire(ModuleID, JSValue answered, ModuleObjectCreator);
+    void discardModuleObjectOfMock(ModuleID);
     JSObject* moduleObjectOrPlaceholder(ModuleID);
     JSObject* moduleObjectIfCreated(ModuleID);
     void notePrototypeOfModuleObjects(JSObject* freshModuleObject);
@@ -2648,6 +2658,7 @@ private:
     void finishStepInWhichFileRan(ModuleID moduleOrFacade, JSValue error);
     std::optional<ModuleID> m_moduleBeingTransferred;
     EagerLoad* m_innermostEagerLoad { nullptr };
+    bool isEntryOfLoader(ModuleID file);
     void noteRequestByLoader(ModuleID moduleOrFacade);
     bool wasRequestedByLoader(ModuleID file);
     void discardModuleObject(ModuleID file);
@@ -3473,6 +3484,7 @@ private:
     BitVector m_releasedTestFiles;
     uint32_t m_resetWithReleasedLoads { 0 };
     BitVector m_evictedTestFiles;
+    BitVector m_filesWithMockGivenBack;
     UncheckedKeyHashMap<ModuleID, uint32_t> m_mockEndMoments;
     UncheckedKeyHashMap<ModuleID, ModuleID> m_displacedEntryParents;
     BitVector m_modulesWithKnownParent;
