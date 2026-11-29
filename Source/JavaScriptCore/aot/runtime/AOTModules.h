@@ -2174,9 +2174,6 @@ private:
             ways->firstRequirer = std::nullopt;
     }
     UncheckedKeyHashMap<ModuleID, std::unique_ptr<WaysToModule>> m_waysToModules;
-    // Module objects that their modules let go of before the requirer showed them as children, by the requirer and the place among the modules it required.
-    static uint64_t placeOfChild(ModuleID requirer, unsigned place) { return static_cast<uint64_t>(requirer.index()) << 32 | place; }
-    UncheckedKeyHashMap<uint64_t, JSObject*, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_discardedModuleObjects;
 
     struct DynamicExport {
         Identifier name;
@@ -3229,6 +3226,10 @@ private:
     Vector<ModuleID, 2> m_rootsWhoseFactoriesAreCalled;
     std::optional<ModuleID> m_lastSweptRoot;
     BitVector m_modulesPendingAfterSweep;
+    BitVector m_filesWithMockGivenBack;
+    // Module objects that their modules let go of before the requirer showed them as children, by the requirer and the place among the modules it required.
+    static uint64_t placeOfChild(ModuleID requirer, unsigned place) { return static_cast<uint64_t>(requirer.index()) << 32 | place; }
+    UncheckedKeyHashMap<uint64_t, JSObject*, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_discardedModuleObjects;
     std::optional<ModuleID> m_originalBeingEvaluated;
     bool needsOriginalBeforeFactory(ModuleID mocked) const { return m_modulesWithPendingMock.get(mocked.index()) && m_mocksRetriedAfterFailure.get(mocked.index()); }
     bool sweepAheadOfFactories(ModuleID root);
@@ -3484,7 +3485,6 @@ private:
     BitVector m_releasedTestFiles;
     uint32_t m_resetWithReleasedLoads { 0 };
     BitVector m_evictedTestFiles;
-    BitVector m_filesWithMockGivenBack;
     UncheckedKeyHashMap<ModuleID, uint32_t> m_mockEndMoments;
     UncheckedKeyHashMap<ModuleID, ModuleID> m_displacedEntryParents;
     BitVector m_modulesWithKnownParent;
