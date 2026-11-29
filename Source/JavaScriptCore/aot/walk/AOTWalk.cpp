@@ -4770,6 +4770,7 @@ Reference Walker::build(Draft&& draft, const Effects* foundByCaller)
     bool isIgnoredArrayStore = false;
     bool endsNoGuard = false;
     bool isFirstStep = false;
+    std::optional<UndoableStore> undoableStoreOfSlot;
     if (!hasNoEffects) {
         switch (draft.opcode) {
         case Opcode::PutSlot:
@@ -4845,7 +4846,8 @@ Reference Walker::build(Draft&& draft, const Effects* foundByCaller)
             if (Reference held = std::exchange(m_valueBeforePendingStore, Reference()); held && !effects.mayRunOtherCode() && !effects.writes.containsAny(irreversibleHeaps)) {
                 UndoableStore store { 0, draft.objectOperand(), held, draft.key(), draft.receivers(), draft.mode() };
                 store.isIntoIterationObject = isAllocatedInRestartableIteration(draft.objectOperand());
-                recordPendingUndoableStore(store);
+                store.previous = m_state.newestUndoableStore();
+                undoableStoreOfSlot = store;
             }
         }
         if (effects.mayCollect && !m_isLeadingHandlerEdge && !(steps & Step::isCatch) && isUnderHandler())
@@ -5006,6 +5008,8 @@ Reference Walker::build(Draft&& draft, const Effects* foundByCaller)
         return { };
     }
 
+    if (undoableStoreOfSlot) [[unlikely]]
+        recordPendingUndoableStoreBehind(*undoableStoreOfSlot);
     if (!hasNoEffects)
         endWhatOperationWrites(*this, draft, effects);
     if (effects.mayThrow && !m_isLeadingHandlerEdge && has(Mechanism::Handlers) && numberOfFramesUpToHandlerInForce())

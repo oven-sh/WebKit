@@ -2806,9 +2806,14 @@ bool Walker::canRecordUndoableStore() const
 
 void Walker::recordPendingUndoableStore(UndoableStore store)
 {
+    store.previous = m_state.newestUndoableStore();
+    recordPendingUndoableStoreBehind(store);
+}
+
+void Walker::recordPendingUndoableStoreBehind(UndoableStore store)
+{
     if (m_undoableStores.isEmpty())
         m_undoableStores.append(UndoableStore { });
-    store.previous = m_state.newestUndoableStore();
     store.restartPoint = m_versionedLoops.last().restartPoint;
     m_undoableStores.append(store);
     m_pendingUndoableStore = m_undoableStores.size() - 1;

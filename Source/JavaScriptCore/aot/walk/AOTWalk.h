@@ -5082,6 +5082,7 @@ private:
         bool isIntoIterationObject { false };
     };
     void recordPendingUndoableStore(UndoableStore);
+    void recordPendingUndoableStoreBehind(UndoableStore);
     struct MergedUndoableStore {
         UndoableStore store;
         Vector<Reference, 4> heldOnPaths;
