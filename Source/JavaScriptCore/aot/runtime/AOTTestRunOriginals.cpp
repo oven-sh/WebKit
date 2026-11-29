@@ -1840,6 +1840,19 @@ void Modules::noteSecondInstanceOfOriginal(ModuleID module)
         noteCompiledOriginal(module, OriginalRun::SecondInstance);
 }
 
+void Modules::evaluateCommonJSModulesOfOriginalsBesideMocks(ModuleID root)
+{
+    auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
+    BitVector originals = staticImportClosure(root, MockTraversal::Stop);
+    originals.filter(m_modulesThatOwnFactoryMayLoad);
+    originals.clear(root.index());
+    for (size_t original : originals) {
+        if (runsBesideMockFor(ModuleID(original), std::nullopt))
+            evaluateImportedCommonJSModules(ModuleID(original));
+        RETURN_IF_EXCEPTION(scope, void());
+    }
+}
+
 // The links of those who import a mocked module end at the mock.
 Vector<ModuleID, 16> Modules::linkOriginalBesideMock(ModuleID module)
 {

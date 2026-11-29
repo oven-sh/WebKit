@@ -231,6 +231,10 @@ void Modules::innerModuleEvaluation(ModuleID root, EvaluationContext& context)
         evaluateModulesRequiredFromLoadInFlight(root);
         RETURN_IF_EXCEPTION(scope, void());
     }
+    if (!m_modulesThatOwnFactoryMayLoad.isEmpty() && context.stack.isEmpty()) [[unlikely]] {
+        evaluateCommonJSModulesOfOriginalsBesideMocks(root);
+        RETURN_IF_EXCEPTION(scope, void());
+    }
     noteModulesLoadedWith(root);
     noteThatGraphBegins(root);
     MocksInGraph mocks = mocksInGraph(root);

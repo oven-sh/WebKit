@@ -1360,6 +1360,7 @@ public:
     void willEndMockOfBuiltin(ModuleID builtin, MockEnd);
     void willImportOriginal(ModuleID file);
     void bindNamesRequiredByOriginal(ModuleID);
+    void evaluateCommonJSModulesOfOriginalsBesideMocks(ModuleID root);
     Vector<ModuleID, 16> linkOriginalBesideMock(ModuleID);
     void finishLinksOfOriginal(JSModuleRecord*);
     bool isOriginalLoadedAlone(ModuleID);
