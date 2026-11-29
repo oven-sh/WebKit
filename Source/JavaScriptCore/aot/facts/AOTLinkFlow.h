@@ -848,6 +848,7 @@ public:
     bool findsPrototypeLinkOfSubject(LayoutID layout, ClassSide side, PropertyKeyID key, bool hasOtherReceiver) const { return !hasOtherReceiver && !findMembers(layout, side, key).mayAnswer(); }
     bool classesAnswerReadsUnderNumbers(LayoutID layout) const { return m_layoutsBelowMembersUnderNumbers.get(layout.index()) || namesMayBeIncomplete(layout, ClassSide::Prototype); }
     bool isAbsentFromObjectPrototype(PropertyKeyID) const;
+    bool mayBeInherited(LayoutID, PropertyKeyID) const;
     bool computeAbsence(PropertyKeyID) const;
     enum class Absence : uint8_t { NotAsked, IsAbsent, IsPresent };
     mutable Vector<Absence> m_absencesFromObjectPrototype;
@@ -1253,32 +1254,19 @@ public:
     std::span<const LayoutID> layoutsOfFamily(FamilyID) const LIFETIME_BOUND;
     LinkType typeOfLayouts(std::span<const LayoutID> sortedMembers) const;
     enum class LayoutsNamed : uint8_t { Exactly, AtMost };
+    std::span<const LayoutID> knownLayoutsOf(const LinkType& type LIFETIME_BOUND) const LIFETIME_BOUND;
     LayoutsNamed forEachLayoutOf(const LinkType& type, NOESCAPE const Invocable<void(LayoutID)> auto& functor) const
     {
-        switch (type.objects) {
-        case LinkType::Objects::None:
-        case LinkType::Objects::Prototype:
-        case LinkType::Objects::Prototypes:
-            return LayoutsNamed::Exactly;
-        case LinkType::Objects::Layout:
-            functor(type.layout);
-            return LayoutsNamed::Exactly;
-        case LinkType::Objects::Set:
-            for (LayoutID member : layoutsOfSet(type))
-                functor(member);
-            return LayoutsNamed::Exactly;
-        case LinkType::Objects::Family:
-            for (LayoutID member : layoutsOfFamily(type.family))
-                functor(member);
-            return LayoutsNamed::AtMost;
-        case LinkType::Objects::Lost:
-            if (type.layout) {
-                for (LayoutID member : membersOfLostFamily(unitedLayouts.representativeWithoutShortening(type.layout.index())))
-                    functor(member);
-            }
-            return LayoutsNamed::AtMost;
-        }
-        RELEASE_ASSERT_NOT_REACHED();
+        LayoutsNamed named = type.objects == LinkType::Objects::Family || type.objects == LinkType::Objects::Lost ? LayoutsNamed::AtMost : LayoutsNamed::Exactly;
+        Vector<LayoutID> lostLayouts;
+        for (LayoutID layout : layoutsNamedIn(type, lostLayouts))
+            functor(layout);
+        return named;
+    }
+    void forEachLayoutOfFamily(FamilyID family, NOESCAPE const Invocable<void(LayoutID)> auto& functor) const
+    {
+        for (LayoutID layout : layoutsOfFamily(family))
+            functor(layout);
     }
     uint32_t numberOfSetsOfLayouts() const { return m_setsOfLayouts.size(); }
     std::span<const FunctionID> functionsOfSet(const LinkType& type) const LIFETIME_BOUND
@@ -2687,6 +2675,7 @@ private:
     Vector<LayoutID> m_layoutsByPlaceInForestOfFamilies;
     void mergeLostFamilies(uint32_t kept, uint32_t absorbed);
     Vector<LayoutID> membersOfLostFamily(uint32_t representative) const;
+    std::span<const LayoutID> layoutsNamedIn(const LinkType&, Vector<LayoutID>& lostLayouts) const;
     void deferLoss(FamilyID) const;
     void deferLoss(FunctionID) const;
     void deferUnion(SiteID, SiteID) const;

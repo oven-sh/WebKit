@@ -992,7 +992,7 @@ bool AccessInLinkAccesses::resolveOnWhatStandsAbove(FlowNodeID above, unsigned s
             lookAt(member);
         break;
     case LinkType::Objects::Family:
-        m_program.at(m_flow.families.layoutsOf(type.family)).forEach(lookAt);
+        m_flow.forEachLayoutOfFamily(type.family, lookAt);
         break;
     case LinkType::Objects::None:
     case LinkType::Objects::Prototype:
@@ -2734,21 +2734,17 @@ bool AccessInLinkAccesses::mayFindAboveWhatIsGone(FlowNodeID source, const LinkT
     m_flow.forEachLayoutOf(copied, [&](LayoutID layout) {
         FlowNodeID lostName = m_flow.lostNameNode(layout);
         tellAgainOnceClimbsWhoeverTells(lostName);
-        losesNames = losesNames || !m_flow.typeAt(lostName).isNever();
-    });
-    if (!losesNames)
-        return false;
-    m_flow.noteNamesOfRecordsRead(observerOfWhatWasLookedUp(), source, countNamesOfRecords(source));
-    m_flow.forEachLayoutOf(copied, [&](LayoutID layout) {
-        if (m_flow.typeAt(m_flow.lostNameNode(layout)).isNever())
+        if (m_flow.typeAt(lostName).isNever())
             return;
+        if (!std::exchange(losesNames, true))
+            m_flow.noteNamesOfRecordsRead(observerOfWhatWasLookedUp(), source, countNamesOfRecords(source));
         mayFind = mayFind || m_flow.possibleChanges[layout.index()].contains(LayoutChange::ChangesPrototype) || !m_flow.typeAt(m_flow.extraPropertyStoreNode(layout)).isNever();
         Vector<LinkFlow::OwnValue, 16> values(m_flow.ownValuesOf(layout));
         m_flow.appendAppendedNames(layout, values);
         for (const LinkFlow::OwnValue& value : values) {
             if (!value.key || m_program.at(value.key).kind != PropertyKeyKind::Text)
                 continue;
-            mayFind = mayFind || !m_flow.isAbsentFromObjectPrototype(value.key) || m_flow.findMembers(layout, ClassSide::Prototype, value.key).mayAnswer();
+            mayFind = mayFind || m_flow.mayBeInherited(layout, value.key);
             if (FlowNodeID found = mayFind ? FlowNodeID() : m_flow.foundOnPrototypesAbove(layout, value.key)) {
                 tellAgainOnceClimbsWhoeverTells(found);
                 mayFind = !m_flow.typeAt(found).isNever();
@@ -2796,7 +2792,7 @@ bool AccessInLinkAccesses::storeEachListedValue(const LinkType& listed, Prototyp
             if (!value.key || m_program.at(value.key).kind != PropertyKeyKind::Text)
                 continue;
             stored.append(value);
-            if ((isInstance || namesMayBeGone) && (!m_flow.isAbsentFromObjectPrototype(value.key) || m_flow.findMembers(layout, ClassSide::Prototype, value.key).mayAnswer()))
+            if ((isInstance || namesMayBeGone) && m_flow.mayBeInherited(layout, value.key))
                 holdsValuesInSight = false;
             if (namesMayBeGone && !isInstance && m_flow.foundOnPrototypesAbove(layout, value.key))
                 holdsValuesInSight = false;
@@ -3749,7 +3745,7 @@ void AccessInLinkAccesses::resolveOnFamily(FamilyID family)
     if (isNamed()) {
         if (isRead() && m_access.isPartOfConstruction) {
             bool mayComeInFrontOfDefinition = false;
-            m_program.at(m_flow.families.layoutsOf(family)).forEach([&](LayoutID member) {
+            m_flow.forEachLayoutOfFamily(family, [&](LayoutID member) {
                 mayComeInFrontOfDefinition |= m_flow.mayReadInFrontOfDefinition(m_function, m_access, member);
             });
             if (mayComeInFrontOfDefinition)
@@ -3937,7 +3933,7 @@ void AccessInLinkAccesses::resolveOnPrototypes(FamilyID family)
 {
     if (resolveThroughSharedAccess(SharedAccess::Subjects::PrototypeObjects, family))
         return;
-    m_program.at(m_flow.families.layoutsOf(family)).forEach([&](LayoutID layout) {
+    m_flow.forEachLayoutOfFamily(family, [&](LayoutID layout) {
         resolveOnPrototype(layout);
     });
 }
@@ -3978,7 +3974,7 @@ bool AccessInLinkAccesses::resolveThroughSharedAccess(SharedAccess::Subjects sub
         m_flow.arrive(shared.subject, isOnClassObjects ? constructorsForLinkAccesses(family) : prototypesForLinkAccesses(family));
 
         uint32_t firstMember = static_cast<uint32_t>(state.membersOfSharedAccesses.size());
-        m_program.at(m_flow.families.layoutsOf(family)).forEach([&](LayoutID layout) {
+        m_flow.forEachLayoutOfFamily(family, [&](LayoutID layout) {
             FunctionID constructor = m_program.at(layout).constructor;
             if (!isOnClassObjects || (constructor && m_flow.classOfConstructor(constructor) == layout))
                 state.membersOfSharedAccesses.append(MemberOfSharedAccessInLinkAccesses { index, layout });
@@ -4276,7 +4272,7 @@ void AccessInLinkAccesses::resolveOnConstructors(FamilyID family)
     }
     if (resolveThroughSharedAccess(SharedAccess::Subjects::ClassObjects, family))
         return;
-    m_program.at(m_flow.families.layoutsOf(family)).forEach([&](LayoutID layout) {
+    m_flow.forEachLayoutOfFamily(family, [&](LayoutID layout) {
         FunctionID constructor = m_program.at(layout).constructor;
         if (constructor && m_flow.classOfConstructor(constructor) == layout)
             resolveOnClosure(constructor);

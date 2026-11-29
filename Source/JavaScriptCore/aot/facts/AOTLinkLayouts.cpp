@@ -248,24 +248,8 @@ static LinkType typeOfUnseenObjectsInLinkLayouts()
 template<typename Functor>
 static void forEachLayoutInType(const LinkFlow& flow, const LinkType& type, const Functor& functor)
 {
-    switch (type.objects) {
-    case LinkType::Objects::None:
-    case LinkType::Objects::Prototype:
-    case LinkType::Objects::Prototypes:
-    case LinkType::Objects::Lost:
-        return;
-    case LinkType::Objects::Layout:
-        functor(type.layout);
-        return;
-    case LinkType::Objects::Set:
-        for (LayoutID member : flow.layoutsOfSet(type))
-            functor(member);
-        return;
-    case LinkType::Objects::Family:
-        flow.program.at(flow.families.layoutsOf(type.family)).forEach(functor);
-        return;
-    }
-    RELEASE_ASSERT_NOT_REACHED();
+    for (LayoutID layout : flow.knownLayoutsOf(type))
+        functor(layout);
 }
 
 template<typename Functor>
@@ -282,7 +266,7 @@ static void forEachClassOfPrototypeNamedInLinkLayouts(const LinkFlow& flow, cons
         functor(type.layout);
         return;
     case LinkType::Objects::Prototypes:
-        flow.program.at(flow.families.layoutsOf(type.family)).forEach(functor);
+        flow.forEachLayoutOfFamily(type.family, functor);
         return;
     }
     RELEASE_ASSERT_NOT_REACHED();
@@ -301,7 +285,7 @@ static void forEachClassOfClassObjectNamedInLinkLayouts(const LinkFlow& flow, co
             functor(constructed);
         return;
     case LinkType::Functions::Constructors:
-        flow.program.at(flow.families.layoutsOf(type.constructorsOf)).forEach(functor);
+        flow.forEachLayoutOfFamily(type.constructorsOf, functor);
         return;
     }
     RELEASE_ASSERT_NOT_REACHED();
@@ -1520,7 +1504,7 @@ static bool takesNamesByAssignmentInLinkLayouts(const LinkFlow& flow, LayoutID t
     bool takesEveryName = true;
     forEachLayoutInType(flow, source, [&](LayoutID holder) {
         for (const LinkFlow::OwnValue& value : ownValuesOf(holder))
-            takesEveryName = takesEveryName && (!value.key || (!flow.program.isIndexLike(value.key) && flow.isAbsentFromObjectPrototype(value.key) && !flow.findMembers(target, ClassSide::Prototype, value.key).mayAnswer()));
+            takesEveryName = takesEveryName && (!value.key || (!flow.program.isIndexLike(value.key) && !flow.mayBeInherited(target, value.key)));
     });
     return takesEveryName;
 }
@@ -2907,7 +2891,7 @@ private:
 
     bool nothingLiesAbove(PropertyKeyID key) const
     {
-        return m_flow.isAbsentFromObjectPrototype(key) && !m_flow.findMembers(m_made, ClassSide::Prototype, key).mayAnswer();
+        return !m_flow.mayBeInherited(m_made, key);
     }
 
     bool callsMethodOfObject(const BodyIndex& index, const BodyValue& call, const Invocable<bool(ValueID)> auto& isObject) const
@@ -5388,7 +5372,7 @@ void WriterOfLinkLayouts::noteFieldsReadAsStrings()
             else if (holder.objects == LinkType::Objects::Set)
                 std::ranges::for_each(m_flow.layoutsOfSet(holder), noteFieldOf);
             else if (holder.objects == LinkType::Objects::Family)
-                m_program.at(m_flow.families.layoutsOf(holder.family)).forEach(noteFieldOf);
+                m_flow.forEachLayoutOfFamily(holder.family, noteFieldOf);
         }
     });
     for (uint32_t cell : cells) {
@@ -6889,7 +6873,7 @@ void WriterOfLinkLayouts::noteReadInFrontOfDefinition(FunctionID reader, const S
             note(member);
         return;
     case LinkType::Objects::Family:
-        m_program.at(m_flow.families.layoutsOf(subject.family)).forEach(note);
+        m_flow.forEachLayoutOfFamily(subject.family, note);
         return;
     case LinkType::Objects::Lost:
         m_keysReadInFrontOfDefinitionThroughLost.add(key.bits());
@@ -7482,7 +7466,7 @@ void WriterOfLinkLayouts::noteNameDefinedPastLists(const LinkType& holder, Prope
         if (m_sidesOfFamiliesWhollyPastLists.get(sideOfFamily) || (key && classHolderIsMadeWithName(m_program, side, key)))
             return;
         bool isWhollyPastLists = true;
-        m_program.at(m_flow.families.layoutsOf(family)).forEach([&](LayoutID layout) {
+        m_flow.forEachLayoutOfFamily(family, [&](LayoutID layout) {
             noteOn(layout);
             isWhollyPastLists &= side == ClassSide::Prototype ? m_prototypesGainingUnknownNames.quickGet(layout.index()) : m_sidesWithNamesDefinedPastLists.quickGet(2 * static_cast<size_t>(layout.index()) + static_cast<size_t>(side));
         });
@@ -8382,7 +8366,7 @@ void WriterOfLinkLayouts::noteWrite(const LinkType& subject, PropertyKeyID key, 
                 return;
             noted |= traits.toRaw();
         }
-        m_program.at(m_flow.families.layoutsOf(subject.family)).forEach([&](LayoutID member) {
+        m_flow.forEachLayoutOfFamily(subject.family, [&](LayoutID member) {
             noteWriteInto(member, key, traits, mayBeKnownByFamily(member));
         });
         return;
@@ -8606,7 +8590,7 @@ void WriterOfLinkLayouts::noteStoreOnPrototypeObjects(const LinkType& subject, P
     if (subject.objects == LinkType::Objects::Prototype)
         note(subject.layout);
     else if (subject.objects == LinkType::Objects::Prototypes)
-        m_program.at(m_flow.families.layoutsOf(subject.family)).forEach(note);
+        m_flow.forEachLayoutOfFamily(subject.family, note);
 }
 
 FunctionID WriterOfLinkLayouts::findMethodOnlyFromClass(LayoutID layout, PropertyKeyID key) const

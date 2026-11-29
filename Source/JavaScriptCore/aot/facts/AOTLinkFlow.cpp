@@ -1364,6 +1364,33 @@ std::span<const LayoutID> LinkFlow::layoutsOfFamily(FamilyID family) const
     return program.types.listOf(families.layoutsOf(family));
 }
 
+std::span<const LayoutID> LinkFlow::knownLayoutsOf(const LinkType& type) const
+{
+    switch (type.objects) {
+    case LinkType::Objects::None:
+    case LinkType::Objects::Prototype:
+    case LinkType::Objects::Prototypes:
+    case LinkType::Objects::Lost:
+        return { };
+    case LinkType::Objects::Layout:
+        return singleElementSpan(type.layout);
+    case LinkType::Objects::Set:
+        return layoutsOfSet(type);
+    case LinkType::Objects::Family:
+        return layoutsOfFamily(type.family);
+    }
+    RELEASE_ASSERT_NOT_REACHED();
+}
+
+std::span<const LayoutID> LinkFlow::layoutsNamedIn(const LinkType& type, Vector<LayoutID>& lostLayouts) const
+{
+    if (type.objects != LinkType::Objects::Lost)
+        return knownLayoutsOf(type);
+    if (type.layout)
+        lostLayouts = membersOfLostFamily(unitedLayouts.representativeWithoutShortening(type.layout.index()));
+    return lostLayouts.span();
+}
+
 LinkType LinkFlow::typeOfLayouts(std::span<const LayoutID> sortedMembers) const
 {
     if (sortedMembers.empty())
@@ -2075,9 +2102,8 @@ bool LinkFlow::appendNamesOfObjectsAmong(const LinkType& listed, Vector<Property
             appendNamesOf(member);
         break;
     case LinkType::Objects::Family:
-        program.at(families.layoutsOf(listed.family)).forEach([&](LayoutID member) {
+        for (LayoutID member : layoutsOfFamily(listed.family))
             appendNamesOf(member);
-        });
         break;
     case LinkType::Objects::Prototype:
     case LinkType::Objects::Prototypes:
@@ -6177,6 +6203,11 @@ FlowNodeID LinkFlow::findNodeOnDemand(NodeOnDemand kind, uint32_t number, Proper
 {
     auto found = m_nodesOnDemand.find(wordOfNodeOnDemand(kind, number, key));
     return found == m_nodesOnDemand.end() ? FlowNodeID() : FlowNodeID(found->value);
+}
+
+bool LinkFlow::mayBeInherited(LayoutID layout, PropertyKeyID key) const
+{
+    return !isAbsentFromObjectPrototype(key) || findMembers(layout, ClassSide::Prototype, key).mayAnswer();
 }
 
 bool LinkFlow::isAbsentFromObjectPrototype(PropertyKeyID key) const

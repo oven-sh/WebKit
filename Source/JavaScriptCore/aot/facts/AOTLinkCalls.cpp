@@ -1027,12 +1027,7 @@ private:
     template<typename Functor>
     void forEachLayoutOf(FamilyID family, const Functor& functor)
     {
-        Vector<LayoutID, 8> members;
-        m_program.at(m_flow.families.layoutsOf(family)).forEach([&](LayoutID member) {
-            members.append(member);
-        });
-        for (LayoutID member : members)
-            functor(member);
+        m_flow.forEachLayoutOfFamily(family, functor);
     }
 
     template<typename Functor>
@@ -1094,6 +1089,8 @@ private:
     MemberOfTable findAbove(BuiltinID firstHolder, PropertyKeyID, const MembersUnderKey&, std::span<const LinkFlow::StillNothing> forEachHolderPassed = { });
     MemberOfTable findOnInstancesOf(BuiltinClassID, PropertyKeyID, const MembersUnderKey&);
     MemberOfTable findOnce(uint64_t question, const Invocable<MemberOfTable()> auto& find);
+    Lookup findOnceAbove(BuiltinID holder, PropertyKeyID);
+    bool isUnknownOnObjectPrototype(PropertyKeyID);
 
     void enter(FunctionID callee, const Passed&);
     const LinkFlow::PrototypeHelper* findFollowedHelper(FunctionID callee, const Passed&);
@@ -7579,13 +7576,8 @@ QuestionsInLinkCalls CallInLinkCalls::questionsOf(const BuiltinParameter& parame
 template<typename Functor>
 void CallInLinkCalls::forEachLayoutWithListedOwnValues(const LinkType& type, const Functor& functor)
 {
-    if (type.objects == LinkType::Objects::Layout)
-        functor(type.layout);
-    else if (type.objects == LinkType::Objects::Set) {
-        for (LayoutID member : m_flow.layoutsOfSet(type))
-            functor(member);
-    } else if (type.objects == LinkType::Objects::Family)
-        m_program.at(m_flow.families.layoutsOf(type.family)).forEach(functor);
+    for (LayoutID layout : m_flow.knownLayoutsOf(type))
+        functor(layout);
 }
 
 bool CallInLinkCalls::ownValuesAreListed(const LinkType& type)
@@ -7620,6 +7612,19 @@ bool CallInLinkCalls::mayFindUnderNumbersAbove(const LinkType& type, const Sourc
     return mayFind;
 }
 
+auto CallInLinkCalls::findOnceAbove(BuiltinID holder, PropertyKeyID key) -> Lookup
+{
+    return findOnce(static_cast<uint64_t>(holder.index()) << 32 | key.index(), [&] {
+        return findAbove(holder, key, MembersUnderKey(m_program, key));
+    }).outcome;
+}
+
+bool CallInLinkCalls::isUnknownOnObjectPrototype(PropertyKeyID key)
+{
+    BuiltinClassID objectClass = BuiltinClasses::Object;
+    return !m_flow.isAbsentFromObjectPrototype(key) && findOnceAbove(m_builtins.at(objectClass).prototype, key) == Lookup::Unknown;
+}
+
 bool CallInLinkCalls::tableAloneAnswersFrom(BuiltinID builtin, const Questions& questions)
 {
     Questions underNamesAlone;
@@ -7628,9 +7633,7 @@ bool CallInLinkCalls::tableAloneAnswersFrom(BuiltinID builtin, const Questions& 
     if (questions != underNamesAlone)
         return false;
     return std::ranges::all_of(questions.keysAnsweredByProgramAlone, [&](PropertyKeyID key) {
-        Lookup outcome = findOnce(static_cast<uint64_t>(builtin.index()) << 32 | key.index(), [&] {
-            return findAbove(builtin, key, MembersUnderKey(m_program, key));
-        }).outcome;
+        Lookup outcome = findOnceAbove(builtin, key);
         return outcome == Lookup::Found || outcome == Lookup::Absent;
     });
 }
@@ -7643,16 +7646,11 @@ bool CallInLinkCalls::onlyNamesThatTableAnswersAreRead(BuiltinID builtin, const 
     underNamesAlone.whatIsFoundIsOnlyInspected = questions.whatIsFoundIsOnlyInspected;
     if (questions != underNamesAlone)
         return false;
-    auto outcomeUnder = [&](PropertyKeyID key) {
-        return findOnce(static_cast<uint64_t>(builtin.index()) << 32 | key.index(), [&] {
-            return findAbove(builtin, key, MembersUnderKey(m_program, key));
-        }).outcome;
-    };
     return std::ranges::all_of(questions.keys, [&](PropertyKeyID key) {
-        Lookup outcome = outcomeUnder(key);
+        Lookup outcome = findOnceAbove(builtin, key);
         return outcome == Lookup::Found || outcome == Lookup::Absent;
     }) && std::ranges::all_of(questions.keysAnsweredByProgramAlone, [&](PropertyKeyID key) {
-        Lookup outcome = outcomeUnder(key);
+        Lookup outcome = findOnceAbove(builtin, key);
         return outcome == Lookup::Absent || (outcome == Lookup::Found && questions.whatIsFoundIsOnlyInspected);
     });
 }
@@ -7729,17 +7727,8 @@ bool CallInLinkCalls::isMapOfAccessorsAsWritten(const Values& values) const
 
 bool CallInLinkCalls::addConversionMethods(LayoutID id, PropertyKeyID key, uint8_t distance, Values& methods)
 {
-    if (findField(m_program, id, key))
+    if (findField(m_program, id, key) || isUnknownOnObjectPrototype(key))
         return false;
-    if (!m_flow.isAbsentFromObjectPrototype(key)) {
-        BuiltinClassID objectClass = BuiltinClasses::Object;
-        BuiltinID above = m_builtins.at(objectClass).prototype;
-        Lookup outcome = findOnce(static_cast<uint64_t>(above.index()) << 32 | key.index(), [&] {
-            return findAbove(above, key, MembersUnderKey(m_program, key));
-        }).outcome;
-        if (outcome == Lookup::Unknown)
-            return false;
-    }
     for (const LinkFlow::FoundMember& member : m_flow.findMembers(id, ClassSide::Prototype, key)) {
         if (member.kind != MethodKind::Method)
             return false;
@@ -7773,7 +7762,7 @@ bool CallInLinkCalls::callConversions(const LinkType& type, const Source* source
         layouts.append(m_flow.layoutsOfSet(type));
         break;
     case LinkType::Objects::Family:
-        m_program.at(m_flow.families.layoutsOf(type.family)).forEach([&](LayoutID member) {
+        m_flow.forEachLayoutOfFamily(type.family, [&](LayoutID member) {
             layouts.append(member);
         });
         break;
@@ -8154,7 +8143,7 @@ void CallInLinkCalls::inspectType(const LinkType& type, uint32_t inspection)
             inspectObjectsOf(member);
         break;
     case LinkType::Objects::Family:
-        m_program.at(m_flow.families.layoutsOf(type.family)).forEach(inspectObjectsOf);
+        m_flow.forEachLayoutOfFamily(type.family, inspectObjectsOf);
         break;
     case LinkType::Objects::Lost:
     case LinkType::Objects::Prototype:
@@ -8230,17 +8219,8 @@ bool CallInLinkCalls::holdsMoreThanUndefined(FlowNodeID node, uint8_t distance)
 bool CallInLinkCalls::mayFindAbove(LayoutID layout, PropertyKeyID key, uint8_t distance)
 {
     bool membersAnswer = m_flow.findMembers(layout, ClassSide::Prototype, key).mayAnswer() && !(m_methodsOfClassesAnswerNothing && findsMethodsAlone(layout, key));
-    if (membersAnswer || m_flow.namesMayBeIncomplete(layout, ClassSide::Prototype))
+    if (membersAnswer || m_flow.namesMayBeIncomplete(layout, ClassSide::Prototype) || isUnknownOnObjectPrototype(key))
         return true;
-    if (!m_flow.isAbsentFromObjectPrototype(key)) {
-        BuiltinClassID objectClass = BuiltinClasses::Object;
-        BuiltinID above = m_builtins.at(objectClass).prototype;
-        Lookup outcome = findOnce(static_cast<uint64_t>(above.index()) << 32 | key.index(), [&] {
-            return findAbove(above, key, MembersUnderKey(m_program, key));
-        }).outcome;
-        if (outcome == Lookup::Unknown)
-            return true;
-    }
     FlowNodeID foundOnPrototypes = m_flow.foundOnPrototypesAbove(layout, key);
     return foundOnPrototypes && holdsMoreThanUndefined(foundOnPrototypes, distance);
 }
@@ -8347,19 +8327,9 @@ bool CallInLinkCalls::mayFind(const LinkType& objects, PropertyKeyID key, uint8_
         NameClass nameClass = m_flow.nameClassOf(key);
         if (nameClass == NameClass::Proto || nameClass == NameClass::Constructor || mayBeElementKey(nameClass) || !inheritsFromObjectAlone(layout))
             return true;
-        if (m_flow.escapedLayouts.get(layout.index()) || m_flow.namesMayBeIncomplete(layout, ClassSide::Prototype) || m_flow.findMembers(layout, ClassSide::Prototype, key).mayAnswer())
+        if (m_flow.escapedLayouts.get(layout.index()) || m_flow.findMembers(layout, ClassSide::Prototype, key).mayAnswer())
             return true;
-        if (!m_flow.isAbsentFromObjectPrototype(key)) {
-            BuiltinClassID objectClass = BuiltinClasses::Object;
-            BuiltinID above = m_builtins.at(objectClass).prototype;
-            Lookup outcome = findOnce(static_cast<uint64_t>(above.index()) << 32 | key.index(), [&] {
-                return findAbove(above, key, MembersUnderKey(m_program, key));
-            }).outcome;
-            if (outcome == Lookup::Unknown)
-                return true;
-        }
-        FlowNodeID foundOnPrototypes = m_flow.foundOnPrototypesAbove(layout, key);
-        return (foundOnPrototypes && holdsWhatAnswers(foundOnPrototypes)) || holdsWhatAnswers(m_flow.extraPropertyReadNode(layout)) || holdsWhatAnswers(m_flow.foundBesideFieldsFor(layout, key));
+        return mayFindAbove(layout, key, distance) || holdsWhatAnswers(m_flow.extraPropertyReadNode(layout)) || holdsWhatAnswers(m_flow.foundBesideFieldsFor(layout, key));
     };
     switch (objects.objects) {
     case LinkType::Objects::None:
