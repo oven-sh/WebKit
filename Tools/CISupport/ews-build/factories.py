@@ -161,6 +161,9 @@ class BuildFactory(Factory):
     changeRelevance = relevance.BUILD
 
     def __init__(self, platform, configuration=None, architectures=None, triggers=None, additionalArguments=None, rebuild_without_change_on_builder=False, deployment_target=None, **kwargs):
+        if not triggers and self.changeRelevance in (relevance.BUILD, relevance.API_TESTS_BUILD, relevance.GLIB_API_TESTS_BUILD):
+            # Nothing runs after this build, so changes that only touch tests can't affect it.
+            self.changeRelevance = relevance.BUILD_ONLY
         Factory.__init__(self, platform=platform, configuration=configuration, architectures=architectures, buildOnly=False, triggers=triggers, additionalArguments=additionalArguments, rebuild_without_change_on_builder=rebuild_without_change_on_builder, deployment_target=deployment_target)
         self.addStep(KillOldProcesses())
         if platform == 'gtk':
@@ -181,6 +184,7 @@ class TestFactory(Factory):
     APITestClass = None
     willTriggerCrashLogSubmission = False
     skipBuildIfNoResult = False
+    changeRelevance = relevance.BUILD
 
     def getProduct(self):
         self.addStep(DownloadBuiltProduct())
@@ -213,6 +217,7 @@ class TestFactory(Factory):
 class StressTestFactory(TestFactory):
     findModifiedLayoutTests = True
     skipBuildIfNoResult = True
+    changeRelevance = relevance.LAYOUT_TESTS
 
     def __init__(self, platform, configuration=None, architectures=None, triggered_by=None, additionalArguments=None, **kwargs):
         Factory.__init__(self, platform=platform, configuration=configuration, architectures=architectures, buildOnly=False, triggered_by=triggered_by, additionalArguments=additionalArguments)
@@ -275,6 +280,7 @@ class JSCTestsFactory(Factory):
 
 class APITestsFactory(TestFactory):
     APITestClass = RunAPITests
+    changeRelevance = None  # Only triggered by builds that are relevant to API tests.
 
 
 class WebDriverTestsFactory(TestFactory):
@@ -289,7 +295,7 @@ class WebDriverTestsFactory(TestFactory):
 
 
 class iOSBuildFactory(BuildFactory):
-    pass
+    changeRelevance = relevance.API_TESTS_BUILD
 
 
 class iOSEmbeddedBuildFactory(BuildFactory):
@@ -300,6 +306,13 @@ class iOSTestsFactory(TestFactory):
     LayoutTestClass = RunWebKitTests
     findModifiedLayoutTests = True
     willTriggerCrashLogSubmission = True
+    changeRelevance = relevance.LAYOUT_TESTS
+
+    def __init__(self, platform, configuration=None, architectures=None, triggered_by=None, additionalArguments=None, **kwargs):
+        arguments = additionalArguments or []
+        if 'imported/w3c/web-platform-tests' in arguments and '--exclude-tests' not in arguments:
+            self.changeRelevance = relevance.WPT_TESTS
+        super().__init__(platform=platform, configuration=configuration, architectures=architectures, triggered_by=triggered_by, additionalArguments=additionalArguments, **kwargs)
 
 
 class visionOSBuildFactory(BuildFactory):
@@ -314,14 +327,16 @@ class visionOSTestsFactory(TestFactory):
     LayoutTestClass = RunWebKitTests
     findModifiedLayoutTests = True
     willTriggerCrashLogSubmission = True
+    changeRelevance = relevance.LAYOUT_TESTS
 
 
 class macOSBuildFactory(BuildFactory):
-    pass
+    changeRelevance = relevance.API_TESTS_BUILD
 
 
 class macOSBuildOnlyFactory(BuildFactory):
     skipUpload = True
+    changeRelevance = relevance.API_TESTS_BUILD
 
 
 class watchOSBuildFactory(BuildFactory):
@@ -343,11 +358,13 @@ class macOSWK2Factory(TestFactory):
     LayoutTestClass = RunWebKitTests
     findModifiedLayoutTests = True
     willTriggerCrashLogSubmission = True
+    changeRelevance = relevance.LAYOUT_TESTS
 
 
 class macOSSiteIsolationFactory(TestFactory):
     findModifiedLayoutTests = True
     willTriggerCrashLogSubmission = True
+    changeRelevance = relevance.WPT_TESTS
 
     def __init__(self, platform, configuration=None, architectures=None, triggered_by=None, additionalArguments=None, **kwargs):
         Factory.__init__(self, platform=platform, configuration=configuration, architectures=architectures, buildOnly=False, triggered_by=triggered_by, additionalArguments=additionalArguments)
@@ -371,28 +388,34 @@ class WinBuildFactory(BuildFactory):
 
 class WinTestsFactory(TestFactory):
     LayoutTestClass = RunWebKitTests
+    changeRelevance = relevance.LAYOUT_TESTS
 
 
 class GTKBuildFactory(BuildFactory):
     branches = [r'main', r'webkit.+']
+    changeRelevance = relevance.GLIB_API_TESTS_BUILD
 
 
 class GTKTestsFactory(TestFactory):
     LayoutTestClass = RunWebKitTestsRedTree
     findModifiedLayoutTests = True
+    changeRelevance = relevance.LAYOUT_TESTS
 
 
 class WPEBuildFactory(BuildFactory):
     branches = [r'main', r'webkit.+']
+    changeRelevance = relevance.GLIB_API_TESTS_BUILD
 
 
 class GTK3GCCBuildFactory(GTKBuildFactory):
     skipUpload = True
+    changeRelevance = relevance.BUILD
 
 
 class WPETestsFactory(TestFactory):
     LayoutTestClass = RunWebKitTestsRedTree
     findModifiedLayoutTests = True
+    changeRelevance = relevance.LAYOUT_TESTS
 
 
 class ServicesFactory(Factory):

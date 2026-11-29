@@ -975,11 +975,20 @@ macro equalityComparisonOp(opcodeName, opcodeStruct, integerComparison)
     llintOpWithReturn(op_%opcodeName%, opcodeStruct, macro (size, get, dispatch, return)
         get(m_rhs, t0)
         get(m_lhs, t2)
-        loadConstantOrVariableInt32(size, t0, t1, .slow)
-        loadConstantOrVariableInt32(size, t2, t0, .slow)
+        loadConstantOrVariable(size, t0, t1)
+        loadConstantOrVariable(size, t2, t0)
+        bqb t0, numberTag, .notBothInt32
+        bqb t1, numberTag, .notBothInt32
+    .compare:
         integerComparison(t0, t1, t0)
         orq ValueFalse, t0
         return(t0)
+
+    .notBothInt32:
+        andq ~1, t0, t2
+        bqneq t2, ValueFalse, .slow
+        andq ~1, t1, t2
+        bqeq t2, ValueFalse, .compare
 
     .slow:
         callSlowPath(_slow_path_%opcodeName%)
@@ -1531,13 +1540,45 @@ llintOpWithReturn(op_typeof_is_undefined, OpTypeofIsUndefined, macro (size, get,
     return(t0)
 end)
 
+macro branchIfTypeofIsNotPlainObject(cell, notObject, function, slow)
+    bbb JSCell::m_type[cell], ObjectType, notObject
+    btbnz JSCell::m_flags[cell], MasqueradesAsUndefined, slow
+    btbz JSCell::m_flags[cell], constexpr OverridesGetCallData, .plainObject
+    bbb JSCell::m_type[cell], JSFunctionType, slow
+    bbbeq JSCell::m_type[cell], InternalFunctionType, function
+    jmp slow
+.plainObject:
+end
+
+llintOpWithReturn(op_typeof_is_object, OpTypeofIsObject, macro (size, get, dispatch, return)
+    get(m_operand, t1)
+    loadConstantOrVariable(size, t1, t0)
+    btqnz t0, notCellMask, .opTypeOfIsObjectIsImm
+    branchIfTypeofIsNotPlainObject(t0, .opTypeOfIsObjectFalse, .opTypeOfIsObjectFalse, .opTypeOfIsObjectSlowCase)
+    move ValueTrue, t0
+    return(t0)
+.opTypeOfIsObjectIsImm:
+    cqeq t0, ValueNull, t0
+    orq ValueFalse, t0
+    return(t0)
+.opTypeOfIsObjectFalse:
+    move ValueFalse, t0
+    return(t0)
+.opTypeOfIsObjectSlowCase:
+    callSlowPath(_slow_path_typeof_is_object)
+    dispatch()
+end)
+
 llintOpWithReturn(op_typeof_is_function, OpTypeofIsFunction, macro (size, get, dispatch, return)
     get(m_operand, t1)
     loadConstantOrVariable(size, t1, t0)
-    btqnz t0, notCellMask, .opTypeOfIsFunctionIsImm
-    bbaeq JSCell::m_type[t0], ObjectType, .opTypeOfIsFunctionSlowCase
-.opTypeOfIsFunctionIsImm:
+    btqnz t0, notCellMask, .opTypeOfIsFunctionFalse
+    branchIfTypeofIsNotPlainObject(t0, .opTypeOfIsFunctionFalse, .opTypeOfIsFunctionTrue, .opTypeOfIsFunctionSlowCase)
+.opTypeOfIsFunctionFalse:
     move ValueFalse, t0
+    return(t0)
+.opTypeOfIsFunctionTrue:
+    move ValueTrue, t0
     return(t0)
 .opTypeOfIsFunctionSlowCase:
     callSlowPath(_slow_path_typeof_is_function)
@@ -2348,13 +2389,22 @@ macro equalityJumpOp(opcodeName, opcodeStruct, integerComparison)
     llintOpWithJump(op_%opcodeName%, opcodeStruct, macro (size, get, jump, dispatch)
         get(m_lhs, t2)
         get(m_rhs, t3)
-        loadConstantOrVariableInt32(size, t2, t0, .slow)
-        loadConstantOrVariableInt32(size, t3, t1, .slow)
+        loadConstantOrVariable(size, t2, t0)
+        loadConstantOrVariable(size, t3, t1)
+        bqb t0, numberTag, .notBothInt32
+        bqb t1, numberTag, .notBothInt32
+    .compare:
         integerComparison(t0, t1, .jumpTarget)
         dispatch()
 
     .jumpTarget:
         jump(m_targetLabel)
+
+    .notBothInt32:
+        andq ~1, t0, t2
+        bqneq t2, ValueFalse, .slow
+        andq ~1, t1, t2
+        bqeq t2, ValueFalse, .compare
 
     .slow:
         callSlowPath(_llint_slow_path_%opcodeName%)

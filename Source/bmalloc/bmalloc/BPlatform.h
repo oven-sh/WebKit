@@ -406,7 +406,10 @@
 #endif
 #endif
 
-/* BENABLE(LIBPAS) is enabling libpas build. But this does not mean we use libpas for bmalloc replacement. */
+/* BENABLE(LIBPAS) builds libpas. It does not mean bmalloc itself is libpas; that is BUSE(LIBPAS).
+   Upstream builds libpas on every 64-bit x86 and ARM target, because its JIT heap is the only one that JSC's
+   ExecutableAllocator has there (WebKit/WebKit@6d626a42f3). Here a build whose bmalloc is mimalloc or the system's
+   malloc has no libpas: ExecutableAllocator keeps MetaAllocator for it (ENABLE(LIBPAS_JIT_HEAP)). */
 #if !defined(BENABLE_LIBPAS)
 #if (!BUSE(MIMALLOC) && !BUSE(SYSTEM_MALLOC)) && BCPU(ADDRESS64) && (BOS(DARWIN) || BOS(WINDOWS) || ((BOS(LINUX) || BOS(FREEBSD)) && (BCPU(X86_64) || BCPU(ARM64))) || BPLATFORM(PLAYSTATION))
 #define BENABLE_LIBPAS 1
@@ -418,13 +421,16 @@
 #endif
 #endif
 
-/* BUSE(LIBPAS) is using libpas for bmalloc replacement. */
 #if !defined(BUSE_LIBPAS)
-#if defined(BENABLE_LIBPAS) && BENABLE_LIBPAS
+#if BENABLE(LIBPAS) && !BUSE(MIMALLOC) && !BUSE(SYSTEM_MALLOC)
 #define BUSE_LIBPAS 1
 #else
 #define BUSE_LIBPAS 0
 #endif
+#endif
+
+#if BUSE(LIBPAS) && !BENABLE(LIBPAS)
+#error "Using libpas for bmalloc requires building libpas"
 #endif
 
 #if BUSE(LIBPAS)

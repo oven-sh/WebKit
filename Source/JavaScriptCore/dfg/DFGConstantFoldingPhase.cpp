@@ -895,7 +895,8 @@ private:
 
             case GetByVal:
             case GetByValMegamorphic: {
-                if (m_graph.child(node, 0).useKind() == ObjectUse && node->arrayMode().type() == Array::Generic) {
+                UseKind baseUseKind = m_graph.child(node, 0).useKind();
+                if ((baseUseKind == ObjectUse || (node->op() == GetByValMegamorphic && baseUseKind == CellUse)) && node->arrayMode().type() == Array::Generic) {
                     AbstractValue& property = m_state.forNode(m_graph.child(node, 1));
                     if (JSValue constant = property.value()) {
                         if (constant.isString()) {
@@ -910,6 +911,14 @@ private:
                                 changed = true;
                                 break;
                             }
+                        } else if (constant.isSymbol() && !asSymbol(constant)->uid().isPrivate()) {
+                            Symbol* symbol = asSymbol(constant);
+                            m_graph.freezeStrong(symbol);
+                            m_graph.identifiers().ensure(&symbol->uid());
+                            m_insertionSet.insertCheck(m_graph, indexInBlock, node);
+                            node->convertToGetByIdMaybeMegamorphic(m_graph, CacheableIdentifier::createFromCell(symbol));
+                            changed = true;
+                            break;
                         }
                     }
                 }

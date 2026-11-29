@@ -128,7 +128,16 @@ std::span<IPC::ReceiverName> RemoteLayerTreeDrawingAreaProxy::messageReceiverNam
 
 void RemoteLayerTreeDrawingAreaProxy::addRemotePageDrawingAreaProxy(RemotePageDrawingAreaProxy& proxy)
 {
-    m_remotePageProcessState.add(proxy.process().coreProcessIdentifier(), ProcessState(proxy.process(), proxy.webPageID()));
+    auto processIdentifier = proxy.process().coreProcessIdentifier();
+    if (m_remoteLayerTreeHost) {
+        RefPtr scrollingCoordinator = page() ? page()->scrollingCoordinatorProxy() : nullptr;
+        if (scrollingCoordinator)
+            scrollingCoordinator->willCommitLayerAndScrollingTrees();
+        m_remoteLayerTreeHost->removeLayersFromProcess(processIdentifier);
+        if (scrollingCoordinator)
+            scrollingCoordinator->didCommitLayerAndScrollingTrees();
+    }
+    m_remotePageProcessState.add(processIdentifier, ProcessState(proxy.process(), proxy.webPageID()));
 }
 
 void RemoteLayerTreeDrawingAreaProxy::removeRemotePageDrawingAreaProxy(RemotePageDrawingAreaProxy& proxy)
@@ -269,7 +278,7 @@ void RemoteLayerTreeDrawingAreaProxy::sendUpdateGeometry()
     });
 }
 
-ProcessState& RemoteLayerTreeDrawingAreaProxy::processStateForConnection(IPC::Connection& connection)
+ProcessState& RemoteLayerTreeDrawingAreaProxy::processStateForConnection(IPC::Connection& connection) LIFETIME_BOUND
 {
     for (auto& [key, value] : m_remotePageProcessState) {
         RefPtr webProcess = WebProcessProxy::processForIdentifier(key);
@@ -291,7 +300,7 @@ void RemoteLayerTreeDrawingAreaProxy::forEachProcessState(NOESCAPE const Functio
     }
 }
 
-const ProcessState& RemoteLayerTreeDrawingAreaProxy::processStateForIdentifier(WebCore::ProcessIdentifier identifier) const
+const ProcessState& RemoteLayerTreeDrawingAreaProxy::processStateForIdentifier(WebCore::ProcessIdentifier identifier) const LIFETIME_BOUND
 {
     if (webProcessProxy().coreProcessIdentifier() == identifier)
         return m_webPageProxyProcessState;

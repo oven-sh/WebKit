@@ -29,11 +29,14 @@
 #include "BlockLayoutState.h"
 #include "FontCascade.h"
 #include "InlineIteratorLineBox.h"
+#include "LayoutContainingBlockChainIterator.h"
+#include "LayoutState.h"
 #include "PlacedFloats.h"
 #include "RenderBlockFlow.h"
 #include "StyleComputedStyle+GettersInlines.h"
 #include "StyleOrphans.h"
 #include "StyleWidows.h"
+#include <wtf/Borrow.h>
 
 namespace WebCore::LayoutIntegration {
 
@@ -53,20 +56,22 @@ NODELETE static LayoutUnit computeFirstLineSnapAdjustment(const InlineDisplay::L
     return lineGrid.paginationOrigin.value_or(LayoutSize { }).height() + firstBaselinePosition - baseline;
 }
 
-std::pair<Vector<LineAdjustment>, std::optional<LayoutRestartLine>> computeAdjustmentsForPagination(const InlineContent& inlineContent, const Layout::PlacedFloats& placedFloats, bool allowLayoutRestart, const Layout::BlockLayoutState& blockLayoutState, RenderBlockFlow& flow)
+std::pair<Vector<LineAdjustment>, std::optional<LayoutRestartLine>> computeAdjustmentsForPagination(const InlineContent& inlineContent, const Layout::PlacedFloats& placedFloats, size_t layoutStartLineIndex, bool allowLayoutRestart, const Layout::BlockLayoutState& blockLayoutState, RenderBlockFlow& flow)
 {
     auto lineCount = inlineContent.displayContent().lines.size();
     Vector<LineAdjustment> adjustments { lineCount };
 
     HashMap<size_t, LayoutUnit> lineFloatBottomMap;
     for (auto& floatBox : placedFloats.list()) {
-        if (!floatBox.layoutBox())
+        auto placedByLine = floatBox.placedByLine();
+        // Only the floats this layout placed: not the ones other blocks placed (inherited ones, ones inside a block in the inline content),
+        // and not the ones on the lines before the first line a partial layout lays out.
+        if (placedByLine ? *placedByLine < layoutStartLineIndex : &Layout::containingBlock(protect(floatBox.layoutBox())) != &placedFloats.blockFormattingContextRoot())
             continue;
 
-        CheckedRef renderer = downcast<RenderBox>(*floatBox.layoutBox()->rendererForIntegration());
+        CheckedRef renderer = downcast<RenderBox>(*floatBox.layoutBox().rendererForIntegration());
         bool isUnsplittable = renderer->isUnsplittableForPagination() || renderer->style().breakInside() == BreakInside::Avoid;
 
-        auto placedByLine = floatBox.placedByLine();
         if (!placedByLine) {
             if (isUnsplittable) {
                 flow.updateMinimumPageHeight(floatBox.marginBoxTop().value(), floatBox.marginBoxSize().height());
@@ -178,6 +183,23 @@ void adjustLinePositionsForPagination(InlineContent& inlineContent, const Vector
             box.moveVertically(offset);
         else
             box.moveHorizontally(offset);
+    }
+}
+
+void adjustFloatPositionsForPagination(Layout::PlacedFloats& placedFloats, Layout::LayoutState& layoutState, const Vector<LineAdjustment>& adjustments, size_t layoutStartLineIndex)
+{
+    Borrow floats = placedFloats.list();
+    for (size_t index = 0; index < floats->size(); ++index) {
+        // A float moves with the line that placed it. The ones an earlier layout placed on the lines before the first line a partial layout
+        // lays out stay where that layout put them.
+        auto line = floats[index].placedByLine();
+        if (!line || *line < layoutStartLineIndex)
+            continue;
+        auto offset = adjustments[*line].offset;
+        if (!offset)
+            continue;
+        layoutState.ensureGeometryForBox(protect(floats[index].layoutBox())).moveVertically(offset);
+        placedFloats.moveOnBlockAxis(index, offset);
     }
 }
 

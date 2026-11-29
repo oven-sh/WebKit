@@ -1702,6 +1702,9 @@ LLINT_SLOW_PATH_DECL(slow_path_put_by_val)
             LLINT_END();
     }
 #endif
+    baseValue.requireObjectCoercible(globalObject);
+    LLINT_CHECK_EXCEPTION();
+
     auto property = subscript.toPropertyKey(globalObject);
     LLINT_CHECK_EXCEPTION();
     PutPropertySlot slot(baseValue, isStrictMode);
@@ -2545,12 +2548,21 @@ LLINT_SLOW_PATH_DECL(slow_path_new_func_exp)
     auto bytecode = pc->as<OpNewFuncExp>();
     JSScope* scope = callFrame->uncheckedR(bytecode.m_scope).Register::scope();
     FunctionExecutable* executable = codeBlock->functionExpr(bytecode.m_functionDecl);
-    JSFunction* function = JSFunction::create(vm, globalObject, executable, scope);
 #if ENABLE(AOT)
-    if (vm.hasCompiledCode())
+    // With compiled code no other tier runs, and the assembly makes the next function of an executable that has made one
+    // (AOT::Interpreter::didCreateFunction()). A body that its wrapper keeps would be asked for here at every call, and
+    // would give the wrapper rare data, with which compiled code calls a function the long way (callEngineFunction()
+    // in AOTStubsCalls.cpp). So the body of a generator or async function is made as before WebKit/WebKit@22542a3def.
+    if (vm.hasCompiledCode()) {
+        JSFunction* function = JSFunction::create(vm, globalObject, executable, scope);
         AOT::Interpreter::didCreateFunction(globalObject, executable, function);
+        LLINT_RETURN(function);
+    }
 #endif
-    LLINT_RETURN(function);
+    if (isGeneratorOrAsyncFunctionBodyParseMode(executable->parseMode()))
+        LLINT_RETURN(JSFunction::createGeneratorBody(vm, globalObject, executable, scope, callFrame->jsCallee()));
+
+    LLINT_RETURN(JSFunction::create(vm, globalObject, executable, scope));
 }
 
 LLINT_SLOW_PATH_DECL(slow_path_new_generator_func_exp)

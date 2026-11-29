@@ -21,8 +21,9 @@
 # OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 # OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
-from . import loadConfig
-from .steps import ResultsDatabase, ResultsDBReportMixin, RunAPITests, RunJavaScriptCoreTests, ValidateChange
+from . import loadConfig, relevance
+from .factories import BuildFactory, macOSBuildOnlyFactory
+from .steps import CheckChangeRelevance, ConfigureBuild, ResultsDatabase, ResultsDBReportMixin, RunAPITests, RunJavaScriptCoreTests, RunWebKitTests, ValidateChange
 import os
 import unittest
 
@@ -70,6 +71,7 @@ class TestExpectedBuildSteps(unittest.TestCase):
         ],
         'GTK-WK2-Tests-EWS': [
             'configure-build',
+            'check-change-relevance',
             'validate-change',
             'configuration',
             'clean-up-git-repo',
@@ -135,6 +137,7 @@ class TestExpectedBuildSteps(unittest.TestCase):
         ],
         'iOS-27-Simulator-WK2-Tests-EWS': [
             'configure-build',
+            'check-change-relevance',
             'validate-change',
             'configuration',
             'clean-up-git-repo',
@@ -161,6 +164,7 @@ class TestExpectedBuildSteps(unittest.TestCase):
         ],
         'iOS-27-Simulator-WPT-WK2-Tests-EWS': [
             'configure-build',
+            'check-change-relevance',
             'validate-change',
             'configuration',
             'clean-up-git-repo',
@@ -252,6 +256,7 @@ class TestExpectedBuildSteps(unittest.TestCase):
         ],
         'macOS-Golden-Gate-Debug-WK2-Tests-EWS': [
             'configure-build',
+            'check-change-relevance',
             'validate-change',
             'configuration',
             'clean-up-git-repo',
@@ -299,6 +304,7 @@ class TestExpectedBuildSteps(unittest.TestCase):
         ],
         'macOS-Sequoia-Release-WK2-Tests-EWS': [
             'configure-build',
+            'check-change-relevance',
             'validate-change',
             'configuration',
             'clean-up-git-repo',
@@ -326,6 +332,7 @@ class TestExpectedBuildSteps(unittest.TestCase):
         ],
         'macOS-Sequoia-Release-Site-Isolation-Tests-EWS': [
             'configure-build',
+            'check-change-relevance',
             'validate-change',
             'configuration',
             'clean-up-git-repo',
@@ -352,6 +359,7 @@ class TestExpectedBuildSteps(unittest.TestCase):
         ],
         'macOS-Sequoia-Release-WK2-Intel-Tests-EWS': [
             'configure-build',
+            'check-change-relevance',
             'validate-change',
             'configuration',
             'clean-up-git-repo',
@@ -431,6 +439,7 @@ class TestExpectedBuildSteps(unittest.TestCase):
         ],
         'macOS-Release-WK2-Stress-Tests-EWS': [
             'configure-build',
+            'check-change-relevance',
             'validate-change',
             'configuration',
             'clean-up-git-repo',
@@ -496,6 +505,7 @@ class TestExpectedBuildSteps(unittest.TestCase):
         ],
         'visionOS-27-Simulator-WK2-Tests-EWS': [
             'configure-build',
+            'check-change-relevance',
             'validate-change',
             'configuration',
             'clean-up-git-repo',
@@ -637,6 +647,7 @@ class TestExpectedBuildSteps(unittest.TestCase):
         ],
         'Win-Tests-EWS': [
             'configure-build',
+            'check-change-relevance',
             'validate-change',
             'configuration',
             'clean-up-git-repo',
@@ -700,6 +711,7 @@ class TestExpectedBuildSteps(unittest.TestCase):
         ],
         'WPE-WK2-Tests-EWS': [
             'configure-build',
+            'check-change-relevance',
             'validate-change',
             'configuration',
             'clean-up-git-repo',
@@ -1075,3 +1087,255 @@ class TestExpectedBuildSteps(unittest.TestCase):
                 self.assertEqual(step.kwargs.get('excludeFeatureBranches', True), expected, msg='%s should %s feature branches' % (
                     builder['name'], 'skip' if expected else 'test',
                 ))
+
+
+class TestLayoutTestQueueRelevance(unittest.TestCase):
+
+    layout_test_queues = [
+        'GTK-WK2-Tests-EWS',
+        'iOS-27-Simulator-WK2-Tests-EWS',
+        'macOS-Golden-Gate-Debug-WK2-Tests-EWS',
+        'macOS-Sequoia-Release-WK2-Tests-EWS',
+        'macOS-Sequoia-Release-WK2-Intel-Tests-EWS',
+        'macOS-Release-WK2-Stress-Tests-EWS',
+        'visionOS-27-Simulator-WK2-Tests-EWS',
+        'Win-Tests-EWS',
+        'WPE-WK2-Tests-EWS',
+    ]
+    wpt_queues = [
+        'iOS-27-Simulator-WPT-WK2-Tests-EWS',
+        'macOS-Sequoia-Release-Site-Isolation-Tests-EWS',
+    ]
+
+    def setUp(self):
+        cwd = os.path.dirname(os.path.abspath(__file__))
+        self.config = {}
+        loadConfig.loadBuilderConfig(self.config, is_test_mode_enabled=True, master_prefix_path=cwd)
+        self.rules = {}
+        for builder in self.config['builders']:
+            for step in builder['factory'].steps:
+                if issubclass(step.step_class, CheckChangeRelevance):
+                    self.rules[builder['name']] = step.args[0]
+
+    def queues_that_run(self, *files):
+        changed_files = '\n'.join(f'+++ {path}' for path in files)
+        return {name for name in self.layout_test_queues + self.wpt_queues if self.rules[name].is_relevant(changed_files)}
+
+    def test_rules(self):
+        for name in self.layout_test_queues:
+            self.assertIs(self.rules[name], relevance.LAYOUT_TESTS, name)
+        for name in self.wpt_queues:
+            self.assertIs(self.rules[name], relevance.WPT_TESTS, name)
+
+    def test_every_layout_test_queue_has_a_rule(self):
+        # The merge queue runs layout tests on every change it lands.
+        for builder in self.config['builders']:
+            if builder['name'] == 'Merge-Queue':
+                continue
+            if any(issubclass(step.step_class, RunWebKitTests) for step in builder['factory'].steps):
+                self.assertIn(builder['name'], self.rules, '%s runs layout tests on every change' % builder['name'])
+
+    def test_api_test_changes_skip_layout_test_queues(self):
+        self.assertEqual(self.queues_that_run('Tools/TestWebKitAPI/Tests/WebKit/Foo.mm', 'Tools/TestWebKitAPI/Tests/WebKit/Foo.html'), set())
+        self.assertEqual(self.queues_that_run('TestExpectations/apitests'), set())
+        self.assertEqual(self.queues_that_run('JSTests/stress/foo.js', 'ManualTests/foo.html', 'WebDriverTests/TestExpectations.json'), set())
+
+    def test_layout_test_changes_skip_wpt_queues(self):
+        self.assertEqual(self.queues_that_run('LayoutTests/fast/dom/foo.html', 'LayoutTests/fast/dom/foo-expected.txt'), set(self.layout_test_queues))
+        self.assertEqual(self.queues_that_run('LayoutTests/platform/ios/fast/dom/foo-expected.txt'), set(self.layout_test_queues))
+        self.assertEqual(self.queues_that_run('LayoutTests/fast/dom/foo.html', 'Tools/TestWebKitAPI/Tests/WebKit/Foo.mm'), set(self.layout_test_queues))
+
+    def test_wpt_changes_run_every_layout_test_queue(self):
+        everything = set(self.layout_test_queues + self.wpt_queues)
+        for path in [
+            'LayoutTests/imported/w3c/web-platform-tests/dom/foo.html',
+            'LayoutTests/imported/w3c/resources/config.json',
+            'LayoutTests/imported/w3c/web-platform-tests/css/css-grid/foo.html',
+            'LayoutTests/resources/testharnessreport.js',
+            'LayoutTests/http/wpt/resources/foo.js',
+            'LayoutTests/TestExpectations',
+            'LayoutTests/tests-options.json',
+            'LayoutTests/platform/ios-wk2/TestExpectations',
+            'LayoutTests/platform/mac-site-isolation/TestExpectations',
+            'LayoutTests/platform/mac/imported/w3c/web-platform-tests/dom/foo-expected.txt',
+            'LayoutTests/platform/ios/http/wpt/foo-expected.txt',
+        ]:
+            self.assertEqual(self.queues_that_run(path), everything, path)
+        self.assertEqual(self.queues_that_run('LayoutTests/fast/dom/foo.html', 'LayoutTests/imported/w3c/web-platform-tests/dom/foo.html'), everything)
+
+    def test_source_and_tooling_changes_run_every_layout_test_queue(self):
+        everything = set(self.layout_test_queues + self.wpt_queues)
+        for path in [
+            'Source/WebCore/dom/Node.cpp',
+            'Tools/WebKitTestRunner/TestController.cpp',
+            'Tools/Scripts/run-webkit-tests',
+            'Tools/Scripts/webkitpy/layout_tests/run_webkit_tests.py',
+            'Tools/Scripts/webkitpy/port/darwin.py',
+            'Tools/Scripts/webkitpy/api_tests/runner.py',
+            'Tools/CISupport/Shared/steps.py',
+            'PerformanceTests/resources/runner.js',
+        ]:
+            self.assertEqual(self.queues_that_run(path), everything, path)
+
+    def test_changes_without_build_inputs_skip_every_layout_test_queue(self):
+        self.assertEqual(self.queues_that_run('docs/porting-webkit.md', 'Tools/CISupport/ews-build/steps.py'), set())
+
+
+class TestQueuesRunningForChanges(unittest.TestCase):
+    API_TEST_EXPECTATIONS = '+++ TestExpectations/apitests'
+    GLIB_API_TEST_EXPECTATIONS = '+++ Tools/TestWebKitAPI/glib/TestExpectations.json'
+
+    def setUp(self):
+        cwd = os.path.dirname(os.path.abspath(__file__))
+        self.config = {}
+        loadConfig.loadBuilderConfig(self.config, is_test_mode_enabled=True, master_prefix_path=cwd)
+        self.builders = {builder['name']: builder for builder in self.config['builders']}
+        self.schedulers = {scheduler.name: scheduler for scheduler in self.config['schedulers']}
+
+    def queues_running(self, *changed_files):
+        # Short names of the queues a pull request runs: the ones scheduled for it, then whatever
+        # the builds that find the change relevant trigger and that find it relevant too.
+        changes = '\n'.join(changed_files).encode()
+        pending = list(self.schedulers['pull_request'].builderNames)
+        running = set()
+        while pending:
+            name = pending.pop()
+            factory = self.builders[name]['factory']
+            if not all(step.args[0].is_relevant(changes) for step in factory.steps if issubclass(step.step_class, CheckChangeRelevance)):
+                continue
+            running.add(name)
+            for scheduler_name in factory.steps[0].kwargs.get('triggers') or []:
+                pending.extend(self.schedulers[scheduler_name].builderNames)
+        return sorted(self.builders[name]['description'] for name in running)
+
+    def test_api_test_expectations(self):
+        # run-api-tests reads them, and only the macOS and iOS simulator queues run it.
+        # Style and WebKitPerl run for every change.
+        expected = ['api-ios-cmake', 'api-mac', 'api-mac-cmake-debug', 'ios-sim-cmake', 'mac', 'mac-cmake-debug', 'style', 'webkitperl']
+        self.assertEqual(self.queues_running(self.API_TEST_EXPECTATIONS), expected)
+        self.assertEqual(self.queues_running(self.API_TEST_EXPECTATIONS, '+++ docs/porting-webkit.md'), expected)
+
+    def test_glib_api_test_expectations(self):
+        # run-gtk-tests and run-wpe-tests read them. Bindings tests run for anything under Tools.
+        expected = ['api-gtk', 'api-wpe', 'bindings', 'gtk', 'style', 'webkitperl', 'wpe']
+        self.assertEqual(self.queues_running(self.GLIB_API_TEST_EXPECTATIONS), expected)
+        self.assertEqual(self.queues_running(self.GLIB_API_TEST_EXPECTATIONS, '+++ docs/porting-webkit.md'), expected)
+
+    def test_both_api_test_expectations(self):
+        self.assertEqual(self.queues_running(self.API_TEST_EXPECTATIONS, self.GLIB_API_TEST_EXPECTATIONS), [
+            'api-gtk', 'api-ios-cmake', 'api-mac', 'api-mac-cmake-debug', 'api-wpe', 'bindings', 'gtk', 'ios-sim-cmake',
+            'mac', 'mac-cmake-debug', 'style', 'webkitperl', 'wpe',
+        ])
+
+    def test_api_test_expectations_with_other_changes(self):
+        for changed_file in ['+++ Source/WebCore/dom/Node.cpp', '+++ LayoutTests/fast/dom/foo.html', '+++ Source/JavaScriptCore/runtime/JSObject.cpp']:
+            expected = self.queues_running(changed_file)
+            self.assertEqual(self.queues_running(self.API_TEST_EXPECTATIONS, changed_file), expected, changed_file)
+            # Bindings tests run for anything under Tools.
+            self.assertEqual(self.queues_running(self.GLIB_API_TEST_EXPECTATIONS, changed_file), sorted(set(expected) | {'bindings'}), changed_file)
+
+    def test_other_expectations(self):
+        build_only = {self.builders[name]['description'] for name in TestBuildQueueChangeRelevance.build_only_queues}
+        self.assertEqual(self.queues_running('+++ LayoutTests/TestExpectations'), self.queues_running('+++ LayoutTests/imported/w3c/web-platform-tests/dom/foo.html'))
+        self.assertEqual(self.queues_running('+++ TestExpectations/platform/mac/apitests'), sorted(set(self.queues_running('+++ Tools/TestWebKitAPI/Tests/WebKit/Foo.mm')) - {'bindings'} - build_only))
+        self.assertEqual(self.queues_running('+++ Tools/TestWebKitAPI/glib/CMakeLists.txt'), self.queues_running('+++ Tools/TestWebKitAPI/Tests/WebKit/Foo.mm'))
+
+    def test_queues_that_run_api_tests_run_for_the_expectations_they_read(self):
+        api_testers = {
+            builder['description'] for builder in self.config['builders']
+            if any(issubclass(step.step_class, RunAPITests) for step in builder['factory'].steps)
+        }
+        running = set(self.queues_running(self.API_TEST_EXPECTATIONS)) | set(self.queues_running(self.GLIB_API_TEST_EXPECTATIONS))
+        self.assertEqual(api_testers - running, set())
+
+
+class TestBuildQueueChangeRelevance(unittest.TestCase):
+    # Build queues that don't trigger any tests have nothing to do with changes that only touch tests.
+    build_only_queues = [
+        'iOS-26-Build-EWS',
+        'watchOS-27-Build-EWS',
+        'watchOS-27-Simulator-Build-EWS',
+        'tvOS-27-Build-EWS',
+        'tvOS-27-Simulator-Build-EWS',
+        'visionOS-27-Build-EWS',
+        'PlayStation-Build-EWS',
+        'GTK-GTK3-GCC-Build-EWS',
+    ]
+
+    # These trigger test queues, so they need to run for changes to tests.
+    build_queues_with_triggers = [
+        'GTK-Build-EWS',
+        'iOS-27-Simulator-Build-EWS',
+        'macOS-Golden-Gate-Debug-Build-EWS',
+        'macOS-Sequoia-Release-Build-EWS',
+        'visionOS-27-Simulator-Build-EWS',
+        'Win-Build-EWS',
+        'WPE-Build-EWS',
+    ]
+
+    test_changes = [
+        '+++ LayoutTests/fast/foo.html',
+        '+++ JSTests/stress/foo.js',
+        '+++ WebDriverTests/TestExpectations.json',
+        '+++ TestExpectations/platform/mac/apitests',
+    ]
+
+    api_test_expectations_changes = [
+        '+++ TestExpectations/apitests',
+        '+++ Tools/TestWebKitAPI/glib/TestExpectations.json',
+    ]
+
+    def setUp(self):
+        cwd = os.path.dirname(os.path.abspath(__file__))
+        config = {}
+        loadConfig.loadBuilderConfig(config, is_test_mode_enabled=True, master_prefix_path=cwd)
+        self.builders = {builder['name']: builder for builder in config['builders']}
+
+    def change_relevance(self, name):
+        rules = [step.args[0] for step in self.builders[name]['factory'].steps if issubclass(step.step_class, CheckChangeRelevance)]
+        self.assertEqual(len(rules), 1, msg='%s should check change relevance once' % name)
+        return rules[0]
+
+    def triggers(self, name):
+        configure_build = [step for step in self.builders[name]['factory'].steps if issubclass(step.step_class, ConfigureBuild)]
+        self.assertEqual(len(configure_build), 1, msg='%s should configure the build once' % name)
+        return configure_build[0].kwargs.get('triggers')
+
+    def test_build_queues_are_known(self):
+        build_queues = [name for name, builder in self.builders.items() if isinstance(builder['factory'], BuildFactory)]
+        self.assertEqual(
+            sorted(name for name in build_queues if not self.triggers(name)),
+            sorted(self.build_only_queues),
+        )
+        self.assertEqual(
+            sorted(name for name in build_queues if self.triggers(name)),
+            sorted(self.build_queues_with_triggers),
+        )
+
+    def test_build_queues_without_triggers_skip_changes_to_tests(self):
+        all_test_changes = self.test_changes + self.api_test_expectations_changes
+        for name in self.build_only_queues:
+            rule = self.change_relevance(name)
+            self.assertIs(rule, relevance.BUILD_ONLY, msg=name)
+            for change in all_test_changes:
+                self.assertFalse(rule.is_relevant(change), msg='%s should skip %s' % (name, change))
+            self.assertFalse(rule.is_relevant('\n'.join(all_test_changes)), msg=name)
+            self.assertTrue(rule.is_relevant('\n'.join(all_test_changes + ['+++ Source/WebCore/dom/Node.cpp'])), msg=name)
+            self.assertTrue(rule.is_relevant('+++ Tools/TestWebKitAPI/Tests/WebKit/Foo.cpp'), msg=name)
+            self.assertFalse(rule.is_relevant('+++ docs/foo.md'), msg=name)
+
+    def test_build_queues_with_triggers_run_for_changes_to_tests(self):
+        build_rules = (relevance.BUILD, relevance.API_TESTS_BUILD, relevance.GLIB_API_TESTS_BUILD)
+        for name in self.build_queues_with_triggers:
+            rule = self.change_relevance(name)
+            self.assertIn(rule, build_rules, msg=name)
+            for change in self.test_changes:
+                self.assertTrue(rule.is_relevant(change), msg='%s should run for %s' % (name, change))
+            self.assertFalse(rule.is_relevant('+++ docs/foo.md'), msg=name)
+
+    def test_build_only_factory_with_triggers_runs_for_changes_to_tests(self):
+        # The factory is called macOSBuildOnlyFactory, but this queue triggers test queues.
+        name = 'macOS-Golden-Gate-Debug-Build-EWS'
+        self.assertIsInstance(self.builders[name]['factory'], macOSBuildOnlyFactory)
+        self.assertTrue(self.triggers(name))
+        self.assertIs(self.change_relevance(name), relevance.API_TESTS_BUILD)

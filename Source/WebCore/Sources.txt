@@ -914,7 +914,6 @@ crypto/CryptoKey.cpp
 crypto/SerializedCryptoKeyWrap.cpp
 crypto/SubtleCrypto.cpp
 crypto/algorithms/CryptoAlgorithmAESCBC.cpp
-crypto/algorithms/CryptoAlgorithmAESCFB.cpp
 crypto/algorithms/CryptoAlgorithmAESCTR.cpp
 crypto/algorithms/CryptoAlgorithmAESGCM.cpp
 crypto/algorithms/CryptoAlgorithmAESKW.cpp
@@ -2691,9 +2690,11 @@ platform/graphics/CornerShapeUtilities.cpp
 platform/graphics/Color.cpp
 platform/graphics/ColorBlending.cpp
 platform/graphics/ColorConversion.cpp
+platform/graphics/ColorGamutMapping.cpp
 platform/graphics/ColorInterpolation.cpp
 platform/graphics/ColorInterpolationMethod.cpp
 platform/graphics/ColorLuminance.cpp
+platform/graphics/ColorMissingComponents.cpp
 platform/graphics/ColorSerialization.cpp
 platform/graphics/ColorSpace.cpp
 platform/graphics/ColorSpaceName.cpp
@@ -3196,6 +3197,8 @@ rendering/paint/OutlinePainter.cpp @header:RenderStyleGetters @cost:6
 rendering/paint/PaintClipPathScope.cpp
 rendering/paint/PaintOrderIterator.cpp @header:RenderStyleGetters @cost:3
 rendering/paint/PaintTextStyle.cpp @header:RenderStyleGetters
+rendering/paint/TableHitTester.cpp
+rendering/paint/TablePainter.cpp @header:RenderStyleGetters @cost:6
 rendering/paint/TextBoxPainter.cpp @header:RenderStyleGetters
 rendering/paint/TextDecorationPainter.cpp @header:RenderStyleGetters
 rendering/paint/TextPainter.cpp @header:RenderStyleGetters
@@ -3524,6 +3527,7 @@ style/values/images/kinds/StyleFreeformGradientImage.cpp
 style/values/images/kinds/StyleGeneratedImage.cpp @header:RenderStyleGetters @cost:6
 style/values/images/kinds/StyleGradientImage.cpp @header:RenderStyleGetters @cost:6
 style/values/images/kinds/StyleImage.cpp
+style/values/images/kinds/StyleImageClientSet.cpp
 style/values/images/kinds/StyleImageSet.cpp
 style/values/images/kinds/StyleInvalidImage.cpp
 style/values/images/kinds/StyleMeshGradientImage.cpp
@@ -3786,6 +3790,7 @@ svg/SVGVKernElement.cpp
 svg/SVGViewElement.cpp
 svg/SVGViewSpec.cpp
 svg/SVGZoomAndPan.cpp
+svg/SpatialMediaFragment.cpp
 svg/animation/SMILTime.cpp
 svg/animation/SMILTimeContainer.cpp
 svg/animation/SVGSMILElement.cpp

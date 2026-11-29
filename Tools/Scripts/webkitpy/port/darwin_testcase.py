@@ -66,6 +66,12 @@ class DarwinTest(port_testcase.PortTestCase):
         self.assertEqual('media', port.group_for_shard(TestShard('something/media', [])))
         self.assertEqual(None, port.group_for_shard(TestShard('fast/something', [])))
 
+    def test_sharding_groups_api_tests(self):
+        port = self.make_port()
+        self.assertEqual('media', port.group_for_shard('TestWebKitAPI.MediaLoading', suite='api-tests'))
+        self.assertEqual('media', port.group_for_shard('TestWebKitAPI.WebAudio', suite='api-tests'))
+        self.assertEqual(None, port.group_for_shard('TestWebKitAPI.SiteIsolation', suite='api-tests'))
+
     def test_default_timeout_ms(self):
         super(DarwinTest, self).test_default_timeout_ms()
         self.assertEqual(self.make_port(options=MockOptions(guard_malloc=True)).default_timeout_ms(), 350000)
@@ -136,6 +142,24 @@ class DarwinTest(port_testcase.PortTestCase):
 
         self.assertIsNone(port.is_test_blocklisted('TestIPC.Unlisted'))
         self.assertEqual(port.filter_api_tests_by_blocklist(['TestIPC.Gated', 'TestIPC.Unlisted']), (['TestIPC.Unlisted'], ['TestIPC.Gated']))
+
+    def test_api_test_blocklist_swift_testing_entries(self):
+        port = self.make_port()
+        blocklist_path = os.path.join(os.path.dirname(darwin_module.__file__), '..', 'api_tests', 'blocklist.txt')
+        port._filesystem.write_text_file(blocklist_path, '\n'.join([
+            'TestWebKitAPI.Outer/Inner',
+            'TestWebKitAPI.SwiftSuite',
+            'TestWebKitAPI.SwiftTests/blocked()',
+            '',
+        ]))
+
+        self.assertTrue(port.is_test_blocklisted('TestWebKitAPI.SwiftSuite/works()'))
+        self.assertTrue(port.is_test_blocklisted('TestWebKitAPI.SwiftSuite/works(argument:)'))
+        self.assertTrue(port.is_test_blocklisted('TestWebKitAPI.Outer/Inner/works()'))
+        self.assertTrue(port.is_test_blocklisted('TestWebKitAPI.SwiftTests/blocked()'))
+        self.assertFalse(port.is_test_blocklisted('TestWebKitAPI.SwiftTests/works()'))
+        self.assertFalse(port.is_test_blocklisted('TestWebKitAPI.Outer/works()'))
+        self.assertFalse(port.is_test_blocklisted('TestWebKitAPI.OtherSwiftSuite/works()'))
 
     def assert_name(self, port_name, os_version_string, expected):
         host = MockSystemHost(os_name=self.os_name, os_version=VersionNameMap.map().from_name(os_version_string)[1])
