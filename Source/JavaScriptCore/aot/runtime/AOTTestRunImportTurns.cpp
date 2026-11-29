@@ -607,7 +607,7 @@ void Modules::updateRetainedImportNamespaces(ModuleID module)
         return;
     JSObject* namespaceHeld = isChangedByImport ? namespaceIfCreated(module, ModulePhase::Evaluation) : nullptr;
     for (MockedImport& call : m_mockedImports.values()) {
-        if (call.module != module)
+        if (call.module != module || call.keepsEndedMock)
             continue;
         if (!isChangedByImport) {
             if (call.namespaceBeforeImportChangedMock)
@@ -645,7 +645,7 @@ void Modules::advanceMockedImportsThrough(unsigned serial)
         MockedImport& call = found->value;
         scheduleImportBinding(call.promise.get());
         auto deed = m_lastDeedsOnMocksUnderCallsOfImport.find(fileOf(call.module));
-        if (deed == m_lastDeedsOnMocksUnderCallsOfImport.end() || call.serial > deed->value.lastCallInFrontOfIt)
+        if (deed == m_lastDeedsOnMocksUnderCallsOfImport.end() || call.serial > deed->value.lastCallInFrontOfIt || call.keepsEndedMock)
             continue;
         if (call.namespaceBeforeImportChangedMock) {
             call.namespaceBeforeImportChangedMock.clear();
@@ -707,6 +707,31 @@ void Modules::keepMockForPendingImports(ModuleID module, MockChange change)
     }
 }
 
+// Nothing that the module ran comes back when the mock ends.
+void Modules::keepEndingMockForImportsInFlight(ModuleID module)
+{
+    if (m_mockedImports.isEmpty()) [[likely]]
+        return;
+    ModuleID mocked = moduleWithExportsOf(module);
+    JSObject* mock = activeMock(mocked);
+    if (!mock || hasIntactOriginal(module) || displacedRecord(module) || isPatchedByMock(module))
+        return;
+    ModuleNamespace* view = nullptr;
+    for (MockedImport& call : m_mockedImports.values()) {
+        if (call.module != mocked || call.keepsEndedMock)
+            continue;
+        call.keepsEndedMock = true;
+        if (call.namespaceBeforeImportChangedMock)
+            continue;
+        if (!view) {
+            view = ModuleNamespace::create(*m_instance.vm, namespaceStructure(true), mocked, ModulePhase::Evaluation, { });
+            view->setMockOfView(*m_instance.vm, mock);
+        }
+        call.namespaceBeforeImportChangedMock.set(*m_instance.vm, view);
+        ++m_retainedImportNamespaceCount;
+    }
+}
+
 static JSC_DECLARE_HOST_FUNCTION(importBindingJob);
 
 JSC_DEFINE_HOST_FUNCTION(importBindingJob, (JSGlobalObject* realm, CallFrame* callFrame))
@@ -745,8 +770,12 @@ void Modules::clearRetainedImportNamespaces()
     if (!m_retainedImportNamespaceCount)
         return;
     m_retainedImportNamespaceCount = 0;
-    for (MockedImport& call : m_mockedImports.values())
-        call.namespaceBeforeImportChangedMock.clear();
+    for (MockedImport& call : m_mockedImports.values()) {
+        if (!call.keepsEndedMock)
+            call.namespaceBeforeImportChangedMock.clear();
+        else if (call.namespaceBeforeImportChangedMock)
+            ++m_retainedImportNamespaceCount;
+    }
 }
 
 JSObject* Modules::takeRetainedImportNamespace(JSPromise* importPromise)

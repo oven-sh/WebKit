@@ -2012,6 +2012,7 @@ public:
     void noteDeedOnMockUnderCallsOfImportSlow(ModuleID, DeedOnMock);
     enum class MockChange : bool { Removed, Replaced };
     void keepMockForPendingImports(ModuleID, MockChange);
+    void keepEndingMockForImportsInFlight(ModuleID);
     void scheduleImportBinding(JSPromise*);
     void didBindImportToMock(JSPromise*);
     void advanceMockedImportsThrough(unsigned serial);
@@ -3505,6 +3506,7 @@ private:
         unsigned serial { 0 };
         bool isBoundToMock { false };
         bool hasProvisionalView { false };
+        bool keepsEndedMock { false };
     };
     UncheckedKeyHashMap<JSPromise*, MockedImport> m_mockedImports;
     unsigned m_retainedImportNamespaceCount { 0 };

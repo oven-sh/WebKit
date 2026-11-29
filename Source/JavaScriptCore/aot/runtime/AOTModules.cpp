@@ -9994,6 +9994,7 @@ void didRemoveMock(JSGlobalObject* realm, ModuleID module, RetainedOriginalPolic
         modules->noteRestoredModule(module);
     modules->discardDetachedLoadErrorsReaching(module);
     modules->keepMockForPendingImports(module, Modules::MockChange::Removed);
+    modules->keepEndingMockForImportsInFlight(module);
     modules->noteDeedOnMockUnderCallsOfImport(module, Modules::DeedOnMock::Ends);
     modules->forgetLinksInRefusedLoadsThatCameTo(module);
     if (original == RetainedOriginalPolicy::DiscardWithMock && modules->isPatchedByMock(module))
