@@ -501,6 +501,46 @@ void Modules::resetEntryPointEvaluation(ModuleID module)
     makeESModuleReadyToRunAgain(module);
 }
 
+// The entry of the test file that `bun test` is loading stays until that load ends.
+bool Modules::isTestFileOutOfRequireCache(ModuleID file) const
+{
+    if (!m_testFilesOutOfRequireCache.get(file.index()))
+        return false;
+    if (status(file) == ModuleStatus::Evaluated || status(file) == ModuleStatus::Failed)
+        return true;
+    return m_startMoments.getOptional(file).value_or(0) < m_instance.vm->aotState().momentOfTestFile;
+}
+
+// Only for a file that has required the mocked one since it last ran.
+void Modules::takeTestFileOutOfRequireCache(ModuleID testFile, ModuleID required)
+{
+    if (data(testFile).kind != ModuleKind::CommonJs || !isStartedByHost(testFile) || m_filesStashedByMock.get(fileOf(required).index()))
+        return;
+    // A test file that has not required the mocked one since it began to run again stays, and so do the files that require it.
+    if (ModuleID file = fileOf(required); data(file).kind == ModuleKind::CommonJs && isStartedByHost(file) && !m_testFilesOutOfRequireCache.get(file.index()))
+        return;
+    uint64_t pair = (static_cast<uint64_t>(testFile.index()) + 1) << 32 | fileOf(required).index();
+    if (!m_recordedRequires.contains(pair) && !m_recordedRequires.contains(1ull << 63 | pair))
+        return;
+    m_testFilesOutOfRequireCache.set(testFile.index());
+    takeRequirersOutOfRequireCache(testFile);
+}
+
+// When a mock ends, `bun test` takes the entry of the mocked file out of require.cache, together with the entry of the file that required it first, and so on.
+void Modules::takeRequirersOutOfRequireCache(ModuleID mocked)
+{
+    BitVector isSeen;
+    ModuleID file = fileOf(mocked);
+    while (!isSeen.set(file.index())) {
+        ModuleID requirer = m_entryParents.getOptional(file).value_or(ModuleID());
+        if (!requirer)
+            return;
+        file = fileOf(requirer);
+        if (data(file).kind == ModuleKind::CommonJs && isStartedByHost(file))
+            m_testFilesOutOfRequireCache.set(file.index());
+    }
+}
+
 // Whoever loads a test file that `bun test` has evicted runs it again.
 void Modules::resetEvictedTestFiles()
 {
@@ -3555,6 +3595,8 @@ bool Modules::tryKeepOriginalIntact(ModuleID module, bool onlyIfLoadedInPreload,
     auto laid = m_mocksWithIntactOriginal.set(module, MockWithIntactOriginal { momentOfFirstMockInTestFile(module), state.momentOfTestFile });
     laid.iterator->value.momentThisWasLaid = ++state.momentOfLoads;
     laid.iterator->value.wasLoadedByTestFile = isOfThisTestFile;
+    if (isFile && isOfThisTestFile)
+        m_filesStashedByMock.set(module.index());
     laid.iterator->value.wasInstalledAfterFailure = hasFailed;
     if (hasFailed)
         m_modulesOnceMockedAfterFailure.set(module.index());
@@ -9463,6 +9505,12 @@ bool isDisplacedByMock(JSGlobalObject* realm, ModuleID module)
     return modules && modules->isDisplacedByMock(module);
 }
 
+bool isTestFileOutOfRequireCache(JSGlobalObject* realm, ModuleID file)
+{
+    Modules* modules = modulesOf(realm);
+    return modules && modules->isTestFileOutOfRequireCache(file);
+}
+
 void didEvictTestFile(JSGlobalObject* realm, ModuleID file)
 {
     if (Modules* modules = modulesOf(realm))
@@ -10120,6 +10168,9 @@ void didRemoveMock(JSGlobalObject* realm, ModuleID module, RetainedOriginalPolic
             modules->oweToEvaluatedImporters(module);
     });
     modules->noteMockEnd(module);
+    // A mock that was never loaded has nothing under the key, and its end evicts nobody.
+    if ((modules->activeMock(module) && !modules->hasRemovedMock(module)) || (modules->isPatchedByMock(module) && !modules->isStashedByMock(module)))
+        modules->takeRequirersOutOfRequireCache(module);
     modules->restoreReleasedPatch(module);
     RETURN_IF_EXCEPTION(scope, void());
     modules->forgetUnchangedFilesAbove(module);

@@ -287,8 +287,11 @@ bool Modules::releaseImportersOf(ModuleID mocked, ReleasedImporters which, std::
             }
         };
         auto evictTestFile = [&](ModuleID testFile) {
-            if (!(asImported.quickGet(imported) && keepsImportersOfTestFile && wasFileLoadedByTest(testFile)))
+            if (!(asImported.quickGet(imported) && keepsImportersOfTestFile && wasFileLoadedByTest(testFile))) {
                 m_evictedTestFiles.set(testFile.index());
+                if (which == ReleasedImporters::All && !activeMock(fileOf(mocked)))
+                    takeTestFileOutOfRequireCache(testFile, ModuleID(imported));
+            }
         };
         if (auto parent = m_entryParents.getOptional(ModuleID(imported)); parent && *parent && isStartedByHost(*parent))
             evictTestFile(*parent);

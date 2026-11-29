@@ -951,6 +951,7 @@ void Modules::discardFailedEvaluation(ModuleID file)
         loaded->synchronousLoadCountAtStart = std::nullopt;
         loaded->hasStaleFirstRequire = true;
     }
+    m_testFilesOutOfRequireCache.clear(file.index());
     forgetWhatFileRequired(file);
     if (WaysToModule* ways = waysToIfRecorded(file))
         ways->firstRequirer = std::nullopt;
@@ -1162,6 +1163,8 @@ bool Modules::beginModuleInRecord(ModuleID module)
     }
     if (m_requirersThatRunAgain.clear(module.index())) [[unlikely]]
         tellOfKeptRun(module);
+    if (!m_testFilesOutOfRequireCache.isEmpty()) [[unlikely]]
+        m_testFilesOutOfRequireCache.clear(fileOf(module).index());
     if (!m_mockedFilesWithReleasedRequirers.isEmpty()) [[unlikely]] {
         if (auto released = m_mockedFilesWithReleasedRequirers.find(module); released != m_mockedFilesWithReleasedRequirers.end() && released->value && !isOnCycleOfLoads(module))
             released->value = false;
@@ -6200,6 +6203,10 @@ void Modules::recordRequire(ModuleID target, ModuleID referrer, bool isFromCreat
         tellIfMockedFileWasKept(target);
     if (resolver == RequireResolver::CompiledCode && mayRecordRequireEdges(target) && recordsRequireEdges(referrer) && (!staleRequirerObject || requirerIndex(referrer) != referrer.index())) [[unlikely]]
         noteRequireEdge(target, referrer);
+    if (!m_filesStashedByMock.isEmpty()) [[unlikely]]
+        m_filesStashedByMock.clear(fileOf(target).index());
+    if (!m_testFilesOutOfRequireCache.isEmpty() && status(target) <= ModuleStatus::Linked) [[unlikely]]
+        m_testFilesOutOfRequireCache.clear(fileOf(target).index());
     if (!isCommonJSFile)
         markNamespaceAsRequired(target);
     if (!m_showsWaysBetweenModuleObjects || !(isFileOfProgram(target) || targetData.kind == ModuleKind::Data))
@@ -6495,6 +6502,7 @@ bool Modules::delegatesToStartingHost(ModuleID module)
     if (m_hasBegunTestFile)
         m_startMoments.set(fileOf(module), m_instance.vm->aotState().momentOfLoads);
         m_evictedTestFiles.clear(fileOf(module).index());
+    m_testFilesOutOfRequireCache.clear(fileOf(module).index());
     // An earlier test file may have written this one.
     if (isTestRun() && isChangedOnDisk(fileOf(module))) [[unlikely]]
         delegateToHostUnlessEvaluated(fileOf(module));

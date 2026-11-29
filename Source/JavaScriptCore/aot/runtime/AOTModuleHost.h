@@ -526,6 +526,7 @@ JS_EXPORT_PRIVATE bool isDisplacedByMock(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE AbstractModuleRecord* originalModuleRecord(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE void didBeginTestFile(JSGlobalObject*);
 JS_EXPORT_PRIVATE bool hasBegunTestFile(JSGlobalObject*);
+JS_EXPORT_PRIVATE bool isTestFileOutOfRequireCache(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE void didEvictTestFile(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE bool didEndMocksOfTestFile(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE void releaseEndedTestFiles(JSGlobalObject*);

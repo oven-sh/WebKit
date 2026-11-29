@@ -284,6 +284,7 @@ public:
         m_restoredModules.clearAll();
         m_entriesOwnedByTestFile.clearAll();
         m_entriesRemovedForMock.clearAll();
+        m_filesStashedByMock.clearAll();
         noteLoadsOfEndedTestFile();
         m_modulesWithOrphanedFetch.clearAll();
         m_mocksCalledInTestFile.clearAll();
@@ -1068,6 +1069,10 @@ public:
     std::optional<ModuleID> retainedEntryParent(ModuleID target);
     BitVector transitiveImportersOf(std::span<const ModuleID> files);
     bool wasEvictedFromRequireCache(ModuleID testFile);
+    void takeRequirersOutOfRequireCache(ModuleID mocked);
+    bool isTestFileOutOfRequireCache(ModuleID file) const;
+    void takeTestFileOutOfRequireCache(ModuleID testFile, ModuleID required);
+    bool isStashedByMock(ModuleID module) const { return m_filesStashedByMock.get(fileOf(module).index()); }
     void noteMockEnd(ModuleID);
     BitVector transitiveImportersOf(ModuleID file) { return transitiveImportersOf(std::span(&file, 1)); }
     bool importsStatically(ModuleID importer, ModuleID imported) const;
@@ -3251,6 +3256,9 @@ private:
     Vector<ModuleID, 2> m_rootsWhoseFactoriesAreCalled;
     std::optional<ModuleID> m_lastSweptRoot;
     BitVector m_modulesPendingAfterSweep;
+    BitVector m_testFilesOutOfRequireCache;
+    // Files of the test file that is being run whose original a mock has stashed, and that nobody has required since then.
+    BitVector m_filesStashedByMock;
     std::optional<ModuleID> m_originalBeingEvaluated;
     bool needsOriginalBeforeFactory(ModuleID mocked) const { return m_modulesWithPendingMock.get(mocked.index()) && m_mocksRetriedAfterFailure.get(mocked.index()); }
     bool sweepAheadOfFactories(ModuleID root);
