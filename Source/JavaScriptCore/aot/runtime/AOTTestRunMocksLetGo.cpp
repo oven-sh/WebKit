@@ -562,6 +562,12 @@ void Modules::noteMockEnd(ModuleID mocked)
 {
     if (m_hasBegunTestFile && (activeMock(mocked) || isPatchedByMock(mocked) || hasMockOfLibraryModule(mocked)))
         m_mockEndMoments.set(mocked, ++m_instance.vm->aotState().momentOfLoads);
+    else if (m_hasBegunTestFile && isEvicted(mocked)) [[unlikely]] {
+        if (auto testFiles = m_testFilesRequiringESModules.find(mocked); testFiles != m_testFilesRequiringESModules.end()) {
+            for (ModuleID testFile : testFiles->value)
+                didEvictTestFile(testFile);
+        }
+    }
 }
 
 bool Modules::wasEvictedFromRequireCache(ModuleID file)
