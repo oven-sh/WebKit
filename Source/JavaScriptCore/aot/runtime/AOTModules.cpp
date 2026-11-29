@@ -476,9 +476,11 @@ void Modules::resetEntryPointEvaluation(ModuleID module)
     if (moduleData.kind == ModuleKind::CommonJs && current == ModuleStatus::Evaluated && !wasEvictedFromRequireCache(module))
         return;
     if (moduleData.runsAgainAfterThrow()) {
-        if (ModuleID facade = moduleWithExportsOf(module); facade != module)
+        ModuleID facade = moduleWithExportsOf(module);
+        bool capturesAgain = facade != module && data(facade).capturesExportsBehindEvaluation() && didCaptureExports(facade);
+        if (facade != module)
             releaseExportsOfLoad(facade);
-        for (ModuleID each : { moduleWithExportsOf(module), module }) {
+        for (ModuleID each : { facade, module }) {
             if (ModuleRecord* record = m_records.get(each)) {
                 loader()->removeEntriesForRecord(record);
                 takeOutRecord(each);
@@ -486,6 +488,10 @@ void Modules::resetEntryPointEvaluation(ModuleID module)
             setStoredStatus(each, StoredModuleStatus::Linked);
         }
         discardFailedEvaluation(module);
+        if (capturesAgain) {
+            unsettleForLinks(facade);
+            captureExportsBehindEvaluation(facade);
+        }
         return;
     }
     if (!m_instance.program->runsEntryPointsAgain() || !moduleData.isESModuleOfProgram())
