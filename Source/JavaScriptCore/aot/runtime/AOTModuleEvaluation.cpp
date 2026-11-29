@@ -856,11 +856,6 @@ void Modules::detachFailedModuleObject(ModuleID file)
 void Modules::forgetWhatFileRequired(ModuleID file)
 {
     if (WaysToModule* ways = waysToIfRecorded(file)) {
-        if (!m_discardedModuleObjects.isEmpty()) [[unlikely]] {
-            Locker locker { m_state.caches->lock() };
-            for (unsigned place = 0; place < ways->requiredModules.size(); ++place)
-                m_discardedModuleObjects.remove(placeOfChild(file, place));
-        }
         ways->requiredModules.clear();
         ways->numberOfChildrenShown = 0;
     }
@@ -5976,13 +5971,6 @@ JSObject* Modules::moduleObjectMadeByRequire(ModuleID module, ModuleObjectCreato
     }
     if (JSObject* made = ensureLoaded(module).moduleObjectFromRequire)
         return made;
-    RELEASE_AND_RETURN(scope, createModuleObjectFromRequire(module, answered, creator));
-}
-
-JSObject* Modules::createModuleObjectFromRequire(ModuleID module, JSValue answered, ModuleObjectCreator creator)
-{
-    VM& vm = *m_instance.vm;
-    auto scope = DECLARE_THROW_SCOPE(vm);
     OptionSet<ModuleObjectTrait> traits { ModuleObjectTrait::IsNotCommonJSModule };
     bool answersNamespace = data(module).kind == ModuleKind::SourceText || (data(module).kind == ModuleKind::Data && dynamicDowncast<ModuleNamespace>(answered));
     bool isCreatedByRequireCache = creator == ModuleObjectCreator::RequireCache && !isInRequireMap(module);
@@ -6263,10 +6251,8 @@ void Modules::recordRequire(ModuleID target, ModuleID referrer, bool isFromCreat
         findWhetherExportsVariableIsTakenOffModuleObject(referrer);
         lookForMainCommonJSModule();
         LoadedModule* required = loadedIfExists(target);
-        if (firstRequirerOf(target) || (required && (required->firstUncompiledRequirer || (required->isCreatedByRequireCache && required->moduleObjectFromRequire))) || (isCommonJSFile && isEntryOfLoader(target)))
+        if (firstRequirerOf(target) || (required && (required->firstUncompiledRequirer || (required->isCreatedByRequireCache && required->moduleObjectFromRequire))) || (isCommonJSFile && wasRequestedByLoader(target)))
             return;
-        if (required)
-            required->hasLostModuleObjectOfMock = false;
         ensureWaysTo(target).firstRequirer = referrer;
         bool isListed = required && std::exchange(required->hasStaleFirstRequire, false) && filesFirstRequiredBy(referrer).contains(target);
         if (!isListed) {
@@ -6281,20 +6267,16 @@ void Modules::recordRequire(ModuleID target, ModuleID referrer, bool isFromCreat
         return;
     }
     switch (recorded.iterator->value) {
+    case RecordedRequire::BegunFirstESModuleRequire:
+        if (status(target) == ModuleStatus::Failed)
+            return;
+        recorded.iterator->value = RecordedRequire::ReturnedAndNotListed;
+        if (!m_isMainCommonJSModuleDecided)
+            decideMainCommonJSModule(std::nullopt);
+        return;
     case RecordedRequire::ReturnedAndNotListed:
         recorded.iterator->value = isEvicted(target) ? RecordedRequire::BegunForEvictedModule : RecordedRequire::Begun;
         return;
-    case RecordedRequire::BegunFirstESModuleRequire:
-        // Only the first require() of an ES module itself lists no child: what a mock answers is listed at once.
-        if (!activeMock(target)) {
-            if (status(target) == ModuleStatus::Failed)
-                return;
-            recorded.iterator->value = RecordedRequire::ReturnedAndNotListed;
-            if (!m_isMainCommonJSModuleDecided)
-                decideMainCommonJSModule(std::nullopt);
-            return;
-        }
-        [[fallthrough]];
     case RecordedRequire::Begun:
     case RecordedRequire::BegunForEvictedModule: {
         if (status(target) == ModuleStatus::Failed && !isListedBeforeItHasRun(target))
@@ -6364,7 +6346,7 @@ void Modules::recordRequireFromUncompiledCode(ModuleID target, JSObject* require
         return;
     lookForMainCommonJSModule();
     LoadedModule& required = ensureLoaded(target);
-    if (firstRequirerOf(target) || required.firstUncompiledRequirer || (required.isCreatedByRequireCache && required.moduleObjectFromRequire) || (isCommonJSFile && isEntryOfLoader(target)))
+    if (firstRequirerOf(target) || required.firstUncompiledRequirer || (required.isCreatedByRequireCache && required.moduleObjectFromRequire) || (isCommonJSFile && wasRequestedByLoader(target)))
         return;
     required.firstUncompiledRequirer.set(*this, requirerModuleObject);
     if (!m_isMainCommonJSModuleDecided)
@@ -6396,13 +6378,6 @@ bool Modules::wasRequestedByLoader(ModuleID file)
     if (wasRequested)
         m_filesRequestedByLoader.set(file.index());
     return wasRequested;
-}
-
-// The entry of a file whose mock ended belongs to whoever asks next, though the file counts as loaded.
-bool Modules::isEntryOfLoader(ModuleID file)
-{
-    LoadedModule* loaded = loadedIfExists(file);
-    return loaded && loaded->hasLostModuleObjectOfMock ? m_filesRequestedByLoader.get(file.index()) : wasRequestedByLoader(file);
 }
 
 bool Modules::wasRequestedByLoad(EagerLoad& load, ModuleID file)
@@ -6467,7 +6442,6 @@ void Modules::discardModuleObject(ModuleID file)
     loaded->idOfStructureOfModuleObjectLastLookedAt = StructureID();
     loaded->isExportsVariableTakenOffModuleObject = false;
     loaded->isOrderOfStoreAndDeedUnknown = false;
-    loaded->hasLostModuleObjectOfMock = false;
     loaded->requireFunction.set(*this, JSValue());
 }
 
@@ -6595,12 +6569,6 @@ bool Modules::forEachNewChild(ModuleID module, const ScopedLambda<void(JSObject*
     while (ways->numberOfChildrenShown < ways->requiredModules.size()) {
         unsigned place = ways->numberOfChildrenShown;
         ModuleID child = ways->requiredModules[place];
-        if (JSObject* discarded = m_discardedModuleObjects.isEmpty() ? nullptr : m_discardedModuleObjects.get(placeOfChild(module, place))) [[unlikely]] {
-            ways->numberOfChildrenShown = place + 1;
-            functor(discarded);
-            RETURN_IF_EXCEPTION(scope, true);
-            continue;
-        }
         bool isLoaded = status(child) > ModuleStatus::Linked || activeMock(child);
         if (data(child).isESModuleOfProgram() && (!isLoaded || (!moduleObjectIfCreated(child) && !hidesModuleObject(child) && wouldRequireLoad(child)))) {
             ways->numberOfChildrenShown = place + 1;
@@ -6615,82 +6583,6 @@ bool Modules::forEachNewChild(ModuleID module, const ScopedLambda<void(JSObject*
         RETURN_IF_EXCEPTION(scope, true);
     }
     return true;
-}
-
-// The module object of a mock ends with the mock. Whoever requires the file next is the parent of the next object, which is a child of its own.
-void Modules::discardModuleObjectOfMock(ModuleID file)
-{
-    LoadedModule* loaded = loadedIfExists(file);
-    if (!m_showsWaysBetweenModuleObjects || !loaded || hidesModuleObject(file))
-        return;
-    bool isCommonJSFile = data(file).kind == ModuleKind::CommonJs;
-    if (isCommonJSFile && (loaded->isAnsweredWithNamespace || loaded->exportsOfOriginalBesideMock || wasOriginalEvaluated(file) || isBeingEvaluated(file) || m_originalsBeingEvaluated.get(file.index())))
-        return;
-    auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
-    JSObject* moduleObject = moduleObjectIfCreated(file);
-    Vector<uint64_t, 4> recordedRequires;
-    if (auto keys = recordedRequireIndex().byTarget.find(file.index()); keys != recordedRequireIndex().byTarget.end()) {
-        for (uint64_t key : keys->value)
-            recordedRequires.append(key);
-    }
-    std::optional<ModuleID> requirerInFlight;
-    for (uint64_t key : recordedRequires) {
-        constexpr uint64_t isOfStaleRequirer = 1ull << 62;
-        constexpr uint64_t isOfCreatedRequire = 1ull << 63;
-        if (key & (isOfStaleRequirer | isOfCreatedRequire))
-            continue;
-        ModuleID requirer(static_cast<uint32_t>(key >> 32) - 1);
-        if (WaysToModule* ways = waysToIfRecorded(requirer)) {
-            for (unsigned place = ways->numberOfChildrenShown; place < ways->requiredModules.size(); ++place) {
-                if (ways->requiredModules[place] != file || m_discardedModuleObjects.contains(placeOfChild(requirer, place)))
-                    continue;
-                if (!moduleObject) {
-                    moduleObject = isCommonJSFile ? this->moduleObject(file) : loaded->requiredValue ? createModuleObjectFromRequire(file, loaded->requiredValue, ModuleObjectCreator::Require) : nullptr;
-                    RETURN_IF_EXCEPTION(scope, void());
-                    if (!moduleObject)
-                        return;
-                }
-                {
-                    Locker locker { m_state.caches->lock() };
-                    m_discardedModuleObjects.add(placeOfChild(requirer, place), moduleObject);
-                }
-                m_storedReferences.recordAll();
-            }
-        }
-        auto recorded = m_recordedRequires.find(key);
-        if (recorded == m_recordedRequires.end())
-            continue;
-        switch (recorded->value) {
-        case RecordedRequire::Begun:
-        case RecordedRequire::BegunForEvictedModule:
-        case RecordedRequire::BegunFirstESModuleRequire:
-        case RecordedRequire::BegunAgain:
-            requirerInFlight = requirer;
-            recorded->value = data(file).kind == ModuleKind::SourceText ? RecordedRequire::BegunFirstESModuleRequire : RecordedRequire::Begun;
-            break;
-        case RecordedRequire::Returned:
-        case RecordedRequire::ReturnedAndNotListed:
-            m_recordedRequires.remove(recorded);
-            m_recordedRequireIndex = nullptr;
-            break;
-        }
-    }
-    if (moduleObject && host().didDiscardModuleEvaluation) {
-        host().didDiscardModuleEvaluation(m_instance.globalObject, moduleObject, true);
-        RETURN_IF_EXCEPTION(scope, void());
-    }
-    if (isCommonJSFile) {
-        if (moduleObject)
-            discardModuleObject(file);
-        loaded->hasLostModuleObjectOfMock = true;
-    } else {
-        loaded->moduleObjectFromRequire.set(*this, nullptr);
-        loaded->exportsGivenToObjectMadeByRequire.set(*this, JSValue());
-    }
-    loaded->firstUncompiledRequirer.set(*this, nullptr);
-    loaded->hasStaleFirstRequire = true;
-    if (WaysToModule* ways = waysToIfRecorded(file))
-        ways->firstRequirer = requirerInFlight;
 }
 
 void Modules::clearNewChildren(ModuleID module)
