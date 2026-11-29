@@ -480,6 +480,8 @@ void Modules::resetEntryPointEvaluation(ModuleID module)
         bool capturesAgain = facade != module && data(facade).capturesExportsBehindEvaluation() && didCaptureExports(facade);
         if (facade != module)
             releaseExportsOfLoad(facade);
+        else if (moduleData.kind == ModuleKind::CommonJs)
+            forgetCapturedExports(module);
         for (ModuleID each : { facade, module }) {
             if (ModuleRecord* record = m_records.get(each)) {
                 loader()->removeEntriesForRecord(record);
