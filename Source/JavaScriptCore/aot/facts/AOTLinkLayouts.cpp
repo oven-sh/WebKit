@@ -1414,6 +1414,16 @@ bool LinkFlow::holdsOnlyPlainRecords(const LinkType& type) const
     return areRecords;
 }
 
+bool LinkFlow::mayHoldAccessorUnder(LayoutID layout, PropertyKeyID key) const
+{
+    std::optional<FieldReference> field = findField(program, layout, key);
+    if (layoutsGivenAccessorsByDescriptorsInSight.get(layout.index()) || (field && fieldsGivenAccessorsByDescriptorsInSight.get(m_firstFieldOfLayout[field->layout.index()] + field->field)))
+        return true;
+    return layoutsWithKnownAccessors.get(layout.index()) && std::ranges::any_of(accessorsLaidInFields, [&](const AccessorLaidInField& laid) {
+        return laid.appendedKey ? laid.field.layout == layout && laid.appendedKey == key : field && laid.field.layout == field->layout && laid.field.field == field->field;
+    });
+}
+
 bool LinkFlow::findsPlainProperties(FunctionID constructor) const
 {
     for (const SummaryStoreOnPrototype& listed : std::ranges::equal_range(storesBeforeInstances, constructor, { }, &SummaryStoreOnPrototype::function)) {
@@ -1422,7 +1432,7 @@ bool LinkFlow::findsPlainProperties(FunctionID constructor) const
         auto isPlain = [&](const LinkType& holder) {
             bool isPlain = holdsOnlyPlainRecords(holder);
             forEachLayoutInType(*this, holder, [&](LayoutID layout) {
-                isPlain &= !possibleChangesOf(layout.index()).containsAny({ LayoutChange::IsFrozen, LayoutChange::GetsAccessor, LayoutChange::ChangesPrototype, LayoutChange::GetsObjectAbove });
+                isPlain &= !possibleChangesOf(layout.index()).containsAny({ LayoutChange::IsFrozen, LayoutChange::GetsAccessor, LayoutChange::ChangesPrototype, LayoutChange::GetsObjectAbove }) && !mayHoldAccessorUnder(layout, listed.key);
             });
             return isPlain;
         };

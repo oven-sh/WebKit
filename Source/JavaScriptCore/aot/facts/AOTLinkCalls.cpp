@@ -1338,6 +1338,7 @@ private:
     void inspect(const Values&, const Questions&);
     void inspectAt(FlowNodeID, uint32_t inspection);
     void inspectType(const LinkType&, uint32_t inspection);
+    void inspectOwnValuesOfClosure(FunctionID, uint32_t inspection);
     void tellWhatFormatterIsHanded(const LinkType&, const Questions&);
     void tellWhichMembersNativeCodeCallsOffUnseenObjects(const LinkType&, const Questions&);
     void tellFormatterLosesSight(const Questions&);
@@ -1350,6 +1351,8 @@ private:
     enum class SubjectOfInspection : uint8_t { Layout, Function, Site };
     bool askInspected(SubjectOfInspection, uint32_t number, const LinkType& subject, uint32_t inspection);
     void askAgain(uint32_t step);
+    bool holdsMoreThanUndefined(FlowNodeID, uint8_t distance);
+    bool mayFindAbove(LayoutID, PropertyKeyID, uint8_t distance);
     bool mayFind(const LinkType& objects, PropertyKeyID, uint8_t distance, bool membersOfTableAnswerNothing, bool primitivesAnswerNothing, bool ownPropertiesAnswerNothing = false);
 
     LinkFlow& m_flow;
@@ -5586,7 +5589,7 @@ bool CallInLinkCalls::stepsAreFieldsOrAbsent(RowCall& call, const BuiltinParamet
             if (!step)
                 return false;
             PropertyKeyID key = m_program.keyOf(step);
-            return (key && findField(m_program, type.layout, key)) || !mayHaveProperty(type, source, key);
+            return key && findField(m_program, type.layout, key) ? !mayFindAbove(type.layout, key, source ? source->distance : 0) : !mayHaveProperty(type, source, key);
         };
         auto isFieldMethodOrAbsent = [&](BuiltinName step) {
             SetForScope methodsOfClassesAnswerNothing(m_methodsOfClassesAnswerNothing, true);
@@ -5720,7 +5723,7 @@ void CallInLinkCalls::handOverLiteralsTakenApart(RowCall& call)
             Vector<PropertyKeyID, 8> keysOfMethods;
             for (const PathIntoLiteral& path : paths) {
                 PropertyKeyID key = path.stepsLeft.front() ? m_program.keyOf(path.stepsLeft.front()) : PropertyKeyID();
-                if (key && !findField(m_program, type.layout, key) && findsMethodsAlone(type.layout, key))
+                if (key && findsMethodsAlone(type.layout, key))
                     keysOfMethods.appendIfNotContains(key);
             }
             for (PropertyKeyID key : keysOfMethods) {
@@ -8079,6 +8082,27 @@ void CallInLinkCalls::tellFormatterLosesSight(const Questions& questions)
         m_flow.note(LinkFlow::Note::ObjectHandedToFormatter, LinkFlow::walkedByFormatter);
 }
 
+void CallInLinkCalls::inspectOwnValuesOfClosure(FunctionID function, uint32_t inspection)
+{
+    const Questions& questions = m_state.inspections[inspection].questions;
+    if (!questions.readOwnValues || questions.onlyFollow)
+        return;
+    bool readsThroughPrototypes = questions.readThroughPrototypes;
+    inspectAt(m_flow.joinedNamesOnClosuresOf(function), inspection);
+    const Function& record = m_program.at(function);
+    if (!isClassConstructorOf(record.kind) || !record.constructedClass)
+        return;
+    if (FunctionID holder = m_program.at(m_flow.rootsOfClassRows()[record.constructedClass.index()]).constructor; holder && holder != function)
+        inspectAt(m_flow.joinedNamesOnClosuresOf(holder), inspection);
+    size_t stepsLeft = readsThroughPrototypes ? m_program.layouts.size() : 1;
+    for (LayoutID current = record.constructedClass; current && stepsLeft; current = m_program.at(current).base, --stepsLeft) {
+        for (const StaticField& field : m_program.at(current).staticFields) {
+            if (!isPrivateNameInLink(m_program, field.key))
+                inspectAt(m_flow.variable(field.variable), inspection);
+        }
+    }
+}
+
 void CallInLinkCalls::inspectType(const LinkType& type, uint32_t inspection)
 {
     m_flow.noteLossOfLightFormAmong(type);
@@ -8150,6 +8174,7 @@ void CallInLinkCalls::inspectType(const LinkType& type, uint32_t inspection)
         break;
     case LinkType::Functions::Closure:
         askInspected(SubjectOfInspection::Function, type.function.index(), closuresForLinkCalls(type.function), inspection);
+        inspectOwnValuesOfClosure(type.function, inspection);
         break;
     case LinkType::Functions::Constructors:
     case LinkType::Functions::Set:
@@ -8194,14 +8219,35 @@ void CallInLinkCalls::inspectType(const LinkType& type, uint32_t inspection)
     }
 }
 
+bool CallInLinkCalls::holdsMoreThanUndefined(FlowNodeID node, uint8_t distance)
+{
+    if (!watch(node, static_cast<uint8_t>(distance + 1)))
+        return true;
+    LinkType found = heldAt(node);
+    return found != primitivesForLinkCalls(found.primitives & Primitive::Undefined);
+}
+
+bool CallInLinkCalls::mayFindAbove(LayoutID layout, PropertyKeyID key, uint8_t distance)
+{
+    bool membersAnswer = m_flow.findMembers(layout, ClassSide::Prototype, key).mayAnswer() && !(m_methodsOfClassesAnswerNothing && findsMethodsAlone(layout, key));
+    if (membersAnswer || m_flow.namesMayBeIncomplete(layout, ClassSide::Prototype))
+        return true;
+    if (!m_flow.isAbsentFromObjectPrototype(key)) {
+        BuiltinClassID objectClass = BuiltinClasses::Object;
+        BuiltinID above = m_builtins.at(objectClass).prototype;
+        Lookup outcome = findOnce(static_cast<uint64_t>(above.index()) << 32 | key.index(), [&] {
+            return findAbove(above, key, MembersUnderKey(m_program, key));
+        }).outcome;
+        if (outcome == Lookup::Unknown)
+            return true;
+    }
+    FlowNodeID foundOnPrototypes = m_flow.foundOnPrototypesAbove(layout, key);
+    return foundOnPrototypes && holdsMoreThanUndefined(foundOnPrototypes, distance);
+}
+
 bool CallInLinkCalls::mayFind(const LinkType& objects, PropertyKeyID key, uint8_t distance, bool membersOfTableAnswerNothing, bool primitivesAnswerNothing, bool ownPropertiesAnswerNothing)
 {
-    auto holdsWhatAnswers = [&](FlowNodeID node) {
-        if (!watch(node, static_cast<uint8_t>(distance + 1)))
-            return true;
-        LinkType found = heldAt(node);
-        return found != primitivesForLinkCalls(found.primitives & Primitive::Undefined);
-    };
+    auto holdsWhatAnswers = [&](FlowNodeID node) { return holdsMoreThanUndefined(node, distance); };
 
     if (objects.classes == LinkType::Classes::Site) {
         NameClass nameClass = m_flow.nameClassOf(key);
@@ -8295,20 +8341,7 @@ bool CallInLinkCalls::mayFind(const LinkType& objects, PropertyKeyID key, uint8_
             return true;
         std::optional<FieldReference> field = findField(m_program, layout, key);
         bool answersWithPrimitivesAlone = primitivesAnswerNothing && field && fieldAt(m_program, *field).form.isEmpty() && holdsPrimitivesAlone(m_flow.field(*field));
-        bool membersAnswer = m_flow.findMembers(layout, ClassSide::Prototype, key).mayAnswer() && !(m_methodsOfClassesAnswerNothing && findsMethodsAlone(layout, key));
-        if ((field && !answersWithPrimitivesAlone) || membersAnswer || m_flow.namesMayBeIncomplete(layout, ClassSide::Prototype))
-            return true;
-        if (!m_flow.isAbsentFromObjectPrototype(key)) {
-            BuiltinClassID objectClass = BuiltinClasses::Object;
-            BuiltinID above = m_builtins.at(objectClass).prototype;
-            Lookup outcome = findOnce(static_cast<uint64_t>(above.index()) << 32 | key.index(), [&] {
-                return findAbove(above, key, MembersUnderKey(m_program, key));
-            }).outcome;
-            if (outcome == Lookup::Unknown)
-                return true;
-        }
-        FlowNodeID foundOnPrototypes = m_flow.foundOnPrototypesAbove(layout, key);
-        return (foundOnPrototypes && holdsWhatAnswers(foundOnPrototypes)) || holdsWhatAnswers(m_flow.extraPropertyReadNode(layout)) || holdsWhatAnswers(m_flow.appendedField(layout, key));
+        return (field && !answersWithPrimitivesAlone) || mayFindAbove(layout, key, distance) || holdsWhatAnswers(m_flow.extraPropertyReadNode(layout)) || holdsWhatAnswers(m_flow.appendedField(layout, key));
     };
     auto mayFindOnPrototypeOf = [&](LayoutID layout) {
         NameClass nameClass = m_flow.nameClassOf(key);

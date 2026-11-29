@@ -200,6 +200,7 @@ private:
     PrototypeNames prototypeNamesAt(const BodyIndex&, ValueID object, ValueID name, const LinkType& objects);
     enum class ListedNames : bool { AreThere, MayBeGone };
     bool storeEachListedValue(const LinkType& listed, PrototypeNames, ListedNames);
+    bool mayFindAboveWhatIsGone(FlowNodeID source, const LinkType& copied);
     void resolveUnderNames(std::span<const PropertyKeyID>);
     bool storesUnderCallbackKeys(const LinkType& subject);
     bool accessesListedNames(const LinkType& subject);
@@ -2726,6 +2727,37 @@ auto AccessInLinkAccesses::prototypeNamesAt(const BodyIndex& index, ValueID obje
     return PrototypeNames::Excluded;
 }
 
+bool AccessInLinkAccesses::mayFindAboveWhatIsGone(FlowNodeID source, const LinkType& copied)
+{
+    bool losesNames = false;
+    bool mayFind = false;
+    m_flow.forEachLayoutOf(copied, [&](LayoutID layout) {
+        FlowNodeID lostName = m_flow.lostNameNode(layout);
+        tellAgainOnceClimbsWhoeverTells(lostName);
+        losesNames = losesNames || !m_flow.typeAt(lostName).isNever();
+    });
+    if (!losesNames)
+        return false;
+    m_flow.noteNamesOfRecordsRead(observerOfWhatWasLookedUp(), source, countNamesOfRecords(source));
+    m_flow.forEachLayoutOf(copied, [&](LayoutID layout) {
+        if (m_flow.typeAt(m_flow.lostNameNode(layout)).isNever())
+            return;
+        mayFind = mayFind || m_flow.possibleChanges[layout.index()].contains(LayoutChange::ChangesPrototype) || !m_flow.typeAt(m_flow.extraPropertyStoreNode(layout)).isNever();
+        Vector<LinkFlow::OwnValue, 16> values(m_flow.ownValuesOf(layout));
+        m_flow.appendAppendedNames(layout, values);
+        for (const LinkFlow::OwnValue& value : values) {
+            if (!value.key || m_program.at(value.key).kind != PropertyKeyKind::Text)
+                continue;
+            mayFind = mayFind || !m_flow.isAbsentFromObjectPrototype(value.key) || m_flow.findMembers(layout, ClassSide::Prototype, value.key).mayAnswer();
+            if (FlowNodeID found = mayFind ? FlowNodeID() : m_flow.foundOnPrototypesAbove(layout, value.key)) {
+                tellAgainOnceClimbsWhoeverTells(found);
+                mayFind = !m_flow.typeAt(found).isNever();
+            }
+        }
+    });
+    return mayFind;
+}
+
 bool AccessInLinkAccesses::storeEachListedValue(const LinkType& listed, PrototypeNames prototypeNames, ListedNames listedNames)
 {
     Vector<LinkFlow::OwnValue, 16> stored;
@@ -2736,10 +2768,12 @@ bool AccessInLinkAccesses::storeEachListedValue(const LinkType& listed, Prototyp
         holdsValuesInSight = holdsValuesInSight && !values.isEmpty() && !m_flow.possibleChanges[layout.index()].containsAny({ LayoutChange::ChangesPrototype, LayoutChange::GetsAccessor });
         if (!holdsValuesInSight)
             return;
+        bool namesMayBeGone = false;
         if (listedNames == ListedNames::MayBeGone) {
             FlowNodeID lostName = m_flow.lostNameNode(layout);
             tellAgainOnceClimbsWhoeverTells(lostName);
-            if (!m_flow.typeAt(lostName).isNever())
+            namesMayBeGone = !m_flow.typeAt(lostName).isNever();
+            if (namesMayBeGone)
                 undefinedIfGone = lostName;
         }
         size_t numberOfListedValues = values.size();
@@ -2762,7 +2796,9 @@ bool AccessInLinkAccesses::storeEachListedValue(const LinkType& listed, Prototyp
             if (!value.key || m_program.at(value.key).kind != PropertyKeyKind::Text)
                 continue;
             stored.append(value);
-            if (isInstance && (!m_flow.isAbsentFromObjectPrototype(value.key) || m_flow.findMembers(layout, ClassSide::Prototype, value.key).mayAnswer()))
+            if ((isInstance || namesMayBeGone) && (!m_flow.isAbsentFromObjectPrototype(value.key) || m_flow.findMembers(layout, ClassSide::Prototype, value.key).mayAnswer()))
+                holdsValuesInSight = false;
+            if (namesMayBeGone && !isInstance && m_flow.foundOnPrototypesAbove(layout, value.key))
                 holdsValuesInSight = false;
         }
         for (PropertyKeyID name : above) {
@@ -2823,7 +2859,7 @@ bool AccessInLinkAccesses::accessesNamesFromLoop()
     Vector<PropertyKeyID, 16> names;
     if (!appendNamesOfRecords(node, numberOfNames, prototypeNames, names))
         return false;
-    if (!stores || !m_access.isCopySpelledByLoop || !storeEachListedValue(listed, prototypeNames, ListedNames::AreThere))
+    if (!stores || !m_access.isCopySpelledByLoop || !storeEachListedValue(listed, prototypeNames, ListedNames::MayBeGone))
         resolveUnderNames(names.span());
     return true;
 }
@@ -3191,7 +3227,8 @@ void AccessInLinkAccesses::resolve()
                     tellAgainOnceClimbsWhoeverTells(m_flow.extraPropertyStoreNode(layout));
                 });
                 mayThrow();
-                return;
+                if (!mayFindAboveWhatIsGone(source, copied))
+                    return;
             }
         }
         if (storesCopiedNamesOnPrototype(subject, copied))
@@ -4575,6 +4612,7 @@ void AccessInLinkAccesses::resolveOnClasses(const LinkType& instances)
     }
     bool isOneClass = instances.classes != LinkType::Classes::Mixed;
     BuiltinClassID builtinClass = instances.builtinClass;
+    bool mayBeList = !isOneClass || builtinClass == BuiltinClasses::Array;
     if (m_nameClass == NameClass::Proto && !isRead()) {
         forEachListOfElements(instances, [&](FlowNodeID elements) {
             m_flow.addEdge(m_flow.unseen(), elements);
@@ -4592,7 +4630,7 @@ void AccessInLinkAccesses::resolveOnClasses(const LinkType& instances)
     if (!mayBeElement) {
         if (!isRead() && m_access.key == m_program.keyOf(BuiltinNames::length) && !m_access.storesSurelyIndex)
             m_flow.arrive(m_flow.contentsOf(instances, SlotOfContents::noLongerAsMade()), m_flow.fromTypeID(TypeTable::undefined));
-        if (!isRead() && builtinClass == BuiltinClasses::Array)
+        if (!isRead() && mayBeList)
             m_flow.arrive(m_flow.contentsOf(instances, SlotOfContents::isChanged()), m_flow.fromTypeID(TypeTable::undefined));
         if (mayChangeListThatIsFollowed(instances) && m_access.key == m_program.keyOf(BuiltinNames::length)) {
             m_flow.markSite(instances.site, SlotOfContents::mayLoseElements());
@@ -4665,7 +4703,7 @@ void AccessInLinkAccesses::resolveOnClasses(const LinkType& instances)
     }
     if (!isRead() && !hasElements)
         storeInto(m_flow.contentsOf(instances, SlotOfContents::underUnknownNames()));
-    if (!isRead() && builtinClass == BuiltinClasses::Array)
+    if (!isRead() && mayBeList)
         m_flow.arrive(m_flow.contentsOf(instances, SlotOfContents::isChanged()), m_flow.fromTypeID(TypeTable::undefined));
     if (mayChangeListThatIsFollowed(instances))
         m_flow.markSite(instances.site, SlotOfContents::mayHaveHoles());

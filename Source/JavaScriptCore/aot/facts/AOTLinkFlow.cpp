@@ -6581,6 +6581,8 @@ FlowNodeID LinkFlow::laidOnClosuresOf(FunctionID function, PropertyKeyID key)
             if (m_newestNameOnClosuresOf.isEmpty())
                 m_newestNameOnClosuresOf.fill(UINT32_MAX, program.functions.size());
             m_namesOnClosures.append(NameOnClosures { function, key, node, std::exchange(m_newestNameOnClosuresOf[function.index()], static_cast<uint32_t>(m_namesOnClosures.size())) });
+            if (FlowNodeID joined = findNodeOnDemand(NodeOnDemand::LaidOnClosuresUnderKey, function.index(), { }))
+                addEdge(node, joined);
             if (const Function& holder = program.at(function); isClassConstructorOf(holder.kind)) {
                 if (m_classObjectsThatAreOpen.get(holder.constructedClass.index()))
                     addEdge(node, unseen());
@@ -6596,6 +6598,20 @@ FlowNodeID LinkFlow::laidOnClosuresOf(FunctionID function, PropertyKeyID key)
         }
         return node;
     });
+}
+
+FlowNodeID LinkFlow::joinedNamesOnClosuresOf(FunctionID function)
+{
+    LockerOfWhatIsShared lockerOfWhatIsShared(*this);
+    auto [joined, isNew] = nodeOnDemand(NodeOnDemand::LaidOnClosuresUnderKey, function.index(), { });
+    if (!isNew || m_newestNameOnClosuresOf.isEmpty())
+        return joined;
+    for (uint32_t index = m_newestNameOnClosuresOf[function.index()]; index != UINT32_MAX;) {
+        NameOnClosures name = m_namesOnClosures[index];
+        addEdge(name.laid, joined);
+        index = name.next;
+    }
+    return joined;
 }
 
 void LinkFlow::letLeaveWithClassObject(LayoutID classLayout, FlowNodeID node)

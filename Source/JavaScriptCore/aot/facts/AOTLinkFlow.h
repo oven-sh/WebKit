@@ -989,6 +989,7 @@ public:
     FunctionID classRowNameHolder(LayoutID, PropertyKeyID) const;
     std::span<const LayoutID> rootsOfClassRows() const LIFETIME_BOUND { return m_rootsOfClassRows.span(); }
     FlowNodeID laidOnClosuresOf(FunctionID, PropertyKeyID);
+    FlowNodeID joinedNamesOnClosuresOf(FunctionID);
     void tieNamesOnLostClosuresOf(FunctionID);
     void letLeaveWithClassObject(LayoutID classLayout, FlowNodeID node);
     void openWhatLeavesWithClassObject(LayoutID classLayout);
@@ -1604,6 +1605,7 @@ public:
     uint32_t sourceOfCopySpelledByLoop(FunctionID, ValueID site) const;
     bool followsCopySpelledByLoop(const LinkType& target, const LinkType& source) const;
     bool holdsOnlyPlainRecords(const LinkType&) const;
+    bool mayHoldAccessorUnder(LayoutID, PropertyKeyID) const;
     bool findsPlainProperties(FunctionID constructor) const;
     bool assignsNamesOfRecords(const LinkType& target, const LinkType& source);
     bool assignedNamesOfRecords(const LinkType& target, const LinkType& source) const;
