@@ -5536,7 +5536,7 @@ JSPromise* Modules::rejectImportOfUnparsableData(JSPromise* promise, ModuleID mo
     };
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
     evaluateSynchronously(module, SynchronousEvaluationReason::Require);
-    JSValue error = scope.exception() ? scope.exception()->value() : jsUndefined();
+    JSValue error = scope.exception() ? scope.exception()->value() : JSValue();
     TRY_CLEAR_EXCEPTION(scope, promise);
     queueStepOfImport(promise, moduleForJob(module), std::size(jobsOfFailedFetch), error);
     return promise;
