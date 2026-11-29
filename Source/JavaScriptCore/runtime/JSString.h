@@ -867,8 +867,11 @@ ALWAYS_INLINE bool JSString::is8Bit() const
 ALWAYS_INLINE unsigned JSString::length() const
 {
     uintptr_t pointer = fiberConcurrently();
-    if (pointer & isRopeInPointer)
-        return uncheckedDowncast<JSRopeString>(this)->length();
+    if (pointer & isRopeInPointer) {
+        // Do not load m_fiber twice. uncheckedDowncast<JSRopeString>() asserts isRope(), which loads it again,
+        // and JSRopeString may be converted to JSString between the first and second accesses.
+        return static_cast<const JSRopeString*>(this)->length();
+    }
     return std::bit_cast<StringImpl*>(pointer)->length();
 }
 
