@@ -329,6 +329,8 @@ private:
     bool giveWhatOtherNamesHold(const BuiltinHostObject&);
     bool tellsWhatMayAnswerFrom(BuiltinID start);
     void letGoOfMembersFoundFrom(BuiltinID start);
+    void letGoOfObjectsThatReadsAnswer(BuiltinID member, BuiltinID held);
+    void letGoOfObjectsNamedIn(BuiltinTypeID, BuiltinID held);
     bool tellsWhatMayAnswerUnderAnyNameBelow(BuiltinClassID);
     bool isServedByLightFormOf(BuiltinID) const;
     bool tellsMemberThatTableFindsFrom(BuiltinID) const;
@@ -5360,6 +5362,26 @@ void AccessInLinkAccesses::letGoOfMembersFoundFrom(BuiltinID start)
     }
 }
 
+void AccessInLinkAccesses::letGoOfObjectsThatReadsAnswer(BuiltinID member, BuiltinID held)
+{
+    for (const BuiltinOverload& overload : m_table.overloadsOf(member)) {
+        if (overload.mode == BuiltinCallMode::Get)
+            letGoOfObjectsNamedIn(overload.result.type, held);
+    }
+}
+
+void AccessInLinkAccesses::letGoOfObjectsNamedIn(BuiltinTypeID id, BuiltinID held)
+{
+    if (!id)
+        return;
+    for (const BuiltinTypePart& part : m_table.at(id).parts) {
+        if (part.kind == BuiltinTypePartKind::Builtin && (!held || m_table.canonicalID(part.builtin) != m_table.canonicalID(held)))
+            m_flow.noteLossOf(m_table.canonicalID(part.builtin));
+        for (const BuiltinSlotContents& contents : part.contents)
+            letGoOfObjectsNamedIn(contents.type, { });
+    }
+}
+
 bool AccessInLinkAccesses::tellsWhatMayAnswerUnderAnyNameBelow(BuiltinClassID builtinClass)
 {
     if (!isRead() || !builtinClass || m_flow.testRuns().isTestRun() || m_keyCannotNameBuiltin || m_access.answerIsOnlyCalled || m_access.keyIsNameThatLoopOverSubjectGave)
@@ -5471,6 +5493,8 @@ bool AccessInLinkAccesses::giveWhatIsFoundFrom(BuiltinID start, EngineMayDefineI
         LinkType held = typeHeldAtLocation(member);
         if (m_flowBroughtHolder && held.builtin)
             m_flow.note(LinkFlow::Note::BuiltinFoundWhereFlowBroughtHolder, m_table.canonicalID(held.builtin).index(), m_function.index());
+        if (m_flowBroughtHolder && isRead())
+            letGoOfObjectsThatReadsAnswer(member, held.builtin);
         if (PropertyKeyID symbol = held == primitivesForLinkAccesses(Primitive::Symbol) ? keyOfWellKnownSymbol(m_program, member) : PropertyKeyID())
             giveSymbol(symbol);
         else
