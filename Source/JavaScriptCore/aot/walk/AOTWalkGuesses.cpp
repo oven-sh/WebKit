@@ -1940,6 +1940,18 @@ Walker::RememberedExpectation& Walker::rememberedExpectationOf(ValueID value)
     return frame.expectations[value.index()];
 }
 
+void Walker::forgetExpectationsOfLook(std::span<const ValueID> remembered, size_t numberInTriesBeforeLook)
+{
+    if (remembered.empty())
+        return;
+    auto& expectations = m_frames.last().expectations;
+    for (ValueID value : remembered)
+        expectations[value.index()] = { };
+    m_expectationsInTries.removeAllMatching([&](const ExpectationInTry& logged) {
+        return logged.frame == m_frames.size() - 1 && expectations[logged.value.index()].isKnown == RememberedExpectation::IsUnknown;
+    }, numberInTriesBeforeLook);
+}
+
 Reference Walker::drawWhetherGuessFails(Origin origin)
 {
     if (!m_inputs.options.shouldFailSpeculations || isUnreachable()) [[likely]]
@@ -13917,6 +13929,7 @@ void forEachTypeThatGuessWouldProveAt(Walker& walker, const BodyValue& operation
         return;
     TypeArena& types = walker.types();
     Vector<ValueID, 16> remembered;
+    size_t numberInTriesBeforeLook = walker.numberOfExpectationsInTries();
     bool forgetsItself = !walker.expectationsRememberedForLook();
     if (forgetsItself)
         walker.setExpectationsRememberedForLook(&remembered);
@@ -13969,8 +13982,7 @@ void forEachTypeThatGuessWouldProveAt(Walker& walker, const BodyValue& operation
     if (!forgetsItself)
         return;
     walker.setExpectationsRememberedForLook(nullptr);
-    for (ValueID value : remembered)
-        walker.rememberedExpectationOf(value) = { };
+    walker.forgetExpectationsOfLook(remembered.span(), numberInTriesBeforeLook);
 }
 
 bool guessAtCalleeAsksForBuiltinWhereItFails(Walker& walker, const BodyValue& operation, ValueID operand)

@@ -1871,6 +1871,8 @@ public:
     void noteWhereUsesOfTextEnd(ValueID text, bool goOnThroughJoins, ValueID end) { m_frames.last().endsOfUsesOfTexts.set(text.index() * 2 + goOnThroughJoins, end.index()); }
     Vector<ValueID, 16>* expectationsRememberedForLook() { return m_expectationsRememberedForLook; }
     void setExpectationsRememberedForLook(Vector<ValueID, 16>* list) { m_expectationsRememberedForLook = list; }
+    size_t numberOfExpectationsInTries() const { return m_expectationsInTries.size(); }
+    void forgetExpectationsOfLook(std::span<const ValueID>, size_t numberInTriesBeforeLook);
     const ScopedLambda<TypeID(ValueID)>* typesOfInputsInLook() const { return m_typesOfInputsInLook; }
     void setTypesOfInputsInLook(const ScopedLambda<TypeID(ValueID)>* types) { m_typesOfInputsInLook = types; }
     bool lookHasAskedAboutUnbuiltValue() const { return m_lookHasAskedAboutUnbuiltValue; }

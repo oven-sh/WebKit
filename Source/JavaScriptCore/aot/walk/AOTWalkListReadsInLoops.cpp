@@ -2902,6 +2902,7 @@ static constexpr OpcodeSet operatorsThatMakeNumbersOfNumbers { Opcode::Add, Opco
 static TypeID expectedOfRowThatIsNotBuiltInListReadsInLoops(Walker& walker, ValueID row)
 {
     Vector<ValueID, 16> remembered;
+    size_t numberInTriesBeforeLook = walker.numberOfExpectationsInTries();
     bool forgetsItself = !walker.expectationsRememberedForLook();
     if (forgetsItself)
         walker.setExpectationsRememberedForLook(&remembered);
@@ -2909,8 +2910,7 @@ static TypeID expectedOfRowThatIsNotBuiltInListReadsInLoops(Walker& walker, Valu
     if (!forgetsItself)
         return expected;
     walker.setExpectationsRememberedForLook(nullptr);
-    for (ValueID value : remembered)
-        walker.rememberedExpectationOf(value) = { };
+    walker.forgetExpectationsOfLook(remembered.span(), numberInTriesBeforeLook);
     return expected;
 }
 
