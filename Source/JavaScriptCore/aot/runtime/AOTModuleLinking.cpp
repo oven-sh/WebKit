@@ -1638,11 +1638,20 @@ void Modules::endMockLaidOverFile(ModuleID file)
             }
         }
     } else if (data(file).kind != ModuleKind::CommonJs && loaded.requiredValue) {
+        ModuleID exporting = moduleWithExportsOf(file);
+        JSValue original = loaded.valueBeforeMock.get();
+        JSObject* entry = loaded.moduleObjectFromRequire.get();
+        LoadedModule* exportingLoaded = loadedIfExists(exporting);
+        JSObject* namespaceObject = exportingLoaded && exportingLoaded->exportsWhatMockNamesAlone ? nullptr : namespaceIfCreated(exporting, ModulePhase::Evaluation);
+        bool keepsEntry = entry && namespaceObject && original == JSValue(namespaceObject);
         loaded.valueBeforeMock.set(*this, JSValue());
-        loaded.requiredValue.set(*this, JSValue());
+        loaded.requiredValue.set(*this, hasInstances(file) && keepsEntry ? original : JSValue());
         if (hasInstances(file)) {
-            loaded.moduleObjectFromRequire.set(*this, nullptr);
-            loaded.exportsGivenToObjectMadeByRequire.set(*this, JSValue());
+            if (keepsEntry)
+                entry->putDirect(vm, vm.propertyNames->exports, original);
+            else
+                loaded.moduleObjectFromRequire.set(*this, nullptr);
+            loaded.exportsGivenToObjectMadeByRequire.set(*this, keepsEntry ? original : JSValue());
         }
     }
     ModuleID module = moduleWithExportsOf(file);
