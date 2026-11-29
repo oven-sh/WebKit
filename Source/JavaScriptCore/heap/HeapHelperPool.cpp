@@ -28,7 +28,6 @@
 
 #include <mutex>
 #include <wtf/NeverDestroyed.h>
-#include "Options.h"
 
 namespace JSC {
 
@@ -44,10 +43,8 @@ ParallelHelperPool& heapHelperPool()
 #else
             constexpr auto threadName = "Heap Helper Thread"_s;
 #endif
-            Ref pool = ParallelHelperPool::create(threadName);
-            if (!Options::runsCompiledImage())
-                pool->ensureThreads(Options::numberOfGCMarkers() - 1);
-            helperPool.construct(WTF::move(pool));
+            // No threads yet: the one collector that has its helpers here starts them lazily, and sizes the pool at each collection (Collector::runBeginPhase()).
+            helperPool.construct(ParallelHelperPool::create(threadName));
         });
     return helperPool.get().get();
 }
