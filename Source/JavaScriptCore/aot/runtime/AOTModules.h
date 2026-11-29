@@ -1630,7 +1630,9 @@ public:
     bool isFileRequestedByOwnFactory(ModuleID file);
     JSPromise* importLoadedOriginal(ModuleID file);
     void noteOriginalRequiredFromSource(ModuleID file) { m_originalsRequiredFromSource.set(file.index()); }
-    void noteLoadBegunByFactories(ModuleID root);
+    bool isInLoadThatWaitsForFactoryBelow(ModuleID);
+    bool isRequiredBeforeFactorySettles(ModuleID mocked) const;
+    void noteLoadBegunByFactories(ModuleID root, LoadKind);
     void notePrivateCopy(ModuleID, ModuleID mocked);
     BitVector m_modulesWithPrivateCopy;
     BitVector m_modulesSharedWithFactories;

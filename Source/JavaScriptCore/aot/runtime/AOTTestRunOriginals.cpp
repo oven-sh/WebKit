@@ -530,7 +530,37 @@ bool Modules::isOnCycleWithOtherMock(ModuleID mocked) const
     });
 }
 
-void Modules::noteLoadBegunByFactories(ModuleID root)
+bool Modules::isInLoadThatWaitsForFactoryBelow(ModuleID module)
+{
+    if (m_factoryBlockedImportRoots.isEmpty() && m_factoryBlockedFetches.isEmpty()) [[likely]]
+        return false;
+    if (!data(module).isESModuleOfProgram() || data(module).isFacade() || isMocked(module) || status(module) > ModuleStatus::Linked)
+        return false;
+    BitVector mocksBelow = staticImportClosure(module, MockTraversal::Stop);
+    mocksBelow.filter(m_mocks->modules);
+    bool hasPendingFactoryBelow = false;
+    for (size_t mocked : mocksBelow)
+        hasPendingFactoryBelow |= !activeMock(ModuleID(mocked)) && pendingFactoryCallID(ModuleID(mocked));
+    if (!hasPendingFactoryBelow)
+        return false;
+    auto leadsToModule = [&](ModuleID root) {
+        return root == module || staticImportClosure(root, MockTraversal::Stop).get(module.index());
+    };
+    return m_factoryBlockedImportRoots.containsIf(leadsToModule) || m_factoryBlockedFetches.containsIf([&](const auto& held) {
+        return held.second->status() == JSPromise::Status::Pending && leadsToModule(held.first);
+    });
+}
+
+bool Modules::isRequiredBeforeFactorySettles(ModuleID mocked) const
+{
+    if (m_modulesWithPendingMock.get(mocked.index()) || !data(mocked).isESModuleOfProgram() || data(mocked).isFacade())
+        return false;
+    bool isAlwaysRejected = false;
+    uint64_t call = pendingFactoryCallID(mocked, &isAlwaysRejected);
+    return call && !isAlwaysRejected && !m_rejectedRequires.containsIf([&](const RejectedRequire& pair) { return pair.mocked == mocked && pair.call == call; });
+}
+
+void Modules::noteLoadBegunByFactories(ModuleID root, LoadKind kind)
 {
     BitVector running = m_modulesWithRunningFactory;
     running.filter(m_mocks->modules);
@@ -564,7 +594,7 @@ void Modules::noteLoadBegunByFactories(ModuleID root)
                 m_patchesRequestedByOwnFile.add(root, ModuleIndexSet()).iterator->value.add(index);
             continue;
         }
-        if (!isRequestedByOwnFactory(mocked))
+        if (!isRequestedByOwnFactory(mocked) && (kind == LoadKind::Import || !isRequiredBeforeFactorySettles(mocked)))
             continue;
         if (!wasOriginalEvaluated(mocked))
             m_modulesThatOwnFactoryMayLoad.set(index);

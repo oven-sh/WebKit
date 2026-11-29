@@ -4724,7 +4724,7 @@ JSPromise* Modules::import(ModuleID module, ModuleID referrer, JSValue options)
     }
     SetForScope importThatBodySetAsideCallsNow(m_importThatBodySetAsideCallsNow, referrer && !m_mocksWithIntactOriginal.isEmpty() ? std::optional(std::pair(referrer, module)) : std::nullopt);
     if (m_mocks) [[unlikely]]
-        noteLoadBegunByFactories(module);
+        noteLoadBegunByFactories(module, LoadKind::Import);
     if (!m_facadesCapturedForMock.isEmpty()) [[unlikely]] {
         takeCopiesAnewWhereMockCallAloneTookThem(moduleWithExportsOf(module));
         RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));

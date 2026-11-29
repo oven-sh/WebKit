@@ -5349,8 +5349,13 @@ JSValue Modules::answerRequire(ModuleID target, ModuleID referrer, RequiredBy re
         return { };
     }
     const ModuleData& targetData = data(target);
-    if (m_mocks) [[unlikely]]
-        noteLoadBegunByFactories(target);
+    if (m_mocks) [[unlikely]] {
+        if (isInLoadThatWaitsForFactoryBelow(target)) {
+            throwException(m_instance.globalObject, scope, host().createAsyncModuleRequiredError(m_instance.globalObject, m_table.fullPath(target)));
+            return { };
+        }
+        noteLoadBegunByFactories(target, LoadKind::Require);
+    }
     bool hasPendingFactory = tellHostOfRequire(target);
     if (m_mocks && referrer && host().isRequiredByOwnFactory && hasPendingFactoryFromLoad(target)) [[unlikely]] {
         if (host().isRequiredByOwnFactory(m_instance.globalObject, target, referrer)) {
