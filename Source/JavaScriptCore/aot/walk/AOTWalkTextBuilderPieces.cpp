@@ -197,7 +197,7 @@ static bool isDigitZeroInTextBuilderPieces(const Walker& walker, ValueID value)
     const Operation& record = walker.code().at(underlyingCellOf(walker.code(), value));
     if (record.opcode != Opcode::String)
         return false;
-    std::span<const uint8_t> characters = walker.program().strings[record.string()];
+    std::span<const uint8_t> characters = walker.types().bytesOf(record.string());
     return characters.size() == 1 && characters[0] == '0';
 }
 
