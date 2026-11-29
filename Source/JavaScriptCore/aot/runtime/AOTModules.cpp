@@ -10684,7 +10684,9 @@ unsigned ModuleRecord::innerModuleLinking(JSGlobalObject* globalObject, ModuleLi
         if (thrown && status() == Status::Evaluated && evaluationError() == thrown->value() && catching.tryClearException()) [[unlikely]]
             return index;
     }
-    if (!scope.exception() && status() == Status::Unlinked && (!modules().data(m_module).needsLink() || modules().status(m_module) != ModuleStatus::Unlinked))
+    const ModuleData& moduleData = modules().data(m_module);
+    bool onlyCapturesExports = moduleData.isOfLibrary() && !moduleData.hasExportTable();
+    if (!scope.exception() && status() == Status::Unlinked && (!moduleData.needsLink() || onlyCapturesExports || modules().status(m_module) != ModuleStatus::Unlinked))
         setStatus(Status::Linked);
     RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, invalidIndex);
     return context.index;
