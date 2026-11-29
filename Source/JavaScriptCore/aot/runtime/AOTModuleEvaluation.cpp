@@ -817,6 +817,19 @@ void Modules::saveFailedModuleObject(ModuleID file)
         ensureLoaded(required).firstUncompiledRequirer.set(*this, moduleObject);
     }
     if (moduleObject && !hidesModuleObject(file) && host().didDiscardModuleEvaluation) {
+        if (WaysToModule* ways = waysToIfRecorded(file)) {
+            unsigned place = 0;
+            ways->requiredModules.removeAllMatching([&](ModuleID child) {
+                if (place++ < ways->numberOfChildrenShown)
+                    return false;
+                LoadedModule* loaded = loadedIfExists(child);
+                if (hidesModuleObject(child) || (loaded && loaded->moduleObjectFromRequire))
+                    return false;
+                if (data(child).kind == ModuleKind::CommonJs && !(loaded && loaded->isAnsweredWithNamespace))
+                    return false;
+                return (status(child) <= ModuleStatus::Linked && !activeMock(child)) || wouldRequireLoad(child);
+            });
+        }
         host().didDiscardModuleEvaluation(m_instance.globalObject, moduleObject, false);
         ensureLoaded(file).failedModuleObject.set(*this, moduleObject);
     }
@@ -5011,7 +5024,7 @@ JSValue Modules::require(ModuleID target, ModuleID referrer, RequiredBy required
         m_completedRequireTarget = prerecordedRequirer && !m_instance.vm->exceptionForInspection() ? target : ModuleID();
         if (isFirstRequire && (m_instance.vm->exceptionForInspection() || (wasMockPending && !activeMock(target)))) [[unlikely]]
             forgetEntryParent(target);
-        if (m_hasReloadableModules && referrer && m_instance.vm->exceptionForInspection()) [[unlikely]]
+        if (mayRecordRequireEdges(target) && referrer && m_instance.vm->exceptionForInspection()) [[unlikely]]
             forgetRequireEdge(target, referrer);
     });
     if (m_mocks) [[unlikely]]
@@ -5020,9 +5033,9 @@ JSValue Modules::require(ModuleID target, ModuleID referrer, RequiredBy required
         willLoad(m_instance.globalObject, referrer ? fileOf(referrer) : ModuleID(), fileOf(target), LoadKind::Require);
     if (referrer && m_loadsModulesIndividually) [[unlikely]]
         noteRequireThatRunTimeAnswers(target, referrer);
-    if (m_hasReloadableModules && referrer && recordsRequireEdges(referrer) && (!staleRequirerObject || requirerIndex(referrer) != referrer.index())) [[unlikely]]
+    if (mayRecordRequireEdges(target) && referrer && recordsRequireEdges(referrer) && (!staleRequirerObject || requirerIndex(referrer) != referrer.index())) [[unlikely]]
         noteRequireEdge(target, referrer);
-    if (m_hasReloadableModules && referrer && recordsRequireEdges(referrer) && (m_activeMockCount || isMockPending(fileOf(target))) && !m_showsWaysBetweenModuleObjects) [[unlikely]] {
+    if (mayRecordRequireEdges(target) && referrer && recordsRequireEdges(referrer) && (m_activeMockCount || isMockPending(fileOf(target))) && !m_showsWaysBetweenModuleObjects) [[unlikely]] {
         JSValue answered = answerRequire(target, referrer, requiredBy, FormThatAnswers::TheOneThatLoaderFinds, readsExports);
         if (answered)
             noteAnsweredRequire(target, referrer, answered);
@@ -5035,7 +5048,7 @@ JSValue Modules::require(ModuleID target, ModuleID referrer, RequiredBy required
     RETURN_IF_EXCEPTION(scope, { });
     JSValue required = answerRequire(target, referrer, requiredBy, FormThatAnswers::TheOneThatLoaderFinds, readsExports);
     RETURN_IF_EXCEPTION(scope, { });
-    if (m_hasReloadableModules && m_activeMockCount && recordsRequireEdges(referrer)) [[unlikely]]
+    if (mayRecordRequireEdges(target) && m_activeMockCount && recordsRequireEdges(referrer)) [[unlikely]]
         noteAnsweredRequire(target, referrer, required);
     recordRequire<RequireResolver::Runtime>(target, referrer, false, staleRequirerObject, true);
     RETURN_IF_EXCEPTION(scope, { });
@@ -6183,7 +6196,7 @@ void Modules::recordRequire(ModuleID target, ModuleID referrer, bool isFromCreat
         noteRequireDuringPatch(target);
     if (resolver == RequireResolver::CompiledCode && isCommonJSFile && !m_mockedFilesWithReleasedRequirers.isEmpty()) [[unlikely]]
         tellIfMockedFileWasKept(target);
-    if (resolver == RequireResolver::CompiledCode && m_hasReloadableModules && recordsRequireEdges(referrer) && (!staleRequirerObject || requirerIndex(referrer) != referrer.index())) [[unlikely]]
+    if (resolver == RequireResolver::CompiledCode && mayRecordRequireEdges(target) && recordsRequireEdges(referrer) && (!staleRequirerObject || requirerIndex(referrer) != referrer.index())) [[unlikely]]
         noteRequireEdge(target, referrer);
     if (!isCommonJSFile)
         markNamespaceAsRequired(target);

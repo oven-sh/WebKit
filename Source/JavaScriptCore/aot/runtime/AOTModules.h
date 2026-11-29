@@ -1241,6 +1241,7 @@ public:
     void didEvaluateAsOriginal(ModuleID file);
     const ModuleIndexSet* requirersOfEntry(ModuleID file) const;
     bool recordsRequireEdges(ModuleID requirer) const { return data(requirer).kind == ModuleKind::CommonJs && (data(requirer).isReloadable() || (m_hasBegunTestFile && isStartedByHost(requirer))); }
+    bool mayRecordRequireEdges(ModuleID target) const { return m_hasReloadableModules || (m_hasBegunTestFile && data(target).kind != ModuleKind::Data); }
     bool isStartedByHost(ModuleID) const;
     void noteAnsweredRequire(ModuleID target, ModuleID requirer, JSValue answered);
     void noteRequestOfActiveMock(ModuleID target);
