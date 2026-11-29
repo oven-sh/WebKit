@@ -1250,6 +1250,7 @@ public:
         if (data(file).isReloadable() && status(file) == ModuleStatus::Evaluated && runsTestFilesAgain())
             tellOfKeptRun(file);
     }
+    void tellOfFileThatLoadsKeep(ModuleID module) { tellOfReleaseWhereTestFilesRunAgain(fileOf(module)); }
     bool isOnCycleOfLoads(ModuleID file);
     void tellIfMockedFileWasKept(ModuleID target);
     void tellOfKeptRun(ModuleID file);

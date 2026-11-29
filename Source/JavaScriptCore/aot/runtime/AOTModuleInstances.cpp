@@ -3621,7 +3621,12 @@ Vector<String, 2> importersFetchedByRunningTestFile(JSGlobalObject* realm, Modul
 Vector<String, 2> importersInLoadsThatWaitForFactories(JSGlobalObject* realm, ModuleID module)
 {
     Modules* modules = modulesOf(realm);
-    return modules ? modules->importersInLoadsThatWaitForFactories(module) : Vector<String, 2>();
+    if (!modules)
+        return { };
+    Vector<String, 2> importers = modules->importersInLoadsThatWaitForFactories(module);
+    if (!importers.isEmpty())
+        modules->tellOfFileThatLoadsKeep(module);
+    return importers;
 }
 
 bool hasInstances(JSGlobalObject* realm, ModuleID module)
