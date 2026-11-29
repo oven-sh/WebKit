@@ -458,10 +458,9 @@ Vector<ModuleID, 16> Modules::collectUnlinkedInstances(ModuleID root)
     BitVector seen(m_table.size());
     seen.quickSet(root.index());
     Vector<ModuleID, 16> work { root };
-    bool runsEvictedModules = isEvicted(root);
     while (!work.isEmpty()) {
         ModuleID module = work.takeLast();
-        if ((!runsEvictedModules && isEvicted(module)) || m_linkedInstances.get(module.index()) || (!hasInstances(module) && !data(module).isESModuleOfProgram()))
+        if ((module != root && isEvicted(module) && status(module) > ModuleStatus::Linked) || m_linkedInstances.get(module.index()) || (!hasInstances(module) && !data(module).isESModuleOfProgram()))
             continue;
         found.append(module);
         auto visit = [&](ModuleID target) {
