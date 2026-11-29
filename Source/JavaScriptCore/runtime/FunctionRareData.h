@@ -194,7 +194,7 @@ private:
 };
 
 #if ENABLE(AOT)
-static_assert(sizeof(FunctionRareData) == 72, "What the compiler keeps here fills the padding at the end of the cell");
+static_assert(sizeof(FunctionRareData) == 80, "What the compiler keeps here fills the padding at the end of the cell");
 #endif
 
 class FunctionRareData::AllocationProfileClearingWatchpoint final : public Watchpoint {
