@@ -497,6 +497,35 @@ Vector<String, 2> Modules::importersFetchedByRunningTestFile(ModuleID module) co
     return importers;
 }
 
+// The loader of `bun test` has fetched the whole graph of a load when it calls the factories below it, and has run its CommonJS files.
+Vector<String, 2> Modules::importersInLoadsThatWaitForFactories(ModuleID mocked) const
+{
+    Vector<String, 2> importers;
+    ModuleID file = fileOf(mocked);
+    if (data(file).isESModuleOfProgram() && status(file) <= ModuleStatus::Linked)
+        return importers;
+    BitVector loaded(m_table.size());
+    for (ModuleID root : m_rootsWhoseFactoriesAreCalled)
+        loaded.merge(staticImportClosure(root, MockTraversal::Stop));
+    for (ModuleID root : m_factoryBlockedImportRoots)
+        loaded.merge(staticImportClosure(root, MockTraversal::Stop));
+    for (auto& [root, factory] : m_factoryBlockedFetches) {
+        if (factory->status() == JSPromise::Status::Pending)
+            loaded.merge(staticImportClosure(root, MockTraversal::Stop));
+    }
+    for (size_t index : loaded) {
+        ModuleID importer(index);
+        if (!data(importer).isESModuleOfProgram() || data(importer).isFacade() || isMocked(importer) || status(importer) > ModuleStatus::Linked || !m_table.hasFilePath(importer))
+            continue;
+        bool importsFile = std::ranges::any_of(m_table.imports(importer), [&](const ModuleRequestData& request) {
+            return !request.isHoisted && !request.isRequire && !request.isDeferred && fileOf(moduleLoadedBy(request)) == file;
+        });
+        if (importsFile)
+            importers.append(m_table.fullPath(importer));
+    }
+    return importers;
+}
+
 bool Modules::evaluateLinkedModuleBeforeMock(ModuleID module, bool keepsOriginalIntact)
 {
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
@@ -506,7 +535,7 @@ bool Modules::evaluateLinkedModuleBeforeMock(ModuleID module, bool keepsOriginal
         ModuleStatus current = status(each);
         return current == ModuleStatus::Unlinked || current == ModuleStatus::Linked;
     };
-    if (data(module).kind == ModuleKind::Data && !data(module).isOfLibrary() && isUnevaluated(module) && !isMocked(module) && !m_modulesWithPendingMock.get(module.index()) && (isFetchedByRunningTestFile(module) || isImportedByGraphUnderEvaluation(module, keepsOriginalIntact))) {
+    if (data(module).kind == ModuleKind::Data && !data(module).isOfLibrary() && isUnevaluated(module) && !isMocked(module) && !m_modulesWithPendingMock.get(module.index()) && (isFetchedByRunningTestFile(module) || isImportedByGraphUnderEvaluation(module, keepsOriginalIntact) || !importersInLoadsThatWaitForFactories(module).isEmpty())) {
         scope.release();
         evaluateSynchronously(module, SynchronousEvaluationReason::Require);
         return false;
@@ -2487,6 +2516,10 @@ bool Modules::runMocksInGraphSlow(ModuleID root, LoadRootKind rootOfLoad)
     }
     if (m_modulesWithPendingMock.isEmpty()) [[likely]]
         return isRequireBlocked;
+    m_rootsWhoseFactoriesAreCalled.append(root);
+    auto callsNoMore = makeScopeExit([&] {
+        m_rootsWhoseFactoriesAreCalled.removeLast();
+    });
     MocksInGraph mocks = mocksInGraph(root);
     bool mayComeToOne = false;
     for (size_t module : m_modulesWithPendingMock)

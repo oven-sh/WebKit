@@ -935,6 +935,7 @@ public:
     bool evaluateLinkedModuleBeforeMock(ModuleID, bool keepsOriginalIntact);
     bool isFetchedByRunningTestFile(ModuleID) const;
     Vector<String, 2> importersFetchedByRunningTestFile(ModuleID) const;
+    Vector<String, 2> importersInLoadsThatWaitForFactories(ModuleID) const;
     JSPromise* pendingEvaluation(ModuleID, bool hasAlreadyWaited);
     JSPromise* pendingEvaluationInGraph(ModuleID file);
     bool isImportedByGraphUnderEvaluation(ModuleID, bool forIntactOriginal = false);
@@ -1631,7 +1632,7 @@ public:
     bool isFileRequestedByOwnFactory(ModuleID file);
     JSPromise* importLoadedOriginal(ModuleID file);
     void noteOriginalRequiredFromSource(ModuleID file) { m_originalsRequiredFromSource.set(file.index()); }
-    bool waitsForFactoryBelow(ModuleID);
+    bool waitsForFactoryBelow(ModuleID) const;
     bool isInLoadThatWaitsForFactoryBelow(ModuleID);
     void evaluateModulesRequiredFromLoadInFlight(ModuleID root);
     Vector<ModuleID, 1> m_modulesRequiredFromLoadInFlight;
@@ -3208,6 +3209,7 @@ private:
     };
     Vector<ImportersEnteredAboveMock, 2> m_importersEnteredAboveMocks;
     std::optional<ModuleID> m_rootWhoseLoadIsSwept;
+    Vector<ModuleID, 2> m_rootsWhoseFactoriesAreCalled;
     std::optional<ModuleID> m_lastSweptRoot;
     BitVector m_modulesPendingAfterSweep;
     std::optional<ModuleID> m_originalBeingEvaluated;

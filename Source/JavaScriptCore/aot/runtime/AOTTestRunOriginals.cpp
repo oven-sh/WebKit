@@ -69,7 +69,7 @@ bool Modules::importsOriginalDespiteMock(ModuleID fileOrModule, ModuleID importe
     }
     if (askedBy == OriginalRequester::ImportCall && !asked.iterator->value.isGiven)
         return false;
-    bool getsOriginal = asked.iterator->value.isGiven || asked.iterator->value.staysLinked;
+    bool getsOriginal = asked.iterator->value.isGiven || (asked.iterator->value.staysLinked && !(m_mocks && waitsForFactoryBelow(importer)));
     if (getsOriginal)
         m_importersLinkedToOriginal.set(asked.iterator->key, GotOriginal { m_instance.vm->aotState().momentOfLoads, false, m_timesMocked.get(mocked), false, asked.iterator->value.isGiven });
     else if (auto got = m_importersLinkedToOriginal.find(asked.iterator->key); got != m_importersLinkedToOriginal.end())
@@ -530,7 +530,7 @@ bool Modules::isOnCycleWithOtherMock(ModuleID mocked) const
     });
 }
 
-bool Modules::waitsForFactoryBelow(ModuleID module)
+bool Modules::waitsForFactoryBelow(ModuleID module) const
 {
     BitVector mocksBelow = staticImportClosure(module, MockTraversal::Stop);
     mocksBelow.filter(m_mocks->modules);
