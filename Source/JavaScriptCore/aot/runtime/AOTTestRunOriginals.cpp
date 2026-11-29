@@ -530,18 +530,23 @@ bool Modules::isOnCycleWithOtherMock(ModuleID mocked) const
     });
 }
 
+bool Modules::waitsForFactoryBelow(ModuleID module)
+{
+    BitVector mocksBelow = staticImportClosure(module, MockTraversal::Stop);
+    mocksBelow.filter(m_mocks->modules);
+    bool waits = false;
+    for (size_t mocked : mocksBelow)
+        waits |= !activeMock(ModuleID(mocked)) && pendingFactoryCallID(ModuleID(mocked));
+    return waits;
+}
+
 bool Modules::isInLoadThatWaitsForFactoryBelow(ModuleID module)
 {
     if (m_factoryBlockedImportRoots.isEmpty() && m_factoryBlockedFetches.isEmpty()) [[likely]]
         return false;
     if (!data(module).isESModuleOfProgram() || data(module).isFacade() || isMocked(module) || status(module) > ModuleStatus::Linked)
         return false;
-    BitVector mocksBelow = staticImportClosure(module, MockTraversal::Stop);
-    mocksBelow.filter(m_mocks->modules);
-    bool hasPendingFactoryBelow = false;
-    for (size_t mocked : mocksBelow)
-        hasPendingFactoryBelow |= !activeMock(ModuleID(mocked)) && pendingFactoryCallID(ModuleID(mocked));
-    if (!hasPendingFactoryBelow)
+    if (!waitsForFactoryBelow(module))
         return false;
     auto leadsToModule = [&](ModuleID root) {
         return root == module || staticImportClosure(root, MockTraversal::Stop).get(module.index());
@@ -549,6 +554,32 @@ bool Modules::isInLoadThatWaitsForFactoryBelow(ModuleID module)
     return m_factoryBlockedImportRoots.containsIf(leadsToModule) || m_factoryBlockedFetches.containsIf([&](const auto& held) {
         return held.second->status() == JSPromise::Status::Pending && leadsToModule(held.first);
     });
+}
+
+// The module loader evaluates what a refused require() asked for ahead of the load that has it.
+void Modules::evaluateModulesRequiredFromLoadInFlight(ModuleID root)
+{
+    VM& vm = *m_instance.vm;
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    BitVector loaded = staticImportClosure(root, MockTraversal::Stop);
+    Vector<ModuleID, 1> due;
+    m_modulesRequiredFromLoadInFlight.removeAllMatching([&](ModuleID module) {
+        if (status(module) > ModuleStatus::Linked)
+            return true;
+        if (!loaded.get(module.index()) || (m_mocks && waitsForFactoryBelow(module)))
+            return false;
+        if (module != root && !isMocked(module) && !isEvicted(module))
+            due.append(module);
+        return true;
+    });
+    for (ModuleID module : due) {
+        JSPromise* evaluation = evaluate(module, std::nullopt, nullptr);
+        if (Exception* failure = scope.exception()) {
+            if (vm.isTerminationException(failure) || !scope.tryClearException())
+                return;
+        } else if (evaluation)
+            evaluation->markAsHandled();
+    }
 }
 
 bool Modules::isRequiredBeforeFactorySettles(ModuleID mocked) const

@@ -227,6 +227,10 @@ void Modules::innerModuleEvaluation(ModuleID root, EvaluationContext& context)
         return;
     runMocksInGraph(root);
     RETURN_IF_EXCEPTION(scope, void());
+    if (!m_modulesRequiredFromLoadInFlight.isEmpty() && context.stack.isEmpty()) [[unlikely]] {
+        evaluateModulesRequiredFromLoadInFlight(root);
+        RETURN_IF_EXCEPTION(scope, void());
+    }
     noteModulesLoadedWith(root);
     noteThatGraphBegins(root);
     MocksInGraph mocks = mocksInGraph(root);
@@ -5352,6 +5356,8 @@ JSValue Modules::answerRequire(ModuleID target, ModuleID referrer, RequiredBy re
     const ModuleData& targetData = data(target);
     if (m_mocks) [[unlikely]] {
         if (isInLoadThatWaitsForFactoryBelow(target)) {
+            if (!m_modulesRequiredFromLoadInFlight.contains(target))
+                m_modulesRequiredFromLoadInFlight.append(target);
             throwException(m_instance.globalObject, scope, host().createAsyncModuleRequiredError(m_instance.globalObject, m_table.fullPath(target)));
             return { };
         }

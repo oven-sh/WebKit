@@ -208,6 +208,7 @@ void Modules::forgetUnfinishedLoads()
     m_missingMockFailures.clear();
     m_pendingActualKeyLoads.clear();
     m_factoryBlockedFetches.clear();
+    m_modulesRequiredFromLoadInFlight.clear();
     m_modulesWithAbandonedFactory.clearAll();
     m_factoryBlockedRootsSnapshot.clearAll();
     m_mockImportTargetsSnapshot.clearAll();

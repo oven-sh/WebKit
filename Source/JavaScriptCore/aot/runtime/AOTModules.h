@@ -310,6 +310,7 @@ public:
         m_didFinishTests = false;
         m_pendingActualKeyLoads.clear();
         m_factoryBlockedFetches.clear();
+        m_modulesRequiredFromLoadInFlight.clear();
         m_modulesWithAbandonedFactory.clearAll();
         m_factoryBlockedRootsSnapshot.clearAll();
         m_mockImportTargetsSnapshot.clearAll();
@@ -1630,7 +1631,10 @@ public:
     bool isFileRequestedByOwnFactory(ModuleID file);
     JSPromise* importLoadedOriginal(ModuleID file);
     void noteOriginalRequiredFromSource(ModuleID file) { m_originalsRequiredFromSource.set(file.index()); }
+    bool waitsForFactoryBelow(ModuleID);
     bool isInLoadThatWaitsForFactoryBelow(ModuleID);
+    void evaluateModulesRequiredFromLoadInFlight(ModuleID root);
+    Vector<ModuleID, 1> m_modulesRequiredFromLoadInFlight;
     bool isRequiredBeforeFactorySettles(ModuleID mocked) const;
     void noteLoadBegunByFactories(ModuleID root, LoadKind);
     void notePrivateCopy(ModuleID, ModuleID mocked);
