@@ -1705,6 +1705,8 @@ public:
     };
     Vector<FileOfSynchronousLoad, 16> filesInOrderOfSynchronousLoad(ModuleID root, const Vector<uint32_t, 16>& places);
     AbstractModuleRecord* recordForRequestedModule(ModuleID);
+    // Null if the host's own fetch of the module runs a mock.
+    AbstractModuleRecord* recordForRequestInFlight(ModuleID);
     void resumeDeferredJobs();
     void transferGraphsToLoader();
     void didLoadGraph(ModuleID root);

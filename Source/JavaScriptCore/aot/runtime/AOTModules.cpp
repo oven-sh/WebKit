@@ -9177,6 +9177,11 @@ AbstractModuleRecord* Modules::recordForRequestedModule(ModuleID requested)
     return moduleRecord(m_instance.globalObject, requested);
 }
 
+AbstractModuleRecord* Modules::recordForRequestInFlight(ModuleID requested)
+{
+    return isReplacedByMock(requested) ? nullptr : recordForRequestedModule(requested);
+}
+
 void willSetRequireCacheEntry(JSGlobalObject* realm, ModuleID module, JSValue entry)
 {
     Modules* modules = modulesOf(realm);
@@ -10639,11 +10644,11 @@ AbstractModuleRecord* ModuleRecord::findRequestedRecord(const Identifier& key)
 {
     for (unsigned index = m_nextCompiledRequest; index--;) {
         if (m_compiledRequests[index].first == key.impl())
-            return modules().recordForRequestedModule(m_compiledRequests[index].second);
+            return modules().recordForRequestInFlight(m_compiledRequests[index].second);
     }
     for (unsigned index = m_nextCompiledRequest; index < m_compiledRequests.size(); ++index) {
         if (m_compiledRequests[index].first == key.impl())
-            return modules().recordForRequestedModule(m_compiledRequests[index].second);
+            return modules().recordForRequestInFlight(m_compiledRequests[index].second);
     }
     return nullptr;
 }
