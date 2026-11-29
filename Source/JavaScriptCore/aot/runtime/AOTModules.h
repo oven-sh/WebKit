@@ -588,6 +588,7 @@ public:
         });
     }
     Vector<std::pair<ModuleID, ModuleID>> m_requiredImportersToEvict;
+    bool wasLinkedBeforeMock(ModuleID mocked, ModuleID importer) const;
     bool isReachedByBlockedLoad(ModuleID, ModuleID mocked);
     enum class FactoryOutcome : uint8_t { Threw, Settled };
     void retainFactoryLoadedImporters(ModuleID mocked, FactoryOutcome outcome)

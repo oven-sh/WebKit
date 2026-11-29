@@ -3183,6 +3183,13 @@ void Modules::releaseLoadedModule(ModuleID module)
     }
 }
 
+bool Modules::wasLinkedBeforeMock(ModuleID mocked, ModuleID importer) const
+{
+    if (!host().wasLinkedBeforeMock || !m_table.hasFilePath(mocked) || !m_table.hasFilePath(importer))
+        return false;
+    return host().wasLinkedBeforeMock(m_instance.globalObject, scopedLambda<String()>([&] { return m_table.fullPath(mocked); }), scopedLambda<String()>([&] { return m_table.fullPath(importer); }));
+}
+
 bool Modules::isReachedByBlockedLoad(ModuleID module, ModuleID mocked)
 {
     auto isReachedFrom = [&](ModuleID root) {
@@ -3191,7 +3198,7 @@ bool Modules::isReachedByBlockedLoad(ModuleID module, ModuleID mocked)
             return false;
         for (size_t index : closure) {
             for (const ModuleRequestData& request : m_table.imports(ModuleID(index))) {
-                if (ModuleID file = fileOf(request.targetModule()); file != fileOf(mocked) && isMockPending(file))
+                if (ModuleID file = fileOf(request.targetModule()); !request.isHoisted && file != fileOf(mocked) && file != fileOf(ModuleID(index)) && isMockPending(file) && !wasLinkedBeforeMock(file, ModuleID(index)))
                     return true;
             }
         }
