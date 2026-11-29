@@ -116,12 +116,15 @@ bool Modules::wasLoadedByTestFile(ModuleID module) const
     uint32_t momentOfTestFile = m_instance.vm->aotState().momentOfTestFile;
     if (auto fetched = m_failedLoadTestFiles.find(module); fetched != m_failedLoadTestFiles.end()) [[unlikely]]
         return fetched->value == momentOfTestFile;
+    auto wasLinkedByTestFile = [&] {
+        return !m_linkTestFiles.isEmpty() && m_linkTestFiles[module.index()] == momentOfTestFile;
+    };
     if (m_hasBegunTestFile && isLinkedAndUnevaluated(module)) [[unlikely]]
-        return m_linkTestFiles[module.index()] == momentOfTestFile;
+        return wasLinkedByTestFile();
     if (!m_momentsOfLoads.isEmpty() && m_momentsOfLoads[module.index()] > momentOfTestFile)
         return true;
     if (!m_momentsOfLoads.isEmpty() && !m_momentsOfLoads[module.index()] && m_hasBegunTestFile && m_linkedInstances.get(module.index()))
-        return m_linkTestFiles[module.index()] == momentOfTestFile;
+        return wasLinkedByTestFile();
     auto anew = m_momentsLoadedAnew.find(module);
     return anew != m_momentsLoadedAnew.end() && anew->value.momentOfTestFile == momentOfTestFile;
 }
