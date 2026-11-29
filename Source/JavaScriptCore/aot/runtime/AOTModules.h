@@ -3227,6 +3227,7 @@ private:
     bool displacesRequiredMock(ModuleID mocked);
     OriginalInSweep runOriginalInSweep(ModuleID mocked);
     JSObject* actualKeyNamespace(ModuleID mocked);
+    JSValue requireOriginalInRegistry(ModuleID file);
     bool isDeferredByCurrentSweep(ModuleID) const;
     const Vector<uint32_t>& importDepthsInSweep();
     bool isOriginalLoadedBySweep(ModuleID mocked);

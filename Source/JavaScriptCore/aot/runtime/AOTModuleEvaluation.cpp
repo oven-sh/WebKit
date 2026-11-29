@@ -5385,7 +5385,7 @@ JSValue Modules::answerRequire(ModuleID target, ModuleID referrer, RequiredBy re
     bool hasPendingFactory = tellHostOfRequire(target);
     if (m_mocks && referrer && host().isRequiredByOwnFactory && hasPendingFactoryFromLoad(target)) [[unlikely]] {
         if (host().isRequiredByOwnFactory(m_instance.globalObject, target, referrer)) {
-            JSObject* original = wasOriginalEvaluated(target) ? nullptr : actualKeyNamespace(target);
+            JSValue original = wasOriginalEvaluated(target) ? JSValue() : requireOriginalInRegistry(target);
             RETURN_IF_EXCEPTION(scope, { });
             if (original)
                 return original;
@@ -5461,7 +5461,7 @@ JSValue Modules::answerRequire(ModuleID target, ModuleID referrer, RequiredBy re
             return original;
     }
     if (m_mocks && needsOriginalBeforeFactory(target) && host().shouldBypassMock && host().shouldBypassMock(m_instance.globalObject, m_table.fullPath(target), String(), false)) [[unlikely]] {
-        JSObject* original = actualKeyNamespace(target);
+        JSValue original = requireOriginalInRegistry(target);
         RETURN_IF_EXCEPTION(scope, { });
         if (original)
             return original;

@@ -10,6 +10,7 @@
 
 #include "AOTHeapCacheRegistry.h"
 #include "AOTInstance.h"
+#include "AOTModuleNamespace.h"
 #include "AOTState.h"
 #include "AOTVMState.h"
 #include "JSCInlines.h"
@@ -1714,7 +1715,37 @@ JSObject* Modules::actualKeyNamespace(ModuleID mocked)
     auto* record = entry && entry->record() ? dynamicDowncast<CyclicModuleRecord>(entry->record()) : nullptr;
     if (!record || record->status() != CyclicModuleRecord::Status::Evaluated || record->evaluationError())
         return nullptr;
-    return record->getModuleNamespace(m_instance.globalObject);
+    return record->moduleNamespaceObject(m_instance.globalObject);
+}
+
+JSValue Modules::requireOriginalInRegistry(ModuleID file)
+{
+    VM& vm = *m_instance.vm;
+    JSGlobalObject* realm = m_instance.globalObject;
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    JSObject* original = actualKeyNamespace(file);
+    RETURN_IF_EXCEPTION(scope, { });
+    auto* compiled = original ? dynamicDowncast<ModuleNamespace>(original) : nullptr;
+    if (!compiled)
+        return original ? JSValue(original) : JSValue();
+    if (data(file).isESModuleOfProgram()) {
+        JSValue answer = whatRequireMakesOfNamespace(compiled);
+        RETURN_IF_EXCEPTION(scope, { });
+        if (!compiled->hasExport(vm.propertyNames->__esModule.impl()))
+            compiled->setESModuleMarker(true);
+        return answer;
+    }
+    if (data(file).kind == ModuleKind::CommonJs) {
+        JSValue exports = exportsBeforeMock(file);
+        RETURN_IF_EXCEPTION(scope, { });
+        if (exports)
+            return exports;
+        JSValue esModule = compiled->get(realm, vm.propertyNames->__esModule);
+        RETURN_IF_EXCEPTION(scope, { });
+        if (esModule.toBoolean(realm))
+            return compiled;
+    }
+    RELEASE_AND_RETURN(scope, compiled->get(realm, vm.propertyNames->defaultKeyword));
 }
 
 bool Modules::hasLoaderSettledOriginalOf(ModuleID mocked)
