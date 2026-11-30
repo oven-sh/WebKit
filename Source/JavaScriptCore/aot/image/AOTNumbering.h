@@ -540,6 +540,7 @@ public:
     std::optional<uint32_t> rankOfClass(LayoutID id) const { return id.index() < m_classRanks.size() && m_classRanks[id.index()] != UINT32_MAX ? std::optional(m_classRanks[id.index()]) : std::nullopt; }
     uint32_t closureCellNumber(FunctionID id) const { return id.index() < m_closureCellNumbers.size() ? m_closureCellNumbers[id.index()] : 0; }
     uint32_t numberOfClosureCells() const { return m_numberOfClosureCells; }
+    bool isClosureNamedByNumber(FunctionID id) const { return m_functionsNamedByNumber.get(id.index()); }
 
     const NumberedKeys& allocations() const { return m_allocations; }
     const NumberedKeys& requests() const { return m_requests; }
@@ -613,6 +614,7 @@ private:
     Vector<uint32_t> m_classRanks;
     Vector<uint32_t> m_closureCellNumbers;
     uint32_t m_numberOfClosureCells { 0 };
+    BitVector m_functionsNamedByNumber;
     NumberedKeys m_allocations;
     NumberedKeys m_requests;
     Vector<uint32_t> m_offsetsOfRequests;

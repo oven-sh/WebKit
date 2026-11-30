@@ -84,10 +84,10 @@ public:
     bool keepsStructuresForNextEvaluation(const Closure& classObject, const LayoutData&) const;
     bool livesWhileReached(const LayoutData& classLayout) const
     {
-        if (!classLayout.isClass() || classLayout.evaluation() != EvaluationState::PredictedOnce)
+        if (!classLayout.isClass() || !classLayout.isPredictedOnce())
             return false;
         FunctionID constructor(classLayout.classData().classConstructor);
-        return constructor && (isDefinedByClass(classLayout) || m_tables.captureCountsOf(constructor.index()).captures);
+        return constructor && (classLayout.isPredictedOnceAndNeverNamedByNumber() || m_tables.isConstructorOrHasCaptures(constructor.index()));
     }
     JSCell* classObjectHeldWhileReached(FunctionID constructor) const { return constructor && !m_evaluationsHeldWhileReached.isEmpty() ? m_evaluationsHeldWhileReached.get(constructor.index()).classObject : nullptr; }
     bool tryHoldClassObjectWhileReached(FunctionID, JSCell* classObject);
