@@ -1,7 +1,6 @@
 # a text comes in the order in which it was asked for, and a module asks for what it imports when its own text has come
 # main.js: import "./reads.js"; import "./asks.cjs"; print("main")      reads.js: import "./below.js"; print("reads")      asks.cjs: import("./late.js"); print("asks")
 # asks.cjs runs while the graph of main.js is loaded. The text of reads.js comes ahead of that of asks.cjs, so below.js is asked for ahead of late.js: the graph runs ahead of late.js
-# A CommonJS file calls import() while the main file is loaded, so import() takes several jobs in the program.
 # RUN: run-in-shell mechanisms=none
 # CHECK: asks
 # CHECK-NEXT: below
@@ -17,12 +16,12 @@
 # ALL-NEXT: late
 # ALL-NEXT: exited with 0
 
-module m0 path="/main.js" displayPath="main.js" body=f0 importJobs=SeveralInWholeProgram requests=[{target=m2 completes=true isHoisted=true}, {target=m3 completes=true}, {target=m2 completes=true}]
-module m1 path="/asks.cjs" displayPath="asks.cjs" kind=CommonJs flags=[CachesEvaluationError] exportRule=CommonJs requireResult=ModuleExports body=f1 exportsVariable=g0 importJobs=SeveralInWholeProgram
+module m0 path="/main.js" displayPath="main.js" body=f0 requests=[{target=m2 completes=true isHoisted=true}, {target=m3 completes=true}, {target=m2 completes=true}]
+module m1 path="/asks.cjs" displayPath="asks.cjs" kind=CommonJs flags=[CachesEvaluationError] exportRule=CommonJs requireResult=ModuleExports body=f1 exportsVariable=g0
 module m2 path="#2" displayPath="asks.cjs" flags=[CachesEvaluationError] exportRule=CommonJs body=f2 requests=[{target=m1 kind=Require completes=true}] syntheticExports=[{name="default" variable=g1}]
-module m3 path="/reads.js" displayPath="reads.js" body=f3 importJobs=SeveralInWholeProgram requests=[{target=m4 completes=true}]
-module m4 path="/below.js" displayPath="below.js" body=f4 importJobs=SeveralInWholeProgram
-module m5 path="/late.js" displayPath="late.js" body=f5 importJobs=SeveralInWholeProgram
+module m3 path="/reads.js" displayPath="reads.js" body=f3 requests=[{target=m4 completes=true}]
+module m4 path="/below.js" displayPath="below.js" body=f4
+module m5 path="/late.js" displayPath="late.js" body=f5
 entry module=m0
 variable g0 name="exports" module=m1 declared={type=anything} initialization=Undefined
 variable g1 name="default" module=m2 declared={type=anything|absent}
