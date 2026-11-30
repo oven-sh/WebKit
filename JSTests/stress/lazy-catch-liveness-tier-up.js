@@ -37,8 +37,13 @@ for (let i = 0; i < testLoopCount; ++i) {
 }
 
 // numberOfDFGCompiles reads as many wherever the DFG is off; executable allocation fuzzing fails compilations at random.
-if (numberOfDFGCompiles(foo) < 1 && !jscOptions().useExecutableAllocationFuzz)
-    throw new Error("foo should have been compiled by the DFG");
+if (!jscOptions().useExecutableAllocationFuzz) {
+    // The compiler's thread can be behind the loop above, and it is a call of foo that installs what it has made.
+    for (let start = preciseTime(); numberOfDFGCompiles(foo) < 1; foo(30)) {
+        if (preciseTime() - start > 30)
+            throw new Error("foo should have been compiled by the DFG");
+    }
+}
 
 // A catch that first executes only after foo tiered up.
 function bar(n, doThrow)
