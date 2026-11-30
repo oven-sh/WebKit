@@ -2359,8 +2359,8 @@ void Modules::finishStepInWhichFileRan(ModuleID moduleOrFacade, JSValue error)
         if (fetched->status() == JSPromise::Status::Pending || modulePromise->status() != JSPromise::Status::Pending)
             continue;
         if (fetched->status() == JSPromise::Status::Rejected) [[unlikely]] {
-            fetched->markAsHandled();
-            error = fetched->result();
+            fetched->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::ModuleRegistryFetchSettled, modulePromise, entry);
+            return;
         }
         JSPromise* made = JSPromise::create(vm, m_instance.globalObject->promiseStructure());
         made->markAsHandled();
