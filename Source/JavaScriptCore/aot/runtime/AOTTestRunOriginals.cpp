@@ -398,6 +398,22 @@ bool Modules::getsOriginalBesideMock(ModuleID target, ModuleID referrer)
     return host().shouldBypassMock(m_instance.globalObject, m_table.fullPath(target), m_table.fullPath(referrer), false);
 }
 
+// A mock that waits for its factory leaves the active one in place, and require() gets that one. A package that sees neither gets the file.
+JSValue Modules::answerRequireBesideMock(ModuleID file, ModuleID referrer, bool liesInRequireMap)
+{
+    auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
+    bool isHidden = isOfPackage(referrer) && host().isMockHiddenFromRequirer && host().isMockHiddenFromRequirer(m_instance.globalObject, m_table.fullPath(file), m_table.fullPath(referrer));
+    if (m_modulesWithPendingMock.get(file.index()) && !hasRemovedMock(file) && !m_evictedActiveMocks.get(file.index()) && !isHidden) {
+        ActiveMockExports standing = retainedActiveMockExports(file);
+        RETURN_IF_EXCEPTION(scope, { });
+        if (standing.requiredValue && (liesInRequireMap || !standing.namespaceObject))
+            return standing.requiredValue;
+        if (standing.namespaceObject)
+            RELEASE_AND_RETURN(scope, whatRequireMakesOfNamespace(standing.namespaceObject));
+    }
+    RELEASE_AND_RETURN(scope, answerRequireWithOriginal(file, referrer));
+}
+
 JSValue Modules::answerRequireWithOriginal(ModuleID file, ModuleID referrer)
 {
     ASSERT_UNUSED(referrer, referrer && activeMock(file));

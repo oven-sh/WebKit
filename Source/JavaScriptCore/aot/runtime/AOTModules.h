@@ -1701,6 +1701,7 @@ public:
     void swapEarlyCapture(ModuleID facade);
     void setMockInPlace(ModuleID file, JSObject* mock);
     JSValue answerRequireWithOriginal(ModuleID file, ModuleID referrer);
+    JSValue answerRequireBesideMock(ModuleID file, ModuleID referrer, bool liesInRequireMap);
     void runFileBesideMock(ModuleID file);
     void runOriginalsOwedTo(ModuleID importer);
     void evaluatePastPendingMock(ModuleID facade);
