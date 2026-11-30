@@ -120,6 +120,14 @@ public:
     }
 
     JSValue asyncStackTraceContext() const;
+    // What the only pending reaction of this promise settles (a JSPromise) or resumes (any other cell: the context
+    // of an internal reaction, which is the async function for `await thenable`). Null if there is no such thing.
+    // The one case so far: the fulfill handler is a resolve function that JSC made (new Promise,
+    // Promise.withResolvers, the job that adopts a thenable) and neither it nor its reject function was called.
+    // A walk that makes the stack of an Error asks this where the reaction has no asyncStackTraceContext() that
+    // leads to an async function, and then goes only to the result, as V8 does: not to the promise that then()
+    // returned. Never allocates.
+    JS_EXPORT_PRIVATE JSCell* asyncStackTraceSettlementTarget() const;
 
 #if USE(BUN_JSC_ADDITIONS)
     void forEachPendingReaction(const ScopedLambda<bool(InternalMicrotask, JSValue, JSValue)>&) const;

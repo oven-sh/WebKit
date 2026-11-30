@@ -740,6 +740,12 @@ JSCell* Interpreter::appendDirectAsyncCallers(VM& vm, JSCell* owner, Vector<Stac
 #endif
 }
 
+// `promise.then(resolve, reject)` with the resolve function of another promise: nothing awaits the promise itself,
+// and the walk goes on with what the resolve function settles (JSPromise::asyncStackTraceSettlementTarget).
+// A chain of such promises can have any length, and every Error made behind it walks it, so the walk follows
+// this many between two async functions and then ends.
+static constexpr unsigned maxResolveFunctionLinksOfAsyncStackTrace = 32;
+
 void Interpreter::getAsyncStackTrace(JSCell* owner, Vector<StackFrame>& results, JSCell* awaiter, size_t maxStackSize)
 {
     RELEASE_ASSERT(Options::useAsyncStackTrace());
@@ -765,8 +771,8 @@ void Interpreter::getAsyncStackTrace(JSCell* owner, Vector<StackFrame>& results,
     };
 
     SmallSet<JSCell*> visitedCombinators;
-    auto getParentGenerator = [&](JSCell* gen) -> JSCell* {
-        JSPromise* awaitedPromise = asyncFunctionPromise(gen);
+    // lastPromise: the promise whose reaction was read last. A walk that returns null has stopped there.
+    auto getAwaitingAsyncFunction = [&](JSPromise* awaitedPromise, JSPromise*& lastPromise) -> JSCell* {
         JSValue promiseContext = getContextValueFromPromise(awaitedPromise);
 
         if (!promiseContext)
@@ -784,6 +790,7 @@ void Interpreter::getAsyncStackTrace(JSCell* owner, Vector<StackFrame>& results,
             JSValue promiseValue = globalContext->promise();
             ASSERT(promiseValue);
             if (auto* promise = dynamicDowncast<JSPromise>(promiseValue)) {
+                lastPromise = promise;
                 if (JSValue promiseContext = getContextValueFromPromise(promise)) {
                     if (auto* generator = asyncFunctionIn(promiseContext))
                         return generator;
@@ -793,12 +800,32 @@ void Interpreter::getAsyncStackTrace(JSCell* owner, Vector<StackFrame>& results,
 
         // handle and `Promise.race`
         if (auto* contextPromise = dynamicDowncast<JSPromise>(promiseContext)) {
+            lastPromise = contextPromise;
             if (JSValue parentContext = getContextValueFromPromise(contextPromise)) {
                 if (auto* generator = asyncFunctionIn(parentContext))
                     return generator;
             }
         }
 
+        return nullptr;
+    };
+
+    auto getParentGenerator = [&](JSCell* gen) -> JSCell* {
+        JSPromise* promise = asyncFunctionPromise(gen);
+        for (unsigned links = 0; promise; ++links) {
+            JSPromise* lastPromise = promise;
+            if (auto* generator = getAwaitingAsyncFunction(promise, lastPromise))
+                return generator;
+            if (links == maxResolveFunctionLinksOfAsyncStackTrace)
+                return nullptr;
+            // Nothing that the walk knows awaits lastPromise. The set ends a cycle of links at any maxStackSize.
+            JSCell* target = lastPromise->asyncStackTraceSettlementTarget();
+            if (!target || !visitedCombinators.add(target).isNewEntry)
+                return nullptr;
+            promise = dynamicDowncast<JSPromise>(target);
+            if (!promise)
+                return asyncFunctionIn(target);
+        }
         return nullptr;
     };
 
@@ -840,10 +867,8 @@ void Interpreter::getAsyncStackTrace(JSCell* owner, Vector<StackFrame>& results,
     };
 
     SmallSet<JSCell*> visitedCombinators;
-    auto getParentGenerator = [&](JSAsyncFunctionGenerator* gen) ALWAYS_INLINE_LAMBDA -> JSAsyncFunctionGenerator* {
-        JSValue generatorContext = gen->internalField(static_cast<unsigned>(JSAsyncFunctionGenerator::Field::Context)).get();
-        ASSERT(generatorContext);
-        JSPromise* awaitedPromise = dynamicDowncast<JSPromise>(generatorContext);
+    // lastPromise: the promise whose reaction was read last. A walk that returns null has stopped there.
+    auto getAwaitingGenerator = [&](JSPromise* awaitedPromise, JSPromise*& lastPromise) ALWAYS_INLINE_LAMBDA -> JSAsyncFunctionGenerator* {
         JSValue promiseContext = getContextValueFromPromise(awaitedPromise);
 
         if (!promiseContext)
@@ -861,6 +886,7 @@ void Interpreter::getAsyncStackTrace(JSCell* owner, Vector<StackFrame>& results,
             JSValue promiseValue = globalContext->promise();
             ASSERT(promiseValue);
             if (auto* promise = dynamicDowncast<JSPromise>(promiseValue)) {
+                lastPromise = promise;
                 if (JSValue promiseContext = getContextValueFromPromise(promise)) {
                     if (auto* generator = dynamicDowncast<JSAsyncFunctionGenerator>(promiseContext))
                         return generator;
@@ -870,12 +896,34 @@ void Interpreter::getAsyncStackTrace(JSCell* owner, Vector<StackFrame>& results,
 
         // handle and `Promise.race`
         if (auto* contextPromise = dynamicDowncast<JSPromise>(promiseContext)) {
+            lastPromise = contextPromise;
             if (JSValue parentContext = getContextValueFromPromise(contextPromise)) {
                 if (auto* generator = dynamicDowncast<JSAsyncFunctionGenerator>(parentContext))
                     return generator;
             }
         }
 
+        return nullptr;
+    };
+
+    auto getParentGenerator = [&](JSAsyncFunctionGenerator* gen) ALWAYS_INLINE_LAMBDA -> JSAsyncFunctionGenerator* {
+        JSValue generatorContext = gen->internalField(static_cast<unsigned>(JSAsyncFunctionGenerator::Field::Context)).get();
+        ASSERT(generatorContext);
+        JSPromise* promise = dynamicDowncast<JSPromise>(generatorContext);
+        for (unsigned links = 0; promise; ++links) {
+            JSPromise* lastPromise = promise;
+            if (auto* generator = getAwaitingGenerator(promise, lastPromise))
+                return generator;
+            if (links == maxResolveFunctionLinksOfAsyncStackTrace)
+                return nullptr;
+            // Nothing that the walk knows awaits lastPromise. The set ends a cycle of links at any maxStackSize.
+            JSCell* target = lastPromise->asyncStackTraceSettlementTarget();
+            if (!target || !visitedCombinators.add(target).isNewEntry)
+                return nullptr;
+            promise = dynamicDowncast<JSPromise>(target);
+            if (!promise)
+                return dynamicDowncast<JSAsyncFunctionGenerator>(target);
+        }
         return nullptr;
     };
 
