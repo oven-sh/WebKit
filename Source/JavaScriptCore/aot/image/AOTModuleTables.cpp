@@ -45,6 +45,7 @@ struct ModulesListedInChunk {
     Vector<uint32_t> importedModuleAliases;
     Vector<uint32_t> modulesThatDependOnMoreThanSource;
     Vector<uint32_t> modulesImportedInSeveralJobs;
+    bool importsTakeSeveralJobs { false };
 };
 
 struct FunctionsListedInRange {
@@ -311,8 +312,9 @@ static void listModulesOfChunkForModuleTables(const TableInputs& inputs, const A
         appendModuleAliases(module, index, listed.importedModuleAliases);
         if (module.flags.contains(ModuleFlags::DependsOnMoreThanSource))
             listed.modulesThatDependOnMoreThanSource.append(index);
-        if (module.importJobs != Typed::ModuleImportJobs::One)
-            listed.modulesImportedInSeveralJobs.append(module.importJobs == Typed::ModuleImportJobs::Several ? index : everyModuleOfProgram);
+        if (module.importJobs == Typed::ModuleImportJobs::Several)
+            listed.modulesImportedInSeveralJobs.append(index);
+        listed.importsTakeSeveralJobs |= module.importJobs == Typed::ModuleImportJobs::SeveralInWholeProgram;
 
         bool isFoundOnlyWithCode = module.kind == ModuleKind::RuntimeSource || module.kind == ModuleKind::Data;
         if (!Typed::answersToPath(program, module) || (isFoundOnlyWithCode && !answers.has(id, AnswerAboutModule::HasCompiledBody)))
@@ -625,7 +627,7 @@ void encodeModuleTables(TableEncoder& encoder)
     Vector<uint32_t> importedModuleAliases = joinListsForModuleTables(modulesListed, &ModulesListedInChunk::importedModuleAliases);
     Vector<uint32_t> modulesThatDependOnMoreThanSource = joinListsForModuleTables(modulesListed, &ModulesListedInChunk::modulesThatDependOnMoreThanSource);
     Vector<uint32_t> modulesImportedInSeveralJobs = joinListsForModuleTables(modulesListed, &ModulesListedInChunk::modulesImportedInSeveralJobs);
-    if (!modulesImportedInSeveralJobs.isEmpty() && modulesImportedInSeveralJobs.last() == everyModuleOfProgram)
+    if (std::ranges::any_of(modulesListed, &ModulesListedInChunk::importsTakeSeveralJobs))
         modulesImportedInSeveralJobs = { everyModuleOfProgram };
     Vector<uint32_t> asyncFunctionsWithoutAwait = joinListsForModuleTables(functionsListed, &FunctionsListedInRange::asyncFunctionsWithoutAwait);
     Vector<uint32_t> functionsImportingOwnOriginal = joinListsForModuleTables(functionsListed, &FunctionsListedInRange::functionsImportingOwnOriginal);
