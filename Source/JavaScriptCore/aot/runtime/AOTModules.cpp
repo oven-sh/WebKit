@@ -216,6 +216,7 @@ void Modules::forgetUnfinishedLoads()
     m_mockImportTargetsSnapshot.clearAll();
     m_modulesWithPassthroughMock.clearAll();
     m_rootsOfImportsThatHaveGoneOn.clear();
+    m_modulesMockedInsideLoads.clearAll();
     m_detachedLoads.clear();
     m_rootsDueBehindImports.clear();
     m_originalsThatImportTheirImporters.clearAll();
@@ -6020,10 +6021,14 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
         RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
     }
     bool walkStopped = false;
+    if (m_factoryBlockedImportRoots.isEmpty() && !m_innermostFactoryCaller && !m_modulesMockedInsideLoads.isEmpty()) [[unlikely]]
+        m_modulesMockedInsideLoads.clearAll();
     {
         SetForScope moduleThatProgramImportsNow(m_moduleThatProgramImportsNow, runsDeferredMocks ? std::optional(module) : m_moduleThatProgramImportsNow);
         walkStopped = priorRunMocksResult ? *priorRunMocksResult : runMocksInGraph(module);
     }
+    if (!m_modulesMockedInsideLoads.isEmpty() && scope.exception() && leadsToModuleMockedInsideLoad(module)) [[unlikely]]
+        clearMockLoadErrors();
     RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
     if (m_innermostEagerLoad) [[unlikely]] {
         transferGraphsToLoader();

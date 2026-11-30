@@ -1091,6 +1091,11 @@ void Modules::didSettleImportBehindFactories(ModuleID root)
     m_factoryBlockedImports.removeAllMatching([](const auto& call) { return call.promise->status() != JSPromise::Status::Pending; });
     if (m_factoryBlockedImportRoots.isEmpty() && !isSomeCallHeldForItsText())
         m_failuresOfFactories.clear();
+    if (!m_modulesMockedInsideLoads.isEmpty()) [[unlikely]] {
+        evictFailuresOfSettledLoad(root);
+        if (m_factoryBlockedImportRoots.isEmpty() && !m_innermostFactoryCaller)
+            m_modulesMockedInsideLoads.clearAll();
+    }
     if (!m_rootsOfImportsThatHaveGoneOn.removeFirst(root) || m_modulesWithLingeringMock.isEmpty() || m_loadsInFlight.numberBeingLoaded())
         return;
     BitVector taken = modulesInLoadGraph(root);
@@ -1108,6 +1113,20 @@ void Modules::didSettleImportBehindFactories(ModuleID root)
         removeLingeringMock(ModuleID(module));
         RETURN_IF_EXCEPTION(scope, void());
     }
+}
+
+bool Modules::leadsToModuleMockedInsideLoad(ModuleID root) const
+{
+    BitVector mocked = staticImportClosure(root, MockTraversal::Continue);
+    mocked.filter(m_modulesMockedInsideLoads);
+    return !mocked.isEmpty();
+}
+
+void Modules::evictFailuresOfSettledLoad(ModuleID root)
+{
+    if (!mockLoadError(root) || !leadsToModuleMockedInsideLoad(root))
+        return;
+    clearMockLoadErrors();
 }
 
 bool Modules::isResolvedForInFlightLoads(ModuleID mocked) const
@@ -1379,6 +1398,8 @@ void Modules::forgetFailedLoadsAt(ModuleID mocked)
 
 void Modules::clearLoadErrorsForMock(ModuleID mocked)
 {
+    if ((m_innermostFactoryCaller || !m_factoryBlockedImportRoots.isEmpty()) && status(mocked) <= ModuleStatus::Linked && !activeMock(mocked)) [[unlikely]]
+        m_modulesMockedInsideLoads.set(mocked.index());
     forgetFailedLoadsAt(mocked);
     if (m_modulesWithCachedMockError.get(mocked.index())) [[unlikely]]
         clearMockLoadErrors();

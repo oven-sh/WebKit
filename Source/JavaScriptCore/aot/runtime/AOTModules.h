@@ -344,6 +344,7 @@ public:
         m_mockImportTargetsSnapshot.clearAll();
         m_modulesWithPassthroughMock.clearAll();
         m_rootsOfImportsThatHaveGoneOn.clear();
+        m_modulesMockedInsideLoads.clearAll();
         m_detachedLoads.clear();
         m_rootsDueBehindImports.clear();
         m_originalsThatImportTheirImporters.clearAll();
@@ -2078,6 +2079,9 @@ public:
         return nullptr;
     }
     Vector<ModuleID, 2> m_rootsOfImportsThatHaveGoneOn;
+    BitVector m_modulesMockedInsideLoads;
+    bool leadsToModuleMockedInsideLoad(ModuleID root) const;
+    void evictFailuresOfSettledLoad(ModuleID root);
     void didResumeAfterFactories(ModuleID root);
     JSValue errorOfFactoryThatFailedWhileCallWaited(ModuleID root, uint32_t momentCallBeganToWait) const;
     JSValue takeErrorOfFactoryThatFailedWhileCallWasHeldForItsText(ModuleID asked);
