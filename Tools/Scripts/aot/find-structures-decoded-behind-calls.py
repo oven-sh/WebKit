@@ -11,8 +11,13 @@
 # The offset of structureIDBase in g_config differs between platforms: without --offset it is the offset that is added to a register most often.
 #
 # A function that is listed in --expected (one name a line, '#' starts a comment that says why it is harmless) is not reported. Exit status 1 if anything else is found.
+#
+# Read by default: the ahead-of-time compiler, the LLInt slow paths, and the operations of the put, direct-put, delete and private-brand caches, which hold the Structure from before a put
+# or a delete across it and hand that one to repatch*(). A put runs setters and the traps of a Proxy, so a collection in there is ordinary. The file-local helpers of JITOperations.cpp are
+# named too, for a build that emits one out of line. Left out: the megamorphic operations, which cache nothing and read the Structure only behind a put that ran no script.
 import re, subprocess, sys, collections
-a = sys.argv[1:]; binary = a[0]; symbols = binary; only = re.compile(r'AOT|llint_slow_path'); offset = None; expected = set(); show = '--show' in a; names_only = '--names-only' in a
+CACHES = r'^_?operation(PutBy|DirectPutByVal|DeleteBy|SetPrivateBrand)[A-Za-z]*Optimize$|putByValOptimize|directPutByValOptimize|putPrivateNameOptimize|deleteByIdOptimize|deleteByValOptimize'
+a = sys.argv[1:]; binary = a[0]; symbols = binary; only = re.compile(r'AOT|llint_slow_path|' + CACHES); offset = None; expected = set(); show = '--show' in a; names_only = '--names-only' in a
 for i, x in enumerate(a):
     if x == '--symbols': symbols = a[i + 1]
     if x == '--only': only = re.compile(a[i + 1])

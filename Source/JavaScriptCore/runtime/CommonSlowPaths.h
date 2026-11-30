@@ -38,6 +38,7 @@
 #include "StackAlignment.h"
 #include "TypeError.h"
 #include "VMInlines.h"
+#include <wtf/Atomics.h>
 #include <wtf/StdLibExtras.h>
 
 namespace JSC {
@@ -145,11 +146,14 @@ inline bool canAccessArgumentIndexQuickly(JSObject& object, uint32_t index)
     return false;
 }
 
+// Bun: every caller holds this Structure across the put, which can run a setter or the trap of a Proxy and collect.
+// A decode is a StructureID plus structureIDBase, so a compiler may keep the 32 bits and add the base behind the call.
+// The collector does not know an ID. WTF::opaque() makes the pointer a value that cannot be made anew.
 ALWAYS_INLINE Structure* originalStructureBeforePut(JSCell* cell)
 {
     if (cell->type() == GlobalProxyType)
-        return uncheckedDowncast<JSGlobalProxy>(cell)->target()->structure();
-    return cell->structure();
+        cell = uncheckedDowncast<JSGlobalProxy>(cell)->target();
+    return WTF::opaque(cell->structure());
 }
 
 ALWAYS_INLINE Structure* originalStructureBeforePut(JSValue value)

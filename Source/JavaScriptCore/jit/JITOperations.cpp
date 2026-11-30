@@ -4247,7 +4247,8 @@ static ALWAYS_INLINE size_t deleteByIdOptimize(JSGlobalObject* globalObject, VM&
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    Structure* oldStructure = baseValue.structureOrNull();
+    // Bun: as in originalStructureBeforePut(). deleteProperty() can run the trap of a Proxy, which can collect.
+    Structure* oldStructure = WTF::opaque(baseValue.structureOrNull());
 
     DeletePropertySlot slot;
     bool result = deleteById(globalObject, vm, slot, baseValue, identifier, ecmaMode);
@@ -4373,7 +4374,8 @@ static ALWAYS_INLINE size_t deleteByValOptimize(JSGlobalObject* globalObject, VM
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     DeletePropertySlot slot;
-    Structure* oldStructure = baseValue.structureOrNull();
+    // Bun: as in originalStructureBeforePut(). deleteProperty() can run the trap of a Proxy, which can collect.
+    Structure* oldStructure = WTF::opaque(baseValue.structureOrNull());
 
     bool result = deleteByVal(globalObject, vm, slot, baseValue, subscript, ecmaMode);
     RETURN_IF_EXCEPTION(scope, { });
