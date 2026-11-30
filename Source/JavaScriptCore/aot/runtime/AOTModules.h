@@ -3352,6 +3352,7 @@ private:
             m_modulesThatRanBesideMockAlone.clear(module.index());
     }
     BitVector m_originalsDueUnderMock;
+    BitVector m_originalsRunUnderOwnKey;
     BitVector m_failedInstancesBesideMocks;
     BitVector m_modulesWithResetFailure;
     BitVector m_modulesThatOwnFactoryMayLoad;

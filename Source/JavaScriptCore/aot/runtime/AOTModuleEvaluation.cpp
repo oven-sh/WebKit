@@ -348,6 +348,10 @@ void Modules::innerModuleEvaluation(ModuleID root, EvaluationContext& context)
         if (runsBesideMock) [[unlikely]] {
             noteSecondInstanceOfOriginal(module);
             didEvaluateOriginalUnderMock(module);
+            bool runsUnderOwnKey = !frames.isEmpty() && !m_modulesThatOwnFactoryMayLoad.get(module.index()) && !wasLoadedUnderActualKey(module);
+            m_originalsRunUnderOwnKey.set(module.index(), runsUnderOwnKey);
+            if (runsUnderOwnKey)
+                m_modulesRetainedByInFlightLoads.set(module.index());
             m_originalsDueUnderMock.clear(module.index());
             bool wasRequestedByOwnFactory = m_importsMadeByOwnFactory.removeAll(module) && !frames.isEmpty();
             bool linksEvictedModules = newlyLinked.containsIf([&](ModuleID each) { return each != module && isEvicted(each); });

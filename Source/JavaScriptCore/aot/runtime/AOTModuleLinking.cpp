@@ -637,6 +637,11 @@ void Modules::willMock(ModuleID mocked)
     m_importersAskedAboutOriginal.clear();
     didChangeLinkState();
     m_modulesWithNoNamesOwedBelow.clearAll();
+    if (m_originalsRunUnderOwnKey.clear(mocked.index())) [[unlikely]] {
+        m_modulesThatRanBesideMockAlone.clear(mocked.index());
+        if (LoadedModule* loaded = loadedIfExists(mocked))
+            loaded->errorOfModuleThatRanBesideMock.set(*this, JSValue());
+    }
     if (hasRunBesideMockAlone(mocked)) [[unlikely]] {
         m_evictedDataOriginals.set(mocked.index(), data(mocked).kind == ModuleKind::Data);
         restoreUnmockedInstance(mocked);

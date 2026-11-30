@@ -90,7 +90,7 @@ void Modules::releaseRemovedMockSlow(ModuleID module)
         RELEASE_AND_RETURN(scope, endMockOfLibraryModule(module));
     }
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(*m_instance.vm);
-    bool wasEvaluatedUnderMock = m_originalsEvaluatedUnderMock.get(module.index());
+    bool wasEvaluatedUnderMock = m_originalsEvaluatedUnderMock.get(module.index()) && !m_originalsRunUnderOwnKey.get(module.index());
     setActiveMock(module, nullptr, { });
     scope.assertNoExceptionExceptTermination();
     if (m_modulesWithPendingMock.get(module.index())) {
