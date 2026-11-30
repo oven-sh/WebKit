@@ -1309,6 +1309,7 @@ public:
     Vector<ModuleID, 4> modulesWithFailedRecords() const;
     void didFailRecord(ModuleID module) { m_modulesWithFailedRecords.set(module.index()); }
     void didFailRecordsInJob() { m_someRecordMayHaveFailedInJob = true; }
+    void setErrorOfModuleThatRanBesideMock(ModuleID, JSValue);
     const Vector<ModuleID>& modulesWithDynamicStarExport();
     void snapshotEvaluatedModules();
     void retainNewlyEvaluatedModules();
@@ -2840,6 +2841,7 @@ private:
     bool m_followsImportsOfEveryRecord { false };
     mutable bool m_someRecordMayHaveFailedInJob { false };
     mutable BitVector m_modulesWithFailedRecords;
+    BitVector m_modulesWithErrorBesideMock;
     mutable BitVector m_recordsNotSeenEvaluated;
     Vector<uint8_t> m_statusesWhenImportsWereFollowed;
     ModulesThatWaitForCycles m_modulesThatWaitedWhenImportsWereFollowed;

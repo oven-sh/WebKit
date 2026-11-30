@@ -805,12 +805,18 @@ bool Modules::runsBesideMockFor(ModuleID mocked, std::optional<ModuleID> importe
     return importer ? importsOriginalDespiteMock(mocked, *importer) : m_originalsDueUnderMock.get(mocked.index());
 }
 
+void Modules::setErrorOfModuleThatRanBesideMock(ModuleID module, JSValue error)
+{
+    ensureLoaded(module).errorOfModuleThatRanBesideMock.set(*this, error);
+    m_modulesWithErrorBesideMock.set(module.index());
+}
+
 void Modules::setAsideErrorOfModuleThatRanBesideMock(ModuleID module)
 {
     if (status(module) != ModuleStatus::Failed || !isMocked(module))
         return;
     ModuleRecord* record = recordIfExists(module);
-    ensureLoaded(module).errorOfModuleThatRanBesideMock.set(*this, record->evaluationError());
+    setErrorOfModuleThatRanBesideMock(module, record->evaluationError());
     record->setEvaluationError(*m_instance.vm, JSValue());
     setStatus(module, ModuleStatus::Evaluated);
 }

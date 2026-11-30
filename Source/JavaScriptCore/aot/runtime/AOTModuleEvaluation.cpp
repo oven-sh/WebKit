@@ -3813,7 +3813,7 @@ void Modules::evaluateDetachedOriginal(size_t index)
         if (vm.isTerminationException(failure) || !scope.tryClearException())
             return;
         if (!errorOfModuleThatRanBesideMock(required))
-            ensureLoaded(required).errorOfModuleThatRanBesideMock.set(*this, error);
+            setErrorOfModuleThatRanBesideMock(required, error);
         clearMockLoadError(required);
         wait->reject(vm, error);
         return;

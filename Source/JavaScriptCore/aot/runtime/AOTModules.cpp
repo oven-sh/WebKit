@@ -658,10 +658,24 @@ void Modules::resetPackageFailureIfNeeded(ModuleID module)
 void Modules::resetFailedEvaluations()
 {
     Vector<ModuleID, 4> failed;
-    for (ModuleID module : m_records.keys()) {
+    auto look = [&](ModuleID module) {
         if (hasResettablePackageFailure(module) && !(isMocked(module) && hasFailedWithoutMock(module)))
             failed.append(module);
+    };
+    for (ModuleID module : modulesWithFailedRecords()) {
+        if (!m_modulesWithErrorBesideMock.get(module.index()))
+            look(module);
     }
+    Vector<size_t, 4> settled;
+    for (size_t index : m_modulesWithErrorBesideMock) {
+        ModuleID module(index);
+        if (!errorOfModuleThatRanBesideMock(module))
+            settled.append(index);
+        if (m_records.contains(module))
+            look(module);
+    }
+    for (size_t index : settled)
+        m_modulesWithErrorBesideMock.clear(index);
     for (ModuleID module : failed)
         resetPackageFailureIfNeeded(module);
 }
@@ -3117,7 +3131,7 @@ bool Modules::setActiveMock(ModuleID fileOrModule, JSObject* mock, JSValue requi
     forgetWhoLoadedItUnderMockInPlace(fileOrModule);
     bringBackErrorOfModuleThatRanBesideMock(module);
     if (releasedBodyError) [[unlikely]]
-        ensureLoaded(module).errorOfModuleThatRanBesideMock.set(*this, releasedBodyError);
+        setErrorOfModuleThatRanBesideMock(module, releasedBodyError);
     loaded.wasRequiredUnderActiveMock = false;
     JSValue original = isFile ? loaded.exportsOfOriginalBesideMock.get() : JSValue();
     loaded.exportsOfOriginalBesideMock.set(*this, JSValue());
@@ -3722,7 +3736,7 @@ bool Modules::tryKeepOriginalIntact(ModuleID module, bool onlyIfLoadedInPreload,
         record->adoptStatusIfNeeded();
         loader()->removeEntriesForRecord(record);
         if (JSValue error = record->evaluationError())
-            ensureLoaded(each).errorOfModuleThatRanBesideMock.set(*this, error);
+            setErrorOfModuleThatRanBesideMock(each, error);
         if (storedStatus(each) == StoredModuleStatus::InRecord)
             setStoredStatus(each, StoredModuleStatus::Evaluated);
         JSObject* madeForModuleItself = ensureLoaded(each).recordBeforeMockInPlace.get();
