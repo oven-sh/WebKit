@@ -5922,7 +5922,7 @@ bool Modules::isInRequireMap(ModuleID file)
     if (fileData.kind == ModuleKind::CommonJs)
         return true;
     LoadedModule* loaded = loadedIfExists(file);
-    return firstRequirerOf(file) || (loaded && loaded->firstUncompiledRequirer);
+    return firstRequirerOf(file) || (loaded && (loaded->firstUncompiledRequirer || (loaded->isCreatedByRequireCache && loaded->moduleObjectFromRequire)));
 }
 
 void Modules::resetFailedMainModule()
@@ -6153,6 +6153,11 @@ JSObject* Modules::createModuleObjectFromRequire(ModuleID module, JSValue answer
     ensureLoaded(module).moduleObjectFromRequire.set(*this, objects.module);
     ensureLoaded(module).isCreatedByRequireCache = isCreatedByRequireCache;
     ensureLoaded(module).exportsGivenToObjectMadeByRequire.set(*this, answered);
+    if (isCreatedByRequireCache && isInRequireMap(module)) {
+        lookForMainCommonJSModule();
+        if (!m_isMainCommonJSModuleDecided)
+            decideMainCommonJSModule(std::nullopt);
+    }
     return objects.module;
 }
 
