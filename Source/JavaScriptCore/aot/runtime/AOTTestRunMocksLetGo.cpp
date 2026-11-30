@@ -636,7 +636,9 @@ void Modules::tellIfImportersKeepPatch(ModuleID file)
     for (ModuleID each : { file, moduleWithExportsOf(file) }) {
         for (uint32_t index : m_importersByStatement[each.index()]) {
             ModuleID importer(index);
-            if ((m_loadedInPreload.get(index) && data(importer).isEntryPoint()) || activeMock(importer) || !isLinkedToCurrentEntry(importer, each).value_or(status(importer) > ModuleStatus::Linked))
+            // Whatever import() loads is an entry point as well, but no module imports a preload.
+            bool isPreload = m_loadedInPreload.get(index) && data(importer).isEntryPoint() && m_importersByStatement[index].isEmpty() && m_requirers[index].isEmpty();
+            if (isPreload || activeMock(importer) || !isLinkedToCurrentEntry(importer, each).value_or(status(importer) > ModuleStatus::Linked))
                 continue;
             tellThatFileDidNotRunAgain(file);
             return;
