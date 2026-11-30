@@ -8310,6 +8310,10 @@ bool Modules::hasRun(ModuleID module, bool& importsAreFollowed)
 void Modules::followImportsOfModulesThatHaveRun()
 {
     size_t numberOfModules = m_table.size();
+    if (std::exchange(m_followsImportsOfEveryRecord, false)) {
+        for (ModuleID module : m_records.keys())
+            m_recordsNotSeenToHaveRun.set(module.index());
+    }
     if (m_statusesWhenImportsWereFollowed.isEmpty()) {
         m_statusesWhenImportsWereFollowed.fill(static_cast<uint8_t>(StoredModuleStatus::Unlinked), numberOfModules);
         m_modulesThatRanWithImporters.ensureSize(numberOfModules);
@@ -8410,12 +8414,12 @@ void Modules::followImportsOfModulesThatHaveRun()
 
 void Modules::followImportsAnewAtNextQuestion()
 {
+    if (std::exchange(m_followsImportsOfEveryRecord, true))
+        return;
     m_statusesWhenImportsWereFollowed.clear();
     m_modulesThatWaitedWhenImportsWereFollowed = { };
     m_modulesThatRanWithImporters.clearAll();
     m_modulesSeenToHaveRun.clearAll();
-    for (ModuleID module : m_records.keys())
-        m_recordsNotSeenToHaveRun.set(module.index());
 }
 
 bool Modules::isListedBeforeItHasRun(ModuleID module)

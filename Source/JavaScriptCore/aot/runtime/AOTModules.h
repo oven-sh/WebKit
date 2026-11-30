@@ -2834,6 +2834,7 @@ private:
     BitVector m_modulesThatRanWithImporters;
     BitVector m_modulesSeenToHaveRun;
     BitVector m_recordsNotSeenToHaveRun;
+    bool m_followsImportsOfEveryRecord { false };
     mutable BitVector m_recordsNotSeenEvaluated;
     Vector<uint8_t> m_statusesWhenImportsWereFollowed;
     ModulesThatWaitForCycles m_modulesThatWaitedWhenImportsWereFollowed;
