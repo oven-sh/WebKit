@@ -505,7 +505,10 @@ Vector<String, 2> Modules::importersInLoadsThatWaitForFactories(ModuleID mocked)
     ModuleID file = fileOf(mocked);
     BitVector loaded(m_table.size());
     bool hasYetToRun = data(file).isESModuleOfProgram() && status(file) <= ModuleStatus::Linked;
-    auto addLoad = [&](ModuleID root) {
+    auto addLoad = [&](ModuleID root, bool isCallingFactories = false) {
+        // The mock whose factory it waited for may have ended, or a later one stands: `bun test` loads anew what it fetched.
+        if (hasYetToRun && !isCallingFactories && !(m_mocks && waitsForFactoryBelow(root)))
+            return;
         BitVector graph = staticImportClosure(root, MockTraversal::Stop);
         // A module of it that runs now is ahead of the module to be mocked: that load waits for no factory anymore.
         for (size_t index : graph) {
@@ -515,7 +518,7 @@ Vector<String, 2> Modules::importersInLoadsThatWaitForFactories(ModuleID mocked)
         loaded.merge(graph);
     };
     for (ModuleID root : m_rootsWhoseFactoriesAreCalled)
-        addLoad(root);
+        addLoad(root, true);
     for (ModuleID root : m_factoryBlockedImportRoots)
         addLoad(root);
     for (auto& [root, factory] : m_factoryBlockedFetches) {
