@@ -322,10 +322,9 @@ bool Modules::releaseImportersOf(ModuleID mocked, ReleasedImporters which, std::
             ModuleID requirer(index);
             if (requirer == m_replacedTestFile || seen.quickGet(index))
                 continue;
-            if (isStartedByHost(requirer)) {
-                if (!m_evictedTestFiles.get(index) || !m_testFilesOutOfRequireCache.get(index))
-                    evictTestFile(requirer);
-            } else if (mayReleaseCommonJSFile(requirer)) {
+            if (isStartedByHost(requirer))
+                evictTestFile(requirer);
+            else if (mayReleaseCommonJSFile(requirer)) {
                 releaseRequirer(requirer);
                 if (released.quickGet(requirer.index()))
                     m_mockedFilesWithReleasedRequirers.add(fileOf(mocked), false);
@@ -381,11 +380,8 @@ bool Modules::releaseImportersOf(ModuleID mocked, ReleasedImporters which, std::
     while (!work.isEmpty()) {
         uint32_t imported = work.takeLast();
         bool isAboveRequirer = m_importersRetainedAboveMock.get(imported);
-        auto hasLeftLinked = [&](uint32_t index) { return m_storedStatuses[index] > static_cast<uint8_t>(StoredModuleStatus::Linked); };
         auto visit = [&](uint32_t index) {
             ModuleID importer(index);
-            if (m_importersRetainedAboveMock.get(index) || !hasLeftLinked(index))
-                return;
             if (asImported.quickGet(imported) && keepsImportersOfTestFile && wasLoadedByTestFile(importer))
                 return;
             if (auto bypassing = m_requirersBypassingMock.find(static_cast<uint64_t>(mocked.index()) << 32 | index); asImported.quickGet(imported) && bypassing != m_requirersBypassingMock.end() && bypassing->value == m_timesMocked.get(mocked))
@@ -396,19 +392,16 @@ bool Modules::releaseImportersOf(ModuleID mocked, ReleasedImporters which, std::
                 return;
             if (m_modulesReleasedByLoader.get(index) || status(importer) <= ModuleStatus::Linked || m_loadedInPreload.get(index) || activeMock(importer))
                 return;
-            m_importersRetainedAboveMock.set(index);
+            if (m_importersRetainedAboveMock.set(index))
+                return;
             ensureRecord(importer);
             work.append(index);
             if (ModuleID facade = moduleWithExportsOf(importer); facade != importer && !m_importersRetainedAboveMock.set(facade.index()))
                 work.append(facade.index());
         };
         auto visitRequirer = [&](uint32_t index) {
-            if (!data(ModuleID(index)).isReloadable())
-                return visit(index);
-            if (!hasLeftLinked(index))
-                return;
-            bool requiredOriginalUnderMock = (activeMock(fileOf(mocked)) || isPatchedByMock(fileOf(mocked))) && hasRequiredOriginal(ModuleID(index), fileOf(ModuleID(imported)));
-            if (requiredOriginalUnderMock || m_filesRequiredBesidePatch.get(fileOf(ModuleID(imported)).index()) || runsTestFilesAgain())
+            bool requiredOriginalUnderMock = hasRequiredOriginal(ModuleID(index), fileOf(ModuleID(imported))) && (activeMock(fileOf(mocked)) || isPatchedByMock(fileOf(mocked)));
+            if (!data(ModuleID(index)).isReloadable() || requiredOriginalUnderMock || m_filesRequiredBesidePatch.get(fileOf(ModuleID(imported)).index()) || runsTestFilesAgain())
                 return visit(index);
             if (asImported.quickGet(imported) && status(ModuleID(index)) == ModuleStatus::Evaluated && !m_loadedInPreload.get(index)) {
                 auto released = m_mockedFilesWithReleasedRequirers.add(fileOf(mocked), false);
@@ -421,16 +414,8 @@ bool Modules::releaseImportersOf(ModuleID mocked, ReleasedImporters which, std::
         }
         bool hasRegisteredRequirers = !data(ModuleID(imported)).isOfLibrary() || isKeptInRequireCache(ModuleID(imported));
         if (hasRegisteredRequirers) {
-            if (auto set = m_requirerSets.find(imported); set != m_requirerSets.end()) {
-                BitVector candidates = set->value.all;
-                candidates.exclude(m_importersRetainedAboveMock);
-                candidates.merge(set->value.reloadable);
-                for (size_t index : candidates)
-                    visitRequirer(index);
-            } else {
-                for (uint32_t index : m_requirers[imported])
-                    visitRequirer(index);
-            }
+            for (uint32_t index : m_requirers[imported])
+                visitRequirer(index);
         }
         if (auto answered = m_requirersThatRunTimeAnswered.find(imported); hasRegisteredRequirers && answered != m_requirersThatRunTimeAnswered.end()) {
             for (uint32_t index : answered->value)
@@ -572,17 +557,6 @@ void Modules::listImportersAndRequirers()
         for (const ModuleExportData& entry : m_table.exports(ModuleID(importer))) {
             if (entry.kind() == ModuleExportKind::Indirect)
                 m_takersOfNames[m_table.indirectExport(entry).targetModule().index()].append(importer);
-        }
-    }
-    constexpr size_t manyRequirers = 32;
-    for (uint32_t required = 0; required < m_table.size(); ++required) {
-        if (m_requirers[required].size() <= manyRequirers)
-            continue;
-        RequirerSet& set = m_requirerSets.add(required, RequirerSet { }).iterator->value;
-        for (uint32_t requirer : m_requirers[required]) {
-            set.all.set(requirer);
-            if (data(ModuleID(requirer)).isReloadable())
-                set.reloadable.set(requirer);
         }
     }
 }
