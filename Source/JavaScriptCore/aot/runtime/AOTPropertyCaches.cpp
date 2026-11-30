@@ -1595,12 +1595,12 @@ static std::optional<Slot> slotBehindCreatedMember(const Slot& slot, const Creat
 
 static bool belongsToOneObject(Structure*);
 
-bool VMPropertyCaches::keepChainDependent(VM& vm, uint32_t structureIDBits, UniquedStringImpl* uid, const CreatedMembers& created)
+bool VMPropertyCaches::keepChainDependent(VM& vm, uint32_t structureIDBits, UniquedStringImpl* uid, unsigned hashOfUID, const CreatedMembers& created)
 {
     ASSERT(uid);
     ASSERT(vm.heap.isDeferred());
     unsigned attributes = 0;
-    PropertyOffset offset = created.prototype->structure()->get(vm, uid, attributes);
+    PropertyOffset offset = created.prototype->structure()->getWithoutReadingName(vm, uid, hashOfUID, attributes);
     if (!isValidOffset(offset))
         return true;
     StructureID id = std::bit_cast<StructureID>(structureIDBits);
@@ -1903,7 +1903,7 @@ void PropertyCaches::remember(const FieldExit& exit)
     FieldExit& place = placeOf(exit.structureBefore, exit.name);
     putAtPlace(place, m_fieldExitsBesideTable, exit);
     if (exit.widthOfSlot)
-        m_state.instance.propertyCaches.placesOfFieldExitsBySlot[((exit.structureBefore.bits() >> StructureRowWords::granuleShift) + (exit.offsetOfSlot >> 2)) % FieldExit::numberOfPlacesBySlot] = static_cast<uint8_t>(&place - m_fieldExits.data());
+        m_state.instance.propertyCaches.placesOfFieldExitsBySlot[((exit.structureBefore.bits() >> structureIDPlaceShift) + (exit.offsetOfSlot >> 2)) % FieldExit::numberOfPlacesBySlot] = static_cast<uint8_t>(&place - m_fieldExits.data());
 }
 
 void PropertyCaches::didFileNothing()
@@ -1935,7 +1935,7 @@ bool FirstAdditions::shouldMakeStructure(Structure* structure, UniquedStringImpl
 bool FirstAdditions::recordAddition(Structure* structure, UniquedStringImpl* uid)
 {
     constexpr uint32_t cameOnce = 1u << 31;
-    uint32_t hash = WTF::pairIntHash(structure->id().bits(), uid->existingSymbolAwareHash()) | cameOnce;
+    uint32_t hash = WTF::pairIntHash(structure->id().bits() >> structureIDPlaceShift, uid->existingSymbolAwareHash()) | cameOnce;
     constexpr uint32_t numberOfSets = numberOfPairs / pairsPerSet;
     static_assert(hasOneBitSet(numberOfSets) && !(pairsPerSet % SIMD::stride<uint32_t>));
     uint32_t* set = &m_pairs[hash % numberOfSets * pairsPerSet];
@@ -2273,13 +2273,13 @@ void SiteCaches::dropChainDependent(VM&, uint32_t siteIndex, UniquedStringImpl*)
         clear(at(siteIndex));
 }
 
-bool SiteCaches::keepChainDependent(VM& vm, uint32_t siteIndex, UniquedStringImpl* uid, const CreatedMembers& created)
+bool SiteCaches::keepChainDependent(VM& vm, uint32_t siteIndex, UniquedStringImpl* uid, unsigned hashOfUID, const CreatedMembers& created)
 {
     ASSERT(vm.heap.isDeferred());
     if (!uid)
         return false;
     unsigned attributes = 0;
-    PropertyOffset offset = created.prototype->structure()->get(vm, uid, attributes);
+    PropertyOffset offset = created.prototype->structure()->getWithoutReadingName(vm, uid, hashOfUID, attributes);
     if (!isValidOffset(offset))
         return true;
     Slot slot = m_slots[siteIndex].get();
@@ -3447,7 +3447,7 @@ void PropertyCaches::fileOwnPlainValueUnlessFiled(JSObject* base, uint32_t ident
 bool PropertyCaches::mayReadDictionary(Structure* structure)
 {
     static constexpr uint32_t maxReads = 16;
-    DictionaryReads& reads = m_readsOfDictionaries[(structure->id().bits() >> 4) % m_readsOfDictionaries.size()];
+    DictionaryReads& reads = m_readsOfDictionaries[(structure->id().bits() >> structureIDPlaceShift) % m_readsOfDictionaries.size()];
     if (reads.structure != structure->id().bits())
         reads = { structure->id().bits(), 0 };
     return reads.count < maxReads && ++reads.count;
