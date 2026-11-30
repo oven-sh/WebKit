@@ -519,44 +519,98 @@ BitVector Modules::staticImportClosure(std::span<const ModuleID> roots, MockTrav
     return reached;
 }
 
-// One walk answers for every root: what leads to a mock that a load waits for, and to a module that runs now, is found from below.
-void Modules::removeImportersOutsideLoadsThatWait(Vector<ModuleID, 4>& importers, std::span<const ModuleID> roots, size_t numberOfRootsCallingFactories, std::span<const ModuleID> awaitedMocks, const BitVector& graph, const FollowedImports& followedImports) const
+void Modules::listGraphOfWaitingLoads(std::span<const ModuleID> roots) const
 {
-    auto modulesLeadingTo = [&](Vector<ModuleID, 32>&& work) {
+    constexpr uint32_t none = GraphOfWaitingLoads::none;
+    m_graphOfWaitingLoads.emplace();
+    GraphOfWaitingLoads& graph = *m_graphOfWaitingLoads;
+    graph.roots.append(roots);
+    graph.numberOfModules = m_table.size();
+    graph.lastImportOf = Vector<uint32_t>(FillWith { }, m_table.size(), none);
+    graph.lastStatementThatImports = Vector<uint32_t>(FillWith { }, m_table.size(), none);
+    graph.modules = staticImportClosure(roots, MockTraversal::Stop, [&](ModuleID importer, const ModuleRequestData& request, ModuleID target, bool isFollowed) {
+        uint32_t index = graph.imports.size();
+        uint32_t nextOfSameTarget = isFollowed ? std::exchange(graph.lastImportOf[target.index()], index) : none;
+        uint32_t nextOfSameFile = !request.isHoisted && !request.isRequire && !request.isDeferred ? std::exchange(graph.lastStatementThatImports[fileOf(target).index()], index) : none;
+        graph.imports.append({ importer, target, nextOfSameTarget, nextOfSameFile, isFollowed });
+        graph.isOfCompiledCode &= !data(target).isUncompiledCode() && !data(request.targetModule()).isUncompiledCode();
+    });
+    graph.modulesWithImports.ensureSize(m_table.size());
+    for (size_t index : graph.modules) {
+        ModuleID module(index);
+        graph.isOfCompiledCode &= !data(module).isUncompiledCode();
+        if (!m_table.requests(module).empty())
+            graph.modulesWithImports.quickSet(index);
+        if (data(module).isESModuleOfProgram())
+            graph.modulesOfProgram.append(module);
+    }
+    graph.mocksWithImports = mocksAmong(graph.modulesWithImports);
+}
+
+BitVector Modules::mocksAmong(const BitVector& modules) const
+{
+    BitVector mocks = m_mocks ? m_mocks->modules : BitVector();
+    mocks.filter(modules);
+    return mocks;
+}
+
+// Whatever the walk asked has the same answer now, so it would come the same way.
+bool Modules::isGraphOfWaitingLoadsUpToDate(std::span<const ModuleID> roots) const
+{
+    if (!m_graphOfWaitingLoads)
+        return false;
+    const GraphOfWaitingLoads& graph = *m_graphOfWaitingLoads;
+    if (!graph.isOfCompiledCode || graph.numberOfModules != m_table.size() || !std::ranges::equal(graph.roots, roots) || graph.mocksWithImports != mocksAmong(graph.modulesWithImports))
+        return false;
+    return std::ranges::all_of(graph.imports, [&](const GraphOfWaitingLoads::Import& import) {
+        return isLinkedToReleasedInstance(import.importer, import.target) != import.isFollowed;
+    });
+}
+
+// What leads to a mock that a load waits for, and to a module that runs now, is found from below.
+const BitVector& Modules::modulesOfLoadsThatWait(size_t numberOfRootsCallingFactories, std::span<const ModuleID> awaitedMocks) const
+{
+    GraphOfWaitingLoads& graph = *m_graphOfWaitingLoads;
+    Vector<ModuleID, 4> awaited;
+    for (ModuleID mocked : awaitedMocks) {
+        if (graph.modules.quickGet(mocked.index()))
+            awaited.append(mocked);
+    }
+    // A module of a load that runs now is ahead of the module to be mocked: that load waits for no factory anymore.
+    Vector<ModuleID, 4> running;
+    for (ModuleID module : graph.modulesOfProgram) {
+        if (status(module) == ModuleStatus::Evaluating)
+            running.append(module);
+    }
+    if (graph.areLoadsKnown && graph.numberOfRootsCallingFactories == numberOfRootsCallingFactories && graph.awaited == awaited && graph.running == running)
+        return graph.loaded;
+    auto modulesLeadingTo = [&](const Vector<ModuleID, 4>& modules) {
+        Vector<ModuleID, 32> work;
+        work.appendVector(modules);
         BitVector leading(m_table.size());
         while (!work.isEmpty()) {
             ModuleID module = work.takeLast();
             if (leading.quickSet(module.index()))
                 continue;
-            for (uint32_t index = followedImports.lastOf[module.index()]; index != FollowedImports::none; index = followedImports.imports[index].nextOfSameTarget)
-                work.append(followedImports.imports[index].importer);
+            for (uint32_t index = graph.lastImportOf[module.index()]; index != GraphOfWaitingLoads::none; index = graph.imports[index].nextOfSameTarget)
+                work.append(graph.imports[index].importer);
         }
         return leading;
     };
-    Vector<ModuleID, 32> awaited;
-    for (ModuleID mocked : awaitedMocks) {
-        if (graph.quickGet(mocked.index()))
-            awaited.append(mocked);
-    }
-    // A module of a load that runs now is ahead of the module to be mocked: that load waits for no factory anymore.
-    Vector<ModuleID, 32> running;
-    for (size_t index : graph) {
-        if (data(ModuleID(index)).isESModuleOfProgram() && status(ModuleID(index)) == ModuleStatus::Evaluating)
-            running.append(ModuleID(index));
-    }
-    BitVector waiting = modulesLeadingTo(WTF::move(awaited));
-    BitVector overtaken = modulesLeadingTo(WTF::move(running));
+    BitVector waiting = modulesLeadingTo(awaited);
+    BitVector overtaken = modulesLeadingTo(running);
     Vector<ModuleID, 8> waitingRoots;
-    for (size_t i = 0; i < roots.size(); ++i) {
-        if ((i < numberOfRootsCallingFactories || waiting.quickGet(roots[i].index())) && !overtaken.quickGet(roots[i].index()))
-            waitingRoots.append(roots[i]);
+    for (size_t i = 0; i < graph.roots.size(); ++i) {
+        ModuleID root = graph.roots[i];
+        if ((i < numberOfRootsCallingFactories || waiting.quickGet(root.index())) && !overtaken.quickGet(root.index()))
+            waitingRoots.append(root);
     }
-    if (waitingRoots.size() == roots.size())
-        return;
-    BitVector loaded = staticImportClosure(waitingRoots.span(), MockTraversal::Stop, [](ModuleID, const ModuleRequestData&, ModuleID, bool) { });
-    importers.removeAllMatching([&](ModuleID importer) {
-        return !loaded.quickGet(importer.index());
-    });
+    graph.loaded = waitingRoots.size() == graph.roots.size() ? graph.modules : staticImportClosure(waitingRoots.span(), MockTraversal::Stop, [](ModuleID, const ModuleRequestData&, ModuleID, bool) { });
+    graph.numberOfRootsCallingFactories = numberOfRootsCallingFactories;
+    graph.awaited = WTF::move(awaited);
+    graph.running = WTF::move(running);
+    graph.areLoadsKnown = true;
+    return graph.loaded;
 }
 
 // The loader of `bun test` has fetched the whole graph of a load when it calls the factories below it, and has run its CommonJS files.
@@ -584,25 +638,30 @@ Vector<String, 2> Modules::importersInLoadsThatWaitForFactories(ModuleID mocked)
                 roots.append(root);
         }
     }
-    if (roots.isEmpty())
+    if (roots.isEmpty()) {
+        m_graphOfWaitingLoads = std::nullopt;
         return { };
+    }
+    if (!isGraphOfWaitingLoadsUpToDate(roots.span()))
+        listGraphOfWaitingLoads(roots.span());
+    const GraphOfWaitingLoads& graph = *m_graphOfWaitingLoads;
     Vector<ModuleID, 4> importers;
-    FollowedImports followedImports;
-    if (hasYetToRun)
-        followedImports.lastOf = Vector<uint32_t>(FillWith { }, m_table.size(), FollowedImports::none);
-    BitVector graph = staticImportClosure(roots.span(), MockTraversal::Stop, [&](ModuleID importer, const ModuleRequestData& request, ModuleID target, bool isFollowed) {
-        if (hasYetToRun && isFollowed)
-            followedImports.imports.append({ importer, std::exchange(followedImports.lastOf[target.index()], static_cast<uint32_t>(followedImports.imports.size())) });
-        if (!request.isHoisted && !request.isRequire && !request.isDeferred && fileOf(target) == file && (importers.isEmpty() || importers.last() != importer))
+    for (uint32_t index = graph.lastStatementThatImports[file.index()]; index != GraphOfWaitingLoads::none; index = graph.imports[index].nextOfSameFile) {
+        ModuleID importer = graph.imports[index].importer;
+        if (importers.isEmpty() || importers.last() != importer)
             importers.append(importer);
-    });
+    }
     importers.removeAllMatching([&](ModuleID importer) {
         return !data(importer).isESModuleOfProgram() || data(importer).isFacade() || isMocked(importer) || status(importer) > ModuleStatus::Linked || !m_table.hasFilePath(importer);
     });
     if (importers.isEmpty())
         return { };
-    if (hasYetToRun)
-        removeImportersOutsideLoadsThatWait(importers, roots.span(), numberOfRootsCallingFactories, awaitedMocks.span(), graph, followedImports);
+    if (hasYetToRun) {
+        const BitVector& loaded = modulesOfLoadsThatWait(numberOfRootsCallingFactories, awaitedMocks.span());
+        importers.removeAllMatching([&](ModuleID importer) {
+            return !loaded.quickGet(importer.index());
+        });
+    }
     std::ranges::sort(importers, { }, [](ModuleID importer) { return importer.index(); });
     Vector<String, 2> paths;
     for (ModuleID importer : importers)

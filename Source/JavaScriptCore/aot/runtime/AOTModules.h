@@ -1134,16 +1134,36 @@ public:
     enum class MockTraversal : bool { Continue, Stop };
     BitVector staticImportClosure(ModuleID root, MockTraversal) const;
     template<typename Function> BitVector staticImportClosure(std::span<const ModuleID> roots, MockTraversal, const Function& didReadImport) const;
-    struct FollowedImports {
+    struct GraphOfWaitingLoads {
         static constexpr uint32_t none = std::numeric_limits<uint32_t>::max();
         struct Import {
             ModuleID importer;
+            ModuleID target;
             uint32_t nextOfSameTarget;
+            uint32_t nextOfSameFile;
+            bool isFollowed;
         };
-        Vector<uint32_t> lastOf;
-        Vector<Import, 64> imports;
+        Vector<ModuleID, 8> roots;
+        unsigned numberOfModules { 0 };
+        bool isOfCompiledCode { true };
+        BitVector modules;
+        BitVector modulesWithImports;
+        BitVector mocksWithImports;
+        Vector<ModuleID> modulesOfProgram;
+        Vector<Import> imports;
+        Vector<uint32_t> lastImportOf;
+        Vector<uint32_t> lastStatementThatImports;
+        bool areLoadsKnown { false };
+        size_t numberOfRootsCallingFactories { 0 };
+        Vector<ModuleID, 4> awaited;
+        Vector<ModuleID, 4> running;
+        BitVector loaded;
     };
-    void removeImportersOutsideLoadsThatWait(Vector<ModuleID, 4>& importers, std::span<const ModuleID> roots, size_t numberOfRootsCallingFactories, std::span<const ModuleID> awaitedMocks, const BitVector& graph, const FollowedImports&) const;
+    mutable std::optional<GraphOfWaitingLoads> m_graphOfWaitingLoads;
+    void listGraphOfWaitingLoads(std::span<const ModuleID> roots) const;
+    bool isGraphOfWaitingLoadsUpToDate(std::span<const ModuleID> roots) const;
+    BitVector mocksAmong(const BitVector& modules) const;
+    const BitVector& modulesOfLoadsThatWait(size_t numberOfRootsCallingFactories, std::span<const ModuleID> awaitedMocks) const;
     void listImportersAndRequirers();
     void noteRequireThatRunTimeAnswers(ModuleID target, ModuleID referrer);
     bool noteEntryParent(ModuleID target, ModuleID referrer);
