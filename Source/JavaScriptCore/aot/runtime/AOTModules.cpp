@@ -6616,7 +6616,7 @@ void Modules::keepFailureOfRequest(ModuleID module, ModuleRecord* record, const 
 
 struct Modules::RequestsOfUncompiledCode {
     struct Request {
-        UniquedStringImpl* key;
+        Identifier key;
         RefPtr<ScriptFetchParameters> fetchParameters;
     };
 
@@ -6649,14 +6649,15 @@ void Modules::collectRequestsBelow(ModuleID module, RequestsOfUncompiledCode& re
         if (!data(target).reachesUncompiledCode())
             continue;
         if (data(target).isUncompiledCode()) {
-            const Identifier& key = resolvedKey(target);
+            // Resolving what follows may run code of the program that lets go of this key.
+            Identifier key = resolvedKey(target);
             if (scope.exception()) [[unlikely]] {
                 requests.unresolved = target;
                 return;
             }
             RefPtr<ScriptFetchParameters> fetchParameters = fetchParametersOf(target);
             if (requests.seen.add(keyOfRequestForLoader(key, fetchParameters.get())).isNewEntry)
-                requests.list.append({ key.impl(), WTF::move(fetchParameters) });
+                requests.list.append({ WTF::move(key), WTF::move(fetchParameters) });
         } else if (status(target) == ModuleStatus::Unlinked && !isOrWillBeMocked(target) && !visited.quickSet(target.index()))
             path.append(m_table.requests(target));
     }
@@ -6671,10 +6672,10 @@ bool Modules::importsUnloadedCode(ModuleID module)
     collectRequestsBelow(module, requests);
     RETURN_IF_EXCEPTION(scope, false);
     return std::ranges::any_of(requests.list, [&](const auto& request) {
-        ModuleRegistryEntry* entry = registryEntry(Identifier::fromUid(*m_instance.vm, request.key), request.fetchParameters.get());
+        ModuleRegistryEntry* entry = registryEntry(request.key, request.fetchParameters.get());
         if (entry && entry->record())
             return false;
-        std::optional<ModuleID> compiled = m_table.findByPath(String(request.key));
+        std::optional<ModuleID> compiled = m_table.findByPath(request.key.string());
         return !compiled || isEvictedForImports(*compiled);
     });
 }
@@ -6693,7 +6694,7 @@ ModuleRecord* Modules::appendRequestsOfUncompiledCode(ModuleID module, ModuleRec
         return nullptr;
     }
     for (auto& request : requests.list)
-        record->appendRequestedModule(Identifier::fromUid(vm, request.key), WTF::move(request.fetchParameters), ModulePhase::Evaluation);
+        record->appendRequestedModule(request.key, WTF::move(request.fetchParameters), ModulePhase::Evaluation);
     return record;
 }
 
