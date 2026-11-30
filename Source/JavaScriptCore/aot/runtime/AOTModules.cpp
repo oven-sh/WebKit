@@ -8093,10 +8093,15 @@ void willReevaluateEntryPoint(JSGlobalObject* realm, ModuleID module)
 
 void didDeleteDisplacedModuleEntry(JSGlobalObject* realm, ModuleID module)
 {
+    auto scope = DECLARE_THROW_SCOPE(realm->vm());
     Modules* modules = modulesOf(realm);
     if (!modules)
         return;
     modules->didDeleteEntry(module);
+    if (modules->activeMock(module) && !modules->hasRemovedMock(module)) {
+        modules->didRemoveActiveMockEntry(module);
+        RETURN_IF_EXCEPTION(scope, void());
+    }
     modules->retainMockForLinkedImporters(module);
     modules->clearMockWord(module);
 }
@@ -10093,8 +10098,11 @@ bool wasPatchedAfterEvaluation(JSGlobalObject* realm, ModuleID module)
 
 void didRemoveActiveMockEntry(JSGlobalObject* realm, ModuleID module)
 {
-    if (Modules* modules = modulesOf(realm))
-        modules->didRemoveActiveMockEntry(module);
+    Modules* modules = modulesOf(realm);
+    if (!modules)
+        return;
+    modules->noteEntryDeletedDuringRequire(module);
+    modules->didRemoveActiveMockEntry(module);
 }
 
 bool wasActiveMockEntryRemoved(JSGlobalObject* realm, ModuleID module)

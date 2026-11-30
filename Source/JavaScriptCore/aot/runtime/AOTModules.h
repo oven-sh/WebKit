@@ -1160,6 +1160,11 @@ public:
     void noteCallOfMock(ModuleID fileOrModule, bool keepsActiveMock = false);
     void deferMockAfterAsyncFailure(ModuleID);
     bool isCurrentRequireTarget(ModuleID module) const { return m_currentRequireTarget == module; }
+    void noteEntryDeletedDuringRequire(ModuleID module)
+    {
+        if (isCurrentRequireTarget(module))
+            m_requireWithDeletedEntry = module;
+    }
     void restoreOriginalForRequire(ModuleID);
     bool hasPendingMocks() const { return !m_modulesWithPendingMock.isEmpty(); }
     void noteHostImportInFlight(JSPromise*, ModuleID, bool isFromOwnFactory);
@@ -1961,6 +1966,7 @@ public:
 
     enum class RequiredBy : uint8_t { Referrer, Program };
     JSValue require(ModuleID, ModuleID referrer = { }, RequiredBy = RequiredBy::Referrer, JSObject* staleRequirerObject = nullptr, ReadsExports = ReadsExports::Yes);
+    JSValue requireAndKeepEntry(ModuleID, ModuleID referrer, RequiredBy, JSObject* staleRequirerObject, ReadsExports);
     bool wasRequired(ModuleID form) const
     {
         const LoadedModule* loaded = loadedIfExists(form);
@@ -3722,6 +3728,7 @@ private:
     BitVector m_mocksWithoutFactory;
     BitVector m_modulesWithMockLoadError;
     ModuleID m_currentRequireTarget;
+    ModuleID m_requireWithDeletedEntry;
     bool m_shouldContinuePastPendingFactories { false };
     std::optional<ModuleID> m_resumingDetachedLoad;
     bool m_letsGoOfMocksAtLinkFromSource { false };

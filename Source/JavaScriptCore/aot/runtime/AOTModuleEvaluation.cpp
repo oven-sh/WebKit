@@ -5045,6 +5045,19 @@ ModuleID Modules::formThatRequireFinds(ModuleID target, bool& answersNamespace)
 
 JSValue Modules::require(ModuleID target, ModuleID referrer, RequiredBy requiredBy, JSObject* staleRequirerObject, ReadsExports readsExports)
 {
+    auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
+    SetForScope requireWithDeletedEntry(m_requireWithDeletedEntry, ModuleID());
+    JSValue required = requireAndKeepEntry(target, referrer, requiredBy, staleRequirerObject, readsExports);
+    RETURN_IF_EXCEPTION(scope, required);
+    if (m_requireWithDeletedEntry && m_requireWithDeletedEntry == target && activeMock(target)) [[unlikely]] {
+        didRemoveActiveMockEntry(target);
+        RETURN_IF_EXCEPTION(scope, { });
+    }
+    return required;
+}
+
+JSValue Modules::requireAndKeepEntry(ModuleID target, ModuleID referrer, RequiredBy requiredBy, JSObject* staleRequirerObject, ReadsExports readsExports)
+{
     if (m_loadsModulesIndividually) [[unlikely]] {
         evictLoadedModules();
         recordVariantRequest(target);
