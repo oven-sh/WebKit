@@ -8425,7 +8425,7 @@ void Modules::followImportsOfModulesThatHaveRun()
         ++numberLookedAt;
         lookAt(ModuleID(index));
         ModuleRecord* record = recordIfExists(ModuleID(index));
-        if (now[index] != inRecord || m_modulesSeenToHaveRun.quickGet(index) || !record || record->status() < CyclicModuleRecord::Status::EvaluatingAsync || statusOf(*record) == ModuleStatus::Failed)
+        if (now[index] != inRecord || m_modulesSeenToHaveRun.quickGet(index) || !record || record->status() <= CyclicModuleRecord::Status::EvaluatingAsync || statusOf(*record) == ModuleStatus::Failed)
             settled.append(index);
     }
     for (size_t index : settled)
