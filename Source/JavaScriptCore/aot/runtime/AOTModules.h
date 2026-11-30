@@ -1133,6 +1133,8 @@ public:
     bool hasMocksToReinstall() const;
     enum class MockTraversal : bool { Continue, Stop };
     BitVector staticImportClosure(ModuleID root, MockTraversal) const;
+    template<typename Function> BitVector staticImportClosure(std::span<const ModuleID> roots, MockTraversal, const Function& didFollowImport) const;
+    BitVector graphOfLoadsThatWaitForFactories(std::span<const ModuleID> roots, size_t numberOfRootsCallingFactories, std::span<const ModuleID> awaitedMocks) const;
     void listImportersAndRequirers();
     void noteRequireThatRunTimeAnswers(ModuleID target, ModuleID referrer);
     bool noteEntryParent(ModuleID target, ModuleID referrer);

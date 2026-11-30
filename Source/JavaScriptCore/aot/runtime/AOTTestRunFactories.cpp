@@ -498,33 +498,101 @@ Vector<String, 2> Modules::importersFetchedByRunningTestFile(ModuleID module) co
     return importers;
 }
 
+template<typename Function>
+BitVector Modules::staticImportClosure(std::span<const ModuleID> roots, MockTraversal atMock, const Function& didFollowImport) const
+{
+    BitVector reached(m_table.size());
+    Vector<ModuleID, 32> work;
+    work.append(roots);
+    while (!work.isEmpty()) {
+        ModuleID module = work.takeLast();
+        if (reached.quickSet(module.index()) || (atMock == MockTraversal::Stop && isMocked(module)))
+            continue;
+        for (const ModuleRequestData& request : m_table.requests(module)) {
+            ModuleID target = moduleLoadedBy(request);
+            if (isLinkedToReleasedInstance(module, target))
+                continue;
+            didFollowImport(module, target);
+            work.append(target);
+        }
+    }
+    return reached;
+}
+
+// One walk answers for every root: what leads to a mock that a load waits for, and to a module that runs now, is found from below.
+BitVector Modules::graphOfLoadsThatWaitForFactories(std::span<const ModuleID> roots, size_t numberOfRootsCallingFactories, std::span<const ModuleID> awaitedMocks) const
+{
+    struct FollowedImport {
+        ModuleID importer;
+        uint32_t nextOfSameTarget;
+    };
+    constexpr uint32_t none = std::numeric_limits<uint32_t>::max();
+    Vector<uint32_t> lastImportOf(FillWith { }, m_table.size(), none);
+    Vector<FollowedImport, 64> followedImports;
+    BitVector graph = staticImportClosure(roots, MockTraversal::Stop, [&](ModuleID importer, ModuleID target) {
+        followedImports.append({ importer, std::exchange(lastImportOf[target.index()], static_cast<uint32_t>(followedImports.size())) });
+    });
+    auto modulesLeadingTo = [&](Vector<ModuleID, 32>&& work) {
+        BitVector leading(m_table.size());
+        while (!work.isEmpty()) {
+            ModuleID module = work.takeLast();
+            if (leading.quickSet(module.index()))
+                continue;
+            for (uint32_t index = lastImportOf[module.index()]; index != none; index = followedImports[index].nextOfSameTarget)
+                work.append(followedImports[index].importer);
+        }
+        return leading;
+    };
+    Vector<ModuleID, 32> awaited;
+    for (ModuleID mocked : awaitedMocks) {
+        if (graph.quickGet(mocked.index()))
+            awaited.append(mocked);
+    }
+    // A module of a load that runs now is ahead of the module to be mocked: that load waits for no factory anymore.
+    Vector<ModuleID, 32> running;
+    for (size_t index : graph) {
+        if (data(ModuleID(index)).isESModuleOfProgram() && status(ModuleID(index)) == ModuleStatus::Evaluating)
+            running.append(ModuleID(index));
+    }
+    BitVector waiting = modulesLeadingTo(WTF::move(awaited));
+    BitVector overtaken = modulesLeadingTo(WTF::move(running));
+    Vector<ModuleID, 8> waitingRoots;
+    for (size_t i = 0; i < roots.size(); ++i) {
+        if ((i < numberOfRootsCallingFactories || waiting.quickGet(roots[i].index())) && !overtaken.quickGet(roots[i].index()))
+            waitingRoots.append(roots[i]);
+    }
+    return waitingRoots.size() == roots.size() ? graph : staticImportClosure(waitingRoots.span(), MockTraversal::Stop, [](ModuleID, ModuleID) { });
+}
+
 // The loader of `bun test` has fetched the whole graph of a load when it calls the factories below it, and has run its CommonJS files.
 Vector<String, 2> Modules::importersInLoadsThatWaitForFactories(ModuleID mocked) const
 {
     Vector<String, 2> importers;
     ModuleID file = fileOf(mocked);
-    BitVector loaded(m_table.size());
     bool hasYetToRun = data(file).isESModuleOfProgram() && status(file) <= ModuleStatus::Linked;
-    auto addLoad = [&](ModuleID root, bool isCallingFactories = false) {
-        // The mock whose factory it waited for may have ended, or a later one stands: `bun test` loads anew what it fetched.
-        if (hasYetToRun && !isCallingFactories && !(m_mocks && waitsForFactoryBelow(root)))
-            return;
-        BitVector graph = staticImportClosure(root, MockTraversal::Stop);
-        // A module of it that runs now is ahead of the module to be mocked: that load waits for no factory anymore.
-        for (size_t index : graph) {
-            if (hasYetToRun && data(ModuleID(index)).isESModuleOfProgram() && status(ModuleID(index)) == ModuleStatus::Evaluating)
-                return;
-        }
-        loaded.merge(graph);
-    };
+    Vector<ModuleID, 8> roots;
     for (ModuleID root : m_rootsWhoseFactoriesAreCalled)
-        addLoad(root, true);
-    for (ModuleID root : m_factoryBlockedImportRoots)
-        addLoad(root);
-    for (auto& [root, factory] : m_factoryBlockedFetches) {
-        if (factory->status() == JSPromise::Status::Pending)
-            addLoad(root);
+        roots.append(root);
+    size_t numberOfRootsCallingFactories = roots.size();
+    // The mock whose factory a load waited for may have ended, or a later one stands: `bun test` loads anew what it fetched.
+    Vector<ModuleID, 8> awaitedMocks;
+    if (hasYetToRun && m_mocks && (!m_factoryBlockedImportRoots.isEmpty() || !m_factoryBlockedFetches.isEmpty())) {
+        for (size_t index : m_mocks->modules) {
+            if (!activeMock(ModuleID(index)) && pendingFactoryCallID(ModuleID(index)))
+                awaitedMocks.append(ModuleID(index));
+        }
     }
+    if (!hasYetToRun || !awaitedMocks.isEmpty()) {
+        for (ModuleID root : m_factoryBlockedImportRoots)
+            roots.append(root);
+        for (auto& [root, factory] : m_factoryBlockedFetches) {
+            if (factory->status() == JSPromise::Status::Pending)
+                roots.append(root);
+        }
+    }
+    if (roots.isEmpty())
+        return importers;
+    BitVector loaded = hasYetToRun ? graphOfLoadsThatWaitForFactories(roots.span(), numberOfRootsCallingFactories, awaitedMocks.span()) : staticImportClosure(roots.span(), MockTraversal::Stop, [](ModuleID, ModuleID) { });
     for (size_t index : loaded) {
         ModuleID importer(index);
         if (!data(importer).isESModuleOfProgram() || data(importer).isFacade() || isMocked(importer) || status(importer) > ModuleStatus::Linked || !m_table.hasFilePath(importer))
@@ -1667,18 +1735,7 @@ bool Modules::hasMocksToReinstall() const
 
 BitVector Modules::staticImportClosure(ModuleID root, MockTraversal atMock) const
 {
-    BitVector reached(m_table.size());
-    Vector<ModuleID, 32> work { root };
-    while (!work.isEmpty()) {
-        ModuleID module = work.takeLast();
-        if (reached.quickSet(module.index()) || (atMock == MockTraversal::Stop && isMocked(module)))
-            continue;
-        for (const ModuleRequestData& request : m_table.requests(module)) {
-            if (ModuleID target = moduleLoadedBy(request); !isLinkedToReleasedInstance(module, target))
-                work.append(target);
-        }
-    }
-    return reached;
+    return staticImportClosure(singleElementSpan(root), atMock, [](ModuleID, ModuleID) { });
 }
 
 bool Modules::importsStatically(ModuleID importer, ModuleID imported) const
