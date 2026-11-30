@@ -571,7 +571,12 @@ void Modules::resetEvictedTestFiles()
         return;
     for (size_t index : BitVector(m_evictedTestFiles)) {
         ModuleID file(index);
-        if (!runsAgainOnceEvicted(file) || status(file) != ModuleStatus::Evaluated)
+        if (!runsAgainOnceEvicted(file))
+            continue;
+        // It was released in the meantime: its next load runs it, and that run is kept.
+        if (status(file) <= ModuleStatus::Linked)
+            m_evictedTestFiles.clear(index);
+        if (status(file) != ModuleStatus::Evaluated)
             continue;
         resetEntryPointEvaluation(file);
         m_evictedTestFiles.clear(index);
