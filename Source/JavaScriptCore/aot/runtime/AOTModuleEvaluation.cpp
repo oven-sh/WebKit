@@ -1266,7 +1266,7 @@ bool Modules::beginModuleInRecord(ModuleID module)
             noteRequireOfMockLaidInPreload(module);
         }
         if (!liesInRequireMap && m_modulesWithPendingMock.get(module.index()) && getsOriginalBesideMock(module, module)) {
-            JSValue original = answerRequireBesideMock(module, module, false);
+            JSValue original = answerRequireWithOriginal(module, module);
             RETURN_IF_EXCEPTION(scope, false);
             setCommonJSExports(module, original);
         }
@@ -5628,7 +5628,7 @@ JSValue Modules::answerRequire(ModuleID target, ModuleID referrer, RequiredBy re
     }
     if (m_activeMockCount) [[unlikely]] {
         if (getsOriginalBesideMock(target, referrer))
-            RELEASE_AND_RETURN(scope, answerRequireBesideMock(target, referrer, wasRequiredUnderActiveMock(target)));
+            RELEASE_AND_RETURN(scope, answerRequireWithOriginal(target, referrer));
         if (referrer && activeMock(target) && isDataFile(target) && readsExports == ReadsExports::Yes && host().requireOriginal && requiresOriginalUnderMock(target, referrer)) {
             JSValue original = host().requireOriginal(m_instance.globalObject, target, true);
             RETURN_IF_EXCEPTION(scope, { });
