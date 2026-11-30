@@ -379,8 +379,7 @@ static int openExecutable(const Invocable<bool(int)> auto& isWanted)
     int descriptor = open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
     closeUnlessWanted(descriptor);
 #if OS(LINUX)
-    // Who starts a program with more rights than their own chooses this path.
-    if (descriptor < 0 && !getauxval(AT_SECURE)) {
+    if (descriptor < 0) {
         if (auto* path = std::bit_cast<const char*>(getauxval(AT_EXECFN)))
             descriptor = open(path, O_RDONLY | O_CLOEXEC);
         closeUnlessWanted(descriptor);
