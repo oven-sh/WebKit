@@ -3985,12 +3985,14 @@ void Modules::finishDetachedLoadsUnder(ModuleID required)
         ModuleStatus current = status(load.required);
         if ((current != ModuleStatus::Unlinked && current != ModuleStatus::Linked) || isEvicted(load.required) || isMocked(load.required))
             continue;
-        load.isEvaluationDue = std::ranges::all_of(load.awaitedFactoryCalls, [&](const auto& call) {
+        bool isMockedFileLoaded = std::ranges::all_of(load.awaitedFactoryCalls, [&](const auto& call) {
             auto [mocked, factoryCall] = call;
             return loaded.get(mocked.index()) && activeMock(mocked) && !m_modulesWithPendingMock.get(mocked.index()) && host().isFactoryCallPending && host().isFactoryCallPending(m_instance.globalObject, factoryCall);
         });
-        if (load.isEvaluationDue)
-            due.append(load.number);
+        if (!isMockedFileLoaded)
+            continue;
+        load.isEvaluationDue = true;
+        due.append(load.number);
     }
     for (unsigned number : due) {
         evaluateDetachedLoad(number);
