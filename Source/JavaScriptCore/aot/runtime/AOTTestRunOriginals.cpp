@@ -538,7 +538,7 @@ bool Modules::isOnCycleWithLaterMock(ModuleID importer) const
         return false;
     return std::ranges::any_of(cycles.membersOf(own->cycle), [&](uint32_t index) {
         ModuleID member(index);
-        return member != importer && m_table.hasFilePath(member) && host().wasLinkedBeforeMock(m_instance.globalObject, scopedLambda<String()>([&] { return m_table.fullPath(member); }), scopedLambda<String()>([&] { return m_table.fullPath(importer); }));
+        return member != importer && m_table.hasFilePath(member) && wasLinkedBeforeMock(member, importer);
     });
 }
 
