@@ -538,6 +538,29 @@ Vector<String, 2> Modules::importersInLoadsThatWaitForFactories(ModuleID mocked)
     return importers;
 }
 
+Vector<String, 2> Modules::importersInLoadsThatRunCommonJSFile(ModuleID mocked, std::optional<ModuleID> caller)
+{
+    Vector<String, 2> importers;
+    ModuleID file = fileOf(mocked);
+    if (status(file) > ModuleStatus::Linked || (caller && data(*caller).isESModuleOfProgram()))
+        return importers;
+    for (EagerLoad* load = m_innermostEagerLoad; load; load = load->outer) {
+        if (load->transferredModule || !wasRequestedByLoad(*load, file))
+            continue;
+        for (size_t index : load->requested) {
+            ModuleID importer(index);
+            if (!data(importer).isESModuleOfProgram() || data(importer).isFacade() || isMocked(importer) || status(importer) > ModuleStatus::Linked || !m_table.hasFilePath(importer) || load->nextLevelImporters.contains(importer))
+                continue;
+            bool importsFile = std::ranges::any_of(m_table.imports(importer), [&](const ModuleRequestData& request) {
+                return !request.isHoisted && !request.isRequire && !request.isDeferred && fileOf(moduleLoadedBy(request)) == file;
+            });
+            if (importsFile)
+                importers.append(m_table.fullPath(importer));
+        }
+    }
+    return importers;
+}
+
 bool Modules::evaluateLinkedModuleBeforeMock(ModuleID module, bool keepsOriginalIntact)
 {
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
@@ -2910,6 +2933,12 @@ JSPromise* pendingEvaluationInGraph(JSGlobalObject* realm, ModuleID file)
 {
     Modules* modules = modulesOf(realm);
     return modules ? modules->pendingEvaluationInGraph(file) : nullptr;
+}
+
+Vector<String, 2> importersInLoadsThatRunCommonJSFile(JSGlobalObject* realm, ModuleID module, std::optional<ModuleID> caller)
+{
+    Modules* modules = modulesOf(realm);
+    return modules ? modules->importersInLoadsThatRunCommonJSFile(module, caller) : Vector<String, 2>();
 }
 
 bool evaluateLinkedModuleBeforeMock(JSGlobalObject* realm, ModuleID module, bool displacesEarlierMock, bool displacesModule, bool keepsOriginalIntact)
