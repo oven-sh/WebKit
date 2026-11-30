@@ -1019,6 +1019,9 @@ JSValue Modules::requireOriginalUnderMock(ModuleID module)
         throwException(m_instance.globalObject, scope, host().createAsyncModuleRequiredError(m_instance.globalObject, makeString(m_table.fullPath(module), "?actual"_s)));
         return { };
     }
+    bool wasReleasedSinceMocked = wasOriginalEvaluated(module) && !wasOriginalEvaluatedUnderMock(module) && m_modulesWithPendingMock.get(fileOf(module).index()) && hasInstances(module) && !currentInstance(module) && !ensureLoaded(module).errorOfModuleThatRanBesideMock;
+    if (wasReleasedSinceMocked)
+        m_originalsEvaluatedWhenMocked.clear(module.index());
     if (!wasOriginalEvaluated(module)) {
         for (const ModuleRequestData& request : m_table.imports(module)) {
             if (request.isDeferred || request.isHoisted)
@@ -1026,7 +1029,7 @@ JSValue Modules::requireOriginalUnderMock(ModuleID module)
             evaluateModulesOwedBelow(moduleLoadedBy(request));
             RETURN_IF_EXCEPTION(scope, { });
         }
-        if (m_importedOriginals.get(fileOf(module).index()) && m_table.hasFilePath(module) && host().didRunOriginal) [[unlikely]]
+        if ((wasReleasedSinceMocked || m_importedOriginals.get(fileOf(module).index())) && m_table.hasFilePath(module) && host().didRunOriginal) [[unlikely]]
             host().didRunOriginal(m_instance.globalObject, m_table.fullPath(module), OriginalRun::RunsAmongLoads);
         noteSecondInstanceOfOriginal(module);
         markOriginalDue(module);
