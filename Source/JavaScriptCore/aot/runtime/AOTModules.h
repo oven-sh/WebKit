@@ -2098,6 +2098,11 @@ public:
         }
         return nullptr;
     }
+    struct GraphsThatLeadToNone {
+        BitVector modules;
+        BitVector mocksAtEnds;
+    };
+    bool leadsToOneOf(const BitVector& targets, ModuleID root, MockTraversal, GraphsThatLeadToNone&) const;
     Vector<ModuleID, 2> m_rootsOfImportsThatHaveGoneOn;
     BitVector m_modulesMockedInsideLoads;
     bool leadsToModuleMockedInsideLoad(ModuleID root) const;
@@ -3469,6 +3474,7 @@ private:
     BitVector m_failedInstancesBesideMocks;
     BitVector m_modulesWithResetFailure;
     BitVector m_modulesThatOwnFactoryMayLoad;
+    GraphsThatLeadToNone m_graphsWithoutModulesThatOwnFactoryMayLoad;
     BitVector m_originalsBeingEvaluated;
     std::optional<ModuleID> m_moduleWhoseOwnNamespaceIsMade;
     std::optional<ModuleID> m_moduleEvaluatedAsOriginal;

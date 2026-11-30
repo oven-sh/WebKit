@@ -1799,6 +1799,43 @@ BitVector Modules::staticImportClosure(ModuleID root, MockTraversal atMock) cons
     return staticImportClosure(singleElementSpan(root), atMock, [](ModuleID, const ModuleRequestData&, ModuleID, bool) { });
 }
 
+bool Modules::leadsToOneOf(const BitVector& targets, ModuleID root, MockTraversal atMock, GraphsThatLeadToNone& known) const
+{
+    BitVector reached = known.modules;
+    reached.filter(targets);
+    BitVector endedMocks = known.mocksAtEnds;
+    if (m_mocks)
+        endedMocks.exclude(m_mocks->modules);
+    if (!reached.isEmpty() || !endedMocks.isEmpty())
+        known = { };
+    reached = known.modules;
+    reached.ensureSize(m_table.size());
+    BitVector mocksAtEnds = known.mocksAtEnds;
+    bool mayKeep = !data(root).isUncompiledCode();
+    Vector<ModuleID, 32> work { root };
+    while (!work.isEmpty()) {
+        ModuleID module = work.takeLast();
+        if (targets.get(module.index()))
+            return true;
+        if (reached.quickSet(module.index()))
+            continue;
+        if (atMock == MockTraversal::Stop && isMocked(module)) {
+            mocksAtEnds.set(module.index());
+            continue;
+        }
+        for (const ModuleRequestData& request : m_table.requests(module)) {
+            ModuleID target = moduleLoadedBy(request);
+            bool isFollowed = !isLinkedToReleasedInstance(module, target);
+            mayKeep &= isFollowed && !data(request.targetModule()).isUncompiledCode();
+            if (isFollowed)
+                work.append(target);
+        }
+    }
+    if (mayKeep)
+        known = { WTF::move(reached), WTF::move(mocksAtEnds) };
+    return false;
+}
+
 bool Modules::importsStatically(ModuleID importer, ModuleID imported) const
 {
     return staticImportClosure(importer, MockTraversal::Continue).quickGet(imported.index());

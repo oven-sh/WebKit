@@ -1864,6 +1864,8 @@ void Modules::noteSecondInstanceOfOriginal(ModuleID module)
 void Modules::evaluateCommonJSModulesOfOriginalsBesideMocks(ModuleID root)
 {
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
+    if (!m_modulesThatOwnFactoryMayLoad.get(root.index()) && !leadsToOneOf(m_modulesThatOwnFactoryMayLoad, root, MockTraversal::Stop, m_graphsWithoutModulesThatOwnFactoryMayLoad))
+        return;
     BitVector originals = staticImportClosure(root, MockTraversal::Stop);
     originals.filter(m_modulesThatOwnFactoryMayLoad);
     originals.clear(root.index());
