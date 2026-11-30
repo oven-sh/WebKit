@@ -37,6 +37,7 @@
 #include "VMEntryScopeInlines.h"
 #include "VMTrapsInlines.h"
 #include "Watchdog.h"
+#include <atomic>
 #include <setjmp.h>
 #include <stdlib.h>
 #include <type_traits>
@@ -71,6 +72,7 @@ static constexpr ASCIILiteral pollInCallStubTest = "runtime-operations/poll-in-c
 static constexpr ASCIILiteral callsAreCountedTest = "runtime-operations/calls-are-counted-under-a-counts-path"_s;
 static constexpr ASCIILiteral callsAreNotCountedTest = "runtime-operations/calls-are-not-counted-by-default"_s;
 static constexpr ASCIILiteral staticStringsInReplaceCacheTest = "runtime-operations/replace-cache-holds-static-strings"_s;
+static constexpr ASCIILiteral lengthOfRopeUnderResolveTest = "runtime-operations/another-thread-reads-the-length-of-a-rope-while-it-is-resolved"_s;
 static constexpr ASCIILiteral countsAtExitTest = "runtime-operations/counts-are-written-once-when-the-process-exits"_s;
 static constexpr ASCIILiteral countsPathNamesProcessTest = "runtime-operations/counts-path-names-the-process"_s;
 static constexpr ASCIILiteral vmWithoutImageCountsTest = "runtime-operations/a-vm-without-an-image-counts-what-it-interprets"_s;
@@ -1027,6 +1029,53 @@ static void testStaticStringsInReplaceCache()
     vm = nullptr;
 }
 
+// What a compiler thread does with a string constant: JSString::length() on a string of the main thread, under no lock.
+static NEVER_INLINE unsigned lengthReadByAnotherThread(const JSString* string)
+{
+    return string->length();
+}
+
+static void anotherThreadReadsLengthOfRopeWhileItIsResolved()
+{
+    RefPtr<VM> vm = VM::create();
+    JSLockHolder locker(*vm);
+    JSGlobalObject* realm = JSGlobalObject::create(*vm, JSGlobalObject::createStructure(*vm, jsNull()));
+    // The reader keeps no rope alive.
+    DeferGC deferGC(*vm);
+    JSString* left = jsNontrivialString(*vm, "the left part of a rope "_s);
+    JSString* right = jsNontrivialString(*vm, "and its right part"_s);
+    unsigned length = left->length() + right->length();
+
+    std::atomic<JSString*> published { nullptr };
+    std::atomic<unsigned> reads { 0 };
+    std::atomic<bool> isDone { false };
+    Ref<Thread> reader = Thread::create("reader of the length of a rope"_s, [&] {
+        while (!isDone.load()) {
+            if (JSString* string = published.load()) {
+                AOT_TEST_CHECK(lengthReadByAnotherThread(string) == length);
+                ++reads;
+            }
+        }
+    });
+    // Two reads, so that one of them began behind the last store of this thread.
+    auto waitForReader = [&] {
+        for (unsigned before = reads.load(); reads.load() - before < 2;)
+            Thread::yield();
+    };
+    for (unsigned round = 0; round < 4096; ++round) {
+        JSString* rope = jsString(realm, left, right);
+        AOT_TEST_CHECK(rope->isRope());
+        published.store(rope);
+        waitForReader();
+        AOT_TEST_CHECK(rope->value(realm)->length() == length);
+        AOT_TEST_CHECK(!rope->isRope());
+        waitForReader();
+    }
+    isDone.store(true);
+    reader->waitForCompletion();
+    vm = nullptr;
+}
+
 static String textOfCounts(const String& path)
 {
     auto bytes = FileSystem::readEntireFile(path);
@@ -1246,6 +1295,7 @@ std::span<const NativeTest> runtimeOperationTests()
         { callsAreCountedTest, callsAreCountedUnderCountsPath },
         { callsAreNotCountedTest, callsAreNotCountedByDefault },
         { staticStringsInReplaceCacheTest, testStaticStringsInReplaceCache },
+        { lengthOfRopeUnderResolveTest, anotherThreadReadsLengthOfRopeWhileItIsResolved },
         { countsAtExitTest, countsAreWrittenOnceWhenProcessExits },
         { countsPathNamesProcessTest, countsPathNamesProcess },
         { vmWithoutImageCountsTest, vmWithoutImageCountsWhatItInterprets },
