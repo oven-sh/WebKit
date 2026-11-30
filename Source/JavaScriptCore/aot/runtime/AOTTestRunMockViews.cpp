@@ -134,9 +134,19 @@ auto Modules::momentsAtWhichSomeModuleMayLook(uint32_t since) const -> Vector<Mo
                 take(moment->moment);
         }
     };
-    for (uint32_t module = 0; module < m_momentsOfLoads.size(); ++module) {
-        if (!m_modulesLoadedAsMocksAlone.get(module))
-            take(m_momentsOfLoads[module]);
+    if (since) [[likely]] {
+        for (size_t place = m_loadsInOrderOfMoment.size(); place--;) {
+            auto [moment, module] = m_loadsInOrderOfMoment[place];
+            if (moment < since)
+                break;
+            if (m_momentsOfLoads[module] == moment && !m_modulesLoadedAsMocksAlone.get(module))
+                take(moment);
+        }
+    } else {
+        for (uint32_t module = 0; module < m_momentsOfLoads.size(); ++module) {
+            if (!m_modulesLoadedAsMocksAlone.get(module))
+                take(m_momentsOfLoads[module]);
+        }
     }
     for (const MomentLoadedAnew& anew : m_momentsLoadedAnew.values())
         take(anew.moment);

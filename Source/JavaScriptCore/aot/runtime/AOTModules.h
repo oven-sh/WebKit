@@ -3444,6 +3444,12 @@ private:
     Vector<uint64_t> m_loadedGroups;
     BitVector m_modulesLoadedBesideGroups;
     Vector<uint32_t> m_momentsOfLoads;
+    struct LoadAtMoment {
+        uint32_t moment;
+        uint32_t module;
+    };
+    Vector<LoadAtMoment> m_loadsInOrderOfMoment;
+    uint32_t setMomentOfLoad(uint32_t module, uint32_t moment);
     BitVector m_loadedInPreload;
     BitVector m_loadedByPreloadHooks;
     BitVector m_filesRunByPreloadHooks;

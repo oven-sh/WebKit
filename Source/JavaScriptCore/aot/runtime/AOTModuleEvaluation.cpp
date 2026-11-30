@@ -2570,19 +2570,39 @@ void Modules::noteModulesLoadedWith(ModuleID root)
     noteGroupsLoadedWith(Graph { *this }, root.index(), m_loadedGroups, m_modulesLoadedBesideGroups);
 }
 
+uint32_t Modules::setMomentOfLoad(uint32_t module, uint32_t moment)
+{
+    uint32_t before = std::exchange(m_momentsOfLoads[module], moment);
+    if (before == moment)
+        return before;
+    if (m_loadsInOrderOfMoment.size() >= 2 * m_momentsOfLoads.size()) {
+        m_loadsInOrderOfMoment.removeAllMatching([&](const LoadAtMoment& load) {
+            return m_momentsOfLoads[load.module] != load.moment || load.module == module;
+        });
+    }
+    if (m_loadsInOrderOfMoment.isEmpty() || m_loadsInOrderOfMoment.last().moment <= moment) [[likely]]
+        m_loadsInOrderOfMoment.append({ moment, module });
+    else {
+        auto place = std::ranges::upper_bound(m_loadsInOrderOfMoment, moment, { }, &LoadAtMoment::moment);
+        m_loadsInOrderOfMoment.insert(place - m_loadsInOrderOfMoment.begin(), LoadAtMoment { moment, module });
+    }
+    return before;
+}
+
 void Modules::startLoadingModulesIndividually()
 {
     if (m_loadsModulesIndividually)
         return;
     uint32_t moment = ++m_instance.vm->aotState().momentOfLoads;
     m_momentsOfLoads.fill(0, m_table.size());
+    m_loadsInOrderOfMoment.clear();
     m_loadedInPreload.ensureSize(m_table.size());
     m_modulesLoadedBesideGroups.ensureSize(m_table.size());
     for (uint32_t module = 0; module < m_table.size(); ++module) {
         if (!wasLoadedWithGraph(ModuleID(module)))
             continue;
         m_modulesLoadedBesideGroups.quickSet(module);
-        m_momentsOfLoads[module] = moment;
+        setMomentOfLoad(module, moment);
         m_loadedInPreload.quickSet(module, !m_hasBegunTestFile);
     }
     m_loadedGroups.fill(0);
@@ -2607,7 +2627,7 @@ void Modules::noteLoadOfEachModuleWith(ModuleID root)
             tellIfReleasedBesideVariants(ModuleID(module));
         const LoadedModule* held = isMockLoadedInPreload(ModuleID(module)) ? loadedIfExists(fileOf(ModuleID(module))) : nullptr;
         bool isPreloadEntry = held && held->preloadMock && held->activeMock.get() == held->preloadMock.get();
-        didGiveUpMomentLinked(std::exchange(m_momentsOfLoads[module], isPreloadEntry ? 1 : moment));
+        didGiveUpMomentLinked(setMomentOfLoad(module, isPreloadEntry ? 1 : moment));
         m_loadedInPreload.quickSet(module, isAheadOfTestFiles || isPreloadEntry);
         bool isMockAlone = standsForWholeModule(ModuleID(module));
         m_modulesLoadedAsMocksAlone.set(module, isMockAlone);
