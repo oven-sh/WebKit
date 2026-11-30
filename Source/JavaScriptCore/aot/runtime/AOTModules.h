@@ -1999,8 +1999,8 @@ public:
     JSValue execute(ModuleID, ReadsExports = ReadsExports::Yes);
 
     enum class RequiredBy : uint8_t { Referrer, Program };
-    JSValue require(ModuleID, ModuleID referrer = { }, RequiredBy = RequiredBy::Referrer, JSObject* staleRequirerObject = nullptr, ReadsExports = ReadsExports::Yes, bool isFromCreatedRequire = false);
-    JSValue requireAndKeepEntry(ModuleID, ModuleID referrer, RequiredBy, JSObject* staleRequirerObject, ReadsExports, bool isFromCreatedRequire);
+    JSValue require(ModuleID, ModuleID referrer = { }, RequiredBy = RequiredBy::Referrer, JSObject* staleRequirerObject = nullptr, ReadsExports = ReadsExports::Yes, JSObject* createdRequirerObject = nullptr);
+    JSValue requireAndKeepEntry(ModuleID, ModuleID referrer, RequiredBy, JSObject* staleRequirerObject, ReadsExports, JSObject* createdRequirerObject);
     bool wasRequired(ModuleID form) const
     {
         const LoadedModule* loaded = loadedIfExists(form);

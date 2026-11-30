@@ -5065,11 +5065,11 @@ ModuleID Modules::formThatRequireFinds(ModuleID target, bool& answersNamespace)
     return target;
 }
 
-JSValue Modules::require(ModuleID target, ModuleID referrer, RequiredBy requiredBy, JSObject* staleRequirerObject, ReadsExports readsExports, bool isFromCreatedRequire)
+JSValue Modules::require(ModuleID target, ModuleID referrer, RequiredBy requiredBy, JSObject* staleRequirerObject, ReadsExports readsExports, JSObject* createdRequirerObject)
 {
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
     SetForScope requireWithDeletedEntry(m_requireWithDeletedEntry, ModuleID());
-    JSValue required = requireAndKeepEntry(target, referrer, requiredBy, staleRequirerObject, readsExports, isFromCreatedRequire);
+    JSValue required = requireAndKeepEntry(target, referrer, requiredBy, staleRequirerObject, readsExports, createdRequirerObject);
     RETURN_IF_EXCEPTION(scope, required);
     if (m_requireWithDeletedEntry && m_requireWithDeletedEntry == target && activeMock(target)) [[unlikely]] {
         didRemoveActiveMockEntry(target);
@@ -5078,7 +5078,7 @@ JSValue Modules::require(ModuleID target, ModuleID referrer, RequiredBy required
     return required;
 }
 
-JSValue Modules::requireAndKeepEntry(ModuleID target, ModuleID referrer, RequiredBy requiredBy, JSObject* staleRequirerObject, ReadsExports readsExports, bool isFromCreatedRequire)
+JSValue Modules::requireAndKeepEntry(ModuleID target, ModuleID referrer, RequiredBy requiredBy, JSObject* staleRequirerObject, ReadsExports readsExports, JSObject* createdRequirerObject)
 {
     if (m_loadsModulesIndividually) [[unlikely]] {
         evictLoadedModules();
@@ -5124,13 +5124,16 @@ JSValue Modules::requireAndKeepEntry(ModuleID target, ModuleID referrer, Require
     if (!referrer || !m_showsWaysBetweenModuleObjects) [[likely]]
         return answerRequire(target, referrer, requiredBy, FormThatAnswers::TheOneThatLoaderFinds, readsExports);
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
-    recordRequire<RequireResolver::Runtime>(target, referrer, isFromCreatedRequire, staleRequirerObject, false);
+    bool hadRequirer = firstRequirerOf(target).has_value();
+    recordRequire<RequireResolver::Runtime>(target, referrer, createdRequirerObject, staleRequirerObject, false);
     RETURN_IF_EXCEPTION(scope, { });
+    if (createdRequirerObject && !hadRequirer && firstRequirerOf(target) == referrer)
+        ensureLoaded(target).firstUncompiledRequirer.set(*this, createdRequirerObject);
     JSValue required = answerRequire(target, referrer, requiredBy, FormThatAnswers::TheOneThatLoaderFinds, readsExports);
     RETURN_IF_EXCEPTION(scope, { });
     if (mayRecordRequireEdges(target) && m_activeMockCount && recordsRequireEdges(referrer)) [[unlikely]]
         noteAnsweredRequire(target, referrer, required);
-    recordRequire<RequireResolver::Runtime>(target, referrer, isFromCreatedRequire, staleRequirerObject, true);
+    recordRequire<RequireResolver::Runtime>(target, referrer, createdRequirerObject, staleRequirerObject, true);
     RETURN_IF_EXCEPTION(scope, { });
     return required;
 }
