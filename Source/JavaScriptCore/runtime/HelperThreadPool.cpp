@@ -323,6 +323,7 @@ unsigned HelperThreadPool::currentMax(HelperThreadClass helperClass) const
     return max;
 }
 
+#if !USE(BUN_JSC_ADDITIONS)
 void HelperThreadPool::didExitVM()
 {
     unsigned numberOfEnteredVMs = s_numberOfEnteredVMs.fetch_sub(1, std::memory_order_relaxed);
@@ -336,6 +337,7 @@ void HelperThreadPool::didExitVM()
     pool.assertIsHolding(locker);
     pool.wakeWorkers(locker);
 }
+#endif
 
 // FIXME: This and selectClient() walk every client and worker under the pool lock, on each poll, task
 // completion and demand change. Keep per-HelperThreadClass shortfall and live/awaiting worker counts up
@@ -415,6 +417,7 @@ auto HelperThreadPool::statistics() const -> Statistics
     result.running = m_running;
     result.blocked = m_blocked;
     result.blockingEvents = m_blockingEvents;
+    result.enteredVMs = s_numberOfEnteredVMs.load(std::memory_order_relaxed);
     for (unsigned i = 0; i < numberOfHelperThreadClasses; ++i) {
         auto& state = m_classes[i];
         auto& classResult = result.classes[i];

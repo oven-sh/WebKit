@@ -174,9 +174,9 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(Collector);
 
 auto Collector::createHelperClient(Collector& collector) -> HelperClient
 {
-    // Helpers that start lazily are threads of heapHelperPool(): runBeginPhase() sizes that pool for each collection, and a
-    // thread of it that the system refuses is left out (ParallelHelperPool::Thread::isOptional()). Every other collector
-    // has its helpers on the shared HelperThreadPool.
+    // Helpers that start lazily are threads of heapHelperPool(): a thread of it that the system refuses is left out
+    // (ParallelHelperPool::Thread::isOptional()), and a worker of the shared HelperThreadPool is not. Every other collector
+    // has its helpers on the shared pool.
     if (!startsHelpersLazily())
         return HelperClient(WTF::InPlaceType<std::unique_ptr<ParallelMarkingClient>>, makeUnique<ParallelMarkingClient>(collector));
     return HelperClient(WTF::InPlaceType<ParallelHelperClient>, &heapHelperPool());
