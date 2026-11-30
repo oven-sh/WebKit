@@ -2764,6 +2764,7 @@ private:
     bool m_testFileMayRunMainModule { false };
     bool m_isBetweenTestFiles { false };
     BitVector m_testFiles;
+    BitVector m_testFilesWhoseMockOfDataEnded;
     bool m_hasEntriesOfPreload { false };
     Vector<ModuleID, 4> m_pendingFirstRequireTargets;
     Vector<FirstRequire> m_firstRequires;

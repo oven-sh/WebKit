@@ -5944,7 +5944,9 @@ void Modules::resetMainModuleOfEndedTestFile()
     BitVector files = m_filesThatRanBeforeTestFile;
     files.merge(m_dataModulesLoadedBeforeTestFile);
     files.merge(m_modulesMarkedAsRequired);
-    files.exclude(m_testFiles);
+    files.exclude(m_evictedTestFiles);
+    files.exclude(m_testFilesOutOfRequireCache);
+    files.exclude(m_testFilesWhoseMockOfDataEnded);
     files.exclude(m_evictedFiles);
     files.exclude(m_evictedDataFiles);
     for (size_t index : files) {
@@ -6688,6 +6690,7 @@ bool Modules::delegatesToStartingHost(ModuleID module)
         m_evictedTestFiles.clear(fileOf(module).index());
     forgetEvictedRun(fileOf(module));
     m_testFilesOutOfRequireCache.clear(fileOf(module).index());
+    m_testFilesWhoseMockOfDataEnded.clear(fileOf(module).index());
     // An earlier test file may have written this one.
     if (isTestRun() && isChangedOnDisk(fileOf(module))) [[unlikely]]
         delegateToHostUnlessEvaluated(fileOf(module));
@@ -6806,6 +6809,9 @@ JSObject* Modules::takeDiscardedModuleObject(ModuleID requirer, unsigned place)
 // The module object of a mock ends with the mock. Whoever requires the file next is the parent of the next object, which is a child of its own.
 void Modules::discardModuleObjectOfMock(ModuleID file)
 {
+    std::optional<ModuleID> requirerOfData = data(file).kind == ModuleKind::Data ? firstRequirerOf(file) : std::nullopt;
+    if (requirerOfData && m_testFiles.get(requirerOfData->index()))
+        m_testFilesWhoseMockOfDataEnded.set(requirerOfData->index());
     LoadedModule* loaded = loadedIfExists(file);
     if (!m_showsWaysBetweenModuleObjects || !loaded || hidesModuleObject(file))
         return;
