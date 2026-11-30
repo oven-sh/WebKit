@@ -6279,8 +6279,12 @@ void Modules::recordRequire(ModuleID target, ModuleID referrer, bool isFromCreat
         bringBackWhatLoaderLetGoBelow(target);
     if (resolver == RequireResolver::CompiledCode && m_testFilesToRunAgain.get(target.index())) [[unlikely]]
         runEvictedTestFileAgain(target);
-    if (resolver == RequireResolver::CompiledCode && m_filesEvictedWhileRunning.get(target.index())) [[unlikely]]
+    if (resolver == RequireResolver::CompiledCode && m_filesEvictedWhileRunning.get(target.index())) [[unlikely]] {
+        // In `bun test` it runs again here, while its last run is under way.
+        if (status(target) == ModuleStatus::Evaluating)
+            tellThatFileDidNotRunAgain(target);
         finishEvictedRun(target);
+    }
     if (resolver == RequireResolver::CompiledCode && m_hasReloadableModules && targetData.isReloadable()) [[unlikely]]
         noteRequireDuringPatch(target);
     if (resolver == RequireResolver::CompiledCode && isCommonJSFile && !m_mockedFilesWithReleasedRequirers.isEmpty()) [[unlikely]]
