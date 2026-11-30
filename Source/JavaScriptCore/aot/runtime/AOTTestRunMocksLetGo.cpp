@@ -1130,6 +1130,13 @@ void letGoUntilEndOfTestFile(JSGlobalObject* realm, ModuleID module)
         modules->letGoUntilEndOfTestFile(module);
 }
 
+// The next load gets a mock that was laid since.
+void keepFileLetGoAtUnmock(JSGlobalObject* realm, ModuleID file)
+{
+    if (Modules* modules = modulesOf(realm))
+        modules->keepFileLetGoAtUnmock(file);
+}
+
 bool willReloadAfterMockRemoval(JSGlobalObject* realm, ModuleID module)
 {
     Modules* modules = modulesOf(realm);

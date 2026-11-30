@@ -427,6 +427,7 @@ JS_EXPORT_PRIVATE void noteImporterOfFetch(JSGlobalObject*, ModuleID, ModuleID i
 JS_EXPORT_PRIVATE void didResumeFetchAfterFactory(JSGlobalObject*);
 JS_EXPORT_PRIVATE bool wasReleasedByLoader(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE void letGoUntilEndOfTestFile(JSGlobalObject*, ModuleID);
+JS_EXPORT_PRIVATE void keepFileLetGoAtUnmock(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE bool hasInstances(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE void tellIfMockedBelowImport(JSGlobalObject*, ModuleID file, std::optional<ModuleID> caller);
 JS_EXPORT_PRIVATE Vector<String, 2> importersFetchedByRunningTestFile(JSGlobalObject*, ModuleID);

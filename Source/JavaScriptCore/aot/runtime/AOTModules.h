@@ -688,6 +688,7 @@ public:
         m_modulesReleasedByLoader.set(module.index());
         m_filesLetGoAtUnmock.set(module.index());
     }
+    void keepFileLetGoAtUnmock(ModuleID file) { m_filesLetGoAtUnmock.clear(file.index()); }
     void releaseFailedESModules(std::optional<ModuleID> patched);
     void clearFailedCommonJSFiles();
     void willFetchESModules(ModuleID root);
