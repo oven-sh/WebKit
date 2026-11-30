@@ -901,7 +901,11 @@ public:
     bool holdsEntryLeftBesideVariant(ModuleID file, ModuleID importer) const;
     void noteRequirersBehindMock(ModuleID file);
     void forgetRequirersBehindMock(ModuleID file);
-    void forgetRequirersBehindMocks() { m_requirersBehindMocks.clear(); }
+    void forgetRequirersBehindMocks()
+    {
+        m_requirersBehindMocks.clear();
+        m_importersOfEntriesLeftBesideVariants.clear();
+    }
     // In `bun test` the next test file gets the run of the preload back.
     void tellOfFilesRunAgainBehindUnmock()
     {

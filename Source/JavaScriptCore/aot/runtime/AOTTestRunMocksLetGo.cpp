@@ -218,7 +218,7 @@ bool Modules::releaseImportersOf(ModuleID mocked, ReleasedImporters which, std::
     };
     bool keepsPackages = isOfPackage(mocked) && !isPatchedByMock(fileOf(mocked)) && (m_isDisplacingOriginal || hasIntactOriginal(fileOf(mocked)) || wasOriginalEvaluated(fileOf(mocked)));
     bool keepsPackageParents = isOfPackage(mocked) && !isPatchedByMock(fileOf(mocked));
-    bool hasEntriesLeftBesideVariants = which == ReleasedImporters::All && !m_importersOfEntriesLeftBesideVariants.isEmpty();
+    bool hasEntriesLeftBesideVariants = which != ReleasedImporters::WithInstances && !m_importersOfEntriesLeftBesideVariants.isEmpty();
     bool hasRequirersBehindMocks = !m_requirersBehindMocks.isEmpty();
     while (!work.isEmpty()) {
         uint32_t imported = work.takeLast();
