@@ -3659,12 +3659,12 @@ private:
     BitVector m_mocksImportedByFactories;
     ModuleIndexMap<ModuleIndexSet> m_displacedRunImporters;
     UncheckedKeyHashMap<ModuleID, ModuleID> m_entryParents;
-    std::optional<Vector<ModuleID>> m_modulesWithDynamicStarExport;
     UncheckedKeyHashMap<ModuleID, ModuleID> m_parentsOfPreloadMocks;
     UncheckedKeyHashMap<ModuleID, Vector<ModuleID, 1>> m_testFilesRequiringESModules;
     UncheckedKeyHashMap<ModuleID, uint32_t> m_startMoments;
     BitVector m_testFilesHoldingLoads;
     BitVector m_releasedTestFiles;
+    std::optional<Vector<ModuleID>> m_modulesWithDynamicStarExport;
     uint32_t m_resetWithReleasedLoads { 0 };
     BitVector m_evictedTestFiles;
     UncheckedKeyHashMap<ModuleID, uint32_t> m_mockEndMoments;
