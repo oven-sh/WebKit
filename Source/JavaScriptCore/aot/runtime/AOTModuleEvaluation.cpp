@@ -6279,6 +6279,9 @@ void Modules::recordRequire(ModuleID target, ModuleID referrer, bool isFromCreat
             m_pendingFirstRequireTargets.append(target);
         return;
     }
+    // `bun test` makes a module object for a mock before the require() of it returns.
+    if (recorded.iterator->value == RecordedRequire::BegunFirstESModuleRequire && activeMock(target) && !hasRemovedMock(target)) [[unlikely]]
+        recorded.iterator->value = RecordedRequire::Begun;
     switch (recorded.iterator->value) {
     case RecordedRequire::BegunFirstESModuleRequire:
         if (status(target) == ModuleStatus::Failed)
