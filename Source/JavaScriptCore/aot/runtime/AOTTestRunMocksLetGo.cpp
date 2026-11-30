@@ -218,6 +218,8 @@ bool Modules::releaseImportersOf(ModuleID mocked, ReleasedImporters which, std::
     };
     bool keepsPackages = isOfPackage(mocked) && !isPatchedByMock(fileOf(mocked)) && (m_isDisplacingOriginal || hasIntactOriginal(fileOf(mocked)) || wasOriginalEvaluated(fileOf(mocked)));
     bool keepsPackageParents = isOfPackage(mocked) && !isPatchedByMock(fileOf(mocked));
+    bool hasEntriesLeftBesideVariants = which == ReleasedImporters::All && !m_importersOfEntriesLeftBesideVariants.isEmpty();
+    bool hasRequirersBehindMocks = !m_requirersBehindMocks.isEmpty();
     while (!work.isEmpty()) {
         uint32_t imported = work.takeLast();
         for (uint32_t index : m_importersByStatement[imported]) {
@@ -233,7 +235,7 @@ bool Modules::releaseImportersOf(ModuleID mocked, ReleasedImporters which, std::
             if (Environment* original = keepsImporter ? nullptr : originalBesideMock(importer); original && isLinkedToCurrentEntry(importer, ModuleID(imported), original).value_or(false)) [[unlikely]]
                 releaseOriginal(importer, original);
             std::optional<bool> isLinked = isLinkedToCurrentEntry(importer, ModuleID(imported));
-            if (which == ReleasedImporters::All && asImported.quickGet(imported) && holdsEntryLeftBesideVariant(fileOf(mocked), importer)) [[unlikely]]
+            if (hasEntriesLeftBesideVariants && asImported.quickGet(imported) && holdsEntryLeftBesideVariant(fileOf(mocked), importer)) [[unlikely]]
                 continue;
             if (isLinked && (!*isLinked || (keepsImporter && (m_isDisplacingOriginal || !activeMock(fileOf(mocked))))))
                 continue;
@@ -274,7 +276,7 @@ bool Modules::releaseImportersOf(ModuleID mocked, ReleasedImporters which, std::
                 return;
             if (m_stashesRestoredByPass.get(requirer.index()))
                 return;
-            if (asImported.quickGet(imported) && isRequirerBehindMock(fileOf(mocked), requirer)) [[unlikely]]
+            if (hasRequirersBehindMocks && asImported.quickGet(imported) && isRequirerBehindMock(fileOf(mocked), requirer)) [[unlikely]]
                 return;
             if (asImported.quickGet(imported) && ((keepsPackages && isOfPackage(requirer)) || requiresOriginalUnderMock(fileOf(mocked), requirer)))
                 return;

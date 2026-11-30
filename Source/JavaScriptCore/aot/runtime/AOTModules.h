@@ -350,7 +350,7 @@ public:
     void recordVariantRequest(ModuleID moduleOrFacade)
     {
         ModuleID form = fileOf(moduleOrFacade);
-        if (m_table.mayHaveAttributeVariants()) [[unlikely]]
+        if (m_mayHaveAttributeVariants) [[unlikely]]
             m_variantsImportedSinceMock.set(form.index());
         if (!isMocked(moduleOrFacade) && !isMocked(form) && m_variantsEvictedByMock.clear(form.index()))
             m_variantsFetchedByTestFile.set(form.index());
@@ -3193,6 +3193,7 @@ private:
     BitVector m_filesRunAgainBehindUnmock;
     BitVector m_variantsEvictedByMock;
     BitVector m_variantsImportedSinceMock;
+    const bool m_mayHaveAttributeVariants { m_table.mayHaveAttributeVariants() };
     struct RequirersBehindMock {
         BitVector loadedBefore;
         BitVector loadedSince;
