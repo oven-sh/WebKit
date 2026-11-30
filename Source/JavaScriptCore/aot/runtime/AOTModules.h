@@ -3257,6 +3257,11 @@ private:
     Vector<ModuleID, 2> m_rootsWhoseFactoriesAreCalled;
     std::optional<ModuleID> m_lastSweptRoot;
     BitVector m_modulesPendingAfterSweep;
+    struct RequirerSet {
+        BitVector all { };
+        BitVector reloadable { };
+    };
+    ModuleIndexMap<RequirerSet> m_requirerSets;
     BitVector m_testFilesOutOfRequireCache;
     // Files of the test file that is being run whose original a mock has stashed, and that nobody has required since then.
     BitVector m_filesStashedByMock;
