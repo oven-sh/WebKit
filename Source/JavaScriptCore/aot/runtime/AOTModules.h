@@ -1306,6 +1306,7 @@ public:
             resetPendingModules();
     }
     void forEachFailedModule(const WTF::Function<void(ModuleID)>&) const;
+    const Vector<ModuleID>& modulesWithDynamicStarExport();
     void snapshotEvaluatedModules();
     void retainNewlyEvaluatedModules();
     void restoreRetainedModules(const WTF::Function<void(const String&)>&);
@@ -3636,6 +3637,7 @@ private:
     BitVector m_mocksImportedByFactories;
     ModuleIndexMap<ModuleIndexSet> m_displacedRunImporters;
     UncheckedKeyHashMap<ModuleID, ModuleID> m_entryParents;
+    std::optional<Vector<ModuleID>> m_modulesWithDynamicStarExport;
     UncheckedKeyHashMap<ModuleID, ModuleID> m_parentsOfPreloadMocks;
     UncheckedKeyHashMap<ModuleID, Vector<ModuleID, 1>> m_testFilesRequiringESModules;
     UncheckedKeyHashMap<ModuleID, uint32_t> m_startMoments;

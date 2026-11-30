@@ -2993,6 +2993,18 @@ bool Modules::setMockInPlaceOfLibraryModule(ModuleID module, JSObject* mock, JSV
     return true;
 }
 
+const Vector<ModuleID>& Modules::modulesWithDynamicStarExport()
+{
+    if (!m_modulesWithDynamicStarExport) {
+        m_modulesWithDynamicStarExport = Vector<ModuleID>();
+        for (uint32_t index = 0; index < m_table.size(); ++index) {
+            if (data(ModuleID(index)).hasDynamicStarExport())
+                m_modulesWithDynamicStarExport->append(ModuleID(index));
+        }
+    }
+    return *m_modulesWithDynamicStarExport;
+}
+
 bool Modules::setActiveMock(ModuleID fileOrModule, JSObject* mock, JSValue requireReturnValue, bool keepsEarlierMockForImporters)
 {
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
@@ -3135,9 +3147,11 @@ bool Modules::setActiveMock(ModuleID fileOrModule, JSObject* mock, JSValue requi
     }
     followImportsAnewAtNextQuestion();
     ++m_linkEpoch;
-    for (uint32_t index = 0; index < m_table.size(); ++index) {
-        ModuleID each(index);
-        if (each == fileOrModule || each == module || (data(each).hasDynamicStarExport() && !hasFixedNamespace(each)))
+    discardNamespace(fileOrModule);
+    if (module != fileOrModule)
+        discardNamespace(module);
+    for (ModuleID each : modulesWithDynamicStarExport()) {
+        if (!hasFixedNamespace(each))
             discardNamespace(each);
     }
     restoreNamespaceOfOriginal(module);
