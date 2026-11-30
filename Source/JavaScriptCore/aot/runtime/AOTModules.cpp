@@ -8082,6 +8082,7 @@ void didDeleteDisplacedModuleEntry(JSGlobalObject* realm, ModuleID module)
 
 void didDeleteRequireCacheEntry(JSGlobalObject* realm, ModuleID module)
 {
+    auto scope = DECLARE_THROW_SCOPE(realm->vm());
     Modules* modules = modulesOf(realm);
     if (modules)
         modules->didDeleteEntry(module);
@@ -8089,7 +8090,8 @@ void didDeleteRequireCacheEntry(JSGlobalObject* realm, ModuleID module)
         didDeletePendingMockEntry(realm, module);
     else if (modules && modules->activeMock(module) && !modules->hasRemovedMock(module))
         modules->didRemoveActiveMockEntry(module);
-    evictModule(realm, module, TakenOutBy::Deletion);
+    RETURN_IF_EXCEPTION(scope, void());
+    RELEASE_AND_RETURN(scope, evictModule(realm, module, TakenOutBy::Deletion));
 }
 
 void didDeletePendingMockEntry(JSGlobalObject* realm, ModuleID module)
