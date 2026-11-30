@@ -302,6 +302,7 @@ public:
         m_factoriesCalledWhenNamed.clear();
         if (!std::exchange(m_hasBegunTestFile, true)) {
             m_filesThatRanInPreload = m_filesThatRanBeforeTestFile;
+            m_dataFilesThatRanInPreload = m_dataModulesLoadedBeforeTestFile;
             recordVariantsRegisteredByPreload();
             recordPreloadedMocks();
             noteEntriesOfPreload();
@@ -311,9 +312,14 @@ public:
         m_filesLetGoAtUnmock.clearAll();
         BitVector evictedFailures = m_modulesReleasedByLoader;
         evictedFailures.filter(m_loadedInPreload);
+        BitVector keptDataFiles = m_modulesReleasedByLoader;
+        keptDataFiles.filter(m_dataFilesThatRanInPreload);
+        keptDataFiles.exclude(m_loadedInPreload);
+        m_preloadDataFilesLetGo.merge(keptDataFiles);
         for (BitVector* letGo : { &m_modulesReleasedByLoader, &m_importersOfMockThatEnded }) {
             letGo->exclude(m_loadedInPreload);
             letGo->exclude(m_filesThatRanInPreload);
+            letGo->exclude(m_dataFilesThatRanInPreload);
         }
         for (size_t module : evictedFailures)
             releaseFailedESModule(ModuleID(module));
@@ -711,6 +717,7 @@ public:
             m_modulesReleasedByLoader.set(module.index());
     }
     void forgetFailuresOfExportsThatBuildFoundAbsent();
+    bool wasLetGoByLoader(ModuleID module) const { return m_modulesReleasedByLoader.get(module.index()) || m_preloadDataFilesLetGo.get(module.index()); }
     void bringBackWhatLoaderLetGoBelow(ModuleID root);
     void evaluateDueDependencies(ModuleID);
     bool hasMockEndedThatWalksPassedOver() const
@@ -2552,6 +2559,9 @@ private:
     BitVector m_mockEvictedDataModules;
     BitVector m_codeFilesWhoseMockEnded;
     BitVector m_evictedDataFiles;
+    BitVector m_dataFilesThatRanInPreload;
+    // Their next load tells that they did not run again.
+    BitVector m_preloadDataFilesLetGo;
     bool m_hasEvictedDataFiles { false };
     BitVector m_mockedEvictedDataFiles;
     BitVector m_importedDataOriginals;

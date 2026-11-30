@@ -842,7 +842,7 @@ void Modules::tellOfFilesThatStayedLoadedBelow(ModuleID root)
 void Modules::bringBackWhatLoaderLetGoBelow(ModuleID root)
 {
     tellOfFilesThatStayedLoadedBelow(root);
-    if (m_modulesReleasedByLoader.isEmpty()) [[likely]]
+    if (m_modulesReleasedByLoader.isEmpty() && m_preloadDataFilesLetGo.isEmpty()) [[likely]]
         return;
     auto take = [&](BitVector& list, BitVector LinksBeforeLoad::* taken, ModuleID module) {
         if (!list.clear(module.index()))
@@ -859,6 +859,8 @@ void Modules::bringBackWhatLoaderLetGoBelow(ModuleID root)
         if (isSeen.quickSet(module.index()) || isMocked(module) || activeMock(module))
             continue;
         std::optional<ModuleID> file = m_table.moduleBehindFacade(module);
+        if (m_preloadDataFilesLetGo.clear(module.index()) && !m_mockedEvictedDataFiles.clear(module.index()))
+            tellThatFileDidNotRunAgain(module);
         bool wasLetGo = take(m_modulesReleasedByLoader, &LinksBeforeLoad::modulesReleasedByLoader, module);
         if (file)
             wasLetGo |= take(m_modulesReleasedByLoader, &LinksBeforeLoad::modulesReleasedByLoader, *file);

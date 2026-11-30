@@ -5365,7 +5365,7 @@ JSValue Modules::answerRequire(ModuleID target, ModuleID referrer, RequiredBy re
         clearRetainedImportNamespaces();
     if (m_importersRetainedAboveMock.get(target.index())) [[unlikely]]
         tellOfFilesThatStayedLoadedBelow(target);
-    if (m_modulesReleasedByLoader.get(target.index()) && !hasInstances(target)) [[unlikely]]
+    if (wasLetGoByLoader(target) && !hasInstances(target)) [[unlikely]]
         bringBackWhatLoaderLetGoBelow(target);
     if (m_testFilesToRunAgain.get(target.index())) [[unlikely]]
         runEvictedTestFileAgain(target);
@@ -6281,7 +6281,7 @@ void Modules::recordRequire(ModuleID target, ModuleID referrer, bool isFromCreat
     bool isCommonJSFile = targetData.kind == ModuleKind::CommonJs;
     if (resolver == RequireResolver::CompiledCode && m_activeMockCount) [[unlikely]]
         noteRequestOfActiveMock(target);
-    if (resolver == RequireResolver::CompiledCode && m_modulesReleasedByLoader.get(target.index()) && !hasInstances(target)) [[unlikely]]
+    if (resolver == RequireResolver::CompiledCode && wasLetGoByLoader(target) && !hasInstances(target)) [[unlikely]]
         bringBackWhatLoaderLetGoBelow(target);
     if (resolver == RequireResolver::CompiledCode && m_testFilesToRunAgain.get(target.index())) [[unlikely]]
         runEvictedTestFileAgain(target);
