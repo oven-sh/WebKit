@@ -271,6 +271,15 @@ public:
         return true;
     }
     void resetEvictedTestFiles();
+    bool noteEvictionWhileRunning(ModuleID file);
+    void finishEvictedRun(ModuleID file);
+    void finishEvictedRuns();
+    void forgetEvictedRun(ModuleID file)
+    {
+        m_filesEvictedWhileRunning.clear(file.index());
+        m_testFilesToRunAgain.clear(file.index());
+    }
+    void runEvictedTestFileAgain(ModuleID file);
     void releaseEndedTestFiles()
     {
         resetMainModuleOfEndedTestFile();
@@ -285,6 +294,7 @@ public:
         m_restoredModules.clearAll();
         m_entriesOwnedByTestFile.clearAll();
         m_entriesRemovedForMock.clearAll();
+        finishEvictedRuns();
         m_filesStashedByMock.clearAll();
         noteLoadsOfEndedTestFile();
         m_modulesWithOrphanedFetch.clearAll();
@@ -3295,6 +3305,8 @@ private:
         BitVector reloadable { };
     };
     ModuleIndexMap<RequirerSet> m_requirerSets;
+    BitVector m_filesEvictedWhileRunning;
+    BitVector m_testFilesToRunAgain;
     BitVector m_testFilesOutOfRequireCache;
     // Files of the test file that is being run whose original a mock has stashed, and that nobody has required since then.
     BitVector m_filesStashedByMock;

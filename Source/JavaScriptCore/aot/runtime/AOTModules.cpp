@@ -478,6 +478,7 @@ void Modules::resetEntryPointEvaluation(ModuleID module)
     if (moduleData.kind == ModuleKind::CommonJs && current == ModuleStatus::Evaluated && !wasEvictedFromRequireCache(module))
         return;
     if (moduleData.runsAgainAfterThrow()) {
+        forgetEvictedRun(module);
         ModuleID facade = moduleWithExportsOf(module);
         bool capturesAgain = facade != module && data(facade).capturesExportsBehindEvaluation() && didCaptureExports(facade);
         if (facade != module)
@@ -575,6 +576,54 @@ void Modules::resetEvictedTestFiles()
         resetEntryPointEvaluation(file);
         m_evictedTestFiles.clear(index);
     }
+}
+
+bool Modules::noteEvictionWhileRunning(ModuleID file)
+{
+    if (status(file) != ModuleStatus::Evaluating || m_loadedInPreload.get(file.index()) || activeMock(file))
+        return false;
+    bool isTestFile = data(file).isEntryPoint() && runsAgainOnceEvicted(file);
+    if (!isTestFile && !data(file).isReloadable())
+        return false;
+    bool wasStartedInThisTestFile = isStartedByHost(file) && m_startMoments.getOptional(file).value_or(0) >= m_instance.vm->aotState().momentOfTestFile;
+    if (wasStartedInThisTestFile)
+        return false;
+    m_filesEvictedWhileRunning.set(file.index());
+    return true;
+}
+
+void Modules::finishEvictedRun(ModuleID file)
+{
+    if (status(file) != ModuleStatus::Evaluated || !m_filesEvictedWhileRunning.clear(file.index()))
+        return;
+    if (data(file).isEntryPoint() && runsAgainOnceEvicted(file))
+        m_testFilesToRunAgain.set(file.index());
+    else
+        m_modulesReleasedByLoader.set(file.index());
+}
+
+void Modules::finishEvictedRuns()
+{
+    for (size_t index : BitVector(m_filesEvictedWhileRunning))
+        finishEvictedRun(ModuleID(index));
+}
+
+void Modules::runEvictedTestFileAgain(ModuleID file)
+{
+    if (status(file) != ModuleStatus::Evaluated || isEvicted(file) || isMocked(file))
+        return;
+    m_testFilesToRunAgain.clear(file.index());
+    if (ModuleID facade = moduleWithExportsOf(file); facade != file && (status(facade) > ModuleStatus::Linked || m_records.get(facade))) {
+        tellThatFileDidNotRunAgain(file);
+        return;
+    }
+    if (ModuleRecord* record = m_records.get(file)) {
+        loader()->removeEntriesForRecord(record);
+        takeOutRecord(file);
+    }
+    m_evictedTestFiles.clear(file.index());
+    setStoredStatus(file, StoredModuleStatus::Linked);
+    discardFailedEvaluation(file);
 }
 
 bool Modules::hasResettablePackageFailure(ModuleID module) const

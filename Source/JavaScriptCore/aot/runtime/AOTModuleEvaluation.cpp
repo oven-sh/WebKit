@@ -1006,6 +1006,7 @@ void Modules::didThrowInBody(ModuleID module, JSValue error)
 {
     if (m_originalsBeingEvaluated.get(module.index())) [[unlikely]]
         return;
+    forgetEvictedRun(module);
     auto forgetMainModule = makeScopeExit([&] {
         if (m_mainCommonJSModule == module)
             resetFailedMainModule();
@@ -5360,6 +5361,8 @@ JSValue Modules::answerRequire(ModuleID target, ModuleID referrer, RequiredBy re
         tellOfFilesThatStayedLoadedBelow(target);
     if (m_modulesReleasedByLoader.get(target.index()) && !hasInstances(target)) [[unlikely]]
         bringBackWhatLoaderLetGoBelow(target);
+    if (m_testFilesToRunAgain.get(target.index())) [[unlikely]]
+        runEvictedTestFileAgain(target);
     if (isEvaluatedUnderPendingPatch(target, referrer)) [[unlikely]]
         tellThatFileDidNotRunAgain(fileOf(target));
     if (!m_modulesWithRunningFactory.isEmpty()) [[unlikely]]
@@ -5744,8 +5747,12 @@ void Modules::evaluateCommonJS(ModuleID module)
         m_filesEvaluatedByOwnFactory.set(module.index());
 
     ModuleRecord* record = recordIfExists(module);
-    if (!record && moduleData.evaluatesItself())
-        RELEASE_AND_RETURN(scope, evaluateByCallingBody(module));
+    if (!record && moduleData.evaluatesItself()) {
+        evaluateByCallingBody(module);
+        RETURN_IF_EXCEPTION(scope, void());
+        finishEvictedRun(module);
+        return;
+    }
 
     setStatus(module, ModuleStatus::Evaluating);
     callBodyUnderOwnMark(module, moduleData.evaluatesItself());
@@ -5754,6 +5761,7 @@ void Modules::evaluateCommonJS(ModuleID module)
         return;
     }
     setStatus(module, ModuleStatus::Evaluated);
+    finishEvictedRun(module);
     if (!record)
         return;
 
@@ -6269,6 +6277,10 @@ void Modules::recordRequire(ModuleID target, ModuleID referrer, bool isFromCreat
         noteRequestOfActiveMock(target);
     if (resolver == RequireResolver::CompiledCode && m_modulesReleasedByLoader.get(target.index()) && !hasInstances(target)) [[unlikely]]
         bringBackWhatLoaderLetGoBelow(target);
+    if (resolver == RequireResolver::CompiledCode && m_testFilesToRunAgain.get(target.index())) [[unlikely]]
+        runEvictedTestFileAgain(target);
+    if (resolver == RequireResolver::CompiledCode && m_filesEvictedWhileRunning.get(target.index())) [[unlikely]]
+        finishEvictedRun(target);
     if (resolver == RequireResolver::CompiledCode && m_hasReloadableModules && targetData.isReloadable()) [[unlikely]]
         noteRequireDuringPatch(target);
     if (resolver == RequireResolver::CompiledCode && isCommonJSFile && !m_mockedFilesWithReleasedRequirers.isEmpty()) [[unlikely]]
@@ -6577,6 +6589,7 @@ bool Modules::delegatesToStartingHost(ModuleID module)
     if (m_hasBegunTestFile)
         m_startMoments.set(fileOf(module), m_instance.vm->aotState().momentOfLoads);
         m_evictedTestFiles.clear(fileOf(module).index());
+    forgetEvictedRun(fileOf(module));
     m_testFilesOutOfRequireCache.clear(fileOf(module).index());
     // An earlier test file may have written this one.
     if (isTestRun() && isChangedOnDisk(fileOf(module))) [[unlikely]]

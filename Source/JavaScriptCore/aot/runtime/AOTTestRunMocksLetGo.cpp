@@ -323,6 +323,22 @@ bool Modules::releaseImportersOf(ModuleID mocked, ReleasedImporters which, std::
             ModuleID requirer(index);
             if (requirer == m_replacedTestFile || seen.quickGet(index))
                 continue;
+            auto staysLoaded = [&] {
+                return which == ReleasedImporters::WithInstances || (asImported.quickGet(imported) && (keepsImportersOfTestFile || (keepsPackages && isOfPackage(requirer)) || requiresOriginalUnderMock(fileOf(mocked), requirer)));
+            };
+            // What has run above it was released when it was noted.
+            bool wasNoted = status(requirer) == ModuleStatus::Evaluating && m_filesEvictedWhileRunning.get(index);
+            if (wasNoted && !isStartedByHost(requirer))
+                continue;
+            if (!wasNoted && status(requirer) == ModuleStatus::Evaluating && !staysLoaded() && noteEvictionWhileRunning(requirer)) {
+                if (isStartedByHost(requirer))
+                    evictTestFile(requirer);
+                for (ModuleID each : { requirer, moduleWithExportsOf(requirer) }) {
+                    if (!seen.quickSet(each.index()))
+                        work.append(each.index());
+                }
+                continue;
+            }
             if (isStartedByHost(requirer)) {
                 if (!m_evictedTestFiles.get(index) || (which == ReleasedImporters::All && !activeMock(fileOf(mocked)) && (!m_testFilesOutOfRequireCache.get(index) || wouldTakeRequirersOutOfRequireCache(requirer, seenAboveTestFiles))))
                     evictTestFile(requirer);
