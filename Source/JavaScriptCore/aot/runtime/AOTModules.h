@@ -1689,7 +1689,7 @@ public:
     bool wasDelegatedByHost(ModuleID file) const { return m_filesDelegatedByHost.get(file.index()); }
     bool isImportedDataURL(StringView url) const;
     bool rejectsLoadsByName() const { return !m_loadsModulesByName && !m_runsUncompiledCode && !m_hostRunsCopiesFromDisk && !isInHostRequest(); }
-    bool isInHostRequest() const { return m_currentHostRequest && !isHostRequestStale(); }
+    bool isInHostRequest() const { return m_currentHostRequest && (m_currentHostRequest.isForLoader() || !isHostRequestStale()); }
     bool isHostRequestStale() const;
     std::optional<ModuleID> callingModule() const;
     bool isCompiledModuleHostRequest() const { return m_currentHostRequest.isForCompiledModule() && isInHostRequest(); }
@@ -2981,13 +2981,21 @@ private:
             request.m_isForCompiledModule = false;
             return request;
         }
+        static ALWAYS_INLINE HostRequest forLoader()
+        {
+            HostRequest request(true);
+            request.m_isForLoader = true;
+            return request;
+        }
         explicit operator bool() const { return m_madeAt; }
         bool isForCompiledModule() const { return m_isForCompiledModule; }
+        bool isForLoader() const { return m_isForLoader; }
         bool wasMadeBeforeEntering(const void* frame) const { return frame < m_madeAt; }
 
     private:
         const void* m_madeAt;
         uintptr_t m_isForCompiledModule { true };
+        uintptr_t m_isForLoader { false };
     };
     static_assert(std::has_unique_object_representations_v<HostRequest>);
     HostRequest m_currentHostRequest;

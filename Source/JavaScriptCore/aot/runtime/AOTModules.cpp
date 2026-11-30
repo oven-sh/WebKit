@@ -9574,7 +9574,7 @@ void willRequireFromUncompiledCode(JSGlobalObject* realm, ModuleID module, JSObj
 
 AbstractModuleRecord* Modules::recordForRequestedModule(ModuleID requested)
 {
-    SetForScope isInHostRequest(m_currentHostRequest, true);
+    SetForScope isInHostRequest(m_currentHostRequest, m_moduleBeingTransferred ? HostRequest::forLoader() : HostRequest(true));
     return moduleRecord(m_instance.globalObject, requested);
 }
 

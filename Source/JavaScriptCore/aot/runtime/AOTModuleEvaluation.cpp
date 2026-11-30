@@ -2356,8 +2356,12 @@ void Modules::finishStepInWhichFileRan(ModuleID moduleOrFacade, JSValue error)
             continue;
         JSPromise* fetched = entry->ensureFetchPromise(m_instance.globalObject);
         JSPromise* modulePromise = entry->ensureModulePromise(m_instance.globalObject);
-        if (fetched->status() != JSPromise::Status::Fulfilled || modulePromise->status() != JSPromise::Status::Pending)
+        if (fetched->status() == JSPromise::Status::Pending || modulePromise->status() != JSPromise::Status::Pending)
             continue;
+        if (fetched->status() == JSPromise::Status::Rejected) [[unlikely]] {
+            fetched->markAsHandled();
+            error = fetched->result();
+        }
         JSPromise* made = JSPromise::create(vm, m_instance.globalObject->promiseStructure());
         made->markAsHandled();
         if (error)
