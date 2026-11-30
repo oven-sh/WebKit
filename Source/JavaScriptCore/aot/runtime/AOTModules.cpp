@@ -5162,7 +5162,7 @@ JSPromise* Modules::import(ModuleID module, ModuleID referrer, JSValue options)
                         m_codeFilesWhoseMockEnded.clear(code->index());
                 }
             }
-        } else if (m_table.mayHaveAttributeVariants() && !isTestRun()) [[unlikely]]
+        } else if (m_table.mayHaveAttributeVariants() && (!isTestRun() || !isMocked(fileOf(module)))) [[unlikely]]
             module = textRequiredInPlaceOf(module);
         return start(module);
     }
@@ -5195,7 +5195,7 @@ JSPromise* Modules::import(ModuleID module, ModuleID referrer, JSValue options)
 ModuleID Modules::textRequiredInPlaceOf(ModuleID module)
 {
     ModuleID file = fileOf(module);
-    if (data(file).kind == ModuleKind::Data || !hasNotBegun(file))
+    if ((data(file).kind == ModuleKind::Data && (!isTestRun() || m_table.fullPath(file).contains('?'))) || !hasNotBegun(file))
         return module;
     String path = m_table.fullPath(file);
     if (size_t mark = path.reverseFind('?'); mark != notFound && data(file).kind == ModuleKind::SourceText) {
