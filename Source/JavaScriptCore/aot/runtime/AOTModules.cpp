@@ -3100,6 +3100,22 @@ void Modules::stashActualKeyExports(ModuleID file)
     evictCommonJSFile(file);
 }
 
+// In `bun test` vi.doUnmock() leaves nothing loaded of a CommonJS file that a preload has run, and the test file has not loaded it again.
+void Modules::evictFilesLetGoAtUnmock()
+{
+    BitVector files = std::exchange(m_filesLetGoAtUnmock, { });
+    for (size_t index : files) {
+        ModuleID file(static_cast<uint32_t>(index));
+        if (isMocked(file) || isPatchedByMock(file) || !data(file).isReloadable() || status(file) != ModuleStatus::Evaluated)
+            continue;
+        ModuleID facade = moduleWithExportsOf(file);
+        bool keepsExports = facade != file && !mayReleaseCommonJSFile(file);
+        evictCommonJSFile(file);
+        if (keepsExports)
+            releaseExportsOfLoad(facade);
+    }
+}
+
 void Modules::evictCommonJSFile(ModuleID file)
 {
     LoadedModule& loaded = ensureLoaded(file);

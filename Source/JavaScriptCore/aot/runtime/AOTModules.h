@@ -296,7 +296,7 @@ public:
         }
         runScheduledVariantRestores();
         m_variantsFetchedByTestFile.clearAll();
-        m_filesLetGoAtUnmock.clearAll();
+        evictFilesLetGoAtUnmock();
         BitVector evictedFailures = m_modulesReleasedByLoader;
         evictedFailures.filter(m_loadedInPreload);
         for (BitVector* letGo : { &m_modulesReleasedByLoader, &m_importersOfMockThatEnded }) {
@@ -1239,6 +1239,7 @@ public:
     bool isHandedOnOverDynamicStar(ModuleID, uint32_t name) const;
     void releaseCommonJSFile(ModuleID file);
     void evictCommonJSFile(ModuleID file);
+    void evictFilesLetGoAtUnmock();
     bool tryReleaseCommonJSFileDroppedByLoader(ModuleID);
     bool keepCommonJSFileDroppedByLoader(ModuleID);
     void releaseExportsOfLoad(ModuleID facade);
