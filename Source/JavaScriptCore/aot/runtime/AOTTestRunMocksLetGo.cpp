@@ -280,6 +280,9 @@ bool Modules::releaseImportersOf(ModuleID mocked, ReleasedImporters which, std::
                 return;
             if (m_stashesRestoredByPass.get(requirer.index()))
                 return;
+            // In `bun test` what a preload file required, also from a hook, isn't evicted with a file that it requires.
+            if (auto parent = asImported.quickGet(imported) ? m_entryParents.getOptional(requirer) : std::nullopt; parent && *parent && m_loadedInPreload.get(parent->index()) && !m_filesThatRanInPreload.get(requirer.index()))
+                return;
             if (hasRequirersBehindMocks && asImported.quickGet(imported) && isRequirerBehindMock(fileOf(mocked), requirer)) [[unlikely]]
                 return;
             if (asImported.quickGet(imported) && ((keepsPackages && isOfPackage(requirer)) || requiresOriginalUnderMock(fileOf(mocked), requirer)))
