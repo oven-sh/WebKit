@@ -4276,9 +4276,13 @@ void Modules::evictLoadedModules(bool wasMockReplaced)
     }
     for (ModuleID module : loaded)
         releaseImportersOf(module, ReleasedImporters::All);
+    if (!loaded.isEmpty())
+        m_importersAskedAboutOriginal.clear();
     for (ModuleID module : loaded) {
         if (!isMocked(module))
             m_modulesEvictedOnceLoaded.set(module.index());
+        if (host().didEvictImporter && m_table.hasFilePath(module))
+            host().didEvictImporter(m_instance.globalObject, m_table.fullPath(module));
         tryReleaseModule(module);
     }
 }

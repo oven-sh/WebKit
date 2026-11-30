@@ -630,6 +630,7 @@ public:
     Vector<std::pair<ModuleID, ModuleID>> m_importsWithRefusedRequires;
     UncheckedKeyHashMap<ModuleID, ModuleID> m_importerLoadingOriginals;
     bool isOnCycleWithOtherMock(ModuleID mocked) const;
+    bool isOnCycleWithLaterMock(ModuleID importer) const;
     BitVector m_retainedFactoryImporters;
     void tellThatFileDidNotRunAgain(ModuleID);
     bool isImportedByStatement(ModuleID);

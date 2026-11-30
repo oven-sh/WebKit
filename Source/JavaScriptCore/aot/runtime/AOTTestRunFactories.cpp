@@ -503,16 +503,24 @@ Vector<String, 2> Modules::importersInLoadsThatWaitForFactories(ModuleID mocked)
 {
     Vector<String, 2> importers;
     ModuleID file = fileOf(mocked);
-    if (data(file).isESModuleOfProgram() && status(file) <= ModuleStatus::Linked)
-        return importers;
     BitVector loaded(m_table.size());
+    bool hasYetToRun = data(file).isESModuleOfProgram() && status(file) <= ModuleStatus::Linked;
+    auto addLoad = [&](ModuleID root) {
+        BitVector graph = staticImportClosure(root, MockTraversal::Stop);
+        // A module of it that runs now is ahead of the module to be mocked: that load waits for no factory anymore.
+        for (size_t index : graph) {
+            if (hasYetToRun && data(ModuleID(index)).isESModuleOfProgram() && status(ModuleID(index)) == ModuleStatus::Evaluating)
+                return;
+        }
+        loaded.merge(graph);
+    };
     for (ModuleID root : m_rootsWhoseFactoriesAreCalled)
-        loaded.merge(staticImportClosure(root, MockTraversal::Stop));
+        addLoad(root);
     for (ModuleID root : m_factoryBlockedImportRoots)
-        loaded.merge(staticImportClosure(root, MockTraversal::Stop));
+        addLoad(root);
     for (auto& [root, factory] : m_factoryBlockedFetches) {
         if (factory->status() == JSPromise::Status::Pending)
-            loaded.merge(staticImportClosure(root, MockTraversal::Stop));
+            addLoad(root);
     }
     for (size_t index : loaded) {
         ModuleID importer(index);

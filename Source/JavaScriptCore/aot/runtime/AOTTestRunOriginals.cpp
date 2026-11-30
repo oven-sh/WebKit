@@ -530,6 +530,18 @@ bool Modules::isOnCycleWithOtherMock(ModuleID mocked) const
     });
 }
 
+bool Modules::isOnCycleWithLaterMock(ModuleID importer) const
+{
+    const CyclesOfImports& cycles = cyclesOfImports();
+    const CyclesOfImports::Member* own = cycles.find(importer);
+    if (!own || !m_table.hasFilePath(importer))
+        return false;
+    return std::ranges::any_of(cycles.membersOf(own->cycle), [&](uint32_t index) {
+        ModuleID member(index);
+        return member != importer && m_table.hasFilePath(member) && host().wasLinkedBeforeMock(m_instance.globalObject, scopedLambda<String()>([&] { return m_table.fullPath(member); }), scopedLambda<String()>([&] { return m_table.fullPath(importer); }));
+    });
+}
+
 bool Modules::waitsForFactoryBelow(ModuleID module) const
 {
     BitVector mocksBelow = staticImportClosure(module, MockTraversal::Stop);
@@ -747,6 +759,9 @@ void Modules::reportPendingOwnPatches(ModuleID root)
 
 void Modules::notePrivateCopy(ModuleID module, ModuleID mocked)
 {
+    // In `bun test` the copy's names of a file on its cycle that has been mocked since have no value.
+    if (host().didRunOriginal && isOnCycleWithLaterMock(module))
+        host().didRunOriginal(m_instance.globalObject, m_table.fullPath(module), OriginalRun::PrivateCopy);
     auto isReachedFrom = [&](ModuleID root) {
         return modulesInLoadGraph(root).get(module.index());
     };

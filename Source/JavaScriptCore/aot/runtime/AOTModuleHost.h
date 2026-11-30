@@ -135,6 +135,7 @@ struct ModuleHost {
     bool (*evictOriginal)(JSGlobalObject*, const String& mocked);
     bool (*requiresPatch)(JSGlobalObject*, const ScopedLambda<String()>& path, JSObject*& exports);
     bool (*isESModuleInNode)(JSGlobalObject*, const String& path);
+    void (*didEvictImporter)(JSGlobalObject*, const String& path);
 };
 
 const ModuleHost& moduleHostOf(JSGlobalObject*);
