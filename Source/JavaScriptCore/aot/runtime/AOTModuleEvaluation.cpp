@@ -576,9 +576,16 @@ void Modules::innerModuleEvaluation(ModuleID root, EvaluationContext& context)
 void Modules::noteRequestByTestFile(ModuleID target)
 {
     ModuleID file = fileOf(target);
-    if (data(file).kind != ModuleKind::CommonJs || m_filesOfTestFiles.get(file.index()) || (status(file) == ModuleStatus::Evaluated && !isEvicted(file)))
+    if (data(file).kind != ModuleKind::CommonJs)
         return;
-    if (!host().isInPreload || !host().isInPreload(m_instance.globalObject).value_or(false))
+    bool isMocked = m_filesWithMockOfTestFile.get(file.index());
+    if (isMocked ? m_mockedFilesAskedFor.get(file.index()) : m_filesOfTestFiles.get(file.index()) || (status(file) == ModuleStatus::Evaluated && !isEvicted(file)))
+        return;
+    bool isInPreload = host().isInPreload && host().isInPreload(m_instance.globalObject).value_or(false);
+    if (isMocked) {
+        m_mockedFilesAskedFor.set(file.index());
+        m_mockedFilesTestFileAskedForFirst.set(file.index(), !isInPreload);
+    } else if (!isInPreload)
         m_filesOfTestFiles.set(file.index());
 }
 

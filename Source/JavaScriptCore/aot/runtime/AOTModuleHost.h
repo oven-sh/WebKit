@@ -367,6 +367,7 @@ JS_EXPORT_PRIVATE void tellOfFilesRunAgainBehindUnmock(JSGlobalObject*);
 JS_EXPORT_PRIVATE bool hasRequestedPreload(JSGlobalObject*);
 JS_EXPORT_PRIVATE void tellIfFileRanAgainBehindUnmock(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE void takeFromPreloadHook(JSGlobalObject*, ModuleID);
+JS_EXPORT_PRIVATE bool didTestFileAskForMockFirst(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE void tellIfRequirerWasKept(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE void releaseFilesKeptForPreloadHooks(JSGlobalObject*, bool exceptPackages);
 JS_EXPORT_PRIVATE void keepRequirersLoadedSince(JSGlobalObject*, ModuleID file, uint32_t since);

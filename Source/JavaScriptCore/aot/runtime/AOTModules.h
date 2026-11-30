@@ -921,6 +921,7 @@ public:
     bool wasLoadedInPreload(ModuleID module) const { return m_loadedInPreload.get(module.index()); }
     bool wasLoadedByPreloadHook(ModuleID module) const { return m_loadedByPreloadHooks.get(module.index()); }
     bool wasRunByPreloadHook(ModuleID file) const;
+    bool didTestFileAskForMockFirst(ModuleID file) const { return m_mockedFilesTestFileAskedForFirst.get(file.index()); }
     void noteRequestByTestFile(ModuleID target);
     bool hasRequestedPreload() const { return m_hasRequestedPreload; }
     // What a test file has run stays that file's, even where a hook runs it again.
@@ -932,6 +933,7 @@ public:
         if (m_filesReleasedByReset.get(file.index()) && status(file) == ModuleStatus::Evaluated && belongsToPreloadHook(file)) [[unlikely]]
             tellOfRunLeftBehindMock(file);
         m_filesOfTestFiles.set(file.index());
+        m_filesWithMockOfTestFile.set(file.index());
         if (m_filesKeptForPreloadHooks.clear(file.index())) [[unlikely]]
             tryReleaseModule(file);
     }
@@ -3354,6 +3356,9 @@ private:
     BitVector m_filesLetGoBehindUnsettledMock;
     BitVector m_filesRunAgainBehindUnmock;
     BitVector m_filesOfTestFiles;
+    BitVector m_filesWithMockOfTestFile;
+    BitVector m_mockedFilesAskedFor;
+    BitVector m_mockedFilesTestFileAskedForFirst;
     BitVector m_mockedFilesWithKeptRequirers;
     BitVector m_filesKeptForPreloadHooks;
     BitVector m_filesReleasedByReset;

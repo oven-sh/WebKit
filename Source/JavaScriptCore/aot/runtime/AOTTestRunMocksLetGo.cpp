@@ -1253,6 +1253,12 @@ void takeFromPreloadHook(JSGlobalObject* realm, ModuleID file)
         modules->takeFromPreloadHook(file);
 }
 
+bool didTestFileAskForMockFirst(JSGlobalObject* realm, ModuleID file)
+{
+    Modules* modules = modulesOf(realm);
+    return modules && modules->didTestFileAskForMockFirst(file);
+}
+
 void tellIfRequirerWasKept(JSGlobalObject* realm, ModuleID file)
 {
     if (Modules* modules = modulesOf(realm))
