@@ -139,6 +139,8 @@ void Modules::visitRoots(Visitor& visitor)
                 visitor.appendUnbarriered(value);
             }
         }
+        for (JSObject* moduleObject : m_discardedModuleObjects.values())
+            visitor.appendUnbarriered(moduleObject);
         visitor.appendUnbarriered(m_namespaceStructure);
         visitor.appendUnbarriered(m_prototypeOfModuleObjects);
         visitor.appendUnbarriered(m_errorsOfExportsThatBuildFoundAbsent);
@@ -2944,6 +2946,10 @@ bool Modules::setActiveMock(ModuleID fileOrModule, JSObject* mock, JSValue requi
     m_originalsDueUnderMock.clear(fileOrModule.index());
     if (!mock && !stoodInPlace)
         return false;
+    if (!mock) {
+        discardModuleObjectOfMock(fileOrModule);
+        RETURN_IF_EXCEPTION(scope, false);
+    }
     if (!m_mockedImports.isEmpty()) [[unlikely]]
         updateRetainedImportNamespaces(module);
     JSObject* endedMock = mock ? nullptr : activeMock(fileOrModule);
@@ -3240,6 +3246,9 @@ void Modules::clearMockWord(ModuleID fileOrModule)
 
 void Modules::didRemoveActiveMockEntry(ModuleID fileOrModule)
 {
+    auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
+    discardModuleObjectOfMock(fileOf(fileOrModule));
+    RETURN_IF_EXCEPTION(scope, void());
     LoadedModule& loaded = ensureLoaded(moduleWithExportsOf(fileOrModule));
     loaded.nextRequestReloadsActiveMock = true;
     didChangeLinkState();

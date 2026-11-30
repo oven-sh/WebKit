@@ -818,16 +818,25 @@ void Modules::saveFailedModuleObject(ModuleID file)
     }
     if (moduleObject && !hidesModuleObject(file) && host().didDiscardModuleEvaluation) {
         if (WaysToModule* ways = waysToIfRecorded(file)) {
-            unsigned place = 0;
-            ways->requiredModules.removeAllMatching([&](ModuleID child) {
-                if (place++ < ways->numberOfChildrenShown)
-                    return false;
+            auto isLeftOut = [&](ModuleID child) {
                 LoadedModule* loaded = loadedIfExists(child);
                 if (hidesModuleObject(child) || (loaded && loaded->moduleObjectFromRequire))
                     return false;
                 if (data(child).kind == ModuleKind::CommonJs && !(loaded && loaded->isAnsweredWithNamespace))
                     return false;
                 return (status(child) <= ModuleStatus::Linked && !activeMock(child)) || wouldRequireLoad(child);
+            };
+            unsigned place = 0;
+            unsigned numberKept = 0;
+            ways->requiredModules.removeAllMatching([&](ModuleID child) {
+                unsigned placeBefore = place++;
+                JSObject* discarded = takeDiscardedModuleObject(file, placeBefore);
+                if (!discarded && placeBefore >= ways->numberOfChildrenShown && isLeftOut(child))
+                    return true;
+                if (discarded)
+                    keepDiscardedModuleObject(file, numberKept, discarded);
+                ++numberKept;
+                return false;
             });
         }
         host().didDiscardModuleEvaluation(m_instance.globalObject, moduleObject, false);
@@ -856,6 +865,8 @@ void Modules::detachFailedModuleObject(ModuleID file)
 void Modules::forgetWhatFileRequired(ModuleID file)
 {
     if (WaysToModule* ways = waysToIfRecorded(file)) {
+        for (unsigned place = ways->numberOfChildrenShown; place < ways->requiredModules.size(); ++place)
+            takeDiscardedModuleObject(file, place);
         ways->requiredModules.clear();
         ways->numberOfChildrenShown = 0;
     }
@@ -5833,6 +5844,56 @@ void Modules::resetFailedMainModule()
     }
 }
 
+// The first CommonJS file that begins while no other has an entry is the main module, also in a later test file.
+void Modules::resetMainModuleOfEndedTestFile()
+{
+    if (!m_showsWaysBetweenModuleObjects || m_hasEntriesOfPreload || (!m_isMainCommonJSModuleDecided && m_pendingFirstRequireTargets.isEmpty()))
+        return;
+    BitVector files = m_filesThatRanBeforeTestFile;
+    files.merge(m_dataModulesLoadedBeforeTestFile);
+    files.merge(m_modulesMarkedAsRequired);
+    files.exclude(m_testFiles);
+    files.exclude(m_evictedFiles);
+    files.exclude(m_evictedDataFiles);
+    for (size_t index : files) {
+        if (isInRequireMap(ModuleID(index)))
+            return;
+    }
+    m_mainCommonJSModule = std::nullopt;
+    m_isMainCommonJSModuleDecided = false;
+    m_didSearchBelowEntryPoint = true;
+    m_pendingFirstRequireTargets.clear();
+    m_firstFilesOfLoads.clear();
+    m_testFileMayRunMainModule = true;
+}
+
+void Modules::noteFirstRequestOfTestFile(ModuleID module)
+{
+    m_isBetweenTestFiles = false;
+    m_testFiles.set(m_table.moduleBehindFacade(module).value_or(module).index());
+    if (!std::exchange(m_testFileMayRunMainModule, false) || m_isMainCommonJSModuleDecided)
+        return;
+    if (std::optional<ModuleID> file = firstFileThatRunsWithGraphOf(*this, module))
+        decideMainCommonJSModule(file);
+}
+
+void Modules::noteEntriesOfPreload()
+{
+    if (!m_showsWaysBetweenModuleObjects)
+        return;
+    lookForMainCommonJSModule();
+    if (m_isMainCommonJSModuleDecided) {
+        m_hasEntriesOfPreload = true;
+        return;
+    }
+    for (auto& [file, loaded] : m_loaded) {
+        if (loaded->preloadMock && (firstRequirerOf(file) || loaded->firstUncompiledRequirer)) {
+            m_hasEntriesOfPreload = true;
+            return;
+        }
+    }
+}
+
 bool Modules::isMainCommonJSModule(ModuleID file)
 {
     return mainCommonJSModule() == file || (status(file) == ModuleStatus::Failed && m_failedMainModules.get(file.index()));
@@ -5980,6 +6041,13 @@ JSObject* Modules::moduleObjectMadeByRequire(ModuleID module, ModuleObjectCreato
     }
     if (JSObject* made = ensureLoaded(module).moduleObjectFromRequire)
         return made;
+    RELEASE_AND_RETURN(scope, createModuleObjectFromRequire(module, answered, creator));
+}
+
+JSObject* Modules::createModuleObjectFromRequire(ModuleID module, JSValue answered, ModuleObjectCreator creator)
+{
+    VM& vm = *m_instance.vm;
+    auto scope = DECLARE_THROW_SCOPE(vm);
     OptionSet<ModuleObjectTrait> traits { ModuleObjectTrait::IsNotCommonJSModule };
     bool answersNamespace = data(module).kind == ModuleKind::SourceText || (data(module).kind == ModuleKind::Data && dynamicDowncast<ModuleNamespace>(answered));
     bool isCreatedByRequireCache = creator == ModuleObjectCreator::RequireCache && !isInRequireMap(module);
@@ -6586,6 +6654,12 @@ bool Modules::forEachNewChild(ModuleID module, const ScopedLambda<void(JSObject*
     while (ways->numberOfChildrenShown < ways->requiredModules.size()) {
         unsigned place = ways->numberOfChildrenShown;
         ModuleID child = ways->requiredModules[place];
+        if (JSObject* discarded = takeDiscardedModuleObject(module, place)) [[unlikely]] {
+            ways->numberOfChildrenShown = place + 1;
+            functor(discarded);
+            RETURN_IF_EXCEPTION(scope, true);
+            continue;
+        }
         bool isLoaded = status(child) > ModuleStatus::Linked || activeMock(child);
         if (data(child).isESModuleOfProgram() && (!isLoaded || (!moduleObjectIfCreated(child) && !hidesModuleObject(child) && wouldRequireLoad(child)))) {
             ways->numberOfChildrenShown = place + 1;
@@ -6602,10 +6676,99 @@ bool Modules::forEachNewChild(ModuleID module, const ScopedLambda<void(JSObject*
     return true;
 }
 
+void Modules::keepDiscardedModuleObject(ModuleID requirer, unsigned place, JSObject* moduleObject)
+{
+    {
+        Locker locker { m_state.caches->lock() };
+        m_discardedModuleObjects.add(placeOfChild(requirer, place), moduleObject);
+    }
+    m_storedReferences.recordAll();
+}
+
+JSObject* Modules::takeDiscardedModuleObject(ModuleID requirer, unsigned place)
+{
+    if (m_discardedModuleObjects.isEmpty()) [[likely]]
+        return nullptr;
+    Locker locker { m_state.caches->lock() };
+    return m_discardedModuleObjects.take(placeOfChild(requirer, place));
+}
+
+// The module object of a mock ends with the mock. Whoever requires the file next is the parent of the next object, which is a child of its own.
+void Modules::discardModuleObjectOfMock(ModuleID file)
+{
+    LoadedModule* loaded = loadedIfExists(file);
+    if (!m_showsWaysBetweenModuleObjects || !loaded || hidesModuleObject(file))
+        return;
+    // The preload's mock stands in the table again in the next test file, with the same module object.
+    if (loaded->preloadMock)
+        return;
+    if (data(file).kind == ModuleKind::CommonJs)
+        return;
+    auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
+    JSObject* moduleObject = moduleObjectIfCreated(file);
+    Vector<uint64_t, 4> recordedRequires;
+    if (auto keys = recordedRequireIndex().byTarget.find(file.index()); keys != recordedRequireIndex().byTarget.end()) {
+        for (uint64_t key : keys->value)
+            recordedRequires.append(key);
+    }
+    std::optional<ModuleID> requirerInFlight;
+    for (uint64_t key : recordedRequires) {
+        constexpr uint64_t isOfStaleRequirer = 1ull << 62;
+        constexpr uint64_t isOfCreatedRequire = 1ull << 63;
+        if (key & (isOfStaleRequirer | isOfCreatedRequire))
+            continue;
+        ModuleID requirer(static_cast<uint32_t>(key >> 32) - 1);
+        // No object is made for the children of a test file that has ended.
+        bool isEndedTestFile = m_isBetweenTestFiles && m_testFiles.get(requirer.index());
+        if (WaysToModule* ways = isEndedTestFile && !moduleObject ? nullptr : waysToIfRecorded(requirer)) {
+            for (unsigned place = ways->numberOfChildrenShown; place < ways->requiredModules.size(); ++place) {
+                if (ways->requiredModules[place] != file || m_discardedModuleObjects.contains(placeOfChild(requirer, place)))
+                    continue;
+                if (!moduleObject) {
+                    moduleObject = loaded->requiredValue ? createModuleObjectFromRequire(file, loaded->requiredValue, ModuleObjectCreator::Require) : nullptr;
+                    RETURN_IF_EXCEPTION(scope, void());
+                    if (!moduleObject)
+                        return;
+                }
+                keepDiscardedModuleObject(requirer, place, moduleObject);
+            }
+        }
+        auto recorded = m_recordedRequires.find(key);
+        if (recorded == m_recordedRequires.end())
+            continue;
+        switch (recorded->value) {
+        case RecordedRequire::Begun:
+        case RecordedRequire::BegunForEvictedModule:
+        case RecordedRequire::BegunFirstESModuleRequire:
+        case RecordedRequire::BegunAgain:
+            requirerInFlight = requirer;
+            recorded->value = data(file).kind == ModuleKind::SourceText ? RecordedRequire::BegunFirstESModuleRequire : RecordedRequire::Begun;
+            break;
+        case RecordedRequire::Returned:
+        case RecordedRequire::ReturnedAndNotListed:
+            m_recordedRequires.remove(recorded);
+            recordedRequireIndex().removeRequire(key);
+            break;
+        }
+    }
+    if (moduleObject && host().didDiscardModuleEvaluation) {
+        host().didDiscardModuleEvaluation(m_instance.globalObject, moduleObject, true);
+        RETURN_IF_EXCEPTION(scope, void());
+    }
+    loaded->moduleObjectFromRequire.set(*this, nullptr);
+    loaded->exportsGivenToObjectMadeByRequire.set(*this, JSValue());
+    loaded->firstUncompiledRequirer.set(*this, nullptr);
+    loaded->hasStaleFirstRequire = true;
+    if (WaysToModule* ways = waysToIfRecorded(file))
+        ways->firstRequirer = requirerInFlight;
+}
+
 void Modules::clearNewChildren(ModuleID module)
 {
-    if (WaysToModule* ways = waysToIfRecorded(module))
-        ways->numberOfChildrenShown = ways->requiredModules.size();
+    if (WaysToModule* ways = waysToIfRecorded(module)) {
+        while (ways->numberOfChildrenShown < ways->requiredModules.size())
+            takeDiscardedModuleObject(module, ways->numberOfChildrenShown++);
+    }
 }
 
 JSValue Modules::requireSpecifier(JSValue specifier, ModuleID referrer, NamedByBuild namedByBuild, JSObject* staleRequirerObject)

@@ -273,6 +273,7 @@ public:
     void resetEvictedTestFiles();
     void releaseEndedTestFiles()
     {
+        resetMainModuleOfEndedTestFile();
         resetEvictedTestFiles();
         releaseLoadsOfEndedTestFiles();
         releaseInstancesOfEndedTestFiles();
@@ -293,6 +294,7 @@ public:
             m_filesThatRanInPreload = m_filesThatRanBeforeTestFile;
             recordVariantsRegisteredByPreload();
             recordPreloadedMocks();
+            noteEntriesOfPreload();
         }
         runScheduledVariantRestores();
         m_variantsFetchedByTestFile.clearAll();
@@ -331,6 +333,7 @@ public:
         m_modulesWithNoNamesOwedBelow.clearAll();
         forgetEndedMocksOfEarlierTestFiles();
         m_linksOfLoadsThatMayFail.clear();
+        m_isBetweenTestFiles = true;
     }
     const Vector<ModuleID>& modulesOfKind(ModuleKind, std::optional<Vector<ModuleID>>&);
     BitVector filesThatHaveRun();
@@ -1176,6 +1179,8 @@ public:
     {
         if (!m_firstModuleRequestedByHost) [[unlikely]]
             noteFirstRequestFromHost(module);
+        if (m_isBetweenTestFiles && !m_isRunningPreloads) [[unlikely]]
+            noteFirstRequestOfTestFile(module);
         if (!m_mainEntryPoint && !m_isRunningPreloads) [[unlikely]]
             m_mainEntryPoint = module;
     }
@@ -2467,11 +2472,16 @@ private:
     void lookForMainCommonJSModule();
     bool isInRequireMap(ModuleID file);
     void resetFailedMainModule();
+    void resetMainModuleOfEndedTestFile();
+    void noteFirstRequestOfTestFile(ModuleID);
+    void noteEntriesOfPreload();
     bool isMainCommonJSModule(ModuleID file);
     void noteFirstRequestFromHost(ModuleID);
     void noteLoadOfGraph(ModuleID root);
     enum class ModuleObjectCreator : bool { Require, RequireCache };
     JSObject* moduleObjectMadeByRequire(ModuleID, ModuleObjectCreator = ModuleObjectCreator::Require);
+    JSObject* createModuleObjectFromRequire(ModuleID, JSValue answered, ModuleObjectCreator);
+    void discardModuleObjectOfMock(ModuleID);
     JSObject* moduleObjectOrPlaceholder(ModuleID);
     JSObject* moduleObjectIfCreated(ModuleID);
     void notePrototypeOfModuleObjects(JSObject* freshModuleObject);
@@ -2612,6 +2622,13 @@ private:
             byReferrer.add(static_cast<uint32_t>((key << 1) >> 33), Keys()).iterator->value.add(key);
             byTarget.add(static_cast<uint32_t>(key), Keys()).iterator->value.add(key);
         }
+        void removeRequire(uint64_t key)
+        {
+            if (auto keys = byReferrer.find(static_cast<uint32_t>((key << 1) >> 33)); keys != byReferrer.end())
+                keys->value.remove(key);
+            if (auto keys = byTarget.find(static_cast<uint32_t>(key)); keys != byTarget.end())
+                keys->value.remove(key);
+        }
         void addFirstRequire(ModuleID requirer, ModuleID required) { firstRequired.add(requirer.index(), Vector<ModuleID, 2>()).iterator->value.append(required); }
     };
     std::unique_ptr<RecordedRequireIndex> m_recordedRequireIndex;
@@ -2621,6 +2638,10 @@ private:
     BitVector m_failedMainModules;
     bool m_isMainCommonJSModuleDecided { false };
     bool m_didSearchBelowEntryPoint { false };
+    bool m_testFileMayRunMainModule { false };
+    bool m_isBetweenTestFiles { false };
+    BitVector m_testFiles;
+    bool m_hasEntriesOfPreload { false };
     Vector<ModuleID, 4> m_pendingFirstRequireTargets;
     Vector<FirstRequire> m_firstRequires;
     JSObject* m_hostRequestRequirerObject { nullptr };
@@ -3263,6 +3284,11 @@ private:
     Vector<ModuleID, 2> m_rootsWhoseFactoriesAreCalled;
     std::optional<ModuleID> m_lastSweptRoot;
     BitVector m_modulesPendingAfterSweep;
+    // Module objects that their modules let go of before the requirer showed them as children, by the requirer and the place among the modules it required.
+    static uint64_t placeOfChild(ModuleID requirer, unsigned place) { return static_cast<uint64_t>(requirer.index()) << 32 | place; }
+    UncheckedKeyHashMap<uint64_t, JSObject*, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_discardedModuleObjects;
+    void keepDiscardedModuleObject(ModuleID requirer, unsigned place, JSObject*);
+    JSObject* takeDiscardedModuleObject(ModuleID requirer, unsigned place);
     struct RequirerSet {
         BitVector all { };
         BitVector reloadable { };
