@@ -1996,7 +1996,6 @@ public:
     bool isAwaitedByPendingImport(ModuleID file);
     bool isAwaitedByImportFromBeforeItRan(ModuleID file);
     void dropErrorOfFile(ModuleID moduleOrFacade);
-    void dropErrorOfFileReachedBySecondLoad(ModuleID file);
     void didDiscardModuleError(const Identifier& key);
     void evaluateCommonJSForLoader(ModuleID file);
     JSValue execute(ModuleID, ReadsExports = ReadsExports::Yes);
