@@ -4940,6 +4940,8 @@ JSPromise* Modules::import(ModuleID module, ModuleID referrer, JSValue options)
     SetForScope currentImportCallerModule(m_currentImportCallerModule, referrer);
     SetForScope currentImportRequestedModule(m_currentImportRequestedModule, module);
     uint32_t callSequenceNumber = m_delayedImportSequenceNumber;
+    if (m_hasRequestedPreload && m_hasBegunTestFile && m_hasReloadableModules && !m_isResumingDelayedImport) [[unlikely]]
+        noteRequestByTestFile(module);
     if (auto* willLoad = m_mocks ? host().willLoad : nullptr; willLoad && referrer && !m_isResumingDelayedImport) [[unlikely]]
         callSequenceNumber = willLoad(realm, fileOf(referrer), fileOf(module), LoadKind::Import);
     SetForScope currentImportSequenceNumber(m_currentImportSequenceNumber, callSequenceNumber);

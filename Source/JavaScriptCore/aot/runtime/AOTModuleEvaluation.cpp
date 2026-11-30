@@ -572,12 +572,28 @@ void Modules::innerModuleEvaluation(ModuleID root, EvaluationContext& context)
         noteFailedEvaluation(root, frames.isEmpty() ? root : frames.last().module);
 }
 
+// In `bun test` a request outside a preload and its hooks makes what has not run the test file's, also where it throws or a mock answers.
+void Modules::noteRequestByTestFile(ModuleID target)
+{
+    ModuleID file = fileOf(target);
+    if (data(file).kind != ModuleKind::CommonJs || m_filesOfTestFiles.get(file.index()) || (status(file) == ModuleStatus::Evaluated && !isEvicted(file)))
+        return;
+    if (!host().isInPreload || !host().isInPreload(m_instance.globalObject).value_or(false))
+        m_filesOfTestFiles.set(file.index());
+}
+
 void Modules::noteStartOfFile(ModuleID module)
 {
     ModuleID file = m_table.moduleBehindFacade(module).value_or(module);
     if (data(file).kind != ModuleKind::CommonJs || (file != module && status(file) > ModuleStatus::Linked))
         return;
-    m_filesRunByPreloadHooks.set(file.index(), host().isInPreload && host().isInPreload(m_instance.globalObject).value_or(false));
+    bool isRunByPreloadHook = host().isInPreload && host().isInPreload(m_instance.globalObject).value_or(false);
+    m_filesRunByPreloadHooks.set(file.index(), isRunByPreloadHook);
+    if (m_hasRequestedPreload) [[unlikely]] {
+        m_filesKeptForPreloadHooks.clear(file.index());
+        if (!isRunByPreloadHook)
+            m_filesOfTestFiles.set(file.index());
+    }
     m_releasedFilesRunByPreloadHooks.clear(file.index());
 }
 
@@ -5054,6 +5070,8 @@ JSValue Modules::require(ModuleID target, ModuleID referrer, RequiredBy required
     });
     if (m_mocks) [[unlikely]]
         recordEntryRequest(target, referrer, LoadKind::Require);
+    if (m_hasRequestedPreload && m_hasBegunTestFile && m_hasReloadableModules) [[unlikely]]
+        noteRequestByTestFile(target);
     if (auto* willLoad = m_mocks || m_hasBegunTestFile ? host().willLoad : nullptr) [[unlikely]]
         willLoad(m_instance.globalObject, referrer ? fileOf(referrer) : ModuleID(), fileOf(target), LoadKind::Require);
     if (referrer && m_loadsModulesIndividually) [[unlikely]]
@@ -6276,6 +6294,8 @@ void Modules::recordRequire(ModuleID target, ModuleID referrer, bool isFromCreat
             m_prerecordedRequireTarget = isAfterRequire ? ModuleID() : target;
             m_prerecordedRequirer = isAfterRequire ? ModuleID() : referrer;
         }
+        if (m_hasRequestedPreload && m_hasBegunTestFile && m_hasReloadableModules) [[unlikely]]
+            noteRequestByTestFile(target);
         if (auto* willLoad = m_mocks || m_hasBegunTestFile ? host().willLoad : nullptr) [[unlikely]]
             willLoad(m_instance.globalObject, referrer ? fileOf(referrer) : ModuleID(), fileOf(target), LoadKind::Require);
     }

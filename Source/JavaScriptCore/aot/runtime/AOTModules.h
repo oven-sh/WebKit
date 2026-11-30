@@ -317,6 +317,7 @@ public:
         runScheduledVariantRestores();
         m_variantsFetchedByTestFile.clearAll();
         m_filesLetGoAtUnmock.clearAll();
+        m_filesLetGoBehindUnsettledMock.clearAll();
         BitVector evictedFailures = m_modulesReleasedByLoader;
         evictedFailures.filter(m_loadedInPreload);
         BitVector keptDataFiles = m_modulesReleasedByLoader;
@@ -707,10 +708,11 @@ public:
     BitVector m_modulesToReleaseAfterEvaluation;
     BitVector m_modulesToReleaseAtNextTestFile;
     bool wasReleasedByLoader(ModuleID module) const { return m_modulesReleasedByLoader.get(module.index()); }
-    void letGoUntilEndOfTestFile(ModuleID module)
+    void letGoUntilEndOfTestFile(ModuleID module, bool isMockSettled)
     {
         m_modulesReleasedByLoader.set(module.index());
         m_filesLetGoAtUnmock.set(module.index());
+        m_filesLetGoBehindUnsettledMock.set(module.index(), !isMockSettled);
     }
     void keepFileLetGoAtUnmock(ModuleID file) { m_filesLetGoAtUnmock.clear(file.index()); }
     // The reset takes the file out itself, and keeps the run of the preload for the next test file.
@@ -918,6 +920,24 @@ public:
     bool wasLoadedInPreload(ModuleID module) const { return m_loadedInPreload.get(module.index()); }
     bool wasLoadedByPreloadHook(ModuleID module) const { return m_loadedByPreloadHooks.get(module.index()); }
     bool wasRunByPreloadHook(ModuleID file) const;
+    void noteRequestByTestFile(ModuleID target);
+    bool hasRequestedPreload() const { return m_hasRequestedPreload; }
+    // What a test file has run stays that file's, even where a hook runs it again.
+    bool belongsToPreloadHook(ModuleID file) const { return data(file).kind == ModuleKind::CommonJs && !m_filesOfTestFiles.get(file.index()) && wasRunByPreloadHook(file); }
+    // A request of the mock by a test file makes the file that test file's, and its original is loaded anew.
+    void takeFromPreloadHook(ModuleID file)
+    {
+        m_filesOfTestFiles.set(file.index());
+        if (m_filesKeptForPreloadHooks.clear(file.index())) [[unlikely]]
+            tryReleaseModule(file);
+    }
+    void tellIfRequirerWasKept(ModuleID file)
+    {
+        if (m_mockedFilesWithKeptRequirers.get(file.index())) [[unlikely]]
+            tellOfRunLeftBehindMock(file);
+    }
+    void tellOfRunLeftBehindMock(ModuleID file);
+    void releaseFilesKeptForPreloadHooks(bool exceptPackages);
     void forgetLoadByPreloadHook(ModuleID module)
     {
         m_loadedByPreloadHooks.clear(module.index());
@@ -947,6 +967,15 @@ public:
     {
         m_filesRunAgainBehindUnmock.forEachSetBit([&](size_t file) { tellThatFileDidNotRunAgain(ModuleID(static_cast<uint32_t>(file))); });
         m_filesRunAgainBehindUnmock.clearAll();
+        // A kept file asks no more for what the end of its mock left to the next test file.
+        m_mockedFilesWithKeptRequirers.forEachSetBit([&](size_t file) { tellOfRunLeftBehindMock(ModuleID(static_cast<uint32_t>(file))); });
+        m_mockedFilesWithKeptRequirers.clearAll();
+    }
+    // The original of a later mock is the run of the preload.
+    void tellIfFileRanAgainBehindUnmock(ModuleID file)
+    {
+        if (m_filesRunAgainBehindUnmock.get(file.index())) [[unlikely]]
+            tellThatFileDidNotRunAgain(file);
     }
     void keepRequirersLoadedSince(ModuleID file, uint32_t since);
     bool isRequirerBehindMock(ModuleID file, ModuleID requirer) const;
@@ -1216,6 +1245,7 @@ public:
             noteFirstRequestOfTestFile(module);
         if (!m_mainEntryPoint && !m_isRunningPreloads) [[unlikely]]
             m_mainEntryPoint = module;
+        m_hasRequestedPreload |= m_isRunningPreloads;
     }
     void setIsRunningPreloads(bool runsPreloads);
     std::optional<ModuleID> firstModuleRequestedByHost() const { return m_firstModuleRequestedByHost; }
@@ -2861,6 +2891,7 @@ private:
     std::optional<ModuleID> m_firstModuleRequestedByHost;
     std::optional<ModuleID> m_mainEntryPoint;
     bool m_isRunningPreloads { false };
+    bool m_hasRequestedPreload { false };
     BitVector m_dataFilesImportedByUncompiledCode;
     bool m_didTakeMainModuleLoadStep { false };
     bool m_didSplitMainLoadPromise { false };
@@ -3253,7 +3284,11 @@ private:
     BitVector m_modulesWithOrphanedFetch;
     BitVector m_entriesRemovedAfterTestFile;
     BitVector m_filesLetGoAtUnmock;
+    BitVector m_filesLetGoBehindUnsettledMock;
     BitVector m_filesRunAgainBehindUnmock;
+    BitVector m_filesOfTestFiles;
+    BitVector m_mockedFilesWithKeptRequirers;
+    BitVector m_filesKeptForPreloadHooks;
     BitVector m_variantsEvictedByMock;
     BitVector m_variantsImportedSinceMock;
     ModuleIndexMap<uint32_t> m_filesOfImportersReleasedBesideVariants;
