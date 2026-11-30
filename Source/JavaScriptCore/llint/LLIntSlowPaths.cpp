@@ -1432,8 +1432,7 @@ LLINT_SLOW_PATH_DECL(slow_path_put_by_id)
 #endif
     PutPropertySlot slot(baseValue, bytecode.m_flags.ecmaMode().isStrict(), codeBlock->putByIdContext());
 
-    // Bun: as in originalStructureBeforePut(). putInline() can run a setter or the trap of a Proxy, which can collect.
-    Structure* oldStructure = baseValue.isCell() ? WTF::opaque(baseValue.asCell()->structure()) : nullptr;
+    Structure* oldStructure = baseValue.isCell() ? baseValue.asCell()->structure() : nullptr;
     if (bytecode.m_flags.isDirect())
         CommonSlowPaths::putDirectWithReify(vm, globalObject, asObject(baseValue), ident, getOperand(callFrame, bytecode.m_value), slot, &oldStructure);
     else
