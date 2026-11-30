@@ -1032,7 +1032,6 @@ public:
     bool isFetchedByRunningTestFile(ModuleID) const;
     Vector<String, 2> importersFetchedByRunningTestFile(ModuleID) const;
     Vector<String, 2> importersInLoadsThatWaitForFactories(ModuleID) const;
-    Vector<String, 2> importersInLoadsThatRunCommonJSFile(ModuleID, std::optional<ModuleID> caller);
     JSPromise* pendingEvaluation(ModuleID, bool hasAlreadyWaited);
     JSPromise* pendingEvaluationInGraph(ModuleID file);
     bool isImportedByGraphUnderEvaluation(ModuleID, bool forIntactOriginal = false);
