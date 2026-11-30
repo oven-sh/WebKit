@@ -98,6 +98,8 @@ public:
     bool isFileYetToBeEvaluated();
     void setIsMadeAndNotStored(bool);
     bool takeIsMadeAndNotStored();
+    void setThrewInUnsettledMakeStep(bool threw) { m_threwInUnsettledMakeStep = threw; }
+    bool threwInUnsettledMakeStep() const { return m_threwInUnsettledMakeStep; }
     static std::optional<ModuleID> findEvaluatingCommonJSModule(JSGlobalObject*, const Identifier& key);
     static bool isModuleBeingTransferred(JSGlobalObject*, const Identifier& key);
     static bool tryDeferLinkStep(JSGlobalObject*, const VM::SynchronousModuleTask&);
@@ -224,6 +226,7 @@ private:
     bool m_keepsToModule { false };
     bool m_wasRequireRefused { false };
     bool m_isMadeAndNotStored { false };
+    bool m_threwInUnsettledMakeStep { false };
     WriteBarrier<JSCell> m_moduleInstance;
 };
 

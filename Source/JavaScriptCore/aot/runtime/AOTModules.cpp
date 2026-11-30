@@ -10844,7 +10844,7 @@ bool Modules::isBlockedOnModuleTransfer(const Identifier& key, bool& shouldReque
     if (statusOfFile == ModuleStatus::Evaluated || (statusOfFile != ModuleStatus::Failed && !m_moduleBeingTransferred))
         return false;
     ModuleRecord* record = m_records.get(*asked);
-    if (!record)
+    if (!record || record->threwInUnsettledMakeStep())
         return false;
     shouldRequeueStep = record->markStepQueued(m_activeSynchronousLoad);
     return true;

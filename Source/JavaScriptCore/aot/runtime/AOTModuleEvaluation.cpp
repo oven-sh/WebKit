@@ -3271,8 +3271,11 @@ void Modules::evaluateLoadedCommonJSFile(ModuleID module)
         return makeRecordWithoutExports(module);
     noteLoadOfFile(module);
     RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, void());
-    if (statusAtStart == ModuleStatus::Failed && loader()->isMakingModuleInline(moduleKey(module)))
+    if (statusAtStart == ModuleStatus::Failed && loader()->isMakingModuleInline(moduleKey(module))) {
+        if (ModuleRecord* record = recordIfExists(module); record && record->threwInUnsettledMakeStep())
+            dropErrorOfFileReachedBySecondLoad(fileOf(module));
         return;
+    }
     if (statusAtStart != ModuleStatus::Unlinked && statusAtStart != ModuleStatus::Linked && statusAtStart != ModuleStatus::Failed) {
         if (std::optional<ModuleID> facade = facadeYetToBeEvaluated(module)) {
             m_filesLoadedWithoutLoader.set(facade->index());
@@ -3318,7 +3321,11 @@ void Modules::didDiscardModuleError(const Identifier& key)
     std::optional<ModuleID> module = findByKey(key);
     if (!module || !isCommonJSModuleOrFacade(*module))
         return;
-    ModuleID file = fileOf(*module);
+    dropErrorOfFileReachedBySecondLoad(fileOf(*module));
+}
+
+void Modules::dropErrorOfFileReachedBySecondLoad(ModuleID file)
+{
     ensureLoaded(file).wasReachedBySecondLoad = true;
     if (std::optional<ModuleID> facade = m_table.facadeOf(file))
         dropErrorOfFile(*facade);
