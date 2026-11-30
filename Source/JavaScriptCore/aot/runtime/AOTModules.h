@@ -652,6 +652,7 @@ public:
     bool isOnCycleWithLaterMock(ModuleID importer) const;
     BitVector m_retainedFactoryImporters;
     void tellThatFileDidNotRunAgain(ModuleID);
+    void tellIfImportersKeepPatch(ModuleID file);
     bool isImportedByStatement(ModuleID);
     void reportRetainedFailure(ModuleID);
     bool wasDisplacedAfterFailure(ModuleID module) const

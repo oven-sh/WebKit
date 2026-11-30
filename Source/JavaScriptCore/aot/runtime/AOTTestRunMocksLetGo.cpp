@@ -610,6 +610,23 @@ bool Modules::isImportedByStatement(ModuleID module)
     return !m_importersByStatement[module.index()].isEmpty();
 }
 
+// In `bun test` what is linked to a mock that patched the file keeps that mock. Here it reads the file again.
+void Modules::tellIfImportersKeepPatch(ModuleID file)
+{
+    if (m_momentsOfLoads.isEmpty())
+        return;
+    listImportersAndRequirers();
+    for (ModuleID each : { file, moduleWithExportsOf(file) }) {
+        for (uint32_t index : m_importersByStatement[each.index()]) {
+            ModuleID importer(index);
+            if ((m_loadedInPreload.get(index) && data(importer).isEntryPoint()) || activeMock(importer) || !isLinkedToCurrentEntry(importer, each).value_or(status(importer) > ModuleStatus::Linked))
+                continue;
+            tellThatFileDidNotRunAgain(file);
+            return;
+        }
+    }
+}
+
 void Modules::noteMockEnd(ModuleID mocked)
 {
     if (m_hasBegunTestFile && (activeMock(mocked) || isPatchedByMock(mocked) || hasMockOfLibraryModule(mocked)))
@@ -1156,6 +1173,12 @@ void letGoUntilEndOfTestFile(JSGlobalObject* realm, ModuleID module)
 {
     if (Modules* modules = modulesOf(realm))
         modules->letGoUntilEndOfTestFile(module);
+}
+
+void tellIfImportersKeepPatch(JSGlobalObject* realm, ModuleID file)
+{
+    if (Modules* modules = modulesOf(realm))
+        modules->tellIfImportersKeepPatch(file);
 }
 
 // The next load gets a mock that was laid since.
