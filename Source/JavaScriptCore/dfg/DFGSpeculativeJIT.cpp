@@ -3122,7 +3122,7 @@ JITCompiler::Jump SpeculativeJIT::jumpForTypedArrayOutOfBounds(Node* node, GPRRe
         // 2) The TypedArray shrinks thus is not a SharedArrayBuffer and local CSE wouldn't
         //    have emitted an Aliased store because shrinking would `write(World)`.
         // That said, we would need to clean up our clobberize/LocalCSE rules to remove these guards.
-        ASSERT(!node->arrayMode().mayBeResizableOrGrowableSharedTypedArray());
+        // The array mode can still say mayBeResizableOrGrowableSharedTypedArray(). That is a hint from what this store has seen (its ArrayProfile, or an UnexpectedResizableArrayBufferView exit), and the proof above does not clear it.
 #if ASSERT_ENABLED
 #if USE(LARGE_TYPED_ARRAYS)
         signExtend32ToPtr(indexGPR, scratchGPR);
