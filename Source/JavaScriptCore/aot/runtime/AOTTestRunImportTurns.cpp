@@ -908,8 +908,11 @@ bool shouldDeferFetchFulfillment(JSGlobalObject* realm, ModuleID module)
 
 bool tryEvictRequirerOfOriginal(JSGlobalObject* realm, ModuleID module)
 {
+    auto scope = DECLARE_THROW_SCOPE(realm->vm());
     Modules* modules = modulesOf(realm);
-    return modules && modules->tryEvictRequirerOfOriginal(module);
+    bool isEvicted = modules && modules->tryEvictRequirerOfOriginal(module);
+    RETURN_IF_EXCEPTION(scope, false);
+    return isEvicted;
 }
 
 bool wasOriginalRunForStatement(JSGlobalObject* realm, ModuleID file)

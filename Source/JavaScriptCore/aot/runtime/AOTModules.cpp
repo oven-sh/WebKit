@@ -3647,7 +3647,7 @@ bool Modules::tryKeepOriginalIntact(ModuleID module, bool onlyIfLoadedInPreload,
     bool ranInPreload = isFile && m_filesThatRanInPreload.get(module.index());
     bool wasEvaluatedUnderMock = isFile && m_filesThatRanDuringMockThatOnlyWaited.get(module.index());
     if (ModuleStatus facadeStatus = status(withExports); isFile && (!onlyIfLoadedInPreload || ranInPreload || wasEvaluatedUnderMock) && withExports != module && (facadeStatus == ModuleStatus::Unlinked || facadeStatus == ModuleStatus::Linked)) {
-        auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
+        auto scope = DECLARE_TOP_EXCEPTION_SCOPE(*m_instance.vm);
         evaluateSynchronously(withExports, SynchronousEvaluationReason::Require);
         RETURN_IF_EXCEPTION(scope, false);
         m_facadesCapturedForMock.set(withExports.index());
