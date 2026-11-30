@@ -6947,6 +6947,8 @@ void Modules::clearRejectedFirstRequire(ModuleID required)
         return;
     }
     forgetFirstRequirerOf(required);
+    if (loaded)
+        loaded->firstUncompiledRequirer.set(*this, nullptr);
     m_recordedRequireIndex = nullptr;
     m_firstRequires.removeAllMatching([&](const FirstRequire& first) {
         return first.requirer == *requirer && first.required == required;
