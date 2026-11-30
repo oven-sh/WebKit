@@ -4756,6 +4756,7 @@ JSC_DEFINE_HOST_FUNCTION(functionHelperThreadPoolStatistics, (JSGlobalObject* gl
     put(result, "running"_s, statistics.running);
     put(result, "blocked"_s, statistics.blocked);
     put(result, "blockingEvents"_s, statistics.blockingEvents);
+    put(result, "enteredVMs"_s, statistics.enteredVMs);
     for (unsigned i = 0; i < numberOfHelperThreadClasses; ++i) {
         auto& classStatistics = statistics.classes[i];
         JSObject* classResult = constructEmptyObject(globalObject);
