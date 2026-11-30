@@ -911,7 +911,8 @@ public:
     Vector<ModuleID> libraryModulesInRequireCache();
     bool isLibraryModuleInRequireCache(ModuleID);
     std::optional<ModuleID> findVariantToMock(StringView path, std::optional<ModuleID> file) const;
-    void releaseImportersBesideVariants(StringView path, std::optional<ModuleID> file);
+    void releaseImportersBesideVariants(StringView path, std::optional<ModuleID> file, bool endsMockOfTestFile);
+    void tellIfReleasedBesideVariants(ModuleID importer);
     bool holdsEntryLeftBesideVariant(ModuleID file, ModuleID importer) const;
     void noteRequirersBehindMock(ModuleID file);
     void forgetRequirersBehindMock(ModuleID file);
@@ -3231,6 +3232,8 @@ private:
     BitVector m_filesRunAgainBehindUnmock;
     BitVector m_variantsEvictedByMock;
     BitVector m_variantsImportedSinceMock;
+    ModuleIndexMap<uint32_t> m_filesOfImportersReleasedBesideVariants;
+    uint32_t m_momentOfReleaseBesideVariants { 0 };
     const bool m_mayHaveAttributeVariants { m_table.mayHaveAttributeVariants() };
     struct RequirersBehindMock {
         BitVector loadedBefore;

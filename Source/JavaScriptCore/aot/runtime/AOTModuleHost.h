@@ -359,7 +359,7 @@ JS_EXPORT_PRIVATE void scheduleVariantRestore(JSGlobalObject*, ModuleID restored
 JS_EXPORT_PRIVATE void didRestoreEntryForPreload(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE bool isEntryOwnedByTestFile(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE std::optional<ModuleID> findVariantToMock(JSGlobalObject*, StringView path, std::optional<ModuleID> file);
-JS_EXPORT_PRIVATE void releaseImportersBesideVariants(JSGlobalObject*, StringView path, std::optional<ModuleID> file);
+JS_EXPORT_PRIVATE void releaseImportersBesideVariants(JSGlobalObject*, StringView path, std::optional<ModuleID> file, bool endsMockOfTestFile);
 JS_EXPORT_PRIVATE void noteRequirersBehindMock(JSGlobalObject*, ModuleID file);
 JS_EXPORT_PRIVATE void forgetRequirersBehindMock(JSGlobalObject*, ModuleID file);
 JS_EXPORT_PRIVATE void forgetRequirersBehindMocks(JSGlobalObject*);

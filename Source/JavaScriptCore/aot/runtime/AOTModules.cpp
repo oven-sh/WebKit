@@ -1845,8 +1845,8 @@ std::optional<ModuleID> Modules::findVariantToMock(StringView path, std::optiona
     return forms[0];
 }
 
-// An import of a file with another type leaves both under its key. In `bun test` the next mock then evicts the importers. Those that this test file has loaded keep their run here.
-void Modules::releaseImportersBesideVariants(StringView path, std::optional<ModuleID> file)
+// An import of a file with another type leaves both under its key. In `bun test` the next mock then evicts the importers. Those that this test file has loaded keep their run here, except where a Vitest mock ends the one of this test file.
+void Modules::releaseImportersBesideVariants(StringView path, std::optional<ModuleID> file, bool endsMockOfTestFile)
 {
     if (!m_table.mayHaveAttributeVariants()) [[likely]]
         return;
@@ -1855,6 +1855,20 @@ void Modules::releaseImportersBesideVariants(StringView path, std::optional<Modu
         wasVariantImported |= form != file && m_variantsImportedSinceMock.clear(form.index()) && hasStartedLoading(form);
     if (!wasVariantImported || !file || data(*file).kind != ModuleKind::CommonJs || !wasPatchedAfterEvaluation(*file))
         return;
+    if (endsMockOfTestFile) {
+        uint32_t momentOfTestFile = m_instance.vm->aotState().momentOfTestFile;
+        if (std::exchange(m_momentOfReleaseBesideVariants, momentOfTestFile) != momentOfTestFile)
+            m_filesOfImportersReleasedBesideVariants.clear();
+        listImportersAndRequirers();
+        for (ModuleID each : { *file, moduleWithExportsOf(*file) }) {
+            for (uint32_t importer : m_importersByStatement[each.index()]) {
+                if (status(ModuleID(importer)) > ModuleStatus::Linked && !m_loadedInPreload.get(importer))
+                    m_filesOfImportersReleasedBesideVariants.set(importer, file->index());
+            }
+        }
+        releaseImportersOf(*file, ReleasedImporters::All);
+        return;
+    }
     releaseImportersOf(*file, ReleasedImporters::AllButThoseThatThisTestFileLinkedToModule);
     listImportersAndRequirers();
     for (ModuleID each : { *file, moduleWithExportsOf(*file) }) {
@@ -1965,10 +1979,10 @@ void keepRequirersLoadedSince(JSGlobalObject* realm, ModuleID file, uint32_t sin
         modules->keepRequirersLoadedSince(file, since);
 }
 
-void releaseImportersBesideVariants(JSGlobalObject* realm, StringView path, std::optional<ModuleID> file)
+void releaseImportersBesideVariants(JSGlobalObject* realm, StringView path, std::optional<ModuleID> file, bool endsMockOfTestFile)
 {
     if (Modules* modules = modulesOf(realm))
-        modules->releaseImportersBesideVariants(path, file);
+        modules->releaseImportersBesideVariants(path, file, endsMockOfTestFile);
 }
 
 void Modules::didEvictLibraryEntry(ModuleID module)

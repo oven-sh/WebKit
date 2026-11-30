@@ -2583,6 +2583,8 @@ void Modules::noteLoadOfEachModuleWith(ModuleID root)
     Vector<uint32_t, 32> found { root.index() };
     while (!found.isEmpty()) {
         uint32_t module = found.takeLast();
+        if (!m_filesOfImportersReleasedBesideVariants.isEmpty()) [[unlikely]]
+            tellIfReleasedBesideVariants(ModuleID(module));
         const LoadedModule* held = isMockLoadedInPreload(ModuleID(module)) ? loadedIfExists(fileOf(ModuleID(module))) : nullptr;
         bool isPreloadEntry = held && held->preloadMock && held->activeMock.get() == held->preloadMock.get();
         didGiveUpMomentLinked(std::exchange(m_momentsOfLoads[module], isPreloadEntry ? 1 : moment));

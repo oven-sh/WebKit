@@ -797,6 +797,15 @@ void Modules::tellThatFileDidNotRunAgain(ModuleID module)
         notifyRejectedChangeListener(m_instance.globalObject, makeString("Kept the run of '"_s, m_table.fullPath(module), '\''));
 }
 
+// The importer's next run in this test file sees the mock, which in `bun test` patches no more than one type.
+void Modules::tellIfReleasedBesideVariants(ModuleID importer)
+{
+    auto file = m_filesOfImportersReleasedBesideVariants.takeOptional(importer.index());
+    if (!file || m_momentOfReleaseBesideVariants != m_instance.vm->aotState().momentOfTestFile || m_instance.vm->aotState().filesReportedAsKept.set(*file))
+        return;
+    notifyRejectedChangeListener(m_instance.globalObject, makeString("Kept the run of '"_s, m_table.fullPath(ModuleID(*file)), '\''));
+}
+
 void Modules::reportRetainedFailure(ModuleID module)
 {
     ModuleID file = fileOf(module);
@@ -806,7 +815,7 @@ void Modules::reportRetainedFailure(ModuleID module)
 
 void Modules::tellOfFilesThatStayedLoadedBelow(ModuleID root)
 {
-    if (m_importersRetainedAboveMock.isEmpty() && m_originalsKeptUnderMock.isEmpty()) [[likely]]
+    if (m_importersRetainedAboveMock.isEmpty() && m_originalsKeptUnderMock.isEmpty() && m_filesOfImportersReleasedBesideVariants.isEmpty()) [[likely]]
         return;
     BitVector isSeen(m_table.size());
     Vector<ModuleID, 16> toVisit { root };
@@ -816,6 +825,7 @@ void Modules::tellOfFilesThatStayedLoadedBelow(ModuleID root)
             continue;
         if (m_importersRetainedAboveMock.clear(module.index()) && !(m_retainedFactoryImporters.clear(module.index()) && isEvicted(module)))
             tellThatFileDidNotRunAgain(module);
+        tellIfReleasedBesideVariants(module);
         if (m_originalsKeptUnderMock.clear(fileOf(module).index()))
             tellThatFileDidNotRunAgain(fileOf(module));
         if (isMocked(module) || activeMock(module))
