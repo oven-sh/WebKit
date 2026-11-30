@@ -5369,6 +5369,8 @@ JSValue Modules::answerRequire(ModuleID target, ModuleID referrer, RequiredBy re
         bringBackWhatLoaderLetGoBelow(target);
     if (m_testFilesToRunAgain.get(target.index())) [[unlikely]]
         runEvictedTestFileAgain(target);
+    if (m_testFilesOutOfRequireCache.get(target.index())) [[unlikely]]
+        tellIfRequiredOutOfRequireCache(target);
     if (isEvaluatedUnderPendingPatch(target, referrer)) [[unlikely]]
         tellThatFileDidNotRunAgain(fileOf(target));
     if (!m_modulesWithRunningFactory.isEmpty()) [[unlikely]]
@@ -6291,6 +6293,8 @@ void Modules::recordRequire(ModuleID target, ModuleID referrer, bool isFromCreat
             tellThatFileDidNotRunAgain(target);
         finishEvictedRun(target);
     }
+    if (resolver == RequireResolver::CompiledCode && !isAfterLoad && m_testFilesOutOfRequireCache.get(target.index())) [[unlikely]]
+        tellIfRequiredOutOfRequireCache(target);
     if (resolver == RequireResolver::CompiledCode && m_hasReloadableModules && targetData.isReloadable()) [[unlikely]]
         noteRequireDuringPatch(target);
     if (resolver == RequireResolver::CompiledCode && isCommonJSFile && !m_mockedFilesWithReleasedRequirers.isEmpty()) [[unlikely]]

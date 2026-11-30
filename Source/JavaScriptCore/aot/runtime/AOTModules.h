@@ -280,6 +280,13 @@ public:
         m_testFilesToRunAgain.clear(file.index());
     }
     void runEvictedTestFileAgain(ModuleID file);
+    // In `bun test` such a file runs again.
+    void tellIfRequiredOutOfRequireCache(ModuleID target)
+    {
+        ModuleID file = fileOf(target);
+        if (isTestFileOutOfRequireCache(file) && status(file) == ModuleStatus::Evaluated && !m_testFilesToRunAgain.get(file.index()) && !isEvicted(file) && !isMocked(file) && !activeMock(file))
+            tellThatFileDidNotRunAgain(file);
+    }
     void releaseEndedTestFiles()
     {
         resetMainModuleOfEndedTestFile();
