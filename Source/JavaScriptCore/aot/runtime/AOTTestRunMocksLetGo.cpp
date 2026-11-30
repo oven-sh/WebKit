@@ -851,6 +851,7 @@ void Modules::releaseFilesKeptForPreloadHooks(bool exceptPackages)
     bool areAllReleased = !exceptPackages;
     for (ModuleID file : kept) {
         m_filesKeptForPreloadHooks.clear(file.index());
+        m_filesReleasedByReset.set(file.index());
         areAllReleased &= tryReleaseModule(file);
     }
     if (areAllReleased)

@@ -927,6 +927,9 @@ public:
     // A request of the mock by a test file makes the file that test file's, and its original is loaded anew.
     void takeFromPreloadHook(ModuleID file)
     {
+        // What a hook has loaded again after a reset isn't loaded anew here.
+        if (m_filesReleasedByReset.get(file.index()) && status(file) == ModuleStatus::Evaluated && belongsToPreloadHook(file)) [[unlikely]]
+            tellOfRunLeftBehindMock(file);
         m_filesOfTestFiles.set(file.index());
         if (m_filesKeptForPreloadHooks.clear(file.index())) [[unlikely]]
             tryReleaseModule(file);
@@ -3289,6 +3292,7 @@ private:
     BitVector m_filesOfTestFiles;
     BitVector m_mockedFilesWithKeptRequirers;
     BitVector m_filesKeptForPreloadHooks;
+    BitVector m_filesReleasedByReset;
     BitVector m_variantsEvictedByMock;
     BitVector m_variantsImportedSinceMock;
     ModuleIndexMap<uint32_t> m_filesOfImportersReleasedBesideVariants;
