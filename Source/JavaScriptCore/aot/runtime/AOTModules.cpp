@@ -3356,8 +3356,12 @@ void Modules::didRemoveActiveMockEntry(ModuleID fileOrModule)
     clearMockWord(fileOrModule);
     held.wasRequiredUnderPreloadMock &= isPreloadMockDisplaced(fileOf(fileOrModule));
     held.wasImportedUnderPreloadMock = false;
-    if (std::exchange(held.returnsPreloadMockNamespace, false))
-        setCommonJSExports(fileOf(fileOrModule), held.preloadMockRequireValue.get());
+    if (std::exchange(held.returnsPreloadMockNamespace, false)) {
+        if (data(fileOf(fileOrModule)).kind == ModuleKind::CommonJs)
+            setCommonJSExports(fileOf(fileOrModule), held.preloadMockRequireValue.get());
+        else
+            held.requiredValue.set(*this, held.preloadMockRequireValue.get());
+    }
     for (auto* moments : { &m_activeMockCalls, &m_preloadMockCalls }) {
         if (auto laid = moments->find(fileOf(fileOrModule)); laid != moments->end())
             laid->value.importsWrapWhatRequireMapHolds = false;
@@ -3368,6 +3372,8 @@ void Modules::noteRequireOfMockLaidInPreload(ModuleID moduleOrFacade)
 {
     LoadedModule* held = loadedIfExists(fileOf(moduleOrFacade));
     if (!held || !held->activeMock || held->activeMock.get() != held->preloadMock.get())
+        return;
+    if (m_modulesWithPendingMock.get(fileOf(moduleOrFacade).index()))
         return;
     held->wasRequiredUnderPreloadMock = true;
 }

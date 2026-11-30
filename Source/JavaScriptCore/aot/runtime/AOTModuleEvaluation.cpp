@@ -5520,6 +5520,8 @@ JSValue Modules::answerRequire(ModuleID target, ModuleID referrer, RequiredBy re
                 RELEASE_AND_RETURN(scope, requireOriginalUnderMock(target));
             if (isMockedByFactoryThatTakesOriginal(target))
                 m_filesWithRejectedRequire.set(fileOf(target).index());
+            if (LoadedModule& held = ensureLoaded(target); held.wasRequiredUnderPreloadMock && held.requiredValue && held.activeMock.get() == held.preloadMock.get())
+                return held.requiredValue.get();
             JSObject* stashed = moduleNamespace(target, ModulePhase::Evaluation);
             RETURN_IF_EXCEPTION(scope, { });
             RELEASE_AND_RETURN(scope, whatRequireMakesOfNamespace(stashed));

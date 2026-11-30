@@ -889,7 +889,7 @@ bool Modules::tryRestorePreloadMock(ModuleID fileOrModule)
     LoadedModule& held = ensureLoaded(fileOrModule);
     JSObject* standing = activeMock(fileOrModule);
     JSObject* ofPreload = held.preloadMock.get();
-    held.returnsPreloadMockNamespace |= data(fileOrModule).kind == ModuleKind::CommonJs && held.wasImportedUnderPreloadMock && !held.wasRequiredUnderPreloadMock;
+    held.returnsPreloadMockNamespace |= held.wasImportedUnderPreloadMock && !held.wasRequiredUnderPreloadMock;
     if (standing != ofPreload) {
         ModuleID module = moduleWithExportsOf(fileOrModule);
         releaseImportersOf(fileOrModule, ReleasedImporters::WithInstances);
