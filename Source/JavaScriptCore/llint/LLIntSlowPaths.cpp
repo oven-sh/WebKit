@@ -2551,8 +2551,9 @@ LLINT_SLOW_PATH_DECL(slow_path_new_func_exp)
 #if ENABLE(AOT)
     // With compiled code no other tier runs, and the assembly makes the next function of an executable that has made one
     // (AOT::Interpreter::didCreateFunction()). A body that its wrapper keeps would be asked for here at every call, and
-    // would give the wrapper rare data, with which compiled code calls a function the long way (callEngineFunction()
-    // in AOTStubsCalls.cpp). So the body of a generator or async function is made as before WebKit/WebKit@22542a3def.
+    // would give the wrapper of an async function rare data, with which compiled code calls a function the long way
+    // (callEngineFunction() in AOTStubsCalls.cpp). So the body of a generator or async function is made as before
+    // WebKit/WebKit@22542a3def.
     if (vm.hasCompiledCode()) {
         JSFunction* function = JSFunction::create(vm, globalObject, executable, scope);
         AOT::Interpreter::didCreateFunction(globalObject, executable, function);
