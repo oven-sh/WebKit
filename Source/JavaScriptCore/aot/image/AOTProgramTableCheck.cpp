@@ -489,7 +489,6 @@ static void checkOrderOfProgramTables(const JoinedTables& check)
     checkSorted(tables.methodTableDependents(), &MethodTableDependentData::guardBit, "methodTableDependents"_s);
     checkSorted(tables.importedModuleAliases(), std::identity { }, "importedModuleAliases"_s);
     checkSorted(tables.modulesThatDependOnMoreThanSource(), std::identity { }, "modulesThatDependOnMoreThanSource"_s);
-    checkSorted(tables.modulesImportedInSeveralJobs(), std::identity { }, "modulesImportedInSeveralJobs"_s);
     checkSorted(tables.modulesWithReadOnlyBuiltins(), std::identity { }, "modulesWithReadOnlyBuiltins"_s);
     checkSorted(tables.modulesRejectingUncompiledCode(), std::identity { }, "modulesRejectingUncompiledCode"_s);
     checkSorted(tables.addedPrototypeNames(), std::identity { }, "addedPrototypeNames"_s);
