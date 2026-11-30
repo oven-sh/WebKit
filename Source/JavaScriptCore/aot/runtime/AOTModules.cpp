@@ -454,8 +454,11 @@ void Modules::restoreRetainedModules(const WTF::Function<void(const String&)>& f
     takeBackFromHost(back.span());
     for (ModuleID file : back) {
         functor(m_table.fullPath(file));
-        if (data(file).kind != ModuleKind::CommonJs)
+        if (data(file).kind != ModuleKind::CommonJs) {
+            discardModuleObjectOfMock(file);
+            RETURN_IF_EXCEPTION(scope, void());
             continue;
+        }
         bool wasLoadedAgain = !m_filesToLoadAgain.get(file.index());
         m_filesToLoadAgain.clear(file.index());
         if (!recordIfExists(file))
