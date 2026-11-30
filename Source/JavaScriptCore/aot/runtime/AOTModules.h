@@ -1075,6 +1075,7 @@ public:
     BitVector transitiveImportersOf(std::span<const ModuleID> files);
     bool wasEvictedFromRequireCache(ModuleID testFile);
     void takeRequirersOutOfRequireCache(ModuleID mocked);
+    bool wouldTakeRequirersOutOfRequireCache(ModuleID testFile, BitVector& seen) const;
     bool isTestFileOutOfRequireCache(ModuleID file) const;
     void takeTestFileOutOfRequireCache(ModuleID testFile, ModuleID required);
     bool isStashedByMock(ModuleID module) const { return m_filesStashedByMock.get(fileOf(module).index()); }

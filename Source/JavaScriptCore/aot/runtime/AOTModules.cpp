@@ -541,6 +541,26 @@ void Modules::takeRequirersOutOfRequireCache(ModuleID mocked)
     }
 }
 
+// Whether takeRequirersOutOfRequireCache() would take another one out. Those above the files seen before are out.
+bool Modules::wouldTakeRequirersOutOfRequireCache(ModuleID testFile, BitVector& seen) const
+{
+    Vector<uint32_t, 16> walked;
+    ModuleID file = testFile;
+    while (!seen.set(file.index())) {
+        walked.append(file.index());
+        ModuleID requirer = m_entryParents.getOptional(file).value_or(ModuleID());
+        if (!requirer)
+            return false;
+        file = fileOf(requirer);
+        if (data(file).kind == ModuleKind::CommonJs && isStartedByHost(file) && !m_testFilesOutOfRequireCache.get(file.index())) {
+            for (uint32_t index : walked)
+                seen.clear(index);
+            return true;
+        }
+    }
+    return false;
+}
+
 // Whoever loads a test file that `bun test` has evicted runs it again.
 void Modules::resetEvictedTestFiles()
 {

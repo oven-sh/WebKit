@@ -190,6 +190,7 @@ bool Modules::releaseImportersOf(ModuleID mocked, ReleasedImporters which, std::
     Vector<ModuleID, 2> commonJSOriginals;
     bool importsReleasedImporter = false;
     ModuleIndexMap<Vector<ModuleID, 2>> retainedRequirers;
+    BitVector seenAboveTestFiles;
     auto isLinkedTo = [&](ModuleID importer, Environment* instance, ModuleID target, Environment* linked) {
         const ModuleLinkData* link = findModuleLink(importer, target);
         return link && link->hasLink && !mockWord(*link, instance) && readLink(instance, link->link) == linked;
@@ -323,7 +324,7 @@ bool Modules::releaseImportersOf(ModuleID mocked, ReleasedImporters which, std::
             if (requirer == m_replacedTestFile || seen.quickGet(index))
                 continue;
             if (isStartedByHost(requirer)) {
-                if (!m_evictedTestFiles.get(index) || !m_testFilesOutOfRequireCache.get(index))
+                if (!m_evictedTestFiles.get(index) || (which == ReleasedImporters::All && !activeMock(fileOf(mocked)) && (!m_testFilesOutOfRequireCache.get(index) || wouldTakeRequirersOutOfRequireCache(requirer, seenAboveTestFiles))))
                     evictTestFile(requirer);
             } else if (mayReleaseCommonJSFile(requirer)) {
                 releaseRequirer(requirer);
