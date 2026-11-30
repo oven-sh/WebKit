@@ -1,5 +1,6 @@
 # import() of a graph with a CommonJS file on its first level and one on its second, while jobs of the program wait. A file runs in the step in which the loader makes it, and what it queues runs among the steps
 # that follow. So the loader is asked for the files of a level with the one ES module of that level that lies on its way down, and for no other ES module.
+# The files are imported in several jobs, so they are loaded one by one.
 # RUN: run-in-shell --aotCountsPath=/dev/null let job = 0; let isImported = false; globalThis.report = (label, value) => print(label + ": " + value + " behind job " + job); globalThis.later = name => { Promise.resolve().then(() => report("job of", name)); }; globalThis.register = closure => { globalThis.registered = closure; }; const start = globalThis.runCompiledEntryPoint; globalThis.runCompiledEntryPoint = entry => { const result = start(entry); Promise.resolve(result).then(() => { const next = () => { if (isImported) return; ++job; Promise.resolve().then(next); }; Promise.resolve().then(next); registered().then(() => { isImported = true; print("imported behind job " + job); print("walked " + aotRuntimeCounters().match(/^(\d+)\tcounter:CompiledModulesWalkedByLoader$/m)[1]); }); }); return result; };
 # CHECK: runs: first.cjs behind job 6
 # CHECK-NEXT: job of: first.cjs behind job 7
@@ -14,12 +15,12 @@
 # CHECK: exited with 0
 
 module m0 path="/main.js" displayPath="main.js" body=f0
-module m1 path="/root.js" displayPath="root.js" body=f1 requests=[{target=m7 completes=true}, {target=m2 completes=true}]
-module m2 path="/x.js" displayPath="x.js" body=f2 requests=[{target=m3 completes=true}, {target=m8 completes=true}]
-module m3 path="/y.js" displayPath="y.js" body=f3 requests=[{target=m4 completes=true}]
-module m4 path="/z.js" displayPath="z.js" body=f4
-module m5 path="/first.cjs" displayPath="first.cjs" kind=CommonJs flags=[CachesEvaluationError] exportRule=CommonJs requireResult=ModuleExports body=f5 exportsVariable=g0
-module m6 path="/deep.cjs" displayPath="deep.cjs" kind=CommonJs flags=[CachesEvaluationError] exportRule=CommonJs requireResult=ModuleExports body=f6 exportsVariable=g1
+module m1 path="/root.js" displayPath="root.js" body=f1 importJobs=Several requests=[{target=m7 completes=true}, {target=m2 completes=true}]
+module m2 path="/x.js" displayPath="x.js" body=f2 importJobs=Several requests=[{target=m3 completes=true}, {target=m8 completes=true}]
+module m3 path="/y.js" displayPath="y.js" body=f3 importJobs=Several requests=[{target=m4 completes=true}]
+module m4 path="/z.js" displayPath="z.js" body=f4 importJobs=Several
+module m5 path="/first.cjs" displayPath="first.cjs" kind=CommonJs flags=[CachesEvaluationError] exportRule=CommonJs requireResult=ModuleExports body=f5 exportsVariable=g0 importJobs=Several
+module m6 path="/deep.cjs" displayPath="deep.cjs" kind=CommonJs flags=[CachesEvaluationError] exportRule=CommonJs requireResult=ModuleExports body=f6 exportsVariable=g1 importJobs=Several
 module m7 path="#7" displayPath="first.cjs" exportRule=CommonJs body=f7 requests=[{target=m5 kind=Require completes=true}] syntheticExports=[{name="default" variable=g2}]
 module m8 path="#8" displayPath="deep.cjs" exportRule=CommonJs body=f8 requests=[{target=m6 kind=Require completes=true}] syntheticExports=[{name="default" variable=g3}]
 entry module=m0

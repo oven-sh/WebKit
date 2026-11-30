@@ -570,12 +570,12 @@ function f5 name="describesWrapper" module=m1 captures=[{type=anything}] results
 )IR"_s;
 
 static constexpr ASCIILiteral fileThatImportsAheadOfLoader = R"IR(module m0 path="/main.js" displayPath="main.js" body=f0
-module m1 path="/root.js" displayPath="root.js" body=f1 requests=[{target=m3 completes=true}, {target=m4 completes=true}]
-module m2 path="/asks.cjs" displayPath="asks.cjs" kind=CommonJs flags=[CachesEvaluationError] exportRule=CommonJs requireResult=ModuleExports body=f2 exportsVariable=g0
+module m1 path="/root.js" displayPath="root.js" body=f1 importJobs=Several requests=[{target=m3 completes=true}, {target=m4 completes=true}]
+module m2 path="/asks.cjs" displayPath="asks.cjs" kind=CommonJs flags=[CachesEvaluationError] exportRule=CommonJs requireResult=ModuleExports body=f2 exportsVariable=g0 importJobs=Several
 module m3 path="#3" displayPath="asks.cjs" exportRule=CommonJs body=f3 requests=[{target=m2 kind=Require completes=true}] syntheticExports=[{name="default" variable=g1}]
-module m4 path="/beside.js" displayPath="beside.js" body=f4
-module m5 path="/late.js" displayPath="late.js" body=f5
-module m6 path="/other.js" displayPath="other.js" body=f6
+module m4 path="/beside.js" displayPath="beside.js" body=f4 importJobs=Several
+module m5 path="/late.js" displayPath="late.js" body=f5 importJobs=Several
+module m6 path="/other.js" displayPath="other.js" body=f6 importJobs=Several
 entry module=m0
 variable g0 name="exports" module=m2 declared={type=anything} initialization=Undefined
 variable g1 name="default" module=m3 declared={type=anything}
@@ -666,10 +666,10 @@ function f10 name="importsLateUnderHandler" module=m2 results=[{type=anything}] 
 )IR"_s;
 
 static constexpr ASCIILiteral importCalledDuringLoad = R"IR(module m0 path="/main.js" displayPath="main.js" body=f0
-module m1 path="/root.js" displayPath="root.js" body=f1 requests=[{target=m5 completes=true}]
-module m2 path="/asks.cjs" displayPath="asks.cjs" kind=CommonJs flags=[CachesEvaluationError] exportRule=CommonJs requireResult=ModuleExports body=f2 exportsVariable=g0
-module m3 path="/late.js" displayPath="late.js" body=f3
-module m4 path="/later.js" displayPath="later.js" body=f4
+module m1 path="/root.js" displayPath="root.js" body=f1 importJobs=Several requests=[{target=m5 completes=true}]
+module m2 path="/asks.cjs" displayPath="asks.cjs" kind=CommonJs flags=[CachesEvaluationError] exportRule=CommonJs requireResult=ModuleExports body=f2 exportsVariable=g0 importJobs=Several
+module m3 path="/late.js" displayPath="late.js" body=f3 importJobs=Several
+module m4 path="/later.js" displayPath="later.js" body=f4 importJobs=Several
 module m5 path="#5" displayPath="asks.cjs" exportRule=CommonJs body=f5 requests=[{target=m2 kind=Require completes=true}] syntheticExports=[{name="default" variable=g1}]
 entry module=m0
 variable g0 name="exports" module=m2 declared={type=anything} initialization=Undefined
@@ -728,12 +728,12 @@ function f6 name="importRoot" results=[{type=anything}] {
 )IR"_s;
 
 static constexpr ASCIILiteral textsInTurns = R"IR(module m0 path="/main.js" displayPath="main.js" body=f0
-module m1 path="/root.js" displayPath="root.js" body=f1 requests=[{target=m7 completes=true}, {target=m3 completes=true}]
-module m2 path="/asks.cjs" displayPath="asks.cjs" kind=CommonJs flags=[CachesEvaluationError] exportRule=CommonJs requireResult=ModuleExports body=f2 exportsVariable=g0
-module m3 path="/first.js" displayPath="first.js" body=f3 requests=[{target=m4 completes=true}]
-module m4 path="/second.js" displayPath="second.js" body=f4 requests=[{target=m5 completes=true}]
-module m5 path="/third.js" displayPath="third.js" body=f5
-module m6 path="/late.js" displayPath="late.js" body=f6
+module m1 path="/root.js" displayPath="root.js" body=f1 importJobs=Several requests=[{target=m7 completes=true}, {target=m3 completes=true}]
+module m2 path="/asks.cjs" displayPath="asks.cjs" kind=CommonJs flags=[CachesEvaluationError] exportRule=CommonJs requireResult=ModuleExports body=f2 exportsVariable=g0 importJobs=Several
+module m3 path="/first.js" displayPath="first.js" body=f3 importJobs=Several requests=[{target=m4 completes=true}]
+module m4 path="/second.js" displayPath="second.js" body=f4 importJobs=Several requests=[{target=m5 completes=true}]
+module m5 path="/third.js" displayPath="third.js" body=f5 importJobs=Several
+module m6 path="/late.js" displayPath="late.js" body=f6 importJobs=Several
 module m7 path="#7" displayPath="asks.cjs" exportRule=CommonJs body=f7 requests=[{target=m2 kind=Require completes=true}] syntheticExports=[{name="default" variable=g1}]
 entry module=m0
 variable g0 name="exports" module=m2 declared={type=anything} initialization=Undefined

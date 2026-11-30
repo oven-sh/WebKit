@@ -1,5 +1,6 @@
 # import() of a graph of six ES modules while jobs of the program wait. The program sees how many jobs pass before the graph runs, so the loader takes its steps level by level.
 # It takes them down one way to the lowest level: no step for an ES module runs code of the program. b.js asks for a module of its own level and for one that a.js has asked for, and c.js asks for the root.
+# The files are imported in several jobs, so they are loaded one by one.
 # RUN: run-in-shell --aotCountsPath=/dev/null let job = 0; let isImported = false; globalThis.report = (label, value) => print(label + ": " + value + " behind job " + job); globalThis.register = closure => { globalThis.registered = closure; }; const start = globalThis.runCompiledEntryPoint; globalThis.runCompiledEntryPoint = entry => { const result = start(entry); Promise.resolve(result).then(() => { const next = () => { if (isImported) return; ++job; Promise.resolve().then(next); }; Promise.resolve().then(next); registered().then(() => { isImported = true; print("imported behind job " + job); print("walked " + aotRuntimeCounters().match(/^(\d+)\tcounter:CompiledModulesWalkedByLoader$/m)[1]); }); }); return result; };
 # CHECK: runs: e.js behind job 22
 # CHECK-NEXT: runs: c.js behind job 22
@@ -12,12 +13,12 @@
 # CHECK: exited with 0
 
 module m0 path="/main.js" displayPath="main.js" body=f0
-module m1 path="/root.js" displayPath="root.js" body=f1 requests=[{target=m2 completes=true}, {target=m3 completes=true}]
-module m2 path="/a.js" displayPath="a.js" body=f2 requests=[{target=m4 completes=true}]
-module m3 path="/b.js" displayPath="b.js" body=f3 requests=[{target=m4 completes=true}, {target=m2 completes=true}, {target=m5 completes=true}]
-module m4 path="/c.js" displayPath="c.js" body=f4 requests=[{target=m6 completes=true}, {target=m1 completes=true}]
-module m5 path="/d.js" displayPath="d.js" body=f5
-module m6 path="/e.js" displayPath="e.js" body=f6
+module m1 path="/root.js" displayPath="root.js" body=f1 importJobs=Several requests=[{target=m2 completes=true}, {target=m3 completes=true}]
+module m2 path="/a.js" displayPath="a.js" body=f2 importJobs=Several requests=[{target=m4 completes=true}]
+module m3 path="/b.js" displayPath="b.js" body=f3 importJobs=Several requests=[{target=m4 completes=true}, {target=m2 completes=true}, {target=m5 completes=true}]
+module m4 path="/c.js" displayPath="c.js" body=f4 importJobs=Several requests=[{target=m6 completes=true}, {target=m1 completes=true}]
+module m5 path="/d.js" displayPath="d.js" body=f5 importJobs=Several
+module m6 path="/e.js" displayPath="e.js" body=f6 importJobs=Several
 entry module=m0
 function f0 name="main" kind=Module results=[{type=anything}] {
     v0 = NewClosure function=f7

@@ -44,6 +44,7 @@ struct ModulesListedInChunk {
     Vector<uint32_t> modulesWithReadOnlyBuiltins;
     Vector<uint32_t> importedModuleAliases;
     Vector<uint32_t> modulesThatDependOnMoreThanSource;
+    Vector<uint32_t> modulesImportedInSeveralJobs;
 };
 
 struct FunctionsListedInRange {
@@ -310,6 +311,8 @@ static void listModulesOfChunkForModuleTables(const TableInputs& inputs, const A
         appendModuleAliases(module, index, listed.importedModuleAliases);
         if (module.flags.contains(ModuleFlags::DependsOnMoreThanSource))
             listed.modulesThatDependOnMoreThanSource.append(index);
+        if (module.importJobs != Typed::ModuleImportJobs::One)
+            listed.modulesImportedInSeveralJobs.append(module.importJobs == Typed::ModuleImportJobs::Several ? index : everyModuleOfProgram);
 
         bool isFoundOnlyWithCode = module.kind == ModuleKind::RuntimeSource || module.kind == ModuleKind::Data;
         if (!Typed::answersToPath(program, module) || (isFoundOnlyWithCode && !answers.has(id, AnswerAboutModule::HasCompiledBody)))
@@ -621,6 +624,9 @@ void encodeModuleTables(TableEncoder& encoder)
     Vector<uint32_t> modulesWithReadOnlyBuiltins = joinListsForModuleTables(modulesListed, &ModulesListedInChunk::modulesWithReadOnlyBuiltins);
     Vector<uint32_t> importedModuleAliases = joinListsForModuleTables(modulesListed, &ModulesListedInChunk::importedModuleAliases);
     Vector<uint32_t> modulesThatDependOnMoreThanSource = joinListsForModuleTables(modulesListed, &ModulesListedInChunk::modulesThatDependOnMoreThanSource);
+    Vector<uint32_t> modulesImportedInSeveralJobs = joinListsForModuleTables(modulesListed, &ModulesListedInChunk::modulesImportedInSeveralJobs);
+    if (!modulesImportedInSeveralJobs.isEmpty() && modulesImportedInSeveralJobs.last() == everyModuleOfProgram)
+        modulesImportedInSeveralJobs = { everyModuleOfProgram };
     Vector<uint32_t> asyncFunctionsWithoutAwait = joinListsForModuleTables(functionsListed, &FunctionsListedInRange::asyncFunctionsWithoutAwait);
     Vector<uint32_t> functionsImportingOwnOriginal = joinListsForModuleTables(functionsListed, &FunctionsListedInRange::functionsImportingOwnOriginal);
     Vector<RequestedOriginalData> requestedOriginals = joinListsForModuleTables(functionsListed, &FunctionsListedInRange::requestedOriginals);
@@ -640,7 +646,7 @@ void encodeModuleTables(TableEncoder& encoder)
     };
     part.reserveRoomFor(roomFor(lists.modules, lists.directories, lists.displayPaths, lists.requests, linkRequests, evaluationRequests, groupsLoadedWithGroups, entryPointLinkPlan,
         lists.exports, lists.indirectExports, lists.syntheticExports, lists.requiredNames, lists.exportStatements, lists.ambiguousExports, lists.sourceStamps,
-        moduleFailures, modulesOfUncompiledCode, modulesRejectingUncompiledCode, modulesWithReadOnlyBuiltins, importedModuleAliases, modulesThatDependOnMoreThanSource, followed.importsOfHeldFiles, asyncFunctionsWithoutAwait, functionsImportingOwnOriginal, requestedOriginals,
+        moduleFailures, modulesOfUncompiledCode, modulesRejectingUncompiledCode, modulesWithReadOnlyBuiltins, importedModuleAliases, modulesThatDependOnMoreThanSource, modulesImportedInSeveralJobs, followed.importsOfHeldFiles, asyncFunctionsWithoutAwait, functionsImportingOwnOriginal, requestedOriginals,
         byPath.modulesByPath, byPath.modulesByHashOfPath, byPath.firstModulesByHashOfPath, byPath.directoriesOfModulesByPath, compiledRuntimeModules, compiledRuntimeFunctions, stateOfLibraryModules,
         startsOfModules.firstSteps, startsOfModules.steps, namesOfStatements, starsAsWritten, writersOfExports));
     part.setTable(ProgramTableIndex::modules, lists.modules);
@@ -667,6 +673,7 @@ void encodeModuleTables(TableEncoder& encoder)
     part.setTable(ProgramTableIndex::modulesWithReadOnlyBuiltins, modulesWithReadOnlyBuiltins);
     part.setTable(ProgramTableIndex::importedModuleAliases, importedModuleAliases);
     part.setTable(ProgramTableIndex::modulesThatDependOnMoreThanSource, modulesThatDependOnMoreThanSource);
+    part.setTable(ProgramTableIndex::modulesImportedInSeveralJobs, modulesImportedInSeveralJobs);
     part.setTable(ProgramTableIndex::importsOfHeldFiles, followed.importsOfHeldFiles);
     part.setTable(ProgramTableIndex::asyncFunctionsWithoutAwait, asyncFunctionsWithoutAwait);
     part.setTable(ProgramTableIndex::functionsImportingOwnOriginal, functionsImportingOwnOriginal);

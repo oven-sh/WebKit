@@ -5829,7 +5829,7 @@ void Modules::fulfillFirstQueuedFetch()
 bool Modules::tryDeferFetchFulfillment(JSPromise* fetched, ModuleRecord* requested, ModuleID requester)
 {
     ModuleID file = fileOf(requested->module());
-    bool runsWhenItsTextComes = isCommonJSModuleOrFacade(requested->module()) && hasNotBegun(file) && (m_loadsInFlight.numberBeingLoaded() > 1 || hasLoadedGraphThatIsNotRunning());
+    bool runsWhenItsTextComes = !importsGraphsInOneJob() && isCommonJSModuleOrFacade(requested->module()) && hasNotBegun(file) && (m_loadsInFlight.numberBeingLoaded() > 1 || hasLoadedGraphThatIsNotRunning());
     bool canProgramTellWhenTextsCome = !m_queuedFetches.isEmpty() || m_canJobsOfFileTellWhenTextsCome || data(requester).isLoadedByLoader() || runsWhenItsTextComes;
     if (!canProgramTellWhenTextsCome || !isFileOfProgram(file) || m_instance.vm->synchronousModuleQueue() || isFetchedInsideCall(file)) {
         noteThatTextHasCome(file);
@@ -6101,6 +6101,15 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
     didLoadDataFile(module, LoadKind::Import);
     if (text == ImportSourceState::MayArriveLater && isUnparsableData(module)) [[unlikely]]
         RELEASE_AND_RETURN(scope, rejectImportOfUnparsableData(promiseForCaller(), module));
+    if (caller == ImportCaller::CompiledCode && isImportedInOneJob(module)) {
+        noteRequestByLoader(module);
+        noteLoadOfGraph(module);
+        noteCallThatComesToModuleItself(module);
+        JSPromise* promise = promiseForCaller();
+        m_modulesOfQueuedImports.set(module.index());
+        queueImportJob(realm, promise, module, referrerAsyncOrder);
+        return promise;
+    }
     if (text == ImportSourceState::MayArriveLater && (!m_queuedFetches.isEmpty() || hasFileOfGraphBeingLoadedBegun() || data(module).isLoadedByLoader() || m_importDeferringMocks == module) && hasUnreadSource(module)) [[unlikely]] {
         if (isNewCallAfterTests)
             return promiseForCaller();
@@ -6211,6 +6220,25 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
     m_modulesOfQueuedImports.set(module.index());
     queueImportJob(realm, importPromise, module, referrerAsyncOrder);
     return importPromise;
+}
+
+bool Modules::importsGraphsInOneJob() const
+{
+    auto listed = m_instance.tables().modulesImportedInSeveralJobs();
+    return !isTestRun() && !m_table.hasLoadFailures() && (listed.empty() || listed.front() != everyModuleOfProgram);
+}
+
+bool Modules::isImportedInOneJob(ModuleID module) const
+{
+    ModuleID file = fileOf(module);
+    if (!importsGraphsInOneJob() || !isFileOfProgram(file) || data(module).reachesUncompiledCode() || data(module).isLoadedByLoader() || isImportedInSeveralJobs(file))
+        return false;
+    if (m_modulesOfQueuedImports.get(module.index()) && data(file).runsAgainAfterThrow())
+        return false;
+    auto canRunInJob = [&](ModuleID each) {
+        return status(each) < ModuleStatus::Evaluating || status(each) == ModuleStatus::Evaluated;
+    };
+    return canRunInJob(module) && canRunInJob(file);
 }
 
 bool Modules::leadsToModuleLeftToRun(const ModuleRequestData& request) const
@@ -6499,11 +6527,14 @@ void Modules::settleRefetchingImport(JSPromise* promise, JSPromise* loaded, Modu
 
 bool Modules::isRefetchedByImport(ModuleID module)
 {
-    if (!m_loadsInFlight.hasRoot(module) || !isCommonJSModuleOrFacade(module)) [[likely]]
+    bool isQueuedInOneJob = !isTestRun() && m_modulesOfQueuedImports.get(module.index());
+    if ((!isQueuedInOneJob && !m_loadsInFlight.hasRoot(module)) || !isCommonJSModuleOrFacade(module)) [[likely]]
         return false;
     ModuleID file = fileOf(module);
     if (status(module) >= ModuleStatus::Evaluating || data(file).isImportedAsESModule() || m_instance.vm->synchronousModuleQueue() || isEvaluatedByLoader(file) || isFetchedInsideCall(file) || isMocked(file) || activeMock(file))
         return false;
+    if (isQueuedInOneJob)
+        return true;
     for (LoadInFlight& load : m_loadsInFlight) {
         if (!m_loadsInFlight.isBeingLoaded(load))
             continue;
@@ -6669,10 +6700,14 @@ void Modules::continueImport(JSPromise* importPromise, ModuleID module, std::opt
         importPromise->rejectWithCaughtException(vm, scope);
         return;
     }
-    bool didRunFile = !didRunModule && evaluateImportedCommonJSModules(module);
+    bool didRunFile = !didRunModule && !isImportedInOneJob(module) && evaluateImportedCommonJSModules(module);
     if (scope.exception()) [[unlikely]] {
         importPromise->rejectWithCaughtException(vm, scope);
         return;
+    }
+    if (didRunModule && isImportedInOneJob(module)) {
+        keepLinkWalk(WTF::move(linkWalk));
+        RELEASE_AND_RETURN(scope, continueImport(importPromise, module, referrerAsyncOrder));
     }
     if (didRunModule || didRunFile) {
         keepLinkWalk(WTF::move(linkWalk));
@@ -6820,6 +6855,11 @@ JSPromise* Modules::importUncompiled(const Identifier& key, ModuleID referrer, R
     tellHostOfImport(loaded, key.string());
     RETURN_IF_EXCEPTION(scope, importPromiseRejectedByLoader(realm, scope));
     RELEASE_AND_RETURN(scope, createPromiseOfProgram(realm, loaded));
+}
+
+bool Modules::isImportedInSeveralJobs(ModuleID module) const
+{
+    return std::ranges::binary_search(m_instance.tables().modulesImportedInSeveralJobs(), module.index());
 }
 
 bool Modules::moduleRejectsUncompiledCode(ModuleID module) const

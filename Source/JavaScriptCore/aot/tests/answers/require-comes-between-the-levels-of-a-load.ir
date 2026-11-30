@@ -1,6 +1,7 @@
 # A job of the program requires a part of a graph while the loader goes down its way through that graph. What the require() has loaded is loaded, and what is left of the graph stands as far from the root as it stood:
 # the way is laid again from where the loader stands. The call settles in the same job as where the loader goes through every module. A require() that comes to a module which the loader has asked for takes over
 # the steps of the call, and the whole graph runs before it returns.
+# The files are imported in several jobs, so they are loaded one by one.
 # RUN(EARLY): run-in-shell --aotCountsPath=/dev/null const atJob = now => { if (now == 2) { second(); report("required", "b.js"); } }; const begin = () => { first().then(() => { isDone = true; print("imported behind job " + job); walked(); }); }; let job = 0; let isDone = false; globalThis.report = (label, value) => print(label + ": " + value + " behind job " + job); const walked = () => print("walked " + aotRuntimeCounters().match(/^(\d+)\tcounter:CompiledModulesWalkedByLoader$/m)[1]); globalThis.register = (first, second) => { globalThis.first = first; globalThis.second = second; }; const start = globalThis.runCompiledEntryPoint; globalThis.runCompiledEntryPoint = entry => { const result = start(entry); Promise.resolve(result).then(() => { const next = () => { if (isDone) return; ++job; atJob(job); Promise.resolve().then(next); }; Promise.resolve().then(next); begin(); }); return result; };
 # EARLY: runs: d.js behind job 2
 # EARLY-NEXT: runs: c.js behind job 2
@@ -33,11 +34,11 @@
 # LATE: exited with 0
 
 module m0 path="/main.js" displayPath="main.js" body=f0 requests=[{target=m3 kind=Require}]
-module m1 path="/root.js" displayPath="root.js" body=f1 requests=[{target=m2 completes=true}]
-module m2 path="/a.js" displayPath="a.js" body=f2 requests=[{target=m3 completes=true}]
-module m3 path="/b.js" displayPath="b.js" body=f3 requests=[{target=m4 completes=true}]
-module m4 path="/c.js" displayPath="c.js" body=f4 requests=[{target=m5 completes=true}]
-module m5 path="/d.js" displayPath="d.js" body=f5
+module m1 path="/root.js" displayPath="root.js" body=f1 importJobs=Several requests=[{target=m2 completes=true}]
+module m2 path="/a.js" displayPath="a.js" body=f2 importJobs=Several requests=[{target=m3 completes=true}]
+module m3 path="/b.js" displayPath="b.js" body=f3 importJobs=Several requests=[{target=m4 completes=true}]
+module m4 path="/c.js" displayPath="c.js" body=f4 importJobs=Several requests=[{target=m5 completes=true}]
+module m5 path="/d.js" displayPath="d.js" body=f5 importJobs=Several
 entry module=m0
 function f0 name="main" kind=Module results=[{type=anything}] {
     v0 = NewClosure function=f6
