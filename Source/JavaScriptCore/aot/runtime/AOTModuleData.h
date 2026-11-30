@@ -619,7 +619,6 @@ struct HashOfDirectory {
     static constexpr size_t bit(uint32_t hash, size_t numberOfBits) { return (hash ^ hash >> 15) & (numberOfBits - 1); }
 };
 
-static constexpr uint32_t everyModuleOfProgram = UINT32_MAX;
 static constexpr uint32_t hashOfAnyQuery = HashOfDirectory::with(HashOfDirectory::ofNoText, '?');
 
 class ModuleByHashOfPath {
@@ -673,7 +672,6 @@ private:
     v(modulesWithReadOnlyBuiltins, uint32_t) \
     v(importedModuleAliases, uint32_t) \
     v(modulesThatDependOnMoreThanSource, uint32_t) \
-    v(modulesImportedInSeveralJobs, uint32_t) \
     v(asyncFunctionsWithoutAwait, uint32_t) \
     v(functionsImportingOwnOriginal, uint32_t) \
     v(requestedOriginals, RequestedOriginalData) \

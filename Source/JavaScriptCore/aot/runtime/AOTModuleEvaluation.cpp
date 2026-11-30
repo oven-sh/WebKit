@@ -3208,7 +3208,7 @@ ModuleRecord* Modules::recordOfCommonJSFile(ModuleID module, LoadOfFile load)
     record->retain();
     ModuleID file = m_table.moduleBehindFacade(module).value_or(module);
     bool hasBegun = status(module) >= ModuleStatus::Evaluating || status(file) >= ModuleStatus::Evaluating;
-    bool hasTurn = !importsGraphsInOneJob() && !m_instance.vm->synchronousModuleQueue() && !isFetchedInsideCall(file) && isAskedForBehindLoadInFlight(module);
+    bool hasTurn = !m_instance.vm->synchronousModuleQueue() && !isFetchedInsideCall(file) && isAskedForBehindLoadInFlight(module);
     bool isModuleToStatement = load == LoadOfFile::IsRequested && data(file).isImportedAsESModule() && !m_instance.vm->synchronousModuleQueue();
     if (((load == LoadOfFile::IsRootOfImport && hasTurn) || isModuleToStatement) && !hasBegun && !record->runsWhenLoaded())
         record->setRunsInItsTurn();
