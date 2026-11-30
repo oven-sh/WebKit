@@ -426,6 +426,7 @@ enum class MockEnd : bool { Removed, Replaced };
 JS_EXPORT_PRIVATE void willEndMockOfBuiltin(JSGlobalObject*, ModuleID, MockEnd);
 JS_EXPORT_PRIVATE void willImportOriginal(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE void noteOriginalRequiredFromSource(JSGlobalObject*, ModuleID);
+JS_EXPORT_PRIVATE bool requestsModuleThat(JSGlobalObject*, ModuleID, const WTF::Function<bool(ModuleID requested)>&);
 JS_EXPORT_PRIVATE JSPromise* pendingFactoryInGraph(JSGlobalObject*, ModuleID, JSValue& state);
 JS_EXPORT_PRIVATE bool didMockFailForImportStatement(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE void willFetchAfterTick(JSGlobalObject*, ModuleID);

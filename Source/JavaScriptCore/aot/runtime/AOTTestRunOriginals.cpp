@@ -2122,6 +2122,19 @@ void noteOriginalRequiredFromSource(JSGlobalObject* realm, ModuleID file)
         modules->noteOriginalRequiredFromSource(file);
 }
 
+bool requestsModuleThat(JSGlobalObject* realm, ModuleID module, const WTF::Function<bool(ModuleID requested)>& isWanted)
+{
+    Modules* modules = modulesOf(realm);
+    if (!modules)
+        return false;
+    for (const ModuleRequestData& request : modules->table().requests(module)) {
+        ModuleID target = request.targetModule();
+        if (isWanted(modules->table().moduleBehindFacade(target).value_or(target)))
+            return true;
+    }
+    return false;
+}
+
 } } // namespace JSC::AOT
 
 #endif // ENABLE(AOT)
