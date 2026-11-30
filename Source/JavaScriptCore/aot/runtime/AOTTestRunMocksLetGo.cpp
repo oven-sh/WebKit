@@ -323,7 +323,7 @@ bool Modules::releaseImportersOf(ModuleID mocked, ReleasedImporters which, std::
             if (requirer == m_replacedTestFile || seen.quickGet(index))
                 continue;
             if (isStartedByHost(requirer)) {
-                if (!m_evictedTestFiles.get(index))
+                if (!m_evictedTestFiles.get(index) || !m_testFilesOutOfRequireCache.get(index))
                     evictTestFile(requirer);
             } else if (mayReleaseCommonJSFile(requirer)) {
                 releaseRequirer(requirer);
