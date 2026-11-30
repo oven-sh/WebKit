@@ -2246,6 +2246,8 @@ void Modules::restoreLibraryOriginal(ModuleID module, LibraryMock mode)
         m_storedReferences.recordAll();
     }
     didChangeStatusInRecord(module);
+    if (record->evaluationError())
+        didFailRecord(module);
     if (record->ownsStatus())
         setStoredStatus(module, StoredModuleStatus::InRecord);
 }
@@ -3934,6 +3936,8 @@ void Modules::removeMockWithIntactOriginal(ModuleID module)
             m_storedReferences.recordAll();
         }
         didChangeStatusInRecord(each);
+        if (record->evaluationError())
+            didFailRecord(each);
         if (record->ownsStatus())
             setStoredStatus(each, StoredModuleStatus::InRecord);
     };
@@ -8165,11 +8169,33 @@ void didResetModule(JSGlobalObject* realm, ModuleID module)
     evictModule(realm, module, TakenOutBy::Reset);
 }
 
+Vector<ModuleID, 4> Modules::modulesWithFailedRecords() const
+{
+    if (std::exchange(m_someRecordMayHaveFailedInJob, false)) [[unlikely]] {
+        for (auto& [module, record] : m_records) {
+            if (record->evaluationError())
+                m_modulesWithFailedRecords.set(module.index());
+        }
+    }
+    Vector<ModuleID, 4> failed;
+    Vector<size_t, 4> settled;
+    for (size_t index : m_modulesWithFailedRecords) {
+        ModuleRecord* record = m_records.get(ModuleID(index));
+        if (record && record->evaluationError())
+            failed.append(ModuleID(index));
+        else
+            settled.append(index);
+    }
+    for (size_t index : settled)
+        m_modulesWithFailedRecords.clear(index);
+    return failed;
+}
+
 void Modules::forEachFailedModule(const WTF::Function<void(ModuleID)>& functor) const
 {
-    for (auto& [module, record] : m_records) {
+    for (ModuleID module : modulesWithFailedRecords()) {
         const ModuleData& moduleData = data(module);
-        if (statusOf(*record) != ModuleStatus::Failed || moduleData.isOfLibrary() || !m_table.hasFilePath(module))
+        if (statusOf(*m_records.get(module)) != ModuleStatus::Failed || moduleData.isOfLibrary() || !m_table.hasFilePath(module))
             continue;
         ModuleID file = m_table.moduleBehindFacade(module).value_or(module);
         if (mayBeEvicted(file) && !isEvicted(file))
@@ -10615,6 +10641,15 @@ unsigned ModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObject, Modul
 void ModuleRecord::didChangeStatus()
 {
     modules().didChangeStatusInRecord(m_module);
+    if (evaluationError()) [[unlikely]]
+        modules().didFailRecord(m_module);
+}
+
+void ModuleRecord::setEvaluationError(VM& vm, JSValue error)
+{
+    Base::setEvaluationError(vm, error);
+    if (error)
+        modules().didFailRecord(m_module);
 }
 
 void ModuleRecord::recordTerminationAfterEvaluation(VM& vm, Exception* exception)
@@ -10848,7 +10883,10 @@ void ModuleRecord::didEvaluateModulesInJob(JSGlobalObject* globalObject)
 void ModuleRecord::didFailModulesInJob(JSGlobalObject* globalObject)
 {
     Modules* modules = modulesOf(globalObject);
-    if (modules && modules->mainModuleWaitsForItsImport()) [[unlikely]]
+    if (!modules)
+        return;
+    modules->didFailRecordsInJob();
+    if (modules->mainModuleWaitsForItsImport()) [[unlikely]]
         modules->failMainModuleThatWaited();
 }
 

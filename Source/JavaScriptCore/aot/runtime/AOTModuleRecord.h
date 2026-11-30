@@ -70,6 +70,7 @@ public:
 
     unsigned innerModuleEvaluation(JSGlobalObject*, ModuleEvaluationStack&, unsigned index, int64_t referrerAsyncOrder, JSPromise* dynamicImportPromise);
     void recordTerminationAfterEvaluation(VM&, Exception*);
+    void setEvaluationError(VM&, JSValue);
     void didChangeStatus();
     void generateDeferredSyntheticModules(JSGlobalObject*, VisitedModuleRecords&);
     void willLoadRequests(ModuleGraphLoadingState&);

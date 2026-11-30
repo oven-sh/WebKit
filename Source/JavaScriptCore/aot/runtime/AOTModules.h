@@ -1306,6 +1306,9 @@ public:
             resetPendingModules();
     }
     void forEachFailedModule(const WTF::Function<void(ModuleID)>&) const;
+    Vector<ModuleID, 4> modulesWithFailedRecords() const;
+    void didFailRecord(ModuleID module) { m_modulesWithFailedRecords.set(module.index()); }
+    void didFailRecordsInJob() { m_someRecordMayHaveFailedInJob = true; }
     const Vector<ModuleID>& modulesWithDynamicStarExport();
     void snapshotEvaluatedModules();
     void retainNewlyEvaluatedModules();
@@ -2835,6 +2838,8 @@ private:
     BitVector m_modulesSeenToHaveRun;
     BitVector m_recordsNotSeenToHaveRun;
     bool m_followsImportsOfEveryRecord { false };
+    mutable bool m_someRecordMayHaveFailedInJob { false };
+    mutable BitVector m_modulesWithFailedRecords;
     mutable BitVector m_recordsNotSeenEvaluated;
     Vector<uint8_t> m_statusesWhenImportsWereFollowed;
     ModulesThatWaitForCycles m_modulesThatWaitedWhenImportsWereFollowed;

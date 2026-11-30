@@ -814,9 +814,9 @@ void Modules::clearFailedCommonJSFiles()
 {
     m_fetchedESModules.clearAll();
     Vector<ModuleID, 4> failed;
-    for (auto& [module, record] : m_records) {
+    for (ModuleID module : modulesWithFailedRecords()) {
         ModuleID file = fileOf(module);
-        if (record->evaluationError() && data(file).runsAgainAfterThrow() && !isMocked(file) && !activeMock(file) && !m_loadedInPreload.get(module.index()))
+        if (data(file).runsAgainAfterThrow() && !isMocked(file) && !activeMock(file) && !m_loadedInPreload.get(module.index()))
             failed.append(file);
     }
     for (ModuleID file : failed)
