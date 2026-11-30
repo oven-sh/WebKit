@@ -87,7 +87,7 @@ public:
         if (!classLayout.isClass() || classLayout.evaluation() != EvaluationState::PredictedOnce)
             return false;
         FunctionID constructor(classLayout.classData().classConstructor);
-        return constructor && m_tables.captureCountsOf(constructor.index()).captures;
+        return constructor && (isDefinedByClass(classLayout) || m_tables.captureCountsOf(constructor.index()).captures);
     }
     JSCell* classObjectHeldWhileReached(FunctionID constructor) const { return constructor && !m_evaluationsHeldWhileReached.isEmpty() ? m_evaluationsHeldWhileReached.get(constructor.index()).classObject : nullptr; }
     bool tryHoldClassObjectWhileReached(FunctionID, JSCell* classObject);
