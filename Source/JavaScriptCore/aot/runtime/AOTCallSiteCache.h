@@ -69,7 +69,7 @@ public:
     const Entry* resolve(const Image&, const void* returnAddress);
     std::optional<SourcePosition> positionOf(const Image&, CompiledFunctionID, CallSiteIndex);
     ModuleID sourceOfModuleBody(const Image&, CompiledFunctionID, CallSiteIndex);
-    using SourcesOfModuleBodies = UncheckedKeyHashMap<uint64_t, ModuleID, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>>;
+    using SourcesOfModuleBodies = HashMap<uint64_t, ModuleID, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>>;
     SourcesOfModuleBodies& sourcesOfModuleBodies() { return m_sourcesOfModuleBodies; }
     InlineFrameReader& inlineFrames() { return m_inlineFrames; }
 

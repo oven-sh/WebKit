@@ -3368,8 +3368,8 @@ private:
         uint32_t momentOfReset { 0 };
     };
     BitVector m_packagesWithPendingFactory;
-    UncheckedKeyHashMap<ModuleID, RequirersBehindMock> m_requirersBehindMocks;
-    UncheckedKeyHashMap<uint64_t, uint32_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_importersOfEntriesLeftBesideVariants;
+    HashMap<ModuleID, RequirersBehindMock> m_requirersBehindMocks;
+    HashMap<uint64_t, uint32_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_importersOfEntriesLeftBesideVariants;
     BitVector m_variantsRegisteredByPreload;
     BitVector m_variantsFetchedByTestFile;
     BitVector m_importersEvictedWithVariants;
@@ -3427,7 +3427,7 @@ private:
     BitVector m_modulesPendingAfterSweep;
     // Module objects that their modules let go of before the requirer showed them as children, by the requirer and the place among the modules it required.
     static uint64_t placeOfChild(ModuleID requirer, unsigned place) { return static_cast<uint64_t>(requirer.index()) << 32 | place; }
-    UncheckedKeyHashMap<uint64_t, JSObject*, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_discardedModuleObjects;
+    HashMap<uint64_t, JSObject*, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_discardedModuleObjects;
     void keepDiscardedModuleObject(ModuleID requirer, unsigned place, JSObject*);
     JSObject* takeDiscardedModuleObject(ModuleID requirer, unsigned place);
     struct RequirerSet {
