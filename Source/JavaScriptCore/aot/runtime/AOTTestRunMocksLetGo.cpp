@@ -218,7 +218,7 @@ bool Modules::releaseImportersOf(ModuleID mocked, ReleasedImporters which, std::
     };
     bool keepsPackages = isOfPackage(mocked) && !isPatchedByMock(fileOf(mocked)) && (m_isDisplacingOriginal || hasIntactOriginal(fileOf(mocked)) || wasOriginalEvaluated(fileOf(mocked)));
     bool keepsPackageParents = isOfPackage(mocked) && !isPatchedByMock(fileOf(mocked));
-    bool hasEntriesLeftBesideVariants = which != ReleasedImporters::WithInstances && !m_importersOfEntriesLeftBesideVariants.isEmpty();
+    bool hasEntriesLeftBesideVariants = which == ReleasedImporters::All && !m_importersOfEntriesLeftBesideVariants.isEmpty();
     bool hasRequirersBehindMocks = !m_requirersBehindMocks.isEmpty();
     while (!work.isEmpty()) {
         uint32_t imported = work.takeLast();
@@ -235,12 +235,8 @@ bool Modules::releaseImportersOf(ModuleID mocked, ReleasedImporters which, std::
             if (Environment* original = keepsImporter ? nullptr : originalBesideMock(importer); original && isLinkedToCurrentEntry(importer, ModuleID(imported), original).value_or(false)) [[unlikely]]
                 releaseOriginal(importer, original);
             std::optional<bool> isLinked = isLinkedToCurrentEntry(importer, ModuleID(imported));
-            if (hasEntriesLeftBesideVariants && asImported.quickGet(imported) && holdsEntryLeftBesideVariant(fileOf(mocked), importer)) [[unlikely]] {
-                if (which == ReleasedImporters::All)
-                    continue;
-                if (host().didRunOriginal && m_table.hasFilePath(importer) && status(importer) > ModuleStatus::Linked)
-                    host().didRunOriginal(m_instance.globalObject, m_table.fullPath(importer), OriginalRun::RunsAmongLoads);
-            }
+            if (hasEntriesLeftBesideVariants && asImported.quickGet(imported) && holdsEntryLeftBesideVariant(fileOf(mocked), importer)) [[unlikely]]
+                continue;
             if (isLinked && (!*isLinked || (keepsImporter && (m_isDisplacingOriginal || !activeMock(fileOf(mocked))))))
                 continue;
             if (!isLinked && asImported.quickGet(imported) && isLinkedToRetainedMock(m_table.moduleBehindFacade(mocked).value_or(mocked), importer))
