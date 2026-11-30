@@ -302,6 +302,7 @@ public:
         m_factoriesCalledWhenNamed.clear();
         if (!std::exchange(m_hasBegunTestFile, true)) {
             m_filesThatRanInPreload = m_filesThatRanBeforeTestFile;
+            m_dataFilesThatRanInPreload = m_dataModulesLoadedBeforeTestFile;
             recordVariantsRegisteredByPreload();
             recordPreloadedMocks();
             noteEntriesOfPreload();
@@ -314,6 +315,7 @@ public:
         for (BitVector* letGo : { &m_modulesReleasedByLoader, &m_importersOfMockThatEnded }) {
             letGo->exclude(m_loadedInPreload);
             letGo->exclude(m_filesThatRanInPreload);
+            letGo->exclude(m_dataFilesThatRanInPreload);
         }
         for (size_t module : evictedFailures)
             releaseFailedESModule(ModuleID(module));
@@ -2552,6 +2554,7 @@ private:
     BitVector m_mockEvictedDataModules;
     BitVector m_codeFilesWhoseMockEnded;
     BitVector m_evictedDataFiles;
+    BitVector m_dataFilesThatRanInPreload;
     bool m_hasEvictedDataFiles { false };
     BitVector m_mockedEvictedDataFiles;
     BitVector m_importedDataOriginals;
