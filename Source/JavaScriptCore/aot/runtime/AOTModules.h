@@ -713,6 +713,12 @@ public:
         m_filesLetGoAtUnmock.set(module.index());
     }
     void keepFileLetGoAtUnmock(ModuleID file) { m_filesLetGoAtUnmock.clear(file.index()); }
+    // The reset takes the file out itself, and keeps the run of the preload for the next test file.
+    void willResetFileLetGoAtUnmock(ModuleID file)
+    {
+        if (m_filesLetGoAtUnmock.clear(file.index()))
+            m_modulesReleasedByLoader.clear(file.index());
+    }
     void releaseFailedESModules(std::optional<ModuleID> patched);
     void clearFailedCommonJSFiles();
     void willFetchESModules(ModuleID root);

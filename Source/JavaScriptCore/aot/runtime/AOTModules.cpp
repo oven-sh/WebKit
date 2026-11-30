@@ -8139,6 +8139,8 @@ bool isResolvedForInFlightLoads(JSGlobalObject* realm, ModuleID module)
 
 void didResetModule(JSGlobalObject* realm, ModuleID module)
 {
+    if (Modules* modules = modulesOf(realm))
+        modules->willResetFileLetGoAtUnmock(module);
     evictModule(realm, module, TakenOutBy::Reset);
 }
 
