@@ -1940,6 +1940,18 @@ Walker::RememberedExpectation& Walker::rememberedExpectationOf(ValueID value)
     return frame.expectations[value.index()];
 }
 
+void Walker::forgetExpectationsOfLook(std::span<const ValueID> remembered, size_t numberInTriesBeforeLook)
+{
+    if (remembered.empty())
+        return;
+    auto& expectations = m_frames.last().expectations;
+    for (ValueID value : remembered)
+        expectations[value.index()] = { };
+    m_expectationsInTries.removeAllMatching([&](const ExpectationInTry& logged) {
+        return logged.frame == m_frames.size() - 1 && expectations[logged.value.index()].isKnown == RememberedExpectation::IsUnknown;
+    }, numberInTriesBeforeLook);
+}
+
 Reference Walker::drawWhetherGuessFails(Origin origin)
 {
     if (!m_inputs.options.shouldFailSpeculations || isUnreachable()) [[likely]]
@@ -13917,6 +13929,7 @@ void forEachTypeThatGuessWouldProveAt(Walker& walker, const BodyValue& operation
         return;
     TypeArena& types = walker.types();
     Vector<ValueID, 16> remembered;
+    size_t numberInTriesBeforeLook = walker.numberOfExpectationsInTries();
     bool forgetsItself = !walker.expectationsRememberedForLook();
     if (forgetsItself)
         walker.setExpectationsRememberedForLook(&remembered);
@@ -13969,8 +13982,7 @@ void forEachTypeThatGuessWouldProveAt(Walker& walker, const BodyValue& operation
     if (!forgetsItself)
         return;
     walker.setExpectationsRememberedForLook(nullptr);
-    for (ValueID value : remembered)
-        walker.rememberedExpectationOf(value) = { };
+    walker.forgetExpectationsOfLook(remembered.span(), numberInTriesBeforeLook);
 }
 
 bool guessAtCalleeAsksForBuiltinWhereItFails(Walker& walker, const BodyValue& operation, ValueID operand)
@@ -15323,6 +15335,8 @@ bool tryReadAtSiteOfItsOpcodes(Walker& walker, const BodyValue& read)
             readAgain = std::nullopt;
         while (Reference checked = !isReadInFront && found.isValue() ? walker.state().checkedNameOf(found) : Reference())
             found = checked;
+        if (walker.checksWalk() && !looksUpCallee && found.isRecord() && (!found.isValue() || found.id().index() < numberOfRecordsInFront))
+            walker.noteAnswerThatStateGave(found);
     }
     if (writtenDefault && !isReadInFront && !lookedUpBefore && bindNumberOrWrittenDefault(walker, read, found, *writtenDefault, origin)) {
         if (readAgain)
@@ -19773,7 +19787,7 @@ static Reference operandOfRowInLookForGuesses(Walker& walker, const BodyValue& r
         return row.holder;
     if (variable && variable == row.variableOfKey)
         return row.key;
-    if (row.holderField && row.holder) {
+    if (row.holderField && row.holder && row.body == &index && row.frameIndex == walker.currentFrameIndex()) {
         LoopID loopOfField = index.loopOf(index.blockOf(read.id()));
         if (loopOfField && readsSameField(index, operand, row.holderField, index.block(index.loop(loopOfField).head).firstParameter().index()))
             return row.holder;
@@ -20050,6 +20064,8 @@ Walker::RowFoundUnderKey readVariablesOfRowInFrontOfLoop(Walker& walker, const B
     if (ValueID field = findFieldRead(index, read.objectOperand(), firstValueOfLoop)) {
         operands.holder = readHoistedArrayField(walker, index.value(field), whereRowIsNotFound);
         operands.holderField = field;
+        operands.body = &index;
+        operands.frameIndex = walker.currentFrameIndex();
         ValueID holder = valueBehindCastsOfLoopForGuesses(index, index.value(field).objectOperand(), firstValueOfLoop);
         operands.fieldHolder = holder.index() < firstValueOfLoop ? walker.referenceOf(holder) : Reference();
     } else

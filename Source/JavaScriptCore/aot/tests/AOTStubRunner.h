@@ -372,6 +372,8 @@ private:
     static std::optional<GPRReg> registerThatHoldsAddressOfStub(const StubSignature&, bool passesImmediate);
     static void emitStubCall(CCallHelpers&, const StubSignature&, bool passesImmediate);
     static MacroAssemblerCodeRef<JSEntryPtrTag> compileStubCaller(const StubSignature&, bool passesImmediate);
+    static bool areCalledAlike(const StubSignature&, const StubSignature&);
+    void* callerFor(const StubSignature&, bool passesImmediate);
     static void emitLandingInCompiledFunction(CCallHelpers&);
     static void emitLandingInEngineCallee(CCallHelpers&);
     static void emitLandingThatCountsWordsNobodyWrote(CCallHelpers&, bool leavesStub);
@@ -383,6 +385,12 @@ private:
     StubBlob m_blob;
     ImageTests::ExecutableCopy m_code;
     MacroAssemblerCodeRef<JSEntryPtrTag> m_landings;
+    struct Caller {
+        StubSignature signature;
+        bool passesImmediate;
+        MacroAssemblerCodeRef<JSEntryPtrTag> code;
+    };
+    Vector<Caller> m_callers;
     void* m_landingThatCountsWordsNobodyWrote { nullptr };
     void* m_landingThatCountsWordsNobodyWroteAndLeavesStub { nullptr };
     bool m_landingMayLeaveStub { false };
@@ -574,6 +582,30 @@ inline MacroAssemblerCodeRef<JSEntryPtrTag> StubRunner::compileStubCaller(const 
 
     LinkBuffer linkBuffer(jit, nullptr);
     return FINALIZE_CODE(linkBuffer, JSEntryPtrTag, nullptr, "AOT stub caller");
+}
+
+inline bool StubRunner::areCalledAlike(const StubSignature& first, const StubSignature& second)
+{
+    return first.operands == second.operands
+        && first.numberOfOperands == second.numberOfOperands
+        && first.usesCallConvention == second.usesCallConvention
+        && first.result == second.result
+        && first.firstResult == second.firstResult
+        && first.secondResult == second.secondResult
+        && first.immediate == second.immediate
+        && first.trueCondition == second.trueCondition;
+}
+
+inline void* StubRunner::callerFor(const StubSignature& signature, bool passesImmediate)
+{
+    size_t index = m_callers.findIf([&](const Caller& caller) {
+        return caller.passesImmediate == passesImmediate && areCalledAlike(caller.signature, signature);
+    });
+    if (index == notFound) {
+        index = m_callers.size();
+        m_callers.append({ signature, passesImmediate, compileStubCaller(signature, passesImmediate) });
+    }
+    return untagCFunctionPtr<JSEntryPtrTag>(m_callers[index].code.code().taggedPtr());
 }
 
 inline void StubRunner::emitLandingInCompiledFunction(CCallHelpers& jit)
@@ -772,8 +804,7 @@ inline StubRun StubRunner::run(StubKey key, const StubSignature& signature, std:
     environment.numbers = markers;
     std::ranges::copy(operands, environment.operands.begin());
 
-    MacroAssemblerCodeRef<JSEntryPtrTag> caller = compileStubCaller(signature, immediate.has_value());
-    void* callerAddress = untagCFunctionPtr<JSEntryPtrTag>(caller.code().taggedPtr());
+    void* callerAddress = callerFor(signature, immediate.has_value());
     std::optional<uint32_t> instructionsInStubs;
     std::optional<uint32_t> leapsInStubs;
 #if AOT_STUB_RUNNER_COUNTS_INSTRUCTIONS

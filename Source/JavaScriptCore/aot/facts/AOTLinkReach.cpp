@@ -1341,7 +1341,7 @@ void StateOfLinkReach::findVariablesStoredFirst(LinkFlow& flow, std::span<const 
         findFirstReaders(starts.span(), methodsOfClasses.span(), isMethod);
         for (ModuleID module : modulesWithStoresOnPrototypes) {
             for (const SummaryStoreOnPrototype& store : summaryOfBody(module).storesOnPrototypes) {
-                if (isMethod(module, store) && isStoredBeforeFirstUse(module, store))
+                if (!store.mayBeDropped && isMethod(module, store) && isStoredBeforeFirstUse(module, store))
                     forEachOwner(store, [&](FunctionID holder) { flow.methodsStoredFirst.append(LinkedMethodStoredFirst { holder, store.key, store.method }); });
             }
         }
