@@ -121,7 +121,12 @@ struct ModuleData {
     bool isLinkedWithEntryPoint() const { return has(Flag::IsLinkedWithEntryPoint); }
     bool evaluatesItself() const { return has(Flag::EvaluatesItself); }
     bool isLoadedByLoader() const { return loadedByLoader; }
-    bool isFacade() const { return kind != ModuleKind::CommonJs && wrapsCommonJSModuleOrHasExportsReadOffModuleObject; }
+    bool isFacade() const
+    {
+        if (!wrapsCommonJSModuleOrHasExportsReadOffModuleObject) [[likely]]
+            return false;
+        return kind != ModuleKind::CommonJs;
+    }
     bool hasExportsReadOffModuleObject() const { return kind == ModuleKind::CommonJs && wrapsCommonJSModuleOrHasExportsReadOffModuleObject; }
     bool hasFacade() const { return wrappedByFacade; }
     bool mayBeEvicted() const { return !isOfLibrary() && evictableOrRejectsOverride; }
