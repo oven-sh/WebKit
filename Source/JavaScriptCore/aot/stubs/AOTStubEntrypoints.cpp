@@ -85,7 +85,8 @@ void initializeStubWords(Instance& instance)
         instance.stubs.arraySplice = TaggedNativeFunction(splice->function).taggedPtr();
     if (std::optional<BuiltinNativeFunction> unshift = BuiltinBindings::nativeFunctionOf(Builtins::ArrayPrototypeUnshift); unshift && unshift->function)
         instance.stubs.arrayUnshift = TaggedNativeFunction(unshift->function).taggedPtr();
-    instance.stubs.moveElementsWhole = TaggedNativeFunction(hostFunctionAOTMoveElementsWhole).taggedPtr();
+    instance.stubs.unshiftWhole = TaggedNativeFunction(hostFunctionAOTUnshiftWhole).taggedPtr();
+    instance.stubs.spliceWhole = TaggedNativeFunction(hostFunctionAOTSpliceWhole).taggedPtr();
 
     constexpr unsigned numberOfCounts = BoxedCallEntry::maxArgumentCount - BoxedCallEntry::minArgumentCount + 1;
     const Image& image = *Image::current();

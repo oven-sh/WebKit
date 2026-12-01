@@ -20,6 +20,7 @@ runtime ArrayUnshiftThree : EncodedJSValue (JSCell* array, EncodedJSValue first,
 runtime ArrayUnshiftFour : EncodedJSValue (JSCell* array, EncodedJSValue first, EncodedJSValue second, EncodedJSValue third, EncodedJSValue fourth) ; unknownCode
 runtime ArraySpliceGeneric : EncodedJSValue (JSCell* array, EncodedJSValue start, EncodedJSValue deleteCount) ; unknownCode
 runtime ArraySpliceItemGeneric : EncodedJSValue (JSCell* array, EncodedJSValue start, EncodedJSValue deleteCount, EncodedJSValue item) ; unknownCode
+runtime ArraySpliceTwoItemsGeneric : EncodedJSValue (JSCell* array, EncodedJSValue start, EncodedJSValue deleteCount, EncodedJSValue first, EncodedJSValue second) ; unknownCode
 runtime ArrayOfLengthOrElement : JSCell* (EncodedJSValue lengthOrElement) ; reads(all) writes(AllocatorState, RuntimeState) throws collects
 runtime NumberOfAnyValue : EncodedJSValue (EncodedJSValue value) ; unknownCode
 runtime StringOfAnyValue : EncodedJSValue (EncodedJSValue value) ; unknownCode

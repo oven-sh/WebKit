@@ -970,21 +970,26 @@ static void emitArrayPush(StubAssembler& jit, GPRReg scratch, JumpList& callsHos
     jit.jumpToStub(arrayPushOfKnownKind());
 }
 
-static void emitArrayUnshift(StubAssembler& jit, GPRReg scratch, JumpList& callsHostFunction)
+static void callOperationOfArrayAndArguments(StubAssembler& jit, Entry operation)
 {
     static constexpr std::array operands { StubRegister::A1, StubRegister::A2, StubRegister::A3, StubRegister::A4, StubRegister::A5 };
-    static constexpr std::array operations { Entry::operationAOTArrayUnshiftGeneric, Entry::operationAOTArrayUnshiftTwo, Entry::operationAOTArrayUnshiftThree, Entry::operationAOTArrayUnshiftFour };
-    static_assert(BoxedCallEntry::maxArgumentCount + 1 == operands.size() && BoxedCallEntry::maxArgumentCount == operations.size() && BoxedCallEntry::maxArgumentCount <= numberOfArgumentGPRs);
+    static_assert(BoxedCallEntry::maxArgumentCount + 1 == operands.size() && BoxedCallEntry::maxArgumentCount <= numberOfArgumentGPRs);
     static_assert(gprOf(operands[0]) == operationArgumentGPR(1) && gprOf(operands[4]) == operationArgumentGPR(5) && argumentGPR(0) == operationArgumentGPR(0) && argumentGPR(3) == operationArgumentGPR(3));
     static_assert(noOverlap(thisGPR, operationArgumentGPR(1), operationArgumentGPR(2), operationArgumentGPR(3), operationArgumentGPR(4), operationArgumentGPR(5)));
+    for (unsigned i = jit.key().count(); i--;)
+        jit.move(argumentGPR(i), jit.reuseScratch(operands[i + 1]));
+    jit.move(thisGPR, jit.reuseScratch(operands[0]));
+    jit.jumpToCallOfOperation(operation);
+}
+
+static void emitArrayUnshift(StubAssembler& jit, GPRReg scratch, JumpList& callsHostFunction)
+{
+    static constexpr std::array operations { Entry::operationAOTArrayUnshiftGeneric, Entry::operationAOTArrayUnshiftTwo, Entry::operationAOTArrayUnshiftThree, Entry::operationAOTArrayUnshiftFour };
+    static_assert(BoxedCallEntry::maxArgumentCount == operations.size());
     const unsigned count = jit.key().count();
     RELEASE_ASSERT(count >= 1 && count <= operations.size());
     checkCalleeRealm(jit, scratch, callsHostFunction);
-
-    for (unsigned i = count; i--;)
-        jit.move(argumentGPR(i), jit.reuseScratch(operands[i + 1]));
-    jit.move(thisGPR, jit.reuseScratch(operands[0]));
-    jit.jumpToCallOfOperation(operations[count - 1]);
+    callOperationOfArrayAndArguments(jit, operations[count - 1]);
 }
 
 struct NewArrayRegisters {
@@ -1208,8 +1213,10 @@ static void emitArraySplice(StubAssembler& jit, GPRReg scratch, JumpList& callsH
     static constexpr std::array operands { StubRegister::A1, StubRegister::A2, StubRegister::A3, StubRegister::A4 };
     static_assert(gprOf(operands[0]) == operationArgumentGPR(1) && gprOf(operands[1]) == operationArgumentGPR(2) && gprOf(operands[2]) == operationArgumentGPR(3) && gprOf(operands[3]) == operationArgumentGPR(4));
     const unsigned count = jit.key().count();
-    RELEASE_ASSERT(count == 2 || count == 3);
+    RELEASE_ASSERT(count >= 2 && count <= 4);
     checkCalleeRealm(jit, scratch, callsHostFunction);
+    if (count == 4)
+        return callOperationOfArrayAndArguments(jit, Entry::operationAOTArraySpliceTwoItemsGeneric);
 
     static_assert(areDistinctOnEveryISA(StubRegister::A0, StubRegister::A1, StubRegister::A2, StubRegister::A3, StubRegister::A5, StubRegister::T13));
     const bool inserts = count == 3;
@@ -1750,7 +1757,7 @@ static constexpr BoxedCallHandler boxedCallHandlers[] = {
     { BoxedCallForm::ArrayShift, 0, 0, arrayTypes, emitArrayShift, { }, anything, arrayShiftCalls },
     { BoxedCallForm::ArraySlice, 0, 2, arrayTypes, emitArraySlice },
     { BoxedCallForm::ArraySort, 0, 1, arrayTypes, emitArraySort },
-    { BoxedCallForm::ArraySplice, 2, 3, arrayTypes, emitArraySplice },
+    { BoxedCallForm::ArraySplice, 2, 4, arrayTypes, emitArraySplice },
     { BoxedCallForm::ArrayToString, 0, 0, arrayTypes, emitFirstCallThatFits, { }, anything, arrayToStringCalls },
     { BoxedCallForm::ArrayUnshift, 1, BoxedCallEntry::maxArgumentCount, arrayTypes, emitArrayUnshift },
     { BoxedCallForm::DataViewGetFloat32, 1, 2, exactly(DataViewType), emitDataViewAccess },

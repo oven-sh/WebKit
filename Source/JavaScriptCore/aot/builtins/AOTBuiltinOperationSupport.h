@@ -55,7 +55,8 @@ ALWAYS_INLINE bool mayRejectOrInterceptWrites(JSArray* array)
 }
 
 bool movesElementsWholeBeforeTermination(Instance&, TaggedNativeFunction, JSValue receiver, JSValue first, JSValue second);
-JSC_DECLARE_HOST_FUNCTION(hostFunctionAOTMoveElementsWhole);
+JSC_DECLARE_HOST_FUNCTION(hostFunctionAOTUnshiftWhole);
+JSC_DECLARE_HOST_FUNCTION(hostFunctionAOTSpliceWhole);
 
 void prepareFinalObjectAllocation(Instance*, InlineAllocation, Structure*);
 

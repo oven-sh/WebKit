@@ -193,14 +193,16 @@ static void callHostFunctionWithAnyCountAndReturn(StubAssembler& jit, const Call
     const GPRReg function = registers.word;
     const Address realm(calleeGPR, JSCallee::offsetOfScopeChain());
     const Address nativeFunction(executable, NativeExecutable::offsetOfNativeFunctionFor(CodeSpecializationKind::CodeForCall));
-    JumpList movesElements;
     jit.loadPtr(nativeFunction, function);
-    movesElements.append(jit.branchPtr(CCallHelpers::Equal, function, Address(instanceGPR, AOT_INSTANCE_OFFSET(stubs.arrayUnshift))));
-    movesElements.append(jit.branchPtr(CCallHelpers::Equal, function, Address(instanceGPR, AOT_INSTANCE_OFFSET(stubs.arraySplice))));
+    Jump isUnshift = jit.branchPtr(CCallHelpers::Equal, function, Address(instanceGPR, AOT_INSTANCE_OFFSET(stubs.arrayUnshift)));
+    Jump isSplice = jit.branchPtr(CCallHelpers::Equal, function, Address(instanceGPR, AOT_INSTANCE_OFFSET(stubs.arraySplice)));
     callNativeFunctionAndReturn(jit, CodeSpecializationKind::CodeForCall, registers.word, realm, nativeFunction);
 
-    movesElements.link(&jit);
-    callNativeFunctionAndReturn(jit, CodeSpecializationKind::CodeForCall, registers.word, realm, Address(instanceGPR, AOT_INSTANCE_OFFSET(stubs.moveElementsWhole)));
+    isUnshift.link(&jit);
+    callNativeFunctionAndReturn(jit, CodeSpecializationKind::CodeForCall, registers.word, realm, Address(instanceGPR, AOT_INSTANCE_OFFSET(stubs.unshiftWhole)));
+
+    isSplice.link(&jit);
+    callNativeFunctionAndReturn(jit, CodeSpecializationKind::CodeForCall, registers.word, realm, Address(instanceGPR, AOT_INSTANCE_OFFSET(stubs.spliceWhole)));
 }
 
 void generateCallHostFunction(StubAssembler& jit)

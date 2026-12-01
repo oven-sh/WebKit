@@ -59,7 +59,8 @@ struct StubWords {
     const void* arrayPush;
     const void* arraySplice;
     const void* arrayUnshift;
-    const void* moveElementsWhole;
+    const void* unshiftWhole;
+    const void* spliceWhole;
 
 private:
     // Generated code compares with these words through AOTSavedCodeAddresses.h.
