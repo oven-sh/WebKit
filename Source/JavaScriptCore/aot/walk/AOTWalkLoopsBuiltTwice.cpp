@@ -323,6 +323,8 @@ bool Walker::tryGuardObjectAtHeader(const BodyValue& read)
     if (loopCarriesValuesOfConsumerRound(versionedLoop.inputHead))
         held.appendVector(carriedValuesInFrame(frameIndex));
     BlockID specializedHeader = inputBlock(frameIndex, versionedLoop.inputHead).head;
+    if (!specializedHeader)
+        return false;
     appendHeldSteps(*this, specializedHeader, held);
     if (!canEnterGenericVersion(specializedHeader, held.span()))
         return false;
@@ -417,6 +419,8 @@ std::optional<PassedTest> Walker::tryGuardArrayAtHeader(const BodyValue& read)
     if (loopCarriesValuesOfConsumerRound(versionedLoop.inputHead))
         held.appendVector(carriedValuesInFrame(frameIndex));
     BlockID specializedHeader = inputBlock(frameIndex, versionedLoop.inputHead).head;
+    if (!specializedHeader)
+        return std::nullopt;
     appendHeldSteps(*this, specializedHeader, held);
     if (!canEnterGenericVersion(specializedHeader, held.span()))
         return std::nullopt;
