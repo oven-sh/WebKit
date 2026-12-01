@@ -979,6 +979,8 @@ static Reference answerOfTestBuiltInKnownAnswers(Walker& walker, const Draft& te
     if (!walker.isInLoop())
         return outcome ? booleanInKnownAnswers(walker, *outcome) : isAsWellAskedAgainInKnownAnswers(test, effects) ? Reference() : built;
     const Code& code = walker.code();
+    if (!code.at(built.id()).numberOfOperands())
+        return { };
     ValueID firstTaken = code.at(built.id()).operand(0);
     if (valueBehindFormsInKnownAnswers(code, referenceToRecordInKnownAnswers(code, firstTaken)) != valueBehindFormsInKnownAnswers(code, test.operand(0)))
         return { };
