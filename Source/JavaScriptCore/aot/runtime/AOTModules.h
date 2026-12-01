@@ -2075,7 +2075,6 @@ public:
     template<RequireResolver> void recordRequire(ModuleID, ModuleID referrer, bool isFromCreatedRequire = false, JSObject* staleRequirerObject = nullptr, bool isAfterLoad = false);
     JSObject* findStaleRequirerObject(ModuleID file, JSValue moduleObjectOrRequire);
     static bool isCreatedRequireFunction(JSValue);
-    void didMaterializeModuleObject(ModuleID);
     void noteExportsStoredThroughModuleObject(ModuleID, JSValue exports);
     bool findWhetherExportsVariableIsTakenOffModuleObject(ModuleID);
     void lookAtExportsOfModuleObject(ModuleID, RequireResolver);
@@ -2275,7 +2274,6 @@ private:
         bool isBeingRequired { false };
         bool isExportsVariableTakenOffModuleObject { false };
         bool isOrderOfStoreAndDeedUnknown { false };
-        bool wasModuleObjectMaterialized { false };
         StructureID idOfStructureOfModuleObjectLastLookedAt;
         bool isKeptByRequire { false };
         bool wasRequiredByHost { false };

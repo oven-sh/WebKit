@@ -6392,9 +6392,10 @@ bool Modules::findWhetherExportsVariableIsTakenOffModuleObject(ModuleID module)
     if (!moduleObject)
         return false;
     VM& vm = *m_instance.vm;
-    if (isCommonJSFile && loaded->moduleObjectBoundToExports.get() == moduleObject && !loaded->wasModuleObjectMaterialized && !isMocked(module) && data(module).hasValue() && !data(module).hasUnescapedExports()) {
+    if (isCommonJSFile && loaded->moduleObjectBoundToExports.get() == moduleObject && !isMocked(module) && data(module).hasValue() && !data(module).hasUnescapedExports()) {
         JSValue laid = moduleObject->getDirect(vm, vm.propertyNames->exports);
-        if (!laid || !laid.isCustomGetterSetter()) {
+        bool isTaken = !laid || !laid.isCustomGetterSetter();
+        if (isTaken && !data(module).hasExportsReadOffModuleObject()) {
             loaded->isExportsVariableTakenOffModuleObject = true;
             if (exportsGivenBackToCompiledCode(module) != loaded->exportsWhenVariableAndModuleObjectAgreed.get())
                 loaded->isOrderOfStoreAndDeedUnknown = true;
@@ -6402,7 +6403,8 @@ bool Modules::findWhetherExportsVariableIsTakenOffModuleObject(ModuleID module)
             loaded->structureOfModuleObjectLastLookedAt.set(*this, nullptr);
             return !loaded->isOrderOfStoreAndDeedUnknown;
         }
-        loaded->exportsWhenVariableAndModuleObjectAgreed.set(*this, exportsGivenBackToCompiledCode(module));
+        if (JSValue exports = exportsGivenBackToCompiledCode(module); !isTaken && exports != loaded->exportsWhenVariableAndModuleObjectAgreed.get())
+            loaded->exportsWhenVariableAndModuleObjectAgreed.set(*this, exports);
     }
     loaded->isExportsVariableTakenOffModuleObject = false;
     loaded->isOrderOfStoreAndDeedUnknown = false;
@@ -6410,11 +6412,6 @@ bool Modules::findWhetherExportsVariableIsTakenOffModuleObject(ModuleID module)
     loaded->idOfStructureOfModuleObjectLastLookedAt = isRemembered ? moduleObject->structureID() : StructureID();
     loaded->structureOfModuleObjectLastLookedAt.set(*this, isRemembered ? moduleObject->structure() : nullptr);
     return false;
-}
-
-void Modules::didMaterializeModuleObject(ModuleID module)
-{
-    ensureLoaded(module).wasModuleObjectMaterialized = true;
 }
 
 void Modules::noteExportsStoredThroughModuleObject(ModuleID module, JSValue exports)

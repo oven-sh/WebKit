@@ -7615,10 +7615,7 @@ JSObject* Modules::uncompiledNamespace(ModuleID external, ModulePhase phase, Nam
 JSC_DEFINE_JIT_OPERATION(operationAOTModuleBuiltinCell, JSCell*, (Instance* instance, uint32_t builtin, uint32_t module))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTModuleBuiltinCell);
-    Modules& modules = modulesOf(*instance);
-    if (BuiltinID(builtin) == Builtins::ModuleObject || BuiltinID(builtin) == Builtins::ModuleObjectExports)
-        modules.didMaterializeModuleObject(ModuleID(module));
-    OPERATION_RETURN(scope, modules.builtinCell(BuiltinID(builtin), ModuleID(module)));
+    OPERATION_RETURN(scope, modulesOf(*instance).builtinCell(BuiltinID(builtin), ModuleID(module)));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTGetModuleNamespace, JSCell*, (Instance* instance, uint32_t module, uint32_t phase))
