@@ -10888,7 +10888,7 @@ void ModuleRecord::didReplaceRecordInRegistry()
 void ModuleRecord::setIsMadeAndNotStored(bool isMadeAndNotStored)
 {
     if (std::exchange(m_isMadeAndNotStored, isMadeAndNotStored) != isMadeAndNotStored)
-        modules().didChangeFilesMadeAndNotStored(isMadeAndNotStored);
+        modules().didChangeFilesMadeAndNotStored(m_module, isMadeAndNotStored);
 }
 
 bool ModuleRecord::takeIsMadeAndNotStored()
