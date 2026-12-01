@@ -1596,7 +1596,7 @@ public:
     bool followsCopySpelledByLoop(const LinkType& target, const LinkType& source) const;
     bool holdsOnlyPlainRecords(const LinkType&) const;
     bool mayHoldAccessorUnder(LayoutID, PropertyKeyID) const;
-    bool findsPlainProperties(FunctionID constructor) const;
+    bool findsPlainProperties(FunctionID constructor, const LinkTables&) const;
     bool assignsNamesOfRecords(const LinkType& target, const LinkType& source);
     bool assignedNamesOfRecords(const LinkType& target, const LinkType& source) const;
     void noteLateFieldStore(FieldReference field) { note(Note::FieldWrittenAfterConstruction, m_firstFieldOfLayout[field.layout.index()] + field.field); }

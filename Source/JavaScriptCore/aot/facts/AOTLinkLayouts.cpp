@@ -1427,15 +1427,40 @@ bool LinkFlow::mayHoldAccessorUnder(LayoutID layout, PropertyKeyID key) const
     });
 }
 
-bool LinkFlow::findsPlainProperties(FunctionID constructor) const
+static OptionSet<LayoutChange> changesWrittenUnderInLinkLayouts(const LinkFlow& flow, const LinkTables& tables, LayoutID layout, PropertyKeyID key)
+{
+    OptionSet<LayoutChange> changes = tables.layout(layout).possibleChanges;
+    if (!changes.containsAny({ LayoutChange::IsFrozen, LayoutChange::GetsAccessor }) || flow.lostLayouts.get(layout.index()))
+        return changes;
+    std::optional<FieldReference> field = findField(flow.program, layout, key);
+    bool holdsAccessor = flow.layoutsWithKnownAccessors.get(layout.index()) && std::ranges::any_of(flow.accessorsLaidInFields, [&](const AccessorLaidInField& laid) {
+        return laid.appendedKey ? laid.field.layout == layout && laid.appendedKey == key : laid.field == field;
+    });
+    if (holdsAccessor)
+        return changes;
+    if (tables.layout(layout).isRedefinedByLiteralsAlone)
+        changes.remove(LayoutChange::GetsAccessor);
+    std::span<const PropertyKeyID> appended = tables.appendedKeysOf(layout);
+    const LinkedCell* cell = tables.findCellOfField(field.value_or(FieldReference { layout, static_cast<uint32_t>(flow.program.at(layout).fields.size() + (std::ranges::find(appended, key) - appended.begin())) }));
+    if (cell && cell->liesBesideWhatDescriptorsDefine)
+        changes.remove({ LayoutChange::IsFrozen, LayoutChange::GetsAccessor });
+    return changes;
+}
+
+bool LinkFlow::findsPlainProperties(FunctionID constructor, const LinkTables& tables) const
 {
     for (const SummaryStoreOnPrototype& listed : std::ranges::equal_range(storesBeforeInstances, constructor, { }, &SummaryStoreOnPrototype::function)) {
         if (listed.kind != SummaryStoreOnPrototype::Kind::FindsPlainProperty)
             continue;
+        if (listed.variable) {
+            if (typeAt(variable(listed.variable)).primitives & Primitive::Absent)
+                return false;
+            continue;
+        }
         auto isPlain = [&](const LinkType& holder) {
             bool isPlain = holdsOnlyPlainRecords(holder);
             forEachLayoutInType(*this, holder, [&](LayoutID layout) {
-                isPlain &= !possibleChangesOf(layout.index()).containsAny({ LayoutChange::IsFrozen, LayoutChange::GetsAccessor, LayoutChange::ChangesPrototype, LayoutChange::GetsObjectAbove }) && !mayHoldAccessorUnder(layout, listed.key);
+                isPlain &= !(possibleChangesOf(layout.index()) | changesWrittenUnderInLinkLayouts(*this, tables, layout, listed.key)).containsAny({ LayoutChange::IsFrozen, LayoutChange::GetsAccessor, LayoutChange::ChangesPrototype, LayoutChange::GetsObjectAbove }) && !mayHoldAccessorUnder(layout, listed.key);
             });
             return isPlain;
         };
@@ -10303,7 +10328,7 @@ void WriterOfLinkLayouts::writeMembers()
         if (!layout || laid.kind == Kind::ParentBeforeInstances || laid.kind == Kind::FindsPlainProperty)
             continue;
         if (std::exchange(constructor, laid.function) != laid.function)
-            findsPlainProperties = m_flow.findsPlainProperties(constructor);
+            findsPlainProperties = m_flow.findsPlainProperties(constructor, m_tables);
         if (!findsPlainProperties)
             continue;
         for (LinkedNameOnPrototype& name : std::ranges::equal_range(m_tables.namesOnPrototypes, std::pair { layout, laid.key }, { }, placeOfName))

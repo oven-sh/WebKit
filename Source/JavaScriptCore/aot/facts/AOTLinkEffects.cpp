@@ -1767,7 +1767,7 @@ void writePrototypeObjectsThatAreSettled(const LinkFlow& flow, LinkTables& table
             continue;
         const LinkedFunction& function = tables.functions[record.constructor.index()];
         layout.prototypeObjectIsSettledAheadOfEveryObject = function.prototypePropertyStaysAsMade;
-        if (!flow.findsPlainProperties(record.constructor))
+        if (!flow.findsPlainProperties(record.constructor, tables))
             continue;
         for (const SummaryStoreOnPrototype& laid : std::ranges::equal_range(flow.storesBeforeInstances, record.constructor, { }, &SummaryStoreOnPrototype::function)) {
             if (laid.kind == SummaryStoreOnPrototype::Kind::LiteralBeforeInstances)

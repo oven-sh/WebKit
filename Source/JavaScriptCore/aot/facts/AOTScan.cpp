@@ -7362,6 +7362,13 @@ void ScanOfBody::listStoresBehindMember(const StoreOfPrototypeInScan& candidate,
     MemberPath holder;
     while (placeOfStore--) {
         const BodyValue& value = values[placeOfStore];
+        if (passThroughChecks.contains(value.opcode()) && !path.isSame(memberPathOf(value.id()), path.keys.size())) {
+            VariableID checked = value.opcode() == Opcode::CheckInitialized ? variableReadThroughCasts(value.id()) : VariableID();
+            if (!checked)
+                return;
+            note(value.id(), { }, m_id, Kind::FindsPlainProperty);
+            laid.last().variable = checked;
+        }
         if (makesValueInScan.contains(value.opcode()) || inputPassThroughOpcodes.contains(value.opcode()))
             continue;
         if (value.opcode() == Opcode::PropGet) {
