@@ -5290,8 +5290,14 @@ bool Modules::isCallOfFactoryAboveItsMock(ModuleID module)
 {
     if (!m_mocks) [[likely]]
         return false;
+    BitVector running = m_modulesWithRunningFactory;
+    running.filter(m_mocks->modules);
+    BitVector candidates = m_mocks->modules;
+    candidates.exclude(m_modulesWithActiveMock);
+    candidates.exclude(m_modulesWithPendingMock);
+    candidates.merge(running);
     std::optional<BitVector> reached;
-    for (size_t index : m_mocks->modules) {
+    for (size_t index : candidates) {
         ModuleID mocked(index);
         ModuleID file = fileOf(mocked);
         auto isRequestedByFactory = [&] {
@@ -5304,7 +5310,8 @@ bool Modules::isCallOfFactoryAboveItsMock(ModuleID module)
             continue;
         if (!reached)
             reached = staticImportClosure(module, MockTraversal::Stop);
-        if (reached->get(index) || reached->get(file.index()))
+        std::optional<ModuleID> facade = m_table.facadeOf(mocked);
+        if (reached->get(index) || reached->get(file.index()) || (facade && isMocked(*facade) && reached->get(facade->index())))
             return true;
     }
     return false;
