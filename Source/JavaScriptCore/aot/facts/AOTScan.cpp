@@ -10073,6 +10073,7 @@ void ScanOfBody::nameKeysOfDefinitionsByMaps()
         eachKeyIsNamedOnceOnEveryWay &= std::ranges::adjacent_find(keysNamedInMap) == keysNamedInMap.end();
         bool isFirst = true;
         bool eachEntryLaysAccessorAsWritten = true;
+        bool someEntryMayRunCode = false;
         uint32_t valueWhereNoneIsInSight = m_summary.accesses[definition.access].value;
         auto nameKey = [&](PropertyKeyID key, ValueID descriptor, uint32_t placeWhereMapTakesEntry, ValueID computedKey = { }) {
             uint32_t keyNode = computedKey ? oneNodeFor(listOf(computedKey)) : noSummaryNode;
@@ -10105,9 +10106,13 @@ void ScanOfBody::nameKeysOfDefinitionsByMaps()
             access.descriptorFromElsewhere = noSummaryNode;
             isFirst = false;
             eachEntryLaysAccessorAsWritten &= key && descriptor;
+            someEntryMayRunCode |= !descriptor;
             if (!descriptor)
                 return;
-            nameAccessorWrittenInDescriptor(placeOfAccess, m_roots[descriptor.index()], definition.position, placeOfChange, placeWhereMapTakesEntry);
+            uint32_t entry = m_roots[descriptor.index()];
+            nameAccessorWrittenInDescriptor(placeOfAccess, entry, definition.position, placeOfChange, placeWhereMapTakesEntry);
+            bool isConstant = definitionOf(entry) && definitionOf(entry).opcode() == Opcode::Data && m_blocks[entry] == m_blocks[root] && leavesOnlyAt(entry, placeWhereMapTakesEntry) && !(m_uses[entry] & (isAccessedBesideNamedStores | hasSecondName));
+            someEntryMayRunCode |= !isConstant && !m_summary.changes[placeOfChange].isEntryWrittenInMap;
             m_summary.changes[placeOfChange].laysAccessorAsWritten = m_summary.accesses[placeOfAccess].laysAccessorAsWritten;
             if (!eachKeyIsNamedOnceOnEveryWay && m_summary.changes[placeOfChange].descriptorIsInSight) {
                 SummaryChange& read = m_summary.changes[placeOfChange];
@@ -10149,6 +10154,8 @@ void ScanOfBody::nameKeysOfDefinitionsByMaps()
         }
         if (!eachEntryLaysAccessorAsWritten) {
             escapeBehindSinks(definition.map);
+            if (someEntryMayRunCode && (m_uses[root] & hasSecondName))
+                addEdge(m_summary.changes[definition.change].subject, 0);
             continue;
         }
         if (made.opcode() == Opcode::NewObject || !leavesOnlyAt(root, definition.position))
