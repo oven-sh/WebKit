@@ -6838,7 +6838,9 @@ FlowNodeID LinkFlow::appendedField(LayoutID layout, PropertyKeyID key)
         return node;
     });
     if (isNew) {
-        extraPropertyStoreNode(layout);
+        FlowNodeID unnamed = extraPropertyStoreNode(layout);
+        if (nameClassOf(key) == NameClass::Proto)
+            addEdge(appended, unnamed);
         if (m_layoutsWithJoinedProperties.get(layout.index()))
             addEdge(appended, joinedExtraProperties(layout));
         bool isLost = lostLayouts.get(layout.index());

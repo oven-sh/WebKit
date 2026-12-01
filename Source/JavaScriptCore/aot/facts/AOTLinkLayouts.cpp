@@ -1906,7 +1906,7 @@ void LinkFlow::changeObserved(const FlowObserver& observer, const LinkType& now)
                 if (!value.key)
                     watch(value.node);
             }
-            if (namesAppendedFields && program.at(layout).kind == LayoutKind::Record)
+            if ((namesAppendedFields || !record.definesWhatItCopies) && program.at(layout).kind == LayoutKind::Record)
                 watch(extraPropertyStoreNode(layout));
         });
     }
