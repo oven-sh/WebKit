@@ -5064,7 +5064,7 @@ void ScanOfBody::convertToPrimitive(ValueID site, ListInScan list)
 void ScanOfBody::convertOperandOfEquality(const BodyValue& value, uint32_t operandIndex, ListInScan list)
 {
     ListInScan other = listOf(value.operand(1 - operandIndex));
-    if (isAlwaysPrimitive(list) || list == other)
+    if (isAlwaysPrimitive(list) || (list == other && m_roots[value.operand(0).index()] == m_roots[value.operand(1).index()]))
         return;
     uint32_t index = static_cast<uint32_t>(m_equalities.size());
     m_equalities.append(EqualityInScan { value.id(), list, other });
