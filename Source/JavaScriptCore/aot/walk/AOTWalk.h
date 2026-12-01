@@ -4545,6 +4545,7 @@ private:
             ValueID isFromZeroUp;
             ValueID isBelow;
             ValueID remainder;
+            Reference boundBuiltInFront;
         };
         Vector<SecondCounterGuard, 1> secondCounterGuards { };
         ValueID secondCounterTest { };

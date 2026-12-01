@@ -10234,7 +10234,10 @@ bool Walker::handTurnOverWhereLesserBoundIsReached(const BodyTerminator& termina
     m_code.setLoopMarks(handsOver, isInLoop(), false);
     m_code.closeEdge(EdgeID(firstEdge + 1), handsOver, { });
     m_block = handsOver;
-    if (Reference bound = m_versionedLoops.last().boundBesideLesserBound) {
+    Reference bound = m_versionedLoops.last().boundBesideLesserBound;
+    if (!bound)
+        bound = buildRoomOfViewBesideAddend(*this, m_versionedLoops.last().viewWhoseLengthIsBound, { }, m_origin);
+    if (bound) {
         BodyValue relation = currentBodyIndex().value(terminator.as<TerminatorKind::Branch>().conditionOperand());
         Reference goesOn = buildIntegerOperator(*this, relation.opcode(), referenceOf(relation.operand(0)), bound, m_origin);
         if (goesOn && goesOn.isValue() && !isUnreachable()) {
