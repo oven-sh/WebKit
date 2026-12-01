@@ -2240,6 +2240,8 @@ void Walker::walkIterationAsWritten(BlockID start, const BodyValue& read)
     BodyBlock block = index.block(index.blockOf(read.id()));
     LoopOverMethodCall found = *findLoopOverCall(index, read);
     BlockID head = index.loop(found.loop).head;
+    if (!m_liveness.isComputedFor(index))
+        m_liveness.compute(index);
     Vector<BlockID, 8> region = collectRegionOfIteration(index, m_liveness, head, found.loop, found.open);
     Vector<ValueID, 4> readAfterRegion;
     findReadsAfterRegion(region.span(), index.block(head).firstParameter(), readAfterRegion);
