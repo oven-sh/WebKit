@@ -1070,6 +1070,7 @@ private:
     static constexpr uint8_t isFollowedWhileMade = 1 << 2;
     static constexpr uint8_t isSeenFromOutside = 1 << 3;
     static constexpr uint8_t isAccessedByName = 1 << 4;
+    static constexpr uint16_t leavesAtEndOfBlock = 1 << 15;
     static constexpr uint16_t isLaidAccessorsUnderNames = 1 << 7;
     static constexpr uint16_t isAccessedBesideNamedStoresAndAccessors = 1 << 8;
     static constexpr uint16_t isDefinedUnderComputedKeys = 1 << 10;
@@ -1360,6 +1361,7 @@ private:
             noteLeavingOfObjectBeingMade(root, way);
     }
     void noteLeavingOfObjectBeingMade(uint32_t root, WayOfLeavingInScan);
+    bool leavesOnlyAt(uint32_t root, uint32_t position) const { return m_firstLeft[root] == position && m_lastLeft[root] == position && !(m_uses[root] & leavesAtEndOfBlock); }
     bool waitsForTest(ValueID);
     bool staysUnseenInVariable(const BodyValue& store, ValueID stored);
     bool staysUnseenInHalf(const BodyValue& closure, ValueID captured);
@@ -7740,8 +7742,10 @@ ALWAYS_INLINE const uint32_t* ScanOfBody::readTerminator(const BodyTerminator& t
         };
         static_assert(everyOperandUseIsInExactlyOneOf({ OperandUse::Inspects, OperandUse::Returns, OperandUse::Retains, usesThatFlowNowhereFromTerminator }));
         OperandUses uses = operandUsesOf(kind, operandIndex);
-        if (uses != OperandUses { OperandUse::Inspects })
+        if (uses != OperandUses { OperandUse::Inspects }) {
             noteLeaving(operand, kind == TerminatorKind::Return && !m_function->isCoroutine() ? WayOfLeavingInScan::IsReturned : WayOfLeavingInScan::IsSeenFromOutside);
+            m_uses[m_roots[operand.index()]] |= leavesAtEndOfBlock;
+        }
         if (uses.contains(OperandUse::Returns))
             returnValue(operand, block);
         if (uses.contains(OperandUse::Retains)) {
@@ -9169,6 +9173,8 @@ void ScanOfBody::followObjectsMadeToBePrototypes()
             return !m_stores[store].isDefinition && (m_stores[store].block != m_stores[candidate.store].block || m_stores[store].site.index() < position);
         });
         ListInScan known = listOfNode(resultOfRead(standsForObject));
+        if (m_uses[root] & leavesAtEndOfBlock)
+            addEdge(0, m_atoms[known.first]);
         for (StoreInScan& store : m_stores) {
             if (store.root != root)
                 continue;
@@ -9519,10 +9525,10 @@ void ScanOfBody::layDescriptorsInSight()
                 m_summary.accesses[definition.access].laysTextNumberOrBooleanThatIsWritten = isTextNumberOrBoolean;
         }
         bool valueIsInSight = definition.access != DefinitionByDescriptorInScan::noDefinitionUnderName && !isAccessor && std::ranges::count(held, valueKey, &Held::key) == 1 && isEnumerable && isConfigurable && isWritable
-            && m_firstLeft[root] == definition.position && m_lastLeft[root] == definition.position;
+            && leavesOnlyAt(root, definition.position);
         bool definitionBringsValue = valueIsInSight;
         bool leavesAccessorToLink = isAccessor && !isRefused && definition.access != DefinitionByDescriptorInScan::noDefinitionUnderName && m_summary.changes[definition.change].key && isEnumerable && isConfigurable
-            && m_firstLeft[root] == definition.position && m_lastLeft[root] == definition.position && std::ranges::all_of(held, [&](const Held& member) {
+            && leavesOnlyAt(root, definition.position) && std::ranges::all_of(held, [&](const Held& member) {
                    return (member.key != get && member.key != set) || canDeferAccessorHalfToLink(member.list);
                });
         m_summary.changes[definition.change].accessorEscapesOnlyThroughLink = leavesAccessorToLink;
@@ -9662,7 +9668,7 @@ void ScanOfBody::removeWrittenAccessor(uint32_t access)
 
 void ScanOfBody::nameAccessorWrittenInDescriptor(uint32_t access, uint32_t root, uint32_t position, uint32_t changeOfEntryInMap, uint32_t placeWhereMapTakesEntry)
 {
-    bool hasLeftIntoMapAlone = changeOfEntryInMap != changeOfNoMap && m_firstLeft[root] == placeWhereMapTakesEntry && m_lastLeft[root] == placeWhereMapTakesEntry && !(m_uses[root] & hasSecondName);
+    bool hasLeftIntoMapAlone = changeOfEntryInMap != changeOfNoMap && leavesOnlyAt(root, placeWhereMapTakesEntry) && !(m_uses[root] & hasSecondName);
     if (changeOfEntryInMap != changeOfNoMap && !hasLeftIntoMapAlone)
         return;
     BodyValue made = definitionOf(root);
@@ -10145,7 +10151,7 @@ void ScanOfBody::nameKeysOfDefinitionsByMaps()
             escapeBehindSinks(definition.map);
             continue;
         }
-        if (made.opcode() == Opcode::NewObject || m_firstLeft[root] != definition.position || m_lastLeft[root] != definition.position)
+        if (made.opcode() == Opcode::NewObject || !leavesOnlyAt(root, definition.position))
             continue;
         for (uint32_t index : storesInto(root)) {
             if (m_stores[index].site.index() < definition.position)
