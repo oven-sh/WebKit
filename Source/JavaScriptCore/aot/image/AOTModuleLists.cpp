@@ -637,6 +637,7 @@ static ModuleData createRecordForModuleLists(const TableInputs& inputs, const An
         { isEntered && entry.bodyFunction() && entryOfModuleBodyLeadsToStart(inputs, module.body), Flag::EvaluatesItself },
         { hasValue, Flag::HasValue },
         { isBundlerHelper, Flag::IsLibraryCodeWithFilePath },
+        { module.kind == ModuleKind::SourceText && module.typeAttribute && !isOfLibrary, Flag::HasTypeInPath },
         { isOfLibrary, Flag::IsOfLibrary },
     };
     for (auto [holds, flag] : flags) {

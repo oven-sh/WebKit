@@ -4569,7 +4569,12 @@ JSObject* Modules::importMeta(ModuleID module)
     LoadedModule& loaded = ensureLoaded(module);
     if (loaded.importMeta)
         return loaded.importMeta;
-    JSObject* meta = createImportMeta(pathString(module));
+    JSString* path = pathString(module);
+    if (data(module).hasTypeInPath()) [[unlikely]] {
+        String pathWithType = m_table.fullPath(module);
+        path = jsString(*m_instance.vm, pathWithType.left(pathWithType.reverseFind('?')));
+    }
+    JSObject* meta = createImportMeta(path);
     RETURN_IF_EXCEPTION(scope, nullptr);
     loaded.importMeta.set(*this, meta);
     return meta;
