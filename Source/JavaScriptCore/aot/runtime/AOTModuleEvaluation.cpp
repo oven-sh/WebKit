@@ -1418,9 +1418,32 @@ bool Modules::importsEagerlyEvaluatingModule(ModuleID root) const
     forEachEvaluatingCommonJSModule([&](ModuleID file) {
         running.append(file);
     });
-    return !running.isEmpty() && anyImportedModule(root, EvaluatedModules::Visit, [&](ModuleID module) {
-        return running.contains(fileOf(module));
-    });
+    if (running.isEmpty())
+        return false;
+    if (m_filesNotImportedByKnownModules != running) {
+        m_filesNotImportedByKnownModules = running;
+        m_modulesThatImportNoRunningFile.clearAll();
+    }
+    BitVector& known = m_modulesThatImportNoRunningFile;
+    known.ensureSize(m_table.size());
+    if (known.quickSet(root.index()))
+        return false;
+    Vector<uint32_t, 32> found { root.index() };
+    for (size_t index = 0; index < found.size(); ++index) {
+        ModuleID module(found[index]);
+        if (running.contains(fileOf(module))) {
+            for (uint32_t visited : found)
+                known.quickClear(visited);
+            return true;
+        }
+        if (!data(module).isESModuleOfProgram())
+            continue;
+        for (const ModuleRequestData& request : m_table.requests(module)) {
+            if (!request.isRequire && !request.isHoisted && !known.quickSet(request.target()))
+                found.append(request.target());
+        }
+    }
+    return false;
 }
 
 bool Modules::importsEvaluatingCommonJSModule(ModuleID root) const
