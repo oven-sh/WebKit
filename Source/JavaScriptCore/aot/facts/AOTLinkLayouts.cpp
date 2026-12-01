@@ -403,6 +403,10 @@ static void observeDeletionInLinkLayouts(LinkFlow& flow, const ObservedChangeInL
     addChangesToLayoutsNamedInLinkLayouts(flow, change.subject, changesMadeByInLinkLayouts(SummaryChange::Kind::Deletes));
     forEachLayoutInType(flow, change.subject, [&](LayoutID layout) {
         flow.noteDeletion(layout, change.key);
+        if (change.key && findField(flow.program, layout, change.key))
+            return;
+        for (FlowNodeID lost : { flow.lostLateNameNode(layout), flow.lostLateNameNode(layout, change.key) })
+            flow.arrive(lost, flow.fromTypeID(TypeTable::undefined));
     });
 
     for (FlowNodeID emptied : nodesStoredUnderInLinkLayouts(flow, change.subject, change.key, LinkFlow::Lays::Assigns)) {
@@ -3468,6 +3472,25 @@ FlowNodeID LinkFlow::lostNameNode(LayoutID layout)
         if (possibleChanges[layout.index()].contains(LayoutChange::LosesProperty))
             arrive(node, fromTypeID(TypeTable::undefined));
         return node;
+    });
+}
+
+FlowNodeID LinkFlow::lostLateNameNode(LayoutID layout)
+{
+    return nodeAskedOnceByLane(MadeOnDemand::LostLateName, layout.index(), [&]() -> FlowNodeID {
+        return FlowNodeID(m_lostLateNameNodes.ensure(layout.index(), [&] {
+            return makeNode().index();
+        }).iterator->value);
+    });
+}
+
+FlowNodeID LinkFlow::lostLateNameNode(LayoutID layout, PropertyKeyID deleted)
+{
+    uint64_t words = static_cast<uint64_t>(layout.index()) << 32 | deleted.bits();
+    return nodeAskedOnceByLane(MadeOnDemand::LateNameLostUnder, words, [&]() -> FlowNodeID {
+        return FlowNodeID(m_lostLateNameNodesByKey.ensure(words, [&] {
+            return makeNode().index();
+        }).iterator->value);
     });
 }
 
