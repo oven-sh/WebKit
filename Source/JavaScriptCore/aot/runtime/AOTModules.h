@@ -1889,29 +1889,7 @@ public:
     bool isAskedForBehindLoadInFlight(ModuleID moduleOrFacade);
     void recaptureExports(ModuleID);
     void takeExportsAnew(ModuleID moduleOrFacade);
-    void didChangeFilesMadeAndNotStored(ModuleID moduleOrFacade, bool hasOneMore)
-    {
-        m_filesMadeAndNotStored += hasOneMore ? 1 : -1;
-        if (hasOneMore)
-            didChangeWhetherFileIsStored(moduleOrFacade);
-    }
-    struct WalkedRequest {
-        ModuleID importer;
-        uint32_t place;
-        uint32_t next;
-        uint32_t nextToWalkAgain;
-        bool isToWalkAgain;
-    };
-    struct ListsOfWalk {
-        uint32_t walk { 0 };
-        uint32_t firstRequest { 0 };
-        uint32_t firstToWalkAgain { 0 };
-        bool isWalked { false };
-    };
-    ListsOfWalk& listsOfWalk(ModuleID);
-    void didChangeWhetherFileIsStored(ModuleID moduleOrFacade);
-    void forgetImportersWalkedForFiles();
-    bool findFilesBelowImportersNotRun(ModuleID root, Vector<ModuleID, 16>& files);
+    void didChangeFilesMadeAndNotStored(bool hasOneMore) { m_filesMadeAndNotStored += hasOneMore ? 1 : -1; }
     bool isFileYetToBeEvaluated(ModuleID moduleOrFacade) const { return isCommonJSModuleOrFacade(moduleOrFacade) && (status(moduleOrFacade) != ModuleStatus::Evaluated || facadeYetToBeEvaluated(moduleOrFacade)); }
     bool isFailedFile(ModuleID moduleOrFacade) const { return isCommonJSModuleOrFacade(moduleOrFacade) && status(fileOf(moduleOrFacade)) == ModuleStatus::Failed; }
     std::optional<ModuleID> facadeYetToBeEvaluated(ModuleID file) const;
@@ -3923,11 +3901,6 @@ private:
     BitVector m_modulesWithoutTestFile;
     uint32_t m_loaderStepCount { 0 };
     uint32_t m_filesMadeAndNotStored { 0 };
-    uint32_t m_momentOfWalkForFiles { 0 };
-    uint32_t m_numberOfWalk { 1 };
-    bool m_hasWalkedImporters { false };
-    Vector<ListsOfWalk> m_listsOfWalk;
-    Vector<WalkedRequest> m_walkedRequests;
     HashMap<ModuleID, uint64_t> m_loadsThatHoldModules;
     uint64_t m_numberOfNextLoadToGoThrough { 0 };
     void goThroughLoadsOfEarlierJobs(uint64_t endNumber);

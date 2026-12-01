@@ -1859,110 +1859,13 @@ auto Modules::filesInOrderOfSynchronousLoad(ModuleID root, const Vector<uint32_t
     return inOrder;
 }
 
-void Modules::forgetImportersWalkedForFiles()
-{
-    if (!m_hasWalkedImporters) [[likely]]
-        return;
-    m_hasWalkedImporters = false;
-    ++m_numberOfWalk;
-    m_walkedRequests.shrink(0);
-}
-
-Modules::ListsOfWalk& Modules::listsOfWalk(ModuleID module)
-{
-    ListsOfWalk& lists = m_listsOfWalk[module.index()];
-    if (lists.walk != m_numberOfWalk)
-        lists = { m_numberOfWalk, 0, 0, false };
-    return lists;
-}
-
-void Modules::didChangeWhetherFileIsStored(ModuleID moduleOrFacade)
-{
-    if (!m_hasWalkedImporters) [[likely]]
-        return;
-    Vector<ModuleID, 16> changed { fileOf(moduleOrFacade) };
-    while (!changed.isEmpty()) {
-        for (uint32_t number = listsOfWalk(changed.takeLast()).firstRequest; number; number = m_walkedRequests[number - 1].next) {
-            WalkedRequest& request = m_walkedRequests[number - 1];
-            if (request.isToWalkAgain)
-                continue;
-            ListsOfWalk& lists = listsOfWalk(request.importer);
-            if (!lists.firstToWalkAgain)
-                changed.append(request.importer);
-            request.isToWalkAgain = true;
-            request.nextToWalkAgain = std::exchange(lists.firstToWalkAgain, number);
-        }
-    }
-}
-
-bool Modules::findFilesBelowImportersNotRun(ModuleID root, Vector<ModuleID, 16>& files)
-{
-    if (m_listsOfWalk.size() < m_table.size()) [[unlikely]]
-        m_listsOfWalk.grow(m_table.size());
-    m_hasWalkedImporters = true;
-    bool comesToMock = false;
-    Vector<ModuleID, 16> importers { root };
-    for (size_t next = 0; next < importers.size(); ++next) {
-        ModuleID importer = importers[next];
-        std::span<const ModuleRequestData> requests = m_table.requests(importer);
-        ListsOfWalk& lists = listsOfWalk(importer);
-        bool isFirstWalk = !std::exchange(lists.isWalked, true);
-        Vector<uint32_t, 16> places;
-        for (uint32_t number = std::exchange(lists.firstToWalkAgain, 0); number; number = m_walkedRequests[number - 1].nextToWalkAgain) {
-            m_walkedRequests[number - 1].isToWalkAgain = false;
-            places.append(m_walkedRequests[number - 1].place);
-        }
-        if (places.size() > 1)
-            std::ranges::sort(places);
-        size_t count = isFirstWalk ? requests.size() : places.size();
-        for (size_t index = 0; index < count; ++index) {
-            uint32_t place = isFirstWalk ? static_cast<uint32_t>(index) : places[index];
-            const ModuleRequestData& request = requests[place];
-            if (request.isRequire || request.isDeferred)
-                continue;
-            ModuleID target = request.targetModule();
-            bool isFile = isCommonJSModuleOrFacade(target);
-            if (!isFile && (data(target).kind != ModuleKind::SourceText || status(target) > ModuleStatus::Linked))
-                continue;
-            ModuleID walked = isFile ? fileOf(target) : target;
-            if (isMocked(walked)) {
-                comesToMock = true;
-                continue;
-            }
-            ListsOfWalk& listsOfWalked = listsOfWalk(walked);
-            if (isFirstWalk) {
-                m_walkedRequests.append({ importer, place, listsOfWalked.firstRequest, 0, false });
-                listsOfWalked.firstRequest = m_walkedRequests.size();
-            }
-            if (isFile)
-                files.append(target);
-            else if (!listsOfWalked.isWalked || listsOfWalked.firstToWalkAgain)
-                importers.append(target);
-        }
-    }
-    return !comesToMock;
-}
-
 void Modules::recaptureFilesNotStoredByLoads(ModuleID root)
 {
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
-    bool someLoadHasFilesNotStored = false;
-    for (EagerLoad* load = m_innermostEagerLoad; load; load = load->outer)
-        someLoadHasFilesNotStored |= !load->filesNotStored.isEmpty() && !load->transferredModule;
-    if (!m_filesMadeAndNotStored && !someLoadHasFilesNotStored) [[likely]]
-        return;
-    if (std::exchange(m_momentOfWalkForFiles, m_momentOfModuleReset) != m_momentOfModuleReset)
-        forgetImportersWalkedForFiles();
-
-    Vector<ModuleID, 16> files;
-    bool keepsWalk = findFilesBelowImportersNotRun(root, files);
-    auto didTakeExports = makeScopeExit([&] {
-        if (!keepsWalk || m_instance.vm->exceptionForInspection()) [[unlikely]]
-            forgetImportersWalkedForFiles();
-    });
-
-    for (size_t index = 0; m_filesMadeAndNotStored && index < files.size(); ++index) {
-        ModuleID target = files[index];
+    for (const ModuleRequestData& request : m_filesMadeAndNotStored ? m_table.requests(root) : std::span<const ModuleRequestData> { }) {
+        ModuleID target = request.targetModule();
+        if (request.isRequire || request.isDeferred || !isCommonJSModuleOrFacade(target) || isMocked(fileOf(target)))
+            continue;
         bool isMadeAndNotStored = false;
         for (ModuleID made : { target, fileOf(target) }) {
             ModuleRecord* record = recordIfExists(made);
@@ -1976,16 +1879,16 @@ void Modules::recaptureFilesNotStoredByLoads(ModuleID root)
     for (EagerLoad* load = m_innermostEagerLoad; load; load = load->outer) {
         if (load->filesNotStored.isEmpty() || load->transferredModule)
             continue;
-        for (ModuleID target : files) {
-            ModuleID file = fileOf(target);
-            if (isMocked(file) || (load->moduleOrFacade && fileOf(*load->moduleOrFacade) == file))
+        for (const ModuleRequestData& request : m_table.requests(root)) {
+            ModuleID file = fileOf(request.targetModule());
+            if (request.isRequire || request.isDeferred || isMocked(file) || (load->moduleOrFacade && fileOf(*load->moduleOrFacade) == file))
                 continue;
             bool isNotStored = load->filesNotStored.removeFirstMatching([&](const EagerLoad::FileNotStored& candidate) {
                 return candidate.file == file;
             });
             if (!isNotStored)
                 continue;
-            takeExportsAnew(target);
+            takeExportsAnew(request.targetModule());
             RETURN_IF_EXCEPTION(scope, void());
         }
     }
@@ -2159,7 +2062,6 @@ bool Modules::evaluateImportedCommonJSModules(ModuleID root, EagerLoadJobPolicy 
                 return earlier.storeStep <= file.creationStep;
             });
             eagerLoad.filesNotStored.append({ fileOf(requests[index].targetModule()), file.storeStep });
-            didChangeWhetherFileIsStored(requests[index].targetModule());
         }
         const ModuleRequestData& request = requests[index];
         if (request.isHoisted && m_storedStatuses[request.target()] == static_cast<uint8_t>(StoredModuleStatus::Evaluated) && !activeMock(request.targetModule()))
@@ -2189,8 +2091,6 @@ bool Modules::evaluateImportedCommonJSModules(ModuleID root, EagerLoadJobPolicy 
         didRunFile |= statusAtStart != ModuleStatus::Failed;
         size_t numberOfJobs = queuedJobCount(jobs);
         bool hadQueuedTicks = hasQueuedTicks();
-        if (eagerLoad.moduleOrFacade)
-            didChangeWhetherFileIsStored(*eagerLoad.moduleOrFacade);
         eagerLoad.moduleOrFacade = imported;
         eagerLoad.jobCountBeforeModule = numberOfJobs;
         if (!isOriginalDue) [[likely]] {
