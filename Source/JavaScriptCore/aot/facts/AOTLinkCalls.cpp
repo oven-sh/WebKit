@@ -3551,7 +3551,7 @@ void CallInLinkCalls::flowReturnsOf(FunctionID callee, const Passed& passed)
     }
 }
 
-static bool bodyOnlyNamesParameterInLinkCalls(const LinkFlow& flow, FunctionID callee, uint32_t parameter)
+static bool bodyOnlyNamesParameterInLinkCalls(const LinkFlow& flow, FunctionID callee, uint32_t parameter, bool& siteLaysMore)
 {
     const BodyIndex* index = bodiesLookedAt(flow.looks).find(callee);
     ValueID passed(parameter);
@@ -3563,20 +3563,27 @@ static bool bodyOnlyNamesParameterInLinkCalls(const LinkFlow& flow, FunctionID c
     const ThinSummary& summary = flow.summaries.at(callee);
     if (summary.has(SummaryTrait::UsesArguments) || summary.has(SummaryTrait::HasDirectEval) || flow.program.at(callee).isCoroutine())
         return false;
+    bool names = false;
     for (const SummaryChange& change : summary.changes) {
         if (change.site != site)
             continue;
-        return change.kind == SummaryChange::Kind::DefinesByDescriptor && change.descriptorLaysNoAccessor && change.key
+        bool laysName = change.kind == SummaryChange::Kind::DefinesByDescriptor && change.descriptorLaysNoAccessor && change.key
             && summary.nodes[change.subject] == SummaryNode { SummaryNode::Kind::Parameter, parameter, 0 }
             && (change.key == flow.program.keyOf(BuiltinNames::name) || change.key == flow.program.keyOf(BuiltinNames::length));
+        if (!laysName) {
+            siteLaysMore = names;
+            break;
+        }
+        names = true;
     }
-    return false;
+    return names;
 }
 
 void CallInLinkCalls::passOn(const Values& values, FunctionID callee, uint32_t parameter)
 {
     FlowNodeID to = m_flow.parameter(callee, parameter);
-    if (!bodyOnlyNamesParameterInLinkCalls(m_flow, callee, parameter)) {
+    bool siteLaysMore = false;
+    if (!bodyOnlyNamesParameterInLinkCalls(m_flow, callee, parameter, siteLaysMore)) {
         flowInto(values, to);
         return;
     }
@@ -3585,6 +3592,8 @@ void CallInLinkCalls::passOn(const Values& values, FunctionID callee, uint32_t p
             m_flow.addEdge(source.node, to, source.passes);
         else
             m_flow.observe(source.node, FlowObserver { FlowObserver::Kind::PassedToBeNamed, callee, parameter });
+        if (siteLaysMore && !source.passes)
+            m_flow.addEdge(source.node, m_flow.unseen(), TypeTable::function);
     }
     flowInto(valuesOf(values.made), to);
 }
