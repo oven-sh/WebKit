@@ -13,6 +13,7 @@
 #include "JSBigInt.h"
 #include "JSCJSValue.h"
 #include "MarkedBlock.h"
+#include "NativeFunction.h"
 
 namespace JSC {
 
@@ -52,6 +53,9 @@ ALWAYS_INLINE bool mayRejectOrInterceptWrites(JSArray* array)
         return hasSlowPutArrayStorage(type) || array->butterfly()->arrayStorage()->m_sparseMap;
     return isCopyOnWrite(array->indexingMode()) && array->hasFrozenElementsInPlace();
 }
+
+bool movesElementsWholeBeforeTermination(Instance&, TaggedNativeFunction, JSValue receiver, JSValue first, JSValue second);
+JSC_DECLARE_HOST_FUNCTION(hostFunctionAOTMoveElementsWhole);
 
 void prepareFinalObjectAllocation(Instance*, InlineAllocation, Structure*);
 

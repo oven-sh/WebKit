@@ -187,6 +187,22 @@ static void pushManyWithinCapacity(StubAssembler& jit, const CallRegisters& regi
     isLeftToHostFunction.link(&jit);
 }
 
+static void callHostFunctionWithAnyCountAndReturn(StubAssembler& jit, const CallRegisters& registers)
+{
+    const GPRReg executable = registers.scratch;
+    const GPRReg function = registers.word;
+    const Address realm(calleeGPR, JSCallee::offsetOfScopeChain());
+    const Address nativeFunction(executable, NativeExecutable::offsetOfNativeFunctionFor(CodeSpecializationKind::CodeForCall));
+    JumpList movesElements;
+    jit.loadPtr(nativeFunction, function);
+    movesElements.append(jit.branchPtr(CCallHelpers::Equal, function, Address(instanceGPR, AOT_INSTANCE_OFFSET(stubs.arrayUnshift))));
+    movesElements.append(jit.branchPtr(CCallHelpers::Equal, function, Address(instanceGPR, AOT_INSTANCE_OFFSET(stubs.arraySplice))));
+    callNativeFunctionAndReturn(jit, CodeSpecializationKind::CodeForCall, registers.word, realm, nativeFunction);
+
+    movesElements.link(&jit);
+    callNativeFunctionAndReturn(jit, CodeSpecializationKind::CodeForCall, registers.word, realm, Address(instanceGPR, AOT_INSTANCE_OFFSET(stubs.moveElementsWhole)));
+}
+
 void generateCallHostFunction(StubAssembler& jit)
 {
     const unsigned count = jit.key().count();
@@ -207,6 +223,8 @@ void generateCallHostFunction(StubAssembler& jit)
     hasNoBoxedCall.link(&jit);
     jit.emitFunctionPrologue();
     emitHostCallFrame(jit, { calleeGPR, thisGPR, count, std::nullopt });
+    if (count > BoxedCallEntry::maxArgumentCount)
+        return callHostFunctionWithAnyCountAndReturn(jit, registers);
     callNativeFunctionAndReturn(jit, CodeSpecializationKind::CodeForCall, registers.word, Address(calleeGPR, JSCallee::offsetOfScopeChain()), nativeFunction);
 }
 
@@ -299,8 +317,6 @@ void generateCallHostFunctionWithCount(StubAssembler& jit)
 {
     const CallRegisters registers = CallRegisters::allocate(jit);
     const GPRReg count = jit.clobberOperand(0);
-    const GPRReg executable = registers.scratch;
-    const Address nativeFunction(executable, NativeExecutable::offsetOfNativeFunctionFor(CodeSpecializationKind::CodeForCall));
     JumpList doesNotFitOnStack;
 
     Jump fitsInRegisters = jit.branch32(CCallHelpers::BelowOrEqual, count, TrustedImm32(numberOfArgumentGPRs));
@@ -309,8 +325,8 @@ void generateCallHostFunctionWithCount(StubAssembler& jit)
 
     jit.emitFunctionPrologue();
     emitHostCallFrameOfCallWithCount(jit, calleeGPR, thisGPR, count, doesNotFitOnStack);
-    emitLoadExecutable(jit, executable);
-    callNativeFunctionAndReturn(jit, CodeSpecializationKind::CodeForCall, registers.word, Address(calleeGPR, JSCallee::offsetOfScopeChain()), nativeFunction);
+    emitLoadExecutable(jit, registers.scratch);
+    callHostFunctionWithAnyCountAndReturn(jit, registers);
 
     doesNotFitOnStack.link(&jit);
     jit.emitFunctionEpilogue();

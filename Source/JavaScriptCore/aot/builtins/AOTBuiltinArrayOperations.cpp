@@ -1223,22 +1223,85 @@ static bool tryUnshiftItemFast(VM& vm, JSArray* array, JSValue item)
     return true;
 }
 
+static bool movesElementsWithoutCode(JSArray* array)
+{
+    return !mayRejectOrInterceptWrites(array) && !array->structure()->holesMustForwardToPrototype(array);
+}
+
+static bool movesElementsInOneStep(JSArray* array)
+{
+    return !hasAnyArrayStorage(array->indexingType()) || !array->butterfly()->arrayStorage()->hasHoles();
+}
+
+static JSValue unshiftInSteps(JSGlobalObject* globalObject, VM& vm, JSArray* array, std::span<const EncodedJSValue> items)
+{
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    uint64_t length = array->length();
+    unshift(globalObject, array, 0, 0, items.size(), length);
+    RETURN_IF_EXCEPTION(scope, { });
+    for (unsigned index = 0; index < items.size(); ++index) {
+        array->putByIndexInline(globalObject, index, JSValue::decode(items[index]), true);
+        RETURN_IF_EXCEPTION(scope, { });
+    }
+    setLength(globalObject, vm, array, length + items.size());
+    RETURN_IF_EXCEPTION(scope, { });
+    return jsNumber(length + items.size());
+}
+
+static JSValue unshiftItems(JSGlobalObject* globalObject, VM& vm, JSArray* array, std::span<const EncodedJSValue> items)
+{
+    if (!movesElementsInOneStep(array)) [[unlikely]]
+        return unshiftInSteps(globalObject, vm, array, items);
+    DeferTermination deferTermination(vm);
+    return unshiftInSteps(globalObject, vm, array, items);
+}
+
+static EncodedJSValue unshiftSeveral(Instance* instance, JSArray* array, std::span<const EncodedJSValue> items)
+{
+    JSGlobalObject* globalObject = instance->globalObject;
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    if (!movesElementsWithoutCode(array)) [[unlikely]] {
+        MarkedArgumentBuffer arguments;
+        for (EncodedJSValue item : items)
+            arguments.append(JSValue::decode(item));
+        RELEASE_AND_RETURN(scope, JSValue::encode(callMethodInEngine(instance, Builtins::ArrayPrototypeUnshift, array, arguments)));
+    }
+    RELEASE_AND_RETURN(scope, JSValue::encode(unshiftItems(globalObject, vm, array, items)));
+}
+
+bool movesElementsWholeBeforeTermination(Instance& instance, TaggedNativeFunction function, JSValue receiver, JSValue first, JSValue second)
+{
+    const void* address = function.taggedPtr();
+    bool isSplice = address == instance.stubs.arraySplice;
+    if (!address || (!isSplice && address != instance.stubs.arrayUnshift) || !isJSArray(receiver))
+        return false;
+    JSArray* array = asArray(receiver);
+    if (!movesElementsWithoutCode(array) || !movesElementsInOneStep(array))
+        return false;
+    return !isSplice || (first.isInt32() && second.isInt32() && arraySpeciesWatchpointIsValid(instance.globalObject->vm(), array));
+}
+
+JSC_DEFINE_HOST_FUNCTION(hostFunctionAOTMoveElementsWhole, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    TaggedNativeFunction function = uncheckedDowncast<JSFunction>(callFrame->jsCallee())->nativeFunction();
+    if (!movesElementsWholeBeforeTermination(*Instance::of(globalObject), function, callFrame->thisValue(), callFrame->argument(0), callFrame->argument(1)))
+        return function(globalObject, callFrame);
+    DeferTermination deferTermination(globalObject->vm());
+    return function(globalObject, callFrame);
+}
+
 JSC_DEFINE_JIT_OPERATION(operationAOTArrayUnshift, EncodedJSValue, (Instance* instance, JSCell* cell, EncodedJSValue item))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTArrayUnshift);
     JSArray* array = cellArgument<JSArray>(cell, Entry::operationAOTArrayUnshift);
-    if (mayRejectOrInterceptWrites(array) || array->structure()->holesMustForwardToPrototype(array)) [[unlikely]]
+    if (!movesElementsWithoutCode(array)) [[unlikely]]
         OPERATION_RETURN(scope, encodedJSValue());
     if (tryUnshiftItemFast(vm, array, JSValue::decode(item))) [[likely]]
         OPERATION_RETURN(scope, JSValue::encode(jsNumber(array->length())));
-    uint64_t length = array->length();
-    unshift(globalObject, array, 0, 0, 1, length);
+    JSValue newLength = unshiftItems(globalObject, vm, array, singleElementSpan(item));
     OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
-    array->putByIndexInline(globalObject, static_cast<unsigned>(0), JSValue::decode(item), true);
-    OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
-    setLength(globalObject, vm, array, length + 1);
-    OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
-    OPERATION_RETURN(scope, JSValue::encode(jsNumber(length + 1)));
+    OPERATION_RETURN(scope, JSValue::encode(newLength));
 }
 
 static bool tryMoveStartForward(VM& vm, JSArray* array)
@@ -1696,18 +1759,30 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArrayUnshiftGeneric, EncodedJSValue, (Insta
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTArrayUnshiftGeneric);
     JSArray* array = cellArgument<JSArray>(cell, Entry::operationAOTArrayUnshiftGeneric);
-    if (mayRejectOrInterceptWrites(array) || array->structure()->holesMustForwardToPrototype(array)) [[unlikely]]
-        OPERATION_RETURN(scope, JSValue::encode(callMethodInEngine(instance, Builtins::ArrayPrototypeUnshift, array, JSValue::decode(item))));
-    if (tryUnshiftItemFast(vm, array, JSValue::decode(item))) [[likely]]
+    if (movesElementsWithoutCode(array) && tryUnshiftItemFast(vm, array, JSValue::decode(item))) [[likely]]
         OPERATION_RETURN(scope, JSValue::encode(jsNumber(array->length())));
-    uint64_t length = array->length();
-    unshift(globalObject, array, 0, 0, 1, length);
-    OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
-    array->putByIndexInline(globalObject, static_cast<unsigned>(0), JSValue::decode(item), true);
-    OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
-    setLength(globalObject, vm, array, length + 1);
-    OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
-    OPERATION_RETURN(scope, JSValue::encode(jsNumber(length + 1)));
+    OPERATION_RETURN(scope, unshiftSeveral(instance, array, singleElementSpan(item)));
+}
+
+JSC_DEFINE_JIT_OPERATION(operationAOTArrayUnshiftTwo, EncodedJSValue, (Instance* instance, JSCell* cell, EncodedJSValue first, EncodedJSValue second))
+{
+    AOT_OPERATION_BEGIN(instance, Entry::operationAOTArrayUnshiftTwo);
+    std::array items { first, second };
+    OPERATION_RETURN(scope, unshiftSeveral(instance, cellArgument<JSArray>(cell, Entry::operationAOTArrayUnshiftTwo), items));
+}
+
+JSC_DEFINE_JIT_OPERATION(operationAOTArrayUnshiftThree, EncodedJSValue, (Instance* instance, JSCell* cell, EncodedJSValue first, EncodedJSValue second, EncodedJSValue third))
+{
+    AOT_OPERATION_BEGIN(instance, Entry::operationAOTArrayUnshiftThree);
+    std::array items { first, second, third };
+    OPERATION_RETURN(scope, unshiftSeveral(instance, cellArgument<JSArray>(cell, Entry::operationAOTArrayUnshiftThree), items));
+}
+
+JSC_DEFINE_JIT_OPERATION(operationAOTArrayUnshiftFour, EncodedJSValue, (Instance* instance, JSCell* cell, EncodedJSValue first, EncodedJSValue second, EncodedJSValue third, EncodedJSValue fourth))
+{
+    AOT_OPERATION_BEGIN(instance, Entry::operationAOTArrayUnshiftFour);
+    std::array items { first, second, third, fourth };
+    OPERATION_RETURN(scope, unshiftSeveral(instance, cellArgument<JSArray>(cell, Entry::operationAOTArrayUnshiftFour), items));
 }
 
 static ALWAYS_INLINE bool speciesOfListIsAsBuilt(VM& vm, JSArray* array)

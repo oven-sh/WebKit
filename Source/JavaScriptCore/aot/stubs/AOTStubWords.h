@@ -57,6 +57,9 @@ struct StubWords {
     uint64_t wordsOfCompiledMethodsOfArray[numberOfCompiledMethodsOfArray];
     uint64_t wordOfCompiledSort;
     const void* arrayPush;
+    const void* arraySplice;
+    const void* arrayUnshift;
+    const void* moveElementsWhole;
 
 private:
     // Generated code compares with these words through AOTSavedCodeAddresses.h.

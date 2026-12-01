@@ -970,6 +970,23 @@ static void emitArrayPush(StubAssembler& jit, GPRReg scratch, JumpList& callsHos
     jit.jumpToStub(arrayPushOfKnownKind());
 }
 
+static void emitArrayUnshift(StubAssembler& jit, GPRReg scratch, JumpList& callsHostFunction)
+{
+    static constexpr std::array operands { StubRegister::A1, StubRegister::A2, StubRegister::A3, StubRegister::A4, StubRegister::A5 };
+    static constexpr std::array operations { Entry::operationAOTArrayUnshiftGeneric, Entry::operationAOTArrayUnshiftTwo, Entry::operationAOTArrayUnshiftThree, Entry::operationAOTArrayUnshiftFour };
+    static_assert(BoxedCallEntry::maxArgumentCount + 1 == operands.size() && BoxedCallEntry::maxArgumentCount == operations.size() && BoxedCallEntry::maxArgumentCount <= numberOfArgumentGPRs);
+    static_assert(gprOf(operands[0]) == operationArgumentGPR(1) && gprOf(operands[4]) == operationArgumentGPR(5) && argumentGPR(0) == operationArgumentGPR(0) && argumentGPR(3) == operationArgumentGPR(3));
+    static_assert(noOverlap(thisGPR, operationArgumentGPR(1), operationArgumentGPR(2), operationArgumentGPR(3), operationArgumentGPR(4), operationArgumentGPR(5)));
+    const unsigned count = jit.key().count();
+    RELEASE_ASSERT(count >= 1 && count <= operations.size());
+    checkCalleeRealm(jit, scratch, callsHostFunction);
+
+    for (unsigned i = count; i--;)
+        jit.move(argumentGPR(i), jit.reuseScratch(operands[i + 1]));
+    jit.move(thisGPR, jit.reuseScratch(operands[0]));
+    jit.jumpToCallOfOperation(operations[count - 1]);
+}
+
 struct NewArrayRegisters {
     GPRReg kind;
     GPRReg storage;
@@ -1696,7 +1713,6 @@ static constexpr CallWithoutHostFunction arrayJoinCalls[] = { { { anything, anyt
 static constexpr CallWithoutHostFunction arrayToStringCalls[] = { { { anything, anything }, Entry::operationAOTArrayToStringOfAnyReceiver, { }, std::nullopt, true } };
 static constexpr CallWithoutHostFunction arrayPopCalls[] = { { { anything, anything }, Entry::operationAOTArrayPopGeneric } };
 static constexpr CallWithoutHostFunction arrayShiftCalls[] = { { { anything, anything }, Entry::operationAOTArrayShiftGeneric } };
-static constexpr CallWithoutHostFunction arrayUnshiftCalls[] = { { { anything, anything }, Entry::operationAOTArrayUnshiftGeneric } };
 static constexpr CallWithoutHostFunction mapClearCalls[] = { { { anything, anything }, Entry::operationAOTMapClearGeneric } };
 static constexpr CallWithoutHostFunction setClearCalls[] = { { { anything, anything }, Entry::operationAOTSetClearGeneric } };
 static constexpr CallWithoutHostFunction regExpExecCalls[] = { { { aText, anything }, std::nullopt, regExpMatch(RegExpMatchResult::Array) } };
@@ -1736,7 +1752,7 @@ static constexpr BoxedCallHandler boxedCallHandlers[] = {
     { BoxedCallForm::ArraySort, 0, 1, arrayTypes, emitArraySort },
     { BoxedCallForm::ArraySplice, 2, 3, arrayTypes, emitArraySplice },
     { BoxedCallForm::ArrayToString, 0, 0, arrayTypes, emitFirstCallThatFits, { }, anything, arrayToStringCalls },
-    { BoxedCallForm::ArrayUnshift, 1, 1, arrayTypes, emitFirstCallThatFits, { }, anything, arrayUnshiftCalls },
+    { BoxedCallForm::ArrayUnshift, 1, BoxedCallEntry::maxArgumentCount, arrayTypes, emitArrayUnshift },
     { BoxedCallForm::DataViewGetFloat32, 1, 2, exactly(DataViewType), emitDataViewAccess },
     { BoxedCallForm::DataViewGetFloat64, 1, 2, exactly(DataViewType), emitDataViewAccess },
     { BoxedCallForm::DataViewGetInt16, 1, 2, exactly(DataViewType), emitDataViewAccess },
