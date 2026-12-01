@@ -74,7 +74,7 @@ static constexpr OpcodeSet callsWithTailFormInWalk { Opcode::Call, Opcode::CallL
 
 namespace {
 
-enum class WhoAnswersInWalk : uint8_t { LinkedTablesUnread, LinkedTables, HeldTablesUnread, HeldTables, Nobody };
+enum class WhoAnswersInWalk : uint8_t { LinkedTablesUnread, LinkedTables, HeldTablesUnread, HeldTables, LinkedTablesBeforeEvaluation, Nobody };
 static constexpr unsigned numberWhoAnswerInWalk = static_cast<unsigned>(WhoAnswersInWalk::Nobody) + 1;
 static constexpr unsigned numberOfQuestionsAtTwoLevelsInWalk = 4;
 static constexpr unsigned numberOfQuestionsAtOneLevelInWalk = 3;
@@ -175,7 +175,11 @@ public:
     TypeID askedOfEachObject(QuestionOfEachObject question, TypeLevel level, ObjectSetID objects, uint32_t word, NOESCAPE const ScopedLambda<TypeID()>& askEachObject) const final { return !m_believesTables ? askEachObject() : askOnceForBuild(m_types, m_whoAnswers, static_cast<unsigned>(question), level, objects, word, askEachObject); }
     TypeID askedOfEachLayout(QuestionOfEachLayout question, TypeLevel level, LayoutSetID layouts, PropertyKeyID key, NOESCAPE const ScopedLambda<TypeID()>& askEachLayout) const final { return !m_believesTables ? askEachLayout() : askOnceForBuild(m_types, m_whoAnswers, 2 + static_cast<unsigned>(question), level, layouts, key.bits(), askEachLayout); }
 
-    void noteThatNoTextWasEvaluated() { m_noTextWasEvaluated = true; }
+    void noteThatNoTextWasEvaluated()
+    {
+        m_noTextWasEvaluated = true;
+        m_whoAnswers = WhoAnswersInWalk::LinkedTablesBeforeEvaluation;
+    }
 
     bool holdsOneSymbolForGood(VariableID variable) const
     {
