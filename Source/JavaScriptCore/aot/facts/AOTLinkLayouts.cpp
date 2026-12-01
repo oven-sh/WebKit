@@ -979,6 +979,21 @@ void LinkFlow::linkFunctionBelow(FunctionID child, FunctionID parent)
     FlowNodeID found = foundOnClosuresOf(child);
     addEdge(foundOnClosuresOf(parent), found);
     arrive(found, fromTypeID(TypeTable::undefined));
+    LockerOfWhatIsShared lockerOfWhatIsShared(*this);
+    m_functionsLinkedAbove.add(child.index(), Vector<FunctionID, 1>()).iterator->value.appendIfNotContains(parent);
+    if (lostFunctions.get(child.index()))
+        loseFunctionsLinkedAbove(child);
+}
+
+void LinkFlow::loseFunctionsLinkedAbove(FunctionID child)
+{
+    if (!layoutOfConstructorFunction(child))
+        return;
+    LockerOfWhatIsShared lockerOfWhatIsShared(*this);
+    for (FunctionID parent : m_functionsLinkedAbove.get(child.index())) {
+        deferLoss(parent);
+        deferUnion(child, parent);
+    }
 }
 
 bool LinkFlow::everyFunctionAboveIsConstructorFunction(FunctionID function) const

@@ -889,6 +889,7 @@ public:
     bool answersOwnThis(FunctionID) const;
     void noteConstructionLeavesParent(FunctionID);
     void linkFunctionBelow(FunctionID child, FunctionID parent);
+    void loseFunctionsLinkedAbove(FunctionID child);
 
     struct PrototypeHelper {
         struct Operand {
@@ -2725,6 +2726,7 @@ private:
     FlowNodeID findOrMakeAnyFieldReadThrough(LinkType::Objects, LayoutID, FamilyID, bool keyIsNumber);
     FlowNodeID findOrMakeAnyFieldStoredThrough(LinkType::Objects, LayoutID, FamilyID, bool keyIsNumber);
     Vector<NameOnClosures> m_namesOnClosures;
+    HashMap<uint32_t, Vector<FunctionID, 1>, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_functionsLinkedAbove;
     mutable Lock m_lockOfOnlyReferrers;
     mutable Vector<FunctionID> m_onlyReferrers WTF_GUARDED_BY_LOCK(m_lockOfOnlyReferrers);
     mutable Lock m_lockOfLists;

@@ -4071,6 +4071,8 @@ void AccessInLinkAccesses::resolveOnClosure(FunctionID function)
             bool isReadBySuperCall = !m_shared && ownCallee && m_flow.summaries.at(m_function).nodes[m_access.subject] == SummaryNode { SummaryNode::Kind::Parameter, *ownCallee, 0 };
             if (!isReadBySuperCall && classOfClassObject && m_program.at(classOfClassObject).has(LayoutFlags::HasHeritage) && !m_program.at(classOfClassObject).writtenBuiltinBase)
                 letClassObjectEscape(function, classLayout);
+            if (!classOfClassObject && !m_flow.typeAt(m_flow.foundOnClosuresOf(function)).isNever())
+                letClassObjectEscape(function, classLayout);
             giveAnything();
         }
         return;

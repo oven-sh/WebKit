@@ -2662,6 +2662,7 @@ void StateOfLinkReach::tieLostLayout(LayoutID id)
 void StateOfLinkReach::tieLostFunction(FunctionID id)
 {
     m_flow.tieNamesOnLostClosuresOf(id);
+    m_flow.loseFunctionsLinkedAbove(id);
     if (m_lostFunctionsHaveEscaped || (m_program.at(id).constructedClass && !m_flow.layoutOfConstructorFunction(id)))
         escapeFunction(id);
 }
