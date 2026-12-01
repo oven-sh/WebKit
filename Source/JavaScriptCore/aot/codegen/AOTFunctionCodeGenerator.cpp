@@ -173,19 +173,6 @@ FunctionCodeGenerator::FunctionCodeGenerator(const CodeGenerationWorker& worker,
         m_records.inlinedStrings.beginRecording();
 }
 
-std::optional<CompiledCode> FunctionCodeGenerator::run(bool mayLeaveBarriersToLaterOnes)
-{
-    switch (appendOperations(mayLeaveBarriersToLaterOnes)) {
-    case GenerationResult::Failed:
-        return CompiledCode { };
-    case GenerationResult::Generated:
-        return emitCode();
-    case GenerationResult::MustNotLeaveBarriers:
-        return std::nullopt;
-    }
-    RELEASE_ASSERT_NOT_REACHED();
-}
-
 GenerationResult FunctionCodeGenerator::appendOperations(bool mayLeaveBarriersToLaterOnes)
 {
     BuildContext& build = m_worker.build;
@@ -409,8 +396,14 @@ CompiledCode generateCode(const CodeGenerationWorker& worker, const CodeGenerati
     for (bool mayLeaveBarriersToLaterOnes : { true, false }) {
         worker.arena.reset();
         FunctionCodeGenerator generator(worker, inputs, code, totals);
-        if (std::optional<CompiledCode> compiled = generator.run(mayLeaveBarriersToLaterOnes))
-            return WTF::move(*compiled);
+        switch (generator.appendOperations(mayLeaveBarriersToLaterOnes)) {
+        case GenerationResult::Failed:
+            return { };
+        case GenerationResult::Generated:
+            return generator.emitCode();
+        case GenerationResult::MustNotLeaveBarriers:
+            break;
+        }
     }
     RELEASE_ASSERT_NOT_REACHED();
 }

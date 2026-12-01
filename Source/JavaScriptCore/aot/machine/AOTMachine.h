@@ -659,10 +659,11 @@ public:
     void setLeavesByReturning(bool value) { setBit(LeavesByReturning, value); }
     bool leavesByReturning() const { return bit(LeavesByReturning); }
     void setNeedsFrameRecord(bool value) { setBit(NeedsFrameRecord, value); }
-    void describeNewCall(bool needsFrameRecord, bool runsWithoutFrame)
+    void describeNewCall(bool needsFrameRecord, bool runsWithoutFrame, bool entersCompiledCode = false, bool calleeMayStopFunction = false)
     {
         ASSERT(!m_bits);
-        m_bits = static_cast<uint16_t>(FindsOperandsInFrameWithoutRecord | needsFrameRecord * NeedsFrameRecord | runsWithoutFrame * RunsWithoutFrame);
+        m_bits = static_cast<uint16_t>(FindsOperandsInFrameWithoutRecord | needsFrameRecord * NeedsFrameRecord | runsWithoutFrame * RunsWithoutFrame
+            | entersCompiledCode * EntersCompiledCode | calleeMayStopFunction * CalleeMayStopFunction);
     }
     bool needsFrameRecord() const { return bit(NeedsFrameRecord); }
     void setFindsOperandsInFrameWithoutRecord(bool value) { setBit(FindsOperandsInFrameWithoutRecord, value); }

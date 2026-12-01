@@ -998,10 +998,9 @@ StubCallResult RuntimeCallEmitter::emitCall(const OperationContext* context, con
 
     Machine::PatchOperation* patchpoint = m_out.patchpoint(type);
     patchpoint->effects.terminal = !returns;
-    patchpoint->describeNewCall(shape->needsFrameRecord, !hasSite && !neverReturns && shape->leavesCallerWithoutFrame);
+    bool calleeMayStopFunction = !neverReturns && (calleeMayCollect || effectsOfCallee.mayExitSideways());
+    patchpoint->describeNewCall(shape->needsFrameRecord, !hasSite && !neverReturns && shape->leavesCallerWithoutFrame, effectsOfCallee.mayCallUnknownCode, calleeMayStopFunction);
     RELEASE_ASSERT(!patchpoint->runsWithoutFrame() || !calleeMayCollect);
-    patchpoint->setEntersCompiledCode(effectsOfCallee.mayCallUnknownCode);
-    patchpoint->setCalleeMayStopFunction(!neverReturns && (calleeMayCollect || effectsOfCallee.mayExitSideways()));
 
     bool receiverIsInAnyRegister = shape->receiverIsInAnyRegister;
     bool resultIsInAnyRegister = shape->resultIsInAnyRegister;
