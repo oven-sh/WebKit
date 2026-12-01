@@ -115,7 +115,6 @@ enum JSTokenType {
     INTEGER,
     DOUBLE,
     BIGINT,
-    DECIMALLITERAL,
     IDENT,
     PRIVATENAME,
     STRING,
@@ -144,6 +143,7 @@ enum JSTokenType {
     DOTDOTDOT,
     ARROWFUNCTION,
     QUESTIONDOT,
+    DECIMALLITERAL,
     LastUntaggedToken,
 
     // Begin tagged tokens

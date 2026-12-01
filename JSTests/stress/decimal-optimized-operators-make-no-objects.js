@@ -2,7 +2,7 @@
 //@ runDefault
 // As decimal-optimized-code-makes-no-objects.js.
 
-for (const operand of ["0.01m", "-0.01m", "x + x", "x * 2m", "-x"]) {
+for (const operand of ["x + x", "x * 2m", "-x"]) {
     const run = Function("x", "n", `let total = x; for (let i = 0; i < n; ++i) total = total.add(${operand}); return total.isNaN();`);
     noInline(run);
     const x = 19.99m;

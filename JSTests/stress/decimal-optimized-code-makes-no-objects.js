@@ -1,4 +1,4 @@
-//@ requireOptions("--useDecimal=1", "--useConcurrentJIT=0")
+//@ requireOptions("--useDecimal=1", "--useDecimalLiterals=1", "--useConcurrentJIT=0")
 //@ runDefault
 // Only in this mode: in others the code may not have reached the FTL. No result tells whether the compiler knew the function that is
 // called, but the number of objects does: one in each turn takes 32 bytes. The heap counts in blocks, of up to 64 KB.
@@ -19,6 +19,9 @@ function test(what, body) {
 
 for (const call of ["abs()", "negate()", "add(x)", "subtract(x)", "multiply(one)", "divide(one)", "remainder(x)", "round(2)", "scale10(0)", "mantissa()"])
     test(call, `let total = x; for (let i = 0; i < n; ++i) total = total.${call}; return total.isNaN();`);
+
+for (const literal of ["0.01m", "-0.01m"])
+    test(literal, `let total = x; for (let i = 0; i < n; ++i) total = total.add(${literal}); return total.isNaN();`);
 
 for (const call of ["isNaN()", "isFinite()", "exponent()", "compare(x)", "equals(x)", "notEquals(x)", "lessThan(x)", "lessThanOrEqual(x)", "greaterThan(x)",
     "greaterThanOrEqual(x)", "toString()", "toExponential()", "toFixed({ digits: 1 })"])

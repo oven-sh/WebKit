@@ -1,5 +1,5 @@
 //@ requireOptions("--useDecimal=1", "--useDecimalLiterals=1")
-// 1.5m. An extension: the proposal has no literals.
+// 1.5m. The proposal leaves literals for later.
 
 function shouldBe(actual, expected, what = "") {
     if (!Object.is(actual, expected))

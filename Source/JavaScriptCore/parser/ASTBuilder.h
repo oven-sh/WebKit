@@ -1284,8 +1284,8 @@ ExpressionNode* ASTBuilder::makeNegateNode(const JSTokenLocation& location, Expr
         return createBigIntFromUnaryOperation(location, !bigIntNode.sign(), bigIntNode);
     }
 
-    // With or without useDecimalOperators.
-    if (n->isDecimal()) [[unlikely]] {
+    // The sign belongs to the literal.
+    if (Options::useDecimalLiterals() && n->isDecimal()) [[unlikely]] {
         auto& literal = static_cast<DecimalNode&>(*n);
         auto* node = new (m_parserArena) DecimalNode(location, literal.value(), !literal.isNegative());
         setExceptionLocation(node, literal.divotStart(), literal.divot(), literal.divotEnd());

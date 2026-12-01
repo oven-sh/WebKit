@@ -1890,7 +1890,7 @@ ALWAYS_INLINE auto Lexer<T>::parseDecimal() -> std::optional<NumberParseResult>
             --digit;
         } while (isASCIIDigitOrSeparator(m_current) && digit >= 0);
 
-        if (digit >= 0 && m_current != '.' && !isASCIIAlphaCaselessEqual(m_current, 'e') && m_current != 'n' && m_current != 'm')
+        if (digit >= 0 && m_current != '.' && !isASCIIAlphaCaselessEqual(m_current, 'e') && m_current != 'n')
             return NumberParseResult { static_cast<double>(decimalValue) };
 
         for (int i = maximumDigits - 1; i > digit; --i)
@@ -1915,18 +1915,29 @@ ALWAYS_INLINE auto Lexer<T>::parseDecimal() -> std::optional<NumberParseResult>
     return std::nullopt;
 }
 
-// 1.5m: the characters of a DecimalLiteral are in m_buffer8, without separators.
+// 1.5m. For where an identifier follows a number, which is an error otherwise.
 template <typename T>
-ALWAYS_INLINE bool Lexer<T>::parseDecimalSuffix(JSTokenData* tokenData)
+NEVER_INLINE bool Lexer<T>::parseDecimalSuffix(JSToken* tokenRecord)
 {
-    if (m_current != 'm') [[likely]]
+    if (m_current != 'm' || !Options::useDecimal() || !Options::useDecimalLiterals())
         return false;
-    // 010m and 08.5m begin like the literals of sloppy mode that have no suffix.
-    bool isLegacyLiteral = m_buffer8.size() > 1 && m_buffer8[0] == '0' && isASCIIDigit(m_buffer8[1]);
-    if (!Options::useDecimal() || !Options::useDecimalLiterals() || isLegacyLiteral)
+
+    std::span<const T> number { sourcePtrFromOffset(tokenRecord->m_startPosition.offset), m_code };
+    // 010m and 08.5m begin like the literals of sloppy mode that have no suffix, and 1nm has one.
+    if ((number.size() > 1 && number[0] == '0' && isASCIIDigit(number[1])) || number.back() == 'n')
         return false;
-    tokenData->ident = makeIdentifier(m_buffer8.span());
+
     shift();
+    if (isIdentStart(currentCodePoint()))
+        return false;
+
+    m_buffer8.shrink(0);
+    for (T character : number) {
+        if (character != '_')
+            record8(character);
+    }
+    tokenRecord->m_data.ident = makeIdentifier(m_buffer8.span());
+    m_buffer8.shrink(0);
     return true;
 }
 
@@ -2546,12 +2557,8 @@ start:
             token = atEnd() ? UNTERMINATED_NUMERIC_LITERAL_ERRORTOK : INVALID_NUMERIC_LITERAL_ERRORTOK;
             goto returnError;
         }
-        if (parseDecimalSuffix(tokenData)) [[unlikely]]
-            token = DECIMALLITERAL;
-        else {
-            size_t parsedLength;
-            tokenData->doubleValue = parseDouble(m_buffer8, parsedLength);
-        }
+        size_t parsedLength;
+        tokenData->doubleValue = parseDouble(m_buffer8, parsedLength);
 
         if (cannotBeIdentStart(m_current)) [[likely]] {
             m_buffer8.shrink(0);
@@ -2559,6 +2566,8 @@ start:
         }
 
         if (isIdentStart(currentCodePoint())) [[unlikely]] {
+            if (m_current == 'm')
+                goto identifierAfterNumber;
             m_lexErrorMessage = "No identifiers allowed directly after numeric literal"_s;
             token = atEnd() ? UNTERMINATED_NUMERIC_LITERAL_ERRORTOK : INVALID_NUMERIC_LITERAL_ERRORTOK;
             goto returnError;
@@ -2787,14 +2796,10 @@ start:
                     token = atEnd() ? UNTERMINATED_NUMERIC_LITERAL_ERRORTOK : INVALID_NUMERIC_LITERAL_ERRORTOK;
                     goto returnError;
                 }
-                if (parseDecimalSuffix(tokenData)) [[unlikely]]
-                    token = DECIMALLITERAL;
-                else {
-                    size_t parsedLength;
-                    tokenData->doubleValue = parseDouble(m_buffer8, parsedLength);
-                    if (token == INTEGER)
-                        token = tokenTypeForIntegerLikeToken(tokenData->doubleValue);
-                }
+                size_t parsedLength;
+                tokenData->doubleValue = parseDouble(m_buffer8, parsedLength);
+                if (token == INTEGER)
+                    token = tokenTypeForIntegerLikeToken(tokenData->doubleValue);
             }
         }
 
@@ -2804,6 +2809,11 @@ start:
         }
 
         if (isIdentStart(currentCodePoint())) [[unlikely]] {
+identifierAfterNumber:
+            if (parseDecimalSuffix(tokenRecord)) {
+                token = DECIMALLITERAL;
+                break;
+            }
             m_lexErrorMessage = "No identifiers allowed directly after numeric literal"_s;
             token = atEnd() ? UNTERMINATED_NUMERIC_LITERAL_ERRORTOK : INVALID_NUMERIC_LITERAL_ERRORTOK;
             goto returnError;
