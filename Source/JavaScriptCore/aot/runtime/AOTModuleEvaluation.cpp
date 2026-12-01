@@ -6769,6 +6769,13 @@ bool Modules::forEachNewChild(ModuleID module, const ScopedLambda<void(JSObject*
         bool isLoaded = status(child) > ModuleStatus::Linked || activeMock(child);
         if (data(child).isESModuleOfProgram() && (!isLoaded || (!moduleObjectIfCreated(child) && !hidesModuleObject(child) && wouldRequireLoad(child)))) {
             ways->numberOfChildrenShown = place + 1;
+            LoadedModule* loaded = isLoaded && isEvicted(child) && !activeMock(child) && !isMocked(child) ? loadedIfExists(child) : nullptr;
+            if (!loaded || !loaded->requiredValue)
+                continue;
+            JSObject* objectOfEndedEntry = createModuleObjectFromRequire(child, loaded->requiredValue, ModuleObjectCreator::Require);
+            RETURN_IF_EXCEPTION(scope, true);
+            functor(objectOfEndedEntry);
+            RETURN_IF_EXCEPTION(scope, true);
             continue;
         }
         JSObject* childObject = moduleObjectOrPlaceholder(child);
