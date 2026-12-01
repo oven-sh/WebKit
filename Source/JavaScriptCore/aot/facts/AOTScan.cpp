@@ -328,6 +328,7 @@ struct ObjectBeingMadeInScan {
     uint32_t root { 0 };
     ObjectBeingMadeKindInScan kind { ObjectBeingMadeKindInScan::OfOneLayout };
     bool hasLeft { false };
+    bool leftAmidDefinitions { false };
     bool isGivenUp { false };
     bool isTested { false };
     uint32_t lastTest { 0 };
@@ -6018,6 +6019,10 @@ void ScanOfBody::listConstructions()
     m_placesOfObjectsOfOneLayout.shrink(0);
     if (!m_resultsOfParent.isEmpty() && !m_someBlockReturns)
         objectBeingMade(m_thisBeingMade).filled.shrink(0);
+    for (ObjectBeingMadeInScan& object : m_objectsBeingMade) {
+        if (object.leftAmidDefinitions && !m_someBlockReturns)
+            object.filled.shrink(0);
+    }
     for (const ObjectBeingMadeInScan& object : m_objectsBeingMade) {
         if (object.kind == ObjectBeingMadeKindInScan::OfOneLayout) {
             listDefinitionsBehindAllocation(object);
@@ -6693,6 +6698,8 @@ void ScanOfBody::readChangesMadeByBuiltin(const BodyValue& value, const SummaryC
                     m_definitionsByDescriptors.append(DefinitionByDescriptorInScan { static_cast<uint32_t>(m_summary.changes.size()), m_roots[written.index()], site.index(), waitsForItsJudgment, *descriptor });
                 defineByDescriptor(site, subject, keyWritten.key, descriptor, keyWritten.isWritten && !keyWritten.key, change.laysNewValue);
                 m_summary.changes.last().fillsObjectBeingMade = !m_accessorsDefined.isEmpty() && m_accessorsDefined.last().site == site;
+                if (uint32_t root = written && arguments[0] ? m_roots[arguments[0].index()] : 0; (m_uses[root] & isFollowedWhileMade) && objectBeingMade(root).leftAmidDefinitions && !m_summary.changes.last().fillsObjectBeingMade)
+                    objectBeingMade(root).filled.shrink(0);
                 if (VariableID constant = written && keyWritten.key ? constantReadAs(written) : VariableID())
                     m_summary.changes.last().valueLaidThroughConstant = valuesLaidIntoDescriptorHeldBy(constant);
                 if (hasNotLeft && keyWritten.key)
@@ -9273,6 +9280,10 @@ void ScanOfBody::noteAccessorDefined(const AccessorDefinedInScan& defined)
     });
     if (!isUnseenInVariable)
         m_objectsUnseenInVariables.append(ValueID(defined.root));
+    if (objectBeingMade(defined.root).kind != ObjectBeingMadeKindInScan::OfOneLayout && countMentions(defined.site)) {
+        noteLeaving(ValueID(defined.root));
+        objectBeingMade(defined.root).leftAmidDefinitions = true;
+    }
 }
 
 void ScanOfBody::layDescriptorsInSight()
