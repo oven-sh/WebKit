@@ -2178,6 +2178,8 @@ void CallInLinkCalls::callValue(LinkType callee, const Source* source, bool mayG
         break;
     }
 
+    if (!m_shared && m_call.continuesConstruction && !callee.holdsPrimitivesAlone())
+        m_flow.noteConstructionLeavesParent(m_caller);
     if (callee.builtin && (m_shared || m_call.callee != SummaryCall::Callee::Value || !m_flow.isSpelledInBody(m_caller, m_call.subject)))
         m_flow.note(LinkFlow::Note::BuiltinUsedViaFlow, m_builtins.canonicalID(callee.builtin).index());
     if (callee.builtin && !isSettledButForOwnCallees()) {
