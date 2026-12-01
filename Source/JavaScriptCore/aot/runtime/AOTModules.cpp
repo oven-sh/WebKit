@@ -10955,9 +10955,19 @@ bool Modules::requiresNameOfFile(ModuleID importer, ModuleID file)
 {
     if (!m_filesWithNamesRequiredBy) {
         m_filesWithNamesRequiredBy.emplace();
+        HashSet<ModuleID> modulesThatExportNames;
         for (const ModuleFailureData& failure : m_table.programTables().moduleFailures()) {
-            if (failure.isAbsentExport() && !failure.isFromExportStatement())
-                m_filesWithNamesRequiredBy->add(failure.referrerModule(), HashSet<ModuleID>()).iterator->value.add(fileOf(failure.importerModule()));
+            if (!failure.isAbsentExport())
+                continue;
+            HashSet<ModuleID>& files = m_filesWithNamesRequiredBy->add(failure.referrerModule(), HashSet<ModuleID>()).iterator->value;
+            if (!failure.isFromExportStatement())
+                files.add(fileOf(failure.importerModule()));
+            else if (modulesThatExportNames.add(failure.referrerModule()).isNewEntry) {
+                for (const ModuleRequestData& request : m_table.requests(failure.referrerModule())) {
+                    if (!request.isRequire && isCommonJSModuleOrFacade(request.targetModule()))
+                        files.add(fileOf(request.targetModule()));
+                }
+            }
         }
     }
     auto found = m_filesWithNamesRequiredBy->find(importer);
@@ -11047,7 +11057,7 @@ void ModuleRecord::didReplaceRecordInRegistry()
 void ModuleRecord::setIsMadeAndNotStored(bool isMadeAndNotStored)
 {
     if (std::exchange(m_isMadeAndNotStored, isMadeAndNotStored) != isMadeAndNotStored)
-        modules().didChangeFilesMadeAndNotStored(isMadeAndNotStored);
+        modules().didChangeFilesMadeAndNotStored(m_module, isMadeAndNotStored);
 }
 
 bool ModuleRecord::takeIsMadeAndNotStored()
