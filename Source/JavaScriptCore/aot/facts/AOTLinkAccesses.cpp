@@ -444,7 +444,7 @@ bool AccessInLinkAccesses::laysWatchAt(FlowNodeID node, const FlowObserver& obse
 
 void AccessInLinkAccesses::tellAgainOnceClimbs(FlowNodeID node)
 {
-    if (m_laysObservers)
+    if (m_laysObservers || laysWatchAt(node, observerOfWhatWasLookedUp()))
         m_flow.observe(node, observerOfWhatWasLookedUp());
 }
 
@@ -4870,7 +4870,7 @@ bool AccessInLinkAccesses::settlesPromiseThatCallHasJustMade()
         return record.has(FunctionFlags::IsAsync) && !record.has(FunctionFlags::IsGenerator);
     };
     auto isClosureOfSuchFunctionAt = [&](FlowNodeID node) {
-        if (m_laysObservers)
+        if (m_laysObservers || laysWatchAt(node, FlowObserver { FlowObserver::Kind::MemberOfAccess, m_function, m_record }))
             m_flow.observe(node, FlowObserver { FlowObserver::Kind::MemberOfAccess, m_function, m_record });
         LinkType callee = m_flow.typeAt(node);
         callee.primitives = 0;
@@ -4885,7 +4885,7 @@ bool AccessInLinkAccesses::settlesPromiseThatCallHasJustMade()
         if (call.receiver == noSummaryNode || !call.receiver || !call.key)
             return false;
         FlowNodeID receiverNode = m_flow.nodeOf(m_function, call.receiver);
-        if (m_laysObservers)
+        if (m_laysObservers || laysWatchAt(receiverNode, FlowObserver { FlowObserver::Kind::MemberOfAccess, m_function, m_record }))
             m_flow.observe(receiverNode, FlowObserver { FlowObserver::Kind::MemberOfAccess, m_function, m_record });
         LinkType receiver = m_flow.typeAt(receiverNode);
         receiver.primitives &= ~Primitive::UndefinedOrNull;
@@ -5279,7 +5279,7 @@ bool AccessInLinkAccesses::keyNamesNoMemberAbove(const LinkType& instances)
 LookupInLinkAccesses AccessInLinkAccesses::lookUpFrom(BuiltinID start, BuiltinID& member) const
 {
     if (FlowNodeID added = m_flow.testRuns().nodeOfNameAdded(m_access.key)) {
-        if (m_laysObservers)
+        if (m_laysObservers || laysWatchAt(added, observerOfWhatWasLookedUp()))
             m_flow.observe(added, observerOfWhatWasLookedUp());
         if (m_flow.testRuns().isNameAdded(added))
             return LookupInLinkAccesses::Unknown;
