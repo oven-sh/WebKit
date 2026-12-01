@@ -4695,6 +4695,7 @@ void AccessInLinkAccesses::resolveOnClasses(const LinkType& instances)
         storeInto(elements);
     });
     if (isRead() && !hasElements && !isNamed() && m_keyIsOnlyNumbers && hasNoIndexedElements(instances)) {
+        giveWhatIsHeldAt(m_flow.contentsOf(instances, ContentsSlot::Element));
         giveFrom(m_flow.contentsOf(instances, SlotOfContents::underUnknownNames()));
         givePrimitives(Primitive::Undefined);
         return;
