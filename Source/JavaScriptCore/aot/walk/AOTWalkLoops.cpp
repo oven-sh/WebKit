@@ -1342,6 +1342,34 @@ Walker::TrialVisit* Walker::findTryOfBlockAheadOfEdges(BlockID block)
     return nullptr;
 }
 
+static constexpr OpcodeSet namesGivenByTests { Opcode::Narrowed };
+
+static bool isAnotherNameOf(const Code& code, Reference value, Reference name)
+{
+    if (!value || !name || !value.isValue() || !name.isValue())
+        return false;
+    ValueID root = code.valueBehindNames<namesGivenByTests>(value.id());
+    Vector<ValueID, 8> reached { code.valueBehindNames<namesGivenByTests>(name.id()) };
+    for (size_t next = 0; next < reached.size(); ++next) {
+        ValueID id = reached[next];
+        if (id == root)
+            continue;
+        BlockID block = !code.isConstant(id) && code.at(id).opcode == Opcode::Parameter ? code.blockOf(id) : BlockID();
+        if (!block || code.at(block).isLoopHead || code.at(block).isHandlerBlock() || code.at(block).isEntry || !code.at(block).firstEdgeIn())
+            return false;
+        size_t place = code.at(block).placeOfParameter(id);
+        for (EdgeID edge = code.at(block).firstEdgeIn(); edge; edge = code.at(edge).nextInto()) {
+            std::span<const ValueID> arguments = code.at(edge).arguments();
+            if (place >= arguments.size() || !arguments[place])
+                return false;
+            ValueID argument = code.valueBehindNames<namesGivenByTests>(arguments[place]);
+            if (!reached.contains(argument))
+                reached.append(argument);
+        }
+    }
+    return true;
+}
+
 void Walker::holdWhatArrivesWhereEdgesAreAwaited(BlockID to)
 {
     switch (m_code.at(to).beliefAheadOfEdges) {
@@ -1385,6 +1413,8 @@ void Walker::holdWhatArrivesWhereEdgesAreAwaited(BlockID to)
     };
     m_believedAheadOfEdges[believedHere].state.forEachBeliefOfFreshHolderLackingIn(m_state, [&](Reference holder, std::optional<FieldReference> fieldOfScope, Reference believed) {
         bool isCarriedRound = believed && believed.isValue() && m_code.at(believed.id()).opcode == Opcode::Parameter && m_code.at(believed.id()).block() == to;
+        if (fieldOfScope && !isCarriedRound && isAnotherNameOf(m_code, believed, m_state.environmentField(holder, *fieldOfScope)))
+            return;
         if (!trialVisit) {
             if (isCarriedRound || (firstGenericVersionTrial != notFound && canIgnoreFactLoss(firstGenericVersionTrial, holder, !!fieldOfScope, believed)))
                 return;
@@ -1397,7 +1427,10 @@ void Walker::holdWhatArrivesWhereEdgesAreAwaited(BlockID to)
             fail("what arrives at a block is not what was believed there"_s);
             return;
         }
-        if (fieldOfScope && trialVisit->keepsScopesAtHead && isEnvironmentAllocation(holder)) {
+        bool isLentToTurns = trialVisit->freshObjectsKept.containsIf([&](const FreshObjectKeptAtHead& object) {
+            return object.object == holder;
+        });
+        if (fieldOfScope && isLentToTurns && trialVisit->keepsScopesAtHead && isEnvironmentAllocation(holder)) {
             auto addInOrder = [&](Vector<FieldReference, 4>& fields) {
                 auto place = std::ranges::lower_bound(fields, *fieldOfScope);
                 if (place == fields.end() || *place != *fieldOfScope)
