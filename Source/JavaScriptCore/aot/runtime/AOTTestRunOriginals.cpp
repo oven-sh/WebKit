@@ -609,6 +609,8 @@ void Modules::noteLoadBegunByFactories(ModuleID root, LoadKind kind)
     running.filter(m_mocks->modules);
     BitVector candidates = m_mocks->modules;
     candidates.exclude(m_modulesWithActiveMock);
+    if (!host().isRequestedByPendingFactory || (host().mayFactoryRequestModules && !host().mayFactoryRequestModules(m_instance.globalObject)))
+        candidates.exclude(m_modulesWithPendingMock);
     candidates.merge(running);
     if (isMocked(root))
         candidates.set(root.index());

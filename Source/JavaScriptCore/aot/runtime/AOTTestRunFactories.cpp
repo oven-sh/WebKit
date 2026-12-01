@@ -2741,9 +2741,20 @@ bool Modules::runMocksInGraphSlow(ModuleID root, LoadRootKind rootOfLoad)
         m_rootsWhoseFactoriesAreCalled.removeLast();
     });
     MocksInGraph mocks = mocksInGraph(root);
-    bool mayComeToOne = false;
-    for (size_t module : m_modulesWithPendingMock)
-        mayComeToOne |= !isMocked(ModuleID(module)) || !mocks.hides(ModuleID(module));
+    bool mayComeToOne = !m_mocks || m_modulesWithPendingMock.get(root.index());
+    if (!mayComeToOne) {
+        BitVector pendingWithoutMock = m_modulesWithPendingMock;
+        pendingWithoutMock.exclude(m_mocks->modules);
+        mayComeToOne = !pendingWithoutMock.isEmpty();
+        if (!mayComeToOne && !mocks.hidesEveryOtherMock()) {
+            for (size_t module : m_modulesWithPendingMock) {
+                if (!mocks.hides(ModuleID(module))) {
+                    mayComeToOne = true;
+                    break;
+                }
+            }
+        }
+    }
     if (!mayComeToOne)
         return isRequireBlocked;
     std::optional<ModuleID> fileOfRoot = m_table.moduleBehindFacade(root);

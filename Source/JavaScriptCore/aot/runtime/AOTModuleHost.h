@@ -136,6 +136,7 @@ struct ModuleHost {
     bool (*requiresPatch)(JSGlobalObject*, const ScopedLambda<String()>& path, JSObject*& exports);
     bool (*isESModuleInNode)(JSGlobalObject*, const String& path);
     void (*didEvictImporter)(JSGlobalObject*, const String& path);
+    bool (*mayFactoryRequestModules)(JSGlobalObject*);
 };
 
 const ModuleHost& moduleHostOf(JSGlobalObject*);

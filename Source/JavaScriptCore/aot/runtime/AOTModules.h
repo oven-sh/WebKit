@@ -881,6 +881,7 @@ public:
         }
 
         bool loadsRootOriginal() const { return m_loadsRootOriginal; }
+        bool hidesEveryOtherMock() const { return (m_mocks->modules.quickGet(m_root.index()) && !m_loadsRootOriginal) || !rootComesToMock(); }
 
         bool hides(ModuleID module) const
         {
