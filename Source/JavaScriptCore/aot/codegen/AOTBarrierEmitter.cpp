@@ -268,6 +268,101 @@ struct StepOfLeftBarriers {
     uint32_t owner { 0 };
 };
 
+// Sets of owners that share what they have in common: one owner more, or the intersection of a set with one that grew out of it, costs a way down the tree.
+class SetsOfOwners {
+public:
+    using Set = uint32_t;
+    static constexpr Set none = 0;
+    static constexpr Set all = 1;
+
+    explicit SetsOfOwners(size_t numberOfOwners)
+    {
+        while ((static_cast<size_t>(64) << m_levels) < numberOfOwners)
+            ++m_levels;
+    }
+
+    Set with(Set set, uint32_t owner) { return with(set, owner, m_levels); }
+    Set intersection(Set one, Set other) { return intersection(one, other, m_levels); }
+
+    bool contains(Set set, uint32_t owner) const
+    {
+        for (unsigned level = m_levels; level && set > all; --level)
+            set = liesInUpperHalf(owner, level) ? m_branches[set - firstStored].upper : m_branches[set - firstStored].lower;
+        return set == all || (set != none && (m_words[set - firstStored] >> (owner % 64)) & 1);
+    }
+
+private:
+    struct Branch {
+        Set lower;
+        Set upper;
+    };
+    static constexpr Set firstStored = 2;
+
+    static bool liesInUpperHalf(uint32_t owner, unsigned level) { return (owner / 64) >> (level - 1) & 1; }
+    Branch branchesOf(Set set) const { return set > all ? m_branches[set - firstStored] : Branch { set, set }; }
+
+    Set addWord(uint64_t word)
+    {
+        if (!word || word == ~static_cast<uint64_t>(0))
+            return word ? all : none;
+        m_words.append(word);
+        return m_words.size() - 1 + firstStored;
+    }
+
+    Set addBranch(Branch branch)
+    {
+        if (branch.lower == branch.upper && branch.lower <= all)
+            return branch.lower;
+        m_branches.append(branch);
+        return m_branches.size() - 1 + firstStored;
+    }
+
+    Set with(Set set, uint32_t owner, unsigned level)
+    {
+        if (set == all)
+            return all;
+        if (!level) {
+            uint64_t word = set == none ? 0 : m_words[set - firstStored];
+            uint64_t grown = word | static_cast<uint64_t>(1) << (owner % 64);
+            return grown == word ? set : addWord(grown);
+        }
+        Branch branch = branchesOf(set);
+        Set& half = liesInUpperHalf(owner, level) ? branch.upper : branch.lower;
+        Set grown = with(half, owner, level - 1);
+        if (grown == half)
+            return set;
+        half = grown;
+        return addBranch(branch);
+    }
+
+    // Returns the first set itself if the other one holds all of it.
+    Set intersection(Set one, Set other, unsigned level)
+    {
+        if (one == other || one == none || other == all)
+            return one;
+        if (other == none || one == all)
+            return other;
+        if (!level) {
+            uint64_t wordOfOne = m_words[one - firstStored];
+            uint64_t wordOfOther = m_words[other - firstStored];
+            uint64_t both = wordOfOne & wordOfOther;
+            return both == wordOfOne ? one : both == wordOfOther ? other : addWord(both);
+        }
+        Branch branchOfOne = branchesOf(one);
+        Branch branchOfOther = branchesOf(other);
+        Branch both { intersection(branchOfOne.lower, branchOfOther.lower, level - 1), intersection(branchOfOne.upper, branchOfOther.upper, level - 1) };
+        if (both.lower == branchOfOne.lower && both.upper == branchOfOne.upper)
+            return one;
+        if (both.lower == branchOfOther.lower && both.upper == branchOfOther.upper)
+            return other;
+        return addBranch(both);
+    }
+
+    unsigned m_levels { 0 };
+    Vector<uint64_t, 8> m_words;
+    Vector<Branch> m_branches;
+};
+
 } // anonymous namespace
 
 // Asks the sweep's question about left barriers again, of the generated code.
@@ -363,36 +458,32 @@ bool BarrierEmitter::someWayStopsInFrontOfLaterBarrier() const
         }
     }
 
-    const size_t numberOfWords = (numbersOfOwners.size() + 63) / 64;
-    Vector<uint64_t> settledAtHeads;
-    settledAtHeads.fill(~0ull, blocksInOrder.size() * numberOfWords);
-    Vector<uint64_t, 4> settled(numberOfWords);
+    SetsOfOwners sets(numbersOfOwners.size());
+    Vector<SetsOfOwners::Set> settledAtHeads;
+    settledAtHeads.fill(SetsOfOwners::all, blocksInOrder.size());
     bool hasChanged;
     do {
         hasChanged = false;
         for (size_t place = 0; place < blocksInOrder.size(); ++place) {
             const AskedBlock& asked = blocksInOrder[place];
-            settled.fill(~0ull);
+            SetsOfOwners::Set settled = SetsOfOwners::all;
             for (const Machine::Edge& edge : asked.block->successors()) {
                 uint32_t placeOfSuccessor = places[edge.block()->index()];
-                if (edge.block()->isLandingPad() || placeOfSuccessor == isNotAsked)
-                    continue;
-                for (size_t word = 0; word < numberOfWords; ++word)
-                    settled[word] &= settledAtHeads[placeOfSuccessor * numberOfWords + word];
+                if (!edge.block()->isLandingPad() && placeOfSuccessor != isNotAsked)
+                    settled = sets.intersection(settled, settledAtHeads[placeOfSuccessor]);
             }
             for (uint32_t index = asked.endOfSteps; index-- > asked.firstStep;) {
                 const StepOfLeftBarriers& step = steps[index];
                 if (step.kind == StepOfLeftBarriers::Kind::Stops) {
-                    settled.fill(0);
+                    settled = SetsOfOwners::none;
                     continue;
                 }
-                uint64_t bit = 1ull << (step.owner % 64);
-                if (step.kind == StepOfLeftBarriers::Kind::WritesWithBarrierLeft && !(settled[step.owner / 64] & bit))
+                if (step.kind == StepOfLeftBarriers::Kind::WritesWithBarrierLeft && !sets.contains(settled, step.owner))
                     return true;
-                settled[step.owner / 64] |= bit;
+                settled = sets.with(settled, step.owner);
             }
-            for (size_t word = 0; word < numberOfWords; ++word)
-                hasChanged |= std::exchange(settledAtHeads[place * numberOfWords + word], settled[word]) != settled[word];
+            settled = sets.intersection(settledAtHeads[place], settled);
+            hasChanged |= std::exchange(settledAtHeads[place], settled) != settled;
         }
     } while (hasChanged && someEdgeGoesBack);
     return false;
