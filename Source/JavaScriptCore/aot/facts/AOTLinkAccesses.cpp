@@ -2702,6 +2702,7 @@ size_t AccessInLinkAccesses::countNamesOfRecords(FlowNodeID node)
     m_flow.forEachLayoutOf(records, [&](LayoutID id) {
         tellAgainOnceClimbsWhoeverTells(m_flow.extraPropertyStoreNode(id));
         tellAgainOnceClimbsWhoeverTells(m_flow.joinedExtraProperties(id));
+        tellAgainOnceClimbsWhoeverTells(m_flow.extraPropertyReadNode(id));
         m_flow.trackAppendedNames(id);
         if (m_program.at(id).kind == LayoutKind::Instance)
             m_flow.build.statistics().count(StatisticID::InstanceNamesReadByLoops);

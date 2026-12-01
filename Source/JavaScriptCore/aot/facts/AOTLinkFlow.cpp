@@ -6939,7 +6939,7 @@ bool LinkFlow::appendListedNames(const LinkType& objects, PrototypeNames prototy
             append(field.computedKey ? PropertyKeyID() : field.key);
         });
         FlowNodeID unnamed = findExtraPropertyStoreNode(id);
-        areListed &= unnamed && typeAt(unnamed).isNever();
+        areListed &= unnamed && typeAt(unnamed).isNever() && !m_openLayouts.get(id.index());
         forEachAppendedName(id, [&](PropertyKeyID key, FlowNodeID node) {
             if (layout.kind == LayoutKind::Instance && typeAt(node).isNever())
                 return;
