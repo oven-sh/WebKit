@@ -98,11 +98,15 @@ public:
     bool isFileYetToBeEvaluated();
     void setIsMadeAndNotStored(bool);
     bool takeIsMadeAndNotStored();
+    void setThrewInUnsettledMakeStep(bool threw) { m_threwInUnsettledMakeStep = threw; }
+    bool threwInUnsettledMakeStep() const { return m_threwInUnsettledMakeStep; }
+    bool isFailedFile();
+    static void didRejectMakeStep(JSGlobalObject*, const Identifier& key);
     static std::optional<ModuleID> findEvaluatingCommonJSModule(JSGlobalObject*, const Identifier& key);
     static bool isModuleBeingTransferred(JSGlobalObject*, const Identifier& key);
     static bool tryDeferLinkStep(JSGlobalObject*, const VM::SynchronousModuleTask&);
     static bool wasRequestedByEnclosingLoad(JSGlobalObject*, const Identifier& key);
-    static bool isBlockedOnModuleTransfer(JSGlobalObject*, const Identifier& key, bool& shouldRequeueStep);
+    static bool isBlockedOnModuleTransfer(JSGlobalObject*, const Identifier& key, ModuleRecord* importer, bool& shouldRequeueStep);
     static JSPromise* deferRequest(JSGlobalObject*, ModuleID file, ModuleLoadingContext*, bool useImportMap);
     static void didRequestModule(JSGlobalObject*, const Identifier& key, JSCell* payload);
     static void didSettleLoad(JSGlobalObject*, const ModuleGraphLoadingState&);
@@ -224,6 +228,7 @@ private:
     bool m_keepsToModule { false };
     bool m_wasRequireRefused { false };
     bool m_isMadeAndNotStored { false };
+    bool m_threwInUnsettledMakeStep { false };
     WriteBarrier<JSCell> m_moduleInstance;
 };
 

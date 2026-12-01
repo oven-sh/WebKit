@@ -10786,13 +10786,26 @@ bool ModuleRecord::isModuleBeingTransferred(JSGlobalObject* globalObject, const 
     return modules && modules->isModuleBeingTransferred(key);
 }
 
-bool ModuleRecord::isBlockedOnModuleTransfer(JSGlobalObject* globalObject, const Identifier& key, bool& shouldRequeueStep)
+bool ModuleRecord::isBlockedOnModuleTransfer(JSGlobalObject* globalObject, const Identifier& key, ModuleRecord* importer, bool& shouldRequeueStep)
 {
     Modules* modules = modulesOf(globalObject);
-    return modules && modules->isBlockedOnModuleTransfer(key, shouldRequeueStep);
+    return modules && modules->isBlockedOnModuleTransfer(key, importer, shouldRequeueStep);
 }
 
-bool Modules::isBlockedOnModuleTransfer(const Identifier& key, bool& shouldRequeueStep)
+bool Modules::requiresNameOfFile(ModuleID importer, ModuleID file)
+{
+    if (!m_filesWithNamesRequiredBy) {
+        m_filesWithNamesRequiredBy.emplace();
+        for (const ModuleFailureData& failure : m_table.programTables().moduleFailures()) {
+            if (failure.isAbsentExport() && !failure.isFromExportStatement())
+                m_filesWithNamesRequiredBy->add(failure.referrerModule(), HashSet<ModuleID>()).iterator->value.add(fileOf(failure.importerModule()));
+        }
+    }
+    auto found = m_filesWithNamesRequiredBy->find(importer);
+    return found != m_filesWithNamesRequiredBy->end() && found->value.contains(file);
+}
+
+bool Modules::isBlockedOnModuleTransfer(const Identifier& key, ModuleRecord* importer, bool& shouldRequeueStep)
 {
     std::optional<ModuleID> asked = findByKey(key);
     if (!asked)
@@ -10808,7 +10821,7 @@ bool Modules::isBlockedOnModuleTransfer(const Identifier& key, bool& shouldReque
     if (statusOfFile == ModuleStatus::Evaluated || (statusOfFile != ModuleStatus::Failed && !m_moduleBeingTransferred))
         return false;
     ModuleRecord* record = m_records.get(*asked);
-    if (!record)
+    if (!record || (record->threwInUnsettledMakeStep() && !m_innermostEagerLoad && importer && requiresNameOfFile(importer->module(), fileOf(*asked))))
         return false;
     shouldRequeueStep = record->markStepQueued(m_activeSynchronousLoad);
     return true;
@@ -10847,6 +10860,24 @@ void ModuleRecord::didDiscardModuleError(JSGlobalObject* globalObject, const Ide
 {
     if (Modules* modules = modulesOf(globalObject))
         modules->didDiscardModuleError(key);
+}
+
+bool ModuleRecord::isFailedFile()
+{
+    return modules().isFailedFile(m_module);
+}
+
+void ModuleRecord::didRejectMakeStep(JSGlobalObject* globalObject, const Identifier& key)
+{
+    if (Modules* modules = modulesOf(globalObject))
+        modules->didRejectMakeStep(key);
+}
+
+void Modules::didRejectMakeStep(const Identifier& key)
+{
+    std::optional<ModuleID> module = findByKey(key);
+    if (ModuleRecord* record = module ? recordIfExists(*module) : nullptr)
+        record->setThrewInUnsettledMakeStep(false);
 }
 
 void ModuleRecord::didReplaceRecordInRegistry()

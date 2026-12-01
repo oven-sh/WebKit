@@ -1883,6 +1883,7 @@ public:
     void takeExportsAnew(ModuleID moduleOrFacade);
     void didChangeFilesMadeAndNotStored(bool hasOneMore) { m_filesMadeAndNotStored += hasOneMore ? 1 : -1; }
     bool isFileYetToBeEvaluated(ModuleID moduleOrFacade) const { return isCommonJSModuleOrFacade(moduleOrFacade) && (status(moduleOrFacade) != ModuleStatus::Evaluated || facadeYetToBeEvaluated(moduleOrFacade)); }
+    bool isFailedFile(ModuleID moduleOrFacade) const { return isCommonJSModuleOrFacade(moduleOrFacade) && status(fileOf(moduleOrFacade)) == ModuleStatus::Failed; }
     std::optional<ModuleID> facadeYetToBeEvaluated(ModuleID file) const;
     void takeCopiesAnewWhereMockCallAloneTookThem(ModuleID facade);
     void captureExportsAgainKeepingWhatGettersGave(ModuleID facade);
@@ -1976,7 +1977,8 @@ public:
     std::optional<ModuleID> findEvaluatingCommonJSModule(const Identifier& key);
     bool isModuleBeingTransferred(const Identifier& key) { return m_moduleBeingTransferred && hasKey(*m_moduleBeingTransferred, key); }
     bool wasRequestedByEnclosingLoad(const Identifier& key);
-    bool isBlockedOnModuleTransfer(const Identifier& key, bool& shouldRequeueStep);
+    bool isBlockedOnModuleTransfer(const Identifier& key, ModuleRecord* importer, bool& shouldRequeueStep);
+    bool requiresNameOfFile(ModuleID importer, ModuleID file);
     JSPromise* deferRequest(ModuleID file, ModuleLoadingContext*, bool useImportMap);
     bool hasDeferredLoads() const { return !m_deferredRequests.isEmpty() || !m_deferredImports.isEmpty(); }
     void didRequestModule(const Identifier& key, JSCell* payload);
@@ -1997,7 +1999,9 @@ public:
     bool isAwaitedByPendingImport(ModuleID file);
     bool isAwaitedByImportFromBeforeItRan(ModuleID file);
     void dropErrorOfFile(ModuleID moduleOrFacade);
+    void dropErrorOfFileReachedBySecondLoad(ModuleID file);
     void didDiscardModuleError(const Identifier& key);
+    void didRejectMakeStep(const Identifier& key);
     void evaluateCommonJSForLoader(ModuleID file);
     JSValue execute(ModuleID, ReadsExports = ReadsExports::Yes);
 
@@ -3543,6 +3547,7 @@ private:
     HashMap<ModuleID, MockWithIntactOriginal> m_mocksWithIntactOriginal;
     std::span<const uint32_t> requiredNamesOfStatementsThatExport(ModuleID, const String& exportName) const;
     mutable HashMap<ModuleID, HashMap<String, Vector<uint32_t, 1>>> m_requiredNamesOfStatementsByExportName;
+    std::optional<HashMap<ModuleID, HashSet<ModuleID>>> m_filesWithNamesRequiredBy;
     BitVector m_facadesCapturedForMock;
     JSObject* m_copiesThatGettersGave { nullptr };
     std::optional<ModuleID> m_facadeReusingGetterValues;
