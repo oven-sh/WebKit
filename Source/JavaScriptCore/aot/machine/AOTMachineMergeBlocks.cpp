@@ -371,6 +371,7 @@ bool MachineBlockMerger::areEqual(const PatchOperation* a, const PatchOperation*
         || a->needsFrameRecord() != b->needsFrameRecord()
         || a->findsOperandsInFrameWithoutRecord() != b->findsOperandsInFrameWithoutRecord()
         || a->isSuspension() != b->isSuspension()
+        || a->entersCompiledCode() != b->entersCompiledCode()
         || a->sharesLatePath() != b->sharesLatePath()
         || a->failsWhenPredicateIsZero() != b->failsWhenPredicateIsZero()
         || !areEqual(a->effects, b->effects)

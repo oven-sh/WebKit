@@ -25,6 +25,7 @@
 #include <cstring>
 #include <limits>
 #include <optional>
+#include <utility>
 #include <wtf/MathExtras.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -104,17 +105,20 @@ bool plannedBlockOnlyReturns(const Procedure& proc, const Block* block)
     return true;
 }
 
+static uint64_t mostBytesBelowRecordOfPlannedFrame(const Procedure& proc)
+{
+    const uint64_t bytesOfSaves = WTF::roundUpToMultipleOf(stackAlignmentBytes(), static_cast<uint64_t>(std::popcount(proc.allocation().usedCalleeSaves())) * plannedFrameWordSize);
+    return WTF::roundUpToMultipleOf(stackAlignmentBytes(), bytesOfSaves + proc.slots().bytesInAll() + proc.callArgAreaSizeInBytes());
+}
+
 static std::span<uint8_t> planBlocksOfFramedPart(Procedure& proc)
 {
     const Order& order = proc.order();
     const Allocation& allocation = proc.allocation();
     if (!allocation.hasFramedPart() || allocation.needsFrameAheadOfFramedPart() || proc.traits().setsUpFrameAtEntry())
         return { };
-    if (allocation.writesMemoryAheadOfFramedPart()) {
-        const uint64_t bytesOfSaves = WTF::roundUpToMultipleOf(stackAlignmentBytes(), static_cast<uint64_t>(std::popcount(allocation.usedCalleeSaves())) * plannedFrameWordSize);
-        if (WTF::roundUpToMultipleOf(stackAlignmentBytes(), bytesOfSaves + proc.slots().bytesInAll() + proc.callArgAreaSizeInBytes()) > proc.largestFrameSetUpWithoutStackCheck())
-            return { };
-    }
+    if (allocation.writesMemoryAheadOfFramedPart() && mostBytesBelowRecordOfPlannedFrame(proc) > proc.largestFrameSetUpWithoutStackCheck())
+        return { };
 
     std::span<Block* const> blocksInOrder = order.blocksInOrder();
     std::span<uint8_t> frameAtBlocks = proc.arena().createSpan<uint8_t>(proc.numberOfBlocks());
@@ -192,6 +196,82 @@ static FrameCoverage chooseCoverageOfPlannedFrame(const Procedure& proc, bool ha
     return FrameCoverage::None;
 }
 
+struct WaysBehindLateSetup {
+    bool reachCallThatCountsOnStackCheck { false };
+    bool passCallThatOnlyWrites { false };
+};
+
+// Returns true if the walk stops at this patch: it may collect or enter compiled code, and relies on the stack check.
+static bool readPatchBehindLateSetup(const PatchOperation* patch, WaysBehindLateSetup& ways)
+{
+    if (patch->onlyKeepsChildrenAlive)
+        return false;
+    const bool needsFrame = patch->needsFrameRecord() || !patch->runsWithoutFrame();
+    if (!patch->effects.mayCollect && !patch->entersCompiledCode()) {
+        ways.passCallThatOnlyWrites |= needsFrame && !patch->effects.writes.isEmpty();
+        return false;
+    }
+    const bool leavesByJump = patch->effects.terminal && !patch->owner()->numSuccessors() && !patch->leavesByReturning();
+    const bool countsOnStackCheck = needsFrame || patch->followsFrameSetup() || leavesByJump;
+    ways.reachCallThatCountsOnStackCheck |= countsOnStackCheck;
+    return countsOnStackCheck;
+}
+
+// Decides for the head of each rare region whether its setup tests the stack.
+// Returns the heads that go without the check, or nothing if the frame has to be set up at the entry of the function.
+static std::optional<BitSpan> findSetupsThatMustNotStopFunction(Procedure& proc, const Frame& frame)
+{
+    const FrameCoverage coverage = frame.coverage();
+    if ((coverage != FrameCoverage::RareRegions && coverage != FrameCoverage::FramedPart) || !proc.stackCheckGenerator())
+        return BitSpan();
+    const Order& order = proc.order();
+    const Allocation& allocation = proc.allocation();
+    const Liveness& liveness = proc.liveness();
+    const uint64_t mostBytes = mostBytesBelowRecordOfPlannedFrame(proc);
+    const bool setupsMayStopFunction = !proc.largestFrameSetUpWithoutStackCheck() || mostBytes > proc.largestFrameSetUpWithoutStackCheck();
+    if (!setupsMayStopFunction)
+        return BitSpan();
+
+    BitSpan result = BitSpan::create(proc.arena(), proc.numberOfBlocks());
+    std::span<const Block*> lastReachedFrom = proc.arena().createSpan<const Block*>(proc.numberOfBlocks());
+    ArenaVector<const Block*> blocksToVisit;
+    for (const Block* head : order.blocksInOrder()) {
+        const BlockPlace& place = order.of(head);
+        if (!place.isRare() || !place.entersRareRegion || head->isEntry())
+            continue;
+        if (coverage == FrameCoverage::RareRegions ? !allocation.needsFrameIn(place.rareRegion) : !frame.isSetUpAtHeadOf(head) || allocation.isInFramedPart(head))
+            continue;
+
+        WaysBehindLateSetup ways;
+        lastReachedFrom[head->index()] = head;
+        blocksToVisit.append(proc.arena(), head);
+        while (!blocksToVisit.isEmpty()) {
+            const Block* block = blocksToVisit.takeLast();
+            const bool wayEnds = std::ranges::any_of(block->operations(), [&](const Operation* operation) {
+                return operation->opcode() == Patch && liveness.standsInItsBlock(operation) && readPatchBehindLateSetup(operation->as<PatchOperation>(), ways);
+            });
+            if (wayEnds)
+                continue;
+            for (const Edge& edge : block->successors()) {
+                const Block* target = edge.block();
+                if (order.of(target).rareRegion != place.rareRegion || std::exchange(lastReachedFrom[target->index()], head) == head)
+                    continue;
+                blocksToVisit.append(proc.arena(), target);
+            }
+        }
+
+        if (ways.reachCallThatCountsOnStackCheck) {
+            if (ways.passCallThatOnlyWrites)
+                return std::nullopt;
+            continue;
+        }
+        if (mostBytes > maxBytesAllocatedBeforeStackCheck)
+            return std::nullopt;
+        result.set(head->index());
+    }
+    return result;
+}
+
 bool Frame::isPinned(Reg reg) const
 {
     ASSERT(reg);
@@ -209,6 +289,12 @@ Frame* planFrame(Procedure& proc)
     Frame* frame = allocation.usedCalleeSaves() ? arena.create<Frame>() : Frame::createWithoutCalleeSaves(arena);
     frame->m_frameAtBlocks = planBlocksOfFramedPart(proc);
     frame->m_coverage = chooseCoverageOfPlannedFrame(proc, !frame->m_frameAtBlocks.empty());
+    if (std::optional<BitSpan> setups = findSetupsThatMustNotStopFunction(proc, *frame))
+        frame->m_setupsThatMustNotStopFunction = *setups;
+    else {
+        frame->m_frameAtBlocks = { };
+        frame->m_coverage = FrameCoverage::WholeFunction;
+    }
     frame->m_mutableRegisters = file.allocatableIn(Bank::GP) | file.allocatableIn(Bank::FP);
 
     RegisterMask saves = allocation.usedCalleeSaves();
@@ -289,6 +375,7 @@ struct FactsOfBlockAheadOfFrame {
     bool holdsPatchThatNeedsFrame { false };
     bool namesFrame { false };
     bool writesMemory { false };
+    bool mayOweBarrierAtEnd { false };
 };
 
 static bool operationNamesFrameToBePlanned(const Operation* value)
@@ -349,14 +436,17 @@ static ALWAYS_INLINE void readOperationAheadOfFrame(const Liveness& liveness, co
             return;
         if (opcode == Patch) {
             facts.writesMemory |= !patch->effects.writes.isEmpty();
+            facts.mayOweBarrierAtEnd = !patch->effects.mayCollect && !patch->entersCompiledCode() && (facts.mayOweBarrierAtEnd || !patch->effects.writes.isEmpty());
             if (patch->effects.mayCollect) {
                 if (facts.firstSafepoint == noPosition)
                     facts.firstSafepoint = late;
                 facts.lastSafepoint = late;
             }
         }
-    } else
-        facts.writesMemory |= opcode == Store || opcode == Store8 || opcode == Store16 || liveness.worksInMemory(operation);
+    } else if (opcode == Store || opcode == Store8 || opcode == Store16 || liveness.worksInMemory(operation)) {
+        facts.writesMemory = true;
+        facts.mayOweBarrierAtEnd = true;
+    }
     if (mayNameFrame && !facts.namesFrame && !everyLeafIsValueOrConstantAheadOfFrame(liveness.valueFacts(), operation))
         facts.namesFrame = someLeafNamesFrameToBePlanned(liveness, operation);
 }
@@ -646,7 +736,7 @@ void Allocator::findFramedPart()
             const FactsOfBlockAheadOfFrame& facts = factsOf(predecessor);
             bool isRare = placeOf(predecessor).isRare();
             bool leavesSomethingInFrame = isRare && facts.namesFrame;
-            bool writesWhatSomebodySees = facts.writesMemory && !(isRare && facts.holdsPatchThatNeedsFrame);
+            bool writesWhatSomebodySees = facts.writesMemory && !(isRare && facts.holdsPatchThatNeedsFrame && !facts.mayOweBarrierAtEnd);
             if (leavesSomethingInFrame || (writesWhatSomebodySees && everySetupMayStopFunction))
                 marks[index] |= followsSetup;
             else

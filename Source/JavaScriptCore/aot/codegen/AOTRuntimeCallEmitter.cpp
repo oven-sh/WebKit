@@ -1000,6 +1000,7 @@ StubCallResult RuntimeCallEmitter::emitCall(const OperationContext* context, con
     patchpoint->effects.terminal = !returns;
     patchpoint->describeNewCall(shape->needsFrameRecord, !hasSite && !neverReturns && shape->leavesCallerWithoutFrame);
     RELEASE_ASSERT(!patchpoint->runsWithoutFrame() || !calleeMayCollect);
+    patchpoint->setEntersCompiledCode(effectsOfCallee.mayCallUnknownCode);
 
     bool receiverIsInAnyRegister = shape->receiverIsInAnyRegister;
     bool resultIsInAnyRegister = shape->resultIsInAnyRegister;

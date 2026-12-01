@@ -680,6 +680,8 @@ public:
     bool failsWhenPredicateIsZero() const { return bit(FailsWhenPredicateIsZero); }
     void setClearsUpperHalf(bool value) { setBit(ClearsUpperHalf, value); }
     bool clearsUpperHalf() const { return bit(ClearsUpperHalf); }
+    void setEntersCompiledCode(bool value) { setBit(EntersCompiledCode, value); }
+    bool entersCompiledCode() const { return bit(EntersCompiledCode); }
     void setBringsOperandsToTheirRegisters(bool value) { setBit(BringsOperandsToTheirRegisters, value); }
     bool bringsOperandsToTheirRegisters() const { return bit(BringsOperandsToTheirRegisters); }
     JS_EXPORT_PRIVATE void leaveOperandsWhereTheyLie();
@@ -715,6 +717,7 @@ private:
         FailsWhenPredicateIsZero = 1 << 11,
         ShowsRegistersToCollector = 1 << 12,
         ClearsUpperHalf = 1 << 13,
+        EntersCompiledCode = 1 << 14,
     };
 
     struct SuccessorClobber {
@@ -975,6 +978,7 @@ struct StackCheckSite {
     unsigned bytesBelowFrameRecord { 0 };
     bool isAllocated { false };
     bool nothingCountsOnCheck { false };
+    bool mustNotStopFunction { false };
 };
 
 using StackCheckGenerator = void (*)(void* context, CCallHelpers&, const Frame&, const StackCheckSite&);
