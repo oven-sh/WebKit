@@ -4160,6 +4160,12 @@ ALWAYS_INLINE void ScanOfBody::readOperation(const BodyValue& value, uint32_t bl
     ValueID passedThroughOperand = traits & Row::isPassThrough ? value.operand(0) : ValueID();
     uint32_t root = passedThroughOperand ? m_roots[passedThroughOperand.index()] : index;
     m_roots.begin()[index] = root;
+    if (!m_resultsOfParent.isEmpty() && !passedThroughOperand && opcode != Opcode::ToBoolean && opcode != Opcode::TypeTest) [[unlikely]] {
+        value.forEachOperand([&](ValueID operand, uint32_t) {
+            if (operand && m_resultsOfParent.contains(m_roots[operand.index()]))
+                noteLeaving(ValueID(m_thisBeingMade));
+        });
+    }
     if (passedThroughOperand && opcode == Opcode::FinishObject && (m_uses[root] & isFollowedWhileMade)) {
         meetFillsWhereConstructionEnds(root);
         ObjectBeingMadeInScan& finished = objectBeingMade(root);
@@ -5626,8 +5632,12 @@ void ScanOfBody::takeThisAfterParent(const BodyBlock& block)
         };
         size_t numberOfResults = std::ranges::count_if(m_resultsOfParentHanded, isResultHandedHere);
         size_t numberOfObjects = std::ranges::count_if(m_objectsHandedToBlocks, isThisHandedHere);
-        if (!numberOfResults || !numberOfObjects || numberOfResults + numberOfObjects != m_numberOfEdgesInto[number])
+        if (!numberOfResults || m_numberOfEdgesInto[number] == 1)
             continue;
+        if (!numberOfObjects || numberOfResults + numberOfObjects != m_numberOfEdgesInto[number]) {
+            noteLeaving(ValueID(m_thisBeingMade));
+            continue;
+        }
         m_objectsHandedToBlocks.removeAllMatching(isThisHandedHere);
         m_roots[block.parameter(position).index()] = m_thisBeingMade;
         m_blocksThatTookObjects.append(BlockThatTookObjectInScan { number, m_thisBeingMade });
@@ -5867,8 +5877,12 @@ void ScanOfBody::handToBlock(ValueID value, uint32_t from, uint32_t block, uint3
 {
     noteUseByBodyOfModule(value);
     uint32_t root = m_roots[value.index()];
-    if (!m_resultsOfParent.isEmpty() && block > from && kind == KindOfEdgeInScan::Plain && m_resultsOfParent.contains(root)) [[unlikely]]
-        m_resultsOfParentHanded.append({ block, position });
+    if (!m_resultsOfParent.isEmpty() && m_resultsOfParent.contains(root)) [[unlikely]] {
+        if (block > from && kind == KindOfEdgeInScan::Plain)
+            m_resultsOfParentHanded.append({ block, position });
+        else
+            noteLeaving(ValueID(m_thisBeingMade));
+    }
     if (!(m_uses[root] & isFollowedWhileMade) || block <= from || kind == KindOfEdgeInScan::ToHandler) {
         m_uses[root] |= isAccessedBesideNamedStores;
         noteLeaving(value);
@@ -6000,6 +6014,8 @@ void ScanOfBody::listFieldsLeftEmptyByObjectsOfOneLayout()
 void ScanOfBody::listConstructions()
 {
     m_placesOfObjectsOfOneLayout.shrink(0);
+    if (!m_resultsOfParent.isEmpty() && !m_someBlockReturns)
+        objectBeingMade(m_thisBeingMade).filled.shrink(0);
     for (const ObjectBeingMadeInScan& object : m_objectsBeingMade) {
         if (object.kind == ObjectBeingMadeKindInScan::OfOneLayout) {
             listDefinitionsBehindAllocation(object);
