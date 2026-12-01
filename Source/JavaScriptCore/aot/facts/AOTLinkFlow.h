@@ -1535,8 +1535,12 @@ public:
             noteKeysBecomeTexts(type.layout);
         else if (type.objects == LinkType::Objects::Set) [[unlikely]]
             noteKeysBecomeTextsAmongSet(type);
+        else if (type.objects == LinkType::Objects::Family || type.objects == LinkType::Objects::Lost) [[unlikely]]
+            noteKeysBecomeTextsAmongMany(type);
     }
     void noteKeysBecomeTextsAmongSet(const LinkType&);
+    void noteKeysBecomeTextsAmongMany(const LinkType&);
+    void noteKeysOfLostLayoutsBecomeTexts();
     void noteNameBecomesText(FunctionID function)
     {
         if (m_nameOfFunctionIsTold.at(function.index()) != nothingIsLeftToTell) [[unlikely]]
@@ -2300,6 +2304,10 @@ public:
     static constexpr uint8_t waitsForProgramToAsk = 2;
     BytesSharedByThreads m_foundByCalls;
     BytesSharedByThreads m_keysOfLayoutAreTold;
+    static constexpr size_t ofSomeFamilies = 0;
+    static constexpr size_t ofEveryFamily = 1;
+    BytesSharedByThreads m_lostLayoutsWhoseKeysBecomeTexts;
+    BytesSharedByThreads m_keysOfLostLayoutsBecomeTexts { 2 };
     BytesSharedByThreads m_nameOfFunctionIsTold;
     BytesSharedByThreads m_functionsThatReadOffViewsMadeAtSites;
     BytesSharedByThreads m_namesOfLostFunctionsAreTold { 1 };

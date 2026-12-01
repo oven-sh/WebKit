@@ -2165,6 +2165,7 @@ bool StateOfLinkReach::enterLibraryInReach()
     tellWhatHostFindsAtEntries();
     readAccessorsOfExports();
     escapeExportedBuiltins();
+    m_flow.noteKeysOfLostLayoutsBecomeTexts();
     bool somethingHasLeft = m_flow.letGoWhoWaitsForAccessorsLaidAbove();
     if (m_flow.objectsReachUnseen() && !std::exchange(m_nativeCodeMayHoldObjects, true)) {
         m_builtinsInReach.noteNativeCodeMayHoldObjects();

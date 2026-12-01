@@ -558,6 +558,7 @@ LinkFlow::LinkFlow(Program& program, const ThinSummaries& summaries, const Famil
 {
     RELEASE_ASSERT(summaries.size() == program.functions.size());
     m_keysOfLayoutAreTold = BytesSharedByThreads(program.layouts.size());
+    m_lostLayoutsWhoseKeysBecomeTexts = BytesSharedByThreads(program.layouts.size());
     m_nameOfFunctionIsTold = BytesSharedByThreads(program.functions.size());
     m_functionsThatReadOffViewsMadeAtSites = BytesSharedByThreads(program.functions.size());
     for (const Layout& layout : program.layouts) {
@@ -3303,6 +3304,37 @@ void LinkFlow::noteKeysBecomeTextsAmongSet(const LinkType& type)
 {
     for (LayoutID member : layoutsOfSet(type))
         noteKeysBecomeTexts(member);
+}
+
+void LinkFlow::noteKeysBecomeTextsAmongMany(const LinkType& type)
+{
+    if (type.objects == LinkType::Objects::Family) {
+        forEachLayoutOfFamily(type.family, [&](LayoutID member) {
+            noteKeysBecomeTexts(member);
+        });
+        return;
+    }
+    if (isInLibraryCode())
+        return;
+    if (type.layout)
+        m_lostLayoutsWhoseKeysBecomeTexts.set(type.layout.index(), 1);
+    m_keysOfLostLayoutsBecomeTexts.set(type.layout ? ofSomeFamilies : ofEveryFamily, 1);
+}
+
+void LinkFlow::noteKeysOfLostLayoutsBecomeTexts()
+{
+    bool areOfEveryFamily = m_keysOfLostLayoutsBecomeTexts.at(ofEveryFamily);
+    if (!areOfEveryFamily && !m_keysOfLostLayoutsBecomeTexts.at(ofSomeFamilies))
+        return;
+    BitVector families;
+    for (uint32_t index = 0; !areOfEveryFamily && index < program.layouts.size(); ++index) {
+        if (m_lostLayoutsWhoseKeysBecomeTexts.at(index))
+            families.set(unitedLayouts.representativeOf(index));
+    }
+    for (size_t index : lostLayouts) {
+        if (areOfEveryFamily || families.get(unitedLayouts.representativeOf(static_cast<uint32_t>(index))))
+            noteKeysBecomeTexts(LayoutID(static_cast<uint32_t>(index)));
+    }
 }
 
 void LinkFlow::tellNameThatBecomesText(FunctionID id)
