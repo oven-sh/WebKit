@@ -2475,6 +2475,7 @@ private:
     size_t countPrototypeNames(LayoutID) const;
     FlowNodeID findExtraPropertyStoreNode(LayoutID) const;
     bool tellAccessesUnderNewNames();
+    bool takeLockedAbsentNamesAgain();
     class PrototypeHelperReader;
     enum class HelperProgress : uint8_t { Waits, IsDone, GivesUp };
     struct HelperEntered {
@@ -2976,6 +2977,7 @@ private:
     };
     Vector<AccessUnderNamesOfRecords> m_accessesUnderNamesOfRecords;
     size_t m_namesWhenAccessesWereTold { 0 };
+    bool m_hasTakenLockedAbsentNamesAgain { false };
     struct AppendedNames {
         Vector<uint32_t> places;
         size_t numberOfHeldNames { 0 };

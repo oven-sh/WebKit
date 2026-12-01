@@ -2991,6 +2991,26 @@ void LinkFlow::takeForUnlaid(BuiltinID canonicalHolder, PropertyKeyID key, bool 
     builtinsInReach().takeForUnlaid(canonicalHolder, key, isLocked);
 }
 
+bool LinkFlow::takeLockedAbsentNamesAgain()
+{
+    if (std::exchange(m_hasTakenLockedAbsentNamesAgain, true))
+        return false;
+    Vector<FlowObserver> takers;
+    for (const BuiltinsInReach::NameOnHolder& forgotten : builtinsInReach().forgetAbsentNamesThatNeedLock()) {
+        m_holdersPassedInSight.removeAllMatching([&](const HolderPassedInSight& passed) {
+            return passed.holder == forgotten.holder && passed.key == forgotten.key;
+        });
+        if (FlowNodeID laid = findLaidOnBuiltin(forgotten.holder, forgotten.key))
+            takers.appendVector(observersOf(laid));
+    }
+    for (const FlowObserver& taker : takers) {
+        FlowNodeID change = makeNode();
+        observe(change, taker);
+        arrive(change, LinkType::anything());
+    }
+    return !takers.isEmpty();
+}
+
 void LinkFlow::noteLockedAbsentNames()
 {
     auto isLaid = [&](FlowNodeID laid) { return laid && !typeAt(laid).isNever(); };

@@ -4154,7 +4154,7 @@ void LinkFlow::run()
     if (hasLetGoOfOneToKeepInSight())
         return;
     hasComeToRest = true;
-    while (layMembersThatCopiesBring() || copyAppendedFields() || tellAccessesUnderNewNames() || fillParametersThatUnseenCodeAlonePasses() || builtinsInReach().allowRuntimeNames() || addListedReturnResults() || fillReadsThatStandForNoObject())
+    while (layMembersThatCopiesBring() || copyAppendedFields() || tellAccessesUnderNewNames() || fillParametersThatUnseenCodeAlonePasses() || builtinsInReach().allowRuntimeNames() || addListedReturnResults() || fillReadsThatStandForNoObject() || takeLockedAbsentNamesAgain())
         flow();
     if (hasLetGoOfOneToKeepInSight())
         return;
