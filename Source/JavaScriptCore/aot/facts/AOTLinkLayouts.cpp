@@ -2227,6 +2227,7 @@ public:
         };
         Fields stored;
         bool hasStored = false;
+        bool mayBeShown = false;
         auto storesField = [&](const BodyValue& operation) {
             bool defines = operation.opcode() == Opcode::PropDefine;
             if (block.hasHandler() || (!defines && (operation.opcode() != Opcode::PropSet || operation.isFreeName())) || !operation.key())
@@ -2238,7 +2239,8 @@ public:
                 return false;
             if (!std::exchange(hasStored, true))
                 stored.words.fill(0, m_numberOfWords);
-            stored.words[field->field / 64] |= 1ull << field->field % 64;
+            if (!mayBeShown)
+                stored.words[field->field / 64] |= 1ull << field->field % 64;
             return true;
         };
         auto addStored = [&](std::optional<Fields>&& filled) -> std::optional<Fields> {
@@ -2282,22 +2284,25 @@ public:
             }
             if (mentionsHolder) {
                 bool isStoredInHolder = operation.opcode() == Opcode::PropSet && operation.key() && isHolder(operation.objectOperand()) && !isObject(operation.objectOperand()) && isObject(operation.valueOperand());
-                if (!isStoredInHolder || keyInHolder || isHolderShown || block.hasHandler() || ofHolder->mayRunAccessor(operation.key()) || !isEnteredByNewAlone(caller))
+                if (!isStoredInHolder || keyInHolder || isHolderShown || block.hasHandler() || !ofHolder->takesStore(operation.key()) || !isEnteredByNewAlone(caller))
                     return std::nullopt;
                 keyInHolder = operation.key();
                 continue;
             }
             if (isReadForCall(operation)) {
+                mayBeShown |= mayRunAccessor(operation.key());
                 m_lookedUp.add(operation.key().bits());
                 continue;
             }
             if (storesField(operation))
                 continue;
-            return addStored(findFilledByCall(operation));
+            if (holder && m_program.at(m_made).base && operation.opcode() == Opcode::PropSet && operation.key() && mayRunAccessor(operation.key()))
+                return std::nullopt;
+            return addStored(mayBeShown ? std::nullopt : findFilledByCall(operation));
         }
         if (hasStored)
             return stored;
-        if (keyInHolder || passesObject(block))
+        if (mayBeShown || keyInHolder || passesObject(block))
             return std::nullopt;
 
         BlockID blockOfConstruction = index.blockOf(construction);
@@ -2321,6 +2326,8 @@ public:
                 if (blockOfCall)
                     return std::nullopt;
                 if (isReadForCall(operation)) {
+                    if (mayRunAccessor(operation.key()))
+                        return std::nullopt;
                     m_lookedUp.add(operation.key().bits());
                     continue;
                 }
@@ -2893,7 +2900,18 @@ private:
             if (member.kind != MethodKind::Method)
                 return true;
         }
-        return m_flow.mayHoldAccessorOnPrototype(m_made, key);
+        size_t stepsLeft = m_program.layouts.size();
+        for (LayoutID current = m_made; current && stepsLeft; current = m_program.at(current).base, --stepsLeft) {
+            if (m_flow.mayHoldAccessorOnPrototype(current, key))
+                return true;
+        }
+        return false;
+    }
+
+    bool takesStore(PropertyKeyID key) const
+    {
+        const LinkFlow::NameOnPrototype* above = m_flow.findNameOnPrototype(m_made, key);
+        return !mayRunAccessor(key) && nothingLiesAbove(key) && !(above && above->mayInterceptStores);
     }
 
     bool nothingLiesAbove(PropertyKeyID key) const
