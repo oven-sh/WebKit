@@ -2222,6 +2222,7 @@ public:
             const BodyIndex* body = bodiesLookedAt(m_flow.looks).find(method);
             if (!body || !parameter)
                 return std::nullopt;
+            m_callerHoldsObject = true;
             return findFilledAfter(method, body->block(entryBlock).parameter(*parameter));
         };
         Fields stored;
@@ -2492,6 +2493,11 @@ private:
         void notePoint()
         {
             m_hasPoint = true;
+            dropWhatIsEmpty();
+        }
+
+        void dropWhatIsEmpty()
+        {
             if (m_everyFieldFrom)
                 return;
             for (size_t word = 0; word < m_filled.size(); ++word)
@@ -2502,7 +2508,8 @@ private:
         void finish(Effects& effects)
         {
             effects.readEmpty = withoutEmptyEnds(m_readEmpty);
-            effects.filled = withoutEmptyEnds(m_filledAtPoints);
+            if (m_hasPoint)
+                effects.filled = withoutEmptyEnds(m_filledAtPoints);
             effects.fillsEveryField = m_hasPoint && !m_hasPointWithoutEveryField;
         }
 
@@ -3031,8 +3038,11 @@ private:
             filled.leaveBlock();
             if (!mentionsObject && !returns)
                 continue;
-            if (ValueID returned = isConstructor && !mentionsObject && terminator.kind() == TerminatorKind::Return ? terminator.as<TerminatorKind::Return>().valueOperand() : ValueID(); returned && (returned = index.stripCasts(returned)) && !index.isParameter(returned) && index.opcodeOf(returned) == Opcode::Construct)
+            if (ValueID returned = isConstructor && !mentionsObject && terminator.kind() == TerminatorKind::Return ? terminator.as<TerminatorKind::Return>().valueOperand() : ValueID(); returned && (returned = index.stripCasts(returned)) && !index.isParameter(returned) && index.opcodeOf(returned) == Opcode::Construct) {
+                if (m_callerHoldsObject)
+                    filled.dropWhatIsEmpty();
                 continue;
+            }
             if (mentionsObject && terminator.kind() != TerminatorKind::Return && !isConstructor)
                 return effects;
             effects.returnsObject |= mentionsObject;
@@ -3054,6 +3064,7 @@ private:
     size_t m_numberOfWords;
     const DecidedPathsInLinkLayouts* m_ways { nullptr };
     bool m_objectKeepsConstructor { true };
+    bool m_callerHoldsObject { false };
     Fields m_readEmpty;
     bool m_showsObject { false };
 };
