@@ -173,14 +173,20 @@ FunctionCodeGenerator::FunctionCodeGenerator(const CodeGenerationWorker& worker,
         m_records.inlinedStrings.beginRecording();
 }
 
-CompiledCode FunctionCodeGenerator::run()
+std::optional<CompiledCode> FunctionCodeGenerator::run(bool mayLeaveBarriersToLaterOnes)
 {
-    if (!appendOperations())
-        return { };
-    return emitCode();
+    switch (appendOperations(mayLeaveBarriersToLaterOnes)) {
+    case GenerationResult::Failed:
+        return CompiledCode { };
+    case GenerationResult::Generated:
+        return emitCode();
+    case GenerationResult::MustNotLeaveBarriers:
+        return std::nullopt;
+    }
+    RELEASE_ASSERT_NOT_REACHED();
 }
 
-bool FunctionCodeGenerator::appendOperations()
+GenerationResult FunctionCodeGenerator::appendOperations(bool mayLeaveBarriersToLaterOnes)
 {
     BuildContext& build = m_worker.build;
 
@@ -191,18 +197,18 @@ bool FunctionCodeGenerator::appendOperations()
     bool unitReadsCallerFrame = readsCallerFrame(m_inputs, m_code);
     m_records.frame.readsCallerFrame = unitReadsCallerFrame;
 
-    CodeGenerator generator(FunctionInputs { build, m_worker.types, m_inputs, m_code }, m_procedure, m_records);
-    if (generator.run() == GenerationResult::Failed)
-        return false;
+    CodeGenerator generator(FunctionInputs { build, m_worker.types, m_inputs, m_code, mayLeaveBarriersToLaterOnes }, m_procedure, m_records);
+    if (GenerationResult result = generator.run(); result != GenerationResult::Generated)
+        return result;
     if (m_procedure.failure() || (generator.keepsValuesInHeapFrame() && !runsMachineChecks(build) && !Machine::checkThatDefinitionsDominateUses(m_procedure))) {
         reportFailureOfMachineProcedure(m_worker.build, m_inputs.program, m_code, m_procedure);
-        return false;
+        return GenerationResult::Failed;
     }
     RELEASE_ASSERT(m_records.frame.savesFrameOnSuspend <= m_procedure.traits().savesFrameOnSuspend);
     RELEASE_ASSERT(m_records.frame.readsCallerFrame == unitReadsCallerFrame);
 
     m_statistics.count(StatisticID::OperationsEmitted, m_code.numberOfOperationsInOrder());
-    return true;
+    return GenerationResult::Generated;
 }
 
 void FunctionCodeGenerator::appendStraightBody(StraightEmitter& emitter)
@@ -397,12 +403,16 @@ void FunctionCodeGenerator::reportLinkFailure(LinkFailure failure)
 
 CompiledCode generateCode(const CodeGenerationWorker& worker, const CodeGenerationInputs& inputs, const Code& code, CodeGenerationTotals& totals)
 {
-    worker.arena.reset();
     RELEASE_ASSERT(code.isSwept());
 
     CurrentWorkScope work(inputs.program, code.function(), "emit"_s);
-    FunctionCodeGenerator generator(worker, inputs, code, totals);
-    return generator.run();
+    for (bool mayLeaveBarriersToLaterOnes : { true, false }) {
+        worker.arena.reset();
+        FunctionCodeGenerator generator(worker, inputs, code, totals);
+        if (std::optional<CompiledCode> compiled = generator.run(mayLeaveBarriersToLaterOnes))
+            return WTF::move(*compiled);
+    }
+    RELEASE_ASSERT_NOT_REACHED();
 }
 
 std::optional<CompiledCode> generateEntryWrittenByHand(const CodeGenerationWorker& worker, const CodeGenerationInputs& inputs, const Code& code, NOESCAPE const ScopedLambda<TypeID(unsigned)>& typeAskedOfEntryParameter, CodeGenerationTotals& totals, bool nobodyEnters)

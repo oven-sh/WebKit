@@ -201,13 +201,13 @@ struct WaysBehindLateSetup {
     bool passCallThatOnlyWrites { false };
 };
 
-// Returns true if the walk stops at this patch: it may collect or enter compiled code, and relies on the stack check.
+// Returns true if the walk stops at this patch: it may collect, stop the function or enter compiled code, and relies on the stack check.
 static bool readPatchBehindLateSetup(const PatchOperation* patch, WaysBehindLateSetup& ways)
 {
     if (patch->onlyKeepsChildrenAlive)
         return false;
     const bool needsFrame = patch->needsFrameRecord() || !patch->runsWithoutFrame();
-    if (!patch->effects.mayCollect && !patch->entersCompiledCode()) {
+    if (!patch->effects.mayCollect && !patch->entersCompiledCode() && !patch->calleeMayStopFunction()) {
         ways.passCallThatOnlyWrites |= needsFrame && !patch->effects.writes.isEmpty();
         return false;
     }

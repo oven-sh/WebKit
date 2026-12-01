@@ -1001,6 +1001,7 @@ StubCallResult RuntimeCallEmitter::emitCall(const OperationContext* context, con
     patchpoint->describeNewCall(shape->needsFrameRecord, !hasSite && !neverReturns && shape->leavesCallerWithoutFrame);
     RELEASE_ASSERT(!patchpoint->runsWithoutFrame() || !calleeMayCollect);
     patchpoint->setEntersCompiledCode(effectsOfCallee.mayCallUnknownCode);
+    patchpoint->setCalleeMayStopFunction(!neverReturns && (calleeMayCollect || effectsOfCallee.mayExitSideways()));
 
     bool receiverIsInAnyRegister = shape->receiverIsInAnyRegister;
     bool resultIsInAnyRegister = shape->resultIsInAnyRegister;
@@ -1674,6 +1675,7 @@ Machine::PatchOperation* RuntimeCallEmitter::createCallPatchpoint(const Operatio
         }
     }
     patchpoint->setRunsWithoutFrame(request.runsWithoutFrame);
+    patchpoint->setCalleeMayStopFunction(!request.neverReturns && (request.effects.mayCollect || request.effects.mayExitSideways()));
     patchpoint->effects.terminal = request.neverReturns;
     return patchpoint;
 }

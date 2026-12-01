@@ -682,6 +682,9 @@ public:
     bool clearsUpperHalf() const { return bit(ClearsUpperHalf); }
     void setEntersCompiledCode(bool value) { setBit(EntersCompiledCode, value); }
     bool entersCompiledCode() const { return bit(EntersCompiledCode); }
+    // The callee may collect, poll or throw, whatever the effects of the operation say. Not set on a call that never returns.
+    void setCalleeMayStopFunction(bool value) { setBit(CalleeMayStopFunction, value); }
+    bool calleeMayStopFunction() const { return bit(CalleeMayStopFunction); }
     void setBringsOperandsToTheirRegisters(bool value) { setBit(BringsOperandsToTheirRegisters, value); }
     bool bringsOperandsToTheirRegisters() const { return bit(BringsOperandsToTheirRegisters); }
     JS_EXPORT_PRIVATE void leaveOperandsWhereTheyLie();
@@ -718,6 +721,7 @@ private:
         ShowsRegistersToCollector = 1 << 12,
         ClearsUpperHalf = 1 << 13,
         EntersCompiledCode = 1 << 14,
+        CalleeMayStopFunction = 1 << 15,
     };
 
     struct SuccessorClobber {

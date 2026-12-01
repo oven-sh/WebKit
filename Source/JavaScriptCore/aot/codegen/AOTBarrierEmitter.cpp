@@ -13,6 +13,7 @@
 #include "AOTInstance.h"
 #include "AOTStringTable.h"
 #include "AOTStubsBarriers.h"
+#include "AOTSweep.h"
 #include "AOTThrowEmitter.h"
 #include "AOTTypeArena.h"
 #include "CellState.h"
@@ -20,6 +21,7 @@
 #include "RememberedSlot.h"
 #include "StoredCellLog.h"
 #include <algorithm>
+#include <utility>
 
 #if COMPILER(CLANG)
 #pragma clang attribute push(__attribute__((minsize)), apply_to = function)
@@ -71,6 +73,11 @@ bool BarrierEmitter::ownerIsInFrame(const Operation& store) const
     return Operation::opcodesWithStorage.contains(definition.opcode) && definition.storage() == AllocationStorage::Frame;
 }
 
+bool BarrierEmitter::ownerIsYoung(const ValueContext& store) const
+{
+    return m_generator.ownerIsYoung(store.id()) && !m_generator.mayHaveCollectedBehindBirthOf(underlyingCellOf(m_code, ownerOperandOf(store.value())));
+}
+
 BarrierEmitter::BarrierDecision BarrierEmitter::decide(const ValueContext& store, bool mayStoreCell) const
 {
     if (!mayStoreCell)
@@ -79,10 +86,12 @@ BarrierEmitter::BarrierDecision BarrierEmitter::decide(const ValueContext& store
         return BarrierDecision::Emit;
     if (ownerIsInFrame(store.value()))
         return BarrierDecision::OwnerIsInFrame;
-    if (m_generator.ownerIsYoung(store.id()))
+    if (ownerIsYoung(store))
         return BarrierDecision::OwnerCannotBeMarked;
-    if (m_generator.laterBarrierCovers(store.id()))
+    if (m_generator.laterBarrierCovers(store.id())) {
+        m_generator.noteThatBarrierIsLeft(store.id());
         return BarrierDecision::LaterBarrierCovers;
+    }
     return BarrierDecision::Emit;
 }
 
@@ -110,7 +119,7 @@ bool BarrierEmitter::shouldEmitBarrier(const ValueContext& store, bool mayStoreC
 void BarrierEmitter::barrierAfterStore(const ValueContext& store, CellPointer owner, const Type& storedType)
 {
     if (!shouldEmitBarrier(store, storedType.hasCells() && !storesOnlyStringsOfVM(store.value()))) {
-        if (m_generator.ownerIsYoung(store.id()) && (AOT::hasFlag(m_generator.build().options().testing, Wire::TestingSwitch::CheckProofsAtRunTime) || AOT::hasFlag(m_generator.build().options().testing, Wire::TestingSwitch::CheckBoundsInEmittersOnly)))
+        if (ownerIsYoung(store) && (AOT::hasFlag(m_generator.build().options().testing, Wire::TestingSwitch::CheckProofsAtRunTime) || AOT::hasFlag(m_generator.build().options().testing, Wire::TestingSwitch::CheckBoundsInEmittersOnly)))
             stopIfCellIsOldAndNotRemembered(store, owner);
         return;
     }
@@ -232,6 +241,64 @@ void BarrierEmitter::fenceAfterLateStores()
     if (AOT::hasFlag(m_generator.build().options().testing, Wire::TestingSwitch::SkipFencesAfterLateStores)) [[unlikely]]
         return;
     mutatorFence();
+}
+
+static bool machineOperationWritesMemory(const Machine::Operation* operation)
+{
+    if (operation->opcode() == Machine::Patch)
+        return !operation->as<Machine::PatchOperation>()->effects.writes.isEmpty();
+    return Machine::isStore(operation->opcode());
+}
+
+static bool machineOperationMayCollectOrLeave(const Machine::Operation* operation)
+{
+    if (operation->opcode() != Machine::Patch)
+        return operation->opcode() == Machine::Return;
+    const Machine::PatchOperation* patch = operation->as<Machine::PatchOperation>();
+    return !patch->onlyKeepsChildrenAlive && (patch->effects.mayCollect || patch->calleeMayStopFunction() || patch->entersCompiledCode());
+}
+
+// Asks the sweep's question about left barriers again, of the generated code.
+// Checks, and callees of calls that never return, are the sweep's to judge.
+bool BarrierEmitter::someWayStopsInFrontOfLaterBarrier() const
+{
+    Vector<const Machine::Operation*> lastReachedFrom;
+    lastReachedFrom.fill(nullptr, m_proc.numberOfBlocks());
+    Vector<const Machine::Block*, 16> blocksToVisit;
+
+    auto stopsBehind = [&](const Machine::Block* blockOfWrite, unsigned indexOfWrite, ValueID owner) {
+        const Machine::Operation* write = blockOfWrite->at(indexOfWrite);
+        const Machine::Block* block = blockOfWrite;
+        unsigned begin = indexOfWrite + 1;
+        for (;;) {
+            bool isCovered = false;
+            for (const Machine::Operation* operation : block->operations().subspan(begin)) {
+                if (machineOperationMayCollectOrLeave(operation))
+                    return true;
+                ValueID later = machineOperationWritesMemory(operation) ? valueOfOrigin(operation->origin()) : ValueID();
+                isCovered = later && !m_generator.barrierIsLeft(later) && ownerThatSweptStoreAlwaysRemembers(m_code, m_generator.inputs().types, operationAt(later)) == owner;
+                if (isCovered)
+                    break;
+            }
+            for (const Machine::Edge& edge : block->successors()) {
+                if (!isCovered && !edge.block()->isLandingPad() && std::exchange(lastReachedFrom[edge.block()->index()], write) != write)
+                    blocksToVisit.append(edge.block());
+            }
+            if (blocksToVisit.isEmpty())
+                return false;
+            block = blocksToVisit.takeLast();
+            begin = 0;
+        }
+    };
+
+    for (const Machine::Block* block : m_proc.blocks()) {
+        for (unsigned index = 0; index < block->size(); ++index) {
+            ValueID store = machineOperationWritesMemory(block->at(index)) ? valueOfOrigin(block->at(index)->origin()) : ValueID();
+            if (store && m_generator.barrierIsLeft(store) && stopsBehind(block, index, underlyingCellOf(m_code, ownerOperandOf(operationAt(store)))))
+                return true;
+        }
+    }
+    return false;
 }
 
 } } } // namespace JSC::AOT::Typed

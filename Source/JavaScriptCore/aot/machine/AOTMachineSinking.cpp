@@ -76,8 +76,8 @@ static bool canSinkIntoRareRegion(const Operation* operation)
 
     case Patch: {
         const PatchOperation* patch = operation->as<PatchOperation>();
-        // The callee tests the stack, so the call stays in its place.
-        return patch->effects.maySink() && !patch->isSuspension() && !patch->entersCompiledCode();
+        // The call of a callee that tests the stack or polls stays in its place.
+        return patch->effects.maySink() && !patch->isSuspension() && !patch->entersCompiledCode() && !patch->calleeMayStopFunction();
     }
 
     default:

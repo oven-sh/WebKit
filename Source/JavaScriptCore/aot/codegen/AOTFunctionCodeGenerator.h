@@ -25,13 +25,14 @@ class FunctionCodeGenerator {
 public:
     FunctionCodeGenerator(const CodeGenerationWorker&, const CodeGenerationInputs&, const Code&, CodeGenerationTotals&);
 
-    CompiledCode run();
+    // Returns nothing if the function has to be generated again, with every barrier behind its own store.
+    std::optional<CompiledCode> run(bool mayLeaveBarriersToLaterOnes);
     std::optional<CompiledCode> runStraight(const BodyIndex&);
     bool canEmitStraight(const BodyIndex&);
     CompiledCode runEntryWrittenByHand(std::span<const QuestionOfEntry>, bool nobodyEnters);
 
 private:
-    bool appendOperations();
+    GenerationResult appendOperations(bool mayLeaveBarriersToLaterOnes);
     void appendStraightBody(StraightEmitter&);
     CompiledCode emitCode();
     bool frameFitsImage();
