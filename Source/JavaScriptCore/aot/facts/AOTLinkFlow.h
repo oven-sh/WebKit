@@ -1007,6 +1007,7 @@ public:
     FlowNodeID joinedExtraProperties(LayoutID);
     void noteCopyOfAppendedFields(FunctionID, uint32_t record);
     void noteNamesOfRecordsRead(const FlowObserver&, FlowNodeID records, size_t numberOfNames);
+    void noteListedNameTakenForAbsent(const FlowObserver&, PropertyKeyID);
     void noteNamesOfRecordsRead(const FlowObserver& access, FlowNodeID records) { noteNamesOfRecordsRead(access, records, countNamesOfRecords(records)); }
     size_t countNamesOfRecords(FlowNodeID) const;
     void noteNameMadeEnumerable(LayoutID holder, PropertyKeyID);
@@ -2476,6 +2477,8 @@ private:
     FlowNodeID findExtraPropertyStoreNode(LayoutID) const;
     bool tellAccessesUnderNewNames();
     bool takeLockedAbsentNamesAgain();
+    bool takeListedNamesForAbsentAgain();
+    void takeListedNamesForAbsent();
     class PrototypeHelperReader;
     enum class HelperProgress : uint8_t { Waits, IsDone, GivesUp };
     struct HelperEntered {
@@ -2978,6 +2981,14 @@ private:
     Vector<AccessUnderNamesOfRecords> m_accessesUnderNamesOfRecords;
     size_t m_namesWhenAccessesWereTold { 0 };
     bool m_hasTakenLockedAbsentNamesAgain { false };
+    struct AccessThatTakesListedNames {
+        FlowObserver access;
+        Vector<PropertyKeyID, 2> names;
+    };
+    Vector<AccessThatTakesListedNames> m_accessesThatTakeListedNames;
+    HashMap<uint64_t, uint32_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_placesOfAccessesThatTakeListedNames;
+    bool m_hasTakenListedNamesAgain { false };
+    bool m_listsNoLongerGrow { false };
     struct AppendedNames {
         Vector<uint32_t> places;
         size_t numberOfHeldNames { 0 };

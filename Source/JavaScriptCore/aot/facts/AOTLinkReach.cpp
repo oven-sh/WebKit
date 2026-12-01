@@ -3011,6 +3011,42 @@ bool LinkFlow::takeLockedAbsentNamesAgain()
     return !takers.isEmpty();
 }
 
+void LinkFlow::noteListedNameTakenForAbsent(const FlowObserver& access, PropertyKeyID name)
+{
+    if (m_listsNoLongerGrow) {
+        program.noteTakenForAbsent(name);
+        return;
+    }
+    LockerOfWhatIsShared locker(*this);
+    auto [place, isNew] = m_placesOfAccessesThatTakeListedNames.add(static_cast<uint64_t>(access.function.index()) << 32 | access.record, static_cast<uint32_t>(m_accessesThatTakeListedNames.size()));
+    if (isNew)
+        m_accessesThatTakeListedNames.append(AccessThatTakesListedNames { access, { } });
+    m_accessesThatTakeListedNames[place->value].names.appendIfNotContains(name);
+}
+
+bool LinkFlow::takeListedNamesForAbsentAgain()
+{
+    if (std::exchange(m_hasTakenListedNamesAgain, true))
+        return false;
+    m_placesOfAccessesThatTakeListedNames.clear();
+    Vector<AccessThatTakesListedNames> takers = std::exchange(m_accessesThatTakeListedNames, { });
+    for (const AccessThatTakesListedNames& taker : takers) {
+        FlowNodeID change = makeNode();
+        observe(change, taker.access);
+        arrive(change, LinkType::anything());
+    }
+    return !takers.isEmpty();
+}
+
+void LinkFlow::takeListedNamesForAbsent()
+{
+    m_listsNoLongerGrow = true;
+    for (const AccessThatTakesListedNames& taker : m_accessesThatTakeListedNames) {
+        for (PropertyKeyID name : taker.names)
+            program.noteTakenForAbsent(name);
+    }
+}
+
 void LinkFlow::noteLockedAbsentNames()
 {
     auto isLaid = [&](FlowNodeID laid) { return laid && !typeAt(laid).isNever(); };

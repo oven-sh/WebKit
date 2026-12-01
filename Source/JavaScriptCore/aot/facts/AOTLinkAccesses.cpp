@@ -201,7 +201,9 @@ private:
     enum class ListedNames : uint8_t { AreThere, LateOnesMayBeGone, MayBeGone };
     bool storeEachListedValue(const LinkType& listed, PrototypeNames, ListedNames);
     bool mayFindAboveWhatIsGone(FlowNodeID source, const LinkType& copied);
-    void resolveUnderNames(std::span<const PropertyKeyID>);
+    enum class NamesComeFrom : bool { Program, List };
+    void resolveUnderNames(std::span<const PropertyKeyID>, NamesComeFrom = NamesComeFrom::Program);
+    bool isClosedKey(const MembersUnderKey&, BuiltinID holder, PropertyKeyID) const;
     bool storesUnderCallbackKeys(const LinkType& subject);
     bool accessesListedNames(const LinkType& subject);
     bool accessesPassedNames();
@@ -369,6 +371,7 @@ private:
     NameClass m_nameClass { NameClass::Ordinary };
     bool m_laysObservers;
     bool m_isUnderListedName { false };
+    bool m_listMayStillGrow { false };
     struct WordThatItCannotTell {
         FlowNodeID value;
         PropertyKeyID key;
@@ -2642,7 +2645,7 @@ bool AccessInLinkAccesses::accessesListedNames(const LinkType& subject)
         PropertyKeyID nameBehindList = listed->mayLieBehindList ? m_program.keyOf(BuiltinNames::undefined) : PropertyKeyID();
         if (nameBehindList && !names.contains(nameBehindList))
             names.append(nameBehindList);
-        resolveUnderNames(names.span());
+        resolveUnderNames(names.span(), NamesComeFrom::List);
         return true;
     }
     if (!mayLeaveLoopForLinkAccesses(*index, index->value(m_access.site).as<Opcode::ElemSet>().propertyOperand()))
@@ -2663,7 +2666,7 @@ bool AccessInLinkAccesses::accessesListedNames(const LinkType& subject)
     if (nameBehindList && !names.contains(nameBehindList))
         names.append(nameBehindList);
     if (!holdsValueUnderKey(*index, store, *listed) || !storeEachListedValue(records, prototypeNames, listed->givesPairs ? ListedNames::AreThere : ListedNames::MayBeGone))
-        resolveUnderNames(names.span());
+        resolveUnderNames(names.span(), NamesComeFrom::List);
     else if (nameBehindList)
         resolveUnderNames(std::span<const PropertyKeyID>(&nameBehindList, 1));
     return true;
@@ -2741,7 +2744,7 @@ bool AccessInLinkAccesses::resolveUnderTexts(std::span<const StringID> texts)
     return true;
 }
 
-void AccessInLinkAccesses::resolveUnderNames(std::span<const PropertyKeyID> names)
+void AccessInLinkAccesses::resolveUnderNames(std::span<const PropertyKeyID> names, NamesComeFrom source)
 {
     if (m_access.kind == Kind::Store)
         m_flow.build.statistics().count(StatisticID::StoresResolvedToLiteralKeys);
@@ -2750,6 +2753,7 @@ void AccessInLinkAccesses::resolveUnderNames(std::span<const PropertyKeyID> name
         underName.m_access.key = name;
         underName.m_access.isCopySpelledByLoop = false;
         underName.m_isUnderListedName = true;
+        underName.m_listMayStillGrow = m_listMayStillGrow || source == NamesComeFrom::List;
         underName.m_nameClass = m_flow.nameClassOf(name);
         underName.m_keyIsWritten = true;
         underName.m_keyIsOnlyNumbers = false;
@@ -2940,7 +2944,7 @@ bool AccessInLinkAccesses::accessesNamesFromLoop()
     if (!appendNamesOfRecords(node, numberOfNames, prototypeNames, names))
         return false;
     if (!stores || !m_access.isCopySpelledByLoop || !storeEachListedValue(listed, prototypeNames, ListedNames::MayBeGone))
-        resolveUnderNames(names.span());
+        resolveUnderNames(names.span(), NamesComeFrom::List);
     return true;
 }
 
@@ -4429,7 +4433,7 @@ bool AccessInLinkAccesses::mayRunCodeFoundAboveClosures()
     bool wasAskedToThrow = std::exchange(m_wasAskedToThrow, false);
     bool hadLeaned = std::exchange(m_hasLeanedOnMemberTakenForConstant, false);
     bool finds = findsCodeToRunAboveClosures();
-    if (finds || !m_hasLeanedOnMemberTakenForConstant)
+    if (!m_listMayStillGrow && (finds || !m_hasLeanedOnMemberTakenForConstant))
         answers.set(place, isKnown | (finds ? mayRunCode : 0) | (m_wasAskedToThrow ? lookupMayThrow : 0));
     m_wasAskedToThrow |= wasAskedToThrow;
     m_hasLeanedOnMemberTakenForConstant |= hadLeaned;
@@ -5382,8 +5386,20 @@ LookupInLinkAccesses AccessInLinkAccesses::lookUpFrom(BuiltinID start, BuiltinID
         return static_cast<LookupInLinkAccesses>(known->value >> 16);
     }
     LookupInLinkAccesses outcome = lookUpInTableFrom(start, m_access.key, member);
-    lookups.add(question, static_cast<uint32_t>(outcome) << 16 | member.index());
+    if (!m_listMayStillGrow)
+        lookups.add(question, static_cast<uint32_t>(outcome) << 16 | member.index());
     return outcome;
+}
+
+bool AccessInLinkAccesses::isClosedKey(const MembersUnderKey& members, BuiltinID holder, PropertyKeyID key) const
+{
+    if (!m_listMayStillGrow) [[likely]]
+        return members.isClosedKey(holder);
+    bool isYetToBeTaken = false;
+    bool isClosed = members.isClosedKeyOnceTakenForAbsent(holder, MembersUnderKey::NamesOpenedForTestRun::MayLieOnHolder, isYetToBeTaken);
+    if (isYetToBeTaken)
+        m_flow.noteListedNameTakenForAbsent(observerOfWhatWasLookedUp(), key);
+    return isClosed;
 }
 
 LookupInLinkAccesses AccessInLinkAccesses::lookUpInTableFrom(BuiltinID start, PropertyKeyID key, BuiltinID& member) const
@@ -5396,7 +5412,7 @@ LookupInLinkAccesses AccessInLinkAccesses::lookUpInTableFrom(BuiltinID start, Pr
         member = members.findOwnMember(holder);
         if (member)
             return LookupInLinkAccesses::Found;
-        if (!listsEveryMemberUnder(m_program, holder, key) || !members.isClosedKey(holder) || !m_table.hasLockedPrototypeLink(holder))
+        if (!listsEveryMemberUnder(m_program, holder, key) || !isClosedKey(members, holder, key) || !m_table.hasLockedPrototypeLink(holder))
             return LookupInLinkAccesses::Unknown;
         const Builtin& object = m_table.at(holder);
         switch (object.prototypeLink) {
@@ -5539,7 +5555,7 @@ bool AccessInLinkAccesses::isNameUndefinedFrom(BuiltinID start, BuiltinID follow
         bool isGlobalObject = m_flow.isGlobalObject(holder);
         if (!m_table.hasLockedPrototypeLink(holder) && !isGlobalObject)
             return false;
-        bool isClosed = members.isClosedKey(holder) || (isGlobalObject || holder == followed ? m_flow.followsBuiltinUnder(holder, m_access.key, tellAgainAt) : !!m_flow.stillNothing(holder, m_access.key, tellAgainAt));
+        bool isClosed = isClosedKey(members, holder, m_access.key) || (isGlobalObject || holder == followed ? m_flow.followsBuiltinUnder(holder, m_access.key, tellAgainAt) : !!m_flow.stillNothing(holder, m_access.key, tellAgainAt));
         if (!isClosed)
             return false;
         if (m_table.at(holder).prototypeLink != BuiltinPrototypeLink::Builtin)

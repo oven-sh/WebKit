@@ -4151,11 +4151,14 @@ bool LinkFlow::hasLetGoOfOneToKeepInSight() const
 void LinkFlow::run()
 {
     flow();
-    if (hasLetGoOfOneToKeepInSight())
+    if (hasLetGoOfOneToKeepInSight()) {
+        takeListedNamesForAbsent();
         return;
+    }
     hasComeToRest = true;
-    while (layMembersThatCopiesBring() || copyAppendedFields() || tellAccessesUnderNewNames() || fillParametersThatUnseenCodeAlonePasses() || builtinsInReach().allowRuntimeNames() || addListedReturnResults() || fillReadsThatStandForNoObject() || takeLockedAbsentNamesAgain())
+    while (layMembersThatCopiesBring() || copyAppendedFields() || tellAccessesUnderNewNames() || fillParametersThatUnseenCodeAlonePasses() || builtinsInReach().allowRuntimeNames() || addListedReturnResults() || fillReadsThatStandForNoObject() || takeLockedAbsentNamesAgain() || takeListedNamesForAbsentAgain())
         flow();
+    takeListedNamesForAbsent();
     if (hasLetGoOfOneToKeepInSight())
         return;
     noteLostLayoutsGainingProperties();
