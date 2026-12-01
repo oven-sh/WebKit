@@ -274,6 +274,7 @@ struct MemberWrittenInLinkCalls {
 struct LiteralMadeForCallInLinkCalls {
     ValueID handedOn;
     bool isInSight { false };
+    bool mayBeShownInEarlierTurn { false };
     Vector<MemberWrittenInLinkCalls, 8> written;
 };
 
@@ -1138,6 +1139,9 @@ private:
     std::optional<bool> literalMadeForCallHas(const RowCall&, BuiltinOperand, BuiltinName, PropertyKeyID) const;
     std::optional<StringID> textThatLiteralWritesUnder(const RowCall&, BuiltinOperand, PropertyKeyID) const;
     size_t literalHandedOn(const RowCall&, ValueID handedOn, ValueID user) const;
+    bool findsMemberOfTableAlone() const;
+    bool mayBeShownInEarlierTurn(ValueID made) const;
+    bool isLiteralShownInEarlierTurn(const RowCall&, ValueID written) const;
     bool gatherWhatLiteralWrites(ValueID handedOn, ValueID user, Vector<MemberWrittenInLinkCalls, 8>&) const;
     bool isAbsentAboveLiterals(BuiltinName, PropertyKeyID) const;
     void enterCodeBehindRow(RowCall&);
@@ -5420,10 +5424,10 @@ bool CallInLinkCalls::gatherClosuresWrittenAt(const RowCall& call, ValueID writt
             closures.append(index.value(written).as<Opcode::NewClosure>().function());
             return true;
         }
-        return step && index.onlyUsingValue(written) == writer && step != BuiltinNames::prototype && m_builtins.findMember(Builtins::FunctionPrototype, step).outcome == BuiltinMemberLookup::Outcome::Absent && isAbsentAboveLiterals(step, key);
+        return step && index.onlyUsingValue(written) == writer && !mayBeShownInEarlierTurn(written) && step != BuiltinNames::prototype && m_builtins.findMember(Builtins::FunctionPrototype, step).outcome == BuiltinMemberLookup::Outcome::Absent && isAbsentAboveLiterals(step, key);
     }
     if (constructionsByValue.contains(index.opcodeOf(written)) || callsByValue.contains(index.opcodeOf(written)))
-        return (path.empty() || step) && index.onlyUsingValue(written) == writer && makesInstanceWithNothingCalledUnder(written, step, key);
+        return (path.empty() || step) && index.onlyUsingValue(written) == writer && !mayBeShownInEarlierTurn(written) && makesInstanceWithNothingCalledUnder(written, step, key);
     size_t literal = literalHandedOn(call, written, writer);
     if (!call.literalsMadeForCall[literal].isInSight)
         return false;
@@ -5671,11 +5675,12 @@ ALWAYS_INLINE_INTO_OTHER_FILES bool CallInLinkCalls::mayTakeApartLiteralAt(RowCa
         paths.append({ &handlerCall, nullptr, handlerCall.callee.memberPath });
     }
 
-    if (byFields)
-        return stepsAreFieldsOrAbsent(call, parameter, paths.span());
     ValueID written = valueWrittenAs(call, operand);
     ValueID writer = m_call.site;
-    return layoutOfLiteralInSight(call, written, writer) && stepsAreWrittenOrAbsent(call, written, writer, paths.span());
+    bool isInSight = !!layoutOfLiteralInSight(call, written, writer);
+    if (byFields)
+        return !isLiteralShownInEarlierTurn(call, written) && stepsAreFieldsOrAbsent(call, parameter, paths.span());
+    return isInSight && stepsAreWrittenOrAbsent(call, written, writer, paths.span());
 }
 
 void CallInLinkCalls::handOverLiteralsTakenApart(RowCall& call)
@@ -5800,7 +5805,7 @@ void CallInLinkCalls::handOverMember(RowCall& call, const Values& heldAtMember, 
     auto endsHere = [](const PathIntoLiteral& path) {
         return path.stepsLeft.empty();
     };
-    bool leavesWhole = paths.empty() || std::ranges::any_of(paths, [&](const PathIntoLiteral& path) {
+    bool leavesWhole = paths.empty() || isLiteralShownInEarlierTurn(call, written) || std::ranges::any_of(paths, [&](const PathIntoLiteral& path) {
         if (endsHere(path))
             return handsOnPartsOfLiteral(path) || (literal && path.transfer);
         return literal && handsOnPartsOfLiteral(path) && path.stepsLeft.size() == 1;
@@ -5821,7 +5826,7 @@ void CallInLinkCalls::handOverMember(RowCall& call, const Values& heldAtMember, 
         if (endsHere(path))
             return true;
         BuiltinName step = path.stepsLeft.front();
-        return isClosure && step && index->onlyUsingValue(written) == writer && step != BuiltinNames::prototype
+        return isClosure && step && index->onlyUsingValue(written) == writer && !mayBeShownInEarlierTurn(written) && step != BuiltinNames::prototype
             && m_builtins.findMember(Builtins::FunctionPrototype, step).outcome == BuiltinMemberLookup::Outcome::Absent && isAbsentAboveLiterals(step, m_program.keyOf(step));
     });
     bool takesRecordOfHandlersHere = m_builtins.has(BuiltinMark::PassesOverListWhereItTakesRecordOfHandlers, call.builtin) && std::ranges::all_of(paths, [&](const PathIntoLiteral& path) {
@@ -6164,6 +6169,33 @@ std::optional<StringID> CallInLinkCalls::textWrittenAs(const RowCall& call, Buil
     return index.value(written).as<Opcode::String>().string();
 }
 
+bool CallInLinkCalls::findsMemberOfTableAlone() const
+{
+    if (m_call.callee == SummaryCall::Callee::Builtin)
+        return true;
+    bool isByName = m_call.callee == SummaryCall::Callee::Name;
+    LinkType asked = heldAt(nodeAt(isByName ? m_call.receiver : m_call.subject));
+    asked.primitives = 0;
+    if (asked == builtinForLinkCalls(asked.builtin))
+        return true;
+    return isByName && asked.classes == LinkType::Classes::Site && asked == instancesAmongForLinkCalls(asked)
+        && heldAt(m_flow.contentsOf(asked, SlotOfContents::underUnknownNames())).isNever() && heldAt(m_flow.contentsOf(asked, SlotOfContents::under(m_call.key))).isNever();
+}
+
+bool CallInLinkCalls::mayBeShownInEarlierTurn(ValueID made) const
+{
+    const BodyIndex& index = *bodiesLookedAt(m_flow.looks).find(m_caller);
+    LoopID loop = index.loopOf(index.blockOf(m_call.site));
+    return (index.hasIrreducibleFlow() || (loop && !index.isInLoop(index.blockOf(made), loop))) && !findsMemberOfTableAlone();
+}
+
+bool CallInLinkCalls::isLiteralShownInEarlierTurn(const RowCall& call, ValueID written) const
+{
+    return call.literalsMadeForCall.containsIf([&](const LiteralMadeForCallInLinkCalls& gathered) {
+        return gathered.handedOn == written && gathered.mayBeShownInEarlierTurn;
+    }) && bodiesLookedAt(m_flow.looks).find(m_caller)->opcodeOf(written) == Opcode::FinishObject;
+}
+
 bool CallInLinkCalls::gatherWhatLiteralWrites(ValueID finished, ValueID user, Vector<MemberWrittenInLinkCalls, 8>& written) const
 {
     const BodyIndex& index = *bodiesLookedAt(m_flow.looks).find(m_caller);
@@ -6255,9 +6287,11 @@ size_t CallInLinkCalls::literalHandedOn(const RowCall& call, ValueID handedOn, V
     });
     if (position != notFound)
         return position;
-    call.literalsMadeForCall.append({ handedOn, false, { } });
+    call.literalsMadeForCall.append({ handedOn, false, false, { } });
     LiteralMadeForCallInLinkCalls& gathered = call.literalsMadeForCall.last();
-    gathered.isInSight = gatherWhatLiteralWrites(handedOn, user, gathered.written);
+    bool isHandedOnAlone = gatherWhatLiteralWrites(handedOn, user, gathered.written);
+    gathered.mayBeShownInEarlierTurn = isHandedOnAlone && mayBeShownInEarlierTurn(handedOn);
+    gathered.isInSight = isHandedOnAlone && !gathered.mayBeShownInEarlierTurn;
     return call.literalsMadeForCall.size() - 1;
 }
 
