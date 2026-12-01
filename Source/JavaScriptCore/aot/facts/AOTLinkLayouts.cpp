@@ -14,6 +14,7 @@
 #include "AOTBuiltinTable.h"
 #include "AOTDeclaredFunctionsInScopes.h"
 #include "AOTEffectsDeclared.h"
+#include "AOTEffectsOfOperations.h"
 #include "AOTIRProgram.h"
 #include "AOTLinkTypesOnAllThreads.h"
 #include "AOTLinkTypesTurnedOnce.h"
@@ -4268,6 +4269,7 @@ private:
     void findStaticPropertyReads(const BitVector& keys);
     void noteStaticFieldUnit(VariableID, uint32_t unit);
     void notePrimitivesOfStaticField(VariableID, FunctionID, const SummaryAccess&);
+    void findClassesThatOnlyTheirMembersName();
     void lookAtInitializer(FunctionID);
     void writeUnitsOfStaticFields();
     void writePrimitivesOfStaticFields();
@@ -4534,6 +4536,9 @@ private:
         std::optional<double> number;
     };
     FunctionID m_initializer;
+    BitVector m_initializersOfClassesThatOnlyMembersName;
+    HashSet<uint32_t> m_parametersThatTakePartsOfClasses;
+    Vector<FunctionID> m_initializersBehindVariables;
     HashMap<uint32_t, FieldOfInitializer, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_fieldsOfInitializer;
     BitVector m_staticFieldsFilledFirst;
     BitVector m_staticFieldsDefinedByInitializers;
@@ -7195,21 +7200,119 @@ static bool makesInstancesOfPrimitives(BuiltinID builtin)
     return std::ranges::contains(classes, builtin);
 }
 
+static bool refusesLengthsInLinkLayouts(BuiltinID builtin)
+{
+    const BuiltinID collections[] { Builtins::Map, Builtins::Set, Builtins::WeakMap, Builtins::WeakSet };
+    return std::ranges::contains(collections, builtin);
+}
+
+void WriterOfLinkLayouts::findClassesThatOnlyTheirMembersName()
+{
+    static constexpr OpcodeSet makeClass { Opcode::NewClass, Opcode::NewClosure, Opcode::DefineMethod, Opcode::SetFunctionName, Opcode::FinishClass, Opcode::Convert };
+    static constexpr OpcodeSet readKeys = primitiveConstants | OpcodeSet { Opcode::Builtin, Opcode::GetModuleVariable, Opcode::CheckInitialized, Opcode::PropGet, Opcode::Add, Opcode::ToString, Opcode::Strcat, Opcode::ToPropertyKey };
+    m_initializersBehindVariables.fill(FunctionID(), m_program.variables.size() + 1);
+    m_initializersOfClassesThatOnlyMembersName.ensureSize(m_program.functions.size());
+    Vector<FunctionID> initializersAbove(m_program.functions.size());
+    Vector<FunctionID> makers(m_program.functions.size());
+    auto runsInitializer = [&](const SummaryCall& call) {
+        return call.callee == SummaryCall::Callee::Binding && call.function && m_program.at(call.function).kind == FunctionKind::Initializer;
+    };
+    for (size_t index : m_flow.reached) {
+        FunctionID maker(static_cast<uint32_t>(index));
+        if (std::ranges::none_of(m_flow.summaries.at(maker).calls, runsInitializer))
+            continue;
+        m_program.at(maker).body.forEachBlock([&](const BodyBlock& block) {
+            BitVector parts;
+            Vector<FunctionID, 16> members;
+            Vector<VariableID, 4> variables;
+            ValueID classBeingMade;
+            for (BodyValue value : block.values()) {
+                if (value.opcode() == Opcode::NewClass) {
+                    classBeingMade = value.id();
+                    parts.clearAll();
+                    members = { m_program.at(value.as<Opcode::NewClass>().layout()).constructor };
+                    variables.shrink(0);
+                }
+                if (!classBeingMade)
+                    continue;
+                bool callsInitializer = value.opcode() == Opcode::CallDirect && m_program.at(value.function()).kind == FunctionKind::Initializer;
+                bool takesPart = false;
+                value.forEachOperand([&](ValueID operand, uint32_t place) {
+                    if (!operand || operand < classBeingMade || !parts.get(operand.index() - classBeingMade.index()))
+                        return;
+                    takesPart = true;
+                    if (callsInitializer)
+                        m_parametersThatTakePartsOfClasses.add(m_flow.parameter(value.function(), place).index());
+                });
+                if (value.opcode() == Opcode::NewClosure)
+                    members.append(value.function());
+                if (makeClass.contains(value.opcode())) {
+                    if (takesPart || value.id() == classBeingMade || value.opcode() == Opcode::NewClosure)
+                        parts.set(value.id().index() - classBeingMade.index());
+                    continue;
+                }
+                if (value.opcode() == Opcode::PutModuleVariable && m_program.at(value.variable()).flags.contains(VariableFlags::IsImmutable) && !m_flow.escapedVariables.get(value.variable().index())) {
+                    if (takesPart)
+                        variables.append(value.variable());
+                    continue;
+                }
+                if (readKeys.contains(value.opcode()) && !takesPart)
+                    continue;
+                classBeingMade = { };
+                if (!callsInitializer || !takesPart)
+                    continue;
+                FunctionID initializer = value.function();
+                m_initializersOfClassesThatOnlyMembersName.set(initializer.index());
+                makers[initializer.index()] = maker;
+                for (VariableID variable : variables)
+                    m_initializersBehindVariables[variable.index()] = initializer;
+                members.append(initializer);
+                while (!members.isEmpty()) {
+                    FunctionID member = members.takeLast();
+                    if (!member || member == maker || initializersAbove[member.index()])
+                        continue;
+                    initializersAbove[member.index()] = initializer;
+                    m_program.at(member).body.forEachBlock([&](const BodyBlock& inMember) {
+                        for (BodyValue made : inMember.values()) {
+                            if (made.opcode() == Opcode::NewClosure || made.opcode() == Opcode::CallDirect)
+                                members.append(made.function());
+                        }
+                    });
+                }
+            }
+        });
+    }
+    for (size_t index : m_flow.reached) {
+        for (const SummaryNode& node : m_flow.summaries.at(FunctionID(static_cast<uint32_t>(index))).nodes) {
+            FunctionID initializer = node.kind == SummaryNode::Kind::Variable ? m_initializersBehindVariables[node.first] : FunctionID();
+            if (initializer && initializer != initializersAbove[index] && makers[initializer.index()].index() != index)
+                m_initializersOfClassesThatOnlyMembersName.clear(initializer.index());
+        }
+    }
+}
+
 void WriterOfLinkLayouts::lookAtInitializer(FunctionID id)
 {
+    static constexpr OpcodeSet keepInFirstOperand { Opcode::AppendElement, Opcode::PropDefine, Opcode::PrivateDefine, Opcode::DefineMethod, Opcode::DefineGetter, Opcode::DefineSetter, Opcode::SetLiteralPrototype };
+    static constexpr OpcodeSet keepWhatTheyTake = keepInFirstOperand | OpcodeSet { Opcode::Convert, Opcode::CheckInitialized, Opcode::NewClosure, Opcode::NewClass, Opcode::NewObject, Opcode::NewArray, Opcode::SetFunctionName, Opcode::FinishClass, Opcode::FinishObject };
+    static constexpr OpcodeSet fillLiteral { Opcode::AppendSpread, Opcode::AppendHole, Opcode::CopyDataProperties };
     static constexpr OpcodeSet runOtherCode = opcodesWhere([](Opcode opcode) { return declaredBoundOf(opcode).mayRunOtherCode(); });
     m_initializer = id;
     m_fieldsOfInitializer.clear();
     const Function& function = m_program.at(id);
     std::optional<unsigned> parameter = function.thisParameterIndex();
-    if (function.kind != FunctionKind::Initializer || function.body.numberOfBlocks() != 1 || !parameter)
+    if (function.kind != FunctionKind::Initializer || function.body.numberOfBlocks() != 1 || !parameter || m_flow.classUnderConstruction(id))
         return;
+    if (m_initializersBehindVariables.isEmpty())
+        findClassesThatOnlyTheirMembersName();
     BodyBlock block = function.body.entry();
     Vector<ValueID, 4> holders { block.parameter(*parameter) };
     Vector<std::pair<ValueID, double>> numbers;
     static constexpr OpcodeSet writtenPrimitives { Opcode::Undefined, Opcode::Null, Opcode::Boolean, Opcode::Integer, Opcode::Double };
     Vector<ValueID> primitives;
+    Vector<ValueID> lengths;
     Vector<std::pair<ValueID, BuiltinID>> builtins;
+    bool othersMayNameClass = !m_initializersOfClassesThatOnlyMembersName.get(id.index());
     auto isPrimitive = [&](ValueID operand) {
         return !operand || std::ranges::binary_search(primitives, operand);
     };
@@ -7227,10 +7330,31 @@ void WriterOfLinkLayouts::lookAtInitializer(FunctionID id)
             return false;
         auto construct = value.as<Opcode::Construct>();
         auto callee = std::ranges::lower_bound(builtins, construct.calleeOperand(), { }, &std::pair<ValueID, BuiltinID>::first);
-        return callee != builtins.end() && callee->first == construct.calleeOperand() && makesInstancesOfPrimitives(m_program.builtins().canonicalID(callee->second)) && !construct.newTargetOperand() && std::ranges::all_of(construct.argumentsOperands(), isPrimitive);
+        if (callee == builtins.end() || callee->first != construct.calleeOperand() || !makesInstancesOfPrimitives(m_program.builtins().canonicalID(callee->second)) || construct.newTargetOperand())
+            return false;
+        return std::ranges::all_of(construct.argumentsOperands(), [&](ValueID argument) {
+            return othersMayNameClass ? !refusesLengthsInLinkLayouts(m_program.builtins().canonicalID(callee->second)) && std::ranges::binary_search(lengths, argument) : isPrimitive(argument);
+        });
     };
     bool mayHaveRunOtherCode = false;
+    BitVector leadToClass;
+    for (uint32_t place = 0; place < block.numberOfParameters(); ++place)
+        leadToClass.set(block.parameter(place).index(), m_parametersThatTakePartsOfClasses.contains(m_flow.parameter(id, place).index()));
+    Vector<ValueID> roots(function.body.numberOfValues(), [](size_t index) { return ValueID(static_cast<uint32_t>(index)); });
     for (BodyValue value : block.values()) {
+        if (inputPassThroughOpcodes.contains(value.opcode()) && value.operand(0))
+            roots[value.id().index()] = roots[value.operand(0).index()];
+        bool leadsToClass = value.opcode() == Opcode::NewClosure || (value.opcode() == Opcode::GetModuleVariable && m_initializersBehindVariables[value.variable().index()] == id);
+        value.forEachOperand([&](ValueID operand, uint32_t place) {
+            if (operand && leadToClass.get(roots[operand.index()].index())) {
+                leadsToClass = true;
+                othersMayNameClass |= !keepWhatTheyTake.contains(value.opcode()) && (place || !fillLiteral.contains(value.opcode()));
+            }
+        });
+        if (leadsToClass)
+            leadToClass.set(roots[(keepInFirstOperand.contains(value.opcode()) ? value.operand(0) : value.id()).index()].index());
+        if (value.opcode() == Opcode::Integer && isInBounds<uint16_t>(value.as<Opcode::Integer>().integer()))
+            lengths.append(value.id());
         if (writtenPrimitives.contains(value.opcode()) || (value.opcode() == Opcode::Convert && value.operand(0) && isPrimitive(value.operand(0))))
             primitives.append(value.id());
         else if (value.opcode() == Opcode::Builtin)
@@ -7249,7 +7373,7 @@ void WriterOfLinkLayouts::lookAtInitializer(FunctionID id)
             auto added = m_fieldsOfInitializer.add(define.key().bits(), field);
             if (!added.isNewEntry)
                 added.iterator->value = { };
-        } else if (runOtherCode.contains(value.opcode()) && !isMadeOfPrimitives(value))
+        } else if ((othersMayNameClass ? !letsNothingElseRun(value.opcode()) : runOtherCode.contains(value.opcode())) && !isMadeOfPrimitives(value))
             mayHaveRunOtherCode = true;
     }
 }
