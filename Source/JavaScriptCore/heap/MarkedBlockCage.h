@@ -97,8 +97,7 @@ public:
     bool errorWaitsForPoll() const { return m_errorWaitsForPoll || endWaitsForCollection(); }
     // When the region for Structures is full, the process ends,
     // as it does without a cage.
-    static constexpr bool errorForStructuresEndsProcess = true;
-    bool owesEndOfProcess() const { return errorForStructuresEndsProcess && m_exhaustedHeaps.contains(ExhaustedHeap::Structures); }
+    bool owesEndOfProcess() const { return m_exhaustedHeaps.contains(ExhaustedHeap::Structures); }
     JS_EXPORT_PRIVATE void didThrowOutOfMemoryError();
     JS_EXPORT_PRIVATE void didThrowOutOfMemoryError(VM&);
     size_t reserveSize() const;
@@ -164,9 +163,8 @@ public:
 private:
     void didAllocate(const void*, size_t);
     bool hasHeapThatReleasedReserve() const;
-    bool endWaitsForCollection() const { return errorForStructuresEndsProcess && m_owesCollection && m_exhaustedHeaps.contains(ExhaustedHeap::Structures); }
+    bool endWaitsForCollection() const { return m_owesCollection && m_exhaustedHeaps.contains(ExhaustedHeap::Structures); }
     bool tryRestoreReleasedReserves(VM&);
-    void didCollectForStructureReserve();
     bool tryRestoreOwnReserve();
     bool releaseOwnLastReserve();
     bool tryUseSharedReserve();
@@ -185,7 +183,6 @@ private:
     bool m_hasReleasedReserve { false };
     bool m_shouldKeepLargeCellReserve { true };
     bool m_owesCollection { false };
-    bool m_pollFillsStructureReserve { false };
     bool m_owesStructureReserve { false };
     bool m_errorWaitsForPoll { false };
     bool m_hasCollectedAtPoll { false };
