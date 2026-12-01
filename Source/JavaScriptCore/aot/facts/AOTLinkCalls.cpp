@@ -2153,6 +2153,8 @@ void CallInLinkCalls::callValue(LinkType callee, const Source* source, bool mayG
 {
     if (callee.isNever())
         return;
+    if (!callee.holdsPrimitivesAlone())
+        noteCustomInstanceOf();
     throwError();
 
     switch (callee.functions) {
