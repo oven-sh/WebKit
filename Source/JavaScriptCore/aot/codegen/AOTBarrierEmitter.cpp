@@ -22,6 +22,7 @@
 #include "StoredCellLog.h"
 #include <algorithm>
 #include <utility>
+#include <wtf/HashMap.h>
 
 #if COMPILER(CLANG)
 #pragma clang attribute push(__attribute__((minsize)), apply_to = function)
@@ -258,46 +259,142 @@ static bool machineOperationMayCollectOrLeave(const Machine::Operation* operatio
     return !patch->onlyKeepsChildrenAlive && (patch->effects.mayCollect || patch->calleeMayStopFunction() || patch->entersCompiledCode());
 }
 
+namespace {
+
+struct StepOfLeftBarriers {
+    enum class Kind : uint8_t { Stops, WritesWithBarrierLeft, Settles };
+
+    Kind kind;
+    uint32_t owner { 0 };
+};
+
+} // anonymous namespace
+
 // Asks the sweep's question about left barriers again, of the generated code.
 // Checks, and callees of calls that never return, are the sweep's to judge.
+// Where a way meets another store into the same owner whose barrier is left too, the rest of the way is asked of that store.
+// All owners are followed at once, against the flow: the ones that every way from a point on settles.
 bool BarrierEmitter::someWayStopsInFrontOfLaterBarrier() const
 {
-    Vector<const Machine::Operation*> lastReachedFrom;
-    lastReachedFrom.fill(nullptr, m_proc.numberOfBlocks());
-    Vector<const Machine::Block*, 16> blocksToVisit;
-
-    auto stopsBehind = [&](const Machine::Block* blockOfWrite, unsigned indexOfWrite, ValueID owner) {
-        const Machine::Operation* write = blockOfWrite->at(indexOfWrite);
-        const Machine::Block* block = blockOfWrite;
-        unsigned begin = indexOfWrite + 1;
-        for (;;) {
-            bool isCovered = false;
-            for (const Machine::Operation* operation : block->operations().subspan(begin)) {
-                if (machineOperationMayCollectOrLeave(operation))
-                    return true;
-                ValueID later = machineOperationWritesMemory(operation) ? valueOfOrigin(operation->origin()) : ValueID();
-                isCovered = later && !m_generator.barrierIsLeft(later) && ownerThatSweptStoreAlwaysRemembers(m_code, m_generator.inputs().types, operationAt(later)) == owner;
-                if (isCovered)
-                    break;
-            }
-            for (const Machine::Edge& edge : block->successors()) {
-                if (!isCovered && !edge.block()->isLandingPad() && std::exchange(lastReachedFrom[edge.block()->index()], write) != write)
-                    blocksToVisit.append(edge.block());
-            }
-            if (blocksToVisit.isEmpty())
-                return false;
-            block = blocksToVisit.takeLast();
-            begin = 0;
-        }
+    auto storeWrittenBy = [](const Machine::Operation* operation) {
+        return machineOperationWritesMemory(operation) ? valueOfOrigin(operation->origin()) : ValueID();
+    };
+    auto ownerOfLeftBarrier = [&](ValueID store) {
+        return underlyingCellOf(m_code, ownerOperandOf(operationAt(store)));
     };
 
+    HashMap<uint32_t, uint32_t, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> numbersOfOwners;
+    Vector<const Machine::Block*, 8> blocksWithLeftBarriers;
     for (const Machine::Block* block : m_proc.blocks()) {
-        for (unsigned index = 0; index < block->size(); ++index) {
-            ValueID store = machineOperationWritesMemory(block->at(index)) ? valueOfOrigin(block->at(index)->origin()) : ValueID();
-            if (store && m_generator.barrierIsLeft(store) && stopsBehind(block, index, underlyingCellOf(m_code, ownerOperandOf(operationAt(store)))))
-                return true;
+        for (const Machine::Operation* operation : block->operations()) {
+            ValueID store = storeWrittenBy(operation);
+            if (!store || !m_generator.barrierIsLeft(store))
+                continue;
+            numbersOfOwners.add(ownerOfLeftBarrier(store).index(), numbersOfOwners.size());
+            if (blocksWithLeftBarriers.isEmpty() || blocksWithLeftBarriers.last() != block)
+                blocksWithLeftBarriers.append(block);
         }
     }
+    if (blocksWithLeftBarriers.isEmpty())
+        return false;
+
+    struct AskedBlock {
+        const Machine::Block* block;
+        uint32_t firstStep;
+        uint32_t endOfSteps;
+        uint32_t numberOfSuccessorsVisited { 0 };
+        bool someOwnerMayPassEnd;
+    };
+    static constexpr uint32_t isNotAsked = UINT32_MAX;
+    static constexpr uint32_t isBeingVisited = UINT32_MAX - 1;
+    Vector<uint32_t> places;
+    places.fill(isNotAsked, m_proc.numberOfBlocks());
+    Vector<StepOfLeftBarriers, 16> steps;
+    Vector<AskedBlock, 8> blocksBeingVisited;
+    Vector<AskedBlock, 8> blocksInOrder;
+    bool someEdgeGoesBack = false;
+
+    auto visit = [&](const Machine::Block* block) {
+        places[block->index()] = isBeingVisited;
+        AskedBlock asked { .block = block, .firstStep = static_cast<uint32_t>(steps.size()), .endOfSteps = 0, .someOwnerMayPassEnd = true };
+        for (const Machine::Operation* operation : block->operations()) {
+            if (machineOperationMayCollectOrLeave(operation)) {
+                if (steps.size() == asked.firstStep || steps.last().kind != StepOfLeftBarriers::Kind::Stops)
+                    steps.append({ StepOfLeftBarriers::Kind::Stops });
+                asked.someOwnerMayPassEnd = false;
+            }
+            ValueID store = storeWrittenBy(operation);
+            if (!store)
+                continue;
+            if (m_generator.barrierIsLeft(store)) {
+                steps.append({ StepOfLeftBarriers::Kind::WritesWithBarrierLeft, numbersOfOwners.get(ownerOfLeftBarrier(store).index()) });
+                asked.someOwnerMayPassEnd = true;
+                continue;
+            }
+            ValueID owner = ownerThatSweptStoreAlwaysRemembers(m_code, m_generator.inputs().types, operationAt(store));
+            if (!owner)
+                continue;
+            if (auto found = numbersOfOwners.find(owner.index()); found != numbersOfOwners.end())
+                steps.append({ StepOfLeftBarriers::Kind::Settles, found->value });
+        }
+        asked.endOfSteps = steps.size();
+        blocksBeingVisited.append(asked);
+    };
+
+    for (const Machine::Block* root : blocksWithLeftBarriers) {
+        if (places[root->index()] != isNotAsked)
+            continue;
+        visit(root);
+        while (!blocksBeingVisited.isEmpty()) {
+            AskedBlock& asked = blocksBeingVisited.last();
+            if (!asked.someOwnerMayPassEnd || asked.numberOfSuccessorsVisited == asked.block->numSuccessors()) {
+                places[asked.block->index()] = blocksInOrder.size();
+                blocksInOrder.append(asked);
+                blocksBeingVisited.removeLast();
+                continue;
+            }
+            const Machine::Block* successor = asked.block->successors()[asked.numberOfSuccessorsVisited++].block();
+            if (successor->isLandingPad())
+                continue;
+            uint32_t place = places[successor->index()];
+            someEdgeGoesBack |= place == isBeingVisited;
+            if (place == isNotAsked)
+                visit(successor);
+        }
+    }
+
+    const size_t numberOfWords = (numbersOfOwners.size() + 63) / 64;
+    Vector<uint64_t> settledAtHeads;
+    settledAtHeads.fill(~0ull, blocksInOrder.size() * numberOfWords);
+    Vector<uint64_t, 4> settled(numberOfWords);
+    bool hasChanged;
+    do {
+        hasChanged = false;
+        for (size_t place = 0; place < blocksInOrder.size(); ++place) {
+            const AskedBlock& asked = blocksInOrder[place];
+            settled.fill(~0ull);
+            for (const Machine::Edge& edge : asked.block->successors()) {
+                uint32_t placeOfSuccessor = places[edge.block()->index()];
+                if (edge.block()->isLandingPad() || placeOfSuccessor == isNotAsked)
+                    continue;
+                for (size_t word = 0; word < numberOfWords; ++word)
+                    settled[word] &= settledAtHeads[placeOfSuccessor * numberOfWords + word];
+            }
+            for (uint32_t index = asked.endOfSteps; index-- > asked.firstStep;) {
+                const StepOfLeftBarriers& step = steps[index];
+                if (step.kind == StepOfLeftBarriers::Kind::Stops) {
+                    settled.fill(0);
+                    continue;
+                }
+                uint64_t bit = 1ull << (step.owner % 64);
+                if (step.kind == StepOfLeftBarriers::Kind::WritesWithBarrierLeft && !(settled[step.owner / 64] & bit))
+                    return true;
+                settled[step.owner / 64] |= bit;
+            }
+            for (size_t word = 0; word < numberOfWords; ++word)
+                hasChanged |= std::exchange(settledAtHeads[place * numberOfWords + word], settled[word]) != settled[word];
+        }
+    } while (hasChanged && someEdgeGoesBack);
     return false;
 }
 
