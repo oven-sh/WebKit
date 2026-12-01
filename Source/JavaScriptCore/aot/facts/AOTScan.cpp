@@ -1492,6 +1492,7 @@ private:
     bool callsParentConstructor(const BodyValue&) const;
     void noteParentCall(const BodyValue&, SummaryCall&);
     std::optional<uint32_t> findTargetWithoutParent(const BodyValue& test) const;
+    void letMissingParentArriveAtParentCalls();
     void takeResultsOfParent(const BodyBlock&);
     void takeThisAfterParent(const BodyBlock&);
     struct ResultHandedToBlock {
@@ -2360,6 +2361,8 @@ void ScanOfBody::summarize(FunctionID id)
                 noteAppliedArguments();
             if (!m_storesOfPrototypes.isEmpty() || !m_heirsMadeByBuiltins.isEmpty())
                 followObjectsMadeToBePrototypes();
+            if (m_parentTestedForNull != noDefinition)
+                letMissingParentArriveAtParentCalls();
             resolveParameters();
             findExclusionsOfPrimitives();
             if (!m_definitionsByDescriptors.isEmpty())
@@ -5681,6 +5684,20 @@ std::optional<uint32_t> ScanOfBody::findTargetWithoutParent(const BodyValue& tes
     if (parent >= m_function->captures.size() || (m_receiverOfParentCalls != noDefinition && m_receiverOfParentCalls != parent) || (m_parentTestedForNull != noDefinition && m_parentTestedForNull != parent))
         return std::nullopt;
     return target;
+}
+
+void ScanOfBody::letMissingParentArriveAtParentCalls()
+{
+    ListInScan captured = listOf(ValueID(m_parentTestedForNull));
+    for (size_t index = m_sinks.size(); index--;) {
+        SinkInScan sink = m_sinks[index];
+        if (sink.kind != SinkKindInScan::ReceiverOfCall || !m_summary.calls[sink.target].continuesConstruction || sink.value == captured)
+            continue;
+        uint32_t receiver = newJoin();
+        flowInto(sink.value, receiver);
+        addSink(SinkKindInScan::Edge, captured, receiver, TypeTable::nullish);
+        m_sinks[index].value = listOfNode(receiver);
+    }
 }
 
 void ScanOfBody::takeResultsOfParent(const BodyBlock& block)
