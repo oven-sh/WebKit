@@ -959,7 +959,7 @@ private:
     LinkFlow::CalleesOfCall& callees() { return m_shared ? m_flow.calleesOfSharedCalls[m_shared->index] : m_flow.calleesOfCalls[m_number]; }
     bool lists(FunctionID callee) { return m_shared ? m_state.listedBySharedCalls.contains(static_cast<uint64_t>(m_shared->index) << 32 | callee.index()) : callees().lists(callee); }
     void list(FunctionID);
-    bool isSettledButForOwnCallees() const { return m_state.hasCalledUnseen(m_number); }
+    bool isSettledButForOwnCallees() const { return m_shared ? m_memberHasCalledUnseen : m_state.hasCalledUnseen(m_number); }
     bool hasGivenUpInSight() const { return m_shared ? m_state.hasCalledUnseen(m_number) : m_state.callsOfUnseen[m_number] == static_cast<uint8_t>(UnknownIs::InSight); }
     bool isDoneButForWhatIsInSight() const { return !m_shared && m_state.callsOnUnseenReceivers[m_number] == StateOfLinkCalls::isDoneButForWhatIsInSight; }
     std::span<const ResultInLinkCalls> results();
@@ -1362,6 +1362,7 @@ private:
     bool m_makesWhatRowsMakeAtOneSiteOfProgram { false };
     SharedCall* m_shared { nullptr };
     uint32_t m_memberThatWatches { 0 };
+    bool m_memberHasCalledUnseen { false };
     const ThinSummary& m_summary;
     const SummaryCall& m_call;
 
@@ -1896,6 +1897,7 @@ void CallInLinkCalls::noteArgumentsEscape(const Passed& passed)
 void CallInLinkCalls::callUnseenSlowCase(UnknownIs unknownIs, ReceiverOfUnseenCode receiverOfUnseenCode)
 {
     noteArgumentsEscape();
+    m_memberHasCalledUnseen = !!m_shared;
     bool receiversInSightStay = receiverOfUnseenCode == ReceiverOfUnseenCode::UnseenObjectItself && !m_shared && (m_call.subject == noSummaryNode || m_call.subject == m_call.receiver) && !m_state.hasCalledUnseen(m_number);
     uint8_t level = m_shared ? 2 : static_cast<uint8_t>(unknownIs);
     uint8_t levelBefore = receiversInSightStay ? m_state.raiseCallOnUnseenReceiver(m_number, level) : m_state.raiseCallOfUnseen(m_number, level);
