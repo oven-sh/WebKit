@@ -494,8 +494,8 @@ static bool layKnownAccessorInLinkLayouts(LinkFlow& flow, const ObservedChangeIn
     flow.noteAccessorLaid(layout, field ? AccessorLaidInField { *field, id, isGetter, { } } : AccessorLaidInField { { layout, 0 }, id, isGetter, change.key });
     FlowNodeID held = field ? flow.field(*field) : flow.appendedField(layout, change.key);
     if (!change.fieldIsAsked && flow.typeAt(held).isNever()) {
-        if (flow.copiesObservedIn(change.function).accessorsThatWait.add(static_cast<uint64_t>(change.function.index()) << 32 | change.record).isNewEntry)
-            flow.observe(held, FlowObserver { FlowObserver::Kind::FieldOfAccessorLaid, change.function, change.record });
+        if (FlowObserver waits { FlowObserver::Kind::FieldOfAccessorLaid, change.function, change.record }; flow.isWatchedForFirstTime(held, waits))
+            flow.observe(held, waits);
         return namesNothingElse;
     }
     flow.reach(id);
