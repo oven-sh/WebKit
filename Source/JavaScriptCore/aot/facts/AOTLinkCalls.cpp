@@ -1346,7 +1346,7 @@ private:
     bool gatherClosuresWrittenAt(const RowCall&, ValueID written, ValueID writer, std::span<const BuiltinName> path, Vector<FunctionID, 4>&);
     bool makesInstanceWithNothingCalledUnder(ValueID callOrConstruction, BuiltinName step, PropertyKeyID);
     enum class SubjectOfInspection : uint8_t { Layout, Function, Site };
-    bool askInspected(SubjectOfInspection, uint32_t number, const LinkType& subject, uint32_t inspection);
+    bool askInspected(SubjectOfInspection, uint64_t number, const LinkType& subject, uint32_t inspection);
     void askAgain(uint32_t step);
     bool holdsMoreThanUndefined(FlowNodeID, uint8_t distance);
     bool mayFindAbove(LayoutID, PropertyKeyID, uint8_t distance);
@@ -7987,9 +7987,9 @@ void CallInLinkCalls::inspectAt(FlowNodeID node, uint32_t inspection)
     m_flow.observe(node, FlowObserver { FlowObserver::Kind::Inspected, m_state.inspections[inspection].function, m_state.inspections[inspection].stepForValues });
 }
 
-bool CallInLinkCalls::askInspected(SubjectOfInspection kind, uint32_t number, const LinkType& subject, uint32_t inspection)
+bool CallInLinkCalls::askInspected(SubjectOfInspection kind, uint64_t number, const LinkType& subject, uint32_t inspection)
 {
-    if (!m_state.subjectsOfInspections.add({ static_cast<uint64_t>(kind) << 32 | number, inspection }).isNewEntry)
+    if (!m_state.subjectsOfInspections.add({ static_cast<uint64_t>(kind) << 56 | number, inspection }).isNewEntry)
         return false;
     uint32_t step = static_cast<uint32_t>(m_state.stepsOfInspections.size());
     m_state.stepsOfInspections.append(StepOfInspectionInLinkCalls { inspection, subject });
@@ -8196,7 +8196,7 @@ void CallInLinkCalls::inspectType(const LinkType& type, uint32_t inspection)
             inspectAt(m_flow.whereInstancesAreMadeThenables(), inspection);
             break;
         }
-        if (!askInspected(SubjectOfInspection::Site, type.site.index(), instances, inspection))
+        if (!askInspected(SubjectOfInspection::Site, static_cast<uint64_t>(type.builtinClass.index()) << 32 | type.site.index(), instances, inspection))
             break;
         if (m_state.inspections[inspection].questions.onlyFollow && m_builtins.isSameOrSubclassOf(type.builtinClass, BuiltinClasses::Promise)) {
             inspectAt(m_flow.contents(type.site, ContentsSlot::Value), inspection);
