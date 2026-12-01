@@ -8,6 +8,7 @@
 
 #if ENABLE(AOT)
 
+#include "AOTBuiltinOperationSupport.h"
 #include "AOTBuiltinTable.h"
 #include "AOTBuiltinTableBindings.h"
 #include "AOTImage.h"
@@ -80,6 +81,12 @@ void initializeStubWords(Instance& instance)
     instance.stubs.closureEntryWithLoadedArguments = addressOfStubInCurrentImage(StubKey(StubFamily::EnterClosureWithLoadedArguments));
     if (std::optional<BuiltinNativeFunction> push = BuiltinBindings::nativeFunctionOf(Builtins::ArrayPrototypePush); push && push->function)
         instance.stubs.arrayPush = TaggedNativeFunction(push->function).taggedPtr();
+    if (std::optional<BuiltinNativeFunction> splice = BuiltinBindings::nativeFunctionOf(Builtins::ArrayPrototypeSplice); splice && splice->function)
+        instance.stubs.arraySplice = TaggedNativeFunction(splice->function).taggedPtr();
+    if (std::optional<BuiltinNativeFunction> unshift = BuiltinBindings::nativeFunctionOf(Builtins::ArrayPrototypeUnshift); unshift && unshift->function)
+        instance.stubs.arrayUnshift = TaggedNativeFunction(unshift->function).taggedPtr();
+    instance.stubs.unshiftWhole = TaggedNativeFunction(hostFunctionAOTUnshiftWhole).taggedPtr();
+    instance.stubs.spliceWhole = TaggedNativeFunction(hostFunctionAOTSpliceWhole).taggedPtr();
 
     constexpr unsigned numberOfCounts = BoxedCallEntry::maxArgumentCount - BoxedCallEntry::minArgumentCount + 1;
     const Image& image = *Image::current();

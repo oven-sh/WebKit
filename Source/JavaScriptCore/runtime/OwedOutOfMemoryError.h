@@ -16,13 +16,8 @@ JS_EXPORT_PRIVATE String describeLimitOfMarkedBlockCage();
 
 ALWAYS_INLINE void didThrowOwedOutOfMemoryError(VM& vm)
 {
-    MarkedBlockCage& cage = vm.heap.cage();
-    // Creating the error may already have notified the cage, which then waits for the poll that refills the Structure reserve, and the error's own cells may have
-    // taken a reserve since. Report Structures again so that the cage settles that reserve too and keeps waiting for its poll.
-    if (cage.errorWaitsForPoll())
-        cage.addExhaustedHeap(MarkedBlockCage::ExhaustedHeap::Structures);
     vm.traps().setNeedsOutOfMemoryError(false);
-    cage.didThrowOutOfMemoryError(vm);
+    vm.heap.cage().didThrowOutOfMemoryError(vm);
 }
 
 ALWAYS_INLINE bool throwOutOfMemoryErrorIfOwed(VM& vm, JSGlobalObject* globalObject, ThrowScope& scope)
@@ -31,6 +26,15 @@ ALWAYS_INLINE bool throwOutOfMemoryErrorIfOwed(VM& vm, JSGlobalObject* globalObj
         return false;
     if (vm.heap.cage().errorWaitsForPoll())
         return false;
+    if (vm.heap.cage().owesEndOfProcess()) {
+        // As at a poll, a termination that may be thrown here goes first. The debt stays, since a termination can be withdrawn.
+        vm.throwTerminationExceptionIfNeeded();
+        if (scope.exception() && vm.hasPendingTerminationException())
+            return true;
+        // End here: making the error may collect, and that collection may take the debt back while the error is on its way.
+        didThrowOwedOutOfMemoryError(vm);
+        RELEASE_ASSERT_NOT_REACHED();
+    }
     throwOutOfMemoryError(globalObject, scope, vm.heap.cage().describeExhaustedLimit());
     didThrowOwedOutOfMemoryError(vm);
     return true;

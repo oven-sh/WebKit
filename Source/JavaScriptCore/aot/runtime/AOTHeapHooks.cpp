@@ -20,6 +20,7 @@
 #include "AOTVMState.h"
 #include "AbstractSlotVisitorInlines.h"
 #include "Collector.h"
+#include "DeferGCInlines.h"
 #include "FastMarkAppender.h"
 #include "HeapInlines.h"
 #include "HeapUtil.h"
@@ -144,6 +145,7 @@ void didChangeBarrierThreshold(VM& vm, unsigned threshold, bool mutatorShouldBeF
 
 void willAnalyzeHeap(VM& vm)
 {
+    DeferGCForAWhile deferGC(vm);
     VMState& state = vm.aotState();
     state.caches->willAnalyzeHeap(vm);
     for (Instance* instance : state.instances)

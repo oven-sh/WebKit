@@ -19,6 +19,8 @@ enum class FrameCoverage : uint8_t {
     FramedPart,
 };
 
+enum class SetupMayStopFunction : bool { No, Yes };
+
 class Frame {
     WTF_MAKE_NONCOPYABLE(Frame);
 public:
@@ -28,6 +30,7 @@ public:
     bool savesLieAtBottom() const { return m_savesLieAtBottom; }
     int32_t topOfSlots() const { return m_topOfSlots; }
     bool nothingCountsOnStackCheck() const { return m_nothingCountsOnStackCheck; }
+    SetupMayStopFunction setupAtHeadOf(const Block* block) const { return m_setupsThatMustNotStopFunction.get(block->index()) ? SetupMayStopFunction::No : SetupMayStopFunction::Yes; }
     void setHasFrameRecordForTesting(bool hasFrameRecord) { m_hasFrameRecord = hasFrameRecord; }
 
     unsigned bytesBelowFrameRecord() const { return m_bytesBelowFrameRecord; }
@@ -104,15 +107,16 @@ private:
     int32_t m_beginOfWordsClearedAtSetup { 0 };
     int32_t m_endOfWordsClearedAtSetup { 0 };
     std::span<uint8_t> m_frameAtBlocks;
+    BitSpan m_setupsThatMustNotStopFunction;
 
-    friend void emitFrameSetup(CCallHelpers&, const Procedure&);
+    friend void emitFrameSetup(CCallHelpers&, const Procedure&, SetupMayStopFunction);
 };
 
 Frame* planFrame(Procedure&);
 
 bool plannedBlockOnlyReturns(const Procedure&, const Block*);
 
-JS_EXPORT_PRIVATE void emitFrameSetup(CCallHelpers&, const Procedure&);
+JS_EXPORT_PRIVATE void emitFrameSetup(CCallHelpers&, const Procedure&, SetupMayStopFunction = SetupMayStopFunction::Yes);
 JS_EXPORT_PRIVATE void emitFrameTeardown(CCallHelpers&, const Frame&);
 JS_EXPORT_PRIVATE void emitCalleeSaveRestore(CCallHelpers&, const Frame&);
 
