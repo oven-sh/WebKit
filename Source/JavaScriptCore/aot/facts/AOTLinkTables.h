@@ -849,6 +849,7 @@ struct LinkTables : LinkedFirstStores {
     SizeOfLinkFlow sizeOfFlow;
     LookupsPastProgramObjects lookups;
     bool unseenCodeCanRun { true };
+    BitVector modulesBegunInSightAlone;
 
     const LinkedFunction& function(FunctionID id) const LIFETIME_BOUND { return functions[id.index()]; }
     static constexpr uint32_t numbersStoredUnderName = (1u << 31) - 1;

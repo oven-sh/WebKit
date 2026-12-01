@@ -747,9 +747,44 @@ private:
         for (FunctionID writer : writers.writers)
             add(writer);
         while (!toVisit.isEmpty() && !writers.mayBeEnteredOutOfSight) {
-            for (FunctionID caller : callersOf(toVisit.takeLast()))
+            FunctionID visited = toVisit.takeLast();
+            for (FunctionID caller : callersOf(visited))
                 add(caller);
+            if (m_program.at(visited).isModuleBody())
+                writers.mayBeEnteredOutOfSight |= !addImportersOf(visited, writers.layout, add);
         }
+    }
+
+    // False if the body may begin out of sight while an object of the class is held.
+    bool addImportersOf(FunctionID body, LayoutID heldClass, const Invocable<void(FunctionID)> auto& add)
+    {
+        if (m_importersOf.isEmpty()) {
+            m_bodiesEnteredOnce = bodiesThatLoaderEntersAtMostOnce(m_program);
+            m_importersOf.grow(m_program.modules.size());
+            m_moduleWithBody.fill(ModuleID(), m_program.functions.size());
+            for (uint32_t index = 0; index < m_program.modules.size(); ++index) {
+                const Module& importer = m_program.modules[index];
+                if (importer.body)
+                    m_moduleWithBody[importer.body.index()] = ModuleID(index);
+                for (const ModuleRequest& request : importer.requests) {
+                    if (request.kind == ModuleRequestKind::Import || !importer.body)
+                        m_importersOf[request.target.index()].append(request.phase == ImportPhase::Defer ? FunctionID() : importer.body);
+                }
+            }
+        }
+        if (!m_bodiesEnteredOnce.get(body.index()))
+            return false;
+        if (std::ranges::contains(m_flow.summaries.at(body).classesEvaluated, heldClass))
+            return true;
+        ModuleID id = m_moduleWithBody[body.index()];
+        if (!m_tables.modulesBegunInSightAlone.get(id.index()))
+            return false;
+        for (FunctionID importer : m_importersOf[id.index()]) {
+            if (!importer)
+                return false;
+            add(importer);
+        }
+        return true;
     }
 
     bool isEnteredByListedCallsAlone(FunctionID id) const
@@ -1401,6 +1436,9 @@ private:
     Vector<PassedObject> m_passedObjects;
     Vector<uint32_t> m_firstCallerOf;
     Vector<FunctionID> m_callers;
+    Vector<Vector<FunctionID, 1>> m_importersOf;
+    Vector<ModuleID> m_moduleWithBody;
+    BitVector m_bodiesEnteredOnce;
     static constexpr uint32_t notCandidate = UINT32_MAX;
     BitVector m_functionsThatMayBeScalarized;
     BitVector m_mayBeScalarized;
