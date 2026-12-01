@@ -1373,11 +1373,18 @@ static std::optional<BitVector> findFunctionsReachingEvaluation(const Program& p
     for (const LinkedCall& call : linked.calls)
         callersByCallee.append({ call.callee, call.caller });
     std::ranges::sort(callersByCallee);
+    auto isBegunByHostAlone = [&](const Entry& entry) {
+        return linked.modulesBegunInSightAlone.get(entry.module.index())
+            && !std::ranges::binary_search(callersByCallee, program.at(entry.module).body, { }, &std::pair<FunctionID, FunctionID>::first)
+            && std::ranges::none_of(program.modules, [&](const Module& other) {
+                return std::ranges::contains(other.requests, entry.module, &ModuleRequest::target) || (other.body == program.at(entry.module).body && &other != &program.at(entry.module));
+            });
+    };
     while (!pending.isEmpty()) {
         FunctionID id = pending.takeLast();
         const Function& function = program.at(id);
         if (function.isModuleBody()) {
-            if (!std::ranges::any_of(program.entries, [&](const Entry& entry) { return program.at(entry.module).body == id; }))
+            if (!std::ranges::any_of(program.entries, [&](const Entry& entry) { return program.at(entry.module).body == id && isBegunByHostAlone(entry); }))
                 return std::nullopt;
             continue;
         }
