@@ -999,8 +999,9 @@ StubCallResult RuntimeCallEmitter::emitCall(const OperationContext* context, con
     Machine::PatchOperation* patchpoint = m_out.patchpoint(type);
     patchpoint->effects.terminal = !returns;
     bool calleeMayStopFunction = !neverReturns && (calleeMayCollect || effectsOfCallee.mayExitSideways());
-    patchpoint->describeNewCall(shape->needsFrameRecord, !hasSite && !neverReturns && shape->leavesCallerWithoutFrame, effectsOfCallee.mayCallUnknownCode, calleeMayStopFunction);
-    RELEASE_ASSERT(!patchpoint->runsWithoutFrame() || !calleeMayCollect);
+    bool runsWithoutFrame = !hasSite && !neverReturns && shape->leavesCallerWithoutFrame;
+    RELEASE_ASSERT(!runsWithoutFrame || !calleeMayCollect);
+    patchpoint->describeNewCall(shape->needsFrameRecord, runsWithoutFrame, effectsOfCallee.mayCallUnknownCode, calleeMayStopFunction);
 
     bool receiverIsInAnyRegister = shape->receiverIsInAnyRegister;
     bool resultIsInAnyRegister = shape->resultIsInAnyRegister;
@@ -1013,7 +1014,8 @@ StubCallResult RuntimeCallEmitter::emitCall(const OperationContext* context, con
     }
     auto liesSomewhere = [](const Machine::Operation* operand) { return !operand->hasNoPosition(); };
     bool operandsLeaveRegisterForResult = !resultIsInAnyRegister || static_cast<size_t>(std::ranges::count_if(patchpoint->operands(), liesSomewhere)) <= shape->numberOfOperandRegisters;
-    patchpoint->setBringsOperandsToTheirRegisters(!receiverIsInAnyRegister && operandsLeaveRegisterForResult && !request.preservingCall && !request.firstRead && !options.throwSite);
+    if (!receiverIsInAnyRegister && operandsLeaveRegisterForResult && !request.preservingCall && !request.firstRead && !options.throwSite)
+        patchpoint->setBringsOperandsToTheirRegisters(true);
     if (signature->filledOutOfResultInFront && isCallOfStub && (patchpoint->bringsOperandsToTheirRegisters() || (options.throwSite && !receiverIsInAnyRegister && !request.preservingCall)))
         patchpoint->setRegisterThatCalleeFillsOutOfResult(signature->filledOutOfResultInFront);
     Machine::RegisterMask additionalClobbers = request.preservingCall ? Machine::maskOf(request.additionalClobbers) : 0;
@@ -1673,8 +1675,7 @@ Machine::PatchOperation* RuntimeCallEmitter::createCallPatchpoint(const Operatio
             seen->patchEffects = appliedEffects;
         }
     }
-    patchpoint->setRunsWithoutFrame(request.runsWithoutFrame);
-    patchpoint->setCalleeMayStopFunction(!request.neverReturns && (request.effects.mayCollect || request.effects.mayExitSideways()));
+    patchpoint->describeNewCallOfCompiledCode(request.runsWithoutFrame, !request.neverReturns && (request.effects.mayCollect || request.effects.mayExitSideways()));
     patchpoint->effects.terminal = request.neverReturns;
     return patchpoint;
 }

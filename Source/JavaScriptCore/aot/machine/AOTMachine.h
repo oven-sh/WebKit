@@ -665,6 +665,12 @@ public:
         m_bits = static_cast<uint16_t>(FindsOperandsInFrameWithoutRecord | needsFrameRecord * NeedsFrameRecord | runsWithoutFrame * RunsWithoutFrame
             | entersCompiledCode * EntersCompiledCode | calleeMayStopFunction * CalleeMayStopFunction);
     }
+    void describeNewCallOfCompiledCode(bool runsWithoutFrame, bool calleeMayStopFunction)
+    {
+        ASSERT(!bit(RunsWithoutFrame) && !bit(CalleeMayStopFunction));
+        m_bits |= static_cast<uint16_t>(runsWithoutFrame * RunsWithoutFrame | calleeMayStopFunction * CalleeMayStopFunction);
+    }
+    bool hasSameTraitsAs(const PatchOperation& other) const { return !((m_bits ^ other.m_bits) & traitsAskedByMerging); }
     bool needsFrameRecord() const { return bit(NeedsFrameRecord); }
     void setFindsOperandsInFrameWithoutRecord(bool value) { setBit(FindsOperandsInFrameWithoutRecord, value); }
     bool findsOperandsInFrameWithoutRecord() const { return bit(FindsOperandsInFrameWithoutRecord); }
@@ -724,6 +730,8 @@ private:
         EntersCompiledCode = 1 << 14,
         CalleeMayStopFunction = 1 << 15,
     };
+    static constexpr uint16_t traitsAskedByMerging = RunsWithoutFrame | ShowsRegistersToCollector | FollowsFrameSetup | TestsStackAheadOfFramedPart | LeavesByReturning | NeedsFrameRecord
+        | FindsOperandsInFrameWithoutRecord | IsSuspension | EntersCompiledCode | CalleeMayStopFunction | SharesLatePath | FailsWhenPredicateIsZero;
 
     struct SuccessorClobber {
         unsigned successorIndex;
