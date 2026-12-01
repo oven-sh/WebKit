@@ -1335,7 +1335,8 @@ bool movesElementsWholeBeforeTermination(Instance& instance, TaggedNativeFunctio
 static NEVER_INLINE EncodedJSValue moveElementsWholeInHostFunction(JSGlobalObject* globalObject, CallFrame* callFrame)
 {
     TaggedNativeFunction function = uncheckedDowncast<JSFunction>(callFrame->jsCallee())->nativeFunction();
-    if (!movesElementsWholeBeforeTermination(*Instance::of(globalObject), function, callFrame->thisValue(), callFrame->argument(0), callFrame->argument(1)))
+    Instance* instance = Instance::of(globalObject);
+    if (!instance || !movesElementsWholeBeforeTermination(*instance, function, callFrame->thisValue(), callFrame->argument(0), callFrame->argument(1)))
         return function(globalObject, callFrame);
     DeferTermination deferTermination(globalObject->vm());
     return function(globalObject, callFrame);
