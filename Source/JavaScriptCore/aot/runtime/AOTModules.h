@@ -316,6 +316,7 @@ public:
         }
         runScheduledVariantRestores();
         m_variantsFetchedByTestFile.clearAll();
+        m_momentsOfImportersOfMockedForms.clear();
         m_filesLetGoAtUnmock.clearAll();
         m_filesLetGoBehindUnsettledMock.clearAll();
         BitVector evictedFailures = m_modulesReleasedByLoader;
@@ -391,6 +392,8 @@ public:
     bool wasVariantFetchedByTestFile(ModuleID form) const { return m_variantsFetchedByTestFile.get(form.index()); }
     void markImportersEvictedWithVariant(ModuleID form);
     void recordStaticImportRequests(ModuleID importer);
+    void noteImportersOfMockedForm(ModuleID form);
+    void tellOfKeptImportersOfMockedForms(ModuleID root);
     bool wasVariantRegisteredByPreload(ModuleID form) const { return m_variantsRegisteredByPreload.get(form.index()); }
     void scheduleVariantRestore(ModuleID restoredVariant, const Vector<ModuleID, 2>& forms) { m_scheduledVariantRestores.append({ restoredVariant, forms }); }
     void recordVariantsRegisteredByPreload();
@@ -3413,6 +3416,7 @@ private:
     BitVector m_variantsRegisteredByPreload;
     BitVector m_variantsFetchedByTestFile;
     BitVector m_importersEvictedWithVariants;
+    HashMap<ModuleID, uint32_t> m_momentsOfImportersOfMockedForms;
     Vector<std::pair<ModuleID, Vector<ModuleID, 2>>> m_scheduledVariantRestores;
     BitVector m_filesWithKnownLoad;
     BitVector m_filesLoadedSynchronously;
