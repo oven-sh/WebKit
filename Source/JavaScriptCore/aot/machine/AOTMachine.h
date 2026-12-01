@@ -280,6 +280,7 @@ enum class OperationFlag : uint16_t {
     UpperHalfMayBeSet = 1 << 10,
     HasOpaqueReader = 1 << 11,
     ScalesIndexOfSum = 1 << 12,
+    ReadsElementOfView = 1 << 13,
 };
 
 struct SwitchData {
