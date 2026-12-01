@@ -473,6 +473,7 @@ struct SummaryStoreOnPrototype {
     PropertyKeyID key;
     bool isOnEveryPath { false };
     Kind kind { Kind::Store };
+    bool mayBeDropped { false };
 
     friend constexpr auto operator<=>(const SummaryStoreOnPrototype&, const SummaryStoreOnPrototype&) = default;
 };

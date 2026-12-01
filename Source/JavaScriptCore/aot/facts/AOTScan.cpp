@@ -6943,6 +6943,11 @@ bool ScanOfBody::isStoredOnPrototypeItself(PropertyKeyID key) const
     return Typed::isStoredOnPrototypeItself(m_program, key);
 }
 
+static bool mayBeDroppedInScan(const Program& program, PropertyKeyID key, ECMAMode mode)
+{
+    return mode == ECMAMode::Sloppy && isOnObjectPrototype(program.nameClassOf(key));
+}
+
 void ScanOfBody::listStoresBeforeInstances()
 {
     const Body& body = m_function->body;
@@ -7065,7 +7070,8 @@ void ScanOfBody::listStoresBeforeInstances()
             });
             if (constructor->hasParent || entersAccessor || m_program.isIndexLike(store.key()) || !isStoredOnPrototypeItself(store.key()))
                 return false;
-            note(constructor->closure, value.id(), store.key(), functionMadeThroughCasts(stored), Kind::MethodBeforeInstances);
+            if (!mayBeDroppedInScan(m_program, store.key(), store.mode()))
+                note(constructor->closure, value.id(), store.key(), functionMadeThroughCasts(stored), Kind::MethodBeforeInstances);
             return true;
         }
         default:
@@ -7244,7 +7250,7 @@ void ScanOfBody::listStoresBehindMember(const StoreOfPrototypeInScan& candidate,
             return;
         auto store = value.as<Opcode::PropSet>();
         holder = memberPathOf(store.objectOperand());
-        if (store.key() != key || !path.isSame(holder, 1) || !store.valueOperand())
+        if (store.key() != key || !path.isSame(holder, 1) || !store.valueOperand() || mayBeDroppedInScan(m_program, key, store.mode()))
             return;
         stored = store.valueOperand();
         noteAccess(value.id(), store.objectOperand(), key);
@@ -7440,6 +7446,7 @@ void ScanOfBody::noteStoreOnPrototype(const BodyValue& store, ValueID function)
     if (!method)
         method = functionDeclaredThroughCasts(written.valueOperand());
     m_summary.storesOnPrototypes.append(SummaryStoreOnPrototype { store.id(), m_position, variableReadThroughCasts(function), functionMadeThroughCasts(function), method, written.key() });
+    m_summary.storesOnPrototypes.last().mayBeDropped = mayBeDroppedInScan(m_program, written.key(), written.mode());
     m_blocksOfStoresOnPrototypes.append(m_blockBeingRead);
 }
 
