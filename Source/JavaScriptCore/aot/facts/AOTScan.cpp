@@ -1073,6 +1073,7 @@ private:
     static constexpr uint16_t isAccessedBesideNamedStores = isLaidAccessorsUnderNames | isAccessedBesideNamedStoresAndAccessors | isDefinedUnderComputedKeys;
     static constexpr uint16_t hasNullAboveByItsOwnText = 1 << 9;
     static constexpr uint16_t isLiteralInParent = 1 << 11;
+    static constexpr uint16_t hasSecondName = 1 << 12;
     static constexpr uint8_t mayComeInFrontOfDefinition = 1 << 5;
     static constexpr uint8_t readsAnswerOfSuperCall = 1 << 6;
 
@@ -3556,7 +3557,7 @@ bool ScanOfBody::storeWhatLiteralSpells(ValueID site, ListInScan subject, ValueI
         m_summary.accesses[access].isSpelledByCopy = true;
         addSink(SinkKindInScan::ValueOfAccess, value, access);
     }
-    return true;
+    return !(m_uses[root] & hasSecondName);
 }
 
 bool ScanOfBody::storeNamespaceExports(ValueID site, ListInScan subject, ValueID source)
@@ -4885,9 +4886,10 @@ void ScanOfBody::readOperand(const BodyValue& value, ValueID operand, uint32_t o
     if (isGivenNullAbove)
         m_uses[m_roots[operand.index()]] |= hasNullAboveByItsOwnText;
     else if (!isPassedThrough) {
-        if (staysUnseenInVariable(value, operand)) [[unlikely]]
+        if (staysUnseenInVariable(value, operand)) [[unlikely]] {
             m_objectsUnseenInVariables.append(operand);
-        else if (staysUnseenInHalf(value, operand)) [[unlikely]]
+            m_uses[m_roots[operand.index()]] |= hasSecondName;
+        } else if (staysUnseenInHalf(value, operand)) [[unlikely]]
             m_objectsHeldByHalves.append(HeldObject { value.id().index(), m_roots[operand.index()] });
         else
             noteLeaving(operand, value.opcode() == Opcode::InstanceOf && !operandIndex && waitsForTest(operand) ? WayOfLeavingInScan::IsTested : WayOfLeavingInScan::IsSeenFromOutside);
@@ -6670,12 +6672,16 @@ void ScanOfBody::readChangesMadeByBuiltin(const BodyValue& value, const SummaryC
             forEachPair([&](ListInScan subject, std::optional<ListInScan> descriptor) {
                 bool isOneArgument = change.kind == BuiltinPropertyActionKind::TakesDescriptorMap && descriptor && change.other->kind() == BuiltinOperand::Kind::Argument && !call.passesList;
                 ValueID map = isOneArgument ? arguments[change.other->argumentIndex()] : ValueID();
-                bool mapWaitsForItsJudgment = map && m_firstLeft[m_roots[map.index()]] >= site.index();
+                auto isOnlyRead = [&](ValueID argument) {
+                    uint32_t root = m_roots[argument.index()];
+                    return m_firstLeft[root] >= site.index() && (!arguments[0] || m_roots[arguments[0].index()] != root);
+                };
+                bool mapWaitsForItsJudgment = map && isOnlyRead(map);
                 if (mapWaitsForItsJudgment)
                     m_definitionsByMaps.append(DefinitionByMapInScan { static_cast<uint32_t>(m_summary.changes.size()), static_cast<uint32_t>(m_summary.accesses.size()), m_roots[map.index()], site.index(), *descriptor });
                 bool isOneDescriptor = change.kind == BuiltinPropertyActionKind::TakesDescriptor && descriptor && change.other->kind() == BuiltinOperand::Kind::Argument && !call.passesList;
                 ValueID written = isOneDescriptor ? arguments[change.other->argumentIndex()] : ValueID();
-                bool hasNotLeft = written && m_firstLeft[m_roots[written.index()]] >= site.index();
+                bool hasNotLeft = written && isOnlyRead(written);
                 bool waitsForItsJudgment = hasNotLeft && keyWritten.isWritten;
                 bool isOneSource = change.kind == BuiltinPropertyActionKind::DefinesFrom && descriptor && change.other->kind() == BuiltinOperand::Kind::Argument && !call.passesList && arguments.size() == 3 && arguments[1];
                 ValueID source = isOneSource ? arguments[change.other->argumentIndex()] : ValueID();
@@ -9397,7 +9403,8 @@ void ScanOfBody::layDescriptorsInSight()
                 for (SinkInScan& sink : m_sinks) {
                     if (sink.kind != SinkKindInScan::Edge || sink.target != member.field || sink.value.first != member.list.first || sink.value.count != member.list.count)
                         continue;
-                    sink.value.count = 0;
+                    if (!(m_uses[root] & hasSecondName))
+                        sink.value.count = 0;
                     break;
                 }
                 if (definitionBringsValue)
@@ -9524,7 +9531,7 @@ void ScanOfBody::removeWrittenAccessor(uint32_t access)
 
 void ScanOfBody::nameAccessorWrittenInDescriptor(uint32_t access, uint32_t root, uint32_t position, uint32_t changeOfEntryInMap, uint32_t placeWhereMapTakesEntry)
 {
-    bool hasLeftIntoMapAlone = changeOfEntryInMap != changeOfNoMap && m_firstLeft[root] == placeWhereMapTakesEntry && m_lastLeft[root] == placeWhereMapTakesEntry;
+    bool hasLeftIntoMapAlone = changeOfEntryInMap != changeOfNoMap && m_firstLeft[root] == placeWhereMapTakesEntry && m_lastLeft[root] == placeWhereMapTakesEntry && !(m_uses[root] & hasSecondName);
     if (changeOfEntryInMap != changeOfNoMap && !hasLeftIntoMapAlone)
         return;
     BodyValue made = definitionOf(root);
