@@ -3031,9 +3031,13 @@ private:
                 mentionsObject |= isObject(operand);
             });
             bool returns = terminator.kind() == TerminatorKind::Return || terminator.kind() == TerminatorKind::ReturnCall;
+            m_showsObject |= mentionsObject && terminator.kind() != TerminatorKind::Return;
             for (BodyTarget target : terminator.targets()) {
-                for (ValueID argument : target.arguments())
-                    mentionsObject |= isObject(argument);
+                if (std::ranges::none_of(target.arguments(), isObject))
+                    continue;
+                mentionsObject = true;
+                BodyBlock next = index.block(target.block());
+                m_showsObject |= next.numberOfValues() || next.terminator().kind() != TerminatorKind::Return;
             }
             filled.leaveBlock();
             if (!mentionsObject && !returns)
