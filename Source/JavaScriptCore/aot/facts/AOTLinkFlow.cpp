@@ -5666,6 +5666,7 @@ bool LinkFlow::tieInWhatGrew()
     bool hasTied = false;
     hasTied |= tieInLostLayouts();
     hasTied |= tieInLostFunctions();
+    hasTied |= tieNamesAskedOfLostFunctions();
     hasTied |= openLayoutsThatChanged();
     hasTied |= markFieldsSkippedByCopies();
     hasTied |= tieStoresUnderUnknownNames();
@@ -9990,6 +9991,57 @@ void LinkFlow::noteCallOfLostFunctions(const LinkType& callee)
         if (!m_lostFunctionsThatCallsName.get(member.index()))
             note(Note::LostFunctionCalled, member.index());
     }
+}
+
+void LinkFlow::noteNameAskedOfLostFunctions(FunctionID member, PropertyKeyID key)
+{
+    LockerOfWhatIsShared lockerOfWhatIsShared(*this);
+    m_namesAskedOfLostFunctions.add(static_cast<uint64_t>(member.index()) << 32 | key.bits());
+}
+
+bool LinkFlow::tieNamesAskedOfLostFunctions()
+{
+    auto holdsMoreThanUndefined = [&](FlowNodeID node) {
+        LinkType held = typeAt(node);
+        held.primitives &= ~Primitive::Undefined;
+        return !held.isNever();
+    };
+    if (m_namesAskedOfLostFunctions.isEmpty())
+        return false;
+    decltype(m_namesAskedOfLostFunctions) askedOfFamilies;
+    for (uint64_t asked : m_namesAskedOfLostFunctions)
+        askedOfFamilies.add(static_cast<uint64_t>(unitedFunctions.representativeOf(static_cast<uint32_t>(asked >> 32))) << 32 | static_cast<uint32_t>(asked));
+    decltype(m_namesAskedOfLostFunctions) rowsGoneUp;
+    bool hasTied = false;
+    for (size_t index : BitVector(lostFunctions)) {
+        FunctionID member(index);
+        uint32_t family = unitedFunctions.representativeOf(index);
+        uint32_t pool = m_poolOfFamilyOfFunctions[family];
+        if (pool == UINT32_MAX || m_poolsOfLostFunctions[pool].laidOnClosures == UINT32_MAX)
+            continue;
+        FlowNodeID laid(m_poolsOfLostFunctions[pool].laidOnClosures);
+        if (holdsMoreThanUndefined(laid))
+            continue;
+        auto holdsNameAsked = [&](FunctionID holder) {
+            for (uint32_t name = m_newestNameOnClosuresOf.isEmpty() ? UINT32_MAX : m_newestNameOnClosuresOf[holder.index()]; name != UINT32_MAX; name = m_namesOnClosures[name].next) {
+                if (askedOfFamilies.contains(static_cast<uint64_t>(family) << 32 | m_namesOnClosures[name].key.bits()) && holdsMoreThanUndefined(m_namesOnClosures[name].laid))
+                    return true;
+            }
+            return false;
+        };
+        FunctionID holder = holdsMoreThanUndefined(foundOnClosuresOf(member)) || escapedFunctions.get(index) || holdsNameAsked(member) ? member : FunctionID();
+        for (RowOfBasesInLinkFlow row(program, closuresInheritFunctionPrototype(member) ? LayoutID() : layoutOfConstructorFunction(member)); !holder && row.current(); row.advance()) {
+            if (!rowsGoneUp.add(static_cast<uint64_t>(family) << 32 | row.current().index()).isNewEntry)
+                break;
+            if (FunctionID above = program.at(row.current()).constructor; above && holdsNameAsked(above))
+                holder = above;
+        }
+        if (!holder)
+            continue;
+        tieWhatIsLaidOnClosuresOf(holder, laid);
+        hasTied = true;
+    }
+    return hasTied;
 }
 
 bool LinkFlow::tieInLostFunctions()

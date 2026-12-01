@@ -1129,6 +1129,7 @@ public:
     FlowNodeID resultOfLostFunctions(const LinkType& callee);
     LinkType whatLiesAboveClasses(LayoutID, PropertyKeyID) const;
     FlowNodeID laidOnLostClosures(const LinkType& callee);
+    void noteNameAskedOfLostFunctions(FunctionID member, PropertyKeyID);
     bool lostFunctionsAreAtUnseen(const LinkType& callee) const;
     void letFamilyOfLostFunctionsEscape(FunctionID member) const;
     FlowNodeID madeByLostFunctions(const LinkType& callee);
@@ -2704,6 +2705,7 @@ private:
     bool tieInLostLayouts();
     void tieInLostLayout(LayoutID);
     bool tieInLostFunctions();
+    bool tieNamesAskedOfLostFunctions();
     void tieInLostFunction(FunctionID);
     void open(FlowNodeID contents);
     bool isWordOfCell(SlotOfContents) const;
@@ -3176,6 +3178,7 @@ private:
     std::atomic<uint32_t> m_whereInstancesAreMadeThenables { UINT32_MAX };
     std::atomic<uint32_t> m_whereInstancesLoseTheirConstructor { UINT32_MAX };
     BitVector m_lostFunctionsTied;
+    HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_namesAskedOfLostFunctions;
     size_t m_numberOfLostFunctionsTied { 0 };
     bool m_lostFunctionsAreCalled { false };
     mutable BitVector m_lostFunctionsThatCallsName;

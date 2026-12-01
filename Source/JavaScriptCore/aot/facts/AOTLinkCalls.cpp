@@ -8304,6 +8304,7 @@ bool CallInLinkCalls::mayFind(const LinkType& objects, PropertyKeyID key, uint8_
         LinkType closures;
         closures.functions = LinkType::Functions::Lost;
         closures.function = objects.function;
+        m_flow.noteNameAskedOfLostFunctions(objects.function, key);
         if (holdsWhatAnswers(m_flow.laidOnLostClosures(closures)) || holdsWhatAnswers(m_flow.foundBesideFieldsUnder(key)))
             return true;
         break;
