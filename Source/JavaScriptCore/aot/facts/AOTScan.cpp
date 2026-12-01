@@ -9141,6 +9141,9 @@ void ScanOfBody::followObjectsMadeToBePrototypes()
         m_stores[candidate.store].storesObjectMadeForIt = !laysAccessors || everyAccessorHalfIsWritten(root);
         uint32_t standsForObject = addAccessUnder(SummaryAccess::Kind::Read, ValueID(root), m_stores[candidate.store].base, m_stores[candidate.store].key, ValueID());
         m_summary.accesses[standsForObject].standsForObjectMadeAtSite = true;
+        m_summary.accesses[standsForObject].objectTakesStoresApartFromSubject = std::ranges::any_of(storesInto(root), [&](uint32_t store) {
+            return !m_stores[store].isDefinition && (m_stores[store].block != m_stores[candidate.store].block || m_stores[store].site.index() < position);
+        });
         ListInScan known = listOfNode(resultOfRead(standsForObject));
         for (StoreInScan& store : m_stores) {
             if (store.root != root)

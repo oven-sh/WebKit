@@ -4083,6 +4083,62 @@ bool LinkFlow::addListedReturnResults()
     return hasLaid;
 }
 
+bool LinkFlow::mayRunCodeForStoreBelow(LinkType above, PropertyKeyID key) const
+{
+    above.primitives = 0;
+    if (above.isNever())
+        return false;
+    if (above != typeOfPrototypeInLinkFlow(above.layout) || namesMayBeIncomplete(above.layout, ClassSide::Prototype))
+        return true;
+    for (RowOfBasesInLinkFlow row(program, above.layout); row.current(); row.advance()) {
+        LayoutID current = row.current();
+        const Layout& layout = program.at(current);
+        if (escapedLayouts.get(current.index()) || mayHoldAccessorOnPrototype(current, key) || layout.writtenBuiltinBase || (!layout.base && layout.has(LayoutFlags::HasHeritage))
+            || possibleChanges[current.index()].containsAny({ LayoutChange::GetsAccessor, LayoutChange::ChangesPrototype, LayoutChange::GetsObjectAbove })
+            || std::ranges::contains(m_constructedPrototypes, current, &ConstructedPrototype::below))
+            return true;
+    }
+    return std::ranges::contains(membersFoundUnder(above.layout, ClassSide::Prototype, key), MethodKind::Setter, &MemberOfClass::kind);
+}
+
+bool LinkFlow::fillReadsThatStandForNoObject()
+{
+    bool objectPrototypeMayChange = program.admitsReplacedBuiltins || program.isSomeNameOpenedOn(program.builtins().canonicalID(Builtins::ObjectPrototype));
+    Vector<FlowNodeID> reads;
+    for (size_t index : reached) {
+        FunctionID id(static_cast<uint32_t>(index));
+        const ThinSummary& summary = summaries.at(id);
+        auto heldAt = [&](uint32_t node) { return typeAt(nodeOf(id, node)); };
+        for (const SummaryAccess& read : summary.accesses) {
+            if (!read.standsForObjectMadeAtSite)
+                continue;
+            LinkType found = heldAt(read.value).directPart();
+            found.primitives = 0;
+            if (!found.isNever())
+                continue;
+            auto someStoreMayRunCode = [&](const Invocable<bool(PropertyKeyID)> auto& mayRunCodeUnder) {
+                return std::ranges::any_of(summary.accesses, [&](const SummaryAccess& store) {
+                    return store.subject == read.value && store.kind == SummaryAccess::Kind::Store && !heldAt(store.value).isNever() && mayRunCodeUnder(store.key);
+                });
+            };
+            auto letsStoresRunCode = [&](const SummaryChange& change) {
+                if (change.subject != read.value)
+                    return false;
+                if (change.kind != SummaryChange::Kind::ChangesPrototype)
+                    return !change.descriptorLaysNoAccessor;
+                return change.other == noSummaryNode || someStoreMayRunCode([&](PropertyKeyID key) { return mayRunCodeForStoreBelow(heldAt(change.other), key); });
+            };
+            bool storesMayRunCode = read.objectTakesStoresApartFromSubject
+                && (std::ranges::any_of(summary.changes, letsStoresRunCode) || (objectPrototypeMayChange && someStoreMayRunCode([&](PropertyKeyID key) { return !isAbsentFromObjectPrototype(key); })));
+            if (storesMayRunCode || heldAt(read.subject).directPrimitives() & ~(Primitive::UndefinedOrNull | Primitive::Absent))
+                reads.append(nodeOf(id, read.value));
+        }
+    }
+    for (FlowNodeID read : reads)
+        arrive(read, LinkType::anything());
+    return !reads.isEmpty();
+}
+
 bool LinkFlow::hasLetGoOfOneToKeepInSight() const
 {
     bool letsGo = std::ranges::any_of(functionsToKeepInSight, [&](FunctionID id) {
@@ -4098,7 +4154,7 @@ void LinkFlow::run()
     if (hasLetGoOfOneToKeepInSight())
         return;
     hasComeToRest = true;
-    while (layMembersThatCopiesBring() || copyAppendedFields() || tellAccessesUnderNewNames() || fillParametersThatUnseenCodeAlonePasses() || builtinsInReach().allowRuntimeNames() || addListedReturnResults())
+    while (layMembersThatCopiesBring() || copyAppendedFields() || tellAccessesUnderNewNames() || fillParametersThatUnseenCodeAlonePasses() || builtinsInReach().allowRuntimeNames() || addListedReturnResults() || fillReadsThatStandForNoObject())
         flow();
     if (hasLetGoOfOneToKeepInSight())
         return;

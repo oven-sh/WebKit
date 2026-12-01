@@ -2649,6 +2649,8 @@ private:
     mutable SetsOfClassesInLinkFlow m_setsOfClasses;
     bool mayStandInOneSet(std::span<const FunctionID> sortedMembers) const;
     bool addListedReturnResults();
+    bool mayRunCodeForStoreBelow(LinkType above, PropertyKeyID) const;
+    bool fillReadsThatStandForNoObject();
     BitVector m_functionsListingReturns;
     BitVector m_functionsWithAddedResults;
     HashMap<uint32_t, LinkType, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_resultsGivenWithoutFunctions;

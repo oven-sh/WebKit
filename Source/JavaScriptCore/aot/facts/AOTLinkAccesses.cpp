@@ -3378,6 +3378,8 @@ void AccessInLinkAccesses::resolve()
         found.holdsLostBuiltins = true;
         give(found);
     }
+    if (m_access.standsForObjectMadeAtSite && (subject.objects != LinkType::Objects::None || subject.builtin))
+        giveAnything();
     bool hasSaidAllOfPrimitives = subject.hasUnknownObjects && (m_keyIsWritten || !m_before.hasUnknownObjects);
     if (!hasSaidAllOfPrimitives)
         resolveOnPrimitives(static_cast<uint16_t>(subject.primitives & ~m_before.primitives));
