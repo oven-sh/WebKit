@@ -1116,6 +1116,12 @@ private:
         }
     }
 
+    bool isInProgress(FunctionID function) const
+    {
+        auto known = m_answers.find(function.index());
+        return known != m_answers.end() && known->value->state == State::InProgress;
+    }
+
     const LinkedFreshResult* findResult(FunctionID function)
     {
         auto known = m_answers.find(function.index());
@@ -1196,6 +1202,8 @@ private:
                 return std::nullopt;
             LinkedFreshResult found;
             for (FunctionID callee : *callees) {
+                if (callee == function && !isInProgress(function) && !findResult(function))
+                    return std::nullopt;
                 if (callee == function || m_tables.function(callee).neverReturns)
                     continue;
                 const LinkedFreshResult* result = findResult(callee);
