@@ -6,6 +6,7 @@ const bytes = "TypedArrayElements";
 const storage = "TypedArrayStorage";
 const rawBytes = b.state(bytes, b.never);
 const otherAgents = "ExternalState";
+const meetsOtherAgents = { reads: [otherAgents, bytes], writes: [otherAgents, bytes] };
 
 const byteCount = b.int(0, b.checked(2 ** 32, "MAX_ARRAY_BUFFER_SIZE"));
 const anyArrayBuffer = b.union(b.instance("ArrayBuffer"), b.instance("SharedArrayBuffer"));
@@ -140,8 +141,7 @@ const atomicAccess = {
   capability: "heap",
   throws: true,
   readsStateBeforeConversions: true,
-  reads: [otherAgents],
-  writes: [otherAgents],
+  ...meetsOtherAgents,
 } satisfies b.FunctionField;
 
 function atomicOperation(
@@ -237,10 +237,10 @@ export default b.declarations(
     construct: bufferConstruction("SharedArrayBuffer"),
     static: { "@@species": speciesGetter },
     proto: {
-      byteLength: { ...bufferGetter(byteCount, readsState), reads: [otherAgents], writes: [otherAgents] },
+      byteLength: { ...bufferGetter(byteCount, readsState), ...meetsOtherAgents },
       growable: bufferGetter(b.bool, fixedAtCreation),
       maxByteLength: bufferGetter(byteCount, fixedAtCreation),
-      grow: { ...lengthChange, reads: [otherAgents], writes: [otherAgents] },
+      grow: { ...lengthChange, ...meetsOtherAgents },
       slice: bufferSlice("SharedArrayBuffer"),
     },
   }),
@@ -335,8 +335,7 @@ export default b.declarations(
         args: { iterationNumber: b.f64.optional },
         capability: "heap",
         throws: true,
-        reads: [otherAgents],
-        writes: [otherAgents],
+        ...meetsOtherAgents,
         nativeSymbols: ["atomicsFuncPause"],
         implementation: b.hostCall,
       },

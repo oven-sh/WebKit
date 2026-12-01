@@ -81,7 +81,7 @@ static void clearFrameWordsAtSetup(CCallHelpers& jit, const Frame& frame, int32_
         jit.store64(ARM64Registers::zr, frame.addressInFrame(offset));
 }
 
-void emitFrameSetup(CCallHelpers& jit, const Procedure& procedure)
+void emitFrameSetup(CCallHelpers& jit, const Procedure& procedure, SetupMayStopFunction mayStop)
 {
     const Frame& frame = procedure.frame();
     ASSERT(frame.hasFrame());
@@ -110,7 +110,7 @@ void emitFrameSetup(CCallHelpers& jit, const Procedure& procedure)
     if (allocatesBeforeCheck)
         allocate();
     if (StackCheckGenerator generator = procedure.stackCheckGenerator())
-        generator(procedure.stackCheckContext(), jit, frame, StackCheckSite { bytesBelowFrameRecord, allocatesBeforeCheck, frame.m_nothingCountsOnStackCheck });
+        generator(procedure.stackCheckContext(), jit, frame, StackCheckSite { bytesBelowFrameRecord, allocatesBeforeCheck, frame.m_nothingCountsOnStackCheck, mayStop == SetupMayStopFunction::No });
     if (!allocatesBeforeCheck)
         allocate();
     if (pushesSaves) {

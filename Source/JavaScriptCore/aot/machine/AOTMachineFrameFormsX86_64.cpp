@@ -36,12 +36,12 @@ static void popSavesOfFrame(CCallHelpers& jit, const RegisterAtOffsetList& saves
         jit.pop(save.reg().gpr());
 }
 
-void emitFrameSetup(CCallHelpers& jit, const Procedure& proc, std::span<const GPRReg> registersPushedIntoFirstSlots)
+void emitFrameSetup(CCallHelpers& jit, const Procedure& proc, std::span<const GPRReg> registersPushedIntoFirstSlots, SetupMayStopFunction mayStop)
 {
     const Frame& frame = proc.frame();
     RELEASE_ASSERT(frame.hasFrame());
     if (frame.hasFrameRecord() && !frame.savesLieAtBottom() && registersPushedIntoFirstSlots.empty()) {
-        emitFrameSetup(jit, proc);
+        emitFrameSetup(jit, proc, mayStop);
         return;
     }
 
@@ -76,7 +76,7 @@ void emitFrameSetup(CCallHelpers& jit, const Procedure& proc, std::span<const GP
         pushSavesOfFrame(jit, saves);
 
     if (StackCheckGenerator generator = proc.stackCheckGenerator())
-        generator(proc.stackCheckContext(), jit, frame, StackCheckSite { bytesBelowFrameRecord, true, frame.nothingCountsOnStackCheck() });
+        generator(proc.stackCheckContext(), jit, frame, StackCheckSite { bytesBelowFrameRecord, true, frame.nothingCountsOnStackCheck(), mayStop == SetupMayStopFunction::No });
 }
 
 void emitTeardownOfFrameInOtherForm(CCallHelpers& jit, const Frame& frame)

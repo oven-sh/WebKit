@@ -78,7 +78,7 @@ using HeapList = Vector<const Machine::AbstractHeap*, 16>;
     v(AOTObject_scopeAndClosuresOfSlots, 0, OutsideDeclaredEffects, ObjectFields) \
     v(AOTInstance_classGuards, 0, Mutable, MemberGuards) \
     v(JSGlobalObject_globalLexicalBindingEpoch, JSGlobalObject::globalLexicalBindingEpochOffset(), Mutable, RuntimeState) \
-    v(TypedArrayProperties, 0, Mutable, TypedArrayElements)
+    v(TypedArrayProperties, 0, ElementsOfViews, TypedArrayElements)
 
 #define FOR_EACH_JSC_FIELD_HEAP_UNDER_ROOT(v) \
     v(ClassInfo_parentClass, ClassInfo::offsetOfParentClass(), Immutable) \
@@ -235,6 +235,7 @@ struct AOTHeaps {
         static constexpr Set PermanentCell { Machine::HeapTrait::HoldsPermanentCell };
         static constexpr Set ImmutablePermanentCell { Machine::HeapTrait::Immutable, Machine::HeapTrait::HoldsPermanentCell };
         static constexpr Set FilledOnce { Machine::HeapTrait::Immutable, Machine::HeapTrait::IsFilledOnce };
+        static constexpr Set ElementsOfViews { Machine::HeapTrait::HoldsElementsOfViews };
         static constexpr Set OutsideDeclaredEffects { Machine::HeapTrait::IsOutsideDeclaredEffects };
         static constexpr Set InnerPointerOutsideDeclaredEffects { Machine::HeapTrait::HoldsInnerPointer, Machine::HeapTrait::IsOutsideDeclaredEffects };
         static constexpr Set PermanentCellOutsideDeclaredEffects { Machine::HeapTrait::HoldsPermanentCell, Machine::HeapTrait::IsOutsideDeclaredEffects };

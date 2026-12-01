@@ -438,6 +438,11 @@ MarkedBlockCage::~MarkedBlockCage()
     // The blocks of this VM have gone back to the range.
     if (m_owesSharedReserve)
         tryKeepSharedReserve(*m_range);
+    // No poll of this VM restores the reserve of Structures any more, and the other VMs need it.
+    if (m_exhaustedHeaps.contains(ExhaustedHeap::Structures)) {
+        StructureAlignedMemoryAllocator::didThrowOutOfMemoryError();
+        StructureAlignedMemoryAllocator::tryFillReserve();
+    }
     if (!m_range || m_sharesRange)
         return;
 
@@ -579,7 +584,12 @@ bool MarkedBlockCage::tryRestoreReleasedReserves(VM& vm)
     if (!hasHeapThatReleasedReserve())
         return false;
     if (m_exhaustedHeaps.contains(ExhaustedHeap::Structures)) {
-        if (!StructureAlignedMemoryAllocator::tryRestoreReleasedReserve())
+        // The reserve serves every VM. Another VM may have restored it, and barren collections owe the error without taking it.
+        if (!StructureAlignedMemoryAllocator::tryRestoreReleasedReserve() && !StructureAlignedMemoryAllocator::tryFillReserve())
+            return false;
+        // The last of the reserve of cells is never restored, and may have gone long ago with no error owed. The error that stays is then this one.
+        bool hasReleasedLastReserve = m_hasReleasedReserve && !m_numberOfChunksReleased;
+        if (hasReleasedLastReserve || m_numberOfBarrenCollections > barrenCollectionsUntilError)
             return false;
         m_exhaustedHeaps.remove(ExhaustedHeap::Structures);
     }
@@ -624,21 +634,12 @@ bool MarkedBlockCage::tryRestoreOwnReserve()
     return true;
 }
 
-void MarkedBlockCage::didCollectForStructureReserve()
-{
-    bool isFirst = std::exchange(m_pollFillsStructureReserve, false);
-    if (!isFirst && !m_owesStructureReserve)
-        return;
-    m_owesStructureReserve = !StructureAlignedMemoryAllocator::tryFillReserve() && isFirst;
-}
-
 bool MarkedBlockCage::tryTakeBackOutOfMemoryError(VM& vm)
 {
     if (!m_owesCollection || vm.heap.isDeferred())
         return false;
     m_owesCollection = false;
     vm.heap.collectForExhaustedCage();
-    didCollectForStructureReserve();
     if (!vm.traps().needsOutOfMemoryError())
         return false;
     if (!tryRestoreReleasedReserves(vm))
@@ -812,16 +813,8 @@ static NEVER_INLINE void logHoldersOfLongLists(VM& vm)
 
 bool MarkedBlockCage::tryTakeBackOutOfMemoryErrorAtPoll(VM& vm)
 {
-    if (m_pollFillsStructureReserve && m_exhaustedHeaps.isEmpty()) {
-        if (vm.heap.isDeferred())
-            return true;
-        m_errorWaitsForPoll = false;
-        m_owesCollection = false;
-        vm.heap.collectForExhaustedCage();
-        didCollectForStructureReserve();
-        vm.traps().setNeedsOutOfMemoryError(false);
+    if (endWaitsForCollection() && vm.heap.isDeferred())
         return true;
-    }
     m_errorWaitsForPoll = false;
     // A collection takes its own memory from malloc, and malloc has none.
     if (!m_exhaustedHeaps.isEmpty() && m_exhaustedHeaps.containsOnly({ ExhaustedHeap::ListOfArrayBuffers, ExhaustedHeap::WeakBlocks }))
@@ -836,7 +829,6 @@ bool MarkedBlockCage::tryTakeBackOutOfMemoryErrorAtPoll(VM& vm)
     vm.heap.collectForExhaustedCage();
     if (logsHolders) [[unlikely]]
         copyWordsOfStack(currentStackPointer());
-    didCollectForStructureReserve();
     if (!vm.traps().needsOutOfMemoryError())
         return false;
     if (hasHeapThatReleasedReserve()) {
@@ -975,17 +967,13 @@ void MarkedBlockCage::didThrowOutOfMemoryError()
         StructureAlignedMemoryAllocator::didThrowOutOfMemoryError();
 }
 
-void MarkedBlockCage::didThrowOutOfMemoryError(VM& vm)
+void MarkedBlockCage::didThrowOutOfMemoryError(VM&)
 {
-    bool wasForStructures = m_exhaustedHeaps.contains(ExhaustedHeap::Structures);
+    if (m_exhaustedHeaps.contains(ExhaustedHeap::Structures)) {
+        logExhaustion(ExhaustedHeap::Structures);
+        RELEASE_ASSERT_RESOURCE_AVAILABLE(false, MemoryExhaustion, "Crash intentionally because memory is exhausted.");
+    }
     didThrowOutOfMemoryError();
-    if (!wasForStructures)
-        return;
-    m_owesStructureReserve = false;
-    // No error is owed: whoever looks for one waits for the poll.
-    m_pollFillsStructureReserve = true;
-    m_errorWaitsForPoll = true;
-    vm.traps().setNeedsOutOfMemoryError(true);
 }
 
 void MarkedBlockCage::didCreateOutOfMemoryError()
@@ -1035,7 +1023,8 @@ void MarkedBlockCage::didFindNoRoom(VM& vm, ExhaustedHeap exhaustedHeap)
     }
     // Under a limit on address space malloc runs out too, and a program that catches those errors one after another goes on to let go of what it holds. There each error begins the count again.
     unsigned numberOfBarrenCollections = s_isGrowable ? m_numberOfBarrenCollections : m_numberOfBarrenCollectionsSinceRoom;
-    if (numberOfBarrenCollections == barrenCollectionsUntilThreadEnds)
+    // Not for Structures: the process ends there.
+    if (numberOfBarrenCollections == barrenCollectionsUntilThreadEnds && exhaustedHeap != ExhaustedHeap::Structures)
         willUseLastReserve(vm);
     if (numberOfBarrenCollections < barrenCollectionsUntilProcessEnds)
         return;

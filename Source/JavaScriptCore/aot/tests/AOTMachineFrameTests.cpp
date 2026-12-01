@@ -1982,6 +1982,58 @@ static void runFrameTestOfStoreBesideGuard(bool storeStandsAheadOfGuard, unsigne
     AOT_FRAME_TEST_CHECK(test, test.call<uint64_t>(uint64_t { 2 }, uint64_t { 9 }, &word) == 11 && word == (storeStandsAheadOfGuard ? uint64_t { 9 } : uint64_t { 0 }));
 }
 
+enum class CallsOfRareRegion : uint8_t { OnlyWrites, Collects, EntersCompiledCode, WritesThenCollects };
+
+static void countFrameTestSetupsThatMayStop(void* context, CCallHelpers&, const Frame&, const StackCheckSite& site)
+{
+    *static_cast<unsigned*>(context) += !site.mustNotStopFunction;
+}
+
+static void runFrameTestOfStoreAheadOfRareRegion(CallsOfRareRegion calls)
+{
+    TestProcedure test;
+    Output& out = test.out();
+    Procedure& proc = test.procedure();
+    unsigned numberThatMayStop = 0;
+    proc.setStackCheckGenerator(countFrameTestSetupsThatMayStop, &numberThatMayStop);
+    Operation* a = test.argumentGPR(0);
+    Operation* b = test.argumentGPR(1);
+    Operation* buffer = test.argumentGPR(2);
+    Block* slow = out.newBlock();
+    Block* end = out.newBlock();
+
+    out.store64(b, out.address(test.heaps().argumentBuffer, buffer));
+    out.branch(out.testNonZero64(a, 1), rareEdge(slow), normalEdge(end));
+    out.appendTo(slow);
+    PatchOperation* first = appendFrameTestCall(test);
+    first->effects.mayCollect = calls == CallsOfRareRegion::Collects;
+    if (calls == CallsOfRareRegion::EntersCompiledCode) {
+        first->effects = Effects::none();
+        first->effects.writesLocalState = true;
+        first->setEntersCompiledCode(true);
+    }
+    if (calls == CallsOfRareRegion::WritesThenCollects)
+        appendFrameTestCall(test);
+    out.ret(out.int64Zero);
+    out.appendTo(end);
+    out.ret(b);
+
+    compileOrFail(test);
+    AOT_FRAME_TEST_CHECK(test, proc.frame().coverage() == (calls == CallsOfRareRegion::WritesThenCollects ? FrameCoverage::WholeFunction : FrameCoverage::RareRegions));
+    AOT_FRAME_TEST_CHECK(test, numberThatMayStop == (calls == CallsOfRareRegion::OnlyWrites ? 0u : 1u));
+    uint64_t word = 0;
+    AOT_FRAME_TEST_CHECK(test, !test.call<uint64_t>(uint64_t { 1 }, uint64_t { 9 }, &word) && word == 9);
+    AOT_FRAME_TEST_CHECK(test, test.call<uint64_t>(uint64_t { 2 }, uint64_t { 5 }, &word) == 5 && word == 5);
+}
+
+static void testMachineFrameOfRareRegionTestsStackForCallsBehindIt()
+{
+    runFrameTestOfStoreAheadOfRareRegion(CallsOfRareRegion::OnlyWrites);
+    runFrameTestOfStoreAheadOfRareRegion(CallsOfRareRegion::Collects);
+    runFrameTestOfStoreAheadOfRareRegion(CallsOfRareRegion::EntersCompiledCode);
+    runFrameTestOfStoreAheadOfRareRegion(CallsOfRareRegion::WritesThenCollects);
+}
+
 static void testMachineFrameIsSetUpAheadOfWhateverWritesOnWayToIt()
 {
     runFrameTestOfStoreBesideGuard(true);
@@ -3827,6 +3879,7 @@ std::span<const NativeTest> machineFrameTests()
         { "machine/frame/a-rare-way-that-comes-round-keeps-the-head-ahead-of-the-loop"_s, Machine::testMachineFrameRareWayThatComesRoundKeepsHeadAheadOfLoop },
         { "machine/frame/a-loop-that-turns-inside-a-stretch-that-never-turns-finds-the-frame-set-up-ahead-of-it"_s, Machine::testMachineFrameLoopThatTurnsInsideStretchThatNeverTurnsFindsFrameSetUpAheadOfIt },
         { "machine/frame/whatever-writes-on-the-way-to-it-follows-the-setup"_s, Machine::testMachineFrameIsSetUpAheadOfWhateverWritesOnWayToIt },
+        { "machine/frame/setup-of-a-rare-region-tests-the-stack-for-the-calls-behind-it"_s, Machine::testMachineFrameOfRareRegionTestsStackForCallsBehindIt },
         { "machine/frame/what-is-defined-ahead-of-it-is-stored-at-its-head"_s, Machine::testMachineFrameStoresAtHeadWhatIsDefinedAheadOfIt },
         { "machine/frame/pointer-beside-a-reference-from-ahead-of-it-is-kept-at-its-head"_s, Machine::testMachineFrameKeepsPointerAtHeadOfFramedPart },
         { "machine/frame/no-pointer-is-kept-where-some-way-has-not-defined-the-reference"_s, Machine::testMachineFrameKeepsNoPointerWhereSomeWayHasNotDefinedReference },
