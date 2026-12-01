@@ -338,6 +338,9 @@ public:
         m_didFinishTests = false;
         m_pendingActualKeyLoads.clear();
         m_factoryBlockedFetches.clear();
+        m_factoryCallsAskingLoader.clear();
+        m_uncompiledImports.clear();
+        m_runsWithoutLoader.clear();
         m_modulesRequiredFromLoadInFlight.clear();
         m_modulesWithAbandonedFactory.clearAll();
         m_factoryBlockedRootsSnapshot.clearAll();
@@ -1125,6 +1128,8 @@ public:
     bool runMocksInFetchedGraphSlow(ModuleID);
     bool isFetchedForImportStatement(ModuleID) const;
     JSPromise* pendingFactoryInGraph(ModuleID root, PendingFactoryRequester, JSValue& state);
+    bool mayFactoryCallAwaitLoader(ModuleID fetched);
+    JSPromise* queueImportWithoutLoader(ModuleID);
     bool tellHostOfRequire(ModuleID required);
     void setNeedsMockReinstall(ModuleID module, bool waits)
     {
@@ -2959,6 +2964,9 @@ private:
     BitVector m_awaitedGeneratedModules;
     std::optional<ModuleID> m_moduleBeingFetched;
     bool hasFactoryBlockedFetch(ModuleID);
+    bool leadsToFactoryBlockedFetch(ModuleID);
+    bool isBlockedByCallingFactory(ModuleID);
+    std::optional<ModuleID> m_importOfBlockingFactory;
     JSPromise* importModuleItselfWithoutLoader(ModuleID);
     std::optional<ModuleID> originalThatOwnFactoryAsksFor(const Identifier& key);
     BitVector m_mocksWhoseFactoriesRanInsideTheirFetch;
@@ -3938,7 +3946,7 @@ private:
     Vector<GraphDeferredForImports, 2> m_graphsDeferredForImports;
     bool hasFileOfGraphBeingLoadedBegun() const;
     bool hasUnreadSource(ModuleID);
-    JSPromise* startImportInLaterTurn(ModuleID, std::optional<int64_t> referrerAsyncOrder);
+    JSPromise* startImportInLaterTurn(ModuleID, std::optional<int64_t> referrerAsyncOrder, bool isImportAwaitingSource = false);
     bool isUnparsableData(ModuleID);
     JSPromise* rejectImportOfUnparsableData(JSPromise*, ModuleID);
     struct QueuedFetch {
@@ -3953,8 +3961,10 @@ private:
         ModuleID importCallerModule { };
         uint32_t importSequenceNumber { 0 };
         uint64_t precedingDiskReads { 0 };
+        bool isImportAwaitingSource { false };
     };
     Deque<QueuedFetch, 2> m_queuedFetches;
+    bool m_isResumingImportAwaitingSource { false };
     bool m_canJobsOfFileTellWhenTextsCome { false };
     std::optional<uint32_t> m_resumingCallLoaderSteps;
     std::optional<uint32_t> m_resumingCallSequenceNumber;
@@ -3969,7 +3979,7 @@ private:
         uint32_t turn = m_turnsInWhichTextsCame.get(fileOf(module));
         return turn ? turn : m_sourceArrivalCount;
     }
-    void enqueueFetch(JSPromise*, ModuleID, ModuleRecord* requested, std::optional<int64_t> referrerAsyncOrder, uint32_t turnOfRequest);
+    void enqueueFetch(JSPromise*, ModuleID, ModuleRecord* requested, std::optional<int64_t> referrerAsyncOrder, uint32_t turnOfRequest, bool isImportAwaitingSource = false);
     bool doOtherJobsWait() const;
     struct BatchedFetch : BasicRawSentinelNode<BatchedFetch> {
         WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(BatchedFetch);
@@ -4050,6 +4060,14 @@ private:
     JSPromise* ensureActualKeyLoad(ModuleID file);
     Vector<std::pair<ModuleID, Strong<JSPromise>>, 1> m_pendingActualKeyLoads;
     Vector<std::pair<ModuleID, Strong<JSPromise>>, 1> m_factoryBlockedFetches;
+    Vector<ModuleID> m_factoryCallsAskingLoader;
+    bool isCallOfFactoryAboveItsMock(ModuleID);
+    bool mayRunWithoutLoader(ModuleID);
+    JSPromise* importWithoutLoader(ModuleID);
+    Deque<std::pair<Strong<JSPromise>, size_t>> m_uncompiledImports;
+    Vector<BitVector> m_runsWithoutLoader;
+    bool hasUncompiledImportInFlight();
+    void noteRunWithoutLoader(ModuleID);
     BitVector m_modulesWithAbandonedFactory;
     bool isBlockedOnAbandonedFactory(ModuleID file) const;
     BitVector m_factoryBlockedRootsSnapshot;

@@ -210,6 +210,9 @@ void Modules::forgetUnfinishedLoads()
     m_missingMockFailures.clear();
     m_pendingActualKeyLoads.clear();
     m_factoryBlockedFetches.clear();
+    m_factoryCallsAskingLoader.clear();
+    m_uncompiledImports.clear();
+    m_runsWithoutLoader.clear();
     m_modulesRequiredFromLoadInFlight.clear();
     m_modulesWithAbandonedFactory.clearAll();
     m_factoryBlockedRootsSnapshot.clearAll();
@@ -4917,6 +4920,7 @@ static constexpr unsigned firstCallInLine = 2;
 static JSC_DECLARE_HOST_FUNCTION(importByKeyBehindFactories);
 
 static JSC_DECLARE_HOST_FUNCTION(continueImportWithModuleItself);
+static JSC_DECLARE_HOST_FUNCTION(continueImportWithoutLoader);
 static JSC_DECLARE_HOST_FUNCTION(didFetchFactoryChainImport);
 
 static JSC_DECLARE_HOST_FUNCTION(resumeDelayedImport);
@@ -5100,7 +5104,10 @@ JSPromise* Modules::import(ModuleID module, ModuleID referrer, JSValue options)
     if (m_hasBegunTestFile && (!m_timesMocked.isEmpty() || !m_modulesWithPendingMock.isEmpty())) [[unlikely]]
         m_factoriesCalledWhenNamed.set(fileOf(module), m_factoriesCalledByLoads);
     bool isNestedInBlockedImport = wasDelayed && referrer && lastFactoryBlockedImport(module) && importsStatically(module, fileOf(referrer));
-    SetForScope importDeferringMocks(m_importDeferringMocks, !isNestedInBlockedImport && shouldRunMocksAfterSource(module) ? std::optional(module) : std::nullopt);
+    bool runsMocksAfterSource = !isNestedInBlockedImport && shouldRunMocksAfterSource(module);
+    bool isBlockedByCaller = runsMocksAfterSource && isBlockedByCallingFactory(module);
+    SetForScope importDeferringMocks(m_importDeferringMocks, runsMocksAfterSource && !isBlockedByCaller ? std::optional(module) : std::nullopt);
+    SetForScope importOfBlockingFactory(m_importOfBlockingFactory, isBlockedByCaller ? std::optional(module) : std::nullopt);
     if (!m_importDeferringMocks && !shouldLeaveImportPending(module) && !shouldRunMocksAtFetch(module) && !hasPermanentFailureInPackage(module) && !hasPermanentFailureInProject(module)) {
         SetForScope moduleThatProgramImportsNow(m_moduleThatProgramImportsNow, m_modulesWithRunningFactory.get(module.index()) ? std::nullopt : std::optional(module));
         SetForScope currentImportTarget(m_currentImportTarget, module);
@@ -5256,6 +5263,120 @@ bool Modules::hasFactoryBlockedFetch(ModuleID module)
     return entry && !entry->record() && (entry->status() == ModuleRegistryEntry::Status::New || entry->status() == ModuleRegistryEntry::Status::Fetching);
 }
 
+bool Modules::leadsToFactoryBlockedFetch(ModuleID module)
+{
+    if (m_factoryBlockedFetches.isEmpty() && m_rootsWhoseFactoriesAreCalled.isEmpty()) [[likely]]
+        return false;
+    std::optional<BitVector> reached;
+    auto isBeingFetchedBelow = [&](ModuleID fetched) {
+        if (!reached)
+            reached = staticImportClosure(module, MockTraversal::Stop);
+        if (fetched != module && !reached->get(fetched.index()))
+            return false;
+        ModuleRegistryEntry* entry = loader()->registryEntry(moduleKey(fetched));
+        return entry && !entry->record();
+    };
+    return m_rootsWhoseFactoriesAreCalled.containsIf(isBeingFetchedBelow) || m_factoryBlockedFetches.containsIf([&](const auto& held) {
+        return held.second->status() == JSPromise::Status::Pending && isBeingFetchedBelow(held.first);
+    });
+}
+
+bool Modules::isBlockedByCallingFactory(ModuleID module)
+{
+    return leadsToFactoryBlockedFetch(module) && isCallOfFactoryAboveItsMock(module);
+}
+
+bool Modules::isCallOfFactoryAboveItsMock(ModuleID module)
+{
+    if (!m_mocks) [[likely]]
+        return false;
+    std::optional<BitVector> reached;
+    for (size_t index : m_mocks->modules) {
+        ModuleID mocked(index);
+        ModuleID file = fileOf(mocked);
+        auto isRequestedByFactory = [&] {
+            return isRequestedByOwnFactory(mocked) || isFileRequestedByOwnFactory(file);
+        };
+        if (file == fileOf(module) || !isRequestedByFactory()) [[likely]]
+            continue;
+        SetForScope withoutCallingFile(m_currentImportCallerModule, ModuleID());
+        if (!isRequestedByFactory())
+            continue;
+        if (!reached)
+            reached = staticImportClosure(module, MockTraversal::Stop);
+        if (reached->get(index) || reached->get(file.index()))
+            return true;
+    }
+    return false;
+}
+
+bool Modules::mayRunWithoutLoader(ModuleID module)
+{
+    return isImportedByLoader(module) && !isCommonJSModuleOrFacade(module) && !data(module).reachesUncompiledCode() && !isMocked(fileOf(module)) && status(module) < ModuleStatus::Evaluating && !isRefetchedByImport(module);
+}
+
+JSPromise* Modules::importWithoutLoader(ModuleID module)
+{
+    VM& vm = *m_instance.vm;
+    JSGlobalObject* realm = m_instance.globalObject;
+    JSPromise* sourceArrival = JSPromise::create(vm, realm->promiseStructure());
+    JSPromise* imported = JSPromise::create(vm, realm->promiseStructure());
+    JSFunction* goOn = JSFunction::create(vm, realm, 2, String(), continueImportWithoutLoader, ImplementationVisibility::Private);
+    sourceArrival->performPromiseThenWithContext(vm, realm, goOn, jsUndefined(), imported, jsNumber(module.index()));
+    enqueueFetch(sourceArrival, module, ensureRecord(module), std::nullopt, m_sourceArrivalCount);
+    return imported;
+}
+
+JSPromise* Modules::queueImportWithoutLoader(ModuleID module)
+{
+    JSPromise* promise = JSPromise::create(*m_instance.vm, m_instance.globalObject->promiseStructure());
+    noteRunWithoutLoader(module);
+    queueImportJob(m_instance.globalObject, promise, module, std::nullopt);
+    return promise;
+}
+
+bool Modules::hasUncompiledImportInFlight()
+{
+    while (!m_uncompiledImports.isEmpty() && m_uncompiledImports.first().first->status() != JSPromise::Status::Pending)
+        m_uncompiledImports.removeFirst();
+    if (!m_uncompiledImports.isEmpty()) [[unlikely]]
+        return true;
+    m_runsWithoutLoader.clear();
+    return false;
+}
+
+void Modules::noteRunWithoutLoader(ModuleID module)
+{
+    m_modulesOfQueuedImports.set(module.index());
+    if (status(module) >= ModuleStatus::Evaluating || !hasUncompiledImportInFlight()) [[likely]]
+        return;
+    BitVector reached = staticImportClosure(module, MockTraversal::Stop);
+    reached.set(module.index());
+    BitVector run = reached;
+    for (size_t index : reached) {
+        if (status(ModuleID(index)) >= ModuleStatus::Evaluating)
+            run.clear(index);
+    }
+    m_runsWithoutLoader.append(WTF::move(run));
+}
+
+bool Modules::mayFactoryCallAwaitLoader(ModuleID fetched)
+{
+    if (m_factoryCallsAskingLoader.containsIf([&](ModuleID root) {
+        return leadsTo(root, fetched);
+    }))
+        return true;
+    if (status(fetched) < ModuleStatus::Evaluating)
+        return false;
+    if (!hasUncompiledImportInFlight())
+        return true;
+    for (size_t index = m_runsWithoutLoader.size(); index--;) {
+        if (m_runsWithoutLoader[index].get(fetched.index()))
+            return index < m_uncompiledImports.first().second;
+    }
+    return true;
+}
+
 bool Modules::shouldRunMocksAtFetch(ModuleID module)
 {
     if (m_modulesWithPendingMock.isEmpty() || !m_modulesWithRunningFactory.isEmpty() || m_innermostEagerLoad || m_instance.vm->synchronousModuleQueue()) [[likely]]
@@ -5291,7 +5412,7 @@ bool Modules::shouldRunMocksAfterSource(ModuleID module)
     for (size_t mocked : m_modulesWithPendingMock) {
         if (!reached.get(mocked))
             continue;
-        if (!isFileOfProgram(fileOf(ModuleID(mocked))))
+        if (ModuleID file = fileOf(ModuleID(mocked)); !isFileOfProgram(file) && (data(file).kind != ModuleKind::Data || data(file).isOfLibrary()))
             return false;
         comesToMock = true;
     }
@@ -5737,7 +5858,7 @@ void Modules::noteThatTextHasCome(ModuleID module)
     m_turnsInWhichTextsCame.set(fileOf(module), ++m_sourceArrivalCount);
 }
 
-void Modules::enqueueFetch(JSPromise* promise, ModuleID module, ModuleRecord* requested, std::optional<int64_t> referrerAsyncOrder, uint32_t turnOfRequest)
+void Modules::enqueueFetch(JSPromise* promise, ModuleID module, ModuleRecord* requested, std::optional<int64_t> referrerAsyncOrder, uint32_t turnOfRequest, bool isImportAwaitingSource)
 {
     VM& vm = *m_instance.vm;
     putCallsThatWaitApartInLine();
@@ -5745,7 +5866,7 @@ void Modules::enqueueFetch(JSPromise* promise, ModuleID module, ModuleRecord* re
     bool readsNoText = m_importDeferringMocks == module && isOriginalLoaded(module);
     bool isScheduledByHost = !readsNoText && host().scheduleFetchFulfillment && isTestRun();
     uint64_t precedingDiskReads = isScheduledByHost ? host().scheduleFetchFulfillment(m_instance.globalObject) : 0;
-    m_queuedFetches.appendAndBubble(QueuedFetch { place, Strong<JSPromise>(vm, promise), module, Strong<JSCell>(vm, requested), referrerAsyncOrder, m_loaderStepCount, vm.aotState().momentOfLoads, m_importDeferringMocks == module ? Strong<Unknown>(vm, AsyncContextSwapScope::current(vm, m_instance.globalObject)) : Strong<Unknown>(), m_currentImportCallerModule, m_currentImportSequenceNumber, precedingDiskReads }, [&](const QueuedFetch& inLine) {
+    m_queuedFetches.appendAndBubble(QueuedFetch { place, Strong<JSPromise>(vm, promise), module, Strong<JSCell>(vm, requested), referrerAsyncOrder, m_loaderStepCount, vm.aotState().momentOfLoads, m_importDeferringMocks == module ? Strong<Unknown>(vm, AsyncContextSwapScope::current(vm, m_instance.globalObject)) : Strong<Unknown>(), m_currentImportCallerModule, m_currentImportSequenceNumber, precedingDiskReads, isImportAwaitingSource }, [&](const QueuedFetch& inLine) {
         return inLine.place > place;
     });
     if (readsNoText)
@@ -5816,6 +5937,7 @@ void Modules::fulfillFirstQueuedFetch()
         SetForScope currentImportCallerModule(m_currentImportCallerModule, call.importCallerModule);
         SetForScope currentImportRequestedModule(m_currentImportRequestedModule, call.module);
         SetForScope currentImportSequenceNumber(m_currentImportSequenceNumber, call.importSequenceNumber);
+        SetForScope isResumingImportAwaitingSource(m_isResumingImportAwaitingSource, call.isImportAwaitingSource);
         didRefetchFile(fileOf(call.module));
         startImportWhoseTextHasCome(call.promise.get(), call.module, call.referrerAsyncOrder);
     };
@@ -5865,12 +5987,12 @@ JSPromise* Modules::rejectImportOfUnparsableData(JSPromise* promise, ModuleID mo
     return promise;
 }
 
-JSPromise* Modules::startImportInLaterTurn(ModuleID module, std::optional<int64_t> referrerAsyncOrder)
+JSPromise* Modules::startImportInLaterTurn(ModuleID module, std::optional<int64_t> referrerAsyncOrder, bool isImportAwaitingSource)
 {
     JSPromise* importPromise = JSPromise::create(*m_instance.vm, m_instance.globalObject->promiseStructure());
     m_modulesOfQueuedImports.set(module.index());
     std::optional<ModuleID> evaluatingCaller = m_innermostEagerLoad ? evaluatingModuleOrFacade(*m_innermostEagerLoad) : std::nullopt;
-    enqueueFetch(importPromise, module, nullptr, referrerAsyncOrder, evaluatingCaller ? turnInWhichTextCame(*evaluatingCaller) : m_sourceArrivalCount);
+    enqueueFetch(importPromise, module, nullptr, referrerAsyncOrder, evaluatingCaller ? turnInWhichTextCame(*evaluatingCaller) : m_sourceArrivalCount, isImportAwaitingSource);
     return importPromise;
 }
 
@@ -5967,6 +6089,7 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
         return promiseOfCaller ? promiseOfCaller : JSPromise::create(*m_instance.vm, realm->promiseStructure());
     };
     bool hadWaited = !!importWaitState;
+    bool hasAwaitedSource = std::exchange(m_isResumingImportAwaitingSource, false);
     if (hadWaited && status(module) >= ModuleStatus::EvaluatingAsync && m_originalsEvaluatedUnderMock.get(module.index()) && !isMocked(module) && host().didRunOriginal) [[unlikely]]
         host().didRunOriginal(realm, m_table.fullPath(module), OriginalRun::RunsAmongLoads);
     bool wasHeldForBody = std::exchange(m_wasHeldForBody, false);
@@ -5989,7 +6112,7 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
         return startImportInLaterTurn(module, referrerAsyncOrder);
     runDataFileAgainForImport(module, caller == ImportCaller::Host ? ImportResolver::Loader : ImportResolver::Build);
     if (scope.exception()) [[unlikely]] {
-        if (text == ImportSourceState::Arrived)
+        if (hasAwaitedSource)
             m_importsAwaitingSource.removeFirstMatching([&](const ImportAwaitingSource& each) { return each.module == module; });
         return rejectedPromiseWithPendingException(realm, scope);
     }
@@ -6013,18 +6136,18 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
     if (text == ImportSourceState::Arrived) {
         if (JSPromise* failed = takeMissingMockFailure(module)) [[unlikely]]
             return failed;
-        if (takeImportWithRemovedMock(module) && !isInAnotherLoadGraph(fileOf(module))) [[unlikely]] {
+        if (hasAwaitedSource && takeImportWithRemovedMock(module) && !isInAnotherLoadGraph(fileOf(module))) [[unlikely]] {
             JSPromise* actualKeyLoad = ensureActualKeyLoad(fileOf(module));
             RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
             return actualKeyLoad;
         }
-        needsOriginal = needsOriginalDespiteMock(module);
+        needsOriginal = hasAwaitedSource && needsOriginalDespiteMock(module);
     }
     if (text != ImportSourceState::MayArriveLater)
         reportPendingOwnPatches(module);
     if (text != ImportSourceState::MayArriveLater && !m_modulesWithPendingMock.isEmpty()) [[unlikely]]
         forgetMockLaidBehindCallWhoseTextHasCome(fileOf(module));
-    bool runsDeferredMocks = text == ImportSourceState::ArrivedWithDeferredMocks || (text == ImportSourceState::Arrived && m_importsAwaitingSource.removeFirstMatching([&](const ImportAwaitingSource& each) { return each.module == module && !each.missingMockFailure; }));
+    bool runsDeferredMocks = text == ImportSourceState::ArrivedWithDeferredMocks || (hasAwaitedSource && m_importsAwaitingSource.removeFirstMatching([&](const ImportAwaitingSource& each) { return each.module == module && !each.missingMockFailure; }));
     if (runsDeferredMocks) [[unlikely]] {
         removeUnusedLingeringMocks(module);
         RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
@@ -6065,7 +6188,7 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
         RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
         m_missingMockFailures.append({ module, Strong<JSPromise>(*m_instance.vm, factories) });
     }
-    const FactoryBlockedImport* earlier = text == ImportSourceState::Arrived && !hadWaited ? lastFactoryBlockedImport(module) : nullptr;
+    const FactoryBlockedImport* earlier = hasAwaitedSource && !hadWaited ? lastFactoryBlockedImport(module) : nullptr;
     bool followsEarlierCall = earlier && earlier->followingCallCount;
     size_t followingCallCount = followsEarlierCall ? earlier->followingCallCount - 1 : std::ranges::count_if(m_importsAwaitingSource, [&](const ImportAwaitingSource& each) { return each.module == module; });
     if (followsEarlierCall)
@@ -6102,14 +6225,27 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
     currentImportWaitState.reset();
     currentImportTarget.reset();
     didLoadDataFile(module, LoadKind::Import);
+    if (text == ImportSourceState::MayArriveLater && m_importOfBlockingFactory == module) [[unlikely]] {
+        JSPromise* promise = promiseForCaller();
+        noteRunWithoutLoader(module);
+        queueImportJob(realm, promise, module, referrerAsyncOrder);
+        return promise;
+    }
+    if (text == ImportSourceState::MayArriveLater && caller == ImportCaller::CompiledCode && isCallOfFactoryAboveItsMock(module)) [[unlikely]] {
+        if (hasUncompiledImportInFlight() && mayRunWithoutLoader(module))
+            RELEASE_AND_RETURN(scope, importWithoutLoader(module));
+        if (!loaderOnlyHandsOverNamespace(module))
+            m_factoryCallsAskingLoader.append(module);
+    }
     if (text == ImportSourceState::MayArriveLater && isUnparsableData(module)) [[unlikely]]
         RELEASE_AND_RETURN(scope, rejectImportOfUnparsableData(promiseForCaller(), module));
     if (text == ImportSourceState::MayArriveLater && (!m_queuedFetches.isEmpty() || hasFileOfGraphBeingLoadedBegun() || data(module).isLoadedByLoader() || m_importDeferringMocks == module) && hasUnreadSource(module)) [[unlikely]] {
         if (isNewCallAfterTests)
             return promiseForCaller();
-        if (m_importDeferringMocks == module)
+        bool isAwaitingSource = m_importDeferringMocks == module;
+        if (isAwaitingSource)
             addImportAwaitingSource(module);
-        return startImportInLaterTurn(module, referrerAsyncOrder);
+        return startImportInLaterTurn(module, referrerAsyncOrder, isAwaitingSource);
     }
     bool isRequestedDuringOwnFactory = m_isInJobsAfterArrival && isMockPending(fileOf(module)) && !isFetchedBesideFactory(module);
     if (text == ImportSourceState::MayArriveLater && !hasTextAtHand() && !isRequestedDuringOwnFactory && textOfImportComesInLaterTurn(module, AskedBy::Import)) [[unlikely]] {
@@ -6130,6 +6266,12 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
     noteRequestByLoader(module);
     noteLoadOfGraph(module);
     noteCallThatComesToModuleItself(module);
+    if (isFile && (caller == ImportCaller::CompiledCode || text == ImportSourceState::Arrived) && leadsToFactoryBlockedFetch(module)) [[unlikely]] {
+        JSPromise* promise = promiseForCaller();
+        noteRunWithoutLoader(module);
+        queueImportJob(realm, promise, module, referrerAsyncOrder);
+        return promise;
+    }
     if (isFile || isBuiltinModule) {
         VM& vm = *m_instance.vm;
         bool isBuiltinModuleThatLoaderHas = isBuiltinModule && !isBuiltinModuleNewToLoader(module);
@@ -6822,6 +6964,10 @@ JSPromise* Modules::importUncompiled(const Identifier& key, ModuleID referrer, R
     RETURN_IF_EXCEPTION(scope, importPromiseRejectedByLoader(realm, scope));
     tellHostOfImport(loaded, key.string());
     RETURN_IF_EXCEPTION(scope, importPromiseRejectedByLoader(realm, scope));
+    if (m_mocks && loaded->status() == JSPromise::Status::Pending) [[unlikely]] {
+        hasUncompiledImportInFlight();
+        m_uncompiledImports.append({ Strong<JSPromise>(vm, loaded), m_runsWithoutLoader.size() });
+    }
     RELEASE_AND_RETURN(scope, createPromiseOfProgram(realm, loaded));
 }
 
@@ -9112,6 +9258,12 @@ void retainRecordForInFlightLoads(JSGlobalObject* realm, ModuleID module)
         modules->retainRecordForInFlightLoads(module);
 }
 
+bool mayFactoryCallAwaitLoader(JSGlobalObject* realm, ModuleID fetched)
+{
+    Modules* modules = modulesOf(realm);
+    return !modules || modules->mayFactoryCallAwaitLoader(fetched);
+}
+
 bool isInLoadGraph(JSGlobalObject* realm, ModuleID root, ModuleID module)
 {
     Modules* modules = modulesOf(realm);
@@ -9399,6 +9551,11 @@ JSC_DEFINE_HOST_FUNCTION(didFetchFactoryChainImport, (JSGlobalObject* realm, Cal
 {
     JSArray* deferredCall = asArray(callFrame->argument(1));
     return JSValue::encode(modulesOf(realm)->resumeFactoryChainImport(ModuleID(deferredCall->getIndexQuickly(0).asUInt32()), ModuleID(deferredCall->getIndexQuickly(1).asUInt32())));
+}
+
+JSC_DEFINE_HOST_FUNCTION(continueImportWithoutLoader, (JSGlobalObject* realm, CallFrame* callFrame))
+{
+    return JSValue::encode(modulesOf(realm)->queueImportWithoutLoader(ModuleID(callFrame->argument(1).asUInt32())));
 }
 
 JSC_DEFINE_HOST_FUNCTION(continueImportWithModuleItself, (JSGlobalObject* realm, CallFrame* callFrame))
