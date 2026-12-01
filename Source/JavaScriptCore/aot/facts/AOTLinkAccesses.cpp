@@ -4131,8 +4131,12 @@ void AccessInLinkAccesses::resolveOnClosure(FunctionID function)
             resolvePrototypePropertyOf(function, constructed);
             return;
         }
-        if (m_access.kind == Kind::Store && m_receiver == m_subject && !m_shared && !classLayout && record.takesThisFromConstruction() && !record.isCoroutine())
+        if (m_access.kind == Kind::Store && m_receiver == m_subject && !m_shared && !classLayout && record.takesThisFromConstruction() && !record.isCoroutine()) {
+            const LinkFlow::PrototypeHelper* helper = m_value && m_flow.mayBePrototypeHelper(m_function) ? m_flow.findPrototypeHelper(m_function) : nullptr;
+            if (helper && helper->surrogates.contains(function))
+                storeIntoUnseen();
             return;
+        }
         if (!isRead() && m_access.kind == Kind::Store && m_value && m_flow.mayHoldOtherClassPrototype(function)) {
             mayThrow();
             storeInto(m_flow.laidOnClosuresOf(function, m_access.key));
