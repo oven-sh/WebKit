@@ -8746,6 +8746,8 @@ void LinkFlow::settleSharedCallsAs(WhatUnseenCodeDoes reading)
 
 bool LinkFlow::isInspectedByComparisonOfPrivateFields(FlowNodeID node) const
 {
+    if (m_privateFieldsComparedOutOfSight.get(node.index()))
+        return true;
     return m_stateOfLinkCalls && std::ranges::any_of(m_stateOfLinkCalls->inspections, [&](const InspectionInLinkCalls& inspection) {
         return inspection.questions.readPrivateFields && inspection.nodes.get(node.index());
     });

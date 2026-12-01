@@ -1054,6 +1054,7 @@ public:
     Vector<FlowNodeID, 8> nodesWithOwnValuesOf(LayoutID);
     Vector<FlowNodeID, 4> cellsOfWrittenPrivateNamesOf(LayoutID);
     bool isInspectedByComparisonOfPrivateFields(FlowNodeID) const;
+    bool letPrivateFieldsBeComparedOutOfSight();
     struct OwnValue {
         PropertyKeyID key;
         FlowNodeID node;
@@ -2871,6 +2872,8 @@ private:
         uint32_t end { 0 };
     };
     BitVector m_layoutsWhoseSuperCallMayAnswerWithOlderObject;
+    BitVector m_layoutsComparedOutOfSight;
+    BitVector m_privateFieldsComparedOutOfSight;
     HashMap<uint32_t, LayoutID, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_classesOfInitializers;
     bool m_someSuperCallMayAnswerWithOlderObject { false };
     BitVector m_layoutsWhoseConstructionMayAnswerWithOlderObject;

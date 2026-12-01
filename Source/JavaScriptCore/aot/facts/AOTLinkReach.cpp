@@ -354,6 +354,7 @@ private:
     bool m_hasEnteredWhatLoaderOfHostFinds { false };
     bool m_hasLetExportsOfEntriesEscape { false };
     bool m_hasEnteredWhatUnseenCodeFinds { false };
+    bool m_comparisonOfPrivateFieldsIsLost { false };
 
     Vector<ModuleID> m_moduleWithBody;
     Vector<uint32_t> m_firstFieldOfLayout;
@@ -2148,6 +2149,15 @@ bool StateOfLinkReach::anyListenerMayReceivePromises()
     });
 }
 
+static bool comparesPrivateFields(const BuiltinTable& builtins, BuiltinID builtin)
+{
+    return std::ranges::any_of(builtins.overloadsOf(builtins.canonicalID(builtin)), [](const BuiltinOverload& row) {
+        return std::ranges::any_of(row.parameters, [](const BuiltinParameter& parameter) {
+            return parameter.roles.contains(BuiltinOperandRole::PrivateFieldsAreCompared);
+        });
+    });
+}
+
 bool StateOfLinkReach::enterLibraryInReach()
 {
     RELEASE_ASSERT(m_steps.isEmpty() && m_stepsThatOneThreadTakes.isEmpty() && m_functionsToBringAlive.isEmpty());
@@ -2159,8 +2169,11 @@ bool StateOfLinkReach::enterLibraryInReach()
     if (m_flow.objectsReachUnseen() && !std::exchange(m_nativeCodeMayHoldObjects, true)) {
         m_builtinsInReach.noteNativeCodeMayHoldObjects();
     }
-    for (BuiltinID builtin : m_flow.takeBuiltinsLost())
+    for (BuiltinID builtin : m_flow.takeBuiltinsLost()) {
         m_builtinsInReach.noteLetGo(builtin);
+        m_comparisonOfPrivateFieldsIsLost = m_comparisonOfPrivateFieldsIsLost || comparesPrivateFields(m_program.builtins(), builtin);
+    }
+    somethingHasLeft |= m_comparisonOfPrivateFieldsIsLost && m_flow.letPrivateFieldsBeComparedOutOfSight();
     for (BuiltinID builtin : m_flow.takeBuiltinsLostInSight())
         m_builtinsInReach.noteLost(builtin);
     for (BuiltinID builtin : m_flow.takeBuiltinsAtUnseen())

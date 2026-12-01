@@ -6882,6 +6882,24 @@ Vector<FlowNodeID, 4> LinkFlow::cellsOfWrittenPrivateNamesOf(LayoutID layout)
     return cells;
 }
 
+bool LinkFlow::letPrivateFieldsBeComparedOutOfSight()
+{
+    bool hasLetGo = false;
+    for (size_t index : escapedLayouts) {
+        if (m_layoutsComparedOutOfSight.get(index))
+            continue;
+        m_layoutsComparedOutOfSight.set(index);
+        for (FlowNodeID cell : cellsOfWrittenPrivateNamesOf(LayoutID(static_cast<uint32_t>(index)))) {
+            if (m_privateFieldsComparedOutOfSight.get(cell.index()))
+                continue;
+            m_privateFieldsComparedOutOfSight.set(cell.index());
+            addEdge(cell, unseen());
+            hasLetGo = true;
+        }
+    }
+    return hasLetGo;
+}
+
 FlowNodeID LinkFlow::appendedField(LayoutID layout, PropertyKeyID key)
 {
     bool isNew = false;
