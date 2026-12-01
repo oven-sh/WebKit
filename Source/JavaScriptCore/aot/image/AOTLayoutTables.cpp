@@ -592,6 +592,8 @@ static LayoutRecordParts collectPartsOfObjectLayoutRecord(const TableEncoder& en
         parts.namedGuards = WTF::move(classParts.namedGuards);
         LayoutID classLayout = Typed::declaredLayoutOf(program, id);
         data.evaluationBits = static_cast<uint32_t>(classOfLayoutRecordIsEvaluatedOnce(encoder.inputs, classLayout ? classLayout : id) ? EvaluationState::ProvenOnce : EvaluationState::PredictedOnce);
+        if (program.admitsReplacedBuiltins && data.isPredictedOnce() && layout.has(Typed::LayoutFlags::IsConstructorFunction) && layout.constructor && !encoder.numbers.isClosureNamedByNumber(layout.constructor))
+            data.evaluationBits = LayoutData::predictedOnceAndNeverNamedByNumber;
     }
     data.kindBits = static_cast<uint32_t>(layout.kind);
     data.isDerived = layout.isDerived();

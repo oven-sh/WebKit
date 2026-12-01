@@ -227,6 +227,14 @@ void Modules::innerModuleEvaluation(ModuleID root, EvaluationContext& context)
         return;
     runMocksInGraph(root);
     RETURN_IF_EXCEPTION(scope, void());
+    if (!m_modulesRequiredFromLoadInFlight.isEmpty() && context.stack.isEmpty()) [[unlikely]] {
+        evaluateModulesRequiredFromLoadInFlight(root);
+        RETURN_IF_EXCEPTION(scope, void());
+    }
+    if (!m_modulesThatOwnFactoryMayLoad.isEmpty() && context.stack.isEmpty()) [[unlikely]] {
+        evaluateCommonJSModulesOfOriginalsBesideMocks(root);
+        RETURN_IF_EXCEPTION(scope, void());
+    }
     noteModulesLoadedWith(root);
     noteThatGraphBegins(root);
     MocksInGraph mocks = mocksInGraph(root);
@@ -307,6 +315,10 @@ void Modules::innerModuleEvaluation(ModuleID root, EvaluationContext& context)
         bool runsBesideMock = runsBesideMockFor(module, frames.isEmpty() ? std::nullopt : std::optional(frames.last().module));
         if (runsBesideMock && status(module) == ModuleStatus::Evaluated) [[unlikely]]
             setStatus(module, ModuleStatus::Unlinked);
+        if (runsBesideMock && !frames.isEmpty() && status(module) <= ModuleStatus::Linked) [[unlikely]] {
+            newlyLinked.appendVector(linkOriginalBesideMock(module));
+            RETURN_IF_EXCEPTION(scope, false);
+        }
 
         ModuleStatus moduleStatus = status(module);
         if (moduleStatus == ModuleStatus::Unlinked && !frames.isEmpty())
@@ -336,8 +348,15 @@ void Modules::innerModuleEvaluation(ModuleID root, EvaluationContext& context)
         if (runsBesideMock) [[unlikely]] {
             noteSecondInstanceOfOriginal(module);
             didEvaluateOriginalUnderMock(module);
+            bool runsUnderOwnKey = !frames.isEmpty() && !m_modulesThatOwnFactoryMayLoad.get(module.index()) && !wasLoadedUnderActualKey(module);
+            m_originalsRunUnderOwnKey.set(module.index(), runsUnderOwnKey);
+            if (runsUnderOwnKey)
+                m_modulesRetainedByInFlightLoads.set(module.index());
             m_originalsDueUnderMock.clear(module.index());
-            m_importsMadeByOwnFactory.removeAll(module);
+            bool wasRequestedByOwnFactory = m_importsMadeByOwnFactory.removeAll(module) && !frames.isEmpty();
+            bool linksEvictedModules = newlyLinked.containsIf([&](ModuleID each) { return each != module && isEvicted(each); });
+            if ((wasRequestedByOwnFactory || linksEvictedModules) && host().didRunOriginal)
+                host().didRunOriginal(m_instance.globalObject, m_table.fullPath(fileOf(module)), OriginalRun::RunsAmongLoads);
             m_modulesThatOwnFactoryMayLoad.clear(module.index());
         }
 
@@ -553,11 +572,45 @@ void Modules::innerModuleEvaluation(ModuleID root, EvaluationContext& context)
         noteFailedEvaluation(root, frames.isEmpty() ? root : frames.last().module);
 }
 
+// In `bun test` a request outside a preload and its hooks makes what has not run the test file's, also where it throws or a mock answers.
+void Modules::noteRequestByTestFile(ModuleID target)
+{
+    ModuleID file = fileOf(target);
+    if (data(file).kind != ModuleKind::CommonJs)
+        return;
+    bool isMocked = m_filesWithMockOfTestFile.get(file.index());
+    if (isMocked ? m_mockedFilesAskedFor.get(file.index()) : m_filesOfTestFiles.get(file.index()) || (status(file) == ModuleStatus::Evaluated && !isEvicted(file)))
+        return;
+    bool isInPreload = host().isInPreload && host().isInPreload(m_instance.globalObject).value_or(false);
+    if (isMocked) {
+        m_mockedFilesAskedFor.set(file.index());
+        m_mockedFilesTestFileAskedForFirst.set(file.index(), !isInPreload);
+    } else if (!isInPreload)
+        m_filesOfTestFiles.set(file.index());
+}
+
+void Modules::noteStartOfFile(ModuleID module)
+{
+    ModuleID file = m_table.moduleBehindFacade(module).value_or(module);
+    if (data(file).kind != ModuleKind::CommonJs || (file != module && status(file) > ModuleStatus::Linked))
+        return;
+    bool isRunByPreloadHook = host().isInPreload && host().isInPreload(m_instance.globalObject).value_or(false);
+    m_filesRunByPreloadHooks.set(file.index(), isRunByPreloadHook);
+    if (m_hasRequestedPreload) [[unlikely]] {
+        m_filesKeptForPreloadHooks.clear(file.index());
+        if (!isRunByPreloadHook)
+            m_filesOfTestFiles.set(file.index());
+    }
+    m_releasedFilesRunByPreloadHooks.clear(file.index());
+}
+
 JSValue Modules::callBody(ModuleID module)
 {
     const ModuleData& moduleData = data(module);
     if (m_modulesToReleaseAfterEvaluation.clear(module.index())) [[unlikely]]
         m_modulesToReleaseAtNextTestFile.set(module.index());
+    if (m_hasBegunTestFile) [[unlikely]]
+        noteStartOfFile(module);
     std::optional<FunctionID> body = moduleData.bodyFunction();
     if (!body || (isMocked(module) && !m_originalsBeingEvaluated.get(module.index()) && !m_originalsEvaluatedUnderMock.get(module.index()) && !isPatchedByMock(module)))
         return jsUndefined();
@@ -791,6 +844,28 @@ void Modules::saveFailedModuleObject(ModuleID file)
         ensureLoaded(required).firstUncompiledRequirer.set(*this, moduleObject);
     }
     if (moduleObject && !hidesModuleObject(file) && host().didDiscardModuleEvaluation) {
+        if (WaysToModule* ways = waysToIfRecorded(file)) {
+            auto isLeftOut = [&](ModuleID child) {
+                LoadedModule* loaded = loadedIfExists(child);
+                if (hidesModuleObject(child) || (loaded && loaded->moduleObjectFromRequire))
+                    return false;
+                if (data(child).kind == ModuleKind::CommonJs && !(loaded && loaded->isAnsweredWithNamespace))
+                    return false;
+                return (status(child) <= ModuleStatus::Linked && !activeMock(child)) || wouldRequireLoad(child);
+            };
+            unsigned place = 0;
+            unsigned numberKept = 0;
+            ways->requiredModules.removeAllMatching([&](ModuleID child) {
+                unsigned placeBefore = place++;
+                JSObject* discarded = takeDiscardedModuleObject(file, placeBefore);
+                if (!discarded && placeBefore >= ways->numberOfChildrenShown && isLeftOut(child))
+                    return true;
+                if (discarded)
+                    keepDiscardedModuleObject(file, numberKept, discarded);
+                ++numberKept;
+                return false;
+            });
+        }
         host().didDiscardModuleEvaluation(m_instance.globalObject, moduleObject, false);
         ensureLoaded(file).failedModuleObject.set(*this, moduleObject);
     }
@@ -817,6 +892,8 @@ void Modules::detachFailedModuleObject(ModuleID file)
 void Modules::forgetWhatFileRequired(ModuleID file)
 {
     if (WaysToModule* ways = waysToIfRecorded(file)) {
+        for (unsigned place = ways->numberOfChildrenShown; place < ways->requiredModules.size(); ++place)
+            takeDiscardedModuleObject(file, place);
         ways->requiredModules.clear();
         ways->numberOfChildrenShown = 0;
     }
@@ -912,6 +989,7 @@ void Modules::discardFailedEvaluation(ModuleID file)
         loaded->synchronousLoadCountAtStart = std::nullopt;
         loaded->hasStaleFirstRequire = true;
     }
+    m_testFilesOutOfRequireCache.clear(file.index());
     forgetWhatFileRequired(file);
     if (WaysToModule* ways = waysToIfRecorded(file))
         ways->firstRequirer = std::nullopt;
@@ -955,6 +1033,7 @@ void Modules::didThrowInBody(ModuleID module, JSValue error)
 {
     if (m_originalsBeingEvaluated.get(module.index())) [[unlikely]]
         return;
+    forgetEvictedRun(module);
     auto forgetMainModule = makeScopeExit([&] {
         if (m_mainCommonJSModule == module)
             resetFailedMainModule();
@@ -964,10 +1043,12 @@ void Modules::didThrowInBody(ModuleID module, JSValue error)
         return;
     }
     if (data(module).kind == ModuleKind::CommonJs && (mayBeEvicted(module) || (data(module).runsAgainAfterThrow() && !isAwaitedByImportFromBeforeItRan(module))) && status(module) == ModuleStatus::Evaluating && !loaderHasFileThatThrew(module)) [[unlikely]] {
-        if (mayBeEvicted(module))
+        // The loader of the load that is under way has fetched the file, and would read it a second time.
+        bool isFetched = hasSynchronousLoadFetched(module);
+        if (mayBeEvicted(module) && !(isFetched && data(module).runsAgainAfterThrow()))
             evict(module);
         else {
-            if (hasSynchronousLoadFetched(module))
+            if (isFetched)
                 ensureLoaded(module).throwAfterFetchLoad = m_outermostSynchronousLoad;
             if (LoadedModule* loaded = loadedIfExists(module); loaded && !loaded->wasFetchedDuringEvaluation)
                 loaded->wasLoadedDuringEvaluation = false;
@@ -1121,6 +1202,8 @@ bool Modules::beginModuleInRecord(ModuleID module)
     }
     if (m_requirersThatRunAgain.clear(module.index())) [[unlikely]]
         tellOfKeptRun(module);
+    if (!m_testFilesOutOfRequireCache.isEmpty()) [[unlikely]]
+        m_testFilesOutOfRequireCache.clear(fileOf(module).index());
     if (!m_mockedFilesWithReleasedRequirers.isEmpty()) [[unlikely]] {
         if (auto released = m_mockedFilesWithReleasedRequirers.find(module); released != m_mockedFilesWithReleasedRequirers.end() && released->value && !isOnCycleOfLoads(module))
             released->value = false;
@@ -2280,8 +2363,12 @@ void Modules::finishStepInWhichFileRan(ModuleID moduleOrFacade, JSValue error)
             continue;
         JSPromise* fetched = entry->ensureFetchPromise(m_instance.globalObject);
         JSPromise* modulePromise = entry->ensureModulePromise(m_instance.globalObject);
-        if (fetched->status() != JSPromise::Status::Fulfilled || modulePromise->status() != JSPromise::Status::Pending)
+        if (fetched->status() == JSPromise::Status::Pending || modulePromise->status() != JSPromise::Status::Pending)
             continue;
+        if (fetched->status() == JSPromise::Status::Rejected) [[unlikely]] {
+            fetched->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::ModuleRegistryFetchSettled, modulePromise, entry);
+            return;
+        }
         JSPromise* made = JSPromise::create(vm, m_instance.globalObject->promiseStructure());
         made->markAsHandled();
         if (error)
@@ -2494,19 +2581,39 @@ void Modules::noteModulesLoadedWith(ModuleID root)
     noteGroupsLoadedWith(Graph { *this }, root.index(), m_loadedGroups, m_modulesLoadedBesideGroups);
 }
 
+uint32_t Modules::setMomentOfLoad(uint32_t module, uint32_t moment)
+{
+    uint32_t before = std::exchange(m_momentsOfLoads[module], moment);
+    if (before == moment)
+        return before;
+    if (m_loadsInOrderOfMoment.size() >= 2 * m_momentsOfLoads.size()) {
+        m_loadsInOrderOfMoment.removeAllMatching([&](const LoadAtMoment& load) {
+            return m_momentsOfLoads[load.module] != load.moment || load.module == module;
+        });
+    }
+    if (m_loadsInOrderOfMoment.isEmpty() || m_loadsInOrderOfMoment.last().moment <= moment) [[likely]]
+        m_loadsInOrderOfMoment.append({ moment, module });
+    else {
+        auto place = std::ranges::upper_bound(m_loadsInOrderOfMoment, moment, { }, &LoadAtMoment::moment);
+        m_loadsInOrderOfMoment.insert(place - m_loadsInOrderOfMoment.begin(), LoadAtMoment { moment, module });
+    }
+    return before;
+}
+
 void Modules::startLoadingModulesIndividually()
 {
     if (m_loadsModulesIndividually)
         return;
     uint32_t moment = ++m_instance.vm->aotState().momentOfLoads;
     m_momentsOfLoads.fill(0, m_table.size());
+    m_loadsInOrderOfMoment.clear();
     m_loadedInPreload.ensureSize(m_table.size());
     m_modulesLoadedBesideGroups.ensureSize(m_table.size());
     for (uint32_t module = 0; module < m_table.size(); ++module) {
         if (!wasLoadedWithGraph(ModuleID(module)))
             continue;
         m_modulesLoadedBesideGroups.quickSet(module);
-        m_momentsOfLoads[module] = moment;
+        setMomentOfLoad(module, moment);
         m_loadedInPreload.quickSet(module, !m_hasBegunTestFile);
     }
     m_loadedGroups.fill(0);
@@ -2527,9 +2634,11 @@ void Modules::noteLoadOfEachModuleWith(ModuleID root)
     Vector<uint32_t, 32> found { root.index() };
     while (!found.isEmpty()) {
         uint32_t module = found.takeLast();
+        if (!m_filesOfImportersReleasedBesideVariants.isEmpty()) [[unlikely]]
+            tellIfReleasedBesideVariants(ModuleID(module));
         const LoadedModule* held = isMockLoadedInPreload(ModuleID(module)) ? loadedIfExists(fileOf(ModuleID(module))) : nullptr;
         bool isPreloadEntry = held && held->preloadMock && held->activeMock.get() == held->preloadMock.get();
-        didGiveUpMomentLinked(std::exchange(m_momentsOfLoads[module], isPreloadEntry ? 1 : moment));
+        didGiveUpMomentLinked(setMomentOfLoad(module, isPreloadEntry ? 1 : moment));
         m_loadedInPreload.quickSet(module, isAheadOfTestFiles || isPreloadEntry);
         bool isMockAlone = standsForWholeModule(ModuleID(module));
         m_modulesLoadedAsMocksAlone.set(module, isMockAlone);
@@ -3169,8 +3278,11 @@ void Modules::evaluateLoadedCommonJSFile(ModuleID module)
         return makeRecordWithoutExports(module);
     noteLoadOfFile(module);
     RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, void());
-    if (statusAtStart == ModuleStatus::Failed && loader()->isMakingModuleInline(moduleKey(module)))
+    if (statusAtStart == ModuleStatus::Failed && loader()->isMakingModuleInline(moduleKey(module))) {
+        if (ModuleRecord* record = recordIfExists(module); record && record->threwInUnsettledMakeStep() && !m_innermostEagerLoad)
+            dropErrorOfFileReachedBySecondLoad(fileOf(module));
         return;
+    }
     if (statusAtStart != ModuleStatus::Unlinked && statusAtStart != ModuleStatus::Linked && statusAtStart != ModuleStatus::Failed) {
         if (std::optional<ModuleID> facade = facadeYetToBeEvaluated(module)) {
             m_filesLoadedWithoutLoader.set(facade->index());
@@ -3216,7 +3328,11 @@ void Modules::didDiscardModuleError(const Identifier& key)
     std::optional<ModuleID> module = findByKey(key);
     if (!module || !isCommonJSModuleOrFacade(*module))
         return;
-    ModuleID file = fileOf(*module);
+    dropErrorOfFileReachedBySecondLoad(fileOf(*module));
+}
+
+void Modules::dropErrorOfFileReachedBySecondLoad(ModuleID file)
+{
     ensureLoaded(file).wasReachedBySecondLoad = true;
     if (std::optional<ModuleID> facade = m_table.facadeOf(file))
         dropErrorOfFile(*facade);
@@ -3735,7 +3851,7 @@ void Modules::evaluateDetachedOriginal(size_t index)
         if (vm.isTerminationException(failure) || !scope.tryClearException())
             return;
         if (!errorOfModuleThatRanBesideMock(required))
-            ensureLoaded(required).errorOfModuleThatRanBesideMock.set(*this, error);
+            setErrorOfModuleThatRanBesideMock(required, error);
         clearMockLoadError(required);
         wait->reject(vm, error);
         return;
@@ -3887,12 +4003,14 @@ void Modules::finishDetachedLoadsUnder(ModuleID required)
         ModuleStatus current = status(load.required);
         if ((current != ModuleStatus::Unlinked && current != ModuleStatus::Linked) || isEvicted(load.required) || isMocked(load.required))
             continue;
-        load.isEvaluationDue = std::ranges::all_of(load.awaitedFactoryCalls, [&](const auto& call) {
+        bool isMockedFileLoaded = std::ranges::all_of(load.awaitedFactoryCalls, [&](const auto& call) {
             auto [mocked, factoryCall] = call;
             return loaded.get(mocked.index()) && activeMock(mocked) && !m_modulesWithPendingMock.get(mocked.index()) && host().isFactoryCallPending && host().isFactoryCallPending(m_instance.globalObject, factoryCall);
         });
-        if (load.isEvaluationDue)
-            due.append(load.number);
+        if (!isMockedFileLoaded)
+            continue;
+        load.isEvaluationDue = true;
+        due.append(load.number);
     }
     for (unsigned number : due) {
         evaluateDetachedLoad(number);
@@ -4232,9 +4350,13 @@ void Modules::evictLoadedModules(bool wasMockReplaced)
     }
     for (ModuleID module : loaded)
         releaseImportersOf(module, ReleasedImporters::All);
+    if (!loaded.isEmpty())
+        m_importersAskedAboutOriginal.clear();
     for (ModuleID module : loaded) {
         if (!isMocked(module))
             m_modulesEvictedOnceLoaded.set(module.index());
+        if (host().didEvictImporter && m_table.hasFilePath(module))
+            host().didEvictImporter(m_instance.globalObject, m_table.fullPath(module));
         tryReleaseModule(module);
     }
 }
@@ -4327,20 +4449,28 @@ void Modules::noteLoadsOfEndedTestFile()
     }
 }
 
-bool Modules::canReleaseLoads(ModuleID testFile)
+bool Modules::holdsLoads(ModuleID testFile) const
 {
-    bool handsOnNames = data(testFile).hasDynamicStarExport();
-    for (const ModuleExportData& entry : m_table.exports(testFile))
-        handsOnNames |= entry.kind() == ModuleExportKind::Indirect;
     bool holdsLoads = false;
     for (const ModuleRequestData& request : m_table.imports(testFile))
         holdsLoads |= data(request.targetModule()).isUncompiledCode();
-    return holdsLoads && !handsOnNames;
+    return holdsLoads;
+}
+
+// The namespace object of the file reads what the file hands on through its requests.
+bool Modules::isReadThroughRequests(ModuleID testFile) const
+{
+    if (!namespaceIfCreated(testFile, ModulePhase::Evaluation))
+        return false;
+    bool handsOnNames = data(testFile).hasDynamicStarExport();
+    for (const ModuleExportData& entry : m_table.exports(testFile))
+        handsOnNames |= entry.kind() == ModuleExportKind::Indirect;
+    return handsOnNames;
 }
 
 void Modules::releaseLoadsOfEndedTestFiles()
 {
-    if (m_resetWithReleasedLoads == m_momentOfModuleReset || m_testFilesHoldingLoads.isEmpty() || isSomeLoadUnderWay()) [[likely]]
+    if (m_resetWithReleasedLoads == m_momentOfModuleReset || m_testFilesHoldingLoads.isEmpty() || isLoaderBusy()) [[likely]]
         return;
     m_resetWithReleasedLoads = m_momentOfModuleReset;
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(*m_instance.vm);
@@ -4350,6 +4480,8 @@ void Modules::releaseLoadsOfEndedTestFiles()
             continue;
         if (data(testFile).kind == ModuleKind::CommonJs) {
             m_testFilesHoldingLoads.clear(index);
+            if (LoadedModule* loaded = loadedIfExists(testFile))
+                loaded->failedModuleObject.set(*this, nullptr);
             if (m_filesToLoadAgain.get(index))
                 discardModuleObject(testFile);
             continue;
@@ -4358,6 +4490,8 @@ void Modules::releaseLoadsOfEndedTestFiles()
         if (current != ModuleStatus::Evaluated && current != ModuleStatus::Failed)
             continue;
         m_testFilesHoldingLoads.clear(index);
+        if (isReadThroughRequests(testFile))
+            continue;
         releaseLoads(testFile);
         ensureInstance(testFile);
         if (scope.exception()) [[unlikely]]
@@ -4847,6 +4981,8 @@ JSValue Modules::execute(ModuleID module, ReadsExports readsExports)
 
 void Modules::didMockEvictDataModule(ModuleID file)
 {
+    if (data(file).kind == ModuleKind::SourceText)
+        m_codeFilesWhoseMockEnded.set(file.index());
     if (data(file).kind != ModuleKind::Data)
         return;
     m_mockEvictedDataModules.set(file.index());
@@ -4930,7 +5066,7 @@ ModuleID Modules::formThatRequireFinds(ModuleID target, bool& answersNamespace)
         return *file;
     for (bool isJSON : { false, true }) {
         for (ModuleID form : forms) {
-            if (m_table.fullPath(form).endsWith("?json"_s) != isJSON || !wasImported(form))
+            if (m_table.isFormOfType(form, "?json"_s) != isJSON || !wasImported(form))
                 continue;
             if (!isUnevaluatedTextForm(form)) {
                 answersNamespace = true;
@@ -4947,7 +5083,20 @@ ModuleID Modules::formThatRequireFinds(ModuleID target, bool& answersNamespace)
     return target;
 }
 
-JSValue Modules::require(ModuleID target, ModuleID referrer, RequiredBy requiredBy, JSObject* staleRequirerObject, ReadsExports readsExports)
+JSValue Modules::require(ModuleID target, ModuleID referrer, RequiredBy requiredBy, JSObject* staleRequirerObject, ReadsExports readsExports, JSObject* createdRequirerObject)
+{
+    auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
+    SetForScope requireWithDeletedEntry(m_requireWithDeletedEntry, ModuleID());
+    JSValue required = requireAndKeepEntry(target, referrer, requiredBy, staleRequirerObject, readsExports, createdRequirerObject);
+    RETURN_IF_EXCEPTION(scope, required);
+    if (m_requireWithDeletedEntry && m_requireWithDeletedEntry == target && activeMock(target)) [[unlikely]] {
+        didRemoveActiveMockEntry(target);
+        RETURN_IF_EXCEPTION(scope, { });
+    }
+    return required;
+}
+
+JSValue Modules::requireAndKeepEntry(ModuleID target, ModuleID referrer, RequiredBy requiredBy, JSObject* staleRequirerObject, ReadsExports readsExports, JSObject* createdRequirerObject)
 {
     if (m_loadsModulesIndividually) [[unlikely]] {
         evictLoadedModules();
@@ -4969,18 +5118,22 @@ JSValue Modules::require(ModuleID target, ModuleID referrer, RequiredBy required
         m_completedRequireTarget = prerecordedRequirer && !m_instance.vm->exceptionForInspection() ? target : ModuleID();
         if (isFirstRequire && (m_instance.vm->exceptionForInspection() || (wasMockPending && !activeMock(target)))) [[unlikely]]
             forgetEntryParent(target);
-        if (m_hasReloadableModules && referrer && m_instance.vm->exceptionForInspection()) [[unlikely]]
+        if (mayRecordRequireEdges(target) && referrer && m_instance.vm->exceptionForInspection()) [[unlikely]]
             forgetRequireEdge(target, referrer);
     });
     if (m_mocks) [[unlikely]]
         recordEntryRequest(target, referrer, LoadKind::Require);
+    if (m_hasRequestedPreload && m_hasBegunTestFile && m_hasReloadableModules) [[unlikely]]
+        noteRequestByTestFile(target);
     if (auto* willLoad = m_mocks || m_hasBegunTestFile ? host().willLoad : nullptr) [[unlikely]]
         willLoad(m_instance.globalObject, referrer ? fileOf(referrer) : ModuleID(), fileOf(target), LoadKind::Require);
     if (referrer && m_loadsModulesIndividually) [[unlikely]]
         noteRequireThatRunTimeAnswers(target, referrer);
-    if (m_hasReloadableModules && referrer && recordsRequireEdges(referrer) && (!staleRequirerObject || requirerIndex(referrer) != referrer.index())) [[unlikely]]
+    if (referrer && data(target).kind == ModuleKind::CommonJs && !m_mockedFilesWithReleasedRequirers.isEmpty() && requiresBesidePendingFactory(fileOf(target))) [[unlikely]]
+        tellIfMockedFileWasKept(target);
+    if (mayRecordRequireEdges(target) && referrer && recordsRequireEdges(referrer) && (!staleRequirerObject || requirerIndex(referrer) != referrer.index())) [[unlikely]]
         noteRequireEdge(target, referrer);
-    if (m_hasReloadableModules && referrer && recordsRequireEdges(referrer) && (m_activeMockCount || isMockPending(fileOf(target))) && !m_showsWaysBetweenModuleObjects) [[unlikely]] {
+    if (mayRecordRequireEdges(target) && referrer && recordsRequireEdges(referrer) && (m_activeMockCount || isMockPending(fileOf(target))) && !m_showsWaysBetweenModuleObjects) [[unlikely]] {
         JSValue answered = answerRequire(target, referrer, requiredBy, FormThatAnswers::TheOneThatLoaderFinds, readsExports);
         if (answered)
             noteAnsweredRequire(target, referrer, answered);
@@ -4989,13 +5142,16 @@ JSValue Modules::require(ModuleID target, ModuleID referrer, RequiredBy required
     if (!referrer || !m_showsWaysBetweenModuleObjects) [[likely]]
         return answerRequire(target, referrer, requiredBy, FormThatAnswers::TheOneThatLoaderFinds, readsExports);
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
-    recordRequire<RequireResolver::Runtime>(target, referrer, false, staleRequirerObject, false);
+    bool hadRequirer = firstRequirerOf(target).has_value();
+    recordRequire<RequireResolver::Runtime>(target, referrer, createdRequirerObject, staleRequirerObject, false);
     RETURN_IF_EXCEPTION(scope, { });
+    if (createdRequirerObject && !hadRequirer && firstRequirerOf(target) == referrer)
+        ensureLoaded(target).firstUncompiledRequirer.set(*this, createdRequirerObject);
     JSValue required = answerRequire(target, referrer, requiredBy, FormThatAnswers::TheOneThatLoaderFinds, readsExports);
     RETURN_IF_EXCEPTION(scope, { });
-    if (m_hasReloadableModules && m_activeMockCount && recordsRequireEdges(referrer)) [[unlikely]]
+    if (mayRecordRequireEdges(target) && m_activeMockCount && recordsRequireEdges(referrer)) [[unlikely]]
         noteAnsweredRequire(target, referrer, required);
-    recordRequire<RequireResolver::Runtime>(target, referrer, false, staleRequirerObject, true);
+    recordRequire<RequireResolver::Runtime>(target, referrer, createdRequirerObject, staleRequirerObject, true);
     RETURN_IF_EXCEPTION(scope, { });
     return required;
 }
@@ -5099,7 +5255,7 @@ bool Modules::hasEvaluationPassedImport(ModuleID importer, ModuleID target) cons
 
 bool Modules::isUnevaluatedTextForm(ModuleID form) const
 {
-    if (!m_table.fullPath(form).endsWith("?text"_s) || status(form) == ModuleStatus::Evaluated || (m_mocks && namespaceIfCreated(form, ModulePhase::Evaluation)))
+    if (!m_table.isFormOfType(form, "?text"_s) || status(form) == ModuleStatus::Evaluated || (m_mocks && namespaceIfCreated(form, ModulePhase::Evaluation)))
         return false;
     return std::ranges::none_of(m_table.importsOfHeldFile(form), [&](const ImportOfHeldFileData& import) {
         return hasEvaluationPassedImport(ModuleID(import.importer), form);
@@ -5283,8 +5439,12 @@ JSValue Modules::answerRequire(ModuleID target, ModuleID referrer, RequiredBy re
         clearRetainedImportNamespaces();
     if (m_importersRetainedAboveMock.get(target.index())) [[unlikely]]
         tellOfFilesThatStayedLoadedBelow(target);
-    if (m_modulesReleasedByLoader.get(target.index()) && !hasInstances(target)) [[unlikely]]
+    if (wasLetGoByLoader(target) && !hasInstances(target)) [[unlikely]]
         bringBackWhatLoaderLetGoBelow(target);
+    if (m_testFilesToRunAgain.get(target.index())) [[unlikely]]
+        runEvictedTestFileAgain(target);
+    if (m_testFilesOutOfRequireCache.get(target.index())) [[unlikely]]
+        tellIfRequiredOutOfRequireCache(target);
     if (isEvaluatedUnderPendingPatch(target, referrer)) [[unlikely]]
         tellThatFileDidNotRunAgain(fileOf(target));
     if (!m_modulesWithRunningFactory.isEmpty()) [[unlikely]]
@@ -5318,12 +5478,19 @@ JSValue Modules::answerRequire(ModuleID target, ModuleID referrer, RequiredBy re
         return { };
     }
     const ModuleData& targetData = data(target);
-    if (m_mocks) [[unlikely]]
-        noteLoadBegunByFactories(target);
+    if (m_mocks) [[unlikely]] {
+        if (isInLoadThatWaitsForFactoryBelow(target)) {
+            if (!m_modulesRequiredFromLoadInFlight.contains(target))
+                m_modulesRequiredFromLoadInFlight.append(target);
+            throwException(m_instance.globalObject, scope, host().createAsyncModuleRequiredError(m_instance.globalObject, m_table.fullPath(target)));
+            return { };
+        }
+        noteLoadBegunByFactories(target, LoadKind::Require);
+    }
     bool hasPendingFactory = tellHostOfRequire(target);
     if (m_mocks && referrer && host().isRequiredByOwnFactory && hasPendingFactoryFromLoad(target)) [[unlikely]] {
         if (host().isRequiredByOwnFactory(m_instance.globalObject, target, referrer)) {
-            JSObject* original = wasOriginalEvaluated(target) ? nullptr : actualKeyNamespace(target);
+            JSValue original = wasOriginalEvaluated(target) ? JSValue() : requireOriginalInRegistry(target);
             RETURN_IF_EXCEPTION(scope, { });
             if (original)
                 return original;
@@ -5371,6 +5538,8 @@ JSValue Modules::answerRequire(ModuleID target, ModuleID referrer, RequiredBy re
                 RELEASE_AND_RETURN(scope, requireOriginalUnderMock(target));
             if (isMockedByFactoryThatTakesOriginal(target))
                 m_filesWithRejectedRequire.set(fileOf(target).index());
+            if (LoadedModule& held = ensureLoaded(target); held.wasRequiredUnderPreloadMock && held.requiredValue && held.activeMock.get() == held.preloadMock.get())
+                return held.requiredValue.get();
             JSObject* stashed = moduleNamespace(target, ModulePhase::Evaluation);
             RETURN_IF_EXCEPTION(scope, { });
             RELEASE_AND_RETURN(scope, whatRequireMakesOfNamespace(stashed));
@@ -5399,7 +5568,7 @@ JSValue Modules::answerRequire(ModuleID target, ModuleID referrer, RequiredBy re
             return original;
     }
     if (m_mocks && needsOriginalBeforeFactory(target) && host().shouldBypassMock && host().shouldBypassMock(m_instance.globalObject, m_table.fullPath(target), String(), false)) [[unlikely]] {
-        JSObject* original = actualKeyNamespace(target);
+        JSValue original = requireOriginalInRegistry(target);
         RETURN_IF_EXCEPTION(scope, { });
         if (original)
             return original;
@@ -5425,7 +5594,7 @@ JSValue Modules::answerRequire(ModuleID target, ModuleID referrer, RequiredBy re
         SetForScope currentRequireTarget(m_currentRequireTarget, target);
         SetForScope requiringModule(m_requiringModule, referrer);
         std::optional<VM::SynchronousModuleQueueScope> loadsOfFactories;
-        if (m_mocks && targetData.kind == ModuleKind::SourceText && !isMocked(target) && !vm.m_synchronousModuleQueue) [[unlikely]]
+        if ((m_mocks || hasPendingMocks()) && targetData.kind == ModuleKind::SourceText && !isMocked(target) && !vm.m_synchronousModuleQueue) [[unlikely]]
             loadsOfFactories.emplace(vm);
         SetForScope shouldContinuePastPendingFactories(m_shouldContinuePastPendingFactories, !!loadsOfFactories);
         bool factoryHasNotSettled = runMocksInGraph(target);
@@ -5502,6 +5671,8 @@ JSValue Modules::answerRequire(ModuleID target, ModuleID referrer, RequiredBy re
         RELEASE_AND_RETURN(scope, loadEvictedFile(fileOf(target), referrer));
     if (targetData.isOfLibrary() && isRequiredByProgram && isKeptInRequireCache(target)) [[unlikely]]
         RELEASE_AND_RETURN(scope, requireThroughCache(target, referrer));
+    if (JSObject* exports = nullptr; m_hasBegunTestFile && targetData.isOfLibrary() && isRequiredByProgram && requiresPatch(target, exports) && exports) [[unlikely]]
+        RELEASE_AND_RETURN(scope, requiredExportsOfMock(exports));
     if (targetData.isOfLibrary() && isRequiredByProgram && isMockedLibraryModule(target)) [[unlikely]]
         RELEASE_AND_RETURN(scope, answerRequireWithMock(target, referrer));
 
@@ -5543,7 +5714,7 @@ JSValue Modules::answerRequire(ModuleID target, ModuleID referrer, RequiredBy re
         return loaded.exportsWhileRequired.get();
     }
     bool isAnsweredAsByLoader = requiredBy == RequiredBy::Program && targetData.loaderReturnsNamespace();
-    bool answersDefaultExport = !isAnsweredAsByLoader && !answersNamespace && !isMocked(target) && (targetData.requireResult == RequireResult::DefaultExport || (targetData.requireResult == RequireResult::NamespaceIfImported && !loaded.requiredValue && (loadsEvictedDataFile || !hasBeenImported(target)) && !m_table.fullPath(target).endsWith("?text"_s)));
+    bool answersDefaultExport = !isAnsweredAsByLoader && !answersNamespace && !isMocked(target) && (targetData.requireResult == RequireResult::DefaultExport || (targetData.requireResult == RequireResult::NamespaceIfImported && !loaded.requiredValue && (loadsEvictedDataFile || !hasBeenImported(target)) && !m_table.isFormOfType(target, "?text"_s)));
     if (loaded.isKeptByRequire && loaded.requiredValue && !isAnsweredAsByLoader && status(target) == ModuleStatus::Failed) [[unlikely]]
         return loaded.requiredValue.get();
     bool wasBeingRequired = false;
@@ -5560,7 +5731,7 @@ JSValue Modules::answerRequire(ModuleID target, ModuleID referrer, RequiredBy re
                 loaded.moduleObjectFromRequire.set(*this, nullptr);
             return { };
         }
-    } else if (JSObject* exports = nullptr; m_hasBegunTestFile && requiresPatch(target, exports)) [[unlikely]] {
+    } else if (JSObject* exports = nullptr; m_hasBegunTestFile && !targetData.isOfLibrary() && requiresPatch(target, exports)) [[unlikely]] {
         if (exports)
             RELEASE_AND_RETURN(scope, requiredExportsOfMock(exports));
         throwException(m_instance.globalObject, scope, host().createAsyncModuleRequiredError(m_instance.globalObject, m_table.fullPath(target)));
@@ -5660,8 +5831,12 @@ void Modules::evaluateCommonJS(ModuleID module)
         m_filesEvaluatedByOwnFactory.set(module.index());
 
     ModuleRecord* record = recordIfExists(module);
-    if (!record && moduleData.evaluatesItself())
-        RELEASE_AND_RETURN(scope, evaluateByCallingBody(module));
+    if (!record && moduleData.evaluatesItself()) {
+        evaluateByCallingBody(module);
+        RETURN_IF_EXCEPTION(scope, void());
+        finishEvictedRun(module);
+        return;
+    }
 
     setStatus(module, ModuleStatus::Evaluating);
     callBodyUnderOwnMark(module, moduleData.evaluatesItself());
@@ -5670,6 +5845,7 @@ void Modules::evaluateCommonJS(ModuleID module)
         return;
     }
     setStatus(module, ModuleStatus::Evaluated);
+    finishEvictedRun(module);
     if (!record)
         return;
 
@@ -5746,7 +5922,7 @@ bool Modules::isInRequireMap(ModuleID file)
     if (fileData.kind == ModuleKind::CommonJs)
         return true;
     LoadedModule* loaded = loadedIfExists(file);
-    return firstRequirerOf(file) || (loaded && loaded->firstUncompiledRequirer);
+    return firstRequirerOf(file) || (loaded && (loaded->firstUncompiledRequirer || (loaded->isCreatedByRequireCache && loaded->moduleObjectFromRequire)));
 }
 
 void Modules::resetFailedMainModule()
@@ -5757,6 +5933,58 @@ void Modules::resetFailedMainModule()
     for (uint32_t index = 0; index < m_table.size() && !m_isMainCommonJSModuleDecided; ++index) {
         ModuleID file(index);
         m_isMainCommonJSModuleDecided = file != failed && isInRequireMap(file);
+    }
+}
+
+// The first CommonJS file that begins while no other has an entry is the main module, also in a later test file.
+void Modules::resetMainModuleOfEndedTestFile()
+{
+    if (!m_showsWaysBetweenModuleObjects || m_hasEntriesOfPreload || (!m_isMainCommonJSModuleDecided && m_pendingFirstRequireTargets.isEmpty()))
+        return;
+    BitVector files = m_filesThatRanBeforeTestFile;
+    files.merge(m_dataModulesLoadedBeforeTestFile);
+    files.merge(m_modulesMarkedAsRequired);
+    files.exclude(m_evictedTestFiles);
+    files.exclude(m_testFilesOutOfRequireCache);
+    files.exclude(m_testFilesWhoseMockOfDataEnded);
+    files.exclude(m_evictedFiles);
+    files.exclude(m_evictedDataFiles);
+    for (size_t index : files) {
+        if (isInRequireMap(ModuleID(index)))
+            return;
+    }
+    m_mainCommonJSModule = std::nullopt;
+    m_isMainCommonJSModuleDecided = false;
+    m_didSearchBelowEntryPoint = true;
+    m_pendingFirstRequireTargets.clear();
+    m_firstFilesOfLoads.clear();
+    m_testFileMayRunMainModule = true;
+}
+
+void Modules::noteFirstRequestOfTestFile(ModuleID module)
+{
+    m_isBetweenTestFiles = false;
+    m_testFiles.set(m_table.moduleBehindFacade(module).value_or(module).index());
+    if (!std::exchange(m_testFileMayRunMainModule, false) || m_isMainCommonJSModuleDecided)
+        return;
+    if (std::optional<ModuleID> file = firstFileThatRunsWithGraphOf(*this, module))
+        decideMainCommonJSModule(file);
+}
+
+void Modules::noteEntriesOfPreload()
+{
+    if (!m_showsWaysBetweenModuleObjects)
+        return;
+    lookForMainCommonJSModule();
+    if (m_isMainCommonJSModuleDecided) {
+        m_hasEntriesOfPreload = true;
+        return;
+    }
+    for (auto& [file, loaded] : m_loaded) {
+        if (loaded->preloadMock && (firstRequirerOf(file) || loaded->firstUncompiledRequirer)) {
+            m_hasEntriesOfPreload = true;
+            return;
+        }
     }
 }
 
@@ -5907,6 +6135,13 @@ JSObject* Modules::moduleObjectMadeByRequire(ModuleID module, ModuleObjectCreato
     }
     if (JSObject* made = ensureLoaded(module).moduleObjectFromRequire)
         return made;
+    RELEASE_AND_RETURN(scope, createModuleObjectFromRequire(module, answered, creator));
+}
+
+JSObject* Modules::createModuleObjectFromRequire(ModuleID module, JSValue answered, ModuleObjectCreator creator)
+{
+    VM& vm = *m_instance.vm;
+    auto scope = DECLARE_THROW_SCOPE(vm);
     OptionSet<ModuleObjectTrait> traits { ModuleObjectTrait::IsNotCommonJSModule };
     bool answersNamespace = data(module).kind == ModuleKind::SourceText || (data(module).kind == ModuleKind::Data && dynamicDowncast<ModuleNamespace>(answered));
     bool isCreatedByRequireCache = creator == ModuleObjectCreator::RequireCache && !isInRequireMap(module);
@@ -5920,6 +6155,11 @@ JSObject* Modules::moduleObjectMadeByRequire(ModuleID module, ModuleObjectCreato
     ensureLoaded(module).moduleObjectFromRequire.set(*this, objects.module);
     ensureLoaded(module).isCreatedByRequireCache = isCreatedByRequireCache;
     ensureLoaded(module).exportsGivenToObjectMadeByRequire.set(*this, answered);
+    if (isCreatedByRequireCache && isInRequireMap(module)) {
+        lookForMainCommonJSModule();
+        if (!m_isMainCommonJSModuleDecided)
+            decideMainCommonJSModule(std::nullopt);
+    }
     return objects.module;
 }
 
@@ -6119,6 +6359,8 @@ void Modules::recordRequire(ModuleID target, ModuleID referrer, bool isFromCreat
             m_prerecordedRequireTarget = isAfterRequire ? ModuleID() : target;
             m_prerecordedRequirer = isAfterRequire ? ModuleID() : referrer;
         }
+        if (m_hasRequestedPreload && m_hasBegunTestFile && m_hasReloadableModules) [[unlikely]]
+            noteRequestByTestFile(target);
         if (auto* willLoad = m_mocks || m_hasBegunTestFile ? host().willLoad : nullptr) [[unlikely]]
             willLoad(m_instance.globalObject, referrer ? fileOf(referrer) : ModuleID(), fileOf(target), LoadKind::Require);
     }
@@ -6126,14 +6368,28 @@ void Modules::recordRequire(ModuleID target, ModuleID referrer, bool isFromCreat
     bool isCommonJSFile = targetData.kind == ModuleKind::CommonJs;
     if (resolver == RequireResolver::CompiledCode && m_activeMockCount) [[unlikely]]
         noteRequestOfActiveMock(target);
-    if (resolver == RequireResolver::CompiledCode && m_modulesReleasedByLoader.get(target.index()) && !hasInstances(target)) [[unlikely]]
+    if (resolver == RequireResolver::CompiledCode && wasLetGoByLoader(target) && !hasInstances(target)) [[unlikely]]
         bringBackWhatLoaderLetGoBelow(target);
+    if (resolver == RequireResolver::CompiledCode && m_testFilesToRunAgain.get(target.index())) [[unlikely]]
+        runEvictedTestFileAgain(target);
+    if (resolver == RequireResolver::CompiledCode && m_filesEvictedWhileRunning.get(target.index())) [[unlikely]] {
+        // In `bun test` it runs again here, while its last run is under way.
+        if (status(target) == ModuleStatus::Evaluating)
+            tellThatFileDidNotRunAgain(target);
+        finishEvictedRun(target);
+    }
+    if (resolver == RequireResolver::CompiledCode && !isAfterLoad && m_testFilesOutOfRequireCache.get(target.index())) [[unlikely]]
+        tellIfRequiredOutOfRequireCache(target);
     if (resolver == RequireResolver::CompiledCode && m_hasReloadableModules && targetData.isReloadable()) [[unlikely]]
         noteRequireDuringPatch(target);
     if (resolver == RequireResolver::CompiledCode && isCommonJSFile && !m_mockedFilesWithReleasedRequirers.isEmpty()) [[unlikely]]
         tellIfMockedFileWasKept(target);
-    if (resolver == RequireResolver::CompiledCode && m_hasReloadableModules && recordsRequireEdges(referrer) && (!staleRequirerObject || requirerIndex(referrer) != referrer.index())) [[unlikely]]
+    if (resolver == RequireResolver::CompiledCode && mayRecordRequireEdges(target) && recordsRequireEdges(referrer) && (!staleRequirerObject || requirerIndex(referrer) != referrer.index())) [[unlikely]]
         noteRequireEdge(target, referrer);
+    if (!m_filesStashedByMock.isEmpty()) [[unlikely]]
+        m_filesStashedByMock.clear(fileOf(target).index());
+    if (!m_testFilesOutOfRequireCache.isEmpty() && status(target) <= ModuleStatus::Linked) [[unlikely]]
+        m_testFilesOutOfRequireCache.clear(fileOf(target).index());
     if (!isCommonJSFile)
         markNamespaceAsRequired(target);
     if (!m_showsWaysBetweenModuleObjects || !(isFileOfProgram(target) || targetData.kind == ModuleKind::Data))
@@ -6202,6 +6458,9 @@ void Modules::recordRequire(ModuleID target, ModuleID referrer, bool isFromCreat
             m_pendingFirstRequireTargets.append(target);
         return;
     }
+    // `bun test` makes a module object for a mock before the require() of it returns.
+    if (recorded.iterator->value == RecordedRequire::BegunFirstESModuleRequire && activeMock(target) && !hasRemovedMock(target)) [[unlikely]]
+        recorded.iterator->value = RecordedRequire::Begun;
     switch (recorded.iterator->value) {
     case RecordedRequire::BegunFirstESModuleRequire:
         if (status(target) == ModuleStatus::Failed)
@@ -6424,11 +6683,17 @@ bool Modules::isOfKindWhoseTextHostKeeps(ModuleID file) const
 bool Modules::delegatesToStartingHost(ModuleID module)
 {
     m_instance.vm->aotState().filesStartedByHost.set(fileOf(module).index());
-    if (data(module).kind == ModuleKind::CommonJs || (hasInstances(module) && canReleaseLoads(module)))
+    if (data(module).kind == ModuleKind::CommonJs || (hasInstances(module) && holdsLoads(module)))
         m_testFilesHoldingLoads.set(module.index());
     if (m_hasBegunTestFile)
         m_startMoments.set(fileOf(module), m_instance.vm->aotState().momentOfLoads);
         m_evictedTestFiles.clear(fileOf(module).index());
+    forgetEvictedRun(fileOf(module));
+    m_testFilesOutOfRequireCache.clear(fileOf(module).index());
+    m_testFilesWhoseMockOfDataEnded.clear(fileOf(module).index());
+    // An earlier test file may have written this one.
+    if (isTestRun() && isChangedOnDisk(fileOf(module))) [[unlikely]]
+        delegateToHostUnlessEvaluated(fileOf(module));
     return isEvicted(module);
 }
 
@@ -6488,6 +6753,11 @@ JSObject* Modules::parentModuleObject(ModuleID module)
     return hidesModuleObject(*firstRequirer) ? moduleObjectOrPlaceholder(*firstRequirer) : moduleObject(*firstRequirer);
 }
 
+bool Modules::wouldRequireLoad(ModuleID esModule)
+{
+    return isEvicted(esModule) || hasRemovedMock(esModule) || m_modulesReleasedByLoader.get(esModule.index()) || wasActiveMockEntryRemoved(esModule) || isMockPending(fileOf(esModule));
+}
+
 bool Modules::forEachNewChild(ModuleID module, const ScopedLambda<void(JSObject*)>& functor)
 {
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
@@ -6497,8 +6767,22 @@ bool Modules::forEachNewChild(ModuleID module, const ScopedLambda<void(JSObject*
     while (ways->numberOfChildrenShown < ways->requiredModules.size()) {
         unsigned place = ways->numberOfChildrenShown;
         ModuleID child = ways->requiredModules[place];
-        if (data(child).isESModuleOfProgram() && status(child) <= ModuleStatus::Linked && !activeMock(child)) {
+        if (JSObject* discarded = takeDiscardedModuleObject(module, place)) [[unlikely]] {
             ways->numberOfChildrenShown = place + 1;
+            functor(discarded);
+            RETURN_IF_EXCEPTION(scope, true);
+            continue;
+        }
+        bool isLoaded = status(child) > ModuleStatus::Linked || activeMock(child);
+        if (data(child).isESModuleOfProgram() && (!isLoaded || (!moduleObjectIfCreated(child) && !hidesModuleObject(child) && wouldRequireLoad(child)))) {
+            ways->numberOfChildrenShown = place + 1;
+            LoadedModule* loaded = isLoaded && isEvicted(child) && !activeMock(child) && !isMocked(child) ? loadedIfExists(child) : nullptr;
+            if (!loaded || !loaded->requiredValue)
+                continue;
+            JSObject* objectOfEndedEntry = createModuleObjectFromRequire(child, loaded->requiredValue, ModuleObjectCreator::Require);
+            RETURN_IF_EXCEPTION(scope, true);
+            functor(objectOfEndedEntry);
+            RETURN_IF_EXCEPTION(scope, true);
             continue;
         }
         JSObject* childObject = moduleObjectOrPlaceholder(child);
@@ -6512,10 +6796,102 @@ bool Modules::forEachNewChild(ModuleID module, const ScopedLambda<void(JSObject*
     return true;
 }
 
+void Modules::keepDiscardedModuleObject(ModuleID requirer, unsigned place, JSObject* moduleObject)
+{
+    {
+        Locker locker { m_state.caches->lock() };
+        m_discardedModuleObjects.add(placeOfChild(requirer, place), moduleObject);
+    }
+    m_storedReferences.recordAll();
+}
+
+JSObject* Modules::takeDiscardedModuleObject(ModuleID requirer, unsigned place)
+{
+    if (m_discardedModuleObjects.isEmpty()) [[likely]]
+        return nullptr;
+    Locker locker { m_state.caches->lock() };
+    return m_discardedModuleObjects.take(placeOfChild(requirer, place));
+}
+
+// The module object of a mock ends with the mock. Whoever requires the file next is the parent of the next object, which is a child of its own.
+void Modules::discardModuleObjectOfMock(ModuleID file)
+{
+    std::optional<ModuleID> requirerOfData = data(file).kind == ModuleKind::Data ? firstRequirerOf(file) : std::nullopt;
+    if (requirerOfData && m_testFiles.get(requirerOfData->index()))
+        m_testFilesWhoseMockOfDataEnded.set(requirerOfData->index());
+    LoadedModule* loaded = loadedIfExists(file);
+    if (!m_showsWaysBetweenModuleObjects || !loaded || hidesModuleObject(file))
+        return;
+    // The preload's mock stands in the table again in the next test file, with the same module object.
+    if (loaded->preloadMock)
+        return;
+    if (data(file).kind == ModuleKind::CommonJs)
+        return;
+    auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
+    JSObject* moduleObject = moduleObjectIfCreated(file);
+    Vector<uint64_t, 4> recordedRequires;
+    if (auto keys = recordedRequireIndex().byTarget.find(file.index()); keys != recordedRequireIndex().byTarget.end()) {
+        for (uint64_t key : keys->value)
+            recordedRequires.append(key);
+    }
+    std::optional<ModuleID> requirerInFlight;
+    for (uint64_t key : recordedRequires) {
+        constexpr uint64_t isOfStaleRequirer = 1ull << 62;
+        constexpr uint64_t isOfCreatedRequire = 1ull << 63;
+        if (key & (isOfStaleRequirer | isOfCreatedRequire))
+            continue;
+        ModuleID requirer(static_cast<uint32_t>(key >> 32) - 1);
+        // No object is made for the children of a test file that has ended.
+        bool isEndedTestFile = m_isBetweenTestFiles && m_testFiles.get(requirer.index());
+        if (WaysToModule* ways = isEndedTestFile && !moduleObject ? nullptr : waysToIfRecorded(requirer)) {
+            for (unsigned place = ways->numberOfChildrenShown; place < ways->requiredModules.size(); ++place) {
+                if (ways->requiredModules[place] != file || m_discardedModuleObjects.contains(placeOfChild(requirer, place)))
+                    continue;
+                if (!moduleObject) {
+                    moduleObject = loaded->requiredValue ? createModuleObjectFromRequire(file, loaded->requiredValue, ModuleObjectCreator::Require) : nullptr;
+                    RETURN_IF_EXCEPTION(scope, void());
+                    if (!moduleObject)
+                        return;
+                }
+                keepDiscardedModuleObject(requirer, place, moduleObject);
+            }
+        }
+        auto recorded = m_recordedRequires.find(key);
+        if (recorded == m_recordedRequires.end())
+            continue;
+        switch (recorded->value) {
+        case RecordedRequire::Begun:
+        case RecordedRequire::BegunForEvictedModule:
+        case RecordedRequire::BegunFirstESModuleRequire:
+        case RecordedRequire::BegunAgain:
+            requirerInFlight = requirer;
+            recorded->value = data(file).kind == ModuleKind::SourceText ? RecordedRequire::BegunFirstESModuleRequire : RecordedRequire::Begun;
+            break;
+        case RecordedRequire::Returned:
+        case RecordedRequire::ReturnedAndNotListed:
+            m_recordedRequires.remove(recorded);
+            recordedRequireIndex().removeRequire(key);
+            break;
+        }
+    }
+    if (moduleObject && host().didDiscardModuleEvaluation) {
+        host().didDiscardModuleEvaluation(m_instance.globalObject, moduleObject, true);
+        RETURN_IF_EXCEPTION(scope, void());
+    }
+    loaded->moduleObjectFromRequire.set(*this, nullptr);
+    loaded->exportsGivenToObjectMadeByRequire.set(*this, JSValue());
+    loaded->firstUncompiledRequirer.set(*this, nullptr);
+    loaded->hasStaleFirstRequire = true;
+    if (WaysToModule* ways = waysToIfRecorded(file))
+        ways->firstRequirer = requirerInFlight;
+}
+
 void Modules::clearNewChildren(ModuleID module)
 {
-    if (WaysToModule* ways = waysToIfRecorded(module))
-        ways->numberOfChildrenShown = ways->requiredModules.size();
+    if (WaysToModule* ways = waysToIfRecorded(module)) {
+        while (ways->numberOfChildrenShown < ways->requiredModules.size())
+            takeDiscardedModuleObject(module, ways->numberOfChildrenShown++);
+    }
 }
 
 JSValue Modules::requireSpecifier(JSValue specifier, ModuleID referrer, NamedByBuild namedByBuild, JSObject* staleRequirerObject)
@@ -6607,6 +6983,8 @@ void Modules::clearRejectedFirstRequire(ModuleID required)
         return;
     }
     forgetFirstRequirerOf(required);
+    if (loaded)
+        loaded->firstUncompiledRequirer.set(*this, nullptr);
     m_recordedRequireIndex = nullptr;
     m_firstRequires.removeAllMatching([&](const FirstRequire& first) {
         return first.requirer == *requirer && first.required == required;

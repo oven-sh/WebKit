@@ -1939,8 +1939,12 @@ void Walker::checkProofsOfWhatIsStoredBy(const Draft& draft)
     case Opcode::PutSlotOrAdd:
     case Opcode::GetSlotOrUndefined:
     case Opcode::GetDeferredClosureSlotOrUndefined:
-        if (draft.level() == KnowledgeLevel::Proven && m_numberOfLoopsThatMayBeLeft >= m_openLoops.size())
-            checkFactsRememberedOfCell(draft.objectOperand(), origin, factsThatSlotOperationLeansOn(*this, draft));
+        if (draft.level() == KnowledgeLevel::Proven && m_numberOfLoopsThatMayBeLeft >= m_openLoops.size()) {
+            OptionSet<CellFact> leanedOn = factsThatSlotOperationLeansOn(*this, draft);
+            if (draft.undefinedTakesSlowPath)
+                leanedOn.remove(CellFact::HasLayoutPrototype);
+            checkFactsRememberedOfCell(draft.objectOperand(), origin, leanedOn);
+        }
         if (isUnreachable() || (draft.level() == KnowledgeLevel::Proven && (draft.opcode != Opcode::PutSlotOrAdd || draft.isDefinition())))
             return;
         if ((draft.opcode == Opcode::GetSlotOrUndefined || draft.opcode == Opcode::PutSlotOrAdd) && !m_isBuildingInPlace && m_numberOfLoopsThatMayBeLeft >= m_openLoops.size())
@@ -4766,6 +4770,7 @@ Reference Walker::build(Draft&& draft, const Effects* foundByCaller)
     bool isIgnoredArrayStore = false;
     bool endsNoGuard = false;
     bool isFirstStep = false;
+    std::optional<UndoableStore> undoableStoreOfSlot;
     if (!hasNoEffects) {
         switch (draft.opcode) {
         case Opcode::PutSlot:
@@ -4841,7 +4846,8 @@ Reference Walker::build(Draft&& draft, const Effects* foundByCaller)
             if (Reference held = std::exchange(m_valueBeforePendingStore, Reference()); held && !effects.mayRunOtherCode() && !effects.writes.containsAny(irreversibleHeaps)) {
                 UndoableStore store { 0, draft.objectOperand(), held, draft.key(), draft.receivers(), draft.mode() };
                 store.isIntoIterationObject = isAllocatedInRestartableIteration(draft.objectOperand());
-                recordPendingUndoableStore(store);
+                store.previous = m_state.newestUndoableStore();
+                undoableStoreOfSlot = store;
             }
         }
         if (effects.mayCollect && !m_isLeadingHandlerEdge && !(steps & Step::isCatch) && isUnderHandler())
@@ -5002,6 +5008,8 @@ Reference Walker::build(Draft&& draft, const Effects* foundByCaller)
         return { };
     }
 
+    if (undoableStoreOfSlot) [[unlikely]]
+        recordPendingUndoableStoreBehind(*undoableStoreOfSlot);
     if (!hasNoEffects)
         endWhatOperationWrites(*this, draft, effects);
     if (effects.mayThrow && !m_isLeadingHandlerEdge && has(Mechanism::Handlers) && numberOfFramesUpToHandlerInForce())
@@ -8398,6 +8406,13 @@ void Walker::noteGuardOfStoresAskedInTries(const MemberConditionRecord& conditio
     m_trialVisits.last().guardsOfStoresAsked.append(condition);
 }
 
+void Walker::noteReadGuardInTrialIterations(const MemberConditionRecord& condition)
+{
+    std::optional<uint32_t> loop = innermostOpenLoop();
+    if (!loop || executesOnEveryIteration(*loop, currentHoistPoint()))
+        noteGuardOfStoresAskedInTries(condition);
+}
+
 void Walker::noteBirthInTries(LayoutID classLayout)
 {
     if (!m_trialVisits.isEmpty() && !m_trialVisits.last().classesOfBirths.contains(classLayout))
@@ -9031,9 +9046,14 @@ bool Walker::takesWhatRowOfInputOperandCannotGive(const Draft& draft) const
             if (known.isInteger() && known.integers.minimum == known.integers.maximum && static_cast<int32_t>(known.integers.minimum) == m_code.at(judged).integer())
                 continue;
         }
-        bool isNumberSpelledByKey = givenByRow == TypeTable::string && m_types.isSubset(recorded, TypeTable::number) && written.opcode() == Opcode::ElemGet && operandWritten == written.propertyOperand();
-        if (isNumberSpelledByKey)
-            continue;
+        static constexpr OpcodeSet accessesByKey { Opcode::ElemGet, Opcode::ElemSet, Opcode::ElemHas };
+        static_assert(OperandIndex::ElemGet::property == OperandIndex::ElemSet::property && OperandIndex::ElemGet::property == OperandIndex::ElemHas::property);
+        if ((givenByRow == TypeTable::string || maker == Opcode::ToPropertyKey) && accessesByKey.contains(written.opcode()) && operandIndex == OperandIndex::ElemGet::property && m_code.isConstant(judged) && m_code.at(judged).opcode == Opcode::Integer) {
+            Reference name = nameBehindStandIn(m_frames.size() - 1, operandWritten, referenceBoundTo(operandWritten));
+            Vector<char16_t> buffer;
+            if (name && name.isConstant() && m_code.at(name.id()).opcode == Opcode::String && m_types.viewOf(m_code.at(name.id()).string(), buffer) == String::number(static_cast<double>(m_code.at(judged).integer())))
+                continue;
+        }
         dataLogLn("AOT: f", currentFunction().index(), " v", draft.inputValueGiven.index(), ": ", nameOf(draft.opcode), " takes ", TypeInText { m_types, recorded }, " as operand ", operandIndex, ", which the input makes by ", nameOf(maker), ": its row gives ", TypeInText { m_types, givenByRow });
         return true;
     }
@@ -9482,9 +9502,9 @@ void Walker::askClassAgainForChainAbovePrototype(Reference classObject, Function
 void Walker::askObjectAgainWhereStateHasAnswered(const BodyValue& read, PropertyKeyID key)
 {
     Reference object = referenceOf(read.objectOperand());
-    Reference answered = referenceOf(read.id());
+    Reference answered = m_answerThatStateGave ? m_answerThatStateGave : referenceOf(read.id());
     TypeID type = answered && answered.isRecord() ? typeOf(answered) : TypeID();
-    if (!object || !object.isRecord() || !type || !m_types.at(type).isJavaScriptValue() || (m_types.at(type).primitives & Primitive::Absent) || program().at(key).kind == PropertyKeyKind::PrivateName)
+    if (!object || !object.isRecord() || !type || !m_types.at(type).isJavaScriptValue() || (!m_answerThatStateGave && (m_types.at(type).primitives & Primitive::Absent)) || program().at(key).kind == PropertyKeyKind::PrivateName)
         return;
     auto isCellOfBuiltin = [&](Reference reference) {
         const Operation* record = &m_code.at(reference.id());
@@ -9851,6 +9871,7 @@ ALWAYS_INLINE void Walker::walkMaterializedOperation(const BodyValue& value, uin
         RecordCounts before = recordCounts();
         if (isAnsweredByBuilder)
             before.values = UINT32_MAX;
+        SetForScope answerThatStateGave(m_answerThatStateGave, Reference());
         if (!hasBoundOperation && walkThroughChain(value))
             return;
         if (checkWalkedOperation(value, before, isAnsweredByBuilder))
