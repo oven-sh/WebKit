@@ -5006,7 +5006,7 @@ bool Walker::buildLoopForEachMember(BlockID inputHead, const LoopPreview& previe
         SetForScope rowOfCopy(m_rowOfCopyFoundUnderKey, rowOfStart);
         if (start.proof && members[0].readOfRowInLoop)
             noteRowReadInFrontOfLoop(*this, index.value(members[0].readOfRowInLoop), start.proof);
-        bool hoistsField = start.proof && members[0].readOfRowInLoop && operandsOfRow.holderField && operandsOfRow.fieldHolder && operandsOfRow.holder;
+        bool hoistsField = start.proof && members[0].readOfRowInLoop && operandsOfRow.holderField && operandsOfRow.fieldHolder && operandsOfRow.holder && operandsOfRow.body == &index && operandsOfRow.frameIndex == frameIndex;
         SetForScope hasHoistedHolder(m_hasHoistedFields, m_hasHoistedFields || hoistsField);
         if (hoistsField)
             noteHoistedUnknownField(*this, index.value(operandsOfRow.holderField).key(), operandsOfRow.fieldHolder, operandsOfRow.holder);
