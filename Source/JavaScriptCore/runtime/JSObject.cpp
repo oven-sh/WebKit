@@ -3904,6 +3904,8 @@ bool JSObject::putByIndexBeyondVectorLengthWithArrayStorage(JSGlobalObject* glob
 
 bool JSObject::tryConvertArrayStorageToContiguous(VM& vm)
 {
+    if (vm.heap.objectSpace().isMarking())
+        return false;
     Structure* structure = this->structure();
     if (structure->indexingType() != ArrayWithArrayStorage || structure->outOfLineCapacity() || structure->hasImmutableProperties() || !structure->isStructureExtensible() || needsSlowPutIndexing())
         return false;
@@ -3935,6 +3937,8 @@ bool JSObject::tryConvertArrayStorageToContiguous(VM& vm)
 
     DeferredStructureTransitionWatchpointFire deferred(vm, structure);
     Structure* newStructure = Structure::nonPropertyTransition(vm, structure, TransitionKind::AllocateContiguous, &deferred);
+    if (vm.heap.objectSpace().isMarking())
+        return false;
     {
         Locker locker { cellLock() };
         nukeStructureAndSetButterfly(vm, structure->id(), newButterfly);

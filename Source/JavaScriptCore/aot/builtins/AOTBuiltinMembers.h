@@ -44,6 +44,7 @@ public:
     BuiltinID findOwnMember(BuiltinID holder) const;
     enum class NamesOpenedForTestRun : bool { MayLieOnHolder, AreAbsent };
     bool isClosedKey(BuiltinID holder, NamesOpenedForTestRun = NamesOpenedForTestRun::MayLieOnHolder) const;
+    bool isClosedKeyOnceTakenForAbsent(BuiltinID holder, NamesOpenedForTestRun, bool& isYetToBeTaken) const;
     bool isLockedLocation(BuiltinID holder) const;
 
 private:

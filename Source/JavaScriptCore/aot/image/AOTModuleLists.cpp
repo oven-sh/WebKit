@@ -838,14 +838,18 @@ static void settleBodyInModuleLists(const TableEncoder& encoder, ModuleID id, Mo
 static void markFacadeInModuleLists(const Typed::Program& program, ModuleID id, ModuleListsOfChunk& lists)
 {
     const Typed::Module& module = program.at(id);
+    ModuleData& record = lists.modules.last();
+    if (module.kind == ModuleKind::CommonJs) {
+        record.wrapsCommonJSModuleOrHasExportsReadOffModuleObject = module.exportsAreReadOffModuleObject;
+        return;
+    }
     if (!Typed::isCommonJSFacade(program, module))
         return;
-    ModuleData& record = lists.modules.last();
     std::span<const ModuleRequestData> requests = lists.requests.span().subspan(record.firstRequest);
     uint32_t file = module.requests[0].target.index();
     if (requests.empty() || !requests.front().isRequire || requests.front().target() != file)
         return;
-    record.wrapsCommonJSModule = true;
+    record.wrapsCommonJSModuleOrHasExportsReadOffModuleObject = true;
     lists.modulesWithFacades.append(file);
 }
 

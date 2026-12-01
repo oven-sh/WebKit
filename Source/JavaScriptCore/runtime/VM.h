@@ -375,7 +375,7 @@ public:
     }
 
     void throwTerminationException();
-    void throwTerminationExceptionIfNeeded();
+    JS_EXPORT_PRIVATE void throwTerminationExceptionIfNeeded();
 
     enum class EntryScopeService : uint8_t {
         // Sticky services i.e. if set, these will never be cleared.

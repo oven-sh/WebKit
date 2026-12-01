@@ -1860,7 +1860,7 @@ void ProgramStatics::willAnalyzeHeap(VM& vm)
         m_structureOfScopesOfClosures = createStructureOfScopesInHeapSnapshots(vm, m_instance.globalObject);
         immortalCells.add(m_structureOfScopesOfClosures);
     }
-    DeferGCForAWhile deferGC(vm);
+    ASSERT(vm.heap.isDeferred());
     Vector<std::pair<JSCell*, JSCell*>>& scopes = m_scopesOfClosures.list;
     scopes.shrink(0);
     {

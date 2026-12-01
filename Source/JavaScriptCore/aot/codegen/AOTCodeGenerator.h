@@ -52,6 +52,7 @@ struct FunctionInputs {
     TypeArena& types;
     const CodeGenerationInputs& program;
     const Code& code;
+    bool mayLeaveBarriersToLaterOnes { true };
 };
 
 struct PinnedValues {
@@ -64,7 +65,7 @@ struct PinnedValues {
     LValue cellCageBase { nullptr };
 };
 
-enum class GenerationResult : uint8_t { Failed, Generated };
+enum class GenerationResult : uint8_t { Failed, Generated, MustNotLeaveBarriers };
 
 inline Machine::Origin machineOriginOf(ValueID id)
 {
@@ -208,13 +209,16 @@ public:
     bool isTrapOfProxy() const { return m_isTrapOfProxy; }
     bool isInRecursion(BlockID block) const { return code().callsItself() && code().at(block).frequency != BlockFrequency::Rare; }
     bool usesLoopForms(BlockID block) const { return (isInLoop(block) || isTrapOfProxy()) && code().at(block).frequency != BlockFrequency::Rare; }
-    bool laterBarrierCovers(ValueID store) const { return code().marksOf(store).contains(SweepMark::LaterBarrierCovers); }
+    bool laterBarrierCovers(ValueID store) const { return m_inputs.mayLeaveBarriersToLaterOnes && code().marksOf(store).contains(SweepMark::LaterBarrierCovers); }
+    void noteThatBarrierIsLeft(ValueID store) { m_storesThatLeftBarriers.set(store.index()); }
+    bool barrierIsLeft(ValueID store) const { return m_storesThatLeftBarriers.get(store.index()); }
     bool barrierIsCountedOn(ValueID store) const { return code().barrierIsCountedOn(store); }
     void noteThatOwnerIsRememberedBehind(ValueID store)
     {
         if (barrierIsCountedOn(store)) [[unlikely]]
             m_storesBehindWhichOwnerIsRemembered.set(store.index());
     }
+    bool mayHaveCollectedBehindBirthOf(ValueID allocation);
     void noteFirstStores(ValueID allocation, std::span<const ValueID> stores)
     {
         for (ValueID store : stores.first(stores.size() - 1))
@@ -1488,6 +1492,9 @@ private:
     bool m_looksBehindEachOperation { false };
     bool m_generatesWatched { false };
     BitVector m_storesBehindWhichOwnerIsRemembered;
+    BitVector m_storesThatLeftBarriers;
+    uint32_t m_numberOfOperationsAskedForCollections { 0 };
+    const Machine::Operation* m_lastPatchThatMayCollect { nullptr };
     BitVector m_storesWithLaterOrderWord;
     Vector<std::pair<ValueID, ValueID>, 2> m_lastFirstStores;
     PinnedValues m_pinned;

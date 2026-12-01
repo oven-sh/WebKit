@@ -90,7 +90,7 @@ struct ModuleData {
     Number24 firstEvaluationRequest;
     uint8_t hasInstalledPositions : 1;
     uint8_t loadedByLoader : 1;
-    uint8_t wrapsCommonJSModule : 1;
+    uint8_t wrapsCommonJSModuleOrHasExportsReadOffModuleObject : 1;
     uint8_t importedByModule : 1;
     uint8_t importedWhileItRunsOrAsNamespace : 1;
     uint8_t wrappedByFacade : 1;
@@ -121,7 +121,13 @@ struct ModuleData {
     bool isLinkedWithEntryPoint() const { return has(Flag::IsLinkedWithEntryPoint); }
     bool evaluatesItself() const { return has(Flag::EvaluatesItself); }
     bool isLoadedByLoader() const { return loadedByLoader; }
-    bool isFacade() const { return wrapsCommonJSModule; }
+    bool isFacade() const
+    {
+        if (!wrapsCommonJSModuleOrHasExportsReadOffModuleObject) [[likely]]
+            return false;
+        return kind != ModuleKind::CommonJs;
+    }
+    bool hasExportsReadOffModuleObject() const { return kind == ModuleKind::CommonJs && wrapsCommonJSModuleOrHasExportsReadOffModuleObject; }
     bool hasFacade() const { return wrappedByFacade; }
     bool mayBeEvicted() const { return !isOfLibrary() && evictableOrRejectsOverride; }
     bool rejectsRequireCacheOverride() const { return isOfLibrary() && evictableOrRejectsOverride; }

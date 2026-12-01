@@ -1181,6 +1181,7 @@ public:
     BlockID currentBlock() const { return m_block; }
     static uint16_t initialPrimitiveOf(const Program&, VariableID);
     uint32_t inlineFrameAtWork() const { return m_frames.last().inlineFrame; }
+    uint32_t inlineFrameOfFirstStep(uint32_t inlineFrame) const;
     bool isInGeneratorConsumer() const { return !m_generatorsWalkedInConsumers.isEmpty(); }
     Origin originOf(const BodyValue& value) const
     {
@@ -1373,6 +1374,7 @@ public:
     Reference addIndexedIteration(IndexedIteration&&);
     struct CopiedCollection {
         uint32_t inlineFrame { 0 };
+        FunctionID function;
         ValueID call;
         BuiltinClassID builtinClass;
         IndexedIteration::Contents contents { IndexedIteration::Contents::Set };
@@ -4543,6 +4545,7 @@ private:
             ValueID isFromZeroUp;
             ValueID isBelow;
             ValueID remainder;
+            Reference boundBuiltInFront;
         };
         Vector<SecondCounterGuard, 1> secondCounterGuards { };
         ValueID secondCounterTest { };

@@ -20,25 +20,42 @@ void JSObject::moveFrozenElementsToSparseMap(VM& vm)
     DeferTerminationForAWhile deferScope(vm);
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
     {
+        DeferGC deferGC(vm);
+        IndexingType frozenType = indexingType();
+        Butterfly* elements = butterfly();
+        unsigned vectorLength = elements->vectorLength();
+        ArrayStorage* storage = constructConvertedArrayStorageWithoutCopyingElements(vm, vectorLength);
+        for (unsigned i = 0; i < vectorLength; ++i) {
+            JSValue value;
+            switch (frozenType) {
+            case ALL_INT32_INDEXING_TYPES:
+            case ALL_CONTIGUOUS_INDEXING_TYPES:
+                value = elements->contiguous().at(this, i).get();
+                break;
+            case ALL_DOUBLE_INDEXING_TYPES: {
+                double number = elements->contiguousDouble().at(this, i);
+                if (number == number)
+                    value = JSValue(JSValue::EncodeAsDouble, number);
+                break;
+            }
+            default:
+                RELEASE_ASSERT_NOT_REACHED();
+            }
+            storage->m_vector[i].setWithoutWriteBarrier(value);
+            if (value)
+                storage->m_numValuesInVector++;
+        }
+
         Structure* frozenStructure = structure();
+        Structure* originalStructure = frozenStructure->previousID();
         DeferredStructureTransitionWatchpointFire deferred(vm, frozenStructure);
         frozenStructure->didTransitionFromThisStructureWithoutFiringWatchpoint();
         frozenStructure->fireStructureTransitionWatchpoint(&deferred);
-        setStructure(vm, frozenStructure->previousID());
-    }
-    convertFromCopyOnWrite(vm, /* additionalLength */ 0);
-    switch (indexingType()) {
-    case ALL_INT32_INDEXING_TYPES:
-        convertInt32ToArrayStorage(vm);
-        break;
-    case ALL_DOUBLE_INDEXING_TYPES:
-        convertDoubleToArrayStorage(vm);
-        break;
-    case ALL_CONTIGUOUS_INDEXING_TYPES:
-        convertContiguousToArrayStorage(vm);
-        break;
-    default:
-        RELEASE_ASSERT_NOT_REACHED();
+        DeferredStructureTransitionWatchpointFire deferredForOriginal(vm, originalStructure);
+        Structure* newStructure = Structure::nonPropertyTransition(vm, originalStructure, suggestedArrayStorageTransition(), &deferredForOriginal);
+        WTF::storeStoreFence();
+        nukeStructureAndSetButterfly(vm, frozenStructure->id(), storage->butterfly());
+        setStructure(vm, newStructure);
     }
     objectConstructorFreeze(realm(), this);
     scope.releaseAssertNoException();

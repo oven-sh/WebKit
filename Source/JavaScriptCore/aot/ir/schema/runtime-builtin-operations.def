@@ -15,8 +15,12 @@ runtime ArrayAtGeneric : EncodedJSValue (JSCell* array, EncodedJSValue position)
 runtime ArrayConcatGeneric : EncodedJSValue (JSCell* array, EncodedJSValue value) ; unknownCode
 runtime ArrayPopGeneric, ArrayShiftGeneric, MapClearGeneric, SetClearGeneric : EncodedJSValue (JSCell* receiver) ; unknownCode
 runtime ArrayUnshiftGeneric : EncodedJSValue (JSCell* array, EncodedJSValue item) ; unknownCode
+runtime ArrayUnshiftTwo : EncodedJSValue (JSCell* array, EncodedJSValue first, EncodedJSValue second) ; unknownCode
+runtime ArrayUnshiftThree : EncodedJSValue (JSCell* array, EncodedJSValue first, EncodedJSValue second, EncodedJSValue third) ; unknownCode
+runtime ArrayUnshiftFour : EncodedJSValue (JSCell* array, EncodedJSValue first, EncodedJSValue second, EncodedJSValue third, EncodedJSValue fourth) ; unknownCode
 runtime ArraySpliceGeneric : EncodedJSValue (JSCell* array, EncodedJSValue start, EncodedJSValue deleteCount) ; unknownCode
 runtime ArraySpliceItemGeneric : EncodedJSValue (JSCell* array, EncodedJSValue start, EncodedJSValue deleteCount, EncodedJSValue item) ; unknownCode
+runtime ArraySpliceTwoItemsGeneric : EncodedJSValue (JSCell* array, EncodedJSValue start, EncodedJSValue deleteCount, EncodedJSValue first, EncodedJSValue second) ; unknownCode
 runtime ArrayOfLengthOrElement : JSCell* (EncodedJSValue lengthOrElement) ; reads(all) writes(AllocatorState, RuntimeState) throws collects
 runtime NumberOfAnyValue : EncodedJSValue (EncodedJSValue value) ; unknownCode
 runtime StringOfAnyValue : EncodedJSValue (EncodedJSValue value) ; unknownCode
