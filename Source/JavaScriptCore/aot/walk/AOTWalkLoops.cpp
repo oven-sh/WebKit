@@ -726,8 +726,7 @@ bool Walker::hasOpenTrialVisit(size_t frameIndex, BlockID inputHead) const
 #define FOR_EACH_FIELD_OF_FRAME_IN_TRY_THAT_STANDING_BESIDE_PLAIN_WALK_LEAVES(macro) \
     macro(returnDominator) macro(exitDominator) macro(walkedUpTo) macro(endOfStretch) macro(numberOfStretchesBeingWalked) macro(currentBlockEndCount) macro(placeTakenByEndOfBlockAskedLast) \
     macro(numberOfFramesUpToHandlerBelow) macro(firstOperationToWalk) macro(hasPassedByWhatFeedsThrow) macro(beginOfStretch) macro(firstAccessorDefinedByNext) macro(lastAccessorDefinedByNext) macro(loopsBeingVersioned) macro(fullyUnrolledHeader) \
-    macro(turnsOfForIn) macro(valuesListedForTurnsWrittenOut) macro(stepWhosePositionEdgesBring) macro(placeOfForInWhosePositionEdgesBring) \
-    macro(whereCopyLeavesForCall) macro(generatorMadeAgain) macro(whereHeadEnds)
+    macro(turnsOfForIn) macro(valuesListedForTurnsWrittenOut) macro(stepWhosePositionEdgesBring) macro(placeOfForInWhosePositionEdgesBring)
 
 #define FOR_EACH_FIELD_OF_FRAME_IN_TRY_THAT_STANDING_BESIDE_PLAIN_WALK_LEAVES_AS_LONG_AS_IT_LEAVES_VALUES_BUILT_TWICE(macro) \
     macro(blocksBeingTailDuplicated)
@@ -739,7 +738,8 @@ bool Walker::hasOpenTrialVisit(size_t frameIndex, BlockID inputHead) const
 #define FOR_EACH_FIELD_OF_FRAME_THAT_LOGS_PUT_BACK(macro) \
     macro(references) macro(expectations) macro(blocks) macro(statesOfHandlers) macro(placesOfStatesOfHandlers) macro(placesOfOpenLoops) \
     macro(narrowerNames) macro(placesOfNarrowerNames) macro(findsNarrowerNamesByReference) macro(narrowerNamesInTables) macro(firstNarrowerNamesInTables) macro(listInTables) \
-    macro(duplicatedValues) macro(booleansOfUnit) macro(returnsOfCopy)
+    macro(duplicatedValues) macro(booleansOfUnit) macro(returnsOfCopy) \
+    macro(whereCopyLeavesForCall) macro(generatorMadeAgain) macro(whereHeadEnds)
 
 #define FOR_EACH_FIELD_OF_FRAME_SET_WHERE_FRAME_IS_LAID(macro) \
     macro(function) macro(body) macro(index) macro(variablesStoredFirst) macro(loopDepthAtCall) macro(isInCallbackCopy) macro(numberOfValuesBuiltBefore) macro(typeExpectedOfAnswer) macro(answerIsDeclared) macro(useOfAnswerAsKey) \
@@ -938,7 +938,13 @@ struct Walker::SnapshotForTry {
         }
     };
     Vector<ConsumerOfOpenGenerator> consumersOfOpenGenerators;
-    Vector<size_t, 8> numbersOfReturnsOfCopies;
+    struct WaysOutOfCopy {
+        size_t numberOfReturns { 0 };
+        BlockID whereCopyLeavesForCall;
+        Reference generatorMadeAgain;
+        BlockID whereHeadEnds;
+    };
+    Vector<WaysOutOfCopy, 8> waysOutOfCopies;
     std::unique_ptr<Walker::Frame::DuplicatedValues> duplicatedValues;
     decltype(Walker::Frame::booleansOfUnit) booleansOfUnit;
 #define DECLARE_FIELD_OF_FRAME(name) decltype(Walker::Frame::name) name;
@@ -1057,8 +1063,10 @@ struct Walker::SnapshotForTry {
             if (consumer + 1 < numberOfFrames && !consumersOfOpenGenerators.containsIf([&](const ConsumerOfOpenGenerator& taken) { return taken.frameIndex == consumer; }))
                 consumersOfOpenGenerators.append(ConsumerOfOpenGenerator(walker.m_frames[consumer], consumer));
         }
-        for (size_t frameIndex = 0; frameIndex < numberOfFrames; ++frameIndex)
-            numbersOfReturnsOfCopies.append(walker.m_frames[frameIndex].returnsOfCopy ? walker.m_frames[frameIndex].returnsOfCopy->size() : 0);
+        for (size_t frameIndex = 0; frameIndex < numberOfFrames; ++frameIndex) {
+            const Frame& frame = walker.m_frames[frameIndex];
+            waysOutOfCopies.append({ frame.returnsOfCopy ? frame.returnsOfCopy->size() : 0, frame.whereCopyLeavesForCall, frame.generatorMadeAgain, frame.whereHeadEnds });
+        }
         Vector<BlockID, 16> blocksThatAreOpen;
         auto addOpenBlock = [&](BlockID block) {
             if (block)
@@ -1183,9 +1191,14 @@ struct Walker::SnapshotForTry {
         onTop.placesOfNarrowerNames.shrink(numberOfPlacesOfNarrowerNames);
         for (const ConsumerOfOpenGenerator& consumer : consumersOfOpenGenerators)
             consumer.putBack(walker.m_frames[consumer.frameIndex]);
-        for (size_t frameIndex = 0; frameIndex < numbersOfReturnsOfCopies.size(); ++frameIndex) {
-            if (walker.m_frames[frameIndex].returnsOfCopy)
-                walker.m_frames[frameIndex].returnsOfCopy->shrink(numbersOfReturnsOfCopies[frameIndex]);
+        for (size_t frameIndex = 0; frameIndex < waysOutOfCopies.size(); ++frameIndex) {
+            Frame& frame = walker.m_frames[frameIndex];
+            const WaysOutOfCopy& ways = waysOutOfCopies[frameIndex];
+            if (frame.returnsOfCopy)
+                frame.returnsOfCopy->shrink(ways.numberOfReturns);
+            frame.whereCopyLeavesForCall = ways.whereCopyLeavesForCall;
+            frame.generatorMadeAgain = ways.generatorMadeAgain;
+            frame.whereHeadEnds = ways.whereHeadEnds;
         }
         walker.m_reports.shrink(numberOfReports);
         walker.m_narrowedTypedLast = { };
