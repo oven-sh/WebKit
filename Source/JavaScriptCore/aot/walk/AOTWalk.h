@@ -1373,6 +1373,7 @@ public:
     Reference addIndexedIteration(IndexedIteration&&);
     struct CopiedCollection {
         uint32_t inlineFrame { 0 };
+        FunctionID function;
         ValueID call;
         BuiltinClassID builtinClass;
         IndexedIteration::Contents contents { IndexedIteration::Contents::Set };
