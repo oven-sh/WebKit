@@ -3770,6 +3770,9 @@ bool Walker::runTrialVisits(BlockID inputHead, std::span<const Reference> enteri
         if (m_unswitchCollectors.last().otherClass.others && hasTypedVersion && !m_hasFailed && !m_numberOfTryWhoseWalkIsCutShort && !m_loopSummaries[place].isOtherClassRejected)
             buildUnswitchedVersion(trialVisit, UnswitchedFor::OtherClass);
     };
+    // The row may stem from an earlier visit.
+    if (!m_loopSummaries[place].effects.mayRunOtherCode() || !steppedInFrontOfLoop.asTheyEntered.isEmpty())
+        m_loopSummaries[place].typesAtReentry.clear();
     if (!m_loopSummaries[place].typesAtReentry.isEmpty()) {
         if (visitFromReentry() || m_numberOfTryWhoseWalkIsCutShort)
             return true;
