@@ -13,6 +13,7 @@
 #include <bit>
 #include <optional>
 #include <wtf/FixedVector.h>
+#include <wtf/HashMap.h>
 #include <wtf/Noncopyable.h>
 #include <wtf/TZoneMalloc.h>
 
@@ -67,6 +68,9 @@ public:
     ALWAYS_INLINE const Entry* find(const void* returnAddress) const;
     const Entry* resolve(const Image&, const void* returnAddress);
     std::optional<SourcePosition> positionOf(const Image&, CompiledFunctionID, CallSiteIndex);
+    ModuleID sourceOfModuleBody(const Image&, CompiledFunctionID, CallSiteIndex);
+    using SourcesOfModuleBodies = HashMap<uint64_t, ModuleID, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>>;
+    SourcesOfModuleBodies& sourcesOfModuleBodies() { return m_sourcesOfModuleBodies; }
     InlineFrameReader& inlineFrames() { return m_inlineFrames; }
 
     struct ConstructorFrames {
@@ -112,6 +116,7 @@ private:
     DecodedInlineFrames m_decodedInlineFrames;
     InlineFrameReader m_inlineFrames { m_decodedInlineFrames };
     std::array<Position, numberOfPositions> m_positions;
+    SourcesOfModuleBodies m_sourcesOfModuleBodies;
     std::array<ConstructorFrames, numberOfConstructorFrames> m_constructorFrames;
 };
 static_assert(std::has_single_bit(CallSiteCache::numberOfConstructorFrames));

@@ -1100,6 +1100,7 @@ void VMState::attachImage(VM& vm)
         counts = makeUnique<RuntimeCounts>(vm);
     runtimeTable = makeUnique<RuntimeTable>(vm);
     callSiteCache = makeUnique<CallSiteCache>();
+    caches->add(CacheKind::ClearedEachCollection, "sources of module bodies"_s, callSiteCache->sourcesOfModuleBodies());
     propertyCaches = makeUnique<VMPropertyCaches>(vm);
 #if OS(LINUX) && ENABLE(AOT_GUARDED_PAGES)
     didMapPropertyCachesOfThread();

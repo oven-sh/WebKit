@@ -772,6 +772,25 @@ void ModuleEvaluationPlanner::findWhereEvaluationsStart()
                 isAskedForByHost.quickSet(index);
         }
     }
+    auto noteFilesWhoseExportsAreTakenAnew = [&](uint32_t index) {
+        if (modules[index].kind != ModuleKind::SourceText)
+            return;
+        for (const ModuleRequest& request : modules[index].requests) {
+            if (request.kind == ModuleRequestKind::Import && request.phase != ImportPhase::Defer && has(request.target.index(), IsFacade))
+                isStart.quickSet(program.at(request.target).requests[0].target.index());
+        }
+    };
+    for (const FoundModuleSite& site : sites) {
+        FoundModuleSiteKind kind = kindInPlanOf(site);
+        uint32_t target = site.target.index();
+        bool isCalled = (kind == FoundModuleSiteKind::Bare || kind == FoundModuleSiteKind::Late) && isCalledWhereRequired.quickGet(target) && !resumesLoadOnThrow.quickGet(target);
+        if (kind != FoundModuleSiteKind::Named && kind != FoundModuleSiteKind::Record && !isCalled)
+            noteFilesWhoseExportsAreTakenAnew(target);
+    }
+    if (unseenCodeMayLoadModules(facts)) {
+        for (size_t index : isAskedForByHost)
+            noteFilesWhoseExportsAreTakenAnew(static_cast<uint32_t>(index));
+    }
     isAskedOfLoader.merge(isAskedForByHost);
     Vector<uint32_t, 16> reachedByRequire;
     for (size_t index : isAskedOfLoader)
