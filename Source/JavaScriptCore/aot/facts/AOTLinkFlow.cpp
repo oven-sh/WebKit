@@ -9610,6 +9610,8 @@ void LinkFlow::takeAsContents(SiteID member, SlotOfContents slot, FlowNodeID nod
 
 void LinkFlow::unite(SiteID one, SiteID other)
 {
+    if (hasEscaped(one) != hasEscaped(other))
+        escape(hasEscaped(one) ? other : one);
     bool oneWasAlone = m_familiesOfSites.isAlone(one.index());
     bool otherWasAlone = m_familiesOfSites.isAlone(other.index());
     UnitedFamilies::Union united = m_familiesOfSites.unite(one.index(), other.index());
@@ -9723,12 +9725,15 @@ void LinkFlow::escape(SiteID member)
     site.isToldToEscape = true;
     if (std::exchange(site.hasEscaped, true))
         return;
-    const Vector<ContentsOfSite>& listed = contentsListedOf(family);
-    for (uint32_t index = site.newestContents; index != UINT32_MAX;) {
-        ContentsOfSite held = listed[index];
-        index = held.next;
-        openContents(family, held.slot, held.node);
-    }
+    // Which node the family lists for a slot hangs on the order of its unions, so the nodes of every member are opened.
+    m_familiesOfSites.forEachMemberOfFamilyOf(family, [&](uint32_t holder) {
+        const Vector<ContentsOfSite>& listed = contentsListedOf(holder);
+        for (uint32_t index = m_sites[holder].newestContents; index != UINT32_MAX;) {
+            ContentsOfSite held = listed[index];
+            index = held.next;
+            openContents(family, held.slot, held.node);
+        }
+    });
 }
 
 uint32_t LinkFlow::familyOfLostFunctions(const LinkType& callee) const
