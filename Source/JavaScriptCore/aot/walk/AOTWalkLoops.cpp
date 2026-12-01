@@ -4451,7 +4451,7 @@ bool Walker::runTrialVisits(BlockID inputHead, std::span<const Reference> enteri
                 learned.typesOfParameters.shrink(0);
                 learned.typesOfParameters.appendVector(summary.types);
                 bool leavesURLUnmade = keptByStrings() && notesOfStrings(*this).urlsThatAreNeverMade.containsIf([&](const NotesOfStrings::URLThatIsNeverMade& url) {
-                    return url.inlineFrame == m_frames[frameIndex].inlineFrame && url.made.index() >= learned.firstValue && url.made.index() - learned.firstValue < learned.typesOfValues.size();
+                    return url.inlineFrame == inlineFrameOfFirstStep(m_frames[frameIndex].inlineFrame) && url.made.index() >= learned.firstValue && url.made.index() - learned.firstValue < learned.typesOfValues.size();
                 });
                 bool keepsPlainWalk = !exitsChainAtGenericLoop(frameIndex) && m_frontOfLoopLeftOpen.block && trialVisit.stateInFront && trialVisit.freshObjectsKept.isEmpty() && trialVisit.secondCounters.isEmpty() && m_genericVersionWouldSpeculate && !leavesURLUnmade && (m_versionedLoopNestCount == nestCountBeforeVisit || !m_versionedLoops.containsIf([&](const VersionedLoop& versionedLoop) { return versionedLoop.frameIndex != frameIndex || versionedLoop.inputHead != inputHead; }))
                     && !isSharedGenericVersionPending && !hasStringsInBuilders() && !walkBeganTexts && steppedInFrontOfLoop.asTheyEntered.isEmpty() && !handlersOutsideLoopReadItsValues(inputHead)

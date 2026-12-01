@@ -454,8 +454,9 @@ static MentionInStringURLs mentionInStringURLs(const URLThatIsNeverMade& url, Va
 
 static const URLThatIsNeverMade* findURLThatIsNeverMadeByMention(Walker& walker, ValueID mentioned)
 {
+    uint32_t inlineFrame = walker.inlineFrameOfFirstStep(walker.originOfOperation().inlineFrame);
     for (const URLThatIsNeverMade& url : notesOfStrings(walker).urlsThatAreNeverMade) {
-        if (url.inlineFrame != walker.originOfOperation().inlineFrame || mentionInStringURLs(url, mentioned) == MentionInStringURLs::None)
+        if (url.inlineFrame != inlineFrame || mentionInStringURLs(url, mentioned) == MentionInStringURLs::None)
             continue;
         Reference bound = walker.referenceBoundTo(url.made);
         if (bound == url.object)
@@ -699,7 +700,7 @@ static bool buildURLThatIsNeverMade(Walker& walker, const CallByOneRow& call, Re
         return true;
 
     Reference nothing = walker.constant(PrimitiveKnownToFolding::undefined());
-    url.inlineFrame = walker.originOfOperation().inlineFrame;
+    url.inlineFrame = walker.inlineFrameOfFirstStep(walker.originOfOperation().inlineFrame);
     url.made = made;
     url.typeOfObject = typeOfObject;
     Vector<Walker::JoinArm, 2> arms;

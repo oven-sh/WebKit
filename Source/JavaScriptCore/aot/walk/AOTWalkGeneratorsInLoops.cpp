@@ -3516,6 +3516,17 @@ void Walker::chooseInlineFrameOfStep(bool isPastInitialYield)
         m_origin.inlineFrame = frame.inlineFrame = walked.inlineFramesOfSteps[walked.countsSteps && step != 0u ? 1 : *step];
 }
 
+uint32_t Walker::inlineFrameOfFirstStep(uint32_t inlineFrame) const
+{
+    for (const GeneratorWalkedInConsumer& walked : m_generatorsWalkedInConsumers) {
+        if (walked.inlineFrameOfCall && inlineFrame == walked.inlineFrameOfCall)
+            return walked.inlineFrameOfStep;
+        if (walked.inlineFramesOfSteps.contains(inlineFrame))
+            return walked.inlineFramesOfSteps[0];
+    }
+    return inlineFrame;
+}
+
 Reference Walker::walkBetweenStepsInRow(std::span<const ValueID> steps, uint32_t step, Reference value, bool isDone)
 {
     const BodyIndex& index = currentBodyIndex();

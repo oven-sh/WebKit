@@ -1181,6 +1181,7 @@ public:
     BlockID currentBlock() const { return m_block; }
     static uint16_t initialPrimitiveOf(const Program&, VariableID);
     uint32_t inlineFrameAtWork() const { return m_frames.last().inlineFrame; }
+    uint32_t inlineFrameOfFirstStep(uint32_t inlineFrame) const;
     bool isInGeneratorConsumer() const { return !m_generatorsWalkedInConsumers.isEmpty(); }
     Origin originOf(const BodyValue& value) const
     {
