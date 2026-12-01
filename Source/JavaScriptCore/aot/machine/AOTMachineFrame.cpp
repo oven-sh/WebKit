@@ -217,6 +217,61 @@ static bool readPatchBehindLateSetup(const PatchOperation* patch, WaysBehindLate
     return countsOnStackCheck;
 }
 
+enum class BarriersOnWayBack : uint8_t { NotSeen, MayBeOwed, AreSettled };
+
+static BarriersOnWayBack readBarriersOf(const Liveness& liveness, const Operation* operation)
+{
+    if (operation->opcode() == Patch) {
+        const PatchOperation* patch = operation->as<PatchOperation>();
+        if (patch->onlyKeepsChildrenAlive)
+            return BarriersOnWayBack::NotSeen;
+        if (patch->effects.mayCollect || patch->entersCompiledCode())
+            return BarriersOnWayBack::AreSettled;
+        return patch->effects.writes.isEmpty() ? BarriersOnWayBack::NotSeen : BarriersOnWayBack::MayBeOwed;
+    }
+    return isStore(operation->opcode()) || liveness.worksInMemory(operation) ? BarriersOnWayBack::MayBeOwed : BarriersOnWayBack::NotSeen;
+}
+
+static bool mayOweBarrierAtHeadOf(Procedure& proc, const Block* head)
+{
+    const Order& order = proc.order();
+    const Liveness& liveness = proc.liveness();
+    BitSpan isReached = BitSpan::create(proc.arena(), proc.numberOfBlocks());
+    ArenaVector<const Block*> blocksToVisit;
+    auto reachPredecessorsOf = [&](const Block* block) {
+        for (const Block* predecessor : order.of(block).predecessors) {
+            if (isReached.get(predecessor->index()))
+                continue;
+            isReached.set(predecessor->index());
+            blocksToVisit.append(proc.arena(), predecessor);
+        }
+    };
+
+    if (head->isLandingPad())
+        return true;
+    reachPredecessorsOf(head);
+    while (!blocksToVisit.isEmpty()) {
+        const Block* block = blocksToVisit.takeLast();
+        BarriersOnWayBack barriers = BarriersOnWayBack::NotSeen;
+        for (size_t index = block->size(); index-- && barriers == BarriersOnWayBack::NotSeen;) {
+            if (const Operation* operation = block->operations()[index]; liveness.standsInItsBlock(operation))
+                barriers = readBarriersOf(liveness, operation);
+        }
+        for (const Operation* sunk : liveness.sunkInto(block)) {
+            if (barriers == BarriersOnWayBack::NotSeen)
+                barriers = readBarriersOf(liveness, sunk);
+        }
+        if (barriers == BarriersOnWayBack::MayBeOwed)
+            return true;
+        if (barriers == BarriersOnWayBack::AreSettled || block->isEntry())
+            continue;
+        if (block->isLandingPad())
+            return true;
+        reachPredecessorsOf(block);
+    }
+    return false;
+}
+
 // Decides for the head of each rare region whether its setup tests the stack.
 // Returns the heads that go without the check, or nothing if the frame has to be set up at the entry of the function.
 static std::optional<BitSpan> findSetupsThatMustNotStopFunction(Procedure& proc, const Frame& frame)
@@ -261,7 +316,7 @@ static std::optional<BitSpan> findSetupsThatMustNotStopFunction(Procedure& proc,
         }
 
         if (ways.reachCallThatCountsOnStackCheck) {
-            if (ways.passCallThatOnlyWrites)
+            if (ways.passCallThatOnlyWrites && mayOweBarrierAtHeadOf(proc, head))
                 return std::nullopt;
             continue;
         }
