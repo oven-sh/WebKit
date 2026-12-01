@@ -5169,6 +5169,25 @@ void CallInLinkCalls::applyParameter(RowCall& call, const BuiltinParameter& para
         return;
     throwAnything();
     if (uses.contains(OperandUse::AppliesTransitively) && !looksNoFurtherThanContents) {
+        if (questions.readOwnValues && !questions.areAskedByFormatter && !questions.onlyBoxedPrimitivesAreConverted) {
+            forEachType(values, [&](const LinkType& type, const Source* source) {
+                if (type.functions != LinkType::Functions::Closure)
+                    return;
+                LayoutID classLayout = m_flow.isPlainClosureOrConstructorFunction(type.function) ? LayoutID() : m_program.at(type.function).constructedClass;
+                FlowNodeID found = classLayout ? m_flow.foundOnClassObjectsFrom(classLayout) : m_flow.foundOnClosuresOf(type.function);
+                FunctionID holder = classLayout ? m_program.at(m_flow.rootsOfClassRows()[classLayout.index()]).constructor : type.function;
+                Vector<FlowNodeID, 8> statics;
+                bool namesAreListed = holder && (!classLayout || m_flow.appendStaticValuesFrom(classLayout, statics));
+                if (!namesAreListed || !watch(found, beyond(source)) || !heldAt(found).isNever())
+                    escape(closuresForLinkCalls(type.function), nullptr);
+                if (!namesAreListed)
+                    return;
+                Values held;
+                for (FlowNodeID node : statics)
+                    held.sources.append(Source { node, notObservedForLinkCalls, { } });
+                inspect(held, questions);
+            });
+        }
         if (!isMapOfAccessorsAsWritten(values))
             inspect(values, questions);
         return;

@@ -6702,6 +6702,23 @@ FlowNodeID LinkFlow::joinedNamesOnClosuresOf(FunctionID function)
     return joined;
 }
 
+bool LinkFlow::appendStaticValuesFrom(LayoutID classLayout, Vector<FlowNodeID, 8>& nodes) const
+{
+    if (staticNamesMayBeIncompleteBesideConstructorFunctions(classLayout))
+        return false;
+    for (RowOfBasesInLinkFlow row(program, classLayout); row.current(); row.advance()) {
+        for (const StaticField& field : program.at(row.current()).staticFields)
+            nodes.append(variable(field.variable));
+        for (const MemberOfClass& held : membersOf(row.current(), ClassSide::Static)) {
+            if (held.kind == MethodKind::Method)
+                nodes.append(member(row.current(), ClassSide::Static, held.index));
+            else if (!held.key || nameClassOf(held.key) == NameClass::Length || mayBeElementKey(nameClassOf(held.key)))
+                return false;
+        }
+    }
+    return true;
+}
+
 void LinkFlow::letLeaveWithClassObject(LayoutID classLayout, FlowNodeID node)
 {
     LockerOfWhatIsShared lockerOfWhatIsShared(*this);

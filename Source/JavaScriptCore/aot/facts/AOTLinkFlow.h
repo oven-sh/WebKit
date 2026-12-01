@@ -991,6 +991,7 @@ public:
     FunctionID classRowNameHolder(LayoutID, PropertyKeyID) const;
     std::span<const LayoutID> rootsOfClassRows() const LIFETIME_BOUND { return m_rootsOfClassRows.span(); }
     FlowNodeID laidOnClosuresOf(FunctionID, PropertyKeyID);
+    bool appendStaticValuesFrom(LayoutID classLayout, Vector<FlowNodeID, 8>&) const;
     FlowNodeID joinedNamesOnClosuresOf(FunctionID);
     void tieNamesOnLostClosuresOf(FunctionID);
     void letLeaveWithClassObject(LayoutID classLayout, FlowNodeID node);
