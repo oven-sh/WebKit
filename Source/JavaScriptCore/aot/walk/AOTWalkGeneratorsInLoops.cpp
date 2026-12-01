@@ -28,6 +28,7 @@
 #include "AOTWalkLoopsOverGenerators.h"
 #include "AOTWalkLoopsOverGeneratorsBuilder.h"
 #include "AOTWalkResultsInParts.h"
+#include "AOTWalkStringFolds.h"
 #include <algorithm>
 #include <array>
 #include <optional>
@@ -4413,6 +4414,10 @@ Reference Walker::buildSuspendedGeneratorFrame(size_t place, Origin origin)
         Reference reference = referenceBoundIn(suspended, value);
         if (reference && opensIteration(*suspended.index, value)) {
             reference = buildSuspendedIteration(suspended, value, walked.yieldStoodAt, reference, origin);
+            if (isUnreachable())
+                return { };
+        } else if (reference && hasURLsThatAreNeverMade()) {
+            reference = makeWhatNameOfURLStandsFor(*this, *suspended.index, suspended.inlineFrame, value, scopedLambda<Reference(ValueID)>([&](ValueID name) { return referenceBoundIn(suspended, name); }), origin);
             if (isUnreachable())
                 return { };
         }

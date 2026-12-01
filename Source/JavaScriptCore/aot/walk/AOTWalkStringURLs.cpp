@@ -452,21 +452,26 @@ static MentionInStringURLs mentionInStringURLs(const URLThatIsNeverMade& url, Va
     return MentionInStringURLs::None;
 }
 
-static const URLThatIsNeverMade* findURLThatIsNeverMadeByMention(Walker& walker, ValueID mentioned)
+static const URLThatIsNeverMade* findURLThatIsNeverMadeByMention(Walker& walker, uint32_t inlineFrameOfStep, ValueID mentioned, NOESCAPE const auto& referenceBoundTo)
 {
-    uint32_t inlineFrame = walker.inlineFrameOfFirstStep(walker.originOfOperation().inlineFrame);
+    uint32_t inlineFrame = walker.inlineFrameOfFirstStep(inlineFrameOfStep);
     for (const URLThatIsNeverMade& url : notesOfStrings(walker).urlsThatAreNeverMade) {
         if (url.inlineFrame != inlineFrame || mentionInStringURLs(url, mentioned) == MentionInStringURLs::None)
             continue;
-        Reference bound = walker.referenceBoundTo(url.made);
+        Reference bound = referenceBoundTo(url.made);
         if (bound == url.object)
             return &url;
         if (!bound)
-            bound = walker.referenceBoundTo(mentioned);
+            bound = referenceBoundTo(mentioned);
         if (bound && walker.types().overlap(walker.typeOf(bound), TypeTable::undefined))
             walker.fail("the name of a URL that is never made has met another value"_s);
     }
     return nullptr;
+}
+
+static const URLThatIsNeverMade* findURLThatIsNeverMadeByMention(Walker& walker, ValueID mentioned)
+{
+    return findURLThatIsNeverMadeByMention(walker, walker.originOfOperation().inlineFrame, mentioned, [&](ValueID value) { return walker.referenceBoundTo(value); });
 }
 
 bool standsForMethodOfURLThatIsNeverMade(Walker& walker, const BodyValue& read)
@@ -598,6 +603,36 @@ static bool answerCallOnQueryInStringURLs(Walker& walker, const URLThatIsNeverMa
     if (Reference met = meetInStringURLs(walker, meeting, answer, endOfPlain, written, endOfWritten))
         walker.bind(call.id(), met);
     return true;
+}
+
+Reference makeWhatNameOfURLStandsFor(Walker& walker, const BodyIndex& index, uint32_t inlineFrame, ValueID name, NOESCAPE const ScopedLambda<Reference(ValueID)>& referenceBoundTo, Origin origin)
+{
+    const URLThatIsNeverMade* url = findURLThatIsNeverMadeByMention(walker, inlineFrame, name, referenceBoundTo);
+    if (!url)
+        return referenceBoundTo(name);
+    auto makeObject = [&](std::span<Reference> results) {
+        Draft again = *url->constructionAsWritten;
+        again.standsForNoValueOfInput = true;
+        again.inputValueGiven = { };
+        walker.chooseConservativeFields(again);
+        results[0] = walker.build(WTF::move(again));
+    };
+    auto takeObjectKept = [&](std::span<Reference> results) {
+        results[0] = url->object;
+    };
+    std::array<Reference, 1> object;
+    if (!buildArmsForStrings(walker, isPlainInStringURLs(walker, *url, origin), BlockFrequency::Normal, ArmForStrings(makeObject), ArmForStrings(takeObjectKept), object))
+        return { };
+    MentionInStringURLs mention = mentionInStringURLs(*url, name);
+    if (mention == MentionInStringURLs::URL)
+        return object[0];
+    // A method is called in the block that reads it, and a yield ends its block.
+    ASSERT(mention == MentionInStringURLs::Query);
+    Draft read(Opcode::PropGet, origin);
+    read.setObjectOperand(object[0]);
+    read.setKey(index.value(index.stripCasts(name)).key());
+    walker.chooseConservativeFields(read);
+    return walker.build(WTF::move(read));
 }
 
 bool answerFromURLThatIsNeverMadeOfItsOpcodes(Walker& walker, const BodyValue& value)
