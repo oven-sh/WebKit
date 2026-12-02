@@ -274,11 +274,10 @@ void BytecodeGeneratorification::run()
                 return m_codeBlock->addBitVector(BitVector(liveness));
             }).iterator->value;
         }
-        if (liveLocals) {
-            firstValueProfile = m_bytecodeGenerator.nextValueProfileIndex();
-            for (unsigned i = 1; i < liveLocals; ++i)
-                m_bytecodeGenerator.nextValueProfileIndex();
-        }
+        // Bun: asked for as one run, so that a table whose operations share one profile (UnlinkedMetadataTable::addValueProfiles())
+        // has a bucket for each local that op_restore_generator_locals profiles.
+        if (liveLocals)
+            firstValueProfile = m_bytecodeGenerator.nextValueProfileIndices(liveLocals);
 
         rewriter.insertFragmentBefore(instruction, [&](BytecodeRewriter::Fragment& fragment) {
             if (data.numberOfSlots)

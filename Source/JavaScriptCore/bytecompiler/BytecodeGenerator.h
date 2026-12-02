@@ -543,6 +543,12 @@ namespace JSC {
             return m_codeBlock->metadata().addValueProfile();
         }
 
+        // The first of `count` profiles in a row.
+        ALWAYS_INLINE unsigned nextValueProfileIndices(unsigned count)
+        {
+            return m_codeBlock->metadata().addValueProfiles(count);
+        }
+
         void emitNode(StatementNode* n)
         {
             emitNode(nullptr, n);
