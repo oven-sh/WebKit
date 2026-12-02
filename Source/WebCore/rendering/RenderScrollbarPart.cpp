@@ -28,6 +28,7 @@
 
 #include "LocalFrameViewInlines.h"
 #include "Page.h"
+#include "PaintDispatcher.h"
 #include "PaintInfo.h"
 #include "RenderBoxInlines.h"
 #include "RenderBoxModelObjectInlines.h"
@@ -154,7 +155,7 @@ void RenderScrollbarPart::styleDidChange(Style::Difference diff, const Style::Co
         m_scrollbar->theme().invalidatePart(protect(*m_scrollbar), m_part);
 }
 
-void RenderScrollbarPart::imageChanged(WrappedImagePtr image, const IntRect* rect)
+void RenderScrollbarPart::imageChanged(const Style::Image& image, const IntRect* rect)
 {
     if (m_scrollbar && m_part != NoPart)
         m_scrollbar->theme().invalidatePart(protect(*m_scrollbar), m_part);
@@ -190,15 +191,15 @@ void RenderScrollbarPart::paintIntoRect(GraphicsContext& graphicsContext, const 
     
     // Now do the paint.
     PaintInfo paintInfo(graphicsContext, snappedIntRect(rect), PaintPhase::BlockBackground, PaintBehavior::Normal);
-    paint(paintInfo, paintOffset);
+    Paint::paint(*this, paintInfo, paintOffset);
     paintInfo.phase = PaintPhase::ChildBlockBackgrounds;
-    paint(paintInfo, paintOffset);
+    Paint::paint(*this, paintInfo, paintOffset);
     paintInfo.phase = PaintPhase::Float;
-    paint(paintInfo, paintOffset);
+    Paint::paint(*this, paintInfo, paintOffset);
     paintInfo.phase = PaintPhase::Foreground;
-    paint(paintInfo, paintOffset);
+    Paint::paint(*this, paintInfo, paintOffset);
     paintInfo.phase = PaintPhase::Outline;
-    paint(paintInfo, paintOffset);
+    Paint::paint(*this, paintInfo, paintOffset);
 
     if (needsTransparencyLayer) {
         graphicsContext.endTransparencyLayer();

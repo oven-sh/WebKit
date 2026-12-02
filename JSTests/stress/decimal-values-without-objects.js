@@ -61,6 +61,82 @@ for (const [source, method] of [["a.add(b)", "add"], ["a.multiply(b)", "multiply
     }
 }
 
+// It is an element of array literals that are not made either, until an exit or a path needs them. The sums have trailing zeros.
+{
+    const cent = new Decimal("0.01");
+    function untilExit(a, b, n) {
+        const x = a.add(b), inner = [x, a.subtract(b)], outer = [x, inner];
+        if (n + 1 === 2)
+            return outer[1][1].lessThan(outer[0]);
+        return { x, inner, outer };
+    }
+    noInline(untilExit);
+    let escaped;
+    function untilEscape(a, b, escapes) {
+        const x = a.add(b), inner = [x, a.subtract(b)], outer = [x, inner];
+        const result = outer[1][1].lessThan(outer[0]);
+        if (escapes)
+            escaped = { x, inner, outer };
+        return result;
+    }
+    noInline(untilEscape);
+    const check = ({ x, inner, outer }, a) => {
+        shouldBe(outer[0], x, "element");
+        shouldBe(outer[1], inner, "element");
+        shouldBe(inner[0], x, "element");
+        shouldBe(text(x), text(viaCall("add", a, cent)), "element");
+        shouldBe(text(inner[1]), text(viaCall("subtract", a, cent)), "element");
+    };
+    for (let i = 0; i < testLoopCount; ++i) {
+        const a = values[i % values.length], escapes = !(i % 100);
+        const expected = viaCall("lessThan", viaCall("subtract", a, cent), viaCall("add", a, cent));
+        shouldBe(untilExit(a, cent, 1), expected, "until an exit");
+        shouldBe(untilEscape(a, cent, escapes), expected, "until it escapes");
+        if (escapes)
+            check(escaped, a);
+    }
+    for (const a of [values[7], ...values])
+        check(untilExit(a, cent, 2147483647), a);
+}
+
+// It is alive while a generator or an async function is suspended, and has no object yet at an exit in front of that.
+{
+    const amounts = ["0.25", "0.75", "1.5"].map(text => new Decimal(text));
+    function* generator(n) {
+        let total = new Decimal(0);
+        for (const x of amounts) {
+            const shown = total.add(x), hidden = shown.add(x);
+            if (n + 1 === 0 || (yield shown) !== shown)
+                return null;
+            total = hidden;
+        }
+        return total;
+    }
+    async function asynchronous(n) {
+        let total = new Decimal(0);
+        for (const x of amounts) {
+            const shown = total.add(x), hidden = shown.add(x);
+            if (n + 1 === 0 || (await shown) !== shown)
+                return null;
+            total = hidden;
+        }
+        return total;
+    }
+    const check = n => {
+        const running = generator(n), seen = [];
+        for (let step = running.next(); seen.push(step.value), !step.done;)
+            step = running.next(step.value);
+        shouldBe(seen.join(), "0.25,1.25,3.5,5", "generator");
+        let result;
+        asynchronous(n).then(total => { result = total; });
+        drainMicrotasks();
+        shouldBe(String(result), "5", "async function");
+    };
+    for (let i = 0; i < testLoopCount; ++i)
+        check(1);
+    check(2147483647);
+}
+
 // Two results of the same operands are two objects, in a row and in a loop.
 {
     function twice(a, b) { return [a.add(b), a.add(b), new Decimal("1"), new Decimal("1"), new Decimal(1), new Decimal(1)]; }

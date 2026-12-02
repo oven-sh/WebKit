@@ -63,7 +63,7 @@ public:
     bool isFocused() const { return m_data.isFocused; }
     bool errorOccurred() const { return m_data.errorOccurred; }
     WTF::String title() const { return m_stateSnapshot.title; }
-    const WebCore::CertificateInfo& certificateInfo() const { return m_stateSnapshot.certificateInfo; }
+    const WebCore::CertificateInfo& certificateInfo() const LIFETIME_BOUND { return m_stateSnapshot.certificateInfo; }
 
     const WebKit::FrameInfoData& frameInfoData() const LIFETIME_BOUND { return m_data; }
 
@@ -83,8 +83,20 @@ private:
 
     const WebKit::FrameInfoData m_data;
     const StateSnapshot m_stateSnapshot;
-};
+} DERIVED_CLASS_SWIFT_SHARED_REFERENCE(refFrameInfo, derefFrameInfo);
 
 } // namespace API
+
+#if !ENABLE(SWIFT_BASE_CLASS_ANNOTATIONS)
+inline void refFrameInfo(API::FrameInfo* WTF_NONNULL obj)
+{
+    obj->ref();
+}
+
+inline void derefFrameInfo(API::FrameInfo* WTF_NONNULL obj)
+{
+    obj->deref();
+}
+#endif
 
 SPECIALIZE_TYPE_TRAITS_API_OBJECT(FrameInfo);

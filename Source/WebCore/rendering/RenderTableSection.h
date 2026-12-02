@@ -54,10 +54,20 @@ public:
     unsigned end;
 };
 
+namespace Paint {
+class TableHitTester;
+class TablePainter;
+}
+
 class RenderTableSection final : public RenderBox {
     WTF_MAKE_TZONE_ALLOCATED(RenderTableSection);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderTableSection);
+    friend class Paint::TableHitTester;
+    friend class Paint::TablePainter;
 public:
+    // The fraction of overflowing cells above which painting doesn't use the fast path.
+    static constexpr float maxAllowedOverflowingCellRatioForFastPaintPath = 0.1f;
+
     RenderTableSection(Element&, UniqueRef<Style::ComputedStyle>&&);
     RenderTableSection(Document&, UniqueRef<Style::ComputedStyle>&&);
     virtual ~RenderTableSection();
@@ -147,8 +157,6 @@ public:
     // FIXME: We may want to introduce a structure holding the in-flux layout information.
     LayoutUnit distributeExtraLogicalHeightToRows(LayoutUnit extraLogicalHeight);
 
-    void paint(PaintInfo&, const LayoutPoint&) override;
-
     void willInsertTableRow(RenderTableRow& child, RenderObject* beforeChild);
 
     // Whether a row has opaque background depends on many factors, e.g. border spacing, border collapsing, missing cells, etc.
@@ -174,11 +182,8 @@ private:
 
     void layout() override;
 
-    void paintCell(RenderTableCell*, PaintInfo&, const LayoutPoint&);
     void paintObject(PaintInfo&, const LayoutPoint&) override;
     Color rowGroupBorderColor(CSSPropertyID borderColor) const;
-    void paintRowGroupBorder(const PaintInfo&, bool antialias, LayoutRect, BoxSide, CSSPropertyID borderColor, BorderStyle, BorderStyle tableBorderStyle);
-    void paintRowGroupBorderIfRequired(const PaintInfo&, const LayoutPoint& paintOffset, unsigned row, unsigned col, BoxSide, RenderTableCell* = 0);
     NODELETE LayoutUnit offsetLeftForRowGroupBorder(RenderTableCell*, const LayoutRect& rowGroupRect, unsigned row);
 
     NODELETE LayoutUnit offsetTopForRowGroupBorder(RenderTableCell*, BoxSide borderSide, unsigned row);
@@ -187,9 +192,7 @@ private:
 
     std::pair<LayoutUnit, LayoutUnit> computeIntrinsicLogicalWidths() const override { return { }; }
 
-    void imageChanged(WrappedImagePtr, const IntRect* = 0) override;
-
-    bool nodeAtPoint(const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction) override;
+    void imageChanged(const Style::Image&, const IntRect* = nullptr) override;
 
     void ensureRows(unsigned);
 

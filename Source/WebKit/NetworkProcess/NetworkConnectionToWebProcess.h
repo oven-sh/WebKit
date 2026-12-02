@@ -189,6 +189,9 @@ public:
     std::optional<SharedPreferencesForWebProcess> sharedPreferencesForWebProcess() const { return m_sharedPreferencesForWebProcess; }
     const SharedPreferencesForWebProcess& sharedPreferencesForWebProcessValue() const LIFETIME_BOUND { return m_sharedPreferencesForWebProcess; }
     ProcessCrossOriginIsolation crossOriginIsolation() const { return m_crossOriginIsolation; }
+#if PLATFORM(COCOA)
+    std::optional<audit_token_t> webProcessAuditToken() const { return m_webProcessAuditToken; }
+#endif
     void updateSharedPreferencesForWebProcess(SharedPreferencesForWebProcess&&);
 
     // std::nullopt means the process may host documents from any site.
@@ -199,7 +202,7 @@ public:
     PAL::SessionID sessionID() const { return m_sessionID; }
     NetworkSession* networkSession();
 
-    IPC::Connection& connection() { return m_connection.get(); }
+    IPC::Connection& connection() LIFETIME_BOUND { return m_connection.get(); }
 
     bool usesSingleWebProcess() const { return m_sharedPreferencesForWebProcess.usesSingleWebProcess; }
     bool blobFileAccessEnforcementEnabled() const { return m_sharedPreferencesForWebProcess.blobFileAccessEnforcementEnabled; }
@@ -251,10 +254,10 @@ public:
 
     void addNetworkLoadInformationMetrics(WebCore::ResourceLoaderIdentifier identifier, const WebCore::NetworkLoadMetrics& metrics)
     {
-        ASSERT(m_networkLoadInformationByID.contains(identifier));
-        m_networkLoadInformationByID.ensure(identifier, [] {
-            return makeUnique<WebCore::NetworkLoadInformation>();
-        }).iterator->value->metrics = metrics;
+        // The web process may already have taken the information, for instance when Web Inspector
+        // overrides the response and finishes the load before the network load completes.
+        if (auto* information = m_networkLoadInformationByID.get(identifier))
+            information->metrics = metrics;
     }
 
     void removeNetworkLoadInformation(WebCore::ResourceLoaderIdentifier identifier)
@@ -282,7 +285,7 @@ public:
 
     WebSharedWorkerServerConnection* sharedWorkerConnection();
 
-    NetworkSchemeRegistry& schemeRegistry() { return m_schemeRegistry.get(); }
+    NetworkSchemeRegistry& schemeRegistry() LIFETIME_BOUND { return m_schemeRegistry.get(); }
 
     void cookieAcceptPolicyChanged(WebCore::HTTPCookieAcceptPolicy);
 
@@ -299,13 +302,13 @@ public:
     void useRedirectionForCurrentNavigation(WebCore::ResourceLoaderIdentifier, WebCore::ResourceResponse&&);
 
 #if ENABLE(WEB_RTC)
-    NetworkMDNSRegister& mdnsRegister() { return m_mdnsRegister; }
+    NetworkMDNSRegister& mdnsRegister() LIFETIME_BOUND { return m_mdnsRegister; }
 #if PLATFORM(COCOA)
     bool webRTCInterfaceMonitoringViaNWEnabled() const { return m_sharedPreferencesForWebProcess.webRTCInterfaceMonitoringViaNWEnabled; }
 #endif
 #endif
 
-    WebSWServerToContextConnection* swContextConnection() { return m_swContextConnection.get(); }
+    WebSWServerToContextConnection* swContextConnection() LIFETIME_BOUND { return m_swContextConnection.get(); }
     void clearFrameLoadRecordsForStorageAccess(WebCore::FrameIdentifier);
     void allowAccessToFile(const String& path);
     void loadCancelledDownloadRedirectRequestInFrame(const WebCore::ResourceRequest&, const WebCore::FrameIdentifier&, const WebCore::PageIdentifier&);
@@ -351,6 +354,9 @@ private:
     void isResourceLoadFinished(WebCore::ResourceLoaderIdentifier, CompletionHandler<void(bool)>&&);
 #if ENABLE(IPC_TESTING_API)
     void takeInvalidMessageStringForTesting(CompletionHandler<void(String&&)>&&);
+#if PLATFORM(COCOA)
+    void webProcessAuditTokenForTesting(CompletionHandler<void(Vector<uint32_t>&&)>&&);
+#endif
     void addSyntheticParkedLoaderForTesting(NetworkResourceLoadIdentifier, WebCore::ProcessIdentifier destination, CompletionHandler<void(bool)>&&);
     void removeSyntheticParkedLoaderForTesting(NetworkResourceLoadIdentifier, CompletionHandler<void()>&&);
 #endif
@@ -442,7 +448,7 @@ private:
 #endif
 
 #if USE(LIBWEBRTC)
-    NetworkRTCProvider& rtcProvider();
+    NetworkRTCProvider& rtcProvider() LIFETIME_BOUND;
 #endif
 #if ENABLE(WEB_RTC)
     void registerToRTCDataChannelProxy();
@@ -542,7 +548,7 @@ private:
     void prioritizeResourceLoads(const Vector<WebCore::ResourceLoaderIdentifier>&);
 
 #if ENABLE(APPLE_PAY_REMOTE_UI)
-    WebPaymentCoordinatorProxy& paymentCoordinator();
+    WebPaymentCoordinatorProxy& paymentCoordinator() LIFETIME_BOUND;
 
     // WebPaymentCoordinatorProxy::Client
     IPC::Connection* paymentCoordinatorConnection(const WebPaymentCoordinatorProxy&) final;
@@ -622,6 +628,9 @@ private:
     SharedPreferencesForWebProcess m_sharedPreferencesForWebProcess;
     std::optional<HashSet<WebCore::RegistrableDomain>> m_hostedDomains;
     const ProcessCrossOriginIsolation m_crossOriginIsolation;
+#if PLATFORM(COCOA)
+    const std::optional<audit_token_t> m_webProcessAuditToken;
+#endif
     HashSet<String> m_allowedFilePaths;
 #if ENABLE(IPC_TESTING_API)
     const Ref<IPCTester> m_ipcTester;

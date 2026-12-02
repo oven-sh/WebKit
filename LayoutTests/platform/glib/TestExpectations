@@ -469,18 +469,49 @@ imported/w3c/web-platform-tests/css/selectors/selector-required-type-change-002.
 
 imported/w3c/web-platform-tests/css/mediaqueries/display-mode.html [ Pass ]
 
+imported/w3c/web-platform-tests/html/canvas/element/compositing/2d.composite.grid.no_filter.no_shadow.fillRect.html [ Pass ]
+imported/w3c/web-platform-tests/html/canvas/element/compositing/2d.composite.grid.no_filter.no_shadow.pattern.html [ Pass ]
+imported/w3c/web-platform-tests/html/canvas/element/layers/2d.layer.global-states.ctx-filter.rotation.html [ Pass ]
 imported/w3c/web-platform-tests/html/canvas/element/layers/2d.layer.global-states.no-cxt-filter.rotation.html [ Pass ]
+imported/w3c/web-platform-tests/html/canvas/element/manual/compositing/colr-glyph-composition.html [ Pass ]
 imported/w3c/web-platform-tests/html/canvas/element/manual/drawing-images-to-the-canvas/image-orientation/drawImage-from-bitmap-swap-width-height.tentative.html [ Pass ]
 imported/w3c/web-platform-tests/html/canvas/element/manual/filters/canvas-filter-opacity.html [ Pass ]
 imported/w3c/web-platform-tests/html/canvas/element/manual/shadows/canvas_shadows_system_colors.html [ Pass ]
 imported/w3c/web-platform-tests/html/canvas/element/text/direction-inherit-rtl.html [ Pass ]
 imported/w3c/web-platform-tests/html/canvas/element/text/direction-rtl.html [ Pass ]
+imported/w3c/web-platform-tests/html/canvas/offscreen/compositing/2d.composite.grid.no_filter.no_shadow.fillRect.html [ Pass ]
+imported/w3c/web-platform-tests/html/canvas/offscreen/compositing/2d.composite.grid.no_filter.no_shadow.fillRect.w.html [ Pass ]
+imported/w3c/web-platform-tests/html/canvas/offscreen/compositing/2d.composite.grid.no_filter.no_shadow.pattern.html [ Pass ]
+imported/w3c/web-platform-tests/html/canvas/offscreen/compositing/2d.composite.grid.no_filter.no_shadow.pattern.w.html [ Pass ]
+imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.global-states.ctx-filter.rotation.html [ Pass ]
+imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.global-states.ctx-filter.rotation.w.html [ Pass ]
+imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.global-states.no-cxt-filter.rotation.html [ Pass ]
+imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.global-states.no-cxt-filter.rotation.w.html [ Pass ]
 
 imported/w3c/web-platform-tests/html/editing/editing-0/spelling-and-grammar-checking/spelling-markers-008.html [ Pass ]
 
 # Drag-and-drop testdriver automation is not supported on GTK/WPE.
 webkit.org/b/66547 imported/w3c/web-platform-tests/html/editing/dnd/events/dragenter-dragleave-related-target.html [ Skip ]
 webkit.org/b/66547 fast/events/drag-relatedTarget.html [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/drop [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/canvas/005.html [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/events/pointer-suppression.html [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/images/001.html [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/images/002.html [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/images/005.html [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/images/006.html [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/images/007.html [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/images/008.html [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/images/009.html [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/images/010.html [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/images/011.xhtml [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/images/012.xhtml [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/images/013.xhtml [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/images/014.xhtml [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/images/015.html [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/images/016.html [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/remove/004.html [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/remove/005.html [ Skip ]
 
 imported/w3c/web-platform-tests/html/dom/elements/global-attributes/dir_auto-pre-N-between-Rs.html [ Pass ]
 imported/w3c/web-platform-tests/html/dom/elements/global-attributes/dir_auto-textarea-N-between-Rs.html [ Pass ]
@@ -536,8 +567,14 @@ webaudio/codec-tests/mp3/128kbps-44khz.html [ Pass ]
 media/now-playing-webaudio.html [ Failure ]
 media/webaudio-background-playback.html [ Failure ]
 
+# WebKitTestRunner does not implement the orientation lock on glib ports.
+webkit.org/b/333191 fast/screen-orientation/change-event-tree-order.html [ Skip ]
+
 # uiController.simulateRotationLikeSafari() is not implemented on glib ports.
 fast/screen-orientation/orientation-in-resize-event.html [ Skip ]
+
+# WebKitTestRunner does not implement the orientation lock on glib ports.
+webkit.org/b/333217 fast/screen-orientation/lock-twice-second-resolves.html [ Skip ]
 
 webkit.org/b/318285 imported/w3c/web-platform-tests/screen-orientation/onchange-event-subframe.html [ Skip ]
 webkit.org/b/278329 imported/w3c/web-platform-tests/screen-orientation/lock-sandboxed-iframe.html [ Skip ]
@@ -607,6 +644,7 @@ fast/events/keyboardevent-modifier.html [ Pass ]
 # https://gitlab.freedesktop.org/gstreamer/gstreamer/-/merge_requests/12679
 media/video-with-alpha-10bit.html [ Failure ]
 media/video-with-alpha-10bit-full-range.html [ Failure ]
+media/video-with-alpha-10bit-encode-decode.html [ Failure ]
 
 # Playback of a VP9 4:2:2 colour stream with a separate alpha stream times out.
 media/video-with-alpha-422.html [ Timeout ]
@@ -845,9 +883,6 @@ imported/w3c/web-platform-tests/css/css-pseudo/selection-over-highlight-001.html
 
 # Passing since at least 325332@main.
 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/opacity-animation.tentative.html [ Pass ]
-
-# Passing since 325370@main.
-imported/w3c/web-platform-tests/css/css-grid/grid-lanes/baseline/column-grid-lanes-container-baseline-003b.html [ Pass ]
 
 # Passing since 325530@main.
 imported/w3c/web-platform-tests/svg/struct/reftests/conditional-processing-never-rendered-resources.svg [ Pass ]
@@ -2109,6 +2144,8 @@ webkit.org/b/329575 storage/indexeddb/delete-database-with-stalled-abort-crash.h
 
 webkit.org/b/330949 http/tests/IndexedDB/transaction-commit-pending-requests-stop.html [ Failure Pass ]
 
+webkit.org/b/333280 [ Debug ] http/tests/IndexedDB/transaction-abort-pending-requests-stop.html [ Failure ]
+
 #////////////////////////////////////////////////////////////////////////////////////////
 # End of IndexedDB-related bugs
 #////////////////////////////////////////////////////////////////////////////////////////
@@ -2796,7 +2833,7 @@ webrtc/video-maxBitrate-vp8.html [ Skip ] # Timeout
 webrtc/video-maxBitrate.html [ Skip ] # Timeout
 
 # Flakies since migration to libwebrtc:
-fast/mediastream/RTCPeerConnection-icecandidate-event.html [ Timeout Pass ]
+webkit.org/b/333787 fast/mediastream/RTCPeerConnection-icecandidate-event.html [ Failure Timeout Pass ]
 imported/w3c/web-platform-tests/webrtc-extensions/RTCRtpSynchronizationSource-captureTimestamp.html [ Crash Pass ]
 imported/w3c/web-platform-tests/webrtc/RTCPeerConnection-getStats.https.html?rest [ Pass Failure ]
 imported/w3c/web-platform-tests/webrtc/RTCPeerConnection-mandatory-getStats.https.html [ Pass Failure ]
@@ -3013,6 +3050,7 @@ webkit.org/b/208988 imported/w3c/web-platform-tests/webxr/xrSession_input_events
 webkit.org/b/227086 imported/w3c/web-platform-tests/webxr/xrWebGLLayer_constructor.https.html [ Pass ]
 webkit.org/b/208988 imported/w3c/web-platform-tests/webxr/xr_viewport_scale.https.html [ Pass ]
 webkit.org/b/332811 imported/w3c/web-platform-tests/webxr/webGLCanvasContext_create_xrcompatible.https.html [ Pass ]
+webkit.org/b/332812 imported/w3c/web-platform-tests/webxr/xrWebGLLayer_opaque_framebuffer.https.html [ Failure ]
 
 imported/w3c/web-platform-tests/webxr/exclusive_requestFrame_nolayer.https.html [ Pass ]
 
@@ -3026,7 +3064,6 @@ imported/w3c/web-platform-tests/webxr/layers [ Pass ]
 webkit.org/b/332806 imported/w3c/web-platform-tests/webxr/layers/xrMediaBinding_createCylinderLayer.https.html [ Skip ]
 webkit.org/b/332806 imported/w3c/web-platform-tests/webxr/layers/xrMediaBinding_createEquirectLayer.https.html [ Skip ]
 webkit.org/b/332806 imported/w3c/web-platform-tests/webxr/layers/xrMediaBinding_createQuadLayer.https.html [ Skip ]
-webkit.org/b/332808 imported/w3c/web-platform-tests/webxr/layers/xrLayerInit.https.html [ Skip ]
 
 imported/w3c/web-platform-tests/webxr/plane-detection [ Pass ]
 
@@ -4621,7 +4658,6 @@ webkit.org/b/157179 fast/events/drag-in-frames.html [ Failure ]
 webkit.org/b/157179 fast/events/drag-select-when-zoomed.html [ Failure ]
 webkit.org/b/157179 fast/events/drag-select-when-zoomed-with-header.html [ Failure ]
 webkit.org/b/157179 fast/events/dropzone-001.html [ Failure ]
-webkit.org/b/157179 fast/events/dropzone-003.html [ Failure ]
 webkit.org/b/157179 fast/events/ondragenter.html [ Failure ]
 webkit.org/b/157179 fast/events/remove-target-with-shadow-in-drag.html [ Failure ]
 
@@ -4700,7 +4736,8 @@ webkit.org/b/304180 media/modern-media-controls/tracks-support/on-off-text-track
 webkit.org/b/304615 [ Release ] fast/repaint/missing-out-of-flow-repaint-on-destroy.html [ Pass ImageOnlyFailure ]
 
 webkit.org/b/304619 [ Release ] http/wpt/service-workers/service-worker-preload-when-not-activated.https.html [ Failure Pass Timeout ]
-webkit.org/b/304619 http/wpt/service-workers/service-worker-different-process.https.html [ Failure Pass Timeout ]
+# Crash: webkit.org/b/333728
+webkit.org/b/304619 http/wpt/service-workers/service-worker-different-process.https.html [ Crash Failure Pass Timeout ]
 
 webkit.org/b/305171 fast/inline/text-box-trim-with-underline3.html [ ImageOnlyFailure ]
 
@@ -4832,7 +4869,7 @@ webkit.org/b/309893 http/tests/images/heic-as-heif.html [ Pass Timeout ImageOnly
 webkit.org/b/310178 css3/font-variant-font-face-override.html [ ImageOnlyFailure ]
 webkit.org/b/310178 fast/canvas/fill-text-with-font-features.html [ ImageOnlyFailure ]
 
-webkit.org/b/310213 [ Release ] http/tests/xmlhttprequest/chunked-progress-event-expectedLength.html [ Pass Failure ]
+webkit.org/b/310213 http/tests/xmlhttprequest/chunked-progress-event-expectedLength.html [ Pass Failure ]
 webkit.org/b/306455 http/tests/xmlhttprequest/logout.html [ Failure Pass ]
 
 webkit.org/b/310215 fast/loader/submit-form-while-parsing-2.html [ Pass Failure Timeout ]
@@ -5173,8 +5210,6 @@ media/modern-media-controls/spatial-video-support [ Skip ]
 webkit.org/b/309894 [ Release ] http/tests/inspector/target/pause-on-inline-debugger-statement.html [ Pass Timeout Crash ]
 webkit.org/b/320214 [ Debug ] inspector/debugger/async-stack-trace-truncate.html [ Failure Timeout ]
 webkit.org/b/328192 fast/canvas/draw-element-image/2d-drawElementImage-rotated-text.html [ ImageOnlyFailure Pass ]
-webkit.org/b/329532 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/moved-nested-content-drawable-canvas.tentative.html [ Crash ]
-webkit.org/b/329532 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/moved-webgl-canvas.tentative.html [ Crash ]
 webkit.org/b/329530 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/anchor-positioning.tentative.html [ ImageOnlyFailure Timeout ]
 webkit.org/b/329530 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/broken-image.tentative.html [ ImageOnlyFailure ]
 webkit.org/b/329530 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/css-backdrop-filter-with-mix-blend-mode-and-opacity.tentative.html [ ImageOnlyFailure ]
@@ -5185,6 +5220,14 @@ webkit.org/b/328194 inspector/timeline/timeline-event-EventDispatch.html [ Failu
 webkit.org/b/328194 inspector/timeline/timeline-event-TimerRemove.html [ Failure Pass Timeout ]
 
 webkit.org/b/328432 [ Debug ] imported/w3c/web-platform-tests/mixed-content/tentative/autoupgrades/mixed-content-cors.https.sub.html [ Failure Pass ]
+
+# WebSockets from shared workers with data: URLs time out.
+imported/w3c/web-platform-tests/mixed-content/gen/sharedworker-classic-data.http-rp/opt-in/websocket.https.html [ Skip ]
+imported/w3c/web-platform-tests/mixed-content/gen/sharedworker-classic-data.meta/opt-in/websocket.https.html [ Skip ]
+imported/w3c/web-platform-tests/mixed-content/gen/sharedworker-classic-data.meta/unset/websocket.https.html [ Skip ]
+imported/w3c/web-platform-tests/mixed-content/gen/sharedworker-module-data.http-rp/opt-in/websocket.https.html [ Skip ]
+imported/w3c/web-platform-tests/mixed-content/gen/sharedworker-module-data.meta/opt-in/websocket.https.html [ Skip ]
+imported/w3c/web-platform-tests/mixed-content/gen/sharedworker-module-data.meta/unset/websocket.https.html [ Skip ]
 
 webkit.org/b/328474 media/track/track-paint-on-captions.html [ Pass Timeout ]
 webkit.org/b/328474 imported/w3c/web-platform-tests/webvtt/rendering/cues-with-video/processing-model/audio_has_no_subtitles.html [ ImageOnlyFailure Pass ]
@@ -5240,7 +5283,13 @@ webkit.org/b/329971 http/wpt/service-workers/service-worker-fetch-task-cancel-on
 webkit.org/b/328193 fast/forms/select/base/select-translated-option-content-repaint.html [ ImageOnlyFailure Pass ]
 
 webkit.org/b/330502 [ Debug ] media/video-source-error.html [ Failure Pass ]
-webkit.org/b/330503 [ Debug ] http/tests/workers/service/indexeddb-file-posted-to-message-port-after-release.html [ Pass Timeout ]
+# Crash: webkit.org/b/333728
+webkit.org/b/330503 [ Debug ] http/tests/workers/service/indexeddb-file-posted-to-message-port-after-release.html [ Pass Timeout Crash ]
+
+webkit.org/b/333729 webaudio/audioworklet-does-not-leak.html [ Pass Crash ]
+webkit.org/b/333729 webaudio/audioworklet-addmodule-document-stop-crash.html [ Pass Crash ]
+
+webkit.org/b/333533 imported/w3c/web-platform-tests/webaudio/the-audio-api/the-mediaelementaudiosourcenode-interface/mediaElementAudioSource-mediaStreamAudioDestination-stream-crash.html [ Pass Crash ]
 
 webkit.org/b/327259 imported/w3c/web-platform-tests/html/browsers/browsing-the-web/history-traversal/pagereveal/order-in-new-document-navigation-iframe.html [ Failure Pass ]
 webkit.org/b/331423 imported/w3c/web-platform-tests/gpc/navigator-globalPrivacyControl.https.html [ Failure Pass ]

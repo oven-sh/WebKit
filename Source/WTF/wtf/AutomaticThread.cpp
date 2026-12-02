@@ -271,8 +271,9 @@ void AutomaticThread::start(const AbstractLocker&)
                         // Wait a little first, so that a thread which is notified again right away
                         // (the usual case between tasks) does not pay for the release.
                         //
-                        // poll() runs once per notify: JITWorklistThread counts a thread as active
-                        // from the notify until its poll() returns Wait. So the thread stays in the
+                        // poll() runs once per notify: HelperThreadPool counts a worker that was
+                        // notified and has not polled yet as one that is about to take a task
+                        // (Worker::isAwaitingWork()). So the thread stays in the
                         // waiting state through the release, and polls again only if a notify
                         // arrived meanwhile (notify() clears m_isWaiting, which is checked under the
                         // lock, so a notify during the release is not lost).

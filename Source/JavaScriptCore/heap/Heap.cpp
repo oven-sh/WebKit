@@ -2427,6 +2427,7 @@ void Heap::sweepAndClearCachesInEpilogue()
         vm().stringReplaceCache.clear();
     }
     vm().keyAtomStringCache.clear();
+    vm().nonLatin1SingleCharacterStringCache.clear();
     if (auto* cache = vm().stringSplitCache())
         cache->clear();
     vm().jsonCache().clearJSStrings();

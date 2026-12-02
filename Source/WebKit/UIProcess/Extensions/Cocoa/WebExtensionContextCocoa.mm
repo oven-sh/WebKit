@@ -1707,7 +1707,7 @@ void WebExtensionContext::didChangeTabProperties(WebExtensionTab& tab, OptionSet
     constexpr auto updatedEventDelay = 25_ms;
 
     // Fire the updated event after a small delay to coalesce relevant changes together.
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, updatedEventDelay.nanosecondsAs<int64_t>()), mainDispatchQueueSingleton(), makeBlockPtr([this, protectedThis = Ref { *this }, tabIdentifier = tab.identifier()] {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, updatedEventDelay.nanosecondsAs<int64_t>()), mainDispatchQueueSingleton(), makeBlockPtr([this, protectedThis = Ref { *this }, tabIdentifier = tab.identifier(), batch = tab.changedPropertiesBatch()] {
         if (!isLoaded())
             return;
 
@@ -1716,8 +1716,7 @@ void WebExtensionContext::didChangeTabProperties(WebExtensionTab& tab, OptionSet
         if (!tab)
             return;
 
-        // The pending changes were already fired early if a repeated change flushed them.
-        if (tab->changedProperties().isEmpty())
+        if (tab->changedPropertiesBatch() != batch || tab->changedProperties().isEmpty())
             return;
 
         firePendingTabsUpdatedEvent(*tab, WebExtensionTab::ValueSource::Live);
@@ -2012,7 +2011,7 @@ void WebExtensionContext::resourceLoadWasBlockedByDeclarativeNetRequest(WebPageP
 }
 #endif
 
-WebExtensionAction& WebExtensionContext::defaultAction()
+WebExtensionAction& WebExtensionContext::defaultAction() LIFETIME_BOUND
 {
     if (!m_defaultAction)
         m_defaultAction = WebExtensionAction::create(*this);
@@ -2092,7 +2091,7 @@ void WebExtensionContext::performAction(WebExtensionTab* tab, UserTriggered user
 }
 
 #if ENABLE(WK_WEB_EXTENSIONS_SIDEBAR)
-WebExtensionSidebar& WebExtensionContext::defaultSidebar()
+WebExtensionSidebar& WebExtensionContext::defaultSidebar() LIFETIME_BOUND
 {
     if (!m_defaultSidebar)
         m_defaultSidebar = WebExtensionSidebar::create(*this, WebExtensionSidebar::IsDefault::Yes);
@@ -2173,7 +2172,7 @@ bool WebExtensionContext::discardSidebarIfUnmodified(WebExtensionSidebar& sideba
 }
 #endif // ENABLE(WK_WEB_EXTENSIONS_SIDEBAR)
 
-const WebExtensionContext::CommandsVector& WebExtensionContext::commands()
+const WebExtensionContext::CommandsVector& WebExtensionContext::commands() LIFETIME_BOUND
 {
     if (m_populatedCommands)
         return m_commands;
@@ -3792,7 +3791,7 @@ void WebExtensionContext::loadDeclarativeNetRequestRules(CompletionHandler<void(
             }
 
             NSError *serializationError;
-            NSData *dynamicRulesAsData = ::WebKit::wrapper(API::Data::create(makeUTF8CString(rules->toJSONString()).span())).autorelease();
+            NSData *dynamicRulesAsData = ::WebKit::wrapper(API::Data::create(utf8Bytes(rules->toJSONString()))).autorelease();
             if (serializationError)
                 RELEASE_LOG_ERROR(Extensions, "Unable to serialize dynamic declarativeNetRequest rules for extension with identifier %{private}@ with error: %{public}@", uniqueIdentifier().createNSString().get(), privacyPreservingDescription(serializationError));
             else
@@ -3816,7 +3815,7 @@ void WebExtensionContext::loadDeclarativeNetRequestRules(CompletionHandler<void(
         }
 
         NSError *serializationError;
-        NSData *sessionRulesAsData = ::WebKit::wrapper(API::Data::create(makeUTF8CString(rules->toJSONString()).span())).autorelease();
+        NSData *sessionRulesAsData = ::WebKit::wrapper(API::Data::create(utf8Bytes(rules->toJSONString()))).autorelease();
         if (serializationError)
             RELEASE_LOG_ERROR(Extensions, "Unable to serialize session declarativeNetRequest rules for extension with identifier %{private}@ with error: %{public}@", uniqueIdentifier().createNSString().get(), privacyPreservingDescription(serializationError));
         else

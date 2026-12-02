@@ -1124,9 +1124,12 @@ void GPUProcess::promptForGetDisplayMedia(WebCore::DisplayCapturePromptType type
     WebCore::ScreenCaptureKitSharingSessionManager::singleton().promptForGetDisplayMedia(type, WTF::move(completionHandler));
 }
 
-void GPUProcess::selectWindowForCapture(uint32_t windowID, CompletionHandler<void(std::optional<WebCore::CaptureDevice>)>&& completionHandler)
+void GPUProcess::selectWindowForCapture(uint32_t windowID, TabCaptureWindowIdentifier tabCaptureWindowIdentifier, CompletionHandler<void(std::optional<WebCore::CaptureDevice>)>&& completionHandler)
 {
-    WebCore::ScreenCaptureKitSharingSessionManager::singleton().selectWindowForCapture(windowID, WTF::move(completionHandler));
+    auto unregisterHandler = [tabCaptureWindowIdentifier] {
+        protect(GPUProcess::singleton().parentProcessConnection())->send(Messages::GPUProcessProxy::TabCaptureDidEnd { tabCaptureWindowIdentifier }, 0);
+    };
+    WebCore::ScreenCaptureKitSharingSessionManager::singleton().selectWindowForCapture(windowID, WTF::move(completionHandler), WTF::move(unregisterHandler));
 }
 
 void GPUProcess::cancelGetDisplayMediaPrompt()
@@ -1192,7 +1195,7 @@ WebCore::NowPlayingManager& GPUProcess::nowPlayingManager()
 }
 
 #if ENABLE(GPU_PROCESS) && USE(AUDIO_SESSION)
-RemoteAudioSessionProxyManager& GPUProcess::audioSessionManager()
+RemoteAudioSessionProxyManager& GPUProcess::audioSessionManager() LIFETIME_BOUND
 {
     if (!m_audioSessionManager)
         m_audioSessionManager = RemoteAudioSessionProxyManager::create(*this);
@@ -1201,7 +1204,7 @@ RemoteAudioSessionProxyManager& GPUProcess::audioSessionManager()
 #endif
 
 #if ENABLE(MEDIA_STREAM) && PLATFORM(COCOA)
-WorkQueue& GPUProcess::videoMediaStreamTrackRendererQueue()
+WorkQueue& GPUProcess::videoMediaStreamTrackRendererQueue() LIFETIME_BOUND
 {
     if (!m_videoMediaStreamTrackRendererQueue)
         lazyInitialize(m_videoMediaStreamTrackRendererQueue, WorkQueue::create("RemoteVideoMediaStreamTrackRenderer"_s, WorkQueue::QOS::UserInitiated));
@@ -1210,7 +1213,7 @@ WorkQueue& GPUProcess::videoMediaStreamTrackRendererQueue()
 #endif
 
 #if USE(LIBWEBRTC) && PLATFORM(COCOA)
-WorkQueue& GPUProcess::libWebRTCCodecsQueue()
+WorkQueue& GPUProcess::libWebRTCCodecsQueue() LIFETIME_BOUND
 {
     if (!m_libWebRTCCodecsQueue)
         lazyInitialize(m_libWebRTCCodecsQueue, WorkQueue::create("LibWebRTCCodecsQueue"_s, WorkQueue::QOS::UserInitiated));

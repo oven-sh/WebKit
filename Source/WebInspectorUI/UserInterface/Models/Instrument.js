@@ -120,7 +120,7 @@ WI.Instrument = class Instrument
         return null; // Implemented by subclasses.
     }
 
-    startInstrumentation(initiatingTarget)
+    startInstrumentation(initiatingTarget, {autoCapture} = {})
     {
         WI.Instrument.startLegacyTimelineAgent(initiatingTarget);
     }
@@ -128,6 +128,11 @@ WI.Instrument = class Instrument
     startInstrumentationForTarget(target)
     {
         WI.Instrument.startLegacyTimelineAgentForTarget(target);
+    }
+
+    startInstrumentationForProcessLeader(target)
+    {
+        // Implemented by subclasses that do not instrument every target.
     }
 
     stopInstrumentation()

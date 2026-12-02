@@ -43,6 +43,7 @@
 #include "DrawingArea.h"
 #include "DrawingAreaMessages.h"
 #include "EditorState.h"
+#include "EmulationManager.h"
 #include "EventDispatcher.h"
 #include "FindController.h"
 #include "FocusedElementInformation.h"
@@ -996,8 +997,13 @@ WebPage::WebPage(PageIdentifier pageID, WebPageCreationParameters&& parameters)
         // first frame commit. This sets the gate so ensurePageInstrumentationForFrame() registers
         // a per-frame proxy when the provisional LocalFrame is created (WebFrame::createProvisionalFrame),
         // delivering the child's initial frameNavigated to the UIProcess ProxyingPageAgent.
-        if (RefPtr backend = inspector(LazyCreationPolicy::CreateIfNeeded))
+        // The emulated-media override is stored as state only: no frame has committed yet, and
+        // the per-frame PageAgentProxy reads it from the EmulationManager at first style resolution.
+        if (RefPtr backend = inspector(LazyCreationPolicy::CreateIfNeeded)) {
+            if (auto& media = parameters.emulationOverrides.emulatedMedia)
+                backend->emulationManager().setEmulatedMedia(*media);
             backend->enablePageInstrumentation();
+        }
     }
 
 #if PLATFORM(IOS_FAMILY) || ENABLE(ROUTING_ARBITRATION)
@@ -1026,6 +1032,7 @@ WebPage::WebPage(PageIdentifier pageID, WebPageCreationParameters&& parameters)
         drawingArea->sendEnterAcceleratedCompositingModeIfNeeded();
 #endif
     drawingArea->setShouldScaleViewToFitDocument(parameters.shouldScaleViewToFitDocument);
+    m_shouldDispatchFakeMouseMoveEvents = parameters.shouldDispatchFakeMouseMoveEvents;
 
     if (parameters.isProcessSwap)
         freezeLayerTree(LayerTreeFreezeReason::ProcessSwap);
@@ -1105,6 +1112,7 @@ WebPage::WebPage(PageIdentifier pageID, WebPageCreationParameters&& parameters)
 
     page->setControlledByAutomation(parameters.controlledByAutomation);
     page->setNetworkInterception(Inspector::NetworkInterception { parameters.networkInterception });
+    page->setResourceCachingDisabledByAutomation(parameters.resourceCachingDisabledByAutomation);
     page->setHasResourceLoadClient(parameters.hasResourceLoadClient);
 
     page->setCanStartMedia(false);
@@ -1845,6 +1853,7 @@ void WebPage::reinitializeWebPage(WebPageCreationParameters&& parameters)
     ASSERT(m_drawingArea);
 
     setSize(parameters.viewSize);
+    m_shouldDispatchFakeMouseMoveEvents = parameters.shouldDispatchFakeMouseMoveEvents;
 
     // If the UIProcess created a new DrawingArea, then we need to do the same.
     if (m_drawingArea->identifier() != parameters.drawingAreaIdentifier) {
@@ -1895,6 +1904,7 @@ void WebPage::reinitializeWebPage(WebPageCreationParameters&& parameters)
     setUseColorAppearance(parameters.useDarkAppearance, parameters.useElevatedUserInterfaceLevel);
     setContentInversion(parameters.contentInversion);
     setScrollbarStyleOverride(parameters.scrollbarStyleOverride);
+    setResourceCachingDisabledByAutomation(parameters.resourceCachingDisabledByAutomation);
 
     if (auto& remotePageParameters = parameters.remotePageParameters) {
         if (RefPtr page = m_page; page && is<RemoteFrame>(page->mainFrame()))
@@ -1938,7 +1948,7 @@ bool WebPage::isThrottleable() const
     return m_isAppNapEnabled && !isActive && isVisuallyIdle;
 }
 
-NetworkInterceptionSink& WebPage::networkInterceptionSink()
+NetworkInterceptionSink& WebPage::networkInterceptionSink() LIFETIME_BOUND
 {
     if (!m_networkInterceptionSink)
         m_networkInterceptionSink = makeUnique<NetworkInterceptionSink>(*this);
@@ -4178,7 +4188,7 @@ void WebPage::setHasActiveAnimatedScrolls(bool hasActiveAnimatedScrolls)
 }
 
 #if ENABLE(CONTEXT_MENUS)
-WebContextMenu& WebPage::contextMenu()
+WebContextMenu& WebPage::contextMenu() LIFETIME_BOUND
 {
     if (!m_contextMenu)
         m_contextMenu = WebContextMenu::create(*this);
@@ -4982,6 +4992,11 @@ void WebPage::setNetworkInterception(Inspector::NetworkInterception&& configurat
 void WebPage::resolveNetworkInterception(WebCore::ResourceLoaderIdentifier identifier, Inspector::NetworkInterceptOwner owner, Inspector::NetworkInterceptionPhase phase, Inspector::NetworkInterceptionResolution&& resolution)
 {
     networkInterceptionSink().resolveInterception(identifier, owner, phase, WTF::move(resolution));
+}
+
+void WebPage::setResourceCachingDisabledByAutomation(bool disabled)
+{
+    protect(corePage())->setResourceCachingDisabledByAutomation(disabled);
 }
 
 CheckedRef<PageInspectorTarget> WebPage::ensureInspectorTarget()
@@ -6135,14 +6150,14 @@ void WebPage::inspectorFrontendCountChanged(unsigned count)
 }
 
 #if ENABLE(VIDEO_PRESENTATION_MODE)
-PlaybackSessionManager& WebPage::playbackSessionManager()
+PlaybackSessionManager& WebPage::playbackSessionManager() LIFETIME_BOUND
 {
     if (!m_playbackSessionManager)
         lazyInitialize(m_playbackSessionManager, PlaybackSessionManager::create(*this));
     return *m_playbackSessionManager;
 }
 
-VideoPresentationManager& WebPage::videoPresentationManager()
+VideoPresentationManager& WebPage::videoPresentationManager() LIFETIME_BOUND
 {
     if (!m_videoPresentationManager)
         lazyInitialize(m_videoPresentationManager, VideoPresentationManager::create(*this, protect(playbackSessionManager())));
@@ -6247,7 +6262,7 @@ void WebPage::setAllowsMediaDocumentInlinePlayback(bool allows)
 #endif
 
 #if ENABLE(FULLSCREEN_API)
-WebFullScreenManager& WebPage::fullScreenManager()
+WebFullScreenManager& WebPage::fullScreenManager() LIFETIME_BOUND
 {
     if (!m_fullScreenManager)
         m_fullScreenManager = WebFullScreenManager::create(*this);
@@ -7560,14 +7575,18 @@ void WebPage::swipeAnimationDidEnd()
 
 static FloatBoxExtent computedPageMargin(PrintContext& printContext, const PrintInfo& printInfo)
 {
-    auto margin = printContext.computedPageMargin(printInfo.margin);
-#if PLATFORM(IOS_FAMILY)
-    // Auto sides keep UIKit's margin which already leaves room for the header and footer.
+    FloatSize paperSize { printInfo.availablePaperWidth + printInfo.margin.left() + printInfo.margin.right(), printInfo.availablePaperHeight + printInfo.margin.top() + printInfo.margin.bottom() };
+    auto margin = printContext.computedPageMargin(paperSize, printInfo.margin);
+#if PLATFORM(COCOA)
+    // Auto sides keep the print margin which already leaves room for the header and footer.
     if (printInfo.minimumTopMargin > 0 && margin.top() != printInfo.margin.top())
         margin.setTop(std::max(margin.top(), printInfo.minimumTopMargin));
     if (printInfo.minimumBottomMargin > 0 && margin.bottom() != printInfo.margin.bottom())
         margin.setBottom(std::max(margin.bottom(), printInfo.minimumBottomMargin));
 #endif
+    FloatSize pageAreaSize { paperSize.width() - margin.left() - margin.right(), paperSize.height() - margin.top() - margin.bottom() };
+    if (pageAreaSize.isEmpty())
+        return printInfo.margin;
     return margin;
 }
 
@@ -7972,7 +7991,7 @@ void WebPage::addResourceRequest(WebCore::ResourceLoaderIdentifier identifier, c
     // See 283102@main for an explanation for how we handle main resource loads. We also ignore
     // very low priority loads like ping and beacon requests to match previous PLT heuristics.
     // We consider file requests as part of the PLT network heuristic for ease of API testing.
-    if (frame && request.requester() != ResourceRequestRequester::Main && request.priority() != WebCore::ResourceLoadPriority::VeryLow && (isHTTPRequest || request.url().protocolIsFile())) {
+    if (frame && request.requester() != ResourceRequestRequester::Main && request.internalPriority() != WebCore::ResourceLoadPriority::VeryLow && (isHTTPRequest || request.url().protocolIsFile())) {
         auto frameID = frame->frameID();
         auto& identifiers = m_networkResourceRequestIdentifiersForPageLoadTiming.ensure(frameID, [] {
             return HashSet<WebCore::ResourceLoaderIdentifier> { };
@@ -9929,7 +9948,7 @@ void WebPage::clearLoadedSubresourceDomains()
     m_internals->loadedSubresourceDomains.clear();
 }
 
-const HashSet<WebCore::RegistrableDomain>& WebPage::loadedSubresourceDomains() const
+const HashSet<WebCore::RegistrableDomain>& WebPage::loadedSubresourceDomains() const LIFETIME_BOUND
 {
     return m_internals->loadedSubresourceDomains;
 }
@@ -10877,7 +10896,7 @@ void WebPage::notifyPageOfAppBoundBehavior()
 #endif
 
 #if ENABLE(GPU_PROCESS)
-RemoteRenderingBackendProxy& WebPage::ensureRemoteRenderingBackendProxy()
+RemoteRenderingBackendProxy& WebPage::ensureRemoteRenderingBackendProxy() LIFETIME_BOUND
 {
     if (!m_remoteRenderingBackendProxy)
         lazyInitialize(m_remoteRenderingBackendProxy, RemoteRenderingBackendProxy::create(*this));
@@ -11720,7 +11739,7 @@ void WebPage::takeRemoteSnapshotForTargetedElement(NodeIdentifier nodeID, Script
 #endif
 }
 
-void WebPage::snapshotCSSPageBoxesForTesting(const IntSize& defaultPageBoxSize, int defaultPageMargin, CompletionHandler<void(std::optional<ShareableBitmapHandle>&&)>&& completionHandler)
+void WebPage::snapshotCSSPageBoxesForTesting(const IntSize& defaultPageBoxSize, int defaultPageMargin, Vector<std::pair<unsigned, unsigned>>&& pageRanges, CompletionHandler<void(std::optional<ShareableBitmapHandle>&&)>&& completionHandler)
 {
     RefPtr coreFrame = m_mainFrame->coreLocalFrame();
     if (!coreFrame)
@@ -11728,7 +11747,7 @@ void WebPage::snapshotCSSPageBoxesForTesting(const IntSize& defaultPageBoxSize, 
 
     // FIXME: Dispatch beforeprint and afterprint, as beginPrinting() does, and wait for loads that printing starts (rdar://191464243).
     Ref printContext = PrintContext::create(coreFrame.get());
-    auto snapshotSize = printContext->beginCSSPageBoxes(defaultPageBoxSize, defaultPageMargin);
+    auto snapshotSize = printContext->beginCSSPageBoxes(defaultPageBoxSize, defaultPageMargin, pageRanges);
     if (snapshotSize.isEmpty())
         return completionHandler({ });
 
@@ -11741,7 +11760,7 @@ void WebPage::snapshotCSSPageBoxesForTesting(const IntSize& defaultPageBoxSize, 
     completionHandler(snapshot->createHandle(SharedMemory::Protection::ReadOnly));
 }
 
-void WebPage::remoteSnapshotCSSPageBoxesForTesting(const IntSize& defaultPageBoxSize, int defaultPageMargin, RemoteSnapshotIdentifier snapshotIdentifier, CompletionHandler<void(bool)>&& completionHandler)
+void WebPage::remoteSnapshotCSSPageBoxesForTesting(const IntSize& defaultPageBoxSize, int defaultPageMargin, Vector<std::pair<unsigned, unsigned>>&& pageRanges, RemoteSnapshotIdentifier snapshotIdentifier, CompletionHandler<void(bool)>&& completionHandler)
 {
 #if ENABLE(GPU_PROCESS)
     ASSERT(m_page->settings().remoteSnapshottingEnabled());
@@ -11753,7 +11772,7 @@ void WebPage::remoteSnapshotCSSPageBoxesForTesting(const IntSize& defaultPageBox
 
     // FIXME: Dispatch beforeprint and afterprint, as beginPrinting() does, and wait for loads that printing starts (rdar://191464243).
     Ref printContext = PrintContext::create(coreFrame.get());
-    auto snapshotSize = printContext->beginCSSPageBoxes(defaultPageBoxSize, defaultPageMargin);
+    auto snapshotSize = printContext->beginCSSPageBoxes(defaultPageBoxSize, defaultPageMargin, pageRanges);
     if (snapshotSize.isEmpty())
         return completionHandler(false);
 
@@ -11765,6 +11784,7 @@ void WebPage::remoteSnapshotCSSPageBoxesForTesting(const IntSize& defaultPageBox
 #else
     UNUSED_PARAM(defaultPageBoxSize);
     UNUSED_PARAM(defaultPageMargin);
+    UNUSED_PARAM(pageRanges);
     UNUSED_PARAM(snapshotIdentifier);
     completionHandler(false);
 #endif

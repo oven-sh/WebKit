@@ -681,7 +681,7 @@ auto SubstitutionResolver::substituteAttrArgumentGrammar(CSSParserTokenRange ran
 
     std::optional<CSSParserTokenRange> fallbackRange;
     if (CSSPropertyParserHelpers::consumeCommaIncludingWhitespace(range))
-        fallbackRange = range;
+        fallbackRange = unwrapArgumentBraces(range);
 
     auto substitutedFirstArg = substituteTokenRange(firstArgRange, context);
     if (!substitutedFirstArg)
@@ -847,6 +847,28 @@ bool SubstitutionResolver::substituteAttrFunction(CSSParserTokenRange argumentsR
     if (attributeValue.isNull())
         return substituteFailure();
 
+    auto parseNumberToken = [&] -> std::optional<CSSParserToken> {
+        auto trimmedValue = StringView { attributeValue }.trim(isUnicodeCompatibleASCIIWhitespace<UChar>);
+        if (auto token = lexNumericToken(trimmedValue)) {
+            if (token->type() != NumberToken)
+                return std::nullopt;
+            m_intermediateTokenStrings.append(attributeValue.string());
+            return CSSParserToken(token->numericValue(), token->numericValueType(), token->numericSign(), trimmedValue);
+        }
+
+        CSSTokenizer tokenizer(trimmedValue);
+        auto tokenRange = tokenizer.tokenRange();
+        tokenRange.consumeWhitespace();
+        if (tokenRange.peek().type() != NumberToken)
+            return std::nullopt;
+        auto numberToken = tokenRange.consumeIncludingWhitespace();
+        if (!tokenRange.atEnd())
+            return std::nullopt;
+        m_intermediateTokenStrings.append(attributeValue.string());
+        m_intermediateTokenStrings.appendVector(tokenizer.escapedStringsForAdoption());
+        return CSSParserToken(numberToken.numericValue(), numberToken.numericValueType(), numberToken.numericSign(), numberToken.value());
+    };
+
     // "If syntax is null or the keyword raw-string, return a CSS <string> whose value is attr value."
     auto attrType = parsedAttrType ? parsedAttrType->type : AttrType::RawString;
 
@@ -861,18 +883,10 @@ bool SubstitutionResolver::substituteAttrFunction(CSSParserTokenRange argumentsR
     //  leading and trailing whitespace, to be parsed as a <number-token>. Values that fail to
     //  parse trigger fallback."
     case AttrType::Number: {
-        auto trimmedValue = StringView { attributeValue }.trim(isUnicodeCompatibleASCIIWhitespace<UChar>);
-        CSSTokenizer tokenizer(trimmedValue);
-        auto tokenRange = tokenizer.tokenRange();
-        tokenRange.consumeWhitespace();
-        if (tokenRange.peek().type() != NumberToken)
+        auto token = parseNumberToken();
+        if (!token)
             return substituteFailure();
-        auto numberToken = tokenRange.consumeIncludingWhitespace();
-        if (!tokenRange.atEnd())
-            return substituteFailure();
-        m_intermediateTokenStrings.append(attributeValue.string());
-        m_intermediateTokenStrings.appendVector(tokenizer.escapedStringsForAdoption());
-        tokens.append(CSSParserToken(numberToken.numericValue(), numberToken.numericValueType(), numberToken.numericSign(), numberToken.value()));
+        tokens.append(*token);
         return true;
     }
 
@@ -884,23 +898,14 @@ bool SubstitutionResolver::substituteAttrFunction(CSSParserTokenRange argumentsR
         // "If the <attr-unit> does not match a known CSS unit, it triggers fallback."
         if (attrType == AttrType::Unit && parsedAttrType->unitType == CSSUnitType::Unknown)
             return substituteFailure();
-        auto trimmedValue = StringView { attributeValue }.trim(isUnicodeCompatibleASCIIWhitespace<UChar>);
-        CSSTokenizer tokenizer(trimmedValue);
-        auto tokenRange = tokenizer.tokenRange();
-        tokenRange.consumeWhitespace();
-        if (tokenRange.peek().type() != NumberToken)
+        auto token = parseNumberToken();
+        if (!token)
             return substituteFailure();
-        auto numberToken = tokenRange.consumeIncludingWhitespace();
-        if (!tokenRange.atEnd())
-            return substituteFailure();
-        auto token = CSSParserToken(numberToken.numericValue(), numberToken.numericValueType(), numberToken.numericSign(), numberToken.value());
         if (attrType == AttrType::Percentage)
-            token.convertToPercentage();
+            token->convertToPercentage();
         else
-            token.convertToDimensionWithUnit(parsedAttrType->unitType);
-        m_intermediateTokenStrings.append(attributeValue.string());
-        m_intermediateTokenStrings.appendVector(tokenizer.escapedStringsForAdoption());
-        tokens.append(token);
+            token->convertToDimensionWithUnit(parsedAttrType->unitType);
+        tokens.append(*token);
         return true;
     }
 
@@ -926,7 +931,9 @@ bool SubstitutionResolver::substituteAttrFunction(CSSParserTokenRange argumentsR
 
         // Parse against the syntax and re-tokenize from the normalized serialization.
         CSSParserTokenRange substitutedRange(*substitutedTokens);
-        auto parsedValue = CSSPropertyParser::parseWithSyntax(parsedAttrType->syntax, substitutedRange, context);
+        auto parserState = earlyParserState(context, CSSPropertyID::Custom);
+        auto parsedValue = CSSPropertyParser::parseWithSyntax(parsedAttrType->syntax, substitutedRange, parserState);
+        m_earlyRandomFunctionCount = parserState.cssRandomFunctionCount;
         if (!parsedValue)
             return substituteFailure();
 
@@ -1024,7 +1031,7 @@ bool SubstitutionResolver::substituteIdentFunction(CSSParserTokenRange range, Ve
         return false;
 
     StringBuilder builder;
-    auto parserState = CSS::PropertyParserState { .context = context, .currentProperty = m_styleBuilder.state().cssPropertyID() };
+    auto parserState = earlyParserState(context, m_styleBuilder.state().cssPropertyID());
 
     auto argumentRange = CSSParserTokenRange { *substitutedArgument };
     argumentRange.consumeWhitespace();
@@ -1040,6 +1047,7 @@ bool SubstitutionResolver::substituteIdentFunction(CSSParserTokenRange range, Ve
 
         // <integer> covers math functions too, so ident("--prop" calc(1 + 2)) names --prop3.
         auto integer = CSSPropertyParserHelpers::MetaConsumer<CSS::Integer<>>::consume(argumentRange, parserState);
+        m_earlyRandomFunctionCount = parserState.cssRandomFunctionCount;
         if (!integer)
             return false;
         builder.append(toStyle(*integer, protect(m_styleBuilder.state())).value);
@@ -1112,7 +1120,7 @@ std::optional<double> SubstitutionResolver::randomItemBaseValue(Vector<CSSParser
     // This index is counted in its own space, separate from random()'s parse-time
     // cssRandomFunctionCount, which is why the key records which function it came from.
     auto keySource = CSSPropertyParserHelpers::RandomKeySource {
-        .property = { m_styleBuilder.state().cssPropertyID(), protect(m_styleBuilder.state())->customPropertyName(), CSSCalc::RandomFunction::RandomItem },
+        .property = { randomKeyProperty(), CSSCalc::RandomFunction::RandomItem },
         .autoElementScoped = CSS::Keyword::ElementScoped { }
     };
     auto sharing = CSSPropertyParserHelpers::consumeUnresolvedRandomKey(randomKeyRange, parserState, keySource, [&] {
@@ -1122,6 +1130,28 @@ std::optional<double> SubstitutionResolver::randomItemBaseValue(Vector<CSSParser
         return { };
 
     return CSSCalc::resolveRandomBaseValue(*sharing, protect(m_styleBuilder.state()));
+}
+
+Variant<CSSPropertyID, AtomString> SubstitutionResolver::randomKeyProperty() const
+{
+    // https://drafts.csswg.org/css-values-5/#random-caching
+    // "Note that shorthand declarations will apply the shorthand property's name."
+    if (m_shorthandProperty)
+        return *m_shorthandProperty;
+    return CSSCalc::propertyOrCustomPropertyName(m_styleBuilder.state().cssPropertyID(), protect(m_styleBuilder.state())->customPropertyName());
+}
+
+// https://drafts.csswg.org/css-values-5/#random-caching
+// Callers store cssRandomFunctionCount back into m_earlyRandomFunctionCount after parsing.
+CSS::PropertyParserState SubstitutionResolver::earlyParserState(const CSSParserContext& context, CSSPropertyID parsedAsProperty)
+{
+    return {
+        .context = context,
+        .currentProperty = parsedAsProperty,
+        .cssRandomFunctionCount = m_earlyRandomFunctionCount,
+        .earlyRandomProperty = randomKeyProperty(),
+        .randomFunctionsDisallowed = m_styleBuilder.state().isResolvingContainerQueries(),
+    };
 }
 
 auto SubstitutionResolver::substituteIfArgumentGrammar(CSSParserTokenRange range, const CSSParserContext& context) -> std::optional<Vector<IfBranch>>
@@ -1339,6 +1369,7 @@ RefPtr<CSSVariableData> SubstitutionResolver::substitute(const CSSSubstitutionVa
     m_isAttrTainted = IsAttrTainted::No;
     m_hasTaintedURL = false;
     m_randomItemAutoIndex = 0;
+    m_earlyRandomFunctionCount = 0;
     m_substitutionValue = &value;
     m_varSubstitutions.clear();
     m_didSubstituteFunctionOtherThanVar = false;
@@ -1434,6 +1465,7 @@ RefPtr<CSSValue> SubstitutionResolver::substituteAndParseShorthand(const CSSShor
 
     auto& substitutionValue = substitution.shorthandValue();
 
+    SetForScope scopedShorthandProperty(m_shorthandProperty, substitution.shorthandPropertyId());
     auto data = substituteUsingCache(substitutionValue);
     if (!data)
         return nullptr;

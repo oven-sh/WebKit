@@ -300,7 +300,7 @@ static InlineLayoutUnit lineLogicalWidthWithFloats(const InlineFormattingContext
         // A float that does not fit next to the content goes below it.
         auto lineLogicalWidth = lineContentLogicalWidth;
         for (auto& floatItem : placedFloats) {
-            CheckedRef floatBox = downcast<ElementBox>(*floatItem.layoutBox());
+            CheckedRef floatBox = downcast<ElementBox>(floatItem.layoutBox());
             lineLogicalWidth = std::max(lineLogicalWidth, floatMarginBoxWidth(floatBox.get()));
         }
         return lineLogicalWidth;
@@ -314,7 +314,7 @@ static InlineLayoutUnit lineLogicalWidthWithFloats(const InlineFormattingContext
     auto startFloatsWidth = InlineLayoutUnit { };
     auto endFloatsWidth = InlineLayoutUnit { };
     for (auto& floatItem : placedFloats) {
-        CheckedRef floatBox = downcast<ElementBox>(*floatItem.layoutBox());
+        CheckedRef floatBox = downcast<ElementBox>(floatItem.layoutBox());
         auto clear = floatBox->style().clear();
         auto clearsStartFloats = clear == Clear::Both || clear == Clear::InlineStart || clear == (isLeftToRight ? Clear::Left : Clear::Right);
         auto clearsEndFloats = clear == Clear::Both || clear == Clear::InlineEnd || clear == (isLeftToRight ? Clear::Right : Clear::Left);
@@ -394,7 +394,7 @@ InlineLayoutUnit IntrinsicWidthHandler::simplifiedMinimumWidth(const ElementBox&
     for (CheckedPtr child = root.firstInFlowChild(); child; child = child->nextInFlowSibling()) {
         if (CheckedPtr inlineTextBox = dynamicDowncast<InlineTextBox>(*child)) {
             ASSERT(inlineTextBox->style().whiteSpaceCollapse() != WhiteSpaceCollapse::Preserve);
-            CheckedRef fontCascade = inlineTextBox->style().fontCascade();
+            auto& fontCascade = inlineTextBox->style().fontCascade();
             auto contentLength = inlineTextBox->content().length();
             size_t index = 0;
             auto isTreatedAsSpaceCharacter = [&](auto character) {
@@ -434,7 +434,7 @@ InlineLayoutUnit IntrinsicWidthHandler::simplifiedMaximumWidth(MayCacheLayoutRes
     auto contentLogicalWidth = [&] {
         if (auto width = inlineTextItem.width())
             return *width;
-        return TextUtil::width(inlineTextItem, protect(style->fontCascade()), { });
+        return TextUtil::width(inlineTextItem, style->fontCascade(), { });
     }();
     if (mayCacheLayoutResult == MayCacheLayoutResult::No)
         return contentLogicalWidth;
