@@ -72,6 +72,14 @@ class TestRelevance(unittest.TestCase):
         self.assertFalse(rule.is_relevant(b'+++ Source/WebCore/README.md'))
         self.assertFalse(rule.is_relevant(b'+++ Tools/Scripts/foo.py'))
 
+    def test_including_adds_paths(self):
+        rule = Relevance(include=[re.compile(rb'^Source/')], exclude=[re.compile(rb'\.md$')])
+        extended = rule.including([re.compile(rb'^Tools/')])
+        self.assertTrue(extended.is_relevant(b'+++ Tools/Scripts/foo.py'))
+        self.assertTrue(extended.is_relevant(b'+++ Source/WebCore/dom/Node.cpp'))
+        self.assertFalse(extended.is_relevant(b'+++ Tools/Scripts/README.md'))
+        self.assertFalse(rule.is_relevant(b'+++ Tools/Scripts/foo.py'))
+
 
 class TestBuildRelevance(RelevanceTestCase):
     rule = relevance.BUILD
@@ -87,6 +95,53 @@ class TestBuildRelevance(RelevanceTestCase):
         ]:
             self.assertIrrelevant(*files)
 
+    def test_editor_and_repository_metadata_is_skipped(self):
+        for files in [
+            ('+++ .claude/settings.json', '+++ .claude/plugins/.claude-plugin/marketplace.json'),
+            ('+++ .claude/plugins/build-webkit/skills/xcode/scripts/build.sh',),
+            ('+++ .codex/config.toml',),
+            ('+++ .gemini/config.yaml',),
+            ('+++ .github/CODEOWNERS', '+++ .github/pull_request_template.md'),
+            ('+++ .github/workflows/ci.yml',),
+            ('+++ .ccls', '+++ .dir-locals.el'),
+            ('+++ .clang-format', '+++ .editorconfig', '+++ .swift-format'),
+            ('+++ .gitattributes', '+++ .gitignore'),
+        ]:
+            self.assertIrrelevant(*files)
+
+    def test_manual_tests_and_introduction_images_are_skipped(self):
+        for files in [
+            ('+++ ManualTests/timeout-test.php',),
+            ('+++ ManualTests/NPN_Invoke/NPN_Invoke.xcodeproj/project.pbxproj',),
+            ('+++ ManualTests/resources/spinbox.swf', '+++ ManualTests/gtk/resources/cell.cur'),
+            ('+++ resources/js-wrapper.png', '+++ resources/xcode-add-file.png'),
+        ]:
+            self.assertIrrelevant(*files)
+
+    def test_ci_web_servers_are_skipped(self):
+        for files in [
+            ('+++ Tools/CISupport/ews-build-webserver/master.cfg', '+++ Tools/CISupport/ews-build-webserver/buildbot.tac'),
+            ('+++ Tools/CISupport/build-webkit-org-webserver/master.cfg',),
+            ('+++ Tools/CISupport/ews-build-webserver/webkitcorepy',),
+        ]:
+            self.assertIrrelevant(*files)
+
+    def test_standalone_developer_tools_are_skipped(self):
+        for tool in [
+            'CodeCoverage', 'CopyPermalink', 'CSSTestSuiteHarness', 'EWSTools', 'GCHeapInspector', 'IonGraph', 'mangleme',
+            'ReducedFTL', 'Tracing', 'VisualStudio', 'WebEditingTester', 'WebKitBot',
+        ]:
+            self.assertIrrelevant(f'+++ Tools/{tool}/foo.txt')
+            self.assertIrrelevant(f'+++ Tools/{tool}/nested/directory/foo.cpp', f'+++ Tools/{tool}/bar.sh')
+        self.assertIrrelevant('+++ Tools/WebEditingTester/WebEditingTester.xcodeproj/project.pbxproj')
+        self.assertIrrelevant('+++ Tools/mangleme/Makefile')
+        self.assertIrrelevant('+++ Tools/VisualStudio/WebKit.natvis')
+        self.assertIrrelevant('+++ Tools/Tracing/SystemTracePoints.plist')
+
+    def test_resultsdbpy_is_skipped(self):
+        self.assertIrrelevant('+++ Tools/Scripts/libraries/resultsdbpy/resultsdbpy/model/model.py')
+        self.assertIrrelevant('+++ Tools/Scripts/libraries/resultsdbpy/setup.py', '+++ Tools/Scripts/libraries/resultsdbpy/README.md')
+
     def test_changes_with_build_inputs_need_a_build(self):
         for files in [
             ('+++ Source/WebCore/dom/Node.cpp',),
@@ -101,9 +156,382 @@ class TestBuildRelevance(RelevanceTestCase):
         ]:
             self.assertRelevant(*files)
 
+    def test_build_inputs_mixed_with_skipped_paths_need_a_build(self):
+        for skipped in [
+            '+++ .github/CODEOWNERS', '+++ .gitignore', '+++ ManualTests/timeout-test.php', '+++ resources/js-wrapper.png',
+            '+++ Tools/IonGraph/src/index.ts', '+++ Tools/Scripts/libraries/resultsdbpy/setup.py',
+            '+++ Tools/CISupport/ews-build-webserver/master.cfg',
+        ]:
+            self.assertRelevant(skipped, '+++ Source/WebCore/dom/Node.cpp')
+            self.assertRelevant('+++ CMakeLists.txt', skipped)
+
+    def test_top_level_files_that_are_build_inputs_need_a_build(self):
+        for file_name in [
+            '.clangd', '.wkdev-sdk-version', 'CMakeLists.txt', 'CMakePresets.json', 'Makefile', 'Makefile.shared',
+            '.sourcefilters', '.submitproject', '.metadata_never_index', 'vcpkg.json', 'TestExpectations',
+        ]:
+            self.assertRelevant(f'+++ {file_name}')
+
+    def test_lookalikes_of_metadata_need_a_build(self):
+        # Only the exact names at the top of the checkout are skipped.
+        for file_name in [
+            '.gitignore.orig', '.gitattributes-new', '.clang-format-ignore', '.editorconfig.bak', '.swift-format.json', '.ccls-cache',
+            '.dir-locals.elc', 'gitignore', '.githubusercontent/foo', '.claude-plugin/plugin.json', '.claude.json', '.codex-cli/foo',
+            '.gemini-extension/foo', 'Source/WebCore/inspector/.gitattributes', 'LayoutTests/.gitattributes', 'Tools/.gitignore',
+            'Source/WebKit/.clang-format', 'Source/ThirdParty/libwebrtc/.github/foo.yml', 'Source/WebKit/.claude/plugins/foo.json',
+            'LayoutTests/imported/w3c/web-platform-tests/.github/workflows/ci.yml',
+        ]:
+            self.assertRelevant(f'+++ {file_name}')
+
+    def test_lookalikes_of_resources_and_manual_tests_need_a_build(self):
+        for file_name in [
+            'Source/WebCore/Resources/Info.plist', 'Source/WebKit/Resources/Signposts/SystemTracePoints.plist',
+            'LayoutTests/resources/js-test.js', 'LayoutTests/http/tests/resources/foo.js', 'PerformanceTests/resources/runner.js',
+            'Tools/Scripts/webkitpy/layout_tests/resources/foo.txt', 'resources-extra/foo.png', 'ManualTests-new/foo.html',
+            'Source/ManualTests/foo.html', 'LayoutTests/ManualTests/foo.html', 'ManualTests.txt',
+        ]:
+            self.assertRelevant(f'+++ {file_name}')
+
+    def test_developer_tools_with_build_inputs_need_a_build(self):
+        for file_name in [
+            # Listed as an input of the Copy Profiling Data build phase of the Xcode projects.
+            'Tools/Profiling/Empty.profdata',
+            # lldbWebKitTester is part of the Xcode workspace and the CMake build.
+            'Tools/lldb/lldbWebKitTester/main.cpp', 'Tools/lldb/lldb_webkit.py',
+            # Listed as inputs of a build phase of the WTF Xcode project.
+            'Tools/clangd/update-clangd-config', 'Tools/clangd/clangd-config.yaml.tpl',
+            # Added to the built product archive by built-product-archive.
+            'Tools/WebKitArchiveSupport/run-webkit-archive', 'Tools/WebKitArchiveSupport/README',
+            # Not covered by the rule.
+            'Tools/FontWithFeatures/FontWithFeatures.xcodeproj/project.pbxproj', 'Tools/gdb/webkit/__init__.py', 'Tools/EditingHistory/foo.js',
+            # Built by the Xcode workspace or CMake, or run by the test runners.
+            'Tools/MiniBrowser/mac/AppDelegate.m', 'Tools/DumpRenderTree/mac/DumpRenderTree.mm', 'Tools/TestWebKitAPI/Tests/WTF/Vector.cpp',
+            'Tools/WebKitTestRunner/main.cpp', 'Tools/Scripts/build-webkit', 'Tools/Scripts/run-webkit-tests', 'Tools/Scripts/webkitpy/port/base.py',
+            'PerformanceTests/Speedometer/index.html', 'JSTests/stress/foo.js', 'WebDriverTests/TestExpectations.json',
+        ]:
+            self.assertRelevant(f'+++ {file_name}')
+
+    def test_lookalikes_of_developer_tools_need_a_build(self):
+        for file_name in [
+            'Tools/IonGraph', 'Tools/IonGraph-old/foo.ts', 'Tools/WebKitBotX/foo.js', 'Tools/mangleme2/foo.c', 'Tools/VisualStudioCode/foo.json',
+            'Tools/ReducedFTL.c', 'Tools/Scripts/IonGraph/foo.py', 'Source/JavaScriptCore/Tools/IonGraph/foo.ts', 'LayoutTests/Tools/mangleme/foo.html',
+            'tools/foo.sh', 'Tools/Scripts/generate-coverage-data', 'Tools/Scripts/run-mangleme-tests',
+        ]:
+            self.assertRelevant(f'+++ {file_name}')
+
+    def test_python_libraries_loaded_by_the_test_runners_need_a_build(self):
+        for file_name in [
+            # Imported by webkitscmpy, which webkitpy imports, so every runner built on webkitpy loads it.
+            'Tools/Scripts/libraries/webkitbugspy/webkitbugspy/__init__.py', 'Tools/Scripts/libraries/webkitbugspy/webkitbugspy/tracker.py',
+            'Tools/Scripts/libraries/webkitscmpy/webkitscmpy/commit.py', 'Tools/Scripts/libraries/webkitcorepy/webkitcorepy/__init__.py',
+            # Only the resultsdbpy directory itself is skipped.
+            'Tools/Scripts/libraries/resultsdbpy', 'Tools/Scripts/libraries/resultsdbpy-extra/foo.py', 'Tools/Scripts/resultsdbpy/foo.py',
+        ]:
+            self.assertRelevant(f'+++ {file_name}')
+
+    def test_lookalikes_of_ci_support_directories_need_a_build(self):
+        for file_name in [
+            'Tools/CISupport/ews-build-webserver-old/master.cfg', 'Tools/CISupport/build-webkit-org-webserver2/master.cfg',
+            'Tools/CISupport/ews-build-webserver', 'Tools/CISupport/ews-appx/foo.py', 'Tools/CISupport/Shared/steps.py',
+            'Source/Tools/CISupport/ews-build-webserver/master.cfg',
+        ]:
+            self.assertRelevant(f'+++ {file_name}')
+
     def test_removed_or_renamed_files_need_a_build(self):
         self.assertRelevant('--- docs/old.md')
         self.assertRelevant('+++ docs/other.md', '--- docs/moved.md')
+        for file_name in [
+            '.github/CODEOWNERS', '.gitignore', 'ManualTests/timeout-test.php', 'resources/js-wrapper.png', 'Tools/IonGraph/src/index.ts',
+            'Tools/CISupport/ews-build-webserver/master.cfg', 'Tools/Scripts/libraries/resultsdbpy/setup.py',
+        ]:
+            self.assertRelevant(f'--- {file_name}')
+            self.assertRelevant(f'+++ {file_name}', f'--- {file_name}')
+
+    def test_sdk_changes_need_a_build(self):
+        self.assertRelevant('+++ .wkdev-sdk-version')
+
+    def test_api_test_expectations_are_not_build_inputs(self):
+        for files in [
+            ('+++ TestExpectations/apitests',),
+            ('+++ Tools/TestWebKitAPI/glib/TestExpectations.json',),
+            ('+++ TestExpectations/apitests', '+++ Tools/TestWebKitAPI/glib/TestExpectations.json'),
+            ('+++ TestExpectations/apitests', '+++ docs/porting-webkit.md'),
+        ]:
+            self.assertIrrelevant(*files)
+
+    def test_other_expectations_need_a_build(self):
+        for files in [
+            ('+++ TestExpectations/apitests', '+++ Source/WebCore/dom/Node.cpp'),
+            ('+++ Tools/TestWebKitAPI/glib/TestExpectations.json', '+++ Tools/TestWebKitAPI/glib/CMakeLists.txt'),
+            ('+++ TestExpectations/platform/mac/apitests',),
+            ('+++ LayoutTests/TestExpectations',),
+            ('+++ LayoutTests/platform/mac/TestExpectations',),
+            ('+++ WebDriverTests/TestExpectations.json',),
+            ('+++ Tools/TestWebKitAPI/Tests/WebKit/Foo.mm', '+++ TestExpectations/apitests'),
+            ('--- TestExpectations/apitests',),
+            ('--- Tools/TestWebKitAPI/glib/TestExpectations.json',),
+        ]:
+            self.assertRelevant(*files)
+
+
+class TestAPITestsBuildRelevance(RelevanceTestCase):
+    rule = relevance.API_TESTS_BUILD
+
+    def test_relevant(self):
+        for files in [
+            ('+++ TestExpectations/apitests',),
+            ('+++ TestExpectations/apitests', '+++ docs/porting-webkit.md'),
+            ('+++ TestExpectations/apitests', '+++ Tools/TestWebKitAPI/glib/TestExpectations.json'),
+            ('+++ Source/WebCore/dom/Node.cpp',),
+            ('+++ Tools/TestWebKitAPI/glib/TestExpectations.json', '+++ Source/WebCore/dom/Node.cpp'),
+            ('--- TestExpectations/apitests',),
+            ('--- Tools/TestWebKitAPI/glib/TestExpectations.json',),
+        ]:
+            self.assertRelevant(*files)
+
+    def test_irrelevant(self):
+        for files in [
+            ('+++ Tools/TestWebKitAPI/glib/TestExpectations.json',),
+            ('+++ Tools/TestWebKitAPI/glib/TestExpectations.json', '+++ docs/porting-webkit.md'),
+            ('+++ docs/porting-webkit.md',),
+        ]:
+            self.assertIrrelevant(*files)
+
+
+class TestGLibAPITestsBuildRelevance(RelevanceTestCase):
+    rule = relevance.GLIB_API_TESTS_BUILD
+
+    def test_relevant(self):
+        for files in [
+            ('+++ Tools/TestWebKitAPI/glib/TestExpectations.json',),
+            ('+++ Tools/TestWebKitAPI/glib/TestExpectations.json', '+++ docs/porting-webkit.md'),
+            ('+++ TestExpectations/apitests', '+++ Tools/TestWebKitAPI/glib/TestExpectations.json'),
+            ('+++ Source/WebCore/dom/Node.cpp',),
+            ('+++ TestExpectations/apitests', '+++ Source/WebCore/dom/Node.cpp'),
+            ('--- TestExpectations/apitests',),
+            ('--- Tools/TestWebKitAPI/glib/TestExpectations.json',),
+        ]:
+            self.assertRelevant(*files)
+
+    def test_irrelevant(self):
+        for files in [
+            ('+++ TestExpectations/apitests',),
+            ('+++ TestExpectations/apitests', '+++ docs/porting-webkit.md'),
+            ('+++ docs/porting-webkit.md',),
+        ]:
+            self.assertIrrelevant(*files)
+
+
+class TestLayoutTestsRelevance(RelevanceTestCase):
+    rule = relevance.LAYOUT_TESTS
+
+    def test_changes_that_layout_tests_never_read_are_skipped(self):
+        for files in [
+            ('+++ Websites/webkit.org/foo.html', '+++ docs/bar.md', '+++ Tools/CISupport/ews-build/steps.py'),
+            ('+++ Tools/TestWebKitAPI/Tests/WebKit/Foo.mm', '+++ Tools/TestWebKitAPI/Resources/foo.html', '+++ Tools/TestWebKitAPI/TestWebKitAPI.xcodeproj/project.pbxproj'),
+            ('+++ TestExpectations/apitests',),
+            ('+++ JSTests/stress/foo.js', '+++ JSTests/test262/test/foo.js'),
+            ('+++ WebDriverTests/TestExpectations.json', '+++ WebDriverTests/imported/w3c/webdriver/tests/foo.py'),
+            ('+++ Tools/minidriver/minidriver.xcodeproj/project.pbxproj',),
+            ('+++ ManualTests/foo.html',),
+            ('+++ Tools/Scripts/run-api-tests', '+++ Tools/Scripts/run-gtk-tests', '+++ Tools/Scripts/run-wpe-tests'),
+            ('+++ Tools/Scripts/run-javascriptcore-tests', '+++ Tools/Scripts/run-webdriver-tests'),
+            ('+++ Tools/Scripts/webkitpy/webdriver_tests/webdriver_test_runner.py',),
+            ('+++ Tools/TestWebKitAPI/Tests/WebKit/Foo.mm', '+++ JSTests/stress/foo.js', '+++ docs/bar.md'),
+        ]:
+            self.assertIrrelevant(*files)
+
+    def test_changes_that_layout_tests_read_need_a_run(self):
+        for file_name in [
+            'LayoutTests/fast/dom/foo.html',
+            'LayoutTests/platform/ios/TestExpectations',
+            'LayoutTests/imported/w3c/web-platform-tests/dom/foo.html',
+            'Source/WebCore/dom/Node.cpp',
+            'Tools/WebKitTestRunner/TestController.cpp',
+            'Tools/DumpRenderTree/TestRunner.cpp',
+            'Tools/Scripts/run-webkit-tests',
+            'Tools/Scripts/webkitpy/layout_tests/run_webkit_tests.py',
+            'Tools/Scripts/webkitpy/port/mac.py',
+            'Tools/Scripts/run-api-tests-extra',
+            'Tools/CISupport/Shared/steps.py',
+            'Tools/Scripts/filter-test-logs',
+            'SomeNewTopLevelDir/foo.txt',
+        ]:
+            self.assertRelevant(f'+++ {file_name}')
+
+    def test_python_imported_by_the_ports_is_not_skipped(self):
+        # webkitpy/port/darwin.py imports webkitpy.api_tests.runner.
+        self.assertRelevant('+++ Tools/Scripts/webkitpy/api_tests/runner.py')
+        self.assertRelevant('+++ Tools/Scripts/webkitpy/api_tests/blocklist.txt')
+
+    def test_perf_runner_loaded_by_layout_tests_is_not_skipped(self):
+        # LayoutTests/fast/harness/perftests loads PerformanceTests/resources/runner.js.
+        self.assertRelevant('+++ PerformanceTests/resources/runner.js')
+        self.assertRelevant('+++ PerformanceTests/Speedometer/foo.js')
+
+    def test_unlisted_files_next_to_skipped_ones_are_not_skipped(self):
+        self.assertRelevant('+++ Tools/TestWebKitAPIExtras/foo.cpp')
+        self.assertRelevant('+++ Tools/Scripts/run-javascriptcore-tests-extra')
+        self.assertRelevant('+++ TestExpectationsExtra/foo')
+        self.assertRelevant('+++ Source/JSTests/foo.js')
+
+    def test_removed_or_renamed_files_need_a_run(self):
+        self.assertRelevant('--- Tools/TestWebKitAPI/Tests/WebKit/Foo.mm')
+        self.assertRelevant('+++ JSTests/stress/foo.js', '--- JSTests/stress/moved.js')
+
+
+class TestWPTTestsRelevance(RelevanceTestCase):
+    rule = relevance.WPT_TESTS
+
+    def test_changes_that_wpt_never_reads_are_skipped(self):
+        for files in [
+            ('+++ LayoutTests/fast/dom/foo.html', '+++ LayoutTests/fast/dom/foo-expected.txt'),
+            ('+++ LayoutTests/http/tests/security/foo.html', '+++ LayoutTests/http/tests/resources/foo.js'),
+            ('+++ LayoutTests/imported/blink/fast/foo.html', '+++ LayoutTests/imported/mozilla/foo.html'),
+            ('+++ LayoutTests/platform/ios/fast/dom/foo-expected.txt', '+++ LayoutTests/platform/mac/http/tests/foo-expected.txt'),
+            ('+++ LayoutTests/js/foo.html', '+++ LayoutTests/inspector/foo.html', '+++ LayoutTests/webgl/TestExpectations'),
+            ('+++ Tools/TestWebKitAPI/Tests/WebKit/Foo.mm', '+++ JSTests/stress/foo.js', '+++ docs/bar.md'),
+            ('+++ LayoutTests/fast/dom/foo.html', '+++ Tools/TestWebKitAPI/Tests/WebKit/Foo.mm'),
+        ]:
+            self.assertIrrelevant(*files)
+
+    def test_layout_tests_paths_wpt_reads_need_a_run(self):
+        for file_name in [
+            'LayoutTests/imported/w3c/web-platform-tests/dom/foo.html',
+            'LayoutTests/imported/w3c/web-platform-tests/css/css-grid/foo.html',
+            'LayoutTests/imported/w3c/resources/config.json',
+            'LayoutTests/imported/w3c/resources/resource-files.json',
+            'LayoutTests/imported/w3c/common/foo.js',
+            'LayoutTests/resources/testharnessreport.js',
+            'LayoutTests/resources/testdriver-vendor.js',
+            'LayoutTests/resources/foo.js',
+            'LayoutTests/http/wpt/resources/foo.js',
+            'LayoutTests/TestExpectations',
+            'LayoutTests/tests-options.json',
+            'LayoutTests/platform/ios/TestExpectations',
+            'LayoutTests/platform/ios-wk2/TestExpectations',
+            'LayoutTests/platform/mac/TestExpectationsRosetta',
+            'LayoutTests/platform/mac-site-isolation/TestExpectations',
+            'LayoutTests/platform/mac/imported/w3c/web-platform-tests/dom/foo-expected.txt',
+            'LayoutTests/platform/ios/http/wpt/foo-expected.txt',
+        ]:
+            self.assertRelevant(f'+++ {file_name}')
+
+    def test_changes_to_what_every_layout_test_queue_reads_need_a_run(self):
+        for file_name in [
+            'Source/WebCore/dom/Node.cpp',
+            'Tools/WebKitTestRunner/TestController.cpp',
+            'Tools/Scripts/run-webkit-tests',
+            'Tools/Scripts/webkitpy/layout_tests/servers/web_platform_test_server.py',
+            'Tools/Scripts/webkitpy/api_tests/runner.py',
+            'PerformanceTests/resources/runner.js',
+        ]:
+            self.assertRelevant(f'+++ {file_name}')
+
+    def test_mixed_changes_need_a_run(self):
+        self.assertRelevant('+++ LayoutTests/fast/dom/foo.html', '+++ LayoutTests/imported/w3c/web-platform-tests/dom/foo.html')
+        self.assertRelevant('+++ LayoutTests/fast/dom/foo.html', '+++ Source/WebCore/dom/Node.cpp')
+
+    def test_removed_or_renamed_files_need_a_run(self):
+        self.assertRelevant('--- LayoutTests/fast/dom/foo.html')
+        self.assertRelevant('+++ LayoutTests/fast/dom/foo.html', '--- LayoutTests/fast/dom/moved.html')
+
+
+class TestBuildOnlyRelevance(RelevanceTestCase):
+    rule = relevance.BUILD_ONLY
+
+    def test_changes_without_build_inputs_are_skipped(self):
+        for files in [
+            ('+++ Websites/webkit.org/_posts/2026-10-19-foo.md',),
+            ('+++ docs/porting-webkit.md', '+++ metadata/contributors.json'),
+            ('+++ Tools/CISupport/ews-build/steps.py', '+++ Tools/CISupport/ews-app/ews/views/status.py'),
+            ('+++ README.md', '+++ JSTests/README.md', '+++ LayoutTests/fast/README.md'),
+        ]:
+            self.assertIrrelevant(*files)
+
+    def test_changes_that_only_touch_tests_are_skipped(self):
+        for files in [
+            ('+++ LayoutTests/fast/foo.html',),
+            ('+++ LayoutTests/fast/foo.html', '+++ LayoutTests/fast/foo-expected.txt', '+++ LayoutTests/fast/resources/foo.js'),
+            ('+++ LayoutTests/platform/mac/TestExpectations', '+++ LayoutTests/TestExpectations'),
+            ('+++ LayoutTests/imported/w3c/web-platform-tests/webdriver/tests/support/helpers.py',),
+            ('+++ LayoutTests/imported/w3c/web-platform-tests/WebIDL/foo.html', '+++ LayoutTests/imported/w3c/resources/import-expectations.json'),
+            ('+++ JSTests/stress/foo.js',),
+            ('+++ JSTests/test262/expectations.yaml', '+++ JSTests/microbenchmarks/foo.js'),
+            ('+++ WebDriverTests/TestExpectations.json',),
+            ('+++ WebDriverTests/imported/w3c/webdriver/tests/foo.py',),
+            ('+++ TestExpectations/apitests',),
+            ('+++ Tools/TestWebKitAPI/glib/TestExpectations.json',),
+            ('+++ LayoutTests/fast/foo.html', '+++ JSTests/stress/foo.js', '+++ WebDriverTests/TestExpectations.json', '+++ TestExpectations/apitests'),
+            ('+++ LayoutTests/fast/foo.html', '+++ docs/foo.md', '+++ Websites/webkit.org/foo.html'),
+            ('+++ layouttests/fast/foo.html',),
+        ]:
+            self.assertIrrelevant(*files)
+
+    def test_changes_with_build_inputs_need_a_build(self):
+        for files in [
+            ('+++ Source/WebCore/dom/Node.cpp',),
+            ('+++ LayoutTests/fast/foo.html', '+++ Source/WebCore/dom/Node.cpp'),
+            ('+++ JSTests/stress/foo.js', '+++ Source/JavaScriptCore/runtime/JSObject.cpp'),
+            ('+++ TestExpectations/apitests', '+++ Tools/Scripts/build-webkit'),
+            ('+++ Source/WebCore/LayoutTests/foo.cpp',),
+            ('+++ Tools/Scripts/run-webkit-tests',),
+            ('+++ Tools/WebKitTestRunner/TestController.cpp',),
+            ('+++ SomeNewTopLevelDir/foo.txt',),
+        ]:
+            self.assertRelevant(*files)
+
+    def test_testwebkitapi_and_performancetests_are_not_excluded(self):
+        # Xcode builds compile TestWebKitAPI and CMake builds PerformanceTests/MallocBench.
+        for files in [
+            ('+++ Tools/TestWebKitAPI/Tests/WebKit/Foo.cpp',),
+            ('+++ Tools/TestWebKitAPI/Tests/WebKitCocoa/Foo.mm', '+++ LayoutTests/fast/foo.html'),
+            ('+++ Tools/TestWebKitAPI/TestWebKitAPI.xcodeproj/project.pbxproj',),
+            ('+++ Tools/TestWebKitAPI/CMakeLists.txt',),
+            ('+++ PerformanceTests/MallocBench/MallocBench/main.cpp',),
+            ('+++ PerformanceTests/CMakeLists.txt',),
+            ('+++ PerformanceTests/Speedometer/index.html', '+++ JSTests/stress/foo.js'),
+        ]:
+            self.assertRelevant(*files)
+
+    def test_removed_or_renamed_files_need_a_build(self):
+        # Like BUILD, we can't tell what a rename removed, so removals and renames always run.
+        self.assertRelevant('--- LayoutTests/fast/old.html')
+        self.assertRelevant('+++ LayoutTests/fast/new.html', '--- LayoutTests/fast/moved.html')
+
+    def test_skips_a_superset_of_build(self):
+        for pattern in relevance.NO_BUILD_INPUTS + relevance.GLIB_API_TEST_EXPECTATIONS:
+            self.assertIn(pattern, relevance.NO_BUILD_ONLY_INPUTS)
+
+
+class TestAPITestsRelevance(RelevanceTestCase):
+    rule = relevance.API_TESTS
+
+    def test_changes_without_api_test_inputs_are_skipped(self):
+        for files in [
+            ('+++ LayoutTests/fast/dom/foo.html',),
+            ('+++ LayoutTests/fast/dom/foo.html', '+++ LayoutTests/fast/dom/foo-expected.txt'),
+            ('+++ LayoutTests/platform/mac/TestExpectations',),
+            ('+++ LayoutTests/imported/w3c/web-platform-tests/dom/foo.html', '+++ docs/bar.md'),
+            ('+++ docs/porting-webkit.md',),
+            ('+++ metadata/contributors.json',),
+        ]:
+            self.assertIrrelevant(*files)
+
+    def test_changes_with_api_test_inputs_run_api_tests(self):
+        for files in [
+            ('+++ Source/WebCore/dom/Node.cpp',),
+            ('+++ LayoutTests/fast/dom/foo.html', '+++ Source/WebCore/dom/Node.cpp'),
+            ('+++ LayoutTests/fast/dom/foo.html', '+++ Tools/TestWebKitAPI/Tests/WebKit/Foo.mm'),
+            ('+++ Tools/Scripts/webkitpy/api_tests/runner.py',),
+            ('+++ JSTests/stress/foo.js',),
+            ('+++ SomeNewTopLevelDir/LayoutTests/foo.html',),
+        ]:
+            self.assertRelevant(*files)
+
+    def test_removed_or_renamed_files_run_api_tests(self):
+        self.assertRelevant('--- LayoutTests/fast/dom/old.html')
+        self.assertRelevant('+++ LayoutTests/fast/dom/new.html', '--- LayoutTests/fast/dom/moved.html')
 
 
 class TestJSCRelevance(RelevanceTestCase):
@@ -222,3 +650,142 @@ class TestWebDriverTestsRelevance(RelevanceTestCase):
             'LayoutTests/imported/w3c/web-platform-tests/webdriver/tests/support/helpers.py',
         ]:
             self.assertIrrelevant(f'+++ {file_name}')
+
+
+class TestPortRelevance(unittest.TestCase):
+    def ports(self, path):
+        return relevance.ports_for_path(path.encode())
+
+    def assertPorts(self, ports, *paths):
+        for path in paths:
+            self.assertEqual(self.ports(path), frozenset(ports), path)
+
+    def test_unknown_port(self):
+        with self.assertRaises(ValueError):
+            relevance.PortRelevance('android')
+
+    def test_apple_directories(self):
+        self.assertPorts(
+            {relevance.APPLE},
+            'Source/WebCore/platform/mac/ScrollbarThemeMac.mm',
+            'Source/WebKit/UIProcess/ios/WKContentView.mm',
+            'Source/WebKit/UIProcess/API/Cocoa/WKWebView.mm',
+            'Source/WebKitLegacy/mac/WebView/WebView.mm',
+            'Tools/TestWebKitAPI/Tests/WebKitCocoa/cocoa/Foo.mm',
+        )
+
+    def test_non_apple_directories(self):
+        self.assertPorts(
+            relevance.NON_APPLE_PORTS,
+            'Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp',
+            'Source/WebKit/UIProcess/API/gtk/WebKitWebViewBase.cpp',
+            'Source/WebKit/WPEPlatform/wpe/WPEDisplay.cpp',
+            'Source/WebCore/platform/graphics/gstreamer/MediaPlayerPrivateGStreamer.cpp',
+            'Source/WebCore/platform/network/soup/ResourceHandleSoup.cpp',
+            'Source/WebCore/platform/graphics/skia/GraphicsContextSkia.cpp',
+            'Source/WebCore/platform/graphics/texmap/TextureMapper.cpp',
+            'Source/WebCore/platform/network/curl/CurlContext.cpp',
+            'Source/WebCore/platform/libwpe/PlatformKeyboardEventLibWPE.cpp',
+            'Source/WebCore/platform/adwaita/ThemeAdwaita.cpp',
+            'Source/JavaScriptCore/API/glib/JSCContext.cpp',
+            'Tools/wpe/backends/HeadlessViewBackend.cpp',
+            'Tools/MiniBrowser/gtk/main.c',
+        )
+
+    def test_windows_and_playstation_directories(self):
+        self.assertPorts({relevance.WIN}, 'Source/WebKit/UIProcess/win/WebView.cpp', 'Source/WTF/wtf/win/RunLoopWin.cpp')
+        self.assertPorts({relevance.PLAYSTATION}, 'Source/WebKit/UIProcess/playstation/WebPageProxyPlayStation.cpp', 'Tools/wpe/backends/playstation/ViewBackend.cpp')
+
+    def test_nested_directories(self):
+        self.assertPorts({relevance.WIN}, 'Source/WebCore/platform/graphics/skia/win/FontSkiaWin.cpp')
+        self.assertPorts(relevance.ALL_PORTS, 'Source/WebCore/platform/glib/cocoa/Unexpected.cpp')
+
+    def test_shared_paths_affect_every_port(self):
+        self.assertPorts(
+            relevance.ALL_PORTS,
+            'Source/WebCore/dom/Node.cpp',
+            'Source/WTF/wtf/posix/FileSystemPOSIX.cpp',
+            'Source/WebKit/Platform/unix/EnvironmentUtilities.cpp',
+            'Source/WebCore/platform/generic/KeyedDecoderGeneric.cpp',
+            'Source/cmake/OptionsGTK.cmake',
+            'LayoutTests/fast/dom/mac/foo.html',
+            'JSTests/stress/gtk/foo.js',
+            'Source/WebCore/platform/gtk',
+            'mac/README',
+        )
+
+    def test_paths_copied_as_a_whole_by_apple(self):
+        self.assertPorts(relevance.ALL_PORTS, 'Tools/TestWebKitAPI/Resources/glib/new-resource.html')
+        self.assertPorts(relevance.NON_APPLE_PORTS, 'Tools/TestWebKitAPI/Tests/WTF/glib/GRefPtr.cpp')
+
+    def test_third_party_only_uses_library_directory(self):
+        self.assertPorts(relevance.ALL_PORTS, 'Source/WebCore/PAL/ThirdParty/dav1d/config/win/config.h')
+        self.assertPorts(relevance.NON_APPLE_PORTS, 'Source/ThirdParty/skia/src/core/SkCanvas.cpp', 'Source/ThirdParty/skia/src/ports/mac/SkFontMgr_mac.cpp')
+        self.assertPorts(
+            relevance.ALL_PORTS,
+            'Source/ThirdParty/libwebrtc/Source/third_party/libvpx/source/config/linux/arm64-highbd/vpx_config.h',
+            'Source/ThirdParty/ANGLE/src/libANGLE/renderer/gl/glx/DisplayGLX.cpp',
+            'Source/ThirdParty/ANGLE/src/common/apple/foo.h',
+            'Source/ThirdParty/libwebrtc/Source/webrtc/modules/audio_device/mac/audio_device_mac.cc',
+        )
+
+    def test_layout_tests_platform(self):
+        self.assertPorts(
+            {relevance.APPLE},
+            'LayoutTests/platform/mac/TestExpectations',
+            'LayoutTests/platform/mac-sequoia-wk2/fast/foo-expected.txt',
+            'LayoutTests/platform/ios-simulator/TestExpectations',
+            'LayoutTests/platform/ipad/TestExpectations',
+            'LayoutTests/platform/visionos-26/TestExpectations',
+        )
+        self.assertPorts(
+            relevance.NON_APPLE_PORTS,
+            'LayoutTests/platform/glib/TestExpectations',
+            'LayoutTests/platform/gtk/fast/foo-expected.txt',
+            'LayoutTests/platform/gtk3/TestExpectations',
+            'LayoutTests/platform/wpe-legacy-api/TestExpectations',
+        )
+        self.assertPorts({relevance.WIN}, 'LayoutTests/platform/win/TestExpectations', 'LayoutTests/platform/win-wk2/TestExpectations')
+        self.assertPorts(
+            relevance.ALL_PORTS,
+            'LayoutTests/platform/wk2/TestExpectations',
+            'LayoutTests/platform/machine/TestExpectations',
+            'LayoutTests/TestExpectations',
+        )
+
+    def test_is_relevant(self):
+        gtk = relevance.PortRelevance(relevance.GTK)
+        apple = relevance.PortRelevance(relevance.APPLE)
+        glib_change = changes('+++ Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp')
+        self.assertTrue(gtk.is_relevant(glib_change))
+        self.assertFalse(apple.is_relevant(glib_change))
+        self.assertTrue(apple.is_relevant(glib_change + b'\n+++ Source/WebKit/UIProcess/ios/WKContentView.mm'))
+        self.assertTrue(apple.is_relevant('+++ Source/WebKit/UIProcess/API/glib/WebKitWebView.cpp\n+++ Source/WebCore/dom/Node.cpp'))
+        self.assertTrue(apple.is_relevant(b''))
+
+    def test_possibly_truncated_file_list_is_relevant(self):
+        rule = relevance.PortRelevance(relevance.GTK)
+        baselines = [f'+++ LayoutTests/platform/mac/fast/test{i}-expected.txt' for i in range(relevance.RelevanceRule.POSSIBLY_TRUNCATED_SIZE)]
+        self.assertFalse(rule.is_relevant('\n'.join(baselines[:-1])))
+        self.assertTrue(rule.is_relevant('\n'.join(baselines)))
+        self.assertTrue(relevance.WEBKITPY_TESTS.is_relevant('\n'.join(baselines)))
+
+    def test_removed_files_affect_every_port(self):
+        self.assertTrue(relevance.PortRelevance(relevance.APPLE).is_relevant(b'--- Source/WebKit/UIProcess/gtk/Removed.cpp'))
+
+    def test_port_for_platform(self):
+        for platform, port in [
+            ('mac-sequoia', relevance.APPLE), ('mac-golden-gate', relevance.APPLE), ('ios-26', relevance.APPLE),
+            ('ios-simulator-27', relevance.APPLE), ('watchos-simulator-27', relevance.APPLE), ('tvos-27', relevance.APPLE),
+            ('visionos-27', relevance.APPLE), ('gtk', relevance.GTK), ('wpe', relevance.WPE), ('win', relevance.WIN),
+            ('playstation', relevance.PLAYSTATION), ('*', None), ('jsc-only', None), (None, None),
+        ]:
+            self.assertEqual(relevance.port_for_platform(platform), port, platform)
+
+    def test_narrowed_to_platform(self):
+        self.assertIsNone(relevance.narrowed_to_platform(None, 'gtk'))
+        self.assertIs(relevance.narrowed_to_platform(relevance.BUILD, '*'), relevance.BUILD)
+        rule = relevance.narrowed_to_platform(relevance.BUILD, 'mac-sequoia')
+        self.assertFalse(rule.is_relevant(b'+++ Source/WebCore/platform/graphics/gstreamer/GStreamerCommon.cpp'))
+        self.assertFalse(rule.is_relevant(b'+++ docs/foo.md'))
+        self.assertTrue(rule.is_relevant(b'+++ Source/WebCore/platform/mac/ScrollbarThemeMac.mm'))

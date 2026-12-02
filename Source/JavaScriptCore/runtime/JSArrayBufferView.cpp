@@ -344,7 +344,7 @@ ArrayBuffer* JSArrayBufferView::slowDownAndWasteMemory()
     didMoveStorage();
     heap->addReference(this, buffer.get(), bytesAlreadyReported);
 
-    return buffer.unsafeGet();
+    return existingBufferInButterfly();
 }
 
 // Allocates the full-on native buffer and moves data into the C heap if

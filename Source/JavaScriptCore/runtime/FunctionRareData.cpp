@@ -67,6 +67,7 @@ void FunctionRareData::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 #if ENABLE(AOT)
     visitor.append(rareData->m_compiledAllocationStructureID);
 #endif
+    visitor.append(rareData->m_generatorBodyFunction);
 }
 
 DEFINE_VISIT_CHILDREN(FunctionRareData);

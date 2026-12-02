@@ -27,10 +27,12 @@
 #include "GraphicsLayerAsyncContentsDisplayDelegateCoordinated.h"
 
 #if USE(COORDINATED_GRAPHICS)
+#include "CoordinatedPlatformLayer.h"
+#include "CoordinatedPlatformLayerBuffer.h"
 #include "GraphicsLayer.h"
-#include "GraphicsLayerContentsDisplayDelegateCoordinated.h"
 #include "ImageBuffer.h"
 #include "NativeImage.h"
+#include <wtf/Locker.h>
 
 #if USE(TEXTURE_MAPPER)
 #include "CoordinatedPlatformLayerBufferNativeImage.h"
@@ -40,27 +42,92 @@
 
 namespace WebCore {
 
-GraphicsLayerAsyncContentsDisplayDelegateCoordinated::GraphicsLayerAsyncContentsDisplayDelegateCoordinated(GraphicsLayer& layer)
-    : m_delegate(GraphicsLayerContentsDisplayDelegateCoordinated::create())
+Ref<GraphicsLayerAsyncContentsDisplayDelegateCoordinated> GraphicsLayerAsyncContentsDisplayDelegateCoordinated::create(GraphicsLayer& layer)
 {
-    layer.setContentsDisplayDelegate(m_delegate.ptr(), GraphicsLayer::ContentsLayerPurpose::Canvas);
+    Ref delegate = adoptRef(*new GraphicsLayerAsyncContentsDisplayDelegateCoordinated());
+    delegate->updateGraphicsLayer(layer);
+    return delegate;
 }
+
+GraphicsLayerAsyncContentsDisplayDelegateCoordinated::GraphicsLayerAsyncContentsDisplayDelegateCoordinated() = default;
 
 GraphicsLayerAsyncContentsDisplayDelegateCoordinated::~GraphicsLayerAsyncContentsDisplayDelegateCoordinated() = default;
 
+void GraphicsLayerAsyncContentsDisplayDelegateCoordinated::setDisplayBuffer(std::unique_ptr<CoordinatedPlatformLayerBuffer>&& displayBuffer)
+{
+    // Hold the lock while handing the buffer over, so it cannot reach a layer after clearTargetLayer().
+    Locker locker { m_displayBufferLock };
+#if !USE(TEXTURE_MAPPER)
+    if (RefPtr targetLayer = m_targetLayer) {
+        targetLayer->setOffscreenCanvasContentsBuffer(WTF::move(displayBuffer));
+        m_targetLayerHasBuffer = true;
+        return;
+    }
+#endif
+    m_displayBuffer = WTF::move(displayBuffer);
+}
+
+void GraphicsLayerAsyncContentsDisplayDelegateCoordinated::display(CoordinatedPlatformLayer& layer, std::optional<Damage>&& dirtyRegion)
+{
+    assertIsMainThread();
+#if USE(TEXTURE_MAPPER)
+    assertIsHeld(layer.lock());
+
+    std::unique_ptr<CoordinatedPlatformLayerBuffer> displayBuffer;
+    {
+        Locker locker { m_displayBufferLock };
+        displayBuffer = WTF::move(m_displayBuffer);
+    }
+    if (displayBuffer)
+        layer.setContentsBuffer(WTF::move(displayBuffer), WTF::move(dirtyRegion));
+#else
+    // Frames come through setOffscreenCanvasContentsBuffer(), so the layer flush only commits their size.
+    UNUSED_PARAM(dirtyRegion);
+    layer.commitOffscreenCanvasFrameSize();
+#endif
+}
+
+// TextureMapper does not compose buffers set from other threads, so there frames wait for display().
+#if !USE(TEXTURE_MAPPER)
+void GraphicsLayerAsyncContentsDisplayDelegateCoordinated::setTargetLayer(CoordinatedPlatformLayer& layer)
+{
+    assertIsMainThread();
+    Locker locker { m_displayBufferLock };
+    m_targetLayer = &layer;
+    m_targetLayerHasBuffer = !!m_displayBuffer;
+    if (m_displayBuffer)
+        layer.setOffscreenCanvasContentsBuffer(WTF::move(m_displayBuffer));
+}
+
+void GraphicsLayerAsyncContentsDisplayDelegateCoordinated::clearTargetLayer(CoordinatedPlatformLayer& layer)
+{
+    assertIsMainThread();
+    Locker locker { m_displayBufferLock };
+    if (m_targetLayer == &layer)
+        m_targetLayer = nullptr;
+    layer.discardOffscreenCanvasContentsBuffer();
+}
+#endif
+
+bool GraphicsLayerAsyncContentsDisplayDelegateCoordinated::needsFrame()
+{
+    Locker locker { m_displayBufferLock };
+    return m_targetLayer && !m_targetLayerHasBuffer;
+}
+
 bool GraphicsLayerAsyncContentsDisplayDelegateCoordinated::tryCopyToLayer(ImageBuffer& imageBuffer, bool, PlaceholderFrameIdentifier)
 {
-    auto image = ImageBuffer::sinkIntoNativeImage(imageBuffer.clone());
+    RefPtr image = ImageBuffer::sinkIntoNativeImage(imageBuffer.clone());
     if (!image)
         return false;
 
 #if USE(TEXTURE_MAPPER)
-    m_delegate->setDisplayBuffer(CoordinatedPlatformLayerBufferNativeImage::create(image.releaseNonNull(), nullptr));
+    setDisplayBuffer(CoordinatedPlatformLayerBufferNativeImage::create(image.releaseNonNull(), nullptr));
 #else
     auto buffer = CoordinatedPlatformLayerBufferSkiaImage::create(image->platformImage(), m_threadSafeGrContext);
     if (!buffer)
         return false;
-    m_delegate->setDisplayBuffer(WTF::move(buffer));
+    setDisplayBuffer(WTF::move(buffer));
 #endif
 
     return true;
@@ -68,7 +135,7 @@ bool GraphicsLayerAsyncContentsDisplayDelegateCoordinated::tryCopyToLayer(ImageB
 
 void GraphicsLayerAsyncContentsDisplayDelegateCoordinated::updateGraphicsLayer(GraphicsLayer& layer)
 {
-    layer.setContentsDisplayDelegate(m_delegate.ptr(), GraphicsLayer::ContentsLayerPurpose::Canvas);
+    layer.setContentsDisplayDelegate(this, GraphicsLayer::ContentsLayerPurpose::Canvas);
 }
 
 } // namespace WebCore

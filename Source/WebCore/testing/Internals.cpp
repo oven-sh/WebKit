@@ -317,6 +317,7 @@
 #include <JavaScriptCore/JSONObject.h>
 #include <JavaScriptCore/MarkedSpaceInlines.h>
 #include <JavaScriptCore/SourceTaintedness.h>
+#include <wtf/Borrow.h>
 #include <wtf/FileHandle.h>
 #include <wtf/FileSystem.h>
 #include <wtf/HexNumber.h>
@@ -509,13 +510,22 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(Internals);
 using namespace Inspector;
 using namespace HTMLNames;
 
-class InspectorStubFrontend final : public InspectorFrontendClientLocal, public FrontendChannel {
+class InspectorStubFrontend final : public InspectorFrontendClientLocal, public FrontendChannel, public RefCounted<InspectorStubFrontend> {
     WTF_MAKE_TZONE_ALLOCATED_INLINE(InspectorStubFrontend);
 public:
-    InspectorStubFrontend(Page& inspectedPage, LocalFrame& mainFrame, RefPtr<LocalDOMWindow>&& frontendWindow);
+    static Ref<InspectorStubFrontend> create(Page& inspectedPage, LocalFrame& mainFrame, RefPtr<LocalDOMWindow>&& frontendWindow)
+    {
+        return adoptRef(*new InspectorStubFrontend(inspectedPage, mainFrame, WTF::move(frontendWindow)));
+    }
+
     virtual ~InspectorStubFrontend();
 
+    void ref() const final { RefCounted::ref(); }
+    void deref() const final { RefCounted::deref(); }
+
 private:
+    InspectorStubFrontend(Page& inspectedPage, LocalFrame& mainFrame, RefPtr<LocalDOMWindow>&& frontendWindow);
+
     bool supportsDockSide(DockSide) final { return false; }
     void attachWindow(DockSide) final { }
     void detachWindow() final { }
@@ -687,6 +697,9 @@ void Internals::resetToConsistentState(Page& page)
     page.setSystemImageAnimationEnabled(true);
     if (!page.imageAnimationEnabled())
         page.setImageAnimationEnabled(true);
+#if ENABLE(MODEL_ELEMENT)
+    page.setModelLoadDelaysDisabledForTesting(false);
+#endif
 
     RefPtr localMainFrame = page.localMainFrame();
     if (!localMainFrame)
@@ -837,7 +850,7 @@ void Internals::resetToConsistentState(Page& page)
 
     Paint::TextPainter::setForceUseGlyphDisplayListForTesting(false);
 
-#if ENABLE(DAMAGE_TRACKING)
+#if ENABLE(DAMAGE_TESTING)
     page.chrome().client().resetDamageHistoryForTesting();
 #endif
 
@@ -892,7 +905,7 @@ Internals::Internals(Document& document)
 
     Scrollbar::setShouldUseFixedPixelsPerLineStepForTesting(true);
 
-#if ENABLE(DAMAGE_TRACKING)
+#if ENABLE(DAMAGE_TESTING)
     document.page()->chrome().client().resetDamageHistoryForTesting();
 #endif
 
@@ -1005,8 +1018,8 @@ static String styleValidityToToString(Style::Validity validity)
         return "NoStyleChange"_s;
     case Style::Validity::AnimationInvalid:
         return "AnimationInvalid"_s;
-    case Style::Validity::InlineStyleInvalid:
-        return "InlineStyleInvalid"_s;
+    case Style::Validity::InlineOrPresentationalHintStyleInvalid:
+        return "InlineOrPresentationalHintStyleInvalid"_s;
     case Style::Validity::ElementInvalid:
         return "InlineStyleChange"_s;
     case Style::Validity::SubtreeInvalid:
@@ -1752,7 +1765,7 @@ float Internals::usedOutlineOffset(Element& element)
     CheckedPtr style = element.computedStyle();
     if (!style)
         return 0;
-    return Style::evaluate<float>(Style::effectiveOutlineOffset(*style), style->usedZoomForLength(), style->deviceScaleFactor());
+    return Style::evaluate<float>(Style::effectiveOutlineOffset(*style), style->usedZoomForLength(), element.document().deviceScaleFactor());
 }
 
 String Internals::computedAppleColorFilter(Element& element)
@@ -2460,7 +2473,7 @@ ExceptionOr<String> Internals::dumpMarkerRects(const String& markerTypeString)
     // FIXME: Using fixed precision here for width because of test results that contain numbers with specific precision. Would be nice to update the test results and move to default formatting.
     StringBuilder rectString;
     rectString.append("marker rects: "_s);
-    for (const auto& rect : rects)
+    for (const auto& rect : borrow(rects))
         rectString.append('(', rect.x(), ", "_s, rect.y(), ", "_s, FormattedNumber::fixedPrecision(rect.width()), ", "_s, rect.height(), ") "_s);
     return String { rectString.toString() };
 }
@@ -3018,7 +3031,7 @@ String Internals::rangeAsText(const Range& liveRange)
 static String join(Vector<String>&& strings)
 {
     StringBuilder result;
-    for (auto& string : strings)
+    for (auto& string : borrow(strings))
         result.append(WTF::move(string));
     return result.toString();
 }
@@ -3597,7 +3610,7 @@ static ExceptionOr<FindOptions> parseFindOptions(const Vector<String>& optionLis
         { "DoNotTraverseFlatTree"_s, FindOption::DoNotTraverseFlatTree },
     });
     FindOptions result;
-    for (auto& option : optionList) {
+    for (auto& option : borrow(optionList)) {
         bool found = false;
         for (auto& flag : flagList) {
             if (flag.name == option) {
@@ -3825,7 +3838,7 @@ RefPtr<WindowProxy> Internals::openDummyInspectorFrontend(const String& url)
 #endif
 
     auto frontendWindowProxy = window->open(*window, *window, url, emptyAtom(), emptyString()).releaseReturnValue();
-    m_inspectorFrontend = makeUnique<InspectorStubFrontend>(*inspectedPage, *localMainFrame, downcast<LocalDOMWindow>(frontendWindowProxy->window()));
+    m_inspectorFrontend = InspectorStubFrontend::create(*inspectedPage, *localMainFrame, downcast<LocalDOMWindow>(frontendWindowProxy->window()));
     return frontendWindowProxy;
 }
 
@@ -5325,7 +5338,7 @@ Vector<String> Internals::mediaResponseSources(HTMLMediaElement& media)
         return { };
     Vector<String> result;
     auto responses = resourceLoader->responsesForTesting();
-    for (auto& response : responses)
+    for (auto& response : borrow(responses))
         result.append(responseSourceToString(response));
     return result;
 }
@@ -5337,7 +5350,7 @@ Vector<String> Internals::mediaResponseContentRanges(HTMLMediaElement& media)
         return { };
     Vector<String> result;
     auto responses = resourceLoader->responsesForTesting();
-    for (auto& response : responses)
+    for (auto& response : borrow(responses))
         result.append(response.httpHeaderField(HTTPHeaderName::ContentRange));
     return result;
 }
@@ -6737,7 +6750,7 @@ String Internals::createTemporaryFile(const String& name, const String& contents
     if (!file)
         return nullString();
 
-    file.write(byteCast<uint8_t>(makeUTF8CString(contents).span()));
+    file.write(utf8Bytes(contents));
     return path;
 }
 
@@ -6810,7 +6823,7 @@ static void serializeOffset(StringBuilder& builder, const SnapOffset<LayoutUnit>
 
 static void serializeOffsets(StringBuilder& builder, const Vector<SnapOffset<LayoutUnit>>& snapOffsets)
 {
-    builder.append("{ "_s, interleave(snapOffsets, serializeOffset, ", "_s), " }"_s);
+    builder.append("{ "_s, interleave(borrow(snapOffsets), serializeOffset, ", "_s), " }"_s);
 }
 
 void Internals::setPlatformMomentumScrollingPredictionEnabled(bool enabled)
@@ -7975,7 +7988,7 @@ void Internals::hasServiceWorkerRegistration(const String& clientURL, HasRegistr
 
     URL parsedURL = contextDocument->encodingParseURL(clientURL);
 
-    return protect(ServiceWorkerProvider::singleton().serviceWorkerConnection())->matchRegistration(SecurityOriginData { contextDocument->topOrigin().data() }, parsedURL, [promise = WTF::move(promise)] (auto&& result) mutable {
+    return ServiceWorkerProvider::singleton().serviceWorkerConnection()->matchRegistration(SecurityOriginData { contextDocument->topOrigin().data() }, parsedURL, [promise = WTF::move(promise)](auto&& result) mutable {
         promise.resolve(!!result);
     });
 }
@@ -7989,7 +8002,7 @@ void Internals::terminateServiceWorker(ServiceWorker& worker, DOMPromiseDeferred
 
 void Internals::whenServiceWorkerIsTerminated(ServiceWorker& worker, DOMPromiseDeferred<void>&& promise)
 {
-    return protect(ServiceWorkerProvider::singleton().serviceWorkerConnection())->whenServiceWorkerIsTerminatedForTesting(worker.identifier(), [promise = WTF::move(promise)]() mutable {
+    return ServiceWorkerProvider::singleton().serviceWorkerConnection()->whenServiceWorkerIsTerminatedForTesting(worker.identifier(), [promise = WTF::move(promise)] mutable {
         promise.resolve();
     });
 }
@@ -9530,7 +9543,7 @@ ExceptionOr<void> Internals::setQuirkTableForTesting(JSDOMGlobalObject& globalOb
     auto result = parseQuirkTable(json);
     if (!result.errors.isEmpty()) {
         StringBuilder message;
-        for (auto& error : result.errors)
+        for (auto& error : borrow(result.errors))
             message.append(error.description(), '\n');
         return Exception { ExceptionCode::SyntaxError, message.toString() };
     }
@@ -9560,7 +9573,7 @@ Vector<String> Internals::activeQuirkNames() const
     return document->quirks().activeQuirkNames();
 }
 
-#if ENABLE(DAMAGE_TRACKING)
+#if ENABLE(DAMAGE_TESTING)
 ExceptionOr<Vector<Internals::FrameDamage>> Internals::getFrameDamageHistory() const
 {
     RefPtr document = contextDocument();
@@ -9684,7 +9697,7 @@ void Internals::disableModelLoadDelaysForTesting()
     if (!document || !document->page())
         return;
 
-    document->page()->disableModelLoadDelaysForTesting();
+    document->page()->setModelLoadDelaysDisabledForTesting(true);
 }
 
 String Internals::modelElementState(HTMLModelElement& element)

@@ -231,7 +231,8 @@ bool RenderLayerScrollableArea::forceUpdateScrollbarsOnMainThreadForPerformanceT
 // FIXME: this is only valid after we've made layers.
 bool RenderLayerScrollableArea::usesAsyncScrolling() const
 {
-    return m_layer.compositor().useCoordinatedScrollingForLayer(m_layer);
+    CheckedRef layer = m_layer;
+    return protect(layer->compositor())->useCoordinatedScrollingForLayer(layer);
 }
 
 void RenderLayerScrollableArea::setPostLayoutScrollPosition(std::optional<ScrollPosition> position)
@@ -1669,6 +1670,12 @@ void RenderLayerScrollableArea::updateSnapOffsets()
         return;
     }
     updateSnapOffsetsForScrollableArea(*this, *box, protect(box->style()), box->paddingBoxRect(), box->style().writingMode(), protect(m_layer.renderer().document().focusedElement()).get(), protect(m_layer.renderer().document().cssTarget()).get());
+}
+
+bool RenderLayerScrollableArea::prefersSmoothScrolling() const
+{
+    CheckedPtr box = m_layer.renderBox();
+    return box && useSmoothScrolling(ScrollBehavior::Auto, protect(box->element()));
 }
 
 bool RenderLayerScrollableArea::isScrollSnapInProgress() const

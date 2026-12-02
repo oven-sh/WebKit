@@ -25,7 +25,7 @@
 #include "config.h"
 #include "RenderSVGRoot.h"
 
-#include "BorderShape.h"
+#include "BorderShapePainter.h"
 #include "BoxDecorationPainter.h"
 #include "GraphicsContext.h"
 #include "HitTestResult.h"
@@ -33,6 +33,7 @@
 #include "LocalFrame.h"
 #include "NaturalDimensions.h"
 #include "Page.h"
+#include "PaintDispatcher.h"
 #include "RenderBoxInlines.h"
 #include "RenderChildIterator.h"
 #include "RenderElementInlines.h"
@@ -394,7 +395,7 @@ void RenderSVGRoot::paintObject(PaintInfo& paintInfo, const LayoutPoint& paintOf
         // children should contribute to interaction regions.
         auto borderRect = LayoutRect(paintOffset, borderBoxSize());
         auto usedStyle = this->usedStyle();
-        auto borderShape = BorderShape::shapeForBorderRect(usedStyle, borderRect);
+        auto borderShape = Paint::BorderShapePainter::shapeForBorderRect(usedStyle, borderRect);
         protect(paintInfo.eventRegionContext())->unite(borderShape.deprecatedPixelSnappedRoundedRect(document().deviceScaleFactor()), *this, usedStyle.computedStyle(), false, EventRegionContext::ContributeToInteractionRegions::No);
     }
 
@@ -451,7 +452,7 @@ void RenderSVGRoot::paintContents(PaintInfo& paintInfo, const LayoutPoint& paint
     paintInfoForChild.updateSubtreePaintRootForChildren(this);
     for (CheckedRef child : childrenOfType<RenderElement>(*this)) {
         if (!child->hasSelfPaintingLayer())
-            child->paint(paintInfoForChild, paintOffset);
+            Paint::paint(child.get(), paintInfoForChild, paintOffset);
     }
 }
 

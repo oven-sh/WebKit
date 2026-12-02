@@ -34,6 +34,7 @@
 namespace WebCore {
 
 class DeferredPromise;
+class Document;
 class Exception;
 class ScreenOrientation;
 
@@ -41,6 +42,7 @@ class ScreenOrientationManagerObserver : public AbstractRefCountedAndCanMakeWeak
 public:
     virtual ~ScreenOrientationManagerObserver() { }
     virtual void screenOrientationDidChange(ScreenOrientationType) = 0;
+    virtual Document* observedDocument() const = 0;
 };
 
 class ScreenOrientationManager : public AbstractRefCountedAndCanMakeWeakPtr<ScreenOrientationManager> {
@@ -56,6 +58,7 @@ public:
     void setLockPromise(ScreenOrientation&, Ref<DeferredPromise>&&);
     NODELETE ScreenOrientation* lockRequester() const;
     RefPtr<DeferredPromise> takeLockPromise();
+    DeferredPromise* lockPromise() const { return m_lockPromise; }
 
 protected:
     WEBCORE_EXPORT ScreenOrientationManager();

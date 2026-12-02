@@ -98,10 +98,10 @@ ThreadableLoaderOptions ThreadableLoaderOptions::isolatedCopy() const
     copy.initiatorContext = this->initiatorContext;
     copy.initiator = this->initiator;
     copy.clientCredentialPolicy = this->clientCredentialPolicy;
-    copy.maxRedirectCount = this->maxRedirectCount;
+    copy.remainingRedirectCount = this->remainingRedirectCount;
     copy.preflightPolicy = this->preflightPolicy;
     copy.navigationPreloadIdentifier = this->navigationPreloadIdentifier;
-    copy.fetchPriority = this->fetchPriority;
+    copy.priority = this->priority;
     copy.shouldEnableContentExtensionsCheck = this->shouldEnableContentExtensionsCheck;
     copy.workerIdentifier = this->workerIdentifier;
     copy.workerURL = this->workerURL.isolatedCopy();

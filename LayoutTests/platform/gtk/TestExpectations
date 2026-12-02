@@ -377,6 +377,8 @@ webkit.org/b/309201 [ Release ] fast/css/getComputedStyle-font-variant-shorthand
 webkit.org/b/311928 [ Release ] fast/css/user-drag-none.html [ Failure Pass ]
 fast/css/view-transitions-webgl.html [ ImageOnlyFailure Pass ]
 
+webkit.org/b/333426 [ Debug ] imported/w3c/web-platform-tests/html/canvas/offscreen/layers/2d.layer.shadow-from-outside-canvas.short-distance-with-clipping.layer-filter.tentative.w.html [ ImageOnlyFailure Crash ]
+
 #////////////////////////////////////////////////////////////////////////////////////////
 # End of Crashing tests
 #////////////////////////////////////////////////////////////////////////////////////////
@@ -539,6 +541,13 @@ webkit.org/b/309376 compositing/animation/animation-backing.html [ Failure Pass 
 webkit.org/b/330947 webaudio/suspend-context-while-backgrounded.html [ Failure Pass ]
 webkit.org/b/330948 [ Debug ] editing/execCommand/delete-non-editable-range-crash.html [ Pass Timeout ]
 
+webkit.org/b/333788 imported/w3c/web-platform-tests/css/css-overflow/scrollbar-gutter-fixedpos-004.html [ ImageOnlyFailure Pass ]
+
+webkit.org/b/333789 webaudio/MediaElementAudioSource/sniff-reload-race.html [ Crash Pass ]
+
+[ Debug ] imported/w3c/web-platform-tests/html/semantics/embedded-content/media-elements/readyState_during_canplay.html [ Pass Failure ]
+imported/w3c/web-platform-tests/css/css-conditional/container-queries/scroll-state/scroll-state-scrolled-keyboard-scroll-on-body.html [ Pass Failure ]
+
 #////////////////////////////////////////////////////////////////////////////////////////
 # End of Flaky tests
 #////////////////////////////////////////////////////////////////////////////////////////
@@ -699,6 +708,7 @@ webkit.org/b/157179 fast/events/drag-image-with-border-image.html [ Failure ]
 webkit.org/b/157179 fast/events/drag-parent-node.html [ Failure ]
 webkit.org/b/157179 fast/events/dropzone-002.html [ Failure ]
 webkit.org/b/157179 fast/events/dropzone-005.html [ Failure ]
+webkit.org/b/157179 fast/events/dropzone-003.html [ Failure ]
 webkit.org/b/157179 fast/events/input-events-drag-and-drop.html [ Failure ]
 webkit.org/b/157179 fast/events/input-events-insert-by-drop.html [ Failure ]
 webkit.org/b/157179 fast/events/ondrop-text-html.html [ Failure ]
@@ -1012,6 +1022,8 @@ webkit.org/b/278719 fast/events/touch/touch-event-frames.html [ Failure ]
 webkit.org/b/278719 fast/events/touch/touch-event-pageXY.html [ Failure ]
 webkit.org/b/278719 fast/events/touch/touch-handler-count.html [ Failure ]
 webkit.org/b/278719 fast/events/touch/touch-stale-node-crash.html [ Timeout ]
+webkit.org/b/329826 fast/events/touch/touch-events-not-cancelable-once-panning.html [ Failure ]
+webkit.org/b/329826 fast/events/touch/touch-events-not-cancelable-once-panning-multiple-fingers.html [ Failure ]
 webkit.org/b/278719 imported/w3c/web-platform-tests/touch-events/idlharness.window.html [ Failure ]
 webkit.org/b/278719 imported/w3c/web-platform-tests/touch-events/touch-globaleventhandler-interface.html [ Failure ]
 
@@ -1162,7 +1174,7 @@ webkit.org/b/319323 imported/w3c/web-platform-tests/css/css-scroll-snap/input/ke
 
 webkit.org/b/320055 [ Release ] imported/w3c/web-platform-tests/html/interaction/focus/the-autofocus-attribute/update-the-rendering.html [ Failure Pass ]
 webkit.org/b/320058 [ Debug ] ipc/send-filter.html [ Crash Pass ]
-webkit.org/b/320059 [ Debug ] media/media-source/media-source-resize.html [ Timeout Pass ]
+webkit.org/b/320059 [ Debug ] media/media-source/media-source-resize.html [ Failure Timeout Pass ]
 webkit.org/b/320061 inspector/dom-debugger/dom-breakpoint-node-removed-ancestor.html [ Crash Pass ]
 webkit.org/b/320061 inspector/dom-debugger/dom-breakpoint-node-removed-direct.html [ Crash Pass ]
 
@@ -1269,7 +1281,6 @@ webkit.org/b/327258 fast/css-grid-layout/grid-auto-columns-rows-get-set.html [ F
 webkit.org/b/327677 media/video-page-visibility-restriction.html [ Pass Timeout ]
 
 webkit.org/b/329155 http/tests/IndexedDB/transaction-stop-during-request-dispatch.html [ Failure Pass ]
-webkit.org/b/328270 http/tests/IndexedDB/transaction-abort-pending-requests-stop.html [ Pass Failure ]
 webkit.org/b/329156 imported/w3c/web-platform-tests/webrtc-encoded-transform/script-transform-sendKeyFrameRequest.https.html [ Failure Pass ]
 
 # Remaining failures after unskipping directories in platform/glib.
@@ -1282,6 +1293,20 @@ imported/w3c/web-platform-tests/dom/events/non-cancelable-when-passive/passive-w
 
 # Pass on WPE; still skipped here.
 imported/w3c/web-platform-tests/html/editing/dnd/datastore/datatransferitemlist-clear-read-only.html [ Skip ]
+
+# Drag-and-drop testdriver automation is not supported on GTK.
+imported/w3c/web-platform-tests/html/editing/dnd/canvas/001.html [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/canvas/002.html [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/canvas/003.html [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/canvas/007.html [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/images/004.html [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/images/017.html [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/images/018.html [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/interactiveelements/draggable_select.html [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/interactiveelements/select_inside_draggable_element.html [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/js-file-fallback-text-only.html [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/js-file-image-drag.html [ Skip ]
+
 http/wpt/service-workers/mac [ Skip ]
 webkit.org/b/201556 imported/w3c/web-platform-tests/dom/events/scrolling/scrollend-event-fired-to-window.html [ Skip ]
 css3/scroll-snap/scroll-snap-discrete-wheel-events-with-layout.html [ Skip ]
@@ -1314,5 +1339,3 @@ imported/w3c/web-platform-tests/css/css-masking/clip.html [ Skip ]
 
 webkit.org/b/329529 imported/w3c/web-platform-tests/html/canvas/element/manual/draw-element-image/changes-in-paint-event.tentative.html [ ImageOnlyFailure Pass ]
 webkit.org/b/331428 adaptive-dark-mode/fingerprint/widgets-appearance-auto.html [ Pass Timeout ]
-
-webkit.org/b/333085 [ Release ] imported/w3c/web-platform-tests/css/css-overflow/scrollbar-gutter-scroll-into-view.html [ ImageOnlyFailure ]

@@ -12773,25 +12773,26 @@ class YarrGenerator final : public YarrJITInfo {
         noStartAdjustment.link(&m_jit);
     }
 
+    bool needsFrame() const
+    {
+        return mayCall() || m_callFrameSizeInBytes || m_containsNestedSubpatterns || m_calleeSaves.registerCount();
+    }
+
     void generateEnter()
     {
-#if CPU(X86_64) || CPU(RISCV64)
-#if defined(YARR_FOR_IMAGE)
-        if (!hasNoFrame())
-#endif
-        m_jit.emitFunctionPrologue();
-#elif CPU(ARM64)
-        // JITCage code is doing prologue and epilogue in thunk.
-        if (!Options::useJITCage()) {
 #if !defined(YARR_FOR_IMAGE)
-            if (mayCall() || m_callFrameSizeInBytes || m_containsNestedSubpatterns)
-#else
-            if (hasPrologue())
-#endif
-                m_jit.emitFunctionPrologue();
-            else
-                m_jit.tagReturnAddress();
-        }
+        if (needsFrame())
+            m_jit.emitFunctionPrologue();
+        else
+            m_jit.tagReturnAddress();
+#elif CPU(X86_64) || CPU(RISCV64)
+        if (!hasNoFrame())
+            m_jit.emitFunctionPrologue();
+#elif CPU(ARM64)
+        if (hasPrologue())
+            m_jit.emitFunctionPrologue();
+        else
+            m_jit.tagReturnAddress();
 #endif
 
         if (m_calleeSaves.registerCount()) {
@@ -12817,38 +12818,18 @@ class YarrGenerator final : public YarrJITInfo {
 
         m_jit.emitRestoreCalleeSavesFor(&m_calleeSaves);
 #if !defined(YARR_FOR_IMAGE)
-#if CPU(X86_64) || CPU(RISCV64)
-        m_jit.emitFunctionEpilogue();
-#elif CPU(ARM64)
-        // JITCage code is doing prologue and epilogue in thunk.
-        if (!Options::useJITCage()) {
-            if (mayCall() || m_callFrameSizeInBytes || m_containsNestedSubpatterns)
-                m_jit.emitFunctionEpilogue();
-        }
-#endif
-#else
-#if CPU(X86_64)
+        if (needsFrame())
+            m_jit.emitFunctionEpilogue();
+#elif CPU(X86_64)
         if (!hasNoFrame())
             m_jit.m_assembler.leave();
 #elif CPU(RISCV64)
         m_jit.emitFunctionEpilogue();
 #elif CPU(ARM64)
-        // JITCage code is doing prologue and epilogue in thunk.
-        if (!Options::useJITCage()) {
-            if (hasPrologue())
-                m_jit.emitFunctionEpilogue();
-        }
+        if (hasPrologue())
+            m_jit.emitFunctionEpilogue();
 #endif
-#endif
-
-#if CPU(ARM64E)
-        if (Options::useJITCage())
-            m_jit.farJump(MacroAssembler::TrustedImmPtr(retagCodePtr<void*, CFunctionPtrTag, OperationPtrTag>(&vmEntryToYarrJITAfter)), OperationPtrTag);
-        else
-            m_jit.ret();
-#else
         m_jit.ret();
-#endif
     }
 
     void loadSubPattern(unsigned subpatternId, MacroAssembler::RegisterID startIndexGPR, MacroAssembler::RegisterID endIndexOrLenGPR)
@@ -13161,6 +13142,7 @@ public:
 
         m_calleeSaves = RegisterAtOffsetList(calleeSaveRegisters());
 
+        MacroAssembler::Label functionEntry = m_jit.label();
         generateEnter();
 
         startOfMainCode = m_jit.label();
@@ -13326,6 +13308,19 @@ public:
         generateTurnsOfLongSubject();
 #endif
 
+#if CPU(ARM64E)
+        // With JIT cage, C++ cannot call JIT code directly. vmEntryToYarrJIT jumps here instead,
+        // and we call the regular function entry and then jump back to vmEntryToYarrJITAfter.
+        bool needsVMEntry = Options::useJITCage();
+        MacroAssembler::Label vmEntry;
+        MacroAssembler::Call callFunctionEntry;
+        if (needsVMEntry) {
+            vmEntry = m_jit.label();
+            callFunctionEntry = m_jit.nearCall();
+            m_jit.farJump(MacroAssembler::TrustedImmPtr(retagCodePtr<void*, CFunctionPtrTag, OperationPtrTag>(&vmEntryToYarrJITAfter)), OperationPtrTag);
+        }
+#endif
+
         if (m_disassembler)
             m_disassembler->setEndOfCode(m_jit.label());
 
@@ -13358,19 +13353,29 @@ public:
             return;
         }
 
+        CodePtr<YarrEntryPtrTag> vmEntryPtr;
+#if CPU(ARM64E)
+        if (needsVMEntry) {
+            linkBuffer.link(callFunctionEntry, linkBuffer.locationOf<NoPtrTag>(functionEntry));
+            vmEntryPtr = linkBuffer.locationOf<YarrEntryPtrTag>(vmEntry);
+        }
+#else
+        UNUSED_VARIABLE(functionEntry);
+#endif
+
         if (m_executionMode == ExecutionMode::MatchOnly) {
             if (m_charSize == CharSize::Char8) {
-                codeBlock.set8BitCodeMatchOnly(FINALIZE_REGEXP_CODE(linkBuffer, YarrMatchOnly8BitPtrTag, nullptr, "Match-only 8-bit regular expression"), WTF::move(m_bmMaps));
+                codeBlock.set8BitCodeMatchOnly(FINALIZE_REGEXP_CODE(linkBuffer, YarrMatchOnly8BitPtrTag, nullptr, "Match-only 8-bit regular expression"), vmEntryPtr, WTF::move(m_bmMaps));
                 codeBlock.set8BitInlineStats(codeSize, m_callFrameSizeInBytes, canInline, m_usesT2);
             } else {
-                codeBlock.set16BitCodeMatchOnly(FINALIZE_REGEXP_CODE(linkBuffer, YarrMatchOnly16BitPtrTag, nullptr, "Match-only 16-bit regular expression"), WTF::move(m_bmMaps));
+                codeBlock.set16BitCodeMatchOnly(FINALIZE_REGEXP_CODE(linkBuffer, YarrMatchOnly16BitPtrTag, nullptr, "Match-only 16-bit regular expression"), vmEntryPtr, WTF::move(m_bmMaps));
                 codeBlock.set16BitInlineStats(codeSize, m_callFrameSizeInBytes, canInline, m_usesT2);
             }
         } else {
             if (m_charSize == CharSize::Char8)
-                codeBlock.set8BitCode(FINALIZE_REGEXP_CODE(linkBuffer, Yarr8BitPtrTag, nullptr, "8-bit regular expression"), WTF::move(m_bmMaps));
+                codeBlock.set8BitCode(FINALIZE_REGEXP_CODE(linkBuffer, Yarr8BitPtrTag, nullptr, "8-bit regular expression"), vmEntryPtr, WTF::move(m_bmMaps));
             else
-                codeBlock.set16BitCode(FINALIZE_REGEXP_CODE(linkBuffer, Yarr16BitPtrTag, nullptr, "16-bit regular expression"), WTF::move(m_bmMaps));
+                codeBlock.set16BitCode(FINALIZE_REGEXP_CODE(linkBuffer, Yarr16BitPtrTag, nullptr, "16-bit regular expression"), vmEntryPtr, WTF::move(m_bmMaps));
         }
         if (m_failureReason)
             codeBlock.setFallBackWithFailureReason(*m_failureReason);

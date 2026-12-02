@@ -72,7 +72,7 @@ public:
 
     void clear();
 
-    RenderMarquee* marquee() const { return m_marquee.get(); }
+    RenderMarquee* marquee() const LIFETIME_BOUND { return m_marquee.get(); }
     void updateMarqueePosition();
     void createOrDestroyMarquee();
 
@@ -163,8 +163,8 @@ public:
 
     ScrollPosition scrollPosition() const final { return m_scrollPosition; }
 
-    Scrollbar* horizontalScrollbar() const final { return m_hBar.get(); }
-    Scrollbar* verticalScrollbar() const final { return m_vBar.get(); }
+    Scrollbar* horizontalScrollbar() const LIFETIME_BOUND final { return m_hBar.get(); }
+    Scrollbar* verticalScrollbar() const LIFETIME_BOUND final { return m_vBar.get(); }
     ScrollableArea* enclosingScrollableArea() const final;
 
     bool handleWheelEventForScrolling(const PlatformWheelEvent&, std::optional<WheelScrollGestureState>) final;
@@ -215,6 +215,7 @@ public:
     bool isRubberBandInProgress() const final;
     NODELETE bool forceUpdateScrollbarsOnMainThreadForPerformanceTesting() const final;
     bool isScrollSnapInProgress() const final;
+    bool prefersSmoothScrolling() const final;
     NODELETE bool scrollAnimatorEnabled() const final;
     NODELETE bool mockScrollbarsControllerEnabled() const final;
     void logMockScrollbarsControllerMessage(const String&) const final;
@@ -261,7 +262,7 @@ public:
     LayoutRect scrollRectToVisible(const LayoutRect& absoluteRect, const ScrollRectToVisibleOptions&);
     std::optional<LayoutRect> updateScrollPositionForScrollIntoView(const ScrollPositionChangeOptions&, const LayoutSize& revealOffset, const LayoutRect& localExposeRect);
 
-    ScrollAnchoringController* scrollAnchoringController() const final { return m_scrollAnchoringController.get(); }
+    ScrollAnchoringController* scrollAnchoringController() const LIFETIME_BOUND final { return m_scrollAnchoringController.get(); }
 
     void updateAnchorPositionedAfterScroll() final;
 
@@ -299,7 +300,7 @@ private:
     void clearResizer();
 
     void updateScrollbarPresenceAndState(std::optional<bool> hasHorizontalOverflow = std::nullopt, std::optional<bool> hasVerticalOverflow = std::nullopt);
-    void registerScrollableAreaForAnimatedScroll();
+    void registerScrollableAreaForAnimatedScroll() final;
 
     float deviceScaleFactor() const final;
     void scrollDidEnd() final;

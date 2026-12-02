@@ -54,16 +54,21 @@ struct CreateShareableBitmapFromImageOptions {
     ResultColorSpace resultColorSpace { ResultColorSpace::Screen };
 };
 
+namespace Paint {
+class ReplacedPainter;
+}
+
 class RenderImage : public RenderReplaced {
     WTF_MAKE_TZONE_ALLOCATED(RenderImage);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderImage);
+    friend class Paint::ReplacedPainter;
 public:
     RenderImage(Type, Element&, UniqueRef<Style::ComputedStyle>&&, Style::Image* = nullptr, float currentPixelDensity = 1);
     RenderImage(Type, Document&, UniqueRef<Style::ComputedStyle>&&, Style::Image* = nullptr);
     virtual ~RenderImage();
 
-    RenderImageResource& imageResource() { return *m_imageResource; }
-    const RenderImageResource& imageResource() const { return *m_imageResource; }
+    RenderImageResource& imageResource() LIFETIME_BOUND { return *m_imageResource; }
+    const RenderImageResource& imageResource() const LIFETIME_BOUND { return *m_imageResource; }
     CachedImage* cachedImage() const { return imageResource().cachedImage(); }
 
     ImageSizeChangeType setImageSizeForAltText(CachedImage* newImage = nullptr);
@@ -140,18 +145,14 @@ protected:
     void styleWillChange(Style::Difference, const Style::ComputedStyle& newStyle) override;
     void styleDidChange(Style::Difference, const Style::ComputedStyle*) override;
 
-    void imageChanged(WrappedImagePtr, const IntRect* = nullptr) override;
+    void imageChanged(const Style::Image&, const IntRect* = nullptr) override;
     void forEachStyleImage(NOESCAPE const ScopedLambda<void(Style::Image&)>&) override final;
 
     ImageDrawResult paintIntoRect(PaintInfo&, const FloatRect&);
     ImageDrawResult paintIntoRect(PaintInfo&, const FloatRect&, const ConcreteObjectSize&);
-    void paint(PaintInfo&, const LayoutPoint&) final;
     void layout() override;
 
-    void intrinsicSizeChanged() override
-    {
-        imageChanged(imageResource().imagePtr());
-    }
+    void intrinsicSizeChanged() override;
 
     NaturalDimensions zoomedNaturalDimensions() const override;
 
@@ -176,8 +177,7 @@ private:
 
     LayoutUnit minimumReplacedHeight() const override;
 
-    void notifyFinished(CachedResource&, const NetworkLoadMetrics&, LoadWillContinueInAnotherProcess) final;
-    bool nodeAtPoint(const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction) final;
+    void imageFinishedLoading(const Style::Image&) override final;
 
     IntSize imageSizeForError(CachedImage*) const;
     void repaintOrMarkForLayout(ImageSizeChangeType, const IntRect* = nullptr);

@@ -54,6 +54,10 @@ final class Renderer {
 
     private var portalContentConversionPipelineState: (any MTLComputePipelineState)?
 
+    private struct PortalQuadDepthStencilStateError: Error {}
+
+    private var cachedPortalQuadDepthStencilState: (any MTLDepthStencilState)?
+
     private static let portalContentConversionShaderSource = """
         #include <metal_stdlib>
         using namespace metal;
@@ -77,11 +81,6 @@ final class Renderer {
         static float decodeSRGB(float v)
         {
             return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4);
-        }
-
-        static float encodeSRGB(float v)
-        {
-            return v <= 0.0031308 ? v * 12.92 : 1.055 * pow(v, 1.0 / 2.4) - 0.055;
         }
 
         static float inverseFilmic(float y)
@@ -108,9 +107,22 @@ final class Renderer {
         {
             float4 pixel = source.read(position);
             float alpha = parameters.isOpaque ? 1.0 : pixel.a;
-            if (alpha <= 0.0) {
-                destination.write(float4(0.0), position);
-                return;
+            bool isTransparent = alpha <= 0.0;
+            if (isTransparent) {
+                int2 maximum = int2(source.get_width(), source.get_height()) - 1;
+                float4 neighbors = float4(0.0);
+                for (int dy = -1; dy <= 1; ++dy) {
+                    for (int dx = -1; dx <= 1; ++dx)
+                        neighbors += source.read(uint2(clamp(int2(position) + int2(dx, dy), int2(0), maximum)));
+                }
+
+                if (neighbors.a <= 0.0) {
+                    destination.write(float4(0.0), position);
+                    return;
+                }
+
+                pixel = neighbors / neighbors.a;
+                alpha = 1.0;
             }
 
             float3 straight = saturate(pixel.rgb / alpha);
@@ -118,16 +130,11 @@ final class Renderer {
             float3 target = float3(dot(srgb, float3(0.8224621, 0.1775380, 0.0)),
                                    dot(srgb, float3(0.0331941, 0.9668058, 0.0)),
                                    dot(srgb, float3(0.0170827, 0.0723974, 0.9105199)));
-            float3 scene;
-            if (parameters.isHDR) {
-                float3 premultiplied = target * alpha / kHDRGain;
-                scene = float3(inverseFilmic(premultiplied.r), inverseFilmic(premultiplied.g), inverseFilmic(premultiplied.b)) / alpha;
-            } else {
-                float3 premultiplied = alpha * float3(encodeSRGB(target.r), encodeSRGB(target.g), encodeSRGB(target.b));
-                float3 linear = float3(decodeSRGB(premultiplied.r), decodeSRGB(premultiplied.g), decodeSRGB(premultiplied.b)) / (alpha * alpha);
-                scene = float3(inverseFilmic(linear.r), inverseFilmic(linear.g), inverseFilmic(linear.b));
-            }
-            destination.write(float4(scene, alpha), position);
+            float3 premultiplied = target * alpha;
+            if (parameters.isHDR)
+                premultiplied /= kHDRGain;
+            float3 scene = float3(inverseFilmic(premultiplied.r), inverseFilmic(premultiplied.g), inverseFilmic(premultiplied.b)) / alpha;
+            destination.write(float4(scene, isTransparent ? 0.0 : alpha), position);
         }
         """
 
@@ -311,7 +318,9 @@ final class Renderer {
     func render(
         meshInstances: LowLevelMeshInstanceArray,
         texture: any MTLTexture,
-        commandBuffer: any MTLCommandBuffer
+        commandBuffer: any MTLCommandBuffer,
+        portalQuads: Set<Int>,
+        coplanarGroups: [[Int]]
     ) throws {
         guard let renderer else {
             commandBuffer.commit()
@@ -348,10 +357,21 @@ final class Renderer {
             indices: &span,
             configuration: .init(cameraPosition: renderer.cameras[0].position)
         )
+        Self.applyPaintOrder(of: coplanarGroups, to: &indices)
         let tilePipelineState: (any MTLRenderPipelineState)? =
             tonemapEnabled ? nil : try colorAdjustTilePipelineState(for: texture.pixelFormat, rasterSampleCount: rasterSampleCount)
+        let portalQuadDepthStencil = portalQuads.isEmpty ? nil : try portalQuadDepthStencilState()
         renderer.render(using: commandBuffer) { state in
+            var drawsPortalQuads = false
             for index in indices {
+                if let portalQuadDepthStencil, portalQuads.contains(index) != drawsPortalQuads {
+                    drawsPortalQuads.toggle()
+                    if drawsPortalQuads {
+                        state.encoder.setDepthStencilState(portalQuadDepthStencil)
+                    } else {
+                        state.reset()
+                    }
+                }
                 state.render(meshInstancesArrayIndex: 0, meshInstanceIndex: index)
             }
             if let tilePipelineState {
@@ -385,10 +405,52 @@ final class Renderer {
         return pipelineState
     }
 
+    private func portalQuadDepthStencilState() throws -> any MTLDepthStencilState {
+        if let cachedPortalQuadDepthStencilState {
+            return cachedPortalQuadDepthStencilState
+        }
+        let descriptor = MTLDepthStencilDescriptor()
+        descriptor.label = "Portal Quad Depth Stencil"
+        descriptor.depthCompareFunction = .greaterEqual
+        descriptor.isDepthWriteEnabled = false
+        guard let depthStencilState = device.makeDepthStencilState(descriptor: descriptor) else {
+            throw PortalQuadDepthStencilStateError()
+        }
+        cachedPortalQuadDepthStencilState = depthStencilState
+        return depthStencilState
+    }
+
     func setFOV(_ fovYRadians: Float) {
         fovY = fovYRadians
     }
 
+    private static func applyPaintOrder(of coplanarGroups: [[Int]], to indices: inout [Int]) {
+        guard !coplanarGroups.isEmpty else {
+            return
+        }
+
+        var groupForIndex: [Int: (group: Int, isDrawn: Bool)] = [:]
+        for (group, members) in coplanarGroups.enumerated() {
+            for member in members {
+                groupForIndex[member] = (group, false)
+            }
+        }
+
+        var positions = Array(repeating: [Int](), count: coplanarGroups.count)
+        for (position, index) in indices.enumerated() {
+            if let group = groupForIndex[index]?.group {
+                groupForIndex[index]?.isDrawn = true
+                positions[group].append(position)
+            }
+        }
+
+        for (group, members) in coplanarGroups.enumerated() where positions[group].count > 1 {
+            let ordered = members.filter { groupForIndex[$0]?.isDrawn == true }
+            for (position, member) in zip(positions[group], ordered) {
+                indices[position] = member
+            }
+        }
+    }
 }
 
 #endif

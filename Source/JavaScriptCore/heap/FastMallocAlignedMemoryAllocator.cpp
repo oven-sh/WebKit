@@ -36,7 +36,9 @@
 
 #if USE(LIBPAS)
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
-#include <bmalloc/bmalloc_prefault_supply.h>
+#include <bmalloc/marked_block_heap.h>
+#include <bmalloc/marked_block_heap_config.h>
+#include <bmalloc/pas_prefault_supply.h>
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 #else
 #include <wtf/AutomaticThread.h>
@@ -51,6 +53,10 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 namespace JSC {
 
 #if !ENABLE(MALLOC_HEAP_BREAKDOWN)
+
+#if USE(LIBPAS)
+static_assert(MarkedBlock::blockSize == MARKED_BLOCK_SIZE);
+#endif
 
 static bool warmUpMarkedBlocksIsEnabled()
 {
@@ -81,10 +87,9 @@ void configurePrefaultSupply()
 #if USE(LIBPAS)
     static std::once_flag onceFlag;
     std::call_once(onceFlag, [] {
-        bmalloc_prefault_supply_set_block_size(MarkedBlock::blockSize);
-        bmalloc_prefault_supply_idle_timeout_in_milliseconds = Options::warmUpMarkedBlockIdleTimeout() * 1000;
-        bmalloc_prefault_supply_target = warmUpMarkedBlocksIsEnabled() ? Options::warmUpMarkedBlockCount() : 0;
-        bmalloc_prefault_supply_fault_in_is_enabled = Options::useBackgroundPrefaultForLargeBuffers() && !VM::isInMiniMode();
+        pas_prefault_supply_idle_timeout_in_milliseconds = Options::warmUpMarkedBlockIdleTimeout() * 1000;
+        pas_prefault_supply_target = warmUpMarkedBlocksIsEnabled() ? Options::warmUpMarkedBlockCount() : 0;
+        pas_prefault_supply_fault_in_is_enabled = Options::useBackgroundPrefaultForLargeBuffers() && !VM::isInMiniMode();
     });
 #endif
 }
@@ -282,7 +287,7 @@ bool warmUpMarkedBlocksAreEnabledForTesting()
 {
 #if USE(LIBPAS)
     configurePrefaultSupply();
-    return !!bmalloc_prefault_supply_target;
+    return !!pas_prefault_supply_target;
 #else
     return warmUpMarkedBlocksIsEnabled();
 #endif
@@ -297,7 +302,7 @@ unsigned warmUpMarkedBlockCountForTesting()
 {
 #if USE(LIBPAS)
     configurePrefaultSupply();
-    return bmalloc_prefault_supply_block_count();
+    return pas_prefault_supply_block_count();
 #else
     return WarmUpBlockProvider::singleton().blockCountForTesting();
 #endif
@@ -307,7 +312,7 @@ void setWarmUpMarkedBlockAllocationShouldFailForTesting(bool shouldFail)
 {
 #if USE(LIBPAS)
     // Read by the libpas filling thread, written here by whichever thread runs the test.
-    __atomic_store_n(&bmalloc_prefault_supply_allocation_should_fail_for_testing, shouldFail, __ATOMIC_RELAXED);
+    __atomic_store_n(&pas_prefault_supply_allocation_should_fail_for_testing, shouldFail, __ATOMIC_RELAXED);
 #else
     s_allocationFailsForTesting.store(shouldFail, std::memory_order_relaxed);
 #endif
@@ -337,24 +342,33 @@ void* FastMallocAlignedMemoryAllocator::tryAllocateAlignedMemory(size_t alignmen
 #if ENABLE(MALLOC_HEAP_BREAKDOWN)
     return m_heap.memalign(alignment, size, true);
 #else
-
-    // MarkedBlock::tryCreate is the only caller today and always asks for a block-shaped region.
-    // The guard keeps a future caller of some other size from being handed a block.
     bool mayStartThread = true;
 #if ENABLE(AOT)
     mayStartThread = !AOT::RuntimeHooks::isInNoHelperThreadsScope();
 #endif
-    if (alignment == MarkedBlock::blockSize && size == MarkedBlock::blockSize && mayStartThread && warmUpMarkedBlocksIsEnabled() && isPastWarmUpStartThreshold()) {
+
 #if USE(LIBPAS)
+    // freeAlignedMemory has only the pointer to go on, so it cannot tell which heap a block came
+    // from. Serving some other shape from somewhere else would make the free path ambiguous.
+    RELEASE_ASSERT(alignment == MarkedBlock::blockSize && size == MarkedBlock::blockSize);
+    if (mayStartThread && warmUpMarkedBlocksIsEnabled() && isPastWarmUpStartThreshold()) {
+        // The supply's target has to be in place before the first block is taken.
         configurePrefaultSupply();
-        return bmalloc_prefault_supply_try_allocate();
+        return marked_block_heap_try_allocate();
+    }
+    // The supply counts every request as demand and starts its thread for it, so a request that may
+    // not start one, or that comes before the threshold, takes its block from the same heap directly.
+    return marked_block_heap_try_allocate_from(&marked_block_primitive_heap_ref);
 #else
+    // MarkedBlock::tryCreate is the only caller today and always asks for a block-shaped region.
+    // The guard keeps a future caller of some other size from being handed a block.
+    if (alignment == MarkedBlock::blockSize && size == MarkedBlock::blockSize && mayStartThread && warmUpMarkedBlocksIsEnabled() && isPastWarmUpStartThreshold()) {
         if (void* block = WarmUpBlockProvider::singleton().tryTake())
             return block;
-#endif
     }
 
     return tryFastCompactAlignedMalloc(alignment, size);
+#endif
 #endif
 }
 
@@ -362,10 +376,11 @@ void FastMallocAlignedMemoryAllocator::freeAlignedMemory(void* basePtr)
 {
 #if ENABLE(MALLOC_HEAP_BREAKDOWN)
     return m_heap.free(basePtr);
+#elif USE(LIBPAS)
+    marked_block_heap_deallocate(basePtr);
 #else
     fastFree(basePtr);
 #endif
-
 }
 
 void FastMallocAlignedMemoryAllocator::dump(PrintStream& out) const
@@ -401,4 +416,3 @@ void* FastMallocAlignedMemoryAllocator::tryReallocateMemory(void* pointer, size_
 }
 
 } // namespace JSC
-

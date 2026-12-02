@@ -514,6 +514,7 @@ public:
             : m_label(masm->m_assembler.label())
         {
             masm->invalidateAllTempRegisters();
+            ++masm->m_boundLabelCount;
         }
 
         friend bool operator==(const Label&, const Label&) = default;
@@ -748,6 +749,7 @@ public:
         void link(AbstractMacroAssemblerType* masm) const
         {
             masm->invalidateAllTempRegisters();
+            ++masm->m_boundLabelCount;
 
 #if ENABLE(DFG_REGISTER_ALLOCATION_VALIDATION)
             masm->checkRegisterAllocationAgainstBranchRange(m_label.offset(), masm->debugOffset());
@@ -910,6 +912,7 @@ public:
 #if ENABLE(DFG_JIT)
     Label labelIgnoringWatchpoints()
     {
+        ++m_boundLabelCount;
         Label result;
         result.m_label = m_assembler.labelIgnoringWatchpoints();
         return result;
@@ -927,12 +930,12 @@ public:
         result.m_label = m_assembler.buffer().labelAt(place);
         return result;
     }
-    
+
     Label label()
     {
         return Label(this);
     }
-    
+
     void setPolicy(const AssemblerPolicy& policy)
     {
         RELEASE_ASSERT(!m_assembler.codeSize());
@@ -942,14 +945,29 @@ public:
 #endif
     }
 
+    // Marks the current code offset for bookkeeping such as comments and size statistics. Unlike the
+    // other label functions it does not count toward boundLabelCount(), so it must never be a jump target.
+    Label offsetMarkerLabel()
+    {
+        Label result;
+        result.m_label = m_assembler.labelIgnoringWatchpoints();
+        return result;
+    }
+
+    // Incremented whenever a label is bound or a jump is linked at the current location. If neither this
+    // nor the code size changed since an earlier point, the current location is reached from that point
+    // only by falling through.
+    unsigned boundLabelCount() const { return m_boundLabelCount; }
+
     void padBeforePatch()
     {
         // Rely on the fact that asking for a label already does the padding.
         (void)label();
     }
-    
+
     Label watchpointLabel()
     {
+        ++m_boundLabelCount;
         Label result;
         result.m_label = m_assembler.labelForWatchpoint();
         return result;
@@ -1301,12 +1319,13 @@ protected:
         m_tempRegistersValidBits |= registerMask;
     }
 
-    void commentImpl(String&& str) { m_comments.append({ labelIgnoringWatchpoints(), WTF::move(str) }); }
+    void commentImpl(String&& str) { m_comments.append({ offsetMarkerLabel(), WTF::move(str) }); }
 
     friend class AllowMacroScratchRegisterUsage;
     friend class AllowMacroScratchRegisterUsageIf;
     template<typename T> friend class DisallowMacroScratchRegisterUsage;
     unsigned m_tempRegistersValidBits;
+    unsigned m_boundLabelCount { 0 };
     bool m_allowScratchRegister { true };
 
     Vector<std::pair<Label, String>> m_comments;

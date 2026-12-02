@@ -16,6 +16,7 @@
 #include "compiler/translator/wgsl/OutputUniformBlocks.h"
 #include "libANGLE/Context.h"
 #include "libANGLE/Error.h"
+#include "libANGLE/renderer/renderer_utils.h"
 #include "libANGLE/renderer/wgpu/BufferWgpu.h"
 #include "libANGLE/renderer/wgpu/CompilerWgpu.h"
 #include "libANGLE/renderer/wgpu/DisplayWgpu.h"
@@ -69,6 +70,40 @@ constexpr angle::PackedEnumMap<webgpu::RenderPassClosureReason, const char *>
         {webgpu::RenderPassClosureReason::ClearWithDraw,
          "Render pass closed to clear with a draw call (e.g. for scissored or masked clears)"},
     }};
+
+// Returns the GL viewport in WebGPU framebuffer coordinates, within the bounds that WebGPU allows.
+// The viewport is not clipped to the framebuffer: that would change how clip space maps to window
+// coordinates. WebGPU allows viewports past the edges of the render target, with x and y at least
+// -2 * maxTextureDimension2D and x + width, y + height at most 2 * maxTextureDimension2D - 1.
+// Viewports that intersect the framebuffer are within these bounds. For the others, x and y are
+// clamped to leave room for a width and height of at least 1, and the width and height are then
+// shrunk to the upper bound, so these viewports stay outside the framebuffer.
+gl::Rectangle GetWgpuViewport(const gl::Rectangle &viewport,
+                              int framebufferHeight,
+                              bool flipY,
+                              int maxTextureDimension2D)
+{
+    // The front end clamps the size to the maximum viewport size, maxTextureDimension2D.
+    ASSERT(viewport.width >= 0 && viewport.width <= maxTextureDimension2D);
+    ASSERT(viewport.height >= 0 && viewport.height <= maxTextureDimension2D);
+
+    const int64_t boundsLow  = -2 * static_cast<int64_t>(maxTextureDimension2D);
+    const int64_t boundsHigh = 2 * static_cast<int64_t>(maxTextureDimension2D) - 1;
+
+    int64_t x = viewport.x;
+    int64_t y = viewport.y;
+    if (flipY)
+    {
+        y = static_cast<int64_t>(framebufferHeight) - y - viewport.height;
+    }
+    x = std::clamp(x, boundsLow, boundsHigh - 1);
+    y = std::clamp(y, boundsLow, boundsHigh - 1);
+    const int64_t width  = std::min<int64_t>(viewport.width, boundsHigh - x);
+    const int64_t height = std::min<int64_t>(viewport.height, boundsHigh - y);
+
+    return gl::Rectangle(static_cast<int>(x), static_cast<int>(y), static_cast<int>(width),
+                         static_cast<int>(height));
+}
 
 }  // namespace
 
@@ -155,6 +190,8 @@ angle::Result ContextWgpu::flush(webgpu::RenderPassClosureReason closureReason)
         mCurrentCommandEncoder            = nullptr;
 
         wgpu->queueSubmit(getQueue().get(), 1, &commandBuffer.get());
+
+        ANGLE_TRY(checkDeviceLost());
     }
 
     return angle::Result::Continue;
@@ -264,11 +301,10 @@ angle::Result ContextWgpu::finish(const gl::Context *context)
     WGPUFutureWaitInfo onWorkSubmittedFuture = WGPU_FUTURE_WAIT_INFO_INIT;
     onWorkSubmittedFuture.future = wgpu->queueOnSubmittedWorkDone(getQueue().get(), callback);
 
-    WGPUWaitStatus status =
-        wgpu->instanceWaitAny(getInstance().get(), 1, &onWorkSubmittedFuture, -1);
-    ASSERT(!webgpu::IsWgpuError(status));
+    ANGLE_WGPU_TRY(this, wgpu->instanceWaitAny(getInstance().get(), 1, &onWorkSubmittedFuture, -1));
 
-    return angle::Result::Continue;
+    // The device may be lost while the GPU runs the work.
+    return checkDeviceLost();
 }
 
 angle::Result ContextWgpu::drawArrays(const gl::Context *context,
@@ -599,7 +635,9 @@ angle::Result ContextWgpu::multiDrawElementsInstancedBaseVertexBaseInstance(
 
 gl::GraphicsResetStatus ContextWgpu::getResetStatus()
 {
-    return gl::GraphicsResetStatus::NoError;
+    // WebGPU does not say which context caused the loss of the device.
+    return mDisplay->isDeviceLostDetected() ? gl::GraphicsResetStatus::UnknownContextReset
+                                            : gl::GraphicsResetStatus::NoError;
 }
 
 angle::Result ContextWgpu::insertEventMarker(GLsizei length, const char *marker)
@@ -1194,6 +1232,34 @@ void ContextWgpu::handleError(GLenum errorCode,
     mErrors->handleError(errorCode, errorStream.str().c_str(), file, function, line);
 }
 
+void ContextWgpu::handleWgpuError()
+{
+    if (mDisplay->checkDeviceLost())
+    {
+        handleDeviceLost();
+        return;
+    }
+    handleError(GL_INVALID_OPERATION, "Internal WebGPU error", "", "", 0);
+}
+
+angle::Result ContextWgpu::checkDeviceLost()
+{
+    if (!mDisplay->checkDeviceLost())
+    {
+        return angle::Result::Continue;
+    }
+    handleDeviceLost();
+    return angle::Result::Stop;
+}
+
+void ContextWgpu::handleDeviceLost()
+{
+    // The context that sees the loss is lost at once. The other contexts of the display are lost
+    // when they ask for the reset status, or see the loss themselves.
+    mErrors->markContextLost(gl::GraphicsResetStatus::UnknownContextReset);
+    handleError(GL_CONTEXT_LOST, "The WebGPU device is lost", "", "", 0);
+}
+
 angle::Result ContextWgpu::startRenderPass(const webgpu::PackedRenderPassDescriptor &desc)
 {
     const DawnProcTable *wgpu = webgpu::GetProcs(this);
@@ -1272,11 +1338,15 @@ angle::Result ContextWgpu::setupDraw(const gl::Context *context,
     {
         VertexArrayWgpu *vertexArrayWgpu = GetImplAs<VertexArrayWgpu>(mState.getVertexArray());
         // Pass in original indexTypeOrInvalid into syncClientArrays because the method will need to
-        // determine if the original draw call was a DrawElements or DrawArrays call.
+        // determine if the original draw call was a DrawElements or DrawArrays call. Primitive
+        // restart applies only to DrawElements calls.
+        const bool primitiveRestartEnabled =
+            mState.isPrimitiveRestartEnabled() &&
+            indexTypeOrInvalid != gl::DrawElementsType::InvalidEnum;
         ANGLE_TRY(vertexArrayWgpu->syncClientArrays(
             context, mState.getProgramExecutable()->getActiveAttribLocationsMask(), mode,
             firstVertexOrInvalid, vertexOrIndexCount, instanceCount, indexTypeOrInvalid, indices,
-            baseVertex, mState.isPrimitiveRestartEnabled(), &adjustedIndicesPtr, indexCountOut));
+            baseVertex, primitiveRestartEnabled, &adjustedIndicesPtr, indexCountOut));
     }
 
     bool reAddDirtyIndexBufferBit = false;
@@ -1398,11 +1468,10 @@ angle::Result ContextWgpu::handleDirtyViewport(DirtyBits::Iterator *dirtyBitsIte
     const gl::Extents &framebufferSize = framebuffer->getExtents();
     const gl::Rectangle framebufferRect(0, 0, framebufferSize.width, framebufferSize.height);
 
-    gl::Rectangle clampedViewport;
-    if (!ClipRectangle(mState.getViewport(), framebufferRect, &clampedViewport))
-    {
-        clampedViewport = gl::Rectangle(0, 0, 1, 1);
-    }
+    FramebufferWgpu *drawFramebufferWgpu = webgpu::GetImpl(framebuffer);
+    const gl::Rectangle viewport =
+        GetWgpuViewport(mState.getViewport(), framebufferSize.height, drawFramebufferWgpu->flipY(),
+                        LimitToInt(getDisplay()->getLimitsWgpu().maxTextureDimension2D));
 
     float depthMin = mState.getNearPlane();
     float depthMax = mState.getFarPlane();
@@ -1418,7 +1487,7 @@ angle::Result ContextWgpu::handleDirtyViewport(DirtyBits::Iterator *dirtyBitsIte
         UNIMPLEMENTED();
     }
 
-    bool isDefaultViewport = (clampedViewport == framebufferRect) && depthMin == 0 && depthMax == 1;
+    bool isDefaultViewport = (viewport == framebufferRect) && depthMin == 0 && depthMax == 1;
     if (isDefaultViewport && !mCommandBuffer.hasSetViewportCommand())
     {
         // Each render pass has a default viewport set equal to the size of the render targets. We
@@ -1426,16 +1495,9 @@ angle::Result ContextWgpu::handleDirtyViewport(DirtyBits::Iterator *dirtyBitsIte
         return angle::Result::Continue;
     }
 
-    FramebufferWgpu *drawFramebufferWgpu = webgpu::GetImpl(mState.getDrawFramebuffer());
-    if (drawFramebufferWgpu->flipY())
-    {
-        clampedViewport.y =
-            drawFramebufferWgpu->getState().getDimensions().height - clampedViewport.y1();
-    }
-
     ASSERT(mCurrentGraphicsPipeline);
-    mCommandBuffer.setViewport(clampedViewport.x, clampedViewport.y, clampedViewport.width,
-                               clampedViewport.height, depthMin, depthMax);
+    mCommandBuffer.setViewport(viewport.x, viewport.y, viewport.width, viewport.height, depthMin,
+                               depthMax);
 
     return angle::Result::Continue;
 }
