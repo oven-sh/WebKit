@@ -25,7 +25,7 @@ if (platformSupportsSamplingProfiler()) {
 
     // This C function can tell, also where it finds nothing to do.
     const dictionary = $vm.toUncacheableDictionary({ present: 1 });
-    const deletes = new Function("dictionary", `return function deletes() { ${"delete dictionary.absent;".repeat(100)} }`)(dictionary);
+    const deletes = new Function("dictionary", `return function deletes() { ${"delete dictionary.absent;".repeat(1000)} }`)(dictionary);
     function callDeletes(nothing) {
         const result = nothing | 0;
         deletes();

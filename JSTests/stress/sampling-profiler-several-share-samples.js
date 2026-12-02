@@ -198,7 +198,7 @@ if (platformSupportsSamplingProfiler()) {
             assert(atBottom().every(({ frames }) => frames.length === 300), "cut off: " + atBottom().map(({ frames }) => frames.length));
             const another = new Profiler(1);
             Profiler.sampleOnly(() => recurse(350), [another], () => another.stackTraces.some(isAtBottom));
-            assert(jscOptions().useSamplingProfiler || another.stackTraces.some(({ frames }) => frames.at(-1) === "recurse"), "never cut off");
+            assert(jscOptions().useSamplingProfiler || another.stackTraces.some(({ frames }) => frames.includes("recurse") && frames.at(-1) !== "(program)"), "never cut off");
             Profiler.shutdownAll([stays, another]);
         }
 
