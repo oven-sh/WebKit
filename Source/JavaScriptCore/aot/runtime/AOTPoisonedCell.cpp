@@ -147,9 +147,11 @@ bool PoisonedCell::tryPoison(VM& vm, JSCell* cell, uint32_t function)
 
     *reinterpret_cast<uint64_t*>(bytes + JSObject::butterflyOffset()) = 0;
     constexpr uint64_t cellStateMask = 0xffull << 8 * JSCell::cellStateOffset();
-    uint64_t poisonedHeader = cellHeaderFor(structure) & ~cellStateMask;
+    constexpr uint64_t cellLockMask = static_cast<uint64_t>(IndexingTypeLockIsHeld | IndexingTypeLockHasParked) << 8 * JSCell::indexingTypeAndMiscOffset();
+    uint64_t keptBits = classInfo == Environment::info() ? cellStateMask : cellStateMask | cellLockMask;
+    uint64_t poisonedHeader = cellHeaderFor(structure) & ~keptBits;
     reinterpret_cast<Atomic<uint64_t>*>(bytes)->transaction([&](uint64_t& header) {
-        header = (header & cellStateMask) | poisonedHeader;
+        header = (header & keptBits) | poisonedHeader;
         return true;
     });
     return true;

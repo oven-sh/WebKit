@@ -250,7 +250,7 @@ static bool machineBuilderMayBeFusedIntoItsUser(const Operation* operation)
 {
     Opcode opcode = operation->opcode();
     if (isLoad(opcode)) {
-        if (operation->has(OperationFlag::ReadsWordFilledOnce) || operation->isNarrowReference())
+        if (operation->has(OperationFlag::ReadsWordFilledOnce) || operation->has(OperationFlag::ReadsElementOfView) || operation->isNarrowReference())
             return false;
         return operation->child(0)->hasNoPosition() || (isX86_64() && operation->type() != Int64 && operation->useCount() < 2);
     }
@@ -384,9 +384,10 @@ Operation* Builder::sharedSumFor(Operation* sum)
 }
 #endif
 
-static constexpr unsigned machineBuilderNumberOfSetsOfHeapTraits = 32;
+static constexpr unsigned machineBuilderNumberOfSetsOfHeapTraits = 64;
 static_assert(static_cast<unsigned>(HeapTrait::Immutable) < machineBuilderNumberOfSetsOfHeapTraits && static_cast<unsigned>(HeapTrait::HoldsInnerPointer) < machineBuilderNumberOfSetsOfHeapTraits);
 static_assert(static_cast<unsigned>(HeapTrait::HoldsPermanentCell) < machineBuilderNumberOfSetsOfHeapTraits && static_cast<unsigned>(HeapTrait::IsFilledOnce) < machineBuilderNumberOfSetsOfHeapTraits);
+static_assert(static_cast<unsigned>(HeapTrait::HoldsElementsOfViews) < machineBuilderNumberOfSetsOfHeapTraits);
 
 static constexpr std::array<uint16_t, machineBuilderNumberOfSetsOfHeapTraits> machineBuilderFlagsOfLoadsByHeapTraits = [] {
     std::array<uint16_t, machineBuilderNumberOfSetsOfHeapTraits> flagsOfLoads { };
@@ -400,6 +401,8 @@ static constexpr std::array<uint16_t, machineBuilderNumberOfSetsOfHeapTraits> ma
             flags |= static_cast<uint16_t>(OperationFlag::NamesPermanentCell);
         if (traits & static_cast<unsigned>(HeapTrait::IsFilledOnce))
             flags |= static_cast<uint16_t>(OperationFlag::ReadsWordFilledOnce);
+        if (traits & static_cast<unsigned>(HeapTrait::HoldsElementsOfViews))
+            flags |= static_cast<uint16_t>(OperationFlag::ReadsElementOfView);
         flagsOfLoads[traits] = flags;
     }
     return flagsOfLoads;
@@ -1180,7 +1183,7 @@ Operation* Builder::reload(Operation* load)
     ASSERT(isLoad(load->opcode()) && !load->traps());
     sealPendingPatch();
 
-    RELEASE_ASSERT(!load->has(OperationFlag::ReadsWordFilledOnce));
+    RELEASE_ASSERT(!load->has(OperationFlag::ReadsWordFilledOnce) && !load->has(OperationFlag::ReadsElementOfView));
     RELEASE_ASSERT(m_numbering.isStillValid(machineBuilderKeyOfLoad(load, load->child(0)), load));
 
     Operation* base = duplicateIfFusable(load->child(0));
@@ -1204,7 +1207,7 @@ void Builder::forgetLoadsFrom(const AbstractHeap& heap)
 
 Operation* Builder::appendLoadLike(const Operation* load, Operation* base)
 {
-    constexpr uint16_t flagsOfHeap = static_cast<uint16_t>(OperationFlag::ReadsImmutableHeap) | static_cast<uint16_t>(OperationFlag::IsInnerPointer) | static_cast<uint16_t>(OperationFlag::NamesPermanentCell);
+    constexpr uint16_t flagsOfHeap = static_cast<uint16_t>(OperationFlag::ReadsImmutableHeap) | static_cast<uint16_t>(OperationFlag::IsInnerPointer) | static_cast<uint16_t>(OperationFlag::NamesPermanentCell) | static_cast<uint16_t>(OperationFlag::ReadsElementOfView);
     Operation* result = appendNewMemoryAccess(load->opcode(), load->type(), base);
     result->m_payload.memory.offset = load->offset();
     result->m_payload.memory.heap = load->heap();

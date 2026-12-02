@@ -28,6 +28,7 @@ enum class HeapTrait : uint8_t {
     HoldsPermanentCell = 1 << 2,
     IsOutsideDeclaredEffects = 1 << 3,
     IsFilledOnce = 1 << 4,
+    HoldsElementsOfViews = 1 << 5,
 };
 
 class HeapTree {

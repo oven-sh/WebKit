@@ -247,6 +247,7 @@ struct SummaryAccess {
     bool storesObjectMadeForIt : 1 { false };
     bool storesConstructedObject : 1 { false };
     bool standsForObjectMadeAtSite : 1 { false };
+    bool objectTakesStoresApartFromSubject : 1 { false };
     bool liesOnNoWayToReturn : 1 { false };
     bool keyIsSurelyIndex : 1 { false };
     bool storesSurelyIndex : 1 { false };

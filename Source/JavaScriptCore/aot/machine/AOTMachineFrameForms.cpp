@@ -149,10 +149,10 @@ bool stepCountsOnFrameRecord(const Procedure& proc, const Step& step)
 }
 
 #if !CPU(X86_64)
-void emitFrameSetup(CCallHelpers& jit, const Procedure& proc, std::span<const GPRReg> registersPushedIntoFirstSlots)
+void emitFrameSetup(CCallHelpers& jit, const Procedure& proc, std::span<const GPRReg> registersPushedIntoFirstSlots, SetupMayStopFunction mayStop)
 {
     RELEASE_ASSERT(registersPushedIntoFirstSlots.empty());
-    emitFrameSetup(jit, proc);
+    emitFrameSetup(jit, proc, mayStop);
 }
 
 void emitTeardownOfFrameThatPopsWords(CCallHelpers&, const Frame&, std::span<const GPRReg>)

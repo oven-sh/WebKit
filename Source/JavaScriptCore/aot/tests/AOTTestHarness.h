@@ -121,7 +121,7 @@ public:
 private:
     struct State;
 
-    Machine::Procedure* emitMachineOperations(const Code&, MachineState);
+    Machine::Procedure* emitMachineOperations(const Code&, MachineState, bool mayLeaveBarriersToLaterOnes = true);
 
     BuildContext& m_build;
     std::unique_ptr<State> m_state;

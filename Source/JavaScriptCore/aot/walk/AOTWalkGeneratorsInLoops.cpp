@@ -28,6 +28,7 @@
 #include "AOTWalkLoopsOverGenerators.h"
 #include "AOTWalkLoopsOverGeneratorsBuilder.h"
 #include "AOTWalkResultsInParts.h"
+#include "AOTWalkStringFolds.h"
 #include <algorithm>
 #include <array>
 #include <optional>
@@ -2240,6 +2241,8 @@ void Walker::walkIterationAsWritten(BlockID start, const BodyValue& read)
     BodyBlock block = index.block(index.blockOf(read.id()));
     LoopOverMethodCall found = *findLoopOverCall(index, read);
     BlockID head = index.loop(found.loop).head;
+    if (!m_liveness.isComputedFor(index))
+        m_liveness.compute(index);
     Vector<BlockID, 8> region = collectRegionOfIteration(index, m_liveness, head, found.loop, found.open);
     Vector<ValueID, 4> readAfterRegion;
     findReadsAfterRegion(region.span(), index.block(head).firstParameter(), readAfterRegion);
@@ -3514,6 +3517,17 @@ void Walker::chooseInlineFrameOfStep(bool isPastInitialYield)
         m_origin.inlineFrame = frame.inlineFrame = walked.inlineFramesOfSteps[walked.countsSteps && step != 0u ? 1 : *step];
 }
 
+uint32_t Walker::inlineFrameOfFirstStep(uint32_t inlineFrame) const
+{
+    for (const GeneratorWalkedInConsumer& walked : m_generatorsWalkedInConsumers) {
+        if (walked.inlineFrameOfCall && inlineFrame == walked.inlineFrameOfCall)
+            return walked.inlineFrameOfStep;
+        if (walked.inlineFramesOfSteps.contains(inlineFrame))
+            return walked.inlineFramesOfSteps[0];
+    }
+    return inlineFrame;
+}
+
 Reference Walker::walkBetweenStepsInRow(std::span<const ValueID> steps, uint32_t step, Reference value, bool isDone)
 {
     const BodyIndex& index = currentBodyIndex();
@@ -4400,6 +4414,10 @@ Reference Walker::buildSuspendedGeneratorFrame(size_t place, Origin origin)
         Reference reference = referenceBoundIn(suspended, value);
         if (reference && opensIteration(*suspended.index, value)) {
             reference = buildSuspendedIteration(suspended, value, walked.yieldStoodAt, reference, origin);
+            if (isUnreachable())
+                return { };
+        } else if (reference && hasURLsThatAreNeverMade()) {
+            reference = makeWhatNameOfURLStandsFor(*this, *suspended.index, suspended.inlineFrame, value, scopedLambda<Reference(ValueID)>([&](ValueID name) { return referenceBoundIn(suspended, name); }), origin);
             if (isUnreachable())
                 return { };
         }

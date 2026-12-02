@@ -1459,7 +1459,7 @@ ALWAYS_INLINE_INTO_OTHER_FILES void Encoder::setUpFrame(const Block* block)
 {
     AllowMacroScratchRegisterUsage allowScratch(m_jit);
     noteOrigin(originOfFrameOrStore(*this, CodeOfBackEnd::FrameSetup));
-    emitFrameSetup(m_jit, m_proc, findRegistersThatSetupPushes(block));
+    emitFrameSetup(m_jit, m_proc, findRegistersThatSetupPushes(block), m_frame.setupAtHeadOf(block));
     noteOrigin(Origin());
     noteFrameState(true);
 }

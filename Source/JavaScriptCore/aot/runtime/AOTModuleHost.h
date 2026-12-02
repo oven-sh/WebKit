@@ -231,6 +231,7 @@ JS_EXPORT_PRIVATE bool isMockedForImportCall(JSGlobalObject*, ModuleID mocked, M
 JS_EXPORT_PRIVATE void retainRecordForInFlightLoads(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE bool isRetainedByInFlightLoads(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE bool isInLoadGraph(JSGlobalObject*, ModuleID root, ModuleID);
+JS_EXPORT_PRIVATE bool mayFactoryCallAwaitLoader(JSGlobalObject*, ModuleID fetched);
 enum class LoadGraphMode : uint8_t { RespectMocks, OriginalRoot, IgnoreMocks };
 JS_EXPORT_PRIVATE BitVector modulesInLoadGraph(JSGlobalObject*, ModuleID root, LoadGraphMode = LoadGraphMode::RespectMocks);
 JS_EXPORT_PRIVATE BitVector unfinishedModulesInLoadGraph(JSGlobalObject*, ModuleID root, LoadGraphMode, const BitVector& unsettledMocks);

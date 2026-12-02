@@ -316,6 +316,7 @@ public:
         }
         runScheduledVariantRestores();
         m_variantsFetchedByTestFile.clearAll();
+        m_momentsOfImportersOfMockedForms.clear();
         m_filesLetGoAtUnmock.clearAll();
         m_filesLetGoBehindUnsettledMock.clearAll();
         BitVector evictedFailures = m_modulesReleasedByLoader;
@@ -338,6 +339,9 @@ public:
         m_didFinishTests = false;
         m_pendingActualKeyLoads.clear();
         m_factoryBlockedFetches.clear();
+        m_factoryCallsAskingLoader.clear();
+        m_uncompiledImports.clear();
+        m_runsWithoutLoader.clear();
         m_modulesRequiredFromLoadInFlight.clear();
         m_modulesWithAbandonedFactory.clearAll();
         m_factoryBlockedRootsSnapshot.clearAll();
@@ -388,6 +392,8 @@ public:
     bool wasVariantFetchedByTestFile(ModuleID form) const { return m_variantsFetchedByTestFile.get(form.index()); }
     void markImportersEvictedWithVariant(ModuleID form);
     void recordStaticImportRequests(ModuleID importer);
+    void noteImportersOfMockedForm(ModuleID form);
+    void tellOfKeptImportersOfMockedForms(ModuleID root);
     bool wasVariantRegisteredByPreload(ModuleID form) const { return m_variantsRegisteredByPreload.get(form.index()); }
     void scheduleVariantRestore(ModuleID restoredVariant, const Vector<ModuleID, 2>& forms) { m_scheduledVariantRestores.append({ restoredVariant, forms }); }
     void recordVariantsRegisteredByPreload();
@@ -1125,6 +1131,8 @@ public:
     bool runMocksInFetchedGraphSlow(ModuleID);
     bool isFetchedForImportStatement(ModuleID) const;
     JSPromise* pendingFactoryInGraph(ModuleID root, PendingFactoryRequester, JSValue& state);
+    bool mayFactoryCallAwaitLoader(ModuleID fetched);
+    JSPromise* queueImportWithoutLoader(ModuleID);
     bool tellHostOfRequire(ModuleID required);
     void setNeedsMockReinstall(ModuleID module, bool waits)
     {
@@ -1881,7 +1889,29 @@ public:
     bool isAskedForBehindLoadInFlight(ModuleID moduleOrFacade);
     void recaptureExports(ModuleID);
     void takeExportsAnew(ModuleID moduleOrFacade);
-    void didChangeFilesMadeAndNotStored(bool hasOneMore) { m_filesMadeAndNotStored += hasOneMore ? 1 : -1; }
+    void didChangeFilesMadeAndNotStored(ModuleID moduleOrFacade, bool hasOneMore)
+    {
+        m_filesMadeAndNotStored += hasOneMore ? 1 : -1;
+        if (hasOneMore)
+            didChangeWhetherFileIsStored(moduleOrFacade);
+    }
+    struct WalkedRequest {
+        ModuleID importer;
+        uint32_t place;
+        uint32_t next;
+        uint32_t nextToWalkAgain;
+        bool isToWalkAgain;
+    };
+    struct ListsOfWalk {
+        uint32_t walk { 0 };
+        uint32_t firstRequest { 0 };
+        uint32_t firstToWalkAgain { 0 };
+        bool isWalked { false };
+    };
+    ListsOfWalk& listsOfWalk(ModuleID);
+    void didChangeWhetherFileIsStored(ModuleID moduleOrFacade);
+    void forgetImportersWalkedForFiles();
+    bool findFilesBelowImportersNotRun(ModuleID root, Vector<ModuleID, 16>& files);
     bool isFileYetToBeEvaluated(ModuleID moduleOrFacade) const { return isCommonJSModuleOrFacade(moduleOrFacade) && (status(moduleOrFacade) != ModuleStatus::Evaluated || facadeYetToBeEvaluated(moduleOrFacade)); }
     bool isFailedFile(ModuleID moduleOrFacade) const { return isCommonJSModuleOrFacade(moduleOrFacade) && status(fileOf(moduleOrFacade)) == ModuleStatus::Failed; }
     std::optional<ModuleID> facadeYetToBeEvaluated(ModuleID file) const;
@@ -2045,7 +2075,6 @@ public:
     template<RequireResolver> void recordRequire(ModuleID, ModuleID referrer, bool isFromCreatedRequire = false, JSObject* staleRequirerObject = nullptr, bool isAfterLoad = false);
     JSObject* findStaleRequirerObject(ModuleID file, JSValue moduleObjectOrRequire);
     static bool isCreatedRequireFunction(JSValue);
-    void didMaterializeModuleObject(ModuleID);
     void noteExportsStoredThroughModuleObject(ModuleID, JSValue exports);
     bool findWhetherExportsVariableIsTakenOffModuleObject(ModuleID);
     void lookAtExportsOfModuleObject(ModuleID, RequireResolver);
@@ -2245,7 +2274,6 @@ private:
         bool isBeingRequired { false };
         bool isExportsVariableTakenOffModuleObject { false };
         bool isOrderOfStoreAndDeedUnknown { false };
-        bool wasModuleObjectMaterialized { false };
         StructureID idOfStructureOfModuleObjectLastLookedAt;
         bool isKeptByRequire { false };
         bool wasRequiredByHost { false };
@@ -2937,6 +2965,9 @@ private:
     BitVector m_awaitedGeneratedModules;
     std::optional<ModuleID> m_moduleBeingFetched;
     bool hasFactoryBlockedFetch(ModuleID);
+    bool leadsToFactoryBlockedFetch(ModuleID);
+    bool isBlockedByCallingFactory(ModuleID);
+    std::optional<ModuleID> m_importOfBlockingFactory;
     JSPromise* importModuleItselfWithoutLoader(ModuleID);
     std::optional<ModuleID> originalThatOwnFactoryAsksFor(const Identifier& key);
     BitVector m_mocksWhoseFactoriesRanInsideTheirFetch;
@@ -3383,6 +3414,7 @@ private:
     BitVector m_variantsRegisteredByPreload;
     BitVector m_variantsFetchedByTestFile;
     BitVector m_importersEvictedWithVariants;
+    HashMap<ModuleID, uint32_t> m_momentsOfImportersOfMockedForms;
     Vector<std::pair<ModuleID, Vector<ModuleID, 2>>> m_scheduledVariantRestores;
     BitVector m_filesWithKnownLoad;
     BitVector m_filesLoadedSynchronously;
@@ -3889,6 +3921,11 @@ private:
     BitVector m_modulesWithoutTestFile;
     uint32_t m_loaderStepCount { 0 };
     uint32_t m_filesMadeAndNotStored { 0 };
+    uint32_t m_momentOfWalkForFiles { 0 };
+    uint32_t m_numberOfWalk { 1 };
+    bool m_hasWalkedImporters { false };
+    Vector<ListsOfWalk> m_listsOfWalk;
+    Vector<WalkedRequest> m_walkedRequests;
     HashMap<ModuleID, uint64_t> m_loadsThatHoldModules;
     uint64_t m_numberOfNextLoadToGoThrough { 0 };
     void goThroughLoadsOfEarlierJobs(uint64_t endNumber);
@@ -3911,7 +3948,7 @@ private:
     Vector<GraphDeferredForImports, 2> m_graphsDeferredForImports;
     bool hasFileOfGraphBeingLoadedBegun() const;
     bool hasUnreadSource(ModuleID);
-    JSPromise* startImportInLaterTurn(ModuleID, std::optional<int64_t> referrerAsyncOrder);
+    JSPromise* startImportInLaterTurn(ModuleID, std::optional<int64_t> referrerAsyncOrder, bool isImportAwaitingSource = false);
     bool isUnparsableData(ModuleID);
     JSPromise* rejectImportOfUnparsableData(JSPromise*, ModuleID);
     struct QueuedFetch {
@@ -3926,8 +3963,10 @@ private:
         ModuleID importCallerModule { };
         uint32_t importSequenceNumber { 0 };
         uint64_t precedingDiskReads { 0 };
+        bool isImportAwaitingSource { false };
     };
     Deque<QueuedFetch, 2> m_queuedFetches;
+    bool m_isResumingImportAwaitingSource { false };
     bool m_canJobsOfFileTellWhenTextsCome { false };
     std::optional<uint32_t> m_resumingCallLoaderSteps;
     std::optional<uint32_t> m_resumingCallSequenceNumber;
@@ -3942,7 +3981,7 @@ private:
         uint32_t turn = m_turnsInWhichTextsCame.get(fileOf(module));
         return turn ? turn : m_sourceArrivalCount;
     }
-    void enqueueFetch(JSPromise*, ModuleID, ModuleRecord* requested, std::optional<int64_t> referrerAsyncOrder, uint32_t turnOfRequest);
+    void enqueueFetch(JSPromise*, ModuleID, ModuleRecord* requested, std::optional<int64_t> referrerAsyncOrder, uint32_t turnOfRequest, bool isImportAwaitingSource = false);
     bool doOtherJobsWait() const;
     struct BatchedFetch : BasicRawSentinelNode<BatchedFetch> {
         WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(BatchedFetch);
@@ -4023,6 +4062,14 @@ private:
     JSPromise* ensureActualKeyLoad(ModuleID file);
     Vector<std::pair<ModuleID, Strong<JSPromise>>, 1> m_pendingActualKeyLoads;
     Vector<std::pair<ModuleID, Strong<JSPromise>>, 1> m_factoryBlockedFetches;
+    Vector<ModuleID> m_factoryCallsAskingLoader;
+    bool isCallOfFactoryAboveItsMock(ModuleID);
+    bool mayRunWithoutLoader(ModuleID);
+    JSPromise* importWithoutLoader(ModuleID);
+    Deque<std::pair<Strong<JSPromise>, size_t>> m_uncompiledImports;
+    Vector<BitVector> m_runsWithoutLoader;
+    bool hasUncompiledImportInFlight();
+    void noteRunWithoutLoader(ModuleID);
     BitVector m_modulesWithAbandonedFactory;
     bool isBlockedOnAbandonedFactory(ModuleID file) const;
     BitVector m_factoryBlockedRootsSnapshot;

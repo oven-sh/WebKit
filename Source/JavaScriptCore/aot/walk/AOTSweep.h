@@ -361,6 +361,7 @@ bool newArrayFencesBeforeHandingCellOn(const Operation& newArray);
 
 bool stubOfMethodEntersFunctionsThatOnlyCallFirstArgument(const Program&, const Facts&, BuiltinID method);
 bool unitMayLendWhatItMakes(const Program&, CodeUnit);
+ValueID ownerThatSweptStoreAlwaysRemembers(const Code&, const TypeArena&, const Operation&);
 String findMarkOfSweepThatNothingCovers(const SweepInputs&, Code&);
 bool closuresOfFunctionMayBeLent(const Program&, FunctionID);
 bool closureHasCellThatMayBeLent(const Program&, ClosureForm, FunctionID);

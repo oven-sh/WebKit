@@ -772,12 +772,23 @@ void ModuleEvaluationPlanner::findWhereEvaluationsStart()
                 isAskedForByHost.quickSet(index);
         }
     }
-    auto noteFilesWhoseExportsAreTakenAnew = [&](uint32_t index) {
-        if (modules[index].kind != ModuleKind::SourceText)
-            return;
-        for (const ModuleRequest& request : modules[index].requests) {
-            if (request.kind == ModuleRequestKind::Import && request.phase != ImportPhase::Defer && has(request.target.index(), IsFacade))
-                isStart.quickSet(program.at(request.target).requests[0].target.index());
+    BitVector isLoadedByRequire(numberOfModules);
+    Vector<uint32_t, 16> loadedByRequire;
+    auto noteLoadByRequire = [&](uint32_t index) {
+        if (modules[index].kind == ModuleKind::SourceText && !isLoadedByRequire.quickSet(index))
+            loadedByRequire.append(index);
+    };
+    auto noteFilesWhoseExportsAreTakenAnew = [&](uint32_t required) {
+        noteLoadByRequire(required);
+        while (!loadedByRequire.isEmpty()) {
+            for (const ModuleRequest& request : modules[loadedByRequire.takeLast()].requests) {
+                if (request.kind != ModuleRequestKind::Import || request.phase == ImportPhase::Defer)
+                    continue;
+                if (has(request.target.index(), IsFacade))
+                    isStart.quickSet(program.at(request.target).requests[0].target.index());
+                else
+                    noteLoadByRequire(request.target.index());
+            }
         }
     };
     for (const FoundModuleSite& site : sites) {

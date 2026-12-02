@@ -1016,6 +1016,8 @@ void CodeVerifier::verifyPlainFieldWrites(BlockID block, ValueID id, const Opera
     case Opcode::PutSlot:
     case Opcode::PutSlotOrAdd:
         for (LayoutID member : membersOf(m_types, operation.receivers())) {
+            if (!m_plan->isInUse(member))
+                continue;
             if (std::optional<FieldIndex> field = m_plan->slots().findField(m_program, member, operation.key()))
                 requirePlainField({ member, *field }, "a store writes a field that only definitions may write"_s);
         }

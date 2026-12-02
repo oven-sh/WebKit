@@ -69,6 +69,20 @@ static bool tryReserveLowPages()
     size_t pageBytes = pageSize();
     for (uintptr_t page = 0; page < FaultSite::reach; page += pageBytes) {
         void* mapped = mmap(std::bit_cast<void*>(page), pageBytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | fixedWithoutReplacing, -1, 0);
+#if OS(LINUX)
+        bool wasFlagIgnored = mapped != MAP_FAILED && mapped != std::bit_cast<void*>(page);
+        if (wasFlagIgnored)
+            munmap(mapped, pageBytes);
+        if (wasFlagIgnored || (mapped == MAP_FAILED && (errno == EOPNOTSUPP || errno == EINVAL))) {
+            bool isUnmapped = mincore(std::bit_cast<void*>(page), pageBytes, &isResident) == -1
+                && (errno == ENOMEM || (errno == ENOSYS && msync(std::bit_cast<void*>(page), pageBytes, MS_ASYNC) == -1 && errno == ENOMEM));
+            if (!isUnmapped)
+                return false;
+            if (mmap(std::bit_cast<void*>(page), pageBytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED && errno != EPERM && errno != EACCES && errno != ENOMEM)
+                return false;
+            continue;
+        }
+#endif
         bool zeroPageWasRelocated = !page && mapped != MAP_FAILED && mapped;
         if (zeroPageWasRelocated)
             munmap(mapped, pageBytes);
