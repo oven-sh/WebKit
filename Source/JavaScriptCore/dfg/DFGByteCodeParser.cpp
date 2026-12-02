@@ -7140,6 +7140,10 @@ Node* ByteCodeParser::handleDecimalLiteral(int registerOffset, NOESCAPE const Ch
 template<typename ChecksFunctor>
 Node* ByteCodeParser::handleDecimalOperator(int registerOffset, SpeculatedType prediction, NOESCAPE const ChecksFunctor& insertChecks)
 {
+    // No operands were objects yet. A loop that is entered keeps what follows ForceOSRExit, so a Decimal would be predicted for its numbers.
+    if (prediction == SpecNone)
+        return nullptr;
+
     // The result is undefined where the operands are not Decimals.
     if ((prediction & SpecOther) && (prediction & ~SpecOther))
         return nullptr;
