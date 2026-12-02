@@ -66,7 +66,9 @@ void Object::moveFieldToExtraProperties(VM& vm, const FieldData& field, LeavingP
     RELEASE_ASSERT(field.canLeaveSlot());
     UniquedStringImpl* name = propertyNameOf(vm, *this, field);
     JSObject* extraBefore = extraPropertiesIfCreated(*this);
-    FieldExit exit { .field = &field, .structureBefore = structureID(), .extraPropertiesBefore = extraBefore ? extraBefore->structureID() : StructureID(), .orderWordBefore = orderWord(), .name = field.name, .wasInSlot = isInSlot(field) };
+    Structure* structureBefore = WTF::opaque(structure());
+    Structure* extraStructureBefore = WTF::opaque(extraBefore ? extraBefore->structure() : nullptr);
+    FieldExit exit { .field = &field, .structureBefore = structureBefore->id(), .extraPropertiesBefore = extraStructureBefore ? extraStructureBefore->id() : StructureID(), .orderWordBefore = orderWord(), .name = field.name, .wasInSlot = isInSlot(field) };
     bool hadOtherCellInPlaceOfExtraProperties = !extraBefore && hasExtraProperties();
     JSObject* extra = ensureExtraProperties(vm);
     RELEASE_ASSERT(extra);
@@ -106,6 +108,8 @@ void Object::moveFieldToExtraProperties(VM& vm, const FieldData& field, LeavingP
         exit.widthOfSlot = traits.width | (mayBearMark() ? FieldExit::objectMayBearMark : 0);
     }
     state.propertyCaches->remember(exit);
+    ensureStillAliveHere(structureBefore);
+    ensureStillAliveHere(extraStructureBefore);
 }
 
 bool Object::tryRepeat(VM& vm, const FieldExit& exit, JSValue value)
