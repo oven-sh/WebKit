@@ -903,7 +903,7 @@ static NEVER_INLINE void putFirstElement(Instance* instance, JSObject* object, u
 {
     JSGlobalObject* globalObject = instance->globalObject;
     auto scope = DECLARE_THROW_SCOPE(*instance->vm);
-    Structure* before = object->structure();
+    Structure* before = WTF::opaque(object->structure());
     bool isOrdinary = isOrdinaryStructureWithoutElements(globalObject, before);
     JSValue(object).putByIndex(globalObject, index, value, isStrict);
     RETURN_IF_EXCEPTION(scope, void());
