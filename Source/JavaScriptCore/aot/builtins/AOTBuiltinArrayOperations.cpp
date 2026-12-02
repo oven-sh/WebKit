@@ -1236,7 +1236,10 @@ static ALWAYS_INLINE bool movesElementsWithoutCode(JSArray* array)
 
 static bool movesElementsInOneStep(JSArray* array)
 {
-    return !hasAnyArrayStorage(array->indexingType()) || !array->butterfly()->arrayStorage()->hasHoles();
+    IndexingType type = array->indexingType();
+    if (hasAnyArrayStorage(type))
+        return !array->butterfly()->arrayStorage()->hasHoles();
+    return hasInt32(type) || hasDouble(type) || hasContiguous(type) || !array->length();
 }
 
 static JSValue unshiftInSteps(JSGlobalObject* globalObject, VM& vm, JSArray* array, std::span<const EncodedJSValue> items)
