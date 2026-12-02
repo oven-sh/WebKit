@@ -746,8 +746,13 @@ IGNORE_WARNINGS_END
         RELEASE_ASSERT_NOT_REACHED();
     }
 
-    NODELETE static NO_RETURN_DUE_TO_CRASH bool deleteProperty(JSCell*, JSGlobalObject*, PropertyName, DeletePropertySlot&)
+    // Bun: Reflect.deleteProperty() is a native function here, and it hands an index over by name (ReflectObject.cpp).
+    // Upstream's is `delete target[key]`, which brings a number by index and does not come here with one.
+    static bool deleteProperty(JSCell* cell, JSGlobalObject* globalObject, PropertyName propertyName, DeletePropertySlot&)
     {
+        DollarVMAssertScope assertScope;
+        if (std::optional<uint32_t> index = parseIndex(propertyName))
+            return cell->methodTable()->deletePropertyByIndex(cell, globalObject, index.value());
         RELEASE_ASSERT_NOT_REACHED();
     }
 
