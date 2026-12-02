@@ -355,6 +355,16 @@ JSC_DEFINE_JIT_OPERATION(operationGetByIdDirectOptimize, EncodedJSValue, (Encode
     OPERATION_RETURN(scope, JSValue::encode(found ? slot.getValue(globalObject, identifier) : jsUndefined()));
 }
 
+// The initializer of a lazy static property can run arbitrary JS, or throw. What a lookup learned about the base object
+// and its prototype chain before reifying the property may not hold afterwards, so its result cannot be cached.
+static ALWAYS_INLINE bool lookupReifiesStaticProperty(VM& vm, Structure* structure, UniquedStringImpl* uid)
+{
+    if (!structure->hasNonReifiedStaticProperties() || isValidOffset(structure->get(vm, uid))) [[likely]]
+        return false;
+    auto entry = structure->findPropertyHashEntry(uid);
+    return entry && (entry->value->attributes() & PropertyAttribute::BuiltinOrFunctionOrAccessorOrLazyProperty);
+}
+
 template<GetByKind kind>
 static ALWAYS_INLINE JSValue getByIdMegamorphic(JSGlobalObject* globalObject, VM& vm, CallFrame* callFrame, PropertyInlineCache* propertyCache, JSValue baseValue, JSValue thisValue, CacheableIdentifier identifier)
 {
@@ -390,8 +400,9 @@ static ALWAYS_INLINE JSValue getByIdMegamorphic(JSGlobalObject* globalObject, VM
         }
 
         Structure* structure = object->structure();
+        cacheable &= !lookupReifiesStaticProperty(vm, structure, uid);
         bool hasProperty = object->getOwnNonIndexPropertySlot(vm, structure, uid, slot);
-        structure = object->structure(); // Reload it again since static-class-table can cause transition. But this transition only affects on this Structure.
+        structure = object->structure(); // Reload it again since static-class-table can cause transition.
         if (!structure->propertyAccessesAreCacheable()) {
             shouldGiveUp = true;
             cacheable = false;
@@ -734,8 +745,9 @@ static ALWAYS_INLINE JSValue inByIdMegamorphic(JSGlobalObject* globalObject, VM&
         }
 
         Structure* structure = object->structure();
+        cacheable &= !lookupReifiesStaticProperty(vm, structure, uid);
         bool hasProperty = object->getOwnNonIndexPropertySlot(vm, structure, uid, slot);
-        structure = object->structure(); // Reload it again since static-class-table can cause transition. But this transition only affects on this Structure.
+        structure = object->structure(); // Reload it again since static-class-table can cause transition.
         if (!structure->propertyAccessesAreCacheable()) {
             shouldGiveUp = true;
             cacheable = false;
@@ -924,8 +936,9 @@ static ALWAYS_INLINE JSValue inByValMegamorphic(JSGlobalObject* globalObject, VM
         }
 
         Structure* structure = object->structure();
+        cacheable &= !lookupReifiesStaticProperty(vm, structure, uid);
         bool hasProperty = object->getOwnNonIndexPropertySlot(vm, structure, uid, slot);
-        structure = object->structure(); // Reload it again since static-class-table can cause transition. But this transition only affects on this Structure.
+        structure = object->structure(); // Reload it again since static-class-table can cause transition.
         if (!structure->propertyAccessesAreCacheable()) {
             cacheable = false;
             shouldGiveUp = true;
@@ -3812,8 +3825,9 @@ static ALWAYS_INLINE JSValue getByValMegamorphic(JSGlobalObject* globalObject, V
         }
 
         Structure* structure = object->structure();
+        cacheable &= !lookupReifiesStaticProperty(vm, structure, uid);
         bool hasProperty = object->getOwnNonIndexPropertySlot(vm, structure, uid, slot);
-        structure = object->structure(); // Reload it again since static-class-table can cause transition. But this transition only affects on this Structure.
+        structure = object->structure(); // Reload it again since static-class-table can cause transition.
         if (!structure->propertyAccessesAreCacheable()) {
             cacheable = false;
             shouldGiveUp = true;
