@@ -1127,7 +1127,7 @@ bool JSArray::fastSplice(JSGlobalObject* globalObject, uint64_t length, uint64_t
     } else if (itemCount > deleteCount) {
         bool unshifted = unshiftCountWithAnyIndexingType(globalObject, static_cast<unsigned>(start + deleteCount), static_cast<unsigned>(itemCount - deleteCount));
         ASSERT_UNUSED(unshifted, unshifted);
-        RETURN_IF_EXCEPTION(scope, false);
+        RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, false);
     } else
         ensureWritable(vm);
     ASSERT(indexingType() == type);
