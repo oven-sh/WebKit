@@ -1597,7 +1597,12 @@ void JIT::emit_op_put_to_scope(const JSInstruction* currentInstruction)
 
             storeValue(regT0, Address(regT2));
 
-            emitWriteBarrier(scope, value, ShouldFilterValue);
+            Jump valueNotCell = branchIfNotCell(regT0);
+            loadGlobalObject(regT2);
+            if (resolveType == GlobalLexicalVar || resolveType == GlobalLexicalVarWithVarInjectionChecks)
+                loadPtr(Address(regT2, JSGlobalObject::offsetOfGlobalLexicalEnvironment()), regT2);
+            emitWriteBarrier(regT2, UnconditionalWriteBarrier);
+            valueNotCell.link(this);
             break;
         }
         case ResolvedClosureVar:
