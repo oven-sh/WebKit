@@ -661,7 +661,11 @@ public:
     }
     unsigned inlineSize() const
     {
-        return std::min<unsigned>(maxOffset() + 1, m_inlineCapacity);
+        // An offset kept in the rare data is beyond any inline capacity, and so is useRareDataFlag.
+        uint16_t maxOffset = m_maxOffset;
+        if (maxOffset == shortInvalidOffset)
+            return 0;
+        return std::min<unsigned>(maxOffset + 1, m_inlineCapacity);
     }
     unsigned totalStorageCapacity() const
     {
