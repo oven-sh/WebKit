@@ -12775,7 +12775,13 @@ class YarrGenerator final : public YarrJITInfo {
 
     bool needsFrame() const
     {
+#if OS(WINDOWS) && CPU(X86_64)
+        // Bun: one unwind record covers the JIT pool on Windows x64, and it describes the frame of emitFunctionPrologue()
+        // at every PC (ExecutableAllocator.cpp). Before 328062@main this code had that frame on x86-64 whatever the pattern.
+        return true;
+#else
         return mayCall() || m_callFrameSizeInBytes || m_containsNestedSubpatterns || m_calleeSaves.registerCount();
+#endif
     }
 
     void generateEnter()
