@@ -137,13 +137,12 @@ void BBQPlan::work()
         {
             Locker locker { m_calleeGroup->m_lock };
             m_calleeGroup->installOptimizedCallee(locker, m_moduleInformation, m_functionIndex, callee.copyRef(), function->outgoingJITDirectCallees, deferredFlushes);
+
+            Locker tierUpLocker { m_profiledCallee->tierUpCounter().m_lock };
+            m_profiledCallee->tierUpCounter().setCompilationStatus(mode(), IPIntTierUpCounter::CompilationStatus::Compiled);
         }
         // Flush the repatched callsites now that m_lock is released, keeping the icache flushes out of the critical section.
         deferredFlushes.flush();
-        {
-            Locker locker { m_profiledCallee->tierUpCounter().m_lock };
-            m_profiledCallee->tierUpCounter().setCompilationStatus(mode(), IPIntTierUpCounter::CompilationStatus::Compiled);
-        }
     }
 
     dataLogLnIf(WasmBBQPlanInternal::verbose, "Finished BBQ ", m_functionIndex);
