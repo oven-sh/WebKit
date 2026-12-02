@@ -439,24 +439,32 @@ bool hasGetterToCall(JSObject* object)
 namespace {
 
 struct PlacesOfProperties {
+    WTF_FORBID_HEAP_ALLOCATION;
+public:
     explicit PlacesOfProperties(const Object& object)
         : structure(object.structureID())
+        , structureScope(WTF::opaque(object.structure()))
         , orderWord(object.orderWord())
         , extra(object.extraProperties())
         , structureOfExtra(extra ? extra->structureID() : StructureID())
+        , extraIsDictionary(extra && extra->structure()->isDictionary())
+        , namesScope(WTF::opaque(extra ? extra->structure() : nullptr))
     {
     }
 
     bool areStill(const Object& object) const
     {
         JSObject* now = object.extraProperties();
-        return object.structureID() == structure && object.orderWord() == orderWord && !object.hasKeyOrderOfItsOwn() && now == extra && (!now || (now->structureID() == structureOfExtra && !now->structure()->isDictionary()));
+        return object.structureID() == structure && object.orderWord() == orderWord && !object.hasKeyOrderOfItsOwn() && now == extra && (!now || (now->structureID() == structureOfExtra && !extraIsDictionary));
     }
 
     StructureID structure;
+    EnsureStillAliveScope structureScope;
     uint32_t orderWord;
     JSObject* extra;
     StructureID structureOfExtra;
+    bool extraIsDictionary;
+    EnsureStillAliveScope namesScope;
 };
 
 }
@@ -719,8 +727,7 @@ static JSObject* copyCallingGetters(JSGlobalObject* globalObject, Object& typed,
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSObject* extra = places.extra;
-    // A getter may copy another object, which may take the place of the list, and may collect, which empties it. The Structure of the second object holds the names.
-    EnsureStillAliveScope namesScope(extra ? extra->structure() : nullptr);
+    // A getter may copy another object, which may take the place of the list, and may collect, which empties it. The Structure of the second object holds the names, and places holds it.
     JSFinalObject* copy = JSFinalObject::create(vm, structure);
     auto finishByName = [&](size_t index, JSValue value) {
         JSObject* finished = finishCopyByName(globalObject, &typed, properties.span(), index, copy, value, takes, isLeftOut, unseenTarget);
@@ -760,7 +767,6 @@ bool tryListCallingGetters(JSGlobalObject* globalObject, JSObject* object, Marke
     if (!list.structureOfCopy)
         return false;
     Vector<GetterSourceList::Property, 8> properties(list.properties);
-    EnsureStillAliveScope namesScope(extra ? extra->structure() : nullptr);
     bool isAsListed = true;
     for (const GetterSourceList::Property& property : properties) {
         if (property.name->isSymbol())
@@ -843,7 +849,6 @@ JSObject* tryCopyCallingGetters(JSGlobalObject* globalObject, JSObject* object, 
         if (isValidOffset(property.offsetInCopy) && (*isLeftOut)(property.name))
             property.offsetInCopy = invalidOffset;
     }
-    EnsureStillAliveScope namesScope(extra ? extra->structure() : nullptr);
     size_t numberOfProperties = properties.size();
     JSObject* copy = copyCallingGetters(globalObject, typed, places, properties, list.structureOfCopy, takes, isLeftOut, unseenTarget);
     RETURN_IF_EXCEPTION(scope, nullptr);

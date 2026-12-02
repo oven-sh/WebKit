@@ -74,7 +74,7 @@ inline Structure* Structure::create(VM& vm, Structure* previous, DeferredStructu
 template<typename Functor>
 void Structure::forEachPropertyConcurrently(NOESCAPE const Functor& functor)
 {
-    Vector<Structure*, 8> structures;
+    Vector<TransitionSnapshot, 8> structures;
     Structure* tableStructure;
     PropertyTable* table;
     
@@ -82,11 +82,11 @@ void Structure::forEachPropertyConcurrently(NOESCAPE const Functor& functor)
 
     HashSet<UniquedStringImpl*> seenProperties;
 
-    for (auto* structure : structures) {
-        if (!structure->m_transitionPropertyName || seenProperties.contains(structure->m_transitionPropertyName.get()))
+    for (auto [structure, propertyName] : structures) {
+        if (!propertyName || seenProperties.contains(propertyName))
             continue;
 
-        seenProperties.add(structure->m_transitionPropertyName.get());
+        seenProperties.add(propertyName);
 
         switch (structure->transitionKind()) {
         case TransitionKind::PropertyAddition:
@@ -100,7 +100,7 @@ void Structure::forEachPropertyConcurrently(NOESCAPE const Functor& functor)
             break;
         }
 
-        if (!functor(PropertyTableEntry(structure->m_transitionPropertyName.get(), structure->transitionOffset(), structure->transitionPropertyAttributes()))) {
+        if (!functor(PropertyTableEntry(propertyName, structure->transitionOffset(), structure->transitionPropertyAttributes()))) {
             if (didFindStructure) {
                 assertIsHeld(tableStructure->m_lock); // Sadly Clang needs some help here.
                 tableStructure->m_lock.unlock();

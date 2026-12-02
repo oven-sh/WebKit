@@ -2874,6 +2874,8 @@ private:
     BitVector m_modulesWithExtensibleNamespace;
     BitVector m_modulesWithEarlierNamespaceInValue;
     Vector<uint32_t> m_marksOfEvaluationsUnderOthers;
+    mutable BitVector m_modulesThatImportNoRunningFile;
+    mutable Vector<ModuleID, 4> m_filesNotImportedByKnownModules;
     Box<MockedModules> m_mocks;
     std::optional<ModuleID> m_moduleBeingPatched;
     std::optional<ModuleID> m_moduleReadBeforeItsPatch;

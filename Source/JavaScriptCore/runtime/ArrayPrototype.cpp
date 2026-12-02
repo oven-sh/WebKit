@@ -1266,11 +1266,11 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncSplice, (JSGlobalObject* globalObject, Ca
         RETURN_IF_EXCEPTION(scope, encodedJSValue());
     } else if (itemCount > actualDeleteCount) {
         unshift(globalObject, thisObj, actualStart, actualDeleteCount, itemCount, length);
-        RETURN_IF_EXCEPTION(scope, encodedJSValue());
+        RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, encodedJSValue());
     }
     for (unsigned k = 0; k < itemCount; ++k) {
         thisObj->putByIndexInline(globalObject, k + actualStart, callFrame->uncheckedArgument(k + 2), true);
-        RETURN_IF_EXCEPTION(scope, encodedJSValue());
+        RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, encodedJSValue());
     }
     
     scope.release();
@@ -1303,11 +1303,11 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncUnShift, (JSGlobalObject* globalObject, C
         if (length + nrArgs > maxSafeIntegerAsUInt64()) [[unlikely]]
             return throwVMTypeError(globalObject, scope, unshiftArrayLengthExceeded);
         unshift(globalObject, thisObj, 0, 0, nrArgs, length);
-        RETURN_IF_EXCEPTION(scope, encodedJSValue());
+        RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, encodedJSValue());
     }
     for (unsigned k = 0; k < nrArgs; ++k) {
         thisObj->putByIndexInline(globalObject, k, callFrame->uncheckedArgument(k), true);
-        RETURN_IF_EXCEPTION(scope, encodedJSValue());
+        RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, encodedJSValue());
     }
     uint64_t newLength = length + nrArgs;
     scope.release();

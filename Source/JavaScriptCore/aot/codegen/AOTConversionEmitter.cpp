@@ -1075,6 +1075,15 @@ std::optional<Integer> ConversionEmitter::exactIntegerBehind(Number number)
     return Integer(exact->value);
 }
 
+Word32 ConversionEmitter::narrowNotingExtended(Integer extended)
+{
+    unsigned firstNewOperation = m_proc.numberOfOperations();
+    Word32 word = low32(extended);
+    if (word.value()->index() >= firstNewOperation && !word.value()->isConstant())
+        noteSignExtended(word, extended);
+    return word;
+}
+
 Integer ConversionEmitter::widen(Word32 value, Range range)
 {
     if (std::optional<Integer> extended = signExtendedIntegerOf(value))

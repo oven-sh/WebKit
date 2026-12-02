@@ -1391,9 +1391,12 @@ NEVER_INLINE JSObject* JSONValueParser::createObjectSlow(Members& members, unsig
     bool isLearned = name.isLearned();
     if (runtime.hasParsedRecords()) {
         JSONRuntime::RecordPlan record = runtime.recordPlanFor(m_vm, structure);
-        isLearned &= m_learnedNames.epoch() == epoch;
+        bool hasCollected = m_learnedNames.epoch() != epoch;
+        isLearned &= !hasCollected;
         if (record.plan) {
-            m_repeatedValues.addPlan(record.structure->id(), *record.plan);
+            // The next object of this structure finds the plan again.
+            if (!hasCollected) [[likely]]
+                m_repeatedValues.addPlan(record.structure->id(), *record.plan);
             if (isLearned) {
                 name.plan = record.plan;
                 name.recordStructure = record.structure;

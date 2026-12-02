@@ -707,6 +707,10 @@ void SamplingProfiler::takeSample(Seconds& stackTraceProcessingTime)
                     m_currentFrames.grow(m_currentFrames.size() * 1.25);
             }
 
+            // The next walk overwrites these with the thread suspended, where dropping a last reference would free().
+            for (auto& frame : m_currentFrames.mutableSpan().first(walkSize))
+                frame = { };
+
             auto endTime = MonotonicTime::now();
             stackTraceProcessingTime = endTime - startTime;
         }

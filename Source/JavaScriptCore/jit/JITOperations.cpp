@@ -90,6 +90,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include "SuperSampler.h"
 #include "ThunkGenerators.h"
 #include "TypeProfilerLog.h"
+#include "VMEntryScopeInlines.h"
 #include "VMInlines.h"
 #include "VMTrapsInlines.h"
 
@@ -343,14 +344,25 @@ JSC_DEFINE_JIT_OPERATION(operationGetByIdDirectOptimize, EncodedJSValue, (Encode
     JSValue baseValue = JSValue::decode(base);
     PropertySlot slot(baseValue, PropertySlot::InternalMethodType::GetOwnProperty);
 
+    VMEntryObserver entryObserver(vm);
     bool found = baseValue.getOwnPropertySlot(globalObject, identifier, slot);
     OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
 
     CodeBlock* codeBlock = callFrame->codeBlock();
     if (propertyCache->considerRepatchingCacheBy(vm, codeBlock, baseValue.structureOrNull(), identifier))
-        repatchGetBy(globalObject, codeBlock, baseValue, identifier, slot, *propertyCache, GetByKind::ByIdDirect, /* isNonStringPrimitiveKey */ false);
+        repatchGetBy(globalObject, codeBlock, baseValue, identifier, slot, *propertyCache, GetByKind::ByIdDirect, /* isNonStringPrimitiveKey */ false, entryObserver.didEnter());
 
     OPERATION_RETURN(scope, JSValue::encode(found ? slot.getValue(globalObject, identifier) : jsUndefined()));
+}
+
+// The initializer of a lazy static property can run arbitrary JS, or throw. What a lookup learned about the base object
+// and its prototype chain before reifying the property may not hold afterwards, so its result cannot be cached.
+static ALWAYS_INLINE bool lookupReifiesStaticProperty(VM& vm, Structure* structure, UniquedStringImpl* uid)
+{
+    if (!structure->hasNonReifiedStaticProperties() || isValidOffset(structure->get(vm, uid))) [[likely]]
+        return false;
+    auto entry = structure->findPropertyHashEntry(uid);
+    return entry && (entry->value->attributes() & PropertyAttribute::BuiltinOrFunctionOrAccessorOrLazyProperty);
 }
 
 template<GetByKind kind>
@@ -384,12 +396,16 @@ static ALWAYS_INLINE JSValue getByIdMegamorphic(JSGlobalObject* globalObject, VM
             RETURN_IF_EXCEPTION(scope, { });
             if (hasProperty)
                 RELEASE_AND_RETURN(scope, slot.getValue(globalObject, uid));
+            if (propertyCache && propertyCache->throwsIfAbsent) [[unlikely]]
+                return throwException(globalObject, scope, createUndefinedVariableError(globalObject, Identifier::fromUid(vm, uid)));
             return jsUndefined();
         }
+        ASSERT(!propertyCache || !propertyCache->throwsIfAbsent);
 
         Structure* structure = object->structure();
+        cacheable &= !lookupReifiesStaticProperty(vm, structure, uid);
         bool hasProperty = object->getOwnNonIndexPropertySlot(vm, structure, uid, slot);
-        structure = object->structure(); // Reload it again since static-class-table can cause transition. But this transition only affects on this Structure.
+        structure = object->structure(); // Reload it again since static-class-table can cause transition.
         if (!structure->propertyAccessesAreCacheable()) {
             shouldGiveUp = true;
             cacheable = false;
@@ -476,6 +492,14 @@ JSC_DEFINE_JIT_OPERATION(operationGetByIdMegamorphicGeneric, EncodedJSValue, (JS
     OPERATION_RETURN(scope, JSValue::encode(getByIdMegamorphic<GetByKind::ById>(globalObject, vm, callFrame, nullptr, baseValue, baseValue, identifier)));
 }
 
+static NEVER_INLINE void throwUndefinedVariableError(PropertyInlineCache* propertyCache)
+{
+    JSGlobalObject* globalObject = propertyCache->globalObject();
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    throwException(globalObject, scope, createUndefinedVariableError(globalObject, Identifier::fromUid(vm, propertyCache->identifier().uid())));
+}
+
 JSC_DEFINE_JIT_OPERATION(operationGetByIdGaveUp, EncodedJSValue, (EncodedJSValue base, PropertyInlineCache* propertyCache))
 {
     SuperSamplerScope superSamplerScope(false);
@@ -492,6 +516,12 @@ JSC_DEFINE_JIT_OPERATION(operationGetByIdGaveUp, EncodedJSValue, (EncodedJSValue
     PropertySlot slot(baseValue, PropertySlot::InternalMethodType::Get);
     CacheableIdentifier identifier = propertyCache->identifier();
     JSValue result = baseValue.get(globalObject, identifier, slot);
+    if (slot.isUnset()) [[unlikely]] {
+        OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
+        if (propertyCache->throwsIfAbsent) [[unlikely]]
+            throwUndefinedVariableError(propertyCache);
+        OPERATION_RETURN(scope, JSValue::encode(result));
+    }
 
     LOG_IC((ICEvent::OperationGetByIdGaveUp, baseValue.classInfoOrNull(), baseValue == slot.slotBase()));
 
@@ -531,13 +561,17 @@ JSC_DEFINE_JIT_OPERATION(operationGetByIdOptimize, EncodedJSValue, (EncodedJSVal
 
     JSValue baseValue = JSValue::decode(base);
 
+    VMEntryObserver entryObserver(vm);
     OPERATION_RETURN(scope, JSValue::encode(baseValue.getPropertySlot(globalObject, identifier, [&] (bool found, PropertySlot& slot) -> JSValue {
         
         LOG_IC((ICEvent::OperationGetByIdOptimize, baseValue.classInfoOrNull(), baseValue == slot.slotBase()));
+
+        if (!found && propertyCache->throwsIfAbsent) [[unlikely]]
+            return throwException(globalObject, scope, createUndefinedVariableError(globalObject, Identifier::fromUid(vm, identifier.uid())));
         
         CodeBlock* codeBlock = callFrame->codeBlock();
         if (propertyCache->considerRepatchingCacheBy(vm, codeBlock, baseValue.structureOrNull(), identifier))
-            repatchGetBy(globalObject, codeBlock, baseValue, identifier, slot, *propertyCache, GetByKind::ById, /* isNonStringPrimitiveKey */ false);
+            repatchGetBy(globalObject, codeBlock, baseValue, identifier, slot, *propertyCache, GetByKind::ById, /* isNonStringPrimitiveKey */ false, entryObserver.didEnter());
         return found ? slot.getValue(globalObject, identifier) : jsUndefined();
     })));
 }
@@ -605,12 +639,13 @@ JSC_DEFINE_JIT_OPERATION(operationGetByIdWithThisOptimize, EncodedJSValue, (Enco
     JSValue thisValue = JSValue::decode(thisEncoded);
 
     PropertySlot slot(thisValue, PropertySlot::InternalMethodType::Get);
+    VMEntryObserver entryObserver(vm);
     OPERATION_RETURN(scope, JSValue::encode(baseValue.getPropertySlot(globalObject, identifier, slot, [&] (bool found, PropertySlot& slot) -> JSValue {
         LOG_IC((ICEvent::OperationGetByIdWithThisOptimize, baseValue.classInfoOrNull(), baseValue == slot.slotBase()));
         
         CodeBlock* codeBlock = callFrame->codeBlock();
         if (propertyCache->considerRepatchingCacheBy(vm, codeBlock, baseValue.structureOrNull(), identifier))
-            repatchGetBy(globalObject, codeBlock, baseValue, identifier, slot, *propertyCache, GetByKind::ByIdWithThis, /* isNonStringPrimitiveKey */ false);
+            repatchGetBy(globalObject, codeBlock, baseValue, identifier, slot, *propertyCache, GetByKind::ByIdWithThis, /* isNonStringPrimitiveKey */ false, entryObserver.didEnter());
         return found ? slot.getValue(globalObject, identifier) : jsUndefined();
     })));
 }
@@ -690,11 +725,12 @@ JSC_DEFINE_JIT_OPERATION(operationInByIdOptimize, EncodedJSValue, (EncodedJSValu
     LOG_IC((ICEvent::OperationInByIdOptimize, baseObject->classInfo()));
 
     PropertySlot slot(baseObject, PropertySlot::InternalMethodType::HasProperty);
+    VMEntryObserver entryObserver(vm);
     bool found = baseObject->getPropertySlot(globalObject, identifier, slot);
     OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
     CodeBlock* codeBlock = callFrame->codeBlock();
     if (propertyCache->considerRepatchingCacheBy(vm, codeBlock, baseObject->structure(), identifier))
-        repatchInBy(globalObject, codeBlock, baseObject, identifier, found, slot, *propertyCache, InByKind::ById);
+        repatchInBy(globalObject, codeBlock, baseObject, identifier, found, slot, *propertyCache, InByKind::ById, entryObserver.didEnter());
     OPERATION_RETURN(scope, JSValue::encode(jsBoolean(found)));
 }
 
@@ -729,8 +765,9 @@ static ALWAYS_INLINE JSValue inByIdMegamorphic(JSGlobalObject* globalObject, VM&
         }
 
         Structure* structure = object->structure();
+        cacheable &= !lookupReifiesStaticProperty(vm, structure, uid);
         bool hasProperty = object->getOwnNonIndexPropertySlot(vm, structure, uid, slot);
-        structure = object->structure(); // Reload it again since static-class-table can cause transition. But this transition only affects on this Structure.
+        structure = object->structure(); // Reload it again since static-class-table can cause transition.
         if (!structure->propertyAccessesAreCacheable()) {
             shouldGiveUp = true;
             cacheable = false;
@@ -849,6 +886,7 @@ JSC_DEFINE_JIT_OPERATION(operationInByValOptimize, EncodedJSValue, (EncodedJSVal
     const Identifier propertyName = key.toPropertyKey(globalObject);
     OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
     PropertySlot slot(baseObject, PropertySlot::InternalMethodType::HasProperty);
+    VMEntryObserver entryObserver(vm);
     bool found = baseObject->getPropertySlot(globalObject, propertyName, slot);
     OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
 
@@ -856,7 +894,7 @@ JSC_DEFINE_JIT_OPERATION(operationInByValOptimize, EncodedJSValue, (EncodedJSVal
         CodeBlock* codeBlock = callFrame->codeBlock();
         CacheableIdentifier identifier = CacheableIdentifier::createFromCell(key.asCell());
         if (propertyCache->considerRepatchingCacheBy(vm, codeBlock, baseObject->structure(), identifier))
-            repatchInBy(globalObject, codeBlock, baseObject, identifier, found, slot, *propertyCache, InByKind::ByVal);
+            repatchInBy(globalObject, codeBlock, baseObject, identifier, found, slot, *propertyCache, InByKind::ByVal, entryObserver.didEnter());
     }
 
     OPERATION_RETURN(scope, JSValue::encode(jsBoolean(found)));
@@ -918,8 +956,9 @@ static ALWAYS_INLINE JSValue inByValMegamorphic(JSGlobalObject* globalObject, VM
         }
 
         Structure* structure = object->structure();
+        cacheable &= !lookupReifiesStaticProperty(vm, structure, uid);
         bool hasProperty = object->getOwnNonIndexPropertySlot(vm, structure, uid, slot);
-        structure = object->structure(); // Reload it again since static-class-table can cause transition. But this transition only affects on this Structure.
+        structure = object->structure(); // Reload it again since static-class-table can cause transition.
         if (!structure->propertyAccessesAreCacheable()) {
             cacheable = false;
             shouldGiveUp = true;
@@ -1187,7 +1226,10 @@ ALWAYS_INLINE static void putMegamorphic(JSGlobalObject* globalObject, VM& vm, C
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     Structure* oldStructure = baseObject->structure();
+    VMEntryObserver entryObserver(vm);
     baseObject->putInline(globalObject, uid, value, slot);
+    if (entryObserver.didEnter() && slot.isCacheablePut())
+        slot.disableCaching();
     RETURN_IF_EXCEPTION(scope, void());
 
     if (!slot.isCacheablePut() || !oldStructure->propertyAccessesAreCacheable() || !canUseMegamorphicPutFastPath(oldStructure)) [[unlikely]] {
@@ -1399,7 +1441,10 @@ JSC_DEFINE_JIT_OPERATION(operationPutByIdStrictOptimize, void, (EncodedJSValue e
     PutPropertySlot slot(baseValue, true, codeBlock->putByIdContext());
 
     Structure* structure = CommonSlowPaths::originalStructureBeforePut(baseValue);
+    VMEntryObserver entryObserver(vm);
     baseValue.putInline(globalObject, identifier, value, slot);
+    if (entryObserver.didEnter() && slot.isCacheablePut())
+        slot.disableCaching();
 
     LOG_IC((ICEvent::OperationPutByIdStrictOptimize, baseValue.classInfoOrNull(), slot.base() == baseValue));
 
@@ -1432,7 +1477,10 @@ JSC_DEFINE_JIT_OPERATION(operationPutByIdSloppyOptimize, void, (EncodedJSValue e
     PutPropertySlot slot(baseValue, false, codeBlock->putByIdContext());
 
     Structure* structure = CommonSlowPaths::originalStructureBeforePut(baseValue);
+    VMEntryObserver entryObserver(vm);
     baseValue.putInline(globalObject, identifier, value, slot);
+    if (entryObserver.didEnter() && slot.isCacheablePut())
+        slot.disableCaching();
 
     LOG_IC((ICEvent::OperationPutByIdSloppyOptimize, baseValue.classInfoOrNull(), slot.base() == baseValue));
 
@@ -1792,7 +1840,10 @@ static ALWAYS_INLINE void putByValOptimize(JSGlobalObject* globalObject, CodeBlo
                 PutPropertySlot slot(baseValue, isStrict, codeBlock->putByIdContext());
 
                 Structure* structure = CommonSlowPaths::originalStructureBeforePut(baseValue);
+                VMEntryObserver entryObserver(vm);
                 baseObject->putInline(globalObject, identifier, value, slot);
+                if (entryObserver.didEnter() && slot.isCacheablePut())
+                    slot.disableCaching();
                 RETURN_IF_EXCEPTION(scope, void());
 
                 if (accessType != static_cast<AccessType>(propertyCache->accessType))
@@ -3657,11 +3708,12 @@ JSC_DEFINE_JIT_OPERATION(operationGetByValOptimize, EncodedJSValue, (EncodedJSVa
 
             if (identifier) {
                 scope.release();
+                VMEntryObserver entryObserver(vm);
                 OPERATION_RETURN(scope, JSValue::encode(baseValue.getPropertySlot(globalObject, identifier, [&] (bool found, PropertySlot& slot) -> JSValue {
                     LOG_IC((ICEvent::OperationGetByValOptimize, baseValue.classInfoOrNull(), baseValue == slot.slotBase()));
 
                     if (propertyCache->considerRepatchingCacheBy(vm, codeBlock, baseValue.structureOrNull(), identifier))
-                        repatchGetBy(globalObject, codeBlock, baseValue, identifier, slot, *propertyCache, GetByKind::ByVal, isNonStringPrimitiveKey);
+                        repatchGetBy(globalObject, codeBlock, baseValue, identifier, slot, *propertyCache, GetByKind::ByVal, isNonStringPrimitiveKey, entryObserver.didEnter());
                     return found ? slot.getValue(globalObject, identifier) : jsUndefined();
                 })));
             }
@@ -3793,8 +3845,9 @@ static ALWAYS_INLINE JSValue getByValMegamorphic(JSGlobalObject* globalObject, V
         }
 
         Structure* structure = object->structure();
+        cacheable &= !lookupReifiesStaticProperty(vm, structure, uid);
         bool hasProperty = object->getOwnNonIndexPropertySlot(vm, structure, uid, slot);
-        structure = object->structure(); // Reload it again since static-class-table can cause transition. But this transition only affects on this Structure.
+        structure = object->structure(); // Reload it again since static-class-table can cause transition.
         if (!structure->propertyAccessesAreCacheable()) {
             cacheable = false;
             shouldGiveUp = true;
@@ -3938,11 +3991,12 @@ JSC_DEFINE_JIT_OPERATION(operationGetByValWithThisOptimize, EncodedJSValue, (Enc
 
             if (identifier) {
                 scope.release();
+                VMEntryObserver entryObserver(vm);
                 OPERATION_RETURN(scope, JSValue::encode(baseValue.getPropertySlot(globalObject, identifier, slot, [&] (bool found, PropertySlot& slot) -> JSValue {
                     LOG_IC((ICEvent::OperationGetByValWithThisOptimize, baseValue.classInfoOrNull(), baseValue == slot.slotBase()));
 
                     if (propertyCache->considerRepatchingCacheBy(vm, codeBlock, baseValue.structureOrNull(), identifier))
-                        repatchGetBy(globalObject, codeBlock, baseValue, identifier, slot, *propertyCache, GetByKind::ByValWithThis, isNonStringPrimitiveKey);
+                        repatchGetBy(globalObject, codeBlock, baseValue, identifier, slot, *propertyCache, GetByKind::ByValWithThis, isNonStringPrimitiveKey, entryObserver.didEnter());
                     return found ? slot.getValue(globalObject, identifier) : jsUndefined();
                 })));
             }
