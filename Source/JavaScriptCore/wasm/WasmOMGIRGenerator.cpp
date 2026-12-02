@@ -7974,9 +7974,9 @@ std::expected<std::unique_ptr<InternalFunction>, String> parseAndCompileOMG(Comp
     if (!compilationContext.codeForImage)
         compilationContext.wasmEntrypointJIT = makeUnique<CCallHelpers>();
     if (auto* codeForImage = compilationContext.codeForImage)
-        compilationContext.procedure = makeUniqueWithoutFastMallocCheck<Procedure>(*codeForImage->policy, codeForImage->scratch, info.usesSIMD(functionIndex));
+        compilationContext.procedure = makeUniqueWithoutFastMallocCheck<Procedure>(*codeForImage->policy, codeForImage->scratch, inliningDecision.usesSIMD());
     else
-        compilationContext.procedure = makeUniqueWithoutFastMallocCheck<Procedure>(info.usesSIMD(functionIndex));
+        compilationContext.procedure = makeUniqueWithoutFastMallocCheck<Procedure>(inliningDecision.usesSIMD());
 
     Procedure& procedure = *compilationContext.procedure;
     procedure.setIsWasm(true);
