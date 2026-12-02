@@ -182,7 +182,7 @@ static EncodedJSValue arrayBufferSlice(JSGlobalObject* globalObject, JSValue arr
 
     // 5. Let len be O.[[ArrayBufferByteLength]].
     // https://tc39.es/proposal-resizablearraybuffer/#sec-sharedarraybuffer.prototype.slice
-    size_t byteLength = thisObject->impl()->byteLength();
+    size_t byteLength = thisObject->impl()->byteLength(std::memory_order_seq_cst);
 
     size_t firstIndex = 0;
     double relativeStart = startValue.toIntegerOrInfinity(globalObject);
@@ -271,7 +271,7 @@ static EncodedJSValue arrayBufferByteLength(JSGlobalObject* globalObject, JSValu
     if (mode == ArrayBufferSharingMode::Default && thisObject->impl()->isDetached())
         return JSValue::encode(jsNumber(0));
 
-    return JSValue::encode(jsNumber(thisObject->impl()->byteLength()));
+    return JSValue::encode(jsNumber(thisObject->impl()->byteLength(std::memory_order_seq_cst)));
 }
 
 JSC_DEFINE_HOST_FUNCTION(arrayBufferProtoFuncSlice, (JSGlobalObject* globalObject, CallFrame* callFrame))
