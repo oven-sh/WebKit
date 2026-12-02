@@ -193,6 +193,7 @@ void* CompleteSubspace::tryAllocateSlow(VM& vm, size_t size, GCDeferralContext* 
     
     m_preciseAllocations.append(allocation);
     m_space.registerPreciseAllocation(allocation, /* isNewAllocation */ true);
+    vm.mutatorFence();
     return allocation->cell();
 }
 
