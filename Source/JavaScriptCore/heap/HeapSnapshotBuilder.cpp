@@ -593,7 +593,7 @@ NEVER_INLINE void HeapSnapshotBuilder::dumpToStream(PrintStream& out, KeepEdges 
         m_hasEdgeNamesForLaterSerializations = true;
         for (auto& edge : m_edges) {
             if (needsEdgeNames && (edge.type == EdgeType::Property || edge.type == EdgeType::Variable))
-                m_edgeNamesForLaterSerializations.add(edge.u.name);
+                m_edgeNamesForLaterSerializations.add(edge.name);
 
             HeapSnapshotEdge allowedEdge = edge;
             if (replaceCellsWithIdentifiers(allowedEdge))

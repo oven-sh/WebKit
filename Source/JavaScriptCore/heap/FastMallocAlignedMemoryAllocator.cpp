@@ -96,7 +96,7 @@ void configurePrefaultSupply()
 
 #if !USE(LIBPAS)
 
-// bmalloc_prefault_supply is part of libpas. A build whose fastMalloc is mimalloc or the system
+// pas_prefault_supply is part of libpas. A build whose fastMalloc is mimalloc or the system
 // allocator has no libpas, so it keeps the supply JSC had before 320895@main moved it there.
 namespace {
 
