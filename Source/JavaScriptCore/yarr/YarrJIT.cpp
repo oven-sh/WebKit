@@ -13308,7 +13308,7 @@ public:
         generateTurnsOfLongSubject();
 #endif
 
-#if CPU(ARM64E)
+#if CPU(ARM64E) && !defined(YARR_FOR_IMAGE)
         // With JIT cage, C++ cannot call JIT code directly. vmEntryToYarrJIT jumps here instead,
         // and we call the regular function entry and then jump back to vmEntryToYarrJITAfter.
         bool needsVMEntry = Options::useJITCage();
@@ -13465,6 +13465,8 @@ public:
     }
 #endif
 #else
+        // The entry that the JIT cage calls (328062@main) is of the code that the JIT makes, and so is its use of this label.
+        UNUSED_VARIABLE(functionEntry);
         return true;
     }
 
