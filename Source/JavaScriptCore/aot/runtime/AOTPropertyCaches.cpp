@@ -1991,7 +1991,7 @@ static bool isBeingFilled(JSObject* object)
 bool FirstAdditions::adoptSharedStructure(VM& vm, ObjectBeingFilled& filled)
 {
     Structure* structure = filled.object->structure();
-    if (!filled.sharedStructure || filled.object->type() != FinalObjectType || structure->mayBePrototype() || !structure->isStructureExtensible())
+    if (!filled.sharedStructure || filled.object->type() != FinalObjectType || structure->mayBePrototype() || !structure->isStructureExtensible() || structure->isBrandedStructure())
         return false;
     Structure* shared = filled.sharedStructure.decode();
     bool isShared = true;
