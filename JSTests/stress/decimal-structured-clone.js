@@ -79,3 +79,17 @@ for (const value of values) {
         structuredClone([x, y]);
     gc();
 }
+
+// To another thread and back.
+{
+    asyncTestStart(1);
+    const worker = new Worker(`onmessage = ({ data }) => { postMessage({ negated: data.map(value => value.negate()), same: data[0] === data.at(-1) }); close(); };`, { source: "string" });
+    const sent = [...values, values[0]];
+    worker.onmessage = ({ data }) => {
+        shouldBe(data.same, true);
+        shouldBe(data.negated.every(value => Object.getPrototypeOf(value) === Decimal.prototype), true);
+        shouldBe(data.negated.map(exact).join(), sent.map(value => exact(value.negate())).join());
+        asyncTestPassed();
+    };
+    worker.postMessage(sent);
+}
