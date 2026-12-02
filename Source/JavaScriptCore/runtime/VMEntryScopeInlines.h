@@ -46,4 +46,23 @@ ALWAYS_INLINE VMEntryScope::~VMEntryScope()
     tearDownSlow();
 }
 
+// Tells whether a call into the VM has returned since its construction.
+class VMEntryObserver {
+    WTF_MAKE_NONCOPYABLE(VMEntryObserver);
+public:
+    explicit VMEntryObserver(VM& vm)
+        : m_vm(vm)
+        , m_didEnterBefore(std::exchange(vm.didEnterVM, false))
+    {
+    }
+
+    ~VMEntryObserver() { m_vm.didEnterVM |= m_didEnterBefore; }
+
+    bool didEnter() const { return m_vm.didEnterVM; }
+
+private:
+    VM& m_vm;
+    bool m_didEnterBefore;
+};
+
 } // namespace JSC

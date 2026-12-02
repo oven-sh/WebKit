@@ -2420,6 +2420,7 @@ void Modules::runSynchronousStepsInFrontOf(ModuleID file)
             }
         }
         runInternalMicrotask(m_instance.globalObject, vm, step.task, step.payload, step.arg0, step.arg1, step.arg2, step.arg3);
+        vm.didEnterVM = true;
         scope.assertNoException();
     }
     steps.removeAt(0, taken);
@@ -2459,6 +2460,7 @@ void Modules::runStepsOfLoaderInFrontOf(ModuleID file)
             }
             ++processedStepCount;
             runInternalMicrotask(job.globalObject(), vm, job.job(), job.payload(), arguments[0], arguments[1], arguments[2], arguments[3]);
+            vm.didEnterVM = true;
             scope.assertNoException();
             return true;
         });

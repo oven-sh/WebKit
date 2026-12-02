@@ -1234,6 +1234,7 @@ void JSPromise::resolveWithInternalMicrotaskForAsyncAwait(JSGlobalObject* global
         }
         if (error) [[unlikely]] {
             runInternalMicrotask(globalObject, vm, task, static_cast<uint8_t>(JSPromise::Status::Rejected), jsUndefined(), error, context BUN_ASYNC_CONTEXT);
+            vm.didEnterVM = true;
             return;
         }
 

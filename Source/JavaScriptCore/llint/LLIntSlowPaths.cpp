@@ -1101,8 +1101,12 @@ static ALWAYS_INLINE JSValue performLLIntGetByIDImpl(BytecodeIndex bytecodeIndex
 #endif
     PropertySlot slot(baseValue, PropertySlot::PropertySlot::InternalMethodType::Get);
 
+    vm.didEnterVM = false;
     JSValue result = baseValue.get<true>(globalObject, ident, slot);
+    bool didEnterVM = std::exchange(vm.didEnterVM, true);
     RETURN_IF_EXCEPTION(throwScope, { });
+    if (didEnterVM && (slot.isValue() || slot.isUnset()))
+        return result;
 #if ENABLE(AOT)
     const bool keepsOffset = !structureBefore || baseValue.asCell()->structure()->propertyAccessesAreCacheable();
     if (structureBefore) {
@@ -1481,11 +1485,15 @@ LLINT_SLOW_PATH_DECL(slow_path_put_by_id)
     PutPropertySlot slot(baseValue, bytecode.m_flags.ecmaMode().isStrict(), codeBlock->putByIdContext());
 
     Structure* oldStructure = baseValue.isCell() ? baseValue.asCell()->structure() : nullptr;
+    vm.didEnterVM = false;
     if (bytecode.m_flags.isDirect())
         CommonSlowPaths::putDirectWithReify(vm, globalObject, asObject(baseValue), ident, getOperand(callFrame, bytecode.m_value), slot, &oldStructure);
     else
         baseValue.putInline(globalObject, ident, getOperand(callFrame, bytecode.m_value), slot);
+    bool didEnterVM = std::exchange(vm.didEnterVM, true);
     LLINT_CHECK_EXCEPTION();
+    if (didEnterVM && slot.isCacheablePut())
+        slot.disableCaching();
 #if ENABLE(AOT)
     if (vm.hasCompiledCode() && baseValue.isObject() && !bytecode.m_flags.isDirect()
         && ((metadata.m_oldStructureID && metadata.m_oldStructureID != oldStructure->id()) || slot.isCacheableSetter() || baseValue.asCell()->structure()->outOfLineCapacity() != oldStructure->outOfLineCapacity())) [[unlikely]]

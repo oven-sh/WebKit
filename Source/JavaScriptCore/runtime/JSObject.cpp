@@ -58,6 +58,7 @@
 #include "SymbolTable.h"
 #include "TopExceptionScope.h"
 #include "TypeError.h"
+#include "VMEntryScopeInlines.h"
 #include "VMInlines.h"
 #include "VMTrapsInlines.h"
 #include <wtf/Assertions.h>
@@ -2705,11 +2706,13 @@ static ALWAYS_INLINE JSValue callToPrimitiveFunction(JSGlobalObject* globalObjec
         // FIXME: Remove this when we have fixed: rdar://problem/33451840
         // https://bugs.webkit.org/show_bug.cgi?id=187109.
         constexpr bool debugNullStructure = key == CachedSpecialPropertyKey::ToPrimitive;
+        VMEntryObserver entryObserver(vm);
         bool hasProperty = const_cast<JSObject*>(object)->getPropertySlot<debugNullStructure>(globalObject, propertyName, slot);
         RETURN_IF_EXCEPTION(scope, scope.exception());
         function = hasProperty ? slot.getValue(globalObject, propertyName) : jsUndefined();
         RETURN_IF_EXCEPTION(scope, scope.exception());
-        object->structure()->cacheSpecialProperty(globalObject, vm, function, key, slot);
+        if (!entryObserver.didEnter())
+            object->structure()->cacheSpecialProperty(globalObject, vm, function, key, slot);
         RETURN_IF_EXCEPTION(scope, scope.exception());
     }
     if (function.isUndefinedOrNull())
