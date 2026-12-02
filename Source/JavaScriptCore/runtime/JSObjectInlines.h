@@ -1246,7 +1246,7 @@ inline void JSObject::setPrivateBrand(JSGlobalObject* globalObject, JSValue bran
         AOT::PropertyWalk::putDirect(vm, this, uid, jsBoolean(true), static_cast<unsigned>(PropertyAttribute::DontEnum));
         return;
     }
-    if (type() == SlimClosureType) [[unlikely]]
+    if (vm.hasCompiledCode()) [[unlikely]]
         AOT::PropertyWalk::materializeLazyProperties(vm, this);
 #endif
 

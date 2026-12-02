@@ -12145,7 +12145,7 @@ bool ModuleNamespace::isHiddenExport(unsigned index) const
 
 void ModuleNamespace::ensureOwnStructure(VM& vm)
 {
-    if (hasOwnStructure() || isValidOffset(structure()->maxOffset()))
+    if (hasOwnStructure() || isValidOffset(structure()->maxOffset()) || structure()->isBrandedStructure())
         return;
     setStructure(vm, createStructure(vm, realm(), structure()->storedPrototype(), !structure()->isStructureExtensible()));
     m_hasOwnStructure = true;
@@ -12294,7 +12294,7 @@ void ModuleNamespace::leaveStructureThatCachesKnow(VM& vm)
 {
     if (!m_hasOwnStructure)
         return;
-    if (isValidOffset(structure()->maxOffset()))
+    if (isValidOffset(structure()->maxOffset()) || structure()->isBrandedStructure())
         convertToDictionary(vm);
     else
         setStructure(vm, createStructure(vm, realm(), structure()->storedPrototype(), !structure()->isStructureExtensible()));
