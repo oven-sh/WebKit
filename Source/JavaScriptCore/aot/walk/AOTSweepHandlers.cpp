@@ -256,6 +256,14 @@ static BarrierOfSweptStore describeBarrierOfSweptStore(const Code& code, const T
     return { owner, storesCells && !mayOmitBarrier };
 }
 
+ValueID ownerThatSweptStoreAlwaysRemembers(const Code& code, const TypeArena& types, const Operation& operation)
+{
+    if (!sweptStoresThatRememberOwner.contains(operation.opcode))
+        return { };
+    BarrierOfSweptStore barrier = describeBarrierOfSweptStore(code, types, operation);
+    return barrier.alwaysRuns ? barrier.owner : ValueID();
+}
+
 static ValueID objectRequiredBySwept(const Code& code, const Operation& operation)
 {
     if (operation.opcode != Opcode::RequireObjectCoercible || testsItsOwnGuess(operation) || callsAmongSweptOperations.contains(operation.opcode) || makingSweptConstantsMayExitSidewaysOrCollect(code, operation.operands()))

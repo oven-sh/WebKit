@@ -1034,6 +1034,42 @@ void Modules::deferMock(ModuleID module, FactoryFailurePolicy failurePolicy, boo
         noteCallOfMock(module, noted != m_pendingMockCalls.end() && noted->value.keepsActiveMock);
         m_pendingMockCalls.find(module)->value.isInPreload |= isFromPreload;
     }
+    noteImportersOfMockedForm(module);
+}
+
+void Modules::noteImportersOfMockedForm(ModuleID form)
+{
+    if (!m_table.mayHaveAttributeVariants() || data(form).kind != ModuleKind::Data) [[likely]]
+        return;
+    std::optional<Vector<uint32_t>>& forms = m_instance.vm->aotState().modulesWithQuery;
+    if (!forms)
+        forms = m_table.modulesWithQuery();
+    if (!forms->contains(form.index()))
+        return;
+    listImportersAndRequirers();
+    for (ModuleID each : { form, moduleWithExportsOf(form) }) {
+        for (uint32_t index : m_importersByStatement[each.index()]) {
+            ModuleID importer(index);
+            if (status(importer) > ModuleStatus::Linked && !m_loadedInPreload.get(index) && !activeMock(importer))
+                m_momentsOfImportersOfMockedForms.set(importer, m_momentsOfLoads.isEmpty() ? 0 : m_momentsOfLoads[index]);
+        }
+    }
+}
+
+void Modules::tellOfKeptImportersOfMockedForms(ModuleID root)
+{
+    BitVector reached = staticImportClosure(root, MockTraversal::Stop);
+    reached.set(root.index());
+    m_momentsOfImportersOfMockedForms.removeIf([&](const auto& noted) {
+        ModuleID importer = noted.key;
+        bool wasLoadedAnew = !m_momentsOfLoads.isEmpty() && m_momentsOfLoads[importer.index()] != noted.value;
+        if (wasLoadedAnew)
+            return true;
+        if (!reached.get(importer.index()))
+            return false;
+        tellThatFileDidNotRunAgain(importer);
+        return true;
+    });
 }
 
 void Modules::keepActiveMockUntilPatch(ModuleID fileOrModule, ActiveMockUse use)

@@ -889,6 +889,7 @@ public:
     bool answersOwnThis(FunctionID) const;
     void noteConstructionLeavesParent(FunctionID);
     void linkFunctionBelow(FunctionID child, FunctionID parent);
+    void loseFunctionsLinkedAbove(FunctionID child);
 
     struct PrototypeHelper {
         struct Operand {
@@ -990,6 +991,7 @@ public:
     FunctionID classRowNameHolder(LayoutID, PropertyKeyID) const;
     std::span<const LayoutID> rootsOfClassRows() const LIFETIME_BOUND { return m_rootsOfClassRows.span(); }
     FlowNodeID laidOnClosuresOf(FunctionID, PropertyKeyID);
+    bool appendStaticValuesFrom(LayoutID classLayout, Vector<FlowNodeID, 8>&) const;
     FlowNodeID joinedNamesOnClosuresOf(FunctionID);
     void tieNamesOnLostClosuresOf(FunctionID);
     void letLeaveWithClassObject(LayoutID classLayout, FlowNodeID node);
@@ -1005,6 +1007,7 @@ public:
     FlowNodeID joinedExtraProperties(LayoutID);
     void noteCopyOfAppendedFields(FunctionID, uint32_t record);
     void noteNamesOfRecordsRead(const FlowObserver&, FlowNodeID records, size_t numberOfNames);
+    void noteListedNameTakenForAbsent(const FlowObserver&, PropertyKeyID);
     void noteNamesOfRecordsRead(const FlowObserver& access, FlowNodeID records) { noteNamesOfRecordsRead(access, records, countNamesOfRecords(records)); }
     size_t countNamesOfRecords(FlowNodeID) const;
     void noteNameMadeEnumerable(LayoutID holder, PropertyKeyID);
@@ -1051,6 +1054,7 @@ public:
     Vector<FlowNodeID, 8> nodesWithOwnValuesOf(LayoutID);
     Vector<FlowNodeID, 4> cellsOfWrittenPrivateNamesOf(LayoutID);
     bool isInspectedByComparisonOfPrivateFields(FlowNodeID) const;
+    bool letPrivateFieldsBeComparedOutOfSight();
     struct OwnValue {
         PropertyKeyID key;
         FlowNodeID node;
@@ -1129,6 +1133,7 @@ public:
     FlowNodeID resultOfLostFunctions(const LinkType& callee);
     LinkType whatLiesAboveClasses(LayoutID, PropertyKeyID) const;
     FlowNodeID laidOnLostClosures(const LinkType& callee);
+    void noteNameAskedOfLostFunctions(FunctionID member, PropertyKeyID);
     bool lostFunctionsAreAtUnseen(const LinkType& callee) const;
     void letFamilyOfLostFunctionsEscape(FunctionID member) const;
     FlowNodeID madeByLostFunctions(const LinkType& callee);
@@ -1423,7 +1428,7 @@ public:
     private:
         const LinkFlow* m_flow;
     };
-    enum class MadeOnDemand : uint8_t { InstanceLocks, LostName, Contents, ContentsOfFamily, TakenForConstant, FieldReadThroughLost, FieldStoredThroughLost, FieldReadThrough, FieldStoredThrough, FoundOnPrototypesAbove, FoundBesideFieldsUnder, FoundWhereFieldIsEmpty, AppendedField, AppendedStoreNode, FoundOnClosuresOf, FoundOnClassObjectsFrom, LaidOnClosuresOf, WrittenAtMember, WhereLossIsTold, ParameterOfLostFunctions, ReceiverOfLostFunctions, ResultOfLostFunctions, LaidOnLostClosures, MadeByLostFunctions, NameAddedByTests, FunctionOnObjectPrototype, AnyFieldDefinedOn, AnyFieldReadThrough, AnyFieldStoredThrough, LiteralKeyRead, ResultOfOperator };
+    enum class MadeOnDemand : uint8_t { InstanceLocks, LostName, LostLateName, LateNameLostUnder, Contents, ContentsOfFamily, TakenForConstant, FieldReadThroughLost, FieldStoredThroughLost, FieldReadThrough, FieldStoredThrough, FoundOnPrototypesAbove, FoundBesideFieldsUnder, FoundWhereFieldIsEmpty, AppendedField, AppendedStoreNode, FoundOnClosuresOf, FoundOnClassObjectsFrom, LaidOnClosuresOf, WrittenAtMember, WhereLossIsTold, ParameterOfLostFunctions, ReceiverOfLostFunctions, ResultOfLostFunctions, LaidOnLostClosures, MadeByLostFunctions, NameAddedByTests, FunctionOnObjectPrototype, AnyFieldDefinedOn, AnyFieldReadThrough, AnyFieldStoredThrough, LiteralKeyRead, ResultOfOperator };
     static constexpr size_t numberOfKindsMadeOnDemand = static_cast<size_t>(MadeOnDemand::ResultOfOperator) + 1;
     uint32_t askedOnceByLane(MadeOnDemand kind, uint64_t words, const Invocable<uint32_t()> auto& make) const
     {
@@ -1530,8 +1535,12 @@ public:
             noteKeysBecomeTexts(type.layout);
         else if (type.objects == LinkType::Objects::Set) [[unlikely]]
             noteKeysBecomeTextsAmongSet(type);
+        else if (type.objects == LinkType::Objects::Family || type.objects == LinkType::Objects::Lost) [[unlikely]]
+            noteKeysBecomeTextsAmongMany(type);
     }
     void noteKeysBecomeTextsAmongSet(const LinkType&);
+    void noteKeysBecomeTextsAmongMany(const LinkType&);
+    void noteKeysOfLostLayoutsBecomeTexts();
     void noteNameBecomesText(FunctionID function)
     {
         if (m_nameOfFunctionIsTold.at(function.index()) != nothingIsLeftToTell) [[unlikely]]
@@ -1594,7 +1603,7 @@ public:
     bool followsCopySpelledByLoop(const LinkType& target, const LinkType& source) const;
     bool holdsOnlyPlainRecords(const LinkType&) const;
     bool mayHoldAccessorUnder(LayoutID, PropertyKeyID) const;
-    bool findsPlainProperties(FunctionID constructor) const;
+    bool findsPlainProperties(FunctionID constructor, const LinkTables&) const;
     bool assignsNamesOfRecords(const LinkType& target, const LinkType& source);
     bool assignedNamesOfRecords(const LinkType& target, const LinkType& source) const;
     void noteLateFieldStore(FieldReference field) { note(Note::FieldWrittenAfterConstruction, m_firstFieldOfLayout[field.layout.index()] + field.field); }
@@ -1637,7 +1646,6 @@ public:
         HashMap<uint64_t, CopyLookedAt, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> lookedAt;
         HashSet<std::pair<uint64_t, uint32_t>> toldOfWhatLiesBesideFields;
         HashSet<std::pair<uint64_t, uint64_t>, DefaultHash<std::pair<uint64_t, uint64_t>>, WTF::PairHashTraits<WTF::UnsignedWithZeroKeyHashTraits<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>>> namesStoredOnPrototypes;
-        HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> accessorsThatWait;
         std::array<HashMap<uint64_t, bool, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>>, 4> layoutsTiedByCopies;
     };
     CopiesObserved& copiesObservedIn(FunctionID);
@@ -2074,6 +2082,8 @@ public:
     void noteLockableInstances(LayoutID);
     FlowNodeID instanceLockNode(LayoutID classLayout);
     FlowNodeID lostNameNode(LayoutID);
+    FlowNodeID lostLateNameNode(LayoutID);
+    FlowNodeID lostLateNameNode(LayoutID, PropertyKeyID deleted);
     bool mayReadInFrontOfDefinition(FunctionID reader, const SummaryAccess&, LayoutID) const;
     struct InstanceOfGuardedRead {
         ValueID site;
@@ -2294,6 +2304,10 @@ public:
     static constexpr uint8_t waitsForProgramToAsk = 2;
     BytesSharedByThreads m_foundByCalls;
     BytesSharedByThreads m_keysOfLayoutAreTold;
+    static constexpr size_t ofSomeFamilies = 0;
+    static constexpr size_t ofEveryFamily = 1;
+    BytesSharedByThreads m_lostLayoutsWhoseKeysBecomeTexts;
+    BytesSharedByThreads m_keysOfLostLayoutsBecomeTexts { 2 };
     BytesSharedByThreads m_nameOfFunctionIsTold;
     BytesSharedByThreads m_functionsThatReadOffViewsMadeAtSites;
     BytesSharedByThreads m_namesOfLostFunctionsAreTold { 1 };
@@ -2418,6 +2432,8 @@ private:
     BitVector m_classesWithLockableInstances;
     HashMap<uint32_t, uint32_t, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_instanceLockNodes;
     HashMap<uint32_t, uint32_t, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_lostNameNodes;
+    HashMap<uint32_t, uint32_t, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_lostLateNameNodes;
+    HashMap<uint64_t, uint32_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_lostLateNameNodesByKey;
 
     void indexConstructorFunctions();
     void findFunctionsListingReturns();
@@ -2469,6 +2485,9 @@ private:
     size_t countPrototypeNames(LayoutID) const;
     FlowNodeID findExtraPropertyStoreNode(LayoutID) const;
     bool tellAccessesUnderNewNames();
+    bool takeLockedAbsentNamesAgain();
+    bool takeListedNamesForAbsentAgain();
+    void takeListedNamesForAbsent();
     class PrototypeHelperReader;
     enum class HelperProgress : uint8_t { Waits, IsDone, GivesUp };
     struct HelperEntered {
@@ -2644,6 +2663,8 @@ private:
     mutable SetsOfClassesInLinkFlow m_setsOfClasses;
     bool mayStandInOneSet(std::span<const FunctionID> sortedMembers) const;
     bool addListedReturnResults();
+    bool mayRunCodeForStoreBelow(LinkType above, PropertyKeyID) const;
+    bool fillReadsThatStandForNoObject();
     BitVector m_functionsListingReturns;
     BitVector m_functionsWithAddedResults;
     HashMap<uint32_t, LinkType, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_resultsGivenWithoutFunctions;
@@ -2704,6 +2725,7 @@ private:
     bool tieInLostLayouts();
     void tieInLostLayout(LayoutID);
     bool tieInLostFunctions();
+    bool tieNamesAskedOfLostFunctions();
     void tieInLostFunction(FunctionID);
     void open(FlowNodeID contents);
     bool isWordOfCell(SlotOfContents) const;
@@ -2724,6 +2746,7 @@ private:
     FlowNodeID findOrMakeAnyFieldReadThrough(LinkType::Objects, LayoutID, FamilyID, bool keyIsNumber);
     FlowNodeID findOrMakeAnyFieldStoredThrough(LinkType::Objects, LayoutID, FamilyID, bool keyIsNumber);
     Vector<NameOnClosures> m_namesOnClosures;
+    HashMap<uint32_t, Vector<FunctionID, 1>, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_functionsLinkedAbove;
     mutable Lock m_lockOfOnlyReferrers;
     mutable Vector<FunctionID> m_onlyReferrers WTF_GUARDED_BY_LOCK(m_lockOfOnlyReferrers);
     mutable Lock m_lockOfLists;
@@ -2857,6 +2880,8 @@ private:
         uint32_t end { 0 };
     };
     BitVector m_layoutsWhoseSuperCallMayAnswerWithOlderObject;
+    BitVector m_layoutsComparedOutOfSight;
+    BitVector m_privateFieldsComparedOutOfSight;
     HashMap<uint32_t, LayoutID, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_classesOfInitializers;
     bool m_someSuperCallMayAnswerWithOlderObject { false };
     BitVector m_layoutsWhoseConstructionMayAnswerWithOlderObject;
@@ -2966,6 +2991,15 @@ private:
     };
     Vector<AccessUnderNamesOfRecords> m_accessesUnderNamesOfRecords;
     size_t m_namesWhenAccessesWereTold { 0 };
+    bool m_hasTakenLockedAbsentNamesAgain { false };
+    struct AccessThatTakesListedNames {
+        FlowObserver access;
+        Vector<PropertyKeyID, 2> names;
+    };
+    Vector<AccessThatTakesListedNames> m_accessesThatTakeListedNames;
+    HashMap<uint64_t, uint32_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_placesOfAccessesThatTakeListedNames;
+    bool m_hasTakenListedNamesAgain { false };
+    bool m_listsNoLongerGrow { false };
     struct AppendedNames {
         Vector<uint32_t> places;
         size_t numberOfHeldNames { 0 };
@@ -3176,6 +3210,7 @@ private:
     std::atomic<uint32_t> m_whereInstancesAreMadeThenables { UINT32_MAX };
     std::atomic<uint32_t> m_whereInstancesLoseTheirConstructor { UINT32_MAX };
     BitVector m_lostFunctionsTied;
+    HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_namesAskedOfLostFunctions;
     size_t m_numberOfLostFunctionsTied { 0 };
     bool m_lostFunctionsAreCalled { false };
     mutable BitVector m_lostFunctionsThatCallsName;

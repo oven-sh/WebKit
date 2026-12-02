@@ -10,6 +10,7 @@
 
 #include "AOTInstance.h"
 #include "AOTOperationScope.h"
+#include "DeferGCInlines.h"
 #include "JSBoundFunction.h"
 #include "JSCInlines.h"
 #include "ProxyObject.h"
@@ -24,6 +25,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTPrepareBoundFunctionAllocation, vo
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTPrepareProxyAllocation, void, (Instance* instance))
 {
+    DeferGCForAWhile deferGC(*instance->vm);
     prepareInlineAllocation<ProxyObject>(instance, InlineAllocation::Proxy, instance->globalObject->proxyObjectStructure());
 }
 

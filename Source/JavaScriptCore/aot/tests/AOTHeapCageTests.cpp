@@ -39,6 +39,7 @@
 #include "VM.h"
 #include "VMTrapsInlines.h"
 #include <array>
+#include <cstdlib>
 #include <cstring>
 #include <optional>
 #include <wtf/DataLog.h>
@@ -1607,77 +1608,188 @@ static bool throwErrorIfOwed(VM& vm, JSGlobalObject* realm)
     return hasThrown;
 }
 
-static void checkErrorOwedForStructuresIsHeardOfByTheirAllocator()
+// The process ends in the handler, and its exit status is the test's result.
+static void checkProcessEndsIn(const Invocable<void()> auto& settle)
+{
+    MarkedBlockCage::setExhaustionHandler([] {
+        std::_Exit(EXIT_SUCCESS);
+    });
+    settle();
+    failNativeTest(__FILE__, __LINE__, "the process ends");
+}
+
+static void checkErrorOwedForStructuresEndsProcess()
 {
     TestVM test;
     JSGlobalObject* realm = test.createRealm();
     VM& vm = test.vm();
 
     runOutOfStructures(vm);
-    AOT_TEST_CHECK(vm.traps().needsOutOfMemoryError() && test.cage().describeExhaustedLimit().contains("Structures"_s));
-
-    AOT_TEST_CHECK(throwErrorIfOwed(vm, realm));
-    AOT_TEST_CHECK(!throwErrorIfOwed(vm, realm) && !test.cage().describeExhaustedLimit().contains("Structures"_s));
-    AOT_TEST_CHECK(!StructureAlignedMemoryAllocator::tryRestoreReleasedReserve());
-
-    AOT_TEST_CHECK(vm.traps().needsOutOfMemoryError() && test.cage().errorWaitsForPoll());
-    AOT_TEST_CHECK(test.cage().tryTakeBackOutOfMemoryErrorAtPoll(vm));
-    AOT_TEST_CHECK(!vm.traps().needsOutOfMemoryError() && !test.cage().errorWaitsForPoll());
-    AOT_TEST_CHECK(StructureAlignedMemoryAllocator::releaseReserve());
-    AOT_TEST_CHECK(StructureAlignedMemoryAllocator::tryRestoreReleasedReserve());
+    checkProcessEndsIn([&] { throwErrorIfOwed(vm, realm); });
 }
 
-static void checkErrorOwedForStructuresAndTablesLeavesThePollThatFillsTheReserve()
+static void checkErrorOfAnotherRequestThatSettlesStructuresAndTablesEndsProcess()
 {
     TestVM test;
     JSGlobalObject* realm = test.createRealm();
     VM& vm = test.vm();
 
-    for (unsigned round = 0; round < 2; ++round) {
-        runOutOfStructures(vm);
-        vm.heap.cage().addExhaustedHeap(MarkedBlockCage::ExhaustedHeap::Tables);
-        AOT_TEST_CHECK(throwErrorIfOwed(vm, realm));
-        AOT_TEST_CHECK(vm.traps().needsOutOfMemoryError() && test.cage().errorWaitsForPoll());
-        AOT_TEST_CHECK(test.cage().tryTakeBackOutOfMemoryErrorAtPoll(vm));
-        AOT_TEST_CHECK(!vm.traps().needsOutOfMemoryError() && !test.cage().errorWaitsForPoll());
-    }
-    AOT_TEST_CHECK(StructureAlignedMemoryAllocator::releaseReserve());
-    AOT_TEST_CHECK(StructureAlignedMemoryAllocator::tryRestoreReleasedReserve());
+    runOutOfStructures(vm);
+    test.cage().addExhaustedHeap(MarkedBlockCage::ExhaustedHeap::Tables);
+    checkProcessEndsIn([&] { createOutOfMemoryError(realm); });
 }
 
-static void checkReserveThatTheErrorForStructuresAndTablesTookIsKeptAgain()
+static void checkErrorThatBarrenCollectionsOweForStructuresEndsProcess()
+{
+    TestVM test;
+    JSGlobalObject* realm = test.createRealm();
+    VM& vm = test.vm();
+    MarkedBlockCage& cage = test.cage();
+    auto findNoRoomAfterAllocating = [&](size_t bytes) {
+        vm.heap.didAllocate(bytes);
+        cage.didFindNoRoom(vm, MarkedBlockCage::ExhaustedHeap::Structures);
+    };
+    findNoRoomAfterAllocating(vm.heap.objectSpace().capacity() / 64);
+    for (unsigned times = 0; times < 5; ++times)
+        findNoRoomAfterAllocating(1);
+
+    runOutOfStructures(vm);
+    AOT_TEST_CHECK(!cage.tryTakeBackOutOfMemoryErrorAtPoll(vm) && cage.describeExhaustedLimit().contains("Structures"_s));
+    checkProcessEndsIn([&] { throwErrorIfOwed(vm, realm); });
+}
+
+static void checkEndForStructuresWaitsForTheCollectionThatIsOwed()
 {
     TestVM test;
     JSGlobalObject* realm = test.createRealm();
     VM& vm = test.vm();
     MarkedBlockCage& cage = test.cage();
 
-    Vector<void*> blocks;
-    uintptr_t middle = cage.start() + cage.size() / 2;
-    do {
-        blocks.append(cage.tryAllocateAligned(blockSize, blockSize));
-        AOT_TEST_CHECK(blocks.last() && blocks.size() <= cage.size() / blockSize);
-    } while (std::bit_cast<uintptr_t>(blocks.last()) + blockSize <= middle);
-    constexpr size_t whole = cageSizeInMB * MB / 64;
-    for (size_t count = 0; count < 2 * whole / blockSize; ++count)
-        cage.keepReserveOnceHalfFull();
-    AOT_TEST_CHECK(cage.reserveSize() == whole);
-
-    runOutOfStructures(vm);
-    cage.addExhaustedHeap(MarkedBlockCage::ExhaustedHeap::Tables);
-    AOT_TEST_CHECK(createOutOfMemoryError(realm));
-    AOT_TEST_CHECK(vm.traps().needsOutOfMemoryError() && cage.errorWaitsForPoll());
-    AOT_TEST_CHECK(cage.releaseReserve() && cage.reserveSize() < whole);
-    didThrowOwedOutOfMemoryError(vm);
-    AOT_TEST_CHECK(vm.traps().needsOutOfMemoryError() && cage.errorWaitsForPoll());
+    {
+        DeferGCForAWhile deferGC(vm);
+        cage.didFindNoRoomWithoutCollecting();
+        runOutOfStructures(vm);
+        AOT_TEST_CHECK(cage.errorWaitsForPoll() && !throwErrorIfOwed(vm, realm));
+        AOT_TEST_CHECK(cage.tryTakeBackOutOfMemoryErrorAtPoll(vm) && vm.traps().needsOutOfMemoryError());
+    }
     AOT_TEST_CHECK(cage.tryTakeBackOutOfMemoryErrorAtPoll(vm));
     AOT_TEST_CHECK(!vm.traps().needsOutOfMemoryError() && !cage.errorWaitsForPoll());
 
-    size_t left = cage.reserveSize();
+    vm.traps().setNeedsOutOfMemoryError(true);
+    AOT_TEST_CHECK(throwErrorIfOwed(vm, realm) && !vm.traps().needsOutOfMemoryError());
+}
+
+static void checkErrorForCellsThatWaitsForPollLeavesProcessRunning()
+{
+    TestVM test;
+    test.createRealm();
+    VM& vm = test.vm();
+    MarkedBlockCage& cage = test.cage();
+    auto findNoRoomAfterAllocating = [&](size_t bytes) {
+        vm.heap.didAllocate(bytes);
+        cage.didFindNoRoom(vm, MarkedBlockCage::ExhaustedHeap::Cells);
+    };
+    findNoRoomAfterAllocating(vm.heap.objectSpace().capacity() / 64);
+    for (unsigned times = 0; times < 4; ++times)
+        findNoRoomAfterAllocating(1);
+    AOT_TEST_CHECK(cage.errorWaitsForPoll());
+
+    didThrowOwedOutOfMemoryError(vm);
+    AOT_TEST_CHECK(!vm.traps().needsOutOfMemoryError() && !cage.errorWaitsForPoll());
+}
+
+static void checkPollTakesBackOnceWhatBarrenCollectionsOweForStructures()
+{
+    TestVM test;
+    JSGlobalObject* realm = test.createRealm();
+    VM& vm = test.vm();
+    MarkedBlockCage& cage = test.cage();
+    auto findNoRoomAfterAllocating = [&](size_t bytes) {
+        vm.heap.didAllocate(bytes);
+        cage.didFindNoRoom(vm, MarkedBlockCage::ExhaustedHeap::Structures);
+    };
+    findNoRoomAfterAllocating(vm.heap.objectSpace().capacity() / 64);
+    for (unsigned times = 0; times < 4; ++times)
+        findNoRoomAfterAllocating(1);
+    AOT_TEST_CHECK(cage.errorWaitsForPoll() && cage.tryTakeBackOutOfMemoryErrorAtPoll(vm) && !vm.traps().needsOutOfMemoryError());
+
+    findNoRoomAfterAllocating(1);
+    AOT_TEST_CHECK(!cage.tryTakeBackOutOfMemoryErrorAtPoll(vm));
+    checkProcessEndsIn([&] { throwErrorIfOwed(vm, realm); });
+}
+
+static void checkReserveOfStructuresThatAnotherVMRestoredTakesErrorBack()
+{
+    TestVM test;
+    test.createRealm();
+    VM& vm = test.vm();
+
+    runOutOfStructures(vm);
+    AOT_TEST_CHECK(StructureAlignedMemoryAllocator::tryRestoreReleasedReserve());
+    AOT_TEST_CHECK(test.cage().tryTakeBackOutOfMemoryErrorAtPoll(vm) && !vm.traps().needsOutOfMemoryError());
+}
+
+static void checkReserveOfStructuresIsWholeAgainBehindVMThatWasOwedError()
+{
+    {
+        TestVM test;
+        runOutOfStructures(test.vm());
+    }
+    AOT_TEST_CHECK(StructureAlignedMemoryAllocator::releaseReserve());
+}
+
+static void checkTerminationGoesBeforeEndForStructures()
+{
+    TestVM test;
+    JSGlobalObject* realm = test.createRealm();
+    VM& vm = test.vm();
+    vm.ensureTerminationException();
+
+    runOutOfStructures(vm);
+    {
+        auto topScope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+        vm.notifyNeedTermination();
+        bool hasThrown = [&] {
+            auto scope = DECLARE_THROW_SCOPE(vm);
+            return throwOutOfMemoryErrorIfOwed(vm, realm, scope);
+        }();
+        AOT_TEST_CHECK(hasThrown && topScope.exception() && vm.hasPendingTerminationException());
+        AOT_TEST_CHECK(vm.cancelTermination() && vm.traps().needsOutOfMemoryError());
+    }
+    checkProcessEndsIn([&] { throwErrorIfOwed(vm, realm); });
+}
+
+static void checkBarrenCollectionsForStructuresEndNoThreadAlone()
+{
+    TestVM test;
+    test.createRealm();
+    VM& vm = test.vm();
+    MarkedBlockCage::setLastReserveHandler([](VM&) {
+        failNativeTest(__FILE__, __LINE__, "the thread is not asked to end alone");
+    });
+    checkProcessEndsIn([&] {
+        for (unsigned times = 0; times <= 16; ++times) {
+            vm.heap.didAllocate(1);
+            test.cage().didFindNoRoom(vm, MarkedBlockCage::ExhaustedHeap::Structures);
+        }
+    });
+}
+
+static void checkErrorStaysOwedForStructuresBehindLastReserveOfCells()
+{
+    TestVM test;
+    JSGlobalObject* realm = test.createRealm();
+    VM& vm = test.vm();
+    MarkedBlockCage& cage = test.cage();
+
+    uintptr_t middle = cage.start() + cage.size() / 2;
+    while (std::bit_cast<uintptr_t>(cage.tryAllocateAligned(blockSize, blockSize)) - cage.start() < middle - cage.start()) { }
     cage.keepReserveOnceHalfFull();
-    AOT_TEST_CHECK(cage.reserveSize() > left);
-    for (void* block : blocks)
-        cage.free(block);
+    AOT_TEST_CHECK(cage.reserveSize() && cage.releaseLastReserve());
+
+    runOutOfStructures(vm);
+    AOT_TEST_CHECK(!cage.tryTakeBackOutOfMemoryErrorAtPoll(vm));
+    checkProcessEndsIn([&] { throwErrorIfOwed(vm, realm); });
 }
 
 static void checkRangeIsReused()
@@ -1904,9 +2016,17 @@ std::span<const NativeTest> heapCageTests()
         { "heap-cage/cage/error-waits-at-function-entries-alone"_s, withCage<checkErrorWaitsAtFunctionEntriesAlone> },
         { "heap-cage/cage/error-is-owed-once-collections-buy-next-to-nothing"_s, withCage<checkErrorIsOwedOnceCollectionsBuyNextToNothing> },
         { "heap-cage/cage/error-owed-by-barren-collections-is-offered-to-a-poll-once"_s, withCage<checkErrorOwedByBarrenCollectionsIsOfferedToPollOnce> },
-        { "heap-cage/cage/error-owed-for-structures-is-heard-of-by-their-allocator"_s, withCage<checkErrorOwedForStructuresIsHeardOfByTheirAllocator> },
-        { "heap-cage/cage/error-owed-for-structures-and-tables-leaves-the-poll-that-fills-the-reserve"_s, withCage<checkErrorOwedForStructuresAndTablesLeavesThePollThatFillsTheReserve> },
-        { "heap-cage/cage/reserve-that-the-error-for-structures-and-tables-took-is-kept-again"_s, withCage<checkReserveThatTheErrorForStructuresAndTablesTookIsKeptAgain> },
+        { "heap-cage/cage/error-owed-for-structures-ends-the-process"_s, withCage<checkErrorOwedForStructuresEndsProcess> },
+        { "heap-cage/cage/error-of-another-request-that-settles-structures-and-tables-ends-the-process"_s, withCage<checkErrorOfAnotherRequestThatSettlesStructuresAndTablesEndsProcess> },
+        { "heap-cage/cage/error-that-barren-collections-owe-for-structures-ends-the-process"_s, withCage<checkErrorThatBarrenCollectionsOweForStructuresEndsProcess> },
+        { "heap-cage/cage/end-for-structures-waits-for-the-collection-that-is-owed"_s, withCage<checkEndForStructuresWaitsForTheCollectionThatIsOwed> },
+        { "heap-cage/cage/error-for-cells-that-waits-for-a-poll-leaves-the-process-running"_s, withCage<checkErrorForCellsThatWaitsForPollLeavesProcessRunning> },
+        { "heap-cage/cage/poll-takes-back-once-what-barren-collections-owe-for-structures"_s, withCage<checkPollTakesBackOnceWhatBarrenCollectionsOweForStructures> },
+        { "heap-cage/cage/reserve-of-structures-that-another-vm-restored-takes-the-error-back"_s, withCage<checkReserveOfStructuresThatAnotherVMRestoredTakesErrorBack> },
+        { "heap-cage/cage/reserve-of-structures-is-whole-again-behind-a-vm-that-was-owed-the-error"_s, withCage<checkReserveOfStructuresIsWholeAgainBehindVMThatWasOwedError> },
+        { "heap-cage/cage/termination-goes-before-the-end-for-structures"_s, withCage<checkTerminationGoesBeforeEndForStructures> },
+        { "heap-cage/cage/barren-collections-for-structures-end-no-thread-alone"_s, withCage<checkBarrenCollectionsForStructuresEndNoThreadAlone> },
+        { "heap-cage/cage/error-stays-owed-for-structures-behind-the-last-reserve-of-cells"_s, withCage<checkErrorStaysOwedForStructuresBehindLastReserveOfCells> },
         { "heap-cage/cage/error-of-another-request-leaves-what-is-owed-for-cells"_s, withCage<checkErrorOfAnotherRequestAndErrorOwedForCells<false>> },
         { "heap-cage/cage/blocks-to-fill-are-fresh-blocks-of-the-cage"_s, withCage<checkBlocksToFillAreFreshBlocksOfTheCage> },
 #if !ENABLE(MALLOC_HEAP_BREAKDOWN)

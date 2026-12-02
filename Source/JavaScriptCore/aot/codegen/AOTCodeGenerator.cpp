@@ -12,6 +12,7 @@
 #include "AOTBuiltinTypes.h"
 #include "AOTAccessEmitter.h"
 #include "AOTArrayStorageForms.h"
+#include "AOTBarrierEmitter.h"
 #include "AOTCallEmitter.h"
 #include "AOTCallingConventions.h"
 #include "AOTCodeRecords.h"
@@ -115,6 +116,7 @@ GenerationResult CodeGenerator::run()
     m_values = allocateZeroedSpan<LValue>(m_proc.arena(), code().numberOfValues());
     m_looksBehindEachOperation = m_checksAllocation || code().someBarrierIsCountedOn();
     m_storesBehindWhichOwnerIsRemembered.clearAll();
+    m_storesThatLeftBarriers.clearAll();
     m_storesWithLaterOrderWord.clearAll();
     m_lastFirstStores.shrink(0);
     m_regionsAtHeads.shrink(0);
@@ -338,7 +340,29 @@ GenerationResult CodeGenerator::run()
         RELEASE_ASSERT(m_hasFailed || !leftOut->numberOfIncomingEdges());
     RELEASE_ASSERT(m_hasFailed || !m_limitOfWrittenLoop);
     RELEASE_ASSERT(m_hasFailed || !emitter<TruthinessEmitter>().hasDeferredTruthTests());
-    return m_hasFailed ? GenerationResult::Failed : GenerationResult::Generated;
+    if (m_hasFailed)
+        return GenerationResult::Failed;
+    if (!m_storesThatLeftBarriers.isEmpty() && !m_proc.failure() && emitter<BarrierEmitter>().someWayStopsInFrontOfLaterBarrier())
+        return GenerationResult::MustNotLeaveBarriers;
+    return GenerationResult::Generated;
+}
+
+// The sweep calls a cell young only where jumps alone lead from its block to the store's, so whatever runs between them was appended between them.
+// A callee that may only throw counts too, since calleeMayStopFunction() does not tell them apart.
+bool CodeGenerator::mayHaveCollectedBehindBirthOf(ValueID allocation)
+{
+    for (; m_numberOfOperationsAskedForCollections < m_proc.numberOfOperations(); ++m_numberOfOperationsAskedForCollections) {
+        const Machine::Operation* operation = m_proc.operationAt(m_numberOfOperationsAskedForCollections);
+        if (operation->opcode() != Machine::Patch)
+            continue;
+        const Machine::PatchOperation* patch = operation->as<Machine::PatchOperation>();
+        if (patch->effects.mayCollect || patch->calleeMayStopFunction())
+            m_lastPatchThatMayCollect = patch;
+    }
+    if (!m_lastPatchThatMayCollect || m_lastPatchThatMayCollect->origin() == machineOriginOf(allocation))
+        return false;
+    LValue cell = m_values[allocation.index()];
+    return !cell || cell->index() < m_lastPatchThatMayCollect->index();
 }
 
 ALWAYS_INLINE_INTO_OTHER_FILES bool CodeGenerator::leavesOutBlockThatNothingLeadsTo(BlockID id)

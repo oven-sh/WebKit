@@ -121,6 +121,7 @@ public:
     Vector<NameOnHolder> takeNamesLaidAfterAll() { return std::exchange(m_namesLaidAfterAll, { }); }
     std::span<const NameOnHolder> namesTakenForUnlaid() const LIFETIME_BOUND { return m_namesTakenForUnlaid.span(); }
     NameOnHolder nameTakenForUnlaid(BuiltinID canonicalHolder, PropertyKeyID) const;
+    Vector<NameOnHolder> forgetAbsentNamesThatNeedLock();
     bool canLockAbsentName(BuiltinID canonicalHolder, PropertyKeyID) const;
     bool needsAbsentNameLock(const NameOnHolder&) const;
 

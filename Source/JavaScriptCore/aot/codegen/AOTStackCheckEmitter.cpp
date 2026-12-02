@@ -83,6 +83,11 @@ static void generateStackCheckAtFrameSetup(void* context, CCallHelpers& jit, con
 
     RELEASE_ASSERT(site.isAllocated == (site.bytesBelowFrameRecord <= Machine::maxBytesAllocatedBeforeStackCheck));
     state.isEnteredWithoutStackCheck = false;
+    if (site.mustNotStopFunction) {
+        // No call behind it counts on the check. The frame and its calls may lie in the reserved zone.
+        RELEASE_ASSERT(site.isAllocated);
+        return;
+    }
     AllowMacroScratchRegisterUsage allowScratch(jit);
     PendingStackCheck check { .isAtEntry = frame.coverage() == Machine::FrameCoverage::WholeFunction };
     if (site.isAllocated)

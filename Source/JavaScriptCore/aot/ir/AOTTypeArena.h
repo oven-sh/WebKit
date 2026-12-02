@@ -22,7 +22,7 @@ enum class DeclaredParts : uint8_t { FromEither, FromSecond };
 
 enum class AnswerKeptInArena : uint8_t {
     FirstOfWalk,
-    LastOfWalk = FirstOfWalk + 54,
+    LastOfWalk = FirstOfWalk + 65,
     ObjectSetOfList,
     NumberOfLayoutList,
     LayoutSetOfList,

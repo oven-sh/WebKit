@@ -74,7 +74,7 @@ static constexpr OpcodeSet callsWithTailFormInWalk { Opcode::Call, Opcode::CallL
 
 namespace {
 
-enum class WhoAnswersInWalk : uint8_t { LinkedTablesUnread, LinkedTables, HeldTablesUnread, HeldTables, Nobody };
+enum class WhoAnswersInWalk : uint8_t { LinkedTablesUnread, LinkedTables, HeldTablesUnread, HeldTables, LinkedTablesBeforeEvaluation, Nobody };
 static constexpr unsigned numberWhoAnswerInWalk = static_cast<unsigned>(WhoAnswersInWalk::Nobody) + 1;
 static constexpr unsigned numberOfQuestionsAtTwoLevelsInWalk = 4;
 static constexpr unsigned numberOfQuestionsAtOneLevelInWalk = 3;
@@ -175,7 +175,11 @@ public:
     TypeID askedOfEachObject(QuestionOfEachObject question, TypeLevel level, ObjectSetID objects, uint32_t word, NOESCAPE const ScopedLambda<TypeID()>& askEachObject) const final { return !m_believesTables ? askEachObject() : askOnceForBuild(m_types, m_whoAnswers, static_cast<unsigned>(question), level, objects, word, askEachObject); }
     TypeID askedOfEachLayout(QuestionOfEachLayout question, TypeLevel level, LayoutSetID layouts, PropertyKeyID key, NOESCAPE const ScopedLambda<TypeID()>& askEachLayout) const final { return !m_believesTables ? askEachLayout() : askOnceForBuild(m_types, m_whoAnswers, 2 + static_cast<unsigned>(question), level, layouts, key.bits(), askEachLayout); }
 
-    void noteThatNoTextWasEvaluated() { m_noTextWasEvaluated = true; }
+    void noteThatNoTextWasEvaluated()
+    {
+        m_noTextWasEvaluated = true;
+        m_whoAnswers = WhoAnswersInWalk::LinkedTablesBeforeEvaluation;
+    }
 
     bool holdsOneSymbolForGood(VariableID variable) const
     {
@@ -10230,7 +10234,10 @@ bool Walker::handTurnOverWhereLesserBoundIsReached(const BodyTerminator& termina
     m_code.setLoopMarks(handsOver, isInLoop(), false);
     m_code.closeEdge(EdgeID(firstEdge + 1), handsOver, { });
     m_block = handsOver;
-    if (Reference bound = m_versionedLoops.last().boundBesideLesserBound) {
+    Reference bound = m_versionedLoops.last().boundBesideLesserBound;
+    if (!bound)
+        bound = buildRoomOfViewBesideAddend(*this, m_versionedLoops.last().viewWhoseLengthIsBound, { }, m_origin);
+    if (bound) {
         BodyValue relation = currentBodyIndex().value(terminator.as<TerminatorKind::Branch>().conditionOperand());
         Reference goesOn = buildIntegerOperator(*this, relation.opcode(), referenceOf(relation.operand(0)), bound, m_origin);
         if (goesOn && goesOn.isValue() && !isUnreachable()) {
