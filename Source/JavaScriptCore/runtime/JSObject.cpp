@@ -4984,9 +4984,20 @@ TransitionKind JSObject::suggestedArrayStorageTransition() const
 
 void JSObject::putOwnDataPropertyBatching(VM& vm, UniquedStringImpl** properties, const EncodedJSValue* values, unsigned size)
 {
+#if USE(BUN_JSC_ADDITIONS)
+    // Bun: a copy has the limit of a keyed store, as before 328206@main gave it that of put_by_id: it is batched up to 128
+    // transitions, and its target is a dictionary from the 130th name on. The run time of compiled programs holds that
+    // shape for the copies it makes and reads, and a compiled program prints what plain Bun prints
+    // (JSTests/BUN-TEST-DIFFERENCES.md, A12).
+    static constexpr int maxTransitionLength = Structure::s_maxTransitionLength;
+    static constexpr PutPropertySlot::Context context = PutPropertySlot::UnknownContext;
+#else
+    static constexpr int maxTransitionLength = Structure::s_maxTransitionLengthForNonEvalPutById;
+    static constexpr PutPropertySlot::Context context = PutPropertySlot::PutById;
+#endif
     unsigned i = 0;
     Structure* structure = this->structure();
-    bool canBatch = !(structure->isCompiledStructure() || structure->isDictionary() || (structure->transitionCountEstimate() + size) > Structure::s_maxTransitionLengthForNonEvalPutById || !structure->canPerformFastPropertyEnumerationCommon());
+    bool canBatch = !(structure->isCompiledStructure() || structure->isDictionary() || (structure->transitionCountEstimate() + size) > maxTransitionLength || !structure->canPerformFastPropertyEnumerationCommon());
     if (canBatch) {
         Vector<PropertyOffset, 16> offsets(size, [&](size_t index) -> std::optional<PropertyOffset> {
             PropertyName propertyName(properties[index]);
@@ -5011,10 +5022,10 @@ void JSObject::putOwnDataPropertyBatching(VM& vm, UniquedStringImpl** properties
 
             // It will go to the cacheable dictionary case. We stop the batching here and fall though to the generic case.
             // We break here before adding offset to offsets since this property itself should be put via generic path.
-            if (structure->shouldDoCacheableDictionaryTransitionForAdd(PutPropertySlot::PutById)) [[unlikely]]
+            if (structure->shouldDoCacheableDictionaryTransitionForAdd(context)) [[unlikely]]
                 return std::nullopt;
 
-            Structure* newStructure = Structure::addNewPropertyTransition(vm, structure, propertyName, 0, offset, PutPropertySlot::PutById, nullptr);
+            Structure* newStructure = Structure::addNewPropertyTransition(vm, structure, propertyName, 0, offset, context, nullptr);
 
             validateOffset(offset);
             ASSERT(newStructure->isValidOffset(offset));
@@ -5045,7 +5056,7 @@ void JSObject::putOwnDataPropertyBatching(VM& vm, UniquedStringImpl** properties
     }
 
     for (; i < size; ++i) {
-        PutPropertySlot putPropertySlot(this, true, PutPropertySlot::PutById);
+        PutPropertySlot putPropertySlot(this, true, context);
         putOwnDataProperty(vm, properties[i], JSValue::decode(values[i]), putPropertySlot);
     }
 }
