@@ -4762,6 +4762,8 @@ JSC_DEFINE_HOST_FUNCTION(functionHelperThreadPoolStatistics, (JSGlobalObject* gl
     put(result, "blocked"_s, statistics.blocked);
     put(result, "blockingEvents"_s, statistics.blockingEvents);
     put(result, "enteredVMs"_s, statistics.enteredVMs);
+    // Bun: whether this build keeps that count at all, for the test of it.
+    result->putDirect(vm, Identifier::fromString(vm, "countsEnteredVMs"_s), jsBoolean(HelperThreadPool::countsEnteredVMs));
     for (unsigned i = 0; i < numberOfHelperThreadClasses; ++i) {
         auto& classStatistics = statistics.classes[i];
         JSObject* classResult = constructEmptyObject(globalObject);

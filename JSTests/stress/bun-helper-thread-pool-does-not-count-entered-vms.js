@@ -23,8 +23,11 @@ $.agent.broadcast(state.buffer);
 while (Atomics.load(state, spinning) < numberOfAgents) { }
 
 // Every agent is inside its VM now, and so is this thread.
-const counted = $vm.helperThreadPoolStatistics().enteredVMs;
+const statistics = $vm.helperThreadPoolStatistics();
+const counted = statistics.enteredVMs;
 Atomics.store(state, mayLeave, 1);
 
-if (counted !== 0)
-    throw new Error(`The pool counts ${counted} VMs that run JavaScript`);
+// A build without Bun's additions keeps upstream's count, and all four are in it.
+const expected = statistics.countsEnteredVMs ? numberOfAgents + 1 : 0;
+if (counted !== expected)
+    throw new Error(`The pool counts ${counted} VMs that run JavaScript, not ${expected}`);
