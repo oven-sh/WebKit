@@ -1509,6 +1509,9 @@ JSArrayBufferView* Graph::tryGetFoldableView(JSValue value)
     JSArrayBufferView* view = dynamicDowncast<JSArrayBufferView>(value);
     if (!view)
         return nullptr;
+    // No caller folds these.
+    if (view->isResizableOrGrowableShared())
+        return nullptr;
     if (!view->length())
         return nullptr;
     WTF::loadLoadFence();
