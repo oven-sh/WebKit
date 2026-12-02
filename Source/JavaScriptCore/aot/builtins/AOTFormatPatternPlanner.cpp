@@ -23,9 +23,9 @@ namespace JSC { namespace AOT { namespace Typed {
 static String keyOfFormatterRequest(const FormatterRequest& request)
 {
     StringBuilder builder;
-    builder.append(static_cast<unsigned>(request.kind), '\0', static_cast<unsigned>(request.required), '\0', static_cast<unsigned>(request.defaults), '\0', request.locale, '\0', request.hasOptions ? '1' : '0');
+    builder.append(static_cast<unsigned>(request.kind), '\0', static_cast<unsigned>(request.required), '\0', static_cast<unsigned>(request.defaults), '\0', request.locale.length(), '\0', request.locale, '\0', request.hasOptions ? '1' : '0');
     for (auto& option : request.options)
-        builder.append('\0', option.name, '\0', static_cast<unsigned>(option.kind), '\0', option.string, '\0', option.number);
+        builder.append('\0', option.name.length(), '\0', option.name, '\0', static_cast<unsigned>(option.kind), '\0', option.string.length(), '\0', option.string, '\0', std::bit_cast<uint64_t>(option.number));
     return builder.toString();
 }
 

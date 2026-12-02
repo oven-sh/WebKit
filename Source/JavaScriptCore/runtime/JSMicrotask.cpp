@@ -1249,8 +1249,12 @@ static void runModuleRegistryFetchSettled(JSGlobalObject* globalObject, VM& vm, 
             return;
         }
 #if ENABLE(AOT)
-        if (mayBeMade && modulePromise->status() == JSPromise::Status::Pending && makeModulePromise->status() == JSPromise::Status::Fulfilled && makeModulePromise->result() == JSValue(compiled))
-            compiled->setIsMadeAndNotStored(true);
+        if (mayBeMade && modulePromise->status() == JSPromise::Status::Pending) {
+            if (makeModulePromise->status() == JSPromise::Status::Fulfilled && makeModulePromise->result() == JSValue(compiled))
+                compiled->setIsMadeAndNotStored(true);
+            else if (makeModulePromise->status() == JSPromise::Status::Rejected && compiled->isFailedFile())
+                compiled->setThrewInUnsettledMakeStep(true);
+        }
 #endif
         makeModulePromise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::ModuleRegistryModuleSettled, modulePromise, entry);
     } else {
@@ -1273,6 +1277,8 @@ static void runModuleRegistryModuleSettled(JSGlobalObject* globalObject, VM& vm,
 #if ENABLE(AOT)
     if (auto* compiled = status == JSPromise::Status::Fulfilled ? AOT::compiledModule(vm, argument1) : nullptr)
         compiled->setIsMadeAndNotStored(false);
+    if (status == JSPromise::Status::Rejected && vm.hasCompiledCode())
+        AOT::ModuleRecord::didRejectMakeStep(globalObject, entry->key());
 #endif
 #if USE(BUN_JSC_ADDITIONS)
     // hostLoadImportedModule's synchronous-replay path (JSModuleLoader.cpp

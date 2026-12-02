@@ -70,6 +70,7 @@ public:
 
     unsigned innerModuleEvaluation(JSGlobalObject*, ModuleEvaluationStack&, unsigned index, int64_t referrerAsyncOrder, JSPromise* dynamicImportPromise);
     void recordTerminationAfterEvaluation(VM&, Exception*);
+    void setEvaluationError(VM&, JSValue);
     void didChangeStatus();
     void generateDeferredSyntheticModules(JSGlobalObject*, VisitedModuleRecords&);
     void willLoadRequests(ModuleGraphLoadingState&);
@@ -97,11 +98,15 @@ public:
     bool isFileYetToBeEvaluated();
     void setIsMadeAndNotStored(bool);
     bool takeIsMadeAndNotStored();
+    void setThrewInUnsettledMakeStep(bool threw) { m_threwInUnsettledMakeStep = threw; }
+    bool threwInUnsettledMakeStep() const { return m_threwInUnsettledMakeStep; }
+    bool isFailedFile();
+    static void didRejectMakeStep(JSGlobalObject*, const Identifier& key);
     static std::optional<ModuleID> findEvaluatingCommonJSModule(JSGlobalObject*, const Identifier& key);
     static bool isModuleBeingTransferred(JSGlobalObject*, const Identifier& key);
     static bool tryDeferLinkStep(JSGlobalObject*, const VM::SynchronousModuleTask&);
     static bool wasRequestedByEnclosingLoad(JSGlobalObject*, const Identifier& key);
-    static bool isBlockedOnModuleTransfer(JSGlobalObject*, const Identifier& key, bool& shouldRequeueStep);
+    static bool isBlockedOnModuleTransfer(JSGlobalObject*, const Identifier& key, ModuleRecord* importer, bool& shouldRequeueStep);
     static JSPromise* deferRequest(JSGlobalObject*, ModuleID file, ModuleLoadingContext*, bool useImportMap);
     static void didRequestModule(JSGlobalObject*, const Identifier& key, JSCell* payload);
     static void didSettleLoad(JSGlobalObject*, const ModuleGraphLoadingState&);
@@ -179,6 +184,7 @@ public:
     const Resolution* storedResolution(UniquedStringImpl* exportName);
     void storeResolution(UniquedStringImpl* exportName, const Resolution&);
     bool isReplacedByMock() const;
+    bool wasPatchedBeforeImport() const;
     void collectExportedNames(JSGlobalObject*, WTF::Vector<Identifier>&, StarExportTargets&);
     JSValue readExport(JSGlobalObject*, const Identifier& exportName, std::optional<unsigned> exportIndex);
     JSValue readExportIfInitialized(const Identifier& exportName, JSValue ifDeferred);
@@ -222,6 +228,7 @@ private:
     bool m_keepsToModule { false };
     bool m_wasRequireRefused { false };
     bool m_isMadeAndNotStored { false };
+    bool m_threwInUnsettledMakeStep { false };
     WriteBarrier<JSCell> m_moduleInstance;
 };
 

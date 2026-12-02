@@ -726,8 +726,7 @@ bool Walker::hasOpenTrialVisit(size_t frameIndex, BlockID inputHead) const
 #define FOR_EACH_FIELD_OF_FRAME_IN_TRY_THAT_STANDING_BESIDE_PLAIN_WALK_LEAVES(macro) \
     macro(returnDominator) macro(exitDominator) macro(walkedUpTo) macro(endOfStretch) macro(numberOfStretchesBeingWalked) macro(currentBlockEndCount) macro(placeTakenByEndOfBlockAskedLast) \
     macro(numberOfFramesUpToHandlerBelow) macro(firstOperationToWalk) macro(hasPassedByWhatFeedsThrow) macro(beginOfStretch) macro(firstAccessorDefinedByNext) macro(lastAccessorDefinedByNext) macro(loopsBeingVersioned) macro(fullyUnrolledHeader) \
-    macro(turnsOfForIn) macro(valuesListedForTurnsWrittenOut) macro(stepWhosePositionEdgesBring) macro(placeOfForInWhosePositionEdgesBring) \
-    macro(whereCopyLeavesForCall) macro(generatorMadeAgain) macro(whereHeadEnds)
+    macro(turnsOfForIn) macro(valuesListedForTurnsWrittenOut) macro(stepWhosePositionEdgesBring) macro(placeOfForInWhosePositionEdgesBring)
 
 #define FOR_EACH_FIELD_OF_FRAME_IN_TRY_THAT_STANDING_BESIDE_PLAIN_WALK_LEAVES_AS_LONG_AS_IT_LEAVES_VALUES_BUILT_TWICE(macro) \
     macro(blocksBeingTailDuplicated)
@@ -739,7 +738,8 @@ bool Walker::hasOpenTrialVisit(size_t frameIndex, BlockID inputHead) const
 #define FOR_EACH_FIELD_OF_FRAME_THAT_LOGS_PUT_BACK(macro) \
     macro(references) macro(expectations) macro(blocks) macro(statesOfHandlers) macro(placesOfStatesOfHandlers) macro(placesOfOpenLoops) \
     macro(narrowerNames) macro(placesOfNarrowerNames) macro(findsNarrowerNamesByReference) macro(narrowerNamesInTables) macro(firstNarrowerNamesInTables) macro(listInTables) \
-    macro(duplicatedValues) macro(booleansOfUnit) macro(returnsOfCopy)
+    macro(duplicatedValues) macro(booleansOfUnit) macro(returnsOfCopy) \
+    macro(whereCopyLeavesForCall) macro(generatorMadeAgain) macro(whereHeadEnds)
 
 #define FOR_EACH_FIELD_OF_FRAME_SET_WHERE_FRAME_IS_LAID(macro) \
     macro(function) macro(body) macro(index) macro(variablesStoredFirst) macro(loopDepthAtCall) macro(isInCallbackCopy) macro(numberOfValuesBuiltBefore) macro(typeExpectedOfAnswer) macro(answerIsDeclared) macro(useOfAnswerAsKey) \
@@ -808,7 +808,7 @@ bool Walker::hasOpenTrialVisit(size_t frameIndex, BlockID inputHead) const
     macro(m_inheritedWideningRungs) macro(m_inheritedRarelyWidenedParameters) macro(m_inheritedOverreadWidenedParameters) macro(m_firstOtherCodeRanInCopyOfRow) macro(m_summaryHasUninlinedCall) macro(m_turnsOfRowAskLengthsOfViewsFromInFrontForWrittenPlaces) macro(m_turnsOfRowTakeApartListsFromInFront) macro(m_rowHasNameGuess) macro(m_versionIterationsCheckStaticFields) macro(m_handlersRunOtherCode) macro(m_rowSaysTurnsAreQuietOutsideArms) macro(m_effectsOutsideArmsOfRow) \
     macro(m_testsSeenOfRow) macro(m_missingTestFinder) macro(m_isVersioningDryRun) macro(m_unswitchCandidates) macro(m_otherClassBelowMixin) macro(m_unswitchCollectors) macro(m_operatorsMadeInFrontOfLoops) macro(m_hoistedRows) macro(m_fieldArrayReads) macro(m_ordinalOfCopyOfLoop) macro(m_loopRestartingOuterIteration) macro(m_walksCopyWithoutSomeIterationGuesses) macro(m_walksCopyWithoutQuestionsOfEveryTurn) macro(m_ignoresNameGuesses) macro(m_keepsNameGuesses) macro(m_ignoredNameGuessesInVain) macro(m_walksCopyForAnotherKindOfStorage) macro(m_walksLoopOverBoxedNumbers) macro(m_walksNumericListCopy) macro(m_loopOfOtherKind) macro(m_frontsSharedWithTypedBuilds) macro(m_restartablePreviewHeader) \
     macro(m_numberOfStretchesBehindBytesOfMembers) macro(m_numbersOfFramesOfFunctions) macro(m_resultOfReadBeingTyped) macro(m_resultOfReadIsRemembered) macro(m_contentsBeingTyped) macro(m_handlerMadeOverCopies) \
-    macro(m_numberOfFramesBelowHandlerMade) macro(m_isBuildingInPlace) macro(m_rowOfCopyFoundUnderKey) macro(m_hasHoistedFields) macro(m_readArm) macro(m_inBoundsPath) macro(m_blockCheckedForArithmetic) macro(m_loopCheckedForStores) macro(m_numberOfLoopsAroundEdgeBeingLed) macro(m_readWhoseGuessIsOpen) macro(m_guardedReadArray) macro(m_isInArrayArms) macro(m_frameOfFusedChain) macro(m_fusesNoChain) macro(m_exitsChainAtGenericLoop) macro(m_storageOfFusedChain) macro(m_fusedChainCopiesFields) macro(m_fusesUncopiedMethod) macro(m_currentMethodChain) macro(m_weighsWhatIsWritten) macro(m_makesLetterOfStep)
+    macro(m_numberOfFramesBelowHandlerMade) macro(m_isBuildingInPlace) macro(m_answerThatStateGave) macro(m_rowOfCopyFoundUnderKey) macro(m_hasHoistedFields) macro(m_readArm) macro(m_inBoundsPath) macro(m_blockCheckedForArithmetic) macro(m_loopCheckedForStores) macro(m_numberOfLoopsAroundEdgeBeingLed) macro(m_readWhoseGuessIsOpen) macro(m_guardedReadArray) macro(m_isInArrayArms) macro(m_frameOfFusedChain) macro(m_fusesNoChain) macro(m_exitsChainAtGenericLoop) macro(m_storageOfFusedChain) macro(m_fusedChainCopiesFields) macro(m_fusesUncopiedMethod) macro(m_currentMethodChain) macro(m_weighsWhatIsWritten) macro(m_makesLetterOfStep)
 
 #define FOR_EACH_FIELD_OF_WALKER_THAT_ITS_WRITER_SETS_AND_CLEARS(macro) \
     macro(m_dropsChecksOfProofs) macro(m_generatorReadTested) macro(m_buildsCallWithoutReturn) \
@@ -938,7 +938,13 @@ struct Walker::SnapshotForTry {
         }
     };
     Vector<ConsumerOfOpenGenerator> consumersOfOpenGenerators;
-    Vector<size_t, 8> numbersOfReturnsOfCopies;
+    struct WaysOutOfCopy {
+        size_t numberOfReturns { 0 };
+        BlockID whereCopyLeavesForCall;
+        Reference generatorMadeAgain;
+        BlockID whereHeadEnds;
+    };
+    Vector<WaysOutOfCopy, 8> waysOutOfCopies;
     std::unique_ptr<Walker::Frame::DuplicatedValues> duplicatedValues;
     decltype(Walker::Frame::booleansOfUnit) booleansOfUnit;
 #define DECLARE_FIELD_OF_FRAME(name) decltype(Walker::Frame::name) name;
@@ -1057,8 +1063,10 @@ struct Walker::SnapshotForTry {
             if (consumer + 1 < numberOfFrames && !consumersOfOpenGenerators.containsIf([&](const ConsumerOfOpenGenerator& taken) { return taken.frameIndex == consumer; }))
                 consumersOfOpenGenerators.append(ConsumerOfOpenGenerator(walker.m_frames[consumer], consumer));
         }
-        for (size_t frameIndex = 0; frameIndex < numberOfFrames; ++frameIndex)
-            numbersOfReturnsOfCopies.append(walker.m_frames[frameIndex].returnsOfCopy ? walker.m_frames[frameIndex].returnsOfCopy->size() : 0);
+        for (size_t frameIndex = 0; frameIndex < numberOfFrames; ++frameIndex) {
+            const Frame& frame = walker.m_frames[frameIndex];
+            waysOutOfCopies.append({ frame.returnsOfCopy ? frame.returnsOfCopy->size() : 0, frame.whereCopyLeavesForCall, frame.generatorMadeAgain, frame.whereHeadEnds });
+        }
         Vector<BlockID, 16> blocksThatAreOpen;
         auto addOpenBlock = [&](BlockID block) {
             if (block)
@@ -1183,9 +1191,14 @@ struct Walker::SnapshotForTry {
         onTop.placesOfNarrowerNames.shrink(numberOfPlacesOfNarrowerNames);
         for (const ConsumerOfOpenGenerator& consumer : consumersOfOpenGenerators)
             consumer.putBack(walker.m_frames[consumer.frameIndex]);
-        for (size_t frameIndex = 0; frameIndex < numbersOfReturnsOfCopies.size(); ++frameIndex) {
-            if (walker.m_frames[frameIndex].returnsOfCopy)
-                walker.m_frames[frameIndex].returnsOfCopy->shrink(numbersOfReturnsOfCopies[frameIndex]);
+        for (size_t frameIndex = 0; frameIndex < waysOutOfCopies.size(); ++frameIndex) {
+            Frame& frame = walker.m_frames[frameIndex];
+            const WaysOutOfCopy& ways = waysOutOfCopies[frameIndex];
+            if (frame.returnsOfCopy)
+                frame.returnsOfCopy->shrink(ways.numberOfReturns);
+            frame.whereCopyLeavesForCall = ways.whereCopyLeavesForCall;
+            frame.generatorMadeAgain = ways.generatorMadeAgain;
+            frame.whereHeadEnds = ways.whereHeadEnds;
         }
         walker.m_reports.shrink(numberOfReports);
         walker.m_narrowedTypedLast = { };
@@ -1329,6 +1342,34 @@ Walker::TrialVisit* Walker::findTryOfBlockAheadOfEdges(BlockID block)
     return nullptr;
 }
 
+static constexpr OpcodeSet namesGivenByTests { Opcode::Narrowed };
+
+static bool isAnotherNameOf(const Code& code, Reference value, Reference name)
+{
+    if (!value || !name || !value.isValue() || !name.isValue())
+        return false;
+    ValueID root = code.valueBehindNames<namesGivenByTests>(value.id());
+    Vector<ValueID, 8> reached { code.valueBehindNames<namesGivenByTests>(name.id()) };
+    for (size_t next = 0; next < reached.size(); ++next) {
+        ValueID id = reached[next];
+        if (id == root)
+            continue;
+        BlockID block = !code.isConstant(id) && code.at(id).opcode == Opcode::Parameter ? code.blockOf(id) : BlockID();
+        if (!block || code.at(block).isLoopHead || code.at(block).isHandlerBlock() || code.at(block).isEntry || !code.at(block).firstEdgeIn())
+            return false;
+        size_t place = code.at(block).placeOfParameter(id);
+        for (EdgeID edge = code.at(block).firstEdgeIn(); edge; edge = code.at(edge).nextInto()) {
+            std::span<const ValueID> arguments = code.at(edge).arguments();
+            if (place >= arguments.size() || !arguments[place])
+                return false;
+            ValueID argument = code.valueBehindNames<namesGivenByTests>(arguments[place]);
+            if (!reached.contains(argument))
+                reached.append(argument);
+        }
+    }
+    return true;
+}
+
 void Walker::holdWhatArrivesWhereEdgesAreAwaited(BlockID to)
 {
     switch (m_code.at(to).beliefAheadOfEdges) {
@@ -1372,6 +1413,8 @@ void Walker::holdWhatArrivesWhereEdgesAreAwaited(BlockID to)
     };
     m_believedAheadOfEdges[believedHere].state.forEachBeliefOfFreshHolderLackingIn(m_state, [&](Reference holder, std::optional<FieldReference> fieldOfScope, Reference believed) {
         bool isCarriedRound = believed && believed.isValue() && m_code.at(believed.id()).opcode == Opcode::Parameter && m_code.at(believed.id()).block() == to;
+        if (fieldOfScope && !isCarriedRound && isAnotherNameOf(m_code, believed, m_state.environmentField(holder, *fieldOfScope)))
+            return;
         if (!trialVisit) {
             if (isCarriedRound || (firstGenericVersionTrial != notFound && canIgnoreFactLoss(firstGenericVersionTrial, holder, !!fieldOfScope, believed)))
                 return;
@@ -1384,7 +1427,10 @@ void Walker::holdWhatArrivesWhereEdgesAreAwaited(BlockID to)
             fail("what arrives at a block is not what was believed there"_s);
             return;
         }
-        if (fieldOfScope && trialVisit->keepsScopesAtHead && isEnvironmentAllocation(holder)) {
+        bool isLentToTurns = trialVisit->freshObjectsKept.containsIf([&](const FreshObjectKeptAtHead& object) {
+            return object.object == holder;
+        });
+        if (fieldOfScope && isLentToTurns && trialVisit->keepsScopesAtHead && isEnvironmentAllocation(holder)) {
             auto addInOrder = [&](Vector<FieldReference, 4>& fields) {
                 auto place = std::ranges::lower_bound(fields, *fieldOfScope);
                 if (place == fields.end() || *place != *fieldOfScope)
@@ -3757,6 +3803,9 @@ bool Walker::runTrialVisits(BlockID inputHead, std::span<const Reference> enteri
         if (m_unswitchCollectors.last().otherClass.others && hasTypedVersion && !m_hasFailed && !m_numberOfTryWhoseWalkIsCutShort && !m_loopSummaries[place].isOtherClassRejected)
             buildUnswitchedVersion(trialVisit, UnswitchedFor::OtherClass);
     };
+    // The row may stem from an earlier visit.
+    if (!m_loopSummaries[place].effects.mayRunOtherCode() || !steppedInFrontOfLoop.asTheyEntered.isEmpty())
+        m_loopSummaries[place].typesAtReentry.clear();
     if (!m_loopSummaries[place].typesAtReentry.isEmpty()) {
         if (visitFromReentry() || m_numberOfTryWhoseWalkIsCutShort)
             return true;
@@ -4451,7 +4500,7 @@ bool Walker::runTrialVisits(BlockID inputHead, std::span<const Reference> enteri
                 learned.typesOfParameters.shrink(0);
                 learned.typesOfParameters.appendVector(summary.types);
                 bool leavesURLUnmade = keptByStrings() && notesOfStrings(*this).urlsThatAreNeverMade.containsIf([&](const NotesOfStrings::URLThatIsNeverMade& url) {
-                    return url.inlineFrame == m_frames[frameIndex].inlineFrame && url.made.index() >= learned.firstValue && url.made.index() - learned.firstValue < learned.typesOfValues.size();
+                    return url.inlineFrame == inlineFrameOfFirstStep(m_frames[frameIndex].inlineFrame) && url.made.index() >= learned.firstValue && url.made.index() - learned.firstValue < learned.typesOfValues.size();
                 });
                 bool keepsPlainWalk = !exitsChainAtGenericLoop(frameIndex) && m_frontOfLoopLeftOpen.block && trialVisit.stateInFront && trialVisit.freshObjectsKept.isEmpty() && trialVisit.secondCounters.isEmpty() && m_genericVersionWouldSpeculate && !leavesURLUnmade && (m_versionedLoopNestCount == nestCountBeforeVisit || !m_versionedLoops.containsIf([&](const VersionedLoop& versionedLoop) { return versionedLoop.frameIndex != frameIndex || versionedLoop.inputHead != inputHead; }))
                     && !isSharedGenericVersionPending && !hasStringsInBuilders() && !walkBeganTexts && steppedInFrontOfLoop.asTheyEntered.isEmpty() && !handlersOutsideLoopReadItsValues(inputHead)
@@ -4602,6 +4651,8 @@ bool Walker::runTrialVisits(BlockID inputHead, std::span<const Reference> enteri
             return true;
         }
         if (isUndoneForNet) {
+            for (const TrialVisit& visitAround : m_trialVisits)
+                std::swap(answersBefore[visitAround.summaryIndex], m_loopSummaries[visitAround.summaryIndex]);
             m_loopSummaries = WTF::move(answersBefore);
             m_loopSummaryIndices = WTF::move(placesOfAnswersBefore);
         }

@@ -1181,6 +1181,7 @@ public:
     BlockID currentBlock() const { return m_block; }
     static uint16_t initialPrimitiveOf(const Program&, VariableID);
     uint32_t inlineFrameAtWork() const { return m_frames.last().inlineFrame; }
+    uint32_t inlineFrameOfFirstStep(uint32_t inlineFrame) const;
     bool isInGeneratorConsumer() const { return !m_generatorsWalkedInConsumers.isEmpty(); }
     Origin originOf(const BodyValue& value) const
     {
@@ -1373,6 +1374,7 @@ public:
     Reference addIndexedIteration(IndexedIteration&&);
     struct CopiedCollection {
         uint32_t inlineFrame { 0 };
+        FunctionID function;
         ValueID call;
         BuiltinClassID builtinClass;
         IndexedIteration::Contents contents { IndexedIteration::Contents::Set };
@@ -1871,6 +1873,8 @@ public:
     void noteWhereUsesOfTextEnd(ValueID text, bool goOnThroughJoins, ValueID end) { m_frames.last().endsOfUsesOfTexts.set(text.index() * 2 + goOnThroughJoins, end.index()); }
     Vector<ValueID, 16>* expectationsRememberedForLook() { return m_expectationsRememberedForLook; }
     void setExpectationsRememberedForLook(Vector<ValueID, 16>* list) { m_expectationsRememberedForLook = list; }
+    size_t numberOfExpectationsInTries() const { return m_expectationsInTries.size(); }
+    void forgetExpectationsOfLook(std::span<const ValueID>, size_t numberInTriesBeforeLook);
     const ScopedLambda<TypeID(ValueID)>* typesOfInputsInLook() const { return m_typesOfInputsInLook; }
     void setTypesOfInputsInLook(const ScopedLambda<TypeID(ValueID)>* types) { m_typesOfInputsInLook = types; }
     bool lookHasAskedAboutUnbuiltValue() const { return m_lookHasAskedAboutUnbuiltValue; }
@@ -1890,7 +1894,7 @@ public:
     ValueID valueBeingWalked() const { return m_valueBeingWalked; }
     bool appendNamesUsedOffViewsOf(ValueID, Vector<PropertyKeyID, 16>&);
     std::span<const uint64_t> castsOf(ValueID);
-    enum class RoundKeptByWalker : uint8_t { OnlyLayoutWithAllNames, ShapesOfLayouts, DescribesBagOfOptions, OnlyLayoutWithName, RecordsThatFileWrites, LiteralsWithoutNames, AreAllOfCreatedObjects, PrivateNameHolders, MemberLacksNames };
+    enum class RoundKeptByWalker : uint8_t { OnlyLayoutWithAllNames, ShapesOfLayouts, DescribesBagOfOptions, OnlyLayoutWithName, RecordsThatFileWrites, LiteralsWithoutNames, AreAllOfCreatedObjects, MemberLacksNames };
     static bool keepsRoundsOver(const TypeArena&, LayoutSetID);
     std::optional<uint32_t> roundKept(RoundKeptByWalker, LayoutSetID, uint32_t second) const;
     void keepRound(RoundKeptByWalker, LayoutSetID, uint32_t second, uint32_t answer);
@@ -2013,6 +2017,7 @@ public:
     ALWAYS_INLINE bool checksProofs() const { return m_positionsWithoutProofs && m_inputs.options.sourcesOfProofsChecked == everySourceOfProofs && walksBodyWhoseProofsAreChecked(); }
     bool checksProofsOf(ProofSource source) const { return m_positionsWithoutProofs && (m_inputs.options.sourcesOfProofsChecked & bitOfSourceOfProofs(source)); }
     bool checksWalk() const { return m_inputs.options.checksWalk; }
+    void noteAnswerThatStateGave(Reference answer) { m_answerThatStateGave = answer; }
     bool hasUnprovenSecondCounter();
     void refuseSecondCounters() { m_refusesSecondCounters = true; }
     bool verifiesCode() const { return m_inputs.options.verifiesCode; }
@@ -2533,6 +2538,8 @@ public:
         VariableID variableOfKey;
         ValueID holderField;
         Reference fieldHolder;
+        const BodyIndex* body { nullptr };
+        size_t frameIndex { 0 };
     };
     const RowFoundUnderKey& rowOfCopyFoundUnderKey() const { return m_rowOfCopyFoundUnderKey; }
     bool isBuiltInRestartableIteration(Reference) const;
@@ -3367,6 +3374,7 @@ private:
     void checkProofThatSlotIsFilled(const Draft& read);
     bool checkWhatIsRememberedOf(const BodyValue& read);
     void askObjectAgainWhereStateHasAnswered(const BodyValue& read, PropertyKeyID);
+    Reference m_answerThatStateGave;
     bool isTypedByWhatLinkSaysOfContents(const Draft&) const;
     ProofSource sourceOfProofOf(const Draft&) const;
     void checkProofOfRecord(ValueID record, const Draft&, TypeID proven);
@@ -3814,6 +3822,7 @@ private:
 public:
     void noteTestSeenInTries(Reference value, ValueID operation = { }, TypeID tested = { });
     void noteGuardOfStoresAskedInTries(const MemberConditionRecord&);
+    void noteReadGuardInTrialIterations(const MemberConditionRecord&);
     bool isAllocatedInTrialIteration(Reference object) const { return !m_trialVisits.isEmpty() && object && object.isValue() && object.id().index() >= m_trialVisits.last().firstRecord; }
     void noteBirthInTries(LayoutID classLayout);
     void noteGuardsBegunInTries(LayoutID classLayout);
@@ -4536,6 +4545,7 @@ private:
             ValueID isFromZeroUp;
             ValueID isBelow;
             ValueID remainder;
+            Reference boundBuiltInFront;
         };
         Vector<SecondCounterGuard, 1> secondCounterGuards { };
         ValueID secondCounterTest { };
@@ -4702,7 +4712,7 @@ private:
     Reference buildGeneratorPrototype(Reference function, Origin);
     bool isResumableGenerator(FunctionID generatorFunction);
     Reference buildSuspendedGeneratorFrame(size_t place, Origin);
-    Reference buildSuspendedIteration(const Frame& suspended, ValueID open, Reference state, Origin);
+    Reference buildSuspendedIteration(const Frame& suspended, ValueID open, ValueID yield, Reference state, Origin);
     void closeByChangedReturn(size_t place, IteratorCompletion, BlockID inPlace, BlockID after, Origin);
     bool runsNothingSinceCall(Reference generator) const;
     bool isOnlyPassedToCopy(Reference generator);
@@ -5079,6 +5089,7 @@ private:
         bool isIntoIterationObject { false };
     };
     void recordPendingUndoableStore(UndoableStore);
+    void recordPendingUndoableStoreBehind(UndoableStore);
     struct MergedUndoableStore {
         UndoableStore store;
         Vector<Reference, 4> heldOnPaths;

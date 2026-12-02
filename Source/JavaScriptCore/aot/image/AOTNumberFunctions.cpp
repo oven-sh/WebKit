@@ -137,9 +137,8 @@ void ImageNumbersBuilder::checkEntriesOfMentionedClosures()
     }
 }
 
-static BitVector findFunctionsWhoseClosuresAreMadeWhileModulesLoad(const NumberingInputs& inputs, const NamesOfTables& tables)
+static void addFunctionsThatVariablesAndRunTimeName(const NumberingInputs& inputs, BitVector& functions)
 {
-    BitVector functions = tables.functionsWithClosureCell;
     uint32_t numberOfVariables = inputs.plan.slots().numberOfVariables();
     for (uint32_t index = 0; index < numberOfVariables; ++index) {
         Typed::PlannedVariable variable = inputs.plan.variable(VariableID(index));
@@ -152,7 +151,6 @@ static BitVector findFunctionsWhoseClosuresAreMadeWhileModulesLoad(const Numberi
         if (entry.function)
             functions.set(entry.function.index());
     }
-    return functions;
 }
 
 void ImageNumbersBuilder::numberClosureCellsAndClassRanks()
@@ -161,7 +159,10 @@ void ImageNumbersBuilder::numberClosureCellsAndClassRanks()
     const Typed::Plan& plan = inputs.plan;
     const Typed::CallingConventions& conventions = plan.conventions();
 
-    const BitVector functionsMadeWhileModulesLoad = findFunctionsWhoseClosuresAreMadeWhileModulesLoad(inputs, tables);
+    numbers.m_functionsNamedByNumber = mentions.byID(NumberSpace::ClosureCell).isMentioned;
+    addFunctionsThatVariablesAndRunTimeName(inputs, numbers.m_functionsNamedByNumber);
+    BitVector functionsMadeWhileModulesLoad = tables.functionsWithClosureCell;
+    addFunctionsThatVariablesAndRunTimeName(inputs, functionsMadeWhileModulesLoad);
     uint32_t numberOfFunctions = static_cast<uint32_t>(program.functions.size());
     Vector<PlaceOfClosureCell> cells;
     for (uint32_t index = 0; index < numberOfFunctions; ++index) {

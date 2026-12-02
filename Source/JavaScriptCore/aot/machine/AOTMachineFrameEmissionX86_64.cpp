@@ -62,13 +62,13 @@ static bool x86FrameHoldsNothingButPushedSaves(const Frame& frame)
     return count && frame.bytesBelowFrameRecord() == (count + count % 2) * wordSize && x86FrameSavesCanBePushed(saves);
 }
 
-void emitFrameSetup(CCallHelpers& jit, const Procedure& proc)
+void emitFrameSetup(CCallHelpers& jit, const Procedure& proc, SetupMayStopFunction mayStop)
 {
     constexpr ptrdiff_t wordSize = sizeof(CPURegister);
     const Frame& frame = proc.frame();
     RELEASE_ASSERT(frame.hasFrame());
     if (!frame.hasFrameRecord() || frame.savesLieAtBottom()) {
-        emitFrameSetup(jit, proc, { });
+        emitFrameSetup(jit, proc, { }, mayStop);
         return;
     }
     const unsigned bytesBelowFrameRecord = frame.bytesBelowFrameRecord();
@@ -100,7 +100,7 @@ void emitFrameSetup(CCallHelpers& jit, const Procedure& proc)
     if (allocatesBeforeCheck)
         allocate();
     if (StackCheckGenerator generator = proc.stackCheckGenerator())
-        generator(proc.stackCheckContext(), jit, frame, StackCheckSite { bytesBelowFrameRecord, allocatesBeforeCheck, frame.m_nothingCountsOnStackCheck });
+        generator(proc.stackCheckContext(), jit, frame, StackCheckSite { bytesBelowFrameRecord, allocatesBeforeCheck, frame.m_nothingCountsOnStackCheck, mayStop == SetupMayStopFunction::No });
     if (!allocatesBeforeCheck)
         allocate();
 

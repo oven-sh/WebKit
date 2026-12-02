@@ -38,6 +38,7 @@ bool buildThrowOfNewError(Walker&, const CallByOneRow&);
 bool buildFormatterCallByPattern(Walker&, const CallByOneRow&);
 bool buildURLCallByScan(Walker&, const CallByOneRow&);
 bool standsForMethodOfURLThatIsNeverMade(Walker&, const BodyValue& read);
+Reference makeWhatNameOfURLStandsFor(Walker&, const BodyIndex&, uint32_t inlineFrame, ValueID name, NOESCAPE const ScopedLambda<Reference(ValueID)>& referenceBoundTo, Origin);
 
 ScratchRealm* scratchRealmOfWalk(Walker&);
 std::optional<Effects> effectsOfProtocolsResolvedOn(Walker&, OptionSet<Protocol>, TypeID operand);

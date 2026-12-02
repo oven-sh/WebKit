@@ -354,6 +354,7 @@ private:
     bool m_hasEnteredWhatLoaderOfHostFinds { false };
     bool m_hasLetExportsOfEntriesEscape { false };
     bool m_hasEnteredWhatUnseenCodeFinds { false };
+    bool m_comparisonOfPrivateFieldsIsLost { false };
 
     Vector<ModuleID> m_moduleWithBody;
     Vector<uint32_t> m_firstFieldOfLayout;
@@ -1341,7 +1342,7 @@ void StateOfLinkReach::findVariablesStoredFirst(LinkFlow& flow, std::span<const 
         findFirstReaders(starts.span(), methodsOfClasses.span(), isMethod);
         for (ModuleID module : modulesWithStoresOnPrototypes) {
             for (const SummaryStoreOnPrototype& store : summaryOfBody(module).storesOnPrototypes) {
-                if (isMethod(module, store) && isStoredBeforeFirstUse(module, store))
+                if (!store.mayBeDropped && isMethod(module, store) && isStoredBeforeFirstUse(module, store))
                     forEachOwner(store, [&](FunctionID holder) { flow.methodsStoredFirst.append(LinkedMethodStoredFirst { holder, store.key, store.method }); });
             }
         }
@@ -2148,6 +2149,15 @@ bool StateOfLinkReach::anyListenerMayReceivePromises()
     });
 }
 
+static bool comparesPrivateFields(const BuiltinTable& builtins, BuiltinID builtin)
+{
+    return std::ranges::any_of(builtins.overloadsOf(builtins.canonicalID(builtin)), [](const BuiltinOverload& row) {
+        return std::ranges::any_of(row.parameters, [](const BuiltinParameter& parameter) {
+            return parameter.roles.contains(BuiltinOperandRole::PrivateFieldsAreCompared);
+        });
+    });
+}
+
 bool StateOfLinkReach::enterLibraryInReach()
 {
     RELEASE_ASSERT(m_steps.isEmpty() && m_stepsThatOneThreadTakes.isEmpty() && m_functionsToBringAlive.isEmpty());
@@ -2155,12 +2165,16 @@ bool StateOfLinkReach::enterLibraryInReach()
     tellWhatHostFindsAtEntries();
     readAccessorsOfExports();
     escapeExportedBuiltins();
+    m_flow.noteKeysOfLostLayoutsBecomeTexts();
     bool somethingHasLeft = m_flow.letGoWhoWaitsForAccessorsLaidAbove();
     if (m_flow.objectsReachUnseen() && !std::exchange(m_nativeCodeMayHoldObjects, true)) {
         m_builtinsInReach.noteNativeCodeMayHoldObjects();
     }
-    for (BuiltinID builtin : m_flow.takeBuiltinsLost())
+    for (BuiltinID builtin : m_flow.takeBuiltinsLost()) {
         m_builtinsInReach.noteLetGo(builtin);
+        m_comparisonOfPrivateFieldsIsLost = m_comparisonOfPrivateFieldsIsLost || comparesPrivateFields(m_program.builtins(), builtin);
+    }
+    somethingHasLeft |= m_comparisonOfPrivateFieldsIsLost && m_flow.letPrivateFieldsBeComparedOutOfSight();
     for (BuiltinID builtin : m_flow.takeBuiltinsLostInSight())
         m_builtinsInReach.noteLost(builtin);
     for (BuiltinID builtin : m_flow.takeBuiltinsAtUnseen())
@@ -2662,6 +2676,7 @@ void StateOfLinkReach::tieLostLayout(LayoutID id)
 void StateOfLinkReach::tieLostFunction(FunctionID id)
 {
     m_flow.tieNamesOnLostClosuresOf(id);
+    m_flow.loseFunctionsLinkedAbove(id);
     if (m_lostFunctionsHaveEscaped || (m_program.at(id).constructedClass && !m_flow.layoutOfConstructorFunction(id)))
         escapeFunction(id);
 }
@@ -2988,6 +3003,62 @@ void LinkFlow::takeForUnlaid(BuiltinID canonicalHolder, PropertyKeyID key, bool 
 {
     LockerOfWhatIsShared locker(*this);
     builtinsInReach().takeForUnlaid(canonicalHolder, key, isLocked);
+}
+
+bool LinkFlow::takeLockedAbsentNamesAgain()
+{
+    if (std::exchange(m_hasTakenLockedAbsentNamesAgain, true))
+        return false;
+    Vector<FlowObserver> takers;
+    for (const BuiltinsInReach::NameOnHolder& forgotten : builtinsInReach().forgetAbsentNamesThatNeedLock()) {
+        m_holdersPassedInSight.removeAllMatching([&](const HolderPassedInSight& passed) {
+            return passed.holder == forgotten.holder && passed.key == forgotten.key;
+        });
+        if (FlowNodeID laid = findLaidOnBuiltin(forgotten.holder, forgotten.key))
+            takers.appendVector(observersOf(laid));
+    }
+    for (const FlowObserver& taker : takers) {
+        FlowNodeID change = makeNode();
+        observe(change, taker);
+        arrive(change, LinkType::anything());
+    }
+    return !takers.isEmpty();
+}
+
+void LinkFlow::noteListedNameTakenForAbsent(const FlowObserver& access, PropertyKeyID name)
+{
+    if (m_listsNoLongerGrow) {
+        program.noteTakenForAbsent(name);
+        return;
+    }
+    LockerOfWhatIsShared locker(*this);
+    auto [place, isNew] = m_placesOfAccessesThatTakeListedNames.add(static_cast<uint64_t>(access.function.index()) << 32 | access.record, static_cast<uint32_t>(m_accessesThatTakeListedNames.size()));
+    if (isNew)
+        m_accessesThatTakeListedNames.append(AccessThatTakesListedNames { access, { } });
+    m_accessesThatTakeListedNames[place->value].names.appendIfNotContains(name);
+}
+
+bool LinkFlow::takeListedNamesForAbsentAgain()
+{
+    if (std::exchange(m_hasTakenListedNamesAgain, true))
+        return false;
+    m_placesOfAccessesThatTakeListedNames.clear();
+    Vector<AccessThatTakesListedNames> takers = std::exchange(m_accessesThatTakeListedNames, { });
+    for (const AccessThatTakesListedNames& taker : takers) {
+        FlowNodeID change = makeNode();
+        observe(change, taker.access);
+        arrive(change, LinkType::anything());
+    }
+    return !takers.isEmpty();
+}
+
+void LinkFlow::takeListedNamesForAbsent()
+{
+    m_listsNoLongerGrow = true;
+    for (const AccessThatTakesListedNames& taker : m_accessesThatTakeListedNames) {
+        for (PropertyKeyID name : taker.names)
+            program.noteTakenForAbsent(name);
+    }
 }
 
 void LinkFlow::noteLockedAbsentNames()

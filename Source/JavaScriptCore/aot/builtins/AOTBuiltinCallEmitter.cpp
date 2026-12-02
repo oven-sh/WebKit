@@ -354,7 +354,7 @@ void BuiltinCallEmitter::generateCallBuiltin(const ValueContext& value)
             const Operation& definition = operationAt(definitionOf(encoding));
             if (definition.opcode != Opcode::String)
                 return false;
-            StringView name { byteCast<Latin1Character>(m_program.string(definition.string())) };
+            StringView name { byteCast<Latin1Character>(types().bytesOf(definition.string())) };
             return name != "utf8"_s && name != "utf-8"_s && name != "ascii"_s && name != "latin1"_s && name != "binary"_s;
         };
         if (builtin == Builtins::BufferPrototypeToString && isCall && receiver && arguments.size() <= 3 && (arguments.empty() || !isEncodingForTheHost(arguments[0])))

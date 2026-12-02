@@ -190,6 +190,7 @@ Machine::PatchOperation* CallEmitter::emitCall(const OperationContext& context, 
         request.lateClobbered.merge(calleeSavesClobberedAtSuspensions());
 
     Machine::PatchOperation* patchpoint = calls.createCallPatchpoint(context, request);
+    patchpoint->setEntersCompiledCode(true);
     if (options.callerSuspendsAtReturn)
         patchpoint->setNeedsFrameRecord(true);
     else if (summaryOfCalledStub && summaryOfCalledStub->signature.filledOutOfResultInFront && !target.immediate && !options.numberedImmediate) {

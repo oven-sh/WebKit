@@ -123,6 +123,7 @@ struct StoreInScan {
     bool isIntoObjectKnownByRead { false };
     bool storesSurelyIndex { false };
     bool storesZero { false };
+    bool isIntoObjectMadeInBody { false };
 };
 
 struct AccessorLaidInScan {
@@ -327,7 +328,9 @@ enum class ObjectBeingMadeKindInScan : uint8_t { OfOneLayout, Allocated, Answere
 struct ObjectBeingMadeInScan {
     uint32_t root { 0 };
     ObjectBeingMadeKindInScan kind { ObjectBeingMadeKindInScan::OfOneLayout };
+    uint32_t firstShownInVariable { UINT32_MAX };
     bool hasLeft { false };
+    bool leftAmidDefinitions { false };
     bool isGivenUp { false };
     bool isTested { false };
     uint32_t lastTest { 0 };
@@ -1067,13 +1070,17 @@ private:
     static constexpr uint8_t isFollowedWhileMade = 1 << 2;
     static constexpr uint8_t isSeenFromOutside = 1 << 3;
     static constexpr uint8_t isAccessedByName = 1 << 4;
+    static constexpr uint16_t leavesAtEndOfBlock = 1 << 15;
     static constexpr uint16_t isLaidAccessorsUnderNames = 1 << 7;
     static constexpr uint16_t isAccessedBesideNamedStoresAndAccessors = 1 << 8;
     static constexpr uint16_t isDefinedUnderComputedKeys = 1 << 10;
     static constexpr uint16_t isAccessedBesideNamedStores = isLaidAccessorsUnderNames | isAccessedBesideNamedStoresAndAccessors | isDefinedUnderComputedKeys;
     static constexpr uint16_t hasNullAboveByItsOwnText = 1 << 9;
+    static constexpr uint16_t isShownInVariable = 1 << 14;
     static constexpr uint16_t isLiteralInParent = 1 << 11;
+    static constexpr uint16_t hasSecondName = 1 << 12;
     static constexpr uint8_t mayComeInFrontOfDefinition = 1 << 5;
+    static constexpr uint16_t isRootOfLoopVariable = 1 << 13;
     static constexpr uint8_t readsAnswerOfSuperCall = 1 << 6;
 
     void summarize(FunctionID);
@@ -1296,6 +1303,7 @@ private:
     void storeIntoContents(ValueID site, ListInScan holder, SlotOfContents, ListInScan stored);
     ListInScan settle(ValueID site, ListInScan, uint32_t block);
     bool standsRightBehindCallThatGives(const BodyValue&, ValueID operand) const;
+    ValueID objectThatLoopGoesOver(ValueID key) const;
     bool isNameThatLoopOverGave(ValueID key, ValueID object) const;
     std::optional<SlotOfContents> slotNamedByRowOf(const BodyValue&) const;
     bool someResultIsReadOutOf(const BodyValue&, uint32_t operandIndex) const;
@@ -1327,6 +1335,7 @@ private:
     }
     NEVER_INLINE void weighEqualityAsCaseOfSwitch(const BodyValue&);
     bool isMadeInBody(ValueID) const;
+    bool isOneObject(ValueID, ValueID) const;
     PrimitiveKnownToFolding primitiveHeldBy(ValueID);
     BodyValue definitionBehindCasts(ValueID value) const { return definitionOf(m_roots[value.index()]); }
     DataID findArrayLiteral(ValueID) const;
@@ -1352,6 +1361,7 @@ private:
             noteLeavingOfObjectBeingMade(root, way);
     }
     void noteLeavingOfObjectBeingMade(uint32_t root, WayOfLeavingInScan);
+    bool leavesOnlyAt(uint32_t root, uint32_t position) const { return m_firstLeft[root] == position && m_lastLeft[root] == position && !(m_uses[root] & leavesAtEndOfBlock); }
     bool waitsForTest(ValueID);
     bool staysUnseenInVariable(const BodyValue& store, ValueID stored);
     bool staysUnseenInHalf(const BodyValue& closure, ValueID captured);
@@ -1359,7 +1369,10 @@ private:
     bool isMentionedOnlyThrough(ValueID, uint32_t root, uint32_t mentionsOfRoot);
     bool descriptorAloneHoldsHalves(const BodyValue& call, const AccessorDefinedInScan&);
     void releaseHeldObjects();
+    bool wasShownInVariable(uint32_t root, uint32_t position) { return (m_uses[root] & isShownInVariable) && objectBeingMade(root).firstShownInVariable < position; }
     bool keepsVariableObjectsHidden(const BodyValue&);
+    bool mayShowVariableObjects(const BodyValue&);
+    void showVariableObjects();
     void noteEscapingVariableObjects();
     std::optional<uint32_t> findCall(ValueID site) const;
     void readBody();
@@ -1481,6 +1494,7 @@ private:
     bool callsParentConstructor(const BodyValue&) const;
     void noteParentCall(const BodyValue&, SummaryCall&);
     std::optional<uint32_t> findTargetWithoutParent(const BodyValue& test) const;
+    void letMissingParentArriveAtParentCalls();
     void takeResultsOfParent(const BodyBlock&);
     void takeThisAfterParent(const BodyBlock&);
     struct ResultHandedToBlock {
@@ -1514,6 +1528,7 @@ private:
     bool m_leavesFieldsEmptyForGood { false };
     bool hasFilledInFrontOfEveryLeaving(uint32_t root, PropertyKeyID);
     void giveUp(uint32_t root);
+    void noteBlockTookObject(uint32_t block, uint32_t root);
     void handToBlock(ValueID, uint32_t from, uint32_t block, uint32_t position, KindOfEdgeInScan);
     void takeObjectsHandedTo(const BodyBlock&);
     void carryFillsOver(uint32_t from, uint32_t to);
@@ -1524,10 +1539,11 @@ private:
     void readWhatNobodyAskedFor();
     void findLoops();
     bool mayLieInLoop(uint32_t block) const;
+    bool isEnteredFromBehind(uint32_t block) const { return mayLieInLoop(block) && m_blocksEnteredFromBehind.get(block); }
     PropertyKeyID keySpelledBy(const BodyValue&) const;
     PropertyKeyID keyOfSymbolMadeHere(ValueID written) const;
     void nameKeysOfMembers();
-    bool isStillAlone(uint32_t root, uint32_t position, uint32_t block) const;
+    bool isStillAlone(uint32_t root, uint32_t position, uint32_t block);
     std::optional<uint32_t> parameterTakingIncoming(const IncomingInScan&) const;
     void sortIncomingByParameter();
     void markParametersThatSinksNeed();
@@ -1862,6 +1878,7 @@ private:
     Vector<EdgeLeadingBackInScan> m_openLoops;
     Vector<uint32_t> m_innermostLoopHeads;
     mutable Vector<uint32_t> m_lowestTargetsBehind;
+    mutable BitVector m_blocksEnteredFromBehind;
     Vector<uint32_t> m_firstIncoming;
     Vector<uint32_t> m_incomingByParameter;
     Vector<bool> m_isNeeded;
@@ -2346,6 +2363,8 @@ void ScanOfBody::summarize(FunctionID id)
                 noteAppliedArguments();
             if (!m_storesOfPrototypes.isEmpty() || !m_heirsMadeByBuiltins.isEmpty())
                 followObjectsMadeToBePrototypes();
+            if (m_parentTestedForNull != noDefinition)
+                letMissingParentArriveAtParentCalls();
             resolveParameters();
             findExclusionsOfPrimitives();
             if (!m_definitionsByDescriptors.isEmpty())
@@ -3513,7 +3532,18 @@ ScanOfBody::KeyWrittenInScan ScanOfBody::keyWrittenAs(ValueID operand) const
 bool ScanOfBody::isMadeInBody(ValueID value) const
 {
     BodyValue made = value ? definitionOf(m_roots[value.index()]) : BodyValue();
-    return made && flowOf(made.opcode()) == ValueFlowEdgeClass::Allocates;
+    return made && flowOf(made.opcode()) == ValueFlowEdgeClass::Allocates && isOneObject(value, made.id());
+}
+
+bool ScanOfBody::isOneObject(ValueID first, ValueID second) const
+{
+    uint32_t root = m_roots[first.index()];
+    auto behindCasts = [&](ValueID value) {
+        while (value.index() != root && definitionOf(value.index()))
+            value = definitionOf(value.index()).operand(0);
+        return value;
+    };
+    return root == m_roots[second.index()] && (!(m_uses[root] & isRootOfLoopVariable) || behindCasts(first) == behindCasts(second));
 }
 
 bool ScanOfBody::storeWhatLiteralSpells(ValueID site, ListInScan subject, ValueID source)
@@ -3556,7 +3586,7 @@ bool ScanOfBody::storeWhatLiteralSpells(ValueID site, ListInScan subject, ValueI
         m_summary.accesses[access].isSpelledByCopy = true;
         addSink(SinkKindInScan::ValueOfAccess, value, access);
     }
-    return true;
+    return !(m_uses[root] & hasSecondName);
 }
 
 bool ScanOfBody::storeNamespaceExports(ValueID site, ListInScan subject, ValueID source)
@@ -3774,6 +3804,7 @@ void ScanOfBody::noteLiteralInParent(const BodyValue& operation)
 }
 
 static WrittenUnit unitWrittenInScan(const BodyValue&);
+static bool isAbsentFromObjectPrototypeInScan(const Program&, PropertyKeyID);
 
 bool ScanOfBody::staysUnseenInVariable(const BodyValue& store, ValueID stored)
 {
@@ -3834,7 +3865,35 @@ bool ScanOfBody::keepsVariableObjectsHidden(const BodyValue& value)
         object = value.as<Opcode::PropGet>().objectOperand();
     uint32_t root = object ? m_roots[object.index()] : 0;
     bool mayRunAccessor = object && (m_uses[root] & isLaidAccessorsUnderNames);
-    return object && !mayRunAccessor && (m_uses[root] & isFollowedWhileMade) && objectBeingMade(root).kind == ObjectBeingMadeKindInScan::OfOneLayout && !objectBeingMade(root).hasLeft && !objectBeingMade(root).isGivenUp;
+    return object && !mayRunAccessor && (m_uses[root] & isFollowedWhileMade) && objectBeingMade(root).kind == ObjectBeingMadeKindInScan::OfOneLayout
+        && (m_uses[root] & isShownInVariable ? m_firstLeft[root] == hasNotLeft : !objectBeingMade(root).hasLeft) && !objectBeingMade(root).isGivenUp;
+}
+
+bool ScanOfBody::mayShowVariableObjects(const BodyValue& value)
+{
+    if (value.opcode() == Opcode::Call)
+        return !objectBeingMade(m_roots[value.as<Opcode::Call>().argumentsOperands()[0].index()]).parts.isEmpty();
+    if (value.opcode() != Opcode::PropSet && value.opcode() != Opcode::PropGet)
+        return false;
+    uint32_t root = m_roots[value.objectOperand().index()];
+    bool passesObjectPrototype = isAbsentFromObjectPrototypeInScan(m_program, value.key()) || (isStoredOnPrototypeItself(value.key()) && (value.opcode() == Opcode::PropGet || value.as<Opcode::PropSet>().mode() == ECMAMode::Sloppy));
+    return (m_uses[root] & isShownInVariable) || !passesObjectPrototype || (m_blocks[root] != m_blockBeingRead && mayLieInLoop(m_blockBeingRead));
+}
+
+// The places where the objects leave first and last stay as they are: other rules go by them.
+void ScanOfBody::showVariableObjects()
+{
+    size_t numberShown = m_objectsUnseenInVariables.size();
+    while (numberShown && !(m_uses[m_roots[m_objectsUnseenInVariables[numberShown - 1].index()]] & isShownInVariable))
+        --numberShown;
+    for (ValueID object : m_objectsUnseenInVariables.subspan(numberShown)) {
+        uint32_t root = m_roots[object.index()];
+        SetForScope firstLeft(m_firstLeft[root], m_firstLeft[root]);
+        SetForScope lastLeft(m_lastLeft[root], m_lastLeft[root]);
+        noteLeaving(object);
+        m_uses[root] |= isShownInVariable;
+        objectBeingMade(root).firstShownInVariable = std::min(objectBeingMade(root).firstShownInVariable, m_position);
+    }
 }
 
 void ScanOfBody::noteEscapingVariableObjects()
@@ -4153,13 +4212,29 @@ ALWAYS_INLINE void ScanOfBody::readOperation(const BodyValue& value, uint32_t bl
     m_position = index;
     m_blocks[index] = block;
     m_wordOffsets.begin()[index] = static_cast<uint32_t>(value.words() - m_function->body.words().data());
-    if (!m_objectsUnseenInVariables.isEmpty() && !keepsVariableObjectsHidden(value)) [[unlikely]]
-        noteEscapingVariableObjects();
-    if (!m_objectsHeldByHalves.isEmpty() && !keepsVariableObjectsHidden(value)) [[unlikely]]
-        releaseHeldObjects();
+    if (!m_objectsUnseenInVariables.isEmpty()) [[unlikely]] {
+        if (!keepsVariableObjectsHidden(value))
+            noteEscapingVariableObjects();
+        else if (mayShowVariableObjects(value))
+            showVariableObjects();
+    }
+    if (!m_objectsHeldByHalves.isEmpty()) [[unlikely]] {
+        bool staysHidden = keepsVariableObjectsHidden(value);
+        bool isShown = staysHidden && opcode != Opcode::Call && mayShowVariableObjects(value);
+        for (const HeldObject& held : m_objectsHeldByHalves)
+            objectBeingMade(held.root).leftAmidDefinitions |= isShown;
+        if (!staysHidden || isShown)
+            releaseHeldObjects();
+    }
     ValueID passedThroughOperand = traits & Row::isPassThrough ? value.operand(0) : ValueID();
     uint32_t root = passedThroughOperand ? m_roots[passedThroughOperand.index()] : index;
     m_roots.begin()[index] = root;
+    if (!m_resultsOfParent.isEmpty() && !passedThroughOperand && opcode != Opcode::ToBoolean && opcode != Opcode::TypeTest) [[unlikely]] {
+        value.forEachOperand([&](ValueID operand, uint32_t) {
+            if (operand && m_resultsOfParent.contains(m_roots[operand.index()]))
+                noteLeaving(ValueID(m_thisBeingMade));
+        });
+    }
     if (passedThroughOperand && opcode == Opcode::FinishObject && (m_uses[root] & isFollowedWhileMade)) {
         meetFillsWhereConstructionEnds(root);
         ObjectBeingMadeInScan& finished = objectBeingMade(root);
@@ -4523,7 +4598,7 @@ ALWAYS_INLINE_INTO_OTHER_FILES void ScanOfBody::readAccess(const BodyValue& valu
     ListInScan subject = object ? listOf(object) : listOfNode(0);
     auto addAccessUnderKey = [&] {
         uint32_t added = addAccessUnder(kind, value.id(), subject, key, computedKey);
-        m_summary.accesses[added].keyIsNameThatLoopOverSubjectGave = kind == SummaryAccess::Kind::Read && !key && computedKey && object && isNameThatLoopOverGave(computedKey, object);
+        m_summary.accesses[added].keyIsNameThatLoopOverSubjectGave = kind == SummaryAccess::Kind::Read && !key && computedKey && object && isNameThatLoopOverGave(computedKey, object) && isOneObject(objectThatLoopGoesOver(computedKey), object);
         m_summary.accesses[added].emptyHolderOrKeyPrefix = beginningOfKey.bits();
         return added;
     };
@@ -4611,6 +4686,7 @@ ALWAYS_INLINE_INTO_OTHER_FILES void ScanOfBody::readAccess(const BodyValue& valu
             if (VariableID constant = stored && key == m_program.keyOf(BuiltinNames::value) ? constantReadAs(object) : VariableID())
                 flowInto(held, valuesLaidIntoDescriptorHeldBy(constant));
             m_stores.append(StoreInScan { value.id(), kind == SummaryAccess::Kind::Define, subject, held, key, m_roots[object.index()], block });
+            m_stores.last().isIntoObjectMadeInBody = isMadeInBody(object);
             m_stores.last().storesSurelyIndex = stored && key == m_program.keyOf(BuiltinNames::length) && isSurelyIndex(stored);
             if (BodyValue written = m_stores.last().storesSurelyIndex ? definitionBehindCasts(stored) : BodyValue())
                 m_stores.last().storesZero = written.opcode() == Opcode::Integer && !written.as<Opcode::Integer>().integer();
@@ -4628,6 +4704,8 @@ ALWAYS_INLINE_INTO_OTHER_FILES void ScanOfBody::readAccess(const BodyValue& valu
                 m_summary.accesses[access].isCopySpelledByLoop = true;
                 addChange(SummaryChange::Kind::CopiesInto, value.id(), subject, { }, listOf(source));
                 m_summary.changes.last().isSpelledByLoop = true;
+                if (!isOneObject(objectThatLoopGoesOver(computedKey), source))
+                    addSink(SinkKindInScan::ValueOfAccess, held, addAccessUnderKey());
             }
         }
         return;
@@ -4845,14 +4923,20 @@ void ScanOfBody::readDefineMethod(const BodyValue& value)
     addSink(SinkKindInScan::ValueOfMember, function ? listOf(function) : ListInScan(), place);
 }
 
-bool ScanOfBody::isNameThatLoopOverGave(ValueID key, ValueID object) const
+ValueID ScanOfBody::objectThatLoopGoesOver(ValueID key) const
 {
     BodyValue given = definitionBehindCasts(key);
     if (!given || given.opcode() != Opcode::ResultAt || given.as<Opcode::ResultAt>().index() != static_cast<uint32_t>(ForInStepResult::Key))
-        return false;
+        return { };
     ValueID producer = given.as<Opcode::ResultAt>().resultsOperand();
     BodyValue step = producer ? definitionOf(producer.index()) : BodyValue();
-    return step && step.opcode() == Opcode::ForInStep && m_roots[step.as<Opcode::ForInStep>().objectOperand().index()] == m_roots[object.index()];
+    return step && step.opcode() == Opcode::ForInStep ? step.as<Opcode::ForInStep>().objectOperand() : ValueID();
+}
+
+bool ScanOfBody::isNameThatLoopOverGave(ValueID key, ValueID object) const
+{
+    ValueID listed = objectThatLoopGoesOver(key);
+    return listed && m_roots[listed.index()] == m_roots[object.index()];
 }
 
 bool ScanOfBody::standsRightBehindCallThatGives(const BodyValue& value, ValueID operand) const
@@ -4879,9 +4963,10 @@ void ScanOfBody::readOperand(const BodyValue& value, ValueID operand, uint32_t o
     if (isGivenNullAbove)
         m_uses[m_roots[operand.index()]] |= hasNullAboveByItsOwnText;
     else if (!isPassedThrough) {
-        if (staysUnseenInVariable(value, operand)) [[unlikely]]
+        if (staysUnseenInVariable(value, operand)) [[unlikely]] {
             m_objectsUnseenInVariables.append(operand);
-        else if (staysUnseenInHalf(value, operand)) [[unlikely]]
+            m_uses[m_roots[operand.index()]] |= hasSecondName;
+        } else if (staysUnseenInHalf(value, operand)) [[unlikely]]
             m_objectsHeldByHalves.append(HeldObject { value.id().index(), m_roots[operand.index()] });
         else
             noteLeaving(operand, value.opcode() == Opcode::InstanceOf && !operandIndex && waitsForTest(operand) ? WayOfLeavingInScan::IsTested : WayOfLeavingInScan::IsSeenFromOutside);
@@ -5064,7 +5149,7 @@ void ScanOfBody::convertToPrimitive(ValueID site, ListInScan list)
 void ScanOfBody::convertOperandOfEquality(const BodyValue& value, uint32_t operandIndex, ListInScan list)
 {
     ListInScan other = listOf(value.operand(1 - operandIndex));
-    if (isAlwaysPrimitive(list) || list == other)
+    if (isAlwaysPrimitive(list) || (list == other && m_roots[value.operand(0).index()] == m_roots[value.operand(1).index()]))
         return;
     uint32_t index = static_cast<uint32_t>(m_equalities.size());
     m_equalities.append(EqualityInScan { value.id(), list, other });
@@ -5603,14 +5688,30 @@ std::optional<uint32_t> ScanOfBody::findTargetWithoutParent(const BodyValue& tes
     return target;
 }
 
+void ScanOfBody::letMissingParentArriveAtParentCalls()
+{
+    ListInScan captured = listOf(ValueID(m_parentTestedForNull));
+    for (size_t index = m_sinks.size(); index--;) {
+        SinkInScan sink = m_sinks[index];
+        if (sink.kind != SinkKindInScan::ReceiverOfCall || !m_summary.calls[sink.target].continuesConstruction || sink.value == captured)
+            continue;
+        uint32_t receiver = newJoin();
+        flowInto(sink.value, receiver);
+        addSink(SinkKindInScan::Edge, captured, receiver, TypeTable::nullish);
+        m_sinks[index].value = listOfNode(receiver);
+    }
+}
+
 void ScanOfBody::takeResultsOfParent(const BodyBlock& block)
 {
     uint32_t number = block.id().index();
     if (m_numberOfEdgesInto[number] != 1)
         return;
     for (const ResultHandedToBlock& handed : m_resultsOfParentHanded) {
-        if (handed.block == number && handed.position < block.numberOfParameters())
-            m_resultsOfParent.append(block.parameter(handed.position).index());
+        if (handed.block != number || handed.position >= block.numberOfParameters())
+            continue;
+        m_resultsOfParent.append(block.parameter(handed.position).index());
+        noteBlockTookObject(number, m_thisBeingMade);
     }
 }
 
@@ -5626,11 +5727,15 @@ void ScanOfBody::takeThisAfterParent(const BodyBlock& block)
         };
         size_t numberOfResults = std::ranges::count_if(m_resultsOfParentHanded, isResultHandedHere);
         size_t numberOfObjects = std::ranges::count_if(m_objectsHandedToBlocks, isThisHandedHere);
-        if (!numberOfResults || !numberOfObjects || numberOfResults + numberOfObjects != m_numberOfEdgesInto[number])
+        if (!numberOfResults || m_numberOfEdgesInto[number] == 1)
             continue;
+        if (!numberOfObjects || numberOfResults + numberOfObjects != m_numberOfEdgesInto[number]) {
+            noteLeaving(ValueID(m_thisBeingMade));
+            continue;
+        }
         m_objectsHandedToBlocks.removeAllMatching(isThisHandedHere);
         m_roots[block.parameter(position).index()] = m_thisBeingMade;
-        m_blocksThatTookObjects.append(BlockThatTookObjectInScan { number, m_thisBeingMade });
+        noteBlockTookObject(number, m_thisBeingMade);
         m_summary.otherNamesOfObjectsBeingMade.append(OtherNameOfObjectBeingMade { block.parameter(position), ValueID(m_thisBeingMade) });
     }
 }
@@ -5867,14 +5972,25 @@ void ScanOfBody::handToBlock(ValueID value, uint32_t from, uint32_t block, uint3
 {
     noteUseByBodyOfModule(value);
     uint32_t root = m_roots[value.index()];
-    if (!m_resultsOfParent.isEmpty() && block > from && kind == KindOfEdgeInScan::Plain && m_resultsOfParent.contains(root)) [[unlikely]]
-        m_resultsOfParentHanded.append({ block, position });
+    if (!m_resultsOfParent.isEmpty() && m_resultsOfParent.contains(root)) [[unlikely]] {
+        if (block > from && kind == KindOfEdgeInScan::Plain)
+            m_resultsOfParentHanded.append({ block, position });
+        else
+            noteLeaving(ValueID(m_thisBeingMade));
+    }
     if (!(m_uses[root] & isFollowedWhileMade) || block <= from || kind == KindOfEdgeInScan::ToHandler) {
         m_uses[root] |= isAccessedBesideNamedStores;
         noteLeaving(value);
         return;
     }
     m_objectsHandedToBlocks.append(ObjectHandedToBlockInScan { block, position, root, m_position, m_fills });
+}
+
+void ScanOfBody::noteBlockTookObject(uint32_t block, uint32_t root)
+{
+    m_blocksThatTookObjects.append(BlockThatTookObjectInScan { block, root });
+    if (isEnteredFromBehind(block))
+        m_uses[root] |= isRootOfLoopVariable;
 }
 
 void ScanOfBody::takeObjectsHandedTo(const BodyBlock& block)
@@ -5892,7 +6008,7 @@ void ScanOfBody::takeObjectsHandedTo(const BodyBlock& block)
         bool hasParameter = handed.position < block.numberOfParameters();
         if (hasParameter && m_numberOfEdgesInto[number] == 1) {
             m_roots[block.parameter(handed.position).index()] = handed.root;
-            m_blocksThatTookObjects.append(BlockThatTookObjectInScan { number, handed.root });
+            noteBlockTookObject(number, handed.root);
             m_summary.otherNamesOfObjectsBeingMade.append(OtherNameOfObjectBeingMade { block.parameter(handed.position), ValueID(handed.root) });
             continue;
         }
@@ -6000,6 +6116,12 @@ void ScanOfBody::listFieldsLeftEmptyByObjectsOfOneLayout()
 void ScanOfBody::listConstructions()
 {
     m_placesOfObjectsOfOneLayout.shrink(0);
+    if (!m_resultsOfParent.isEmpty() && !m_someBlockReturns)
+        objectBeingMade(m_thisBeingMade).filled.shrink(0);
+    for (ObjectBeingMadeInScan& object : m_objectsBeingMade) {
+        if (object.leftAmidDefinitions && !m_someBlockReturns)
+            object.filled.shrink(0);
+    }
     for (const ObjectBeingMadeInScan& object : m_objectsBeingMade) {
         if (object.kind == ObjectBeingMadeKindInScan::OfOneLayout) {
             listDefinitionsBehindAllocation(object);
@@ -6343,6 +6465,8 @@ ALWAYS_INLINE void ScanOfBody::readCallByValue(const BodyValue& value, SummaryCa
         call.receiver = 0;
         addSink(SinkKindInScan::ReceiverOfCall, listOf(receiver), callIndex);
     }
+    if (callsParent && !isOneObject(value.variadicOperands()[0], ValueID(m_thisBeingMade)) && resultNode(0))
+        addEdge(0, resultNode(0));
     if (newTarget) {
         noteLeaving(newTarget);
         call.newTarget = 0;
@@ -6654,12 +6778,16 @@ void ScanOfBody::readChangesMadeByBuiltin(const BodyValue& value, const SummaryC
             forEachPair([&](ListInScan subject, std::optional<ListInScan> descriptor) {
                 bool isOneArgument = change.kind == BuiltinPropertyActionKind::TakesDescriptorMap && descriptor && change.other->kind() == BuiltinOperand::Kind::Argument && !call.passesList;
                 ValueID map = isOneArgument ? arguments[change.other->argumentIndex()] : ValueID();
-                bool mapWaitsForItsJudgment = map && m_firstLeft[m_roots[map.index()]] >= site.index();
+                auto isOnlyRead = [&](ValueID argument) {
+                    uint32_t root = m_roots[argument.index()];
+                    return m_firstLeft[root] >= site.index() && (!arguments[0] || m_roots[arguments[0].index()] != root);
+                };
+                bool mapWaitsForItsJudgment = map && isOnlyRead(map);
                 if (mapWaitsForItsJudgment)
                     m_definitionsByMaps.append(DefinitionByMapInScan { static_cast<uint32_t>(m_summary.changes.size()), static_cast<uint32_t>(m_summary.accesses.size()), m_roots[map.index()], site.index(), *descriptor });
                 bool isOneDescriptor = change.kind == BuiltinPropertyActionKind::TakesDescriptor && descriptor && change.other->kind() == BuiltinOperand::Kind::Argument && !call.passesList;
                 ValueID written = isOneDescriptor ? arguments[change.other->argumentIndex()] : ValueID();
-                bool hasNotLeft = written && m_firstLeft[m_roots[written.index()]] >= site.index();
+                bool hasNotLeft = written && isOnlyRead(written);
                 bool waitsForItsJudgment = hasNotLeft && keyWritten.isWritten;
                 bool isOneSource = change.kind == BuiltinPropertyActionKind::DefinesFrom && descriptor && change.other->kind() == BuiltinOperand::Kind::Argument && !call.passesList && arguments.size() == 3 && arguments[1];
                 ValueID source = isOneSource ? arguments[change.other->argumentIndex()] : ValueID();
@@ -6671,12 +6799,18 @@ void ScanOfBody::readChangesMadeByBuiltin(const BodyValue& value, const SummaryC
                     m_definitionsByDescriptors.append(DefinitionByDescriptorInScan { static_cast<uint32_t>(m_summary.changes.size()), m_roots[written.index()], site.index(), waitsForItsJudgment, *descriptor });
                 defineByDescriptor(site, subject, keyWritten.key, descriptor, keyWritten.isWritten && !keyWritten.key, change.laysNewValue);
                 m_summary.changes.last().fillsObjectBeingMade = !m_accessorsDefined.isEmpty() && m_accessorsDefined.last().site == site;
+                if (uint32_t root = written && arguments[0] ? m_roots[arguments[0].index()] : 0; (m_uses[root] & isFollowedWhileMade) && objectBeingMade(root).leftAmidDefinitions && !m_summary.changes.last().fillsObjectBeingMade)
+                    objectBeingMade(root).filled.shrink(0);
                 if (VariableID constant = written && keyWritten.key ? constantReadAs(written) : VariableID())
                     m_summary.changes.last().valueLaidThroughConstant = valuesLaidIntoDescriptorHeldBy(constant);
                 if (hasNotLeft && keyWritten.key)
                     m_definitionsByDescriptors.last().access = static_cast<uint32_t>(m_summary.accesses.size()) - 1;
                 if (descriptor && !waitsForItsJudgment && !mapWaitsForItsJudgment && !isSourceUndecided)
                     escape(*descriptor);
+                else if (ValueID read = map ? map : written ? written : source; read && wasShownInVariable(m_roots[read.index()], site.index())) {
+                    escape(*descriptor);
+                    escape(subject);
+                }
                 bool keyIsOneArgument = written && !keyWritten.isWritten && change.key && change.key->kind() == BuiltinOperand::Kind::Argument && change.key->argumentIndex() < arguments.size();
                 ValueID keyOfDefinition = keyIsOneArgument ? arguments[change.key->argumentIndex()] : ValueID();
                 if (ValueID described = keyOfDefinition ? objectDescribedBy(written, keyOfDefinition) : map ? objectDescribedBy(map, { }) : ValueID())
@@ -6943,6 +7077,11 @@ bool ScanOfBody::isStoredOnPrototypeItself(PropertyKeyID key) const
     return Typed::isStoredOnPrototypeItself(m_program, key);
 }
 
+static bool mayBeDroppedInScan(const Program& program, PropertyKeyID key, ECMAMode mode)
+{
+    return mode == ECMAMode::Sloppy && isOnObjectPrototype(program.nameClassOf(key));
+}
+
 void ScanOfBody::listStoresBeforeInstances()
 {
     const Body& body = m_function->body;
@@ -7065,7 +7204,8 @@ void ScanOfBody::listStoresBeforeInstances()
             });
             if (constructor->hasParent || entersAccessor || m_program.isIndexLike(store.key()) || !isStoredOnPrototypeItself(store.key()))
                 return false;
-            note(constructor->closure, value.id(), store.key(), functionMadeThroughCasts(stored), Kind::MethodBeforeInstances);
+            if (!mayBeDroppedInScan(m_program, store.key(), store.mode()))
+                note(constructor->closure, value.id(), store.key(), functionMadeThroughCasts(stored), Kind::MethodBeforeInstances);
             return true;
         }
         default:
@@ -7193,7 +7333,7 @@ void ScanOfBody::listStoresBehindMember(const StoreOfPrototypeInScan& candidate,
     if (values.isEmpty() || values.last().id() != site || values.last().opcode() != Opcode::PropSet)
         return;
     MemberPath path = memberPathOf(values.last().as<Opcode::PropSet>().objectOperand());
-    if (path.keys.isEmpty() || (!path.variable && path.root == noDefinition))
+    if (path.keys.isEmpty() || (!path.variable && (path.root == noDefinition || m_uses[path.root] & isRootOfLoopVariable)))
         return;
     PropertyKeyID key = path.keys[0];
     if (m_program.isIndexLike(key) || m_program.nameClassOf(key) == NameClass::Proto || !isStoredOnPrototypeItself(key))
@@ -7224,6 +7364,13 @@ void ScanOfBody::listStoresBehindMember(const StoreOfPrototypeInScan& candidate,
     MemberPath holder;
     while (placeOfStore--) {
         const BodyValue& value = values[placeOfStore];
+        if (passThroughChecks.contains(value.opcode()) && !path.isSame(memberPathOf(value.id()), path.keys.size())) {
+            VariableID checked = value.opcode() == Opcode::CheckInitialized ? variableReadThroughCasts(value.id()) : VariableID();
+            if (!checked)
+                return;
+            note(value.id(), { }, m_id, Kind::FindsPlainProperty);
+            laid.last().variable = checked;
+        }
         if (makesValueInScan.contains(value.opcode()) || inputPassThroughOpcodes.contains(value.opcode()))
             continue;
         if (value.opcode() == Opcode::PropGet) {
@@ -7244,7 +7391,7 @@ void ScanOfBody::listStoresBehindMember(const StoreOfPrototypeInScan& candidate,
             return;
         auto store = value.as<Opcode::PropSet>();
         holder = memberPathOf(store.objectOperand());
-        if (store.key() != key || !path.isSame(holder, 1) || !store.valueOperand())
+        if (store.key() != key || !path.isSame(holder, 1) || !store.valueOperand() || mayBeDroppedInScan(m_program, key, store.mode()))
             return;
         stored = store.valueOperand();
         noteAccess(value.id(), store.objectOperand(), key);
@@ -7440,6 +7587,7 @@ void ScanOfBody::noteStoreOnPrototype(const BodyValue& store, ValueID function)
     if (!method)
         method = functionDeclaredThroughCasts(written.valueOperand());
     m_summary.storesOnPrototypes.append(SummaryStoreOnPrototype { store.id(), m_position, variableReadThroughCasts(function), functionMadeThroughCasts(function), method, written.key() });
+    m_summary.storesOnPrototypes.last().mayBeDropped = mayBeDroppedInScan(m_program, written.key(), written.mode());
     m_blocksOfStoresOnPrototypes.append(m_blockBeingRead);
 }
 
@@ -7594,8 +7742,10 @@ ALWAYS_INLINE const uint32_t* ScanOfBody::readTerminator(const BodyTerminator& t
         };
         static_assert(everyOperandUseIsInExactlyOneOf({ OperandUse::Inspects, OperandUse::Returns, OperandUse::Retains, usesThatFlowNowhereFromTerminator }));
         OperandUses uses = operandUsesOf(kind, operandIndex);
-        if (uses != OperandUses { OperandUse::Inspects })
+        if (uses != OperandUses { OperandUse::Inspects }) {
             noteLeaving(operand, kind == TerminatorKind::Return && !m_function->isCoroutine() ? WayOfLeavingInScan::IsReturned : WayOfLeavingInScan::IsSeenFromOutside);
+            m_uses[m_roots[operand.index()]] |= leavesAtEndOfBlock;
+        }
         if (uses.contains(OperandUse::Returns))
             returnValue(operand, block);
         if (uses.contains(OperandUse::Retains)) {
@@ -8067,10 +8217,13 @@ bool ScanOfBody::mayLieInLoop(uint32_t block) const
 {
     if (m_lowestTargetsBehind.isEmpty()) {
         m_lowestTargetsBehind.fill(noLoop, m_function->body.numberOfBlocks());
+        m_blocksEnteredFromBehind.clearAll();
         m_function->body.forEachBlock([&](BodyBlock from) {
             uint32_t& lowest = m_lowestTargetsBehind[from.id().index()];
             from.forEachOutgoingEdge([&](BodyTarget target, bool) {
                 lowest = std::min(lowest, target.block().index());
+                if (target.block().index() <= from.id().index())
+                    m_blocksEnteredFromBehind.set(target.block().index());
             });
         });
         for (size_t number = m_lowestTargetsBehind.size() - 1; number--;)
@@ -8129,9 +8282,9 @@ void ScanOfBody::nameKeysOfMembers()
     }
 }
 
-bool ScanOfBody::isStillAlone(uint32_t root, uint32_t position, uint32_t block) const
+bool ScanOfBody::isStillAlone(uint32_t root, uint32_t position, uint32_t block)
 {
-    if (!(m_uses[root] & isUnderConstruction) || position >= m_firstLeft[root])
+    if (!(m_uses[root] & isUnderConstruction) || position >= m_firstLeft[root] || wasShownInVariable(root, position + 1))
         return false;
     if (m_firstLeft[root] == hasNotLeft || m_innermostLoopHeads.isEmpty())
         return true;
@@ -8433,7 +8586,11 @@ uint32_t ScanOfBody::addExclusionOfObjectTest(const BodyValue& test, uint32_t ab
     if (!subject || !tested || holdsOnlyPrimitives(tested))
         return above;
     uint16_t excluded = Primitive::All & ~m_program.at(tested).primitives;
-    return excluded ? addExclusion(valueViewedAs(subject), excluded, above, true) : above;
+    if (!excluded)
+        return above;
+    ValueID viewed = valueViewedAs(subject);
+    bool mayBeOtherValue = viewed.index() == m_thisBeingMade && ((m_uses[m_thisBeingMade] & isRootOfLoopVariable) || !m_resultsOfParent.isEmpty());
+    return mayBeOtherValue ? above : addExclusion(viewed, excluded, above, true);
 }
 
 static Range integersThatRelationLeaves(Opcode relation, bool holds, int64_t constant)
@@ -9012,7 +9169,12 @@ void ScanOfBody::followObjectsMadeToBePrototypes()
         m_stores[candidate.store].storesObjectMadeForIt = !laysAccessors || everyAccessorHalfIsWritten(root);
         uint32_t standsForObject = addAccessUnder(SummaryAccess::Kind::Read, ValueID(root), m_stores[candidate.store].base, m_stores[candidate.store].key, ValueID());
         m_summary.accesses[standsForObject].standsForObjectMadeAtSite = true;
+        m_summary.accesses[standsForObject].objectTakesStoresApartFromSubject = std::ranges::any_of(storesInto(root), [&](uint32_t store) {
+            return !m_stores[store].isDefinition && (m_stores[store].block != m_stores[candidate.store].block || m_stores[store].site.index() < position);
+        });
         ListInScan known = listOfNode(resultOfRead(standsForObject));
+        if (m_uses[root] & leavesAtEndOfBlock)
+            addEdge(0, m_atoms[known.first]);
         for (StoreInScan& store : m_stores) {
             if (store.root != root)
                 continue;
@@ -9137,7 +9299,7 @@ std::optional<AccessorDefinedInScan> ScanOfBody::findKnownAccessorDefinition(con
 
     uint32_t descriptor = m_roots[arguments[2].index()];
     BodyValue literal = definitionOf(descriptor);
-    if (!literal || literal.opcode() != Opcode::NewObject || !holdsOnlyWhatItsBodyLaysInScan(m_program, literal) || m_blocks[descriptor] != m_blockBeingRead || (m_uses[descriptor] & isAccessedBesideNamedStores) || m_firstLeft[descriptor] < call.id().index())
+    if (!literal || literal.opcode() != Opcode::NewObject || !holdsOnlyWhatItsBodyLaysInScan(m_program, literal) || m_blocks[descriptor] != m_blockBeingRead || (m_uses[descriptor] & isAccessedBesideNamedStores) || m_firstLeft[descriptor] < call.id().index() || wasShownInVariable(descriptor, call.id().index()))
         return std::nullopt;
     PropertyKeyID get = m_program.keyOf(BuiltinNames::get);
     PropertyKeyID set = m_program.keyOf(BuiltinNames::set);
@@ -9244,6 +9406,10 @@ void ScanOfBody::noteAccessorDefined(const AccessorDefinedInScan& defined)
     });
     if (!isUnseenInVariable)
         m_objectsUnseenInVariables.append(ValueID(defined.root));
+    if (objectBeingMade(defined.root).kind != ObjectBeingMadeKindInScan::OfOneLayout && countMentions(defined.site)) {
+        noteLeaving(ValueID(defined.root));
+        objectBeingMade(defined.root).leftAmidDefinitions = true;
+    }
 }
 
 void ScanOfBody::layDescriptorsInSight()
@@ -9359,10 +9525,10 @@ void ScanOfBody::layDescriptorsInSight()
                 m_summary.accesses[definition.access].laysTextNumberOrBooleanThatIsWritten = isTextNumberOrBoolean;
         }
         bool valueIsInSight = definition.access != DefinitionByDescriptorInScan::noDefinitionUnderName && !isAccessor && std::ranges::count(held, valueKey, &Held::key) == 1 && isEnumerable && isConfigurable && isWritable
-            && m_firstLeft[root] == definition.position && m_lastLeft[root] == definition.position;
+            && leavesOnlyAt(root, definition.position);
         bool definitionBringsValue = valueIsInSight;
         bool leavesAccessorToLink = isAccessor && !isRefused && definition.access != DefinitionByDescriptorInScan::noDefinitionUnderName && m_summary.changes[definition.change].key && isEnumerable && isConfigurable
-            && m_firstLeft[root] == definition.position && m_lastLeft[root] == definition.position && std::ranges::all_of(held, [&](const Held& member) {
+            && leavesOnlyAt(root, definition.position) && std::ranges::all_of(held, [&](const Held& member) {
                    return (member.key != get && member.key != set) || canDeferAccessorHalfToLink(member.list);
                });
         m_summary.changes[definition.change].accessorEscapesOnlyThroughLink = leavesAccessorToLink;
@@ -9374,7 +9540,8 @@ void ScanOfBody::layDescriptorsInSight()
                 for (SinkInScan& sink : m_sinks) {
                     if (sink.kind != SinkKindInScan::Edge || sink.target != member.field || sink.value.first != member.list.first || sink.value.count != member.list.count)
                         continue;
-                    sink.value.count = 0;
+                    if (!(m_uses[root] & hasSecondName))
+                        sink.value.count = 0;
                     break;
                 }
                 if (definitionBringsValue)
@@ -9501,7 +9668,7 @@ void ScanOfBody::removeWrittenAccessor(uint32_t access)
 
 void ScanOfBody::nameAccessorWrittenInDescriptor(uint32_t access, uint32_t root, uint32_t position, uint32_t changeOfEntryInMap, uint32_t placeWhereMapTakesEntry)
 {
-    bool hasLeftIntoMapAlone = changeOfEntryInMap != changeOfNoMap && m_firstLeft[root] == placeWhereMapTakesEntry && m_lastLeft[root] == placeWhereMapTakesEntry;
+    bool hasLeftIntoMapAlone = changeOfEntryInMap != changeOfNoMap && leavesOnlyAt(root, placeWhereMapTakesEntry) && !(m_uses[root] & hasSecondName);
     if (changeOfEntryInMap != changeOfNoMap && !hasLeftIntoMapAlone)
         return;
     BodyValue made = definitionOf(root);
@@ -9906,6 +10073,7 @@ void ScanOfBody::nameKeysOfDefinitionsByMaps()
         eachKeyIsNamedOnceOnEveryWay &= std::ranges::adjacent_find(keysNamedInMap) == keysNamedInMap.end();
         bool isFirst = true;
         bool eachEntryLaysAccessorAsWritten = true;
+        bool someEntryMayRunCode = false;
         uint32_t valueWhereNoneIsInSight = m_summary.accesses[definition.access].value;
         auto nameKey = [&](PropertyKeyID key, ValueID descriptor, uint32_t placeWhereMapTakesEntry, ValueID computedKey = { }) {
             uint32_t keyNode = computedKey ? oneNodeFor(listOf(computedKey)) : noSummaryNode;
@@ -9938,9 +10106,13 @@ void ScanOfBody::nameKeysOfDefinitionsByMaps()
             access.descriptorFromElsewhere = noSummaryNode;
             isFirst = false;
             eachEntryLaysAccessorAsWritten &= key && descriptor;
+            someEntryMayRunCode |= !descriptor;
             if (!descriptor)
                 return;
-            nameAccessorWrittenInDescriptor(placeOfAccess, m_roots[descriptor.index()], definition.position, placeOfChange, placeWhereMapTakesEntry);
+            uint32_t entry = m_roots[descriptor.index()];
+            nameAccessorWrittenInDescriptor(placeOfAccess, entry, definition.position, placeOfChange, placeWhereMapTakesEntry);
+            bool isConstant = definitionOf(entry) && definitionOf(entry).opcode() == Opcode::Data && m_blocks[entry] == m_blocks[root] && leavesOnlyAt(entry, placeWhereMapTakesEntry) && !(m_uses[entry] & (isAccessedBesideNamedStores | hasSecondName));
+            someEntryMayRunCode |= !isConstant && !m_summary.changes[placeOfChange].isEntryWrittenInMap;
             m_summary.changes[placeOfChange].laysAccessorAsWritten = m_summary.accesses[placeOfAccess].laysAccessorAsWritten;
             if (!eachKeyIsNamedOnceOnEveryWay && m_summary.changes[placeOfChange].descriptorIsInSight) {
                 SummaryChange& read = m_summary.changes[placeOfChange];
@@ -9982,9 +10154,11 @@ void ScanOfBody::nameKeysOfDefinitionsByMaps()
         }
         if (!eachEntryLaysAccessorAsWritten) {
             escapeBehindSinks(definition.map);
+            if (someEntryMayRunCode && (m_uses[root] & hasSecondName))
+                addEdge(m_summary.changes[definition.change].subject, 0);
             continue;
         }
-        if (made.opcode() == Opcode::NewObject || m_firstLeft[root] != definition.position || m_lastLeft[root] != definition.position)
+        if (made.opcode() == Opcode::NewObject || !leavesOnlyAt(root, definition.position))
             continue;
         for (uint32_t index : storesInto(root)) {
             if (m_stores[index].site.index() < definition.position)
@@ -10143,7 +10317,7 @@ void ScanOfBody::applyStore(const StoreInScan& store)
     access.storesConstructedObject = store.storesConstructedObject;
     access.storesSurelyIndex = store.storesSurelyIndex;
     access.storesZero = store.storesZero;
-    access.subjectIsMadeInBody = isMadeInBody(ValueID(store.root));
+    access.subjectIsMadeInBody = store.isIntoObjectMadeInBody;
     access.subject = oneNodeFor(store.base);
     access.key = store.key;
     access.value = oneNodeFor(store.value);

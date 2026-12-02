@@ -642,6 +642,23 @@ static Reference elementInRecordOfLiteral(Walker& walker, Reference list, uint32
     return code.isConstant(element) ? Reference::constant(element) : Reference::value(element);
 }
 
+std::optional<Vector<Reference, 4>> stepsLeftOfPattern(Walker& walker, const BodyIndex& index, const Walker::IndexedIteration& iteration, uint32_t stepsTaken, Reference hole)
+{
+    Vector<Reference, 4> left;
+    if (iteration.hasPrecomputedSteps) {
+        if (iteration.restList)
+            return std::nullopt;
+        for (size_t step = stepsTaken; step < iteration.precomputedSteps.size(); ++step)
+            left.append(iteration.precomputedSteps[step]);
+        return left;
+    }
+    for (uint32_t position = stepsTaken; position < lengthOfLiteralInIteration(index, iteration.literal); ++position) {
+        StepOfListLiteral step = stepAtPlaceOfLiteral(index, iteration.literal, position);
+        left.append(step.element ? elementInRecordOfLiteral(walker, iteration.list, position) : hole);
+    }
+    return left;
+}
+
 static constexpr OpcodeSet appendsToLiteralsInIteration = appendsToListsInIteration | OpcodeSet { Opcode::AppendSpread };
 static_assert(!OperandIndex::AppendElement::array && !OperandIndex::AppendHole::array && !OperandIndex::AppendSpread::array);
 
@@ -4951,6 +4968,11 @@ static Vector<ClassSteppedUnseen, 2> findCollectionsWhoseIteratorIsSpread(Walker
     return tables;
 }
 
+static bool isCopiedAt(const Walker& walker, const Walker::CopiedCollection& copied, ValueID call)
+{
+    return copied.call == call && copied.inlineFrame == walker.inlineFrameAtWork() && copied.function == walker.currentFunction();
+}
+
 static bool takeCollectionCopiedByArrayFrom(Walker& walker, const BodyValue& read, ValueID callID)
 {
     const BodyIndex& index = walker.currentBodyIndex();
@@ -4966,12 +4988,17 @@ static bool takeCollectionCopiedByArrayFrom(Walker& walker, const BodyValue& rea
     Reference receiver = walker.referenceOf(read.objectOperand());
     bool isAsMadeForGood = false;
     Vector<ClassSteppedUnseen, 2> tables = findCollectionsWhoseIteratorIsSpread(walker, read, call, receiver, isAsMadeForGood);
+    tables.removeAllMatching([&](const ClassSteppedUnseen& tested) {
+        return tested.contents == ContentsStepped::Map && std::ranges::any_of(walker.copiedCollections(), [&](const Walker::CopiedCollection& copied) {
+            return isCopiedAt(walker, copied, callID) && copied.contents == tested.contents && copied.kind != tested.kind;
+        });
+    });
     if (tables.isEmpty())
         return false;
 
     walker.count(StatisticID::IteratorAllocationsElidedInSpreads);
     for (const ClassSteppedUnseen& tested : tables)
-        walker.addCopiedCollection({ walker.inlineFrameAtWork(), callID, tested.builtinClass, tested.contents, tested.kind });
+        walker.addCopiedCollection({ walker.inlineFrameAtWork(), walker.currentFunction(), callID, tested.builtinClass, tested.contents, tested.kind });
     BuilderOfIteration builder(walker, walker.originOf(call), IteratorKind::Sync, WordingOfIteration::Spread);
     if (isAsMadeForGood) {
         holdLinksWordAgainstObjectAsMade(walker, receiver, walker.originOf(call));
@@ -5018,7 +5045,7 @@ static bool replaceSpreadWithCopiedCollection(Walker& walker, const BodyValue& s
     ValueID call = index.stripCasts(spread.as<Opcode::AppendSpread>().iterableOperand());
     Vector<ClassSteppedUnseen, 2> collections;
     for (const Walker::CopiedCollection& copied : walker.copiedCollections()) {
-        if (copied.call != call || copied.inlineFrame != walker.inlineFrameAtWork())
+        if (!isCopiedAt(walker, copied, call))
             continue;
         ClassSteppedUnseen stepped { copied.builtinClass };
         stepped.contents = copied.contents;
