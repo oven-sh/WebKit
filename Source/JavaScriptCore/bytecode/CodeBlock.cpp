@@ -878,12 +878,12 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
         }
 
         case op_save_generator_locals: {
-            m_bytecodeCost += instruction->as<OpSaveGeneratorLocals>().m_numberOfSlots * (opcodeLengths[op_put_to_scope] + 1) - (opcodeLengths[op_save_generator_locals] + 1);
+            bytecodeCost += instruction->as<OpSaveGeneratorLocals>().m_numberOfSlots * (opcodeLengths[op_put_to_scope] + 1) - (opcodeLengths[op_save_generator_locals] + 1);
             break;
         }
 
         case op_restore_generator_locals: {
-            m_bytecodeCost += bitVector(instruction->as<OpRestoreGeneratorLocals>().m_liveLocals).bitCount() * (opcodeLengths[op_get_from_scope] + 1) - (opcodeLengths[op_restore_generator_locals] + 1);
+            bytecodeCost += bitVector(instruction->as<OpRestoreGeneratorLocals>().m_liveLocals).bitCount() * (opcodeLengths[op_get_from_scope] + 1) - (opcodeLengths[op_restore_generator_locals] + 1);
             break;
         }
 
