@@ -49,12 +49,7 @@ void StubAssembler::callLeafInFrame(Entry entry)
     else
         recordClobbers(registersClobberedByOperations());
 #if CPU(X86_64)
-#if OS(WINDOWS)
-    constexpr bool framePointerLeadsToFrameRecord = false;
-#else
-    const bool framePointerLeadsToFrameRecord = !mayJumpToCLibrary(entry);
-#endif
-    if (!framePointerLeadsToFrameRecord) {
+    if (mayJumpToCLibrary(entry)) {
         loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), leafFunctionGPR);
         storePtr(GPRInfo::callFrameRegister, Address(leafFunctionGPR, VM::offsetOfTopCallFrame()));
     }

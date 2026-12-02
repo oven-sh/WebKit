@@ -179,8 +179,6 @@ public:
 
     struct UnprocessedStackTrace {
         void* topPC;
-        bool topFrameIsLLInt;
-        void* llintPC;
         RegExp* regExp;
         Vector<UnprocessedStackFrame> frames;
         bool wasWalked { true };
@@ -255,6 +253,11 @@ public:
     void setStopWatch(Ref<Stopwatch>&& stopwatch) WTF_REQUIRES_LOCK(m_lock) { m_stopwatch = WTF::move(stopwatch); }
     JS_EXPORT_PRIVATE void pause() WTF_REQUIRES_LOCK(m_lock);
     void clearData() WTF_REQUIRES_LOCK(m_lock);
+
+    // For the frame on top of a suspended thread. The frame itself has the offset of the last bytecode to make a call.
+    JS_EXPORT_PRIVATE static std::optional<size_t> findBytecodeOffsetInRegisters(CodeBlock*, const PlatformRegisters&, void* pc, bool frameIsLLInt);
+    // A slow path of the interpreter stores that in topCallFrame behind its prologue.
+    JS_EXPORT_PRIVATE static CallFrame* findCallerOfSlowPathBeingEntered(VM&, const StackBounds&, EntryFrame*, const PlatformRegisters&, const AbstractLocker& codeBlockSetLocker);
 
     // Used for debugging in the JSC shell/DRT.
     void registerForReportAtExit();

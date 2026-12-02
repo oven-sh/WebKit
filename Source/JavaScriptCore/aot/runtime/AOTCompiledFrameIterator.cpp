@@ -36,6 +36,7 @@
 #include "JSCellInlines.h"
 #include "LLIntData.h"
 #include "LLIntPCRanges.h"
+#include "MaxFrameExtentForSlowPathCall.h"
 #include "SourceOrigin.h"
 #include "StackAlignment.h"
 #include "StackVisitor.h"
@@ -1184,6 +1185,23 @@ static bool mayBeReturnSiteOfFrameOfEngine(const CodeLocation& site, const void*
     return site.runsCompiledCode() ? !isOperationReturnSite(site) : isCodeWithFramesOfEngine(returnAddress);
 }
 
+static bool isReturnSiteOfCallByEngine(const CodeLocation& site, const void* returnAddress)
+{
+    return site.runsCompiledCode() ? site.stubFrameKind == StubFrameKind::EngineCallee : isCodeWithFramesOfEngine(returnAddress);
+}
+
+// The frame may have returned.
+static SUPPRESS_ASAN std::optional<unsigned> findNumberOfLocalsInFrameOfInterpreter(const Image& image, const SuspendedThreadStack& stack, CallFrame* frame, const FindNumberOfLocals* findNumberOfLocals)
+{
+    auto* words = reinterpret_cast<void* const*>(frame);
+    if (!findNumberOfLocals || !stack.contains(words) || !stack.contains(words + static_cast<int>(CallFrameSlot::callee)) || frame->unsafeCallee().isNativeCallee())
+        return std::nullopt;
+    const void* returnAddress = removeReturnAddressSignature(reinterpret_cast<const CallerFrameAndPC*>(frame)->returnPC);
+    if (!isReturnSiteOfCallByEngine(image.locate(returnAddress), returnAddress))
+        return std::nullopt;
+    return (*findNumberOfLocals)(frame->unsafeCodeBlock());
+}
+
 struct OwnerOfFrameRecord {
     bool mayBe(const FrameAtSite& frame) const
     {
@@ -1209,7 +1227,7 @@ static SUPPRESS_ASAN OwnerOfFrameRecord findOwnerOfFrameRecord(const Image& imag
     const void* returnAddress = removeReturnAddressSignature(record->returnPC);
     CodeLocation returnSite = image.locate(returnAddress);
     // See emitEnterAdapter().
-    bool isCalledByEngine = returnSite.runsCompiledCode() ? returnSite.stubFrameKind == StubFrameKind::EngineCallee : isCodeWithFramesOfEngine(returnAddress);
+    bool isCalledByEngine = isReturnSiteOfCallByEngine(returnSite, returnAddress);
     auto* codeBlock = reinterpret_cast<void* const*>(frameRecord) + static_cast<int>(CallFrameSlot::codeBlock);
     return { frameRecord, findCalleeOfCallEndingAt(image, returnSite, returnAddress), returnSite.runsCompiledCode(), isCalledByEngine && stack.contains(codeBlock) && !*codeBlock };
 }
@@ -1332,6 +1350,21 @@ static SUPPRESS_ASAN SampledTop findTopInStub(const Image& image, const SampledR
     return caller.framePointer ? caller : result;
 }
 
+// No frame pointer leads to it: the stub lays it out under its own frame record, marks it with an address of its own, and then makes the call.
+static SUPPRESS_ASAN bool isFrameOfHostCallMadeBy(const Image& image, const SuspendedThreadStack& stack, const SampledTop& stub, const CallFrame* frame)
+{
+    if (!stack.contains(frame))
+        return false;
+    auto* record = reinterpret_cast<const CallerFrameAndPC*>(frame);
+    CodeLocation mark = image.locate(removeReturnAddressSignature(record->returnPC));
+    CodeLocation returnSite = image.locate(stub.pc);
+    if (record->callerFrame != stub.callFrame || mark.stubFrameKind != StubFrameKind::HostCall || returnSite.kind != CodeKind::Stub)
+        return false;
+    std::span sites = image.stubReturnSites();
+    auto nextSite = std::ranges::upper_bound(sites, returnSite.offset, { }, &StubReturnSite::offset);
+    return nextSite != sites.begin() && std::prev(nextSite)->offset == mark.offset;
+}
+
 // What is left of a frame that has returned leads to the word under a live frame, and that holds the return address of a later call.
 static SUPPRESS_ASAN bool leadsToEndOfRun(const Image& image, const SuspendedThreadStack& stack, const SampledTop& top, const void* entryFrame)
 {
@@ -1368,7 +1401,7 @@ static SUPPRESS_ASAN std::optional<SampledTop> findTopAtRecordOfNativeCode(const
     return top;
 }
 
-// The frame pointer does not lead to it if code that is not ours uses it like any other register, or in a frame in the form of Windows.
+// The frame pointer does not lead to it if code that is not ours uses it like any other register.
 static SUPPRESS_ASAN std::optional<SampledTop> searchForRecordOfNativeCode(const Image& image, const SuspendedThreadStack& stack, const SampledRegisters& registers, CallFrame* topCallFrame, const void* entryFrame)
 {
     if (!isX86_64() || !stack.contains(entryFrame) || !stack.contains(registers.stackPointer))
@@ -1385,8 +1418,13 @@ static SUPPRESS_ASAN std::optional<SampledTop> searchForRecordOfNativeCode(const
         // vmEntryToNative() and LLInt::handleHostCall() clear the return address.
         bool isFrameWithoutReturnAddress = !record->returnPC && record->callerFrame > topCallFrame && record->callerFrame <= entryFrame;
         if (site.stubFrameKind == StubFrameKind::HostCall) {
-            if (leadsToEndOfRun(image, stack, { record->callerFrame, record->returnPC, nullptr }, entryFrame))
+            if (leadsToEndOfRun(image, stack, { record->callerFrame, record->returnPC, nullptr }, entryFrame)) {
+                // What earlier calls have left in the frames of native code may hold as well.
+                auto* recordOfHostFunction = recordAtTop - CallerFrameAndPC::sizeInRegisters;
+                if (auto top = recordOfHostFunction >= begin ? findTopAtRecordOfNativeCode(image, stack, recordOfHostFunction, entryFrame) : std::nullopt; top && isFrameOfHostCallMadeBy(image, stack, *top, topCallFrame))
+                    return top;
                 end = std::min(end, reinterpret_cast<void* const*>(record->callerFrame) + 1);
+            }
         } else if (isFrameWithoutReturnAddress || mayBeReturnSiteOfFrameOfEngine(site, record->returnPC))
             end = std::min(end, recordAtTop);
     }
@@ -1412,7 +1450,46 @@ static SUPPRESS_ASAN bool isFrameThatSlowPathHasLaidOut(const SuspendedThreadSta
     return !returnPC || returnPC == LLInt::getOpcode(llint_generic_return_point) || returnPC == LLInt::getOpcodeWide16(llint_generic_return_point) || returnPC == LLInt::getOpcodeWide32(llint_generic_return_point);
 }
 
-static SUPPRESS_ASAN std::optional<SampledTop> findTopBelowNativeCode(const Image& image, const SampledRegisters& registers, CallFrame* topCallFrame, const void* entryFrame, const SuspendedThreadStack& stack)
+static bool isNativeCode(const Image& image, const void* pc)
+{
+    return pc && image.locate(pc).kind == CodeKind::NotInImage && !isCodeWithFramesOfEngine(pc);
+}
+
+static const UnwindTable* findUnwindTable(const SuspendedThreadStack& stack, const void* pc)
+{
+    auto table = std::ranges::find_if(stack.unwindTables, [&](const UnwindTable& table) { return table.contains(pc); });
+    return table == stack.unwindTables.end() ? nullptr : &*table;
+}
+
+static bool isBehindCallInNativeCode(const Image& image, const SuspendedThreadStack& stack, const void* pc)
+{
+    const UnwindTable* table = findUnwindTable(stack, pc);
+    if (!table || !table->findFunction(pc) || !isNativeCode(image, pc))
+        return false;
+    // It may end a part of the function.
+    const UnwindTable::Function* functionWithCall = table->findFunction(static_cast<const uint8_t*>(pc) - 1);
+    return functionWithCall && callEndsAt(table->codeOf(*functionWithCall), pc);
+}
+
+static std::optional<NativeFrame> findCallerOfNativeCode(const Image& image, const SuspendedThreadStack& stack, NativeFrame frame, const void* entryFrame)
+{
+    constexpr unsigned maxFrames = 1024;
+    for (unsigned count = 0; count < maxFrames; ++count) {
+        const UnwindTable* table = findUnwindTable(stack, frame.pc);
+        // Assembly code may have a frame that the table does not know of.
+        if (!table || (!frame.wasInterrupted && !isBehindCallInNativeCode(image, stack, frame.pc)))
+            return std::nullopt;
+        std::optional<NativeFrame> caller = findCallerOfNativeFrame(*table, frame, stack);
+        if (!caller || !caller->pc || (entryFrame && caller->stackPointer > entryFrame))
+            return std::nullopt;
+        if (!isNativeCode(image, caller->pc))
+            return caller;
+        frame = *caller;
+    }
+    return std::nullopt;
+}
+
+static SUPPRESS_ASAN std::optional<SampledTop> findTopBelowNativeCode(const Image& image, const SampledRegisters& registers, CallFrame* topCallFrame, const void* entryFrame, const SuspendedThreadStack& stack, const FindNumberOfLocals* findNumberOfLocals)
 {
     auto* frame = static_cast<CallFrame*>(registers.framePointer);
     const void* linkRegister = removeReturnAddressSignature(registers.linkRegister);
@@ -1424,7 +1501,40 @@ static SUPPRESS_ASAN std::optional<SampledTop> findTopBelowNativeCode(const Imag
     }
     const void* pc = registers.pc;
     const void* endOfFrameBelow = registers.stackPointer;
-    while (stack.contains(frame) && (!entryFrame || frame < entryFrame)) {
+    if (!stack.unwindTables.empty() && pc && !isNativeCode(image, pc)) {
+        // Without a frame record, the frame pointer is that of its caller.
+        CallOfCodeWithoutFrame call = findCallOfCodeWithoutFrame(image, registers, image.locate(pc), stack);
+        // A routine that regular expressions share.
+        if (image.locate(call.returnAddress).kind == CodeKind::RegExp)
+            call = { *call.wordAboveReturnAddress, call.wordAboveReturnAddress + 1 };
+        if (isAlignedForCall(call.wordAboveReturnAddress) && isBehindCallInNativeCode(image, stack, call.returnAddress)) {
+            pc = call.returnAddress;
+            endOfFrameBelow = call.wordAboveReturnAddress;
+        }
+    }
+    while (true) {
+        if (!stack.unwindTables.empty() && isNativeCode(image, pc)) {
+            std::optional<NativeFrame> caller = findCallerOfNativeCode(image, stack, { pc, endOfFrameBelow, frame, endOfFrameBelow == registers.stackPointer }, entryFrame);
+            if (!caller || caller->framePointer < caller->stackPointer)
+                return searchForRecordOfNativeCode(image, stack, registers, topCallFrame, entryFrame);
+            pc = caller->pc;
+            endOfFrameBelow = caller->stackPointer;
+            frame = std::bit_cast<CallFrame*>(caller->framePointer);
+            CodeLocation site = image.locate(pc);
+            if (caller->wasInterrupted) {
+                SampledRegisters interrupted { frame, const_cast<void*>(pc), nullptr, const_cast<void*>(endOfFrameBelow) };
+                if (site.kind == CodeKind::Stub)
+                    return findTopInStub(image, interrupted, site, stack);
+                return site.runsCompiledCode() ? findTopInCompiledCode(image, interrupted, site, stack) : SampledTop { frame, pc, nullptr };
+            }
+            if (site.runsCompiledCode()) {
+                if (!callEndsAt(image.code(), pc) && !isBehindFaultSite(image, pc))
+                    return searchForRecordOfNativeCode(image, stack, registers, topCallFrame, entryFrame);
+                return sampledTopAtReturnSite(image, stack, site, pc, endOfFrameBelow, frame);
+            }
+        }
+        if (!stack.contains(frame) || (entryFrame && frame >= entryFrame))
+            break;
         auto* record = reinterpret_cast<const CallerFrameAndPC*>(frame);
         const void* returnAddress = removeReturnAddressSignature(record->returnPC);
         CodeLocation returnSite = image.locate(returnAddress);
@@ -1442,6 +1552,10 @@ static SUPPRESS_ASAN std::optional<SampledTop> findTopBelowNativeCode(const Imag
                 return SampledTop { topCallFrame, pc, nullptr };
         } else if (runsCodeOfEngine && topCallFrame >= endOfFrameBelow && topCallFrame < frame && isFrameThatSlowPathHasLaidOut(stack, topCallFrame, frame))
             return SampledTop { topCallFrame, nullptr, nullptr };
+        // What the interpreter calls gets the frame as its first argument, and stores it in topCallFrame behind its prologue.
+        bool mayNotHaveBeenStored = frame == registers.firstArgumentRegister || topCallFrame < frame || !stack.unwindTables.empty();
+        if (mayNotHaveBeenStored && endOfFrameBelow != registers.stackPointer && LLInt::isBytecodePC(pc) && findNumberOfLocalsInFrameOfInterpreter(image, stack, frame, findNumberOfLocals))
+            return SampledTop { frame, pc, nullptr };
         if (returnSite.runsCompiledCode())
             return sampledTopAtReturnSite(image, stack, returnSite, returnAddress, callerStackPointer(frame), record->callerFrame);
         if (record->callerFrame <= frame)
@@ -1455,34 +1569,51 @@ static SUPPRESS_ASAN std::optional<SampledTop> findTopBelowNativeCode(const Imag
     return searchForRecordOfNativeCode(image, stack, registers, topCallFrame, entryFrame);
 }
 
-// No frame pointer leads to it: the stub lays it out under its own frame record, marks it with an address of its own, and then makes the call.
-static SUPPRESS_ASAN bool isFrameOfHostCallMadeBy(const Image& image, const SuspendedThreadStack& stack, const SampledTop& stub, const CallFrame* frame)
+static SUPPRESS_ASAN std::optional<SampledTop> findInterpretedCallerOfCodeWithoutRecord(const Image& image, const SampledRegisters& registers, const CodeLocation& top, const SuspendedThreadStack& stack, const FindNumberOfLocals* findNumberOfLocals)
 {
-    if (!stack.contains(frame))
-        return false;
-    auto* record = reinterpret_cast<const CallerFrameAndPC*>(frame);
-    CodeLocation mark = image.locate(removeReturnAddressSignature(record->returnPC));
-    CodeLocation returnSite = image.locate(stub.pc);
-    if (record->callerFrame != stub.callFrame || mark.stubFrameKind != StubFrameKind::HostCall || returnSite.kind != CodeKind::Stub)
-        return false;
-    std::span sites = image.stubReturnSites();
-    auto nextSite = std::ranges::upper_bound(sites, returnSite.offset, { }, &StubReturnSite::offset);
-    return nextSite != sites.begin() && std::prev(nextSite)->offset == mark.offset;
+    bool isStub = top.kind == CodeKind::Stub;
+    if (!isStub && (top.kind != CodeKind::NotInImage || registers.framePointer != registers.firstArgumentRegister))
+        return std::nullopt;
+    auto* frame = static_cast<CallFrame*>(registers.framePointer);
+    std::optional<unsigned> numberOfLocals = findNumberOfLocalsInFrameOfInterpreter(image, stack, frame, findNumberOfLocals);
+    if (!numberOfLocals)
+        return std::nullopt;
+    // See emitEnterAdapter().
+    if (isStub)
+        return SampledTop { frame, nullptr, nullptr };
+    if (LLInt::isBytecodePC(removeReturnAddressSignature(registers.linkRegister)))
+        return SampledTop { frame, nullptr, nullptr };
+    if (!isX86_64())
+        return std::nullopt;
+    // A write barrier pushes PB and PC.
+    void* const* endOfFrame = reinterpret_cast<void* const*>(frame) - *numberOfLocals - maxFrameExtentForSlowPathCallInRegisters;
+    for (void* const* returnAddress : { endOfFrame - 1, endOfFrame - 3 }) {
+        if (returnAddress >= registers.stackPointer && stack.contains(returnAddress) && LLInt::isBytecodePC(*returnAddress))
+            return SampledTop { frame, nullptr, nullptr };
+    }
+    return std::nullopt;
 }
 
-std::optional<SampledTop> findSampledTop(const Image& image, const SampledRegisters& registers, CallFrame* topCallFrame, EntryFrame* entryFrame, const StackBounds& bounds)
+std::optional<SampledTop> findSampledTop(const Image& image, const SampledRegisters& registers, CallFrame* topCallFrame, EntryFrame* entryFrame, const StackBounds& bounds, std::span<const UnwindTable> unwindTables, const FindNumberOfLocals* findNumberOfLocals)
 {
-    SuspendedThreadStack stack { bounds };
+    SuspendedThreadStack stack { bounds, unwindTables };
     CodeLocation top = image.locate(registers.pc);
-    if (top.kind == CodeKind::Stub)
-        return findTopInStub(image, registers, top, stack);
-    if (top.runsCompiledCode())
-        return findTopInCompiledCode(image, registers, top, stack);
-    if (isX86_64() && registers.pc) {
-        if (SampledTop caller = findTopInCompiledCode(image, registers, top, stack); caller.pc != registers.pc)
+    // What enters the VM has stored topCallFrame.
+    if (!registers.pc)
+        findNumberOfLocals = nullptr;
+    if (!findUnwindTable(stack, registers.pc) || !isNativeCode(image, registers.pc)) {
+        if (auto caller = findInterpretedCallerOfCodeWithoutRecord(image, registers, top, stack, findNumberOfLocals))
             return caller;
+        if (top.kind == CodeKind::Stub)
+            return findTopInStub(image, registers, top, stack);
+        if (top.runsCompiledCode())
+            return findTopInCompiledCode(image, registers, top, stack);
+        if (isX86_64() && registers.pc) {
+            if (SampledTop caller = findTopInCompiledCode(image, registers, top, stack); caller.pc != registers.pc)
+                return caller;
+        }
     }
-    std::optional<SampledTop> result = findTopBelowNativeCode(image, registers, topCallFrame, entryFrame, stack);
+    std::optional<SampledTop> result = findTopBelowNativeCode(image, registers, topCallFrame, entryFrame, stack, findNumberOfLocals);
     if (result && isFrameOfHostCallMadeBy(image, stack, *result, topCallFrame))
         return SampledTop { topCallFrame, nullptr, nullptr };
     return result;

@@ -22,4 +22,20 @@ if (platformSupportsSamplingProfiler()) {
         for (const end = preciseTime() + 0.002; preciseTime() < end;)
             caller();
     }));
+
+    // This C function can tell, also where it finds nothing to do.
+    const dictionary = $vm.toUncacheableDictionary({ present: 1 });
+    const deletes = new Function("dictionary", `return function deletes() { ${"delete dictionary.absent;".repeat(100)} }`)(dictionary);
+    function callDeletes(nothing) {
+        const result = nothing | 0;
+        deletes();
+        return result;
+    }
+    for (let tally, attempts = 0; !(tally?.withTopFrame("callDeletes") < tally?.withTopFrame("deletes") / 5); attempts++) {
+        assert(attempts < 10, `${tally}`);
+        tally = new Tally().repeatUntil(tally => tally.withStackIncluding("callDeletes") >= 100, sampleOnly(() => {
+            for (const end = preciseTime() + 0.002; preciseTime() < end;)
+                callDeletes();
+        }));
+    }
 }

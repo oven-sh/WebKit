@@ -11,11 +11,13 @@
 
 #include "AOTCallSiteCache.h"
 #include "AOTCompiledFrameExit.h"
+#include "AOTNativeFrame.h"
 #include "AOTTraceFrame.h"
 #include "CallFrame.h"
 #include "LineColumn.h"
 #include <bit>
 #include <optional>
+#include <wtf/ScopedLambda.h>
 #include <wtf/StackBounds.h>
 #include <wtf/text/WTFString.h>
 
@@ -89,12 +91,6 @@ struct MachineFrame {
     unsigned bytesAboveReturnAddress { 0 };
 };
 
-struct SuspendedThreadStack {
-    bool contains(const void* frame) const { return !(std::bit_cast<uintptr_t>(frame) % sizeof(void*)) && bounds.contains(const_cast<void*>(frame)); }
-
-    StackBounds bounds;
-};
-
 template<typename Stack>
 class MachineFrameIterator {
 public:
@@ -147,6 +143,7 @@ struct SampledRegisters {
     void* linkRegister;
     void* stackPointer;
     void* macroScratchRegister { nullptr };
+    void* firstArgumentRegister { nullptr };
 };
 
 struct SampledTop {
@@ -156,7 +153,10 @@ struct SampledTop {
     CallFrame* framePointer { nullptr };
 };
 
-JS_EXPORT_PRIVATE std::optional<SampledTop> findSampledTop(const Image&, const SampledRegisters&, CallFrame* topCallFrame, EntryFrame*, const StackBounds&);
+// Nothing if it is no CodeBlock.
+using FindNumberOfLocals = ScopedLambda<std::optional<unsigned>(void* codeBlock)>;
+
+JS_EXPORT_PRIVATE std::optional<SampledTop> findSampledTop(const Image&, const SampledRegisters&, CallFrame* topCallFrame, EntryFrame*, const StackBounds&, std::span<const UnwindTable> = { }, const FindNumberOfLocals* = nullptr);
 #if ENABLE(WEBASSEMBLY_OMGJIT)
 // See Wasm::CodeInImage::framelessCalleeAt().
 JS_EXPORT_PRIVATE CallFrame* findCallerOfFramelessWebAssembly(const SampledRegisters&, CalleeBits, const StackBounds&);

@@ -31,6 +31,7 @@
 #include "AOTVector.h"
 #include "CPUFeatureSet.h"
 #include "FFIStubs.h"
+#include "LLIntData.h"
 #include "MarkedBlockCage.h"
 #include "RegisterSet.h"
 #include <algorithm>
@@ -42,6 +43,7 @@
 #include <wtf/BitVector.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/StdLibExtras.h>
+#include <wtf/Threading.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/StringBuilder.h>
 
@@ -467,6 +469,47 @@ static void testRegExpCodePart()
     checkCodePart(loaded, CodeKind::RegExp, loaded.regExpCode());
     if (ranges.ffiCodeOffset + ranges.ffiCodeSize < ranges.regExpCodeOffset)
         AOT_TEST_CHECK(loaded.locate(loaded.regExpCode().data() - 1).kind == CodeKind::NotInImage);
+}
+
+static SUPPRESS_ASAN void testSampleInRegExpWithoutFrame()
+{
+    if (!isX86_64())
+        return;
+
+    const Image& loaded = *imageWithEveryCodePart().image;
+    void* inRegExp = const_cast<uint8_t*>(&loaded.regExpCode().back());
+    void* inInterpreter = LLInt::getCodePtr<JSEntryPtrTag>(llint_program_prologue).untaggedPtr();
+    // push rbp; sub rsp, 0x10; mov rbp, rsp; call rax; nop
+    alignas(4) std::array<uint8_t, 24> module {
+        0x55, 0x48, 0x83, 0xec, 0x10, 0x48, 0x89, 0xe5, 0xff, 0xd0, 0x90, 0x90,
+        0x01, 8, 3, 0x05, 8, 0x03, 5, 0x12, 1, 0x50, 0, 0,
+    };
+    const std::array sections { UnwindTable::Section { { }, module.size(), 0, { }, UnwindTable::Section::isReadable } };
+    const std::array functions { UnwindTable::Function { 0, 12, 12 } };
+    const std::array tables { UnwindTable { module, sections, functions } };
+
+    constexpr size_t variables = 4;
+    constexpr size_t frame = 12;
+    alignas(16) std::array<void*, 24> stack { };
+    stack[variables - 2] = inRegExp;
+    stack[variables - 1] = &module[10];
+    stack[variables + 2] = &stack[frame];
+    stack[variables + 3] = inInterpreter;
+    stack[frame] = &stack[frame + 4];
+    stack[frame + 1] = inInterpreter;
+    auto findNumberOfLocals = [](void*) {
+        return std::optional { 4u };
+    };
+    FindNumberOfLocals scopedFindNumberOfLocals { findNumberOfLocals };
+    auto findsFrame = [&](size_t stackPointer) {
+        std::optional<SampledTop> top = findSampledTop(loaded, { &stack[variables], inRegExp, nullptr, &stack[stackPointer] }, nullptr, std::bit_cast<EntryFrame*>(&stack.back()), Thread::currentSingleton().stack(), tables, &scopedFindNumberOfLocals);
+        return top && top->callFrame == std::bit_cast<CallFrame*>(&stack[frame]);
+    };
+    AOT_TEST_CHECK(findsFrame(variables - 1));
+    // In a routine that it has called.
+    AOT_TEST_CHECK(findsFrame(variables - 2));
+    stack[variables - 2] = nullptr;
+    AOT_TEST_CHECK(!findsFrame(variables - 2));
 }
 
 static void testConstantsAndFFICode()
@@ -944,6 +987,7 @@ std::span<const NativeTest> imageTableTests()
         { "image/locate/words-in-the-place-of-a-return-address"_s, testWordsInThePlaceOfAReturnAddress },
 #endif
         { "image/locate/regexp-code"_s, testRegExpCodePart },
+        { "image/locate/sample-in-regexp-without-frame"_s, testSampleInRegExpWithoutFrame },
         { "image/locate/constants-and-ffi-code"_s, testConstantsAndFFICode },
         { "image/stamp/stamp"_s, testStamp },
         { "image/stamp/runtime-description-names-format-version"_s, testRuntimeDescriptionNamesFormatVersion },

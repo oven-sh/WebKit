@@ -22,10 +22,17 @@
 #include "AOTTestHarness.h"
 #include "AOTThreads.h"
 #include "AOTVector.h"
+#include "BytecodeStructs.h"
+#include "CodeBlock.h"
+#include "CodeBlockSet.h"
+#include "Completion.h"
 #include "DeferGCInlines.h"
 #include "ExecutableAllocator.h"
+#include "FunctionCodeBlock.h"
 #include "JSCInlines.h"
+#include "LLIntData.h"
 #include "LLIntPCRanges.h"
+#include "MachineContext.h"
 #include "SamplingProfiler.h"
 #include "StackAlignment.h"
 #include "VMEntryRecord.h"
@@ -35,16 +42,24 @@
 #include <ranges>
 #include <stdlib.h>
 #include <wtf/DataLog.h>
+#include <wtf/HexNumber.h>
 #include <wtf/MathExtras.h>
 #include <wtf/PageBlock.h>
+#include <wtf/SetForScope.h>
+#include <wtf/UnalignedAccess.h>
 #include <wtf/WeakRandom.h>
 #include <wtf/text/MakeString.h>
+#include <wtf/text/StringBuilder.h>
 
 #if OS(LINUX)
 #include <signal.h>
 #include <sys/mman.h>
 #include <ucontext.h>
+#elif OS(WINDOWS)
+#include <windows.h>
 #endif
+
+#define AOT_TESTS_CAN_STEP (ENABLE(SAMPLING_PROFILER) && (OS(LINUX) || (OS(WINDOWS) && CPU(X86_64) && !ASAN_ENABLED)))
 
 namespace JSC { namespace AOT {
 
@@ -426,7 +441,330 @@ static void testCallSiteCacheGrowsWhereEntriesPushEachOtherOut()
     AOT_TEST_CHECK(slots.numberOfEntries() > CallSiteCache::initialNumberOfEntries);
 }
 
-#if OS(LINUX) && ENABLE(SAMPLING_PROFILER)
+class NativeModule {
+public:
+    static constexpr uint8_t version1 = 1;
+    static constexpr uint8_t continuesOtherFunction = 4 << 3;
+
+    UnwindTable::Function add(std::initializer_list<uint8_t> code, std::initializer_list<uint8_t> unwindInfo, std::optional<UnwindTable::Function> other = std::nullopt)
+    {
+        uint32_t begin = append(code);
+        UnwindTable::Function function { begin, begin + static_cast<uint32_t>(code.size()), append(unwindInfo) };
+        if (other)
+            append(asByteSpan(*other));
+        m_functions.append(function);
+        return function;
+    }
+
+    UnwindTable::Function addIndirect(std::initializer_list<uint8_t> code, const UnwindTable::Function& other)
+    {
+        uint32_t begin = append(code);
+        m_functions.append({ begin, begin + static_cast<uint32_t>(code.size()), append(asByteSpan(other)) + 1 });
+        return m_functions.last();
+    }
+
+    void pointJumpAt(uint32_t endOfJump, uint32_t target) { WTF::unalignedStore<int32_t>(&m_bytes[endOfJump - sizeof(int32_t)], target - endOfJump); }
+    uint8_t* address(uint32_t offset) { return &m_bytes[offset]; }
+    UnwindTable table() const { return { m_bytes, m_sections, m_functions.span() }; }
+    void cutOut(uint32_t begin, uint32_t end)
+    {
+        m_sections[0].size = begin - m_sections[0].begin;
+        m_sections[1] = { { }, end - begin, begin, { }, 0 };
+        m_sections[2] = { { }, static_cast<uint32_t>(m_bytes.size()) - end, end, { }, UnwindTable::Section::isReadable };
+    }
+
+private:
+    uint32_t append(std::span<const uint8_t> bytes)
+    {
+        uint32_t offset = std::exchange(m_size, roundUpToMultipleOf<4>(m_size + bytes.size()));
+        memcpySpan(std::span { m_bytes }.subspan(offset), bytes);
+        return offset;
+    }
+
+    alignas(4) std::array<uint8_t, 4 * KB> m_bytes { };
+    uint32_t m_size { 16 };
+    std::array<UnwindTable::Section, 3> m_sections { {
+        { { }, 4 * KB - 8, 8, { }, UnwindTable::Section::isReadable },
+        { { }, 0, 4 * KB, { }, 0 },
+        { { }, 0, 4 * KB, { }, 0 },
+    } };
+    Vector<UnwindTable::Function> m_functions;
+};
+
+static SUPPRESS_ASAN void testCallerOfNativeFrame()
+{
+    alignas(16) std::array<void*, 128> words;
+    for (size_t i = 0; i < words.size(); ++i)
+        words[i] = std::bit_cast<void*>(0x1000 + i);
+    const SuspendedThreadStack stack { Thread::currentSingleton().stack() };
+    constexpr size_t returnAddress = 101;
+    void* unchanged = &words[120];
+    NativeModule module;
+    auto find = [&](uint32_t pc, size_t stackPointer, void* framePointer, bool wasInterrupted = false) {
+        return findCallerOfNativeFrame(module.table(), { module.address(pc), &words[stackPointer], framePointer, wasInterrupted }, stack);
+    };
+    auto isCaller = [&](const std::optional<NativeFrame>& frame, const void* framePointer) {
+        return frame && frame->pc == words[returnAddress] && frame->stackPointer == &words[returnAddress + 1] && frame->framePointer == framePointer && !frame->wasInterrupted;
+    };
+    struct Step {
+        uint32_t offset;
+        size_t wordsBelowReturnAddress;
+        void* framePointer;
+        void* framePointerOfCaller;
+    };
+    auto check = [&](const UnwindTable::Function& function, std::initializer_list<Step> steps) {
+        for (const Step& step : steps)
+            AOT_TEST_CHECK(isCaller(find(function.begin + step.offset, returnAddress - step.wordsBelowReturnAddress, step.framePointer), step.framePointerOfCaller));
+    };
+
+    // push rbp; push r13; sub rsp, 0x20; lea rbp, [rsp + 0x10]; nop; add rsp, 0x20; pop r13; pop rbp; ret
+    void* pushed = words[returnAddress - 1];
+    void* atVariables = &words[returnAddress - 4];
+    auto withFrameRegister = module.add({ 0x55, 0x41, 0x55, 0x48, 0x83, 0xec, 0x20, 0x48, 0x8d, 0x6c, 0x24, 0x10, 0x90, 0x48, 0x83, 0xc4, 0x20, 0x41, 0x5d, 0x5d, 0xc3 },
+        { NativeModule::version1, 12, 4, 0x15, 12, 0x03, 7, 0x32, 3, 0xd0, 1, 0x50 });
+    check(withFrameRegister, {
+        { 0, 0, unchanged, unchanged },
+        { 1, 1, nullptr, pushed },
+        { 3, 2, nullptr, pushed },
+        { 7, 6, nullptr, pushed },
+        { 12, 6, atVariables, pushed },
+        { 12, 40, atVariables, pushed },
+        { 13, 6, nullptr, pushed },
+        { 17, 2, nullptr, pushed },
+        { 19, 1, nullptr, pushed },
+        { 20, 0, unchanged, unchanged },
+    });
+
+    for (uint8_t prefix : { 0x40, 0x48 })
+        check(module.add({ prefix, 0x5d, 0xc3 }, { NativeModule::version1, 0, 0, 0 }), { { 0, 1, nullptr, pushed } });
+    check(module.add({ 0x41, 0x5d, 0xc3 }, { NativeModule::version1, 0, 0, 0 }), { { 0, 1, unchanged, unchanged } });
+
+    // What is not on the stack, or not above the frame.
+    for (void* framePointer : { static_cast<void*>(nullptr), stack.bounds.origin(), static_cast<void*>(static_cast<uint8_t*>(atVariables) + 1), static_cast<void*>(&words[returnAddress - 20]) })
+        AOT_TEST_CHECK(!find(withFrameRegister.begin + 12, returnAddress - 6, framePointer));
+    AOT_TEST_CHECK(!findCallerOfNativeFrame(module.table(), { module.address(withFrameRegister.begin), nullptr, nullptr }, stack));
+    AOT_TEST_CHECK(!findCallerOfNativeFrame(module.table(), { module.address(withFrameRegister.begin), stack.bounds.origin(), nullptr }, stack));
+    AOT_TEST_CHECK(!find(withFrameRegister.begin + 12, returnAddress, atVariables));
+
+    for (uint32_t pc : { withFrameRegister.begin - 1, withFrameRegister.end }) {
+        AOT_TEST_CHECK(isCaller(find(pc, returnAddress, unchanged, true), unchanged));
+        AOT_TEST_CHECK(!find(pc, returnAddress, unchanged));
+    }
+
+    // Each of them has an operand that would pass for a push.
+    constexpr uint8_t allocateMany = 0x01, save = 0x04, saveFar = 0x05, epilogue = 0x06, spare = 0x07, saveVector = 0x08, saveVectorFar = 0x09, rbp = 0x50, rbx = 0x30;
+    check(module.add({ 0x90, 0x90, 0x90 }, { NativeModule::version1, 2, 1, 0, 1, rbx }), { { 1, 1, unchanged, unchanged } });
+    check(module.add({ 0x90, 0x90, 0x90 }, { NativeModule::version1, 2, 2, 0, 1, allocateMany, 10, 0 }), { { 0, 0, unchanged, unchanged }, { 1, 10, unchanged, unchanged } });
+    check(module.add({ 0x90, 0x90, 0x90 }, { NativeModule::version1, 2, 3, 0, 1, allocateMany | 0x10, 80, 0, 0, 0 }), { { 0, 0, unchanged, unchanged }, { 1, 10, unchanged, unchanged } });
+    check(module.add({ 0x90, 0x90, 0x90 }, { NativeModule::version1, 2, 3, 0, 2, save | rbp, 1, 0, 1, 0x12 }), { { 1, 2, unchanged, unchanged }, { 2, 2, nullptr, pushed } });
+    check(module.add({ 0x90, 0x90, 0x90 }, { NativeModule::version1, 2, 4, 0, 2, saveFar | rbp, 8, 0, 0, 0, 1, 0x12 }), { { 1, 2, unchanged, unchanged }, { 2, 2, nullptr, pushed } });
+    check(module.add({ 0x90, 0x90, 0x90 }, { NativeModule::version1, 2, 4, 0x15, 2, 0x03, 1, save | rbp, 1, 0, 1, 0x12 }), { { 1, 2, nullptr, pushed }, { 2, 30, &words[returnAddress], pushed } });
+    for (uint8_t operation : { static_cast<uint8_t>(save | rbx), epilogue, saveVector })
+        check(module.add({ 0x90, 0x90, 0x90 }, { 2, 2, 3, 0, 1, operation, 0, 0, 1, 0x12 }), { { 2, 2, unchanged, unchanged } });
+    for (uint8_t operation : { static_cast<uint8_t>(saveFar | rbx), spare, saveVectorFar })
+        check(module.add({ 0x90, 0x90, 0x90 }, { 2, 2, 4, 0, 1, operation, 0, 0, 0, 0, 1, 0x12 }), { { 2, 2, unchanged, unchanged } });
+
+    // Another version, frame register or operation, an operand that is missing, nothing but a handler.
+    for (auto unwindInfo : std::initializer_list<std::initializer_list<uint8_t>> { { 0, 0, 0, 0 }, { 3, 0, 0, 0 }, { 1, 0, 1, 0x03, 0, 0x03 }, { 1, 0, 1, 0, 0, 0x0b }, { 1, 0, 1, 0, 0, saveVector }, { 0x09, 0, 0, 0 }, { 0x11, 0, 0, 0 } })
+        AOT_TEST_CHECK(!find(module.add({ 0x90 }, unwindInfo).begin, returnAddress, &words[returnAddress]));
+    check(module.add({ 0x90 }, { NativeModule::version1, 0, 0, 0 }), { { 0, 0, unchanged, unchanged } });
+    check(module.add({ 0x90 }, { 0x19, 0, 1, 0, 0, 0x02 }), { { 0, 1, unchanged, unchanged } });
+
+    for (uint8_t hasErrorCode : { 0, 1 }) {
+        auto dispatcher = module.add({ 0x90, 0x90 }, { NativeModule::version1, 1, 2, 0, 1, 0x12, 1, static_cast<uint8_t>(0x0a | hasErrorCode << 4) });
+        check(dispatcher, { { 0, 0, unchanged, unchanged } });
+        size_t stackPointer = returnAddress - 2 - hasErrorCode;
+        AOT_TEST_CHECK(!find(dispatcher.begin + 1, stackPointer, unchanged));
+        SetForScope interruptedStackPointer(words[returnAddress + 3], &words[110]);
+        std::optional<NativeFrame> interrupted = find(dispatcher.begin + 1, stackPointer, unchanged);
+        AOT_TEST_CHECK(interrupted && interrupted->wasInterrupted && interrupted->pc == words[returnAddress] && interrupted->stackPointer == &words[110] && interrupted->framePointer == unchanged);
+        words[returnAddress + 3] = &words[stackPointer];
+        AOT_TEST_CHECK(!find(dispatcher.begin + 1, stackPointer, unchanged));
+    }
+
+    // Parts of a function. The second saves more, the third is named by way of the second.
+    constexpr uint8_t jump = 0xe9;
+    auto inFront = module.add({ 0x90, jump, 0, 0, 0, 0 }, { NativeModule::version1 | NativeModule::continuesOtherFunction, 0, 0, 0 }, UnwindTable::Function { });
+    auto first = module.add({ 0x90, 0x90, jump, 0, 0, 0, 0 }, { NativeModule::version1, 1, 1, 0, 1, 0x12 });
+    memcpy(module.address(inFront.unwindInfo + 4), &first, sizeof(first));
+    auto second = module.add({ 0x90, 0x90, jump, 0, 0, 0, 0 }, { NativeModule::version1 | NativeModule::continuesOtherFunction, 1, 2, 0, 1, save | rbp, 1, 0 }, first);
+    auto third = module.addIndirect({ 0x90, jump, 0, 0, 0, 0 }, second);
+    auto withOddNumberOfCodes = module.add({ 0x90, jump, 0, 0, 0, 0 }, { NativeModule::version1 | NativeModule::continuesOtherFunction, 0, 1, 0, 0, 0x02 }, third);
+    check(inFront, { { 0, 2, unchanged, unchanged } });
+    check(second, { { 0, 2, unchanged, unchanged }, { 1, 2, nullptr, pushed } });
+    check(third, { { 0, 2, nullptr, pushed } });
+    check(withOddNumberOfCodes, { { 0, 3, nullptr, words[returnAddress - 2] } });
+    for (auto part : { inFront, first, second, third, withOddNumberOfCodes }) {
+        auto leavesByJumpTo = [&](uint32_t target) {
+            module.pointJumpAt(part.end, target);
+            return isCaller(find(part.end - 5, returnAddress, unchanged), unchanged);
+        };
+        for (uint32_t target : { first.begin, withFrameRegister.begin, withFrameRegister.begin + 12, withFrameRegister.end, 1u << 30 })
+            AOT_TEST_CHECK(leavesByJumpTo(target));
+        for (uint32_t target : { inFront.begin, first.begin + 1, second.begin, third.begin, withOddNumberOfCodes.begin })
+            AOT_TEST_CHECK(!leavesByJumpTo(target));
+    }
+    auto continuesItself = module.add({ 0x90, 0xeb, 0xfe }, { NativeModule::version1 | NativeModule::continuesOtherFunction, 0, 0, 0 }, UnwindTable::Function { });
+    memcpy(module.address(continuesItself.unwindInfo + 4), &continuesItself, sizeof(continuesItself));
+    for (uint32_t offset : { 0, 1 })
+        AOT_TEST_CHECK(!find(continuesItself.begin + offset, returnAddress, unchanged));
+
+    auto leavesBy = [&](std::initializer_list<uint8_t> code, size_t wordsBelowReturnAddress = 0) {
+        auto function = module.add(code, { NativeModule::version1, 0, 1, 0, 0, 0x72 });
+        std::optional<NativeFrame> frame = find(function.begin + 1, returnAddress - wordsBelowReturnAddress, unchanged);
+        AOT_TEST_CHECK(frame);
+        return isCaller(frame, unchanged);
+    };
+    AOT_TEST_CHECK(leavesBy({ 0x90, 0xc2, 8, 0 }));
+    AOT_TEST_CHECK(leavesBy({ 0x90, 0xf3, 0xc3 }));
+    AOT_TEST_CHECK(leavesBy({ 0x90, 0xf2, 0xc3 }));
+    AOT_TEST_CHECK(leavesBy({ 0x90, 0xc5, 0xf8, 0x77, 0xc3 }));
+    AOT_TEST_CHECK(leavesBy({ 0x90, 0x5b, 0xc5, 0xf8, 0x77, 0xc3 }, 1));
+    AOT_TEST_CHECK(leavesBy({ 0x90, 0x48, 0x81, 0xc4, 0x00, 0x01, 0, 0, 0x5b, 0xc3 }, 33));
+    AOT_TEST_CHECK(leavesBy({ 0x90, 0xeb, 0xfd }));
+    AOT_TEST_CHECK(leavesBy({ 0x90, 0xeb, 0x00 }));
+    AOT_TEST_CHECK(leavesBy({ 0x90, 0xff, 0x25, 0, 0, 0, 0 }));
+    AOT_TEST_CHECK(leavesBy({ 0x90, 0x48, 0xff, 0xe0 }));
+    AOT_TEST_CHECK(leavesBy({ 0x90, 0x49, 0xff, 0x60, 8 }));
+    AOT_TEST_CHECK(!leavesBy({ 0x90, 0xeb, 0x00, 0x90 }));
+    AOT_TEST_CHECK(!leavesBy({ 0x90, 0xff, 0xe0 }));
+    AOT_TEST_CHECK(!leavesBy({ 0x90, 0x41, 0xff, 0xe0 }));
+    AOT_TEST_CHECK(!leavesBy({ 0x90, 0x48, 0xff, 0xd0 }));
+    AOT_TEST_CHECK(!leavesBy({ 0x90, 0x48, 0x8b, 0xe0 }));
+    AOT_TEST_CHECK(!leavesBy({ 0x90, 0x48, 0x83, 0xc0, 8, 0xc3 }, 1));
+    AOT_TEST_CHECK(!leavesBy({ 0x90, 0x5b, 0x90, 0xc3 }, 1));
+    // What lies behind it is not part of it.
+    auto endsWithPop = module.add({ 0x90, 0x90, 0x90, 0x5b }, { 0xc3, 0, 0, 0 });
+    AOT_TEST_CHECK(!find(endsWithPop.end - 1, returnAddress - 1, unchanged));
+
+    UnwindTable withoutFirst = module.table();
+    withoutFirst.functions = withoutFirst.functions.subspan(1);
+    AOT_TEST_CHECK(!withoutFirst.findFunction(module.address(withFrameRegister.begin)));
+
+    AOT_TEST_CHECK(!module.table().canRead(7, 1));
+    module.cutOut(third.begin, third.end);
+    AOT_TEST_CHECK(!module.table().findFunction(module.address(third.begin)));
+    for (uint32_t offset : { third.begin, third.end - 1, third.unwindInfo - 1, third.unwindInfo + 10, second.unwindInfo, second.unwindInfo + 19, first.unwindInfo, first.unwindInfo + 5 }) {
+        module.cutOut(offset, offset + 1);
+        AOT_TEST_CHECK(!find(third.begin, returnAddress - 2, nullptr));
+    }
+    for (uint32_t offset : { second.unwindInfo - 1, third.end, third.unwindInfo + 11, second.begin, first.unwindInfo + 6 }) {
+        module.cutOut(offset, offset + 1);
+        check(third, { { 0, 2, nullptr, pushed } });
+    }
+}
+
+#if OS(WINDOWS) && CPU(X86_64)
+static SUPPRESS_ASAN void testCallerOfNativeFrameIsWhatTheSystemFinds()
+{
+    alignas(16) std::array<uintptr_t, 4 * KB> words;
+    for (size_t i = 0; i < words.size(); ++i)
+        words[i] = 0x1000 + i;
+    const SuspendedThreadStack stack { Thread::currentSingleton().stack() };
+    const void* stackPointer = &words[64];
+    AOT_TEST_CHECK(unwindTablesOfProcess().front().contains(reinterpret_cast<void*>(&testCallerOfNativeFrameIsWhatTheSystemFinds)));
+    bool agrees = true;
+    for (const UnwindTable& table : unwindTablesOfProcess()) {
+        size_t numberOfAddresses = 0;
+        size_t numberWithoutCaller = 0;
+        size_t numberThatDiffer = 0;
+        const void* framePointer;
+        auto compareAt = [&](uint32_t offset) {
+            ++numberOfAddresses;
+            const uint8_t* pc = table.module.data() + offset;
+            std::optional<NativeFrame> caller = findCallerOfNativeFrame(table, { pc, stackPointer, framePointer }, stack);
+            if (!caller || caller->stackPointer > &words[words.size() - 8]) {
+                ++numberWithoutCaller;
+                return;
+            }
+            CONTEXT context { };
+            std::fill(&context.Rax, &context.Rip, std::bit_cast<DWORD64>(framePointer));
+            context.Rip = std::bit_cast<DWORD64>(pc);
+            context.Rsp = std::bit_cast<DWORD64>(stackPointer);
+            DWORD64 base;
+            RUNTIME_FUNCTION* entry = RtlLookupFunctionEntry(context.Rip, &base, nullptr);
+            AOT_TEST_CHECK(entry && base == std::bit_cast<DWORD64>(table.module.data()));
+            void* handlerData;
+            DWORD64 establisherFrame;
+            RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, context.Rip, entry, &context, &handlerData, &establisherFrame, nullptr);
+            if (context.Rip == std::bit_cast<DWORD64>(caller->pc) && context.Rsp == std::bit_cast<DWORD64>(caller->stackPointer) && context.Rbp == std::bit_cast<DWORD64>(caller->framePointer))
+                return;
+            if (++numberThatDiffer > 20)
+                return;
+            dataLog("module ", &table - unwindTablesOfProcess().data(), ", offset ", offset, " (", offset - entry->BeginAddress, " in its function): ", static_cast<int64_t>(context.Rsp - std::bit_cast<DWORD64>(caller->stackPointer)), " bytes higher,");
+            for (uint32_t start : { offset, static_cast<uint32_t>(entry->UnwindData) })
+                dataLog(" ", toHexString(table.module.subspan(start, 24)));
+            dataLogLn();
+        };
+        for (const UnwindTable::Function& function : table.functions) {
+            bool isIndirect = function.unwindInfo & 1;
+            auto unwindInfo = table.module.subspan(isIndirect ? reinterpret_cast<const UnwindTable::Function&>(table.module[function.unwindInfo - 1]).unwindInfo : function.unwindInfo);
+            framePointer = static_cast<const uint8_t*>(stackPointer) + (unwindInfo[3] & 0xf0);
+            compareAt(function.begin);
+            if (isIndirect)
+                continue;
+            Vector<uint8_t, 32> epilogue;
+            Vector<uint32_t, 16> startsOfPops;
+            for (auto codes = unwindInfo.subspan(4, unwindInfo[2] * 2); !codes.empty();) {
+                unsigned operation = codes[1] & 15;
+                unsigned operand = codes[1] >> 4;
+                if (operation != 6 && function.begin + codes[0] < function.end)
+                    compareAt(function.begin + codes[0]);
+                if (!operation) {
+                    startsOfPops.append(epilogue.size());
+                    if (operand >= 8)
+                        epilogue.append(0x41);
+                    epilogue.append(0x58 + operand % 8);
+                }
+                constexpr std::array<uint8_t, 16> sizes { 2, 4, 2, 2, 4, 6, 4, 6, 4, 6, 2, 2, 2, 2, 2, 2 };
+                codes = codes.subspan(sizes[operation] + (operation == 1 ? operand * 2 : 0));
+            }
+            startsOfPops.append(epilogue.size());
+            epilogue.append(0xc3);
+            uint32_t startOfEpilogue = function.end - epilogue.size();
+            if (epilogue.size() == 1 || function.begin + 7 + epilogue.size() > function.end || !equalSpans(table.module.subspan(startOfEpilogue, epilogue.size()), epilogue.span()))
+                continue;
+            for (uint32_t startOfPop : startsOfPops)
+                compareAt(startOfEpilogue + startOfPop);
+            for (auto [size, opcode] : { std::pair { 4, 0xc48348 }, { 7, 0xc48148 }, { 4, 0x658d48 }, { 7, 0xa58d48 } }) {
+                // From version 2 on it loads what has been restored by then.
+                if ((unwindInfo[0] & 7) == 1 && (WTF::unalignedLoad<int32_t>(&table.module[startOfEpilogue - size]) & 0xffffff) == opcode)
+                    compareAt(startOfEpilogue - size);
+            }
+        }
+        dataLogLn(numberThatDiffer, " differ and ", numberWithoutCaller, " have no caller of ", numberOfAddresses);
+        // The others change with the system.
+        bool isOwnModule = &table == &unwindTablesOfProcess().front();
+        agrees &= numberOfAddresses > 1000 && numberThatDiffer <= (isOwnModule ? 0 : numberOfAddresses / 1000) && numberWithoutCaller <= numberOfAddresses / (isOwnModule ? 20 : 5);
+    }
+    AOT_TEST_CHECK(agrees);
+}
+
+static void testNativeFramesLeadToFault()
+{
+    static bool foundFault;
+    void* handler = AddVectoredExceptionHandler(1, [](EXCEPTION_POINTERS* exception) -> LONG {
+        if (exception->ExceptionRecord->ExceptionCode != EXCEPTION_ILLEGAL_INSTRUCTION)
+            return EXCEPTION_CONTINUE_SEARCH;
+        CONTEXT here;
+        RtlCaptureContext(&here);
+        std::optional<NativeFrame> frame { { std::bit_cast<void*>(here.Rip), std::bit_cast<void*>(here.Rsp), std::bit_cast<void*>(here.Rbp) } };
+        while (frame && !frame->wasInterrupted) {
+            auto table = std::ranges::find_if(unwindTablesOfProcess(), [&](const UnwindTable& table) { return table.contains(frame->pc); });
+            frame = table == unwindTablesOfProcess().end() ? std::nullopt : findCallerOfNativeFrame(*table, *frame, { Thread::currentSingleton().stack() });
+        }
+        CONTEXT& fault = *exception->ContextRecord;
+        foundFault = frame && frame->pc == std::bit_cast<void*>(fault.Rip) && frame->stackPointer == std::bit_cast<void*>(fault.Rsp) && frame->framePointer == std::bit_cast<void*>(fault.Rbp);
+        fault.Rip += 2;
+        return EXCEPTION_CONTINUE_EXECUTION;
+    });
+    asm volatile("ud2" ::: "memory");
+    AOT_TEST_CHECK(RemoveVectoredExceptionHandler(handler));
+    AOT_TEST_CHECK(foundFault);
+}
+#endif
+
+#if AOT_TESTS_CAN_STEP
 static constexpr ASCIILiteral textOfSampledProgram = R"IR(module m0 path="/main.js" displayPath="main.js" body=f0
 entry module=m0
 layout L0 module=m0 fields=[{key="q" declared={type=anything} flags=[IsRequired]}] ownFieldCount=1
@@ -712,28 +1050,61 @@ function f28 name="Class" kind=BaseConstructor flags=[HasNewTarget] parameters=[
 class SteppingSampler {
     WTF_MAKE_NONCOPYABLE(SteppingSampler);
 public:
-    explicit SteppingSampler(VM& vm)
+    enum class Checks : bool { Frames, BytecodeOffsets };
+
+    SteppingSampler(VM& vm, Checks checks, std::span<JSFunction* const> interpretedFunctions)
         : m_vm(vm)
+        , m_checks(checks)
         , m_image(*vm.aotState().image)
-        , m_stack { Thread::currentSingleton().stack() }
-        , m_signalStack(1 * MB)
+        , m_stack { Thread::currentSingleton().stack(), unwindTablesOfProcess() }
     {
         s_current = this;
+        for (JSFunction* function : interpretedFunctions) {
+            m_interpretedFunctions.append(function);
+            CodeBlock* codeBlock = function->jsExecutable()->eitherCodeBlock();
+            m_codeBlocks.append(codeBlock);
+            for (ArityCheckMode mode : { ArityCheckMode::ArityCheckNotRequired, ArityCheckMode::MustCheckArity })
+                m_entrypoints.append(codeBlock->jitCode()->addressForCall(mode).untaggedPtr());
+        }
+#if OS(WINDOWS)
+        m_handler = AddVectoredExceptionHandler(1, [](EXCEPTION_POINTERS* exception) -> LONG {
+            DWORD code = exception->ExceptionRecord->ExceptionCode;
+            if (code != (s_current->m_returnAddressOfCallSteppedOver ? EXCEPTION_BREAKPOINT : EXCEPTION_SINGLE_STEP) || (code == EXCEPTION_BREAKPOINT && exception->ExceptionRecord->ExceptionAddress != reinterpret_cast<void*>(&resumeStepping)))
+                return EXCEPTION_CONTINUE_SEARCH;
+            CONTEXT& context = *exception->ContextRecord;
+            if (s_current->m_hasStopped.load())
+                return EXCEPTION_CONTINUE_EXECUTION;
+            context.EFlags |= trapFlag;
+            s_current->didTrap(context, context.Rip, context.EFlags, context.Rsp, context.Rbp, context.R11, context.Rdi);
+            return EXCEPTION_CONTINUE_EXECUTION;
+        });
+        AOT_TEST_CHECK(m_handler);
+#else
         stack_t signalStack { m_signalStack.mutableSpan().data(), 0, m_signalStack.size() };
         AOT_TEST_CHECK(!sigaltstack(&signalStack, &m_previousSignalStack));
         struct sigaction action { };
         action.sa_sigaction = [](int, siginfo_t*, void* context) {
-            s_current->didTrap(static_cast<ucontext_t*>(context)->uc_mcontext);
+#if CPU(X86_64)
+            auto& registers = static_cast<ucontext_t*>(context)->uc_mcontext.gregs;
+            s_current->didTrap(WTF::registersFromUContext(static_cast<ucontext_t*>(context)), registers[REG_RIP], registers[REG_EFL], registers[REG_RSP], registers[REG_RBP], registers[REG_R11], registers[REG_RDI]);
+#else
+            s_current->didTrap(WTF::registersFromUContext(static_cast<ucontext_t*>(context)));
+#endif
         };
         action.sa_flags = SA_SIGINFO | SA_ONSTACK;
         sigemptyset(&action.sa_mask);
         AOT_TEST_CHECK(!sigaction(SIGTRAP, &action, &m_previousAction));
+#endif
     }
 
     ~SteppingSampler()
     {
+#if OS(WINDOWS)
+        AOT_TEST_CHECK(RemoveVectoredExceptionHandler(m_handler));
+#else
         AOT_TEST_CHECK(!sigaction(SIGTRAP, &m_previousAction, nullptr));
         AOT_TEST_CHECK(!sigaltstack(&m_previousSignalStack, nullptr));
+#endif
 #if CPU(ARM64)
         AOT_TEST_CHECK(!munmap(m_copies, pageSize()));
 #endif
@@ -741,52 +1112,73 @@ public:
 
 #if CPU(X86_64)
     static ALWAYS_INLINE void start() { asm volatile("subq $128, %%rsp\n\tpushfq\n\torq $0x100, (%%rsp)\n\tpopfq\n\taddq $128, %%rsp" ::: "memory", "cc"); }
+#if OS(WINDOWS)
+    // The system clears the flag at every trap.
+    static void stop() { s_current->m_hasStopped.store(true); }
+#else
     static ALWAYS_INLINE void stop() { asm volatile("subq $128, %%rsp\n\tpushfq\n\tandq $~0x100, (%%rsp)\n\tpopfq\n\taddq $128, %%rsp" ::: "memory", "cc"); }
+#endif
 #else
     static ALWAYS_INLINE void start() { asm volatile("brk #1" ::: "memory"); }
     static ALWAYS_INLINE void stop() { asm volatile("brk #2" ::: "memory"); }
 #endif
 
     unsigned numberOfSamples() const { return m_numberOfSamples; }
-    const std::optional<CodeLocation>& firstMistake() const { return m_firstMistake; }
+    unsigned numberOfSamplesWithInterpretedFunctions() const { return m_numberOfSamplesWithInterpretedFunctions; }
+    bool hasFoundMistake() const
+    {
+        if (m_firstMistake)
+            dataLogLn("kind of code ", static_cast<unsigned>(m_firstMistake->first.kind), ", function ", m_firstMistake->first.function, ", offset ", m_firstMistake->first.offset, ", address ", RawPointer(m_firstMistake->second));
+        return !!m_firstMistake;
+    }
 
 private:
     using Functions = Vector<uint32_t, 32>;
+    static constexpr uint32_t interpretedFunction = std::numeric_limits<uint32_t>::max();
+    static constexpr uint32_t functionThatHasReturned = interpretedFunction - 1;
+    static constexpr uintptr_t offsetThatIsSkipped = 100;
     struct Call {
         void** stackPointerOfCallee;
         void* returnAddress;
+        void* framePointerOfCaller;
+    };
+    struct InterpretedFrame {
+        CallFrame* frame;
+        size_t offset { 0 };
+        // The register is ahead while the interpreter dispatches.
+        size_t nextOffset { 0 };
+        void* pcAtNextOffset { nullptr };
     };
 
 #if CPU(X86_64)
-    static constexpr greg_t trapFlag = 0x100;
+    static constexpr unsigned trapFlag = 0x100;
     __attribute__((naked)) static void resumeStepping() { asm("int3"); }
 
-    SUPPRESS_ASAN void didTrap(mcontext_t& context)
+    SUPPRESS_ASAN void didTrap(PlatformRegisters& registers, auto& rip, auto& flags, uintptr_t rsp, uintptr_t rbp, uintptr_t r11, uintptr_t rdi)
     {
-        auto& registers = context.gregs;
         if (void* returnAddress = std::exchange(m_returnAddressOfCallSteppedOver, nullptr)) {
-            registers[REG_RIP] = std::bit_cast<greg_t>(returnAddress);
-            registers[REG_EFL] |= trapFlag;
+            rip = std::bit_cast<uintptr_t>(returnAddress);
+            flags |= trapFlag;
             m_isBehindCall = false;
         }
-        auto* pc = std::bit_cast<uint8_t*>(registers[REG_RIP]);
-        auto** stackPointer = std::bit_cast<void**>(registers[REG_RSP]);
-        auto* framePointer = std::bit_cast<void*>(registers[REG_RBP]);
+        auto* pc = std::bit_cast<uint8_t*>(rip);
+        auto** stackPointer = std::bit_cast<void**>(rsp);
+        auto* framePointer = std::bit_cast<void*>(rbp);
         if (m_isBehindCall) {
             if (stepsOverCallReturningTo(*stackPointer)) {
                 m_returnAddressOfCallSteppedOver = std::exchange(*stackPointer, std::bit_cast<void*>(&resumeStepping));
-                registers[REG_EFL] &= ~trapFlag;
+                flags &= ~trapFlag;
                 return;
             }
-            didCall({ stackPointer, *stackPointer }, framePointer);
+            didCall({ stackPointer, *stackPointer, framePointer }, pc);
         }
         // A return address may be popped, to be pushed somewhere else.
         while (!m_calls.isEmpty() && m_calls.last().stackPointerOfCallee + !m_isBehindReturn < stackPointer)
             m_calls.removeLast();
+        check(registers, { framePointer, pc, nullptr, stackPointer, std::bit_cast<void*>(r11), std::bit_cast<void*>(rdi) });
         const uint8_t* opcode = pc + (*pc >> 4 == 0x4);
         m_isBehindCall = *opcode == 0xe8 || (*opcode == 0xff && (opcode[1] >> 3 & 7) == 2);
         m_isBehindReturn = *opcode == 0xc3 || *opcode == 0xc2;
-        checkSample({ framePointer, pc, nullptr, stackPointer, std::bit_cast<void*>(registers[REG_R11]) });
     }
 #else
     __attribute__((naked)) static void resumeStepping() { asm("brk #0"); }
@@ -794,8 +1186,9 @@ private:
     static constexpr unsigned linkRegister = 30;
 
     // There is no trap flag. What depends on the program counter is carried out here, and the rest is copied in front of a breakpoint.
-    SUPPRESS_ASAN void didTrap(mcontext_t& registers)
+    SUPPRESS_ASAN void didTrap(PlatformRegisters& platformRegisters)
     {
+        mcontext_t& registers = platformRegisters.machineContext;
         auto* pc = std::bit_cast<uint32_t*>(registers.pc);
         if (void* returnAddress = std::exchange(m_returnAddressOfCallSteppedOver, nullptr)) {
             registers.regs[linkRegister] = std::bit_cast<uintptr_t>(returnAddress);
@@ -803,7 +1196,7 @@ private:
         } else
             pc = *pc == breakpoint(1) ? pc + 1 : m_exits[pc - m_firstBreakpoint];
         while (pc)
-            pc = step(registers, pc);
+            pc = step(platformRegisters, pc);
     }
 
     static uint32_t* targetOf(uint32_t* pc, unsigned firstBit, unsigned numberOfBits)
@@ -812,8 +1205,9 @@ private:
     }
 
     // Null if the thread has to run.
-    SUPPRESS_ASAN uint32_t* step(mcontext_t& registers, uint32_t* pc)
+    SUPPRESS_ASAN uint32_t* step(PlatformRegisters& platformRegisters, uint32_t* pc)
     {
+        mcontext_t& registers = platformRegisters.machineContext;
         uint32_t instruction = *pc;
         if (instruction == breakpoint(2)) {
             registers.pc = std::bit_cast<uintptr_t>(pc + 1);
@@ -827,7 +1221,8 @@ private:
         // See generateCreateConstantAtSite().
         bool skipsWordBehindCall = isRegisterBranch && !m_calls.isEmpty() && destination - 1 == m_calls.last().returnAddress;
         if (!skipsWordBehindCall)
-            checkSample({ framePointer, pc, std::bit_cast<void*>(registers.regs[linkRegister]), stackPointer });
+            check(platformRegisters, { framePointer, pc, std::bit_cast<void*>(registers.regs[linkRegister]), stackPointer, nullptr, std::bit_cast<void*>(registers.regs[0]) });
+        m_isBehindReturn = isRegisterBranch && (instruction >> 21 & 3) == 2;
 
         if ((instruction & 0x1f000000) == 0x10000000) {
             intptr_t distance = (targetOf(pc, 5, 19) - pc) * 4 + (instruction >> 29 & 3);
@@ -856,7 +1251,7 @@ private:
             return nullptr;
         }
         registers.regs[linkRegister] = std::bit_cast<uintptr_t>(pc + 1);
-        didCall({ stackPointer, pc + 1 }, framePointer);
+        didCall({ stackPointer, pc + 1, framePointer }, destination);
         return destination;
     }
 
@@ -902,33 +1297,173 @@ private:
 
     bool stepsOverCallReturningTo(void* returnAddress) const { return isNativeCode(returnAddress) && runsCompiledCode() && isNativeCode(m_calls.last().returnAddress); }
 
-    void didCall(const Call& call, void* framePointer)
+    void didCall(const Call& call, void* destination)
     {
         m_calls.append(call);
-        fillWithRemainsOfCalls(call, framePointer);
+        m_isBehindCallByInterpretedFunction = isMadeByInterpretedFunction(call);
+#if !OS(WINDOWS) // There the handler runs on the same stack.
+        fillWithRemainsOfCalls(call);
+#endif
+        // An adapter does not count on its caller to have cleared it.
+        if (isMadeByInterpretedFunction(call) && m_image.locate(destination).kind == CodeKind::Stub)
+            call.stackPointerOfCallee[static_cast<int>(CallFrameSlot::codeBlock) - prologueStackPointerDelta() / sizeof(void*)] = m_codeBlocks.first();
     }
 
-    void checkSample(const SampledRegisters& registers)
+    void check(PlatformRegisters& platformRegisters, const SampledRegisters& registers)
+    {
+        if (m_checks == Checks::Frames)
+            checkFrames(registers);
+        else
+            checkBytecodeOffsets(platformRegisters, registers);
+        m_previousPC = registers.pc;
+        if (LLInt::isLLIntPC(registers.pc))
+            m_lastPCInLLInt = registers.pc;
+    }
+
+    void didFindMistake(void* pc)
+    {
+        if (!m_firstMistake)
+            m_firstMistake = { m_image.locate(pc), pc };
+    }
+
+    SUPPRESS_ASAN void checkBytecodeOffsets(PlatformRegisters& platformRegisters, const SampledRegisters& registers)
+    {
+        auto* machineFrame = static_cast<CallFrame*>(registers.framePointer);
+        bool isLLInt = LLInt::isLLIntPC(registers.pc);
+        bool isBehindCall = std::exchange(m_isBehindCallByInterpretedFunction, false);
+        if (isBehindCall && isNativeCode(registers.pc))
+            checkCallerOfSlowPath(platformRegisters, machineFrame);
+        // Native code leaves anything there, and so does the baseline JIT, which calls no thunk of this interpreter.
+        bool isCalledByBaselineJIT = isBehindCall && m_entrypoints.contains(registers.pc);
+        bool isBehindThrow = m_previousPC == LLInt::getCodePtr<NoPtrTag>(llint_handle_uncaught_exception).untaggedPtr() && MachineContext::llintInstructionPointer(platformRegisters) == m_previousPCOfInterpreter;
+        m_previousPCOfInterpreter = MachineContext::llintInstructionPointer(platformRegisters);
+        if (isLLInt && (isCalledByBaselineJIT || isBehindThrow || (m_isBehindReturn && m_previousPC != m_lastPCInLLInt)))
+            MachineContext::llintInstructionPointer(platformRegisters) = std::bit_cast<void*>(offsetThatIsSkipped);
+#if OS(WINDOWS)
+        // The system may have written over the return address.
+        if (m_isBehindReturn)
+            return;
+#endif
+        while (!m_interpretedFrames.isEmpty() && (m_interpretedFrames.last().frame < registers.stackPointer || (isLLInt && m_interpretedFrames.last().frame < machineFrame))) {
+            if (InterpretedFrame frame = m_interpretedFrames.takeLast(); frame.pcAtNextOffset)
+                didFindMistake(frame.pcAtNextOffset);
+        }
+        if (size_t offset = std::bit_cast<uintptr_t>(MachineContext::llintInstructionPointer(platformRegisters)); isLLInt && isInterpreted(machineFrame) && registers.pc == findHandlerOfBytecode(machineFrame, offset)) {
+            if (m_interpretedFrames.isEmpty() || m_interpretedFrames.last().frame != machineFrame)
+                m_interpretedFrames.append({ machineFrame });
+            InterpretedFrame& frame = m_interpretedFrames.last();
+            if (frame.pcAtNextOffset && frame.nextOffset != offset)
+                didFindMistake(frame.pcAtNextOffset);
+            frame = { machineFrame, offset };
+        }
+        if (m_interpretedFrames.isEmpty())
+            return;
+
+        SampledTop top = findTop(registers).value_or(SampledTop { isLLInt ? machineFrame : m_vm.topCallFrame, nullptr, nullptr });
+        bool topIsInterpreted = !top.framelessTopCallerPC && !m_image.locate(top.pc).runsCompiledCode() && isInterpreted(top.callFrame);
+        InterpretedFrame& innermost = m_interpretedFrames.last();
+        // For how long the registers tell in a slow path is up to the compiler.
+        bool isExact = !isNativeCode(registers.pc) || m_previousPC == m_lastPCInLLInt || !LLInt::isBytecodePC(m_lastPCInLLInt);
+        for (const InterpretedFrame& frame : m_interpretedFrames) {
+            if ((!topIsInterpreted || frame.frame != top.callFrame) && (isExact || &frame != &innermost) && frame.frame->unsafeCallSiteIndex().bits() != frame.offset)
+                didFindMistake(registers.pc);
+        }
+        if (!topIsInterpreted || top.callFrame < registers.stackPointer)
+            return;
+        std::optional<size_t> inRegisters = SamplingProfiler::findBytecodeOffsetInRegisters(top.callFrame->unsafeCodeBlock(), platformRegisters, registers.pc, isLLInt && top.callFrame == machineFrame);
+        if (!inRegisters && !isExact)
+            return;
+        if (inRegisters && !isLLInt) {
+            PlatformRegisters partlyOverwritten = platformRegisters;
+            MachineContext::llintInstructionPointer(partlyOverwritten) = static_cast<char*>(MachineContext::llintInstructionPointer(platformRegisters)) + 1;
+            if (SamplingProfiler::findBytecodeOffsetInRegisters(top.callFrame->unsafeCodeBlock(), partlyOverwritten, registers.pc, false))
+                didFindMistake(registers.pc);
+        }
+        ++m_numberOfSamples;
+        size_t found = inRegisters.value_or(top.callFrame->unsafeCallSiteIndex().bits());
+        if (top.callFrame != innermost.frame) {
+            if (found > OpEnter::length + 1)
+                didFindMistake(registers.pc);
+        } else if (found != innermost.offset) {
+            if (innermost.pcAtNextOffset && innermost.nextOffset != found)
+                didFindMistake(innermost.pcAtNextOffset);
+            bool isCaught = m_vm.exceptionForInspection() && findHandlerOfBytecode(top.callFrame, found) == LLInt::getOpcode(op_catch);
+            innermost = isCaught ? InterpretedFrame { top.callFrame, found } : InterpretedFrame { top.callFrame, innermost.offset, found, registers.pc };
+        }
+    }
+
+    void checkCallerOfSlowPath(const PlatformRegisters& registers, CallFrame* caller)
+    {
+        Locker locker { m_vm.heap.codeBlockSet().getLock() };
+        auto findBelow = [&](void* entryFrame) {
+            return SamplingProfiler::findCallerOfSlowPathBeingEntered(m_vm, m_stack.bounds, static_cast<EntryFrame*>(entryFrame), registers, locker);
+        };
+        std::optional<size_t> offset = SamplingProfiler::findBytecodeOffsetInRegisters(caller->unsafeCodeBlock(), registers, nullptr, false);
+        bool isFound = offset && findHandlerOfBytecode(caller, *offset) != LLInt::getOpcode(op_call_direct_eval);
+        if (findBelow(m_vm.topEntryFrame) != (isFound ? caller : nullptr) || findBelow(caller))
+            didFindMistake(m_previousPC);
+    }
+
+    static SUPPRESS_ASAN const void* findHandlerOfBytecode(CallFrame* frame, size_t offset)
+    {
+        CodeBlock* codeBlock = frame->unsafeCodeBlock();
+        if (offset >= codeBlock->instructionsSize())
+            return nullptr;
+        uint8_t opcode = static_cast<const uint8_t*>(codeBlock->instructionsRawPointer())[offset];
+        return opcode < NUMBER_OF_BYTECODE_IDS ? LLInt::getOpcode(static_cast<OpcodeID>(opcode)) : nullptr;
+    }
+
+    void checkFrames(const SampledRegisters& registers)
     {
         Functions expected;
         appendIfFunction(expected, m_image.locate(registers.pc));
-        for (const Call& call : m_calls | std::views::reverse)
+        for (const Call& call : m_calls | std::views::reverse) {
             appendIfFunction(expected, m_image.locate(call.returnAddress));
-        if (expected.isEmpty() || vmEntryRecord(m_vm.topEntryFrame)->prevTopEntryFrame())
+            if (isMadeByInterpretedFunction(call))
+                expected.append(interpretedFunction);
+        }
+        if (std::ranges::count(expected, interpretedFunction) == std::ssize(expected) || vmEntryRecord(m_vm.topEntryFrame)->prevTopEntryFrame())
             return;
         ++m_numberOfSamples;
-        if (!m_firstMistake && sample(registers) != expected)
-            m_firstMistake = m_image.locate(registers.pc);
+        std::optional<Functions> found = sample(registers);
+        if (!checksInterpretedFunctions(registers)) {
+            unsigned numberOfCallers = expected.removeAll(interpretedFunction);
+            if (found && found->removeAll(interpretedFunction) > numberOfCallers + 1)
+                found = std::nullopt;
+        } else if (expected.contains(interpretedFunction))
+            ++m_numberOfSamplesWithInterpretedFunctions;
+        if (found != expected)
+            didFindMistake(registers.pc);
     }
 
-    SUPPRESS_ASAN void fillWithRemainsOfCalls(const Call& call, void* framePointer)
+    // One that is being entered may be there or not. Below a topCallFrame that may be alive only the first argument tells.
+    bool checksInterpretedFunctions(const SampledRegisters& registers) const
     {
-        if (CodeLocation site = m_image.locate(call.returnAddress); site.kind == CodeKind::Function || site.stubFrameKind != StubFrameKind::Plain)
+        if (!isNativeCode(registers.pc))
+            return m_image.locate(registers.pc).runsCompiledCode();
+        for (const Call& call : m_calls | std::views::reverse) {
+            if (isNativeCode(call.returnAddress))
+                continue;
+            if (!isMadeByInterpretedFunction(call))
+                return m_image.locate(call.returnAddress).runsCompiledCode();
+            return call.framePointerOfCaller >= m_vm.topCallFrame || call.framePointerOfCaller == registers.firstArgumentRegister;
+        }
+        return false;
+    }
+
+    SUPPRESS_ASAN bool hasCodeBlock(void* frame) const { return m_codeBlocks.contains(static_cast<CallFrame*>(frame)->unsafeCodeBlock()); }
+    bool isInterpreted(CallFrame* frame) const { return m_stack.contains(frame) && hasCodeBlock(frame); }
+    bool isMadeByInterpretedFunction(const Call& call) const { return LLInt::isBytecodePC(call.returnAddress) && hasCodeBlock(call.framePointerOfCaller); }
+
+    SUPPRESS_ASAN void fillWithRemainsOfCalls(const Call& call)
+    {
+        if (CodeLocation site = m_image.locate(call.returnAddress); site.kind == CodeKind::Function || site.stubFrameKind != StubFrameKind::Plain || LLInt::isBytecodePC(call.returnAddress))
             m_returnAddressesSeen[m_numberOfReturnAddressesSeen++ % m_returnAddressesSeen.size()] = call.returnAddress;
-        bool leavesFrameRecords = m_random.returnTrueWithProbability(0.5);
+        const std::array<void*, 3> leftInAlignedWords { call.framePointerOfCaller, m_codeBlocks[m_random.getUint32(m_codeBlocks.size())], nullptr };
+        void* leftInAlignedWord = leftInAlignedWords[m_random.getUint32(leftInAlignedWords.size())];
         for (void** word = call.stackPointerOfCallee - 64; word < call.stackPointerOfCallee; ++word) {
             bool isAligned = !(std::bit_cast<uintptr_t>(word) % stackAlignmentBytes());
-            *word = leavesFrameRecords && isAligned ? framePointer : m_returnAddressesSeen[m_random.getUint32(m_returnAddressesSeen.size())];
+            *word = leftInAlignedWord && isAligned ? leftInAlignedWord : m_returnAddressesSeen[m_random.getUint32(m_returnAddressesSeen.size())];
         }
     }
 
@@ -948,12 +1483,23 @@ private:
     }
 
     // As SamplingProfiler does.
-    SUPPRESS_ASAN std::optional<Functions> sample(SampledRegisters registers)
+    std::optional<SampledTop> findTop(SampledRegisters registers)
     {
         bool runsInFrameOfEngine = isJITPC(registers.pc) || LLInt::isLLIntPC(registers.pc);
         if (runsInFrameOfEngine)
             registers.linkRegister = nullptr;
-        std::optional<SampledTop> top = findSampledTop(m_image, registers, runsInFrameOfEngine ? static_cast<CallFrame*>(registers.framePointer) : m_vm.topCallFrame, m_vm.topEntryFrame, m_stack.bounds);
+        auto findNumberOfLocals = [&](void* codeBlock) -> std::optional<unsigned> {
+            if (!m_codeBlocks.contains(codeBlock))
+                return std::nullopt;
+            return static_cast<CodeBlock*>(codeBlock)->numCalleeLocals();
+        };
+        FindNumberOfLocals scopedFindNumberOfLocals { findNumberOfLocals };
+        return findSampledTop(m_image, registers, runsInFrameOfEngine ? static_cast<CallFrame*>(registers.framePointer) : m_vm.topCallFrame, m_vm.topEntryFrame, m_stack.bounds, m_stack.unwindTables, &scopedFindNumberOfLocals);
+    }
+
+    SUPPRESS_ASAN std::optional<Functions> sample(const SampledRegisters& registers)
+    {
+        std::optional<SampledTop> top = findTop(registers);
         if (!top)
             return std::nullopt;
         Functions functions;
@@ -961,6 +1507,8 @@ private:
         if (framelessTopCallerPC)
             appendIfFunction(functions, m_image.locate(std::exchange(pc, framelessTopCallerPC)));
         while (static_cast<void*>(callFrame) != m_vm.topEntryFrame) {
+            if (!m_image.locate(pc).runsCompiledCode() && isInterpreted(callFrame))
+                functions.append(m_codeBlocks.find(callFrame->unsafeCodeBlock()) == m_interpretedFunctions.find(callFrame->unsafeCallee().rawPtr()) ? interpretedFunction : functionThatHasReturned);
             for (MachineFrameIterator frames(m_image, callFrame, pc, m_stack, std::exchange(framePointer, nullptr)); frames && (*frames).code.runsCompiledCode(); ++frames) {
                 appendIfFunction(functions, (*frames).code);
                 callFrame = (*frames).callFrame;
@@ -978,26 +1526,41 @@ private:
 
     static inline SteppingSampler* s_current;
     VM& m_vm;
+    Checks m_checks;
     const Image& m_image;
     SuspendedThreadStack m_stack;
-    Vector<uint8_t> m_signalStack;
+#if OS(WINDOWS)
+    void* m_handler;
+    Atomic<bool> m_hasStopped { false };
+#else
+    Vector<uint8_t> m_signalStack = Vector<uint8_t>(1 * MB);
     stack_t m_previousSignalStack;
     struct sigaction m_previousAction { };
+#endif
     Vector<Call, 256> m_calls;
+    Vector<InterpretedFrame, 16> m_interpretedFrames;
+    void* m_previousPC { nullptr };
+    void* m_lastPCInLLInt { nullptr };
+    void* m_previousPCOfInterpreter { nullptr };
+    Vector<void*> m_entrypoints;
+    Vector<const void*> m_interpretedFunctions;
+    Vector<void*> m_codeBlocks;
     void* m_returnAddressOfCallSteppedOver { nullptr };
     std::array<void*, 7> m_returnAddressesSeen { };
     unsigned m_numberOfReturnAddressesSeen { 0 };
     WeakRandom m_random { 1 };
+    bool m_isBehindReturn { false };
+    bool m_isBehindCallByInterpretedFunction { false };
 #if CPU(X86_64)
     bool m_isBehindCall { false };
-    bool m_isBehindReturn { false };
 #else
     uint32_t* m_copies { static_cast<uint32_t*>(mmap(nullptr, pageSize(), PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)) };
     uint32_t* m_firstBreakpoint { nullptr };
     Vector<uint32_t*, 16> m_exits;
 #endif
     unsigned m_numberOfSamples { 0 };
-    std::optional<CodeLocation> m_firstMistake;
+    unsigned m_numberOfSamplesWithInterpretedFunctions { 0 };
+    std::optional<std::pair<CodeLocation, void*>> m_firstMistake;
 };
 
 static void checkSamplesAtEveryInstruction(LoadedProgram& program)
@@ -1007,7 +1570,8 @@ static void checkSamplesAtEveryInstruction(LoadedProgram& program)
     JSObject* registry = program.realms().object(realm, R"js(globalThis.registry = {
         text: "a text that is too long to be compared in place, as long as it is made of two",
         interpreted() { return arguments.length; },
-        interpretedCaller(x) { return registry.callee(x) + 1; },
+        interpretedCaller(x) { return registry.callee(x) + (registry.text | 0); },
+        nestedInterpretedCaller(x) { return registry.interpretedCaller(x) + (registry.text | 0); },
         host: Object.is,
         proxy: new Proxy(Object.is, { }),
         setCallee(callee) {
@@ -1031,19 +1595,123 @@ static void checkSamplesAtEveryInstruction(LoadedProgram& program)
     for (ASCIILiteral name : { "rest"_s, "count"_s, "restCalls"_s, "six"_s, "ping"_s, "constructs"_s, "compares"_s, "power"_s, "adds"_s, "parses"_s, "fromCharCode"_s, "interpreted"_s, "host"_s, "proxy"_s }) {
         JSValue callee = registered(name);
         call(registered("setCallee"_s), callee);
-        SteppingSampler sampler(vm);
+        Vector<JSFunction*> interpretedFunctions;
+        for (ASCIILiteral interpreted : { "interpreted"_s, "interpretedCaller"_s, "nestedInterpretedCaller"_s }) {
+            call(registered(interpreted), jsNumber(3));
+            interpretedFunctions.append(uncheckedDowncast<JSFunction>(registered(interpreted).asCell()));
+        }
+        SteppingSampler sampler(vm, SteppingSampler::Checks::Frames, interpretedFunctions.span());
         SteppingSampler::start();
         call(registered("run"_s), callee);
         call(callee, jsNumber(3));
-        for (ASCIILiteral caller : { "interpretedCaller"_s, "passesSix"_s, "passesList"_s, "tailCalls"_s, "gets"_s, "sets"_s, "traps"_s, "constructsPlainWithList"_s, "constructsClassWithList"_s })
+        for (ASCIILiteral caller : { "interpretedCaller"_s, "nestedInterpretedCaller"_s, "passesSix"_s, "passesList"_s, "tailCalls"_s, "gets"_s, "sets"_s, "traps"_s, "constructsPlainWithList"_s, "constructsClassWithList"_s })
             call(registered("run"_s), registered(caller));
         SteppingSampler::stop();
-        if (auto mistake = sampler.firstMistake())
-            dataLogLn("kind of code ", static_cast<unsigned>(mistake->kind), ", function ", mistake->function, ", offset ", mistake->offset);
-        AOT_TEST_CHECK_FOR_SOURCE(!sampler.firstMistake(), name);
+        AOT_TEST_CHECK_FOR_SOURCE(!sampler.hasFoundMistake(), name);
         AOT_TEST_CHECK_FOR_SOURCE(sampler.numberOfSamples() > 1000, name);
+        AOT_TEST_CHECK_FOR_SOURCE(sampler.numberOfSamplesWithInterpretedFunctions() > 100, name);
     }
     samplingProfiler->shutdown();
+}
+
+static void checkBytecodeOffsetsAtEveryInstruction(LoadedProgram& program)
+{
+    VM& vm = program.vm();
+    JSGlobalObject* realm = program.realm();
+    JSObject* registry = program.realms().object(realm, "globalThis.registry = { }"_s);
+    evaluateModuleSynchronously(realm, ModuleID { 0u });
+    // What is skipped makes room for the offsets of other functions.
+    StringBuilder skipped;
+    skipped.append("if (r.never) {"_s);
+    for (unsigned i = 0; i < 40; ++i)
+        skipped.append("first = first | 0;"_s);
+    skipped.append('}');
+    auto evaluate = [&](const String& source) {
+        NakedPtr<Exception> exception;
+        JSValue result = JSC::evaluate(realm, makeSource(makeStringByReplacingAll(source, "SKIPPED"_s, skipped.toString()), SourceOrigin { }, SourceTaintedOrigin::Untainted), JSValue(), exception);
+        AOT_TEST_CHECK(!exception);
+        return result;
+    };
+    evaluate(R"js(var r = Object.assign(registry, {
+        callee(first) { SKIPPED return first; },
+        large(first) { SKIPPED SKIPPED return first; },
+        takesFour(first, b, c, d) { SKIPPED return first; },
+        Constructor: function (first) { SKIPPED this.first = first; },
+        throws(first) { SKIPPED +r.symbol; },
+        tailCalls(first) { "use strict"; SKIPPED return r.callee(first); },
+        tailCallsWithMore(first) { "use strict"; SKIPPED return r.callee(first, undefined, undefined); },
+        tailCallsWithList(first) { "use strict"; SKIPPED return r.callee(...r.lists[2]); },
+        next(first) { SKIPPED return { done: true }; },
+        [Symbol.iterator]() { return this; },
+        never: false,
+        host: Object.is,
+        Internal: Array,
+        map: new Map,
+        create: Object.create,
+        symbol: Symbol(),
+        text: "text",
+        lists: [[], [1], [1, 2], [1, 2, 3], [1, 2, 3, 4], [1, 2, 3, 4, 5]],
+        longLists: [],
+        old: { property: null },
+        dictionary: { },
+    });
+    for (let i = 0, list = []; i < 10; i++, list = [...list, 1, 1])
+        r.longLists[i] = list;
+    r.holder = Object.defineProperty({ }, "text", { get: r.callee, set: r.callee });
+    r.hasPrivate = new class { #field; putsPrivate(first) { SKIPPED r.hasPrivate.#field = r; } };
+    r.putsPrivate = r.hasPrivate.putsPrivate;
+    r.takesFour(r.callee(), r.large(), new r.Constructor, r.tailCalls(), r.tailCallsWithMore(), r.tailCallsWithList(), r.next(), r.putsPrivate());
+    try { r.throws(); } catch { })js"_s);
+    auto registered = [&](ASCIILiteral name) {
+        return registry->getDirect(vm, Identifier::fromString(vm, name));
+    };
+    auto call = [&](JSValue function, JSValue argument) {
+        MarkedArgumentBuffer arguments;
+        arguments.append(argument);
+        NakedPtr<Exception> exception;
+        JSC::call(realm, function, JSC::getCallData(function), jsUndefined(), arguments, exception);
+        return exception;
+    };
+    asObject(registered("dictionary"_s))->convertToUncacheableDictionary(vm);
+    Vector<JSFunction*> callees;
+    MarkedArgumentBuffer codeBlocks; // The collector discards what has not run for a while.
+    for (ASCIILiteral name : { "callee"_s, "large"_s, "takesFour"_s, "Constructor"_s, "throws"_s, "tailCalls"_s, "tailCallsWithMore"_s, "tailCallsWithList"_s, "next"_s, "putsPrivate"_s }) {
+        callees.append(uncheckedDowncast<JSFunction>(registered(name).asCell()));
+        codeBlocks.append(callees.last()->jsExecutable()->eitherCodeBlock());
+    }
+
+    for (ASCIILiteral statements : {
+        "r.callee(1); r.large(1); r.large(); r.takesFour(1); new r.Constructor(1); r.host(1, 2); r.map.get(1); r.map.set(1, 1);"_s,
+        "r.power(1); new r.Plain(1); r.power(...r.lists[1]);"_s,
+        "for (let i = 0; i < r.lists.length; i++) { const list = r.lists[i]; r.callee(...list); r.callee.apply(null, list); new r.Constructor(...list); r.host(...list); r.Internal(...list); }"_s,
+        "r.tailCalls(1); r.tailCallsWithList(1);"_s,
+        // With one of them the stack pointer is where it is outside of calls.
+        "for (let i = 0; i < r.lists.length; i++) { const list = r.lists[i]; r.takesFour(...list); r.map.has(...list); } if (r.never) r.callee(0, 0, 0, 0, 0, 0);"_s,
+        "for (let i = 0; i < r.longLists.length; i++) r.tailCallsWithMore(...r.longLists[i]); if (r.never) r.callee(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);"_s,
+        "for (let i = 0; i < 4; i++) (i & 1 ? r.callee : r.takesFour)(1);"_s,
+        "for (let i = 0; i < 4; i++) { r.holder.text; r.holder.text = 1; r.holder[r.text]; r.holder[r.text] = 1; }"_s,
+        "for (const value of r) { } for (const value of r.lists) { } for (const key in r.old) r.old[key];"_s,
+        "r.old.property = { }; r.lists[0] = []; r.putsPrivate(1);"_s,
+        "r.dictionary.added = 1; delete r.dictionary.added; delete r.dictionary.absent;"_s,
+        "try { throw 1; } catch { } try { r.throws(); } catch { } try { r.create(); } catch { } try { r.text(); } catch { } try { +r.symbol; } catch { } try { r.small(); } catch { } r.throws();"_s,
+        "r.text | 0; r.text + first; r.text < 'a'; first % 1.5; typeof first; [first]; () => first; arguments.length; first in r; r instanceof r.Constructor;"_s,
+        "with (r.old) { property; } eval(1);"_s,
+    }) {
+        JSValue function = evaluate(makeString("(function (first) { if (!first) return; SKIPPED "_s, statements, " })"_s));
+        call(function, jsUndefined());
+        Vector<JSFunction*> interpretedFunctions { uncheckedDowncast<JSFunction>(function.asCell()) };
+        codeBlocks.append(interpretedFunctions.first()->jsExecutable()->eitherCodeBlock());
+        interpretedFunctions.appendVector(callees);
+        vm.heap.collectNow(Sync, CollectionScope::Full);
+        DeferGC deferGC(vm);
+        SteppingSampler sampler(vm, SteppingSampler::Checks::BytecodeOffsets, interpretedFunctions.span());
+        SteppingSampler::start();
+        NakedPtr<Exception> exception = call(registered("run"_s), function);
+        SteppingSampler::stop();
+        AOT_TEST_CHECK_FOR_SOURCE(!!exception == StringView(statements).endsWith("r.throws();"_s), statements);
+        AOT_TEST_CHECK_FOR_SOURCE(!sampler.hasFoundMistake(), statements);
+        AOT_TEST_CHECK_FOR_SOURCE(sampler.numberOfSamples() > 300, statements);
+    }
 }
 #endif
 
@@ -1062,8 +1730,14 @@ std::span<const NativeTest> compiledFrameTests()
         { "compiled-frames/tail-call-of-a-builtin-that-throws"_s, testTailCallOfABuiltinThatThrows },
         { "compiled-frames/no-frame-is-compiled-without-an-image"_s, testNoFrameIsCompiledWithoutAnImage },
         { "compiled-frames/which-frames-are-shown"_s, testWhichFramesAreShown },
-#if OS(LINUX) && ENABLE(SAMPLING_PROFILER)
+        { "compiled-frames/caller-of-native-frame"_s, testCallerOfNativeFrame },
+#if OS(WINDOWS) && CPU(X86_64)
+        { "compiled-frames/caller-of-native-frame-is-what-the-system-finds"_s, testCallerOfNativeFrameIsWhatTheSystemFinds },
+        { "compiled-frames/native-frames-lead-to-fault"_s, testNativeFramesLeadToFault },
+#endif
+#if AOT_TESTS_CAN_STEP
         { "compiled-frames/sampled-at-every-instruction"_s, runNativeTestWithLoadedProgram<compiledFrameTests, textOfSampledProgram, checkSamplesAtEveryInstruction> },
+        { "compiled-frames/bytecode-offset-sampled-at-every-instruction"_s, runNativeTestWithLoadedProgram<compiledFrameTests, textOfSampledProgram, checkBytecodeOffsetsAtEveryInstruction> },
 #endif
         { "compiled-frames/call-site-cache-makes-room-in-the-other-slot"_s, testCallSiteCacheMakesRoomInTheOtherSlot },
         { "compiled-frames/call-site-cache-grows-where-entries-push-each-other-out"_s, testCallSiteCacheGrowsWhereEntriesPushEachOtherOut },

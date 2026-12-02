@@ -899,8 +899,8 @@ aotOp(op_get_by_id, OpGetById, macro (size, get, dispatch, metadata, return)
         storei 1, ArgumentCountIncludingThis + LowWordOffset - CallerFrameAndPCSize[sp]
         storeq t2, ThisArgumentOffset - CallerFrameAndPCSize[sp]
         call t1, JSEntryPtrTag
-        restoreStackPointerAfterCall()
         loadPC()
+        restoreStackPointerAfterCall()
         get(m_dst, t1)
         storeq r0, [cfr, t1, 8]
         dispatch()
@@ -1493,6 +1493,7 @@ macro writeBarrierOnCell(cell, scratch)
     loadp CodeBlock::m_vm[scratch], scratch
     loadi (constexpr (VM::offsetOfHeapBarrierThreshold()))[scratch], scratch
     bba JSCell::m_cellState[cell], scratch, .isRememberedOrInEden
+    storePC() # For the sampling profiler.
     push PB, PC
     move cell, a1
     move cfr, a0
@@ -1721,8 +1722,8 @@ aotOp(op_put_by_id, OpPutById, macro (size, get, dispatch, metadata, return)
         storeq t2, ThisArgumentOffset - CallerFrameAndPCSize[sp]
         storeq t3, FirstArgumentOffset - CallerFrameAndPCSize[sp]
         call t1, JSEntryPtrTag
-        restoreStackPointerAfterCall()
         loadPC()
+        restoreStackPointerAfterCall()
         dispatch()
     end
 
@@ -4079,7 +4080,6 @@ macro restoreStackPointer()
 end
 
 macro dispatchAfterCallWithoutProfile(size, opcodeStruct, valueProfileName, dstVirtualRegister, dispatch)
-    loadPC()
     get(size, opcodeStruct, dstVirtualRegister, t1)
     storeq r0, [cfr, t1, 8]
     dispatch()
@@ -4128,8 +4128,8 @@ macro aotRegularCall(opcodeName, opcodeStruct, size, get, finish)
 .enters:
     call t5, JSEntryPtrTag
     defineReturnLabel(opcodeName, size)
-    restoreStackPointer()
     loadPC()
+    restoreStackPointer()
     finish()
 
     # t0 is the callee and t2 the CallLinkInfo.
@@ -4523,6 +4523,7 @@ macro callInFrameOfHostFunction(makeCall)
     loadp JSGlobalObject::m_vm[t5], t5
     storep cfr, VM::topCallFrame[t5]
     makeCall()
+    invalidatePC()
     restoreCallerPCAndCFR()
 end
 
@@ -4536,6 +4537,7 @@ if X86_64 or ARM64
 # The prologue and op_enter in one. Every test stands in front of the first store into the frame, so a rare case gives the frame back and enters the ordinary prologue.
 macro aotFunctionPrologue(ordinaryPrologue, checkArity)
     preserveCallerPCAndCFR()
+    move (constexpr op_enter_length) + OpcodeIDNarrowSize, PC # The sampling profiler reads it from here on.
     loadp CodeBlock[cfr], t1
     loadp CodeBlock::m_vm[t1], t2
     if X86_64
@@ -4602,10 +4604,10 @@ macro aotFunctionPrologue(ordinaryPrologue, checkArity)
     move TagNumber, numberTag
     addq TagOther, numberTag, notCellMask
     assert(macro (ok) bbeq [PB], constexpr op_enter, ok end)
-    move (constexpr op_enter_length) + OpcodeIDNarrowSize, PC
     nextInstruction()
 
 .ordinary:
+    invalidatePC()
     restoreCallerPCAndCFR()
     jmp ordinaryPrologue
 end

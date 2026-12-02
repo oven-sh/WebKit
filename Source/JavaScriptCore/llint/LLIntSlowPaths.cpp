@@ -1209,12 +1209,12 @@ LLINT_SLOW_PATH_DECL(slow_path_get_by_id)
 extern "C" uintptr_t SYSV_ABI llint_aot_put_to_dictionary(CallFrame* callFrame, JSObject* object, UniquedStringImpl* uid, EncodedJSValue encodedValue)
 {
     VM& vm = callFrame->codeBlock()->vm();
+    SlowPathFrameTracer tracer(vm, callFrame);
     StructureID structureID = object->structureID();
     Structure* structure = structureID.decode();
     ASSERT(object->type() == FinalObjectType && structure->isUncacheableDictionary());
     if (structure->mayBePrototype() || structure->mayHaveImmutableProperties() || structure->didPreventExtensions() || !object->canPerformFastPutInline(vm, uid) || parseIndex(*uid)) [[unlikely]]
         return 0;
-    SlowPathFrameTracer tracer(vm, callFrame);
     auto [offset, attributes, isAdded] = structure->addOrReplacePropertyWithoutTransition(vm, uid, 0, [&](const GCSafeConcurrentJSLocker&, PropertyOffset, PropertyOffset newMaxOffset) {
         unsigned oldCapacity = structure->outOfLineCapacity();
         unsigned newCapacity = Structure::outOfLineCapacity(newMaxOffset);
@@ -1240,6 +1240,7 @@ extern "C" uintptr_t SYSV_ABI llint_aot_put_to_dictionary(CallFrame* callFrame, 
 extern "C" uintptr_t SYSV_ABI llint_aot_delete_from_dictionary(CallFrame* callFrame, JSObject* object, UniquedStringImpl* uid)
 {
     VM& vm = callFrame->codeBlock()->vm();
+    SlowPathFrameTracer tracer(vm, callFrame);
     Structure* structure = object->structure();
     ASSERT(object->type() == FinalObjectType && structure->isUncacheableDictionary());
     if (structure->mayBePrototype() || structure->mayHaveImmutableProperties() || vm.aotState().hasObjectsBeingFilled || vm.deletePropertyMode() != VM::DeletePropertyMode::Default || parseIndex(*uid)) [[unlikely]]
@@ -1250,7 +1251,6 @@ extern "C" uintptr_t SYSV_ABI llint_aot_delete_from_dictionary(CallFrame* callFr
         return 1;
     if (attributes & PropertyAttribute::DontDelete) [[unlikely]]
         return 0;
-    SlowPathFrameTracer tracer(vm, callFrame);
     structure->removePropertyWithoutTransition(vm, uid, [](const GCSafeConcurrentJSLocker&, PropertyOffset, PropertyOffset) { });
     object->locationForOffset(offset)->clear();
     return 1;

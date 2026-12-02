@@ -127,6 +127,8 @@ void emitEnterAdapter(StubAssembler& jit, unsigned extraBytes)
         jit.jump().linkTo(hasInstance, &jit);
     });
 
+    // Ahead of the prologue, so that the sampling profiler does not take the frame for one of the function that was called here before.
+    jit.storePtr(CCallHelpers::TrustedImmPtr(nullptr), incomingFrameSlot(CallFrameSlot::codeBlock));
     jit.emitFunctionPrologue();
     static_assert(!(AdapterFrame::saveAreaSize % stackAlignmentBytes()));
     jit.subPtr(TrustedImm32(AdapterFrame::saveAreaSize + extraBytes), sp);
@@ -136,7 +138,6 @@ void emitEnterAdapter(StubAssembler& jit, unsigned extraBytes)
 #if !CPU(X86_64)
     jit.emitMaterializeTagCheckRegisters();
 #endif
-    jit.storePtr(CCallHelpers::TrustedImmPtr(nullptr), CCallHelpers::addressFor(CallFrameSlot::codeBlock));
 }
 
 void emitRestoreAdapterCallerRegisters(StubAssembler& jit, GPRReg adapterFrame)

@@ -494,9 +494,187 @@ static SUPPRESS_ASAN void testSampleInNativeCodeThatFramePointerDoesNotLeadOutOf
     AOT_TEST_CHECK(isCaller(find()));
 }
 
+static SUPPRESS_ASAN void testSampleInNativeCodeWithUnwindTable()
+{
+    if (!isX86_64())
+        return;
+
+    CodeSketch faults(3);
+    faults.withFrame(32);
+    faults.plain(3);
+    faults.code().sites.faultingAccesses.append(FaultingAccess { faults.pinnedBytes(2 * sizeOfNearCall), faults.addSite(), { 1 } });
+    faults.end();
+    TestBuild build(4);
+    TestImage image = build.build(bodies(plainBody(1, 32), plainBody(2, 32), faults.take()));
+    const Image& loaded = *image.image;
+    auto returnAddressIn = [&](uint32_t function) {
+        return const_cast<uint8_t*>(image.address(function, sizeof(uint32_t) + sizeOfNearCall));
+    };
+    void* inInterpreter = LLInt::getCodePtr<JSEntryPtrTag>(llint_program_prologue).untaggedPtr();
+    auto* behindCallInInterpreter = LLInt::getCodePtr<JSEntryPtrTag>(op_call_return_location).untaggedPtr<uint8_t*>();
+    void* otherNativeCode = reinterpret_cast<void*>(&testSampleInNativeCodeWithUnwindTable);
+
+    // push rbp; sub rsp, 0x40; lea rbp, [rsp + 0x10]; call rax; nop
+    alignas(4) std::array<uint8_t, 60> module {
+        0x55, 0x48, 0x83, 0xec, 0x40, 0x48, 0x8d, 0x6c, 0x24, 0x10, 0xff, 0xd0, 0x90, 0x90, 0x90, 0x90,
+        0xff, 0xd0, 0x90, 0x90,
+        0x01, 10, 3, 0x15, 10, 0x03, 5, 0x72, 1, 0x50, 0, 0,
+        0x01, 0, 1, 0, 0, 0x0a, 0, 0,
+        0xff, 0xd0, 0x90, 0x90,
+        0x21, 0, 0, 0x15, 0, 0, 0, 0, 16, 0, 0, 0, 20, 0, 0, 0,
+    };
+    const std::array sections { UnwindTable::Section { { }, module.size(), 0, { }, UnwindTable::Section::isReadable } };
+    const auto functions = std::to_array<UnwindTable::Function>({ { 0, 16, 20 }, { 16, 18, 20 }, { 19, 20, 32 }, { 40, 42, 44 }, { 42, 44, 44 } });
+    // The interpreter lies in a module, and has an entry.
+    const std::array functionsOfInterpreter { UnwindTable::Function { 0, module.size(), 0 } };
+    const std::array tables {
+        UnwindTable { },
+        UnwindTable { { behindCallInInterpreter - 16, module.size() }, sections, functionsOfInterpreter },
+        UnwindTable { module, sections, functions },
+    };
+    void* behindCall = &module[12];
+    void* notBehindCall = &module[15];
+    void* withoutEntry = &module[18];
+    void* inDispatcherOfFaults = &module[19];
+    void* behindCallThatEndsPart = &module[42];
+    constexpr size_t wordsInNativeFrame = 10;
+
+    alignas(16) std::array<void*, 1026 * wordsInNativeFrame + 32> stack;
+    constexpr size_t entryFrame = stack.size() - 4;
+    constexpr size_t recordOfCaller = entryFrame - 8;
+    constexpr size_t endOfCaller = recordOfCaller - 32 / sizeof(void*);
+    auto endOfNativeFrame = [&](size_t depth) {
+        return endOfCaller - depth * wordsInNativeFrame;
+    };
+    auto variablesOf = [&](size_t depth) {
+        return endOfNativeFrame(depth) + 2;
+    };
+    auto setRecord = [&](size_t record, size_t callerFrame, void* returnPC) {
+        stack[record] = &stack[callerFrame];
+        stack[record + 1] = returnPC;
+    };
+    // Where the frame pointers point, a function that was in the place of the caller has left what passes for a frame record.
+    enum class Search : bool { Fails, Succeeds };
+    auto reset = [&](size_t depth, Search search = Search::Fails, void* returnAddress = nullptr) {
+        stack.fill(nullptr);
+        setRecord(recordOfCaller, search == Search::Succeeds ? entryFrame : entryFrame - 2, otherNativeCode);
+        setRecord(endOfCaller - 2, recordOfCaller, returnAddress ? returnAddress : returnAddressIn(1));
+        for (size_t i = 1; i <= depth; ++i) {
+            setRecord(variablesOf(i), recordOfCaller, returnAddressIn(2));
+            if (i < depth)
+                setRecord(endOfNativeFrame(i) - 2, variablesOf(i), behindCall);
+        }
+    };
+    void* codeBlock = &image;
+    auto findNumberOfLocals = [&](void* candidate) {
+        return candidate == codeBlock ? std::optional { 4u } : std::nullopt;
+    };
+    FindNumberOfLocals scopedFindNumberOfLocals { findNumberOfLocals };
+    auto find = [&](void* pc, size_t stackPointer, size_t framePointer, std::optional<size_t> topCallFrame = std::nullopt, size_t topEntryFrame = entryFrame) {
+        return findSampledTop(loaded, { &stack[framePointer], pc, nullptr, &stack[stackPointer] }, topCallFrame ? std::bit_cast<CallFrame*>(&stack[*topCallFrame]) : nullptr, std::bit_cast<EntryFrame*>(&stack[topEntryFrame]), Thread::currentSingleton().stack(), tables, &scopedFindNumberOfLocals);
+    };
+    auto findBelow = [&](size_t depth, void* pc, std::optional<size_t> topCallFrame = std::nullopt) {
+        return find(pc, endOfNativeFrame(depth), variablesOf(depth), topCallFrame);
+    };
+    auto isTop = [&](const std::optional<SampledTop>& top, const void* pc) {
+        return top && top->callFrame == std::bit_cast<CallFrame*>(&stack[recordOfCaller]) && top->pc == pc && !top->framelessTopCallerPC && !top->framePointer;
+    };
+    auto isCaller = [&](const std::optional<SampledTop>& top) {
+        return isTop(top, returnAddressIn(1));
+    };
+
+    for (size_t depth : { 1, 2, 1024 }) {
+        reset(depth);
+        AOT_TEST_CHECK(isCaller(findBelow(depth, notBehindCall)));
+    }
+    reset(1, Search::Fails, returnAddressIn(3));
+    AOT_TEST_CHECK(isTop(findBelow(1, notBehindCall), returnAddressIn(3)));
+    reset(2);
+    stack[endOfNativeFrame(1) - 1] = behindCallThatEndsPart;
+    AOT_TEST_CHECK(isCaller(findBelow(2, notBehindCall)));
+    reset(1);
+    stack[endOfNativeFrame(1) - 1] = behindCall;
+    AOT_TEST_CHECK(isCaller(find(withoutEntry, endOfNativeFrame(1) - 1, variablesOf(1))));
+
+    // Where the tables do not tell.
+    for (Search search : { Search::Fails, Search::Succeeds }) {
+        auto check = [&](const std::optional<SampledTop>& top) {
+            AOT_TEST_CHECK(search == Search::Fails ? !top : isCaller(top));
+        };
+        reset(1025, search);
+        check(findBelow(1025, notBehindCall, endOfCaller - 2));
+        reset(2, search);
+        check(findBelow(2, otherNativeCode));
+        for (void* returnAddress : { otherNativeCode, static_cast<void*>(nullptr), withoutEntry, notBehindCall, static_cast<void*>(returnAddressIn(2) - 1) }) {
+            stack[endOfNativeFrame(1) - 1] = returnAddress;
+            check(findBelow(2, notBehindCall));
+        }
+        for (void* returnAddress : { otherNativeCode, withoutEntry, notBehindCall }) {
+            stack[endOfNativeFrame(1) - 1] = returnAddress;
+            check(find(inInterpreter, endOfNativeFrame(1) - 6, endOfNativeFrame(1) - 2));
+        }
+        // It leads back to where it came from.
+        reset(2, search);
+        setRecord(endOfCaller - 2, endOfNativeFrame(1) - 2, inInterpreter);
+        AOT_TEST_CHECK(!findBelow(2, notBehindCall));
+    }
+
+    // What called the VM is on the other side of the entry frame.
+    reset(2);
+    AOT_TEST_CHECK(!find(notBehindCall, endOfNativeFrame(2), variablesOf(2), std::nullopt, variablesOf(1) + 2));
+    AOT_TEST_CHECK(isCaller(find(nullptr, endOfNativeFrame(1) - 2, endOfNativeFrame(1) - 2)));
+
+    // At the stack pointer is what passes for a return address.
+    reset(0, Search::Fails, returnAddressIn(2));
+    stack[recordOfCaller + 1] = findReturnSiteInStubs(loaded, StubFrameKind::Adapter);
+    setRecord(endOfCaller + 7, recordOfCaller + 6, returnAddressIn(1));
+    std::optional<SampledTop> top = find(&module[5], endOfCaller - 1, recordOfCaller);
+    AOT_TEST_CHECK(top && top->pc == returnAddressIn(1));
+    for (void* pc : { otherNativeCode, static_cast<void*>(behindCallInInterpreter) })
+        AOT_TEST_CHECK(isTop(find(pc, endOfCaller - 1, recordOfCaller), returnAddressIn(2)));
+
+    // Code of the engine, with a frame record and without.
+    reset(2);
+    size_t record = endOfNativeFrame(1) - 2;
+    AOT_TEST_CHECK(isCaller(find(inInterpreter, record - 4, record)));
+    AOT_TEST_CHECK(isCaller(find(inInterpreter, record, variablesOf(1))));
+    AOT_TEST_CHECK(isCaller(find(inInterpreter, record + 1, variablesOf(1))));
+    for (void* notReturnAddress : { notBehindCall, withoutEntry, otherNativeCode }) {
+        stack[record + 1] = notReturnAddress;
+        AOT_TEST_CHECK(isTop(find(inInterpreter, record + 1, variablesOf(1)), returnAddressIn(2)));
+    }
+    stack[record] = behindCall;
+    AOT_TEST_CHECK(isTop(find(inInterpreter, record, variablesOf(1)), returnAddressIn(2)));
+
+    // Nothing else has to tell that a frame of the interpreter is alive.
+    reset(1, Search::Fails, inInterpreter);
+    setRecord(recordOfCaller, recordOfCaller + 4, inInterpreter);
+    stack[recordOfCaller + static_cast<int>(CallFrameSlot::codeBlock)] = codeBlock;
+    AOT_TEST_CHECK(isTop(findBelow(1, notBehindCall, recordOfCaller + 4), inInterpreter));
+    AOT_TEST_CHECK(isTop(find(module.data(), endOfCaller - 1, recordOfCaller, recordOfCaller + 4), inInterpreter));
+    stack[endOfCaller - 1] = behindCallInInterpreter;
+    AOT_TEST_CHECK(!isTop(find(inInterpreter, endOfCaller - 1, recordOfCaller, recordOfCaller + 4), behindCallInInterpreter));
+
+    // A fault is being handled.
+    auto findBelowFault = [&](void* pc, size_t stackPointer, size_t framePointer) {
+        constexpr size_t machineFrame = 8;
+        stack[machineFrame] = pc;
+        stack[machineFrame + 3] = &stack[stackPointer];
+        return find(inDispatcherOfFaults, machineFrame, framePointer);
+    };
+    reset(1);
+    void* inFunction = const_cast<uint8_t*>(image.address(2, sizeof(uint32_t)));
+    for (void* pc : { inFunction, inInterpreter })
+        AOT_TEST_CHECK(isTop(findBelowFault(pc, endOfCaller, recordOfCaller), pc));
+    AOT_TEST_CHECK(isCaller(findBelowFault(notBehindCall, endOfNativeFrame(1), variablesOf(1))));
+    stack[recordOfCaller + 1] = findReturnSiteInStubs(loaded, StubFrameKind::Adapter);
+    stack[endOfCaller - 2] = nullptr;
+    AOT_TEST_CHECK(isCaller(findBelowFault(findReturnSiteInStubs(loaded, StubFrameKind::Plain), endOfCaller - 3, recordOfCaller)));
+}
+
 static SUPPRESS_ASAN void testSampleInHostFunction()
 {
-    TestBuild build(3);
+    TestBuild build(4);
     CodeSketch outer(2);
     outer.withFrame(48);
     outer.plain(0x1002);
@@ -505,7 +683,7 @@ static SUPPRESS_ASAN void testSampleInHostFunction()
     CodeSketch caller = sketchWithSite(1, 32);
     uint32_t afterIndirectCall = caller.callStub(callValue(1), caller.addSite()) + sizeOfNearCall;
     caller.end();
-    TestImage image = build.build(bodies(caller.take(), outer.take()));
+    TestImage image = build.build(bodies(caller.take(), outer.take(), plainBody(3, 128)));
     const Image& loaded = *image.image;
     auto returnAddressIn = [&](uint32_t function) {
         return const_cast<uint8_t*>(image.address(function, sizeof(uint32_t) + sizeOfNearCall));
@@ -578,6 +756,24 @@ static SUPPRESS_ASAN void testSampleInHostFunction()
     reset();
     setRecord(frameOfHostCall - 32 / sizeof(void*) - 2, frameOfHostCall, returnAddressIn(1));
     check(frameOfHostCall, topCallFrame);
+
+    // So is the stub.
+    if (isX86_64()) {
+        reset();
+        stack[recordOfStub + 1] = const_cast<uint8_t*>(image.address(1, afterIndirectCall));
+        constexpr size_t recordThatIsLeft = recordOfStub - 128 / sizeof(void*) - 2;
+        setRecord(recordThatIsLeft, recordOfStub, returnAddressIn(3));
+        auto isFunctionThatHasReturned = [&](size_t sampledStackPointer) {
+            std::optional<SampledTop> top = find({ nullptr, nativeCode, nullptr, &stack[sampledStackPointer] }, topCallFrame);
+            return top && top->pc == returnAddressIn(3);
+        };
+        AOT_TEST_CHECK(isTop(frameOfHostCall, { nullptr, nativeCode, nullptr, &stack[stackPointer] }, topCallFrame));
+        AOT_TEST_CHECK(!find({ nullptr, nativeCode, nullptr, &stack[recordOfHostFunction + 1] }, topCallFrame));
+        stack[recordOfHostFunction + 1] = afterCallInFrontOfMark;
+        AOT_TEST_CHECK(isFunctionThatHasReturned(stackPointer));
+        stack[recordOfHostFunction + 1] = nullptr;
+        AOT_TEST_CHECK(isFunctionThatHasReturned(stackPointer));
+    }
 
     reset();
     AOT_TEST_CHECK(isTop(recordOfCaller, { &stack[recordOfStub], nativeCode, nullptr, &stack[stackPointer] }, topCallFrame));
@@ -692,6 +888,138 @@ static SUPPRESS_ASAN void testSampleBelowFrameOfEngine()
     reset();
     setRecord(recordOfNativeCode, recordOfStub, inInterpreter);
     check(recordOfFunction, inFunction, frameAt(recordOfStub));
+}
+
+static SUPPRESS_ASAN void testSampleBelowFrameOfInterpreter()
+{
+    TestBuild build(2);
+    TestImage image = build.build(bodies(plainBody(1, 32)));
+    const Image& loaded = *image.image;
+    void* inFunction = const_cast<uint8_t*>(image.address(1, sizeof(uint32_t) + sizeOfNearCall));
+    void* inStub = findReturnSiteInStubs(loaded, StubFrameKind::EngineCallee);
+    void* nativeCode = reinterpret_cast<void*>(&testSampleBelowFrameOfInterpreter);
+    void* inInterpreter = LLInt::getCodePtr<JSEntryPtrTag>(llint_program_prologue).untaggedPtr();
+    void* inEntry = untagCFunctionPtr<void*, CFunctionPtrTag>(vmEntryToJavaScript);
+    const std::array notBytecode {
+        LLInt::getCodePtr<JSEntryPtrTag>(llint_native_call_trampoline).untaggedPtr(),
+        LLInt::getCodePtr<JSEntryPtrTag>(llint_virtual_construct_trampoline).untaggedPtr(),
+        LLInt::getCodePtr<JSEntryPtrTag>(llint_polymorphic_closure_call_trampoline).untaggedPtr(),
+        inEntry,
+        nativeCode,
+    };
+
+    alignas(16) std::array<void*, 64> stack;
+    constexpr unsigned numberOfLocals = 10;
+    constexpr size_t frame = 30;
+    constexpr size_t endOfFrame = frame - numberOfLocals;
+    constexpr size_t recordOfStub = 40;
+    constexpr size_t recordOfFunction = recordOfStub + 2 + 32 / sizeof(void*);
+    constexpr size_t entryFrame = recordOfFunction + 8;
+    void* codeBlock = &image;
+    auto findNumberOfLocals = [&](void* candidate) {
+        return candidate == codeBlock ? std::optional { numberOfLocals } : std::nullopt;
+    };
+    FindNumberOfLocals scopedFindNumberOfLocals { findNumberOfLocals };
+    auto setRecord = [&](size_t record, size_t callerFrame, void* returnPC) {
+        stack[record] = &stack[callerFrame];
+        stack[record + 1] = returnPC;
+    };
+    auto reset = [&] {
+        stack.fill(nullptr);
+        setRecord(recordOfFunction, entryFrame, inEntry);
+        setRecord(recordOfStub, recordOfFunction, inFunction);
+        setRecord(frame, recordOfStub, inStub);
+        stack[frame + static_cast<int>(CallFrameSlot::codeBlock)] = codeBlock;
+    };
+    auto frameAt = [&](size_t index) {
+        return std::bit_cast<CallFrame*>(&stack[index]);
+    };
+    auto find = [&](const SampledRegisters& registers, CallFrame* topCallFrame) {
+        return findSampledTop(loaded, registers, topCallFrame, std::bit_cast<EntryFrame*>(&stack[entryFrame]), Thread::currentSingleton().stack(), { }, &scopedFindNumberOfLocals);
+    };
+    auto isFrame = [&](std::optional<SampledTop> top, void* pc) {
+        return top && top->callFrame == frameAt(frame) && top->pc == pc && !top->framelessTopCallerPC && !top->framePointer;
+    };
+    auto belowRecord = [&](void* returnAddress, void* firstArgument, CallFrame* topCallFrame, void* pc) {
+        setRecord(endOfFrame - 2, frame, returnAddress);
+        return isFrame(find({ &stack[endOfFrame - 2], pc, nullptr, &stack[endOfFrame - (pc ? 6 : 2)], nullptr, firstArgument }, topCallFrame), returnAddress);
+    };
+    auto withoutRecord = [&](void* pc, void* returnAddress, void* firstArgument, size_t wordsPushedByCallee = 0, size_t wordsPushedByCaller = 0) {
+        size_t stackPointerOfCaller = endOfFrame - wordsPushedByCaller;
+        if (isX86_64()) {
+            stack[stackPointerOfCaller - 1] = returnAddress;
+            if (wordsPushedByCallee)
+                stack[stackPointerOfCaller - 2] = &stack[frame];
+        }
+        SampledRegisters registers { &stack[frame], pc, isARM64() ? returnAddress : nullptr, &stack[stackPointerOfCaller - (isX86_64() ? 1 + wordsPushedByCallee : wordsPushedByCallee & ~1)], nullptr, firstArgument };
+        return isFrame(find(registers, frameAt(0)), nullptr);
+    };
+    auto checkInNativeCode = [&](bool expected, void* returnAddress) {
+        AOT_TEST_CHECK(belowRecord(returnAddress, &stack[frame], frameAt(0), nativeCode) == expected);
+        stack[endOfFrame - 2] = nullptr;
+        AOT_TEST_CHECK(withoutRecord(nativeCode, returnAddress, &stack[frame]) == expected);
+    };
+    auto checkAll = [&](bool expected) {
+        checkInNativeCode(expected, inInterpreter);
+        AOT_TEST_CHECK(withoutRecord(inStub, nullptr, nullptr) == expected);
+    };
+
+    for (void* returnPC : { inStub, inInterpreter, inEntry }) {
+        reset();
+        stack[frame + 1] = returnPC;
+        checkAll(true);
+    }
+    for (void* returnAddress : notBytecode) {
+        reset();
+        checkInNativeCode(false, returnAddress);
+    }
+    for (void* returnPC : { nativeCode, inFunction }) {
+        reset();
+        stack[frame + 1] = returnPC;
+        checkAll(false);
+    }
+    for (void* notCodeBlock : { static_cast<void*>(nullptr), nativeCode }) {
+        reset();
+        stack[frame + static_cast<int>(CallFrameSlot::codeBlock)] = notCodeBlock;
+        checkAll(false);
+    }
+    reset();
+    stack[frame + static_cast<int>(CallFrameSlot::callee)] = std::bit_cast<void*>(static_cast<uintptr_t>(JSValue::NativeCalleeTag));
+    checkAll(false);
+
+    // The first argument is gone. What lies below topCallFrame may be left from a call that has returned.
+    reset();
+    for (CallFrame* topCallFrame : { frameAt(0), frameAt(endOfFrame), static_cast<CallFrame*>(nullptr) })
+        AOT_TEST_CHECK(belowRecord(inInterpreter, nullptr, topCallFrame, nativeCode));
+    AOT_TEST_CHECK(!belowRecord(inInterpreter, nullptr, frameAt(recordOfStub), nativeCode));
+    AOT_TEST_CHECK(belowRecord(inInterpreter, &stack[frame], frameAt(recordOfStub), nativeCode));
+    AOT_TEST_CHECK(!withoutRecord(nativeCode, inInterpreter, nullptr));
+
+    // On the other side of an entry frame.
+    reset();
+    AOT_TEST_CHECK(!belowRecord(inInterpreter, nullptr, frameAt(0), nullptr));
+
+    // On the second try the frame that it runs in is passed over.
+    reset();
+    std::optional<SampledTop> top = find({ &stack[frame], inInterpreter, nullptr, &stack[endOfFrame], nullptr, &stack[frame] }, nullptr);
+    AOT_TEST_CHECK(top && top->callFrame == frameAt(recordOfStub));
+
+    for (size_t wordsPushedByCaller : { 0, 2 }) {
+        for (size_t wordsPushedByCallee : { 0, 1, 2, 7, 10 }) {
+            reset();
+            AOT_TEST_CHECK(withoutRecord(nativeCode, inInterpreter, &stack[frame], wordsPushedByCallee, wordsPushedByCaller));
+        }
+    }
+
+    reset();
+    AOT_TEST_CHECK(!withoutRecord(inFunction, inInterpreter, &stack[frame]));
+
+    // A trampoline has called it, in the place of a function that has returned.
+    reset();
+    setRecord(endOfFrame - 2, frame, inInterpreter);
+    stack[frame - 1] = notBytecode[1];
+    size_t stackPointer = isX86_64() ? frame - 1 : endOfFrame - 2;
+    AOT_TEST_CHECK(!isFrame(find({ &stack[frame], nativeCode, isARM64() ? notBytecode[1] : nullptr, &stack[stackPointer], nullptr, &stack[frame] }, frameAt(0)), nullptr));
 }
 
 static SUPPRESS_ASAN void testSampleInStub()
@@ -1834,8 +2162,10 @@ std::span<const NativeTest> imageFunctionTableTests()
         { "image/functions/sample-in-native-code-that-leaves-an-address-in-the-link-register"_s, testSampleInNativeCodeThatLeavesAddressInLinkRegister },
 #endif
         { "image/functions/sample-in-native-code-that-the-frame-pointer-does-not-lead-out-of"_s, testSampleInNativeCodeThatFramePointerDoesNotLeadOutOf },
+        { "image/functions/sample-in-native-code-with-unwind-table"_s, testSampleInNativeCodeWithUnwindTable },
         { "image/functions/sample-in-host-function"_s, testSampleInHostFunction },
         { "image/functions/sample-below-frame-of-engine"_s, testSampleBelowFrameOfEngine },
+        { "image/functions/sample-below-frame-of-interpreter"_s, testSampleBelowFrameOfInterpreter },
         { "image/functions/sample-in-stub"_s, testSampleInStub },
 #if CPU(X86_64)
         { "image/functions/sample-at-edge-of-frame"_s, testSampleAtEdgeOfFrame },

@@ -38,6 +38,8 @@ extern "C" {
     void llintPCRangeStart();
     void llintPCRangeEnd();
     void llintVMEntryPCRangeEnd();
+    void llintCallTrampolinePCRangeStart();
+    void llintCallTrampolinePCRangeEnd();
     void llintBytecodePCRangeStart();
     void llintBytecodePCRangeEnd();
 #if ENABLE(WEBASSEMBLY)
@@ -65,6 +67,15 @@ ALWAYS_INLINE bool isVMEntryPC(void* pc)
 {
     uintptr_t pcAsInt = std::bit_cast<uintptr_t>(pc);
     return untagCodePtr<uintptr_t, CFunctionPtrTag>(llintPCRangeStart) <= pcAsInt && pcAsInt < untagCodePtr<uintptr_t, CFunctionPtrTag>(llintVMEntryPCRangeEnd);
+}
+
+// On Windows all trampolines lie within the range. Those that link a call run in a frame that is not the interpreter's yet. The others leave it.
+ALWAYS_INLINE bool isBytecodePC(const void* pc)
+{
+    uintptr_t pcAsInt = std::bit_cast<uintptr_t>(pc);
+    if (untagCodePtr<uintptr_t, CFunctionPtrTag>(llintCallTrampolinePCRangeStart) <= pcAsInt && pcAsInt < untagCodePtr<uintptr_t, CFunctionPtrTag>(llintCallTrampolinePCRangeEnd))
+        return false;
+    return g_opcodeConfig.bytecodePCRangeStart <= pcAsInt && pcAsInt < g_opcodeConfig.bytecodePCRangeEnd;
 }
 #endif
 
