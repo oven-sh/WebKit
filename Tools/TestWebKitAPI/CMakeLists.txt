@@ -114,6 +114,7 @@ set(TestWTF_SOURCES
     Tests/WTF/Lock.cpp
     Tests/WTF/Logger.cpp
     Tests/WTF/LoggingHashMap.cpp
+    Tests/WTF/MallocContent.cpp
     Tests/WTF/Markable.cpp
     Tests/WTF/MathExtras.cpp
     Tests/WTF/MediaTime.cpp

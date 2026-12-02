@@ -237,6 +237,10 @@
 #define USE_MIMALLOC 0
 #endif
 
+#if !defined(USE_MALLOC_CONTENT)
+#define USE_MALLOC_CONTENT 0
+#endif
+
 #if !defined(USE_SYSTEM_MALLOC)
 #if TSAN_ENABLED
 // bmalloc falls back to the system allocator under ThreadSanitizer.

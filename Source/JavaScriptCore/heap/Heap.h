@@ -1220,6 +1220,10 @@ public:
 
     // AlignedMemoryAllocators
     std::unique_ptr<FastMallocAlignedMemoryAllocator> fastMallocAllocator;
+#if USE(MALLOC_CONTENT)
+    // Of its own, for the spaces of one allocator take each other's empty blocks.
+    std::unique_ptr<FastMallocAlignedMemoryAllocator> auxiliaryAllocator;
+#endif
     std::unique_ptr<GigacageAlignedMemoryAllocator> primitiveGigacageAllocator;
     std::unique_ptr<StructureAlignedMemoryAllocator> structureAllocator;
     std::unique_ptr<CagedAlignedMemoryAllocator> cagedAllocator;

@@ -64,7 +64,7 @@ namespace JSC {
 
     class LinkBuffer;
 
-    DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER(AssemblerData);
+    DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER_AND_CONTENT(AssemblerData, Objects);
 
     struct AssemblerLabel {
         inline AssemblerLabel() { setOffset(std::numeric_limits<uint32_t>::max()); }

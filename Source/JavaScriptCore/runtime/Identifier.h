@@ -248,5 +248,6 @@ typedef HashMap<UniquedStringImpl*, int, IdentifierRepHash, HashTraits<UniquedSt
 namespace WTF {
 
 template <> struct VectorTraits<JSC::Identifier> : SimpleClassVectorTraits { };
+template <> struct MallocContentOf<JSC::Identifier> : MallocContentIs<MallocContent::Objects> { };
 
 } // namespace WTF

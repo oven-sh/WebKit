@@ -230,7 +230,7 @@ public:
             takeBufferIfLarger(*threadSpecific);
         else {
             m_size = size;
-            m_data = static_cast<uint8_t*>(BranchCompactionLinkBufferMalloc::malloc(size));
+            m_data = static_cast<uint8_t*>(MallocFor<BranchCompactionLinkBufferMalloc, MallocContent::Objects>::malloc(size));
         }
     }
 

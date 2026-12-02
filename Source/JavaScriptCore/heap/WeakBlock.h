@@ -44,7 +44,7 @@ class AbstractSlotVisitor;
 class Heap;
 class SlotVisitor;
 
-DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER(WeakBlock);
+DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER_AND_CONTENT(WeakBlock, Objects);
 
 enum class IsConcurrent : bool { No, Yes };
 

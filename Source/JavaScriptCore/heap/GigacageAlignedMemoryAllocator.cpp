@@ -46,6 +46,8 @@ void* GigacageAlignedMemoryAllocator::tryAllocateAlignedMemory(size_t alignment,
 {
 #if ENABLE(MALLOC_HEAP_BREAKDOWN)
     return m_heap.memalign(alignment, size, true);
+#elif USE(MALLOC_CONTENT)
+    return WTF::FastMallocWithContent<MallocContent::GCBytes>::tryAlignedMalloc(alignment, size);
 #else
     return Gigacage::tryAlignedMalloc(m_kind, alignment, size);
 #endif
@@ -55,6 +57,8 @@ void GigacageAlignedMemoryAllocator::freeAlignedMemory(void* basePtr)
 {
 #if ENABLE(MALLOC_HEAP_BREAKDOWN)
     return m_heap.free(basePtr);
+#elif USE(MALLOC_CONTENT)
+    WTF::FastMallocWithContent<MallocContent::GCBytes>::free(basePtr);
 #else
     Gigacage::free(m_kind, basePtr);
 #endif
@@ -69,6 +73,8 @@ void* GigacageAlignedMemoryAllocator::tryAllocateMemory(size_t size)
 {
 #if ENABLE(MALLOC_HEAP_BREAKDOWN)
     return m_heap.malloc(size);
+#elif USE(MALLOC_CONTENT)
+    return WTF::FastMallocWithContent<MallocContent::GCBytes>::tryMalloc(size);
 #else
     return Gigacage::tryMalloc(m_kind, size);
 #endif
@@ -78,6 +84,8 @@ void GigacageAlignedMemoryAllocator::freeMemory(void* pointer)
 {
 #if ENABLE(MALLOC_HEAP_BREAKDOWN)
     m_heap.free(pointer);
+#elif USE(MALLOC_CONTENT)
+    WTF::FastMallocWithContent<MallocContent::GCBytes>::free(pointer);
 #else
     Gigacage::free(m_kind, pointer);
 #endif
@@ -87,6 +95,8 @@ void* GigacageAlignedMemoryAllocator::tryReallocateMemory(void* pointer, size_t 
 {
 #if ENABLE(MALLOC_HEAP_BREAKDOWN)
     return m_heap.realloc(pointer, size);
+#elif USE(MALLOC_CONTENT)
+    return WTF::FastMallocWithContent<MallocContent::GCBytes>::tryRealloc(pointer, size);
 #else
     return Gigacage::tryRealloc(m_kind, pointer, size);
 #endif

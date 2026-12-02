@@ -161,7 +161,8 @@ NEVER_INLINE auto MarkedVectorBase::expandCapacity(unsigned newCapacity, Request
     auto checkedSize = CheckedSize(newCapacity) * elementSize;
     if (checkedSize.hasOverflowed()) [[unlikely]]
         return Status::Overflowed;
-    void* newBuffer = request == Request::MayNotFail ? FastMalloc::malloc(checkedSize) : FastMalloc::tryMalloc(checkedSize);
+    using Malloc = MallocForArray<FastMalloc, JSValue>;
+    void* newBuffer = request == Request::MayNotFail ? Malloc::malloc(checkedSize) : Malloc::tryMalloc(checkedSize);
     if (!newBuffer)
         return Status::Overflowed;
 #if CPU(ADDRESS32)

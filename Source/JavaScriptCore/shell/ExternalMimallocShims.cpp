@@ -31,6 +31,7 @@
 #include "config.h"
 
 #include <bmalloc/mimalloc.h>
+#include <wtf/MallocContent.h>
 
 // The consumer's hook for a thread that goes idle: collect the heap, discard the free runs inside
 // still-used pages, hand the arena purge to a scavenger thread. The vendored mimalloc can only do
@@ -39,6 +40,15 @@ extern "C" void mi_on_thread_idle(void) noexcept
 {
     mi_theap_collect(mi_theap_get_default(), /* force */ false);
 }
+
+#if USE(MALLOC_CONTENT)
+void* WTFEmbedderMalloc(MallocContent, size_t size) noexcept { return mi_malloc(size); }
+void* WTFEmbedderZeroedMalloc(MallocContent, size_t size) noexcept { return mi_zalloc(size); }
+void* WTFEmbedderAlignedMalloc(MallocContent, size_t alignment, size_t size) noexcept { return mi_malloc_aligned(size, alignment); }
+void* WTFEmbedderZeroedAlignedMalloc(MallocContent, size_t alignment, size_t size) noexcept { return mi_zalloc_aligned(size, alignment); }
+void* WTFEmbedderRealloc(MallocContent, void* object, size_t size) noexcept { return mi_realloc(object, size); }
+void WTFEmbedderFree(MallocContent, void* object) noexcept { mi_free(object); }
+#endif
 
 // A value above 1 skips the teardown at process exit, like the consumer's MI_NO_PROCESS_DETACH.
 __attribute__((constructor)) static void skipProcessTeardown()

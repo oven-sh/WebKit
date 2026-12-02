@@ -384,13 +384,20 @@ Heap::Heap(VM& vm, HeapType heapType)
 #endif
     // AlignedMemoryAllocators
     , fastMallocAllocator(makeUnique<FastMallocAlignedMemoryAllocator>())
+#if USE(MALLOC_CONTENT)
+    , auxiliaryAllocator(makeUnique<FastMallocAlignedMemoryAllocator>(MallocContent::GCAuxiliary))
+#endif
     , primitiveGigacageAllocator(makeUnique<GigacageAlignedMemoryAllocator>(Gigacage::Primitive))
     , structureAllocator(makeUnique<StructureAlignedMemoryAllocator>())
     , cagedAllocator(MarkedBlockCage::isEnabled() ? makeUnique<CagedAlignedMemoryAllocator>() : nullptr)
 
     // Subspaces
     , primitiveGigacageAuxiliarySpace("Primitive Gigacage Auxiliary"_s, *this, auxiliaryHeapCellType, primitiveGigacageAllocator.get()) // Hash:0x3e7cd762
+#if USE(MALLOC_CONTENT)
+    , auxiliarySpace("Auxiliary"_s, *this, auxiliaryHeapCellType, auxiliaryAllocator.get()) // Hash:0x96255ba1
+#else
     , auxiliarySpace("Auxiliary"_s, *this, auxiliaryHeapCellType, fastMallocAllocator.get()) // Hash:0x96255ba1
+#endif
     , immutableButterflyAuxiliarySpace("ImmutableButterfly JSCellWithIndexingHeader"_s, *this, immutableButterflyHeapCellType, cellAllocator()) // Hash:0xaadcb3c1
     , cellSpace("JSCell"_s, *this, cellHeapCellType, cellAllocator()) // Hash:0xadfb5a79
     , destructibleObjectSpace("JSDestructibleObject"_s, *this, destructibleObjectHeapCellType, cellAllocator()) // Hash:0x4f5ed7a9
@@ -3003,6 +3010,10 @@ StoredCellLog& Heap::storedCellLog()
 
 bool Heap::isOutsideCage(AlignedMemoryAllocator* allocator) const
 {
+#if USE(MALLOC_CONTENT)
+    if (allocator == auxiliaryAllocator.get())
+        return true;
+#endif
     return allocator == fastMallocAllocator.get() || allocator == primitiveGigacageAllocator.get();
 }
 

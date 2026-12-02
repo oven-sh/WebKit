@@ -176,7 +176,7 @@ public:
 
     static ValueProfileAndVirtualRegisterBuffer* create(unsigned size)
     {
-        void* buffer = VMMalloc::malloc(sizeof(ValueProfileAndVirtualRegisterBuffer) + size * sizeof(ValueProfileAndVirtualRegister));
+        void* buffer = MallocForObject<VMMalloc, ValueProfileAndVirtualRegisterBuffer>::malloc(sizeof(ValueProfileAndVirtualRegisterBuffer) + size * sizeof(ValueProfileAndVirtualRegister));
         return new (buffer) ValueProfileAndVirtualRegisterBuffer(size);
     }
 

@@ -36,7 +36,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC {
 
-DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER(InstructionStream);
+DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER_AND_CONTENT(InstructionStream, Objects);
 
 struct InstructionStreamBufferMalloc final : public InstructionStreamMalloc {
     static constexpr ALWAYS_INLINE size_t nextCapacity(size_t capacity) { return capacity + capacity; }

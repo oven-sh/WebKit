@@ -510,7 +510,7 @@ void* StructureAlignedMemoryAllocator::tryAllocateAlignedMemory(size_t alignment
 {
     ASSERT_UNUSED(alignment, alignment == MarkedBlock::blockSize);
     ASSERT_UNUSED(size, size == MarkedBlock::blockSize);
-    return tryFastCompactAlignedMalloc(MarkedBlock::blockSize, MarkedBlock::blockSize);
+    return MallocFor<FastCompactMalloc, MallocContent::GCCells>::tryAlignedMalloc(MarkedBlock::blockSize, MarkedBlock::blockSize);
 }
 
 void StructureAlignedMemoryAllocator::freeAlignedMemory(void* block)

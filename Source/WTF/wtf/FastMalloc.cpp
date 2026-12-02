@@ -107,7 +107,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 char* fastStrDup(const char* src)
 {
     size_t len = strlen(src) + 1;
-    char* dup = static_cast<char*>(fastMalloc(len));
+    char* dup = static_cast<char*>(MallocForArray<FastMalloc, char>::malloc(len));
     memcpy(dup, src, len);
     return dup;
 }
@@ -125,7 +125,7 @@ void* fastMemDup(const void* mem, size_t bytes)
 char* fastCompactStrDup(const char* src)
 {
     size_t len = strlen(src) + 1;
-    char* dup = static_cast<char*>(fastCompactMalloc(len));
+    char* dup = static_cast<char*>(MallocForArray<FastCompactMalloc, char>::malloc(len));
     memcpy(dup, src, len);
     return dup;
 }
@@ -628,6 +628,79 @@ TryMallocReturnValue tryFastCompactRealloc(void* object, size_t newSize)
     return result;
 }
 
+#if USE(MALLOC_CONTENT)
+
+PRESERVE_MOST void* fastMalloc(MallocContent content, size_t size)
+{
+    ASSERT_IS_WITHIN_LIMIT(size);
+    assertMallocRestrictionForCurrentThreadScope();
+    void* result = WTFEmbedderMalloc(content, size);
+    RELEASE_ASSERT(result);
+    return result;
+}
+
+void* fastZeroedMalloc(MallocContent content, size_t size)
+{
+    ASSERT_IS_WITHIN_LIMIT(size);
+    assertMallocRestrictionForCurrentThreadScope();
+    void* result = WTFEmbedderZeroedMalloc(content, size);
+    RELEASE_ASSERT(result);
+    return result;
+}
+
+void* fastRealloc(MallocContent content, void* object, size_t size)
+{
+    ASSERT_IS_WITHIN_LIMIT(size);
+    assertMallocRestrictionForCurrentThreadScope();
+    void* result = WTFEmbedderRealloc(content, object, size);
+    RELEASE_ASSERT(result);
+    return result;
+}
+
+PRESERVE_MOST void* fastAlignedMalloc(MallocContent content, size_t alignment, size_t size)
+{
+    ASSERT_IS_WITHIN_LIMIT(size);
+    assertMallocRestrictionForCurrentThreadScope();
+    void* result = WTFEmbedderAlignedMalloc(content, alignment, size);
+    RELEASE_ASSERT(result);
+    return result;
+}
+
+PRESERVE_MOST void* tryFastMalloc(MallocContent content, size_t size)
+{
+    FAIL_IF_EXCEEDS_LIMIT(size);
+    assertMallocRestrictionForCurrentThreadScope();
+    return WTFEmbedderMalloc(content, size);
+}
+
+void* tryFastZeroedMalloc(MallocContent content, size_t size)
+{
+    FAIL_IF_EXCEEDS_LIMIT(size);
+    assertMallocRestrictionForCurrentThreadScope();
+    return WTFEmbedderZeroedMalloc(content, size);
+}
+
+void* tryFastRealloc(MallocContent content, void* object, size_t size)
+{
+    FAIL_IF_EXCEEDS_LIMIT(size);
+    assertMallocRestrictionForCurrentThreadScope();
+    return WTFEmbedderRealloc(content, object, size);
+}
+
+PRESERVE_MOST void* tryFastAlignedMalloc(MallocContent content, size_t alignment, size_t size)
+{
+    FAIL_IF_EXCEEDS_LIMIT(size);
+    assertMallocRestrictionForCurrentThreadScope();
+    return WTFEmbedderAlignedMalloc(content, alignment, size);
+}
+
+PRESERVE_MOST void fastFree(MallocContent content, void* object)
+{
+    WTFEmbedderFree(content, object);
+}
+
+#endif // USE(MALLOC_CONTENT)
+
 void releaseFastMallocFreeMemoryForThisThread()
 {
     bmalloc::api::scavengeThisThread();
@@ -717,7 +790,12 @@ namespace Gigacage {
 
 void* tryAlignedMalloc(Kind kind, size_t alignment, size_t size)
 {
+#if USE(MALLOC_CONTENT)
+    UNUSED_PARAM(kind);
+    void* result = WTFEmbedderAlignedMalloc(MallocContent::Bytes, alignment, size);
+#else
     void* result = bmalloc::api::tryMemalign(alignment, size, bmalloc::CompactAllocationMode::Compact, bmalloc::heapKind(kind));
+#endif
     BPROFILE_TRY_ALLOCATION(GIGACAGE, kind, result, size);
     WTF::compilerFence();
     return result;
@@ -725,7 +803,12 @@ void* tryAlignedMalloc(Kind kind, size_t alignment, size_t size)
 
 void* tryMalloc(Kind kind, size_t size)
 {
+#if USE(MALLOC_CONTENT)
+    UNUSED_PARAM(kind);
+    void* result = WTFEmbedderMalloc(MallocContent::Bytes, size);
+#else
     void* result = bmalloc::api::tryMalloc(size, bmalloc::CompactAllocationMode::Compact, bmalloc::heapKind(kind));
+#endif
     BPROFILE_TRY_ALLOCATION(GIGACAGE, kind, result, size);
     WTF::compilerFence();
     return result;
@@ -733,7 +816,13 @@ void* tryMalloc(Kind kind, size_t size)
 
 void* malloc(Kind kind, size_t size)
 {
+#if USE(MALLOC_CONTENT)
+    UNUSED_PARAM(kind);
+    void* result = WTFEmbedderMalloc(MallocContent::Bytes, size);
+    RELEASE_ASSERT(result);
+#else
     void* result = bmalloc::api::malloc(size, bmalloc::CompactAllocationMode::Compact, bmalloc::heapKind(kind));
+#endif
     BPROFILE_ALLOCATION(GIGACAGE, kind, result, size);
     WTF::compilerFence();
     return result;
@@ -741,7 +830,12 @@ void* malloc(Kind kind, size_t size)
 
 void* tryZeroedMalloc(Kind kind, size_t size)
 {
+#if USE(MALLOC_CONTENT)
+    UNUSED_PARAM(kind);
+    void* result = WTFEmbedderZeroedMalloc(MallocContent::Bytes, size);
+#else
     void* result = bmalloc::api::tryZeroedMalloc(size, bmalloc::CompactAllocationMode::Compact, bmalloc::heapKind(kind));
+#endif
     BPROFILE_TRY_ALLOCATION(GIGACAGE, kind, result, size);
     WTF::compilerFence();
     return result;
@@ -749,7 +843,13 @@ void* tryZeroedMalloc(Kind kind, size_t size)
 
 void* zeroedMalloc(Kind kind, size_t size)
 {
+#if USE(MALLOC_CONTENT)
+    UNUSED_PARAM(kind);
+    void* result = WTFEmbedderZeroedMalloc(MallocContent::Bytes, size);
+    RELEASE_ASSERT(result);
+#else
     void* result = bmalloc::api::zeroedMalloc(size, bmalloc::CompactAllocationMode::Compact, bmalloc::heapKind(kind));
+#endif
     BPROFILE_ALLOCATION(GIGACAGE, kind, result, size);
     WTF::compilerFence();
     return result;
@@ -757,7 +857,12 @@ void* zeroedMalloc(Kind kind, size_t size)
 
 void* tryRealloc(Kind kind, void* pointer, size_t size)
 {
+#if USE(MALLOC_CONTENT)
+    UNUSED_PARAM(kind);
+    void* result = WTFEmbedderRealloc(MallocContent::Bytes, pointer, size);
+#else
     void* result = bmalloc::api::tryRealloc(pointer, size, bmalloc::CompactAllocationMode::Compact, bmalloc::heapKind(kind));
+#endif
     BPROFILE_TRY_ALLOCATION(GIGACAGE, kind, result, size);
     WTF::compilerFence();
     return result;
@@ -774,7 +879,14 @@ void free(Kind kind, void* p)
 
 void* tryAllocateZeroedVirtualPages(Kind kind, size_t size)
 {
+#if USE(MALLOC_CONTENT)
+    UNUSED_PARAM(kind);
+    size_t roundedSize = WTF::roundUpToMultipleOf(WTF::pageSize(), size);
+    RELEASE_ASSERT(roundedSize >= size);
+    void* result = WTFEmbedderZeroedAlignedMalloc(MallocContent::Bytes, WTF::pageSize(), roundedSize);
+#else
     void* result = bmalloc::api::tryLargeZeroedMemalignVirtual(WTF::pageSize(), size, bmalloc::CompactAllocationMode::Compact, bmalloc::heapKind(kind));
+#endif
     BPROFILE_TRY_ALLOCATION(GIGACAGE, kind, result, size);
     WTF::compilerFence();
     return result;
@@ -785,7 +897,12 @@ void freeVirtualPages(Kind kind, void* basePtr, size_t size)
     if (!basePtr)
         return;
     RELEASE_ASSERT(isCaged(kind, basePtr));
+#if USE(MALLOC_CONTENT)
+    UNUSED_PARAM(size);
+    WTFEmbedderFree(MallocContent::Bytes, basePtr);
+#else
     bmalloc::api::freeLargeVirtual(basePtr, size, bmalloc::heapKind(kind));
+#endif
     WTF::compilerFence();
 }
 

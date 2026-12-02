@@ -127,6 +127,8 @@ struct StructureIDHash {
 
 namespace WTF {
 
+template<> struct MallocContentOf<JSC::StructureID> : MallocContentIs<MallocContent::Objects> { };
+
 template<typename T> struct DefaultHash;
 template<> struct DefaultHash<JSC::StructureID> : JSC::StructureIDHash { };
 

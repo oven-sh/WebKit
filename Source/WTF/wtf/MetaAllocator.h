@@ -149,7 +149,7 @@ private:
         void* operator new(size_t size)
         {
             ASSERT(sizeof(FreeSpaceNode) == size);
-            return MetaAllocatorFreeSpaceMalloc::malloc(size);
+            return MallocForObject<MetaAllocatorFreeSpaceMalloc, FreeSpaceNode>::malloc(size);
         }
 
         size_t sizeInBytes()

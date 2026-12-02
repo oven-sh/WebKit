@@ -140,7 +140,7 @@ namespace JSC {
         return m_identifiers.last().ptr();
     }
 
-    DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER(ParserArena);
+    DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER_AND_CONTENT(ParserArena, Objects);
 
     class ParserArena {
         WTF_MAKE_NONCOPYABLE(ParserArena);

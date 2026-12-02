@@ -1334,7 +1334,7 @@ static_assert(std::is_trivial_v<StatusBytes>);
     {
         static_assert(!(metadataSize % alignof(ValueType)));
 
-        ValueType* table = reinterpret_cast_ptr<ValueType*>(static_cast<uint8_t*>(Malloc::malloc(allocationSize(size))) + metadataSize);
+        ValueType* table = reinterpret_cast_ptr<ValueType*>(static_cast<uint8_t*>(MallocForArrayWithHeader<Malloc, ValueType>::malloc(allocationSize(size))) + metadataSize);
         statusBytesForTable(table, size).clear();
         return table;
     }
@@ -1342,7 +1342,7 @@ static_assert(std::is_trivial_v<StatusBytes>);
     template<typename Key, typename Value, typename Extractor, typename HashFunctions, typename Traits, typename KeyTraits, typename Malloc>
     auto HashTable<Key, Value, Extractor, HashFunctions, Traits, KeyTraits, Malloc>::tryAllocateTable(unsigned size) -> ValueType*
     {
-        void* memory = Malloc::tryMalloc(allocationSize(size));
+        void* memory = MallocForArrayWithHeader<Malloc, ValueType>::tryMalloc(allocationSize(size));
         if (!memory)
             return nullptr;
         ValueType* table = reinterpret_cast_ptr<ValueType*>(static_cast<uint8_t*>(memory) + metadataSize);

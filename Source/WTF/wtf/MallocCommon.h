@@ -115,7 +115,7 @@ using WTF::ForbidMallocUseForCurrentThreadScope;
     \
     void* operator new(size_t size) \
     { \
-        return alloc::malloc(size); \
+        return ::WTF::MallocFor<alloc, ::WTF::MallocContent::Objects>::malloc(size); \
     } \
     \
     void operator delete(void* p) \
@@ -125,7 +125,7 @@ using WTF::ForbidMallocUseForCurrentThreadScope;
     \
     void* operator new[](size_t size) \
     { \
-        return alloc::malloc(size); \
+        return ::WTF::MallocFor<alloc, ::WTF::MallocContent::Objects>::malloc(size); \
     } \
     \
     void operator delete[](void* p) \

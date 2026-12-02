@@ -997,3 +997,9 @@ inline bool JSValue::equal(JSGlobalObject* globalObject, JSValue v1, JSValue v2)
 }
 
 } // namespace JSC
+
+namespace WTF {
+
+template<> struct MallocContentOf<JSC::JSValue> : MallocContentIs<MallocContent::JSValues> { };
+
+} // namespace WTF

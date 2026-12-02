@@ -200,7 +200,7 @@ void* CagedAlignedMemoryAllocator::tryAllocateAlignedMemory(size_t alignment, si
     if (MarkedBlockCage::isRequired())
         return m_cage.tryAllocateAlignedFromSharedReserve(alignment, size);
     MarkedBlockCage::didAllocateOutside();
-    return tryFastCompactAlignedMalloc(alignment, size);
+    return MallocFor<FastCompactMalloc, MallocContent::GCCells>::tryAlignedMalloc(alignment, size);
 }
 
 void CagedAlignedMemoryAllocator::freeAlignedMemory(void* basePtr)
@@ -223,7 +223,7 @@ void* CagedAlignedMemoryAllocator::tryAllocateMemory(size_t size)
     if (MarkedBlockCage::isRequired())
         return nullptr;
     MarkedBlockCage::didAllocateOutside();
-    return FastCompactMalloc::tryMalloc(size);
+    return MallocFor<FastCompactMalloc, MallocContent::GCCells>::tryMalloc(size);
 }
 
 void CagedAlignedMemoryAllocator::freeMemory(void* pointer)
@@ -238,7 +238,7 @@ void* CagedAlignedMemoryAllocator::tryReallocateMemory(void* pointer, size_t siz
 {
     if (m_cage.contains(pointer))
         return m_cage.tryReallocate(pointer, size);
-    return FastCompactMalloc::tryRealloc(pointer, size);
+    return MallocFor<FastCompactMalloc, MallocContent::GCCells>::tryRealloc(pointer, size);
 }
 
 } // namespace JSC

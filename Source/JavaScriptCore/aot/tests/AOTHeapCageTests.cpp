@@ -608,13 +608,23 @@ static void saysLastWordsUnderLimitOnAddressSpace(ASCIILiteral test, ASCIILitera
     }
 }
 
+static void* tryMallocForAnyContent(size_t size)
+{
+#if USE(MALLOC_CONTENT)
+    for (uint8_t content = 0; content < std::to_underlying(MallocContent::Unknown); ++content) {
+        if (void* block = WTF::tryFastMalloc(static_cast<MallocContent>(content), size))
+            return block;
+    }
+#endif
+    return FastMalloc::tryMalloc(size);
+}
+
 static void saysLastWordsWithNothingLeft(ASCIILiteral test, ASCIILiteral lastWords, const Invocable<void()> auto& findNoMemory)
 {
     saysLastWordsUnderLimitOnAddressSpace(test, lastWords, [&] {
         void* taken = nullptr;
         auto takeAllOfSize = [&](size_t size) {
-            void* block;
-            while (tryFastMalloc(size).getValue(block)) {
+            while (void* block = tryMallocForAnyContent(size)) {
                 *static_cast<void**>(block) = taken;
                 taken = block;
             }
@@ -963,8 +973,7 @@ public:
 private:
     void takeAllOfSize(size_t size)
     {
-        void* piece;
-        while (tryFastMalloc(size).getValue(piece)) {
+        while (void* piece = tryMallocForAnyContent(size)) {
             *static_cast<void**>(piece) = m_taken;
             m_taken = piece;
         }

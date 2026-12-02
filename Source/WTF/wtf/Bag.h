@@ -99,7 +99,7 @@ public:
     template<typename... Args>
     T* add(Args&&... args)
     {
-        Node* newNode = static_cast<Node*>(Malloc::malloc(sizeof(Node)));
+        Node* newNode = static_cast<Node*>(MallocForObject<Malloc, Node>::malloc(sizeof(Node)));
         new (NotNull, newNode) Node(std::forward<Args>(args)...);
         newNode->m_next = unwrappedHead();
         m_head = newNode;

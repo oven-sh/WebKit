@@ -125,7 +125,7 @@ public:
     HotLocals hotLocals() const;
 
 private:
-    struct MetadataBufferMalloc final : public FastMalloc {
+    struct MetadataBufferMalloc final : public MallocFor<FastMalloc, MallocContent::Objects> {
         static constexpr ALWAYS_INLINE size_t nextCapacity(size_t capacity) { return capacity + capacity; }
     };
     using MetadataBuffer = Vector<uint8_t, 0, UnsafeVectorOverflow, 16, MetadataBufferMalloc>;

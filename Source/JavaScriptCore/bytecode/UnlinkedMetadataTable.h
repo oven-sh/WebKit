@@ -38,7 +38,7 @@ namespace JSC {
 
 class VM;
 
-DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER(MetadataTable);
+DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER_AND_CONTENT(MetadataTable, Objects);
 // using MetadataTableMalloc = SystemMalloc;
 DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER(UnlinkedMetadataTable);
 

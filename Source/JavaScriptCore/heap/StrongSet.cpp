@@ -41,7 +41,7 @@ StrongBlock::StrongBlock(StrongSet* strongSet)
 
 StrongBlock* StrongBlock::create(StrongSet* strongSet)
 {
-    void* memory = fastCompactAlignedMalloc(blockSize, blockSize);
+    void* memory = MallocForArrayWithHeader<FastCompactMalloc, JSValue>::alignedMalloc(blockSize, blockSize);
     return new (NotNull, memory) StrongBlock(strongSet);
 }
 

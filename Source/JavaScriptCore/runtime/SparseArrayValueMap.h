@@ -37,6 +37,14 @@
 #include <wtf/TZoneMalloc.h>
 
 namespace JSC {
+class SparseArrayEntry;
+}
+
+namespace WTF {
+template<> struct MallocContentOf<JSC::SparseArrayEntry> : MallocContentIs<MallocContent::Objects> { };
+}
+
+namespace JSC {
 
 class SparseArrayValueMap;
 

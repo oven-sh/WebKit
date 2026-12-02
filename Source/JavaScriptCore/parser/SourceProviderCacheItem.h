@@ -65,7 +65,7 @@ struct SourceProviderCacheItemCreationParameters {
     bool containsTaggedTemplate : 1 { false };
 };
 
-DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER(SourceProviderCacheItem);
+DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER_AND_CONTENT(SourceProviderCacheItem, Objects);
 class SourceProviderCacheItem final : public TrailingArray<SourceProviderCacheItem, PackedRefPtr<UniquedStringImpl>> {
     WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED_WITH_HEAP_IDENTIFIER(SourceProviderCacheItem, SourceProviderCacheItem);
 public:

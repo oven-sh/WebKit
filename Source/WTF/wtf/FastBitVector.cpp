@@ -36,7 +36,7 @@ void FastBitVectorWordOwner::setEqualsSlow(const FastBitVectorWordOwner& other)
 {
     if (m_words)
         FastBitVectorMalloc::free(m_words);
-    m_words = static_cast<uint32_t*>(FastBitVectorMalloc::malloc(other.arrayLength() * sizeof(uint32_t)));
+    m_words = static_cast<uint32_t*>(MallocForArray<FastBitVectorMalloc, uint32_t>::malloc(other.arrayLength() * sizeof(uint32_t)));
     m_numBits = other.m_numBits;
     memcpySpan(words(), other.words());
 }
@@ -50,7 +50,7 @@ void FastBitVectorWordOwner::resizeSlow(size_t numBits)
     // Use fastMalloc instead of fastRealloc because we expect the common
     // use case for this method to be initializing the size of the bitvector.
     
-    auto newArray = unsafeMakeSpan(static_cast<uint32_t*>(FastBitVectorMalloc::malloc(newLength * sizeof(uint32_t))), newLength);
+    auto newArray = unsafeMakeSpan(static_cast<uint32_t*>(MallocForArray<FastBitVectorMalloc, uint32_t>::malloc(newLength * sizeof(uint32_t))), newLength);
     memcpySpan(newArray, words());
     zeroSpan(newArray.subspan(oldLength));
     if (m_words)

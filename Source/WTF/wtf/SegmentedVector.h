@@ -394,7 +394,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
             IGNORE_WARNINGS_END
 #endif
             size_t segSize = sizeOfSegment(m_segments.size());
-            auto* ptr = Malloc::malloc(sizeof(T) * segSize);
+            auto* ptr = MallocForArray<Malloc, T>::malloc(sizeof(T) * segSize);
             m_segments.append(SegmentPtr(static_cast<Segment*>(ptr), { }));
         }
 

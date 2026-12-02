@@ -107,7 +107,7 @@ public:
 
         static std::unique_ptr<PolymorphicCallee> create(unsigned size, CallProfile* profile)
         {
-            return std::unique_ptr<PolymorphicCallee>(new (fastMalloc(allocationSize(size))) PolymorphicCallee(size, profile));
+            return std::unique_ptr<PolymorphicCallee>(new (MallocForObject<FastMalloc, PolymorphicCallee>::malloc(allocationSize(size))) PolymorphicCallee(size, profile));
         }
 
         static constexpr ptrdiff_t offsetOfProfile() { return OBJECT_OFFSETOF(PolymorphicCallee, m_profile); }

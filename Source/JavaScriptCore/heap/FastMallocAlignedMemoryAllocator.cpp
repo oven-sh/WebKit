@@ -98,11 +98,15 @@ namespace {
 // Lets a test drive the exhaustion path without running the machine out of memory.
 std::atomic<bool> s_allocationFailsForTesting { false };
 
-void* tryAllocateBlock()
+void* tryAllocateBlock([[maybe_unused]] MallocContent content)
 {
     if (s_allocationFailsForTesting.load(std::memory_order_relaxed)) [[unlikely]]
         return nullptr;
+#if USE(MALLOC_CONTENT)
+    return WTF::tryFastAlignedMalloc(content, MarkedBlock::blockSize, MarkedBlock::blockSize);
+#else
     return tryFastCompactAlignedMalloc(MarkedBlock::blockSize, MarkedBlock::blockSize);
+#endif
 }
 
 // The first store into a freshly allocated MarkedBlock takes a write fault, and a heap that is
@@ -118,19 +122,21 @@ class WarmUpBlockProvider {
 public:
     enum class Phase : uint8_t { Stopped, Armed, StandingDown };
 
-    WarmUpBlockProvider()
-        : m_lock(Box<Lock>::create())
+    explicit WarmUpBlockProvider(MallocContent content)
+        : m_content(content)
+        , m_lock(Box<Lock>::create())
         , m_condition(AutomaticThreadCondition::create())
         , m_thread(adoptRef(*new WarmUpThread(Locker { *m_lock }, *this)))
     {
     }
 
+    template<MallocContent content = MallocContent::GCCells>
     static WarmUpBlockProvider& singleton()
     {
         static LazyNeverDestroyed<WarmUpBlockProvider> provider;
         static std::once_flag flag;
         std::call_once(flag, [] {
-            provider.construct();
+            provider.construct(content);
         });
         return provider;
     }
@@ -222,7 +228,7 @@ private:
         WarmUpBlockProvider& m_provider;
     };
 
-    size_t targetDepth() WTF_REQUIRES_LOCK(*m_lock) { return m_phase == Phase::Armed ? Options::warmUpMarkedBlockCount() : 0; }
+    size_t targetDepth() WTF_REQUIRES_LOCK(*m_lock) { return m_phase == Phase::Armed ? Options::warmUpMarkedBlockCount() / (m_content == MallocContent::GCCells ? 1 : 2) : 0; }
 
     bool isRunningLow() WTF_REQUIRES_LOCK(*m_lock) { return m_blocks.size() * 4 < targetDepth(); }
 
@@ -250,7 +256,7 @@ private:
         Vector<void*, 32> staging;
         bool exhausted = false;
         for (size_t i = 0; i < want; ++i) {
-            void* block = tryAllocateBlock();
+            void* block = tryAllocateBlock(m_content);
             if (!block) {
                 exhausted = true;
                 break;
@@ -265,6 +271,7 @@ private:
             m_phase = Phase::StandingDown;
     }
 
+    const MallocContent m_content;
     const Box<Lock> m_lock;
     const Ref<AutomaticThreadCondition> m_condition;
     const Ref<WarmUpThread> m_thread;
@@ -323,9 +330,11 @@ void setWarmUpMarkedBlockAllocationShouldFailForTesting(bool) { }
 
 #endif
 
-FastMallocAlignedMemoryAllocator::FastMallocAlignedMemoryAllocator()
+FastMallocAlignedMemoryAllocator::FastMallocAlignedMemoryAllocator([[maybe_unused]] MallocContent content)
 #if ENABLE(MALLOC_HEAP_BREAKDOWN)
     : m_heap("WebKit FastMallocAlignedMemoryAllocator")
+#elif USE(MALLOC_CONTENT)
+    : m_content(content)
 #endif
 {
 }
@@ -348,13 +357,21 @@ void* FastMallocAlignedMemoryAllocator::tryAllocateAlignedMemory(size_t alignmen
 #if USE(LIBPAS)
         configurePrefaultSupply();
         return bmalloc_prefault_supply_try_allocate();
+#elif USE(MALLOC_CONTENT)
+        auto& provider = m_content == MallocContent::GCCells ? WarmUpBlockProvider::singleton() : WarmUpBlockProvider::singleton<MallocContent::GCAuxiliary>();
+        if (void* block = provider.tryTake())
+            return block;
 #else
         if (void* block = WarmUpBlockProvider::singleton().tryTake())
             return block;
 #endif
     }
 
+#if USE(MALLOC_CONTENT)
+    return WTF::tryFastAlignedMalloc(m_content, alignment, size);
+#else
     return tryFastCompactAlignedMalloc(alignment, size);
+#endif
 #endif
 }
 
@@ -362,6 +379,8 @@ void FastMallocAlignedMemoryAllocator::freeAlignedMemory(void* basePtr)
 {
 #if ENABLE(MALLOC_HEAP_BREAKDOWN)
     return m_heap.free(basePtr);
+#elif USE(MALLOC_CONTENT)
+    WTF::fastFree(m_content, basePtr);
 #else
     fastFree(basePtr);
 #endif
@@ -377,6 +396,8 @@ void* FastMallocAlignedMemoryAllocator::tryAllocateMemory(size_t size)
 {
 #if ENABLE(MALLOC_HEAP_BREAKDOWN)
     return m_heap.malloc(size);
+#elif USE(MALLOC_CONTENT)
+    return WTF::tryFastMalloc(m_content, size);
 #else
     return FastCompactMalloc::tryMalloc(size);
 #endif
@@ -386,6 +407,8 @@ void FastMallocAlignedMemoryAllocator::freeMemory(void* pointer)
 {
 #if ENABLE(MALLOC_HEAP_BREAKDOWN)
     return m_heap.free(pointer);
+#elif USE(MALLOC_CONTENT)
+    WTF::fastFree(m_content, pointer);
 #else
     FastCompactMalloc::free(pointer);
 #endif
@@ -395,6 +418,8 @@ void* FastMallocAlignedMemoryAllocator::tryReallocateMemory(void* pointer, size_
 {
 #if ENABLE(MALLOC_HEAP_BREAKDOWN)
     return m_heap.realloc(pointer, size);
+#elif USE(MALLOC_CONTENT)
+    return WTF::tryFastRealloc(m_content, pointer, size);
 #else
     return FastCompactMalloc::tryRealloc(pointer, size);
 #endif

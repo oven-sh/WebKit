@@ -104,6 +104,8 @@ template<typename T> struct VectorTraits<JSC::Weak<T>> : SimpleClassVectorTraits
     static constexpr bool canCompareWithMemcmp = false;
 };
 
+template<typename T> struct MallocContentOf<JSC::Weak<T>> : MallocContentIs<MallocContent::Objects> { };
+
 template<typename T> struct HashTraits<JSC::Weak<T>> : SimpleClassHashTraits<JSC::Weak<T>> {
     typedef JSC::Weak<T> StorageType;
 

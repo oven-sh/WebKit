@@ -70,17 +70,17 @@ public:
 
     static MallocSpan malloc(size_t sizeInBytes)
     {
-        return MallocSpan { Malloc::malloc(sizeInBytes), sizeInBytes };
+        return MallocSpan { MallocForT::malloc(sizeInBytes), sizeInBytes };
     }
 
     static MallocSpan zeroedMalloc(size_t sizeInBytes)
     {
-        return MallocSpan { Malloc::zeroedMalloc(sizeInBytes), sizeInBytes };
+        return MallocSpan { MallocForT::zeroedMalloc(sizeInBytes), sizeInBytes };
     }
 
     static MallocSpan alignedMalloc(size_t alignment, size_t sizeInBytes)
     {
-        return MallocSpan { Malloc::alignedMalloc(alignment, sizeInBytes), sizeInBytes };
+        return MallocSpan { MallocForT::alignedMalloc(alignment, sizeInBytes), sizeInBytes };
     }
 
     static MallocSpan tryAlloc(size_t sizeInBytes)
@@ -90,7 +90,7 @@ public:
 
     static MallocSpan tryMalloc(size_t sizeInBytes)
     {
-        auto* ptr = Malloc::tryMalloc(sizeInBytes);
+        auto* ptr = MallocForT::tryMalloc(sizeInBytes);
         if (!ptr)
             return { };
         return MallocSpan { ptr, sizeInBytes };
@@ -98,7 +98,7 @@ public:
 
     static MallocSpan tryZeroedMalloc(size_t sizeInBytes)
     {
-        auto* ptr = Malloc::tryZeroedMalloc(sizeInBytes);
+        auto* ptr = MallocForT::tryZeroedMalloc(sizeInBytes);
         if (!ptr)
             return { };
         return MallocSpan { ptr, sizeInBytes };
@@ -106,7 +106,7 @@ public:
 
     static MallocSpan tryAlignedMalloc(size_t alignment, size_t sizeInBytes)
     {
-        auto* ptr = Malloc::tryAlignedMalloc(alignment, sizeInBytes);
+        auto* ptr = MallocForT::tryAlignedMalloc(alignment, sizeInBytes);
         if (!ptr)
             return { };
         return MallocSpan { ptr, sizeInBytes };
@@ -115,11 +115,14 @@ public:
     void realloc(size_t newSizeInBytes)
     {
         RELEASE_ASSERT(!(newSizeInBytes % sizeof(T)));
-        MallocSpan other { Malloc::realloc(this->leakSpan().data(), newSizeInBytes), newSizeInBytes };
+        MallocSpan other { MallocForT::realloc(this->leakSpan().data(), newSizeInBytes), newSizeInBytes };
         this->swap(other);
     }
 
 private:
+    // A span of uint8_t is raw memory as often as not.
+    using MallocForT = MallocForArray<Malloc, std::conditional_t<std::is_same_v<T, uint8_t>, std::byte, T>>;
+
     using AllocSpanMixin<T>::AllocSpanMixin;
 
     template<typename U, typename OtherMalloc> friend MallocSpan<U, OtherMalloc> adoptMallocSpan(std::span<U>);

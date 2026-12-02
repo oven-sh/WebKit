@@ -395,4 +395,7 @@ template<> struct VectorTraits<JSC::WriteBarrier<JSC::Unknown>> : public SimpleC
     static constexpr bool canCopyWithMemcpy = true;
 };
 
+template<> struct MallocContentOf<JSC::WriteBarrier<JSC::Unknown>> : MallocContentIs<MallocContent::JSValues> { };
+template<> struct MallocContentOf<JSC::WriteBarrierStructureID> : MallocContentIs<MallocContent::Objects> { };
+
 } // namespace WTF

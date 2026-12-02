@@ -189,6 +189,7 @@ set(WTF_PUBLIC_HEADERS
     MainThread.h
     MainThreadDispatcher.h
     MallocCommon.h
+    MallocContent.h
     MallocPtr.h
     MallocSpan.h
     MappedFileData.h

@@ -343,8 +343,8 @@ RefPtr<ArrayBuffer> ArrayBuffer::tryCreate(std::span<const uint8_t> span)
     if (!contents.m_data)
         return nullptr;
 #if USE(BUN_JSC_ADDITIONS)
-    void* memory = nullptr;
-    if (!tryFastMalloc(sizeof(ArrayBuffer)).getValue(memory)) [[unlikely]]
+    void* memory = MallocForObject<FastMalloc, ArrayBuffer>::tryMalloc(sizeof(ArrayBuffer));
+    if (!memory) [[unlikely]]
         return nullptr;
     auto buffer = adoptRef(*new (NotNull, memory) ArrayBuffer(WTF::move(contents)));
     if (!span.empty())
@@ -392,8 +392,8 @@ RefPtr<ArrayBuffer> ArrayBuffer::tryCreate(size_t numElements, unsigned elementB
             return nullptr;
 #if USE(BUN_JSC_ADDITIONS)
         // operator new crashes when there is no memory. A function that reports failure must not do that for the object after it has found room for the contents.
-        void* memory = nullptr;
-        if (!tryFastMalloc(sizeof(ArrayBuffer)).getValue(memory)) [[unlikely]]
+        void* memory = MallocForObject<FastMalloc, ArrayBuffer>::tryMalloc(sizeof(ArrayBuffer));
+        if (!memory) [[unlikely]]
             return nullptr;
         return adoptRef(*new (NotNull, memory) ArrayBuffer(WTF::move(contents)));
 #else

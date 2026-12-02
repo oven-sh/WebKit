@@ -35,7 +35,7 @@ namespace JSC {
 
 class FastMallocAlignedMemoryAllocator final : public AlignedMemoryAllocator {
 public:
-    FastMallocAlignedMemoryAllocator();
+    explicit FastMallocAlignedMemoryAllocator(MallocContent = MallocContent::GCCells);
     ~FastMallocAlignedMemoryAllocator() final;
     
     void* tryAllocateAlignedMemory(size_t alignment, size_t size) final;
@@ -50,6 +50,9 @@ public:
 #if ENABLE(MALLOC_HEAP_BREAKDOWN)
 private:
     WTF::DebugHeap m_heap;
+#elif USE(MALLOC_CONTENT)
+private:
+    const MallocContent m_content;
 #endif
 };
 

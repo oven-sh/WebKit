@@ -105,7 +105,7 @@ private:
         Checked<size_t> objectSize = sizeof(T);
         objectSize *= size;
         objectSize += static_cast<size_t>(OBJECT_OFFSETOF(Array, data));
-        auto* ptr = static_cast<Array*>(ConcurrentBufferMalloc::malloc(objectSize));
+        auto* ptr = static_cast<Array*>(MallocForArrayWithHeader<ConcurrentBufferMalloc, T>::malloc(objectSize));
         auto result = ArrayPtr(ptr, { });
         result->size = size;
         return result;

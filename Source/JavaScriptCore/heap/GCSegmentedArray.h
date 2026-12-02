@@ -38,7 +38,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC {
 
-DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER(GCSegmentedArray);
+DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER_AND_CONTENT(GCSegmentedArray, Objects);
 
 template <typename T>
 class GCArraySegment : public DoublyLinkedListNode<GCArraySegment<T>> {

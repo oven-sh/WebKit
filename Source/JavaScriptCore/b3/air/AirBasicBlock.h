@@ -50,7 +50,7 @@ class BasicBlock {
     WTF_MAKE_NONCOPYABLE(BasicBlock);
 public:
     static constexpr bool mayLiveInArena = true;
-    void* operator new(size_t size, Arena* arena) { return arena ? arena->allocate(size, alignof(BasicBlock)) : SequesteredArenaMalloc::malloc(size); }
+    void* operator new(size_t size, Arena* arena) { return arena ? arena->allocate(size, alignof(BasicBlock)) : MallocForObject<SequesteredArenaMalloc, BasicBlock>::malloc(size); }
     void operator delete(void* memory, Arena* arena)
     {
         if (!arena)

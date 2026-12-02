@@ -80,7 +80,7 @@ auto BitVector::OutOfLineBits::create(size_t numBits) -> OutOfLineBits*
 {
     numBits = roundUpToMultipleOf<bitsInPointer()>(numBits);
     size_t size = sizeof(OutOfLineBits) + sizeof(uintptr_t) * (numBits / bitsInPointer());
-    return new (NotNull, BitVectorMalloc::malloc(size)) OutOfLineBits(numBits);
+    return new (NotNull, MallocForArrayWithHeader<BitVectorMalloc, uintptr_t>::malloc(size)) OutOfLineBits(numBits);
 }
 
 void BitVector::OutOfLineBits::destroy(OutOfLineBits* outOfLineBits)

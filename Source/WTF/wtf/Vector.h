@@ -237,9 +237,9 @@ public:
         size_t sizeToAllocate = newCapacity * sizeof(T);
         T* newBuffer = nullptr;
         if constexpr (action == FailureAction::Crash)
-            newBuffer = static_cast<T*>(Malloc::malloc(sizeToAllocate));
+            newBuffer = static_cast<T*>(MallocForArray<Malloc, T>::malloc(sizeToAllocate));
         else {
-            newBuffer = static_cast<T*>(Malloc::tryMalloc(sizeToAllocate));
+            newBuffer = static_cast<T*>(MallocForArray<Malloc, T>::tryMalloc(sizeToAllocate));
             if (!newBuffer) [[unlikely]]
                 return false;
         }
@@ -645,6 +645,9 @@ struct UnsafeVectorOverflow {
 };
 
 // Template default values are in Forward.h.
+template<typename T, size_t inlineCapacity, typename OverflowHandler, size_t minCapacity, typename Malloc> requires (!!inlineCapacity)
+struct MallocContentOf<Vector<T, inlineCapacity, OverflowHandler, minCapacity, Malloc>> : MallocContentIs<mallocContentOfRecord<void*, std::array<T, inlineCapacity>>> { };
+
 template<typename T, size_t inlineCapacity, typename OverflowHandler, size_t minCapacity, typename Malloc>
 class Vector : private VectorBuffer<T, inlineCapacity, Malloc> {
     WTF_MAKE_CONFIGURABLE_ALLOCATED_WITH_HEAP_IDENTIFIER(Vector, FastMalloc);
