@@ -10979,6 +10979,9 @@ void ByteCodeParser::parseBlock(unsigned limit)
                     || status.numVariants() != 1
                     || status[0].structureSet().size() != 1) {
                     auto* data = m_graph.m_getByIdData.add(GetByIdData { identifier, CacheType::GetByIdSelf });
+#if USE(BUN_JSC_ADDITIONS)
+                    data->m_throwsIfAbsent = getPutInfo.resolveMode() == ThrowIfNotFound;
+#endif
                     set(bytecode.m_dst, addToGraph(GetByIdFlush, OpInfo(data), OpInfo(prediction), get(bytecode.m_scope)));
                     break;
                 }

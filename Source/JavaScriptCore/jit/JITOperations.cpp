@@ -396,8 +396,11 @@ static ALWAYS_INLINE JSValue getByIdMegamorphic(JSGlobalObject* globalObject, VM
             RETURN_IF_EXCEPTION(scope, { });
             if (hasProperty)
                 RELEASE_AND_RETURN(scope, slot.getValue(globalObject, uid));
+            if (propertyCache && propertyCache->throwsIfAbsent) [[unlikely]]
+                return throwException(globalObject, scope, createUndefinedVariableError(globalObject, Identifier::fromUid(vm, uid)));
             return jsUndefined();
         }
+        ASSERT(!propertyCache || !propertyCache->throwsIfAbsent);
 
         Structure* structure = object->structure();
         cacheable &= !lookupReifiesStaticProperty(vm, structure, uid);
@@ -489,6 +492,14 @@ JSC_DEFINE_JIT_OPERATION(operationGetByIdMegamorphicGeneric, EncodedJSValue, (JS
     OPERATION_RETURN(scope, JSValue::encode(getByIdMegamorphic<GetByKind::ById>(globalObject, vm, callFrame, nullptr, baseValue, baseValue, identifier)));
 }
 
+static NEVER_INLINE void throwUndefinedVariableError(PropertyInlineCache* propertyCache)
+{
+    JSGlobalObject* globalObject = propertyCache->globalObject();
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    throwException(globalObject, scope, createUndefinedVariableError(globalObject, Identifier::fromUid(vm, propertyCache->identifier().uid())));
+}
+
 JSC_DEFINE_JIT_OPERATION(operationGetByIdGaveUp, EncodedJSValue, (EncodedJSValue base, PropertyInlineCache* propertyCache))
 {
     SuperSamplerScope superSamplerScope(false);
@@ -505,6 +516,12 @@ JSC_DEFINE_JIT_OPERATION(operationGetByIdGaveUp, EncodedJSValue, (EncodedJSValue
     PropertySlot slot(baseValue, PropertySlot::InternalMethodType::Get);
     CacheableIdentifier identifier = propertyCache->identifier();
     JSValue result = baseValue.get(globalObject, identifier, slot);
+    if (slot.isUnset()) [[unlikely]] {
+        OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
+        if (propertyCache->throwsIfAbsent) [[unlikely]]
+            throwUndefinedVariableError(propertyCache);
+        OPERATION_RETURN(scope, JSValue::encode(result));
+    }
 
     LOG_IC((ICEvent::OperationGetByIdGaveUp, baseValue.classInfoOrNull(), baseValue == slot.slotBase()));
 
@@ -548,6 +565,9 @@ JSC_DEFINE_JIT_OPERATION(operationGetByIdOptimize, EncodedJSValue, (EncodedJSVal
     OPERATION_RETURN(scope, JSValue::encode(baseValue.getPropertySlot(globalObject, identifier, [&] (bool found, PropertySlot& slot) -> JSValue {
         
         LOG_IC((ICEvent::OperationGetByIdOptimize, baseValue.classInfoOrNull(), baseValue == slot.slotBase()));
+
+        if (!found && propertyCache->throwsIfAbsent) [[unlikely]]
+            return throwException(globalObject, scope, createUndefinedVariableError(globalObject, Identifier::fromUid(vm, identifier.uid())));
         
         CodeBlock* codeBlock = callFrame->codeBlock();
         if (propertyCache->considerRepatchingCacheBy(vm, codeBlock, baseValue.structureOrNull(), identifier))
