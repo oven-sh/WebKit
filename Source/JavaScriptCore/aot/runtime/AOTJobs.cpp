@@ -1080,6 +1080,11 @@ JSC_DEFINE_JIT_OPERATION(operationAOTRejectWithException, JSCell*, (Instance* in
     auto* frame = std::bit_cast<const uint64_t*>(frameBits);
     if (JSAsyncGenerator* generator = asyncGeneratorEnteredByStub(*instance, frame)) {
         rejectAsyncGeneratorStep(*instance, std::bit_cast<const uint64_t*>(frame[0]), generator, value);
+        // The stubs that call this do not check for an exception on this path.
+        if (vm.hasPendingTerminationException()) [[unlikely]] {
+            catchScope.clearException();
+            vm.traps().fireTrap(VMTraps::NeedTermination);
+        }
         OPERATION_RETURN(scope, vm.fastAsyncGeneratorSentinel());
     }
     SavedFrame* saved = SavedFrame::forFrame(*instance, frame);
