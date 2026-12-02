@@ -139,7 +139,7 @@ JSArrayBuffer* JSWebAssemblyMemory::buffer(JSGlobalObject* globalObject)
     if (Options::useWasmMemoryToBufferAPIs()) {
         if (auto* wrapper = m_bufferWrapper.get()) {
             // If SharedArrayBuffer's underlying memory is grown by another thread, we must refresh.
-            if (wrapper->impl()->byteLength() != memory().size())
+            if (wrapper->impl()->byteLength() != memory().size() && wrapper->impl()->isFixedLength())
                 disassociateArrayBuffer(vm);
         }
 
