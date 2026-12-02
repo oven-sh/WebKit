@@ -1200,7 +1200,7 @@ void JSPromise::triggerPromiseReactions(VM& vm, JSGlobalObject* globalObject, St
 
     auto* current = head;
     do {
-        auto* next = current->next();
+        auto* next = WTF::opaque(current->next());
         queue(current);
         current = next;
     } while (current);
