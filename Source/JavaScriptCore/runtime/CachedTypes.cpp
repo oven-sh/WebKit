@@ -5328,8 +5328,9 @@ protected:
     // keep a String's iteration state in their registers too (321765@main, 322172@main; opcode numbering).
     // 14: op_profile_control_flow says whether its basic block is in a loop header.
     // 15: upstream's op_call_varargs_with_spread (325231@main; opcode numbering).
-    // 16: op_count_coverage (opcode numbering).
-    static constexpr uint32_t cachedTypesFormatRevision = 16;
+    // 16: upstream's op_save_generator_locals and op_restore_generator_locals (328061@main; opcode numbering).
+    // 17: op_count_coverage (opcode numbering).
+    static constexpr uint32_t cachedTypesFormatRevision = 17;
     static uint32_t currentCacheVersion() { return computeJSCBytecodeCacheVersion() ^ (cachedTypesFormatRevision * 0x9E3779B9u); }
 
     GenericCacheEntry(Encoder& encoder, CachedCodeBlockTag tag)

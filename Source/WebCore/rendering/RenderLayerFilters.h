@@ -30,8 +30,6 @@
 
 #pragma once
 
-#include "CachedResourceHandle.h"
-#include "CachedSVGDocumentClient.h"
 #include "FilterRenderingMode.h"
 #include "RenderLayer.h"
 #include <wtf/InlineWeakPtr.h>
@@ -40,27 +38,22 @@
 namespace WebCore {
 
 class CSSFilterRenderer;
-class CachedSVGDocument;
 class Element;
 class FilterOperations;
 class GraphicsContextSwitcher;
 
-class RenderLayerFilters final : public RefCounted<RenderLayerFilters>, private CachedSVGDocumentClient {
+class RenderLayerFilters final : public RefCounted<RenderLayerFilters> {
     WTF_MAKE_TZONE_ALLOCATED(RenderLayerFilters);
 public:
     NODELETE static Ref<RenderLayerFilters> create(RenderLayer&);
-    virtual ~RenderLayerFilters();
+    ~RenderLayerFilters();
 
     void detachFromLayer() { m_layer = nullptr; }
-
-    // CachedResourceClient.
-    void ref() const final { RefCounted::ref(); }
-    void deref() const final { RefCounted::deref(); }
 
     const LayoutRect& dirtySourceRect() const LIFETIME_BOUND { return m_dirtySourceRect; }
     void expandDirtySourceRect(const LayoutRect& rect) { m_dirtySourceRect.unite(rect); }
 
-    CSSFilterRenderer* filter() const { return m_filter.get(); }
+    CSSFilterRenderer* filter() const LIFETIME_BOUND { return m_filter.get(); }
     void clearFilter() { m_filter = nullptr; }
     
     NODELETE bool hasFilterThatMovesPixels() const;
@@ -81,12 +74,10 @@ public:
 private:
     explicit RenderLayerFilters(RenderLayer&);
 
-    void notifyFinished(CachedResource&, const NetworkLoadMetrics&, LoadWillContinueInAnotherProcess) final;
     void resetDirtySourceRect() { m_dirtySourceRect = LayoutRect(); }
 
     InlineWeakPtr<RenderLayer> m_layer;
     Vector<Ref<Element>> m_internalSVGReferences;
-    Vector<CachedResourceHandle<CachedSVGDocument>> m_externalSVGReferences;
 
     LayoutRect m_dirtySourceRect;
     LayoutRect m_repaintRect;

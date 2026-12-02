@@ -43,6 +43,7 @@
 #include "SVGTextBoxPainter.h"
 #include "SVGTextFragment.h"
 #include "SVGTransformComputation.h"
+#include "Settings.h"
 #include "StyleFontSizeFunctions.h"
 #include "StyleResolver.h"
 #include "VisiblePosition.h"
@@ -109,6 +110,9 @@ void RenderSVGInlineText::setTextInternal(const String& newText, bool force)
 void RenderSVGInlineText::setRenderedText(const String& text)
 {
     RenderText::setRenderedText(preservesSegmentBreaks(style()) ? applySVGWhitespaceRules(text, true) : text);
+    m_hasValidTextMetrics = false;
+    if (CheckedPtr textAncestor = RenderSVGText::locateRenderSVGTextAncestor(*this))
+        textAncestor->setNeedsLayout();
 }
 
 void RenderSVGInlineText::styleDidChange(Style::Difference diff, const Style::ComputedStyle* oldStyle)
@@ -173,7 +177,7 @@ static int offsetForPositionInFragment(const InlineIterator::SVGTextBox& textBox
         textRun.setHorizontalGlyphStretch(narrowPrecisionToFloat(fragmentTransform.xScale()));
 
     const bool includePartialGlyphs = true;
-    return fragment.characterOffset - textBox.start() + protect(textBox.renderer().scaledFont())->offsetForPosition(textRun, position * scalingFactor, includePartialGlyphs);
+    return fragment.characterOffset - textBox.start() + textBox.renderer().scaledFont().offsetForPosition(textRun, position * scalingFactor, includePartialGlyphs);
 }
 
 PositionWithAffinity RenderSVGInlineText::positionForPoint(const LayoutPoint& point, HitTestSource, const RenderFragmentContainer*)
@@ -266,7 +270,7 @@ void RenderSVGInlineText::computeNewScaledFontForStyle(const RenderObject& rende
     scalingFactor = computeScalingFactorForRenderer(renderer);
     if (!scalingFactor) {
         scalingFactor = 1;
-        scaledFont = protect(style.fontCascade());
+        scaledFont = style.fontCascade();
         return;
     }
 

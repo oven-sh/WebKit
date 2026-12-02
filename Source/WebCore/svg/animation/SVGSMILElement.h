@@ -58,7 +58,7 @@ public:
     virtual bool hasValidAttributeName() const;
     virtual void animationAttributeChanged() = 0;
 
-    SMILTimeContainer* timeContainer() { return m_timeContainer; }
+    SMILTimeContainer* timeContainer() LIFETIME_BOUND { return m_timeContainer; }
 
     SVGElement* targetElement() const { return m_targetElement; }
     const QualifiedName& attributeName() const LIFETIME_BOUND { return m_attributeName; }
@@ -89,6 +89,7 @@ public:
     NODELETE SMILTime nextProgressTime() const;
 
     void reset();
+    void clearInstanceTimesForRewind(SMILTime rewindTime);
 
     static SMILTime parseClockValue(StringView);
     static SMILTime parseOffsetValue(StringView);

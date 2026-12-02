@@ -1350,7 +1350,7 @@ macro getByValTypedArray(base, index, finishIntGetByVal, finishDoubleGetByVal, s
     #    Float32ArrayType,
     #    Float64ArrayType,
     #
-    # Yet, we are not supporting BitInt64Array and BigUint64Array.
+    # BigInt64Array and BigUint64Array are excluded by loadTypedArrayVector above.
 
     bia t2, Uint16ArrayType - FirstTypedArrayType, .opGetByValAboveUint16Array
 
@@ -1377,7 +1377,7 @@ macro getByValTypedArray(base, index, finishIntGetByVal, finishDoubleGetByVal, s
     finishIntGetByVal(t0, t1)
 
 .opGetByValInt16ArrayOrUint16Array:
-    # We have either Int16ArrayType or Uint16ClampedArrayType.
+    # We have either Int16ArrayType or Uint16ArrayType.
     bia t2, Int16ArrayType - FirstTypedArrayType, .opGetByValUint16Array
 
     # We have Int16ArrayType.
@@ -1401,21 +1401,27 @@ macro getByValTypedArray(base, index, finishIntGetByVal, finishDoubleGetByVal, s
     finishIntGetByVal(t0, t1)
 
 .opGetByValUint32Array:
-    # We have Uint32ArrayType.
-    # This is the hardest part because of large unsigned values.
+    # We have Uint32ArrayType. A value above INT32_MAX does not fit in an int32 JSValue.
     loadi [t3, index, 4], t0
-    bilt t0, 0, slowPath # This case is still awkward to implement in LLInt.
+    bilt t0, 0, slowPath
     finishIntGetByVal(t0, t1)
 
 .opGetByValFloat16OrFloat32ArrayOrFloat64Array:
-    # We have one of Float16ArrayType, Float32ArrayType, or Float64ArrayType. Sadly, we cannot handle Float16Array and Float32Array
-    # inline yet. That would require some offlineasm changes.
-    bineq t2, Float64ArrayType - FirstTypedArrayType, slowPath
+    # We have one of Float16ArrayType, Float32ArrayType, or Float64ArrayType. Float16Array takes the slow path
+    # because offlineasm has no half-precision conversion.
+    bineq t2, Float64ArrayType - FirstTypedArrayType, .opGetByValNotFloat64Array
 
     # We have Float64ArrayType.
     loadd [t3, index, 8], ft0
+.opGetByValFinishDouble:
     bdnequn ft0, ft0, slowPath
     finishDoubleGetByVal(ft0, t0, t1, t2)
+
+.opGetByValNotFloat64Array:
+    bineq t2, Float32ArrayType - FirstTypedArrayType, slowPath
+    loadf [t3, index, 4], ft0
+    cf2d ft0, ft0
+    jmp .opGetByValFinishDouble
 end
 
 macro skipIfIsRememberedOrInEden(cell, slowPath)
@@ -1945,18 +1951,16 @@ else
 end
     doVMEntry(makeHostFunctionCall)
 if ARM64E
+    global _vmEntryToYarrJIT
+    _vmEntryToYarrJIT:
+        functionPrologue()
+        jmp t5, YarrEntryPtrTag
+
     global _vmEntryToYarrJITAfter
-end
-global _vmEntryToYarrJIT
-_vmEntryToYarrJIT:
-    functionPrologue()
-if ARM64E
-    jmp t5, YarrEntryPtrTag
     _vmEntryToYarrJITAfter:
+        functionEpilogue()
+        ret
 end
-    move cfr, sp
-    functionEpilogue()
-    ret
 
 # a0, a1, a2 are used. a3 contains function address.
 # EncodedJSValue(JIT_OPERATION_ATTRIBUTES*)(JSGlobalObject*, EncodedJSValue, PropertyName, void*);
@@ -2355,7 +2359,6 @@ slowPathOp(spread)
 slowPathOp(strcat)
 slowPathOp(throw_static_error)
 slowPathOp(typeof)
-slowPathOp(typeof_is_object)
 slowPathOp(unreachable)
 slowPathOp(new_promise)
 slowPathOp(new_generator)
@@ -2373,6 +2376,10 @@ llintSlowPathOp(has_private_brand)
 llintSlowPathOp(del_by_id)
 llintSlowPathOp(del_by_val)
 llintSlowPathOp(create_lexical_environment)
+# FIXME: Suspension points with one or two live locals are a few percent slower here than the
+# op_put_to_scope / op_get_from_scope sequences they replace. Add a fast path for inline bit vectors.
+llintSlowPathOp(save_generator_locals)
+llintSlowPathOp(restore_generator_locals)
 llintSlowPathOp(create_direct_arguments)
 llintSlowPathOp(create_scoped_arguments)
 llintSlowPathOp(create_cloned_arguments)

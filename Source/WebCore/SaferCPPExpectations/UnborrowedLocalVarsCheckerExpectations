@@ -27,7 +27,7 @@ animation/BlendingKeyframes.cpp
 animation/DocumentTimeline.cpp
 animation/KeyframeEffect.cpp
 animation/KeyframeInterpolation.cpp
-animation/StyleOriginatedTimelinesController.cpp
+animation/ScopedTimelines.cpp
 animation/WebAnimation.cpp
 bindings/js/DOMPromiseProxy.h
 bindings/js/IDBBindingUtilities.cpp
@@ -54,12 +54,6 @@ contentextensions/MutableRangeList.h
 contentextensions/NFAToDFA.cpp
 contentextensions/SerializedNFA.cpp
 contentextensions/Term.h
-crypto/cocoa/CryptoAlgorithmAESCBCCocoa.cpp
-crypto/cocoa/CryptoAlgorithmAESCFBCocoa.cpp
-crypto/cocoa/CryptoKeyRSACocoa.cpp
-crypto/cocoa/CryptoUtilitiesCocoa.cpp
-crypto/cocoa/SerializedCryptoKeyWrapCocoa.mm
-crypto/keys/CryptoKeyRSA.cpp
 css/CSSContainerRule.cpp
 css/CSSCounterStyleDescriptors.cpp
 css/CSSFontFace.cpp
@@ -116,7 +110,6 @@ dom/ContainerNodeAlgorithms.cpp
 dom/ContentVisibilityDocumentState.cpp
 dom/CustomElementDefaultARIA.cpp
 dom/CustomElementReactionQueue.cpp
-dom/DataTransfer.cpp
 dom/DataTransferItemList.cpp
 dom/Document.cpp
 dom/DocumentFontLoader.cpp
@@ -152,36 +145,6 @@ dom/TextEncoderStreamEncoder.cpp
 dom/TreeScope.cpp
 dom/UserGestureIndicator.cpp
 dom/ViewTransition.cpp
-editing/ApplyStyleCommand.cpp
-editing/CachedMatchFinder.cpp
-editing/CompositeEditCommand.cpp
-editing/DeleteSelectionCommand.cpp
-editing/DictationCommand.cpp
-editing/Editor.cpp
-editing/ICUSearcher.cpp
-editing/InsertTextCommand.cpp
-editing/MarkupAccumulator.cpp
-editing/ReplaceNodeWithSpanCommand.cpp
-editing/ReplaceSelectionCommand.cpp
-editing/SpellChecker.cpp
-editing/SplitElementCommand.cpp
-editing/TextCheckingHelper.cpp
-editing/TextIterator.cpp
-editing/TextManipulationController.cpp
-editing/WebContentReader.cpp
-editing/WrapContentsInDummySpanCommand.cpp
-editing/cocoa/AttributedString.mm
-editing/cocoa/DataDetection.mm
-editing/cocoa/EditingHTMLConverter.mm
-editing/cocoa/EditorCocoa.mm
-editing/cocoa/WebContentReaderCocoa.mm
-[ iOS ] editing/ios/DictationCommandIOS.cpp
-[ iOS ] editing/ios/EditorIOS.mm
-editing/markup.cpp
-fileapi/Blob.cpp
-fileapi/ThreadableBlobRegistry.cpp
-history/CachedFrame.cpp
-history/CachedPage.cpp
 html/DOMFormData.cpp
 html/DirectoryFileListCreator.cpp
 html/FormController.cpp
@@ -256,7 +219,6 @@ inspector/agents/WebHeapAgent.cpp
 inspector/agents/frame/FrameCSSAgent.cpp
 inspector/agents/frame/FrameDOMAgent.cpp
 layout/floats/FloatingContext.cpp
-layout/floats/PlacedFloats.cpp
 layout/formattingContexts/flex/FlexFormattingContext.cpp
 layout/formattingContexts/grid/AutoRepeatResolver.cpp
 layout/formattingContexts/grid/ExtraSpaceDistributor.cpp
@@ -292,73 +254,6 @@ layout/integration/inline/LayoutIntegrationInlineContent.cpp
 layout/integration/inline/LayoutIntegrationInlineContentBuilder.cpp
 layout/integration/inline/LayoutIntegrationLineLayout.cpp
 layout/integration/inline/LayoutIntegrationPagination.cpp
-page/Chrome.cpp
-[ macOS ] page/ContextMenuController.cpp
-page/DebugPageOverlays.cpp
-page/DeviceController.cpp
-page/DragController.cpp
-page/ElementTargetingController.cpp
-page/EventHandler.cpp
-page/EventSource.cpp
-page/FrameSnapshotting.cpp
-page/ImageOverlayController.cpp
-page/IntelligenceTextEffectsSupport.cpp
-page/InteractionRegion.cpp
-page/IntersectionObserver.cpp
-page/LargestContentfulPaintData.cpp
-page/LocalDOMWindow.cpp
-page/LocalFrame.cpp
-page/LocalFrameView.cpp
-page/LocalFrameViewLayoutContext.cpp
-page/MemoryRelease.cpp
-page/Navigation.cpp
-page/Navigator.cpp
-page/NavigatorUAData.cpp
-page/OriginAccessPatterns.cpp
-page/Page.cpp
-page/PageColorSampler.cpp
-page/PageGroupLoadDeferrer.cpp
-page/PageOverlayController.cpp
-page/PageSerializer.cpp
-page/Performance.cpp
-page/PerformanceObserver.cpp
-page/PerformanceObserverEntryList.cpp
-page/PointerCaptureController.cpp
-page/QuirkTable.cpp
-page/Quirks.cpp
-page/QuirksData.h
-page/RemoteFrame.cpp
-page/ResizeObserver.cpp
-page/ResourceUsageThread.cpp
-page/SecurityPolicy.cpp
-page/ShareDataReader.cpp
-page/TextIndicator.cpp
-page/UserAgentStringParser.cpp
-page/UserContentURLPattern.cpp
-page/Viewport.cpp
-[ macOS ] page/cocoa/DragControllerCocoa.mm
-page/cocoa/ResourceUsageThreadCocoa.mm
-page/cocoa/WebTextIndicatorLayer.mm
-page/csp/ContentSecurityPolicy.cpp
-page/csp/ContentSecurityPolicyDirectiveList.cpp
-page/csp/ContentSecurityPolicyResponseHeaders.cpp
-page/csp/ContentSecurityPolicySourceList.cpp
-[ iOS ] page/ios/FrameIOS.mm
-[ macOS ] page/mac/ImageOverlayControllerMac.mm
-[ macOS ] page/mac/ServicesOverlayController.mm
-page/scrolling/AsyncScrollingCoordinator.cpp
-[ macOS ] page/scrolling/ScrollLatchingController.cpp
-page/scrolling/ScrollSnapOffsetsInfo.cpp
-page/scrolling/ScrollingStateFrameScrollingNode.cpp
-page/scrolling/ScrollingStateNode.cpp
-page/scrolling/ScrollingStateScrollingNode.cpp
-page/scrolling/ScrollingTree.cpp
-page/scrolling/ScrollingTreeNode.cpp
-page/scrolling/ScrollingTreeScrollingNode.cpp
-page/text-extraction/TextExtraction.cpp
-page/text-extraction/TextExtractionScriptFiltering.cpp
-page/text-extraction/TextExtractionTypes.cpp
-page/writing-tools/WritingToolsController.mm
 platform/KeyedCoding.h
 platform/MIMETypeRegistry.cpp
 platform/PacedMediaSamplesDecoder.cpp
@@ -492,7 +387,6 @@ platform/network/cocoa/WebCoreNSURLSession.mm
 platform/sql/SQLiteDatabase.cpp
 platform/text/TextFlags.cpp
 platform/video-codecs/cocoa/GPUVideoEncoderVTBH264.mm
-plugins/PluginData.cpp
 rendering/AutoTableLayout.cpp
 rendering/CSSFilterRenderer.cpp
 [ iOS ] rendering/EventRegion.cpp
@@ -519,7 +413,6 @@ rendering/RenderLayerScrollableArea.cpp
 rendering/RenderLayoutState.cpp
 rendering/RenderListItem.cpp
 rendering/RenderObject.cpp
-rendering/RenderReplaced.cpp
 rendering/RenderTable.cpp
 rendering/RenderTableSection.cpp
 rendering/RenderTableSection.h
@@ -548,7 +441,6 @@ rendering/updating/RenderTreeBuilder.cpp
 rendering/updating/RenderTreeBuilderMultiColumn.cpp
 rendering/updating/RenderTreeUpdater.cpp
 rendering/updating/RenderTreeUpdaterViewTransition.cpp
-storage/StorageEventDispatcher.cpp
 style/AnchorPositionEvaluator.cpp
 style/AttributeChangeInvalidation.cpp
 style/ChildChangeInvalidation.cpp
@@ -582,7 +474,6 @@ style/values/color/StyleDynamicRangeLimitMix.cpp
 style/values/fonts/StyleFontVariantAlternates.cpp
 style/values/grid/StyleGridTemplateList.cpp
 style/values/images/StyleMeshGradient.cpp
-style/values/images/kinds/StyleCrossfadeImage.cpp
 style/values/images/kinds/StyleGeneratedImageCache.h
 style/values/images/kinds/StyleGradientImage.cpp
 style/values/images/kinds/StyleImageSet.cpp
@@ -601,12 +492,6 @@ svg/graphics/filters/SVGFilterRenderer.cpp
 svg/properties/SVGAnimatedPropertyAnimator.h
 svg/properties/SVGAnimationAdditiveListFunctionImpl.h
 svg/properties/SVGPropertyList.h
-testing/Internals.cpp
-testing/Internals.mm
-testing/MockCDMFactory.cpp
-testing/MockLibWebRTCPeerConnection.cpp
-testing/MockParentalControlsURLFilter.mm
-[ iOS ] testing/cocoa/WebArchiveDumpSupport.mm
 workers/WorkerAnimationController.cpp
 workers/WorkerGlobalScope.cpp
 workers/WorkerMessagingProxy.cpp
@@ -620,9 +505,3 @@ workers/service/server/SWRegistrationDatabase.cpp
 workers/service/server/SWServer.cpp
 workers/service/server/SWServerRegistration.cpp
 workers/service/server/SWServerWorker.cpp
-xml/XMLHttpRequest.cpp
-xml/XPathNodeSet.cpp
-xml/XPathPath.cpp
-xml/XPathStep.cpp
-xml/XSLStyleSheetLibxslt.cpp
-xml/parser/XMLDocumentParserLibxml2.cpp

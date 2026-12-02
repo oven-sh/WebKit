@@ -135,6 +135,7 @@
 #include <JavaScriptCore/APICast.h>
 #include <JavaScriptCore/JSGlobalObject.h>
 #include <JavaScriptCore/RegularExpression.h>
+#include <wtf/Borrow.h>
 #include <wtf/HexNumber.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/SystemTracing.h>
@@ -475,8 +476,9 @@ static JSC::Yarr::RegularExpression createRegExpForLabels(const Vector<String>& 
     static NeverDestroyed<JSC::Yarr::RegularExpression> wordRegExp("\\w"_s);
     StringBuilder pattern;
     pattern.append('(');
+    Borrow borrowedLabels = labels;
     for (unsigned i = 0, numLabels = labels.size(); i < numLabels; i++) {
-        auto& label = labels[i];
+        auto& label = borrowedLabels[i];
 
         bool startsWithWordCharacter = false;
         bool endsWithWordCharacter = false;
@@ -1235,6 +1237,9 @@ void LocalFrame::deviceOrPageScaleFactorChanged()
             localFrame->deviceOrPageScaleFactorChanged();
     }
 
+    if (RefPtr document = this->document())
+        document->updateDeviceScaleFactor();
+
     if (CheckedPtr root = contentRenderer())
         protect(root->compositor())->deviceOrPageScaleFactorChanged();
 }
@@ -1510,9 +1515,7 @@ ReferrerPolicy LocalFrame::effectiveReferrerPolicy() const
 {
     // Policy will be the one passed in from parent frame or opener.
     // Otherwise, use default.
-    if (m_parentFrameOrOpenerReferrerPolicy != ReferrerPolicy::EmptyString)
-        return m_parentFrameOrOpenerReferrerPolicy;
-    return ReferrerPolicy::Default;
+    return resolveEmptyReferrerPolicy(m_parentFrameOrOpenerReferrerPolicy);
 }
 
 void LocalFrame::updateReferrerPolicy(ReferrerPolicy referrerPolicy)

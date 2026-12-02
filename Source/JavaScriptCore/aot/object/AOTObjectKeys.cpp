@@ -939,7 +939,7 @@ JSCellButterfly* Object::keysWithExtraProperties(VM& vm) const
     if (!keys)
         return nullptr;
     for (unsigned index = 0; index < list->properties.size(); ++index)
-        keys->setIndex(vm, index, jsOwnedString(vm, String(list->properties[index].name)));
+        keys->setIndex(vm, index, jsOwnedStringKeepingImpl(vm, String(list->properties[index].name)));
     list->keys = keys;
     return keys;
 }
@@ -1001,7 +1001,7 @@ static JSCellButterfly* keysOfObjectWithExtraProperties(VM& vm, const Object& ob
     if (!list)
         return nullptr;
     for (unsigned index = 0; index < names.size(); ++index)
-        list->setIndex(vm, index, jsOwnedString(vm, String(names[index])));
+        list->setIndex(vm, index, jsOwnedStringKeepingImpl(vm, String(names[index])));
     cacheEntry = { orderWord, structureWord, list };
     return list;
 }

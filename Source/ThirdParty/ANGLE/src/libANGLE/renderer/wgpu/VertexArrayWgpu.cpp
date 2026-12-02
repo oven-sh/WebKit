@@ -240,7 +240,7 @@ angle::Result VertexArrayWgpu::syncClientArrays(
             elementArrayBufferWgpu->getBuffer().getMapReadPointer(sourceOffset, mapReadSize);
     }
     uint32_t adjustedCount = calculateAdjustedIndexCount(
-        mode, primitiveRestartEnabled, destDrawElementsTypeOrInvalid, count, srcIndexData);
+        mode, primitiveRestartEnabled, sourceDrawElementsTypeOrInvalid, count, srcIndexData);
 
     // If there aren't any client attributes to sync but the adjusted count is 0, that means
     // there no indices outside the primitive restart index, so this is a no-op.
@@ -434,12 +434,31 @@ angle::Result VertexArrayWgpu::syncDirtyAttrib(ContextWgpu *contextWgpu,
         {
             // Data is sourced directly from the array buffer.
             SetBitField(mCurrentAttribs[attribIndex].offset, 0);
-            SetBitField(mCurrentAttribs[attribIndex].stride, binding.getStride());
 
             ASSERT(bufferGl);
             BufferWgpu *bufferWgpu                   = webgpu::GetImpl(bufferGl);
             mCurrentArrayBuffers[attribIndex].buffer = &(bufferWgpu->getBuffer());
-            mCurrentArrayBuffers[attribIndex].offset = reinterpret_cast<uintptr_t>(attrib.pointer);
+
+            const uintptr_t bindingOffset = reinterpret_cast<uintptr_t>(attrib.pointer);
+            const uint64_t bufferSize     = static_cast<uint64_t>(bufferGl->getSize());
+            const size_t typeSize         = gl::ComputeVertexAttributeTypeSize(attrib);
+            if (ANGLE_LIKELY(bindingOffset < bufferSize && bufferSize - bindingOffset >= typeSize))
+            {
+                SetBitField(mCurrentAttribs[attribIndex].stride, binding.getStride());
+                mCurrentArrayBuffers[attribIndex].offset = bindingOffset;
+            }
+            else
+            {
+                // Not even one vertex fits after the offset. The fetched values are undefined in
+                // ES (KHR_robust_buffer_access_behavior allows any value from the buffer), but
+                // WebGPU's setVertexBuffer() rejects an offset past the end of the buffer and
+                // draw() rejects vertex ranges that do not fit the bound size. Either error
+                // invalidates the render pass and its command encoder, losing all work recorded
+                // in it. Bind offset 0 with stride 0 so every vertex reads the first element of
+                // the buffer, like the Vulkan backend's empty-buffer path.
+                SetBitField(mCurrentAttribs[attribIndex].stride, 0);
+                mCurrentArrayBuffers[attribIndex].offset = 0;
+            }
         }
         else
         {
@@ -543,7 +562,7 @@ IndexDataNeedsStreaming VertexArrayWgpu::determineIndexDataNeedsStreaming(
 uint32_t VertexArrayWgpu::calculateAdjustedIndexCount(
     gl::PrimitiveMode mode,
     bool primitiveRestartEnabled,
-    gl::DrawElementsType destDrawElementsTypeOrInvalid,
+    gl::DrawElementsType sourceDrawElementsTypeOrInvalid,
     GLsizei count,
     const uint8_t *srcIndexData)
 {
@@ -551,7 +570,7 @@ uint32_t VertexArrayWgpu::calculateAdjustedIndexCount(
     {
         if (primitiveRestartEnabled)
         {
-            return GetLineLoopWithRestartIndexCount(destDrawElementsTypeOrInvalid, count,
+            return GetLineLoopWithRestartIndexCount(sourceDrawElementsTypeOrInvalid, count,
                                                     srcIndexData);
         }
         return count + 1;
@@ -677,7 +696,7 @@ angle::Result VertexArrayWgpu::streamIndicesLineLoop(
     // primitive restarts is count + 1.
     if (primitiveRestartEnabled)
     {
-        rx::StreamEmulatedLineLoopIndices(destDrawElementsTypeOrInvalid, count, srcIndexData,
+        rx::StreamEmulatedLineLoopIndices(sourceDrawElementsTypeOrInvalid, count, srcIndexData,
                                           stagingData,
                                           /* shouldConvertUint8= */ true);
         if (elementArrayBuffer)
@@ -687,6 +706,7 @@ angle::Result VertexArrayWgpu::streamIndicesLineLoop(
         }
         stagingUploadsOut->push_back({*currentStagingDataPositionOut, stagingBufferPtr,
                                       &mStreamingIndexBuffer, 0, destIndexBufferSize});
+        *currentStagingDataPositionOut += destIndexBufferSize;
     }
     else if (sourceDrawElementsTypeOrInvalid == destDrawElementsTypeOrInvalid && elementArrayBuffer)
     {
@@ -783,7 +803,8 @@ angle::Result VertexArrayWgpu::streamIndicesDefault(
 
     if (mode == gl::PrimitiveMode::LineLoop)
     {
-        indexCopyFunction(srcIndexData, count,
+        // Close the loop with a copy of the first index.
+        indexCopyFunction(srcIndexData, 1,
                           ANGLE_UNSAFE_TODO(stagingData + *currentStagingDataPositionOut +
                                             (destIndexUnitSize * count)));
     }

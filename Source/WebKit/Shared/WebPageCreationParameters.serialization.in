@@ -110,6 +110,7 @@ enum class WebCore::UserInterfaceLayoutDirection : bool;
 
     bool controlledByAutomation;
     Inspector::NetworkInterception networkInterception;
+    bool resourceCachingDisabledByAutomation;
     bool isProcessSwap;
 
     bool useDarkAppearance;
@@ -294,6 +295,7 @@ enum class WebCore::UserInterfaceLayoutDirection : bool;
 #endif
 
     bool shouldSendConsoleLogsToUIProcessForTesting;
+    bool shouldDispatchFakeMouseMoveEvents;
 
 #if ENABLE(IMAGE_ANALYSIS)
     std::optional<WebCore::ImageTranslationLanguageIdentifiers> imageTranslationLanguageIdentifiers;
@@ -312,6 +314,7 @@ enum class WebCore::UserInterfaceLayoutDirection : bool;
 #if ENABLE(ACCESSIBILITY_ANIMATION_CONTROL)
     std::optional<bool> imageAnimationEnabledOverride;
 #endif
+    Inspector::EmulationOverrides emulationOverrides;
 }
 
 [Nested] struct WebKit::RemotePageParameters {

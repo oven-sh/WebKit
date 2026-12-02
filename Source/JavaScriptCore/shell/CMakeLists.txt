@@ -15,7 +15,16 @@ if (ENABLE_STATIC_JSC)
     list(APPEND aotProgramSources ${aotBuiltinTableObjects})
 endif ()
 
-set(jsc_SOURCES ../jsc.cpp ../tools/JSDollarVMShell.cpp ${aotShellSources} ${aotProgramSources})
+set(jsc_SOURCES
+    StructuredClone.cpp
+    Worker.cpp
+    WorkerChannel.cpp
+
+    ../jsc.cpp
+    ../tools/JSDollarVMShell.cpp
+    ${aotShellSources}
+    ${aotProgramSources}
+)
 set(jsc_LIBRARIES ${CMAKE_DL_LIBS})
 set(jsc_FRAMEWORKS
     JavaScriptCore

@@ -33,8 +33,8 @@
 #pragma once
 
 #include <variant>
-#include <wtf/HashMap.h>
 #include <wtf/NoVirtualDestructorBase.h>
+#include <wtf/OrderedHashMap.h>
 #include <wtf/Variant.h>
 #include <wtf/text/StringHash.h>
 #include <wtf/text/WTFString.h>
@@ -83,6 +83,8 @@ public:
     enum class ArrayTypeTag { Array };
     enum class ObjectTypeTag { Object };
 
+    enum class KeyOrder : bool { Insertion, Sorted };
+
     Type type() const
     {
         static_assert(std::is_same_v<std::monostate, WTF::variant_alternative_t<static_cast<uint8_t>(Type::Null), decltype(m_value)>>);
@@ -99,7 +101,7 @@ public:
     NODELETE std::optional<bool> asBoolean() const;
     NODELETE std::optional<int> asInteger() const;
     NODELETE std::optional<double> asDouble() const;
-    NODELETE const String& asString() const;
+    NODELETE const String& asString() const LIFETIME_BOUND;
     RefPtr<Value> asValue();
     RefPtr<Object> asObject();
     RefPtr<const Object> asObject() const;
@@ -111,7 +113,7 @@ public:
     static RefPtr<Value> parseJSON(StringView, ParsingMode);
     static std::optional<Ref<Value>> optionalParseJSON(StringView);
 
-    String toJSONString() const;
+    String toJSONString(KeyOrder = KeyOrder::Insertion) const;
 
     void dump(PrintStream&) const;
 
@@ -121,7 +123,7 @@ public:
     bool asString(String&) const;
 
     size_t memoryCost() const;
-    void writeJSON(StringBuilder& output) const;
+    void writeJSON(StringBuilder& output, KeyOrder = KeyOrder::Insertion) const;
 
 protected:
     Value() = default;
@@ -159,7 +161,7 @@ protected:
     template<typename Visitor> constexpr decltype(auto) visitDerived(NOESCAPE const Visitor&);
     template<typename Visitor> constexpr decltype(auto) visitDerived(NOESCAPE const Visitor&) const;
     NODELETE size_t memoryCostImpl() const;
-    void writeJSONImpl(StringBuilder& output) const;
+    void writeJSONImpl(StringBuilder& output, KeyOrder = KeyOrder::Insertion) const;
 
 private:
     WTF::Variant<std::monostate, bool, double, int, String, ObjectTypeTag, ArrayTypeTag> m_value;
@@ -168,8 +170,7 @@ private:
 class ObjectBase : public Value {
 private:
     friend class Value;
-    using DataStorage = HashMap<String, Ref<Value>>;
-    using OrderStorage = Vector<String>;
+    using DataStorage = OrderedHashMap<String, Ref<Value>>;
 
 public:
     using iterator = DataStorage::iterator;
@@ -205,7 +206,7 @@ protected:
     const_iterator begin() const LIFETIME_BOUND { return m_map.begin(); }
     const_iterator end() const LIFETIME_BOUND { return m_map.end(); }
 
-    const OrderStorage& keys() const { return m_order; }
+    DataStorage::KeysConstIteratorRange keys() const LIFETIME_BOUND { return m_map.keys(); }
 
     unsigned size() const { return m_map.size(); }
 
@@ -221,10 +222,9 @@ protected:
 
 private:
     size_t memoryCostImpl() const;
-    void writeJSONImpl(StringBuilder& output) const;
+    void writeJSONImpl(StringBuilder& output, KeyOrder = KeyOrder::Insertion) const;
 
     DataStorage m_map;
-    OrderStorage m_order;
 };
 
 class Object : public ObjectBase {
@@ -302,7 +302,7 @@ protected:
 
 private:
     size_t memoryCostImpl() const;
-    void writeJSONImpl(StringBuilder& output) const;
+    void writeJSONImpl(StringBuilder& output, KeyOrder = KeyOrder::Insertion) const;
 
     DataStorage m_map;
 };
@@ -366,20 +366,17 @@ inline void ObjectBase::setString(const String& name, const String& value)
 
 inline void ObjectBase::setValue(const String& name, Ref<Value>&& value)
 {
-    if (m_map.set(name, WTF::move(value)).isNewEntry)
-        m_order.append(name);
+    m_map.set(name, WTF::move(value));
 }
 
 inline void ObjectBase::setObject(const String& name, Ref<ObjectBase>&& value)
 {
-    if (m_map.set(name, WTF::move(value)).isNewEntry)
-        m_order.append(name);
+    m_map.set(name, WTF::move(value));
 }
 
 inline void ObjectBase::setArray(const String& name, Ref<ArrayBase>&& value)
 {
-    if (m_map.set(name, WTF::move(value)).isNewEntry)
-        m_order.append(name);
+    m_map.set(name, WTF::move(value));
 }
 
 inline void ArrayBase::pushBoolean(bool value)

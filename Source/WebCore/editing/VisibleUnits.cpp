@@ -51,6 +51,7 @@
 #include "TextIterator.h"
 #include "VisibleSelection.h"
 #include <unicode/ubrk.h>
+#include <wtf/Borrow.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/TextBreakIterator.h>
@@ -268,7 +269,7 @@ static UBreakIterator* wordBreakIteratorForMinOffsetBoundary(const VisiblePositi
     }
     append(string, textBox->originalText());
 
-    return WTF::wordBreakIterator(string.span());
+    return WTF::wordBreakIterator(borrow(string)->span());
 }
 
 static UBreakIterator* wordBreakIteratorForMaxOffsetBoundary(const VisiblePosition& visiblePosition, InlineIterator::TextBoxIterator textBox,
@@ -292,7 +293,7 @@ static UBreakIterator* wordBreakIteratorForMaxOffsetBoundary(const VisiblePositi
         append(string, nextTextBox->originalText());
     }
 
-    return WTF::wordBreakIterator(string.span());
+    return WTF::wordBreakIterator(borrow(string)->span());
 }
 
 static bool isLogicalStartOfWord(UBreakIterator* iter, int position, bool hardLineBreak)
@@ -494,7 +495,7 @@ unsigned backwardSearchForBoundaryWithTextIterator(SimplifiedBackwardsTextIterat
             prependRepeatedCharacter(string, 'x', it.text().length());
         }
         if (string.size() > suffixLength) {
-            next = searchFunction(string.span(), string.size() - suffixLength, MayHaveMoreContext, needMoreContext);
+            next = searchFunction(borrow(string)->span(), string.size() - suffixLength, MayHaveMoreContext, needMoreContext);
             if (next > 1) // FIXME: This is a work around for https://webkit.org/b/115070. We need to provide more contexts in general case.
                 break;
         }
@@ -503,7 +504,7 @@ unsigned backwardSearchForBoundaryWithTextIterator(SimplifiedBackwardsTextIterat
     if (needMoreContext && string.size() > suffixLength) {
         // The last search returned the beginning of the buffer and asked for more context,
         // but there is no earlier text. Force a search with what's available.
-        next = searchFunction(string.span(), string.size() - suffixLength, DontHaveMoreContext, needMoreContext);
+        next = searchFunction(borrow(string)->span(), string.size() - suffixLength, DontHaveMoreContext, needMoreContext);
         ASSERT(!needMoreContext);
     }
     
@@ -525,7 +526,7 @@ unsigned forwardSearchForBoundaryWithTextIterator(TextIterator& it, Vector<char1
             appendRepeatedCharacter(string, 'x', it.text().length());
         }
         if (string.size() > prefixLength) {
-            next = searchFunction(string.span(), prefixLength, MayHaveMoreContext, needMoreContext);
+            next = searchFunction(borrow(string)->span(), prefixLength, MayHaveMoreContext, needMoreContext);
             if (next != string.size())
                 break;
         }
@@ -534,7 +535,7 @@ unsigned forwardSearchForBoundaryWithTextIterator(TextIterator& it, Vector<char1
     if (needMoreContext && string.size() > prefixLength) {
         // The last search returned the end of the buffer and asked for more context,
         // but there is no further text. Force a search with what's available.
-        next = searchFunction(string.span(), prefixLength, DontHaveMoreContext, needMoreContext);
+        next = searchFunction(borrow(string)->span(), prefixLength, DontHaveMoreContext, needMoreContext);
         ASSERT(!needMoreContext);
     }
     
@@ -954,7 +955,7 @@ static inline LayoutPoint absoluteLineDirectionPointToLocalPointInBlock(InlineIt
     return LayoutPoint(contentStartInBlockDirection(*lineBox), lineDirectionPoint - absoluteBlockPoint.y());
 }
 
-static Element* rootEditableOrDocumentElement(Node& node, EditableType editableType)
+static RefPtr<Element> rootEditableOrDocumentElement(Node& node, EditableType editableType)
 {
     if (hasEditableStyle(node, editableType))
         return editableRootForPosition(firstPositionInOrBeforeNode(&node), editableType);
@@ -1958,30 +1959,20 @@ std::optional<SimpleRange> rangeExpandedAroundPositionByCharacters(const Visible
     return makeSimpleRange(start, end);
 }
 
-std::optional<SimpleRange> rangeExpandedAroundRangeByCharacters(const VisibleSelection& selection, uint64_t numberOfCharactersToExpandBackwards, uint64_t numberOfCharactersToExpandForwards)
+std::optional<SimpleRange> rangeExpandedAroundRangeByCharacters(const VisibleSelection& selection, uint64_t numberOfCharactersToExpandBackwards, uint64_t numberOfCharactersToExpandForwards, TextIteratorBehaviors behaviors)
 {
     auto range = selection.firstRange();
     if (!range)
         return std::nullopt;
 
-    auto extendedPosition = [](const BoundaryPoint& point, uint64_t characterCount, SelectionDirection direction) {
-        auto visiblePosition = VisiblePosition { makeContainerOffsetPosition(point) };
+    RefPtr root = highestEditableRoot(selection.start());
+    auto scope = root ? makeRangeSelectingNodeContents(*root) : makeRangeSelectingNodeContents(protect(range->start.document()));
+    auto rangeInScope = characterRange(scope, *range, behaviors);
 
-        for (uint64_t i = 0; i < characterCount; ++i) {
-            auto nextVisiblePosition = positionOfNextBoundaryOfGranularity(visiblePosition, TextGranularity::CharacterGranularity, direction);
-            if (nextVisiblePosition.isNull())
-                break;
+    auto location = rangeInScope.location - std::min(numberOfCharactersToExpandBackwards, rangeInScope.location);
+    auto length = rangeInScope.location - location + rangeInScope.length + numberOfCharactersToExpandForwards;
 
-            visiblePosition = nextVisiblePosition;
-        }
-
-        return visiblePosition;
-    };
-
-    auto start = extendedPosition(range->start, numberOfCharactersToExpandBackwards, SelectionDirection::Backward);
-    auto end = extendedPosition(range->end, numberOfCharactersToExpandForwards, SelectionDirection::Forward);
-
-    return makeSimpleRange(start, end);
+    return resolveCharacterRange(scope, { location, length }, behaviors);
 }
 
 std::pair<VisiblePosition, WithinWordBoundary> wordBoundaryForPositionWithoutCrossingLine(const VisiblePosition& position)

@@ -918,9 +918,8 @@ static void putByVal(Instance* instance, JSValue base, JSValue property, JSValue
     JSGlobalObject* globalObject = instance->globalObject;
     VM& vm = *instance->vm;
     auto scope = DECLARE_THROW_SCOPE(vm);
+    // Before the key is converted, as PutValue has it and as the engine's putByVal() does (WebKit/WebKit@b516585947).
     if (base.isUndefinedOrNull()) [[unlikely]] {
-        property.toPropertyKey(globalObject);
-        RETURN_IF_EXCEPTION(scope, void());
         throwException(globalObject, scope, createNotAnObjectError(globalObject, base, property));
         return;
     }

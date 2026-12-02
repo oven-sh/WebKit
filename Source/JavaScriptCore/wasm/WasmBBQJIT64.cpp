@@ -5275,6 +5275,11 @@ void BBQJIT::emitMove(StorageType type, Value src, Address dst)
 
             GPRReg calleePtr = calleeLocation.asGPR();
             m_jit.addPtr(TrustedImm32(WebAssemblyFunctionBase::offsetOfImportableFunction()), calleePtr, importableFunction);
+            if (m_codeForImage) {
+                // As in emitStoreImportRecordOfTableEntry(). The function has its record, and one of WebAssembly has none.
+                m_jit.loadPtr(Address(calleePtr, WebAssemblyFunctionBase::offsetOfCallLinkInfo()), wasmScratchGPR);
+                m_jit.storePtr(wasmScratchGPR, CCallHelpers::calleeFrameCodeBlockBeforeCall());
+            }
         }
     }
 
@@ -5454,6 +5459,25 @@ void BBQJIT::emitNearJumpInImage(uint32_t symbol)
 void BBQJIT::emitJumpToImageStub(ImageStub stub)
 {
     emitNearJumpInImage(imageSymbolOf(stub));
+}
+
+// The callee of an indirect call may be a function of JavaScript that a module without code in the image imports. Where nothing
+// generates code, the way there is wasm_to_js_wrapper_entry, which finds the record of the import in the slot of the code block
+// in the callee's frame. Every other callee writes that slot in its prologue. The table keeps the wrapper of such a function
+// beside its entry, and the wrapper has the record, as prepareCallIndirectImpl() of the interpreter reads it. The slot is the
+// lowest word of this frame: a call leaves it where it is, and emitIndirectTailCall() moves it to the frame of the callee.
+void BBQJIT::emitStoreImportRecordOfTableEntry(unsigned tableIndex, GPRReg index, GPRReg importableFunction, GPRReg scratch)
+{
+    ASSERT(noOverlap(index, importableFunction, scratch, GPRInfo::wasmContextInstancePointer));
+    static_assert(sizeof(WriteBarrier<WebAssemblyFunctionBase>) == 8);
+    loadImagePointer(m_jit, GPRInfo::wasmContextInstancePointer, ImagePointerTable::wasmToJSCallee, scratch);
+    Jump isNotJavaScript = m_jit.branchPtr(RelationalCondition::NotEqual, CCallHelpers::Address(importableFunction, WasmToWasmImportableFunction::offsetOfBoxedCallee()), scratch);
+    m_jit.loadPtr(Address(GPRInfo::wasmContextInstancePointer, JSWebAssemblyInstance::offsetOfTable(m_info, tableIndex)), scratch);
+    m_jit.loadPtr(Address(scratch, FuncRefTable::offsetOfWrappers()), scratch);
+    m_jit.loadPtr(BaseIndex(scratch, index, MacroAssembler::TimesEight), scratch);
+    m_jit.loadPtr(Address(scratch, WebAssemblyFunctionBase::offsetOfCallLinkInfo()), scratch);
+    m_jit.storePtr(scratch, CCallHelpers::calleeFrameCodeBlockBeforeCall());
+    isNotJavaScript.link(m_jit);
 }
 
 // The other instance may be of a module without code in the image, which has no pointer table: whatever the table is asked, it is asked in front of the switch.

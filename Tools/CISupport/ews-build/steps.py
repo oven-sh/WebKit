@@ -614,9 +614,10 @@ class ResultsDBReportMixin(abc.ABC):
         flavor = self.results_db_flavor_override or self.getProperty('flavor', None)
         if flavor in ('wk1', 'wk2', 'site-isolation'):
             configuration['flavor'] = flavor
-        # GTK and WPE post-commit bots run on more than one architecture, and pooling their history
-        # can excuse a failure on this architecture with failures seen only on another one.
-        if platform and platform.lower() in ('gtk', 'wpe'):
+        # GTK, WPE and mac bots run on more than one architecture. Pooling their history can excuse a
+        # failure on this architecture with failures seen only on another one, and on mac, where most
+        # runs are arm64, it hides a failure seen only on x86_64 behind a high pooled pass rate.
+        if platform and platform.lower() in ('gtk', 'wpe', 'mac'):
             architecture = self.getProperty('machine_architecture', None) or self.getProperty('architecture', None)
             if architecture and ' ' not in architecture:
                 configuration['architecture'] = architecture
@@ -630,6 +631,16 @@ class ResultsDBReportMixin(abc.ABC):
             yield
         finally:
             self.results_db_flavor_override = previous
+
+    @defer.inlineCallbacks
+    def is_test_pre_existing_failure_in_results_db(self, test, configuration, commit=None, suite=None):
+        data = yield ResultsDatabase.is_test_pre_existing_failure(test, configuration=configuration, commit=commit, suite=suite)
+        if data.get('request_failed') and 'architecture' in configuration and (configuration.get('platform') or '').lower() == 'mac':
+            pooled_configuration = {key: value for key, value in configuration.items() if key != 'architecture'}
+            pooled_data = yield ResultsDatabase.is_test_pre_existing_failure(test, configuration=pooled_configuration, commit=commit, suite=suite)
+            pooled_data['logs'] = f"{data.get('logs', '')}No {configuration['architecture']} results, querying across architectures\n{pooled_data.get('logs', '')}"
+            data = pooled_data
+        return data
 
     def results_db_configuration(self):
         architecture = self.getProperty('machine_architecture', None) or self.getProperty('architecture', None)
@@ -799,7 +810,7 @@ class ResultsDBReportMixin(abc.ABC):
         tests = candidates[:self.MAX_FAILURES_TO_CHECK_RESULTS_DB]
         unexplained = set()
         for test in tests:
-            data = yield ResultsDatabase.is_test_pre_existing_failure(
+            data = yield self.is_test_pre_existing_failure_in_results_db(
                 test, configuration=configuration,
                 commit=identifier if has_commit else None,
             )
@@ -1584,6 +1595,39 @@ class CheckChangeRelevance(AnalyzeChange):
         self.build.results = SKIPPED
         self.build.buildFinished([f"Pull request {self.getProperty('github.number', '')} doesn't have relevant changes"], SKIPPED)
         defer.returnValue(FAILURE)
+
+
+class DetermineChangeRelevance(AnalyzeChange):
+    # Unlike CheckChangeRelevance, this never finishes the build: the merge queue still has to land the change.
+    # It looks at the changed files rather than at how other queues reported, because a pull request labeled
+    # skip-ews is also reported as skipped there, and the merge queue's build and tests are the safety net for it.
+    name = 'determine-change-relevance'
+    description = ['determine-change-relevance running']
+    descriptionDone = ['Determined change relevance']
+    flunkOnFailure = False
+    haltOnFailure = False
+
+    def __init__(self, relevance, **kwargs):
+        self.relevance = relevance
+        super().__init__(**kwargs)
+
+    @defer.inlineCallbacks
+    def run(self):
+        changed_files = self._get_changed_files()
+        if not changed_files or self.relevance.is_relevant(changed_files):
+            # Without a list of files (a force build, or a repository that redacts them) we can't tell, so build.
+            self.setProperty('build_relevant', True)
+            yield self._addToLog('stdio', 'This pull request contains relevant changes.')
+            defer.returnValue(SUCCESS)
+
+        self.setProperty('build_relevant', False)
+        yield self._addToLog('stdio', 'This pull request does not have relevant changes, it will not be built or tested.')
+        defer.returnValue(SKIPPED)
+
+    def getResultSummary(self):
+        if self.results == SKIPPED:
+            return {'step': 'Pull request has no relevant changes'}
+        return super().getResultSummary()
 
 
 class GetTestExpectationsBaseline(shell.ShellCommand, ShellMixin):
@@ -3185,6 +3229,10 @@ class CompileWebKit(shell.Compile, AddToLogMixin, ShellMixin):
         self.error_lines = collections.deque(maxlen=self.MAX_ERROR_LINES)
         super().__init__(timeout=60 * 60, logEnviron=False, **kwargs)
 
+    def doStepIf(self, step):
+        # DetermineChangeRelevance only sets this on the merge queue.
+        return bool(self.getProperty('build_relevant', True))
+
     @defer.inlineCallbacks
     def run(self):
         platform = self.getProperty('platform')
@@ -3781,7 +3829,7 @@ class RunJavaScriptCoreTests(shell.Test, ResultsDBReportMixin, AddToLogMixin, Sh
     @defer.inlineCallbacks
     def _check_for_pre_existing_failures(self, tests, filtered_tests, configuration, identifier, has_commit):
         for test in tests[:self.MAX_FAILURES_TO_CHECK_RESULTS_DB]:
-            data = yield ResultsDatabase.is_test_pre_existing_failure(
+            data = yield self.is_test_pre_existing_failure_in_results_db(
                 test, configuration=configuration,
                 commit=identifier if has_commit else None,
                 suite='javascriptcore-tests'
@@ -4096,7 +4144,10 @@ class RunWebKitTests(shell.Test, ResultsDBReportMixin, AddToLogMixin, ShellMixin
         self.layout_test_driver = None
 
     def doStepIf(self, step):
-        return not (self.getProperty('buildername', '').lower() == 'merge-queue' and self.getProperty('passed_mac_wk2'))
+        if self.getProperty('buildername', '').lower() != 'merge-queue':
+            return True
+        # The merge queue only builds and tests changes that can affect its port, and doesn't repeat what mac-wk2 already passed.
+        return bool(self.getProperty('build_relevant', True)) and not self.getProperty('passed_mac_wk2')
 
     def setLayoutTestCommand(self):
         platform = self.getProperty('platform')
@@ -5839,6 +5890,8 @@ class RunAPITests(shell.Test, ResultsDBReportMixin, AddToLogMixin, ShellMixin):
     test_failures_log_name = 'test-failures'
     suffix = 'api_first_run'
     prefix = 'api_'
+    results_db_flaky_type = 'WithinStepDirtyTree'
+    results_db_stage = 'first-run'
     MAX_FAILURES_TO_CHECK_RESULTS_DB = 60
     command = ['python3', 'Tools/Scripts/run-api-tests', '--timestamps', '--no-build',
                WithProperties('--%(configuration)s'), '--verbose', '--json-output={0}'.format(jsonFileName)]
@@ -5878,7 +5931,7 @@ class RunAPITests(shell.Test, ResultsDBReportMixin, AddToLogMixin, ShellMixin):
             if self._should_apply_failure_limits():
                 if self.EXIT_AFTER_FAILURES is not None:
                     self.command += ['--exit-after-n-failures', f'{self.EXIT_AFTER_FAILURES}']
-                self.command += ['--skip-failing-tests']
+                self.command += ['--skip-failing-tests', '--retry-failures']
 
         additionalArguments = self.getProperty('additionalArguments')
         if additionalArguments:
@@ -6002,6 +6055,7 @@ class RunAPITests(shell.Test, ResultsDBReportMixin, AddToLogMixin, ShellMixin):
         if results.get('results'):
             self.setProperty(f'{self.suffix}_results', results['results'])
         self.setProperty(f'{self.suffix}_failures', sorted(failures))
+        yield self.report_to_results_db(results.get('flaky_results'), flaky_type=self.results_db_flaky_type, stage=self.results_db_stage)
         defer.returnValue(failures)
 
     @defer.inlineCallbacks
@@ -6062,7 +6116,7 @@ class RunAPITests(shell.Test, ResultsDBReportMixin, AddToLogMixin, ShellMixin):
         identifier, has_commit = yield self.resolve_identifier_for_results_db(configuration, bool(failing_tests))
 
         for test in failing_tests[:self.MAX_FAILURES_TO_CHECK_RESULTS_DB]:
-            data = yield ResultsDatabase.is_test_pre_existing_failure(
+            data = yield self.is_test_pre_existing_failure_in_results_db(
                 test, configuration=configuration,
                 commit=identifier if has_commit else None,
                 suite='api-tests',
@@ -6076,6 +6130,7 @@ class RunAPITests(shell.Test, ResultsDBReportMixin, AddToLogMixin, ShellMixin):
 class ReRunAPITests(RunAPITests):
     name = 're-run-api-tests'
     suffix = 'api_second_run'
+    results_db_stage = 'second-run'
 
     @defer.inlineCallbacks
     def parse_and_set_failures(self):
@@ -6195,6 +6250,8 @@ class ReRunAPITests(RunAPITests):
 class RunAPITestsWithoutChange(RunAPITests):
     name = 'run-api-tests-without-change'
     suffix = 'api_clean_tree_run'
+    results_db_flaky_type = 'WithinStepCleanTree'
+    results_db_stage = 'clean-tree'
     EXIT_AFTER_FAILURES = None
 
     def doOnFailure(self):
@@ -7689,7 +7746,13 @@ class CheckStatusOnEWSQueues(buildstep.BuildStep, AddToLogMixin):
             self.setProperty('passed_mac_wk2', None)
         defer.returnValue(SUCCESS)
 
+    def doStepIf(self, step):
+        # Without relevant changes, nothing will be tested, so there is no status to wait for.
+        return bool(self.getProperty('build_relevant', True))
+
     def getResultSummary(self):
+        if self.results == SKIPPED:
+            return {'step': 'Skipped checking change status on other queues'}
         passed_mac_wk2 = self.getProperty('passed_mac_wk2')
         if passed_mac_wk2 is True:
             return {'step': 'mac-wk2 tests already passed'}

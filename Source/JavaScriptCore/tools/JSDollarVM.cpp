@@ -747,8 +747,13 @@ IGNORE_WARNINGS_END
         RELEASE_ASSERT_NOT_REACHED();
     }
 
-    NODELETE static NO_RETURN_DUE_TO_CRASH bool deleteProperty(JSCell*, JSGlobalObject*, PropertyName, DeletePropertySlot&)
+    // Bun: Reflect.deleteProperty() is a native function here, and it hands an index over by name (ReflectObject.cpp).
+    // Upstream's is `delete target[key]`, which brings a number by index and does not come here with one.
+    static bool deleteProperty(JSCell* cell, JSGlobalObject* globalObject, PropertyName propertyName, DeletePropertySlot&)
     {
+        DollarVMAssertScope assertScope;
+        if (std::optional<uint32_t> index = parseIndex(propertyName))
+            return cell->methodTable()->deletePropertyByIndex(cell, globalObject, index.value());
         RELEASE_ASSERT_NOT_REACHED();
     }
 
@@ -4815,8 +4820,6 @@ JSC_DEFINE_HOST_FUNCTION(functionHelperThreadPoolStatistics, (JSGlobalObject* gl
 {
     DollarVMAssertScope assertScope;
     VM& vm = globalObject->vm();
-    if (!Options::useSharedHelperThreadPool())
-        return JSValue::encode(jsUndefined());
 
     auto statistics = HelperThreadPool::singleton().statistics();
     auto put = [&](JSObject* object, ASCIILiteral name, double value) {
@@ -4830,6 +4833,9 @@ JSC_DEFINE_HOST_FUNCTION(functionHelperThreadPoolStatistics, (JSGlobalObject* gl
     put(result, "running"_s, statistics.running);
     put(result, "blocked"_s, statistics.blocked);
     put(result, "blockingEvents"_s, statistics.blockingEvents);
+    put(result, "enteredVMs"_s, statistics.enteredVMs);
+    // Bun: whether this build keeps that count at all, for the test of it.
+    result->putDirect(vm, Identifier::fromString(vm, "countsEnteredVMs"_s), jsBoolean(HelperThreadPool::countsEnteredVMs));
     for (unsigned i = 0; i < numberOfHelperThreadClasses; ++i) {
         auto& classStatistics = statistics.classes[i];
         JSObject* classResult = constructEmptyObject(globalObject);
