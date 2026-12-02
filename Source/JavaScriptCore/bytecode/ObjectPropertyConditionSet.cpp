@@ -361,6 +361,9 @@ ObjectPropertyConditionSet generateConditions(JSGlobalObject* globalObject, Stru
 ObjectPropertyConditionSet generateConditionsForPropertyMiss(
     VM& vm, JSCell* owner, JSGlobalObject* globalObject, Structure* headStructure, UniquedStringImpl* uid)
 {
+    if (isValidOffset(headStructure->getConcurrently(uid)))
+        return ObjectPropertyConditionSet::invalid();
+
     return generateConditions(
         globalObject, headStructure, nullptr, uid,
         [&](auto& conditions, JSObject* object, Structure* structure) -> bool {
@@ -406,6 +409,9 @@ ObjectPropertyConditionSet generateConditionsForPrototypePropertyHit(
     VM& vm, JSCell* owner, JSGlobalObject* globalObject, Structure* headStructure, JSObject* prototype,
     UniquedStringImpl* uid)
 {
+    if (isValidOffset(headStructure->getConcurrently(uid)))
+        return ObjectPropertyConditionSet::invalid();
+
     return generateConditions(
         globalObject, headStructure, prototype, uid,
         [&](auto& conditions, JSObject* object, Structure* structure) -> bool {
@@ -424,6 +430,9 @@ ObjectPropertyConditionSet generateConditionsForPrototypePropertyHitCustom(
     VM& vm, JSCell* owner, JSGlobalObject* globalObject, Structure* headStructure, JSObject* prototype,
     UniquedStringImpl* uid, unsigned attributes)
 {
+    if (isValidOffset(headStructure->getConcurrently(uid)))
+        return ObjectPropertyConditionSet::invalid();
+
     return generateConditions(
         globalObject, headStructure, prototype, uid,
         [&](auto& conditions, JSObject* object, Structure* structure) -> bool {
