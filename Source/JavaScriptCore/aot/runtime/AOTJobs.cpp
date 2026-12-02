@@ -909,7 +909,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTResolvePromiseOrReturnResult, EncodedJSValu
             resolveWithReturned(*instance, vm, resolved, resolution);
         OPERATION_RETURN(scope, JSValue::encode(promise));
     }
-    bool isNotThenable = !resolution.isObject() || isDefinitelyNonThenable(asObject(resolution), globalObject);
+    bool isNotThenable = !resolution.isObject() || (resolution.asCell()->type() != JSPromiseType && isDefinitelyNonThenable(asObject(resolution), globalObject));
     SavedFrame* saved = SavedFrame::forFrame(*instance, frame);
     if (isNotThenable) {
         if (saved)
