@@ -38,6 +38,7 @@
 #include "B3UpsilonValue.h"
 #include "B3UseCounts.h"
 #include "B3ValueInlines.h"
+#include <wtf/Borrow.h>
 #include <wtf/HashSet.h>
 #include <wtf/IndexSet.h>
 #include <wtf/ListDump.h>
@@ -339,7 +340,7 @@ private:
                 ", branch = ", pointerDump(branch),
                 ", extra = ", pointerDump(extra),
                 ", source = ", pointerDump(source),
-                ", cases = ", listDump(cases),
+                ", cases = ", listDump(borrow(cases)),
                 ", fallThrough = ", fallThrough, "}");
         }
 

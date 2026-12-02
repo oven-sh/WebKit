@@ -33,8 +33,10 @@
 #include "config.h"
 #include <wtf/JSONValues.h>
 
+#include <algorithm>
 #include <functional>
 #include <wtf/ASCIICType.h>
+#include <wtf/Borrow.h>
 #include <wtf/CommaPrinter.h>
 #include <wtf/MathExtras.h>
 #include <wtf/ZippedRange.h>
@@ -567,11 +569,11 @@ std::optional<Ref<Value>> Value::optionalParseJSON(StringView json)
     return std::nullopt;
 }
 
-String Value::toJSONString() const
+String Value::toJSONString(KeyOrder order) const
 {
     StringBuilder result;
     result.reserveCapacity(512);
-    writeJSON(result);
+    writeJSON(result, order);
     return result.toString();
 }
 
@@ -600,7 +602,7 @@ std::optional<int> Value::asInteger() const
     return std::nullopt;
 }
 
-const String& Value::asString() const
+const String& Value::asString() const LIFETIME_BOUND
 {
     if (auto* string = std::get_if<String>(&m_value))
         return *string;
@@ -629,12 +631,10 @@ void Value::dump(PrintStream& out) const
         SUPPRESS_UNCOUNTED_LAMBDA_CAPTURE auto& object = *static_cast<const ObjectBase*>(this);
         CommaPrinter comma(","_s);
         out.print("{"_s);
-        for (const auto& key : object.m_order) {
-            auto findResult = object.m_map.find(key);
-            ASSERT(findResult != object.m_map.end());
+        for (const auto& entry : object.m_map) {
             StringBuilder builder;
-            builder.appendQuotedJSONString(findResult->key);
-            out.print(comma, builder.toString(), ":"_s, findResult->value.get());
+            builder.appendQuotedJSONString(entry.key);
+            out.print(comma, builder.toString(), ":"_s, entry.value.get());
         }
         out.print("}"_s);
     }, [&](ArrayTypeTag) {
@@ -648,15 +648,16 @@ void Value::dump(PrintStream& out) const
     }), m_value);
 }
 
-void Value::writeJSON(StringBuilder& output) const
+void Value::writeJSON(StringBuilder& output, KeyOrder order) const
 {
     visitDerived([&](auto& derived) {
-        derived.writeJSONImpl(output);
+        derived.writeJSONImpl(output, order);
     });
 }
 
-void Value::writeJSONImpl(StringBuilder& output) const
+void Value::writeJSONImpl(StringBuilder& output, KeyOrder order) const
 {
+    UNUSED_PARAM(order);
     WTF::visit(WTF::makeVisitor([&](std::monostate) {
         output.append("null"_s);
     }, [&](bool boolean) {
@@ -764,21 +765,32 @@ RefPtr<Value> ObjectBase::getValue(const String& name) const
 void ObjectBase::remove(const String& name)
 {
     m_map.remove(name);
-    m_order.removeFirst(name);
 }
 
-void ObjectBase::writeJSONImpl(StringBuilder& output) const
+void ObjectBase::writeJSONImpl(StringBuilder& output, KeyOrder order) const
 {
     output.append('{');
-    for (size_t i = 0; i < m_order.size(); ++i) {
-        auto findResult = m_map.find(m_order[i]);
-        ASSERT(findResult != m_map.end());
-        if (i)
-            output.append(',');
-        output.appendQuotedJSONString(findResult->key);
-        output.append(':');
-        Ref { findResult->value }->writeJSON(output);
-    }
+
+    auto writeEntries = [&](const auto& entries) {
+        bool isFirst = true;
+        for (const auto& entry : entries) {
+            if (isFirst)
+                isFirst = false;
+            else
+                output.append(',');
+            output.appendQuotedJSONString(entry.key);
+            output.append(':');
+            Ref { entry.value }->writeJSON(output, order);
+        }
+    };
+
+    if (order == KeyOrder::Sorted) [[unlikely]] {
+        auto entries = copyToVector(m_map);
+        std::ranges::sort(entries, WTF::codePointCompareLessThan, &DataStorage::KeyValuePairType::key);
+        writeEntries(WTF::borrow(entries));
+    } else
+        writeEntries(m_map);
+
     output.append('}');
 }
 
@@ -789,7 +801,7 @@ ObjectBase::ObjectBase()
 
 ArrayBase::~ArrayBase() = default;
 
-void ArrayBase::writeJSONImpl(StringBuilder& output) const
+void ArrayBase::writeJSONImpl(StringBuilder& output, KeyOrder order) const
 {
     output.append('[');
     bool isFirst = true;
@@ -798,7 +810,7 @@ void ArrayBase::writeJSONImpl(StringBuilder& output) const
             isFirst = false;
         else
             output.append(',');
-        value->writeJSON(output);
+        value->writeJSON(output, order);
     }
     output.append(']');
 }

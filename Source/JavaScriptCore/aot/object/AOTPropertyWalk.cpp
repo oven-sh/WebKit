@@ -788,7 +788,7 @@ bool tryListCallingGetters(JSGlobalObject* globalObject, JSObject* object, Marke
             RETURN_IF_EXCEPTION(scope, true);
         }
         if (keys)
-            keys->appendWithCrashOnOverflow(jsOwnedString(vm, String(property.name)));
+            keys->appendWithCrashOnOverflow(jsOwnedStringKeepingImpl(vm, String(property.name)));
         values.appendWithCrashOnOverflow(value);
     }
     return true;

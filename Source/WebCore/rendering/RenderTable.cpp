@@ -28,10 +28,7 @@
 #include "RenderTable.h"
 
 #include "AutoTableLayout.h"
-#include "BackgroundPainter.h"
-#include "BorderPainter.h"
-#include "BorderShape.h"
-#include "BoxDecorationPainter.h"
+#include "BorderShapePainter.h"
 #include "CollapsedBorderValue.h"
 #include "Document.h"
 #include "FixedTableLayout.h"
@@ -41,8 +38,6 @@
 #include "InlineIteratorInlineBox.h"
 #include "LayoutRepainter.h"
 #include "LocalFrameView.h"
-#include "MaskPainter.h"
-#include "PaintInfoInlines.h"
 #include "RenderBlockFlow.h"
 #include "RenderBlockInlines.h"
 #include "RenderBoxInlines.h"
@@ -67,6 +62,8 @@
 #include "StylePrimitiveNumericTypes+Evaluation.h"
 #include "StylePrimitiveNumericTypes+EvaluationMinimum.h"
 #include "StyleSizing.h"
+#include "TableHitTester.h"
+#include "TablePainter.h"
 #include <wtf/SetForScope.h>
 #include <wtf/StackStats.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -848,118 +845,9 @@ void RenderTable::addOverflowFromInFlowChildren(OptionSet<ComputeOverflowOptions
         addOverflowFromContainedBox(*section);
 }
 
-void RenderTable::paint(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
-{
-    auto isSkippedContent = [&] {
-        if (style().usedContentVisibility() == ContentVisibility::Visible)
-            return false;
-        // FIXME: Tables can never be skipped content roots. If a table is _inside_ a skipped subtree, we should have bailed out at the skipped root ancestor.
-        if (CheckedPtr containingBlock = this->containingBlock(); containingBlock && containingBlock->isAnonymousBlock() && !containingBlock->style().isSkippedRootOrSkippedContent())
-            return true;
-        return false;
-    };
-    if (isSkippedContent())
-        return;
-
-    LayoutPoint adjustedPaintOffset = paintOffset + location();
-
-    PaintPhase paintPhase = paintInfo.phase;
-
-    if (!isDocumentElementRenderer()) {
-        LayoutRect overflowBox = visualOverflowRect();
-        blockStartRelativeToPhysical(overflowBox);
-        overflowBox.moveBy(adjustedPaintOffset);
-        if (!overflowBox.intersects(paintInfo.rect))
-            return;
-    }
-
-    bool pushedClip = pushContentsClip(paintInfo, adjustedPaintOffset);
-    paintObject(paintInfo, adjustedPaintOffset);
-    if (pushedClip)
-        popContentsClip(paintInfo, paintPhase, adjustedPaintOffset);
-}
-
 void RenderTable::paintObject(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
 {
-    PaintPhase paintPhase = paintInfo.phase;
-    if ((paintPhase == PaintPhase::BlockBackground || paintPhase == PaintPhase::ChildBlockBackground) && hasVisibleBoxDecorations() && usedStyle().visibility() == UsedVisibility::Visible)
-        Paint::BoxDecorationPainter { *this, paintInfo, paintOffset }.paintBoxDecorations();
-
-    if (paintPhase == PaintPhase::Mask) {
-        Paint::MaskPainter { *this, paintInfo, paintOffset }.paintMask();
-        return;
-    }
-
-    if (paintPhase == PaintPhase::Accessibility)
-        protect(paintInfo.accessibilityRegionContext())->takeBounds(*this, paintOffset);
-
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
-    if (paintPhase == PaintPhase::AXCustomColorCollectBackgrounds) {
-        LayoutRect rect(paintOffset, borderBoxSize());
-        adjustBorderBoxRectForPainting(rect);
-        paintInfo.axCustomColorBackdropContext()->recordBackdrop(*this, FloatRect { rect }, paintInfo.paintBehavior);
-    }
-#endif
-
-    // We're done. We don't bother painting any children.
-    if (paintPhase == PaintPhase::BlockBackground)
-        return;
-    
-    // We don't paint our own background, but we do let the kids paint their backgrounds.
-    if (paintPhase == PaintPhase::ChildBlockBackgrounds)
-        paintPhase = PaintPhase::ChildBlockBackground;
-
-    PaintInfo info(paintInfo);
-    info.phase = paintPhase;
-    info.updateSubtreePaintRootForChildren(this);
-
-    for (CheckedRef box : childrenOfType<RenderBox>(*this)) {
-        if (!box->hasSelfPaintingLayer() && (box->isRenderTableSection() || box->isRenderTableCaption())) {
-            LayoutPoint childPoint = blockStartRelativeToPhysicalForChild(box, paintOffset);
-            box->paint(info, childPoint);
-        }
-    }
-    
-    if (collapseBorders() && paintPhase == PaintPhase::ChildBlockBackground && usedStyle().visibility() == UsedVisibility::Visible) {
-        paintCollapsedBorderPasses(info, [&](PaintInfo& borderPaintInfo) {
-            for (CheckedPtr section = bottomSection(); section; section = sectionAbove(section)) {
-                LayoutPoint childPoint = blockStartRelativeToPhysicalForChild(*section, paintOffset);
-                section->paint(borderPaintInfo, childPoint);
-            }
-        });
-    }
-
-    // Paint outline.
-    if ((paintPhase == PaintPhase::Outline || paintPhase == PaintPhase::SelfOutline) && hasOutline() && usedStyle().visibility() == UsedVisibility::Visible)
-        paintOutline(paintInfo, LayoutRect(paintOffset, borderBoxSize()));
-}
-
-template<typename Function>
-void RenderTable::paintCollapsedBorderPasses(const PaintInfo& paintInfo, NOESCAPE const Function& paintPass)
-{
-    ASSERT(collapseBorders());
-    recalcCollapsedBorders();
-
-    PaintInfo borderPaintInfo(paintInfo);
-    borderPaintInfo.phase = PaintPhase::CollapsedTableBorders;
-
-    for (auto& border : m_collapsedBorders) {
-        m_currentBorder = &border;
-        paintPass(borderPaintInfo);
-    }
-    m_currentBorder = nullptr;
-}
-
-void RenderTable::paintCollapsedBordersForRow(PaintInfo& paintInfo, RenderTableRow& row, const LayoutPoint& paintOffset)
-{
-    paintCollapsedBorderPasses(paintInfo, [&](PaintInfo& borderPaintInfo) {
-        for (CheckedPtr cell = row.firstCell(); cell; cell = cell->nextCell()) {
-            if (!cell->hasSelfPaintingLayer()) {
-                auto cellPoint = row.blockStartRelativeToPhysicalForChild(*cell, paintOffset);
-                cell->paintCollapsedBorders(borderPaintInfo, cellPoint);
-            }
-        }
-    });
+    Paint::TablePainter::paintObject(*this, paintInfo, paintOffset);
 }
 
 void RenderTable::adjustBorderBoxRectForPainting(LayoutRect& rect)
@@ -1348,7 +1236,7 @@ LayoutUnit RenderTable::borderStart() const
     const BorderValue& tableStartBorder = style().borderStart();
     if (tableStartBorder.hasHiddenStyle())
         return 0;
-    auto deviceScaleFactor = style().deviceScaleFactor();
+    auto deviceScaleFactor = document().deviceScaleFactor();
     if (tableStartBorder.hasVisibleStyle())
         borderWidth = Style::evaluate<float>(tableStartBorder.width, style().usedZoomForLength(), deviceScaleFactor);
 
@@ -1404,7 +1292,7 @@ LayoutUnit RenderTable::borderEnd() const
     const BorderValue& tableEndBorder = style().borderEnd();
     if (tableEndBorder.hasHiddenStyle())
         return 0;
-    auto deviceScaleFactor = style().deviceScaleFactor();
+    auto deviceScaleFactor = document().deviceScaleFactor();
     if (tableEndBorder.hasVisibleStyle())
         borderWidth = Style::evaluate<float>(tableEndBorder.width, style().usedZoomForLength(), deviceScaleFactor);
 
@@ -1485,7 +1373,7 @@ LayoutUnit RenderTable::outerBorderBefore() const
     if (tb.hasHiddenStyle())
         return 0;
     if (tb.hasVisibleStyle()) {
-        auto deviceScaleFactor = style().deviceScaleFactor();
+        auto deviceScaleFactor = document().deviceScaleFactor();
         LayoutUnit collapsedBorderWidth = std::max(borderWidth, LayoutUnit(Style::evaluate<float>(tb.width, style().usedZoomForLength(), deviceScaleFactor) / 2));
         borderWidth = floorToDevicePixel(collapsedBorderWidth, deviceScaleFactor);
     }
@@ -1508,7 +1396,7 @@ LayoutUnit RenderTable::outerBorderAfter() const
     if (tb.hasHiddenStyle())
         return 0;
     if (tb.hasVisibleStyle()) {
-        auto deviceScaleFactor = style().deviceScaleFactor();
+        auto deviceScaleFactor = document().deviceScaleFactor();
         LayoutUnit collapsedBorderWidth = std::max(borderWidth, LayoutUnit((Style::evaluate<float>(tb.width, style().usedZoomForLength(), deviceScaleFactor) + (1 / deviceScaleFactor)) / 2));
         borderWidth = floorToDevicePixel(collapsedBorderWidth, deviceScaleFactor);
     }
@@ -1524,7 +1412,7 @@ LayoutUnit RenderTable::outerBorderStart() const
     if (tb.hasHiddenStyle())
         return 0;
     if (tb.hasVisibleStyle()) {
-        auto deviceScaleFactor = style().deviceScaleFactor();
+        auto deviceScaleFactor = document().deviceScaleFactor();
         return CollapsedBorderValue::adjustedCollapsedBorderWidth(Style::evaluate<float>(tb.width, style().usedZoomForLength(), deviceScaleFactor), deviceScaleFactor, writingMode().isInlineFlipped());
     }
 
@@ -1553,7 +1441,7 @@ LayoutUnit RenderTable::outerBorderEnd() const
     if (tb.hasHiddenStyle())
         return 0;
     if (tb.hasVisibleStyle()) {
-        auto deviceScaleFactor = style().deviceScaleFactor();
+        auto deviceScaleFactor = document().deviceScaleFactor();
         return CollapsedBorderValue::adjustedCollapsedBorderWidth(Style::evaluate<float>(tb.width, style().usedZoomForLength(), deviceScaleFactor), deviceScaleFactor, !writingMode().isInlineFlipped());
     }
 
@@ -1761,35 +1649,6 @@ LayoutRect RenderTable::overflowClipRect(const LayoutPoint& location, OverlayScr
     }
 
     return rect;
-}
-
-bool RenderTable::nodeAtPoint(const HitTestRequest& request, HitTestResult& result, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction action)
-{
-    LayoutPoint adjustedLocation = accumulatedOffset + location();
-
-    // Check kids first.
-    if (!hasNonVisibleOverflow() || locationInContainer.intersects(overflowClipRect(adjustedLocation))) {
-        for (CheckedPtr child = lastChild(); child; child = child->previousSibling()) {
-            CheckedPtr box = dynamicDowncast<RenderBox>(*child);
-            if (box && !box->hasSelfPaintingLayer() && (box->isRenderTableSection() || box->isRenderTableCaption())) {
-                LayoutPoint childPoint = blockStartRelativeToPhysicalForChild(*box, adjustedLocation);
-                if (box->nodeAtPoint(request, result, locationInContainer, childPoint, action)) {
-                    updateHitTestResult(result, toLayoutPoint(locationInContainer.point() - childPoint));
-                    return true;
-                }
-            }
-        }
-    }
-
-    // Check our bounds next.
-    LayoutRect boundsRect(adjustedLocation, borderBoxSize());
-    if (visibleToHitTesting(request) && (action == HitTestAction::BlockBackground || action == HitTestAction::ChildBlockBackground) && locationInContainer.intersects(boundsRect)) {
-        updateHitTestResult(result, physicalToBlockStartRelative(locationInContainer.point() - toLayoutSize(adjustedLocation)));
-        if (result.addNodeToListBasedTestResult(protect(nodeForHitTest()).get(), request, locationInContainer, boundsRect) == HitTestProgress::Stop)
-            return true;
-    }
-
-    return false;
 }
 
 void RenderTable::markForPaginationRelayoutIfNeeded()

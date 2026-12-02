@@ -1056,7 +1056,7 @@ class TimelineFromEndpoint {
                 if (!params.branch)
                     delete params.branch;
                 const query = paramsToQuery(params);
-                return `<a href="/commit/info?${query}" target="_blank">${commit.label()}</a>`;
+                return `<a href="/commit/info?${query}" target="_blank">${escapeHTML(commit.label())}</a>`;
             }).join(', ');
         }
 
@@ -1111,7 +1111,7 @@ class TimelineFromEndpoint {
                 const setToolTip = () => ToolTip.set(
                     `<div class="content" ref="${content}">
                         ${data.start_time ? `${testRunLink(self.suite, run)}<br>` : ''}
-                        ${data.start_time && ArchiveRouter.hasArchive(self.suite, data.actual) ? `<a href="/archive/${ArchiveRouter.pathFor(self.suite, data.actual, self.test)}?${paramsToQuery(buildParams)}" target="_blank">${ArchiveRouter.labelFor(self.suite, data.actual)}</a><br>` : ''}
+                        ${data.start_time && ArchiveRouter.hasArchive(self.suite, data.actual) ? `<a href="/archive/${escapeHTML(ArchiveRouter.pathFor(self.suite, data.actual, self.test))}?${paramsToQuery(buildParams)}" target="_blank">${ArchiveRouter.labelFor(self.suite, data.actual)}</a><br>` : ''}
                         Commits: ${commitLinksFor(data.uuid)}
                         <br>
                         ${partialConfiguration}
@@ -1222,7 +1222,7 @@ class TimelineFromEndpoint {
                         const seriesResults = resultsByKey[sdkConfig.toKey()];
                         const uuidsInThisSDKRow = new Set(seriesResults.map(r => r.uuid));
                         timelinesBySDK.push(
-                            Timeline.SeriesWithHeaderComponent(`${Configuration.integerToVersion(sdkConfig.version)} (${sdkConfig.sdk})`,
+                            Timeline.SeriesWithHeaderComponent(`${Configuration.integerToVersion(sdkConfig.version)} (${escapeHTML(sdkConfig.sdk)})`,
                                 Timeline.CanvasSeriesComponent(seriesResults, this.scale, {
                                     getScaleFunc: options.getScaleFunc,
                                     compareFunc: options.compareFunc,

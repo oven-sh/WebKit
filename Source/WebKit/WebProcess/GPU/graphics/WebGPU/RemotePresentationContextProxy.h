@@ -52,8 +52,8 @@ public:
 
     virtual ~RemotePresentationContextProxy();
 
-    RemoteGPUProxy& parent() const { return m_parent; }
-    RemoteGPUProxy& root() { return m_parent->root(); }
+    RemoteGPUProxy& parent() const LIFETIME_BOUND { return m_parent; }
+    RemoteGPUProxy& root() LIFETIME_BOUND { return m_parent->root(); }
     WebGPUPresentationContextIdentifier backing() const { return m_backing; }
 
     void configure(const ::WebGPU::CanvasConfiguration&) final;
@@ -64,7 +64,7 @@ public:
     Seconds lastFrameGPUCost() const final;
     Seconds lastFramePresentStall() const final;
 #if PLATFORM(COCOA)
-    RetainPtr<CGImageRef> getTextureAsNativeImage(uint32_t, bool& isIOSurfaceSupportedFormat) final;
+    bool copyRenderBuffer(uint32_t, IOSurfaceRef, ::WebGPU::RenderBufferCopyColorSpace) final;
 #endif
     void setLabel(String&&) final { }
     bool isValid() const final;

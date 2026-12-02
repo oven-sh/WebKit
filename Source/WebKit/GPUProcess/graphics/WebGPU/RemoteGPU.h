@@ -63,7 +63,6 @@ namespace WebCore {
 class IOSurface;
 class ImageBuffer;
 class MediaPlayer;
-class NativeImage;
 class ProcessIdentity;
 class VideoFrame;
 }
@@ -80,6 +79,7 @@ namespace WebKit {
 
 class GPUConnectionToWebProcess;
 class RemoteRenderingBackend;
+class RemoteSharedResourceCache;
 
 namespace WebGPU {
 class ObjectHeap;
@@ -102,7 +102,7 @@ public:
 
     void stopListeningForIPC();
 
-    void paintNativeImageToImageBuffer(WebCore::NativeImage&, WebCore::RenderingResourceIdentifier);
+    Ref<RemoteSharedResourceCache> sharedResourceCache();
     RefPtr<WebCore::ImageBuffer> imageBuffer(WebCore::RenderingResourceIdentifier);
     // The root, which has the commands that take WebCore sources.
     RefPtr<WebCore::WebGPUIntegration> backing();
@@ -118,7 +118,7 @@ public:
 #endif
 
     static Vector<UniqueRef<WebCore::IOSurface>> createRenderBuffers(unsigned width, unsigned height, const WebCore::ProcessIdentity&, bool standardDynamicRange = false);
-    IPC::StreamConnectionWorkQueue& workQueue() const { return m_workQueue; }
+    IPC::StreamConnectionWorkQueue& workQueue() const LIFETIME_BOUND { return m_workQueue; }
     // The destination of the messages to RemoteGPUProxy in the Web process.
     RemoteGPUIdentifier identifier() const { return m_identifier; }
 

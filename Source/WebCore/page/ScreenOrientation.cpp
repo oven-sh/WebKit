@@ -141,21 +141,18 @@ void ScreenOrientation::lock(LockType lockType, Ref<DeferredPromise>&& promise)
             previousPromise->reject(Exception { ExceptionCode::AbortError, "A new lock request was started"_s });
         });
     }
-    manager->setLockPromise(*this, WTF::move(promise));
-    manager->lock(lockType, [pendingActivity = makePendingActivity(*this)](std::optional<Exception>&& exception) mutable {
-        queueTaskKeepingObjectAlive(pendingActivity->object(), TaskSource::DOMManipulation, [exception = WTF::move(exception)](auto& orientation) mutable {
+    manager->setLockPromise(*this, promise.copyRef());
+    manager->lock(lockType, [pendingActivity = makePendingActivity(*this), lockPromise = WTF::move(promise)](std::optional<Exception>&& exception) mutable {
+        queueTaskKeepingObjectAlive(pendingActivity->object(), TaskSource::DOMManipulation, [lockPromise = WTF::move(lockPromise), exception = WTF::move(exception)](auto& orientation) mutable {
             RefPtr manager = orientation.manager();
-            if (!manager)
+            if (!manager || manager->lockPromise() != lockPromise.ptr())
                 return;
 
-            auto promise = manager->takeLockPromise();
-            if (!promise)
-                return;
-
+            manager->takeLockPromise();
             if (exception)
-                promise->reject(WTF::move(*exception));
+                lockPromise->reject(WTF::move(*exception));
             else
-                promise->resolve();
+                lockPromise->resolve();
         });
     });
 }
@@ -239,6 +236,11 @@ bool ScreenOrientation::shouldListenForChangeNotification() const
     if (!document || !document->frame())
         return false;
     return document->visibilityState() == VisibilityState::Visible;
+}
+
+Document* ScreenOrientation::observedDocument() const
+{
+    return document();
 }
 
 void ScreenOrientation::screenOrientationDidChange(ScreenOrientationType)

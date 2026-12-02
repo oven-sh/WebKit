@@ -84,8 +84,7 @@ public:
     void pendingTilesDidChange();
     void preRenderedTilesDidChange();
 
-    void setSize(const WebCore::IntSize&, float);
-    void requestCompositionForRenderingUpdate(Function<void()>&&);
+    void requestCompositionForRenderingUpdate(uint64_t, Function<void()>&&);
     void requestComposition(WebCore::CompositionReason);
     RunLoop* runLoop();
 
@@ -97,12 +96,12 @@ public:
 
     std::optional<float> fps() const { return m_fpsCounter.fps.load(); };
 
-#if ENABLE(DAMAGE_TRACKING)
     enum class DamagePropagationFlags : uint8_t {
         Unified = 1 << 0,
         UseForCompositing = 1 << 1
     };
     void setDamagePropagationSettings(std::optional<OptionSet<DamagePropagationFlags>>, unsigned rectangleThreshold);
+#if ENABLE(DAMAGE_TESTING)
     void enableFrameDamageNotificationForTesting();
 #endif
 
@@ -121,27 +120,21 @@ private:
     bool isOnlyRenderingUpdatePendingAndWaitingForTiles() const;
 
     void scheduleUpdateLocked();
-    void flushCompositingState(const OptionSet<WebCore::CompositionReason>&);
     void renderLayerTree();
-    TargetContents paintToCurrentGLContext(const WebCore::TransformationMatrix&, const WebCore::IntSize&, const OptionSet<WebCore::CompositionReason>&);
+    TargetContents paintToCurrentGLContext(const OptionSet<WebCore::CompositionReason>&);
     void frameComplete();
 
     void didCompositeRunLoopObserverFired();
-
-    void updateSceneAttributes(const WebCore::IntSize&, float deviceScaleFactor);
 
     void initializeFPSCounter();
     void updateFPSCounter();
     void updateFPSCounterGeometry();
     WebCore::FloatRect fpsCounterRect() const;
     void drawFPSCounter(SkCanvas&);
-#if ENABLE(DAMAGE_TRACKING)
     bool drawsOverlay() const;
-
     WebCore::IntRect takeFPSCounterDamage();
     void recordFrameDamage(WebCore::Damage&&);
     bool damageUsedForCompositing() const;
-#endif
 
     const Ref<WorkQueue> m_workQueue;
     CheckedPtr<LayerTreeHost> m_layerTreeHost;
@@ -151,6 +144,8 @@ private:
 
     int m_maxTextureSize { 0 };
     std::atomic<unsigned> m_suspendedCount { 0 };
+    WebCore::IntSize m_viewportSize;
+    float m_deviceScaleFactor { 1 };
 
     enum class State {
         Idle,
@@ -167,14 +162,9 @@ private:
         bool isRenderTimerActive WTF_GUARDED_BY_LOCK(lock) { false };
         bool isWaitingForTiles WTF_GUARDED_BY_LOCK(lock) { false };
         OptionSet<WebCore::CompositionReason> reasons WTF_GUARDED_BY_LOCK(lock);
+        std::optional<uint64_t> renderingUpdateID WTF_GUARDED_BY_LOCK(lock);
         Function<void()> didCompositeRenderingUpdateFunction WTF_GUARDED_BY_LOCK(lock);
     } m_state;
-
-    struct {
-        Lock lock;
-        WebCore::IntSize viewportSize;
-        float deviceScaleFactor { 1 };
-    } m_attributes;
 
     RunLoop::Timer m_renderTimer;
 
@@ -196,13 +186,13 @@ private:
         WebCore::IntRect lastDrawnRect;
     } m_fpsCounter;
 
-#if ENABLE(DAMAGE_TRACKING)
     struct {
         std::optional<OptionSet<DamagePropagationFlags>> flags;
         bool showAccumulatedDamageOverlay { false };
+#if ENABLE(DAMAGE_TESTING)
         std::atomic<bool> shouldNotifyFrameDamageForTesting { false };
-    } m_damage;
 #endif
+    } m_damage;
 
     const std::unique_ptr<WebCore::RunLoopObserver> m_didCompositeRunLoopObserver;
 };

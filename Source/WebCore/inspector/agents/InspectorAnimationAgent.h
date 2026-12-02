@@ -75,6 +75,8 @@ public:
 
     // InspectorInstrumentation
     void willApplyKeyframeEffect(const Styleable&, KeyframeEffect&, const ComputedEffectTiming&);
+    void didChangeStyleOriginatedAnimationPhase(StyleOriginatedAnimation&, AnimationEffectPhase previousPhase, AnimationEffectPhase);
+    void willDestroyStyleOriginatedAnimation(StyleOriginatedAnimation&);
     void didChangeWebAnimationName(WebAnimation&);
     void didSetWebAnimationEffect(WebAnimation&);
     void didChangeWebAnimationEffectTiming(WebAnimation&);
@@ -92,7 +94,7 @@ protected:
 
 private:
     NODELETE String findAnimationId(WebAnimation&);
-    WebAnimation* assertAnimation(Inspector::Protocol::ErrorString&, const String& animationId);
+    RefPtr<WebAnimation> assertAnimation(Inspector::Protocol::ErrorString&, const String& animationId);
     void bindAnimation(WebAnimation&, RefPtr<Inspector::Protocol::Console::StackTrace> backtrace);
     void animationBindingTimerFired();
     void unbindAnimation(const String& animationId);
@@ -100,6 +102,7 @@ private:
     void reset();
 
     void stopTrackingStyleOriginatedAnimation(StyleOriginatedAnimation&);
+    void setTrackingUpdateDetails(Inspector::Protocol::Animation::TrackingUpdate&, const Styleable&, StyleOriginatedAnimation&);
 
     const UniqueRef<Inspector::AnimationFrontendDispatcher> m_frontendDispatcher;
     const Ref<Inspector::AnimationBackendDispatcher> m_backendDispatcher;

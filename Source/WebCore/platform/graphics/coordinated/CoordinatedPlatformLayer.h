@@ -116,13 +116,11 @@ public:
 #else
     SkiaCompositingLayer& ensureTarget();
     sk_sp<GrContextThreadSafeProxy> threadSafeGrContext() const { return m_threadSafeGrContext; }
-#endif
-    void invalidateTarget();
 
-#if ENABLE(DAMAGE_TRACKING)
     void setDamagePropagationEnabled(bool enabled) { m_damagePropagationEnabled = enabled; }
     void setDamageInGlobalCoordinateSpace(std::shared_ptr<Damage> damage) { m_damageInGlobalCoordinateSpace = WTF::move(damage); }
 #endif
+    void invalidateTarget();
 
     void setPosition(const FloatPoint&) WTF_REQUIRES_LOCK(m_lock);
     void setPositionForScrolling(const FloatPoint&);
@@ -147,7 +145,7 @@ public:
 #if USE(TEXTURE_MAPPER)
     void setTransformedVisibleRect(IntRect&&);
 #else
-    void setTransformedVisibleAndCoverageRects(const IntRect&, const IntRect&);
+    void setTransformedVisibleAndCoverageRects(const IntRect&, const IntRect&, const IntSize&);
 #endif
 
 #if ENABLE(SCROLLING_THREAD)
@@ -186,6 +184,13 @@ public:
     void setVideoContentsBuffer(std::unique_ptr<CoordinatedPlatformLayerBuffer>&&, RequireComposition);
     void clearVideoContentsBuffer();
     void discardVideoContentsBuffer();
+#if !USE(TEXTURE_MAPPER)
+    // This can be used from any thread.
+    void setOffscreenCanvasContentsBuffer(std::unique_ptr<CoordinatedPlatformLayerBuffer>&&);
+    void discardOffscreenCanvasContentsBuffer();
+    // This must be used on the main thread, in the layer flush that brings the geometry for the last frame.
+    void commitOffscreenCanvasFrameSize();
+#endif
 #if ENABLE(VIDEO) && USE(GSTREAMER_GL)
     void replaceCurrentContentsBufferWithCopy();
 #endif
@@ -270,11 +275,6 @@ private:
     bool needsBackingStore() const;
     void purgeBackingStores();
 
-#if ENABLE(DAMAGE_TRACKING)
-    void addDamage(Damage&&) WTF_REQUIRES_CAPABILITY(mainThread);
-#endif
-    void damageWholeLayer() REQUIRE_LOCK_OR_MAIN_THREAD;
-
 #if USE(TEXTURE_MAPPER)
     void flushCompositingStateOnTarget(const OptionSet<CompositionReason>&, TextureMapperLayer&);
 #else
@@ -283,6 +283,10 @@ private:
     void flushCompositingStateProperties(const OptionSet<CompositionReason>&);
     void flushCompositingStateScrollbarContents(const OptionSet<CompositionReason>&);
     void flushCompositingStateVideoContents(const OptionSet<CompositionReason>&);
+    void flushCompositingStateOffscreenCanvasContents(const OptionSet<CompositionReason>&);
+
+    void addDamage(Damage&&) WTF_REQUIRES_CAPABILITY(mainThread);
+    void damageWholeLayer() REQUIRE_LOCK_OR_MAIN_THREAD;
 #endif
 
     enum class Change : uint8_t {
@@ -311,13 +315,16 @@ private:
         ContentsRectClipsDescendants,
         ContentsTiling,
         ContentsVisible,
-#if ENABLE(DAMAGE_TRACKING)
+#if !USE(TEXTURE_MAPPER)
         Damage,
 #endif
         DebugIndicators,
         Filters,
         Mask,
         MasksToBounds,
+#if !USE(TEXTURE_MAPPER)
+        OffscreenCanvasFrameSize,
+#endif
         Opacity,
         Position,
         Preserves3D,
@@ -361,6 +368,9 @@ private:
         FloatSize contentsTilePhase;
         RefPtr<CoordinatedImageBackingStore> imageBackingStore;
         std::unique_ptr<CoordinatedPlatformLayerBuffer> contentsBuffer;
+#if !USE(TEXTURE_MAPPER)
+        IntSize offscreenCanvasFrameSize;
+#endif
         bool hasBackingStore { false };
         RefPtr<CoordinatedAnimatedBackingStoreClient> animatedBackingStoreClient;
         std::optional<CoordinatedBackingStoreProxy::Update> tilesUpdate;
@@ -379,9 +389,7 @@ private:
         Color debugBorderColor;
         float debugBorderWidth { 0 };
         int repaintCount { -1 };
-#if ENABLE(DAMAGE_TRACKING)
         std::optional<Damage> damage;
-#endif
     };
 #endif
 
@@ -409,6 +417,7 @@ private:
     Vector<IntRect, 1> m_dirtyRegion WTF_GUARDED_BY_CAPABILITY(mainThread);
 #if !USE(TEXTURE_MAPPER)
     IntRect m_transformedCoverageRect WTF_GUARDED_BY_CAPABILITY(mainThread);
+    IntSize m_scrollDirection WTF_GUARDED_BY_CAPABILITY(mainThread);
     EnumSet<Change> m_pendingChanges WTF_GUARDED_BY_CAPABILITY(mainThread);
     TransformationMatrix m_childrenTransform WTF_GUARDED_BY_CAPABILITY(mainThread);
     bool m_preserves3D WTF_GUARDED_BY_CAPABILITY(mainThread) { false };
@@ -443,12 +452,7 @@ private:
     Color m_debugBorderColor WTF_GUARDED_BY_CAPABILITY(mainThread);
     float m_debugBorderWidth WTF_GUARDED_BY_CAPABILITY(mainThread) { 0 };
     int m_repaintCount WTF_GUARDED_BY_CAPABILITY(mainThread) { -1 };
-#if ENABLE(DAMAGE_TRACKING)
     std::optional<Damage> m_damage WTF_GUARDED_BY_CAPABILITY(mainThread);
-#endif
-#endif
-
-#if ENABLE(DAMAGE_TRACKING)
     bool m_damagePropagationEnabled { false };
     std::shared_ptr<Damage> m_damageInGlobalCoordinateSpace;
 #endif
@@ -538,6 +542,16 @@ private:
 #if !USE(TEXTURE_MAPPER)
     Lock m_committedRenderingUpdatesLock;
     Deque<RenderingUpdateProperties> m_committedRenderingUpdates WTF_GUARDED_BY_LOCK(m_committedRenderingUpdatesLock);
+
+    IntSize m_offscreenCanvasFrameSize WTF_GUARDED_BY_CAPABILITY(mainThread);
+    // Frames that an OffscreenCanvas commits on its own thread.
+    struct {
+        Lock lock;
+        std::optional<std::unique_ptr<CoordinatedPlatformLayerBuffer>> buffer WTF_GUARDED_BY_LOCK(lock);
+        // The size of the last frame, and the one in the rendering update that the compositor applied last.
+        IntSize lastFrameSize WTF_GUARDED_BY_LOCK(lock);
+        IntSize frameSize WTF_GUARDED_BY_LOCK(lock);
+    } m_offscreenCanvasContents;
 #endif
 };
 

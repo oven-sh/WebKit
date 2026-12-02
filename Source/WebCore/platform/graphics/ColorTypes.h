@@ -29,12 +29,12 @@
 #include <WebCore/ColorMatrix.h>
 #include <WebCore/ColorModels.h>
 #include <WebCore/ColorTransferFunctions.h>
+#include <WebCore/ColorWhitePoint.h>
+#include <concepts>
 #include <optional>
 #include <type_traits>
 
 namespace WebCore {
-
-enum class WhitePoint { D50, D65 };
 
 template<typename, typename> struct BoundedGammaEncoded;
 template<typename, typename> struct BoundedLinearEncoded;
@@ -48,15 +48,32 @@ template<typename> struct OKLCHA;
 template<typename> struct OKLab;
 template<typename, WhitePoint> struct XYZA;
 
+// MARK: Concepts
+
+template<typename T> concept HasCanonicalTypeMember = requires { typename T::CanonicalType; };
+
+template<typename T, typename U> concept ColorTypeWithComponentType = ColorType<T> && HasComponentType<T, U>;
+template<typename T> concept InvertibleColorType = ColorType<T> && T::Model::isInvertible;
+
+template<typename ColorType> concept HasGammaEncodedCounterpartMember = requires { typename ColorType::GammaEncodedCounterpart; };
+template<typename ColorType> concept HasLinearCounterpartMember = requires { typename ColorType::LinearCounterpart; };
+
+template<typename ColorType> concept RGBColorType = UsesRGBModel<ColorType>;
+template<typename ColorType> concept RGBExtendedColorType = UsesExtendedRGBModel<ColorType>;
+template<typename ColorType> concept RGBBoundedColorType = UsesBoundedRGBModel<ColorType>;
+template<typename ColorType> concept RGBGammaEncodedColorType = RGBColorType<ColorType> && HasLinearCounterpartMember<ColorType>;
+template<typename ColorType> concept RGBLinearEncodedColorType = RGBColorType<ColorType> && HasGammaEncodedCounterpartMember<ColorType>;
+
+template<typename ColorType1, typename ColorType2> concept SameRGBTypeFamily = RGBColorType<ColorType1> && RGBColorType<ColorType2> && std::same_as<typename ColorType1::Descriptor, typename ColorType2::Descriptor>;
+
+template<typename ColorType> concept XYZColorType = UsesXYZModel<ColorType>;
+
 // MARK: Make functions.
 
-template<typename, typename = void> inline constexpr bool HasCanonicalTypeMember = false;
-template<typename T> inline constexpr bool HasCanonicalTypeMember<T, std::void_t<typename T::CanonicalType>> = true;
+template<typename ColorType> struct CanonicalColorTypeHelper { using type = ColorType; };
+template<HasCanonicalTypeMember ColorType> struct CanonicalColorTypeHelper<ColorType> { using type = typename ColorType::CanonicalType; };
 
-template<typename ColorType, bool hasCononicalType> struct CanonicalColorTypeHelper { using type = ColorType; };
-template<typename ColorType> struct CanonicalColorTypeHelper<ColorType, true> { using type = typename ColorType::CanonicalType; };
-
-template<typename ColorType> using CanonicalColorType = typename CanonicalColorTypeHelper<ColorType, HasCanonicalTypeMember<ColorType>>::type;
+template<typename ColorType> using CanonicalColorType = typename CanonicalColorTypeHelper<ColorType>::type;
 
 template<typename ColorType, typename T> constexpr auto makeFromComponents(const ColorComponents<T, 4>& c)
 {
@@ -144,26 +161,22 @@ template<typename ColorType, typename T, typename Alpha> constexpr auto makeFrom
 
 #if ASSERT_ENABLED
 
-template<typename ColorType>
-constexpr void assertInRange(ColorType color)
-    requires std::same_as<typename ColorType::ComponentType, float>
+template<HasComponentType<float> T> constexpr void assertInRange(T color)
 {
     auto components = asColorComponents(color.unresolved());
     for (unsigned i = 0; i < 3; ++i) {
         if (isNaNConstExpr(components[i]))
             continue;
-        ASSERT_WITH_MESSAGE(components[i] >= ColorType::Model::componentInfo[i].min, "Component at index %d is %f and is less than the allowed minimum %f", i, components[i], ColorType::Model::componentInfo[i].min);
-        ASSERT_WITH_MESSAGE(components[i] <= ColorType::Model::componentInfo[i].max, "Component at index %d is %f and is greater than the allowed maximum %f", i, components[i], ColorType::Model::componentInfo[i].max);
+        ASSERT_WITH_MESSAGE(components[i] >= T::Model::componentInfo[i].min, "Component at index %d is %f and is less than the allowed minimum %f", i, components[i], T::Model::componentInfo[i].min);
+        ASSERT_WITH_MESSAGE(components[i] <= T::Model::componentInfo[i].max, "Component at index %d is %f and is greater than the allowed maximum %f", i, components[i], T::Model::componentInfo[i].max);
     }
     if (!isNaNConstExpr(components[3])) {
-        ASSERT_WITH_MESSAGE(components[3] >= AlphaTraits<typename ColorType::ComponentType>::transparent, "Alpha is %f and is less than the allowed minimum (transparent) %f", components[3], AlphaTraits<typename ColorType::ComponentType>::transparent);
-        ASSERT_WITH_MESSAGE(components[3] <= AlphaTraits<typename ColorType::ComponentType>::opaque, "Alpha is %f and is greater than the allowed maximum (opaque) %f", components[3], AlphaTraits<typename ColorType::ComponentType>::opaque);
+        ASSERT_WITH_MESSAGE(components[3] >= AlphaTraits<typename T::ComponentType>::transparent, "Alpha is %f and is less than the allowed minimum (transparent) %f", components[3], AlphaTraits<typename T::ComponentType>::transparent);
+        ASSERT_WITH_MESSAGE(components[3] <= AlphaTraits<typename T::ComponentType>::opaque, "Alpha is %f and is greater than the allowed maximum (opaque) %f", components[3], AlphaTraits<typename T::ComponentType>::opaque);
     }
 }
 
-template<typename ColorType>
-constexpr void assertInRange(ColorType)
-    requires std::same_as<typename ColorType::ComponentType, uint8_t>
+constexpr void assertInRange(HasComponentType<uint8_t> auto)
 {
 }
 
@@ -175,22 +188,6 @@ template<typename T> constexpr void assertInRange(T)
 
 #endif
 
-template<typename T>
-concept IsConvertibleToColorComponents = requires(T t)
-{
-    asColorComponents(t.unresolved());
-};
-
-template<typename, typename = void> inline constexpr bool HasComponentTypeMember = false;
-template<typename T> inline constexpr bool HasComponentTypeMember<T, std::void_t<typename T::ComponentType>> = true;
-
-template<typename T, typename U, bool enabled> inline constexpr bool HasComponentTypeValue = false;
-template<typename T, typename U> inline constexpr bool HasComponentTypeValue<T, U, true> = std::is_same_v<typename T::ComponentType, U>;
-template<typename T, typename U> inline constexpr bool HasComponentType = HasComponentTypeValue<T, U, HasComponentTypeMember<T>>;
-
-template<typename T> inline constexpr bool IsColorType = IsConvertibleToColorComponents<T> && HasComponentTypeMember<T>;
-template<typename T, typename U> concept IsColorTypeWithComponentType = IsConvertibleToColorComponents<T> && HasComponentType<T, U>;
-
 template<template<typename> class ColorType, typename Replacement> struct ColorTypeReplacingComponentTypeHelper { using type = ColorType<Replacement>; };
 template<template<typename> class ColorType, typename Replacement> using ColorTypeReplacingComponentType = typename ColorTypeReplacingComponentTypeHelper<ColorType, Replacement>::type;
 
@@ -198,16 +195,15 @@ template<typename Parent> struct ColorWithAlphaHelper {
     // Helper to allow convenient syntax for working with color types.
     // e.g. auto yellowWith50PercentAlpha = Color::yellow.colorWithAlphaByte(128);
     constexpr Parent colorWithAlphaByte(uint8_t overrideAlpha) const
+        requires HasComponentType<Parent, uint8_t>
     {
-        static_assert(std::is_same_v<typename Parent::ComponentType, uint8_t>, "Only uint8_t based color types are supported.");
-
         auto copy = static_cast<const Parent*>(this)->unresolved();
         copy.alpha = overrideAlpha;
         return copy;
     }
 };
 
-template<IsConvertibleToColorComponents ColorType>
+template<ConvertibleToColorComponents ColorType>
 constexpr bool operator==(const ColorType& a, const ColorType& b)
 {
     return asColorComponents(a.unresolved()) == asColorComponents(b.unresolved());
@@ -290,74 +286,39 @@ struct ExtendedLinearEncoded : RGBAType<T, D, ExtendedLinearEncoded<T, D>, RGBMo
     using Reference = XYZA<T, D::whitePoint>;
 };
 
-template<typename, typename = void> inline constexpr bool HasDescriptorMember = false;
-template<typename ColorType> inline constexpr bool HasDescriptorMember<ColorType, std::void_t<typename ColorType::Descriptor>> = true;
-
-template<typename, typename = void> inline constexpr bool HasExtendedCounterpartMember = false;
-template<typename ColorType> inline constexpr bool HasExtendedCounterpartMember<ColorType, std::void_t<typename ColorType::ExtendedCounterpart>> = true;
-
-template<typename, typename = void> inline constexpr bool HasBoundedCounterpartMember = false;
-template<typename ColorType> inline constexpr bool HasBoundedCounterpartMember<ColorType, std::void_t<typename ColorType::BoundedCounterpart>> = true;
-
-template<typename, typename = void> inline constexpr bool HasGammaEncodedCounterpartMember = false;
-template<typename ColorType> inline constexpr bool HasGammaEncodedCounterpartMember<ColorType, std::void_t<typename ColorType::GammaEncodedCounterpart>> = true;
-
-template<typename, typename = void> inline constexpr bool HasLinearCounterpartMember = false;
-template<typename ColorType> inline constexpr bool HasLinearCounterpartMember<ColorType, std::void_t<typename ColorType::LinearCounterpart>> = true;
-
-template<typename, typename = void> inline constexpr bool HasSelfWithReplacementComponentMember = false;
-template<typename ColorType> inline constexpr bool HasSelfWithReplacementComponentMember<ColorType, std::void_t<typename ColorType::SelfWithReplacementComponent>> = true;
-
 template<typename ColorType, typename Replacement> using ColorTypeWithReplacementComponent = typename ColorType::template SelfWithReplacementComponent<Replacement>;
 
-template<typename ColorType> inline constexpr bool IsRGBType = HasDescriptorMember<ColorType>;
-template<typename ColorType> inline constexpr bool IsRGBExtendedType = IsRGBType<ColorType> && HasBoundedCounterpartMember<ColorType>;
-template<typename ColorType> inline constexpr bool IsRGBBoundedType = IsRGBType<ColorType> && HasExtendedCounterpartMember<ColorType>;
-template<typename ColorType> inline constexpr bool IsRGBGammaEncodedType = IsRGBType<ColorType> && HasLinearCounterpartMember<ColorType>;
-template<typename ColorType> inline constexpr bool IsRGBLinearEncodedType = IsRGBType<ColorType> && HasGammaEncodedCounterpartMember<ColorType>;
-
-template<typename ColorType1, typename ColorType2, bool enabled> inline constexpr bool IsSameRGBTypeFamilyValue = false;
-template<typename ColorType1, typename ColorType2> inline constexpr bool IsSameRGBTypeFamilyValue<ColorType1, ColorType2, true> = std::is_same_v<typename ColorType1::Descriptor, typename ColorType2::Descriptor>;
-template<typename ColorType1, typename ColorType2> inline constexpr bool IsSameRGBTypeFamily = IsSameRGBTypeFamilyValue<ColorType1, ColorType2, IsRGBType<ColorType1> && IsRGBType<ColorType2>>;
-
-template<typename BoundedColorType> constexpr bool inGamut(typename BoundedColorType::ComponentType component)
+template<RGBBoundedColorType BoundedColorType> constexpr bool inGamut(typename BoundedColorType::ComponentType component)
 {
-    static_assert(IsRGBBoundedType<BoundedColorType>);
-
     return component >= 0.0f && component <= 1.0f;
 }
 
-template<typename BoundedColorType> constexpr bool inGamut(ColorComponents<typename BoundedColorType::ComponentType, 4> components)
+template<RGBBoundedColorType BoundedColorType> constexpr bool inGamut(ColorComponents<typename BoundedColorType::ComponentType, 4> components)
 {
-    static_assert(IsRGBBoundedType<BoundedColorType>);
-
     return inGamut<BoundedColorType>(components[0]) && inGamut<BoundedColorType>(components[1]) && inGamut<BoundedColorType>(components[2]);
 }
 
-template<typename BoundedColorType, typename ColorType> constexpr bool inGamut(ColorType color)
+template<RGBBoundedColorType BoundedColorType, RGBExtendedColorType ColorType>
+    requires std::same_as<BoundedColorType, typename ColorType::BoundedCounterpart>
+constexpr bool inGamut(ColorType color)
 {
-    static_assert(IsRGBBoundedType<BoundedColorType>);
-    static_assert(std::is_same_v<BoundedColorType, typename ColorType::BoundedCounterpart>);
-
     return inGamut<BoundedColorType>(asColorComponents(color.resolved()));
 }
 
-template<typename BoundedColorType, typename ColorType> constexpr std::optional<BoundedColorType> colorIfInGamut(ColorType color)
+template<RGBBoundedColorType BoundedColorType, RGBExtendedColorType ColorType>
+    requires std::same_as<BoundedColorType, typename ColorType::BoundedCounterpart>
+constexpr std::optional<BoundedColorType> colorIfInGamut(ColorType color)
 {
-    static_assert(IsRGBBoundedType<BoundedColorType>);
-    static_assert(std::is_same_v<BoundedColorType, typename ColorType::BoundedCounterpart>);
-
     auto components = asColorComponents(color.resolved());
     if (!inGamut<BoundedColorType>(components))
         return std::nullopt;
     return makeFromComponents<BoundedColorType>(components);
 }
 
-template<typename BoundedColorType, typename ColorType> constexpr BoundedColorType clipToGamut(ColorType color)
+template<RGBBoundedColorType BoundedColorType, RGBExtendedColorType ColorType>
+    requires std::same_as<BoundedColorType, typename ColorType::BoundedCounterpart>
+constexpr BoundedColorType clipToGamut(ColorType color)
 {
-    static_assert(IsRGBBoundedType<BoundedColorType>);
-    static_assert(std::is_same_v<BoundedColorType, typename ColorType::BoundedCounterpart>);
-
     return makeFromComponentsClampingExceptAlpha<BoundedColorType>(asColorComponents(color.resolved()));
 }
 
@@ -478,6 +439,12 @@ template<typename T> using ExtendedLinearRec2020 = ExtendedLinearEncoded<T, Rec2
 
 // MARK: - Lab Color Type.
 
+struct LabConstants {
+    // http://www.brucelindbloom.com/index.html?Eqn_Lab_to_XYZ.html
+    static constexpr float epsilon = 216.0 / 24389.0;
+    static constexpr float kappa = 24389.0 / 27.0;
+};
+
 template<typename T> struct Lab : ColorWithAlphaHelper<Lab<T>> {
     using ComponentType = T;
     using Model = LabModel<T>;
@@ -507,8 +474,6 @@ protected:
     T b;
     T alpha;
 };
-
-template<typename ColorType> inline constexpr bool IsLab = std::is_same_v<Lab<typename ColorType::ComponentType>, ColorType>;
 
 // MARK: - LCHA Color Type.
 
@@ -542,9 +507,34 @@ protected:
     T alpha;
 };
 
-template<typename ColorType> inline constexpr bool IsLCHA = std::is_same_v<LCHA<typename ColorType::ComponentType>, ColorType>;
-
 // MARK: - OKLab Color Type.
+
+struct OKLabConstants {
+    // https://bottosson.github.io/posts/oklab/ with XYZ <-> LMS matrices recalculated for consistent reference white in https://github.com/w3c/csswg-drafts/issues/6642#issuecomment-943521484
+    static constexpr ColorMatrix<3, 3> linearLMSToXYZD65 {
+         1.2268798758459243, -0.5578149944602171,  0.2813910456659647,
+        -0.0405757452148008,  1.1122868032803170, -0.0717110580655164,
+        -0.0763729366746601, -0.4214933324022432,  1.5869240198367816,
+    };
+
+    static constexpr ColorMatrix<3, 3> okLabToNonLinearLMS {
+         1.0000000000000000,  0.3963377773761749,  0.2158037573099136,
+         1.0000000000000000, -0.1055613458156586, -0.0638541728258133,
+         1.0000000000000000, -0.0894841775298119, -1.2914855480194092,
+    };
+
+    static constexpr ColorMatrix<3, 3> xyzD65ToLinearLMS {
+        0.8190224379967030,  0.3619062600528904, -0.1288737815209879,
+        0.0329836539323885,  0.9292868615863434,  0.0361446663506424,
+        0.0481771893596242,  0.2642395317527308,  0.6335478284694309,
+    };
+
+    static constexpr ColorMatrix<3, 3> nonLinearLMSToOKLab {
+        0.2104542683093140,  0.7936177747023054, -0.0040720430116193,
+        1.9779985324311684, -2.4285922420485799,  0.4505937096174110,
+        0.0259040424655478,  0.7827717124575296, -0.8086757549230774,
+    };
+};
 
 template<typename T> struct OKLab : ColorWithAlphaHelper<OKLab<T>> {
     using ComponentType = T;
@@ -575,8 +565,6 @@ protected:
     T b;
     T alpha;
 };
-
-template<typename ColorType> inline constexpr bool IsOKLab = std::is_same_v<OKLab<typename ColorType::ComponentType>, ColorType>;
 
 // MARK: - OKLCHA Color Type.
 
@@ -610,9 +598,6 @@ protected:
     T alpha;
 };
 
-template<typename ColorType> inline constexpr bool IsOKLCHA = std::is_same_v<OKLCHA<typename ColorType::ComponentType>, ColorType>;
-
-
 // MARK: - HSLA Color Type.
 
 template<typename T> struct HSLA : ColorWithAlphaHelper<HSLA<T>> {
@@ -644,8 +629,6 @@ protected:
     T lightness;
     T alpha;
 };
-
-template<typename ColorType> inline constexpr bool IsHSLA = std::is_same_v<HSLA<typename ColorType::ComponentType>, ColorType>;
 
 // MARK: - HWBA Color Type.
 
@@ -679,8 +662,6 @@ protected:
     T alpha;
 };
 
-template<typename ColorType> inline constexpr bool IsHWBA = std::is_same_v<HWBA<typename ColorType::ComponentType>, ColorType>;
-
 // MARK: - XYZ Color Type.
 
 template<typename T, WhitePoint W> struct XYZA : ColorWithAlphaHelper<XYZA<T, W>> {
@@ -712,8 +693,6 @@ protected:
     T z;
     T alpha;
 };
-
-template<typename ColorType> inline constexpr bool IsXYZA = std::is_same_v<XYZA<typename ColorType::ComponentType, ColorType::whitePoint>, ColorType>;
 
 // Packed Color Formats
 
