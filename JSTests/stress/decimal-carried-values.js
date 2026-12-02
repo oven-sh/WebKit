@@ -286,6 +286,19 @@ test((list, skip) => {
     }
 }, f => shouldBe(f(amounts, 0), "6"), f => shouldBe(f(amounts, 1), "ReferenceError"), f => shouldBe(f([], 1), "ReferenceError"));
 
+// Only a branch says that it is one, so it is not read in front of the loop.
+test((flag, list) => {
+    let other = flag ? list[0].add(list[1]) : null, total = new Decimal(0);
+    for (let x of list) {
+        if (other)
+            total = other;
+        else
+            total = total.add(x);
+        total = total.add(x);
+    }
+    return total.toString();
+}, f => shouldBe(f(true, amounts), "1.95"), f => shouldBe(f(false, amounts), "12"));
+
 // A check that was made for something else stays.
 {
     class Sub extends Decimal { isFinite() { return "sub"; } }
