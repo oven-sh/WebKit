@@ -77,7 +77,7 @@ Allocator CompleteSubspace::allocatorForSlow(size_t size)
     m_directories.append(WTF::move(uniqueDirectory));
     
     directory->setSubspace(this);
-    m_space.addBlockDirectory(locker, directory);
+    directory->setNextDirectoryInSubspace(m_firstDirectory);
     
     std::unique_ptr<LocalAllocator> uniqueLocalAllocator =
         makeUnique<LocalAllocator>(directory);
@@ -85,7 +85,11 @@ Allocator CompleteSubspace::allocatorForSlow(size_t size)
     m_localAllocators.append(WTF::move(uniqueLocalAllocator));
     
     Allocator allocator(localAllocator);
-    
+
+    m_space.addBlockDirectory(locker, directory); // Fences before it links.
+    m_firstDirectory = directory;
+    WTF::storeStoreFence();
+
     index = MarkedSpace::sizeClassToIndex(sizeClass);
     for (;;) {
         if (MarkedSpace::s_sizeClassForSizeStep[index] != sizeClass)
@@ -97,9 +101,6 @@ Allocator CompleteSubspace::allocatorForSlow(size_t size)
             break;
     }
     
-    directory->setNextDirectoryInSubspace(m_firstDirectory);
-    WTF::storeStoreFence();
-    m_firstDirectory = directory;
     return allocator;
 }
 
