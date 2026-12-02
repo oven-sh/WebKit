@@ -9,6 +9,7 @@
 
 #include "AOTMachineOrder.h"
 #include "AOTMachineTarget.h"
+#include "AOTSlotRepresentation.h"
 #include <array>
 #include <bit>
 #include <cstdlib>
@@ -226,6 +227,27 @@ inline unsigned amountOfShift(const Operation* shift)
 {
     ASSERT(isShiftByConstant(shift));
     return static_cast<unsigned>(shift->child(1)->asInt32()) & (shift->type() == Int32 ? 31 : 63);
+}
+
+inline bool isCompressedPointer(const Operation* word)
+{
+    return word->opcode() == ZShr && word->type() == Int64 && isShiftByConstant(word) && amountOfShift(word) == cell32Shift;
+}
+
+template<typename Functor>
+void forEachPointerBehindCompressedWord(const Operation* word, const Functor& functor)
+{
+    if (isCompressedPointer(word)) {
+        functor(word->child(0));
+        return;
+    }
+    if (word->opcode() != Select || word->type() != Int64)
+        return;
+    for (unsigned arm = 1; arm <= 2; ++arm) {
+        const Operation* value = word->child(arm);
+        if (isCompressedPointer(value))
+            functor(value->child(0));
+    }
 }
 
 struct BitField {
