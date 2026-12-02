@@ -376,6 +376,8 @@ private:
                 eliminated = true;
                 
                 m_insertionSet.insertCheck(indexInBlock, node->origin, node->children);
+                // Pairs with the fence in slowDownAndWasteMemory().
+                WTF::loadLoadFence();
                 node->convertToConstantStoragePointer(view->vector());
                 break;
             }
