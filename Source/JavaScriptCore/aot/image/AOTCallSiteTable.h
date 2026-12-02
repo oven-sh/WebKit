@@ -78,7 +78,7 @@ struct HandlerPlaces {
     struct PlacesOfFunction {
         const Image* image { nullptr };
         uint32_t function { 0 };
-        Vector<HandlerPlace> places;
+        Vector<HandlerPlace, 0, WTF::CrashOnOverflow, 2> places;
     };
     Vector<PlacesOfFunction> functions;
 };

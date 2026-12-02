@@ -777,7 +777,7 @@ std::optional<HandlerRecord> Image::handlerAt(uint32_t function, CallSiteIndex s
         kept.image = this;
         kept.function = function;
     }
-    Vector<HandlerPlace>& places = known.functions[index].places;
+    auto& places = known.functions[index].places;
     size_t next = places.size();
     if (site.bits() < places.last().endOfLast)
         next = std::ranges::upper_bound(places, static_cast<uint64_t>(site.bits()), { }, &HandlerPlace::endOfLast) - places.begin();
