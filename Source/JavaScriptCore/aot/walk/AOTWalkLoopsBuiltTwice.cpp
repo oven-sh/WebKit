@@ -323,6 +323,8 @@ bool Walker::tryGuardObjectAtHeader(const BodyValue& read)
     if (loopCarriesValuesOfConsumerRound(versionedLoop.inputHead))
         held.appendVector(carriedValuesInFrame(frameIndex));
     BlockID specializedHeader = inputBlock(frameIndex, versionedLoop.inputHead).head;
+    if (!specializedHeader)
+        return false;
     appendHeldSteps(*this, specializedHeader, held);
     if (!canEnterGenericVersion(specializedHeader, held.span()))
         return false;
@@ -417,6 +419,8 @@ std::optional<PassedTest> Walker::tryGuardArrayAtHeader(const BodyValue& read)
     if (loopCarriesValuesOfConsumerRound(versionedLoop.inputHead))
         held.appendVector(carriedValuesInFrame(frameIndex));
     BlockID specializedHeader = inputBlock(frameIndex, versionedLoop.inputHead).head;
+    if (!specializedHeader)
+        return std::nullopt;
     appendHeldSteps(*this, specializedHeader, held);
     if (!canEnterGenericVersion(specializedHeader, held.span()))
         return std::nullopt;
@@ -656,6 +660,14 @@ static bool headReadsBoundOfFront(Walker& walker, const BodyValue& relation, Blo
     return code.valueBehindNames<valuePreservingOpcodes>(atHead.id()) == code.valueBehindNames<valuePreservingOpcodes>(boundOfFront.id());
 }
 
+static Reference viewWhoseLengthIs(const Code& code, Reference length)
+{
+    if (!length || !length.isValue())
+        return { };
+    const Operation& read = code.at(underlyingCellOf(code, length.id()));
+    return read.opcode == Opcode::GetTypedArrayLength ? Reference::value(read.viewOperand()) : Reference();
+}
+
 bool Walker::askLesserBoundAt(const BodyValue& relation)
 {
     VersionedLoop& versionedLoop = m_versionedLoops.last();
@@ -669,6 +681,11 @@ bool Walker::askLesserBoundAt(const BodyValue& relation)
         return false;
     if (versionedLoop.viewWhoseLengthIsBound && !findKnown(*this, KnownNote::RoomOfViewIsAsInFrontOfLoop, versionedLoop.viewWhoseLengthIsBound))
         return false;
+    if (!versionedLoop.boundBesideLesserBound) {
+        Reference view = viewWhoseLengthIs(m_code, referenceOf(relation.operand(1)));
+        if (!view || !versionedLoop.viewWhoseLengthIsBound || findKnown(*this, KnownNote::RoomOfViewIsAsInFrontOfLoop, view) != versionedLoop.lesserBound.bits() || !viewMayFollowSharedMemoryThatGrows(*this, view) || !loopPreservesViews())
+            return false;
+    }
     if (versionedLoop.variableThatIsBound && !shouldAssumeInvariantLoopBounds() && !findKnown(*this, KnownNote::VariableIsAsInFrontOfLoop, versionedLoop.readOfVariableThatIsBound, { }, versionedLoop.variableThatIsBound.index()))
         return false;
     if (versionedLoop.boundElement && referenceOf(relation.operand(1)) != versionedLoop.boundElement)
@@ -1078,6 +1095,17 @@ bool Walker::narrowSecondCounters(EdgeID& edge, BlockID from, BlockID to, uint32
     return true;
 }
 
+static bool isNoFurtherThanBoundBuiltInFront(Walker& walker, ValueID asked, Reference boundBuiltInFront, bool counterRises)
+{
+    const Code& code = walker.code();
+    asked = underlyingCellOf(code, asked);
+    ValueID inFront = underlyingCellOf(code, boundBuiltInFront.id());
+    if (asked == inFront || isSameConstantNumber(code, asked, inFront))
+        return true;
+    Reference view = code.isConstant(asked) ? Reference() : viewWhoseLengthIs(code, Reference::value(asked));
+    return view && findKnown(walker, KnownNote::RoomOfViewIsAsInFrontOfLoop, view) == boundBuiltInFront.bits() && !(counterRises && viewMayFollowSharedMemoryThatGrows(walker, view));
+}
+
 void Walker::claimSecondCounters(size_t tried, ValueID test, bool isOnTakenEdge)
 {
     if (m_versionedLoops.isEmpty())
@@ -1093,9 +1121,13 @@ void Walker::claimSecondCounters(size_t tried, ValueID test, bool isOnTakenEdge)
         if (!counter || m_code.isConstant(counter) || !std::ranges::contains(parameters, counter))
             continue;
         bool isLess = m_code.at(test).opcode == Opcode::Less || m_code.at(test).opcode == Opcode::LessEq;
+        bool counterRises = (isLess == isOnTakenEdge) == !operandIndex;
+        Reference boundBuiltInFront = versionedLoop.secondCounterGuards.first().boundBuiltInFront;
+        if (boundBuiltInFront && !versionedLoop.headAsksLesserBound && !isNoFurtherThanBoundBuiltInFront(*this, m_code.at(test).operand(1 - operandIndex), boundBuiltInFront, counterRises))
+            return;
         for (const VersionedLoop::SecondCounterGuard& guard : versionedLoop.secondCounterGuards) {
             if (guard.position < parameters.size() && parameters[guard.position] != counter && m_types.at(m_code.at(parameters[guard.position]).type).isInteger())
-                trialVisit.secondCounters.append({ counter, parameters[guard.position], Range { std::min<int64_t>(guard.steps.minimum, 0), std::max<int64_t>(guard.steps.maximum, 0) }, (isLess == isOnTakenEdge) == !operandIndex });
+                trialVisit.secondCounters.append({ counter, parameters[guard.position], Range { std::min<int64_t>(guard.steps.minimum, 0), std::max<int64_t>(guard.steps.maximum, 0) }, counterRises });
         }
         m_claimsSecondCounters = true;
         versionedLoop.secondCounterTest = test;
@@ -1169,6 +1201,7 @@ Vector<Walker::VersionedLoop::SecondCounterGuard, 1> Walker::guardSecondCounters
     Reference bound = stepsByMultiples && lesserBound ? lesserBound : boundIsLength ? lengthOf(viewOfBound) : found.viewWhoseLengthIsBound ? Reference() : builtInFront(found.bound);
     if (lesserBound && !isInteger(bound))
         bound = lesserBound;
+    Reference boundBuiltInFront = boundIsLength || bound == lesserBound ? bound : Reference();
     Reference iterations = found.counterRises ? compute(Opcode::Sub, bound, counter) : compute(Opcode::Sub, counter, bound);
     if (iterations && !found.admitsEqual)
         iterations = compute(Opcode::Sub, iterations, integer(1));
@@ -1224,7 +1257,7 @@ Vector<Walker::VersionedLoop::SecondCounterGuard, 1> Walker::guardSecondCounters
             std::optional<PassedTest> isBelow = isFromZeroUp ? continueIfHolds(Opcode::GreaterEq, given, taken) : std::nullopt;
             if (!isBelow || !testOf(*isBelow))
                 continue;
-            guards.append({ view, length, access.position, access.steps, enters, last, testOf(*isFromZeroUp), testOf(*isBelow), remainder.id() });
+            guards.append({ view, length, access.position, access.steps, enters, last, testOf(*isFromZeroUp), testOf(*isBelow), remainder.id(), boundBuiltInFront });
             count(StatisticID::SecondCounterViewsGuarded);
             count(StatisticID::SecondCountersOfMultiplesGuarded);
             continue;
@@ -1244,7 +1277,7 @@ Vector<Walker::VersionedLoop::SecondCounterGuard, 1> Walker::guardSecondCounters
         std::optional<PassedTest> isBelow = isFromZeroUp ? continueIfHolds(Opcode::Less, last, length) : std::nullopt;
         if (!isBelow)
             continue;
-        guards.append({ view, length, access.position, access.steps, least, most, testOf(*isFromZeroUp), testOf(*isBelow), { } });
+        guards.append({ view, length, access.position, access.steps, least, most, testOf(*isFromZeroUp), testOf(*isBelow), { }, boundBuiltInFront });
         count(StatisticID::SecondCounterViewsGuarded);
     }
     std::stable_sort(guards.begin(), guards.end(), [](const VersionedLoop::SecondCounterGuard& one, const VersionedLoop::SecondCounterGuard& other) { return one.position < other.position; });
@@ -1572,7 +1605,7 @@ std::optional<PassedTest> Walker::findWhatHoldsPositionBelowRoomOfView(Reference
         auto first = std::ranges::lower_bound(versionedLoop.secondCounterGuards, positionOfStepped, { }, &VersionedLoop::SecondCounterGuard::position);
         for (auto found = first; found != versionedLoop.secondCounterGuards.end() && found->position == positionOfStepped; ++found) {
             const VersionedLoop::SecondCounterGuard& guard = *found;
-            if (underlyingCellOf(m_code, guard.view.id()) != underlyingCellOf(m_code, view.id()) || !findKnown(*this, KnownNote::RoomOfViewIsAsInFrontOfLoop, guard.view))
+            if (underlyingCellOf(m_code, guard.view.id()) != underlyingCellOf(m_code, view.id()) || findKnown(*this, KnownNote::RoomOfViewIsAsInFrontOfLoop, guard.view) != guard.length.bits())
                 continue;
             if (guard.remainder && !findPassedTest(referenceTo(guard.isBelow)))
                 continue;
@@ -2806,9 +2839,14 @@ bool Walker::canRecordUndoableStore() const
 
 void Walker::recordPendingUndoableStore(UndoableStore store)
 {
+    store.previous = m_state.newestUndoableStore();
+    recordPendingUndoableStoreBehind(store);
+}
+
+void Walker::recordPendingUndoableStoreBehind(UndoableStore store)
+{
     if (m_undoableStores.isEmpty())
         m_undoableStores.append(UndoableStore { });
-    store.previous = m_state.newestUndoableStore();
     store.restartPoint = m_versionedLoops.last().restartPoint;
     m_undoableStores.append(store);
     m_pendingUndoableStore = m_undoableStores.size() - 1;
@@ -4996,10 +5034,12 @@ bool Walker::buildLoopForEachMember(BlockID inputHead, const LoopPreview& previe
             m_state.noteSlot(proofOfHolderOfSlot, slot.field, start.proof);
         }
         bool rowIsFoundUnderKey = start.proof && members[0].readOfRowInLoop && operandsOfRow.holder && operandsOfRow.key && !readTakesIndexOfProvenList(m_types, typeOf(operandsOfRow.holder), typeOf(operandsOfRow.key));
-        SetForScope rowOfCopy(m_rowOfCopyFoundUnderKey, start.proof && members[0].readOfRowInLoop ? RowFoundUnderKey { operandsOfRow.holder, operandsOfRow.key, rowIsFoundUnderKey ? start.proof : Reference(), operandsOfRow.variableOfHolder, operandsOfRow.variableOfKey, operandsOfRow.holderField, operandsOfRow.fieldHolder } : RowFoundUnderKey { });
+        RowFoundUnderKey rowOfStart = start.proof && members[0].readOfRowInLoop ? operandsOfRow : RowFoundUnderKey { };
+        rowOfStart.row = rowIsFoundUnderKey ? start.proof : Reference();
+        SetForScope rowOfCopy(m_rowOfCopyFoundUnderKey, rowOfStart);
         if (start.proof && members[0].readOfRowInLoop)
             noteRowReadInFrontOfLoop(*this, index.value(members[0].readOfRowInLoop), start.proof);
-        bool hoistsField = start.proof && members[0].readOfRowInLoop && operandsOfRow.holderField && operandsOfRow.fieldHolder && operandsOfRow.holder;
+        bool hoistsField = start.proof && members[0].readOfRowInLoop && operandsOfRow.holderField && operandsOfRow.fieldHolder && operandsOfRow.holder && operandsOfRow.body == &index && operandsOfRow.frameIndex == frameIndex;
         SetForScope hasHoistedHolder(m_hasHoistedFields, m_hasHoistedFields || hoistsField);
         if (hoistsField)
             noteHoistedUnknownField(*this, index.value(operandsOfRow.holderField).key(), operandsOfRow.fieldHolder, operandsOfRow.holder);
@@ -5779,10 +5819,11 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
             findGuardsOfMethodAboveObjectsOf(*this, made, key, guardsAskedOfObjectsOfTurns);
     };
     BlockID lastHandler;
+    BackEdgeDominators runsInEveryIteration(index, loop);
     for (BlockID member : index.membersOf(loop)) {
         BodyBlock block = index.block(member);
         for (BodyValue operation : block.values()) {
-            if (operation.opcode() == Opcode::PropGet && !operation.isFreeName())
+            if (operation.opcode() == Opcode::PropGet && !operation.isFreeName() && (index.loopOf(member) != loop || runsInEveryIteration.contains(member)))
                 guardMethodOfIterationObject(operation.objectOperand(), operation.key());
         }
         if (!block.hasHandler() || std::exchange(lastHandler, block.handler().block()) == block.handler().block())
@@ -7534,6 +7575,10 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
             m_versionedLoops.last().boundBesideLesserBound = boundRoundedInFront;
             m_versionedLoops.last().variableThatIsBound = loopBoundComparison.variable;
             m_versionedLoops.last().readOfVariableThatIsBound = readOfVariableThatIsBound;
+        } else if (Reference length = genericVersionEntry && !secondCounterGuards.isEmpty() ? secondCounterGuards.first().boundBuiltInFront : Reference()) {
+            m_versionedLoops.last().relationThatAsksLesserBound = heldBelowRoom.relation;
+            m_versionedLoops.last().lesserBound = length;
+            m_versionedLoops.last().viewWhoseLengthIsBound = viewWhoseLengthIs(m_code, length);
         }
         if (genericVersionEntry)
             m_versionedLoops.last().secondCounterGuards = secondCounterGuards;

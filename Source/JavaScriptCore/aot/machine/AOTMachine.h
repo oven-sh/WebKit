@@ -280,6 +280,7 @@ enum class OperationFlag : uint16_t {
     UpperHalfMayBeSet = 1 << 10,
     HasOpaqueReader = 1 << 11,
     ScalesIndexOfSum = 1 << 12,
+    ReadsElementOfView = 1 << 13,
 };
 
 struct SwitchData {
@@ -658,11 +659,18 @@ public:
     void setLeavesByReturning(bool value) { setBit(LeavesByReturning, value); }
     bool leavesByReturning() const { return bit(LeavesByReturning); }
     void setNeedsFrameRecord(bool value) { setBit(NeedsFrameRecord, value); }
-    void describeNewCall(bool needsFrameRecord, bool runsWithoutFrame)
+    void describeNewCall(bool needsFrameRecord, bool runsWithoutFrame, bool entersCompiledCode = false, bool calleeMayStopFunction = false)
     {
         ASSERT(!m_bits);
-        m_bits = static_cast<uint16_t>(FindsOperandsInFrameWithoutRecord | needsFrameRecord * NeedsFrameRecord | runsWithoutFrame * RunsWithoutFrame);
+        m_bits = static_cast<uint16_t>(FindsOperandsInFrameWithoutRecord | needsFrameRecord * NeedsFrameRecord | runsWithoutFrame * RunsWithoutFrame
+            | entersCompiledCode * EntersCompiledCode | calleeMayStopFunction * CalleeMayStopFunction);
     }
+    void describeNewCallOfCompiledCode(bool runsWithoutFrame, bool calleeMayStopFunction)
+    {
+        ASSERT(!bit(RunsWithoutFrame) && !bit(CalleeMayStopFunction));
+        m_bits |= static_cast<uint16_t>(runsWithoutFrame * RunsWithoutFrame | calleeMayStopFunction * CalleeMayStopFunction);
+    }
+    bool hasSameTraitsAs(const PatchOperation& other) const { return !((m_bits ^ other.m_bits) & traitsAskedByMerging); }
     bool needsFrameRecord() const { return bit(NeedsFrameRecord); }
     void setFindsOperandsInFrameWithoutRecord(bool value) { setBit(FindsOperandsInFrameWithoutRecord, value); }
     bool findsOperandsInFrameWithoutRecord() const { return bit(FindsOperandsInFrameWithoutRecord); }
@@ -679,6 +687,11 @@ public:
     bool failsWhenPredicateIsZero() const { return bit(FailsWhenPredicateIsZero); }
     void setClearsUpperHalf(bool value) { setBit(ClearsUpperHalf, value); }
     bool clearsUpperHalf() const { return bit(ClearsUpperHalf); }
+    void setEntersCompiledCode(bool value) { setBit(EntersCompiledCode, value); }
+    bool entersCompiledCode() const { return bit(EntersCompiledCode); }
+    // The callee may collect, poll or throw, whatever the effects of the operation say. Not set on a call that never returns.
+    void setCalleeMayStopFunction(bool value) { setBit(CalleeMayStopFunction, value); }
+    bool calleeMayStopFunction() const { return bit(CalleeMayStopFunction); }
     void setBringsOperandsToTheirRegisters(bool value) { setBit(BringsOperandsToTheirRegisters, value); }
     bool bringsOperandsToTheirRegisters() const { return bit(BringsOperandsToTheirRegisters); }
     JS_EXPORT_PRIVATE void leaveOperandsWhereTheyLie();
@@ -714,7 +727,11 @@ private:
         FailsWhenPredicateIsZero = 1 << 11,
         ShowsRegistersToCollector = 1 << 12,
         ClearsUpperHalf = 1 << 13,
+        EntersCompiledCode = 1 << 14,
+        CalleeMayStopFunction = 1 << 15,
     };
+    static constexpr uint16_t traitsAskedByMerging = RunsWithoutFrame | ShowsRegistersToCollector | FollowsFrameSetup | TestsStackAheadOfFramedPart | LeavesByReturning | NeedsFrameRecord
+        | FindsOperandsInFrameWithoutRecord | IsSuspension | EntersCompiledCode | CalleeMayStopFunction | SharesLatePath | FailsWhenPredicateIsZero;
 
     struct SuccessorClobber {
         unsigned successorIndex;
@@ -974,6 +991,7 @@ struct StackCheckSite {
     unsigned bytesBelowFrameRecord { 0 };
     bool isAllocated { false };
     bool nothingCountsOnCheck { false };
+    bool mustNotStopFunction { false };
 };
 
 using StackCheckGenerator = void (*)(void* context, CCallHelpers&, const Frame&, const StackCheckSite&);

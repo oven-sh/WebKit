@@ -134,9 +134,19 @@ auto Modules::momentsAtWhichSomeModuleMayLook(uint32_t since) const -> Vector<Mo
                 take(moment->moment);
         }
     };
-    for (uint32_t module = 0; module < m_momentsOfLoads.size(); ++module) {
-        if (!m_modulesLoadedAsMocksAlone.get(module))
-            take(m_momentsOfLoads[module]);
+    if (since) [[likely]] {
+        for (size_t place = m_loadsInOrderOfMoment.size(); place--;) {
+            auto [moment, module] = m_loadsInOrderOfMoment[place];
+            if (moment < since)
+                break;
+            if (m_momentsOfLoads[module] == moment && !m_modulesLoadedAsMocksAlone.get(module))
+                take(moment);
+        }
+    } else {
+        for (uint32_t module = 0; module < m_momentsOfLoads.size(); ++module) {
+            if (!m_modulesLoadedAsMocksAlone.get(module))
+                take(m_momentsOfLoads[module]);
+        }
     }
     for (const MomentLoadedAnew& anew : m_momentsLoadedAnew.values())
         take(anew.moment);
@@ -245,13 +255,18 @@ std::optional<unsigned> Modules::keepEndedMock(ModuleID fileOrModule, JSObject* 
     if (!momentEnded)
         momentEnded = ++state.momentOfLoads;
     releaseUnusedRemovedMocks();
-    Vector<EndedMock, 2>& ended = m_removedMocksInUse.add(fileOrModule, Vector<EndedMock, 2>()).iterator->value;
     std::optional<unsigned> placeOfMockThatWasPatched;
-    if (JSObject* kept = ended.isEmpty() || ended.last().momentLaid != laid.moment || ended.last().momentEnded > ended.last().momentLaid ? nullptr : endedMock(fileOrModule, ended.size() - 1); kept && kept != mock) {
-        mock = withNamesOfPatchedMock(kept, mock);
-        placeOfMockThatWasPatched = ended.size() - 1;
-        exportsLeftOut = ended.last().exportsLeftOut;
+    if (auto found = m_removedMocksInUse.find(fileOrModule); found != m_removedMocksInUse.end() && !found->value.isEmpty()) {
+        const EndedMock& last = found->value.last();
+        unsigned place = found->value.size() - 1;
+        if (JSObject* kept = last.momentLaid != laid.moment || last.momentEnded > last.momentLaid ? nullptr : endedMock(fileOrModule, place); kept && kept != mock) {
+            placeOfMockThatWasPatched = place;
+            exportsLeftOut = last.exportsLeftOut;
+            // This runs getters of the mock. They may end other mocks, so nothing found in m_removedMocksInUse is valid behind it.
+            mock = withNamesOfPatchedMock(kept, mock);
+        }
     }
+    Vector<EndedMock, 2>& ended = m_removedMocksInUse.add(fileOrModule, Vector<EndedMock, 2>()).iterator->value;
     if (!placeOfMockThatWasPatched && !ended.isEmpty() && ended.last().momentLaid == laid.moment) {
         if (!endedMock(fileOrModule, ended.size() - 1))
             storeValue(m_instance.globalObject, ensureLoaded(fileOrModule).endedMocks.get(), static_cast<unsigned>(ended.size() - 1), mock);
@@ -879,7 +894,7 @@ bool Modules::tryRestorePreloadMock(ModuleID fileOrModule)
     LoadedModule& held = ensureLoaded(fileOrModule);
     JSObject* standing = activeMock(fileOrModule);
     JSObject* ofPreload = held.preloadMock.get();
-    held.returnsPreloadMockNamespace |= data(fileOrModule).kind == ModuleKind::CommonJs && held.wasImportedUnderPreloadMock && !held.wasRequiredUnderPreloadMock;
+    held.returnsPreloadMockNamespace |= held.wasImportedUnderPreloadMock && !held.wasRequiredUnderPreloadMock;
     if (standing != ofPreload) {
         ModuleID module = moduleWithExportsOf(fileOrModule);
         releaseImportersOf(fileOrModule, ReleasedImporters::WithInstances);

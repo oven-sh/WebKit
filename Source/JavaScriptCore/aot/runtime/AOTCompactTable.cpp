@@ -952,7 +952,7 @@ bool CompactTable::add(JSGlobalObject* globalObject, JSObject* owner, JSValue ke
     if (key.isString() && asString(key)->isRope()) {
         if (asString(key)->isSubstring())
             table->resolveSubstringKey(uncheckedDowncast<JSRopeString>(asString(key)));
-        else if (!tryResolveLongText(*Instance::of(globalObject), asString(key))) {
+        else if (Instance* instance = Instance::of(globalObject); !instance || !tryResolveLongText(*instance, asString(key))) {
             asString(key)->value(globalObject);
             RETURN_IF_EXCEPTION(scope, false);
         }
@@ -1470,7 +1470,8 @@ std::optional<uint32_t> CompactTable::findString(JSGlobalObject* globalObject, J
     }
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
-    tryResolveLongText(*Instance::of(globalObject), key);
+    if (Instance* instance = Instance::of(globalObject))
+        tryResolveLongText(*instance, key);
     auto string = key->value(globalObject);
     RETURN_IF_EXCEPTION(scope, std::nullopt);
     const StringImpl* impl = string->impl();

@@ -8233,9 +8233,29 @@ BuiltinsInReach::NameOnHolder BuiltinsInReach::nameTakenForUnlaid(BuiltinID cano
     return NameOnHolder { canonicalHolder, key };
 }
 
+static uint64_t numberOfNameInProgramFacts(BuiltinID canonicalHolder, PropertyKeyID key)
+{
+    return static_cast<uint64_t>(canonicalHolder.index()) << 32 | key.bits();
+}
+
+Vector<BuiltinsInReach::NameOnHolder> BuiltinsInReach::forgetAbsentNamesThatNeedLock()
+{
+    Vector<NameOnHolder> forgotten;
+    m_namesTakenForUnlaid.removeAllMatching([&](const NameOnHolder& taken) {
+        if (!needsAbsentNameLock(taken))
+            return false;
+        uint64_t number = numberOfNameInProgramFacts(taken.holder, taken.key);
+        m_namesEverTakenForUnlaid.remove(number);
+        m_namesEverTakenForUnlaid.remove(1ull << 63 | number);
+        forgotten.append(taken);
+        return true;
+    });
+    return forgotten;
+}
+
 void BuiltinsInReach::takeForUnlaid(BuiltinID canonicalHolder, PropertyKeyID key, bool isLocked)
 {
-    uint64_t number = static_cast<uint64_t>(canonicalHolder.index()) << 32 | key.bits();
+    uint64_t number = numberOfNameInProgramFacts(canonicalHolder, key);
     if (!m_namesEverTakenForUnlaid.add(static_cast<uint64_t>(isLocked) << 63 | number).isNewEntry)
         return;
     if (isLocked && !m_namesEverTakenForUnlaid.add(number).isNewEntry) {

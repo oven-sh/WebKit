@@ -10,6 +10,7 @@
 
 #include "AOTArrayAllocationProfile.h"
 #include "AOTBuiltinFamilyState.h"
+#include "AOTBuiltinOperationSupport.h"
 #include "AOTClassTable.h"
 #include "AOTClosure.h"
 #include "AOTCompiledCall.h"
@@ -37,6 +38,7 @@
 #include "CellSize.h"
 #include "ClonedArguments.h"
 #include "DeferGCInlines.h"
+#include "DeferTermination.h"
 #include "DirectArguments.h"
 #include "ErrorConstructor.h"
 #include "ErrorInstance.h"
@@ -430,7 +432,14 @@ JSC_DEFINE_JIT_OPERATION(operationAOTApply, EncodedJSValue, (Instance* instance,
         throwException(globalObject, scope, createNotAFunctionError(globalObject, function, StringView()));
         OPERATION_RETURN(scope, encodedJSValue());
     }
-    OPERATION_RETURN(scope, JSValue::encode(call(globalObject, function, callData, JSValue::decode(thisValue), arguments)));
+    JSValue result;
+    if (callData.type == CallData::Type::Native && movesElementsWholeBeforeTermination(*instance, callData.native.function, JSValue::decode(thisValue), arguments.at(0), arguments.at(1))) [[unlikely]] {
+        DeferTermination deferTermination(vm);
+        result = call(globalObject, function, callData, JSValue::decode(thisValue), arguments);
+    } else
+        result = call(globalObject, function, callData, JSValue::decode(thisValue), arguments);
+    OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
+    OPERATION_RETURN(scope, JSValue::encode(result));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTReadArgumentList, JSCell*, (Instance* instance, JSCell* list))

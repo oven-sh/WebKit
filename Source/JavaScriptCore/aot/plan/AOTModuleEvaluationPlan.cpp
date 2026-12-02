@@ -772,6 +772,36 @@ void ModuleEvaluationPlanner::findWhereEvaluationsStart()
                 isAskedForByHost.quickSet(index);
         }
     }
+    BitVector isLoadedByRequire(numberOfModules);
+    Vector<uint32_t, 16> loadedByRequire;
+    auto noteLoadByRequire = [&](uint32_t index) {
+        if (modules[index].kind == ModuleKind::SourceText && !isLoadedByRequire.quickSet(index))
+            loadedByRequire.append(index);
+    };
+    auto noteFilesWhoseExportsAreTakenAnew = [&](uint32_t required) {
+        noteLoadByRequire(required);
+        while (!loadedByRequire.isEmpty()) {
+            for (const ModuleRequest& request : modules[loadedByRequire.takeLast()].requests) {
+                if (request.kind != ModuleRequestKind::Import || request.phase == ImportPhase::Defer)
+                    continue;
+                if (has(request.target.index(), IsFacade))
+                    isStart.quickSet(program.at(request.target).requests[0].target.index());
+                else
+                    noteLoadByRequire(request.target.index());
+            }
+        }
+    };
+    for (const FoundModuleSite& site : sites) {
+        FoundModuleSiteKind kind = kindInPlanOf(site);
+        uint32_t target = site.target.index();
+        bool isCalled = (kind == FoundModuleSiteKind::Bare || kind == FoundModuleSiteKind::Late) && isCalledWhereRequired.quickGet(target) && !resumesLoadOnThrow.quickGet(target);
+        if (kind != FoundModuleSiteKind::Named && kind != FoundModuleSiteKind::Record && !isCalled)
+            noteFilesWhoseExportsAreTakenAnew(target);
+    }
+    if (unseenCodeMayLoadModules(facts)) {
+        for (size_t index : isAskedForByHost)
+            noteFilesWhoseExportsAreTakenAnew(static_cast<uint32_t>(index));
+    }
     isAskedOfLoader.merge(isAskedForByHost);
     Vector<uint32_t, 16> reachedByRequire;
     for (size_t index : isAskedOfLoader)

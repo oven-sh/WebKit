@@ -5627,6 +5627,34 @@ static ProgramAsItIsInLink linkProgramAsItIs(Program& program, const ThinSummari
     return asItIs;
 }
 
+// The modules whose bodies no load by name, mock or second run can begin amid a call.
+static BitVector findModulesBegunInSightAlone(LinkFlow& flow)
+{
+    const Program& program = flow.program;
+    const BuiltinsInReach& inReach = flow.builtinsInReach();
+    bool loadsByName = inReach.unseenCodeCanRun() || inReach.loaderOfHostMayRun() || inReach.loaderOfMachineCodeIsInUse();
+    bool runsCodeDuringLoad = std::ranges::any_of(program.modules, [&](const Module& importer) {
+        return importer.kind == ModuleKind::SourceText && std::ranges::any_of(importer.requests, [&](const ModuleRequest& request) {
+            const Module& target = program.at(request.target);
+            return (target.kind == ModuleKind::CommonJs && !isModuleOfBundle(program, request.target)) || (target.kind == ModuleKind::External && target.externalKind == ExternalKind::UncompiledCode);
+        });
+    });
+    bool hostMayRunOtherFileFirst = !refusedCodeOf(program).codeOutsideImage && std::ranges::count_if(program.modules, [&](const Module& file) {
+        return file.body && !isBodyWrittenInAnotherFile(program, file.body) && !isLibraryCode(program, program.at(file.body)) && !isBundlerHelperModule(program, file);
+    }) > 1;
+    BitVector found(program.modules.size());
+    for (uint32_t index = 0; index < program.modules.size(); ++index) {
+        const Module& module = program.modules[index];
+        if (!loaderEntersBodyAtMostOnce(module) || module.flags.containsAny({ ModuleFlags::IsFoundByName, ModuleFlags::MayBeEvicted }))
+            continue;
+        bool beginsFirst = !hostMayRunOtherFileFirst && program.entries.size() == 1 && program.entries[0].module == ModuleID(index) && (module.kind == ModuleKind::CommonJs || !runsCodeDuringLoad);
+        bool hasNoName = module.kind == ModuleKind::CommonJs && isModuleOfBundle(program, ModuleID(index));
+        if (!loadsByName || beginsFirst || hasNoName)
+            found.quickSet(index);
+    }
+    return found;
+}
+
 LinkBeforeEvaluation linkBeforeEvaluation(const LinkFlow& flowAtStart, WrappedBodies wrappedBodies, FunctionsThatEvaluate&& functionsThatEvaluate)
 {
     std::unique_ptr<LinkFlow> flow = makeUniqueWithoutFastMallocCheck<LinkFlow>(flowAtStart.program, flowAtStart.summaries, flowAtStart.families, flowAtStart.looks, flowAtStart.mechanisms, flowAtStart.build, flowAtStart.orderOfWorklist());
@@ -5871,6 +5899,7 @@ static void writeTablesOfProvingReading(Program& program, Mechanisms mechanisms,
     tables.modulesWhoseRecordIsHandedOutFrozen = flow.modulesWhoseRecordIsHandedOutFrozen;
     tables.modulesWhoseRecordIsHandedOutFrozen.filter(flow.modulesWhoseValueStaysInSight);
     tables.unseenCodeCanRun = flow.builtinsInReach().unseenCodeCanRun();
+    tables.modulesBegunInSightAlone = findModulesBegunInSightAlone(flow);
     flow.takeOverCallsWhoseRowsLinkTells();
     tables.lookups = flow.builtinsInReach().takeLookups();
     tables.lookups.writesFollowedToBuiltins = flow.takeWritesFollowedToBuiltins();
