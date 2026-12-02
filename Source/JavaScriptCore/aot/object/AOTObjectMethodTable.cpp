@@ -186,7 +186,9 @@ bool Object::tryMoveFieldBackToSlot(VM& vm, const FieldData& field)
     if (!tryStore(vm, field, value))
         return false;
     forgetPlacesOfPositionedKeys(state());
-    FieldReturn back { .markedCopyOfField = field, .field = &field, .structureBefore = structureID(), .extraPropertiesBefore = extra->structureID(), .orderWord = orderWord(), .name = field.name };
+    Structure* structureBefore = WTF::opaque(structure());
+    Structure* extraStructureBefore = WTF::opaque(extra->structure());
+    FieldReturn back { .markedCopyOfField = field, .field = &field, .structureBefore = structureBefore->id(), .extraPropertiesBefore = extraStructureBefore->id(), .orderWord = orderWord(), .name = field.name };
     bool isUndone = tryUndoAdditionOfLastProperty(vm, extra, name, back.offset);
     if (!isUndone) {
         VM::DeletePropertyModeScope ignoreConfigurable(vm, VM::DeletePropertyMode::IgnoreConfigurable);
@@ -204,6 +206,8 @@ bool Object::tryMoveFieldBackToSlot(VM& vm, const FieldData& field)
     back.structureAfter = structureID();
     back.extraPropertiesAfter = extra->structureID();
     state().propertyCaches->remember(back);
+    ensureStillAliveHere(structureBefore);
+    ensureStillAliveHere(extraStructureBefore);
     return true;
 }
 
@@ -780,7 +784,9 @@ bool Object::tryAddAbsentExtraProperty(VM& vm, PropertyName name, JSValue valueO
         return false;
     bool hadOtherCellInPlaceOfExtraProperties = hasExtraProperties() && !extraPropertiesIfCreated(*this);
     JSObject* extra = extraProperties();
-    AddedExtraProperty added { .name = name.uid(), .structureBefore = structureID(), .extraPropertiesBefore = extra ? extra->structureID() : StructureID(), .orderWordBefore = orderWord(), .attributes = attributes };
+    Structure* structureBefore = WTF::opaque(structure());
+    Structure* extraStructureBefore = WTF::opaque(extra ? extra->structure() : nullptr);
+    AddedExtraProperty added { .name = name.uid(), .structureBefore = structureBefore->id(), .extraPropertiesBefore = extraStructureBefore ? extraStructureBefore->id() : StructureID(), .orderWordBefore = orderWord(), .attributes = attributes };
     if (!mayAddExtraProperty(vm, name))
         return true;
     bool isFirst = !extra;
@@ -806,6 +812,8 @@ bool Object::tryAddAbsentExtraProperty(VM& vm, PropertyName name, JSValue valueO
     added.structureAfter = structureID();
     added.extraPropertiesAfter = extraStructure->id();
     state.propertyCaches->remember(added);
+    ensureStillAliveHere(structureBefore);
+    ensureStillAliveHere(extraStructureBefore);
     return true;
 }
 
