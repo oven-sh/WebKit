@@ -229,6 +229,18 @@ inline unsigned amountOfShift(const Operation* shift)
     return static_cast<unsigned>(shift->child(1)->asInt32()) & (shift->type() == Int32 ? 31 : 63);
 }
 
+inline const Operation* numberInAddress(const Operation* address)
+{
+    if (address->opcode() != BitOr || address->type() != Int64)
+        return nullptr;
+    for (unsigned index = 0; index <= 1; ++index) {
+        const Operation* base = address->child(index);
+        if (base->opcode() == Load && base->type() == Int64)
+            return address->child(!index);
+    }
+    return nullptr;
+}
+
 inline bool isCompressedPointer(const Operation* word)
 {
     return word->opcode() == ZShr && word->type() == Int64 && isShiftByConstant(word) && amountOfShift(word) == cell32Shift;
