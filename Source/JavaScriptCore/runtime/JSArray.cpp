@@ -2073,7 +2073,7 @@ bool JSArray::unshiftCountWithArrayStorage(JSGlobalObject* globalObject, unsigne
 
     // If the array contains holes or is otherwise in an abnormal state,
     // use the generic algorithm in ArrayPrototype.
-    if (storage->hasHoles() || storage->inSparseMode() || shouldUseSlowPut(indexingType()))
+    if (storage->hasHoles() || length > storage->vectorLength() || storage->inSparseMode() || shouldUseSlowPut(indexingType()))
         return false;
 
     bool moveFront = !startIndex || startIndex < length / 2;
@@ -2116,7 +2116,8 @@ bool JSArray::unshiftCountWithArrayStorage(JSGlobalObject* globalObject, unsigne
 
     for (unsigned i = 0; i < count; i++)
         vector[i + startIndex].clear();
-    
+
+    storage->setLength(length + count);
     return true;
 }
 
