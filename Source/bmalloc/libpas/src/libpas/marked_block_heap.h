@@ -45,7 +45,9 @@ PAS_BEGIN_EXTERN_C;
 
 /* Must match JSC's MarkedBlock::blockSize, which is max(16KB, CeilingOnPageSize). The client asserts
    the equality at compile time, and a build whose blocks would be 64KB does not enable libpas at
-   all, so nothing here has to cope with a mismatch. */
+   all, so nothing here has to cope with a mismatch.
+   Bun: a build of Bun for Linux ARM64 has 64KB blocks and libpas. Its client does not assert, and
+   takes no block from this heap (FastMallocAlignedMemoryAllocator.cpp). */
 #ifndef MARKED_BLOCK_SHIFT
 #define MARKED_BLOCK_SHIFT ((size_t)14)
 #endif
@@ -55,6 +57,10 @@ PAS_BEGIN_EXTERN_C;
    marked_block_heap_deallocate and nothing else. Hands out an already-faulted block when the
    prefault supply has one ready; see pas_prefault_supply.h. */
 PAS_API void* marked_block_heap_try_allocate(void);
+
+/* Bun: a block of the same heap that the prefault supply is not asked for, so the request is no
+   demand for the supply and starts no thread. Free it with marked_block_heap_deallocate too. */
+PAS_API void* marked_block_heap_try_allocate_without_supply(void);
 
 /* The same, from a heap the caller made with marked_block_heap_force_into_reserved_memory. */
 PAS_API void* marked_block_heap_try_allocate_from(pas_primitive_heap_ref* heap_ref);

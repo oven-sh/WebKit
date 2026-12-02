@@ -55,6 +55,11 @@ void* marked_block_heap_try_allocate(void)
     return pas_prefault_supply_try_allocate();
 }
 
+void* marked_block_heap_try_allocate_without_supply(void)
+{
+    return marked_block_heap_try_allocate_inline();
+}
+
 void* marked_block_heap_try_allocate_from(pas_primitive_heap_ref* heap_ref)
 {
     return marked_block_heap_try_allocate_from_inline(heap_ref);
