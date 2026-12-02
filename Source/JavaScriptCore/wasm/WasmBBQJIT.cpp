@@ -4807,6 +4807,9 @@ void BBQJIT::emitIndirectTailCall(const char* opcode, const Value& callee, GPRRe
 
     {
         int32_t topSource = -static_cast<int32_t>(m_frameSize);
+        // The record of an import lies in the lowest word of the frame (emitStoreImportRecordOfTableEntry()), and a restore frame has to move it too.
+        if (m_codeForImage)
+            topSource += sizeof(Register);
         for (unsigned i = 0; i < arguments.size(); i++) {
             if (!arguments[i].value().isConst()) {
                 Location loc = tailCallArgumentSource(arguments[i]);
@@ -4842,13 +4845,20 @@ void BBQJIT::emitIndirectTailCall(const char* opcode, const Value& callee, GPRRe
     m_jit.storeWasmCalleeToCalleeCallFrame(wasmScratchGPR);
 
     const unsigned calleeArgument = 1;
-    Vector<Value, 8> resolvedArguments(ReserveCapacityTag { }, arguments.size() + calleeArgument + isX86() * 2);
-    Vector<Location, 8> parameterLocations(ReserveCapacityTag { }, arguments.size() + calleeArgument + isX86() * 2);
+    const unsigned importRecordArgument = !!m_codeForImage;
+    Vector<Value, 8> resolvedArguments(ReserveCapacityTag { }, arguments.size() + calleeArgument + importRecordArgument + isX86() * 2);
+    Vector<Location, 8> parameterLocations(ReserveCapacityTag { }, arguments.size() + calleeArgument + importRecordArgument + isX86() * 2);
 
     // It's ok if we clobber our Wasm::Callee at this point since we can't hit a GC safepoint / throw an exception until we've tail called into the callee.
     // FIXME: We should just have addCallIndirect put this in the right place to begin with.
     resolvedArguments.append(Value::pinned(TypeKind::I64, Location::fromStackArgument(CCallHelpers::addressOfCalleeCalleeFromCallerPerspective(0).offset)));
     parameterLocations.append(Location::fromStack(tailCallStackOffsetFromFP + Checked<int>(CallFrameSlot::callee * sizeof(Register))));
+
+    if (m_codeForImage) {
+        // The record of an import, from the frame that a call would have made to the frame of the callee.
+        resolvedArguments.append(Value::pinned(TypeKind::I64, Location::fromStackArgument(CCallHelpers::calleeFrameCodeBlockBeforeCall().offset)));
+        parameterLocations.append(Location::fromStack(tailCallStackOffsetFromFP + Checked<int>(CallFrameSlot::codeBlock * sizeof(Register))));
+    }
 
 #if CPU(X86_64)
     // There are no remaining non-argument non-preserved gprs left on X86_64 so we have to shuffle FP to a temp slot.
@@ -4901,13 +4911,6 @@ void BBQJIT::emitIndirectTailCall(const char* opcode, const Value& callee, GPRRe
     m_jit.untagPtr(scratch, ARM64Registers::lr);
     m_jit.validateUntaggedPtr(ARM64Registers::lr, scratch);
 #endif
-
-    if (m_codeForImage) {
-        // As in emitIndirectCall().
-        m_jit.loadPtr(CCallHelpers::Address(importableFunction, WasmToWasmImportableFunction::offsetOfEntrypointLoadLocation()), wasmScratchGPR);
-        m_jit.subPtr(TrustedImm32(safeCast<int32_t>(OBJECT_OFFSETOF(WasmOrJSImportableFunction, importFunctionStub))), wasmScratchGPR);
-        m_jit.storePtr(wasmScratchGPR, Address(MacroAssembler::framePointerRegister, tailCallStackOffsetFromFP + Checked<int>(CallFrameSlot::codeBlock * sizeof(Register))));
-    }
 
     // Fix SP and FP
 #if CPU(X86_64)
@@ -5013,6 +5016,8 @@ void BBQJIT::emitIndirectTailCall(const char* opcode, const Value& callee, GPRRe
                 m_jit.addPtr(callableFunctionBuffer, importableFunction);
 #endif
             }
+            if (m_codeForImage)
+                emitStoreImportRecordOfTableEntry(tableIndex, calleeIndexLocation.asGPR(), importableFunction, callableFunctionBuffer);
             consume(calleeIndex);
 
             // FIXME: This seems wasteful to do two checks just for a nicer error message.

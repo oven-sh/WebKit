@@ -62,6 +62,7 @@ namespace JSC::B3 {
 
 #define FOR_EACH_WEBASSEMBLY_ABSTRACT_FIELD(macro) \
     macro(WebAssemblyFunctionBase_boxedCallee, WebAssemblyFunctionBase::offsetOfBoxedCallee(), Mutability::Immutable) \
+    macro(WebAssemblyFunctionBase_callLinkInfo, WebAssemblyFunctionBase::offsetOfCallLinkInfo(), Mutability::Immutable) \
     macro(WebAssemblyFunctionBase_entrypoint, WebAssemblyFunctionBase::offsetOfEntrypoint(), Mutability::Immutable) \
     macro(WebAssemblyFunctionBase_rtt, WebAssemblyFunctionBase::offsetOfRTT(), Mutability::Immutable) \
     macro(WebAssemblyFunctionBase_targetInstance, WebAssemblyFunctionBase::offsetOfTargetInstance(), Mutability::Immutable) \

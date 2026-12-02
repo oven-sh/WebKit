@@ -2317,6 +2317,7 @@ private:
     void emitNearJumpInImage(uint32_t symbol);
     void emitJumpToImageStub(ImageStub);
     void emitSwitchToInstanceOf(GPRReg importableFunction);
+    void emitStoreImportRecordOfTableEntry(unsigned tableIndex, GPRReg index, GPRReg importableFunction, GPRReg scratch);
     MacroAssembler::Label emitJumpThroughTableInImage(unsigned numberOfEntries);
     void linkTableInImage(MacroAssembler::Label table, Vector<Box<CCallHelpers::Label>>&& targets);
 
