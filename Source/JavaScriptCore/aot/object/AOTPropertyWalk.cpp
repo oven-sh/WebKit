@@ -447,6 +447,7 @@ public:
         , orderWord(object.orderWord())
         , extra(object.extraProperties())
         , structureOfExtra(extra ? extra->structureID() : StructureID())
+        , extraIsDictionary(extra && extra->structure()->isDictionary())
         , namesScope(WTF::opaque(extra ? extra->structure() : nullptr))
     {
     }
@@ -454,7 +455,7 @@ public:
     bool areStill(const Object& object) const
     {
         JSObject* now = object.extraProperties();
-        return object.structureID() == structure && object.orderWord() == orderWord && !object.hasKeyOrderOfItsOwn() && now == extra && (!now || (now->structureID() == structureOfExtra && !now->structure()->isDictionary()));
+        return object.structureID() == structure && object.orderWord() == orderWord && !object.hasKeyOrderOfItsOwn() && now == extra && (!now || (now->structureID() == structureOfExtra && !extraIsDictionary));
     }
 
     StructureID structure;
@@ -462,6 +463,7 @@ public:
     uint32_t orderWord;
     JSObject* extra;
     StructureID structureOfExtra;
+    bool extraIsDictionary;
     EnsureStillAliveScope namesScope;
 };
 
