@@ -184,6 +184,7 @@ public:
     // published; m_bbqCalleeLock covers the pointer itself. Thread safety analysis cannot express
     // this, hence WTF_IGNORES_THREAD_SAFETY_ANALYSIS.
     RefPtr<BBQCallee> tryGetBBQCalleeForLoopOSRConcurrently(VM&, FunctionCodeIndex) WTF_IGNORES_THREAD_SAFETY_ANALYSIS;
+    RefPtr<BBQCallee> tryGetBBQCalleeConcurrently(FunctionCodeIndex) WTF_IGNORES_THREAD_SAFETY_ANALYSIS;
 #endif
 #if ENABLE(WEBASSEMBLY_OMGJIT)
     RefPtr<OMGCallee> tryGetOMGCalleeConcurrently(FunctionCodeIndex) WTF_IGNORES_THREAD_SAFETY_ANALYSIS;

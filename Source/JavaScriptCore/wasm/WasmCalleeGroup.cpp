@@ -261,6 +261,16 @@ RefPtr<BBQCallee> CalleeGroup::tryGetBBQCalleeForLoopOSRConcurrently(VM& vm, Fun
     return bbqCallee;
 }
 
+RefPtr<BBQCallee> CalleeGroup::tryGetBBQCalleeConcurrently(FunctionCodeIndex functionIndex)
+{
+    if (m_optimizedCallees.isEmpty())
+        return nullptr;
+
+    auto& bbqCallee = m_optimizedCallees[functionIndex].m_bbqCallee;
+    Locker bbqLocker { bbqCallee.lock() };
+    return bbqCallee.get();
+}
+
 void CalleeGroup::releaseBBQCallee(const AbstractLocker& locker, FunctionCodeIndex functionIndex)
 {
     ASSERT(Options::freeRetiredWasmCode());

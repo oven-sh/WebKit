@@ -212,10 +212,16 @@ static inline RefPtr<Wasm::JITCallee> jitCompileAndSetHeuristics(Wasm::IPIntCall
     }
 
     bool compile = false;
+    RefPtr<Wasm::BBQCallee> retiredCallee;
     {
         Locker locker { tierUpCounter.m_lock };
         switch (tierUpCounter.compilationStatus(memoryMode)) {
         case Wasm::IPIntTierUpCounter::CompilationStatus::NotCompiled:
+            retiredCallee = calleeGroup.tryGetBBQCalleeConcurrently(functionIndex);
+            if (retiredCallee) {
+                tierUpCounter.optimizeSoon();
+                break;
+            }
             compile = true;
             tierUpCounter.setCompilationStatus(memoryMode, Wasm::IPIntTierUpCounter::CompilationStatus::Compiling);
             break;
