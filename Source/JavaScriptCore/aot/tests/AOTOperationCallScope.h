@@ -24,6 +24,7 @@ public:
         : m_deferGC(vm)
         , m_topCallFrame(vm.topCallFrame, vm.topCallFrame)
         , m_topEntryFrame(vm.topEntryFrame, static_cast<EntryFrame*>(Thread::currentSingleton().stack().origin()))
+        , m_outermostCallee(vm.outermostCallee, std::bit_cast<void*>(VM::startsModules))
     {
     }
 
@@ -31,6 +32,7 @@ private:
     DeferGC m_deferGC;
     SetForScope<CallFrame*> m_topCallFrame;
     SetForScope<EntryFrame*> m_topEntryFrame;
+    SetForScope<void*> m_outermostCallee;
 };
 
 template<typename Operation, typename... Arguments>

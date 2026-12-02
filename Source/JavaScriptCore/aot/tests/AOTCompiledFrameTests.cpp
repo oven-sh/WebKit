@@ -1583,6 +1583,9 @@ static void checkSamplesAtEveryInstruction(LoadedProgram& program)
     evaluateModuleSynchronously(realm, ModuleID { 0u });
     DeferGC deferGC(vm);
     Ref samplingProfiler = vm.createSamplingProfiler(Stopwatch::create());
+    AOT_TEST_CHECK(vm.hasSamplingProfiler);
+    vm.createSamplingProfiler(Stopwatch::create())->shutdown();
+    AOT_TEST_CHECK(vm.hasSamplingProfiler);
     auto registered = [&](ASCIILiteral name) {
         return registry->getDirect(vm, Identifier::fromString(vm, name));
     };
@@ -1612,6 +1615,7 @@ static void checkSamplesAtEveryInstruction(LoadedProgram& program)
         AOT_TEST_CHECK_FOR_SOURCE(sampler.numberOfSamplesWithInterpretedFunctions() > 100, name);
     }
     samplingProfiler->shutdown();
+    AOT_TEST_CHECK(!vm.hasSamplingProfiler);
 }
 
 static void checkBytecodeOffsetsAtEveryInstruction(LoadedProgram& program)

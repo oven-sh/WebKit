@@ -64,10 +64,13 @@
 #include <wtf/win/Win32Handle.h>
 #endif
 
+#include "AOTClosureWord.h"
 #include "AOTCompiledCallee.h"
 #include "AOTCompiledFrame.h"
 #include "AOTFunctionDescription.h"
+#include "AOTFunctionTables.h"
 #include "AOTImage.h"
+#include "AOTModuleHost.h"
 #include "AOTSavedFrame.h"
 #include "AOTStackTrace.h"
 
@@ -842,6 +845,7 @@ void SamplingProfiler::Sampler::takeSample(std::span<SamplingProfiler*> profiler
     // What counts is this instant, whatever the thread gets to before it is suspended. Short calls have often
     // returned by then, and their time would go to whatever runs between them.
     MonotonicTime timestamp = MonotonicTime::now();
+    bool worldWasStopped = m_vm.heap.worldIsStopped();
     ThreadState state = ThreadState::Program;
     bool isInJavaScript = false;
     CodeBlock* outermostCodeBlock = nullptr;
@@ -850,9 +854,9 @@ void SamplingProfiler::Sampler::takeSample(std::span<SamplingProfiler*> profiler
         state = ThreadState::GarbageCollector;
     else if (m_vm.topEntryFrame) {
         WTF::loadLoadFence();
-        isInJavaScript = true;
         outermostCodeBlock = m_vm.outermostCodeBlock;
         outermostCallee = std::bit_cast<CalleeBits>(m_vm.outermostCallee);
+        isInJavaScript = !!outermostCallee.rawPtr();
     } else if (m_vm.isIdle())
         state = ThreadState::Idle;
 
@@ -877,11 +881,11 @@ void SamplingProfiler::Sampler::takeSample(std::span<SamplingProfiler*> profiler
             return;
     }
 
-    if (outermostCallee.rawPtr()) {
+    if (isInJavaScript) {
         // The frame may have left it, by a tail call or an OSR exit. Then it is only safe if the collector is yet to visit the
-        // profilers before it removes anything from the set, which is certain as long as it has not stopped the world.
+        // profilers before it removes anything from the set, which is certain if the world has run since this thread took their lock.
         auto canUseCodeBlock = [&] {
-            if (m_vm.heap.worldIsStopped())
+            if (worldWasStopped && m_vm.heap.worldIsStopped())
                 return false;
             Locker codeBlockSetLocker { m_vm.heap.codeBlockSet().getLock() };
             return m_vm.heap.codeBlockSet().contains(codeBlockSetLocker, outermostCodeBlock);
@@ -1308,6 +1312,9 @@ void SamplingProfiler::processUnverifiedStackTraces()
         };
 #endif
 
+#if ENABLE(AOT)
+        bool wasCalledWithoutCell = false;
+#endif
         auto storeCalleeIntoLastFrame = [&] (UnprocessedStackFrame& unprocessedStackFrame) {
             // Set the callee if it's a valid GC object.
             CalleeBits calleeBits = unprocessedStackFrame.unverifiedCallee;
@@ -1338,6 +1345,30 @@ void SamplingProfiler::processUnverifiedStackTraces()
                 return;
             }
 
+#if ENABLE(AOT)
+            const AOT::Image* image = m_vm.aotState().image;
+            auto storeFunctionWithCodeAt = [&] (const void* address) {
+                AOT::CodeLocation code = image->locate(address);
+                if (code.kind != AOT::CodeKind::Function)
+                    return false;
+                stackFrame.compiledFrame = { AOT::CompiledFunctionID(code.function), AOT::FunctionDescription(image->rootFunctionOf(code.function)).sourceFunction(), CallSiteIndex(), false, false };
+                return true;
+            };
+
+            auto storeFunctionOfClosureWord = [&] (uint64_t word) {
+                if (!AOT::ClosureWord::isClosureWord(word) || !image->programTables().hasClosureNumber(AOT::ClosureWord::closureNumberOf(word)))
+                    return false;
+                stackFrame.compiledFrame = { { }, AOT::FunctionDescription(AOT::functionOfClosureWord(word)).sourceFunction(), CallSiteIndex(), false, false };
+                return true;
+            };
+
+            if (image && !unprocessedStackTrace.wasWalked && !alreadyHasExecutable) {
+                wasCalledWithoutCell = storeFunctionOfClosureWord(std::bit_cast<uint64_t>(calleeBits)) || storeFunctionWithCodeAt(calleeBits.rawPtr());
+                if (wasCalledWithoutCell)
+                    return;
+            }
+#endif
+
             JSValue callee = calleeBits.asCell();
             if (!HeapUtil::isValueGCObject(m_vm.heap, filter, callee)) {
                 if (!alreadyHasExecutable)
@@ -1367,9 +1398,7 @@ void SamplingProfiler::processUnverifiedStackTraces()
                 return;
             }
             if (auto* savedFrame = unprocessedStackTrace.wasWalked ? nullptr : dynamicDowncast<AOT::SavedFrame>(calleeCell)) {
-                const AOT::Image& image = *m_vm.aotState().image;
-                if (AOT::CodeLocation code = image.locate(savedFrame->resumeAddress()); code.kind == AOT::CodeKind::Function)
-                    stackFrame.compiledFrame = { AOT::CompiledFunctionID(code.function), AOT::FunctionDescription(image.rootFunctionOf(code.function)).sourceFunction(), CallSiteIndex(), false, false };
+                storeFunctionWithCodeAt(savedFrame->resumeAddress());
                 return;
             }
 #endif
@@ -1514,8 +1543,11 @@ void SamplingProfiler::processUnverifiedStackTraces()
             StackFrame& frame = stackTrace.frames.last();
             bool isShown = frame.frameType != FrameType::Unknown;
 #if ENABLE(AOT)
-            if (frame.isCompiledFrame())
-                isShown = shownFrames.shows(AOT::FunctionDescription(frame.compiledFrame.function).visibility(), false);
+            if (frame.isCompiledFrame()) {
+                // The hidden body that calls the code of a file is defined where that is, and stands for it.
+                AOT::FunctionDescription description(frame.compiledFrame.function);
+                isShown = shownFrames.shows(description.visibility(), false) || (wasCalledWithoutCell && description.isOfProgram());
+            }
 #endif
             if (!isShown)
                 stackTrace.frames.clear();
@@ -1673,8 +1705,14 @@ String SamplingProfiler::StackFrame::displayName(VM& vm)
 #if ENABLE(AOT)
     if (isCompiledFrame()) {
         AOT::FunctionDescription description(compiledFrame.function);
-        if (description.codeType() == ModuleCode)
-            return "(module)"_s;
+        if (description.codeType() == ModuleCode) {
+            auto isDefinedInESModule = [&] {
+                AOT::Typed::ModuleID module = compiledModule();
+                return module && AOT::isESModule(module);
+            };
+            bool standsForCommonJSModule = description.visibility() == AOT::TraceVisibility::Hidden && !isDefinedInESModule();
+            return standsForCommonJSModule ? emptyString() : String("(module)"_s);
+        }
         return description.stackTraceName(vm);
     }
 #endif

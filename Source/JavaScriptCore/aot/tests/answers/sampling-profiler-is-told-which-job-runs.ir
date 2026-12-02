@@ -1,0 +1,209 @@
+# compiled code that runs one job after another notes the function of each, for a sample whose stack is not read in time: also without a profiler, as the job may create one, and for a step of a chain of reactions, which has no cell
+# LIBRARY: own
+# STATISTIC: ReactionChainsBuilt = 1
+# RUN: run-in-shell --forceSamplingProfilerToMissStacks=1 work = name => { const profiler = createSamplingProfiler({ intervalInMicroseconds: 100, recordsSamplesWithoutFrames: true }); const found = new Set; for (work.end ??= Date.now() + 60000; !found.size && Date.now() < work.end;) { const { stackTraces, withoutFrames } = profiler.releaseSamples(); for (const { frames } of stackTraces) found.add(frames.join() || "no function"); for (const { state } of withoutFrames) { if (state !== "GarbageCollector") found.add(state); } } profiler.shutdown(); print(name + " is in " + [...found] + "."); }; drive = ({ entered }) => Promise.resolve().then(entered);
+# CHECK: entered is in entered.
+# CHECK-NEXT: resumed is in resumed.
+# CHECK-NEXT: resumedNext is in resumedNext.
+# CHECK-NEXT: handler is in handler.
+# CHECK-NEXT: firstOfChain is in firstOfChain.
+# CHECK-NEXT: generator is in generator.
+# CHECK-NEXT: secondOfChain is in secondOfChain.
+# CHECK-NEXT: exited with 0
+# CHECK-NEXT: the source prints the same
+# -- source: main.mjs
+# async function resumed() { await 0; work("resumed"); }
+# async function resumedNext() { await 0; work("resumedNext"); }
+# function handler() { work("handler"); }
+# async function* generator() { await 0; work("generator"); }
+# function entered() {
+#   work("entered");
+#   resumed();
+#   resumedNext();
+#   Promise.resolve().then(handler);
+#   Promise.resolve().then(function firstOfChain() { work("firstOfChain"); }).then(function secondOfChain() { work("secondOfChain"); });
+#   generator().next();
+# }
+# function nothing() { }
+# function lower(holder) { return holder.text.toLowerCase(); }
+# async function awaitsOnce() { await 0; }
+# async function awaitsTwice() { await 0; await 0; }
+# function queue(promise, handlerOrNone, count) { for (let i = 0; i < count; i++) promise.then(handlerOrNone); }
+# drive({ entered, nothing, lower, awaitsOnce, awaitsTwice, queue });
+# -- end of source
+
+module m0 path="main.mjs" displayPath="main.mjs" body=f0 namespaceLayout=L(m0)
+entry module=m0
+layout L0 module=m0 position=775 fields=[{key="awaitsOnce" declared={type=anything} flags=[IsRequired]}, {key="awaitsTwice" declared={type=anything} flags=[IsRequired]}, {key="entered" declared={type=anything} flags=[IsRequired]}, {key="lower" declared={type=anything} flags=[IsRequired]}, {key="nothing" declared={type=anything} flags=[IsRequired]}, {key="queue" declared={type=anything} flags=[IsRequired]}] declaredOrder=[2, 4, 3, 0, 1, 5] place=775 ownFieldCount=6
+variable g0 name="resumed" module=m0 declared={type=f1 flags=[IsFromCompiler]} initialization=Function function=f1 flags=[IsImmutable] place=1
+variable g1 name="resumedNext" module=m0 declared={type=f2 flags=[IsFromCompiler]} initialization=Function function=f2 flags=[IsImmutable] place=2
+variable g2 name="handler" module=m0 declared={type=f3 flags=[IsFromCompiler]} initialization=Function function=f3 flags=[IsImmutable] place=3
+variable g3 name="generator" module=m0 declared={type=f4 flags=[IsFromCompiler]} initialization=Function function=f4 flags=[IsImmutable] place=4
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = NewClosure function=f5 @0
+    v1 = Convert v0 declared={type=f5 flags=[IsFromCompiler]} @0
+    v2 = NewClosure function=f6 @0
+    v3 = Convert v2 declared={type=f6 flags=[IsFromCompiler]} @0
+    v4 = NewClosure function=f7 @0
+    v5 = Convert v4 declared={type=f7 flags=[IsFromCompiler]} @0
+    v6 = NewClosure function=f8 @0
+    v7 = Convert v6 declared={type=f8 flags=[IsFromCompiler]} @0
+    v8 = NewClosure function=f9 @0
+    v9 = Convert v8 declared={type=f9 flags=[IsFromCompiler]} @0
+    v10 = NewClosure function=f10 @0
+    v11 = Convert v10 declared={type=f10 flags=[IsFromCompiler]} @0
+    v12 = Builtin builtin=GlobalThis @769
+    v13 = PropGet v12 key="drive" [isFreeName] @769
+    v14 = NewObject -, v1, v3, v5, v7, v9, v11 layout=L0 fields=[2, 4, 3, 0, 1, 5] @775
+    v15 = FinishObject v14 @775
+    v16 = Call v13, -, v15 calleeName="drive" @769
+    v17 = Undefined @769
+    Return v17 @769
+}
+function f1 name="resumed" module=m0 flags=[IsAsync, HasThis, HasExplicitName] syntax=[HasLiveAwait] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = Integer @33
+    v2 = Await v1, v0 @33
+    v3 = Builtin builtin=GlobalThis @36
+    v4 = PropGet v3 key="work" [isFreeName] @36
+    v5 = String string="resumed" @41
+    v6 = Call v4, -, v5 calleeName="work" @36
+    v7 = Undefined @36
+    Return v7 @36
+}
+function f2 name="resumedNext" module=m0 position=55 flags=[IsAsync, HasThis, HasExplicitName] syntax=[HasLiveAwait] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = Integer @92
+    v2 = Await v1, v0 @92
+    v3 = Builtin builtin=GlobalThis @95
+    v4 = PropGet v3 key="work" [isFreeName] @95
+    v5 = String string="resumedNext" @100
+    v6 = Call v4, -, v5 calleeName="work" @95
+    v7 = Undefined @95
+    Return v7 @95
+}
+function f3 name="handler" module=m0 position=118 flags=[HasExplicitName] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Builtin builtin=GlobalThis @139
+    v1 = PropGet v0 key="work" [isFreeName] @139
+    v2 = String string="handler" @144
+    v3 = Call v1, -, v2 calleeName="work" @139
+    v4 = Undefined @139
+    Return v4 @139
+}
+function f4 name="generator" module=m0 position=158 flags=[IsAsync, IsGenerator, HasThis, TakesCallee, HasExplicitName] syntax=[HasLiveAwait] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, IsNeverCalledByHost] {
+  b0(v0: anything, v1: function):
+    InitialYield v0 @158
+    v3 = Integer @194
+    v4 = Await v3, v0 @194
+    v5 = Builtin builtin=GlobalThis @197
+    v6 = PropGet v5 key="work" [isFreeName] @197
+    v7 = String string="generator" @202
+    v8 = Call v6, -, v7 calleeName="work" @197
+    v9 = Undefined @197
+    Return v9 @197
+}
+function f5 name="entered" module=m0 position=218 flags=[HasExplicitName] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Builtin builtin=GlobalThis @241
+    v1 = PropGet v0 key="work" [isFreeName] @241
+    v2 = String string="entered" @246
+    v3 = Call v1, -, v2 calleeName="work" @241
+    v4 = GetModuleVariable variable=g0 @260
+    v5 = Call v4 calleeName="resumed" @260
+    v6 = GetModuleVariable variable=g1 @273
+    v7 = Call v6 calleeName="resumedNext" @273
+    v8 = Builtin builtin=GlobalThis @290
+    v9 = PropGet v8 key="Promise" [isFreeName] @290
+    v10 = Convert v9 declared={type=builtin(Promise) flags=[IsExpected]} @290
+    v11 = PropGet v10 key="resolve" @290
+    v12 = Convert v11 declared={type=builtin(PromiseResolve) flags=[IsExpected]} @290
+    v13 = Call v12, v10 calleeKey="resolve" calleeName="Promise.resolve" @298
+    v14 = PropGet v13 key="then" @306
+    v15 = GetModuleVariable variable=g2 @313
+    v16 = Call v14, v13, v15 calleeKey="then" calleeName="then" @308
+    v17 = Builtin builtin=GlobalThis @325
+    v18 = PropGet v17 key="Promise" [isFreeName] @325
+    v19 = Convert v18 declared={type=builtin(Promise) flags=[IsExpected]} @325
+    v20 = PropGet v19 key="resolve" @325
+    v21 = Convert v20 declared={type=builtin(PromiseResolve) flags=[IsExpected]} @325
+    v22 = Call v21, v19 calleeKey="resolve" calleeName="Promise.resolve" @333
+    v23 = PropGet v22 key="then" @341
+    v24 = NewClosure function=f11 @348
+    v25 = Call v23, v22, v24 calleeKey="then" calleeName="then" @343
+    v26 = PropGet v25 key="then" @397
+    v27 = NewClosure function=f12 @404
+    v28 = Call v26, v25, v27 calleeKey="then" calleeName="then" @399
+    v29 = GetModuleVariable variable=g3 @460
+    v30 = Call v29 calleeName="generator" @460
+    v31 = PropGet v30 key="next" @470
+    v32 = Call v31, v30 calleeKey="next" calleeName="next" @472
+    v33 = Undefined @460
+    Return v33 @460
+}
+function f6 name="nothing" module=m0 position=482 flags=[HasExplicitName] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Undefined @482
+    Return v0 @482
+}
+function f7 name="lower" module=m0 position=505 flags=[HasExplicitName] length=1 thisType={type=anything} parameters=[{type=anything flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = PropGet v0 key="text" @537
+    v2 = PropGet v1 key="toLowerCase" @544
+    v3 = Call v2, v1 calleeKey="toLowerCase" calleeName="holder.text.toLowerCase" @549
+    ReturnCall v3 @549
+}
+function f8 name="awaitsOnce" module=m0 position=566 flags=[IsAsync, HasThis, HasExplicitName] syntax=[HasLiveAwait] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = Integer @602
+    v2 = Await v1, v0 @602
+    v3 = Undefined @596
+    Return v3 @596
+}
+function f9 name="awaitsTwice" module=m0 position=607 flags=[IsAsync, HasThis, HasExplicitName] syntax=[HasLiveAwait] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = Integer @644
+    v2 = Await v1, v0 @644
+    v3 = Integer @653
+    v4 = Await v3, v0 @653
+    v5 = Undefined @647
+    Return v5 @647
+}
+function f10 name="queue" module=m0 position=658 flags=[HasExplicitName] length=3 thisType={type=anything} parameters=[{type=anything flags=[IsExpected]}, {type=anything}, {type=anything}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything, v1: anything, v2: anything):
+    v3 = Integer @719
+    v4 = Convert v3 declared={type=number flags=[IsExpected]} @719
+    Jump -> next b1(v4) @715
+  b1(v5):
+    LoopHint @715
+    v7 = Less v5, v2 @722
+    Branch v7 -> taken b2(), notTaken b3() @722
+  b2():
+    v8 = PropGet v0 key="then" @738
+    v9 = Call v8, v0, v1 calleeKey="then" calleeName="promise.then" @746
+    v10 = Increment v5 @733
+    v11 = Convert v10 declared={type=number flags=[IsExpected]} @733
+    Jump -> next b1(v11) @733
+  b3():
+    v12 = Undefined @733
+    Return v12 @733
+}
+function f11 name="firstOfChain" module=m0 position=348 flags=[HasExplicitName] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Builtin builtin=GlobalThis @374
+    v1 = PropGet v0 key="work" [isFreeName] @374
+    v2 = String string="firstOfChain" @379
+    v3 = Call v1, -, v2 calleeName="work" @374
+    v4 = Undefined @374
+    Return v4 @374
+}
+function f12 name="secondOfChain" module=m0 position=404 flags=[HasExplicitName] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Builtin builtin=GlobalThis @431
+    v1 = PropGet v0 key="work" [isFreeName] @431
+    v2 = String string="secondOfChain" @436
+    v3 = Call v1, -, v2 calleeName="work" @431
+    v4 = Undefined @431
+    Return v4 @431
+}

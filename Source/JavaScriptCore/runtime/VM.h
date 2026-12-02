@@ -445,11 +445,10 @@ public:
     WriteBarrier<JSSentinel> m_fastArraySentinel;
     WriteBarrier<JSSentinel> m_fastStringSentinel;
     // What the outermost entry frame calls, for a sampling profiler to read while the thread runs. Stale without a topEntryFrame. Also a pair.
+    // Stored without a profiler too: what is called may create one, and the frame does not always keep its callee.
     CodeBlock* outermostCodeBlock { nullptr };
-    JSCell* outermostCallee { nullptr };
-    // An entry stores those two if this is its previous topEntryFrame. It is zero as long as there is a profiler. Without one none does.
-    static constexpr uintptr_t matchesNoEntryFrame = 1;
-    uintptr_t previousEntryFrameOfOutermost { matchesNoEntryFrame };
+    void* outermostCallee { nullptr }; // A JSCell, the AOT::ClosureWord or the code of a function that has none, or null between two jobs of compiled code, where nothing is entered.
+    static constexpr uintptr_t startsModules = JSValue::ValueUndefined; // outermostCallee until compiled code gets to a body. Unlike with null, there can be frames.
 private:
 
     struct EntryScopeServicesBits {
@@ -479,6 +478,8 @@ private:
 public:
     // See AllowLazyMaterializationOfImmutableProperties. (Declared here because it fills padding: no other field moves.)
     unsigned allowLazyMaterializationOfImmutablePropertiesCount { 0 };
+
+    bool hasSamplingProfiler { false }; // For generated code.
 private:
     RefPtr<CrossTaskToken> m_crossTaskToken;
     VMIdentifier m_identifier;
@@ -900,9 +901,9 @@ public:
         return OBJECT_OFFSETOF(VM, outermostCallee);
     }
 
-    static constexpr ptrdiff_t offsetOfPreviousEntryFrameOfOutermost()
+    static constexpr ptrdiff_t offsetOfHasSamplingProfiler()
     {
-        return OBJECT_OFFSETOF(VM, previousEntryFrameOfOutermost);
+        return OBJECT_OFFSETOF(VM, hasSamplingProfiler);
     }
 
     static constexpr ptrdiff_t topEntryFrameOffset()

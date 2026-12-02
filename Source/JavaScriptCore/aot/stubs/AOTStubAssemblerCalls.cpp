@@ -19,7 +19,7 @@ namespace JSC { namespace AOT {
 CCallHelpers::Jump StubAssembler::loadVMAndBranchIfItHasSamplingProfiler(GPRReg vm)
 {
     loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), vm);
-    return branchTestPtr(Zero, Address(vm, VM::offsetOfPreviousEntryFrameOfOutermost()));
+    return branchTest8(NonZero, Address(vm, VM::offsetOfHasSamplingProfiler()));
 }
 
 void StubAssembler::emitPrologueUnderReturnAddress()

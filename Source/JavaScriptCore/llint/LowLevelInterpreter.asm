@@ -1748,8 +1748,9 @@ if ((ARM64E or ARM64) or X86_64) and ADDRESS64 and not C_LOOP
             storepairq a1, a5, VMEntryRecord::m_vm[sp]
             loadpairq VM::topCallFrame[a1], t8, t9 # topCallFrame and topEntryFrame
             storepairq t8, t9, VMEntryRecord::m_prevTopCallFrame[sp]
-            bpneq VM::previousEntryFrameOfOutermost[a1], t9, .isNotOutermost
+            btpnz t9, .hasNotedOutermost
             storepairq a2, a3, VM::outermostCodeBlock[a1]
+            btbz VM::hasSamplingProfiler[a1], .hasNotedOutermost
             emit "dmb ishst" # The sampling profiler reads topEntryFrame first.
         else
             storeq a1, VMEntryRecord::m_vm[sp]
@@ -1758,11 +1759,12 @@ if ((ARM64E or ARM64) or X86_64) and ADDRESS64 and not C_LOOP
             storeq t0, VMEntryRecord::m_prevTopCallFrame[sp]
             loadq VM::topEntryFrame[a1], t0
             storeq t0, VMEntryRecord::m_prevTopEntryFrame[sp]
-            bpneq VM::previousEntryFrameOfOutermost[a1], t0, .isNotOutermost
+            btpnz t0, .hasNotedOutermost
             storeq a2, VM::outermostCodeBlock[a1]
             storeq a3, VM::outermostCallee[a1]
         end
-    .isNotOutermost:
+    .hasNotedOutermost:
+        assert(macro (ok) btpnz VM::outermostCallee[a1], ok end)
     end
 
     macro vmEntryToJavaScriptStoreHeader(scratch, argCount)

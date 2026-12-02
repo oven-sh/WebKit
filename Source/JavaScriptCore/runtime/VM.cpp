@@ -931,12 +931,8 @@ NEVER_INLINE Ref<SamplingProfiler> VM::createSamplingProfiler(Ref<Stopwatch>&& s
     JSC_REMOVABLE_DEFINITION(Profilers, &VM::createSamplingProfiler);
     ASSERT(currentThreadIsHoldingAPILock());
     Ref samplingProfiler = adoptRef(*new SamplingProfiler(*this, WTF::move(stopwatch)));
-    if (m_samplingProfilers.isEmpty()) {
-        outermostCodeBlock = nullptr;
-        outermostCallee = nullptr;
-        previousEntryFrameOfOutermost = 0;
-    }
     m_samplingProfilers.append(samplingProfiler);
+    hasSamplingProfiler = true;
     return samplingProfiler;
 }
 
@@ -946,8 +942,7 @@ void VM::didShutDownSamplingProfiler(SamplingProfiler& samplingProfiler)
     m_samplingProfilers.removeFirstMatching([&](auto& other) {
         return other.ptr() == &samplingProfiler;
     });
-    if (m_samplingProfilers.isEmpty())
-        previousEntryFrameOfOutermost = matchesNoEntryFrame;
+    hasSamplingProfiler = !m_samplingProfilers.isEmpty();
 }
 
 void VM::enableSamplingProfiler()

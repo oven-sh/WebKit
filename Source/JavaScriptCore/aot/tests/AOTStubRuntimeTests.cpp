@@ -2069,7 +2069,7 @@ static void testCallsIntoCLibraryLeaveFrameRecordForSamplingProfiler()
     runner.instance().builtinBindings.directFunctions = &directFunction;
 
     for (bool hasSamplingProfiler : { false, true }) {
-        vm.previousEntryFrameOfOutermost = hasSamplingProfiler ? 0 : VM::matchesNoEntryFrame;
+        vm.hasSamplingProfiler = hasSamplingProfiler;
         auto check = [&](bool leavesRecord, const auto& run) {
             vm.topCallFrame = nullptr;
             wasCalledBelowRecordAtTopCallFrame = !leavesRecord;

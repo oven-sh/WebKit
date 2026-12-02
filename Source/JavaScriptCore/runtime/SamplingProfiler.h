@@ -174,7 +174,7 @@ public:
         int functionStartLine();
         unsigned functionStartColumn();
         std::tuple<SourceProvider*, SourceID> sourceProviderAndID();
-        String url();
+        JS_EXPORT_PRIVATE String url();
     };
 
     struct UnprocessedStackTrace {
@@ -236,7 +236,7 @@ public:
     JS_EXPORT_PRIVATE void setMaximumStackDepth(size_t) WTF_REQUIRES_LOCK(m_lock);
     // With this, every tick of the timer leaves either a stack trace or a sample without frames, unless this profiler is writing a
     // report. If JavaScript has returned by the time the thread is suspended, or its stack cannot be walked, the stack trace is cut
-    // down to its outermost frame. That frame is known unless it was called while the VM had no profiler.
+    // down to its outermost frame. None is left if that one is hidden, or is no function's and the collector has stopped the world.
     void setRecordsSamplesWithoutFrames(bool records) WTF_REQUIRES_LOCK(m_lock)
     {
         if (std::exchange(m_recordsSamplesWithoutFrames, records) != records)

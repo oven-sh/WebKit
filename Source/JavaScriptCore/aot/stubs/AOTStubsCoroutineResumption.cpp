@@ -8,6 +8,7 @@
 
 #if ENABLE(AOT)
 
+#include "AOTCellFormat.h"
 #include "AOTConvention.h"
 #include "AOTInstance.h"
 #include "AOTSavedCodeAddresses.h"
@@ -185,14 +186,33 @@ void generateEnterSavedFrame(StubAssembler& jit)
     const Address calleeSlot = CCallHelpers::addressFor(CallFrameSlot::callee);
     const Address endsJob(fp, AdapterFrame::offsetOfNewTarget);
     auto coroutineWord = [](ptrdiff_t offset) { return Address(instanceGPR, static_cast<int32_t>(offset)); };
-    auto noteEntered = [&](GPRReg callee, GPRReg context) {
+    const Address valueArgument = CCallHelpers::addressFor(virtualRegisterForArgumentIncludingThis(static_cast<int>(JSGenerator::Argument::Value)));
+    const Address modeArgument = CCallHelpers::addressFor(virtualRegisterForArgumentIncludingThis(static_cast<int>(JSGenerator::Argument::ResumeMode)));
+    // Once those two are loaded: the address of VM::outermostCallee or, below another entry, of a word that nothing reads.
+    const Address placeOfCallee = modeArgument;
+    auto findPlaceOfCallee = [&] {
+        jit.loadPtr(Address(fp), next);
+        jit.addPtr(TrustedImm32(valueArgument.offset), fp, scratch);
+        Jump isNotOutermost = jit.branchTestPtr(CCallHelpers::NonZero, Address(next, EntryFrame::vmEntryRecordOffset() + OBJECT_OFFSETOF(VMEntryRecord, m_prevTopEntryFrame)));
+        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), scratch);
+        jit.addPtr(TrustedImm32(VM::offsetOfOutermostCallee()), scratch);
+        isNotOutermost.link(&jit);
+        jit.storePtr(scratch, placeOfCallee);
+    };
+    enum class CalleeIsInHeap : bool { No, Yes };
+    auto noteEntered = [&](GPRReg callee, GPRReg context, CalleeIsInHeap calleeIsInHeap = CalleeIsInHeap::Yes) {
         jit.loadPtr(Address(fp), next);
         jit.storePtr(context, Address(next, EntryFrame::vmEntryRecordOffset() + OBJECT_OFFSETOF(VMEntryRecord, m_context)));
-        jit.loadPtr(Address(next, EntryFrame::vmEntryRecordOffset() + OBJECT_OFFSETOF(VMEntryRecord, m_prevTopEntryFrame)), next);
-        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), vm);
-        Jump isNotOutermost = jit.branchPtr(CCallHelpers::NotEqual, Address(vm, VM::offsetOfPreviousEntryFrameOfOutermost()), next);
-        jit.storePtr(callee, Address(vm, VM::offsetOfOutermostCallee()));
-        isNotOutermost.link(&jit);
+        if (calleeIsInHeap == CalleeIsInHeap::No) {
+            jit.load64(Address(callee, offsetOfSlimClosureWord), next);
+            callee = next;
+        }
+        jit.loadPtr(placeOfCallee, scratch);
+        jit.storePtr(callee, Address(scratch));
+    };
+    auto noteLeft = [&] {
+        jit.loadPtr(placeOfCallee, scratch);
+        jit.storePtr(CCallHelpers::TrustedImmPtr(nullptr), Address(scratch));
     };
     static_assert(tracksNoAsyncContext.word.base == AwaitConditionBase::VM && tracksNoAsyncContext.word.sizeInBytes == 1 && tracksNoAsyncContext.test == AwaitConditionTest::IsZero);
     RELEASE_ASSERT(noOverlap(calleeGPR, saved, mode, value, scratch));
@@ -200,19 +220,21 @@ void generateEnterSavedFrame(StubAssembler& jit)
     checkStubOperands(restoreSavedFrameToStack(), { saved, mode, value });
 
     jit.move(calleeGPR, saved);
-    jit.load32(CCallHelpers::addressFor(virtualRegisterForArgumentIncludingThis(static_cast<int>(JSGenerator::Argument::ResumeMode))), mode);
+    jit.load32(modeArgument, mode);
     jit.lshift32(mode, TrustedImm32(1), scratch);
     jit.urshift32(TrustedImm32(1), mode);
     jit.or32(scratch, mode);
     jit.and32(TrustedImm32(3), mode);
-    jit.load64(CCallHelpers::addressFor(virtualRegisterForArgumentIncludingThis(static_cast<int>(JSGenerator::Argument::Value))), value);
+    jit.load64(valueArgument, value);
     jit.load8(coroutineWord(AOT_INSTANCE_OFFSET(coroutines.nextEntryEndsJob)), scratch);
     jit.store8(TrustedImm32(0), coroutineWord(AOT_INSTANCE_OFFSET(coroutines.nextEntryEndsJob)));
     jit.store64(scratch, endsJob);
+    findPlaceOfCallee();
 
     Label enter = jit.label();
     jit.callStub(restoreSavedFrameToStack());
     jit.bindReturnLabel(StubFrameKind::SavedFrameAdapter);
+    noteLeft();
     jit.storePtr(CCallHelpers::TrustedImmPtr(nullptr), coroutineWord(AOT_INSTANCE_OFFSET(coroutines.resumableFrame)));
 
     JumpList leave;
@@ -332,6 +354,7 @@ void generateEnterSavedFrame(StubAssembler& jit)
     JumpList leaveBehindSuspension;
     jit.align();
     jit.bindEntry(resumeNextJob());
+    noteLeft();
     leaveBehindSuspension.append(jit.branchPtr(CCallHelpers::Below, sp, trapAwareSoftStackLimit()));
     leaveBehindSuspension.append(jit.branchTest64(CCallHelpers::Zero, endsJob));
     JumpList hasNoJob;
@@ -405,10 +428,13 @@ void generateEnterSavedFrame(StubAssembler& jit)
             jit.callStub(hasArgument ? callValue(1) : callValueCell(0));
             jit.bindReturnLabel(StubFrameKind::HandlerOfJob);
 #if CPU(X86_64)
-            if (hasArgument) {
+            if (hasArgument)
                 jit.bindEntry(handlerOfJobReturn());
+#endif
+            noteLeft();
+#if CPU(X86_64)
+            if (hasArgument)
                 returnsFulfillment = jit.branchTest8(CCallHelpers::NonZero, coroutineWord(AOT_INSTANCE_OFFSET(coroutines.handlerReturnsFulfillment)));
-            }
 #endif
             jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), vm);
             doesNotGoOn.append(jit.branchTestPtr(CCallHelpers::NonZero, Address(vm, VM::exceptionOffset())));
@@ -426,7 +452,7 @@ void generateEnterSavedFrame(StubAssembler& jit)
             jit.storePtr(promise, coroutineWord(AOT_INSTANCE_OFFSET(coroutines.promiseOfEnteredHandler)));
             jit.storePtr(CCallHelpers::TrustedImmPtr(nullptr), coroutineWord(AOT_INSTANCE_OFFSET(coroutines.enteredFrame)));
             jit.storePtr(promiseOfChain, calleeSlot);
-            noteEntered(handler, promiseOfChain);
+            noteEntered(handler, promiseOfChain, CalleeIsInHeap::No);
             hasHandlerOfReactionChain.append(jit.jump());
 
             isForOtherStatus.link(&jit);
@@ -485,7 +511,8 @@ void generateEnterSavedFrame(StubAssembler& jit)
         jit.store64(scratch, endsJob);
         jit.load64(generatorArgument, promise);
         jit.load64(chainArgument, handler);
-        jit.load64(CCallHelpers::addressFor(virtualRegisterForArgumentIncludingThis(static_cast<int>(JSGenerator::Argument::Value))), value);
+        jit.load64(valueArgument, value);
+        findPlaceOfCallee();
         jit.branchIfNotCell(promise).linkTo(entersFunction, &jit);
         jit.jump().linkTo(entersHandler, &jit);
     }

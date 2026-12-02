@@ -4034,7 +4034,7 @@ JSC_DEFINE_HOST_FUNCTION(functionSetSamplingProfilerThreadIsIdle, (JSGlobalObjec
     return JSValue::encode(jsUndefined());
 }
 
-// Returns { stackTraces: [{ timestamp, stopwatchTimestamp, frames: [name] }], withoutFrames: [{ state, first, last, count }] }, with times in milliseconds.
+// Returns { stackTraces: [{ timestamp, stopwatchTimestamp, frames: [name], urls: [url] }], withoutFrames: [{ state, first, last, count }] }, with times in milliseconds.
 static EncodedJSValue releaseSamples(JSGlobalObject* globalObject, SamplingProfiler& samplingProfiler)
 {
     VM& vm = globalObject->vm();
@@ -4050,12 +4050,16 @@ static EncodedJSValue releaseSamples(JSGlobalObject* globalObject, SamplingProfi
     auto stackTraces = JSON::Array::create();
     for (auto& stackTrace : samples.stackTraces) {
         auto frames = JSON::Array::create();
-        for (auto& frame : stackTrace.frames)
+        auto urls = JSON::Array::create();
+        for (auto& frame : stackTrace.frames) {
             frames->pushString(frame.displayName(vm));
+            urls->pushString(frame.url());
+        }
         auto object = JSON::Object::create();
         object->setDouble("timestamp"_s, stackTrace.timestamp.secondsSinceEpoch().milliseconds());
         object->setDouble("stopwatchTimestamp"_s, stackTrace.stopwatchTimestamp.milliseconds());
         object->setValue("frames"_s, WTF::move(frames));
+        object->setValue("urls"_s, WTF::move(urls));
         stackTraces->pushValue(WTF::move(object));
     }
 

@@ -187,9 +187,10 @@ macro doVMEntry(makeCall)
         storepairq vm, t3, VMEntryRecord::m_vm[sp]
         loadpairq VM::topCallFrame[vm], t4, t3
         storepairq t4, t3, VMEntryRecord::m_prevTopCallFrame[sp]
-        bpneq VM::previousEntryFrameOfOutermost[vm], t3, .isNotOutermost
+        btpnz t3, .hasNotedOutermost
         loadpairq ProtoCallFrame::codeBlockValue[protoCallFrame], t4, t3
         storepairq t4, t3, VM::outermostCodeBlock[vm]
+        btbz VM::hasSamplingProfiler[vm], .hasNotedOutermost
         emit "dmb ishst" # The sampling profiler reads topEntryFrame first.
     else
         loadp ProtoCallFrame::context[protoCallFrame], t4
@@ -199,14 +200,15 @@ macro doVMEntry(makeCall)
         storep t4, VMEntryRecord::m_prevTopCallFrame[sp]
         loadp VM::topEntryFrame[vm], t4
         storep t4, VMEntryRecord::m_prevTopEntryFrame[sp]
-        bpneq VM::previousEntryFrameOfOutermost[vm], t4, .isNotOutermost
+        btpnz t4, .hasNotedOutermost
         loadp ProtoCallFrame::codeBlockValue[protoCallFrame], t4
         storep t4, VM::outermostCodeBlock[vm]
         loadp ProtoCallFrame::calleeValue[protoCallFrame], t4
         storep t4, VM::outermostCallee[vm]
     end
 
-.isNotOutermost:
+.hasNotedOutermost:
+    assert(macro (ok) btpnz VM::outermostCallee[vm], ok end)
     loadi ProtoCallFrame::paddedArgCount[protoCallFrame], t4
     addp CallFrameHeaderSlots, t4, t4
     lshiftp 3, t4
