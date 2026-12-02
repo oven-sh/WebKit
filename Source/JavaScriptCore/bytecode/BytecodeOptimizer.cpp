@@ -491,6 +491,7 @@ static constexpr uint64_t bytecodeListFingerprint()
 // runs behind this pass, so decode() stops at one. The second stores to one value profile for each local: an opcode that
 // names more than one profile asks for them as a run (UnlinkedMetadataTable::addValueProfiles()), so that a table whose
 // operations share one profile has a bucket for each.
+// op_count_coverage has none either: it touches no register, and it is not pure.
 static_assert(bytecodeListFingerprint() == 17303165611992690196ull, "The bytecode list changed: classify each new opcode in BytecodeOptimizer.cpp and raise cachedTypesFormatRevision in CachedTypes.cpp");
 
 void BytecodeOptimizerAccess::computeImplicitUses(Insn& insn)
