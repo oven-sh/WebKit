@@ -1186,7 +1186,9 @@ ALWAYS_INLINE static void putMegamorphic(JSGlobalObject* globalObject, VM& vm, C
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    Structure* oldStructure = baseObject->structure();
+    // Bun: as in originalStructureBeforePut(). An embedder's put() can run script and leave the slot cacheable, and the
+    // entry that this files in VM::megamorphicCache() is keyed on this Structure.
+    Structure* oldStructure = WTF::opaque(baseObject->structure());
     baseObject->putInline(globalObject, uid, value, slot);
     RETURN_IF_EXCEPTION(scope, void());
 
@@ -4260,7 +4262,9 @@ static ALWAYS_INLINE size_t deleteByIdOptimize(JSGlobalObject* globalObject, VM&
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    Structure* oldStructure = baseValue.structureOrNull();
+    // Bun: as in originalStructureBeforePut(). deleteProperty() reifies the static properties of the base, and runs
+    // the trap of a Proxy. Either can collect.
+    Structure* oldStructure = WTF::opaque(baseValue.structureOrNull());
 
     DeletePropertySlot slot;
     bool result = deleteById(globalObject, vm, slot, baseValue, identifier, ecmaMode);
@@ -4386,7 +4390,9 @@ static ALWAYS_INLINE size_t deleteByValOptimize(JSGlobalObject* globalObject, VM
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     DeletePropertySlot slot;
-    Structure* oldStructure = baseValue.structureOrNull();
+    // Bun: as in originalStructureBeforePut(). deleteProperty() reifies the static properties of the base, and runs
+    // the trap of a Proxy. Either can collect.
+    Structure* oldStructure = WTF::opaque(baseValue.structureOrNull());
 
     if (baseValue.isObject() && !isCopyOnWrite(asObject(baseValue)->indexingMode()) && subscript.isInt32()) {
         CodeBlock* codeBlock = callFrame->codeBlock();

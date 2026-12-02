@@ -11,8 +11,15 @@
 # The offset of structureIDBase in g_config differs between platforms: without --offset it is the offset that is added to a register most often.
 #
 # A function that is listed in --expected (one name a line, '#' starts a comment that says why it is harmless) is not reported. Exit status 1 if anything else is found.
+#
+# Read by default: the ahead-of-time compiler, the LLInt slow paths, and the operations that hold the Structure from before a put or a delete across it and then file it in a cache. A put
+# runs setters and the traps of a Proxy, so a collection in there is ordinary. Those are the put, direct-put, delete and private-brand caches of the JIT tiers, the megamorphic puts (which
+# file that Structure in VM::megamorphicCache()), and the helpers of JITOperations.cpp that CACHES names, for a build that emits one of them out of line. It reads no other function by
+# default, and on some lanes it does not find a late decode that is there (Tools/Scripts/aot/README.md): a row is a finding, no row is not a proof.
 import re, subprocess, sys, collections
-a = sys.argv[1:]; binary = a[0]; symbols = binary; only = re.compile(r'AOT|llint_slow_path'); offset = None; expected = set(); show = '--show' in a; names_only = '--names-only' in a
+CACHES = (r'^_?operation(PutBy|DirectPutByVal|DeleteBy|SetPrivateBrand)[A-Za-z]*Optimize$|^_?operationPutBy[A-Za-z]*Megamorphic[A-Za-z]*$'
+          r'|putByValOptimize|directPutByValOptimize|putPrivateNameOptimize|deleteByIdOptimize|deleteByValOptimize|putMegamorphic|putByIdMegamorphic|putByValMegamorphic')
+a = sys.argv[1:]; binary = a[0]; symbols = binary; only = re.compile(r'AOT|llint_slow_path|' + CACHES); offset = None; expected = set(); show = '--show' in a; names_only = '--names-only' in a
 for i, x in enumerate(a):
     if x == '--symbols': symbols = a[i + 1]
     if x == '--only': only = re.compile(a[i + 1])
