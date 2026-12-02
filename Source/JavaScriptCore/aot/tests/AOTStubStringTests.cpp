@@ -587,11 +587,7 @@ static void testWideStringIsAppendedToBuilderByLeaf()
     vm.topCallFrame = nullptr;
     StubRun run = runner.run(stackStringBuilderAppendString(), { 0x1000, 0x2000, string.address() });
     AOT_TEST_CHECK(!run.calledOperation && run.result == 0x2001);
-#if OS(WINDOWS)
-    AOT_TEST_CHECK(!!vm.topCallFrame == isX86_64());
-#else
     AOT_TEST_CHECK(!vm.topCallFrame);
-#endif
     AOT_TEST_CHECK(runner.run(stackStringBuilderAppendString(), { 0, 0x2000, string.address() }).calledOperation);
 }
 
