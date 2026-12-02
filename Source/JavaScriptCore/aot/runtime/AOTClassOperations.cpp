@@ -763,21 +763,24 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPrivateDefine, void, (Instance* instance, E
         if (!own || !tryCreateField(vm, compiledObject->state(), *compiledObject, *own, defined)) {
             if (own && !state.objects->layouts.accept(*own, defined))
                 validateMutation(vm, *compiledObject, *own, ObjectMutation::StoreOfOtherType);
-            const CompiledStructure& before = compiledObject->compiledStructure();
+            Structure* structureBefore = WTF::opaque(compiledObject->structure());
+            const CompiledStructure& before = *uncheckedDowncast<CompiledStructure>(structureBefore);
             bool hadExtraProperties = compiledObject->hasExtraProperties();
             JSObject* extraBefore = extraPropertiesIfCreated(*compiledObject);
-            Structure* extraStructureBefore = extraBefore ? extraBefore->structure() : instance->realm.emptyExtraPropertiesStructure;
+            Structure* extraStructureBefore = WTF::opaque(extraBefore ? extraBefore->structure() : instance->realm.emptyExtraPropertiesStructure);
             vm.aotState().somePrivateNameLiesBesideFields = true;
             compiledObject->putDirectFromNativeCode(vm, uid, defined, attributesOfNameWithoutField);
             ensureRecordsOfKnownStructures(vm, state, classToken);
             bool needsBrand = !isBrand && location.hasBrand;
             if (!own && canUseDeclaredName && hadExtraProperties == !!extraBefore && (!needsBrand || isValidOffset(location.brand.offset)))
                 rememberDefinitionAmongExtraProperties(vm, classToken, field, *compiledObject, before, extraBefore, extraStructureBefore, needsBrand ? std::optional(location.brand.offset) : std::nullopt);
+            ensureStillAliveHere(structureBefore);
+            ensureStillAliveHere(extraStructureBefore);
         }
     } else {
         if (base->hasFrozenElementsInPlace()) [[unlikely]]
             base->moveFrozenElementsToSparseMap(vm);
-        Structure* before = base->structure();
+        Structure* before = WTF::opaque(base->structure());
         vm.aotState().somePrivateNameLiesBesideFields = true;
         if (!base->tryPutDirectByExistingTransition(vm, uid, defined, attributesOfNameWithoutField)) [[unlikely]] {
             PutPropertySlot slot(base, true);
@@ -790,6 +793,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPrivateDefine, void, (Instance* instance, E
             rememberDefinition(vm, classToken, field, before, base->structure(), std::nullopt);
         if (canUseDeclaredName && (!needsBrand || isValidOffset(location.brand.offset)))
             rememberDefinition(vm, classToken, field, before, base->structure(), needsBrand ? std::optional(location.brand.offset) : std::nullopt);
+        ensureStillAliveHere(before);
     }
     ensureStillAliveHere(classToken);
     OPERATION_RETURN(scope);
