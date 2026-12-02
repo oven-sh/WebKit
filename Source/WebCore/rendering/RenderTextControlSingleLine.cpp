@@ -24,6 +24,7 @@
 #include "config.h"
 #include "RenderTextControlSingleLine.h"
 
+#include "BlockHitTester.h"
 #include "CSSFontSelector.h"
 #include "CSSValueKeywords.h"
 #include "ContainerNodeInlines.h"
@@ -285,7 +286,7 @@ void RenderTextControlSingleLine::layout()
 
 bool RenderTextControlSingleLine::nodeAtPoint(const HitTestRequest& request, HitTestResult& result, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction hitTestAction)
 {
-    if (!RenderTextControl::nodeAtPoint(request, result, locationInContainer, accumulatedOffset, hitTestAction))
+    if (!Paint::BlockHitTester::hitTest(*this, request, result, locationInContainer, accumulatedOffset, hitTestAction))
         return false;
 
     // Say that we hit the inner text element if
@@ -397,16 +398,16 @@ LayoutUnit RenderTextControlSingleLine::preferredContentLogicalWidth(float charW
     float maxCharWidth = 0.f;
 
 #if !PLATFORM(IOS_FAMILY)
-    CheckedRef fontCascade = style().fontCascade();
-    const auto& family = fontCascade->firstFamily().name;
+    auto& fontCascade = style().fontCascade();
+    const auto& family = fontCascade.firstFamily().name;
     // Since Lucida Grande is the default font, we want this to match the width
     // of MS Shell Dlg, the default font for textareas in Firefox, Safari Win and
     // IE for some encodings (in IE, the default font is encoding specific).
     // 4027 is the (xMax - xMin) value in the "head" font table for MS Shell Dlg.
     if (family == "Lucida Grande"_s)
         maxCharWidth = scaleEmToUnits(4027);
-    else if (fontCascade->hasValidAverageCharWidth())
-        maxCharWidth = roundf(fontCascade->primaryFont().maxCharWidth());
+    else if (fontCascade.hasValidAverageCharWidth())
+        maxCharWidth = roundf(fontCascade.primaryFont().maxCharWidth());
 #endif
 
     // For text inputs, IE adds some extra width.

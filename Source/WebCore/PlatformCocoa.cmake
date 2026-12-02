@@ -1096,6 +1096,8 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
     Modules/ShapeDetection/Implementation/Cocoa/FaceDetectorImplementation.h
     Modules/ShapeDetection/Implementation/Cocoa/TextDetectorImplementation.h
 
+    Modules/WebGPU/GraphicsContextGLANGLEWebGPU.h
+
     Modules/airplay/WebMediaSessionManager.h
     Modules/airplay/WebMediaSessionManagerClient.h
 
@@ -1394,6 +1396,7 @@ list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/graphics/cv/CVUtilities.h
     platform/graphics/cv/ImageRotationSessionVT.h
     platform/graphics/cv/PixelBufferConformerCV.h
+    platform/graphics/cv/PixelBufferConverterCV.h
     platform/graphics/cv/PlanarImageConverterCV.h
     platform/graphics/cv/VideoFrameCV.h
 

@@ -31,6 +31,8 @@
 #include "StyleAdjuster.h"
 
 #include "CSSFontSelector.h"
+#include "CSSParserContext.h"
+#include "CSSPropertyParser.h"
 #include "ContainerNodeInlines.h"
 #include "DocumentPage.h"
 #include "DocumentQuirks.h"
@@ -69,6 +71,8 @@
 #include "SelectPopoverElement.h"
 #include "Settings.h"
 #include "ShadowRoot.h"
+#include "StyleBuilder.h"
+#include "StyleBuilderState.h"
 #include "StyleableInlines.h"
 #include "StyleContainmentCheckerInlines.h"
 #include "StyleComputedStyle+GettersInlines.h"
@@ -107,6 +111,14 @@ namespace WebCore::Style {
 
 using namespace CSS::Literals;
 using namespace HTMLNames;
+
+#if ENABLE(MATHML)
+static bool parentIsMathMLRowOrToken(const Element& element)
+{
+    RefPtr parent = dynamicDowncast<MathMLElement>(element.parentElementInComposedTree());
+    return parent && (parent->isMathMLRowElement() || parent->isMathMLToken());
+}
+#endif
 
 Adjuster::Adjuster(const Document& document, const Style::ComputedStyle& parentStyle, const Style::ComputedStyle* parentBoxStyle, Element* element)
     : m_document(document)
@@ -538,6 +550,15 @@ void Adjuster::adjust(Style::ComputedStyle& style) const
                 style.setPosition(PositionType::Static);
                 style.setFloating(Float::None);
             }
+
+#if ENABLE(MATHML)
+            // https://w3c.github.io/mathml-core/#css-styling
+            // "The float property does not create floating of elements whose parent's computed display value is block math or inline math,
+            // and does not take them out-of-flow."
+            // FIXME: Check m_parentBoxStyle for display: math instead of the parent's element class (webkit.org/b/278533).
+            if (style.floating() != Float::None && parentIsMathMLRowOrToken(*element))
+                style.setFloating(Float::None);
+#endif
 
             if (element->hasTagName(legendTag))
                 style.setDisplayMaintainingOriginalDisplay(style.display().blockified());
@@ -1261,15 +1282,8 @@ void Adjuster::adjustForSiteSpecificQuirks(Style::ComputedStyle& style) const
     }
 #endif
 
-#if PLATFORM(MAC)
-    if (documentQuirks.needsZomatoEmailLoginLabelQuirk()) {
-        static MainThreadNeverDestroyed<const AtomString> class1("eNjKGZ"_s);
-        if (is<HTMLLabelElement>(*m_element)
-            && m_element->hasClassName(class1)
-            && style.backgroundColorResolvingCurrentColor() == WebCore::Color::white)
-            style.setBackgroundColor({ WebCore::Color::transparentBlack });
-    }
-#endif
+    for (auto& [propertyID, value] : documentQuirks.computedStyleOverrides(*m_element, style))
+        Builder::applyQuirkOverride(style, { .document = m_document, .parentStyle = &m_parentStyle, .element = m_element }, propertyID, value);
 
     if (documentQuirks.needsInstagramResizingReelsQuirk(protect(*m_element), style, parentStyle))
         style.setFlexGrow(1);

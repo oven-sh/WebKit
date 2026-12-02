@@ -260,6 +260,7 @@ void GenerateCaps(const WGPULimits &limitsWgpu,
     glExtensions->EGLImageExternalWrapModesEXT = true;
     glExtensions->requiredInternalformatOES    = true;
     glExtensions->copyTextureCHROMIUM          = true;
+    glExtensions->packReverseRowOrderANGLE     = true;
 
     // Depth/stencil extensions
     glExtensions->packedDepthStencilOES = true;
@@ -270,6 +271,13 @@ void GenerateCaps(const WGPULimits &limitsWgpu,
 
     // Explicit context entry points are supported.
     glExtensions->explicitContextANGLE = true;
+
+    // The loss of the WebGPU device is reported as GL_UNKNOWN_CONTEXT_RESET.
+    glExtensions->robustnessEXT = true;
+    glExtensions->robustnessKHR = true;
+    // WebGPU loses the render pass of a draw that reads past the end of a vertex buffer, so the
+    // front end validates the draws of robust contexts instead.
+    glExtensions->robustBufferAccessBehaviorKHR = false;
 
     // OpenGL ES caps
     glCaps->maxElementIndex       = std::numeric_limits<GLuint>::max() - 1;
@@ -360,13 +368,16 @@ void GenerateCaps(const WGPULimits &limitsWgpu,
         limitsWgpu.maxVertexBuffers);  // WebGPU has maxVertexBuffers and maxVertexAttributes but
                                        // since each vertex attribute can use a unique buffer, we
                                        // are limited by the total number of vertex buffers
-    glCaps->maxVertexUniformVectors =
-        maxUniformVectors;  // Uniforms are implemented using a uniform buffer, so the max number of
-                            // uniforms we can support is the max buffer range divided by the size
-                            // of a single uniform (4X float).
-    glCaps->maxVertexOutputComponents = maxVaryingComponents;
+    // Uniforms are implemented using a uniform buffer, so the max number of uniforms we can support
+    // is the max buffer range divided by the size of a single uniform (4X float). The default
+    // uniforms are the members of one struct, and every uniform takes at least one vector, but WGSL
+    // implementations are only required to support 1023 members in a struct.
+    constexpr GLuint kMaxWgslStructMembers = 1023;
+    const GLuint maxDefaultUniformVectors  = std::min(maxUniformVectors, kMaxWgslStructMembers);
+    glCaps->maxVertexUniformVectors        = maxDefaultUniformVectors;
+    glCaps->maxVertexOutputComponents      = maxVaryingComponents;
 
-    glCaps->maxFragmentUniformVectors     = maxUniformVectors;
+    glCaps->maxFragmentUniformVectors     = maxDefaultUniformVectors;
     glCaps->maxFragmentInputComponents    = maxVaryingComponents;
     glCaps->minProgramTextureGatherOffset = 0;
     glCaps->maxProgramTextureGatherOffset = 0;
@@ -427,6 +438,7 @@ void GenerateCaps(const WGPULimits &limitsWgpu,
     eglCaps->textureNPOT = true;
 
     // EGL extensions
+    // A context that is created robust or with a reset notification strategy has GL_EXT_robustness.
     eglExtensions->createContextRobustness            = true;
     eglExtensions->postSubBuffer                      = true;
     eglExtensions->createContext                      = true;
@@ -447,6 +459,7 @@ void GenerateCaps(const WGPULimits &limitsWgpu,
     eglExtensions->programCacheControlANGLE           = true;
     eglExtensions->robustResourceInitializationANGLE  = true;
     eglExtensions->webgpuTextureClientBuffer          = true;
+    eglExtensions->loseDeviceANGLE                    = true;
 }
 
 bool IsStripPrimitiveTopology(WGPUPrimitiveTopology topology)
@@ -538,7 +551,12 @@ angle::Result ErrorScope::PopScope(ContextWgpu *context,
 
         WGPUFutureWaitInfo future = WGPU_FUTURE_WAIT_INFO_INIT;
         future.future             = mProcTable->devicePopErrorScope(mDevice.get(), callbackInfo);
-        mProcTable->instanceWaitAny(mInstance.get(), 1, &future, -1);
+        WGPUWaitStatus status     = mProcTable->instanceWaitAny(mInstance.get(), 1, &future, -1);
+        if (IsWgpuError(status) && context)
+        {
+            context->handleWgpuError();
+            return angle::Result::Stop;
+        }
 
         return popScopeContext.hadError ? angle::Result::Stop : angle::Result::Continue;
     }

@@ -19,7 +19,6 @@ bindings/js/IDBBindingUtilities.cpp
 bindings/js/JSCustomElementInterface.cpp
 bindings/js/JSIDBRequestCustom.cpp
 bindings/js/SerializedScriptValue.cpp
-bridge/objc/objc_class.mm
 contentextensions/CombinedURLFilters.cpp
 contentextensions/ContentExtensionsBackend.cpp
 contentextensions/DFABytecodeCompiler.cpp
@@ -29,24 +28,6 @@ contentextensions/MutableRangeList.h
 contentextensions/NFAToDFA.cpp
 contentextensions/Term.h
 contentextensions/URLFilterParser.cpp
-crypto/CryptoAlgorithm.cpp
-crypto/SubtleCrypto.cpp
-crypto/cocoa/CryptoAlgorithmAESCBCCocoa.cpp
-crypto/cocoa/CryptoAlgorithmAESCFBCocoa.cpp
-crypto/cocoa/CryptoAlgorithmAESCTRCocoa.cpp
-crypto/cocoa/CryptoAlgorithmPBKDF2Cocoa.cpp
-crypto/cocoa/CryptoAlgorithmRSASSA_PKCS1_v1_5Cocoa.cpp
-crypto/cocoa/CryptoAlgorithmRSA_OAEPCocoa.cpp
-crypto/cocoa/CryptoAlgorithmRSA_PSSCocoa.cpp
-crypto/cocoa/CryptoKeyCocoa.cpp
-crypto/cocoa/CryptoKeyECCocoa.cpp
-crypto/cocoa/CryptoKeyOKPCocoa.cpp
-crypto/cocoa/CryptoKeyRSACocoa.cpp
-crypto/cocoa/CryptoUtilitiesCocoa.cpp
-crypto/cocoa/SerializedCryptoKeyWrapCocoa.mm
-crypto/keys/CryptoKeyAES.cpp
-crypto/keys/CryptoKeyHMAC.cpp
-crypto/keys/CryptoKeyRSA.cpp
 css/CSSCounterStyleDescriptors.cpp
 css/CSSCustomPropertyValue.cpp
 css/CSSFontFace.cpp
@@ -86,22 +67,6 @@ dom/FragmentDirectiveGenerator.cpp
 dom/ImageOverlay.cpp
 dom/Node.cpp
 dom/TextEncoderStreamEncoder.cpp
-[ macOS ] editing/AlternativeTextController.cpp
-editing/BreakBlockquoteCommand.cpp
-editing/CachedMatchFinder.cpp
-editing/CompositeEditCommand.cpp
-editing/EditingStyle.cpp
-[ macOS ] editing/Editor.cpp
-editing/InsertParagraphSeparatorCommand.cpp
-editing/MarkupAccumulator.cpp
-editing/ReplaceSelectionCommand.cpp
-editing/TextCheckingHelper.cpp
-editing/TextIterator.cpp
-editing/TextManipulationController.cpp
-editing/VisibleUnits.cpp
-[ iOS ] editing/ios/EditorIOS.mm
-history/CachedFrame.cpp
-history/HistoryItem.cpp
 html/DOMFormData.cpp
 html/DOMTokenList.cpp
 html/FileInputType.cpp
@@ -163,27 +128,6 @@ layout/integration/grid/LayoutIntegrationGridLayout.cpp
 layout/integration/inline/InlineIteratorSVGTextBox.cpp
 layout/integration/inline/LayoutIntegrationInlineContent.h
 layout/integration/inline/LayoutIntegrationLineLayout.cpp
-page/DebugPageOverlays.cpp
-page/ElementTargetingController.cpp
-page/EventSource.cpp
-page/FrameConsoleClient.cpp
-page/LocalFrameViewLayoutContext.cpp
-page/Navigation.cpp
-page/Navigator.cpp
-page/Page.cpp
-page/PageSerializer.cpp
-page/PerformanceUserTiming.cpp
-page/QuirkBehaviors.h
-page/QuirkTable.cpp
-[ macOS ] page/cocoa/DragControllerCocoa.mm
-page/csp/ContentSecurityPolicy.cpp
-page/csp/ContentSecurityPolicySource.cpp
-[ iOS ] page/ios/FrameIOS.mm
-[ macOS ] page/mac/ServicesOverlayController.mm
-page/scrolling/ScrollSnapOffsetsInfo.cpp
-[ macOS ] page/scrolling/mac/ScrollingTreeMac.mm
-page/text-extraction/TextExtraction.cpp
-page/writing-tools/WritingToolsController.mm
 platform/MediaSamplesDecoder.cpp
 platform/PasteboardCustomData.cpp
 platform/ScrollSnapAnimatorState.cpp
@@ -285,7 +229,6 @@ platform/text/PlatformLocale.cpp
 platform/text/QuotedPrintable.cpp
 platform/video-codecs/cocoa/GPUVideoEncoderVTBH264.mm
 platform/video-codecs/cocoa/GPUVideoEncoderVTBH265.mm
-plugins/DOMMimeType.cpp
 rendering/AttachmentLayout.mm
 rendering/AutoTableLayout.cpp
 rendering/CSSFilterRenderer.cpp
@@ -311,7 +254,6 @@ rendering/paint/TextDecorationPainter.cpp
 rendering/shapes/BoxLayoutShape.cpp
 rendering/shapes/PathLayoutShape.cpp
 rendering/svg/SVGPathFromElement.cpp
-storage/StorageUtilities.cpp
 style/PropertyCascade.cpp
 style/RuleSetBuilder.cpp
 style/StyleDocumentScope.cpp
@@ -333,12 +275,5 @@ svg/animation/SVGSMILElement.cpp
 svg/graphics/filters/SVGFilterRenderer.cpp
 svg/properties/SVGAnimationAdditiveListFunctionImpl.h
 svg/properties/SVGPrimitiveList.h
-testing/InternalsSetLike.cpp
-testing/MockContentFilter.cpp
-testing/MockGamepadProvider.cpp
 workers/service/background-fetch/BackgroundFetchRegistration.cpp
 workers/service/server/SWRegistrationDatabase.cpp
-xml/XPathNodeSet.cpp
-xml/XPathPath.cpp
-xml/parser/XMLDocumentParser.cpp
-xml/parser/XMLDocumentParserLibxml2.cpp

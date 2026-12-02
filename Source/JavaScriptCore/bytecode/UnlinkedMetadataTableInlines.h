@@ -28,6 +28,7 @@
 #include "MetadataTable.h"
 #include "Options.h"
 #include "UnlinkedMetadataTable.h"
+#include <algorithm>
 #include <array>
 #include <wtf/FastMalloc.h>
 
@@ -138,15 +139,23 @@ ALWAYS_INLINE void UnlinkedMetadataTable::restartForReemit()
 
 ALWAYS_INLINE unsigned UnlinkedMetadataTable::addValueProfile()
 {
-    ASSERT(!m_isFinalized);
+    return addValueProfiles(1);
+}
+
+ALWAYS_INLINE unsigned UnlinkedMetadataTable::addValueProfiles(unsigned count)
+{
+    ASSERT(!m_isFinalized && count);
     m_hasMetadata = true;
-    // Nothing reads value profiles when compiled code runs without a JIT, so all operations share one.
+    // Nothing reads value profiles when compiled code runs without a JIT, so all operations share one. An operation that
+    // names a run of them (op_restore_generator_locals) stores to every profile of its run, so the table has that many.
     if (Options::runsCompiledImage()) {
-        m_numValueProfiles = 1;
+        m_numValueProfiles = std::max(m_numValueProfiles, count);
         return 1;
     }
-    // Preinecrement because we want the first value profile's offset to be 1, since it's negative indexed.
-    return ++m_numValueProfiles;
+    // The first value profile's offset is 1, since it's negative indexed.
+    unsigned first = m_numValueProfiles + 1;
+    m_numValueProfiles += count;
+    return first;
 }
 
 template <typename Bytecode>

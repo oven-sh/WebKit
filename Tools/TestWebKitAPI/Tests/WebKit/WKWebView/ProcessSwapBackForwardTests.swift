@@ -21,6 +21,7 @@
 // ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
 // THE POSSIBILITY OF SUCH DAMAGE.
 
+import Darwin
 import Foundation
 private import TestWebKitAPILibrary
 import Testing
@@ -38,6 +39,9 @@ import struct Swift.String
 
 @MainActor
 struct ProcessSwapBackForwardTests {
+    #if hasAttribute(diagnose)
+    @diagnose(DeprecatedDeclaration, as: ignored, reason: "Intentionally uses a custom process pool")
+    #endif
     @Test
     func navigateBackAndForwardAcrossCrossOriginIsolationUsesBackForwardCache() async throws {
         let pageshowScript = "<script>addEventListener('pageshow', event => { window.persisted = event.persisted })</script>"
@@ -89,6 +93,9 @@ struct ProcessSwapBackForwardTests {
     }
 
     // A control: going back across cross-origin isolation still uses a new process when it turns on Lockdown Mode.
+    #if hasAttribute(diagnose)
+    @diagnose(DeprecatedDeclaration, as: ignored, reason: "Intentionally uses a custom process pool")
+    #endif
     @Test
     func navigateBackAcrossCrossOriginIsolationIntoLockdownModeUsesNewProcess() async throws {
         var server = try HTTPServer(protocol: .httpsProxy) {
@@ -135,6 +142,9 @@ struct ProcessSwapBackForwardTests {
 
     // Going back in Lockdown Mode doesn't restore a page into its process without Lockdown Mode, even when the process
     // it leaves has Lockdown Mode.
+    #if hasAttribute(diagnose)
+    @diagnose(DeprecatedDeclaration, as: ignored, reason: "Intentionally uses a custom process pool")
+    #endif
     @Test(arguments: [false, true])
     func navigateBackInLockdownModeAvoidsProcessWithoutLockdownMode(acrossCrossOriginIsolation: Bool) async throws {
         var server = try HTTPServer(protocol: .httpsProxy) {
@@ -186,6 +196,9 @@ struct ProcessSwapBackForwardTests {
 
     // A client redirect evicts the page in the in-process back/forward cache without telling the UI process, and the
     // process can then enter the process cache. Going back to that item must not use the cached process.
+    #if hasAttribute(diagnose)
+    @diagnose(DeprecatedDeclaration, as: ignored, reason: "Intentionally uses a custom process pool")
+    #endif
     @Test
     func inProcessBackForwardCacheProcessInWebProcessCache() async throws {
         var server = try HTTPServer(protocol: .https) {
@@ -241,6 +254,9 @@ struct ProcessSwapBackForwardTests {
 
     // Two tabs share a process pool and end up with suspended pages in the same process. Restoring one tab's suspended
     // page must not drop the other tab's.
+    #if hasAttribute(diagnose)
+    @diagnose(DeprecatedDeclaration, as: ignored, reason: "Intentionally uses a custom process pool")
+    #endif
     @Test
     func crossTabSuspendedPagesInSameProcess() async throws {
         var server = try HTTPServer(protocol: .httpsProxy) {
@@ -317,12 +333,101 @@ struct ProcessSwapBackForwardTests {
         }
     }
 
+    #if hasAttribute(diagnose)
+    @diagnose(DeprecatedDeclaration, as: ignored, reason: "Intentionally uses a custom process pool")
+    #endif
+    @Test(arguments: [false, true])
+    func goingBackToCOOPPageAfterItsProcessExited(siteIsolationEnabled: Bool) async throws {
+        var server = try HTTPServer(protocol: .httpsProxy) { Self.coopRoutes }
+
+        try await server.run { serverConfiguration in
+            let processPool = Self.processSwappingProcessPool(backForwardCacheEnabled: true)
+            let configuration = WKWebViewConfiguration(httpsProxyFor: serverConfiguration)
+            configuration.processPool = processPool
+            let (webView, navigationDelegate) = webViewAndDelegate(
+                configuration: configuration,
+                siteIsolationEnabled: siteIsolationEnabled
+            )
+
+            webView.load(URLRequest(url: try #require(URL(string: "https://example.com/coop"))))
+            try await navigationDelegate.waitForDidFinishNavigation()
+            let coopProcessIdentifier = webView._webProcessIdentifier
+
+            webView.load(URLRequest(url: try #require(URL(string: "https://webkit.org/other"))))
+            try await navigationDelegate.waitForDidFinishNavigation()
+            #expect(webView._webProcessIdentifier != coopProcessIdentifier)
+
+            try await Self.terminate(coopProcessIdentifier, in: processPool)
+
+            try await Self.expectGoingBackLoadsCOOPPageInProvisionalProcess(webView: webView, navigationDelegate: navigationDelegate)
+            #expect(webView._webProcessIdentifier != coopProcessIdentifier)
+        }
+    }
+
+    #if hasAttribute(diagnose)
+    @diagnose(DeprecatedDeclaration, as: ignored, reason: "Intentionally uses a custom process pool")
+    #endif
+    @Test(arguments: [false, true])
+    func goingBackToCOOPPageWithoutBackForwardCache(siteIsolationEnabled: Bool) async throws {
+        var server = try HTTPServer(protocol: .httpsProxy) { Self.coopRoutes }
+
+        try await server.run { serverConfiguration in
+            let configuration = WKWebViewConfiguration(httpsProxyFor: serverConfiguration)
+            configuration.processPool = Self.processSwappingProcessPool(backForwardCacheEnabled: false)
+            let (webView, navigationDelegate) = webViewAndDelegate(
+                configuration: configuration,
+                siteIsolationEnabled: siteIsolationEnabled
+            )
+
+            webView.load(URLRequest(url: try #require(URL(string: "https://example.com/coop"))))
+            try await navigationDelegate.waitForDidFinishNavigation()
+
+            webView.load(URLRequest(url: try #require(URL(string: "https://webkit.org/other"))))
+            try await navigationDelegate.waitForDidFinishNavigation()
+
+            try await Self.expectGoingBackLoadsCOOPPageInProvisionalProcess(webView: webView, navigationDelegate: navigationDelegate)
+        }
+    }
+
+    #if hasAttribute(diagnose)
+    @diagnose(DeprecatedDeclaration, as: ignored, reason: "Intentionally uses a custom process pool")
+    #endif
+    @Test(arguments: [false, true])
+    func goingBackToCOOPPageFromCOOPPageOfAnotherSite(siteIsolationEnabled: Bool) async throws {
+        var server = try HTTPServer(protocol: .httpsProxy) { Self.coopRoutes }
+
+        try await server.run { serverConfiguration in
+            let processPool = Self.processSwappingProcessPool(backForwardCacheEnabled: true)
+            let configuration = WKWebViewConfiguration(httpsProxyFor: serverConfiguration)
+            configuration.processPool = processPool
+            let (webView, navigationDelegate) = webViewAndDelegate(
+                configuration: configuration,
+                siteIsolationEnabled: siteIsolationEnabled
+            )
+
+            webView.load(URLRequest(url: try #require(URL(string: "https://example.com/coop"))))
+            try await navigationDelegate.waitForDidFinishNavigation()
+            let coopProcessIdentifier = webView._webProcessIdentifier
+
+            webView.load(URLRequest(url: try #require(URL(string: "https://webkit.org/other_coop"))))
+            try await navigationDelegate.waitForDidFinishNavigation()
+            #expect(webView._webProcessIdentifier != coopProcessIdentifier)
+
+            try await Self.terminate(coopProcessIdentifier, in: processPool)
+
+            try await Self.expectGoingBackLoadsCOOPPageInProvisionalProcess(webView: webView, navigationDelegate: navigationDelegate)
+        }
+    }
+
     private static let crossOriginIsolation = [
         "Content-Type": "text/html",
         "Cross-Origin-Opener-Policy": "same-origin",
         "Cross-Origin-Embedder-Policy": "require-corp",
     ]
 
+    #if hasAttribute(diagnose)
+    @diagnose(DeprecatedDeclaration, as: ignored, reason: "Intentionally uses a custom process pool")
+    #endif
     private static func crossOriginIsolationWebViewAndDelegate(
         server: HTTPServer.Configuration,
         processPool: WKProcessPool
@@ -336,5 +441,59 @@ struct ProcessSwapBackForwardTests {
             frame: CGRect(x: 0, y: 0, width: 800, height: 600),
             siteIsolationEnabled: false
         )
+    }
+
+    private static let coopHeaderFields = ["Cross-Origin-Opener-Policy": "same-origin"]
+
+    @RouteBuilder
+    private static var coopRoutes: Route {
+        Route("/coop", headerFields: coopHeaderFields) {
+            "coop"
+        }
+
+        Route("/other") {
+            "other"
+        }
+
+        Route("/other_coop", headerFields: coopHeaderFields) {
+            "other coop"
+        }
+    }
+
+    #if hasAttribute(diagnose)
+    @diagnose(DeprecatedDeclaration, as: ignored, reason: "Intentionally uses a custom process pool")
+    #endif
+    private static func processSwappingProcessPool(backForwardCacheEnabled: Bool) -> WKProcessPool {
+        .processSwapping(backForwardCacheEnabled: backForwardCacheEnabled, webProcessCacheEnabled: false)
+    }
+
+    #if hasAttribute(diagnose)
+    @diagnose(DeprecatedDeclaration, as: ignored, reason: "Intentionally uses a custom process pool")
+    #endif
+    private static func terminate(_ processIdentifier: pid_t, in processPool: WKProcessPool) async throws {
+        let processCount = processPool._webProcessCountIgnoringPrewarmedAndCached()
+        kill(processIdentifier, SIGKILL)
+        try await waitForCondition("the process pool to drop the exited process") {
+            processPool._webProcessCountIgnoringPrewarmedAndCached() < processCount
+        }
+    }
+
+    private static func expectGoingBackLoadsCOOPPageInProvisionalProcess(
+        webView: TestWKWebView,
+        navigationDelegate: TestNavigationDelegate
+    ) async throws {
+        var provisionalProcessIdentifier: pid_t = 0
+        navigationDelegate.didStartProvisionalNavigation = { webView, _ in
+            provisionalProcessIdentifier = webView._provisionalWebProcessIdentifier
+        }
+        defer { navigationDelegate.didStartProvisionalNavigation = nil }
+
+        webView.goBack()
+        try await navigationDelegate.waitForDidFinishNavigation()
+
+        #expect(webView.url == URL(string: "https://example.com/coop"))
+        #expect(try await webView.callJavaScript(returning: String.self) { "return document.body.textContent" } == "coop")
+        #expect(provisionalProcessIdentifier != 0)
+        #expect(webView._webProcessIdentifier == provisionalProcessIdentifier)
     }
 }

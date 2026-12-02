@@ -40,7 +40,6 @@ enum class LogicalBoxAxis : uint8_t;
 namespace Style {
 struct GridTrackSize;
 struct PreferredSize;
-enum class BaselineAlignmentPreferenceKind : bool;
 }
 
 namespace Layout {
@@ -57,13 +56,6 @@ struct MarginBoxSize;
 struct UsedMargins {
     LayoutUnit marginStart;
     LayoutUnit marginEnd;
-};
-
-// https://drafts.csswg.org/css-align-3/#baseline-sharing-group
-struct BaselineSharingGroup {
-    size_t trackIndex { 0 };
-    Style::BaselineAlignmentPreferenceKind baselineAlignmentPreference { };
-    Vector<size_t> gridItemIndexes;
 };
 
 namespace GridLayoutUtils {
@@ -111,7 +103,7 @@ LayoutUnit inlineUsedSize(const PlacedGridItem&, const TrackSizingFunctionsList&
 LayoutUnit blockUsedSize(const PlacedGridItem&, const TrackSizingFunctionsList&, LayoutUnit borderAndPadding, LayoutUnit gridAreaBlockSize, const GridFormattingContext&, LayoutUnit gridAreaInlineSize);
 
 // Whether the grid item is non-replaced, has a preferred aspect ratio, and has an automatic size in
-// at least one axis once its grid area is definite, so that its sizes in the two axes depend on each other.
+// at least one axis assuming its grid area is definite, so that its sizes in the two axes depend on each other.
 bool sizeDependsOnAspectRatio(const PlacedGridItem&);
 // Used inline and block sizes of a grid item for which sizeDependsOnAspectRatio() is true.
 std::pair<LayoutUnit, LayoutUnit> usedSizesForAspectRatioItem(const PlacedGridItem&, const TrackSizingFunctionsList& columnTrackSizingFunctions, const TrackSizingFunctionsList& rowTrackSizingFunctions,
@@ -127,8 +119,6 @@ MarginBoxSize blockAxisMinContentContribution(const PlacedGridItem&, LayoutUnit 
 MarginBoxSize blockAxisMaxContentContribution(const PlacedGridItem&, LayoutUnit gridAreaInlineSize, const GridFormattingContext&);
 
 NODELETE bool preferredSizeBehavesAsAuto(const Style::PreferredSize&);
-
-Vector<BaselineSharingGroup> baselineSharingGroups(const PlacedGridItems&, LogicalBoxAxis alignmentAxis);
 
 template<typename SizeType>
 bool sizeDependsOnContainingBlockSize(const SizeType& size)
