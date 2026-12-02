@@ -1480,6 +1480,7 @@ JSValue Graph::tryGetConstantClosureVar(JSValue base, ScopeOffset offset)
         if (set->state() != IsWatched)
             return JSValue();
         
+        WTF::loadLoadFence();
         ASSERT(entry->scopeOffset() == offset);
         value = activation->variableAt(offset).get();
         if (!value)
