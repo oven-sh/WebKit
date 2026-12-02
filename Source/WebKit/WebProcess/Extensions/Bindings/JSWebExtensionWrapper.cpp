@@ -31,6 +31,7 @@
 #include "JSWebExtensionWrappable.h"
 #include "Logging.h"
 #include "WebExtensionAPIRuntime.h"
+#include "WebExtensionUtilities.h"
 #include "WebFrame.h"
 #include "WebPage.h"
 #include <JavaScriptCore/APICast.h>
@@ -348,8 +349,7 @@ static JSValueRef fromJSONObject(JSContextRef context, const JSON::Object& objec
 
     auto result = JSObjectMake(context, nullptr, nullptr);
 
-    const Vector keys = object.keys();
-    for (auto& key : keys) {
+    for (auto& key : object.keys()) {
         if (auto value = object.getValue(key)) {
             RefPtr jsKey = toJSString(key);
             JSObjectSetProperty(context, result, jsKey.get(), fromJSON(context, value), 0, nullptr);
@@ -416,6 +416,21 @@ std::optional<WebExtensionMessage> serializeMessage(JSContextRef context, JSValu
     if (!serialized)
         return std::nullopt;
     return WebExtensionMessage { serialized.releaseNonNull() };
+}
+
+std::optional<WebExtensionMessage> serializeMessage(JSContextRef context, JSValueRef value, bool useStructuredClone, String& outExceptionString)
+{
+    JSValueRef exception = nullptr;
+
+    bool isUnsupportedValue = JSValueIsNull(context, value) || JSValueIsUndefined(context, value) || (JSValueIsObject(context, value) && JSObjectIsFunction(context, JSValueToObject(context, value, nullptr)));
+    if (!isUnsupportedValue) {
+        auto message = serializeMessage(context, value, useStructuredClone, &exception);
+        if (message && !exception)
+            return message;
+    }
+
+    outExceptionString = toErrorString(nullString(), "message"_s, useStructuredClone ? "a serializable value is expected"_s : "a JSON serializable value is expected"_s);
+    return std::nullopt;
 }
 
 JSValueRef WebExtensionMessage::toJSValue(JSContextRef context) const
@@ -608,6 +623,16 @@ String toJSONString(JSContextRef context, JSValueRef value)
         return nullString();
 
     return serializeJSObject(context, value, nullptr);
+}
+
+String toSortedJSONString(JSContextRef context, JSValueRef value)
+{
+    String data = toJSONString(context, value);
+    RefPtr<JSON::Value> json = JSON::Value::parseJSON(data);
+    if (!json)
+        return nullString();
+
+    return json->toJSONString(JSON::Value::KeyOrder::Sorted);
 }
 
 bool isFunction(JSContextRef context, JSValueRef value)

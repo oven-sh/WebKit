@@ -129,7 +129,7 @@ void RenderView::styleDidChange(Style::Difference diff, const Style::ComputedSty
 
     if ((writingModeChanged || directionChanged) && multiColumnFlow()) {
         if (frameView().pagination().mode != Pagination::Mode::Unpaginated)
-            updateColumnProgressionFromStyle(style());
+            updateColumnProgressionFromStyle(protect(style()));
         updateStylesForColumnChildren(oldStyle);
     }
 
@@ -193,14 +193,14 @@ void RenderView::layout()
     if (relayoutChildren) {
         setChildNeedsLayout(MarkingBehavior::OnlyThis);
 
-        for (auto& box : childrenOfType<RenderBox>(*this)) {
-            if (box.hasRelativeLogicalHeight()
-                || box.style().logicalHeight().isPercentOrCalculated()
-                || box.style().logicalMinHeight().isPercentOrCalculated()
-                || box.style().logicalMaxHeight().isPercentOrCalculated()
-                || box.isRenderOrLegacyRenderSVGRoot()
-                )
-                box.setChildNeedsLayout(MarkingBehavior::OnlyThis);
+        for (CheckedRef box : childrenOfType<RenderBox>(*this)) {
+            if (box->hasRelativeLogicalHeight()
+                || box->style().logicalHeight().isPercentOrCalculated()
+                || box->style().logicalMinHeight().isPercentOrCalculated()
+                || box->style().logicalMaxHeight().isPercentOrCalculated()
+                || box->isRenderOrLegacyRenderSVGRoot()) {
+                box->setChildNeedsLayout(MarkingBehavior::OnlyThis);
+            }
         }
     }
 
@@ -341,24 +341,6 @@ void RenderView::computeColumnCountAndWidth()
     setComputedColumnCountAndWidth(1, columnWidth);
 }
 
-void RenderView::paint(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
-{
-    // If we ever require layout but receive a paint anyway, something has gone horribly wrong.
-    ASSERT(!needsLayout());
-    // RenderViews should never be called to paint with an offset not on device pixels. Where the page scale joins
-    // the layer rather than the layout, the backing store grid is the device scale times the page scale, so
-    // snapping an integral position to it can land a fraction of a CSS pixel.
-    ASSERT(LayoutPoint(IntPoint(paintOffset.x(), paintOffset.y())) == paintOffset
-        || (document().pixelSnappingScaleFactor() != document().deviceScaleFactor() && paintOffset.x().abs() < 1 && paintOffset.y().abs() < 1));
-
-    // This avoids painting garbage between columns if there is a column gap.
-    Ref frameView = this->frameView();
-    if (frameView->pagination().mode != Pagination::Mode::Unpaginated && paintInfo.shouldPaintWithinRoot(*this))
-        paintInfo.context().fillRect(paintInfo.rect, frameView->baseBackgroundColor());
-
-    paintObject(paintInfo, paintOffset);
-}
-
 RenderElement* RenderView::rendererForRootBackground() const
 {
     auto* firstChild = this->firstChild();
@@ -406,7 +388,7 @@ void RenderView::repaintRootContents()
     }
 
     if (layer()->isComposited()) {
-        layer()->setBackingNeedsRepaint(GraphicsLayerShouldClipToLayer::DoNotClip);
+        protect(layer())->setBackingNeedsRepaint(GraphicsLayerShouldClipToLayer::DoNotClip);
         return;
     }
 
@@ -610,7 +592,7 @@ IntRect RenderView::unscaledDocumentRect() const
 
 bool RenderView::rootBackgroundIsEntirelyFixed() const
 {
-    if (auto* rootBackgroundRenderer = rendererForRootBackground())
+    if (CheckedPtr rootBackgroundRenderer = rendererForRootBackground())
         return Style::hasEntirelyFixedBackground(rootBackgroundRenderer->style().backgroundLayers());
     return false;
 }
@@ -696,7 +678,7 @@ IntRect RenderView::documentRect() const
 {
     FloatRect overflowRect(unscaledDocumentRect());
     if (isTransformed())
-        overflowRect = layer()->currentTransform().mapRect(overflowRect);
+        overflowRect = protect(layer())->currentTransform().mapRect(overflowRect);
     return IntRect(overflowRect);
 }
 
@@ -778,8 +760,10 @@ void RenderView::updateHitTestResult(HitTestResult& result, const LayoutPoint& p
     if (result.innerNode())
         return;
 
-    if (multiColumnFlow() && multiColumnFlow()->firstMultiColumnSet())
-        return multiColumnFlow()->firstMultiColumnSet()->updateHitTestResult(result, point);
+    if (multiColumnFlow()) {
+        if (CheckedPtr firstMultiColumnSet = multiColumnFlow()->firstMultiColumnSet())
+            return firstMultiColumnSet->updateHitTestResult(result, point);
+    }
 
     if (RefPtr node = nodeForHitTest()) {
         result.setInnerNode(node.get());
@@ -835,9 +819,9 @@ void RenderView::updateVisibleViewportRect(const IntRect& visibleRect)
 {
     resumePausedImageAnimationsIfNeeded(visibleRect);
 
-    for (auto& renderer : m_visibleInViewportRenderers) {
-        auto state = visibleRect.intersects(enclosingIntRect(renderer.absoluteClippedOverflowRectForRepaint())) ? VisibleInViewportState::Yes : VisibleInViewportState::No;
-        renderer.setVisibleInViewportState(state);
+    for (CheckedRef renderer : m_visibleInViewportRenderers) {
+        auto state = visibleRect.intersects(enclosingIntRect(renderer->absoluteClippedOverflowRectForRepaint())) ? VisibleInViewportState::Yes : VisibleInViewportState::No;
+        renderer->setVisibleInViewportState(state);
     }
 }
 
@@ -953,9 +937,8 @@ RenderView::RepaintRegionAccumulator::~RepaintRegionAccumulator()
 {
     if (m_wasAccumulatingRepaintRegion)
         return;
-    if (!m_view)
-        return;
-    m_view->flushAccumulatedRepaintRegion();
+    if (CheckedPtr view = m_view)
+        view->flushAccumulatedRepaintRegion();
 }
 
 unsigned RenderView::pageNumberForBlockProgressionOffset(int offset) const

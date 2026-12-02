@@ -30,6 +30,7 @@
 
 #if ENABLE(MATHML)
 
+#include "BlockPainter.h"
 #include "FontCascadeInlines.h"
 #include "FontInlines.h"
 #include "GlyphPage.h"
@@ -88,7 +89,7 @@ std::pair<LayoutUnit, LayoutUnit> RenderMathMLToken::computeIntrinsicLogicalWidt
         updateMathVariantGlyph();
 
     if (m_mathVariantCodePoint) {
-        auto mathVariantGlyph = protect(style().fontCascade())->glyphDataForCharacter(m_mathVariantCodePoint.value(), m_mathVariantIsMirrored);
+        auto mathVariantGlyph = style().fontCascade().glyphDataForCharacter(m_mathVariantCodePoint.value(), m_mathVariantIsMirrored);
         if (mathVariantGlyph.font) {
             LayoutUnit glyphWidth { protect(mathVariantGlyph.font)->widthForGlyph(mathVariantGlyph.glyph) };
             return { glyphWidth, glyphWidth };
@@ -148,7 +149,7 @@ void RenderMathMLToken::updateFromElement()
 std::optional<LayoutUnit> RenderMathMLToken::firstLineBaseline() const
 {
     if (m_mathVariantCodePoint) {
-        auto mathVariantGlyph = protect(style().fontCascade())->glyphDataForCharacter(m_mathVariantCodePoint.value(), m_mathVariantIsMirrored);
+        auto mathVariantGlyph = style().fontCascade().glyphDataForCharacter(m_mathVariantCodePoint.value(), m_mathVariantIsMirrored);
         if (mathVariantGlyph.font) {
             auto baseline = LayoutUnit(-protect(mathVariantGlyph.font)->boundsForGlyph(mathVariantGlyph.glyph).y());
             return { borderAndPaddingBefore() + baseline };
@@ -170,7 +171,7 @@ void RenderMathMLToken::layoutBlock(RelayoutChildren relayoutChildren, LayoutUni
 
     GlyphData mathVariantGlyph;
     if (m_mathVariantCodePoint)
-        mathVariantGlyph = protect(style().fontCascade())->glyphDataForCharacter(m_mathVariantCodePoint.value(), m_mathVariantIsMirrored);
+        mathVariantGlyph = style().fontCascade().glyphDataForCharacter(m_mathVariantCodePoint.value(), m_mathVariantIsMirrored);
 
     if (!mathVariantGlyph.font) {
         RenderMathMLBlock::layoutBlock(relayoutChildren, pageLogicalHeight);
@@ -194,18 +195,18 @@ bool RenderMathMLToken::hasMathVariantGlyph() const
 {
     if (!m_mathVariantCodePoint)
         return false;
-    return protect(style().fontCascade())->glyphDataForCharacter(m_mathVariantCodePoint.value(), m_mathVariantIsMirrored).font;
+    return style().fontCascade().glyphDataForCharacter(m_mathVariantCodePoint.value(), m_mathVariantIsMirrored).font;
 }
 
 void RenderMathMLToken::paint(PaintInfo& info, const LayoutPoint& paintOffset)
 {
-    RenderMathMLBlock::paint(info, paintOffset);
+    Paint::BlockPainter::paint(*this, info, paintOffset);
 
     // FIXME: Instead of using DrawGlyph, we may consider using the more general TextPainter so that we can apply mathvariant to strings with an arbitrary number of characters and preserve advanced CSS effects (text-shadow, etc).
     if (info.context().paintingDisabled() || info.phase != PaintPhase::Foreground || usedStyle().visibility() != UsedVisibility::Visible || !m_mathVariantCodePoint)
         return;
 
-    auto mathVariantGlyph = protect(style().fontCascade())->glyphDataForCharacter(m_mathVariantCodePoint.value(), m_mathVariantIsMirrored);
+    auto mathVariantGlyph = style().fontCascade().glyphDataForCharacter(m_mathVariantCodePoint.value(), m_mathVariantIsMirrored);
     if (!mathVariantGlyph.font)
         return;
 

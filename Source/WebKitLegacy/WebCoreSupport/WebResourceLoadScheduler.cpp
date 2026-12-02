@@ -29,6 +29,7 @@
 #include <WebCore/CachedResource.h>
 #include <WebCore/Document.h>
 #include <WebCore/DocumentLoader.h>
+#include <WebCore/DocumentPage.h>
 #include <WebCore/FetchOptions.h>
 #include <WebCore/FrameLoader.h>
 #include <WebCore/LocalFrameInlines.h>
@@ -161,7 +162,7 @@ void WebResourceLoadScheduler::scheduleLoad(ResourceLoader* resourceLoader)
     CheckedRef host = hostForURL(resourceLoader->url(), CreateIfNotFound).releaseNonNull();
 #endif
 
-    ResourceLoadPriority priority = resourceLoader->request().priority();
+    auto priority = resourceLoader->request().internalPriority();
 
     bool hadRequests = host->hasRequests();
     host->schedule(resourceLoader, priority);

@@ -32,7 +32,7 @@
 
 #include "BackgroundPainter.h"
 #include "BorderPainter.h"
-#include "BorderShape.h"
+#include "BorderShapePainter.h"
 #include "ContainerNodeInlines.h"
 #include "DocumentPage.h"
 #include "GraphicsContext.h"
@@ -56,6 +56,7 @@
 #include "Settings.h"
 #include "StyleComputedStyle+GettersInlines.h"
 #include "StyleImage.h"
+#include "TablePainter.h"
 
 namespace WebCore {
 namespace Paint {
@@ -105,7 +106,7 @@ void BoxDecorationPainter::paintBoxDecorations()
         // into a transparency layer, and then clip that in one go (which requires setting up the clip before
         // beginning the layer).
         stateSaver.save();
-        auto borderShape = BorderShape::shapeForBorderRect(m_renderer->usedStyle(), paintRect);
+        auto borderShape = BorderShapePainter::shapeForBorderRect(m_renderer->usedStyle(), paintRect);
         borderShape.clipToOuterShape(m_paintInfo.context(), m_renderer->document().pixelSnappingScaleFactor());
         m_paintInfo.context().beginTransparencyLayer(1);
     }
@@ -178,8 +179,8 @@ void BoxDecorationPainter::paintTableDecorations(RenderTable& table)
         // into a transparency layer, and then clip that in one go (which requires setting up the clip before
         // beginning the layer).
         stateSaver.save();
-        auto borderShape = BorderShape::shapeForBorderRect(table.usedStyle(), rect);
-        borderShape.clipToOuterShape(m_paintInfo.context(), table.style().deviceScaleFactor());
+        auto borderShape = BorderShapePainter::shapeForBorderRect(table.usedStyle(), rect);
+        borderShape.clipToOuterShape(m_paintInfo.context(), table.document().deviceScaleFactor());
         m_paintInfo.context().beginTransparencyLayer(1);
     }
 
@@ -207,7 +208,7 @@ void BoxDecorationPainter::paintTableCellDecorations(RenderTableCell& cell)
     backgroundPainter.paintBoxShadow(paintRect, cell.usedStyle(), Style::ShadowStyle::Normal);
 
     // Paint our cell background.
-    cell.paintBackgroundsBehindCell(m_paintInfo, m_paintOffset, &cell, m_paintOffset);
+    TablePainter::paintBackgroundsBehindCell(cell, m_paintInfo, m_paintOffset, cell, m_paintOffset);
 
     // For collapsed borders, we expand from inner edge to outer edge for inset shadow painting.
     LayoutRect insetShadowRect = paintRect;

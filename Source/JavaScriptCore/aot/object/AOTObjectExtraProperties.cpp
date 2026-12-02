@@ -311,7 +311,7 @@ static JSCellButterfly* bindStar(VM& vm, State& state, JSGlobalObject* realm, St
         UniquedStringImpl* name = layouts.nameOf(vm, field);
         if (!isReExported(name))
             return;
-        JSString* key = jsOwnedString(vm, String(name));
+        JSString* key = jsOwnedStringKeepingImpl(vm, String(name));
         append(key, createAccessorOfStar(vm, state, realm, star, key));
     };
     bool reusesAccessors = (star.rule() & starRulesOfReuse) == starRulesOfReuse;

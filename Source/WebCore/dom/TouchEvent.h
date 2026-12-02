@@ -41,9 +41,10 @@ public:
     virtual ~TouchEvent();
 
     static Ref<TouchEvent> create(TouchList* touches, TouchList* targetTouches, TouchList* changedTouches,
-        const AtomString& type, RefPtr<WindowProxy>&& view, const DoublePoint& globalLocation, OptionSet<Modifier> modifiers)
+        const AtomString& type, RefPtr<WindowProxy>&& view, const DoublePoint& globalLocation, OptionSet<Modifier> modifiers,
+        IsCancelable isCancelable = IsCancelable::Yes)
     {
-        return adoptRef(*new TouchEvent(touches, targetTouches, changedTouches, type, WTF::move(view), globalLocation, modifiers));
+        return adoptRef(*new TouchEvent(touches, targetTouches, changedTouches, type, WTF::move(view), globalLocation, modifiers, isCancelable));
     }
     static Ref<TouchEvent> createForBindings()
     {
@@ -61,9 +62,9 @@ public:
         return adoptRef(*new TouchEvent(type, initializer, isTrusted));
     }
 
-    TouchList* touches() const { return m_touches.get(); }
-    TouchList* targetTouches() const { return m_targetTouches.get(); }
-    TouchList* changedTouches() const { return m_changedTouches.get(); }
+    TouchList* touches() const LIFETIME_BOUND { return m_touches.get(); }
+    TouchList* targetTouches() const LIFETIME_BOUND { return m_targetTouches.get(); }
+    TouchList* changedTouches() const LIFETIME_BOUND { return m_changedTouches.get(); }
 
     void setTouches(RefPtr<TouchList>&& touches) { m_touches = touches; }
     void setTargetTouches(RefPtr<TouchList>&& targetTouches) { m_targetTouches = targetTouches; }
@@ -72,7 +73,7 @@ public:
 private:
     TouchEvent();
     TouchEvent(TouchList* touches, TouchList* targetTouches, TouchList* changedTouches, const AtomString& type,
-        RefPtr<WindowProxy>&&, const DoublePoint& globalLocation, OptionSet<Modifier>);
+        RefPtr<WindowProxy>&&, const DoublePoint& globalLocation, OptionSet<Modifier>, IsCancelable);
     TouchEvent(const AtomString&, const Init&, IsTrusted);
 
     RefPtr<TouchList> m_touches;

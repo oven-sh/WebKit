@@ -78,6 +78,9 @@ private:
 
     bool overridesShowPaintRects() const override { return true; }
     void setShowPaintRects(bool) override;
+    bool ownsEmulatedMedia() const override;
+    String emulatedMedia() const override;
+    void setEmulatedMedia(const String&, EmulatedMediaRelay) override;
     void showPaintRect(const WebCore::FloatRect&) override;
     void showPaintRect(WebCore::LocalFrame&, const WebCore::FloatRect&) override;
     void willDestroyFrameOverlays(WebCore::LocalFrame&) override;
@@ -119,7 +122,7 @@ private:
         std::unique_ptr<RepaintIndicatorLayerClient> layerClient;
         HashSet<Ref<WebCore::GraphicsLayer>> layers;
     };
-    PaintRectOverlayForFrame& ensurePaintRectOverlayForFrame(WebCore::LocalFrame&);
+    PaintRectOverlayForFrame& ensurePaintRectOverlayForFrame(WebCore::LocalFrame&) LIFETIME_BOUND;
 
     WeakHashMap<WebCore::LocalFrame, PaintRectOverlayForFrame> m_paintRectOverlays;
 };

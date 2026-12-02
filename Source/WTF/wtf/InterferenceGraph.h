@@ -216,9 +216,9 @@ public:
 
     void dumpMemoryUseInKB() const { dataLog(memoryUse() / 1024); }
 
-    class Iterable {
+    class WTF_VIEW_TYPE Iterable {
     public:
-        class iterator {
+        class WTF_VIEW_TYPE iterator {
         public:
             iterator(const uint64_t* words, size_t numberOfWords)
                 : m_words(words)
@@ -373,7 +373,7 @@ public:
 
     void dumpMemoryUseInKB() const { dataLog(memoryUse() / 1024); }
 
-    struct Iterable {
+    struct WTF_VIEW_TYPE Iterable {
         using iterator = typename T::iterator;
         iterator begin() const { return m_set.begin(); }
         iterator end() const { return m_set.end(); }

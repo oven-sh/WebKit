@@ -32,11 +32,14 @@
 #import "Logging.h"
 #import "NativeImage.h"
 #import "PlatformNSAdaptiveImageGlyph.h"
+#import "ShareableBitmap.h"
 #import "UTIRegistry.h"
 #import "WebCoreTextAttachment.h"
 #import <Foundation/Foundation.h>
 #import <ImageIO/ImageIO.h>
 #import <pal/spi/cocoa/UIFoundationSPI.h>
+#import <wtf/BlockObjCExceptions.h>
+#import <wtf/Borrow.h>
 #import <wtf/cf/TypeCastsCF.h>
 #import <wtf/cocoa/TypeCastsCocoa.h>
 #import <wtf/cocoa/VectorCocoa.h>
@@ -217,7 +220,7 @@ NODELETE inline static NSWritingDirection reconstructNSWritingDirection(Paragrap
 
 inline static RetainPtr<NSParagraphStyle> reconstructStyle(const ParagraphStyle& style, IdentifierToTableMap& tables, IdentifierToTableBlockMap& tableBlocks, IdentifierToListMap& lists)
 {
-    for (const auto& item : style.textLists) {
+    for (const auto& item : borrow(style.textLists)) {
         lists.ensure(item.thisID, [&] {
             RetainPtr list = adoptNS([[PlatformNSTextList alloc] initWithMarkerFormat:item.markerFormat.createNSString().get() options:0]);
             [list setStartingItemNumber:item.startingItemNumber];
@@ -225,7 +228,7 @@ inline static RetainPtr<NSParagraphStyle> reconstructStyle(const ParagraphStyle&
         });
     }
 
-    for (const auto& item : style.textTables) {
+    for (const auto& item : borrow(style.textTables)) {
         tables.ensure(item.thisID, [&] {
             RetainPtr table = checked_objc_cast<NSTextTable>(adoptNS([PlatformNSTextTable new]));
             [table setNumberOfColumns:item.numberOfColumns];
@@ -237,7 +240,7 @@ inline static RetainPtr<NSParagraphStyle> reconstructStyle(const ParagraphStyle&
         });
     };
 
-    for (const auto& item : style.textTableBlocks) {
+    for (const auto& item : borrow(style.textTableBlocks)) {
         tableBlocks.ensure(item.thisID, [&] {
             auto foundTable = tables.find(item.tableID);
             if (foundTable == tables.end()) {
@@ -279,7 +282,7 @@ inline static RetainPtr<NSParagraphStyle> reconstructStyle(const ParagraphStyle&
     }
 
     if (!style.textTabs.isEmpty()) {
-        for (const auto& item : style.textTabs)
+        for (const auto& item : borrow(style.textTabs))
             [mutableStyle addTabStop:checked_objc_cast<NSTextTab>(adoptNS([[PlatformNSTextTab alloc] initWithTextAlignment:reconstructNSTextAlignment(item.alignment) location:item.location options:@{ }]))];
     }
 
@@ -314,6 +317,15 @@ static MultiRepresentationHEICAttachmentData toMultiRepresentationHEICAttachment
     return attachmentData;
 }
 
+static RetainPtr<CGImageRef> createStrikeImageSnapshot(NativeImage& image)
+{
+    RefPtr snapshot = ShareableBitmap::createFromImagePixels(image);
+    if (!snapshot)
+        return nullptr;
+
+    return snapshot->createPlatformImage(DontCopyBackingStore);
+}
+
 static RetainPtr<NSAdaptiveImageGlyph> toWebMultiRepresentationHEICAttachment(const MultiRepresentationHEICAttachmentData& attachmentData)
 {
     if (RetainPtr<NSData> data = attachmentData.data ? bridge_cast((attachmentData.data).get()) : nil) {
@@ -321,6 +333,11 @@ static RetainPtr<NSAdaptiveImageGlyph> toWebMultiRepresentationHEICAttachment(co
         if (attachment)
             return attachment;
     }
+
+    if (!attachmentData.isValid())
+        return nil;
+
+    BEGIN_BLOCK_OBJC_EXCEPTIONS
 
     RetainPtr identifier = attachmentData.identifier.createNSString();
     RetainPtr description = attachmentData.description.createNSString();
@@ -332,7 +349,7 @@ static RetainPtr<NSAdaptiveImageGlyph> toWebMultiRepresentationHEICAttachment(co
 
     RetainPtr credit = attachmentData.credit.createNSString();
     RetainPtr digitalSourceType = attachmentData.digitalSourceType.createNSString();
-    if (identifier.get().length && digitalSourceType.get().length) {
+    if (credit.get().length && digitalSourceType.get().length) {
         [provenanceInfo setObject:credit.get() forKey:bridge_cast(kCGImagePropertyIPTCCredit)];
         [provenanceInfo setObject:digitalSourceType.get() forKey:bridge_cast(kCGImagePropertyIPTCExtDigitalSourceType)];
     }
@@ -340,12 +357,20 @@ static RetainPtr<NSAdaptiveImageGlyph> toWebMultiRepresentationHEICAttachment(co
 
     NSMutableArray *images = [NSMutableArray arrayWithCapacity:attachmentData.images.size()];
     for (auto& singleImage : attachmentData.images) {
+        RefPtr image = singleImage.image;
+        if (!image)
+            return nil;
+
+        RetainPtr strikeImage = createStrikeImageSnapshot(*image);
+        if (!strikeImage)
+            return nil;
+
 #if HAVE(NS_EMOJI_IMAGE_STRIKE_PROVENANCE)
-        RetainPtr strike = adoptNS([[CTEmojiImageStrike alloc] initWithImage:singleImage.image->platformImage().get() alignmentInset:singleImage.size provenanceInfo:provenanceInfo.get()]);
+        RetainPtr strike = adoptNS([[CTEmojiImageStrike alloc] initWithImage:strikeImage.get() alignmentInset:singleImage.size provenanceInfo:provenanceInfo.get()]);
 #else
-ALLOW_DEPRECATED_DECLARATIONS_BEGIN
-        RetainPtr strike = adoptNS([[CTEmojiImageStrike alloc] initWithImage:singleImage.image->platformImage().get() alignmentInset:singleImage.size]);
-ALLOW_DEPRECATED_DECLARATIONS_END
+        ALLOW_DEPRECATED_DECLARATIONS_BEGIN
+        RetainPtr strike = adoptNS([[CTEmojiImageStrike alloc] initWithImage:strikeImage.get() alignmentInset:singleImage.size]);
+        ALLOW_DEPRECATED_DECLARATIONS_END
 #endif
 
         [images addObject:strike.get()];
@@ -355,10 +380,15 @@ ALLOW_DEPRECATED_DECLARATIONS_END
         return nil;
 
     RetainPtr asset = adoptNS([[CTEmojiImageAsset alloc] initWithContentIdentifier:identifier.get() shortDescription:description.get() strikeImages:images]);
-    if (![asset imageData])
+    RetainPtr imageContent = [asset imageData];
+    if (!imageContent)
         return nil;
 
-    return adoptNS([[PlatformNSAdaptiveImageGlyph alloc] initWithImageContent:[asset imageData]]);
+    return adoptNS([[PlatformNSAdaptiveImageGlyph alloc] initWithImageContent:imageContent.get()]);
+
+    END_BLOCK_OBJC_EXCEPTIONS
+
+    return nil;
 }
 
 #endif
@@ -424,7 +454,7 @@ static String cacheKeyForInstalledFont(const InstalledFont& font)
                 }
                 if (attributes.variations) {
                     builder.append("|v|"_s);
-                    for (auto& pair : *attributes.variations)
+                    for (auto& pair : borrow(*attributes.variations))
                         builder.append(stringifyCFNumber(pair.first.get()), '=', stringifyCFNumber(pair.second.get()), ',');
                 }
                 return builder.toString();
@@ -568,7 +598,7 @@ RetainPtr<NSAttributedString> AttributedString::nsAttributedString() const
     IdentifierToListMap lists;
     InstalledFontToCTFontCache fontCache;
     RetainPtr result = adoptNS([[NSMutableAttributedString alloc] initWithString:string.createNSString().get()]);
-    for (auto& pair : attributes) {
+    for (auto& pair : borrow(attributes)) {
         auto& map = pair.second;
         auto& range = pair.first;
         [result addAttributes:toNSDictionary(map, tables, tableBlocks, lists, fontCache).get() range:NSMakeRange(range.location, range.length)];

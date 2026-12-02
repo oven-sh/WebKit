@@ -81,16 +81,16 @@ public:
     }
 
     template<typename CollectionType>
-    class Iterable {
+    class WTF_VIEW_TYPE Iterable {
         WTF_DEPRECATED_MAKE_FAST_ALLOCATED(Iterable);
     public:
-        Iterable(const CollectionType& collection, const BitVector& set)
+        Iterable(const CollectionType& collection LIFETIME_BOUND, const BitVector& set LIFETIME_BOUND)
             : m_collection(collection)
             , m_set(set)
         {
         }
 
-        class iterator {
+        class WTF_VIEW_TYPE iterator {
             WTF_DEPRECATED_MAKE_FAST_ALLOCATED(iterator);
         public:
             iterator()
@@ -139,7 +139,7 @@ public:
     // For values, you do:
     // indexSet.values(procedure.values());
     template<typename CollectionType>
-    Iterable<CollectionType> values(const CollectionType& collection) const LIFETIME_BOUND
+    Iterable<CollectionType> values(const CollectionType& collection LIFETIME_BOUND) const LIFETIME_BOUND
     {
         return Iterable<CollectionType>(collection, indices());
     }

@@ -696,7 +696,12 @@ void PrivateClickMeasurementManager::firePendingAttributionRequests()
 void PrivateClickMeasurementManager::clear(CompletionHandler<void()>&& completionHandler)
 {
     m_firePendingAttributionRequestsTimer.stop();
+    m_isRunningTest = false;
+    m_tokenPublicKeyURLForTesting = std::nullopt;
+    m_tokenSignatureURLForTesting = std::nullopt;
     m_privateClickMeasurementAppBundleIDForTesting = std::nullopt;
+    m_attributionReportTestConfig = std::nullopt;
+    m_fraudPreventionValuesForTesting = std::nullopt;
 
     if (!featureEnabled())
         return completionHandler();
@@ -731,8 +736,9 @@ void PrivateClickMeasurementManager::toStringForTesting(CompletionHandler<void(S
 void PrivateClickMeasurementManager::setTokenPublicKeyURLForTesting(URL&& testURL)
 {
     if (testURL.isEmpty())
-        return;
-    m_tokenPublicKeyURLForTesting = WTF::move(testURL);
+        m_tokenPublicKeyURLForTesting = std::nullopt;
+    else
+        m_tokenPublicKeyURLForTesting = WTF::move(testURL);
 }
 
 void PrivateClickMeasurementManager::setTokenSignatureURLForTesting(URL&& testURL)
@@ -801,13 +807,13 @@ void PrivateClickMeasurementManager::initializeStore() const
         m_store = PCM::PersistentStore::create(m_storageDirectory);
 }
 
-PCM::Store& PrivateClickMeasurementManager::store()
+PCM::Store& PrivateClickMeasurementManager::store() LIFETIME_BOUND
 {
     initializeStore();
     return *m_store;
 }
 
-const PCM::Store& PrivateClickMeasurementManager::store() const
+const PCM::Store& PrivateClickMeasurementManager::store() const LIFETIME_BOUND
 {
     initializeStore();
     return *m_store;

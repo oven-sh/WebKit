@@ -1,3 +1,6 @@
+// Bun: upstream runs this with the allocation fuzzer of the ftl-eager-no-cjit mode too. A module allocates executable memory for
+// its entry gates when it is instantiated (328276@main), and a refusal is "LinkError: Out of executable memory".
+//@ requireOptions("--useExecutableAllocationFuzz=false")
 // Tests for WasmRefTypeCheckValue with StructureID-based type checking.
 // Exercises B3 ReduceStrength's replaceWithNullTrapping and ValueKey encoding
 // for 2-child WasmRefTypeCheckValue nodes.

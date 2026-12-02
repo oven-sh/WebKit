@@ -63,6 +63,14 @@ WI.RemoteObject = class RemoteObject
                 this._functionDescription = this._description;
                 this._description = "class " + className;
             }
+
+            if (!this._isFakeObject()) {
+                this._unregisterToken = Symbol();
+                WI.RemoteObject._finalizationRegistry.register(this, {
+                    targetWeakRef: new WeakRef(this._target),
+                    objectId: this._objectId,
+                }, this._unregisterToken);
+            }
         } else {
             // Primitive, BigInt, or null.
             console.assert(type !== "object" || value === null);
@@ -560,8 +568,16 @@ WI.RemoteObject = class RemoteObject
 
     release()
     {
-        if (this._objectId && !this._isFakeObject())
-            this._target.RuntimeAgent.releaseObject(this._objectId);
+        if (!this._objectId || this._isFakeObject())
+            return;
+
+        if (!this._unregisterToken)
+            return;
+
+        this._target.RuntimeAgent.releaseObject(this._objectId);
+
+        WI.RemoteObject._finalizationRegistry.unregister(this._unregisterToken);
+        this._unregisterToken = null;
     }
 
     arrayLength()
@@ -584,22 +600,29 @@ WI.RemoteObject = class RemoteObject
     async findFunctionSourceCodeLocation()
     {
         if (!this._isFunction() || !this._objectId)
-            return WI.RemoteObject.SourceCodeLocationPromise.MissingObjectId;
+            return null;
 
         let location;
         try {
             let {details} = await this._target.DebuggerAgent.getFunctionDetails(this._objectId);
             location = details.location;
         } catch {
-            return WI.RemoteObject.SourceCodeLocationPromise.NoSourceFound;
+            return null;
         }
 
         let sourceCode = WI.debuggerManager.scriptForIdentifier(location.scriptId, this._target);
+        if (!sourceCode)
+            return null;
 
-        if (!sourceCode || (!WI.settings.engineeringShowInternalScripts.value && isWebKitInternalScript(sourceCode.sourceURL)))
-            return WI.RemoteObject.SourceCodeLocationPromise.NoSourceFound
+        if (!WI.settings.engineeringShowInternalScripts.value && isWebKitInternalScript(sourceCode.sourceURL))
+            return null;
 
         return sourceCode.createSourceCodeLocation(location.lineNumber, location.columnNumber || 0);
+    }
+
+    [Symbol.dispose]()
+    {
+        this.release();
     }
 
     // Private
@@ -668,7 +691,8 @@ WI.RemoteObject = class RemoteObject
 
 WI.RemoteObject.FakeRemoteObjectId = "fake-remote-object";
 
-WI.RemoteObject.SourceCodeLocationPromise = {
-    NoSourceFound: "remote-object-source-code-location-promise-no-source-found",
-    MissingObjectId: "remote-object-source-code-location-promise-missing-object-id"
-};
+WI.RemoteObject._finalizationRegistry = new FinalizationRegistry(function(heldValue) {
+    let target = heldValue.targetWeakRef.deref();
+    if (target && !target.isDestroyed)
+        target.RuntimeAgent.releaseObject(heldValue.objectId);
+});

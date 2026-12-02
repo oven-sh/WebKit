@@ -178,6 +178,10 @@
 #include "Archive.h"
 #endif
 
+#if ENABLE(WEBDRIVER_BIDI)
+#include "AutomationInstrumentation.h"
+#endif
+
 #if ENABLE(DATA_DETECTION)
 #include "DataDetection.h"
 #include "DataDetectionResultsStorage.h"
@@ -810,6 +814,12 @@ void FrameLoader::receivedFirstData()
     Ref frame = m_frame.get();
     
     dispatchDidCommitLoad(std::nullopt);
+#if ENABLE(WEBDRIVER_BIDI)
+    // The new document's realm exists whether or not script ever creates its JS global object. Report it once the
+    // commit is reported, so that the UI process knows which process has the frame.
+    if (RefPtr window = frame->window())
+        AutomationInstrumentation::scriptRealmCreated(frame, *window, mainThreadNormalWorldSingleton());
+#endif
     dispatchDidClearWindowObjectsInAllWorlds();
     dispatchGlobalObjectAvailableInAllWorlds();
 
@@ -1599,9 +1609,7 @@ void FrameLoader::loadFrameRequest(FrameLoadRequest&& request, Event* event, Ref
     else
         argsReferrer = URL { argsReferrerString };
 
-    ReferrerPolicy referrerPolicy = request.referrerPolicy();
-    if (referrerPolicy == ReferrerPolicy::EmptyString)
-        referrerPolicy = frame->document()->referrerPolicy();
+    auto referrerPolicy = resolveEmptyReferrerPolicy(request.referrerPolicy(), frame->document()->referrerPolicy());
     String referrer = SecurityPolicy::generateReferrerHeader(referrerPolicy, url, argsReferrer, OriginAccessPatternsForWebProcess::singleton());
 
     FrameLoadType loadType;
@@ -3124,7 +3132,7 @@ NODELETE FrameLoadType FrameLoader::loadType() const
 CachePolicy FrameLoader::subresourceCachePolicy(const URL& url) const
 {
     if (auto* page = m_frame->page()) {
-        if (page->isResourceCachingDisabledByWebInspector())
+        if (page->isResourceCachingDisabledByDeveloperTools())
             return CachePolicy::Reload;
     }
 
@@ -3668,6 +3676,10 @@ void FrameLoader::detachFromParent()
     }
 
     InspectorInstrumentation::frameDetachedFromParent(frame);
+#if ENABLE(WEBDRIVER_BIDI)
+    if (RefPtr window = frame->window())
+        AutomationInstrumentation::scriptRealmDestroyed(frame, *window, mainThreadNormalWorldSingleton());
+#endif
 
     detachViewsAndDocumentLoader();
 
@@ -3786,8 +3798,8 @@ void FrameLoader::updateRequestAndAddExtraFields(Frame& targetFrame, ResourceReq
         request.setIsTopSite(isMainFrameMainResource);
 
     bool hasSpecificCachePolicy = request.cachePolicy() != ResourceRequestCachePolicy::UseProtocolCachePolicy;
-    bool cachingDisabledByWebInspector = page && page->isResourceCachingDisabledByWebInspector();
-    if (cachingDisabledByWebInspector) {
+    bool cachingDisabledByDeveloperTools = page && page->isResourceCachingDisabledByDeveloperTools();
+    if (cachingDisabledByDeveloperTools) {
         request.setCachePolicy(ResourceRequestCachePolicy::ReloadIgnoringCacheData);
         loadType = FrameLoadType::ReloadFromOrigin;
     } else if (!hasSpecificCachePolicy)
@@ -3799,7 +3811,7 @@ void FrameLoader::updateRequestAndAddExtraFields(Frame& targetFrame, ResourceReq
 
     if (!hasSpecificCachePolicy && request.cachePolicy() == ResourceRequestCachePolicy::ReloadIgnoringCacheData) {
         auto overrideHeaderIfNeeded = [&] (HTTPHeaderName name, const String& value) {
-            if (cachingDisabledByWebInspector)
+            if (cachingDisabledByDeveloperTools)
                 request.addHTTPHeaderFieldIfNotPresent(name, value);
             else
                 request.setHTTPHeaderField(name, value);
@@ -3814,7 +3826,7 @@ void FrameLoader::updateRequestAndAddExtraFields(Frame& targetFrame, ResourceReq
     }
 
     if (m_overrideResourceLoadPriorityForTesting)
-        request.setPriority(m_overrideResourceLoadPriorityForTesting.value());
+        request.setInternalPriority(m_overrideResourceLoadPriorityForTesting.value());
 
     // Make sure we send the Origin header.
     addHTTPOriginIfNeeded(request, String());

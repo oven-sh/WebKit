@@ -172,7 +172,7 @@ String SWServer::serviceWorkerClientUserAgent(const ClientOrigin& clientOrigin) 
 SWServerWorker* SWServer::activeWorkerFromRegistrationID(ServiceWorkerRegistrationIdentifier identifier)
 {
     RefPtr registration = m_registrations.get(identifier);
-    return registration ? registration->activeWorker() : nullptr;
+    return registration ? m_registrations.get(identifier)->activeWorker() : nullptr;
 }
 
 SWServerRegistration* SWServer::getRegistration(const ServiceWorkerRegistrationKey& registrationKey)
@@ -799,7 +799,7 @@ ResourceRequest SWServer::createScriptRequest(const URL& url, const ServiceWorke
     request.setHTTPHeaderField(HTTPHeaderName::Origin, origin->toString());
     request.setHTTPReferrer(SecurityPolicy::referrerToOriginString(jobData.scriptURL));
     request.setHTTPUserAgent(serviceWorkerClientUserAgent(ClientOrigin { jobData.topOrigin, SecurityOrigin::create(jobData.scriptURL)->data() }));
-    request.setPriority(ResourceLoadPriority::Low);
+    request.setInternalPriority(ResourceLoadPriority::Low);
     request.setIsAppInitiated(registration.isAppInitiated());
 
     if (isMainScript == IsMainScript::Yes) {

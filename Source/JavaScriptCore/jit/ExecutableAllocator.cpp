@@ -1418,7 +1418,9 @@ RefPtr<ExecutableMemoryHandle> ExecutableAllocator::allocate(size_t sizeInBytes,
     FixedVMPoolExecutableAllocator* allocator = g_jscConfig.fixedVMPoolExecutableAllocator;
     if (!allocator)
         return Base::allocate(sizeInBytes, effort);
-#if !ENABLE(LIBPAS_JIT_HEAP)
+#if ENABLE(LIBPAS_JIT_HEAP)
+    dataLogLnIf(Options::logExecutableAllocation(), "Allocating ", sizeInBytes, " bytes of executable memory with ", allocator->bytesAllocated(), " bytes allocated and ", allocator->bytesReserved(), " bytes reserved.");
+#else
     if (Options::logExecutableAllocation()) {
         MetaAllocator::Statistics stats = allocator->currentStatistics();
         dataLog("Allocating ", sizeInBytes, " bytes of executable memory with ", stats.bytesAllocated, " bytes allocated, ", stats.bytesReserved, " bytes reserved, and ", stats.bytesCommitted, " committed.\n");
@@ -1439,8 +1441,7 @@ RefPtr<ExecutableMemoryHandle> ExecutableAllocator::allocate(size_t sizeInBytes,
         size_t bytesAllocated = allocator->bytesAllocated() + sizeInBytes;
         size_t bytesAvailable = allocator->bytesAvailable();
         if (bytesAllocated > bytesAvailable) {
-            if (Options::logExecutableAllocation())
-                dataLog("Allocation failed because bytes allocated ", bytesAllocated,  " > ", bytesAvailable, " bytes available.\n");
+            dataLogLnIf(Options::logExecutableAllocation(), "Allocation failed because bytes allocated ", bytesAllocated,  " > ", bytesAvailable, " bytes available.");
             return nullptr;
         }
     }

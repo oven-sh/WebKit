@@ -226,7 +226,7 @@ public:
 
     std::unique_ptr<Entry> update(const WebCore::ResourceRequest&, const Entry&, const WebCore::ResourceResponse& validatingResponse, PrivateRelayed);
 
-    struct TraversalRecord {
+    struct WTF_VIEW_TYPE TraversalRecord {
         const Storage::Record& record;
         const Storage::RecordInfo& recordInfo;
         std::optional<RecordType> type() const;
@@ -250,7 +250,7 @@ public:
 
     String recordsPathIsolatedCopy() const;
 
-    SpeculativeLoadManager* speculativeLoadManager() { return m_speculativeLoadManager.get(); }
+    SpeculativeLoadManager* speculativeLoadManager() LIFETIME_BOUND { return m_speculativeLoadManager.get(); }
 
     void startAsyncRevalidationIfNeeded(const WebCore::ResourceRequest&, const NetworkCache::Key&, std::unique_ptr<Entry>&&, const GlobalFrameID&, std::optional<NavigatingToAppBoundDomain>, bool allowPrivacyProxy, OptionSet<WebCore::AdvancedPrivacyProtections>);
 

@@ -43,6 +43,7 @@ class CachedBitVector;
 
 namespace WTF {
 
+class FastBitVector;
 class FixedBitVector;
 
 // This is a space-efficient, resizeable bitvector class. In the common case it
@@ -87,6 +88,8 @@ public:
     {
         (*this) = other;
     }
+
+    WTF_EXPORT_PRIVATE explicit BitVector(const FastBitVector&);
 
     BitVector(BitVector&& other)
         : m_bitsOrPointer(std::exchange(other.m_bitsOrPointer, makeInlineBits(0)))
@@ -344,7 +347,7 @@ public:
         return IntHash<uintptr_t>::hash(value);
     }
     
-    class iterator {
+    class WTF_VIEW_TYPE iterator {
         WTF_DEPRECATED_MAKE_FAST_ALLOCATED(iterator);
     public:
         iterator() = default;
