@@ -78,6 +78,7 @@ JSString* jsNontrivialString(VM&, String&&);
 // likely outlive the JSValue this makes, such as the parse tree or a
 // DOM object that contains a String
 JSString* jsOwnedString(VM&, const String&);
+JSString* jsOwnedStringKeepingImpl(VM&, StringImpl&);
 
 bool isJSString(JSCell*);
 bool isJSString(JSValue);
@@ -372,6 +373,7 @@ private:
     friend JSString* jsSubstringOfResolved(VM&, GCDeferralContext*, JSString*, unsigned, unsigned);
     friend JSString* jsOwnedString(VM&, StringImpl&);
     friend JSString* jsOwnedString(VM&, const String&);
+    friend JSString* jsOwnedStringKeepingImpl(VM&, StringImpl&);
     friend class DecoderStringTable;
     friend JSString* jsAtomString(JSGlobalObject*, VM&, JSString*);
     friend JSString* jsAtomString(JSGlobalObject*, VM&, JSString*, JSString*);
@@ -1262,6 +1264,28 @@ inline JSString* jsOwnedString(VM& vm, const String& s)
     if (!s.impl())
         return vm.smallStrings.emptyString();
     return jsOwnedString(vm, *s.impl());
+}
+
+// Bun: jsOwnedString() as it was before 328205@main. Since then it answers one character beyond Latin-1 with the cell that the
+// VM shares for it, and that cell holds a StringImpl of its own. This one is for whoever reads the StringImpl back out of the cell
+// (an atom that is the name of a property, the header of a text in a compiled image) or marks the cell as its own.
+inline JSString* jsOwnedStringKeepingImpl(VM& vm, StringImpl& s)
+{
+    int size = s.length();
+    if (!size)
+        return vm.smallStrings.emptyString();
+    if (size == 1) {
+        if (auto c = s[0]; c <= maxSingleCharacterString)
+            return vm.smallStrings.singleCharacterString(c);
+    }
+    return JSString::createHasOtherOwner(vm, Ref { s });
+}
+
+inline JSString* jsOwnedStringKeepingImpl(VM& vm, const String& s)
+{
+    if (!s.impl())
+        return vm.smallStrings.emptyString();
+    return jsOwnedStringKeepingImpl(vm, *s.impl());
 }
 
 ALWAYS_INLINE JSString* jsStringWithCache(VM& vm, const String& s)
