@@ -15775,6 +15775,8 @@ static Vector<uint32_t, 8> endsOfReadArm(Walker& walker, const BodyBlock& block,
     unsigned numberOfElementsStored = 0;
     for (uint32_t place = begin, limit = limitOfStretchOfArms(walker, block); place < limit; ++place) {
         BodyValue operation = index.value(ValueID(block.firstValue().index() + place));
+        if (standsInNoStretchOfGuess(index, operation))
+            break;
         if (!elementsStored.isEmpty() && !runsWithPendingStores.contains(operation.opcode()) && !constantElementIndex(index, operation)) {
             ends.append(place);
             elementsStored.shrink(0);

@@ -120,17 +120,17 @@ public:
     NODELETE void convertToPercentage();
 
     CSSParserTokenType type() const { return static_cast<CSSParserTokenType>(m_type); }
-    StringView value() const { return { m_valueDataCharRaw, m_valueLength, m_valueIs8Bit }; }
+    StringView value() const LIFETIME_BOUND_FOR_SWIFT { return { m_valueDataCharRaw, m_valueLength, m_valueIs8Bit }; }
 
     NODELETE char16_t delimiter() const;
     NODELETE NumericSign numericSign() const;
     NODELETE NumericValueType numericValueType() const;
     NODELETE double numericValue() const;
-    NODELETE StringView originalText() const;
+    NODELETE StringView originalText() const LIFETIME_BOUND_FOR_SWIFT;
     HashTokenType getHashTokenType() const { ASSERT(m_type == HashToken); return m_hashTokenType; }
     BlockType getBlockType() const { return static_cast<BlockType>(m_blockType); }
     CSSUnitType unitType() const { return static_cast<CSSUnitType>(m_unit); }
-    NODELETE StringView unitString() const;
+    NODELETE StringView unitString() const LIFETIME_BOUND_FOR_SWIFT;
     CSSValueID id() const;
     CSSValueID functionId() const;
 
@@ -193,5 +193,21 @@ inline void CSSParserToken::updateCharacters(std::span<const CharacterType> char
     m_valueIs8Bit = (sizeof(CharacterType) == 1);
     m_valueDataCharRaw = characters.data();
 }
+
+// A <number-token>, <percentage-token> or <dimension-token> lexed directly from a string
+// by `lexNumericToken()`, exposing the subset of `CSSParserToken` the numeric consumers read.
+struct LexedNumericToken {
+    CSSParserTokenType tokenType;
+    NumericValueType valueType;
+    NumericSign sign;
+    CSSUnitType unit;
+    double value;
+
+    CSSParserTokenType type() const { return tokenType; }
+    NumericValueType numericValueType() const { return valueType; }
+    NumericSign numericSign() const { return sign; }
+    CSSUnitType unitType() const { return unit; }
+    double numericValue() const { return value; }
+};
 
 } // namespace WebCore

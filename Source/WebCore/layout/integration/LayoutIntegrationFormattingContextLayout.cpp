@@ -27,8 +27,8 @@
 #include "LayoutIntegrationFormattingContextLayout.h"
 
 #include "BlockLayoutState.h"
-#include "FloatingObjects.h"
 #include "InlineLayoutState.h"
+#include "LayoutContainingBlockChainIterator.h"
 #include "LayoutIntegrationBoxGeometryUpdater.h"
 #include "LayoutIntegrationUtils.h"
 #include "RenderBlock.h"
@@ -118,65 +118,6 @@ void layoutGridItemWithFormattingContext(const Layout::ElementBox& box, std::opt
     renderer->clearGridAreaContentSize();
 }
 
-static inline void populateRootRendererWithFloatsFromIFC(auto& rootBlockContainer, auto& placedFloats)
-{
-    auto blockFormattingContextRootWritingMode = placedFloats.blockFormattingContextRoot().style().writingMode();
-    for (auto& floatItem : placedFloats.list()) {
-        CheckedPtr layoutBox = floatItem.layoutBox();
-        if (!layoutBox) {
-            // Floats inherited by IFC do not have associated layout boxes.
-            continue;
-        }
-        auto& floatingObject = rootBlockContainer.insertFloatingBox(protect(downcast<RenderBox>(*layoutBox->rendererForIntegration())));
-        if (floatingObject.isPlaced()) {
-            // We have already inserted this float when laying out a previous middle-block.
-            continue;
-        }
-
-        auto [marginBoxVisualRect, borderBoxVisualRect] = Layout::IntegrationUtils::toMarginAndBorderBoxVisualRect(floatItem.boxGeometry(), rootBlockContainer.borderBoxSize(), blockFormattingContextRootWritingMode);
-        rootBlockContainer.placeFloatingBox(floatingObject, marginBoxVisualRect, { borderBoxVisualRect.x() - marginBoxVisualRect.x(), borderBoxVisualRect.y() - marginBoxVisualRect.y() });
-    }
-}
-
-static inline void populateIFCWithNewlyPlacedFloats(auto& blockRenderer, auto& placedFloats, auto blockLogicalTopLeft)
-{
-    auto* renderBlockFlow = dynamicDowncast<RenderBlockFlow>(blockRenderer);
-    if (!renderBlockFlow)
-        return;
-
-    if (!renderBlockFlow->containsFloats() || renderBlockFlow->createsNewFormattingContext())
-        return;
-
-    for (auto& floatingObject : *renderBlockFlow->floatingObjectSet()) {
-        if (!floatingObject->renderer())
-            continue;
-        if (!floatingObject->isDescendant())
-            continue;
-
-        auto floatRect = floatingObject->frameRect();
-
-        auto borderBoxSize = floatingObject->renderer()->borderBoxSize();
-        auto marginOffset = floatingObject->marginOffset();
-        auto borderBoxTopLeft = floatRect.location() + marginOffset;
-
-        auto boxGeometry = Layout::BoxGeometry { };
-        boxGeometry.setTopLeft(blockLogicalTopLeft + borderBoxTopLeft);
-        boxGeometry.setContentBoxWidth(borderBoxSize.width());
-        boxGeometry.setContentBoxHeight(borderBoxSize.height());
-        boxGeometry.setBorder({ });
-        boxGeometry.setPadding({ });
-        boxGeometry.setHorizontalMargin({ marginOffset.width(), floatRect.width() - marginOffset.width() - borderBoxSize.width() });
-        boxGeometry.setVerticalMargin({ marginOffset.height(), floatRect.height() - marginOffset.height() - borderBoxSize.height() });
-
-        CheckedPtr floatRenderer = floatingObject->renderer();
-        auto shapeOutsideInfo = floatRenderer->shapeOutsideInfo();
-        RefPtr shape = shapeOutsideInfo ? &shapeOutsideInfo->computedShape() : nullptr;
-
-        auto usedPosition = floatRenderer->usedStyle().floating() == UsedFloat::Left ? Layout::PlacedFloats::Item::Position::Start : Layout::PlacedFloats::Item::Position::End;
-        placedFloats.add({ usedPosition, boxGeometry, borderBoxTopLeft, WTF::move(shape) });
-    }
-}
-
 NODELETE static inline size_t remainingLinesForLineClamp(auto& inlineLayoutState)
 {
     // The lines we have already put on the parent's own lines (and in its earlier nested blocks) are part of the clamp's
@@ -233,16 +174,11 @@ NODELETE static inline void updateIFCLineClampAfterLayout(auto& inlineLayoutStat
 void layoutWithFormattingContextForBlockInInline(const Layout::ElementBox& block, LayoutPoint blockLineLogicalTopLeft, Layout::InlineLayoutState& inlineLayoutState, Layout::LayoutState& layoutState)
 {
     auto& parentBlockLayoutState = inlineLayoutState.parentBlockLayoutState();
-    auto& placedFloats = parentBlockLayoutState.placedFloats();
     CheckedRef blockRenderer = downcast<RenderBox>(*block.rendererForIntegration());
     CheckedRef rootBlockContainer = downcast<RenderBlockFlow>(*rootLayoutBox(block).rendererForIntegration());
     auto& renderTreeLayoutState = *rootBlockContainer->view().frameView().layoutContext().layoutState();
 
-    auto updateRenderTreeBeforeLayout = [&] {
-        populateRootRendererWithFloatsFromIFC(rootBlockContainer.get(), placedFloats);
-        updateRenderTreeLineClampBeforeLayout(inlineLayoutState, renderTreeLayoutState);
-    };
-    updateRenderTreeBeforeLayout();
+    updateRenderTreeLineClampBeforeLayout(inlineLayoutState, renderTreeLayoutState);
 
     auto positionAndMargin = RenderBlockFlow::BlockPositionAndMargin { };
     auto layoutBlockRenderer = [&] {
@@ -281,8 +217,6 @@ void layoutWithFormattingContextForBlockInInline(const Layout::ElementBox& block
         blockGeometry.setTopLeft(LayoutPoint { blockGeometry.marginStart(), borderBoxTop });
 
         updateIFCLineClampAfterLayout(inlineLayoutState, renderTreeLayoutState);
-        // Floats are positioned relative to their containing block's border box, which sits at borderBoxTop within the line (see setTopLeft above) and not at the line's top left.
-        populateIFCWithNewlyPlacedFloats(blockRenderer.get(), placedFloats, blockLineLogicalTopLeft + LayoutSize { blockGeometry.marginStart(), borderBoxTop });
         auto marginState = Layout::IntegrationUtils::toMarginState(positionAndMargin.marginInfo);
         // This box's clearance sits above its margin before, so that margin is behind the position the content after
         // the box starts at, even though the box keeps it for that content (CSS 2.2 8.3.1, 9.5.2). A negative margin

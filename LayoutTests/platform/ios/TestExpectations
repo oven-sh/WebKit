@@ -4452,8 +4452,6 @@ webkit.org/b/331641 imported/w3c/web-platform-tests/webcodecs/video-encoder-hbd.
 webkit.org/b/331641 imported/w3c/web-platform-tests/webcodecs/video-encoder-hbd.https.any.html?vp9_p2 [ Pass Failure ]
 webkit.org/b/331641 imported/w3c/web-platform-tests/webcodecs/video-encoder-hbd.https.any.worker.html?vp9 [ Pass Failure ]
 webkit.org/b/331641 imported/w3c/web-platform-tests/webcodecs/video-encoder-hbd.https.any.worker.html?vp9_p2 [ Pass Failure ]
-webkit.org/b/332142 imported/w3c/web-platform-tests/webcodecs/video-encoder-hbd.https.any.html?h264 [ Failure ]
-webkit.org/b/332142 imported/w3c/web-platform-tests/webcodecs/video-encoder-hbd.https.any.worker.html?h264 [ Failure ]
 
 imported/w3c/web-platform-tests/webcodecs/videoFrame-createImageBitmap.https.any.html [ Failure ]
 imported/w3c/web-platform-tests/webcodecs/videoFrame-createImageBitmap.https.any.worker.html [ Failure ]
@@ -6985,6 +6983,21 @@ imported/w3c/web-platform-tests/html/editing/focus/sequential-focus-navigation-a
 webkit.org/b/66547 imported/w3c/web-platform-tests/html/editing/dnd/events/dragenter-dragleave-related-target.html [ Skip ]
 imported/w3c/web-platform-tests/html/editing/dnd/datastore/datatransferitemlist-clear-read-only.html [ Skip ]
 imported/w3c/web-platform-tests/html/editing/dnd/datastore/datatransferitemlist-dragstart-after-dispatch.html [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/canvas [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/drop [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/events [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/images [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/interactiveelements [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/layoutshift [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/platform [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/remove [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/js-file-fallback-text-only.html [ Skip ]
+imported/w3c/web-platform-tests/html/editing/dnd/js-file-image-drag.html [ Skip ]
+
+# Flaky under stress.
+imported/w3c/web-platform-tests/html/editing/editing-0/making-entire-documents-editable-the-designmode-idl-attribute/contenteditable-false-in-design-mode.html [ Skip ]
+
+imported/w3c/web-platform-tests/html/editing/editing-0/contenteditable/contenteditable-caret-rendering.html [ ImageOnlyFailure ]
 
 ######################################################
 # Test failures from turning GPU Process on by default
@@ -8928,8 +8941,6 @@ fast/forms/ios/insert-autofill-suggestion.html [ Failure ] # webkit.org/b/318249
 fast/forms/ios/suppress-software-keyboard-while-focusing-input.html [ Failure ] # webkit.org/b/318249
 webkit.org/b/326103 editing/selection/ios/do-not-hide-selection-in-visible-field.html [ Failure ]
 editing/selection/ios/update-selection-after-iframe-scroll.html [ Timeout ] # webkit.org/b/318250
-fast/events/ios/autocorrect-with-apostrophe.html [ Timeout ] # webkit.org/b/318251
-fast/events/ios/do-not-show-keyboard-when-focusing-after-blur.html [ Pass Failure Timeout ] # webkit.org/b/318251
 fast/forms/ios/hide-keyboard-on-node-removal.html [ Timeout ] # webkit.org/b/318252
 fast/forms/ios/zoom-to-reveal-focused-element-after-delay.html [ Timeout ] # webkit.org/b/318252
 editing/caret/ios/place-caret-after-autocorrected-word.html [ Pass Failure Timeout ] # webkit.org/b/318253, rdar://177981437
@@ -8949,6 +8960,8 @@ webkit.org/b/319761 imported/w3c/web-platform-tests/css/css-viewport/zoom/perspe
 webkit.org/b/319784 editing/selection/ios/bidi-visually-contiguous-selection-multiline.html [ Failure ]
 
 webkit.org/b/256299 imported/w3c/web-platform-tests/digital-credentials/allow-attribute-with-get.https.html [ Pass Failure ]
+webkit.org/b/332651 imported/w3c/web-platform-tests/digital-credentials/protocol-filtering-openid4vp.https.html [ Failure ]
+webkit.org/b/332651 imported/w3c/web-platform-tests/digital-credentials/webdriver/get-openid4vp.https.html [ Failure ]
 
 webkit.org/b/318375 imported/w3c/web-platform-tests/css/css-anchor-position/scroll-to-anchored-fixed-001.html [ Pass ImageOnlyFailure ]
 

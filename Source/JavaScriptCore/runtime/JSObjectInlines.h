@@ -264,7 +264,7 @@ ALWAYS_INLINE bool JSObject::getPropertySlot(JSGlobalObject* globalObject, unsig
         if (isTypedArrayType(object->type()) && propertyName >= uncheckedDowncast<JSArrayBufferView>(object)->length())
             return false;
         JSValue prototype;
-        if (!structure->typeInfo().overridesGetPrototype() || slot.internalMethodType() == PropertySlot::InternalMethodType::VMInquiry) [[likely]]
+        if (!TypeInfo::overridesGetPrototype(object->inlineTypeFlags()) || slot.internalMethodType() == PropertySlot::InternalMethodType::VMInquiry) [[likely]]
             prototype = object->getPrototypeDirect();
         else {
             prototype = object->getPrototype(globalObject);
@@ -309,7 +309,7 @@ ALWAYS_INLINE bool JSObject::getNonIndexPropertySlot(JSGlobalObject* globalObjec
                 return false;
         }
         JSValue prototype;
-        if (!structure->typeInfo().overridesGetPrototype() || slot.internalMethodType() == PropertySlot::InternalMethodType::VMInquiry) [[likely]]
+        if (!TypeInfo::overridesGetPrototype(object->inlineTypeFlags()) || slot.internalMethodType() == PropertySlot::InternalMethodType::VMInquiry) [[likely]]
             prototype = object->getPrototypeDirect();
 #if ENABLE(AOT)
         else if (vm.hasCompiledCode() && AOT::PropertyWalk::isOrdinaryPrototypeChain(this, object))
@@ -1246,7 +1246,7 @@ inline void JSObject::setPrivateBrand(JSGlobalObject* globalObject, JSValue bran
         AOT::PropertyWalk::putDirect(vm, this, uid, jsBoolean(true), static_cast<unsigned>(PropertyAttribute::DontEnum));
         return;
     }
-    if (type() == SlimClosureType) [[unlikely]]
+    if (vm.hasCompiledCode()) [[unlikely]]
         AOT::PropertyWalk::materializeLazyProperties(vm, this);
 #endif
 
@@ -1702,6 +1702,8 @@ inline bool JSObject::trySetIndexQuickly(VM& vm, unsigned i, JSValue v, ArrayPro
         if (i >= butterfly->vectorLength())
             return false;
         if (!v.isInt32()) {
+            if (arrayProfile && i >= butterfly->publicLength())
+                arrayProfile->setMayStoreHole();
             convertInt32ToDoubleOrContiguousWhilePerformingSetIndex(vm, i, v);
             return true;
         }
@@ -1723,11 +1725,15 @@ inline bool JSObject::trySetIndexQuickly(VM& vm, unsigned i, JSValue v, ArrayPro
         if (i >= butterfly->vectorLength())
             return false;
         if (!v.isNumber()) {
+            if (arrayProfile && i >= butterfly->publicLength())
+                arrayProfile->setMayStoreHole();
             convertDoubleToContiguousWhilePerformingSetIndex(vm, i, v);
             return true;
         }
         double value = v.asNumber();
         if (value != value) {
+            if (arrayProfile && i >= butterfly->publicLength())
+                arrayProfile->setMayStoreHole();
             convertDoubleToContiguousWhilePerformingSetIndex(vm, i, v);
             return true;
         }

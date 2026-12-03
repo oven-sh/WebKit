@@ -65,6 +65,7 @@
 #endif
 
 #if HAVE(SCREEN_CAPTURE_KIT)
+#include "TabCaptureWindowIdentifier.h"
 #include <WebCore/DisplayCapturePromptType.h>
 #endif
 
@@ -130,7 +131,7 @@ public:
 #endif
 
 #if ENABLE(GPU_PROCESS) && USE(AUDIO_SESSION)
-    RemoteAudioSessionProxyManager& audioSessionManager();
+    RemoteAudioSessionProxyManager& audioSessionManager() LIFETIME_BOUND;
 #endif
 
     WebCore::NowPlayingManager& nowPlayingManager() LIFETIME_BOUND;
@@ -147,7 +148,7 @@ public:
     std::optional<WebCore::MediaSessionIdentifier> remoteCommandTargetSessionInProcess(WebCore::ProcessIdentifier) const;
 
 #if ENABLE(MEDIA_STREAM) && PLATFORM(COCOA)
-    WorkQueue& videoMediaStreamTrackRendererQueue();
+    WorkQueue& videoMediaStreamTrackRendererQueue() LIFETIME_BOUND;
     void ensureAVCaptureServerConnection();
     void didApplyCaptureEnvironment(WebCore::ProcessIdentifier, WebCore::PageIdentifier);
     bool setCaptureAttributionString(const WebCore::SecurityOriginData&);
@@ -157,7 +158,7 @@ public:
 #endif
 
 #if USE(LIBWEBRTC) && PLATFORM(COCOA)
-    WorkQueue& libWebRTCCodecsQueue();
+    WorkQueue& libWebRTCCodecsQueue() LIFETIME_BOUND;
 #endif
 
 #if USE(GRAPHICS_LAYER_WC)
@@ -293,7 +294,7 @@ private:
 #endif
 #if HAVE(SCREEN_CAPTURE_KIT)
     void promptForGetDisplayMedia(WebCore::DisplayCapturePromptType, CompletionHandler<void(std::optional<WebCore::CaptureDevice>)>&&);
-    void selectWindowForCapture(uint32_t windowID, CompletionHandler<void(std::optional<WebCore::CaptureDevice>)>&&);
+    void selectWindowForCapture(uint32_t windowID, TabCaptureWindowIdentifier, CompletionHandler<void(std::optional<WebCore::CaptureDevice>)>&&);
     void cancelGetDisplayMediaPrompt();
 #endif
 #if PLATFORM(MAC)

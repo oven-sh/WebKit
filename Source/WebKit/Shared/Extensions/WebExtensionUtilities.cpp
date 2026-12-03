@@ -28,6 +28,7 @@
 
 #include "JSWebExtensionWrapper.h"
 #include "WebExtensionConstants.h"
+#include "WebExtensionMessage.h"
 #include "WebFrame.h"
 #include <WebCore/Document.h>
 #include <WebCore/LocalFrameInlines.h>
@@ -85,7 +86,7 @@ RefPtr<JSON::Object> jsonWithLowercaseKeys(RefPtr<JSON::Object> json)
         return json;
 
     Ref newObject = JSON::Object::create();
-    for (auto& key : borrow(json->keys()))
+    for (auto& key : json->keys())
         newObject->setValue(key.convertToASCIILowercase(), *json->getValue(key));
 
     return newObject;
@@ -97,7 +98,7 @@ RefPtr<JSON::Object> mergeJSON(RefPtr<JSON::Object> jsonA, RefPtr<JSON::Object> 
         return jsonA ?: jsonB;
 
     RefPtr mergedObject = jsonA.copyRef();
-    for (auto& key : borrow(jsonB->keys())) {
+    for (auto& key : jsonB->keys()) {
         if (!mergedObject->getValue(key))
             mergedObject->setValue(key, *jsonB->getValue(key));
     }
@@ -121,7 +122,7 @@ void serializeToMultipleJSONStrings(Ref<JSON::Object> jsonObject, NOESCAPE const
     size_t currentMemoryCost = 0;
     Ref<JSON::Object> currentJSON = JSON::Object::create();
 
-    for (auto& key : borrow(jsonObject->keys())) {
+    for (auto& key : jsonObject->keys()) {
         RefPtr value = jsonObject->getValue(key);
         if (!value)
             continue;
@@ -227,6 +228,25 @@ String toErrorString(const String& callingAPIName, const String& sourceKey, cons
         return makeString("Invalid call to "_s, callingAPIName, ". "_s, uppercaseFirst(formattedUnderlyingErrorString), "."_s);
 
     return formattedUnderlyingErrorString;
+}
+
+bool parseMessageSerializationOption(const String& value, const String& sourceKey, bool& usesStructuredClone, String& outExceptionString)
+{
+    if (value.isNull())
+        return true;
+
+    if (value == apiMessageSerializationStructuredClone) {
+        usesStructuredClone = true;
+        return true;
+    }
+
+    if (value == messageSerializationJSON) {
+        usesStructuredClone = false;
+        return true;
+    }
+
+    outExceptionString = toErrorString(nullString(), sourceKey, makeString("it must be either '"_s, messageSerializationJSON, "' or '"_s, apiMessageSerializationStructuredClone, '\''));
+    return false;
 }
 
 JSObjectRef toJSError(JSContextRef context, const String& callingAPIName, const String& sourceKey, const String& underlyingErrorString)
@@ -351,7 +371,7 @@ bool validateDictionary(RefPtr<JSON::Value> dictionary, const String& sourceKey,
 
     String errorString;
 
-    for (auto& key : borrow(object->keys())) {
+    for (auto& key : object->keys()) {
         if (!requiredKeysSet.contains(key) && !optionalKeysSet.contains(key))
             continue;
 

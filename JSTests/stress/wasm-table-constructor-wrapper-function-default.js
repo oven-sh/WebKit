@@ -1,3 +1,6 @@
+// Bun: upstream runs this with the allocation fuzzer of the ftl-eager-no-cjit mode too. A module allocates executable memory for
+// its entry gates when it is instantiated (328276@main), and a refusal is "LinkError: Out of executable memory".
+//@ requireOptions("--useExecutableAllocationFuzz=false")
 // Regression test: new WebAssembly.Table({element: "funcref", initial: N}, value)
 // with a WebAssemblyWrapperFunction default value (a JS function imported into
 // wasm and re-exported) passed the constructor's type check but the fill loop

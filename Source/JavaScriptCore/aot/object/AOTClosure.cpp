@@ -871,6 +871,8 @@ bool Closure::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName name,
     }
     if (slot.type() == PutPropertySlot::ExistingProperty && closure->structure() != structureBefore)
         slot.disableCaching();
+    if (slot.type() == PutPropertySlot::NewProperty && isNameThatBuiltinFunctionsRefuse(vm, name.uid()))
+        slot.disableCaching();
     if (name == vm.propertyNames->prototype) [[unlikely]] {
         slot.disableCaching();
         didChangePrototypeProperty(closure);

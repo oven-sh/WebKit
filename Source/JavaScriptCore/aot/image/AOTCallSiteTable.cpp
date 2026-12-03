@@ -732,12 +732,8 @@ static std::optional<HandlerRecord> findHandlerAmong(const Invocable<std::option
     return std::nullopt;
 }
 
-static std::optional<HandlerRecord> findHandler(const StreamHead& head, CallSiteIndex site)
+static std::optional<HandlerRecord> findHandler(SideTableReader reader, uint64_t rowsLeft, CallSiteIndex site)
 {
-    if (!head.handlers)
-        return std::nullopt;
-    SideTableReader reader = head.readerAt(head.handlers);
-    uint64_t rowsLeft = reader.nextVarint(SideTableByte::HandlerRows);
     return findHandlerAmong([&]() -> std::optional<HandlerRow> {
         if (!rowsLeft)
             return std::nullopt;
@@ -747,10 +743,63 @@ static std::optional<HandlerRecord> findHandler(const StreamHead& head, CallSite
     }, site);
 }
 
+static std::optional<HandlerRecord> findHandler(const StreamHead& head, CallSiteIndex site)
+{
+    if (!head.handlers)
+        return std::nullopt;
+    SideTableReader reader = head.readerAt(head.handlers);
+    uint64_t numberOfRows = reader.nextVarint(SideTableByte::HandlerRows);
+    return findHandler(reader, numberOfRows, site);
+}
+
 std::optional<HandlerRecord> Image::handlerAt(uint32_t function, CallSiteIndex site) const
 {
     std::optional<StreamHead> head = readHead(*this, function);
     return head ? findHandler(*head, site) : std::nullopt;
+}
+
+std::optional<HandlerRecord> Image::handlerAt(uint32_t function, CallSiteIndex site, HandlerPlaces& known) const
+{
+    size_t index = function % HandlerPlaces::numberOfFunctions;
+    if (known.functions.isEmpty() || known.functions[index].image != this || known.functions[index].function != function) {
+        std::optional<StreamHead> head = readHead(*this, function);
+        if (!head || !head->handlers)
+            return std::nullopt;
+        SideTableReader reader = head->readerAt(head->handlers);
+        uint64_t numberOfRows = reader.nextVarint(SideTableByte::HandlerRows);
+        if (numberOfRows <= HandlerPlaces::rowsBetween)
+            return findHandler(reader, numberOfRows, site);
+        if (known.functions.isEmpty())
+            known.functions.grow(HandlerPlaces::numberOfFunctions);
+        auto& kept = known.functions[index];
+        kept.places.shrink(0);
+        kept.places.append({ reader, numberOfRows, 0, 0 });
+        kept.image = this;
+        kept.function = function;
+    }
+    auto& places = known.functions[index].places;
+    size_t next = places.size();
+    if (site.bits() < places.last().endOfLast)
+        next = std::ranges::upper_bound(places, static_cast<uint64_t>(site.bits()), { }, &HandlerPlace::endOfLast) - places.begin();
+    HandlerPlace place = places[next - 1];
+    for (unsigned row = 1; place.rowsLeft; ++row) {
+        HandlerCursor cursor { place.reader };
+        HandlerRow handler = HandlerRow::read(cursor);
+        uint64_t start = place.endOfLast + handler.sitesSkipped;
+        place.endOfLast = start + handler.furtherSites + 1;
+        place.target += handler.targetChange;
+        --place.rowsLeft;
+        if (site.bits() < start)
+            return std::nullopt;
+        if (site.bits() < place.endOfLast)
+            return HandlerRecord { static_cast<uint32_t>(place.target), handler.type };
+        if (!(row % HandlerPlaces::rowsBetween)) {
+            ASSERT(next == places.size());
+            places.append(place);
+            ++next;
+        }
+    }
+    return std::nullopt;
 }
 
 ReturnSiteInfo Image::returnSiteInfoAt(uint32_t function, uint32_t returnOffset) const

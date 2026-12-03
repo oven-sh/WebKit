@@ -118,7 +118,7 @@ static void testStandInForValueRefusesReads()
     AOT_TEST_CHECK(says(realms, AOT_TEST_ATTEMPT("new made()"), sentence));
 }
 
-static void testInnermostMakingSaysWhetherLookOnlyTests()
+static void testReadDuringPresenceCheckIsPartOfCheck()
 {
     AOT_TEST_CHECK(!isReifyingForPresenceCheck());
     {
@@ -126,11 +126,20 @@ static void testInnermostMakingSaysWhetherLookOnlyTests()
         AOT_TEST_CHECK(isReifyingForPresenceCheck());
         {
             MemberReificationScope read(false);
-            AOT_TEST_CHECK(!isReifyingForPresenceCheck());
+            AOT_TEST_CHECK(isReifyingForPresenceCheck());
         }
         AOT_TEST_CHECK(isReifyingForPresenceCheck());
     }
     AOT_TEST_CHECK(!isReifyingForPresenceCheck());
+    {
+        MemberReificationScope read(false);
+        AOT_TEST_CHECK(!isReifyingForPresenceCheck());
+        {
+            MemberReificationScope test(true);
+            AOT_TEST_CHECK(isReifyingForPresenceCheck());
+        }
+        AOT_TEST_CHECK(!isReifyingForPresenceCheck());
+    }
 }
 
 static void testWhatIsNotedGoesWithItsVM()
@@ -160,7 +169,7 @@ std::span<const NativeTest> membersLeftOutTests()
         { "members-left-out/stand-in-for-a-constructor-has-a-prototype"_s, testStandInForConstructorHasPrototype },
         { "members-left-out/stand-in-for-a-function-that-constructs-without-a-prototype"_s, testStandInForFunctionThatConstructsWithoutPrototype },
         { "members-left-out/stand-in-for-a-value-refuses-reads"_s, testStandInForValueRefusesReads },
-        { "members-left-out/innermost-making-says-whether-the-look-only-tests"_s, testInnermostMakingSaysWhetherLookOnlyTests },
+        { "members-left-out/read-during-a-presence-check-is-part-of-the-check"_s, testReadDuringPresenceCheckIsPartOfCheck },
         { "members-left-out/what-is-noted-goes-with-its-vm"_s, testWhatIsNotedGoesWithItsVM },
         { "members-left-out/ordinary-function-stands-in-for-nothing"_s, testOrdinaryFunctionStandsInForNothing },
     };

@@ -262,9 +262,7 @@ void BuiltinCallEmitter::generateDivideIntegers(const ValueContext& value)
     if (!convertsToInt32) {
         Integer quotient = roundedQuotient(rounding, dividend, dividends, divisor, divisors);
         if (value.representation() == Representation::Int32 && type.integers.isSubsetOf(Range::int32())) {
-            Word32 word = low32(quotient);
-            emitter<ConversionEmitter>().noteSignExtended(word, quotient);
-            defineAs(value, word, type);
+            defineAs(value, emitter<ConversionEmitter>().narrowNotingExtended(quotient), type);
             return;
         }
         defineAs(value, quotient, type);

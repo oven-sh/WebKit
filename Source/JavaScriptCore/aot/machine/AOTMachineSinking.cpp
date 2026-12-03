@@ -125,6 +125,9 @@ bool BackwardScan::trySink(Operation* operation)
     if (m_nextSuspension < head)
         return false;
 
+    if (m_nextSafepoint < head && numberInAddress(operation))
+        return false;
+
     set(operation, ValueFlag::IsSunk);
     if (m_liveness.m_sunk.isEmpty())
         m_liveness.m_sunk.grow(m_proc.arena(), m_order.mostBlocks());

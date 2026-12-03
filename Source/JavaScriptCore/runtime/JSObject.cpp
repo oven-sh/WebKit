@@ -58,6 +58,7 @@
 #include "SymbolTable.h"
 #include "TopExceptionScope.h"
 #include "TypeError.h"
+#include "VMEntryScopeInlines.h"
 #include "VMInlines.h"
 #include "VMTrapsInlines.h"
 #include <wtf/Assertions.h>
@@ -2612,6 +2613,10 @@ bool JSObject::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, Proper
     return true;
 }
 
+// The DeleteByVal IC inlines this for FinalObjectType and ArrayType. A subclass of JSArray that overrides it must use DerivedArrayType.
+static_assert(JSFinalObject::deletePropertyByIndex == JSObject::deletePropertyByIndex);
+static_assert(JSArray::deletePropertyByIndex == JSObject::deletePropertyByIndex);
+
 bool JSObject::deletePropertyByIndex(JSCell* cell, JSGlobalObject* globalObject, unsigned i)
 {
     VM& vm = globalObject->vm();
@@ -2701,11 +2706,13 @@ static ALWAYS_INLINE JSValue callToPrimitiveFunction(JSGlobalObject* globalObjec
         // FIXME: Remove this when we have fixed: rdar://problem/33451840
         // https://bugs.webkit.org/show_bug.cgi?id=187109.
         constexpr bool debugNullStructure = key == CachedSpecialPropertyKey::ToPrimitive;
+        VMEntryObserver entryObserver(vm);
         bool hasProperty = const_cast<JSObject*>(object)->getPropertySlot<debugNullStructure>(globalObject, propertyName, slot);
         RETURN_IF_EXCEPTION(scope, scope.exception());
         function = hasProperty ? slot.getValue(globalObject, propertyName) : jsUndefined();
         RETURN_IF_EXCEPTION(scope, scope.exception());
-        object->structure()->cacheSpecialProperty(globalObject, vm, function, key, slot);
+        if (!entryObserver.didEnter())
+            object->structure()->cacheSpecialProperty(globalObject, vm, function, key, slot);
         RETURN_IF_EXCEPTION(scope, scope.exception());
     }
     if (function.isUndefinedOrNull())
@@ -4980,9 +4987,20 @@ TransitionKind JSObject::suggestedArrayStorageTransition() const
 
 void JSObject::putOwnDataPropertyBatching(VM& vm, UniquedStringImpl** properties, const EncodedJSValue* values, unsigned size)
 {
+#if USE(BUN_JSC_ADDITIONS)
+    // Bun: a copy has the limit of a keyed store, as before 328206@main gave it that of put_by_id: it is batched up to 128
+    // transitions, and its target is a dictionary from the 130th name on. The run time of compiled programs holds that
+    // shape for the copies it makes and reads, and a compiled program prints what plain Bun prints
+    // (JSTests/BUN-TEST-DIFFERENCES.md, A12).
+    static constexpr int maxTransitionLength = Structure::s_maxTransitionLength;
+    static constexpr PutPropertySlot::Context context = PutPropertySlot::UnknownContext;
+#else
+    static constexpr int maxTransitionLength = Structure::s_maxTransitionLengthForNonEvalPutById;
+    static constexpr PutPropertySlot::Context context = PutPropertySlot::PutById;
+#endif
     unsigned i = 0;
     Structure* structure = this->structure();
-    bool canBatch = !(structure->isCompiledStructure() || structure->isDictionary() || (structure->transitionCountEstimate() + size) > Structure::s_maxTransitionLength || !structure->canPerformFastPropertyEnumerationCommon());
+    bool canBatch = !(structure->isCompiledStructure() || structure->isDictionary() || (structure->transitionCountEstimate() + size) > maxTransitionLength || !structure->canPerformFastPropertyEnumerationCommon());
     if (canBatch) {
         Vector<PropertyOffset, 16> offsets(size, [&](size_t index) -> std::optional<PropertyOffset> {
             PropertyName propertyName(properties[index]);
@@ -5007,10 +5025,10 @@ void JSObject::putOwnDataPropertyBatching(VM& vm, UniquedStringImpl** properties
 
             // It will go to the cacheable dictionary case. We stop the batching here and fall though to the generic case.
             // We break here before adding offset to offsets since this property itself should be put via generic path.
-            if (structure->shouldDoCacheableDictionaryTransitionForAdd(PutPropertySlot::UnknownContext)) [[unlikely]]
+            if (structure->shouldDoCacheableDictionaryTransitionForAdd(context)) [[unlikely]]
                 return std::nullopt;
 
-            Structure* newStructure = Structure::addNewPropertyTransition(vm, structure, propertyName, 0, offset, PutPropertySlot::UnknownContext, nullptr);
+            Structure* newStructure = Structure::addNewPropertyTransition(vm, structure, propertyName, 0, offset, context, nullptr);
 
             validateOffset(offset);
             ASSERT(newStructure->isValidOffset(offset));
@@ -5041,7 +5059,7 @@ void JSObject::putOwnDataPropertyBatching(VM& vm, UniquedStringImpl** properties
     }
 
     for (; i < size; ++i) {
-        PutPropertySlot putPropertySlot(this, true);
+        PutPropertySlot putPropertySlot(this, true, context);
         putOwnDataProperty(vm, properties[i], JSValue::decode(values[i]), putPropertySlot);
     }
 }

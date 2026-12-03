@@ -29,16 +29,13 @@
 
 namespace WebCore {
 
-class FloatingObject;
-class FloatingObjects;
 class RenderMultiColumnFlow;
-enum FloatingObjectType : uint8_t;
-struct FloatingObjectHashFunctions;
-
-using FloatingObjectSet = ListHashSet<std::unique_ptr<FloatingObject>, FloatingObjectHashFunctions>;
+enum class UsedClear : uint8_t;
+enum class UsedFloat : uint8_t;
 
 namespace Layout {
 class InlineContentCache;
+class PlacedFloats;
 }
 
 namespace LayoutIntegration {
@@ -260,7 +257,7 @@ public:
     std::optional<LayoutUnit> selfCollapsingMarginBeforeWithClear(RenderObject* candidate);
 
     void adjustOutOfFlowBlock(RenderBox& child, const MarginInfo&);
-    void adjustFloatingBlock(const MarginInfo&);
+    void adjustFloatingBlock(const MarginInfo&, RenderBox& floatBox, LayoutUnit marginBoxLogicalWidth);
 
     void adjustBlockEndChildrenForMarginTrim();
 
@@ -295,36 +292,20 @@ public:
     virtual bool requiresFragmentedFlow() const;
 
     bool containsFloats() const override;
-    NODELETE bool containsFloat(const RenderBox&) const;
+    bool containsFloat(const RenderBox&) const;
     bool subtreeContainsFloats() const;
     bool subtreeContainsFloat(const RenderBox&) const;
 
     Position positionForPoint(const LayoutPoint&, HitTestSource) override;
     PositionWithAffinity positionForPoint(const LayoutPoint&, HitTestSource, const RenderFragmentContainer*) override;
 
-    NODELETE LayoutUnit lowestFloatLogicalBottom() const; // Defaults to FloatingObject::FloatLeftRight
-    NODELETE LayoutUnit lowestFloatLogicalBottom(FloatingObjectType) const;
+    LayoutUnit lowestFloatLogicalBottom() const; // Defaults to UsedClear::Both
+    LayoutUnit lowestFloatLogicalBottom(UsedClear) const;
 
     void markAllDescendantsWithFloatsForLayout(RenderBox* floatToRemove = nullptr, bool inLayout = true);
     void markSiblingsWithFloatsForLayout(RenderBox* floatToRemove = nullptr);
 
-    inline const FloatingObjectSet* floatingObjectSet() const LIFETIME_BOUND; // Defined in RenderBlockFlowInlines.h
-
-    FloatingObject& insertFloatingBox(RenderBox&);
-    void placeFloatingBox(FloatingObject&, const LayoutRect& frameRect, LayoutSize marginOffset);
-
-    inline LayoutUnit logicalTopForFloat(const FloatingObject&) const; // Defined in RenderBlockFlowInlines.h
-    inline LayoutUnit logicalBottomForFloat(const FloatingObject&) const; // Defined in RenderBlockFlowInlines.h
-    inline LayoutUnit logicalLeftForFloat(const FloatingObject&) const; // Defined in RenderBlockFlowInlines.h
-    inline LayoutUnit logicalRightForFloat(const FloatingObject&) const; // Defined in RenderBlockFlowInlines.h
-    inline LayoutUnit logicalWidthForFloat(const FloatingObject&) const; // Defined in RenderBlockFlowInlines.h
-    inline LayoutUnit logicalHeightForFloat(const FloatingObject&) const; // Defined in RenderBlockFlowInlines.h
-
-    inline void setLogicalTopForFloat(FloatingObject&, LayoutUnit logicalTop); // Defined in RenderBlockFlowInlines.h
-    inline void setLogicalLeftForFloat(FloatingObject&, LayoutUnit logicalLeft); // Defined in RenderBlockFlowInlines.h
-    inline void setLogicalHeightForFloat(FloatingObject&, LayoutUnit logicalHeight); // Defined in RenderBlockFlowInlines.h
-    inline void setLogicalWidthForFloat(FloatingObject&, LayoutUnit logicalWidth); // Defined in RenderBlockFlowInlines.h
-    inline void setLogicalMarginsForFloat(FloatingObject&, LayoutUnit logicalLeftMargin, LayoutUnit logicalBeforeMargin); // Defined in RenderBlockFlowInlines.h
+    Layout::PlacedFloats& placedFloats();
 
     void setChildrenInline(bool) final;
 
@@ -394,7 +375,7 @@ public:
 
     LayoutUnit adjustEnclosingTopForPrecedingBlock(LayoutUnit top) const;
 
-    NODELETE std::optional<LayoutUnit> lowestInitialLetterLogicalBottom() const;
+    std::optional<LayoutUnit> lowestInitialLetterLogicalBottom() const;
 
 
     std::optional<LayoutUnit> firstLineBaseline() const override;
@@ -434,8 +415,6 @@ protected:
     void styleWillChange(Style::Difference, const Style::ComputedStyle& newStyle) override;
     void styleDidChange(Style::Difference, const Style::ComputedStyle* oldStyle) override;
 
-    void createFloatingObjects();
-
     NODELETE void setComputedColumnCountAndWidth(int, LayoutUnit);
 
     LayoutUnit computedColumnWidth() const;
@@ -464,24 +443,39 @@ private:
 
     void clipOutFloatingBoxes(RenderBlock&, const PaintInfo*, const LayoutPoint&, const LayoutSize&) override;
 
-    void insertFloatingBoxAndMarkForLayout(RenderBox&);
+    void insertFloatingBoxAndMarkForLayout(RenderBox&, const MarginInfo&);
     void removeFloatingBox(RenderBox&);
-    void computeLogicalLocationForFloat(FloatingObject&, LayoutUnit& logicalTopOffset);
+    void clearPlacedFloats();
+    bool hasLeftFloats() const;
+    bool hasRightFloats() const;
+    struct FloatLogicalLocation {
+        LayoutUnit marginBoxLogicalLeft;
+        LayoutUnit marginOnLogicalLeft;
+        LayoutUnit marginBefore;
+    };
+    FloatLogicalLocation computeLogicalLocationForFloat(RenderBox& floatBox, LayoutUnit marginBoxLogicalWidth, LayoutUnit& logicalTopOffset);
 
-    // Called from lineWidth, to position the floats added in the last line.
-    // Returns true if and only if it has positioned any floats.
-    bool positionNewFloats();
+    void positionNewFloat(RenderBox& floatBox, LayoutUnit marginBoxLogicalWidth);
 
     LayoutUnit logicalRightFloatOffsetForLine(LayoutUnit logicalTop, LayoutUnit fixedOffset, LayoutUnit logicalHeight) const override;
     LayoutUnit logicalLeftFloatOffsetForLine(LayoutUnit logicalTop, LayoutUnit fixedOffset, LayoutUnit logicalHeight) const override;
+    // The logical right edge of the left floats and the logical left edge of the right floats.
+    std::pair<std::optional<LayoutUnit>, std::optional<LayoutUnit>> floatEdgesFromFloatingContext(LayoutUnit logicalTop, LayoutUnit logicalHeight) const;
 
-    LayoutUnit logicalRightOffsetForPositioningFloat(LayoutUnit logicalTop, LayoutUnit fixedOffset, LayoutUnit* heightRemaining) const;
-    LayoutUnit logicalLeftOffsetForPositioningFloat(LayoutUnit logicalTop, LayoutUnit fixedOffset, LayoutUnit* heightRemaining) const;
+    // Where the floats on one side leave room for a new float at a position.
+    struct OffsetForPositioningFloat {
+        LayoutUnit offset;
+        // How far down the float that sets the offset reaches, if a float does.
+        std::optional<LayoutUnit> heightRemaining;
+    };
+    OffsetForPositioningFloat offsetForPositioningFloat(UsedFloat, LayoutUnit logicalTop, LayoutUnit fixedOffset) const;
+    OffsetForPositioningFloat logicalRightOffsetForPositioningFloat(LayoutUnit logicalTop, LayoutUnit fixedOffset) const;
+    OffsetForPositioningFloat logicalLeftOffsetForPositioningFloat(LayoutUnit logicalTop, LayoutUnit fixedOffset) const;
     
     LayoutUnit nextFloatLogicalBottomBelowForBlock(LayoutUnit) const;
     
     LayoutUnit addOverhangingFloats(RenderBlockFlow& child);
-    NODELETE bool hasOverhangingFloat(RenderBox&);
+    bool hasOverhangingFloat(const RenderBox&);
     void addIntrudingFloats(RenderBlockFlow* prev, RenderBlockFlow* container, LayoutUnit xoffset, LayoutUnit yoffset);
     inline bool hasOverhangingFloats() const;
     LayoutUnit computedClearDeltaForChild(RenderBox& child, LayoutUnit yPos);
@@ -550,10 +544,10 @@ public:
     }
 
 protected:
-    std::unique_ptr<FloatingObjects> m_floatingObjects;
     const std::unique_ptr<RenderBlockFlowRareData> m_rareBlockFlowData;
 
 private:
+    std::unique_ptr<Layout::PlacedFloats> m_placedFloats;
     // m_inlineContentCache must be declared before m_lineLayout.
     // m_lineLayout's destructor runs first which requires the cache to still exist.
     std::unique_ptr<Layout::InlineContentCache> m_inlineContentCache;
