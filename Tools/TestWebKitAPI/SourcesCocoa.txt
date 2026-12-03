@@ -123,9 +123,6 @@ Tests/WebKit/WKWebView/ContextMenus.mm @nonARC
 Tests/WebKit/WKWebView/CookieAcceptPolicy.mm @nonARC
 Tests/WebKit/WKWebView/CookiePrivateBrowsing.mm @nonARC
 Tests/WebKit/WKWebView/CookieStoreAPI.mm @nonARC
-Tests/WebKit/WKWebView/CopyHTML.mm @nonARC
-Tests/WebKit/WKWebView/CopyRTF.mm @nonARC
-Tests/WebKit/WKWebView/CopyURL.mm @nonARC
 Tests/WebKit/WKWebView/Copying.mm @nonARC
 Tests/WebKit/WKWebView/CreateWebArchive.mm @nonARC
 Tests/WebKit/WKWebView/CustomUserAgent.mm @nonARC
@@ -203,7 +200,6 @@ Tests/WebKit/WKWebView/IndexedDBMultiProcess.mm @nonARC
 Tests/WebKit/WKWebView/IndexedDBPersistence.mm @nonARC
 Tests/WebKit/WKWebView/IndexedDBStructuredCloneBackwardCompatibility.mm @nonARC
 Tests/WebKit/WKWebView/IndexedDBSuspendImminently.mm @nonARC
-Tests/WebKit/WKWebView/IndexedDBTempFileSize.mm @nonARC
 Tests/WebKit/WKWebView/IndexedDBUserDelete.mm @nonARC
 Tests/WebKit/WKWebView/InitializeWebViewWhenChangingUserDefaults.mm @nonARC
 Tests/WebKit/WKWebView/InjectedBundleNodeHandleIsSelectElement.mm @nonARC
@@ -319,7 +315,6 @@ Tests/WebKit/WKWebView/SerializedNode.mm @nonARC
 Tests/WebKit/WKWebView/ScriptTrackingPrivacyTests.mm @nonARC
 Tests/WebKit/WKWebView/ServiceWorkerBasic.mm @nonARC
 Tests/WebKit/WKWebView/ServiceWorkerModuleUnregisterDuringLoad.mm @nonARC
-Tests/WebKit/WKWebView/SessionStorage.mm @nonARC
 Tests/WebKit/WKWebView/SharedWorker.mm @nonARC
 Tests/WebKit/WKWebView/ShouldGoToBackForwardListItem.mm @nonARC
 Tests/WebKit/WKWebView/ShouldOpenExternalURLsInNewWindowActions.mm @nonARC
@@ -333,7 +328,6 @@ Tests/WebKit/WKWebView/SpatialPortal.mm @nonARC
 Tests/WebKit/WKWebView/SpeechRecognition.mm @nonARC
 Tests/WebKit/WKWebView/StopSuspendResumeAllMedia.mm @nonARC
 Tests/WebKit/WKWebView/StorageQuota.mm @nonARC
-Tests/WebKit/WKWebView/StoreBlobThenDelete.mm @nonARC
 Tests/WebKit/WKWebView/JSBuffer.mm @nonARC
 Tests/WebKit/WKWebView/SwitchInputTests.mm @nonARC
 Tests/WebKit/WKWebView/SystemColors.mm @nonARC
@@ -387,7 +381,6 @@ Tests/WebKit/WKWebView/WKURLSchemeHandler-1.mm @nonARC
 Tests/WebKit/WKWebView/WKURLSchemeHandler-leaks.mm @nonARC
 Tests/WebKit/WKWebView/WKWebExtensionAPIBookmarks.mm @nonARC
 Tests/WebKit/WKWebView/WKWebExtensionAPISidebar.mm @nonARC
-Tests/WebKit/WKWebView/WKWebExtensionUnpartitionedStorage.mm @nonARC
 Tests/WebKit/WKWebView/WKWebViewAlwaysShowsScroller.mm @nonARC
 Tests/WebKit/WKWebView/WKWebViewCandidateTests.mm @nonARC
 Tests/WebKit/WKWebView/WKWebViewCloseAllMediaPresentations.mm @nonARC

@@ -248,6 +248,8 @@ public:
     // For a host that is about to answer for the key with another module. If nothing has made use of this one, it is removed,
     // and every importer asks again.
     JS_EXPORT_PRIVATE void removeEntryIfUnused(const Identifier& key);
+    // Every importer that has yet to be linked asks again.
+    JS_EXPORT_PRIVATE void removeEntryForAllImports(const Identifier& key);
     JS_EXPORT_PRIVATE void clearAll();
 
     // The steps that link call this first. If it returns a promise, an import has to be waited for: call it again once that has
@@ -272,6 +274,11 @@ public:
     JS_EXPORT_PRIVATE void setFetchWaitsFor(JSGlobalObject*, const Identifier& key, FetchWaitsFor);
     void didMakeModule(JSGlobalObject*, ModuleRegistryEntry*, AbstractModuleRecord*);
     void didEndLoad(ModuleLoadingContext*);
+    void followModuleOfLoad(VM&, ModuleLoadingContext*);
+    void didSettleFetchOfLoad(JSGlobalObject*, ModuleLoadingContext*, JSValue registeredSource);
+    // See VM::ImportOrderState::tracksLoadsThatAwaitSource.
+    JS_EXPORT_PRIVATE bool hasLoadThatAwaitsSource(const Identifier& key, uint32_t begunBefore) const;
+    void forgetLoadsThatAwaitSource() { m_loadsThatAwaitSource.clear(); }
     void didSettleFetch(JSGlobalObject* globalObject)
     {
         if (!m_fetchesThatWaitForProgram.isEmpty()) [[unlikely]]
@@ -291,6 +298,7 @@ public:
         bool waitsForImportHeldBack { false };
         JSPromise* importInFlight { nullptr }; // The modules have yet to run.
         JSPromise* firstImportHeldBack { nullptr };
+        AbstractModuleRecord* moduleThatAwaitsHost { nullptr }; // If so, that promise is for the end of its evaluation.
     };
     // For when the load of `root` has done all it can without those fetches. If a module throws, the load fails.
     JS_EXPORT_PRIVATE RunAheadOfLoad runDeferredModulesAheadOfLoad(JSGlobalObject*, const Identifier& root);
@@ -309,6 +317,7 @@ public:
     // To the deferred module that is running, it has not been requested yet.
     JS_EXPORT_PRIVATE static bool isAheadOfRunningModule(ModuleRegistryEntry*);
     JS_EXPORT_PRIVATE static bool isAheadOfRunningModule(AbstractModuleRecord* importer, const AbstractModuleRecord::LoadedModuleRequest&);
+    JS_EXPORT_PRIVATE static bool wouldComeToRunningModule(JSGlobalObject*, AbstractModuleRecord* root);
     // A load has come past the import, which stands for a fetch in flight.
     JS_EXPORT_PRIVATE bool hasPostponedImportOf(const Identifier& key);
     // To a module that is evaluated ahead of a link, the rest of its load is as good as linked to what has begun.
@@ -368,7 +377,7 @@ public:
 
     // https://html.spec.whatwg.org/multipage/webappapis.html#fetch-a-single-module-script step 13.1.2.
     void removeFailedFetchEntry(ModuleRegistryEntry*);
-#if ENABLE(AOT)
+#if USE(BUN_JSC_ADDITIONS)
     void removeEntriesForRecord(AbstractModuleRecord*, std::optional<AbstractModuleRecord::SupersededFor> = std::nullopt);
 #endif
 
@@ -396,6 +405,7 @@ private:
     void didStartLoad(JSGlobalObject*, ModuleRegistryEntry* root, ModuleLoadingContext*, JSPromise* importPromise);
     RunAheadOfLoad runAheadOfLoadInProgress(JSGlobalObject*, ModuleRegistryEntry* root);
     void removeFromLoadedModules(AbstractModuleRecord*);
+    bool tryRemoveModuleForAsynchronousLoads(AbstractModuleRecord*);
     void forgetLoadsThatHaveEnded();
     void forgetPrelinkedRecordsWithKey(UniquedStringImpl* keyOrNullForAll);
     void pinPrelinkedEdgesOf(AbstractModuleRecord* importer, uint32_t onlyTarget);
@@ -451,6 +461,7 @@ private:
     JSValue asyncContextOf(const LoadInProgress&) const;
     Vector<NameOfEntry> m_fetchesThatWaitForProgram;
     Vector<LoadInProgress> m_loadsInProgress; // visited under cellLock()
+    HashMap<RefPtr<UniquedStringImpl>, Vector<uint32_t, 1>, IdentifierRepHash> m_loadsThatAwaitSource; // ModuleLoadingContext::beganAt()
     bool m_hasAliasedLoadedModules { false };
 #endif
 

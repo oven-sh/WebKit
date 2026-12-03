@@ -174,7 +174,9 @@ public:
     bool moduleHasLiveExports() const { return m_moduleHasLiveExports; }
     void setModuleHasLiveExports() { m_moduleHasLiveExports = true; }
 
-    // See AbstractModuleRecord::isValue() and isOtherFormOfFile().
+    // See AbstractModuleRecord::isForAsynchronousLoads(), isValue() and isOtherFormOfFile().
+    bool moduleIsForAsynchronousLoads() const { return m_moduleIsForAsynchronousLoads; }
+    void setModuleIsForAsynchronousLoads() { m_moduleIsForAsynchronousLoads = true; }
     bool moduleIsValue() const { return m_moduleIsValue; }
     void setModuleIsValue() { m_moduleIsValue = true; }
     bool moduleIsOtherFormOfFile() const { return m_moduleIsOtherFormOfFile; }
@@ -326,6 +328,7 @@ private:
 #if USE(BUN_JSC_ADDITIONS)
     SourceProvenance m_provenance { SourceProvenance::GeneratedAtRuntime };
     bool m_moduleHasLiveExports : 1 { false };
+    bool m_moduleIsForAsynchronousLoads : 1 { false };
     bool m_moduleIsValue : 1 { false };
     bool m_moduleIsOtherFormOfFile : 1 { false };
 #endif

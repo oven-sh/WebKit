@@ -56,7 +56,7 @@ struct ModuleGraph {
         const ModuleData& nextRecord = modulesAndEndRecord[module + 1];
         if (record.capturesExports())
             return false;
-        return record.firstSyntheticExport != nextRecord.firstSyntheticExport || record.firstRequiredName != nextRecord.firstRequiredName || record.hasCheckOfNames();
+        return record.firstSyntheticExport != nextRecord.firstSyntheticExport || record.firstRequiredName != nextRecord.firstRequiredName || beginsWithCheckOfNames(modulesAndEndRecord, requestsOf(module));
     }
 
     Typed::StronglyConnectedComponents computeComponents(FollowedRequests followed) const

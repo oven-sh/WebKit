@@ -64,6 +64,25 @@ struct UndecodedInlineFrames {
     uint64_t count { 0 };
 };
 
+struct HandlerPlace {
+    SideTableReader reader;
+    uint64_t rowsLeft { 0 };
+    uint64_t endOfLast { 0 };
+    int64_t target { 0 };
+};
+
+struct HandlerPlaces {
+    static constexpr unsigned rowsBetween = 8;
+    static constexpr size_t numberOfFunctions = 64;
+
+    struct PlacesOfFunction {
+        const Image* image { nullptr };
+        uint32_t function { 0 };
+        Vector<HandlerPlace, 0, WTF::CrashOnOverflow, 2> places;
+    };
+    Vector<PlacesOfFunction> functions;
+};
+
 class DecodedInlineFrames {
 public:
 

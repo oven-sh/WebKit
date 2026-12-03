@@ -357,70 +357,6 @@ void RenderWidget::paintContents(PaintInfo& paintInfo, const LayoutPoint& paintO
     }
 }
 
-void RenderWidget::paint(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
-{
-    if (!shouldPaint(paintInfo, paintOffset))
-        return;
-
-    if (paintInfo.context().detectingContentfulPaint())
-        return;
-
-    LayoutPoint adjustedPaintOffset = paintOffset + location();
-
-    if (hasVisibleBoxDecorations() && (paintInfo.phase == PaintPhase::Foreground || paintInfo.phase == PaintPhase::Selection))
-        Paint::BoxDecorationPainter { *this, paintInfo, adjustedPaintOffset }.paintBoxDecorations();
-
-    if (paintInfo.phase == PaintPhase::Mask) {
-        Paint::MaskPainter { *this, paintInfo, adjustedPaintOffset }.paintMask();
-        return;
-    }
-
-    if ((paintInfo.phase == PaintPhase::Outline || paintInfo.phase == PaintPhase::SelfOutline) && hasOutline())
-        paintOutline(paintInfo, LayoutRect(adjustedPaintOffset, borderBoxSize()));
-
-    // FIXME: Shouldn't check if the frame view needs layout during event region painting. This is a workaround
-    // for the fact that non-composited frames depend on their enclosing compositing layer to perform an event
-    // region update on their behalf. See <https://webkit.org/b/210311> for more details.
-    RefPtr frameView = dynamicDowncast<LocalFrameView>(m_widget);
-    bool needsEventRegionContentPaint = paintInfo.phase == PaintPhase::EventRegion && frameView && !frameView->needsLayout();
-    if (paintInfo.phase != PaintPhase::Foreground && !needsEventRegionContentPaint)
-        return;
-
-    if (usedStyle().hasBorderRadius()) {
-        LayoutRect borderRect = LayoutRect(adjustedPaintOffset, borderBoxSize());
-
-        if (borderRect.isEmpty())
-            return;
-
-        // Push a clip if we have a border radius, since we want to round the foreground content that gets painted.
-        paintInfo.context().save();
-        clipToContentBoxShape(paintInfo.context(), adjustedPaintOffset, document().deviceScaleFactor());
-    }
-
-    if (m_widget && !isSkippedContentRoot(*this))
-        paintContents(paintInfo, paintOffset);
-
-    if (usedStyle().hasBorderRadius())
-        paintInfo.context().restore();
-
-    if (paintInfo.phase == PaintPhase::EventRegion || paintInfo.phase == PaintPhase::Accessibility)
-        return;
-
-    // Paint a partially transparent wash over selected widgets.
-    if (isSelected() && !document().printing()) {
-        LayoutRect rect = localSelectionRect();
-        rect.moveBy(adjustedPaintOffset);
-        paintInfo.context().fillRect(snappedIntRect(rect), selectionBackgroundColor());
-    }
-
-    if (hasLayer() && layer()->canResize()) {
-        CheckedPtr scrollableArea = layer()->scrollableArea();
-        ASSERT(scrollableArea);
-        auto controlsRects = scrollableArea->overflowControlsRects();
-        scrollableArea->paintResizer(paintInfo.context(), roundedIntPoint(adjustedPaintOffset), controlsRects.resizer, paintInfo.rect);
-    }
-}
-
 void RenderWidget::setOverlapTestResult(bool isOverlapped)
 {
     ASSERT(m_widget);
@@ -468,49 +404,6 @@ void RenderWidget::setSelectionState(HighlightState state)
 RenderWidget* RenderWidget::find(const Widget& widget)
 {
     return widgetRendererMap().get(&widget);
-}
-
-bool RenderWidget::nodeAtPoint(const HitTestRequest& request, HitTestResult& result, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction action)
-{
-    auto shouldHitTestChildFrameContent = request.allowsChildFrameContent() || (request.allowsVisibleChildFrameContent() && visibleToHitTesting(request));
-    RefPtr childFrameView = dynamicDowncast<LocalFrameView>(widget());
-    auto visibleWidgetRect = intersection(replacedContentPaintRect(), contentBoxRect());
-    auto childFrameContentIsVisibleAtLocation = [&] {
-        if (request.ignoreClipping())
-            return true;
-        auto rect = visibleWidgetRect;
-        rect.moveBy(accumulatedOffset + location());
-        return locationInContainer.intersects(rect);
-    };
-    if (shouldHitTestChildFrameContent && childFrameView && childFrameView->renderView() && childFrameContentIsVisibleAtLocation()) {
-        LayoutPoint adjustedLocation = accumulatedOffset + location();
-        LayoutPoint contentOffset = widgetContentLocation() - toIntSize(childFrameView->scrollPosition());
-        HitTestLocation newHitTestLocation(locationInContainer, -adjustedLocation - contentOffset);
-        HitTestRequest newHitTestRequest(request.type() | HitTestRequest::Type::ChildFrameHitTest);
-        HitTestResult childFrameResult(newHitTestLocation);
-
-        RefPtr document = childFrameView->frame().document();
-        if (!document)
-            return false;
-        bool isInsideChildFrame = document->hitTest(newHitTestRequest, newHitTestLocation, childFrameResult);
-
-        if (request.resultIsElementList())
-            result.append(childFrameResult, request);
-        else if (isInsideChildFrame)
-            result = childFrameResult;
-
-        if (isInsideChildFrame)
-            return true;
-    }
-
-    bool hadResult = result.innerNode();
-    bool inside = RenderReplaced::nodeAtPoint(request, result, locationInContainer, accumulatedOffset, action);
-
-    // Check to see if we are really over the widget itself (and not just in the border/padding area or the part of
-    // the content box that 'object-fit' and 'object-position' leave uncovered).
-    if ((inside || result.isRectBasedTest()) && !hadResult && result.innerNode() == &frameOwnerElement())
-        result.setIsOverWidget(visibleWidgetRect.contains(result.localPoint()));
-    return inside;
 }
 
 bool RenderWidget::requiresLayer() const

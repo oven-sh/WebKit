@@ -376,6 +376,13 @@ GCOwnedDataScope<AtomStringImpl*> JSRopeString::resolveRopeToExistingAtomString(
     return { this, existingAtomString.get() };
 }
 
+static uint8_t* stackLimitOfCurrentThread(VM& vm)
+{
+    const StackBounds& stack = Thread::currentSingleton().stack();
+    void* limit = vm.softStackLimit();
+    return static_cast<uint8_t*>(stack.contains(limit) ? limit : stack.recursionLimit());
+}
+
 template<bool reportAllocation, typename Function>
 const String& JSRopeString::resolveRopeWithFunction(JSGlobalObject* nullOrGlobalObjectForOOM, NOESCAPE const Function& function) const
 {
@@ -391,6 +398,13 @@ const String& JSRopeString::resolveRopeWithFunction(JSGlobalObject* nullOrGlobal
         return valueInternal();
     }
 
+    auto stackLimit = [&] {
+        if constexpr (reportAllocation)
+            return std::bit_cast<uint8_t*>(vm.softStackLimit());
+        else
+            return stackLimitOfCurrentThread(vm);
+    };
+
     if (is8Bit()) {
         std::span<Latin1Character> buffer;
         auto newImpl = StringImpl::tryCreateUninitialized(length(), buffer);
@@ -400,8 +414,7 @@ const String& JSRopeString::resolveRopeWithFunction(JSGlobalObject* nullOrGlobal
         }
 
         size_t sizeToReport = newImpl->cost();
-        uint8_t* stackLimit = std::bit_cast<uint8_t*>(vm.softStackLimit());
-        resolveRopeInternalNoSubstring(buffer, stackLimit);
+        resolveRopeInternalNoSubstring(buffer, stackLimit());
         convertToNonRope(function(newImpl.releaseNonNull()));
         if constexpr (reportAllocation)
             vm.heap.reportExtraMemoryAllocated(this, sizeToReport);
@@ -416,8 +429,7 @@ const String& JSRopeString::resolveRopeWithFunction(JSGlobalObject* nullOrGlobal
     }
 
     size_t sizeToReport = newImpl->cost();
-    uint8_t* stackLimit = std::bit_cast<uint8_t*>(vm.softStackLimit());
-    resolveRopeInternalNoSubstring(buffer, stackLimit);
+    resolveRopeInternalNoSubstring(buffer, stackLimit());
     convertToNonRope(function(newImpl.releaseNonNull()));
     if constexpr (reportAllocation)
         vm.heap.reportExtraMemoryAllocated(this, sizeToReport);
@@ -507,6 +519,17 @@ JSString* jsStringWithCacheSlowCase(VM& vm, StringImpl& stringImpl)
     ASSERT(stringImpl.length() > 1 || (stringImpl.length() == 1 && stringImpl[0] > maxSingleCharacterString));
     JSString* string = JSString::create(vm, stringImpl);
     vm.lastCachedString.setWithoutWriteBarrier(string);
+    return string;
+}
+
+JSString* NonLatin1SingleCharacterStringCache::make(VM& vm, GCDeferralContext* deferralContext, char16_t c)
+{
+    ASSERT(c > maxSingleCharacterString);
+    auto& entry = m_cache[c % capacity];
+    if (entry.character == c)
+        return entry.string;
+    JSString* string = JSString::create(vm, deferralContext, StringImpl::create(std::span { &c, 1 }));
+    entry = { string, c };
     return string;
 }
 

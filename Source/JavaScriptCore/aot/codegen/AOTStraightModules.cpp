@@ -20,7 +20,7 @@ OpcodeSet StraightEmitter::opcodesOfModules()
 {
     return {
         Opcode::ModuleNamespace, Opcode::ImportModule, Opcode::RequireModule, Opcode::EvaluateModule, Opcode::RecordRequire,
-        Opcode::WasLoadedSynchronously, Opcode::SeesMockOf, Opcode::MockSeenBy, Opcode::NamespaceSeenBy, Opcode::InstanceNamespace, Opcode::InstanceImportMeta, Opcode::OriginalArgument, Opcode::LinkedMock, Opcode::KeepsOriginalNames, Opcode::HasNameInMock, Opcode::AreLoaderFunctionsStored, Opcode::CountExecution,
+        Opcode::SeesMockOf, Opcode::MockSeenBy, Opcode::NamespaceSeenBy, Opcode::InstanceNamespace, Opcode::InstanceImportMeta, Opcode::OriginalArgument, Opcode::LinkedMock, Opcode::KeepsOriginalNames, Opcode::HasNameInMock, Opcode::AreLoaderFunctionsStored, Opcode::CountExecution,
         Opcode::ResolveModule, Opcode::ThrowModuleFailure, Opcode::ImportDynamic, Opcode::RequireDynamic, Opcode::ResolveDynamic
     };
 }
@@ -208,10 +208,6 @@ void StraightEmitter::generateModule(const BodyValue& value)
             callOperation(value, RuntimeOperation::RecordRequireWithRequirer, { moduleIndexArgument(value.module()), moduleIndexArgument(value.referrer()), StraightArgument::word(value.fromCreatedRequire()), StraightArgument::word(value.followsLoad()), StraightArgument(value.requirerObjectOperand()) });
         else
             callOperation(value, RuntimeOperation::RecordRequire, { moduleIndexArgument(value.module()), moduleIndexArgument(value.referrer()), StraightArgument::word(value.fromCreatedRequire()) });
-        return;
-    case Opcode::WasLoadedSynchronously:
-        callOperation(value, RuntimeOperation::WasLoadedSynchronously, { moduleIndexArgument(value.module()) });
-        defineBoolean(value);
         return;
     case Opcode::SeesMockOf:
         callOperation(value, RuntimeOperation::SeesMockOf, { moduleIndexArgument(value.module()), moduleIndexArgument(value.referrer()), moduleIndexArgument(value.reader()), StraightArgument::word(value.keepingOriginalNames()) });

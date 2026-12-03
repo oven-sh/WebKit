@@ -491,6 +491,10 @@ JSPromise* JSModuleLoader::loadModule(JSGlobalObject* globalObject, const Identi
         promise = JSPromise::create(vm, globalObject->promiseStructure());
         promise->fulfill(vm, providedRecord);
     }
+#if USE(BUN_JSC_ADDITIONS)
+    uint32_t beganAt = vm.importOrderState().numberOfReplacedSources;
+    bool isTrackedUntilSourceComes = !promise && vm.importOrderState().tracksLoadsThatAwaitSource;
+#endif
     if (!promise) {
         promise = fetch(globalObject, identifierToJSValue(vm, specifier), referrer, WTF::move(parameters), scriptFetcher);
         RETURN_IF_EXCEPTION(scope, nullptr);
@@ -505,6 +509,11 @@ JSPromise* JSModuleLoader::loadModule(JSGlobalObject* globalObject, const Identi
 #if USE(BUN_JSC_ADDITIONS)
     context->setEntry(vm, entry);
     context->setQueueOfLoad(vm.numberOfSynchronousModuleQueue());
+    context->setBeganAt(beganAt);
+    if (isTrackedUntilSourceComes) [[unlikely]] {
+        context->setIsTrackedUntilSourceComes();
+        m_loadsThatAwaitSource.add(specifier.impl(), Vector<uint32_t, 1> { }).iterator->value.append(beganAt);
+    }
     if (context->dynamic())
         context->setAsyncContext(vm, asyncContextOfImport(globalObject));
 #endif
@@ -1672,7 +1681,25 @@ void JSModuleLoader::removeEntryIfUnused(const Identifier& key)
         return vm.importOrderState().isRunningDeferredModule && mayRecoverLoad(entry) && !entry->record()->hasStartedLinking() && !ImportOrderWalk::isBeingReached(vm, entry->record());
     };
     if (auto entries = entriesWithKey(key); !entries.isEmpty() && std::ranges::all_of(entries, isUnused))
-        removeEntry(key, AbstractModuleRecord::SupersededFor::AllImports);
+        removeEntryForAllImports(key);
+}
+
+void JSModuleLoader::removeEntryForAllImports(const Identifier& key)
+{
+    removeEntry(key, AbstractModuleRecord::SupersededFor::AllImports);
+}
+
+// A load of the module itself goes on with it.
+bool JSModuleLoader::tryRemoveModuleForAsynchronousLoads(AbstractModuleRecord* record)
+{
+    using Status = CyclicModuleRecord::Status;
+    ASSERT(record->isForAsynchronousLoads());
+    if (Status status = uncheckedDowncast<CyclicModuleRecord>(record)->status(); status == Status::Evaluating || status == Status::Evaluated || record->isAnswerOfHostUnderWay())
+        return false;
+    if (ModuleRegistryEntry* entry = entryOf(record); entry && entry->isRootOfLoad())
+        return false;
+    removeEntriesForRecord(record, AbstractModuleRecord::SupersededFor::AllImports);
+    return true;
 }
 
 bool JSModuleLoader::removeEntry(const Identifier& key, std::optional<AbstractModuleRecord::SupersededFor> supersededFor)
@@ -1860,6 +1887,42 @@ void JSModuleLoader::didEndLoad(ModuleLoadingContext* context)
         load.importPromise.clear();
         return;
     }
+}
+
+// The host may have registered the module under another key since the load found it.
+void JSModuleLoader::followModuleOfLoad(VM& vm, ModuleLoadingContext* context)
+{
+    if (context->beganAt() == vm.importOrderState().numberOfReplacedSources) [[likely]]
+        return;
+    ModuleRegistryEntry* found = context->entry();
+    if (!found || !found->record() || getRegisteredMayBeNull(found->key(), found->moduleType()) == found)
+        return;
+    for (auto& entry : m_moduleMap.values()) {
+        if (entry->record() == found->record())
+            return context->setKeyOfTopLevelLoad(entry->key());
+    }
+}
+
+void JSModuleLoader::didSettleFetchOfLoad(JSGlobalObject* globalObject, ModuleLoadingContext* context, JSValue registeredSource)
+{
+    const Identifier& key = context->moduleRequest().m_specifier;
+    if (auto loads = context->isTrackedUntilSourceComes() ? m_loadsThatAwaitSource.find(key.impl()) : m_loadsThatAwaitSource.end(); loads != m_loadsThatAwaitSource.end()) [[unlikely]] {
+        loads->value.removeFirst(context->beganAt());
+        if (loads->value.isEmpty())
+            m_loadsThatAwaitSource.remove(loads);
+    }
+    // It has the source from an entry that has left since.
+    uint32_t askedAt = registeredSource && !context->isTrackedUntilSourceComes() ? 0 : context->beganAt();
+    if (askedAt == globalObject->vm().importOrderState().numberOfReplacedSources) [[likely]]
+        return;
+    if (auto* didSettle = globalObject->globalObjectMethodTable()->didSettleFetchThatMayBeOutdated)
+        didSettle(globalObject, this, key, askedAt, registeredSource);
+}
+
+bool JSModuleLoader::hasLoadThatAwaitsSource(const Identifier& key, uint32_t begunBefore) const
+{
+    auto loads = m_loadsThatAwaitSource.find(key.impl());
+    return loads != m_loadsThatAwaitSource.end() && loads->value.containsIf([&](uint32_t beganAt) { return beganAt < begunBefore; });
 }
 
 void JSModuleLoader::forgetLoadsThatHaveEnded()
@@ -2097,6 +2160,11 @@ bool JSModuleLoader::isAheadOfRunningModule(AbstractModuleRecord* importer, cons
         return false;
 #endif
     return !loaded.m_wasReached && !importer->hasStartedLinking();
+}
+
+bool JSModuleLoader::wouldComeToRunningModule(JSGlobalObject* globalObject, AbstractModuleRecord* root)
+{
+    return ImportOrderWalk::wouldComeToRunningModule(globalObject, root);
 }
 
 bool JSModuleLoader::hasPostponedImportOf(const Identifier& key)
@@ -2364,19 +2432,18 @@ void JSModuleLoader::removeFailedFetchEntry(ModuleRegistryEntry* entry)
     didRemoveModuleMapEntry(moduleMapKey.second);
 }
 
-#if ENABLE(AOT)
+#if USE(BUN_JSC_ADDITIONS)
 void JSModuleLoader::removeEntriesForRecord(AbstractModuleRecord* record, std::optional<AbstractModuleRecord::SupersededFor> supersededFor)
 {
-    ModuleMapKey moduleMapKey { record->moduleKey().impl(), ScriptFetchParameters::Type::JavaScript };
-    ModuleRegistryEntry* entry = m_moduleMap.get(moduleMapKey).get();
-    bool isRegistered = entry && entry->record() == record;
-    if (supersededFor && isRegistered)
+    ModuleRegistryEntry* entry = entryOf(record);
+    if (supersededFor && entry)
         entry->supersede(vm(), *supersededFor);
     else if (supersededFor)
         record->supersede(ImportOrderWalk::noteChange(vm()), *supersededFor);
-    if (isRegistered) {
+    if (entry) {
         Locker locker { cellLock() };
-        m_moduleMap.remove(moduleMapKey);
+        m_moduleMap.remove(ModuleMapKey { entry->key().impl(), entry->moduleType() });
+        didRemoveModuleMapEntry(entry->moduleType());
     }
     removeFromLoadedModules(record);
 }
@@ -2496,6 +2563,7 @@ void JSModuleLoader::drainSynchronousModuleQueue(JSGlobalObject* globalObject)
         if (leaveStepToQueueOfItsLoad(globalObject, *queue, t)) [[unlikely]]
             continue;
         runInternalMicrotask(globalObject, vm, t.task, t.payload, t.arg0, t.arg1, t.arg2, t.arg3);
+        vm.didEnterVM = true;
         if (scope.exception()) [[unlikely]] {
             // The remaining entries are reactions that performPromiseThen…/
             // triggerPromiseReactions diverted off the global microtask queue.
@@ -2860,6 +2928,10 @@ JSPromise* JSModuleLoader::makeModule(JSGlobalObject* globalObject, const Identi
     vm.heap.reportExtraMemoryAllocated(result.value(), memoryCost);
     if (hasLiveExports) [[unlikely]]
         result.value()->setHasLiveExports();
+    if (sourceCode.provider()->moduleIsForAsynchronousLoads()) [[unlikely]] {
+        result.value()->setIsForAsynchronousLoads();
+        vm.importOrderState().hasModulesForAsynchronousLoads = true;
+    }
 #endif
     promise->fulfill(vm, result.value());
     RELEASE_AND_RETURN(scope, promise);

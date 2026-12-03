@@ -22,11 +22,14 @@ namespace JSC { namespace AOT {
 
 bool Modules::isSomeLoadUnderWay() const
 {
+    return isLoaderBusy() || !hasFirstModuleRequestedByHostBegun();
+}
+
+bool Modules::isLoaderBusy() const
+{
     if (m_instance.vm->synchronousModuleQueue() || m_innermostWalkOfImports || !m_queuedFetches.isEmpty())
         return true;
     if (std::ranges::any_of(m_levelsOfLoads.values(), [&](auto& level) { return !hasGraphRun(*level); }))
-        return true;
-    if (!hasFirstModuleRequestedByHostBegun())
         return true;
     for (const LoadInFlight& load : m_loadsInFlight) {
         if (load.promise->status() == JSPromise::Status::Pending)
@@ -87,7 +90,7 @@ void Modules::releaseRemovedMockSlow(ModuleID module)
         RELEASE_AND_RETURN(scope, endMockOfLibraryModule(module));
     }
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(*m_instance.vm);
-    bool wasEvaluatedUnderMock = m_originalsEvaluatedUnderMock.get(module.index());
+    bool wasEvaluatedUnderMock = m_originalsEvaluatedUnderMock.get(module.index()) && !m_originalsRunUnderOwnKey.get(module.index());
     setActiveMock(module, nullptr, { });
     scope.assertNoExceptionExceptTermination();
     if (m_modulesWithPendingMock.get(module.index())) {
@@ -115,12 +118,15 @@ bool Modules::wasLoadedByTestFile(ModuleID module) const
         return fetched->value == momentOfTestFile;
     if (hasNotBegun(module) && staysUntilLoadEnds(module)) [[unlikely]]
         return m_hasBegunTestFile;
+    auto wasLinkedByTestFile = [&] {
+        return !m_linkTestFiles.isEmpty() && m_linkTestFiles[module.index()] == momentOfTestFile;
+    };
     if (m_hasBegunTestFile && isLinkedAndUnevaluated(module)) [[unlikely]]
-        return m_linkTestFiles[module.index()] == momentOfTestFile;
+        return wasLinkedByTestFile();
     if (!m_momentsOfLoads.isEmpty() && m_momentsOfLoads[module.index()] > momentOfTestFile)
         return true;
     if (!m_momentsOfLoads.isEmpty() && !m_momentsOfLoads[module.index()] && m_hasBegunTestFile && m_linkedInstances.get(module.index()))
-        return m_linkTestFiles[module.index()] == momentOfTestFile;
+        return wasLinkedByTestFile();
     auto anew = m_momentsLoadedAnew.find(module);
     return anew != m_momentsLoadedAnew.end() && anew->value.momentOfTestFile == momentOfTestFile;
 }
@@ -172,6 +178,7 @@ bool Modules::releaseImportersOf(ModuleID mocked, ReleasedImporters which, std::
     if (keepsImportersOfTestFile && !activeMock(fileOf(mocked)) && (hasSettledFactory ? wasLoadedByTestFile(mocked) : wasFileLoadedByTest(fileOf(mocked))))
         return false;
     listImportersAndRequirers();
+    forgetImportsSharedWithEndedLoads();
     BitVector released(m_table.size());
     BitVector asImported(m_table.size());
     asImported.quickSet(mocked.index());
@@ -186,6 +193,7 @@ bool Modules::releaseImportersOf(ModuleID mocked, ReleasedImporters which, std::
     Vector<ModuleID, 2> commonJSOriginals;
     bool importsReleasedImporter = false;
     ModuleIndexMap<Vector<ModuleID, 2>> retainedRequirers;
+    BitVector seenAboveTestFiles;
     auto isLinkedTo = [&](ModuleID importer, Environment* instance, ModuleID target, Environment* linked) {
         const ModuleLinkData* link = findModuleLink(importer, target);
         return link && link->hasLink && !mockWord(*link, instance) && readLink(instance, link->link) == linked;
@@ -214,6 +222,8 @@ bool Modules::releaseImportersOf(ModuleID mocked, ReleasedImporters which, std::
     };
     bool keepsPackages = isOfPackage(mocked) && !isPatchedByMock(fileOf(mocked)) && (m_isDisplacingOriginal || hasIntactOriginal(fileOf(mocked)) || wasOriginalEvaluated(fileOf(mocked)));
     bool keepsPackageParents = isOfPackage(mocked) && !isPatchedByMock(fileOf(mocked));
+    bool hasEntriesLeftBesideVariants = which != ReleasedImporters::WithInstances && !m_importersOfEntriesLeftBesideVariants.isEmpty();
+    bool hasRequirersBehindMocks = !m_requirersBehindMocks.isEmpty();
     while (!work.isEmpty()) {
         uint32_t imported = work.takeLast();
         for (uint32_t index : m_importersByStatement[imported]) {
@@ -229,6 +239,8 @@ bool Modules::releaseImportersOf(ModuleID mocked, ReleasedImporters which, std::
             if (Environment* original = keepsImporter ? nullptr : originalBesideMock(importer); original && isLinkedToCurrentEntry(importer, ModuleID(imported), original).value_or(false)) [[unlikely]]
                 releaseOriginal(importer, original);
             std::optional<bool> isLinked = isLinkedToCurrentEntry(importer, ModuleID(imported));
+            if (hasEntriesLeftBesideVariants && asImported.quickGet(imported) && holdsEntryLeftBesideVariant(fileOf(mocked), importer)) [[unlikely]]
+                continue;
             if (isLinked && (!*isLinked || (keepsImporter && (m_isDisplacingOriginal || !activeMock(fileOf(mocked))))))
                 continue;
             if (!isLinked && asImported.quickGet(imported) && isLinkedToRetainedMock(m_table.moduleBehindFacade(mocked).value_or(mocked), importer))
@@ -269,14 +281,35 @@ bool Modules::releaseImportersOf(ModuleID mocked, ReleasedImporters which, std::
         }
         if (auto parent = retainedEntryParent(ModuleID(imported)); parent && !(asImported.quickGet(imported) && keepsImportersOfTestFile && wasLoadedByTestFile(*parent)) && !(asImported.quickGet(imported) && keepsPackageParents && isOfPackage(*parent)))
             retainedParents.append(*parent);
+        bool isKeptForPreloadHook = false;
         auto releaseRequirer = [&](ModuleID requirer) {
             bool wasLoadedByThisTestFile = data(requirer).kind == ModuleKind::CommonJs ? wasFileLoadedByTest(requirer) : wasLoadedByTestFile(requirer);
             if ((asImported.quickGet(imported) && keepsImportersOfTestFile && wasLoadedByThisTestFile) || seen.quickGet(requirer.index()))
                 return;
             if (m_stashesRestoredByPass.get(requirer.index()))
                 return;
+            // In `bun test` what a hook of a preload has loaded belongs to no test file, so no mock below it evicts it.
+            if (m_hasRequestedPreload) [[unlikely]] {
+                ModuleID requiringFile = fileOf(requirer);
+                if (data(requiringFile).kind == ModuleKind::CommonJs && status(requiringFile) > ModuleStatus::Linked && !m_filesThatRanInPreload.get(requiringFile.index()) && !wasRunByPreloadHook(requiringFile))
+                    m_filesOfTestFiles.set(requiringFile.index());
+                if (belongsToPreloadHook(requiringFile)) [[unlikely]] {
+                    m_filesKeptForPreloadHooks.set(requiringFile.index());
+                    m_mockedFilesWithKeptRequirers.set(fileOf(mocked).index());
+                    isKeptForPreloadHook = true;
+                    if (!asImported.quickGet(imported))
+                        tellOfRunLeftBehindMock(fileOf(mocked));
+                    return;
+                }
+            }
+            if (hasRequirersBehindMocks && asImported.quickGet(imported) && isRequirerBehindMock(fileOf(mocked), requirer)) [[unlikely]]
+                return;
             if (asImported.quickGet(imported) && ((keepsPackages && isOfPackage(requirer)) || requiresOriginalUnderMock(fileOf(mocked), requirer)))
                 return;
+            if (m_importsSharedWithFactories.containsIf([&](const ImportSharedWithFactory& shared) { return shared.file == fileOf(requirer); })) [[unlikely]] {
+                evictAtNextLoad(fileOf(requirer));
+                return;
+            }
             toRelease.append(requirer);
             for (ModuleID each : { requirer, moduleWithExportsOf(requirer) }) {
                 if (seen.quickSet(each.index()))
@@ -286,8 +319,11 @@ bool Modules::releaseImportersOf(ModuleID mocked, ReleasedImporters which, std::
             }
         };
         auto evictTestFile = [&](ModuleID testFile) {
-            if (!(asImported.quickGet(imported) && keepsImportersOfTestFile && wasFileLoadedByTest(testFile)))
+            if (!(asImported.quickGet(imported) && keepsImportersOfTestFile && wasFileLoadedByTest(testFile))) {
                 m_evictedTestFiles.set(testFile.index());
+                if (which == ReleasedImporters::All && !activeMock(fileOf(mocked)))
+                    takeTestFileOutOfRequireCache(testFile, ModuleID(imported));
+            }
         };
         if (auto parent = m_entryParents.getOptional(ModuleID(imported)); parent && *parent && isStartedByHost(*parent))
             evictTestFile(*parent);
@@ -316,13 +352,32 @@ bool Modules::releaseImportersOf(ModuleID mocked, ReleasedImporters which, std::
             ModuleID requirer(index);
             if (requirer == m_replacedTestFile || seen.quickGet(index))
                 continue;
-            if (isStartedByHost(requirer))
-                evictTestFile(requirer);
-            else if (mayReleaseCommonJSFile(requirer)) {
+            auto staysLoaded = [&] {
+                return which == ReleasedImporters::WithInstances || (asImported.quickGet(imported) && (keepsImportersOfTestFile || (keepsPackages && isOfPackage(requirer)) || requiresOriginalUnderMock(fileOf(mocked), requirer)));
+            };
+            // What has run above it was released when it was noted.
+            bool wasNoted = status(requirer) == ModuleStatus::Evaluating && m_filesEvictedWhileRunning.get(index);
+            if (wasNoted && !isStartedByHost(requirer))
+                continue;
+            if (!wasNoted && status(requirer) == ModuleStatus::Evaluating && !staysLoaded() && noteEvictionWhileRunning(requirer)) {
+                if (isStartedByHost(requirer))
+                    evictTestFile(requirer);
+                for (ModuleID each : { requirer, moduleWithExportsOf(requirer) }) {
+                    if (!seen.quickSet(each.index()))
+                        work.append(each.index());
+                }
+                continue;
+            }
+            if (isStartedByHost(requirer)) {
+                if (!m_evictedTestFiles.get(index) || (which == ReleasedImporters::All && !activeMock(fileOf(mocked)) && (!m_testFilesOutOfRequireCache.get(index) || wouldTakeRequirersOutOfRequireCache(requirer, seenAboveTestFiles))))
+                    evictTestFile(requirer);
+            } else if (mayReleaseCommonJSFile(requirer)) {
+                isKeptForPreloadHook = false;
                 releaseRequirer(requirer);
-                if (released.quickGet(requirer.index()))
+                bool isReleasedOrKept = released.quickGet(requirer.index()) || isKeptForPreloadHook;
+                if (isReleasedOrKept)
                     m_mockedFilesWithReleasedRequirers.add(fileOf(mocked), false);
-                if (required == fileOf(mocked) && released.quickGet(requirer.index()))
+                if (required == fileOf(mocked) && isReleasedOrKept)
                     m_mockedFilesWithReleasedRequirers.set(required, true);
             }
             else if (!(asImported.quickGet(imported) && ((keepsPackages && isOfPackage(requirer)) || requiresOriginalUnderMock(fileOf(mocked), requirer)))) {
@@ -374,8 +429,11 @@ bool Modules::releaseImportersOf(ModuleID mocked, ReleasedImporters which, std::
     while (!work.isEmpty()) {
         uint32_t imported = work.takeLast();
         bool isAboveRequirer = m_importersRetainedAboveMock.get(imported);
+        auto hasLeftLinked = [&](uint32_t index) { return m_storedStatuses[index] > static_cast<uint8_t>(StoredModuleStatus::Linked); };
         auto visit = [&](uint32_t index) {
             ModuleID importer(index);
+            if (m_importersRetainedAboveMock.get(index) || !hasLeftLinked(index))
+                return;
             if (asImported.quickGet(imported) && keepsImportersOfTestFile && wasLoadedByTestFile(importer))
                 return;
             if (auto bypassing = m_requirersBypassingMock.find(static_cast<uint64_t>(mocked.index()) << 32 | index); asImported.quickGet(imported) && bypassing != m_requirersBypassingMock.end() && bypassing->value == m_timesMocked.get(mocked))
@@ -386,16 +444,19 @@ bool Modules::releaseImportersOf(ModuleID mocked, ReleasedImporters which, std::
                 return;
             if (m_modulesReleasedByLoader.get(index) || status(importer) <= ModuleStatus::Linked || m_loadedInPreload.get(index) || activeMock(importer))
                 return;
-            if (m_importersRetainedAboveMock.set(index))
-                return;
+            m_importersRetainedAboveMock.set(index);
             ensureRecord(importer);
             work.append(index);
             if (ModuleID facade = moduleWithExportsOf(importer); facade != importer && !m_importersRetainedAboveMock.set(facade.index()))
                 work.append(facade.index());
         };
         auto visitRequirer = [&](uint32_t index) {
-            bool requiredOriginalUnderMock = hasRequiredOriginal(ModuleID(index), fileOf(ModuleID(imported))) && (activeMock(fileOf(mocked)) || isPatchedByMock(fileOf(mocked)));
-            if (!data(ModuleID(index)).isReloadable() || requiredOriginalUnderMock || m_filesRequiredBesidePatch.get(fileOf(ModuleID(imported)).index()) || runsTestFilesAgain())
+            if (!data(ModuleID(index)).isReloadable())
+                return visit(index);
+            if (!hasLeftLinked(index))
+                return;
+            bool requiredOriginalUnderMock = (activeMock(fileOf(mocked)) || isPatchedByMock(fileOf(mocked))) && hasRequiredOriginal(ModuleID(index), fileOf(ModuleID(imported)));
+            if (requiredOriginalUnderMock || m_filesRequiredBesidePatch.get(fileOf(ModuleID(imported)).index()) || runsTestFilesAgain())
                 return visit(index);
             if (asImported.quickGet(imported) && status(ModuleID(index)) == ModuleStatus::Evaluated && !m_loadedInPreload.get(index)) {
                 auto released = m_mockedFilesWithReleasedRequirers.add(fileOf(mocked), false);
@@ -408,8 +469,16 @@ bool Modules::releaseImportersOf(ModuleID mocked, ReleasedImporters which, std::
         }
         bool hasRegisteredRequirers = !data(ModuleID(imported)).isOfLibrary() || isKeptInRequireCache(ModuleID(imported));
         if (hasRegisteredRequirers) {
-            for (uint32_t index : m_requirers[imported])
-                visitRequirer(index);
+            if (auto set = m_requirerSets.find(imported); set != m_requirerSets.end()) {
+                BitVector candidates = set->value.all;
+                candidates.exclude(m_importersRetainedAboveMock);
+                candidates.merge(set->value.reloadable);
+                for (size_t index : candidates)
+                    visitRequirer(index);
+            } else {
+                for (uint32_t index : m_requirers[imported])
+                    visitRequirer(index);
+            }
         }
         if (auto answered = m_requirersThatRunTimeAnswered.find(imported); hasRegisteredRequirers && answered != m_requirersThatRunTimeAnswered.end()) {
             for (uint32_t index : answered->value)
@@ -428,6 +497,9 @@ bool Modules::noteEntryParent(ModuleID target, ModuleID referrer)
     if (referrer && requiresOriginalUnderMock(fileOf(target), referrer)) [[unlikely]]
         return false;
     m_modulesWithKnownParent.set(target.index());
+    bool wasMadeByImport = m_hasBegunTestFile && data(target).kind == ModuleKind::CommonJs && status(target) == ModuleStatus::Evaluated && !activeMock(target) && wasLoadedByImport(target);
+    if (wasMadeByImport)
+        return false;
     if (!hasInstances(target) && !m_hasBegunTestFile && data(target).kind != ModuleKind::CommonJs)
         return false;
     ModuleID parent = referrer ? referrer : callingModule().value_or(ModuleID());
@@ -550,12 +622,42 @@ void Modules::listImportersAndRequirers()
                 m_takersOfNames[m_table.indirectExport(entry).targetModule().index()].append(importer);
         }
     }
+    constexpr size_t manyRequirers = 32;
+    for (uint32_t required = 0; required < m_table.size(); ++required) {
+        if (m_requirers[required].size() <= manyRequirers)
+            continue;
+        RequirerSet& set = m_requirerSets.add(required, RequirerSet { }).iterator->value;
+        for (uint32_t requirer : m_requirers[required]) {
+            set.all.set(requirer);
+            if (data(ModuleID(requirer)).isReloadable())
+                set.reloadable.set(requirer);
+        }
+    }
 }
 
 bool Modules::isImportedByStatement(ModuleID module)
 {
     listImportersAndRequirers();
     return !m_importersByStatement[module.index()].isEmpty();
+}
+
+// In `bun test` what is linked to a mock that patched the file keeps that mock. Here it reads the file again.
+void Modules::tellIfImportersKeepPatch(ModuleID file)
+{
+    if (m_momentsOfLoads.isEmpty())
+        return;
+    listImportersAndRequirers();
+    for (ModuleID each : { file, moduleWithExportsOf(file) }) {
+        for (uint32_t index : m_importersByStatement[each.index()]) {
+            ModuleID importer(index);
+            // Whatever import() loads is an entry point as well, but no module imports a preload.
+            bool isPreload = m_loadedInPreload.get(index) && data(importer).isEntryPoint() && m_importersByStatement[index].isEmpty() && m_requirers[index].isEmpty();
+            if (isPreload || activeMock(importer) || !isLinkedToCurrentEntry(importer, each).value_or(status(importer) > ModuleStatus::Linked))
+                continue;
+            tellThatFileDidNotRunAgain(file);
+            return;
+        }
+    }
 }
 
 void Modules::noteMockEnd(ModuleID mocked)
@@ -663,10 +765,13 @@ void Modules::evictFailedRecords()
         if (record->status() > CyclicModuleRecord::Status::Unlinked || !data(module).isESModuleOfProgram() || data(module).isFacade())
             continue;
         ModuleRegistryEntry* entry = loader()->registryEntry(moduleKey(module));
-        if (entry && entry->record() == record && entry->status() >= ModuleRegistryEntry::Status::FetchFailed && !JSModuleLoader::mayRecoverLoad(entry))
+        if (entry && entry->record() == record && (entry->status() >= ModuleRegistryEntry::Status::FetchFailed || record->hasUnresolvableRequest()) && !JSModuleLoader::mayRecoverLoad(entry))
             failed.append(module);
     }
     for (ModuleID module : failed) {
+        loader()->removeEntry(moduleKey(module));
+        clearMockLoadError(module);
+        ensureLoaded(module).cachedLoadError.set(*this, JSValue());
         loader()->removeEntriesForRecord(m_records.get(module));
         takeOutRecordThatHasNotBegun(module);
     }
@@ -732,10 +837,17 @@ void Modules::clearFailedCommonJSFiles()
     for (WalkOfImports* walk = m_innermostWalkOfImports; walk; walk = walk->outer)
         beingLoaded.merge(modulesBelowRoot(*walk));
     m_fetchedESModules.filter(beingLoaded);
+    Vector<ModuleID, 4> candidates = modulesWithFailedRecords();
+    for (size_t index : m_filesWithFailureLeftToImports) {
+        for (ModuleID module : { ModuleID(index), moduleWithExportsOf(ModuleID(index)) }) {
+            if (m_records.contains(module))
+                candidates.appendIfNotContains(module);
+        }
+    }
     Vector<ModuleID, 4> failed;
-    for (auto& [module, record] : m_records) {
+    for (ModuleID module : candidates) {
         ModuleID file = fileOf(module);
-        if ((record->evaluationError() || m_filesWithFailureLeftToImports.get(file.index())) && data(file).runsAgainAfterThrow() && !isMocked(file) && !activeMock(file) && !m_loadedInPreload.get(module.index()))
+        if (data(file).runsAgainAfterThrow() && !isMocked(file) && !activeMock(file) && !m_loadedInPreload.get(module.index()))
             failed.append(file);
     }
     for (ModuleID file : failed)
@@ -750,6 +862,39 @@ void Modules::tellThatFileDidNotRunAgain(ModuleID module)
         notifyRejectedChangeListener(m_instance.globalObject, makeString("Kept the run of '"_s, m_table.fullPath(module), '\''));
 }
 
+// The importer's next run in this test file sees the mock, which in `bun test` patches no more than one type.
+void Modules::tellIfReleasedBesideVariants(ModuleID importer)
+{
+    auto file = m_filesOfImportersReleasedBesideVariants.takeOptional(importer.index());
+    if (!file || m_momentOfReleaseBesideVariants != m_instance.vm->aotState().momentOfTestFile || m_instance.vm->aotState().filesReportedAsKept.set(*file))
+        return;
+    notifyRejectedChangeListener(m_instance.globalObject, makeString("Kept the run of '"_s, m_table.fullPath(ModuleID(*file)), '\''));
+}
+
+// In `bun test` a reset evicts what no mock has.
+void Modules::releaseFilesKeptForPreloadHooks(bool exceptPackages)
+{
+    Vector<ModuleID, 8> kept;
+    for (size_t index : m_filesKeptForPreloadHooks) {
+        if (!exceptPackages || !isOfPackage(ModuleID(index)))
+            kept.append(ModuleID(index));
+    }
+    bool areAllReleased = !exceptPackages;
+    for (ModuleID file : kept) {
+        m_filesKeptForPreloadHooks.clear(file.index());
+        m_filesReleasedByReset.set(file.index());
+        areAllReleased &= tryReleaseModule(file);
+    }
+    if (areAllReleased)
+        m_mockedFilesWithKeptRequirers.clearAll();
+}
+
+void Modules::tellOfRunLeftBehindMock(ModuleID file)
+{
+    if (m_table.hasFilePath(file) && !m_instance.vm->aotState().filesReportedAsKept.set(file.index()))
+        notifyRejectedChangeListener(m_instance.globalObject, makeString("Kept the run of '"_s, m_table.fullPath(file), '\''));
+}
+
 void Modules::reportRetainedFailure(ModuleID module)
 {
     ModuleID file = fileOf(module);
@@ -759,7 +904,7 @@ void Modules::reportRetainedFailure(ModuleID module)
 
 void Modules::tellOfFilesThatStayedLoadedBelow(ModuleID root)
 {
-    if (m_importersRetainedAboveMock.isEmpty() && m_originalsKeptUnderMock.isEmpty()) [[likely]]
+    if (m_importersRetainedAboveMock.isEmpty() && m_originalsKeptUnderMock.isEmpty() && m_filesOfImportersReleasedBesideVariants.isEmpty()) [[likely]]
         return;
     BitVector isSeen(m_table.size());
     Vector<ModuleID, 16> toVisit { root };
@@ -769,6 +914,7 @@ void Modules::tellOfFilesThatStayedLoadedBelow(ModuleID root)
             continue;
         if (m_importersRetainedAboveMock.clear(module.index()) && !(m_retainedFactoryImporters.clear(module.index()) && isEvicted(module)))
             tellThatFileDidNotRunAgain(module);
+        tellIfReleasedBesideVariants(module);
         if (m_originalsKeptUnderMock.clear(fileOf(module).index()))
             tellThatFileDidNotRunAgain(fileOf(module));
         if (isMocked(module) || activeMock(module))
@@ -785,7 +931,7 @@ void Modules::tellOfFilesThatStayedLoadedBelow(ModuleID root)
 void Modules::bringBackWhatLoaderLetGoBelow(ModuleID root)
 {
     tellOfFilesThatStayedLoadedBelow(root);
-    if (m_modulesReleasedByLoader.isEmpty()) [[likely]]
+    if (m_modulesReleasedByLoader.isEmpty() && m_preloadDataFilesLetGo.isEmpty()) [[likely]]
         return;
     auto take = [&](BitVector& list, BitVector LinksBeforeLoad::* taken, ModuleID module) {
         if (!list.clear(module.index()))
@@ -803,6 +949,8 @@ void Modules::bringBackWhatLoaderLetGoBelow(ModuleID root)
         if (isSeen.quickSet(module.index()) || isMocked(module) || activeMock(module))
             continue;
         std::optional<ModuleID> file = m_table.moduleBehindFacade(module);
+        if (m_preloadDataFilesLetGo.clear(module.index()) && !m_mockedEvictedDataFiles.clear(module.index()))
+            tellThatFileDidNotRunAgain(module);
         bool wasLetGo = take(m_modulesReleasedByLoader, &LinksBeforeLoad::modulesReleasedByLoader, module);
         if (file)
             wasLetGo |= take(m_modulesReleasedByLoader, &LinksBeforeLoad::modulesReleasedByLoader, *file);
@@ -810,7 +958,29 @@ void Modules::bringBackWhatLoaderLetGoBelow(ModuleID root)
             continue;
         if (wasLetGo)
             tellOfReleaseWhereTestFilesRunAgain(fileOf(module));
+        // In `bun test` what has loaded the file before a mock whose factory has no result keeps its run.
+        bool isBehindUnsettledMock = wasLetGo && m_filesLetGoBehindUnsettledMock.clear(fileOf(module).index());
+        if (isBehindUnsettledMock && m_mockedFilesWithKeptRequirers.get(fileOf(module).index()))
+            tellOfRunLeftBehindMock(fileOf(module));
         bool isReleased = wasLetGo && tryReleaseModule(module);
+        // A static import of the test file keeps its run here, so it runs again in place.
+        if (wasLetGo && m_filesLetGoAtUnmock.clear(fileOf(module).index()) && !isReleased && data(fileOf(module)).isReloadable() && status(fileOf(module)) == ModuleStatus::Evaluated) {
+            ModuleID commonJSFile = fileOf(module);
+            ModuleID facade = moduleWithExportsOf(commonJSFile);
+            bool keepsExports = facade != commonJSFile && !mayReleaseCommonJSFile(commonJSFile);
+            m_filesRunAgainBehindUnmock.set(commonJSFile.index());
+            // In `bun test` import() gets the new run, also where a file below a test file keeps the old one.
+            listImportersAndRequirers();
+            bool isImportedBelowTestFile = std::ranges::any_of(m_importersByStatement[facade.index()], [&](uint32_t importer) {
+                return status(ModuleID(importer)) > ModuleStatus::Linked && !m_loadedInPreload.get(importer) && !m_instance.vm->aotState().filesStartedByHost.get(importer);
+            });
+            if (isBehindUnsettledMock || isImportedBelowTestFile)
+                tellOfRunLeftBehindMock(commonJSFile);
+            evictCommonJSFile(commonJSFile);
+            if (keepsExports)
+                releaseExportsOfLoad(facade);
+            isReleased = true;
+        }
         if (isReleased && m_linksBeforeLoadInFlight)
             m_linksBeforeLoadInFlight->modulesReleasedByLoader.clear(module.index());
         if (wasLetGo && !isReleased && !m_mockedEvictedDataFiles.clear(module.index()))
@@ -1120,10 +1290,59 @@ bool wasReleasedByLoader(JSGlobalObject* realm, ModuleID module)
     return modules && modules->wasReleasedByLoader(module);
 }
 
-void letGoUntilEndOfTestFile(JSGlobalObject* realm, ModuleID module)
+void letGoUntilEndOfTestFile(JSGlobalObject* realm, ModuleID module, bool isMockSettled)
 {
     if (Modules* modules = modulesOf(realm))
-        modules->letGoUntilEndOfTestFile(module);
+        modules->letGoUntilEndOfTestFile(module, isMockSettled);
+}
+
+void tellIfImportersKeepPatch(JSGlobalObject* realm, ModuleID file)
+{
+    if (Modules* modules = modulesOf(realm))
+        modules->tellIfImportersKeepPatch(file);
+}
+
+bool hasRequestedPreload(JSGlobalObject* realm)
+{
+    Modules* modules = modulesOf(realm);
+    return modules && modules->hasRequestedPreload();
+}
+
+void tellIfFileRanAgainBehindUnmock(JSGlobalObject* realm, ModuleID file)
+{
+    if (Modules* modules = modulesOf(realm))
+        modules->tellIfFileRanAgainBehindUnmock(file);
+}
+
+void takeFromPreloadHook(JSGlobalObject* realm, ModuleID file)
+{
+    if (Modules* modules = modulesOf(realm))
+        modules->takeFromPreloadHook(file);
+}
+
+bool didTestFileAskForMockFirst(JSGlobalObject* realm, ModuleID file)
+{
+    Modules* modules = modulesOf(realm);
+    return modules && modules->didTestFileAskForMockFirst(file);
+}
+
+void tellIfRequirerWasKept(JSGlobalObject* realm, ModuleID file)
+{
+    if (Modules* modules = modulesOf(realm))
+        modules->tellIfRequirerWasKept(file);
+}
+
+void releaseFilesKeptForPreloadHooks(JSGlobalObject* realm, bool exceptPackages)
+{
+    if (Modules* modules = modulesOf(realm))
+        modules->releaseFilesKeptForPreloadHooks(exceptPackages);
+}
+
+// The next load gets a mock that was laid since.
+void keepFileLetGoAtUnmock(JSGlobalObject* realm, ModuleID file)
+{
+    if (Modules* modules = modulesOf(realm))
+        modules->keepFileLetGoAtUnmock(file);
 }
 
 bool willReloadAfterMockRemoval(JSGlobalObject* realm, ModuleID module)

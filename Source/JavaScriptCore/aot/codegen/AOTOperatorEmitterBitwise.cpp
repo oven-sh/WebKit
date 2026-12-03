@@ -103,11 +103,8 @@ Operand OperatorEmitter::bitwiseResult(const ValueContext& value, BitwiseOperato
     switch (value->form()) {
     case OperatorForm::Integers: {
         m_out.noteForm(Form::Open, StateOfKnowledge::Integers);
-        if (std::optional<Integer> extended = signExtendedBitwiseResult(value, op)) {
-            Word32 word = low32(*extended);
-            emitter<ConversionEmitter>().noteSignExtended(word, *extended);
-            return word;
-        }
+        if (std::optional<Integer> extended = signExtendedBitwiseResult(value, op))
+            return emitter<ConversionEmitter>().narrowNotingExtended(*extended);
         Word32 x = in<Word32>(left);
         Word32 y = in<Word32>(right);
         return onWords(x, y);

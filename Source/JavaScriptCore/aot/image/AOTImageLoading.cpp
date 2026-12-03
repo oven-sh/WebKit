@@ -69,6 +69,20 @@ static bool tryReserveLowPages()
     size_t pageBytes = pageSize();
     for (uintptr_t page = 0; page < FaultSite::reach; page += pageBytes) {
         void* mapped = mmap(std::bit_cast<void*>(page), pageBytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | fixedWithoutReplacing, -1, 0);
+#if OS(LINUX)
+        bool wasFlagIgnored = mapped != MAP_FAILED && mapped != std::bit_cast<void*>(page);
+        if (wasFlagIgnored)
+            munmap(mapped, pageBytes);
+        if (wasFlagIgnored || (mapped == MAP_FAILED && (errno == EOPNOTSUPP || errno == EINVAL))) {
+            bool isUnmapped = mincore(std::bit_cast<void*>(page), pageBytes, &isResident) == -1
+                && (errno == ENOMEM || (errno == ENOSYS && msync(std::bit_cast<void*>(page), pageBytes, MS_ASYNC) == -1 && errno == ENOMEM));
+            if (!isUnmapped)
+                return false;
+            if (mmap(std::bit_cast<void*>(page), pageBytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED && errno != EPERM && errno != EACCES && errno != ENOMEM)
+                return false;
+            continue;
+        }
+#endif
         bool zeroPageWasRelocated = !page && mapped != MAP_FAILED && mapped;
         if (zeroPageWasRelocated)
             munmap(mapped, pageBytes);
@@ -122,16 +136,28 @@ static void* chooseAddressForCode(size_t size)
     return nullptr;
 }
 
+static void* mapAtAddressForCode(size_t size, int protection, int flags, int fileDescriptor, int64_t fileOffset)
+{
+    static constexpr unsigned numberOfDraws = 8;
+    for (unsigned draw = 0; draw < numberOfDraws; ++draw) {
+        void* address = chooseAddressForCode(size);
+        void* mapping = mmap(address, size, protection, flags, fileDescriptor, fileOffset);
+        if (mapping != MAP_FAILED || !address || (errno != ENOMEM && errno != EEXIST))
+            return mapping;
+    }
+    return mmap(nullptr, size, protection, flags, fileDescriptor, fileOffset);
+}
+
 static void* mapCode(intptr_t descriptor, int64_t fileOffset, size_t size, size_t executableSize)
 {
     int fileDescriptor = static_cast<int>(descriptor);
 #if OS(LINUX)
     if (size == executableSize) {
-        void* code = mmap(chooseAddressForCode(size), size, PROT_READ | PROT_EXEC, MAP_PRIVATE, fileDescriptor, fileOffset);
+        void* code = mapAtAddressForCode(size, PROT_READ | PROT_EXEC, MAP_PRIVATE, fileDescriptor, fileOffset);
         return code == MAP_FAILED ? nullptr : code;
     }
 #endif
-    void* code = mmap(chooseAddressForCode(size), size, PROT_READ, MAP_PRIVATE, fileDescriptor, fileOffset);
+    void* code = mapAtAddressForCode(size, PROT_READ, MAP_PRIVATE, fileDescriptor, fileOffset);
     if (code == MAP_FAILED)
         return nullptr;
     bool isExecutable = mmap(code, executableSize, PROT_READ | PROT_EXEC, MAP_PRIVATE | MAP_FIXED, fileDescriptor, fileOffset) != MAP_FAILED;
@@ -181,7 +207,7 @@ static bool tryMoveLoadedPages(std::span<const uint8_t> pages, void* target)
 
 static void* moveLoadedCode(std::span<const uint8_t> code, size_t executableSize)
 {
-    void* target = mmap(chooseAddressForCode(code.size()), code.size(), PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    void* target = mapAtAddressForCode(code.size(), PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (target == MAP_FAILED)
         return nullptr;
     auto move = [&](size_t offset, size_t size) {

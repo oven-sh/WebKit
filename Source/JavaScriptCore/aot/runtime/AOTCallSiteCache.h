@@ -13,6 +13,7 @@
 #include <bit>
 #include <optional>
 #include <wtf/FixedVector.h>
+#include <wtf/HashMap.h>
 #include <wtf/Noncopyable.h>
 #include <wtf/TZoneMalloc.h>
 
@@ -32,10 +33,10 @@ public:
         bool isStubReturnSite() const { return !code; }
         ALWAYS_INLINE std::optional<unsigned> shownFrameCountFor(bool hasShownFrame, bool calleeWasEntered) const;
         bool isOfEntrypointAtTailCall() const { return outermostVisibleFunction == OutermostVisibleFunction::None && site.isTailCall(); }
-        ALWAYS_INLINE const HandlerRecord* exceptionHandler(const Image& image) const
+        ALWAYS_INLINE const HandlerRecord* exceptionHandler(const Image& image, CallSiteCache& cache) const
         {
             if (mayHaveHandler) [[unlikely]]
-                findHandler(image);
+                findHandler(image, cache);
             return handler ? &*handler : nullptr;
         }
 
@@ -61,12 +62,15 @@ public:
         ImageFrame frame { };
 
     private:
-        NEVER_INLINE void findHandler(const Image&) const;
+        NEVER_INLINE void findHandler(const Image&, CallSiteCache&) const;
     };
 
     ALWAYS_INLINE const Entry* find(const void* returnAddress) const;
     const Entry* resolve(const Image&, const void* returnAddress);
     std::optional<SourcePosition> positionOf(const Image&, CompiledFunctionID, CallSiteIndex);
+    ModuleID sourceOfModuleBody(const Image&, CompiledFunctionID, CallSiteIndex);
+    using SourcesOfModuleBodies = HashMap<uint64_t, ModuleID, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>>;
+    SourcesOfModuleBodies& sourcesOfModuleBodies() { return m_sourcesOfModuleBodies; }
     InlineFrameReader& inlineFrames() { return m_inlineFrames; }
 
     struct ConstructorFrames {
@@ -111,7 +115,9 @@ private:
     FixedVector<Entry> m_entries;
     DecodedInlineFrames m_decodedInlineFrames;
     InlineFrameReader m_inlineFrames { m_decodedInlineFrames };
+    HandlerPlaces m_handlerPlaces;
     std::array<Position, numberOfPositions> m_positions;
+    SourcesOfModuleBodies m_sourcesOfModuleBodies;
     std::array<ConstructorFrames, numberOfConstructorFrames> m_constructorFrames;
 };
 static_assert(std::has_single_bit(CallSiteCache::numberOfConstructorFrames));

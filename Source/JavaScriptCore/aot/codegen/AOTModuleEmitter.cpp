@@ -61,6 +61,8 @@ bool ModuleEmitter::hasSingleNamespaceInValueWord(ModuleID id)
         return false;
     if (module.exportsVariable || !m_plan.hasModuleValue(id))
         return false;
+    if (module.flags.containsAny({ ModuleFlags::MayBeReevaluated, ModuleFlags::MayBeMocked, ModuleFlags::MayBeEvicted }))
+        return false;
     return std::ranges::none_of(module.requests, [](const ModuleRequest& request) {
         return request.kind == ModuleRequestKind::Require;
     });
@@ -184,11 +186,6 @@ void ModuleEmitter::generateRecordRequire(const ValueContext& value)
 void ModuleEmitter::generateAreLoaderFunctionsStored(const ValueContext& value)
 {
     defineTest(value, callWithoutSite<Condition>(RuntimeOperation::AreLoaderFunctionsStored, { }));
-}
-
-void ModuleEmitter::generateWasLoadedSynchronously(const ValueContext& value)
-{
-    defineTest(value, callWithoutSite<Condition>(RuntimeOperation::WasLoadedSynchronously, { moduleIndex(value->module()) }));
 }
 
 void ModuleEmitter::generateSeesMockOf(const ValueContext& value)

@@ -189,18 +189,6 @@ static bool isUsedInModuleEvaluationPlan(const Facts& facts, BuiltinID builtin)
     return findFactRow(facts.builtinUses(), builtin.index(), &BuiltinUseRecord::builtin);
 }
 
-static bool someFileAsksHowItWasLoaded(const Program& program, const Facts& facts)
-{
-    static constexpr OpcodeSet askers { Opcode::WasLoadedSynchronously };
-    const BodyIndexTable& bodies = facts.bodies();
-    for (uint32_t number = 0; number < program.functions.size(); ++number) {
-        const BodyIndex* body = bodies.find(FunctionID(number));
-        if (body && body->holdsAnyOf(askers) && facts.mayBeReached(FunctionID(number)))
-            return true;
-    }
-    return false;
-}
-
 static bool asksWhoRequiredWhom(const Program& program, const Facts& facts)
 {
     if (!reachesModuleObjects(program))
@@ -210,7 +198,7 @@ static bool asksWhoRequiredWhom(const Program& program, const Facts& facts)
     bool entryOfCacheShowsModuleObject = std::ranges::any_of(program.modules, [](const Module& file) {
         return file.flags.contains(ModuleFlags::IsExposedByRequireCache);
     });
-    if (entryOfCacheShowsModuleObject || isUsedInModuleEvaluationPlan(facts, Builtins::ModuleObject) || someFileAsksHowItWasLoaded(program, facts))
+    if (entryOfCacheShowsModuleObject || isUsedInModuleEvaluationPlan(facts, Builtins::ModuleObject))
         return true;
     if (isUsedInModuleEvaluationPlan(facts, Builtins::ModuleRequireMain) || isUsedInModuleEvaluationPlan(facts, Builtins::ProcessMainModule))
         return true;

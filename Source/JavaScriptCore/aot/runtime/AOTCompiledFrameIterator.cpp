@@ -362,7 +362,11 @@ std::optional<ModuleID> CompiledFrame::evaluatingModule() const
 {
     // The body of a CommonJS file that keeps its wrapper is hidden behind the wrapper.
     bool isBody = functionKindData(function).isCommonJSModule || (FunctionDescription(function).codeType() == ModuleCode && visibility == TraceVisibility::Visible);
-    return isBody && !isTailDeleted ? sourceModule() : std::nullopt;
+    if (!isBody || isTailDeleted)
+        return std::nullopt;
+    const VMState& state = instance->vm->aotState();
+    ModuleID source = state.callSiteCache->sourceOfModuleBody(*state.image, code, callSite);
+    return source ? std::optional(source) : std::nullopt;
 }
 
 std::optional<ModuleID> CompiledFrame::sourceModule() const
@@ -1072,9 +1076,9 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(CallSiteCache);
 
 CallSiteCache::CallSiteCache() = default;
 
-void CallSiteCache::Entry::findHandler(const Image& image) const
+void CallSiteCache::Entry::findHandler(const Image& image, CallSiteCache& cache) const
 {
-    handler = image.handlerAt(code.index(), site.callSite);
+    handler = image.handlerAt(code.index(), site.callSite, cache.m_handlerPlaces);
     mayHaveHandler = false;
 }
 
@@ -1230,6 +1234,17 @@ std::optional<SourcePosition> CallSiteCache::positionOf(const Image& image, Comp
     if (position)
         remembered = { code, site, *position };
     return position;
+}
+
+ModuleID CallSiteCache::sourceOfModuleBody(const Image& image, CompiledFunctionID code, CallSiteIndex site)
+{
+    const Position& remembered = m_positions[(code.index() * 31 + site.bits()) % numberOfPositions];
+    if (remembered.code == code && remembered.callSite == site)
+        return remembered.position.source;
+    return m_sourcesOfModuleBodies.ensure(static_cast<uint64_t>(code.index()) << 32 | site.bits(), [&] {
+        auto position = positionOf(image, code, site);
+        return position ? position->source : ModuleID();
+    }).iterator->value;
 }
 
 } } // namespace JSC::AOT

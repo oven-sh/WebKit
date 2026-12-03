@@ -198,9 +198,12 @@ private:
     size_t countNamesOfRecords(FlowNodeID);
     bool appendNamesOfRecords(FlowNodeID, size_t numberOfNames, PrototypeNames, Vector<PropertyKeyID, 16>& names);
     PrototypeNames prototypeNamesAt(const BodyIndex&, ValueID object, ValueID name, const LinkType& objects);
-    enum class ListedNames : bool { AreThere, MayBeGone };
+    enum class ListedNames : uint8_t { AreThere, LateOnesMayBeGone, MayBeGone };
     bool storeEachListedValue(const LinkType& listed, PrototypeNames, ListedNames);
-    void resolveUnderNames(std::span<const PropertyKeyID>);
+    bool mayFindAboveWhatIsGone(FlowNodeID source, const LinkType& copied);
+    enum class NamesComeFrom : bool { Program, List };
+    void resolveUnderNames(std::span<const PropertyKeyID>, NamesComeFrom = NamesComeFrom::Program);
+    bool isClosedKey(const MembersUnderKey&, BuiltinID holder, PropertyKeyID) const;
     bool storesUnderCallbackKeys(const LinkType& subject);
     bool accessesListedNames(const LinkType& subject);
     bool accessesPassedNames();
@@ -303,7 +306,11 @@ private:
     void resolveContents(const LinkType& subject);
     void resolveContentsOfInstances(const LinkType& instances);
     bool settlesPromiseThatCallHasJustMade();
-    bool nothingRanSinceStepThatGaveKey() const;
+    bool nothingRanSinceStepThatGaveKey(ValueID read) const;
+    ListedNames namesThatLoopCopies() const;
+    bool mayBeFoundAbove(LayoutID, PropertyKeyID);
+    bool mayHoldUndefined(FlowNodeID);
+    bool mayCopyNameThatIsGone(const LinkType& copied);
     bool runsNoCodeOfProgram(const BodyIndex&, BodyValue, ValueID nameThatLoopGave) const;
     bool callOnlyLooksAtItsOperands(const BodyIndex&, BodyValue, ValueID nameThatLoopGave) const;
     BuiltinID memberThatTableLocksFrom(BuiltinID start, PropertyKeyID) const;
@@ -328,6 +335,8 @@ private:
     bool giveWhatOtherNamesHold(const BuiltinHostObject&);
     bool tellsWhatMayAnswerFrom(BuiltinID start);
     void letGoOfMembersFoundFrom(BuiltinID start);
+    void letGoOfObjectsThatReadsAnswer(BuiltinID member, BuiltinID held);
+    void letGoOfObjectsNamedIn(BuiltinTypeID, BuiltinID held);
     bool tellsWhatMayAnswerUnderAnyNameBelow(BuiltinClassID);
     bool isServedByLightFormOf(BuiltinID) const;
     bool tellsMemberThatTableFindsFrom(BuiltinID) const;
@@ -362,6 +371,7 @@ private:
     NameClass m_nameClass { NameClass::Ordinary };
     bool m_laysObservers;
     bool m_isUnderListedName { false };
+    bool m_listMayStillGrow { false };
     struct WordThatItCannotTell {
         FlowNodeID value;
         PropertyKeyID key;
@@ -441,7 +451,7 @@ bool AccessInLinkAccesses::laysWatchAt(FlowNodeID node, const FlowObserver& obse
 
 void AccessInLinkAccesses::tellAgainOnceClimbs(FlowNodeID node)
 {
-    if (m_laysObservers)
+    if (m_laysObservers || laysWatchAt(node, observerOfWhatWasLookedUp()))
         m_flow.observe(node, observerOfWhatWasLookedUp());
 }
 
@@ -866,12 +876,14 @@ bool AccessInLinkAccesses::runsNoCodeOfProgram(const BodyIndex& index, BodyValue
     return value.opcode() == Opcode::Call && callOnlyLooksAtItsOperands(index, value, nameThatLoopGave);
 }
 
-bool AccessInLinkAccesses::nothingRanSinceStepThatGaveKey() const
+bool AccessInLinkAccesses::nothingRanSinceStepThatGaveKey(ValueID read) const
 {
     const BodyIndex* index = m_shared ? nullptr : bodiesLookedAt(m_flow.looks).find(m_function);
-    if (!index || index->isParameter(m_access.site) || index->opcodeOf(m_access.site) != Opcode::ElemGet)
+    if (!index || index->isParameter(read) || index->opcodeOf(read) != Opcode::ElemGet)
         return false;
-    ValueID nameThatLoopGave = index->stripCasts(index->value(m_access.site).as<Opcode::ElemGet>().propertyOperand());
+    ValueID nameThatLoopGave = index->stripCasts(index->value(read).as<Opcode::ElemGet>().propertyOperand());
+    if (index->isParameter(nameThatLoopGave) || index->opcodeOf(nameThatLoopGave) != Opcode::ResultAt)
+        return false;
     ValueID step = index->value(nameThatLoopGave).as<Opcode::ResultAt>().resultsOperand();
     BlockID blockOfStep = index->blockOf(step);
 
@@ -881,7 +893,7 @@ bool AccessInLinkAccesses::nothingRanSinceStepThatGaveKey() const
     auto keyOf = [&](BlockID block) { return static_cast<uint64_t>(m_function.index()) << 32 | block.index(); };
     Vector<BlockID, 8> blocksToAsk;
     uint32_t above = runsNothing;
-    for (BlockID block = index->blockOf(m_access.site);;) {
+    for (BlockID block = index->blockOf(read);;) {
         if (auto found = known.find(keyOf(block)); found != known.end() && found->value >> 32 == step.index()) {
             above = static_cast<uint32_t>(found->value);
             break;
@@ -910,7 +922,69 @@ bool AccessInLinkAccesses::nothingRanSinceStepThatGaveKey() const
         known.set(keyOf(block), static_cast<uint64_t>(step.index()) << 32 | first);
         above = first;
     }
-    return m_access.site.index() < above;
+    return read.index() < above;
+}
+
+auto AccessInLinkAccesses::namesThatLoopCopies() const -> ListedNames
+{
+    const BodyIndex* index = bodiesLookedAt(m_flow.looks).find(m_function);
+    if (!index || index->opcodeOf(m_access.site) != Opcode::ElemSet)
+        return ListedNames::LateOnesMayBeGone;
+    auto store = index->value(m_access.site).as<Opcode::ElemSet>();
+    ValueID read = index->stripCasts(store.valueOperand());
+    if (!nothingRanSinceStepThatGaveKey(read))
+        return ListedNames::LateOnesMayBeGone;
+
+    static constexpr OpcodeSet askObjects { Opcode::PropHas, Opcode::ElemHas, Opcode::Call };
+    static constexpr OpcodeSet areNoProxies = primitiveConstants | OpcodeSet { Opcode::Builtin, Opcode::PropGet };
+    ValueID name = index->stripCasts(index->value(read).as<Opcode::ElemGet>().propertyOperand());
+    ValueID step = index->value(name).as<Opcode::ResultAt>().resultsOperand();
+    const ValueID partsOfCopy[] { name, index->stripCasts(store.objectOperand()), index->stripCasts(index->value(read).as<Opcode::ElemGet>().objectOperand()) };
+    bool asksOtherObject = false;
+    for (BlockID block = index->blockOf(read);; block = index->onlyIncomingEdge(block)->from) {
+        for (BodyValue value : index->block(block).values()) {
+            if (value.id() == read)
+                break;
+            if (!askObjects.contains(value.opcode()))
+                continue;
+            value.forEachOperand([&](ValueID operand, uint32_t) {
+                ValueID asked = operand ? index->stripCasts(operand) : ValueID();
+                asksOtherObject |= asked && !std::ranges::contains(partsOfCopy, asked) && (index->isParameter(asked) || asked < step || !areNoProxies.contains(index->opcodeOf(asked)));
+            });
+        }
+        if (block == index->blockOf(step))
+            return asksOtherObject ? ListedNames::LateOnesMayBeGone : ListedNames::AreThere;
+    }
+}
+
+bool AccessInLinkAccesses::mayBeFoundAbove(LayoutID layout, PropertyKeyID key)
+{
+    return !m_flow.isAbsentFromObjectPrototype(key) || m_flow.findMembers(layout, ClassSide::Prototype, key).mayAnswer();
+}
+
+bool AccessInLinkAccesses::mayHoldUndefined(FlowNodeID node)
+{
+    tellAgainOnceClimbsWhoeverTells(node);
+    return m_flow.typeAt(node).primitives & Primitive::Undefined;
+}
+
+bool AccessInLinkAccesses::mayCopyNameThatIsGone(const LinkType& copied)
+{
+    if (namesThatLoopCopies() == ListedNames::AreThere)
+        return false;
+    bool losesName = false;
+    m_flow.forEachLayoutOf(copied, [&](LayoutID layout) {
+        FlowNodeID lostName = m_flow.lostNameNode(layout);
+        tellAgainOnceClimbsWhoeverTells(lostName);
+        if (m_flow.typeAt(lostName).isNever())
+            return;
+        for (const LinkFlow::OwnValue& value : Vector<LinkFlow::OwnValue, 16>(m_flow.ownValuesOf(layout))) {
+            if (!value.key)
+                tellAgainOnceClimbsWhoeverTells(value.node);
+            losesName |= value.key ? mayBeFoundAbove(layout, value.key) && mayHoldUndefined(value.node) : !m_flow.typeAt(value.node).isNever() && mayHoldUndefined(m_flow.lostLateNameNode(layout));
+        }
+    });
+    return losesName;
 }
 
 void AccessInLinkAccesses::cannotTell(UnknownIs unknownIs, TellsName tellsName)
@@ -930,7 +1004,7 @@ void AccessInLinkAccesses::cannotTell(UnknownIs unknownIs, TellsName tellsName)
         m_flow.note(LinkFlow::Note::NameReadWithAnswerInSight, m_access.key.bits(), !m_flow.isInLibraryCode());
     else if (isToldOf && isNamed())
         m_flow.note(isOnlyCalled ? LinkFlow::Note::NameCalled : LinkFlow::Note::NameRead, m_access.key.bits(), !m_flow.isInLibraryCode());
-    else if (isToldOf && !m_keyCannotNameBuiltin && m_access.keyIsNameThatLoopOverSubjectGave && nothingRanSinceStepThatGaveKey())
+    else if (isToldOf && !m_keyCannotNameBuiltin && m_access.keyIsNameThatLoopOverSubjectGave && nothingRanSinceStepThatGaveKey(m_access.site))
         m_flow.note(LinkFlow::Note::ReadUnderNameThatLoopGave, 0);
     else if (isToldOf && !m_keyCannotNameBuiltin)
         m_flow.note(LinkFlow::Note::ReadUnderKeyNobodyKnows, tellsSite ? m_function.index() + 1 : 0, tellsSite ? m_access.site.index() : 0);
@@ -991,7 +1065,7 @@ bool AccessInLinkAccesses::resolveOnWhatStandsAbove(FlowNodeID above, unsigned s
             lookAt(member);
         break;
     case LinkType::Objects::Family:
-        m_program.at(m_flow.families.layoutsOf(type.family)).forEach(lookAt);
+        m_flow.forEachLayoutOfFamily(type.family, lookAt);
         break;
     case LinkType::Objects::None:
     case LinkType::Objects::Prototype:
@@ -2571,7 +2645,7 @@ bool AccessInLinkAccesses::accessesListedNames(const LinkType& subject)
         PropertyKeyID nameBehindList = listed->mayLieBehindList ? m_program.keyOf(BuiltinNames::undefined) : PropertyKeyID();
         if (nameBehindList && !names.contains(nameBehindList))
             names.append(nameBehindList);
-        resolveUnderNames(names.span());
+        resolveUnderNames(names.span(), NamesComeFrom::List);
         return true;
     }
     if (!mayLeaveLoopForLinkAccesses(*index, index->value(m_access.site).as<Opcode::ElemSet>().propertyOperand()))
@@ -2592,7 +2666,7 @@ bool AccessInLinkAccesses::accessesListedNames(const LinkType& subject)
     if (nameBehindList && !names.contains(nameBehindList))
         names.append(nameBehindList);
     if (!holdsValueUnderKey(*index, store, *listed) || !storeEachListedValue(records, prototypeNames, listed->givesPairs ? ListedNames::AreThere : ListedNames::MayBeGone))
-        resolveUnderNames(names.span());
+        resolveUnderNames(names.span(), NamesComeFrom::List);
     else if (nameBehindList)
         resolveUnderNames(std::span<const PropertyKeyID>(&nameBehindList, 1));
     return true;
@@ -2670,7 +2744,7 @@ bool AccessInLinkAccesses::resolveUnderTexts(std::span<const StringID> texts)
     return true;
 }
 
-void AccessInLinkAccesses::resolveUnderNames(std::span<const PropertyKeyID> names)
+void AccessInLinkAccesses::resolveUnderNames(std::span<const PropertyKeyID> names, NamesComeFrom source)
 {
     if (m_access.kind == Kind::Store)
         m_flow.build.statistics().count(StatisticID::StoresResolvedToLiteralKeys);
@@ -2679,6 +2753,7 @@ void AccessInLinkAccesses::resolveUnderNames(std::span<const PropertyKeyID> name
         underName.m_access.key = name;
         underName.m_access.isCopySpelledByLoop = false;
         underName.m_isUnderListedName = true;
+        underName.m_listMayStillGrow = m_listMayStillGrow || source == NamesComeFrom::List;
         underName.m_nameClass = m_flow.nameClassOf(name);
         underName.m_keyIsWritten = true;
         underName.m_keyIsOnlyNumbers = false;
@@ -2699,6 +2774,7 @@ size_t AccessInLinkAccesses::countNamesOfRecords(FlowNodeID node)
     m_flow.forEachLayoutOf(records, [&](LayoutID id) {
         tellAgainOnceClimbsWhoeverTells(m_flow.extraPropertyStoreNode(id));
         tellAgainOnceClimbsWhoeverTells(m_flow.joinedExtraProperties(id));
+        tellAgainOnceClimbsWhoeverTells(m_flow.extraPropertyReadNode(id));
         m_flow.trackAppendedNames(id);
         if (m_program.at(id).kind == LayoutKind::Instance)
             m_flow.build.statistics().count(StatisticID::InstanceNamesReadByLoops);
@@ -2726,6 +2802,33 @@ auto AccessInLinkAccesses::prototypeNamesAt(const BodyIndex& index, ValueID obje
     return PrototypeNames::Excluded;
 }
 
+bool AccessInLinkAccesses::mayFindAboveWhatIsGone(FlowNodeID source, const LinkType& copied)
+{
+    bool losesNames = false;
+    bool mayFind = false;
+    m_flow.forEachLayoutOf(copied, [&](LayoutID layout) {
+        FlowNodeID lostName = m_flow.lostNameNode(layout);
+        tellAgainOnceClimbsWhoeverTells(lostName);
+        if (m_flow.typeAt(lostName).isNever())
+            return;
+        if (!std::exchange(losesNames, true))
+            m_flow.noteNamesOfRecordsRead(observerOfWhatWasLookedUp(), source, countNamesOfRecords(source));
+        mayFind = mayFind || m_flow.possibleChanges[layout.index()].contains(LayoutChange::ChangesPrototype) || !m_flow.typeAt(m_flow.extraPropertyStoreNode(layout)).isNever();
+        Vector<LinkFlow::OwnValue, 16> values(m_flow.ownValuesOf(layout));
+        m_flow.appendAppendedNames(layout, values);
+        for (const LinkFlow::OwnValue& value : values) {
+            if (!value.key || m_program.at(value.key).kind != PropertyKeyKind::Text)
+                continue;
+            mayFind = mayFind || m_flow.mayBeInherited(layout, value.key);
+            if (FlowNodeID found = mayFind ? FlowNodeID() : m_flow.foundOnPrototypesAbove(layout, value.key)) {
+                tellAgainOnceClimbsWhoeverTells(found);
+                mayFind = !m_flow.typeAt(found).isNever();
+            }
+        }
+    });
+    return mayFind;
+}
+
 bool AccessInLinkAccesses::storeEachListedValue(const LinkType& listed, PrototypeNames prototypeNames, ListedNames listedNames)
 {
     Vector<LinkFlow::OwnValue, 16> stored;
@@ -2736,11 +2839,17 @@ bool AccessInLinkAccesses::storeEachListedValue(const LinkType& listed, Prototyp
         holdsValuesInSight = holdsValuesInSight && !values.isEmpty() && !m_flow.possibleChanges[layout.index()].containsAny({ LayoutChange::ChangesPrototype, LayoutChange::GetsAccessor });
         if (!holdsValuesInSight)
             return;
-        if (listedNames == ListedNames::MayBeGone) {
-            FlowNodeID lostName = m_flow.lostNameNode(layout);
+        bool namesMayBeGone = false;
+        FlowNodeID lostName;
+        if (listedNames != ListedNames::AreThere) {
+            lostName = m_flow.lostNameNode(layout);
             tellAgainOnceClimbsWhoeverTells(lostName);
-            if (!m_flow.typeAt(lostName).isNever())
+            if (m_flow.typeAt(lostName).isNever())
+                lostName = { };
+            else if (listedNames == ListedNames::MayBeGone) {
                 undefinedIfGone = lostName;
+                namesMayBeGone = true;
+            }
         }
         size_t numberOfListedValues = values.size();
         m_flow.appendAppendedNames(layout, values);
@@ -2762,8 +2871,19 @@ bool AccessInLinkAccesses::storeEachListedValue(const LinkType& listed, Prototyp
             if (!value.key || m_program.at(value.key).kind != PropertyKeyKind::Text)
                 continue;
             stored.append(value);
-            if (isInstance && (!m_flow.isAbsentFromObjectPrototype(value.key) || m_flow.findMembers(layout, ClassSide::Prototype, value.key).mayAnswer()))
+            if ((isInstance || namesMayBeGone) && m_flow.mayBeInherited(layout, value.key))
                 holdsValuesInSight = false;
+            if (namesMayBeGone && !isInstance && m_flow.foundOnPrototypesAbove(layout, value.key))
+                holdsValuesInSight = false;
+            if (isInstance && mayBeFoundAbove(layout, value.key))
+                holdsValuesInSight = false;
+            if (!lostName)
+                continue;
+            bool isLate = &value >= values.begin() + numberOfListedValues;
+            if (isLate)
+                stored.appendList<LinkFlow::OwnValue>({ { value.key, m_flow.lostLateNameNode(layout, { }) }, { value.key, m_flow.lostLateNameNode(layout, value.key) } });
+            if (mayBeFoundAbove(layout, value.key) && mayHoldUndefined(isLate ? m_flow.lostLateNameNode(layout) : value.node))
+                stored.append({ value.key, m_value });
         }
         for (PropertyKeyID name : above) {
             bool isOwn = std::ranges::contains(values, name, &LinkFlow::OwnValue::key);
@@ -2823,8 +2943,8 @@ bool AccessInLinkAccesses::accessesNamesFromLoop()
     Vector<PropertyKeyID, 16> names;
     if (!appendNamesOfRecords(node, numberOfNames, prototypeNames, names))
         return false;
-    if (!stores || !m_access.isCopySpelledByLoop || !storeEachListedValue(listed, prototypeNames, ListedNames::AreThere))
-        resolveUnderNames(names.span());
+    if (!stores || !m_access.isCopySpelledByLoop || !storeEachListedValue(listed, prototypeNames, ListedNames::MayBeGone))
+        resolveUnderNames(names.span(), NamesComeFrom::List);
     return true;
 }
 
@@ -3191,7 +3311,13 @@ void AccessInLinkAccesses::resolve()
                     tellAgainOnceClimbsWhoeverTells(m_flow.extraPropertyStoreNode(layout));
                 });
                 mayThrow();
-                return;
+                bool mayFindAbove = mayFindAboveWhatIsGone(source, copied);
+                bool mayCopyLostName = mayCopyNameThatIsGone(copied);
+                if (!mayFindAbove && !mayCopyLostName)
+                    return;
+                Vector<PropertyKeyID, 16> names;
+                if (!mayFindAbove && m_flow.testRuns().isTestRun() && appendNamesOfRecords(source, countNamesOfRecords(source), PrototypeNames::Included, names) && storeEachListedValue(copied, PrototypeNames::Included, ListedNames::LateOnesMayBeGone))
+                    return;
             }
         }
         if (storesCopiedNamesOnPrototype(subject, copied))
@@ -3256,6 +3382,8 @@ void AccessInLinkAccesses::resolve()
         found.holdsLostBuiltins = true;
         give(found);
     }
+    if (m_access.standsForObjectMadeAtSite && (subject.objects != LinkType::Objects::None || subject.builtin))
+        giveAnything();
     bool hasSaidAllOfPrimitives = subject.hasUnknownObjects && (m_keyIsWritten || !m_before.hasUnknownObjects);
     if (!hasSaidAllOfPrimitives)
         resolveOnPrimitives(static_cast<uint16_t>(subject.primitives & ~m_before.primitives));
@@ -3712,7 +3840,7 @@ void AccessInLinkAccesses::resolveOnFamily(FamilyID family)
     if (isNamed()) {
         if (isRead() && m_access.isPartOfConstruction) {
             bool mayComeInFrontOfDefinition = false;
-            m_program.at(m_flow.families.layoutsOf(family)).forEach([&](LayoutID member) {
+            m_flow.forEachLayoutOfFamily(family, [&](LayoutID member) {
                 mayComeInFrontOfDefinition |= m_flow.mayReadInFrontOfDefinition(m_function, m_access, member);
             });
             if (mayComeInFrontOfDefinition)
@@ -3900,7 +4028,7 @@ void AccessInLinkAccesses::resolveOnPrototypes(FamilyID family)
 {
     if (resolveThroughSharedAccess(SharedAccess::Subjects::PrototypeObjects, family))
         return;
-    m_program.at(m_flow.families.layoutsOf(family)).forEach([&](LayoutID layout) {
+    m_flow.forEachLayoutOfFamily(family, [&](LayoutID layout) {
         resolveOnPrototype(layout);
     });
 }
@@ -3941,7 +4069,7 @@ bool AccessInLinkAccesses::resolveThroughSharedAccess(SharedAccess::Subjects sub
         m_flow.arrive(shared.subject, isOnClassObjects ? constructorsForLinkAccesses(family) : prototypesForLinkAccesses(family));
 
         uint32_t firstMember = static_cast<uint32_t>(state.membersOfSharedAccesses.size());
-        m_program.at(m_flow.families.layoutsOf(family)).forEach([&](LayoutID layout) {
+        m_flow.forEachLayoutOfFamily(family, [&](LayoutID layout) {
             FunctionID constructor = m_program.at(layout).constructor;
             if (!isOnClassObjects || (constructor && m_flow.classOfConstructor(constructor) == layout))
                 state.membersOfSharedAccesses.append(MemberOfSharedAccessInLinkAccesses { index, layout });
@@ -4003,8 +4131,12 @@ void AccessInLinkAccesses::resolveOnClosure(FunctionID function)
             resolvePrototypePropertyOf(function, constructed);
             return;
         }
-        if (m_access.kind == Kind::Store && m_receiver == m_subject && !m_shared && !classLayout && record.takesThisFromConstruction() && !record.isCoroutine())
+        if (m_access.kind == Kind::Store && m_receiver == m_subject && !m_shared && !classLayout && record.takesThisFromConstruction() && !record.isCoroutine()) {
+            const LinkFlow::PrototypeHelper* helper = m_value && m_flow.mayBePrototypeHelper(m_function) ? m_flow.findPrototypeHelper(m_function) : nullptr;
+            if (helper && helper->surrogates.contains(function))
+                storeIntoUnseen();
             return;
+        }
         if (!isRead() && m_access.kind == Kind::Store && m_value && m_flow.mayHoldOtherClassPrototype(function)) {
             mayThrow();
             storeInto(m_flow.laidOnClosuresOf(function, m_access.key));
@@ -4035,6 +4167,8 @@ void AccessInLinkAccesses::resolveOnClosure(FunctionID function)
             std::optional<unsigned> ownCallee = m_program.at(m_function).calleeParameterIndex();
             bool isReadBySuperCall = !m_shared && ownCallee && m_flow.summaries.at(m_function).nodes[m_access.subject] == SummaryNode { SummaryNode::Kind::Parameter, *ownCallee, 0 };
             if (!isReadBySuperCall && classOfClassObject && m_program.at(classOfClassObject).has(LayoutFlags::HasHeritage) && !m_program.at(classOfClassObject).writtenBuiltinBase)
+                letClassObjectEscape(function, classLayout);
+            if (!classOfClassObject && !m_flow.typeAt(m_flow.foundOnClosuresOf(function)).isNever())
                 letClassObjectEscape(function, classLayout);
             giveAnything();
         }
@@ -4239,7 +4373,7 @@ void AccessInLinkAccesses::resolveOnConstructors(FamilyID family)
     }
     if (resolveThroughSharedAccess(SharedAccess::Subjects::ClassObjects, family))
         return;
-    m_program.at(m_flow.families.layoutsOf(family)).forEach([&](LayoutID layout) {
+    m_flow.forEachLayoutOfFamily(family, [&](LayoutID layout) {
         FunctionID constructor = m_program.at(layout).constructor;
         if (constructor && m_flow.classOfConstructor(constructor) == layout)
             resolveOnClosure(constructor);
@@ -4303,7 +4437,7 @@ bool AccessInLinkAccesses::mayRunCodeFoundAboveClosures()
     bool wasAskedToThrow = std::exchange(m_wasAskedToThrow, false);
     bool hadLeaned = std::exchange(m_hasLeanedOnMemberTakenForConstant, false);
     bool finds = findsCodeToRunAboveClosures();
-    if (finds || !m_hasLeanedOnMemberTakenForConstant)
+    if (!m_listMayStillGrow && (finds || !m_hasLeanedOnMemberTakenForConstant))
         answers.set(place, isKnown | (finds ? mayRunCode : 0) | (m_wasAskedToThrow ? lookupMayThrow : 0));
     m_wasAskedToThrow |= wasAskedToThrow;
     m_hasLeanedOnMemberTakenForConstant |= hadLeaned;
@@ -4575,6 +4709,7 @@ void AccessInLinkAccesses::resolveOnClasses(const LinkType& instances)
     }
     bool isOneClass = instances.classes != LinkType::Classes::Mixed;
     BuiltinClassID builtinClass = instances.builtinClass;
+    bool mayBeList = !isOneClass || builtinClass == BuiltinClasses::Array;
     if (m_nameClass == NameClass::Proto && !isRead()) {
         forEachListOfElements(instances, [&](FlowNodeID elements) {
             m_flow.addEdge(m_flow.unseen(), elements);
@@ -4592,7 +4727,7 @@ void AccessInLinkAccesses::resolveOnClasses(const LinkType& instances)
     if (!mayBeElement) {
         if (!isRead() && m_access.key == m_program.keyOf(BuiltinNames::length) && !m_access.storesSurelyIndex)
             m_flow.arrive(m_flow.contentsOf(instances, SlotOfContents::noLongerAsMade()), m_flow.fromTypeID(TypeTable::undefined));
-        if (!isRead() && builtinClass == BuiltinClasses::Array)
+        if (!isRead() && mayBeList)
             m_flow.arrive(m_flow.contentsOf(instances, SlotOfContents::isChanged()), m_flow.fromTypeID(TypeTable::undefined));
         if (mayChangeListThatIsFollowed(instances) && m_access.key == m_program.keyOf(BuiltinNames::length)) {
             m_flow.markSite(instances.site, SlotOfContents::mayLoseElements());
@@ -4659,13 +4794,14 @@ void AccessInLinkAccesses::resolveOnClasses(const LinkType& instances)
         storeInto(elements);
     });
     if (isRead() && !hasElements && !isNamed() && m_keyIsOnlyNumbers && hasNoIndexedElements(instances)) {
+        giveWhatIsHeldAt(m_flow.contentsOf(instances, ContentsSlot::Element));
         giveFrom(m_flow.contentsOf(instances, SlotOfContents::underUnknownNames()));
         givePrimitives(Primitive::Undefined);
         return;
     }
     if (!isRead() && !hasElements)
         storeInto(m_flow.contentsOf(instances, SlotOfContents::underUnknownNames()));
-    if (!isRead() && builtinClass == BuiltinClasses::Array)
+    if (!isRead() && mayBeList)
         m_flow.arrive(m_flow.contentsOf(instances, SlotOfContents::isChanged()), m_flow.fromTypeID(TypeTable::undefined));
     if (mayChangeListThatIsFollowed(instances))
         m_flow.markSite(instances.site, SlotOfContents::mayHaveHoles());
@@ -4833,7 +4969,7 @@ bool AccessInLinkAccesses::settlesPromiseThatCallHasJustMade()
         return record.has(FunctionFlags::IsAsync) && !record.has(FunctionFlags::IsGenerator);
     };
     auto isClosureOfSuchFunctionAt = [&](FlowNodeID node) {
-        if (m_laysObservers)
+        if (m_laysObservers || laysWatchAt(node, FlowObserver { FlowObserver::Kind::MemberOfAccess, m_function, m_record }))
             m_flow.observe(node, FlowObserver { FlowObserver::Kind::MemberOfAccess, m_function, m_record });
         LinkType callee = m_flow.typeAt(node);
         callee.primitives = 0;
@@ -4848,7 +4984,7 @@ bool AccessInLinkAccesses::settlesPromiseThatCallHasJustMade()
         if (call.receiver == noSummaryNode || !call.receiver || !call.key)
             return false;
         FlowNodeID receiverNode = m_flow.nodeOf(m_function, call.receiver);
-        if (m_laysObservers)
+        if (m_laysObservers || laysWatchAt(receiverNode, FlowObserver { FlowObserver::Kind::MemberOfAccess, m_function, m_record }))
             m_flow.observe(receiverNode, FlowObserver { FlowObserver::Kind::MemberOfAccess, m_function, m_record });
         LinkType receiver = m_flow.typeAt(receiverNode);
         receiver.primitives &= ~Primitive::UndefinedOrNull;
@@ -5242,7 +5378,7 @@ bool AccessInLinkAccesses::keyNamesNoMemberAbove(const LinkType& instances)
 LookupInLinkAccesses AccessInLinkAccesses::lookUpFrom(BuiltinID start, BuiltinID& member) const
 {
     if (FlowNodeID added = m_flow.testRuns().nodeOfNameAdded(m_access.key)) {
-        if (m_laysObservers)
+        if (m_laysObservers || laysWatchAt(added, observerOfWhatWasLookedUp()))
             m_flow.observe(added, observerOfWhatWasLookedUp());
         if (m_flow.testRuns().isNameAdded(added))
             return LookupInLinkAccesses::Unknown;
@@ -5254,8 +5390,20 @@ LookupInLinkAccesses AccessInLinkAccesses::lookUpFrom(BuiltinID start, BuiltinID
         return static_cast<LookupInLinkAccesses>(known->value >> 16);
     }
     LookupInLinkAccesses outcome = lookUpInTableFrom(start, m_access.key, member);
-    lookups.add(question, static_cast<uint32_t>(outcome) << 16 | member.index());
+    if (!m_listMayStillGrow)
+        lookups.add(question, static_cast<uint32_t>(outcome) << 16 | member.index());
     return outcome;
+}
+
+bool AccessInLinkAccesses::isClosedKey(const MembersUnderKey& members, BuiltinID holder, PropertyKeyID key) const
+{
+    if (!m_listMayStillGrow) [[likely]]
+        return members.isClosedKey(holder);
+    bool isYetToBeTaken = false;
+    bool isClosed = members.isClosedKeyOnceTakenForAbsent(holder, MembersUnderKey::NamesOpenedForTestRun::MayLieOnHolder, isYetToBeTaken);
+    if (isYetToBeTaken)
+        m_flow.noteListedNameTakenForAbsent(observerOfWhatWasLookedUp(), key);
+    return isClosed;
 }
 
 LookupInLinkAccesses AccessInLinkAccesses::lookUpInTableFrom(BuiltinID start, PropertyKeyID key, BuiltinID& member) const
@@ -5268,7 +5416,7 @@ LookupInLinkAccesses AccessInLinkAccesses::lookUpInTableFrom(BuiltinID start, Pr
         member = members.findOwnMember(holder);
         if (member)
             return LookupInLinkAccesses::Found;
-        if (!listsEveryMemberUnder(m_program, holder, key) || !members.isClosedKey(holder) || !m_table.hasLockedPrototypeLink(holder))
+        if (!listsEveryMemberUnder(m_program, holder, key) || !isClosedKey(members, holder, key) || !m_table.hasLockedPrototypeLink(holder))
             return LookupInLinkAccesses::Unknown;
         const Builtin& object = m_table.at(holder);
         switch (object.prototypeLink) {
@@ -5323,6 +5471,26 @@ void AccessInLinkAccesses::letGoOfMembersFoundFrom(BuiltinID start)
         if (m_table.at(holder).prototypeLink != BuiltinPrototypeLink::Builtin)
             return;
         holder = m_table.canonicalID(m_table.at(holder).inheritsFrom);
+    }
+}
+
+void AccessInLinkAccesses::letGoOfObjectsThatReadsAnswer(BuiltinID member, BuiltinID held)
+{
+    for (const BuiltinOverload& overload : m_table.overloadsOf(member)) {
+        if (overload.mode == BuiltinCallMode::Get)
+            letGoOfObjectsNamedIn(overload.result.type, held);
+    }
+}
+
+void AccessInLinkAccesses::letGoOfObjectsNamedIn(BuiltinTypeID id, BuiltinID held)
+{
+    if (!id)
+        return;
+    for (const BuiltinTypePart& part : m_table.at(id).parts) {
+        if (part.kind == BuiltinTypePartKind::Builtin && (!held || m_table.canonicalID(part.builtin) != m_table.canonicalID(held)))
+            m_flow.noteLossOf(m_table.canonicalID(part.builtin));
+        for (const BuiltinSlotContents& contents : part.contents)
+            letGoOfObjectsNamedIn(contents.type, { });
     }
 }
 
@@ -5391,7 +5559,7 @@ bool AccessInLinkAccesses::isNameUndefinedFrom(BuiltinID start, BuiltinID follow
         bool isGlobalObject = m_flow.isGlobalObject(holder);
         if (!m_table.hasLockedPrototypeLink(holder) && !isGlobalObject)
             return false;
-        bool isClosed = members.isClosedKey(holder) || (isGlobalObject || holder == followed ? m_flow.followsBuiltinUnder(holder, m_access.key, tellAgainAt) : !!m_flow.stillNothing(holder, m_access.key, tellAgainAt));
+        bool isClosed = isClosedKey(members, holder, m_access.key) || (isGlobalObject || holder == followed ? m_flow.followsBuiltinUnder(holder, m_access.key, tellAgainAt) : !!m_flow.stillNothing(holder, m_access.key, tellAgainAt));
         if (!isClosed)
             return false;
         if (m_table.at(holder).prototypeLink != BuiltinPrototypeLink::Builtin)
@@ -5437,6 +5605,8 @@ bool AccessInLinkAccesses::giveWhatIsFoundFrom(BuiltinID start, EngineMayDefineI
         LinkType held = typeHeldAtLocation(member);
         if (m_flowBroughtHolder && held.builtin)
             m_flow.note(LinkFlow::Note::BuiltinFoundWhereFlowBroughtHolder, m_table.canonicalID(held.builtin).index(), m_function.index());
+        if (m_flowBroughtHolder && isRead())
+            letGoOfObjectsThatReadsAnswer(member, held.builtin);
         if (PropertyKeyID symbol = held == primitivesForLinkAccesses(Primitive::Symbol) ? keyOfWellKnownSymbol(m_program, member) : PropertyKeyID())
             giveSymbol(symbol);
         else

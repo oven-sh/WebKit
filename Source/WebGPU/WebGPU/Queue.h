@@ -36,6 +36,7 @@
 #import <wtf/CompletionHandler.h>
 #import <wtf/FastMalloc.h>
 #import <wtf/HashMap.h>
+#import <wtf/MonotonicTime.h>
 #import <wtf/Ref.h>
 #import <wtf/SwiftBridging.h>
 #import <wtf/TZoneMalloc.h>
@@ -61,15 +62,24 @@ class TextureView;
 // the destination's, which has to stay a no-op rather than a transfer function round trip.
 std::optional<std::array<float, 9>> primariesConversionMatrixForPixelBuffer(CVPixelBufferRef, WebGPU::PredefinedColorSpace destination);
 
-// The HDR transfer functions which importExternalTexture() and copyExternalImageToTexture() decode
-// and tone map to SDR. Anything else is treated as SDR. The values are what the external texture
-// shader finds in the fourth column of its primaries conversion matrix, so they must not change.
+// The HDR transfer functions which importExternalTexture() and copyExternalImageToTexture() decode,
+// and tone map to the headroom shaderTargetHeadroom() gives. Anything else is treated as SDR.
+// The values are what the external texture shader finds in the fourth column of its primaries
+// conversion matrix, so they must not change.
 enum class HDRTransferFunction : uint8_t {
     None = 0,
     PQ = 1, // NOLINT
     HLG = 2, // NOLINT
 };
 HDRTransferFunction hdrTransferFunctionForPixelBuffer(CVPixelBufferRef);
+
+// The linear headroom the importExternalTexture() and copyExternalImageToTexture() shaders tone map
+// an HDR frame to, from the linearHeadroom asked for. The shaders take 0 to mean no limit, which is
+// what Infinity asks for. A linearHeadroom below 1, or NaN, tone maps to SDR, as before there was a
+// headroom to ask for. That includes unspecifiedLinearHeadroom, which WebCore sends while
+// WebGPUImportLinearHeadroomEnabled is off, and any other value arriving over IPC which no page could
+// have passed.
+float shaderTargetHeadroom(float linearHeadroom);
 
 // https://gpuweb.github.io/gpuweb/#gpuqueue
 // A device owns its default queue, not the other way around.
@@ -154,6 +164,7 @@ private:
     id<MTLComputePipelineState> _Nullable stagedCopyPipelineState();
     std::pair<id<MTLBuffer>, uint64_t> reserveTemporaryBuffer(size_t);
     void removeMTLCommandBufferInternal(id<MTLCommandBuffer>);
+    void scheduleCommandBufferWatchdog(Seconds) WTF_REQUIRES_LOCK(m_inFlightCommandBuffersLock);
     void clearTextureIfNeeded(Texture&, uint32_t mipLevelCount, uint32_t arrayLayerCount, uint32_t baseMipLevel, uint32_t baseArrayLayer);
 
     NSString * _Nullable errorValidatingWriteTexture(const WebGPU::TexelCopyTextureInfo&, const WebGPU::TexelCopyBufferLayout&, const WebGPU::Extent3D&, size_t, const Texture&) const;
@@ -167,6 +178,7 @@ private:
         uint32_t mipLevel { 0 };
         uint32_t slice { 0 };
         uint64_t commandEncoderId { 0 };
+        bool dropped { false };
     };
 
     id<MTLCommandQueue> _Nullable m_commandQueue { nil };
@@ -187,12 +199,18 @@ private:
     HashMap<uint64_t, OnSubmittedWorkDoneCallbacks> m_onSubmittedWorkDoneCallbacks;
     NSMutableDictionary<NSNumber*, NSMutableSet<id<MTLCounterSampleBuffer>>*> * _Nullable m_retainedCounterSampleBuffers;
     NSMutableOrderedSet<id<MTLCommandBuffer>> * _Nullable m_createdNotCommittedBuffers { nil };
-    NSMutableOrderedSet<id<MTLCommandBuffer>> * _Nullable m_committedNotCompletedBuffers WTF_GUARDED_BY_LOCK(m_committedNotCompletedBuffersLock) { nil };
-    Lock m_committedNotCompletedBuffersLock;
+    Lock m_inFlightCommandBuffersLock;
+    NSMutableOrderedSet<id<MTLCommandBuffer>> * _Nullable m_committedNotCompletedBuffers WTF_GUARDED_BY_LOCK(m_inFlightCommandBuffersLock) { nil };
+    uint64_t m_inFlightCommandBufferCount WTF_GUARDED_BY_LOCK(m_inFlightCommandBuffersLock) { 0 };
+    MonotonicTime m_activeCommandBufferStartTime WTF_GUARDED_BY_LOCK(m_inFlightCommandBuffersLock);
+    bool m_commandBufferWatchdogActive WTF_GUARDED_BY_LOCK(m_inFlightCommandBuffersLock) { false };
     NSMapTable<id<MTLCommandBuffer>, id<MTLCommandEncoder>> * _Nullable m_openCommandEncoders;
     const ThreadSafeWeakPtr<Instance> m_instance;
+    // Monotonic bump-allocated scratch buffer shared by queue-staged copies and uncommitted
+    // RenderPassEncoder draw-clamp passes; m_temporaryBufferOffset must never rewind on an
+    // existing m_temporaryBuffer because unsubmitted encoders and completion handlers hold slices.
     id<MTLBuffer> _Nullable m_temporaryBuffer;
-    uint64_t m_temporaryBufferOffset;
+    uint64_t m_temporaryBufferOffset { 0 };
     Vector<ProvisionalTextureClear> m_provisionalTextureClears;
 } DERIVED_CLASS_SWIFT_SHARED_REFERENCE(refQueue, derefQueue) SWIFT_PRIVATE_FILEID("WebGPU/Queue.swift");
 

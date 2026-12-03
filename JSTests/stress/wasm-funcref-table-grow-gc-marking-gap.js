@@ -1,3 +1,6 @@
+// Bun: upstream runs this with the allocation fuzzer of the ftl-eager-no-cjit mode too. A module allocates executable memory for
+// its entry gates when it is instantiated (328276@main), and a refusal is "LinkError: Out of executable memory".
+//@ requireOptions("--useExecutableAllocationFuzz=false")
 // Regression test: Wasm::Table::grow on a funcref table with a non-null
 // default left slots in an inconsistent state where m_value held a live
 // WebAssemblyFunction wrapper but m_function.rtt was null. Because

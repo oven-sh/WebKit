@@ -154,6 +154,8 @@ public:
         RELEASE_ASSERT(m_clock);
     }
 
+    bool hasSuspended() const { return m_timeOfLastSuspension; }
+
     ScopeMark mark() const { return { m_log.size(), m_floor, m_suspendedBlocks.size(), m_endOfInheritedEntries, m_log.isEmpty() ? nullptr : m_log.last().operation }; }
     ALWAYS_INLINE void restore(const ScopeMark& mark)
     {

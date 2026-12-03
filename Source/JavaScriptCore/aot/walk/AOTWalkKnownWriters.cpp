@@ -758,7 +758,7 @@ ALWAYS_INLINE_INTO_OTHER_FILES void endWhatOperationWritesOrRuns(Walker& walker,
         return;
     }
     bool isUndoableVariableStore = draft.opcode == Opcode::PutModuleVariable && walker.isVariableStoreUndoable(draft.variable());
-    uint32_t newestUndoableStoreBefore = isUndoableVariableStore ? walker.state().newestUndoableStore() : 0;
+    uint32_t newestUndoableStoreBefore = isUndoableVariableStore || walker.netOfEffectsWatchesTurns() ? walker.state().newestUndoableStore() : 0;
     bool writesWhatTurnHasMade = walker.netOfEffectsWatchesTurns() ? endWhatOperationWritesOrRunsWhereNetOfEffectsWatchesTurns(walker, draft, effects) : endWhatOperationWritesOrRunsInKnownWriters<false>(walker, draft, effects);
     if (isUndoableVariableStore) {
         walker.state().recordUndoableStore(walker.iterationRestartPoint(), newestUndoableStoreBefore);
@@ -784,6 +784,8 @@ ALWAYS_INLINE_INTO_OTHER_FILES void endWhatOperationWritesOrRuns(Walker& walker,
         if (uint32_t undoableStore = walker.takePendingUndoableStore(); undoableStore && !writesWhatTurnHasMade) {
             walker.state().recordUndoableStore(walker.iterationRestartPoint(), undoableStore);
             walker.saveUndoableStoreState(undoableStore);
+            if (undoableStore == newestUndoableStoreBefore) [[unlikely]]
+                walker.noteWhetherOperationWritesWhatTurnHasMade(true);
         }
         return;
     }

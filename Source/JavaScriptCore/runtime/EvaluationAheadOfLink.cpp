@@ -53,6 +53,8 @@ void EvaluationAheadOfLink::beginPass(bool hasLeftModuleForLater)
     m_indicesOfImporters.shrink(0);
     m_numberOfModulesEvaluated = 0;
     m_holdUp = std::nullopt;
+    m_moduleThatAwaitsHost = nullptr;
+    m_hasPassedWaitForHost = false;
     m_hasLeftImportForLater = false;
     m_hasLeftModuleForLater = hasLeftModuleForLater;
     m_didStopAtDeferredModule = false;
@@ -133,14 +135,16 @@ void EvaluationAheadOfLink::didPassImport(Module module, size_t numberOfModulesA
     if (m_isBelowDeferredImport)
         return;
     if (leavesModulesForLater()) [[unlikely]] {
-        m_hasLeftModuleForLater = m_hasLeftModuleForLater || (isToBeEvaluated(module) && !isOnPath(module));
+        m_hasLeftModuleForLater = m_hasLeftModuleForLater || (isToBeEvaluated(module) && !isOnPath(module)) || waitForHostOf(module) == WaitForHost::OfImport;
         return;
     }
     if (!m_evaluation || m_holdUp || m_indicesOnStack.contains(JSValue::encode(module)) || module == m_path.last().module)
         return;
     // A walk that has a list of the modules may only tell of one while it is being evaluated.
-    if (!isToBeEvaluated(module) && module != m_moduleBeingEvaluated)
+    if (!isToBeEvaluated(module) && module != m_moduleBeingEvaluated) {
+        noteWaitForHostOf(module);
         return;
+    }
     // Evaluating it evaluates what it imports.
     while (m_modulesAhead.size() > numberOfModulesAheadOfIt)
         m_modulesAhead.removeLast();
@@ -148,6 +152,45 @@ void EvaluationAheadOfLink::didPassImport(Module module, size_t numberOfModulesA
     m_numberOfModulesEvaluated = std::min(m_numberOfModulesEvaluated, numberOfModulesAheadOfIt);
     m_modulesAhead.appendWithCrashOnOverflow(module);
     m_indicesOfImporters.append(m_path.last().index);
+    if (module == m_moduleBeingEvaluated)
+        m_indexOfImporterOfModuleBeingEvaluated = std::min(m_indexOfImporterOfModuleBeingEvaluated, m_path.last().index);
+}
+
+auto EvaluationAheadOfLink::waitForHostOf(Module module) -> WaitForHost
+{
+#if ENABLE(AOT)
+    if (!module.isCell()) {
+        WaitForHost wait = AOT::waitForHostAheadOfLink(m_globalObject, *this, module);
+        m_hasPassedWaitForHost |= wait != WaitForHost::None;
+        return wait;
+    }
+#endif
+    if (!m_globalObject->vm().importOrderState().hasModulesForAsynchronousLoads) [[likely]]
+        return WaitForHost::None;
+    ImportOrderWalk::VisitedRecords visited;
+    Vector<AbstractModuleRecord*, 8> worklist { recordOf(module) };
+    while (!worklist.isEmpty()) {
+        auto* suspended = dynamicDowncast<CyclicModuleRecord>(worklist.takeLast());
+        if (!suspended || suspended->status() != CyclicModuleRecord::Status::EvaluatingAsync || !visited.add(suspended).isNewEntry)
+            continue;
+        if (suspended->isForAsynchronousLoads() && !suspended->pendingAsyncDependencies().value_or(0)) {
+            m_hasPassedWaitForHost = true;
+            if (!m_moduleThatAwaitsHost)
+                m_moduleThatAwaitsHost = suspended;
+            return suspended == recordOf(module) ? WaitForHost::OfModule : WaitForHost::OfImport;
+        }
+        for (auto& loaded : suspended->loadedModules().values())
+            worklist.append(loaded.m_module.get());
+    }
+    return WaitForHost::None;
+}
+
+bool EvaluationAheadOfLink::noteWaitForHostOf(Module module)
+{
+    WaitForHost wait = waitForHostOf(module);
+    m_hasLeftImportForLater |= wait != WaitForHost::None;
+    m_hasLeftModuleForLater |= wait == WaitForHost::OfImport;
+    return wait != WaitForHost::None;
 }
 
 void EvaluationAheadOfLink::holdUpUntilEndOf(unsigned index)
@@ -160,8 +203,8 @@ void EvaluationAheadOfLink::holdUpUntilEndOf(unsigned index)
 
 bool EvaluationAheadOfLink::stopsAtDeferredModule()
 {
-    // A load that has failed does not wait for what was left for later.
-    m_didStopAtDeferredModule = m_hasLeftModuleForLater && (runsAheadOfLoad() || !m_hasFailureAhead);
+    // A graph that cannot be loaded does not wait for what was left for later.
+    m_didStopAtDeferredModule = m_hasLeftModuleForLater && (m_leavesModulesForLater == LeavesModulesForLater::Yes || !m_hasFailureToLoadAhead);
     return m_didStopAtDeferredModule;
 }
 
@@ -181,12 +224,18 @@ auto EvaluationAheadOfLink::evaluateModulesAhead(KeepsAnswers keepsAnswers) -> R
         size_t index = m_numberOfModulesEvaluated++;
         if (!isToBeEvaluated(m_modulesAhead.at(index)))
             continue;
-        JSPromise* promise = evaluate(m_modulesAhead.at(index));
+        JSPromise* promise = evaluate(m_modulesAhead.at(index), m_indicesOfImporters[index]);
         RETURN_IF_EXCEPTION(scope, Result::Threw);
         if (promise && promise->status() == JSPromise::Status::Rejected) [[unlikely]]
             RELEASE_AND_RETURN(scope, failImporter(m_indicesOfImporters[index], promise->result()));
         if (lastChange != vm.importOrderState().lastChange && keepsAnswers == KeepsAnswers::No) [[unlikely]]
             return Result::ChangedAnswers;
+        if (!noteWaitForHostOf(m_modulesAhead.at(index))) [[likely]]
+            continue;
+        for (size_t behind = m_numberOfModulesEvaluated; behind < end; ++behind)
+            m_hasLeftModuleForLater |= isToBeEvaluated(m_modulesAhead.at(behind));
+        if (stopsAtDeferredModule())
+            return Result::Stopped;
     }
     return Result::IsDone;
 }
@@ -225,14 +274,14 @@ void EvaluationAheadOfLink::link(Module module)
 }
 
 // Returns null if it has run to its end.
-JSPromise* EvaluationAheadOfLink::evaluate(Module module)
+JSPromise* EvaluationAheadOfLink::evaluate(Module module, unsigned indexOfImporter)
 {
     VM& vm = m_globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     VM::ImportOrderState& state = vm.importOrderState();
 
     for (const Importer& importer : m_path) {
-        if (importer.wasLinkedMeanwhile && importer.module.isCell() && recordOf(importer.module)->status() == CyclicModuleRecord::Status::Linked) [[unlikely]]
+        if (importer.wasLinkedMeanwhile && importer.index <= indexOfImporter && importer.module.isCell() && recordOf(importer.module)->status() == CyclicModuleRecord::Status::Linked) [[unlikely]]
             recordOf(importer.module)->setStatus(CyclicModuleRecord::Status::Evaluating);
     }
     JSPromise* promise;
@@ -241,6 +290,7 @@ JSPromise* EvaluationAheadOfLink::evaluate(Module module)
         m_outer = state.innermostEvaluationAheadOfLink;
         SetForScope innermost(state.innermostEvaluationAheadOfLink, this);
         SetForScope moduleBeingEvaluated(m_moduleBeingEvaluated, module);
+        m_indexOfImporterOfModuleBeingEvaluated = indexOfImporter;
         ++state.clock;
 #if ENABLE(AOT)
         if (!module.isCell())
@@ -250,7 +300,7 @@ JSPromise* EvaluationAheadOfLink::evaluate(Module module)
             promise = recordOf(module)->AbstractModuleRecord::evaluate(m_globalObject, m_evaluation->referrerAsyncOrder, m_evaluation->dynamicImportPromise);
         ++state.clock;
     }
-    takeBackImportersLinkedMeanwhile();
+    takeBackImportersLinkedMeanwhile(std::exchange(m_indexOfImporterOfModuleBeingEvaluated, importerYetToBeTold));
     RETURN_IF_EXCEPTION(scope, nullptr);
     if (promise) {
         promise->markAsHandled();
@@ -260,7 +310,7 @@ JSPromise* EvaluationAheadOfLink::evaluate(Module module)
 }
 
 // See AbstractModuleRecord::innerModuleLinking().
-void EvaluationAheadOfLink::takeBackImportersLinkedMeanwhile()
+void EvaluationAheadOfLink::takeBackImportersLinkedMeanwhile(unsigned indexOfImporter)
 {
     for (Importer& importer : m_path) {
         if (waitsForEvaluationOfImport(m_globalObject, importer.module)) [[unlikely]]
@@ -271,10 +321,10 @@ void EvaluationAheadOfLink::takeBackImportersLinkedMeanwhile()
             continue;
         }
 #endif
-        if (CyclicModuleRecord* record = recordOf(importer.module); record->status() == CyclicModuleRecord::Status::Evaluating) [[unlikely]] {
+        CyclicModuleRecord* record = recordOf(importer.module);
+        if (importer.index <= indexOfImporter && record->status() == CyclicModuleRecord::Status::Evaluating) [[unlikely]]
             record->setStatus(CyclicModuleRecord::Status::Linked);
-            importer.wasLinkedMeanwhile = true;
-        }
+        importer.wasLinkedMeanwhile = record->status() >= CyclicModuleRecord::Status::Linked;
     }
 }
 
@@ -312,7 +362,10 @@ bool EvaluationAheadOfLink::waitsForEvaluationOfImport(JSGlobalObject* globalObj
             AOT::catchUpWithListsOfImports(globalObject);
         }
 #endif
-        if (evaluation->isOnPath(module))
+        bool cameThroughModule = evaluation->m_path.containsIf([&](const Importer& importer) {
+            return importer.module == module && importer.index <= evaluation->m_indexOfImporterOfModuleBeingEvaluated;
+        });
+        if (cameThroughModule)
             return true;
     }
     return false;

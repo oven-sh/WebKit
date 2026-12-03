@@ -42,7 +42,6 @@ enum class LogicalHeightType : uint8_t;
 
 namespace Layout {
 
-class BlockFormattingState;
 class BoxGeometry;
 class InlineContentCache;
 class InlineLayoutState;
@@ -69,9 +68,6 @@ public:
 
     InlineContentCache& inlineContentCache(const ElementBox& formattingContextRoot);
 
-    BlockFormattingState& ensureBlockFormattingState(const ElementBox& formattingContextRoot) LIFETIME_BOUND;
-    void destroyBlockFormattingState(const ElementBox& formattingContextRoot);
-
     BoxGeometry& ensureGeometryForBox(const Box&) LIFETIME_BOUND;
     const BoxGeometry& geometryForBox(const Box&) const LIFETIME_BOUND;
 
@@ -81,7 +77,7 @@ public:
     bool inQuirksMode() const { return m_quirksMode == QuirksMode::Yes; }
     bool inLimitedQuirksMode() const { return m_quirksMode == QuirksMode::Limited; }
     bool inStandardsMode() const { return m_quirksMode == QuirksMode::No; }
-    const SecurityOrigin& securityOrigin() const { return m_securityOrigin.get(); }
+    const SecurityOrigin& securityOrigin() const LIFETIME_BOUND { return m_securityOrigin.get(); }
     bool isTextShapingAcrossInlineBoxesEnabled() const { return m_isTextShapingAcrossInlineBoxesEnabled; }
     bool isAlignmentBaselineOnInlineBoxesEnabled() const { return m_isAlignmentBaselineOnInlineBoxesEnabled; }
 
@@ -100,7 +96,6 @@ private:
 
     const Type m_type;
 
-    HashMap<CheckedRef<const ElementBox>, std::unique_ptr<BlockFormattingState>> m_blockFormattingStates;
     HashMap<const Box*, std::unique_ptr<BoxGeometry>> m_layoutBoxToBoxGeometry;
     QuirksMode m_quirksMode { QuirksMode::No };
     bool m_isTextShapingAcrossInlineBoxesEnabled { false };

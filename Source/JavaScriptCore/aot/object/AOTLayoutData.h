@@ -304,6 +304,7 @@ struct LayoutData {
     static constexpr uint32_t noBase = UINT32_MAX;
 
     static constexpr unsigned impossibleMutationBits = 11;
+    static constexpr uint32_t predictedOnceAndNeverNamedByNumber = 3;
 
     uint32_t kindBits : 4;
     uint32_t isDerived : 1;
@@ -335,7 +336,9 @@ struct LayoutData {
     uint32_t firstWord() const { return std::bit_cast<std::array<uint32_t, sizeof(LayoutData) / sizeof(uint32_t)>>(*this)[0]; }
     LayoutKind kind() const { return static_cast<LayoutKind>(kindBits); }
     bool isClass() const { return kind() == LayoutKind::Instance; }
-    EvaluationState evaluation() const { return static_cast<EvaluationState>(evaluationBits); }
+    EvaluationState evaluation() const { return isPredictedOnceAndNeverNamedByNumber() ? EvaluationState::PredictedOnce : static_cast<EvaluationState>(evaluationBits); }
+    bool isPredictedOnce() const { return evaluationBits & 1; }
+    bool isPredictedOnceAndNeverNamedByNumber() const { return evaluationBits == predictedOnceAndNeverNamedByNumber; }
     OptionSet<ObjectMutation> impossibleMutations() const { return OptionSet<ObjectMutation>::fromRaw(impossibleMutationsRaw); }
 
     const SlotData& slotOfExtraProperties() const
@@ -431,7 +434,8 @@ struct LayoutData {
     }
 };
 static_assert(sizeof(LayoutData) == 32 && offsetof(LayoutData, index) == 4 && isImageRecord<LayoutData>);
-static_assert(numberOfEnumerators<LayoutKind> <= 1u << 5 && numberOfEnumerators<EvaluationState> <= 1u << 2);
+static_assert(numberOfEnumerators<LayoutKind> <= 1u << 5 && numberOfEnumerators<EvaluationState> <= LayoutData::predictedOnceAndNeverNamedByNumber);
+static_assert(static_cast<uint32_t>(EvaluationState::PredictedOnce) == 1 && !(static_cast<uint32_t>(EvaluationState::ProvenOnce) & 1) && !(static_cast<uint32_t>(EvaluationState::SeenTwice) & 1) && LayoutData::predictedOnceAndNeverNamedByNumber & 1);
 static_assert(numberOfEnumerators<ObjectMutation> <= LayoutData::impossibleMutationBits);
 static_assert(numberOfEnumerators<LayoutKind> <= 1u << 4);
 static_assert(maxFieldsInOrder <= UINT16_MAX);

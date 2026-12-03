@@ -158,6 +158,15 @@ BuiltinID MembersUnderKey::findOwnMember(BuiltinID holder) const
 
 bool MembersUnderKey::isClosedKey(BuiltinID holder, NamesOpenedForTestRun opened) const
 {
+    bool isYetToBeTaken = false;
+    bool isClosed = isClosedKeyOnceTakenForAbsent(holder, opened, isYetToBeTaken);
+    if (isYetToBeTaken)
+        m_program.noteTakenForAbsent(m_key);
+    return isClosed;
+}
+
+bool MembersUnderKey::isClosedKeyOnceTakenForAbsent(BuiltinID holder, NamesOpenedForTestRun opened, bool& isYetToBeTaken) const
+{
     if (opened == NamesOpenedForTestRun::MayLieOnHolder && m_textOpenedSomewhere && m_program.isOpened(holder, m_textOpenedSomewhere)) [[unlikely]]
         return false;
     if (m_table.at(holder).flags.contains(BuiltinFlag::IsLockedObject))
@@ -166,8 +175,7 @@ bool MembersUnderKey::isClosedKey(BuiltinID holder, NamesOpenedForTestRun opened
         return m_table.closesIndexKeys(holder);
     bool isClosedToOtherNames = m_table.at(holder).flags.contains(BuiltinFlag::IsClosedToOtherNames) && m_kind == PropertyKeyKind::Text;
     bool isClosed = m_name ? m_table.isClosedKey(holder, m_name) : isClosedToOtherNames;
-    if (isClosed && isClosedToOtherNames && !m_program.admitsReplacedBuiltins)
-        m_program.noteTakenForAbsent(m_key);
+    isYetToBeTaken = isClosed && isClosedToOtherNames && !m_program.admitsReplacedBuiltins;
     return isClosed;
 }
 

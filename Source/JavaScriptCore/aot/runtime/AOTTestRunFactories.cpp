@@ -10,6 +10,7 @@
 
 #include "AOTHeapCacheRegistry.h"
 #include "AOTInstance.h"
+#include "AOTModuleNamespace.h"
 #include "AOTState.h"
 #include "AOTVMState.h"
 #include "JSCInlines.h"
@@ -197,6 +198,13 @@ std::optional<ModuleID> Modules::findUnlinkableModule(ModuleID root) const
     return failure == m_linkFailures.end() ? std::nullopt : std::optional(failure->value);
 }
 
+bool Modules::holdsFailureToLink(ModuleID root) const
+{
+    ModuleRecord* record = m_linkFailures.contains(root) && !isMocked(root) ? recordIfExists(root) : nullptr;
+    ModuleRegistryEntry* entry = record ? loader()->entryOf(record) : nullptr;
+    return entry && entry->status() >= ModuleRegistryEntry::Status::InstantiationFailed;
+}
+
 bool Modules::wasLinkedAheadOfFailure(ModuleID root, ModuleID module) const
 {
     std::optional<ModuleID> referrer = findUnlinkableModule(root);
@@ -315,12 +323,14 @@ bool Modules::isLinkedForPendingImporter(ModuleID module, std::optional<ModuleID
 bool Modules::hasImporterLinkedBeforeFailure(ModuleID module)
 {
     tryLinkFailedLoads();
-    if (!activeMock(module) && !m_linkedInstances.get(module.index()))
+    ModuleID withExports = moduleWithExportsOf(module);
+    bool isFileThatHasRun = (withExports != module || isDataFile(module)) && status(module) == ModuleStatus::Evaluated && !isEvicted(module) && !isMocked(module);
+    if (!activeMock(module) && !m_linkedInstances.get(module.index()) && !isFileThatHasRun)
         return false;
     listImportersAndRequirers();
     bool isPackage = isOfPackage(module);
     bool onlyByFailedLoads = isGraphRunning();
-    return std::ranges::any_of(m_importersByStatement[module.index()], [&](uint32_t importer) {
+    return std::ranges::any_of(m_importersByStatement[(isFileThatHasRun ? withExports : module).index()], [&](uint32_t importer) {
         if (isPackage && isOfPackage(ModuleID(importer)))
             return false;
         if (onlyByFailedLoads && !m_linkedByFailedLoads.get(importer))
@@ -384,17 +394,56 @@ void Modules::forgetLoadsRefusedByCheckOfNames(ModuleID mocked)
     if (!wasRegisteredByFailedLoad(mocked))
         return;
     for (ModuleID root : m_linkFailures.keys()) {
-        if (status(root) > ModuleStatus::Linked || isMocked(root))
-            continue;
-        startLoadingModulesIndividually();
-        loader()->removeEntry(moduleKey(root));
-        takeOutRecord(root);
-        setStoredStatus(root, StoredModuleStatus::Unlinked);
-        m_linkedInstances.clear(root.index());
-        didChangeLinkState();
-        forgetLoad(root);
+        if (status(root) <= ModuleStatus::Linked && !isMocked(root))
+            forgetFailureToLink(root);
     }
     forgetFailuresOfExportsThatBuildFoundAbsent();
+}
+
+void Modules::forgetFailureToLink(ModuleID root)
+{
+    startLoadingModulesIndividually();
+    loader()->removeEntry(moduleKey(root));
+    takeOutRecord(root);
+    setStoredStatus(root, StoredModuleStatus::Unlinked);
+    m_linkedInstances.clear(root.index());
+    didChangeLinkState();
+    forgetLoad(root);
+}
+
+void Modules::forgetFailureByAbsentExport(ModuleID refused)
+{
+    loader()->removeEntry(moduleKey(refused));
+    takeOutRecord(refused);
+    setStoredStatus(refused, StoredModuleStatus::Unlinked);
+    forgetThatModuleWasLoaded(refused);
+}
+
+void Modules::forgetFailuresToLinkAbove(ModuleID mocked)
+{
+    if (!hasLinkFailures() || wasRegisteredByFailedLoad(mocked)) [[likely]]
+        return;
+    listImportersAndRequirers();
+    BitVector isSeen(m_table.size());
+    Vector<ModuleID, 16> above { moduleWithExportsOf(mocked) };
+    for (size_t next = 0; next < above.size(); ++next) {
+        for (uint32_t index : m_importersByStatement[above[next].index()]) {
+            if (ModuleID importer(index); !isMocked(importer) && (hasNotBegun(importer) || failureByAbsentExport(importer)) && !isSeen.quickSet(index))
+                above.append(importer);
+        }
+    }
+    for (ModuleID importer : above.span().subspan(1)) {
+        if (!findUnlinkableModule(importer) || isRootOfPendingLoad(importer))
+            continue;
+        forgetImportFailedUnderMock(importer);
+        clearMockLoadError(importer);
+        if (m_linkFailures.remove(importer))
+            forgetFailureToLink(importer);
+        else {
+            startLoadingModulesIndividually();
+            forgetFailureByAbsentExport(importer);
+        }
+    }
 }
 
 void Modules::forgetFailuresOfExportsThatBuildFoundAbsent()
@@ -413,12 +462,8 @@ void Modules::forgetFailuresOfExportsThatBuildFoundAbsent()
             continue;
         ModuleRecord* record = m_records.get(refused);
         JSValue error = record ? record->evaluationError() : JSValue();
-        if (!error || !error.isCell() || !errorsOfAbsentExports.contains(error.asCell()))
-            continue;
-        loader()->removeEntry(moduleKey(refused));
-        takeOutRecord(refused);
-        setStoredStatus(refused, StoredModuleStatus::Unlinked);
-        forgetThatModuleWasLoaded(refused);
+        if (error && error.isCell() && errorsOfAbsentExports.contains(error.asCell()))
+            forgetFailureByAbsentExport(refused);
     }
     ensureStillAliveHere(kept);
 }
@@ -427,8 +472,183 @@ void Modules::evaluateDataFileThatLoadHolds(ModuleID module, bool keepsOriginalI
 {
     if (data(module).kind != ModuleKind::Data || data(module).isOfLibrary() || status(module) > ModuleStatus::Linked || isMocked(module) || m_modulesWithPendingMock.get(module.index()))
         return;
-    if (wasReachedByWalk(module) || isImportedByGraphUnderEvaluation(module, keepsOriginalIntact))
+    if (wasReachedByWalk(module) || isImportedByGraphUnderEvaluation(module, keepsOriginalIntact) || !importersInLoadsThatWaitForFactories(module).isEmpty() || wasFetchedByFailedLoad(module))
         evaluateSynchronously(module, SynchronousEvaluationReason::Require);
+}
+
+template<typename Function>
+BitVector Modules::staticImportClosure(std::span<const ModuleID> roots, MockTraversal atMock, const Function& didReadImport) const
+{
+    BitVector reached(m_table.size());
+    Vector<ModuleID, 32> work;
+    work.append(roots);
+    while (!work.isEmpty()) {
+        ModuleID module = work.takeLast();
+        if (reached.quickSet(module.index()) || (atMock == MockTraversal::Stop && isMocked(module)))
+            continue;
+        for (const ModuleRequestData& request : m_table.requests(module)) {
+            ModuleID target = moduleLoadedBy(request);
+            bool isFollowed = !isLinkedToReleasedInstance(module, target);
+            didReadImport(module, request, target, isFollowed);
+            if (isFollowed)
+                work.append(target);
+        }
+    }
+    return reached;
+}
+
+void Modules::listGraphOfWaitingLoads(std::span<const ModuleID> roots) const
+{
+    constexpr uint32_t none = GraphOfWaitingLoads::none;
+    m_graphOfWaitingLoads.emplace();
+    GraphOfWaitingLoads& graph = *m_graphOfWaitingLoads;
+    graph.roots.append(roots);
+    graph.numberOfModules = m_table.size();
+    graph.lastImportOf = Vector<uint32_t>(FillWith { }, m_table.size(), none);
+    graph.lastStatementThatImports = Vector<uint32_t>(FillWith { }, m_table.size(), none);
+    graph.modules = staticImportClosure(roots, MockTraversal::Stop, [&](ModuleID importer, const ModuleRequestData& request, ModuleID target, bool isFollowed) {
+        uint32_t index = graph.imports.size();
+        uint32_t nextOfSameTarget = isFollowed ? std::exchange(graph.lastImportOf[target.index()], index) : none;
+        uint32_t nextOfSameFile = !request.isHoisted && !request.isRequire && !request.isDeferred ? std::exchange(graph.lastStatementThatImports[fileOf(target).index()], index) : none;
+        graph.imports.append({ importer, target, nextOfSameTarget, nextOfSameFile, isFollowed });
+        graph.isOfCompiledCode &= !data(target).isUncompiledCode() && !data(request.targetModule()).isUncompiledCode();
+    });
+    graph.modulesWithImports.ensureSize(m_table.size());
+    for (size_t index : graph.modules) {
+        ModuleID module(index);
+        graph.isOfCompiledCode &= !data(module).isUncompiledCode();
+        if (!m_table.requests(module).empty())
+            graph.modulesWithImports.quickSet(index);
+        if (data(module).isESModuleOfProgram())
+            graph.modulesOfProgram.append(module);
+    }
+    graph.mocksWithImports = mocksAmong(graph.modulesWithImports);
+}
+
+BitVector Modules::mocksAmong(const BitVector& modules) const
+{
+    BitVector mocks = m_mocks ? m_mocks->modules : BitVector();
+    mocks.filter(modules);
+    return mocks;
+}
+
+// Whatever the walk asked has the same answer now, so it would come the same way.
+bool Modules::isGraphOfWaitingLoadsUpToDate(std::span<const ModuleID> roots) const
+{
+    if (!m_graphOfWaitingLoads)
+        return false;
+    const GraphOfWaitingLoads& graph = *m_graphOfWaitingLoads;
+    if (!graph.isOfCompiledCode || graph.numberOfModules != m_table.size() || !std::ranges::equal(graph.roots, roots) || graph.mocksWithImports != mocksAmong(graph.modulesWithImports))
+        return false;
+    return std::ranges::all_of(graph.imports, [&](const GraphOfWaitingLoads::Import& import) {
+        return isLinkedToReleasedInstance(import.importer, import.target) != import.isFollowed;
+    });
+}
+
+// What leads to a mock that a load waits for, and to a module that runs now, is found from below.
+const BitVector& Modules::modulesOfLoadsThatWait(size_t numberOfRootsCallingFactories, std::span<const ModuleID> awaitedMocks) const
+{
+    GraphOfWaitingLoads& graph = *m_graphOfWaitingLoads;
+    Vector<ModuleID, 4> awaited;
+    for (ModuleID mocked : awaitedMocks) {
+        if (graph.modules.quickGet(mocked.index()))
+            awaited.append(mocked);
+    }
+    // A module of a load that runs now is ahead of the module to be mocked: that load waits for no factory anymore.
+    Vector<ModuleID, 4> running;
+    for (ModuleID module : graph.modulesOfProgram) {
+        if (status(module) == ModuleStatus::Evaluating)
+            running.append(module);
+    }
+    if (graph.areLoadsKnown && graph.numberOfRootsCallingFactories == numberOfRootsCallingFactories && graph.awaited == awaited && graph.running == running)
+        return graph.loaded;
+    auto modulesLeadingTo = [&](const Vector<ModuleID, 4>& modules) {
+        Vector<ModuleID, 32> work;
+        work.appendVector(modules);
+        BitVector leading(m_table.size());
+        while (!work.isEmpty()) {
+            ModuleID module = work.takeLast();
+            if (leading.quickSet(module.index()))
+                continue;
+            for (uint32_t index = graph.lastImportOf[module.index()]; index != GraphOfWaitingLoads::none; index = graph.imports[index].nextOfSameTarget)
+                work.append(graph.imports[index].importer);
+        }
+        return leading;
+    };
+    BitVector waiting = modulesLeadingTo(awaited);
+    BitVector overtaken = modulesLeadingTo(running);
+    Vector<ModuleID, 8> waitingRoots;
+    for (size_t i = 0; i < graph.roots.size(); ++i) {
+        ModuleID root = graph.roots[i];
+        if ((i < numberOfRootsCallingFactories || waiting.quickGet(root.index())) && !overtaken.quickGet(root.index()))
+            waitingRoots.append(root);
+    }
+    graph.loaded = waitingRoots.size() == graph.roots.size() ? graph.modules : staticImportClosure(waitingRoots.span(), MockTraversal::Stop, [](ModuleID, const ModuleRequestData&, ModuleID, bool) { });
+    graph.numberOfRootsCallingFactories = numberOfRootsCallingFactories;
+    graph.awaited = WTF::move(awaited);
+    graph.running = WTF::move(running);
+    graph.areLoadsKnown = true;
+    return graph.loaded;
+}
+
+// The loader of `bun test` has fetched the whole graph of a load when it calls the factories below it, and has run its CommonJS files.
+Vector<String, 2> Modules::importersInLoadsThatWaitForFactories(ModuleID mocked) const
+{
+    ModuleID file = fileOf(mocked);
+    bool hasYetToRun = data(file).isESModuleOfProgram() && status(file) <= ModuleStatus::Linked;
+    Vector<ModuleID, 8> roots;
+    auto addRoot = [&](ModuleID root) {
+        if (!isBehindFileThatLoadRuns(root, file))
+            roots.append(root);
+    };
+    for (ModuleID root : m_rootsWhoseFactoriesAreCalled)
+        addRoot(root);
+    size_t numberOfRootsCallingFactories = roots.size();
+    // The mock whose factory a load waited for may have ended, or a later one stands: `bun test` loads anew what it fetched.
+    Vector<ModuleID, 8> awaitedMocks;
+    if (hasYetToRun && m_mocks && (!m_factoryBlockedImportRoots.isEmpty() || !m_factoryBlockedFetches.isEmpty())) {
+        for (size_t index : m_mocks->modules) {
+            if (!activeMock(ModuleID(index)) && pendingFactoryCallID(ModuleID(index)))
+                awaitedMocks.append(ModuleID(index));
+        }
+    }
+    if (!hasYetToRun || !awaitedMocks.isEmpty()) {
+        for (ModuleID root : m_factoryBlockedImportRoots)
+            addRoot(root);
+        for (auto& [root, factory] : m_factoryBlockedFetches) {
+            if (factory->status() == JSPromise::Status::Pending)
+                addRoot(root);
+        }
+    }
+    if (roots.isEmpty()) {
+        m_graphOfWaitingLoads = std::nullopt;
+        return { };
+    }
+    if (!isGraphOfWaitingLoadsUpToDate(roots.span()))
+        listGraphOfWaitingLoads(roots.span());
+    const GraphOfWaitingLoads& graph = *m_graphOfWaitingLoads;
+    Vector<ModuleID, 4> importers;
+    for (uint32_t index = graph.lastStatementThatImports[file.index()]; index != GraphOfWaitingLoads::none; index = graph.imports[index].nextOfSameFile) {
+        ModuleID importer = graph.imports[index].importer;
+        if (importers.isEmpty() || importers.last() != importer)
+            importers.append(importer);
+    }
+    importers.removeAllMatching([&](ModuleID importer) {
+        return !data(importer).isESModuleOfProgram() || data(importer).isFacade() || isMocked(importer) || status(importer) > ModuleStatus::Linked || !m_table.hasFilePath(importer);
+    });
+    if (importers.isEmpty())
+        return { };
+    if (hasYetToRun) {
+        const BitVector& loaded = modulesOfLoadsThatWait(numberOfRootsCallingFactories, awaitedMocks.span());
+        importers.removeAllMatching([&](ModuleID importer) {
+            return !loaded.quickGet(importer.index());
+        });
+    }
+    std::ranges::sort(importers, { }, [](ModuleID importer) { return importer.index(); });
+    Vector<String, 2> paths;
+    for (ModuleID importer : importers)
+        paths.append(m_table.fullPath(importer));
+    return paths;
 }
 
 bool Modules::evaluateLinkedModuleBeforeMock(ModuleID module, bool keepsOriginalIntact)
@@ -543,7 +763,7 @@ JSPromise* Modules::pendingEvaluationInGraph(ModuleID file)
 bool Modules::tryEvaluateESModuleBeforeMock(ModuleID module)
 {
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
-    if (!data(module).isESModuleOfProgram() || data(module).isFacade() || hasStartedLoading(module) || isEvicted(module))
+    if (!data(module).isESModuleOfProgram() || data(module).isFacade() || (hasStartedLoading(module) && !hasOnlyBeenLinked(module)) || isEvicted(module))
         return false;
     VisitedModuleRecords seen;
     bool isReady = readyForSyncExecution(module, seen);
@@ -568,7 +788,7 @@ bool Modules::tryEvaluateESModuleBeforeMock(ModuleID module)
 bool Modules::tryStartAsyncOriginal(ModuleID module)
 {
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
-    if (!hasInstances(module) || hasStartedLoading(module) || isEvicted(module))
+    if (!hasInstances(module) || (hasStartedLoading(module) && !hasOnlyBeenLinked(module)) || isEvicted(module))
         return false;
     forgetMockThatWaits(module);
     RETURN_IF_EXCEPTION(scope, false);
@@ -783,9 +1003,10 @@ void Modules::forgetCallOfMock(ModuleID fileOrModule)
     m_pendingMockCalls.remove(fileOrModule);
 }
 
-void Modules::deferMock(ModuleID module, FactoryFailurePolicy failurePolicy, bool isFromPreload)
+void Modules::deferMock(ModuleID module, FactoryFailurePolicy failurePolicy, bool isFromPreload, CallsThatHaveFile calls)
 {
     m_unseenMocks.clear(fileOf(module).index());
+    bool isUnseen = calls == CallsThatHaveFile::KeepIt && isInHandsOfImportCall(module);
     finishLoadsAwaitingLoader(module);
     keepMockForPendingImports(module, MockChange::Replaced);
     noteDeedOnMockUnderCallsOfImport(module, DeedOnMock::LaysAnother);
@@ -799,8 +1020,10 @@ void Modules::deferMock(ModuleID module, FactoryFailurePolicy failurePolicy, boo
     for (LoadThatKeepsImports& load : m_loadsThatKeepImports)
         load.mocksLaidMeanwhile.set(module.index());
     m_modulesWhoseFactoryWasCalled.clear(module.index());
+    forgetImportAheadOfFactory(module);
     m_mocksBegunAheadOfFiles.clear(module.index());
     m_mocksThatOweErrorToLoad.clear(module.index());
+    m_retriedMocksThatFailed.clear(module.index());
     m_missingMockFailures.removeAllMatching([&](const auto& load) { return fileOf(load.first) == fileOf(module); });
     m_failuresOfFactories.removeAllMatching([&](const FailureOfFactory& failure) { return failure.mocked == module; });
     m_mocksRetriedAfterFailure.set(module.index(), failurePolicy == FactoryFailurePolicy::RetryFactory);
@@ -817,6 +1040,44 @@ void Modules::deferMock(ModuleID module, FactoryFailurePolicy failurePolicy, boo
         noteCallOfMock(module, noted != m_pendingMockCalls.end() && noted->value.keepsActiveMock);
         m_pendingMockCalls.find(module)->value.isInPreload |= isFromPreload;
     }
+    noteImportersOfMockedForm(module);
+    if (isUnseen) [[unlikely]]
+        forgetMockRegisteredAfter(module, 0);
+}
+
+void Modules::noteImportersOfMockedForm(ModuleID form)
+{
+    if (!m_table.mayHaveAttributeVariants() || data(form).kind != ModuleKind::Data) [[likely]]
+        return;
+    std::optional<Vector<uint32_t>>& forms = m_instance.vm->aotState().modulesWithQuery;
+    if (!forms)
+        forms = m_table.modulesWithQuery();
+    if (!forms->contains(form.index()))
+        return;
+    listImportersAndRequirers();
+    for (ModuleID each : { form, moduleWithExportsOf(form) }) {
+        for (uint32_t index : m_importersByStatement[each.index()]) {
+            ModuleID importer(index);
+            if (status(importer) > ModuleStatus::Linked && !m_loadedInPreload.get(index) && !activeMock(importer))
+                m_momentsOfImportersOfMockedForms.set(importer, m_momentsOfLoads.isEmpty() ? 0 : m_momentsOfLoads[index]);
+        }
+    }
+}
+
+void Modules::tellOfKeptImportersOfMockedForms(ModuleID root)
+{
+    BitVector reached = staticImportClosure(root, MockTraversal::Stop);
+    reached.set(root.index());
+    m_momentsOfImportersOfMockedForms.removeIf([&](const auto& noted) {
+        ModuleID importer = noted.key;
+        bool wasLoadedAnew = !m_momentsOfLoads.isEmpty() && m_momentsOfLoads[importer.index()] != noted.value;
+        if (wasLoadedAnew)
+            return true;
+        if (!reached.get(importer.index()))
+            return false;
+        tellThatFileDidNotRunAgain(importer);
+        return true;
+    });
 }
 
 void Modules::keepActiveMockUntilPatch(ModuleID fileOrModule, ActiveMockUse use)
@@ -913,6 +1174,32 @@ void Modules::recordFactoryFailure(ModuleID mocked, JSValue error)
         m_failuresOfFactories.append(FailureOfFactory { mocked, Strong<Unknown>(*m_instance.vm, error), momentOfNow().moment, { } });
 }
 
+void Modules::didFailImportOriginalFactory(ModuleID mocked, JSValue error)
+{
+    auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
+    recordFactoryFailure(mocked, error);
+    m_retriedMocksThatFailed.set(mocked.index());
+    Vector<ModuleID, 2> rootsThatFail;
+    for (const ImportersEnteredAboveMock& above : m_importersEnteredAboveMocks) {
+        if (above.mocked == mocked && fileOf(above.root) != fileOf(mocked))
+            rootsThatFail.appendIfNotContains(above.root);
+    }
+    leaveImportersAbove(mocked);
+    retainFactoryLoadedImporters(mocked, FactoryOutcome::Settled);
+    forgetModulesHeldAbove(mocked);
+    for (ModuleID root : rootsThatFail) {
+        callFactoriesOfLoadThatFailed(root);
+        RETURN_IF_EXCEPTION(scope, void());
+    }
+}
+
+void Modules::forgetModulesHeldAbove(ModuleID mocked)
+{
+    m_modulesHeldAheadOfLink.removeAllMatching([&](const ModuleHeldAheadOfLink& held) {
+        return staticImportClosure(held.module, MockTraversal::Stop).get(moduleWithExportsOf(mocked).index());
+    });
+}
+
 JSValue Modules::errorOfFactoryThatFailedWhileCallWaited(ModuleID root, uint32_t momentCallBeganToWait) const
 {
     for (const FailureOfFactory& failure : m_failuresOfFactories) {
@@ -937,6 +1224,11 @@ void Modules::didSettleImportBehindFactories(ModuleID root)
     m_factoryBlockedImports.removeAllMatching([](const auto& call) { return call.promise->status() != JSPromise::Status::Pending; });
     if (m_factoryBlockedImportRoots.isEmpty() && !isSomeCallHeldForItsText())
         m_failuresOfFactories.clear();
+    if (!m_modulesMockedInsideLoads.isEmpty()) [[unlikely]] {
+        evictFailuresOfSettledLoad(root);
+        if (m_factoryBlockedImportRoots.isEmpty() && !m_isImportCallingFactory)
+            m_modulesMockedInsideLoads.clearAll();
+    }
     if (!m_rootsOfImportsThatHaveGoneOn.removeFirst(root) || m_modulesWithLingeringMock.isEmpty() || m_loadsInFlight.numberBeingLoaded())
         return;
     BitVector taken = modulesInLoadGraph(root);
@@ -956,6 +1248,20 @@ void Modules::didSettleImportBehindFactories(ModuleID root)
     }
 }
 
+bool Modules::leadsToModuleMockedInsideLoad(ModuleID root) const
+{
+    BitVector mocked = staticImportClosure(root, MockTraversal::Continue);
+    mocked.filter(m_modulesMockedInsideLoads);
+    return !mocked.isEmpty();
+}
+
+void Modules::evictFailuresOfSettledLoad(ModuleID root)
+{
+    if (!mockLoadError(root) || !leadsToModuleMockedInsideLoad(root))
+        return;
+    clearMockLoadErrors();
+}
+
 bool Modules::isResolvedForInFlightLoads(ModuleID mocked) const
 {
     return !m_factoryBlockedImportRoots.containsIf([&](ModuleID root) {
@@ -968,6 +1274,7 @@ bool Modules::isResolvedForInFlightLoads(ModuleID mocked) const
 void Modules::forgetMockThatWaits(ModuleID module)
 {
     clearPendingMockState(module);
+    forgetImportAheadOfFactory(module);
     auto wasAskedForByLoadThatFailed = [&] {
         for (size_t kept : m_modulesWithMockLoadError) {
             for (const ModuleRequestData& request : m_table.imports(ModuleID(kept))) {
@@ -999,6 +1306,7 @@ bool Modules::runPendingMockSlow(ModuleID module)
     m_originalsRunInTheirTurn.clear(module.index());
     m_mocksBegunAheadOfFiles.clear(module.index());
     m_mocksThatOweErrorToLoad.clear(module.index());
+    m_retriedMocksThatFailed.clear(module.index());
     m_modulesWhoseFactoryWasCalled.set(module.index());
     m_failuresOfFactories.removeAllMatching([&](const FailureOfFactory& failure) { return failure.mocked == module; });
     bool ranAlready = m_modulesWithRunningFactory.set(module.index());
@@ -1008,6 +1316,8 @@ bool Modules::runPendingMockSlow(ModuleID module)
     bool factoryHasNotSettled = host().runMock(m_instance.globalObject, module);
     if (!ranAlready)
         m_modulesWithRunningFactory.clear(module.index());
+    if (!scope.exception() && !(m_instance.vm->aotState().requireRunsMocks && isCurrentRequireTarget(module)))
+        forgetImportAheadOfFactory(module);
     if (Exception* exception = scope.exception()) [[unlikely]] {
         retainFactoryLoadedImporters(module, FactoryOutcome::Threw);
         m_modulesWithPendingMock.set(module.index());
@@ -1023,6 +1333,7 @@ bool Modules::runPendingMockSlow(ModuleID module)
         }
         if ((!rootsThatWait.isEmpty() || hasInFlightMockImport(module)) && !isCurrentRequireTarget(module) && !m_instance.vm->isTerminationException(exception))
             m_failuresOfFactories.append(FailureOfFactory { module, Strong<Unknown>(*m_instance.vm, exception->value()), momentOfNow().moment, WTF::move(rootsThatWait) });
+        m_retriedMocksThatFailed.set(module.index(), m_mocksRetriedAfterFailure.get(module.index()));
         if (m_importsMadeByOwnFactory.contains(module) && !m_instance.vm->isTerminationException(exception)) {
             m_modulesWithCachedMockError.set(module.index());
             ensureLoaded(module).cachedMockError.set(*this, exception->value());
@@ -1143,7 +1454,13 @@ void Modules::settleFailedImportsUnder(ModuleID mocked, FailedImports failedImpo
         ModuleID root(index);
         BitVector keptBefore = m_modulesWithMockLoadError;
         JSValue error = ensureLoaded(root).errorOfImportThatFailedUnderMock.get();
-        keepErrorOfLoad(root, error, [&](ModuleID each) { return fileOf(each) == file; });
+        if (!holdsFailureToLink(root))
+            keepErrorOfLoad(root, error, [&](ModuleID each) { return fileOf(each) == file; });
+        else if (ModuleID unlinkable = m_linkFailures.get(root); importsStatically(unlinkable, file)) {
+            keepErrorOfLoad(root, error, [&](ModuleID each) { return each == unlinkable; });
+            if (!m_modulesWithMockLoadError.set(unlinkable.index()))
+                ensureLoaded(unlinkable).cachedLoadError.set(*this, error);
+        }
         BitVector kept = m_modulesWithMockLoadError;
         kept.exclude(keptBefore);
         if (kept.isEmpty())
@@ -1232,6 +1549,8 @@ void Modules::forgetFailedLoadsAt(ModuleID mocked)
 
 void Modules::clearLoadErrorsForMock(ModuleID mocked)
 {
+    if ((m_isImportCallingFactory || !m_factoryBlockedImportRoots.isEmpty()) && status(mocked) <= ModuleStatus::Linked && !activeMock(mocked)) [[unlikely]]
+        m_modulesMockedInsideLoads.set(mocked.index());
     forgetFailedLoadsAt(mocked);
     if (m_modulesWithCachedMockError.get(mocked.index())) [[unlikely]]
         clearMockLoadErrors();
@@ -1571,18 +1890,7 @@ bool Modules::hasMocksToReinstall() const
 
 BitVector Modules::staticImportClosure(ModuleID root, MockTraversal atMock) const
 {
-    BitVector reached(m_table.size());
-    Vector<ModuleID, 32> work { root };
-    while (!work.isEmpty()) {
-        ModuleID module = work.takeLast();
-        if (reached.quickSet(module.index()) || (atMock == MockTraversal::Stop && isMocked(module)))
-            continue;
-        for (const ModuleRequestData& request : m_table.requests(module)) {
-            if (ModuleID target = moduleLoadedBy(request); !isLinkedToReleasedInstance(module, target))
-                work.append(target);
-        }
-    }
-    return reached;
+    return staticImportClosure(singleElementSpan(root), atMock, [](ModuleID, const ModuleRequestData&, ModuleID, bool) { });
 }
 
 bool Modules::importsStatically(ModuleID importer, ModuleID imported) const
@@ -1632,7 +1940,7 @@ bool Modules::isOriginalDelegatedToHost(ModuleID mocked, const BitVector& held, 
             if (held.quickGet(number))
                 return true;
             if (hasPendingMock(fileOf(imported)) || m_modulesWithPendingMock.get(imported.index())) {
-                if (!needsOriginalBeforeFactory(imported) || !host().hasSynchronousFactory || !host().hasSynchronousFactory(m_instance.globalObject, m_table.fullPath(fileOf(imported)), data(imported).isSynchronous() && !importsStatically(imported, mocked)))
+                if (!needsOriginalBeforeFactory(fileOf(imported)) || !host().hasSynchronousFactory || !host().hasSynchronousFactory(m_instance.globalObject, m_table.fullPath(fileOf(imported)), data(imported).isSynchronous() && !importsStatically(imported, mocked)))
                     return true;
                 continue;
             }
@@ -1659,7 +1967,37 @@ JSObject* Modules::actualKeyNamespace(ModuleID mocked, AcceptsCopyForFactory acc
         record = recordOf(Identifier::fromString(*m_instance.vm, makeString(record->moduleKey().string(), "&actual"_s)));
     if (!record || record->status() != CyclicModuleRecord::Status::Evaluated || record->evaluationError())
         return nullptr;
-    return record->getModuleNamespace(m_instance.globalObject);
+    return record->moduleNamespaceObject(m_instance.globalObject);
+}
+
+JSValue Modules::requireOriginalInRegistry(ModuleID file)
+{
+    VM& vm = *m_instance.vm;
+    JSGlobalObject* realm = m_instance.globalObject;
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    JSObject* original = actualKeyNamespace(file);
+    RETURN_IF_EXCEPTION(scope, { });
+    auto* compiled = original ? dynamicDowncast<ModuleNamespace>(original) : nullptr;
+    if (!compiled)
+        return original ? JSValue(original) : JSValue();
+    if (data(file).isESModuleOfProgram()) {
+        JSValue answer = whatRequireMakesOfNamespace(compiled);
+        RETURN_IF_EXCEPTION(scope, { });
+        if (!compiled->hasExport(vm.propertyNames->__esModule.impl()))
+            compiled->setESModuleMarker(true);
+        return answer;
+    }
+    if (data(file).kind == ModuleKind::CommonJs) {
+        JSValue exports = exportsBeforeMock(file);
+        RETURN_IF_EXCEPTION(scope, { });
+        if (exports)
+            return exports;
+        JSValue esModule = compiled->get(realm, vm.propertyNames->__esModule);
+        RETURN_IF_EXCEPTION(scope, { });
+        if (esModule.toBoolean(realm))
+            return compiled;
+    }
+    RELEASE_AND_RETURN(scope, compiled->get(realm, vm.propertyNames->defaultKeyword));
 }
 
 bool Modules::hasLoaderSettledOriginalOf(ModuleID mocked)
@@ -1739,6 +2077,8 @@ bool Modules::hasUnstartedActualKeyLoad()
 bool Modules::displacesRequiredMock(ModuleID mocked)
 {
     ModuleID file = fileOf(mocked);
+    if (isOriginalOwedToLoad(file))
+        return true;
     if (!activeMock(file) || !hasInstances(file) || wasOriginalEvaluatedUnderMock(file))
         return false;
     auto settlesSynchronously = [&](bool isOriginalSynchronous) {
@@ -1762,7 +2102,7 @@ auto Modules::runOriginalInSweep(ModuleID mocked) -> OriginalInSweep
         throwException(m_instance.globalObject, scope, thrownByBody);
         return OriginalInSweep::Failed;
     }
-    if (!m_originalsRunInTheirTurn.get(mocked.index()) && (wasOriginalEvaluated(mocked) || (hasStartedLoading(mocked) && !displacesRequiredMock(mocked)))) {
+    if (!m_originalsRunInTheirTurn.get(mocked.index()) && (wasOriginalEvaluated(mocked) || (hasStartedLoading(mocked) && !hasOnlyBeenLinked(mocked) && !displacesRequiredMock(mocked)))) {
         if (!host().isMockWithoutFactory || !host().isMockWithoutFactory(m_instance.globalObject, m_table.fullPath(fileOf(mocked)))) [[likely]]
             return OriginalInSweep::Evaluated;
         bool hasNotSettled = runPendingMock(mocked);
@@ -1832,7 +2172,9 @@ bool Modules::runOriginalInItsTurn(WalkOfImports& walk, ModuleID mockedFile)
     if (!evaluation)
         return false;
     evaluation->markAsHandled();
-    if (evaluation->status() == JSPromise::Status::Rejected)
+    // See ImportOrderWalk::reachSynthetic().
+    bool wasLeftBehind = activeMock(mockedFile) || pendingFactoryCallID(mockedFile);
+    if (evaluation->status() == JSPromise::Status::Rejected && !wasLeftBehind)
         throwException(m_instance.globalObject, scope, evaluation->result());
     else
         m_originalsRunInTheirTurn.set(mockedFile.index(), needsOriginalBeforeFactory(mockedFile));
@@ -1998,11 +2340,12 @@ bool Modules::sweepAheadOfFactories(ModuleID root, ModuleID first)
         return data(file).mayRunAsOriginal() && needsOriginalBeforeFactory(file) ? file : requested;
     };
     if (ModuleID mocked = mockedModule(first); needsOriginalBeforeFactory(mocked)) {
-        if (isOriginalDelegatedToHost(mocked, held, isOnPath) || !noteMock(mocked))
+        bool isDelegated = isOriginalDelegatedToHost(mocked, held, isOnPath);
+        if ((isDelegated && !isAheadOfLink) || !noteMock(mocked))
             return true;
-        OriginalInSweep original = runOriginalInSweep(mocked);
+        OriginalInSweep original = isDelegated ? OriginalInSweep::DelegatedToHost : runOriginalInSweep(mocked);
         EXCEPTION_ASSERT(!scope.exception() || original == OriginalInSweep::Failed);
-        m_mocksBegunAheadOfFiles.set(mocked.index(), isAheadOfLink && original == OriginalInSweep::Evaluated && needsOriginalBeforeFactory(mocked));
+        m_mocksBegunAheadOfFiles.set(mocked.index(), isAheadOfLink && original != OriginalInSweep::Failed && needsOriginalBeforeFactory(mocked));
         return original == OriginalInSweep::Failed ? fail() : true;
     }
     while (!path.isEmpty()) {
@@ -2043,15 +2386,17 @@ bool Modules::sweepAheadOfFactories(ModuleID root, ModuleID first)
                 path.shrink(0);
                 RELEASE_AND_RETURN(scope, sweepAheadOfFactories(root, first));
             }
-            if (isOriginalDelegatedToHost(mocked, held, isOnPath))
-                break;
             listMocks();
             OriginalInSweep original = OriginalInSweep::Evaluated;
-            if (!mocksWithOriginal.get(mocked.index())) {
+            if (isOriginalDelegatedToHost(mocked, held, isOnPath))
+                original = OriginalInSweep::DelegatedToHost;
+            else if (!mocksWithOriginal.get(mocked.index())) {
                 didRunCode();
                 original = runOriginalInSweep(mocked);
             }
             EXCEPTION_ASSERT(!scope.exception() || original == OriginalInSweep::Failed);
+            if (isAheadOfLink && original != OriginalInSweep::Failed && needsOriginalBeforeFactory(mocked))
+                m_mocksBegunAheadOfFiles.set(mocked.index());
             if (original == OriginalInSweep::DelegatedToHost)
                 break;
             if (original == OriginalInSweep::Failed) {
@@ -2060,8 +2405,6 @@ bool Modules::sweepAheadOfFactories(ModuleID root, ModuleID first)
                 return fail();
             }
             hasPassedMock = true;
-            if (isAheadOfLink && needsOriginalBeforeFactory(mocked))
-                m_mocksBegunAheadOfFiles.set(mocked.index());
             if (!hasPendingMock(fileOf(mocked)) && !m_modulesWithPendingMock.get(mocked.index()) && !m_modulesWithRunningFactory.get(mocked.index()))
                 releasePath(WTF::move(heldBefore));
             continue;
@@ -2219,7 +2562,10 @@ void Modules::rejectRequireInSweep(ModuleID target, ModuleID referrer)
     }
     if (data(target).isESModuleOfProgram() ? wasOriginalEvaluated(target) || hasLoaderSettledOriginalOf(target) : !data(target).mayRunAsOriginal() || m_filesWithCompiledOriginal.get(fileOf(target).index()))
         return;
-    if (!isOriginalLoadedBySweep(target) || !host().shouldBypassMock || !host().shouldBypassMock(m_instance.globalObject, m_table.fullPath(target), String(), false))
+    bool leadsToRunningFile = data(target).isESModuleOfProgram() && std::ranges::any_of(m_table.imports(target), [&](const ModuleRequestData& request) {
+        return !request.isHoisted && isOrImportsRunningFile(moduleLoadedBy(request));
+    });
+    if (!leadsToRunningFile || !isOriginalLoadedBySweep(target) || !host().shouldBypassMock || !host().shouldBypassMock(m_instance.globalObject, m_table.fullPath(target), String(), false))
         return;
     m_filesWithRejectedRequire.set(fileOf(target).index());
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
@@ -2237,6 +2583,8 @@ auto Modules::evaluateCommonJSModulesBeforeFactories(ModuleID root, EvaluationAh
     SetForScope isSweepingAheadOfFactories(m_isSweepingAheadOfFactories, m_isSweepingAheadOfFactories && m_instance.vm->synchronousModuleQueue());
     auto evaluationOfLoad = isLoadedSynchronously(root) ? JSModuleLoader::EvaluationOfLoad { } : m_evaluationOfLoadThatCallsFactories;
     for (bool hasRun = false;;) {
+        if (!isLoadedSynchronously(root))
+            noteMocksImportedAheadOfFactories(root);
         uint64_t clock = m_instance.vm->importOrderState().clock;
         EvaluationAheadOfLink evaluation(m_instance.globalObject, nullptr, evaluationOfLoad, runsAheadOfLoad, leavesModulesForLater);
         BitVector reached;
@@ -2255,7 +2603,7 @@ auto Modules::evaluateCommonJSModulesBeforeFactories(ModuleID root, EvaluationAh
             // What has run may have called the factory that the file waits for.
             bool mayGetFurther = needsImports || (evaluation.didStopAtDeferredModule() && clock != m_instance.vm->importOrderState().clock);
             if (didRootGiveWayToCopy || !mayGetFurther)
-                return WalkBeforeFactories { hasRun, evaluation.didStopAtDeferredModule(), didRootGiveWayToCopy, WTF::move(reached) };
+                return WalkBeforeFactories { hasRun, evaluation.didStopAtDeferredModule(), evaluation.didStopForHost(), didRootGiveWayToCopy, WTF::move(reached) };
             continue;
         }
         if (!leavesFailureToLoad(walk) && !evaluation.didFailToLink()) {
@@ -2268,22 +2616,66 @@ auto Modules::evaluateCommonJSModulesBeforeFactories(ModuleID root, EvaluationAh
     }
 }
 
+void Modules::noteMocksImportedAheadOfFactories(ModuleID root)
+{
+    BitVector unnoted = m_modulesWithPendingMock;
+    unnoted.filter(m_mocksRetriedAfterFailure);
+    unnoted.exclude(m_mocksImportedAheadOfFactories);
+    if (unnoted.isEmpty())
+        return;
+    BitVector seen(m_table.size());
+    seen.quickSet(root.index());
+    Vector<ModuleID, 32> importers { root };
+    while (!importers.isEmpty()) {
+        ModuleID importer = importers.takeLast();
+        for (const ModuleRequestData& request : m_table.imports(importer)) {
+            ModuleID imported = moduleLoadedBy(request);
+            if (request.isHoisted || !leadsToWhatIsImported(imported, importer) || importsOriginalDespiteMock(imported, importer) || seen.quickSet(imported.index()))
+                continue;
+            bool importsOriginal = isMockedByImporterOfOriginal(fileOf(imported));
+            if (importsOriginal)
+                m_mocksImportedAheadOfFactories.set(fileOf(imported).index());
+            if (goesThroughImportsOfKind(imported) && !hasOriginalBegun(imported) && (importsOriginal || !isMocked(imported)))
+                importers.append(imported);
+        }
+    }
+}
+
+bool Modules::tryForgetOriginalOwedToLoad(ModuleID mocked)
+{
+    if (!m_mocksImportedAheadOfFactories.get(mocked.index()))
+        return false;
+    auto holdsMock = [&](ModuleID root) {
+        return modulesInLoadGraph(root).get(mocked.index()) && !isBehindFileThatLoadRuns(root, mocked);
+    };
+    bool isHeld = hasInFlightMockImport(mocked) || m_rootsWhoseFactoriesAreCalled.containsIf(holdsMock) || m_factoryBlockedImportRoots.containsIf(holdsMock) || m_factoryBlockedFetches.containsIf([&](const auto& held) {
+        return held.second->status() == JSPromise::Status::Pending && holdsMock(held.first);
+    });
+    if (isHeld)
+        return false;
+    bool wasOwed = isOriginalOwedToLoad(mocked);
+    forgetImportAheadOfFactory(mocked);
+    if (wasOwed)
+        m_modulesWithPendingMock.clear(mocked.index());
+    return wasOwed;
+}
+
 bool Modules::mayWalkInFrontOfMocks() const
 {
     VM& vm = *m_instance.vm;
     return m_modulesWithRunningFactory.isEmpty() && !m_evaluatesSynchronously && !m_rootWhoseLoadIsSwept && !vm.aotState().requireRunsMocks && !vm.synchronousModuleQueue();
 }
 
-std::optional<ModuleID> Modules::mockWhoseFactoryHoldsUpRequire(ModuleID required)
+std::optional<ModuleID> Modules::mockWhoseFactoryHoldsUpRequire(ModuleID required, bool joinsLoadThatWaits)
 {
     if (!m_currentRequirer || !host().isInPendingFactoryChain || status(required) >= ModuleStatus::Evaluating)
         return std::nullopt;
     BitVector graph = modulesInLoadGraph(required);
-    for (size_t index : m_modulesWithDeferredMock) {
+    for (size_t index : mocksOfFilesAndLibraryModules()) {
         ModuleID mocked(index);
         if (!graph.quickGet(index) || activeMock(mocked) || m_modulesWithPendingMock.get(index) || !pendingFactoryCallID(mocked))
             continue;
-        if (!host().isInPendingFactoryChain(m_instance.globalObject, fileOf(m_currentRequirer), mocked) && !host().isRequestedByPendingFactory(m_instance.globalObject, mocked))
+        if (joinsLoadThatWaits || isRequirerOutsideChainOfFactory(mocked))
             return mocked;
     }
     return std::nullopt;
@@ -2390,14 +2782,11 @@ bool Modules::isFetchedByPendingFactoryCall(ModuleID root, ModuleID mocked) cons
     });
 }
 
-const BitVector& Modules::modulesRequestedBefore(FactoryCaller& caller)
+BitVector Modules::modulesRequestedBefore(ModuleID mocked, ModuleID root)
 {
-    if (caller.requested)
-        return *caller.requested;
-    caller.requested.emplace(m_table.size());
-    BitVector& requested = *caller.requested;
-    Vector<ModuleID, 32> work { caller.root };
-    for (size_t next = 0; next < work.size() && !requested.get(caller.mocked.index()); ++next) {
+    BitVector requested(m_table.size());
+    Vector<ModuleID, 32> work { root };
+    for (size_t next = 0; next < work.size() && !requested.get(mocked.index()); ++next) {
         ModuleID importer = work[next];
         if ((next && isMocked(importer)) || hasRun(importer))
             continue;
@@ -2408,22 +2797,6 @@ const BitVector& Modules::modulesRequestedBefore(FactoryCaller& caller)
         }
     }
     return requested;
-}
-
-bool Modules::wasRequestedByFactoryCaller(ModuleID mocked)
-{
-    for (FactoryCaller* caller = m_innermostFactoryCaller; caller; caller = caller->outer) {
-        if (caller->root != mocked && caller->mocked != mocked && modulesRequestedBefore(*caller).get(mocked.index()))
-            return true;
-    }
-    return false;
-}
-
-bool Modules::awaitsGeneratedModule(ModuleID mocked, bool importsOriginal, bool hasFactory)
-{
-    bool isAwaited = importsOriginal && hasFactory && m_instance.vm->aotState().requireRunsMocks && wasRequestedByFactoryCaller(mocked);
-    m_awaitedGeneratedModules.set(mocked.index(), isAwaited || (importsOriginal && !hasFactory));
-    return isAwaited;
 }
 
 bool Modules::isHeldByDetachedLoad(ModuleID mocked) const
@@ -2489,6 +2862,25 @@ bool Modules::hasImportYetToLoad(ModuleID root)
             ModuleRegistryEntry* entry = registryEntry(loaded->resolvedKey, fetchParametersOf(imported).get());
             if (!(entry && entry->record()) && !findByKey(loaded->resolvedKey))
                 return true;
+        }
+    }
+    return false;
+}
+
+bool Modules::comesToBodyThatThrowsAtLoad(ModuleID root) const
+{
+    if (!data(root).leadsToImportedFile() || !goesThroughImports(root) || isMocked(root)) [[likely]]
+        return false;
+    BitVector seen(m_table.size());
+    Vector<ModuleID, 16> work { root };
+    while (!work.isEmpty()) {
+        for (const ModuleRequestData& request : m_table.imports(work.takeLast())) {
+            ModuleID imported = request.targetModule();
+            if (request.isHoisted || seen.quickSet(imported.index()) || !data(imported).leadsToImportedFile() || !goesThroughImports(imported) || isMocked(imported) || m_modulesWithPendingMock.get(imported.index()))
+                continue;
+            if (data(imported).bodyThrowsAtLoad())
+                return true;
+            work.append(imported);
         }
     }
     return false;
@@ -2587,10 +2979,25 @@ bool Modules::runMocksInGraphSlow(ModuleID root, LoadRootKind rootOfLoad)
     }
     if (m_modulesWithPendingMock.isEmpty()) [[likely]]
         return isRequireBlocked;
+    m_rootsWhoseFactoriesAreCalled.append(root);
+    auto callsNoMore = makeScopeExit([&] {
+        m_rootsWhoseFactoriesAreCalled.removeLast();
+    });
     MocksInGraph mocks = mocksInGraph(root);
-    bool mayComeToOne = false;
-    for (size_t module : m_modulesWithPendingMock)
-        mayComeToOne |= !isMocked(ModuleID(module)) || !mocks.hides(ModuleID(module));
+    bool mayComeToOne = !m_mocks || m_modulesWithPendingMock.get(root.index());
+    if (!mayComeToOne) {
+        BitVector pendingWithoutMock = m_modulesWithPendingMock;
+        pendingWithoutMock.exclude(m_mocks->modules);
+        mayComeToOne = !pendingWithoutMock.isEmpty();
+        if (!mayComeToOne && !mocks.hidesEveryOtherMock()) {
+            for (size_t module : m_modulesWithPendingMock) {
+                if (!mocks.hides(ModuleID(module))) {
+                    mayComeToOne = true;
+                    break;
+                }
+            }
+        }
+    }
     if (!mayComeToOne)
         return isRequireBlocked;
     FactoriesCalledFor calledFor = m_factoriesCalledFor;
@@ -2614,6 +3021,10 @@ bool Modules::runMocksInGraphSlow(ModuleID root, LoadRootKind rootOfLoad)
     std::optional<WalkBeforeFactories> walkThatStopped;
     bool hasCalledFactorySinceWalk = false;
     bool hasLeftMockBehindFile = false;
+    // See JSModuleLoader::finishSynchronousLoad(): the requests that the load has postponed precede those that a walk has.
+    BitVector mocksPendingWhenLoadBegan = isRequiredGraph && m_requireAnsweredAgain != root ? m_modulesWithPendingMock : BitVector();
+    bool leavesMocksLaidByLoad = isRequiredGraph;
+    bool hasLeftMockLaidByLoad = false;
     bool callsMocksBegunAheadOfFiles = false;
     bool mayYield = walksInFrontOfMocks && callerWaits;
     bool leavesMocksBehindFile = isRequiredGraph;
@@ -2622,6 +3033,13 @@ bool Modules::runMocksInGraphSlow(ModuleID root, LoadRootKind rootOfLoad)
             JSModuleLoader::drainSynchronousModuleQueue(m_instance.globalObject);
     };
     bool hasEvaluatedModulesAheadOfFiles = false;
+    auto goBackToOrdinaryFactories = [&] {
+        if (!hasCalledOrdinaryFactories || !hasOrdinaryFactoryToCallBelow(root)) [[likely]]
+            return;
+        hasCalledOrdinaryFactories = false;
+        hasEvaluatedCommonJSModules = false;
+        hasEvaluatedModulesAheadOfFiles = false;
+    };
     bool hasPendingFactory = isRequireBlocked;
     BitVector reached(m_table.size());
     bool isBreadthFirst = isRequired || m_evaluatesSynchronously;
@@ -2643,9 +3061,19 @@ bool Modules::runMocksInGraphSlow(ModuleID root, LoadRootKind rootOfLoad)
             work.append({ requested, requester });
     };
     work.append({ root, ModuleID() });
-    while (!work.isEmpty() || hasLeftMockBehindFile || std::exchange(hasPutMockAside, false)) {
-        if (work.isEmpty() && std::exchange(hasLeftMockBehindFile, false)) {
-            leavesMocksBehindFile = hasCalledFactorySinceWalk;
+    while (!work.isEmpty() || hasLeftMockLaidByLoad || hasLeftMockBehindFile || std::exchange(hasPutMockAside, false)) {
+        if (work.isEmpty() && std::exchange(hasLeftMockLaidByLoad, false) && !(hasLeftMockBehindFile && hasCalledFactorySinceWalk)) {
+            if (hasPendingFactory)
+                break;
+            isBreadthFirst = false;
+            leavesMocksLaidByLoad = false;
+            hasLeftMockBehindFile = false;
+            reached.clearAll();
+            work.append({ root, ModuleID() });
+        } else if (work.isEmpty() && std::exchange(hasLeftMockBehindFile, false)) {
+            if (hasPendingFactory && !leavesMocksLaidByLoad && !hasCalledFactorySinceWalk)
+                break;
+            leavesMocksBehindFile = hasCalledFactorySinceWalk && !failedRequest;
             hasEvaluatedCommonJSModules = !hasCalledFactorySinceWalk || failedRequest;
             reached.clearAll();
             work.append({ root, ModuleID() });
@@ -2661,8 +3089,16 @@ bool Modules::runMocksInGraphSlow(ModuleID root, LoadRootKind rootOfLoad)
             work.append({ root, ModuleID() });
         }
         auto [module, importer] = isBreadthFirst ? work.takeFirst() : work.takeLast();
-        if (reached.quickSet(module.index()) || (!isRequired && isDeferredByCurrentSweep(module)) || m_originalBeingEvaluated == module)
+        // See ImportOrderWalk::tryTakeOver().
+        bool waitsForOriginal = m_originalBeingEvaluated == module && !(isRequiredGraph && data(module).kind == ModuleKind::CommonJs);
+        if (reached.quickSet(module.index()) || (!isRequired && isDeferredByCurrentSweep(module)) || waitsForOriginal)
             continue;
+        if (failedRequest && module == failedRequest->mocked) [[unlikely]] {
+            if (!isBreadthFirst)
+                break;
+            work.removeAllMatching([&](const Request& request) { return request.importer == importer; });
+            continue;
+        }
         bool isImportedByStatement = (module != root && module != fileOfRoot) || rootOfLoad != LoadRootKind::StartsLoad;
         JSValue kept = mockLoadError(module);
         if (bool isErrorOfThisLoad = hasLoadFailed && !isMocked(module) && kept == mockLoadError(root); isErrorOfThisLoad) [[unlikely]]
@@ -2696,8 +3132,10 @@ bool Modules::runMocksInGraphSlow(ModuleID root, LoadRootKind rootOfLoad)
         if (isPutAside) {
             if (!endsBeforeLink)
                 endsBeforeLink = hasUnresolvableRequestInGraph(root);
-            isPutAside = (isMadeInOrderOfEvaluation && !hasCalledOrdinaryFactories) || *endsBeforeLink;
-            hasPutMockAside |= isPutAside && !*endsBeforeLink;
+            // A synchronous load calls the factory itself, unless an import has had a module generated for that.
+            bool isLeftToLink = *endsBeforeLink && (!vm.synchronousModuleQueue() || moduleImportedByMock(module));
+            isPutAside = (isMadeInOrderOfEvaluation && !hasCalledOrdinaryFactories) || isLeftToLink;
+            hasPutMockAside |= isPutAside && !isLeftToLink;
         }
         if (runsMock && !isPutAside) {
             if ((walksInFrontOfMocks || isRequiredGraph) && isImportedByStatement && !hasEvaluatedCommonJSModules && !wasBegunAheadOfFile && !m_mocksThatOweErrorToLoad.get(module.index())) [[unlikely]] {
@@ -2724,6 +3162,7 @@ bool Modules::runMocksInGraphSlow(ModuleID root, LoadRootKind rootOfLoad)
                     return true;
                 }
                 if (hasRun) {
+                    goBackToOrdinaryFactories();
                     reached.clearAll();
                     work.clear();
                     work.append({ root, ModuleID() });
@@ -2740,6 +3179,10 @@ bool Modules::runMocksInGraphSlow(ModuleID root, LoadRootKind rootOfLoad)
                 hasLeftMockBehindFile = true;
                 continue;
             }
+            if (leavesMocksLaidByLoad && isImportedByStatement && !mocksPendingWhenLoadBegan.get(module.index())) [[unlikely]] {
+                hasLeftMockLaidByLoad = true;
+                continue;
+            }
             if (isMadeInOrderOfEvaluation) {
                 if (!isMocked(root) && !std::exchange(hasEvaluatedModulesAheadOfFiles, true)) {
                     std::optional<WalkBeforeFactories> walk = evaluateCommonJSModulesBeforeFactories(root, RunsAheadOfLoad::No);
@@ -2751,14 +3194,20 @@ bool Modules::runMocksInGraphSlow(ModuleID root, LoadRootKind rootOfLoad)
                     }
                     if (walk->didRootGiveWayToCopy)
                         return false;
-                    if (walk->hasRun) {
+                    bool didRunFile = walk->hasRun;
+                    walkThatStopped = walk->didStopForMockBehindOriginal ? WTF::move(walk) : std::nullopt;
+                    if (didRunFile) {
+                        goBackToOrdinaryFactories();
                         reached.clearAll();
                         work.clear();
                         work.append({ root, ModuleID() });
                         continue;
                     }
                 }
-                bool hasRun = sweepAheadOfFactories(root);
+                bool isAheadOfFile = walkThatStopped && m_importersEnteredAboveMocks.containsIf([&](const ImportersEnteredAboveMock& above) { return above.mocked == module; });
+                if (walkThatStopped && !isAheadOfFile && waitsForFactoryBelow(root))
+                    return true;
+                bool hasRun = isAheadOfFile || sweepAheadOfFactories(root);
                 RETURN_IF_EXCEPTION(scope, false);
                 if (!hasRun)
                     return false;
@@ -2784,9 +3233,8 @@ bool Modules::runMocksInGraphSlow(ModuleID root, LoadRootKind rootOfLoad)
             }
             m_originalsRunForStatements.set(fileOf(module).index(), rootOfLoad == LoadRootKind::StatementOfCompiledFile && data(module).isESModuleOfProgram() && needsOriginalBeforeFactory(module));
             m_mocksCalledAgain.set(module.index(), m_mocksCalledInTestFile.set(module.index()));
-            FactoryCaller caller { root, module, m_innermostFactoryCaller };
             bool isCalledByRequire = vm.aotState().requireRunsMocks || m_evaluatesSynchronously;
-            SetForScope innermostFactoryCaller(m_innermostFactoryCaller, isCalledByRequire ? m_innermostFactoryCaller : &caller);
+            SetForScope isImportCallingFactory(m_isImportCallingFactory, m_isImportCallingFactory || !isCalledByRequire);
             SetForScope loadCallingFactory(m_loadCallingFactory, module != root && module != fileOfRoot ? std::optional(root) : std::nullopt);
             if (wasBegunAheadOfFile) [[unlikely]] {
                 for (ImportersEnteredAboveMock& above : m_importersEnteredAboveMocks)
@@ -2796,6 +3244,8 @@ bool Modules::runMocksInGraphSlow(ModuleID root, LoadRootKind rootOfLoad)
             hasCalledFactorySinceWalk = true;
             if (walkThatStopped && !isRequiredGraph)
                 hasEvaluatedCommonJSModules = false;
+            if (walkThatStopped)
+                hasEvaluatedModulesAheadOfFiles = false;
             if (m_mocksImportedByFactories.clear(module.index()) && !factoryHasNotSettled && !scope.exception()) [[unlikely]]
                 host().didRunOriginal(m_instance.globalObject, m_table.fullPath(module), OriginalRun::RunsAmongLoads);
             if (!factoryHasNotSettled)
@@ -2822,10 +3272,13 @@ bool Modules::runMocksInGraphSlow(ModuleID root, LoadRootKind rootOfLoad)
                 }
                 if (!isRetried)
                     keepErrorOfLoad(root, exception->value(), [&](ModuleID each) { return fileOf(each) == fileOf(module); });
-                if (callerWaits && isImportedByStatement && module != root && !isRetried) {
+                if (callerWaits && isImportedByStatement && module != root) {
+                    if (isRetried)
+                        forgetModulesHeldAbove(module);
                     scope.release();
                     callFactoriesOfLoadThatFailed(root);
                 }
+                m_didFactoryThatIsRetriedThrow = isRetried;
                 return false;
             }
             if (factoryHasNotSettled) {
@@ -2861,6 +3314,7 @@ bool Modules::runMocksInGraphSlow(ModuleID root, LoadRootKind rootOfLoad)
     }
     if (failedRequest) [[unlikely]] {
         m_mockThatEndedLoad = failedRequest->mocked;
+        m_didFactoryThatIsRetriedThrow = failedRequest->isRetried;
         if (!failedRequest->isRetried && !hasLoadFailed)
             keepErrorOfLoad(root, failedRequest->error, [&](ModuleID each) { return fileOf(each) == fileOf(failedRequest->mocked); });
         throwException(m_instance.globalObject, scope, failedRequest->error);
@@ -3152,10 +3606,46 @@ void deferMockAfterAsyncFailure(JSGlobalObject* realm, ModuleID module, OwesErro
         modules->deferMockAfterAsyncFailure(module, owesErrorToLoad);
 }
 
+bool isOriginalYetToBeImportedByLoad(JSGlobalObject* realm, ModuleID mocked)
+{
+    Modules* modules = modulesOf(realm);
+    return modules && modules->isOriginalYetToBeImportedByLoad(mocked);
+}
+
+void oweOriginalToLoad(JSGlobalObject* realm, ModuleID mocked)
+{
+    if (Modules* modules = modulesOf(realm))
+        modules->oweOriginalToLoad(mocked);
+}
+
+bool isOriginalOwedToLoad(JSGlobalObject* realm, ModuleID mocked)
+{
+    Modules* modules = modulesOf(realm);
+    return modules && modules->isOriginalOwedToLoad(mocked);
+}
+
+void forgetImportAheadOfFactory(JSGlobalObject* realm, ModuleID mocked)
+{
+    if (Modules* modules = modulesOf(realm))
+        modules->forgetImportAheadOfFactory(mocked);
+}
+
+bool tryForgetOriginalOwedToLoad(JSGlobalObject* realm, ModuleID mocked)
+{
+    Modules* modules = modulesOf(realm);
+    return modules && modules->tryForgetOriginalOwedToLoad(mocked);
+}
+
 bool importsStatically(JSGlobalObject* realm, ModuleID importer, ModuleID imported)
 {
     Modules* modules = modulesOf(realm);
     return modules && modules->importsStatically(importer, imported);
+}
+
+bool wasRunByPreloadHook(JSGlobalObject* realm, ModuleID file)
+{
+    Modules* modules = modulesOf(realm);
+    return modules && modules->wasRunByPreloadHook(file);
 }
 
 bool wasLoadedByPreloadHook(JSGlobalObject* realm, ModuleID module)

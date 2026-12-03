@@ -57,6 +57,9 @@ enum class RemovedElements : uint8_t { MakeArray, AreDropped };
 template<RemovedElements = RemovedElements::MakeArray>
 static JSArray* trySpliceInPlace(JSGlobalObject*, JSArray*, JSValue start, JSValue deleteCount, std::span<const EncodedJSValue> items);
 
+static bool spliceWhole(JSGlobalObject*, VM&, JSArray*, int64_t length, int64_t from, int64_t removed, std::span<const EncodedJSValue> items);
+static JSArray* trySpliceFast(JSGlobalObject*, VM&, JSArray*, JSValue start, JSValue deleteCount, std::span<const EncodedJSValue> items);
+
 JSC_DEFINE_JIT_OPERATION(operationAOTArraySplice, EncodedJSValue, (Instance* instance, JSCell* cell, int32_t start, int32_t deleteCount, uint32_t count, const EncodedJSValue* items))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTArraySplice);
@@ -72,7 +75,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArraySplice, EncodedJSValue, (Instance* ins
     OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
     if (!result)
         OPERATION_RETURN(scope, encodedJSValue());
-    bool isDone = array->fastSplice(globalObject, length, from, removed, std::span { items, count });
+    bool isDone = spliceWhole(globalObject, vm, array, length, from, removed, std::span { items, count });
     OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
     OPERATION_RETURN(scope, isDone ? JSValue::encode(result) : encodedJSValue());
 }
@@ -88,7 +91,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArraySpliceDiscarding, size_t, (Instance* i
     int64_t length = array->length();
     int64_t from = start < 0 ? std::max<int64_t>(length + start, 0) : std::min<int64_t>(start, length);
     int64_t removed = std::clamp<int64_t>(deleteCount, 0, length - from);
-    bool isDone = array->fastSplice(globalObject, length, from, removed, std::span { items, count });
+    bool isDone = spliceWhole(globalObject, vm, array, length, from, removed, std::span { items, count });
     OPERATION_RETURN_IF_EXCEPTION(scope, false);
     OPERATION_RETURN(scope, isDone);
 }
@@ -1223,22 +1226,169 @@ static bool tryUnshiftItemFast(VM& vm, JSArray* array, JSValue item)
     return true;
 }
 
+static ALWAYS_INLINE bool movesElementsWithoutCode(JSArray* array)
+{
+    IndexingType mode = array->indexingMode();
+    if ((mode == ArrayWithContiguous || mode == ArrayWithInt32 || mode == ArrayWithDouble) && array->isPristine() && !array->realm()->isHavingABadTime()) [[likely]]
+        return true;
+    return !mayRejectOrInterceptWrites(array) && !array->structure()->holesMustForwardToPrototype(array);
+}
+
+static bool movesElementsInOneStep(JSArray* array)
+{
+    IndexingType type = array->indexingType();
+    if (hasAnyArrayStorage(type))
+        return !array->butterfly()->arrayStorage()->hasHoles();
+    return hasInt32(type) || hasDouble(type) || hasContiguous(type) || !array->length();
+}
+
+static JSValue unshiftInSteps(JSGlobalObject* globalObject, VM& vm, JSArray* array, std::span<const EncodedJSValue> items)
+{
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    uint64_t length = array->length();
+    unshift(globalObject, array, 0, 0, items.size(), length);
+    RETURN_IF_EXCEPTION(scope, { });
+    for (unsigned index = 0; index < items.size(); ++index) {
+        array->putByIndexInline(globalObject, index, JSValue::decode(items[index]), true);
+        RETURN_IF_EXCEPTION(scope, { });
+    }
+    setLength(globalObject, vm, array, length + items.size());
+    RETURN_IF_EXCEPTION(scope, { });
+    return jsNumber(length + items.size());
+}
+
+static bool tryInsertInPlace(JSGlobalObject* globalObject, VM& vm, JSArray* array, unsigned from, unsigned numberOfReplaced, std::span<const EncodedJSValue> items)
+{
+    RELEASE_ASSERT(items.size() > numberOfReplaced);
+    IndexingType mode = array->indexingMode();
+    if (mode != ArrayWithContiguous && mode != ArrayWithInt32 && mode != ArrayWithDouble)
+        return false;
+    if (mode != ArrayWithContiguous) {
+        for (EncodedJSValue item : items) {
+            JSValue value = JSValue::decode(item);
+            if (mode == ArrayWithInt32 ? !value.isInt32() : !value.isNumber() || value.asNumber() != value.asNumber())
+                return false;
+        }
+    }
+    unsigned length = array->butterfly()->publicLength();
+    size_t count = items.size() - numberOfReplaced;
+    if (count > MAX_STORAGE_VECTOR_LENGTH - length)
+        return false;
+    if (length >= MIN_SPARSE_ARRAY_INDEX && vm.arrayStoragePolicy() == ArrayStoragePolicy::UsesArrayStorageForSpeed)
+        return false;
+
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    bool isMoved = array->unshiftCount(globalObject, from + numberOfReplaced, static_cast<unsigned>(count));
+    if (scope.exception()) [[unlikely]]
+        return true;
+    if (!isMoved)
+        return false;
+    Butterfly* butterfly = array->butterfly();
+    if (mode == ArrayWithDouble) {
+        for (size_t index = 0; index < items.size(); ++index)
+            butterfly->contiguousDouble().atUnsafe(from + index) = JSValue::decode(items[index]).asNumber();
+    } else {
+        for (size_t index = 0; index < items.size(); ++index)
+            butterfly->contiguous().atUnsafe(from + index).setWithoutWriteBarrier(JSValue::decode(items[index]));
+    }
+    unsigned newLength = static_cast<unsigned>(length + count);
+    if (butterfly->publicLength() < newLength)
+        butterfly->setPublicLength(newLength);
+    if (mode == ArrayWithContiguous)
+        vm.writeBarrier(array);
+    return true;
+}
+
+static JSValue unshiftItems(JSGlobalObject* globalObject, VM& vm, JSArray* array, std::span<const EncodedJSValue> items)
+{
+    if (tryInsertInPlace(globalObject, vm, array, 0, 0, items)) [[likely]]
+        return jsNumber(array->length());
+    if (!movesElementsInOneStep(array)) [[unlikely]]
+        return unshiftInSteps(globalObject, vm, array, items);
+    DeferTermination deferTermination(vm);
+    return unshiftInSteps(globalObject, vm, array, items);
+}
+
+static EncodedJSValue unshiftSeveral(Instance* instance, JSArray* array, std::span<const EncodedJSValue> items)
+{
+    JSGlobalObject* globalObject = instance->globalObject;
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    if (!movesElementsWithoutCode(array)) [[unlikely]] {
+        MarkedArgumentBuffer arguments;
+        for (EncodedJSValue item : items)
+            arguments.append(JSValue::decode(item));
+        RELEASE_AND_RETURN(scope, JSValue::encode(callMethodInEngine(instance, Builtins::ArrayPrototypeUnshift, array, arguments)));
+    }
+    RELEASE_AND_RETURN(scope, JSValue::encode(unshiftItems(globalObject, vm, array, items)));
+}
+
+bool movesElementsWholeBeforeTermination(Instance& instance, TaggedNativeFunction function, JSValue receiver, JSValue first, JSValue second)
+{
+    const void* address = function.taggedPtr();
+    bool isSplice = address == instance.stubs.arraySplice;
+    if (!address || (!isSplice && address != instance.stubs.arrayUnshift) || !isJSArray(receiver))
+        return false;
+    JSArray* array = asArray(receiver);
+    if (!movesElementsWithoutCode(array) || !movesElementsInOneStep(array))
+        return false;
+    return !isSplice || (first.isInt32() && second.isInt32() && arraySpeciesWatchpointIsValid(instance.globalObject->vm(), array));
+}
+
+static NEVER_INLINE EncodedJSValue moveElementsWholeInHostFunction(JSGlobalObject* globalObject, CallFrame* callFrame)
+{
+    TaggedNativeFunction function = uncheckedDowncast<JSFunction>(callFrame->jsCallee())->nativeFunction();
+    Instance* instance = Instance::of(globalObject);
+    if (!instance || !movesElementsWholeBeforeTermination(*instance, function, callFrame->thisValue(), callFrame->argument(0), callFrame->argument(1)))
+        return function(globalObject, callFrame);
+    DeferTermination deferTermination(globalObject->vm());
+    return function(globalObject, callFrame);
+}
+
+static std::span<const EncodedJSValue> argumentsOf(CallFrame* callFrame)
+{
+    return { std::bit_cast<const EncodedJSValue*>(callFrame->addressOfArgumentsStart()), callFrame->argumentCount() };
+}
+
+JSC_DEFINE_HOST_FUNCTION(hostFunctionAOTUnshiftWhole, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    JSValue receiver = callFrame->thisValue();
+    if (isJSArray(receiver) && callFrame->argumentCount() && movesElementsWithoutCode(asArray(receiver)) && tryInsertInPlace(globalObject, globalObject->vm(), asArray(receiver), 0, 0, argumentsOf(callFrame))) [[likely]]
+        return JSValue::encode(jsNumber(asArray(receiver)->length()));
+    return moveElementsWholeInHostFunction(globalObject, callFrame);
+}
+
+JSC_DEFINE_HOST_FUNCTION(hostFunctionAOTSpliceWhole, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    JSValue receiver = callFrame->thisValue();
+    if (isJSArray(receiver) && callFrame->argumentCount() >= 2 && movesElementsWithoutCode(asArray(receiver))) [[likely]] {
+        std::span<const EncodedJSValue> arguments = argumentsOf(callFrame);
+        JSArray* removed = trySpliceInPlace(globalObject, asArray(receiver), JSValue::decode(arguments[0]), JSValue::decode(arguments[1]), arguments.subspan(2));
+        if (!removed) {
+            auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+            removed = trySpliceFast(globalObject, globalObject->vm(), asArray(receiver), JSValue::decode(arguments[0]), JSValue::decode(arguments[1]), arguments.subspan(2));
+            RETURN_IF_EXCEPTION(scope, encodedJSValue());
+        }
+        if (removed) [[likely]]
+            return JSValue::encode(removed);
+    }
+    return moveElementsWholeInHostFunction(globalObject, callFrame);
+}
+
+static NEVER_INLINE EncodedJSValue unshiftOne(JSGlobalObject* globalObject, VM& vm, JSArray* array, EncodedJSValue item)
+{
+    return JSValue::encode(unshiftItems(globalObject, vm, array, singleElementSpan(item)));
+}
+
 JSC_DEFINE_JIT_OPERATION(operationAOTArrayUnshift, EncodedJSValue, (Instance* instance, JSCell* cell, EncodedJSValue item))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTArrayUnshift);
     JSArray* array = cellArgument<JSArray>(cell, Entry::operationAOTArrayUnshift);
-    if (mayRejectOrInterceptWrites(array) || array->structure()->holesMustForwardToPrototype(array)) [[unlikely]]
+    if (!movesElementsWithoutCode(array)) [[unlikely]]
         OPERATION_RETURN(scope, encodedJSValue());
     if (tryUnshiftItemFast(vm, array, JSValue::decode(item))) [[likely]]
         OPERATION_RETURN(scope, JSValue::encode(jsNumber(array->length())));
-    uint64_t length = array->length();
-    unshift(globalObject, array, 0, 0, 1, length);
-    OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
-    array->putByIndexInline(globalObject, static_cast<unsigned>(0), JSValue::decode(item), true);
-    OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
-    setLength(globalObject, vm, array, length + 1);
-    OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
-    OPERATION_RETURN(scope, JSValue::encode(jsNumber(length + 1)));
+    OPERATION_RETURN(scope, unshiftOne(globalObject, vm, array, item));
 }
 
 static bool tryMoveStartForward(VM& vm, JSArray* array)
@@ -1696,18 +1846,30 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArrayUnshiftGeneric, EncodedJSValue, (Insta
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTArrayUnshiftGeneric);
     JSArray* array = cellArgument<JSArray>(cell, Entry::operationAOTArrayUnshiftGeneric);
-    if (mayRejectOrInterceptWrites(array) || array->structure()->holesMustForwardToPrototype(array)) [[unlikely]]
-        OPERATION_RETURN(scope, JSValue::encode(callMethodInEngine(instance, Builtins::ArrayPrototypeUnshift, array, JSValue::decode(item))));
-    if (tryUnshiftItemFast(vm, array, JSValue::decode(item))) [[likely]]
+    if (movesElementsWithoutCode(array) && tryUnshiftItemFast(vm, array, JSValue::decode(item))) [[likely]]
         OPERATION_RETURN(scope, JSValue::encode(jsNumber(array->length())));
-    uint64_t length = array->length();
-    unshift(globalObject, array, 0, 0, 1, length);
-    OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
-    array->putByIndexInline(globalObject, static_cast<unsigned>(0), JSValue::decode(item), true);
-    OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
-    setLength(globalObject, vm, array, length + 1);
-    OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
-    OPERATION_RETURN(scope, JSValue::encode(jsNumber(length + 1)));
+    OPERATION_RETURN(scope, unshiftSeveral(instance, array, singleElementSpan(item)));
+}
+
+JSC_DEFINE_JIT_OPERATION(operationAOTArrayUnshiftTwo, EncodedJSValue, (Instance* instance, JSCell* cell, EncodedJSValue first, EncodedJSValue second))
+{
+    AOT_OPERATION_BEGIN(instance, Entry::operationAOTArrayUnshiftTwo);
+    std::array items { first, second };
+    OPERATION_RETURN(scope, unshiftSeveral(instance, cellArgument<JSArray>(cell, Entry::operationAOTArrayUnshiftTwo), items));
+}
+
+JSC_DEFINE_JIT_OPERATION(operationAOTArrayUnshiftThree, EncodedJSValue, (Instance* instance, JSCell* cell, EncodedJSValue first, EncodedJSValue second, EncodedJSValue third))
+{
+    AOT_OPERATION_BEGIN(instance, Entry::operationAOTArrayUnshiftThree);
+    std::array items { first, second, third };
+    OPERATION_RETURN(scope, unshiftSeveral(instance, cellArgument<JSArray>(cell, Entry::operationAOTArrayUnshiftThree), items));
+}
+
+JSC_DEFINE_JIT_OPERATION(operationAOTArrayUnshiftFour, EncodedJSValue, (Instance* instance, JSCell* cell, EncodedJSValue first, EncodedJSValue second, EncodedJSValue third, EncodedJSValue fourth))
+{
+    AOT_OPERATION_BEGIN(instance, Entry::operationAOTArrayUnshiftFour);
+    std::array items { first, second, third, fourth };
+    OPERATION_RETURN(scope, unshiftSeveral(instance, cellArgument<JSArray>(cell, Entry::operationAOTArrayUnshiftFour), items));
 }
 
 static ALWAYS_INLINE bool speciesOfListIsAsBuilt(VM& vm, JSArray* array)
@@ -1715,6 +1877,16 @@ static ALWAYS_INLINE bool speciesOfListIsAsBuilt(VM& vm, JSArray* array)
     if (array->isPristine()) [[likely]]
         return array->realm()->arraySpeciesWatchpointSet().state() == IsWatched;
     return arraySpeciesWatchpointIsValid(vm, array);
+}
+
+static bool spliceWhole(JSGlobalObject* globalObject, VM& vm, JSArray* array, int64_t length, int64_t from, int64_t removed, std::span<const EncodedJSValue> items)
+{
+    if (static_cast<int64_t>(items.size()) <= removed)
+        return array->fastSplice(globalObject, length, from, removed, items);
+    if (movesElementsWithoutCode(array) && tryInsertInPlace(globalObject, vm, array, static_cast<unsigned>(from), static_cast<unsigned>(removed), items)) [[likely]]
+        return true;
+    DeferTermination deferTermination(vm);
+    return array->fastSplice(globalObject, length, from, removed, items);
 }
 
 static JSArray* trySpliceFast(JSGlobalObject* globalObject, VM& vm, JSArray* array, JSValue start, JSValue deleteCount, std::span<const EncodedJSValue> items)
@@ -1729,7 +1901,7 @@ static JSArray* trySpliceFast(JSGlobalObject* globalObject, VM& vm, JSArray* arr
     RETURN_IF_EXCEPTION(scope, nullptr);
     if (!result)
         return nullptr;
-    bool isDone = array->fastSplice(globalObject, length, from, removed, items);
+    bool isDone = spliceWhole(globalObject, vm, array, length, from, removed, items);
     RETURN_IF_EXCEPTION(scope, nullptr);
     return isDone ? result : nullptr;
 }
@@ -1807,6 +1979,20 @@ static JSArray* trySpliceInPlace(JSGlobalObject* globalObject, JSArray* array, J
     return removed;
 }
 
+static EncodedJSValue spliceInEngine(Instance* instance, JSArray* array, EncodedJSValue start, EncodedJSValue deleteCount, std::span<const EncodedJSValue> items)
+{
+    VM& vm = instance->globalObject->vm();
+    MarkedArgumentBuffer arguments;
+    arguments.append(JSValue::decode(start));
+    arguments.append(JSValue::decode(deleteCount));
+    for (EncodedJSValue item : items)
+        arguments.append(JSValue::decode(item));
+    if (!movesElementsWithoutCode(array) || !movesElementsInOneStep(array) || !JSValue::decode(start).isInt32() || !JSValue::decode(deleteCount).isInt32() || !arraySpeciesWatchpointIsValid(vm, array))
+        return JSValue::encode(callMethodInEngine(instance, Builtins::ArrayPrototypeSplice, array, arguments));
+    DeferTermination deferTermination(vm);
+    return JSValue::encode(callMethodInEngine(instance, Builtins::ArrayPrototypeSplice, array, arguments));
+}
+
 JSC_DEFINE_JIT_OPERATION(operationAOTArraySpliceGeneric, EncodedJSValue, (Instance* instance, JSCell* cell, EncodedJSValue start, EncodedJSValue deleteCount))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTArraySpliceGeneric);
@@ -1830,11 +2016,21 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArraySpliceItemGeneric, EncodedJSValue, (In
     OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
     if (result) [[likely]]
         OPERATION_RETURN(scope, JSValue::encode(result));
-    MarkedArgumentBuffer arguments;
-    arguments.append(JSValue::decode(start));
-    arguments.append(JSValue::decode(deleteCount));
-    arguments.append(JSValue::decode(item));
-    OPERATION_RETURN(scope, JSValue::encode(callMethodInEngine(instance, Builtins::ArrayPrototypeSplice, array, arguments)));
+    OPERATION_RETURN(scope, spliceInEngine(instance, array, start, deleteCount, singleElementSpan(item)));
+}
+
+JSC_DEFINE_JIT_OPERATION(operationAOTArraySpliceTwoItemsGeneric, EncodedJSValue, (Instance* instance, JSCell* cell, EncodedJSValue start, EncodedJSValue deleteCount, EncodedJSValue first, EncodedJSValue second))
+{
+    AOT_OPERATION_BEGIN(instance, Entry::operationAOTArraySpliceTwoItemsGeneric);
+    JSArray* array = cellArgument<JSArray>(cell, Entry::operationAOTArraySpliceTwoItemsGeneric);
+    std::array items { first, second };
+    if (JSArray* removed = trySpliceInPlace(globalObject, array, JSValue::decode(start), JSValue::decode(deleteCount), items)) [[likely]]
+        OPERATION_RETURN(scope, JSValue::encode(removed));
+    JSArray* result = trySpliceFast(globalObject, vm, array, JSValue::decode(start), JSValue::decode(deleteCount), items);
+    OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
+    if (result) [[likely]]
+        OPERATION_RETURN(scope, JSValue::encode(result));
+    OPERATION_RETURN(scope, spliceInEngine(instance, array, start, deleteCount, items));
 }
 
 } } // namespace JSC::AOT

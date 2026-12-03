@@ -57,21 +57,28 @@ public:
     // Unlike one that is held back, it is asked for ahead of the next deferred module.
     void didPostponeImport() { m_hasLeftImportForLater = m_hasLeftModuleForLater = true; }
     bool hasLeftModuleForLater() const { return m_hasLeftModuleForLater; }
-    void setHasFailureAhead(bool hasFailureAhead) { m_hasFailureAhead = hasFailureAhead; }
+    void setHasFailureToLoadAhead(bool hasFailure) { m_hasFailureToLoadAhead = hasFailure; }
     bool stopsAtDeferredModule();
     bool didStopAtDeferredModule() const { return m_didStopAtDeferredModule; }
+
+    // See AbstractModuleRecord::isForAsynchronousLoads(). While it awaits the host, it is like an import that is held back.
+    enum class WaitForHost : uint8_t { None, OfModule, OfImport };
+    bool didStopForHost() const { return m_didStopAtDeferredModule && m_hasPassedWaitForHost; }
+    CyclicModuleRecord* moduleThatWalkStoppedFor() const { return m_didStopAtDeferredModule ? m_moduleThatAwaitsHost : nullptr; }
 
     bool runsAheadOfLoad() const { return m_runsAheadOfLoad == RunsAheadOfLoad::Yes; }
     bool leavesModulesForLater() const { return m_leavesModulesForLater == LeavesModulesForLater::Yes || m_hasLeftImportForLater; }
     bool evaluatesWhatItPasses() const { return m_evaluation && !leavesModulesForLater() && !m_holdUp && !m_isBelowDeferredImport; }
 
-    enum class Result : uint8_t { IsDone, ChangedAnswers, Threw };
+    enum class Result : uint8_t { IsDone, Stopped, ChangedAnswers, Threw };
     enum class KeepsAnswers : bool { No, Yes };
     Result evaluateModulesAhead(KeepsAnswers);
     // The steps of that, for a walk that has a list of the modules.
     bool isToBeEvaluated(Module) const;
     void link(Module);
-    JSPromise* evaluate(Module);
+    // Such a walk tells of the importer when it catches up with the list.
+    static constexpr unsigned importerYetToBeTold = std::numeric_limits<unsigned>::max();
+    JSPromise* evaluate(Module, unsigned indexOfImporter = importerYetToBeTold);
 
     bool isEvaluatingModule() const { return !!m_moduleBeingEvaluated; }
     bool didLeaveModuleSuspended() const { return m_didLeaveModuleSuspended; }
@@ -90,7 +97,9 @@ public:
 private:
     bool isOnPath(Module) const;
     void holdUpUntilEndOf(unsigned index);
-    void takeBackImportersLinkedMeanwhile();
+    WaitForHost waitForHostOf(Module);
+    bool noteWaitForHostOf(Module);
+    void takeBackImportersLinkedMeanwhile(unsigned indexOfImporter);
     Result failImporter(unsigned index, JSValue error);
 
     JSGlobalObject* const m_globalObject;
@@ -117,6 +126,9 @@ private:
     Vector<unsigned> m_indicesOfImporters;
     size_t m_numberOfModulesEvaluated { 0 };
     Module m_moduleBeingEvaluated;
+    // What the walk entered behind it does not lead to the module.
+    unsigned m_indexOfImporterOfModuleBeingEvaluated { importerYetToBeTold };
+    CyclicModuleRecord* m_moduleThatAwaitsHost { nullptr };
     struct HoldUp {
         size_t numberOfModulesAhead;
         unsigned untilEndOf;
@@ -129,7 +141,8 @@ private:
     bool m_isBelowDeferredImport { false };
     bool m_hasLeftImportForLater { false };
     bool m_hasLeftModuleForLater { false };
-    bool m_hasFailureAhead { false };
+    bool m_hasPassedWaitForHost { false };
+    bool m_hasFailureToLoadAhead { false };
     bool m_didStopAtDeferredModule { false };
     bool m_didFailToLink { false };
     bool m_didModuleThrow { false };

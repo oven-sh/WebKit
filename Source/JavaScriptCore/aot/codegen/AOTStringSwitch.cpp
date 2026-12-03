@@ -82,7 +82,7 @@ public:
     {
         Vector<SwitchCase, 8> cases;
         for (const CodeGenerator::ComparisonWithLiteral& comparison : chain.comparisons) {
-            bool isRepeated = std::ranges::any_of(cases, [&](const SwitchCase& earlier) { return earlier.string == comparison.literal; });
+            bool isRepeated = std::ranges::any_of(cases, [&](const SwitchCase& earlier) { return types().spellSameText(earlier.string, comparison.literal); });
             if (!isRepeated)
                 cases.append(SwitchCase { comparison.literal, m_strings.textOf(comparison.literal), cases.isEmpty() ? first.branchTargets().taken : generator().edgeOutOf(comparison.block, 0) });
         }

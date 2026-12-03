@@ -103,6 +103,9 @@ struct GlobalObjectMethodTable {
     ScriptFetchParameters::Type (*moduleTypeInRegistry)(JSGlobalObject*, StringView key, ScriptFetchParameters::Type) { nullptr };
     // What the modules that an import() runs get of the async context of the call.
     JSValue (*asyncContextOfImport)(JSGlobalObject*, JSValue asyncContext) { nullptr };
+    // A top-level load registers its module once it has the source. The host has replaced some source since it was asked for this one, when
+    // VM::ImportOrderState::numberOfReplacedSources was `askedAt` or less. The source is empty unless the load has registered it.
+    void (*didSettleFetchThatMayBeOutdated)(JSGlobalObject*, JSModuleLoader*, const Identifier& key, uint32_t askedAt, JSValue registeredSource) { nullptr };
     const AOT::ModuleHost* moduleHost { nullptr };
 #endif
 };

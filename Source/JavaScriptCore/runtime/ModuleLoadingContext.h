@@ -88,10 +88,16 @@ public:
 #if USE(BUN_JSC_ADDITIONS)
     // Of a top-level load: the one that it is a load of. The key may have been given to another since.
     void setEntry(VM& vm, ModuleRegistryEntry* entry) { m_entry.setMayBeNull(vm, this, entry); }
+    void setKeyOfTopLevelLoad(const Identifier& key) { m_moduleRequest.m_specifier = key; }
     OptionSet<ModuleLoadFlag> flags() const { return m_flags; }
     // Of a top-level load: the VM::numberOfSynchronousModuleQueue() that it began in.
     uint32_t queueOfLoad() const { return m_queueOfLoad; }
     void setQueueOfLoad(uint32_t queue) { m_queueOfLoad = queue; }
+    // Of a top-level load: VM::ImportOrderState::numberOfReplacedSources as it began.
+    uint32_t beganAt() const { return m_beganAt; }
+    void setBeganAt(uint32_t beganAt) { m_beganAt = beganAt; }
+    bool isTrackedUntilSourceComes() const { return m_isTrackedUntilSourceComes; }
+    void setIsTrackedUntilSourceComes() { m_isTrackedUntilSourceComes = true; }
     // JSModuleLoader::loadModuleSync() has returned without it, so it runs nothing any more.
     bool isAbandoned(VM&) const;
     // Of an import(). See JSModuleLoader::asyncContextOfImport().
@@ -113,7 +119,9 @@ private:
     Step m_step { Step::Main };
 #if USE(BUN_JSC_ADDITIONS)
     bool m_standsForLoadInProgress { false };
+    bool m_isTrackedUntilSourceComes { false };
     uint32_t m_queueOfLoad { 0 };
+    uint32_t m_beganAt { 0 };
 #endif
     AbstractModuleRecord::ModuleRequest m_moduleRequest;
     const RefPtr<ScriptFetcher> m_scriptFetcher;

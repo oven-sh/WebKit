@@ -909,7 +909,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTResolvePromiseOrReturnResult, EncodedJSValu
             resolveWithReturned(*instance, vm, resolved, resolution);
         OPERATION_RETURN(scope, JSValue::encode(promise));
     }
-    bool isNotThenable = !resolution.isObject() || isDefinitelyNonThenable(asObject(resolution), globalObject);
+    bool isNotThenable = !resolution.isObject() || (resolution.asCell()->type() != JSPromiseType && isDefinitelyNonThenable(asObject(resolution), globalObject));
     SavedFrame* saved = SavedFrame::forFrame(*instance, frame);
     if (isNotThenable) {
         if (saved)
@@ -1052,7 +1052,6 @@ JSC_DEFINE_JIT_OPERATION(operationAOTAsyncIteratorStep, EncodedJSValue, (Instanc
     SavedFrame* newSavedFrame = consumer & consumerOfStepHasNewSavedFrame ? std::bit_cast<SavedFrame*>(slotsOfStub[driverSlotInStubFrame]) : nullptr;
     StepAnswer answer = consumer & consumerOfStepAwaitsCall ? StepAnswer::IsPromise : StepAnswer::ResumesDriver;
     AsyncGeneratorStep step = stepAsyncIterator(*instance, frame, newSavedFrame, answer, asyncIteratorArgument(iterator, entry), JSValue::decode(sent));
-    OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
     instance->coroutines.stepStatus = static_cast<uint32_t>(step.status);
     OPERATION_RETURN(scope, JSValue::encode(step.value));
 }
@@ -1062,7 +1061,6 @@ JSC_DEFINE_JIT_OPERATION(operationAOTFinishAsyncIteratorStep, EncodedJSValue, (I
     constexpr Entry entry = Entry::operationAOTFinishAsyncIteratorStep;
     AOT_OPERATION_BEGIN(instance, entry);
     AsyncGeneratorStep step = finishAsyncGeneratorStep(*instance, std::bit_cast<const uint64_t*>(callFrame), cellArgument<JSAsyncGenerator>(generator, entry), JSValue::decode(returned), consumerMayContinue);
-    OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
     instance->coroutines.stepStatus = static_cast<uint32_t>(step.status);
     OPERATION_RETURN(scope, JSValue::encode(step.value));
 }
@@ -1082,6 +1080,11 @@ JSC_DEFINE_JIT_OPERATION(operationAOTRejectWithException, JSCell*, (Instance* in
     auto* frame = std::bit_cast<const uint64_t*>(frameBits);
     if (JSAsyncGenerator* generator = asyncGeneratorEnteredByStub(*instance, frame)) {
         rejectAsyncGeneratorStep(*instance, std::bit_cast<const uint64_t*>(frame[0]), generator, value);
+        // The stubs that call this do not check for an exception on this path.
+        if (vm.hasPendingTerminationException()) [[unlikely]] {
+            catchScope.clearException();
+            vm.traps().fireTrap(VMTraps::NeedTermination);
+        }
         OPERATION_RETURN(scope, vm.fastAsyncGeneratorSentinel());
     }
     SavedFrame* saved = SavedFrame::forFrame(*instance, frame);

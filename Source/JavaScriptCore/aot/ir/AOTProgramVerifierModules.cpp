@@ -338,7 +338,7 @@ static std::optional<InternalErrorKind> findModuleError(const Program& program, 
         : !rules.hasRuntimeModule || isLibrary;
     bool hasValidLinks = (!!module.referrer == rules.hasReferrer || (module.referrer && module.kind == ModuleKind::CommonJs))
         && (!module.data || rules.canHaveData)
-        && (!module.typeAttribute || isUncompiledCode(module) || module.kind == ModuleKind::Data)
+        && (!module.typeAttribute || isUncompiledCode(module) || module.kind == ModuleKind::Data || (module.kind == ModuleKind::SourceText && !isLibrary))
         && !!module.namespaceLayout == hasNamespaceLayout(module.kind);
     auto isBound = [&](const ModuleExport& entry) {
         return hasOneBinding(program, entry, modulesWithVariableThatHoldsMock, modulesWithInstances);

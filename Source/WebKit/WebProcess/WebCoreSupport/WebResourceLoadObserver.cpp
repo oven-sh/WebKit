@@ -96,7 +96,7 @@ void WebResourceLoadObserver::requestStorageAccessUnderOpener(const RegistrableD
     }
 }
     
-ResourceLoadStatistics& WebResourceLoadObserver::ensureResourceStatisticsForRegistrableDomain(const RegistrableDomain& domain)
+ResourceLoadStatistics& WebResourceLoadObserver::ensureResourceStatisticsForRegistrableDomain(const RegistrableDomain& domain) LIFETIME_BOUND
 {
     RELEASE_ASSERT(!isEphemeral());
 
@@ -406,7 +406,7 @@ void WebResourceLoadObserver::logUserInteractionWithReducedTimeResolution(const 
                 RefPtr webPage = WebPage::fromCorePage(*protect(protect(mainFrameDocument)->page()));
                 RELEASE_LOG_FORWARDABLE(SiteIsolation, WebResourceLoadObserverLogUserInteractionWithReducedTimeResolutionWithRemoteFrame, openerWebPage ? openerWebPage->identifier().toUInt64() : 0);
                 if (webPage && openerWebPage) {
-                    if (auto openerURL = webPage->mainFrameOpenerURL(); !openerURL.isEmpty()) {
+                    if (auto openerURL = webPage->mainFrameOpenerURL(); !openerURL.isEmpty() && !openerURL.isAboutBlank()) {
                         RegistrableDomain openerDomain { openerURL };
                         if (topFrameDomain != openerDomain && !mainFrameDocument->hasRequestedPageSpecificStorageAccessWithUserInteraction(topFrameDomain)) {
                             openerWebPage->addDomainWithPageLevelStorageAccess(openerDomain, topFrameDomain);

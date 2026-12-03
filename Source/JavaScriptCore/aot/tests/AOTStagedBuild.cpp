@@ -525,7 +525,7 @@ Machine::Procedure* StagedBuild::machineOperationsOf(const Code& code, MachineSt
     return m_state->workerFor(code.unit()) ? emitMachineOperations(code, wanted) : nullptr;
 }
 
-Machine::Procedure* StagedBuild::emitMachineOperations(const Code& codeToEmit, MachineState wanted)
+Machine::Procedure* StagedBuild::emitMachineOperations(const Code& codeToEmit, MachineState wanted, bool mayLeaveBarriersToLaterOnes)
 {
     State& state = *m_state;
     const Code* code = &codeToEmit;
@@ -544,8 +544,13 @@ Machine::Procedure* StagedBuild::emitMachineOperations(const Code& codeToEmit, M
     machine.records.frame.readsCallerFrame = readsCallerFrame(inputs, *code);
     setStackCheckGenerator(machine.procedure, code->holdsCallThatPlanHasNotCounted() ? StackCheck::Required : inputs.plan.conventions().stackCheckOf(unit), machine.records.frame, machine.stackChecks);
 
-    CodeGenerator generator(FunctionInputs { m_build, worker.walker().types(), inputs, *code }, machine.procedure, machine.records);
-    if (generator.run() == GenerationResult::Failed) {
+    std::optional<CodeGenerator> generator(std::in_place, FunctionInputs { m_build, worker.walker().types(), inputs, *code, mayLeaveBarriersToLaterOnes }, machine.procedure, machine.records);
+    GenerationResult result = generator->run();
+    if (result == GenerationResult::MustNotLeaveBarriers) {
+        generator.reset();
+        return emitMachineOperations(codeToEmit, wanted, false);
+    }
+    if (result == GenerationResult::Failed) {
         state.hasFailed = true;
         return nullptr;
     }

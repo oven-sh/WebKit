@@ -90,6 +90,7 @@ public:
 
     const ModuleData& data(ModuleID module) const { return m_modules[checkedIndex(module)]; }
     std::span<const ModuleRequestData> requests(ModuleID module) const { return listOf(m_tables->moduleRequests(), module, &ModuleData::firstRequest); }
+    bool hasCheckOfNames(ModuleID importer) const { return beginsWithCheckOfNames(m_modules, requests(importer)); }
     ModuleID checkOfNames(ModuleID importer) const { return requests(importer).front().targetModule(); }
     auto imports(ModuleID module) const { return requests(module) | std::views::filter(isImport); }
     DynamicStars dynamicStars(ModuleID module) const { return { requests(module), m_tables->starsAsWritten().empty() ? std::span<const StarAsWrittenData> { } : starsAsWritten(module) }; }
@@ -102,7 +103,7 @@ public:
         size_t index = checkedIndex(module);
         const ModuleData& record = m_modules[index];
         const ModuleData& nextRecord = m_modules[index + 1];
-        return !record.capturesExports() && (record.firstRequiredName != nextRecord.firstRequiredName || record.firstSyntheticExport != nextRecord.firstSyntheticExport || record.hasCheckOfNames());
+        return !record.capturesExports() && (record.firstRequiredName != nextRecord.firstRequiredName || record.firstSyntheticExport != nextRecord.firstSyntheticExport || hasCheckOfNames(module));
     }
     uint32_t endOfLinkRequests(ModuleID module) const { return m_modules[checkedIndex(module) + 1].firstLinkRequest; }
     ModuleID leaderInLink(ModuleID module) const { return ModuleID(allLinkRequests()[data(module).firstLinkRequest]); }
@@ -160,6 +161,8 @@ public:
 
     std::optional<ModuleID> findByPath(StringView publicPath) const { return findByPath(publicPath, publicPath.hash()); }
     std::optional<ModuleID> findByPath(StringView publicPath, unsigned hashOfPath) const;
+    std::optional<ModuleID> findForm(StringView publicPath, StringView queryOfType) const;
+    bool isFormOfType(ModuleID, ASCIILiteral queryOfType) const;
     bool mayHaveAttributeVariants() const { return mayContainPrefixWithHash(hashOfAnyQuery); }
     bool hasAttributeVariant(StringView publicPath) const;
     Vector<ModuleID, 2> importAttributeVariants(StringView publicPath) const;

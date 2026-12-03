@@ -975,11 +975,20 @@ macro equalityComparisonOp(opcodeName, opcodeStruct, integerComparison)
     llintOpWithReturn(op_%opcodeName%, opcodeStruct, macro (size, get, dispatch, return)
         get(m_rhs, t0)
         get(m_lhs, t2)
-        loadConstantOrVariableInt32(size, t0, t1, .slow)
-        loadConstantOrVariableInt32(size, t2, t0, .slow)
+        loadConstantOrVariable(size, t0, t1)
+        loadConstantOrVariable(size, t2, t0)
+        bqb t0, numberTag, .notBothInt32
+        bqb t1, numberTag, .notBothInt32
+    .compare:
         integerComparison(t0, t1, t0)
         orq ValueFalse, t0
         return(t0)
+
+    .notBothInt32:
+        andq ~1, t0, t2
+        bqneq t2, ValueFalse, .slow
+        andq ~1, t1, t2
+        bqeq t2, ValueFalse, .compare
 
     .slow:
         callSlowPath(_slow_path_%opcodeName%)
@@ -1531,13 +1540,45 @@ llintOpWithReturn(op_typeof_is_undefined, OpTypeofIsUndefined, macro (size, get,
     return(t0)
 end)
 
+macro branchIfTypeofIsNotPlainObject(cell, notObject, function, slow)
+    bbb JSCell::m_type[cell], ObjectType, notObject
+    btbnz JSCell::m_flags[cell], MasqueradesAsUndefined, slow
+    btbz JSCell::m_flags[cell], constexpr OverridesGetCallData, .plainObject
+    bbb JSCell::m_type[cell], JSFunctionType, slow
+    bbbeq JSCell::m_type[cell], InternalFunctionType, function
+    jmp slow
+.plainObject:
+end
+
+llintOpWithReturn(op_typeof_is_object, OpTypeofIsObject, macro (size, get, dispatch, return)
+    get(m_operand, t1)
+    loadConstantOrVariable(size, t1, t0)
+    btqnz t0, notCellMask, .opTypeOfIsObjectIsImm
+    branchIfTypeofIsNotPlainObject(t0, .opTypeOfIsObjectFalse, .opTypeOfIsObjectFalse, .opTypeOfIsObjectSlowCase)
+    move ValueTrue, t0
+    return(t0)
+.opTypeOfIsObjectIsImm:
+    cqeq t0, ValueNull, t0
+    orq ValueFalse, t0
+    return(t0)
+.opTypeOfIsObjectFalse:
+    move ValueFalse, t0
+    return(t0)
+.opTypeOfIsObjectSlowCase:
+    callSlowPath(_slow_path_typeof_is_object)
+    dispatch()
+end)
+
 llintOpWithReturn(op_typeof_is_function, OpTypeofIsFunction, macro (size, get, dispatch, return)
     get(m_operand, t1)
     loadConstantOrVariable(size, t1, t0)
-    btqnz t0, notCellMask, .opTypeOfIsFunctionIsImm
-    bbaeq JSCell::m_type[t0], ObjectType, .opTypeOfIsFunctionSlowCase
-.opTypeOfIsFunctionIsImm:
+    btqnz t0, notCellMask, .opTypeOfIsFunctionFalse
+    branchIfTypeofIsNotPlainObject(t0, .opTypeOfIsFunctionFalse, .opTypeOfIsFunctionTrue, .opTypeOfIsFunctionSlowCase)
+.opTypeOfIsFunctionFalse:
     move ValueFalse, t0
+    return(t0)
+.opTypeOfIsFunctionTrue:
+    move ValueTrue, t0
     return(t0)
 .opTypeOfIsFunctionSlowCase:
     callSlowPath(_slow_path_typeof_is_function)
@@ -2145,13 +2186,14 @@ macro putByValOp(opcodeName, opcodeStruct, osrExitPoint, typedArrayPutByVal)
     end)
 end
 
-# Stores an int32 into an in-bounds element of an integer typed array. Expects the base cell in t1
-# and the sign-extended index in t3.
-macro putByValIntegerTypedArray(size, get, dispatch, setLargeTypedArray, slowPath)
-    loadTypedArrayVector(t1, t3, Uint32ArrayType - FirstTypedArrayType + 1, setLargeTypedArray, t0, slowPath)
+# Stores a number into an in-bounds element of an integer, Float32 or Float64 typed array. Expects the
+# base cell in t1 and the sign-extended index in t3.
+macro putByValNumberTypedArray(size, get, dispatch, setLargeTypedArray, slowPath)
+    loadTypedArrayVector(t1, t3, NumberOfTypedArrayTypesExcludingBigIntArraysAndDataView, setLargeTypedArray, t0, slowPath)
 
     get(m_value, t1)
-    loadConstantOrVariableInt32(size, t1, t6, slowPath)
+    loadConstantOrVariable(size, t1, t6)
+    bqb t6, numberTag, .notInt32
 
     bia t2, Uint8ClampedArrayType - FirstTypedArrayType, .aboveUint8ClampedArray
     bineq t2, Uint8ClampedArrayType - FirstTypedArrayType, .store8
@@ -2166,12 +2208,33 @@ macro putByValIntegerTypedArray(size, get, dispatch, setLargeTypedArray, slowPat
     dispatch()
 
 .aboveUint8ClampedArray:
-    bia t2, Uint16ArrayType - FirstTypedArrayType, .store32
+    bia t2, Uint16ArrayType - FirstTypedArrayType, .aboveUint16Array
     storeh t6, [t0, t3, 2]
     dispatch()
 
-.store32:
+.aboveUint16Array:
+    bia t2, Uint32ArrayType - FirstTypedArrayType, .int32ToDouble
     storei t6, [t0, t3, 4]
+    dispatch()
+
+.int32ToDouble:
+    ci2ds t6, ft0
+    jmp .storeDouble
+
+.notInt32:
+    bibeq t2, Uint32ArrayType - FirstTypedArrayType, slowPath
+    # Anything other than a non-NaN double becomes NaN here.
+    addq numberTag, t6
+    fq2d t6, ft0
+    bdnequn ft0, ft0, slowPath
+.storeDouble:
+    bieq t2, Float32ArrayType - FirstTypedArrayType, .storeFloat32
+    bineq t2, Float64ArrayType - FirstTypedArrayType, slowPath
+    stored ft0, [t0, t3, 8]
+    dispatch()
+.storeFloat32:
+    cd2f ft0, ft0
+    storef ft0, [t0, t3, 4]
     dispatch()
 end
 
@@ -2179,7 +2242,7 @@ putByValOp(put_by_val, OpPutByVal, macro (size, dispatch)
 .osrReturnPoint:
     getterSetterOSRExitReturnPoint(op_put_by_val, size)
     dispatch()
-end, putByValIntegerTypedArray)
+end, putByValNumberTypedArray)
 
 # Defining an indexed property of a typed array has different semantics, so leave it to the slow path.
 putByValOp(put_by_val_direct, OpPutByValDirect, macro (size, dispatch)
@@ -2348,13 +2411,22 @@ macro equalityJumpOp(opcodeName, opcodeStruct, integerComparison)
     llintOpWithJump(op_%opcodeName%, opcodeStruct, macro (size, get, jump, dispatch)
         get(m_lhs, t2)
         get(m_rhs, t3)
-        loadConstantOrVariableInt32(size, t2, t0, .slow)
-        loadConstantOrVariableInt32(size, t3, t1, .slow)
+        loadConstantOrVariable(size, t2, t0)
+        loadConstantOrVariable(size, t3, t1)
+        bqb t0, numberTag, .notBothInt32
+        bqb t1, numberTag, .notBothInt32
+    .compare:
         integerComparison(t0, t1, .jumpTarget)
         dispatch()
 
     .jumpTarget:
         jump(m_targetLabel)
+
+    .notBothInt32:
+        andq ~1, t0, t2
+        bqneq t2, ValueFalse, .slow
+        andq ~1, t1, t2
+        bqeq t2, ValueFalse, .compare
 
     .slow:
         callSlowPath(_llint_slow_path_%opcodeName%)

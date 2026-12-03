@@ -153,8 +153,6 @@ public:
     PlacesSeenByPlans placesSeenByPlans;
     std::unique_ptr<RegExpLiterals> regExpLiterals;
     std::unique_ptr<FormatPatternState, FormatPatternStateDeleter> formatPatternState;
-    BitVector filesWithKnownFirstLoad;
-    BitVector filesFirstLoadedSynchronously;
     BitVector filesWhoseTextHostKeeps;
     BitVector filesWhoseKeptTextWasCompiled;
     BitVector filesWhoseKeptTextWasReadBelowVitest;

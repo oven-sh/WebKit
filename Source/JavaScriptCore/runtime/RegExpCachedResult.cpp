@@ -38,6 +38,7 @@ void RegExpCachedResult::visitAggregateImpl(Visitor& visitor)
     visitor.append(m_lastInput);
     visitor.append(m_lastRegExp);
     if (m_state == State::Reified) {
+        WTF::loadLoadFence();
         visitor.append(m_reifiedInput);
         visitor.append(m_reifiedResult);
         visitor.append(m_reifiedLeftContext);
@@ -125,6 +126,7 @@ NEVER_INLINE JSArray* RegExpCachedResult::lastResult(JSGlobalObject* globalObjec
         m_reifiedResult.setWithoutWriteBarrier(result);
         m_reifiedLeftContext.clear();
         m_reifiedRightContext.clear();
+        vm.mutatorFence();
         m_state = State::Reified;
         vm.writeBarrier(owner);
     }

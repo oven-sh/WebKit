@@ -1100,6 +1100,7 @@ void VMState::attachImage(VM& vm)
         counts = makeUnique<RuntimeCounts>(vm);
     runtimeTable = makeUnique<RuntimeTable>(vm);
     callSiteCache = makeUnique<CallSiteCache>();
+    caches->add(CacheKind::ClearedEachCollection, "sources of module bodies"_s, callSiteCache->sourcesOfModuleBodies());
     propertyCaches = makeUnique<VMPropertyCaches>(vm);
 #if OS(LINUX) && ENABLE(AOT_GUARDED_PAGES)
     didMapPropertyCachesOfThread();
@@ -1855,7 +1856,7 @@ void ProgramStatics::willAnalyzeHeap(VM& vm)
         m_structureOfScopesOfClosures = createStructureOfScopesInHeapSnapshots(vm, m_instance.globalObject);
         immortalCells.add(m_structureOfScopesOfClosures);
     }
-    DeferGCForAWhile deferGC(vm);
+    ASSERT(vm.heap.isDeferred());
     Vector<std::pair<JSCell*, JSCell*>>& scopes = m_scopesOfClosures.list;
     scopes.shrink(0);
     {

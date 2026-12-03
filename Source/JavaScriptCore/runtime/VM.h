@@ -46,6 +46,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include <JavaScriptCore/JSDateMath.h>
 #include <JavaScriptCore/KeyAtomStringCache.h>
 #include <JavaScriptCore/NativeFunction.h>
+#include <JavaScriptCore/NonLatin1SingleCharacterStringCache.h>
 #include <JavaScriptCore/NumericStrings.h>
 #include <JavaScriptCore/PropertyRun.h>
 #include <JavaScriptCore/SmallStrings.h>
@@ -65,6 +66,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include <wtf/ObjectIdentifier.h>
 #include <wtf/ScopedLambda.h>
 #include <wtf/ThreadSafeRefCountedWithSuppressingSaferCPPChecking.h>
+#include <wtf/WeakRandom.h>
 #include <wtf/text/AdaptiveStringSearcher.h>
 
 #if ENABLE(WEBASSEMBLY)
@@ -323,6 +325,10 @@ public:
     VMIdentifier identifier() const { return m_identifier; }
     bool isEntered() const { return !!entryScope; }
 
+    // Changes whenever the VM is entered while not already entered. If the VM was not entered at two moments and this
+    // count is the same at both, no JavaScript ran between them.
+    uint64_t outermostEntryCount() const { return m_outermostEntryCount; }
+
     inline CallFrame* topJSCallFrame() const;
     JS_EXPORT_PRIVATE JSGlobalObject* topFrameGlobalObject();
 
@@ -377,7 +383,7 @@ public:
     }
 
     void throwTerminationException();
-    void throwTerminationExceptionIfNeeded();
+    JS_EXPORT_PRIVATE void throwTerminationExceptionIfNeeded();
 
     enum class EntryScopeService : uint8_t {
         // Sticky services i.e. if set, these will never be cleared.
@@ -704,6 +710,7 @@ public:
     Ref<StringImpl> lastAtomizedIdentifierStringImpl { *StringImpl::empty() };
     Ref<AtomStringImpl> lastAtomizedIdentifierAtomStringImpl { *static_cast<AtomStringImpl*>(StringImpl::empty()) };
     KeyAtomStringCache keyAtomStringCache;
+    NonLatin1SingleCharacterStringCache nonLatin1SingleCharacterStringCache;
     // Bytecode-cache decode: one lazy [class(c0)<<6|class(c1)] -> atom table for the bulk of minified identifiers, shared by every Decoder. The 64 classes are the ASCII identifier characters (Decoder::atomForInlineString).
     static constexpr unsigned cachedBytecodeTwoCharacterAtomsSize = 64 * 64;
     AtomStringImpl** ensureCachedBytecodeTwoCharacterAtoms();
@@ -1628,8 +1635,12 @@ public:
         uint64_t lastChange { 0 };
         uint64_t lastChangeOfResolution { 0 };
         uint32_t numberOfResolvedRequests { 0 };
+        // See GlobalObjectMethodTable::didSettleFetchThatMayBeOutdated.
+        uint32_t numberOfReplacedSources { 0 };
+        bool tracksLoadsThatAwaitSource { false };
         bool isRunningDeferredModule { false }; // Or a module that is evaluated ahead of one.
         bool isInBatchOfChanges { false };
+        bool hasModulesForAsynchronousLoads { false };
         bool isHostResolving { false }; // What a load has been answered stands against what the code that answers it changes.
     };
     ImportOrderState& importOrderState() LIFETIME_BOUND { return m_importOrderState; }
@@ -1659,6 +1670,8 @@ private:
 
     Vector<Function<void()>> m_didPopListeners;
 
+    uint64_t m_outermostEntryCount { 0 };
+
 #if ENABLE(DFG_DOES_GC_VALIDATION)
     DoesGCCheck m_doesGC;
 #endif
@@ -1677,6 +1690,7 @@ private:
     friend class FFI::CallbackEntryScope;
 #endif
     friend class VMTraps;
+    friend class VMEntryScope;
 };
 
 static_assert(OBJECT_OFFSETOF(VM, topEntryFrame) == OBJECT_OFFSETOF(VM, topCallFrame) + sizeof(void*), "We load/store these using a pair instruction");

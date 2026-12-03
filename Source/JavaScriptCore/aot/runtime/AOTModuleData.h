@@ -61,8 +61,8 @@ struct ModuleData {
         IsLinkedWithEntryPoint = 1 << 11,
         EvaluatesItself = 1 << 12,
         IsLibraryCodeWithFilePath = 1 << 13,
+        HasTypeInPath = 1 << 13,
         MayRunAsOriginal = 1 << 13,
-        HasCheckOfNames = 1 << 13,
         IsOfLibrary = 1 << 14,
         CapturesOnDemand = 1 << 15,
         OnlyPassesLinkOn = 1 << 15,
@@ -90,7 +90,7 @@ struct ModuleData {
     Number24 firstEvaluationRequest;
     uint8_t hasInstalledPositions : 1;
     uint8_t loadedByLoader : 1;
-    uint8_t wrapsCommonJSModule : 1;
+    uint8_t wrapsCommonJSModuleOrHasExportsReadOffModuleObject : 1;
     uint8_t importedByModule : 1;
     uint8_t importedWhileItRunsOrAsNamespace : 1;
     uint8_t wrappedByFacadeOrLeadsToFileOrIsHeld : 1;
@@ -119,7 +119,13 @@ struct ModuleData {
     bool isLinkedWithEntryPoint() const { return has(Flag::IsLinkedWithEntryPoint); }
     bool evaluatesItself() const { return has(Flag::EvaluatesItself); }
     bool isLoadedByLoader() const { return loadedByLoader; }
-    bool isFacade() const { return wrapsCommonJSModule; }
+    bool isFacade() const
+    {
+        if (!wrapsCommonJSModuleOrHasExportsReadOffModuleObject) [[likely]]
+            return false;
+        return kind != ModuleKind::CommonJs;
+    }
+    bool hasExportsReadOffModuleObject() const { return kind == ModuleKind::CommonJs && wrapsCommonJSModuleOrHasExportsReadOffModuleObject; }
     bool hasFacade() const { return kind == ModuleKind::CommonJs && wrappedByFacadeOrLeadsToFileOrIsHeld; }
     bool leadsToImportedFile() const { return kind == ModuleKind::SourceText && wrappedByFacadeOrLeadsToFileOrIsHeld; }
     bool requireAsksWhatLoaderHolds() const { return kind == ModuleKind::Data && wrappedByFacadeOrLeadsToFileOrIsHeld; }
@@ -133,11 +139,10 @@ struct ModuleData {
     bool loaderReturnsNamespace() const { return kind == ModuleKind::Data && importedWhileItRunsOrAsNamespace; }
     bool hasRequireCacheValue() const { return (kind == ModuleKind::RuntimeSource || kind == ModuleKind::Runtime) && importedWhileItRunsOrAsNamespace; }
     SlotData requireCacheValue() const { return SlotData::create(value.offset + sizeof(EncodedJSValue), SlotRepresentation::JSValue); }
-    bool isLibraryCodeWithFilePath() const { return kind != ModuleKind::CommonJs && isOfLibrary() && has(Flag::IsLibraryCodeWithFilePath); }
+    bool isLibraryCodeWithFilePath() const { return isOfLibrary() && kind != ModuleKind::CommonJs && has(Flag::IsLibraryCodeWithFilePath); }
+    bool hasTypeInPath() const { return isESModuleOfProgram() && has(Flag::HasTypeInPath); }
     bool mayRunAsOriginal() const { return kind == ModuleKind::CommonJs && has(Flag::MayRunAsOriginal); }
     bool isOfLibrary() const { return has(Flag::IsOfLibrary); }
-    // Its first request names a module whose body throws if a file lacks a name that this one imports.
-    bool hasCheckOfNames() const { return isESModuleOfProgram() && has(Flag::HasCheckOfNames); }
     bool hasLinkPlan() const { return isEntryPoint() && isLinkedWithEntryPoint(); }
 
     bool hasExportTable() const;
@@ -237,6 +242,17 @@ struct ModuleRequestData {
     constexpr uint32_t target() const { return targetBytes[0] | targetBytes[1] << 8 | highBitsOfTarget << 16; }
     ModuleID targetModule() const { return ModuleID(target()); }
 };
+
+inline bool isHoistedRequestForESModule(std::span<const ModuleData> modules, const ModuleRequestData& request)
+{
+    return request.isHoisted && modules[request.target()].isESModuleOfProgram() && !modules[request.target()].isFacade();
+}
+
+// The check is a module whose body throws if a file lacks a name that the importer asks for. The image lists every other such request apart.
+inline bool beginsWithCheckOfNames(std::span<const ModuleData> modules, std::span<const ModuleRequestData> requestsOfImporter)
+{
+    return !requestsOfImporter.empty() && isHoistedRequestForESModule(modules, requestsOfImporter.front());
+}
 
 class ModuleNumbers {
 public:

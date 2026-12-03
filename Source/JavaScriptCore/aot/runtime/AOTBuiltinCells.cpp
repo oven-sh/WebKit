@@ -401,10 +401,8 @@ JSCell* BuiltinCells::cell(uint32_t number)
     DeferTerminationForAWhile deferTermination(*m_instance.vm);
     SuspendExceptionScope exceptionOnItsWay(*m_instance.vm);
     UseOfStackKeptFromProgram stackKeptFromProgram(*m_instance.vm);
-    bool didEnterVM = m_instance.vm->didEnterVM;
     loadModuleOf(key->builtin());
     auto found = find(*key);
-    m_instance.vm->didEnterVM = didEnterVM;
     if (JSCell* filledDuringLookup = m_cells[number])
         return filledDuringLookup;
 

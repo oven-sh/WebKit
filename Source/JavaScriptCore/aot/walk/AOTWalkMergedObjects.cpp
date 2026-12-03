@@ -161,6 +161,11 @@ TypeID Walker::typeOfMergedSlot(const FieldOfScope& slot, bool isWidened)
     TypeID own = ownTypeOf(slot.values[0]);
     if (!isWidened && own && m_types.isSubset(own, TypeTable::number) && !m_types.isSubset(type, TypeTable::number) && m_types.isSubset(TypeTable::number, type))
         type = TypeTable::number;
+    if (TypeID proven = plan().slot(slot.field.layout, slot.field.field).provenType) {
+        proven = m_types.withoutPrimitives(proven, Primitive::Absent);
+        if (own && m_types.isSubset(own, proven) && !m_types.isSubset(type, proven))
+            type = proven;
+    }
     return m_types.at(type).isJavaScriptValue() ? type : TypeID();
 }
 
@@ -431,13 +436,21 @@ void Walker::updateMergedObjects(LoopSummary& summary, std::span<const Reference
 {
     if (!summary.storesIntoScopes.mergedObjects)
         return;
+    auto cellOf = [&](Reference argument) {
+        return argument && argument.isValue() ? underlyingCellOf(m_code, argument.id()) : ValueID();
+    };
     Vector<MergedHeaderObject, 1> objects;
     for (const MergedHeaderObject& merged : *summary.storesIntoScopes.mergedObjects) {
-        Reference argument = merged.position < entering.size() ? entering[merged.position] : Reference();
-        ValueID cell = argument && argument.isValue() ? underlyingCellOf(m_code, argument.id()) : ValueID();
+        ValueID cell = merged.position < entering.size() ? cellOf(entering[merged.position]) : ValueID();
         std::optional<MergeableObject> object = cell ? findMergeableObject(*this, m_state, cell) : std::nullopt;
-        if (object && object->layout == merged.object.layout && object->fields == merged.object.fields && !object->length == !merged.object.length && object->values.size() == merged.object.values.size())
-            objects.append(MergedHeaderObject { merged.position, merged.holder, cell, { }, WTF::move(*object) });
+        if (!object || object->layout != merged.object.layout || object->fields != merged.object.fields || !object->length != !merged.object.length || object->values.size() != merged.object.values.size())
+            continue;
+        // The summary may stem from another entry into the loop: ask what findMergedHeaderObjects asks.
+        if (!canTakeOverObject(cell) || (!wasBuiltInCurrentFrame(cell) && !isPassedToCopiesAlone(cell)) || std::ranges::count_if(entering, [&](Reference other) { return cellOf(other) == cell; }) != 1)
+            continue;
+        if (isNamedAtHead(m_state, cell, currentBodyIndex().blockOf(merged.holder), scopedLambda<Reference(ValueID)>([&](ValueID value) { return referenceOf(value); })))
+            continue;
+        objects.append(MergedHeaderObject { merged.position, merged.holder, cell, { }, WTF::move(*object) });
     }
     summary.storesIntoScopes.mergedObjects = objects.isEmpty() ? nullptr : std::make_shared<const Vector<MergedHeaderObject, 1>>(WTF::move(objects));
 }

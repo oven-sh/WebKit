@@ -144,6 +144,7 @@ private:
     bool hasPassedImportHeldBack() const { return m_importHeldBack || m_didLeaveFactoryToFetch; }
     Outcome reachCompiled(AOT::ModuleRecord*);
     Outcome callFactoriesOfCompiledModules(JSPromise*& pendingFactory);
+    void didFailForFactory(JSValue error, bool isFailureKept);
     void prepareCompiledModulesForLink();
 #endif
     void askForPostponedImports();
@@ -158,6 +159,7 @@ private:
     Answer answerTo(CyclicModuleRecord*, const ModuleRequest&) const;
     Answer answerWithoutRecord(ModuleRegistryEntry*) const;
     bool takesOver(const Answer&) const;
+    bool tryTakeOver(AbstractModuleRecord* imported);
     bool noteImportInFlight(const Answer&);
     void noteImportHeldBack(const Answer&);
     Outcome reachImportInFlight(const Answer&);
@@ -191,6 +193,7 @@ private:
     const Mode m_mode;
     bool m_didRequestImportInFlight { false };
     bool m_hasFailureAhead { false };
+    bool m_wasFailureAheadThrownByModule { false };
     bool m_hasImportHeldBackAhead { false };
     bool m_didStopAtImportInFlight { false };
     bool m_isFailureBehindPostponedImports { false };

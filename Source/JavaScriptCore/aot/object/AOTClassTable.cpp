@@ -579,7 +579,7 @@ JSObject* ClassTable::classPrototype(VM& vm, const LayoutData& classLayout)
         return prototype;
     if (isClassOfCreatedObjects(classLayout))
         return nullptr;
-    if (classLayout.evaluation() == EvaluationState::PredictedOnce) {
+    if (classLayout.isPredictedOnce()) {
         if (!isDefinedByClass(classLayout))
             return defineClassOfConstructorFunction(vm, classLayout);
         FunctionID constructor(classLayout.classData().classConstructor);
@@ -617,7 +617,7 @@ void ClassTable::didCreatePrototypePropertyOf(Closure* function)
 {
     FunctionID constructor = functionOfOwnClosure(*function);
     const LayoutData* classLayout = classConstructedBy(constructor);
-    if (!classLayout || isDefinedByClass(*classLayout) || classLayout->evaluation() != EvaluationState::PredictedOnce)
+    if (!classLayout || isDefinedByClass(*classLayout) || !classLayout->isPredictedOnce())
         return;
     ClosureTable& closures = m_state.objects->closures;
     if (constructor != FunctionID(classLayout->classData().classConstructor) || !closures.hasCellFor(constructor))

@@ -321,7 +321,7 @@ void Modules::checkRequiredNames(std::span<const ModuleID> modules, ModulesAsked
                 RELEASE_AND_RETURN(scope, throwExportNotFound(requiredName));
             }
         }
-        if (data(module).hasCheckOfNames()) {
+        if (m_table.hasCheckOfNames(module)) {
             ModuleID check = m_table.checkOfNames(module);
             enterBody(check, *data(check).bodyFunction());
             RETURN_IF_EXCEPTION(scope, void());
@@ -412,8 +412,10 @@ ModuleLinkWalk::ModuleLinkWalk(const Modules& modules, ModuleID root, RefPtr<Lin
     };
 
     const ModuleTable& table = modules.table();
-    if (table.data(root).hasLinkPlan()) {
-        if (modules.status(root) == ModuleStatus::Unlinked)
+    bool isUnlinked = modules.status(root) == ModuleStatus::Unlinked;
+    // The plan is of the first link alone. One that was released since is linked like any other module.
+    if (table.data(root).hasLinkPlan() && !(isUnlinked && modules.isEntryPointLinked())) {
+        if (isUnlinked)
             m_plan = table.entryPointLinkPlan();
         return;
     }
@@ -644,6 +646,11 @@ void Modules::willMock(ModuleID mocked)
     m_importersAskedAboutOriginal.clear();
     didChangeLinkState();
     m_modulesWithNoNamesOwedBelow.clearAll();
+    if (m_originalsRunUnderOwnKey.clear(mocked.index())) [[unlikely]] {
+        m_modulesThatRanBesideMockAlone.clear(mocked.index());
+        if (LoadedModule* loaded = loadedIfExists(mocked))
+            loaded->errorOfModuleThatRanBesideMock.set(*this, JSValue());
+    }
     if (hasRunBesideMockAlone(mocked)) [[unlikely]] {
         m_evictedDataOriginals.set(mocked.index(), data(mocked).kind == ModuleKind::Data);
         restoreUnmockedInstance(mocked);
@@ -878,6 +885,33 @@ bool Modules::resolvesNamesOutsideLibrary(const ModuleLinkWalk& walk, ThrowScope
     return resolvesNames;
 }
 
+// A package gets the original of a mocked package, and what lies below that is loaded with it.
+BitVector Modules::modulesBelowPackageOriginals(const ModuleLinkWalk& walk, const MocksInGraph& mocks)
+{
+    BitVector below(m_table.size());
+    BitVector originals(m_table.size());
+    Vector<ModuleID, 32> importers;
+    walk.forEachModuleOfProgram([&](ModuleID module) {
+        bool runsItself = !isMocked(module) || (module == walk.root() && mocks.loadsRootOriginal());
+        if (runsItself && !mocks.hides(module))
+            importers.append(module);
+    });
+    while (!importers.isEmpty()) {
+        ModuleID importer = importers.takeLast();
+        if (!data(importer).isESModuleOfProgram() || !isOfPackage(importer))
+            continue;
+        for (const ModuleRequestData& request : m_table.imports(importer)) {
+            ModuleID original = moduleLoadedBy(request);
+            if (request.isHoisted || request.isRequire || request.isDeferred || !runsBesideMockFor(original, importer) || originals.quickSet(original.index()))
+                continue;
+            importers.append(original);
+            for (const ModuleRequestData& requestOfOriginal : m_table.imports(original))
+                below.merge(staticImportClosure(moduleLoadedBy(requestOfOriginal), MockTraversal::Stop));
+        }
+    }
+    return below;
+}
+
 void Modules::captureSyntheticExports(const ModuleLinkWalk& walk, VisitedModuleRecords& visited)
 {
     JSGlobalObject* realm = m_instance.globalObject;
@@ -894,6 +928,7 @@ void Modules::captureSyntheticExports(const ModuleLinkWalk& walk, VisitedModuleR
     SetForScope walksOfLink(m_walksOfLink, walks);
     Vector<ModuleID, 16> path;
     size_t visitedPathLength = 0;
+    std::optional<BitVector> belowOriginals;
 
     bool didEnterRoot = walk.replay(scope, [&](ModuleID module) {
         if (status(module) != ModuleStatus::Unlinked)
@@ -905,8 +940,18 @@ void Modules::captureSyntheticExports(const ModuleLinkWalk& walk, VisitedModuleR
             path.append(module);
         return true;
     }, [&](ModuleLinkWalk::Leaf leaf, ModuleID module) {
-        if (mocks.hides(module)) [[unlikely]]
-            return;
+        if (mocks.hides(module)) [[unlikely]] {
+            if (leaf != ModuleLinkWalk::Leaf::CapturesExports)
+                return;
+            if (!belowOriginals)
+                belowOriginals = modulesBelowPackageOriginals(walk, mocks);
+            if (!belowOriginals->quickGet(module.index()))
+                return;
+            if (isMocked(fileOf(module))) {
+                evaluatePastPendingMock(module);
+                return;
+            }
+        }
         if (leaf == ModuleLinkWalk::Leaf::CapturesExports) {
             if (isDisplacedRunKept(module, walk.root())) [[unlikely]]
                 return;
@@ -943,6 +988,20 @@ void Modules::captureSyntheticExports(const ModuleLinkWalk& walk, VisitedModuleR
         visitedPathLength = std::min(visitedPathLength, path.size());
     });
     RETURN_IF_EXCEPTION(scope, void());
+    if (m_mocks && didEnterRoot) [[unlikely]] {
+        if (!belowOriginals)
+            belowOriginals = modulesBelowPackageOriginals(walk, mocks);
+        // The walk goes past barrels that only hand names on.
+        for (size_t index : *belowOriginals) {
+            if (!data(ModuleID(index)).capturesExports() || didCaptureExports(ModuleID(index)))
+                continue;
+            if (isMocked(fileOf(ModuleID(index))))
+                evaluatePastPendingMock(ModuleID(index));
+            else
+                captureExports(ModuleID(index));
+            RETURN_IF_EXCEPTION(scope, void());
+        }
+    }
     if (!walks || !didEnterRoot)
         return;
     if (walks->modulesWalked.isEmpty())
@@ -1103,7 +1162,7 @@ void Modules::finishLink(const ModuleLinkWalk& walk, LinkContext& context)
         m_instancesLinkedByLoader.appendVector(linkInstances(walk.root()));
         RETURN_IF_EXCEPTION(scope, void());
     }
-    if (data(walk.root()).hasLinkPlan()) {
+    if (walk.hasPlan()) {
         didLinkEntryPoint(walk.root(), mocks);
         return;
     }
@@ -1814,11 +1873,20 @@ void Modules::endMockLaidOverFile(ModuleID file)
             }
         }
     } else if (data(file).kind != ModuleKind::CommonJs && loaded.requiredValue) {
+        ModuleID exporting = moduleWithExportsOf(file);
+        JSValue original = loaded.valueBeforeMock.get();
+        JSObject* entry = loaded.moduleObjectFromRequire.get();
+        LoadedModule* exportingLoaded = loadedIfExists(exporting);
+        JSObject* namespaceObject = exportingLoaded && exportingLoaded->exportsWhatMockNamesAlone ? nullptr : namespaceIfCreated(exporting, ModulePhase::Evaluation);
+        bool keepsEntry = entry && namespaceObject && original == JSValue(namespaceObject);
         loaded.valueBeforeMock.set(*this, JSValue());
-        loaded.requiredValue.set(*this, JSValue());
+        loaded.requiredValue.set(*this, hasInstances(file) && keepsEntry ? original : JSValue());
         if (hasInstances(file)) {
-            loaded.moduleObjectFromRequire.set(*this, nullptr);
-            loaded.exportsGivenToObjectMadeByRequire.set(*this, JSValue());
+            if (keepsEntry)
+                entry->putDirect(vm, vm.propertyNames->exports, original);
+            else
+                loaded.moduleObjectFromRequire.set(*this, nullptr);
+            loaded.exportsGivenToObjectMadeByRequire.set(*this, keepsEntry ? original : JSValue());
         }
     }
     ModuleID module = moduleWithExportsOf(file);
@@ -2275,7 +2343,7 @@ bool Modules::isDeferredExport(const LoadedModule& loaded, const Identifier& nam
 
 bool Modules::findsItsNamesInLibraryAlone(ModuleID module) const
 {
-    if (!m_table.syntheticExports(module).empty() || data(module).hasCheckOfNames())
+    if (!m_table.syntheticExports(module).empty() || m_table.hasCheckOfNames(module))
         return false;
     return std::ranges::all_of(m_table.requiredNames(module), [&](const RequiredNameData& requiredName) {
         if (isFoundInTextOfFile(requiredName)) {

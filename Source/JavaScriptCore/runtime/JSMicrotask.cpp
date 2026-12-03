@@ -1500,6 +1500,11 @@ static void runModuleLoadTopSettled(JSGlobalObject* globalObject, VM& vm, Intern
     auto* intermediatePromise = uncheckedDowncast<JSPromise>(argument0);
     auto status = static_cast<JSPromise::Status>(payload);
 #if USE(BUN_JSC_ADDITIONS)
+    JSValue registeredSource;
+    auto didSettleFetch = makeScopeExit([&] {
+        if (!scope.exception()) [[likely]]
+            context->loader()->didSettleFetchOfLoad(globalObject, context, registeredSource);
+    });
     if (context->isAbandoned(vm)) [[unlikely]] {
         intermediatePromise->fulfill(vm, jsUndefined());
         return;
@@ -1508,6 +1513,9 @@ static void runModuleLoadTopSettled(JSGlobalObject* globalObject, VM& vm, Intern
     if (status == JSPromise::Status::Fulfilled) {
         auto moduleData = argument1;
 
+#if USE(BUN_JSC_ADDITIONS)
+        context->loader()->followModuleOfLoad(vm, context);
+#endif
         const Identifier& specifier = context->moduleRequest().m_specifier;
         auto type = context->moduleRequest().type();
         ScriptFetcher* scriptFetcher = context->scriptFetcher();
@@ -1523,6 +1531,8 @@ static void runModuleLoadTopSettled(JSGlobalObject* globalObject, VM& vm, Intern
 #else
         if (!moduleData.inherits<AbstractModuleRecord>()) {
 #endif
+        if (ModuleRegistryEntry* entry = context->loader()->getRegisteredMayBeNull(specifier, type); !entry || entry->status() == ModuleRegistryEntry::Status::New)
+            registeredSource = moduleData;
 #endif
         context->loader()->provideFetch(globalObject, specifier, type, moduleData);
         if (scope.exception()) {
@@ -2128,7 +2138,12 @@ static void runImportModuleNamespace(JSGlobalObject* globalObject, VM& vm, Inter
         // ContinueDynamicImport https://tc39.es/ecma262/#sec-ContinueDynamicImport
         // Step 6.d.ii: Call(promiseCapability.[[Resolve]], undefined, « namespace »).
         // A module namespace that exports "then" is a thenable per spec.
-        resultPromise->resolve(globalObject, vm, asObject(argument1));
+        JSObject* moduleNamespace = asObject(argument1);
+#if ENABLE(AOT)
+        if (vm.hasCompiledCode())
+            moduleNamespace = AOT::namespaceForImportCall(resultPromise, moduleNamespace);
+#endif
+        resultPromise->resolve(globalObject, vm, moduleNamespace);
     } else
         resultPromise->reject(vm, argument1);
 #if ENABLE(AOT)

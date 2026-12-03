@@ -70,6 +70,7 @@ ScopedArgumentsTable* ScopedArgumentsTable::tryCreate(VM& vm, uint32_t length)
     if (!result->m_watchpointSets.tryGrow(length)) [[unlikely]]
         return nullptr;
     std::ranges::fill(result->m_watchpointSets.mutableSpan(), nullptr);
+    vm.mutatorFence();
     return result;
 }
 

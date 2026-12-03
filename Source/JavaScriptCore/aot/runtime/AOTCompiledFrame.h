@@ -273,7 +273,7 @@ public:
         ASSERT(!m_isAtEnd);
         return m_callSite;
     }
-    const HandlerRecord* exceptionHandler() const { return callSite().exceptionHandler(*m_image); }
+    const HandlerRecord* exceptionHandler() const { return callSite().exceptionHandler(*m_image, *m_cache); }
 
     JS_EXPORT_PRIVATE void advance();
     JS_EXPORT_PRIVATE void advanceToCallerMachineFrame();

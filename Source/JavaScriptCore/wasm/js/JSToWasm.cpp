@@ -319,8 +319,7 @@ MacroAssemblerCodeRef<JITThunkPtrTag> createJSToWasmJITShared()
 
         // FIXME: We could load the entrypoint much earlier on ARM64 since we have a ton of scratch registers and already have callee in a register. Maybe that's profitable?
         JIT_COMMENT(jit, "Load callee entrypoint");
-        jit.loadPtr(MacroAssembler::Address(GPRInfo::regWS1, WebAssemblyFunction::offsetOfEntrypointLoadLocation()), GPRInfo::regWS0);
-        jit.loadPtr(MacroAssembler::Address(GPRInfo::regWS0), GPRInfo::regWS0);
+        jit.loadPtr(MacroAssembler::Address(GPRInfo::regWS1, WebAssemblyFunction::offsetOfEntrypoint()), GPRInfo::regWS0);
 
         // Store the new callee Callee[cfr]
         JIT_COMMENT(jit, "Set the callee's interpreter Wasm::Callee");
@@ -451,10 +450,15 @@ static RegisterAtOffsetList usedCalleeSaveRegisters(const Wasm::RTT& signature)
 CodePtr<JSEntryPtrTag> RTT::jsToWasmICEntrypoint() const
 {
     ASSERT(kind() == RTTKind::Function);
-    if (m_jsToWasmICCallee) [[likely]] {
+    auto existingEntrypoint = [&] {
         ASSERT(m_jsToWasmICCallee->jsToWasm());
+        if constexpr (!isX86_64())
+            WTF::crossModifyingCodeFence();
         return m_jsToWasmICCallee->jsToWasm();
-    }
+    };
+
+    if (m_jsToWasmICCallee) [[likely]]
+        return existingEntrypoint();
 
     if (Options::forceICFailure() || !Options::useJIT())
         return nullptr;
@@ -462,7 +466,7 @@ CodePtr<JSEntryPtrTag> RTT::jsToWasmICEntrypoint() const
     Locker locker(m_jitCodeLock);
     // Someone else could have been creating the code when we checked before and blocked us before getting here.
     if (m_jsToWasmICCallee)
-        return m_jsToWasmICCallee->jsToWasm();
+        return existingEntrypoint();
 
     CCallHelpers jit;
 
@@ -694,8 +698,7 @@ bool RTT::emitJSToWasmICEntrypoint(CCallHelpers& jit, const RegisterAtOffsetList
 
     // FIXME: We could load this much earlier on ARM64 since we have a ton of scratch registers and already have callee in a register. Maybe that's profitable?
     jit.loadPtr(CCallHelpers::addressFor(CallFrameSlot::callee), stackLimitGPR);
-    jit.loadPtr(MacroAssembler::Address(stackLimitGPR, WebAssemblyFunction::offsetOfEntrypointLoadLocation()), stackLimitGPR);
-    jit.loadPtr(MacroAssembler::Address(stackLimitGPR), stackLimitGPR);
+    jit.loadPtr(MacroAssembler::Address(stackLimitGPR, WebAssemblyFunction::offsetOfEntrypoint()), stackLimitGPR);
 
     if (pointersInImage) {
         jit.loadPtr(CCallHelpers::Address(GPRInfo::wasmContextInstancePointer, JSWebAssemblyInstance::offsetOfImageCodePointers()), scratchGPR);

@@ -70,7 +70,10 @@ bool Modules::importsOriginalDespiteMock(ModuleID fileOrModule, ModuleID importe
     }
     if (askedBy == OriginalRequester::ImportCall && !asked.iterator->value.isGiven)
         return false;
-    bool getsOriginal = asked.iterator->value.isGiven || asked.iterator->value.staysLinked;
+    auto isCopyForFactory = [&] {
+        return m_factoryLoadedImporters.containsIf([&](const auto& pair) { return pair.first == importer; });
+    };
+    bool getsOriginal = asked.iterator->value.isGiven || (asked.iterator->value.staysLinked && !isCopyForFactory());
     if (getsOriginal)
         m_importersLinkedToOriginal.set(asked.iterator->key, GotOriginal { m_instance.vm->aotState().momentOfLoads, false, m_timesMocked.get(mocked), false, asked.iterator->value.isGiven });
     else if (auto got = m_importersLinkedToOriginal.find(asked.iterator->key); got != m_importersLinkedToOriginal.end())
@@ -536,12 +539,73 @@ bool Modules::isOnCycleWithOtherMock(ModuleID mocked) const
     });
 }
 
-void Modules::noteLoadBegunByFactories(ModuleID root)
+bool Modules::isOnCycleWithLaterMock(ModuleID importer) const
+{
+    const CyclesOfImports& cycles = cyclesOfImports();
+    const CyclesOfImports::Member* own = cycles.find(importer);
+    if (!own || !m_table.hasFilePath(importer))
+        return false;
+    return std::ranges::any_of(cycles.membersOf(own->cycle), [&](uint32_t index) {
+        ModuleID member(index);
+        return member != importer && m_table.hasFilePath(member) && wasLinkedBeforeMock(member, importer);
+    });
+}
+
+BitVector Modules::mocksOfFilesAndLibraryModules() const
+{
+    BitVector mocks = m_libraryModulesWithMock;
+    mocks.merge(m_modulesWithDeferredMock);
+    return mocks;
+}
+
+bool Modules::waitsForFactoryBelow(ModuleID module) const
+{
+    BitVector mocksBelow = mocksOfFilesAndLibraryModules();
+    mocksBelow.filter(staticImportClosure(module, MockTraversal::Stop));
+    bool waits = false;
+    for (size_t mocked : mocksBelow)
+        waits |= !activeMock(ModuleID(mocked)) && pendingFactoryCallID(ModuleID(mocked));
+    return waits;
+}
+
+bool Modules::isInLoadThatWaitsForFactoryBelow(ModuleID module)
+{
+    if (m_factoryBlockedImportRoots.isEmpty() && m_factoryBlockedFetches.isEmpty()) [[likely]]
+        return false;
+    if (!data(module).isESModuleOfProgram() || data(module).isFacade() || isMocked(module) || status(module) > ModuleStatus::Linked)
+        return false;
+    if (!waitsForFactoryBelow(module))
+        return false;
+    auto leadsToModule = [&](ModuleID root) {
+        return root == module || staticImportClosure(root, MockTraversal::Stop).get(module.index());
+    };
+    return m_factoryBlockedImportRoots.containsIf(leadsToModule) || m_factoryBlockedFetches.containsIf([&](const auto& held) {
+        return held.second->status() == JSPromise::Status::Pending && leadsToModule(held.first);
+    });
+}
+
+bool Modules::isRequirerOutsideChainOfFactory(ModuleID mocked) const
+{
+    return m_currentRequirer && host().isInPendingFactoryChain && !host().isInPendingFactoryChain(m_instance.globalObject, fileOf(m_currentRequirer), mocked) && !host().isRequestedByPendingFactory(m_instance.globalObject, mocked);
+}
+
+bool Modules::isRequiredBeforeFactorySettles(ModuleID mocked) const
+{
+    if (m_modulesWithPendingMock.get(mocked.index()) || data(mocked).isFacade())
+        return false;
+    bool isAlwaysRejected = false;
+    uint64_t call = pendingFactoryCallID(mocked, &isAlwaysRejected);
+    return call && !isAlwaysRejected && !isRequirerOutsideChainOfFactory(mocked) && !m_rejectedRequires.containsIf([&](const RejectedRequire& pair) { return pair.mocked == mocked && pair.call == call; });
+}
+
+void Modules::noteLoadBegunByFactories(ModuleID root, LoadKind kind)
 {
     BitVector running = m_modulesWithRunningFactory;
     running.filter(m_mocks->modules);
     BitVector candidates = m_mocks->modules;
     candidates.exclude(m_modulesWithActiveMock);
+    if (!host().isRequestedByPendingFactory || (host().mayFactoryRequestModules && !host().mayFactoryRequestModules(m_instance.globalObject)))
+        candidates.exclude(m_modulesWithPendingMock);
     candidates.merge(running);
     if (isMocked(root))
         candidates.set(root.index());
@@ -570,7 +634,7 @@ void Modules::noteLoadBegunByFactories(ModuleID root)
                 m_patchesRequestedByOwnFile.add(root, ModuleIndexSet()).iterator->value.add(index);
             continue;
         }
-        if (!isRequestedByOwnFactory(mocked))
+        if (!isRequestedByOwnFactory(mocked) && (kind == LoadKind::Import || (!isFileRequestedByOwnFactory(mocked) && !isRequiredBeforeFactorySettles(mocked))))
             continue;
         if (!wasOriginalEvaluated(mocked))
             m_modulesThatOwnFactoryMayLoad.set(index);
@@ -692,14 +756,16 @@ void Modules::reportPendingOwnPatches(ModuleID root)
 
 void Modules::notePrivateCopy(ModuleID module, ModuleID mocked)
 {
+    // In `bun test` the copy's names of a file on its cycle that has been mocked since have no value.
+    if (host().didRunOriginal && isOnCycleWithLaterMock(module))
+        host().didRunOriginal(m_instance.globalObject, m_table.fullPath(module), OriginalRun::PrivateCopy);
     auto isReachedFrom = [&](ModuleID root) {
         return modulesInLoadGraph(root).get(module.index());
     };
     bool isAwaited = (m_factoryCallImportTarget && isReachedFrom(m_factoryCallImportTarget)) || std::ranges::any_of(m_factoryBlockedImportRoots, isReachedFrom);
     if (isAwaited && m_mocksCalledAgain.get(mocked.index())) {
         auto isRequestedFrom = [&](ModuleID root) {
-            FactoryCaller caller { root, mocked };
-            return root == module || modulesRequestedBefore(caller).get(module.index());
+            return root == module || modulesRequestedBefore(mocked, root).get(module.index());
         };
         if (!(m_factoryCallImportTarget && isRequestedFrom(m_factoryCallImportTarget)) && !std::ranges::any_of(m_factoryBlockedImportRoots, isRequestedFrom)) {
             m_modulesSharedWithFactories.set(module.index());
@@ -719,12 +785,18 @@ bool Modules::runsBesideMockFor(ModuleID mocked, std::optional<ModuleID> importe
     return importer ? importsOriginalDespiteMock(mocked, *importer) : m_originalsDueUnderMock.get(mocked.index());
 }
 
+void Modules::setErrorOfModuleThatRanBesideMock(ModuleID module, JSValue error)
+{
+    ensureLoaded(module).errorOfModuleThatRanBesideMock.set(*this, error);
+    m_modulesWithErrorBesideMock.set(module.index());
+}
+
 void Modules::setAsideErrorOfModuleThatRanBesideMock(ModuleID module)
 {
     if (status(module) != ModuleStatus::Failed || !isMocked(module))
         return;
     ModuleRecord* record = recordIfExists(module);
-    ensureLoaded(module).errorOfModuleThatRanBesideMock.set(*this, record->evaluationError());
+    setErrorOfModuleThatRanBesideMock(module, record->evaluationError());
     record->setEvaluationError(*m_instance.vm, JSValue());
     setStatus(module, ModuleStatus::Evaluated);
 }
@@ -835,12 +907,13 @@ void Modules::willReplaceRequiredDataFile(ModuleID file)
                     requirers->value.ofMock.add(requirer);
             }
         }
+        RELEASE_AND_RETURN(scope, leaveDataFileToCallsThatHaveIt(file, CallsWhoseFileIsRegistered::ArePatched));
     }
 }
 
 bool Modules::hasOnlyBeenRequired(ModuleID file)
 {
-    if (data(file).kind != ModuleKind::Data || hasBeenImported(file))
+    if (data(file).kind != ModuleKind::Data || hasBeenImported(file) || wasFetchedByFailedLoad(file))
         return false;
     if (data(file).requireAsksWhatLoaderHolds())
         return true;
@@ -932,6 +1005,9 @@ JSValue Modules::requireOriginalUnderMock(ModuleID module)
         throwException(m_instance.globalObject, scope, host().createAsyncModuleRequiredError(m_instance.globalObject, makeString(m_table.fullPath(module), "?actual"_s)));
         return { };
     }
+    bool wasReleasedSinceMocked = wasOriginalEvaluated(module) && !wasOriginalEvaluatedUnderMock(module) && m_modulesWithPendingMock.get(fileOf(module).index()) && hasInstances(module) && !currentInstance(module) && !ensureLoaded(module).errorOfModuleThatRanBesideMock;
+    if (wasReleasedSinceMocked)
+        m_originalsEvaluatedWhenMocked.clear(module.index());
     if (!wasOriginalEvaluated(module)) {
         for (const ModuleRequestData& request : m_table.imports(module)) {
             if (request.isDeferred || request.isHoisted)
@@ -939,7 +1015,7 @@ JSValue Modules::requireOriginalUnderMock(ModuleID module)
             evaluateModulesOwedBelow(moduleLoadedBy(request));
             RETURN_IF_EXCEPTION(scope, { });
         }
-        if (m_importedOriginals.get(fileOf(module).index()) && m_table.hasFilePath(module) && host().didRunOriginal) [[unlikely]]
+        if ((wasReleasedSinceMocked || m_importedOriginals.get(fileOf(module).index())) && m_table.hasFilePath(module) && host().didRunOriginal) [[unlikely]]
             host().didRunOriginal(m_instance.globalObject, m_table.fullPath(module), OriginalRun::RunsAmongLoads);
         noteSecondInstanceOfOriginal(module);
         bool wasDue = m_originalsDueUnderMock.get(module.index());
@@ -977,7 +1053,7 @@ uint64_t Modules::pendingFactoryCallID(ModuleID module, bool* shouldRejectEveryR
     uint64_t call = host().pendingFactoryCallID(m_instance.globalObject, module, refuses);
     if (shouldRejectEveryRequire)
         *shouldRejectEveryRequire = refuses;
-    return refuses || data(module).isESModuleOfProgram() || (data(module).kind == ModuleKind::CommonJs && !data(module).isOfLibrary()) ? call : 0;
+    return call;
 }
 
 bool Modules::hasPendingFactoryFromLoad(ModuleID module) const
@@ -988,27 +1064,6 @@ bool Modules::hasPendingFactoryFromLoad(ModuleID module) const
         return false;
     uint64_t call = pendingFactoryCallID(module);
     return call && !m_rejectedRequires.containsIf([&](const RejectedRequire& pair) { return pair.mocked == module && pair.call == call; });
-}
-
-void Modules::resolveUncompiledImports(ModuleID required)
-{
-    auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
-    BitVector seen(m_table.size());
-    Vector<ModuleID, 16> work { required };
-    while (!work.isEmpty()) {
-        ModuleID module = work.takeLast();
-        if (seen.quickSet(module.index()) || isMocked(module) || hasStartedLoading(module))
-            continue;
-        for (const ModuleRequestData& request : m_table.requests(module)) {
-            if (request.isHoisted || request.isRequire)
-                continue;
-            if (data(request.targetModule()).isUncompiledCode()) {
-                resolvedKey(request.targetModule());
-                RETURN_IF_EXCEPTION(scope, void());
-            }
-            work.append(moduleLoadedBy(request));
-        }
-    }
 }
 
 void Modules::recordRejectedRequire(ModuleID required, bool wasRejected)
@@ -1108,9 +1163,6 @@ JSValue Modules::answerRequireWhileFactoryHasNotSettled(ModuleID target, ModuleI
             return throwAsyncModuleError();
         }
     }
-    auto isRequirerOutsideFactoryChain = [&](ModuleID mocked) {
-        return m_currentRequirer && host().isInPendingFactoryChain && !host().isInPendingFactoryChain(m_instance.globalObject, fileOf(m_currentRequirer), mocked);
-    };
     auto hasUnevaluatedImporter = [&](ModuleID mocked) {
         BitVector seen(m_table.size());
         Vector<ModuleID, 8> work { target };
@@ -1149,7 +1201,7 @@ JSValue Modules::answerRequireWhileFactoryHasNotSettled(ModuleID target, ModuleI
         });
         if (cannotBeRequired(target) || isRequestedFromDetachedLoad)
             return throwAsyncModuleError();
-        if (isRequirerOutsideFactoryChain(target)) {
+        if (isRequirerOutsideChainOfFactory(target)) {
             rejectOutsideRequirer(target);
             RETURN_IF_EXCEPTION(scope, { });
             return throwAsyncModuleError();
@@ -1164,7 +1216,7 @@ JSValue Modules::answerRequireWhileFactoryHasNotSettled(ModuleID target, ModuleI
             continue;
         if (cannotBeRequired(mocked))
             return throwAsyncModuleError();
-        if (isRequirerOutsideFactoryChain(mocked) && hasUnevaluatedImporter(mocked)) {
+        if (isRequirerOutsideChainOfFactory(mocked) && hasUnevaluatedImporter(mocked)) {
             rejectOutsideRequirer(mocked);
             RETURN_IF_EXCEPTION(scope, { });
             return throwAsyncModuleError();
@@ -1184,8 +1236,11 @@ void Modules::collectImportersBetween(ModuleID root, ModuleID mocked, Vector<std
     for (size_t importer : root == mocked ? importClosureOfOriginal(root) : staticImportClosure(root, MockTraversal::Stop)) {
         if (isMocked(ModuleID(importer)))
             continue;
-        for (const ModuleRequestData& request : m_table.requests(ModuleID(importer)))
-            importersOf[moduleLoadedBy(request).index()].append(importer);
+        // The host hears of a require() when it is called.
+        for (const ModuleRequestData& request : m_table.requests(ModuleID(importer))) {
+            if (!request.isRequire || data(ModuleID(importer)).isFacade())
+                importersOf[moduleLoadedBy(request).index()].append(importer);
+        }
     }
     BitVector isCollected(m_table.size());
     Vector<uint32_t, 16> toFollow { mocked.index() };
@@ -1769,6 +1824,19 @@ void Modules::noteSecondInstanceOfOriginal(ModuleID module)
         noteCompiledOriginal(module, OriginalRun::SecondInstance);
 }
 
+// The links of those who import a mocked module end at the mock.
+Vector<ModuleID, 16> Modules::linkOriginalBesideMock(ModuleID module)
+{
+    auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
+    bool wasOriginalDue = m_originalsDueUnderMock.get(module.index());
+    m_originalsDueUnderMock.set(module.index());
+    setStatus(module, ModuleStatus::Unlinked);
+    link(module);
+    m_originalsDueUnderMock.set(module.index(), wasOriginalDue);
+    RETURN_IF_EXCEPTION(scope, { });
+    RELEASE_AND_RETURN(scope, linkInstances(module));
+}
+
 void Modules::bindNamesRequiredByOriginal(ModuleID module)
 {
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
@@ -1994,6 +2062,19 @@ void noteOriginalRequiredFromSource(JSGlobalObject* realm, ModuleID file)
 {
     if (Modules* modules = modulesOf(realm))
         modules->noteOriginalRequiredFromSource(file);
+}
+
+bool requestsModuleThat(JSGlobalObject* realm, ModuleID module, const WTF::Function<bool(ModuleID requested)>& isWanted)
+{
+    Modules* modules = modulesOf(realm);
+    if (!modules)
+        return false;
+    for (const ModuleRequestData& request : modules->table().requests(module)) {
+        ModuleID target = request.targetModule();
+        if (isWanted(modules->table().moduleBehindFacade(target).value_or(target)))
+            return true;
+    }
+    return false;
 }
 
 } } // namespace JSC::AOT

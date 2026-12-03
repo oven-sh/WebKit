@@ -204,7 +204,6 @@ constexpr ArgumentBufferAccess argumentBufferAccessOf(Entry entry)
     v(DynamicImportOperations, ResolveDynamic) \
     v(DynamicImportOperations, ResolveModule) \
     v(DynamicImportOperations, SaveFrameAndAwaitInModuleBody) \
-    v(DynamicImportOperations, WasLoadedSynchronously) \
     v(ReExportOperations, TryDefineLiveBinding) \
     v(ReExportOperations, TryReExportFields) \
     v(ModuleFailureOperations, AbandonModuleEvaluation) \

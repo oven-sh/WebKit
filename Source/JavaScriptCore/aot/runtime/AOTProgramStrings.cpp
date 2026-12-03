@@ -82,7 +82,7 @@ JSString* ProgramStrings::string(VM& vm, ImageStringWord word, Made made) const
     if (word.isCoded())
         return jsString(vm, text.createString(word));
     if (StringImpl* header = text.tryGetHeader(word))
-        return jsOwnedString(vm, String { *header });
+        return jsOwnedStringKeepingImpl(vm, String { *header });
     StringView characters = text.view(word);
     if (characters.isEmpty())
         return jsEmptyString(vm);
@@ -92,11 +92,11 @@ JSString* ProgramStrings::string(VM& vm, ImageStringWord word, Made made) const
     }
     if (made == Made::Once && word.hasListedHash()) {
         if (StringImpl* header = tryCreateHeader(characters, text.hash(word)))
-            return jsOwnedString(vm, String { *header });
+            return jsOwnedStringKeepingImpl(vm, String { *header });
     }
     String value = word.isAtom() ? text.createAtom(word) : text.createString(word);
     if (Image::isBackedByStaticData(*value.impl()))
-        return jsOwnedString(vm, value);
+        return jsOwnedStringKeepingImpl(vm, value);
     return jsString(vm, value);
 }
 
@@ -174,7 +174,7 @@ JSCell* ProgramStrings::keyCell(VM& vm, uint32_t number)
     if (auto* symbol = dynamicDowncast<SymbolImpl>(name.impl()))
         created = Symbol::create(vm, *symbol);
     else
-        created = jsOwnedString(vm, name.string());
+        created = jsOwnedStringKeepingImpl(vm, name.string());
     m_state.immortalCells->add(created);
     const ConstantCellWords& constants = m_instance.runtime.constants;
     if (m_usesWideReferences)

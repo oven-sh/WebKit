@@ -379,6 +379,16 @@ struct ProgramTables {
             return kindOfClosureNumber(index);
         return recordOfFunction(function).kind;
     }
+    bool isConstructorOrHasCaptures(uint32_t function) const
+    {
+        uint32_t index = function - closureFunctions.first;
+        if (index >= closureFactNumbers().size()) [[unlikely]]
+            return recordOfFunction(function).kind.isConstructor || captureCountsOf(function).captures;
+        const ClosureFacts& facts = factsOfClosureNumber(index);
+        if (facts.captureCounts == countsAreListed) [[unlikely]]
+            return facts.kind.isConstructor || largeCountsOf(function).captureCounts.captures;
+        return facts.kind.isConstructor || CaptureCounts::decode(facts.captureCounts).captures;
+    }
     uint32_t sourceFunctionOf(uint32_t function) const
     {
         std::span<const uint32_t> sources = sourceFunctions();

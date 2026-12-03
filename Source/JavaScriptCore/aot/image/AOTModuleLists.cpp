@@ -637,6 +637,7 @@ static ModuleData createRecordForModuleLists(const TableInputs& inputs, const An
         { isEntered && entry.bodyFunction() && entryOfModuleBodyLeadsToStart(inputs, module.body), Flag::EvaluatesItself },
         { hasValue, Flag::HasValue },
         { isBundlerHelper, Flag::IsLibraryCodeWithFilePath },
+        { module.kind == ModuleKind::SourceText && module.typeAttribute && !isOfLibrary, Flag::HasTypeInPath },
         { isOfLibrary, Flag::IsOfLibrary },
     };
     for (auto [holds, flag] : flags) {
@@ -769,11 +770,9 @@ static void appendModuleToModuleLists(const TableInputs& inputs, const AnswersAb
     for (const Typed::ModuleRequest& request : module.requests) {
         if (answers.ofModules[request.target.index()].containsAll({ AnswerAboutModule::IsNotWorthVisiting, AnswerAboutModule::IsNeverEvaluated }))
             continue;
-        if (const Typed::Module& target = program.at(request.target); target.flags.contains(Typed::ModuleFlags::IsCheckOfNames)) {
-            if (!answers.has(request.target, AnswerAboutModule::IsBodyEnteredByRunTime) || inputs.bodyFacts.functionsThatOnlyReturn.get(target.body.index()))
-                continue;
-            lists.modules.last().add(ModuleData::Flag::HasCheckOfNames);
-        }
+        const Typed::Module& target = program.at(request.target);
+        if (target.flags.contains(Typed::ModuleFlags::IsCheckOfNames) && (!answers.has(request.target, AnswerAboutModule::IsBodyEnteredByRunTime) || inputs.bodyFacts.functionsThatOnlyReturn.get(target.body.index())))
+            continue;
         bool isRequire = request.kind == Typed::ModuleRequestKind::Require;
         if (isRequire && &request != facadeRequest && !isAnsweredByCode(inputs, numbers, id, request))
             continue;
@@ -843,14 +842,18 @@ static void settleBodyInModuleLists(const TableEncoder& encoder, ModuleID id, Mo
 static void markFacadeInModuleLists(const Typed::Program& program, ModuleID id, ModuleListsOfChunk& lists)
 {
     const Typed::Module& module = program.at(id);
+    ModuleData& record = lists.modules.last();
+    if (module.kind == ModuleKind::CommonJs) {
+        record.wrapsCommonJSModuleOrHasExportsReadOffModuleObject = module.exportsAreReadOffModuleObject;
+        return;
+    }
     if (!Typed::isCommonJSFacade(program, module))
         return;
-    ModuleData& record = lists.modules.last();
     std::span<const ModuleRequestData> requests = lists.requests.span().subspan(record.firstRequest);
     uint32_t file = module.requests[0].target.index();
     if (requests.empty() || !requests.front().isRequire || requests.front().target() != file)
         return;
-    record.wrapsCommonJSModule = true;
+    record.wrapsCommonJSModuleOrHasExportsReadOffModuleObject = true;
     lists.modulesWithFacades.append(file);
 }
 
@@ -1004,16 +1007,14 @@ static void markExportsBoundByRequiredNames(ModuleLists& lists)
 }
 
 // What follows the requests of a module at run time must come to an ES module through the modules that import it: one of them may be mocked.
-static void setModulesAheadOfFilesApart(ModuleLists& lists)
+static void setModulesAheadOfFilesApart(const Typed::Program& program, ModuleLists& lists)
 {
     uint32_t numberKept = 0;
     for (uint32_t root = 0; root + 1 < lists.modules.size(); ++root) {
         uint32_t first = std::exchange(lists.modules[root].firstRequest, Number24(numberKept));
-        uint32_t firstAfterCheck = first + lists.modules[root].hasCheckOfNames();
         for (uint32_t index = first; index < lists.modules[root + 1].firstRequest; ++index) {
             ModuleRequestData request = lists.requests[index];
-            const ModuleData& target = lists.modules[request.target()];
-            if (request.isHoisted && index >= firstAfterCheck && target.isESModuleOfProgram() && !target.isFacade())
+            if (isHoistedRequestForESModule(lists.modules.span(), request) && !program.at(request.targetModule()).flags.contains(Typed::ModuleFlags::IsCheckOfNames))
                 lists.modulesAheadOfFiles.append({ Number24(root), Number24(numberKept - lists.modules[root].firstRequest), Number24(request.target()) });
             else
                 lists.requests[numberKept++] = request;
@@ -1047,7 +1048,7 @@ ModuleLists collectModuleLists(TableEncoder& encoder, const AnswersAboutModules&
     ModuleData endRecord { };
     lists.setListStarts(endRecord);
     lists.modules.last() = endRecord;
-    setModulesAheadOfFilesApart(lists);
+    setModulesAheadOfFilesApart(program, lists);
     appendModuleInstances(inputs, numbers, lists);
     appendWhatNoModuleOwnsToModuleLists(inputs, answers, numbers, lists);
     for (const ModuleListsOfChunk& listsOfChunk : listsOfChunks) {

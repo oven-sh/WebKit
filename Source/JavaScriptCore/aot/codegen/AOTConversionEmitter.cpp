@@ -347,7 +347,7 @@ Operand ConversionEmitter::unbox(Boxed value, const Type& type, Representation t
 
 Operand ConversionEmitter::unboxOptional(Boxed value, const Type& type, Representation to)
 {
-    if ((type.primitives & markerPrimitives) == Primitive::Undefined && !emittersCheckProofs()) {
+    if ((type.primitives & markerPrimitives) == Primitive::Undefined && !emittersCheckProofs() && !sourcesOfProofsCheckedUnder(build().options().testing)) {
         if (LValue word = emitter<SlotEmitter>().findSlotWord(value.value()))
             value = Boxed(word);
     }
@@ -1073,6 +1073,15 @@ std::optional<Integer> ConversionEmitter::exactIntegerBehind(Number number)
         return std::nullopt;
     build().statistics().count(StatisticID::DoublesRecomputedAsIntegers);
     return Integer(exact->value);
+}
+
+Word32 ConversionEmitter::narrowNotingExtended(Integer extended)
+{
+    unsigned firstNewOperation = m_proc.numberOfOperations();
+    Word32 word = low32(extended);
+    if (word.value()->index() >= firstNewOperation && !word.value()->isConstant())
+        noteSignExtended(word, extended);
+    return word;
 }
 
 Integer ConversionEmitter::widen(Word32 value, Range range)

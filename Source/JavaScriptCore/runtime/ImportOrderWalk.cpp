@@ -154,7 +154,7 @@ auto ImportOrderWalk::runAheadOfLoad(JSGlobalObject* globalObject, CyclicModuleR
     constexpr bool mayHaveImportsInFlight = true;
     JSPromise* importInFlight = walk.run(root, mayHaveImportsInFlight);
     walk.didEnd();
-    return { clock != walk.m_state.clock || walk.m_didRequestImportInFlight, evaluation.didStopAtDeferredModule(), walk.m_hasImportHeldBackAhead, importInFlight, walk.m_firstImportHeldBack };
+    return { clock != walk.m_state.clock || walk.m_didRequestImportInFlight, evaluation.didStopAtDeferredModule(), walk.m_hasImportHeldBackAhead, importInFlight, walk.m_firstImportHeldBack, evaluation.moduleThatWalkStoppedFor() };
 }
 
 JSPromise* ImportOrderWalk::runAheadOfFetches(JSGlobalObject* globalObject, CyclicModuleRecord* root, JSModuleLoader::PassedImports& passed)
@@ -371,6 +371,14 @@ JSPromise* ImportOrderWalk::run(CyclicModuleRecord* root, bool mayHaveImportsInF
 {
     auto scope = DECLARE_THROW_SCOPE(m_vm);
 
+#if ENABLE(AOT)
+    if (JSValue error = mayHaveImportsInFlight && m_vm.hasCompiledCode() && !m_passed && !m_vm.synchronousModuleQueue() ? AOT::takeErrorOfFactoryThatWalkWaitedFor(m_globalObject, root) : JSValue()) [[unlikely]] {
+        constexpr bool isFailureKept = false;
+        didFailForFactory(error, isFailureKept);
+        throwException(m_globalObject, scope, error);
+        return nullptr;
+    }
+#endif
     [[maybe_unused]] uint64_t clockAtStart = m_state.clock;
     for (bool needsImports = mayHaveImportsInFlight || (root->status() == CyclicModuleRecord::Status::New && !isCompiled(m_vm, root)); ; needsImports = true) {
 #if ENABLE(AOT)
@@ -381,6 +389,7 @@ JSPromise* ImportOrderWalk::run(CyclicModuleRecord* root, bool mayHaveImportsInF
         if (needsImports) [[unlikely]] {
             m_visited.clear();
             m_hasFailureAhead = false;
+            m_wasFailureAheadThrownByModule = false;
             m_importInFlightInScript = nullptr;
             if (m_passed && std::exchange(m_passed->lastChange, m_state.lastChange) != m_state.lastChange)
                 forgetPassedImports();
@@ -411,15 +420,20 @@ JSPromise* ImportOrderWalk::run(CyclicModuleRecord* root, bool mayHaveImportsInF
         }
 
         m_evaluation.beginPass(m_passed && m_passed->includeModuleToEvaluate);
-        m_evaluation.setHasFailureAhead(m_hasFailureAhead);
+        m_evaluation.setHasFailureToLoadAhead(m_hasFailureAhead && !m_wasFailureAheadThrownByModule);
         Outcome outcome = reachImport(root);
         EXCEPTION_ASSERT(!!scope.exception() == (outcome == Outcome::Threw));
+        if (CyclicModuleRecord* awaited = m_evaluation.moduleThatWalkStoppedFor()) [[unlikely]] {
+            m_importHeldBack = m_firstImportHeldBack = awaited->AbstractModuleRecord::evaluate(m_globalObject);
+            RETURN_IF_EXCEPTION(scope, nullptr);
+            m_importHeldBack->markAsHandled();
+        }
 #if ENABLE(AOT)
         if (!m_compiledModulesToLink.isEmpty() && m_mode == Mode::WaitsForImports) {
             bool hasRunAllItCan = outcome == Outcome::Passed || (outcome == Outcome::PassedInPart && m_postponed.isEmpty() && !m_importHeldBack);
             if (hasRunAllItCan && m_factoriesAheadOfFailure)
                 return m_factoriesAheadOfFailure;
-            if (hasRunAllItCan && !m_didCallFactories && (outcome == Outcome::PassedInPart || mayHaveImportsInFlight || clockAtStart != m_state.clock)) {
+            if (hasRunAllItCan && !m_didCallFactories && (outcome == Outcome::PassedInPart || mayHaveImportsInFlight || clockAtStart != m_state.clock || AOT::mayOweOutcomeOfFactoryToWalk(m_globalObject))) {
                 JSPromise* pendingFactory = nullptr;
                 outcome = std::max(outcome == Outcome::PassedInPart ? Outcome::NeedsImports : outcome, callFactoriesOfCompiledModules(pendingFactory));
                 EXCEPTION_ASSERT(!!scope.exception() == (outcome == Outcome::Threw));
@@ -437,8 +451,6 @@ JSPromise* ImportOrderWalk::run(CyclicModuleRecord* root, bool mayHaveImportsInF
             EXCEPTION_ASSERT(!!scope.exception() == (outcome == Outcome::Threw));
             if (pendingFactory)
                 return pendingFactory;
-            if (ModuleRegistryEntry* entry = outcome == Outcome::Threw && !m_vm.isTerminationException(scope.exception()) ? entryOf(root) : nullptr)
-                entry->failToLoad(m_globalObject, scope.exception()->value(), ModuleRegistryEntry::IsFinal::Yes, m_evaluation.didModuleThrow());
         }
 #endif
         if (outcome == Outcome::Passed) [[likely]]
@@ -549,6 +561,9 @@ auto ImportOrderWalk::reachImportsOf(CyclicModuleRecord* module) -> Outcome
                 }
             }
         }
+
+        if (imported->isForAsynchronousLoads() && !module->hasStartedLinking() && tryTakeOver(imported)) [[unlikely]]
+            return Outcome::NeedsImports;
 
         uint64_t lastChange = m_state.lastChange;
         size_t numberOfModulesAhead = m_evaluation.numberOfModulesAhead();
@@ -688,6 +703,8 @@ auto ImportOrderWalk::evaluateModulesAheadOfDeferredModule() -> Outcome
     switch (m_evaluation.evaluateModulesAhead(m_mode == Mode::KeepsAnswers ? KeepsAnswers::Yes : KeepsAnswers::No)) {
     case Result::IsDone:
         return Outcome::Passed;
+    case Result::Stopped:
+        return Outcome::PassedInPart;
     case Result::ChangedAnswers:
         return Outcome::NeedsImports;
     case Result::Threw:
@@ -753,6 +770,14 @@ auto ImportOrderWalk::reachSynthetic(SyntheticModuleRecord* record) -> Outcome
     Exception* exception = scope.exception();
     if (!exception) [[likely]]
         return Outcome::Passed;
+    // A load that it started has gone on with the answer of the host that it ran for, which no longer waits for it.
+    bool wasLeftBehind = record->errorOfGenerator() && m_path.containsIf([](CyclicModuleRecord* importer) {
+        return importer->isForAsynchronousLoads() && (importer->isSupersededForEarlierImports() || importer->hasStartedLinking());
+    });
+    if (wasLeftBehind) {
+        TRY_CLEAR_EXCEPTION(scope, Outcome::Threw);
+        return Outcome::Passed;
+    }
     m_evaluation.setDidModuleThrow();
     // If the generator did not throw it for good, it is the failure of the import and not of the module.
     if (!record->errorOfGenerator())
@@ -807,11 +832,27 @@ auto ImportOrderWalk::callFactoriesOfCompiledModules(JSPromise*& pendingFactory)
     auto scope = DECLARE_THROW_SCOPE(m_vm);
     uint64_t lastChange = m_state.lastChange;
     for (size_t index = 0; index < m_compiledModulesToLink.size() && !pendingFactory; ++index) {
-        pendingFactory = uncheckedDowncast<AOT::ModuleRecord>(m_compiledModulesToLink.at(index))->callFactoriesInGraph();
-        RETURN_IF_EXCEPTION(scope, Outcome::Threw);
+        bool isFailureKept = true;
+        pendingFactory = uncheckedDowncast<AOT::ModuleRecord>(m_compiledModulesToLink.at(index))->callFactoriesForWalk(uncheckedDowncast<CyclicModuleRecord>(m_root), isFailureKept);
+        if (Exception* exception = scope.exception()) [[unlikely]] {
+            if (!m_vm.isTerminationException(exception))
+                didFailForFactory(exception->value(), isFailureKept);
+            return Outcome::Threw;
+        }
     }
     m_didCallFactories = true;
     return lastChange == m_state.lastChange ? Outcome::Passed : Outcome::NeedsImports;
+}
+
+void ImportOrderWalk::didFailForFactory(JSValue error, bool isFailureKept)
+{
+    ModuleRegistryEntry* entry = entryOf(m_root);
+    if (!entry)
+        return;
+    if (m_mode == Mode::RunsAheadOfLoad)
+        entry->failToLoad(m_globalObject, error, ModuleRegistryEntry::IsFinal::Yes, m_evaluation.didModuleThrow());
+    if (!isFailureKept)
+        m_loaderOfRoot->removeEntry(m_root->moduleKey());
 }
 
 void ImportOrderWalk::prepareCompiledModulesForLink()
@@ -952,8 +993,10 @@ bool ImportOrderWalk::requestImportsBelow(CyclicModuleRecord* module)
         throwException(m_globalObject, scope, createModuleGraphTooDeepError(m_globalObject));
         return false;
     }
-    if (hasFailedForGood(module))
+    if (hasFailedForGood(module)) {
+        m_wasFailureAheadThrownByModule = entryOf(module)->wasErrorThrownByModule();
         return false;
+    }
 #if ENABLE(AOT)
     if (auto* compiled = AOT::compiledModule(m_vm, module))
         RELEASE_AND_RETURN(scope, compiled->requestImportsBelow(*this));
@@ -986,8 +1029,10 @@ bool ImportOrderWalk::requestImportsBelow(CyclicModuleRecord* module)
                 if (!imported && answer.kind == Answer::Kind::None && m_promiseOfLastRequest)
                     m_importInFlight = m_promiseOfLastRequest;
             }
-            if (answer.kind == Answer::Kind::Failure)
+            if (answer.kind == Answer::Kind::Failure) {
+                m_wasFailureAheadThrownByModule = answer.entry && answer.entry->wasErrorThrownByModule();
                 return false;
+            }
             if (answer.kind == Answer::Kind::Record) {
                 imported = answer.entry->record();
                 takeAnswer(module, request, imported, Turn::IsToCome);
@@ -1017,8 +1062,10 @@ bool ImportOrderWalk::requestImportsBelow(CyclicModuleRecord* module)
 
 bool ImportOrderWalk::requestImportsBelowImport(AbstractModuleRecord* imported)
 {
-    if (auto* synthetic = dynamicDowncast<SyntheticModuleRecord>(imported))
-        return !synthetic->errorOfGenerator();
+    if (auto* synthetic = dynamicDowncast<SyntheticModuleRecord>(imported)) {
+        m_wasFailureAheadThrownByModule = !!synthetic->errorOfGenerator();
+        return !m_wasFailureAheadThrownByModule;
+    }
     auto* cyclic = uncheckedDowncast<CyclicModuleRecord>(imported);
     return !isYetToBeLinked(cyclic) || requestImportsBelow(cyclic);
 }
@@ -1128,6 +1175,13 @@ bool ImportOrderWalk::takesOver(const Answer& answer) const
     if ((answer.kind != Answer::Kind::InFlight && answer.kind != Answer::Kind::HeldBack) || !m_vm.synchronousModuleQueue() || m_passed)
         return false;
     return !answer.entry->wasLoadStartedSynchronously() || answer.entry->ensureFetchPromise(m_globalObject)->status() != JSPromise::Status::Pending;
+}
+
+bool ImportOrderWalk::tryTakeOver(AbstractModuleRecord* imported)
+{
+    if (m_mode == Mode::KeepsAnswers || !m_vm.synchronousModuleQueue() || m_passed)
+        return false;
+    return imported->moduleLoader()->tryRemoveModuleForAsynchronousLoads(imported);
 }
 
 // Fetches tend to complete in the order they started, so the last one makes for the fewest waits.

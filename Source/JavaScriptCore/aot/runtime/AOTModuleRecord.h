@@ -71,6 +71,7 @@ public:
 
     unsigned innerModuleEvaluation(JSGlobalObject*, ModuleEvaluationStack&, unsigned index, int64_t referrerAsyncOrder, JSPromise* dynamicImportPromise);
     void recordTerminationAfterEvaluation(VM&, Exception*);
+    void setEvaluationError(VM&, JSValue);
     void didChangeStatus();
     ImportOrderWalk::Outcome reachImports(ImportOrderWalk&);
     ImportOrderWalk::Outcome reachImportsAheadOfFetch(ImportOrderWalk&);
@@ -84,7 +85,7 @@ public:
     bool tryGiveWayToCopyAfterChangeOfPlugins();
     bool hasGivenWayToCopy() const { return m_hasGivenWayToCopy; }
     void setHasGivenWayToCopy() { m_hasGivenWayToCopy = true; }
-    JSPromise* callFactoriesInGraph();
+    JSPromise* callFactoriesForWalk(CyclicModuleRecord* rootOfWalk, bool& isFailureKept);
     void captureSyntheticExports(VisitedModuleRecords&);
     bool mayRecoverLoad() const;
     void willLoadRequests(ModuleGraphLoadingState&);
@@ -168,6 +169,7 @@ public:
     const Resolution* storedResolution(UniquedStringImpl* exportName);
     void storeResolution(UniquedStringImpl* exportName, const Resolution&);
     bool isReplacedByMock() const;
+    bool wasPatchedBeforeImport() const;
     void collectExportedNames(JSGlobalObject*, WTF::Vector<Identifier>&, StarExportTargets&);
     JSValue readExport(JSGlobalObject*, const Identifier& exportName, std::optional<unsigned> exportIndex);
     JSValue readExportIfInitialized(const Identifier& exportName, JSValue ifDeferred);
@@ -216,10 +218,13 @@ ALWAYS_INLINE ModuleRecord* compiledModule(const VM& vm, T module)
 }
 
 bool isToBeEvaluatedAheadOfLink(JSGlobalObject*, EvaluationAheadOfLink::Module, bool isLeftForLater);
+EvaluationAheadOfLink::WaitForHost waitForHostAheadOfLink(JSGlobalObject*, const EvaluationAheadOfLink&, EvaluationAheadOfLink::Module);
 void linkAheadOfImporters(JSGlobalObject*, EvaluationAheadOfLink::Module);
 JSPromise* evaluateAheadOfImporters(JSGlobalObject*, EvaluationAheadOfLink::Module, const JSModuleLoader::EvaluationOfLoad&);
 bool takeBackImporterLinkedMeanwhile(JSGlobalObject*, EvaluationAheadOfLink::Module);
 void catchUpWithListsOfImports(JSGlobalObject*);
+bool mayOweOutcomeOfFactoryToWalk(JSGlobalObject*);
+JSValue takeErrorOfFactoryThatWalkWaitedFor(JSGlobalObject*, CyclicModuleRecord* rootOfWalk);
 void keepImportsThatWalksHold(JSGlobalObject*);
 void willMakeRecordFromSource(JSGlobalObject*, const Identifier& key);
 void didMakeRecordFromSource(JSGlobalObject*, JSModuleRecord*);

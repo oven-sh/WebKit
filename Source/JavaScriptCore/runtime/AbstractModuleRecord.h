@@ -392,6 +392,8 @@ private:
     bool m_hasStartedLinking : 1 { false };
     bool m_didLoadAfterFailure : 1 { false };
     bool m_isSupersededForEarlierImports : 1 { false };
+    bool m_isForAsynchronousLoads : 1 { false };
+    bool m_isAnswerOfHostUnderWay : 1 { false };
     bool m_isValue : 1 { false };
     bool m_isOtherFormOfFile : 1 { false };
     uint64_t m_supersededAt { 0 };
@@ -418,6 +420,12 @@ public:
     uint64_t supersededAt() const { return m_supersededAt; }
     bool isSupersededForEarlierImports() const { return m_isSupersededForEarlierImports; }
 
+    // It awaits nothing but the host, which answers a synchronous load on the spot: one that comes to it before it has run asks again.
+    bool isForAsynchronousLoads() const { return m_isForAsynchronousLoads; }
+    void setIsForAsynchronousLoads() { m_isForAsynchronousLoads = true; }
+    // The host waits for script to answer it, and has nothing to give on the spot.
+    bool isAnswerOfHostUnderWay() const { return m_isAnswerOfHostUnderWay; }
+    void setIsAnswerOfHostUnderWay(bool isUnderWay) { m_isAnswerOfHostUnderWay = isUnderWay; }
     // A file of data. require() returns its default export.
     bool isValue() const { return m_isValue; }
     void setIsValue(bool isValue) { m_isValue = isValue; }

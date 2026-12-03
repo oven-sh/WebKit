@@ -137,6 +137,36 @@ JSFunction* JSFunction::create(VM& vm, JSGlobalObject* globalObject, BuiltinCode
     return create(vm, globalObject, code.executable, scope, structure);
 }
 
+// A generator or async function body has no observable identity, so every call of a wrapper whose
+// scope is the body's scope can share one body function.
+JSFunction* JSFunction::createGeneratorBody(VM& vm, JSGlobalObject* globalObject, FunctionExecutable* executable, JSScope* scope, JSValue wrapper)
+{
+    ASSERT(isGeneratorOrAsyncFunctionBodyParseMode(executable->parseMode()));
+    auto* wrapperFunction = dynamicDowncast<JSFunction>(wrapper);
+    if (!wrapperFunction || wrapperFunction->scope() != scope)
+        return create(vm, globalObject, executable, scope);
+
+    if (JSFunction* body = wrapperFunction->cachedGeneratorBody(executable, scope))
+        return body;
+
+    JSFunction* body = create(vm, globalObject, executable, scope);
+    wrapperFunction->ensureRareData(vm)->setGeneratorBodyFunction(vm, body);
+    return body;
+}
+
+JSFunction* JSFunction::cachedGeneratorBody(FunctionExecutable* executable, JSScope* scope)
+{
+    if (this->scope() != scope)
+        return nullptr;
+    FunctionRareData* rareData = this->rareData();
+    if (!rareData)
+        return nullptr;
+    JSFunction* body = rareData->generatorBodyFunction();
+    if (!body || body->executable() != executable)
+        return nullptr;
+    return body;
+}
+
 JSFunction* JSFunction::create(VM& vm, JSGlobalObject* globalObject, unsigned length, const String& name, NativeFunction nativeFunction, ImplementationVisibility implementationVisibility, Intrinsic intrinsic, NativeFunction nativeConstructor, const DOMJIT::Signature* signature)
 {
     NativeExecutable* executable = vm.getHostFunction(nativeFunction, implementationVisibility, intrinsic, nativeConstructor, signature, length, name);
@@ -673,8 +703,10 @@ JSFunction::PropertyStatus JSFunction::reifyLazyPropertyIfNeeded(VM& vm, JSGloba
         status = reifyLazyPropertyForHostOrBuiltinIfNeeded(vm, globalObject, propertyName);
 #if ENABLE(AOT)
         if constexpr (set == SetHasModifiedLengthOrName::Yes) {
-            if (vm.mayLockBuiltins() && status == PropertyStatus::Eager && rejectsNewProperty(vm, this, propertyName)) [[unlikely]]
-                return PropertyStatus::Locked;
+            if (vm.mayLockBuiltins() && status == PropertyStatus::Eager && rejectsNewProperty(vm, this, propertyName)) [[unlikely]] {
+                // Only the outermost built-in function refuses, as in compiled code (Closure::isBuiltinFunction()). An inner one takes the name, uncached.
+                return jsExecutable()->topLevelExecutable() == jsExecutable() ? PropertyStatus::Locked : PropertyStatus::Lazy;
+            }
         }
 #endif
     } else if (PropertyStatus lazyPrototype = reifyLazyPrototypeIfNeeded(vm, globalObject, propertyName); isLazy(lazyPrototype))

@@ -217,12 +217,12 @@ static JSValue createThrowingPlaceholder(JSGlobalObject* realm, String&& message
     return standIn;
 }
 
-JSValue takeOmittedMemberPlaceholder(JSGlobalObject* realm, const String& nameOfMember)
+JSValue takeOmittedMemberPlaceholder(JSGlobalObject* realm, const String& nameOfMember, JSObject* owner)
 {
     String message = takeOmittedCodeErrorMessage(realm->vm());
     if (message.isNull())
         return { };
-    return createThrowingPlaceholder(realm, WTF::move(message), nameOfMember, nullptr);
+    return createThrowingPlaceholder(realm, WTF::move(message), nameOfMember, owner);
 }
 
 JSValue takeOmittedFunctionPlaceholder(JSGlobalObject* realm, const OmittedFunction& function, JSObject* owner)
@@ -234,8 +234,8 @@ JSValue takeOmittedFunctionPlaceholder(JSGlobalObject* realm, const OmittedFunct
 }
 
 MemberReificationScope::MemberReificationScope(bool isPresenceCheck)
-    : m_previous(std::exchange(reifiesMemberForPresenceCheck, isPresenceCheck))
-    , m_previousForRead(std::exchange(reifiesMemberForRead, !isPresenceCheck))
+    : m_previous(std::exchange(reifiesMemberForPresenceCheck, isPresenceCheck || reifiesMemberForPresenceCheck))
+    , m_previousForRead(std::exchange(reifiesMemberForRead, !reifiesMemberForPresenceCheck))
 {
 }
 

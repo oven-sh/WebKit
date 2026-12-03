@@ -285,7 +285,7 @@ void Encoder::findBlocksWithoutCode()
         m_nextLayoutIndexWithCode[index] = m_nextLayoutIndexWithCode[index + 1];
         --m_numberOfBlocksWithCode;
     }
-    if (layoutIndexesOfMoveBlocks.size() >= 2)
+    if (layoutIndexesOfMoveBlocks.size() >= 2 && !m_allocation.baseOfFarWords())
         removeRepeatedMoveBlocks(layoutIndexesOfMoveBlocks.span(), layoutIndexesOfBlocksThatOnlyJumpOn.span());
 }
 
@@ -1459,7 +1459,7 @@ ALWAYS_INLINE_INTO_OTHER_FILES void Encoder::setUpFrame(const Block* block)
 {
     AllowMacroScratchRegisterUsage allowScratch(m_jit);
     noteOrigin(originOfFrameOrStore(*this, CodeOfBackEnd::FrameSetup));
-    emitFrameSetup(m_jit, m_proc, findRegistersThatSetupPushes(block));
+    emitFrameSetup(m_jit, m_proc, findRegistersThatSetupPushes(block), m_frame.setupAtHeadOf(block));
     noteOrigin(Origin());
     noteFrameState(true);
 }
