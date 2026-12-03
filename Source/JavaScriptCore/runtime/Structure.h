@@ -524,6 +524,9 @@ public:
 #if USE(BUN_JSC_ADDITIONS)
     // Compat alias: upstream renamed Structure::globalObject() -> realm() in 7d4583947a7b.
     JSGlobalObject* globalObject() const LIFETIME_BOUND { return m_realm.get(); }
+
+    // The name of the constructor of a plain object's first prototype, if it has another one now.
+    JS_EXPORT_PRIVATE String sourceConstructorName() const;
 #endif
 
     // NOTE: This method should only be called during the creation of structures, since the realm
