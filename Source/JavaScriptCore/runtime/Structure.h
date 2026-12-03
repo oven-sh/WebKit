@@ -661,7 +661,11 @@ public:
     }
     unsigned inlineSize() const
     {
-        return std::min<unsigned>(maxOffset() + 1, m_inlineCapacity);
+        // An offset kept in the rare data is beyond any inline capacity, and so is useRareDataFlag.
+        uint16_t maxOffset = m_maxOffset;
+        if (maxOffset == shortInvalidOffset)
+            return 0;
+        return std::min<unsigned>(maxOffset + 1, m_inlineCapacity);
     }
     unsigned totalStorageCapacity() const
     {
@@ -1073,11 +1077,25 @@ private:
     // This function does the both didTransitionFromThisStructureWithoutFiringWatchpoint and fireStructureTransitionWatchpoint.
     void didTransitionFromThisStructure(DeferredStructureTransitionWatchpointFire*) const;
 
+    // For concurrent readers. Constructed while the structure is locked.
+    struct TransitionSnapshot {
+        TransitionSnapshot() = default;
+        explicit TransitionSnapshot(Structure* structure)
+            : structure(structure)
+            , propertyName(structure->transitionPropertyName())
+        {
+        }
+
+        Structure* structure;
+        UniquedStringImpl* propertyName;
+    };
+
     // This will return the structure that has a usable property table, that property table,
     // and the list of structures that we visited before we got to it. If it returns a
     // non-null structure, it will also lock the structure that it returns; it is your job
     // to unlock it.
-    bool findStructuresAndMapForMaterialization(Vector<Structure*, 8>& structures, Structure*& structure, PropertyTable*&) WTF_ACQUIRES_LOCK_IF(true, structure->m_lock);
+    template<typename Entry>
+    bool findStructuresAndMapForMaterialization(Vector<Entry, 8>& structures, Structure*& structure, PropertyTable*&) WTF_ACQUIRES_LOCK_IF(true, structure->m_lock);
     
     static Structure* toDictionaryTransition(VM&, Structure*, DictionaryKind, DeferredStructureTransitionWatchpointFire* = nullptr);
 

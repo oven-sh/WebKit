@@ -116,7 +116,10 @@ function markLate(statements, expected) {
     let hasNames = expected == "both" || expected == "names", hasElements = expected == "both" || expected == "elements";
     for (let i = 0; i < testLoopCount; ++i)
         shouldBe(bits(store(create())), "none", statements);
+    // A collection lets go of a transition that no array and no cache holds, and marking rightly no longer counts it. This array holds them all.
+    let keepsTransitions = store(create());
     shouldBe($vm.tryMarkPristine(create()), hasNames, "marking after " + statements);
+    shouldBe($vm.isPristine(keepsTransitions), false, statements + " before the mark");
     for (let i = 0; i < 100; ++i)
         shouldBe(bits(store(realm.eval("Array.of('a')"))), expected, statements + " after the mark");
     for (let i = 0; i < testLoopCount; ++i) {

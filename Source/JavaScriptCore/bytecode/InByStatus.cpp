@@ -217,6 +217,9 @@ InByStatus InByStatus::computeForPropertyInlineCacheWithoutExitSiteFeedback(cons
                     return InByStatus(TakesSlowPath);
                 }
 
+                if ((access.type() == AccessCase::InMiss) == isValidOffset(complexGetStatus.offset()))
+                    return InByStatus(TakesSlowPath);
+
                 InByVariant variant(
                     access.identifier(), StructureSet(structure), complexGetStatus.offset(),
                     complexGetStatus.conditionSet());

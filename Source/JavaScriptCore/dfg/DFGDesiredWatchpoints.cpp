@@ -150,6 +150,11 @@ void DesiredWatchpoints::addLazily(DesiredGlobalProperty&& property)
     m_globalProperties.addLazily(WTF::move(property));
 }
 
+void DesiredWatchpoints::addLoadedProperty(JSObject* object, Structure* structure, PropertyOffset offset, JSValue value)
+{
+    m_loadedProperties.add({ object, structure, offset, JSValue::encode(value) });
+}
+
 void DesiredWatchpoints::countWatchpoints(CodeBlock* codeBlock, DesiredIdentifiers& identifiers, CommonData* commonData)
 {
     WatchpointCollector collector(*commonData);
@@ -201,6 +206,14 @@ bool DesiredWatchpoints::reallyAdd(CodeBlock* codeBlock, DesiredIdentifiers& ide
 
 bool DesiredWatchpoints::areStillValidOnMainThread(VM& vm, DesiredIdentifiers& identifiers)
 {
+    for (auto [object, structure, offset, value] : m_loadedProperties) {
+        // If the structure changed, a structure check or a watchpoint covers the load.
+        if (object->structure() != structure)
+            continue;
+        if (!structure->isValidOffset(offset) || JSValue::encode(object->getDirect(offset)) != value)
+            return false;
+    }
+
     return m_globalProperties.isStillValidOnMainThread(vm, identifiers);
 }
 

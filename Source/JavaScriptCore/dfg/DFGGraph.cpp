@@ -1357,13 +1357,14 @@ JSValue Graph::tryGetConstantProperty(
     // determine if the structure belongs to the proven set.
 
     JSValue result;
+    Structure* objectStructure;
     auto set = structureSet.toStructureSet();
     {
         Locker cellLock { object->cellLock() };
-        Structure* structure = object->structure();
-        if (!set.contains(structure))
+        objectStructure = object->structure();
+        if (!set.contains(objectStructure))
             return JSValue();
-        result = object->getDirectConcurrently(cellLock, structure, offset);
+        result = object->getDirectConcurrently(cellLock, objectStructure, offset);
     }
 
     if (!result)
@@ -1382,15 +1383,17 @@ JSValue Graph::tryGetConstantProperty(
     if (allAreWatchable) {
         for (unsigned i = structureSet.size(); i--;)
             watch(structureSet[i].get());
-        return result;
     }
 
     // However, if structures transitions are not watched, then object can get to the one of the structures transitively while it is changing the value.
     // But we can still optimize it if StructureSet is only one: in that case, there is no way to fulfill Structure requirement while changing the property
     // and avoiding the replacement watchpoint firing.
-    if (structureSet.size() != 1)
+    if (!allAreWatchable && structureSet.size() != 1)
         return JSValue();
 
+    // Checked again on the main thread when the plan is finalized.
+    freeze(object);
+    watchpoints().addLoadedProperty(object, objectStructure, offset, result);
     return result;
 }
 
@@ -1481,6 +1484,7 @@ JSValue Graph::tryGetConstantClosureVar(JSValue base, ScopeOffset offset)
         if (set->state() != IsWatched)
             return JSValue();
         
+        WTF::loadLoadFence();
         ASSERT(entry->scopeOffset() == offset);
         value = activation->variableAt(offset).get();
         if (!value)
@@ -1512,6 +1516,9 @@ JSArrayBufferView* Graph::tryGetFoldableView(JSValue value)
         return nullptr;
     JSArrayBufferView* view = dynamicDowncast<JSArrayBufferView>(value);
     if (!view)
+        return nullptr;
+    // No caller folds these.
+    if (view->isResizableOrGrowableShared())
         return nullptr;
     if (!view->length())
         return nullptr;

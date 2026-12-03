@@ -77,6 +77,7 @@ public:
     void noteNumberOfInt32Element(Number number) { m_numbersOfInt32Elements.add(number.value()); }
     void noteDoubleElement(LValue number) { m_doubleElements.add(number); }
     Integer widen(Word32, Range);
+    Word32 narrowNotingExtended(Integer extended);
     void noteSignExtended(Word32 word, Integer extended) { m_signExtendedWords.add(word.value(), extended.value()); }
     void forgetSignExtended(Word32 word) { m_signExtendedWords.remove(word.value()); }
     std::optional<Integer> signExtendedIntegerOf(Word32 word) const

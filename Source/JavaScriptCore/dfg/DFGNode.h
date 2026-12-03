@@ -320,6 +320,7 @@ struct CallCustomAccessorData {
 struct GetByIdData {
     CacheableIdentifier m_identifier;
     CacheType m_cacheType;
+    bool m_throwsIfAbsent { false };
 };
 
 enum class BucketOwnerType : uint32_t {

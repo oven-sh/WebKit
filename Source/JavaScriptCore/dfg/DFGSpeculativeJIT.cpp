@@ -9010,10 +9010,8 @@ void SpeculativeJIT::compileCreateRest(Node* node)
         transfer64(BaseIndex(argumentsStartGPR, arrayLengthGPR, TimesEight), BaseIndex(butterflyGPR, arrayLengthGPR, TimesEight));
         branch32(NotEqual, arrayLengthGPR, TrustedImm32(0)).linkTo(loop, this);
 
-        // We don't need a mutator fence here since the array cannot have been exposed to the GC yet, hence cannot be old gen. If this array were stored in an old gen object
-        // any of the values above would fenced by the writeBarrier of that store.
-
         skipLoop.link(this);
+        mutatorFence(vm());
         cellResult(arrayResultGPR, node);
         return;
     }
@@ -9514,6 +9512,7 @@ void SpeculativeJIT::compileNewArrayWithSpread(Node* node)
             }
         }
 
+        mutatorFence(vm());
         cellResult(resultGPR, node);
         return;
     }
@@ -9714,7 +9713,6 @@ void SpeculativeJIT::compileArraySlice(Node* node)
         emitAllocateButterfly(storageResultGPR, scratchGPR, sizeGPR, scratch2GPR, resultGPR, slowCases);
         emitInitializeButterfly(storageResultGPR, scratchGPR, emptyValueGPR, scratchGPR);
         emitAllocateJSObject<JSArray>(resultGPR, tempValue, storageResultGPR, scratchGPR, scratch2GPR, slowCases, SlowAllocationResult::UndefinedBehavior);
-        mutatorFence(vm());
 
         addSlowPathGenerator(makeUniqueWithoutFastMallocCheck<CallArrayAllocatorWithVariableStructureVariableSizeSlowPathGenerator>(
             slowCases, this, operationNewArrayWithSize, resultGPR, LinkableConstant::globalObject(*this, node), tempValue, sizeGPR, storageResultGPR));
@@ -9757,6 +9755,7 @@ void SpeculativeJIT::compileArraySlice(Node* node)
     branchPtr(Below, loadIndex, tempGPR).linkTo(loop, this);
 
     done.link(this);
+    mutatorFence(vm());
     cellResult(resultGPR, node);
 }
 
@@ -15590,6 +15589,7 @@ void SpeculativeJIT::compileNewArrayWithSize(Node* node)
         GPRReg resultGPR = result.gpr();
 
         compileAllocateNewArrayWithSize(node, resultGPR, sizeGPR, node->indexingType());
+        mutatorFence(vm());
         cellResult(resultGPR, node);
         return;
     }
@@ -15847,6 +15847,7 @@ void SpeculativeJIT::compileNewArrayWithSizeAndStructure(Node* node)
     speculationCheck(OutOfBounds, JSValueSource(), nullptr, branch32(AboveOrEqual, sizeGPR, TrustedImm32(MIN_ARRAY_STORAGE_CONSTRUCTION_LENGTH)));
     constexpr bool shouldConvertLargeSizeToArrayStorage = false;
     compileAllocateNewArrayWithSize(node, resultGPR, sizeGPR, node->structure(), shouldConvertLargeSizeToArrayStorage);
+    mutatorFence(vm());
     cellResult(resultGPR, node);
     return;
 }
@@ -17034,6 +17035,7 @@ void SpeculativeJIT::emitInitializeButterfly(GPRReg storageGPR, GPRReg vectorLen
     done.link(this);
 }
 
+// The caller emits the mutatorFence, after its last initializing store.
 void SpeculativeJIT::compileAllocateNewArrayWithSize(Node* node, GPRReg resultGPR, GPRReg sizeGPR, RegisteredStructure structure, bool shouldConvertLargeSizeToArrayStorage)
 {
     JSGlobalObject* globalObject = m_graph.globalObjectFor(node->origin.semantic);
@@ -17071,8 +17073,6 @@ void SpeculativeJIT::compileAllocateNewArrayWithSize(Node* node, GPRReg resultGP
     emitInitializeButterfly(storageGPR, resultGPR, emptyValueGPR, resultGPR);
 
     emitAllocateJSObject<JSArray>(resultGPR, TrustedImmPtr(structure), storageGPR, scratchGPR, scratch2GPR, slowCases, SlowAllocationResult::UndefinedBehavior);
-
-    mutatorFence(vm());
 
     addSlowPathGenerator(makeUniqueWithoutFastMallocCheck<CallArrayAllocatorWithVariableSizeSlowPathGenerator>(
         slowCases, this, operationNewArrayWithSize, resultGPR,

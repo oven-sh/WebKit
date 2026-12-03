@@ -234,8 +234,8 @@ JSValue takeOmittedFunctionPlaceholder(JSGlobalObject* realm, const OmittedFunct
 }
 
 MemberReificationScope::MemberReificationScope(bool isPresenceCheck)
-    : m_previous(std::exchange(reifiesMemberForPresenceCheck, isPresenceCheck))
-    , m_previousForRead(std::exchange(reifiesMemberForRead, !isPresenceCheck))
+    : m_previous(std::exchange(reifiesMemberForPresenceCheck, isPresenceCheck || reifiesMemberForPresenceCheck))
+    , m_previousForRead(std::exchange(reifiesMemberForRead, !reifiesMemberForPresenceCheck))
 {
 }
 
