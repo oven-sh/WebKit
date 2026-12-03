@@ -7827,8 +7827,9 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTCountExecution, void, (Instance* i
     const auto& byModule = instance->vm->aotState().coverageCountsByModule;
     if (module >= byModule.size() || !byModule[module]) [[unlikely]]
         findCoverageCounts(*instance, module, StringID(description));
+    // No other thread writes it. The one that reports can be reading it.
     if (auto counts = *byModule[module]; counter < counts.size())
-        ++counts[counter];
+        WTF::atomicStore<MemoryOrder::Relaxed>(&counts[counter], counts[counter] + 1);
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTResolveModule, EncodedJSValue, (Instance* instance, uint32_t module, uint32_t, uint32_t specifier, uint32_t isURL))
