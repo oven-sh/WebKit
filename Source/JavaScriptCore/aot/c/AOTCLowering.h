@@ -1,0 +1,150 @@
+/*
+ * Copyright (C) 2026 Oven, Inc. All rights reserved.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#pragma once
+
+#if ENABLE(AOT) && CPU(X86_64) && !OS(WINDOWS)
+
+#include "AOTCGraph.h"
+#include "AOTMachineBuilder.h"
+#include "CCallHelpers.h"
+#include <wtf/Box.h>
+#include <wtf/HashMap.h>
+
+namespace JSC { namespace AOT {
+
+class RelocationRecorder;
+
+namespace C {
+
+// Turns the trees of a function into operations in SSA form, in one walk of the dominator tree.
+class Lowering {
+    WTF_MAKE_NONCOPYABLE(Lowering);
+public:
+    Lowering(const Input&, const Graph&, Machine::Procedure&, Machine::AbstractHeap memory);
+
+    bool run();
+
+    void setRecorder(RelocationRecorder& recorder) { m_recorder = &recorder; }
+
+    // What a CodeSymbol in SymbolSpace::Function stands for. Zero is the function itself.
+    uint64_t addressOfSymbol(uint32_t index) const { return m_addresses[index]; }
+
+    struct TransferThroughWord {
+        CCallHelpers::Label instruction;
+        uint64_t word;
+    };
+    const Vector<TransferThroughWord>& transfersThroughWords() const LIFETIME_BOUND { return m_transfersThroughWords; }
+
+    // By successor of the dispatch block. Empty if no computed goto is reached.
+    const Vector<Box<CCallHelpers::Label>>& targetsOfDispatch() const LIFETIME_BOUND { return m_targetsOfDispatch; }
+
+private:
+    using Value = Machine::Operation*;
+
+    // An edge waits for the block that it leads to, so that the block gets the phis that it needs and no more.
+    struct WaitingEdge {
+        Machine::Block* holder;
+        uint32_t firstValue;
+        bool holderHasOperations;
+        Machine::ScopeFork fork;
+    };
+    struct BlockState {
+        Machine::Block* head { nullptr };
+        Machine::ScopeFork forkAtEnd;
+        bool isEntered { false };
+        Vector<Value, 4> phis;
+        Vector<WaitingEdge, 2> waitingEdges;
+    };
+    struct Arguments {
+        Vector<std::pair<Value, Reg>, 8> inRegisters;
+        Vector<std::pair<Value, unsigned>, 2> onStack;
+        unsigned bytesOnStack { 0 };
+    };
+    enum class PureFunction : uint8_t {
+        TruncateFloat,
+        CountTrailingZeros,
+        SwapBytes,
+        SignedToFloat,
+        UnsignedToFloat,
+        LowFloat,
+    };
+    enum class IsTail : bool { No, Yes };
+
+    bool movesStackPointer() const { return m_input.function.flags & Function::movesStackPointer; }
+
+    void layOutVariablesInMemory();
+    void receiveArguments();
+
+    Value unary(Machine::Opcode opcode, Value value) { return m_out.unary(opcode, value); }
+    Value binary(Machine::Opcode opcode, Value left, Value right) { return m_out.binary(opcode, left, right); }
+    Value plus(Value, int64_t);
+    Value valueOf(uint32_t variable);
+    void setValueOf(uint32_t variable, Value);
+    Value read(uint32_t variable);
+    void write(uint32_t variable, Value);
+    void writeWord(uint32_t variable, Value);
+    Value addressOf(uint32_t variable, int32_t offset);
+    uint32_t symbolFor(uint64_t address);
+
+    template<typename Generator> Value pure(Machine::Type, PureFunction, Value operand, const Generator&, unsigned numberOfScratchGPRs = 0);
+    Machine::PatchOperation* orderedPatch(Machine::Type);
+    Machine::PatchOperation* patchOfStackPointer(Machine::Type);
+
+    Value extend(Type, Value);
+    Value baseOfAccess(Value address, int32_t offset, unsigned bytes);
+    Value load(Type, Value address, int32_t offset = 0, bool isVolatile = false);
+    void store(Type, Value, Value address, int32_t offset = 0, bool isVolatile = false);
+    Value truncate(Value, Machine::Type);
+    Value arithmetic(Op, Value, Value);
+    Value compare(const Node&);
+    Value atomic(Op, Type, Value operand, Value address, Value expected);
+    void copyOrFill(const Node&);
+    void passCopy(Arguments&, const Node&, unsigned offset);
+    Value call(uint32_t symbol, Value callee, const Arguments&, std::span<const Machine::Type> results, IsTail);
+    Value call(const Node&, IsTail);
+    Value lowerUnary(const Node&);
+    Value lower(uint32_t node);
+
+    void finishEdge(Machine::Block* holder, uint32_t to, const Value* values);
+    void letEdgeWait(Machine::Block* holder, uint32_t to, bool holderHasOperations);
+    Machine::Block* holderOfEdgeTo(uint32_t);
+    Machine::Block* edgeTo(uint32_t);
+    void finishBackEdges();
+    void jumpTo(uint32_t);
+    bool enter(uint32_t block);
+    void lowerBranch(uint32_t block, const Statement&);
+    void lowerSwitch(uint32_t block, const Statement&);
+    void lowerReturn(const Statement&);
+    void lowerDispatch();
+    void lowerBlock(uint32_t);
+
+    const Input& m_input;
+    const Graph& m_graph;
+    Machine::Procedure& m_proc;
+    Machine::Builder m_out;
+    Machine::AbstractHeap m_memory;
+    RelocationRecorder* m_recorder { nullptr };
+
+    Vector<BlockState> m_blocks;
+    Vector<Value> m_values;
+    Vector<std::pair<uint32_t, Value>> m_formerValues;
+    Vector<Value> m_valuesOnWaitingEdges;
+    Vector<std::pair<Machine::Block*, uint32_t>, 4> m_backEdges;
+
+    enum class Home : uint8_t { StackSlot, IncomingArguments };
+    Vector<std::pair<Home, int32_t>> m_homes;
+    Machine::StackSlot* m_stackSlot { nullptr };
+
+    Vector<uint64_t> m_addresses;
+    HashMap<uint64_t, uint32_t, IntHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_symbolOfAddress;
+    Vector<TransferThroughWord> m_transfersThroughWords;
+    Vector<Box<CCallHelpers::Label>> m_targetsOfDispatch;
+    bool m_isSupported { true };
+};
+
+} } } // namespace JSC::AOT::C
+
+#endif // ENABLE(AOT) && CPU(X86_64) && !OS(WINDOWS)

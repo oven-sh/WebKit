@@ -107,7 +107,7 @@ private:
 
     static RegisterMask registerMaskOf(Location);
     static bool isOutgoingWord(Location, ValueRep::OffsetType offsetFromSP);
-    static bool isHeldInPinnedRegister(Reg, const Operation*);
+    bool isHeldInPinnedRegister(Reg, const Operation*) const;
     static bool namesStackSlot(const Operation*, unsigned indexOfStackSlot);
     static bool mayLackStep(const Operation*);
     bool findPlace(Location, Place&) const;
@@ -210,7 +210,7 @@ AllocationChecker::AllocationChecker(Procedure& proc)
     , m_allocation(proc.allocation())
     , m_spills(proc.allocation().spills())
     , m_file(registerFileFor(proc.traits()))
-    , m_pinned(pinnedRegisters())
+    , m_pinned(pinnedRegisters(proc.traits()))
     , m_allocatable(m_file.allocatableIn(Bank::GP) | m_file.allocatableIn(Bank::FP))
 {
     m_scratchGPRs = maskOf(Reg(scratchGPR));
@@ -305,13 +305,13 @@ bool AllocationChecker::isOutgoingWord(Location location, ValueRep::OffsetType o
     return location.kind() == Location::Outgoing && offsetFromSP >= 0 && location.offsetFromSP() == static_cast<uint32_t>(offsetFromSP);
 }
 
-bool AllocationChecker::isHeldInPinnedRegister(Reg reg, const Operation* value)
+bool AllocationChecker::isHeldInPinnedRegister(Reg reg, const Operation* value) const
 {
     if (value->opcode() == ArgumentReg)
         return value->argumentReg() == reg;
     if (!value->isConstant())
         return false;
-    std::optional<PinnedConstant> pinned = findPinnedConstant(static_cast<uint64_t>(value->constantBits()));
+    std::optional<PinnedConstant> pinned = findPinnedConstant(m_proc.traits(), static_cast<uint64_t>(value->constantBits()));
     return pinned && !pinned->offset && Reg(pinned->reg) == reg;
 }
 
@@ -753,7 +753,7 @@ bool AllocationChecker::checkLeaf(const Operation* reader, const Operation* user
         ++numberOfMemoryOperands;
         if (!leaf->isConstant() || !acceptsMemoryOperand(*user, childIndex))
             return fail(FailureKind::WrongValueInRegister, reader);
-        std::optional<PinnedConstant> pinned = findPinnedConstant(static_cast<uint64_t>(leaf->constantBits()));
+        std::optional<PinnedConstant> pinned = findPinnedConstant(m_proc.traits(), static_cast<uint64_t>(leaf->constantBits()));
         if (!pinned || pinned->reg != instanceGPR || !pinned->offset || *pinned->offset != location.offsetInInstance())
             return fail(FailureKind::WrongValueInRegister, reader);
         return true;

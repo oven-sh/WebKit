@@ -116,15 +116,16 @@ enum class MemoryOfEncodedMove : bool { IsRead, IsWritten };
 
 inline constexpr unsigned minBytesOfTeardownSharedByReturns = isARM64() ? 12 : 8;
 
-inline bool tryMoveSmallConstant(CCallHelpers& jit, int32_t constant, GPRReg destination)
+inline bool tryMoveSmallConstant(const ProcedureTraits& traits, CCallHelpers& jit, int32_t constant, GPRReg destination)
 {
 #if CPU(X86_64)
     static_assert(!static_cast<uint32_t>(MarkedBlockCage::maxSize));
-    if (!isRepresentableAs<int8_t>(constant))
+    if (traits.isNativeFunction || !isRepresentableAs<int8_t>(constant))
         return false;
     jit.m_assembler.leal_mr(constant, cellCageBaseGPR, destination);
     return true;
 #else
+    UNUSED_PARAM(traits);
     UNUSED_PARAM(jit);
     UNUSED_PARAM(constant);
     UNUSED_PARAM(destination);

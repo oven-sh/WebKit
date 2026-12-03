@@ -459,7 +459,8 @@ Allocator::Allocator(Procedure& proc, Allocation& allocation)
     std::fill_n(m_valueIn, numberOfRegisters, nullptr);
     std::fill_n(m_rematerializedValueKeptIn, numberOfRegisters, nullptr);
     std::fill_n(m_rematerializedValueIsKeptUntil, numberOfRegisters, 0);
-    m_smallestPinnedConstant = smallestBitsOfPinnedConstants();
+    if (!m_proc.traits().isNativeFunction)
+        m_smallestPinnedConstant = smallestBitsOfPinnedConstants();
 
     Arena& arena = proc.arena();
     const uint32_t numberOfOperations = proc.numberOfOperations();
@@ -969,7 +970,7 @@ static NEVER_INLINE Location placeAllocatedLeafWithoutPosition(Allocator& alloca
     ASSERT(isImmediate == standsInInstruction(allocator.m_liveness, user, childIndex, leaf));
     if (opcodeOfLeaf == Const64 || opcodeOfLeaf == ConstDouble) {
         uint64_t bits = static_cast<uint64_t>(leaf->constantBits());
-        ASSERT(bits >= allocator.m_smallestPinnedConstant || !findPinnedConstant(bits));
+        ASSERT(bits >= allocator.m_smallestPinnedConstant || !findPinnedConstant(allocator.m_proc.traits(), bits));
         if (bits >= allocator.m_smallestPinnedConstant) {
             if (std::optional<PinnedConstant> found = findPinnedConstant(bits)) {
                 const PinnedConstant pinned = *found;

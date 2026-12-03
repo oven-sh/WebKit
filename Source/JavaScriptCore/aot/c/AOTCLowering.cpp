@@ -1,0 +1,1256 @@
+/*
+ * Copyright (C) 2026 Oven, Inc. All rights reserved.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#include "config.h"
+#include "AOTCLowering.h"
+
+#if ENABLE(AOT) && CPU(X86_64) && !OS(WINDOWS)
+
+#include "AOTMachineFrame.h"
+#include "AOTRelocation.h"
+#include "AllowMacroScratchRegisterUsage.h"
+#include <array>
+#include <bit>
+
+namespace JSC { namespace AOT { namespace C {
+
+using Machine::PatchParameters;
+using Machine::ValueRep;
+
+static constexpr std::array cArgumentGPRs { X86Registers::edi, X86Registers::esi, X86Registers::edx, X86Registers::ecx, X86Registers::r8, X86Registers::r9 };
+static constexpr unsigned numberOfCArgumentFPRs = 8;
+static constexpr int32_t offsetOfIncomingCArguments = 16;
+static constexpr GPRReg targetOfCTailCall = X86Registers::r10;
+
+static Machine::Type machineTypeOf(Type type)
+{
+    switch (type) {
+    case Type::I8:
+    case Type::U8:
+    case Type::I16:
+    case Type::U16:
+    case Type::I32:
+        return Machine::Int32;
+    case Type::I64:
+        return Machine::Int64;
+    case Type::F32:
+        return Machine::Float;
+    case Type::F64:
+        return Machine::Double;
+    case Type::F80:
+    case Type::Agg:
+    case Type::Void:
+        return Machine::Void;
+    }
+    RELEASE_ASSERT_NOT_REACHED();
+}
+
+static Type unsignedCTypeOfSize(uint32_t bytes)
+{
+    return bytes == 8 ? Type::I64 : bytes == 4 ? Type::I32 : bytes == 2 ? Type::U16 : Type::U8;
+}
+
+static unsigned sizeOfCType(Type type)
+{
+    return type <= Type::U8 ? 1 : type <= Type::U16 ? 2 : type == Type::I32 || type == Type::F32 ? 4 : 8;
+}
+
+static Reg registerOfCArgument(uint32_t place)
+{
+    if (place < Place::fpr)
+        return cArgumentGPRs[place];
+    return static_cast<FPRReg>(X86Registers::xmm0 + (place & Place::numberMask));
+}
+
+static Vector<ValueRep, 1> registersOfCResults(std::span<const Machine::Type> types)
+{
+    Vector<ValueRep, 1> registers;
+    unsigned gprs = 0;
+    unsigned fprs = 0;
+    for (Machine::Type type : types) {
+        if (type.isInt())
+            registers.append(ValueRep::reg(gprs++ ? X86Registers::edx : X86Registers::eax));
+        else
+            registers.append(ValueRep::reg(fprs++ ? X86Registers::xmm1 : X86Registers::xmm0));
+    }
+    return registers;
+}
+
+static void putBytesOfCInstruction(CCallHelpers& jit, std::initializer_list<int> bytes)
+{
+    for (int byte : bytes)
+        jit.m_assembler.buffer().putByte(static_cast<int8_t>(byte));
+}
+
+Lowering::Lowering(const Input& input, const Graph& graph, Machine::Procedure& proc, Machine::AbstractHeap memory)
+    : m_input(input)
+    , m_graph(graph)
+    , m_proc(proc)
+    , m_out(proc)
+    , m_memory(memory)
+{
+    m_blocks.grow(graph.blocks().size());
+    m_values.fill(nullptr, graph.targetOfDispatch() + 1);
+}
+
+// Scopes that do not overlap share the stack.
+void Lowering::layOutVariablesInMemory()
+{
+    const Function& function = m_input.function;
+    m_homes.fill({ Home::StackSlot, 0 }, function.endOfVariables);
+    for (uint32_t index = 0; index < function.numberOfParameters; ++index) {
+        const uint32_t* parameter = m_input.extra + function.parameters + index * 4;
+        if (parameter[1] >= Place::stack && !m_graph.isValue(parameter[0]))
+            m_homes[parameter[0]] = { Home::IncomingArguments, offsetOfIncomingCArguments + (parameter[1] & Place::numberMask) };
+    }
+
+    auto needsRoom = [&](uint32_t variable) {
+        return m_graph.isUsed(variable) && !m_graph.isValue(variable) && m_homes[variable].first == Home::StackSlot && !(m_input.variables[variable].flags & Variable::liesInFrameThatIsLeft);
+    };
+    constexpr uint64_t mostBytes = 1 * GB;
+    Vector<uint64_t> sizeOfScope(FillWith { }, function.endOfScopes, 0);
+    for (uint32_t variable = 1; variable < function.endOfVariables; ++variable) {
+        if (!needsRoom(variable))
+            continue;
+        const Variable& data = m_input.variables[variable];
+        uint64_t offset = WTF::roundUpToMultipleOf(std::clamp(data.alignment, 1u, 16u), sizeOfScope[data.scope]);
+        m_homes[variable].second = offset;
+        sizeOfScope[data.scope] = offset + std::max(data.size, 1u);
+    }
+
+    Vector<uint64_t> startOfScope(FillWith { }, function.endOfScopes, 0);
+    uint64_t bytes = 0;
+    for (uint32_t scope = function.firstScope; scope < function.endOfScopes; ++scope) {
+        uint32_t parent = m_input.scopes[scope].parent;
+        startOfScope[scope] = startOfScope[parent] + WTF::roundUpToMultipleOf<16>(sizeOfScope[parent]);
+        bytes = std::max(bytes, startOfScope[scope] + sizeOfScope[scope]);
+    }
+    m_isSupported = bytes <= mostBytes;
+    if (!bytes || !m_isSupported)
+        return;
+    for (uint32_t variable = 1; variable < function.endOfVariables; ++variable) {
+        if (needsRoom(variable))
+            m_homes[variable].second += startOfScope[m_input.variables[variable].scope];
+    }
+    m_stackSlot = m_proc.addStackSlot(WTF::roundUpToMultipleOf<16>(bytes));
+}
+
+void Lowering::receiveArguments()
+{
+    const Function& function = m_input.function;
+    for (uint32_t index = 0; index < function.numberOfParameters; ++index) {
+        const uint32_t* parameter = m_input.extra + function.parameters + index * 4;
+        uint32_t variable = parameter[0];
+        uint32_t place = parameter[1];
+        if (!variable || !m_graph.isUsed(variable) || m_homes[variable].first == Home::IncomingArguments)
+            continue;
+        Type type = m_input.variables[variable].type;
+        if (place >= Place::stack) {
+            setValueOf(variable, load(type, m_out.framePointer(), offsetOfIncomingCArguments + (place & Place::numberMask)));
+            continue;
+        }
+        Value whole = m_out.argumentRegister(registerOfCArgument(place));
+        if (type == Type::Agg)
+            store(static_cast<Type>(parameter[3]), whole, addressOf(variable, parameter[2]));
+        else if (type == Type::F32) {
+            write(variable, pure(Machine::Float, PureFunction::LowFloat, whole, [](CCallHelpers& jit, const PatchParameters& params) {
+                jit.moveDouble(params[1].fpr(), params[0].fpr());
+            }));
+        } else if (type <= Type::I32)
+            write(variable, extend(type, unary(Machine::Trunc, whole)));
+        else
+            writeWord(variable, whole);
+    }
+
+    if (!(function.flags & Function::isVariadic))
+        return;
+    for (unsigned index = function.namedGPRs; index < cArgumentGPRs.size(); ++index)
+        store(Type::I64, m_out.argumentRegister(cArgumentGPRs[index]), addressOf(function.saveArea, index * 8));
+    for (unsigned index = 0; index < numberOfCArgumentFPRs; ++index)
+        store(Type::F64, m_out.argumentRegister(registerOfCArgument(Place::fpr | index)), addressOf(function.saveArea, cArgumentGPRs.size() * 8 + index * 16));
+}
+
+auto Lowering::plus(Value value, int64_t addend) -> Value
+{
+    return addend ? binary(Machine::Add, value, m_out.const64(addend)) : value;
+}
+
+auto Lowering::valueOf(uint32_t variable) -> Value
+{
+    if (Value value = m_values[variable])
+        return value;
+    Machine::Type type = machineTypeOf(m_graph.typeOf(variable));
+    if (type == Machine::Double)
+        return m_out.constDouble(0);
+    if (type == Machine::Float)
+        return m_out.constFloat(0);
+    return m_out.constantOfType(type, 0);
+}
+
+void Lowering::setValueOf(uint32_t variable, Value value)
+{
+    m_formerValues.append({ variable, m_values[variable] });
+    m_values[variable] = value;
+}
+
+auto Lowering::read(uint32_t variable) -> Value
+{
+    if (m_graph.isValue(variable))
+        return valueOf(variable);
+    const Variable& data = m_input.variables[variable];
+    return load(data.type, addressOf(variable, 0), 0, data.flags & Variable::isVolatile);
+}
+
+void Lowering::write(uint32_t variable, Value value)
+{
+    if (m_graph.isValue(variable))
+        return setValueOf(variable, value);
+    const Variable& data = m_input.variables[variable];
+    store(data.type, value, addressOf(variable, 0), 0, data.flags & Variable::isVolatile);
+}
+
+// Eight bytes that have come in a register of either bank.
+void Lowering::writeWord(uint32_t variable, Value value)
+{
+    Machine::Type type = machineTypeOf(m_input.variables[variable].type);
+    write(variable, type == value->type() ? value : m_out.bitwiseCast(value, type));
+}
+
+auto Lowering::addressOf(uint32_t variable, int32_t offset) -> Value
+{
+    const Variable& data = m_input.variables[variable];
+    if (data.flags & Variable::liesInFrameThatIsLeft)
+        return plus(valueOf(m_input.frameThatIsLeft), static_cast<int64_t>(data.offset) + offset);
+    auto [home, start] = m_homes[variable];
+    return plus(home == Home::StackSlot ? m_out.slotBase(m_stackSlot) : m_out.framePointer(), static_cast<int64_t>(start) + offset);
+}
+
+uint32_t Lowering::symbolFor(uint64_t address)
+{
+    auto result = m_symbolOfAddress.add(address, m_addresses.size());
+    if (result.isNewEntry)
+        m_addresses.append(address);
+    return result.iterator->value;
+}
+
+template<typename Generator>
+auto Lowering::pure(Machine::Type type, PureFunction which, Value operand, const Generator& generator, unsigned numberOfScratchGPRs) -> Value
+{
+    Machine::PureFunction function { static_cast<uint64_t>(which) + 1, true };
+    Value operands[] = { operand };
+    if (Value found = m_out.findPurePatch(function, type, operands))
+        return found;
+    auto* patch = m_out.patch(type);
+    patch->effects = Machine::Effects::none();
+    patch->pureFunction = function;
+    patch->append(operand, ValueRep::SomeRegister);
+    patch->resultConstraints = { ValueRep::SomeRegister };
+    patch->setRunsWithoutFrame(true);
+    patch->setGenerator(generator);
+    patch->numGPScratchRegisters = numberOfScratchGPRs;
+    if (numberOfScratchGPRs)
+        patch->clobber(RegisterSet::macroClobberedGPRs());
+    m_out.recordPurePatch(patch);
+    return patch;
+}
+
+Machine::PatchOperation* Lowering::orderedPatch(Machine::Type type)
+{
+    auto* patch = m_out.patch(type);
+    patch->effects = Machine::Effects::none();
+    patch->effects.controlDependent = true;
+    patch->effects.reads = Machine::HeapSet::top();
+    patch->effects.writes = Machine::HeapSet::top();
+    patch->setRunsWithoutFrame(true);
+    return patch;
+}
+
+Machine::PatchOperation* Lowering::patchOfStackPointer(Machine::Type type)
+{
+    auto* patch = orderedPatch(type);
+    patch->setRunsWithoutFrame(false);
+    patch->setNeedsFrameRecord(true);
+    return patch;
+}
+
+auto Lowering::extend(Type type, Value value) -> Value
+{
+    if (type == Type::I8)
+        return unary(Machine::SExt8, value);
+    if (type == Type::I16)
+        return unary(Machine::SExt16, value);
+    if (type == Type::U8)
+        return binary(Machine::BitAnd, value, m_out.const32(0xff));
+    if (type == Type::U16)
+        return binary(Machine::BitAnd, value, m_out.const32(0xffff));
+    return value;
+}
+
+// Code that never runs may reach outside of the stack slot, which the backend takes for a mistake.
+auto Lowering::baseOfAccess(Value address, int32_t offset, unsigned bytes) -> Value
+{
+    Value base = address;
+    uint64_t start = offset;
+    for (; base->opcode() == Machine::Add && base->child(1)->hasInt64(); base = base->child(0))
+        start += base->child(1)->asInt64();
+    if (base->opcode() != Machine::SlotBase || start <= m_stackSlot->byteSize() - bytes)
+        return address;
+    return m_out.opaque(address);
+}
+
+auto Lowering::load(Type type, Value address, int32_t offset, bool isVolatile) -> Value
+{
+    if (!isVolatile) {
+        static constexpr std::array narrowLoads { Machine::Load8S, Machine::Load8Z, Machine::Load16S, Machine::Load16Z };
+        return m_out.load(type < Type::I32 ? narrowLoads[static_cast<unsigned>(type)] : Machine::Load, machineTypeOf(type), baseOfAccess(address, offset, sizeOfCType(type)), offset, m_memory);
+    }
+    auto* patch = orderedPatch(machineTypeOf(type));
+    patch->append(address, ValueRep::SomeRegister);
+    patch->setGenerator([type, offset](CCallHelpers& jit, const PatchParameters& params) {
+        CCallHelpers::Address from(params[1].gpr(), offset);
+        if (type == Type::F64)
+            jit.loadDouble(from, params[0].fpr());
+        else if (type == Type::F32)
+            jit.loadFloat(from, params[0].fpr());
+        else if (type <= Type::U8)
+            jit.load8(from, params[0].gpr());
+        else if (type <= Type::U16)
+            jit.load16(from, params[0].gpr());
+        else if (type == Type::I32)
+            jit.load32(from, params[0].gpr());
+        else
+            jit.load64(from, params[0].gpr());
+    });
+    return type == Type::I8 || type == Type::I16 ? extend(type, patch) : patch;
+}
+
+void Lowering::store(Type type, Value value, Value address, int32_t offset, bool isVolatile)
+{
+    if (!isVolatile) {
+        m_out.store(type <= Type::U8 ? Machine::Store8 : type <= Type::U16 ? Machine::Store16 : Machine::Store, value, baseOfAccess(address, offset, sizeOfCType(type)), offset, m_memory);
+        return;
+    }
+    auto* patch = orderedPatch(Machine::Void);
+    patch->append(value, ValueRep::SomeRegister);
+    patch->append(address, ValueRep::SomeRegister);
+    patch->setGenerator([type, offset](CCallHelpers& jit, const PatchParameters& params) {
+        CCallHelpers::Address to(params[1].gpr(), offset);
+        if (type == Type::F64)
+            jit.storeDouble(params[0].fpr(), to);
+        else if (type == Type::F32)
+            jit.storeFloat(params[0].fpr(), to);
+        else if (type <= Type::U8)
+            jit.store8(params[0].gpr(), to);
+        else if (type <= Type::U16)
+            jit.store16(params[0].gpr(), to);
+        else if (type == Type::I32)
+            jit.store32(params[0].gpr(), to);
+        else
+            jit.store64(params[0].gpr(), to);
+    });
+}
+
+auto Lowering::truncate(Value value, Machine::Type type) -> Value
+{
+    return pure(type, PureFunction::TruncateFloat, value, [fromDouble = value->type() == Machine::Double, to64Bits = type == Machine::Int64](CCallHelpers& jit, const PatchParameters& params) {
+        if (fromDouble && to64Bits)
+            jit.truncateDoubleToInt64(params[1].fpr(), params[0].gpr());
+        else if (fromDouble)
+            jit.truncateDoubleToInt32(params[1].fpr(), params[0].gpr());
+        else if (to64Bits)
+            jit.truncateFloatToInt64(params[1].fpr(), params[0].gpr());
+        else
+            jit.truncateFloatToInt32(params[1].fpr(), params[0].gpr());
+    });
+}
+
+auto Lowering::arithmetic(Op op, Value left, Value right) -> Value
+{
+    static constexpr std::array opcodes {
+        Machine::Add, Machine::Sub, Machine::Mul, Machine::Div, Machine::UDiv, Machine::Mod, Machine::UMod, Machine::BitAnd, Machine::BitOr, Machine::BitXor,
+        Machine::Shl, Machine::ZShr, Machine::SShr, Machine::RotR, Machine::RotR, Machine::MulHigh, Machine::UMulHigh
+    };
+    static_assert(opcodes.size() == static_cast<size_t>(Op::UMulHi) - static_cast<size_t>(Op::Add) + 1);
+    if (op == Op::Rol)
+        right = binary(Machine::BitAnd, unary(Machine::Neg, right), m_out.const32(left->type() == Machine::Int64 ? 63 : 31));
+    return binary(opcodes[static_cast<size_t>(op) - static_cast<size_t>(Op::Add)], left, right);
+}
+
+auto Lowering::compare(const Node& node) -> Value
+{
+    static constexpr std::array opcodes {
+        Machine::Equal, Machine::NotEqual, Machine::LessThan, Machine::GreaterEqual, Machine::LessEqual, Machine::GreaterThan,
+        Machine::Below, Machine::AboveEqual, Machine::BelowEqual, Machine::Above
+    };
+    static_assert(opcodes.size() == static_cast<size_t>(Condition::Unord));
+    Value left = lower(node.a);
+    Value right = lower(node.b);
+    unsigned condition = node.x & ~Node::negatesCondition;
+    Value result;
+    if (condition < opcodes.size())
+        result = binary(opcodes[condition], left, right);
+    else
+        result = binary(Machine::BitAnd, binary(Machine::Equal, left, left), binary(Machine::Equal, right, right));
+    if (node.x & Node::negatesCondition || static_cast<Condition>(condition) == Condition::Unord)
+        return binary(Machine::Equal, result, m_out.const32(0));
+    return result;
+}
+
+// One loop around cmpxchg does every read-modify-write. Op::Nop exchanges.
+auto Lowering::atomic(Op op, Type type, Value operand, Value address, Value expected) -> Value
+{
+    auto* patch = orderedPatch(operand->type());
+    patch->append(operand, ValueRep::SomeLateRegister);
+    patch->append(address, ValueRep::SomeLateRegister);
+    if (expected)
+        patch->append(expected, ValueRep::reg(X86Registers::eax));
+    patch->resultConstraints = { ValueRep::reg(X86Registers::eax) };
+    patch->clobber(RegisterSet::macroClobberedGPRs());
+    if (!expected)
+        patch->clobberEarly(RegisterSet(X86Registers::eax));
+    patch->setGenerator([op, type, hasExpected = !!expected](CCallHelpers& jit, const PatchParameters& params) {
+        AllowMacroScratchRegisterUsage allowScratch(jit);
+        constexpr GPRReg old = X86Registers::eax;
+        constexpr GPRReg next = X86Registers::r11;
+        GPRReg operandGPR = params[1].gpr();
+        CCallHelpers::Address word(params[2].gpr());
+        auto exchange = [&](GPRReg desired) {
+            if (type <= Type::U8)
+                jit.atomicStrongCAS8(old, desired, word);
+            else if (type <= Type::U16)
+                jit.atomicStrongCAS16(old, desired, word);
+            else if (type == Type::I32)
+                jit.atomicStrongCAS32(old, desired, word);
+            else
+                jit.atomicStrongCAS64(old, desired, word);
+        };
+        if (hasExpected)
+            return exchange(operandGPR);
+
+        if (type <= Type::U8)
+            jit.load8(word, old);
+        else if (type <= Type::U16)
+            jit.load16(word, old);
+        else if (type == Type::I32)
+            jit.load32(word, old);
+        else
+            jit.load64(word, old);
+        CCallHelpers::Label again = jit.label();
+        jit.move(op == Op::Nop ? operandGPR : old, next);
+        if (op == Op::Add)
+            jit.add64(operandGPR, next);
+        else if (op == Op::Sub)
+            jit.sub64(operandGPR, next);
+        else if (op == Op::And)
+            jit.and64(operandGPR, next);
+        else if (op == Op::Or)
+            jit.or64(operandGPR, next);
+        else if (op == Op::Xor)
+            jit.xor64(operandGPR, next);
+        exchange(next);
+        CCallHelpers::Jump(jit.m_assembler.jCC(X86Assembler::ConditionNE)).linkTo(again, &jit);
+    });
+    if (type == Type::I32)
+        return unary(Machine::Trunc, unary(Machine::ZExt32, patch));
+    return extend(type, patch);
+}
+
+void Lowering::copyOrFill(const Node& node)
+{
+    constexpr uint32_t mostBytesCopiedInline = 64;
+    constexpr uint32_t mostBytesFilledInline = 128;
+    Value to = lower(node.a);
+    Value from = node.op == Op::Copy ? lower(node.b) : nullptr;
+    uint32_t size = node.c;
+    if (size > (from ? mostBytesCopiedInline : mostBytesFilledInline)) {
+        Arguments arguments;
+        arguments.inRegisters = { { to, cArgumentGPRs[0] }, { from ? from : m_out.const32(node.b), cArgumentGPRs[1] }, { m_out.const64(size), cArgumentGPRs[2] } };
+        call(m_input.symbolNamed(from ? "memcpy" : "memset"), nullptr, arguments, { }, IsTail::No);
+        return;
+    }
+    for (uint32_t done = 0; done < size;) {
+        uint32_t piece = std::min(from ? 16u : 8u, std::bit_floor(size - done));
+        if (piece == 16) {
+            m_proc.noteVectors();
+            Value bytes = m_out.load(Machine::Load, Machine::Vector128, baseOfAccess(from, done, piece), done, m_memory);
+            m_out.store(Machine::Store, bytes, baseOfAccess(to, done, piece), done, m_memory);
+        } else {
+            Type type = unsignedCTypeOfSize(piece);
+            store(type, from ? load(type, from, done) : m_out.constantOfType(machineTypeOf(type), node.b * 0x0101010101010101ull), to, done);
+        }
+        done += piece;
+    }
+}
+
+void Lowering::passCopy(Arguments& arguments, const Node& node, unsigned offset)
+{
+    constexpr uint32_t mostBytesPassed = 256;
+    Value from = lower(node.a);
+    uint32_t size = m_input.nodes[node.b].b;
+    if (size > mostBytesPassed) {
+        m_isSupported = false;
+        return;
+    }
+    for (uint32_t start = 0; start < size; start += 8) {
+        Value word = nullptr;
+        for (uint32_t done = start, end = std::min(size, start + 8); done < end;) {
+            uint32_t piece = std::bit_floor(end - done);
+            Value part = load(unsignedCTypeOfSize(piece), from, done);
+            if (piece != 8)
+                part = binary(Machine::Shl, unary(Machine::ZExt32, part), m_out.const32((done - start) * 8));
+            word = word ? binary(Machine::BitOr, word, part) : part;
+            done += piece;
+        }
+        arguments.onStack.append({ word, offset + start });
+    }
+}
+
+auto Lowering::call(uint32_t symbol, Value callee, const Arguments& arguments, std::span<const Machine::Type> results, IsTail isTail) -> Value
+{
+    ASSERT(isTail == IsTail::No || results.empty());
+    auto* patch = m_out.patch(results.empty() ? Machine::Type(Machine::Void) : results.size() == 1 ? results[0] : m_proc.addTuple(results));
+    patch->effects = Machine::Effects::none();
+    patch->effects.controlDependent = true;
+    patch->effects.exitsSideways = true;
+    patch->effects.reads = Machine::HeapSet::top();
+    patch->effects.writes = Machine::HeapSet::top();
+    if (!results.empty())
+        patch->resultConstraints = registersOfCResults(results);
+
+    unsigned indexOfCallee = results.size();
+    if (callee)
+        patch->append(callee, isTail == IsTail::Yes ? ValueRep::reg(targetOfCTailCall) : ValueRep(ValueRep::SomeRegister));
+
+    // Where the stack pointer moves, the frame has no room for arguments at its bottom.
+    unsigned bytesOnStack = WTF::roundUpToMultipleOf<16>(arguments.bytesOnStack);
+    Vector<std::pair<Machine::Type, unsigned>> pushed;
+    for (auto [value, offset] : arguments.onStack) {
+        if (movesStackPointer()) {
+            patch->append(value, ValueRep::WarmAny);
+            pushed.append({ value->type(), offset });
+        } else {
+            patch->append(value, ValueRep::stackArgument(static_cast<int32_t>(offset)));
+            m_proc.requestCallArgAreaSizeInBytes(bytesOnStack);
+        }
+    }
+    for (auto [value, reg] : arguments.inRegisters)
+        patch->append(value, ValueRep::reg(reg));
+
+    bool isDirect = !callee && symbol == m_input.function.symbol && !m_input.frameThatIsLeft;
+    uint64_t address = isDirect || callee ? 0 : m_input.calleeOf(symbol, &isDirect);
+    CodeSymbol target { SymbolSpace::Function, isDirect ? symbolFor(address) : 0 };
+    auto transfer = [=, this](CCallHelpers& jit) {
+        if (!isDirect) {
+            m_transfersThroughWords.append({ jit.labelIgnoringWatchpoints(), address });
+            putBytesOfCInstruction(jit, { 0xff, isTail == IsTail::Yes ? 0x25 : 0x15, 0, 0, 0, 0 });
+        } else if (isTail == IsTail::Yes)
+            m_recorder->jump(target);
+        else
+            m_recorder->call(target);
+    };
+
+    if (isTail == IsTail::Yes) {
+        patch->effects.terminal = true;
+        patch->setRunsWithoutFrame(true);
+        patch->clobber(RegisterSet::macroClobberedGPRs());
+        patch->setGenerator([=](CCallHelpers& jit, const PatchParameters& params) {
+            AllowMacroScratchRegisterUsage allowScratch(jit);
+            if (params.frameIsSetUp())
+                Machine::emitFrameTeardown(jit, params.frame());
+            if (callee)
+                jit.farJump(targetOfCTailCall, NoPtrTag);
+            else
+                transfer(jit);
+        });
+        return nullptr;
+    }
+
+    patch->describeNewCall(movesStackPointer(), false);
+    patch->clobberLate(RegisterSet::registersToSaveForCCall(RegisterSet::allRegisters()));
+    if (!pushed.isEmpty())
+        patch->clobberEarly(RegisterSet::macroClobberedGPRs());
+    patch->setGenerator([=](CCallHelpers& jit, const PatchParameters& params) {
+        if (!pushed.isEmpty())
+            jit.sub64(CCallHelpers::TrustedImm32(bytesOnStack), CCallHelpers::stackPointerRegister);
+        for (unsigned index = 0; index < pushed.size(); ++index) {
+            const ValueRep& from = params[indexOfCallee + !!callee + index];
+            auto [type, offset] = pushed[index];
+            CCallHelpers::Address to(CCallHelpers::stackPointerRegister, offset);
+            if (from.isGPR())
+                jit.store64(from.gpr(), to);
+            else if (from.isFPR())
+                jit.storeDouble(from.fpr(), to);
+            else {
+                if (from.isConstant())
+                    jit.move(CCallHelpers::TrustedImm64(from.value()), X86Registers::r11);
+                else if (type == Machine::Int32 || type == Machine::Float)
+                    jit.load32(CCallHelpers::Address(GPRInfo::callFrameRegister, from.offsetFromFP()), X86Registers::r11);
+                else
+                    jit.load64(CCallHelpers::Address(GPRInfo::callFrameRegister, from.offsetFromFP()), X86Registers::r11);
+                jit.store64(X86Registers::r11, to);
+            }
+        }
+        if (callee)
+            jit.call(params[indexOfCallee].gpr(), NoPtrTag);
+        else
+            transfer(jit);
+        if (!pushed.isEmpty())
+            jit.add64(CCallHelpers::TrustedImm32(bytesOnStack), CCallHelpers::stackPointerRegister);
+    });
+    return patch;
+}
+
+auto Lowering::call(const Node& node, IsTail isTail) -> Value
+{
+    const uint32_t* extra = m_input.extra + node.b;
+    Value callee = node.x & Node::callIsDirect ? nullptr : lower(node.a);
+    Arguments arguments;
+    arguments.bytesOnStack = extra[0];
+    for (uint32_t index = 0; index < node.c; ++index) {
+        uint32_t argument = extra[4 + index * 2];
+        uint32_t place = extra[5 + index * 2];
+        if (place < Place::stack)
+            arguments.inRegisters.append({ lower(argument), registerOfCArgument(place) });
+        else if (place < Place::copyOnStack)
+            arguments.onStack.append({ lower(argument), place & Place::numberMask });
+        else
+            passCopy(arguments, m_input.nodes[argument], place & Place::numberMask);
+    }
+    if (node.x & Node::callIsVariadic)
+        arguments.inRegisters.append({ m_out.const32(extra[1]), X86Registers::eax });
+
+    if (!(node.x & Node::callReturnsAggregate)) {
+        Machine::Type type = machineTypeOf(node.type);
+        bool hasResult = node.type != Type::Void && isTail == IsTail::No;
+        return call(node.a, callee, arguments, std::span(&type, hasResult), isTail);
+    }
+
+    // Two bits for each half: none, a general register, a floating point register.
+    uint32_t classes = extra[3];
+    Vector<Machine::Type, 2> types;
+    Vector<unsigned, 2> halves;
+    for (unsigned half = 0; half < 2; ++half) {
+        if (unsigned classOfHalf = classes >> (half * 2) & 3) {
+            types.append(classOfHalf == 1 ? Machine::Int64 : Machine::Double);
+            halves.append(half);
+        }
+    }
+    Value result = call(node.a, callee, arguments, types.span(), isTail);
+    for (unsigned index = 0; index < types.size(); ++index) {
+        Value part = types.size() == 1 ? result : m_out.extract(result, index);
+        if (node.x & Node::callSetsTwoVariables)
+            writeWord(halves[index] ? classes >> 8 : extra[2], part);
+        else
+            store(types[index].isInt() ? Type::I64 : Type::F64, part, addressOf(extra[2], halves[index] * 8));
+    }
+    return nullptr;
+}
+
+auto Lowering::lower(uint32_t index) -> Value
+{
+    const Node& node = m_input.nodes[index];
+    switch (node.op) {
+    case Op::Nop:
+        return nullptr;
+
+    case Op::Const:
+        return m_out.constantOfType(machineTypeOf(node.type), node.immediate());
+
+    case Op::FConst: {
+        double number = std::bit_cast<double>(node.immediate());
+        return node.type == Type::F32 ? m_out.constFloat(static_cast<float>(number)) : m_out.constDouble(number);
+    }
+
+    case Op::Var:
+        return read(node.a);
+
+    case Op::LAddr:
+        return addressOf(node.a, node.b);
+
+    case Op::GAddr: {
+        uint64_t address = m_input.addressOf(node.a) + node.immediate();
+        if (address - m_input.addressOf(0) > static_cast<uint64_t>(INT32_MAX))
+            return m_out.const64(address);
+        return m_out.addressOf(CodeSymbol { SymbolSpace::Function, symbolFor(address) });
+    }
+
+    case Op::Load:
+        return load(node.memoryType(), lower(node.a), 0, node.flags & Node::isVolatile);
+
+    case Op::Store: {
+        Value address = lower(node.a);
+        Value value = lower(node.b);
+        store(node.memoryType(), value, address, 0, node.flags & Node::isVolatile);
+        return value;
+    }
+
+    case Op::SetVar: {
+        Value value = lower(node.b);
+        write(node.a, value);
+        return value;
+    }
+
+    case Op::PostSet: {
+        Value old = read(node.a);
+        write(node.a, lower(node.b));
+        return old;
+    }
+
+    case Op::RMW: {
+        Value address = lower(node.a);
+        Value operand = lower(node.b);
+        Value old = load(node.memoryType(), address);
+        Value next = arithmetic(static_cast<Op>(node.c), old, operand);
+        store(node.memoryType(), next, address);
+        return node.flags & Node::yieldsOldValue ? old : extend(node.memoryType(), next);
+    }
+
+    case Op::Add:
+    case Op::Sub:
+    case Op::Mul:
+    case Op::Div:
+    case Op::UDiv:
+    case Op::Mod:
+    case Op::UMod:
+    case Op::And:
+    case Op::Or:
+    case Op::Xor:
+    case Op::Shl:
+    case Op::Shr:
+    case Op::Sar:
+    case Op::Rol:
+    case Op::Ror:
+    case Op::MulHi:
+    case Op::UMulHi: {
+        Value left = lower(node.a);
+        return arithmetic(node.op, left, lower(node.b));
+    }
+
+    case Op::Neg:
+    case Op::Not:
+    case Op::FAbs:
+    case Op::Sqrt:
+    case Op::Clz:
+    case Op::Ctz:
+    case Op::PopCnt:
+    case Op::BSwap:
+    case Op::Ext:
+    case Op::SExt:
+    case Op::ZExt:
+    case Op::Trunc:
+    case Op::I2F:
+    case Op::U2F:
+    case Op::F2I:
+    case Op::F2U:
+    case Op::F2F:
+    case Op::BitCast:
+        return lowerUnary(node);
+
+    case Op::Cmp:
+        return compare(node);
+
+    case Op::Select: {
+        Value condition = lower(node.a);
+        Value whenNotZero = lower(node.b);
+        return m_out.select(condition, whenNotZero, lower(node.c));
+    }
+
+    case Op::Comma:
+        lower(node.a);
+        return lower(node.b);
+
+    case Op::Call:
+        return call(node, IsTail::No);
+
+    case Op::Copy:
+    case Op::Zero:
+        copyOrFill(node);
+        return nullptr;
+
+    case Op::Alloca: {
+        Value size = binary(Machine::BitAnd, plus(lower(node.a), 15), m_out.const64(-16));
+        auto* patch = patchOfStackPointer(Machine::Int64);
+        patch->append(size, ValueRep::SomeRegister);
+        patch->setGenerator([](CCallHelpers& jit, const PatchParameters& params) {
+            jit.sub64(params[1].gpr(), CCallHelpers::stackPointerRegister);
+            jit.move(CCallHelpers::stackPointerRegister, params[0].gpr());
+        });
+        return patch;
+    }
+
+    case Op::SPSave: {
+        auto* patch = patchOfStackPointer(Machine::Int64);
+        patch->setGenerator([](CCallHelpers& jit, const PatchParameters& params) {
+            jit.move(CCallHelpers::stackPointerRegister, params[0].gpr());
+        });
+        return patch;
+    }
+
+    case Op::SPRestore: {
+        Value saved = lower(node.a);
+        auto* patch = patchOfStackPointer(Machine::Void);
+        patch->append(saved, ValueRep::SomeRegister);
+        patch->setGenerator([](CCallHelpers& jit, const PatchParameters& params) {
+            jit.move(params[0].gpr(), CCallHelpers::stackPointerRegister);
+        });
+        return nullptr;
+    }
+
+    case Op::FrameAddr:
+        return m_input.frameThatIsLeft ? valueOf(m_input.frameThatIsLeft) : m_out.framePointer();
+
+    case Op::Atomic: {
+        Value address = lower(node.a);
+        return atomic(static_cast<Op>(node.c), node.memoryType(), lower(node.b), address, nullptr);
+    }
+
+    case Op::CmpXchg: {
+        Value address = lower(node.a);
+        Value expected = lower(node.b);
+        return atomic(Op::Nop, node.memoryType(), lower(node.c), address, expected);
+    }
+
+    case Op::Fence:
+        orderedPatch(Machine::Void)->setGenerator([ordersProcessor = node.x](CCallHelpers& jit, const PatchParameters&) {
+            if (ordersProcessor)
+                jit.memoryFence();
+        });
+        return nullptr;
+
+    case Op::Trap:
+        orderedPatch(Machine::Void)->setGenerator([](CCallHelpers& jit, const PatchParameters&) {
+            putBytesOfCInstruction(jit, { 0x0f, 0x0b });
+        });
+        return nullptr;
+
+    case Op::Prefetch: {
+        Value address = lower(node.a);
+        auto* patch = m_out.patch(Machine::Void);
+        patch->effects = Machine::Effects::none();
+        patch->effects.writesLocalState = true;
+        patch->append(address, ValueRep::SomeRegister);
+        patch->setRunsWithoutFrame(true);
+        patch->setGenerator([](CCallHelpers& jit, const PatchParameters& params) {
+            int base = params[0].gpr();
+            putBytesOfCInstruction(jit, { 0x40 | base >> 3, 0x0f, 0x18, 0x4c, 0x20 | (base & 7), 0 });
+        });
+        return nullptr;
+    }
+
+    case Op::Asm: {
+        Value result = m_out.opaque(lower(node.a));
+        orderedPatch(Machine::Void)->setGenerator([](CCallHelpers&, const PatchParameters&) { });
+        return result;
+    }
+
+    case Op::LabelAddr:
+    case Op::Opaque:
+        break;
+    }
+    RELEASE_ASSERT_NOT_REACHED();
+}
+
+auto Lowering::lowerUnary(const Node& node) -> Value
+{
+    Value operand = lower(node.a);
+    Machine::Type type = machineTypeOf(node.type);
+    bool operandIs64Bits = operand->type() == Machine::Int64;
+    auto count = [&](Value value) {
+        return operandIs64Bits ? unary(Machine::Trunc, value) : value;
+    };
+
+    if (node.op == Op::Neg)
+        return unary(Machine::Neg, operand);
+    if (node.op == Op::Not)
+        return binary(Machine::BitXor, operand, m_out.constantOfType(operand->type(), -1));
+    if (node.op == Op::FAbs)
+        return unary(Machine::Abs, operand);
+    if (node.op == Op::Sqrt)
+        return unary(Machine::Sqrt, operand);
+    if (node.op == Op::Clz)
+        return count(unary(Machine::Clz, operand));
+    if (node.op == Op::PopCnt)
+        return count(unary(Machine::PopCount, operand));
+    if (node.op == Op::Ctz) {
+        return count(pure(operand->type(), PureFunction::CountTrailingZeros, operand, [operandIs64Bits](CCallHelpers& jit, const PatchParameters& params) {
+            if (operandIs64Bits)
+                jit.m_assembler.bsfq_rr(params[1].gpr(), params[0].gpr());
+            else
+                jit.m_assembler.bsf_rr(params[1].gpr(), params[0].gpr());
+        }));
+    }
+    if (node.op == Op::BSwap) {
+        Value swapped = pure(operand->type(), PureFunction::SwapBytes, operand, [operandIs64Bits](CCallHelpers& jit, const PatchParameters& params) {
+            jit.move(params[1].gpr(), params[0].gpr());
+            if (operandIs64Bits)
+                jit.byteSwap64(params[0].gpr());
+            else
+                jit.byteSwap32(params[0].gpr());
+        });
+        return node.memoryType() == Type::U16 ? binary(Machine::ZShr, swapped, m_out.const32(16)) : swapped;
+    }
+    if (node.op == Op::Ext)
+        return extend(node.memoryType(), operand);
+    if (node.op == Op::SExt)
+        return unary(Machine::SExt32, operand);
+    if (node.op == Op::ZExt)
+        return unary(Machine::ZExt32, operand);
+    if (node.op == Op::Trunc)
+        return unary(Machine::Trunc, operand);
+    if (node.op == Op::I2F) {
+        if (type == Machine::Double)
+            return unary(Machine::IToD, operand);
+        return pure(type, PureFunction::SignedToFloat, operand, [operandIs64Bits](CCallHelpers& jit, const PatchParameters& params) {
+            if (operandIs64Bits)
+                jit.convertInt64ToFloat(params[1].gpr(), params[0].fpr());
+            else
+                jit.convertInt32ToFloat(params[1].gpr(), params[0].fpr());
+        });
+    }
+    if (node.op == Op::U2F) {
+        return pure(type, PureFunction::UnsignedToFloat, operand, [toDouble = type == Machine::Double](CCallHelpers& jit, const PatchParameters& params) {
+            AllowMacroScratchRegisterUsage allowScratch(jit);
+            if (toDouble)
+                jit.convertUInt64ToDouble(params[1].gpr(), params[0].fpr(), params.gpScratch(0));
+            else
+                jit.convertUInt64ToFloat(params[1].gpr(), params[0].fpr(), params.gpScratch(0));
+        }, 1);
+    }
+    if (node.op == Op::F2I)
+        return truncate(operand, type);
+    if (node.op == Op::F2U) {
+        Value limit = operand->type() == Machine::Double ? m_out.constDouble(0x1p63) : m_out.constFloat(0x1p63f);
+        Value large = binary(Machine::BitXor, truncate(binary(Machine::Sub, operand, limit), Machine::Int64), m_out.const64(INT64_MIN));
+        return m_out.select(binary(Machine::LessThan, operand, limit), truncate(operand, Machine::Int64), large);
+    }
+    if (node.op == Op::F2F)
+        return unary(type == Machine::Double ? Machine::FloatToDouble : Machine::DoubleToFloat, operand);
+    ASSERT(node.op == Op::BitCast);
+    return m_out.bitwiseCast(operand, type);
+}
+
+void Lowering::finishEdge(Machine::Block* holder, uint32_t to, const Value* values)
+{
+    const auto& variables = m_graph.blocks()[to].variablesWithPhi;
+    m_out.m_block = holder;
+    for (unsigned index = 0; index < variables.size(); ++index) {
+        if (Value phi = m_blocks[to].phis[index])
+            m_out.upsilon(values ? values[index] : valueOf(variables[index]), phi);
+    }
+    m_out.jump(m_blocks[to].head);
+}
+
+void Lowering::letEdgeWait(Machine::Block* holder, uint32_t to, bool holderHasOperations)
+{
+    m_blocks[to].waitingEdges.append({ holder, static_cast<uint32_t>(m_valuesOnWaitingEdges.size()), holderHasOperations, m_out.forkScope() });
+    for (uint32_t variable : m_graph.blocks()[to].variablesWithPhi)
+        m_valuesOnWaitingEdges.append(valueOf(variable));
+}
+
+Machine::Block* Lowering::holderOfEdgeTo(uint32_t to)
+{
+    Machine::Block* holder = m_proc.addBlock();
+    if (m_blocks[to].isEntered)
+        m_backEdges.append({ holder, to });
+    else
+        letEdgeWait(holder, to, false);
+    return holder;
+}
+
+Machine::Block* Lowering::edgeTo(uint32_t to)
+{
+    if (!m_graph.blocks()[to].variablesWithPhi.isEmpty())
+        return holderOfEdgeTo(to);
+    if (!m_blocks[to].head)
+        m_blocks[to].head = m_proc.addBlock();
+    return m_blocks[to].head;
+}
+
+void Lowering::finishBackEdges()
+{
+    for (auto [holder, to] : m_backEdges)
+        finishEdge(holder, to, nullptr);
+    m_backEdges.shrink(0);
+}
+
+void Lowering::jumpTo(uint32_t to)
+{
+    if (m_blocks[to].isEntered)
+        finishEdge(m_out.m_block, to, nullptr);
+    else
+        letEdgeWait(m_out.m_block, to, true);
+}
+
+// False if folded branches have left no way to the block.
+bool Lowering::enter(uint32_t index)
+{
+    const BasicBlock& block = m_graph.blocks()[index];
+    BlockState& state = m_blocks[index];
+    bool hasFinishedEdges = state.head && state.head->numberOfIncomingEdges();
+    if (state.waitingEdges.isEmpty() && !hasFinishedEdges && !block.isEnteredFromBehindItsDominator)
+        return false;
+    state.isEntered = true;
+
+    Machine::ScopeFork inheritsNothing = m_out.forkScope();
+    inheritsNothing.mark.floor = inheritsNothing.mark.logSize;
+    inheritsNothing.mark.endOfInheritedEntries = inheritsNothing.mark.logSize;
+
+    if (!block.headsLoop && !hasFinishedEdges && state.waitingEdges.size() == 1) {
+        const WaitingEdge& only = state.waitingEdges[0];
+        for (unsigned phi = 0; phi < block.variablesWithPhi.size(); ++phi)
+            setValueOf(block.variablesWithPhi[phi], m_valuesOnWaitingEdges[only.firstValue + phi]);
+        state.head = only.holder;
+        bool canInherit = m_out.canRestoreScope(only.fork);
+        if (canInherit && !only.holderHasOperations && only.holder->singlePredecessor() == only.fork.block)
+            m_out.appendToSuccessor(only.holder, only.fork);
+        else
+            m_out.appendToJoin(only.holder, canInherit && only.holderHasOperations ? only.fork : inheritsNothing);
+        return true;
+    }
+
+    if (!state.head)
+        state.head = m_proc.addBlock();
+    for (unsigned phi = 0; phi < block.variablesWithPhi.size(); ++phi) {
+        Value same = block.headsLoop ? nullptr : m_valuesOnWaitingEdges[state.waitingEdges[0].firstValue + phi];
+        for (const WaitingEdge& edge : state.waitingEdges) {
+            if (m_valuesOnWaitingEdges[edge.firstValue + phi] != same)
+                same = nullptr;
+        }
+        uint32_t variable = block.variablesWithPhi[phi];
+        state.phis.append(same ? nullptr : m_out.phiIn(state.head, machineTypeOf(m_graph.typeOf(variable))));
+        setValueOf(variable, same ? same : state.phis.last());
+    }
+    for (const WaitingEdge& edge : state.waitingEdges)
+        finishEdge(edge.holder, index, m_valuesOnWaitingEdges.span().data() + edge.firstValue);
+
+    // An entry of a loop inherits nothing, because what is lowered later may write what has been loaded ahead of it.
+    bool mayEnterLoop = block.headsLoop || (block.predecessors.size() > 1 && m_graph.blocks()[block.dominator].dominatesLoopWithSeveralEntries);
+    const Machine::ScopeFork& above = m_blocks[block.dominator].forkAtEnd;
+    bool canInherit = !mayEnterLoop && above.block && m_out.canRestoreScope(above);
+    if (canInherit && state.head->singlePredecessor() == above.block && state.head->classOfSingleIncomingEdge() != Machine::EdgeClass::Rare)
+        m_out.appendToSuccessor(state.head, above);
+    else
+        m_out.appendToJoin(state.head, canInherit ? above : inheritsNothing);
+    return true;
+}
+
+void Lowering::lowerBranch(uint32_t block, const Statement& statement)
+{
+    Value test = lower(statement.a);
+    m_blocks[block].forkAtEnd = m_out.forkScope();
+    bool isTakenWhenNotZero = statement.kind == StatementKind::Brt;
+    uint32_t taken = m_graph.blockAt(statement.b);
+    uint32_t next = block + 1;
+    if (taken == next)
+        return jumpTo(next);
+    if (test->hasInt())
+        return jumpTo(!!test->asInt() == isTakenWhenNotZero ? taken : next);
+
+    bool takenIsUnlikely = statement.x ? statement.x == Statement::isUnlikelyTaken : m_graph.blocks()[taken].neverReturns;
+    bool nextIsUnlikely = statement.x ? statement.x == Statement::isLikelyTaken : m_graph.blocks()[next].neverReturns;
+    Machine::Edge toTaken(edgeTo(taken), takenIsUnlikely && !nextIsUnlikely ? Machine::EdgeClass::Unlikely : Machine::EdgeClass::Normal);
+    Machine::Edge toNext(edgeTo(next), nextIsUnlikely && !takenIsUnlikely ? Machine::EdgeClass::Unlikely : Machine::EdgeClass::Normal);
+    if (isTakenWhenNotZero)
+        m_out.branch(test, toTaken, toNext);
+    else
+        m_out.branch(test, toNext, toTaken);
+    finishBackEdges();
+}
+
+// In `extra`: the number of ranges, and of each its least value, its greatest value and its label.
+void Lowering::lowerSwitch(uint32_t block, const Statement& statement)
+{
+    constexpr uint64_t mostValuesInRange = 512;
+    Value subject = lower(statement.a);
+    m_blocks[block].forkAtEnd = m_out.forkScope();
+    uint32_t numberOfRanges = m_input.extra[statement.b];
+    struct Range {
+        uint64_t least;
+        uint64_t span;
+        uint32_t target;
+    };
+    auto rangeAt = [&](uint32_t index) {
+        const uint32_t* words = m_input.extra + statement.b + 1 + index * 5;
+        uint64_t least = words[0] | static_cast<uint64_t>(words[1]) << 32;
+        uint64_t greatest = words[2] | static_cast<uint64_t>(words[3]) << 32;
+        return Range { least, greatest - least, m_graph.blockAt(words[4]) };
+    };
+
+    if (subject->hasInt()) {
+        bool isUnsigned = statement.x;
+        uint64_t value = isUnsigned && subject->type() == Machine::Int32 ? static_cast<uint32_t>(subject->asInt()) : subject->asInt();
+        for (uint32_t index = 0; index < numberOfRanges; ++index) {
+            Range range = rangeAt(index);
+            if (value - range.least <= range.span)
+                return jumpTo(range.target);
+        }
+        return jumpTo(m_graph.blockAt(statement.c));
+    }
+
+    HashMap<uint32_t, Machine::Block*> edges;
+    auto edge = [&](uint32_t to) {
+        return Machine::Edge(edges.ensure(to, [&] { return edgeTo(to); }).iterator->value);
+    };
+    Vector<Machine::SwitchCase> cases;
+    for (uint32_t index = 0; index < numberOfRanges; ++index) {
+        Range range = rangeAt(index);
+        if (range.span > mostValuesInRange) {
+            m_isSupported = false;
+            return;
+        }
+        for (uint64_t step = 0; step <= range.span; ++step)
+            cases.append({ static_cast<int64_t>(range.least + step), edge(range.target) });
+    }
+    m_out.switchOn(subject, cases.span(), edge(m_graph.blockAt(statement.c)));
+    finishBackEdges();
+}
+
+void Lowering::lowerReturn(const Statement& statement)
+{
+    if (statement.kind == StatementKind::Ret) {
+        const Node& node = m_input.nodes[statement.a];
+        bool calleeMayNeedFrame = m_stackSlot || m_input.function.flags & (Function::movesStackPointer | Function::namesItsFrame);
+        if (node.op == Op::Call && !calleeMayNeedFrame && !m_input.extra[node.b] && !(node.x & (Node::callReturnsAggregate | Node::callReturnsTwice))) {
+            call(node, IsTail::Yes);
+            return;
+        }
+        if (Value value = lower(statement.a))
+            m_out.ret(value);
+        else
+            m_out.retVoid();
+        return;
+    }
+
+    Value first = lower(statement.a);
+    Value second = lower(statement.b);
+    auto registers = registersOfCResults(std::array { first->type(), second->type() });
+    auto* patch = m_out.patch(Machine::Void);
+    patch->effects = Machine::Effects::none();
+    patch->effects.terminal = true;
+    patch->effects.reads = Machine::HeapSet::top();
+    patch->setRunsWithoutFrame(true);
+    patch->setLeavesByReturning(true);
+    patch->clobber(RegisterSet::macroClobberedGPRs());
+    patch->append(first, registers[0]);
+    patch->append(second, registers[1]);
+    patch->setGenerator([](CCallHelpers& jit, const PatchParameters& params) {
+        AllowMacroScratchRegisterUsage allowScratch(jit);
+        if (params.frameIsSetUp())
+            Machine::emitFrameTeardown(jit, params.frame());
+        jit.ret();
+    });
+}
+
+void Lowering::lowerDispatch()
+{
+    const auto& successors = m_graph.blocks()[m_graph.dispatch()].successors;
+    for (unsigned index = 0; index < successors.size(); ++index)
+        m_targetsOfDispatch.append(Box<CCallHelpers::Label>::create());
+
+    Value target = valueOf(m_graph.targetOfDispatch());
+    auto* patch = m_out.patch(Machine::Void);
+    patch->effects = Machine::Effects::none();
+    patch->effects.terminal = true;
+    patch->setRunsWithoutFrame(true);
+    patch->append(target, ValueRep::SomeRegister);
+    patch->setGenerator([targets = m_targetsOfDispatch](CCallHelpers& jit, const PatchParameters& params) {
+        jit.farJump(params[0].gpr(), NoPtrTag);
+        params.addLatePath([targets, labels = params.successorLabels()](CCallHelpers&) {
+            RELEASE_ASSERT(labels.size() == targets.size());
+            for (unsigned index = 0; index < targets.size(); ++index)
+                *targets[index] = *labels[index];
+        });
+    });
+
+    Machine::Block* from = m_out.m_block;
+    m_blocks[m_graph.dispatch()].forkAtEnd = m_out.forkScope();
+    for (uint32_t to : successors)
+        from->appendSuccessor(Machine::Edge(holderOfEdgeTo(to)));
+    finishBackEdges();
+}
+
+void Lowering::lowerBlock(uint32_t block)
+{
+    if (block == m_graph.dispatch())
+        return lowerDispatch();
+
+    const BasicBlock& data = m_graph.blocks()[block];
+    for (uint32_t index = data.firstStatement; index < data.endOfStatements; ++index) {
+        const Statement& statement = m_input.statements[index];
+        switch (statement.kind) {
+        case StatementKind::Nop:
+        case StatementKind::Label:
+        case StatementKind::Scope:
+            break;
+        case StatementKind::Eval:
+            lower(statement.a);
+            break;
+        case StatementKind::Jmp:
+            m_blocks[block].forkAtEnd = m_out.forkScope();
+            return jumpTo(m_graph.blockAt(statement.b));
+        case StatementKind::Brt:
+        case StatementKind::Brf:
+            return lowerBranch(block, statement);
+        case StatementKind::Switch:
+            return lowerSwitch(block, statement);
+        case StatementKind::Ret:
+        case StatementKind::Ret2:
+            return lowerReturn(statement);
+        case StatementKind::IJmp:
+            if (m_graph.dispatch() == noIndex)
+                return m_out.oops();
+            setValueOf(m_graph.targetOfDispatch(), lower(statement.a));
+            m_blocks[block].forkAtEnd = m_out.forkScope();
+            return jumpTo(m_graph.dispatch());
+        }
+    }
+    if (data.neverReturns)
+        return m_out.oops();
+    m_blocks[block].forkAtEnd = m_out.forkScope();
+    jumpTo(block + 1);
+}
+
+bool Lowering::run()
+{
+    layOutVariablesInMemory();
+    if (!m_isSupported)
+        return false;
+    m_blocks[0].head = m_proc.addEntrypoint(0);
+    m_blocks[0].isEntered = true;
+    m_out.appendTo(m_blocks[0].head);
+    receiveArguments();
+    lowerBlock(0);
+
+    struct Visit {
+        uint32_t block;
+        uint32_t dominatedSeen;
+        size_t numberOfFormerValues;
+    };
+    Vector<Visit> stack { { 0, 0, 0 } };
+    while (!stack.isEmpty() && m_isSupported) {
+        Visit& visit = stack.last();
+        const auto& dominated = m_graph.blocks()[visit.block].dominated;
+        if (visit.dominatedSeen == dominated.size()) {
+            while (m_formerValues.size() > visit.numberOfFormerValues) {
+                auto [variable, value] = m_formerValues.takeLast();
+                m_values[variable] = value;
+            }
+            stack.removeLast();
+            continue;
+        }
+        uint32_t block = dominated[visit.dominatedSeen++];
+        size_t numberOfFormerValues = m_formerValues.size();
+        if (enter(block)) {
+            lowerBlock(block);
+            stack.append({ block, 0, numberOfFormerValues });
+        }
+    }
+    m_out.forkScope();
+    return m_isSupported;
+}
+
+} } } // namespace JSC::AOT::C
+
+#endif // ENABLE(AOT) && CPU(X86_64) && !OS(WINDOWS)

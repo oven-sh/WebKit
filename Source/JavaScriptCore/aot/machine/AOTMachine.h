@@ -980,9 +980,12 @@ struct ProcedureTraits {
     bool shouldIgnoreCollectorSpillReads { false };
     bool notesRangesOfOrigins { false };
     bool checksProofs { false };
+    // Saves the registers that the platform's C functions save, and finds nothing in the registers that compiled JavaScript pins.
+    bool isNativeFunction { false };
+    bool movesStackPointer { false };
     CPUFeatureSet features;
 
-    bool setsUpFrameAtEntry() const { return savesFrameOnSuspend || hasHandlers || rejectsOnThrow; }
+    bool setsUpFrameAtEntry() const { return savesFrameOnSuspend || hasHandlers || rejectsOnThrow || movesStackPointer; }
 };
 
 inline constexpr unsigned maxBytesAllocatedBeforeStackCheck = 4 * KB;

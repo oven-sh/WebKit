@@ -1,0 +1,157 @@
+/*
+ * Copyright (C) 2026 Oven, Inc. All rights reserved.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#pragma once
+
+#if ENABLE(AOT)
+
+#include "JSExportMacros.h"
+#include <cstdint>
+
+// One C function as the front end in oven-sh/bun leaves it. src/cc/ir.rs there declares the same.
+namespace JSC { namespace AOT { namespace C {
+
+// How a value lies in memory. From I32 on these are also the types of values.
+#define AOT_C_TYPES I8, U8, I16, U16, I32, I64, F32, F64, F80, Agg, Void
+
+#define AOT_C_OPS \
+    Nop, Const, FConst, Var, LAddr, GAddr, LabelAddr, Load, Store, SetVar, PostSet, RMW, \
+    Add, Sub, Mul, Div, UDiv, Mod, UMod, And, Or, Xor, Shl, Shr, Sar, Rol, Ror, MulHi, UMulHi, \
+    Neg, Not, FAbs, Sqrt, Clz, Ctz, PopCnt, BSwap, Cmp, Ext, SExt, ZExt, Trunc, I2F, U2F, F2I, F2U, F2F, BitCast, \
+    Select, Comma, Call, Copy, Zero, Alloca, SPSave, SPRestore, FrameAddr, Atomic, CmpXchg, Fence, Trap, Prefetch, Asm, Opaque
+
+#define AOT_C_CONDITIONS Eq, Ne, Lt, Ge, Le, Gt, B, Ae, Be, A, Unord, Ord
+
+#define AOT_C_STATEMENTS Nop, Eval, Label, Jmp, Brt, Brf, Ret, Ret2, Switch, IJmp, Scope
+
+enum class Type : uint8_t { AOT_C_TYPES };
+enum class Op : uint8_t { AOT_C_OPS };
+enum class Condition : uint8_t { AOT_C_CONDITIONS };
+enum class StatementKind : uint8_t { AOT_C_STATEMENTS };
+
+struct Node {
+    static constexpr uint8_t isVolatile = 8;
+    // Of RMW, which is never volatile.
+    static constexpr uint8_t yieldsOldValue = 8;
+    static constexpr uint8_t negatesCondition = 16;
+
+    static constexpr uint8_t callIsVariadic = 1;
+    static constexpr uint8_t callReturnsTwice = 2;
+    static constexpr uint8_t callNeverReturns = 4;
+    static constexpr uint8_t callReturnsAggregate = 8;
+    static constexpr uint8_t callIsDirect = 16;
+    static constexpr uint8_t callSetsTwoVariables = 32;
+
+    int64_t immediate() const { return static_cast<int64_t>(b | static_cast<uint64_t>(c) << 32); }
+    Type memoryType() const { return static_cast<Type>(x); }
+
+    Op op;
+    Type type;
+    uint8_t flags;
+    uint8_t x;
+    uint32_t a;
+    uint32_t b;
+    uint32_t c;
+};
+
+struct Statement {
+    static constexpr uint8_t isLikelyTaken = 1;
+    static constexpr uint8_t isUnlikelyTaken = 2;
+
+    StatementKind kind;
+    uint8_t x;
+    uint16_t weight;
+    uint32_t a;
+    uint32_t b;
+    uint32_t c;
+};
+
+struct Variable {
+    static constexpr uint8_t hasAddress = 1;
+    static constexpr uint8_t isVolatile = 4;
+    static constexpr uint8_t liesInFrameThatIsLeft = 64;
+
+    Type type;
+    uint8_t flags;
+    uint8_t reg;
+    uint8_t hint;
+    uint32_t size;
+    uint32_t alignment;
+    uint32_t scope;
+    uint32_t weight;
+    int32_t offset;
+    uint32_t same;
+    uint32_t addresses;
+};
+
+struct Scope {
+    uint32_t parent;
+    uint32_t forBaseline[7];
+};
+
+// Where an argument goes: the kind in the upper four bits, a number or an offset below them.
+struct Place {
+    static constexpr uint32_t fpr = 1u << 28;
+    static constexpr uint32_t stack = 2u << 28;
+    static constexpr uint32_t copyOnStack = 3u << 28;
+    static constexpr uint32_t numberMask = fpr - 1;
+};
+
+struct Function {
+    static constexpr uint32_t isVariadic = 1;
+    static constexpr uint32_t movesStackPointer = 4;
+    static constexpr uint32_t namesItsFrame = 16;
+
+    uint32_t endOfStatements;
+    uint32_t endOfVariables;
+    uint32_t firstScope;
+    uint32_t endOfScopes;
+    uint32_t endOfLabels;
+    uint32_t endOfNodes;
+    uint32_t parameters;
+    uint32_t numberOfParameters;
+    uint32_t flags;
+    uint32_t namedGPRs;
+    uint32_t saveArea;
+    uint32_t outgoingBytes;
+    uint32_t symbol;
+};
+
+struct Input {
+    const Node* nodes;
+    const Statement* statements;
+    const Variable* variables;
+    const Scope* scopes;
+    const uint32_t* extra;
+    const uint32_t* aliasOfLabel;
+    Function function;
+
+    // The labels that IJmp can reach. It finds no other addresses than those written to addressesOfLabels, and nothing else reads them.
+    const uint32_t* labels;
+    uint64_t* addressesOfLabels;
+    uint32_t numberOfLabels;
+
+    // For code that takes over in the middle of a call: the variable that holds the frame pointer of the code that it replaces.
+    uint32_t frameThatIsLeft;
+
+    uint64_t (*addressOf)(uint32_t symbol);
+    // The code if it is final, and else the word that holds its address.
+    uint64_t (*calleeOf)(uint32_t symbol, bool* isFinal);
+    uint32_t (*symbolNamed)(const char*);
+    // Within 2 GB of what addressOf(0) answers.
+    uint8_t* (*allocateCode)(uint32_t bytes);
+
+    bool validates;
+};
+
+// The entry point, or null for a function that only the front end's own code generator compiles. One call at a time.
+JS_EXPORT_PRIVATE void* compile(const Input&);
+
+// Of the names in the four lists above, in lower case, the sizes of the structures and the constants in them.
+JS_EXPORT_PRIVATE uint32_t hashOfDeclarations();
+
+} } } // namespace JSC::AOT::C
+
+#endif // ENABLE(AOT)

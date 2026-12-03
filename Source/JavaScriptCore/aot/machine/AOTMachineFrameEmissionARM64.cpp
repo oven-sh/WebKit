@@ -154,13 +154,13 @@ void emitCalleeSaveRestore(CCallHelpers& jit, const Frame& frame)
 
 void emitFrameTeardown(CCallHelpers& jit, const Frame& frame)
 {
-    if (frameHoldsNothingButSavedGPRs(frame)) {
+    if (!frame.stackPointerMoves() && frameHoldsNothingButSavedGPRs(frame)) {
         forEachPairOfSavedGPRs(frame, false, [&](GPRReg lower, GPRReg upper) {
             jit.popPair(lower, upper);
         });
     } else {
         emitCalleeSaveRestore(jit, frame);
-        if (frame.bytesBelowFrameRecord())
+        if (frame.bytesBelowFrameRecord() || frame.stackPointerMoves())
             jit.move(CCallHelpers::framePointerRegister, CCallHelpers::stackPointerRegister);
     }
     jit.popPair(CCallHelpers::framePointerRegister, CCallHelpers::linkRegister);

@@ -45,6 +45,7 @@ list(APPEND JavaScriptCore_PRIVATE_INCLUDE_DIRECTORIES "${JavaScriptCore_AOT_GEN
 # Written by aot-source-lists.ts: every folder under aot/ that has a header.
 list(APPEND JavaScriptCore_PRIVATE_INCLUDE_DIRECTORIES
     "${JAVASCRIPTCORE_DIR}/aot/builtins"
+    "${JAVASCRIPTCORE_DIR}/aot/c"
     "${JAVASCRIPTCORE_DIR}/aot/codegen"
     "${JAVASCRIPTCORE_DIR}/aot/driver"
     "${JAVASCRIPTCORE_DIR}/aot/facts"
@@ -63,6 +64,7 @@ list(APPEND JavaScriptCore_PRIVATE_INCLUDE_DIRECTORIES
 # Written by aot-source-lists.ts: what Bun, a JavaScriptCore header outside aot/ or an exported header of the built-ins table includes, and what those include.
 set(JavaScriptCore_AOT_EXPORTED_HEADERS
     aot/builtins/AOTBuiltinWords.h
+    aot/c/AOTCFunction.h
     aot/driver/AOTDriver.h
     aot/driver/AOTOptionWords.h
     aot/image/AOTCallSiteTable.h
@@ -217,6 +219,7 @@ set(JavaScriptCore_AOT_TEST_SOURCES
     aot/tests/AOTBuiltinResultObjectTests.cpp
     aot/tests/AOTBuiltinSubclassTests.cpp
     aot/tests/AOTBuiltinTableTests.cpp
+    aot/tests/AOTCFunctionTests.cpp
     aot/tests/AOTCacheRegistryRootTests.cpp
     aot/tests/AOTCacheRegistryTests.cpp
     aot/tests/AOTCacheSweepTests.cpp

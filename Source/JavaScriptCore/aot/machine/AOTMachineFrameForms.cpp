@@ -85,7 +85,7 @@ static std::optional<FormOfFrame> formOfFrameWithoutRecord(const Procedure& proc
 static std::optional<FormOfFrame> formOfFrameWithSavesAtBottom(const Procedure& proc, uint64_t numberOfSaves)
 {
     const ProcedureTraits& traits = proc.traits();
-    if (!isX86_64() || !numberOfSaves || traits.savesFrameOnSuspend || traits.savesRegistersOfCallers)
+    if (!isX86_64() || !numberOfSaves || traits.savesFrameOnSuspend || traits.savesRegistersOfCallers || traits.movesStackPointer)
         return std::nullopt;
     if (!proc.slots().bytesInAll() || proc.callArgAreaSizeInBytes())
         return std::nullopt;

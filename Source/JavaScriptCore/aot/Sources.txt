@@ -30,6 +30,9 @@ aot/builtins/AOTObjectBuiltinOperations.cpp
 aot/builtins/AOTRegExpBuiltinEmitter.cpp
 aot/builtins/AOTRuntimeIntrinsicOperations.cpp
 aot/builtins/AOTURLBuiltinOperations.cpp
+aot/c/AOTCFunction.cpp
+aot/c/AOTCGraph.cpp
+aot/c/AOTCLowering.cpp
 aot/codegen/AOTAccessEmitter.cpp
 aot/codegen/AOTAccessEmitterArrayCallbacks.cpp
 aot/codegen/AOTAccessEmitterDefinitions.cpp

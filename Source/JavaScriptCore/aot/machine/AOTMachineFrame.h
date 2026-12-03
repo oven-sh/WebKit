@@ -28,6 +28,7 @@ public:
     bool hasFrame() const { return m_coverage != FrameCoverage::None; }
     bool hasFrameRecord() const { return m_hasFrameRecord; }
     bool savesLieAtBottom() const { return m_savesLieAtBottom; }
+    bool stackPointerMoves() const { return m_stackPointerMoves; }
     int32_t topOfSlots() const { return m_topOfSlots; }
     bool nothingCountsOnStackCheck() const { return m_nothingCountsOnStackCheck; }
     SetupMayStopFunction setupAtHeadOf(const Block* block) const { return m_setupsThatMustNotStopFunction.get(block->index()) ? SetupMayStopFunction::No : SetupMayStopFunction::Yes; }
@@ -72,6 +73,8 @@ public:
     MacroAssembler::Address addressInFrame(intptr_t offsetFromFP) const
     {
         ASSERT(hasFrame());
+        if (m_stackPointerMoves)
+            return MacroAssembler::Address(MacroAssembler::framePointerRegister, safeCast<int32_t>(offsetFromFP));
         intptr_t offsetFromSP = offsetFromFP + static_cast<intptr_t>(m_bytesBelowFrameRecord);
 #if CPU(X86_64)
         if (m_hasFrameRecord && (isRepresentableAs<int8_t>(static_cast<int64_t>(offsetFromFP)) || !isRepresentableAs<int8_t>(static_cast<int64_t>(offsetFromSP))))
@@ -96,6 +99,7 @@ private:
     bool m_nothingCountsOnStackCheck { false };
     bool m_hasFrameRecord { true };
     bool m_savesLieAtBottom { false };
+    bool m_stackPointerMoves { false };
     int32_t m_topOfSlots { 0 };
     unsigned m_bytesBelowFrameRecord { 0 };
     unsigned m_bytesDeadAtSuspensions { 0 };

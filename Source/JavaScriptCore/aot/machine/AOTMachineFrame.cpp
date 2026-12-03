@@ -382,6 +382,7 @@ Frame* planFrame(Procedure& proc)
     const FormOfFrame form = chooseFormOfFrame(proc, frame->m_coverage, saves);
     frame->m_hasFrameRecord = form.hasFrameRecord;
     frame->m_savesLieAtBottom = form.savesLieAtBottom;
+    frame->m_stackPointerMoves = traits.movesStackPointer;
     frame->m_topOfSlots = form.topOfSlots;
     if (saves)
         frame->m_calleeSaveOffsets.adjustOffsets(form.offsetOfFirstSave - frame->m_calleeSaveOffsets.at(0).offset());

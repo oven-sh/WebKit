@@ -142,7 +142,7 @@ void emitFrameTeardown(CCallHelpers& jit, const Frame& frame)
         return;
     }
 
-    if (x86FrameHoldsNothingButPushedSaves(frame)) {
+    if (!frame.stackPointerMoves() && x86FrameHoldsNothingButPushedSaves(frame)) {
         const RegisterAtOffsetList& saves = frame.calleeSaveRegisterAtOffsetList();
         if (saves.registerCount() % 2)
             jit.pop(scratchGPR);
@@ -154,7 +154,7 @@ void emitFrameTeardown(CCallHelpers& jit, const Frame& frame)
 
     emitCalleeSaveRestore(jit, frame);
 
-    if (frame.bytesBelowFrameRecord())
+    if (frame.bytesBelowFrameRecord() || frame.stackPointerMoves())
         jit.m_assembler.leave();
     else
         jit.pop(CCallHelpers::framePointerRegister);

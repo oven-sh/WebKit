@@ -28,6 +28,16 @@ constexpr RegisterMask pinnedRegisters() { return maskOf(Reg(instanceGPR)) | mas
 JS_EXPORT_PRIVATE RegisterMask pinnedRegisters();
 #endif
 inline bool isPinned(Reg reg) { return pinnedRegisters() & maskOf(reg); }
+inline RegisterMask pinnedRegisters(const ProcedureTraits& traits)
+{
+    if (!traits.isNativeFunction)
+        return pinnedRegisters();
+#if CPU(ARM64)
+    return maskOf(Reg(ARM64Registers::x18));
+#else
+    return 0;
+#endif
+}
 constexpr Bank bankOf(Reg reg) { return reg.isGPR() ? Bank::GP : Bank::FP; }
 
 #if CPU(ARM64)
@@ -45,13 +55,19 @@ struct PinnedConstant {
     bool replacesImmediates { false };
 };
 JS_EXPORT_PRIVATE std::optional<PinnedConstant> findPinnedConstant(uint64_t bits);
+inline std::optional<PinnedConstant> findPinnedConstant(const ProcedureTraits& traits, uint64_t bits)
+{
+    if (traits.isNativeFunction)
+        return std::nullopt;
+    return findPinnedConstant(bits);
+}
 
 inline constexpr unsigned numberOfHeldConstants = 2;
 inline constexpr unsigned fewestHeldConstantReads = 2;
 
-inline std::optional<unsigned> heldConstantIndex(const Operation& constant)
+inline std::optional<unsigned> heldConstantIndex(const ProcedureTraits& traits, const Operation& constant)
 {
-    if (!isX86_64() || !constant.hasInt64())
+    if (!isX86_64() || traits.isNativeFunction || !constant.hasInt64())
         return std::nullopt;
     switch (constant.asInt64()) {
     case JSValue::NumberTag:
@@ -349,6 +365,12 @@ constexpr bool updatesMemoryThroughScratchRegister() { return isARM64(); }
 inline constexpr int64_t maxConstantAddedInScratchRegister = 0xfff;
 
 JS_EXPORT_PRIVATE bool isEncodableArithmeticConstant(int64_t);
+inline bool isEncodableArithmeticConstant(const ProcedureTraits& traits, int64_t constant)
+{
+    if (isX86_64() && traits.isNativeFunction)
+        return isRepresentableAs<int32_t>(constant);
+    return isEncodableArithmeticConstant(constant);
+}
 
 enum class IndexExtension : uint8_t { None, ZeroExtend32, SignExtend32 };
 
