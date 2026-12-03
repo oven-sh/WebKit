@@ -2394,6 +2394,9 @@ static JSC_DECLARE_HOST_FUNCTION(functionWeakBlockCount);
 static JSC_DECLARE_HOST_FUNCTION(functionAsyncContext);
 static JSC_DECLARE_HOST_FUNCTION(functionSetAsyncContext);
 static JSC_DECLARE_HOST_FUNCTION(functionSetPromiseHooks);
+static JSC_DECLARE_HOST_FUNCTION(functionSetHeapSizeLimit);
+static JSC_DECLARE_HOST_FUNCTION(functionHeapSizeLimit);
+static JSC_DECLARE_HOST_FUNCTION(functionSetMaxStackUsage);
 #endif
 #if ENABLE(FFI)
 static JSC_DECLARE_HOST_FUNCTION(functionFFIFunction);
@@ -4569,6 +4572,29 @@ JSC_DEFINE_HOST_FUNCTION(functionSetPromiseHooks, (JSGlobalObject* globalObject,
     return JSValue::encode(jsUndefined());
 }
 
+// Usage: $vm.setHeapSizeLimit(bytes, maxEdenBytes). $vm.heapSizeLimit() is zero once the limit is reached.
+JSC_DEFINE_HOST_FUNCTION(functionSetHeapSizeLimit, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    globalObject->vm().heap.setSizeLimit(callFrame->argument(0).asNumber(), callFrame->argument(1).asNumber(), [](VM& vm) {
+        vm.heap.setSizeLimit(0, 0, nullptr);
+    });
+    return JSValue::encode(jsUndefined());
+}
+
+JSC_DEFINE_HOST_FUNCTION(functionHeapSizeLimit, (JSGlobalObject* globalObject, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    return JSValue::encode(jsNumber(globalObject->vm().heap.sizeLimit()));
+}
+
+JSC_DEFINE_HOST_FUNCTION(functionSetMaxStackUsage, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    globalObject->vm().setMaxStackUsage(callFrame->argument(0).asNumber());
+    return JSValue::encode(jsUndefined());
+}
+
 // The embedder's AsyncLocalStorage frame slot (JSGlobalObject::m_asyncContextData
 // field 0), which promise reactions and async continuations capture and restore.
 JSC_DEFINE_HOST_FUNCTION(functionAsyncContext, (JSGlobalObject* globalObject, CallFrame*))
@@ -6601,6 +6627,9 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, alwaysAllow, "asyncContext"_s, functionAsyncContext, 0);
     addFunction(vm, alwaysAllow, "setAsyncContext"_s, functionSetAsyncContext, 1);
     addFunction(vm, alwaysAllow, "setPromiseHooks"_s, functionSetPromiseHooks, 4);
+    addFunction(vm, alwaysAllow, "setHeapSizeLimit"_s, functionSetHeapSizeLimit, 2);
+    addFunction(vm, alwaysAllow, "heapSizeLimit"_s, functionHeapSizeLimit, 0);
+    addFunction(vm, alwaysAllow, "setMaxStackUsage"_s, functionSetMaxStackUsage, 1);
 #endif
 #if ENABLE(FFI)
     addFunction(vm, allowIfNotFuzz, "ffiFunction"_s, functionFFIFunction, 4);

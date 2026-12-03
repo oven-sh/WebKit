@@ -493,6 +493,13 @@ bool VMTraps::handleTraps(VMTraps::BitField mask)
             didHandleTrap = true;
             break;
 
+        case NeedHeapSizeLimitHandling:
+#if USE(BUN_JSC_ADDITIONS)
+            vm.heap.handleSizeLimit();
+#endif
+            didHandleTrap = true;
+            break;
+
         case NeedShellTimeoutCheck:
             RELEASE_ASSERT(g_jscConfig.shellTimeoutCheckCallback);
             g_jscConfig.shellTimeoutCheckCallback(vm);

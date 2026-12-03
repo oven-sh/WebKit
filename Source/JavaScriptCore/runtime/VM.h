@@ -1320,6 +1320,8 @@ public:
 
     JS_EXPORT_PRIVATE bool hasExceptionsAfterHandlingTraps();
 
+    JS_EXPORT_PRIVATE void setMaxStackUsage(size_t);
+
     CONCURRENT_SAFE void notifyNeedDebuggerBreak() { traps().fireTrap(VMTraps::NeedDebuggerBreak); }
     CONCURRENT_SAFE void notifyNeedShellTimeoutCheck() { traps().fireTrap(VMTraps::NeedShellTimeoutCheck); }
     CONCURRENT_SAFE void notifyNeedTermination() { traps().fireTrap(VMTraps::NeedTermination); }
@@ -1487,6 +1489,7 @@ private:
 
     void* m_stackPointerAtVMEntry { nullptr };
     size_t m_currentSoftReservedZoneSize;
+    size_t m_maxStackUsage { Options::maxPerThreadStackUsage() };
     void* m_stackLimit { nullptr };
     void* m_lastStackTop { nullptr };
 

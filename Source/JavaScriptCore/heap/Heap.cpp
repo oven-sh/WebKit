@@ -1090,8 +1090,16 @@ void Heap::pruneDeadReferences()
     if (m_collectionScope == CollectionScope::Full)
         releaseUnusedSharedBaselineCode();
 
+#if USE(BUN_JSC_ADDITIONS)
+    // The thread that interrupts optimized code takes milliseconds, in which a loop allocates many times the limit.
+    bool shouldInterruptOptimizedCode = m_sizeLimit && !Options::usePollingTraps() && vm().traps().needHandling(VMTraps::NeedHeapSizeLimitHandling);
+#endif
     m_codeBlocks->iterateCurrentlyExecuting(
         [&] (CodeBlock* codeBlock) {
+#if USE(BUN_JSC_ADDITIONS)
+            if (shouldInterruptOptimizedCode && codeBlock->canInstallVMTrapBreakpoints()) [[unlikely]]
+                codeBlock->installVMTrapBreakpoints();
+#endif
             writeBarrier(codeBlock);
         });
     m_codeBlocks->clearCurrentlyExecutingAndRemoveDeadCodeBlocks(vm());
@@ -2678,6 +2686,8 @@ void Heap::updateAllocationLimits()
 
     m_sizeAfterLastCollect = currentHeapSize;
 #if USE(BUN_JSC_ADDITIONS)
+    if (m_sizeLimit) [[unlikely]]
+        applySizeLimit();
     if (std::exchange(m_reenableEdenActivityCallback, false) && m_edenActivityCallback)
         m_edenActivityCallback->setEnabled(true);
     if (std::exchange(m_reenableFullActivityCallback, false) && m_fullActivityCallback)
@@ -2694,6 +2704,59 @@ void Heap::updateAllocationLimits()
 
     dataLogIf(Options::logGC(), "=> ", currentHeapSize / 1024, "kb, ");
 }
+
+#if USE(BUN_JSC_ADDITIONS)
+void Heap::setSizeLimit(size_t limit, size_t maxEdenSize, SizeLimitHandler handler)
+{
+    PreventCollectionScope preventCollection(*this);
+    m_sizeLimit = limit;
+    m_maxEdenSizeUnderSizeLimit = maxEdenSize;
+    m_sizeLimitHandler = handler;
+    m_bytesAllowedBySizeLimit = std::numeric_limits<size_t>::max();
+    if (limit)
+        applySizeLimit();
+}
+
+void Heap::applySizeLimit()
+{
+    bool didCollectFully = m_collectionScope == CollectionScope::Full;
+    if (didCollectFully) {
+        size_t bytesOfCharacters = 0;
+        auto addCharacters = [&](HeapCell* cell, HeapCell::Kind) {
+            if (StringImpl* impl = static_cast<JSString*>(cell)->tryGetValueImpl())
+                bytesOfCharacters += impl->costDuringGC();
+        };
+        stringSpace.forEachMarkedCell(addCharacters);
+        ropeStringSpace.forEachMarkedCell(addCharacters);
+        size_t extraBytes = extraMemorySize();
+        m_bytesOutsideSizeLimit = extraBytes - std::min(extraBytes, bytesOfCharacters);
+    }
+
+    size_t remaining = m_sizeLimit - std::min(m_sizeLimit, bytesUnderSizeLimit());
+    m_bytesAllowedBySizeLimit = std::max<size_t>(std::min(remaining / 2, m_maxEdenSizeUnderSizeLimit), 128 * KB);
+    if (!isNearSizeLimit())
+        return;
+    m_sizeUnderLimitIsExact = didCollectFully;
+    if (!didCollectFully)
+        m_shouldDoFullCollection = true;
+    vm().traps().fireTrap(VMTraps::NeedHeapSizeLimitHandling);
+}
+
+void Heap::handleSizeLimit()
+{
+    if (!isNearSizeLimit())
+        return;
+    if (!m_sizeUnderLimitIsExact) {
+        // Compiled code has trap checks at which nothing may collect. The next collection is a full one, and comes back here.
+        if (isDeferred() || vm().hasCompiledCode())
+            return;
+        collectNow(Sync, CollectionScope::Full);
+        if (!isNearSizeLimit())
+            return;
+    }
+    m_sizeLimitHandler(vm());
+}
+#endif
 
 void Heap::didFinishCollection()
 {
@@ -3163,6 +3226,9 @@ void Heap::collectIfNecessaryOrDefer(GCDeferralContext* deferralContext)
         size_t bytesAllocatedThisCycle = totalBytesAllocatedThisCycle();
 
 #if USE(BUN_JSC_ADDITIONS)
+        if (bytesAllocatedThisCycle > m_bytesAllowedBySizeLimit) [[unlikely]]
+            return true;
+
         if (Options::gcMaxHeapSize()) {
             if (bytesAllocatedThisCycle > Options::gcMaxHeapSize()) {
                 dataLogLnIf(logRequestGC, "Requesting GC because bytes allocated this cycle: ", bytesAllocatedThisCycle, " exceed Options::gcMaxHeapSize(): ", Options::gcMaxHeapSize());

@@ -1671,6 +1671,12 @@ static void preCommitStackMemory(Thread& thread, void* stackLimit)
 }
 #endif
 
+void VM::setMaxStackUsage(size_t bytes)
+{
+    m_maxStackUsage = bytes;
+    updateStackLimits();
+}
+
 void VM::updateStackLimits()
 {
     void* lastSoftStackLimit = traps().softStackLimit();
@@ -1687,8 +1693,8 @@ void VM::updateStackLimits()
     void* newSoftStackLimit = 0;
     if (m_stackPointerAtVMEntry) {
         char* startOfStack = reinterpret_cast<char*>(m_stackPointerAtVMEntry);
-        newSoftStackLimit = stack.recursionLimit(startOfStack, Options::maxPerThreadStackUsage(), m_currentSoftReservedZoneSize);
-        m_stackLimit = stack.recursionLimit(startOfStack, Options::maxPerThreadStackUsage(), reservedZoneSize);
+        newSoftStackLimit = stack.recursionLimit(startOfStack, m_maxStackUsage, m_currentSoftReservedZoneSize);
+        m_stackLimit = stack.recursionLimit(startOfStack, m_maxStackUsage, reservedZoneSize);
     } else {
         newSoftStackLimit = stack.recursionLimit(m_currentSoftReservedZoneSize);
         m_stackLimit = stack.recursionLimit(reservedZoneSize);
