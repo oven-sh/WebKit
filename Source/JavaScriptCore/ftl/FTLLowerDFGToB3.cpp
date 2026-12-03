@@ -10382,8 +10382,10 @@ IGNORE_CLANG_WARNINGS_END
     void compileGetDecimalWord()
     {
         if (auto* object = m_node->child1()->dynamicCastConstant<DecimalObject*>()) {
-            setStorage(m_out.constInt64(object->value().words()[m_node->decimalWordIndex()]));
-            return;
+            if (auto words = m_graph.watchpoints().tryLoadWordsOfDecimal(object)) {
+                setStorage(m_out.constInt64((*words)[m_node->decimalWordIndex()]));
+                return;
+            }
         }
         setStorage(m_out.load64(lowCell(m_node->child1()), m_node->decimalWordIndex() ? m_heaps.DecimalObject_upper : m_heaps.DecimalObject_low));
     }
@@ -22345,6 +22347,7 @@ IGNORE_CLANG_WARNINGS_END
     {
         Node* node = m_node;
         CacheableIdentifier identifier = node->cacheableIdentifier();
+        bool throwsIfAbsent = node->hasGetByIdData() && node->getByIdData().m_throwsIfAbsent;
 
         PatchpointValue* patchpoint = m_out.patchpoint(Int64);
         patchpoint->appendSomeRegister(base);
@@ -22396,6 +22399,7 @@ IGNORE_CLANG_WARNINGS_END
                     jit.codeBlock(), propertyCache, JITType::FTLJIT, semanticNodeOrigin, callSiteIndex,
                     params.unavailableRegisters(), identifier, params[1].gpr(),
                     params[0].gpr(), propertyCacheGPR, type, CacheType::GetByIdSelf);
+                generator->propertyCache()->throwsIfAbsent = throwsIfAbsent;
 
                 generator->generateFastPath(jit);
                 CCallHelpers::Label done = jit.label();

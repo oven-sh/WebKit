@@ -450,10 +450,15 @@ static RegisterAtOffsetList usedCalleeSaveRegisters(const Wasm::RTT& signature)
 CodePtr<JSEntryPtrTag> RTT::jsToWasmICEntrypoint() const
 {
     ASSERT(kind() == RTTKind::Function);
-    if (m_jsToWasmICCallee) [[likely]] {
+    auto existingEntrypoint = [&] {
         ASSERT(m_jsToWasmICCallee->jsToWasm());
+        if constexpr (!isX86_64())
+            WTF::crossModifyingCodeFence();
         return m_jsToWasmICCallee->jsToWasm();
-    }
+    };
+
+    if (m_jsToWasmICCallee) [[likely]]
+        return existingEntrypoint();
 
     if (Options::forceICFailure() || !Options::useJIT())
         return nullptr;
@@ -461,7 +466,7 @@ CodePtr<JSEntryPtrTag> RTT::jsToWasmICEntrypoint() const
     Locker locker(m_jitCodeLock);
     // Someone else could have been creating the code when we checked before and blocked us before getting here.
     if (m_jsToWasmICCallee)
-        return m_jsToWasmICCallee->jsToWasm();
+        return existingEntrypoint();
 
     CCallHelpers jit;
 

@@ -703,8 +703,10 @@ JSFunction::PropertyStatus JSFunction::reifyLazyPropertyIfNeeded(VM& vm, JSGloba
         status = reifyLazyPropertyForHostOrBuiltinIfNeeded(vm, globalObject, propertyName);
 #if ENABLE(AOT)
         if constexpr (set == SetHasModifiedLengthOrName::Yes) {
-            if (vm.mayLockBuiltins() && status == PropertyStatus::Eager && rejectsNewProperty(vm, this, propertyName)) [[unlikely]]
-                return PropertyStatus::Locked;
+            if (vm.mayLockBuiltins() && status == PropertyStatus::Eager && rejectsNewProperty(vm, this, propertyName)) [[unlikely]] {
+                // Only the outermost built-in function refuses, as in compiled code (Closure::isBuiltinFunction()). An inner one takes the name, uncached.
+                return jsExecutable()->topLevelExecutable() == jsExecutable() ? PropertyStatus::Locked : PropertyStatus::Lazy;
+            }
         }
 #endif
     } else if (PropertyStatus lazyPrototype = reifyLazyPrototypeIfNeeded(vm, globalObject, propertyName); isLazy(lazyPrototype))

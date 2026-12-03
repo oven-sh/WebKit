@@ -6986,8 +6986,10 @@ auto ByteCodeParser::checkDecimal(Node* value) -> DecimalWords
 {
     if (value->op() == NewDecimal)
         return { value->child1().node(), value->child2().node() };
-    if (auto* object = value->dynamicCastConstant<DecimalObject*>())
-        return decimalConstant(object->value());
+    if (auto* object = value->dynamicCastConstant<DecimalObject*>()) {
+        if (auto words = m_graph.watchpoints().tryLoadWordsOfDecimal(object))
+            return decimalConstant(Decimal128::fromWords((*words)[0], (*words)[1]));
+    }
     addToGraph(CheckJSCast, OpInfo(DecimalObject::info()), value);
     return { addToGraph(GetDecimalWord, OpInfo(0), value), addToGraph(GetDecimalWord, OpInfo(1), value) };
 }
@@ -11274,6 +11276,9 @@ void ByteCodeParser::parseBlock(unsigned limit)
                     || status.numVariants() != 1
                     || status[0].structureSet().size() != 1) {
                     auto* data = m_graph.m_getByIdData.add(GetByIdData { identifier, CacheType::GetByIdSelf });
+#if USE(BUN_JSC_ADDITIONS)
+                    data->m_throwsIfAbsent = getPutInfo.resolveMode() == ThrowIfNotFound;
+#endif
                     set(bytecode.m_dst, addToGraph(GetByIdFlush, OpInfo(data), OpInfo(prediction), get(bytecode.m_scope)));
                     break;
                 }
@@ -11310,8 +11315,8 @@ void ByteCodeParser::parseBlock(unsigned limit)
                     // set.
                     //
                     // Compilation thread: always first load the state of the watchpoint set, and then
-                    // load the value. The WatchpointSet::state() method does fences for us to ensure
-                    // that the load of the state happens before our load of the value.
+                    // load the value. The fence below ensures that the load of the state happens before
+                    // our load of the value.
                     //
                     // Finalizing compilation: this happens on the main thread and synchronously checks
                     // validity of all watchpoint sets.
@@ -11321,6 +11326,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
                     // of the variable (that is, the value we'd like to constant fold to). There may be
                     // other stores that happen after that, but those stores will invalidate the
                     // watchpoint set and also the compilation.
+                    WTF::loadLoadFence();
                     
                     // Note that we need to use the operand, which is a direct pointer at the global,
                     // rather than looking up the global by doing variableAt(offset). That's because the

@@ -1454,11 +1454,15 @@ static std::unique_ptr<LinkFlow> fillBeforeEvaluation(Program& program, const Bo
     static constexpr size_t mostMarks = 2;
     if (before.marks.isEmpty() || before.marks.size() > mostMarks)
         return nullptr;
+    BitVector bodiesOfEntries(program.functions.size());
+    for (const Entry& entry : program.entries) {
+        if (FunctionID body = program.at(entry.module).body)
+            bodiesOfEntries.quickSet(body.index());
+    }
     FunctionsThatEvaluate functionsThatEvaluate;
     for (uint32_t index = 0; index < program.functions.size(); ++index) {
         FunctionID id(index);
-        bool isBodyOfEntry = std::ranges::any_of(program.entries, [&](const Entry& entry) { return program.at(entry.module).body == id; });
-        if (!summaries.at(id).has(SummaryTrait::HasDirectEval) || isBodyOfEntry)
+        if (!summaries.at(id).has(SummaryTrait::HasDirectEval) || bodiesOfEntries.quickGet(index))
             continue;
         if (isEnteredByCallsAlone(program.at(id)) && !isClassConstructorOf(program.at(id).kind))
             functionsThatEvaluate.enteredByCallsAlone.append(id);

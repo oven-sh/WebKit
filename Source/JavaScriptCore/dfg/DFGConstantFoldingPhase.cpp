@@ -376,6 +376,8 @@ private:
                 eliminated = true;
                 
                 m_insertionSet.insertCheck(indexInBlock, node->origin, node->children);
+                // Pairs with the fence in slowDownAndWasteMemory().
+                WTF::loadLoadFence();
                 node->convertToConstantStoragePointer(view->vector());
                 break;
             }
@@ -1405,7 +1407,8 @@ private:
                 descriptorStructure->forEachPropertyConcurrently([&](const PropertyTableEntry& entry) -> bool {
                     UniquedStringImpl* impl = entry.key();
                     for (unsigned i = 0; i < Node::numberOfDescriptorSlots; ++i) {
-                        if (impl == descriptorKeyImpls[i]) {
+                        // The fields are loaded by offset, so each must be a plain value.
+                        if (impl == descriptorKeyImpls[i] && !(entry.attributes() & PropertyAttribute::AccessorOrCustomAccessorOrValue)) {
                             offsets[i] = entry.offset();
                             return true;
                         }

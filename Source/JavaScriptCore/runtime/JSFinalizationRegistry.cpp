@@ -51,12 +51,12 @@ JSFinalizationRegistry* JSFinalizationRegistry::create(VM& vm, Structure* struct
 
 void JSFinalizationRegistry::finishCreation(VM& vm, JSGlobalObject* globalObject, JSObject* callback)
 {
-    Base::finishCreation(vm);
     ASSERT(callback->isCallable());
     auto values = initialValues();
     for (unsigned index = 0; index < values.size(); ++index)
         Base::internalField(index).setWithoutWriteBarrier(values[index]);
     internalField(Field::Callback).setWithoutWriteBarrier(callback);
+    Base::finishCreation(vm);
 
     // Init the DOM wrapper for our document now: reconciliation runs during the GC flip, where no
     // JS objects can be allocated. This only works because we no longer weakly hold DOM wrappers.

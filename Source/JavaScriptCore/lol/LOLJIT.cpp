@@ -3482,7 +3482,10 @@ void LOLJIT::emit_op_put_to_scope(const JSInstruction* currentInstruction)
 
             storeValue(valueGPR, Address(s_scratch));
 
-            emitWriteBarrier(m_fastAllocator, allocations, scopeGPR, valueGPR, s_scratch, ShouldFilterValue);
+            loadGlobalObject(metadataGPR);
+            if (resolveType == GlobalLexicalVar || resolveType == GlobalLexicalVarWithVarInjectionChecks)
+                loadPtr(Address(metadataGPR, JSGlobalObject::offsetOfGlobalLexicalEnvironment()), metadataGPR);
+            emitWriteBarrier(m_fastAllocator, allocations, metadataGPR, valueGPR, s_scratch, ShouldFilterValue);
             break;
         }
         case ResolvedClosureVar:

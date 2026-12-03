@@ -30,6 +30,7 @@
 
 #include "CodeBlock.h"
 #include "DFGGraph.h"
+#include "DecimalObject.h"
 #include "JSCInlines.h"
 
 namespace JSC { namespace DFG {
@@ -150,6 +151,24 @@ void DesiredWatchpoints::addLazily(DesiredGlobalProperty&& property)
     m_globalProperties.addLazily(WTF::move(property));
 }
 
+void DesiredWatchpoints::addLoadedProperty(JSObject* object, Structure* structure, PropertyOffset offset, JSValue value)
+{
+    m_loadedProperties.add({ object, structure, offset, JSValue::encode(value) });
+}
+
+// The compiler's thread may see the pointer to a new object ahead of the stores that fill it, and read what the memory held before.
+std::optional<std::array<uint64_t, 2>> DesiredWatchpoints::tryLoadWordsOfDecimal(DecimalObject* object)
+{
+    if (auto words = m_loadedDecimals.getOptional(object))
+        return words;
+    auto [low, upper] = object->value().words();
+    std::array words { WTF::opaque(low), WTF::opaque(upper) };
+    if (!Decimal128::fromWords(words[0], words[1]).isCanonical())
+        return std::nullopt;
+    m_loadedDecimals.add(object, words);
+    return words;
+}
+
 void DesiredWatchpoints::countWatchpoints(CodeBlock* codeBlock, DesiredIdentifiers& identifiers, CommonData* commonData)
 {
     WatchpointCollector collector(*commonData);
@@ -201,6 +220,19 @@ bool DesiredWatchpoints::reallyAdd(CodeBlock* codeBlock, DesiredIdentifiers& ide
 
 bool DesiredWatchpoints::areStillValidOnMainThread(VM& vm, DesiredIdentifiers& identifiers)
 {
+    for (auto [object, structure, offset, value] : m_loadedProperties) {
+        // If the structure changed, a structure check or a watchpoint covers the load.
+        if (object->structure() != structure)
+            continue;
+        if (!structure->isValidOffset(offset) || JSValue::encode(object->getDirect(offset)) != value)
+            return false;
+    }
+
+    for (auto& [object, words] : m_loadedDecimals) {
+        if (object->value().words() != words)
+            return false;
+    }
+
     return m_globalProperties.isStillValidOnMainThread(vm, identifiers);
 }
 

@@ -116,6 +116,7 @@ InliningNode* InliningNode::callTarget(FunctionSpaceIndex functionIndexSpace, un
 void InliningNode::inlineNode(InliningDecision& decision)
 {
     m_isInlined = true;
+    decision.m_usesSIMD |= decision.m_module.moduleInformation().usesSIMD(m_callee.functionIndex());
     SUPPRESS_UNCOUNTED_ARG auto* profile = decision.profileForCallee(m_callee);
     if (!profile->merged())
         return;

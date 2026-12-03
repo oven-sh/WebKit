@@ -93,6 +93,8 @@ public:
     // For generated code: the coefficient's lower 64 bits, and the rest. See the fields.
     std::array<uint64_t, 2> words() const { return std::bit_cast<std::array<uint64_t, 2>>(*this); }
     static Decimal128 fromWords(uint64_t low, uint64_t upper) { return std::bit_cast<Decimal128>(std::array { low, upper }); }
+    // Whether any two words are the one representation of a value.
+    bool isCanonical() const;
     static constexpr ptrdiff_t offsetOfLow() { return 0; }
     static constexpr ptrdiff_t offsetOfUpper() { return 8; }
     static constexpr int shiftOfExponent = 49;

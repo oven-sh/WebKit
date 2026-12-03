@@ -76,7 +76,6 @@ public:
     OrderRecorder(const Image& image, int file)
         : m_image(image)
         , m_code(const_cast<uint8_t*>(image.code().data()))
-        , m_original(image.bytes().data() + image.header().codeOffset)
         , m_functionsEnd(image.header().code.functionsEnd)
         , m_numberOfUnits(image.header().counts.functions)
         , m_file(file)
@@ -116,7 +115,7 @@ private:
 
     const Image& m_image;
     uint8_t* const m_code;
-    const uint8_t* m_original;
+    const uint8_t* m_original { nullptr };
     const uint32_t m_functionsEnd;
     const uint32_t m_numberOfUnits;
     const int m_file;
@@ -274,13 +273,11 @@ ASCIILiteral OrderRecorder::start()
     m_size = WTF::roundUpToMultipleOf(pageSize(), static_cast<size_t>(m_functionsEnd));
     if (!m_numberOfUnits || m_size > m_image.header().executableSize || reinterpret_cast<uintptr_t>(m_code) % pageSize())
         return "the program has no code that could be recorded"_s;
-    if (m_original == m_code) {
-        void* copy = mapMemoryForRecorder(m_size);
-        if (!copy)
-            return "there is not enough memory"_s;
-        memcpy(copy, m_code, m_size);
-        m_original = static_cast<const uint8_t*>(copy);
-    }
+    void* copy = mapMemoryForRecorder(m_size);
+    if (!copy)
+        return "there is not enough memory"_s;
+    memcpy(copy, m_code, m_size);
+    m_original = static_cast<const uint8_t*>(copy);
     m_copyOfPage = static_cast<uint8_t*>(mapMemoryForRecorder(m_size / pageSize()));
     m_wasEntered = static_cast<uint8_t*>(mapMemoryForRecorder(m_numberOfUnits));
     m_enteredUnits = static_cast<uint32_t*>(mapMemoryForRecorder(m_numberOfUnits * sizeof(uint32_t)));

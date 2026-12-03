@@ -124,6 +124,7 @@ static constexpr ASCIILiteral operandMessage = "The operand of a Decimal operati
 
 static EncodedJSValue newDecimal(JSGlobalObject* globalObject, Decimal128 value)
 {
+    ASSERT(value.isCanonical());
     return JSValue::encode(DecimalObject::create(globalObject->vm(), globalObject->decimalStructure(), value));
 }
 
