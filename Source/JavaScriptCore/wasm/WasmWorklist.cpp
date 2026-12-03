@@ -190,6 +190,22 @@ void Worklist::completePlanSynchronously(Plan& plan)
     plan.waitForCompletion();
 }
 
+void Worklist::removeCompletedPlan(Plan& plan)
+{
+    ASSERT(!plan.hasWork());
+    Locker locker { m_lock };
+    // To the front, where the loop below takes it, as runOnSlot() does for the plans that a task leaves finished.
+    m_queue.increaseKey([&] (QueueElement& element) {
+        if (element.plan != &plan)
+            return false;
+        element.priority = Priority::Synchronous;
+        return true;
+    });
+    while (!m_queue.isEmpty() && m_queue.peek().plan && !m_queue.peek().plan->hasWork())
+        m_queue.dequeue();
+    publishDemand(locker);
+}
+
 void Worklist::stopAllPlansForContext(VM& vm)
 {
     Locker locker { m_lock };

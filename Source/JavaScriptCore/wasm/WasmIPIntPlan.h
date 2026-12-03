@@ -65,6 +65,10 @@ public:
 
     void work() final;
     bool hasCodeInImage() const { return m_moduleInImage; }
+    // Whether more than one thread can have a part of what is left to do. False with the code in an image, where nothing is
+    // left to compile, and where one call of work() takes every function: EntryPlan::compileFunctions() hands out at least
+    // wasmSmallPartialCompileLimit bytes.
+    bool hasWorkForSeveralThreads() const { return hasWork() && !hasCodeInImage() && m_moduleInformation->totalFunctionSize() >= Options::wasmSmallPartialCompileLimit(); }
 
     bool didReceiveFunctionData(FunctionCodeIndex, const FunctionData&) final;
 
