@@ -28,6 +28,8 @@ static NEVER_INLINE void encodeArgumentRegister(Encoder& encoder, const Step& st
         return;
     if (source.isGPR())
         encoder.m_jit.move(source.gpr(), destination.gpr());
+    else if (step.operation->type().isVector())
+        encoder.m_jit.moveVector(source.fpr(), destination.fpr());
     else
         encoder.m_jit.moveDouble(source.fpr(), destination.fpr());
 }

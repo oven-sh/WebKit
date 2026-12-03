@@ -36,6 +36,8 @@ struct Node {
     // Of RMW, which is never volatile.
     static constexpr uint8_t yieldsOldValue = 8;
     static constexpr uint8_t negatesCondition = 16;
+    // In c, of a volatile Load that acquires or Store that releases.
+    static constexpr uint32_t isOrdered = 1;
 
     static constexpr uint8_t callIsVariadic = 1;
     static constexpr uint8_t callReturnsTwice = 2;
@@ -91,12 +93,23 @@ struct Scope {
     uint32_t forBaseline[7];
 };
 
+// The registers in which a call returns an aggregate. Below `floats`: two bits for each half, which say none, a general register or a floating point register.
+struct Parts {
+    // Plus four times the distance of the type from F32, plus their number less one.
+    static constexpr uint8_t floats = 0x20;
+    static constexpr uint8_t x87Register = 0x41;
+
+    static constexpr Type typeOfFloats(uint8_t parts) { return static_cast<Type>(static_cast<unsigned>(Type::F32) + (parts >> 2 & 3)); }
+};
+
 // Where an argument goes: the kind in the upper four bits, a number or an offset below them.
 struct Place {
     static constexpr uint32_t fpr = 1u << 28;
     static constexpr uint32_t stack = 2u << 28;
     static constexpr uint32_t copyOnStack = 3u << 28;
-    static constexpr uint32_t numberMask = fpr - 1;
+    // Times the size of what takes one or two bytes on the stack.
+    static constexpr uint32_t byte = 1u << 26;
+    static constexpr uint32_t numberMask = byte - 1;
 };
 
 struct Function {
@@ -140,7 +153,7 @@ struct Input {
     // The code if it is final, and else the word that holds its address.
     uint64_t (*calleeOf)(uint32_t symbol, bool* isFinal);
     uint32_t (*symbolNamed)(const char*);
-    // Within 2 GB of what addressOf(0) answers.
+    // Within 2 GB of what addressOf(0) answers, and within reach of a call of all final code. Null if there is no more room.
     uint8_t* (*allocateCode)(uint32_t bytes);
 
     bool validates;
@@ -149,7 +162,7 @@ struct Input {
 // The entry point, or null for a function that only the front end's own code generator compiles. One call at a time.
 JS_EXPORT_PRIVATE void* compile(const Input&);
 
-// Of the names in the four lists above, in lower case, the sizes of the structures and the constants in them.
+// Of the names in the four lists above, in lower case, the sizes of the structures and the constants in them. Zero where compile() is missing.
 JS_EXPORT_PRIVATE uint32_t hashOfDeclarations();
 
 } } } // namespace JSC::AOT::C

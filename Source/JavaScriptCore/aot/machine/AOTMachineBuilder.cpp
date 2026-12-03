@@ -997,6 +997,16 @@ Operation* Builder::argumentRegister(Reg reg)
     return result;
 }
 
+Operation* Builder::vectorInArgumentRegister(FPRReg reg)
+{
+    sealPendingPatch();
+    ASSERT(m_block->isEntry());
+    m_proc.noteVectors();
+    Operation* result = appendNew(ArgumentReg, Vector128);
+    result->m_payload.bits = Reg(reg).index();
+    return result;
+}
+
 Operation* Builder::framePointer()
 {
     m_proc.m_namesFramePointer = true;

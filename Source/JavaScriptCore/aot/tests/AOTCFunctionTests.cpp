@@ -17,6 +17,10 @@
 #include <wtf/OSAllocator.h>
 #include <wtf/Vector.h>
 
+#if !OS(WINDOWS)
+#include <sys/mman.h>
+#endif
+
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC { namespace AOT { namespace C {
@@ -26,7 +30,7 @@ class MemoryOfCFunctionTests {
 public:
     static uint8_t* start()
     {
-        static uint8_t* memory = static_cast<uint8_t*>(OSAllocator::reserveAndCommit(bytes, OSAllocator::UnknownUsage, nullptr, true, isX86_64()));
+        static uint8_t* memory = static_cast<uint8_t*>(OSAllocator::reserveAndCommit(bytes));
         return memory;
     }
 
@@ -38,6 +42,10 @@ public:
         AOT_TEST_CHECK(used <= bytes);
         return start() + offset;
     }
+
+#if !OS(WINDOWS)
+    static void protect(int protection) { AOT_TEST_CHECK(!mprotect(start(), bytes, protection)); }
+#endif
 
 private:
     static constexpr size_t bytes = 64 * KB;
@@ -88,13 +96,20 @@ public:
 
     uint32_t call(std::span<const uint32_t> arguments)
     {
-        constexpr uint32_t numberOfRegisters = 6;
+        constexpr uint32_t numberOfRegisters = isARM64() ? 8 : 6;
         uint32_t first = m_extra.size();
         uint32_t count = arguments.size();
         m_extra.appendList<uint32_t>({ count > numberOfRegisters ? (count - numberOfRegisters) * 8 : 0, 0, 0, 0 });
         for (uint32_t index = 0; index < count; ++index)
             m_extra.appendList<uint32_t>({ arguments[index], index < numberOfRegisters ? index : Place::stack | (index - numberOfRegisters) * 8 });
         return node(Op::Call, Type::I64, otherSymbol, first, count, Node::callIsDirect);
+    }
+
+    uint32_t callThatFills(uint32_t variable, uint8_t parts)
+    {
+        uint32_t first = m_extra.size();
+        m_extra.appendList<uint32_t>({ 0, 0, variable, parts });
+        return node(Op::Call, Type::Void, otherSymbol, first, 0, Node::callIsDirect | Node::callReturnsAggregate);
     }
 
     void statement(StatementKind kind, uint32_t a, uint32_t b = 0) { m_statements.append({ kind, 0, 0, a, b, 0 }); }
@@ -160,7 +175,7 @@ static void cFunctionWithLongDoubleIsRefused()
     AOT_TEST_CHECK(!function.compile());
 }
 
-#if CPU(X86_64) && !OS(WINDOWS)
+#if !OS(WINDOWS)
 
 // With something else in each register that a C function has to leave as it was.
 static int64_t runTestCFunction(void* code, int64_t first, int64_t second = 0)
@@ -168,6 +183,51 @@ static int64_t runTestCFunction(void* code, int64_t first, int64_t second = 0)
     AOT_TEST_CHECK(code);
     int64_t result = std::bit_cast<int64_t>(code);
     uint64_t changedBits;
+    MemoryOfCFunctionTests::protect(PROT_READ | PROT_EXEC);
+#if CPU(ARM64)
+    register int64_t x0 asm("x0") = first;
+    register int64_t x1 asm("x1") = second;
+    register int64_t x2 asm("x2") = result;
+    asm volatile(
+        "mov x19, #19\n"
+        "mov x20, #20\n"
+        "mov x21, #21\n"
+        "mov x22, #22\n"
+        "mov x23, #23\n"
+        "mov x24, #24\n"
+        "mov x25, #25\n"
+        "mov x26, #26\n"
+        "mov x27, #27\n"
+        "mov x28, #28\n"
+        "blr x2\n"
+        "sub x19, x19, #19\n"
+        "sub x20, x20, #20\n"
+        "sub x21, x21, #21\n"
+        "sub x22, x22, #22\n"
+        "sub x23, x23, #23\n"
+        "sub x24, x24, #24\n"
+        "sub x25, x25, #25\n"
+        "sub x26, x26, #26\n"
+        "sub x27, x27, #27\n"
+        "sub x28, x28, #28\n"
+        "orr x19, x19, x20\n"
+        "orr x21, x21, x22\n"
+        "orr x23, x23, x24\n"
+        "orr x25, x25, x26\n"
+        "orr x27, x27, x28\n"
+        "orr x19, x19, x21\n"
+        "orr x23, x23, x25\n"
+        "orr x19, x19, x27\n"
+        "orr x1, x19, x23\n"
+        : "+r"(x0), "+r"(x1), "+r"(x2)
+        :
+        : "x3", "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17",
+        "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "x30",
+        "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23",
+        "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31", "memory", "cc");
+    result = x0;
+    changedBits = x1;
+#else
     asm volatile(
         "leaq -128(%%rsp), %%rsp\n"
         "pushq %%rbp\n"
@@ -205,27 +265,29 @@ static int64_t runTestCFunction(void* code, int64_t first, int64_t second = 0)
         :
         : "rcx", "r8", "r9", "r10", "r11", "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7",
         "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15", "memory", "cc");
+#endif
+    MemoryOfCFunctionTests::protect(PROT_READ | PROT_WRITE);
     AOT_TEST_CHECK(!changedBits);
     return result;
 }
 
-static int64_t weighArgumentsOfTestCFunction(int64_t a, int64_t b, int64_t c, int64_t d, int64_t e, int64_t f, int64_t g, int64_t h)
+static int64_t weighArgumentsOfTestCFunction(int64_t a, int64_t b, int64_t c, int64_t d, int64_t e, int64_t f, int64_t g, int64_t h, int64_t i, int64_t j)
 {
-    return a + b * 2 + c * 3 + d * 4 + e * 5 + f * 6 + g * 7 + h * 8;
+    return a + b * 2 + c * 3 + d * 4 + e * 5 + f * 6 + g * 7 + h * 8 + i * 9 + j * 10;
 }
 
-static uint32_t callWithEightArguments(TestCFunction& function, uint32_t variable)
+static uint32_t callWithTenArguments(TestCFunction& function, uint32_t variable)
 {
     *std::bit_cast<void**>(MemoryOfCFunctionTests::start()) = std::bit_cast<void*>(&weighArgumentsOfTestCFunction);
-    std::array<uint32_t, 8> arguments;
+    std::array<uint32_t, 10> arguments;
     for (unsigned index = 0; index < arguments.size(); ++index)
         arguments[index] = function.add(function.get(variable), function.constant(index));
     return function.call(arguments);
 }
 
-static constexpr int64_t resultOfCallWithEightArguments(int64_t value)
+static constexpr int64_t resultOfCallWithTenArguments(int64_t value)
 {
-    return value * 36 + 168;
+    return value * 55 + 330;
 }
 
 static void addUpTo(TestCFunction& function, uint32_t sum, uint32_t counter, uint32_t limit)
@@ -270,7 +332,7 @@ static void cFunctionFindsNoConstantInPinnedRegisters()
 
 static void cFunctionSavesRegistersOfItsCaller()
 {
-    constexpr unsigned numberOfValues = 9;
+    constexpr unsigned numberOfValues = 12;
     TestCFunction function;
     uint32_t words = function.parameter();
     uint32_t seed = function.parameter();
@@ -281,11 +343,11 @@ static void cFunctionSavesRegistersOfItsCaller()
         variables[index] = function.variable(Type::I64);
         function.set(variables[index], function.load(function.add(function.get(words), function.constant(index * 8))));
     }
-    uint32_t sum = callWithEightArguments(function, seed);
+    uint32_t sum = callWithTenArguments(function, seed);
     for (uint32_t variable : variables)
         sum = function.add(sum, function.get(variable));
     function.statement(StatementKind::Ret, sum);
-    AOT_TEST_CHECK(runTestCFunction(function.compile(), std::bit_cast<int64_t>(values.data()), 3) == resultOfCallWithEightArguments(3) + (int64_t { 511 } << 20));
+    AOT_TEST_CHECK(runTestCFunction(function.compile(), std::bit_cast<int64_t>(values.data()), 3) == resultOfCallWithTenArguments(3) + (int64_t { 4095 } << 20));
 }
 
 static void cFunctionMovesStackPointer()
@@ -296,11 +358,11 @@ static void cFunctionMovesStackPointer()
     uint32_t room = function.variable(Type::I64);
     function.set(room, function.node(Op::Alloca, Type::I64, function.get(bytes)));
     function.store(function.get(room), function.constant(1000000));
-    uint32_t result = callWithEightArguments(function, seed);
+    uint32_t result = callWithTenArguments(function, seed);
     function.statement(StatementKind::Ret, function.add(result, function.load(function.get(room))));
     void* code = function.compile(Function::movesStackPointer);
     for (int64_t size : { 8, 24, 4000 })
-        AOT_TEST_CHECK(runTestCFunction(code, size, 7) == resultOfCallWithEightArguments(7) + 1000000);
+        AOT_TEST_CHECK(runTestCFunction(code, size, 7) == resultOfCallWithTenArguments(7) + 1000000);
 }
 
 static void cFunctionFindsVolatileVariableInFrameThatIsLeft()
@@ -383,7 +445,58 @@ static void cFunctionJumpsToAddressOfLabel()
     AOT_TEST_CHECK(runTestCFunction(code, function.addressOfLabel(1), 1) == 21);
 }
 
-#endif // CPU(X86_64) && !OS(WINDOWS)
+static void cFunctionStoresResultThatComesInTwoRegisters()
+{
+    struct Pair {
+        int64_t first;
+        int64_t second;
+    };
+    constexpr uint8_t twoGeneralRegisters = 1 | 1 << 2;
+    *std::bit_cast<Pair (**)()>(MemoryOfCFunctionTests::start()) = [] { return Pair { 30, 12 }; };
+    TestCFunction function;
+    uint32_t pair = function.variable(Type::Agg, 16, Variable::hasAddress);
+    function.statement(StatementKind::Eval, function.callThatFills(pair, twoGeneralRegisters));
+    function.statement(StatementKind::Ret, function.add(function.load(function.node(Op::LAddr, Type::I64, pair)), function.load(function.node(Op::LAddr, Type::I64, pair, 8))));
+    AOT_TEST_CHECK(runTestCFunction(function.compile(), 0) == 42);
+}
+
+static void cFunctionChangesWordAtomically()
+{
+    constexpr uint8_t word = static_cast<uint8_t>(Type::I64);
+    for (auto [op, after] : { std::pair { Op::Nop, 6 }, { Op::Add, 18 }, { Op::Sub, 6 }, { Op::And, 4 }, { Op::Or, 14 }, { Op::Xor, 10 } }) {
+        TestCFunction function;
+        uint32_t address = function.parameter();
+        function.statement(StatementKind::Ret, function.node(Op::Atomic, Type::I64, function.get(address), function.get(function.parameter()), static_cast<uint32_t>(op), word));
+        int64_t value = 12;
+        AOT_TEST_CHECK(runTestCFunction(function.compile(), std::bit_cast<int64_t>(&value), 6) == 12);
+        AOT_TEST_CHECK(value == after);
+    }
+
+    TestCFunction function;
+    uint32_t address = function.parameter();
+    function.statement(StatementKind::Ret, function.node(Op::CmpXchg, Type::I32, function.get(address), function.node(Op::Trunc, Type::I32, function.get(function.parameter())), function.node(Op::Const, Type::I32, 0, 7), static_cast<uint8_t>(Type::I8)));
+    void* code = function.compile();
+    int8_t byte = -3;
+    AOT_TEST_CHECK(static_cast<int32_t>(runTestCFunction(code, std::bit_cast<int64_t>(&byte), 3)) == -3 && byte == -3);
+    AOT_TEST_CHECK(static_cast<int32_t>(runTestCFunction(code, std::bit_cast<int64_t>(&byte), -3)) == -3 && byte == 7);
+}
+
+#if CPU(ARM64)
+
+static void cFunctionStoresResultThatComesInThreeRegisters()
+{
+    using Floats = std::array<float, 3>;
+    *std::bit_cast<Floats (**)()>(MemoryOfCFunctionTests::start()) = [] { return Floats { 1, 2, 3 }; };
+    TestCFunction function;
+    uint32_t floats = function.variable(Type::Agg, 16, Variable::hasAddress);
+    function.statement(StatementKind::Eval, function.callThatFills(floats, Parts::floats + 2));
+    function.statement(StatementKind::Ret, function.load(function.node(Op::LAddr, Type::I64, floats, 4)));
+    AOT_TEST_CHECK(runTestCFunction(function.compile(), 0) == std::bit_cast<int64_t>(std::array { 2.0f, 3.0f }));
+}
+
+#endif
+
+#endif // !OS(WINDOWS)
 
 } // namespace C
 
@@ -391,7 +504,7 @@ std::span<const NativeTest> cFunctionTests()
 {
     static constexpr NativeTest tests[] = {
         { "c-function/long-double-is-refused"_s, C::cFunctionWithLongDoubleIsRefused },
-#if CPU(X86_64) && !OS(WINDOWS)
+#if !OS(WINDOWS)
         { "c-function/loop"_s, C::cFunctionRunsLoop },
         { "c-function/no-constant-lies-in-a-pinned-register"_s, C::cFunctionFindsNoConstantInPinnedRegisters },
         { "c-function/registers-of-the-caller-are-saved"_s, C::cFunctionSavesRegistersOfItsCaller },
@@ -401,6 +514,11 @@ std::span<const NativeTest> cFunctionTests()
         { "c-function/loop-with-two-entries-loads-again"_s, C::cFunctionLoadsAgainInLoopWithTwoEntries },
         { "c-function/large-distance-from-a-symbol"_s, C::cFunctionAddsLargeDistanceToSymbol },
         { "c-function/jump-to-the-address-of-a-label"_s, C::cFunctionJumpsToAddressOfLabel },
+        { "c-function/result-in-two-registers-is-stored"_s, C::cFunctionStoresResultThatComesInTwoRegisters },
+        { "c-function/atomic-change-of-a-word"_s, C::cFunctionChangesWordAtomically },
+#if CPU(ARM64)
+        { "c-function/result-in-three-registers-is-stored"_s, C::cFunctionStoresResultThatComesInThreeRegisters },
+#endif
 #endif
     };
     return tests;

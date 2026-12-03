@@ -5,7 +5,7 @@
 
 #pragma once
 
-#if ENABLE(AOT) && CPU(X86_64) && !OS(WINDOWS)
+#if ENABLE(AOT) && !OS(WINDOWS)
 
 #include "AOTCGraph.h"
 #include "AOTMachineBuilder.h"
@@ -61,10 +61,12 @@ private:
     struct Arguments {
         Vector<std::pair<Value, Reg>, 8> inRegisters;
         Vector<std::pair<Value, unsigned>, 2> onStack;
+        unsigned bytesOfLastOnStack { 0 };
         unsigned bytesOnStack { 0 };
     };
     enum class PureFunction : uint8_t {
         TruncateFloat,
+        TruncateFloatToUnsigned,
         CountTrailingZeros,
         SwapBytes,
         SignedToFloat,
@@ -77,6 +79,7 @@ private:
 
     void layOutVariablesInMemory();
     void receiveArguments();
+    void storeWholeRegister(Reg, Value address);
 
     Value unary(Machine::Opcode opcode, Value value) { return m_out.unary(opcode, value); }
     Value binary(Machine::Opcode opcode, Value left, Value right) { return m_out.binary(opcode, left, right); }
@@ -85,7 +88,7 @@ private:
     void setValueOf(uint32_t variable, Value);
     Value read(uint32_t variable);
     void write(uint32_t variable, Value);
-    void writeWord(uint32_t variable, Value);
+    void writeBits(uint32_t variable, Value);
     Value addressOf(uint32_t variable, int32_t offset);
     uint32_t symbolFor(uint64_t address);
 
@@ -101,7 +104,10 @@ private:
     Value arithmetic(Op, Value, Value);
     Value compare(const Node&);
     Value atomic(Op, Type, Value operand, Value address, Value expected);
+    Value loadAcquiring(Type, Value address);
+    void storeReleasing(Type, Value, Value address);
     void copyOrFill(const Node&);
+    void passOnStack(Arguments&, Value, unsigned offset, unsigned bytes);
     void passCopy(Arguments&, const Node&, unsigned offset);
     Value call(uint32_t symbol, Value callee, const Arguments&, std::span<const Machine::Type> results, IsTail);
     Value call(const Node&, IsTail);
@@ -147,4 +153,4 @@ private:
 
 } } } // namespace JSC::AOT::C
 
-#endif // ENABLE(AOT) && CPU(X86_64) && !OS(WINDOWS)
+#endif // ENABLE(AOT) && !OS(WINDOWS)

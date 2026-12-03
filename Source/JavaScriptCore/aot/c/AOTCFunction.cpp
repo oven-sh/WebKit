@@ -19,6 +19,8 @@
 
 namespace JSC { namespace AOT { namespace C {
 
+#if !OS(WINDOWS)
+
 #define AOT_C_TEXT_OF_EXPANDED(...) #__VA_ARGS__
 #define AOT_C_TEXT_OF(list) AOT_C_TEXT_OF_EXPANDED(list)
 
@@ -40,7 +42,8 @@ uint32_t hashOfDeclarations()
             Node::isVolatile, Node::yieldsOldValue, Node::negatesCondition,
             Node::callIsVariadic, Node::callReturnsTwice, Node::callNeverReturns, Node::callReturnsAggregate, Node::callIsDirect, Node::callSetsTwoVariables,
             Variable::hasAddress, Variable::isVolatile, Variable::liesInFrameThatIsLeft,
-            Place::fpr, Place::stack, Place::copyOnStack,
+            Node::isOrdered, Parts::floats, Parts::x87Register,
+            Place::fpr, Place::stack, Place::copyOnStack, Place::byte,
             Function::isVariadic, Function::movesStackPointer, Function::namesItsFrame })
             add(value);
         return hash;
@@ -50,8 +53,6 @@ uint32_t hashOfDeclarations()
 
 #undef AOT_C_TEXT_OF
 #undef AOT_C_TEXT_OF_EXPANDED
-
-#if CPU(X86_64) && !OS(WINDOWS)
 
 struct HeapsOfCFunctions {
     HeapsOfCFunctions()
@@ -72,6 +73,36 @@ static bool backEndRefusesCFunction(const Input& input, Machine::Procedure& proc
         return true;
     dataLogLn("C function: failure ", static_cast<unsigned>(failure->kind), " at ", failure->check.file, ":", failure->check.line, ", operation ", failure->operation, "\n", proc);
     RELEASE_ASSERT_NOT_REACHED();
+}
+
+static void aimTransferThroughWord(std::span<uint8_t> code, size_t offset, uint64_t word)
+{
+    uint64_t site = std::bit_cast<uint64_t>(code.data()) + offset;
+    auto addTo = [&](size_t distance, uint64_t bits) {
+        uint8_t* place = code.subspan(offset + distance, sizeof(uint32_t)).data();
+        WTF::unalignedStore<uint32_t>(place, WTF::unalignedLoad<uint32_t>(place) | static_cast<uint32_t>(bits));
+    };
+#if CPU(ARM64)
+    uint64_t pages = (word >> 12) - (site >> 12);
+    addTo(0, (pages & 3) << 29 | (pages >> 2 & 0x7ffff) << 5);
+    addTo(4, (word & 0xfff) >> 3 << 10);
+#else
+    addTo(2, word - (site + 6));
+#endif
+}
+
+// applyRelocation() is for code that starts a page and holds all that it names.
+static void aimRelocationOfCFunction(std::span<uint8_t> code, const Relocation& relocation, uint64_t target)
+{
+    uint64_t site = std::bit_cast<uint64_t>(code.data()) + relocation.offset;
+    auto instructions = code.subspan(relocation.offset, MacroAssembler::relocationSize(relocation.kind));
+#if CPU(ARM64)
+    if (relocation.kind == RelocationKind::AddressFar) {
+        RELEASE_ASSERT(ARM64Assembler::setAdrpThenAddTarget(instructions, site, target));
+        return;
+    }
+#endif
+    RELEASE_ASSERT(MacroAssembler::setRelocationDistance(relocation.kind, instructions, target - site));
 }
 
 void* compile(const Input& input)
@@ -109,7 +140,8 @@ void* compile(const Input& input)
     ImageLinkBuffer buffer(jit, LinkBuffer::Profile::Uncategorized);
     buffer.finalize(false, "C function"_s);
     auto relocations = recorder.link(buffer, nullptr);
-    RELEASE_ASSERT(relocations);
+    if (!relocations)
+        return nullptr;
     LinkBuffer& link = buffer.linkBuffer();
 
     size_t size = buffer.bytes().size();
@@ -124,13 +156,13 @@ void* compile(const Input& input)
         size = startOfTable.last() + table.targets.size() * sizeof(int32_t);
     }
 
-    std::span<uint8_t> code(input.allocateCode(size), size);
+    uint8_t* room = input.allocateCode(size);
+    if (!room)
+        return nullptr;
+    std::span<uint8_t> code(room, size);
     uint64_t start = std::bit_cast<uint64_t>(code.data());
     auto putWord = [&](size_t offset, uint64_t value) {
         WTF::unalignedStore<uint32_t>(code.subspan(offset, sizeof(uint32_t)).data(), static_cast<uint32_t>(value));
-    };
-    auto putDisplacement = [&](size_t offset, uint64_t target) {
-        putWord(offset, target - (start + offset + sizeof(uint32_t)));
     };
 
     memcpySpan(code, buffer.bytes());
@@ -142,17 +174,18 @@ void* compile(const Input& input)
             putWord(startOfTable[index] + entry * sizeof(int32_t), link.offsetOf(targets[entry]) - startOfTable[index]);
     }
     for (auto& transfer : lowering.transfersThroughWords())
-        putDisplacement(link.offsetOf(transfer.instruction) + 2, transfer.word);
+        aimTransferThroughWord(code, link.offsetOf(transfer.instruction), transfer.word);
     for (const Relocation& relocation : *relocations) {
-        if (relocation.space != SymbolSpace::Function) {
-            RELEASE_ASSERT(applyRelocation(code, 0, relocation, relocation.space == SymbolSpace::Constant ? startOfConstant[relocation.symbol] : startOfTable[relocation.symbol]));
-            continue;
-        }
-        uint64_t target = lowering.addressOfSymbol(relocation.symbol);
-        bool transfersControl = relocation.kind == RelocationKind::Call || relocation.kind == RelocationKind::Jump;
-        RELEASE_ASSERT(transfersControl || relocation.kind == RelocationKind::AddressNear || relocation.kind == RelocationKind::AddressFar);
-        putDisplacement(relocation.offset + (transfersControl ? 1 : 3), target ? target : start);
+        uint64_t target = start;
+        if (relocation.space == SymbolSpace::Constant)
+            target += startOfConstant[relocation.symbol];
+        else if (relocation.space == SymbolSpace::JumpTable)
+            target += startOfTable[relocation.symbol];
+        else if (uint64_t address = lowering.addressOfSymbol(relocation.symbol))
+            target = address;
+        aimRelocationOfCFunction(code, relocation, target);
     }
+    MacroAssembler::cacheFlush(code.data(), code.size());
 
     if (!lowering.targetsOfDispatch().isEmpty()) {
         const auto& successors = graph.blocks()[graph.dispatch()].successors;
@@ -164,12 +197,17 @@ void* compile(const Input& input)
 
 #else
 
+uint32_t hashOfDeclarations()
+{
+    return 0;
+}
+
 void* compile(const Input&)
 {
     return nullptr;
 }
 
-#endif // CPU(X86_64) && !OS(WINDOWS)
+#endif // !OS(WINDOWS)
 
 } } } // namespace JSC::AOT::C
 

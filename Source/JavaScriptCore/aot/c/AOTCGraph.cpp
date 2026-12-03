@@ -330,7 +330,6 @@ void Graph::noteDefinition(uint32_t variable, uint32_t block)
 
 void Graph::survey(uint32_t index, uint32_t block)
 {
-    constexpr uint32_t returnsInX87Register = 0x41;
     const Node& node = m_input.nodes[index];
     if (node.type == Type::F80 || node.op == Op::LabelAddr)
         m_isSupported = false;
@@ -351,7 +350,8 @@ void Graph::survey(uint32_t index, uint32_t block)
         noteDefinition(m_input.extra[node.b + 3] >> 8, block);
     } else if (node.op == Op::Call && node.x & Node::callReturnsAggregate) {
         m_isUsed[m_input.extra[node.b + 2]] = true;
-        if (m_input.extra[node.b + 3] == returnsInX87Register)
+        uint8_t parts = m_input.extra[node.b + 3];
+        if (parts == Parts::x87Register || (parts >= Parts::floats && Parts::typeOfFloats(parts) == Type::F80))
             m_isSupported = false;
     }
 }
