@@ -297,6 +297,16 @@ Not upstream's: a sync neither brings nor changes them. Most are named `stress/b
 | `stress/regexp-image-start-search-large-minimum-size.js` | with `--useRegExpImageMode=1`: the search for a start reads inside the subject also where the minimum size of a match is 2^30 units |
 | the fr-CA block of `stress/intl-date-pattern-includes-literal-text.js` (the file is upstream's) | keeps the file's coverage on CLDR 49, where fr's pattern no longer has literal text: an `h` inside literal text is not mistaken for the hour field |
 | the last block of `stress/regexp-test-sticky-first-char-filter.js` (the file is upstream's; nothing of upstream's text changes) | the first-character filter of a sticky `test()` comes from the first sets of the alternatives (`yarr/YarrFirstFollowSets.*`): behind a leading lookbehind, forward reference or lookahead, and in groups nested more than eight deep, a byte that passes the filter still reaches the matcher |
+| `stress/bun-promise-hooks.js` | `VM::setPromiseHooks()`: init, before, after and settled are called in the order and with the parents that V8 gives them, in every tier, also for code that was optimized before the hooks were set |
+| `stress/bun-promise-hooks-set-and-removed.js` | the hooks see the same promises each time they are set, whatever was compiled in between, and an async function without `await` makes its promise first |
+| `stress/bun-error-set-stack-frames.js` | `ErrorInstance::setStackFrames()` replaces `stack`, `line`, `column` and `sourceURL` only where a store could |
+| `stress/bun-promise-hooks-terminated.js` | no script runs behind a promise hook that was terminated |
+| `stress/bun-heap-size-limit.js` | `Heap::setSizeLimit()` calls the embedder soon after the heap passes the limit, also from an optimized loop |
+| `stress/bun-max-stack-usage.js` | `VM::setMaxStackUsage()` moves the depth at which the stack overflows |
+| `stress/bun-v8-error-messages.js` | with `--useV8ErrorMessages=1` the errors of the engine have the text that V8 gives them |
+| `stress/source-phase-imports.js` | `import source` and `import.source()` with `--useSourcePhaseImports=1` |
+| `stress/immutable-array-buffer.js` | `transferToImmutable()`, `sliceToImmutable()` and `immutable` with `--useImmutableArrayBuffer=1`: no tier stores into an immutable buffer |
+| `wasm/stress/terminate-in-loop.js` | a WebAssembly loop that calls nothing can be terminated |
 
 `jsc` cannot compile a program ahead of time by itself (the compiler's input comes from the front end, in Bun's repository), so
 the programs that test ahead-of-time compilation are in Bun's `test/aot`.
