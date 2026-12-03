@@ -3587,7 +3587,17 @@ void Modules::evaluateCommonJSForLoader(ModuleID file)
         }
         return;
     }
-    if (vm.isTerminationException(exception) || !wasImportedDuringEvaluation(file))
+    if (vm.isTerminationException(exception))
+        return;
+    if (host().reportThrowOfMainModule && host().isMainModuleImport(m_instance.globalObject, file)) {
+        TRY_CLEAR_EXCEPTION(scope, void());
+        bool wasReported = host().reportThrowOfMainModule(m_instance.globalObject, exception);
+        RETURN_IF_EXCEPTION(scope, void());
+        if (wasReported)
+            return dropErrorOfFile(file);
+        scope.throwException(m_instance.globalObject, exception);
+    }
+    if (!wasImportedDuringEvaluation(file))
         return;
     TRY_CLEAR_EXCEPTION(scope, void());
     dropErrorOfFile(file);
