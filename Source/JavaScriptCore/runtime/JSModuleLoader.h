@@ -188,7 +188,7 @@ public:
     };
     // Returns null without an exception if the host postponed the fetch.
     JSPromise* hostLoadImportedModule(JSGlobalObject*, const ModuleReferrer&, const ModuleRequest&, JSCell* payload, RefPtr<ScriptFetcher>, bool useImportMap, OptionSet<RequestFlag> = { });
-    JSPromise* loadModule(JSGlobalObject*, const ModuleReferrer&, const ModuleRequest&, JSCell* payload, RefPtr<ScriptFetcher>, OptionSet<ModuleLoadFlag>, uint32_t queueOfLoad = 0);
+    JSPromise* loadModule(JSGlobalObject*, const ModuleReferrer&, const ModuleRequest&, JSCell* payload, RefPtr<ScriptFetcher>, OptionSet<ModuleLoadFlag>, ModuleLoadingContext* contextOfTopLevelLoad = nullptr);
     void continueModuleLoading(JSGlobalObject*, ModuleGraphLoadingState*, ModuleCompletion result);
     void continueDynamicImport(JSGlobalObject*, ModuleLoaderPayload*, ModuleCompletion, RefPtr<ScriptFetcher>);
     JSPromise* loadRequestedModules(JSGlobalObject*, AbstractModuleRecord*, RefPtr<ScriptFetcher>, ModuleGraphLoadingState* parentState = nullptr);
@@ -201,7 +201,7 @@ public:
 #if USE(BUN_JSC_ADDITIONS)
     // Returns false if the host postponed the fetch.
     bool fetchSynchronously(JSGlobalObject*, JSPromise* fetchPromise, const Identifier& key, const String& referrer, RefPtr<ScriptFetchParameters>&&, RefPtr<ScriptFetcher>&&, bool mayBePostponed = false);
-    void finishSynchronousLoad(JSGlobalObject*, const Identifier& root, ScriptFetchParameters::Type);
+    void finishSynchronousLoad(JSGlobalObject*, const Identifier& root, ScriptFetchParameters::Type, ScriptFetcher*);
     void makePostponedRequest(JSGlobalObject*, const VM::PostponedModuleRequest&);
 #endif
 
@@ -271,7 +271,7 @@ public:
     };
     JS_EXPORT_PRIVATE void setFetchWaitsFor(JSGlobalObject*, const Identifier& key, FetchWaitsFor);
     void didMakeModule(JSGlobalObject*, ModuleRegistryEntry*, AbstractModuleRecord*);
-    void releaseAsyncContextOfLoad(ModuleRegistryEntry* root);
+    void didEndLoad(ModuleLoadingContext*);
     void didSettleFetch(JSGlobalObject* globalObject)
     {
         if (!m_fetchesThatWaitForProgram.isEmpty()) [[unlikely]]
@@ -282,11 +282,15 @@ public:
         HashMap<AbstractModuleRecord*, unsigned> countByImporter;
         bool includeModuleToEvaluate { false };
         bool areAllThatCanBePassed { false };
+        bool includeAllThatScriptSupplies { false };
         uint64_t lastChange { 0 }; // See VM::ImportOrderState.
     };
     struct RunAheadOfLoad {
         bool didSomething { false };
+        bool didStopAtDeferredModule { false }; // A module that precedes it follows one of those fetches. Call it again once that has settled.
+        bool waitsForImportHeldBack { false };
         JSPromise* importInFlight { nullptr }; // The modules have yet to run.
+        JSPromise* firstImportHeldBack { nullptr };
     };
     // For when the load of `root` has done all it can without those fetches. If a module throws, the load fails.
     JS_EXPORT_PRIVATE RunAheadOfLoad runDeferredModulesAheadOfLoad(JSGlobalObject*, const Identifier& root);
@@ -389,7 +393,8 @@ private:
     bool removeEntry(const Identifier& key, std::optional<AbstractModuleRecord::SupersededFor>);
     void runDeferredModulesAheadOfFetchesSoon(JSGlobalObject*);
     void runDeferredModulesAheadOfFetches(JSGlobalObject*);
-    void didStartLoad(JSGlobalObject*, ModuleRegistryEntry* root, JSValue asyncContext);
+    void didStartLoad(JSGlobalObject*, ModuleRegistryEntry* root, ModuleLoadingContext*, JSPromise* importPromise);
+    RunAheadOfLoad runAheadOfLoadInProgress(JSGlobalObject*, ModuleRegistryEntry* root);
     void removeFromLoadedModules(AbstractModuleRecord*);
     void forgetLoadsThatHaveEnded();
     void forgetPrelinkedRecordsWithKey(UniquedStringImpl* keyOrNullForAll);
@@ -438,8 +443,12 @@ private:
         NameOfEntry root;
         WriteBarrier<JSPromise> importInFlight;
         PassedImports passed;
-        WriteBarrier<Unknown> asyncContext;
+        // Until it has ended.
+        WriteBarrier<ModuleLoadingContext> context;
+        WriteBarrier<JSPromise> importPromise;
     };
+    LoadInProgress* loadInProgress(ModuleRegistryEntry* root);
+    JSValue asyncContextOf(const LoadInProgress&) const;
     Vector<NameOfEntry> m_fetchesThatWaitForProgram;
     Vector<LoadInProgress> m_loadsInProgress; // visited under cellLock()
     bool m_hasAliasedLoadedModules { false };

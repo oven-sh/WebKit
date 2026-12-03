@@ -50,7 +50,7 @@ public:
 
     // See the functions of JSModuleLoader that call these two.
     static JSPromise* run(JSGlobalObject*, AbstractModuleRecord* root, RefPtr<ScriptFetcher>&&, bool mayHaveImportsInFlight, JSValue errorOfLoad = { }, std::optional<JSModuleLoader::EvaluationOfLoad> = { });
-    static JSModuleLoader::RunAheadOfLoad runAheadOfLoad(JSGlobalObject*, CyclicModuleRecord* root);
+    static JSModuleLoader::RunAheadOfLoad runAheadOfLoad(JSGlobalObject*, CyclicModuleRecord* root, RefPtr<ScriptFetcher>&&, std::optional<JSModuleLoader::EvaluationOfLoad>, EvaluationAheadOfLink::LeavesModulesForLater);
     // For a load that is held up by a fetch that does not only wait for the host. Returns what to wait for before calling it again.
     static JSPromise* runAheadOfFetches(JSGlobalObject*, CyclicModuleRecord* root, JSModuleLoader::PassedImports&);
     // For a graph that is linked on the spot. It keeps the answers it has.
@@ -63,6 +63,8 @@ public:
     // What a walk that comes through the record has to wait for.
     static JSPromise* pendingLoadBelow(CyclicModuleRecord*);
     static VisitedRecords modulesYetToBeLinkedBelow(CyclicModuleRecord* root);
+    // For a part of a graph that a walk has passed while the load waits for the rest.
+    static void didLoadGraphOf(JSGlobalObject*, CyclicModuleRecord*);
     static Vector<CyclicModuleRecord*> modulesAboutToBeLinked(VM&);
     static bool wouldComeToRunningModule(JSGlobalObject*, AbstractModuleRecord* root);
 #if ENABLE(AOT)
@@ -134,7 +136,7 @@ private:
     void postpone(CyclicModuleRecord*, const ModuleRequest&);
     Outcome passImportLeftForLater(CyclicModuleRecord*, const ModuleRequest&);
     Outcome reachSynthetic(SyntheticModuleRecord*);
-    void didLoad(CyclicModuleRecord*);
+    static void didLoad(JSGlobalObject*, CyclicModuleRecord*);
 
     void forgetPassedImports();
 #if ENABLE(AOT)
@@ -157,6 +159,7 @@ private:
     Answer answerWithoutRecord(ModuleRegistryEntry*) const;
     bool takesOver(const Answer&) const;
     bool noteImportInFlight(const Answer&);
+    void noteImportHeldBack(const Answer&);
     Outcome reachImportInFlight(const Answer&);
     JSValue ask(CyclicModuleRecord*, const ModuleRequest&, Turn);
     Outcome failToImport(CyclicModuleRecord*, const ModuleRequest&, JSValue error);
@@ -182,6 +185,7 @@ private:
     JSPromise* m_importInFlight { nullptr };
     JSPromise* m_importInFlightInScript { nullptr };
     JSPromise* m_importHeldBack { nullptr };
+    JSPromise* m_firstImportHeldBack { nullptr };
     JSPromise* m_promiseOfLastRequest { nullptr };
     JSValue m_errorOfHost;
     const Mode m_mode;

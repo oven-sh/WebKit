@@ -143,18 +143,18 @@ JSPromise* ImportOrderWalk::run(JSGlobalObject* globalObject, AbstractModuleReco
     return importInFlight;
 }
 
-auto ImportOrderWalk::runAheadOfLoad(JSGlobalObject* globalObject, CyclicModuleRecord* root) -> JSModuleLoader::RunAheadOfLoad
+auto ImportOrderWalk::runAheadOfLoad(JSGlobalObject* globalObject, CyclicModuleRecord* root, RefPtr<ScriptFetcher>&& scriptFetcher, std::optional<JSModuleLoader::EvaluationOfLoad> evaluationOfLoad, EvaluationAheadOfLink::LeavesModulesForLater leavesModulesForLater) -> JSModuleLoader::RunAheadOfLoad
 {
     if (!isYetToBeLinked(root))
         return { };
     VisitedRecords visited;
-    EvaluationAheadOfLink evaluation(globalObject, nullptr, std::nullopt, EvaluationAheadOfLink::RunsAheadOfLoad::Yes);
-    ImportOrderWalk walk(globalObject, root, Mode::RunsAheadOfLoad, nullptr, visited, evaluation);
+    EvaluationAheadOfLink evaluation(globalObject, scriptFetcher, evaluationOfLoad, EvaluationAheadOfLink::RunsAheadOfLoad::Yes, leavesModulesForLater);
+    ImportOrderWalk walk(globalObject, root, Mode::RunsAheadOfLoad, WTF::move(scriptFetcher), visited, evaluation);
     uint64_t clock = walk.m_state.clock;
     constexpr bool mayHaveImportsInFlight = true;
     JSPromise* importInFlight = walk.run(root, mayHaveImportsInFlight);
     walk.didEnd();
-    return { clock != walk.m_state.clock || walk.m_didRequestImportInFlight, importInFlight };
+    return { clock != walk.m_state.clock || walk.m_didRequestImportInFlight, evaluation.didStopAtDeferredModule(), walk.m_hasImportHeldBackAhead, importInFlight, walk.m_firstImportHeldBack };
 }
 
 JSPromise* ImportOrderWalk::runAheadOfFetches(JSGlobalObject* globalObject, CyclicModuleRecord* root, JSModuleLoader::PassedImports& passed)
@@ -164,9 +164,11 @@ JSPromise* ImportOrderWalk::runAheadOfFetches(JSGlobalObject* globalObject, Cycl
     if (passed.areAllThatCanBePassed && passed.lastChange == globalObject->vm().importOrderState().lastChange)
         return nullptr;
     VisitedRecords visited;
-    EvaluationAheadOfLink evaluation(globalObject, nullptr, std::nullopt, EvaluationAheadOfLink::RunsAheadOfLoad::Yes);
+    // A module that is evaluated could require() what script has yet to supply, and whether it has depends on how long it takes.
+    EvaluationAheadOfLink evaluation(globalObject, nullptr, std::nullopt, EvaluationAheadOfLink::RunsAheadOfLoad::Yes, EvaluationAheadOfLink::LeavesModulesForLater::Yes);
     ImportOrderWalk walk(globalObject, root, Mode::RunsAheadOfLoad, nullptr, visited, evaluation);
     walk.m_passed = &passed;
+    passed.includeAllThatScriptSupplies = false;
     constexpr bool mayHaveImportsInFlight = true;
     JSPromise* importInFlight = walk.run(root, mayHaveImportsInFlight);
     passed.areAllThatCanBePassed = evaluation.didStopAtDeferredModule();
@@ -393,11 +395,13 @@ JSPromise* ImportOrderWalk::run(CyclicModuleRecord* root, bool mayHaveImportsInF
             if (m_passed) {
                 if (m_hasFailureAhead || (!m_importInFlightInScript && !m_hasImportHeldBackAhead))
                     return nullptr;
+                m_passed->includeAllThatScriptSupplies = !m_importInFlightInScript;
             } else if (m_importInFlightInScript && !m_hasFailureAhead)
                 return m_importInFlightInScript;
             m_visited.clear();
             m_postponed.shrink(0);
             m_importHeldBack = nullptr;
+            m_firstImportHeldBack = nullptr;
 #if ENABLE(AOT)
             m_didRequestImports = true;
             m_compiledModulesToLink.clear();
@@ -490,7 +494,7 @@ auto ImportOrderWalk::reach(CyclicModuleRecord* module) -> Outcome
     switch (outcome) {
     case Outcome::Passed:
         if (module->status() == Status::New && m_mode != Mode::RunsAheadOfLoad) [[unlikely]]
-            didLoad(module);
+            didLoad(m_globalObject, module);
         break;
     case Outcome::PassedInPart:
     case Outcome::NeedsImports:
@@ -626,9 +630,12 @@ auto ImportOrderWalk::reachImportThatHasNotLoaded(CyclicModuleRecord* module, co
         return Outcome::Threw;
     } else if (answer.kind == Answer::Kind::Postponed) {
         postpone(module, request);
-        RELEASE_AND_RETURN(scope, passImportLeftForLater(module, request));
+        Outcome outcome = passImportLeftForLater(module, request);
+        RETURN_IF_EXCEPTION(scope, Outcome::Threw);
+        m_evaluation.didPostponeImport();
+        return outcome;
     } else if (answer.kind == Answer::Kind::HeldBack) {
-        m_importHeldBack = answer.entry->ensureModulePromise(m_globalObject);
+        noteImportHeldBack(answer);
         RELEASE_AND_RETURN(scope, passImportLeftForLater(module, request));
     } else if (answer.kind == Answer::Kind::InFlight)
         return reachImportInFlight(answer);
@@ -824,13 +831,14 @@ auto ImportOrderWalk::reachImportThatHasNotLoaded(AOT::ModuleRecord* module, con
 
     if (m_keysPostponedForCompiledModules.contains(request.m_specifier)) {
         postpone(module, request);
+        m_evaluation.didPostponeImport();
         return Outcome::PassedInPart;
     }
     Answer answer = answerWithoutRecord(module->moduleLoader()->getRegisteredMayBeNull(request.m_specifier, request.type()));
     if (answer.kind == Answer::Kind::HeldBack) {
         if (!m_didRequestImports && takesOver(answer))
             return Outcome::NeedsImports;
-        m_importHeldBack = answer.entry->ensureModulePromise(m_globalObject);
+        noteImportHeldBack(answer);
         return Outcome::PassedInPart;
     }
     if (answer.kind == Answer::Kind::InFlight)
@@ -1134,6 +1142,13 @@ bool ImportOrderWalk::noteImportInFlight(const Answer& answer)
     return !waitsForScript || !m_passed;
 }
 
+void ImportOrderWalk::noteImportHeldBack(const Answer& answer)
+{
+    m_importHeldBack = answer.entry->ensureModulePromise(m_globalObject);
+    if (!m_firstImportHeldBack)
+        m_firstImportHeldBack = m_importHeldBack;
+}
+
 auto ImportOrderWalk::reachImportInFlight(const Answer& answer) -> Outcome
 {
     m_didStopAtImportInFlight = (!noteImportInFlight(answer) || m_hasFailureAhead) && !m_importInFlight;
@@ -1195,12 +1210,29 @@ JSValue ImportOrderWalk::ask(CyclicModuleRecord* module, const ModuleRequest& re
     return promise->status() == JSPromise::Status::Rejected ? promise->result() : JSValue();
 }
 
-void ImportOrderWalk::didLoad(CyclicModuleRecord* module)
+void ImportOrderWalk::didLoad(JSGlobalObject* globalObject, CyclicModuleRecord* module)
 {
     module->setStatus(CyclicModuleRecord::Status::Unlinked);
     // The error of a module that has started linking is that of the link.
     if (ModuleRegistryEntry* entry = module->hasStartedLinking() ? nullptr : entryOf(module))
-        entry->forgetFailureToLoad(m_globalObject);
+        entry->forgetFailureToLoad(globalObject);
+}
+
+void ImportOrderWalk::didLoadGraphOf(JSGlobalObject* globalObject, CyclicModuleRecord* root)
+{
+    VisitedRecords visited;
+    Vector<AbstractModuleRecord*, 16> worklist { root };
+    while (!worklist.isEmpty()) {
+        auto* module = dynamicDowncast<CyclicModuleRecord>(worklist.takeLast());
+        if (!module || !isYetToBeLinked(module) || !visited.add(module).isNewEntry)
+            continue;
+        if (module->status() == CyclicModuleRecord::Status::New && !isCompiled(globalObject->vm(), module))
+            didLoad(globalObject, module);
+        for (unsigned index = 0; index < module->requestedModules().size(); ++index)
+            worklist.append(module->prelinkedRequestedModule(index));
+        for (auto& loaded : module->loadedModules().values())
+            worklist.append(loaded.m_module.get());
+    }
 }
 
 void ImportOrderWalk::failToLoad(ModuleRegistryEntry* entry, JSValue error)

@@ -301,7 +301,8 @@ void JSModuleLoader::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     visitor.append(thisObject->m_prelinkedRecords.begin(), thisObject->m_prelinkedRecords.end());
     for (auto& load : thisObject->m_loadsInProgress) {
         visitor.append(load.importInFlight);
-        visitor.append(load.asyncContext);
+        visitor.append(load.context);
+        visitor.append(load.importPromise);
     }
 #endif
 }
@@ -416,6 +417,8 @@ bool JSModuleLoader::fetchSynchronously(JSGlobalObject* globalObject, JSPromise*
         fetchPromise->fulfillPromise(vm, promise->result());
     else if (promise->status() == JSPromise::Status::Rejected)
         fetchPromise->rejectPromise(vm, promise->result());
+    else
+        promise->markAsHandled();
     return true;
 }
 #endif
@@ -1173,7 +1176,7 @@ JSPromise* JSModuleLoader::hostLoadImportedModule(JSGlobalObject* globalObject, 
     return loadPromise;
 }
 
-JSPromise* JSModuleLoader::loadModule(JSGlobalObject* globalObject, const ModuleReferrer& referrer, const ModuleRequest& moduleRequest, JSCell* payload, RefPtr<ScriptFetcher> scriptFetcher, OptionSet<ModuleLoadFlag> flags, [[maybe_unused]] uint32_t queueOfLoad)
+JSPromise* JSModuleLoader::loadModule(JSGlobalObject* globalObject, const ModuleReferrer& referrer, const ModuleRequest& moduleRequest, JSCell* payload, RefPtr<ScriptFetcher> scriptFetcher, OptionSet<ModuleLoadFlag> flags, [[maybe_unused]] ModuleLoadingContext* contextOfTopLevelLoad)
 {
     ASSERT(isModuleLoaderHostDefinedPayload(payload));
     ASSERT(!flags.contains(ModuleLoadFlag::Dynamic));
@@ -1187,12 +1190,12 @@ JSPromise* JSModuleLoader::loadModule(JSGlobalObject* globalObject, const Module
     auto* context = ModuleLoadingContext::create(vm, this, moduleRequest, WTF::move(scriptFetcher), flags);
 #if USE(BUN_JSC_ADDITIONS)
     context->setEntry(vm, getRegisteredMayBeNull(moduleRequest.m_specifier, moduleRequest.type()));
-    context->setQueueOfLoad(queueOfLoad);
+    context->setQueueOfLoad(contextOfTopLevelLoad ? contextOfTopLevelLoad->queueOfLoad() : 0);
     if (ModuleRegistryEntry* entry = flags.contains(ModuleLoadFlag::IsSynchronous) ? nullptr : context->entry()) {
         auto* dynamicPayload = dynamicDowncast<ModuleLoaderPayload>(payload);
         if (flags.contains(ModuleLoadFlag::Evaluate) || dynamicPayload)
             entry->setIsRootOfLoadThatLinks();
-        didStartLoad(globalObject, entry, dynamicPayload ? dynamicPayload->asyncContext() : JSValue());
+        didStartLoad(globalObject, entry, contextOfTopLevelLoad ? contextOfTopLevelLoad : context, dynamicPayload ? dynamicPayload->promise() : nullptr);
     }
 #endif
     JSPromise* resultPromise = JSPromise::create(vm, globalObject->promiseStructure());
@@ -1808,32 +1811,54 @@ JSValue JSModuleLoader::asyncContextOfImport(JSGlobalObject* globalObject) const
     return ofImport ? ofImport(globalObject, asyncContext) : asyncContext;
 }
 
-void JSModuleLoader::didStartLoad(JSGlobalObject* globalObject, ModuleRegistryEntry* root, JSValue asyncContext)
+auto JSModuleLoader::loadInProgress(ModuleRegistryEntry* root) -> LoadInProgress*
 {
-    if (root->isRootOfLoad())
-        return;
+    for (LoadInProgress& load : m_loadsInProgress) {
+        if (load.root.key == root->key() && load.root.type == root->moduleType())
+            return &load;
+    }
+    return nullptr;
+}
+
+JSValue JSModuleLoader::asyncContextOf(const LoadInProgress& load) const
+{
+    if (load.context && load.context->dynamic())
+        return load.context->asyncContext();
+    return m_asyncContext ? JSValue() : jsUndefined();
+}
+
+void JSModuleLoader::didStartLoad(JSGlobalObject* globalObject, ModuleRegistryEntry* root, ModuleLoadingContext* context, JSPromise* importPromise)
+{
+    VM& vm = globalObject->vm();
+    bool wasRootOfLoad = root->isRootOfLoad();
     root->setIsRootOfLoad();
     if (!isRootOfLoadInProgress(root))
         return;
     if (m_loadsInProgress.size() == m_loadsInProgress.capacity())
         forgetLoadsThatHaveEnded();
-    size_t loadOfEarlierEntry = m_loadsInProgress.findIf([&](const LoadInProgress& load) { return load.root.key == root->key() && load.root.type == root->moduleType(); });
+    LoadInProgress* earlierLoad = loadInProgress(root);
+    if (wasRootOfLoad && earlierLoad && earlierLoad->context)
+        return;
+    context->setStandsForLoadInProgress();
     {
         Locker locker { cellLock() };
-        LoadInProgress load { { root->key(), root->moduleType() }, { }, { }, { globalObject->vm(), this, asyncContext } };
-        if (loadOfEarlierEntry == notFound) [[likely]]
+        LoadInProgress load { { root->key(), root->moduleType() }, { }, { }, { vm, this, context }, { vm, this, importPromise, WriteBarrier<JSPromise>::MayBeNull } };
+        if (!earlierLoad) [[likely]]
             m_loadsInProgress.append(WTF::move(load));
         else
-            m_loadsInProgress[loadOfEarlierEntry] = WTF::move(load);
+            *earlierLoad = WTF::move(load);
     }
     didSettleFetch(globalObject);
 }
 
-void JSModuleLoader::releaseAsyncContextOfLoad(ModuleRegistryEntry* root)
+void JSModuleLoader::didEndLoad(ModuleLoadingContext* context)
 {
     for (LoadInProgress& load : m_loadsInProgress) {
-        if (load.root.key == root->key() && load.root.type == root->moduleType())
-            load.asyncContext.clear();
+        if (load.context.get() != context)
+            continue;
+        load.context.clear();
+        load.importPromise.clear();
+        return;
     }
 }
 
@@ -1892,9 +1917,16 @@ void JSModuleLoader::runDeferredModulesAheadOfFetches(JSGlobalObject* globalObje
         if (!module || module->status() != CyclicModuleRecord::Status::New)
             continue;
         PassedImports passed = std::exchange(load.passed, { });
-        AsyncContextOfImportScope asyncContextScope(vm, globalObject, load.asyncContext.get());
+        AsyncContextOfImportScope asyncContextScope(vm, globalObject, asyncContextOf(load));
         JSPromise* importInFlight = ImportOrderWalk::runAheadOfFetches(globalObject, module, passed);
         TRY_CLEAR_EXCEPTION(scope, void());
+        if (passed.areAllThatCanBePassed && passed.includeAllThatScriptSupplies) {
+            RunAheadOfLoad runAhead = runAheadOfLoadInProgress(globalObject, root);
+            TRY_CLEAR_EXCEPTION(scope, void());
+            importInFlight = runAhead.importInFlight ? runAhead.importInFlight : runAhead.firstImportHeldBack;
+            if (importInFlight)
+                passed = { };
+        }
         if (getRegisteredMayBeNull(root->key(), root->moduleType()) != root) [[unlikely]]
             continue;
         m_loadsInProgress[index].importInFlight.setMayBeNull(vm, this, importInFlight);
@@ -1902,14 +1934,28 @@ void JSModuleLoader::runDeferredModulesAheadOfFetches(JSGlobalObject* globalObje
     }
 }
 
+auto JSModuleLoader::runAheadOfLoadInProgress(JSGlobalObject* globalObject, ModuleRegistryEntry* root) -> RunAheadOfLoad
+{
+    using LeavesModulesForLater = EvaluationAheadOfLink::LeavesModulesForLater;
+    auto* module = uncheckedDowncast<CyclicModuleRecord>(root->record());
+    LoadInProgress* load = loadInProgress(root);
+    ModuleLoadingContext* context = load ? load->context.get() : nullptr;
+    if (!context || !context->evaluate())
+        return ImportOrderWalk::runAheadOfLoad(globalObject, module, nullptr, std::nullopt, LeavesModulesForLater::Yes);
+    std::optional<EvaluationOfLoad> evaluation;
+    if (!context->deferred())
+        evaluation = { context->referrerAsyncOrder(), load->importPromise.get() };
+    AsyncContextOfImportScope asyncContextScope(globalObject->vm(), globalObject, asyncContextOf(*load));
+    return ImportOrderWalk::runAheadOfLoad(globalObject, module, context->scriptFetcher(), evaluation, LeavesModulesForLater::No);
+}
+
 auto JSModuleLoader::runDeferredModulesAheadOfLoad(JSGlobalObject* globalObject, const Identifier& root) -> RunAheadOfLoad
 {
     auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
     ModuleRegistryEntry* entry = registryEntry(root);
-    auto* module = entry && !entry->isFailureFinal() ? dynamicDowncast<CyclicModuleRecord>(entry->record()) : nullptr;
-    if (!module)
+    if (!entry || entry->isFailureFinal() || !dynamicDowncast<CyclicModuleRecord>(entry->record()))
         return { };
-    RunAheadOfLoad result = ImportOrderWalk::runAheadOfLoad(globalObject, module);
+    RunAheadOfLoad result = runAheadOfLoadInProgress(globalObject, entry);
     TRY_CLEAR_EXCEPTION(scope, { });
     return result;
 }
@@ -2003,6 +2049,9 @@ bool JSModuleLoader::tryToRecoverLoad(JSGlobalObject* globalObject, ModuleLoadin
             return false;
         }
         if (importInFlight) {
+            // The one that it started with has been rejected.
+            if (LoadInProgress* load = loadInProgress(entry); load && load->context.get() == context && load->importPromise)
+                load->importPromise.set(vm, this, resultPromise);
             context->setStep(ModuleLoadingContext::Step::WaitsForImport);
             importInFlight->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::ModuleLoadTopRejected, resultPromise, context);
             return true;
@@ -2420,7 +2469,7 @@ static bool leaveStepToQueueOfItsLoad(JSGlobalObject* globalObject, VM::Synchron
     }
     if (queueOfLoad == queue.number) [[likely]]
         return false;
-    if (!root || !ImportOrderWalk::wouldComeToRunningModule(globalObject, root))
+    if (!root || !(ImportOrderWalk::isOnPathOfWalk(globalObject->vm(), root) || ImportOrderWalk::wouldComeToRunningModule(globalObject, root)))
         return false;
     for (auto* outer = queue.prev; outer; outer = outer->prev) {
         if (outer->number == queueOfLoad) {
@@ -2508,7 +2557,7 @@ void JSModuleLoader::makePostponedRequest(JSGlobalObject* globalObject, const VM
         promise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::ModuleGraphLoadingError, nullptr, state);
 }
 
-void JSModuleLoader::finishSynchronousLoad(JSGlobalObject* globalObject, const Identifier& rootKey, ScriptFetchParameters::Type type)
+void JSModuleLoader::finishSynchronousLoad(JSGlobalObject* globalObject, const Identifier& rootKey, ScriptFetchParameters::Type type, ScriptFetcher* scriptFetcher)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -2533,8 +2582,11 @@ void JSModuleLoader::finishSynchronousLoad(JSGlobalObject* globalObject, const I
             TRY_CLEAR_EXCEPTION(scope, void());
             continue;
         }
-        JSPromise* importInFlight = root && !entry->isFailureFinal() ? ImportOrderWalk::runAheadOfLoad(globalObject, root).importInFlight : nullptr;
+        RunAheadOfLoad runAhead;
+        if (root && !entry->isFailureFinal())
+            runAhead = ImportOrderWalk::runAheadOfLoad(globalObject, root, scriptFetcher, EvaluationOfLoad { }, EvaluationAheadOfLink::LeavesModulesForLater::No);
         TRY_CLEAR_EXCEPTION(scope, void());
+        JSPromise* importInFlight = runAhead.importInFlight;
         if (importInFlight) [[unlikely]] {
             drainSynchronousModuleQueue(globalObject);
             RETURN_IF_EXCEPTION(scope, void());
@@ -2544,12 +2596,35 @@ void JSModuleLoader::finishSynchronousLoad(JSGlobalObject* globalObject, const I
         auto modulesOfLoad = root && !importInFlight ? ImportOrderWalk::modulesYetToBeLinkedBelow(root) : ImportOrderWalk::VisitedRecords { };
 
         size_t count = postponedRequests.size();
+        bool leavesAllToWalk = false;
+        if (runAhead.didStopAtDeferredModule) {
+            auto resolvedRequest = [](const VM::PostponedModuleRequest& postponed) -> AbstractModuleRecord::ResolvedRequest {
+                auto* importer = uncheckedDowncast<CyclicModuleRecord>(postponed.importer);
+                if (postponed.index >= importer->requestedModules().size())
+                    return { };
+                const ModuleRequest& request = importer->requestedModules()[postponed.index];
+                return importer->resolvedRequests().get({ request.m_specifier.impl(), request.type() });
+            };
+            HashSet<RefPtr<UniquedStringImpl>> keysPassed;
+            for (auto& postponed : postponedRequests) {
+                if (auto resolved = resolvedRequest(postponed); resolved.wasLeftForLater)
+                    keysPassed.add(resolved.key);
+            }
+            leavesAllToWalk = keysPassed.isEmpty() && !runAhead.waitsForImportHeldBack;
+            // The others wait for that module.
+            if (!keysPassed.isEmpty()) {
+                count = std::ranges::stable_partition(postponedRequests, [&](auto& postponed) {
+                    auto key = resolvedRequest(postponed).key;
+                    return key && keysPassed.contains(key);
+                }).begin() - postponedRequests.begin();
+            }
+        }
         for (size_t index = 0; index < count; ++index) {
             VM::PostponedModuleRequest request = postponedRequests[index];
             auto* importer = uncheckedDowncast<CyclicModuleRecord>(request.importer);
             if (!uncheckedDowncast<ModuleGraphLoadingState>(request.loadingState)->isLoading())
                 continue;
-            bool isMadeByLoad = modulesOfLoad.contains(importer);
+            bool isMadeByLoad = !leavesAllToWalk && modulesOfLoad.contains(importer);
 #if ENABLE(AOT)
             if (AOT::compiledModule(vm, importer))
                 isMadeByLoad = root && entry->isFailureFinal() && request.index < importer->requestedModules().size();
@@ -2609,7 +2684,7 @@ JSPromise* JSModuleLoader::loadModuleSync(JSGlobalObject* globalObject, const Id
     if (!(wasAbandoned || vm.importOrderState().isRunningDeferredModule) || !isBlockedOnAnotherLoad()) {
         result = loadModule(globalObject, moduleName, parameters.copyRef(), scriptFetcher.copyRef(), { ModuleLoadFlag::Evaluate, ModuleLoadFlag::IsSynchronous });
         RETURN_IF_EXCEPTION(scope, result);
-        finishSynchronousLoad(globalObject, moduleName, type);
+        finishSynchronousLoad(globalObject, moduleName, type, scriptFetcher.get());
         RETURN_IF_EXCEPTION(scope, result);
         if (result->status() != JSPromise::Status::Pending || !wasLoadAlreadyPending || !isBlockedOnAnotherLoad())
             return result;
@@ -2617,11 +2692,11 @@ JSPromise* JSModuleLoader::loadModuleSync(JSGlobalObject* globalObject, const Id
     // Load the root again. This time the load queues its own steps, starting from the module promise.
     // Otherwise require() throws where it runs between the loader steps of an import() of the same module, or between a mock factory and the loader steps of the import() that called the factory. See Bun's test/aot/parallel-test-runs/a-require-of-a-module-whose-load-an-import-has-begun.
     SetForScope rootBeingReloaded(m_rootBeingReloaded, moduleName.impl());
-    result = loadModule(globalObject, moduleName, WTF::move(parameters), WTF::move(scriptFetcher), { ModuleLoadFlag::Evaluate, ModuleLoadFlag::IsSynchronous });
+    result = loadModule(globalObject, moduleName, WTF::move(parameters), scriptFetcher.copyRef(), { ModuleLoadFlag::Evaluate, ModuleLoadFlag::IsSynchronous });
     RETURN_IF_EXCEPTION(scope, result);
 
     scope.release();
-    finishSynchronousLoad(globalObject, moduleName, type);
+    finishSynchronousLoad(globalObject, moduleName, type, scriptFetcher.get());
     return result;
 }
 

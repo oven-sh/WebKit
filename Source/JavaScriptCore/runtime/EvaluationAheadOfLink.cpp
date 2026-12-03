@@ -35,11 +35,12 @@ auto EvaluationAheadOfLink::moduleOf([[maybe_unused]] VM& vm, CyclicModuleRecord
     return record;
 }
 
-EvaluationAheadOfLink::EvaluationAheadOfLink(JSGlobalObject* globalObject, RefPtr<ScriptFetcher> scriptFetcher, std::optional<JSModuleLoader::EvaluationOfLoad> evaluation, RunsAheadOfLoad runsAheadOfLoad)
+EvaluationAheadOfLink::EvaluationAheadOfLink(JSGlobalObject* globalObject, RefPtr<ScriptFetcher> scriptFetcher, std::optional<JSModuleLoader::EvaluationOfLoad> evaluation, RunsAheadOfLoad runsAheadOfLoad, LeavesModulesForLater leavesModulesForLater)
     : m_globalObject(globalObject)
     , m_scriptFetcher(WTF::move(scriptFetcher))
     , m_evaluation(evaluation)
     , m_runsAheadOfLoad(runsAheadOfLoad)
+    , m_leavesModulesForLater(leavesModulesForLater)
 {
 }
 
@@ -135,7 +136,7 @@ void EvaluationAheadOfLink::didPassImport(Module module, size_t numberOfModulesA
         m_hasLeftModuleForLater = m_hasLeftModuleForLater || (isToBeEvaluated(module) && !isOnPath(module));
         return;
     }
-    if (!m_evaluation || m_holdUp || m_indicesOnStack.contains(JSValue::encode(module)))
+    if (!m_evaluation || m_holdUp || m_indicesOnStack.contains(JSValue::encode(module)) || module == m_path.last().module)
         return;
     // A walk that has a list of the modules may only tell of one while it is being evaluated.
     if (!isToBeEvaluated(module) && module != m_moduleBeingEvaluated)
@@ -208,6 +209,8 @@ void EvaluationAheadOfLink::link(Module module)
     if (record->status() == CyclicModuleRecord::Status::New && AOT::compiledModule(m_globalObject->vm(), record))
         record->setStatus(CyclicModuleRecord::Status::Unlinked);
 #endif
+    if (record->status() == CyclicModuleRecord::Status::New && runsAheadOfLoad())
+        ImportOrderWalk::didLoadGraphOf(m_globalObject, record);
     if (record->status() != CyclicModuleRecord::Status::Unlinked)
         return;
 #if ENABLE(AOT)
@@ -249,8 +252,10 @@ JSPromise* EvaluationAheadOfLink::evaluate(Module module)
     }
     takeBackImportersLinkedMeanwhile();
     RETURN_IF_EXCEPTION(scope, nullptr);
-    if (promise)
+    if (promise) {
         promise->markAsHandled();
+        m_didLeaveModuleSuspended |= promise->status() == JSPromise::Status::Pending;
+    }
     return promise;
 }
 

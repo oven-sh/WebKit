@@ -34,7 +34,8 @@ public:
     static Module moduleOf(VM&, CyclicModuleRecord*);
 
     enum class RunsAheadOfLoad : bool { No, Yes };
-    EvaluationAheadOfLink(JSGlobalObject*, RefPtr<ScriptFetcher>, std::optional<JSModuleLoader::EvaluationOfLoad>, RunsAheadOfLoad = RunsAheadOfLoad::No);
+    enum class LeavesModulesForLater : bool { No, Yes };
+    EvaluationAheadOfLink(JSGlobalObject*, RefPtr<ScriptFetcher>, std::optional<JSModuleLoader::EvaluationOfLoad>, RunsAheadOfLoad = RunsAheadOfLoad::No, LeavesModulesForLater = LeavesModulesForLater::No);
 
     void beginPass(bool hasLeftModuleForLater);
 
@@ -53,13 +54,15 @@ public:
     bool cameThroughRecordBelowRoot() const;
 
     void didLeaveImportForLater() { m_hasLeftImportForLater = true; }
+    // Unlike one that is held back, it is asked for ahead of the next deferred module.
+    void didPostponeImport() { m_hasLeftImportForLater = m_hasLeftModuleForLater = true; }
     bool hasLeftModuleForLater() const { return m_hasLeftModuleForLater; }
     void setHasFailureAhead(bool hasFailureAhead) { m_hasFailureAhead = hasFailureAhead; }
     bool stopsAtDeferredModule();
     bool didStopAtDeferredModule() const { return m_didStopAtDeferredModule; }
 
     bool runsAheadOfLoad() const { return m_runsAheadOfLoad == RunsAheadOfLoad::Yes; }
-    bool leavesModulesForLater() const { return runsAheadOfLoad() || m_hasLeftImportForLater; }
+    bool leavesModulesForLater() const { return m_leavesModulesForLater == LeavesModulesForLater::Yes || m_hasLeftImportForLater; }
     bool evaluatesWhatItPasses() const { return m_evaluation && !leavesModulesForLater() && !m_holdUp && !m_isBelowDeferredImport; }
 
     enum class Result : uint8_t { IsDone, ChangedAnswers, Threw };
@@ -71,6 +74,7 @@ public:
     JSPromise* evaluate(Module);
 
     bool isEvaluatingModule() const { return !!m_moduleBeingEvaluated; }
+    bool didLeaveModuleSuspended() const { return m_didLeaveModuleSuspended; }
 
     bool didFailToLink() const { return m_didFailToLink; }
     // As opposed to one that could not be loaded.
@@ -121,6 +125,7 @@ private:
     unsigned m_indexOfImporterThatFailed { 0 };
 
     const RunsAheadOfLoad m_runsAheadOfLoad;
+    const LeavesModulesForLater m_leavesModulesForLater;
     bool m_isBelowDeferredImport { false };
     bool m_hasLeftImportForLater { false };
     bool m_hasLeftModuleForLater { false };
@@ -128,6 +133,7 @@ private:
     bool m_didStopAtDeferredModule { false };
     bool m_didFailToLink { false };
     bool m_didModuleThrow { false };
+    bool m_didLeaveModuleSuspended { false };
 };
 
 } // namespace JSC

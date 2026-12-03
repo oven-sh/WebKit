@@ -1541,24 +1541,19 @@ static void runModuleLoadTopSettled(JSGlobalObject* globalObject, VM& vm, Intern
         JSCell* combinedCell;
         JSPromise* loadPromise;
 
-#if USE(BUN_JSC_ADDITIONS)
-        uint32_t queueOfLoad = context->queueOfLoad();
-#else
-        uint32_t queueOfLoad = 0;
-#endif
         OptionSet<ModuleLoadFlag> innerLoadFlags;
         if (context->useImportMap())
             innerLoadFlags.add(ModuleLoadFlag::UseImportMap);
         if (context->dynamic()) {
 #if USE(BUN_JSC_ADDITIONS)
             auto* dynamicPayload = ModuleLoaderPayload::create(vm, statePromise, context->deferred(), context->referrerAsyncOrder());
-            dynamicPayload->setQueueOfLoad(queueOfLoad);
+            dynamicPayload->setQueueOfLoad(context->queueOfLoad());
             dynamicPayload->setAsyncContext(vm, context->asyncContext());
             combinedCell = dynamicPayload;
 #else
             combinedCell = ModuleLoaderPayload::create(vm, statePromise, context->deferred());
 #endif
-            loadPromise = context->loader()->loadModule(globalObject, globalObject, request, combinedCell, scriptFetcher, innerLoadFlags, queueOfLoad);
+            loadPromise = context->loader()->loadModule(globalObject, globalObject, request, combinedCell, scriptFetcher, innerLoadFlags, context);
         } else {
             combinedCell = ModuleGraphLoadingState::create(vm, statePromise, scriptFetcher);
             if (context->evaluate())
@@ -1566,7 +1561,7 @@ static void runModuleLoadTopSettled(JSGlobalObject* globalObject, VM& vm, Intern
 #if USE(BUN_JSC_ADDITIONS)
             innerLoadFlags.add(context->flags() & ModuleLoadFlag::IsSynchronous);
 #endif
-            loadPromise = context->loader()->loadModule(globalObject, globalObject, request, combinedCell, scriptFetcher, innerLoadFlags, queueOfLoad);
+            loadPromise = context->loader()->loadModule(globalObject, globalObject, request, combinedCell, scriptFetcher, innerLoadFlags, context);
             if (scope.exception()) {
                 intermediatePromise->rejectWithCaughtException(vm, scope);
                 return;
@@ -1639,8 +1634,8 @@ static void runModuleLoadTopRejected(JSGlobalObject* globalObject, VM& vm, Inter
         ++vm.importOrderState().clock;
     } else if (status == JSPromise::Status::Rejected && context->loader()->tryToRecoverLoad(globalObject, context, resultPromise, argument1))
         return;
-    if (context->asyncContext().isCell() && context->entry()) [[unlikely]]
-        context->loader()->releaseAsyncContextOfLoad(context->entry());
+    if (context->standsForLoadInProgress())
+        context->loader()->didEndLoad(context);
 #endif
     if (status == JSPromise::Status::Fulfilled)
         resultPromise->fulfill(vm, argument1);

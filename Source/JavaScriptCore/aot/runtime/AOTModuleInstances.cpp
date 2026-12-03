@@ -2206,6 +2206,8 @@ bool Modules::isLinkedToReleasedInstance(ModuleID importer, ModuleID target) con
 {
     if (!m_hasReleasedInstances && !m_hasMockEnded) [[likely]]
         return false;
+    if (!hasInstances(importer))
+        return status(importer) <= ModuleStatus::Evaluating && indexOfEndedMockSeenAt(fileOf(target), momentImportWasKept(importer, target));
     Environment* instance = currentInstance(importer);
     const ModuleLinkData* link = instance && (m_linkedInstances.get(importer.index()) || keepsImport(importer, target)) ? findModuleLink(importer, target) : nullptr;
     if (!link)

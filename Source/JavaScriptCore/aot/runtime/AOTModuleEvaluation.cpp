@@ -1969,10 +1969,17 @@ std::optional<ModuleID> Modules::nextImport(WalkOfImports& walk) const
 
 void Modules::didLeaveFactoryForLater(const WalkOfImports& walk, ModuleID mocked) const
 {
-    if (!m_modulesWithPendingMock.get(mocked.index()))
+    if (!m_modulesWithPendingMock.get(mocked.index())) {
+        if (walk.pendingFactoryModules == PendingFactoryModules::Skip && hasPendingMock(mocked) && !wasOriginalRunInSweep(mocked))
+            walk.evaluation.didLeaveImportForLater();
         return;
-    if (walk.pendingFactoryModules == PendingFactoryModules::Skip && !isMockedByImporterOfOriginal(mocked))
-        walk.evaluation.didLeaveImportForLater();
+    }
+    if (walk.pendingFactoryModules == PendingFactoryModules::Skip && !isMockedByImporterOfOriginal(mocked)) {
+        if (isLoadedSynchronously(walk.root))
+            walk.evaluation.didPostponeImport();
+        else
+            walk.evaluation.didLeaveImportForLater();
+    }
     if (!walk.walkOfLoader || walk.isAheadOfFetch)
         return;
     String key = m_table.fullPath(mocked);
@@ -2637,9 +2644,8 @@ bool Modules::requestImportsBelow(ModuleRecord& root, ImportOrderWalk& walkOfLoa
     return true;
 }
 
-bool Modules::tryGiveWayToCopyFromDisk(ModuleRecord& record)
+bool Modules::tryGiveWayToCopyFromDisk(ModuleID module)
 {
-    ModuleID module = record.module();
     if (m_evictedFiles.isEmpty() || !goesThroughImports(module) || wasImporterLinked(module) || isMocked(module) || m_instance.vm->aotState().filesStartedByHost.get(module.index()) || !delegatesWithoutPlugins(module)) [[likely]]
         return false;
     giveWayToCopy(module);
@@ -3968,8 +3974,19 @@ void Modules::didSettleDetachedFactory(unsigned number)
     Exception* thrown = scope.exception();
     if (thrown && (vm.isTerminationException(thrown) || !scope.tryClearException()))
         return;
+    Vector<unsigned, 1> loadsBehindFetchThatFailed;
+    for (size_t file : modulesToRetry) {
+        if (!thrown || !m_modulesWithCachedMockError.get(file) || loadedIfExists(ModuleID(file))->cachedMockError.get() != thrown->value())
+            continue;
+        for (const DetachedLoad& other : m_detachedLoads) {
+            if (other.modulesToRetry.get(file))
+                loadsBehindFetchThatFailed.append(other.number);
+        }
+    }
     if (isForgotten)
         clearMockLoadErrors();
+    for (unsigned other : loadsBehindFetchThatFailed)
+        didFailDetachedFactory(other, thrown->value());
     left = find();
     if (left == notFound)
         return;
@@ -4054,7 +4071,7 @@ void Modules::finishDetachedLoad(unsigned number)
     bool wasMockReplaced = m_detachedLoads[left].wasEndedByLaterMock && m_detachedLoads[left].awaitedFactoryCalls.containsIf([&](const auto& call) { return isMockLingering(call.first); });
     restoreRequiredValue(required);
     m_detachedLoads[left].wait->fulfill(*m_instance.vm, jsUndefined());
-    if (!m_modulesToEvictOnceLoaded.isEmpty()) {
+    if (!m_modulesToEvictOnceLoaded.isEmpty() || !m_modulesPendingReset.isEmpty()) {
         BitVector leftBehind = staticImportClosure(required, MockTraversal::Stop);
         leftBehind.exclude(modulesRequestedByImports(false));
         for (ModuleID root : m_factoryBlockedImportRoots)
@@ -4070,6 +4087,20 @@ void Modules::finishDetachedLoad(unsigned number)
         });
         for (ModuleID module : neverRan)
             tryReleaseModule(module);
+        bool wasOneReset = m_modulesPendingReset.removeAllMatching([&](ModuleID importer) {
+            if (!leftBehind.get(importer.index()) || !isUnlinkedImporterThatKeepsImports(importer))
+                return false;
+            forgetKeptImports(importer);
+            m_modulesResetWithImporters.clear(importer.index());
+            for (LoadThatKeepsImports& load : m_loadsThatKeepImports)
+                load.unlinkedImporters.clear(importer.index());
+            return true;
+        });
+        if (wasOneReset) {
+            startLoadingModulesIndividually();
+            m_filesAboveNoEvictedFile.clearAll();
+            didChangeLinkState();
+        }
     }
     RELEASE_AND_RETURN(scope, evictLoadedModules(wasMockReplaced));
 }
@@ -4194,6 +4225,7 @@ void Modules::didFailDetachedFactory(unsigned number, JSValue error)
     if (m_detachedLoads[left].keepsError)
         cacheDetachedFactoryError(m_detachedLoads[left].required, error);
     restoreRequiredValue(m_detachedLoads[left].required);
+    didFailLoadThatKeptImports(m_detachedLoads[left].required);
     wait->reject(*m_instance.vm, error);
 }
 
@@ -4326,6 +4358,7 @@ void Modules::evictLoadedModules(bool wasMockReplaced, IsAnswerToRequireOwed isA
     if (m_isPassOverFailedModulesDue && !m_instance.vm->m_synchronousModuleQueue) [[unlikely]] {
         m_isPassOverFailedModulesDue = false;
         auto scope = DECLARE_TOP_EXCEPTION_SCOPE(*m_instance.vm);
+        clearMockLoadErrors();
         evictFailedModules(m_instance.globalObject, std::nullopt);
         if (scope.exception()) [[unlikely]]
             TRY_CLEAR_EXCEPTION(scope, void());
@@ -4408,7 +4441,10 @@ void Modules::evictAbandonedModules()
     m_namesAnsweredBeforeChangeOfPlugins.clear();
     m_importsLeftToCopies.clear();
     evictLoadedModules();
-    m_modulesToEvictOnceLoaded.clear();
+    for (ModuleID module : std::exchange(m_modulesToEvictOnceLoaded, { })) {
+        if (status(module) == ModuleStatus::EvaluatingAsync)
+            m_modulesReleasedByLoader.set(module.index());
+    }
 }
 
 void Modules::noteLoadsOfEndedTestFile()
@@ -4536,10 +4572,8 @@ void Modules::willRejectRequireAgain(ModuleID asked, ModuleID above)
     bool isHeardByWait = m_detachedLoads.containsIf([&](const auto& left) { return left.required == above && !hasOnlyStaleFactoryCalls(left); });
     if (isHeardByWait || m_detachedLoads.containsIf([&](const auto& left) { return left.required == above && !hasEnded(left); })) {
         JSValue state;
-        JSPromise* original = pendingFactoryInGraph(asked, PendingFactoryRequester::RejectedRequire, state);
+        pendingFactoryInGraph(asked, PendingFactoryRequester::RejectedRequire, state);
         RETURN_IF_EXCEPTION(scope, void());
-        if (original)
-            original->performPromiseThen(vm, realm, jsUndefined(), jsUndefined(), JSPromise::create(vm, realm->promiseStructure()));
     }
     if (!isHeardByWait && !joinsFailingLoad)
         RELEASE_AND_RETURN(scope, startDetachedLoad(above));
@@ -4551,10 +4585,8 @@ void Modules::startDetachedLoad(ModuleID required, bool isForOriginal)
     JSGlobalObject* realm = m_instance.globalObject;
     auto scope = DECLARE_THROW_SCOPE(vm);
     m_detachedLoads.removeAllMatching([](const auto& left) { return left.wait->status() != JSPromise::Status::Pending; });
-    if (size_t left = m_detachedLoads.findIf([&](const auto& each) { return each.required == required && !hasOnlyStaleFactoryCalls(each); }); left != notFound) {
-        m_detachedLoads[left].wait->performPromiseThen(vm, realm, jsUndefined(), jsUndefined(), JSPromise::create(vm, realm->promiseStructure()));
+    if (m_detachedLoads.containsIf([&](const auto& each) { return each.required == required && !hasOnlyStaleFactoryCalls(each); }))
         return;
-    }
     unsigned number = ++m_lastDetachedLoadNumber;
     unsigned heard = subscribeToPendingFactories(required, number, isForOriginal);
     RETURN_IF_EXCEPTION(scope, void());
@@ -5372,13 +5404,14 @@ JSValue Modules::answerRequire(ModuleID target, ModuleID referrer, RequiredBy re
         if (requiredAboveMocks) [[unlikely]]
             isBeingRequired.emplace(requiredAboveMocks->isBeingRequired, true);
         std::optional<VM::SynchronousModuleQueueScope> loadsOfFactories;
-        if (m_mocks && targetData.kind == ModuleKind::SourceText && !isMocked(target) && !vm.m_synchronousModuleQueue) [[unlikely]]
+        if ((m_mocks || hasPendingMocks()) && targetData.kind == ModuleKind::SourceText && !isMocked(target) && !vm.m_synchronousModuleQueue) [[unlikely]]
             loadsOfFactories.emplace(vm);
         SetForScope shouldContinuePastPendingFactories(m_shouldContinuePastPendingFactories, !!loadsOfFactories);
+        SetForScope finishesLoadsOfFactoriesBeforeWalk(m_finishesLoadsOfFactoriesBeforeWalk, loadsOfFactories && m_requireAnsweredAgain != target);
         bool factoryHasNotSettled = runMocksInGraph(target);
         if (loadsOfFactories) [[unlikely]] {
             if (auto mocked = hasPendingFactory && !factoryHasNotSettled && !scope.exception() && !failsWhateverFactoriesDo(target) ? mockWhoseFactoryHoldsUpRequire(target) : std::nullopt) {
-                if (!evaluateCommonJSModulesBeforeFactories(target))
+                if (!evaluateCommonJSModulesBeforeFactories(target, EvaluationAheadOfLink::RunsAheadOfLoad::Yes, EvaluationAheadOfLink::LeavesModulesForLater::Yes))
                     m_requiredRootWhoseImportsThrew = target;
                 else
                     factoryHasNotSettled = !m_rejectedRequires.containsIf([&](const RejectedRequire& pair) { return pair.mocked == *mocked && pair.call == pendingFactoryCallID(*mocked); });
@@ -5450,8 +5483,17 @@ JSValue Modules::answerRequire(ModuleID target, ModuleID referrer, RequiredBy re
             noteRequireOfMockLaidInPreload(target);
         }
     }
-    if (delegatesToHost(target, LoadKind::Require)) [[unlikely]]
+    auto tryLeaveCopyToCaller = [&] {
+        if (requiredBy != RequiredBy::Program || m_moduleWhoseCopyCallerLoads != target || isMocked(target) || !delegatesToHost(target, LoadKind::Require) || !hasGivenWayToCopy(target))
+            return false;
+        ensureLoaded(target).moduleObjectFromRequire.set(*this, nullptr);
+        return true;
+    };
+    if (delegatesToHost(target, LoadKind::Require)) [[unlikely]] {
+        if (tryLeaveCopyToCaller())
+            return { };
         RELEASE_AND_RETURN(scope, loadEvictedFile(fileOf(target), referrer));
+    }
     if (targetData.isOfLibrary() && isRequiredByProgram && isKeptInRequireCache(target)) [[unlikely]]
         RELEASE_AND_RETURN(scope, requireThroughCache(target, referrer));
     if (targetData.isOfLibrary() && isRequiredByProgram && isMockedLibraryModule(target)) [[unlikely]]
@@ -5507,10 +5549,9 @@ JSValue Modules::answerRequire(ModuleID target, ModuleID referrer, RequiredBy re
         if (mayHaveMocksToRun) [[unlikely]] {
             loaded.isKeptByRequire = wasKeptByRequire;
             askAgainAboutGraphOf(target);
-            if (requiredBy == RequiredBy::Program && m_moduleWhoseCopyCallerLoads == target && !isMocked(target) && delegatesToHost(target, LoadKind::Require) && hasGivenWayToCopy(target)) {
-                loaded.moduleObjectFromRequire.set(*this, nullptr);
+            if (tryLeaveCopyToCaller())
                 return { };
-            }
+            SetForScope requireAnsweredAgain(m_requireAnsweredAgain, target);
             RELEASE_AND_RETURN(scope, answerRequire(target, referrer, requiredBy, formThatAnswers, readsExports));
         }
     } else if (JSObject* exports = nullptr; m_hasBegunTestFile && requiresPatch(target, exports)) [[unlikely]] {

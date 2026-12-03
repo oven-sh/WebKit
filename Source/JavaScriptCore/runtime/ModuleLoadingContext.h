@@ -98,6 +98,9 @@ public:
     JSValue asyncContext() const { return m_asyncContext.get(); }
     void setAsyncContext(VM& vm, JSValue asyncContext) { m_asyncContext.set(vm, this, asyncContext); }
     int64_t referrerAsyncOrder() const { return m_referrerAsyncOrder; }
+    // See JSModuleLoader::didEndLoad().
+    bool standsForLoadInProgress() const { return m_standsForLoadInProgress; }
+    void setStandsForLoadInProgress() { m_standsForLoadInProgress = true; }
     // False if the referrer is a module that asks for its request again. See ImportOrderWalk.
     bool answersRequest() const;
     void setNumberOfRequest(uint32_t number) { m_numberOfRequest = number; }
@@ -109,6 +112,7 @@ private:
 
     Step m_step { Step::Main };
 #if USE(BUN_JSC_ADDITIONS)
+    bool m_standsForLoadInProgress { false };
     uint32_t m_queueOfLoad { 0 };
 #endif
     AbstractModuleRecord::ModuleRequest m_moduleRequest;

@@ -4739,6 +4739,8 @@ JSPromise* Modules::import(ModuleID module, ModuleID referrer, JSValue options)
             return *original;
     }
     bool hasMockToRun = (m_modulesWithPendingMock.get(module.index()) || m_modulesWithPendingMock.get(fileOf(module).index())) && activeMockUse(module) != ActiveMockUse::ByImports && !m_mocksRetriedAfterFailure.get(module.index()) && !m_mocksRetriedAfterFailure.get(fileOf(module).index()) && !m_instance.vm->synchronousModuleQueue();
+    if (hasMockToRun && isInWalkBeforeFactories() && wasLoadedForWalk(module)) [[unlikely]]
+        hasMockToRun = false;
     if (!wasDelayed && (hasMockToRun || m_originalBeingEvaluated == module || (isCallFromDependency && m_modulesWithRunningFactory.get(module.index()))) && options.isUndefined()) [[unlikely]] {
         JSPromise* promise = JSPromise::create(*m_instance.vm, realm->promiseStructure());
         MarkedArgumentBuffer call;
@@ -4822,7 +4824,7 @@ JSPromise* Modules::import(ModuleID module, ModuleID referrer, JSValue options)
         SetForScope currentImportWaitState(m_currentImportWaitState, JSValue());
         if (m_loadsModulesIndividually) [[unlikely]]
             willFetchESModules(module);
-        walkStopped = runMocksInGraph(module);
+        walkStopped = runMocksInGraphForLoadThatWaits(module);
     }
     if (Exception* exception = scope.exception(); exception && !m_instance.vm->isTerminationException(exception)) [[unlikely]]
         noteImportFailedUnderMock(module, exception->value());
@@ -5477,6 +5479,8 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
     currentImportTarget.emplace(m_currentImportTarget, module);
     currentImportWaitState.emplace(m_currentImportWaitState, importWaitState);
     EnsureStillAliveScope keepsStateOfWait(importWaitState);
+    const FactoryBlockedImport* blockedImport = promiseOfCaller ? nullptr : lastFactoryBlockedImport(module);
+    SetForScope evaluationOfLoad(m_evaluationOfLoadThatCallsFactories, JSModuleLoader::EvaluationOfLoad { referrerAsyncOrder.value_or(-1), blockedImport ? blockedImport->promise.get() : promiseOfCaller });
     if (text == ImportSourceState::Arrived && !m_failuresOfFactories.isEmpty()) [[unlikely]] {
         if (JSValue error = takeErrorOfFactoryThatFailedWhileCallWasHeldForItsText(module)) {
             throwException(realm, scope, error);
@@ -5506,22 +5510,24 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
     bool walkStopped = false;
     {
         SetForScope moduleThatProgramImportsNow(m_moduleThatProgramImportsNow, runsDeferredMocks ? std::optional(module) : m_moduleThatProgramImportsNow);
-        walkStopped = priorRunMocksResult ? *priorRunMocksResult : runMocksInGraph(module);
+        walkStopped = priorRunMocksResult ? *priorRunMocksResult : runMocksInGraphForLoadThatWaits(module);
     }
     RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
     PendingFactoryRequester askedBy = text == ImportSourceState::MayArriveLater || runsDeferredMocks || importWaitState ? PendingFactoryRequester::ImportCall : PendingFactoryRequester::ImportCallAfterSource;
+    bool waitsForJobsOnly = doesSweepYieldForJobs(module);
     JSPromise* factories = text == ImportSourceState::MayArriveLater && m_importDeferringMocks == module ? nullptr : pendingFactoryInGraph(module, askedBy, importWaitState);
     RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
     while (!factories && walkStopped) [[unlikely]] {
-        walkStopped = runMocksInGraph(module);
+        walkStopped = runMocksInGraphForLoadThatWaits(module);
         RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
+        waitsForJobsOnly = doesSweepYieldForJobs(module);
         factories = pendingFactoryInGraph(module, askedBy, importWaitState);
         RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
     }
     if (factories && !walkStopped && !hadWaited && text != ImportSourceState::MayArriveLater && !isMocked(fileOf(module)) && mayWalkInFrontOfMocks()) [[unlikely]] {
-        std::optional<bool> hasRun = evaluateCommonJSModulesBeforeFactories(module);
+        bool goesOn = !!evaluateCommonJSModulesBeforeFactories(module);
         RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
-        if (!hasRun)
+        if (!goesOn)
             factories = nullptr;
     }
     if (!factories && text != ImportSourceState::MayArriveLater && askedBy == PendingFactoryRequester::ImportCall) [[unlikely]] {
@@ -5546,19 +5552,30 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
         call.append(jsNumber(module.index()));
         call.append(referrerAsyncOrder ? jsNumber(static_cast<double>(*referrerAsyncOrder)) : jsUndefined());
         call.append(jsBoolean(caller == ImportCaller::Host));
-        call.append(jsNumber(static_cast<uint32_t>(runsDeferredMocks && !importWaitState ? ImportSourceState::ArrivedWithDeferredMocks : text)));
+        bool joinsFetchesOfWalk = text == ImportSourceState::MayArriveLater && isInWalkBeforeFactories() && wasLoadedForWalk(module);
+        if ((runsDeferredMocks || joinsFetchesOfWalk) && !importWaitState)
+            text = ImportSourceState::ArrivedWithDeferredMocks;
+        else if (joinsFetchesOfWalk)
+            text = ImportSourceState::Arrived;
+        call.append(jsNumber(static_cast<uint32_t>(text)));
         call.append(importWaitState);
         call.append(jsNumber(vm.aotState().momentOfLoads));
         auto* isAwaitingOriginalBody = host().isAwaitingOriginalBody;
         bool isHeldForBody = hadWaited ? wasHeldForBody : isAwaitingOriginalBody && isAwaitingOriginalBody(realm, module);
         call.append(jsBoolean(isHeldForBody));
+        bool goesOnWithSamePromise = waitsForJobsOnly && !followsEarlierCall;
+        if (goesOnWithSamePromise) {
+            call.append(promise);
+            call.append(m_currentImportCallerModule ? jsNumber(m_currentImportCallerModule.index()) : jsUndefined());
+            call.append(jsNumber(m_currentImportSequenceNumber));
+        }
         JSArray* deferredCall = constructArray(realm, static_cast<JSC::ArrayAllocationProfile*>(nullptr), call);
         RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
         JSValue reject = isHeldForBody ? JSValue(JSFunction::create(vm, realm, 2, String(), rejectImportAfterBody, ImplementationVisibility::Private)) : jsUndefined();
-        factories->performPromiseThenWithContext(vm, realm, goOn, reject, promise, deferredCall);
+        factories->performPromiseThenWithContext(vm, realm, goOn, reject, goesOnWithSamePromise ? jsUndefined() : JSValue(promise), deferredCall);
         if (!hadWaited) {
             m_factoryBlockedImportRoots.append(module);
-            m_factoryBlockedImports.append({ module, Strong<JSPromise>(vm, promise), followingCallCount });
+            m_factoryBlockedImports.append({ module, Strong<JSPromise>(vm, promise), followingCallCount, joinsFetchesOfWalk });
             JSFunction* didSettle = JSFunction::create(vm, realm, 2, String(), JSC::AOT::didSettleImportBehindFactories, ImplementationVisibility::Private);
             bool wasHandled = promise->isHandled();
             promise->performPromiseThenWithContext(vm, realm, didSettle, didSettle, jsUndefined(), jsNumber(module.index()));
@@ -5662,6 +5679,47 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
     m_modulesOfQueuedImports.set(module.index());
     queueImportJob(realm, importPromise, module, referrerAsyncOrder, loader()->asyncContextOfImport(realm));
     return importPromise;
+}
+
+JSValue Modules::resumeImportBehindFactories(JSArray* deferredCall)
+{
+    VM& vm = *m_instance.vm;
+    JSGlobalObject* realm = m_instance.globalObject;
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    ModuleID module(deferredCall->getIndexQuickly(0).asUInt32());
+    didResumeAfterFactories(module);
+    auto goOn = [&](JSPromise* promiseOfCaller) -> JSPromise* {
+        if (JSValue error = errorOfFactoryThatFailedWhileCallWaited(module, deferredCall->getIndexQuickly(5).asUInt32())) [[unlikely]] {
+            throwException(realm, scope, error);
+            return nullptr;
+        }
+        JSValue order = deferredCall->getIndexQuickly(1);
+        std::optional<int64_t> referrerAsyncOrder = order.isUndefined() ? std::nullopt : std::optional(static_cast<int64_t>(order.asNumber()));
+        auto caller = deferredCall->getIndexQuickly(2).asBoolean() ? ImportCaller::Host : ImportCaller::CompiledCode;
+        SetForScope wasHeldForBody(m_wasHeldForBody, deferredCall->getIndexQuickly(6).asBoolean());
+        return startImport(module, referrerAsyncOrder, caller, static_cast<ImportSourceState>(deferredCall->getIndexQuickly(3).asUInt32()), promiseOfCaller, deferredCall->getIndexQuickly(4));
+    };
+    if (deferredCall->length() == 7)
+        RELEASE_AND_RETURN(scope, goOn(nullptr));
+
+    auto* promise = uncheckedDowncast<JSPromise>(deferredCall->getIndexQuickly(7));
+    JSValue callerModule = deferredCall->getIndexQuickly(8);
+    SetForScope currentImportCallerModule(m_currentImportCallerModule, callerModule.isUndefined() ? ModuleID() : ModuleID(callerModule.asUInt32()));
+    SetForScope currentImportRequestedModule(m_currentImportRequestedModule, module);
+    SetForScope currentImportSequenceNumber(m_currentImportSequenceNumber, deferredCall->getIndexQuickly(9).asUInt32());
+    bool wasHandled = promise->isHandled();
+    JSPromise* loaded = goOn(promise);
+    if (!wasHandled)
+        promise->setFlags(promise->flags() & ~JSPromise::isHandledFlag);
+    if (scope.exception()) [[unlikely]] {
+        promise->rejectWithCaughtException(vm, scope);
+        RETURN_IF_EXCEPTION(scope, { });
+        return jsUndefined();
+    }
+    scope.release();
+    if (loaded != promise)
+        settleAsLoaderDoes(realm, promise, loaded);
+    return jsUndefined();
 }
 
 bool Modules::leadsToModuleLeftToRun(const ModuleRequestData& request) const
@@ -8659,19 +8717,7 @@ JSC_DEFINE_HOST_FUNCTION(fulfillQueuedFetchInJob, (JSGlobalObject* realm, CallFr
 
 JSC_DEFINE_HOST_FUNCTION(importBehindFactories, (JSGlobalObject* realm, CallFrame* callFrame))
 {
-    JSArray* deferredCall = asArray(callFrame->argument(1));
-    ModuleID module(deferredCall->getIndexQuickly(0).asUInt32());
-    modulesOf(realm)->didResumeAfterFactories(module);
-    if (JSValue error = modulesOf(realm)->errorOfFactoryThatFailedWhileCallWaited(module, deferredCall->getIndexQuickly(5).asUInt32())) [[unlikely]] {
-        auto scope = DECLARE_THROW_SCOPE(realm->vm());
-        throwException(realm, scope, error);
-        return { };
-    }
-    JSValue order = deferredCall->getIndexQuickly(1);
-    std::optional<int64_t> referrerAsyncOrder = order.isUndefined() ? std::nullopt : std::optional(static_cast<int64_t>(order.asNumber()));
-    auto caller = deferredCall->getIndexQuickly(2).asBoolean() ? Modules::ImportCaller::Host : Modules::ImportCaller::CompiledCode;
-    SetForScope wasHeldForBody(modulesOf(realm)->m_wasHeldForBody, deferredCall->getIndexQuickly(6).asBoolean());
-    return JSValue::encode(modulesOf(realm)->startImport(module, referrerAsyncOrder, caller, static_cast<Modules::ImportSourceState>(deferredCall->getIndexQuickly(3).asUInt32()), nullptr, deferredCall->getIndexQuickly(4)));
+    return JSValue::encode(modulesOf(realm)->resumeImportBehindFactories(asArray(callFrame->argument(1))));
 }
 
 JSC_DEFINE_HOST_FUNCTION(rejectImportAfterBody, (JSGlobalObject* realm, CallFrame* callFrame))
@@ -10306,7 +10352,7 @@ bool ModuleRecord::isKeyOfCompiledModule(const Identifier& key)
 
 bool ModuleRecord::tryGiveWayToCopyFromDisk()
 {
-    return !keepsToModule() && !belongsToReleasedInstance() && modules().tryGiveWayToCopyFromDisk(*this);
+    return !keepsToModule() && !belongsToReleasedInstance() && modules().tryGiveWayToCopyFromDisk(m_module);
 }
 
 bool ModuleRecord::tryGiveWayToCopyAfterChangeOfPlugins()

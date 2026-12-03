@@ -929,8 +929,6 @@ JSValue Modules::requireOriginalUnderMock(ModuleID module)
     }
     size_t detached = m_detachedLoads.findIf([&](const DetachedLoad& left) { return left.isForOriginal && left.required == module && left.wait->status() == JSPromise::Status::Pending; });
     if (ModuleRecord* record = displacedRecord(module); detached != notFound || (record && record->status() == CyclicModuleRecord::Status::EvaluatingAsync) || (wasOriginalEvaluated(module) && status(module) == ModuleStatus::EvaluatingAsync) || m_rejectedRequires.containsIf([&](const RejectedRequire& pair) { return pair.required == module && pair.mocked != module && pair.call == pendingFactoryCallID(pair.mocked); })) [[unlikely]] {
-        if (detached != notFound)
-            m_detachedLoads[detached].wait->performPromiseThen(*m_instance.vm, m_instance.globalObject, jsUndefined(), jsUndefined(), JSPromise::create(*m_instance.vm, m_instance.globalObject->promiseStructure()));
         throwException(m_instance.globalObject, scope, host().createAsyncModuleRequiredError(m_instance.globalObject, makeString(m_table.fullPath(module), "?actual"_s)));
         return { };
     }

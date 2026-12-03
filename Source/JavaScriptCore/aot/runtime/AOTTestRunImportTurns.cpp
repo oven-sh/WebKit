@@ -802,7 +802,7 @@ JSPromise* Modules::callFactoriesInGraph(ModuleID root)
     SetForScope factoriesCalledFor(m_factoriesCalledFor, std::max(m_factoriesCalledFor, FactoriesCalledFor::Loader));
     JSValue state;
     if (!vm.synchronousModuleQueue()) {
-        bool factoryHasNotSettled = runMocksInGraph(root);
+        bool factoryHasNotSettled = runMocksInGraphForLoadThatWaits(root);
         RETURN_IF_EXCEPTION(scope, nullptr);
         RELEASE_AND_RETURN(scope, factoryHasNotSettled ? pendingFactoryInGraph(root, PendingFactoryRequester::ImportCall, state) : nullptr);
     }
@@ -811,6 +811,7 @@ JSPromise* Modules::callFactoriesInGraph(ModuleID root)
     SetForScope currentRequireTarget(m_currentRequireTarget, vm.synchronousModuleQueue()->keepsPostponedRequests ? root : m_currentRequireTarget);
     SetForScope requiringModule(m_requiringModule, ModuleID());
     SetForScope shouldContinuePastPendingFactories(m_shouldContinuePastPendingFactories, true);
+    SetForScope finishesLoadsOfFactoriesBeforeWalk(m_finishesLoadsOfFactoriesBeforeWalk, false);
     bool factoryHasNotSettled = runMocksInGraph(root);
     RETURN_IF_EXCEPTION(scope, nullptr);
     JSPromise* factories = nullptr;
