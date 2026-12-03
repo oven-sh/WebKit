@@ -5552,6 +5552,12 @@ JSValue Modules::answerRequire(ModuleID target, ModuleID referrer, RequiredBy re
     }
     bool isCallFromDependency = referrer && isMocked(target) && status(fileOf(referrer)) == ModuleStatus::Evaluating && importsStatically(target, fileOf(referrer));
     if ((m_originalBeingEvaluated == target && !activeMock(target)) || (isCallFromDependency && m_modulesWithRunningFactory.get(target.index()))) [[unlikely]] {
+        // The factory has required the original from the loader, so this closes a cycle.
+        bool isBelowRequiredOriginal = m_originalBeingEvaluated != target && m_instance.vm->synchronousModuleQueue() && host().requireOriginal && loader()->registryEntry(actualKey(target));
+        JSValue original = isBelowRequiredOriginal ? host().requireOriginal(m_instance.globalObject, target, true) : JSValue();
+        RETURN_IF_EXCEPTION(scope, { });
+        if (original)
+            return original;
         throwException(m_instance.globalObject, scope, host().createAsyncModuleRequiredError(m_instance.globalObject, m_table.fullPath(target)));
         return { };
     }

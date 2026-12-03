@@ -511,7 +511,8 @@ void Modules::layUnseenMocksThatRequireComesTo(ModuleID target)
         if (file == target && isDataFile(file)) {
             if (status(file) <= ModuleStatus::Linked)
                 evaluateSynchronously(file, SynchronousEvaluationReason::Require);
-            if (!scope.exception() && tryKeepOriginalIntact(file, false, std::nullopt, true)) {
+            bool isKept = !scope.exception() && tryKeepOriginalIntact(file, false, std::nullopt, true);
+            if (!scope.exception() && isKept) {
                 leaveDataFileToCallsThatHaveIt(file, CallsWhoseFileIsRegistered::KeepIt);
                 m_modulesToEvictOnceLoaded.removeAll(file);
                 if (!scope.exception())
