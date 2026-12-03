@@ -55,6 +55,9 @@ public:
     void stopAllPlansForContext(VM&);
 
     JS_EXPORT_PRIVATE void completePlanSynchronously(Plan&);
+    // Bun: for the thread that has finished a plan itself (Module::completeSync). Only a thread of the pool takes a plan out
+    // of the queue, and none may come while the pool has no thread for this worklist: the plan and its module stay until then.
+    void removeCompletedPlan(Plan&);
 
     // The queue serves its greatest element, so a greater Priority is more urgent.
     enum class Priority {
