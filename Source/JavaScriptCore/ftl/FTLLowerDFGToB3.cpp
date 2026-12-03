@@ -10382,8 +10382,10 @@ IGNORE_CLANG_WARNINGS_END
     void compileGetDecimalWord()
     {
         if (auto* object = m_node->child1()->dynamicCastConstant<DecimalObject*>()) {
-            setStorage(m_out.constInt64(object->value().words()[m_node->decimalWordIndex()]));
-            return;
+            if (auto words = m_graph.watchpoints().tryLoadWordsOfDecimal(object)) {
+                setStorage(m_out.constInt64((*words)[m_node->decimalWordIndex()]));
+                return;
+            }
         }
         setStorage(m_out.load64(lowCell(m_node->child1()), m_node->decimalWordIndex() ? m_heaps.DecimalObject_upper : m_heaps.DecimalObject_low));
     }

@@ -814,6 +814,16 @@ int Decimal128::scientificExponent() const
     return m_exponent + JSC::numberOfDigits(makeUInt128(m_high, m_low)) - 1;
 }
 
+bool Decimal128::isCanonical() const
+{
+    if (!isFinite())
+        return !m_low && !m_high && !(isNaN() && m_isNegative);
+    if (isZero())
+        return !m_exponent;
+    UInt128 value = makeUInt128(m_high, m_low);
+    return value < powersOf10In128Bits[precision] && !isMultipleOf10(value) && m_exponent >= minimumQuantumExponent && scientificExponent() < maximumQuantumExponent + precision;
+}
+
 Decimal128 Decimal128::significand() const
 {
     ASSERT(isFinite() && !isZero());
