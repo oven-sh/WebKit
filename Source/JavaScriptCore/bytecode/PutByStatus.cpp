@@ -294,6 +294,9 @@ PutByStatus PutByStatus::computeForPropertyInlineCache(const ConcurrentJSLocker&
                     return PutByStatus(JSC::slowVersion(summary), *propertyCache);
 
                 case ComplexGetStatus::Inlineable: {
+                    if (!(complexGetStatus.attributes() & PropertyAttribute::Accessor))
+                        return PutByStatus(JSC::slowVersion(summary), *propertyCache);
+
                     auto callLinkStatus = makeUnique<CallLinkStatus>();
                     if (CallLinkInfo* callLinkInfo = propertyCache->callLinkInfoAt(locker, i, access))
                         *callLinkStatus = CallLinkStatus::computeFor(locker, profiledBlock, *callLinkInfo, callExitSiteData);

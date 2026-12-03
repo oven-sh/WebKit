@@ -49,8 +49,11 @@ JSWebAssemblyMemory* JSWebAssemblyMemory::create(VM& vm, Structure* structure)
     
 void JSWebAssemblyMemory::adopt(Ref<Wasm::Memory>&& memory)
 {
+    ASSERT(!m_adoptedMemory);
     m_memory.swap(memory);
     ASSERT(m_memory->refCount() == 1);
+    vm().mutatorFence();
+    m_adoptedMemory = m_memory.ptr();
 }
 
 Structure* JSWebAssemblyMemory::createStructure(VM& vm, JSGlobalObject* globalObject, JSValue prototype)
@@ -136,7 +139,7 @@ JSArrayBuffer* JSWebAssemblyMemory::buffer(JSGlobalObject* globalObject)
     if (Options::useWasmMemoryToBufferAPIs()) {
         if (auto* wrapper = m_bufferWrapper.get()) {
             // If SharedArrayBuffer's underlying memory is grown by another thread, we must refresh.
-            if (wrapper->impl()->byteLength() != memory().size())
+            if (wrapper->impl()->byteLength() != memory().size() && wrapper->impl()->isFixedLength())
                 disassociateArrayBuffer(vm);
         }
 
@@ -335,7 +338,8 @@ void JSWebAssemblyMemory::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 
     Base::visitChildren(thisObject, visitor);
     visitor.append(thisObject->m_bufferWrapper);
-    visitor.reportExtraMemoryVisited(thisObject->memory().size());
+    if (auto* memory = thisObject->m_adoptedMemory)
+        visitor.reportExtraMemoryVisited(memory->size());
 }
 
 DEFINE_VISIT_CHILDREN(JSWebAssemblyMemory);

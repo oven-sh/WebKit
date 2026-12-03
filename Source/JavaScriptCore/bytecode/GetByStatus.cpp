@@ -188,7 +188,7 @@ GetByStatus GetByStatus::computeFromLLInt(CodeBlock* profiledBlock, BytecodeInde
     PropertyOffset offset = structure->getConcurrently(identifier->impl(), attributes);
     if (!isValidOffset(offset))
         return GetByStatus(NoInformation, false);
-    if (attributes & PropertyAttribute::CustomAccessorOrValue)
+    if (attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue)
         return GetByStatus(NoInformation, false);
 
     GetByStatus result(Simple, false);
@@ -279,7 +279,7 @@ GetByStatus GetByStatus::computeForPropertyInlineCacheWithoutExitSiteFeedback(co
         variant.m_offset = structure->getConcurrently(uid, attributes);
         if (!isValidOffset(variant.m_offset))
             return GetByStatus(JSC::slowVersion(summary), propertyCache);
-        if (attributes & PropertyAttribute::CustomAccessorOrValue)
+        if (attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue)
             return GetByStatus(JSC::slowVersion(summary), propertyCache);
         
         variant.m_structureSet.add(structure);
@@ -399,6 +399,14 @@ GetByStatus GetByStatus::computeForPropertyInlineCacheWithoutExitSiteFeedback(co
                 case ComplexGetStatus::Inlineable: {
                     std::unique_ptr<CallLinkStatus> callLinkStatus;
                     JSFunction* intrinsicFunction = nullptr;
+
+                    // The slot that the structures describe has to be of the kind that the access case was created for.
+                    if ((access.type() == AccessCase::Miss) == isValidOffset(complexGetStatus.offset()))
+                        return GetByStatus(JSC::slowVersion(summary), propertyCache);
+                    bool expectsAccessor = access.type() != AccessCase::Load && access.type() != AccessCase::Miss;
+                    if (expectsAccessor != !!(complexGetStatus.attributes() & PropertyAttribute::Accessor) || (complexGetStatus.attributes() & PropertyAttribute::CustomAccessorOrValue))
+                        return GetByStatus(JSC::slowVersion(summary), propertyCache);
+
                     switch (access.type()) {
                     case AccessCase::Load:
                     case AccessCase::GetGetter:

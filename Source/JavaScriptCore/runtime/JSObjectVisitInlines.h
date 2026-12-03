@@ -96,14 +96,26 @@ ALWAYS_INLINE Structure* JSObjectWithButterfly::visitButterflyImpl(Visitor& visi
     Structure* structure;
     PropertyOffset maxOffset;
 
-    auto visitElements = [&] (IndexingType indexingMode) ALWAYS_INLINE_LAMBDA {
+    auto visitElements = [&] (IndexingType indexingMode, bool mutatorsAreStopped) ALWAYS_INLINE_LAMBDA {
         switch (indexingMode) {
         // We don't need to visit the elements for CopyOnWrite butterflies since they we marked the JSCellButterfly acting as our butterfly.
         case ALL_WRITABLE_CONTIGUOUS_INDEXING_TYPES:
-            visitor.appendValuesHidden(butterfly->contiguous().data(), butterfly->publicLength());
+            if (mutatorsAreStopped)
+                visitor.appendValuesHidden(butterfly->contiguous().data(), butterfly->publicLength());
+            else {
+                uint32_t length;
+                Dependency dependency = butterfly->indexingHeader()->fencedPublicLength(length);
+                visitor.appendValuesHidden(dependency.consume(butterfly)->contiguous().data(), length);
+            }
             break;
         case ALL_ARRAY_STORAGE_INDEXING_TYPES:
-            visitor.appendValuesHidden(butterfly->arrayStorage()->m_vector, butterfly->arrayStorage()->vectorLength());
+            if (mutatorsAreStopped)
+                visitor.appendValuesHidden(butterfly->arrayStorage()->m_vector, butterfly->arrayStorage()->vectorLength());
+            else {
+                uint32_t length;
+                Dependency dependency = butterfly->indexingHeader()->fencedVectorLength(length);
+                visitor.appendValuesHidden(dependency.consume(butterfly)->arrayStorage()->m_vector, length);
+            }
             if (butterfly->arrayStorage()->m_sparseMap)
                 visitor.append(butterfly->arrayStorage()->m_sparseMap);
             break;
@@ -118,7 +130,7 @@ ALWAYS_INLINE Structure* JSObjectWithButterfly::visitButterflyImpl(Visitor& visi
         maxOffset = structure->maxOffset();
         
         markAuxiliaryAndVisitOutOfLineProperties(visitor, butterfly, structure, maxOffset);
-        visitElements(structure->indexingMode());
+        visitElements(structure->indexingMode(), /* mutatorsAreStopped */ true);
 
         return structure;
     }
@@ -377,7 +389,7 @@ ALWAYS_INLINE Structure* JSObjectWithButterfly::visitButterflyImpl(Visitor& visi
     
     markAuxiliaryAndVisitOutOfLineProperties(visitor, butterfly, structure, maxOffset);
     ASSERT(indexingMode == structure->indexingMode());
-    visitElements(indexingMode);
+    visitElements(indexingMode, /* mutatorsAreStopped */ false);
     
     return structure;
 }

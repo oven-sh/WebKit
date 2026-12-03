@@ -50,6 +50,9 @@ public:
     void freeAlignedMemory(void*) final;
 
     static void initializeStructureAddressSpace();
+#if OS(WINDOWS)
+    static void* reserveSideTable(unsigned shift);
+#endif
 
     static bool releaseReserve();
     static bool tryRestoreReleasedReserve();

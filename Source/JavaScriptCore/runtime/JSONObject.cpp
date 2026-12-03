@@ -39,6 +39,7 @@
 #include "NumberObject.h"
 #include "ObjectConstructorInlines.h"
 #include "PropertyNameArray.h"
+#include "VMEntryScopeInlines.h"
 #include "VMInlines.h"
 #include <wtf/MathExtras.h>
 #include <wtf/UnalignedAccess.h>
@@ -342,12 +343,13 @@ ALWAYS_INLINE JSValue Stringifier::toJSON(JSValue baseValue, const PropertyNameF
 
     if (!toJSONFunction) {
         PropertySlot slot(baseValue, PropertySlot::InternalMethodType::Get);
+        VMEntryObserver entryObserver(vm);
         bool hasProperty = baseValue.getPropertySlot(m_globalObject, vm.propertyNames->toJSON, slot);
         RETURN_IF_EXCEPTION(scope, { });
         toJSONFunction = hasProperty ? slot.getValue(m_globalObject, vm.propertyNames->toJSON) : jsUndefined();
         RETURN_IF_EXCEPTION(scope, { });
 
-        if (baseValue.isObject())
+        if (baseValue.isObject() && !entryObserver.didEnter())
             asObject(baseValue)->structure()->cacheSpecialProperty(m_globalObject, vm, toJSONFunction, CachedSpecialPropertyKey::ToJSON, slot);
     }
 

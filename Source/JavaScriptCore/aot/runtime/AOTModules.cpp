@@ -4569,7 +4569,12 @@ JSObject* Modules::importMeta(ModuleID module)
     LoadedModule& loaded = ensureLoaded(module);
     if (loaded.importMeta)
         return loaded.importMeta;
-    JSObject* meta = createImportMeta(pathString(module));
+    JSString* path = pathString(module);
+    if (data(module).hasTypeInPath()) [[unlikely]] {
+        String pathWithType = m_table.fullPath(module);
+        path = jsString(*m_instance.vm, pathWithType.left(pathWithType.reverseFind('?')));
+    }
+    JSObject* meta = createImportMeta(path);
     RETURN_IF_EXCEPTION(scope, nullptr);
     loaded.importMeta.set(*this, meta);
     return meta;
@@ -12130,7 +12135,7 @@ bool ModuleNamespace::isHiddenExport(unsigned index) const
 
 void ModuleNamespace::ensureOwnStructure(VM& vm)
 {
-    if (hasOwnStructure() || isValidOffset(structure()->maxOffset()))
+    if (hasOwnStructure() || isValidOffset(structure()->maxOffset()) || structure()->isBrandedStructure())
         return;
     setStructure(vm, createStructure(vm, realm(), structure()->storedPrototype(), !structure()->isStructureExtensible()));
     m_hasOwnStructure = true;
@@ -12279,7 +12284,7 @@ void ModuleNamespace::leaveStructureThatCachesKnow(VM& vm)
 {
     if (!m_hasOwnStructure)
         return;
-    if (isValidOffset(structure()->maxOffset()))
+    if (isValidOffset(structure()->maxOffset()) || structure()->isBrandedStructure())
         convertToDictionary(vm);
     else
         setStructure(vm, createStructure(vm, realm(), structure()->storedPrototype(), !structure()->isStructureExtensible()));

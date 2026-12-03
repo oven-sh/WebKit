@@ -256,6 +256,9 @@ public:
     void addLazily(const ObjectPropertyCondition&);
 
     void addLazily(DesiredGlobalProperty&&);
+
+    // The caller keeps the object alive.
+    void addLoadedProperty(JSObject*, Structure*, PropertyOffset, JSValue);
     
     void countWatchpoints(CodeBlock*, DesiredIdentifiers&, CommonData*);
     
@@ -311,6 +314,7 @@ private:
     GenericDesiredWatchpoints<JSArrayBufferView*, ArrayBufferViewWatchpointAdaptor> m_bufferViews;
     GenericDesiredWatchpoints<ObjectPropertyCondition, AdaptiveStructureWatchpointAdaptor> m_adaptiveStructureSets;
     DesiredGlobalProperties m_globalProperties;
+    HashSet<std::tuple<JSObject*, Structure*, PropertyOffset, EncodedJSValue>> m_loadedProperties;
     HashSet<Structure*> m_registeredNotWatchedStructures;
 };
 

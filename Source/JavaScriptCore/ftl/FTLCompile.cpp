@@ -320,7 +320,8 @@ void compile(State& state, Safepoint::Result& safepointResult)
     collectIRDumpDebugInfo(state, graph, codeBlock);
     collectSourceCodeDumpDebugInfo(state, codeBlock);
 
-    if (vm.shouldBuilderPCToCodeOriginMapping()) {
+    // The VM may have begun to ask for the mapping after this procedure was generated without one.
+    if (state.proc->needsPCToOriginMap() && vm.shouldBuilderPCToCodeOriginMapping()) {
         B3::PCToOriginMap originMap = state.proc->releasePCToOriginMap();
         state.jitCode->common.m_pcToCodeOriginMap = makeUnique<PCToCodeOriginMap>(PCToCodeOriginMapBuilder(PCToCodeOriginMapBuilder::JSCodeOriginMap, vm, WTF::move(originMap)), *state.b3CodeLinkBuffer);
     }
