@@ -45,6 +45,9 @@ static JSC_DECLARE_HOST_FUNCTION(arrayBufferProtoFuncSlice);
 static JSC_DECLARE_HOST_FUNCTION(arrayBufferProtoFuncResize);
 static JSC_DECLARE_HOST_FUNCTION(arrayBufferProtoFuncTransfer);
 static JSC_DECLARE_HOST_FUNCTION(arrayBufferProtoFuncTransferToFixedLength);
+static JSC_DECLARE_HOST_FUNCTION(arrayBufferProtoFuncTransferToImmutable);
+static JSC_DECLARE_HOST_FUNCTION(arrayBufferProtoFuncSliceToImmutable);
+static JSC_DECLARE_HOST_FUNCTION(arrayBufferProtoGetterFuncImmutable);
 static JSC_DECLARE_HOST_FUNCTION(arrayBufferProtoGetterFuncByteLength);
 static JSC_DECLARE_HOST_FUNCTION(arrayBufferProtoGetterFuncResizable);
 static JSC_DECLARE_HOST_FUNCTION(arrayBufferProtoGetterFuncMaxByteLength);
@@ -138,6 +141,10 @@ static ALWAYS_INLINE std::pair<SpeciesConstructResult, JSArrayBuffer*> speciesCo
             throwVMTypeError(globalObject, scope, "Created ArrayBuffer is detached"_s);
             return errorResult;
         }
+        if (result->impl()->isImmutable()) [[unlikely]] {
+            throwVMTypeError(globalObject, scope, arrayBufferIsImmutableErrorMessage);
+            return errorResult;
+        }
     } else {
         // 17. If IsSharedArrayBuffer(new) is false, throw a TypeError exception.
         if (!result->isShared()) {
@@ -162,7 +169,7 @@ static ALWAYS_INLINE std::pair<SpeciesConstructResult, JSArrayBuffer*> speciesCo
 }
 
 
-static EncodedJSValue arrayBufferSlice(JSGlobalObject* globalObject, JSValue arrayBufferValue, JSValue startValue, JSValue endValue, ArrayBufferSharingMode mode)
+static EncodedJSValue arrayBufferSlice(JSGlobalObject* globalObject, JSValue arrayBufferValue, JSValue startValue, JSValue endValue, ArrayBufferSharingMode mode, bool toImmutable = false)
 {
     // https://tc39.es/ecma262/#sec-arraybuffer.prototype.slice
     // https://tc39.es/ecma262/#sec-sharedarraybuffer.prototype.slice
@@ -207,6 +214,19 @@ static EncodedJSValue arrayBufferSlice(JSGlobalObject* globalObject, JSValue arr
 
     // 14. Let newLen be max(final - first, 0).
     size_t newLength = (finalIndex >= firstIndex) ? finalIndex - firstIndex : 0;
+
+    // https://tc39.es/proposal-immutable-arraybuffer/#sec-arraybuffer.prototype.slicetoimmutable
+    if (toImmutable) [[unlikely]] {
+        if (thisObject->impl()->isDetached())
+            return throwVMTypeError(globalObject, scope, "Receiver is detached"_s);
+        if (thisObject->impl()->byteLength() < finalIndex)
+            return throwVMRangeError(globalObject, scope, "Receiver has shrunk"_s);
+        auto newBuffer = ArrayBuffer::tryCreate(newLength ? thisObject->impl()->span().subspan(firstIndex, newLength) : std::span<const uint8_t> { });
+        if (!newBuffer)
+            return JSValue::encode(throwOutOfMemoryError(globalObject, scope));
+        newBuffer->makeImmutable();
+        return JSValue::encode(JSArrayBuffer::create(vm, globalObject->arrayBufferStructure(mode), WTF::move(newBuffer)));
+    }
 
     // 15. Let ctor be ? SpeciesConstructor(O, %ArrayBuffer%).
     auto speciesResult = speciesConstructArrayBuffer(globalObject, thisObject, newLength, mode);
@@ -344,6 +364,11 @@ static JSArrayBuffer* arrayBufferCopyAndDetach(JSGlobalObject* globalObject, JSA
 
     if (arrayBuffer->impl()->isDetached()) [[unlikely]] {
         throwVMTypeError(globalObject, scope, "Receiver is detached"_s);
+        return nullptr;
+    }
+
+    if (arrayBuffer->impl()->isImmutable()) [[unlikely]] {
+        throwVMTypeError(globalObject, scope, arrayBufferIsImmutableErrorMessage);
         return nullptr;
     }
 
@@ -485,6 +510,32 @@ JSC_DEFINE_HOST_FUNCTION(arrayBufferProtoGetterFuncDetached, (JSGlobalObject* gl
     return JSValue::encode(jsBoolean(thisObject->impl()->isDetached()));
 }
 
+// https://tc39.es/proposal-immutable-arraybuffer/
+JSC_DEFINE_HOST_FUNCTION(arrayBufferProtoFuncTransferToImmutable, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    JSArrayBuffer* result = arrayBufferProtoFuncTransferImpl(globalObject, callFrame->thisValue(), callFrame->argument(0), CopyAndDetachMode::FixedLength);
+    if (result)
+        result->impl()->makeImmutable();
+    return JSValue::encode(result);
+}
+
+JSC_DEFINE_HOST_FUNCTION(arrayBufferProtoFuncSliceToImmutable, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    return arrayBufferSlice(globalObject, callFrame->thisValue(), callFrame->argument(0), callFrame->argument(1), ArrayBufferSharingMode::Default, true);
+}
+
+JSC_DEFINE_HOST_FUNCTION(arrayBufferProtoGetterFuncImmutable, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    auto* thisObject = dynamicDowncast<JSArrayBuffer>(callFrame->thisValue());
+    if (!thisObject || (ArrayBufferSharingMode::Shared == thisObject->impl()->sharingMode()))
+        return throwVMTypeError(globalObject, scope, "Receiver must be ArrayBuffer"_s);
+
+    return JSValue::encode(jsBoolean(thisObject->impl()->isImmutable()));
+}
+
 JSC_DEFINE_HOST_FUNCTION(sharedArrayBufferProtoFuncSlice, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     return arrayBufferSlice(globalObject, callFrame->thisValue(), callFrame->argument(0), callFrame->argument(1), ArrayBufferSharingMode::Shared);
@@ -574,6 +625,11 @@ void JSArrayBufferPrototype::finishCreation(VM& vm, JSGlobalObject* globalObject
         JSC_NATIVE_GETTER_WITHOUT_TRANSITION(vm.propertyNames->resizable, arrayBufferProtoGetterFuncResizable, PropertyAttribute::DontEnum | PropertyAttribute::ReadOnly);
         JSC_NATIVE_GETTER_WITHOUT_TRANSITION(vm.propertyNames->maxByteLength, arrayBufferProtoGetterFuncMaxByteLength, PropertyAttribute::DontEnum | PropertyAttribute::ReadOnly);
         JSC_NATIVE_GETTER_WITHOUT_TRANSITION(vm.propertyNames->detached, arrayBufferProtoGetterFuncDetached, PropertyAttribute::DontEnum | PropertyAttribute::ReadOnly);
+        if (Options::useImmutableArrayBuffer()) [[unlikely]] {
+            JSC_NATIVE_GETTER_WITHOUT_TRANSITION(Identifier::fromString(vm, "immutable"_s), arrayBufferProtoGetterFuncImmutable, PropertyAttribute::DontEnum | PropertyAttribute::ReadOnly);
+            JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(Identifier::fromString(vm, "transferToImmutable"_s), arrayBufferProtoFuncTransferToImmutable, static_cast<unsigned>(PropertyAttribute::DontEnum), 0, ImplementationVisibility::Public);
+            JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(Identifier::fromString(vm, "sliceToImmutable"_s), arrayBufferProtoFuncSliceToImmutable, static_cast<unsigned>(PropertyAttribute::DontEnum), 2, ImplementationVisibility::Public);
+        }
     } else {
         JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(vm.propertyNames->slice, sharedArrayBufferProtoFuncSlice, static_cast<unsigned>(PropertyAttribute::DontEnum), 2, ImplementationVisibility::Public);
         JSC_NATIVE_GETTER_WITHOUT_TRANSITION(vm.propertyNames->byteLength, sharedArrayBufferProtoGetterFuncByteLength, PropertyAttribute::DontEnum | PropertyAttribute::ReadOnly);

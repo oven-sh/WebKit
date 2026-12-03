@@ -1466,6 +1466,8 @@ static InlineCacheAction tryCacheArrayPutByVal(JSGlobalObject* globalObject, Cod
                 return RetryCacheLater;
             }
         } else if (isTypedView(base->type())) {
+            if (Options::useImmutableArrayBuffer()) [[unlikely]]
+                return GiveUpOnCache;
             auto* typedArray = uncheckedDowncast<JSArrayBufferView>(base);
             switch (typedArray->type()) {
             case Int8ArrayType:

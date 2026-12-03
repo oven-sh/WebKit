@@ -166,6 +166,7 @@ template<typename Getter> size_t integerIndexedObjectByteLength(JSArrayBufferVie
 template<typename Getter> bool isIntegerIndexedObjectOutOfBounds(JSArrayBufferView*, Getter&);
 
 extern JS_EXPORT_PRIVATE const ASCIILiteral typedArrayBufferHasBeenDetachedErrorMessage;
+inline constexpr ASCIILiteral arrayBufferIsImmutableErrorMessage { "ArrayBuffer is immutable"_s };
 
 enum class CopyType {
     LeftToRight,
@@ -260,6 +261,7 @@ public:
     bool hasArrayBuffer() const { return JSC::hasArrayBuffer(mode()); }
     
     inline bool isShared();
+    bool isImmutable() const { return Options::useImmutableArrayBuffer() && hasImmutableBuffer(); }
     JS_EXPORT_PRIVATE ArrayBuffer* unsharedBuffer();
     inline ArrayBuffer* possiblySharedBuffer();
     JSArrayBuffer* unsharedJSBuffer(JSGlobalObject* globalObject);
@@ -361,6 +363,7 @@ private:
     enum Requester { Mutator, ConcurrentThread };
     template<Requester> ArrayBuffer* possiblySharedBufferImpl();
 
+    JS_EXPORT_PRIVATE bool hasImmutableBuffer() const;
     JS_EXPORT_PRIVATE ArrayBuffer* slowDownAndWasteMemory();
     static void finalize(JSCell*);
     void detachFromArrayBuffer();

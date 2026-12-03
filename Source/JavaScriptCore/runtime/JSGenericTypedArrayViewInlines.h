@@ -292,6 +292,11 @@ bool JSGenericTypedArrayView<Adaptor>::setFromTypedArray(JSGlobalObject* globalO
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
+    if (isImmutable()) [[unlikely]] {
+        throwTypeError(globalObject, scope, arrayBufferIsImmutableErrorMessage);
+        return false;
+    }
+
     auto memmoveFastPath = [&] (JSArrayBufferView* other) {
         // The super fast case: we can just memmove since we're the same underlying storage type.
         length = std::min(length, other->length());
@@ -432,6 +437,11 @@ bool JSGenericTypedArrayView<Adaptor>::setFromArrayLike(JSGlobalObject* globalOb
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
+    if (isImmutable()) [[unlikely]] {
+        throwTypeError(globalObject, scope, arrayBufferIsImmutableErrorMessage);
+        return false;
+    }
+
     bool success = validateRange(globalObject, offset, length);
     EXCEPTION_ASSERT(!scope.exception() == success);
     if (!success)
@@ -481,6 +491,11 @@ bool JSGenericTypedArrayView<Adaptor>::setFromArrayLike(JSGlobalObject* globalOb
 
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
+
+    if (isImmutable()) [[unlikely]] {
+        throwTypeError(globalObject, scope, arrayBufferIsImmutableErrorMessage);
+        return false;
+    }
 
     if (isDetached()) {
         throwTypeError(globalObject, scope, typedArrayBufferHasBeenDetachedErrorMessage);
@@ -560,7 +575,7 @@ bool JSGenericTypedArrayView<Adaptor>::getOwnPropertySlot(
             value = Adaptor::toJSValue(globalObject, nativeValue);
             RETURN_IF_EXCEPTION(scope, false);
         }
-        slot.setValue(thisObject, static_cast<unsigned>(PropertyAttribute::None), value);
+        slot.setValue(thisObject, thisObject->isImmutable() ? PropertyAttribute::ReadOnly | PropertyAttribute::DontDelete : static_cast<unsigned>(PropertyAttribute::None), value);
         return true;
     }
 
@@ -635,6 +650,13 @@ bool JSGenericTypedArrayView<Adaptor>::defineOwnProperty(
         if (!thisObject->inBounds(index.value()))
             return throwTypeErrorIfNeeded("Attempting to store out-of-bounds property on a typed array at index: "_s);
 
+        if (thisObject->isImmutable()) [[unlikely]] {
+            PropertyDescriptor current;
+            thisObject->getOwnPropertyDescriptor(globalObject, propertyName, current);
+            RETURN_IF_EXCEPTION(scope, false);
+            RELEASE_AND_RETURN(scope, validateAndApplyPropertyDescriptor(globalObject, nullptr, propertyName, false, descriptor, true, current, shouldThrow));
+        }
+
         if (descriptor.isAccessorDescriptor())
             return throwTypeErrorIfNeeded("Attempting to store accessor property on a typed array at index: "_s);
 
@@ -700,15 +722,19 @@ bool JSGenericTypedArrayView<Adaptor>::getOwnPropertySlotByIndex(
         value = Adaptor::toJSValue(globalObject, nativeValue);
         RETURN_IF_EXCEPTION(scope, false);
     }
-    slot.setValue(thisObject, static_cast<unsigned>(PropertyAttribute::None), value);
+    slot.setValue(thisObject, thisObject->isImmutable() ? PropertyAttribute::ReadOnly | PropertyAttribute::DontDelete : static_cast<unsigned>(PropertyAttribute::None), value);
     return true;
 }
 
 template<typename Adaptor>
 bool JSGenericTypedArrayView<Adaptor>::putByIndex(
-    JSCell* cell, JSGlobalObject* globalObject, unsigned propertyName, JSValue value, bool)
+    JSCell* cell, JSGlobalObject* globalObject, unsigned propertyName, JSValue value, bool shouldThrow)
 {
     JSGenericTypedArrayView* thisObject = uncheckedDowncast<JSGenericTypedArrayView>(cell);
+    if (thisObject->isImmutable() && thisObject->inBounds(propertyName)) [[unlikely]] {
+        auto scope = DECLARE_THROW_SCOPE(getVM(globalObject));
+        return typeError(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError);
+    }
     thisObject->setIndex(globalObject, propertyName, value);
     return true;
 }
@@ -851,7 +877,7 @@ template<typename Adaptor> inline bool JSGenericTypedArrayView<Adaptor>::canGetI
 
 template<typename Adaptor> inline bool JSGenericTypedArrayView<Adaptor>::canSetIndexQuickly(size_t i, JSValue value) const
 {
-    return inBounds(i) && value.isNumber() && Adaptor::canConvertToJSQuickly;
+    return inBounds(i) && value.isNumber() && Adaptor::canConvertToJSQuickly && !isImmutable();
 }
 
 template<typename Adaptor> inline typename Adaptor::Type JSGenericTypedArrayView<Adaptor>::getIndexQuicklyAsNativeValue(size_t i) const
@@ -888,7 +914,7 @@ template<typename Adaptor> inline bool JSGenericTypedArrayView<Adaptor>::setInde
     if (isDetached())
         return true;
 
-    if (!inBounds(i))
+    if (!inBounds(i) || isImmutable())
         return false;
 
     setIndexQuicklyToNativeValue(static_cast<size_t>(i), value); // inBounds() has shown it is a length, so it fits.
