@@ -301,6 +301,7 @@ private:
     void resolveOnPrimitives(uint16_t);
     bool primitiveStoresRunNoCode(uint16_t primitives);
     void resolveOnClasses(const LinkType& instances);
+    bool giveConstructorsOfClassAndOfClassesBelow(const LinkType& instances);
     void resolveUnderNameOnClass(const LinkType& instances);
     template<typename Functor> void forEachListOfElements(const LinkType& instances, const Functor&);
     void resolveContents(const LinkType& subject);
@@ -4847,6 +4848,8 @@ void AccessInLinkAccesses::resolveUnderNameOnClass(const LinkType& instances)
     if (tableSpeaksOfObject && name) {
         for (BuiltinClassID other : m_table.classesWithInstanceMember(name))
             tableSpeaksOfObject &= other == builtinClass || !m_table.isSameOrSubclassOf(other, builtinClass);
+        if (!tableSpeaksOfObject && isRead() && name == BuiltinNames::constructor && giveConstructorsOfClassAndOfClassesBelow(instances))
+            return;
     }
     if (isRead() && tableSpeaksOfObject) {
         if (name && !m_flow.isInLibraryCode())
@@ -4901,6 +4904,32 @@ void AccessInLinkAccesses::resolveUnderNameOnClass(const LinkType& instances)
         return;
     }
     storeInto(m_flow.contentsOf(instances, SlotOfContents::underUnknownNames()));
+}
+
+bool AccessInLinkAccesses::giveConstructorsOfClassAndOfClassesBelow(const LinkType& instances)
+{
+    Vector<BuiltinClassID, 8> classes;
+    for (unsigned index = 0; index < m_table.classCount(); ++index) {
+        BuiltinClassID below(index);
+        if (!below || !m_table.isSameOrSubclassOf(below, instances.builtinClass))
+            continue;
+        BuiltinID member;
+        if (!m_table.mayHavePristineInstances(below) || m_table.mayDefineOnNewInstances(below, BuiltinNames::constructor) || lookUpFrom(prototypeOfInstancesOf(below), member) != LookupInLinkAccesses::Found)
+            return false;
+        if (m_table.at(member).kind == BuiltinKind::Accessor || m_table.at(member).flags.contains(BuiltinFlag::IsOwnPropertyOfInstances))
+            return false;
+        classes.append(below);
+    }
+    giveFrom(m_flow.contentsOf(instances, SlotOfContents::underUnknownNames()));
+    bool isEveryAnswerKnown = true;
+    for (BuiltinClassID builtinClass : classes) {
+        if (!m_flow.isInLibraryCode())
+            m_flow.note(LinkFlow::Note::NameReadOffInstance, m_access.key.bits(), builtinClass.index());
+        isEveryAnswerKnown &= giveWhatIsFoundFrom(prototypeOfInstancesOf(builtinClass), EngineMayDefineInheritedNames::Yes);
+    }
+    if (!isEveryAnswerKnown)
+        m_flow.escapeAllOf(instances);
+    return true;
 }
 
 void AccessInLinkAccesses::handOn(const LinkType& type)
