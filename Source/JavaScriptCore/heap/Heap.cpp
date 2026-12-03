@@ -644,6 +644,9 @@ void Heap::reportExtraMemoryAllocatedSlowCase(GCDeferralContext* deferralContext
 
     m_hasAllocatedSinceLastCollection = true;
     m_extraMemoryBytesSinceLastCollectionCheck += size;
+#if USE(BUN_JSC_ADDITIONS)
+    m_extraMemoryAllocatedThisCycle += size;
+#endif
     bool shouldCheckForCollection = m_extraMemoryBytesSinceLastCollectionCheck >= MarkedBlock::blockSize;
     if (shouldCheckForCollection) {
         m_extraMemoryBytesSinceLastCollectionCheck = 0;
@@ -764,7 +767,13 @@ void Heap::addReference(JSCell* cell, ArrayBuffer* buffer, size_t bytesAlreadyRe
     if (m_arrayBuffers.addReference(cell, buffer)) {
         size_t size = buffer->gcSizeEstimateInBytes();
         ASSERT(bytesAlreadyReported <= size);
-        reportExtraMemoryAllocatedSlowCase(nullptr, nullptr, size - std::min(size, bytesAlreadyReported));
+        size_t bytesToReport = size - std::min(size, bytesAlreadyReported);
+        reportExtraMemoryAllocatedSlowCase(nullptr, nullptr, bytesToReport);
+#if USE(BUN_JSC_ADDITIONS)
+        // A view reports when it is made, which is in this cycle if no collection has marked it.
+        bool didReportInThisCycle = isTypedView(cell->type()) && !isMarked(cell);
+        m_extraMemoryAllocatedThisCycle -= std::min(didReportInThisCycle ? size : bytesToReport, m_extraMemoryAllocatedThisCycle);
+#endif
     }
 }
 
@@ -2696,6 +2705,7 @@ void Heap::updateAllocationLimits()
     dataLogLnIf(verbose, "sizeAfterLastCollect = ", m_sizeAfterLastCollect);
 #if USE(BUN_JSC_ADDITIONS)
     m_bytesAllocatedInPastCycles += totalBytesAllocatedThisCycle();
+    m_extraMemoryAllocatedThisCycle = 0;
 #endif
     m_nonOversizedBytesAllocatedThisCycle = 0;
     m_oversizedBytesAllocatedThisCycle = 0;

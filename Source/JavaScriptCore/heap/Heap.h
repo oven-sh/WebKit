@@ -556,6 +556,10 @@ public:
     JS_EXPORT_PRIVATE bool unprotect(JSValue); // True when the protect count drops to 0.
     
     JS_EXPORT_PRIVATE size_t extraMemorySize(); // Non-GC memory referenced by GC objects.
+#if USE(BUN_JSC_ADDITIONS)
+    // What extraMemorySize() only hears of at the next collection.
+    size_t extraMemoryAllocatedThisCycle() const { return m_extraMemoryAllocatedThisCycle; }
+#endif
     JS_EXPORT_PRIVATE size_t size();
     JS_EXPORT_PRIVATE size_t capacity();
     JS_EXPORT_PRIVATE size_t objectCount();
@@ -1028,6 +1032,9 @@ private:
     GCIncomingRefCountedSet<ArrayBuffer> m_arrayBuffers;
     size_t m_extraMemorySize { 0 };
     size_t m_deprecatedExtraMemorySize { 0 };
+#if USE(BUN_JSC_ADDITIONS)
+    size_t m_extraMemoryAllocatedThisCycle { 0 };
+#endif
     size_t m_extraMemoryBytesSinceLastCollectionCheck { 0 };
 
     ProtectCountSet m_protectedValues;
