@@ -208,6 +208,38 @@ void BunV8HeapSnapshotBuilder::appendSyntheticRootEdges()
     }
 }
 
+void BunV8HeapSnapshotBuilder::appendNumericValues()
+{
+    HashMap<EncodedJSValue, unsigned> numberNodes;
+    auto appendNode = [&](String&& name, V8NodeType type) {
+        m_nodes.append(Node { .name = WTF::move(name), .id = m_profiler.takeNextObjectIdentifier() + kSyntheticIdCount, .typeIndex = static_cast<unsigned>(type) });
+        return static_cast<unsigned>(m_nodes.size() - 1);
+    };
+    auto nodeFor = [&](JSValue number) {
+        return numberNodes.ensure(JSValue::encode(number), [&] {
+            unsigned node = appendNode(number.isInt32() ? "smi number"_s : "heap number"_s, V8NodeType::Number);
+            appendEdge({ .fromNodeId = node, .toNodeId = appendNode(String::number(number.asNumber()), V8NodeType::String), .typeIndex = static_cast<unsigned>(V8EdgeType::Internal), .name = "value"_s });
+            return node;
+        }).iterator->value;
+    };
+
+    for (unsigned node = 0, count = m_nodes.size(); node < count && !hasOverflowed(); ++node) {
+        JSObject* object = m_nodes[node].cell ? m_nodes[node].cell->getObject() : nullptr;
+        if (!object)
+            continue;
+        for (const auto& entry : object->structure()->getPropertiesConcurrently()) {
+            if (JSValue value = object->getDirect(entry.offset()); value && value.isNumber())
+                appendEdge({ .fromNodeId = node, .toNodeId = nodeFor(value), .typeIndex = static_cast<unsigned>(V8EdgeType::Property), .name = String(entry.key()) });
+        }
+        if (!hasIndexedProperties(object->indexingType()))
+            continue;
+        for (unsigned index = 0, length = object->getVectorLength(); index < length && !hasOverflowed(); ++index) {
+            if (JSValue value = object->tryGetIndexQuickly(index); value && value.isNumber())
+                appendEdge({ .fromNodeId = node, .toNodeId = nodeFor(value), .typeIndex = static_cast<unsigned>(V8EdgeType::Element), .index = index });
+        }
+    }
+}
+
 void BunV8HeapSnapshotBuilder::analyzeEdge(JSCell* from, JSCell* to, RootMarkReason reason)
 {
     ASSERT(to);
@@ -603,6 +635,8 @@ String BunV8HeapSnapshotBuilder::generateV8HeapSnapshot()
     }
 
     appendSyntheticRootEdges();
+    if (m_exposesNumericValues)
+        appendNumericValues();
 
     // Sort edges by fromNodeId to ensure they're grouped correctly
     std::sort(m_edges.begin(), m_edges.end(),
@@ -911,6 +945,8 @@ Vector<uint8_t> BunV8HeapSnapshotBuilder::generateV8HeapSnapshotBytes()
     }
 
     appendSyntheticRootEdges();
+    if (m_exposesNumericValues)
+        appendNumericValues();
 
     // Sort edges by fromNodeId to ensure they're grouped correctly
     std::sort(m_edges.begin(), m_edges.end(),
