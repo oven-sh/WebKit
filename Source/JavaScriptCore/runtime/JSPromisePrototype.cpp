@@ -97,7 +97,7 @@ bool promiseSpeciesWatchpointIsValid(VM& vm, JSPromise* thisObject)
 {
     auto* structure = thisObject->structure();
     JSGlobalObject* globalObject = structure->realm();
-    if (globalObject->promiseSpeciesWatchpointSet().state() != IsWatched) [[unlikely]]
+    if (globalObject->promiseSpeciesWatchpointSet().state() != IsWatched || globalObject->vm().hasPromiseHooks()) [[unlikely]]
         return false;
 
     if (structure == globalObject->promiseStructure())

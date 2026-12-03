@@ -2277,6 +2277,8 @@ end)
 
 # AOT::generateNewPromise().
 aotOp(op_new_promise, OpNewPromise, macro (size, get, dispatch, metadata, return)
+    getu(size, OpNewPromise, m_onlyForHooks, t0)
+    btinz t0, .slow
     loadRealmInstance(t5, .slow)
     loadp InstancePromiseAllocator[t5], t0
     btpz t0, .slow

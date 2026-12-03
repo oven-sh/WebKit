@@ -5643,9 +5643,10 @@ void FunctionNode::emitBytecode(BytecodeGenerator& generator, RegisterID*)
                 ASSERT(!usingDeclarationCount());
                 ASSERT(!hasAwaitUsingDeclaration());
                 RefPtr<RegisterID> newResolvedPromise = generator.moveLinkTimeConstant(nullptr, LinkTimeConstant::newResolvedPromise);
-                CallArguments resolveArgs(generator, nullptr, 1);
+                CallArguments resolveArgs(generator, nullptr, 2);
                 generator.emitLoad(resolveArgs.thisRegister(), jsUndefined());
                 generator.emitLoad(resolveArgs.argumentRegister(0), jsUndefined());
+                generator.move(resolveArgs.argumentRegister(1), generator.promiseRegister());
                 RefPtr<RegisterID> result = generator.newTemporary();
                 generator.emitCall(result.get(), newResolvedPromise.get(), NoExpectedFunction, resolveArgs, divot, divot, divot, DebuggableCall::No);
                 generator.emitWillLeaveCallFrameDebugHook();
@@ -5691,9 +5692,10 @@ void FunctionNode::emitBytecode(BytecodeGenerator& generator, RegisterID*)
 
                 {
                     RefPtr<RegisterID> newRejectedPromise = generator.moveLinkTimeConstant(nullptr, LinkTimeConstant::newRejectedPromise);
-                    CallArguments rejectArgs(generator, nullptr, 1);
+                    CallArguments rejectArgs(generator, nullptr, 2);
                     generator.emitLoad(rejectArgs.thisRegister(), jsUndefined());
                     generator.move(rejectArgs.argumentRegister(0), finallyContext.completionValueRegister());
+                    generator.move(rejectArgs.argumentRegister(1), generator.promiseRegister());
                     RefPtr<RegisterID> result = generator.newTemporary();
                     generator.emitCall(result.get(), newRejectedPromise.get(), NoExpectedFunction, rejectArgs, divot, divot, divot, DebuggableCall::No);
                     generator.emitWillLeaveCallFrameDebugHook();
@@ -5703,9 +5705,10 @@ void FunctionNode::emitBytecode(BytecodeGenerator& generator, RegisterID*)
                 generator.emitLabel(resolveCase.get());
                 {
                     RefPtr<RegisterID> newResolvedPromise = generator.moveLinkTimeConstant(nullptr, LinkTimeConstant::newResolvedPromise);
-                    CallArguments resolveArgs(generator, nullptr, 1);
+                    CallArguments resolveArgs(generator, nullptr, 2);
                     generator.emitLoad(resolveArgs.thisRegister(), jsUndefined());
                     generator.move(resolveArgs.argumentRegister(0), finallyContext.completionValueRegister());
+                    generator.move(resolveArgs.argumentRegister(1), generator.promiseRegister());
                     RefPtr<RegisterID> result = generator.newTemporary();
                     generator.emitCall(result.get(), newResolvedPromise.get(), NoExpectedFunction, resolveArgs, divot, divot, divot, DebuggableCall::No);
                     generator.emitWillLeaveCallFrameDebugHook();

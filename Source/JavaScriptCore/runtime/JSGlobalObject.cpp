@@ -813,6 +813,7 @@ JSC_DEFINE_HOST_FUNCTION(resolvePromise, (JSGlobalObject* globalObject, CallFram
 {
     auto* promise = uncheckedDowncast<JSPromise>(callFrame->uncheckedArgument(0));
     JSValue argument = callFrame->uncheckedArgument(1);
+    promise->willBeSettledByScript(globalObject->vm());
     promise->resolvePromise(globalObject, globalObject->vm(), argument);
     return encodedJSUndefined();
 }
@@ -821,6 +822,7 @@ JSC_DEFINE_HOST_FUNCTION(rejectPromise, (JSGlobalObject* globalObject, CallFrame
 {
     auto* promise = uncheckedDowncast<JSPromise>(callFrame->uncheckedArgument(0));
     JSValue argument = callFrame->uncheckedArgument(1);
+    promise->willBeSettledByScript(globalObject->vm());
     promise->rejectPromise(globalObject->vm(), argument);
     return encodedJSUndefined();
 }
@@ -829,6 +831,7 @@ JSC_DEFINE_HOST_FUNCTION(fulfillPromise, (JSGlobalObject* globalObject, CallFram
 {
     auto* promise = uncheckedDowncast<JSPromise>(callFrame->uncheckedArgument(0));
     JSValue argument = callFrame->uncheckedArgument(1);
+    promise->willBeSettledByScript(globalObject->vm());
     promise->fulfillPromise(globalObject->vm(), argument);
     return encodedJSUndefined();
 }
@@ -850,6 +853,7 @@ JSC_DEFINE_HOST_FUNCTION(resolvePromiseWithFirstResolvingFunctionCallCheck, (JSG
 {
     auto* promise = uncheckedDowncast<JSPromise>(callFrame->uncheckedArgument(0));
     JSValue argument = callFrame->uncheckedArgument(1);
+    promise->willBeSettledByScript(globalObject->vm());
     promise->resolve(globalObject, globalObject->vm(), argument);
     return encodedJSUndefined();
 }
@@ -858,6 +862,7 @@ JSC_DEFINE_HOST_FUNCTION(rejectPromiseWithFirstResolvingFunctionCallCheck, (JSGl
 {
     auto* promise = uncheckedDowncast<JSPromise>(callFrame->uncheckedArgument(0));
     JSValue argument = callFrame->uncheckedArgument(1);
+    promise->willBeSettledByScript(globalObject->vm());
     promise->reject(globalObject->vm(), argument);
     return encodedJSUndefined();
 }
@@ -866,6 +871,7 @@ JSC_DEFINE_HOST_FUNCTION(fulfillPromiseWithFirstResolvingFunctionCallCheck, (JSG
 {
     auto* promise = uncheckedDowncast<JSPromise>(callFrame->uncheckedArgument(0));
     JSValue argument = callFrame->uncheckedArgument(1);
+    promise->willBeSettledByScript(globalObject->vm());
     promise->fulfill(globalObject->vm(), argument);
     return encodedJSUndefined();
 }
@@ -874,7 +880,11 @@ JSC_DEFINE_HOST_FUNCTION(newResolvedPromise, (JSGlobalObject* globalObject, Call
 {
     VM& vm = globalObject->vm();
     JSValue argument = callFrame->uncheckedArgument(0);
-    auto* promise = JSPromise::create(vm, globalObject->promiseStructure());
+    auto* promise = dynamicDowncast<JSPromise>(callFrame->argument(1));
+    if (promise) [[unlikely]]
+        promise->willBeSettledByScript(vm);
+    else
+        promise = JSPromise::createToBeSettledByScript(vm, globalObject->promiseStructure());
     promise->resolve(globalObject, vm, argument);
     return JSValue::encode(promise);
 }
@@ -882,7 +892,12 @@ JSC_DEFINE_HOST_FUNCTION(newResolvedPromise, (JSGlobalObject* globalObject, Call
 JSC_DEFINE_HOST_FUNCTION(newRejectedPromise, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     JSValue argument = callFrame->uncheckedArgument(0);
-    return JSValue::encode(JSPromise::rejectedPromise(globalObject, argument));
+    if (auto* promise = dynamicDowncast<JSPromise>(callFrame->argument(1))) [[unlikely]] {
+        promise->willBeSettledByScript(globalObject->vm());
+        promise->reject(globalObject->vm(), argument);
+        return JSValue::encode(promise);
+    }
+    return JSValue::encode(JSPromise::promiseReject(globalObject, globalObject->promiseConstructor(), argument));
 }
 
 JSC_DEFINE_HOST_FUNCTION(resolveWithInternalMicrotaskForAsyncAwait, (JSGlobalObject* globalObject, CallFrame* callFrame))

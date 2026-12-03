@@ -2393,6 +2393,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionWeakBlockCount);
 #if USE(BUN_JSC_ADDITIONS)
 static JSC_DECLARE_HOST_FUNCTION(functionAsyncContext);
 static JSC_DECLARE_HOST_FUNCTION(functionSetAsyncContext);
+static JSC_DECLARE_HOST_FUNCTION(functionSetPromiseHooks);
 #endif
 #if ENABLE(FFI)
 static JSC_DECLARE_HOST_FUNCTION(functionFFIFunction);
@@ -4559,6 +4560,15 @@ JSC_DEFINE_HOST_FUNCTION(functionGlobalObjectForObject, (JSGlobalObject*, CallFr
 }
 
 #if USE(BUN_JSC_ADDITIONS)
+// Usage: $vm.setPromiseHooks(init, before, after, settled)
+JSC_DEFINE_HOST_FUNCTION(functionSetPromiseHooks, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    auto hook = [&](unsigned index) { return callFrame->argument(index).isCallable() ? asObject(callFrame->argument(index)) : nullptr; };
+    globalObject->vm().setPromiseHooks(hook(0), hook(1), hook(2), hook(3));
+    return JSValue::encode(jsUndefined());
+}
+
 // The embedder's AsyncLocalStorage frame slot (JSGlobalObject::m_asyncContextData
 // field 0), which promise reactions and async continuations capture and restore.
 JSC_DEFINE_HOST_FUNCTION(functionAsyncContext, (JSGlobalObject* globalObject, CallFrame*))
@@ -6590,6 +6600,7 @@ void JSDollarVM::finishCreation(VM& vm)
 #if USE(BUN_JSC_ADDITIONS)
     addFunction(vm, alwaysAllow, "asyncContext"_s, functionAsyncContext, 0);
     addFunction(vm, alwaysAllow, "setAsyncContext"_s, functionSetAsyncContext, 1);
+    addFunction(vm, alwaysAllow, "setPromiseHooks"_s, functionSetPromiseHooks, 4);
 #endif
 #if ENABLE(FFI)
     addFunction(vm, allowIfNotFuzz, "ffiFunction"_s, functionFFIFunction, 4);

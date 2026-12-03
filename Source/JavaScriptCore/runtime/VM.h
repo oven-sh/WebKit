@@ -586,6 +586,8 @@ public:
 #if USE(BUN_JSC_ADDITIONS)
     bool m_asyncContextTrackingEnabled { false };
 #endif
+    bool m_hasPromiseHooks { false };
+    uint8_t m_noPromiseHooksWatchpointSetIndex { 0 };
     ClientData* clientData { nullptr };
 #if ENABLE(WEBASSEMBLY)
     Wasm::Context wasmContext;
@@ -724,7 +726,17 @@ public:
     // been captured anywhere in this VM, so the capture/restore paths are skipped.
     bool isAsyncContextTrackingEnabled() const { return m_asyncContextTrackingEnabled; }
     void setAsyncContextTrackingEnabled() { m_asyncContextTrackingEnabled = true; }
+
+    // v8::Context::SetPromiseHooks(), for every realm of the VM. A null function is no hook.
+    // Refused where code was compiled ahead of time: that code rests on having seen all that reaches its promises.
+    enum class PromiseHook : uint8_t { Init, Before, After, Settled };
+    JS_EXPORT_PRIVATE bool setPromiseHooks(JSObject* init, JSObject* before, JSObject* after, JSObject* settled);
+    JSObject* promiseHook(PromiseHook hook) const { return m_promiseHooks[static_cast<unsigned>(hook)].get(); }
+    std::array<WriteBarrier<JSObject>, 4> m_promiseHooks;
 #endif
+    bool hasPromiseHooks() const { return m_hasPromiseHooks; }
+    bool* addressOfHasPromiseHooks() LIFETIME_BOUND { return &m_hasPromiseHooks; }
+    InlineWatchpointSet& noPromiseHooksWatchpointSet() LIFETIME_BOUND { return m_noPromiseHooksWatchpointSets[m_noPromiseHooksWatchpointSetIndex]; }
     bool* addressOfMightBeExecutingTaintedCode() LIFETIME_BOUND { return &m_mightBeExecutingTaintedCode; }
     void setMightBeExecutingTaintedCode(bool value = true) { m_mightBeExecutingTaintedCode = value; }
 
@@ -1634,6 +1646,9 @@ private:
     Vector<Function<void()>> m_didPopListeners;
 
     uint64_t m_outermostEntryCount { 0 };
+
+    // The next one takes over when the hooks are set (odd index) or removed (even). At the last, optimized code keeps calling the runtime.
+    std::array<InlineWatchpointSet, 8> m_noPromiseHooksWatchpointSets { IsWatched, IsWatched, IsWatched, IsWatched, IsWatched, IsWatched, IsWatched, IsWatched };
 
 #if ENABLE(DFG_DOES_GC_VALIDATION)
     DoesGCCheck m_doesGC;

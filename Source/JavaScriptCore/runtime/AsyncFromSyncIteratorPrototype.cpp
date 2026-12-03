@@ -166,7 +166,9 @@ JSValue asyncFromSyncIteratorNext(JSGlobalObject* globalObject, JSAsyncFromSyncI
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    JSPromise* promise = JSPromise::create(vm, globalObject->promiseStructure());
+    JSPromise* promise = JSPromise::createToBeSettledByScript(vm, globalObject->promiseStructure());
+    if (vm.hasPendingTerminationException()) [[unlikely]]
+        return { };
 
     JSValue value = jsUndefined();
     bool done = driveSyncIterator(globalObject, vm, iterator, argument, value);
@@ -192,7 +194,9 @@ JSC_DEFINE_HOST_FUNCTION(asyncFromSyncIteratorPrototypeFuncReturn, (JSGlobalObje
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    JSPromise* promise = JSPromise::create(vm, globalObject->promiseStructure());
+    JSPromise* promise = JSPromise::createToBeSettledByScript(vm, globalObject->promiseStructure());
+    if (vm.hasPendingTerminationException()) [[unlikely]]
+        return { };
 
     auto* iterator = downcast<JSAsyncFromSyncIterator>(callFrame->thisValue());
     JSObject* syncIterator = iterator->syncIterator();
@@ -225,7 +229,9 @@ JSC_DEFINE_HOST_FUNCTION(asyncFromSyncIteratorPrototypeFuncThrow, (JSGlobalObjec
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    JSPromise* promise = JSPromise::create(vm, globalObject->promiseStructure());
+    JSPromise* promise = JSPromise::createToBeSettledByScript(vm, globalObject->promiseStructure());
+    if (vm.hasPendingTerminationException()) [[unlikely]]
+        return { };
 
     auto* iterator = downcast<JSAsyncFromSyncIterator>(callFrame->thisValue());
     JSObject* syncIterator = iterator->syncIterator();

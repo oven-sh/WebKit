@@ -103,6 +103,7 @@
 #include "LLIntExceptions.h"
 #include "LLIntThunks.h"
 #include "MarkedBlockInlines.h"
+#include "MarkedSpaceInlines.h"
 #include "MegamorphicCache.h"
 #include "MicrotaskCall.h"
 #include "MicrotaskQueueInlines.h"
@@ -1449,8 +1450,11 @@ void VM::pruneUnusedSourceProviderCaches()
 
 NEVER_INLINE bool VM::hasExceptionsAfterHandlingTraps()
 {
-    if (traps().needHandling(VMTraps::NonDebuggerAsyncEvents)) [[unlikely]]
+    if (traps().needHandling(VMTraps::NonDebuggerAsyncEvents)) [[unlikely]] {
+        // This call is the check of whatever ran in front of it, and handleTraps() opens a scope.
+        (void)exception();
         traps().handleTraps(VMTraps::NonDebuggerAsyncEvents);
+    }
     return exception();
 }
 
@@ -2454,6 +2458,26 @@ void VM::clearMicrotaskCallCaches()
     m_syncResumeCallCache->clear();
 }
 
+#if USE(BUN_JSC_ADDITIONS)
+bool VM::setPromiseHooks(JSObject* init, JSObject* before, JSObject* after, JSObject* settled)
+{
+    if (hasCompiledCode())
+        return false;
+
+    m_promiseHooks[static_cast<unsigned>(PromiseHook::Init)].setWithoutWriteBarrier(init);
+    m_promiseHooks[static_cast<unsigned>(PromiseHook::Before)].setWithoutWriteBarrier(before);
+    m_promiseHooks[static_cast<unsigned>(PromiseHook::After)].setWithoutWriteBarrier(after);
+    m_promiseHooks[static_cast<unsigned>(PromiseHook::Settled)].setWithoutWriteBarrier(settled);
+    m_hasPromiseHooks = init || before || after || settled;
+    if (m_hasPromiseHooks != (m_noPromiseHooksWatchpointSetIndex & 1) && m_noPromiseHooksWatchpointSetIndex + 1u < m_noPromiseHooksWatchpointSets.size()) {
+        noPromiseHooksWatchpointSet().invalidate(*this, StringFireDetail("Promise hooks were set or removed"));
+        WTF::storeStoreFence();
+        ++m_noPromiseHooksWatchpointSetIndex;
+    }
+    return true;
+}
+#endif
+
 template<typename Visitor>
 void VM::visitAggregateImpl(Visitor& visitor)
 {
@@ -2473,6 +2497,8 @@ void VM::visitAggregateImpl(Visitor& visitor)
             visitor.appendUnbarriered(t.arg3);
         }
     }
+    for (auto& hook : m_promiseHooks)
+        visitor.append(hook);
 #endif
     numericStrings.visitAggregate(visitor);
     m_jsonCache->visitAggregate(visitor);

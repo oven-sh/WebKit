@@ -41,6 +41,7 @@
 #include "JSPropertyNameEnumerator.h"
 #include "JumpTable.h"
 #include "LinkBuffer.h"
+#include "SlowPathCall.h"
 #include "SuperSampler.h"
 #include "ThunkGenerators.h"
 #include "TypeLocation.h"
@@ -1796,6 +1797,20 @@ void JIT::emitNewFuncCommon(const JSInstruction* currentInstruction)
         function = operationNewAsyncGeneratorFunction;
     }
     callOperationNoExceptionCheck(function, dst, argumentGPR0, argumentGPR1, argumentGPR2);
+}
+
+void JIT::emit_op_new_promise(const JSInstruction* currentInstruction)
+{
+    auto bytecode = currentInstruction->as<OpNewPromise>();
+    Jump done;
+    if (bytecode.m_onlyForHooks) {
+        storeTrustedValue(jsUndefined(), addressFor(bytecode.m_dst));
+        done = branchTest8(Zero, AbsoluteAddress(vm().addressOfHasPromiseHooks()));
+    }
+    JITSlowPathCall slowPathCall(this, slow_path_new_promise);
+    slowPathCall.call();
+    if (done.isSet())
+        done.link(this);
 }
 
 void JIT::emit_op_new_func(const JSInstruction* currentInstruction)

@@ -310,7 +310,7 @@ ParserError BytecodeGenerator::generate(unsigned& size)
         ASSERT(info.catchStartLabel && info.thrownValue);
         emitLabel(*info.catchStartLabel.get());
         JSTextPosition divot(m_scopeNode->startOffset());
-        if (promiseRegister()) {
+        if (!m_scopeNode->isAsyncFunctionWithoutAwait()) {
             RefPtr<RegisterID> rejectPromise = moveLinkTimeConstant(nullptr, LinkTimeConstant::rejectPromiseWithFirstResolvingFunctionCallCheck);
             CallArguments args(*this, nullptr, 2);
             emitLoad(args.thisRegister(), jsUndefined());
@@ -321,9 +321,10 @@ ParserError BytecodeGenerator::generate(unsigned& size)
         } else {
             // If we are not creating a promise yet, we can just do `return @newRejectedPromise(thrownValue)`.
             RefPtr<RegisterID> newRejectedPromise = moveLinkTimeConstant(nullptr, LinkTimeConstant::newRejectedPromise);
-            CallArguments args(*this, nullptr, 1);
+            CallArguments args(*this, nullptr, 2);
             emitLoad(args.thisRegister(), jsUndefined());
             move(args.argumentRegister(0), info.thrownValue.get());
+            move(args.argumentRegister(1), promiseRegister());
             RefPtr<RegisterID> result = newTemporary();
             emitCall(result.get(), newRejectedPromise.get(), NoExpectedFunction, args, divot, divot, divot, DebuggableCall::No);
             emitReturn(result.get());
@@ -870,10 +871,9 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, FunctionNode* functionNode, Unlinke
         bool isAsyncFunctionWithoutAwait = m_scopeNode->isAsyncFunctionWithoutAwait();
         // Check if this async function body doesn't use await.
         // If so, we can skip generator creation entirely.
-        if (!isAsyncFunctionWithoutAwait) {
+        if (!isAsyncFunctionWithoutAwait)
             m_generatorRegister = addVar();
-            m_promiseRegister = addVar();
-        }
+        m_promiseRegister = addVar();
 
         bool willEmitToThis = false;
         if (parseMode != SourceParseMode::AsyncArrowFunctionMode) {
@@ -887,8 +887,9 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, FunctionNode* functionNode, Unlinke
         if (willEmitToThis)
             emitToThis();
 
+        // An init hook sees the promise of a function before the promises that its body makes.
+        emitNewPromise(promiseRegister(), isAsyncFunctionWithoutAwait);
         if (!isAsyncFunctionWithoutAwait) {
-            emitNewPromise(promiseRegister());
             emitNewAsyncFunctionGenerator(m_generatorRegister);
             emitPutInternalField(generatorRegister(), static_cast<unsigned>(JSAsyncFunctionGenerator::Field::Context), promiseRegister());
         }
@@ -3329,9 +3330,9 @@ RegisterID* BytecodeGenerator::emitCreatePromise(RegisterID* dst, RegisterID* ne
     return dst;
 }
 
-RegisterID* BytecodeGenerator::emitNewPromise(RegisterID* dst)
+RegisterID* BytecodeGenerator::emitNewPromise(RegisterID* dst, bool onlyForHooks)
 {
-    OpNewPromise::emit(this, dst);
+    OpNewPromise::emit(this, dst, onlyForHooks);
     return dst;
 }
 
