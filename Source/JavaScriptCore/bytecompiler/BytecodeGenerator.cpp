@@ -471,7 +471,7 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, FunctionNode* functionNode, Unlinke
     // Generator, async function, and async generator bodies hold no tail positions at all
     // (IsInTailPosition steps 4 to 7): their "return" is not a plain return. An async generator
     // awaits the returned value, and a tail call would jump over that await.
-    , m_allowTailCallOptimization(Options::useTailCalls() && !isConstructor() && constructorKind() == ConstructorKind::None && functionNode->isStrictMode() && !isGeneratorOrAsyncFunctionBodyParseMode(parseMode()))
+    , m_allowTailCallOptimization((Options::useTailCalls() || (m_isBuiltinFunction && !functionNode->source().provider()->sourceURL())) && !isConstructor() && constructorKind() == ConstructorKind::None && functionNode->isStrictMode() && !isGeneratorOrAsyncFunctionBodyParseMode(parseMode()))
     , m_allowCallIgnoreResultOptimization(m_defaultAllowCallIgnoreResultOptimization)
     , m_needsToUpdateArrowFunctionContext(functionNode->usesArrowFunction() || functionNode->usesEval())
     , m_ecmaMode(ECMAMode::fromBool(functionNode->isStrictMode()))
@@ -1330,6 +1330,8 @@ void BytecodeGenerator::initializeDefaultParameterValuesAndSetupFunctionScopeSta
                 emitLabel(skipDefaultParameterBecauseNotUndefined.get());
             }
 
+            if (!parameter.first->isBindingNode())
+                nameOfDestructuredValue = emptyString();
             parameter.first->bindValue(*this, temp.get());
         }
 
@@ -5612,7 +5614,20 @@ void BytecodeGenerator::emitRequireObjectCoercibleForDestructuring(RegisterID* v
     Ref<Label> target = newLabel();
     OpJnundefinedOrNull::emit(this, value, target->bind(m_writer));
 
-    if (propertyName) {
+    if (String name = std::exchange(nameOfDestructuredValue, String()); Options::useV8ErrorMessages()) [[unlikely]] {
+        auto emitThrow = [&](ASCIILiteral type, ASCIILiteral nameOfArgument) {
+            StringView property = propertyName ? StringView { propertyName } : StringView { };
+            String message = name.isNull()
+                ? tryMakeString("Cannot read properties of "_s, type, propertyName ? " (reading '"_s : ""_s, property, propertyName ? "')"_s : ""_s)
+                : tryMakeString("Cannot destructure "_s, propertyName ? "property '"_s : ""_s, property, propertyName ? "' of '"_s : "'"_s, name.isEmpty() ? StringView { nameOfArgument } : StringView { name }, "' as it is "_s, type, '.');
+            emitThrowTypeError(message.isNull() ? String { "Cannot destructure null or undefined value"_s } : message);
+        };
+        Ref<Label> isNull = newLabel();
+        emitJumpIfFalse(emitIsUndefined(newTemporary(), value), isNull.get());
+        emitThrow("undefined"_s, "undefined"_s);
+        emitLabel(isNull.get());
+        emitThrow("null"_s, "object null"_s);
+    } else if (propertyName) {
         auto errorMessageStr = tryMakeString("Cannot destructure property '"_s, StringView { propertyName }, "' from null or undefined value"_s);
         if (!errorMessageStr) [[unlikely]]
             emitThrowTypeError("Cannot destructure null or undefined value"_s);
@@ -5694,6 +5709,10 @@ RegisterID* BytecodeGenerator::emitAwait(RegisterID* dst, RegisterID* src, const
 {
     emitDebugHook(WillAwait, position, generatorRegister());
 
+#if USE(BUN_JSC_ADDITIONS)
+    if (Options::useReceiverInStackTrace()) [[unlikely]]
+        emitExpressionInfo(position, position, position);
+#endif
     emitYieldPoint(src, JSAsyncGenerator::AsyncGeneratorSuspendReason::Await);
 
     Ref<Label> normalLabel = newLabel();

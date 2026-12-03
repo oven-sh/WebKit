@@ -31,6 +31,7 @@
 #include "FunctionExecutable.h"
 #include "JSCellInlines.h"
 #include "JSFunctionInlines.h"
+#include "JSGlobalObject.h"
 #include <wtf/text/MakeString.h>
 #include <wtf/text/StringBuilder.h>
 
@@ -38,6 +39,21 @@
 #include "AOTStackTrace.h"
 
 namespace JSC {
+
+#if USE(BUN_JSC_ADDITIONS)
+void StackFrame::setThisValue(VM& vm, JSCell* owner, JSValue value)
+{
+    if (!value)
+        return;
+    // A function that never reads `this` emits no op_to_this: for `f()`, the slot still holds the scope that `f` was resolved in.
+    if (value.isObject() ? asObject(value)->inherits<JSScope>() : !value.isPrimitive())
+        value = jsUndefined();
+    auto& frame = std::get<JSFrameData>(m_frameData);
+    if (value.isUndefinedOrNull() && frame.codeBlock && !frame.codeBlock->ownerExecutable()->isInStrictContext())
+        value = frame.codeBlock->globalObject()->globalThis();
+    frame.thisValue.set(vm, owner, value);
+}
+#endif
 
 StackFrame::StackFrame(VM& vm, JSCell* owner, JSCell* callee)
     : m_frameData(JSFrameData {
@@ -197,6 +213,9 @@ void StackFrame::visitAggregate(Visitor& visitor)
                 visitor.append(jsFrame.callee);
             if (jsFrame.codeBlock)
                 visitor.append(jsFrame.codeBlock);
+#if USE(BUN_JSC_ADDITIONS)
+            visitor.append(jsFrame.thisValue);
+#endif
         },
         [](const WasmFrameData&) { }
 #if ENABLE(AOT)
@@ -211,6 +230,10 @@ bool StackFrame::isMarked(VM& vm) const
 {
     return WTF::switchOn(m_frameData,
         [&vm](const JSFrameData& jsFrame) {
+#if USE(BUN_JSC_ADDITIONS)
+            if (JSValue thisValue = jsFrame.thisValue.get(); thisValue && thisValue.isCell() && !vm.heap.isMarked(thisValue.asCell()))
+                return false;
+#endif
             return (!jsFrame.callee || vm.heap.isMarked(jsFrame.callee.get())) && (!jsFrame.codeBlock || vm.heap.isMarked(jsFrame.codeBlock.get()));
         },
         [](const WasmFrameData&) { return true; }

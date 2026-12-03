@@ -30,6 +30,7 @@
 #include "IntegrityInlines.h"
 #include "Interpreter.h"
 #include "JSCInlines.h"
+#include "JSNativeStdFunction.h"
 #include "ParseInt.h"
 #include "StackFrame.h"
 #include "VM.h"
@@ -809,6 +810,18 @@ bool ErrorInstance::defineOwnProperty(JSObject* object, JSGlobalObject* globalOb
     ErrorInstance* thisObject = uncheckedDowncast<ErrorInstance>(object);
     thisObject->materializeErrorInfoIfNeeded(vm, propertyName);
     RETURN_IF_EXCEPTION(scope, {});
+#if USE(BUN_JSC_ADDITIONS)
+    // V8's `stack` is an accessor: a new setter leaves its getter in place.
+    if (Options::useReceiverInStackTrace() && propertyName == vm.propertyNames->stack && descriptor.setterPresent() && !descriptor.getterPresent()) [[unlikely]] {
+        if (JSValue stack = thisObject->getDirect(vm, propertyName); stack && stack.isString()) {
+            PropertyDescriptor withGetter = descriptor;
+            withGetter.setGetter(JSNativeStdFunction::create(vm, globalObject, 0, "stack"_s, [stack](JSGlobalObject*, CallFrame*) {
+                return JSValue::encode(stack);
+            }, stack));
+            RELEASE_AND_RETURN(scope, Base::defineOwnProperty(thisObject, globalObject, propertyName, withGetter, shouldThrow));
+        }
+    }
+#endif
     RELEASE_AND_RETURN(scope, Base::defineOwnProperty(thisObject, globalObject, propertyName, descriptor, shouldThrow));
 }
 

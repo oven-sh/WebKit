@@ -22,6 +22,7 @@
 #include "RegExpObject.h"
 
 #include "RegExpObjectInlines.h"
+#include "V8ErrorMessages.h"
 
 namespace JSC {
 
@@ -113,19 +114,19 @@ bool RegExpObject::defineOwnProperty(JSObject* object, JSGlobalObject* globalObj
     if (propertyName == vm.propertyNames->lastIndex) {
         RegExpObject* regExp = uncheckedDowncast<RegExpObject>(object);
         if (descriptor.configurablePresent() && descriptor.configurable())
-            return typeError(globalObject, scope, shouldThrow, UnconfigurablePropertyChangeConfigurabilityError);
+            return rejectProperty(globalObject, scope, shouldThrow, UnconfigurablePropertyChangeConfigurabilityError, RejectedPropertyOperation::Define, object, propertyName);
         if (descriptor.enumerablePresent() && descriptor.enumerable())
-            return typeError(globalObject, scope, shouldThrow, UnconfigurablePropertyChangeEnumerabilityError);
+            return rejectProperty(globalObject, scope, shouldThrow, UnconfigurablePropertyChangeEnumerabilityError, RejectedPropertyOperation::Define, object, propertyName);
         if (descriptor.isAccessorDescriptor())
-            return typeError(globalObject, scope, shouldThrow, UnconfigurablePropertyChangeAccessMechanismError);
+            return rejectProperty(globalObject, scope, shouldThrow, UnconfigurablePropertyChangeAccessMechanismError, RejectedPropertyOperation::Define, object, propertyName);
         if (!regExp->lastIndexIsWritable()) {
             if (descriptor.writablePresent() && descriptor.writable())
-                return typeError(globalObject, scope, shouldThrow, UnconfigurablePropertyChangeWritabilityError);
+                return rejectProperty(globalObject, scope, shouldThrow, UnconfigurablePropertyChangeWritabilityError, RejectedPropertyOperation::Define, object, propertyName);
             if (descriptor.value()) {
                 bool isSame = sameValue(globalObject, regExp->getLastIndex(), descriptor.value());
                 RETURN_IF_EXCEPTION(scope, false);
                 if (!isSame)
-                    return typeError(globalObject, scope, shouldThrow, ReadonlyPropertyChangeError);
+                    return rejectProperty(globalObject, scope, shouldThrow, ReadonlyPropertyChangeError, RejectedPropertyOperation::Define, object, propertyName);
             }
             return true;
         }
@@ -161,7 +162,7 @@ bool RegExpObject::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName 
 
     if (propertyName == vm.propertyNames->lastIndex) {
         if (!thisObject->lastIndexIsWritable())
-            return typeError(globalObject, scope, slot.isStrictMode(), ReadonlyPropertyWriteError);
+            return rejectProperty(globalObject, scope, slot.isStrictMode(), ReadonlyPropertyWriteError, RejectedPropertyOperation::Put, cell, propertyName);
 
         if (slot.thisValue() != thisObject) [[unlikely]]
             RELEASE_AND_RETURN(scope, JSObject::definePropertyOnReceiver(globalObject, propertyName, value, slot));

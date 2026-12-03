@@ -47,6 +47,7 @@
 #include "SyntheticModuleRecord.h"
 #endif
 #include "UnlinkedModuleProgramCodeBlock.h"
+#include "V8ErrorMessages.h"
 #include "WebAssemblyModuleRecord.h"
 #include <wtf/Scope.h>
 #include <wtf/text/MakeString.h>
@@ -195,7 +196,10 @@ void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, Ref
             if (globalObject->aotInstance() && AOT::ModuleRecord::throwIfExportWasOmitted(globalObject, this, hostResolveImportedModule(globalObject, e.moduleName, e.moduleRequestType), e.importName))
                 return;
 #endif
-            throwSyntaxError(globalObject, scope, makeString("export '"_s, StringView(e.exportName.impl()), "' not found in '"_s, StringView(e.moduleName.impl()), "'"_s));
+            if (usesV8ErrorMessages())
+                throwException(globalObject, scope, createErrorWithV8Message(globalObject, ErrorType::SyntaxError, tryMakeString("The requested module '"_s, e.moduleName.string(), "' does not provide an export named '"_s, e.importName.string(), '\'')));
+            else
+                throwSyntaxError(globalObject, scope, makeString("export '"_s, StringView(e.exportName.impl()), "' not found in '"_s, StringView(e.moduleName.impl()), "'"_s));
 #else
             throwSyntaxError(globalObject, scope, makeString("Indirectly exported binding name '"_s, StringView(e.exportName.impl()), "' is not found."_s));
 #endif
@@ -289,6 +293,10 @@ void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, Ref
                 if (globalObject->aotInstance() && AOT::ModuleRecord::throwIfExportWasOmitted(globalObject, this, importedModule, in.importName))
                     return;
 #endif
+                if (usesV8ErrorMessages()) {
+                    throwException(globalObject, scope, createErrorWithV8Message(globalObject, ErrorType::SyntaxError, tryMakeString("The requested module '"_s, in.moduleRequest.string(), "' does not provide an export named '"_s, in.importName.string(), "'"_s)));
+                    return;
+                }
                 if (!(in.localName.isNull() || in.localName.isPrivateName() || in.localName.isSymbol())) {
                     Resolution otherResolution = importedModule->resolveExport(globalObject, vm.propertyNames->defaultKeyword);
                     RETURN_IF_EXCEPTION(scope, void());
@@ -313,6 +321,10 @@ void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, Ref
 
             case Resolution::Type::Error:
 #if USE(BUN_JSC_ADDITIONS)
+                if (usesV8ErrorMessages()) {
+                    throwException(globalObject, scope, createErrorWithV8Message(globalObject, ErrorType::SyntaxError, tryMakeString("The requested module '"_s, in.moduleRequest.string(), "' does not provide an export named 'default'"_s)));
+                    return;
+                }
                 if (!(in.localName.isNull() || in.localName.isPrivateName() || in.localName.isSymbol())) {
                     Resolution otherResolution = importedModule->resolveExport(globalObject, in.localName);
                     RETURN_IF_EXCEPTION(scope, void());

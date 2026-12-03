@@ -548,8 +548,10 @@ void JSPromise::forEachPendingReaction(const ScopedLambda<bool(InternalMicrotask
                 contextOrHandler = slim->handlerOrContext();
                 if (slim->promiseSlotIsAsyncContext())
                     promise = jsUndefined();
-            } else
-                contextOrHandler = uncheckedDowncast<JSFullPromiseReaction>(reaction)->context();
+            } else {
+                auto* full = uncheckedDowncast<JSFullPromiseReaction>(reaction);
+                contextOrHandler = full->internalMicrotask() == InternalMicrotask::None ? full->onFulfilled() : full->context();
+            }
             if (!callback(reaction->internalMicrotask(), promise, contextOrHandler))
                 return;
         }

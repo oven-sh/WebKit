@@ -2585,7 +2585,7 @@ static void runPromiseReactionJob(JSGlobalObject* globalObject, VM& vm, Internal
         // When userContext is defined (not empty, undefined, or null), pass 2 arguments and use userContext as the cell context
         // When userContext is empty/undefined/null, pass 1 argument only
         if (userContext.isEmpty() || userContext.isUndefinedOrNull())
-            result = callMicrotask(globalObject, handler, jsUndefined(), dynamicCastToCell(handler), "handler is not a function"_s, microtaskCallCache, argument2);
+            result = callMicrotask(globalObject, handler, jsUndefined(), dynamicCastToCell(Options::useReceiverInStackTrace() && promiseOrCapability.isCell() ? promiseOrCapability : handler), "handler is not a function"_s, microtaskCallCache, argument2);
         else
             result = callMicrotask(globalObject, handler, jsUndefined(), dynamicCastToCell(userContext), "handler is not a function"_s, microtaskCallCache, argument2, userContext);
 #else

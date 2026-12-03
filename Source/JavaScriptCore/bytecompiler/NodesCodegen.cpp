@@ -6177,10 +6177,22 @@ void ExportNamedDeclarationNode::emitBytecode(BytecodeGenerator&, RegisterID*)
 }
 
 // ------------------------------ DestructuringAssignmentNode -----------------
+static String nameAsV8(ExpressionNode* node)
+{
+    String path = emptyString();
+    for (; node->isDotAccessorNode() && !node->isPrivateLocation() && path.length() < 256; node = static_cast<DotAccessorNode*>(node)->base())
+        path = tryMakeString('.', StringView { static_cast<DotAccessorNode*>(node)->ident() }, path);
+    if (node->isResolveNode())
+        return tryMakeString(StringView { static_cast<ResolveNode*>(node)->ident() }, path);
+    return tryMakeString(node->isNull() ? "null"_s : node->isThisNode() ? "this"_s : "(intermediate value)"_s, path);
+}
+
 RefPtr<RegisterID> DestructuringAssignmentNode::emitBytecode(BytecodeGenerator& generator, RegisterID* dst)
 {
     RefPtr<RegisterID> initializer = generator.tempDestination(dst);
     generator.emitNode(initializer.get(), m_initializer);
+    if (Options::useV8ErrorMessages()) [[unlikely]]
+        generator.nameOfDestructuredValue = nameAsV8(m_initializer);
     m_bindings->bindValue(generator, initializer.get());
     return generator.move(dst, initializer.get());
 }
@@ -6197,6 +6209,7 @@ static void assignDefaultValueIfUndefined(BytecodeGenerator& generator, Register
 
 void ArrayPatternNode::bindValue(BytecodeGenerator& generator, RegisterID* rhs) const
 {
+    generator.nameOfDestructuredValue = { };
     if (!generator.vm().isSafeToRecurse()) [[unlikely]] {
         generator.emitThrowExpressionTooDeepException();
         return;

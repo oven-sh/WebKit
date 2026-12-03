@@ -36,6 +36,7 @@
 #include "AggregateError.h"
 #include "SuppressedError.h"
 #include "InternalFieldTuple.h"
+#include "V8ErrorMessages.h"
 #if USE(BUN_JSC_ADDITIONS)
 #include "FFIContext.h"
 #include "JSFFICallback.h"
@@ -2543,7 +2544,7 @@ bool JSGlobalObject::put(JSCell* cell, JSGlobalObject* globalObject, PropertyNam
         SymbolTableEntry::Fast entry = thisObject->symbolTable()->get(propertyName.uid());
         if (!entry.isNull()) {
             if (entry.isReadOnly())
-                return typeError(globalObject, scope, slot.isStrictMode(), ReadonlyPropertyWriteError);
+                return rejectProperty(globalObject, scope, slot.isStrictMode(), ReadonlyPropertyWriteError, RejectedPropertyOperation::Put, thisObject, propertyName);
             RELEASE_AND_RETURN(scope, JSObject::definePropertyOnReceiver(globalObject, propertyName, value, slot));
         }
         RELEASE_AND_RETURN(scope, Base::put(thisObject, globalObject, propertyName, value, slot));

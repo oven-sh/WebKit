@@ -192,6 +192,8 @@ bool hasCapacityToUseLargeGigacage();
     v(Bool, useTailCalls, true, Normal, nullptr) \
     v(Bool, useImmutableArrayBuffer, false, Normal, "Enable immutable ArrayBuffers. Stores to typed arrays lose their fast paths."_s) \
     v(Bool, useSourcePhaseImports, false, Normal, "Enable `import source` and `import.source()`"_s) \
+    v(Bool, useV8ErrorMessages, false, Normal, "Words the errors the engine throws as V8 does"_s) \
+    v(Bool, useReceiverInStackTrace, false, Normal, "Keeps the receiver of each frame of a captured stack"_s) \
     v(Bool, optimizeRecursiveTailCalls, true, Normal, nullptr) \
     v(Bool, alwaysUseShadowChicken, false, Normal, nullptr) \
     v(Unsigned, shadowChickenLogSize, 1000, Normal, nullptr) \
