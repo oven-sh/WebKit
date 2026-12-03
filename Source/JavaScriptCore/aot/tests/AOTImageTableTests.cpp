@@ -478,7 +478,7 @@ static SUPPRESS_ASAN void testSampleInRegExpWithoutFrame()
 
     const Image& loaded = *imageWithEveryCodePart().image;
     void* inRegExp = const_cast<uint8_t*>(&loaded.regExpCode().back());
-    void* inInterpreter = LLInt::getCodePtr<JSEntryPtrTag>(llint_program_prologue).untaggedPtr();
+    void* inInterpreter = LLInt::getCodePtr<JSEntryPtrTag>(op_construct_return_location).untaggedPtr();
     // push rbp; sub rsp, 0x10; mov rbp, rsp; call rax; nop
     alignas(4) std::array<uint8_t, 24> module {
         0x55, 0x48, 0x83, 0xec, 0x10, 0x48, 0x89, 0xe5, 0xff, 0xd0, 0x90, 0x90,

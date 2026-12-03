@@ -1179,6 +1179,27 @@ static bool isCodeWithFramesOfEngine(const void* pc)
     return isJITPC(const_cast<void*>(pc)) || LLInt::isLLIntPC(const_cast<void*>(pc));
 }
 
+// The interpreter calls a function through a register or a trampoline.
+static bool isBehindCallOfSlowPath(const void* returnAddress)
+{
+    if (!LLInt::isLLIntPC(const_cast<void*>(returnAddress)) || LLInt::isVMEntryPC(const_cast<void*>(returnAddress)))
+        return false;
+    auto* call = static_cast<const uint8_t*>(returnAddress) - sizeOfNearCall;
+    uintptr_t target;
+    if (isARM64()) {
+        uint32_t instruction = WTF::unalignedLoad<uint32_t>(call);
+        if ((instruction & 0xfc000000) != 0x94000000)
+            return false;
+        target = std::bit_cast<uintptr_t>(call) + (static_cast<int32_t>(instruction << 6) >> 4);
+    } else {
+        bool isBehindCallOfRegister = call[3] == 0xff && call[4] >> 3 == 0x1a;
+        if (call[0] != 0xe8 || isBehindCallOfRegister)
+            return false;
+        target = std::bit_cast<uintptr_t>(returnAddress) + WTF::unalignedLoad<int32_t>(call + 1);
+    }
+    return !LLInt::isLLIntPC(std::bit_cast<void*>(target));
+}
+
 // Not every call from compiled code stores topCallFrame, so it may point at what is a frame of native code by now.
 static bool mayBeReturnSiteOfFrameOfEngine(const CodeLocation& site, const void* returnAddress)
 {
@@ -1187,7 +1208,7 @@ static bool mayBeReturnSiteOfFrameOfEngine(const CodeLocation& site, const void*
 
 static bool isReturnSiteOfCallByEngine(const CodeLocation& site, const void* returnAddress)
 {
-    return site.runsCompiledCode() ? site.stubFrameKind == StubFrameKind::EngineCallee : isCodeWithFramesOfEngine(returnAddress);
+    return site.runsCompiledCode() ? site.stubFrameKind == StubFrameKind::EngineCallee : isCodeWithFramesOfEngine(returnAddress) && !isBehindCallOfSlowPath(returnAddress);
 }
 
 // The frame may have returned.
@@ -1379,7 +1400,7 @@ static SUPPRESS_ASAN bool leadsToEndOfRun(const Image& image, const SuspendedThr
         void* returnAddress = removeReturnAddressSignature(record->returnPC);
         CodeLocation caller = image.locate(returnAddress);
         if (!caller.runsCompiledCode())
-            return caller.kind != CodeKind::NotInImage || (isCodeWithFramesOfEngine(returnAddress) && !LLInt::isVMEntryPC(returnAddress));
+            return caller.kind != CodeKind::NotInImage || (isCodeWithFramesOfEngine(returnAddress) && !LLInt::isVMEntryPC(returnAddress) && !isBehindCallOfSlowPath(returnAddress));
         if (frame.code.kind == CodeKind::Function && !findCalleeOfCallEndingAt(image, caller, returnAddress).mayBeFunction)
             return false;
     }
@@ -1548,7 +1569,7 @@ static SUPPRESS_ASAN std::optional<SampledTop> findTopBelowNativeCode(const Imag
         if (frame == topCallFrame) {
             // A tail call may not have written the return address yet.
             bool runsInFrameOfEngine = runsCodeOfEngine && !LLInt::isVMEntryPC(const_cast<void*>(pc));
-            if (runsInFrameOfEngine ? !isOperationReturnSite(returnSite) : mayBeReturnSiteOfFrameOfEngine(returnSite, returnAddress))
+            if (runsInFrameOfEngine ? !isOperationReturnSite(returnSite) : mayBeReturnSiteOfFrameOfEngine(returnSite, returnAddress) && !isBehindCallOfSlowPath(returnAddress))
                 return SampledTop { topCallFrame, pc, nullptr };
         } else if (runsCodeOfEngine && topCallFrame >= endOfFrameBelow && topCallFrame < frame && isFrameThatSlowPathHasLaidOut(stack, topCallFrame, frame))
             return SampledTop { topCallFrame, nullptr, nullptr };

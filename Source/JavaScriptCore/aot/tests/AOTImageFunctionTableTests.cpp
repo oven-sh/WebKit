@@ -34,8 +34,11 @@
 #include "AOTTableParts.h"
 #include "AOTThreads.h"
 #include "AOTVector.h"
+#include "CommonSlowPaths.h"
 #include "FFIStubs.h"
 #include "LLIntData.h"
+#include "LLIntPCRanges.h"
+#include "LLIntSlowPaths.h"
 #include "LLIntThunks.h"
 #include <algorithm>
 #include <array>
@@ -250,6 +253,29 @@ static void* findReturnSiteInStubs(const Image& image, StubFrameKind kind, const
     RELEASE_ASSERT_NOT_REACHED();
 }
 
+static void* findAddressBehindCall(OpcodeID caller, void* callee)
+{
+    constexpr size_t maxSizeOfCaller = 2 * KB;
+    auto* begin = LLInt::getCodePtr<NoPtrTag>(caller).untaggedPtr<uint8_t*>();
+    for (uint8_t* call = begin; call < begin + maxSizeOfCaller; call += codeOffsetUnit) {
+        ptrdiff_t distance = static_cast<const uint8_t*>(callee) - call;
+        // On ARM64 the linker may put a thunk in front of native code.
+        uint32_t bitsToCompare = LLInt::isLLIntPC(callee) ? 0xffffffff : 0xfc000000;
+        bool isCall = isX86_64()
+            ? *call == 0xe8 && WTF::unalignedLoad<int32_t>(call + 1) == distance - static_cast<ptrdiff_t>(sizeOfNearCall)
+            : !((WTF::unalignedLoad<uint32_t>(call) ^ (0x94000000 | (static_cast<uint32_t>(distance >> 2) & 0x03ffffff))) & bitsToCompare);
+        if (isCall)
+            return call + sizeOfNearCall;
+    }
+    AOT_TEST_CHECK(!"there is such a call");
+    return nullptr;
+}
+
+static void* findAddressBehindCallOfSlowPath()
+{
+    return findAddressBehindCall(op_strcat, reinterpret_cast<void*>(&slow_path_strcat));
+}
+
 #if CPU(ARM64)
 static SUPPRESS_ASAN void testSampleInNativeCodeThatLeavesAddressInLinkRegister()
 {
@@ -272,7 +298,7 @@ static SUPPRESS_ASAN void testSampleInNativeCodeThatLeavesAddressInLinkRegister(
         return code + 2;
     };
     void* nativeCode = reinterpret_cast<void*>(&testSampleInNativeCodeThatLeavesAddressInLinkRegister);
-    void* inInterpreter = LLInt::getCodePtr<JSEntryPtrTag>(llint_program_prologue).untaggedPtr();
+    void* inInterpreter = LLInt::getCodePtr<JSEntryPtrTag>(op_construct_return_location).untaggedPtr();
 
     alignas(16) std::array<void*, 48> stack { };
     constexpr size_t lowerRecord = 28;
@@ -302,6 +328,7 @@ static SUPPRESS_ASAN void testSampleInNativeCodeThatLeavesAddressInLinkRegister(
     check(returnAddressIn(1), inInterpreter, Answer::IsPassedOver);
     check(afterOperation, returnAddressIn(2), Answer::IsTop);
     check(adapter, inInterpreter, Answer::IsTop);
+    check(adapter, findAddressBehindCallOfSlowPath(), Answer::IsPassedOver);
     check(adapter, inInterpreter, Answer::IsPassedOver, lowerRecord);
     check(adapter, returnAddressIn(2), Answer::IsPassedOver);
 
@@ -423,7 +450,7 @@ static SUPPRESS_ASAN void testSampleInNativeCodeThatFramePointerDoesNotLeadOutOf
     AOT_TEST_CHECK(isTop(find(recordBelowLargerFrame), recordOfCaller, addressIn(3)));
 
     // The engine runs the frame at the top, or that is where native code is by now.
-    void* inInterpreter = LLInt::getCodePtr<JSEntryPtrTag>(llint_program_prologue).untaggedPtr();
+    void* inInterpreter = LLInt::getCodePtr<JSEntryPtrTag>(op_construct_return_location).untaggedPtr();
     void* inOtherCodeOfImage = const_cast<uint8_t*>(loaded.ffiCode().data());
     AOT_TEST_CHECK(loaded.ffiCode().empty() == !FFI_STUBS_SUPPORTED);
     struct Record {
@@ -433,6 +460,8 @@ static SUPPRESS_ASAN void testSampleInNativeCodeThatFramePointerDoesNotLeadOutOf
     };
     for (Record record : std::initializer_list<Record> {
         { recordOfNativeCode, inInterpreter, true },
+        { recordOfNativeCode, findAddressBehindCallOfSlowPath(), true },
+        { recordOfNativeCode, LLInt::getCodePtr<JSEntryPtrTag>(llint_generic_return_point).untaggedPtr(), true },
         { recordOfNativeCode, nullptr, true },
         { entryFrame, nullptr, true },
         { recordOfNativeCode, nativeCode, false },
@@ -449,7 +478,7 @@ static SUPPRESS_ASAN void testSampleInNativeCodeThatFramePointerDoesNotLeadOutOf
 
     // How a run of compiled frames ends.
     void* inEntry = untagCFunctionPtr<void*, CFunctionPtrTag>(vmEntryToJavaScript);
-    for (auto [returnPC, endsRun] : { std::pair { nativeCode, false }, { inEntry, false }, { inInterpreter, true }, { inOtherCodeOfImage, !!FFI_STUBS_SUPPORTED }, { g_jscConfig.startExecutableMemory, !!g_jscConfig.startExecutableMemory } }) {
+    for (auto [returnPC, endsRun] : { std::pair { nativeCode, false }, { inEntry, false }, { inInterpreter, true }, { findAddressBehindCallOfSlowPath(), false }, { inOtherCodeOfImage, !!FFI_STUBS_SUPPORTED }, { g_jscConfig.startExecutableMemory, !!g_jscConfig.startExecutableMemory } }) {
         reset();
         setRecord(recordOfOuter, recordOfOuter + 4, returnPC);
         AOT_TEST_CHECK(endsRun ? isCaller(find()) : !find());
@@ -510,7 +539,7 @@ static SUPPRESS_ASAN void testSampleInNativeCodeWithUnwindTable()
     auto returnAddressIn = [&](uint32_t function) {
         return const_cast<uint8_t*>(image.address(function, sizeof(uint32_t) + sizeOfNearCall));
     };
-    void* inInterpreter = LLInt::getCodePtr<JSEntryPtrTag>(llint_program_prologue).untaggedPtr();
+    void* inInterpreter = LLInt::getCodePtr<JSEntryPtrTag>(op_construct_return_location).untaggedPtr();
     auto* behindCallInInterpreter = LLInt::getCodePtr<JSEntryPtrTag>(op_call_return_location).untaggedPtr<uint8_t*>();
     void* otherNativeCode = reinterpret_cast<void*>(&testSampleInNativeCodeWithUnwindTable);
 
@@ -807,7 +836,7 @@ static SUPPRESS_ASAN void testSampleBelowFrameOfEngine()
     void* inFunction = const_cast<uint8_t*>(image.address(1, sizeof(uint32_t) + sizeOfNearCall));
     void* inStub = findReturnSiteInStubs(loaded, StubFrameKind::EngineCallee);
     void* nativeCode = reinterpret_cast<void*>(&testSampleBelowFrameOfEngine);
-    void* inInterpreter = LLInt::getCodePtr<JSEntryPtrTag>(llint_program_prologue).untaggedPtr();
+    void* inInterpreter = LLInt::getCodePtr<JSEntryPtrTag>(op_construct_return_location).untaggedPtr();
     void* inEntry = untagCFunctionPtr<void*, CFunctionPtrTag>(vmEntryToJavaScript);
     void* inJITCode = g_jscConfig.startExecutableMemory ? g_jscConfig.startExecutableMemory : inInterpreter;
 
@@ -878,6 +907,18 @@ static SUPPRESS_ASAN void testSampleBelowFrameOfEngine()
         stack[frameOfEngine + 1] = returnPC;
         AOT_TEST_CHECK(isTop(frameOfEngine, nativeCode, frameAt(frameOfEngine), frameOfEngine, nativeCode));
     }
+#if ENABLE(WEBASSEMBLY)
+    stack[frameOfEngine + 1] = findAddressBehindCall(wasm_to_js_wrapper_entry, LLInt::getCodePtr<NoPtrTag>(llint_default_call_trampoline).untaggedPtr());
+    AOT_TEST_CHECK(isTop(frameOfEngine, nativeCode, frameAt(frameOfEngine), frameOfEngine, nativeCode));
+#endif
+
+    // The frame record of a slow path, where topCallFrame still points.
+    for (void* returnPC : { findAddressBehindCallOfSlowPath(), findAddressBehindCall(llint_virtual_call_trampoline, reinterpret_cast<void*>(&LLInt::llint_virtual_call)) }) {
+        reset();
+        stack[recordOfNativeCode + 1] = returnPC;
+        check(recordOfStub, inStub, frameAt(recordOfNativeCode));
+    }
+    reset();
 
     // A tail call may not have written the return address.
     stack[frameOfEngine + 1] = nativeCode;
@@ -898,7 +939,7 @@ static SUPPRESS_ASAN void testSampleBelowFrameOfInterpreter()
     void* inFunction = const_cast<uint8_t*>(image.address(1, sizeof(uint32_t) + sizeOfNearCall));
     void* inStub = findReturnSiteInStubs(loaded, StubFrameKind::EngineCallee);
     void* nativeCode = reinterpret_cast<void*>(&testSampleBelowFrameOfInterpreter);
-    void* inInterpreter = LLInt::getCodePtr<JSEntryPtrTag>(llint_program_prologue).untaggedPtr();
+    void* inInterpreter = LLInt::getCodePtr<JSEntryPtrTag>(op_construct_return_location).untaggedPtr();
     void* inEntry = untagCFunctionPtr<void*, CFunctionPtrTag>(vmEntryToJavaScript);
     const std::array notBytecode {
         LLInt::getCodePtr<JSEntryPtrTag>(llint_native_call_trampoline).untaggedPtr(),
@@ -973,7 +1014,7 @@ static SUPPRESS_ASAN void testSampleBelowFrameOfInterpreter()
         reset();
         checkInNativeCode(false, returnAddress);
     }
-    for (void* returnPC : { nativeCode, inFunction }) {
+    for (void* returnPC : { nativeCode, inFunction, findAddressBehindCallOfSlowPath() }) {
         reset();
         stack[frame + 1] = returnPC;
         checkAll(false);
@@ -1318,7 +1359,7 @@ static SUPPRESS_ASAN void testSampleBelowFrameRecordOfOther()
     auto& stack = thread.stack;
     void* inStub = thread.codeInStub();
     void* nativeCode = reinterpret_cast<void*>(&testSampleBelowFrameRecordOfOther);
-    void* inInterpreter = LLInt::getCodePtr<JSEntryPtrTag>(llint_program_prologue).untaggedPtr();
+    void* inInterpreter = LLInt::getCodePtr<JSEntryPtrTag>(op_construct_return_location).untaggedPtr();
 
     constexpr size_t returnAddress = SampledThread::returnToWithRecord;
     thread.reset(thread.afterCallOfStub(Outer));
@@ -1339,6 +1380,7 @@ static SUPPRESS_ASAN void testSampleBelowFrameRecordOfOther()
         for (StubFrameKind kind : { StubFrameKind::Adapter, StubFrameKind::ConstructAdapter, StubFrameKind::HandlerOfJob }) {
             void* adapter = thread.returnSite(kind);
             AOT_TEST_CHECK(findsFunctionCalledAt(adapter, inInterpreter, pc));
+            AOT_TEST_CHECK(!findsFunctionCalledAt(adapter, findAddressBehindCallOfSlowPath(), pc));
             AOT_TEST_CHECK(findsFunctionCalledAt(adapter, inInterpreter, pc, AdapterFrame::saveAreaSize + 32));
             AOT_TEST_CHECK(findsFunctionCalledAt(adapter, thread.returnSite(StubFrameKind::EngineCallee), pc));
             AOT_TEST_CHECK(!findsFunctionCalledAt(adapter, inInterpreter, pc, AdapterFrame::saveAreaSize - 16));
@@ -1409,7 +1451,7 @@ static SUPPRESS_ASAN void testSampleBelowManyFramesWithoutRecord()
     TestImage image = build.build(bodies(recursive.take()));
     void* afterCallOfStub = const_cast<uint8_t*>(image.address(1, sizeof(uint32_t) + sizeOfNearCall));
     void* nativeCode = reinterpret_cast<void*>(&testSampleBelowManyFramesWithoutRecord);
-    void* inInterpreter = LLInt::getCodePtr<JSEntryPtrTag>(llint_program_prologue).untaggedPtr();
+    void* inInterpreter = LLInt::getCodePtr<JSEntryPtrTag>(op_construct_return_location).untaggedPtr();
 
     constexpr size_t framesChecked = 256;
     constexpr size_t wordsInFrame = 16 / sizeof(void*) + 2;

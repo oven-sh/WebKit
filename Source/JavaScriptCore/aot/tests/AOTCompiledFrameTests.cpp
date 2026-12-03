@@ -1125,6 +1125,8 @@ public:
 
     unsigned numberOfSamples() const { return m_numberOfSamples; }
     unsigned numberOfSamplesWithInterpretedFunctions() const { return m_numberOfSamplesWithInterpretedFunctions; }
+    unsigned numberOfSamplesBelowHandlers() const { return m_numberOfSamplesBelowHandlers; }
+    unsigned numberOfSamplesBelowTrampolines() const { return m_numberOfSamplesBelowTrampolines; }
     bool hasFoundMistake() const
     {
         if (m_firstMistake)
@@ -1141,6 +1143,7 @@ private:
         void** stackPointerOfCallee;
         void* returnAddress;
         void* framePointerOfCaller;
+        bool isDirect;
     };
     struct InterpretedFrame {
         CallFrame* frame;
@@ -1170,14 +1173,15 @@ private:
                 flags &= ~trapFlag;
                 return;
             }
-            didCall({ stackPointer, *stackPointer, framePointer }, pc);
+            didCall({ stackPointer, *stackPointer, framePointer, m_isBehindDirectCall }, pc);
         }
         // A return address may be popped, to be pushed somewhere else.
         while (!m_calls.isEmpty() && m_calls.last().stackPointerOfCallee + !m_isBehindReturn < stackPointer)
             m_calls.removeLast();
         check(registers, { framePointer, pc, nullptr, stackPointer, std::bit_cast<void*>(r11), std::bit_cast<void*>(rdi) });
         const uint8_t* opcode = pc + (*pc >> 4 == 0x4);
-        m_isBehindCall = *opcode == 0xe8 || (*opcode == 0xff && (opcode[1] >> 3 & 7) == 2);
+        m_isBehindDirectCall = *opcode == 0xe8;
+        m_isBehindCall = m_isBehindDirectCall || (*opcode == 0xff && (opcode[1] >> 3 & 7) == 2);
         m_isBehindReturn = *opcode == 0xc3 || *opcode == 0xc2;
     }
 #else
@@ -1251,7 +1255,7 @@ private:
             return nullptr;
         }
         registers.regs[linkRegister] = std::bit_cast<uintptr_t>(pc + 1);
-        didCall({ stackPointer, pc + 1, framePointer }, destination);
+        didCall({ stackPointer, pc + 1, framePointer, isImmediateBranch }, destination);
         return destination;
     }
 
@@ -1359,7 +1363,19 @@ private:
         if (m_interpretedFrames.isEmpty())
             return;
 
-        SampledTop top = findTop(registers).value_or(SampledTop { isLLInt ? machineFrame : m_vm.topCallFrame, nullptr, nullptr });
+#if !OS(WINDOWS) // There native code has no frame record.
+        // An earlier callee may have had its frame where the slow path has its frame record.
+        const Call& call = m_calls.last();
+        if (isNativeCode(registers.pc) && call.isDirect && LLInt::isLLIntPC(call.returnAddress) && m_stack.contains(machineFrame) && machineFrame->unsafeCallerFrameOrEntryFrame() == call.framePointerOfCaller) {
+            bool isCalledByHandler = isMadeByInterpretedFunction(call);
+            ++(isCalledByHandler ? m_numberOfSamplesBelowHandlers : m_numberOfSamplesBelowTrampolines);
+            CallFrame* top = findTop(registers, machineFrame).value_or(SampledTop { }).callFrame;
+            if (isCalledByHandler ? top != call.framePointerOfCaller : top == machineFrame)
+                didFindMistake(registers.pc);
+        }
+#endif
+
+        SampledTop top = findTop(registers, m_vm.topCallFrame).value_or(SampledTop { isLLInt ? machineFrame : m_vm.topCallFrame, nullptr, nullptr });
         bool topIsInterpreted = !top.framelessTopCallerPC && !m_image.locate(top.pc).runsCompiledCode() && isInterpreted(top.callFrame);
         InterpretedFrame& innermost = m_interpretedFrames.last();
         // For how long the registers tell in a slow path is up to the compiler.
@@ -1483,7 +1499,7 @@ private:
     }
 
     // As SamplingProfiler does.
-    std::optional<SampledTop> findTop(SampledRegisters registers)
+    std::optional<SampledTop> findTop(SampledRegisters registers, CallFrame* topCallFrame)
     {
         bool runsInFrameOfEngine = isJITPC(registers.pc) || LLInt::isLLIntPC(registers.pc);
         if (runsInFrameOfEngine)
@@ -1494,12 +1510,12 @@ private:
             return static_cast<CodeBlock*>(codeBlock)->numCalleeLocals();
         };
         FindNumberOfLocals scopedFindNumberOfLocals { findNumberOfLocals };
-        return findSampledTop(m_image, registers, runsInFrameOfEngine ? static_cast<CallFrame*>(registers.framePointer) : m_vm.topCallFrame, m_vm.topEntryFrame, m_stack.bounds, m_stack.unwindTables, &scopedFindNumberOfLocals);
+        return findSampledTop(m_image, registers, runsInFrameOfEngine ? static_cast<CallFrame*>(registers.framePointer) : topCallFrame, m_vm.topEntryFrame, m_stack.bounds, m_stack.unwindTables, &scopedFindNumberOfLocals);
     }
 
     SUPPRESS_ASAN std::optional<Functions> sample(const SampledRegisters& registers)
     {
-        std::optional<SampledTop> top = findTop(registers);
+        std::optional<SampledTop> top = findTop(registers, m_vm.topCallFrame);
         if (!top)
             return std::nullopt;
         Functions functions;
@@ -1553,6 +1569,7 @@ private:
     bool m_isBehindCallByInterpretedFunction { false };
 #if CPU(X86_64)
     bool m_isBehindCall { false };
+    bool m_isBehindDirectCall { false };
 #else
     uint32_t* m_copies { static_cast<uint32_t*>(mmap(nullptr, pageSize(), PROT_READ | PROT_WRITE | PROT_EXEC, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)) };
     uint32_t* m_firstBreakpoint { nullptr };
@@ -1560,6 +1577,8 @@ private:
 #endif
     unsigned m_numberOfSamples { 0 };
     unsigned m_numberOfSamplesWithInterpretedFunctions { 0 };
+    unsigned m_numberOfSamplesBelowHandlers { 0 };
+    unsigned m_numberOfSamplesBelowTrampolines { 0 };
     std::optional<std::pair<CodeLocation, void*>> m_firstMistake;
 };
 
@@ -1684,6 +1703,8 @@ static void checkBytecodeOffsetsAtEveryInstruction(LoadedProgram& program)
         codeBlocks.append(callees.last()->jsExecutable()->eitherCodeBlock());
     }
 
+    [[maybe_unused]] unsigned numberOfSamplesBelowHandlers = 0;
+    [[maybe_unused]] unsigned numberOfSamplesBelowTrampolines = 0;
     for (ASCIILiteral statements : {
         "r.callee(1); r.large(1); r.large(); r.takesFour(1); new r.Constructor(1); r.host(1, 2); r.map.get(1); r.map.set(1, 1);"_s,
         "r.power(1); new r.Plain(1); r.power(...r.lists[1]);"_s,
@@ -1715,7 +1736,13 @@ static void checkBytecodeOffsetsAtEveryInstruction(LoadedProgram& program)
         AOT_TEST_CHECK_FOR_SOURCE(!!exception == StringView(statements).endsWith("r.throws();"_s), statements);
         AOT_TEST_CHECK_FOR_SOURCE(!sampler.hasFoundMistake(), statements);
         AOT_TEST_CHECK_FOR_SOURCE(sampler.numberOfSamples() > 300, statements);
+        numberOfSamplesBelowHandlers += sampler.numberOfSamplesBelowHandlers();
+        numberOfSamplesBelowTrampolines += sampler.numberOfSamplesBelowTrampolines();
     }
+#if !OS(WINDOWS)
+    AOT_TEST_CHECK(numberOfSamplesBelowHandlers > 300);
+    AOT_TEST_CHECK(numberOfSamplesBelowTrampolines > 300);
+#endif
 }
 #endif
 
