@@ -29,6 +29,7 @@
 
 #include "FFISignature.h"
 #include "JSFunction.h"
+#include "Watchpoint.h"
 #include <wtf/Ref.h>
 #include <wtf/RefPtr.h>
 
@@ -43,6 +44,9 @@ struct CallHooks {
     void* (*before)(JSGlobalObject*, CallFrame*);
     void (*after)(JSGlobalObject*, CallFrame*, void* token);
 };
+
+// Has to throw, and must not run script. `detail` is the index of the argument, or the number of arguments that were passed.
+using ThrowStrictError = void (*)(JSGlobalObject*, StrictError, const Signature&, unsigned detail);
 
 } // namespace FFI
 
@@ -68,6 +72,18 @@ public:
 
     JS_EXPORT_PRIVATE static JSFFIFunction* create(VM&, JSGlobalObject*, Structure*, Ref<FFI::Signature>&&, void* target, const String& name, JSObject* owner = nullptr, const FFI::CallHooks* hooks = nullptr);
 
+    // Takes the exact number of arguments and coerces none (FFI::writeStrictArgumentSlot), has no properties but `length` and `name`, and works without the JIT.
+    // With a null target it is closed from the start.
+    JS_EXPORT_PRIVATE static Structure* createStrictStructure(VM&, JSGlobalObject*);
+    JS_EXPORT_PRIVATE static JSFFIFunction* createStrict(VM&, JSGlobalObject*, Structure*, Ref<FFI::Signature>&&, void* target, const String& name, JSObject* owner, FFI::ThrowStrictError);
+
+    bool isStrict() const { return !!m_throwStrictError; }
+    void throwStrictError(JSGlobalObject* globalObject, FFI::StrictError error, unsigned detail) const { m_throwStrictError(globalObject, error, m_signature.get(), detail); }
+    // For strict functions: every later call throws FFI::StrictError::Closed.
+    JS_EXPORT_PRIVATE void close(VM&);
+    InlineWatchpointSet& isOpenWatchpointSet() { return m_isOpenWatchpointSet; }
+    static constexpr ptrdiff_t offsetOfTarget() { return OBJECT_OFFSETOF(JSFFIFunction, m_target); }
+
     DECLARE_VISIT_CHILDREN;
 
     FFI::Signature& signature() const { return m_signature.get(); }
@@ -78,13 +94,17 @@ public:
     JITCode* icCode() const { return m_icCode.get(); }
 
 private:
-    JSFFIFunction(VM&, NativeExecutable*, JSGlobalObject*, Structure*, Ref<FFI::Signature>&&, void* target, RefPtr<JITCode>&& icCode, const FFI::CallHooks* hooks);
+    JSFFIFunction(VM&, NativeExecutable*, JSGlobalObject*, Structure*, Ref<FFI::Signature>&&, void* target, RefPtr<JITCode>&& icCode, const FFI::CallHooks* hooks, FFI::ThrowStrictError);
+
+    static JSFFIFunction* createImpl(VM&, JSGlobalObject*, Structure*, Ref<FFI::Signature>&&, void* target, const String& name, JSObject* owner, const FFI::CallHooks*, FFI::ThrowStrictError);
 
     Ref<FFI::Signature> m_signature;
     void* m_target;
     RefPtr<JITCode> m_icCode; // Keeps the IC entry stub alive; null when no stub.
     WriteBarrier<JSObject> m_owner; // Optional; keeps the owner (e.g. library handle object) alive.
     const FFI::CallHooks* m_hooks; // Optional, static lifetime; non-null => host path only.
+    FFI::ThrowStrictError m_throwStrictError;
+    InlineWatchpointSet m_isOpenWatchpointSet { IsWatched };
 };
 
 } // namespace JSC

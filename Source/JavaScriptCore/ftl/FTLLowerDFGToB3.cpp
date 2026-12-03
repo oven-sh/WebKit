@@ -15717,6 +15717,97 @@ IGNORE_CLANG_WARNINGS_END
 
 #if ENABLE(FFI)
 
+    // Accepts a part of what FFI::writeStrictArgumentSlot() accepts. Every block it makes ends in one of the two.
+    Vector<ValueFromBlock, 4> strictFFIArgument(FFI::Type type, LValue value, SpeculatedType valueType, LBasicBlock slowCase, LBasicBlock continuation)
+    {
+        Vector<ValueFromBlock, 4> results;
+        auto require = [&](LValue condition) {
+            LBasicBlock next = m_out.newBlock();
+            m_out.branch(condition, usually(next), rarely(slowCase));
+            m_out.appendTo(next);
+        };
+        auto finish = [&](LValue bits) {
+            results.append(m_out.anchor(bits));
+            m_out.jump(continuation);
+        };
+        auto either = [&](LValue condition, const auto& ifTrue) {
+            LBasicBlock taken = m_out.newBlock();
+            LBasicBlock notTaken = m_out.newBlock();
+            m_out.branch(condition, unsure(taken), unsure(notTaken));
+            m_out.appendTo(taken);
+            ifTrue();
+            m_out.appendTo(notTaken);
+        };
+        auto convertInt32 = [&] {
+            LValue integer = unboxInt32(value);
+            unsigned unusedBits = 32 - std::min(32u, FFI::nativeSizeInBytes(type) * 8);
+            if (unusedBits) {
+                LValue shifted = m_out.shl(integer, m_out.constInt32(unusedBits));
+                require(m_out.equal(integer, FFI::isSigned(type) ? m_out.aShr(shifted, m_out.constInt32(unusedBits)) : m_out.lShr(shifted, m_out.constInt32(unusedBits))));
+            } else if (!FFI::isSigned(type))
+                require(m_out.greaterThanOrEqual(integer, m_out.int32Zero));
+            finish(m_out.signExt32To64(integer));
+        };
+        auto convertBigInt = [&] {
+            require(m_out.belowOrEqual(m_out.load32NonNegative(value, m_heaps.JSBigInt_length), m_out.int32One));
+            LValue isNegative = m_out.testNonZero32(m_out.load8ZeroExt32(value, m_heaps.JSCell_typeInfoFlags), m_out.constInt32(TypeInfoPerCellBit));
+            LValue bits = toBigInt64(value);
+            require(m_out.equal(isNegative, FFI::isSigned(type) ? m_out.lessThan(bits, m_out.int64Zero) : m_out.booleanFalse));
+            finish(bits);
+        };
+
+        switch (type) {
+        case FFI::Type::Int8:
+        case FFI::Type::Uint8:
+        case FFI::Type::Int16:
+        case FFI::Type::Uint16:
+        case FFI::Type::Int32:
+        case FFI::Type::Uint32:
+            require(isInt32(value, valueType));
+            convertInt32();
+            break;
+        case FFI::Type::Int64:
+        case FFI::Type::Uint64:
+            either(isInt32(value, valueType), convertInt32);
+            require(isCell(value, valueType));
+            require(isHeapBigInt(value, valueType & SpecCell));
+            convertBigInt();
+            break;
+        case FFI::Type::Double:
+        case FFI::Type::Float: {
+            auto finishDouble = [&](LValue number) {
+                finish(type == FFI::Type::Double ? m_out.bitCast(number, Int64) : m_out.zeroExt(m_out.bitCast(m_out.doubleToFloat(number), Int32), Int64));
+            };
+            either(isInt32(value, valueType), [&] { finishDouble(m_out.intToDouble(unboxInt32(value))); });
+            require(isNumber(value, valueType));
+            finishDouble(unboxDouble(value));
+            break;
+        }
+        case FFI::Type::Pointer: {
+            either(isNotCell(value, valueType), [&] {
+                require(isOther(value, valueType & ~SpecCell));
+                finish(m_out.int64Zero);
+            });
+            either(isHeapBigInt(value, valueType & SpecCell), convertBigInt);
+            require(m_out.belowOrEqual(
+                m_out.sub(m_out.load8ZeroExt32(value, m_heaps.JSCell_typeInfoType), m_out.constInt32(FirstTypedArrayType)),
+                m_out.constInt32(LastTypedArrayType - FirstTypedArrayType)));
+            require(m_out.equal(
+                m_out.bitAnd(m_out.load8ZeroExt32(value, m_heaps.JSArrayBufferView_mode), m_out.constInt32(isHavingArrayBufferMode | isResizableOrGrowableSharedMode)),
+                m_out.constInt32(isHavingArrayBufferMode)));
+            require(m_out.notZero64(m_out.load64(value, m_heaps.JSArrayBufferView_length)));
+            LValue vector = m_out.loadPtr(value, m_heaps.JSArrayBufferView_vector);
+            require(m_out.notNull(vector));
+            finish(caged(Gigacage::Primitive, vector, value));
+            break;
+        }
+        default:
+            DFG_CRASH(m_graph, m_node, "Bad argument type for a strict FFI function"_s);
+            break;
+        }
+        return results;
+    }
+
     LValue callWithNumberOfFPRsForVariadicTarget(LType returnType, LValue callee, const Vector<LValue>& operands, const FFI::CallLayout& layout)
     {
         PatchpointValue* patchpoint = m_out.patchpoint(returnType);
@@ -15782,6 +15873,7 @@ IGNORE_CLANG_WARNINGS_END
             return m_out.addPtr(slots, slotOffset(index));
         };
 
+        const bool isStrict = ffiFunction->isStrict();
         bool needsArena = false;
         {
             for (unsigned i = 0; i < nativeArgumentCount; ++i) {
@@ -15792,6 +15884,9 @@ IGNORE_CLANG_WARNINGS_END
                 switch (type) {
                 case FFI::Type::CString:
                     needsArena = true;
+                    break;
+                case FFI::Type::Pointer:
+                    needsArena |= isStrict && (provenType(edge) & SpecString);
                     break;
                 default:
                     break;
@@ -15819,7 +15914,10 @@ IGNORE_CLANG_WARNINGS_END
             m_out.appendTo(continuation, lastNext);
         };
 
-        if (needsArena)
+        TypedPointer arenaDepth = m_out.absolute(context.arena().addressOfDepth());
+        if (needsArena && isStrict)
+            m_out.store32(m_out.add(m_out.load32(arenaDepth), m_out.int32One), arenaDepth);
+        else if (needsArena)
             vmCall(Void, operationFFIArenaEnter, weakPointer(globalObject));
 
         Vector<LValue> keepAliveValues;
@@ -15901,6 +15999,33 @@ IGNORE_CLANG_WARNINGS_END
                 keepAliveValues.append(value);
                 LValue typeTag = m_out.constInt32(static_cast<int32_t>(static_cast<uint32_t>(type)));
                 TypedPointer slot = slotPointer(i, 0);
+
+                if (isStrict) {
+                    LBasicBlock slowCase = m_out.newBlock();
+                    LBasicBlock continuation = m_out.newBlock();
+                    Vector<ValueFromBlock, 4> results = strictFFIArgument(type, value, provenType(edge), slowCase, continuation);
+
+                    LBasicBlock lastNext = m_out.appendTo(slowCase, continuation);
+                    if (needsArena) {
+                        callPreflight();
+                        exceptionCheckWithArenaExit(m_out.call(toOperationType(Void), m_out.operation(operationFFIWriteStrictSlot), weakPointer(ffiFunction), m_out.constInt32(i), value, slotAddress(i)));
+                    } else
+                        vmCall(Void, operationFFIWriteStrictSlot, weakPointer(ffiFunction), m_out.constInt32(i), value, slotAddress(i));
+                    results.append(m_out.anchor(m_out.load64(slot)));
+                    m_out.jump(continuation);
+
+                    m_out.appendTo(continuation, lastNext);
+                    LValue bits = m_out.phi(Int64, results);
+                    if constexpr (!directCall)
+                        m_out.store64(bits, slot);
+                    else if (type == FFI::Type::Double)
+                        directOperand = m_out.bitCast(bits, Double);
+                    else if (type == FFI::Type::Float)
+                        directOperand = m_out.bitCast(m_out.castToInt32(bits), Float);
+                    else
+                        directOperand = FFI::nativeSizeInBytes(type) <= 4 ? m_out.castToInt32(bits) : bits;
+                    break;
+                }
 
                 auto emitSlowConversion = [&] {
                     if (needsArena) {
@@ -16081,6 +16206,24 @@ IGNORE_CLANG_WARNINGS_END
         if (!keepAliveValues.isEmpty())
             ensureStillAliveHere(keepAliveValues);
 
+        if (needsArena && isStrict) {
+            LBasicBlock hasNoChunks = m_out.newBlock();
+            LBasicBlock hasChunks = m_out.newBlock();
+            LBasicBlock continuation = m_out.newBlock();
+            m_out.branch(m_out.isZero32(m_out.load32(m_out.absolute(context.arena().addressOfUsedChunks()))), unsure(hasNoChunks), unsure(hasChunks));
+
+            LBasicBlock lastNext = m_out.appendTo(hasNoChunks, hasChunks);
+            m_out.store32(m_out.sub(m_out.load32(arenaDepth), m_out.int32One), arenaDepth);
+            m_out.jump(continuation);
+
+            m_out.appendTo(hasChunks, continuation);
+            vmCall(Void, operationFFIArenaExit, weakPointer(globalObject));
+            m_out.jump(continuation);
+
+            m_out.appendTo(continuation, lastNext);
+            needsArena = false;
+        }
+
         TypedPointer returnSlot = slotPointer(nativeArgumentCount);
         switch (returnType) {
         case FFI::Type::Void:
@@ -16120,7 +16263,9 @@ IGNORE_CLANG_WARNINGS_END
             LValue slotValue = m_out.load64(returnSlot);
             LValue typeTag = m_out.constInt32(static_cast<int32_t>(static_cast<uint32_t>(returnType)));
             LValue boxed;
-            if (needsArena) {
+            if (isStrict)
+                boxed = allocateHeapBigInt64(slotValue, FFI::isSigned(returnType));
+            else if (needsArena) {
                 callPreflight();
                 LValue result = m_out.call(toOperationType(Int64), m_out.operation(operationFFIBoxSlot), weakPointer(globalObject), typeTag, slotValue, m_out.constInt32(0));
                 boxed = m_out.extract(result, 0);

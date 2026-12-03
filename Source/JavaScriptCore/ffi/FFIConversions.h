@@ -35,9 +35,13 @@
 #include "JSCJSValue.h"
 #include "JSExportMacros.h"
 #include "OperationResult.h"
+#include <optional>
 
 namespace JSC {
 
+class ArrayBuffer;
+class JSArrayBufferView;
+class JSFFIFunction;
 class JSGlobalObject;
 
 namespace FFI {
@@ -45,6 +49,17 @@ namespace FFI {
 String stringFromCString(const char*);
 
 JS_EXPORT_PRIVATE bool writeSlotFromJSValue(JSGlobalObject*, FFIContext&, Type, JSValue, uint64_t& slotOut, StringArena* arena);
+
+// The slot of a Number or BigInt that `type` (i8 to u64, f32, f64) holds without coercion. Runs no script and does not throw.
+JS_EXPORT_PRIVATE std::optional<uint64_t> strictSlotFromNumeric(Type, JSValue);
+
+// Addresses that stay valid for as long as the buffer keeps its bytes. Null for an empty buffer that cannot grow.
+JS_EXPORT_PRIVATE uint64_t stableAddress(ArrayBuffer&);
+// Gives the view its buffer, which can move the bytes and can fail for lack of memory. The view must be inside its buffer.
+JS_EXPORT_PRIVATE std::optional<uint64_t> stableAddress(JSArrayBufferView&);
+
+// Runs no script. Needs an open scope of the string arena.
+void writeStrictArgumentSlot(JSGlobalObject*, JSFFIFunction&, unsigned index, JSValue, uint64_t& slotOut);
 
 JS_EXPORT_PRIVATE JSValue jsValueFromSlot(JSGlobalObject*, FFIContext&, Type, uint64_t slot);
 
@@ -59,6 +74,7 @@ JS_EXPORT_PRIVATE int64_t doubleToInt64(double);
 
 JSC_DECLARE_JIT_OPERATION(operationFFIBoxSlot, EncodedJSValue, (JSGlobalObject*, uint32_t typeTag, uint64_t slot, int32_t exitArena));
 JSC_DECLARE_JIT_OPERATION(operationFFIWriteSlot, void, (JSGlobalObject*, FFI::FFIContext*, uint32_t typeTag, EncodedJSValue value, uint64_t* slot));
+JSC_DECLARE_JIT_OPERATION(operationFFIWriteStrictSlot, void, (JSFFIFunction*, uint32_t index, EncodedJSValue value, uint64_t* slot));
 JSC_DECLARE_JIT_OPERATION(operationFFIArenaEnter, void, (JSGlobalObject*));
 JSC_DECLARE_JIT_OPERATION(operationFFIArenaExit, void, (JSGlobalObject*));
 

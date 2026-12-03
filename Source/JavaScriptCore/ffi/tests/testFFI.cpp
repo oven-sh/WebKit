@@ -49,6 +49,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include "Completion.h"
 #include "ConstructData.h"
 #include "ErrorInstance.h"
+#include "FFICallbackThunk.h"
 #include "FFICallingConvention.h"
 #include "FFIContext.h"
 #include "FFIConversions.h"
@@ -1603,7 +1604,7 @@ static void differentialCase(ASCIILiteral name, R (*function)(Arguments...), Vec
         Vector<uint64_t> nativeSlots(FillWith { }, argumentCount + 1, 0);
         memcpy(nativeSlots.mutableSpan().data(), slots, sizeof(uint64_t) * argumentCount);
 
-        switch (Options::useJIT() ? iteration % 3 : 0) {
+        switch (Options::useJIT() ? iteration % 4 : 0) {
         case 0:
             FFI::invokeThroughStub(invokeStub(), *signature, reinterpret_cast<void*>(function), slots);
             break;
@@ -1612,6 +1613,9 @@ static void differentialCase(ASCIILiteral name, R (*function)(Arguments...), Vec
             break;
         case 2:
             freshThunk(reinterpret_cast<void*>(function), slots);
+            break;
+        case 3:
+            FFI::invokeWithoutGeneratedCode(*signature, reinterpret_cast<void*>(function), slots);
             break;
         }
 
@@ -2463,6 +2467,158 @@ static void testOptimizingTierPointerArgumentWithNonViewCells()
     }
 }
 
+static void testStrictNumericConversions()
+{
+    using T = FFI::Type;
+    JSGlobalObject* globalObject = s_globalObject;
+    auto accepts = [](T type, JSValue value, uint64_t expected) {
+        auto slot = FFI::strictSlotFromNumeric(type, value);
+        FFI_CHECK(slot);
+        if (slot)
+            FFI_CHECK_EQ_HEX(*slot, expected);
+    };
+    auto rejects = [](T type, JSValue value) {
+        FFI_CHECK(!FFI::strictSlotFromNumeric(type, value));
+    };
+
+    struct Range {
+        T type;
+        int64_t min;
+        int64_t max;
+    };
+    constexpr auto safe = static_cast<int64_t>(maxSafeInteger());
+    for (auto [type, min, max] : { Range { T::Int8, INT8_MIN, INT8_MAX }, Range { T::Uint8, 0, UINT8_MAX }, Range { T::Int16, INT16_MIN, INT16_MAX }, Range { T::Uint16, 0, UINT16_MAX },
+        Range { T::Int32, INT32_MIN, INT32_MAX }, Range { T::Uint32, 0, UINT32_MAX }, Range { T::Int64, -safe, safe }, Range { T::Uint64, 0, safe } }) {
+        for (int64_t value : { min, max, int64_t { 0 }, int64_t { 1 } }) {
+            accepts(type, jsNumber(value), value);
+            accepts(type, jsDoubleNumber(value), value);
+        }
+        accepts(type, jsDoubleNumber(-0.0), 0);
+        rejects(type, jsNumber(min - 1));
+        rejects(type, jsNumber(max + 1));
+        for (double value : { 0.5, -0.5, 1e300, PNaN, std::numeric_limits<double>::infinity(), -std::numeric_limits<double>::infinity() })
+            rejects(type, jsDoubleNumber(value));
+        for (JSValue value : { jsUndefined(), jsNull(), jsBoolean(true), JSValue(jsEmptyString(*s_vm)), JSValue(globalObject) })
+            rejects(type, value);
+        if (type != T::Int64 && type != T::Uint64)
+            rejects(type, JSBigInt::createFrom(globalObject, 1));
+    }
+
+    accepts(T::Int64, JSBigInt::createFrom(globalObject, 0), 0);
+    accepts(T::Int64, JSBigInt::createFrom(globalObject, std::numeric_limits<int64_t>::min()), 1ull << 63);
+    accepts(T::Int64, JSBigInt::createFrom(globalObject, std::numeric_limits<int64_t>::max()), (1ull << 63) - 1);
+    rejects(T::Int64, JSBigInt::createFrom(globalObject, uint64_t { 1 } << 63));
+    rejects(T::Int64, JSBigInt::createFrom(globalObject, -(static_cast<Int128>(1) << 63) - 1));
+    rejects(T::Int64, JSBigInt::createFrom(globalObject, -(static_cast<Int128>(1) << 64)));
+    accepts(T::Uint64, JSBigInt::createFrom(globalObject, std::numeric_limits<uint64_t>::max()), std::numeric_limits<uint64_t>::max());
+    rejects(T::Uint64, JSBigInt::createFrom(globalObject, -1));
+    rejects(T::Uint64, JSBigInt::createFrom(globalObject, static_cast<Int128>(1) << 64));
+
+    accepts(T::Double, jsNumber(3), std::bit_cast<uint64_t>(3.0));
+    accepts(T::Double, jsDoubleNumber(-0.0), 1ull << 63);
+    accepts(T::Float, jsDoubleNumber(0.1), std::bit_cast<uint32_t>(0.1f));
+    accepts(T::Float, jsDoubleNumber(1e300), std::bit_cast<uint32_t>(std::numeric_limits<float>::infinity()));
+    for (T type : { T::Float, T::Double }) {
+        rejects(type, jsUndefined());
+        rejects(type, jsBoolean(false));
+        rejects(type, JSBigInt::createFrom(globalObject, 1));
+    }
+}
+
+static std::optional<std::pair<FFI::StrictError, unsigned>> s_lastStrictError;
+
+static void recordStrictError(JSGlobalObject* globalObject, FFI::StrictError error, const FFI::Signature&, unsigned detail)
+{
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    s_lastStrictError = { error, detail };
+    throwTypeError(globalObject, scope);
+}
+
+static void testStrictFunctionInEveryTier()
+{
+    VM& vm = *s_vm;
+    JSGlobalObject* globalObject = s_globalObject;
+    using T = FFI::Type;
+    using E = FFI::StrictError;
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+
+    for (JITType tier : { JITType::InterpreterThunk, JITType::BaselineJIT, JITType::DFGJIT, JITType::FTLJIT }) {
+        if ((tier == JITType::DFGJIT && !Options::useDFGJIT()) || (tier == JITType::FTLJIT && !Options::useFTLJIT()))
+            continue;
+
+        T argumentTypes[] = { T::Pointer, T::Uint64 };
+        auto* function = JSFFIFunction::createStrict(vm, globalObject, JSFFIFunction::createStrictStructure(vm, globalObject),
+            FFI::Signature::tryCreate(std::span<const T>(argumentTypes), T::Int32).releaseNonNull(), reinterpret_cast<void*>(ffi_view_last_byte), "lastByte"_s, nullptr, recordStrictError);
+        JSValue makeHot = evaluate(globalObject, makeSource(makeString("(function (f) { return function hot"_s, static_cast<unsigned>(tier), "(a, b) { return f(a, b); } })"_s), SourceOrigin(), SourceTaintedOrigin::Untainted));
+        MarkedArgumentBuffer functionArgument;
+        functionArgument.append(function);
+        auto* hot = uncheckedDowncast<JSFunction>(callFunction(makeHot, functionArgument));
+
+        auto callHot = [&](JSValue pointer, JSValue length) {
+            MarkedArgumentBuffer arguments;
+            arguments.append(pointer);
+            arguments.append(length);
+            s_lastStrictError = std::nullopt;
+            JSValue result = call(globalObject, hot, getCallData(hot), jsUndefined(), arguments);
+            FFI_CHECK_EQ(!!scope.exception(), !!s_lastStrictError);
+            scope.clearException();
+            return result;
+        };
+        auto failsWith = [&](JSValue pointer, JSValue length, E error, unsigned detail) {
+            callHot(pointer, length);
+            FFI_CHECK(s_lastStrictError == std::pair(error, detail));
+        };
+        auto currentTier = [&] { return hot->jsExecutable()->codeBlockForCall()->jitType(); };
+
+        JSUint8Array* view = makeUint8Array(16);
+        view->typedVector()[15] = 77;
+        JSValue length = JSBigInt::createFrom(globalObject, 16);
+        unsigned mismatches = callHot(view, length) != jsNumber(77);
+        for (unsigned i = 0; i < 5000000 && currentTier() < tier; ++i) {
+            mismatches += callHot(view, length) != jsNumber(77);
+            vm.heap.completeAllJITPlans();
+        }
+        FFI_CHECK(!mismatches);
+        FFI_CHECK(currentTier() >= tier);
+
+        FFI_CHECK(callHot(jsString(vm, String("abc"_s)), jsNumber(3)) == jsNumber('c'));
+        failsWith(jsNumber(1), length, E::InvalidValue, 0);
+        failsWith(JSBigInt::createFrom(globalObject, -1), length, E::PointerOutOfRange, 0);
+        failsWith(jsString(vm, String(std::span<const Latin1Character>({ 'a', 0, 'b' }))), length, E::NullInString, 0);
+        failsWith(view, jsNumber(-1), E::InvalidValue, 1);
+        failsWith(view, jsUndefined(), E::InvalidValue, 1);
+
+        ArrayBufferContents contents;
+        FFI_CHECK(view->possiblySharedBuffer()->transferTo(vm, contents));
+        failsWith(view, length, E::DetachedView, 0);
+        failsWith(view->possiblySharedJSBuffer(globalObject), length, E::DetachedBuffer, 0);
+
+        function->close(vm);
+        failsWith(jsNull(), jsNumber(0), E::Closed, 2);
+        FFI_CHECK(!*ffiContext().stringArena().addressOfDepth());
+    }
+}
+
+static void testPermanentCallbackEntryOutlivesItsThread()
+{
+    using T = FFI::Type;
+    static int32_t offset = 7;
+    void* address = nullptr;
+    Thread::create("testFFI"_s, [&] {
+        T argumentTypes[] = { T::Int32 };
+        address = FFI::tryCreatePermanentCallbackEntry(FFI::Signature::tryCreate(std::span<const T>(argumentTypes), T::Int32).releaseNonNull(), [](void* context, std::span<uint64_t> slots) {
+            if (slots[0])
+                slots[1] = slots[0] + *static_cast<int32_t*>(context);
+        }, &offset);
+    })->waitForCompletion();
+    FFI_CHECK_EQ(!!address, FFI::codeSource() != FFI::CodeSource::None);
+    if (!address)
+        return;
+    s_vm->heap.collectNow(Sync, CollectionScope::Full);
+    FFI_CHECK_EQ(ffi_call_cb_i32(reinterpret_cast<int32_t (*)(int32_t)>(address), -9), -2);
+    FFI_CHECK_EQ(ffi_call_cb_i32(reinterpret_cast<int32_t (*)(int32_t)>(address), 0), 0);
+}
+
 static void testFixtureTable()
 {
     auto fixtures = ffiTestFixtures();
@@ -2519,12 +2675,15 @@ static int runAll()
         RUN(testCallLayoutAgainstReferenceModel());
         RUN(testDoubleToInt64());
         RUN(testConversions());
+        RUN(testStrictNumericConversions());
         RUN(testInvokeThunkDifferential());
         RUN(testCanaries());
         RUN(testJSFFIFunctionEndToEnd());
         if (Options::useJIT()) {
             RUN(testCallbackThunkEndToEnd());
             RUN(testOptimizingTierPointerArgumentWithNonViewCells());
+            RUN(testStrictFunctionInEveryTier());
+            RUN(testPermanentCallbackEntryOutlivesItsThread());
         } else
             dataLogLn("testFFI: the JIT is disabled, so callbacks are skipped.");
     }

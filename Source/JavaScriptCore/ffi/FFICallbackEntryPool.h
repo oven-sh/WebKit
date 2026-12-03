@@ -27,6 +27,7 @@ class JSFFICallback;
 namespace FFI {
 
 class Stubs;
+struct PermanentCallbackEntry;
 
 class CallbackEntryPool {
     WTF_MAKE_NONCOPYABLE(CallbackEntryPool);
@@ -44,6 +45,14 @@ public:
     JS_EXPORT_PRIVATE std::expected<unsigned, Failure> acquire();
     JS_EXPORT_PRIVATE void bind(unsigned entry, JSFFICallback&);
     JS_EXPORT_PRIVATE void release(unsigned entry);
+
+    // The entry is not released. Its word has the lowest bit set.
+    void bind(unsigned entry, PermanentCallbackEntry&);
+    static PermanentCallbackEntry* permanentEntryInWord(JSFFICallback* word)
+    {
+        auto bits = std::bit_cast<uintptr_t>(word);
+        return bits & 1 ? std::bit_cast<PermanentCallbackEntry*>(bits - 1) : nullptr;
+    }
 
     JS_EXPORT_PRIVATE void* entrypoint(unsigned entry) const;
     // An entry that is called reads its word through its context and asks nothing here.

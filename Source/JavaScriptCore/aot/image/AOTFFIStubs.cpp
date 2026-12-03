@@ -10,6 +10,7 @@
 
 #include "AOTBuildContext.h"
 #include "AOTBuiltinIDs.h"
+#include "AOTBuiltinTable.h"
 #include "AOTCodeTemplates.h"
 #include "AOTFacts.h"
 #include "AOTImageBuilder.h"
@@ -21,14 +22,21 @@
 
 namespace JSC { namespace AOT {
 
-bool mayUseFFI(const Typed::Facts& facts, const CompileOptions& options)
+bool mayUseFFI(const BuiltinTable& builtins, const Typed::Facts& facts, const CompileOptions& options)
 {
     if (options.excludesForeignCalls())
         return false;
     OptionSet<ImageFlag> flags = flagsForUnseenCode(facts, options);
     if (flags.contains(ImageFlag::AdmitsUnknownJavaScript) && (!options.excludesForeignCallsOfUnseenCode() || flags.contains(ImageFlag::AllowsLibrarySource)))
         return true;
-    return facts.isUsedByOperation(Builtins::BunFFI) || facts.isUsedByOperation(Builtins::NativeBindgenFfiBindTsCc);
+    if (facts.isUsedByOperation(Builtins::BunFFI) || facts.isUsedByOperation(Builtins::NativeBindgenFfiBindTsCc))
+        return true;
+    return std::ranges::any_of(builtins.loadersOfMachineCode(), [&](const BuiltinLoaderOfMachineCode& loader) {
+        auto isUsed = [&](BuiltinID builtin) {
+            return builtin && facts.isUsedByOperation(builtins.canonicalID(builtin));
+        };
+        return builtins.has(BuiltinMark::LoadsCodeWithoutJSAccess, builtins.canonicalID(loader.callee)) && (isUsed(loader.callee) || isUsed(loader.named));
+    });
 }
 
 #if FFI_STUBS_SUPPORTED

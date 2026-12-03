@@ -977,7 +977,7 @@ BuiltImage buildImage(ImageInputs&& inputs, BuildContext& context)
             StepTimes steps(context, nameOfLaneSteps);
             index.emplace(functions, &context.parallelLoops());
             steps.didFinish("index functions"_s);
-            if (mayUseFFI(inputs.facts, context.options()))
+            if (mayUseFFI(program.builtins(), inputs.facts, context.options()))
                 ffiStubs = generateFFIStubs(context);
             steps.didFinish("generate FFI stubs"_s);
             webAssembly = compileWebAssemblyModules(program, templates, context, &numbers.otherStringsWithText(), WTF::move(inputs.earlyWasmModules), &functions);

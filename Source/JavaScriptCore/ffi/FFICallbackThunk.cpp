@@ -219,9 +219,9 @@ static void emitStoreIncomingArgumentFPR(CCallHelpers& jit, Type type, FPRReg so
 
 } // anonymous namespace
 
-MacroAssemblerCodeRef<JITThunkPtrTag> generateCallbackThunk(VM&, JSFFICallback& callback)
+template<typename Operation>
+static MacroAssemblerCodeRef<JITThunkPtrTag> generateCallbackThunk(const Signature& signature, void* callback, Operation dispatchOperation)
 {
-    Signature& signature = callback.signature();
     const NativeCC cc = hostNativeCC();
     const CallLayout layout = computeCallLayout(cc, signature, Direction::Incoming);
     const auto integerArgumentGPRs = integerArgumentRegisters(cc);
@@ -276,9 +276,8 @@ MacroAssemblerCodeRef<JITThunkPtrTag> generateCallbackThunk(VM&, JSFFICallback& 
     }
 
     jit.addPtr(CCallHelpers::TrustedImm32(slotsOffsetFromFP), GPRInfo::callFrameRegister, GPRInfo::argumentGPR1);
-    jit.move(CCallHelpers::TrustedImmPtr(&callback), GPRInfo::argumentGPR0);
-    auto dispatchOperation = callback.isThreadsafe() ? tagCFunction<OperationPtrTag>(ffiCallbackDispatchThreadsafe) : tagCFunction<OperationPtrTag>(ffiCallbackDispatch);
-    jit.move(CCallHelpers::TrustedImmPtr(dispatchOperation), thunkScratchGPR);
+    jit.move(CCallHelpers::TrustedImmPtr(callback), GPRInfo::argumentGPR0);
+    jit.move(CCallHelpers::TrustedImmPtr(tagCFunction<OperationPtrTag>(dispatchOperation)), thunkScratchGPR);
     jit.call(thunkScratchGPR, OperationPtrTag);
 
     const CCallHelpers::Address returnSlot(GPRInfo::callFrameRegister, slotsOffsetFromFP + static_cast<int>(argumentCount * slotSize));
@@ -308,6 +307,52 @@ MacroAssemblerCodeRef<JITThunkPtrTag> generateCallbackThunk(VM&, JSFFICallback& 
 
     patchBuffer.setIsThunk();
     return FINALIZE_CODE_IF(Options::dumpDisassembly() || Options::dumpFFIDisassembly(), patchBuffer, JITThunkPtrTag, "FFICallbackThunk"_s, "FFI callback %s", signature.toString().ascii().data());
+}
+
+MacroAssemblerCodeRef<JITThunkPtrTag> generateCallbackThunk(VM&, JSFFICallback& callback)
+{
+    return generateCallbackThunk(callback.signature(), &callback, callback.isThreadsafe() ? ffiCallbackDispatchThreadsafe : ffiCallbackDispatch);
+}
+
+struct PermanentCallbackEntry {
+    WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(PermanentCallbackEntry);
+
+    const Ref<Signature> signature;
+    EmbedderDispatch dispatch;
+    void* context;
+    MacroAssemblerCodeRef<JITThunkPtrTag> code { };
+    PermanentCallbackEntry* previous { nullptr };
+};
+
+void* tryCreatePermanentCallbackEntry(Ref<Signature>&& signature, EmbedderDispatch dispatch, void* context)
+{
+    std::unique_ptr<PermanentCallbackEntry> entry(new PermanentCallbackEntry { WTF::move(signature), dispatch, context });
+    void* address = nullptr;
+    switch (codeSource()) {
+    case CodeSource::None:
+        return nullptr;
+    case CodeSource::JIT:
+        entry->code = generateCallbackThunk(entry->signature.get(), entry.get(), ffiCallbackDispatchToEmbedder);
+        if (!entry->code)
+            return nullptr;
+        address = untagCFunctionPtr<void*, JITThunkPtrTag>(entry->code.code().taggedPtr());
+        break;
+    case CodeSource::Stubs: {
+        auto& pool = CallbackEntryPool::singleton();
+        auto index = pool.acquire();
+        if (!index)
+            return nullptr;
+        pool.bind(*index, *entry);
+        address = pool.entrypoint(*index);
+        break;
+    }
+    }
+
+    // A leak detector does not look into generated code.
+    static constinit std::atomic<PermanentCallbackEntry*> last { nullptr };
+    entry->previous = last.exchange(entry.get());
+    entry.release();
+    return address;
 }
 
 #if FFI_STUBS_SUPPORTED
@@ -373,49 +418,6 @@ Vector<CCallHelpers::Label> emitCallbackEntries(CCallHelpers& jit, unsigned numb
 
 } // namespace FFI
 
-namespace FFI {
-
-class CallbackEntryScope {
-    WTF_MAKE_NONCOPYABLE(CallbackEntryScope);
-public:
-    explicit CallbackEntryScope(VM& vm)
-        : m_vm(vm)
-    {
-#if ENABLE(EXCEPTION_SCOPE_VERIFICATION)
-        m_savedNeedExceptionCheck = m_vm.m_needExceptionCheck;
-        if (m_savedNeedExceptionCheck) {
-            m_savedThrowPointRecursionDepth = m_vm.m_simulatedThrowPointRecursionDepth;
-            m_savedThrowPointLocation = m_vm.m_simulatedThrowPointLocation;
-            m_savedNativeStackTraceOfLastSimulatedThrow = WTF::move(m_vm.m_nativeStackTraceOfLastSimulatedThrow);
-            m_vm.m_needExceptionCheck = false;
-        }
-#endif
-    }
-
-    ~CallbackEntryScope()
-    {
-#if ENABLE(EXCEPTION_SCOPE_VERIFICATION)
-        if (m_vm.m_needExceptionCheck || !m_savedNeedExceptionCheck)
-            return;
-        m_vm.m_needExceptionCheck = true;
-        m_vm.m_simulatedThrowPointRecursionDepth = m_savedThrowPointRecursionDepth;
-        m_vm.m_simulatedThrowPointLocation = m_savedThrowPointLocation;
-        m_vm.m_nativeStackTraceOfLastSimulatedThrow = WTF::move(m_savedNativeStackTraceOfLastSimulatedThrow);
-#endif
-    }
-
-private:
-    VM& m_vm;
-#if ENABLE(EXCEPTION_SCOPE_VERIFICATION)
-    bool m_savedNeedExceptionCheck { false };
-    unsigned m_savedThrowPointRecursionDepth { 0 };
-    ExceptionEventLocation m_savedThrowPointLocation;
-    std::unique_ptr<StackTrace> m_savedNativeStackTraceOfLastSimulatedThrow;
-#endif
-};
-
-} // namespace FFI
-
 JSC_DEFINE_JIT_OPERATION(ffiCallbackDispatchThreadsafe, EncodedJSValue, (JSFFICallback* callback, uint64_t* slots))
 {
     ASSERT(callback->isThreadsafe());
@@ -431,6 +433,13 @@ JSC_DEFINE_JIT_OPERATION(ffiCallbackDispatchThreadsafe, EncodedJSValue, (JSFFICa
     }
     slots[argumentCount] = 0;
     return { encodedJSUndefined(), nullptr };
+}
+
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(ffiCallbackDispatchToEmbedder, void, (FFI::PermanentCallbackEntry* entry, uint64_t* slots))
+{
+    unsigned argumentCount = entry->signature->argumentCount();
+    slots[argumentCount] = 0;
+    entry->dispatch(entry->context, unsafeMakeSpan(slots, argumentCount + 1));
 }
 
 JSC_DEFINE_JIT_OPERATION(ffiCallbackDispatch, EncodedJSValue, (JSFFICallback* callback, uint64_t* slots))
@@ -525,8 +534,9 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(ffiCallbackEnter, void, (uint32_t entryInBlock
 {
     JSFFICallback* callback = callbacksOfBlock[entryInBlock].load(std::memory_order_acquire);
     RELEASE_ASSERT(callback);
+    auto* permanentEntry = FFI::CallbackEntryPool::permanentEntryInWord(callback);
 
-    FFI::Signature& signature = callback->signature();
+    FFI::Signature& signature = permanentEntry ? permanentEntry->signature.get() : callback->signature();
     const FFI::CallLayout& layout = signature.callLayout();
     const unsigned argumentCount = signature.argumentCount();
     ASSERT(argumentCount <= FFI::Signature::maxArguments);
@@ -535,7 +545,9 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(ffiCallbackEnter, void, (uint32_t entryInBlock
         slots[i] = FFI::normalizeSlot(signature.argumentType(i), readIncomingArgument(layout, i, *registers, frame));
     slots[argumentCount] = 0;
 
-    if (callback->isThreadsafe())
+    if (permanentEntry)
+        ffiCallbackDispatchToEmbedder(permanentEntry, slots);
+    else if (callback->isThreadsafe())
         ffiCallbackDispatchThreadsafe(callback, slots);
     else
         ffiCallbackDispatch(callback, slots);
@@ -605,6 +617,11 @@ namespace FFI {
 void runThreadsafeInvocation(ThreadsafeInvocation&)
 {
     RELEASE_ASSERT_NOT_REACHED(); // unreachable: no threadsafe callback exists to have queued this
+}
+
+void* tryCreatePermanentCallbackEntry(Ref<Signature>&&, EmbedderDispatch, void*)
+{
+    return nullptr;
 }
 } // namespace FFI
 

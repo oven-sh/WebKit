@@ -150,6 +150,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 
 #if USE(BUN_JSC_ADDITIONS)
 #include "BunFFI.h"
+#include "FFICallbackThunk.h"
 #include "FFIContext.h"
 #include "FFIConversions.h"
 #include "FFISignature.h"
@@ -2405,6 +2406,9 @@ static JSC_DECLARE_HOST_FUNCTION(functionSetMaxStackUsage);
 #endif
 #if ENABLE(FFI)
 static JSC_DECLARE_HOST_FUNCTION(functionFFIFunction);
+static JSC_DECLARE_HOST_FUNCTION(functionFFIStrictFunction);
+static JSC_DECLARE_HOST_FUNCTION(functionFFIClose);
+static JSC_DECLARE_HOST_FUNCTION(functionFFIPermanentCallback);
 static JSC_DECLARE_HOST_FUNCTION(functionFFICallback);
 static JSC_DECLARE_HOST_FUNCTION(functionFFIFixture);
 static JSC_DECLARE_HOST_FUNCTION(functionFFIFixtures);
@@ -5853,6 +5857,97 @@ static void dollarVMTestHookAfter(JSGlobalObject* globalObject, CallFrame* callF
 }
 static const FFI::CallHooks dollarVMTestHooks { dollarVMTestHookBefore, dollarVMTestHookAfter };
 
+static void dollarVMThrowStrictError(JSGlobalObject* globalObject, FFI::StrictError error, const FFI::Signature&, unsigned detail)
+{
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    static constexpr std::array names { "Closed"_s, "ArgumentCount"_s, "InvalidValue"_s, "PointerOutOfRange"_s, "DetachedView"_s, "DetachedBuffer"_s, "NullInString"_s };
+    throwTypeError(globalObject, scope, makeString(names[static_cast<unsigned>(error)], ':', detail));
+}
+
+// $vm.ffiStrictFunction(signature, target)
+JSC_DEFINE_HOST_FUNCTION(functionFFIStrictFunction, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    RefPtr<FFI::Signature> signature = FFI::signatureFromJS(globalObject, callFrame->argument(0));
+    RETURN_IF_EXCEPTION(scope, { });
+    if (!FFI::isValidStrictReturnType(signature->returnType()) || !std::ranges::all_of(signature->arguments(), FFI::isValidStrictArgumentType))
+        return throwVMTypeError(globalObject, scope, "$vm.ffiStrictFunction: unsupported type"_s);
+
+    void* target = dollarVMFFIPointerFromJS(globalObject, callFrame->argument(1));
+    RETURN_IF_EXCEPTION(scope, { });
+
+    String name = signature->toString();
+    RELEASE_AND_RETURN(scope, JSValue::encode(JSFFIFunction::createStrict(vm, globalObject, JSFFIFunction::createStrictStructure(vm, globalObject), signature.releaseNonNull(), target, name, nullptr, dollarVMThrowStrictError)));
+}
+
+JSC_DEFINE_HOST_FUNCTION(functionFFIClose, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    auto* function = dynamicDowncast<JSFFIFunction>(callFrame->argument(0));
+    if (!function || !function->isStrict())
+        return throwVMTypeError(globalObject, scope, "$vm.ffiClose: expected a strict function"_s);
+    function->close(vm);
+    return JSValue::encode(jsUndefined());
+}
+
+struct DollarVMPermanentCallback {
+    WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(DollarVMPermanentCallback);
+
+    VM& vm;
+    Strong<JSObject> callable;
+    const Ref<FFI::Signature> signature;
+};
+
+// On another thread than the one with the lock of the VM, the result is the number of slots.
+static void dollarVMEmbedderDispatch(void* context, std::span<uint64_t> slots)
+{
+    auto& [vm, callable, signature] = *static_cast<DollarVMPermanentCallback*>(context);
+    if (!vm.currentThreadIsHoldingAPILock()) {
+        slots.back() = slots.size();
+        return;
+    }
+    if (vm.exceptionForInspection())
+        return;
+
+    FFI::CallbackEntryScope entryScope(vm);
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    JSGlobalObject* globalObject = callable->globalObject();
+    MarkedArgumentBuffer arguments;
+    for (unsigned i = 0; i < signature->argumentCount(); ++i) {
+        arguments.append(FFI::jsValueFromSlot(globalObject, globalObject->ffiContext(), signature->argumentType(i), slots[i]));
+        RETURN_IF_EXCEPTION(scope, void());
+    }
+    JSValue result = call(globalObject, callable.get(), getCallData(callable.get()), jsUndefined(), arguments);
+    RETURN_IF_EXCEPTION(scope, void());
+    if (FFI::Type type = signature->returnType(); type != FFI::Type::Void && FFI::isValidStrictReturnType(type))
+        slots.back() = FFI::strictSlotFromNumeric(type, result).value_or(0);
+}
+
+// $vm.ffiPermanentCallback(signature, function): the address, to be called while this VM exists.
+JSC_DEFINE_HOST_FUNCTION(functionFFIPermanentCallback, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    RefPtr<FFI::Signature> signature = FFI::signatureFromJS(globalObject, callFrame->argument(0));
+    RETURN_IF_EXCEPTION(scope, { });
+    if (!callFrame->argument(1).isCallable())
+        return throwVMTypeError(globalObject, scope, "$vm.ffiPermanentCallback: expected a callable"_s);
+
+    auto* callback = new DollarVMPermanentCallback { vm, { vm, asObject(callFrame->argument(1)) }, *signature };
+    void* address = FFI::tryCreatePermanentCallbackEntry(signature.releaseNonNull(), dollarVMEmbedderDispatch, callback);
+    if (!address)
+        delete callback;
+    RELEASE_AND_RETURN(scope, JSValue::encode(JSBigInt::createFrom(globalObject, static_cast<uint64_t>(std::bit_cast<uintptr_t>(address)))));
+}
+
 JSC_DEFINE_HOST_FUNCTION(functionFFIFunction, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     DollarVMAssertScope assertScope;
@@ -6714,6 +6809,9 @@ void JSDollarVM::finishCreation(VM& vm)
 #endif
 #if ENABLE(FFI)
     addFunction(vm, allowIfNotFuzz, "ffiFunction"_s, functionFFIFunction, 4);
+    addFunction(vm, allowIfNotFuzz, "ffiStrictFunction"_s, functionFFIStrictFunction, 2);
+    addFunction(vm, allowIfNotFuzz, "ffiClose"_s, functionFFIClose, 1);
+    addFunction(vm, allowIfNotFuzz, "ffiPermanentCallback"_s, functionFFIPermanentCallback, 2);
     addFunction(vm, allowIfNotFuzz, "ffiCallback"_s, functionFFICallback, 3);
     addFunction(vm, allowIfNotFuzz, "drainThreadsafeCallbacks"_s, functionDrainThreadsafeCallbacks, 0);
     addFunction(vm, allowIfNotFuzz, "ffiFixture"_s, functionFFIFixture, 1);
