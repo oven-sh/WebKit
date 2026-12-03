@@ -7,6 +7,7 @@
 
 #include <array>
 #include <atomic>
+#include <bmalloc/MallocContent.h>
 #include <cstdint>
 #include <limits>
 #include <optional>
@@ -19,20 +20,7 @@
 
 namespace WTF {
 
-// What a block is going to hold. With USE(MALLOC_CONTENT) the embedder's allocator is told, and can keep the addresses
-// of one content from being reused for another. A value is "trusted" if code acts on it without a check.
-enum class MallocContent : uint8_t {
-    Bytes, // Characters, the content of array buffers. Nothing trusted.
-    Numbers, // No pointer and no header. The type does not say whether it is input or a table of the engine.
-    Strings, // A StringImpl and what is allocated behind it.
-    Mixed, // A header or pointers beside characters or wide numbers.
-    JSValues,
-    Objects, // C++ objects, arrays of pointers, tables of the engine.
-    GCCells,
-    GCAuxiliary, // Butterflies and their like.
-    GCBytes, // The content of small typed arrays.
-    Unknown,
-};
+using bmalloc::MallocContent;
 
 // Of a block that has a length, a reference count or pointers beside elements of this content.
 constexpr MallocContent mallocContentWithHeader(MallocContent elements)
@@ -77,6 +65,17 @@ inline constexpr MallocContent mallocContentOf = MallocContentOf<std::remove_cv_
 template<typename T>
 inline constexpr MallocContent mallocContentOfObject = mallocContentOf<T> == MallocContent::Unknown ? MallocContent::Objects : mallocContentOf<T>;
 
+// For the allocator to keep objects of one type from the addresses of another. T may be incomplete.
+template<typename T>
+consteval uint32_t mallocTypeHash()
+{
+    uint32_t hash = 2166136261u;
+    for (char character : __PRETTY_FUNCTION__)
+        hash = (hash ^ static_cast<uint8_t>(character)) * 16777619u;
+    return hash;
+}
+static_assert(mallocTypeHash<int>() != mallocTypeHash<char>());
+
 // Of an array of records with these fields. A number that cannot fill a pointer is a field like those of any object.
 template<typename... Fields>
 inline constexpr MallocContent mallocContentOfRecord = [] {
@@ -113,20 +112,5 @@ template<typename T> struct MallocContentOf<std::atomic<T>> : MallocContentOf<T>
 template<typename T, size_t size> struct MallocContentOf<std::array<T, size>> : MallocContentOf<std::remove_cv_t<T>> { };
 
 } // namespace WTF
-
-#if USE(MALLOC_CONTENT)
-// The embedder defines these. They return null on failure. mi_free() frees their blocks too, and mi_realloc() keeps the content.
-extern "C" {
-void* WTFEmbedderMalloc(WTF::MallocContent, size_t) noexcept;
-void* WTFEmbedderZeroedMalloc(WTF::MallocContent, size_t) noexcept;
-void* WTFEmbedderAlignedMalloc(WTF::MallocContent, size_t alignment, size_t) noexcept;
-// Whole pages. They are not to take memory before they are touched.
-void* WTFEmbedderZeroedAlignedMalloc(WTF::MallocContent, size_t alignment, size_t) noexcept;
-// The content is that of the new block if there is no old one.
-void* WTFEmbedderRealloc(WTF::MallocContent, void*, size_t) noexcept;
-// The block was allocated for this content.
-void WTFEmbedderFree(WTF::MallocContent, void*) noexcept;
-}
-#endif
 
 using WTF::MallocContent;

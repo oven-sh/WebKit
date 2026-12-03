@@ -67,6 +67,13 @@
 #define COMPILER_HAS_CLANG_FEATURE(x) 0
 #endif
 
+/* COMPILER_HAS_CLANG_EXTENSION() - whether the compiler supports a particular language feature, be it as an extension. */
+#ifdef __has_extension
+#define COMPILER_HAS_CLANG_EXTENSION(x) __has_extension(x)
+#else
+#define COMPILER_HAS_CLANG_EXTENSION(x) 0
+#endif
+
 /* COMPILER_HAS_CLANG_DECLSPEC() - whether the compiler supports a Microsoft style __declspec attribute. */
 /* https://clang.llvm.org/docs/LanguageExtensions.html#has-declspec-attribute */
 #ifdef __has_declspec_attribute

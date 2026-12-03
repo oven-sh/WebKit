@@ -230,6 +230,7 @@ set(bmalloc_PUBLIC_HEADERS
     bmalloc/GigacageKind.h
     bmalloc/HeapKind.h
     bmalloc/Logging.h
+    bmalloc/MallocContent.h
     bmalloc/Map.h
     bmalloc/Mutex.h
     bmalloc/Sizes.h
@@ -697,6 +698,10 @@ endif ()
 
 if (USE_EXTERNAL_MIMALLOC)
     add_definitions(-DUSE_EXTERNAL_MIMALLOC=1)
+endif ()
+
+if (USE_MALLOC_CONTENT)
+    add_definitions(-DUSE_MALLOC_CONTENT=1)
 endif ()
 
 if (USE_SYSTEM_MALLOC)

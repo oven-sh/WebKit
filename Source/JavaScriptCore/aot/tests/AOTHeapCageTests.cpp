@@ -619,12 +619,23 @@ static void* tryMallocForAnyContent(size_t size)
     return FastMalloc::tryMalloc(size);
 }
 
+static void* tryMallocForAnyContentOrType(size_t size)
+{
+#if USE(MALLOC_CONTENT)
+    for (uint32_t type = 0; type < 64; ++type) {
+        if (void* block = WTF::tryFastMallocForType(intHash(type), size))
+            return block;
+    }
+#endif
+    return tryMallocForAnyContent(size);
+}
+
 static void saysLastWordsWithNothingLeft(ASCIILiteral test, ASCIILiteral lastWords, const Invocable<void()> auto& findNoMemory)
 {
     saysLastWordsUnderLimitOnAddressSpace(test, lastWords, [&] {
         void* taken = nullptr;
         auto takeAllOfSize = [&](size_t size) {
-            while (void* block = tryMallocForAnyContent(size)) {
+            while (void* block = tryMallocForAnyContentOrType(size)) {
                 *static_cast<void**>(block) = taken;
                 taken = block;
             }

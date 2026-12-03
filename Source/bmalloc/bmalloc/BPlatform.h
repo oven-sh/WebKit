@@ -394,6 +394,13 @@
 #define BUSE_EXTERNAL_MIMALLOC 0
 #endif
 
+/* The consumer's allocator is told what a block is going to hold (MallocContent.h). */
+#if BUSE(EXTERNAL_MIMALLOC) && defined(USE_MALLOC_CONTENT) && USE_MALLOC_CONTENT
+#define BUSE_MALLOC_CONTENT 1
+#else
+#define BUSE_MALLOC_CONTENT 0
+#endif
+
 #if defined(USE_SYSTEM_MALLOC) && USE_SYSTEM_MALLOC
 #define BUSE_SYSTEM_MALLOC 1
 #elif BTSAN_ENABLED

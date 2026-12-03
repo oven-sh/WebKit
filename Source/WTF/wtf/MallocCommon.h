@@ -108,6 +108,26 @@ using WTF::TryMallocReturnValue;
 using WTF::DisableMallocRestrictionsForCurrentThreadScope;
 using WTF::ForbidMallocUseForCurrentThreadScope;
 
+// A class that inherits operator new is told apart from its base by these alone.
+#if USE(MALLOC_CONTENT) && COMPILER_HAS_CLANG_EXTENSION(cxx_type_aware_allocators)
+#define WTF_TYPE_AWARE_OPERATOR_NEW_AND_DELETE(alloc) \
+    IGNORE_CLANG_WARNINGS_BEGIN("ext-cxx-type-aware-allocators") \
+    template<typename AllocatedType> void* operator new(std::type_identity<AllocatedType>, size_t size, std::align_val_t) \
+    { \
+        if constexpr (alignof(AllocatedType) > __STDCPP_DEFAULT_NEW_ALIGNMENT__) \
+            return ::WTF::MallocForObject<alloc, AllocatedType>::alignedMalloc(alignof(AllocatedType), size); \
+        else \
+            return ::WTF::MallocForObject<alloc, AllocatedType>::malloc(size); \
+    } \
+    template<typename AllocatedType> void operator delete(std::type_identity<AllocatedType>, void* p, size_t, std::align_val_t) \
+    { \
+        alloc::free(p); \
+    } \
+    IGNORE_CLANG_WARNINGS_END
+#else
+#define WTF_TYPE_AWARE_OPERATOR_NEW_AND_DELETE(alloc)
+#endif
+
 // FIXME: de-duplicate with WTF_DEPRECATED_MAKE_FAST_ALLOCATED_IMPL
 #define WTF_MAKE_CONFIGURABLE_ALLOCATED_IMPL(alloc, family) \
     void* operator new(size_t, void* p) { return p; } \
@@ -132,6 +152,7 @@ using WTF::ForbidMallocUseForCurrentThreadScope;
     { \
         return alloc::free(p); \
     } \
+    WTF_TYPE_AWARE_OPERATOR_NEW_AND_DELETE(alloc) \
     void* operator new(size_t, NotNullTag, void* location) \
     { \
         ASSERT(location); \

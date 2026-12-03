@@ -386,6 +386,10 @@ WTF_EXPORT_PRIVATE void* tryFastRealloc(MallocContent, void*, size_t);
 WTF_EXPORT_PRIVATE PRESERVE_MOST void* tryFastAlignedMalloc(MallocContent, size_t alignment, size_t);
 WTF_EXPORT_PRIVATE PRESERVE_MOST void fastFree(MallocContent, void*);
 
+WTF_EXPORT_PRIVATE PRESERVE_MOST void* fastMallocForType(uint32_t typeHash, size_t) RETURNS_NONNULL;
+WTF_EXPORT_PRIVATE PRESERVE_MOST void* fastAlignedMallocForType(uint32_t typeHash, size_t alignment, size_t) RETURNS_NONNULL;
+WTF_EXPORT_PRIVATE PRESERVE_MOST void* tryFastMallocForType(uint32_t typeHash, size_t);
+
 // free() is for a block that this type allocated. FastMalloc::free() takes any.
 template<MallocContent content>
 struct FastMallocWithContent {
@@ -404,17 +408,31 @@ struct FastMallocWithContent {
     using CompactMalloc = FastMallocWithContent;
 };
 
-// Any other Malloc than these knows better itself.
-template<typename Malloc, MallocContent content>
-using MallocFor = std::conditional_t<content != MallocContent::Unknown && (std::is_same_v<Malloc, FastMalloc> || std::is_same_v<Malloc, FastCompactMalloc> || std::is_same_v<Malloc, FastAlignedMalloc>), FastMallocWithContent<content>, Malloc>;
+template<uint32_t typeHash>
+struct FastMallocForType {
+    static void* malloc(size_t size) { return fastMallocForType(typeHash, size); }
+    static void* tryMalloc(size_t size) { return tryFastMallocForType(typeHash, size); }
+    static void* alignedMalloc(size_t alignment, size_t size) { return fastAlignedMallocForType(typeHash, alignment, size); }
+};
 
-template<typename Malloc, typename T> using MallocForObject = MallocFor<Malloc, mallocContentOfObject<T>>;
+// Any other Malloc than these knows better itself.
+template<typename Malloc>
+inline constexpr bool isFastMalloc = std::is_same_v<Malloc, FastMalloc> || std::is_same_v<Malloc, FastCompactMalloc> || std::is_same_v<Malloc, FastAlignedMalloc>;
+
+template<typename Malloc, MallocContent content>
+using MallocFor = std::conditional_t<content != MallocContent::Unknown && isFastMalloc<Malloc>, FastMallocWithContent<content>, Malloc>;
+
+// What comes in many sizes could take the place of any object, so it is not among those of which the type is told.
+template<typename Malloc, typename T> using MallocForObjectOfAnySize = MallocFor<Malloc, mallocContentOfObject<T>>;
+template<typename Malloc, typename T>
+using MallocForObject = std::conditional_t<mallocContentOfObject<T> == MallocContent::Objects && isFastMalloc<Malloc>, FastMallocForType<mallocTypeHash<std::remove_cv_t<T>>()>, MallocForObjectOfAnySize<Malloc, T>>;
 template<typename Malloc, typename T> using MallocForArray = MallocFor<Malloc, mallocContentOf<T>>;
 template<typename Malloc, typename T> using MallocForArrayWithHeader = MallocFor<Malloc, mallocContentWithHeader(mallocContentOf<T>)>;
 
 #else
 
 template<typename Malloc, MallocContent> using MallocFor = Malloc;
+template<typename Malloc, typename> using MallocForObjectOfAnySize = Malloc;
 template<typename Malloc, typename> using MallocForObject = Malloc;
 template<typename Malloc, typename> using MallocForArray = Malloc;
 template<typename Malloc, typename> using MallocForArrayWithHeader = Malloc;
@@ -528,6 +546,7 @@ using WTF::MallocFor;
 using WTF::MallocForArray;
 using WTF::MallocForArrayWithHeader;
 using WTF::MallocForObject;
+using WTF::MallocForObjectOfAnySize;
 using WTF::isFastMallocEnabled;
 using WTF::fastCalloc;
 using WTF::fastFree;
@@ -574,7 +593,7 @@ using WTF::fastCompactAlignedMalloc;
     \
     void* operator new[](size_t size) \
     { \
-        return ::WTF::MallocForObject<::WTF::FastMalloc, _type>::malloc(size); \
+        return ::WTF::MallocForObjectOfAnySize<::WTF::FastMalloc, _type>::malloc(size); \
     } \
     \
     void operator delete[](void* p) \
@@ -596,13 +615,14 @@ using WTF::fastCompactAlignedMalloc;
     \
     void* operator new[](size_t size, std::align_val_t alignment) \
     { \
-        return ::WTF::MallocForObject<::WTF::FastMalloc, _type>::alignedMalloc(static_cast<size_t>(alignment), size); \
+        return ::WTF::MallocForObjectOfAnySize<::WTF::FastMalloc, _type>::alignedMalloc(static_cast<size_t>(alignment), size); \
     } \
     \
     void operator delete[](void* p, std::align_val_t) \
     { \
         ::WTF::fastFree(p); \
     } \
+    WTF_TYPE_AWARE_OPERATOR_NEW_AND_DELETE(::WTF::FastMalloc) \
     void* operator new(size_t, NotNullTag, void* location) \
     { \
         ASSERT(location); \
@@ -633,7 +653,7 @@ using WTF::fastCompactAlignedMalloc;
     \
     void* operator new[](size_t size) \
     { \
-        return ::WTF::MallocForObject<::WTF::FastCompactMalloc, _type>::malloc(size); \
+        return ::WTF::MallocForObjectOfAnySize<::WTF::FastCompactMalloc, _type>::malloc(size); \
     } \
     \
     void operator delete[](void* p) \
@@ -655,13 +675,14 @@ using WTF::fastCompactAlignedMalloc;
     \
     void* operator new[](size_t size, std::align_val_t alignment) \
     { \
-        return ::WTF::MallocForObject<::WTF::FastCompactMalloc, _type>::alignedMalloc(static_cast<size_t>(alignment), size); \
+        return ::WTF::MallocForObjectOfAnySize<::WTF::FastCompactMalloc, _type>::alignedMalloc(static_cast<size_t>(alignment), size); \
     } \
     \
     void operator delete[](void* p, std::align_val_t) \
     { \
         ::WTF::fastFree(p); \
     } \
+    WTF_TYPE_AWARE_OPERATOR_NEW_AND_DELETE(::WTF::FastCompactMalloc) \
     void* operator new(size_t, NotNullTag, void* location) \
     { \
         ASSERT(location); \

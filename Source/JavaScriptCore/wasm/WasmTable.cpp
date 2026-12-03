@@ -331,7 +331,7 @@ FuncRefTable::~FuncRefTable()
 
 Ref<FuncRefTable> FuncRefTable::createFixedSized(VM& vm, uint32_t size, Type wasmType, Wasm::AddressType addressType)
 {
-    return adoptRef(*new (NotNull, MallocForObject<FastMalloc, FuncRefTable>::malloc(allocationSize(allocatedLength(size)))) FuncRefTable(vm, size, size, wasmType, addressType));
+    return adoptRef(*new (NotNull, MallocForObjectOfAnySize<FastMalloc, FuncRefTable>::malloc(allocationSize(allocatedLength(size)))) FuncRefTable(vm, size, size, wasmType, addressType));
 }
 
 void FuncRefTable::setFunction(uint32_t index, WebAssemblyFunctionBase* function)

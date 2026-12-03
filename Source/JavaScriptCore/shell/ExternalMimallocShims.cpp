@@ -42,12 +42,14 @@ extern "C" void mi_on_thread_idle(void) noexcept
 }
 
 #if USE(MALLOC_CONTENT)
-void* WTFEmbedderMalloc(MallocContent, size_t size) noexcept { return mi_malloc(size); }
-void* WTFEmbedderZeroedMalloc(MallocContent, size_t size) noexcept { return mi_zalloc(size); }
-void* WTFEmbedderAlignedMalloc(MallocContent, size_t alignment, size_t size) noexcept { return mi_malloc_aligned(size, alignment); }
-void* WTFEmbedderZeroedAlignedMalloc(MallocContent, size_t alignment, size_t size) noexcept { return mi_zalloc_aligned(size, alignment); }
-void* WTFEmbedderRealloc(MallocContent, void* object, size_t size) noexcept { return mi_realloc(object, size); }
-void WTFEmbedderFree(MallocContent, void* object) noexcept { mi_free(object); }
+void* BEmbedderMalloc(MallocContent, size_t size) noexcept { return mi_malloc(size); }
+void* BEmbedderZeroedMalloc(MallocContent, size_t size) noexcept { return mi_zalloc(size); }
+void* BEmbedderAlignedMalloc(MallocContent, size_t alignment, size_t size) noexcept { return mi_malloc_aligned(size, alignment); }
+void* BEmbedderZeroedAlignedMalloc(MallocContent, size_t alignment, size_t size) noexcept { return mi_zalloc_aligned(size, alignment); }
+void* BEmbedderMallocForType(uint32_t, size_t size) noexcept { return mi_malloc(size); }
+void* BEmbedderAlignedMallocForType(uint32_t, size_t alignment, size_t size) noexcept { return mi_malloc_aligned(size, alignment); }
+void* BEmbedderRealloc(MallocContent, void* object, size_t size) noexcept { return mi_realloc(object, size); }
+void BEmbedderFree(MallocContent, void* object) noexcept { mi_free(object); }
 #endif
 
 // A value above 1 skips the teardown at process exit, like the consumer's MI_NO_PROCESS_DETACH.

@@ -56,7 +56,7 @@ protected:
     template<typename... Args>
     static Derived* createImpl(unsigned leadingSize, unsigned trailingSize, Args&&... args)
     {
-        uint8_t* memory = std::bit_cast<uint8_t*>(MallocForObject<FastMalloc, Derived>::malloc(allocationSize(leadingSize, trailingSize)));
+        uint8_t* memory = std::bit_cast<uint8_t*>(MallocForObjectOfAnySize<FastMalloc, Derived>::malloc(allocationSize(leadingSize, trailingSize)));
         return new (NotNull, memory + memoryOffsetForDerived(leadingSize)) Derived(leadingSize, trailingSize, std::forward<Args>(args)...);
     }
 

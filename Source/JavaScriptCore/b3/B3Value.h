@@ -621,7 +621,7 @@ private:
         size_t allocIdentitySize = sizeof(Value) + sizeof(Value*);
         size_t allocSize = std::max(size + adjacencyListSpace, allocIdentitySize);
         if (!arena) [[unlikely]]
-            return static_cast<char*>(MallocForObject<SequesteredArenaMalloc, Value>::malloc(allocSize));
+            return static_cast<char*>(MallocForObjectOfAnySize<SequesteredArenaMalloc, Value>::malloc(allocSize));
         return static_cast<char*>(arena->allocate(allocSize, alignment));
     }
 

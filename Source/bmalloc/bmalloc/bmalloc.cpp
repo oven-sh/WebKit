@@ -139,6 +139,11 @@ void* tryLargeZeroedMemalignVirtual(size_t requiredAlignment, size_t requestedSi
     RELEASE_BASSERT(alignment >= requiredAlignment);
     RELEASE_BASSERT(size >= requestedSize);
 
+#if BUSE(MALLOC_CONTENT)
+    if (kind == HeapKind::PrimitiveGigacage)
+        return tryZeroedMemalign(alignment, size, mode, kind);
+#endif
+
     void* result;
     if (auto* systemHeap = SystemHeap::tryGetIfShouldSupplantBmalloc())
         result = systemHeap->memalignLarge(alignment, size);
@@ -153,6 +158,10 @@ void* tryLargeZeroedMemalignVirtual(size_t requiredAlignment, size_t requestedSi
 
 void freeLargeVirtual(void* object, size_t size, HeapKind kind)
 {
+#if BUSE(MALLOC_CONTENT)
+    if (kind == HeapKind::PrimitiveGigacage)
+        return BEmbedderFree(MallocContent::Bytes, object);
+#endif
     if (auto* systemHeap = SystemHeap::tryGetIfShouldSupplantBmalloc()) {
         systemHeap->freeLarge(object);
         return;

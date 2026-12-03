@@ -10,6 +10,7 @@
 #include <wtf/FixedVector.h>
 #include <wtf/HashMap.h>
 #include <wtf/Packed.h>
+#include <wtf/ThreadSafeRefCounted.h>
 #include <wtf/Vector.h>
 #include <wtf/text/WTFString.h>
 
@@ -30,6 +31,21 @@ struct Wide {
 };
 struct Owner {
     String string;
+};
+struct Inherits : ThreadSafeRefCounted<Inherits> { };
+struct alignas(256) Aligned : ThreadSafeRefCounted<Aligned> { };
+struct Destroys {
+    WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(Destroys);
+    explicit Destroys(bool& wasDestroyed)
+        : wasDestroyed(wasDestroyed)
+    {
+    }
+    void operator delete(Destroys* object, std::destroying_delete_t)
+    {
+        object->wasDestroyed = true;
+        freeAfterDestruction(object);
+    }
+    bool& wasDestroyed;
 };
 }
 
@@ -68,13 +84,34 @@ TEST(WTF_MallocContent, Headers)
 TEST(WTF_MallocContent, MallocFor)
 {
     struct Other : FastMalloc { };
-    static_assert(std::is_same_v<MallocForArray<Other, char>, Other>);
+    static_assert(std::is_same_v<MallocForArray<Other, char>, Other> && std::is_same_v<MallocForObject<Other, Owner>, Other>);
     static_assert(std::is_same_v<MallocForArray<FastMalloc, Wide>, FastMalloc>);
 #if USE(MALLOC_CONTENT)
     static_assert(std::is_same_v<MallocForArray<FastMalloc, char>, WTF::FastMallocWithContent<Bytes>>);
+    static_assert(std::is_same_v<MallocForObject<FastMalloc, const Owner>, WTF::FastMallocForType<WTF::mallocTypeHash<Owner>()>>);
+    static_assert(!std::is_same_v<MallocForObject<FastMalloc, Vector<Owner>>, MallocForObject<FastMalloc, Vector<Wide>>>);
+    static_assert(std::is_same_v<MallocForObject<FastMalloc, Vector<char, 32>>, WTF::FastMallocWithContent<Mixed>>);
 #else
     static_assert(std::is_same_v<MallocForArray<FastMalloc, char>, FastMalloc>);
 #endif
+}
+
+TEST(WTF_MallocContent, OperatorNew)
+{
+#if USE(MALLOC_CONTENT) && COMPILER_HAS_CLANG_EXTENSION(cxx_type_aware_allocators)
+    static_assert(requires { Inherits::operator new(std::type_identity<Inherits> { }, sizeof(Inherits), std::align_val_t { alignof(Inherits) }); });
+#endif
+    EXPECT_TRUE(adoptRef(*new Inherits)->hasOneRef());
+
+    Vector<Ref<Aligned>> aligned;
+    for (unsigned i = 0; i < 16; ++i) {
+        aligned.append(adoptRef(*new Aligned));
+        EXPECT_FALSE(std::bit_cast<uintptr_t>(aligned.last().ptr()) % alignof(Aligned));
+    }
+
+    bool wasDestroyed = false;
+    delete new Destroys(wasDestroyed);
+    EXPECT_TRUE(wasDestroyed);
 }
 
 } // namespace TestWebKitAPI

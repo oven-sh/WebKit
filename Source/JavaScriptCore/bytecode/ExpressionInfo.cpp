@@ -626,7 +626,7 @@ std::unique_ptr<ExpressionInfo> ExpressionInfo::Encoder::createExpressionInfo()
     size_t numberOfChapters = m_expressionInfoChapters.size();
     size_t numberOfEncodedInfo = m_expressionInfoEncodedInfo.size() - m_numberOfEncodedInfoExtensions;
     size_t totalSize = ExpressionInfo::totalSizeInBytes(numberOfChapters, numberOfEncodedInfo, m_numberOfEncodedInfoExtensions);
-    void* allocation = MallocForObject<FastMalloc, ExpressionInfo>::malloc(totalSize);
+    void* allocation = MallocForObjectOfAnySize<FastMalloc, ExpressionInfo>::malloc(totalSize);
     return std::unique_ptr<ExpressionInfo>(new (allocation) ExpressionInfo(WTF::move(m_expressionInfoChapters), WTF::move(m_expressionInfoEncodedInfo), m_numberOfEncodedInfoExtensions));
 }
 
@@ -826,13 +826,13 @@ IterationStatus ExpressionInfo::Decoder::decode(std::optional<ExpressionInfo::In
 std::unique_ptr<ExpressionInfo> ExpressionInfo::createUninitialized(unsigned numberOfChapters, unsigned numberOfEncodedInfo, unsigned numberOfEncodedInfoExtensions)
 {
     size_t totalSize = ExpressionInfo::totalSizeInBytes(numberOfChapters, numberOfEncodedInfo, numberOfEncodedInfoExtensions);
-    void* allocation = MallocForObject<FastMalloc, ExpressionInfo>::malloc(totalSize);
+    void* allocation = MallocForObjectOfAnySize<FastMalloc, ExpressionInfo>::malloc(totalSize);
     return std::unique_ptr<ExpressionInfo>(new (allocation) ExpressionInfo(numberOfChapters, numberOfEncodedInfo, numberOfEncodedInfoExtensions));
 }
 
 std::unique_ptr<ExpressionInfo> ExpressionInfo::createBorrowed(unsigned numberOfChapters, unsigned numberOfEncodedInfo, unsigned numberOfEncodedInfoExtensions, const unsigned* payload)
 {
-    void* allocation = MallocForObject<FastMalloc, ExpressionInfo>::malloc(sizeof(ExpressionInfo));
+    void* allocation = MallocForObjectOfAnySize<FastMalloc, ExpressionInfo>::malloc(sizeof(ExpressionInfo));
     auto info = std::unique_ptr<ExpressionInfo>(new (allocation) ExpressionInfo(numberOfChapters, numberOfEncodedInfo, numberOfEncodedInfoExtensions));
     info->m_borrowedPayload = const_cast<unsigned*>(payload);
     return info;

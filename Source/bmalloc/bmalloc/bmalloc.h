@@ -35,6 +35,7 @@ BALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include "CompactAllocationMode.h"
 #include "Gigacage.h"
 #include "HeapKind.h"
+#include "MallocContent.h"
 #include "Mutex.h"
 #include "SystemHeap.h"
 
@@ -121,6 +122,10 @@ BINLINE void* tryMalloc(size_t size, CompactAllocationMode mode, HeapKind kind =
 #elif BUSE(MIMALLOC)
     BUNUSED(mode);
     BUNUSED(kind);
+#if BUSE(MALLOC_CONTENT)
+    if (kind == HeapKind::PrimitiveGigacage)
+        return BEmbedderMalloc(MallocContent::Bytes, size);
+#endif
     return mi_malloc(size);
 #else
     BUNUSED(mode);
@@ -143,9 +148,7 @@ BINLINE void* malloc(size_t size, CompactAllocationMode mode, HeapKind kind = He
         return bmalloc_allocate_inline(size);
     return tagged_bmalloc_allocate(size);
 #elif BUSE(MIMALLOC)
-    BUNUSED(mode);
-    BUNUSED(kind);
-    void* memory = mi_malloc(size);
+    void* memory = tryMalloc(size, mode, kind);
     RELEASE_BASSERT(memory);
     return memory;
 #else
@@ -172,6 +175,10 @@ BINLINE void* tryZeroedMalloc(size_t size, CompactAllocationMode mode, HeapKind 
 #elif BUSE(MIMALLOC)
     BUNUSED(mode);
     BUNUSED(kind);
+#if BUSE(MALLOC_CONTENT)
+    if (kind == HeapKind::PrimitiveGigacage)
+        return BEmbedderZeroedMalloc(MallocContent::Bytes, size);
+#endif
     return mi_zalloc(size);
 #else
     BUNUSED(mode);
@@ -194,9 +201,7 @@ BINLINE void* zeroedMalloc(size_t size, CompactAllocationMode mode, HeapKind kin
         return bmalloc_allocate_zeroed_inline(size);
     return tagged_bmalloc_allocate_zeroed(size);
 #elif BUSE(MIMALLOC)
-    BUNUSED(mode);
-    BUNUSED(kind);
-    void* memory = mi_zalloc(size);
+    void* memory = tryZeroedMalloc(size, mode, kind);
     RELEASE_BASSERT(memory);
     return memory;
 #else
@@ -234,6 +239,10 @@ BINLINE void* tryMemalign(size_t alignment, size_t size, CompactAllocationMode m
 #elif BUSE(MIMALLOC)
     BUNUSED(mode);
     BUNUSED(kind);
+#if BUSE(MALLOC_CONTENT)
+    if (kind == HeapKind::PrimitiveGigacage)
+        return BEmbedderAlignedMalloc(MallocContent::Bytes, alignment, size);
+#endif
     return mi_malloc_aligned(size, alignment);
 #else
     BUNUSED(mode);
@@ -259,9 +268,7 @@ BINLINE void* memalign(size_t alignment, size_t size, CompactAllocationMode mode
         return bmalloc_allocate_with_alignment_inline(size, alignment);
     return tagged_bmalloc_allocate_with_alignment(size, alignment);
 #elif BUSE(MIMALLOC)
-    BUNUSED(mode);
-    BUNUSED(kind);
-    void* memory = mi_malloc_aligned(size, alignment);
+    void* memory = tryMemalign(alignment, size, mode, kind);
     RELEASE_BASSERT(memory);
     return memory;
 #else
@@ -292,6 +299,10 @@ BINLINE void* tryZeroedMemalign(size_t alignment, size_t size, CompactAllocation
 #elif BUSE(MIMALLOC)
     BUNUSED(mode);
     BUNUSED(kind);
+#if BUSE(MALLOC_CONTENT)
+    if (kind == HeapKind::PrimitiveGigacage)
+        return BEmbedderZeroedAlignedMalloc(MallocContent::Bytes, alignment, size);
+#endif
     return mi_zalloc_aligned(size, alignment);
 #else
     BUNUSED(mode);
@@ -320,9 +331,7 @@ BINLINE void* zeroedMemalign(size_t alignment, size_t size, CompactAllocationMod
         return bmalloc_allocate_zeroed_with_alignment_inline(size, alignment);
     return tagged_bmalloc_allocate_zeroed_with_alignment(size, alignment);
 #elif BUSE(MIMALLOC)
-    BUNUSED(mode);
-    BUNUSED(kind);
-    void* memory = mi_zalloc_aligned(size, alignment);
+    void* memory = tryZeroedMemalign(alignment, size, mode, kind);
     RELEASE_BASSERT(memory);
     return memory;
 #else
@@ -356,6 +365,10 @@ BINLINE void* tryRealloc(void* object, size_t newSize, CompactAllocationMode mod
 #elif BUSE(MIMALLOC)
     BUNUSED(mode);
     BUNUSED(kind);
+#if BUSE(MALLOC_CONTENT)
+    if (kind == HeapKind::PrimitiveGigacage)
+        return BEmbedderRealloc(MallocContent::Bytes, object, newSize);
+#endif
     return mi_realloc(object, newSize);
 #else
     BUNUSED(mode);
@@ -379,9 +392,7 @@ BINLINE void* realloc(void* object, size_t newSize, CompactAllocationMode mode, 
     // The object may belong to either heap, so look up ownership out-of-line
     return reallocOutOfLine(object, newSize);
 #elif BUSE(MIMALLOC)
-    BUNUSED(mode);
-    BUNUSED(kind);
-    void* memory = mi_realloc(object, newSize);
+    void* memory = tryRealloc(object, newSize, mode, kind);
     RELEASE_BASSERT(memory);
     return memory;
 #else
