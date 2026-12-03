@@ -9,6 +9,7 @@
 
 #include "AOTCFunction.h"
 #include "AOTNativeTest.h"
+#include "CPU.h"
 #include "JSCJSValue.h"
 #include <array>
 #include <bit>
