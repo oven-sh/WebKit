@@ -38,6 +38,7 @@
 #include "BytecodeGeneratorification.h"
 #include "BytecodeOptimizer.h"
 #include "BytecodeUseDef.h"
+#include "CodeCache.h"
 #include "DefinePropertyAttributes.h"
 #include "Interpreter.h"
 #include "JSAsyncGenerator.h"
@@ -471,7 +472,7 @@ BytecodeGenerator::BytecodeGenerator(VM& vm, FunctionNode* functionNode, Unlinke
     // Generator, async function, and async generator bodies hold no tail positions at all
     // (IsInTailPosition steps 4 to 7): their "return" is not a plain return. An async generator
     // awaits the returned value, and a tail call would jump over that await.
-    , m_allowTailCallOptimization((Options::useTailCalls() || (m_isBuiltinFunction && !functionNode->source().provider()->sourceURL())) && !isConstructor() && constructorKind() == ConstructorKind::None && functionNode->isStrictMode() && !isGeneratorOrAsyncFunctionBodyParseMode(parseMode()))
+    , m_allowTailCallOptimization((Options::useTailCalls() || !vm.codeCache()->generatesForThisProcess || (m_isBuiltinFunction && !functionNode->source().provider()->sourceURL())) && !isConstructor() && constructorKind() == ConstructorKind::None && functionNode->isStrictMode() && !isGeneratorOrAsyncFunctionBodyParseMode(parseMode()))
     , m_allowCallIgnoreResultOptimization(m_defaultAllowCallIgnoreResultOptimization)
     , m_needsToUpdateArrowFunctionContext(functionNode->usesArrowFunction() || functionNode->usesEval())
     , m_ecmaMode(ECMAMode::fromBool(functionNode->isStrictMode()))
@@ -5614,7 +5615,7 @@ void BytecodeGenerator::emitRequireObjectCoercibleForDestructuring(RegisterID* v
     Ref<Label> target = newLabel();
     OpJnundefinedOrNull::emit(this, value, target->bind(m_writer));
 
-    if (String name = std::exchange(nameOfDestructuredValue, String()); Options::useV8ErrorMessages()) [[unlikely]] {
+    if (String name = std::exchange(nameOfDestructuredValue, String()); Options::useV8ErrorMessages() && m_vm.codeCache()->generatesForThisProcess) [[unlikely]] {
         auto emitThrow = [&](ASCIILiteral type, ASCIILiteral nameOfArgument) {
             StringView property = propertyName ? StringView { propertyName } : StringView { };
             String message = name.isNull()
@@ -5710,7 +5711,7 @@ RegisterID* BytecodeGenerator::emitAwait(RegisterID* dst, RegisterID* src, const
     emitDebugHook(WillAwait, position, generatorRegister());
 
 #if USE(BUN_JSC_ADDITIONS)
-    if (Options::useReceiverInStackTrace()) [[unlikely]]
+    if (Options::useReceiverInStackTrace() && m_vm.codeCache()->generatesForThisProcess) [[unlikely]]
         emitExpressionInfo(position, position, position);
 #endif
     emitYieldPoint(src, JSAsyncGenerator::AsyncGeneratorSuspendReason::Await);

@@ -280,6 +280,10 @@ public:
     void didCreateModuleRecordWithLiveExports() { m_hasModuleRecordWithLiveExports = true; }
 #endif
 
+    // False in a VM that generates bytecode for another process, where these options have their defaults:
+    // useTailCalls, useReceiverInStackTrace, keepModuleVariablesAcrossAwait, useV8ErrorMessages.
+    bool generatesForThisProcess { true };
+
     void clear()
     {
         write();

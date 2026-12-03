@@ -33,6 +33,7 @@
 #include "BytecodeRewriter.h"
 #include "BytecodeStructs.h"
 #include "BytecodeUseDef.h"
+#include "CodeCache.h"
 #include "JSGenerator.h"
 #include "Label.h"
 #include "StrongInlines.h"
@@ -136,6 +137,22 @@ public:
     }
 
 private:
+    void keepModuleVariables()
+    {
+        constexpr size_t maxSavedValues = 4096;
+        if (m_generatorFrameSymbolTable->size(NoLockingNecessary) * m_yields.size() > maxSavedValues)
+            return;
+        for (auto iterator = m_generatorFrameSymbolTable->begin(NoLockingNecessary); iterator != m_generatorFrameSymbolTable->end(NoLockingNecessary); ++iterator) {
+            VarOffset offset = iterator->value.varOffset();
+            if (!offset.isStack())
+                continue;
+            for (YieldData& data : m_yields) {
+                if (data.found)
+                    data.liveness[offset.stackOffset().toLocal()] = true;
+            }
+        }
+    }
+
     BytecodeGenerator& m_bytecodeGenerator;
     JSInstructionStream::Offset m_enterPoint;
     std::optional<GeneratorFrameData> m_generatorFrameData;
@@ -179,6 +196,8 @@ void BytecodeGeneratorification::run()
         GeneratorLivenessAnalysis pass(*this);
         pass.run(m_codeBlock, m_instructions);
     }
+    if (Options::keepModuleVariablesAcrossAwait() && m_bytecodeGenerator.vm().codeCache()->generatesForThisProcess && m_bytecodeGenerator.codeType() == ModuleCode) [[unlikely]]
+        keepModuleVariables();
 
     {
         Vector<unsigned> slotsInUseAtHead;

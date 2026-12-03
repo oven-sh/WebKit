@@ -5331,21 +5331,21 @@ protected:
     // 16: upstream's op_save_generator_locals and op_restore_generator_locals (328061@main; opcode numbering).
     // 17: op_new_promise says whether it is only for the promise hooks.
     static constexpr uint32_t cachedTypesFormatRevision = 17;
-    static uint32_t currentCacheVersion() { return computeJSCBytecodeCacheVersion() ^ (cachedTypesFormatRevision * 0x9E3779B9u); }
+    static uint32_t optionsThatChangeBytecode() { return !Options::useTailCalls() | Options::useReceiverInStackTrace() << 1 | Options::keepModuleVariablesAcrossAwait() << 2 | Options::useV8ErrorMessages() << 3; }
+    static uint32_t currentCacheVersion(VM& vm) { return computeJSCBytecodeCacheVersion() ^ (cachedTypesFormatRevision * 0x9E3779B9u) ^ (vm.codeCache()->generatesForThisProcess ? optionsThatChangeBytecode() : 0); }
 
     GenericCacheEntry(Encoder& encoder, CachedCodeBlockTag tag)
-        : m_cacheVersion(currentCacheVersion())
+        : m_cacheVersion(currentCacheVersion(encoder.vm()))
         , m_tag(tag)
         , m_reservedCalleeLocals(CodeBlock::llintBaselineCalleeSaveSpaceAsVirtualRegisters())
     {
-        UNUSED_PARAM(encoder);
     }
 
     NODELETE CachedCodeBlockTag tag() const { return m_tag; }
 
     bool isUpToDate(Decoder& decoder) const
     {
-        if (m_cacheVersion != currentCacheVersion())
+        if (m_cacheVersion != currentCacheVersion(decoder.vm()))
             return false;
         // A payload cut short (a partial write, a truncated file) is not this payload.
         if (!m_payloadSize || decoder.size() < m_payloadSize)
