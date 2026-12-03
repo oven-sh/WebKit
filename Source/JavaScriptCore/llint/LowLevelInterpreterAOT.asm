@@ -1490,6 +1490,10 @@ end)
 # Heap::writeBarrier(). While the collector marks beside this thread, the threshold sends every cell to the slow path, which has the fence.
 macro writeBarrierOnCell(cell, scratch)
     loadp CodeBlock[cfr], scratch
+    writeBarrierOnCellWithCodeBlock(cell, scratch)
+end
+
+macro writeBarrierOnCellWithCodeBlock(cell, scratch)
     loadp CodeBlock::m_vm[scratch], scratch
     loadi (constexpr (VM::offsetOfHeapBarrierThreshold()))[scratch], scratch
     bba JSCell::m_cellState[cell], scratch, .isRememberedOrInEden
@@ -2578,28 +2582,35 @@ aotOp(op_put_to_scope, OpPutToScope, macro (size, get, dispatch, metadata, retur
 .valueIsConstant:
     loadConstantOperand(size, t1, t2, .hasValue)
 
+    # The ordinary handler initializes, and checks what is stored to before it is initialized.
+    macro storeGlobal(loadOwner)
+        loadSitePointer(OpPutToScope, m_watchpointSet, t5, t2)
+        btpz t2, .isNotWatched
+        notifyWrite(t2, t0, .ordinary)
+    .isNotWatched:
+        loadSitePointer(OpPutToScope, m_operand, t5, t3)
+        loadq [t3], t0
+        btqz t0, .ordinary
+        get(m_value, t1)
+        loadConstantOrVariable(size, t1, t2)
+        storeq t2, [t3]
+        btqnz t2, notCellMask, .isDone
+        loadp CodeBlock[cfr], t1
+        loadp CodeBlock::m_globalObject[t1], t0
+        loadOwner(t0)
+        writeBarrierOnCellWithCodeBlock(t0, t1)
+        dispatch()
+    end
+
 .isNotClosureVariable:
-    bieq t0, GlobalLexicalVar, .storesGlobal
+    bieq t0, GlobalLexicalVar, .storesGlobalLexical
     bia t0, GlobalVar, .maybeContextVariable
     bieq t0, GlobalProperty, .storesGlobalProperty
     varReadOnlyCheck(.ordinary, t2)
-.storesGlobal:
-    # The ordinary handler initializes, and checks what is stored to before it is initialized.
-    loadSitePointer(OpPutToScope, m_watchpointSet, t5, t2)
-    btpz t2, .isNotWatched
-    notifyWrite(t2, t0, .ordinary)
-.isNotWatched:
-    loadSitePointer(OpPutToScope, m_operand, t5, t3)
-    loadq [t3], t0
-    btqz t0, .ordinary
-    get(m_value, t1)
-    loadConstantOrVariable(size, t1, t2)
-    storeq t2, [t3]
-    btqnz t2, notCellMask, .isDone
-    get(m_scope, t0)
-    loadq [cfr, t0, 8], t0
-    writeBarrierOnCell(t0, t1)
-    dispatch()
+    storeGlobal(macro (owner) end)
+
+.storesGlobalLexical:
+    storeGlobal(macro (owner) loadp JSGlobalObject::m_globalLexicalEnvironment[owner], owner end)
 
 .storesGlobalProperty:
     get(m_scope, t0)

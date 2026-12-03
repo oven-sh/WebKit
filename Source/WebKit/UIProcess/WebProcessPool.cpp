@@ -547,7 +547,7 @@ void WebProcessPool::serviceWorkerProcessCrashed(WebProcessProxy& proxy, Process
 }
 
 #if ENABLE(GPU_PROCESS)
-GPUProcessProxy& WebProcessPool::ensureGPUProcess()
+GPUProcessProxy& WebProcessPool::ensureGPUProcess() LIFETIME_BOUND
 {
     if (!m_gpuProcess) {
         Ref gpuProcess = GPUProcessProxy::getOrCreate();
@@ -599,7 +599,7 @@ void WebProcessPool::createGPUProcessConnection(WebProcessProxy& webProcessProxy
 #endif // ENABLE(GPU_PROCESS)
 
 #if ENABLE(MODEL_PROCESS)
-ModelProcessProxy& WebProcessPool::ensureModelProcess()
+ModelProcessProxy& WebProcessPool::ensureModelProcess() LIFETIME_BOUND
 {
     if (!m_modelProcess)
         m_modelProcess = ModelProcessProxy::getOrCreate();
@@ -1861,6 +1861,15 @@ void WebProcessPool::activePagesOriginsInWebProcessForTesting(ProcessID pid, Com
     completionHandler({ });
 }
 
+void WebProcessPool::unhandledMessagesInWebProcessForTesting(ProcessID pid, CompletionHandler<void(std::optional<uint64_t>, Vector<String>&&)>&& completionHandler)
+{
+    for (Ref process : m_processes) {
+        if (process->processID() == pid)
+            return process->unhandledMessagesForTesting(WTF::move(completionHandler));
+    }
+    completionHandler(std::nullopt, { });
+}
+
 void WebProcessPool::countWebPagesInAllProcessesForTesting(CompletionHandler<void(unsigned)>&& completionHandler)
 {
     class ResultAggregator : public RefCounted<ResultAggregator> {
@@ -2506,7 +2515,10 @@ void WebProcessPool::processForNavigation(WebPageProxy& page, WebFrameProxy& fra
     Ref sourceProcess = frame.process();
 
     if (siteIsolationEnabled) {
-        if (RefPtr targetItem = navigation.targetItem(); targetItem && frame.isMainFrame()) {
+        // Only allow the target back/forward item to influence process selection when the navigation is within the same site.
+        // Compare two Sites rather than using Site::matches(): matches() derives the registrable domain from
+        // URL::host(), which is empty for a blob URL, so a blob-URL item would not even match itself.
+        if (RefPtr targetItem = navigation.targetItem(); targetItem && frame.isMainFrame() && Site { URL { targetItem->url() } } == site) {
             if (RefPtr suspendedPage = targetItem->suspendedPage()) {
                 Ref process = suspendedPage->process();
                 if (process->state() != AuxiliaryProcessProxy::State::Terminated && browsingContextGroup.canUseProcessForNavigation(process, dataStore, lockdownMode, enhancedSecurity)) {
@@ -2661,6 +2673,13 @@ std::tuple<Ref<WebProcessProxy>, RefPtr<SuspendedPageProxy>, ASCIILiteral> WebPr
     auto processForTargetBackForwardItem = [&] -> std::optional<std::tuple<Ref<WebProcessProxy>, RefPtr<SuspendedPageProxy>, ASCIILiteral>> {
         RefPtr targetItem = navigation.targetItem();
         if (!targetItem || !frame.isMainFrame() || siteIsolationEnabled)
+            return std::nullopt;
+
+        // Only allow the target back/forward item to influence process selection when the navigation is within the same site.
+        // Otherwise the targeted process might get some undeserved first party privileges.
+        // Compare two Sites rather than using Site::matches(): matches() derives the registrable domain from
+        // URL::host(), which is empty for a blob URL, so a blob-URL item would not even match itself.
+        if (Site { URL { targetItem->url() } } != targetSite)
             return std::nullopt;
 
         if (CheckedPtr suspendedPage = targetItem->suspendedPage()) {

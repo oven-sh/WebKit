@@ -188,6 +188,10 @@ static NEVER_INLINE void applyCollectorRulesToMarkedValue(BackwardScan& scan, Op
     if (!scan.m_proc.traits().usesNarrowReferences || !own.has(ValueFlag::LivesAcrossSafepoint))
         return;
     if (!operation->isNarrowReference()) {
+        forEachPointerBehindCompressedWord(operation, [&](Operation* pointer) {
+            scan.m_proc.noteInnerPointerAcrossSafepoint();
+            keepAliveForCollector(scan, pointer, lastUse, own.has(ValueFlag::LivesIntoLandingPad));
+        });
         keepNarrowReferencesBehindWord(scan, operation, lastUse, maxStepsFromWordToNarrowReference);
         return;
     }
@@ -201,6 +205,8 @@ static constexpr std::array<bool, numberOfOpcodes> collectorRulesLookBelowOpcode
         CollectorRuleForm form = collectorRuleFormOf(static_cast<Opcode>(index));
         looksBelow[index] = form == CollectorRuleForm::BitsOfFirstChild || form == CollectorRuleForm::Sum;
     }
+    looksBelow[ZShr] = true;
+    looksBelow[Select] = true;
     return looksBelow;
 }();
 

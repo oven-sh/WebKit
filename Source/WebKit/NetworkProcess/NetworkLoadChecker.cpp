@@ -163,8 +163,8 @@ void NetworkLoadChecker::checkRedirection(ResourceRequest&& request, ResourceReq
         }
     }
 
-    if (++m_redirectCount > 20) {
-        handler(redirectionError(redirectResponse, "Load cannot follow more than 20 redirections"_s));
+    if (++m_redirectCount > maxRedirectCount) {
+        handler(redirectionError(redirectResponse, makeString("Load cannot follow more than "_s, maxRedirectCount, " redirections"_s)));
         return;
     }
 
@@ -666,6 +666,14 @@ bool NetworkLoadChecker::crossOriginEmbedderPolicyAllowsCredentials() const
 StoredCredentialsPolicy NetworkLoadChecker::storedCredentialsPolicy() const
 {
     return crossOriginEmbedderPolicyAllowsCredentials() ? m_storedCredentialsPolicy : StoredCredentialsPolicy::DoNotUse;
+}
+
+void NetworkLoadChecker::applyCredentialsPolicy(ResourceRequest& request, StoredCredentialsPolicy& storedCredentialsPolicy) const
+{
+    if (storedCredentialsPolicy == StoredCredentialsPolicy::Use)
+        storedCredentialsPolicy = this->storedCredentialsPolicy();
+    if (!crossOriginEmbedderPolicyAllowsCredentials())
+        request.setAllowCookies(false);
 }
 
 bool NetworkLoadChecker::doesNotNeedCORSCheck(const URL& url) const

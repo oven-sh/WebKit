@@ -39,8 +39,8 @@ namespace JSC {
 void VMEntryScope::setUpSlow()
 {
     m_vm.entryScope = this;
-    if (Options::useSharedHelperThreadPool())
-        HelperThreadPool::didEnterVM();
+    ++m_vm.m_outermostEntryCount;
+    HelperThreadPool::didEnterVM();
 #if USE(BUN_JSC_ADDITIONS)
     m_vm.didEnterFromOutside();
 #endif
@@ -65,8 +65,7 @@ void VMEntryScope::tearDownSlow()
     ASSERT_WITH_MESSAGE(!m_vm.hasCheckpointOSRSideState(), "Exitting the VM but pending checkpoint side state still available");
 
     m_vm.entryScope = nullptr;
-    if (Options::useSharedHelperThreadPool())
-        HelperThreadPool::didExitVM();
+    HelperThreadPool::didExitVM();
 
     if (m_vm.hasAnyEntryScopeServiceRequest()) [[unlikely]]
         m_vm.executeEntryScopeServicesOnExit();

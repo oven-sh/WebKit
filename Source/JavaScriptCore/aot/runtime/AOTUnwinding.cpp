@@ -247,7 +247,7 @@ static ALWAYS_INLINE CompiledUnwindResult unwindFramesOfRun(VM& vm, const Return
                     finishInAwaitedCall(result, *instance, callFrame, place, site->frame);
                     return result;
                 }
-                if (const HandlerRecord* handler = site->exceptionHandler(image)) {
+                if (const HandlerRecord* handler = site->exceptionHandler(image, cache)) {
                     void* code = const_cast<uint8_t*>(image.codeOf(site->code.index())) + handler->codeOffset(authenticated);
                     finishAtHandler(result, *instance, { callFrame, code, kindOf(handler->type()), place.framePointer }, site->frame.frameSizeInBytes());
                     result.siteOfHandler = place;
@@ -440,7 +440,7 @@ static ALWAYS_INLINE std::optional<HandlerType> findHandlerInRun(VM& vm, CallFra
         } else {
             if (site->site.isAwaited())
                 return HandlerType::Catch;
-            const HandlerRecord* handler = site->exceptionHandler(*state.image);
+            const HandlerRecord* handler = site->exceptionHandler(*state.image, cache);
             if (handler && (search == HandlerSearch::Nearest || handler->type() != HandlerType::Finally))
                 return handler->type();
             if (site->rejectsOnThrow)

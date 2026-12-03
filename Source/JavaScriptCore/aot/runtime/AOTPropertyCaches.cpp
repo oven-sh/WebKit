@@ -47,11 +47,13 @@
 #include "PropertyOffset.h"
 #include "RegExpObject.h"
 #include "SlotVisitorInlines.h"
+#include "StructureAlignedMemoryAllocator.h"
 #include <array>
 #include <bit>
 #include <mutex>
 #include <type_traits>
 #include <wtf/Atomics.h>
+#include <wtf/OSAllocator.h>
 #include <wtf/PageBlock.h>
 #include <wtf/SIMDHelpers.h>
 #include <wtf/StdLibExtras.h>
@@ -98,8 +100,17 @@ static void* reservePagesOfTable(VM& vm, size_t size)
     return result;
 }
 
-#if OS(LINUX) && !ENABLE(AOT_GUARDED_PAGES)
+#if OS(WINDOWS)
 static constexpr bool pagesOfTablesCanGrow = true;
+static constexpr bool pagesOfTablesGrowInPlace = true;
+
+static void* tryGrowPagesOfTable(VM&, void* pages, size_t size, size_t newSize)
+{
+    return OSAllocator::tryProtect(static_cast<uint8_t*>(pages) + size, newSize - size, true, true) ? pages : nullptr;
+}
+#elif OS(LINUX) && !ENABLE(AOT_GUARDED_PAGES)
+static constexpr bool pagesOfTablesCanGrow = true;
+static constexpr bool pagesOfTablesGrowInPlace = false;
 
 static void* tryGrowPagesOfTable(VM& vm, void* pages, size_t size, size_t newSize)
 {
@@ -112,6 +123,7 @@ static void* tryGrowPagesOfTable(VM& vm, void* pages, size_t size, size_t newSiz
 }
 #else
 static constexpr bool pagesOfTablesCanGrow = false;
+static constexpr bool pagesOfTablesGrowInPlace = false;
 static void* tryGrowPagesOfTable(VM&, void*, size_t, size_t) { return nullptr; }
 #endif
 
@@ -139,8 +151,12 @@ StructureRows::StructureRows()
     size_t size = g_jscConfig.sizeOfStructureHeap;
     RELEASE_ASSERT(start && size);
     RELEASE_ASSERT((start & StructureID::structureIDMask) + (size - 1) <= StructureID::structureIDMask);
+#if OS(WINDOWS)
+    void* words = StructureAlignedMemoryAllocator::reserveSideTable(StructureRowWords::granuleShift - StructureRowWords::wordShift);
+#else
     size_t sizeOfWords = (size >> StructureRowWords::granuleShift) << StructureRowWords::wordShift;
     void* words = reserveGuardedPages(sizeOfWords);
+#endif
 #if OS(LINUX)
     while (madvise(words, sizeOfWords, MADV_NOHUGEPAGE) == -1 && errno == EAGAIN) { }
 #endif
@@ -149,6 +165,8 @@ StructureRows::StructureRows()
 
 size_t RowDisplacementTable::sizeOfPagesAtStart(uint64_t valueOfLimitOfBases)
 {
+    if (pagesOfTablesGrowInPlace)
+        return 0;
     return PagesOfPlanes(numberOfBasesAtStart(static_cast<uint32_t>(std::clamp<uint64_t>(valueOfLimitOfBases, firstBase + 1, maxNumberOfBases)))).size;
 }
 
@@ -162,13 +180,16 @@ RowDisplacementTable::RowDisplacementTable(VM& vm, CacheRegistry& registry, cons
     m_limitOfBases = limitOfBasesInFrontTable;
     m_capacityOfBases = numberOfBasesAtStart(m_limitOfBases);
     PagesOfPlanes layout(m_capacityOfBases);
-    auto* pages = static_cast<uint8_t*>(reservePagesOfTable(vm, layout.size));
+    PagesOfPlanes places(pagesOfTablesGrowInPlace ? m_limitOfBases : m_capacityOfBases);
+    auto* pages = static_cast<uint8_t*>(pagesOfTablesGrowInPlace ? OSAllocator::reserveUncommitted(places.size, OSAllocator::FastMallocPages) : reservePagesOfTable(vm, places.size));
     for (unsigned i = 0; i < numberOfSlotAccesses; ++i) {
-        uint8_t* plane = pages + i * layout.sizeOfPlane;
+        uint8_t* plane = pages + i * places.sizeOfPlane;
+        RELEASE_ASSERT(!pagesOfTablesGrowInPlace || tryGrowPagesOfTable(vm, plane, 0, layout.sizeOfPlane));
         m_planes[i] = reinterpret_cast<RememberedSlot<PackedSlot>*>(plane);
         m_writtenRegions[i] = makeUniqueWithoutFastMallocCheck<RememberedSlotSet>(std::span<const uint8_t> { plane, layout.sizeOfCellsInPlane }, regionShift);
     }
-    m_occupied = reinterpret_cast<uint64_t*>(pages + layout.offsetOfOccupied);
+    m_occupied = reinterpret_cast<uint64_t*>(pages + places.offsetOfOccupied);
+    RELEASE_ASSERT(!pagesOfTablesGrowInPlace || tryGrowPagesOfTable(vm, m_occupied, 0, layout.sizeOfOccupied));
     m_numbersOfBasesWithPages.fill(m_capacityOfBases);
     registry.add(CacheKind::WeakByKey, "RowDisplacementTable"_s, *this);
 }
@@ -176,6 +197,10 @@ RowDisplacementTable::RowDisplacementTable(VM& vm, CacheRegistry& registry, cons
 RowDisplacementTable::~RowDisplacementTable()
 {
     clear();
+    if (pagesOfTablesGrowInPlace) {
+        OSAllocator::releaseDecommitted(m_planes[0], PagesOfPlanes(limitOfBasesInFrontTable).size, 0);
+        return;
+    }
     PagesOfVM& pages = *m_vm.aotState().pages;
     if (!pagesOfTablesCanGrow) {
         pages.release(m_planes[0], PagesOfPlanes(m_capacityOfBases).size);
@@ -1991,7 +2016,7 @@ static bool isBeingFilled(JSObject* object)
 bool FirstAdditions::adoptSharedStructure(VM& vm, ObjectBeingFilled& filled)
 {
     Structure* structure = filled.object->structure();
-    if (!filled.sharedStructure || filled.object->type() != FinalObjectType || structure->mayBePrototype() || !structure->isStructureExtensible())
+    if (!filled.sharedStructure || filled.object->type() != FinalObjectType || structure->mayBePrototype() || !structure->isStructureExtensible() || structure->isBrandedStructure())
         return false;
     Structure* shared = filled.sharedStructure.decode();
     bool isShared = true;

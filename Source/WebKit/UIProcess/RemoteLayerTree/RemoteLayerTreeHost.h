@@ -75,6 +75,7 @@ public:
 
     RemoteLayerTreeNode* nodeForID(std::optional<WebCore::PlatformLayerIdentifier>) const;
     RefPtr<RemoteLayerTreeNode> rootNode() const { return m_rootNode.get(); }
+    const HashMap<WebCore::PlatformLayerIdentifier, Ref<RemoteLayerTreeNode>>& nodes() const LIFETIME_BOUND { return m_nodes; }
 
     RetainPtr<CALayer> layerForID(std::optional<WebCore::PlatformLayerIdentifier>) const;
     RetainPtr<CALayer> rootLayer() const;
@@ -121,6 +122,7 @@ public:
     bool cssUnprefixedBackdropFilterEnabled() const;
 
     void remotePageProcessDidTerminate(WebCore::ProcessIdentifier);
+    void removeLayersFromProcess(WebCore::ProcessIdentifier);
 
 #if ENABLE(GAZE_GLOW_FOR_INTERACTION_REGIONS)
     void updateOrDeferInteractionRegions(RemoteLayerTreeNode&);

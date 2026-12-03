@@ -33,10 +33,10 @@ public:
         bool isStubReturnSite() const { return !code; }
         ALWAYS_INLINE std::optional<unsigned> shownFrameCountFor(bool hasShownFrame, bool calleeWasEntered) const;
         bool isOfEntrypointAtTailCall() const { return outermostVisibleFunction == OutermostVisibleFunction::None && site.isTailCall(); }
-        ALWAYS_INLINE const HandlerRecord* exceptionHandler(const Image& image) const
+        ALWAYS_INLINE const HandlerRecord* exceptionHandler(const Image& image, CallSiteCache& cache) const
         {
             if (mayHaveHandler) [[unlikely]]
-                findHandler(image);
+                findHandler(image, cache);
             return handler ? &*handler : nullptr;
         }
 
@@ -62,7 +62,7 @@ public:
         ImageFrame frame { };
 
     private:
-        NEVER_INLINE void findHandler(const Image&) const;
+        NEVER_INLINE void findHandler(const Image&, CallSiteCache&) const;
     };
 
     ALWAYS_INLINE const Entry* find(const void* returnAddress) const;
@@ -115,6 +115,7 @@ private:
     FixedVector<Entry> m_entries;
     DecodedInlineFrames m_decodedInlineFrames;
     InlineFrameReader m_inlineFrames { m_decodedInlineFrames };
+    HandlerPlaces m_handlerPlaces;
     std::array<Position, numberOfPositions> m_positions;
     SourcesOfModuleBodies m_sourcesOfModuleBodies;
     std::array<ConstructorFrames, numberOfConstructorFrames> m_constructorFrames;

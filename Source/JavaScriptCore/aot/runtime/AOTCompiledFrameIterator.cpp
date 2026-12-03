@@ -1644,9 +1644,9 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(CallSiteCache);
 
 CallSiteCache::CallSiteCache() = default;
 
-void CallSiteCache::Entry::findHandler(const Image& image) const
+void CallSiteCache::Entry::findHandler(const Image& image, CallSiteCache& cache) const
 {
-    handler = image.handlerAt(code.index(), site.callSite);
+    handler = image.handlerAt(code.index(), site.callSite, cache.m_handlerPlaces);
     mayHaveHandler = false;
 }
 

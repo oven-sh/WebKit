@@ -216,8 +216,11 @@ static void emitLocateOutOfLineArguments(StubAssembler& jit, GPRReg source, GPRR
 {
     constexpr ptrdiff_t offsetOfTaggedCount = offsetOfFirstArgument + static_cast<ptrdiff_t>(numberOfArgumentGPRs * sizeof(Register));
     static_assert(outOfLineArgumentCountTagShift == 48);
+    JumpList areInFrame;
+    jit.load32(CCallHelpers::lowWordFor(CallFrameSlot::argumentCountIncludingThis), count);
+    areInFrame.append(jit.branch32(CCallHelpers::NotEqual, count, TrustedImm32(adapterArgumentCountWithOutOfLineArguments + 1)));
     jit.load16(Address(fp, offsetOfTaggedCount + 6), count);
-    Jump areInFrame = jit.branch32(CCallHelpers::NotEqual, count, TrustedImm32(outOfLineArgumentCountTag));
+    areInFrame.append(jit.branch32(CCallHelpers::NotEqual, count, TrustedImm32(outOfLineArgumentCountTag)));
     jit.load32(Address(fp, offsetOfTaggedCount), count);
     jit.add32(count, countGPR);
     jit.sub32(TrustedImm32(adapterArgumentCountWithOutOfLineArguments), countGPR);

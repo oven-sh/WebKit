@@ -483,7 +483,7 @@ NODELETE inline CodePtr<CFunctionPtrTag> appropriateGetByGaveUpFunction(GetByKin
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-static InlineCacheAction tryCacheGetBy(JSGlobalObject* globalObject, CodeBlock* codeBlock, JSValue baseValue, CacheableIdentifier propertyName, const PropertySlot& slot, PropertyInlineCache& propertyCache, GetByKind kind, bool isNonStringPrimitiveKey)
+static InlineCacheAction tryCacheGetBy(JSGlobalObject* globalObject, CodeBlock* codeBlock, JSValue baseValue, CacheableIdentifier propertyName, const PropertySlot& slot, PropertyInlineCache& propertyCache, GetByKind kind, bool isNonStringPrimitiveKey, bool lookupEnteredVM)
 {
     VM& vm = globalObject->vm();
     AccessGenerationResult result;
@@ -592,6 +592,9 @@ static InlineCacheAction tryCacheGetBy(JSGlobalObject* globalObject, CodeBlock* 
             InlineCacheAction action = actionForCell(vm, baseCell);
             if (action != AttemptToCache)
                 return action;
+
+            if (lookupEnteredVM)
+                return prepareChainForCaching(globalObject, baseCell, propertyName.uid(), slot) ? RetryCacheLater : GiveUpOnCache;
 
             // Optimize self access.
             if (propertyCache.cacheType() == CacheType::Unset
@@ -766,11 +769,11 @@ static InlineCacheAction tryCacheGetBy(JSGlobalObject* globalObject, CodeBlock* 
     return result.shouldGiveUpNow() ? GiveUpOnCache : RetryCacheLater;
 }
 
-void repatchGetBy(JSGlobalObject* globalObject, CodeBlock* codeBlock, JSValue baseValue, CacheableIdentifier propertyName, const PropertySlot& slot, PropertyInlineCache& propertyCache, GetByKind kind, bool isNonStringPrimitiveKey)
+void repatchGetBy(JSGlobalObject* globalObject, CodeBlock* codeBlock, JSValue baseValue, CacheableIdentifier propertyName, const PropertySlot& slot, PropertyInlineCache& propertyCache, GetByKind kind, bool isNonStringPrimitiveKey, bool lookupEnteredVM)
 {
     SuperSamplerScope superSamplerScope(false);
 
-    switch (tryCacheGetBy(globalObject, codeBlock, baseValue, propertyName, slot, propertyCache, kind, isNonStringPrimitiveKey)) {
+    switch (tryCacheGetBy(globalObject, codeBlock, baseValue, propertyName, slot, propertyCache, kind, isNonStringPrimitiveKey, lookupEnteredVM)) {
     case PromoteToMegamorphic: {
         switch (kind) {
         case GetByKind::ById:
@@ -1048,6 +1051,28 @@ NODELETE static CodePtr<CFunctionPtrTag> appropriatePutByOptimizeFunction(PutByK
     return nullptr;
 }
 
+static bool putReachesSlotBase(VM& vm, Structure* oldStructure, UniquedStringImpl* uid, const ObjectPropertyConditionSet& conditionSet, PolyProtoAccessChain* prototypeAccessChain)
+{
+    bool reaches = true;
+    auto pass = [&](Structure* structure) {
+        if (isValidOffset(structure->getConcurrently(uid)) || structure->hasNonReifiedStaticProperty(uid))
+            reaches = false;
+        else if (structure != oldStructure && structure->typeInfo().overridesPut() && JSObject::mightBeSpecialProperty(vm, structure->typeInfo().type(), uid))
+            reaches = false;
+    };
+    if (prototypeAccessChain) {
+        prototypeAccessChain->forEach(vm, oldStructure, [&](Structure* structure, bool atEnd) {
+            if (!atEnd)
+                pass(structure);
+        });
+    }
+    for (const ObjectPropertyCondition& condition : conditionSet) {
+        if (condition.kind() == PropertyCondition::Absence)
+            pass(condition.object()->structure());
+    }
+    return reaches;
+}
+
 static InlineCacheAction tryCachePutBy(JSGlobalObject* globalObject, CodeBlock* codeBlock, JSValue baseValue, Structure* oldStructure, CacheableIdentifier propertyName, const PutPropertySlot& slot, PropertyInlineCache& propertyCache, PutByKind putByKind, bool isNonStringPrimitiveKey)
 {
     VM& vm = globalObject->vm();
@@ -1246,6 +1271,14 @@ static InlineCacheAction tryCachePutBy(JSGlobalObject* globalObject, CodeBlock* 
                 if (!isValidOffset(slot.cachedOffset()) && slot.base()->structure()->isDictionary())
                     return GiveUpOnCache;
 
+                Structure* slotBaseStructure = slot.base() == baseValue ? oldStructure : slot.base()->structure();
+                unsigned attributes = 0;
+                if (isValidOffset(slotBaseStructure->getConcurrently(ident.impl(), attributes))) {
+                    if (!(attributes & PropertyAttribute::CustomAccessorOrValue) || (attributes & PropertyAttribute::ReadOnly))
+                        return GiveUpOnCache;
+                } else if (!slotBaseStructure->hasNonReifiedStaticProperty(ident.impl()))
+                    return GiveUpOnCache;
+
                 if (slot.base() != baseValue) {
                     if (cacheStatus->usesPolyProto) {
                         prototypeAccessChain = PolyProtoAccessChain::tryCreate(globalObject, baseCell, propertyName, slot.base());
@@ -1258,6 +1291,9 @@ static InlineCacheAction tryCachePutBy(JSGlobalObject* globalObject, CodeBlock* 
                         if (!conditionSet.isValid())
                             return GiveUpOnCache;
                     }
+
+                    if (!putReachesSlotBase(vm, oldStructure, ident.impl(), conditionSet, prototypeAccessChain.get()))
+                        return GiveUpOnCache;
                 }
 
                 newCase = GetterSetterAccessCase::create(
@@ -1296,6 +1332,13 @@ static InlineCacheAction tryCachePutBy(JSGlobalObject* globalObject, CodeBlock* 
 
                         offset = conditionSet.slotBaseCondition().offset();
                     }
+
+                    if (!putReachesSlotBase(vm, oldStructure, ident.impl(), conditionSet, prototypeAccessChain.get()))
+                        return GiveUpOnCache;
+                } else {
+                    unsigned attributes = 0;
+                    if (oldStructure->getConcurrently(ident.impl(), attributes) != offset || !(attributes & PropertyAttribute::Accessor))
+                        return GiveUpOnCache;
                 }
 
                 newCase = GetterSetterAccessCase::create(
@@ -1533,6 +1576,21 @@ void repatchArrayPutByVal(JSGlobalObject* globalObject, CodeBlock* codeBlock, JS
     }
 }
 
+NODELETE inline CodePtr<CFunctionPtrTag> appropriateDeleteByGaveUpFunction(DelByKind kind)
+{
+    switch (kind) {
+    case DelByKind::ByIdStrict:
+        return operationDeleteByIdStrictGaveUp;
+    case DelByKind::ByIdSloppy:
+        return operationDeleteByIdSloppyGaveUp;
+    case DelByKind::ByValStrict:
+        return operationDeleteByValStrictGaveUp;
+    case DelByKind::ByValSloppy:
+        return operationDeleteByValSloppyGaveUp;
+    }
+    RELEASE_ASSERT_NOT_REACHED();
+}
+
 static InlineCacheAction tryCacheDeleteBy(JSGlobalObject* globalObject, CodeBlock* codeBlock, DeletePropertySlot& slot, JSValue baseValue, Structure* oldStructure, CacheableIdentifier propertyName, PropertyInlineCache& propertyCache, DelByKind, ECMAMode ecmaMode)
 {
     VM& vm = globalObject->vm();
@@ -1606,21 +1664,58 @@ void repatchDeleteBy(JSGlobalObject* globalObject, CodeBlock* codeBlock, DeleteP
 
     if (tryCacheDeleteBy(globalObject, codeBlock, slot, baseValue, oldStructure, propertyName, propertyCache, kind, ecmaMode) == GiveUpOnCache) {
         LOG_IC((ICEvent::DelByReplaceWithGeneric, baseValue.classInfoOrNull()));
-        switch (kind) {
-        case DelByKind::ByIdStrict:
-            repatchSlowPathCall(codeBlock, propertyCache, operationDeleteByIdStrictGaveUp);
-            break;
-        case DelByKind::ByIdSloppy:
-            repatchSlowPathCall(codeBlock, propertyCache, operationDeleteByIdSloppyGaveUp);
-            break;
-        case DelByKind::ByValStrict:
-            repatchSlowPathCall(codeBlock, propertyCache, operationDeleteByValStrictGaveUp);
-            break;
-        case DelByKind::ByValSloppy:
-            repatchSlowPathCall(codeBlock, propertyCache, operationDeleteByValSloppyGaveUp);
-            break;
-        }
+        repatchSlowPathCall(codeBlock, propertyCache, appropriateDeleteByGaveUpFunction(kind));
     }
+}
+
+static InlineCacheAction tryCacheArrayDeleteByVal(JSGlobalObject* globalObject, CodeBlock* codeBlock, JSValue baseValue, JSValue index, PropertyInlineCache& propertyCache, ECMAMode ecmaMode)
+{
+    ASSERT(baseValue.isCell());
+
+    if (forceICFailure(globalObject))
+        return GiveUpOnCache;
+
+    if (!index.isInt32())
+        return RetryCacheLater;
+
+    VM& vm = globalObject->vm();
+    AccessGenerationResult result;
+
+    {
+        GCSafeConcurrentJSLocker locker(codeBlock->m_lock, vm);
+
+        JSCell* base = baseValue.asCell();
+        if (base->type() != FinalObjectType && base->type() != ArrayType)
+            return RetryCacheLater;
+        ASSERT(base->methodTable()->deletePropertyByIndex == JSObject::deletePropertyByIndex);
+
+        AccessCase::AccessType accessType;
+        switch (base->indexingMode()) {
+        case ALL_WRITABLE_INT32_INDEXING_TYPES:
+            accessType = AccessCase::IndexedInt32Delete;
+            break;
+        case ALL_WRITABLE_DOUBLE_INDEXING_TYPES:
+            ASSERT(Options::allowDoubleShape());
+            accessType = AccessCase::IndexedDoubleDelete;
+            break;
+        case ALL_WRITABLE_CONTIGUOUS_INDEXING_TYPES:
+            accessType = AccessCase::IndexedContiguousDelete;
+            break;
+        default:
+            return RetryCacheLater;
+        }
+
+        result = propertyCache.addAccessCase(locker, globalObject, codeBlock, ecmaMode, nullptr, AccessCase::create(vm, codeBlock, accessType, nullptr));
+    }
+
+    fireWatchpointsAndClearStubIfNeeded(vm, propertyCache, codeBlock, result);
+    return result.shouldGiveUpNow() ? GiveUpOnCache : RetryCacheLater;
+}
+
+void repatchArrayDeleteByVal(JSGlobalObject* globalObject, CodeBlock* codeBlock, JSValue base, JSValue index, PropertyInlineCache& propertyCache, DelByKind kind, ECMAMode ecmaMode)
+{
+    if (tryCacheArrayDeleteByVal(globalObject, codeBlock, base, index, propertyCache, ecmaMode) == GiveUpOnCache)
+        repatchSlowPathCall(codeBlock, propertyCache, appropriateDeleteByGaveUpFunction(kind));
 }
 
 NODELETE inline CodePtr<CFunctionPtrTag> appropriateInByOptimizeFunction(InByKind kind)
@@ -1659,7 +1754,7 @@ void repatchInBySlowPathCall(CodeBlock* codeBlock, PropertyInlineCache& property
 
 static InlineCacheAction tryCacheInBy(
     JSGlobalObject* globalObject, CodeBlock* codeBlock, JSObject* base, CacheableIdentifier propertyName,
-    bool wasFound, const PropertySlot& slot, PropertyInlineCache& propertyCache, InByKind kind)
+    bool wasFound, const PropertySlot& slot, PropertyInlineCache& propertyCache, InByKind kind, bool lookupEnteredVM)
 {
     VM& vm = globalObject->vm();
     AccessGenerationResult result;
@@ -1699,6 +1794,9 @@ static InlineCacheAction tryCacheInBy(
             InlineCacheAction action = actionForCell(vm, base);
             if (action != AttemptToCache)
                 return action;
+
+            if (lookupEnteredVM)
+                return prepareChainForCaching(globalObject, base, propertyName.uid(), slot) ? RetryCacheLater : GiveUpOnCache;
 
             // Optimize self access.
             if (propertyCache.cacheType() == CacheType::Unset
@@ -1745,6 +1843,9 @@ static InlineCacheAction tryCacheInBy(
             if (!cacheStatus)
                 return GiveUpOnCache;
 
+            if (lookupEnteredVM)
+                return RetryCacheLater;
+
             if (cacheStatus->usesPolyProto) {
                 prototypeAccessChain = PolyProtoAccessChain::tryCreate(globalObject, base, propertyName, slot);
                 if (!prototypeAccessChain)
@@ -1775,11 +1876,11 @@ static InlineCacheAction tryCacheInBy(
     return result.shouldGiveUpNow() ? GiveUpOnCache : RetryCacheLater;
 }
 
-void repatchInBy(JSGlobalObject* globalObject, CodeBlock* codeBlock, JSObject* baseObject, CacheableIdentifier propertyName, bool wasFound, const PropertySlot& slot, PropertyInlineCache& propertyCache, InByKind kind)
+void repatchInBy(JSGlobalObject* globalObject, CodeBlock* codeBlock, JSObject* baseObject, CacheableIdentifier propertyName, bool wasFound, const PropertySlot& slot, PropertyInlineCache& propertyCache, InByKind kind, bool lookupEnteredVM)
 {
     SuperSamplerScope superSamplerScope(false);
 
-    switch (tryCacheInBy(globalObject, codeBlock, baseObject, propertyName, wasFound, slot, propertyCache, kind)) {
+    switch (tryCacheInBy(globalObject, codeBlock, baseObject, propertyName, wasFound, slot, propertyCache, kind, lookupEnteredVM)) {
     case PromoteToMegamorphic: {
         switch (kind) {
         case InByKind::ById:

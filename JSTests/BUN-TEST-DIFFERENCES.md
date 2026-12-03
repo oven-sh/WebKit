@@ -1,10 +1,10 @@
 # Where this fork's tests differ from upstream's, and why
 
-`JSTests/`, `LayoutTests/js` and the PerformanceTests collections are upstream's tests. This fork changes 131 of them and
+`JSTests/`, `LayoutTests/js` and the PerformanceTests collections are upstream's tests. This fork changes 136 of them and
 three runner scripts. Every change is listed here by the reason for it, so that after an upstream sync a failing test can
 be sorted into one of three piles:
 
-1. **The fork behaves differently on purpose.** Update the expectation. Sections A1–A11 list every such behavior, how to
+1. **The fork behaves differently on purpose.** Update the expectation. Sections A1–A12 list every such behavior, how to
    recognize it in a failure, and the fork code that causes it. If a failure matches one of these and the fork code is
    still there, the test is the thing to change.
 2. **The test cannot pass in a mode or build we run.** Skip it in that mode only, with the reason. Section B.
@@ -154,6 +154,29 @@ Rules for an edit to an upstream test:
 - File: `stress/reflect-set-proxy-receiver-custom-value.js`: `Object.hasOwn(reified, 'value2')` is `true` (upstream:
   `false`). A row of a static table that is not reified keeps upstream's result, so the other lines of the file stand.
 
+### A12. A copy of more than 129 names is a dictionary (upstream: of more than 512)
+
+- Fork code: `JSObject::putOwnDataPropertyBatching` (`runtime/JSObject.cpp`), the constants under `USE(BUN_JSC_ADDITIONS)`.
+  `Object.assign()`, a spread and a rest copy are batched while the target stays within 128 transitions, and a name that
+  is stored behind that has the limit of a keyed store: the target is a dictionary from its 130th name on. That is what
+  upstream had before 328206@main, which gave the batch and the stores behind it the limit of `put_by_id`, 512.
+- Why: the run time of compiled programs (`aot/`) builds and reads its copies to the old shape: `isCopiedAsDictionary`
+  (`aot/object/AOTObjectAssign.cpp`), `tryAssignCollectedProperties` (`aot/runtime/AOTObjectCopyOperations.cpp`), and the
+  extra properties of a compiled object, which it fills through this function. A compiled program must print what plain
+  Bun prints, and `Bun.inspect()` shows the shape: it lists a symbol where it was created, unless the structure is an
+  uncacheable dictionary. With upstream's limit a copy of 130 to 512 names is no dictionary, its chain of transitions is
+  longer than 128, and the first change of an attribute or removal makes it an uncacheable dictionary
+  (`shouldDoCacheableDictionaryTransitionForRemoveAndAttributeChange`). A compiled object does not follow that, so two of
+  Bun's programs under `test/aot/parallel/objects` (`a-symbol-stands-where-it-was-when-one-of-many-names-is-*`) print
+  another order than plain Bun.
+- When it can go: when a compiled object lists its symbols last wherever the plain object would be an uncacheable
+  dictionary. It does not today for an object literal of more than 128 names either. Then the constants go, and the file
+  below gets upstream's lines back.
+- How to recognize it: a test expects that the result of `Object.assign()`, of a spread or of a rest copy with 130 to 512
+  names is no dictionary (`describe()`), or counts on the speed of one.
+- File: `stress/object-assign-many-properties.js`: the copy is asked to be no dictionary up to 129 names (upstream: 512),
+  and what a rest copy leaves up to 130 (upstream: every count).
+
 ---
 
 ## B. The test cannot pass in a mode or build we run: narrowed, not changed
@@ -161,6 +184,7 @@ Rules for an edit to an upstream test:
 | file(s) | directive | reason |
 |---|---|---|
 | 35 × `stress/ffi-*.js` | `--useExecutableAllocationFuzz=false` added to `requireOptions` | the `ftl-eager-no-cjit` mode fails executable allocations at random; `bun:ffi`'s thunks have no fallback tier and throw `RangeError: Out of memory`. Same opt-out as `wasm-loop-consistency.js` |
+| `stress/taintedness-tracking-wasm-proxying.js`, `stress/wasm-funcref-table-grow-gc-marking-gap.js`, `stress/wasm-gc-structureid-cast-optimization.js`, `stress/wasm-table-constructor-wrapper-function-default.js` | `requireOptions("--useExecutableAllocationFuzz=false")` | since 328276@main a module allocates executable memory for its entry gates when it is instantiated (`CalleeGroup::tryCreateEntryGates()`), and a refusal is `LinkError: Out of executable memory`. Both are upstream's code. The `ftl-eager-no-cjit` mode refuses one such allocation in ten. 60 runs a file with the two fuzz options and the release shell of Linux x64: 13, 60, 5 and 10 fail with that message, and no run of the other stress tests that use WebAssembly. Same opt-out as upstream's `wasm-loop-consistency.js` and `wasm-error-message-cross-threads.js`. It goes when upstream's files have it, or when a group whose gates cannot be made runs without them |
 | `stress/sampling-profiler-bound-function-name.js` | `requireOptions("--useExecutableAllocationFuzz=false")` | with the DFG enabled it waits for the stack `foo < baz`, which exists only once the DFG has inlined the bound function. In the same mode, a process in which the compilations of `baz` and its caller fail sees `foo < bound foo < baz` for the 50 s the test allows itself |
 | `stress/sampling-profiler-line-column.js` | `$skipModes` for `ftl-eager`; the lines it waits for are 13 to 18 (upstream: 11 to 16), because the two lines added at the top move `test()` down by two | it waits for a sample of `test()` with a line inside `test()`. A frame of FTL code is sampled with no line (4294967295), so a sample has to fall into the few milliseconds before `test()` is compiled by the FTL; a process that misses them waits its 50 s in vain. 35 of 600 runs on a busy machine with `main`'s own shell (87ee10da), each over in under 5 s or never |
 | `stress/intl-datetimeformat-language-change-mid-construction.js` | `serial!` | a worker changes the language every millisecond, and the test fails when the formatter that comes out of the cache names one old language for 25 turns of the event loop (1 ms) while a formatter built afresh names the new one. `WTF::overrideUserPreferredLanguages()` stores the new language, lets `languagesLock` go, and only then, in `languageDidChange()`, bumps the epoch by which a VM entry resets the cache. A worker that loses its processor in between leaves the main thread up to 360 such turns (10 ms, a time slice): the reset is late, not dropped, and no larger number of turns would do. 1,000 runs a cell with `main`'s own shell (b83d8a12, `linux-arm64-lto-hardened`): 0 alone, and 0 pinned to 4, to 2 and to 1 processor with nothing beside it; beside one busy loop a processor 2 on 4, 4 on 2 and 23 on 1; 7 with eight of it at once on 4. `serial!`, the runner's own directive, runs it behind the parallel tests |
@@ -302,7 +326,7 @@ the programs that test ahead-of-time compilation are in Bun's `test/aot`.
 
 ## E. After a sync: a failing test, step by step
 
-1. Does the difference match A1–A11 exactly (same text, same shape)? Check that the fork code named there is still in the
+1. Does the difference match A1–A12 exactly (same text, same shape)? Check that the fork code named there is still in the
    tree, then update the expectation with a `// Bun:` comment and add the file to its list here.
 2. Does it fail only in one mode or only with ASan, for a reason in the test and not the engine (it counts JIT compiles,
    depends on allocation never failing, needs more than 300 s)? Narrow it as in B.

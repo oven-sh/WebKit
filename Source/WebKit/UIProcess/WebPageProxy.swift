@@ -21,7 +21,7 @@
 // ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
 // THE POSSIBILITY OF SUCH DAMAGE.
 
-#if compiler(>=6.4) && !SWIFT_WEBKIT_TOOLCHAIN
+#if compiler(>=6.4)
 
 import Foundation
 import WebKit_Internal
@@ -61,6 +61,9 @@ extension WebKit.WebPageProxy {
     }
     #endif // HAVE_NEW_CODABLE
 
+    #if hasAttribute(diagnose)
+    @diagnose(DeprecatedDeclaration, as: ignored, reason: "Uses __editorStateUnsafe() until Swift 6.5 is required")
+    #endif
     private borrowing func editorStateCopy() -> WebKit.EditorState {
         unsafe __editorStateUnsafe().pointee
     }
@@ -70,4 +73,4 @@ extension WebKit.WebPageProxy {
     }
 }
 
-#endif // compiler(>=6.4) && !SWIFT_WEBKIT_TOOLCHAIN
+#endif // compiler(>=6.4)

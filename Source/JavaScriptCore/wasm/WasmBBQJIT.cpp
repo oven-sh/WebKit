@@ -4760,14 +4760,7 @@ void BBQJIT::emitIndirectCall(const char* opcode, unsigned callProfileIndex, con
         profilingDone.link(m_jit);
     }
 
-    m_jit.loadPtr(CCallHelpers::Address(importableFunction, WasmToWasmImportableFunction::offsetOfEntrypointLoadLocation()), wasmScratchGPR);
-    if (m_codeForImage) {
-        // The callee may be a function of JavaScript that a module without code in the image imports. Where nothing generates code, the way there
-        // is wasm_to_js_wrapper_entry, which finds the record of the import in this slot. Every other callee writes the slot in its prologue.
-        m_jit.subPtr(wasmScratchGPR, TrustedImm32(safeCast<int32_t>(OBJECT_OFFSETOF(WasmOrJSImportableFunction, importFunctionStub))), importableFunction);
-        m_jit.storePtr(importableFunction, CCallHelpers::calleeFrameCodeBlockBeforeCall());
-    }
-    m_jit.call(CCallHelpers::Address(wasmScratchGPR), WasmEntryPtrTag);
+    m_jit.call(CCallHelpers::Address(importableFunction, WasmToWasmImportableFunction::offsetOfEntrypoint()), WasmEntryPtrTag);
 
     // Read results before restoring SP since results are at the bottom of the
     // arg/result area, addressable from the callee's SP.
@@ -4816,6 +4809,9 @@ void BBQJIT::emitIndirectTailCall(const char* opcode, const Value& callee, GPRRe
 
     {
         int32_t topSource = -static_cast<int32_t>(m_frameSize);
+        // The record of an import lies in the lowest word of the frame (emitStoreImportRecordOfTableEntry()), and a restore frame has to move it too.
+        if (m_codeForImage)
+            topSource += sizeof(Register);
         for (unsigned i = 0; i < arguments.size(); i++) {
             if (!arguments[i].value().isConst()) {
                 Location loc = tailCallArgumentSource(arguments[i]);
@@ -4851,13 +4847,20 @@ void BBQJIT::emitIndirectTailCall(const char* opcode, const Value& callee, GPRRe
     m_jit.storeWasmCalleeToCalleeCallFrame(wasmScratchGPR);
 
     const unsigned calleeArgument = 1;
-    Vector<Value, 8> resolvedArguments(ReserveCapacityTag { }, arguments.size() + calleeArgument + isX86() * 2);
-    Vector<Location, 8> parameterLocations(ReserveCapacityTag { }, arguments.size() + calleeArgument + isX86() * 2);
+    const unsigned importRecordArgument = !!m_codeForImage;
+    Vector<Value, 8> resolvedArguments(ReserveCapacityTag { }, arguments.size() + calleeArgument + importRecordArgument + isX86() * 2);
+    Vector<Location, 8> parameterLocations(ReserveCapacityTag { }, arguments.size() + calleeArgument + importRecordArgument + isX86() * 2);
 
     // It's ok if we clobber our Wasm::Callee at this point since we can't hit a GC safepoint / throw an exception until we've tail called into the callee.
     // FIXME: We should just have addCallIndirect put this in the right place to begin with.
     resolvedArguments.append(Value::pinned(TypeKind::I64, Location::fromStackArgument(CCallHelpers::addressOfCalleeCalleeFromCallerPerspective(0).offset)));
     parameterLocations.append(Location::fromStack(tailCallStackOffsetFromFP + Checked<int>(CallFrameSlot::callee * sizeof(Register))));
+
+    if (m_codeForImage) {
+        // The record of an import, from the frame that a call would have made to the frame of the callee.
+        resolvedArguments.append(Value::pinned(TypeKind::I64, Location::fromStackArgument(CCallHelpers::calleeFrameCodeBlockBeforeCall().offset)));
+        parameterLocations.append(Location::fromStack(tailCallStackOffsetFromFP + Checked<int>(CallFrameSlot::codeBlock * sizeof(Register))));
+    }
 
 #if CPU(X86_64)
     // There are no remaining non-argument non-preserved gprs left on X86_64 so we have to shuffle FP to a temp slot.
@@ -4911,13 +4914,6 @@ void BBQJIT::emitIndirectTailCall(const char* opcode, const Value& callee, GPRRe
     m_jit.validateUntaggedPtr(ARM64Registers::lr, scratch);
 #endif
 
-    if (m_codeForImage) {
-        // As in emitIndirectCall().
-        m_jit.loadPtr(CCallHelpers::Address(importableFunction, WasmToWasmImportableFunction::offsetOfEntrypointLoadLocation()), wasmScratchGPR);
-        m_jit.subPtr(TrustedImm32(safeCast<int32_t>(OBJECT_OFFSETOF(WasmOrJSImportableFunction, importFunctionStub))), wasmScratchGPR);
-        m_jit.storePtr(wasmScratchGPR, Address(MacroAssembler::framePointerRegister, tailCallStackOffsetFromFP + Checked<int>(CallFrameSlot::codeBlock * sizeof(Register))));
-    }
-
     // Fix SP and FP
 #if CPU(X86_64)
     m_jit.loadPtr(Address(MacroAssembler::framePointerRegister, tailCallStackOffsetFromFP), wasmScratchGPR);
@@ -4930,8 +4926,7 @@ void BBQJIT::emitIndirectTailCall(const char* opcode, const Value& callee, GPRRe
     UNREACHABLE_FOR_PLATFORM();
 #endif
 
-    m_jit.loadPtr(CCallHelpers::Address(importableFunction, WasmToWasmImportableFunction::offsetOfEntrypointLoadLocation()), importableFunction);
-    m_jit.farJump(CCallHelpers::Address(importableFunction), WasmEntryPtrTag);
+    m_jit.farJump(CCallHelpers::Address(importableFunction, WasmToWasmImportableFunction::offsetOfEntrypoint()), WasmEntryPtrTag);
     LOG_INSTRUCTION(opcode, callee, arguments);
 
     // Because we're returning, we need to consume all elements of the
@@ -5023,6 +5018,8 @@ void BBQJIT::emitIndirectTailCall(const char* opcode, const Value& callee, GPRRe
                 m_jit.addPtr(callableFunctionBuffer, importableFunction);
 #endif
             }
+            if (m_codeForImage)
+                emitStoreImportRecordOfTableEntry(tableIndex, calleeIndexLocation.asGPR(), importableFunction, callableFunctionBuffer);
             consume(calleeIndex);
 
             // FIXME: This seems wasteful to do two checks just for a nicer error message.
@@ -5055,12 +5052,6 @@ void BBQJIT::emitIndirectTailCall(const char* opcode, const Value& callee, GPRRe
 {
     LOG_INSTRUCTION("Unreachable");
     emitThrowException(ExceptionType::Unreachable);
-    return { };
-}
-
-[[nodiscard]] PartialResult BBQJIT::addCrash()
-{
-    m_jit.breakpoint();
     return { };
 }
 

@@ -364,7 +364,7 @@ static void networkStateChanged(bool isOnLine)
     }
 
     auto& eventName = isOnLine ? eventNames().onlineEvent : eventNames().offlineEvent;
-    for (auto& frame : frames) {
+    for (auto& frame : borrow(frames)) {
         if (RefPtr document = frame->document())
             document->dispatchWindowEvent(Event::create(eventName, Event::CanBubble::No, Event::IsCancelable::No));
     }
@@ -1508,7 +1508,7 @@ struct FindReplacementRange {
 static void replaceRanges(Page& page, const Vector<FindReplacementRange>& ranges, const String& replacementText)
 {
     HashMap<Ref<ContainerNode>, Vector<FindReplacementRange>> rangesByContainerNode;
-    for (auto& range : ranges) {
+    for (auto& range : borrow(ranges)) {
         auto& rangeList = rangesByContainerNode.ensure(range.root, [] {
             return Vector<FindReplacementRange> { };
         }).iterator->value;
@@ -1555,14 +1555,14 @@ static void replaceRanges(Page& page, const Vector<FindReplacementRange>& ranges
         return frameToTraversalIndexMap.get(*firstFrame) > frameToTraversalIndexMap.get(*secondFrame);
     });
 
-    for (auto& container : containerNodesInOrderOfReplacement) {
+    for (auto& container : borrow(containerNodesInOrderOfReplacement)) {
         RefPtr frame = container->document().frame();
         if (!frame)
             continue;
 
         // Iterate backwards through ranges when replacing text, such that earlier text replacements don't clobber replacement ranges later on.
-        auto& ranges = rangesByContainerNode.find(container)->value;
-        for (auto iterator = ranges.rbegin(); iterator != ranges.rend(); ++iterator) {
+        Borrow ranges = rangesByContainerNode.find(container)->value;
+        for (auto iterator = ranges->rbegin(); iterator != ranges->rend(); ++iterator) {
             auto range = resolveCharacterRange(makeRangeSelectingNodeContents(container), iterator->range);
             if (range.collapsed())
                 continue;
@@ -1942,6 +1942,15 @@ void Page::setDeviceScaleFactor(float scaleFactor)
     setNeedsRecalcStyleInAllFrames();
     for (auto& rootFrame : m_rootFrames)
         rootFrame->deviceOrPageScaleFactorChanged();
+
+    // Layout snaps to device pixels.
+    forEachDocument([](Document& document) {
+        if (CheckedPtr renderView = document.renderView()) {
+            renderView->setNeedsLayoutAndInvalidateContentLogicalWidths();
+            for (CheckedRef renderer : descendantsOfType<RenderElement>(*renderView))
+                renderer->setNeedsLayoutAndInvalidateContentLogicalWidths();
+        }
+    });
     BackForwardCache::singleton().markPagesForDeviceOrPageScaleChanged(*this);
 
     pageOverlayController().didChangeDeviceScaleFactor();
@@ -3052,6 +3061,11 @@ void Page::timelineControllerMaximumAnimationFrameRateDidChange(AnimationTimelin
     chrome().client().renderingUpdateFramesPerSecondChanged();
 }
 
+bool Page::isWebExtensionPage() const
+{
+    return m_contentSecurityPolicyModeForExtension != ContentSecurityPolicyModeForExtension::None;
+}
+
 std::optional<FramesPerSecond> Page::preferredRenderingUpdateFramesPerSecond(OptionSet<PreferredRenderingUpdateOption> flags) const
 {
     // Unless the call site specifies an explicit set of options, this method will account for both
@@ -3178,7 +3192,7 @@ void Page::userStyleSheetLocationChanged()
         if (auto result = DataURLDecoder::decode(url)) {
             Ref decoder = TextResourceDecoder::create(TextResourceDecoder::ContentType::CSS, PAL::UTF8Encoding());
             decoder->setEncoding(result->charset, TextResourceDecoder::EncodingSource::HTTPHeader);
-            m_userStyleSheet = decoder->decodeAndFlush(result->data.span());
+            m_userStyleSheet = decoder->decodeAndFlush(borrow(result->data)->span());
         }
     }
 
@@ -4783,7 +4797,7 @@ void Page::setFullscreenAutoHideDuration(Seconds duration)
     });
 }
 
-Document* Page::outermostFullscreenDocument() const
+RefPtr<Document> Page::outermostFullscreenDocument() const
 {
 #if ENABLE(FULLSCREEN_API)
     RefPtr localMainFrame = dynamicDowncast<LocalFrame>(m_mainFrame.get());
@@ -4804,7 +4818,7 @@ Document* Page::outermostFullscreenDocument() const
 
         currentDocument = fullscreenFrame->contentDocument();
     }
-    return outermostFullscreenDocument.unsafeGet();
+    return outermostFullscreenDocument;
 #else
     return nullptr;
 #endif
@@ -4915,7 +4929,7 @@ void Page::forEachDocumentFromMainFrame(const Frame& mainFrame, NOESCAPE const F
             documents.append(document.releaseNonNull());
     }
 
-    for (auto& document : documents)
+    for (auto& document : borrow(documents))
         functor(document);
 }
 
@@ -4975,7 +4989,7 @@ void Page::forEachRenderableDocument(NOESCAPE const Function<void(Document&)>& f
             continue;
         documents.append(document.releaseNonNull());
     }
-    for (auto& document : documents)
+    for (auto& document : borrow(documents))
         functor(document);
 }
 
@@ -4998,7 +5012,7 @@ void Page::forEachLocalFrame(NOESCAPE const Function<void(LocalFrame&)>& functor
             frames.append(localFrame.releaseNonNull());
     }
 
-    for (auto& frame : frames)
+    for (auto& frame : borrow(frames))
         functor(frame);
 }
 
@@ -5009,7 +5023,7 @@ void Page::forEachRootFrameView(NOESCAPE const Function<void(LocalFrameView&)>& 
         return rootFrame->view();
     });
 
-    for (auto& view : views)
+    for (auto& view : borrow(views))
         functor(view);
 }
 
@@ -5108,7 +5122,7 @@ static void dispatchPrintEvent(Frame& mainFrame, const AtomString& eventType, Di
         frames.append(localFrame.releaseNonNull());
     }
 
-    for (auto& frame : frames) {
+    for (auto& frame : borrow(frames)) {
         if (RefPtr window = frame->window()) {
             auto dispatchEvent = [window = WTF::move(window), eventType] {
                 window->dispatchEvent(Event::create(eventType, Event::CanBubble::No, Event::IsCancelable::No), protect(window->document()).get());
@@ -5498,7 +5512,7 @@ void Page::updateElementsWithTextRecognitionResults()
         elementsToUpdate.append({ WTF::move(protectedElement), result });
     }
 
-    for (auto& [element, result] : elementsToUpdate) {
+    for (auto& [element, result] : borrow(elementsToUpdate)) {
         protect(protect(element->document())->eventLoop())->queueTask(TaskSource::InternalAsyncTask, [result = TextRecognitionResult { result }, weakElement = WeakPtr { element }] {
             if (RefPtr element = weakElement.get())
                 ImageOverlay::updateWithTextRecognitionResult(*element, result, ImageOverlay::CacheTextRecognitionResults::No);
@@ -5970,12 +5984,10 @@ void Page::setAccessibilityRootObject(AccessibilityRootAtspi* rootObject)
 #endif // USE(ATSPI)
 
 #if ENABLE(WEBXR)
-#if PLATFORM(IOS_FAMILY)
 bool Page::hasActiveImmersiveSession() const
 {
     return !!activeImmersiveXRSession();
 }
-#endif // PLATFORM(IOS_FAMILY)
 
 RefPtr<WebXRSession> Page::activeImmersiveXRSession() const
 {
@@ -5989,8 +6001,10 @@ RefPtr<WebXRSession> Page::activeImmersiveXRSession() const
         if (!navigator)
             continue;
 
-        if (RefPtr xrSystem = NavigatorWebXR::xrIfExists(*navigator))
-            return xrSystem->activeImmersiveSession();
+        if (RefPtr xrSystem = NavigatorWebXR::xrIfExists(*navigator)) {
+            if (RefPtr session = xrSystem->activeImmersiveSession())
+                return session;
+        }
     }
 
     return nullptr;

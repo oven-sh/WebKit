@@ -24,7 +24,6 @@
 #include "config.h"
 #include "RenderListItem.h"
 
-#include "BaselineAlignment.h"
 #include "CSSCounterStyleDescriptors.h"
 #include "CSSCounterStyleRegistry.h"
 #include "ContainerNodeInlines.h"
@@ -35,6 +34,9 @@
 #include "HTMLNames.h"
 #include "HTMLOListElement.h"
 #include "HTMLUListElement.h"
+#include "InlineIteratorBoxInlines.h"
+#include "InlineIteratorInlineBox.h"
+#include "LayoutInlineTextBox.h"
 #include "LocalFrameView.h"
 #include "LocalFrameViewLayoutContext.h"
 #include "PseudoElement.h"
@@ -186,7 +188,7 @@ UniqueRef<Style::ComputedStyle> RenderListItem::computeMarkerStyle() const
         // The marker always inherits from the list item, regardless of where it might end
         // up (e.g., in some deeply nested line box). See CSS3 spec.
         auto markerStyle = Style::ComputedStyle::create();
-        markerStyle->inheritFrom(style());
+        markerStyle->inheritFrom(protect(style()));
 
         // In the case of a ::before or ::after pseudo-element, we manually apply the properties
         // otherwise set in the user-agent stylesheet since we don't support ::before::marker or
@@ -248,7 +250,7 @@ static Element* enclosingList(const RenderListItem& listItem)
     return parent;
 }
 
-static RenderListItem* nextListItemHelper(const Element& list, const Element& element)
+static CheckedPtr<RenderListItem> nextListItemHelper(const Element& list, const Element& element)
 {
     RefPtr current = &element;
     auto advance = [&] {
@@ -259,7 +261,7 @@ static RenderListItem* nextListItemHelper(const Element& list, const Element& el
     };
     advance();
     while (current) {
-        auto* item = dynamicDowncast<RenderListItem>(current->renderer());
+        CheckedPtr item = dynamicDowncast<RenderListItem>(current->renderer());
         if (!item) {
             advance();
             continue;
@@ -281,17 +283,17 @@ static RenderListItem* nextListItemHelper(const Element& list, const Element& el
     return nullptr;
 }
 
-static inline RenderListItem* nextListItem(const Element& list, const RenderListItem& item)
+static inline CheckedPtr<RenderListItem> nextListItem(const Element& list, const RenderListItem& item)
 {
     return nextListItemHelper(list, protect(*item.element()));
 }
 
-static inline RenderListItem* firstListItem(const Element& list)
+static inline CheckedPtr<RenderListItem> firstListItem(const Element& list)
 {
     return nextListItemHelper(list, list);
 }
 
-static RenderListItem* previousListItem(const Element& list, const RenderListItem& item)
+static CheckedPtr<RenderListItem> previousListItem(const Element& list, const RenderListItem& item)
 {
     RefPtr current = item.element();
     auto advance = [&] {
@@ -299,7 +301,7 @@ static RenderListItem* previousListItem(const Element& list, const RenderListIte
     };
     advance();
     while (current) {
-        auto* item = dynamicDowncast<RenderListItem>(current->renderer());
+        CheckedPtr item = dynamicDowncast<RenderListItem>(current->renderer());
         if (!item) {
             advance();
             continue;
@@ -359,7 +361,7 @@ void RenderListItem::updateValueNow() const
     // FIXME: This should skip over items with counter-reset.
     auto* startItem = this;
     if (list) {
-        auto* item = this;
+        CheckedPtr item = this;
         while ((item = previousListItem(*list, *item))) {
             startItem = item;
             if (item->m_value)
@@ -396,7 +398,7 @@ void RenderListItem::updateValueNow() const
 
     int value = *startValue;
 
-    for (auto* item = startItem; item != this; ) {
+    for (CheckedPtr item = startItem; item != this; ) {
         item = nextListItem(*list, *item);
         auto directives = item->style().usedCounterDirectives().map.get("list-item"_s);
         item->m_value = valueForItem(value, directives);
@@ -409,7 +411,7 @@ void RenderListItem::updateValueNow() const
 void RenderListItem::updateValue()
 {
     m_value = std::nullopt;
-    if (CheckedPtr marker = markerBox()) {
+    if (CheckedPtr marker = outsideMarker()) {
         marker->setNeedsLayoutAndInvalidateContentLogicalWidths();
         if (m_outsideMarkerPosition)
             invalidateOutsideMarkerContainer();
@@ -419,20 +421,20 @@ void RenderListItem::updateValue()
 static RenderImage* imageForMarker(const RenderBlockFlow& marker)
 {
     ASSERT(marker.isOutsideListMarker());
-    if (listMarkerHasContent(marker.style(), marker.document()) || !listMarkerImage(marker.style()))
+    if (listMarkerUsesContentProperty(marker.style(), marker.document()) || !listMarkerImage(protect(marker.style())))
         return nullptr;
     return dynamicDowncast<RenderImage>(marker.firstChild());
 }
 
 RenderImage* RenderListItem::markerImage() const
 {
-    CheckedPtr marker = markerBox();
+    CheckedPtr marker = outsideMarker();
     return marker ? imageForMarker(*marker) : nullptr;
 }
 
 LayoutSize RenderListItem::markerImageSize(const Style::Image& image) const
 {
-    CheckedPtr marker = markerBox();
+    CheckedPtr marker = outsideMarker();
     if (!marker)
         return { };
     // FIXME: The spec says this should be 1em - https://drafts.csswg.org/css-lists-3/#valdef-list-style-image-image
@@ -442,21 +444,22 @@ LayoutSize RenderListItem::markerImageSize(const Style::Image& image) const
 
 void RenderListItem::updateMarkerContent()
 {
-    if (CheckedPtr markerBox = this->markerBox()) {
+    if (CheckedPtr markerBox = outsideMarker()) {
         // css-lists-3 §3.3: with a non-normal `content` the marker's contents are the author's, not ours to fill in.
-        if (listMarkerHasContent(markerBox->style(), document()))
+        if (listMarkerUsesContentProperty(markerBox->style(), document()))
             return;
 
         if (CheckedPtr imageRenderer = markerImage()) {
-            RefPtr image = listMarkerImage(markerBox->style());
+            RefPtr image = listMarkerImage(protect(markerBox->style()));
             auto imageSize = markerImageSize(*image);
             auto usedZoom = imageRenderer->style().usedZoomForLength();
             auto logicalWidth = Style::PreferredSize { Style::PreferredSize::Fixed { imageSize.width() / usedZoom.value } };
             auto logicalHeight = Style::PreferredSize { Style::PreferredSize::Fixed { imageSize.height() / usedZoom.value } };
             if (imageRenderer->style().width() == logicalWidth && imageRenderer->style().height() == logicalHeight)
                 return;
-            imageRenderer->mutableStyle().setWidth(WTF::move(logicalWidth));
-            imageRenderer->mutableStyle().setHeight(WTF::move(logicalHeight));
+            CheckedRef imageStyle = imageRenderer->mutableStyle();
+            imageStyle->setWidth(WTF::move(logicalWidth));
+            imageStyle->setHeight(WTF::move(logicalHeight));
             imageRenderer->setNeedsLayout();
             return;
         }
@@ -466,8 +469,9 @@ void RenderListItem::updateMarkerContent()
         CheckedPtr textRenderer = dynamicDowncast<RenderText>(markerBox->firstChild());
         if (!textRenderer)
             return;
-        auto textContent = listMarkerTextContent(markerBox->style(), *this);
-        if (listMarkerSynthesizesGlyph(markerBox->style(), protect(document()))) {
+        CheckedRef markerStyle = markerBox->style();
+        auto textContent = listMarkerTextContent(markerStyle, *this);
+        if (listMarkerSynthesizesGlyph(markerStyle, protect(document()))) {
             textRenderer->setText(textContent.textWithoutSuffix().toString());
             return;
         }
@@ -483,7 +487,7 @@ void RenderListItem::updateMarkerContent()
     if (CheckedPtr imageRenderer = dynamicDowncast<RenderImage>(marker->firstChild())) {
         // The image is a renderer of its own; all the marker owes the line is the room after it, which the image keeps
         // on its own end edge so that the inline formatting context puts it on the side the line runs towards.
-        setListMarkerInlineMargins(imageRenderer->mutableStyle(), writingMode(), { }, listMarkerImagePadding);
+        setListMarkerInlineMargins(protect(imageRenderer->mutableStyle()), writingMode(), { }, listMarkerImagePadding);
         return;
     }
 
@@ -491,8 +495,9 @@ void RenderListItem::updateMarkerContent()
     if (!textRenderer)
         return;
 
-    auto textContent = listMarkerTextContent(marker->style(), *this);
-    if (!listMarkerSynthesizesGlyph(marker->style(), protect(document()))) {
+    CheckedRef markerStyle = marker->style();
+    auto textContent = listMarkerTextContent(markerStyle, *this);
+    if (!listMarkerSynthesizesGlyph(markerStyle, protect(document()))) {
         textRenderer->setText(textContent.textWithSuffix);
         return;
     }
@@ -501,9 +506,9 @@ void RenderListItem::updateMarkerContent()
     // letter-spacing leave it be. TextBoxPainter draws it at a size the font metrics give it rather than at the counter
     // style character's, so the room after it is measured from that same size (see Layout::TextUtil::width).
     textRenderer->setText(textContent.textWithoutSuffix().toString());
-    auto& fontMetrics = marker->style().metricsOfPrimaryFont();
-    auto glyphWidth = LayoutUnit { (fontMetrics.intAscent() * 2 / 3 + 1) / 2 + 2 };
-    setListMarkerInlineMargins(marker->mutableStyle(), writingMode(), -1_lu, fontMetrics.intAscent() - glyphWidth + 1);
+    auto& fontMetrics = markerStyle->metricsOfPrimaryFont();
+    auto glyphWidth = LayoutUnit { std::floor(Layout::InlineTextBox::listBulletSize(fontMetrics.intAscent())) + 2 };
+    setListMarkerInlineMargins(protect(marker->mutableStyle()), writingMode(), -1_lu, fontMetrics.intAscent() - glyphWidth + 1);
 }
 
 void RenderListItem::updateValueAndMarkerContent()
@@ -527,7 +532,7 @@ static RefPtr<Style::Image> outsideMarkerImage(const Style::ComputedStyle& style
 void RenderListItem::willBeDestroyed()
 {
     if (RefPtr image = outsideMarkerImage(style()))
-        image->removeClient(*this);
+        image->removeClient(protect(styleImageClient()));
     RenderBlockFlow::willBeDestroyed();
 }
 
@@ -546,9 +551,12 @@ void RenderListItem::styleDidChange(Style::Difference diff, const Style::Compute
     RefPtr newImage = outsideMarkerImage(style());
     if (oldImage != newImage) {
         if (oldImage)
-            oldImage->removeClient(*this);
-        if (newImage)
-            newImage->addClient(*this);
+            oldImage->removeClient(protect(styleImageClient()));
+        if (newImage) {
+            newImage->addClient(protect(styleImageClient()));
+            if (!oldImage || !(*oldImage == *newImage))
+                didStartShowingImage(*newImage);
+        }
     }
 }
 
@@ -559,10 +567,10 @@ void RenderListItem::forEachStyleImage(NOESCAPE const ScopedLambda<void(Style::I
         function(*image);
 }
 
-void RenderListItem::imageChanged(WrappedImagePtr changedImage, const IntRect* rect)
+void RenderListItem::imageChanged(const Style::Image& changedImage, const IntRect* rect)
 {
     RefPtr image = outsideMarkerImage(style());
-    if (CheckedPtr marker = markerBox(); marker && image && changedImage == image->data()) {
+    if (CheckedPtr marker = outsideMarker(); marker && image.get() == &changedImage) {
         if (image->errorOccurred()) {
             // A failed image turns this into a text marker, and that text needs renderers the marker was not built with.
             RefPtr element = this->element();
@@ -582,7 +590,7 @@ void RenderListItem::imageChanged(WrappedImagePtr changedImage, const IntRect* r
 
 std::pair<LayoutUnit, LayoutUnit> RenderListItem::computeIntrinsicLogicalWidths() const
 {
-    if (CheckedPtr outsideMarker = markerBox(); outsideMarker && !outsideMarker->nextSibling())
+    if (CheckedPtr outsideMarker = this->outsideMarker(); outsideMarker && !outsideMarker->nextSibling())
         return { };
 
     return RenderBlockFlow::computeIntrinsicLogicalWidths();
@@ -590,7 +598,7 @@ std::pair<LayoutUnit, LayoutUnit> RenderListItem::computeIntrinsicLogicalWidths(
 
 void RenderListItem::layoutBlock(RelayoutChildren relayoutChildren, LayoutUnit pageLogicalHeight)
 {
-    CheckedPtr outsideMarker = markerBox();
+    CheckedPtr outsideMarker = this->outsideMarker();
     if (!outsideMarker) {
         m_outsideMarkerPosition = { };
         return RenderBlockFlow::layoutBlock(relayoutChildren, pageLogicalHeight);
@@ -644,7 +652,7 @@ static std::pair<float, float> outsideMarkerLayoutBounds(const RenderBlockFlow& 
         return { image->logicalHeight().toFloat(), 0.f };
 
     CheckedRef style = marker.style();
-    if (listMarkerHasContent(style, protect(marker.document()))) {
+    if (listMarkerUsesContentProperty(style, protect(marker.document()))) {
         auto markerLogicalHeight = marker.logicalHeight();
         auto contentBaseline = marker.firstLineBaseline().value_or(markerLogicalHeight);
         return { contentBaseline.toFloat(), (markerLogicalHeight - contentBaseline).toFloat() };
@@ -652,7 +660,7 @@ static std::pair<float, float> outsideMarkerLayoutBounds(const RenderBlockFlow& 
     return layoutBoundsForMarkerText(style, markerText);
 }
 
-LayoutUnit outsideMarkerMarginStart(const RenderBlockFlow& marker)
+LayoutUnit outsideMarkerOffsetFromLineStart(const RenderBlockFlow& marker)
 {
     ASSERT(marker.isOutsideListMarker());
     if (imageForMarker(marker))
@@ -669,25 +677,16 @@ static LayoutUnit outsideMarkerContentLogicalTop(const RenderBlockFlow& marker)
     ASSERT(marker.isOutsideListMarker());
     if (CheckedPtr image = imageForMarker(marker))
         return -image->logicalTop();
-    CheckedRef style = marker.style();
-    if (listMarkerHasContent(style, protect(marker.document())))
+    if (listMarkerUsesContentProperty(marker.style(), protect(marker.document())))
         return 0_lu;
-    // fontBaseline is the primary font's baseline from the block-start edge of its box, the way the marker's first baseline is from the marker's block-start edge. The block-start edge is the line-under edge when lines are inverted.
-    auto& metricsOfPrimaryFont = style->metricsOfPrimaryFont();
-    auto writingMode = marker.writingMode();
-    auto fontLogicalHeight = LayoutUnit { metricsOfPrimaryFont.intHeight() };
-    auto fontBaseline = [&] {
-        if (writingMode.prefersCentralBaseline())
-            return fontLogicalHeight / 2;
-        auto ascent = LayoutUnit { metricsOfPrimaryFont.ascent(BaselineAlignment::dominantBaseline(writingMode)) };
-        return writingMode.isLineInverted() ? fontLogicalHeight - ascent : ascent;
-    }();
-    return fontBaseline - marker.firstLineBaseline().value_or(marker.logicalHeight());
+    // The root inline box of the marker's line is its primary font box.
+    auto rootInlineBox = InlineIterator::firstRootInlineBoxFor(marker);
+    return rootInlineBox ? LayoutUnit { -rootInlineBox->logicalTop() } : 0_lu;
 }
 
 void RenderListItem::layoutExcludedChildren(RelayoutChildren relayoutChildren)
 {
-    CheckedPtr outsideMarker = markerBox();
+    CheckedPtr outsideMarker = this->outsideMarker();
     if (!outsideMarker)
         return RenderBlockFlow::layoutExcludedChildren(relayoutChildren);
 
@@ -725,13 +724,13 @@ void RenderListItem::layoutExcludedChildren(RelayoutChildren relayoutChildren)
 
 bool RenderListItem::hasLineIfEmpty() const
 {
-    if (markerBox())
+    if (outsideMarker())
         return true;
 
     return RenderBlockFlow::hasLineIfEmpty();
 }
 
-RenderBlockFlow* RenderListItem::markerBox() const
+RenderBlockFlow* RenderListItem::outsideMarker() const
 {
     // An inside marker is an inline box, so a block marker is the outside one.
     return dynamicDowncast<RenderBlockFlow>(m_marker);
@@ -757,19 +756,20 @@ String RenderListItem::markerText(ListMarkerIncludeSuffix includeSuffix) const
 
     // css-lists-3 §3.3: with a non-normal `content` the marker says whatever its content renderers hold, unless the
     // author gave it alternative text (css-content-3 §1.2).
-    if (listMarkerHasContent(marker->style(), document())) {
+    if (listMarkerUsesContentProperty(marker->style(), document())) {
         if (auto altText = marker->style().content().altText(); !altText.isNull())
             return altText;
         StringBuilder text;
-        for (auto& textRenderer : descendantsOfType<RenderText>(*marker))
-            text.append(textRenderer.text());
+        for (CheckedRef textRenderer : descendantsOfType<RenderText>(*marker))
+            text.append(textRenderer->text());
         return text.toString();
     }
 
-    if (listMarkerImage(marker->style()))
+    CheckedRef markerStyle = marker->style();
+    if (listMarkerImage(markerStyle))
         return { };
 
-    auto textContent = listMarkerTextContent(marker->style(), const_cast<RenderListItem&>(*this));
+    auto textContent = listMarkerTextContent(markerStyle, const_cast<RenderListItem&>(*this));
     return includeSuffix == ListMarkerIncludeSuffix::Yes ? textContent.textWithSuffix : textContent.textWithoutSuffix().toString();
 }
 
@@ -782,7 +782,7 @@ String RenderListItem::markerText(const RenderObject& marker, ListMarkerIncludeS
 
 void RenderListItem::usedCounterDirectivesChanged()
 {
-    if (CheckedPtr marker = markerBox())
+    if (CheckedPtr marker = outsideMarker())
         marker->setNeedsLayoutAndInvalidateContentLogicalWidths();
 
     updateValueAndMarkerContent();
@@ -809,7 +809,7 @@ Vector<CheckedRef<RenderListItem>> RenderListItem::updateListMarkerNumbers()
     // If an item has been marked for update before, we know that all following items have, too.
     // This gives us the opportunity to stop and avoid marking the same nodes again.
     Vector<CheckedRef<RenderListItem>> itemsNeedingMarkerUpdate;
-    auto* item = this;
+    CheckedPtr item = this;
     auto subsequentListItem = isInReversedOrderedList ? previousListItem : nextListItem;
     while ((item = subsequentListItem(*list, *item)) && item->m_value) {
         item->updateValue();
@@ -833,8 +833,8 @@ void RenderListItem::placeOutsideMarker(RenderBlockFlow& marker)
         // No line took the marker, so there is no formatted line to align it with. Put the top of its primary font or
         // image at the top of our content box. Like a marker on a collapsed line, it adds no height.
         setLogicalTopForChild(marker, borderAndPaddingBefore() + outsideMarkerContentLogicalTop(marker));
-        auto marginStart = outsideMarkerMarginStart(marker);
-        auto markerLogicalLeft = writingMode().isLogicalLeftInlineStart() ? marginStart : logicalWidth() - logicalWidthForChild(marker) - marginStart;
+        auto offsetFromLineStart = outsideMarkerOffsetFromLineStart(marker);
+        auto markerLogicalLeft = writingMode().isLogicalLeftInlineStart() ? offsetFromLineStart : logicalWidth() - logicalWidthForChild(marker) - offsetFromLineStart;
         setLogicalLeftForChild(marker, markerLogicalLeft);
         return;
     }
@@ -881,8 +881,8 @@ RenderListItem::FirstFormattedLineCandidate RenderListItem::firstFormattedLineRo
         return { };
     };
 
-    for (auto& child : childrenOfType<RenderObject>(blockContainer)) {
-        if (&child == &marker)
+    for (CheckedRef child : childrenOfType<RenderObject>(blockContainer)) {
+        if (child.ptr() == &marker)
             continue;
 
         switch (markerSearchBoxType(child)) {
@@ -898,7 +898,7 @@ RenderListItem::FirstFormattedLineCandidate RenderListItem::firstFormattedLineRo
                 fallbackParent = &blockContainer;
                 break;
             }
-            if (child.isInlineBox()) {
+            if (child->isInlineBox()) {
                 CheckedRef inlineBox = downcast<RenderBoxModelObject>(child);
                 if (isEmptyInline(inlineBox.get())) {
                     fallbackParent = &blockContainer;
@@ -936,12 +936,12 @@ Vector<CheckedPtr<RenderListItem>> RenderListItem::listItemsWithOutsideMarkerFor
 {
     auto listItems = Vector<CheckedPtr<RenderListItem>> { };
     for (auto& listItem : listItemsWithOutsideMarker) {
-        CheckedPtr marker = listItem ? listItem->markerBox() : nullptr;
+        CheckedPtr marker = listItem ? listItem->outsideMarker() : nullptr;
         if (!marker) {
             ASSERT_NOT_REACHED();
             continue;
         }
-        auto candidate = firstFormattedLineRootFor(*listItem, *marker);
+        auto candidate = firstFormattedLineRootFor(protect(*listItem), *marker);
         if ((candidate.parent ? candidate.parent : candidate.fallbackParent) == &inlineRoot)
             listItems.append(listItem.get());
     }
@@ -964,7 +964,7 @@ void RenderListItem::invalidateOutsideMarkerContainer()
     }
 
     if (m_outsideMarkerPosition->firstFormattedLineRoot->isDescendantOf(this))
-        return m_outsideMarkerPosition->firstFormattedLineRoot->setNeedsLayout();
+        return protect(m_outsideMarkerPosition->firstFormattedLineRoot)->setNeedsLayout();
 
     m_outsideMarkerPosition = { };
 }
@@ -1009,7 +1009,7 @@ RefPtr<Style::Image> listMarkerImage(const Style::ComputedStyle& markerStyle)
     return image;
 }
 
-bool listMarkerHasContent(const Style::ComputedStyle& markerStyle, Document& document)
+bool listMarkerUsesContentProperty(const Style::ComputedStyle& markerStyle, Document& document)
 {
     return document.settings().cssMarkerContentEnabled() && markerStyle.content().isData();
 }
@@ -1018,7 +1018,7 @@ bool listMarkerSynthesizesGlyph(const Style::ComputedStyle& markerStyle, Documen
 {
     // css-lists-3 §3.3: a non-normal `content` supersedes list-style-type, and a list-style-image draws in place of
     // the glyph unless it failed to load, so neither leaves us a glyph to draw.
-    if (listMarkerHasContent(markerStyle, document) || listMarkerImage(markerStyle))
+    if (listMarkerUsesContentProperty(markerStyle, document) || listMarkerImage(markerStyle))
         return false;
 
     auto& listType = markerStyle.listStyleType();

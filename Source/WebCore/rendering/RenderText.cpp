@@ -394,7 +394,7 @@ static LayoutRect selectionRectForTextBox(const InlineIterator::TextBox& textBox
 
     auto textRun = textBox.textRun();
     if (clampedStart || clampedEnd != textRun.length())
-        protect(textBox.fontCascade())->adjustSelectionRectForText(textBox.renderer().canUseSimplifiedTextMeasuring(), textRun, selectionRect, clampedStart, clampedEnd);
+        textBox.fontCascade().adjustSelectionRectForText(textBox.renderer().canUseSimplifiedTextMeasuring(), textRun, selectionRect, clampedStart, clampedEnd);
 
     if (!textBox.writingMode().isLogicalLeftLineLeft())
         selectionRect.setX(textBox.logicalWidth() - selectionRect.maxX());
@@ -470,9 +470,9 @@ NODELETE Text* RenderText::textNode() const
 
 bool RenderText::computeUseBackslashAsYenSymbol() const
 {
-    const Style::ComputedStyle& style = this->style();
-    const auto& fontDescription = style.fontDescription();
-    if (style.fontCascade().useBackslashAsYenSymbol())
+    CheckedRef style = this->style();
+    const auto& fontDescription = style->fontDescription();
+    if (style->fontCascade().useBackslashAsYenSymbol())
         return true;
     if (fontDescription.hasAuthorSpecifiedNonGenericPrimaryFont())
         return false;
@@ -528,7 +528,7 @@ void RenderText::clearStyleInheritedFromDisplayContentsParent()
 
 void RenderText::displayContentsParentStyleDidChange(const Style::ComputedStyle& oldStyle, bool didChangeStyleSource)
 {
-    auto diff = Style::difference(oldStyle, style());
+    auto diff = Style::difference(oldStyle, protect(style()));
     // Inline layout has simpler paths for text that inherits from its parent box.
     bool needsLineLayoutInvalidation = didChangeStyleSource || diff == Style::DifferenceResult::Layout;
     if (needsLineLayoutInvalidation && LayoutIntegration::BoxTreeUpdater::isInLiveFormattingContext(*this)) {
@@ -540,7 +540,7 @@ void RenderText::displayContentsParentStyleDidChange(const Style::ComputedStyle&
     // The text has no parent style change to take care of it.
     repaint();
     if (diff == Style::DifferenceResult::Overflow)
-        parent()->setNeedsLayoutForOverflowChange();
+        protect(parent())->setNeedsLayoutForOverflowChange();
     styleDidChange(diff, &oldStyle);
 }
 
@@ -804,7 +804,7 @@ static Vector<LayoutRect> characterRects(const InlineIterator::TextBox& run, uns
 
     auto lineRect = run.lineBox().contentAreaLogicalRectAdjustedForAdjacentLineBoxes();
     auto selectionRect = LayoutRect { run.logicalLeftIgnoringInlineDirection(), lineRect.y(), run.logicalWidth(), lineRect.height() };
-    return protect(run.fontCascade())->characterSelectionRectsForText(run.textRun(), selectionRect, clampedStart, clampedEnd).map([&](auto& characterRect) {
+    return run.fontCascade().characterSelectionRectsForText(run.textRun(), selectionRect, clampedStart, clampedEnd).map([&](auto& characterRect) {
         return snappedSelectionRect(characterRect, run.logicalRightIgnoringInlineDirection(), run.writingMode());
     });
 }

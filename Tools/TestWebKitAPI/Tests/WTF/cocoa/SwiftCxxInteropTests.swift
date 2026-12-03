@@ -21,8 +21,9 @@
 // ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
 // THE POSSIBILITY OF SUCH DAMAGE.
 
-#if ENABLE_CXX_INTEROP && compiler(>=6.4) && !SWIFT_WEBKIT_TOOLCHAIN
+#if compiler(>=6.4)
 
+import Foundation
 import Testing
 import wtf
 public import TestWTFLibrary
@@ -783,6 +784,31 @@ struct SwiftCxxInteropTests {
 
         #expect(Cxx.liveCopyCountingProbeCount() == baseline, "every probe should be destroyed")
     }
+
+    // MARK: ensureOnMainRunLoop
+
+    @Test
+    func ensureOnMainRunLoopRunsAtOnceOnTheMainThread() async throws {
+        let recorder = Recorder()
+
+        ensureOnMainRunLoop {
+            recorder.values.append(1)
+        }
+
+        #expect(recorder.values == [1])
+    }
+
+    @Test
+    func ensureOnMainRunLoopRunsOnTheMainThreadWhenCalledFromAnotherThread() async throws {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            Thread.detachNewThread {
+                ensureOnMainRunLoop {
+                    #expect(Thread.isMainThread)
+                    continuation.resume()
+                }
+            }
+        }
+    }
 }
 
-#endif // ENABLE_CXX_INTEROP && compiler(>=6.4) && !SWIFT_WEBKIT_TOOLCHAIN
+#endif // compiler(>=6.4)

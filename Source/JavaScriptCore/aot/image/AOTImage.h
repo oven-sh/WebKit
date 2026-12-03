@@ -39,6 +39,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC { namespace AOT {
 
+struct HandlerPlaces;
 struct StubReturnSite;
 
 enum class CodeKind : uint8_t {
@@ -191,6 +192,7 @@ public:
 
     std::optional<CallSiteRecord> callSiteAt(uint32_t function, uint32_t returnOffset) const;
     JS_EXPORT_PRIVATE std::optional<HandlerRecord> handlerAt(uint32_t function, CallSiteIndex) const;
+    std::optional<HandlerRecord> handlerAt(uint32_t function, CallSiteIndex, HandlerPlaces&) const;
     std::optional<FunctionID> constructedCalleeAt(uint32_t function, CallSiteIndex) const;
     std::optional<PrologueCheck> prologueCheckAt(const void* returnAddress) const;
 

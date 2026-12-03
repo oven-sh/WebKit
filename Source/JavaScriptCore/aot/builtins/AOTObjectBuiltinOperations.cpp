@@ -108,7 +108,7 @@ static JSArray* tryListKeysAsCreated(JSGlobalObject* globalObject, Object& compi
     }
     KeysListed listed = kind == OwnKeysKind::All ? KeysListed::StringsAndSymbols : KeysListed::Strings;
     forEachOwnKey(vm, state, compiled, listed, kind == OwnKeysKind::Keys ? DontEnumPropertiesMode::Exclude : DontEnumPropertiesMode::Include, [&](UniquedStringImpl* name) ALWAYS_INLINE_LAMBDA {
-        JSCell* key = name->isSymbol() ? static_cast<JSCell*>(Symbol::create(vm, static_cast<SymbolImpl&>(*name))) : jsOwnedString(vm, String(name));
+        JSCell* key = name->isSymbol() ? static_cast<JSCell*>(Symbol::create(vm, static_cast<SymbolImpl&>(*name))) : jsOwnedStringKeepingImpl(vm, String(name));
         elements.at(list, numberOfKeys++).set(vm, list, key);
     });
     list->butterfly()->setPublicLength(numberOfKeys);
@@ -285,7 +285,7 @@ static JSArray* tryListElementsAndFields(JSGlobalObject* globalObject, const Obj
         if (!value)
             return;
         if (listsKeys)
-            keys.append(jsOwnedString(vm, String(layouts.nameOf(vm, field))));
+            keys.append(jsOwnedStringKeepingImpl(vm, String(layouts.nameOf(vm, field))));
         values.append(value);
     });
     if (!isListed || keys.hasOverflowed() || values.hasOverflowed() || values.size() >= MIN_ARRAY_STORAGE_CONSTRUCTION_LENGTH)
@@ -362,7 +362,7 @@ static JSArray* tryListFlatEntriesOfOrdinaryObject(JSGlobalObject* globalObject,
     JSArray* entries = tryCreateFlatEntriesArray(globalObject, static_cast<unsigned>(names.size()), [&](unsigned index) -> JSValue {
         if (cachedKeys && asString(cachedKeys->get(index))->tryGetValueImpl() == names[index])
             return cachedKeys->get(index);
-        return jsOwnedString(vm, names[index]);
+        return jsOwnedStringKeepingImpl(vm, names[index]);
     }, [&](unsigned index) {
         return values.at(index);
     });

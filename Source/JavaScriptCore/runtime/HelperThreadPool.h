@@ -86,8 +86,19 @@ public:
     void setDemand(HelperThreadClient&, unsigned demand) WTF_EXCLUDES_CAPABILITY(helperThreadPoolLock);
     void waitUntilIdle(HelperThreadClient&) WTF_EXCLUDES_CAPABILITY(helperThreadPoolLock);
 
+#if USE(BUN_JSC_ADDITIONS)
+    // Bun: no count of the VMs that have JavaScript on their stacks. Upstream's is one word that every thread writes at
+    // each outermost entry into a VM and at each exit, and an exit that changes what the pool may run takes the pool's
+    // lock (WebKit/WebKit@a3610f18d8). Eight workers that enter their VMs from an event loop took 3226 ms for what
+    // takes 532 ms. The count stays 0: the capacity is the target, and JIT has its whole maximum beside other VMs.
+    static constexpr bool countsEnteredVMs = false;
+    static void didEnterVM() { }
+    static void didExitVM() { }
+#else
+    static constexpr bool countsEnteredVMs = true;
     static void didEnterVM() { s_numberOfEnteredVMs.fetch_add(1, std::memory_order_relaxed); }
     static void didExitVM();
+#endif
 
     class BlockingScope {
         WTF_MAKE_NONCOPYABLE(BlockingScope);
@@ -95,7 +106,6 @@ public:
         explicit BlockingScope(HelperThreadClient&);
         ~BlockingScope();
     private:
-        HelperThreadPool* m_pool { nullptr };
         HelperThreadClient& m_client;
     };
 
@@ -116,6 +126,7 @@ public:
         unsigned running { 0 };
         unsigned blocked { 0 };
         uint64_t blockingEvents { 0 };
+        unsigned enteredVMs { 0 };
         std::array<ClassStatistics, numberOfHelperThreadClasses> classes;
     };
     Statistics statistics() const WTF_EXCLUDES_CAPABILITY(helperThreadPoolLock);

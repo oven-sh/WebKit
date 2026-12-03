@@ -85,7 +85,7 @@ public:
     using TreeScope::getElementById;
     using TreeScope::rootNode;
 
-    Style::Scope& styleScope() { return *m_styleScope; }
+    Style::Scope& styleScope() LIFETIME_BOUND { return *m_styleScope; }
     StyleSheetList& styleSheets();
 
     bool delegatesFocus() const { return m_delegatesFocus; }
@@ -101,6 +101,7 @@ public:
     void setIsDeclarativeShadowRoot(bool flag) { m_isDeclarativeShadowRoot = flag; }
 
     Element* host() const { return m_host; }
+    Element& hostForBindings() const { return *m_host; }
     void setHost(WeakPtr<Element, WeakPtrImplWithEventTargetData>&& host) { m_host = WTF::move(host); }
 
     bool keepsCustomElementRegistryNull() const { return m_keepsCustomElementRegistryNull; }

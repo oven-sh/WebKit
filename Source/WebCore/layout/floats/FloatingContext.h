@@ -72,7 +72,8 @@ public:
     enum class MayBeAboveLastFloat : bool { No, Yes };
     Constraints constraints(AxisPosition<FormattingContextRoot> candidateTop, AxisPosition<FormattingContextRoot> candidateBottom, MayBeAboveLastFloat) const;
 
-    PlacedFloats::Item makeFloatItem(const Box& floatBox, const BoxGeometry&, const ContainingBlock&, std::optional<size_t> line = { }) const;
+    // The float's position is in its containing block's coordinates, whose border box is at containingBlockBorderBoxTopLeft.
+    PlacedFloats::Item makeFloatItem(const Box& floatBox, const BoxGeometry&, Point<FormattingContextRoot> containingBlockBorderBoxTopLeft, std::optional<size_t> line = { }) const;
 
     NODELETE bool isStartPositioned(const Box& floatBox) const;
 
@@ -83,24 +84,15 @@ private:
     const ElementBox& root() const { return m_formattingContextRoot; }
 
     void findPositionForFormattingContextRoot(FloatAvoider&, AxisRange<ParentFormattingContextRoot> containingBlockContentBoxEdges) const;
-    // Continues from m_lastConstraintsPosition (or starts over when blockAxisPosition is above it), then makes blockAxisPosition the last one.
-    size_t firstFloatToCheckFromLastConstraintsPosition(AxisPosition<ParentFormattingContextRoot> blockAxisPosition) const;
 
     struct AbsoluteCoordinateValuesForFloatAvoider;
     AbsoluteCoordinateValuesForFloatAvoider absoluteCoordinates(LayoutPoint borderBoxTopLeft, const ContainingBlock&) const;
-    Point<ParentFormattingContextRoot> mapTopLeftToParentFormattingContextRoot(LayoutPoint borderBoxTopLeft, const ContainingBlock&) const;
+    Point<ParentFormattingContextRoot> mapTopLeftToParentFormattingContextRoot(LayoutPoint borderBoxTopLeft, Point<FormattingContextRoot> containingBlockBorderBoxTopLeft) const;
 
     CheckedRef<const ElementBox> m_formattingContextRoot;
     const PlacedFloats& m_placedFloats;
     Point<ParentFormattingContextRoot> m_rootTopLeft;
     LayoutUnit m_rootBorderBoxInlineSize;
-    // constraints() is mostly asked about non-decreasing positions (line after line), so each call continues from the last one.
-    struct LastConstraintsPosition {
-        AxisPosition<ParentFormattingContextRoot> blockAxisPosition;
-        // placedFloats().list()[0, firstFloatToCheck) all end above blockAxisPosition, so they can't constrain a line at or below it.
-        size_t firstFloatToCheck { 0 };
-    };
-    mutable std::optional<LastConstraintsPosition> m_lastConstraintsPosition;
 };
 
 }

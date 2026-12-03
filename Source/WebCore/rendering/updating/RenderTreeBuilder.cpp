@@ -39,6 +39,7 @@
 #include "NodeInlines.h"
 #include "LocalFrameViewInlines.h"
 #include "LocalFrameViewLayoutContext.h"
+#include "PlacedFloats.h"
 #include "RenderBlockFlowInlines.h"
 #include "RenderBlockInlines.h"
 #include "RenderButton.h"
@@ -81,6 +82,7 @@
 #include "RenderTreeMutationDisallowedScope.h"
 #include "RenderVideo.h"
 #include "RenderView.h"
+#include "Settings.h"
 #include "StyleComputedStyle+GettersInlines.h"
 #include <wtf/SetForScope.h>
 
@@ -1152,7 +1154,7 @@ void RenderTreeBuilder::reportVisuallyNonEmptyContent(const RenderElement& paren
 
     if (is<RenderText>(child)) {
         // FIXME: Find out how to increment the visually non empty character count when the font becomes available.
-        if (parent.usedStyle().visibility() == UsedVisibility::Visible && !protect(parent.style().fontCascade())->isLoadingCustomFonts())
+        if (parent.usedStyle().visibility() == UsedVisibility::Visible && !parent.style().fontCascade().isLoadingCustomFonts())
             m_view->frameView().incrementVisuallyNonEmptyCharacterCount(downcast<RenderText>(child).text());
         return;
     }
@@ -1206,18 +1208,14 @@ void RenderTreeBuilder::removeFloatingObjects(RenderBlock& renderer)
     if (!blockFlow)
         return;
 
-    auto* floatingObjects = blockFlow->floatingObjectSet();
-    if (!floatingObjects)
+    if (!blockFlow->containsFloats())
         return;
-    // Here we remove the floating objects from the descendants as well.
-    auto copyOfFloatingObjects = WTF::map(*floatingObjects, [](auto& floatingObject) {
-        return floatingObject.get();
+    // Here we remove the floating objects from the descendants as well, which changes the block's float list.
+    auto floatBoxes = WTF::map(blockFlow->placedFloats().list(), [](auto& floatItem) {
+        return CheckedRef { downcast<RenderBox>(*protect(floatItem.layoutBox())->rendererForIntegration()) };
     });
-    for (auto* floatingObject : copyOfFloatingObjects) {
-        if (!floatingObject->renderer())
-            continue;
-        protect(floatingObject->renderer())->removeFloatingOrOutOfFlowChildFromBlockLists();
-    }
+    for (auto& floatBox : floatBoxes)
+        floatBox->removeFloatingOrOutOfFlowChildFromBlockLists();
 }
 
 RenderPtr<RenderBox> RenderTreeBuilder::createAnonymousBoxWithSameTypeAndWithStyle(const RenderBox& renderer, const Style::ComputedStyle& style)

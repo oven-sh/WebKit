@@ -1,4 +1,3 @@
-rendering/LayoutRepainter.h
 rendering/PositionedLayoutConstraints.h
 rendering/RenderAncestorIterator.h
 rendering/RenderDescendantIterator.h
@@ -14,7 +13,6 @@ rendering/RenderTableSection.h
 rendering/paint/BackgroundPainter.h
 rendering/paint/InlineBoxPainter.h
 rendering/paint/PaintInfo.h
-rendering/paint/TextDecorationPainter.h
 style/PseudoClassChangeInvalidation.h
 style/StyleAdjuster.h
 style/StyleBuilderState.h

@@ -318,6 +318,7 @@ struct CallCustomAccessorData {
 struct GetByIdData {
     CacheableIdentifier m_identifier;
     CacheType m_cacheType;
+    bool m_throwsIfAbsent { false };
 };
 
 enum class BucketOwnerType : uint32_t {
@@ -959,7 +960,7 @@ public:
 
     NODELETE void convertToNewArrayBuffer(FrozenValue* immutableButterfly);
     NODELETE void convertToNewArrayWithSize();
-    NODELETE void convertToNewArrayWithButterfly(Graph&, Node* butterfly);
+    NODELETE void convertToNewArrayWithButterfly(Edge size, Node* butterfly);
     NODELETE void convertToNewArrayWithSizeAndStructure(Graph&, RegisteredStructure);
 
     NODELETE void convertToNewBoundFunction(FrozenValue*);
@@ -1838,11 +1839,14 @@ public:
         }
     }
 
+private:
+    friend class Graph;
     void setTupleOffset(unsigned tupleOffset)
     {
         m_virtualRegister = virtualRegisterForLocal(tupleOffset);
     }
 
+public:
     // This is the start of the tuple in the graph's/phases' various tuple buffers.
     unsigned tupleOffset() const
     {

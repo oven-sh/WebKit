@@ -85,7 +85,7 @@ void WebExtensionAPIStorageArea::get(WebPageProxyIdentifier webPageProxyIdentifi
             return;
         }
 
-        for (const auto& key : borrow(keysWithDefaultValues->keys()))
+        for (const auto& key : keysWithDefaultValues->keys())
             keysVector.append(key);
     }
 
@@ -306,7 +306,7 @@ void WebExtensionAPIStorageArea::setAccessLevel(WebPageProxyIdentifier webPagePr
     }, extensionContext().identifier());
 }
 
-WebExtensionAPIEvent& WebExtensionAPIStorageArea::onChanged()
+WebExtensionAPIEvent& WebExtensionAPIStorageArea::onChanged() LIFETIME_BOUND
 {
     // Documentation: https://developer.mozilla.org/docs/Mozilla/Add-ons/WebExtensions/API/storage/StorageArea/onChanged
 
