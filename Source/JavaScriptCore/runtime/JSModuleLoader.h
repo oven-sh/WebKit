@@ -112,6 +112,7 @@ public:
 
     // Platform dependent hooked APIs.
     JSPromise* importModule(JSGlobalObject*, JSString* moduleName, JSValue parameters, const SourceOrigin& referrer, bool deferred = false);
+    JSPromise* importModuleSource(JSGlobalObject*, JSString* moduleName, JSValue parameters, const SourceOrigin& referrer);
     static std::expected<RefPtr<ScriptFetchParameters>, JSPromise*> fetchParametersFromImportOptions(JSGlobalObject*, JSValue options);
     Identifier resolve(JSGlobalObject*, JSValue name, JSValue referrer, RefPtr<ScriptFetcher>, bool useImportMap);
     Identifier resolve(JSGlobalObject*, const Identifier& name, const Identifier& referrer, RefPtr<ScriptFetcher>, bool useImportMap);
@@ -208,7 +209,7 @@ public:
         if (!m_nonJavaScriptEntryCount) [[likely]]
             return nullptr; // a miss is common (require(esm), "is it registered yet?")
         using Type = ScriptFetchParameters::Type;
-        static_assert(static_cast<unsigned>(Type::CSS) == 6, "every Type but JavaScript is listed below");
+        static_assert(static_cast<unsigned>(Type::CSS) == 6, "every Type but JavaScript and Source is listed below");
         for (Type type : { Type::HostDefined, Type::JSON, Type::Text, Type::WebAssembly, Type::CSS, Type::None }) {
             if (auto entry = m_moduleMap.get({ impl, type }))
                 return entry.get();

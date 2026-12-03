@@ -597,9 +597,11 @@ namespace JSC {
         RefPtr<RegisterID> emitBytecode(BytecodeGenerator&, RegisterID* = nullptr) final;
     };
 
+    enum class ImportPhase : uint8_t { Evaluation, Defer, Source };
+
     class ImportNode final : public ExpressionNode, public ThrowableExpressionData {
     public:
-        ImportNode(const JSTokenLocation&, ExpressionNode*, ExpressionNode*, bool deferred);
+        ImportNode(const JSTokenLocation&, ExpressionNode*, ExpressionNode*, ImportPhase);
 
     private:
         bool isImportNode() const final { return true; }
@@ -607,7 +609,7 @@ namespace JSC {
 
         ExpressionNode* m_expr;
         ExpressionNode* m_option;
-        bool m_deferred;
+        ImportPhase m_phase;
     };
 
     class MetaPropertyNode : public ExpressionNode {
@@ -2155,7 +2157,8 @@ namespace JSC {
     public:
         enum class ImportType : uint8_t {
             Normal,
-            Deferred
+            Deferred,
+            Source,
         };
         ImportDeclarationNode(const JSTokenLocation&, ImportType, ImportSpecifierListNode*, ModuleNameNode*, ImportAttributesListNode*);
 

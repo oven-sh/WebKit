@@ -113,10 +113,13 @@ bool ImportDeclarationNode::analyzeModule(ModuleAnalyzer& analyzer)
         return false;
     }
 
-    VM& vm = analyzer.vm();
+    if (m_type == ImportType::Source)
+        result = RefPtr { ScriptFetchParameters::create(ScriptFetchParameters::Type::Source) };
+
     auto phase = m_type == ImportType::Deferred ? AbstractModuleRecord::ModulePhase::Defer : AbstractModuleRecord::ModulePhase::Evaluation;
     auto moduleRequestType = result.value() ? result.value()->type() : ScriptFetchParameters::Type::JavaScript;
-    SUPPRESS_UNCOUNTED_ARG Identifier moduleName = Identifier::fromUid(vm, m_moduleName->moduleName());
+    VM& vm = analyzer.vm();
+    Identifier moduleName = analyzer.nameOfRequest(*m_moduleName, attributesList(), result.value());
     analyzer.appendRequestedModule(moduleName, WTF::move(result.value()), phase);
     for (auto* specifier : m_specifierList->specifiers()) {
         SUPPRESS_UNCOUNTED_ARG analyzer.moduleRecord()->addImportEntry(JSModuleRecord::ImportEntry {
@@ -141,7 +144,7 @@ bool ExportAllDeclarationNode::analyzeModule(ModuleAnalyzer& analyzer)
     }
 
     auto moduleRequestType = result.value() ? result.value()->type() : ScriptFetchParameters::Type::JavaScript;
-    SUPPRESS_UNCOUNTED_ARG Identifier moduleName = Identifier::fromUid(analyzer.vm(), m_moduleName->moduleName());
+    Identifier moduleName = analyzer.nameOfRequest(*m_moduleName, attributesList(), result.value());
     analyzer.appendRequestedModule(moduleName, WTF::move(result.value()));
     analyzer.moduleRecord()->addStarExportEntry(moduleName, moduleRequestType);
     return true;
@@ -170,7 +173,7 @@ bool ExportNamedDeclarationNode::analyzeModule(ModuleAnalyzer& analyzer)
     }
 
     auto moduleRequestType = result.value() ? result.value()->type() : ScriptFetchParameters::Type::JavaScript;
-    SUPPRESS_UNCOUNTED_ARG Identifier moduleName = Identifier::fromUid(vm, m_moduleName->moduleName());
+    Identifier moduleName = analyzer.nameOfRequest(*m_moduleName, attributesList(), result.value());
     analyzer.appendRequestedModule(moduleName, WTF::move(result.value()));
 
     for (auto* specifier : m_specifierList->specifiers()) {

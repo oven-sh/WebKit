@@ -2385,9 +2385,12 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
     if (featureFlag) {\
         m_ ## properName ## Structure.initLater(\
             [] (LazyClassStructure::Initializer& init) { \
-                init.setPrototype(capitalName##Prototype::create(init.vm, init.global, capitalName##Prototype::createStructure(init.vm, init.global, init.global->prototypeBase ## Prototype()))); \
+                JSObject* basePrototype = init.global->prototypeBase ## Prototype(); \
+                JSObject* constructorPrototype = strcmp(#prototypeBase, "error") == 0 ? init.global->m_errorStructure.constructor(init.global) : init.global->functionPrototype(); \
+                if (std::is_same_v<instanceType, JSWebAssemblyModule> && Options::useSourcePhaseImports() && !init.vm.hasCompiledCode()) \
+                    std::tie(constructorPrototype, basePrototype) = createAbstractModuleSource(init.vm, init.global); \
+                init.setPrototype(capitalName##Prototype::create(init.vm, init.global, capitalName##Prototype::createStructure(init.vm, init.global, basePrototype))); \
                 init.setStructure(instanceType::createStructure(init.vm, init.global, init.prototype)); \
-                auto* constructorPrototype = strcmp(#prototypeBase, "error") == 0 ? init.global->m_errorStructure.constructor(init.global) : init.global->functionPrototype(); \
                 init.setConstructor(capitalName ## Constructor::create(init.vm, capitalName ## Constructor::createStructure(init.vm, init.global, constructorPrototype), uncheckedDowncast<capitalName ## Prototype>(init.prototype))); \
             }); \
     }

@@ -68,6 +68,7 @@
 #include "JSTypedArrays.h"
 #include "JSWebAssemblyInstance.h"
 #include "JSWebAssemblyMemory.h"
+#include "JSWebAssemblyModule.h"
 #include "LLIntThunks.h"
 #include "LinkBuffer.h"
 #include "NativeCallee.h"
@@ -1690,6 +1691,23 @@ JSPromise* GlobalObject::moduleLoaderFetch(JSGlobalObject* globalObject, JSModul
             // Previous steps in the module loading process would've prevented
             // this environment from loading CSS module scripts.
             RELEASE_ASSERT_NOT_REACHED();
+        case ScriptFetchParameters::Type::Source: {
+#if ENABLE(WEBASSEMBLY) && USE(BUN_JSC_ADDITIONS)
+            if (auto module = Wasm::Module::validateSync(vm, WTF::move(buffer))) {
+                Strong<JSObject> sourceObject(vm, JSWebAssemblyModule::create(vm, globalObject->webAssemblyModuleStructure(), WTF::move(*module)));
+                auto sourceCode = JSSourceCode::create(vm, SourceCode(SyntheticSourceProvider::create([sourceObject](JSGlobalObject* globalObject, Identifier, Vector<Identifier, 4>& exportNames, MarkedArgumentBuffer& exportValues) {
+                    exportNames.append(globalObject->vm().propertyNames->defaultKeyword);
+                    exportValues.append(sourceObject.get());
+                }, SourceOrigin { moduleURL }, WTF::move(moduleKey))));
+                scope.release();
+                promise->resolve(globalObject, vm, sourceCode);
+                return promise;
+            }
+#endif
+            scope.release();
+            promise->reject(vm, createSyntaxError(globalObject, "Source phase import object is not defined for this module"_s));
+            return promise;
+        }
         default:
             break;
         }

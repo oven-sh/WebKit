@@ -3868,13 +3868,29 @@ template <class TreeBuilder> TreeStatement Parser<LexerType>::parseImportDeclara
             restoreSavePoint(context, deferSavePoint);
     }
 
+    if (Options::useSourcePhaseImports() && matchContextualKeyword(m_vm.propertyNames->source.impl())) [[unlikely]] {
+        // import source ImportedBinding FromClause ;
+        SavePoint sourceSavePoint = createSavePoint(context);
+        next();
+        bool isBinding = matchSpecIdentifier();
+        if (matchContextualKeyword(m_vm.propertyNames->from.impl())) {
+            next();
+            isBinding = !match(STRING);
+        }
+        restoreSavePoint(context, sourceSavePoint);
+        if (isBinding) {
+            type = ImportDeclarationNode::ImportType::Source;
+            next();
+        }
+    }
+
     if (matchSpecIdentifier() && !hasImportDefer) {
         // ImportedDefaultBinding :
         // ImportedBinding
         auto specifier = parseImportClauseItem(context, ImportSpecifierType::DefaultImport);
         failIfFalse(specifier, "Cannot parse the default import");
         context.appendImportSpecifier(specifierList, specifier);
-        if (match(COMMA))
+        if (type != ImportDeclarationNode::ImportType::Source && match(COMMA))
             next();
         else
             isFinishedParsingImport = true;
@@ -5658,7 +5674,7 @@ template <class TreeBuilder> TreeExpression Parser<LexerType>::parseMemberExpres
         next();
         JSTextPosition expressionEnd = lastTokenEndPosition();
         bool isImportMeta = false;
-        bool deferred = false;
+        auto phase = ImportPhase::Evaluation;
         if (consume(DOT)) {
             if (matchContextualKeyword(m_vm.propertyNames->builtinNames().metaPublicName().impl())) [[likely]] {
                 semanticFailIfFalse(m_scriptMode == JSParserScriptMode::Module, "import.meta is only valid inside modules");
@@ -5669,7 +5685,13 @@ template <class TreeBuilder> TreeExpression Parser<LexerType>::parseMemberExpres
             } else if (Options::useImportDefer() && matchContextualKeyword(m_vm.propertyNames->deferKeyword.impl())) {
                 // ImportCall : import . defer ImportCallArguments
                 // https://tc39.es/proposal-defer-import-eval/#sec-import-call-runtime-semantics-evaluation
-                deferred = true;
+                phase = ImportPhase::Defer;
+                next();
+                expressionEnd = lastTokenEndPosition();
+            } else if (Options::useSourcePhaseImports() && matchContextualKeyword(m_vm.propertyNames->source.impl())) {
+                // ImportCall : import . source ImportCallArguments
+                // https://tc39.es/proposal-source-phase-imports/#sec-import-calls
+                phase = ImportPhase::Source;
                 next();
                 expressionEnd = lastTokenEndPosition();
             } else {
@@ -5692,7 +5714,7 @@ template <class TreeBuilder> TreeExpression Parser<LexerType>::parseMemberExpres
                 }
             }
             consumeOrFail(CLOSEPAREN, "import call expects one or two arguments");
-            base = context.createImportExpr(location, expr, optionExpression, deferred, expressionStart, expressionEnd, lastTokenEndPosition());
+            base = context.createImportExpr(location, expr, optionExpression, phase, expressionStart, expressionEnd, lastTokenEndPosition());
         }
     } else {
         const bool isAsync = matchContextualKeyword(m_vm.propertyNames->async.impl());

@@ -561,6 +561,7 @@ static bool moduleTypeIsAllowed(JSGlobalObject* globalObject, ScriptFetchParamet
     case ScriptFetchParameters::WebAssembly:
     case ScriptFetchParameters::JSON:
     case ScriptFetchParameters::Text:
+    case ScriptFetchParameters::Source:
     case ScriptFetchParameters::None:
         return true;
 
@@ -637,6 +638,40 @@ JSPromise* JSModuleLoader::importModule(JSGlobalObject* globalObject, JSString* 
 
     scope.release();
     promise->reject(vm, createError(globalObject, makeString("Could not import the module '"_s, moduleNameString.data, "'."_s)));
+    return promise;
+}
+
+static JSC_DECLARE_HOST_FUNCTION(moduleSourceOfNamespace);
+JSC_DEFINE_HOST_FUNCTION(moduleSourceOfNamespace, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    return JSValue::encode(callFrame->argument(0).get(globalObject, globalObject->vm().propertyNames->defaultKeyword));
+}
+
+JSPromise* JSModuleLoader::importModuleSource(JSGlobalObject* globalObject, JSString* moduleName, JSValue parameters, const SourceOrigin& referrer)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    if (!globalObject->globalObjectMethodTable()->moduleLoaderImportModule)
+        RELEASE_AND_RETURN(scope, importModule(globalObject, moduleName, parameters, referrer, false));
+
+    auto fetchParams = fetchParametersFromImportOptions(globalObject, parameters);
+    RETURN_IF_EXCEPTION(scope, nullptr);
+    if (!fetchParams)
+        return fetchParams.error();
+
+    Ref sourceParameters = ScriptFetchParameters::createUnique(ScriptFetchParameters::Type::Source);
+#if USE(BUN_JSC_ADDITIONS)
+    if (*fetchParams)
+        sourceParameters->setAttributes(ScriptFetchParameters::AttributesMap { (*fetchParams)->attributes() });
+#endif
+
+    auto* namespacePromise = globalObject->globalObjectMethodTable()->moduleLoaderImportModule(globalObject, this, moduleName, WTF::move(sourceParameters), referrer, false);
+    RETURN_IF_EXCEPTION(scope, nullptr);
+
+    auto* promise = JSPromise::create(vm, globalObject->promiseStructure());
+    scope.release();
+    namespacePromise->performPromiseThen(vm, globalObject, JSFunction::create(vm, globalObject, 1, String(), moduleSourceOfNamespace, ImplementationVisibility::Private), jsUndefined(), promise);
     return promise;
 }
 

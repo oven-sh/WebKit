@@ -32,6 +32,7 @@
 #include "JSModuleRecord.h"
 #include "ModuleScopeData.h"
 #include "StrongInlines.h"
+#include <wtf/text/StringBuilder.h>
 
 namespace JSC {
 
@@ -46,6 +47,30 @@ void ModuleAnalyzer::appendRequestedModule(const Identifier& specifier, RefPtr<S
     ModuleMapKey key { specifier.impl(), attributes ? attributes->type() : ScriptFetchParameters::Type::JavaScript };
     if (m_requestedModules[phase].add(key).isNewEntry)
         moduleRecord()->appendRequestedModule(specifier, WTF::move(attributes), phase);
+}
+
+Identifier ModuleAnalyzer::nameOfRequest(ModuleNameNode& moduleName, [[maybe_unused]] ImportAttributesListNode* attributesList, [[maybe_unused]] RefPtr<ScriptFetchParameters>& parameters)
+{
+#if USE(BUN_JSC_ADDITIONS)
+    if (m_namesRequestsWithAttributes && attributesList) {
+        auto attributes = attributesList->attributes();
+        std::ranges::sort(attributes, [](auto& a, auto& b) {
+            return codePointCompareLessThan(StringView { std::get<0>(a) }, StringView { std::get<0>(b) });
+        });
+        StringBuilder builder;
+        builder.append(StringView { moduleName.moduleName() });
+        ScriptFetchParameters::AttributesMap map;
+        for (auto& [key, value] : attributes) {
+            builder.append('\0', StringView { key }, '\0', StringView { value });
+            map.add(key, value);
+        }
+        if (!parameters || parameters->type() != ScriptFetchParameters::Type::HostDefined)
+            parameters = ScriptFetchParameters::createUnique(parameters ? parameters->type() : ScriptFetchParameters::Type::JavaScript);
+        parameters->setAttributes(WTF::move(map));
+        return Identifier::fromString(m_vm, builder.toString());
+    }
+#endif
+    SUPPRESS_UNCOUNTED_ARG return Identifier::fromUid(m_vm, moduleName.moduleName());
 }
 
 void ModuleAnalyzer::exportVariable(ModuleProgramNode& moduleProgramNode, const RefPtr<UniquedStringImpl>& localName, const VariableEnvironmentEntry& variable)

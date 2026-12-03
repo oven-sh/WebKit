@@ -190,6 +190,7 @@ bool hasCapacityToUseLargeGigacage();
     \
     v(Bool, useFunctionDotArguments, true, Normal, nullptr) \
     v(Bool, useTailCalls, true, Normal, nullptr) \
+    v(Bool, useSourcePhaseImports, false, Normal, "Enable `import source` and `import.source()`"_s) \
     v(Bool, optimizeRecursiveTailCalls, true, Normal, nullptr) \
     v(Bool, alwaysUseShadowChicken, false, Normal, nullptr) \
     v(Unsigned, shadowChickenLogSize, 1000, Normal, nullptr) \

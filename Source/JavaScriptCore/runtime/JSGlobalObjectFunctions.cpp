@@ -879,8 +879,9 @@ JSC_DEFINE_HOST_FUNCTION(globalFuncImportModule, (JSGlobalObject* globalObject, 
     // we should retrieve this from the arguments.
     JSValue parameters = callFrame->argument(1);
     bool deferred = callFrame->argument(2).isTrue();
+    bool isSourcePhase = callFrame->argument(2).isNull();
     auto* loader = uncheckedDowncast<JSModuleLoader>(callFrame->argument(3));
-    auto* importPromise = loader->importModule(globalObject, specifier, parameters, sourceOrigin, deferred);
+    auto* importPromise = isSourcePhase ? loader->importModuleSource(globalObject, specifier, parameters, sourceOrigin) : loader->importModule(globalObject, specifier, parameters, sourceOrigin, deferred);
     if (scope.exception()) [[unlikely]]
         return rejectWithCaughtException();
 
