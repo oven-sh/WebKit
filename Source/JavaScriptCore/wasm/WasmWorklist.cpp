@@ -156,6 +156,11 @@ void Worklist::QueueElement::setToNextPriority()
 
 void Worklist::enqueue(Ref<Plan> plan)
 {
+    // Bun: a plan that failed where it was made is complete, and its completion tasks have run: a module that does not parse
+    // (Module::validateAsync). No task of the pool comes for a queue without work, so the plan would stay with its module.
+    if (!plan->hasWork())
+        return;
+
     Locker locker { m_lock };
 
     if (ASSERT_ENABLED) {
