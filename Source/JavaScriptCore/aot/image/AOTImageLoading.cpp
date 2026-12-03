@@ -23,6 +23,8 @@
 #include <wtf/threads/Signals.h>
 
 #if OS(DARWIN) || OS(LINUX) || OS(FREEBSD)
+#include <algorithm>
+#include <array>
 #include <errno.h>
 #include <signal.h>
 #include <sys/mman.h>
@@ -51,52 +53,65 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC { namespace AOT {
 
+#if OS(LINUX)
+// mincore() is outside systemd's @system-service, and such a filter kills, so it comes last. madvise() says 0 whatever is asked under gVisor and qemu, and msync() where qemu has reserved the address space.
+static bool isUnmapped(void* page, size_t size)
+{
+    unsigned char isResident;
+    return (madvise(page, size, MADV_NORMAL) == -1 && errno == ENOMEM)
+        || (msync(page, size, MS_ASYNC) == -1 && errno == ENOMEM)
+        || (mincore(page, size, &isResident) == -1 && errno == ENOMEM);
+}
+
+// A context of SELinux is user:role:type.
+static bool mayBeUnderSELinux()
+{
+    int descriptor = open("/proc/self/attr/current", O_RDONLY | O_CLOEXEC);
+    if (descriptor < 0)
+        return errno != ENOENT || access("/proc/self/maps", F_OK);
+    std::array<char, 256> context;
+    ssize_t length = read(descriptor, context.data(), context.size());
+    close(descriptor);
+    return length > 0 && std::ranges::count(std::span { context }.first(length), ':') >= 2;
+}
+
+// SELinux refuses a mapping down here and writes a denial of mmap_zero to the audit log.
+static bool tryReserveLowPage(void* page, size_t size)
+{
+    static const bool isReserving = !mayBeUnderSELinux();
+    if (!isUnmapped(page, size))
+        return false;
+    if (isReserving)
+        mmap(page, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+    return true;
+}
+#elif OS(FREEBSD)
+static bool tryReserveLowPage(void* page, size_t size)
+{
+    void* mapped = mmap(page, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MAP_EXCL, -1, 0);
+    if (mapped == page)
+        return true;
+    if (mapped != MAP_FAILED) {
+        munmap(mapped, size);
+        if (page)
+            return false;
+    } else if (errno != EINVAL && errno != EPERM && errno != EACCES && errno != ENOMEM)
+        return false;
+    char isResident;
+    return mincore(page, size, &isResident) == -1 && errno == ENOMEM;
+}
+#endif
+
 static bool tryReserveLowPages()
 {
     static bool s_hasReservedPages;
     if (lowestAccessibleAddress() >= FaultSite::reach || s_hasReservedPages)
         return true;
-#if OS(FREEBSD) || (OS(LINUX) && defined(MAP_FIXED_NOREPLACE))
-#if OS(FREEBSD)
-    constexpr int fixedWithoutReplacing = MAP_FIXED | MAP_EXCL;
-    constexpr int outOfRangeError = EINVAL;
-    char isResident;
-#else
-    constexpr int fixedWithoutReplacing = MAP_FIXED_NOREPLACE;
-    constexpr int outOfRangeError = EPERM;
-    unsigned char isResident;
-#endif
+#if OS(LINUX) || OS(FREEBSD)
     size_t pageBytes = pageSize();
     for (uintptr_t page = 0; page < FaultSite::reach; page += pageBytes) {
-        void* mapped = mmap(std::bit_cast<void*>(page), pageBytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | fixedWithoutReplacing, -1, 0);
-#if OS(LINUX)
-        bool wasFlagIgnored = mapped != MAP_FAILED && mapped != std::bit_cast<void*>(page);
-        if (wasFlagIgnored)
-            munmap(mapped, pageBytes);
-        if (wasFlagIgnored || (mapped == MAP_FAILED && (errno == EOPNOTSUPP || errno == EINVAL))) {
-            bool isUnmapped = mincore(std::bit_cast<void*>(page), pageBytes, &isResident) == -1
-                && (errno == ENOMEM || (errno == ENOSYS && msync(std::bit_cast<void*>(page), pageBytes, MS_ASYNC) == -1 && errno == ENOMEM));
-            if (!isUnmapped)
-                return false;
-            if (mmap(std::bit_cast<void*>(page), pageBytes, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == MAP_FAILED && errno != EPERM && errno != EACCES && errno != ENOMEM)
-                return false;
-            continue;
-        }
-#endif
-        bool zeroPageWasRelocated = !page && mapped != MAP_FAILED && mapped;
-        if (zeroPageWasRelocated)
-            munmap(mapped, pageBytes);
-        if (mapped == MAP_FAILED || zeroPageWasRelocated) {
-            if (!zeroPageWasRelocated && errno != outOfRangeError && errno != EPERM && errno != EACCES && errno != ENOMEM)
-                return false;
-            if (mincore(std::bit_cast<void*>(page), pageBytes, &isResident) != -1 || errno != ENOMEM)
-                return false;
-            continue;
-        }
-        if (mapped != std::bit_cast<void*>(page)) {
-            munmap(mapped, pageBytes);
+        if (!tryReserveLowPage(std::bit_cast<void*>(page), pageBytes))
             return false;
-        }
     }
     s_hasReservedPages = true;
     return true;
@@ -205,7 +220,24 @@ static bool tryMoveLoadedPages(std::span<const uint8_t> pages, void* target)
     return false;
 }
 
-static void* moveLoadedCode(std::span<const uint8_t> code, size_t executableSize)
+// Linux before 5.13 refuses MREMAP_DONTUNMAP for the pages of a file. Nothing reads the code where it was loaded, but the image still owns those addresses.
+static bool tryMoveLoadedCodeForGood(std::span<const uint8_t> code, size_t executableSize, uint8_t* target)
+{
+    auto* loaded = const_cast<uint8_t*>(code.data());
+    auto move = [](uint8_t* from, uint8_t* to, size_t size) {
+        return !size || mremap(from, size, size, MREMAP_MAYMOVE | MREMAP_FIXED, to) == to;
+    };
+    if (!move(loaded, target, executableSize))
+        return false;
+    if (!move(loaded + executableSize, target + executableSize, code.size() - executableSize)) {
+        RELEASE_ASSERT(move(target, loaded, executableSize));
+        return false;
+    }
+    RELEASE_ASSERT(mmap(loaded, code.size(), PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == loaded);
+    return true;
+}
+
+static void* moveLoadedCode(std::span<const uint8_t> code, size_t executableSize, bool mayRunWhereLoaded)
 {
     void* target = mapAtAddressForCode(code.size(), PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (target == MAP_FAILED)
@@ -213,11 +245,13 @@ static void* moveLoadedCode(std::span<const uint8_t> code, size_t executableSize
     auto move = [&](size_t offset, size_t size) {
         return !size || tryMoveLoadedPages(code.subspan(offset, size), static_cast<uint8_t*>(target) + offset);
     };
-    if (!move(0, executableSize) || !move(executableSize, code.size() - executableSize)) {
-        munmap(target, code.size());
-        return nullptr;
-    }
-    return target;
+    bool isMoved = move(0, executableSize)
+        ? move(executableSize, code.size() - executableSize)
+        : !mayRunWhereLoaded && tryMoveLoadedCodeForGood(code, executableSize, static_cast<uint8_t*>(target));
+    if (isMoved)
+        return target;
+    munmap(target, code.size());
+    return nullptr;
 }
 #endif
 
@@ -492,7 +526,7 @@ static const void* mapCodeOfImage(std::span<const uint8_t> bytes, std::optional<
         mapping = mapCode(position->descriptor, position->offset + header.codeOffset, size, executableSize);
 #if OS(LINUX) && !defined(BUN_REFUSES_EXECUTE_ONLY_START)
     if (!mapping && isLoadedExecutable)
-        mapping = moveLoadedCode(code, executableSize);
+        mapping = moveLoadedCode(code, executableSize, !segment->isWhereItWasLinked);
 #endif
     if (mapping) {
 #if defined(BUN_HARDENED)
