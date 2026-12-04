@@ -15,6 +15,7 @@
 #include "AllowMacroScratchRegisterUsage.h"
 #include <array>
 #include <bit>
+#include <wtf/UnalignedAccess.h>
 
 namespace JSC { namespace AOT { namespace C {
 
@@ -424,6 +425,42 @@ auto Lowering::truncate(Value value, Machine::Type type) -> Value
     });
 }
 
+auto Lowering::rotateByVariable(Op op, Value value, Value amount) -> Value
+{
+    Machine::PureFunction function { static_cast<uint64_t>(op == Op::Rol ? PureFunction::RotateLeft : PureFunction::RotateRight) + 1, true };
+    Value operands[] = { value, amount };
+    if (Value found = m_out.findPurePatch(function, value->type(), operands))
+        return found;
+    auto* patch = m_out.patch(value->type());
+    patch->effects = Machine::Effects::none();
+    patch->pureFunction = function;
+    patch->append(value, ValueRep::SomeRegister);
+#if CPU(X86_64)
+    patch->append(amount, ValueRep::reg(X86Registers::ecx));
+    patch->clobberLate(Machine::maskOf(Reg(X86Registers::ecx)));
+#else
+    RELEASE_ASSERT(op == Op::Ror);
+    patch->append(amount, ValueRep::SomeRegister);
+#endif
+    patch->resultConstraints = { ValueRep::SomeRegister };
+    patch->setRunsWithoutFrame(true);
+    patch->setClearsUpperHalf(value->type() == Machine::Int32);
+    patch->setGenerator([op, has64Bits = value->type() == Machine::Int64](CCallHelpers& jit, const PatchParameters& params) {
+        if (op == Op::Ror && has64Bits)
+            jit.rotateRight64(params[1].gpr(), params[2].gpr(), params[0].gpr());
+        else if (op == Op::Ror)
+            jit.rotateRight32(params[1].gpr(), params[2].gpr(), params[0].gpr());
+#if CPU(X86_64)
+        else if (has64Bits)
+            jit.rotateLeft64(params[1].gpr(), params[2].gpr(), params[0].gpr());
+        else
+            jit.rotateLeft32(params[1].gpr(), params[2].gpr(), params[0].gpr());
+#endif
+    });
+    m_out.recordPurePatch(patch);
+    return patch;
+}
+
 auto Lowering::arithmetic(Op op, Value left, Value right) -> Value
 {
     static constexpr std::array opcodes {
@@ -431,6 +468,8 @@ auto Lowering::arithmetic(Op op, Value left, Value right) -> Value
         Machine::Shl, Machine::ZShr, Machine::SShr, Machine::RotR, Machine::RotR, Machine::MulHigh, Machine::UMulHigh
     };
     static_assert(opcodes.size() == static_cast<size_t>(Op::UMulHi) - static_cast<size_t>(Op::Add) + 1);
+    if ((op == Op::Rol || op == Op::Ror) && !right->hasInt32())
+        return rotateByVariable(op, left, right);
     if (op == Op::Rol)
         right = binary(Machine::BitAnd, unary(Machine::Neg, right), m_out.const32(left->type() == Machine::Int64 ? 63 : 31));
     return binary(opcodes[static_cast<size_t>(op) - static_cast<size_t>(Op::Add)], left, right);
@@ -1280,8 +1319,13 @@ auto Lowering::lowerInstruction(const Node& node) -> Value
         }
         if (placeOfDistance)
             m_referencesToWhatIsNear.append({ jit.labelIgnoringWatchpoints(), placeOfDistance, size, addressOfWhatIsNear });
+#if CPU(ARM64)
+        for (uint32_t offset = 0; offset < size; offset += sizeof(int32_t))
+            jit.m_assembler.buffer().putInt(WTF::unalignedLoad<int32_t>(bytes + offset));
+#else
         for (uint8_t byte : std::span(bytes, size))
             jit.m_assembler.buffer().putByte(static_cast<int8_t>(byte));
+#endif
         // The assembler forgets what it has kept in its own registers.
         if (takesScratch)
             jit.label();

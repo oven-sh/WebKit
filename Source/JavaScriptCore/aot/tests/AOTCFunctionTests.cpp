@@ -112,6 +112,10 @@ public:
         return node(Op::Call, Type::Void, otherSymbol, first, 0, Node::callIsDirect | Node::callReturnsAggregate);
     }
 
+    // The first pattern adds two vectors of bytes, and the second one moves the lower half of a vector to a general register.
+    uint32_t addBytes(uint32_t left, uint32_t right) { return instruction(0, Type::V128, std::array { left, right }); }
+    uint32_t lowerHalf(uint32_t vector) { return instruction(Pattern::numberOfWords + 3, Type::I64, std::array { vector }); }
+
     void statement(StatementKind kind, uint32_t a, uint32_t b = 0) { m_statements.append({ kind, 0, 0, a, b, 0 }); }
     void set(uint32_t variable, uint32_t value) { statement(StatementKind::Eval, node(Op::SetVar, Type::I64, variable, value)); }
     void store(uint32_t address, uint32_t value) { statement(StatementKind::Eval, node(Op::Store, Type::I64, address, value, 0, static_cast<uint8_t>(Type::I64))); }
@@ -150,6 +154,8 @@ public:
         };
         input.symbolNamed = [](const char*) { return otherSymbol; };
         input.allocateCode = MemoryOfCFunctionTests::allocate;
+        input.patterns = patterns.data();
+        input.encode = encode;
         input.validates = true;
         return C::compile(input);
     }
@@ -157,6 +163,36 @@ public:
     uint64_t addressOfLabel(unsigned index) const { return m_addressesOfLabels[index]; }
 
 private:
+    static constexpr uint32_t firstOperandOfAddition = Pattern::anyRegister | (isX86_64() ? Pattern::continues : 0);
+    static constexpr std::array<uint32_t, 17> patterns {
+        0, 0, 0, 1 | 2 << 16, 0, 0, Pattern::anyRegister, firstOperandOfAddition, Pattern::anyRegister | Pattern::staysApart,
+        0, 0, 0, 1 | 1 << 16, 0, 0, Pattern::anyRegister, Pattern::anyRegister,
+    };
+
+    static const uint8_t* encode(uint32_t pattern, const Bound* bound, uint32_t, const Manner*, uint32_t* size, uint32_t*)
+    {
+        static std::array<uint8_t, 5> bytes;
+        auto number = [&](unsigned index) -> uint32_t { return bound[index].registerOrBase & (isARM64() ? 31 : 15); };
+        if (isARM64()) {
+            uint32_t word = pattern ? 0x9e660000 | number(1) << 5 | number(0) : 0x4e208400 | number(2) << 16 | number(1) << 5 | number(0);
+            memcpySpan(std::span { bytes }, asByteSpan(word));
+            *size = sizeof(word);
+            return bytes.data();
+        }
+        uint32_t first = number(pattern ? 1 : 0);
+        uint32_t second = number(pattern ? 0 : 2);
+        bytes = { 0x66, static_cast<uint8_t>((pattern ? 0x48 : 0x40) | (first >> 3) << 2 | second >> 3), 0x0f, static_cast<uint8_t>(pattern ? 0x7e : 0xfc), static_cast<uint8_t>(0xc0 | (first & 7) << 3 | (second & 7)) };
+        *size = bytes.size();
+        return bytes.data();
+    }
+
+    uint32_t instruction(uint32_t pattern, Type type, std::span<const uint32_t> operands)
+    {
+        uint32_t first = m_extra.size();
+        m_extra.append(operands);
+        return node(Op::Insn, type, pattern, first, operands.size());
+    }
+
     Vector<Node> m_nodes { Node { Op::Nop, Type::Void, 0, 0, 0, 0, 0 } };
     Vector<Statement> m_statements;
     Vector<Variable> m_variables { Variable { } };
@@ -481,6 +517,43 @@ static void cFunctionChangesWordAtomically()
     AOT_TEST_CHECK(static_cast<int32_t>(runTestCFunction(code, std::bit_cast<int64_t>(&byte), -3)) == -3 && byte == 7);
 }
 
+static void cFunctionRotatesByVariable()
+{
+    constexpr uint64_t value = 0x0123456789abcdef;
+    for (Op op : { Op::Ror, isX86_64() ? Op::Rol : Op::Ror }) {
+        for (Type type : { Type::I32, Type::I64 }) {
+            TestCFunction function;
+            uint32_t rotated = function.get(function.parameter());
+            if (type == Type::I32)
+                rotated = function.node(Op::Trunc, Type::I32, rotated);
+            function.statement(StatementKind::Ret, function.node(op, type, rotated, function.node(Op::Trunc, Type::I32, function.get(function.parameter()))));
+            void* code = function.compile();
+            for (int amount : { 0, 5, 40, -3 }) {
+                int toRight = op == Op::Ror ? amount : -amount;
+                uint64_t result = runTestCFunction(code, value, amount);
+                AOT_TEST_CHECK(type == Type::I64 ? result == std::rotr(value, toRight) : static_cast<uint32_t>(result) == std::rotr(static_cast<uint32_t>(value), toRight));
+            }
+        }
+    }
+}
+
+static void cFunctionHasInstructionsThatTheFrontEndEncodes()
+{
+    constexpr uint8_t vector = static_cast<uint8_t>(Type::V128);
+    TestCFunction function;
+    uint32_t left = function.parameter();
+    uint32_t right = function.parameter();
+    uint32_t sum = function.variable(Type::V128, 16);
+    auto load = [&](uint32_t address) { return function.node(Op::Load, Type::V128, function.get(address), 0, 0, vector); };
+    function.statement(StatementKind::Eval, function.node(Op::SetVar, Type::V128, sum, function.addBytes(load(left), load(right)), 0, vector));
+    function.statement(StatementKind::Eval, function.node(Op::Store, Type::V128, function.get(left), function.addBytes(function.node(Op::Var, Type::V128, sum, 0, 0, vector), load(right)), 0, vector));
+    function.statement(StatementKind::Ret, function.lowerHalf(function.node(Op::Var, Type::V128, sum, 0, 0, vector)));
+    std::array<uint64_t, 2> first { 0x01ff, 0xf000000000000003 };
+    std::array<uint64_t, 2> second { 0x0202, 0x1000000000000004 };
+    AOT_TEST_CHECK(runTestCFunction(function.compile(), std::bit_cast<int64_t>(&first), std::bit_cast<int64_t>(&second)) == 0x0301);
+    AOT_TEST_CHECK(first[0] == 0x0503 && first[1] == 0x100000000000000b);
+}
+
 #if CPU(ARM64)
 
 static void cFunctionStoresResultThatComesInThreeRegisters()
@@ -516,6 +589,8 @@ std::span<const NativeTest> cFunctionTests()
         { "c-function/jump-to-the-address-of-a-label"_s, C::cFunctionJumpsToAddressOfLabel },
         { "c-function/result-in-two-registers-is-stored"_s, C::cFunctionStoresResultThatComesInTwoRegisters },
         { "c-function/atomic-change-of-a-word"_s, C::cFunctionChangesWordAtomically },
+        { "c-function/rotation-by-a-variable"_s, C::cFunctionRotatesByVariable },
+        { "c-function/instructions-that-the-front-end-encodes"_s, C::cFunctionHasInstructionsThatTheFrontEndEncodes },
 #if CPU(ARM64)
         { "c-function/result-in-three-registers-is-stored"_s, C::cFunctionStoresResultThatComesInThreeRegisters },
 #endif

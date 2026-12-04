@@ -78,6 +78,8 @@ private:
         TruncateFloatToUnsigned,
         CountTrailingZeros,
         SwapBytes,
+        RotateLeft,
+        RotateRight,
         SignedToFloat,
         UnsignedToFloat,
         LowFloat,
@@ -116,6 +118,7 @@ private:
     Value load(Type, Value address, int32_t offset = 0, bool isVolatile = false);
     void store(Type, Value, Value address, int32_t offset = 0, bool isVolatile = false);
     Value truncate(Value, Machine::Type);
+    Value rotateByVariable(Op, Value, Value amount);
     Value arithmetic(Op, Value, Value);
     Value compare(const Node&);
     Value atomic(Op, Type, Value operand, Value address, Value expected);
