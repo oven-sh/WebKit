@@ -178,6 +178,10 @@ private:
 
     void propagate(Node* node)
     {
+        // Fixup puts an exit there, so the number that is expected of the ordinary operator never arrives.
+        if (Node* check = m_checksAheadOfOperators.get(node); check && check->isDecimalOperatorThatHasNotRun()) [[unlikely]]
+            return;
+
         NodeType op = node->op();
 
         bool changed = false;
@@ -947,6 +951,9 @@ private:
         case MovHint:
             // Ignore these since they have no effect on in-DFG execution.
             break;
+
+        case CheckNotBothDecimals:
+            break;
             
         default:
             m_graph.voteChildren(node, VoteValue, weight);
@@ -993,9 +1000,16 @@ private:
     void processInvariants()
     {
         for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
+            Node* check = nullptr;
             for (Node* node : *block) {
                 m_currentNode = node;
                 processInvariantsForNode();
+                if (node->op() == CheckNotBothDecimals) [[unlikely]]
+                    check = node;
+                else if (node->op() == MovHint)
+                    check = nullptr;
+                else if (check)
+                    m_checksAheadOfOperators.add(node, check);
             }
         }
     }
@@ -1380,6 +1394,7 @@ private:
 
         case CheckJSCast:
         case CheckNotJSCast:
+        case CheckNotBothDecimals:
             break;
 
         case SkipScope:
@@ -1994,6 +2009,7 @@ private:
     }
 
     Vector<Node*> m_dependentNodes;
+    HashMap<Node*, Node*> m_checksAheadOfOperators;
     Vector<SpeculatedType, 16> m_tupleSpeculations;
     Node* m_currentNode;
     bool m_changed { false };

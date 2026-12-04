@@ -245,6 +245,7 @@ private:
         case MovHint:
         case Check:
         case CheckVarargs:
+        case CheckNotBothDecimals:
             break;
             
         case ValueBitNot:

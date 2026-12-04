@@ -575,6 +575,7 @@ inline CapabilityLevel canCompile(DFG::Node* node)
     case CheckTierUpAndOSREnter:
     case CheckTierUpAtReturn:
     case FiatInt52:
+    case CheckNotBothDecimals:
     case ArithIMul:
     case ProfileType:
     case ProfileControlFlow:
@@ -586,7 +587,9 @@ inline CapabilityLevel canCompile(DFG::Node* node)
 
 CapabilityLevel canCompile(Graph& graph)
 {
-    if (graph.m_codeBlock->bytecodeCost() > Options::maximumFTLCandidateBytecodeCost()) {
+    // This grows while the code runs, so the DFG decides. See ByteCodeParser::leaveOutHalvesOfOperators().
+    unsigned costOfDecimalOperators = graph.m_plan.isFTL() ? 0 : graph.m_profiledBlock->costOfDecimalOperators();
+    if (graph.m_codeBlock->bytecodeCost() + costOfDecimalOperators > Options::maximumFTLCandidateBytecodeCost()) {
         dataLogLnIf(verboseCapabilities(), "FTL rejecting ", *graph.m_codeBlock, " because it's too big.");
         return CannotCompile;
     }

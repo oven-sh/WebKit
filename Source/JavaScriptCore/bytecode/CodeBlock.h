@@ -343,7 +343,9 @@ public:
 
     unsigned instructionsSize() const { return instructions().size(); }
     unsigned bytecodeCost() const;
-    unsigned bytecodeCostForFTLInlining() const;
+    unsigned bytecodeCostForDFGInlining();
+    unsigned bytecodeCostForFTLInlining();
+    unsigned costOfDecimalOperators(); // What bytecodeCost() leaves out, of the operators that have met Decimals.
 
     // Exactly equivalent to codeBlock->ownerExecutable()->newReplacementCodeBlockFor(codeBlock->specializationKind())
     CodeBlock* newReplacement();

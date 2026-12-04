@@ -6082,6 +6082,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
     case LastNodeType:
     case ArithIMul:
     case FiatInt52:
+    case CheckNotBothDecimals:
         DFG_CRASH(m_graph, node, "Unexpected node type"_s);
         break;
     }

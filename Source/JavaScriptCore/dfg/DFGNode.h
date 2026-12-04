@@ -1802,6 +1802,9 @@ public:
         switch (op()) {
         case ValueSub:
         case ValueMul:
+        case ValueNegate:
+            // The code behind an exit can get a Decimal for it.
+            return !Options::useDecimal() || !Options::useDecimalOperators();
         case ValueBitAnd:
         case ValueBitOr:
         case ValueBitXor:
@@ -1809,7 +1812,6 @@ public:
         case ValueBitLShift:
         case ValueBitRShift:
         case ValueBitURShift:
-        case ValueNegate:
             return true;
         default:
             return false;
@@ -1871,6 +1873,25 @@ public:
     {
         ASSERT(op() == DecimalScale);
         return m_opInfo2.as<unsigned>();
+    }
+
+    bool mayBothBeDecimals()
+    {
+        ASSERT(op() == CheckNotBothDecimals);
+        return child1()->prediction() & child2()->prediction() & SpecObjectOther;
+    }
+
+    // Had it run on two objects, its profile would say so.
+    bool isDecimalOperatorThatHasNotRun()
+    {
+        bool mayNotHaveRun = m_opInfo.as<unsigned>();
+        return mayNotHaveRun && mayBothBeDecimals();
+    }
+
+    bool isDecimalOperatorThatMeetsOtherObjects()
+    {
+        bool mayNotMeetDecimals = m_opInfo2.as<unsigned>();
+        return mayNotMeetDecimals && mayBothBeDecimals();
     }
 
     // A CheckStructure that has the origin of an instruction which has nothing to do with it.
