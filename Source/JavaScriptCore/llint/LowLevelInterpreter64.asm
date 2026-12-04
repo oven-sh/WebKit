@@ -2203,8 +2203,6 @@ end
 # Stores a number into an in-bounds element of an integer, Float32 or Float64 typed array. Expects the
 # base cell in t1 and the sign-extended index in t3.
 macro putByValNumberTypedArray(size, get, dispatch, setLargeTypedArray, slowPath)
-    loadBoolJSCOption(useImmutableArrayBuffer, t6)
-    btinz t6, slowPath
     loadTypedArrayVector(t1, t3, NumberOfTypedArrayTypesExcludingBigIntArraysAndDataView, setLargeTypedArray, t0, slowPath)
 
     get(m_value, t1)

@@ -178,8 +178,6 @@ inline JSArrayBufferView* validateIntegerTypedArray(JSGlobalObject* globalObject
     return typedArray;
 }
 
-struct LoadFunc;
-
 template<typename Func>
 EncodedJSValue atomicReadModifyWrite(JSGlobalObject* globalObject, VM& vm, const JSValue* args, NOESCAPE const Func& func)
 {
@@ -187,8 +185,6 @@ EncodedJSValue atomicReadModifyWrite(JSGlobalObject* globalObject, VM& vm, const
 
     JSArrayBufferView* typedArrayView = validateIntegerTypedArray<TypedArrayOperationMode::ReadWrite>(globalObject, args[0]);
     RETURN_IF_EXCEPTION(scope, { });
-    if (!std::is_same_v<Func, LoadFunc> && typedArrayView->isImmutable()) [[unlikely]]
-        return throwVMTypeError(globalObject, scope, arrayBufferIsImmutableErrorMessage);
 
     uint64_t accessIndex = validateAtomicAccess(globalObject, vm, typedArrayView, args[1]);
     RETURN_IF_EXCEPTION(scope, { });
@@ -362,8 +358,6 @@ EncodedJSValue atomicStore(JSGlobalObject* globalObject, VM& vm, JSValue base, J
 
     JSArrayBufferView* typedArrayView = validateIntegerTypedArray<TypedArrayOperationMode::ReadWrite>(globalObject, base);
     RETURN_IF_EXCEPTION(scope, { });
-    if (typedArrayView->isImmutable()) [[unlikely]]
-        return throwVMTypeError(globalObject, scope, arrayBufferIsImmutableErrorMessage);
 
     uint64_t accessIndex = validateAtomicAccess(globalObject, vm, typedArrayView, index);
     RETURN_IF_EXCEPTION(scope, { });

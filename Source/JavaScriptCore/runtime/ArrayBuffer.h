@@ -318,13 +318,6 @@ public:
     // WebAssembly.Memory, or is a SharedArrayBuffer.
     inline void pinAndLock();
 
-    bool isImmutable() const { return m_isImmutable; }
-    void makeImmutable()
-    {
-        m_isImmutable = true;
-        pinAndLock();
-    }
-
     NODELETE void makeWasmMemory();
     inline bool isWasmMemory();
     // When a resizable buffer is associated with a non-shared Wasm memory, this function is called by the memory's growthSuccessCallback.
@@ -371,7 +364,6 @@ private:
     static constexpr unsigned s_lockedFlag = INT32_MIN;
     Checked<unsigned> m_pinCount { 0 };
     bool m_isWasmMemory { false };
-    bool m_isImmutable { false };
 } DERIVED_CLASS_SWIFT_SHARED_REFERENCE(.ref, .deref);
 
 void* ArrayBuffer::data() LIFETIME_BOUND

@@ -190,7 +190,6 @@ bool hasCapacityToUseLargeGigacage();
     \
     v(Bool, useFunctionDotArguments, true, Normal, nullptr) \
     v(Bool, useTailCalls, true, Normal, nullptr) \
-    v(Bool, useImmutableArrayBuffer, false, Normal, "Enable immutable ArrayBuffers. Stores to typed arrays lose their fast paths."_s) \
     v(Bool, keepModuleVariablesAcrossAwait, false, Normal, "What a top-level variable of a module holds stays alive over a top-level await that follows its last use"_s) \
     v(Bool, useSourcePhaseImports, false, Normal, "Enable `import source` and `import.source()`"_s) \
     v(Bool, useV8ErrorMessages, false, Normal, "Words the errors the engine throws as V8 does"_s) \

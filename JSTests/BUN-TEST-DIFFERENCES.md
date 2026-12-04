@@ -305,7 +305,6 @@ Not upstream's: a sync neither brings nor changes them. Most are named `stress/b
 | `stress/bun-max-stack-usage.js` | `VM::setMaxStackUsage()` moves the depth at which the stack overflows |
 | `stress/bun-v8-error-messages.js` | with `--useV8ErrorMessages=1` the errors of the engine have the text that V8 gives them |
 | `stress/source-phase-imports.js` | `import source` and `import.source()` with `--useSourcePhaseImports=1` |
-| `stress/immutable-array-buffer.js` | `transferToImmutable()`, `sliceToImmutable()` and `immutable` with `--useImmutableArrayBuffer=1`: no tier stores into an immutable buffer |
 | `wasm/stress/terminate-in-loop.js` | a WebAssembly loop that calls nothing can be terminated |
 
 `jsc` cannot compile a program ahead of time by itself (the compiler's input comes from the front end, in Bun's repository), so

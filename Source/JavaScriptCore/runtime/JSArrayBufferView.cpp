@@ -280,11 +280,6 @@ void JSArrayBufferView::detachFromArrayBuffer()
     didMoveStorage();
 }
 
-bool JSArrayBufferView::hasImmutableBuffer() const
-{
-    return hasArrayBuffer() && const_cast<JSArrayBufferView*>(this)->possiblySharedBuffer()->isImmutable();
-}
-
 ArrayBuffer* JSArrayBufferView::slowDownAndWasteMemory()
 {
     ASSERT(!hasArrayBuffer());

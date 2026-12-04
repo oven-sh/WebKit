@@ -186,8 +186,6 @@ EncodedJSValue setData(JSGlobalObject* globalObject, CallFrame* callFrame)
     JSDataView* dataView = dynamicDowncast<JSDataView>(callFrame->thisValue());
     if (!dataView)
         return throwVMTypeError(globalObject, scope, "Receiver of DataView method must be a DataView"_s);
-    if (dataView->isImmutable()) [[unlikely]]
-        return throwVMTypeError(globalObject, scope, arrayBufferIsImmutableErrorMessage);
     
     uint64_t byteOffset = callFrame->argument(0).toIndex(globalObject, "byteOffset"_s);
     RETURN_IF_EXCEPTION(scope, encodedJSValue());

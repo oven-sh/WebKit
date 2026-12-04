@@ -1410,9 +1410,6 @@ private:
                     child2->prediction(),
                     child3->prediction()));
 
-            if (Options::useImmutableArrayBuffer() && node->arrayMode().isSomeTypedArrayView()) [[unlikely]]
-                node->setArrayMode(ArrayMode(Array::Generic, node->arrayMode().action()));
-
             switch (node->arrayMode().type()) {
             case Array::BigInt64Array:
             case Array::BigUint64Array:
@@ -1455,7 +1452,7 @@ private:
                     }
 
                     // Right now, we only support the pattern MultiPutByVal(Object, Int32, Int32)
-                    if (node->op() == PutByVal && child2->shouldSpeculateInt32() && child3->shouldSpeculateInt32() && !Options::useImmutableArrayBuffer()) {
+                    if (node->op() == PutByVal && child2->shouldSpeculateInt32() && child3->shouldSpeculateInt32()) {
                         ArrayModes arrayModes = 0;
                         {
                             CodeBlock* profiledBlock = m_graph.baselineCodeBlockFor(node->origin.semantic);

@@ -3278,7 +3278,7 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
         }
 
         case TypedArraySetIntrinsic: {
-            if (argumentCountIncludingThis < 2 || Options::useImmutableArrayBuffer())
+            if (argumentCountIncludingThis < 2)
                 return CallOptimizationResult::DidNothing;
 
             if (m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadIndexingType)
@@ -3743,9 +3743,7 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
         case AtomicsStoreIntrinsic:
         case AtomicsSubIntrinsic:
         case AtomicsXorIntrinsic: {
-            if (Options::useImmutableArrayBuffer()) [[unlikely]]
-                return CallOptimizationResult::DidNothing;
-
+            
             NodeType op = LastNodeType;
             Array::Action action = Array::Write;
             unsigned numArgs = 0; // Number of actual args; we add one for the backing store pointer.
@@ -5531,7 +5529,7 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
         case DataViewSetFloat64:
         case DataViewSetBigInt64:
         case DataViewSetBigUint64: {
-            if (argumentCountIncludingThis < 3 || Options::useImmutableArrayBuffer())
+            if (argumentCountIncludingThis < 3)
                 return CallOptimizationResult::DidNothing;
 
             if (m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadType))
@@ -5643,7 +5641,7 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
             if (!nativeExecutable)
                 return CallOptimizationResult::DidNothing;
             std::optional<BufferAccessorDescriptor> descriptor = bufferAccessorDescriptor(nativeExecutable->function());
-            if (!descriptor || (descriptor->isWrite && Options::useImmutableArrayBuffer()))
+            if (!descriptor)
                 return CallOptimizationResult::DidNothing;
 
             DataViewData data = descriptor->data;

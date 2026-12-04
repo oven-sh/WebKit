@@ -163,10 +163,6 @@ inline JSArrayBufferView* speciesConstruct(JSGlobalObject* globalObject, ViewCla
         // 3. If argumentList is a List of a single Number, then
         // a. If newTypedArray.[[ArrayLength]] < R(argumentList[0]), throw a TypeError exception.
         if (length) {
-            if (view->isImmutable()) [[unlikely]] {
-                throwTypeError(globalObject, scope, arrayBufferIsImmutableErrorMessage);
-                return nullptr;
-            }
             if (view->length() < length.value()) [[unlikely]] {
                 throwTypeError(globalObject, scope, "TypedArray.prototype.slice constructed typed array of insufficient length"_s);
                 return nullptr;
@@ -280,8 +276,6 @@ inline EncodedJSValue genericTypedArrayViewProtoFuncSet(VM& vm, JSGlobalObject* 
 
     // 22.2.3.22
     ViewClass* thisObject = uncheckedDowncast<ViewClass>(callFrame->thisValue());
-    if (thisObject->isImmutable()) [[unlikely]]
-        return throwVMTypeError(globalObject, scope, arrayBufferIsImmutableErrorMessage);
 
     if (!callFrame->argumentCount()) [[unlikely]]
         return throwVMTypeError(globalObject, scope, "Expected at least one argument"_s);
@@ -327,8 +321,6 @@ inline EncodedJSValue genericTypedArrayViewProtoFuncCopyWithin(VM& vm, JSGlobalO
 
     // 22.2.3.5
     ViewClass* thisObject = uncheckedDowncast<ViewClass>(callFrame->thisValue());
-    if (thisObject->isImmutable()) [[unlikely]]
-        return throwVMTypeError(globalObject, scope, arrayBufferIsImmutableErrorMessage);
     validateTypedArray(globalObject, thisObject);
     RETURN_IF_EXCEPTION(scope, { });
 
@@ -735,8 +727,6 @@ inline EncodedJSValue genericTypedArrayViewProtoFuncFill(VM& vm, JSGlobalObject*
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     ViewClass* thisObject = uncheckedDowncast<ViewClass>(callFrame->thisValue());
-    if (thisObject->isImmutable()) [[unlikely]]
-        return throwVMTypeError(globalObject, scope, arrayBufferIsImmutableErrorMessage);
     validateTypedArray(globalObject, thisObject);
     RETURN_IF_EXCEPTION(scope, { });
 
@@ -1672,8 +1662,6 @@ inline EncodedJSValue genericTypedArrayViewProtoFuncReverse(VM& vm, JSGlobalObje
 
     // 22.2.3.21
     ViewClass* thisObject = uncheckedDowncast<ViewClass>(callFrame->thisValue());
-    if (thisObject->isImmutable()) [[unlikely]]
-        return throwVMTypeError(globalObject, scope, arrayBufferIsImmutableErrorMessage);
     validateTypedArray(globalObject, thisObject);
     RETURN_IF_EXCEPTION(scope, { });
 
@@ -1814,8 +1802,6 @@ inline EncodedJSValue genericTypedArrayViewProtoFuncSort(VM& vm, JSGlobalObject*
 
     // https://tc39.es/ecma262/#sec-%typedarray%.prototype.sort
     ViewClass* thisObject = uncheckedDowncast<ViewClass>(callFrame->thisValue());
-    if (thisObject->isImmutable()) [[unlikely]]
-        return throwVMTypeError(globalObject, scope, arrayBufferIsImmutableErrorMessage);
     validateTypedArray(globalObject, thisObject);
     RETURN_IF_EXCEPTION(scope, { });
 

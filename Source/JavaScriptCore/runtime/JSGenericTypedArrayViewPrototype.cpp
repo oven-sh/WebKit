@@ -45,8 +45,6 @@ JSC_DEFINE_HOST_FUNCTION(uint8ArrayPrototypeSetFromBase64, (JSGlobalObject* glob
     JSUint8Array* uint8Array = dynamicDowncast<JSUint8Array>(callFrame->thisValue());
     if (!uint8Array) [[unlikely]]
         return throwVMTypeError(globalObject, scope, "Uint8Array.prototype.setFromBase64 requires that |this| be a Uint8Array"_s);
-    if (uint8Array->isImmutable()) [[unlikely]]
-        return throwVMTypeError(globalObject, scope, arrayBufferIsImmutableErrorMessage);
 
     JSString* jsString = dynamicDowncast<JSString>(callFrame->argument(0));
     if (!jsString) [[unlikely]]
@@ -122,8 +120,6 @@ JSC_DEFINE_HOST_FUNCTION(uint8ArrayPrototypeSetFromHex, (JSGlobalObject* globalO
     JSUint8Array* uint8Array = dynamicDowncast<JSUint8Array>(callFrame->thisValue());
     if (!uint8Array) [[unlikely]]
         return throwVMTypeError(globalObject, scope, "Uint8Array.prototype.setFromHex requires that |this| be a Uint8Array"_s);
-    if (uint8Array->isImmutable()) [[unlikely]]
-        return throwVMTypeError(globalObject, scope, arrayBufferIsImmutableErrorMessage);
 
     IdempotentArrayBufferByteLengthGetter<std::memory_order_seq_cst> byteLengthGetter;
     if (isIntegerIndexedObjectOutOfBounds(uint8Array, byteLengthGetter)) [[unlikely]]
