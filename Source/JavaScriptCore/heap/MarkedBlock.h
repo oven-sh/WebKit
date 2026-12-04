@@ -36,6 +36,7 @@
 #include <wtf/IterationStatus.h>
 #include <wtf/PageBlock.h>
 #include <wtf/StdLibExtras.h>
+#include <wtf/UnalignedAccess.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
@@ -48,6 +49,7 @@ class JSCell;
 class BlockDirectory;
 class MarkedSpace;
 class SlotVisitor;
+namespace Py { struct Loans; }
 class Subspace;
 
 typedef uint32_t HeapVersion;
@@ -219,6 +221,8 @@ public:
         void assertMarksNotStale();
             
         bool isFreeListed() const { return m_isFreeListed; }
+        bool& isFreshForPython() { return m_isFreshForPython; } // See Py::Owners.
+        Py::Loans*& pythonLoans() { return m_pythonLoans; }
         
         unsigned index() const { return m_index; }
         
@@ -265,6 +269,8 @@ public:
             
         CellAttributes m_attributes;
         bool m_isFreeListed { false };
+        bool m_isFreshForPython { false };
+        Py::Loans* m_pythonLoans { nullptr };
         uint16_t m_decommittedPages { 0 }; // bit i set: OS page i of the block is decommitted
         uint16_t m_zeroPagesDuringSweep { 0 }; // The pages that were decommitted, and so all zero, when the sweep in progress began.
         HeapVersion m_markingVersionAtLastSweep; // A full collection is what moves MarkedSpace::markingVersion() on.
@@ -305,7 +311,6 @@ public:
         // m_vm must remain a pointer (instead of a reference) because JSCLLIntOffsetsExtractor
         // will fail otherwise.
         VM* const m_vm;
-        uint32_t m_cellSize { 0 };
 
         CountingLock m_lock;
     
@@ -373,8 +378,11 @@ public:
         //
         // nullVersion means a bit set is not current: the block is new, or its bits were
         // reset when the heap's version counter wrapped.
-        HeapVersion m_markingVersion;
         HeapVersion m_newlyAllocatedVersion;
+        uint32_t m_pythonOwners { 0 };
+        alignas(8) HeapVersion m_markingVersion;
+        uint16_t m_hasCellsInQuestion { false };
+        uint16_t m_cellSize { 0 };
 
         WTF::BitSet<atomsPerBlock> m_marks;
         WTF::BitSet<atomsPerBlock> m_newlyAllocated;
@@ -473,6 +481,10 @@ public:
     HeapVersion markingVersion() const { return header().m_markingVersion; }
     
     const WTF::BitSet<atomsPerBlock>& marks() const;
+    uint16_t& hasCellsInQuestion() { return header().m_hasCellsInQuestion; } // See Py::didFindEdge().
+    uint64_t keyForFastMarking() const { return WTF::unalignedLoad<uint64_t>(&header().m_markingVersion) << 16; }
+    static uint64_t keyForFastMarking(HeapVersion version) { return static_cast<uint64_t>(version) << 16; }
+    uint32_t& pythonOwners() { return header().m_pythonOwners; } // See Py::Owners.
     
     CountingLock& lock() { return header().m_lock; }
     

@@ -31,6 +31,7 @@
 #include "JSCInlines.h"
 #include "JSGenericTypedArrayViewInlines.h"
 #include "JSTypedArrays.h"
+#include "PyHooks.h"
 #include "TypedArrayController.h"
 #include "TypedArrays.h"
 #include <wtf/FastMalloc.h>
@@ -53,8 +54,8 @@ JSArrayBufferView::ConstructionContext::ConstructionContext(Structure* structure
     , m_mode(FastTypedArray)
     , m_butterfly(nullptr)
 {
-    ASSERT(!isResizableOrGrowableSharedTypedArrayIncludingDataView(structure->classInfoForCells()));
-    ASSERT(!Gigacage::isEnabled() || (Gigacage::contains(vector) && Gigacage::contains(static_cast<const uint8_t*>(vector) + length - 1)));
+    ASSERT(!isResizableOrGrowableSharedTypedArrayIncludingDataView(structure->classInfoForCells()) || structure->typeInfo().isPythonObject());
+    ASSERT(!Gigacage::isEnabled(Gigacage::Primitive) || (Gigacage::contains(vector) && Gigacage::contains(static_cast<const uint8_t*>(vector) + length - 1)));
     RELEASE_ASSERT(length <= fastSizeLimit);
 }
 
@@ -121,6 +122,8 @@ JSArrayBufferView::ConstructionContext::ConstructionContext(VM& vm, Structure* s
         else
             m_mode = length ? ResizableNonSharedWastefulTypedArray : ResizableNonSharedAutoLengthWastefulTypedArray;
     }
+    if (arrayBuffer->isImmutable()) [[unlikely]]
+        m_mode = static_cast<TypedArrayMode>(m_mode | isImmutableMode);
 #if ASSERT_ENABLED
     if (!length)
         ASSERT(arrayBuffer->isResizableOrGrowableShared());
@@ -151,6 +154,8 @@ JSArrayBufferView::ConstructionContext::ConstructionContext(Structure* structure
         else
             m_mode = length ? ResizableNonSharedDataViewMode : ResizableNonSharedAutoLengthDataViewMode;
     }
+    if (arrayBuffer->isImmutable()) [[unlikely]]
+        m_mode = static_cast<TypedArrayMode>(m_mode | isImmutableMode);
 #if ASSERT_ENABLED
     if (!length)
         ASSERT(arrayBuffer->isResizableOrGrowableShared());
@@ -177,7 +182,7 @@ void JSArrayBufferView::finishCreation(VM& vm)
 {
     Base::finishCreation(vm);
     ASSERT(is<JSArrayBufferView>(this));
-    switch (m_mode) {
+    switch (mode()) {
     case FastTypedArray:
         return;
     case OversizeTypedArray:
@@ -214,6 +219,8 @@ void JSArrayBufferView::visitChildrenImpl(JSCell* cell, Visitor& visitor)
         ArrayBuffer* buffer = thisObject->possiblySharedBuffer();
         RELEASE_ASSERT(buffer);
         visitor.addOpaqueRoot(buffer);
+        if (cell->vm().pythonRuntime) [[unlikely]]
+            visitor.appendUnbarriered(buffer->owner());
     }
 }
 
@@ -306,9 +313,9 @@ ArrayBuffer* JSArrayBufferView::slowDownAndWasteMemory()
     RefPtr<ArrayBuffer> buffer;
     size_t bytesAlreadyReported = 0;
 
-    switch (m_mode) {
+    switch (mode()) {
     case FastTypedArray: {
-        buffer = ArrayBuffer::tryCreate(span());
+        buffer = structure->typeInfo().isPythonObject() ? RefPtr { ArrayBuffer::createFor(*this) } : ArrayBuffer::tryCreate(span());
         if (!buffer)
             return nullptr;
         break;
@@ -333,17 +340,41 @@ ArrayBuffer* JSArrayBufferView::slowDownAndWasteMemory()
         butterfly(), vm, this, structure,
         structure->outOfLineCapacity(), false, 0, 0));
 
+    setBuffer(*buffer, bytesAlreadyReported);
+    return buffer.unsafeGet();
+}
+
+void JSArrayBufferView::setBuffer(ArrayBuffer& buffer, size_t bytesAlreadyReported)
+{
     {
         Locker locker { cellLock() };
-        butterfly()->indexingHeader()->setArrayBuffer(buffer.get());
-        m_vector.setWithoutBarrier(buffer->data());
+        butterfly()->indexingHeader()->setArrayBuffer(&buffer);
+        m_vector.setWithoutBarrier(buffer.data());
         WTF::storeStoreFence();
-        m_mode = WastefulTypedArray; // There is no possibility that FastTypedArray or OversizeTypedArray becomes resizable ones since resizable ones do not start with FastTypedArray or OversizeTypedArray.
+        m_mode = static_cast<TypedArrayMode>((buffer.isResizableNonShared() ? ResizableNonSharedAutoLengthWastefulTypedArray : WastefulTypedArray) | (m_mode & isImmutableMode));
+        if (isAutoLength())
+            m_length = 0;
     }
     didMoveStorage();
-    heap->addReference(this, buffer.get(), bytesAlreadyReported);
+    heap()->addReference(this, &buffer, bytesAlreadyReported);
+}
 
-    return buffer.unsafeGet();
+// What is too large is out of bounds.
+void JSArrayBufferView::setOwnMemory(void* data, size_t byteLength)
+{
+    bool fits = byteLength <= MAX_ARRAY_BUFFER_SIZE;
+    bool keepsBuffer = hasArrayBuffer() && !isImmutable();
+    if (hasArrayBuffer() && !keepsBuffer)
+        existingBufferInButterfly()->detach(vm());
+    m_vector.setWithoutBarrier(data);
+    m_byteOffset = fits ? 0 : sizeof(double);
+    m_length = fits && !keepsBuffer ? byteLength >> logElementSize(type()) : 0;
+    if (keepsBuffer)
+        existingBufferInButterfly()->didResizeOwner(fits ? byteLength : 0);
+    else if (DeferGCForAWhile deferGC(vm()); hasArrayBuffer())
+        setBuffer(ArrayBuffer::createFor(*this), 0);
+    else
+        slowDownAndWasteMemory();
 }
 
 // Allocates the full-on native buffer and moves data into the C heap if
@@ -389,7 +420,7 @@ bool JSArrayBufferView::isIteratorProtocolFastAndNonObservable()
     if (getPrototypeDirect() != globalObject->typedArrayPrototype(typedArrayType))
         return false;
 
-    if (getDirectOffset(vm, vm.propertyNames->iteratorSymbol) != invalidOffset)
+    if (getDirect(vm, vm.propertyNames->iteratorSymbol))
         return false;
 
     return true;

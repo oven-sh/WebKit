@@ -1072,7 +1072,7 @@ public:
         }
         return gpr;
     }
-    FPRReg unboxDoubleWithoutAssertions(GPRReg gpr, GPRReg resultGPR, FPRReg fpr, TagRegistersMode mode = HaveTagRegisters)
+    void unboxDoubleUnlessBoxedNaN(GPRReg gpr, GPRReg resultGPR, FPRReg fpr, TagRegistersMode mode = HaveTagRegisters)
     {
         if (mode == DoNotHaveTagRegisters) {
             move(TrustedImm64(JSValue::NumberTag), resultGPR);
@@ -1080,6 +1080,12 @@ public:
         } else
             withNumberTag([=, this](auto tag) { add64(tag, gpr, resultGPR); });
         move64ToDouble(resultGPR, fpr);
+    }
+    FPRReg unboxDoubleWithoutAssertions(GPRReg gpr, GPRReg resultGPR, FPRReg fpr, TagRegistersMode mode = HaveTagRegisters)
+    {
+        unboxDoubleUnlessBoxedNaN(gpr, resultGPR, fpr, mode);
+        if (policy().decodesPythonFloats)
+            decodePythonFloat(resultGPR, fpr);
         return fpr;
     }
     FPRReg unboxDouble(GPRReg gpr, GPRReg resultGPR, FPRReg fpr, TagRegistersMode mode = HaveTagRegisters)
@@ -1091,6 +1097,14 @@ public:
     {
         unboxDouble(gpr, gpr, fpr);
     }
+
+    JS_EXPORT_PRIVATE void decodePythonFloat(GPRReg bits, FPRReg);
+    void decodeBoxedNaN(GPRReg bits, FPRReg);
+    JS_EXPORT_PRIVATE JumpList branchIfMayHavePythonPayload(GPRReg value, GPRReg scratch);
+
+    JumpList branchIfPythonArgumentsAreNotBound(UnlinkedCodeBlock*);
+
+    void boxDoubleForOSRExit(FPRReg value, GPRReg result, GPRReg scratch);
 
     Jump isStrictInt52(GPRReg valueGPR, GPRReg scratchGPR)
     {

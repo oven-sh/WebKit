@@ -70,6 +70,12 @@ public:
 
     std::span<const uint8_t> orderFile() const { return m_orderFile; }
     void setOrderFile(std::span<const uint8_t> bytes) { m_orderFile = bytes; }
+    std::span<const uint8_t> pythonCode() const { return m_pythonCode; }
+    void setPythonCode(std::span<const uint8_t> bytes)
+    {
+        m_pythonCode = bytes;
+        m_options.recorded.hasPython = m_assemblerPolicy.decodesPythonFloats = !bytes.empty();
+    }
     std::span<const uint32_t> startRanks() const { return m_startRanks.span(); }
     void setStartRanks(Vector<uint32_t>&& ranks) { m_startRanks = WTF::move(ranks); }
     uint32_t numberOfUnitsOfStart() const { return m_numberOfUnitsOfStart; }
@@ -82,8 +88,8 @@ public:
 private:
     Diagnostics m_diagnostics;
     Statistics m_statistics;
-    const CompileOptions m_options;
-    const AssemblerPolicy m_assemblerPolicy;
+    CompileOptions m_options;
+    AssemblerPolicy m_assemblerPolicy;
     ParallelLoops m_parallelLoops;
     const Ref<BackgroundJobs> m_backgroundJobs { BackgroundJobs::create(m_parallelLoops) };
     HostFunctionSources m_functionSources;
@@ -91,6 +97,7 @@ private:
     Vector<uint32_t> m_startRanks;
     uint32_t m_numberOfUnitsOfStart { 0 };
     std::span<const uint8_t> m_orderFile;
+    std::span<const uint8_t> m_pythonCode;
     Function<void(const Typed::LinkFlow&)> m_askedOfFlowAtRest;
     std::unique_ptr<RegExpSummaries> m_regExpSummaries;
     std::unique_ptr<Typed::FormatPatternPlans> m_formatPatternPlans;

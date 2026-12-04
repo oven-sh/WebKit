@@ -144,6 +144,17 @@ inline JSArrayBufferView* validateTypedArray(JSGlobalObject* globalObject, JSArr
     return typedArray;
 }
 
+inline void validateTypedArrayForWriting(JSGlobalObject* globalObject, JSArrayBufferView* typedArray)
+{
+    auto scope = DECLARE_THROW_SCOPE(getVM(globalObject));
+    if (typedArray->isImmutable()) [[unlikely]] {
+        throwTypeError(globalObject, scope, arrayBufferIsImmutableErrorMessage);
+        return;
+    }
+    scope.release();
+    validateTypedArray(globalObject, typedArray);
+}
+
 inline JSArrayBufferView* validateTypedArray(JSGlobalObject* globalObject, JSValue typedArrayValue)
 {
     VM& vm = getVM(globalObject);

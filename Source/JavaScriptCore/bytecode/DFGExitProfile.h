@@ -66,7 +66,7 @@ public:
         , m_jitType(jitType)
         , m_inlineKind(inlineKind)
     {
-        if (m_kind == ArgumentsEscaped) {
+        if (m_kind == ArgumentsEscaped || m_kind == PyPayload) {
             // Count this one globally. It doesn't matter where in the code block the arguments excaped;
             // the fact that they did is not associated with any particular instruction.
             m_bytecodeIndex = BytecodeIndex(0);
@@ -157,6 +157,17 @@ template<> struct HashTraits<JSC::DFG::FrequentExitSite> : SimpleClassHashTraits
 
 namespace JSC { namespace DFG {
 
+// All tiers report these. They are bits in front of the instructions.
+struct PythonExitSites {
+    static bool covers(ExitKind kind) { return kind >= PyFailure && kind <= PyLastReference; }
+    static size_t sizeFor(size_t instructionsSize) { return instructionsSize / 4 + 1; }
+    uint8_t& byte(unsigned offset) const { return end[~static_cast<size_t>(offset / 4)]; }
+    static uint8_t bit(unsigned offset, ExitKind kind) { return 1 << (kind - PyFailure) << (offset & 2) * 2; }
+    bool contains(const FrequentExitSite& site) const { return byte(site.bytecodeIndex().offset()) & bit(site.bytecodeIndex().offset(), site.kind()); }
+    void add(unsigned offset, ExitKind kind) { byte(offset) |= bit(offset, kind); }
+    uint8_t* end;
+};
+
 class QueryableExitProfile;
 
 class ExitProfile {
@@ -201,6 +212,8 @@ public:
 
     bool hasExitSite(const FrequentExitSite& site) const
     {
+        if (!m_pythonSites.isEmpty() && PythonExitSites::covers(site.kind()))
+            return PythonExitSites { const_cast<uint8_t*>(m_pythonSites.end()) }.contains(site);
         if (site.jitType() == ExitFromAnything) {
             return hasExitSiteWithSpecificJITType(site.withJITType(ExitFromDFG))
                 || hasExitSiteWithSpecificJITType(site.withJITType(ExitFromFTL));
@@ -233,6 +246,7 @@ private:
     }
     
     UncheckedKeyHashSet<FrequentExitSite> m_frequentExitSites;
+    Vector<uint8_t> m_pythonSites;
 };
 
 } } // namespace JSC::DFG

@@ -33,6 +33,7 @@
 #include "JSCellInlines.h"
 #include "LLIntData.h"
 #include "LLIntThunks.h"
+#include "PyHooks.h"
 #include "MaxFrameExtentForSlowPathCall.h"
 #include "StackAlignment.h"
 
@@ -86,6 +87,9 @@ static void setFunctionEntrypoint(CodeBlock* codeBlock)
         return;
     }
 #endif // ENABLE(JIT)
+
+    if (codeBlock->isPython())
+        return codeBlock->setJITCode(Py::codeWithoutJIT(codeBlock));
 
     if (kind == CodeSpecializationKind::CodeForCall) {
         static DirectJITCode* jitCode;

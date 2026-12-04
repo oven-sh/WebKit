@@ -44,6 +44,7 @@ public:
 
     VM& vm() { return m_vm; }
 
+    bool isPython() const { return m_codeBlock->isPython(); }
     bool isConstructor() const { return m_codeBlock->isConstructor(); }
     ConstructorKind constructorKind() const { return m_codeBlock->constructorKind(); }
     SuperBinding superBinding() const { return m_codeBlock->superBinding(); }

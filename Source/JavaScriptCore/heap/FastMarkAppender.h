@@ -150,7 +150,7 @@ ALWAYS_INLINE void FastMarkAppender::markAndPush(JSCell* cell)
     ASSERT(cell && !cell->isPreciseAllocation() && !m_visitor.m_isAnalyzingHeap);
     using Word = uint64_t;
     MarkedBlock& block = cell->markedBlock();
-    HeapVersion version = block.markingVersion();
+    uint64_t version = block.keyForFastMarking();
     uintptr_t dependency = 0;
 #if CPU(ARM64)
     // Always zero. Adding it to the address of the mark word orders that load after the load of the version, without a fence.
@@ -158,7 +158,7 @@ ALWAYS_INLINE void FastMarkAppender::markAndPush(JSCell* cell)
 #else
     WTF::loadLoadFence();
 #endif
-    if (version != m_markingVersion) [[unlikely]] {
+    if (version != MarkedBlock::keyForFastMarking(m_markingVersion)) [[unlikely]] {
         m_cursor.store();
         appendOutOfLine(m_visitor, cell);
         m_cursor.load();
@@ -221,7 +221,7 @@ inline NEVER_INLINE void FastMarkAppender::markAndPushCellWithoutMark(JSCell* ce
 ALWAYS_INLINE void FastMarkAppender::appendCell(JSCell* cell)
 {
     MarkedBlock& block = cell->markedBlock();
-    if (block.markingVersion() != m_markingVersion) [[unlikely]] {
+    if (block.keyForFastMarking() != MarkedBlock::keyForFastMarking(m_markingVersion)) [[unlikely]] {
         markAndPushOutOfLine(cell);
         return;
     }

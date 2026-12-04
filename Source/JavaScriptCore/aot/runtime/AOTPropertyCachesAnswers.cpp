@@ -827,7 +827,7 @@ bool hasOrdinaryDefineForName(VM& vm, JSCell* base, Structure* structure, Unique
         return false;
     if (base->type() == FinalObjectType)
         return true;
-    if (isJSArray(base))
+    if (base->type() == ArrayType)
         return uid != vm.propertyNames->length.impl();
     if (structure->classInfoForCells() == ErrorInstance::info())
         return !ErrorInstance::isLazilyMaterialized(vm, uid);
@@ -842,7 +842,7 @@ static bool hasOrdinaryPutForName(VM& vm, JSCell* base, Structure* structure, Un
         return !parseIndex(*uid) && !isCanonicalNumericIndexString(uid);
     if (type == DirectArgumentsType || type == ScopedArgumentsType || type == ClonedArgumentsType)
         return !parseIndex(*uid) && uid != vm.propertyNames->length.impl() && uid != vm.propertyNames->callee.impl() && uid != vm.propertyNames->iteratorSymbol.impl();
-    if (isJSArray(base) || structure->classInfoForCells() == ErrorInstance::info())
+    if (type == ArrayType || structure->classInfoForCells() == ErrorInstance::info())
         return hasOrdinaryDefineForName(vm, base, structure, uid);
     if (structure->classInfoForCells() == RegExpObject::info())
         return !parseIndex(*uid) && uid != vm.propertyNames->lastIndex.impl();

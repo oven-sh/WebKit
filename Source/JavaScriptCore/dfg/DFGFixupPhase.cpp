@@ -57,7 +57,7 @@ public:
         ASSERT(m_graph.m_fixpointState == BeforeFixpoint);
         ASSERT(m_graph.m_form == ThreadedCPS);
         
-        m_profitabilityChanged = false;
+        m_profitabilityChanged = m_graph.isPython();
         for (BlockIndex blockIndex = 0; blockIndex < m_graph.numBlocks(); ++blockIndex)
             fixupBlock(m_graph.block(blockIndex));
         
@@ -175,8 +175,15 @@ private:
         m_insertionSet.execute(block);
     }
     
+    struct Python;
+    bool fixupPython(Node*);
+    UseKind useKindToUnboxPythonNumber(Node* user, Node* value);
+
     void fixupNode(Node* node)
     {
+        if (m_graph.isPython() && fixupPython(node))
+            return;
+
         NodeType op = node->op();
 
 #if ASSERT_ENABLED
@@ -1366,7 +1373,7 @@ private:
                     m_graph, node,
                     child1->prediction(),
                     child2->prediction(),
-                    child3->prediction()));
+                    predictionForElement(child3)));
 
             switch (node->arrayMode().type()) {
             case Array::BigInt64Array:
@@ -1386,7 +1393,9 @@ private:
             }
 
             blessArrayOperation(child1, child2, m_graph.varArgChild(node, 3));
-            
+            if (node->arrayMode().isSomeTypedArrayView())
+                checkMutable(child1, ExoticObjectMode);
+
             switch (node->arrayMode().modeForPut().type()) {
             case Array::SelectUsingPredictions:
             case Array::SelectUsingArguments:
@@ -1410,7 +1419,7 @@ private:
                     }
 
                     // Right now, we only support the pattern MultiPutByVal(Object, Int32, Int32)
-                    if (node->op() == PutByVal && child2->shouldSpeculateInt32() && child3->shouldSpeculateInt32()) {
+                    if (node->op() == PutByVal && child2->shouldSpeculateInt32() && child3->shouldSpeculateInt32() && !m_graph.hasExitSite(node->origin.semantic, ExoticObjectMode)) {
                         ArrayModes arrayModes = 0;
                         {
                             CodeBlock* profiledBlock = m_graph.baselineCodeBlockFor(node->origin.semantic);
@@ -1431,6 +1440,7 @@ private:
                                 result.value(),
                                 arrayMode,
                             });
+                            checkMutable(child1, ExoticObjectMode);
                             node->convertToMultiPutByVal(data);
                             break;
                         }
@@ -1543,6 +1553,8 @@ private:
                 }
 
                 blessArrayOperation(base, index, m_graph.child(node, 2 + numExtraAtomicsArgs(node->op())));
+                if (node->op() != AtomicsLoad)
+                    checkMutable(base, BadType);
                 fixEdge<CellUse>(base);
                 fixEdge<Int32Use>(index);
 
@@ -1615,7 +1627,7 @@ private:
                         m_graph, node,
                         arrayEdge->prediction() & SpecCell,
                         SpecInt32Only,
-                        element->prediction()));
+                        predictionForElement(element)));
             }
 
             if (!elementCount)
@@ -2080,7 +2092,7 @@ private:
             for (unsigned i = m_graph.varArgNumChildren(node); i--;) {
                 node->setIndexingType(
                     leastUpperBoundOfIndexingTypeAndTypeForSpeculation(
-                        node->indexingType(), m_graph.varArgChild(node, i)->prediction()));
+                        node->indexingType(), predictionForElement(m_graph.varArgChild(node, i))));
             }
             switch (node->indexingType()) {
             case ALL_BLANK_INDEXING_TYPES:
@@ -2431,7 +2443,7 @@ private:
         }
 
         case GetExecutable: {
-            fixEdge<FunctionUse>(node->child1());
+            m_graph.isPython() ? fixEdge<PyCallableUse>(node->child1()) : fixEdge<FunctionUse>(node->child1());
             break;
         }
 
@@ -2798,6 +2810,12 @@ private:
         case PhantomNewAsyncGeneratorFunction:
         case PhantomNewAsyncFunction:
         case PhantomNewInternalFieldObject:
+        case PyOperation:
+        case PyTry:
+        case PyOperationVarargs:
+        case PyTryVarargs:
+        case PyIntrinsic:
+        case PyFlush:
         case PhantomNewPromise:
         case PhantomCreateActivation:
         case PhantomDirectArguments:
@@ -3577,6 +3595,7 @@ private:
         }
 
         case DataViewSet: {
+            checkMutable(m_graph.varArgChild(node, 0), BadType);
             fixEdge<DataViewObjectUse>(m_graph.varArgChild(node, 0));
             fixEdge<Int32Use>(m_graph.varArgChild(node, 1));
             if (m_graph.varArgChild(node, 3))
@@ -3658,6 +3677,7 @@ private:
             case BufferReadFloat:
                 break;
             case BufferWrite: {
+                checkMutable(base, BadType);
                 Edge& value = m_graph.varArgChild(node, 2);
                 if (data.isFloatingPoint)
                     fixEdge<DoubleRepUse>(value);
@@ -3692,6 +3712,7 @@ private:
         }
 
         case TypedArraySet: {
+            checkMutable(node->child1(), BadType);
             fixEdge<KnownCellUse>(node->child1());
             fixEdge<KnownCellUse>(node->child2());
             fixEdge<Int32Use>(node->child3());
@@ -4143,7 +4164,7 @@ private:
                 return;
             }
 
-            if (node->child1()->shouldSpeculateNumber()) {
+            if (node->child1()->shouldSpeculateNumber() && !m_graph.m_expectsPythonFloats) {
                 fixEdge<DoubleRepUse>(node->child1());
                 node->convertToIdentity();
                 node->setResult(NodeResultDouble);
@@ -4588,6 +4609,9 @@ private:
                 // NOTE: Any type checks we put here may get hoisted by fixupChecksInBlock(). So, if we
                 // add new type checking use kind for SetLocals, we need to modify that code as well.
                 
+                if (m_graph.isPython() && node->child1()->hasDoubleResult() && variable->doubleFormatState() == UsingDoubleFormat)
+                    m_profitabilityChanged |= variable->mergeIsProfitableToUnbox(true);
+
                 switch (variable->flushFormat()) {
                 case FlushedJSValue:
                     break;
@@ -4771,6 +4795,21 @@ private:
         }
     }
     
+    SpeculatedType predictionForElement(Edge element) { return element->prediction() | (m_graph.mayHavePythonPayload(element.node()) ? SpecOther : SpecNone); }
+
+    bool refusesPythonPayloads(Node* user, Edge edge)
+    {
+        if (!m_graph.m_expectsPythonFloats)
+            return m_graph.m_decodesPythonFloats;
+        return edge.useKind() != DoubleRepUse || user->op() == SetLocal;
+    }
+
+    void checkMutable(Edge view, ExitKind kind)
+    {
+        if (m_graph.m_decodesPythonFloats)
+            m_insertionSet.insertNode(m_indexInBlock, SpecNone, PyIntrinsic, m_currentNode->origin, OpInfo(std::bit_cast<uint64_t>(Py::NodeData { Py::Intrinsic::CheckMutable, kind })), OpInfo(SpecNone), Edge(view.node(), CellUse))->setResult(0);
+    }
+
     void blessArrayOperation(Edge base, Edge index, Edge& storageChild, bool (*storageCheck)(const ArrayMode&) = canCSEStorage)
     {
         Node* node = m_currentNode;
@@ -4960,6 +4999,7 @@ private:
         case KnownCellUse:
         case ObjectUse:
         case FunctionUse:
+        case PyCallableUse:
         case StringUse:
         case KnownStringUse:
         case SymbolUse:
@@ -5003,6 +5043,11 @@ private:
 
         if (m_graph.hasExitSite(m_currentNode->origin.semantic, BadType))
             return;
+
+        for (unsigned i = m_indexInBlock; !m_block->at(i)->origin.exitOK;) {
+            if (!i-- || m_block->at(i) == value.node())
+                return;
+        }
 
         if (value->shouldSpeculateInt32()) {
             insertCheck<Int32Use>(value.node());
@@ -5391,7 +5436,7 @@ private:
         // FTL has object allocation sinking, and keeping this node non-double-result makes that phase much simpler.
         // So FTL will do conversion of this in ValueRepReduction phase instead.
         UNUSED_PARAM(node);
-        if (!m_graph.m_plan.isFTL()) {
+        if (!m_graph.m_plan.isFTL() && !m_graph.isPython() && !m_graph.m_decodesPythonFloats) {
             if (!m_graph.hasExitSite(node->origin.semantic, BadType)) {
                 if (!node->shouldSpeculateInt32() && node->shouldSpeculateNumber()) {
                     node->setResult(NodeResultDouble);
@@ -5410,7 +5455,7 @@ private:
         // So FTL will do conversion of this in ValueRepReduction phase instead.
         UNUSED_PARAM(node);
         UNUSED_PARAM(edge);
-        if (!m_graph.m_plan.isFTL()) {
+        if (!m_graph.m_plan.isFTL() && !m_graph.isPython() && (!m_graph.m_expectsPythonFloats || edge->hasDoubleResult())) {
             if (!m_graph.hasExitSite(node->origin.semantic, BadType)) {
                 if (!edge->shouldSpeculateInt32() && edge->shouldSpeculateNumber()) {
                     fixEdge<DoubleRepUse>(edge);
@@ -5802,6 +5847,11 @@ private:
             
             // First, try to relax the representational demands of each node, in order to have
             // fewer conversions.
+            if (node->isPyIntrinsic(Py::Intrinsic::Release) && (node->child1()->hasDoubleResult() || node->child1()->hasInt52Result())) {
+                node->children.reset();
+                node->remove(m_graph);
+            }
+
             switch (node->op()) {
             case MovHint:
             case Check:
@@ -5872,7 +5922,8 @@ private:
                             break;
             
                         ASSERT(indexForChecks != UINT_MAX);
-                        if (edge->isNumberConstant()) {
+                        bool refusesPayloads = refusesPythonPayloads(node, edge);
+                        if (edge->isNumberConstant() && !(m_graph.isPython() && std::isnan(edge->asNumber())) && !(refusesPayloads && edge->asJSValue().hasPythonPayload())) {
                             result = m_insertionSet.insertNode(
                                 indexForChecks, SpecBytecodeDouble, DoubleConstant, originForChecks,
                                 OpInfo(m_graph.freeze(jsDoubleNumber(edge->asNumber()))));
@@ -5885,8 +5936,10 @@ private:
                             // and a DoubleRepRealUse take the value as it is. Their child may be live without a
                             // number prediction, for example a GetByVal whose value profile is empty.
                             bool mayConvert = edge.useKind() == DoubleRepUse && node->op() != SetLocal;
-                            UseKind useKind = NumberUse;
-                            if (mayConvert && !edge->shouldSpeculateNumber())
+                            UseKind useKind = refusesPayloads ? PlainNumberUse : NumberUse;
+                            if (m_graph.isPython())
+                                useKind = useKindToUnboxPythonNumber(node, edge.node());
+                            else if (mayConvert && !edge->shouldSpeculateNumber())
                                 useKind = NotCellNorBigIntUse;
 
                             result = m_insertionSet.insertNode(
@@ -5903,7 +5956,7 @@ private:
                             break;
             
                         ASSERT(indexForChecks != UINT_MAX);
-                        if (edge->isAnyIntConstant()) {
+                        if (edge->isAnyIntConstant() && !edge->asJSValue().hasPythonPayload()) {
                             result = m_insertionSet.insertNode(
                                 indexForChecks, SpecInt52Any, Int52Constant, originForChecks,
                                 OpInfo(edge->constant()));
@@ -5922,7 +5975,7 @@ private:
                                 indexForChecks, SpecInt32Only, Int52Rep, originForChecks,
                                 Edge(edge.node(), Int32Use));
                         } else {
-                            if (bytecodeCanIgnoreNegativeZero(node->arithNodeFlags())) {
+                            if (bytecodeCanIgnoreNegativeZero(node->arithNodeFlags()) && !m_graph.isPython()) {
                                 result = m_insertionSet.insertNode(
                                     indexForChecks, SpecInt52Any, Int52Rep, originForChecks,
                                     Edge(edge.node(), RealNumberUse));
@@ -6008,6 +6061,8 @@ bool performFixup(Graph& graph)
 }
 
 } } // namespace JSC::DFG
+
+#include "PyFixupInlines.h"
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

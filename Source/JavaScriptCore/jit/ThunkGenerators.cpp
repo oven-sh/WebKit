@@ -312,6 +312,10 @@ static MacroAssemblerCodeRef<JITThunkPtrTag> virtualThunkFor(VM& vm, CallMode mo
 
     // NullSetterFunctionType does not get the fast path support. But it is OK since using NullSetterFunctionType is extremely rare.
     notJSFunction.link(&jit);
+    if (isCall(kind)) {
+        jit.move(CCallHelpers::TrustedImmPtr(LLInt::getCodePtr<JSEntryPtrTag>(py_call_from_js_trampoline).taggedPtr()), GPRInfo::regT4);
+        jit.branchIfType(GPRInfo::regT0, PyCallableType).linkTo(dispatchLabel, &jit);
+    }
     slowCase.append(jit.branchIfNotType(GPRInfo::regT0, InternalFunctionType));
     void* executableAddress = vm.getCTIInternalFunctionTrampolineFor(kind).taggedPtr();
     jit.move(CCallHelpers::TrustedImmPtr(executableAddress), GPRInfo::regT4);
@@ -364,7 +368,9 @@ static MacroAssemblerCodeRef<JITThunkPtrTag> polymorphicThunkFor(ClosureMode clo
         // Verify that we have a function and stash the executable in scratchGPR.
         slowCase.append(jit.branchIfNotCell(GPRInfo::regT0, DoNotHaveTagRegisters));
         // FIXME: We could add a fast path for InternalFunction with closure call.
-        slowCase.append(jit.branchIfNotFunction(GPRInfo::regT0));
+        auto isFunction = jit.branchIfFunction(GPRInfo::regT0);
+        slowCase.append(jit.branchIfNotType(GPRInfo::regT0, PyCallableType));
+        isFunction.link(&jit);
 
         jit.loadPtr(CCallHelpers::Address(GPRInfo::regT0, JSFunction::offsetOfExecutableOrRareData()), comparisonValueGPR);
         auto hasExecutable = jit.branchTestPtr(CCallHelpers::Zero, comparisonValueGPR, CCallHelpers::TrustedImm32(JSFunction::rareDataTag));
@@ -1138,6 +1144,7 @@ MacroAssemblerCodeRef<JITThunkPtrTag> numberConstructorCallThunkGenerator(VM& vm
     SpecializedThunkJIT jit(vm, 1);
     jit.loadJSArgument(0, GPRInfo::regT0);
     jit.appendFailure(jit.branchIfNotNumber(GPRInfo::regT0));
+    jit.appendFailure(jit.branchIfMayHavePythonPayload(GPRInfo::regT0, GPRInfo::regT1));
     jit.returnJSValue(GPRInfo::regT0);
     return jit.finalize(vm.jitStubs->ctiNativeTailCall(vm), "Number");
 }

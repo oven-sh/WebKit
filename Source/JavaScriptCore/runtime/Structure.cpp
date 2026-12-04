@@ -261,7 +261,7 @@ void Structure::validateFlags()
     RELEASE_ASSERT(overridesIsExtensible == typeInfo().overridesIsExtensible());
 
     // MasqueradesAsUndefined requires non-null Realm.
-    RELEASE_ASSERT(realm() || !typeInfo().masqueradesAsUndefined());
+    RELEASE_ASSERT(!typeInfo().masqueradesAsUndefined() || (realm() && typeInfo().inlineTypeFlags() == inlineFlagsOfMasqueraders));
 }
 #else
 inline void Structure::validateFlags() { }
@@ -312,7 +312,7 @@ Structure::Structure(VM& vm, const Structure& templateStructure, JSValue prototy
 
 Structure::Structure(VM& vm, JSGlobalObject* globalObject, JSValue prototype, const TypeInfo& typeInfo, const ClassInfo* classInfo, IndexingType indexingType, unsigned inlineCapacity)
     : JSCell(vm, vm.structureStructure.get())
-    , m_blob(indexingType, withoutPristine(typeInfo))
+    , m_blob(typeInfo.isPythonObject() && !indexingType && typeInfo.type() != PyCallableType ? MayHaveIndexedAccessors : indexingType, withoutPristine(typeInfo))
     , m_outOfLineTypeFlags(withoutPristine(typeInfo).outOfLineTypeFlags())
     , m_inlineCapacity(inlineCapacity)
     , m_bitField(0)
@@ -334,6 +334,8 @@ Structure::Structure(VM& vm, JSGlobalObject* globalObject, JSValue prototype, co
     setHasReadOnlyOrGetterSetterPropertiesExcludingProto(hasAnyKindOfGetterSetterProperties() || m_classInfo->hasStaticPropertyWithAnyOfAttributes(static_cast<uint8_t>(PropertyAttribute::ReadOnly)));
     setHasNonEnumerableProperties(hasStaticNonEnumerableProperty || typeInfo.overridesGetOwnPropertySlot() || isArrayStorage);
     setHasSpecialProperties(false);
+    setHasImmutableProperties(isTupleType(typeInfo.type()));
+    setHasListedImmutableProperties(typeInfo.isPythonObject()); // None, but whoever writes directly has to ask.
     setHasNonConfigurableProperties(hasStaticNonConfigurableProperty || typeInfo.overridesGetOwnPropertySlot() || isArrayStorage);
     setHasNonConfigurableReadOnlyOrGetterSetterProperties(hasStaticNonConfigurableProperty || (typeInfo.overridesGetOwnPropertySlot() && typeInfo.type() != ArrayType) || isArrayStorage);
     setHasUnderscoreProtoPropertyExcludingOriginalProto(false);
@@ -418,6 +420,7 @@ Structure::Structure(VM& vm, StructureVariant variant, Structure* previous)
     , m_propertyHash(previous->m_propertyHash)
     , m_seenProperties(previous->m_seenProperties)
     , m_prototype(previous->m_prototype.get(), WriteBarrierEarlyInit)
+    , m_cachedPrototypeChainOrPythonType(previous->typeInfo().isPythonObject() ? previous->pythonType() : nullptr, WriteBarrierEarlyInit)
     , m_classInfo(previous->m_classInfo)
     , m_transitionWatchpointSet(IsWatched)
 {
@@ -740,6 +743,7 @@ Structure::PristineBits Structure::pristineBitsAfterTransition(VM& vm, Structure
     case TransitionKind::SwitchToSlowPutArrayStorage:
     case TransitionKind::AddIndexedAccessors:
     case TransitionKind::ChangePrototype:
+    case TransitionKind::ChangePythonType:
         return { };
     }
     ASSERT_NOT_REACHED();
@@ -873,7 +877,7 @@ Structure* Structure::addNewPropertyTransition(VM& vm, Structure* structure, Pro
         bits = pristineBitsAfterAddition(vm, structure, structure->pristineBits(), propertyName.uid());
     
     if (structure->shouldDoCacheableDictionaryTransitionForAdd(context)) {
-        ASSERT(!isCopyOnWrite(structure->indexingMode()));
+        ASSERT(structure->indexingModeWithOtherProperties() == structure->indexingModeIncludingHistory());
         Structure* transition = toCacheableDictionaryTransition(vm, structure, deferred);
         ASSERT(structure != transition);
         offset = transition->add(vm, propertyName, attributes);
@@ -917,7 +921,7 @@ Structure* Structure::addNewPropertyTransition(VM& vm, Structure* structure, Pro
 
     Structure* transition = Structure::create(vm, structure, deferred);
 
-    transition->m_cachedPrototypeChain.setMayBeNull(vm, transition, structure->m_cachedPrototypeChain.get());
+    transition->m_cachedPrototypeChainOrPythonType.setMayBeNull(vm, transition, structure->m_cachedPrototypeChainOrPythonType.get());
     
     // While we are adding the property, rematerializing the property table is super weird: we already
     // have a m_transitionPropertyName and transitionPropertyAttributes but the m_transitionOffset is still wrong. If the
@@ -933,7 +937,7 @@ Structure* Structure::addNewPropertyTransition(VM& vm, Structure* structure, Pro
         transition->setProtectPropertyTableWhileTransitioning(true);
     }
 
-    transition->m_blob.setIndexingModeIncludingHistory(structure->indexingModeIncludingHistory() & ~CopyOnWrite);
+    transition->m_blob.setIndexingModeIncludingHistory(structure->indexingModeWithOtherProperties());
     if (bits.isPristine || bits.hasPristineElements) [[unlikely]]
         transition->setPristineBits(bits);
     transition->m_transitionPropertyName = propertyName.uid();
@@ -1020,7 +1024,7 @@ Structure* Structure::removeNewPropertyTransition(VM& vm, Structure* structure, 
     ASSERT(structure->getConcurrently(propertyName.uid()) != invalidOffset);
 
     if (structure->shouldDoCacheableDictionaryTransitionForRemoveAndAttributeChange()) {
-        ASSERT(!isCopyOnWrite(structure->indexingMode()));
+        ASSERT(structure->indexingModeWithOtherProperties() == structure->indexingModeIncludingHistory());
         Structure* transition = toUncacheableDictionaryTransition(vm, structure, deferred);
         ASSERT(structure != transition);
         offset = transition->remove(vm, propertyName);
@@ -1028,7 +1032,7 @@ Structure* Structure::removeNewPropertyTransition(VM& vm, Structure* structure, 
     }
 
     Structure* transition = Structure::create(vm, structure, deferred);
-    transition->m_cachedPrototypeChain.setMayBeNull(vm, transition, structure->m_cachedPrototypeChain.get());
+    transition->m_cachedPrototypeChainOrPythonType.setMayBeNull(vm, transition, structure->m_cachedPrototypeChainOrPythonType.get());
 
     // While we are deleting the property, we need to make sure the table is not cleared.
     {
@@ -1036,7 +1040,7 @@ Structure* Structure::removeNewPropertyTransition(VM& vm, Structure* structure, 
         transition->setProtectPropertyTableWhileTransitioning(true);
     }
 
-    transition->m_blob.setIndexingModeIncludingHistory(structure->indexingModeIncludingHistory() & ~CopyOnWrite);
+    transition->m_blob.setIndexingModeIncludingHistory(structure->indexingModeWithOtherProperties());
     transition->m_transitionPropertyName = propertyName.uid();
     transition->setTransitionKind(TransitionKind::PropertyDeletion);
     transition->inheritPristineBits(vm, structure);
@@ -1062,19 +1066,20 @@ Structure* Structure::removeNewPropertyTransition(VM& vm, Structure* structure, 
     return transition;
 }
 
-Structure* Structure::changePrototypeTransition(VM& vm, Structure* structure, JSValue prototype, DeferredStructureTransitionWatchpointFire& deferred)
+Structure* Structure::changePrototypeTransition(VM& vm, Structure* structure, JSValue prototype, DeferredStructureTransitionWatchpointFire& deferred, JSObject* pythonType)
 {
     // (JSObject refuses before it asks for this.)
-    ASSERT(!structure->hasImmutableProperties() || vm.allowLazyMaterializationOfImmutablePropertiesCount);
+    ASSERT(!structure->hasImmutableNames() || vm.allowLazyMaterializationOfImmutablePropertiesCount);
     ASSERT(isValidPrototype(prototype));
 
     DeferGC deferGC(vm);
-    JSObject* key = prototype.isNull() ? nullptr : asObject(prototype);
+    JSObject* key = pythonType ?: prototype.getObject();
+    TransitionKind kind = pythonType ? TransitionKind::ChangePythonType : TransitionKind::ChangePrototype;
 
     bool shouldChain = !structure->hasPolyProto() && structure->typeInfo().type() != GlobalObjectType && !structure->hasBeenDictionary();
     if (shouldChain) {
         ASSERT(structure->isObject());
-        if (Structure* existingTransition = structure->m_transitionTable.get(key, 0, TransitionKind::ChangePrototype)) {
+        if (Structure* existingTransition = structure->m_transitionTable.get(key, 0, kind); existingTransition && existingTransition->storedPrototype() == prototype) {
             ASSERT(!existingTransition->hasPolyProto());
             existingTransition->checkOffsetConsistency();
             return existingTransition;
@@ -1088,7 +1093,9 @@ Structure* Structure::changePrototypeTransition(VM& vm, Structure* structure, JS
     PropertyTable* table = structure->copyPropertyTableForPinning(vm);
     transition->pin(Locker { transition->m_lock }, vm, table);
     transition->m_prototype.set(vm, transition, prototype);
-    transition->setTransitionKind(TransitionKind::ChangePrototype);
+    if (pythonType)
+        transition->setPythonType(vm, pythonType);
+    transition->setTransitionKind(kind);
     transition->setMaxOffset(vm, structure->maxOffset());
     checkOffset(transition->transitionOffset(), transition->inlineCapacity());
     if (shouldChain) {
@@ -1149,7 +1156,7 @@ Structure* Structure::attributeChangeTransitionToExistingStructureConcurrently(S
 Structure* Structure::attributeChangeTransition(VM& vm, Structure* structure, PropertyName propertyName, unsigned attributes, DeferredStructureTransitionWatchpointFire* deferred)
 {
     // (JSObject refuses before it asks for this.)
-    ASSERT(!structure->hasImmutableProperties() || vm.allowLazyMaterializationOfImmutablePropertiesCount);
+    ASSERT(!structure->hasImmutableNames() || vm.allowLazyMaterializationOfImmutablePropertiesCount);
     if (structure->isUncacheableDictionary()) {
         structure->attributeChangeWithoutTransition(vm, propertyName, attributes, [](const GCSafeConcurrentJSLocker&, PropertyOffset, PropertyOffset) { });
         structure->checkOffsetConsistency();
@@ -1165,7 +1172,7 @@ Structure* Structure::attributeChangeTransition(VM& vm, Structure* structure, Pr
     }
 
     if (structure->shouldDoCacheableDictionaryTransitionForRemoveAndAttributeChange()) {
-        ASSERT(!isCopyOnWrite(structure->indexingMode()));
+        ASSERT(structure->indexingModeWithOtherProperties() == structure->indexingModeIncludingHistory());
         Structure* transition = toUncacheableDictionaryTransition(vm, structure, deferred);
         ASSERT(structure != transition);
         transition->attributeChange(vm, propertyName, attributes);
@@ -1175,14 +1182,14 @@ Structure* Structure::attributeChangeTransition(VM& vm, Structure* structure, Pr
     // Even if the current structure is dictionary, we should perform transition since this changes attributes of existing properties to keep
     // structure still cacheable.
     Structure* transition = Structure::create(vm, structure, deferred);
-    transition->m_cachedPrototypeChain.setMayBeNull(vm, transition, structure->m_cachedPrototypeChain.get());
+    transition->m_cachedPrototypeChainOrPythonType.setMayBeNull(vm, transition, structure->m_cachedPrototypeChainOrPythonType.get());
 
     {
         ConcurrentJSLocker locker(transition->m_lock);
         transition->setProtectPropertyTableWhileTransitioning(true);
     }
 
-    transition->m_blob.setIndexingModeIncludingHistory(structure->indexingModeIncludingHistory() & ~CopyOnWrite);
+    transition->m_blob.setIndexingModeIncludingHistory(structure->indexingModeWithOtherProperties());
     transition->m_transitionPropertyName = propertyName.uid();
     transition->setTransitionPropertyAttributes(attributes);
     transition->setTransitionKind(TransitionKind::PropertyAttributeChange);
@@ -1237,7 +1244,7 @@ Structure* Structure::toUncacheableDictionaryTransition(VM& vm, Structure* struc
 Structure* Structure::sealTransition(VM& vm, Structure* structure, DeferredStructureTransitionWatchpointFire* deferred)
 {
     // (JSObject refuses before it asks for this.)
-    ASSERT(!structure->hasImmutableProperties() || vm.allowLazyMaterializationOfImmutablePropertiesCount);
+    ASSERT(!structure->hasImmutableNames() || vm.allowLazyMaterializationOfImmutablePropertiesCount);
     return nonPropertyTransition(vm, structure, TransitionKind::Seal, deferred);
 }
 
@@ -1249,14 +1256,14 @@ Structure* Structure::makePropertiesImmutableTransition(VM& vm, Structure* struc
 Structure* Structure::freezeTransition(VM& vm, Structure* structure, DeferredStructureTransitionWatchpointFire* deferred)
 {
     // (JSObject refuses before it asks for this.)
-    ASSERT(!structure->hasImmutableProperties() || vm.allowLazyMaterializationOfImmutablePropertiesCount);
+    ASSERT(!structure->hasImmutableNames() || vm.allowLazyMaterializationOfImmutablePropertiesCount);
     return nonPropertyTransition(vm, structure, TransitionKind::Freeze, deferred);
 }
 
 Structure* Structure::preventExtensionsTransition(VM& vm, Structure* structure, DeferredStructureTransitionWatchpointFire* deferred)
 {
     // (JSObject refuses before it asks for this.)
-    ASSERT(!structure->hasImmutableProperties() || vm.allowLazyMaterializationOfImmutablePropertiesCount);
+    ASSERT(!structure->hasImmutableNames() || vm.allowLazyMaterializationOfImmutablePropertiesCount);
     return nonPropertyTransition(vm, structure, TransitionKind::PreventExtensions, deferred);
 }
 
@@ -1430,14 +1437,14 @@ Structure* Structure::makeListedPropertiesImmutableTransition(VM& vm, Structure*
 bool Structure::isListedImmutableProperty(UniquedStringImpl* uid) const
 {
     ASSERT(hasListedImmutableProperties());
-    ImmutablePropertyNames* names = rareData()->immutablePropertyNames();
+    ImmutablePropertyNames* names = listedImmutablePropertyNames();
     return names && names->contains(uid);
 }
 
 bool Structure::refusesWriteToListedProperty(UniquedStringImpl* uid) const
 {
     ASSERT(hasListedImmutableProperties());
-    ImmutablePropertyNames* names = rareData()->immutablePropertyNames();
+    ImmutablePropertyNames* names = listedImmutablePropertyNames();
     if (!names)
         return false;
     if (names->refusesWrite(uid))
@@ -1522,7 +1529,7 @@ Structure* Structure::addPropertyRunTransition(VM& vm, Structure* structure, con
     DeferGC deferGC(vm);
 
     Structure* transition = Structure::create(vm, structure, deferred);
-    transition->m_cachedPrototypeChain.setMayBeNull(vm, transition, structure->m_cachedPrototypeChain.get());
+    transition->m_cachedPrototypeChainOrPythonType.setMayBeNull(vm, transition, structure->m_cachedPrototypeChainOrPythonType.get());
     transition->setTransitionKind(TransitionKind::PropertyRunAddition);
     transition->setTransitionPropertyAttributes(0);
     transition->setPristineBits(bits);
@@ -1666,7 +1673,7 @@ Structure* Structure::createWithPropertyAdditions(VM& vm, Structure* base, const
         bits = pristineBitsAfterAddition(vm, base, bits, name);
 
     Structure* structure = Structure::create(vm, base, deferred);
-    structure->m_cachedPrototypeChain.setMayBeNull(vm, structure, base->m_cachedPrototypeChain.get());
+    structure->m_cachedPrototypeChainOrPythonType.setMayBeNull(vm, structure, base->m_cachedPrototypeChainOrPythonType.get());
     structure->setPristineBits(bits);
 
     unsigned numberOfProperties = firstPropertyNumber + names.size();
@@ -1721,7 +1728,7 @@ Structure* Structure::createForOneObject(VM& vm, Structure* base, std::span<Uniq
         for (UniquedStringImpl* name : names)
             bits = pristineBitsAfterAddition(vm, base, bits, name);
         structure->setPristineBits(bits);
-        structure->m_cachedPrototypeChain.setMayBeNull(vm, structure, base->m_cachedPrototypeChain.get());
+        structure->m_cachedPrototypeChainOrPythonType.setMayBeNull(vm, structure, base->m_cachedPrototypeChainOrPythonType.get());
         structure->m_transitionPropertyName = names.back();
         structure->setTransitionPropertyAttributes(0);
         structure->setTransitionKind(TransitionKind::PropertyAddition);
@@ -2288,7 +2295,8 @@ ALWAYS_INLINE bool Structure::isCheapDuringGC(Visitor& visitor)
     // https://bugs.webkit.org/show_bug.cgi?id=157334
     
     return (!m_realm || visitor.isMarked(m_realm.get()))
-        && (hasPolyProto() || !storedPrototypeObject() || visitor.isMarked(storedPrototypeObject()));
+        && (hasPolyProto() || !storedPrototypeObject() || visitor.isMarked(storedPrototypeObject()))
+        && (!typeInfo().isPythonObject() || !pythonType() || visitor.isMarked(pythonType()));
 }
 
 template<typename Visitor>
@@ -2446,7 +2454,7 @@ void Structure::setCachedPropertyNameEnumerator(VM& vm, JSPropertyNameEnumerator
     ASSERT(!isDictionary());
     if (!hasRareData())
         allocateRareData(vm);
-    ASSERT(chain == m_cachedPrototypeChain.get());
+    ASSERT(chain == cachedPrototypeChain());
     rareData()->setCachedPropertyNameEnumerator(vm, this, enumerator, chain);
 }
 
@@ -2469,7 +2477,7 @@ bool Structure::canCachePropertyNameEnumerator(VM&) const
     if (!this->canCacheOwnPropertyNames())
         return false;
 
-    StructureChain* structureChain = m_cachedPrototypeChain.get();
+    StructureChain* structureChain = cachedPrototypeChain();
     ASSERT(structureChain);
     StructureID* currentStructureID = structureChain->head();
     while (true) {
@@ -2538,7 +2546,7 @@ Structure* Structure::setBrandTransition(VM& vm, Structure* structure, Symbol* b
     Structure* transition = BrandedStructure::create(vm, structure, &brand->uid(), deferred);
     transition->setTransitionKind(TransitionKind::SetBrand);
 
-    transition->m_cachedPrototypeChain.setMayBeNull(vm, transition, structure->m_cachedPrototypeChain.get());
+    transition->m_cachedPrototypeChainOrPythonType.setMayBeNull(vm, transition, structure->m_cachedPrototypeChainOrPythonType.get());
     transition->m_blob.setIndexingModeIncludingHistory(structure->indexingModeIncludingHistory());
     transition->inheritPristineBits(vm, structure);
     transition->m_transitionPropertyName = &brand->uid();
@@ -2633,6 +2641,9 @@ void dumpTransitionKind(PrintStream& out, TransitionKind kind)
         break;
     case TransitionKind::ChangePrototype:
         kindName = "ChangePrototype";
+        break;
+    case TransitionKind::ChangePythonType:
+        kindName = "ChangePythonType";
         break;
     case TransitionKind::SetBrand:
         kindName = "SetBrand";

@@ -33,6 +33,7 @@
 #include "InlineCallFrame.h"
 #include "JSCJSValueInlines.h"
 #include "OperandsInlines.h"
+#include "PyDFG.h"
 #include <wtf/DataLog.h>
 #include <wtf/HashMap.h>
 #include <wtf/LEBDecoder.h>
@@ -256,7 +257,7 @@ unsigned VariableEventStream::reconstruct(
         numTmps = codeBlock->numTmps() + inlineCallFrame->tmpOffset;
     } else {
         numVariables = baselineCodeBlock->numCalleeLocals();
-        numTmps = baselineCodeBlock->numTmps();
+        numTmps = codeBlock->isPython() ? Py::numberOfAdjustments : baselineCodeBlock->numTmps();
     }
     
     // Crazy special case: if we're at index == 0 then this must be an argument check

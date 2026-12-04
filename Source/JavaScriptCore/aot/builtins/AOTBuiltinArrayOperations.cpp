@@ -628,7 +628,7 @@ static ALWAYS_INLINE JSString* tryJoinAtOnce(JSGlobalObject* globalObject, JSArr
         return jsEmptyString(vm);
     if (vm.stringRecursionCheckFirstObject) [[unlikely]]
         return nullptr;
-    if (!separatorOrNull && isCopyOnWrite(array->indexingMode()))
+    if (!separatorOrNull && array->canShareButterfly())
         return tryJoinSharedElements(globalObject, array);
     if (JSString* joined = tryJoinFewStrings(globalObject, array, separatorOrNull))
         return joined;
@@ -979,7 +979,7 @@ static bool trySortStrings(JSGlobalObject* globalObject, State& state, JSArray* 
     unsigned length = butterfly.publicLength();
     if (length > maxLengthOfInsertionSortedArray)
         return false;
-    JSCellButterfly* shared = isCopyOnWrite(array->indexingMode()) && !JSCellButterfly::isOutsideHeap(&butterfly) ? JSCellButterfly::fromButterfly(&butterfly) : nullptr;
+    JSCellButterfly* shared = array->canShareButterfly() && !JSCellButterfly::isOutsideHeap(&butterfly) ? JSCellButterfly::fromButterfly(&butterfly) : nullptr;
     if (const SortedStorage* known = shared ? state.instance.realm.sortedStorage : nullptr) {
         if (JSCellButterfly* sorted = known->tryFind(shared)) {
             countEvent(vm, RuntimeCounterID::SortedStorageCacheHits);
@@ -1126,7 +1126,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArrayIndexOfString, size_t, (Instance* inst
     const WriteBarrier<Unknown>* elements = hasContiguous(array->indexingType()) ? array->butterfly()->contiguous().data() : nullptr;
     if (!elements && !hasAnyArrayStorage(array->indexingType()))
         OPERATION_RETURN(scope, notFound);
-    if (elements && isCopyOnWrite(array->indexingMode()) && JSCellButterfly::isOnlyAtomStringsStructure(vm, array->butterfly())) {
+    if (elements && array->canShareButterfly() && JSCellButterfly::isOnlyAtomStringsStructure(vm, array->butterfly())) {
         auto searched = searchString->toExistingAtomString(globalObject);
         OPERATION_RETURN_IF_EXCEPTION(scope, notFound);
         AtomStringImpl* atom = searched.data;
@@ -1201,7 +1201,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArraySearchOfAnyValue, EncodedJSValue, (Ins
 static bool tryUnshiftItemFast(VM& vm, JSArray* array, JSValue item)
 {
     IndexingType mode = array->indexingMode();
-    bool itemFits = mode == ArrayWithContiguous || (mode == ArrayWithInt32 && item.isInt32()) || (mode == ArrayWithDouble && item.isNumber() && item.asNumber() == item.asNumber());
+    bool itemFits = mode == ArrayWithContiguous || (mode == ArrayWithInt32 && item.isInt32()) || (mode == ArrayWithDouble && item.isNumber() && !std::isnan(item.asNumberUnlessBoxedNaN()));
     if (!itemFits)
         return false;
     Butterfly* butterfly = array->butterfly();
@@ -1403,7 +1403,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTSortNumbers, size_t, (Instance*, J
             return false;
         return sortElementsByKey<uint64_t>(elements, [&](EncodedJSValue element, uint64_t& key) {
             JSValue number = JSValue::decode(element);
-            return number.isNumber() && tryMakeSortKeyOfDouble(number.asNumber(), mask, key);
+            return number.isNumber() && tryMakeSortKeyOfDouble(number.asNumberUnlessBoxedNaN(), mask, key);
         }, [&](uint64_t key) {
             return JSValue::encode(jsNumber(doubleOfSortKey(key, mask)));
         });
@@ -1594,7 +1594,7 @@ static constexpr uint64_t mostElementsConcatenated = 4 * maxLengthForElementwise
 
 static bool isConcatenatedAsElement(VM& vm, JSGlobalObject* globalObject, JSObject* object)
 {
-    if (object->type() == ArrayType || object->type() == DerivedArrayType || object->type() == ProxyObjectType)
+    if (object->inherits<JSArray>() || object->type() == ProxyObjectType)
         return false;
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
     PropertySlot slot(object, PropertySlot::InternalMethodType::VMInquiry, &vm);
@@ -1635,7 +1635,7 @@ static JSArray* tryConcatFast(VM& vm, JSGlobalObject* globalObject, JSArray* fir
         tail = partOf(second);
     else if (argument.isInt32())
         tail = Part { Int32Shape, 1, &element };
-    else if (argument.isDouble() && argument.asDouble() == argument.asDouble()) {
+    else if (argument.isDouble() && !std::isnan(argument.asNumberUnlessBoxedNaN())) {
         element = std::bit_cast<uint64_t>(argument.asDouble());
         tail = Part { DoubleShape, 1, &element };
     } else
@@ -1745,7 +1745,7 @@ static JSArray* trySpliceInPlace(JSGlobalObject* globalObject, JSArray* array, J
         return nullptr;
     for (EncodedJSValue item : items) {
         JSValue value = JSValue::decode(item);
-        if ((mode == ArrayWithInt32 && !value.isInt32()) || (mode == ArrayWithDouble && !(value.isNumber() && value.asNumber() == value.asNumber())))
+        if ((mode == ArrayWithInt32 && !value.isInt32()) || (mode == ArrayWithDouble && !(value.isNumber() && !std::isnan(value.asNumberUnlessBoxedNaN()))))
             return nullptr;
     }
     Butterfly* butterfly = array->butterfly();

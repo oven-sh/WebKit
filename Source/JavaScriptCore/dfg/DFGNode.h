@@ -60,6 +60,7 @@
 #include "Operands.h"
 #include "PrivateFieldPutKind.h"
 #include "PutByVariant.h"
+#include "PyDFG.h"
 #include "SetPrivateBrandVariant.h"
 #include "SpeculatedType.h"
 #include "TypeLocation.h"
@@ -1202,11 +1203,20 @@ public:
         case MovHint:
         case ZombieHint:
         case KillStack:
+        case PyFlush:
             return true;
         default:
             return false;
         }
     }
+
+    bool hasPyData() { return op() >= PyOperation && op() <= PyIntrinsic; }
+    Py::NodeData pyData() { return std::bit_cast<Py::NodeData>(m_opInfo.as<uint64_t>()); }
+    const Py::IntrinsicInfo& pyIntrinsicInfo() { return Py::infoOf(pyData().intrinsic()); }
+    bool isImmutableInternalField() { return m_opInfo.as<uint64_t>() & Py::immutableField; }
+    bool isLengthOfTuple() { return m_opInfo.as<uint64_t>() == Py::lengthOfTuple; }
+    bool isPyIntrinsic(Py::Intrinsic kind) { return op() == PyIntrinsic && pyData().intrinsic() == kind; }
+    unsigned pyFieldCount() { return m_opInfo2.as<unsigned>(); } // Of NewInternalFieldObject.
     
     Operand unlinkedOperand()
     {
@@ -2178,6 +2188,11 @@ public:
         case GetClosureVar:
         case GetLazyClosureVar:
         case GetInternalField:
+        case PyOperation:
+        case PyTry:
+        case PyOperationVarargs:
+        case PyTryVarargs:
+        case PyIntrinsic:
         case GetFromArguments:
         case GetArgument:
         case ArrayPop:

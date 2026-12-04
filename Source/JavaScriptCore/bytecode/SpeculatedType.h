@@ -114,14 +114,22 @@ static constexpr SpeculatedType SpecEmpty                             = 1ull << 
 static constexpr SpeculatedType SpecHeapBigInt                        = 1ull << 48; // It's definitely a BigInt that is allocated on the heap
 static constexpr SpeculatedType SpecBigInt                            = SpecHeapBigInt;
 static constexpr SpeculatedType SpecDataViewObject                    = 1ull << 49; // It's definitely a JSDataView.
+static constexpr SpeculatedType SpecPyInstance                        = 1ull << 50; // It's definitely an instance of a Python class without a native base.
+static constexpr SpeculatedType SpecPyTuple                           = 1ull << 51; // It's definitely a tuple, and not of a subclass.
+static constexpr SpeculatedType SpecPyDict                            = 1ull << 52; // It's definitely a dict, and not of a subclass.
+static constexpr SpeculatedType SpecPySet                             = 1ull << 53; // It's definitely a set or a frozenset.
+static constexpr SpeculatedType SpecPyRange                           = 1ull << 54; // It's definitely a range or the iterator of one.
+static constexpr SpeculatedType SpecPyGenerator                       = 1ull << 55; // It's definitely a generator, a coroutine or an asynchronous generator.
+static constexpr SpeculatedType SpecPyCallable                        = 1ull << 56; // It's definitely a function, a method or a type of Python.
+static constexpr SpeculatedType SpecPyObject                          = SpecPyInstance | SpecPyTuple | SpecPyDict | SpecPySet | SpecPyRange | SpecPyGenerator | SpecPyCallable;
 static constexpr SpeculatedType SpecPrimitive                         = SpecString | SpecSymbol | SpecBytecodeNumber | SpecMisc | SpecBigInt; // It's any non-Object JSValue.
-static constexpr SpeculatedType SpecObject                            = SpecFinalObject | SpecArray | SpecFunction | SpecTypedArrayView | SpecDirectArguments | SpecScopedArguments | SpecStringObject | SpecRegExpObject | SpecDateObject | SpecPromiseObject | SpecMapObject | SpecSetObject | SpecMapIteratorObject | SpecSetIteratorObject | SpecWeakMapObject | SpecWeakSetObject | SpecProxyObject | SpecGlobalProxy | SpecDerivedArray | SpecObjectOther | SpecDataViewObject; // Bitmask used for testing for any kind of object prediction.
+static constexpr SpeculatedType SpecObject                            = SpecPyObject | SpecFinalObject | SpecArray | SpecFunction | SpecTypedArrayView | SpecDirectArguments | SpecScopedArguments | SpecStringObject | SpecRegExpObject | SpecDateObject | SpecPromiseObject | SpecMapObject | SpecSetObject | SpecMapIteratorObject | SpecSetIteratorObject | SpecWeakMapObject | SpecWeakSetObject | SpecProxyObject | SpecGlobalProxy | SpecDerivedArray | SpecObjectOther | SpecDataViewObject; // Bitmask used for testing for any kind of object prediction.
 static constexpr SpeculatedType SpecCell                              = SpecObject | SpecString | SpecSymbol | SpecCellOther | SpecHeapBigInt; // It's definitely a JSCell.
 static constexpr SpeculatedType SpecHeapTop                           = SpecCell | SpecBytecodeNumber | SpecMisc; // It can be any of the above, except for SpecInt52Only and SpecDoubleImpureNaN.
 static constexpr SpeculatedType SpecBytecodeTop                       = SpecHeapTop | SpecEmpty; // It can be any of the above, except for SpecInt52Only and SpecDoubleImpureNaN. Corresponds to what could be found in a bytecode local.
 static constexpr SpeculatedType SpecFullTop                           = SpecBytecodeTop | SpecFullNumber; // It can be anything that bytecode could see plus exotic encodings of numbers.
 
-static constexpr SpeculatedType SpecTypeofMightBeFunction             = SpecFunction | SpecObjectOther | SpecProxyObject; // If you don't see these types, you can't be callable, and you can't have typeof produce "function". Inverse is not true, however. If you only see these types, you may produce more things than "function" in typeof, and you might not be callable.
+static constexpr SpeculatedType SpecTypeofMightBeFunction             = SpecFunction | SpecObjectOther | SpecProxyObject | SpecPyInstance | SpecPySet | SpecPyCallable; // If you don't see these types, you can't be callable, and you can't have typeof produce "function". Inverse is not true, however. If you only see these types, you may produce more things than "function" in typeof, and you might not be callable.
 
 // SpecCellCheck is the type set representing the values that can flow through a cell check.
 // On 64-bit platforms, the empty value passes a cell check. Also, ~SpecCellCheck is the type

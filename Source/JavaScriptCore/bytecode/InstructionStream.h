@@ -206,6 +206,12 @@ public:
     { }
     bool isBorrowed() const { return m_isBorrowed; }
 
+    InstructionStream(InstructionBuffer&& prefixAndInstructions, size_t prefixSize)
+        : m_instructions(WTF::move(prefixAndInstructions))
+        , m_bytes(m_instructions.subspan(prefixSize))
+    { }
+    const uint8_t* prefix() const { return m_instructions.span().data(); }
+
     InstructionStream(InstructionStream&& other)
         : m_instructions(WTF::move(other.m_instructions))
         , m_bytes(other.m_isBorrowed ? other.m_bytes : Bytes(m_instructions.span()))

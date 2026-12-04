@@ -73,6 +73,7 @@ private:
 
     BlockDirectory* m_directory;
     FreeList m_freeList;
+    bool m_willReportAllocation { false };
 
     MarkedBlock::Handle* m_currentBlock { nullptr };
     MarkedBlock::Handle* m_lastActiveBlock { nullptr };

@@ -53,6 +53,7 @@ public:
         DFGOriginPtr,
         WasmOriginPtr,
         PackedWasmOrigin,
+        InstructionNumber,
     };
 
     explicit Origin(const Wasm::WasmOrigin* data)
@@ -68,6 +69,14 @@ public:
     explicit Origin()
         : m_data(nullptr)
     { }
+
+    static Origin ofInstruction(unsigned number)
+    {
+        Origin result;
+        result.m_data = { static_cast<uint64_t>(number) + 1, InstructionNumber };
+        return result;
+    }
+    unsigned instructionNumber() const { return m_data.bits() - 1; }
 
     explicit operator bool() const { return !!m_data.bits(); }
 

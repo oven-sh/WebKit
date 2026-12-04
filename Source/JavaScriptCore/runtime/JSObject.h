@@ -112,7 +112,7 @@ class JSObject : public JSCell {
     enum PutMode : uint8_t {
         PutModePut,
         PutModeDefineOwnProperty,
-        PutModeDefineOwnPropertyWithoutClosureHooks,
+        PutModeDefineOwnPropertyWithoutHooks,
     };
 
 public:
@@ -145,7 +145,7 @@ public:
     // set it without consulting the method table and when you definitely won't
     // introduce a cycle in the prototype chain. This is akin to setting the
     // [[Prototype]] internal field directly as described in the specification.
-    JS_EXPORT_PRIVATE void setPrototypeDirect(VM&, JSValue prototype);
+    JS_EXPORT_PRIVATE void setPrototypeDirect(VM&, JSValue prototype, JSObject* pythonType = nullptr);
 private:
     // This is OrdinarySetPrototypeOf in the specification. Section 9.1.2.1
     // https://tc39.github.io/ecma262/#sec-ordinarysetprototypeof
@@ -350,6 +350,9 @@ public:
     bool putDirect(VM&, PropertyName, JSValue, unsigned attributes = 0);
     bool putDirect(VM&, PropertyName, JSValue, unsigned attributes, PutPropertySlot&);
     bool putDirect(VM&, PropertyName, JSValue, PutPropertySlot&);
+    void putDirectForPython(VM&, PropertyName, JSValue, unsigned attributes);
+    // What only JavaScript can express of a Python object is on another object.
+    JSObject* holderOfPrivateNames(bool createsIt) { return structure()->typeInfo().isPythonObject() ? overlayOfPythonObject(createsIt) : this; }
     void putDirectWithoutTransition(VM&, PropertyName, JSValue, unsigned attributes = 0);
     bool putDirectNonIndexAccessor(VM&, PropertyName, GetterSetter*, unsigned attributes);
     void putDirectNonIndexAccessorWithoutTransition(VM&, PropertyName, GetterSetter*, unsigned attributes);
@@ -403,6 +406,8 @@ public:
         if (structure->isCompiledStructure()) [[unlikely]]
             return getDirectFromCompiledObject(vm, propertyName, nullptr);
 #endif
+        if (structure->typeInfo().isPythonObject()) [[unlikely]]
+            return getDirectFromPythonObject(propertyName, nullptr);
         PropertyOffset offset = structure->get(vm, propertyName);
         checkOffset(offset, structure->inlineCapacity());
         return offset != invalidOffset ? getDirect(offset) : JSValue();
@@ -415,6 +420,8 @@ public:
         if (structure->isCompiledStructure()) [[unlikely]]
             return getDirectFromCompiledObject(vm, propertyName, &attributes);
 #endif
+        if (structure->typeInfo().isPythonObject()) [[unlikely]]
+            return getDirectFromPythonObject(propertyName, &attributes);
         PropertyOffset offset = structure->get(vm, propertyName, attributes);
         checkOffset(offset, structure->inlineCapacity());
         return offset != invalidOffset ? getDirect(offset) : JSValue();
@@ -579,7 +586,7 @@ public:
             if (!structure->isStructureExtensible() || structure->hasImmutableIndexedProperties())
                 return true;
         }
-        return structure->typeInfo().interceptsGetOwnPropertySlotByIndexEvenWhenLengthIsNotZero();
+        return structure->typeInfo().interceptsGetOwnPropertySlotByIndexEvenWhenLengthIsNotZero() && !(structure->typeInfo().isPythonObject() && type() == DerivedArrayType);
     }
 
     bool staticPropertiesReified() { return structure()->staticPropertiesReified(); }
@@ -628,6 +635,7 @@ public:
     }
 
     void switchToSlowPutArrayStorage(VM&);
+    void notifyPresenceOfIndexedAccessors(VM&);
         
     // The receiver is the prototype in this case. The following:
     //
@@ -670,6 +678,7 @@ public:
     // As ensureWritable(), for a caller that can do without. False: the elements are in copy-on-write storage to keep them from
     // changing (JSObject::makePropertiesImmutable()), and stay there.
     [[nodiscard]] bool tryMakeWritable(VM&); // Defined in JSObjectInlines.h
+    bool canShareButterfly() const { return isCopyOnWrite(indexingMode()) && !isTupleType(type()); }
     bool hasFrozenElementsInPlace() const { return structure()->hasFrozenElementsInPlace(); }
     JS_EXPORT_PRIVATE void moveFrozenElementsToSparseMap(VM&);
     JS_EXPORT_PRIVATE bool tryFreezeArrayInPlace(VM&);
@@ -817,13 +826,12 @@ protected:
     bool defineOwnIndexedProperty(JSGlobalObject*, unsigned, const PropertyDescriptor&, bool throwException);
     SparseArrayValueMap* allocateSparseIndexMap(VM&);
         
-    void notifyPresenceOfIndexedAccessors(VM&);
         
     bool attemptToInterceptPutByIndexOnHole(JSGlobalObject*, unsigned index, JSValue, bool shouldThrow, bool& putResult);
         
     // Call this if you want setIndexQuickly to succeed and you're sure that
     // the array is contiguous.
-    [[nodiscard]] bool ensureLength(VM& vm, unsigned length); // Defined in JSObjectInlines.h
+    [[nodiscard]] bool ensureLength(VM& vm, unsigned length, bool leavesRoom = true); // Defined in JSObjectInlines.h
         
     // Call this if you want to shrink the butterfly backing store, and you're
     // sure that the array is contiguous.
@@ -861,6 +869,9 @@ private:
     JS_EXPORT_PRIVATE ASCIILiteral putDirectToCompiledClosure(VM&, PropertyName, JSValue, unsigned attributes, PutPropertySlot&);
 #endif
 
+    JS_EXPORT_PRIVATE JSObject* overlayOfPythonObject(bool createsIt);
+    JS_EXPORT_PRIVATE JSValue getDirectFromPythonObject(PropertyName, unsigned* attributesOrNull) const;
+    JS_EXPORT_PRIVATE ASCIILiteral putDirectToPythonObject(PropertyName, JSValue, unsigned attributes);
     JS_EXPORT_PRIVATE NEVER_INLINE ASCIILiteral putDirectToDictionaryWithoutExtensibility(VM&, PropertyName, JSValue, PutPropertySlot&);
     JS_EXPORT_PRIVATE void fillGetterPropertySlot(VM&, PropertySlot&, JSCell*, unsigned, PropertyOffset);
     void fillCustomGetterPropertySlot(PropertySlot&, CustomGetterSetter*, unsigned, PropertyOffset);
@@ -880,7 +891,7 @@ private:
     JS_EXPORT_PRIVATE void convertInt32ToDoubleOrContiguousWhilePerformingSetIndex(VM&, unsigned index, JSValue);
     JS_EXPORT_PRIVATE void convertDoubleToContiguousWhilePerformingSetIndex(VM&, unsigned index, JSValue);
         
-    bool ensureLengthSlow(VM&, unsigned length);
+    bool ensureLengthSlow(VM&, unsigned length, bool leavesRoom = true);
         
     JS_EXPORT_PRIVATE NEVER_INLINE bool isSealedWithArrayStorage(VM&);
     JS_EXPORT_PRIVATE NEVER_INLINE bool isFrozenWithArrayStorage(VM&);

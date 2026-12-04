@@ -44,6 +44,7 @@
 #include "ObjectConstructor.h"
 #include "ObjectPrototype.h"
 #include "PropertyNameArray.h"
+#include "PyHooks.h"
 #include "StackVisitor.h"
 #include "TopExceptionScope.h"
 #include "TypeError.h"
@@ -338,8 +339,7 @@ const SourceCode* JSFunction::sourceCode() const
 template<typename Visitor>
 void JSFunction::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 {
-    JSFunction* thisObject = uncheckedDowncast<JSFunction>(cell);
-    ASSERT_GC_OBJECT_INHERITS(thisObject, info());
+    JSFunction* thisObject = static_cast<JSFunction*>(cell);
     Base::visitChildren(thisObject, visitor);
 
     visitFields(thisObject, visitor);
@@ -462,6 +462,8 @@ bool JSFunction::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName pr
         slot.disableCaching();
         if (FunctionRareData* rareData = thisObject->rareData())
             rareData->clear("Store to prototype property of a function");
+        if (vm.pythonRuntime) [[unlikely]]
+            Py::didChangeClass(vm, thisObject);
         if (thisObject->mayHaveNonReifiedPrototype()) {
             if (!isValidOffset(thisObject->getDirectOffset(vm, propertyName))) {
                 // For class constructors, prototype object is initialized from bytecode via defineOwnProperty().
@@ -515,6 +517,8 @@ bool JSFunction::defineOwnProperty(JSObject* object, JSGlobalObject* globalObjec
     if (propertyName == vm.propertyNames->prototype) {
         if (FunctionRareData* rareData = thisObject->rareData())
             rareData->clear("Store to prototype property of a function");
+        if (vm.pythonRuntime) [[unlikely]]
+            Py::didChangeClass(vm, thisObject);
     }
 
     if (propertyName == vm.propertyNames->prototype && thisObject->mayHaveNonReifiedPrototype()) {
@@ -549,6 +553,8 @@ CallData JSFunction::getConstructData(JSCell* cell)
 
 String getCalculatedDisplayName(VM& vm, JSObject* object)
 {
+    if (object->type() == PyCallableType)
+        return Py::displayName(object);
     if (!is<JSFunction>(object) && !is<InternalFunction>(object) && !isSlimClosureType(object->type()))
         return emptyString();
 

@@ -247,7 +247,7 @@ std::optional<CodeGenerator::RotatingLoop> CodeGenerator::findRotatingLoop(size_
                 iterationsInRow = std::max(iterationsInRow, std::min(position->mask + 1, mostIterationsInRowOfRing));
             if (storesInRotatingIterations.contains(operation.opcode)) {
                 const Type& stored = typeOf(operation.valueOperand());
-                if (stored.hasObjects() || stored.primitives & cellPrimitives || (operation.opcode == Opcode::PutContiguousIndex && !operation.isInBounds()))
+                if (stored.hasObjects() || stored.primitives & cellPrimitives || (operation.opcode == Opcode::PutContiguousIndex ? !operation.isInBounds() : operation.level() != KnowledgeLevel::Proven))
                     return std::nullopt;
                 hasStored = true;
                 continue;

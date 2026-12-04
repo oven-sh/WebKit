@@ -115,7 +115,7 @@ private:
     // starting with ConstantFolding, insert arithmetic without them, which would look truncatable.
     bool hasBytecodeUseFlags() const
     {
-        return m_graph.m_form != SSA;
+        return m_graph.m_form != SSA && !m_graph.isPython();
     }
 
     bool relaxArithMode(Arith::Mode relaxedMode)
@@ -477,8 +477,22 @@ private:
             break;
         }
 
+        case DoubleRep:
+            if (m_graph.isPython() && m_node->child1()->op() == ValueRep && m_node->child1()->child1().useKind() == DoubleRepUse) {
+                m_node->convertToIdentityOn(m_node->child1()->child1().node());
+                m_changed = true;
+            }
+            break;
+
         case ValueRep:
         case Int52Rep: {
+            if (m_node->op() == ValueRep && m_node->child1()->op() == DoubleRep && isPyFloat(m_node->child1()->child1().useKind())) {
+                m_insertionSet.insertCheck(m_nodeIndex, m_node->origin, m_node->child1());
+                m_node->convertToIdentityOn(m_node->child1()->child1().node());
+                m_changed = true;
+                break;
+            }
+
             // This short-circuits circuitous conversions, like ValueRep(Int52Rep(value)).
 
             if (m_node->op() == ValueRep) {
@@ -1924,7 +1938,7 @@ private:
             ExecutableBase* executable = nullptr;
             Edge callee = m_graph.varArgChild(m_node, 0);
             CallVariant callVariant;
-            JSFunction* function = callee->dynamicCastConstant<JSFunction*>();
+            JSFunction* function = callee->isCellConstant() ? m_graph.functionOrNull(callee->asCell()) : nullptr;
             if (function) {
                 executable = function->executable();
                 callVariant = CallVariant(function);
@@ -1933,7 +1947,7 @@ private:
                 callVariant = CallVariant(executable);
             }
             
-            if (!executable)
+            if (!executable || !Py::canRelyOnCodeOf(m_graph, executable) || (function && function->executable() != executable))
                 break;
 
             if (m_graph.m_plan.isUnlinked())

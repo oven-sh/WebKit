@@ -73,6 +73,7 @@ enum class TransitionKind : uint8_t {
     FreezeElementsInPlace = 20,
     PropertyRunAddition = 21,
     AllocateElementsStartOffset = 22,
+    ChangePythonType = 23,
 };
 
 static constexpr auto FirstNonPropertyTransitionKind = TransitionKind::AllocateUndecided;

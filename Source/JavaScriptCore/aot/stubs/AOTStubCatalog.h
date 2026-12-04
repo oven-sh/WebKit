@@ -36,6 +36,7 @@ struct StubOptions {
     static StubOptions from(const RecordedOptions&, const Typed::Program&, bool hasOneInstance, bool matchesRegExps, bool recordsLastMatch, bool checksProofs, bool checksWalk);
 
     bool useWideReferences { false };
+    bool hasPython { false };
     bool imageHasWebAssembly { false };
     bool hasModuleInstances { true };
     bool hasOneInstance { false };

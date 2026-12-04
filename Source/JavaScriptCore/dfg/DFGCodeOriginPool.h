@@ -36,6 +36,7 @@
 namespace JSC { namespace DFG {
 
 class CodeOriginPool : public ThreadSafeRefCounted<CodeOriginPool> {
+    friend struct Py::Inspector;
 public:
     static Ref<CodeOriginPool> create()
     {

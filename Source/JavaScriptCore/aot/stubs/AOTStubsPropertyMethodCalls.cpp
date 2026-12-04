@@ -242,7 +242,7 @@ static void loadPrototypeAboveAndReturn(StubAssembler& jit, GPRReg home, GPRReg 
 {
     const GPRReg result = jit.result();
     callsOperation.append(jit.branchTest64(CCallHelpers::Zero, result));
-    callsOperation.append(jit.branchTest8(CCallHelpers::NonZero, Address(result, JSCell::typeInfoFlagsOffset()), TrustedImm32(OverridesGetPrototype)));
+    callsOperation.append(jit.branchTest8(CCallHelpers::NonZero, Address(result, JSCell::typeInfoFlagsOffset()), TrustedImm32(MayOverrideGetPrototype)));
     loadStructure(jit, result, result);
     jit.load64(Address(result, Structure::prototypeOffset()), result);
     callsOperation.append(jit.branchTest64(CCallHelpers::Zero, result));

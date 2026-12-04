@@ -86,6 +86,7 @@
 #include "NativeCallee.h"
 #include "ProgramCodeBlock.h"
 #include "ProtoCallFrameInlines.h"
+#include "PyHooks.h"
 #include "Register.h"
 #include "RegisterAtOffsetList.h"
 #include "ScopedArguments.h"
@@ -1487,6 +1488,11 @@ public:
 
         m_handler.m_valid = false;
         if (m_codeBlock) {
+            if (m_codeBlock->isPython()) {
+                Py::unwindFrame(m_callFrame);
+                m_codeBlock = m_callFrame->codeBlock();
+            } else if (m_vm.pythonRuntime) [[unlikely]]
+                Py::unwindForeignFrame(m_callFrame);
             if (!m_isTermination) {
                 m_handler = { findExceptionHandler(visitor, m_codeBlock, RequiredHandler::AnyHandler), m_codeBlock };
                 if (m_handler.m_valid)
@@ -1675,7 +1681,7 @@ void Interpreter::notifyDebuggerOfExceptionToBeThrown(VM& vm, JSGlobalObject* gl
         if (!hasCatchHandler) {
             if (vm.topEntryFrame) {
                 auto* entryRecord = vmEntryRecord(vm.topEntryFrame);
-                if (entryRecord->m_context)
+                if (entryRecord->m_context && entryRecord->m_context->type() != PyCallableType)
                     hasCatchHandler = true;
             }
         }

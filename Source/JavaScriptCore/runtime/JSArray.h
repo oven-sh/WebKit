@@ -190,7 +190,7 @@ protected:
     {
         Base::finishCreation(vm);
         ASSERT(is<JSArray>(this));
-        ASSERT_WITH_MESSAGE(type() == ArrayType || type() == DerivedArrayType, "Instance inheriting JSArray should have either ArrayType or DerivedArrayType");
+        ASSERT_WITH_MESSAGE(inherits<JSArray>(), "Instance inheriting JSArray should have either ArrayType or DerivedArrayType");
     }
 #endif
 
@@ -372,7 +372,7 @@ inline JSArray* asArray(JSValue value)
 inline bool isJSArray(JSCell* cell)
 {
     ASSERT((cell->classInfo() == JSArray::info()) == (cell->type() == ArrayType));
-    return cell->type() == ArrayType;
+    return JSTypeRange { FirstArrayType, ArrayType }.contains(cell->type());
 }
 
 inline bool isJSArray(JSValue v) { return v.isCell() && isJSArray(v.asCell()); }

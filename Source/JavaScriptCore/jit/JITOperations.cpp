@@ -82,6 +82,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include "ObjectConstructor.h"
 #include "PropertyInlineCache.h"
 #include "PropertyName.h"
+#include "PyDFG.h"
 #include "PropertyNameInlines.h"
 #include "RegExpObjectInlines.h"
 #include "RepatchInlines.h"
@@ -3001,6 +3002,11 @@ JSC_DEFINE_JIT_OPERATION(operationOptimize, UGPRPair, (VM* vmPointer, uint32_t b
     DFG::CapabilityLevel level = codeBlock->capabilityLevel();
     if (level == DFG::CannotCompile)
         OPERATION_RETURN(scope, encodeResult(nullptr, nullptr));
+
+    if (codeBlock->isPython() && (!codeBlock->replacement() || codeBlock->replacement()->baselineAlternative() != codeBlock)) [[unlikely]] {
+        codeBlock->dontOptimizeAnytimeSoon();
+        OPERATION_RETURN(scope, encodeResult(nullptr, nullptr));
+    }
     
     if (Options::verboseOSR()) [[unlikely]] {
         dataLog(
@@ -3178,7 +3184,7 @@ JSC_DEFINE_JIT_OPERATION(operationOptimize, UGPRPair, (VM* vmPointer, uint32_t b
     // because the OSR code decided for any spurious reason that it did not want to OSR
     // right now. So, we only trigger reoptimization only upon the more conservative (non-loop)
     // reoptimization trigger.
-    if (optimizedCodeBlock->shouldReoptimizeNow()) {
+    if (optimizedCodeBlock->shouldReoptimizeNow() || (codeBlock->isPython() && bytecodeIndex && Py::didFailToEnterLoop(optimizedCodeBlock))) {
         CODEBLOCK_LOG_EVENT(codeBlock, "delayOptimizeToDFG", ("should reoptimize now"));
         dataLogLnIf(Options::verboseOSR(),
             "Triggering reoptimization of ", codeBlock, " -> ",

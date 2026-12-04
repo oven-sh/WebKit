@@ -80,6 +80,8 @@ namespace JSC { namespace DFG {
     macro(JSWeakMapFields) \
     macro(JSWeakSetFields) \
     macro(JSInternalFields) \
+    macro(PyTables) \
+    macro(PyImmutableFields) /* A direct subtype of World. */\
     macro(InternalState) \
     macro(CatchLocals) \
     macro(Absolute) \
@@ -311,6 +313,7 @@ public:
         case Heap:
         case Stack:
         case SideState:
+        case PyImmutableFields:
             return World;
 
         case IndexedInt32Properties:
@@ -352,6 +355,7 @@ public:
         case JSWeakMapFields:
         case JSWeakSetFields:
         case JSInternalFields:
+        case PyTables:
         case InternalState:
         case CatchLocals:
         case Absolute:

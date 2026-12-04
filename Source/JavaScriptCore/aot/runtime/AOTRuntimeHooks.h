@@ -71,6 +71,7 @@ void finishFillingObjects(VM&);
 void transferEagerLoadsToLoader(VM&);
 void didStartWatchingReplacements(VM&);
 void didChangeMicrotaskQueueing(VM&);
+void saveVariablesOfThread(VM&, void (*)(void*, size_t, const void*));
 void didMoveStorageOf(VM&, JSCell* view);
 void willRecompileRegExp(VM&);
 void didChangeGlobalLexicalBindings(JSGlobalObject*);

@@ -144,7 +144,10 @@ public:
     bool isMarked(MarkedBlock&, HeapCell*) const final;
     bool isMarked(PreciseAllocation&, HeapCell*) const final;
 
-    NODELETE void didStartMarking(CollectionScope, HeapVersion markingVersion, bool isAnalyzingHeap, bool validatesCellVisits);
+    NODELETE void didStartMarking(CollectionScope, HeapVersion markingVersion, bool isAnalyzingHeap, bool validatesCellVisits, bool reportsToPython = false);
+    bool reportsToPython() const { return m_reportsToPython; }
+    void lookAtEdge(HeapCell*);
+    bool hidesEdgesFromPython { false };
     NODELETE void reset();
     void clearMarkStacks();
 
@@ -265,6 +268,7 @@ private:
     SUPPRESS_FORWARD_DECL_MEMBER JSC::Heap* m_extraMemoryHeap { nullptr }; // Heap is not refcounted.
 
     JSCell* m_currentCell { nullptr };
+    bool m_reportsToPython { false };
     bool m_isFirstVisit { false };
     bool m_mutatorsAreStopped { false };
     bool m_isInParallelMode { false };

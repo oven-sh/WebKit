@@ -107,7 +107,7 @@ inline ArrayBuffer* toUnsharedArrayBuffer(VM& vm, JSValue value)
 inline ArrayBuffer* JSArrayBuffer::toWrapped(VM& vm, JSValue value)
 {
     auto result = toUnsharedArrayBuffer(vm, value);
-    if (!result || result->isResizableOrGrowableShared())
+    if (!result || result->mayBeResizedWhilePinned())
         return nullptr;
     return result;
 }
@@ -120,7 +120,7 @@ inline ArrayBuffer* JSArrayBuffer::toWrappedAllowResizable(VM& vm, JSValue value
 inline ArrayBuffer* JSArrayBuffer::toWrappedAllowShared(VM& vm, JSValue value)
 {
     auto result = toPossiblySharedArrayBuffer(vm, value);
-    if (!result || result->isResizableOrGrowableShared())
+    if (!result || result->mayBeResizedWhilePinned())
         return nullptr;
     return result;
 }

@@ -596,6 +596,24 @@ private:
     void handleGetScope(VirtualRegister destination);
     void handleCheckTraps();
 
+    struct Python;
+    TriState parsePythonInstruction(); // Whether the block goes on. Indeterminate if the instruction means what it does in JavaScript.
+    void initializePythonTwins(const Vector<SpeculatedType>& argumentPredictions);
+    bool canInlinePython(CodeBlock*, int argumentCountIncludingThis, int registerOffset);
+    static unsigned numberOfPythonTemporaries(CodeBlock*);
+    bool m_pythonArgumentsAreBound { false };
+    Py::Ending m_pythonEnding { }; // For the function that is about to be inlined.
+    int32_t m_pythonOwnership { 0 };
+    Node* endPythonCall(Node* result);
+    bool jumpAfterPythonResumption();
+    void forgetChangeableCallees(CallLinkStatus& status)
+    {
+        for (unsigned i = status.size(); i--;) {
+            if (ExecutableBase* executable = status[i].executable(); !Py::canRelyOnCodeOf(m_graph, executable) || status[i].executable() != executable)
+                return void(status = CallLinkStatus::takesSlowPath());
+        }
+    }
+
     void handleIteratorOpen(const JSInstruction* pc, BytecodeIndex osrExitIndex);
     void handleIteratorNext(const JSInstruction* pc, BytecodeIndex osrExitIndex);
     void handleAsyncIteratorOpen(const JSInstruction* pc, BytecodeIndex osrExitIndex);
@@ -715,7 +733,9 @@ private:
             return addToGraph(GetCallee);
         }
         
-        return getDirect(m_inlineStackTop->remapOperand(operand));
+        operand = m_inlineStackTop->remapOperand(operand);
+        Operand twin = m_graph.pythonTwin(inlineCallFrame(), operand);
+        return getDirect(twin.isValid() ? twin : operand);
     }
     
     enum SetMode {
@@ -747,6 +767,14 @@ private:
 
         DelayedSetLocal delayed(currentCodeOrigin(), operand, value, setMode);
         
+        if (Operand twin = m_graph.pythonTwin(inlineCallFrame(), operand); twin.isValid()) {
+            if (setMode == NormalSet)
+                m_setLocalQueue.append(delayed);
+            else
+                delayed.execute(this);
+            delayed = DelayedSetLocal(currentCodeOrigin(), twin, value, setMode);
+        }
+
         if (setMode == NormalSet) {
             m_setLocalQueue.append(delayed);
             return nullptr;
@@ -770,7 +798,7 @@ private:
     Node* injectLazyOperandSpeculation(Node* node)
     {
         ASSERT(node->op() == GetLocal);
-        ASSERT(node->origin.semantic.bytecodeIndex() == m_currentIndex);
+        ASSERT(node->origin.semantic.bytecodeIndex().offset() == m_currentIndex.offset());
         LazyOperandValueProfileKey key(m_currentIndex, node->operand());
         SpeculatedType prediction = m_inlineStackTop->m_lazyOperands.prediction(key);
         node->variableAccessData()->predict(prediction);
@@ -879,7 +907,7 @@ private:
 
         // Always flush arguments, except for 'this'. If 'this' is created by us,
         // then make sure that it's never unboxed.
-        if (argument) {
+        if (argument || m_graph.isPython()) {
             if (setMode != ImmediateNakedSet)
                 flushDirect(reg);
         } else if (!argument) {
@@ -911,6 +939,8 @@ private:
     {
         for (InlineStackEntry* stack = m_inlineStackTop; ; stack = stack->m_caller) {
             InlineCallFrame* inlineCallFrame = stack->m_inlineCallFrame;
+            if (auto index = m_graph.pythonVariableIndex(inlineCallFrame, operand))
+                return stack->m_argumentPositions[*index];
             if (!inlineCallFrame)
                 break;
             if (operand.offset() < static_cast<int>(inlineCallFrame->stackOffset + CallFrame::headerSizeInRegisters))
@@ -946,6 +976,9 @@ private:
         } else
             numArguments = m_graph.baselineCodeBlockFor(inlineCallFrame)->numParameters();
 
+        if (m_graph.isPython())
+            return m_graph.forAllPythonVariables(inlineCallFrame, [&](Operand operand) { addFlushDirect(inlineCallFrame, operand); });
+
         for (unsigned argument = numArguments; argument--;)
             addFlushDirect(inlineCallFrame, remapOperand(inlineCallFrame, virtualRegisterForArgumentIncludingThis(argument)));
 
@@ -968,7 +1001,7 @@ private:
                 // Note: We don't need to handle tmps here because tmps are not required to be flushed to the stack.
                 const auto& livenessAtBytecode = fullLiveness.getLiveness(bytecodeIndex, m_graph.appropriateLivenessCalculationPoint(origin, isCallerOrigin));
                 for (unsigned local = codeBlock->numCalleeLocals(); local--;) {
-                    if (livenessAtBytecode[local])
+                    if (livenessAtBytecode[local] && (!codeBlock->isPython() || local >= codeBlock->numVars()))
                         addPhantomLocalDirect(inlineCallFrame, remapOperand(inlineCallFrame, virtualRegisterForLocal(local)));
                 }
                 if (bytecodeIndex.checkpoint()) {
@@ -1614,6 +1647,9 @@ private:
         BasicBlock* m_entryBlockForRecursiveTailCall { nullptr };
 
         unsigned m_numPrivateTmps { 0 };
+        Py::Ending m_pythonEnding { };
+        int32_t m_pythonOwnership { 0 };
+        bool m_pythonHasYielded { false };
 
         Operand m_returnValue;
         
@@ -1792,6 +1828,7 @@ ByteCodeParser::Terminality ByteCodeParser::handleCall(
     ASSERT(registerOffset <= 0);
 
     refineStatically(callLinkStatus, callTarget);
+    forgetChangeableCallees(callLinkStatus);
 
     VERBOSE_LOG("    Handling call at ", currentCodeOrigin(), ": ", callLinkStatus, "\n");
     
@@ -1837,6 +1874,7 @@ ByteCodeParser::Terminality ByteCodeParser::handleVarargsCall(const JSInstructio
         m_inlineStackTop->m_profiledBlock, currentCodeOrigin(),
         m_inlineStackTop->m_baselineMap, m_icContextStack);
     refineStatically(callLinkStatus, callTarget);
+    forgetChangeableCallees(callLinkStatus);
     
     VERBOSE_LOG("    Varargs call link status at ", currentCodeOrigin(), ": ", callLinkStatus, "\n");
     
@@ -1893,6 +1931,7 @@ ByteCodeParser::Terminality ByteCodeParser::handleCallVarargsWithSpread(const JS
         m_inlineStackTop->m_profiledBlock, currentCodeOrigin(),
         m_inlineStackTop->m_baselineMap, m_icContextStack);
     refineStatically(callLinkStatus, callTarget);
+    forgetChangeableCallees(callLinkStatus);
 
     const BitVector& bitVector = m_inlineStackTop->m_profiledBlock->unlinkedCodeBlock()->bitVector(bytecode.m_bitVector);
     int startOperand = bytecode.m_argv.offset();
@@ -2105,6 +2144,9 @@ std::tuple<unsigned, InlineAttribute> ByteCodeParser::inliningCost(CallVariant c
         VERBOSE_LOG("    Failing because no code block available.\n");
         return { UINT_MAX, InlineAttribute::None };
     }
+
+    if (codeBlock->isPython() != m_graph.isPython())
+        return { UINT_MAX, InlineAttribute::None };
 
     CodeBlock* targetCodeBlock = executable->codeBlockFor(specializationKind);
     if (!m_graph.m_plan.isFTL())
@@ -2448,6 +2490,14 @@ ByteCodeParser::CallOptimizationResult ByteCodeParser::handleCallVariant(Node* c
                 addJumpTo(continuationBlock);
         }
     };
+
+    if (m_graph.isPython()) {
+        CodeBlock* codeBlock = callee.functionExecutable() ? callee.functionExecutable()->baselineCodeBlockFor(specializationKind) : nullptr;
+        if (!codeBlock || !codeBlock->isPython() || !canInlinePython(codeBlock, argumentCountIncludingThis, registerOffset))
+            return CallOptimizationResult::DidNothing;
+        argumentCountIncludingThis = codeBlock->numParameters();
+    } else if (callee.rawCalleeCell()->type() == PyCallableType)
+        return CallOptimizationResult::DidNothing;
 
     if (callee.internalFunction() || callee.function()) {
         JSObject* function = callee.internalFunction() ? static_cast<JSObject*>(callee.internalFunction()) : static_cast<JSObject*>(callee.function());
@@ -2974,7 +3024,7 @@ void ByteCodeParser::handleMinMax(Operand resultOperand, NodeType op, int regist
         return;
     }
      
-    if (argumentCountIncludingThis == 2) {
+    if (argumentCountIncludingThis == 2 && !m_graph.m_decodesPythonFloats) {
         insertChecks();
         Node* resultNode = get(VirtualRegister(virtualRegisterForArgumentIncludingThis(1, registerOffset)));
         addToGraph(Phantom, Edge(resultNode, NumberUse));
@@ -8500,7 +8550,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
             // be true anyway except for op_loop_hint, which emits a Phantom to force this
             // to be true.
 
-            if (!m_currentBlock->isEmpty())
+            if (!m_currentBlock->isEmpty() || m_currentBlock->bytecodeBegin)
                 addJumpTo(m_currentIndex.offset());
             return;
         }
@@ -8517,6 +8567,11 @@ void ByteCodeParser::parseBlock(unsigned limit)
                 Profiler::OriginStack(*m_vm->m_perBytecodeProfiler, m_codeBlock, currentCodeOrigin()))));
         }
         
+        if (TriState goesOn = m_graph.isPython() ? parsePythonInstruction() : TriState::Indeterminate; goesOn == TriState::True) {
+            NEXT_OPCODE(opcodeID);
+        } else if (goesOn == TriState::False)
+            LAST_OPCODE(opcodeID);
+
         switch (opcodeID) {
 
         // === Function entry opcodes ===
@@ -8577,13 +8632,13 @@ void ByteCodeParser::parseBlock(unsigned limit)
             auto bytecode = currentInstruction->as<OpCreateThis>();
             Node* callee = get(VirtualRegister(bytecode.m_callee));
 
-            JSFunction* function = callee->dynamicCastConstant<JSFunction*>();
+            JSFunction* function = callee->isCellConstant() ? m_graph.functionOrNull(callee->asCell()) : nullptr;
             if (!function) {
                 JSCell* cachedFunction = bytecode.metadata(codeBlock).m_cachedCallee.unvalidatedGet();
                 if (cachedFunction
                     && cachedFunction != JSCell::seenMultipleCalleeObjects()
                     && !m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadConstantValue)) {
-                    ASSERT(cachedFunction->inherits<JSFunction>());
+                    ASSERT(m_graph.functionOrNull(cachedFunction));
 
                     FrozenValue* frozen = m_graph.freeze(cachedFunction);
                     addToGraph(CheckIsConstant, OpInfo(frozen), callee);
@@ -10356,7 +10411,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
             ASSERT(!m_currentBlock->terminal());
             // We have to get the return here even if we know the caller won't use it because the GetLocal may
             // be the only thing keeping m_value alive for OSR.
-            auto returnValue = get(bytecode.m_value);
+            auto returnValue = endPythonCall(get(bytecode.m_value));
 
             if (!inlineCallFrame()) {
                 // Simple case: we are just producing a return
@@ -10368,6 +10423,9 @@ void ByteCodeParser::parseBlock(unsigned limit)
             flushForReturn();
             if (m_inlineStackTop->m_returnValue.isValid())
                 setDirect(m_inlineStackTop->m_returnValue, returnValue, ImmediateSetWithFlush);
+
+            if (jumpAfterPythonResumption())
+                LAST_OPCODE_LINKED(op_ret);
 
             if (!m_inlineStackTop->m_continuationBlock && m_currentIndex.offset() + currentInstruction->size() != m_inlineStackTop->m_codeBlock->instructions().size()) {
                 // This is an early return from an inlined function and we do not have a continuation block, so we must allocate one.
@@ -10427,6 +10485,8 @@ void ByteCodeParser::parseBlock(unsigned limit)
                 buffer->forEach([&](ValueProfileAndVirtualRegister& profile) {
                     VirtualRegister operand(profile.m_operand);
                     SpeculatedType prediction = profile.computeUpdatedPrediction();
+                    if (!prediction && m_graph.isPython() && operand != bytecode.m_thrownValue)
+                        prediction = SpecEmpty;
                     everyOperandIsSampled &= prediction != SpecNone;
                     if (operand.isLocal())
                         localPredictions.append(prediction);
@@ -10515,7 +10575,11 @@ void ByteCodeParser::parseBlock(unsigned limit)
             for (const std::pair<VirtualRegister, Node*>& pair : localsToSet) {
                 DelayedSetLocal delayed { currentCodeOrigin(), pair.first, pair.second, ImmediateNakedSet };
                 m_setLocalQueue.append(delayed);
+                if (Operand twin = m_graph.pythonTwin(nullptr, pair.first); twin.isValid())
+                    m_setLocalQueue.append(DelayedSetLocal { currentCodeOrigin(), twin, pair.second, ImmediateNakedSet });
             }
+            if (m_graph.isPython())
+                initializePythonTwins(argumentPredictions);
 
             NEXT_OPCODE(op_catch);
         }
@@ -10704,7 +10768,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
             auto addFlushDirect = [&] (InlineCallFrame* inlineCallFrame, Operand operand) {
                 // We don't need to flush anything here since that should be handled by the terminal of the not-taken block.
                 UNUSED_PARAM(inlineCallFrame);
-                ASSERT_UNUSED(operand, unmapOperand(inlineCallFrame, operand).isArgument() || operand == m_graph.m_codeBlock->scopeRegister());
+                ASSERT_UNUSED(operand, unmapOperand(inlineCallFrame, operand).isArgument() || operand == m_graph.m_codeBlock->scopeRegister() || m_graph.isPython());
             };
             auto addPhantomLocalDirect = [&] (InlineCallFrame*, Operand operand) { phantomLocalDirect(operand); };
             // The addPhantomLocalDirect part of flushForTerminal happens to be exactly what we want so let's just call that.
@@ -11905,6 +11969,7 @@ ByteCodeParser::InlineStackEntry::InlineStackEntry(
 {
     {
         m_exitProfile.initialize(m_profiledBlock->unlinkedCodeBlock());
+        byteCodeParser->m_graph.m_expectsPythonFloats |= m_exitProfile.hasExitSite(PyPayload);
         m_lazyOperands.initialize(m_profiledBlock->lazyValueProfiles());
         m_specFailValueProfileBuckets = m_profiledBlock->lazyValueProfiles().speculationFailureValueProfileBucketsMap();
 
@@ -11985,6 +12050,11 @@ ByteCodeParser::InlineStackEntry::InlineStackEntry(
         byteCodeParser->m_graph.m_unlinkedStringSwitchJumpTables.append(&codeBlock->unlinkedStringSwitchJumpTable(i));
     }
     
+    if (codeBlock->isPython()) {
+        m_numPrivateTmps = (argumentCountIncludingThisWithFixup += codeBlock->numVars() - Graph::firstPythonLocal()) + numberOfPythonTemporaries(codeBlock) + (m_caller ? 0 : Py::numberOfAdjustments);
+        byteCodeParser->ensureTmps(tmpOffsetForInlineeOf(this));
+    }
+
     m_argumentPositions.resize(argumentCountIncludingThisWithFixup);
     for (int i = 0; i < argumentCountIncludingThisWithFixup; ++i)
         m_argumentPositions[i] = &byteCodeParser->m_graph.m_argumentPositions.alloc(ArgumentPosition());
@@ -12330,6 +12400,14 @@ void ByteCodeParser::handleIteratorOpen(const JSInstruction* currentInstruction,
 
     BytecodeIndex startIndex = m_currentIndex;
 
+    JSTypeRange arrayTypes { m_graph.m_decodesPythonFloats ? FirstArrayType : ArrayType, ArrayType };
+    auto checkIsJSArray = [&](Node* node) {
+        if (m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadType))
+            addToGraph(CheckIsConstant, OpInfo(m_graph.freeze(jsBoolean(true))), addToGraph(IsCellWithType, OpInfo(arrayTypes), node));
+        else
+            addToGraph(Check, Edge(node, ArrayUse));
+    };
+
     if (seenModes & IterationMode::FastArray) {
         // First set up the watchpoint conditions we need for correctness.
         m_graph.watchpoints().addLazily(globalObject->arrayIteratorProtocolWatchpointSet());
@@ -12342,13 +12420,13 @@ void ByteCodeParser::handleIteratorOpen(const JSInstruction* currentInstruction,
 
         if (!numberOfRemainingModes) {
             addToGraph(CheckIsConstant, OpInfo(frozenSymbolIteratorFunction), get(bytecode.m_symbolIterator));
-            addToGraph(Check, Edge(get(bytecode.m_iterable), ArrayUse));
+            checkIsJSArray(get(bytecode.m_iterable));
         } else {
             BasicBlock* fastArrayBlock = allocateUntargetableBlock();
             failedBlock = allocateUntargetableBlock();
 
             Node* isKnownIterFunction = addToGraph(CompareEqPtr, OpInfo(frozenSymbolIteratorFunction), get(bytecode.m_symbolIterator));
-            Node* isArray = addToGraph(IsCellWithType, OpInfo(JSTypeRange { ArrayType, ArrayType }), get(bytecode.m_iterable));
+            Node* isArray = addToGraph(IsCellWithType, OpInfo(arrayTypes), get(bytecode.m_iterable));
 
             BranchData* branchData = m_graph.m_branchData.add();
             branchData->taken = BranchTarget(fastArrayBlock);
@@ -12399,7 +12477,7 @@ void ByteCodeParser::handleIteratorOpen(const JSInstruction* currentInstruction,
             // The sentinel cell is a contract that iteratedObject is a plain JSArray; verify it before
             // stamping the sentinel so iteratorNextTryFast can safely cast.
             Node* iteratedObject = addToGraph(GetInternalField, OpInfo(static_cast<uint32_t>(JSArrayIterator::Field::IteratedObject)), OpInfo(SpecObject), iterable);
-            addToGraph(Check, Edge(iteratedObject, ArrayUse));
+            checkIsJSArray(iteratedObject);
         } else {
             BasicBlock* fastBlock = allocateUntargetableBlock();
             BasicBlock* kindCheckBlock = allocateUntargetableBlock();
@@ -12451,7 +12529,7 @@ void ByteCodeParser::handleIteratorOpen(const JSInstruction* currentInstruction,
             keepUsesOfCurrentInstructionAlive(currentInstruction, m_currentIndex.checkpoint());
 
             Node* iteratedObject = addToGraph(GetInternalField, OpInfo(static_cast<uint32_t>(JSArrayIterator::Field::IteratedObject)), OpInfo(SpecObject), get(bytecode.m_iterable));
-            Node* isIteratedArray = addToGraph(IsCellWithType, OpInfo(JSTypeRange { ArrayType, ArrayType }), iteratedObject);
+            Node* isIteratedArray = addToGraph(IsCellWithType, OpInfo(arrayTypes), iteratedObject);
 
             BranchData* arrayBranchData = m_graph.m_branchData.add();
             arrayBranchData->taken = BranchTarget(fastBlock);
@@ -12971,7 +13049,7 @@ void ByteCodeParser::handleIteratorNext(const JSInstruction* currentInstruction,
         auto getIteratedObject = [&] {
             if (hasIterator)
                 return addToGraph(GetInternalField, OpInfo(static_cast<uint32_t>(JSArrayIterator::Field::IteratedObject)), OpInfo(SpecObject), get(bytecode.m_iterator));
-            return speculatedGet(bytecode.m_iterable, SpecArray, ArrayUse);
+            return speculatedGet(bytecode.m_iterable, SpecArray, m_graph.m_decodesPythonFloats ? ObjectUse : ArrayUse);
         };
         auto getIndex = [&] {
             if (hasIterator)
@@ -14577,7 +14655,9 @@ void ByteCodeParser::pruneUnreachableNodes()
                         }
 
                         Operand argument = unmapOperand(inlineCallFrame, operand);
-                        if (argument.isArgument() && !argument.isHeader()) {
+                        if (auto index = m_graph.pythonVariableIndex(inlineCallFrame, operand))
+                            m_inlineCallFrameToArgumentPositions.get(inlineCallFrame)[*index]->addVariable(variable);
+                        else if (argument.isArgument() && !argument.isHeader()) {
                             const Vector<ArgumentPosition*>& arguments = m_inlineCallFrameToArgumentPositions.get(inlineCallFrame);
                             arguments[argument.toArgument()]->addVariable(variable);
                         }
@@ -14658,6 +14738,9 @@ bool ByteCodeParser::parse()
 
     planInlining();
 
+    if (!m_graph.isPython() && !(m_graph.m_decodesPythonFloats = m_graph.m_plan.isUnlinked() || m_vm->javaScriptSeesNoPythonValues.hasBeenInvalidated()))
+        m_graph.watchpoints().addLazily(m_vm->javaScriptSeesNoPythonValues);
+
     InlineStackEntry inlineStackEntry(
         this, m_codeBlock, m_profiledBlock, nullptr, VirtualRegister(), VirtualRegister(),
         m_codeBlock->numParameters(), InlineCallFrame::Call, nullptr);
@@ -14709,6 +14792,8 @@ bool parse(Graph& graph)
 }
 
 } } // namespace JSC::DFG
+
+#include "PyByteCodeParserInlines.h"
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

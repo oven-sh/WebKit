@@ -36,6 +36,7 @@
 #include "LLIntData.h"
 #include "LLIntThunks.h"
 #include "PropertyInlineCache.h"
+#include "PyDFG.h"
 
 namespace JSC { namespace DFG {
 
@@ -160,6 +161,8 @@ static CodePtr<JSEntryPtrTag> callerReturnPC(CodeBlock* baselineCodeBlockForCall
     CodePtr<JSEntryPtrTag> jumpTarget;
 
     const auto& callInstruction = *baselineCodeBlockForCaller->instructions().at(callBytecodeIndex).ptr();
+    if (baselineCodeBlockForCaller->isPython() && trueCallerCallKind != InlineCallFrame::Call)
+        return LLInt::getCodePtr<JSEntryPtrTag>(py_complete_special_call_trampoline);
     if (callerIsLLInt) {
 #define LLINT_RETURN_LOCATION(name) LLInt::returnLocationThunk(name##_return_location, callInstruction.width()).code()
 
@@ -508,6 +511,7 @@ void adjustAndJumpToTarget(VM& vm, CCallHelpers& jit, const OSRExitBase& exit)
 
     jit.addPtr(AssemblyHelpers::TrustedImm32(JIT::stackPointerOffsetFor(codeBlockForExit) * sizeof(Register)), GPRInfo::callFrameRegister, AssemblyHelpers::stackPointerRegister);
 
+    Py::emitExitEpilogue(vm, jit, exit);
     jit.move(AssemblyHelpers::TrustedImmPtr(jumpTarget), GPRInfo::regT2);
     jit.farJump(GPRInfo::regT2, OSRExitPtrTag);
 }

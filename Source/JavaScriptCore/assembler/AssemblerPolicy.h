@@ -22,9 +22,10 @@ struct AssemblerPolicy {
         return policy;
     }
 
-    static constexpr AssemblerPolicy forImage(CPUFeatureSet features)
+    static constexpr AssemblerPolicy forImage(CPUFeatureSet features, bool hasPython = false)
     {
         AssemblerPolicy policy;
+        policy.decodesPythonFloats = hasPython;
         policy.features = features;
         policy.blindsConstants = false;
         policy.recordsProcessAddresses = true;
@@ -42,6 +43,7 @@ struct AssemblerPolicy {
 
     CPUFeatureSet features;
     bool blindsConstants { true };
+    bool decodesPythonFloats { true };
     bool recordsProcessAddresses { false };
     bool recordsLinkedSites { false };
     bool shortensJumps { false };

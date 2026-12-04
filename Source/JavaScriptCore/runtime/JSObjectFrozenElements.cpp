@@ -17,6 +17,8 @@ namespace JSC {
 void JSObject::moveFrozenElementsToSparseMap(VM& vm)
 {
     RELEASE_ASSERT(hasFrozenElementsInPlace());
+    if (isTupleType(type()))
+        return;
     DeferTerminationForAWhile deferScope(vm);
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
     {

@@ -1792,7 +1792,7 @@ private:
             case Array::Int32:
             case Array::Double:
             case Array::Contiguous:
-                setRelationship(Relationship(node, m_zero, Relationship::LessThan, (MAX_STORAGE_VECTOR_LENGTH + 1)));
+                setRelationship(Relationship(node, m_zero, Relationship::LessThan, (m_graph.isPython() ? IndexingHeader::maximumLengthForPython : MAX_STORAGE_VECTOR_LENGTH) + 1));
                 break;
             default:
                 break;
@@ -1815,7 +1815,7 @@ private:
 
         case GetVectorLength: {
             setRelationship(Relationship(node, m_zero, Relationship::GreaterThan, -1));
-            setRelationship(Relationship(node, m_zero, Relationship::LessThan, (MAX_STORAGE_VECTOR_LENGTH + 1)));
+            setRelationship(Relationship(node, m_zero, Relationship::LessThan, (m_graph.isPython() ? IndexingHeader::maximumLengthForPython : MAX_STORAGE_VECTOR_LENGTH) + 1));
             break;
         }
 

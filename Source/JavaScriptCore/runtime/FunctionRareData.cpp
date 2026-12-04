@@ -133,6 +133,12 @@ void FunctionRareData::initializeObjectAllocationProfile(VM& vm, JSGlobalObject*
     m_objectAllocationProfile.initializeProfile(vm, globalObject, this, prototype, inlineCapacity, constructor, this);
 }
 
+void FunctionRareData::initializeObjectAllocationProfile(VM& vm, Structure* structure)
+{
+    initializeAllocationProfileWatchpointSet();
+    m_objectAllocationProfile.initializeProfile(vm, this, JSC::subspaceFor<JSFinalObject>(vm)->allocatorFor(JSFinalObject::allocationSize(structure->inlineCapacity()), AllocatorForMode::EnsureAllocator), structure);
+}
+
 void FunctionRareData::clear(const char* reason)
 {
     m_objectAllocationProfile.clear();

@@ -175,13 +175,21 @@ inline JSValue Structure::prototypeForLookup(JSGlobalObject* globalObject, JSCel
 inline StructureChain* Structure::prototypeChain(VM& vm, JSGlobalObject* globalObject, JSObject* base) const
 {
     ASSERT(base->structure() == this);
+    if (typeInfo().isPythonObject()) [[unlikely]]
+        return StructureChain::create(vm, storedPrototypeObject());
     // We cache our prototype chain so our clients can share it.
-    if (!isValid(globalObject, m_cachedPrototypeChain.get(), base)) {
+    if (!isValid(globalObject, cachedPrototypeChain(), base)) {
         JSValue prototype = prototypeForLookup(globalObject, base);
         const_cast<Structure*>(this)->clearCachedPrototypeChain();
-        m_cachedPrototypeChain.set(vm, this, StructureChain::create(vm, prototype.isNull() ? nullptr : asObject(prototype)));
+        m_cachedPrototypeChainOrPythonType.set(vm, this, StructureChain::create(vm, prototype.isNull() ? nullptr : asObject(prototype)));
     }
-    return m_cachedPrototypeChain.get();
+    return cachedPrototypeChain();
+}
+
+inline StructureChain* Structure::cachedPrototypeChain() const
+{
+    ASSERT(!typeInfo().isPythonObject());
+    return static_cast<StructureChain*>(m_cachedPrototypeChainOrPythonType.get());
 }
 
 inline bool Structure::isValid(JSGlobalObject* globalObject, StructureChain* cachedPrototypeChain, JSObject* base) const
@@ -233,7 +241,7 @@ inline void Structure::cacheSpecialProperty(JSGlobalObject* globalObject, VM& vm
 
 inline ImmutablePropertyNames* Structure::listedImmutablePropertyNames() const
 {
-    return hasListedImmutableProperties() ? rareData()->immutablePropertyNames() : nullptr;
+    return hasListedImmutableProperties() && hasRareData() ? rareData()->immutablePropertyNames() : nullptr;
 }
 
 inline unsigned Structure::dictionaryPropertyCount() const
@@ -590,6 +598,8 @@ ALWAYS_INLINE StructureTransitionTable::Hash::Key StructureTransitionTable::Hash
     switch (structure->transitionKind()) {
     case TransitionKind::ChangePrototype:
         return StructureTransitionTable::Hash::createKey(structure->storedPrototype().isNull() ? nullptr : asObject(structure->storedPrototype()), structure->transitionPropertyAttributes(), structure->transitionKind());
+    case TransitionKind::ChangePythonType:
+        return StructureTransitionTable::Hash::createKey(asObject(structure->pythonType()), 0, structure->transitionKind());
     default:
         return StructureTransitionTable::Hash::createKey(structure->m_transitionPropertyName.get(), structure->transitionPropertyAttributes(), structure->transitionKind());
     }
@@ -649,14 +659,14 @@ ALWAYS_INLINE void Structure::visitFields(Structure* thisObject, Visitor& visito
     if (!thisObject->isObject()) {
         // We do not need to clear JSPropertyNameEnumerator since it is never cached for non-object Structure.
         // We do not have code clearing JSPropertyNameEnumerator since this function can be called concurrently.
-        thisObject->m_cachedPrototypeChain.clear();
+        thisObject->m_cachedPrototypeChainOrPythonType.clear();
 #if ASSERT_ENABLED
         if (auto* rareData = thisObject->tryRareData())
             ASSERT(!rareData->cachedPropertyNameEnumerator());
 #endif
     } else {
         visitor.append(thisObject->m_prototype);
-        visitor.append(thisObject->m_cachedPrototypeChain);
+        visitor.append(thisObject->m_cachedPrototypeChainOrPythonType);
     }
     visitor.append(thisObject->m_previousOrRareData);
 
@@ -826,7 +836,7 @@ inline JSString* Structure::defaultToPrimitiveFastAndNonObservable(VM& vm)
 
 inline void Structure::clearCachedPrototypeChain()
 {
-    m_cachedPrototypeChain.clear();
+    m_cachedPrototypeChainOrPythonType.clear();
     if (!hasRareData())
         return;
     rareData()->clearCachedPropertyNameEnumerator();

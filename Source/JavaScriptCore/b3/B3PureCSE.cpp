@@ -44,6 +44,11 @@ void PureCSE::clear()
     m_map.clear();
 }
 
+void PureCSE::willRevisit(BasicBlock* block)
+{
+    m_valuesToRevisit.addAll(*block);
+}
+
 Value* PureCSE::findMatch(const ValueKey& key, BasicBlock* block, Dominators& dominators)
 {
     if (!key)
@@ -61,6 +66,8 @@ Value* PureCSE::findMatch(const ValueKey& key, BasicBlock* block, Dominators& do
         // In that case, we should just ignore it. PureCSE will be recomputed after new BasicBlocks are actually inserted.
         if (!match->owner->isInserted())
             continue;
+        if (m_valuesToRevisit.contains(match))
+            continue;
         if (dominators.dominates(match->owner, block))
             return match;
     }
@@ -70,6 +77,8 @@ Value* PureCSE::findMatch(const ValueKey& key, BasicBlock* block, Dominators& do
 
 bool PureCSE::process(Value* value, Dominators& dominators)
 {
+    m_valuesToRevisit.remove(value);
+
     if (value->opcode() == Identity || value->isConstant())
         return false;
 
@@ -89,6 +98,8 @@ bool PureCSE::process(Value* value, Dominators& dominators)
         // Value is moved to a new BasicBlock which is not inserted yet.
         // In that case, we should just ignore it. PureCSE will be recomputed after new BasicBlocks are actually inserted.
         if (!match->owner->isInserted())
+            continue;
+        if (m_valuesToRevisit.contains(match))
             continue;
         if (dominators.dominates(match->owner, value->owner)) {
             value->replaceWithIdentity(match);

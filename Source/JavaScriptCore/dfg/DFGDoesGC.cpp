@@ -222,6 +222,7 @@ bool doesGC(Graph& graph, Node* node)
     case PhantomNewAsyncFunction:
     case PhantomNewAsyncGeneratorFunction:
     case PhantomNewInternalFieldObject:
+    case PyFlush:
     case PhantomNewPromise:
     case PhantomCreateActivation:
     case PhantomDirectArguments:
@@ -429,6 +430,10 @@ bool doesGC(Graph& graph, Node* node)
     case NewArray:
     case NewArrayWithSpread:
     case NewInternalFieldObject:
+    case PyOperation:
+    case PyTry:
+    case PyOperationVarargs:
+    case PyTryVarargs:
     case NewPromise:
     case Spread:
     case NewButterflyWithSize:
@@ -555,6 +560,9 @@ bool doesGC(Graph& graph, Node* node)
 
     case CallNumberConstructor:
         return true;
+
+    case PyIntrinsic:
+        return node->pyData().intrinsic() >= Py::Intrinsic::CheckNoSurrogates;
 
     case CallStringConstructor:
     case ToString:

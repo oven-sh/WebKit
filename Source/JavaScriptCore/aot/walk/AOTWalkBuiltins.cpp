@@ -3606,7 +3606,7 @@ static Reference viewVectorInWalkBuiltins(Walker& walker, Reference view, Origin
 std::optional<Reference> CallInWalkBuiltins::tryBuildDataViewAccess(std::span<const Reference> arguments)
 {
     bool isStore = m_inlineBuiltin == InlineBuiltin::DataViewSet;
-    if ((!isStore && m_inlineBuiltin != InlineBuiltin::DataViewGet) || m_mode != BuiltinCallMode::Call || m_forwarded || !m_receiver || arguments.size() < 1u + isStore)
+    if ((!isStore && m_inlineBuiltin != InlineBuiltin::DataViewGet) || m_mode != BuiltinCallMode::Call || m_forwarded || !m_receiver || arguments.size() < 1u + isStore || (isStore && m_program.hasPython))
         return std::nullopt;
     if (!m_walker.isInLoop() || !m_walker.opensGuesses() || !m_walker.has(Mechanism::TypedOperations) || m_walker.isUnreachable())
         return std::nullopt;

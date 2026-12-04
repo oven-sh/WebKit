@@ -139,6 +139,38 @@ void computeUsesForBytecodeIndexImpl(const JSInstruction* instruction, Checkpoin
     USES(OpJnstricteq, lhs, rhs)
     USES(OpJbelow, lhs, rhs)
     USES(OpJbeloweq, lhs, rhs)
+#define USES_BOTH(__opcode) USES(__opcode, lhs, rhs)
+    FOR_EACH_PY_BINARY_OPCODE(USES_BOTH)
+#undef USES_BOTH
+    USES(OpPyTernary, lhs, rhs, third)
+    USES(OpPyPutItem, lhs, rhs, third)
+    USES(OpPyJcompare, lhs, rhs)
+    USES(OpPyJis, lhs, rhs)
+    USES(OpPyJtrue, condition)
+    USES(OpPyJfalse, condition)
+    USES(OpPyJcounts, condition)
+    USES(OpPyForIter, iterator, index)
+    USES(OpPyInstrument, previous)
+    USES(OpPyGetAttr, base)
+    USES(OpPyGetMethod, base)
+    USES(OpPyGetSuper, base, type)
+    USES(OpPyPutAttr, base, value)
+    USES(OpPyPutField, base, value)
+    USES(OpPyGetField, base)
+    USES(OpPyCopy, src)
+    USES(OpPyStore, dst, src)
+    USES(OpPyRelease, value)
+    USES(OpPyOwn, value)
+    USES(OpPyUnbind, thisValue, callee)
+    case op_py_leave:
+    case op_py_poll:
+        return;
+    case op_py_build: {
+        auto bytecode = instruction->as<OpPyBuild>();
+        for (unsigned i = 0; i < bytecode.m_argc; ++i)
+            functor(bytecode.m_argv + i);
+        return;
+    }
     USES(OpJeqPtr, value, specialPointer)
     USES(OpJneqPtr, value, specialPointer)
 
@@ -437,6 +469,17 @@ void computeDefsForBytecodeIndexImpl(unsigned numVars, const JSInstruction* inst
     case op_jnstricteq:
     case op_jbelow:
     case op_jbeloweq:
+    case op_py_jcompare:
+    case op_py_jis:
+    case op_py_jtrue:
+    case op_py_jfalse:
+    case op_py_put_attr:
+    case op_py_put_field:
+    case op_py_poll:
+    case op_py_jcounts:
+    case op_py_release:
+    case op_py_own:
+    case op_py_leave:
     case op_loop_hint:
     case op_switch_imm:
     case op_switch_char:
@@ -547,6 +590,21 @@ void computeDefsForBytecodeIndexImpl(unsigned numVars, const JSInstruction* inst
     DEFS(OpGetByIdWithThis, dst)
     DEFS(OpGetByValWithThis, dst)
     DEFS(OpGetPrototypeOf, dst)
+#define DEFS_DST(__opcode) DEFS(__opcode, dst)
+    FOR_EACH_PY_BINARY_OPCODE(DEFS_DST)
+#undef DEFS_DST
+    DEFS(OpPyTernary, dst)
+    DEFS(OpPyPutItem, dst)
+    DEFS(OpPyBuild, dst)
+    DEFS(OpPyGetField, dst)
+    DEFS(OpPyCopy, dst)
+    DEFS(OpPyStore, dst)
+    DEFS(OpPyUnbind, thisValue)
+    DEFS(OpPyGetAttr, dst)
+    DEFS(OpPyGetMethod, dst)
+    DEFS(OpPyGetSuper, dst)
+    DEFS(OpPyForIter, dst, index)
+    DEFS(OpPyInstrument, previous)
     DEFS(OpGetByVal, dst)
     DEFS(OpGetPrivateName, dst)
     DEFS(OpTypeof, dst)

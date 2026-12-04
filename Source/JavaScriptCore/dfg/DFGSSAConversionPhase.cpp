@@ -137,6 +137,8 @@ public:
             // assignment for every local.
             for (unsigned nodeIndex = 0; nodeIndex < block->size(); ++nodeIndex) {
                 Node* node = block->at(nodeIndex);
+                if (node->isPyIntrinsic(Py::Intrinsic::Release) && node->child1()->op() == GetLocal)
+                    m_releasedVariables.add(node->child1()->variableAccessData());
                 if (node->op() != SetLocal && node->op() != SetArgumentDefinitely)
                     continue;
                 
@@ -207,6 +209,11 @@ public:
                 FlushFormat format = variable->flushFormat();
                 NodeFlags result = resultFor(format);
                 phiNode->mergeFlags(result);
+                if (m_graph.pythonTwin(block->at(0)->origin.forExit.inlineCallFrame(), variable->operand()).isValid()) {
+                    Node* twin = m_graph.pythonTwinAtHead(block, variable->operand());
+                    if (bool standsIn = twin && (format == FlushedJSValue || twin->variableAccessData()->flushFormat() == format); standsIn || !m_releasedVariables.contains(variable))
+                        m_twins.add(phiNode, standsIn ? twin->operand() : Operand());
+                }
                 return phiNode;
             });
         
@@ -303,6 +310,8 @@ public:
             size_t phiInsertionPoint = 0;
             for (SSACalculator::Def* phiDef : calculator.phisForBlock(block)) {
                 VariableAccessData* variable = m_variableForSSAIndex[phiDef->variable()->index()];
+                if (m_twins.contains(phiDef->value()))
+                    continue;
                 
                 m_insertionSet.insert(phiInsertionPoint, phiDef->value());
                 valueForOperand.operand(variable->operand()) = phiDef->value();
@@ -314,6 +323,20 @@ public:
                 m_insertionSet.insertNode(
                     phiInsertionPoint, SpecNone, PutStack, block->at(0)->origin.withInvalidExit(),
                     OpInfo(m_graph.m_stackAccessData.add(variable->operand(), format)), Edge(phiDef->value(), uncheckedUseKindFor(format)));
+            }
+
+            for (SSACalculator::Def* phiDef : calculator.phisForBlock(block)) {
+                VariableAccessData* variable = m_variableForSSAIndex[phiDef->variable()->index()];
+                if (Operand twin = m_twins.get(phiDef->value()); twin.isValid()) {
+                    NodeOrigin origin = block->at(0)->origin.withInvalidExit();
+                    Edge value = valueForOperand.operand(twin)->defaultEdge();
+                    m_insertionSet.insertNode(phiInsertionPoint, SpecNone, KillStack, origin, OpInfo(variable->operand()));
+                    m_insertionSet.insertNode(phiInsertionPoint, SpecNone, MovHint, origin, OpInfo(variable->operand()), value);
+                    m_insertionSet.insertNode(phiInsertionPoint, SpecNone, PutStack, origin, OpInfo(m_graph.m_stackAccessData.add(variable->operand(), variable->flushFormat())), value);
+                    if (value.useKind() != UntypedUse && variable->flushFormat() == FlushedJSValue)
+                        value = Edge(m_insertionSet.insertNode(phiInsertionPoint, value->prediction(), ValueRep, origin, value));
+                    phiDef->value()->setReplacement(valueForOperand.operand(variable->operand()) = value.node());
+                }
             }
 
             if (block->at(0)->origin.exitOK)
@@ -345,6 +368,8 @@ public:
                     Node* child = node->child1().node();
                     
                     if (!!(node->flags() & NodeIsFlushed)) {
+                        if (m_graph.isPython() && child->op() == ValueRep && node->child1().useKind() == UntypedUse)
+                            node->child1() = child->child1(); // The boxing sinks with the store.
                         node->convertToPutStack(
                             m_graph.m_stackAccessData.add(
                                 variable->operand(), variable->flushFormat()));
@@ -356,6 +381,11 @@ public:
                     break;
                 }
                     
+                case PyIntrinsic:
+                    if (node->isPyIntrinsic(Py::Intrinsic::Hold))
+                        node->convertToPutStack(node->pyData().pointer<StackAccessData>());
+                    break;
+
                 case GetStack: {
                     ASSERT(m_argumentGetters.contains(node));
                     valueForOperand.operand(node->stackAccessData()->operand) = node;
@@ -381,7 +411,7 @@ public:
                 case PhantomLocal: {
                     ASSERT(node->child1().useKind() == UntypedUse);
                     VariableAccessData* variable = node->variableAccessData();
-                    node->child1() = valueForOperand.operand(variable->operand())->defaultEdge();
+                    node->child1() = m_graph.isPython() ? Edge() : valueForOperand.operand(variable->operand())->defaultEdge();
                     node->remove(m_graph);
                     break;
                 }
@@ -414,6 +444,11 @@ public:
                     Node* phiNode = phiDef->value();
                     SSACalculator::Variable* ssaVariable = phiDef->variable();
                     VariableAccessData* variable = m_variableForSSAIndex[ssaVariable->index()];
+                    if (auto twin = m_twins.getOptional(phiNode)) {
+                        if (!twin->isValid())
+                            m_insertionSet.insertNode(upsilonInsertionPoint, SpecNone, PyFlush, upsilonOrigin, OpInfo(variable->operand()));
+                        continue;
+                    }
                     FlushFormat format = variable->flushFormat();
                     Node* incoming = valueForOperand.operand(variable->operand());
 
@@ -472,12 +507,20 @@ public:
 
         m_graph.m_form = SSA;
 
+        for (Node* phi : m_twins.keys())
+            m_graph.deleteNode(phi);
+        if (m_graph.isPython())
+            Py::flushVariablesBeforeLoops(m_graph);
+
         dataLogIf(verbose, "Graph after SSA transformation:\n", m_graph);
 
         return true;
     }
 
 private:
+    // The Phis of Python variables are left out if the twin stands in, or if the value is only needed on the stack.
+    UncheckedKeyHashSet<VariableAccessData*> m_releasedVariables;
+    UncheckedKeyHashMap<Node*, Operand> m_twins;
     InsertionSet m_insertionSet;
     UncheckedKeyHashMap<VariableAccessData*, SSACalculator::Variable*> m_ssaVariableForVariable;
     UncheckedKeyHashMap<Node*, Node*> m_argumentMapping;

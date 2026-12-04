@@ -85,7 +85,7 @@ private:
                     case GetByOffset: {
                         if (node->child1().useKind() != RealNumberUse && node->child1().useKind() != NumberUse)
                             break;
-                        if (!node->child1()->origin.exitOK)
+                        if (!node->child1()->origin.exitOK || m_graph.isPython() || m_graph.m_decodesPythonFloats)
                             break;
                         if (node->child1()->op() == MultiGetByOffset) {
                             bool isCandidate = true;
@@ -338,6 +338,9 @@ private:
                     phiChildren.forAllIncomingValues(candidate, [&] (Node* node) {
                         switch (node->op()) {
                         case JSConstant: {
+                            if (m_graph.isPython() ? (speculationFromValue(node->asJSValue()) == SpecNonIntAsDouble) != (useKind == DoubleRepUse) : node->asJSValue().hasPythonPayload())
+                                ok = false;
+
                             if constexpr (useKind == DoubleRepUse) {
                                 if (!node->asJSValue().isNumber()) {
                                     ok = false;
@@ -440,6 +443,10 @@ private:
                         switch (user->child1().useKind()) {
                         case RealNumberUse:
                         case NumberUse:
+                        case PlainNumberUse:
+                        case PyFloatUse:
+                        case PyRealFloatUse:
+                        case PyFloatOrEmptyUse:
                             break;
                         default: {
                             ok = false;
@@ -487,7 +494,7 @@ private:
                     case MultiPutByOffset:
                     case PutClosureVar:
                     case PutGlobalVariable:
-                        if constexpr (useKind != DoubleRepUse) {
+                        if (useKind != DoubleRepUse || m_graph.isPython()) {
                             ok = false;
                             dumpEscape("Normal escape: ", user);
                             break;
@@ -656,7 +663,9 @@ private:
             for (Node* user : getUsersOf(candidate)) {
                 switch (user->op()) {
                 case DoubleRep: {
-                    if (user->child1().useKind() == RealNumberUse) {
+                    if (m_graph.isPython())
+                        user->convertToIdentityOn(resultNode);
+                    else if (user->child1().useKind() == RealNumberUse) {
                         user->convertToIdentityOn(resultNode);
                         doubleRepRealCheckLocations.add(user);
                     } else

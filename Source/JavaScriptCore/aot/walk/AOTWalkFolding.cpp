@@ -925,6 +925,8 @@ static ALWAYS_INLINE Reference operandThatConversionHandsOnInFolding(Walker& wal
     Type type = walker.types().at(id);
     if (conversionsToObjectsInFolding.contains(opcode))
         return type.isJavaScriptValue() && type.isObject() ? operand : Reference();
+    if ((type.primitives & Primitive::Number) && mayHavePythonPayload(walker, operand))
+        return { };
     if (opcode == Opcode::ToLength)
         return type.isInteger() && type.integers.minimum >= 0 && type.integers.maximum <= maxSafeInteger() ? operand : Reference();
     return type.hasOnlyPrimitives(handedOn) ? operand : Reference();

@@ -60,7 +60,7 @@ void CallVariant::filter(JSValue value)
         return;
     }
     
-    if (JSFunction* function = dynamicDowncast<JSFunction>(value)) {
+    if (JSFunction* function = value.isCell() ? CallVariant(value.asCell()).function() : nullptr) {
         if (function->executable() == executable())
             *this = CallVariant(function);
         else

@@ -58,14 +58,14 @@ ALWAYS_INLINE void SlotVisitor::appendUnbarriered(JSCell* cell)
     Dependency dependency;
     if (cell->isPreciseAllocation()) [[unlikely]] {
         if (cell->preciseAllocation().isMarked()) [[likely]] {
-            if (!m_isAnalyzingHeap) [[likely]]
+            if (!(m_isAnalyzingHeap | m_reportsToPython)) [[likely]]
                 return;
         }
     } else {
         MarkedBlock& block = cell->markedBlock();
         dependency = block.aboutToMark(m_markingVersion, cell);
         if (block.isMarked(cell, dependency)) [[likely]] {
-            if (!m_isAnalyzingHeap) [[likely]]
+            if (!(m_isAnalyzingHeap | block.hasCellsInQuestion())) [[likely]]
                 return;
         }
     }
@@ -95,12 +95,12 @@ ALWAYS_INLINE void SlotVisitor::appendHiddenUnbarriered(JSCell* cell)
     
     Dependency dependency;
     if (cell->isPreciseAllocation()) [[unlikely]] {
-        if (cell->preciseAllocation().isMarked()) [[likely]]
+        if (cell->preciseAllocation().isMarked() && !m_reportsToPython) [[likely]]
             return;
     } else {
         MarkedBlock& block = cell->markedBlock();
         dependency = block.aboutToMark(m_markingVersion, cell);
-        if (block.isMarked(cell, dependency)) [[likely]]
+        if (block.isMarked(cell, dependency) && !block.hasCellsInQuestion()) [[likely]]
             return;
     }
     

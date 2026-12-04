@@ -34,6 +34,7 @@ namespace JSC {
 CONCURRENT_SAFE void StackManager::requestStop()
 {
     Locker lock { m_mirrorLock };
+    vm().interruptPython();
 #if USE(BUN_JSC_ADDITIONS)
     m_stopsAtEveryPoll.storeRelaxed(true);
 #endif

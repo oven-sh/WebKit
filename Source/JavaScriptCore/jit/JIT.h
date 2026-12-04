@@ -354,6 +354,10 @@ namespace JSC {
         template<typename Op, typename SlowOperation>
         void emit_compareAndJumpSlow(const JSInstruction*, DoubleCondition, SlowOperation, bool invert, Vector<SlowCaseEntry>::iterator&);
 
+        struct Python;
+        void emitPythonInstruction(const JSInstruction*, bool isSlow);
+        void emitPythonPrologueSlowCase();
+
         void emit_op_add(const JSInstruction*);
         void emit_op_bitand(const JSInstruction*);
         void emit_op_bitor(const JSInstruction*);

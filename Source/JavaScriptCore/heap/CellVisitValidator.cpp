@@ -123,7 +123,7 @@ void describeClass(const void* reference)
 
 void CellVisitValidator::validate(SlotVisitor& visitor, const JSCell* cell)
 {
-    if (!visitor.m_mutatorsAreStopped || visitor.m_isAnalyzingHeap)
+    if (!visitor.m_mutatorsAreStopped || visitor.m_isAnalyzingHeap || visitor.reportsToPython())
         return;
 
     SlotVisitor fastVisitor(visitor.m_collector, "Fv"_s);

@@ -62,6 +62,7 @@
 #include "LLIntExceptions.h"
 #include "MathCommon.h"
 #include "ObjectConstructor.h"
+#include "PyHooks.h"
 #include "ScopedArguments.h"
 #include "TypeProfilerLog.h"
 #include "runtime/Error.h"
@@ -166,13 +167,17 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_create_this)
     auto bytecode = pc->as<OpCreateThis>();
     JSObject* result;
     JSObject* constructorAsObject = asObject(GET(bytecode.m_callee).jsValue());
-    JSFunction* constructor = dynamicDowncast<JSFunction>(constructorAsObject);
-    if (constructor && constructor->canUseAllocationProfiles()) {
+    if (JSObject* existing = vm.pythonRuntime ? Py::takeObjectToConstruct(vm, constructorAsObject) : nullptr) [[unlikely]]
+        RETURN(existing);
+    JSFunction* constructor = codeBlock->isPython() ? static_cast<JSFunction*>(constructorAsObject) : dynamicDowncast<JSFunction>(constructorAsObject);
+    if (constructor && (codeBlock->isPython() || constructor->canUseAllocationProfiles())) {
         WriteBarrier<JSCell>& cachedCallee = bytecode.metadata(codeBlock).m_cachedCallee;
         if (!cachedCallee)
             cachedCallee.set(vm, codeBlock, constructor);
         else if (cachedCallee.unvalidatedGet() != JSCell::seenMultipleCalleeObjects() && cachedCallee.get() != constructor)
             cachedCallee.setWithoutWriteBarrier(JSCell::seenMultipleCalleeObjects());
+        if (codeBlock->isPython())
+            RETURN(Py::createThis(constructor));
 
         size_t inlineCapacity = bytecode.m_inlineCapacity;
         ObjectAllocationProfileWithPrototype* allocationProfile = constructor->ensureRareDataAndObjectAllocationProfile(globalObject, inlineCapacity)->objectAllocationProfile();
@@ -316,6 +321,10 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_check_tdz)
 {
     BEGIN();
     auto bytecode = pc->as<OpCheckTdz>();
+    if (codeBlock->isPython()) {
+        Py::raiseUnbound(codeBlock, GET_C(bytecode.m_identifier).jsValue().asInt32());
+        END();
+    }
     if (bytecode.m_targetVirtualRegister == codeBlock->thisRegister())  {
         THROW(createReferenceError(globalObject, "'super()' must be called in derived constructor before accessing |this| or returning non-object."_s));
     } else {
@@ -491,7 +500,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_to_number)
     JSValue result = jsNumber(argument.toNumber(globalObject));
     CHECK_EXCEPTION();
     RETURN_WITH_PROFILING(result, {
-        profile.argSawNonNumber();
+        argument.isNumber() ? profile.argSawNumber() : profile.argSawNonNumber();
         profile.observeResult(result);
     });
 }
@@ -505,7 +514,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_to_numeric)
     JSValue result = argument.toNumeric(globalObject);
     CHECK_EXCEPTION();
     RETURN_WITH_PROFILING(result, {
-        profile.argSawNonNumber();
+        argument.isNumber() ? profile.argSawNumber() : profile.argSawNonNumber();
         profile.observeResult(result);
     });
 }

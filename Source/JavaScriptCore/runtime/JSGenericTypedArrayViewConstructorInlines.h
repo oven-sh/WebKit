@@ -273,7 +273,7 @@ inline JSObject* constructGenericTypedArrayViewWithArguments(JSGlobalObject* glo
 
             JSObject* lengthBase = lengthSlot.slotBase();
             JSValue lengthValue = jsUndefined();
-            if (lengthSlot.isTaintedByOpaqueObject() && lengthBase && lengthBase->type() == ProxyObjectType)
+            if (vm.pythonRuntime || (lengthSlot.isTaintedByOpaqueObject() && lengthBase && lengthBase->type() == ProxyObjectType))
                 lengthValue = object->get(globalObject, vm.propertyNames->length);
             else if (!lengthSlot.isUnset())
                 lengthValue = lengthSlot.getValue(globalObject, vm.propertyNames->length);

@@ -216,6 +216,7 @@ public:
     };
 
     bool isDeferringTermination() const { return m_deferTerminationCount; }
+    void forEachVariableOfThread(const auto& function) { function(m_deferTerminationCount), function(m_suspendedTerminationException), function(m_trapsDeferred); }
     inline void deferTermination(DeferAction);
     inline void undoDeferTermination(DeferAction);
 

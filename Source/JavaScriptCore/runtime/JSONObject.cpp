@@ -446,6 +446,11 @@ Stringifier::StringifyResult Stringifier::appendStringifiedValue(StringBuilder& 
     }
 
     if (value.isBigInt()) {
+        if (holder.object() && (holder.object()->structure()->typeInfo().isPythonObject() || (holder.object()->inlineTypeFlags() & CountsReferences))) {
+            builder.append(value.toWTFString(m_globalObject));
+            RETURN_IF_EXCEPTION(scope, StringifyFailed);
+            return StringifySucceeded;
+        }
         throwTypeError(m_globalObject, scope, "JSON.stringify cannot serialize BigInt."_s);
         return StringifyFailed;
     }
@@ -677,6 +682,9 @@ bool Stringifier::Holder::appendNextProperty(Stringifier& stringifier, StringBui
             if (m_propertyNames) {
                 propertyName = m_propertyNames->propertyNameVector()[index];
                 value = m_object->get(globalObject, propertyName);
+                RETURN_IF_EXCEPTION(scope, false);
+                if (value.isUndefined() && m_object->structure()->typeInfo().isPythonObject() && m_object->hasProperty(globalObject, propertyName))
+                    value = jsNull();
                 RETURN_IF_EXCEPTION(scope, false);
             } else {
                 propertyName = std::get<0>(m_propertiesAndOffsets[index]);
@@ -2313,6 +2321,7 @@ void FastStringifier<CharType, bufferMode>::append(JSValue value)
         return;
     }
 
+    case PyTupleType:
     case ArrayType: {
         auto& array = *asArray(&cell);
         if (!m_checkedArrayPrototype) {
@@ -2328,7 +2337,7 @@ void FastStringifier<CharType, bufferMode>::append(JSValue value)
                 recordFailure("hasPolyProto"_s);
                 return;
             }
-            if (structure.storedPrototype() != m_globalObject.arrayPrototype()) [[unlikely]] {
+            if (array.getPrototypeDirect() != m_globalObject.arrayPrototype()) [[unlikely]] {
                 recordFailure("non-standard array prototype"_s);
                 return;
             }

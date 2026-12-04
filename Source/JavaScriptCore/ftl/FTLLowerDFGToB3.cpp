@@ -261,6 +261,8 @@ public:
 
                     // Stack overflow check before frame allocation.
                     // At this point SP == FP; no callee-saves have been saved.
+                    Py::emitPrologue(state->graph, jit);
+
                     const unsigned ftlFrameSize = code.frameSize();
                     const unsigned maxFrameSize = std::max(exitFrameSize, ftlFrameSize);
 
@@ -1266,8 +1268,15 @@ private:
         case NewObject:
             compileNewObject();
             break;
+        case PyOperation:
+        case PyTry:
+        case PyOperationVarargs:
+        case PyTryVarargs:
+        case PyIntrinsic:
+            compilePython();
+            break;
         case NewInternalFieldObject:
-            compileNewInternalFieldObject();
+            m_graph.isPython() ? compilePython() : compileNewInternalFieldObject();
             break;
         case NewPromise:
             compileNewPromise();
@@ -1859,7 +1868,7 @@ private:
             compileMaterializeCreateActivation();
             break;
         case MaterializeNewInternalFieldObject:
-            compileMaterializeNewInternalFieldObject();
+            m_graph.isPython() ? compilePython() : compileMaterializeNewInternalFieldObject();
             break;
         case CheckTraps:
             compileCheckTraps();
@@ -2102,6 +2111,7 @@ private:
         case PhantomNewAsyncGeneratorFunction:
         case PhantomNewAsyncFunction:
         case PhantomNewInternalFieldObject:
+        case PyFlush:
         case PhantomNewPromise:
         case PhantomCreateActivation:
         case PhantomDirectArguments:
@@ -2255,8 +2265,16 @@ private:
         setJSValue(patchpoint);
     }
 
+    struct Python;
+    void compilePython();
+    void speculatePython(Edge);
+    B3::Air::StackSlot* m_pythonArguments { nullptr };
+
     void compileDoubleRep()
     {
+        if (m_graph.isPython() && m_node->child1().useKind() != Int32Use && m_node->child1().useKind() != Int52RepUse)
+            return compilePython();
+
         switch (m_node->child1().useKind()) {
         case RealNumberUse: {
             LValue value = lowJSValue(m_node->child1(), ManualOperandSpeculation);
@@ -2289,6 +2307,7 @@ private:
         }
 
         case NotCellNorBigIntUse:
+        case PlainNumberUse:
         case NumberUse: {
             bool shouldConvertNonNumber = m_node->child1().useKind() == NotCellNorBigIntUse;
 
@@ -2315,7 +2334,7 @@ private:
             m_out.branch(valueIsNumber, usually(doubleCase), rarely(nonDoubleCase));
 
             m_out.appendTo(doubleCase, nonDoubleCase);
-            ValueFromBlock unboxedDouble = m_out.anchor(unboxDouble(value));
+            ValueFromBlock unboxedDouble = m_out.anchor(m_node->child1().useKind() == PlainNumberUse ? unboxPlainDouble(value) : unboxDouble(value));
             m_out.jump(continuation);
 
             if (shouldConvertNonNumber) {
@@ -2478,6 +2497,9 @@ private:
 
     void compileValueRep()
     {
+        if (m_graph.isPython())
+            return compilePython();
+
         switch (m_node->child1().useKind()) {
         case DoubleRepUse: {
             LValue value = lowDouble(m_node->child1());
@@ -2507,7 +2529,7 @@ private:
             return;
 
         case AnyIntUse: {
-            bool canIgnoreNegativeZero = bytecodeCanIgnoreNegativeZero(m_node->arithNodeFlags());
+            bool canIgnoreNegativeZero = bytecodeCanIgnoreNegativeZero(m_node->arithNodeFlags()) && !m_graph.isPython();
             setStrictInt52(jsValueToStrictInt52(m_node->child1(), lowJSValue(m_node->child1(), ManualOperandSpeculation), canIgnoreNegativeZero));
             return;
         }
@@ -2676,6 +2698,8 @@ private:
         StackAccessData* data = m_node->stackAccessData();
         switch (data->format) {
         case FlushedJSValue: {
+            if (m_node->child1().useKind() != UntypedUse)
+                return compilePython();
             LValue value = lowJSValue(m_node->child1());
             m_out.store64(value, addressFor(data->machineLocal));
             break;
@@ -6035,7 +6059,7 @@ IGNORE_CLANG_WARNINGS_END
             m_out.branch(
                 m_out.testIsZero32(
                     m_out.load8ZeroExt32(object, m_heaps.JSCell_typeInfoFlags),
-                    m_out.constInt32(OverridesGetPrototype)),
+                    m_out.constInt32(MayOverrideGetPrototype)),
                 usually(fastPath), rarely(slowPath));
 
             m_out.appendTo(slowPath, fastPath);
@@ -6063,7 +6087,7 @@ IGNORE_CLANG_WARNINGS_END
             m_out.branch(
                 m_out.testIsZero32(
                     m_out.load8ZeroExt32(object, m_heaps.JSCell_typeInfoFlags),
-                    m_out.constInt32(OverridesGetPrototype)),
+                    m_out.constInt32(MayOverrideGetPrototype)),
                 usually(fastPath), rarely(slowPath));
 
             m_out.appendTo(slowPath, fastPath);
@@ -11387,7 +11411,7 @@ IGNORE_CLANG_WARNINGS_END
                 LBasicBlock continuation = m_out.newBlock();
 
                 ValueFromBlock fastResult = m_out.anchor(value);
-                m_out.branch(isNumber(value, provenType(m_node->child1())), unsure(continuation), unsure(notNumber));
+                m_out.branch(isPlainNumber(value, provenType(m_node->child1())), unsure(continuation), unsure(notNumber));
 
                 // notNumber case.
                 LBasicBlock lastNext = m_out.appendTo(notNumber, continuation);
@@ -11421,7 +11445,7 @@ IGNORE_CLANG_WARNINGS_END
             LBasicBlock continuation = m_out.newBlock();
 
             ValueFromBlock fastResult = m_out.anchor(value);
-            m_out.branch(isNumber(value, provenType(m_node->child1())), unsure(continuation), unsure(notNumber));
+            m_out.branch(isPlainNumber(value, provenType(m_node->child1())), unsure(continuation), unsure(notNumber));
 
             // notNumber case.
             LBasicBlock lastNext = m_out.appendTo(notNumber, continuation);
@@ -11453,7 +11477,7 @@ IGNORE_CLANG_WARNINGS_END
         LBasicBlock continuation = m_out.newBlock();
 
         ValueFromBlock fastResult = m_out.anchor(value);
-        m_out.branch(isNumber(value, provenType(m_node->child1())), unsure(continuation), unsure(notNumber));
+        m_out.branch(isPlainNumber(value, provenType(m_node->child1())), unsure(continuation), unsure(notNumber));
 
         // notNumber case.
         LBasicBlock lastNext = m_out.appendTo(notNumber, continuation);
@@ -13417,6 +13441,8 @@ IGNORE_CLANG_WARNINGS_END
 
     void compileGetInternalField()
     {
+        if (m_node->isLengthOfTuple())
+            return setJSValue(boxInt32(m_out.load32NonNegative(lowCell(m_node->child1()), m_heaps.JSInternalFieldObjectImpl_internalFields[0])));
         setJSValue(
             m_out.load64(
                 lowCell(m_node->child1()),
@@ -14141,7 +14167,7 @@ IGNORE_CLANG_WARNINGS_END
         Edge calleeEdge = m_graph.child(node, 0);
         JSGlobalObject* calleeScope = nullptr;
         if (JSValue calleeValue = m_state.forNode(calleeEdge).value()) {
-            if (auto* callee = dynamicDowncast<JSFunction>(calleeValue)) {
+            if (auto* callee = m_graph.functionOrNull(calleeValue)) {
                 m_graph.freeze(callee);
                 calleeScope = callee->realm();
             }
@@ -17028,14 +17054,14 @@ IGNORE_CLANG_WARNINGS_END
         //   0 -> ArrayType, 1 -> DerivedArrayType (true), ProxyObjectType-ArrayType -> slow path, else -> false.
         static_assert(DerivedArrayType == ArrayType + 1, "ArrayType and DerivedArrayType must be consecutive");
         static_assert(ProxyObjectType > DerivedArrayType, "ProxyObjectType must be above DerivedArrayType");
-        LValue adjustedType = m_out.sub(m_out.load8ZeroExt32(value, m_heaps.JSCell_typeInfoType), m_out.constInt32(ArrayType));
+        LValue adjustedType = m_out.sub(m_out.load8ZeroExt32(value, m_heaps.JSCell_typeInfoType), m_out.constInt32(FirstArrayType));
         ValueFromBlock arrayResult = m_out.anchor(m_out.booleanTrue);
-        m_out.branch(m_out.belowOrEqual(adjustedType, m_out.constInt32(DerivedArrayType - ArrayType)),
+        m_out.branch(m_out.belowOrEqual(adjustedType, m_out.constInt32(DerivedArrayType - FirstArrayType)),
             usually(continuation), unsure(checkProxyBlock));
 
         m_out.appendTo(checkProxyBlock, slowPathBlock);
         ValueFromBlock otherCellResult = m_out.anchor(m_out.booleanFalse);
-        m_out.branch(m_out.equal(adjustedType, m_out.constInt32(ProxyObjectType - ArrayType)),
+        m_out.branch(m_out.equal(adjustedType, m_out.constInt32(ProxyObjectType - FirstArrayType)),
             rarely(slowPathBlock), usually(continuation));
 
         m_out.appendTo(slowPathBlock, continuation);
@@ -17261,7 +17287,7 @@ IGNORE_CLANG_WARNINGS_END
         LValue integerValueConvertedToDouble = tryDoubleToInt32AsDouble(doubleValue);
         if (!integerValueConvertedToDouble)
             integerValueConvertedToDouble = m_out.intToDouble(integerValue);
-        ValueFromBlock doubleResult = m_out.anchor(key);
+        ValueFromBlock doubleResult = m_out.anchor(m_graph.m_decodesPythonFloats ? boxDouble(doubleValue) : key);
         m_out.branch(m_out.doubleNotEqualOrUnordered(doubleValue, integerValueConvertedToDouble), unsure(continuation), unsure(convertibleCase));
 
         m_out.appendTo(convertibleCase, continuation);
@@ -18663,22 +18689,21 @@ IGNORE_CLANG_WARNINGS_END
         m_out.branch(m_out.notEqual(hasInstance, frozenPointer(defaultHasInstanceFunction)), unsure(continuation), unsure(defaultHasInstance));
 
         LBasicBlock lastNext = m_out.appendTo(defaultHasInstance, continuation);
-        ValueFromBlock implementsDefaultHasInstanceResult = m_out.anchor(m_out.testIsZero32(
-            m_out.load8ZeroExt32(constructor, m_heaps.JSCell_typeInfoFlags),
-            m_out.constInt32(ImplementsDefaultHasInstance)));
+        ValueFromBlock implementsDefaultHasInstanceResult = m_out.anchor(lacksTypeInfoFlags(constructor, ImplementsDefaultHasInstance));
         m_out.jump(continuation);
 
         m_out.appendTo(continuation, lastNext);
         setBoolean(m_out.phi(Int32, implementsDefaultHasInstanceResult, notDefaultHasInstanceResult));
     }
 
+    LValue lacksTypeInfoFlags(LValue cell, unsigned flags)
+    {
+        return m_out.notEqual(m_out.bitAnd(m_out.load8ZeroExt32(cell, m_heaps.JSCell_typeInfoFlags), m_out.constInt32(flags | CountsReferences)), m_out.constInt32(flags));
+    }
+
     void compileCheckTypeInfoFlags()
     {
-        speculate(
-            BadTypeInfoFlags, noValue(), nullptr,
-            m_out.testIsZero32(
-                m_out.load8ZeroExt32(lowCell(m_node->child1()), m_heaps.JSCell_typeInfoFlags),
-                m_out.constInt32(m_node->typeInfoOperand())));
+        speculate(BadTypeInfoFlags, noValue(), nullptr, lacksTypeInfoFlags(lowCell(m_node->child1()), m_node->typeInfoOperand()));
     }
 
     void compileHasStructureWithFlags()
@@ -18832,7 +18857,7 @@ IGNORE_CLANG_WARNINGS_END
         m_out.branch(
             m_out.testIsZero32(
                 m_out.load8ZeroExt32(object, m_heaps.JSCell_typeInfoFlags),
-                m_out.constInt32(OverridesGetPrototype)),
+                m_out.constInt32(MayOverrideGetPrototype)),
             usually(fastLoadPath), rarely(slowPath));
 
         m_out.appendTo(fastLoadPath, loadPolyProto);
@@ -27110,10 +27135,15 @@ IGNORE_CLANG_WARNINGS_END
     LValue unboxDouble(LValue jsValue, LValue* unboxedAsInt = nullptr)
     {
         LValue asInt = m_out.add(jsValue, m_numberTag);
+        if (m_graph.m_decodesPythonFloats)
+            asInt = decodePythonFloat(asInt);
         if (unboxedAsInt)
             *unboxedAsInt = asInt;
         return m_out.bitCast(asInt, Double);
     }
+    LValue decodePythonFloat(LValue bits);
+    LValue unboxPlainDouble(LValue jsValue);
+    LValue isPlainNumber(LValue jsValue, SpeculatedType);
     LValue boxDouble(LValue doubleValue)
     {
         return m_out.sub(m_out.bitCast(doubleValue, Int64), m_numberTag);
@@ -27140,7 +27170,7 @@ IGNORE_CLANG_WARNINGS_END
 
         m_out.appendTo(doubleCase, continuation);
         speculate(BadType, jsValueValue(boxedValue), edge.node(), isNotNumber(boxedValue, provenType(edge) & ~SpecInt32Only));
-        LValue doubleValue = unboxDouble(boxedValue);
+        LValue doubleValue = m_out.bitCast(m_out.add(boxedValue, m_numberTag), Double);
         ValueFromBlock doubleToInt52 = m_out.anchor(doubleToStrictInt52(BadType, edge.node(), doubleValue, canIgnoreNegativeZero));
         m_out.jump(continuation);
 
@@ -27410,7 +27440,17 @@ IGNORE_CLANG_WARNINGS_END
             speculateStringOrStringObject(edge);
             break;
         case NumberUse:
+        case PlainNumberUse:
             speculateNumber(edge);
+            break;
+        case PyFloatUse:
+        case PyRealFloatUse:
+        case PyFloatOrEmptyUse:
+        case PyTupleUse:
+        case PyDictUse:
+        case PyRangeUse:
+        case PyCallableUse:
+            speculatePython(edge);
             break;
         case RealNumberUse:
             speculateRealNumber(edge);
@@ -27871,20 +27911,20 @@ IGNORE_CLANG_WARNINGS_END
 
     LValue isFunction(LValue cell, SpeculatedType type = SpecFullTop)
     {
-        if (LValue proven = isProvenValue(type & SpecCell, SpecFunction))
+        if (LValue proven = isProvenValue(type & SpecCell, m_graph.functionSpeculation()))
             return proven;
-        return isType(cell, JSFunctionType);
+        return isType(cell, m_graph.functionType());
     }
     LValue isNotFunction(LValue cell, SpeculatedType type = SpecFullTop)
     {
-        if (LValue proven = isProvenValue(type & SpecCell, ~SpecFunction))
+        if (LValue proven = isProvenValue(type & SpecCell, ~m_graph.functionSpeculation()))
             return proven;
-        return isNotType(cell, JSFunctionType);
+        return isNotType(cell, m_graph.functionType());
     }
 
     LValue isExoticForTypeof(LValue cell, SpeculatedType type = SpecFullTop)
     {
-        if (!(type & (SpecObjectOther | SpecProxyObject)))
+        if (!(type & (m_graph.typeofMightBeFunction() & ~SpecFunction)))
             return m_out.booleanFalse;
         return m_out.testNonZero32(
             m_out.load8ZeroExt32(cell, m_heaps.JSCell_typeInfoFlags),
@@ -27938,7 +27978,7 @@ IGNORE_CLANG_WARNINGS_END
 
     void speculateFunction(Edge edge, LValue cell)
     {
-        FTL_TYPE_CHECK(jsValueValue(cell), edge, SpecFunction, isNotFunction(cell));
+        FTL_TYPE_CHECK(jsValueValue(cell), edge, m_graph.functionSpeculation(), isNotFunction(cell));
     }
 
     void speculateFunction(Edge edge)
@@ -28267,9 +28307,9 @@ IGNORE_CLANG_WARNINGS_END
 
         speculate(
             BadType, jsValueValue(cell), edge.node(),
-            m_out.testNonZero32(
+            m_out.equal(
                 m_out.load8ZeroExt32(cell, m_heaps.JSCell_typeInfoFlags),
-                m_out.constInt32(MasqueradesAsUndefined)));
+                m_out.constInt32(inlineFlagsOfMasqueraders)));
     }
 
     void speculateNumber(Edge edge)
@@ -28780,6 +28820,9 @@ IGNORE_CLANG_WARNINGS_END
 
     void blessSpeculationOutOfMemory(CheckValue* value, FormattedValue lowValue, const MethodOfGettingAValueProfile& profile, NodeOrigin origin)
     {
+        if (m_graph.isPython())
+            return blessSpeculation(value, PyFailure, lowValue, profile, origin);
+
         CodeOrigin opCatchOrigin;
         HandlerInfo* exceptionHandler;
         if (m_graph.willCatchExceptionInMachineFrame(origin.forExit, opCatchOrigin, exceptionHandler)) {
@@ -28829,6 +28872,8 @@ IGNORE_CLANG_WARNINGS_END
 
         AvailabilityMap availabilityMap = this->availabilityMap();
         availabilityMap.pruneByLiveness(m_graph, exitOrigin);
+        for (unsigned i = m_graph.isPython() && availabilityMap.m_locals.numberOfTmps() ? Py::numberOfAdjustments : 0; i--;)
+            availabilityMap.m_locals.tmp(i) = this->availabilityMap().m_locals.tmp(i);
 
         UncheckedKeyHashMap<Node*, ExitTimeObjectMaterialization*> map;
         availabilityMap.forEachAvailability(
@@ -28949,7 +28994,7 @@ IGNORE_CLANG_WARNINGS_END
             case JSConstant:
             case Int52Constant:
             case DoubleConstant:
-                return ExitValue::constant(node->asJSValue());
+                return ExitValue::constant(m_graph.constantForExit(node));
 
             default:
                 if (node->isPhantomAllocation())
@@ -29401,6 +29446,8 @@ void lowerDFGToB3(State& state)
 }
 
 } } // namespace JSC::FTL
+
+#include "PyLowerToB3Inlines.h"
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

@@ -87,6 +87,7 @@ struct OSREntryData {
     BitVector m_localsForcedDouble;
     BitVector m_localsForcedAnyInt;
     FixedVector<OSREntryReshuffling> m_reshufflings;
+    FixedVector<VirtualRegister> m_originalsOfTwins;
     BitVector m_machineStackUsed;
     
     void dumpInContext(PrintStream&, DumpContext*) const;

@@ -99,6 +99,10 @@ void dumpSpeculation(PrintStream& outStream, SpeculatedType value)
             else
                 isTop = false;
     
+#define DUMP(name) if (value & Spec##name) strOut.print(#name); else isTop = false;
+            DUMP(PyInstance) DUMP(PyTuple) DUMP(PyDict) DUMP(PySet) DUMP(PyRange) DUMP(PyGenerator) DUMP(PyCallable)
+#undef DUMP
+
             if (value & SpecObjectOther)
                 strOut.print("OtherObj");
             else
@@ -546,7 +550,7 @@ SpeculatedType speculationFromClassInfoInheritance(const ClassInfo* classInfo)
         return SpecStringObject | SpecObjectOther;
 
     if (classInfo->isSubClassOf(JSArray::info()))
-        return SpecArray | SpecDerivedArray;
+        return SpecArray | SpecDerivedArray | SpecPyTuple | SpecObjectOther;
 
     if (classInfo->isSubClassOf(JSFunction::info()))
         return SpecFunction;
@@ -643,9 +647,12 @@ static ALWAYS_INLINE SpeculatedType speculationFromValueImpl(JSValue value)
         double number = value.asNumber();
         if (number != number)
             return SpecDoublePureNaN;
+        if (value.isIntegralFloat())
+            return SpecNonIntAsDouble;
         if (value.isAnyInt())
             return SpecAnyIntAsDouble;
-        return SpecNonIntAsDouble;
+        // To Python, the -0 of JavaScript is an int.
+        return avoidStringDereference && !number ? SpecDoubleReal : SpecNonIntAsDouble;
     }
     if (value.isCell())
         return speculationFromCellImpl<avoidStringDereference>(value.asCell());
@@ -667,7 +674,7 @@ SpeculatedType speculationFromValueForProfiling(JSValue value)
 
 SpeculatedType int52AwareSpeculationFromValue(JSValue value)
 {
-    if (!value.isAnyInt())
+    if (!value.isAnyInt() || value.isIntegralFloat())
         return speculationFromValue(value);
 
     int64_t intValue = value.asAnyInt();
@@ -755,6 +762,14 @@ std::optional<SpeculatedType> speculationFromJSType(JSType type)
         return SpecMapIteratorObject;
     case JSSetIteratorType:
         return SpecSetIteratorObject;
+    case PyInstanceType:
+    case PyTupleType:
+    case PyDictType:
+    case PySetType:
+    case PyRangeType:
+    case PyGeneratorType:
+    case PyCallableType:
+        return speculatedTypeMapping[type];
 #define JSC_DEFINE_TYPED_ARRAY_SPECULATION(type) \
     case type##ArrayType: \
         return Spec##type##Array;

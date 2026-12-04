@@ -89,6 +89,11 @@ public:
                     break;
                 }
                     
+                case PyIntrinsic:
+                    if (node->isPyIntrinsic(Py::Intrinsic::Hold))
+                        usedOperands.setOperand(node->pyData().pointer<StackAccessData>()->operand, true);
+                    break;
+
                 case PutStack:
                 case GetStack: {
                     StackAccessData* stack = node->stackAccessData();
@@ -130,6 +135,9 @@ public:
             allocation[i] = m_graph.m_nextMachineLocal++;
         }
         
+        if (m_graph.isPython())
+            m_graph.m_nextMachineLocal = std::max<unsigned>(m_graph.m_nextMachineLocal, m_graph.maxInlineDepth() * Py::minFrameSize / sizeof(Register));
+
         for (unsigned i = m_graph.m_variableAccessData.size(); i--;) {
             VariableAccessData* variable = &m_graph.m_variableAccessData[i];
             if (!variable->isRoot())
@@ -172,9 +180,29 @@ public:
         else
             codeBlock()->setScopeRegister(assign(usedOperands, allocation, codeBlock()->scopeRegister()));
 
+        auto pythonVariablesOf = [&](InlineCallFrame* inlineCallFrame, unsigned position) {
+            Vector<ValueRecovery> result;
+            m_graph.forAllPythonVariables(inlineCallFrame, [&](Operand operand) {
+                VirtualRegister slot = assign(usedOperands, allocation, operand);
+                FlushFormat format = m_graph.m_argumentPositions[position++].flushFormat();
+                result.append(slot.isValid() && format != DeadFlush ? ValueRecovery::displacedInJSStack(slot, dataFormatFor(format)) : ValueRecovery::constant({ }));
+            });
+            return FixedVector<ValueRecovery>(WTF::move(result));
+        };
+        if (m_graph.isPython())
+            m_graph.m_pythonVariables = pythonVariablesOf(nullptr, 0);
+        for (CodeOrigin origin : m_graph.m_pythonTemporaries.keys()) {
+            m_graph.forAllStoredPythonTemporaries(origin, [&](Operand operand, ValueRecovery& recovery) {
+                VirtualRegister slot = assign(usedOperands, allocation, operand);
+                recovery = slot.isValid() ? ValueRecovery::displacedInJSStack(slot, DataFormatJS) : ValueRecovery::constant({ });
+            });
+        }
+
         for (unsigned i = m_graph.m_inlineVariableData.size(); i--;) {
             InlineVariableData data = m_graph.m_inlineVariableData[i];
             InlineCallFrame* inlineCallFrame = data.inlineCallFrame;
+            if (m_graph.isPython())
+                inlineCallFrame->m_pythonVariables = pythonVariablesOf(inlineCallFrame, data.argumentPositionStart);
             
             if (inlineCallFrame->isVarargs())
                 inlineCallFrame->argumentCountRegister = assign(usedOperands, allocation, VirtualRegister(inlineCallFrame->stackOffset + CallFrameSlot::argumentCountIncludingThis));

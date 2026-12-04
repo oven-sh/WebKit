@@ -201,7 +201,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTTypedArraySetOfAnyValue, EncodedJSValue, (I
         size_t position = offset.isUndefined() ? 0 : offset.isInt32() ? offset.asInt32() : static_cast<size_t>(offset.asDouble());
         size_t count = source->lengthRaw();
         size_t room = target->lengthRaw();
-        if (isFixed(target) && isFixed(source) && position <= room && count <= room - position) [[likely]] {
+        if (isFixed(target) && !target->isImmutable() && isFixed(source) && position <= room && count <= room - position) [[likely]] {
             unsigned shift = logElementSize(target->type());
             memmove(static_cast<uint8_t*>(target->vector()) + (position << shift), source->vector(), count << shift);
             return { JSValue::encode(jsUndefined()), nullptr };

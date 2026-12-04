@@ -31,7 +31,7 @@ enum FunctionKind (| engine isClassConstructor: Bool) {
 }
 flags FunctionFlags {
     IsAsync IsGenerator IsSloppy HasRestParameter HasThis HasNewTarget TakesCallee HasArgumentCount HasHiddenRest IsChecked IsHiddenInStackTraces
-    HasExplicitName IsNakedConstructor IsNamedByComputedKey IsAlwaysInlined
+    HasExplicitName IsNakedConstructor IsNamedByComputedKey IsAlwaysInlined InitializesNothing
 }
 flags FunctionSyntax { HasLiveAwait IsEvaluatedScript IsShownAsNativeCode IsShownInHelperModule MayImportOwnOriginal MayRunAsOriginal IsWrappedModuleBody RunsOncePerClosure }
 enum EntryParameter (presentWith: FunctionFlags) {

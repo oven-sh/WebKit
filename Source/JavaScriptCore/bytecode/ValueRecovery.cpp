@@ -28,6 +28,7 @@
 
 #include "CodeBlock.h"
 #include "JSCJSValueInlines.h"
+#include "PyDFG.h"
 
 namespace JSC {
 
@@ -43,6 +44,10 @@ JSValue ValueRecovery::recover(CallFrame* callFrame) const
     case StrictInt52DisplacedInJSStack:
         return jsNumber(callFrame->r(virtualRegister()).unboxedStrictInt52());
     case DoubleDisplacedInJSStack:
+#if ENABLE(DFG_JIT)
+        if (callFrame->codeBlock()->isPython())
+            return Py::boxFloat(callFrame->r(virtualRegister()).unboxedDouble());
+#endif
         return jsNumber(purifyNaN(callFrame->r(virtualRegister()).unboxedDouble()));
     case CellDisplacedInJSStack:
         return callFrame->r(virtualRegister()).unboxedCell();

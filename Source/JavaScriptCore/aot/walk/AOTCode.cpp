@@ -83,7 +83,7 @@ bool takesAnyNaN(const Operation& user, uint32_t operandIndex)
     if (user.opcode == Opcode::PutDataViewElement)
         return operandIndex == OperandIndex::PutDataViewElement::value;
     if (user.opcode == Opcode::PutTypedArrayElement)
-        return operandIndex == OperandIndex::PutTypedArrayElement::value && hasInlineElementAccess(user.typedArrayType()) && !isClamped(user.typedArrayType());
+        return operandIndex == OperandIndex::PutTypedArrayElement::value && user.level() == KnowledgeLevel::Proven && hasInlineElementAccess(user.typedArrayType()) && !isClamped(user.typedArrayType());
     return handsOnBitsOfNaN(user);
 }
 

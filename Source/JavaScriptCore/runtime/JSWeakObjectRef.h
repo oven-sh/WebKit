@@ -29,6 +29,8 @@
 
 namespace JSC {
 
+namespace Py { JSCell* lentUnlessDead(JSCell*); }
+
 class JSWeakObjectRef final : public JSNonFinalObject {
 public:
     using Base = JSNonFinalObject;
@@ -47,6 +49,8 @@ public:
     JSCell* deref(VM& vm)
     {
         if (m_value && vm.currentWeakRefVersion() != m_lastAccessVersion) {
+            if (vm.pythonRuntime && !Py::lentUnlessDead(m_value.get()))
+                return nullptr;
             m_lastAccessVersion = vm.currentWeakRefVersion();
             // Perform a GC barrier here so we rescan this object and keep the object alive if we wouldn't otherwise.
             vm.writeBarrier(this);

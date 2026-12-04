@@ -155,7 +155,10 @@ inline JSArrayBufferView* speciesConstruct(JSGlobalObject* globalObject, ViewCla
             return nullptr;
         }
 
-        validateTypedArray(globalObject, view);
+        if (length)
+            validateTypedArrayForWriting(globalObject, view);
+        else
+            validateTypedArray(globalObject, view);
         RETURN_IF_EXCEPTION(scope, nullptr);
 
         // https://tc39.es/ecma262/#typedarray-create
@@ -292,7 +295,7 @@ inline EncodedJSValue genericTypedArrayViewProtoFuncSet(VM& vm, JSGlobalObject* 
     } else
         offset = 0;
 
-    validateTypedArray(globalObject, thisObject);
+    validateTypedArrayForWriting(globalObject, thisObject);
     RETURN_IF_EXCEPTION(scope, { });
 
     JSValue source = callFrame->uncheckedArgument(0);
@@ -320,7 +323,7 @@ inline EncodedJSValue genericTypedArrayViewProtoFuncCopyWithin(VM& vm, JSGlobalO
 
     // 22.2.3.5
     ViewClass* thisObject = uncheckedDowncast<ViewClass>(callFrame->thisValue());
-    validateTypedArray(globalObject, thisObject);
+    validateTypedArrayForWriting(globalObject, thisObject);
     RETURN_IF_EXCEPTION(scope, { });
 
     size_t length = thisObject->length();
@@ -661,7 +664,7 @@ inline EncodedJSValue genericTypedArrayViewProtoFuncFill(VM& vm, JSGlobalObject*
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     ViewClass* thisObject = uncheckedDowncast<ViewClass>(callFrame->thisValue());
-    validateTypedArray(globalObject, thisObject);
+    validateTypedArrayForWriting(globalObject, thisObject);
     RETURN_IF_EXCEPTION(scope, { });
 
     size_t length = thisObject->length();
@@ -1596,7 +1599,7 @@ inline EncodedJSValue genericTypedArrayViewProtoFuncReverse(VM& vm, JSGlobalObje
 
     // 22.2.3.21
     ViewClass* thisObject = uncheckedDowncast<ViewClass>(callFrame->thisValue());
-    validateTypedArray(globalObject, thisObject);
+    validateTypedArrayForWriting(globalObject, thisObject);
     RETURN_IF_EXCEPTION(scope, { });
 
     typename ViewClass::ElementType* array = thisObject->typedVector();
@@ -1736,7 +1739,7 @@ inline EncodedJSValue genericTypedArrayViewProtoFuncSort(VM& vm, JSGlobalObject*
 
     // https://tc39.es/ecma262/#sec-%typedarray%.prototype.sort
     ViewClass* thisObject = uncheckedDowncast<ViewClass>(callFrame->thisValue());
-    validateTypedArray(globalObject, thisObject);
+    validateTypedArrayForWriting(globalObject, thisObject);
     RETURN_IF_EXCEPTION(scope, { });
 
     RELEASE_AND_RETURN(scope, genericTypedArrayViewProtoFuncSortImpl(vm, globalObject, thisObject, comparatorValue));

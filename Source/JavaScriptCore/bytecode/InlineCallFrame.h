@@ -194,6 +194,7 @@ struct InlineCallFrame {
     }
     
     FixedVector<ValueRecovery> m_argumentsWithFixup; // Includes 'this' and arity fixups.
+    FixedVector<ValueRecovery> m_pythonVariables;
     WriteBarrier<CodeBlock> baselineCodeBlock;
     CodeOrigin directCaller;
 

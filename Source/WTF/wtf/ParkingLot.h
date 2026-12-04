@@ -196,6 +196,8 @@ private:
         const void* address, unsigned count,
         NOESCAPE const ScopedLambda<intptr_t(UnparkResult)>& callback);
 
+    friend class AutomaticThread;
+    static void forgetAllThreads();
     WTF_EXPORT_PRIVATE static void forEachImpl(NOESCAPE const ScopedLambda<void(uintptr_t, const void*)>&);
 };
 

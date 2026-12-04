@@ -113,6 +113,15 @@ bool hasCapacityToUseLargeGigacage();
     \
     v(Bool, useLLInt,  true, Normal, "allows the LLINT to be used if true"_s) \
     v(Bool, useJIT, jitEnabledByDefault(), Normal, "allows the executable pages to be allocated for JIT and thunks if true"_s) \
+    v(Unsigned, verifyPythonLifetimes, 0, Normal, "recounts the references of Python objects every so many calls from native code"_s) \
+    v(Bool, stressPythonLifetimes, false, Normal, "crashes if a Python object is used after its death"_s) \
+    v(Unsigned, stressPythonLoans, 0, Normal, "pretends that JavaScript gets the arguments of calls from native code, and collects every so many calls"_s) \
+    v(Unsigned, stressPythonExits, 0, Normal, "leaves optimized Python code after at most so many checks"_s) \
+    v(Bool, usePythonRetainSinking, true, Normal, nullptr) \
+    v(Bool, pollInPythonLoops, false, Normal, "optimized loops never exit for an interrupt"_s) \
+    v(Bool, logPythonLifetimes, false, Normal, nullptr) \
+    v(OptionString, auditPythonLifetimes, nullptr, Normal, "file that lists what native code holds on to without need"_s) \
+    v(Bool, compilePythonStatically, false, Normal, "without the JIT, runs Python code through the ahead-of-time compiler when it is first called"_s) \
     v(Bool, useBaselineJIT, true, Normal, "allows the baseline JIT to be used if true"_s) \
     v(Bool, useDFGJIT, jitEnabledByDefault(), Normal, "allows the DFG JIT to be used if true"_s) \
     v(Bool, useRegExpJIT, jitEnabledByDefault(), Normal, "allows the RegExp JIT to be used if true"_s) \

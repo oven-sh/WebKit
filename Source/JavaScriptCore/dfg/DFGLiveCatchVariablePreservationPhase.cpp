@@ -188,7 +188,7 @@ public:
             {
                 CatchHandler newHandler = catchHandler(node->origin.semantic);
                 if (newHandler.info != currentExceptionHandler.info && currentExceptionHandler)
-                    flushEverything(node->origin, nodeIndex);
+                    flushEverything(node->origin, nodeIndex + (node->op() == ExitOK));
                 // Only now: the flush above is for the handler we are leaving, and try ranges can be adjacent.
                 if (newHandler && newHandler != currentExceptionHandler) {
                     liveAtCatchHead.fill(false);

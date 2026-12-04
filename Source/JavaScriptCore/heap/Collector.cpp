@@ -37,6 +37,7 @@
 #include "JSCInlines.h"
 #include "MarkedBlockCage.h"
 #include "MarkingConstraintSet.h"
+#include "PyHooks.h"
 #include "MutatorScheduler.h"
 #include "SpaceTimeMutatorScheduler.h"
 #include "StochasticSpaceTimeMutatorScheduler.h"
@@ -327,7 +328,7 @@ void Collector::collectInCollectorThread()
 
 bool Collector::tryEnsureThreadForWork()
 {
-#if ENABLE(AOT)
+#if USE(BUN_JSC_ADDITIONS)
     if (!Thread::survivesFailedCreation())
         return true;
     Locker locker { *m_threadLock };
@@ -553,15 +554,17 @@ void Collector::setUpVisitors(CollectionScope scope)
     HeapVersion markingVersion = m_heaps.first()->objectSpace().markingVersion();
     bool isAnalyzingHeap = false;
     bool validatesCellVisits = false;
+    bool reportsToPython = false;
     forEachHeap([&](Heap& heap) {
         ASSERT(heap.objectSpace().markingVersion() == markingVersion);
         if (heap.vm().isAnalyzingHeap())
             isAnalyzingHeap = true;
         validatesCellVisits |= heap.validatesCellVisits();
+        reportsToPython |= heap.vm().pythonRuntime && Py::willStartMarking(heap.vm(), scope);
     });
     forEachSlotVisitor(
         [&](SlotVisitor& visitor) {
-            visitor.didStartMarking(scope, markingVersion, isAnalyzingHeap, validatesCellVisits);
+            visitor.didStartMarking(scope, markingVersion, isAnalyzingHeap, validatesCellVisits, reportsToPython);
         });
     if (Options::verifyGC()) [[unlikely]] {
         m_verifierSlotVisitor = makeUnique<VerifierSlotVisitor>(*this);
@@ -652,6 +655,13 @@ NEVER_INLINE bool Collector::runFixpointPhase(GCConductor conn)
         // FIXME: The visitor.isEmpty() check is most likely not needed.
         // https://bugs.webkit.org/show_bug.cgi?id=180310
         if (converged && visitor.isEmpty()) {
+            forEachHeap([&](Heap& heap) {
+                if (heap.vm().pythonRuntime)
+                    Py::markingDidConverge(heap.vm(), visitor);
+            });
+        }
+
+        if (converged && visitor.isEmpty()) {
             assertMarkStacksEmpty();
             return changePhase(conn, CollectorPhase::End);
         }
@@ -671,7 +681,9 @@ NEVER_INLINE bool Collector::runFixpointPhase(GCConductor conn)
 
     {
         ParallelModeEnabler enabler(visitor);
-        visitor.drainInParallel(m_scheduler->timeToResume());
+        bool mayResume = true;
+        forEachHeap([&](Heap& heap) { mayResume &= !heap.mayLoseCellHeaders && !heap.isSparingCells; });
+        visitor.drainInParallel(mayResume ? m_scheduler->timeToResume() : MonotonicTime::infinity());
     }
 
     m_scheduler->synchronousDrainingDidStall();

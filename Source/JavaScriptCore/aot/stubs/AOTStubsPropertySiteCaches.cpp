@@ -551,6 +551,11 @@ static void emitLengthAtSite(StubAssembler& jit, std::optional<int32_t> asked, L
     jit.returnFlags32(CCallHelpers::Equal, found, TrustedImm32(*asked));
 
     isNoInt32.link(&jit);
+    if (jit.policy().decodesPythonFloats) {
+        const FPRReg number = jit.allocateScratch(FPRInfo::fpRegT0);
+        jit.unboxDoubleWithoutAssertions(found, found, number);
+        jit.boxDouble(number, found);
+    }
     jit.move(TrustedImm64(JSValue::encode(JSValue(JSValue::EncodeAsDouble, static_cast<double>(*asked)))), scratch);
     if (*asked) {
         jit.returnFlags64(CCallHelpers::Equal, found, scratch);

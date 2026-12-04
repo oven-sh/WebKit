@@ -92,7 +92,7 @@ Graph::Graph(VM& vm, Plan& plan)
 {
     ASSERT(m_profiledBlock);
     
-    m_hasDebuggerEnabled = m_profiledBlock->wasCompiledWithDebuggingOpcodes() || Options::forceDebuggerBytecodeGeneration();
+    m_hasDebuggerEnabled = !isPython() && (m_profiledBlock->wasCompiledWithDebuggingOpcodes() || Options::forceDebuggerBytecodeGeneration());
     
     m_indexingCache = makeUniqueWithoutFastMallocCheck<FlowIndexing>(*this);
     m_abstractValuesCache = makeUniqueWithoutFastMallocCheck<FlowMap<AbstractValue>>(*this);
@@ -361,6 +361,8 @@ void Graph::dump(PrintStream& out, const char* prefixStr, Node* node, DumpContex
             out.print(comma, "machine:"_s, data->machineLocal);
         out.print(comma, data->format);
     }
+    if (node->hasPyData())
+        Py::dump(out, node);
     if (node->hasUnlinkedOperand())
         out.print(comma, node->unlinkedOperand());
     if (node->hasVectorLengthHint())

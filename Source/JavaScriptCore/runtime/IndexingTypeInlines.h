@@ -36,7 +36,7 @@ inline IndexingType indexingTypeForValue(JSValue value)
     if (value.isInt32())
         return Int32Shape;
 
-    if (value.isNumber() && value.asNumber() == value.asNumber() && Options::allowDoubleShape())
+    if (value.isNumber() && !std::isnan(value.asNumberUnlessBoxedNaN()) && Options::allowDoubleShape())
         return DoubleShape;
 
     return ContiguousShape;

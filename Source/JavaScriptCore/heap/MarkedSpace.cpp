@@ -312,6 +312,25 @@ void MarkedSpace::sweepPreciseAllocations()
     m_preciseAllocationsNurseryOffset = m_preciseAllocations.size();
 }
 
+void MarkedSpace::destroyPreciseAllocation(PreciseAllocation& allocation)
+{
+    unsigned index = allocation.indexInSpace();
+    auto fillWith = [&](unsigned other) {
+        m_preciseAllocations[index] = m_preciseAllocations[other];
+        m_preciseAllocations[index]->setIndexInSpace(index);
+        index = other;
+    };
+    if (index < m_preciseAllocationsNurseryOffset)
+        fillWith(--m_preciseAllocationsNurseryOffset);
+    if (index != m_preciseAllocations.size() - 1)
+        fillWith(m_preciseAllocations.size() - 1);
+    m_preciseAllocations.removeLast();
+    if (auto& set = preciseAllocationSet())
+        set->remove(allocation.cell());
+    m_capacity -= allocation.cellSize();
+    allocation.destroy();
+}
+
 void MarkedSpace::prepareForAllocation()
 {
     ASSERT(!Thread::mayBeGCThread() || heap().worldIsStopped());

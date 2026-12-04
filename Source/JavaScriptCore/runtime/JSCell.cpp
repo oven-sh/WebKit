@@ -41,6 +41,11 @@ const ASCIILiteral SymbolCoercionError { "Cannot convert a symbol to a string"_s
 static_assert(sizeof(JSCell) == sizeof(uint64_t), "jscell is eight bytes");
 STATIC_ASSERT_IS_TRIVIALLY_DESTRUCTIBLE(JSCell);
 
+TypeInfo::InlineTypeFlags JSCell::inlineTypeFlagsOfStructure() const
+{
+    return structureID().decontaminate().decode()->typeInfo().inlineTypeFlags();
+}
+
 void JSCell::destroy(JSCell* cell)
 {
     cell->JSCell::~JSCell();

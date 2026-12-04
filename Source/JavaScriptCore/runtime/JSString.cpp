@@ -30,6 +30,7 @@
 #include "JSGlobalObjectInlines.h"
 #include "JSObjectInlines.h"
 #include "JSStringVisitInlines.h"
+#include "PyHooks.h"
 #include "StringObject.h"
 #include "StrongInlines.h"
 #include "StructureCreateInlines.h"
@@ -376,6 +377,27 @@ GCOwnedDataScope<AtomStringImpl*> JSRopeString::resolveRopeToExistingAtomString(
     return { this, existingAtomString.get() };
 }
 
+// For a string that is looked at again and again while it grows.
+template<typename CharacterType>
+RefPtr<StringImpl> JSRopeString::tryResolveByAppending(VM& vm) const
+{
+    JSString* first = fiber0();
+    while (first->length() >= length() / 2 && first->isNonSubstringRope())
+        first = static_cast<JSRopeString*>(first)->fiber0();
+    if (first->length() < length() / 2 || first->isRope() || first->cellSize() < sizeof(JSRopeString) || first->is8Bit() != is8Bit())
+        return nullptr;
+    StringImpl* room = Py::roomAfter(vm, *first->valueInternal().impl(), length());
+    if (!room)
+        return nullptr;
+    auto buffer = spanConstCast<CharacterType>(room->span<CharacterType>());
+    for (const JSString* string = this; string != first;) {
+        auto* rope = static_cast<const JSRopeString*>(std::exchange(string, static_cast<const JSRopeString*>(string)->fiber0()));
+        if (rope->fiber1())
+            resolveToBuffer(rope->fiber1(), rope->fiber2(), nullptr, buffer.first(rope->length()).subspan(string->length()), std::bit_cast<uint8_t*>(vm.softStackLimit()));
+    }
+    return StringImpl::createSubstringSharingImpl(*room, 0, length());
+}
+
 template<bool reportAllocation, typename Function>
 const String& JSRopeString::resolveRopeWithFunction(JSGlobalObject* nullOrGlobalObjectForOOM, NOESCAPE const Function& function) const
 {
@@ -389,6 +411,15 @@ const String& JSRopeString::resolveRopeWithFunction(JSGlobalObject* nullOrGlobal
         ASSERT(!substringBase()->isRope());
         convertToNonRope(function(makeCharactersOfSubstring(*this, *substringBase()->valueInternal().impl(), substringOffset(), length())));
         return valueInternal();
+    }
+
+    if (reportAllocation && length() >= Py::lengthWorthSharing && vm.pythonRuntime) [[unlikely]] {
+        if (RefPtr newImpl = is8Bit() ? tryResolveByAppending<Latin1Character>(vm) : tryResolveByAppending<char16_t>(vm)) {
+            size_t sizeToReport = newImpl->cost();
+            convertToNonRope(function(newImpl.releaseNonNull()));
+            vm.heap.reportExtraMemoryAllocated(this, sizeToReport);
+            return valueInternal();
+        }
     }
 
     if (is8Bit()) {

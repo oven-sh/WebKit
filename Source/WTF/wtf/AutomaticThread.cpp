@@ -28,7 +28,9 @@
 
 #include <wtf/DataLog.h>
 #include <wtf/FastMalloc.h>
+#include <wtf/NeverDestroyed.h>
 #include <wtf/PageBlock.h>
+#include <wtf/Scope.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/Threading.h>
 
@@ -52,14 +54,14 @@ AutomaticThreadCondition::AutomaticThreadCondition() = default;
 
 AutomaticThreadCondition::~AutomaticThreadCondition() = default;
 
-void AutomaticThreadCondition::notifyOne(const AbstractLocker& locker)
+bool AutomaticThreadCondition::notifyOne(const AbstractLocker& locker)
 {
 #if USE(MIMALLOC)
     // A thread that is releasing its free memory only sees the notification when it is done with that.
     for (auto& thread : m_threads) {
         if (thread->isWaiting(locker) && !thread->m_isReleasingFreeMemory) {
             thread->notify(locker);
-            return;
+            return true;
         }
     }
 #endif
@@ -67,18 +69,19 @@ void AutomaticThreadCondition::notifyOne(const AbstractLocker& locker)
     for (auto& thread : m_threads) {
         if (thread->isWaiting(locker)) {
             thread->notify(locker);
-            return;
+            return true;
         }
     }
 
     for (auto& thread : m_threads) {
         if (!thread->hasUnderlyingThread(locker)) {
             thread->start(locker);
-            return;
+            return thread->hasUnderlyingThread(locker);
         }
     }
 
     m_condition.notifyOne();
+    return true;
 }
 
 void AutomaticThreadCondition::notifyAll(const AbstractLocker& locker)
@@ -120,6 +123,65 @@ bool AutomaticThreadCondition::contains(const AbstractLocker&, AutomaticThread* 
     return m_threads.containsIf([&](auto& t) { return t.get() == thread; });
 }
 
+static Lock allAutomaticThreadsLock;
+static HashSet<AutomaticThread*>& allAutomaticThreads() WTF_REQUIRES_LOCK(allAutomaticThreadsLock)
+{
+    static NeverDestroyed<HashSet<AutomaticThread*>> threads;
+    return threads;
+}
+
+static Vector<Lock*>& locksHeldForFork() WTF_REQUIRES_LOCK(allAutomaticThreadsLock)
+{
+    static NeverDestroyed<Vector<Lock*>> locks;
+    return locks;
+}
+
+void AutomaticThread::willFork() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
+{
+    for (;; Thread::yield()) {
+        allAutomaticThreadsLock.lock();
+        bool allAreIdle = std::ranges::all_of(allAutomaticThreads(), [](AutomaticThread* thread) WTF_IGNORES_THREAD_SAFETY_ANALYSIS {
+            if (!locksHeldForFork().contains(thread->m_lock.get())) {
+                if (!thread->m_lock->tryLock())
+                    return false;
+                locksHeldForFork().append(thread->m_lock.get());
+            }
+            return !thread->m_hasUnderlyingThread || thread->m_isWaiting;
+        });
+        Thread::willFork();
+        if (allAreIdle)
+            return;
+        didFork(false);
+    }
+}
+
+static std::atomic<bool> areEnding;
+
+void AutomaticThread::endIdleThreads() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
+{
+    for (areEnding = true; areEnding; Thread::yield()) {
+        willFork();
+        areEnding = std::ranges::count_if(allAutomaticThreads(), [](AutomaticThread* thread) {
+            thread->m_waitCondition.notifyOne();
+            return thread->m_hasUnderlyingThread;
+        });
+        didFork(false);
+    }
+}
+
+void AutomaticThread::didFork(bool isChild) WTF_IGNORES_THREAD_SAFETY_ANALYSIS
+{
+    if (isChild) {
+        ParkingLot::forgetAllThreads();
+        for (AutomaticThread* thread : allAutomaticThreads())
+            thread->m_hasUnderlyingThread = thread->m_isWaiting = thread->m_isReleasingFreeMemory = false;
+    }
+    Thread::didFork(isChild);
+    for (Lock* lock : std::exchange(locksHeldForFork(), { }))
+        lock->unlock();
+    allAutomaticThreadsLock.unlock();
+}
+
 AutomaticThread::AutomaticThread(const AbstractLocker& locker, Box<Lock> lock, Ref<AutomaticThreadCondition>&& condition, Seconds timeout)
     : AutomaticThread(locker, lock, WTF::move(condition), ThreadType::Unknown, timeout)
 {
@@ -140,6 +202,8 @@ AutomaticThread::AutomaticThread(const AbstractLocker& locker, Box<Lock> lock, R
     if (verbose)
         dataLog(RawPointer(this), ": Allocated AutomaticThread.\n");
     m_condition->add(locker, this);
+    Locker allThreadsLocker { allAutomaticThreadsLock };
+    allAutomaticThreads().add(this);
 }
 
 AutomaticThread::~AutomaticThread()
@@ -151,6 +215,8 @@ AutomaticThread::~AutomaticThread()
     // It's possible that we're in a waiting state with the thread shut down. This is a goofy way to
     // die, but it could happen.
     m_condition->remove(locker, this);
+    Locker allThreadsLocker { allAutomaticThreadsLock };
+    allAutomaticThreads().remove(this);
 }
 
 bool AutomaticThread::tryStop(const AbstractLocker&)
@@ -182,7 +248,7 @@ void AutomaticThread::join()
         m_isRunningCondition.wait(*m_lock);
 }
 
-#if ENABLE(AOT)
+#if USE(BUN_JSC_ADDITIONS)
 bool AutomaticThread::tryEnsureUnderlyingThread(const AbstractLocker& locker)
 {
     if (!m_hasUnderlyingThread)
@@ -201,6 +267,16 @@ void AutomaticThread::start(const AbstractLocker&)
     
     m_hasUnderlyingThread = true;
 
+#if OS(UNIX)
+    // What the process is sent is for the threads of the program, which may be blocking it.
+    sigset_t blocked, previous;
+    sigfillset(&blocked);
+    for (int fault : { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP, SIGABRT, SIGSYS })
+        sigdelset(&blocked, fault);
+    pthread_sigmask(SIG_SETMASK, &blocked, &previous);
+    auto restoreMask = makeScopeExit([&] { pthread_sigmask(SIG_SETMASK, &previous, nullptr); });
+#endif
+
     auto stackSpec = stackSpecification();
     switch (stackSpec.kind()) {
     case StackAllocationSpecification::Kind::Default:
@@ -213,7 +289,7 @@ void AutomaticThread::start(const AbstractLocker&)
         break;
     }
 
-#if ENABLE(AOT)
+#if USE(BUN_JSC_ADDITIONS)
     auto entryPoint =
 #else
     Thread::create(
@@ -299,7 +375,7 @@ void AutomaticThread::start(const AbstractLocker&)
                             m_waitCondition.waitFor(*m_lock, timeout);
                         if (verbose && !awokenByNotify && !m_isWaiting)
                             dataLog(RawPointer(this), ": waitFor timed out, but notified via m_isWaiting flag!\n");
-                        if (m_isWaiting && shouldSleep(locker)) {
+                        if (m_isWaiting && (shouldSleep(locker) || areEnding)) {
                             m_isWaiting = false;
                             if (verbose)
                                 dataLog(RawPointer(this), ": Going to sleep!\n");
@@ -321,7 +397,7 @@ void AutomaticThread::start(const AbstractLocker&)
                 }
                 RELEASE_ASSERT(result == WorkResult::Continue);
             }
-#if ENABLE(AOT)
+#if USE(BUN_JSC_ADDITIONS)
         };
 
     if (Thread::survivesFailedCreation() && (failedCreation == FailedCreation::IsReported || isOptional())) {

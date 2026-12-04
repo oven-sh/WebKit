@@ -123,6 +123,8 @@ public:
 
 #if USE(BUN_JSC_ADDITIONS)
     void forEachPendingReaction(const ScopedLambda<bool(InternalMicrotask, JSValue, JSValue)>&) const;
+    // Whether a promise or a module that waits for this one, however indirectly, is wanted.
+    bool holdsUp(const ScopedLambda<bool(JSCell*)>& isWanted, bool followsAll = false);
     // The promise that a reaction with this cell settles, directly or at the end of a chain of reactions.
     JS_EXPORT_PRIVATE static JSPromise* promiseForReactionCell(JSCell*);
 #endif

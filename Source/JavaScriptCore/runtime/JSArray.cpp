@@ -1109,7 +1109,7 @@ bool JSArray::fastSplice(JSGlobalObject* globalObject, uint64_t length, uint64_t
     } else if (type == ArrayWithDouble) {
         for (EncodedJSValue item : items) {
             JSValue value = JSValue::decode(item);
-            if (!value.isNumber() || std::isnan(value.asNumber()))
+            if (!value.isNumber() || std::isnan(value.asNumberUnlessBoxedNaN()))
                 return false;
         }
     }
@@ -1175,7 +1175,7 @@ JSString* JSArray::fastToString(JSGlobalObject* globalObject)
     if (canUseFastArrayJoin(this)) [[likely]] {
         const Latin1Character comma = ',';
 
-        bool isCoW = isCopyOnWrite(this->indexingMode());
+        bool isCoW = canShareButterfly();
         JSCellButterfly* immutableButterfly = nullptr;
         if (isCoW) {
             immutableButterfly = JSCellButterfly::fromButterfly(this->butterfly());
@@ -1715,7 +1715,7 @@ JSArray* JSArray::fastSlice(JSGlobalObject* globalObject, JSObject* source, uint
         if (hasAnyArrayStorage(indexingType)) [[unlikely]]
             return nullptr;
 
-        if (isCopyOnWrite(source->indexingMode())) {
+        if (source->canShareButterfly()) {
             if (!startIndex && count == source->butterfly()->publicLength())
                 return JSArray::createWithButterfly(vm, nullptr, globalObject->originalArrayStructureForIndexingType(source->indexingMode()), source->butterfly());
         }
@@ -2389,7 +2389,7 @@ bool JSArray::isIteratorProtocolFastAndNonObservable()
     if (getPrototypeDirect() != globalObject->arrayPrototype())
         return false;
 
-    if (getDirectOffset(vm, vm.propertyNames->iteratorSymbol) != invalidOffset)
+    if (getDirect(vm, vm.propertyNames->iteratorSymbol))
         return false;
 
     return true;
@@ -2530,7 +2530,7 @@ JSArray* tryCloneArrayFromFast(JSGlobalObject* globalObject, JSValue arrayValue)
 
     if (!globalObject->isHavingABadTime()) [[likely]] {
         if constexpr (fillMode == ArrayFillMode::Empty) {
-            if (isCopyOnWrite(array->indexingMode()))
+            if (array->canShareButterfly())
                 return JSArray::createWithButterfly(vm, nullptr, globalObject->originalArrayStructureForIndexingType(array->indexingMode()), array->butterfly());
         }
 

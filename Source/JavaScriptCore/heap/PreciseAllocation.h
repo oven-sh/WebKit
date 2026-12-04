@@ -94,6 +94,8 @@ public:
     bool isLive() { return isMarked() || isNewlyAllocated(); }
     
     bool hasValidCell() const { return m_hasValidCell; }
+    uint8_t& pythonOwner() { return m_pythonOwner; } // See Py::Owners.
+    bool& isInQuestion() { return m_isInQuestion; }
     
     NODELETE bool isEmpty();
     
@@ -180,6 +182,8 @@ private:
     Atomic<bool> m_isMarked;
     CellAttributes m_attributes;
     uint8_t m_lowerTierPreciseIndex { UINT8_MAX };
+    uint8_t m_pythonOwner { 0 };
+    bool m_isInQuestion { false };
     Subspace* m_subspace;
     WeakSet m_weakSet;
 };

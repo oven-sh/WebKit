@@ -98,7 +98,7 @@ void ObjectBuiltinEmitter::generateGetPrototypeOf(const InlineCall& call)
         return;
     }
     CellPointer object = objectOrMiss(call, call.argument(0));
-    missUnless(call, hasNoBits(loadByte(object, m_heaps.JSCell_typeInfoFlags), OverridesGetPrototype));
+    missUnless(call, hasNoBits(loadByte(object, m_heaps.JSCell_typeInfoFlags), MayOverrideGetPrototype));
     Boxed prototype = loadField<Boxed>(loadStructure(object), m_heaps.Structure_prototype);
     missUnless(call, isNotEmpty(prototype));
     finish(call, prototype);
@@ -195,6 +195,14 @@ Condition ObjectBuiltinEmitter::isSameValue(const OperationContext& context, Val
     return selectByBranch<Condition>(equal(x, y), [&] {
         return boolean(true);
     }, [&] {
+        if (m_hasPython) {
+            return selectByBranch<Condition>(logicalAnd(isNumber(x), isNumber(y)), [&] {
+                Number number = numberToDouble(x);
+                return areSameNumber(number, numberToDouble(y));
+            }, [&] {
+                return boolean(false);
+            });
+        }
         return selectByBranch<Condition>(isInt32(x), [&] {
             return isSameAsInt32(x, y);
         }, [&] {

@@ -145,7 +145,7 @@ public:
         // Don't use the first page because zero is used as the empty StructureID and the first allocation will conflict.
         m_useSystemHeap = !bmalloc::api::isEnabled();
 #if USE(MIMALLOC)
-        if (Options::runsCompiledImage() && mappedHeapSize < smallestStructureHeapSizeForMimalloc)
+        if (mappedHeapSize < smallestStructureHeapSizeForMimalloc)
             m_useSystemHeap = true;
 #endif
 #if USE(LIBPAS)

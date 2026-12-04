@@ -36,6 +36,7 @@ Reader::Reader(Program& program, BuildContext& build)
 bool Reader::run()
 {
     m_program.admitsReplacedBuiltins = m_build.options().admitsReplacedBuiltins();
+    m_program.hasPython = m_build.options().recorded.hasPython;
     m_program.shouldAssumeNullishHostResults = AOT::hasFlag(m_build.options().testing, Wire::TestingSwitch::AssumeNullishHostResults);
     UnderstatedEffects understatedEffects = UnderstatedEffects::decode(m_build.options().understatedEffects);
     if (understatedEffects.part == PartOfEffects::RangeOfResult)

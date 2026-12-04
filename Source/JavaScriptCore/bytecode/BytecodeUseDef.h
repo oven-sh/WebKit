@@ -28,6 +28,7 @@
 #include "BytecodeStructs.h"
 #include "CodeBlock.h"
 #include "Instruction.h"
+#include "PyHooks.h"
 #include <wtf/Forward.h>
 
 namespace JSC {
@@ -41,6 +42,11 @@ void computeUsesForBytecodeIndex(Block* codeBlock, const JSInstruction* instruct
     OpcodeID opcodeID = instruction->opcodeID();
     if (opcodeID != op_enter && codeBlock->wasCompiledWithDebuggingOpcodes() && codeBlock->scopeRegister().isValid())
         functor(codeBlock->scopeRegister());
+
+    if constexpr (std::same_as<Block, CodeBlock>) {
+        if (codeBlock->isPython())
+            Py::forEachTemporary(codeBlock, codeBlock->bytecodeOffset(instruction), functor);
+    }
 
     computeUsesForBytecodeIndexImpl(instruction, checkpoint, functor);
 }

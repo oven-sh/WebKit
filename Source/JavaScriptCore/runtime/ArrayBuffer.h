@@ -50,6 +50,7 @@ class VM;
 class ArrayBuffer;
 class ArrayBufferView;
 class JSArrayBuffer;
+class JSArrayBufferView;
 
 using ArrayBufferDestructorFunction = RefPtr<SharedTask<void(void*)>>;
 
@@ -318,7 +319,18 @@ public:
     // WebAssembly.Memory, or is a SharedArrayBuffer.
     inline void pinAndLock();
 
-    NODELETE void makeWasmMemory();
+    bool isPinned() const { return m_pinCount.value() & ~s_lockedFlag; }
+    bool mayBeResizedWhilePinned() const { return isResizableOrGrowableShared() && !m_owner; }
+    BufferMemoryHandle* memoryHandle() const { return m_contents.m_memoryHandle.get(); }
+
+    // The memory is that of a Python object, which all that uses the buffer keeps alive.
+    static Ref<ArrayBuffer> createFor(JSArrayBufferView& owner);
+    JSArrayBufferView* owner() const { return m_owner; }
+    bool isImmutable() const { return m_isImmutable; }
+    void didResizeOwner(size_t byteLength);
+    void willLoseOwner() { std::exchange(m_owner, nullptr) ? void(m_contents.detach()) : void(); }
+
+    void makeWasmMemory(BufferMemoryHandle&);
     inline bool isWasmMemory();
     // When a resizable buffer is associated with a non-shared Wasm memory, this function is called by the memory's growthSuccessCallback.
     void refreshAfterWasmMemoryGrow();
@@ -354,6 +366,7 @@ private:
     NODELETE static inline size_t clampValue(double x, size_t left, size_t right);
 
     void notifyDetaching(VM&);
+    void refreshViews();
 
     ArrayBufferContents m_contents;
     InlineWatchpointSet m_detachingWatchpointSet { IsWatched };
@@ -363,6 +376,8 @@ private:
     static constexpr unsigned s_lockedFlag = INT32_MIN;
     Checked<unsigned> m_pinCount { 0 };
     bool m_isWasmMemory { false };
+    bool m_isImmutable { false };
+    JSArrayBufferView* m_owner { nullptr };
 } DERIVED_CLASS_SWIFT_SHARED_REFERENCE(.ref, .deref);
 
 void* ArrayBuffer::data() LIFETIME_BOUND
@@ -403,7 +418,7 @@ bool ArrayBuffer::isShared() const
 size_t ArrayBuffer::gcSizeEstimateInBytes() const
 {
     // FIXME: We probably want to scale this by the shared ref count or something.
-    return sizeof(ArrayBuffer) + byteLength();
+    return sizeof(ArrayBuffer) + (m_owner ? 0 : byteLength());
 }
 
 void ArrayBuffer::pin()

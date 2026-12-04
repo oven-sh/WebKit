@@ -115,6 +115,10 @@ public:
 
     NODELETE void willDestroyVM(VM*);
 
+    // Unlike DropAllLocks, in any order.
+    unsigned releaseForPythonThread();
+    void acquireForPythonThread(unsigned lockCount) { lock(lockCount); }
+
     class DropAllLocks {
         WTF_MAKE_NONCOPYABLE(DropAllLocks);
     public:
@@ -162,6 +166,7 @@ private:
     // See https://bugs.webkit.org/show_bug.cgi?id=169042#c6
     std::atomic<bool> m_hasOwnerThread { false };
     bool m_shouldReleaseHeapAccess;
+    bool m_isSwitchingPythonThreads { false };
     RefPtr<Thread> m_ownerThread;
     intptr_t m_lockCount;
     unsigned m_lockDropDepth;

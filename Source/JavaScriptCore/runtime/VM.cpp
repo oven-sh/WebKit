@@ -122,6 +122,8 @@
 #include "ProgramExecutableInlines.h"
 #include "PropertyInlineCache.h"
 #include "PropertyTableInlines.h"
+#include "PyHooks.h"
+#include "SetForScopeOfThread.h"
 #include "ProxyConstructor.h"
 #include "RandomizingFuzzerAgent.h"
 #include "RegExpCache.h"
@@ -790,6 +792,8 @@ VM::~VM()
     m_aotState.willShutDownHeap();
 #endif
     heap.shutDown();
+    if (pythonRuntime)
+        Py::didShutDownHeap(*this);
 #if ENABLE(AOT)
     m_aotState.releaseImage(*this);
 #endif
@@ -882,9 +886,9 @@ void VM::setLastStackTop(const Thread& thread)
     RELEASE_ASSERT(stack.contains(m_lastStackTop), 0x5510, m_lastStackTop, stack.origin(), stack.end());
 }
 
-Ref<VM> VM::createContextGroup(HeapType heapType)
+Ref<VM> VM::createContextGroup(HeapType heapType, WTF::RunLoop* runLoop)
 {
-    return adoptRef(*new VM(VMType::APIContextGroup, heapType));
+    return adoptRef(*new VM(VMType::APIContextGroup, heapType, runLoop));
 }
 
 Ref<VM> VM::create(HeapType heapType, WTF::RunLoop* runLoop)
@@ -1324,9 +1328,73 @@ void VM::whenIdle(Function<void()>&& callback)
     requestEntryScopeService(EntryScopeService::PopListeners);
 }
 
+void VM::whenIdleInAllThreads(Function<void()>&& callback)
+{
+    whenIdle([this, callback = WTF::move(callback)] mutable {
+        if (hasOtherPythonThreads)
+            return m_didEndThreadsListeners.append(WTF::move(callback));
+        callback();
+    });
+}
+
+void VM::leaveOrderedScope(unsigned outer)
+{
+    ASSERT(orderedScopeOfThread == orderedScopeCount);
+    orderedScopeOfThread = outer;
+    if (--orderedScopeCount != outer) [[unlikely]]
+        Py::didLeaveOrderedScope();
+}
+
+void VM::didEndOtherPythonThreads()
+{
+    if (m_didEndThreadsListeners.isEmpty())
+        return;
+    m_didPopListeners.append([this] {
+        for (auto& listener : std::exchange(m_didEndThreadsListeners, { }))
+            whenIdleInAllThreads(WTF::move(listener));
+    });
+    requestEntryScopeService(EntryScopeService::PopListeners);
+}
+
+constinit thread_local ScopeOfThread* ScopeOfThread::s_innermost { nullptr };
+
+void VM::saveVariablesOfPythonThread(SaveVariable saveBytes)
+{
+    auto save = [&]<typename T>(T& variable, std::type_identity_t<T> value = { }) {
+        static_assert(std::is_trivially_destructible_v<T> && sizeof(T) <= 16);
+        saveBytes(&variable, sizeof(T), &value);
+    };
+    save(stringRecursionCheckFirstObject);
+    save(topJSPIContext);
+    save(orderedScopeOfThread);
+    save(m_deletePropertyMode);
+    save(m_currentSoftReservedZoneSize, Options::softReservedZoneSize());
+    save(m_hasTerminationRequest);
+    save(allowLazyMaterializationOfImmutablePropertiesCount);
+    traps().forEachVariableOfThread(save);
+    m_microtaskQueues.forEach([&](MicrotaskQueue* queue) { save(queue->m_isPerformingMicrotaskCheckpoint); });
+#if ASSERT_ENABLED
+    save(heap.m_topGCOwnedDataScope);
+#endif
+#if ENABLE(AOT)
+    save(m_aotState.exceptionCatcherStackPointer);
+    save(m_aotState.parentOfSuperCall);
+    save(m_aotState.newTargetOfSuperCall);
+    m_aotState.instanceOfRecentRun = { };
+    if (hasCompiledCode())
+        AOT::RuntimeHooks::saveVariablesOfThread(*this, saveBytes);
+#endif
+}
+
+void VM::didSwitchPythonThreads()
+{
+    std::ranges::stable_partition(m_checkpointSideState, [](auto& state) { return !Thread::currentSingleton().stack().contains(state->associatedCallFrame); });
+    didOpenOrCloseSynchronousModuleQueue(*this);
+}
+
 void VM::deleteAllLinkedCode(DeleteAllCodeEffort effort)
 {
-    whenIdle([=, this] () {
+    whenIdleInAllThreads([=, this] () {
         heap.deleteAllCodeBlocks(effort);
     });
 }
@@ -1343,7 +1411,7 @@ void VM::deleteAllRegExpCode()
 
 void VM::deleteAllCode(DeleteAllCodeEffort effort)
 {
-    whenIdle([=, this] () {
+    whenIdleInAllThreads([=, this] () {
         if (keepsUnlinkedCode())
             m_codeCache->write(); // what clear() does first
         else
@@ -1359,7 +1427,7 @@ void VM::deleteAllCode(DeleteAllCodeEffort effort)
 
 void VM::deleteAllCodeToGenerateItAgain(DeleteAllCodeEffort effort)
 {
-    whenIdle([=, this] () {
+    whenIdleInAllThreads([=, this] () {
         SetForScope generatingAgain(m_isDeletingAllCodeToGenerateItAgain, true);
         deleteAllCode(effort); // runs now: the VM is idle
     });
@@ -1369,7 +1437,7 @@ bool VM::shrinkFootprintNow(OptionSet<ShrinkFootprint> mode)
 {
     // Not under JS, and not from inside the collector (a finalizer, a heap observer): deleting code waits for a
     // collection that is under way to finish.
-    if (entryScope || heap.currentThreadIsDoingGCWork())
+    if (!isIdleInAllThreads() || heap.currentThreadIsDoingGCWork())
         return false;
 
     MonotonicTime before;
@@ -1666,8 +1734,8 @@ void VM::updateStackLimits()
     void* newSoftStackLimit = 0;
     if (m_stackPointerAtVMEntry) {
         char* startOfStack = reinterpret_cast<char*>(m_stackPointerAtVMEntry);
-        newSoftStackLimit = stack.recursionLimit(startOfStack, Options::maxPerThreadStackUsage(), m_currentSoftReservedZoneSize);
-        m_stackLimit = stack.recursionLimit(startOfStack, Options::maxPerThreadStackUsage(), reservedZoneSize);
+        newSoftStackLimit = stack.recursionLimit(startOfStack, Options::maxPerThreadStackUsage() + m_extraStackUsage, m_currentSoftReservedZoneSize);
+        m_stackLimit = stack.recursionLimit(startOfStack, Options::maxPerThreadStackUsage() + m_extraStackUsage, reservedZoneSize);
     } else {
         newSoftStackLimit = stack.recursionLimit(m_currentSoftReservedZoneSize);
         m_stackLimit = stack.recursionLimit(reservedZoneSize);
@@ -2447,14 +2515,7 @@ void VM::visitAggregateImpl(Visitor& visitor)
     // conservative stack scanning does not see the JSValues it holds. Walk the
     // full prev-linked chain (loadModuleSync can re-enter while a queued
     // module evaluates) and mark every pending task's arguments.
-    for (auto* q = m_synchronousModuleQueue; q; q = q->prev) {
-        for (auto& t : q->tasks) {
-            visitor.appendUnbarriered(t.arg0);
-            visitor.appendUnbarriered(t.arg1);
-            visitor.appendUnbarriered(t.arg2);
-            visitor.appendUnbarriered(t.arg3);
-        }
-    }
+    SynchronousModuleQueue::visit(visitor, m_synchronousModuleQueue);
 #endif
     numericStrings.visitAggregate(visitor);
     m_jsonCache->visitAggregate(visitor);
@@ -2644,9 +2705,10 @@ void VM::invalidateStructureChainIntegrity(StructureChainIntegrityEvent event, J
     }
 #else
     UNUSED_PARAM(event);
-    UNUSED_PARAM(changed);
     UNUSED_PARAM(uid);
 #endif
+    if (pythonRuntime) [[unlikely]]
+        Py::didChangeClass(*this, changed);
     if (auto* megamorphicCache = this->megamorphicCache())
         megamorphicCache->bumpEpoch();
 }
@@ -2659,9 +2721,10 @@ void VM::invalidateStructureChainIntegrity(StructureChainIntegrityEvent, JSObjec
             AOT::RuntimeHooks::didChangePrototypeChain(*this, changed, uid);
     }
 #else
-    UNUSED_PARAM(changed);
     UNUSED_PARAM(uids);
 #endif
+    if (pythonRuntime) [[unlikely]]
+        Py::didChangeClass(*this, changed);
     if (auto* megamorphicCache = this->megamorphicCache())
         megamorphicCache->bumpEpoch();
 }

@@ -50,6 +50,8 @@
 
 namespace JSC {
 
+namespace Py { struct Inspector; }
+
 class JSString;
 class JSRopeString;
 class LLIntOffsetsExtractor;
@@ -378,6 +380,7 @@ private:
 // NOTE: This class cannot override JSString's destructor. JSString's destructor is called directly
 // from JSStringSubspace::
 class JSRopeString final : public JSString {
+    friend struct Py::Inspector;
     friend class JSString;
     friend class RegExpObject;
     friend class RegExpSubstringGlobalAtomCache;
@@ -749,6 +752,7 @@ private:
     template<bool reportAllocation, typename Function> const String& resolveRopeWithFunction(JSGlobalObject* nullOrGlobalObjectForOOM, NOESCAPE const Function&) const;
     JS_EXPORT_PRIVATE GCOwnedDataScope<AtomStringImpl*> resolveRopeToAtomString(JSGlobalObject*) const;
     JS_EXPORT_PRIVATE GCOwnedDataScope<AtomStringImpl*> resolveRopeToExistingAtomString(JSGlobalObject*) const;
+    template<typename CharacterType> RefPtr<StringImpl> tryResolveByAppending(VM&) const;
     template<typename CharacterType> void resolveRopeInternalNoSubstring(std::span<CharacterType>, uint8_t* stackLimit) const;
     Identifier toIdentifier(JSGlobalObject*) const;
     void outOfMemory(JSGlobalObject* nullOrGlobalObjectForOOM) const;

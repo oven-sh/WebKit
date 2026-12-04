@@ -315,6 +315,7 @@ public:
 #endif
 
 protected:
+    friend class VM;
     JS_EXPORT_PRIVATE MicrotaskQueue(VM&);
     virtual void scheduleToRunIfNeeded()
     {

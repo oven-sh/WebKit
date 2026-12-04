@@ -164,7 +164,8 @@ bool MachineThreads::tryCopyOtherThreadStacks(const AbstractLocker& locker, void
             unsigned index = 0;
             for (const Ref<Thread>& thread : threads) {
                 if (thread.ptr() != &currentThread
-                    && thread.ptr() != &conductorThread) {
+                    && thread.ptr() != &conductorThread
+                    && thread.ptr() == onlyThreadToSuspend.value_or(thread.ptr())) {
                     auto result = thread->suspend(threadSuspendLocker);
                     if (result)
                         isSuspended.set(index);

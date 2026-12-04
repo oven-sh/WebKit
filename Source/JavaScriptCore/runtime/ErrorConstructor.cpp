@@ -23,6 +23,7 @@
 
 #include "ErrorPrototype.h"
 #include "JSCInlines.h"
+#include "PyHooks.h"
 
 namespace JSC {
 
@@ -58,6 +59,8 @@ void ErrorConstructor::finishCreation(VM& vm, ErrorPrototype* errorPrototype)
 JSC_DEFINE_HOST_FUNCTION(constructErrorConstructor, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     VM& vm = globalObject->vm();
+    if (auto result = vm.pythonRuntime ? Py::initializeInstead(vm, callFrame) : std::nullopt) [[unlikely]]
+        return *result;
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSValue message = callFrame->argument(0);
     JSValue options = callFrame->argument(1);

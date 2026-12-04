@@ -450,7 +450,10 @@ public:
                     
                     Node* incoming = mapping.operand(data->operand);
                     node->child1() = incoming->defaultEdge();
-                    node->convertToIdentity();
+                    if (format == FlushedJSValue && node->child1().useKind() != UntypedUse)
+                        node->setOpAndDefaultFlags(ValueRep);
+                    else
+                        node->convertToIdentity();
                     break;
                 }
 
@@ -489,7 +492,7 @@ public:
                         insertionSet.insertNode(
                             nodeIndex, SpecNone, PutStack, origin,
                             OpInfo(m_graph.m_stackAccessData.add(operand, format)),
-                            Edge(incoming, uncheckedUseKindFor(format)));
+                            format == FlushedJSValue ? incoming->defaultEdge() : Edge(incoming, uncheckedUseKindFor(format)));
                     
                         deferred.operand(operand) = DeadFlush;
                     };
@@ -536,6 +539,8 @@ public:
                     if (isConcrete(deferred.operand(operand))) {
                         incoming = mapping.operand(operand);
                         DFG_ASSERT(m_graph, phiNode, incoming);
+                        if (format == FlushedJSValue && incoming->defaultUseKind() != UntypedUse)
+                            incoming = insertionSet.insertNode(upsilonInsertionPoint, incoming->prediction(), ValueRep, upsilonOrigin, incoming->defaultEdge());
                     } else {
                         // Issue a GetStack to get the value. This might introduce some redundancy
                         // into the code, but if it's bad enough, GCSE will clean it up.

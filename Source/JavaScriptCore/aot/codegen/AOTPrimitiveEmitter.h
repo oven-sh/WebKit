@@ -36,6 +36,7 @@ protected:
         , m_wordsOfInt32Elements(generator.pinned().wordsOfInt32Elements)
         , m_narrowWordsOfIntegers(generator.pinned().narrowWordsOfIntegers)
         , m_owesFenceBehindStores(generator.owesFenceBehindStores())
+        , m_hasPython(generator.build().options().recorded.hasPython)
     {
     }
 
@@ -217,7 +218,14 @@ protected:
         m_wordsOfInt32Elements.add(element.value(), word.value());
         return element;
     }
-    Number unboxDouble(Boxed value) { return Number(m_out.bitCast(m_out.add(value.value(), m_numberTag), Machine::Double)); }
+    Number unboxDouble(Boxed value)
+    {
+        LValue bits = m_out.add(value.value(), m_numberTag);
+        return m_hasPython ? decodePythonFloat(Integer(bits)) : Number(m_out.bitCast(bits, Machine::Double));
+    }
+    Number decodePythonFloat(Integer bits);
+    Number unboxDoubleUnlessBoxedNaN(Boxed value) { return Number(m_out.bitCast(m_out.add(value.value(), m_numberTag), Machine::Double)); }
+    Number numberToDoubleUnlessBoxedNaN(Boxed number);
     Condition unboxBoolean(Boxed value) { return Condition(m_out.bitAnd(m_out.castToInt32(value.value()), 1)); }
     CellPointer unboxCell(Boxed value) { return CellPointer(value.value()); }
     Number numberToDouble(Boxed number);
@@ -275,6 +283,7 @@ protected:
     UncheckedKeyHashMap<LValue, LValue>& m_wordsOfInt32Elements;
     UncheckedKeyHashMap<LValue, LValue>& m_narrowWordsOfIntegers;
     bool& m_owesFenceBehindStores;
+    const bool m_hasPython;
 
 private:
     Word32 loadCellType(CellPointer cell) { return Word32(m_out.load8ZeroExt32(cell.value(), m_heaps.JSCell_typeInfoType)); }

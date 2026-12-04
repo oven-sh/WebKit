@@ -248,6 +248,9 @@ private:
                 continue;
             dataLogLnIf(B3EliminateCommonSubexpressionsInternal::verbose, "Looking at ", *m_block, ":");
 
+            if (filter)
+                m_pureCSE.willRevisit(m_block);
+
             for (m_index = 0; m_index < m_block->size(); ++m_index) {
                 m_value = m_block->at(m_index);
                 process();

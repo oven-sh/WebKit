@@ -37,6 +37,7 @@
 #include "JSWebAssemblyModule.h"
 #include "LLIntPCRanges.h"
 #include "NativeCallee.h"
+#include "PyHooks.h"
 #include "VMEntryRecord.h"
 #include "VMEntryScopeInlines.h"
 #include "WasmContext.h"
@@ -406,6 +407,8 @@ void CallFrame::convertToZombieFrame(VM& vm, CodeBlock* codeBlockToKeepAliveUnti
 {
     ASSERT(!isEmptyTopLevelCallFrameForDebugger());
     ASSERT(codeBlockToKeepAliveUntilFrameIsUnwound->inherits<CodeBlock>());
+    if (codeBlockToKeepAliveUntilFrameIsUnwound->isPython())
+        Py::willNotEnter(this);
 
     EntryFrame* entryFrame = vm.topEntryFrame;
     CallFrame* throwOriginFrame = this;

@@ -107,9 +107,7 @@ static void generateTruthiness(StubAssembler& jit, bool answersInFlags)
         notInt32.link(&jit);
         static_assert(!(JSValue::NumberTag + JSValue::DoubleEncodeOffset));
         jit.add64(numberTag, value, scratch);
-        jit.lshift64(scratch, TrustedImm32(1), scratch);
-        jit.sub64(TrustedImm32(1), scratch);
-        jit.urshift64(TrustedImm32(53), scratch);
+        makeExponentOfNaNIfFalsy(jit, scratch);
         if (answersInFlags)
             return jit.returnFlags32(CCallHelpers::NotEqual, scratch, TrustedImm32(0x7ff));
         jit.compare32(CCallHelpers::NotEqual, scratch, TrustedImm32(0x7ff), jit.result());
@@ -174,7 +172,7 @@ void generateIsCallableCell(StubAssembler& jit)
     jit.returnFlagsConstant(true);
 
     isNotFunction.link(&jit);
-    Jump mayOverrideCallData = jit.branchTest8(CCallHelpers::NonZero, Address(cell, JSCell::typeInfoFlagsOffset()), TrustedImm32(OverridesGetCallData));
+    Jump mayOverrideCallData = jit.branchTest8(CCallHelpers::NonZero, Address(cell, JSCell::typeInfoFlagsOffset()), TrustedImm32(MayOverrideGetCallData));
     jit.returnFlagsConstant(false);
 
     mayOverrideCallData.link(&jit);
@@ -613,7 +611,11 @@ void generateEqual(StubAssembler& jit)
         isFalse.append(jit.branchTest64(CCallHelpers::Zero, leftValue, numberTag));
         Jump leftIsInt32 = jit.branch64(CCallHelpers::AboveOrEqual, left, numberTag);
         Jump rightIsInt32 = jit.branch64(CCallHelpers::AboveOrEqual, right, numberTag);
-        isFalse.append(jit.branch64(CCallHelpers::NotEqual, leftValue, TrustedImm64(JSValue::encode(jsDoubleNumber(-0.0)))));
+        if (jit.policy().decodesPythonFloats) {
+            isFalse.append(jit.branchTest64(CCallHelpers::Zero, left, numberTag));
+            isFalse.append(jit.branchTest64(CCallHelpers::Zero, right, numberTag));
+        } else
+            isFalse.append(jit.branch64(CCallHelpers::NotEqual, leftValue, TrustedImm64(JSValue::encode(jsDoubleNumber(-0.0)))));
         areNumbers.append(jit.jump());
         leftIsInt32.link(&jit);
         isFalse.append(jit.branch64(CCallHelpers::AboveOrEqual, right, numberTag));
@@ -834,11 +836,14 @@ void generateNumberOfAnyValue(StubAssembler& jit)
 {
     const GPRReg value = jit.operand(0);
     Jump notNumber = jit.branchTest64(CCallHelpers::Zero, value, numberTag);
+    JumpList slow;
+    if (jit.policy().decodesPythonFloats)
+        slow.append(jit.branchIfMayHavePythonPayload(value, jit.allocateScratch(StubRegister::T11)));
     jit.move(value, jit.result());
     jit.returnToCaller();
 
     notNumber.link(&jit);
-    Jump isCell = jit.branchIfCell(value);
+    slow.append(jit.branchIfCell(value));
     Jump isUndefined = jit.branch64(CCallHelpers::Equal, value, TrustedImm32(JSValue::ValueUndefined));
     jit.move(value, jit.result());
     jit.and32(TrustedImm32(1), jit.result());
@@ -849,7 +854,7 @@ void generateNumberOfAnyValue(StubAssembler& jit)
     jit.move(TrustedImm64(JSValue::encode(jsNaN())), jit.result());
     jit.returnToCaller();
 
-    isCell.link(&jit);
+    slow.link(&jit);
     jit.callOperationAndReturn(Entry::operationAOTNumberOfAnyValue, { });
 }
 

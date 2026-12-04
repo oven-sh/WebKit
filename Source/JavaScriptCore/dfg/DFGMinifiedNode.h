@@ -34,6 +34,7 @@
 
 namespace JSC { namespace DFG {
 
+class Graph;
 struct Node;
 
 inline bool belongsInMinifiedGraph(NodeType type)
@@ -54,7 +55,7 @@ class MinifiedNode {
 public:
     MinifiedNode() { }
     
-    static MinifiedNode fromNode(Node*);
+    static MinifiedNode fromNode(Graph&, Node*);
     
     MinifiedID id() const { return m_id; }
     

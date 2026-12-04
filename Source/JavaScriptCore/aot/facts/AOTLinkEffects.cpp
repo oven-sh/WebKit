@@ -766,7 +766,7 @@ auto CalleeSummarizerForLinkEffects::findIndexedAccess(FunctionID id, const Thin
         return IndexedKind::Unknown;
     if (access.kind == SummaryAccess::Kind::Read)
         return kind;
-    bool storesNumber = kind == IndexedKind::TypedArray && access.value && access.value != noSummaryNode && containsOnlyPrimitives(typeAt(id, summary, access.value), Primitive::NumberLike);
+    bool storesNumber = kind == IndexedKind::TypedArray && !m_program.hasPython && access.value && access.value != noSummaryNode && containsOnlyPrimitives(typeAt(id, summary, access.value), Primitive::NumberLike);
     return storesNumber ? kind : IndexedKind::Unknown;
 }
 

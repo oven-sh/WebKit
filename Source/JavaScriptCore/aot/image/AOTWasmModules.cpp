@@ -12,6 +12,7 @@
 #include "AOTIRProgram.h"
 
 #if ENABLE(WEBASSEMBLY_OMGJIT)
+#include "AOTDataBehindCode.h"
 #include "AOTImageFormat.h"
 #include "AOTLimits.h"
 #include "AOTSectionLinker.h"
@@ -183,7 +184,7 @@ enum class WasmRelocationSpace : uint32_t {
     JumpTables,
 };
 
-class WasmRelocationLowering final : public B3::RelocationLowering {
+class WasmRelocationLowering final : public DataBehindCode {
 public:
     B3::Value* lower(B3::Procedure& procedure, B3::InsertionSet& insertionSet, size_t index, const B3::RelocatableValue& value) final
     {
@@ -213,22 +214,6 @@ public:
         return insertionSet.insert<B3::Value>(index, B3::Add, origin, address, addend);
     }
 
-    bool isOutOfReach() const { return m_isOutOfReach; }
-
-    void fillJumpTables(B3::Procedure& procedure, ImageLinkBuffer& buffer)
-    {
-        std::span<uint8_t> bytes = buffer.bytes();
-        for (auto& [table, start] : m_tables) {
-            uint32_t place = buffer.linkBuffer().offsetOf(*start);
-            const Vector<uint32_t>& targets = procedure.jumpTable(table).targetOffsets;
-            RELEASE_ASSERT(place + targets.size() * sizeof(int32_t) <= bytes.size());
-            for (size_t entry = 0; entry < targets.size(); ++entry) {
-                int32_t distance = static_cast<int32_t>(targets[entry]) - static_cast<int32_t>(place);
-                memcpySpan(bytes.subspan(place + entry * sizeof(int32_t), sizeof(int32_t)), asByteSpan(distance));
-            }
-        }
-    }
-
 private:
     static std::optional<uint32_t> slotOfRuntimeFunction(B3::RuntimeFunction function)
     {
@@ -251,76 +236,6 @@ private:
         load->setReadsMutability(B3::Mutability::Immutable);
         return load;
     }
-
-    B3::Value* insertJumpTableAddress(B3::Procedure& procedure, B3::InsertionSet& insertionSet, size_t index, B3::Origin origin, unsigned table)
-    {
-        size_t numberOfEntries = procedure.jumpTable(table).targetOffsets.size();
-        B3::PatchpointValue* patchpoint = insertionSet.insert<B3::PatchpointValue>(index, B3::pointerType(), origin);
-        patchpoint->effects = B3::Effects::none();
-        patchpoint->resultConstraints = { B3::ValueRep::SomeRegister };
-        patchpoint->setRunsWithoutFrame(true);
-        patchpoint->setGenerator([this, table, numberOfEntries](CCallHelpers& jit, const B3::StackmapGenerationParams& params) {
-            Box<CCallHelpers::Label> start;
-            for (auto& [known, label] : m_tables) {
-                if (known == table)
-                    start = label;
-            }
-            if (!start) {
-                start = Box<CCallHelpers::Label>::create();
-                m_tables.append({ table, start });
-                params.addLatePath([start, numberOfEntries](CCallHelpers& jit) {
-                    *start = jit.label();
-                    for (size_t entry = 0; entry < numberOfEntries; ++entry)
-                        jit.m_assembler.buffer().putInt(0);
-                });
-            }
-            linkAddress(jit, params[0].gpr(), start);
-        });
-        return patchpoint;
-    }
-
-    B3::Value* insertConstantsAddress(B3::Procedure& procedure, B3::InsertionSet& insertionSet, size_t index, B3::Origin origin, unsigned section)
-    {
-        B3::Procedure::DataSectionRecord record = procedure.dataSections()[section];
-        B3::PatchpointValue* patchpoint = insertionSet.insert<B3::PatchpointValue>(index, B3::pointerType(), origin);
-        patchpoint->effects = B3::Effects::none();
-        patchpoint->resultConstraints = { B3::ValueRep::SomeRegister };
-        patchpoint->setRunsWithoutFrame(true);
-        patchpoint->setGenerator([this, section, record](CCallHelpers& jit, const B3::StackmapGenerationParams& params) {
-            Box<CCallHelpers::Label> start;
-            for (auto& [known, label] : m_constants) {
-                if (known == section)
-                    start = label;
-            }
-            if (!start) {
-                start = Box<CCallHelpers::Label>::create();
-                m_constants.append({ section, start });
-                params.addLatePath([start, record](CCallHelpers& jit) {
-                    while (jit.m_assembler.buffer().codeSize() % sizeof(v128_t))
-                        jit.nop();
-                    *start = jit.label();
-                    RELEASE_ASSERT(!(record.size % sizeof(int32_t)));
-                    for (int32_t word : unsafeMakeSpan(static_cast<const int32_t*>(record.data), record.size / sizeof(int32_t)))
-                        jit.m_assembler.buffer().putInt(word);
-                });
-            }
-            linkAddress(jit, params[0].gpr(), start);
-        });
-        return patchpoint;
-    }
-
-    void linkAddress(CCallHelpers& jit, GPRReg destination, Box<CCallHelpers::Label> target)
-    {
-        CCallHelpers::Label site = jit.movePCRelativeAddress(destination, PCRelativeReach::Far);
-        jit.addLinkTask([this, site, target](LinkBuffer& linkBuffer) {
-            if (!linkBuffer.link(site, RelocationKind::AddressFar, *target))
-                m_isOutOfReach = true;
-        });
-    }
-
-    Vector<std::pair<unsigned, Box<CCallHelpers::Label>>> m_tables;
-    Vector<std::pair<unsigned, Box<CCallHelpers::Label>>> m_constants;
-    bool m_isOutOfReach { false };
 };
 
 static std::optional<uint32_t> findGlobalToPass(const Wasm::ModuleInformation& info)

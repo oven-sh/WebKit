@@ -108,6 +108,7 @@ public:
     void unpoisonCellsAwaitingFinalizers();
 #endif
 
+    std::span<WeakImpl> allWeakImpls() { return { weakImpls(), weakImplCount() }; }
     static constexpr size_t weakImplCount() { return weakAtomsPerBlock - firstPayloadRegionWeakAtom(); }
     static constexpr size_t weakAtomsPerBlock = blockSize / sizeof(WeakImpl);
 

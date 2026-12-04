@@ -74,6 +74,7 @@ struct CodeLayoutInputs {
     unsigned codeGranuleShift;
     size_t webAssemblyCodeSize;
     size_t webAssemblyCodeAlignment;
+    size_t pythonCodeSize { 0 };
     size_t constantsSize;
     size_t ffiCodeSize { 0 };
     size_t ffiCodeAlignment { 1 };
@@ -94,6 +95,7 @@ struct CodeLayout {
     uint32_t sharedCodeSize { 0 };
     uint32_t functionsEnd { 0 };
     uint32_t webAssemblyCodeOffset { 0 };
+    uint32_t pythonCodeOffset { 0 };
     uint32_t ffiCodeOffset { 0 };
     uint32_t ffiCodeSize { 0 };
     uint32_t regExpCodeOffset { 0 };

@@ -2476,7 +2476,7 @@ static void defineOwnElementAndReturn(StubAssembler& jit, const KeyedProbeRegist
     jit.zeroExtend32ToWord(registers.key, index);
     miss.append(jit.branch32(CCallHelpers::AboveOrEqual, index, Address(storage, Butterfly::offsetOfVectorLength())));
     Jump isWhole = jit.branchIfInt32(value);
-    unboxDouble(jit, value, newLength, number);
+    jit.unboxDoubleUnlessBoxedNaN(value, newLength, number);
     miss.append(jit.branchIfNaN(number));
     Jump isFraction = jit.jump();
     isWhole.link(&jit);

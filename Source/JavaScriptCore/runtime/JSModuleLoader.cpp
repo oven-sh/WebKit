@@ -27,6 +27,7 @@
 #include "config.h"
 #include "JSModuleLoader.h"
 
+#include "SetForScopeOfThread.h"
 #if ENABLE(AOT)
 #include "AOTModuleRecord.h"
 #endif
@@ -764,6 +765,9 @@ JSPromise* JSModuleLoader::hostLoadImportedModule(JSGlobalObject* globalObject, 
 #if ENABLE(AOT)
     // Check the record's type, not its key: uncompiled code can be loaded under any key.
     bool hasUncompiledReferrer = vm.hasCompiledCode() && record && this == globalObject->moduleLoader() && !dynamicDowncast<AOT::ModuleRecord>(record);
+    std::optional<OrderedScope> orderedScope;
+    if (hasUncompiledReferrer)
+        orderedScope.emplace(vm);
     uint8_t savedHostRequestFlags = hasUncompiledReferrer ? AOT::ModuleRecord::willLoadForUncompiledReferrer(globalObject) : 0;
     auto restoreHostRequestFlags = makeScopeExit([&] {
         if (hasUncompiledReferrer)
@@ -963,7 +967,7 @@ JSPromise* JSModuleLoader::hostLoadImportedModule(JSGlobalObject* globalObject, 
                     // normal-microtask copy will see modulePromise already
                     // settled and bail in moduleRegistryFetchSettled's handler.
 #if ENABLE(AOT)
-                    SetForScope moduleBeingMadeInline(m_moduleBeingMadeInline, resolved.impl());
+                    SetForScopeOfThread moduleBeingMadeInline(m_moduleBeingMadeInline, resolved.impl());
 #endif
                     JSPromise* makePromise = makeModule(globalObject, resolved, fetchPromise->result());
                     RETURN_IF_EXCEPTION(scope, nullptr);
@@ -1753,7 +1757,7 @@ JSPromise* JSModuleLoader::loadModuleSync(JSGlobalObject* globalObject, const Id
         return result;
     // Load the root again. This time the load queues its own steps, starting from the module promise.
     // Otherwise require() throws where it runs between the loader steps of an import() of the same module, or between a mock factory and the loader steps of the import() that called the factory. See Bun's test/aot/parallel-test-runs/a-require-of-a-module-whose-load-an-import-has-begun.
-    SetForScope rootBeingReloaded(m_rootBeingReloaded, moduleName.impl());
+    SetForScopeOfThread rootBeingReloaded(m_rootBeingReloaded, moduleName.impl());
     result = loadModule(globalObject, moduleName, WTF::move(parameters), WTF::move(scriptFetcher), { ModuleLoadFlag::Evaluate });
     RETURN_IF_EXCEPTION(scope, result);
 
@@ -1779,7 +1783,7 @@ JSPromise* JSModuleLoader::makeModule(JSGlobalObject* globalObject, const Identi
     auto scope = DECLARE_THROW_SCOPE(vm);
 #if USE(BUN_JSC_ADDITIONS)
     // Making the record of a CommonJS module runs the module.
-    SetForScope modulesBeingMade(m_modulesBeingMade, m_modulesBeingMade + 1);
+    SetForScopeOfThread modulesBeingMade(m_modulesBeingMade, m_modulesBeingMade + 1);
 #endif
 
     if (auto* record = dynamicDowncast<AbstractModuleRecord>(moduleData)) {

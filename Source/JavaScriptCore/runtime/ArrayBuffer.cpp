@@ -301,7 +301,7 @@ Ref<ArrayBuffer> ArrayBuffer::create(ArrayBufferContents&& contents)
 //   from the cage.
 Ref<ArrayBuffer> ArrayBuffer::createAdopted(std::span<const uint8_t> data)
 {
-    ASSERT(!Gigacage::isEnabled() || (Gigacage::contains(data.data()) && Gigacage::contains(data.data() + data.size() - 1)));
+    ASSERT(!Gigacage::isEnabled(Gigacage::Primitive) || (Gigacage::contains(data.data()) && Gigacage::contains(data.data() + data.size() - 1)));
     return createFromBytes(data, ArrayBuffer::primitiveGigacageDestructor());
 }
 
@@ -467,8 +467,29 @@ void ArrayBuffer::makeShared()
     ASSERT(!isDetached());
 }
 
-void ArrayBuffer::makeWasmMemory()
+Ref<ArrayBuffer> ArrayBuffer::createFor(JSArrayBufferView& owner)
 {
+    Ref buffer = create(ArrayBufferContents(owner.vector(), owner.byteLengthRaw(), owner.classInfo()->isResizableOrGrowableSharedTypedArray || owner.byteOffsetRaw() ? std::optional<size_t>(MAX_ARRAY_BUFFER_SIZE) : std::nullopt, nullptr));
+    buffer->m_owner = &owner;
+    buffer->m_isImmutable = owner.isImmutable();
+    buffer->pinAndLock();
+    return buffer;
+}
+
+void ArrayBuffer::didResizeOwner(size_t byteLength)
+{
+    m_contents.m_sizeInBytes = byteLength;
+    if (m_owner->vector() == data())
+        return;
+    m_contents.m_data = m_owner->vector();
+    refreshViews();
+    // It takes a collection to get rid of the dead ones.
+    m_owner->heap()->didAllocate(numberOfIncomingReferences() * sizeof(JSArrayBufferView));
+}
+
+void ArrayBuffer::makeWasmMemory(BufferMemoryHandle& handle)
+{
+    m_contents.m_memoryHandle = &handle;
     m_isWasmMemory = true;
     pinAndLock();
     ASSERT(!isDetachable());
@@ -480,16 +501,18 @@ void ArrayBuffer::refreshAfterWasmMemoryGrow()
 
     void* oldData = m_contents.data();
     m_contents.refreshAfterWasmMemoryGrow();
-    void* newData = m_contents.data();
-    if (newData == oldData)
-        return;
+    if (m_contents.data() != oldData)
+        refreshViews();
+}
 
+void ArrayBuffer::refreshViews()
+{
     // JSArrayBufferViews (typed arrays) effectively cache their buffer's data pointer.
     for (size_t i = numberOfIncomingReferences(); i--;) {
         JSCell* cell = incomingReferenceAt(i);
         auto* view = dynamicDowncast<JSArrayBufferView>(cell);
-        if (view)
-            view->refreshVector(newData);
+        if (view && view != m_owner)
+            view->refreshVector(data());
     }
 }
 
@@ -543,6 +566,7 @@ bool ArrayBuffer::transferTo(VM& vm, ArrayBufferContents& result)
 void ArrayBuffer::detach(VM& vm)
 {
     auto unused = m_contents.detach();
+    m_owner = nullptr;
     notifyDetaching(vm);
 }
 
@@ -582,7 +606,7 @@ std::expected<int64_t, GrowFailReason> ArrayBuffer::resize(VM& vm, size_t newByt
     // from its own agent's thread, so the handle's lock has nothing to guard here.
 
     // Keep in mind that newByteLength may not be page-size-aligned.
-    if (m_contents.m_maxByteLength < newByteLength)
+    if (m_contents.m_maxByteLength < newByteLength || (newByteLength < m_contents.m_sizeInBytes && memoryHandle->exportCount()))
         return makeUnexpected(GrowFailReason::InvalidGrowSize);
 
     int64_t deltaByteLength = static_cast<int64_t>(newByteLength) - static_cast<int64_t>(m_contents.m_sizeInBytes);

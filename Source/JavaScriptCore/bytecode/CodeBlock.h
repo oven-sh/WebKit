@@ -37,6 +37,7 @@
 #include "MetadataTable.h"
 #include "Operands.h"
 #include "Printer.h"
+#include "PyHooks.h"
 #include "ScriptExecutable.h"
 #include "UnlinkedCodeBlock.h"
 
@@ -98,6 +99,7 @@ enum CapabilityLevel : uint8_t;
 DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER(CodeBlockRareData);
 
 class CodeBlock : public JSCell {
+    friend struct Py::Inspector;
     typedef JSCell Base;
     friend class BytecodeLivenessAnalysis;
     friend class JIT;
@@ -267,6 +269,8 @@ public:
     NODELETE void dumpMathICStats();
 
     bool isConstructor() const { return m_unlinkedCode->isConstructor(); }
+    bool isPython() const { return m_unlinkedCode->isPython(); }
+    bool isProfiledPython() const { return m_isProfiledPython; }
     CodeType codeType() const { return m_unlinkedCode->codeType(); }
 
     JSParserScriptMode scriptMode() const { return m_unlinkedCode->scriptMode(); }
@@ -891,7 +895,11 @@ public:
         Vector<HandlerInfo> m_exceptionHandlers;
 
         DirectEvalCodeCache m_directEvalCodeCache;
+
+        UncheckedKeyHashMap<unsigned, std::unique_ptr<PyAttributeCache>> m_pythonSites;
     };
+    auto* pythonSites() { return m_rareData ? &m_rareData->m_pythonSites : nullptr; }
+    auto& ensurePythonSites() { createRareDataIfNecessary(); return m_rareData->m_pythonSites; }
 
     void clearExceptionHandlers()
     {
@@ -1091,6 +1099,7 @@ private:
     // Mutator-written bits; kept out of the flag byte above, which a Baseline compile thread RMWs (m_capabilityLevelState).
     uint8_t m_isLazyStatePreparedForConcurrentCompilation : 1 { false }; // read by compiler threads; see prepareLazyStateForConcurrentCompilation()
     uint8_t m_hasCatchThatExecutedWithoutBuffer : 1 { false }; // Options::useLazyCatchLiveness()
+    uint8_t m_isProfiledPython : 1 { false };
     unsigned firstLazilyMaterializedFunctionDecl() const;
     FunctionExecutable* materializeFunctionDeclSlow(unsigned index);
     FunctionExecutable* materializeFunctionExprSlow(unsigned index);

@@ -62,9 +62,9 @@ public:
         m_destroy(cell);
     }
 
-private:
     IsoHeapCellType(DestructionMode, DestroyFunctionPtr);
 
+private:
     DestroyFunctionPtr WTF_VTBL_FUNCPTR_PTRAUTH_STR("IsoHeapCellType.destroy") m_destroy;
 };
 

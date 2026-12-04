@@ -207,6 +207,9 @@ void compile(State& state, Safepoint::Result& safepointResult)
     for (unsigned i = graph.m_inlineVariableData.size(); i--;) {
         InlineCallFrame* inlineCallFrame = graph.m_inlineVariableData[i].inlineCallFrame;
         
+        for (auto& variable : inlineCallFrame->m_pythonVariables)
+            variable = variable.withLocalsOffset(localsOffset);
+
         if (inlineCallFrame->argumentCountRegister.isValid())
             inlineCallFrame->argumentCountRegister += localsOffset;
         
@@ -227,6 +230,16 @@ void compile(State& state, Safepoint::Result& safepointResult)
     // unless the debugger is also enabled.
     if (graph.needsScopeRegister() && codeBlock->scopeRegister().isValid())
         codeBlock->setScopeRegister(codeBlock->scopeRegister() + localsOffset);
+
+    for (size_t i = codeBlock->numParameters(); i < graph.m_pythonVariables.size(); ++i)
+        graph.m_pythonVariables[i] = graph.m_pythonVariables[i].withLocalsOffset(localsOffset);
+    state.jitCode->common.m_pythonVariables = WTF::move(graph.m_pythonVariables);
+    for (auto& temporaries : graph.m_pythonTemporaries.values()) {
+        for (auto& temporary : temporaries)
+            temporary = temporary.withLocalsOffset(localsOffset);
+    }
+    state.jitCode->common.m_pythonTemporaries = WTF::move(graph.m_pythonTemporaries);
+    state.jitCode->common.m_maxInlineDepth = graph.maxInlineDepth();
 
     state.jitCode->setOSRExitLocalsOffset(localsOffset);
     for (OSRExitDescriptor& descriptor : state.jitCode->osrExitDescriptors) {

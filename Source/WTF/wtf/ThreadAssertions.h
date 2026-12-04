@@ -117,7 +117,7 @@ private:
 inline ThreadLikeAssertion::ThreadLikeAssertion(CurrentThreadLike)
 {
 #if !ASSERT_WITH_SECURITY_IMPLICATION_DISABLED
-    m_uid = isMainThread() ? mainThreadLike : ThreadLike::currentSequence();
+    m_uid = isMainThread() || ThreadLike::currentSequence() == 1 ? mainThreadLike : ThreadLike::currentSequence();
 #endif
 }
 
@@ -150,7 +150,7 @@ inline bool ThreadLikeAssertion::isCurrent() const
     if (m_uid == anyThreadLike)
         return true;
     if (m_uid == mainThreadLike)
-        return isMainThread();
+        return isMainThread() || ThreadLike::currentSequence() == 1;
     return ThreadLike::currentSequence() == m_uid;
 #else
     return true;

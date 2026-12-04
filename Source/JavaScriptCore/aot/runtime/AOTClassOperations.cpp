@@ -650,6 +650,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPrivateGet, EncodedJSValue, (Instance* inst
     }
     JSObject* base = JSValue::decode(object).toObject(globalObject);
     OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
+    base = base->holderOfPrivateNames(false);
     if (JSObject* holder = holderOfNamesWithoutField(base)) {
         if (std::optional<PropertyOffset> offset = findInKnownStructure(classToken, field, holder))
             OPERATION_RETURN(scope, JSValue::encode(holder->getDirect(*offset)));
@@ -675,7 +676,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPrivateHas, EncodedJSValue, (Instance* inst
         throwException(globalObject, scope, createInvalidInParameterError(globalObject, base));
         OPERATION_RETURN(scope, encodedJSValue());
     }
-    JSObject* holder = asObject(base);
+    JSObject* holder = asObject(base)->holderOfPrivateNames(false);
     if (hasNoPlaceForName(vm, *instance->state, holder, classToken, field))
         OPERATION_RETURN(scope, JSValue::encode(jsBoolean(false)));
     JSObject* holderWithoutField = holderOfNamesWithoutField(holder);
@@ -701,6 +702,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPrivateSet, void, (Instance* instance, Enco
     }
     JSObject* base = JSValue::decode(object).toObject(globalObject);
     OPERATION_RETURN_IF_EXCEPTION(scope);
+    base = base->holderOfPrivateNames(false);
     JSValue stored = JSValue::decode(value);
     if (JSObject* holder = holderOfNamesWithoutField(base)) {
         if (std::optional<PropertyOffset> offset = findInKnownStructure(classToken, field, holder)) {
@@ -741,7 +743,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPrivateDefine, void, (Instance* instance, E
         throwException(globalObject, scope, JSC::createNotAnObjectError(globalObject, JSValue::decode(object)));
         OPERATION_RETURN(scope);
     }
-    JSObject* base = objectArgument(object, entry);
+    JSObject* base = objectArgument(object, entry)->holderOfPrivateNames(true);
     JSValue defined = JSValue::decode(value);
     if (tryDefineInEmptySlot(vm, state, base, classToken, field, defined) || tryDefineByExistingTransition(vm, state, base, classToken, field, defined)) {
         ensureStillAliveHere(classToken);

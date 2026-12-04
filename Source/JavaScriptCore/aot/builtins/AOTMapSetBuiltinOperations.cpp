@@ -481,7 +481,7 @@ static bool tryAppendMembersInPlace(VM& vm, JSArray* target, unsigned numberOfMe
     } else {
         forEachMember([&](JSValue member) {
             RELEASE_ASSERT(index < newLength);
-            double number = member.isNumber() ? member.asNumber() : PNaN;
+            double number = member.isNumber() ? member.asNumberUnlessBoxedNaN() : PNaN;
             takesAll &= number == number;
             butterfly->contiguousDouble().atUnsafe(index++) = number;
         });

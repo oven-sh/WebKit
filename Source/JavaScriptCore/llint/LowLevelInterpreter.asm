@@ -651,7 +651,7 @@ const NumberOfTypedArrayTypesExcludingBigIntArraysAndDataView = constexpr Number
 # Type flags constants.
 const MasqueradesAsUndefined = constexpr MasqueradesAsUndefined
 const ImplementsDefaultHasInstance = constexpr ImplementsDefaultHasInstance
-const OverridesGetPrototype = constexpr OverridesGetPrototype
+const MayOverrideGetPrototype = constexpr MayOverrideGetPrototype
 
 # Bytecode operand constants.
 const FirstConstantRegisterIndexNarrow = constexpr FirstConstantRegisterIndex8
@@ -1316,12 +1316,12 @@ end
 
 # Index must already be sign-extended to register width. On success, t2 holds the array type minus
 # FirstTypedArrayType, vector holds the caged data pointer, and base is clobbered.
-macro loadTypedArrayVector(base, index, typeLimit, setLargeTypedArray, vector, slowPath)
+macro loadTypedArrayVector(base, index, typeLimit, slowModes, setLargeTypedArray, vector, slowPath)
     loadb JSCell::m_type[base], t2
     subi FirstTypedArrayType, t2
     biaeq t2, typeLimit, slowPath
 
-    btbnz JSArrayBufferView::m_mode[base], (constexpr isResizableOrGrowableSharedMode), slowPath
+    btbnz JSArrayBufferView::m_mode[base], slowModes, slowPath
     if LARGE_TYPED_ARRAYS
         bqaeq index, JSArrayBufferView::m_length[base], slowPath
         bqbeq index, SmallTypedArrayMaxLength, .smallTypedArray
@@ -1336,7 +1336,7 @@ macro loadTypedArrayVector(base, index, typeLimit, setLargeTypedArray, vector, s
 end
 
 macro getByValTypedArray(base, index, finishIntGetByVal, finishDoubleGetByVal, setLargeTypedArray, slowPath)
-    loadTypedArrayVector(base, index, NumberOfTypedArrayTypesExcludingBigIntArraysAndDataView, setLargeTypedArray, t3, slowPath)
+    loadTypedArrayVector(base, index, NumberOfTypedArrayTypesExcludingBigIntArraysAndDataView, constexpr isResizableOrGrowableSharedMode, setLargeTypedArray, t3, slowPath)
 
     # Now bisect through the various types:
     #    Int8ArrayType,
@@ -1637,6 +1637,8 @@ end
 # Expects that CodeBlock is in t1, which is what prologue() leaves behind.
 # Must call dispatch(0) after calling this.
 macro functionInitialization(profileArgSkip)
+    pyPrologue()
+
     # Profile the arguments. Unfortunately, we have no choice but to do this. This
     # code is pretty horrendous because of the difference in ordering between
     # arguments and value profiles, the desire to have a simple loop-down-to-zero
@@ -2317,6 +2319,7 @@ macro getArgumentIncludingThisCountForAsyncIteratorNext(size, dst)
 end
 
 include LowLevelInterpreter64
+include LowLevelInterpreterPython
 
 if AOT
     beginSigningLinkRegister
@@ -2804,9 +2807,7 @@ end
 
 # t0 is callee
 # t2 is CallLinkInfo*
-macro virtualThunkFor(offsetOfJITCodeWithArityCheck, offsetOfCodeBlock, internalFunctionTrampoline, slowCase)
-    btqnz t0, NotCellMask, slowCase
-    bbneq JSCell::m_type[t0], JSFunctionType, .notJSFunction
+macro jumpToFunction(offsetOfJITCodeWithArityCheck, offsetOfCodeBlock, slowCase)
     loadp JSFunction::m_executableOrRareData[t0], t5
     btpz t5, (constexpr JSFunction::rareDataTag), .isExecutable
     loadp (FunctionRareData::m_executable - (constexpr JSFunction::rareDataTag))[t5], t5
@@ -2820,6 +2821,12 @@ macro virtualThunkFor(offsetOfJITCodeWithArityCheck, offsetOfCodeBlock, internal
 .callCode:
     storep t0, CodeBlock - PrologueStackPointerDelta[sp]
     jmp t1, JSEntryPtrTag
+end
+
+macro virtualThunkFor(offsetOfJITCodeWithArityCheck, offsetOfCodeBlock, internalFunctionTrampoline, slowCase)
+    btqnz t0, NotCellMask, slowCase
+    bbneq JSCell::m_type[t0], JSFunctionType, .notJSFunction
+    jumpToFunction(offsetOfJITCodeWithArityCheck, offsetOfCodeBlock, slowCase)
 .notJSFunction:
     bbneq JSCell::m_type[t0], InternalFunctionType, slowCase
     jmp internalFunctionTrampoline
@@ -2840,7 +2847,10 @@ end)
 # t0 is callee
 # t2 is CallLinkInfo*
 op(llint_virtual_call_trampoline, macro ()
-    virtualThunkFor(ExecutableBase::m_jitCodeForCallWithArityCheck, FunctionExecutable::m_codeBlockForCall, _llint_internal_function_call_trampoline, .slowCase)
+    virtualThunkFor(ExecutableBase::m_jitCodeForCallWithArityCheck, FunctionExecutable::m_codeBlockForCall, _llint_internal_function_call_trampoline, .mayBePythonObject)
+.mayBePythonObject:
+    btqnz t0, NotCellMask, .slowCase
+    bbeq JSCell::m_type[t0], PyCallableType, _py_call_from_js_trampoline
 .slowCase:
     linkFor(_llint_virtual_call)
 end)
@@ -2888,7 +2898,9 @@ end)
 # t2 is CallLinkInfo*
 op(llint_polymorphic_closure_call_trampoline, macro ()
     btqnz t0, NotCellMask, .slowCase
-    bbneq JSCell::m_type[t0], JSFunctionType, .slowCase
+    bbeq JSCell::m_type[t0], JSFunctionType, .isFunction
+    bbneq JSCell::m_type[t0], PyCallableType, .slowCase
+.isFunction:
     loadp JSFunction::m_executableOrRareData[t0], t6
     btpz t6, (constexpr JSFunction::rareDataTag), .isExecutable
     loadp (FunctionRareData::m_executable - (constexpr JSFunction::rareDataTag))[t6], t6

@@ -456,6 +456,20 @@ private:
                 break;
             }
 
+            case PyIntrinsic: {
+                auto kind = node->pyData().intrinsic();
+                if (kind == Py::Intrinsic::HasSameBits && m_state.forNode(node->child2()).value().isTrue() && m_state.forNode(node->child1()).isType(SpecBoolean)) {
+                    node->convertToIdentityOn(node->child1().node());
+                    changed = true;
+                    break;
+                }
+                if (!node->child1() || !Py::isRedundant(m_graph, node, m_state.forNode(node->child1())))
+                    break;
+                node->remove(m_graph);
+                eliminated = true;
+                break;
+            }
+
             case AssertNotEmpty:
             case CheckNotEmpty: {
                 if (m_state.forNode(node->child1()).m_type & SpecEmpty)
@@ -983,7 +997,7 @@ private:
 
             case CreateThis: {
                 if (JSValue base = m_state.forNode(node->child1()).m_value) {
-                    if (auto* function = dynamicDowncast<JSFunction>(base)) {
+                    if (auto* function = m_graph.functionOrNull(base)) {
                         if (FunctionRareData* rareData = function->rareData()) {
                             if (rareData->allocationProfileWatchpointSet().isStillValid() && m_graph.isWatchingStructureCacheClearedWatchpoint(node)) {
                                 Structure* structure = rareData->objectAllocationStructure();
@@ -1181,7 +1195,7 @@ private:
             case CallNumberConstructor: {
                 if (node->child1().useKind() != UntypedUse)
                     break;
-                if (m_state.forNode(node->child1()).m_type & ~SpecBytecodeNumber)
+                if (m_state.forNode(node->child1()).m_type & ~m_graph.numbersWithoutPythonPayload())
                     break;
 
                 node->convertToIdentity();
@@ -1190,7 +1204,7 @@ private:
             }
 
             case ToNumeric: {
-                if (m_state.forNode(node->child1()).m_type & ~(SpecBytecodeNumber | SpecBigInt))
+                if (m_state.forNode(node->child1()).m_type & ~(m_graph.numbersWithoutPythonPayload() | SpecBigInt))
                     break;
 
                 node->convertToIdentity();
@@ -2188,6 +2202,7 @@ private:
             case DoubleRep: {
                 switch (node->child1().useKind()) {
                 case NotCellNorBigIntUse:
+                case PlainNumberUse:
                 case NumberUse: {
                     auto& abstractValue = m_state.forNode(node->child1());
                     if (abstractValue.isType(SpecInt32Only)) {

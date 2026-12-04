@@ -96,9 +96,19 @@ JSBigInt* JSBigInt::tryCreateZero(VM& vm)
     return cached;
 }
 
+// For the operations that need no more scratch space than the length.
+static constexpr unsigned maxLengthForPython = 1 << 27;
+#define MAX_LENGTH_IN(vm) ((vm).pythonRuntime ? maxLengthForPython : maxLength)
+#define RETURN_IF_TOO_BIG(condition) do { \
+        if (condition) [[unlikely]] { \
+            throwOutOfMemoryError(globalObject, scope, "BigInt generated from this operation is too big"_s); \
+            return static_cast<JSBigInt*>(nullptr); \
+        } \
+    } while (false)
+
 inline JSBigInt* JSBigInt::createWithLength(JSGlobalObject* nullOrGlobalObjectForOOM, VM& vm, unsigned length)
 {
-    if (length > maxLength) [[unlikely]] {
+    if (length > maxLength && length > MAX_LENGTH_IN(vm)) [[unlikely]] {
         if (nullOrGlobalObjectForOOM) {
             auto scope = DECLARE_THROW_SCOPE(vm);
             throwOutOfMemoryError(nullOrGlobalObjectForOOM, scope, "BigInt generated from this operation is too big"_s);
@@ -106,7 +116,6 @@ inline JSBigInt* JSBigInt::createWithLength(JSGlobalObject* nullOrGlobalObjectFo
         return nullptr;
     }
 
-    ASSERT(length <= maxLength);
     auto* cell = tryAllocateCell<JSBigInt>(vm, JSBigInt::allocationSize(length));
     if (!cell) [[unlikely]] {
         if (nullOrGlobalObjectForOOM) {
@@ -377,7 +386,7 @@ JSBigInt* JSBigInt::tryCreateFromWords(VM& vm, std::span<const uint64_t> words, 
     }
 
     // Check size limit
-    if (wordCount > maxLength) [[unlikely]] {
+    if (wordCount > MAX_LENGTH_IN(vm)) [[unlikely]] {
         return nullptr;
     }
 
@@ -2761,7 +2770,7 @@ JSBigInt::ImplResult JSBigInt::multiplyImpl(JSGlobalObject* globalObject, BigInt
     // N * M result with non-zero digits N / M is guaranteed to be (N + M - 1) or (N + M) length.
     // It is not so wasteful if we just allocate JSBigInt with N + M here.
     // It is possible that we will hit the JSBigInt size limit, so let's validate it after all the computation.
-    if (resultLength - 1 > maxLength) [[unlikely]] {
+    if (resultLength - 1 > maxLength && (resultLength - 1 > MAX_LENGTH_IN(vm) || std::min(x.length(), y.length()) > maxLength / 128)) [[unlikely]] {
         throwOutOfMemoryError(globalObject, scope, "BigInt generated from this operation is too big"_s);
         return nullptr;
     }
@@ -2796,7 +2805,7 @@ JSBigInt::ImplResult JSBigInt::multiplyImpl(JSGlobalObject* globalObject, BigInt
     if (!result.back())
         result = result.first(result.size() - 1);
 
-    if (result.size() > maxLength) [[unlikely]] {
+    if (result.size() > maxLength && result.size() > MAX_LENGTH_IN(vm)) [[unlikely]] {
         throwOutOfMemoryError(globalObject, scope, "BigInt generated from this operation is too big"_s);
         return nullptr;
     }
@@ -3040,7 +3049,7 @@ std::tuple<std::span<JSBigInt::Digit>, std::span<JSBigInt::Digit>> JSBigInt::div
     // Every divisor reaching here is a BigInt's digits or a cached-modulo buffer, so this cannot
     // fail. Bounding n from above is what tells the compiler n + 1 cannot wrap; without it the
     // window indexing below re-tests its bounds once per quotient digit.
-    RELEASE_ASSERT(n <= maxLength);
+    RELEASE_ASSERT(n <= maxLengthForPython);
     const size_t m = a.size() - n;
 
     // D1.
@@ -4066,6 +4075,7 @@ JSBigInt::ImplResult JSBigInt::divideImpl(JSGlobalObject* globalObject, BigIntIm
         throwRangeError(globalObject, scope, "0 is an invalid divisor value."_s);
         return nullptr;
     }
+    RETURN_IF_TOO_BIG(x.length() > maxLength && y.length() > maxLength / 2 && x.length() > y.length() && !shouldUseSchoolbookDivision(x.length(), y.length()));
 
     // 2. Let quotient be the mathematical value of x divided by y.
     // 3. Return a BigInt representing quotient rounded towards 0 to the next
@@ -4254,6 +4264,7 @@ JSValue JSBigInt::sqrt(JSGlobalObject* globalObject, JSBigInt* bigInt)
         RELEASE_AND_RETURN(scope, bigInt);
 
     auto value = bigInt->digits();
+    RETURN_IF_TOO_BIG(value.size() > maxLength);
     Vector<Digit, 16> resultStorage(value.size() + 2);
     Vector<Digit, 16> quotientStorage(value.size() + 2);
     Vector<Digit, 16> sumStorage(value.size() + 2);
@@ -4293,6 +4304,7 @@ JSValue JSBigInt::cbrt(JSGlobalObject* globalObject, JSBigInt* bigInt)
 
     bool sign = bigInt->sign();
     auto value = bigInt->digits();
+    RETURN_IF_TOO_BIG(value.size() > maxLength);
     Vector<Digit, 16> resultStorage(value.size() + 2);
     Vector<Digit, 16> squaredStorage(value.size() + 2);
     Vector<Digit, 16> quotientStorage(value.size() + 2);
@@ -4805,6 +4817,7 @@ JSBigInt::ImplResult JSBigInt::remainderImpl(JSGlobalObject* globalObject, BigIn
         throwRangeError(globalObject, scope, "0 is an invalid divisor value."_s);
         return nullptr;
     }
+    RETURN_IF_TOO_BIG(x.length() > maxLength && y.length() > maxLength / 2 && x.length() > y.length() && !shouldUseSchoolbookDivision(x.length(), y.length()));
 
     // 2. Return the JSBigInt representing x modulo y.
     // See https://github.com/tc39/proposal-bigint/issues/84 though.
@@ -5879,7 +5892,7 @@ JSBigInt::ImplResult JSBigInt::leftShiftByAbsolute(JSGlobalObject* globalObject,
     size_t length = xSpan.size();
     bool grow = bitsShift && (xSpan[length - 1] >> (digitBits - bitsShift));
     size_t resultLength = length + digitShift + grow;
-    if (resultLength > maxLength) {
+    if (resultLength > MAX_LENGTH_IN(vm)) {
         throwOutOfMemoryError(globalObject, scope, "BigInt generated from this operation is too big"_s);
         return nullptr;
     }
@@ -6027,7 +6040,7 @@ uint64_t JSBigInt::calculateMaximumCharactersRequired(unsigned length, unsigned 
 {
     unsigned leadingZeros = clz(lastDigit);
 
-    size_t bitLength = length * digitBits - leadingZeros;
+    size_t bitLength = static_cast<size_t>(length) * digitBits - leadingZeros;
 
     // Maximum number of bits we can represent with one character. We'll use this
     // to find an appropriate chunk size below.
@@ -6065,7 +6078,7 @@ String JSBigInt::toStringBasePowerOfTwo(VM& vm, JSGlobalObject* nullOrGlobalObje
 
     const unsigned msdLeadingZeros = clz(msd);
 
-    const size_t bitLength = length * digitBits - msdLeadingZeros;
+    const size_t bitLength = static_cast<size_t>(length) * digitBits - msdLeadingZeros;
     const size_t charsRequired = (bitLength + bitsPerChar - 1) / bitsPerChar + sign;
 
     if (charsRequired > JSString::MaxLength) {
@@ -6448,7 +6461,7 @@ String JSBigInt::toStringGeneric(VM& vm, JSGlobalObject* nullOrGlobalObjectForOO
     uint8_t maxBitsPerChar = maxBitsPerCharTable[radix];
     uint64_t maximumCharactersRequired = calculateMaximumCharactersRequired(length, radix, x->digit(length - 1), sign);
 
-    if (maximumCharactersRequired > JSString::MaxLength) {
+    if (maximumCharactersRequired > JSString::MaxLength || length > maxLength) {
         if (nullOrGlobalObjectForOOM) {
             auto scope = DECLARE_THROW_SCOPE(vm);
             throwOutOfMemoryError(nullOrGlobalObjectForOOM, scope);
@@ -7140,7 +7153,7 @@ JSBigInt::ComparisonResult JSBigInt::compareToDouble(BigIntImpl x, double y)
     Digit xMSD = x.digit(xLength - 1);
     int msdLeadingZeros = clz(xMSD);
 
-    int xBitLength = xLength * digitBits - msdLeadingZeros;
+    int64_t xBitLength = static_cast<int64_t>(xLength) * digitBits - msdLeadingZeros;
     int yBitLength = exponent + 1;
     if (xBitLength < yBitLength)
         return xSign? ComparisonResult::GreaterThan : ComparisonResult::LessThan;
@@ -7254,7 +7267,7 @@ std::optional<JSBigInt::Digit> JSBigInt::toShiftAmount(BigIntImpl x)
     Digit value = x.digit(0);
     static_assert(maxLengthBits < std::numeric_limits<Digit>::max(), "maxLengthBits needs to be less than digit");
     
-    if (value > maxLengthBits)
+    if (value / digitBits > maxLengthForPython)
         return std::nullopt;
 
     return value;
@@ -7310,7 +7323,7 @@ JSValue JSBigInt::toNumberHeap(JSBigInt* bigInt)
     const bool sign = bigInt->sign();
     const Digit msd = bigInt->digit(length - 1);
     const unsigned msdLeadingZeros = clz(msd);
-    const size_t bitLength = length * digitBits - msdLeadingZeros;
+    const size_t bitLength = static_cast<size_t>(length) * digitBits - msdLeadingZeros;
     // Double's exponent bits overflow.
     if (bitLength > 1024)
         return jsDoubleNumber(sign ? -std::numeric_limits<double>::infinity() : std::numeric_limits<double>::infinity());
@@ -7384,6 +7397,7 @@ JSBigInt::ImplResult JSBigInt::asIntNImpl(JSGlobalObject* globalObject, uint64_t
         return { bigInt };
     if (n == 0)
         RELEASE_AND_RETURN(scope, zeroImpl(vm));
+    RETURN_IF_TOO_BIG(n >= maxLengthBits && bigInt.length() > maxLength);
 
     uint64_t neededLength = (n + digitBits - 1) / digitBits;
     uint64_t length = static_cast<uint64_t>(bigInt.length());
@@ -7436,6 +7450,7 @@ JSBigInt::ImplResult JSBigInt::asUintNImpl(JSGlobalObject* globalObject, uint64_
         return { bigInt };
     if (n == 0)
         RELEASE_AND_RETURN(scope, zeroImpl(vm));
+    RETURN_IF_TOO_BIG(n >= maxLengthBits && bigInt.length() > maxLength);
 
     // If bigInt is negative, simulate two's complement representation.
     if (bigInt.sign()) {

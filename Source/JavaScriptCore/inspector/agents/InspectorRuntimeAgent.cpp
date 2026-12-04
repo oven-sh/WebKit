@@ -509,7 +509,7 @@ void InspectorRuntimeAgent::setTypeProfilerEnabledState(bool isTypeProfilingEnab
     m_isTypeProfilingEnabled = isTypeProfilingEnabled;
 
     VM& vm = m_vm;
-    vm.whenIdle([&vm, isTypeProfilingEnabled] () {
+    vm.whenIdleInAllThreads([&vm, isTypeProfilingEnabled] () {
         bool shouldRecompileFromTypeProfiler = (isTypeProfilingEnabled ? vm.enableTypeProfiler() : vm.disableTypeProfiler());
         if (shouldRecompileFromTypeProfiler)
             vm.deleteAllCodeToGenerateItAgain(PreventCollectionAndDeleteAllCode);
@@ -523,7 +523,7 @@ void InspectorRuntimeAgent::setControlFlowProfilerEnabledState(bool isControlFlo
     m_isControlFlowProfilingEnabled = isControlFlowProfilingEnabled;
 
     VM& vm = m_vm;
-    vm.whenIdle([&vm, isControlFlowProfilingEnabled] () {
+    vm.whenIdleInAllThreads([&vm, isControlFlowProfilingEnabled] () {
         bool shouldRecompileFromControlFlowProfiler = (isControlFlowProfilingEnabled ? vm.enableControlFlowProfiler() : vm.disableControlFlowProfiler());
 
         if (shouldRecompileFromControlFlowProfiler)

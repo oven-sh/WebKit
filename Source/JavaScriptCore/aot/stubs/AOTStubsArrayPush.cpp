@@ -114,7 +114,7 @@ void generateArrayPush(StubAssembler& jit)
     isDoubleShape.link(&jit);
     jit.saveFPR(number, savedNumber);
     Jump isInt32 = jit.branchIfInt32(value);
-    unboxDouble(jit, value, kind, number);
+    jit.unboxDoubleUnlessBoxedNaN(value, kind, number);
     Jump isNaN = jit.branchIfNaN(number);
     Jump isDouble = jit.jump();
     isInt32.link(&jit);
@@ -333,7 +333,7 @@ void generateAppendElements(StubAssembler& jit)
         jit.load64(read, element);
         Jump isInt32 = jit.branchIfInt32(element);
         hasHole.append(jit.branchIfNotNumber(element));
-        unboxDouble(jit, element, kind, number);
+        jit.unboxDoubleUnlessBoxedNaN(element, kind, number);
         hasHole.append(jit.branchIfNaN(number));
         Jump isDouble = jit.jump();
         isInt32.link(&jit);
@@ -724,7 +724,7 @@ static void generateAppendColumn(StubAssembler& jit, ColumnAppended appended)
     forEachMember(true, [&] {
         Jump isInt32 = jit.branchIfInt32(member);
         findsOtherKind.append(jit.branchIfNotNumber(member));
-        unboxDouble(jit, member, member, number);
+        jit.unboxDoubleUnlessBoxedNaN(member, member, number);
         findsOtherKind.append(jit.branchIfNaN(number));
         Jump isDouble = jit.jump();
         isInt32.link(&jit);

@@ -51,6 +51,8 @@ BALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 namespace bmalloc {
 namespace api {
 
+extern BEXPORT void (*releaseReserve)(); // Before an allocation that must not fail is tried again.
+
 #if BUSE(LIBPAS)
 extern pas_primitive_heap_ref gigacageHeaps[static_cast<size_t>(Gigacage::NumberOfKinds)];
 
@@ -146,6 +148,8 @@ BINLINE void* malloc(size_t size, CompactAllocationMode mode, HeapKind kind = He
     BUNUSED(mode);
     BUNUSED(kind);
     void* memory = mi_malloc(size);
+    if (!memory && releaseReserve) [[unlikely]]
+        memory = (releaseReserve(), mi_malloc(size));
     RELEASE_BASSERT(memory);
     return memory;
 #else
@@ -197,6 +201,8 @@ BINLINE void* zeroedMalloc(size_t size, CompactAllocationMode mode, HeapKind kin
     BUNUSED(mode);
     BUNUSED(kind);
     void* memory = mi_zalloc(size);
+    if (!memory && releaseReserve) [[unlikely]]
+        memory = (releaseReserve(), mi_zalloc(size));
     RELEASE_BASSERT(memory);
     return memory;
 #else
@@ -257,6 +263,8 @@ BINLINE void* memalign(size_t alignment, size_t size, CompactAllocationMode mode
     BUNUSED(mode);
     BUNUSED(kind);
     void* memory = mi_malloc_aligned(size, alignment);
+    if (!memory && releaseReserve) [[unlikely]]
+        memory = (releaseReserve(), mi_malloc_aligned(size, alignment));
     RELEASE_BASSERT(memory);
     return memory;
 #else
@@ -318,6 +326,8 @@ BINLINE void* zeroedMemalign(size_t alignment, size_t size, CompactAllocationMod
     BUNUSED(mode);
     BUNUSED(kind);
     void* memory = mi_zalloc_aligned(size, alignment);
+    if (!memory && releaseReserve) [[unlikely]]
+        memory = (releaseReserve(), mi_zalloc_aligned(size, alignment));
     RELEASE_BASSERT(memory);
     return memory;
 #else
@@ -377,6 +387,8 @@ BINLINE void* realloc(void* object, size_t newSize, CompactAllocationMode mode, 
     BUNUSED(mode);
     BUNUSED(kind);
     void* memory = mi_realloc(object, newSize);
+    if (!memory && releaseReserve) [[unlikely]]
+        memory = (releaseReserve(), mi_realloc(object, newSize));
     RELEASE_BASSERT(memory);
     return memory;
 #else

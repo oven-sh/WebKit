@@ -205,6 +205,7 @@ namespace JSC::B3 {
     macro(Structure_previousOrRareData, Structure::previousOrRareDataOffset(), Mutability::Mutable) \
     macro(Structure_propertyHash, Structure::propertyHashOffset(), Mutability::Mutable) \
     macro(Structure_prototype, Structure::prototypeOffset(), Mutability::Immutable) \
+    macro(Structure_pythonType, Structure::pythonTypeOffset(), Mutability::Immutable) \
     macro(Structure_seenProperties, Structure::seenPropertiesOffset(), Mutability::Mutable) \
     macro(Structure_variant, Structure::variantOffset(), Mutability::Immutable) \
     macro(StructureRareData_cachedEnumerableStrings, StructureRareData::offsetOfCachedPropertyNames(CachedPropertyNamesKind::EnumerableStrings), Mutability::Mutable) \

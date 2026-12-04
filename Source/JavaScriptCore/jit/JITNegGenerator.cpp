@@ -56,6 +56,7 @@ JITMathICInlineResult JITNegGenerator::generateInline(CCallHelpers& jit, MathICG
     if (observedTypes.isOnlyNumber()) {
         state.slowPathJumps.append(jit.branchIfInt32(m_src));
         state.slowPathJumps.append(jit.branchIfNotNumber(m_src));
+        state.slowPathJumps.append(jit.branchIfMayHavePythonPayload(m_src, m_scratchGPR));
         jit.xor64(CCallHelpers::TrustedImm64(static_cast<int64_t>(1ull << 63)), m_src, m_result);
         return JITMathICInlineResult::GeneratedFastPath;
     }
@@ -81,6 +82,7 @@ bool JITNegGenerator::generateFastPath(CCallHelpers& jit, CCallHelpers::JumpList
 
     srcNotInt.link(&jit);
     slowPathJumpList.append(jit.branchIfNotNumber(m_src));
+    slowPathJumpList.append(jit.branchIfMayHavePythonPayload(m_src, m_scratchGPR));
 
     // For a double, all we need to do is to invert the sign bit.
     jit.xor64(CCallHelpers::TrustedImm64((int64_t)(1ull << 63)), m_result);

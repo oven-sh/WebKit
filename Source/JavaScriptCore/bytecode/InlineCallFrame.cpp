@@ -37,13 +37,13 @@ DEFINE_COMPACT_ALLOCATOR_WITH_HEAP_IDENTIFIER(InlineCallFrame);
 JSFunction* InlineCallFrame::calleeConstant() const
 {
     if (calleeRecovery.isConstant())
-        return uncheckedDowncast<JSFunction>(calleeRecovery.constant());
+        return static_cast<JSFunction*>(calleeRecovery.constant().asCell());
     return nullptr;
 }
 
 JSFunction* InlineCallFrame::calleeForCallFrame(CallFrame* callFrame) const
 {
-    return uncheckedDowncast<JSFunction>(calleeRecovery.recover(callFrame));
+    return static_cast<JSFunction*>(calleeRecovery.recover(callFrame).asCell());
 }
 
 CodeBlockHash InlineCallFrame::hash() const

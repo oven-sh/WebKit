@@ -67,7 +67,7 @@ static bool isNegativeZeroInNumberOperators(PrimitiveKnownToFolding known)
 
 static bool bindInNumberOperators(Walker& walker, const BodyValue& value, Reference result)
 {
-    if (result)
+    if ((result = withoutPythonPayload(walker, result, walker.originOf(value))))
         walker.bind(value.id(), result);
     return true;
 }

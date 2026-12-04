@@ -29,6 +29,7 @@
 #include "GetterSetter.h"
 #include "IteratorOperations.h"
 #include "JSCInlines.h"
+#include "PyHooks.h"
 #include "JSSetInlines.h"
 #include "SetPrototype.h"
 #if ENABLE(AOT)
@@ -75,6 +76,8 @@ template<bool runsCompiledImage>
 static ALWAYS_INLINE EncodedJSValue constructSetImpl(JSGlobalObject* globalObject, CallFrame* callFrame)
 {
     VM& vm = globalObject->vm();
+    if (auto result = vm.pythonRuntime ? Py::initializeInstead(vm, callFrame) : std::nullopt) [[unlikely]]
+        return *result;
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     JSObject* newTarget = asObject(callFrame->newTarget());

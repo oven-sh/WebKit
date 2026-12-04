@@ -304,6 +304,11 @@ BasicBlock* CloneHelper::cloneBlock(BasicBlock* const block, NOESCAPE const Cust
     CLONE_STATUS(NewArrayWithSpread, Common) \
     CLONE_STATUS(NewFunction, Common) \
     CLONE_STATUS(NewInternalFieldObject, Common) \
+    CLONE_STATUS(PyOperation, Common) \
+    CLONE_STATUS(PyTry, Common) \
+    CLONE_STATUS(PyOperationVarargs, Common) \
+    CLONE_STATUS(PyTryVarargs, Common) \
+    CLONE_STATUS(PyIntrinsic, Common) \
     CLONE_STATUS(NewPromise, Common) \
     CLONE_STATUS(NewMap, Common) \
     CLONE_STATUS(NewObject, Common) \

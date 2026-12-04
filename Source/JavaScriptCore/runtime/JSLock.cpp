@@ -311,7 +311,7 @@ void JSLock::willReleaseLock()
             });
 #endif
 
-            if (!m_lockDropDepth || useLegacyDrain)
+            if (!std::exchange(m_isSwitchingPythonThreads, false) && (!m_lockDropDepth || useLegacyDrain))
                 protectedVM->drainMicrotasks();
 
             if (!protectedVM->topCallFrame)
@@ -359,6 +359,15 @@ unsigned JSLock::dropAllLocks(DropAllLocks* dropper)
     unlock(droppedLockCount);
 
     return droppedLockCount;
+}
+
+unsigned JSLock::releaseForPythonThread()
+{
+    unsigned lockCount = m_lockCount;
+    m_shouldReleaseHeapAccess = true;
+    m_isSwitchingPythonThreads = true;
+    unlock(lockCount);
+    return lockCount;
 }
 
 void JSLock::grabAllLocks(DropAllLocks* dropper, unsigned droppedLockCount)

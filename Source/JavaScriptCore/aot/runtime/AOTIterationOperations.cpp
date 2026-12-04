@@ -382,6 +382,8 @@ static ALWAYS_INLINE bool mayBeSteppedByRunTime(JSValue iterable)
         return true;
     switch (iterable.asCell()->type()) {
     case StringType:
+    case PyTupleType:
+    case PyDerivedTupleType:
     case ArrayType:
     case DerivedArrayType:
     case JSMapType:
@@ -774,7 +776,7 @@ static std::optional<IndexingType> findIndexingTypeOfValues(JSArray* target, std
             return std::nullopt;
         JSValue value = JSValue::decode(encoded);
         holdsInt32Alone &= value.isInt32();
-        holdsNumbersAlone &= value.isNumber() && value.asNumber() == value.asNumber();
+        holdsNumbersAlone &= value.isNumber() && !std::isnan(value.asNumberUnlessBoxedNaN());
     }
     return holdsNumbersAlone && hasDouble(target->indexingType()) ? ArrayWithDouble : holdsInt32Alone ? ArrayWithInt32 : ArrayWithContiguous;
 }

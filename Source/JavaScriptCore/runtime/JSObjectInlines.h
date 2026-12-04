@@ -347,6 +347,8 @@ inline bool JSObject::hasDirectProperty(JSGlobalObject* globalObject, PropertyNa
     Structure* structure = this->structure();
     if (isValidOffset(structure->get(vm, propertyName)))
         return true;
+    if (structure->typeInfo().isPythonObject()) [[unlikely]]
+        return !!getDirect(vm, propertyName);
 #if ENABLE(AOT)
     if (!structure->propertyAccessesAreCacheableForAbsence() && vm.hasCompiledCode()) [[unlikely]] {
         PropertySlot slot(this, PropertySlot::InternalMethodType::VMInquiry, &vm);
@@ -604,6 +606,8 @@ ALWAYS_INLINE ASCIILiteral JSObject::putDirectInternal(VM& vm, PropertyName prop
 
     StructureID structureID = this->structureID();
     Structure* structure = structureID.decode();
+    if (mode != PutModeDefineOwnPropertyWithoutHooks && structure->mayHaveImmutableProperties() && structure->typeInfo().isPythonObject()) [[unlikely]]
+        return putDirectToPythonObject(propertyName, value, newAttributes);
     // Refused, unless the engine is materializing a property the object logically already has (AllowLazyMaterializationOfImmutableProperties).
     if (structure->isImmutableProperty(propertyName.uid())) [[unlikely]] {
         if (mode != PutModePut && structure->hasFrozenElementsInPlace()) {
@@ -614,7 +618,7 @@ ALWAYS_INLINE ASCIILiteral JSObject::putDirectInternal(VM& vm, PropertyName prop
             return ReadonlyPropertyChangeError;
     }
     if (structure->isDictionary()) {
-        ASSERT(!isCopyOnWrite(indexingMode()));
+        ASSERT(!canShareButterfly());
         if constexpr (mode == PutModePut) {
             if (!isStructureExtensible()) [[unlikely]] {
                 ASCIILiteral error = putDirectToDictionaryWithoutExtensibility(vm, propertyName, value, slot);
@@ -1021,6 +1025,10 @@ ALWAYS_INLINE bool JSObject::getPrivateFieldSlot(JSObject* object, JSGlobalObjec
             }
         }
 #endif
+        if (JSValue value = structure->typeInfo().isPythonObject() ? object->getDirect(vm, propertyName) : JSValue()) [[unlikely]] {
+            slot.setValue(object, static_cast<unsigned>(PropertyAttribute::None), value);
+            return true;
+        }
         return false;
     }
 
@@ -1047,7 +1055,7 @@ inline bool JSObject::hasPrivateField(JSGlobalObject* globalObject, PropertyName
     ASSERT(propertyName.isPrivateName());
     VM& vm = getVM(globalObject);
     unsigned attributes;
-    if (structure()->get(vm, propertyName, attributes) != invalidOffset)
+    if (holderOfPrivateNames(false)->structure()->get(vm, propertyName, attributes) != invalidOffset)
         return true;
 #if ENABLE(AOT)
     if (AOT::PropertyWalk::isCompiledObject(this)) [[unlikely]]
@@ -1082,7 +1090,7 @@ inline void JSObject::setPrivateField(JSGlobalObject* globalObject, PropertyName
 
     scope.release();
     Structure* structure = this->structure();
-    if (structure->hasImmutableProperties()) [[unlikely]] {
+    if (structure->hasImmutableNames()) [[unlikely]] {
         // The value of a private field the object already has is its private state, as an internal slot is, and can still change.
         ASSERT(slot.isCacheableValue());
         putDirectOffset(vm, slot.cachedOffset(), value);
@@ -1106,7 +1114,7 @@ inline void JSObject::definePrivateField(JSGlobalObject* globalObject, PropertyN
     if (structure()->hasFrozenElementsInPlace()) [[unlikely]]
         moveFrozenElementsToSparseMap(vm);
 
-    if (structure()->hasImmutableProperties()) [[unlikely]] {
+    if (structure()->hasImmutableNames()) [[unlikely]] {
         throwTypeError(globalObject, scope, "Cannot define private field on object with immutable properties"_s);
         return;
     }
@@ -1159,7 +1167,7 @@ ALWAYS_INLINE bool JSObject::hasPrivateBrandAsField(VM& vm, JSValue brand) const
 inline bool JSObject::hasPrivateBrand(JSGlobalObject*, JSValue brand)
 {
     ASSERT(brand.isSymbol() && asSymbol(brand)->uid().isPrivate());
-    Structure* structure = this->structure();
+    Structure* structure = holderOfPrivateNames(false)->structure();
     if (structure->isBrandedStructure() && uncheckedDowncast<BrandedStructure>(structure)->checkBrand(asSymbol(brand)))
         return true;
 #if ENABLE(AOT)
@@ -1175,7 +1183,7 @@ inline void JSObject::checkPrivateBrand(JSGlobalObject* globalObject, JSValue br
     VM& vm = getVM(globalObject);
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    Structure* structure = this->structure();
+    Structure* structure = holderOfPrivateNames(false)->structure();
     if (!structure->isBrandedStructure() || !uncheckedDowncast<BrandedStructure>(structure)->checkBrand(asSymbol(brand))) {
 #if ENABLE(AOT)
         if (hasPrivateBrandAsField(vm, brand)) [[unlikely]]
@@ -1192,6 +1200,8 @@ inline void JSObject::setPrivateBrand(JSGlobalObject* globalObject, JSValue bran
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     Structure* structure = this->structure();
+    if (structure->typeInfo().isPythonObject()) [[unlikely]]
+        RELEASE_AND_RETURN(scope, overlayOfPythonObject(true)->setPrivateBrand(globalObject, brand));
     if (structure->isBrandedStructure() && uncheckedDowncast<BrandedStructure>(structure)->checkBrand(asSymbol(brand))) {
         throwException(globalObject, scope, createReinstallPrivateMethodError(globalObject));
         return;
@@ -1224,7 +1234,7 @@ inline void JSObject::setPrivateBrand(JSGlobalObject* globalObject, JSValue bran
         structure = this->structure();
     }
 
-    if (structure->hasImmutableProperties()) [[unlikely]] {
+    if (structure->hasImmutableNames()) [[unlikely]] {
         throwTypeError(globalObject, scope, "Cannot add private method to object with immutable properties"_s);
         return;
     }
@@ -1373,7 +1383,7 @@ ALWAYS_INLINE void JSObject::initializeIndex(ObjectInitializationScope& scope, u
             convertDoubleToContiguousWhilePerformingSetIndex(vm, i, v);
             return;
         }
-        double value = v.asNumber();
+        double value = v.asNumberUnlessBoxedNaN();
         if (value != value) {
             convertDoubleToContiguousWhilePerformingSetIndex(vm, i, v);
             return;
@@ -1524,13 +1534,13 @@ inline ContiguousJSValues JSObject::tryMakeWritableContiguous(VM& vm)
     return tryMakeWritableContiguousSlow(vm);
 }
 
-inline bool JSObject::ensureLength(VM& vm, unsigned length)
+inline bool JSObject::ensureLength(VM& vm, unsigned length, bool leavesRoom)
 {
-    RELEASE_ASSERT(length <= MAX_STORAGE_VECTOR_LENGTH);
+    RELEASE_ASSERT(length <= IndexingHeader::maximumLengthForPython);
     ASSERT(hasContiguous(indexingType()) || hasInt32(indexingType()) || hasDouble(indexingType()) || hasUndecided(indexingType()));
 
     if (butterfly()->vectorLength() < length || isCopyOnWrite(indexingMode())) {
-        if (!ensureLengthSlow(vm, length))
+        if (!ensureLengthSlow(vm, length, leavesRoom))
             return false;
     }
 
@@ -1695,7 +1705,7 @@ inline bool JSObject::trySetIndexQuickly(VM& vm, unsigned i, JSValue v, ArrayPro
             convertDoubleToContiguousWhilePerformingSetIndex(vm, i, v);
             return true;
         }
-        double value = v.asNumber();
+        double value = v.asNumberUnlessBoxedNaN();
         if (value != value) {
             convertDoubleToContiguousWhilePerformingSetIndex(vm, i, v);
             return true;
@@ -1757,7 +1767,7 @@ inline void JSObject::setIndexQuickly(VM& vm, unsigned i, JSValue v)
             convertDoubleToContiguousWhilePerformingSetIndex(vm, i, v);
             return;
         }
-        double value = v.asNumber();
+        double value = v.asNumberUnlessBoxedNaN();
         if (value != value) {
             convertDoubleToContiguousWhilePerformingSetIndex(vm, i, v);
             return;

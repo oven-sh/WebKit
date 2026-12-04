@@ -55,6 +55,7 @@
 #include "JSSetIterator.h"
 #include "JSStringIterator.h"
 #include "JSWrapForValidIterator.h"
+#include "PyDFG.h"
 #include "RegExpObject.h"
 #include "ResourceExhaustion.h"
 #include "VMTrapsInlines.h"
@@ -79,6 +80,11 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationPopulateObjectInOSR, void, (JSGlobalO
     // FIXME: We are not doing anything that can GC here, and this is
     // probably unnecessary.
     DeferGCForAWhile deferGC(vm);
+
+    for (unsigned i = materialization->properties().size(); i--;) {
+        if (materialization->properties()[i].location().kind() == PyCountPLoc)
+            Py::setCount(JSValue::decode(*encodedValue).asCell(), JSValue::decode(values[i]).asInt32());
+    }
 
     switch (materialization->type()) {
     case PhantomNewArrayWithButterfly: {
@@ -146,7 +152,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationPopulateObjectInOSR, void, (JSGlobalO
 
 
     case PhantomNewObject: {
-        JSFinalObject* object = uncheckedDowncast<JSFinalObject>(JSValue::decode(*encodedValue));
+        JSObject* object = asObject(JSValue::decode(*encodedValue));
         Structure* structure = object->structure();
 
         // Figure out what the heck to populate the object with. Use
@@ -246,7 +252,11 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationPopulateObjectInOSR, void, (JSGlobalO
             materialize(uncheckedDowncast<JSAsyncGenerator>(target));
             break;
         default:
-            RELEASE_ASSERT_NOT_REACHED();
+            for (unsigned i = materialization->properties().size(); i--;) {
+                if (auto location = materialization->properties()[i].location(); location.kind() == InternalFieldObjectPLoc && values[i])
+                    *std::bit_cast<EncodedJSValue*>(std::bit_cast<uint8_t*>(target) + JSInternalFieldObjectImpl<>::offsetOfInternalField(location.info())) = values[i];
+            }
+            vm.writeBarrier(target);
             break;
         }
         break;
@@ -554,8 +564,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationMaterializeObjectInOSR, HeapCell*, (J
         case JSAsyncGeneratorType:
             return create.operator()<JSAsyncGenerator>();
         default:
-            RELEASE_ASSERT_NOT_REACHED();
-            return nullptr;
+            return Py::newFieldObject(vm, structure, materialization->properties().size() - 2);
         }
     }
 

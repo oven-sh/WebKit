@@ -48,7 +48,7 @@ static CPUFeatureSet featuresOfStubs(CPUFeatureSet features)
 StubAssembler::StubAssembler(const StubOptions& options, const StubCatalog& catalog, PCRelativeReach addressReach)
     : m_options(options)
     , m_catalog(catalog)
-    , m_relocations(*this, AssemblerPolicy::forImage(featuresOfStubs(options.targetFeatures)))
+    , m_relocations(*this, AssemblerPolicy::forImage(featuresOfStubs(options.targetFeatures), options.hasPython))
     , m_addressReach(addressReach)
 {
     readTagsFromInstance(*this);

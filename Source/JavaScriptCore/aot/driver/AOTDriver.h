@@ -68,6 +68,7 @@ struct ProgramOwner {
     void (*releaseBytes)(void* owner) { nullptr };
     HostStringEncoders stringEncoders { };
     std::span<const uint8_t> orderFile { };
+    std::span<const uint8_t> pythonCode { };
 };
 
 JS_EXPORT_PRIVATE std::unique_ptr<CompileOutput> compileProgram(std::span<const uint8_t> program, const Wire::CompileOptions&, const HostThreadPool* = nullptr, ProgramOwner = { });

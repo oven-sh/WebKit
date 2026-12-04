@@ -184,6 +184,7 @@ void ArrayBufferViewBuiltinEmitter::generateTypedArraySet(const InlineCall& call
     ValueID offset = call.argumentOrNull(1);
     Integer position = !offset ? integer(0) : typeOf(offset).isInteger() ? integerOperand(offset) : emitter<ConversionEmitter>().toInteger(numberOperand(offset));
     missUnless(call, haveFixedLength(target, source));
+    emitter<ElementAccessEmitter>().continueWhereIsMutable(target, missBlockOf(call));
     Integer count = lengthOf(source);
     Integer room = lengthOf(target);
     if (offset)

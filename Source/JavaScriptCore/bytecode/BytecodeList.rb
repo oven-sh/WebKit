@@ -53,6 +53,7 @@ types [
     :ProfileTypeBytecodeFlag,
     :PropertyOffset,
     :PutByIdFlags,
+    :PyAttributeCache,
     :ResolveType,
     # FIXME: We should use WriteBarrierStructureID instead.
     :StructureID,
@@ -617,6 +618,45 @@ op :put_to_scope,
         operand: :offset,
     }
 
+# py_get_method yields something to call with the base as `this`.
+op_group :PyGetAttr,
+    [
+        :py_get_attr,
+        :py_get_method,
+    ],
+    args: {
+        dst: VirtualRegister,
+        base: VirtualRegister,
+        name: VirtualRegister,
+        valueProfile: unsigned,
+    },
+    metadata: {
+        cache: PyAttributeCache,
+    }
+
+op :py_get_super,
+    args: {
+        dst: VirtualRegister,
+        base: VirtualRegister,
+        name: VirtualRegister,
+        type: VirtualRegister,
+        isMethod: bool,
+        valueProfile: unsigned,
+    },
+    metadata: {
+        cache: PyAttributeCache,
+    }
+
+op :py_put_attr,
+    args: {
+        base: VirtualRegister,
+        name: VirtualRegister,
+        value: VirtualRegister,
+    },
+    metadata: {
+        cache: PyAttributeCache,
+    }
+
 op :create_this,
     args: {
         dst: VirtualRegister,
@@ -825,6 +865,22 @@ op :get_by_id_direct,
     metadata: {
         structureID: StructureID,
         offset: unsigned,
+    }
+
+# Jumps if the iterator is exhausted, or if index is the function that resumes it.
+op :py_for_iter,
+    args: {
+        dst: VirtualRegister,
+        iterator: VirtualRegister,
+        index: VirtualRegister,
+        isUnpacked: bool,
+        valueProfile: unsigned,
+        targetLabel: BoundLabel,
+    },
+    metadata: {
+        seenKinds: unsigned,
+        lastStep: int,
+        sawGenerator: bool,
     }
 
 # Alignment: 1
@@ -1247,6 +1303,149 @@ op :put_internal_field,
         value: VirtualRegister,
     }
 
+# Python. `function` is a Py::Operation. The opcodes of a group differ only in the fast path that LLInt tries first.
+op_group :PyBinaryOp,
+    [
+        :py_binary,
+        :py_add,
+        :py_sub,
+        :py_mul,
+        :py_floordiv,
+        :py_mod,
+        :py_bitand,
+        :py_bitor,
+        :py_bitxor,
+        :py_rshift,
+        :py_get_item,
+        :py_unpack,
+        :py_get_global,
+        :py_put_global,
+        :py_append,
+        :py_keyword_callee,
+        :py_profile,
+    ],
+    args: {
+        dst: VirtualRegister,
+        lhs: VirtualRegister,
+        rhs: VirtualRegister,
+        function: unsigned,
+        valueProfile: unsigned,
+    }
+
+op_group :PyTernaryOp,
+    [
+        :py_ternary,
+        :py_put_item,
+    ],
+    args: {
+        dst: VirtualRegister,
+        lhs: VirtualRegister,
+        rhs: VirtualRegister,
+        third: VirtualRegister,
+        function: unsigned,
+        valueProfile: unsigned,
+    }
+
+# The items are argv, argv + 1...
+op :py_build,
+    args: {
+        dst: VirtualRegister,
+        argv: VirtualRegister,
+        argc: unsigned,
+        function: unsigned,
+    }
+
+op_group :PyBinaryJmp,
+    [
+        :py_jcompare,
+        :py_jis,
+    ],
+    args: {
+        lhs: VirtualRegister,
+        rhs: VirtualRegister,
+        function: unsigned,
+        mask: unsigned,
+        targetLabel: BoundLabel,
+    }
+
+op_group :PyUnaryJmp,
+    [
+        :py_jtrue,
+        :py_jfalse,
+        :py_jcounts,
+    ],
+    args: {
+        condition: VirtualRegister,
+        targetLabel: BoundLabel,
+    }
+
+# `previous` remembers the last site.
+op :py_instrument,
+    args: {
+        previous: VirtualRegister,
+        monitoring: VirtualRegister,
+        site: unsigned,
+    }
+
+op :py_poll
+
+# py_copy makes another reference. py_store moves one, and lets go of what it replaces.
+op_group :PyMove,
+    [
+        :py_copy,
+        :py_store,
+    ],
+    args: {
+        dst: VirtualRegister,
+        src: VirtualRegister,
+    }
+
+op :py_release,
+    args: {
+        value: VirtualRegister,
+    }
+
+# Makes a reference for a parameter, unless the caller has handed one over.
+op :py_own,
+    args: {
+        value: VirtualRegister,
+        bit: unsigned,
+    }
+
+# Lets go of the object, unless what has been found in it is a method.
+op :py_unbind,
+    args: {
+        thisValue: VirtualRegister,
+        callee: VirtualRegister,
+    }
+
+# Lets go of so many locals, and of the arguments.
+op :py_leave,
+    args: {
+        spared: VirtualRegister,
+        count: unsigned,
+        kept: unsigned,
+        owned: unsigned,
+        unit: unsigned,
+    }
+
+op :py_get_field,
+    args: {
+        dst: VirtualRegister,
+        base: VirtualRegister,
+        index: unsigned,
+        isRecycled: bool,
+        valueProfile: unsigned,
+    }
+
+# Moves a reference.
+op :py_put_field,
+    args: {
+        base: VirtualRegister,
+        index: unsigned,
+        value: VirtualRegister,
+    }
+
 op :nop
 
 op :super_sampler_begin
@@ -1513,6 +1712,15 @@ op :llint_polymorphic_closure_call_trampoline, extras: { asm_section: :trampolin
 op :checkpoint_osr_exit_from_inlined_call_trampoline
 op :checkpoint_osr_exit_trampoline
 op :normal_osr_exit_trampoline
+op :py_complete_instruction_trampoline
+op :py_complete_special_call_trampoline
+op :py_reload_frame_trampoline
+op :py_method_call_trampoline
+op :py_type_call_trampoline
+op :py_virtual_call_trampoline
+op :py_call_from_js_trampoline
+op :py_prologue
+op :py_arity_check
 op :array_sort_comparator_return_trampoline
 op :fuzzer_return_early_from_loop_hint
 op :loop_osr_entry_gate

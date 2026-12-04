@@ -556,6 +556,7 @@ std::unique_ptr<CompileOutput> compileBytesWithBuildDriver(std::span<const uint8
             context.setFunctionSources(owner.functionSources);
             context.setStringEncoders(owner.stringEncoders);
             context.setOrderFile(owner.orderFile);
+            context.setPythonCode(owner.pythonCode);
             BuildDriver driver(context, *output, owner);
             driver.setMechanisms(withoutMechanismsThatOptionsWithhold(mechanisms, options.testing));
             logTimeToEnterEngine(context, entered);

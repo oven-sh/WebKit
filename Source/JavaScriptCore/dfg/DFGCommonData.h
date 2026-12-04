@@ -130,6 +130,9 @@ public:
     FixedVector<WriteBarrier<JSCell>> m_weakReferences;
     FixedVector<StructureID> m_weakStructureReferences;
     FixedVector<CatchEntrypointData> m_catchEntrypoints;
+    FixedVector<ValueRecovery> m_pythonVariables;
+    UncheckedKeyHashMap<CodeOrigin, FixedVector<ValueRecovery>> m_pythonTemporaries;
+    unsigned m_maxInlineDepth { 1 };
     FixedVector<CodeBlockJettisoningWatchpoint> m_watchpoints;
     FixedVector<AdaptiveStructureWatchpoint> m_adaptiveStructureWatchpoints;
     FixedVector<AdaptiveInferredPropertyValueWatchpoint> m_adaptiveInferredPropertyValueWatchpoints;

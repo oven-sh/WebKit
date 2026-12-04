@@ -162,6 +162,7 @@ public:
     MemoryMode mode() const { return m_mode; }
     static constexpr ptrdiff_t offsetOfSize() { return OBJECT_OFFSETOF(BufferMemoryHandle, m_size); }
     Lock& lock() LIFETIME_BOUND { return m_lock; }
+    unsigned& exportCount() LIFETIME_BOUND { return m_exportCount; } // Meanwhile, memory that is not shared neither moves nor shrinks.
 
     void updateSize(size_t size, std::memory_order order = std::memory_order_seq_cst)
     {
@@ -186,6 +187,7 @@ private:
     Lock m_lock;
     MemorySharingMode m_sharingMode { MemorySharingMode::Default };
     MemoryMode m_mode { MemoryMode::BoundsChecking };
+    unsigned m_exportCount { 0 };
     CagedMemory m_memory;
     std::atomic<size_t> m_size { 0 };
     size_t m_mappedCapacity { 0 };

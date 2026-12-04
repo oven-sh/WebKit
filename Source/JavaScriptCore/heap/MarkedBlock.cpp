@@ -90,6 +90,7 @@ MarkedBlock::Handle::~Handle()
         if (!(balance % 10))
             dataLog("MarkedBlock Balance: ", balance, "\n");
     }
+    fastFree(m_pythonLoans);
     m_directory->removeBlock(this, BlockDirectory::WillDeleteBlock::Yes);
     recommitPages();
 #if ASAN_ENABLED
@@ -115,8 +116,8 @@ MarkedBlock::~MarkedBlock()
 MarkedBlock::Header::Header(VM& vm, Handle& handle)
     : m_handle(handle)
     , m_vm(&vm)
-    , m_markingVersion(MarkedSpace::nullVersion)
     , m_newlyAllocatedVersion(MarkedSpace::nullVersion)
+    , m_markingVersion(MarkedSpace::nullVersion)
 {
 }
 

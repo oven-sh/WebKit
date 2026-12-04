@@ -50,6 +50,7 @@ const construction = [
     readsStateBeforeConversions: true,
     uses: { buffer: [b.retained] },
     reads: [storage],
+    writes: [storage],
     implementation: b.hostCall,
   },
   {

@@ -111,6 +111,7 @@ void BufferBuiltinEmitter::generateDataViewSet(const InlineCall& call)
     if (size > 1)
         continueWhereIsNotNegative(call, call.argument(0), offset, miss);
     Pointer address = findBytes(view, offset, size, miss);
+    emitter<ElementAccessEmitter>().continueWhereIsMutable(view, miss);
     storeBytes(address, elements, stored, order);
     ensureStillAliveHere(view);
     finishWithUndefined(call);
@@ -138,6 +139,7 @@ void BufferBuiltinEmitter::generateBufferCopy(const InlineCall& call)
     Integer targetStart = positionOr(1, integer(0));
     Integer sourceStart = positionOr(2, integer(0));
     missUnless(call, views.haveFixedLength(source, target));
+    emitter<ElementAccessEmitter>().continueWhereIsMutable(target, miss);
     Integer sourceLength = byteLengthOf(source, call.receiver());
     Integer sourceEnd = positionOr(3, sourceLength);
     if (call.numberOfArguments() > 2)
@@ -410,6 +412,7 @@ void BufferBuiltinEmitter::generateBufferAccess(const InlineCall& call)
         continueWhereIsNotNegative(call, offsetArgument, offset, miss);
     Pointer address = findBytes(view, offset, size, miss);
     if (isWrite) {
+        emitter<ElementAccessEmitter>().continueWhereIsMutable(view, miss);
         storeBytes(address, *elements, stored, order);
         ensureStillAliveHere(view);
         finish(call, add(offset, integer(size)), Range { size, Range::full().maximum });

@@ -138,6 +138,8 @@ String appendSourceToErrorMessage(CodeBlock* codeBlock, BytecodeIndex bytecodeIn
 
 void ErrorInstance::setStackFrames(VM& vm, WTF::Vector<StackFrame>&& stackFrames)
 {
+    if (structure()->typeInfo().isPythonObject())
+        return;
     std::unique_ptr<Vector<StackFrame>> stackTrace = makeUnique<Vector<StackFrame>>(WTF::move(stackFrames));
 
     Locker locker { cellLock() };
@@ -195,6 +197,7 @@ void ErrorInstance::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     ErrorInstance* thisObject = uncheckedDowncast<ErrorInstance>(cell);
     ASSERT_GC_OBJECT_INHERITS(thisObject, info());
     Base::visitChildren(thisObject, visitor);
+    visitor.appendValues(firstField(thisObject), fieldCount(thisObject));
     if (size_t reportedInKB = thisObject->m_reportedStackTraceMemoryInKB.load(std::memory_order_relaxed)) [[unlikely]]
         visitor.reportExtraMemoryVisited(reportedInKB * KB);
     if (!thisObject->m_returnAddresses)
@@ -263,6 +266,8 @@ NEVER_INLINE bool ErrorInstance::tryRetainReturnAddresses(VM& vm, bool useCurren
 
 void ErrorInstance::captureStackTrace(VM& vm, JSGlobalObject* globalObject, size_t framesToSkip, bool append)
 {
+    if (structure()->typeInfo().isPythonObject())
+        return;
     if (m_returnAddresses) [[unlikely]] {
         if (append)
             materializeStackTrace();
@@ -512,7 +517,7 @@ String ErrorInstance::tryGetMessageForDebugging()
     if (JSObject::getOwnNonIndexPropertySlot(vm, structure(), messagePropertName, messageSlot))
         messageValue = messageSlot.getPureResult();
 
-    if (JSString* string = dynamicDowncast<JSString>(messageValue))
+    if (JSString* string = messageValue ? dynamicDowncast<JSString>(messageValue) : nullptr)
         return string->tryGetValue();
     return emptyString();
 }

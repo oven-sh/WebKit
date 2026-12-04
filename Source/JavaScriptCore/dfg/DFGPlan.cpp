@@ -274,6 +274,7 @@ Plan::CompilationPath Plan::compileInThreadImpl()
     RUN_PHASE(performConstantFolding);
     changed = false;
     RUN_PHASE(performCFGSimplification);
+    RUN_PHASE(Py::chooseTemporariesToHold);
     RUN_PHASE(performLocalCSE);
     
     if (validationEnabled())
@@ -321,6 +322,7 @@ Plan::CompilationPath Plan::compileInThreadImpl()
         dfg.m_fixpointState = FixpointConverged;
 
         RUN_PHASE(performTierUpCheckInjection);
+        RUN_PHASE(Py::placeCounting);
 
         RUN_PHASE(performFastStoreBarrierInsertion);
         RUN_PHASE(performStoreBarrierClustering);
@@ -436,6 +438,7 @@ Plan::CompilationPath Plan::compileInThreadImpl()
         RUN_PHASE(performCleanUp);
         RUN_PHASE(performIntegerCheckCombining);
         RUN_PHASE(performGlobalCSE);
+        RUN_PHASE(Py::placeCounting);
 
         // At this point we're not allowed to do any further code motion because our reasoning
         // about code motion assumes that it's OK to insert GC points in random places.

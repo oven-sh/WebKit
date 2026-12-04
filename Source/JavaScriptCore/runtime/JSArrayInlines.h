@@ -322,7 +322,7 @@ ALWAYS_INLINE void JSArray::pushInline(JSGlobalObject* globalObject, JSValue val
             push(globalObject, value);
             return;
         }
-        double valueAsDouble = value.asNumber();
+        double valueAsDouble = value.asNumberUnlessBoxedNaN();
         if (valueAsDouble != valueAsDouble) {
             convertDoubleToContiguous(vm);
             scope.release();

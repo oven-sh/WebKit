@@ -268,7 +268,10 @@ ALWAYS_INLINE void JSCell::setStructure(VM& vm, Structure* structure)
         || this->structure()->transitionWatchpointSetHasBeenInvalidated()
         || structure->id().decode() == structure);
     m_structureID = structure->id();
-    m_flags = TypeInfo::mergeInlineTypeFlags(structure->typeInfo().inlineTypeFlags(), m_flags);
+    if (!(m_flags & CountsReferences) && !structure->typeInfo().isPythonObject()) [[likely]]
+        m_flags = TypeInfo::mergeInlineTypeFlags(structure->typeInfo().inlineTypeFlags(), m_flags);
+    else if (m_type == ArrayType && (m_flags & OverridesGetOwnPropertySlot))
+        m_flags = (m_flags & ~IsPristine) | (structure->typeInfo().inlineTypeFlags() & IsPristine);
     m_type = structure->typeInfo().type();
     IndexingType newIndexingType = structure->indexingModeIncludingHistory();
     if (m_indexingTypeAndMisc != newIndexingType) {
@@ -356,7 +359,7 @@ inline bool JSCellLock::isLocked() const
 
 inline bool JSCell::perCellBit() const
 {
-    return TypeInfo::perCellBit(inlineTypeFlags());
+    return TypeInfo::perCellBit(m_flags);
 }
 
 inline void JSCell::setPerCellBit(bool value)

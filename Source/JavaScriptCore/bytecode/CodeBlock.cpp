@@ -80,6 +80,7 @@
 #include "PCToCodeOriginMap.h"
 #include "ProfilerDatabase.h"
 #include "ProgramCodeBlock.h"
+#include "PyHooks.h"
 #include "PropertyInlineCache.h"
 #include "ReduceWhitespace.h"
 #include "SlotVisitorInlines.h"
@@ -346,6 +347,7 @@ CodeBlock::CodeBlock(VM& vm, Structure* structure, CopyParsedBlockTag, CodeBlock
     m_previousCounter = m_unlinkedCode->llintExecuteCounter().count();
 #endif
     vm.heap.codeBlockSet().add(this);
+    ++vm.codeCreationCount;
     checker().set(CrashChecker::This, checker().hash(this));
     checker().set(CrashChecker::Metadata, checker().hash(this, m_metadata.get()));
 }
@@ -399,6 +401,7 @@ CodeBlock::CodeBlock(VM& vm, Structure* structure, ScriptExecutable* ownerExecut
     m_previousCounter = m_unlinkedCode->llintExecuteCounter().count();
 #endif
     vm.heap.codeBlockSet().add(this);
+    ++vm.codeCreationCount;
     checker().set(CrashChecker::This, checker().hash(this));
     checker().set(CrashChecker::Metadata, checker().hash(this, m_metadata.get()));
 }
@@ -563,7 +566,13 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
 
     const auto& instructionStream = instructions();
     unsigned bytecodeCost = 0; // m_bytecodeCost, kept in a register while every instruction is walked
+    m_isProfiledPython = isPython() && Options::useDFGJIT();
+    bool linksOnlyCalls = isPython() && Options::useLazyLLIntCallLinkInfos();
+    if (linksOnlyCalls && m_metadata)
+        m_metadata->forEach<OpCall>([&](auto& metadata) { metadata.m_callLinkInfo.setNeverExecuted(vm); });
     for (const auto& instruction : instructionStream) {
+        if (linksOnlyCalls)
+            break;
         OpcodeID opcodeID = instruction->opcodeID();
         static_assert(OpcodeIDWidthBySize<JSOpcodeTraits, OpcodeSize::Wide32>::opcodeIDSize == 1);
         // op_iterator_close_check stands in front of every IteratorClose sequence of a for-of or an array pattern and costs next to nothing
@@ -881,7 +890,7 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
             break;
         }
     }
-    m_bytecodeCost = bytecodeCost;
+    m_bytecodeCost = isPython() ? unlinkedCodeBlock->pythonBytecodeCost() : bytecodeCost;
 
 #undef CASE
 #undef INITIALIZE_METADATA
@@ -1286,6 +1295,13 @@ Vector<unsigned> CodeBlock::setConstantRegisters(const FixedVector<WriteBarrier<
     JSGlobalObject* globalObject = m_globalObject.get();
 
     Vector<unsigned> templateObjectIndices;
+
+    if (isPython()) {
+        ConcurrentJSLocker locker(m_lock);
+        m_constantRegisters = Vector<WriteBarrier<Unknown>>(constants.span());
+        vm.writeBarrier(this);
+        return templateObjectIndices;
+    }
 
     ASSERT(constants.size() == constantsSourceCodeRepresentation.size());
     size_t count = constants.size();
@@ -1887,6 +1903,9 @@ NEVER_INLINE void CodeBlock::reconcileLLIntInlineCachesAtGCEnd()
 {
     JSC_REMOVABLE_DEFINITION(Interpreter, &CodeBlock::reconcileLLIntInlineCachesAtGCEnd);
     VM& vm = *m_vm;
+
+    if (isPython())
+        Py::reconcileCachesAtGCEnd(this);
 
     if (m_metadata) {
         // FIXME: https://bugs.webkit.org/show_bug.cgi?id=166418
@@ -2597,6 +2616,8 @@ void CodeBlock::removeExceptionHandlerForCallSite(DisposableCallSiteIndex callSi
 
 LineColumn CodeBlock::lineColumnForBytecodeIndex(BytecodeIndex bytecodeIndex) const
 {
+    if (isPython())
+        return Py::lineColumnAt(this, bytecodeIndex);
     RELEASE_ASSERT(bytecodeIndex.offset() < instructions().size());
     SourceProvider& provider = *source().provider();
     return provider.documentLineColumn(m_unlinkedCode->lineColumnInTextForBytecodeIndex(bytecodeIndex, provider, sourceOffset()));
@@ -2604,6 +2625,8 @@ LineColumn CodeBlock::lineColumnForBytecodeIndex(BytecodeIndex bytecodeIndex) co
 
 LineColumn CodeBlock::lineColumnForBytecodeIndexConcurrently(BytecodeIndex bytecodeIndex) const
 {
+    if (isPython())
+        return Py::lineColumnAt(this, bytecodeIndex);
     return source().provider()->documentLineColumnForOffset(expressionInfoForBytecodeIndex(bytecodeIndex).divot);
 }
 
@@ -2773,6 +2796,8 @@ CodeBlock* CodeBlock::replacement()
 #if ENABLE(JIT)
 DFG::CapabilityLevel CodeBlock::computeCapabilityLevel()
 {
+    if (isPython() && Py::isInstrumented(this))
+        return DFG::CannotCompile;
     const ClassInfo* classInfo = this->classInfo();
 
     if (classInfo == FunctionCodeBlock::info()) {

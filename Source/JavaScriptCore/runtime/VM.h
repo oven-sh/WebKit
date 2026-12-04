@@ -259,6 +259,10 @@ private:
 enum VMIdentifierType { };
 using VMIdentifier = AtomicObjectIdentifier<VMIdentifierType>;
 
+namespace Py {
+struct Runtime;
+}
+
 class VM : public ThreadSafeRefCountedWithSuppressingSaferCPPChecking<VM> {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED_WITH_HEAP_IDENTIFIER(VM, VM);
 public:
@@ -286,7 +290,7 @@ public:
 
     JS_EXPORT_PRIVATE static Ref<VM> create(HeapType = HeapType::Small, WTF::RunLoop* = nullptr);
     JS_EXPORT_PRIVATE static RefPtr<VM> tryCreate(HeapType = HeapType::Small, WTF::RunLoop* = nullptr);
-    static Ref<VM> createContextGroup(HeapType = HeapType::Small);
+    static Ref<VM> createContextGroup(HeapType = HeapType::Small, WTF::RunLoop* = nullptr);
     JS_EXPORT_PRIVATE ~VM();
 
     Watchdog* watchdog() { return m_watchdog.getIfExists(); }
@@ -581,6 +585,26 @@ public:
     bool m_asyncContextTrackingEnabled { false };
 #endif
     ClientData* clientData { nullptr };
+    Py::Runtime* pythonRuntime { nullptr };
+    const void* const* pythonOperations { nullptr };
+    uintptr_t pythonFrameKey { UINTPTR_MAX }; // Of the innermost running function that has a frame object.
+    StructureID pythonListStructure;
+    StructureID pythonFormStructures[2]; // Of what takes `self` as `this`.
+    bool pythonHasToSettle { false };
+    bool hasOtherPythonThreads { false };
+    // Python does not return into such a scope before those that other threads have entered later have been left.
+    unsigned orderedScopeCount { 0 };
+    unsigned orderedScopeOfThread { 0 };
+    unsigned enterOrderedScope() { return std::exchange(orderedScopeOfThread, ++orderedScopeCount); }
+    JS_EXPORT_PRIVATE void leaveOrderedScope(unsigned outer);
+
+    uintptr_t pythonWords[56] { };
+    uintptr_t pythonStackLimit { 0 }; // Python frames below it count the frames and run what is pending.
+    unsigned codeCreationCount { 0 }; // What another process knows of an address holds until it changes.
+    CONCURRENT_SAFE void recountPythonFrames() { WTF::atomicExchangeOr(&pythonStackLimit, std::numeric_limits<uintptr_t>::max() / 2); } // Optimized loops only look at the sign.
+    CONCURRENT_SAFE void interruptPython() { WTF::atomicStore(&pythonStackLimit, std::numeric_limits<uintptr_t>::max()); }
+    InlineWatchpointSet javaScriptSeesNoPythonValues { IsWatched };
+    friend struct Py::Runtime;
 #if ENABLE(WEBASSEMBLY)
     Wasm::Context wasmContext;
 #endif
@@ -825,7 +849,7 @@ public:
     static bool isInMiniMode()
     {
 #if ENABLE(JIT) || !ENABLE(AOT)
-        return (!Options::useJIT() && !Options::runsCompiledImage()) || Options::forceMiniVMMode();
+        return (!Options::useJIT() && !Options::runsCompiledImage() && !Options::compilePythonStatically()) || Options::forceMiniVMMode();
 #else
         return Options::forceMiniVMMode();
 #endif
@@ -949,6 +973,7 @@ public:
     void setStackPointerAtVMEntry(void*);
 
     size_t softReservedZoneSize() const { return m_currentSoftReservedZoneSize; }
+    void setExtraStackUsage(ptrdiff_t bytes) { m_extraStackUsage = bytes, updateStackLimits(); }
     size_t updateSoftReservedZoneSize(size_t softReservedZoneSize);
     
     static size_t committedStackByteCount();
@@ -1133,6 +1158,12 @@ public:
 #endif
 
     JS_EXPORT_PRIVATE void whenIdle(Function<void()>&&);
+    bool isIdleInAllThreads() const { return !entryScope && !hasOtherPythonThreads; }
+    void whenIdleInAllThreads(Function<void()>&&);
+    void didEndOtherPythonThreads();
+    using SaveVariable = void (*)(void* address, size_t, const void* valueOutsideScopes);
+    void saveVariablesOfPythonThread(SaveVariable);
+    void didSwitchPythonThreads();
 
     // While > 1, LLInt->Baseline and Baseline->DFG compile thresholds behave as if multiplied by this.
     // Mutator-only (tier-up slow paths). Set from Options::startupJITDeferralScale or by the embedder.
@@ -1464,6 +1495,7 @@ private:
 
     void* m_stackPointerAtVMEntry { nullptr };
     size_t m_currentSoftReservedZoneSize;
+    ptrdiff_t m_extraStackUsage { 0 };
     void* m_stackLimit { nullptr };
     void* m_lastStackTop { nullptr };
 
@@ -1568,6 +1600,15 @@ public:
     struct SynchronousModuleQueue {
         Vector<SynchronousModuleTask> tasks;
         SynchronousModuleQueue* prev { nullptr };
+        template<typename Visitor> static void visit(Visitor& visitor, SynchronousModuleQueue* queue)
+        {
+            for (; queue; queue = queue->prev) {
+                for (auto& task : queue->tasks) {
+                    for (JSValue value : { task.arg0, task.arg1, task.arg2, task.arg3 })
+                        visitor.appendUnbarriered(value);
+                }
+            }
+        }
     };
     SynchronousModuleQueue* m_synchronousModuleQueue { nullptr };
 #if ENABLE(AOT)
@@ -1620,6 +1661,7 @@ private:
     std::atomic<int64_t> m_numberOfActiveJITPlans { 0 };
 
     Vector<Function<void()>> m_didPopListeners;
+    Vector<Function<void()>> m_didEndThreadsListeners;
 
 #if ENABLE(DFG_DOES_GC_VALIDATION)
     DoesGCCheck m_doesGC;

@@ -380,7 +380,7 @@ protected:
         }
 
         RefPtr<ArrayBufferView> arrayBufferView = uncheckedDowncast<JSArrayBufferView>(obj)->possiblySharedImpl();
-        if (arrayBufferView->isResizableOrGrowableShared()) {
+        if (arrayBufferView->mayBeResizedWhilePinned()) {
             uint64_t byteOffset = arrayBufferView->byteOffsetRaw();
             write(byteOffset);
             uint64_t byteLength = arrayBufferView->byteLengthRaw();
@@ -535,7 +535,7 @@ protected:
                 return true;
             }
 
-            if (arrayBuffer->isResizableOrGrowableShared()) {
+            if (arrayBuffer->mayBeResizedWhilePinned()) {
                 appendObjectPoolTag(ResizableArrayBufferTag);
                 write(ResizableArrayBufferTag);
                 writeResizableArrayBuffer(arrayBuffer->span(), arrayBuffer->maxByteLength().value_or(0));

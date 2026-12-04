@@ -455,6 +455,8 @@ static void emitLeafStep(CCallHelpers& jit, StubCalls& stubCalls, const LeafStep
         MacroAssembler::Jump isInt32 = jit.branch64(MacroAssembler::AboveOrEqual, number, scratchOfLeafStep);
         jit.add64(scratchOfLeafStep, number, result);
         jit.move64ToDouble(result, converted);
+        if (jit.policy().decodesPythonFloats)
+            jit.decodePythonFloat(result, converted);
         MacroAssembler::Jump isConverted = jit.jump();
         isInt32.link(&jit);
         jit.convertInt32ToDouble(number, converted);
@@ -530,6 +532,8 @@ static void emitLeafStep(CCallHelpers& jit, StubCalls& stubCalls, const LeafStep
             givesWay.append(jit.branchTest64(MacroAssembler::Zero, result, scratchOfLeafStep));
             jit.add64(scratchOfLeafStep, result);
             jit.move64ToDouble(result, leafFPR(instruction.result));
+            if (jit.policy().decodesPythonFloats)
+                jit.decodePythonFloat(result, leafFPR(instruction.result));
             MacroAssembler::Jump isLoaded = jit.jump();
             isInt32.link(&jit);
             jit.convertInt32ToDouble(result, leafFPR(instruction.result));

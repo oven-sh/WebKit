@@ -47,6 +47,7 @@
 #include "Microtask.h"
 #include "MicrotaskQueueInlines.h"
 #include "ObjectConstructor.h"
+#include "PyHooks.h"
 #include "TopExceptionScope.h"
 #include "VMInlines.h"
 #if USE(BUN_JSC_ADDITIONS)
@@ -820,6 +821,8 @@ void JSPromise::rejectPromise(VM& vm, JSValue argument)
         setSlot(vm, argument);
         setPackedCell(vm, settledFlags, nullptr);
 
+        if (vm.pythonRuntime && Py::isNoFailure(argument)) [[unlikely]]
+            markAsHandled();
         if (!isHandled())
             globalObject->globalObjectMethodTable()->promiseRejectionTracker(globalObject, this, JSPromiseRejectionOperation::Reject);
 

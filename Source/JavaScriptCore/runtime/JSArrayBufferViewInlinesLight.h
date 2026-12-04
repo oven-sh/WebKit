@@ -33,7 +33,7 @@ namespace JSC {
 
 inline bool JSArrayBufferView::isShared()
 {
-    switch (m_mode) {
+    switch (mode()) {
     case WastefulTypedArray:
     case ResizableNonSharedWastefulTypedArray:
     case ResizableNonSharedAutoLengthWastefulTypedArray:
@@ -55,9 +55,9 @@ template<JSArrayBufferView::Requester requester>
 inline ArrayBuffer* JSArrayBufferView::possiblySharedBufferImpl()
 {
     if (requester == ConcurrentThread)
-        ASSERT(m_mode != FastTypedArray && m_mode != OversizeTypedArray);
+        ASSERT(hasArrayBuffer());
 
-    switch (m_mode) {
+    switch (mode()) {
     case WastefulTypedArray:
     case ResizableNonSharedWastefulTypedArray:
     case ResizableNonSharedAutoLengthWastefulTypedArray:
@@ -83,6 +83,11 @@ inline ArrayBuffer* JSArrayBufferView::possiblySharedBuffer()
     return possiblySharedBufferImpl<Mutator>();
 }
 
+inline bool JSArrayBufferView::mayBeResizedWhilePinned()
+{
+    return isResizableOrGrowableShared() && possiblySharedBuffer()->mayBeResizedWhilePinned();
+}
+
 inline RefPtr<ArrayBufferView> JSArrayBufferView::unsharedImpl()
 {
     RefPtr<ArrayBufferView> result = possiblySharedImpl();
@@ -93,7 +98,7 @@ inline RefPtr<ArrayBufferView> JSArrayBufferView::unsharedImpl()
 inline RefPtr<ArrayBufferView> JSArrayBufferView::toWrapped(VM&, JSValue value)
 {
     if (JSArrayBufferView* view = dynamicDowncast<JSArrayBufferView>(value)) {
-        if (!view->isShared() && !view->isResizableOrGrowableShared())
+        if (!view->isShared() && !view->mayBeResizedWhilePinned())
             return view->unsharedImpl();
     }
     return nullptr;
@@ -112,7 +117,7 @@ inline RefPtr<ArrayBufferView> JSArrayBufferView::toWrappedAllowResizable(VM&, J
 inline RefPtr<ArrayBufferView> JSArrayBufferView::toWrappedAllowShared(VM&, JSValue value)
 {
     if (JSArrayBufferView* view = dynamicDowncast<JSArrayBufferView>(value)) {
-        if (!view->isResizableOrGrowableShared())
+        if (!view->mayBeResizedWhilePinned())
             return view->possiblySharedImpl();
     }
     return nullptr;

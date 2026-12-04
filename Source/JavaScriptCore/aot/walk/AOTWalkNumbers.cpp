@@ -11,6 +11,7 @@
 #include "AOTOperatorForms.h"
 #include "AOTRepresentation.h"
 #include "AOTRepresentationRules.h"
+#include "AOTSweep.h"
 #include "AOTTypeArena.h"
 #include "AOTWalkNumberGuesses.h"
 #include <limits>
@@ -75,6 +76,20 @@ static Reference convertedForFormNumbers(Walker& walker, Reference operand, Orig
     walker.chooseConservativeFields(conversion);
     conversion.setForm(operatorFormFor(walker, conversion));
     return walker.build(WTF::move(conversion));
+}
+
+bool mayHavePythonPayload(const Walker& walker, Reference value)
+{
+    if (!walker.program().hasPython || !value || !value.isValue())
+        return false;
+    ValueID origin = underlyingCellOf(walker.code(), value.id());
+    return !walker.code().isConstant(origin) && walker.code().at(origin).representation == Representation::JSValue;
+}
+
+Reference withoutPythonPayload(Walker& walker, Reference value, Origin origin)
+{
+    origin.isTailCall = false;
+    return mayHavePythonPayload(walker, value) && walker.types().at(walker.typeOf(value)).isNumber() ? convertedForFormNumbers(walker, value, origin) : value;
 }
 
 bool takesBitsOfBoxedPrimitive(Walker& walker, Opcode opcode, Reference operand)

@@ -41,7 +41,7 @@ public:
     {
         u.fields.indexingModeIncludingHistory = indexingModeIncludingHistory;
         u.fields.type = typeInfo.type();
-        u.fields.inlineTypeFlags = typeInfo.inlineTypeFlags();
+        u.fields.inlineTypeFlags = typeInfo.isPythonObject() && typeInfo.type() != PyRangeType ? CountsReferences | OneReference : typeInfo.inlineTypeFlags();
         u.fields.defaultCellState = CellState::DefinitelyWhite;
     }
 
@@ -54,9 +54,7 @@ public:
     }
     void setIndexingModeIncludingHistory(IndexingType indexingModeIncludingHistory) { u.fields.indexingModeIncludingHistory = indexingModeIncludingHistory; }
     JSType type() const { return u.fields.type; }
-    TypeInfo::InlineTypeFlags inlineTypeFlags() const { return u.fields.inlineTypeFlags; }
-    
-    TypeInfo typeInfo(TypeInfo::OutOfLineTypeFlags outOfLineTypeFlags) const { return TypeInfo(type(), inlineTypeFlags(), outOfLineTypeFlags); }
+    TypeInfo typeInfo(TypeInfo::OutOfLineTypeFlags outOfLineTypeFlags) const { return TypeInfo(type(), outOfLineTypeFlags & (IsPythonObject >> numberOfInlineBits) ? inlineFlagsOfPythonObjects : u.fields.inlineTypeFlags, outOfLineTypeFlags); }
     CellState defaultCellState() const { return u.fields.defaultCellState; }
 
     static constexpr uint32_t typeInfoBlob(IndexingType indexingModeIncludingHistory, JSType type, TypeInfo::InlineTypeFlags inlineTypeFlags)

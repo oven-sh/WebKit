@@ -783,8 +783,7 @@ void ElementTester::prepareBound()
 {
     Jump isInt32 = m_jit.branch64(CCallHelpers::AboveOrEqual, m_registers.operand, numberTag);
     Jump isNoNumber = m_jit.branchTest64(CCallHelpers::Zero, m_registers.operand, numberTag);
-    m_jit.add64(numberTag, m_registers.operand);
-    m_jit.move64ToDouble(m_registers.operand, m_bound);
+    m_jit.unboxDouble(m_registers.operand, m_bound);
     m_jit.sub64(numberTag, m_registers.operand);
     Jump isUnboxed = m_jit.jump();
     isInt32.link(&m_jit);
@@ -1984,8 +1983,7 @@ void generateMapArrayToNumber(StubAssembler& jit)
 
     auto unboxOperand = [&] {
         Jump isInt32 = jit.branch64(CCallHelpers::AboveOrEqual, registers.operand, numberTag);
-        jit.add64(numberTag, registers.operand);
-        jit.move64ToDouble(registers.operand, operand);
+        jit.unboxDouble(registers.operand, operand);
         jit.sub64(numberTag, registers.operand);
         Jump isUnboxed = jit.jump();
         isInt32.link(&jit);

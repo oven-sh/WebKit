@@ -60,6 +60,12 @@ const Image** Image::addressOfCurrentOfThread()
     return &t_currentImage;
 }
 
+void Image::swapCurrentOfThread(std::pair<const Image*, bool>& other)
+{
+    std::swap(t_currentImage, other.first);
+    std::swap(t_usesNoImage, other.second);
+}
+
 void Image::disableOnThisThread()
 {
     t_currentImage = nullptr;
@@ -189,6 +195,7 @@ static bool hasWellFormedTables(const ImageHeader& header, std::span<const uint8
         || (!code.ffiCodeSize && code.ffiCodeOffset <= code.constantsOffset && endOfConstants <= header.executableSize && code.regExpCodeOffset == header.executableSize);
     bool hasValidCodeParts = code.functionsEnd <= code.webAssemblyCodeOffset
         && endOfCodePart(code.webAssemblyCodeOffset, code.webAssemblyCodeSize) <= code.ffiCodeOffset
+        && endOfCodePart(header.pythonCodeOffset, header.pythonCodeSize) <= code.ffiCodeOffset
         && endOfCodePart(code.ffiCodeOffset, code.ffiCodeSize) <= code.regExpCodeOffset
         && code.regExpCodeOffset <= header.executableSize
         && hasValidConstants
@@ -510,6 +517,12 @@ std::optional<uint32_t> imageCodeOffset(const void* address)
     if (offset >= image->header().codeSize)
         return std::nullopt;
     return static_cast<uint32_t>(offset);
+}
+
+std::span<const uint8_t> pythonCodeOfImage()
+{
+    const Image* image = Image::current();
+    return image ? image->code().subspan(image->header().pythonCodeOffset, image->header().pythonCodeSize) : std::span<const uint8_t>();
 }
 
 bool isInImageStub(const void* address)

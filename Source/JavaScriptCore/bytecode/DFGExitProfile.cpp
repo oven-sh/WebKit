@@ -52,6 +52,13 @@ bool ExitProfile::add(CodeBlock* owner, const FrequentExitSite& site)
     
     dataLogLnIf(Options::verboseExitProfile(), pointerDump(owner), ": Adding exit site: ", site);
 
+    if (owner->isPython() && PythonExitSites::covers(site.kind())) {
+        PythonExitSites sites = owner->unlinkedCodeBlock()->pythonExitSites();
+        bool isNew = !sites.contains(site);
+        sites.add(site.bytecodeIndex().offset(), site.kind());
+        return isNew;
+    }
+
     ExitProfile& profile = owner->unlinkedCodeBlock()->exitProfile();
     
     // If we've never seen any frequent exits then create the list and put this site
@@ -107,6 +114,10 @@ QueryableExitProfile::~QueryableExitProfile() = default;
 void QueryableExitProfile::initialize(UnlinkedCodeBlock* unlinkedCodeBlock)
 {
     ConcurrentJSLocker locker(unlinkedCodeBlock->m_lock);
+    if (unlinkedCodeBlock->isPython()) {
+        size_t size = PythonExitSites::sizeFor(unlinkedCodeBlock->instructions().size());
+        m_pythonSites.append(unsafeMakeSpan(unlinkedCodeBlock->pythonExitSites().end - size, size));
+    }
     const ExitProfile& profile = unlinkedCodeBlock->exitProfile();
     if (!profile.m_frequentExitSites)
         return;

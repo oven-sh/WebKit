@@ -28,6 +28,7 @@
 #include "IntegrityInlines.h"
 #include "JSBoundFunction.h"
 #include "JSCInlines.h"
+#include "PyHooks.h"
 
 #include "AOTCompiledCallee.h"
 
@@ -103,6 +104,8 @@ JSC_DEFINE_HOST_FUNCTION(functionProtoFuncToString, (JSGlobalObject* globalObjec
         if (isCompiledCalleeType(object->type()))
             RELEASE_AND_RETURN(scope, JSValue::encode(AOT::CompiledCallee::sourceText(globalObject, object)));
 #endif
+        if (object->type() == PyCallableType)
+            RELEASE_AND_RETURN(scope, JSValue::encode(Py::sourceText(object)));
         if (object->isCallable())
             RELEASE_AND_RETURN(scope, JSValue::encode(jsMakeNontrivialString(globalObject, "function "_s, object->classInfo()->className, "() { [native code] }"_s)));
     }
@@ -130,6 +133,9 @@ JSC_DEFINE_HOST_FUNCTION(functionProtoFuncSymbolHasInstance, (JSGlobalObject* gl
         // 2.b. Return ? InstanceofOperator(instance, boundConstructor).
         RELEASE_AND_RETURN(scope, JSValue::encode(jsBoolean(function->methodTable()->customHasInstance(function, globalObject, instance))));
     }
+
+    if (JSObject* object = asObject(thisValue); object->type() == PyCallableType)
+        RELEASE_AND_RETURN(scope, JSValue::encode(jsBoolean(object->methodTable()->customHasInstance(object, globalObject, instance))));
 
     // 3. If instance is not an Object, return false.
     if (!instance.isObject())

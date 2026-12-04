@@ -73,6 +73,8 @@ ExitMode mayExitImpl(Graph& graph, Node* node, StateType& state)
     case PhantomNewObject:
     case PhantomNewArrayWithButterfly:
     case PhantomNewInternalFieldObject:
+    case PyFlush:
+    case IsEmpty:
     case PhantomNewPromise:
     case PhantomNewButterflyWithSize:
     case PutStack:
@@ -92,7 +94,6 @@ ExitMode mayExitImpl(Graph& graph, Node* node, StateType& state)
     case EntrySwitch:
     case Branch:
     case Unreachable:
-    case DoubleRep:
     case ValueRep:
     case PurifyNaN:
     case ExtractOSREntryLocal:
@@ -160,6 +161,11 @@ ExitMode mayExitImpl(Graph& graph, Node* node, StateType& state)
         }
         break;
 
+    case DoubleRep:
+        if (node->child1().useKind() == PlainNumberUse)
+            return Exits;
+        break;
+
     case GetByOffset:
     case GetClosureVar:
     case GetGlobalLexicalVariable:
@@ -197,6 +203,8 @@ ExitMode mayExitImpl(Graph& graph, Node* node, StateType& state)
     case MaterializeNewObject:
     case MaterializeNewArrayWithButterfly:
     case MaterializeNewInternalFieldObject:
+    case PyOperation:
+    case PyOperationVarargs:
     case NewFunction:
     case NewGeneratorFunction:
     case NewAsyncFunction:
@@ -231,6 +239,20 @@ ExitMode mayExitImpl(Graph& graph, Node* node, StateType& state)
     case CallCustomAccessorSetter:
     case AllocatePropertyStorage:
     case ReallocatePropertyStorage:
+        result = ExitsForExceptions;
+        break;
+
+    case PyIntrinsic:
+        if (node->pyIntrinsicInfo().mayExit)
+            return Exits;
+        if (node->isPyIntrinsic(Py::Intrinsic::Release))
+            result = ExitsForExceptions;
+        break;
+
+    case DirectCall:
+    case PyTryVarargs:
+        if (node->op() == DirectCall ? !graph.isPython() : !Py::neverFails(node))
+            return Exits;
         result = ExitsForExceptions;
         break;
 
@@ -397,7 +419,7 @@ ExitMode mayExitImpl(Graph& graph, Node* node, StateType& state)
         break;
 
     case MakeRope: {
-        result = ExitsForExceptions;
+        result = graph.isPython() ? Exits : ExitsForExceptions;
         break;
     }
 

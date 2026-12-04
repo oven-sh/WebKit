@@ -103,6 +103,7 @@ enum LocationKind {
     LoadMapValueLoc,
     WeakMapGetLoc,
     InternalFieldObjectLoc,
+    PyLoc,
     DOMStateLoc,
 };
 

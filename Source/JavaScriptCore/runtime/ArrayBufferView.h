@@ -76,6 +76,8 @@ public:
     {
         if (isDetached())
             return nullptr;
+        if (m_isResizableNonShared) [[unlikely]]
+            return static_cast<uint8_t*>(m_buffer->data()) + m_byteOffset;
         return m_baseAddress.getMayBeNull();
     }
 
@@ -133,6 +135,7 @@ public:
     NODELETE JS_EXPORT_PRIVATE void setDetachable(bool);
     bool isDetachable() const { return m_isDetachable; }
     bool isResizableOrGrowableShared() const { return m_isResizableNonShared || m_isGrowableShared; }
+    bool mayBeResizedWhilePinned() const { return isResizableOrGrowableShared() && m_buffer->mayBeResizedWhilePinned(); }
     bool isResizableNonShared() const { return m_isResizableNonShared; }
     bool isGrowableShared() const { return m_isGrowableShared; }
     bool isAutoLength() const { return m_isAutoLength; }

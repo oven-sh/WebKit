@@ -450,7 +450,8 @@ void JIT::privateCompileMainPass()
         DEFINE_OP(op_log_shadow_chicken_tail)
 
         default:
-            RELEASE_ASSERT_NOT_REACHED();
+            emitPythonInstruction(currentInstruction, false);
+            NEXT_OPCODE_IN_MAIN(opcodeID);
         }
 
         if (sizeMarker) [[unlikely]]
@@ -612,7 +613,8 @@ void JIT::privateCompileSlowCases()
         DEFINE_SLOWCASE_SLOW_OP(to_property_key_or_number)
         DEFINE_SLOWCASE_SLOW_OP(typeof_is_function)
         default:
-            RELEASE_ASSERT_NOT_REACHED();
+            linkAllSlowCases(iter);
+            emitPythonInstruction(currentInstruction, true);
         }
 
         if (JITInternal::verbose)
@@ -787,6 +789,13 @@ RefPtr<BaselineJITCode> JIT::compileAndLinkWithoutFinalizing(JITCompilationEffor
     emitMaterializeTagCheckRegisters();
     emitMaterializeMetadataAndConstantPoolRegisters();
 
+    JumpList pythonPrologueSlowCases;
+    if (m_unlinkedCodeBlock->isPython()) {
+        pythonPrologueSlowCases = branchIfPythonArgumentsAreNotBound(m_unlinkedCodeBlock);
+        pythonPrologueSlowCases.append(branchPtr(Above, AbsoluteAddress(&m_vm->pythonStackLimit), callFrameRegister));
+    }
+    Label afterPythonPrologue = label();
+
     if (m_unlinkedCodeBlock->codeType() == FunctionCode) {
         ASSERT(!m_bytecodeIndex);
         if (shouldEmitProfiling() && (!m_unlinkedCodeBlock->isConstructor() || m_unlinkedCodeBlock->numParameters() > 1)) {
@@ -813,7 +822,13 @@ RefPtr<BaselineJITCode> JIT::compileAndLinkWithoutFinalizing(JITCompilationEffor
     privateCompileMainPass();
     privateCompileLinkPass();
     privateCompileSlowCases();
-    
+
+    if (m_unlinkedCodeBlock->isPython()) {
+        pythonPrologueSlowCases.link(this);
+        emitPythonPrologueSlowCase();
+        jump(afterPythonPrologue);
+    }
+
     if (m_disassembler)
         m_disassembler->setEndOfSlowPath(label());
     m_pcToCodeOriginMapBuilder.appendItem(label(), PCToCodeOriginMapBuilder::defaultCodeOrigin());

@@ -2,6 +2,7 @@ set_property(DIRECTORY . PROPERTY FOLDER "JavaScriptCore")
 
 list(APPEND JavaScriptCore_UNIFIED_SOURCE_LIST_FILES
     "Sources.txt"
+    "python/Sources.txt"
 )
 
 if (NOT USE_FRAMEWORK_BUNDLES)
@@ -44,6 +45,7 @@ set(JavaScriptCore_PRIVATE_INCLUDE_DIRECTORIES
     "${JAVASCRIPTCORE_DIR}/lol"
     "${JAVASCRIPTCORE_DIR}/parser"
     "${JAVASCRIPTCORE_DIR}/profiler"
+    "${JAVASCRIPTCORE_DIR}/python"
     "${JAVASCRIPTCORE_DIR}/runtime"
     "${JAVASCRIPTCORE_DIR}/runtime/temporal/core"
     "${JAVASCRIPTCORE_DIR}/tools"
@@ -247,6 +249,7 @@ set(LLINT_ASM
     llint/InPlaceInterpreter64.asm
     llint/LowLevelInterpreter.asm
     llint/LowLevelInterpreter64.asm
+    llint/LowLevelInterpreterPython.asm
     llint/LowLevelInterpreterAOT.asm
 )
 
@@ -1156,6 +1159,9 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     profiler/ProfilerProfiledBytecodes.h
     profiler/ProfilerUID.h
 
+    python/PyField.h
+    python/PyHooks.h
+
     runtime/AbstractModuleRecord.h
     runtime/AggregateError.h
     runtime/AggregateErrorConstructor.h
@@ -1237,6 +1243,7 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     runtime/JSObjectVisitInlines.h
     runtime/JSStringVisitInlines.h
     runtime/PropertyRun.h
+    runtime/SetForScopeOfThread.h
     runtime/TerminationDeadline.h
     runtime/TopExceptionScope.h
     runtime/ClassInfo.h

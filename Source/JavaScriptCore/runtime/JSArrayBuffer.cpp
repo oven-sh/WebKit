@@ -30,6 +30,7 @@
 #if ENABLE(WEBASSEMBLY)
 #include "JSWebAssemblyMemory.h"
 #endif // ENABLE(WEBASSEMBLY)
+#include "JSArrayBufferView.h"
 #include "TypedArrayController.h"
 
 namespace JSC {
@@ -109,6 +110,8 @@ void JSArrayBuffer::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     auto* thisObject = uncheckedDowncast<JSArrayBuffer>(cell);
     ASSERT_GC_OBJECT_INHERITS(thisObject, info());
     Base::visitChildren(thisObject, visitor);
+    if (cell->vm().pythonRuntime) [[unlikely]]
+        visitor.appendUnbarriered(thisObject->impl()->owner());
 #if ENABLE(WEBASSEMBLY)
     visitor.append(thisObject->m_associatedWasmMemoryWrapper);
 #endif // ENABLE(WEBASSEMBLY)

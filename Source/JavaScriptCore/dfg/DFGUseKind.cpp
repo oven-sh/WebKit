@@ -53,6 +53,9 @@ void printInternal(PrintStream& out, UseKind useKind)
     case NumberUse:
         out.print("Number");
         return;
+#define CASE(name) case name##Use: out.print(#name); return;
+    CASE(PlainNumber) CASE(PyFloat) CASE(PyRealFloat) CASE(PyFloatOrEmpty) CASE(PyTuple) CASE(PyDict) CASE(PyRange) CASE(PyCallable)
+#undef CASE
     case RealNumberUse:
         out.print("RealNumber");
         return;

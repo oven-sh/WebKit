@@ -75,6 +75,7 @@
 #include "ObjectConstructor.h"
 #include "ObjectPropertyConditionSet.h"
 #include "ProtoCallFrameInlines.h"
+#include "PyHooks.h"
 #include "RegExpObjectInlines.h"
 #include "RepatchInlines.h"
 #include "ShadowChicken.h"
@@ -136,6 +137,7 @@ NODELETE static inline JSValue getOperand(CallFrame* callFrame, VirtualRegister 
             LLINT_THROW_IMPL();                         \
         }                                               \
     } while (false)
+
 
 #define LLINT_END() do {                        \
         LLINT_CHECK_EXCEPTION();                \
@@ -303,7 +305,7 @@ static void traceFunctionPrologue(CallFrame* callFrame, const char* comment, Cod
     if (!Options::traceLLIntExecution())
         return;
 
-    JSFunction* callee = uncheckedDowncast<JSFunction>(callFrame->jsCallee());
+    JSFunction* callee = static_cast<JSFunction*>(callFrame->jsCallee());
     FunctionExecutable* executable = callee->jsExecutable();
     CodeBlock* codeBlock = executable->codeBlockFor(kind);
     dataLogF("<%p> %p / %p: in %s of ", &Thread::currentSingleton(), codeBlock, callFrame, comment);
@@ -385,7 +387,7 @@ static inline bool shouldJIT(CodeBlock* codeBlock)
         return false;
 #endif
 
-    return Options::useBaselineJIT();
+    return Options::useBaselineJIT() && (!codeBlock->isPython() || Py::mayCompile(codeBlock));
 }
 
 static void enqueueBaselinePlan(CodeBlock* codeBlock)
@@ -483,25 +485,25 @@ LLINT_SLOW_PATH_DECL(entry_osr)
 LLINT_SLOW_PATH_DECL(entry_osr_function_for_call)
 {
     UNUSED_PARAM(pc);
-    return entryOSR(uncheckedDowncast<JSFunction>(callFrame->jsCallee())->jsExecutable()->codeBlockForCall(), "entry_osr_function_for_call", Prologue);
+    return entryOSR(static_cast<JSFunction*>(callFrame->jsCallee())->jsExecutable()->codeBlockForCall(), "entry_osr_function_for_call", Prologue);
 }
 
 LLINT_SLOW_PATH_DECL(entry_osr_function_for_construct)
 {
     UNUSED_PARAM(pc);
-    return entryOSR(uncheckedDowncast<JSFunction>(callFrame->jsCallee())->jsExecutable()->codeBlockForConstruct(), "entry_osr_function_for_construct", Prologue);
+    return entryOSR(static_cast<JSFunction*>(callFrame->jsCallee())->jsExecutable()->codeBlockForConstruct(), "entry_osr_function_for_construct", Prologue);
 }
 
 LLINT_SLOW_PATH_DECL(entry_osr_function_for_call_arityCheck)
 {
     UNUSED_PARAM(pc);
-    return entryOSR(uncheckedDowncast<JSFunction>(callFrame->jsCallee())->jsExecutable()->codeBlockForCall(), "entry_osr_function_for_call_arityCheck", ArityCheck);
+    return entryOSR(static_cast<JSFunction*>(callFrame->jsCallee())->jsExecutable()->codeBlockForCall(), "entry_osr_function_for_call_arityCheck", ArityCheck);
 }
 
 LLINT_SLOW_PATH_DECL(entry_osr_function_for_construct_arityCheck)
 {
     UNUSED_PARAM(pc);
-    return entryOSR(uncheckedDowncast<JSFunction>(callFrame->jsCallee())->jsExecutable()->codeBlockForConstruct(), "entry_osr_function_for_construct_arityCheck", ArityCheck);
+    return entryOSR(static_cast<JSFunction*>(callFrame->jsCallee())->jsExecutable()->codeBlockForConstruct(), "entry_osr_function_for_construct_arityCheck", ArityCheck);
 }
 
 LLINT_SLOW_PATH_DECL(loop_osr)
@@ -664,6 +666,8 @@ static ALWAYS_INLINE void* firstCallToJSFunction(VM& vm, CallFrame* calleeFrame,
 {
     auto throwScope = DECLARE_THROW_SCOPE(vm);
     auto* function = dynamicDowncast<JSFunction>(calleeFrame->guaranteedJSValueCallee());
+    if (vm.pythonRuntime && calleeFrame->callerFrame()->codeBlock()->isPython()) [[unlikely]]
+        function = Py::functionOrNull(calleeFrame->guaranteedJSValueCallee());
     if (!function) [[unlikely]]
         return nullptr;
     ExecutableBase* executable = function->executable();
@@ -1180,6 +1184,7 @@ LLINT_SLOW_PATH_DECL(slow_path_get_by_id)
 {
     LLINT_BEGIN();
     auto bytecode = pc->as<OpGetById>();
+
     auto& metadata = bytecode.metadata(codeBlock);
     const Identifier& ident = codeBlock->identifier(bytecode.m_property);
     JSValue baseValue = getOperand(callFrame, bytecode.m_base);
@@ -1420,6 +1425,7 @@ LLINT_SLOW_PATH_DECL(slow_path_put_by_id)
 {
     LLINT_BEGIN();
     auto bytecode = pc->as<OpPutById>();
+
     auto& metadata = bytecode.metadata(codeBlock);
     const Identifier& ident = codeBlock->identifier(bytecode.m_property);
     
@@ -1860,7 +1866,7 @@ LLINT_SLOW_PATH_DECL(slow_path_set_private_brand)
     baseObject->setPrivateBrand(globalObject, brand);
     LLINT_CHECK_EXCEPTION();
 
-    if (Options::useLLIntICs() && !oldStructure->isDictionary() && (!vm.mayHaveUncacheableTransitions() || baseObject->structure()->isCacheableTransitionFrom(oldStructure))) {
+    if (Options::useLLIntICs() && !oldStructure->isDictionary() && !oldStructure->typeInfo().isPythonObject() && (!vm.mayHaveUncacheableTransitions() || baseObject->structure()->isCacheableTransitionFrom(oldStructure))) {
         GCSafeConcurrentJSLocker locker(codeBlock->m_lock, vm);
         Structure* newStructure = baseObject->structure();
 
@@ -1903,7 +1909,7 @@ LLINT_SLOW_PATH_DECL(slow_path_check_private_brand)
     // Since a brand can't ever be removed from an object, it's safe to
     // rely on StructureID even if it's an uncacheable dictionary.
     Structure* structure = baseObject->structure();
-    if (Options::useLLIntICs() && !structure->isCompiledStructure()) {
+    if (Options::useLLIntICs() && !structure->isCompiledStructure() && !structure->typeInfo().isPythonObject()) {
         GCSafeConcurrentJSLocker locker(codeBlock->m_lock, vm);
 
         metadata.m_structureID = structure->id();
@@ -2983,6 +2989,7 @@ LLINT_SLOW_PATH_DECL(slow_path_handle_exception)
 {
     VM& vm = callFrame->deprecatedVM();
     SlowPathFrameTracer tracer(vm, callFrame);
+
     genericUnwind(vm, callFrame);
     // We use LLINT_END_IMPL here instead of LLINT_THROW_IMPL because the throw
     // trampoline (which is what LLINT_THROW_IMPL eventually triggers) comes
@@ -3139,6 +3146,8 @@ LLINT_SLOW_PATH_DECL(slow_path_profile_catch)
 {
     LLINT_BEGIN();
 
+    if (auto* entry = codeBlock->isPython() ? Py::staticEntry(callFrame, callFrame->bytecodeIndex().offset()) : nullptr)
+        LLINT_RETURN_TWO(pc, entry);
     auto* buffer = codeBlock->ensureCatchLivenessIsComputedForBytecodeIndex(callFrame->bytecodeIndex());
     if (!buffer)
         LLINT_END();

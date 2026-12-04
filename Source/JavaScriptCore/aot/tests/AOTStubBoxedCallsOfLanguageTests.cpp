@@ -1093,7 +1093,7 @@ static void testBooleanCalledByValueInLanguageCallTests()
     makeRopeInLanguageCallTests(rope, 3);
     object.setHeader(0, ObjectType);
     objectThatPassesForUndefined.setHeader(0, ObjectType);
-    objectThatPassesForUndefined.at<uint8_t>(JSCell::typeInfoFlagsOffset()) = MasqueradesAsUndefined;
+    objectThatPassesForUndefined.at<uint8_t>(JSCell::typeInfoFlagsOffset()) = inlineFlagsOfMasqueraders;
     symbol.setHeader(0, SymbolType);
     bigInt.setHeader(0, HeapBigIntType);
     constexpr uint64_t thisValue = JSValue::ValueUndefined;

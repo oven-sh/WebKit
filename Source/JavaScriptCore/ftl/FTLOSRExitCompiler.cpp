@@ -90,8 +90,7 @@ static void reboxAccordingToFormat(
     case DataFormatDouble: {
         jit.moveDoubleTo64(FPRInfo::fpRegT0, scratch1);
         jit.move64ToDouble(value, FPRInfo::fpRegT0);
-        jit.purifyNaN(FPRInfo::fpRegT0, FPRInfo::fpRegT0);
-        jit.boxDouble(FPRInfo::fpRegT0, value);
+        jit.boxDoubleForOSRExit(FPRInfo::fpRegT0, value, scratch2);
         jit.move64ToDouble(scratch1, FPRInfo::fpRegT0);
         break;
     }
@@ -169,6 +168,7 @@ static MacroAssemblerCodeRef<OSRExitPtrTag> compileStub(VM& vm, unsigned exitID,
             MacroAssembler::framePointerRegister, CCallHelpers::stackPointerRegister);
     }
 
+    Py::emitExitPrologue(vm, jit, exit);
     jit.subPtr(CCallHelpers::TrustedImm32(MacroAssembler::pushToSaveByteOffset()), CCallHelpers::stackPointerRegister);
 
     // We need scratch space to save all registers, to build up the JS stack, to deal with unwind
@@ -600,6 +600,9 @@ static MacroAssemblerCodeRef<OSRExitPtrTag> compileStub(VM& vm, unsigned exitID,
         jit.move(AssemblyHelpers::TrustedImmPtr(tagCFunction<OperationPtrTag>(operationThrowOutOfMemoryError)), GPRInfo::nonArgGPR0);
         jit.call(GPRInfo::nonArgGPR0, OperationPtrTag);
     }
+
+    if (codeBlock->isPython() && exitValues.numberOfTmps())
+        Py::emitAdjustments(jit, scratch + exitValues.tmpIndex(0), [&](unsigned i) { return exitValues.tmp(i).isDead() ? jsUndefined() : exitValues.tmp(i).isConstant() ? exitValues.tmp(i).constant() : JSValue(); });
 
     if (exit.m_codeOrigin.inlineStackContainsActiveCheckpoint()) {
         EncodedJSValue* tmpScratch = scratch + exitValues.tmpIndex(0);

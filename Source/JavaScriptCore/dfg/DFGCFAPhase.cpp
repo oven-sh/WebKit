@@ -186,6 +186,8 @@ private:
             
             AbstractValue& target = block->valuesAtHead.operand(operand);
             changed |= target.mergeOSREntryValue(m_graph, value.value(), node->variableAccessData(), node);
+            if (Node* twin = m_graph.pythonTwinAtHead(block, operand))
+                changed |= block->valuesAtHead.operand(twin->operand()).mergeOSREntryValue(m_graph, value.value(), twin->variableAccessData(), twin);
         }
         
         if (changed || !block->cfaHasVisited) {

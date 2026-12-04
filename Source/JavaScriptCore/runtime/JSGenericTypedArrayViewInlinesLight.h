@@ -61,7 +61,7 @@ template<typename Adaptor> inline RefPtr<typename Adaptor::ViewType> toUnsharedN
 template<typename Adaptor> RefPtr<typename Adaptor::ViewType> JSGenericTypedArrayView<Adaptor>::toWrapped(VM& vm, JSValue value)
 {
     auto result = JSC::toUnsharedNativeTypedView<Adaptor>(vm, value);
-    if (!result || result->isResizableOrGrowableShared())
+    if (!result || result->mayBeResizedWhilePinned())
         return nullptr;
     return result;
 }
@@ -74,7 +74,7 @@ template<typename Adaptor> RefPtr<typename Adaptor::ViewType> JSGenericTypedArra
 template<typename Adaptor> RefPtr<typename Adaptor::ViewType> JSGenericTypedArrayView<Adaptor>::toWrappedAllowShared(VM& vm, JSValue value)
 {
     auto result = JSC::toPossiblySharedNativeTypedView<Adaptor>(vm, value);
-    if (!result || result->isResizableOrGrowableShared())
+    if (!result || result->mayBeResizedWhilePinned())
         return nullptr;
     return result;
 }

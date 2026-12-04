@@ -410,7 +410,7 @@ static Reference buildConversionByCallInNumberBuiltins(Walker& walker, const Cal
     else
         isAlreadyConverted = type.hasOnlyPrimitives(Primitive::BigInt);
     if (isAlreadyConverted)
-        return mayHandOn ? value : Reference();
+        return mayHandOn ? withoutPythonPayload(walker, value, call.origin) : Reference();
 
     if (isNumber && type.isNumberLike())
         return buildOperatorInNumberForms(walker, Opcode::ToNumber, value, { }, call.origin);
@@ -582,13 +582,13 @@ Reference buildCallOnNumbers(Walker& walker, const CallByOneRow& call)
         }
     }
     if (Reference quotient = buildRoundedQuotientInNumberBuiltins(walker, call))
-        return quotient;
+        return withoutPythonPayload(walker, quotient, call.origin);
     if (Reference simpler = buildSimplerMathCallInNumberBuiltins(walker, call))
-        return simpler;
+        return withoutPythonPayload(walker, simpler, call.origin);
     if (Reference converted = buildConversionByCallInNumberBuiltins(walker, call))
         return converted;
     if (Reference parsed = buildParseOfNumberInNumberBuiltins(walker, call))
-        return parsed;
+        return withoutPythonPayload(walker, parsed, call.origin);
     if (Reference charCode = buildCharCode(walker, call))
         return charCode;
     return { };

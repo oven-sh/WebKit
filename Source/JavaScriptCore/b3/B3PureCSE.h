@@ -29,6 +29,7 @@
 
 #include "B3ValueKey.h"
 #include <wtf/HashMap.h>
+#include <wtf/IndexSet.h>
 #include <wtf/Vector.h>
 
 namespace JSC { namespace B3 {
@@ -51,12 +52,16 @@ public:
 
     void clear();
 
+    // The values of the block are no matches until they have been processed again.
+    void willRevisit(BasicBlock*);
+
     NODELETE Value* findMatch(const ValueKey&, BasicBlock*, Dominators&);
 
     bool process(Value*, Dominators&);
     
 private:
     UncheckedKeyHashMap<ValueKey, Matches> m_map;
+    IndexSet<Value*> m_valuesToRevisit;
 };
 
 bool pureCSE(Procedure&);

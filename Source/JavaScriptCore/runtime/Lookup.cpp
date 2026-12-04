@@ -49,6 +49,12 @@ void reifyStaticAccessor(VM& vm, const HashTableValue& value, JSObject& thisObje
     thisObject.putDirectNonIndexAccessor(vm, propertyName, accessor, attributesForStructure(value.attributes()));
 }
 
+static JSC_DECLARE_CUSTOM_GETTER(lazyPropertyGetter);
+JSC_DEFINE_CUSTOM_GETTER(lazyPropertyGetter, (JSGlobalObject* globalObject, EncodedJSValue holder, PropertyName propertyName))
+{
+    return JSValue::encode(JSValue::decode(holder).get(globalObject, propertyName));
+}
+
 bool setUpStaticFunctionSlot(VM& vm, const ClassInfo* classInfo, const HashTableValue* entry, JSObject* thisObject, PropertyName propertyName, PropertySlot& slot)
 {
     ASSERT(thisObject->realm());
@@ -62,6 +68,12 @@ bool setUpStaticFunctionSlot(VM& vm, const ClassInfo* classInfo, const HashTable
         // all static functions at that time - after this we shouldn't be re-adding anything.
         if (thisObject->staticPropertiesReified())
             return false;
+
+        if (vm.pythonRuntime && slot.isVMInquiry() && (entry->attributes() & (PropertyAttribute::PropertyCallback | PropertyAttribute::CellProperty | PropertyAttribute::ClassStructure))
+            && propertyName != vm.propertyNames->constructor && propertyName != vm.propertyNames->prototype && propertyName != vm.propertyNames->name) {
+            slot.setCustom(thisObject, attributesForStructure(entry->attributes()) | PropertyAttribute::CustomValue, lazyPropertyGetter);
+            return true;
+        }
 
         {
             // A PropertyCallback builder can enter JS; defer termination (like

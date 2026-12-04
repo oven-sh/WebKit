@@ -287,6 +287,7 @@ public:
         return false;
     }
 
+    void didAbandonForPython(DeferredStructureTransitionWatchpointFire* deferred) const { didTransitionFromThisStructure(deferred); }
     Structure* trySingleTransition() { return m_transitionTable.trySingleTransition(); }
 
     JS_EXPORT_PRIVATE static Structure* addPropertyTransition(VM&, Structure*, PropertyName, unsigned attributes, PropertyOffset&);
@@ -297,7 +298,7 @@ public:
     static Structure* removePropertyTransition(VM&, Structure*, PropertyName, PropertyOffset&, DeferredStructureTransitionWatchpointFire* = nullptr);
     static Structure* removePropertyTransitionFromExistingStructure(Structure*, PropertyName, PropertyOffset&);
     static Structure* removePropertyTransitionFromExistingStructureConcurrently(Structure*, PropertyName, PropertyOffset&);
-    static Structure* changePrototypeTransition(VM&, Structure*, JSValue prototype, DeferredStructureTransitionWatchpointFire&);
+    static Structure* changePrototypeTransition(VM&, Structure*, JSValue prototype, DeferredStructureTransitionWatchpointFire&, JSObject* pythonType = nullptr);
     static Structure* changeGlobalProxyTargetTransition(VM&, Structure*, JSGlobalObject*, DeferredStructureTransitionWatchpointFire&);
     JS_EXPORT_PRIVATE static Structure* attributeChangeTransition(VM&, Structure*, PropertyName, unsigned attributes, DeferredStructureTransitionWatchpointFire* = nullptr);
     static Structure* attributeChangeTransitionToExistingStructureConcurrently(Structure*, PropertyName, unsigned attributes, PropertyOffset&);
@@ -354,6 +355,9 @@ public:
     template<typename Func>
     auto addOrReplacePropertyWithoutTransition(VM&, PropertyName, unsigned attributes, NOESCAPE const Func&) -> decltype(auto);
     void setPrototypeWithoutTransition(VM&, JSValue prototype);
+    JSCell* pythonType() const { return m_cachedPrototypeChainOrPythonType.unvalidatedGet(); } // Null for types.
+    void setPythonType(VM& vm, JSCell* type) { m_cachedPrototypeChainOrPythonType.set(vm, this, type); }
+    static constexpr ptrdiff_t pythonTypeOffset() { return OBJECT_OFFSETOF(Structure, m_cachedPrototypeChainOrPythonType); }
         
     bool isDictionary() const { return dictionaryKind() != NoneDictionaryKind; }
     bool isUncacheableDictionary() const { return dictionaryKind() == UncachedDictionaryKind; }
@@ -422,14 +426,14 @@ public:
     {
         if (!mayHaveImmutableProperties()) [[likely]]
             return false;
-        return hasImmutableProperties() || refusesWriteToListedProperty(uid);
+        return hasImmutableNames() || refusesWriteToListedProperty(uid);
     }
     // Asked by whoever writes nothing: a reader that wants to know whether what it has read can change.
     ALWAYS_INLINE bool isImmutablePropertyForReader(UniquedStringImpl* uid) const
     {
         if (!mayHaveImmutableProperties()) [[likely]]
             return false;
-        return hasImmutableProperties() || isListedImmutableProperty(uid);
+        return hasImmutableNames() || isListedImmutableProperty(uid);
     }
     ALWAYS_INLINE bool hasImmutableIndexedProperties() const
     {
@@ -441,7 +445,7 @@ public:
     {
         if (!mayHaveImmutableProperties()) [[likely]]
             return false;
-        return hasImmutableProperties() || listsPrototypeAsImmutable();
+        return hasImmutableNames() || listsPrototypeAsImmutable();
     }
     inline ImmutablePropertyNames* listedImmutablePropertyNames() const; // Defined in StructureInlines.h
 
@@ -450,7 +454,9 @@ public:
     bool clearsPristineBitsOf(const Structure& previous) const { return (previous.isPristine() && !isPristine()) || (previous.hasPristineElements() && !hasPristineElements()); }
     static bool isSymbolThatNothingProbes(UniquedStringImpl* uid) { return uid->isSymbol() && !uid->isStatic() && !static_cast<SymbolImpl*>(uid)->isRegistered() && !static_cast<SymbolImpl*>(uid)->isPrivate(); }
 
-    bool hasFrozenElementsInPlace() const { return transitionKind() == TransitionKind::FreezeElementsInPlace; }
+    bool hasFrozenElementsInPlace() const { return transitionKind() == TransitionKind::FreezeElementsInPlace || isTupleType(typeInfo().type()); }
+    bool hasImmutableNames() const { return hasImmutableProperties() && !isTupleType(typeInfo().type()); }
+    IndexingType indexingModeWithOtherProperties() const { return indexingModeIncludingHistory() & (isTupleType(typeInfo().type()) ? ~0 : ~CopyOnWrite); }
 
     bool isNonExtensibleOrHasNonConfigurableProperties() const
     {
@@ -1121,6 +1127,7 @@ private:
 
     void startWatchingInternalProperties(VM&);
 
+    inline StructureChain* cachedPrototypeChain() const; // Defined in StructureInlines.h
     inline void clearCachedPrototypeChain(); // Defined in StructureInlines.h
 
     NODELETE bool holesMustForwardToPrototypeSlow(JSObject*) const;
@@ -1173,7 +1180,7 @@ private:
 
     WriteBarrier<JSGlobalObject> m_realm;
     WriteBarrier<Unknown> m_prototype;
-    mutable WriteBarrier<StructureChain> m_cachedPrototypeChain;
+    mutable WriteBarrier<JSCell> m_cachedPrototypeChainOrPythonType;
 
     WriteBarrier<JSCell> m_previousOrRareData;
 

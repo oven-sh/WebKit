@@ -3768,6 +3768,8 @@ TypeID Walker::resultTypeOf(const Draft& draft, bool& listsOwnTypes)
 Representation Walker::formOfParameter(TypeID type, std::span<const Representation> arguments)
 {
     Representation form = arguments.empty() ? Typed::representationOf(TypeReader(m_types), type) : representationOfJoin(m_types.at(type), arguments);
+    if (program().hasPython && (numberRepresentations.contains(form) || optionalRepresentations.contains(form)) && std::ranges::contains(arguments, Representation::JSValue))
+        return Representation::JSValue;
     if (form == Representation::OptionalDouble && has(Mechanism::UnboxedNumbers) && Typed::representationOf(TypeReader(m_types), type) == form)
         return form;
     if (form == Representation::OptionalInt64 && has(Mechanism::UnboxedNumbers) && arguments.empty())

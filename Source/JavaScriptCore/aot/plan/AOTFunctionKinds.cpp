@@ -242,6 +242,7 @@ FunctionKindData functionKindOf(const Program& program, const SlotPlan& slots, c
     const Function& function = program.at(entry.function);
 
     FunctionKindData kind = functionKindDataOfWrittenKind(function.kind);
+    kind.hasThis = kind.isConstructor ? !function.has(FunctionFlags::InitializesNothing) : function.has(FunctionFlags::HasThis);
     kind.isAsync = function.has(FunctionFlags::IsAsync);
     kind.isGenerator = function.has(FunctionFlags::IsGenerator);
     kind.takesNewTarget = closureEntryTakesNewTarget(function, conventions, entry);

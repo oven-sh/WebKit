@@ -39,11 +39,14 @@
 
 namespace JSC {
 
+namespace Py { struct Inspector; }
+
 class CodeBlock;
 struct DumpContext;
 struct InlineCallFrame;
 
 class CodeOrigin {
+    friend struct Py::Inspector;
 public:
     CodeOrigin()
 #if CPU(ADDRESS64)

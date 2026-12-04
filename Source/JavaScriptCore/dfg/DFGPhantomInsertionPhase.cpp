@@ -93,37 +93,6 @@ private:
             Node* node = block->at(nodeIndex);
             dataLogLnIf(verbose, "Considering ", node);
             
-            switch (node->op()) {
-            case MovHint:
-            case ZombieHint:
-                m_values.operand(node->unlinkedOperand()) = node->child1().node();
-                break;
-
-            case GetLocal:
-            case SetArgumentDefinitely:
-            case SetArgumentMaybe:
-                m_values.operand(node->operand()) = nullptr;
-                break;
-                
-            default:
-                break;
-            }
-
-            bool nodeMayExit = mayExit(m_graph, node) != DoesNotExit;
-            if (nodeMayExit) {
-                currentEpoch.bump();
-                lastExitingIndex = nodeIndex;
-            }
-            
-            m_graph.doToChildren(
-                node,
-                [&] (Edge edge) {
-                    dataLogLnIf(verbose, "Updating epoch for ", edge, " to ", currentEpoch);
-                    edge->setEpoch(currentEpoch);
-                });
-            
-            node->setEpoch(currentEpoch);
-
             Operand alreadyKilled;
 
             auto processKilledOperand = [&] (Operand operand) {
@@ -166,9 +135,42 @@ private:
                     killedNode->defaultEdge());
             };
 
+            switch (node->op()) {
+            case MovHint:
+            case ZombieHint:
+                if (m_graph.isPython()) // Variables are live until they are replaced.
+                    processKilledOperand(node->unlinkedOperand());
+                m_values.operand(node->unlinkedOperand()) = node->child1().node();
+                break;
+
+            case GetLocal:
+            case SetArgumentDefinitely:
+            case SetArgumentMaybe:
+                m_values.operand(node->operand()) = nullptr;
+                break;
+                
+            default:
+                break;
+            }
+
+            bool nodeMayExit = mayExit(m_graph, node) != DoesNotExit;
+            if (nodeMayExit) {
+                currentEpoch.bump();
+                lastExitingIndex = nodeIndex;
+            }
+            
+            m_graph.doToChildren(
+                node,
+                [&] (Edge edge) {
+                    dataLogLnIf(verbose, "Updating epoch for ", edge, " to ", currentEpoch);
+                    edge->setEpoch(currentEpoch);
+                });
+            
+            node->setEpoch(currentEpoch);
+
             if (node->op() == SetLocal) {
                 Operand operand = node->operand();
-                if (nodeMayExit) {
+                if (nodeMayExit || m_graph.isPython()) {
                     // If the SetLocal does exit, we need the MovHint of its local
                     // to be live until the SetLocal is done.
                     processKilledOperand(operand);

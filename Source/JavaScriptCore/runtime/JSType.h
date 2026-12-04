@@ -91,7 +91,21 @@ namespace JSC {
     macro(ScopedArgumentsType, SpecScopedArguments) \
     macro(ClonedArgumentsType, SpecObjectOther) \
     \
+    macro(PyCallableType, SpecPyCallable) /* Laid out like JSFunction. Only Python code calls it like one. */ \
+    macro(PyStandInType, SpecObjectOther) \
+    macro(PyObjectType, SpecObjectOther) \
+    macro(PyInstanceType, SpecPyInstance) \
+    macro(PyDictType, SpecPyDict) \
+    macro(PyDerivedDictType, SpecObjectOther) \
+    macro(PyFrozenDictType, SpecObjectOther) \
+    macro(PyGeneratorType, SpecPyGenerator) \
+    macro(PyRangeType, SpecPyRange) \
+    macro(PySetType, SpecPySet) \
+    macro(PyLazyImportType, SpecObjectOther) \
+    \
     /* Start JSArray types. */ \
+    macro(PyTupleType, SpecPyTuple) \
+    macro(PyDerivedTupleType, SpecObjectOther) \
     macro(ArrayType, SpecArray) \
     macro(DerivedArrayType, SpecDerivedArray) \
     /* End JSArray types. */ \
@@ -189,6 +203,10 @@ struct JSTypeRange {
 static constexpr JSTypeRange jsFunctionTypes { JSFunctionType, CompiledClosureType };
 constexpr bool isJSFunctionType(JSType type) { return jsFunctionTypes.first <= type && type <= jsFunctionTypes.last; }
 static_assert(CompiledClosureType == JSFunctionType + 1);
+
+static constexpr JSType FirstArrayType = PyTupleType;
+static constexpr JSType LastPythonType = PyDerivedTupleType;
+constexpr bool isTupleType(JSType type) { return FirstArrayType <= type && type < ArrayType; }
 
 static constexpr JSTypeRange slimClosureTypes { SlimClosureType, SlimClosureWithPropertiesType };
 constexpr bool isSlimClosureType(JSType type) { return slimClosureTypes.first <= type && type <= slimClosureTypes.last; }

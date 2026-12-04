@@ -138,7 +138,7 @@ private:
 
     void useExitOperands(Node* node, Operands<Liveness>& live)
     {
-        switch (mayExit(m_graph, node)) {
+        switch (node->isPyIntrinsic(Py::Intrinsic::Release) ? Exits : mayExit(m_graph, node)) {
         case DoesNotExit:
             return;
 
@@ -184,7 +184,7 @@ private:
 
             if (node->op() == MovHint) {
                 Liveness required = node->child1()->isPhantomAllocation() ? Liveness::Anchored : Liveness::Observed;
-                bool isAlive = live.operand(node->unlinkedOperand()) >= required;
+                bool isAlive = live.operand(node->unlinkedOperand()) >= required || (m_graph.isPython() && Py::isAdjustment(node->unlinkedOperand()));
                 dataLogLnIf(DFGMovHintRemovalPhaseInternal::verbose, "    At ", node, " (", node->unlinkedOperand(), "): live: ", isAlive);
                 if (!isAlive) {
                     // Now, MovHint will put bottom value to dead locals. This means that if you insert a new DFG node which introduce

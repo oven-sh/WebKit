@@ -72,7 +72,10 @@ public:
         }
 
         for (BasicBlock* block : blocksThatNeedInvalidationPoints.iterable(m_graph)) {
-            insertInvalidationCheck(0, block->at(0));
+            unsigned nodeIndex = 0;
+            while (m_graph.isPython() && !block->at(nodeIndex)->origin.exitOK)
+                ++nodeIndex;
+            insertInvalidationCheck(nodeIndex, block->at(nodeIndex));
             m_insertionSet.execute(block);
         }
         
@@ -82,7 +85,7 @@ public:
 private:
     void handle(unsigned nodeIndex, Node* node)
     {
-        if (m_originThatHadFire.isSet() && m_originThatHadFire != node->origin.forExit) {
+        if (m_originThatHadFire.isSet() && m_originThatHadFire != node->origin.forExit && (node->origin.exitOK || !m_graph.isPython())) {
             insertInvalidationCheck(nodeIndex, node);
             m_originThatHadFire = CodeOrigin();
         }
@@ -93,7 +96,7 @@ private:
     
     void insertInvalidationCheck(unsigned nodeIndex, Node* node)
     {
-        m_insertionSet.insertNode(nodeIndex, SpecNone, InvalidationPoint, node->origin);
+        m_insertionSet.insertNode(nodeIndex + (node->op() == ExitOK), SpecNone, InvalidationPoint, node->origin);
     }
     
     CodeOrigin m_originThatHadFire;

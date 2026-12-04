@@ -23,6 +23,7 @@ StubOptions StubOptions::from(const RecordedOptions& recorded, const Typed::Prog
 {
     return {
         .useWideReferences = recorded.useWideReferences(),
+        .hasPython = recorded.hasPython,
         .imageHasWebAssembly = mayHaveWebAssemblyModules(program),
         .hasModuleInstances = !program.moduleInstances.isEmpty(),
         .hasOneInstance = hasOneInstance,

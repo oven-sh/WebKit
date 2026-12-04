@@ -47,6 +47,12 @@ public:
 
     void initializeProfile(VM&, JSGlobalObject*, JSCell* owner, JSObject* prototype, unsigned inferredInlineCapacity, JSFunction* constructor = nullptr, FunctionRareData* = nullptr);
 
+    void initializeProfile(VM& vm, JSCell* owner, Allocator allocator, Structure* structure)
+    {
+        m_allocator = allocator;
+        m_structure.set(vm, owner, structure);
+    }
+
     Structure* structure()
     {
         Structure* structure = m_structure.get();

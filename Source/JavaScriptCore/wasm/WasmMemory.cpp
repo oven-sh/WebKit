@@ -387,7 +387,7 @@ std::expected<PageCount, GrowFailReason> Memory::grow(VM& vm, PageCount delta)
     RELEASE_ASSERT(desiredSize > size());
     switch (mode()) {
     case MemoryMode::BoundsChecking: {
-        bool allocationSuccess = tryAllocate(vm,
+        bool allocationSuccess = !m_handle->exportCount() && tryAllocate(vm,
             [&] () -> BufferMemoryResult::Kind {
                 return BufferMemoryManager::singleton().tryAllocatePhysicalBytes(desiredSize);
             });

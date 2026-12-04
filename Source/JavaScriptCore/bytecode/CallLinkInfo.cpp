@@ -36,6 +36,7 @@
 #include "JITThunks.h"
 #include "JSCellInlines.h"
 #include "JSWebAssemblyModule.h"
+#include "LLIntData.h"
 #include "LLIntEntrypoint.h"
 #include "LinkBuffer.h"
 #include "Opcode.h"
@@ -206,7 +207,7 @@ void CallLinkInfo::reconcileWeakReferencesAtGCEnd(VM& vm)
     case Mode::Monomorphic: {
         auto* callee = m_callee.get();
         if (callee && !vm.heap.isMarked(callee)) {
-            if (callee->type() == JSFunctionType) {
+            if (callee->type() == JSFunctionType || callee->type() == PyCallableType) {
                 dataLogLnIf(Options::verboseOSR(), "Clearing call to ", RawPointer(callee), " (", static_cast<JSFunction*>(callee)->executable()->hashFor(specializationKind()), ").");
                 handleSpecificCallee(static_cast<JSFunction*>(callee));
             } else {
@@ -220,8 +221,8 @@ void CallLinkInfo::reconcileWeakReferencesAtGCEnd(VM& vm)
     }
 
     if (haveLastSeenCallee() && !vm.heap.isMarked(lastSeenCallee())) {
-        if (lastSeenCallee()->type() == JSFunctionType)
-            handleSpecificCallee(uncheckedDowncast<JSFunction>(lastSeenCallee()));
+        if (lastSeenCallee()->type() == JSFunctionType || lastSeenCallee()->type() == PyCallableType)
+            handleSpecificCallee(static_cast<JSFunction*>(lastSeenCallee()));
         else
             m_clearedByGC = true;
         m_lastSeenCallee.clear();
@@ -378,6 +379,8 @@ void CallLinkInfo::setVirtualCall(VM& vm)
     *std::bit_cast<uintptr_t*>(m_callee.slot()) = polymorphicCalleeMask;
     m_codeBlock = nullptr; // PolymorphicCallStubRoutine will set CodeBlock inside it.
     m_monomorphicCallDestination = vm.getCTIVirtualCall(callMode()).code().template retagged<JSEntryPtrTag>();
+    if (auto* codeBlock = dynamicDowncast<CodeBlock>(m_owner); codeBlock && codeBlock->isPython())
+        m_monomorphicCallDestination = LLInt::getCodePtr<JSEntryPtrTag>(py_virtual_call_trampoline);
 
     setClearedByVirtual();
     m_mode = static_cast<unsigned>(Mode::Virtual);

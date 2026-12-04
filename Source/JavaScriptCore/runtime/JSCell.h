@@ -172,8 +172,12 @@ public:
     TypeInfo::InlineTypeFlags inlineTypeFlags() const
     {
         ASSERT(m_type != CompiledEnvironmentType);
-        return m_flags;
+        auto flags = m_flags;
+        if (flags & CountsReferences) [[unlikely]]
+            return inlineTypeFlagsOfStructure();
+        return flags;
     }
+    JS_EXPORT_PRIVATE TypeInfo::InlineTypeFlags inlineTypeFlagsOfStructure() const;
     bool isPristine() const;
     
     NODELETE ASCIILiteral className() const;

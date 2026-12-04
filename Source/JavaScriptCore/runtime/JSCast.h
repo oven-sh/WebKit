@@ -106,7 +106,7 @@ using JSResizableOrGrowableSharedBigUint64Array = JSGenericResizableOrGrowableSh
     macro(JSFunction, JSType::JSFunctionType, JSType::CompiledClosureType) \
     macro(InternalFunction, JSType::InternalFunctionType, JSType::NullSetterFunctionType) \
     macro(NullSetterFunction, JSType::NullSetterFunctionType, JSType::NullSetterFunctionType) \
-    macro(JSArray, JSType::ArrayType, JSType::DerivedArrayType) \
+    macro(JSArray, FirstArrayType, JSType::DerivedArrayType) \
     macro(JSArrayIterator, JSType::JSArrayIteratorType, JSType::JSArrayIteratorType) \
     macro(JSArrayBuffer, JSType::ArrayBufferType, JSType::ArrayBufferType) \
     macro(JSArrayBufferView, FirstTypedArrayType, LastTypedArrayType) \

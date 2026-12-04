@@ -28,6 +28,7 @@
 #include <wtf/RefCounted.h>
 #include <wtf/RefPtr.h>
 #include <wtf/SentinelLinkedList.h>
+#include "SetForScopeOfThread.h"
 #include <wtf/SetForScope.h>
 #include <wtf/StackPointer.h>
 #include <wtf/TZoneMalloc.h>
@@ -187,6 +188,7 @@ class Modules {
     WTF_MAKE_TZONE_ALLOCATED(Modules);
 public:
     using ModulePhase = AbstractModuleRecord::ModulePhase;
+    template<typename T> using SetForScope = SetForScopeOfThread<T>;
 
     explicit Modules(State&);
     ~Modules();
@@ -3823,7 +3825,7 @@ public:
     }
 
 private:
-    SetForScope<Modules::HostRequest> m_currentHostRequest;
+    SetForScopeOfThread<Modules::HostRequest> m_currentHostRequest;
 };
 
 Modules& modulesOf(Instance&);

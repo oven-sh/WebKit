@@ -94,6 +94,8 @@ public:
     
     explicit PutByStatus(PropertyInlineCacheSummary, PropertyInlineCache&);
     
+    bool appendVariant(const PutByVariant&);
+
     PutByStatus(const PutByVariant& variant)
         : m_state(Simple)
     {
@@ -163,7 +165,7 @@ private:
 #endif
     static PutByStatus computeFromLLInt(CodeBlock*, BytecodeIndex);
     
-    bool appendVariant(const PutByVariant&);
+
     void shrinkToFit();
     
     State m_state;

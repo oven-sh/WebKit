@@ -311,6 +311,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationCompileOSRExit, void, (CallFrame* cal
             GPRInfo::callFrameRegister, CCallHelpers::stackPointerRegister);
 
         jit.jitAssertHasValidCallFrame();
+        Py::emitExitPrologue(vm, jit, exit);
 
         if (vm.m_perBytecodeProfiler && codeBlock->jitCode()->dfgCommon()->compilation) [[unlikely]] {
             Profiler::Database& database = *vm.m_perBytecodeProfiler;
@@ -600,7 +601,7 @@ void OSRExit::compileExit(CCallHelpers& jit, VM& vm, const OSRExit& exit, const 
 
     bool inlineStackContainsActiveCheckpoint = exit.m_codeOrigin.inlineStackContainsActiveCheckpoint();
     size_t firstTmpToRestoreEarly = operands.size() - operands.numberOfTmps();
-    if (!inlineStackContainsActiveCheckpoint)
+    if (!inlineStackContainsActiveCheckpoint && !jit.codeBlock()->isPython())
         firstTmpToRestoreEarly = operands.size(); // Don't eagerly restore.
 
     // The tag registers are needed to materialize recoveries below.
@@ -644,16 +645,14 @@ void OSRExit::compileExit(CCallHelpers& jit, VM& vm, const OSRExit& exit, const 
         case UnboxedDoubleInFPR:
             jit.move(AssemblyHelpers::TrustedImmPtr(scratch + index), GPRInfo::regT1);
             jit.loadDouble(MacroAssembler::Address(GPRInfo::regT1), FPRInfo::fpRegT0);
-            jit.purifyNaN(FPRInfo::fpRegT0, FPRInfo::fpRegT0);
-            jit.boxDouble(FPRInfo::fpRegT0, GPRInfo::regT0);
+            jit.boxDoubleForOSRExit(FPRInfo::fpRegT0, GPRInfo::regT0, GPRInfo::regT2);
             jit.store64(GPRInfo::regT0, MacroAssembler::Address(GPRInfo::regT1));
             break;
 
         case DoubleDisplacedInJSStack:
             jit.move(AssemblyHelpers::TrustedImmPtr(scratch + index), GPRInfo::regT1);
             jit.loadDouble(AssemblyHelpers::addressFor(recovery.virtualRegister()), FPRInfo::fpRegT0);
-            jit.purifyNaN(FPRInfo::fpRegT0, FPRInfo::fpRegT0);
-            jit.boxDouble(FPRInfo::fpRegT0, GPRInfo::regT0);
+            jit.boxDoubleForOSRExit(FPRInfo::fpRegT0, GPRInfo::regT0, GPRInfo::regT2);
             jit.store64(GPRInfo::regT0, MacroAssembler::Address(GPRInfo::regT1));
             break;
 
@@ -734,6 +733,9 @@ void OSRExit::compileExit(CCallHelpers& jit, VM& vm, const OSRExit& exit, const 
         jit.move(AssemblyHelpers::TrustedImmPtr(tagCFunction<OperationPtrTag>(operationThrowOutOfMemoryError)), GPRInfo::nonArgGPR0);
         jit.call(GPRInfo::nonArgGPR0, OperationPtrTag);
     }
+
+    if (jit.codeBlock()->isPython() && operands.numberOfTmps())
+        Py::emitAdjustments(jit, scratch + operands.tmpIndex(0), [&](unsigned i) { return operands.tmp(i).isConstant() ? operands.tmp(i).constant() : JSValue(); });
 
     if (inlineStackContainsActiveCheckpoint) {
         EncodedJSValue* tmpScratch = scratch + operands.tmpIndex(0);

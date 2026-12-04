@@ -2787,7 +2787,7 @@ NODELETE inline bool hasBrokenIndexing(IndexingType type)
 NODELETE inline bool hasBrokenIndexing(JSObject* object)
 {
     IndexingType type = object->indexingType();
-    return hasBrokenIndexing(type);
+    return hasBrokenIndexing(type) && !Py::isHiddenFromJavaScript(object);
 }
 
 template<BadTimeFinderMode mode>

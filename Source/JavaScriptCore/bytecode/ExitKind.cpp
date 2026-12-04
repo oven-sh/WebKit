@@ -33,6 +33,8 @@ bool exitKindMayJettison(ExitKind kind)
     switch (kind) {
     case ExceptionCheck:
     case GenericUnwind:
+    case PyStress:
+    case PyInterrupt:
         return false;
     default:
         return true;

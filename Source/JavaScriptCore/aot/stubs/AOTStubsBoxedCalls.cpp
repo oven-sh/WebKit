@@ -187,8 +187,8 @@ static void emitArrayIsArray(StubAssembler& jit, GPRReg scratch, JumpList& calls
     Jump notCell = jit.branchIfNotCell(argumentGPR(0));
     jit.load8(Address(argumentGPR(0), JSCell::typeInfoTypeOffset()), scratch);
     callsHostFunction.append(jit.branch32(CCallHelpers::Equal, scratch, TrustedImm32(ProxyObjectType)));
-    jit.sub32(TrustedImm32(arrayTypes.first), scratch);
-    Jump isArray = jit.branch32(CCallHelpers::BelowOrEqual, scratch, TrustedImm32(arrayTypes.last - arrayTypes.first));
+    jit.sub32(TrustedImm32(FirstArrayType), scratch);
+    Jump isArray = jit.branch32(CCallHelpers::BelowOrEqual, scratch, TrustedImm32(DerivedArrayType - FirstArrayType));
     notCell.link(&jit);
     returnBoxedBoolean(jit, false);
     isArray.link(&jit);
@@ -289,6 +289,8 @@ static void emitIsNaN(StubAssembler& jit, GPRReg scratch, JumpList& callsHostFun
     Jump isNaN = jit.branch64(CCallHelpers::Above, scratch, TrustedImm64(static_cast<int64_t>(infinityWithoutSign)));
     isInt32.link(&jit);
     returnBoxedBoolean(jit, false);
+    if (jit.policy().decodesPythonFloats)
+        return callsHostFunction.append(isNaN);
     isNaN.link(&jit);
     returnBoxedBoolean(jit, true);
 }
@@ -391,7 +393,7 @@ static void emitDataViewAccess(StubAssembler& jit, GPRReg scratch, JumpList& cal
         callsHostFunction.append(holdsFloat ? jit.branchIfNotNumber(argumentGPR(1)) : jit.branchIfNotInt32(argumentGPR(1)));
     if (namesOrder)
         callsHostFunction.append(jit.branchIfNotBoolean(order, bits));
-    callsHostFunction.append(jit.branchTest8(CCallHelpers::NonZero, Address(thisGPR, JSArrayBufferView::offsetOfMode()), TrustedImm32(resizabilityAndAutoLengthMask)));
+    callsHostFunction.append(jit.branchTest8(CCallHelpers::NonZero, Address(thisGPR, JSArrayBufferView::offsetOfMode()), TrustedImm32(resizabilityAndAutoLengthMask | (access.stores ? isImmutableMode : 0))));
     jit.zeroExtend32ToWord(argumentGPR(0), offset);
     jit.add64(TrustedImm32(size), offset, bits);
     callsHostFunction.append(jit.branch64(CCallHelpers::Above, bits, Address(thisGPR, JSArrayBufferView::offsetOfLength())));
@@ -507,7 +509,7 @@ static void emitObjectGetPrototypeOf(StubAssembler& jit, GPRReg scratch, JumpLis
     const GPRReg prototype = scratch;
     callsHostFunction.append(jit.branchIfNotCell(object));
     callsHostFunction.append(jit.branchIfNotObject(object));
-    callsHostFunction.append(jit.branchTest8(CCallHelpers::NonZero, Address(object, JSCell::typeInfoFlagsOffset()), TrustedImm32(OverridesGetPrototype)));
+    callsHostFunction.append(jit.branchTest8(CCallHelpers::NonZero, Address(object, JSCell::typeInfoFlagsOffset()), TrustedImm32(MayOverrideGetPrototype)));
     loadStructure(jit, object, prototype);
     jit.load64(Address(prototype, Structure::prototypeOffset()), prototype);
     Jump hasPolyProto = jit.branchTest64(CCallHelpers::Zero, prototype);
@@ -655,7 +657,7 @@ static void emitArraySearch(StubAssembler& jit, GPRReg scratch, JumpList& callsH
     seeksAmongValues.link(&jit);
     const GPRReg searchedAsDouble = searchedText;
     jit.signExtend32To64(searched, text);
-    callsHostFunction.append(jit.branchTest32(CCallHelpers::Zero, text));
+    callsHostFunction.append(jit.policy().decodesPythonFloats ? jit.jump() : jit.branchTest32(CCallHelpers::Zero, text));
     boxDouble(jit, PureDouble::convertInt64(jit, text, CCallHelpers::fpTempRegister), searchedAsDouble);
     Label nextValue = jit.label();
     jit.load64(Address(cursor), element);
@@ -925,7 +927,7 @@ static void pushOntoPlainStorageWithRoom(StubAssembler& jit, GPRReg kind)
     isLeftToStub.append(jit.branch32(CCallHelpers::NotEqual, kind, TrustedImm32(DoubleShape)));
     Jump isInt32 = jit.branchIfInt32(value);
     isLeftToStub.append(jit.branchIfNotNumber(value));
-    unboxDouble(jit, value, kind, number);
+    jit.unboxDoubleUnlessBoxedNaN(value, kind, number);
     isLeftToStub.append(jit.branchIfNaN(number));
     Jump isUnboxed = jit.jump();
     isInt32.link(&jit);

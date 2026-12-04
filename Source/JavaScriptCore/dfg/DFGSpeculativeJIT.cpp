@@ -201,6 +201,7 @@ void SpeculativeJIT::compileFunction()
     setStartOfCode();
     Label entryLabel(this);
     compileEntry();
+    Py::emitPrologue(m_graph, *this);
 
     // === Function header code generation ===
     // This is the main entry point, without performing an arity check.
@@ -366,6 +367,9 @@ void SpeculativeJIT::speculationCheckOutOfMemory(JSValueSource, Node*, const Jum
 {
     if (!m_compileOkay)
         return;
+
+    if (m_graph.isPython())
+        return speculationCheck(PyFailure, JSValueSource(), nullptr, jumpToFail);
 
     CallSiteIndex callSiteIndex = addCallSite(m_currentNode->origin.semantic);
     CodeOrigin opCatchOrigin;
@@ -2071,6 +2075,9 @@ void SpeculativeJIT::compileMovHint(Node* node)
     
     Node* child = node->child1().node();
     noticeOSRBirth(child);
+
+    if (Operand operand = node->unlinkedOperand(); operand.isTmp() && operand.value() < std::ssize(m_unretainedInPython))
+        m_unretainedInPython[operand.value()] = child;
     
     m_stream.appendAndLog(VariableEvent::movHint(MinifiedID(child), node->unlinkedOperand()));
 }
@@ -2219,7 +2226,7 @@ void SpeculativeJIT::compileCurrentBlock()
             vm().jitSizeStatistics->markEnd(WTF::move(*sizeMarker), *this, m_graph.m_plan);
 
         if (belongsInMinifiedGraph(m_currentNode->op()))
-            m_minifiedGraph->append(MinifiedNode::fromNode(m_currentNode));
+            m_minifiedGraph->append(MinifiedNode::fromNode(m_graph, m_currentNode));
         
 #if ENABLE(DFG_REGISTER_ALLOCATION_VALIDATION)
         clearRegisterAllocationOffsets();
@@ -2915,6 +2922,9 @@ void SpeculativeJIT::compileDoubleAsInt32(Node* node)
 
 void SpeculativeJIT::compileDoubleRep(Node* node)
 {
+    if (m_graph.isPython() && node->child1().useKind() != Int32Use && node->child1().useKind() != Int52RepUse)
+        return compilePython(node);
+
     switch (node->child1().useKind()) {
     case RealNumberUse: {
         JSValueOperand op1(this, node->child1(), ManualOperandSpeculation);
@@ -2952,6 +2962,7 @@ void SpeculativeJIT::compileDoubleRep(Node* node)
     }
 
     case NotCellNorBigIntUse:
+    case PlainNumberUse:
     case NumberUse: {
         SpeculatedType possibleTypes = m_state.forNode(node->child1()).m_type;
         if (isInt32Speculation(possibleTypes)) {
@@ -3002,7 +3013,13 @@ void SpeculativeJIT::compileDoubleRep(Node* node)
                 branchIfNotNumber(op1GPR));
         }
 
-        unboxDouble(op1GPR, tempGPR, resultFPR);
+        if (node->child1().useKind() == PlainNumberUse) {
+            unboxDoubleUnlessBoxedNaN(op1GPR, tempGPR, resultFPR);
+            done.append(branchIfNotNaN(resultFPR));
+            lshift64(TrustedImm32(13), tempGPR);
+            speculationCheck(PyPayload, JSValueSource(), nullptr, branchTest64(NonZero, tempGPR));
+        } else
+            unboxDouble(op1GPR, tempGPR, resultFPR);
         done.append(jump());
     
         isInteger.link(this);
@@ -3034,6 +3051,9 @@ void SpeculativeJIT::compileDoubleRep(Node* node)
 
 void SpeculativeJIT::compileValueRep(Node* node)
 {
+    if (m_graph.isPython() && node->child1().useKind() == DoubleRepUse)
+        return compilePython(node);
+
     switch (node->child1().useKind()) {
     case DoubleRepUse: {
         SpeculateDoubleOperand value(this, node->child1());
@@ -3760,6 +3780,7 @@ void SpeculativeJIT::compileCheckTypeInfoFlags(Node* node)
     // than one bit at once, we'll need to fix this:
     // https://bugs.webkit.org/show_bug.cgi?id=185705
     speculationCheck(BadTypeInfoFlags, JSValueSource(), nullptr, branchTest8(Zero, Address(baseGPR, JSCell::typeInfoFlagsOffset()), TrustedImm32(node->typeInfoOperand())));
+    speculationCheck(BadTypeInfoFlags, JSValueSource(), nullptr, branchTest8(NonZero, Address(baseGPR, JSCell::typeInfoFlagsOffset()), TrustedImm32(CountsReferences)));
 
     noResult(node);
 }
@@ -3895,6 +3916,7 @@ void SpeculativeJIT::compileOverridesHasInstance(Node* node)
     }
 
     // Check that base 'ImplementsDefaultHasInstance'.
+    notDefault.append(branchTest8(NonZero, Address(baseGPR, JSCell::typeInfoFlagsOffset()), TrustedImm32(CountsReferences)));
     test8(Zero, Address(baseGPR, JSCell::typeInfoFlagsOffset()), TrustedImm32(ImplementsDefaultHasInstance), resultGPR);
     Jump done = jump();
 
@@ -4619,9 +4641,9 @@ void SpeculativeJIT::compileArrayIsArray(Node* node)
     static_assert(DerivedArrayType == ArrayType + 1, "ArrayType and DerivedArrayType must be consecutive");
     static_assert(ProxyObjectType > DerivedArrayType, "ProxyObjectType must be above DerivedArrayType");
     load8(Address(valueGPR, JSCell::typeInfoTypeOffset()), resultGPR);
-    sub32(TrustedImm32(ArrayType), resultGPR);
-    Jump isArrayOrDerived = branch32(BelowOrEqual, resultGPR, TrustedImm32(DerivedArrayType - ArrayType));
-    Jump isProxy = branch32(Equal, resultGPR, TrustedImm32(ProxyObjectType - ArrayType));
+    sub32(TrustedImm32(FirstArrayType), resultGPR);
+    Jump isArrayOrDerived = branch32(BelowOrEqual, resultGPR, TrustedImm32(DerivedArrayType - FirstArrayType));
+    Jump isProxy = branch32(Equal, resultGPR, TrustedImm32(ProxyObjectType - FirstArrayType));
 
     isNotCell.link(this);
     move(TrustedImm32(0), resultGPR);
@@ -11930,7 +11952,7 @@ void SpeculativeJIT::speculateObject(Edge edge)
 
 void SpeculativeJIT::speculateFunction(Edge edge, GPRReg cell)
 {
-    speculateCellType(edge, cell, SpecFunction, JSFunctionType);
+    speculateCellType(edge, cell, m_graph.functionSpeculation(), m_graph.functionType());
 }
 
 void SpeculativeJIT::speculateFunction(Edge edge)
@@ -12529,7 +12551,17 @@ void SpeculativeJIT::speculate(Node*, Edge edge)
         speculateInt32(edge);
         break;
     case NumberUse:
+    case PlainNumberUse:
         speculateNumber(edge);
+        break;
+    case PyFloatUse:
+    case PyRealFloatUse:
+    case PyFloatOrEmptyUse:
+    case PyTupleUse:
+    case PyDictUse:
+    case PyRangeUse:
+    case PyCallableUse:
+        speculatePython(edge);
         break;
     case RealNumberUse:
         speculateRealNumber(edge);
@@ -13407,7 +13439,14 @@ void SpeculativeJIT::compileGetInternalField(Node* node)
     GPRReg baseGPR = base.gpr();
     GPRReg resultGPR = result.gpr();
 
-    loadValue(Address(baseGPR, JSInternalFieldObjectImpl<>::offsetOfInternalField(node->internalFieldIndex())), resultGPR);
+    Address address(baseGPR, JSInternalFieldObjectImpl<>::offsetOfInternalField(node->internalFieldIndex()));
+    if (node->isLengthOfTuple()) {
+        load32(address, resultGPR);
+        boxInt32(resultGPR, resultGPR);
+        jsValueResult(resultGPR, node, DataFormatJSInt32);
+        return;
+    }
+    loadValue(address, resultGPR);
     jsValueResult(resultGPR, node);
 }
 
@@ -14624,9 +14663,12 @@ void SpeculativeJIT::compileNormalizeMapKey(Node* node)
     notNaN.link(this);
     JumpList failureCases;
     branchConvertDoubleToInt32(doubleValueFPR, scratchGPR, failureCases, tempFPR, /* shouldCheckNegativeZero */ false);
-    passThroughCases.append(failureCases);
 
     boxInt32(scratchGPR, resultGPR);
+    doneCases.append(jump());
+
+    failureCases.link(this);
+    boxDouble(doubleValueFPR, resultGPR);
     doneCases.append(jump());
 
     passThroughCases.link(this);
@@ -16148,7 +16190,7 @@ void SpeculativeJIT::compileCreateThis(Node* node)
 
     JumpList slowPath;
 
-    slowPath.append(branchIfNotFunction(calleeGPR));
+    slowPath.append(branchIfNotType(calleeGPR, m_graph.functionType()));
     loadPtr(Address(calleeGPR, JSFunction::offsetOfExecutableOrRareData()), rareDataGPR);
     slowPath.append(branchTestPtr(Zero, rareDataGPR, TrustedImm32(JSFunction::rareDataTag)));
     loadPtr(Address(rareDataGPR, FunctionRareData::offsetOfObjectAllocationProfile() + ObjectAllocationProfileWithPrototype::offsetOfAllocator() - JSFunction::rareDataTag), allocatorGPR);
@@ -16285,6 +16327,9 @@ void SpeculativeJIT::compileNewInternalFieldObjectImpl(Node* node, Operation ope
 
 void SpeculativeJIT::compileNewInternalFieldObject(Node* node)
 {
+    if (m_graph.isPython())
+        return compilePython(node);
+
     switch (node->structure()->typeInfo().type()) {
     case JSArrayIteratorType:
         compileNewInternalFieldObjectImpl<JSArrayIterator>(node, operationNewArrayIterator);
@@ -16411,6 +16456,7 @@ void SpeculativeJIT::compileToNumeric(Node* node)
 
     notCell.link(this);
     slowCases.append(branchIfNotNumber(argumentGPR));
+    slowCases.append(branchIfMayHavePythonPayload(argumentGPR, resultGPR));
 
     isHeapBigInt.link(this);
     move(argumentGPR, resultGPR);
@@ -16431,6 +16477,7 @@ void SpeculativeJIT::compileCallNumberConstructor(Node* node)
 
     JumpList slowCases;
     slowCases.append(branchIfNotNumber(argumentGPR));
+    slowCases.append(branchIfMayHavePythonPayload(argumentGPR, resultGPR));
     move(argumentGPR, resultGPR);
     addSlowPathGenerator(slowPathCall(slowCases, this, operationCallNumberConstructor, resultGPR, LinkableConstant::globalObject(*this, node), argumentGPR));
 
@@ -18824,7 +18871,7 @@ unsigned SpeculativeJIT::appendOSRExit(OSRExit&& exit, bool isExceptionHandler)
                     DFG_CRASH(m_graph, m_currentNode, "Generating OSR exit while node says DoesNotExit"_s);
                     break;
                 case ExitsForExceptions:
-                    DFG_ASSERT(m_graph, m_currentNode, isExceptionHandler);
+                    DFG_ASSERT(m_graph, m_currentNode, isExceptionHandler || m_currentNode->op() == PyIntrinsic);
                     break;
                 case Exits:
                     break;

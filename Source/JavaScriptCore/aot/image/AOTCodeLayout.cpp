@@ -252,7 +252,8 @@ static void layOutWhatFollowsFunctions(const CodeLayoutInputs& inputs, CodeLayou
     static_assert(!(imagePageSize % RegExpSection::alignment));
     const RegExpSection& regExpSection = inputs.regExpSection;
     size_t webAssemblyCodeOffset = WTF::roundUpToMultipleOf(inputs.webAssemblyCodeAlignment, functionsEnd);
-    size_t ffiCodeOffset = WTF::roundUpToMultipleOf(inputs.ffiCodeAlignment, webAssemblyCodeOffset + inputs.webAssemblyCodeSize);
+    size_t pythonCodeOffset = WTF::roundUpToMultipleOf(inputs.pythonCodeSize ? 64 : 1, webAssemblyCodeOffset + inputs.webAssemblyCodeSize);
+    size_t ffiCodeOffset = WTF::roundUpToMultipleOf(inputs.ffiCodeAlignment, pythonCodeOffset + inputs.pythonCodeSize);
     size_t endOfFFICode = ffiCodeOffset + inputs.ffiCodeSize;
     size_t executableSize = WTF::roundUpToMultipleOf<imagePageSize>(endOfFFICode + regExpSection.dataOffset);
     size_t regExpCodeOffset = executableSize - regExpSection.dataOffset;
@@ -268,6 +269,7 @@ static void layOutWhatFollowsFunctions(const CodeLayoutInputs& inputs, CodeLayou
         return;
     layout.functionsEnd = safeCast<uint32_t>(functionsEnd);
     layout.webAssemblyCodeOffset = safeCast<uint32_t>(webAssemblyCodeOffset);
+    layout.pythonCodeOffset = safeCast<uint32_t>(pythonCodeOffset);
     layout.ffiCodeOffset = safeCast<uint32_t>(ffiCodeOffset);
     layout.ffiCodeSize = safeCast<uint32_t>(inputs.ffiCodeSize);
     layout.regExpCodeOffset = safeCast<uint32_t>(regExpCodeOffset);
@@ -279,7 +281,7 @@ static void layOutWhatFollowsFunctions(const CodeLayoutInputs& inputs, CodeLayou
 static uint64_t paddingAfterFunctions(const CodeLayoutInputs& inputs, const CodeLayout& layout)
 {
     uint64_t padding = layout.webAssemblyCodeOffset - layout.functionsEnd;
-    padding += layout.ffiCodeOffset - (layout.webAssemblyCodeOffset + inputs.webAssemblyCodeSize);
+    padding += layout.ffiCodeOffset - (layout.webAssemblyCodeOffset + inputs.webAssemblyCodeSize + inputs.pythonCodeSize);
     padding += layout.regExpCodeOffset - (layout.ffiCodeOffset + inputs.ffiCodeSize);
     padding += layout.constantsOffset - (layout.regExpCodeOffset + inputs.regExpSection.bytes.size());
     padding += layout.ffiDirectoryOffset - (layout.constantsOffset + inputs.constantsSize);

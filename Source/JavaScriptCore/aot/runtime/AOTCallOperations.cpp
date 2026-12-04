@@ -341,7 +341,7 @@ static void fillSubclassArray(JSGlobalObject* globalObject, VM& vm, JSArray* arr
     for (unsigned index = 0; index < count; ++index) {
         JSValue value = values.at(index);
         holdsInt32s &= value.isInt32();
-        holdsNumbers &= value.isNumber() && value.asNumber() == value.asNumber();
+        holdsNumbers &= value.isNumber() && !std::isnan(value.asNumberUnlessBoxedNaN());
     }
     if (shape == ContiguousShape || (shape == Int32Shape && holdsInt32s)) {
         RELEASE_ASSERT(count <= butterfly->vectorLength());

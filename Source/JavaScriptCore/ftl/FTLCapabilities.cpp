@@ -81,6 +81,12 @@ inline CapabilityLevel canCompile(DFG::Node* node)
     case NewArray:
     case NewArrayWithSpread:
     case NewInternalFieldObject:
+    case PyOperation:
+    case PyTry:
+    case PyOperationVarargs:
+    case PyTryVarargs:
+    case PyIntrinsic:
+    case PyFlush:
     case NewPromise:
     case Spread:
     case NewArrayBuffer:
@@ -607,7 +613,15 @@ CapabilityLevel canCompile(Graph& graph)
                 case KnownInt32Use:
                 case Int52RepUse:
                 case NumberUse:
+                case PlainNumberUse:
                 case RealNumberUse:
+                case PyFloatUse:
+                case PyRealFloatUse:
+                case PyFloatOrEmptyUse:
+                case PyTupleUse:
+                case PyDictUse:
+                case PyRangeUse:
+                case PyCallableUse:
                 case DoubleRepUse:
                 case DoubleRepRealUse:
                 case BooleanUse:

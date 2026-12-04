@@ -189,8 +189,14 @@ bool AbstractValue::mergeOSREntryValue(Graph& graph, JSValue value, VariableAcce
 {
     FlushFormat flushFormat = variable->flushFormat();
 
+    if (graph.isPython() && flushFormat == FlushedDouble && !value && !variable->operand().isTmp()) {
+        AbstractValue floatOrEmpty;
+        floatOrEmpty.setNonCellType(SpecFullDouble);
+        return merge(floatOrEmpty);
+    }
+
     {
-        if (flushFormat == FlushedDouble && value.isNumber())
+        if (flushFormat == FlushedDouble && (graph.isPython() ? Py::isFloatSpeculation(speculationFromValue(value)) : value.isNumber()))
             value = jsDoubleNumber(value.asNumber());
         SpeculatedType incomingType = resultFor(flushFormat) == NodeResultInt52 ? int52AwareSpeculationFromValue(value) : speculationFromValue(value);
         SpeculatedType requiredType = typeFilterFor(flushFormat);
@@ -553,6 +559,10 @@ bool AbstractValue::validateOSREntryValue(JSValue value, FlushFormat format) con
 {
     if (isBytecodeTop())
         return true;
+
+    // Python takes it for an int.
+    if (format == FlushedJSValue && value == jsDoubleNumber(-0.0) && !(m_type & SpecAnyIntAsDouble))
+        return false;
 
     if (format == FlushedInt52) {
         if (!isInt52Any())

@@ -786,7 +786,7 @@ void ArrayIntrinsicEmitter::generateTryFillNewArray(const ValueContext& value)
     branch(isNumber(filler), { normalEdge(isFraction), normalEdge(isAnyValue) });
 
     m_out.appendTo(isFraction);
-    Number fraction = unboxDouble(filler);
+    Number fraction = unboxDoubleUnlessBoxedNaN(filler);
     branchUnless(equal(fraction, fraction), isAnyValue);
     elements().widenStorageOfIntegers(array, doubles, otherwise);
     {

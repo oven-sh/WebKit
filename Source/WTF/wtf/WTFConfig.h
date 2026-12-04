@@ -108,6 +108,7 @@ struct Config {
 #if USE(PTHREADS)
     bool isUserSpecifiedThreadSuspendResumeSignalConfigured;
     bool isThreadSuspendResumeSignalConfigured;
+    bool wasThreadSuspendResumeSignalIgnored;
     int sigThreadSuspendResume;
 #endif
 #if ENABLE(AOT_GUARDED_PAGES) && OS(LINUX)

@@ -46,7 +46,15 @@ enum UseKind : uint8_t {
     KnownInt32Use,
     AnyIntUse,
     NumberUse,
+    PlainNumberUse, // Unboxing exits if it has a payload of Python's.
     RealNumberUse,
+    PyFloatUse,
+    PyRealFloatUse,
+    PyFloatOrEmptyUse,
+    PyTupleUse,
+    PyDictUse,
+    PyRangeUse,
+    PyCallableUse,
     BooleanUse,
     KnownBooleanUse,
     // Note: A cell could be any HeapCell not just JSCells. We almost always use KnownStorageUse for Auxilary (i.e. not-JSCell) cells
@@ -122,7 +130,22 @@ inline SpeculatedType typeFilterFor(UseKind useKind)
     case AnyIntUse:
         return SpecInt32Only | SpecAnyIntAsDouble;
     case NumberUse:
+    case PlainNumberUse:
         return SpecBytecodeNumber;
+    case PyFloatUse:
+        return SpecNonIntAsDouble | SpecDoublePureNaN;
+    case PyRealFloatUse:
+        return SpecNonIntAsDouble;
+    case PyFloatOrEmptyUse:
+        return SpecNonIntAsDouble | SpecDoublePureNaN | SpecEmpty;
+    case PyTupleUse:
+        return SpecPyTuple;
+    case PyDictUse:
+        return SpecPyDict;
+    case PyRangeUse:
+        return SpecPyRange;
+    case PyCallableUse:
+        return SpecPyCallable;
     case RealNumberUse:
         return SpecBytecodeRealNumber;
     case DoubleRepUse:
@@ -254,6 +277,8 @@ inline bool isDouble(UseKind kind)
     }
 }
 
+inline bool isPyFloat(UseKind kind) { return kind >= PyFloatUse && kind <= PyFloatOrEmptyUse; }
+
 inline bool isInt32(UseKind kind)
 {
     switch (kind) {
@@ -296,6 +321,10 @@ inline bool isCell(UseKind kind)
     case WeakMapObjectUse:
     case WeakSetObjectUse:
     case DataViewObjectUse:
+    case PyTupleUse:
+    case PyDictUse:
+    case PyRangeUse:
+    case PyCallableUse:
     case KnownStorageUse:
         return true;
     default:
@@ -332,6 +361,7 @@ inline bool checkMayCrashIfInputIsEmpty(UseKind kind)
     case KnownInt32Use:
     case AnyIntUse:
     case NumberUse:
+    case PlainNumberUse:
     case BooleanUse:
     case KnownBooleanUse:
     case CellUse:

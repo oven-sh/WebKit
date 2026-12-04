@@ -140,7 +140,7 @@ public:
 
     // The thread name must be a literal since on some platforms it's passed in to the thread.
     WTF_EXPORT_PRIVATE static Ref<Thread> create(ASCIILiteral threadName, Function<void()>&&, ThreadType = ThreadType::Unknown, QOS = defaultQOS, SchedulingPolicy = defaultSchedulingPolicy, StackAllocationSpecification = { });
-#if ENABLE(AOT)
+#if USE(BUN_JSC_ADDITIONS)
     // A process that runs ahead-of-time compiled code starts its threads late, when a limit on threads may have been reached. There create() waits a little for room,
     // and crashes with a line that names the thread and the error; and a thread that the work gets done without (AutomaticThread::isOptional()) is left out.
     static bool survivesFailedCreation() { return s_survivesFailedCreation; }
@@ -158,6 +158,7 @@ public:
     WTF_EXPORT_PRIVATE unsigned numberOfThreadGroups();
 
     uint32_t uid() const { return m_uid; }
+    uint32_t& sequence() { return m_sequence; } // The same for threads that take turns.
 
 #if OS(WINDOWS)
     // Returns ThreadIdentifier directly. It is useful if the user only cares about identity
@@ -260,6 +261,7 @@ public:
     {
         return m_stack;
     }
+    void didGrowStack(void* end) { m_stack = m_stack.withEnd(end); }
 
     AtomStringTable* atomStringTable()
     {
@@ -340,7 +342,7 @@ protected:
 
     // Internal platform-specific Thread establishment implementation.
     bool establishHandle(NewThreadContext&, StackAllocationSpecification, QOS, SchedulingPolicy);
-#if ENABLE(AOT)
+#if USE(BUN_JSC_ADDITIONS)
     static RefPtr<Thread> tryCreate(ASCIILiteral threadName, Function<void()>&&, ThreadType, QOS, SchedulingPolicy, StackAllocationSpecification, Seconds timeToWaitForRoom);
     WTF_EXPORT_PRIVATE static bool s_survivesFailedCreation;
 #endif
@@ -377,7 +379,11 @@ protected:
 
     JoinableState joinableState() const { return m_joinableState; }
     void didBecomeDetached() { m_joinableState = Detached; }
+    friend class AutomaticThread;
     void didExit();
+    static WordLock s_exitLock; // A fork waits for those that are leaving their groups.
+    static void willFork();
+    static void didFork(bool isChild);
     void didJoin() { m_joinableState = Joined; }
     bool hasExited() const { return m_didExit; }
 
@@ -426,6 +432,7 @@ protected:
     PlatformThreadHandle m_handle { };
 #endif
     const uint32_t m_uid;
+    uint32_t m_sequence { m_uid };
 #if OS(WINDOWS)
     ThreadIdentifier m_id { 0 };
 #elif OS(DARWIN)

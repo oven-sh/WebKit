@@ -357,14 +357,13 @@ void ArrayStorageBuiltinEmitter::generateArrayIsArray(const InlineCall& call)
 
     m_out.appendTo(isCellCase);
     CellPointer cell = unboxCell(value);
-    branch(hasCellTypeIn(cell, { ArrayType, DerivedArrayType }), { normalEdge(isArray), normalEdge(isOtherCell) });
+    branch(hasCellTypeIn(cell, { FirstArrayType, DerivedArrayType }), { normalEdge(isArray), normalEdge(isOtherCell) });
 
     m_out.appendTo(isArray);
     join.add(boolean(true));
 
     m_out.appendTo(isOtherCell);
-    Condition isProxy = hasCellType(cell, ProxyObjectType);
-    branch(isProxy, { rareEdge(missBlockOf(call)), normalEdge(isNotArray) });
+    branch(hasCellType(cell, ProxyObjectType), { rareEdge(missBlockOf(call)), normalEdge(isNotArray) });
 
     m_out.appendTo(isNotArray);
     join.add(boolean(false));

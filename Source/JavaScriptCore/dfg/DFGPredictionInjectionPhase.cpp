@@ -68,6 +68,9 @@ public:
             }
         }
         
+        for (size_t i = m_graph.m_decodesPythonFloats ? m_graph.m_plan.mustHandleValues().size() : 0; i--;)
+            m_graph.m_expectsPythonFloats |= m_graph.m_plan.mustHandleValues()[i].value_or(JSValue()).hasPythonPayload();
+
         for (BlockIndex blockIndex = 0; blockIndex < m_graph.numBlocks(); ++blockIndex) {
             BasicBlock* block = m_graph.block(blockIndex);
             if (!block)
@@ -86,7 +89,11 @@ public:
                 if (!node)
                     continue;
                 ASSERT(node->accessesStack(m_graph));
-                node->variableAccessData()->predict(speculationFromValue(value.value()));
+                node->variableAccessData()->predict(m_graph.predictionForVariable(speculationFromValue(value.value())));
+                if (m_graph.m_decodesPythonFloats && value->hasPythonPayload())
+                    node->variableAccessData()->mergeShouldNeverUnbox(true);
+                if (Node* twin = m_graph.pythonTwinAtHead(block, operand))
+                    twin->variableAccessData()->predict(m_graph.predictionForVariable(speculationFromValue(value.value())));
             }
         }
         

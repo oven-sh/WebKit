@@ -420,6 +420,10 @@ JSC_DEFINE_JIT_OPERATION(operationCreateThis, JSCell*, (JSGlobalObject* globalOb
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
+    if (callFrame->codeBlock()->isPython())
+        OPERATION_RETURN(scope, Py::createThis(constructor));
+    if (JSObject* existing = vm.pythonRuntime ? Py::takeObjectToConstruct(vm, constructor) : nullptr) [[unlikely]]
+        OPERATION_RETURN(scope, existing);
     if (constructor->type() == JSFunctionType && uncheckedDowncast<JSFunction>(constructor)->canUseAllocationProfiles()) {
         JSObject* result;
         {
@@ -6619,7 +6623,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationTriggerReoptimizationNow, void, (Code
     // Note that even if optimizedCodeBlock is an FTLForOSREntry style CodeBlock, this condition is a
     // sure bet that we don't have anything else left to do.
     CodeBlock* replacement = codeBlock->replacement();
-    if (!replacement || replacement == codeBlock) {
+    if (!replacement || replacement == codeBlock || (codeBlock->isPython() && replacement->baselineAlternative() != codeBlock)) {
         dataLogLnIf(Options::verboseOSR(), *codeBlock, ": Not reoptimizing because we've already been jettisoned.");
         return;
     }

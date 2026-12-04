@@ -98,6 +98,7 @@ public:
     static bool isRegistered() { return !!s_current.load(std::memory_order_acquire); }
     JS_EXPORT_PRIVATE static void setCurrentOfThread(const Image*);
     static const Image** addressOfCurrentOfThread();
+    static void swapCurrentOfThread(std::pair<const Image*, bool>&);
     JS_EXPORT_PRIVATE static void disableOnThisThread();
     static bool isDisabledOnThisThread();
     JS_EXPORT_PRIVATE static const Image* find(std::span<const uint8_t> bytes);
@@ -131,6 +132,7 @@ public:
     template<typename T> std::span<const T> section(ImageSection) const;
     std::span<const uint8_t> code() const { return { m_code, static_cast<size_t>(header().codeSize) }; }
     std::span<const uint8_t> regExpCode() const { return code().subspan(header().code.regExpCodeOffset, std::max(header().code.constantsOffset, header().code.regExpCodeOffset) - header().code.regExpCodeOffset); }
+
     std::span<const uint8_t> webAssemblyCode() const { return code().subspan(header().code.webAssemblyCodeOffset, header().code.webAssemblyCodeSize); }
     std::span<const uint8_t> ffiCode() const { return code().subspan(header().code.ffiCodeOffset, header().code.ffiCodeSize); }
     std::span<const uint8_t> ffiDirectory() const;

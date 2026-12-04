@@ -514,7 +514,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArrayPutNumberAtIndex, void, (Instance* ins
     constexpr Entry entry = Entry::operationAOTArrayPutNumberAtIndex;
     AOT_OPERATION_BEGIN(instance, entry);
     JSArray* array = cellArgument<JSArray>(cell, entry);
-    if (JSValue number = JSValue::decode(value); number.isNumber() && !std::isnan(number.asNumber()) && hasInt32(array->indexingType()))
+    if (JSValue number = JSValue::decode(value); number.isNumber() && !std::isnan(number.asNumberUnlessBoxedNaN()) && hasInt32(array->indexingType()))
         array->tryMakeWritableDouble(vm);
     putToArray(globalObject, array, jsNumber(static_cast<double>(static_cast<int64_t>(position))), JSValue::decode(value));
     OPERATION_RETURN(scope);

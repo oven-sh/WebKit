@@ -30,7 +30,7 @@ struct CellFieldsVisit {
     ALWAYS_INLINE static bool tryVisit(FastMarkAppender& appender, JSCell* cell, Structure* structure)
     {
         appender.appendStructure(structure);
-        [[maybe_unused]] auto* typedCell = uncheckedDowncast<CellType>(cell);
+        [[maybe_unused]] auto* typedCell = static_cast<CellType*>(cell);
         (ClassesWithFields::visitFields(typedCell, appender), ...);
         return true;
     }
@@ -41,7 +41,7 @@ struct ObjectFieldsVisit {
     ALWAYS_INLINE static bool tryVisit(FastMarkAppender& appender, JSCell* cell, Structure* structure)
     {
         appender.appendStructure(structure);
-        auto* object = uncheckedDowncast<ObjectType>(cell);
+        auto* object = static_cast<ObjectType*>(cell);
         object->visitButterfly(appender);
         (ClassesWithFields::visitFields(object, appender), ...);
         return true;

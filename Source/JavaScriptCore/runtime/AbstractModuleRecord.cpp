@@ -47,6 +47,9 @@
 #include "InternalFieldTuple.h"
 #include "JSAsyncFromSyncIterator.h"
 #include "JSAsyncFunctionGenerator.h"
+#include "JSAsyncGenerator.h"
+#include "JSFunctionWithFields.h"
+#include "JSPromiseCombinatorsContext.h"
 #include "JSPromiseCombinatorsGlobalContext.h"
 #include "JSPromiseReaction.h"
 #endif
@@ -2017,7 +2020,14 @@ bool AbstractModuleRecord::importPromiseGatesAsyncDependency(JSPromise* importPr
         }
         return false;
     };
+    return importPromise->holdsUp([&](JSCell* cell) {
+        auto* module = dynamicDowncast<AbstractModuleRecord>(cell);
+        return module && resumesDependency(module);
+    });
+}
 
+bool JSPromise::holdsUp(const ScopedLambda<bool(JSCell*)>& isWanted, bool followsAll)
+{
     auto cellOf = [](JSValue value) -> JSCell* {
         if (value.isEmpty() || !value.isCell())
             return nullptr;
@@ -2033,7 +2043,7 @@ bool AbstractModuleRecord::importPromiseGatesAsyncDependency(JSPromise* importPr
 
     UncheckedKeyHashSet<JSPromise*> seen;
     Vector<JSPromise*, 16> work;
-    work.append(importPromise);
+    work.append(this);
     bool found = false;
 
     auto follow = [&](JSValue value) {
@@ -2043,6 +2053,8 @@ bool AbstractModuleRecord::importPromiseGatesAsyncDependency(JSPromise* importPr
 
     // A promise, or the async function or module body that an await or for-await resumes.
     auto followPromiseOrDriver = [&](JSCell* cell) {
+        for (unsigned i = 0; i < 64 && followsAll && cell && cell->inherits<JSAsyncGenerator>(); ++i)
+            cell = unwrapContext(uncheckedDowncast<JSAsyncGenerator>(cell)->resumePromise());
         if (!cell)
             return;
         if (auto* promise = dynamicDowncast<JSPromise>(cell))
@@ -2050,7 +2062,7 @@ bool AbstractModuleRecord::importPromiseGatesAsyncDependency(JSPromise* importPr
         else if (auto* generator = dynamicDowncast<JSAsyncFunctionGenerator>(cell))
             follow(generator->context());
         else if (auto* module = dynamicDowncast<AbstractModuleRecord>(cell))
-            found = resumesDependency(module);
+            found = isWanted(module);
 #if ENABLE(AOT)
         else {
             for (JSPromise* settledPromise : AOT::promisesSettledBy(cell))
@@ -2061,6 +2073,13 @@ bool AbstractModuleRecord::importPromiseGatesAsyncDependency(JSPromise* importPr
 
     auto visitReaction = [&](InternalMicrotask task, JSValue cell, JSValue context) -> bool {
         switch (task) {
+        case InternalMicrotask::AsyncGeneratorYieldAwaited:
+        case InternalMicrotask::AsyncGeneratorBodyCallNormal:
+        case InternalMicrotask::AsyncGeneratorBodyCallReturn:
+        case InternalMicrotask::AsyncGeneratorAwaitReturn:
+            if (!followsAll)
+                break;
+            [[fallthrough]];
         case InternalMicrotask::AsyncFunctionResume:
 #if ENABLE(AOT)
         case InternalMicrotask::CompiledAsyncFunctionResume:
@@ -2090,6 +2109,12 @@ bool AbstractModuleRecord::importPromiseGatesAsyncDependency(JSPromise* importPr
                 follow(record->promise());
             break;
         }
+        case InternalMicrotask::PromiseRaceResolveJob:
+        case InternalMicrotask::PromiseAnyResolveJob:
+            if (!followsAll)
+                break;
+            follow(cell);
+            [[fallthrough]];
         case InternalMicrotask::PromiseAllResolveJob:
         case InternalMicrotask::PromiseAllSettledResolveJob: {
             JSCell* contextCell = cellOf(cell);
@@ -2132,6 +2157,22 @@ bool AbstractModuleRecord::importPromiseGatesAsyncDependency(JSPromise* importPr
         return !found;
     };
 
+    auto followResolvingFunction = [&](JSValue handler) {
+        auto* function = cellOf(handler) ? dynamicDowncast<JSFunctionWithFields>(handler) : nullptr;
+        JSCell* target = function ? cellOf(function->getField(JSFunctionWithFields::Field::ResolvingPromise)) : nullptr;
+        if (auto* reaction = target ? dynamicDowncast<JSSlimPromiseReaction>(target) : nullptr)
+            visitReaction(reaction->internalMicrotask(), jsUndefined(), reaction->handlerOrContext());
+        else if (auto* context = target ? dynamicDowncast<JSPromiseCombinatorsContext>(target) : nullptr)
+            follow(context->globalContext()->promise());
+        else if (target && target->inherits<JSPromise>())
+            follow(target);
+        else if (auto* closure = cellOf(handler) ? dynamicDowncast<JSFunction>(handler) : nullptr; closure && !closure->isHostFunction() && closure->isBuiltinFunction()) {
+            // Of the constructor.
+            if (auto* scope = dynamicDowncast<JSLexicalEnvironment>(closure->scope()); scope && scope->symbolTable()->scopeSize() == 1)
+                follow(scope->variableAt(ScopeOffset(0)).get());
+        }
+    };
+
     constexpr size_t maxPromises = 4096;
     while (!work.isEmpty() && !found) {
         JSPromise* promise = work.takeLast();
@@ -2141,7 +2182,19 @@ bool AbstractModuleRecord::importPromiseGatesAsyncDependency(JSPromise* importPr
             continue;
         if (seen.size() > maxPromises)
             return false;
+        if (isWanted(promise))
+            return true;
         promise->forEachPendingReaction(visitReaction);
+        if (!followsAll)
+            continue;
+        if (promise->inlineReactionKind() != InlineReactionKind::None) {
+            followResolvingFunction(promise->m_slot.get());
+            continue;
+        }
+        for (auto* reaction = uncheckedDowncast<JSPromiseReaction>(promise->payloadCell()); reaction; reaction = reaction->next()) {
+            auto* full = dynamicDowncast<JSFullPromiseReaction>(reaction);
+            followResolvingFunction(full ? full->onFulfilled() : uncheckedDowncast<JSSlimPromiseReaction>(reaction)->handlerOrContext());
+        }
     }
     return found;
 }

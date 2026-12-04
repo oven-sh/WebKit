@@ -560,7 +560,7 @@ JSC_DEFINE_HOST_FUNCTION(globalFuncParseFloat, (JSGlobalObject* globalObject, Ca
             return JSValue::encode(value);
         if (value.asDouble() == 0.0) // Makes -0.0 to 0.0 too.
             return JSValue::encode(jsNumber(0.0));
-        return JSValue::encode(value);
+        return JSValue::encode(value.withoutPythonPayload());
     }
 
     auto* jsString = value.toString(globalObject);

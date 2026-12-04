@@ -51,7 +51,7 @@ void OSRExitBase::considerAddingAsFrequentExitSite(CodeBlock* profiledCodeBlock,
             inlineKind = ExitFromNotInlined;
         
         FrequentExitSite site;
-        if (m_wasHoisted)
+        if (m_wasHoisted && m_kind != PyPayload)
             site = FrequentExitSite(HoistingFailed, jitType, inlineKind);
         else
             site = FrequentExitSite(m_codeOriginForExitProfile.bytecodeIndex(), m_kind, jitType, inlineKind);

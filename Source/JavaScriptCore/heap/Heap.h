@@ -438,6 +438,7 @@ public:
     MonotonicTime lastGCBoundaryTime() const { return std::max(m_lastGCEndTime, m_currentGCStartTime); }
     // Live size of the heap (cells and extra memory) as of the last finished collection, eden or full.
     size_t sizeAfterLastCollection() const { return m_sizeAfterLastCollect; }
+    size_t totalBytesAllocatedThisCycle() { return m_nonOversizedBytesAllocatedThisCycle + m_oversizedBytesAllocatedThisCycle; }
     // Everything the mutator has allocated (cells and reported extra memory), the current cycle included. Mutator thread only.
     uint64_t totalBytesAllocated() const { return m_bytesAllocatedInPastCycles + m_nonOversizedBytesAllocatedThisCycle + m_oversizedBytesAllocatedThisCycle; }
     // How much the mutator may allocate before the heap collects by itself: what updateAllocationLimits() decided after the last
@@ -640,6 +641,16 @@ public:
     bool tryGrowListOfArrayBuffersEarly();
     
     bool isDeferred() const { return !!m_deferralDepth; }
+    bool isObservedByPython { false };
+    void clearWeakRefsToUnmarkedCells();
+    bool isBetweenCollections() const { return !m_collectionScope && !needCollectionEpilogue() && m_mutatorState <= MutatorState::Allocating && !m_objectSpace.isIterating(); }
+    void didGiveUp(PreciseAllocation&, size_t bytes); // Its memory, before a collection has found it dead.
+    bool willSoonCollect(PreciseAllocation& garbage); // If it is worth it.
+    void willAllocateMuch(size_t bytes, bool isTraced);
+    size_t oldCellsKnownToBeDead { 0 };
+    static constexpr size_t unreportedBytesPerByteOfString = 2;
+    bool isSparingCells { false }; // The mutator must not get hold of them.
+    bool mayLoseCellHeaders { false }; // Between two safepoints.
 
     CodeBlockSet& codeBlockSet() { return *m_codeBlocks; }
 
@@ -799,7 +810,7 @@ private:
     JS_EXPORT_PRIVATE void reportExtraMemoryAllocatedSlowCase(GCDeferralContext*, const JSCell*, size_t);
     JS_EXPORT_PRIVATE void deprecatedReportExtraMemorySlowCase(size_t);
     
-    size_t totalBytesAllocatedThisCycle() { return m_nonOversizedBytesAllocatedThisCycle + m_oversizedBytesAllocatedThisCycle; }
+
     bool isEdenCollectionWithEmptyEden() const { return !m_hasAllocatedSinceLastCollection && m_collectionScope && m_collectionScope.value() == CollectionScope::Eden; }
     bool canSkipMarking() const;
 
@@ -977,6 +988,19 @@ private:
     // The old generation's cells, in bytes: those the last Full collection marked, plus those each later
     // Eden collection marked. Old cells that die stay counted until the next Full collection.
     size_t m_oldGenerationCellBytes { 0 };
+    // With Python, collections are paced by what they have to trace, and by what they may find.
+    void updateAllocationLimitsForPython(size_t currentHeapSize);
+    bool tryFullCollectionForPython();
+    size_t m_tracedBytes { 0 };
+    size_t m_tracedBytesAfterLastFullCollect { 0 };
+    size_t m_untracedCellBytes { 0 };
+    size_t m_untracedBytes { 0 };
+    size_t m_untracedBytesAfterLastFullCollect { 0 };
+    size_t m_untracedBytesAllocatedThisCycle { 0 };
+    size_t m_expectedGarbage { 0 };
+    size_t m_sizeWithExpectedGarbage { 0 };
+    unsigned m_patience { 1 };
+    bool m_hasLargeGarbage { false };
     size_t m_oldGenerationCellBytesAtStartOfLastFullCollect { 0 };
     // Bytes the visitors have marked this cycle, gathered for the End step.
     Atomic<size_t> m_bytesMarkedThisCycle { 0 };

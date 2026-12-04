@@ -62,6 +62,13 @@ enum ExitKind : uint8_t {
     WillThrowOutOfMemoryError, // We exited because we would like to throw OutOfMemory error.
     GenericUnwind, // We exited because we arrived at this OSR exit from genericUnwind.
     UnexpectedResizableArrayBufferView, // We exited because we made an incorrect assumption about what type of ArrayBufferView we would see.
+    PyFailure, // We exited because a Python operation has to raise or to run code.
+    PyDeath, // We exited because a Python object dies.
+    PyDrop, // We exited because the death of a Python object runs code.
+    PyLastReference, // We exited because a Python object has not been told of a reference that keeps it alive.
+    PyStress, // We exited for a test.
+    PyInterrupt, // We exited because Python has signals, finalizers or another thread to attend to.
+    PyPayload, // We exited because JavaScript has got a number that unboxing would change for Python.
     SparseIndex, // We exited because we encountered a sparse index in a place we didn't want to see it.
 };
 

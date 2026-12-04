@@ -515,6 +515,8 @@ void Heap::shutDown()
 // Run all pending finalizers now because we won't get another chance.
 void Heap::lastChanceToFinalize()
 {
+    for (ArrayBuffer* buffer : m_arrayBuffers.objectsInQuestion(CollectionScope::Full))
+        buffer->willLoseOwner();
     m_arrayBuffers.lastChanceToFinalize();
     m_objectSpace.lastChanceToFinalize();
     releaseDelayedReleasedObjects();
@@ -639,6 +641,8 @@ void Heap::reportExtraMemoryAllocatedSlowCase(GCDeferralContext* deferralContext
     if constexpr (validateDFGDoesGC)
         vm().verifyCanGC();
 
+    if (isObservedByPython) [[unlikely]]
+        Py::didAllocateExtraWhileObserved(vm(), size, !deferralContext);
     m_hasAllocatedSinceLastCollection = true;
     m_extraMemoryBytesSinceLastCollectionCheck += size;
     bool shouldCheckForCollection = m_extraMemoryBytesSinceLastCollectionCheck >= MarkedBlock::blockSize;
@@ -656,6 +660,8 @@ void Heap::reportExtraMemoryAllocatedSlowCase(GCDeferralContext* deferralContext
     }
     if (shouldCheckForCollection)
         collectIfNecessaryOrDefer(deferralContext);
+    if (size > MarkedSpace::largeCutoff)
+        willAllocateMuch(size, false);
 }
 
 void Heap::deprecatedReportExtraMemorySlowCase(size_t size)
@@ -896,10 +902,18 @@ void Heap::iterateExecutingAndCompilingCodeBlocksWithoutHoldingLocks(Visitor& vi
         func(codeBlock);
 }
 
+void Heap::clearWeakRefsToUnmarkedCells()
+{
+    if (m_weakObjectRefSpace)
+        reconcileWeakReferencesInMarkedCells<JSWeakObjectRef>(*m_weakObjectRefSpace, *m_collectionScope);
+}
+
 void Heap::gatherStackRoots(ConservativeRoots& roots)
 {
     ASSERT(m_collector->m_conductorThread);
     m_machineThreads->gatherConservativeRoots(roots, *m_jitStubRoutines, *m_codeBlocks, m_collector->m_conductingMutatorState, m_collector->m_conductorThread);
+    if (vm().pythonRuntime)
+        Py::gatherRootsOfThreads(vm(), m_collector->m_conductorThread, [&](void* begin, void* end) { roots.add(begin, end, *m_jitStubRoutines, *m_codeBlocks); });
 #if ENABLE(C_LOOP)
     vm().cloopStack().gatherConservativeRoots(roots, *m_jitStubRoutines, *m_codeBlocks);
 #endif
@@ -1455,7 +1469,7 @@ void Heap::clearConcurrentRetainedDataIfPossible()
 {
 
     // FIXME: It's weird that we drive the runloop in the middle of a JS stack. But a few places in WebCore testing/debugger code do that so clearing would otherwise be invalid there. This is technically not strong enough to catch any bad code but it seems to work for the testing/debugger code in question.
-    if (vm().entryScope) [[unlikely]]
+    if (!vm().isIdleInAllThreads()) [[unlikely]]
         return;
 
     // It wouldn't be safe to clear the list if it's possible to have a GCOwnedDataScope on the stack since
@@ -1591,7 +1605,7 @@ static size_t liveCellCountOfSettledBlock(MarkedBlock::Handle& handle)
 static void* baseOfMovableStorage(JSObject* object)
 {
     Butterfly* butterfly = object->butterfly();
-    if (!butterfly || isCopyOnWrite(object->indexingMode()))
+    if (!butterfly || isCopyOnWrite(object->indexingMode()) || Py::isSharedStorage(object->vm(), butterfly))
         return nullptr;
     void* base = butterfly->base(object->structure());
     if (PreciseAllocation::isPreciseAllocation(static_cast<HeapCell*>(base)))
@@ -2205,11 +2219,8 @@ void Heap::waitForCollector(NOESCAPE const ConstInvocable<bool()> auto& isDone)
         m_mutatorDidRun = true;
         // Give the conn back so the collector thread can carry the collection forward, since we won't poll while parked.
         // FIXME: Could conduct the whole collection here instead, since this thread has nothing else to do.
-        if (!Options::runsCompiledImage())
-            relinquishConn();
-        else if (relinquishConn(oldState))
-            continue;
-        else if (!done && (oldState & mutatorHasConnBit)) [[unlikely]] {
+        relinquishConn();
+        if (!done && Thread::survivesFailedCreation() && (m_worldState.load() & mutatorHasConnBit)) [[unlikely]] {
             // There is no thread to take the conn.
             collectInMutatorThreadUntilDone();
             continue;
@@ -2506,6 +2517,8 @@ void Heap::willStartCollection(CollectionScope scope)
     m_collectionScope = scope;
     if (scope == CollectionScope::Full) {
         m_shouldDoFullCollection = false;
+        oldCellsKnownToBeDead = 0;
+        m_hasLargeGarbage = false;
         dataLogIf(Options::logGC(), "FullCollection, ");
         m_sizeBeforeLastFullCollect = m_sizeAfterLastCollect + totalBytesAllocatedThisCycle();
         m_extraMemorySize = 0;
@@ -2663,6 +2676,8 @@ void Heap::updateAllocationLimits()
         }
     }
 
+    if (vm().pythonRuntime)
+        updateAllocationLimitsForPython(currentHeapSize);
     m_sizeAfterLastCollect = currentHeapSize;
 #if USE(BUN_JSC_ADDITIONS)
     if (std::exchange(m_reenableEdenActivityCallback, false) && m_edenActivityCallback)
@@ -2680,6 +2695,83 @@ void Heap::updateAllocationLimits()
     m_lastOversizedAllocationThisCycle = 0;
 
     dataLogIf(Options::logGC(), "=> ", currentHeapSize / 1024, "kb, ");
+}
+
+static bool isUntraced(PreciseAllocation& allocation)
+{
+    return isJSCellKind(allocation.attributes().cellKind) && (static_cast<JSCell*>(allocation.cell())->type() == Uint8ArrayType || static_cast<JSCell*>(allocation.cell())->type() == HeapBigIntType);
+}
+
+void Heap::updateAllocationLimitsForPython(size_t currentHeapSize)
+{
+    bool isFull = m_collectionScope == CollectionScope::Full;
+    if (isFull)
+        m_untracedCellBytes = 0;
+    for (PreciseAllocation* allocation : m_objectSpace.preciseAllocations().subspan(m_objectSpace.preciseAllocationsOffsetForThisCollection())) {
+        if (allocation->isMarked() && isUntraced(*allocation))
+            m_untracedCellBytes += allocation->cellSize();
+    }
+    m_tracedBytes = m_oldGenerationCellBytes - std::min(m_oldGenerationCellBytes, m_untracedCellBytes);
+    m_untracedBytes = currentHeapSize - m_tracedBytes;
+    stringSpace.forEachNotEmptyMarkedBlock([&](MarkedBlock::Handle*) { m_untracedBytes += MarkedBlock::blockSize * unreportedBytesPerByteOfString; });
+    m_untracedBytesAllocatedThisCycle = 0;
+    if (isFull) {
+        if (size_t expected = std::exchange(m_expectedGarbage, 0))
+            m_patience = m_tracedBytes + m_untracedBytes + expected / 4 > m_sizeWithExpectedGarbage ? std::min(m_patience * 2, 8U) : 1;
+        m_tracedBytesAfterLastFullCollect = m_tracedBytes;
+        m_untracedBytesAfterLastFullCollect = m_untracedBytes;
+    }
+    m_maxEdenSize = 2 * m_minBytesPerCycle + m_tracedBytes / 2;
+    m_maxHeapSize = currentHeapSize + m_maxEdenSize;
+    m_shouldDoFullCollection = m_tracedBytes > proportionalHeapSize(std::max(m_tracedBytesAfterLastFullCollect, m_minBytesPerCycle), memoryLimitForGrowth());
+}
+
+bool Heap::tryFullCollectionForPython()
+{
+    constexpr size_t usualCellSize = 48;
+    size_t deadBytes = std::min(m_tracedBytes, oldCellsKnownToBeDead * usualCellSize);
+    size_t expected = deadBytes + m_untracedBytes - std::min(m_untracedBytes, m_untracedBytesAfterLastFullCollect) + m_untracedBytesAllocatedThisCycle;
+    if ((expected < m_patience * (2 * m_minBytesPerCycle + m_tracedBytes - deadBytes) && !m_hasLargeGarbage) || m_collectionScope || m_collector->hasPendingGCRequest() || Py::postponesCollection(vm()))
+        return false;
+    m_expectedGarbage = m_hasLargeGarbage ? 0 : expected;
+    m_sizeWithExpectedGarbage = m_tracedBytes + m_untracedBytes + totalBytesAllocatedThisCycle();
+    collectNow(m_untracedBytesAllocatedThisCycle > m_tracedBytes / 2 || m_hasLargeGarbage ? Sync : Async, CollectionScope::Full);
+    return true;
+}
+
+bool Heap::willSoonCollect(PreciseAllocation& garbage)
+{
+    return m_hasLargeGarbage |= garbage.cellSize() * (isUntraced(garbage) ? 1 : 4) > m_minBytesPerCycle / 2 + m_tracedBytes + m_nonOversizedBytesAllocatedThisCycle;
+}
+
+void Heap::willAllocateMuch(size_t bytes, bool isTraced)
+{
+    if (!vm().pythonRuntime)
+        return;
+    m_untracedBytesAllocatedThisCycle += isTraced ? 0 : bytes;
+    Py::freeAbandonedStorage(vm());
+}
+
+void Heap::didGiveUp(PreciseAllocation& allocation, size_t bytes)
+{
+    auto subtract = [&](auto&... counts) { ((counts -= std::min(counts, bytes)), ...); };
+    if (allocation.isNewlyAllocated()) {
+        m_bytesAllocatedInPastCycles += totalBytesAllocatedThisCycle();
+        subtract(bytes <= m_oversizedBytesAllocatedThisCycle ? m_oversizedBytesAllocatedThisCycle : m_nonOversizedBytesAllocatedThisCycle);
+        m_bytesAllocatedInPastCycles -= totalBytesAllocatedThisCycle();
+        if (isJSCellKind(allocation.attributes().cellKind))
+            subtract(m_untracedBytesAllocatedThisCycle);
+        return;
+    }
+    subtract(m_oldGenerationCellBytes, m_sizeAfterLastCollect);
+    if (isUntraced(allocation))
+        subtract(m_untracedCellBytes, m_untracedBytes);
+    else
+        subtract(m_tracedBytes);
+    m_tracedBytesAfterLastFullCollect = std::min(m_tracedBytesAfterLastFullCollect, m_tracedBytes);
+    m_sizeAfterLastFullCollect = std::min(m_sizeAfterLastFullCollect, m_sizeAfterLastCollect);
+    m_untracedBytesAfterLastFullCollect = std::min(m_untracedBytesAfterLastFullCollect, m_untracedBytes);
+    m_maxHeapSize = m_sizeAfterLastCollect + m_maxEdenSize;
 }
 
 void Heap::didFinishCollection()
@@ -2943,6 +3035,8 @@ void Heap::forEachCodeBlockIgnoringJITPlansImpl(const AbstractLocker& locker, NO
 
 void Heap::writeBarrierSlowPath(const JSCell* from)
 {
+    if (isObservedByPython) [[unlikely]]
+        Py::didChangeWhileObserved(vm(), from);
     if (mutatorShouldBeFenced()) [[unlikely]] {
         // In this case, the barrierThreshold is the tautological threshold, so from could still be
         // not black. But we can't know for sure until we fire off a fence.
@@ -2956,7 +3050,7 @@ void Heap::writeBarrierSlowPath(const JSCell* from)
 
 void Heap::writeBarrierSlowPath(const JSCell* from, JSCell* to)
 {
-    if (m_storedCellLog && !mutatorShouldBeFenced() && m_storedCellLog->tryRemember(from, to))
+    if (m_storedCellLog && !mutatorShouldBeFenced() && !isObservedByPython && m_storedCellLog->tryRemember(from, to))
         return;
     writeBarrierSlowPath(from);
 }
@@ -3095,12 +3189,13 @@ void Heap::collectIfNecessaryOrDefer(GCDeferralContext* deferralContext)
         return;
     }
     
+    auto isPostponed = [&] { return vm().pythonRuntime && Py::postponesCollection(vm()); };
     if (mayNeedToStop()) {
         if (deferralContext)
             deferralContext->m_shouldGC = true;
         else if (isDeferred())
             m_didDeferGCWork = true;
-        else
+        else if (!isPostponed())
             stopIfNecessary();
     }
     
@@ -3121,6 +3216,8 @@ void Heap::collectIfNecessaryOrDefer(GCDeferralContext* deferralContext)
 
         ASSERT(m_maxHeapSize > m_sizeAfterLastCollect);
         size_t bytesAllowedThisCycle = m_maxHeapSize - m_sizeAfterLastCollect;
+        if (vm().pythonRuntime) // Every collection scans the stack, which can be much larger than the heap.
+            bytesAllowedThisCycle += static_cast<char*>(Thread::currentSingleton().stack().origin()) - static_cast<char*>(currentStackPointer());
 
         bool isCritical = overCriticalMemoryThreshold();
         if (isCritical)
@@ -3144,7 +3241,7 @@ void Heap::collectIfNecessaryOrDefer(GCDeferralContext* deferralContext)
         //  that object is still live and doesn't give us much indication about how much memory we could actually reclaim. That said,
         // if the system is cricital or we have a small heap we want to be very agressive about reclaiming memory to reduce overall
         // pressure on the system.
-        if (!isCritical && m_heapType == HeapType::Large) {
+        if (!isCritical && m_heapType == HeapType::Large && !vm().pythonRuntime) {
             if (static_cast<double>(m_lastOversizedAllocationThisCycle) / bytesAllocatedThisCycle > 1.0 / 3.0)
                 return false;
         }
@@ -3152,6 +3249,8 @@ void Heap::collectIfNecessaryOrDefer(GCDeferralContext* deferralContext)
         dataLogLnIf(logRequestGC, "Requesting GC because bytes allocated this cycle: ", bytesAllocatedThisCycle, " exceed bytes allowed: ", bytesAllowedThisCycle, ConditionalDump(isCritical, " (critical)"), " normal bytes: ", m_nonOversizedBytesAllocatedThisCycle, " oversized bytes: ", m_oversizedBytesAllocatedThisCycle, " last oversized: ", m_lastOversizedAllocationThisCycle);
         return true;
     };
+    if (vm().pythonRuntime && !deferralContext && !isDeferred() && tryFullCollectionForPython())
+        return;
     if (!shouldRequestGC())
         return;
 
@@ -3159,7 +3258,7 @@ void Heap::collectIfNecessaryOrDefer(GCDeferralContext* deferralContext)
         deferralContext->m_shouldGC = true;
     else if (isDeferred())
         m_didDeferGCWork = true;
-    else {
+    else if (!isPostponed()) {
         collectAsync();
         stopIfNecessary(); // This will immediately start the collection if we have the conn.
     }
@@ -3275,7 +3374,9 @@ Vector<std::unique_ptr<MarkingConstraint>> Heap::createCoreConstraints()
                 gatherVMRoots(conservativeRoots);
 
                 SetRootMarkReasonScope rootScope(visitor, RootMarkReason::ConservativeScan);
-                visitor.append(conservativeRoots);
+                if (vm().pythonRuntime)
+                    Py::didScanStacks(vm(), { conservativeRoots.roots(), conservativeRoots.size() });
+                Py::hidingEdges(visitor, [&] { visitor.append(conservativeRoots); });
                 if (auto* verifierVisitor = m_collector->m_verifierSlotVisitor.get()) [[unlikely]] {
                     SetRootMarkReasonScope rootScope(*verifierVisitor, RootMarkReason::ConservativeScan);
                     verifierVisitor->append(conservativeRoots);
@@ -3324,8 +3425,12 @@ Vector<std::unique_ptr<MarkingConstraint>> Heap::createCoreConstraints()
                 SetRootMarkReasonScope rootScope(visitor, RootMarkReason::ProtectedValues);
                 for (auto& pair : m_protectedValues)
                     visitor.appendUnbarriered(pair.key);
+                for (ArrayBuffer* buffer : vm.pythonRuntime ? m_arrayBuffers.objectsInQuestion(*m_collectionScope) : std::span<ArrayBuffer* const> { }) {
+                    if (buffer->refCount())
+                        visitor.appendUnbarriered(buffer->owner());
+                }
             }
-            
+
             for (auto* observer : m_observers) {
                 SetRootMarkReasonScope rootScope(visitor, RootMarkReason::StrongReferences);
                 observer->visitRoots(visitor);

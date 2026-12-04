@@ -66,25 +66,25 @@ enum TypedArrayMode : uint8_t {
     // Small and fast typed array. B is unused, V points to a vector
     // allocated in the primitive Gigacage, and M = FastTypedArray. V's
     // liveness is determined entirely by the view's liveness.
-    FastTypedArray = 0b0001'0000,
+    FastTypedArray = 0b0000'0000,
 
     // A large typed array that still attempts not to waste too much
     // memory. B is unused, V points to a vector allocated using
     // Gigacage::tryMalloc(), and M = OversizeTypedArray. V's liveness is
     // determined entirely by the view's liveness, and the view will add a
     // finalizer to delete V.
-    OversizeTypedArray = 0b0011'0000,
+    OversizeTypedArray = 0b0010'0000,
 
     // A typed array that was used in some crazy way. B's IndexingHeader
     // is hijacked to contain a reference to the native array buffer. The
     // native typed array view points back to the JS view. V points to a
     // vector allocated using who-knows-what, and M = WastefulTypedArray.
     // The view does not own the vector.
-    WastefulTypedArray = 0b0101'1000,
-    GrowableSharedWastefulTypedArray = 0b0101'1010,
-    GrowableSharedAutoLengthWastefulTypedArray = 0b0101'1011,
-    ResizableNonSharedWastefulTypedArray = 0b0101'1100,
-    ResizableNonSharedAutoLengthWastefulTypedArray = 0b0101'1101,
+    WastefulTypedArray = 0b0100'1000,
+    GrowableSharedWastefulTypedArray = 0b0100'1010,
+    GrowableSharedAutoLengthWastefulTypedArray = 0b0100'1011,
+    ResizableNonSharedWastefulTypedArray = 0b0100'1100,
+    ResizableNonSharedAutoLengthWastefulTypedArray = 0b0100'1101,
 
     // A data view. B is unused, V points to a vector allocated using who-
     // knows-what, and M = DataViewMode. The view does not own the vector.
@@ -101,7 +101,7 @@ constexpr uint8_t isAutoLengthMode          = 0b0000'0001;
 constexpr uint8_t isGrowableSharedMode      = 0b0000'0010;
 constexpr uint8_t isResizableNonSharedMode  = 0b0000'0100;
 constexpr uint8_t isHavingArrayBufferMode   = 0b0000'1000;
-constexpr uint8_t isTypedArrayMode          = 0b0001'0000;
+constexpr uint8_t isImmutableMode           = 0b0001'0000; // Goes with any mode.
 constexpr uint8_t isWastefulTypedArrayMode  = 0b0100'0000;
 constexpr uint8_t isDataViewMode            = 0b1000'0000;
 
@@ -213,6 +213,8 @@ public:
     }
         
 protected:
+    void didMoveStorage();
+    void setOwnMemory(void*, size_t byteLength); // Of a Python object.
     class ConstructionContext {
         WTF_MAKE_NONCOPYABLE(ConstructionContext);
         
@@ -256,8 +258,10 @@ protected:
     JS_EXPORT_PRIVATE void finishCreation(VM&);
     
 public:
-    TypedArrayMode mode() const { return m_mode; }
-    bool hasArrayBuffer() const { return JSC::hasArrayBuffer(mode()); }
+    TypedArrayMode mode() const { return static_cast<TypedArrayMode>(m_mode & ~isImmutableMode); }
+    bool hasArrayBuffer() const { return JSC::hasArrayBuffer(m_mode); }
+    bool isImmutable() const { return m_mode & isImmutableMode; }
+    inline bool mayBeResizedWhilePinned();
     
     inline bool isShared();
     JS_EXPORT_PRIVATE ArrayBuffer* unsharedBuffer();
@@ -362,9 +366,9 @@ private:
     template<Requester> ArrayBuffer* possiblySharedBufferImpl();
 
     JS_EXPORT_PRIVATE ArrayBuffer* slowDownAndWasteMemory();
+    void setBuffer(ArrayBuffer&, size_t bytesAlreadyReported);
     static void finalize(JSCell*);
     void detachFromArrayBuffer();
-    void didMoveStorage();
     void refreshVector(void* newData);
 
 protected:
@@ -379,7 +383,12 @@ protected:
     TypedArrayMode m_mode;
 };
 
+namespace Py {
+bool alignView(JSArrayBufferView*);
+}
+
 inline JSArrayBufferView* validateTypedArray(JSGlobalObject*, JSValue);
+constexpr ASCIILiteral arrayBufferIsImmutableErrorMessage { "Underlying ArrayBuffer is immutable"_s };
 
 inline ArrayBuffer* JSArrayBufferView::existingBufferInButterfly()
 {

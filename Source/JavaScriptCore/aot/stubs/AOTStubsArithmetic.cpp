@@ -671,9 +671,7 @@ static void replaceNumberOrBigIntWithTruthiness(StubAssembler& jit, GPRReg value
     isDouble.link(&jit);
     static_assert(!(JSValue::NumberTag + JSValue::DoubleEncodeOffset));
     jit.add64(numberTag, value);
-    jit.lshift64(TrustedImm32(1), value);
-    jit.sub64(TrustedImm32(1), value);
-    jit.urshift64(TrustedImm32(53), value);
+    makeExponentOfNaNIfFalsy(jit, value);
     jit.compare32(CCallHelpers::NotEqual, value, TrustedImm32(0x7ff), value);
     isDone.link(&jit);
 }
@@ -954,6 +952,8 @@ void generateUnaryOperation(StubAssembler& jit)
     }
     if (form == UnaryOperationForm::ToNumeric) {
         Jump isNoNumber = jit.branchTest64(CCallHelpers::Zero, value, numberTag);
+        if (jit.policy().decodesPythonFloats)
+            slow.append(jit.branchIfMayHavePythonPayload(value, jit.allocateScratch(StubRegister::T11)));
         jit.returnToCaller();
         isNoNumber.link(&jit);
         slow.append(jit.branchIfCell(value));

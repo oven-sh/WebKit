@@ -116,7 +116,7 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
     // to the runtime, and that call may walk stack. Therefore, each node must read() anything that a stack
     // scan would read. That's what this does.
     for (InlineCallFrame* inlineCallFrame = node->origin.semantic.inlineCallFrame(); inlineCallFrame; inlineCallFrame = inlineCallFrame->directCaller.inlineCallFrame()) {
-        if (inlineCallFrame->isClosureCall)
+        if (inlineCallFrame->isClosureCall && !graph.isPython())
             read(AbstractHeap(Stack, VirtualRegister(inlineCallFrame->stackOffset + CallFrameSlot::callee)));
         if (inlineCallFrame->isVarargs())
             read(AbstractHeap(Stack, VirtualRegister(inlineCallFrame->stackOffset + CallFrameSlot::argumentCountIncludingThis)));
@@ -142,7 +142,7 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
     // Since Fixup can widen our ArrayModes based on profiling from other nodes we pessimistically assume
     // all nodes with an ArrayMode can clobber top. We allow some nodes like CheckArray because they can
     // only exit.
-    if (graph.m_planStage < PlanStage::AfterFixup && node->hasArrayMode()) {
+    if (graph.m_planStage < PlanStage::AfterFixup && node->hasArrayMode() && !graph.isPython()) {
         switch (node->op()) {
         case CheckArray:
         case CheckArrayOrEmpty:
@@ -1043,7 +1043,8 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
     case PutStack: {
         AbstractHeap heap(Stack, node->stackAccessData()->operand);
         write(heap);
-        def(HeapLocation(StackLoc, heap), LazyNode(node->child1().node()));
+        if (node->stackAccessData()->format != FlushedJSValue || node->child1().useKind() == UntypedUse)
+            def(HeapLocation(StackLoc, heap), LazyNode(node->child1().node()));
         return;
     }
         
@@ -1987,16 +1988,52 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
         return;
     }
 
+    case PyOperation:
+    case PyOperationVarargs:
+        clobberTop();
+        return;
+
+    case PyFlush:
+        read(AbstractHeap(Stack, node->unlinkedOperand()));
+        write(SideState);
+        return;
+
+    case PyTry:
+    case PyTryVarargs:
+    case PyIntrinsic: {
+        auto forEachHeap = [&](unsigned memory, const auto& functor) {
+            if (memory & Py::Lists) {
+                for (auto heap : { JSObject_butterfly, Butterfly_publicLength, Butterfly_vectorLength, IndexedContiguousProperties })
+                    functor(heap);
+            }
+            unsigned bit = Py::Lists;
+            for (auto heap : { PyTables, JSInternalFields, MiscFields, InternalState, HeapObjectCount, SideState, Heap }) {
+                if (memory & (bit *= 2))
+                    functor(heap);
+            }
+        };
+        auto [reads, writes] = Py::readsAndWritesOf(node);
+        forEachHeap(reads, read);
+        forEachHeap(writes, write);
+        if (!reads && !writes)
+            def(PureValue(node, std::bit_cast<uint64_t>(node->pyData())));
+        else if (node->isPyIntrinsic(Py::Intrinsic::HasFrameObject))
+            def(HeapLocation(PyLoc, AbstractHeap(InternalState, std::bit_cast<int64_t>(node->pyData()))), LazyNode(node));
+        else if (!writes && reads != Py::Everything && node->child1())
+            forEachHeap(reads, [&](auto heap) { def(HeapLocation(PyLoc, heap, node->child1().node(), LazyNode(node->child2().node()), node->child3().node(), std::bit_cast<void*>(node->pyData())), LazyNode(node)); });
+        return;
+    }
+
     case GetInternalField: {
-        AbstractHeap heap(JSInternalFields, node->internalFieldIndex());
+        AbstractHeap heap(node->isImmutableInternalField() ? PyImmutableFields : JSInternalFields, node->internalFieldIndex());
         read(heap);
         def(HeapLocation(InternalFieldObjectLoc, heap, node->child1()), LazyNode(node));
         return;
     }
 
     case PutInternalField: {
-        AbstractHeap heap(JSInternalFields, node->internalFieldIndex());
-        write(heap);
+        AbstractHeap heap(node->isImmutableInternalField() ? PyImmutableFields : JSInternalFields, node->internalFieldIndex());
+        write(node->isImmutableInternalField() ? SideState : heap);
         def(HeapLocation(InternalFieldObjectLoc, heap, node->child1()), LazyNode(node->child2().node()));
         return;
     }

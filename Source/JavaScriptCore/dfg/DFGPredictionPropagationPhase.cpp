@@ -62,6 +62,11 @@ public:
         m_pass = RareCasePass;
         propagateToFixpoint();
         
+        if (m_graph.isPython()) {
+            Py::chooseFormats(m_graph);
+            return true;
+        }
+
         m_pass = DoubleVotingPass;
         unsigned counter = 0;
         do {
@@ -182,7 +187,7 @@ private:
 
         bool changed = false;
         
-        switch (op) {
+        switch (m_graph.isPython() && op != GetLocal && op != SetLocal ? PyOperation : op) {
         case GetLocal: {
             VariableAccessData* variable = node->variableAccessData();
             SpeculatedType prediction = variable->prediction();
@@ -195,9 +200,15 @@ private:
             
         case SetLocal: {
             VariableAccessData* variableAccessData = node->variableAccessData();
-            changed |= variableAccessData->predict(node->child1()->prediction());
+            changed |= variableAccessData->predict(m_graph.predictionForVariable(node->child1()->prediction()));
+            if (m_graph.mayHavePythonPayload(node->child1().node()))
+                changed |= variableAccessData->mergeShouldNeverUnbox(true);
             break;
         }
+
+        case PyOperation:
+            changed |= mergePrediction(Py::predict(m_graph, node));
+            break;
 
         case UInt32ToNumber: {
             if (node->canSpeculateInt32(m_pass))
@@ -988,6 +999,7 @@ private:
             SpeculatedType type = speculationFromValue(m_currentNode->asJSValue());
             if (type == SpecAnyIntAsDouble)
                 type = int52AwareSpeculationFromValue(m_currentNode->asJSValue());
+            m_graph.m_expectsPythonFloats |= m_graph.m_decodesPythonFloats && m_currentNode->asJSValue().hasPythonPayload();
             setPrediction(type);
             break;
         }
@@ -1011,6 +1023,14 @@ private:
             break;
         }
 
+        case PyIntrinsic:
+            if (m_currentNode->hasResult())
+                setPrediction(m_currentNode->getHeapPrediction());
+            break;
+
+        case PyTry:
+        case PyOperationVarargs:
+        case PyTryVarargs:
         case NewArrayWithSpecies:
         case EnumeratorGetByVal:
         case GetByValMegamorphic:
@@ -1150,7 +1170,7 @@ private:
         case NewAsyncFunction:
         case NewBoundFunction:
         case FunctionBind: {
-            setPrediction(SpecFunction);
+            setPrediction(m_graph.functionSpeculation());
             break;
         }
             
@@ -1401,7 +1421,7 @@ private:
         case ObjectCreate:
         case CreateThis:
         case NewObject: {
-            setPrediction(SpecFinalObject);
+            setPrediction(m_graph.isPython() ? SpecPyInstance : SpecFinalObject);
             break;
         }
 
@@ -1643,6 +1663,7 @@ private:
 
         case GetLocal:
         case SetLocal:
+        case PyOperation:
         case UInt32ToNumber:
         case ValueNegate:
         case ValueAdd:
@@ -1739,6 +1760,7 @@ private:
         case PhantomNewArrayWithSpread:
         case PhantomNewArrayBuffer:
         case PhantomNewInternalFieldObject:
+        case PyFlush:
         case PhantomNewPromise:
         case PhantomClonedArguments:
         case PhantomNewRegExp:

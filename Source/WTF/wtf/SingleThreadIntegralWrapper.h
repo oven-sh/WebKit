@@ -28,6 +28,7 @@
 #include <wtf/Assertions.h>
 #if ASSERT_ENABLED && !USE(WEB_THREAD)
 #include <wtf/CurrentThread.h>
+#include <wtf/ThreadAssertions.h>
 #endif
 
 namespace WTF {
@@ -54,7 +55,7 @@ public:
 
 private:
 #if ASSERT_ENABLED && !USE(WEB_THREAD)
-    void assertThread() const { ASSERT(m_creationThread == currentThreadID()); }
+    void assertThread() const { ASSERT(m_creationThread == ThreadLike::currentSequence()); }
 #else
     constexpr void assertThread() const { }
 #endif
@@ -69,7 +70,7 @@ template <typename IntegralType>
 inline SingleThreadIntegralWrapper<IntegralType>::SingleThreadIntegralWrapper(IntegralType value)
     : m_value { value }
 #if ASSERT_ENABLED && !USE(WEB_THREAD)
-    , m_creationThread { currentThreadID() }
+    , m_creationThread { ThreadLike::currentSequence() }
 #endif
 { }
 

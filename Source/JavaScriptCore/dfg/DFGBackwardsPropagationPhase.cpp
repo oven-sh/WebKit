@@ -53,6 +53,9 @@ public:
 
     bool run()
     {
+        if (m_graph.isPython())
+            return false;
+
         BitVector needsPropagation(m_graph.numBlocks());
         for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
             if (!block->isReachable)

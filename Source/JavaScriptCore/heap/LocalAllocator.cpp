@@ -36,6 +36,7 @@
 #include "MarkedBlockInlines.h"
 #include "MarkedSpaceInlines.h"
 #include "Options.h"
+#include "PyHooks.h"
 #include "ResourceExhaustion.h"
 #include "StructureAlignedMemoryAllocator.h"
 #include "SuperSampler.h"
@@ -52,6 +53,7 @@ LocalAllocator::LocalAllocator(BlockDirectory* directory)
 
 void LocalAllocator::reset()
 {
+    m_freeList.reveal();
     m_freeList.clear();
     m_currentBlock = nullptr;
     m_lastActiveBlock = nullptr;
@@ -65,7 +67,9 @@ bool LocalAllocator::isFreeListedCell(const void* target) const
     if (!m_currentBlock)
         return false;
     bool found = false;
-    m_freeList.forEach([&] (auto* cell) {
+    FreeList freeList = m_freeList;
+    freeList.reveal();
+    freeList.forEach([&] (auto* cell) {
         if (static_cast<const void*>(cell) == target)
             found = true;
     });
@@ -103,6 +107,7 @@ void LocalAllocator::stopAllocating(MarkedBlock::Handle::StopAllocatingMode mode
         return;
     }
 
+    m_freeList.reveal();
     m_currentBlock->stopAllocating(m_freeList, mode);
     m_lastActiveBlock = m_currentBlock;
     m_currentBlock = nullptr;
@@ -115,6 +120,10 @@ void LocalAllocator::resumeAllocating()
         return;
 
     m_lastActiveBlock->resumeAllocating(m_freeList);
+    if (m_lastActiveBlock->vm().pythonRuntime)
+        Py::willAllocateIn(m_lastActiveBlock->block(), m_freeList, true);
+    if (m_directory->markedSpace().heap().isObservedByPython) [[unlikely]]
+        m_freeList.hide();
     m_currentBlock = m_lastActiveBlock;
     m_lastActiveBlock = nullptr;
 }
@@ -134,15 +143,28 @@ void* LocalAllocator::allocateSlowCase(JSC::Heap& heap, size_t cellSize, GCDefer
 {
     SuperSamplerScope superSamplerScope(false);
     ASSERT(heap.vm().currentThreadIsHoldingAPILock());
+    if (heap.isObservedByPython && !m_willReportAllocation) [[unlikely]] {
+        SetForScope willReportAllocation(m_willReportAllocation, true);
+        void* result = allocateSlowCase(heap, cellSize, deferralContext, failureMode);
+        m_freeList.hide();
+        Py::didAllocateWhileObserved(heap.vm(), result, nullptr, !deferralContext);
+        return result;
+    }
+    if (m_freeList.reveal()) [[unlikely]]
+        return allocate(heap, cellSize, deferralContext, failureMode);
     doTestCollectionsIfNeeded(heap, deferralContext);
 
     ASSERT(!m_directory->markedSpace().isIterating());
     heap.didAllocate(m_freeList.originalSize());
+    if (heap.vm().pythonRuntime && m_directory->m_subspace == &heap.stringSpace)
+        heap.didAllocate(m_freeList.originalSize() * Heap::unreportedBytesPerByteOfString);
+    if (m_currentBlock && m_currentBlock->isFreshForPython())
+        Py::didAllocateCells(heap.vm(), m_freeList.originalSize() / cellSize);
 
     didConsumeFreeList();
 
 #if USE(BUN_JSC_ADDITIONS)
-    if (Options::evacuateAuxiliaryBlocksAfterEveryFullCollection() && !deferralContext) [[unlikely]] {
+    if (Options::evacuateAuxiliaryBlocksAfterEveryFullCollection() && !deferralContext && !heap.isObservedByPython) [[unlikely]] {
         heap.evacuateAuxiliaryBlocksIfDue();
         // The evacuation may have allocated from this allocator.
         if (m_currentBlock)
@@ -310,6 +332,8 @@ void* LocalAllocator::tryAllocateIn(MarkedBlock::Handle* block, size_t cellSize)
     }
     
     m_currentBlock = block;
+    if (block->vm().pythonRuntime)
+        Py::willAllocateIn(block->block(), m_freeList, false);
     
     void* result = m_freeList.allocateWithCellSize(
         []() -> HeapCell* {

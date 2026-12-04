@@ -109,6 +109,7 @@ public:
     Vector<BuiltinUsedAtStart> builtinsUsedAtStart;
     Wire::ExcludedCode excludedCode { };
     bool admitsReplacedBuiltins { false };
+    bool hasPython { false };
     bool shouldAssumeNullishHostResults { false };
     uint16_t builtinInjectedAsMinimumInteger { 0 };
     uint16_t builtinInjectedAsNull { 0 };

@@ -38,10 +38,15 @@ bool clobbersExitState(Graph& graph, Node* node)
 {
     // There are certain nodes whose effect on the exit state has nothing to do with what they
     // normally clobber.
+    if (graph.isPython() && Py::clobbersExitState(node))
+        return true;
+
     switch (node->op()) {
-    case InitializeEntrypointArguments:
     case MovHint:
     case ZombieHint:
+        return !graph.isPython() || !Py::isAdjustment(node->unlinkedOperand());
+
+    case InitializeEntrypointArguments:
     case PutHint:
     case KillStack:
         return true;

@@ -349,7 +349,7 @@ static Representation formOfParameterProvenToBe(const Program& program, TypeID p
 Representation CallingConventions::formBehindGuard(const Program& program, const FunctionConvention& convention, unsigned parameterIndex) const
 {
     TypeID tested = m_parts.typesBehindGuards[convention.firstTypeBehindGuard + parameterIndex];
-    return tested ? formOfParameterProvenToBe(program, tested) : Representation::JSValue;
+    return tested && !program.hasPython ? formOfParameterProvenToBe(program, tested) : Representation::JSValue;
 }
 
 Representation CallingConventions::parameterRepresentationByRole(const Program& program, CodeUnit unit, unsigned parameterIndex) const

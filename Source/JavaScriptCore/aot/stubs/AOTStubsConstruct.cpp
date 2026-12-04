@@ -330,7 +330,7 @@ PreludeExit emitGetSuperBasePrelude(StubAssembler& jit)
         loadRememberedPrototypeProperty(jit, home, structureID, place, offset, homeObject, callsOperation);
         operandIsHomeObject.link(&jit);
     }
-    callsOperation.append(jit.branchTest8(CCallHelpers::NonZero, Address(homeObject, JSCell::typeInfoFlagsOffset()), TrustedImm32(OverridesGetPrototype)));
+    callsOperation.append(jit.branchTest8(CCallHelpers::NonZero, Address(homeObject, JSCell::typeInfoFlagsOffset()), TrustedImm32(MayOverrideGetPrototype)));
     loadStructure(jit, homeObject, homeObject);
     jit.load64(Address(homeObject, Structure::prototypeOffset()), homeObject);
     callsOperation.append(jit.branchTest64(CCallHelpers::Zero, homeObject));

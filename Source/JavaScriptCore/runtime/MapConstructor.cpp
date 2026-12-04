@@ -30,6 +30,7 @@
 #include "GetterSetter.h"
 #include "IteratorOperations.h"
 #include "JSCInlines.h"
+#include "PyHooks.h"
 #include "JSMapInlines.h"
 #include "MapPrototype.h"
 #include "VMInlines.h"
@@ -80,6 +81,8 @@ template<bool runsCompiledImage>
 static ALWAYS_INLINE EncodedJSValue constructMapImpl(JSGlobalObject* globalObject, CallFrame* callFrame)
 {
     VM& vm = globalObject->vm();
+    if (auto result = vm.pythonRuntime ? Py::initializeInstead(vm, callFrame) : std::nullopt) [[unlikely]]
+        return *result;
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     JSObject* newTarget = asObject(callFrame->newTarget());
@@ -89,6 +92,9 @@ static ALWAYS_INLINE EncodedJSValue constructMapImpl(JSGlobalObject* globalObjec
     JSValue iterable = callFrame->argument(0);
     if (iterable.isUndefinedOrNull())
         return JSValue::encode(JSMap::create(vm, mapStructure));
+    if (vm.pythonRuntime) [[unlikely]]
+        iterable = Py::itemsOfDict(iterable);
+    RETURN_IF_EXCEPTION(scope, { });
 
     bool canPerformFastSet = JSMap::isSetFastAndNonObservable(mapStructure);
     if (auto* iterableMap = dynamicDowncast<JSMap>(iterable)) {

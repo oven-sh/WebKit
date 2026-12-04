@@ -852,6 +852,7 @@ _llint_op_enter:
     traceExecution()
     checkStackPointerAlignment(t2, 0xdead00e1)
     loadp CodeBlock[cfr], t2                // t2<CodeBlock> = cfr.CodeBlock
+    loadp CodeBlock::m_unlinkedCode[t2], t3
     loadi CodeBlock::m_numVars[t2], t2      // t2<size_t> = t2<CodeBlock>.m_numVars
     subq CalleeSaveSpaceAsVirtualRegisters, t2
     move cfr, t1
@@ -860,6 +861,8 @@ _llint_op_enter:
     move ValueUndefined, t0
     negi t2
     sxi2q t2, t2
+    btiz UnlinkedCodeBlock::m_pythonArgumentCountIncludingThis[t3], .opEnterLoop
+    move ValueEmpty, t0
 .opEnterLoop:
     storeq t0, [t1, t2, 8]
     addq 1, t2
@@ -993,7 +996,7 @@ macro equalNullComparisonOp(opcodeName, opcodeStruct, fn)
         get(m_operand, t1)
         loadConstantOrVariable(size, t1, t0)
         btqnz t0, notCellMask, .immediate
-        btbnz JSCell::m_flags[t0], MasqueradesAsUndefined, .masqueradesAsUndefined
+        bbeq JSCell::m_flags[t0], constexpr inlineFlagsOfMasqueraders, .masqueradesAsUndefined
         move 0, t0
         jmp .done
     .masqueradesAsUndefined:
@@ -1177,11 +1180,19 @@ macro preOp(opcodeName, opcodeStruct, integerOperation)
 
 end
 
+macro branchIfBoxedNaN(boxedDouble, scratch, target)
+    move boxedDouble, scratch
+    addq numberTag, scratch
+    fq2d scratch, ft0
+    bdnequn ft0, ft0, target
+end
+
 llintOpWithReturn(op_to_number, OpToNumber, macro (size, get, dispatch, return)
     get(m_operand, t0)
     loadConstantOrVariable(size, t0, t2)
     bqaeq t2, numberTag, .opToNumberIsInt
     btqz t2, numberTag, .opToNumberSlow
+    branchIfBoxedNaN(t2, t0, .opToNumberSlow)
     updateUnaryArithProfile(size, OpToNumber, ArithProfileNumber, t5, t3)
 .opToNumberIsInt:
     return(t2)
@@ -1195,6 +1206,7 @@ llintOpWithReturn(op_to_numeric, OpToNumeric, macro (size, get, dispatch, return
     loadConstantOrVariable(size, t0, t2)
     bqaeq t2, numberTag, .opToNumericIsInt
     btqz t2, numberTag, .opToNumericSlow
+    branchIfBoxedNaN(t2, t0, .opToNumericSlow)
     updateUnaryArithProfile(size, OpToNumber, ArithProfileNumber, t5, t3)
 .opToNumericIsInt:
     return(t2)
@@ -1242,6 +1254,7 @@ llintOpWithMetadata(op_negate, OpNegate, macro (size, get, dispatch, metadata, r
     return(t3)
 .opNegateNotInt:
     btqz t3, numberTag, .opNegateSlow
+    branchIfBoxedNaN(t3, t0, .opNegateSlow)
     xorq 0x8000000000000000, t3
     updateUnaryArithProfile(size, OpNegate, ArithProfileNumber, t1, t2)
     return(t3)
@@ -1273,6 +1286,7 @@ macro binaryOpCustomStore(opcodeName, opcodeStruct, integerOperationAndStore, do
         btqz t1, numberTag, .slow
         addq numberTag, t1
         fq2d t1, ft1
+        bdnequn ft1, ft1, .slow
         updateBinaryArithProfile(size, opcodeStruct, ArithProfileNumberNumber, t5, t2)
         jmp .op1NotIntReady
     .op1NotIntOp2Int:
@@ -1282,6 +1296,7 @@ macro binaryOpCustomStore(opcodeName, opcodeStruct, integerOperationAndStore, do
         get(m_dst, t2)
         addq numberTag, t0
         fq2d t0, ft0
+        bdnequn ft0, ft0, .slow
         doubleOperation(ft0, ft1)
         fd2q ft0, t0
         subq numberTag, t0
@@ -1296,6 +1311,7 @@ macro binaryOpCustomStore(opcodeName, opcodeStruct, integerOperationAndStore, do
         ci2ds t0, ft0
         addq numberTag, t1
         fq2d t1, ft1
+        bdnequn ft1, ft1, .slow
         doubleOperation(ft0, ft1)
         fd2q ft0, t0
         subq numberTag, t0
@@ -1416,6 +1432,7 @@ llintOpWithReturn(op_pow, OpPow, macro (size, get, dispatch, return)
     btqz t0, numberTag, .slow
     addq numberTag, t0
     fq2d t0, ft0
+    bdnequn ft0, ft0, .slow
 .lhsReady:
     get(m_dst, t2)
     move 1, t0
@@ -1519,7 +1536,7 @@ llintOpWithReturn(op_typeof_is_undefined, OpTypeofIsUndefined, macro (size, get,
     orq ValueFalse, t3
     return(t3)
 .opIsUndefinedCell:
-    btbnz JSCell::m_flags[t0], MasqueradesAsUndefined, .masqueradesAsUndefined
+    bbeq JSCell::m_flags[t0], constexpr inlineFlagsOfMasqueraders, .masqueradesAsUndefined
     move ValueFalse, t1
     return(t1)
 .masqueradesAsUndefined:
@@ -1740,7 +1757,7 @@ llintOpWithProfile(op_get_prototype_of, OpGetPrototypeOf, macro (size, get, disp
 
     btqnz t0, notCellMask, .opGetPrototypeOfSlow
     bbb JSCell::m_type[t0], ObjectType, .opGetPrototypeOfSlow
-    btbnz JSCell::m_flags[t0], OverridesGetPrototype, .opGetPrototypeOfSlow
+    btbnz JSCell::m_flags[t0], MayOverrideGetPrototype, .opGetPrototypeOfSlow
 
     loadStructureWithScratch(t0, t2, t1)
     loadq Structure::m_prototype[t2], t2
@@ -2148,7 +2165,7 @@ end
 # Stores an int32 into an in-bounds element of an integer typed array. Expects the base cell in t1
 # and the sign-extended index in t3.
 macro putByValIntegerTypedArray(size, get, dispatch, setLargeTypedArray, slowPath)
-    loadTypedArrayVector(t1, t3, Uint32ArrayType - FirstTypedArrayType + 1, setLargeTypedArray, t0, slowPath)
+    loadTypedArrayVector(t1, t3, Uint32ArrayType - FirstTypedArrayType + 1, constexpr (isResizableOrGrowableSharedMode | isImmutableMode), setLargeTypedArray, t0, slowPath)
 
     get(m_value, t1)
     loadConstantOrVariableInt32(size, t1, t6, slowPath)
@@ -2201,7 +2218,7 @@ macro llintJumpTrueOrFalseOp(opcodeName, opcodeStruct, miscConditionOp, truthyCe
     .maybeCell:
         btqnz t0, notCellMask, .slow
         bbbeq JSCell::m_type[t0], constexpr LastValueCompareCellType, .slow
-        btbnz JSCell::m_flags[t0], constexpr MasqueradesAsUndefined, .slow
+        bbeq JSCell::m_flags[t0], constexpr inlineFlagsOfMasqueraders, .slow
         truthyCellConditionOp(dispatch)
 
     .target:
@@ -2235,7 +2252,7 @@ end
 
 equalNullJumpOp(jeq_null, OpJeqNull,
     macro (structure, value, target) 
-        btbz value, MasqueradesAsUndefined, .notMasqueradesAsUndefined
+        bbneq value, constexpr inlineFlagsOfMasqueraders, .notMasqueradesAsUndefined
         loadp CodeBlock[cfr], t0
         loadp CodeBlock::m_globalObject[t0], t0
         bpeq Structure::m_realm[structure], t0, target
@@ -2246,7 +2263,7 @@ equalNullJumpOp(jeq_null, OpJeqNull,
 
 equalNullJumpOp(jneq_null, OpJneqNull,
     macro (structure, value, target) 
-        btbz value, MasqueradesAsUndefined, target
+        bbneq value, constexpr inlineFlagsOfMasqueraders, target
         loadp CodeBlock[cfr], t0
         loadp CodeBlock::m_globalObject[t0], t0
         bpneq Structure::m_realm[structure], t0, target
@@ -2320,9 +2337,11 @@ macro compareJumpOp(opcodeName, opcodeStruct, integerCompare, doubleCompare)
         btqz t1, numberTag, .slow
         addq numberTag, t1
         fq2d t1, ft1
+        bdnequn ft1, ft1, .slow
     .op1NotIntReady:
         addq numberTag, t0
         fq2d t0, ft0
+        bdnequn ft0, ft0, .slow
         doubleCompare(ft0, ft1, .jumpTarget)
         dispatch()
 
@@ -2331,6 +2350,7 @@ macro compareJumpOp(opcodeName, opcodeStruct, integerCompare, doubleCompare)
         btqz t1, numberTag, .slow
         addq numberTag, t1
         fq2d t1, ft1
+        bdnequn ft1, ft1, .slow
         doubleCompare(ft0, ft1, .jumpTarget)
         dispatch()
 
@@ -2400,10 +2420,12 @@ macro compareOp(opcodeName, opcodeStruct, integerCompareAndSet, doubleCompareAnd
         btqz t1, numberTag, .slow
         addq numberTag, t1
         fq2d t1, ft1
+        bdnequn ft1, ft1, .slow
 
     .op1NotIntReady:
         addq numberTag, t0
         fq2d t0, ft0
+        bdnequn ft0, ft0, .slow
         doubleCompareAndSet(ft0, ft1, t0)
         orq ValueFalse, t0
         return(t0)
@@ -2413,6 +2435,7 @@ macro compareOp(opcodeName, opcodeStruct, integerCompareAndSet, doubleCompareAnd
         btqz t1, numberTag, .slow
         addq numberTag, t1
         fq2d t1, ft1
+        bdnequn ft1, ft1, .slow
         doubleCompareAndSet(ft0, ft1, t0)
         orq ValueFalse, t0
         return(t0)
@@ -2781,7 +2804,10 @@ commonOp(llint_op_catch, macro () end, macro (size)
     traceExecution()
 
     callSlowPath(_llint_slow_path_profile_catch)
+    btpz r1, .staysInInterpreter
+    jmp r1, JSEntryPtrTag
 
+.staysInInterpreter:
     dispatchOp(size, op_catch)
 end)
 
@@ -3326,6 +3352,7 @@ llintOpWithMetadata(op_instanceof, OpInstanceof, macro (size, get, dispatch, met
 
         getAndLoadConstantOrVariable(constructorField, t1, t0)
         btbz JSCell::m_flags[t0], ImplementsDefaultHasInstance, trueLabel
+        btbnz JSCell::m_flags[t0], constexpr CountsReferences, trueLabel
     end
 
     macro store(result, fieldName)

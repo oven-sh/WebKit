@@ -40,6 +40,7 @@
 #include "JSCellInlines.h"
 #include "JSString.h"
 #include "MarkingConstraintSolver.h"
+#include "PyHooks.h"
 #include "SlotVisitorInlines.h"
 #include "StopIfNecessaryTimer.h"
 #include "VM.h"
@@ -99,7 +100,7 @@ SlotVisitor::~SlotVisitor()
     clearMarkStacks();
 }
 
-void SlotVisitor::didStartMarking(CollectionScope scope, HeapVersion markingVersion, bool isAnalyzingHeap, bool validatesCellVisits)
+void SlotVisitor::didStartMarking(CollectionScope scope, HeapVersion markingVersion, bool isAnalyzingHeap, bool validatesCellVisits, bool reportsToPython)
 {
     // The previous collection's End reset this visitor.
     ASSERT(!m_bytesMarkedHeap);
@@ -110,6 +111,7 @@ void SlotVisitor::didStartMarking(CollectionScope scope, HeapVersion markingVers
     ASSERT(!m_currentCell);
     ASSERT(!m_validatesCellVisits);
     Base::didStartMarking(scope, isAnalyzingHeap);
+    m_reportsToPython = reportsToPython;
     m_markingVersion = markingVersion;
     m_validatesCellVisits = validatesCellVisits;
 }
@@ -203,6 +205,9 @@ void SlotVisitor::appendJSCellOrAuxiliary(HeapCell* heapCell)
     if (ASSERT_ENABLED && isJSCellKind(heapCell->cellKind()))
         validateCell(static_cast<JSCell*>(heapCell));
     
+    if (m_reportsToPython) [[unlikely]]
+        lookAtEdge(heapCell);
+
     if (Heap::testAndSetMarked(m_markingVersion, heapCell))
         return;
     
@@ -225,6 +230,17 @@ void SlotVisitor::appendJSCellOrAuxiliary(HeapCell* heapCell)
         noteLiveAuxiliaryCell(heapCell);
         return;
     } }
+}
+
+static bool mayBeInQuestion(const HeapCell* cell)
+{
+    return cell->isPreciseAllocation() ? cell->preciseAllocation().isInQuestion() : cell->markedBlock().hasCellsInQuestion();
+}
+
+void SlotVisitor::lookAtEdge(HeapCell* cell)
+{
+    if (!hidesEdgesFromPython && mayBeInQuestion(cell))
+        Py::didFindEdge(*this, m_currentCell, static_cast<JSCell*>(cell));
 }
 
 void SlotVisitor::appendSlow(JSCell* cell, Dependency dependency)
@@ -251,7 +267,10 @@ ALWAYS_INLINE void SlotVisitor::appendHiddenSlowImpl(JSCell* cell, Dependency de
 #if ENABLE(GC_VALIDATION)
     validate(cell);
 #endif
-    
+
+    if (m_reportsToPython) [[unlikely]]
+        lookAtEdge(cell);
+
     if (cell->isPreciseAllocation())
         setMarkedAndAppendToMarkStack(cell->preciseAllocation(), cell, dependency);
     else
@@ -412,6 +431,8 @@ ALWAYS_INLINE void SlotVisitor::visitChildren(const JSCell* cell)
         }
 #endif
         cell->methodTable()->visitChildren(const_cast<JSCell*>(cell), *this);
+        if (m_reportsToPython) [[unlikely]]
+            Py::didVisit(*this, cell);
         break;
     }
 
@@ -438,6 +459,8 @@ ALWAYS_INLINE void SlotVisitor::visitChildren(FastMarkAppender& appender, const 
 
     Structure* structure = cell->structureID().decontaminate().decode();
     CellVisitKind kind = appender.visitsInline() ? structure->cellVisitKind() : CellVisitKind::MethodTable;
+    if (m_reportsToPython && (structure->typeInfo().isPythonObject() || (reinterpret_cast<const uint8_t*>(cell)[JSCell::typeInfoFlagsOffset()] & CountsReferences) || mayBeInQuestion(cell))) [[unlikely]]
+        kind = CellVisitKind::MethodTable;
     if (tryVisitInline<CellVisitPlacement::InLoop>(appender, const_cast<JSCell*>(cell), structure, kind))
         return;
 
@@ -482,6 +505,8 @@ void SlotVisitor::visitChildrenThroughMethodTable(const JSCell* cell)
     }
 #endif
     cell->methodTable()->visitChildren(const_cast<JSCell*>(cell), *this);
+    if (m_reportsToPython) [[unlikely]]
+        Py::didVisit(*this, cell);
 
     if (m_isAnalyzingHeap) [[unlikely]] {
         if (m_isFirstVisit) {

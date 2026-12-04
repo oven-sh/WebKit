@@ -1603,7 +1603,7 @@ void ProgramStatics::VariableWithViewMirror::refresh()
 {
     JSValue held = JSValue::decode(variable);
     auto* view = held && held.isCell() ? dynamicDowncast<JSArrayBufferView>(held.asCell()) : nullptr;
-    bool hasFixedLength = view && isTypedView(typedArrayType(view->type())) && !isResizableOrGrowableShared(view->mode());
+    bool hasFixedLength = view && isTypedView(typedArrayType(view->type())) && !isResizableOrGrowableShared(view->mode()) && !view->isImmutable();
     vector = hasFixedLength ? view->vector() : nullptr;
     length = hasFixedLength ? std::min<uint64_t>(view->lengthRaw(), (1ull << 31) >> logElementSize(typedArrayType(view->type()))) : 0;
 }

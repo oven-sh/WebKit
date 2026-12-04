@@ -72,7 +72,7 @@ inline bool isArray(JSGlobalObject* globalObject, JSValue argumentValue)
         return false;
 
     JSObject* argument = uncheckedDowncast<JSObject>(argumentValue);
-    if (argument->type() == ArrayType || argument->type() == DerivedArrayType)
+    if (JSTypeRange { FirstArrayType, DerivedArrayType }.contains(argument->type()))
         return true;
 
     if (argument->type() != ProxyObjectType)

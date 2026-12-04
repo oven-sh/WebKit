@@ -75,8 +75,16 @@ auto RunLoop::runLoopHolder() -> ThreadSpecific<Holder>&
     return runLoopHolder;
 }
 
+RunLoop*& RunLoop::borrowed()
+{
+    static constinit thread_local RunLoop* runLoop { nullptr };
+    return runLoop;
+}
+
 RunLoop& RunLoop::currentSingleton()
 {
+    if (RunLoop* runLoop = borrowed())
+        return *runLoop;
     return runLoopHolder()->runLoop();
 }
 
@@ -122,7 +130,7 @@ Ref<RunLoop> RunLoop::create(ASCIILiteral threadName, ThreadType threadType, Thr
 bool RunLoop::isCurrent() const
 {
     // Avoid constructing the RunLoop for the current thread if it has not been created yet.
-    return runLoopHolder().isSet() && this == &RunLoop::currentSingleton();
+    return (borrowed() || runLoopHolder().isSet()) && this == &RunLoop::currentSingleton();
 }
 
 void RunLoop::performWork()

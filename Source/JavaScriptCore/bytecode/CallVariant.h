@@ -79,8 +79,8 @@ public:
     // If this variant refers to a function, change it to refer to its executable.
     ALWAYS_INLINE CallVariant despecifiedClosure() const
     {
-        if (m_callee->type() == JSFunctionType)
-            return CallVariant(uncheckedDowncast<JSFunction>(m_callee)->executable());
+        if (m_callee->type() == JSFunctionType || m_callee->type() == PyCallableType)
+            return CallVariant(static_cast<JSFunction*>(m_callee)->executable());
         return *this;
     }
     
@@ -93,7 +93,7 @@ public:
     
     JSFunction* function() const
     {
-        return dynamicDowncast<JSFunction>(m_callee);
+        return m_callee && m_callee->type() == PyCallableType ? static_cast<JSFunction*>(m_callee) : dynamicDowncast<JSFunction>(m_callee);
     }
     
     bool isClosureCall() const { return is<ExecutableBase>(m_callee); }

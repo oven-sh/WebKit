@@ -22,6 +22,7 @@
 
 #include "ErrorType.h"
 #include "JSObject.h"
+#include "PyField.h"
 #include "RuntimeType.h"
 #include "StackFrame.h"
 #include <atomic>
@@ -151,6 +152,14 @@ public:
 
     JS_EXPORT_PRIVATE void reconcileWeakReferencesAtGCEnd(VM&, CollectionScope);
 
+    // Every error is an exception to Python.
+    using Self = ErrorInstance;
+    IGNORE_WARNINGS_BEGIN("invalid-offsetof")
+    PY_FIELDS(Py::PyTuple*, args, Py::PyTraceback*, traceback, Py::PyException*, context, Py::PyException*, cause)
+    IGNORE_WARNINGS_END
+    bool suppressContext { false };
+    bool isUnseen { false }; // No code has got hold of it yet.
+
 protected:
     JS_EXPORT_PRIVATE explicit ErrorInstance(VM&, Structure*, ErrorType);
 
@@ -212,7 +221,7 @@ private:
 };
 
 #if USE(BUN_JSC_ADDITIONS) && CPU(ADDRESS64)
-static_assert(sizeof(ErrorInstance) == 80);
+static_assert(sizeof(ErrorInstance) == 120);
 #endif
 
 String appendSourceToErrorMessage(CodeBlock*, BytecodeIndex, const String&, RuntimeType, ErrorInstance::SourceAppender);

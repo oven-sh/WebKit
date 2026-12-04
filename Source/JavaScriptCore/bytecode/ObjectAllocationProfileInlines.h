@@ -147,7 +147,7 @@ template<typename Derived>
 ALWAYS_INLINE unsigned ObjectAllocationProfileBase<Derived>::possibleDefaultPropertyCount(VM& vm, JSObject* prototype)
 {
     JSGlobalObject* prototypeRealm = prototype->realmMayBeNull();
-    if (!prototypeRealm || prototype == prototypeRealm->objectPrototype())
+    if (!prototypeRealm || prototype == prototypeRealm->objectPrototype() || prototype->structure()->typeInfo().isPythonObject())
         return 0;
 
     size_t count = 0;

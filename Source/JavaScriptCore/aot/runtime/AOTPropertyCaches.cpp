@@ -1115,7 +1115,7 @@ void VMPropertyCaches::didCreateInstance(Instance& instance)
             if (StringKeyCache* keys = earlier->state ? earlier->state->stringKeys.getIfCreated() : nullptr)
                 keys->forgetPlacesOfPairs();
             bool isRetired = earlier->globalObject && earlier->globalObject->microtaskRunnability() == QueuedTaskResult::Discard;
-            earlier->propertyCaches.hasRunSinceClear = !isRetired || m_vm.entryScope || m_vm.topEntryFrame;
+            earlier->propertyCaches.hasRunSinceClear = !isRetired || !m_vm.isIdleInAllThreads() || m_vm.topEntryFrame;
         }
     }
     m_hasInstance = true;

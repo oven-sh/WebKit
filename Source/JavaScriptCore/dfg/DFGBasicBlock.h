@@ -207,6 +207,8 @@ public:
     bool cfaShouldRevisit;
     bool cfaDidFinish;
     bool intersectionOfCFAHasVisited;
+    bool isRare { false };
+    bool reentersLoop { false }; // Jumps to the pre-header, so as not to be part of the loop.
     bool isOSRTarget;
     bool isCatchEntrypoint;
 

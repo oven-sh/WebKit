@@ -85,6 +85,7 @@
 #include "PinballHandlerContext.h"
 #include "PrivateFieldPutKind.h"
 #include "ProtoCallFrame.h"
+#include "PyHooks.h"
 #include "PutByIdFlags.h"
 #include "RegExpObject.h"
 #include "ShadowChicken.h"

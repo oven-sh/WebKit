@@ -31,6 +31,7 @@
 #include "LocalAllocatorInlines.h"
 #include "MarkedBlockCage.h"
 #include "MarkedSpaceInlines.h"
+#include "PyHooks.h"
 #include "ResourceExhaustion.h"
 #include "SubspaceInlines.h"
 #include <wtf/RAMSize.h>
@@ -137,6 +138,8 @@ void* CompleteSubspace::tryAllocateInLargerCell(JSC::Heap& heap, BlockDirectory&
 
 void* CompleteSubspace::allocateSlow(VM& vm, size_t size, GCDeferralContext* deferralContext, AllocationFailureMode failureMode)
 {
+    if (failureMode == AllocationFailureMode::ReturnNull && Py::hasLimitOnMemory && size > MarkedSpace::largeCutoff && !Py::hasRoomFor(vm, size, !deferralContext)) [[unlikely]]
+        return nullptr;
     void* result = tryAllocateSlow(vm, size, deferralContext);
     if (!result && MarkedBlockCage::isRequired() && vm.heap.cage().allocationsAreInfallible()) [[unlikely]]
         failureMode = AllocationFailureMode::Assert;
@@ -169,7 +172,9 @@ void* CompleteSubspace::tryAllocateSlow(VM& vm, size_t size, GCDeferralContext* 
         RELEASE_ASSERT_NOT_REACHED();
     }
     
+    vm.heap.willAllocateMuch(0, true);
     vm.heap.collectIfNecessaryOrDefer(deferralContext);
+    vm.heap.willAllocateMuch(size, !isJSCellKind(attributes().cellKind));
     if (Options::maxHeapSizeAsRAMSizeMultiple()) [[unlikely]] {
         if (vm.heap.capacity() > static_cast<uint64_t>(Options::maxHeapSizeAsRAMSizeMultiple()) * static_cast<uint64_t>(WTF::ramSize()))
             return nullptr;
@@ -192,6 +197,8 @@ void* CompleteSubspace::tryAllocateSlow(VM& vm, size_t size, GCDeferralContext* 
     
     m_preciseAllocations.append(allocation);
     m_space.registerPreciseAllocation(allocation, /* isNewAllocation */ true);
+    if (vm.heap.isObservedByPython) [[unlikely]]
+        Py::didAllocateWhileObserved(vm, allocation->cell(), nullptr, !deferralContext);
     return allocation->cell();
 }
 
@@ -218,7 +225,10 @@ void* CompleteSubspace::reallocatePreciseAllocationNonVirtual(VM& vm, HeapCell* 
         RELEASE_ASSERT_NOT_REACHED();
     }
 
+    vm.heap.willAllocateMuch(0, true);
     vm.heap.collectIfNecessaryOrDefer(deferralContext);
+    if (failureMode == AllocationFailureMode::ReturnNull && Py::hasLimitOnMemory && !Py::hasRoomFor(vm, size, !deferralContext)) [[unlikely]]
+        return nullptr;
 
     size = WTF::roundUpToMultipleOf<MarkedSpace::sizeStep>(size);
     size_t difference = size - oldAllocation->cellSize();
@@ -248,6 +258,8 @@ void* CompleteSubspace::reallocatePreciseAllocationNonVirtual(VM& vm, HeapCell* 
 
     m_preciseAllocations.append(allocation);
 
+    if (vm.heap.isObservedByPython) [[unlikely]]
+        Py::didAllocateWhileObserved(vm, allocation->cell(), oldCell, false);
     return allocation->cell();
 }
 

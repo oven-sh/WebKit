@@ -336,6 +336,7 @@ struct ImageWriterInputs {
     const ImageSections& sections;
     const StringHeaderNumbers& stringHeaders;
     const WebAssemblyImageInputs& webAssembly;
+    std::span<const uint8_t> pythonCode;
     const FFIStubs& ffiStubs;
     const WTF::BitSet<numberOfEntries>& entriesUsed;
     ImageCounts counts;
@@ -606,6 +607,8 @@ static void writeHeader(ImageHeader& header, const ImageWriterInputs& parts, con
     header.size = extent.size;
     header.codeOffset = extent.codeOffset;
     header.codeSize = layout.codeSize;
+    header.pythonCodeOffset = layout.pythonCodeOffset;
+    header.pythonCodeSize = safeCast<uint32_t>(parts.pythonCode.size());
     header.address = 0;
     header.executableSize = layout.executableSize;
     header.formatVersion = imageFormatVersion;
@@ -683,6 +686,7 @@ static void copySections(std::span<uint8_t> image, const ImageWriterInputs& part
     }
     addChunks(extent.codeOffset + layout.regExpCodeOffset, parts.linker.layoutInputs.regExpSection.bytes.span());
     addChunks(extent.codeOffset + layout.webAssemblyCodeOffset, parts.webAssembly.code.span());
+    addChunks(extent.codeOffset + layout.pythonCodeOffset, parts.pythonCode);
     addChunks(extent.codeOffset + layout.ffiCodeOffset, parts.ffiStubs.code.span());
     addChunks(extent.codeOffset + layout.ffiDirectoryOffset, parts.ffiStubs.directory.span());
     forEachIndexInParallel(loops, chunks.size(), [&](unsigned index) {
@@ -1085,6 +1089,7 @@ BuiltImage buildImage(ImageInputs&& inputs, BuildContext& context)
         .codeGranuleShift = codeGranuleShift,
         .webAssemblyCodeSize = webAssembly.code.size(),
         .webAssemblyCodeAlignment = webAssembly.codeAlignment,
+        .pythonCodeSize = context.pythonCode().size(),
         .constantsSize = constants.bytes.size(),
         .ffiCodeSize = ffiStubs.code.size(),
         .ffiCodeAlignment = ffiStubs.codeAlignment,
@@ -1183,6 +1188,7 @@ BuiltImage buildImage(ImageInputs&& inputs, BuildContext& context)
         .sections = sections,
         .stringHeaders = stringHeaders,
         .webAssembly = webAssembly,
+        .pythonCode = context.pythonCode(),
         .ffiStubs = ffiStubs,
         .entriesUsed = result.entriesUsed,
         .counts = { static_cast<uint32_t>(functions.size()), regExps.maxOutputSize },

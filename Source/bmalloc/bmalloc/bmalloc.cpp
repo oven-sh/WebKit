@@ -43,6 +43,8 @@
 
 namespace bmalloc { namespace api {
 
+void (*releaseReserve)();
+
 #if BUSE(LIBPAS)
 
 #if BHAVE(36BIT_ADDRESS) && !PAS_HAVE(36BIT_ADDRESS)

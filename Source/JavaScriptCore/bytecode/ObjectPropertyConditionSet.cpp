@@ -294,7 +294,7 @@ ObjectPropertyConditionSet generateConditions(JSGlobalObject* globalObject, Stru
         if (ObjectPropertyConditionSetInternal::verbose)
             dataLog("Considering structure: ", pointerDump(structure), "\n");
         
-        if (structure->isProxy()) {
+        if (structure->isProxy() || structure->typeInfo().isPythonObject()) {
             if (ObjectPropertyConditionSetInternal::verbose)
                 dataLog("It's a proxy, so invalid.\n");
             return ObjectPropertyConditionSet::invalid();

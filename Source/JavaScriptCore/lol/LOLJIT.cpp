@@ -1870,7 +1870,7 @@ void LOLJIT::emit_op_typeof_is_undefined(const JSInstruction* currentInstruction
     Jump done = jump();
 
     isCell.link(this);
-    Jump isMasqueradesAsUndefined = branchTest8(NonZero, Address(operandGPR, JSCell::typeInfoFlagsOffset()), TrustedImm32(MasqueradesAsUndefined));
+    Jump isMasqueradesAsUndefined = branch8(Equal, Address(operandGPR, JSCell::typeInfoFlagsOffset()), TrustedImm32(inlineFlagsOfMasqueraders));
     move(TrustedImm32(0), s_scratch);
     Jump notMasqueradesAsUndefined = jump();
 
@@ -2168,7 +2168,7 @@ void LOLJIT::emit_op_jeq_null(const JSInstruction* currentInstruction)
     Jump isImmediate = branchIfNotCell(valueGPR);
 
     // First, handle JSCell cases - check MasqueradesAsUndefined bit on the structure.
-    Jump isNotMasqueradesAsUndefined = branchTest8(Zero, Address(valueGPR, JSCell::typeInfoFlagsOffset()), TrustedImm32(MasqueradesAsUndefined));
+    Jump isNotMasqueradesAsUndefined = branch8(NotEqual, Address(valueGPR, JSCell::typeInfoFlagsOffset()), TrustedImm32(inlineFlagsOfMasqueraders));
     emitLoadStructure(vm(), valueGPR, s_scratch);
     loadGlobalObject(regT0);
     addJump(branchPtr(Equal, Address(s_scratch, Structure::realmOffset()), regT0), target);
@@ -2195,7 +2195,7 @@ void LOLJIT::emit_op_jneq_null(const JSInstruction* currentInstruction)
     Jump isImmediate = branchIfNotCell(valueGPR);
 
     // First, handle JSCell cases - check MasqueradesAsUndefined bit on the structure.
-    addJump(branchTest8(Zero, Address(valueGPR, JSCell::typeInfoFlagsOffset()), TrustedImm32(MasqueradesAsUndefined)), target);
+    addJump(branch8(NotEqual, Address(valueGPR, JSCell::typeInfoFlagsOffset()), TrustedImm32(inlineFlagsOfMasqueraders)), target);
     emitLoadStructure(vm(), valueGPR, s_scratch);
     loadGlobalObject(regT0);
     addJump(branchPtr(NotEqual, Address(s_scratch, Structure::realmOffset()), regT0), target);

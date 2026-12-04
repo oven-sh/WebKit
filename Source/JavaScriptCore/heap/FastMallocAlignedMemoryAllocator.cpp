@@ -169,7 +169,7 @@ private:
         }
 
         ASCIILiteral name() const final { return "JSCWarmUp"_s; }
-#if ENABLE(AOT)
+#if USE(BUN_JSC_ADDITIONS)
         // Whoever finds no block here makes one itself.
         bool isOptional() const final { return true; }
 #endif

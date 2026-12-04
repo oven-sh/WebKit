@@ -98,6 +98,24 @@ public:
     void forEachInterval(NOESCAPE const Invocable<void(char*, char*)> auto&) const;
 
     unsigned originalSize() const { return m_originalSize; }
+    char* cursor() const { return m_intervalStart; } // Nothing below is free.
+
+    // Sends the next allocation to the slow path.
+    void hide()
+    {
+        if (allocationWillFail())
+            return;
+        m_hiddenIntervalEnd = std::exchange(m_intervalEnd, m_intervalStart);
+        m_hiddenNextInterval = std::exchange(m_nextInterval, std::bit_cast<FreeCell*>(static_cast<uintptr_t>(1)));
+    }
+    bool reveal()
+    {
+        if (!m_hiddenNextInterval) [[likely]]
+            return false;
+        m_intervalEnd = m_hiddenIntervalEnd;
+        m_nextInterval = std::exchange(m_hiddenNextInterval, nullptr);
+        return true;
+    }
 
     static bool isSentinel(FreeCell* cell) { return std::bit_cast<uintptr_t>(cell) & 1; }
     static constexpr ptrdiff_t offsetOfNextInterval() { return OBJECT_OFFSETOF(FreeList, m_nextInterval); }
@@ -120,6 +138,8 @@ private:
     uint64_t m_secret { 0 };
     unsigned m_originalSize { 0 };
     unsigned m_cellSize { 0 };
+    char* m_hiddenIntervalEnd { nullptr };
+    FreeCell* m_hiddenNextInterval { nullptr };
 };
 
 } // namespace JSC

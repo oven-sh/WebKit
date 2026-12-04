@@ -100,12 +100,12 @@ void generateInstanceOf(StubAssembler& jit)
         auto loadStructureOfGlobalObject = [&](GPRReg object) {
             slowCases.append(jit.branchIfNotType(object, GlobalProxyType));
             jit.loadPtr(Address(object, JSGlobalProxy::targetOffset()), next);
-            slowCases.append(jit.branchTest8(CCallHelpers::NonZero, Address(next, JSObject::typeInfoFlagsOffset()), TrustedImm32(OverridesGetPrototype)));
+            slowCases.append(jit.branchTest8(CCallHelpers::NonZero, Address(next, JSObject::typeInfoFlagsOffset()), TrustedImm32(MayOverrideGetPrototype)));
             loadStructure(jit, next, next);
         };
         auto followLink = [&](GPRReg object, bool standsAheadOfPrototype) {
             Link link;
-            Jump overridesGetPrototype = jit.branchTest8(CCallHelpers::NonZero, Address(object, JSObject::typeInfoFlagsOffset()), TrustedImm32(OverridesGetPrototype));
+            Jump overridesGetPrototype = jit.branchTest8(CCallHelpers::NonZero, Address(object, JSObject::typeInfoFlagsOffset()), TrustedImm32(MayOverrideGetPrototype));
             if (!givesWayAtTraps)
                 (standsAheadOfPrototype ? startsOverWithPrototype : slowCases).append(overridesGetPrototype);
             loadStructure(jit, object, next);
@@ -296,7 +296,7 @@ void generateInstanceOf(StubAssembler& jit)
         jit.move(value, current);
         jit.move(TrustedImm32(0), objects);
         Label nextObject = jit.label();
-        hasNone.append(jit.branchTest8(CCallHelpers::NonZero, Address(current, JSObject::typeInfoFlagsOffset()), TrustedImm32(OverridesGetPrototype)));
+        hasNone.append(jit.branchTest8(CCallHelpers::NonZero, Address(current, JSObject::typeInfoFlagsOffset()), TrustedImm32(MayOverrideGetPrototype)));
         loadStructure(jit, current, next);
         jit.load64(Address(next, Structure::prototypeOffset()), current);
         hasNone.append(jit.branchTest64(CCallHelpers::Zero, current));
@@ -334,6 +334,7 @@ void generateInstanceOf(StubAssembler& jit)
     SlotRead methodRead = readFromConstructor(method, false);
     Jump isNotDefaultMethod = jit.branchPtr(CCallHelpers::NotEqual, method, Address(instanceGPR, AOT_INSTANCE_OFFSET(propertyCaches.defaultHasInstanceFunction)));
     miss.append(jit.branchTest8(CCallHelpers::Zero, Address(constructor, JSCell::typeInfoFlagsOffset()), TrustedImm32(ImplementsDefaultHasInstance)));
+    miss.append(jit.branchTest8(CCallHelpers::NonZero, Address(constructor, JSCell::typeInfoFlagsOffset()), TrustedImm32(CountsReferences)));
     Jump methodCannotChange = jit.branchPtr(CCallHelpers::Equal, probe.payload, Address(instanceGPR, AOT_INSTANCE_OFFSET(propertyCaches.holderOfDefaultHasInstanceFunction)));
     jit.move(TrustedImm32(PlaceOfOrdinaryConstructor::placeThatIsNeverRead), place);
     methodCannotChange.link(&jit);

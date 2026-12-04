@@ -51,6 +51,7 @@ public:
     void sweep(VM&, CollectionScope);
     
     size_t size() const { return m_bytes; };
+    std::span<T* const> objectsInQuestion(CollectionScope scope) const { return m_vector.subspan(scope == CollectionScope::Eden ? m_oldCount : 0); }
     
 private:
     Vector<T*> m_vector;

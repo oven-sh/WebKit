@@ -193,6 +193,8 @@ public:
         return baseTypeOffset + sizeof(typename Opcode::Metadata) * opcode.m_metadataID;
     }
 
+    unsigned growthIn32BitForm() const { return is32Bit() ? 0 : UnlinkedMetadataTable::s_offset32TableSize; }
+
     void validate() const;
 
     RefPtr<UnlinkedMetadataTable> unlinkedMetadata() const { return linkingData().unlinkedMetadata.copyRef(); }

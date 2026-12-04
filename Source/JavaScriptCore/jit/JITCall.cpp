@@ -868,6 +868,7 @@ void JIT::emit_op_instanceof(const JSInstruction* instruction)
         addSlowCase(branchTest8(Zero,
             Address(Instanceof::Custom::constructorGPR, JSCell::typeInfoFlagsOffset()),
             TrustedImm32(ImplementsDefaultHasInstance)));
+        addSlowCase(branchTest8(NonZero, Address(Instanceof::Custom::constructorGPR, JSCell::typeInfoFlagsOffset()), TrustedImm32(CountsReferences)));
     }
 
     // 2.2 Check whether the value is an object.

@@ -51,6 +51,9 @@ public:
     // Only needs to be called by clients that can use the same heap from multiple threads.
     bool addCurrentThread() { return Ref { m_threadGroup }->addCurrentThread() == ThreadGroupAddResult::NewlyAdded; }
 
+    // The other threads of Python leave word of what they hold, as a signal would cut their system calls short.
+    std::optional<Thread*> onlyThreadToSuspend;
+
     WordLock& getLock() { return m_threadGroup->getLock(); }
     const ListHashSet<Ref<Thread>>& threads(const AbstractLocker& locker) const { return m_threadGroup->threads(locker); }
 

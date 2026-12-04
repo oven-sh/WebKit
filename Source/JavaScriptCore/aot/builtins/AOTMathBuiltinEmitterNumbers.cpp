@@ -106,7 +106,7 @@ void MathBuiltinEmitter::generateCallNumberConstructor(const InlineCall& call)
         return;
     }
     Boxed operand = boxedOperand(call.context(), argument);
-    if (type.isNumber()) {
+    if (type.isNumber() && !m_hasPython) {
         finish(call, operand, m_program.at(TypeTable::number));
         return;
     }

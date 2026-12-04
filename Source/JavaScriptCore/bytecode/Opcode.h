@@ -89,7 +89,45 @@ static constexpr unsigned maxJSBytecodeStructLength = /* Opcode */ maxJSOpcodeID
 static constexpr unsigned maxBytecodeStructLength = maxJSBytecodeStructLength;
 static constexpr unsigned bitWidthForMaxBytecodeStructLength = WTF::getMSBSet(maxBytecodeStructLength) + 1;
 
+#define FOR_EACH_PY_BINARY_OPCODE(macro) \
+    macro(OpPyBinary) \
+    macro(OpPyAdd) \
+    macro(OpPySub) \
+    macro(OpPyMul) \
+    macro(OpPyFloordiv) \
+    macro(OpPyMod) \
+    macro(OpPyBitand) \
+    macro(OpPyBitor) \
+    macro(OpPyBitxor) \
+    macro(OpPyRshift) \
+    macro(OpPyGetItem) \
+    macro(OpPyUnpack) \
+    macro(OpPyGetGlobal) \
+    macro(OpPyPutGlobal) \
+    macro(OpPyAppend) \
+    macro(OpPyKeywordCallee) \
+    macro(OpPyProfile) \
+
+#define FOR_EACH_PY_COUNTING_OPCODE(macro) \
+    macro(OpPyCopy) \
+    macro(OpPyStore) \
+    macro(OpPyRelease) \
+    macro(OpPyOwn) \
+    macro(OpPyUnbind) \
+    macro(OpPyJcounts) \
+    macro(OpPyLeave) \
+    macro(OpPyGetField) \
+    macro(OpPyPutField) \
+
 #define FOR_EACH_OPCODE_WITH_VALUE_PROFILE(macro) \
+    FOR_EACH_PY_BINARY_OPCODE(macro) \
+    macro(OpPyTernary) \
+    macro(OpPyPutItem) \
+    macro(OpPyForIter) \
+    macro(OpPyGetAttr) \
+    macro(OpPyGetMethod) \
+    macro(OpPyGetSuper) \
+    macro(OpPyGetField) \
     macro(OpCallVarargs) \
     macro(OpCallVarargsWithSpread) \
     macro(OpConstructVarargs) \
@@ -250,6 +288,12 @@ inline bool isBranch(OpcodeID opcodeID)
     case op_jnstricteq:
     case op_jbelow:
     case op_jbeloweq:
+    case op_py_jcompare:
+    case op_py_jis:
+    case op_py_jtrue:
+    case op_py_jfalse:
+    case op_py_jcounts:
+    case op_py_for_iter:
     case op_iterator_close_check:
     case op_switch_imm:
     case op_switch_char:

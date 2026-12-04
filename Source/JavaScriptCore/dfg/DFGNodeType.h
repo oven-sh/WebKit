@@ -446,6 +446,13 @@ namespace JSC { namespace DFG {
     macro(ArraySortCompact, NodeResultJS | NodeMustGenerate) \
     macro(ArraySortCommit, NodeMustGenerate) \
     macro(NewInternalFieldObject, NodeResultJS) \
+    /* Python. PyTry runs an operation that is not expected to raise or to run code, and exits otherwise. */\
+    macro(PyOperation, NodeResultJS | NodeMustGenerate) \
+    macro(PyTry, NodeResultJS | NodeMustGenerate) \
+    macro(PyOperationVarargs, NodeResultJS | NodeMustGenerate | NodeHasVarArgs) \
+    macro(PyTryVarargs, NodeResultJS | NodeMustGenerate | NodeHasVarArgs) \
+    macro(PyIntrinsic, NodeMustGenerate) \
+    macro(PyFlush, NodeMustGenerate) \
     macro(NewPromise, NodeResultJS) \
     macro(NewTypedArray, NodeResultJS | NodeMustGenerate) \
     macro(NewTypedArrayBuffer, NodeResultJS | NodeMustGenerate) \

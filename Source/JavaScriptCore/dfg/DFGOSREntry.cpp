@@ -259,6 +259,15 @@ void* prepareOSREntry(VM& vm, CallFrame* callFrame, CodeBlock* codeBlock, Byteco
     
     ASSERT(entry->m_bytecodeIndex == bytecodeIndex);
     FixedOperands<AbstractValue> expectedValues = entry->m_expectedValues.decode();
+    bool isPython = codeBlock->isPython();
+    if (isPython && !Py::canEnter(callFrame, codeBlock))
+        return nullptr;
+    auto valueOf = [&](VirtualRegister reg) SUPPRESS_ASAN {
+        int firstTwin = expectedValues.numberOfLocals() - entry->m_originalsOfTwins.size();
+        if (reg.isLocal() && reg.toLocal() >= firstTwin)
+            reg = entry->m_originalsOfTwins[reg.toLocal() - firstTwin];
+        return callFrame->registers()[reg.offset()].asanUnsafeJSValue();
+    };
     
     // The code below checks if it is safe to perform OSR entry. It may find
     // that it is unsafe to do so, for any number of reasons, which are documented
@@ -296,27 +305,29 @@ void* prepareOSREntry(VM& vm, CallFrame* callFrame, CodeBlock* codeBlock, Byteco
     
     for (size_t local = 0; local < expectedValues.numberOfLocals(); ++local) {
         int localOffset = virtualRegisterForLocal(local).offset();
-        JSValue value = callFrame->registers()[localOffset].asanUnsafeJSValue();
+        JSValue value = valueOf(VirtualRegister(localOffset));
         auto& abstractValue = expectedValues.local(local);
         FlushFormat format = FlushedJSValue;
 
         if (entry->m_localsForcedAnyInt.get(local)) {
-            if (!value.isAnyInt()) {
+            if (!value.isAnyInt() || value.isIntegralFloat()) {
                 dataLogLnIf(Options::verboseOSR(), "    OSR failed because variable ", localOffset, " is ", value, ", expected machine int.");
                 return nullptr;
             }
             value = jsDoubleNumber(value.asAnyInt());
             format = FlushedInt52;
         } else if (entry->m_localsForcedDouble.get(local)) {
-            if (!value.isNumber()) {
+            if (isPython ? !Py::unboxFloat(value) || (!value && !abstractValue.isBytecodeTop()) : !value.isNumber() || value.hasPythonPayload()) {
                 dataLogLnIf(Options::verboseOSR(), "    OSR failed because variable ", localOffset, " is ", value, ", expected number.");
                 return nullptr;
             }
+            if (!value)
+                continue;
             value = jsDoubleNumber(value.asNumber());
             format = FlushedDouble;
         } else {
             if (value.isDouble() && abstractValue.isType(SpecInt32Only)) {
-                if (!value.isInt32AsAnyInt()) {
+                if (!value.isInt32AsAnyInt() || value.isIntegralFloat()) {
                     dataLogLnIf(Options::verboseOSR(), "    OSR failed because variable ", localOffset, " is ", value, ", expected int32.");
                     return nullptr;
                 }
@@ -371,11 +382,11 @@ void* prepareOSREntry(VM& vm, CallFrame* callFrame, CodeBlock* codeBlock, Byteco
     
     for (int index = -CallFrame::headerSizeInRegisters; index < static_cast<int>(baselineFrameSize); ++index) {
         VirtualRegister reg(-1 - index);
-        JSValue value = callFrame->registers()[reg.offset()].asanUnsafeJSValue();
+        JSValue value = valueOf(reg);
         
         if (reg.isLocal()) {
             if (entry->m_localsForcedDouble.get(reg.toLocal())) {
-                *std::bit_cast<double*>(pivot + index) = value.asNumber();
+                *std::bit_cast<double*>(pivot + index) = isPython ? *Py::unboxFloat(value) : value.asNumber();
                 continue;
             }
             
@@ -446,6 +457,9 @@ CodePtr<ExceptionHandlerPtrTag> prepareCatchOSREntry(VM& vm, CallFrame* callFram
     if (!Options::useOSREntryToDFG() && optimizedCodeBlock->jitCode()->jitType() == JITType::DFGJIT)
         return nullptr;
     if (!Options::useOSREntryToFTL() && optimizedCodeBlock->jitCode()->jitType() == JITType::FTLJIT)
+        return nullptr;
+
+    if (baselineCodeBlock->isPython() && (optimizedCodeBlock->baselineAlternative() != baselineCodeBlock || !Py::canEnter(callFrame, optimizedCodeBlock)))
         return nullptr;
 
     CommonData* dfgCommon = optimizedCodeBlock->jitCode()->dfgCommon();

@@ -30,6 +30,7 @@
 #include "JSArrayBuffer.h"
 #include "JSArrayBufferPrototypeInlines.h"
 #include "JSCInlines.h"
+#include "PyHooks.h"
 #include <wtf/text/MakeString.h>
 
 #if ENABLE(WEBASSEMBLY)
@@ -136,6 +137,10 @@ static ALWAYS_INLINE std::pair<SpeciesConstructResult, JSArrayBuffer*> speciesCo
         // 19. If IsDetachedBuffer(new) is true, throw a TypeError exception.
         if (result->impl()->isDetached()) {
             throwVMTypeError(globalObject, scope, "Created ArrayBuffer is detached"_s);
+            return errorResult;
+        }
+        if (result->impl()->isImmutable()) {
+            throwVMTypeError(globalObject, scope, "Created ArrayBuffer is immutable"_s);
             return errorResult;
         }
     } else {
@@ -253,7 +258,7 @@ static EncodedJSValue arrayBufferSlice(JSGlobalObject* globalObject, JSValue arr
     ASSERT(newObject->impl()->byteLength() >= newLength);
     if (mode == ArrayBufferSharingMode::Default) {
         if (firstIndex < thisObject->impl()->byteLength())
-            memcpy(newObject->impl()->data(), static_cast<const char*>(thisObject->impl()->data()) + firstIndex, std::min<size_t>(newLength, thisObject->impl()->byteLength() - firstIndex));
+            memmove(newObject->impl()->data(), static_cast<const char*>(thisObject->impl()->data()) + firstIndex, std::min<size_t>(newLength, thisObject->impl()->byteLength() - firstIndex));
     } else
         memcpy(newObject->impl()->data(), static_cast<const char*>(thisObject->impl()->data()) + firstIndex, newLength);
     return JSValue::encode(newObject);
@@ -323,6 +328,12 @@ JSC_DEFINE_HOST_FUNCTION(arrayBufferProtoFuncResize, (JSGlobalObject* globalObje
     }
 #endif
 
+    if (auto* owner = thisObject->impl()->owner(); owner && !owner->isImmutable() && newByteLength <= MAX_ARRAY_BUFFER_SIZE && !(newByteLength % elementSize(owner->type()))) {
+        scope.release();
+        Py::resizeView(owner, newByteLength);
+        return JSValue::encode(jsUndefined());
+    }
+
     if (!thisObject->impl()->resize(vm, newByteLength))
         return throwVMRangeError(globalObject, scope, makeString("ArrayBuffer resize failed with new byte length "_s, newByteLength));
 
@@ -340,7 +351,7 @@ static JSArrayBuffer* arrayBufferCopyAndDetach(JSGlobalObject* globalObject, JSA
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     ASSERT(arrayBuffer->impl()->sharingMode() == ArrayBufferSharingMode::Default);
-    bool isResizable = arrayBuffer->isResizableOrGrowableShared();
+    bool isResizable = arrayBuffer->impl()->mayBeResizedWhilePinned();
 
     if (arrayBuffer->impl()->isDetached()) [[unlikely]] {
         throwVMTypeError(globalObject, scope, "Receiver is detached"_s);

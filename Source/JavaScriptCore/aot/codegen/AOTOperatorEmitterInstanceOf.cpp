@@ -64,7 +64,7 @@ void OperatorEmitter::branchOnChain(ValueID object, NOESCAPE const Invocable<voi
     m_out.appendTo(loop);
     Boxed current(m_out.phi(Machine::Int64, start));
     CellPointer cell = unboxCell(current);
-    branchUnless(hasNoBits(loadByte(cell, m_heaps.JSCell_typeInfoFlags), OverridesGetPrototype), slowPath);
+    branchUnless(hasNoBits(loadByte(cell, m_heaps.JSCell_typeInfoFlags), MayOverrideGetPrototype), slowPath);
     Boxed next = loadField<Boxed>(loadStructure(cell), m_heaps.Structure_prototype);
     LBasicBlock isOther = newBlock();
     branchOnPrototype(next, { targets.taken, normalEdge(isOther) });

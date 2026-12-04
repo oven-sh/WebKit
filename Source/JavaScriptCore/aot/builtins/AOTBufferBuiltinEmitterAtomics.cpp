@@ -10,6 +10,7 @@
 
 #include "AOTBuiltinTypes.h"
 #include "AOTConversionEmitter.h"
+#include "AOTElementAccessEmitter.h"
 #include "AOTResultRules.h"
 #include "AOTTypeArena.h"
 #include "AOTTypedArrayKinds.h"
@@ -404,6 +405,8 @@ void BufferBuiltinEmitter::generateAtomics(const InlineCall& call)
     }
     if (operation == AtomicsOperation::CompareExchange && width != Width32)
         operands[0] = m_out.bitAnd(operands[0], m_out.constInt32(width == Width8 ? 0xff : 0xffff));
+    if (operation != AtomicsOperation::Load)
+        emitter<ElementAccessEmitter>().continueWhereIsMutable(view, miss);
     Pointer vector = vectorHoldingElement(view, index, miss);
     LValue address = offsetBy(vector, index, logElementSize(elements)).value();
 

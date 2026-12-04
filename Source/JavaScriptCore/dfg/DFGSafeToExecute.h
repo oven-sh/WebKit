@@ -62,7 +62,15 @@ public:
         case DoubleRepRealUse:
         case Int52RepUse:
         case NumberUse:
+        case PlainNumberUse:
         case RealNumberUse:
+        case PyFloatUse:
+        case PyRealFloatUse:
+        case PyFloatOrEmptyUse:
+        case PyTupleUse:
+        case PyDictUse:
+        case PyRangeUse:
+        case PyCallableUse:
         case BooleanUse:
         case CellUse:
         case CellOrOtherUse:
@@ -444,7 +452,15 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
     case StringCodePointAt:
     case BufferReadInt:
     case BufferReadFloat:
-        return node->arrayMode().alreadyChecked(graph, node, state.forNode(graph.child(node, 0)));
+        return node->arrayMode().alreadyChecked(graph, node, state.forNode(graph.child(node, 0))) || (graph.isPython() && state.forNode(graph.child(node, 0)).isType(SpecPyTuple));
+
+    case GetInternalField:
+        return node->isImmutableInternalField() && state.forNode(node->child1()).isType(node->internalFieldIndex() ? SpecPyRange : SpecPyRange | SpecPyTuple);
+
+    case PyTry:
+    case PyTryVarargs:
+    case PyIntrinsic:
+        return node->op() == PyTryVarargs || !node->child1() || (node->child1().useKind() != KnownCellUse && (node->op() == PyTry || node->pyData().intrinsic() != Py::Intrinsic::LastValue));
 
     // We can make them non conservative by checking the condition safely.
     case MultiGetByVal:
@@ -835,7 +851,9 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
     case AtomicsXor:
     case InitializeEntrypointArguments:
     case ValueNegate:
-    case GetInternalField:
+    case PyOperation:
+    case PyOperationVarargs:
+    case PyFlush:
     case PutInternalField:
     case DataViewSet:
     case BufferWrite:

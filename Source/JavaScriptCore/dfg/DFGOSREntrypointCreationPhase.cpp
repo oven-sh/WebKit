@@ -135,6 +135,17 @@ public:
                 m_graph, SpecNone, SetLocal, origin, OpInfo(variable), Edge(node));
         }
         
+        if (m_graph.isPython()) {
+            m_graph.forAllPythonVariables(nullptr, [&](Operand operand) {
+                Node* twin = m_graph.pythonTwinAtHead(target, operand);
+                if (!twin)
+                    return;
+                Node* node = operand.isLocal() ? locals[operand.toLocal()] : newRoot->appendNode(m_graph, SpecNone, IdentityWithProfile, origin, OpInfo(twin->variableAccessData()->prediction()),
+                    Edge(newRoot->appendNode(m_graph, SpecNone, GetLocal, origin, OpInfo(newArguments[operand.toArgument()]->variableAccessData()))));
+                newRoot->appendNode(m_graph, SpecNone, SetLocal, origin, OpInfo(twin->variableAccessData()), Edge(node));
+            });
+        }
+
         newRoot->appendNode(
             m_graph, SpecNone, Jump, origin,
             OpInfo(createPreHeader(m_graph, insertionSet, target)));

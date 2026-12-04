@@ -206,6 +206,7 @@ public:
     void widenStorageOfIntegers(CellPointer array, const ArrayStorageForm& wider, LBasicBlock isLeftToOthers);
     void turnIntegersIntoFractions(CellPointer array, const ArrayElements&, LBasicBlock isLeftToOthers);
 
+    void continueWhereIsMutable(CellPointer view, LBasicBlock otherwise);
     TypedArrayElements typedArrayElementsOf(CellPointer view, LBasicBlock isNotFixedLength);
     TypedArrayElements typedArrayElementsOf(ValueID view, LBasicBlock isNotFixedLength);
     Operand loadTypedArrayElement(const TypedArrayElements&, Integer index, TypedArrayType);

@@ -64,6 +64,7 @@ private:
     PollResult poll(const AbstractLocker&) final;
     WorkResult work() final;
 
+    bool isOptional() const final { return true; }
     void threadDidStart() final;
 
     void threadIsStopping(const AbstractLocker&) final;

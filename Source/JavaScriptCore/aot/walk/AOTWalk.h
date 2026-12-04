@@ -386,6 +386,8 @@ struct CapturedCounter {
 void hoistInvariants(Walker&, BlockID inputHead, const LoopPreview&, std::span<const Reference> entering);
 void enterHandler(Walker&, BlockID inputHandler);
 Representation representationOfNumber(const Walker&, TypeID);
+bool mayHavePythonPayload(const Walker&, Reference);
+Reference withoutPythonPayload(Walker&, Reference, Origin);
 
 bool walkRampOfCoroutine(Walker&);
 bool runsBodyAtDelegatedCall(const Walker&, CodeUnit);

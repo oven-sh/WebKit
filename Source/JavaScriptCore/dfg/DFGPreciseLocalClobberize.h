@@ -107,6 +107,13 @@ private:
     {
         auto readWorld = [&] (Node* node) {
             // All of the outermost arguments, except this, are read in sloppy mode.
+            if (m_graph.isPython()) {
+                node->origin.semantic.walkUpInlineStack([&](CodeOrigin origin) {
+                    m_graph.forAllPythonVariables(origin.inlineCallFrame(), m_read);
+                    m_graph.forAllStoredPythonTemporaries(origin, [&](Operand operand, auto&) { m_read(operand); });
+                });
+            }
+
             if (!m_graph.m_codeBlock->ownerExecutable()->isInStrictContext()) {
                 for (unsigned i = m_graph.m_codeBlock->numParameters(); i--;)
                     m_read(virtualRegisterForArgumentIncludingThis(i));

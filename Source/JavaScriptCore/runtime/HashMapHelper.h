@@ -67,7 +67,7 @@ ALWAYS_INLINE JSValue normalizeMapKey(JSValue key)
         return jsNumber(i);
     }
     // This means key is definitely not negative zero, and it's definitely not a double representation of an integer.
-    return key;
+    return jsDoubleNumber(d);
 }
 
 ALWAYS_INLINE uint32_t rapidHashMix64(uint64_t key)

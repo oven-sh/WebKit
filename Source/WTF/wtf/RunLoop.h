@@ -115,6 +115,7 @@ public:
 #endif
 
     WTF_EXPORT_PRIVATE static RunLoop& currentSingleton();
+    WTF_EXPORT_PRIVATE static RunLoop*& borrowed(); // From the thread with which this one takes turns.
     NODELETE WTF_EXPORT_PRIVATE static RunLoop& mainSingleton();
 #if USE(WEB_THREAD)
     WTF_EXPORT_PRIVATE static RunLoop& webSingleton();

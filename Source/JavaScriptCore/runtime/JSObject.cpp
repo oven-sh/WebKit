@@ -278,6 +278,8 @@ String JSObject::calculatedClassName(JSObject* object)
     if (!globalObject)
         return object->structure()->classInfoForCells()->className;
     VM& vm = globalObject->vm();
+    if (String name = vm.pythonRuntime ? Py::classNameOf(object) : String(); !name.isNull())
+        return name;
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
 
     // Check for a display name of obj.constructor.
@@ -923,7 +925,7 @@ bool JSObject::definePropertyOnReceiver(JSGlobalObject* globalObject, PropertyNa
     }
 
     if (slot.isTaintedByOpaqueObject() || receiver->methodTable()->defineOwnProperty != JSObject::defineOwnProperty) {
-        if (mightBeSpecialProperty(vm, receiver->type(), propertyName.uid()))
+        if (mightBeSpecialProperty(vm, receiver->type(), propertyName.uid()) || receiver->structure()->typeInfo().isPythonObject())
             return definePropertyOnReceiverSlow(globalObject, propertyName, value, originalReceiver, receiver, slot.isStrictMode());
     }
 
@@ -1028,7 +1030,7 @@ bool JSObject::putByIndex(JSCell* cell, JSGlobalObject* globalObject, unsigned p
             return putByIndex(cell, globalObject, propertyName, value, shouldThrow);
         }
 
-        double valueAsDouble = value.asNumber();
+        double valueAsDouble = value.asNumberUnlessBoxedNaN();
         if (valueAsDouble != valueAsDouble) {
             thisObject->convertDoubleToContiguous(vm);
             // Reloop.
@@ -1809,7 +1811,7 @@ void JSObject::createInitialForValueAndSet(VM& vm, unsigned index, JSValue value
     }
     
     if (value.isDouble() && Options::allowDoubleShape()) {
-        double doubleValue = value.asNumber();
+        double doubleValue = value.asNumberUnlessBoxedNaN();
         if (doubleValue == doubleValue) {
             createInitialDouble(vm, index + 1).at(this, index) = doubleValue;
             return;
@@ -1823,7 +1825,7 @@ void JSObject::convertInt32ForValue(VM& vm, JSValue value)
 {
     ASSERT(!value.isInt32());
     
-    if (value.isDouble() && !std::isnan(value.asDouble()) && Options::allowDoubleShape()) {
+    if (value.isDouble() && !std::isnan(value.asNumberUnlessBoxedNaN()) && Options::allowDoubleShape()) {
         convertInt32ToDouble(vm);
         return;
     }
@@ -1897,7 +1899,7 @@ void JSObject::convertInt32ToDoubleOrContiguousWhilePerformingSetIndex(VM& vm, u
 
 void JSObject::convertDoubleToContiguousWhilePerformingSetIndex(VM& vm, unsigned index, JSValue value)
 {
-    ASSERT(!value.isNumber() || value.asNumber() != value.asNumber());
+    ASSERT(!value.isNumber() || std::isnan(value.asNumberUnlessBoxedNaN()));
     convertDoubleToContiguous(vm);
     setIndexQuickly(vm, index, value);
 }
@@ -2175,7 +2177,7 @@ void JSObject::switchToSlowPutArrayStorage(VM& vm)
     }
 }
 
-void JSObject::setPrototypeDirect(VM& vm, JSValue prototype)
+void JSObject::setPrototypeDirect(VM& vm, JSValue prototype, JSObject* pythonType)
 {
     ASSERT(prototype.isObject() || prototype.isNull());
     if (structure()->isCompiledStructure() || type() == SlimClosureType) [[unlikely]] {
@@ -2195,13 +2197,16 @@ void JSObject::setPrototypeDirect(VM& vm, JSValue prototype)
 
     if (structure()->hasMonoProto()) {
         DeferredStructureTransitionWatchpointFire deferred(vm, structure());
-        Structure* newStructure = Structure::changePrototypeTransition(vm, structure(), prototype, deferred);
+        Structure* newStructure = Structure::changePrototypeTransition(vm, structure(), prototype, deferred, pythonType);
         setStructure(vm, newStructure);
         // Prototype-chain gets changed for the already cached structures. Invalidate the cache.
         if (mayBePrototype()) [[unlikely]]
             vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Prototype, this);
     } else
         putDirectOffset(vm, knownPolyProtoOffset, prototype);
+
+    if (vm.pythonRuntime) [[unlikely]]
+        Py::didDerive(vm, this);
 
     if (!anyObjectInChainMayInterceptIndexedAccesses())
         return;
@@ -2212,7 +2217,7 @@ void JSObject::setPrototypeDirect(VM& vm, JSValue prototype)
         return;
     }
 
-    if (!hasIndexedProperties(indexingType()))
+    if (!hasIndexedProperties(indexingType()) || Py::isHiddenFromJavaScript(this))
         return;
     
     if (shouldUseSlowPut(indexingType()))
@@ -2282,7 +2287,7 @@ bool JSObject::setPrototypeWithCycleCheck(VM& vm, JSGlobalObject* globalObject, 
         // https://bugs.webkit.org/show_bug.cgi?id=161534
         if (asObject(nextPrototype)->type() == ProxyObjectType) [[unlikely]]
             break; // We're done. Set the prototype.
-        nextPrototype = asObject(nextPrototype)->getPrototypeDirect();
+        nextPrototype = asObject(nextPrototype)->type() == PyCallableType ? asObject(nextPrototype)->getPrototype(globalObject) : asObject(nextPrototype)->getPrototypeDirect();
     }
     setPrototypeDirect(vm, prototype);
     return true;
@@ -2377,9 +2382,9 @@ bool JSObject::putDirectCustomAccessor(VM& vm, PropertyName propertyName, JSValu
         return false;
 
     // The slot says nothing about an addition that no cache may keep (setStructureForAddedProperty()).
-    ASSERT(!hadProperty);
+    ASSERT(!hadProperty || structure()->typeInfo().isPythonObject());
 
-    Structure* structure = this->structure();
+    Structure* structure = holderOfPrivateNames(false)->structure();
     if (attributes & PropertyAttribute::ReadOnly)
         structure->setContainsReadOnlyProperties();
     structure->setHasAnyKindOfGetterSetterPropertiesWithProtoCheck(propertyName == vm.propertyNames->underscoreProto);
@@ -2421,7 +2426,7 @@ ASCIILiteral JSObject::putDirectToCompiledClosure(VM& vm, PropertyName propertyN
 {
     slot.disableCaching();
     AOT::PropertyWalk::willPutDirectOnClosure(vm, this, propertyName.uid());
-    ASCIILiteral error = putDirectInternal<PutModeDefineOwnPropertyWithoutClosureHooks>(vm, propertyName, value, attributes, slot);
+    ASCIILiteral error = putDirectInternal<PutModeDefineOwnPropertyWithoutHooks>(vm, propertyName, value, attributes, slot);
     if (error.isNull())
         AOT::PropertyWalk::didPutDirectOnClosure(vm, this, propertyName.uid());
     return error;
@@ -2457,7 +2462,7 @@ bool JSObject::putDirectNonIndexAccessor(VM& vm, PropertyName propertyName, Gett
         return false;
 
     Structure* structure = this->structure();
-    if (structure->isCompiledStructure()) [[unlikely]]
+    if (structure->isCompiledStructure() || structure->typeInfo().isPythonObject()) [[unlikely]]
         return true;
     if (attributes & PropertyAttribute::ReadOnly)
         structure->setContainsReadOnlyProperties();
@@ -3030,6 +3035,8 @@ void JSObject::getOwnIndexedPropertyNames(JSGlobalObject*, PropertyNameArrayBuil
 void JSObject::getOwnNonIndexPropertyNames(JSGlobalObject* globalObject, PropertyNameArrayBuilder& propertyNames, DontEnumPropertiesMode mode)
 {
     ASSERT(!structure()->isCompiledStructure());
+    if (structure()->typeInfo().isPythonObject()) [[unlikely]]
+        return Py::addNamesBesidesElements(this, propertyNames, mode);
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -3399,7 +3406,8 @@ bool JSObject::preventExtensions(JSObject* object, JSGlobalObject* globalObject)
         return true;
     }
 
-    object->enterDictionaryIndexingMode(vm);
+    if (!isTupleType(object->type()))
+        object->enterDictionaryIndexingMode(vm);
     {
         Structure* oldStructure = object->structure();
         DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
@@ -3740,8 +3748,13 @@ bool JSObject::attemptToInterceptPutByIndexOnHoleForPrototype(JSGlobalObject* gl
                 putResult = true;
                 return true;
             }
-            return false;
+            if (typedArray->isImmutable())
+                putResult = typeError(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError);
+            return typedArray->isImmutable();
         }
+
+        if (current->structure()->typeInfo().isPythonObject())
+            RELEASE_AND_RETURN(scope, (putResult = ordinarySetSlow(globalObject, current, Identifier::from(vm, i), value, thisValue, shouldThrow), true));
 
         JSValue prototypeValue = current->getPrototype(globalObject);
         RETURN_IF_EXCEPTION(scope, false);
@@ -3805,7 +3818,7 @@ bool JSObject::putByIndexBeyondVectorLengthWithoutAttributes(JSGlobalObject* glo
     case DoubleShape: {
         ASSERT(Options::allowDoubleShape());
         ASSERT(value.isNumber());
-        double valueAsDouble = value.asNumber();
+        double valueAsDouble = value.asNumberUnlessBoxedNaN();
         ASSERT(valueAsDouble == valueAsDouble);
         butterfly->contiguousDouble().at(this, i) = valueAsDouble;
         return true;
@@ -4170,7 +4183,7 @@ bool JSObject::putDirectIndexSlowOrBeyondVectorLength(JSGlobalObject* globalObje
             convertDoubleToContiguous(vm);
             return putDirectIndexSlowOrBeyondVectorLength(globalObject, i, value, attributes, mode);
         }
-        double valueAsDouble = value.asNumber();
+        double valueAsDouble = value.asNumberUnlessBoxedNaN();
         if (valueAsDouble != valueAsDouble) {
             convertDoubleToContiguous(vm);
             return putDirectIndexSlowOrBeyondVectorLength(globalObject, i, value, attributes, mode);
@@ -4410,7 +4423,7 @@ bool JSObject::increaseVectorLength(VM& vm, unsigned newLength)
     return true;
 }
 
-bool JSObject::ensureLengthSlow(VM& vm, unsigned length)
+bool JSObject::ensureLengthSlow(VM& vm, unsigned length, bool leavesRoom)
 {
     if (isCopyOnWrite(indexingMode())) {
         convertFromCopyOnWrite(vm, /* additionalLength */ 0);
@@ -4425,7 +4438,7 @@ bool JSObject::ensureLengthSlow(VM& vm, unsigned length)
 
     Butterfly* butterfly = this->butterfly();
     
-    ASSERT(length <= MAX_STORAGE_VECTOR_LENGTH);
+    ASSERT(length <= IndexingHeader::maximumLengthForPython);
     ASSERT(hasContiguous(indexingType()) || hasInt32(indexingType()) || hasDouble(indexingType()) || hasUndecided(indexingType()));
     ASSERT(length > butterfly->vectorLength());
 
@@ -4448,7 +4461,7 @@ bool JSObject::ensureLengthSlow(VM& vm, unsigned length)
         newVectorLength = availableOldLength;
     } else {
         newVectorLength = Butterfly::optimalContiguousVectorLength(
-            propertyCapacity, std::min<size_t>(nextLength(length), MAX_STORAGE_VECTOR_LENGTH));
+            propertyCapacity, std::min<size_t>(leavesRoom ? nextLength(length) : length, length > MAX_STORAGE_VECTOR_LENGTH ? IndexingHeader::maximumLengthForPython : MAX_STORAGE_VECTOR_LENGTH));
         butterfly = butterfly->reallocArrayRightIfPossible(
             vm, deferralContext, this, structure, propertyCapacity, true,
             oldVectorLength * sizeof(EncodedJSValue),
@@ -4480,7 +4493,7 @@ bool JSObject::ensureLengthSlow(VM& vm, unsigned length)
 
 void JSObject::reallocateAndShrinkButterfly(VM& vm, unsigned length)
 {
-    ASSERT(length <= MAX_STORAGE_VECTOR_LENGTH);
+    ASSERT(length <= IndexingHeader::maximumLengthForPython);
     ASSERT(hasContiguous(indexingType()) || hasInt32(indexingType()) || hasDouble(indexingType()) || hasUndecided(indexingType()));
     ASSERT(this->butterfly()->vectorLength() > length);
     ASSERT(this->butterfly()->publicLength() >= length);
@@ -4508,6 +4521,8 @@ Butterfly* JSObject::allocateMoreOutOfLineStorage(VM& vm, size_t oldSize, size_t
     // It's important that this function not rely on structure(), for the property
     // capacity, since we might have already mutated the structure in-place.
 
+    if (isTupleType(type())) [[unlikely]]
+        Py::exposeTuple(this);
     return Butterfly::createOrGrowPropertyStorage(this->butterfly(), vm, this, structure(), oldSize, newSize);
 }
 

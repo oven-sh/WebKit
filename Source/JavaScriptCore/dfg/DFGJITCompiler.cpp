@@ -56,6 +56,7 @@ JITCompiler::JITCompiler(Graph& dfg)
     , m_blockHeads(dfg.numBlocks())
     , m_pcToCodeOriginMapBuilder(dfg.m_vm)
 {
+    m_policy.decodesPythonFloats = dfg.m_decodesPythonFloats;
     if (shouldDumpDisassembly() || m_graph.m_vm.m_perBytecodeProfiler) [[unlikely]]
         m_disassembler = makeUniqueWithoutFastMallocCheck<Disassembler>(dfg);
 #if ENABLE(FTL_JIT)
@@ -177,6 +178,9 @@ void JITCompiler::link(LinkBuffer& linkBuffer)
     // Link the code, populate data in CodeBlock data structures.
     m_jitCode->common.frameRegisterCount = m_graph.frameRegisterCount();
     m_jitCode->common.requiredRegisterCountForExit = m_graph.requiredRegisterCountForExit();
+    m_jitCode->common.m_pythonVariables = WTF::move(m_graph.m_pythonVariables);
+    m_jitCode->common.m_pythonTemporaries = WTF::move(m_graph.m_pythonTemporaries);
+    m_jitCode->common.m_maxInlineDepth = m_graph.maxInlineDepth();
 
     if (!m_graph.m_plan.inlineCallFrames()->isEmpty())
         m_jitCode->common.inlineCallFrames = m_graph.m_plan.inlineCallFrames();
@@ -437,7 +441,23 @@ void JITCompiler::noticeOSREntry(BasicBlock& basicBlock, JITCompiler::Label bloc
     entry.m_machineCode = linkBuffer.locationOf<OSREntryPtrTag>(blockHead);
 
     ASSERT(basicBlock.intersectionOfPastValuesAtHead.size() == basicBlock.variablesAtHead.size());
-    FixedOperands<AbstractValue> expectedValues(basicBlock.intersectionOfPastValuesAtHead);
+    // The twins of Python variables are entered as if they were more locals.
+    Operands<AbstractValue> pastValues = basicBlock.intersectionOfPastValuesAtHead;
+    Operands<Node*> variablesAtHead = basicBlock.variablesAtHead;
+    if (m_graph.isPython()) {
+        Vector<VirtualRegister> originals;
+        m_graph.forAllPythonVariables(nullptr, [&](Operand operand) {
+            if (Node* twin = m_graph.pythonTwinAtHead(&basicBlock, operand)) {
+                originals.append(operand.virtualRegister());
+                pastValues.setLocal(pastValues.numberOfLocals(), basicBlock.intersectionOfPastValuesAtHead.operand(twin->operand()));
+                variablesAtHead.setLocal(variablesAtHead.numberOfLocals(), twin);
+            }
+            if (Node* node = variablesAtHead.operand(operand); m_graph.pythonTwin(nullptr, operand).isValid() && !pastValues.operand(operand).isClear() && !pastValues.operand(operand).couldBeType(Py::SpecCounting))
+                !node || node->variableAccessData()->flushFormat() == FlushedDouble ? pastValues.operand(operand).makeBytecodeTop() : pastValues.operand(operand).setType(m_graph, SpecBytecodeTop & ~Py::SpecCounting);
+        });
+        entry.m_originalsOfTwins = WTF::move(originals);
+    }
+    FixedOperands<AbstractValue> expectedValues(pastValues);
     Vector<OSREntryReshuffling> reshufflings;
 
     // Fix the expected values: in our protocol, a dead variable will have an expected
@@ -448,8 +468,8 @@ void JITCompiler::noticeOSREntry(BasicBlock& basicBlock, JITCompiler::Label bloc
         if (!node || !node->shouldGenerate())
             expectedValues.argument(argument).makeBytecodeTop();
     }
-    for (size_t local = 0; local < basicBlock.variablesAtHead.numberOfLocals(); ++local) {
-        Node* node = basicBlock.variablesAtHead.local(local);
+    for (size_t local = 0; local < variablesAtHead.numberOfLocals(); ++local) {
+        Node* node = variablesAtHead.local(local);
         if (!node || !node->shouldGenerate())
             expectedValues.local(local).makeBytecodeTop();
         else {
@@ -467,12 +487,8 @@ void JITCompiler::noticeOSREntry(BasicBlock& basicBlock, JITCompiler::Label bloc
                 break;
             }
 
-            ASSERT(!variable->operand().isTmp());
-            if (variable->operand().virtualRegister() != variable->machineLocal()) {
-                reshufflings.append(
-                    OSREntryReshuffling(
-                        variable->operand().virtualRegister().offset(), variable->machineLocal().offset()));
-            }
+            if (virtualRegisterForLocal(local) != variable->machineLocal())
+                reshufflings.append(OSREntryReshuffling(virtualRegisterForLocal(local).offset(), variable->machineLocal().offset()));
         }
     }
         

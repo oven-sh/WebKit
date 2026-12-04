@@ -409,7 +409,7 @@ dfg/DFGBackwardsPropagationPhase.cpp
 dfg/DFGBasicBlock.cpp
 dfg/DFGBlockInsertionSet.cpp
 dfg/DFGBlockSet.cpp
-dfg/DFGByteCodeParser.cpp
+dfg/DFGByteCodeParser.cpp @no-unify
 dfg/DFGCFAPhase.cpp
 dfg/DFGCFGSimplificationPhase.cpp
 dfg/DFGCPSRethreadingPhase.cpp
@@ -441,7 +441,7 @@ dfg/DFGEdge.cpp
 dfg/DFGEpoch.cpp
 dfg/DFGFailedFinalizer.cpp
 dfg/DFGFinalizer.cpp
-dfg/DFGFixupPhase.cpp
+dfg/DFGFixupPhase.cpp @no-unify
 dfg/DFGFlowIndexing.cpp
 dfg/DFGFlushFormat.cpp
 dfg/DFGFlushedAt.cpp
@@ -559,7 +559,7 @@ ftl/FTLJITFinalizer.cpp
 ftl/FTLLazySlowPath.cpp
 ftl/FTLLink.cpp
 ftl/FTLLocation.cpp
-ftl/FTLLowerDFGToB3.cpp @no-unify-when(bundle<=8) @cost:10
+ftl/FTLLowerDFGToB3.cpp @no-unify
 ftl/FTLOSREntry.cpp
 ftl/FTLOSRExit.cpp
 ftl/FTLOSRExitCompiler.cpp

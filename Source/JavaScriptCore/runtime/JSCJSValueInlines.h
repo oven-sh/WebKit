@@ -240,13 +240,18 @@ inline PreferredPrimitiveType toPreferredPrimitiveType(JSGlobalObject* globalObj
     return NoPreference;
 }
 
+inline JSValue JSValue::withoutPythonPayload() const
+{
+    return hasPythonPayload() ? jsNumber(asDouble()) : *this;
+}
+
 ALWAYS_INLINE JSValue JSValue::toNumeric(JSGlobalObject* globalObject) const
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     if (isInt32() || isDouble() || isBigInt())
-        return *this;
+        return withoutPythonPayload();
 
     if (isString())
         RELEASE_AND_RETURN(scope, jsNumber(asString(*this)->toNumber(globalObject)));
@@ -255,7 +260,7 @@ ALWAYS_INLINE JSValue JSValue::toNumeric(JSGlobalObject* globalObject) const
     RETURN_IF_EXCEPTION(scope, { });
 
     if (primValue.isDouble() || primValue.isBigInt())
-        return primValue;
+        return primValue.withoutPythonPayload();
 
     double value = primValue.toNumber(globalObject);
     RETURN_IF_EXCEPTION(scope, { });

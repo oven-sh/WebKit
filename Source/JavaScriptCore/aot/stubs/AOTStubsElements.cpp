@@ -234,10 +234,10 @@ static Jump branchIfNoView(StubAssembler& jit, const ElementRegisters& registers
     return jit.branch32(CCallHelpers::AboveOrEqual, registers.storage, TrustedImm32(NumberOfTypedArrayTypesExcludingDataView));
 }
 
-static void checkTypedArrayAccess(StubAssembler& jit, const ElementRegisters& registers, JumpList& slow, JumpList* isOutside = nullptr, JumpList* isNoTypedArray = nullptr)
+static void checkTypedArrayAccess(StubAssembler& jit, const ElementRegisters& registers, JumpList& slow, JumpList* isOutside, JumpList* isNoTypedArray, uint8_t slowModes)
 {
     (isNoTypedArray ? *isNoTypedArray : slow).append(branchIfNoView(jit, registers));
-    slow.append(jit.branchTest8(CCallHelpers::NonZero, Address(registers.base, JSArrayBufferView::offsetOfMode()), TrustedImm32(isResizableOrGrowableSharedMode)));
+    slow.append(jit.branchTest8(CCallHelpers::NonZero, Address(registers.base, JSArrayBufferView::offsetOfMode()), TrustedImm32(slowModes)));
     // A length may exceed 31 bits, so a negative key must not look like an index.
     jit.signExtend32ToPtr(registers.key, registers.index);
     jit.loadPtr(Address(registers.base, JSArrayBufferView::offsetOfLength()), registers.storage);
@@ -445,7 +445,7 @@ static void loadTypedArrayElementAndReturn(StubAssembler& jit, const ElementRegi
     const BaseIndex in64Bits(storage, index, CCallHelpers::TimesEight);
     JumpList isOutsideTypedArray;
 
-    checkTypedArrayAccess(jit, registers, slow, &isOutsideTypedArray, &isNoView);
+    checkTypedArrayAccess(jit, registers, slow, &isOutsideTypedArray, &isNoView, isResizableOrGrowableSharedMode);
     isOutsideTypedArray.linkTo(isAbsent, &jit);
     isInsideView.link(&jit);
     auto returnDouble = [&] {
@@ -508,7 +508,7 @@ static void answerWhereNoObjectOfChainHasElements(StubAssembler& jit, const Elem
     slow.append(jit.branch32(CCallHelpers::LessThan, key, TrustedImm32(0)));
     jit.move(base, object);
     Label climbs = jit.label();
-    slow.append(jit.branchTest8(CCallHelpers::NonZero, Address(object, JSCell::typeInfoFlagsOffset()), TrustedImm32(OverridesGetPrototype)));
+    slow.append(jit.branchTest8(CCallHelpers::NonZero, Address(object, JSCell::typeInfoFlagsOffset()), TrustedImm32(MayOverrideGetPrototype)));
     Jump overridesLookup = jit.branchTest8(CCallHelpers::NonZero, Address(object, JSCell::typeInfoFlagsOffset()), TrustedImm32(OverridesGetOwnPropertySlot));
     Label asksStorage = jit.label();
     slow.append(jit.branchTest8(CCallHelpers::NonZero, Address(object, JSCell::indexingTypeAndMiscOffset()), TrustedImm32(IndexingShapeMask | MayHaveIndexedAccessors)));
@@ -837,7 +837,7 @@ static Jump emitPutByValAtConstantIndexEntry(StubAssembler& jit, const ElementRe
     auto [isContiguous, isInt32] = branchOnPlainArray(jit, registers, notHandled);
     Jump storesInt32 = jit.branch64(CCallHelpers::AboveOrEqual, value, numberTag);
     notHandled.append(jit.branchTest64(CCallHelpers::Zero, value, numberTag));
-    unboxDouble(jit, value, type, number);
+    jit.unboxDoubleUnlessBoxedNaN(value, type, number);
     notHandled.append(jit.branchIfNaN(number));
     Label isReady = jit.label();
     jit.storeDouble(number, element);
@@ -902,7 +902,7 @@ static void storeTypedArrayElementAndReturn(StubAssembler& jit, const ElementReg
     const auto [base, key, storage, index, type, number] = registers;
 
     JumpList isOutside;
-    checkTypedArrayAccess(jit, registers, slow, &isOutside, &isNoTypedArray);
+    checkTypedArrayAccess(jit, registers, slow, &isOutside, &isNoTypedArray, isResizableOrGrowableSharedMode | isImmutableMode);
     Jump valueIsNotInt32 = jit.branch64(CCallHelpers::Below, value, numberTag);
     auto forJSType = [&](JSType viewType, const auto& store) {
         Jump other = jit.branch32(CCallHelpers::NotEqual, type, TrustedImm32(viewType));
@@ -1067,7 +1067,7 @@ static void storeDoubleElementAndReturn(StubAssembler& jit, const ElementRegiste
 
     Jump isInt32 = jit.branch64(CCallHelpers::AboveOrEqual, value, numberTag);
     slow.append(jit.branchTest64(CCallHelpers::Zero, value, numberTag));
-    unboxDouble(jit, value, doubleBits, number);
+    jit.unboxDoubleUnlessBoxedNaN(value, doubleBits, number);
     slow.append(jit.branchIfNaN(number));
     Label isReady = jit.label();
     storeOrAppendAndReturn(jit, registers, allocator, doubleBits, slow, [&](BaseIndex element) {
@@ -1336,7 +1336,7 @@ static void accessExpectedElementAndReturn(StubAssembler& jit, const ElementRegi
 
     miss.append(jit.branchIfNotCell(base));
     miss.append(jit.branch8(CCallHelpers::NotEqual, Address(base, JSCell::typeInfoTypeOffset()), TrustedImm32(typeOfExpectedView(expected))));
-    miss.append(jit.branchTest8(CCallHelpers::NonZero, Address(base, JSArrayBufferView::offsetOfMode()), TrustedImm32(isResizableOrGrowableSharedMode)));
+    miss.append(jit.branchTest8(CCallHelpers::NonZero, Address(base, JSArrayBufferView::offsetOfMode()), TrustedImm32(isResizableOrGrowableSharedMode | (value ? isImmutableMode : 0))));
     miss.append(jit.branchPtr(CCallHelpers::AboveOrEqual, index, Address(base, JSArrayBufferView::offsetOfLength())));
     jit.loadPtr(Address(base, JSArrayBufferView::offsetOfVector()), storage);
     if (!value) {

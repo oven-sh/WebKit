@@ -110,7 +110,7 @@ RefPtr<DataView> JSDataView::toWrapped(VM&, JSValue value)
     auto* view = dynamicDowncast<JSDataView>(value);
     if (!view)
         return nullptr;
-    if (view->isShared() || view->isResizableOrGrowableShared())
+    if (view->isShared() || view->mayBeResizedWhilePinned())
         return nullptr;
     return view->unsharedTypedImpl();
 }
@@ -130,7 +130,7 @@ RefPtr<DataView> JSDataView::toWrappedAllowShared(VM&, JSValue value)
     auto* view = dynamicDowncast<JSDataView>(value);
     if (!view)
         return nullptr;
-    if (view->isResizableOrGrowableShared())
+    if (view->mayBeResizedWhilePinned())
         return nullptr;
     return view->possiblySharedTypedImpl();
 }

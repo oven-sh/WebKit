@@ -150,6 +150,7 @@ public:
     void clearNewlyAllocated();
     void sweepBlocks();
     void sweepPreciseAllocations();
+    void destroyPreciseAllocation(PreciseAllocation&);
     void assertNoUnswept();
     size_t objectCount();
     size_t size();

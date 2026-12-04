@@ -218,7 +218,7 @@ export default b.declarations(
       detached: bufferGetter(b.bool, readsState),
       maxByteLength: bufferGetter(byteCount, readsState),
       resizable: bufferGetter(b.bool, fixedAtCreation),
-      resize: lengthChange,
+      resize: { ...lengthChange, capability: "js" },
       slice: bufferSlice("ArrayBuffer"),
       transfer: bufferTransfer,
       transferToFixedLength: bufferTransfer,

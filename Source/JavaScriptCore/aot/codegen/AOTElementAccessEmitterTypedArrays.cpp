@@ -53,6 +53,12 @@ Integer TypedArraySupport::lengthOf(CellPointer view)
 
 } // anonymous namespace
 
+void ElementAccessEmitter::continueWhereIsMutable(CellPointer view, LBasicBlock otherwise)
+{
+    if (m_hasPython)
+        branchUnless(hasNoBits(loadByte(view, m_heaps.JSArrayBufferView_mode), isImmutableMode), otherwise);
+}
+
 TypedArrayElements ElementAccessEmitter::typedArrayElementsOf(CellPointer view, LBasicBlock isNotFixedLength)
 {
     branchUnless(hasNoBits(loadByte(view, m_heaps.JSArrayBufferView_mode), resizabilityAndAutoLengthMask), isNotFixedLength);

@@ -1425,6 +1425,44 @@ public:
     
     bool needsScopeRegister() const { return m_hasDebuggerEnabled; }
 
+    // Python code can look at the variables of any frame, so they are flushed like arguments. Those that get assigned are read through a twin, which is dead when they are not needed.
+    JSFunction* functionOrNull(JSValue value) const { return isPython() ? Py::functionOrNull(value) : dynamicDowncast<JSFunction>(value); } // Of the language of the graph.
+    JSType functionType() const { return isPython() ? PyCallableType : JSFunctionType; }
+    SpeculatedType functionSpeculation() const { return isPython() ? SpecPyCallable : SpecFunction; }
+    SpeculatedType typeofMightBeFunction() const { return SpecTypeofMightBeFunction | (m_decodesPythonFloats ? SpecDerivedArray | SpecUint8Array : SpecNone); }
+    bool m_decodesPythonFloats { false };
+    bool m_expectsPythonFloats { false }; // What may be one stays boxed until JavaScript calculates with it.
+    bool mayHavePythonPayload(Node*);
+    SpeculatedType numbersWithoutPythonPayload() const { return m_decodesPythonFloats ? SpecInt32Only | SpecAnyIntAsDouble : SpecBytecodeNumber; }
+    bool isPython() const { return m_codeBlock->isPython(); }
+    static constexpr unsigned firstPythonLocal() { return CodeBlock::llintBaselineCalleeSaveSpaceAsVirtualRegisters() + 1; }
+    void forAllPythonVariables(InlineCallFrame* inlineCallFrame, const auto& functor)
+    {
+        CodeBlock* codeBlock = baselineCodeBlockFor(inlineCallFrame);
+        for (unsigned argument = 0; argument < codeBlock->numParameters(); ++argument)
+            functor(remapOperand(inlineCallFrame, virtualRegisterForArgumentIncludingThis(argument)));
+        for (unsigned local = firstPythonLocal(); local < codeBlock->numVars(); ++local)
+            functor(remapOperand(inlineCallFrame, virtualRegisterForLocal(local)));
+    }
+    std::optional<unsigned> pythonVariableIndex(InlineCallFrame*, Operand);
+    Operand pythonTwin(InlineCallFrame* innermost, Operand);
+    Node* pythonTwinAtHead(BasicBlock*, Operand);
+    unsigned maxInlineDepth();
+    SpeculatedType predictionForVariable(SpeculatedType type) { return isPython() && (type & SpecAnyIntAsDouble) ? (type ^ SpecAnyIntAsDouble) | SpecInt52Any : type; }
+    JSValue constantForExit(Node* node) { return isPython() && node->op() == DoubleConstant ? Py::boxFloat(node->asNumber()) : node->asJSValue(); }
+    UncheckedKeyHashMap<CodeBlock*, BitVector> m_assignedPythonArguments;
+    FixedVector<ValueRecovery> m_pythonVariables;
+    UncheckedKeyHashMap<CodeOrigin, FixedVector<ValueRecovery>> m_pythonTemporaries; // Those that are stored are unset until the stack is laid out.
+    bool m_pythonTemporariesAreChosen { false };
+    void forAllStoredPythonTemporaries(CodeOrigin origin, const auto& functor)
+    {
+        auto found = m_pythonTemporaries.find(origin);
+        for (unsigned i = found == m_pythonTemporaries.end() ? 0 : found->value.size(); i--;) {
+            if (!found->value[i].isConstant())
+                functor(Py::slotOfTemporary(*this, origin, i), found->value[i]);
+        }
+    }
+
     void clearCPSCFGData();
 
     bool isRoot(BasicBlock* block) const

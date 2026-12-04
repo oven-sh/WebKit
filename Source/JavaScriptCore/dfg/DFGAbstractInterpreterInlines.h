@@ -490,7 +490,36 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
     }
         
     case PutStack: {
-        m_state.operand(node->stackAccessData()->operand) = forNode(node->child1());
+        if (node->stackAccessData()->format == FlushedJSValue && node->child1().useKind() != UntypedUse)
+            m_state.operand(node->stackAccessData()->operand).makeBytecodeTop();
+        else
+            m_state.operand(node->stackAccessData()->operand) = forNode(node->child1());
+        break;
+    }
+
+    case PyFlush:
+        break;
+
+    case PyOperation:
+    case PyTry:
+    case PyOperationVarargs:
+    case PyTryVarargs:
+    case PyIntrinsic: {
+        const AbstractValue* children[3] { };
+        for (unsigned i = 0; i < 3 && !(node->flags() & NodeHasVarArgs) && node->children.child(i); ++i)
+            children[i] = &forNode(node->children.child(i));
+        AbstractValue result;
+        bool isFolded = Py::execute(m_graph, node, children, result);
+        if (node->op() == PyOperation || node->op() == PyOperationVarargs)
+            isFolded ? didFoldClobberWorld() : clobberWorld();
+        if (node->isPyIntrinsic(Py::Intrinsic::CheckAtom))
+            filter(node->child1(), Py::SpecAtom);
+        if (node->hasStorageResult())
+            clearForNode(node);
+        else if (result.value())
+            setConstant(node, *m_graph.freeze(result.value()));
+        else if (node->hasResult())
+            setForNode(node, result);
         break;
     }
         
@@ -834,12 +863,14 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         
     case DoubleRep: {
         JSValue child = forNode(node->child1()).value();
-        if (std::optional<double> number = child.toNumberFromPrimitive()) {
+        if (std::optional<double> number = child.toNumberFromPrimitive(); number && !(m_graph.isPython() && std::isnan(*number)) && !(node->child1().useKind() == PlainNumberUse && child.hasPythonPayload())) {
             setConstant(node, jsDoubleNumber(*number));
             break;
         }
 
         SpeculatedType type = forNode(node->child1()).m_type;
+        if (type & SpecNonIntAsDouble)
+            type |= SpecAnyIntAsDouble;
         switch (node->child1().useKind()) {
         case NotCellNorBigIntUse: {
             if (type & SpecOther) {
@@ -857,7 +888,14 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         case Int32Use:
         case Int52RepUse:
         case NumberUse:
+        case PlainNumberUse:
         case RealNumberUse:
+        case PyFloatUse:
+        case PyRealFloatUse:
+            break;
+
+        case PyFloatOrEmptyUse:
+            type = SpecFullDouble;
             break;
 
         default:
@@ -870,7 +908,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         
     case Int52Rep: {
         JSValue child = forNode(node->child1()).value();
-        if (child && child.isAnyInt()) {
+        if (child && child.isAnyInt() && !child.hasPythonPayload()) {
             setConstant(node, child);
             break;
         }
@@ -882,6 +920,13 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         
     case ValueRep: {
         JSValue value = forNode(node->child1()).value();
+        if (m_graph.isPython() && node->child1().useKind() == DoubleRepUse) {
+            if (value)
+                setConstant(node, Py::boxFloat(value.asNumber()));
+            else
+                setNonCellTypeForNode(node, forNode(node->child1()).couldBeType(SpecDoubleNaN) ? Py::SpecFloat : SpecNonIntAsDouble);
+            break;
+        }
         if (value) {
             if (node->child1().useKind() == Int52RepUse) {
                 if (auto int32 = value.tryGetAsInt32())
@@ -1876,7 +1921,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
             // Is the child's type an object that isn't an other-object (i.e. object that could
             // have masquaredes-as-undefined traps) and isn't a function? Then: we should fold
             // this to true.
-            if (!(child.m_type & ~(SpecObject - SpecTypeofMightBeFunction))) {
+            if (!(child.m_type & ~(SpecObject - m_graph.typeofMightBeFunction()))) {
                 setConstant(node, jsBoolean(true));
                 constantWasSet = true;
                 break;
@@ -1973,7 +2018,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
                 break;
             }
             
-            if (!(child.m_type & SpecTypeofMightBeFunction)) {
+            if (!(child.m_type & m_graph.typeofMightBeFunction())) {
                 setConstant(node, jsBoolean(false));
                 constantWasSet = true;
                 break;
@@ -2038,7 +2083,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
                 break;
             }
             JSType type = v.asCell()->type();
-            if (type == ArrayType || type == DerivedArrayType) {
+            if (JSTypeRange { FirstArrayType, DerivedArrayType }.contains(type)) {
                 setConstant(node, jsBoolean(true));
                 break;
             }
@@ -2047,7 +2092,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
                 break;
             }
         } else {
-            if (!(child.m_type & (SpecArray | SpecDerivedArray | SpecProxyObject))) {
+            if (!(child.m_type & (SpecArray | SpecDerivedArray | SpecProxyObject | SpecPyTuple | SpecObjectOther))) {
                 setConstant(node, jsBoolean(false));
                 break;
             }
@@ -2133,7 +2178,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
 
         // FIXME: We could use the masquerades-as-undefined watchpoint here.
         // https://bugs.webkit.org/show_bug.cgi?id=144456
-        if (!(abstractChild.m_type & ~(SpecObject - SpecTypeofMightBeFunction))) {
+        if (!(abstractChild.m_type & ~(SpecObject - m_graph.typeofMightBeFunction()))) {
             setConstant(node, *m_graph.freeze(m_vm.smallStrings.objectString()));
             break;
         }
@@ -2769,7 +2814,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
                 if (structureIDEarly.isNuked())
                     return false;
 
-                if (arrayMode.arrayClass() == Array::OriginalCopyOnWriteArray) {
+                if (arrayMode.arrayClass() == Array::OriginalCopyOnWriteArray && !isTupleType(array->type())) {
 
                     WTF::loadLoadFence();
                     Butterfly* butterfly = array->butterfly();
@@ -3540,13 +3585,13 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
 
         if (childConst && childConst.isNumber()) {
             didFoldClobberWorld();
-            setConstant(node, childConst);
+            setConstant(node, childConst.withoutPythonPayload());
             break;
         }
 
         ASSERT(node->child1().useKind() == UntypedUse);
 
-        if (!(forNode(node->child1()).m_type & ~SpecBytecodeNumber)) {
+        if (!(forNode(node->child1()).m_type & ~m_graph.numbersWithoutPythonPayload())) {
             didFoldClobberWorld();
             setForNode(node, forNode(node->child1()));
             break;
@@ -3564,13 +3609,13 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
             if (childConst.isCell())
                 setConstant(node, *m_graph.freeze(childConst.asCell()));
             else
-                setConstant(node, childConst);
+                setConstant(node, childConst.withoutPythonPayload());
             break;
         }
 
         ASSERT(node->child1().useKind() == UntypedUse);
 
-        if (!(forNode(node->child1()).m_type & ~(SpecBytecodeNumber | SpecBigInt))) {
+        if (!(forNode(node->child1()).m_type & ~(m_graph.numbersWithoutPythonPayload() | SpecBigInt))) {
             didFoldClobberWorld();
             setForNode(node, forNode(node->child1()));
             break;
@@ -3587,14 +3632,14 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
             if (childConst.isNumber()) {
                 if (node->child1().useKind() == UntypedUse)
                     didFoldClobberWorld();
-                setConstant(node, childConst);
+                setConstant(node, childConst.withoutPythonPayload());
                 break;
             }
         }
 
         ASSERT(node->child1().useKind() == UntypedUse);
 
-        if (!(forNode(node->child1()).m_type & ~SpecBytecodeNumber)) {
+        if (!(forNode(node->child1()).m_type & ~m_graph.numbersWithoutPythonPayload())) {
             if (node->child1().useKind() == UntypedUse)
                 didFoldClobberWorld();
             setForNode(node, forNode(node->child1()));
@@ -3953,7 +3998,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
 
     case CreateThis: {
         if (JSValue base = forNode(node->child1()).m_value) {
-            if (auto* function = dynamicDowncast<JSFunction>(base)) {
+            if (auto* function = m_graph.functionOrNull(base)) {
                 if (FunctionRareData* rareData = function->rareData()) {
                     if (rareData->allocationProfileWatchpointSet().isStillValid() && m_graph.isWatchingStructureCacheClearedWatchpoint(node)) {
                         if (Structure* structure = rareData->objectAllocationStructure()) {
@@ -3968,7 +4013,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
             }
         }
         clobberWorld();
-        setTypeForNode(node, SpecFinalObject);
+        setTypeForNode(node, m_graph.isPython() || m_graph.m_decodesPythonFloats ? SpecObject : SpecFinalObject);
         break;
     }
 
@@ -4246,7 +4291,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
                 break;
             }
         }
-        setTypeForNode(node, SpecFunction | SpecObjectOther);
+        setTypeForNode(node, m_graph.functionSpeculation() | SpecObjectOther);
         break;
         
     case GetArgumentCountIncludingThis:
@@ -4417,6 +4462,17 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
 
     case GetInternalField: {
         AbstractValue& child = forNode(node->child1());
+        if (m_graph.isPython()) {
+            if (JSValue value = Py::constantField(node, child))
+                setConstant(node, *m_graph.freeze(value));
+            else if (node->isLengthOfTuple())
+                setNonCellTypeForNode(node, SpecInt32Only);
+            else if (node->isImmutableInternalField() && !child.isType(SpecPyRange))
+                makeHeapTopForNode(node);
+            else
+                makeBytecodeTopForNode(node);
+            break;
+        }
         if (child.m_type && !(child.m_type & ~SpecProxyObject)) {
             if (node->internalFieldIndex() == static_cast<unsigned>(ProxyObject::Field::Target)) {
                 setTypeForNode(node, SpecObject);
@@ -4980,6 +5036,8 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         // because the compilation was already invalidated.
         if (value.isClear())
             m_state.setIsValid(false);
+        if (m_graph.isPython() && (node->getHeapPrediction() & SpecEmpty))
+            value.makeBytecodeTop();
 
         if (node->hasDoubleResult()) {
             if (value.isType(SpecBytecodeDouble))
@@ -5040,6 +5098,8 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
                 break;
             } }
         }
+        if (m_graph.isPython() && (node->getHeapPrediction() & SpecEmpty))
+            result.makeBytecodeTop();
         
         if (forNode(node->child1()).changeStructure(m_graph, baseSet) == Contradiction)
             m_state.setIsValid(false);
@@ -5139,7 +5199,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
     case GetExecutable: {
         JSValue value = forNode(node->child1()).value();
         if (value) {
-            JSFunction* function = dynamicDowncast<JSFunction>(value);
+            JSFunction* function = m_graph.functionOrNull(value);
             if (function) {
                 setConstant(node, *m_graph.freeze(function->executable()));
                 break;
@@ -5452,7 +5512,7 @@ bool AbstractInterpreter<AbstractStateType>::executeEffects(unsigned clobberLimi
         else {
             // Emptiness is monotonic. And GetGlobalLexicalVariable and GetGlobalVar are tied to GlobalObject.
             // So long as it is not unlinked.
-            if (!m_graph.m_plan.isUnlinked()) {
+            if (!m_graph.m_plan.isUnlinked() && !m_graph.isPython()) {
                 if (JSValue concurrentlyRead = node->variablePointer()->get()) {
                     setTypeForNode(node, SpecBytecodeTop & ~SpecEmpty);
                     break;

@@ -628,7 +628,7 @@ static NEVER_INLINE OperationReturnType<EncodedJSValue> JIT_OPERATION_ATTRIBUTES
 
 static ALWAYS_INLINE JSString* findStringOfSharedElements(Instance* instance, JSArray* array)
 {
-    if (!isCopyOnWrite(array->indexingMode()) || !array->isToPrimitiveFastAndNonObservable())
+    if (!array->canShareButterfly() || !array->isToPrimitiveFastAndNonObservable())
         return nullptr;
     auto& strings = instance->vm->immutableButterflyToStringCache;
     auto known = strings.find(JSCellButterfly::fromButterfly(array->butterfly()));

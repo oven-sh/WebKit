@@ -22,6 +22,7 @@
 #include "FunctionRareData.h"
 #include "InternalFunction.h"
 #include "JSCInlines.h"
+#include "PyHooks.h"
 #include "MarkedSpace.h"
 #include "ObjectConstructor.h"
 #include "StructureCache.h"
@@ -210,6 +211,8 @@ JSObject* ClassTable::createThis(JSGlobalObject* globalObject, JSObject* constru
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
+    if (JSObject* existing = vm.pythonRuntime ? Py::takeObjectToConstruct(vm, newTarget) : nullptr) [[unlikely]]
+        return existing;
     JSFunction* target = dynamicDowncast<JSFunction>(newTarget);
     FunctionRareData* rareData = target ? target->rareData() : nullptr;
     Structure* remembered = rareData ? rareData->compiledAllocationStructure() : nullptr;

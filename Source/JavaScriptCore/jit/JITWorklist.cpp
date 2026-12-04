@@ -144,27 +144,28 @@ void JITWorklist::wakeThreads(const AbstractLocker& locker, unsigned enqueuedTie
         targetNumThreads = std::min(targetNumThreads, maxThreads);
     }
     while (m_numberOfActiveThreads < targetNumThreads) {
-        m_planEnqueued->notifyOne(locker);
+        if (!m_planEnqueued->notifyOne(locker))
+            break;
         m_numberOfActiveThreads++;
     }
-    ASSERT(m_numberOfActiveThreads >= 1);
 }
 
 CompilationResult JITWorklist::enqueue(Ref<JITPlan> plan)
 {
-    if (!Options::useConcurrentJIT()) {
+    auto compileNow = [&] {
 #if USE(PROTECTED_JIT)
         // Must be constructed before we allocate anything using SequesteredArenaMalloc
         ArenaLifetime saLifetime;
 #endif
-        plan->beginSignpost();
         plan->compileInThread(nullptr);
         if (plan->stage() != JITPlanStage::Canceled)
             plan->endSignpost();
         return plan->finalize();
-    }
-    ASSERT(plan->stage() == JITPlanStage::Preparing);
+    };
     plan->beginSignpost();
+    if (!Options::useConcurrentJIT())
+        return compileNow();
+    ASSERT(plan->stage() == JITPlanStage::Preparing);
 
     Locker locker { *m_lock };
     if (Options::verboseCompilationQueue()) {
@@ -177,8 +178,15 @@ CompilationResult JITWorklist::enqueue(Ref<JITPlan> plan)
     ASSERT(m_plans.find(plan->key()) == m_plans.end());
     m_plans.add(plan->key(), plan.copyRef());
     m_totalLoad += planLoad(plan);
-    m_queues[tier].append(WTF::move(plan));
+    m_queues[tier].append(plan.copyRef());
     wakeThreads(locker, tier);
+    if (!m_numberOfActiveThreads) [[unlikely]] {
+        m_queues[tier].removeLast();
+        m_totalLoad -= planLoad(plan);
+        m_plans.remove(plan->key());
+        locker.unlockEarly();
+        return compileNow();
+    }
     return CompilationResult::CompilationDeferred;
 }
 

@@ -105,7 +105,7 @@ BasicBlock* createPreHeader(Graph& graph, BlockInsertionSet& insertionSet, Basic
     
     for (unsigned predecessorIndex = 0; predecessorIndex < block->predecessors.size(); predecessorIndex++) {
         BasicBlock* predecessor = block->predecessors[predecessorIndex];
-        if (graph.m_cpsDominators->dominates(block, predecessor))
+        if (graph.m_cpsDominators->dominates(block, predecessor) && !std::exchange(predecessor->reentersLoop, false))
             continue;
         block->predecessors[predecessorIndex--] = block->predecessors.last();
         block->predecessors.removeLast();
@@ -141,6 +141,7 @@ public:
             bool needsNewPreHeader = false;
             for (unsigned predecessorIndex = loop.header().node()->predecessors.size(); predecessorIndex--;) {
                 BasicBlock* predecessor = loop.header().node()->predecessors[predecessorIndex];
+                needsNewPreHeader |= predecessor->reentersLoop;
                 if (m_graph.m_cpsDominators->dominates(loop.header().node(), predecessor))
                     continue;
                 if (!existingPreHeader) {

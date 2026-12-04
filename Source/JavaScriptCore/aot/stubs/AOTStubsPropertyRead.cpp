@@ -530,7 +530,7 @@ void answerFromObjectsAndReturn(StubAssembler& jit, ObjectLookupQuestion questio
     jit.jump().linkTo(askObjectAbove, &jit);
 
     isNoClassPrototype.link(&jit);
-    isUnknown.append(jit.branchTest8(CCallHelpers::NonZero, Address(r.object, JSCell::typeInfoFlagsOffset()), TrustedImm32(OverridesGetPrototype)));
+    isUnknown.append(jit.branchTest8(CCallHelpers::NonZero, Address(r.object, JSCell::typeInfoFlagsOffset()), TrustedImm32(MayOverrideGetPrototype)));
     jit.loadPtr(Address(r.structure, Structure::classInfoOffset()), r.index);
     jit.loadPtr(Address(r.index, OBJECT_OFFSETOF(ClassInfo, methodTable) + OBJECT_OFFSETOF(MethodTable, getOwnPropertySlot)), r.index);
     jit.branchPtr(CCallHelpers::Equal, Address(instanceGPR, AOT_INSTANCE_OFFSET(propertyCaches.lookupOfOrdinaryObjects)), r.index).linkTo(askPropertyTable, &jit);
@@ -629,7 +629,7 @@ static void addToDictionary(StubAssembler& jit, const ObjectLookupRegisters& r, 
     jit.load64(Address(structure, Structure::prototypeOffset()), objectAbove);
     cannot.append(jit.branchTest64(CCallHelpers::Zero, objectAbove));
     Jump isTop = jit.branch64(CCallHelpers::Equal, objectAbove, TrustedImm32(JSValue::ValueNull));
-    cannot.append(jit.branchTest8(CCallHelpers::NonZero, Address(objectAbove, JSCell::typeInfoFlagsOffset()), TrustedImm32(OverridesGetPrototype)));
+    cannot.append(jit.branchTest8(CCallHelpers::NonZero, Address(objectAbove, JSCell::typeInfoFlagsOffset()), TrustedImm32(MayOverrideGetPrototype)));
     loadStructure(jit, objectAbove, structure);
     cannot.append(jit.branchTest32(CCallHelpers::NonZero, Address(structure, Structure::bitFieldOffset()), TrustedImm32(Structure::s_hasReadOnlyOrGetterSetterPropertiesExcludingProtoBits)));
     cannot.append(jit.branchTest16(CCallHelpers::NonZero, Address(structure, Structure::outOfLineTypeFlagsOffset()), TrustedImm32(overridesPut)));

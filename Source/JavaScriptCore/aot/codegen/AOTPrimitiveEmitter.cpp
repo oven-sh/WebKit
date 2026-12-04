@@ -70,9 +70,29 @@ Condition PrimitiveEmitter::isUndefinedOrNull(Boxed value, uint16_t occurringPri
 
 Number PrimitiveEmitter::numberToDouble(Boxed value)
 {
+    if (m_hasPython)
+        return selectByBranch<Number>(isInt32(value), [&] { return toNumber(unboxInt32(value)); }, [&] { return unboxDouble(value); });
+    return numberToDoubleUnlessBoxedNaN(value);
+}
+
+Number PrimitiveEmitter::numberToDoubleUnlessBoxedNaN(Boxed value)
+{
     Condition holdsInt32 = isInt32(value);
     Number fromInt32 = toNumber(unboxInt32(value));
-    return select(holdsInt32, fromInt32, unboxDouble(value));
+    return select(holdsInt32, fromInt32, unboxDoubleUnlessBoxedNaN(value));
+}
+
+// JSValue::decodeBoxedNaN()
+Number PrimitiveEmitter::decodePythonFloat(Integer bits)
+{
+    Number plain(m_out.bitCast(bits.value(), Machine::Double));
+    return either<Number>(equal(plain, plain), [&] { return plain; }, [&] {
+        constexpr int64_t quiet = 1ll << 51;
+        Integer payload = bitAnd(bits, 2 * quiet - 1);
+        Integer magnitude = sub(sub(payload, 1), Integer(m_out.lShr(payload.value(), 51)));
+        Integer decoded = bitOr(Integer(m_out.bitCast(toNumber(magnitude).value(), Machine::Int64)), bitAnd(bits, INT64_MIN));
+        return Number(m_out.bitCast(select(logicalAnd(notEqual(payload, quiet), below(payload, quiet + 3)), decoded, bitAnd(bits, -quiet)).value(), Machine::Double));
+    });
 }
 
 CellPointer PrimitiveEmitter::decode(NarrowReference reference)

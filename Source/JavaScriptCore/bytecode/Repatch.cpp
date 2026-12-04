@@ -1392,6 +1392,9 @@ static InlineCacheAction tryCacheArrayPutByVal(JSGlobalObject* globalObject, Cod
     if (baseValue.asCell()->structure()->hasImmutableIndexedProperties())
         return GiveUpOnCache;
 
+    if (auto* view = dynamicDowncast<JSArrayBufferView>(baseValue); view && view->isImmutable())
+        return GiveUpOnCache;
+
     if (!index.isInt32())
         return RetryCacheLater;
 

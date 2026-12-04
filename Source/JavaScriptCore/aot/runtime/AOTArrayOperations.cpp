@@ -55,7 +55,7 @@ static bool holdsOnlyNumbersForDoubleStorage(std::span<const EncodedJSValue> val
 {
     return std::ranges::all_of(values, [](EncodedJSValue encoded) {
         JSValue value = JSValue::decode(encoded);
-        return value.isInt32() || (value.isDouble() && !std::isnan(value.asDouble()));
+        return value.isInt32() || (value.isDouble() && !std::isnan(value.asNumberUnlessBoxedNaN()));
     });
 }
 
@@ -361,7 +361,7 @@ static size_t countPresentDoubles(const double* numbers, size_t count)
 static size_t copyIntoView(JSArrayBufferView* target, size_t targetIndex, JSObject* source, size_t sourceIndex, size_t count)
 {
     size_t length = target->length();
-    if (targetIndex >= length)
+    if (targetIndex >= length || target->isImmutable())
         return 0;
     count = std::min(count, length - targetIndex);
     auto* sourceView = isViewOfNumbers(source) ? uncheckedDowncast<JSArrayBufferView>(source) : nullptr;
@@ -441,7 +441,7 @@ static size_t fillArray(VM& vm, JSArray* target, size_t targetIndex, JSValue val
         return 0;
     if (isCopyOnWrite(target->indexingMode()) && !target->tryMakeWritable(vm))
         return 0;
-    bool isPlainDouble = value.isDouble() && value.asDouble() == value.asDouble();
+    bool isPlainDouble = value.isDouble() && !std::isnan(value.asNumberUnlessBoxedNaN());
     if (shape == UndecidedShape && (value.isInt32() ? !target->tryMakeWritableInt32(vm).data() : isPlainDouble ? !target->tryMakeWritableDouble(vm).data() : !target->tryMakeWritableContiguous(vm).data()))
         return 0;
     size_t lengthBefore = target->butterfly()->publicLength();
@@ -484,7 +484,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTFillElements, size_t, (Instance* i
         return 0;
     auto* view = uncheckedDowncast<JSArrayBufferView>(to);
     size_t length = view->length();
-    if (targetIndex >= length)
+    if (targetIndex >= length || view->isImmutable())
         return 0;
     count = std::min<uint64_t>(count, length - targetIndex);
     withAdaptorOfView(view, [&]<typename Adaptor>(Adaptor) {
@@ -544,7 +544,7 @@ static size_t copyNumbersIntoArray(VM& vm, JSArray* target, size_t targetIndex, 
     } else {
         const auto* from = source->butterfly()->contiguous().data() + sourceIndex;
         count = countPresentWords(std::bit_cast<const EncodedJSValue*>(from), count);
-        copyFrom([&](size_t place) { return from[place].get(); }, [&](size_t place) { return from[place].get().asNumber(); });
+        copyFrom([&](size_t place) { return from[place].get(); }, [&](size_t place) { return from[place].get().asNumberUnlessBoxedNaN(); });
     }
     return copied;
 }
@@ -752,7 +752,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTCopyElementsDown, size_t, (Instanc
     if (isViewOfNumbers(target) && target->type() == source->type()) {
         auto* to = uncheckedDowncast<JSArrayBufferView>(target);
         auto* from = uncheckedDowncast<JSArrayBufferView>(source);
-        if (targetIndex >= to->length() || sourceIndex >= from->length())
+        if (targetIndex >= to->length() || sourceIndex >= from->length() || to->isImmutable())
             return 0;
         withAdaptorOfView(to, [&]<typename Adaptor>(Adaptor) {
             using Element = typename Adaptor::Type;
@@ -952,7 +952,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTNewArray, JSCell*, (Instance* instance, uin
         bool areInt32 = std::ranges::all_of(written, [](EncodedJSValue value) { return JSValue::decode(value).isInt32(); });
         bool areNumbers = std::ranges::all_of(written, [](EncodedJSValue value) {
             JSValue number = JSValue::decode(value);
-            return number.isNumber() && !std::isnan(number.asNumber());
+            return number.isNumber() && !std::isnan(number.asNumberUnlessBoxedNaN());
         });
         storage = areInt32 ? ArrayWithInt32 : areNumbers ? ArrayWithDouble : ArrayWithContiguous;
     }
@@ -1071,7 +1071,7 @@ static bool growFullVector(VM& vm, JSArray* array, unsigned length)
 unsigned pushToFullVector(VM& vm, JSArray* array, JSValue value)
 {
     IndexingType mode = array->indexingMode();
-    bool isTaken = mode == ArrayWithContiguous || (mode == ArrayWithInt32 ? value.isInt32() : mode == ArrayWithDouble && value.isNumber() && value.asNumber() == value.asNumber());
+    bool isTaken = mode == ArrayWithContiguous || (mode == ArrayWithInt32 ? value.isInt32() : mode == ArrayWithDouble && value.isNumber() && !std::isnan(value.asNumberUnlessBoxedNaN()));
     if (!isTaken)
         return 0;
     unsigned length = array->butterfly()->publicLength();

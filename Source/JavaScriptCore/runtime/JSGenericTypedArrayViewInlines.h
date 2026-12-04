@@ -122,7 +122,7 @@ JSGenericTypedArrayView<Adaptor>* JSGenericTypedArrayView<Adaptor>::create(JSGlo
         return nullptr;
     }
 
-    if (!ArrayBufferView::verifyByteOffsetAlignment(byteOffset, elementSize)) {
+    if (!ArrayBufferView::verifyByteOffsetAlignment(byteOffset, elementSize) || (buffer->owner() && std::bit_cast<uintptr_t>(buffer->data()) % elementSize && !Py::alignView(buffer->owner()))) {
         throwException(globalObject, scope, createRangeError(globalObject, "Byte offset is not aligned"_s));
         return nullptr;
     }
@@ -207,20 +207,8 @@ bool JSGenericTypedArrayView<Adaptor>::setWithSpecificType(
         return false;
     }
 
-    // This method doesn't support copying between the same array. Note that
-    // set() will only call this if the types differ, which implicitly guarantees
-    // that we can't be the same array. This is relevant because the way we detect
-    // non-overlapping is by checking if either (a) either array doesn't have a
-    // backing buffer or (b) the backing buffers are different, but that doesn't
-    // catch the case where it's the *same* array - fortunately though, this code
-    // path never needs to worry about that case.
-    ASSERT(static_cast<JSCell*>(this) != static_cast<JSCell*>(other));
-
     // 1) If the two arrays are non-overlapping, we can copy in any order we like
-    //    and we don't need an intermediate buffer. Arrays are definitely
-    //    non-overlapping if either one of them has no backing buffer (that means
-    //    that it *owns* its philosophical backing buffer) or if they have
-    //    different backing buffers.
+    //    and we don't need an intermediate buffer.
     // 2) If the two arrays overlap but have the same element size, we can do a
     //    memmove-like copy where we flip-flop direction based on which vector
     //    starts before the other:
@@ -237,8 +225,8 @@ bool JSGenericTypedArrayView<Adaptor>::setWithSpecificType(
     unsigned otherElementSize = sizeof(typename OtherAdaptor::Type);
 
     // Handle cases (1) and (2A).
-    if (!hasArrayBuffer() || !other->hasArrayBuffer()
-        || existingBuffer() != other->existingBuffer()
+    if (static_cast<void*>(typedVector() + offset + length) <= static_cast<void*>(other->typedVector() + otherOffset)
+        || static_cast<void*>(other->typedVector() + otherOffset + length) <= static_cast<void*>(typedVector() + offset)
         || (elementSize == otherElementSize && (static_cast<void*>(typedVector() + offset) <= static_cast<void*>(other->typedVector() + otherOffset)))
         || type == CopyType::LeftToRight) {
         for (size_t i = 0; i < length; ++i) {
@@ -560,7 +548,7 @@ bool JSGenericTypedArrayView<Adaptor>::getOwnPropertySlot(
             value = Adaptor::toJSValue(globalObject, nativeValue);
             RETURN_IF_EXCEPTION(scope, false);
         }
-        slot.setValue(thisObject, static_cast<unsigned>(PropertyAttribute::None), value);
+        slot.setValue(thisObject, thisObject->isImmutable() ? PropertyAttribute::ReadOnly | PropertyAttribute::DontDelete : 0, value);
         return true;
     }
 
@@ -591,6 +579,8 @@ bool JSGenericTypedArrayView<Adaptor>::put(
                 return true;
             return ordinarySetSlow(globalObject, thisObject, propertyName, value, slot.thisValue(), slot.isStrictMode());
         }
+        if (thisObject->isImmutable()) [[unlikely]]
+            return putByIndex(thisObject, globalObject, 0, value, slot.isStrictMode());
         // TypedArraySetElement coerces the RHS before deciding whether the index is valid, so cases like
         // '-0' and '1.1' are still obliged to give it a chance to throw. setIndex() does the same.
         if (integerIndex) [[unlikely]]
@@ -634,6 +624,12 @@ bool JSGenericTypedArrayView<Adaptor>::defineOwnProperty(
 
         if (!thisObject->inBounds(index.value()))
             return throwTypeErrorIfNeeded("Attempting to store out-of-bounds property on a typed array at index: "_s);
+
+        if (thisObject->isImmutable()) [[unlikely]] {
+            JSValue current = Adaptor::toJSValue(globalObject, thisObject->getIndexQuicklyAsNativeValue(index.value()));
+            RETURN_IF_EXCEPTION(scope, false);
+            RELEASE_AND_RETURN(scope, validateAndApplyPropertyDescriptor(globalObject, nullptr, propertyName, false, descriptor, true, PropertyDescriptor(current, PropertyAttribute::ReadOnly | PropertyAttribute::DontDelete), shouldThrow));
+        }
 
         if (descriptor.isAccessorDescriptor())
             return throwTypeErrorIfNeeded("Attempting to store accessor property on a typed array at index: "_s);
@@ -700,15 +696,19 @@ bool JSGenericTypedArrayView<Adaptor>::getOwnPropertySlotByIndex(
         value = Adaptor::toJSValue(globalObject, nativeValue);
         RETURN_IF_EXCEPTION(scope, false);
     }
-    slot.setValue(thisObject, static_cast<unsigned>(PropertyAttribute::None), value);
+    slot.setValue(thisObject, thisObject->isImmutable() ? PropertyAttribute::ReadOnly | PropertyAttribute::DontDelete : 0, value);
     return true;
 }
 
 template<typename Adaptor>
 bool JSGenericTypedArrayView<Adaptor>::putByIndex(
-    JSCell* cell, JSGlobalObject* globalObject, unsigned propertyName, JSValue value, bool)
+    JSCell* cell, JSGlobalObject* globalObject, unsigned propertyName, JSValue value, bool shouldThrow)
 {
     JSGenericTypedArrayView* thisObject = uncheckedDowncast<JSGenericTypedArrayView>(cell);
+    if (thisObject->isImmutable()) [[unlikely]] {
+        auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+        return typeError(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError);
+    }
     thisObject->setIndex(globalObject, propertyName, value);
     return true;
 }
@@ -765,7 +765,7 @@ void JSGenericTypedArrayView<Adaptor>::visitChildrenImpl(JSCell* cell, Visitor& 
 
     {
         Locker locker { thisObject->cellLock() };
-        mode = thisObject->m_mode;
+        mode = thisObject->mode();
         vector = thisObject->vector();
         byteSize = thisObject->byteLengthRaw();
     }
@@ -851,7 +851,7 @@ template<typename Adaptor> inline bool JSGenericTypedArrayView<Adaptor>::canGetI
 
 template<typename Adaptor> inline bool JSGenericTypedArrayView<Adaptor>::canSetIndexQuickly(size_t i, JSValue value) const
 {
-    return inBounds(i) && value.isNumber() && Adaptor::canConvertToJSQuickly;
+    return inBounds(i) && value.isNumber() && Adaptor::canConvertToJSQuickly && !isImmutable();
 }
 
 template<typename Adaptor> inline typename Adaptor::Type JSGenericTypedArrayView<Adaptor>::getIndexQuicklyAsNativeValue(size_t i) const
@@ -867,7 +867,7 @@ template<typename Adaptor> inline JSValue JSGenericTypedArrayView<Adaptor>::getI
 
 template<typename Adaptor> inline void JSGenericTypedArrayView<Adaptor>::setIndexQuicklyToNativeValue(size_t i, typename Adaptor::Type value)
 {
-    ASSERT(inBounds(i));
+    ASSERT(inBounds(i) && !isImmutable());
     typedVector()[i] = value;
 }
 

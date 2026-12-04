@@ -1310,7 +1310,7 @@ void generateCallEngineCallee(StubAssembler& jit)
     jit.load8(Address(calleeGPR, JSCell::typeInfoTypeOffset()), word);
     jit.sub32(TrustedImm32(JSFunctionType), word);
     mayBeCallable.append(jit.branch32(CCallHelpers::BelowOrEqual, word, TrustedImm32(InternalFunctionType - JSFunctionType)));
-    Jump hasNoCallData = jit.branchTest8(CCallHelpers::Zero, Address(calleeGPR, JSCell::typeInfoFlagsOffset()), TrustedImm32(OverridesGetCallData));
+    Jump hasNoCallData = jit.branchTest8(CCallHelpers::Zero, Address(calleeGPR, JSCell::typeInfoFlagsOffset()), TrustedImm32(MayOverrideGetCallData));
     mayBeCallable.append(jit.branchIfNotType(calleeGPR, ProxyObjectType));
     mayBeCallable.append(jit.branchTest8(CCallHelpers::NonZero, Address(calleeGPR, JSCell::typeInfoFlagsOffset()), TrustedImm32(ImplementsDefaultHasInstance)));
     hasNoCallData.link(&jit);

@@ -222,6 +222,7 @@ module DSL
 #include "PrivateFieldPutKind.h"
 #include "PutByStatus.h"
 #include "PutByIdFlags.h"
+#include "PyHooks.h"
 #include "ToThisStatus.h"
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN

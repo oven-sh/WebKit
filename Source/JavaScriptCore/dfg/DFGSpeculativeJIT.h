@@ -1677,6 +1677,10 @@ public:
     void compileCreateAsyncGenerator(Node*);
     void compileNewObject(Node*);
     void compileNewInternalFieldObject(Node*);
+    struct Python;
+    std::array<Node*, Py::maxPendingRetains> m_unretainedInPython { };
+    void compilePython(Node*);
+    void speculatePython(Edge);
     void compileNewPromise(Node*);
     void compileToPrimitive(Node*);
     void compileToPropertyKey(Node*);

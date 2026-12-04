@@ -137,7 +137,7 @@ void JIT::emit_op_typeof_is_undefined(const JSInstruction* currentInstruction)
     Jump done = jump();
     
     isCell.link(this);
-    Jump isMasqueradesAsUndefined = branchTest8(NonZero, Address(regT0, JSCell::typeInfoFlagsOffset()), TrustedImm32(MasqueradesAsUndefined));
+    Jump isMasqueradesAsUndefined = branch8(Equal, Address(regT0, JSCell::typeInfoFlagsOffset()), TrustedImm32(inlineFlagsOfMasqueraders));
     move(TrustedImm32(0), regT0);
     Jump notMasqueradesAsUndefined = jump();
 
@@ -406,7 +406,7 @@ void JIT::emit_op_jeq_null(const JSInstruction* currentInstruction)
     Jump isImmediate = branchIfNotCell(regT0);
 
     // First, handle JSCell cases - check MasqueradesAsUndefined bit on the structure.
-    Jump isNotMasqueradesAsUndefined = branchTest8(Zero, Address(regT0, JSCell::typeInfoFlagsOffset()), TrustedImm32(MasqueradesAsUndefined));
+    Jump isNotMasqueradesAsUndefined = branch8(NotEqual, Address(regT0, JSCell::typeInfoFlagsOffset()), TrustedImm32(inlineFlagsOfMasqueraders));
     emitLoadStructure(vm(), regT0, regT2);
     loadGlobalObject(regT0);
     addJump(branchPtr(Equal, Address(regT2, Structure::realmOffset()), regT0), target);
@@ -431,7 +431,7 @@ void JIT::emit_op_jneq_null(const JSInstruction* currentInstruction)
     Jump isImmediate = branchIfNotCell(regT0);
 
     // First, handle JSCell cases - check MasqueradesAsUndefined bit on the structure.
-    addJump(branchTest8(Zero, Address(regT0, JSCell::typeInfoFlagsOffset()), TrustedImm32(MasqueradesAsUndefined)), target);
+    addJump(branch8(NotEqual, Address(regT0, JSCell::typeInfoFlagsOffset()), TrustedImm32(inlineFlagsOfMasqueraders)), target);
     emitLoadStructure(vm(), regT0, regT2);
     loadGlobalObject(regT0);
     addJump(branchPtr(NotEqual, Address(regT2, Structure::realmOffset()), regT0), target);
@@ -960,6 +960,7 @@ void JIT::emit_op_to_number(const JSInstruction* currentInstruction)
 
     auto isInt32 = branchIfInt32(regT0);
     addSlowCase(branchIfNotNumber(regT0));
+    addSlowCase(branchIfMayHavePythonPayload(regT0, regT2));
     if (arithProfile && shouldEmitProfiling())
         arithProfile->emitUnconditionalSet(*this, UnaryArithProfile::observedNumberBits());
     isInt32.link(this);
@@ -986,6 +987,7 @@ void JIT::emit_op_to_numeric(const JSInstruction* currentInstruction)
 
     isNotCell.link(this);
     addSlowCase(branchIfNotNumber(regT0));
+    addSlowCase(branchIfMayHavePythonPayload(regT0, regT2));
     if (arithProfile && shouldEmitProfiling())
         move(TrustedImm32(UnaryArithProfile::observedNumberBits()), regT5);
     isBigInt.link(this);
@@ -1259,7 +1261,7 @@ void JIT::emit_op_eq_null(const JSInstruction* currentInstruction)
     emitGetVirtualRegister(src1, regT0);
     Jump isImmediate = branchIfNotCell(regT0);
 
-    Jump isMasqueradesAsUndefined = branchTest8(NonZero, Address(regT0, JSCell::typeInfoFlagsOffset()), TrustedImm32(MasqueradesAsUndefined));
+    Jump isMasqueradesAsUndefined = branch8(Equal, Address(regT0, JSCell::typeInfoFlagsOffset()), TrustedImm32(inlineFlagsOfMasqueraders));
     move(TrustedImm32(0), regT0);
     Jump wasNotMasqueradesAsUndefined = jump();
 
@@ -1291,7 +1293,7 @@ void JIT::emit_op_neq_null(const JSInstruction* currentInstruction)
     emitGetVirtualRegister(src1, regT0);
     Jump isImmediate = branchIfNotCell(regT0);
 
-    Jump isMasqueradesAsUndefined = branchTest8(NonZero, Address(regT0, JSCell::typeInfoFlagsOffset()), TrustedImm32(MasqueradesAsUndefined));
+    Jump isMasqueradesAsUndefined = branch8(Equal, Address(regT0, JSCell::typeInfoFlagsOffset()), TrustedImm32(inlineFlagsOfMasqueraders));
     move(TrustedImm32(1), regT0);
     Jump wasNotMasqueradesAsUndefined = jump();
 
@@ -1356,7 +1358,7 @@ void JIT::emit_op_enter(const JSInstruction*)
     }
 
     if (localsToInit) {
-        moveTrustedValue(jsUndefined(), scratch3GPR);
+        moveTrustedValue(m_unlinkedCodeBlock->isPython() ? JSValue() : jsUndefined(), scratch3GPR);
 #if CPU(ARM64)
         unsigned index = 0;
         if (localsToInit & 0x1) {
@@ -1502,7 +1504,8 @@ void JIT::emit_op_create_this(const JSInstruction* currentInstruction)
     RegisterID scratchReg = regT3;
 
     emitGetVirtualRegister(callee, calleeReg);
-    addSlowCase(branchIfNotFunction(calleeReg));
+    if (!m_unlinkedCodeBlock->isPython())
+        addSlowCase(branchIfNotFunction(calleeReg));
     loadPtr(Address(calleeReg, JSFunction::offsetOfExecutableOrRareData()), rareDataReg);
     addSlowCase(branchTestPtr(Zero, rareDataReg, TrustedImm32(JSFunction::rareDataTag)));
     loadPtr(Address(rareDataReg, FunctionRareData::offsetOfObjectAllocationProfile() + ObjectAllocationProfileWithPrototype::offsetOfAllocator() - JSFunction::rareDataTag), allocatorReg);

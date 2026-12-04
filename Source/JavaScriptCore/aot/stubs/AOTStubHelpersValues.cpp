@@ -24,6 +24,30 @@
 
 namespace JSC { namespace AOT {
 
+void makeExponentOfNaNIfFalsy(StubAssembler& jit, GPRReg bits)
+{
+    jit.lshift64(TrustedImm32(1), bits);
+    if (!jit.policy().decodesPythonFloats) {
+        jit.sub64(TrustedImm32(1), bits);
+        return jit.urshift64(TrustedImm32(53), bits);
+    }
+    jit.rotateRight64(TrustedImm32(53), bits);
+    JumpList isFalsy { jit.branchTest64(CCallHelpers::Zero, bits) };
+    isFalsy.append(jit.branch64(CCallHelpers::Equal, bits, TrustedImm32(1 << 12 | 0x7ff)));
+    JumpList isTruthy { jit.branchTest64(CCallHelpers::PositiveOrZero, bits) };
+    jit.add64(TrustedImm32(1), bits);
+    isTruthy.append(jit.branchTest32(CCallHelpers::NonZero, bits, TrustedImm32(0x7ff)));
+    jit.lshift64(TrustedImm32(1), bits);
+    jit.sub64(TrustedImm32(1 << 13), bits);
+    isTruthy.append(jit.branch64(CCallHelpers::Below, bits, TrustedImm32(2 << 13)));
+    isFalsy.link(&jit);
+    jit.move(TrustedImm32(0x7ff), bits);
+    Jump done = jit.jump();
+    isTruthy.link(&jit);
+    jit.move(TrustedImm32(0), bits);
+    done.link(&jit);
+}
+
 void unboxDouble(StubAssembler& jit, GPRReg boxed, GPRReg scratch, FPRReg result)
 {
     jit.unboxDoubleWithoutAssertions(boxed, scratch, result);

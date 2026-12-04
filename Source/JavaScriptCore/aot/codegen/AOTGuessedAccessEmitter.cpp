@@ -967,6 +967,8 @@ void GuessedAccessEmitter::generateElementStore(const ValueContext& value)
 
     CellPointer owner = elementsOwnerOrElse(value, object, failure);
     Word32 index = indexOrElse(position, failure);
+    if (storesInView)
+        elements.continueWhereIsMutable(owner, failure);
     if (storesInViewOfSeveralKinds(value.value())) {
         branchUnless(isNumber(stored), failure);
         Number element = numberToDouble(stored);

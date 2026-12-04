@@ -740,6 +740,13 @@ NEVER_INLINE void ParkingLot::unparkAll(const void* address)
     unparkCount(address, UINT_MAX);
 }
 
+void ParkingLot::forgetAllThreads()
+{
+    new (NotNull, &hashtablesLock) WordLock;
+    hashtables = nullptr;
+    hashtable.store(nullptr);
+}
+
 NEVER_INLINE void ParkingLot::forEachImpl(NOESCAPE const ScopedLambda<void(uintptr_t, const void*)>& callback)
 {
     Vector<Bucket*> bucketsToUnlock = lockHashtable();

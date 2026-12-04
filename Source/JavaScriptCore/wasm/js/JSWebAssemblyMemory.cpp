@@ -102,7 +102,7 @@ void JSWebAssemblyMemory::associateArrayBuffer(JSGlobalObject* globalObject, boo
         if (m_memory->sharingMode() == MemorySharingMode::Shared)
             m_buffer->makeShared();
     }
-    m_buffer->makeWasmMemory();
+    m_buffer->makeWasmMemory(m_memory->handle());
 
     auto* arrayBuffer = createBufferWrapper(vm, globalObject);
     if (m_buffer->isResizableNonShared())
@@ -161,7 +161,7 @@ JSArrayBuffer* JSWebAssemblyMemory::buffer(JSGlobalObject* globalObject)
 
     if (m_memory->sharingMode() == MemorySharingMode::Shared && m_memory->shared()) {
         m_buffer = ArrayBuffer::createShared(*m_memory->shared());
-        m_buffer->makeWasmMemory();
+        m_buffer->makeWasmMemory(m_memory->handle());
     } else {
         Ref<BufferMemoryHandle> protectedHandle = m_memory->handle();
         void* memory = m_memory->basePointer();
@@ -169,7 +169,7 @@ JSArrayBuffer* JSWebAssemblyMemory::buffer(JSGlobalObject* globalObject)
         ASSERT(memory);
         auto destructor = createSharedTask<void(void*)>([protectedHandle = WTF::move(protectedHandle)] (void*) { });
         m_buffer = ArrayBuffer::createFromBytes({ static_cast<const uint8_t*>(memory), size }, WTF::move(destructor));
-        m_buffer->makeWasmMemory();
+        m_buffer->makeWasmMemory(m_memory->handle());
         if (m_memory->sharingMode() == MemorySharingMode::Shared)
             m_buffer->makeShared();
     }

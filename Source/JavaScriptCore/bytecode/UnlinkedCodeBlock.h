@@ -141,6 +141,7 @@ struct UnlinkedSimpleJumpTable {
 };
 
 class UnlinkedCodeBlock : public JSCell {
+    friend struct Py::Inspector;
 public:
     typedef JSCell Base;
     static constexpr unsigned StructureFlags = Base::StructureFlags;
@@ -185,6 +186,17 @@ public:
     // (a sampling hook inside malloc): unlike expressionInfo() it never decodes. On the result use decodeEntryForInstPC(),
     // which does neither; entryForInstPC() and lineColumnInTextForInstPC() fill a cache.
     ExpressionInfo* expressionInfoIfDecoded() const { return m_expressionInfo.get(); }
+
+    // A Python function called with another number of arguments has to bind them.
+    bool isPython() const { return m_pythonArgumentCountIncludingThis; }
+    unsigned pythonArgumentCountIncludingThis() const { return m_pythonArgumentCountIncludingThis; }
+    void setPythonArgumentCountIncludingThis(unsigned count) { m_pythonArgumentCountIncludingThis = count; }
+    unsigned pythonBytecodeCost() const { return WTF::unalignedLoad<unsigned>(m_instructions->prefix()); }
+    void setPythonConstants(FixedVector<WriteBarrier<Unknown>>&& constants)
+    {
+        Locker locker { cellLock() };
+        m_constantRegisters = WTF::move(constants);
+    }
 
     bool hasCheckpoints() const { return m_hasCheckpoints; }
     void setHasCheckpoints() { m_hasCheckpoints = true; }
@@ -346,8 +358,11 @@ public:
 #if ENABLE(DFG_JIT)
     bool hasExitSite(const ConcurrentJSLocker& locker, const DFG::FrequentExitSite& site) const
     {
+        if (isPython() && DFG::PythonExitSites::covers(site.kind()))
+            return pythonExitSites().contains(site);
         return m_exitProfile.hasExitSite(locker, site);
     }
+    DFG::PythonExitSites pythonExitSites() const { return { static_cast<uint8_t*>(const_cast<void*>(m_instructions->rawPointer())) }; }
 
     bool hasExitSite(const DFG::FrequentExitSite& site)
     {
@@ -534,6 +549,7 @@ private:
     std::unique_ptr<ExpressionInfo> m_expressionInfo;
     const void* m_cachedExpressionInfo { nullptr }; // the CachedExpressionInfo record expressionInfoSlow() decodes m_expressionInfo from, while that is null
     uint32_t m_cachedRecordOffset { 0 }; // of this block's own record in that payload, while m_cachedPayloadIndex is set
+    unsigned m_pythonArgumentCountIncludingThis { 0 };
     std::unique_ptr<ValueAndArrayProfiles> m_valueAndArrayProfiles;
     FixedVector<BinaryArithProfile> m_binaryArithProfiles;
     FixedVector<UnaryArithProfile> m_unaryArithProfiles;

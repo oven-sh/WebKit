@@ -41,11 +41,11 @@ class LLIntOffsetsExtractor;
 
 static constexpr unsigned MasqueradesAsUndefined = 1; // WebCore uses MasqueradesAsUndefined to make document.all undetectable.
 static constexpr unsigned ImplementsDefaultHasInstance = 1 << 1;
-static constexpr unsigned OverridesGetCallData = 1 << 2; // Need this flag if you implement [[Callable]] interface, which means overriding getCallData. The object may not be callable since getCallData can say it is not callable.
+static constexpr unsigned OverridesGetCallData = 1 << 6; // Need this flag if you implement [[Callable]] interface, which means overriding getCallData. The object may not be callable since getCallData can say it is not callable.
 static constexpr unsigned OverridesGetOwnPropertySlot = 1 << 3;
 static constexpr unsigned OverridesGetPrototype = 1 << 4;
 static constexpr unsigned HasStaticPropertyTable = 1 << 5;
-static constexpr unsigned IsPristine = 1 << 6;
+static constexpr unsigned IsPristine = 1 << 2;
 static constexpr unsigned TypeInfoPerCellBit = 1 << 7; // Unlike other inline flags, this will only be set on the cell itself and will not be set on the Structure.
 
 // Out of line flags.
@@ -65,6 +65,15 @@ static constexpr unsigned WriteHooksHonorImmutableProperties = 1 << 19;
 static constexpr unsigned GetOwnPropertySlotMayBeWrongAboutDontEnum = 1 << 20;
 static constexpr unsigned OverridesIsExtensible = 1 << 21;
 static constexpr unsigned HasPristineNames = 1 << 22; // Structure::setPristineBits() alone sets it. IsPristine is what the cells copy: the same, and where pristineFlagOfCellCoversElements() only beside pristine elements.
+static constexpr unsigned IsPythonObject = 1 << 23; // See Structure::pythonType().
+
+// A Python cell counts references in the byte of its inline flags. See PyLife.h. If JavaScript can see it, IsPristine and OverridesGetOwnPropertySlot are right.
+static constexpr unsigned CountsReferences = MasqueradesAsUndefined;
+static constexpr unsigned OneReference = 16;
+static constexpr unsigned MayOverrideGetCallData = OverridesGetCallData | CountsReferences;
+static constexpr unsigned MayOverrideGetPrototype = OverridesGetPrototype | CountsReferences;
+static constexpr unsigned inlineFlagsOfMasqueraders = MasqueradesAsUndefined | ImplementsDefaultHasInstance | OverridesGetCallData;
+static constexpr unsigned inlineFlagsOfPythonObjects = OverridesGetCallData | OverridesGetOwnPropertySlot | OverridesGetPrototype;
 
 static constexpr unsigned numberOfInlineBits = 8;
 
@@ -116,6 +125,7 @@ public:
     bool overridesGetPrototype() const { return isSetOnFlags1<OverridesGetPrototype>(); }
     bool overridesIsExtensible() const { return isSetOnFlags2<OverridesIsExtensible>(); }
     bool isPristine() const { return isSetOnFlags1<IsPristine>(); }
+    bool isPythonObject() const { return isSetOnFlags2<IsPythonObject>(); }
     bool hasPristineNames() const { return isSetOnFlags2<HasPristineNames>(); }
     bool writeHooksHonorImmutableProperties() const { return isSetOnFlags2<WriteHooksHonorImmutableProperties>(); }
     bool prohibitsPropertyCaching() const { return isSetOnFlags2<ProhibitsPropertyCaching>(); }

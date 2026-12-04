@@ -251,7 +251,7 @@ bool PropertyDescriptor::equalTo(JSGlobalObject* globalObject, const PropertyDes
     if (m_value) {
         bool isSame = sameValue(globalObject, other.m_value, m_value);
         RETURN_IF_EXCEPTION(scope, false);
-        if (!isSame)
+        if (!isSame || (other.m_value != m_value && (other.m_value.hasPythonPayload() || m_value.hasPythonPayload()) && !(other.m_attributes & m_attributes & PropertyAttribute::ReadOnly)))
             return false;
     }
     return (!m_getter || JSValue::strictEqual(globalObject, other.m_getter, m_getter))

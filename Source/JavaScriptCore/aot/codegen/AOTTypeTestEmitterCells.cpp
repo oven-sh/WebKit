@@ -272,7 +272,7 @@ Condition TypeTestEmitter::isCallableByStub(CellPointer cell)
 
 Condition TypeTestEmitter::isCallableByCallData(CellPointer cell)
 {
-    return either<Condition>(hasNoBits(loadByte(cell, m_heaps.JSCell_typeInfoFlags), OverridesGetCallData), [&] {
+    return either<Condition>(hasNoBits(loadByte(cell, m_heaps.JSCell_typeInfoFlags), MayOverrideGetCallData), [&] {
         return boolean(false);
     }, [&] {
         return callWithoutSite<Condition>(RuntimeOperation::IsCallable, { cell }, { .isOnRarePath = true });

@@ -29,12 +29,12 @@
 #if ENABLE(DFG_JIT)
 
 #include "DFGMinifiedIDInlines.h"
-#include "DFGNode.h"
+#include "DFGGraph.h"
 #include "JSCJSValueInlines.h"
 
 namespace JSC { namespace DFG {
 
-MinifiedNode MinifiedNode::fromNode(Node* node)
+MinifiedNode MinifiedNode::fromNode(Graph& graph, Node* node)
 {
     ASSERT(belongsInMinifiedGraph(node->op()));
     MinifiedNode result;
@@ -43,7 +43,7 @@ MinifiedNode MinifiedNode::fromNode(Node* node)
     result.m_isPhantomDirectArguments = node->op() == PhantomDirectArguments;
     result.m_isPhantomClonedArguments = node->op() == PhantomClonedArguments;
     if (hasConstant(node->op()))
-        result.m_info = JSValue::encode(node->asJSValue());
+        result.m_info = JSValue::encode(graph.constantForExit(node));
     else {
         ASSERT(node->op() == PhantomDirectArguments || node->op() == PhantomClonedArguments);
         result.m_info = std::bit_cast<uintptr_t>(node->origin.semantic.inlineCallFrame());

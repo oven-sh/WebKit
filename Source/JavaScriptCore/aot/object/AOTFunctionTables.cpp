@@ -553,6 +553,18 @@ bool hasOwnAwait(JSCell* cell)
     return function && !std::ranges::binary_search(programTables().asyncFunctionsWithoutAwait(), sourceFunctionOf(*function).index());
 }
 
+bool hasThis(JSCell* cell)
+{
+    std::optional<FunctionID> function = functionOf(cell);
+    return !function || functionKindData(*function).hasThis;
+}
+
+bool isWrittenAsMethod(JSCell* cell)
+{
+    std::optional<FunctionID> function = functionOf(cell);
+    return function && functionKindData(*function).callable() == CallableKind::Method;
+}
+
 bool mayImportOwnOriginal(JSCell* cell)
 {
     std::optional<FunctionID> function = functionOf(cell);

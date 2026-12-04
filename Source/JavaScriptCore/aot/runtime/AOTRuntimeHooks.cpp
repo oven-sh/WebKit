@@ -293,6 +293,20 @@ void didMoveStorageOf(VM& vm, JSCell* view)
         instance->state->statics->didMoveStorageOf(view);
 }
 
+void saveVariablesOfThread(VM& vm, VM::SaveVariable saveBytes)
+{
+    auto save = [&](auto&... variables) {
+        static constexpr uint64_t zero = 0;
+        (saveBytes(&variables, sizeof(variables), &zero), ...);
+    };
+    save(vm.aotState().classPrototypeBeingDefined, vm.aotState().unobservedClassHolder, vm.aotState().classCalledWithoutNew);
+    for (Instance* instance : vm.aotState().instances) {
+        CoroutineWords& words = instance->coroutines;
+        save(words.stepInProgress, words.resumableFrame, words.enteredFrame, words.enteredAsyncGenerator, words.promiseOfEnteredHandler, words.asyncContextIsPutBack, words.handlerReturnsFulfillment,
+            words.nextEntryEndsJob, words.waiterToResume, words.waiterResolution, words.waiterAsyncContext);
+    }
+}
+
 void didChangeMicrotaskQueueing(VM& vm)
 {
     for (Instance* instance : vm.aotState().instances) {

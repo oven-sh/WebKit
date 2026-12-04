@@ -37,6 +37,7 @@
 #include "MachineContext.h"
 #include "MacroAssemblerCodeRef.h"
 #include "VMEntryScopeInlines.h"
+#include "PyHooks.h"
 #include "VMInlines.h"
 #include "VMManager.h"
 #include "VMTrapsInlines.h"
@@ -506,6 +507,8 @@ bool VMTraps::handleTraps(VMTraps::BitField mask)
             [[fallthrough]];
 
         case NeedTermination:
+            if (vm.hasOtherPythonThreads && !Py::isTerminationForThisThread())
+                continue;
             vm.setHasTerminationRequest();
             scope.release();
             if (!isDeferringTermination())

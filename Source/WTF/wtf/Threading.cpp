@@ -40,7 +40,7 @@
 #include <wtf/text/AtomString.h>
 #include <wtf/threads/Signals.h>
 
-#if ENABLE(AOT)
+#if USE(BUN_JSC_ADDITIONS)
 #include <wtf/MonotonicTime.h>
 #include <wtf/SafeStrerror.h>
 #endif
@@ -197,7 +197,7 @@ uint32_t ThreadLike::currentSequence()
     if (uint32_t uid = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(dispatch_get_specific(&s_uid))))
         return uid;
 #endif
-    return Thread::currentSingleton().uid();
+    return Thread::currentSingleton().sequence();
 }
 
 struct Thread::NewThreadContext : public ThreadSafeRefCounted<NewThreadContext> {
@@ -314,7 +314,7 @@ void Thread::entryPoint(NewThreadContext* newThreadContext)
     function();
 }
 
-#if ENABLE(AOT)
+#if USE(BUN_JSC_ADDITIONS)
 bool Thread::s_survivesFailedCreation { false };
 
 void Thread::setSurvivesFailedCreation()
@@ -364,7 +364,7 @@ RefPtr<Thread> Thread::tryCreate(ASCIILiteral name, Function<void()>&& entryPoin
                 stackSpec = StackAllocationSpecification::RequestSize(maybeSize.value());
         }
         bool success = thread->establishHandle(context.get(), stackSpec, qos, schedulingPolicy);
-#if ENABLE(AOT)
+#if USE(BUN_JSC_ADDITIONS)
         for (MonotonicTime deadline = MonotonicTime::now() + timeToWaitForRoom; !success && errno == EAGAIN && MonotonicTime::now() < deadline;) [[unlikely]] {
             sleep(10_ms);
             success = thread->establishHandle(context.get(), stackSpec, qos, schedulingPolicy);
@@ -400,6 +400,28 @@ bool processIsShuttingDown()
     return false;
 }
 #endif
+
+WordLock Thread::s_exitLock;
+
+void Thread::willFork()
+{
+    s_exitLock.lock();
+}
+
+// What belongs to the other threads may be locked for good, so the child leaves it alone.
+void Thread::didFork(bool isChild)
+{
+    if (!isChild)
+        return s_exitLock.unlock();
+    Thread& current = currentSingleton();
+    new (NotNull, &s_exitLock) WordLock;
+    (new (NotNull, &allThreads()) ThreadSafeWeakHashSet<Thread>)->add(current);
+    for (auto& group : current.m_threadGroups.values())
+        (new (NotNull, &group->m_threads) ListHashSet<Ref<Thread>>)->add(current);
+#if USE(PTHREADS)
+    current.establishPlatformSpecificHandle(pthread_self());
+#endif
+}
 
 void Thread::didExit()
 {

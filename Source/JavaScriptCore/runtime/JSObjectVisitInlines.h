@@ -56,7 +56,7 @@ ALWAYS_INLINE void JSObjectWithButterfly::markAuxiliaryAndVisitOutOfLineProperti
     if (!butterfly)
         return;
 
-    if (isCopyOnWrite(structure->indexingMode())) {
+    if (isCopyOnWrite(structure->indexingMode()) && !isTupleType(type())) {
         if (!JSCellButterfly::isOutsideHeap(butterfly))
             visitor.append(std::bit_cast<WriteBarrier<JSCell>>(JSCellButterfly::fromButterfly(butterfly)));
         return;

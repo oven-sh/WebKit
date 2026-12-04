@@ -276,7 +276,7 @@ inline unsigned JSGlobalObject::WeakCustomGetterOrSetterHash<T>::hash(const Prop
 inline bool JSGlobalObject::isOriginalArrayStructureWithImmutableProperties(Structure* structure)
 {
     if (structure->transitionKind() != TransitionKind::MakePropertiesImmutable)
-        return false;
+        return structure->typeInfo().type() == PyTupleType && structure->realm() == this;
     Structure* previous = structure->previousID();
     return previous && isOriginalArrayStructure(previous);
 }

@@ -42,6 +42,7 @@ public:
     // Define the maximum storage vector length to be 2^32 / sizeof(JSValue) / 2 to ensure that
     // there is no risk of overflow.
     static constexpr unsigned maximumLength = 0x10000000;
+    static constexpr unsigned maximumLengthForPython = 0x7fffff00;
     
     static constexpr ptrdiff_t offsetOfIndexingHeader() { return -static_cast<ptrdiff_t>(sizeof(IndexingHeader)); }
     
@@ -59,7 +60,7 @@ public:
     
     void setVectorLength(uint32_t length)
     {
-        RELEASE_ASSERT(length <= maximumLength);
+        RELEASE_ASSERT(length <= maximumLengthForPython);
         u.lengths.vectorLength = length;
     }
     

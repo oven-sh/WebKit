@@ -77,7 +77,7 @@ public:
 
     WTF_EXPORT_PRIVATE ~AutomaticThreadCondition();
     
-    WTF_EXPORT_PRIVATE void notifyOne(const AbstractLocker&);
+    WTF_EXPORT_PRIVATE bool notifyOne(const AbstractLocker&); // False if the thread could not be started.
     WTF_EXPORT_PRIVATE void notifyAll(const AbstractLocker&);
     
     // You can reuse this condition for other things, just as you would any other condition.
@@ -116,6 +116,11 @@ public:
     // strong ref to AutomaticThreadCondition and the underlying thread holds a strong ref to
     // AutomaticThread).
     virtual ~AutomaticThread();
+
+    // For a child process that goes on without exec(). Waits until every automatic thread is idle.
+    static void endIdleThreads();
+    static void willFork();
+    static void didFork(bool isChild);
     
     // Sometimes it's possible to optimize for the case that there is no underlying thread.
     bool hasUnderlyingThread(const AbstractLocker&) const { return m_hasUnderlyingThread; }
@@ -132,7 +137,7 @@ public:
 
     void join();
 
-#if ENABLE(AOT)
+#if USE(BUN_JSC_ADDITIONS)
     // Starts the underlying thread if there is none. False where Thread::survivesFailedCreation() and the system refuses a thread.
     WTF_EXPORT_PRIVATE bool tryEnsureUnderlyingThread(const AbstractLocker&);
 #endif
@@ -195,7 +200,7 @@ protected:
     // or to specify a custom stack size.
     virtual StackAllocationSpecification stackSpecification() { return { }; }
 
-#if ENABLE(AOT)
+#if USE(BUN_JSC_ADDITIONS)
     // Whether the work gets done without this thread too, by whoever made it available. Where Thread::survivesFailedCreation(), such a thread
     // that cannot be started (the limit on threads is reached) is left out, and the next notification tries again. Any other crashes.
     virtual bool isOptional() const { return false; }
@@ -204,7 +209,7 @@ protected:
 private:
     friend class AutomaticThreadCondition;
 
-#if ENABLE(AOT)
+#if USE(BUN_JSC_ADDITIONS)
     enum class FailedCreation : bool { Crashes, IsReported };
     void start(const AbstractLocker&, FailedCreation = FailedCreation::Crashes);
 #else

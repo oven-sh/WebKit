@@ -208,8 +208,11 @@ std::optional<Operand> ElementAccessEmitter::rawElementToStore(const ArrayStorag
 {
     const Type& type = typeOf(stored);
     Operand operand = get(stored);
+    auto looksForNaN = [&] {
+        return !canStoreWithoutConversion(types(), form.kind, typeIDOf(stored)) && !AOT::hasFlag(build().options().testing, Wire::TestingSwitch::AssumeNoNaNStores);
+    };
     auto numberToStore = [&](Number number) -> Operand {
-        if (!canStoreWithoutConversion(types(), form.kind, typeIDOf(stored)) && !AOT::hasFlag(build().options().testing, Wire::TestingSwitch::AssumeNoNaNStores))
+        if (looksForNaN())
             branchUnless(equal(number, number), doesNotFit);
         return number;
     };
@@ -248,7 +251,7 @@ std::optional<Operand> ElementAccessEmitter::rawElementToStore(const ArrayStorag
         Boxed boxed = operand.as<Boxed>();
         if (!type.isNumber())
             branchUnless(isNumber(boxed), doesNotFit);
-        return numberToStore(numberToDouble(boxed));
+        return numberToStore(looksForNaN() ? numberToDoubleUnlessBoxedNaN(boxed) : numberToDouble(boxed));
     }
     }
     RELEASE_ASSERT_NOT_REACHED();

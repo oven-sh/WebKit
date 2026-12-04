@@ -36,6 +36,7 @@
 #include "JSObjectInlines.h"
 #include "LLIntEntrypoint.h"
 #include "ProxyObject.h"
+#include "PyHooks.h"
 #include "Repatch.h"
 #include "VMTrapsInlines.h"
 
@@ -44,6 +45,7 @@ namespace JSC {
 inline void* throwNotAFunctionErrorFromCallIC(JSGlobalObject* globalObject, JSCell* owner, JSValue callee, JSValue receiver, CallLinkInfo* callLinkInfo)
 {
     VM& vm = getVM(globalObject);
+
     auto scope = DECLARE_THROW_SCOPE(vm);
     auto errorMessage = constructErrorMessage(globalObject, callee, "is not a function"_s);
     RETURN_IF_EXCEPTION(scope, nullptr);
@@ -140,8 +142,10 @@ inline void* handleHostCall(VM& vm, JSCell* owner, CallFrame* calleeFrame, JSVal
             return linkCompiledCallee(vm, owner, calleeFrame, *callLinkInfo, asObject(callee), callData);
 
         auto* globalObject = callLinkInfo->globalObjectForSlowPath(owner);
-        calleeFrame->setCallee(globalObject->zombieFrameCallee());
         ASSERT(callData.type == CallData::Type::None);
+        if (auto* caller = std::get<0>(callLinkInfo->retrieveCaller(owner)); caller && caller->isPython())
+            RELEASE_AND_RETURN(scope, (Py::raiseNotCallable(callee, calleeFrame), nullptr));
+        calleeFrame->setCallee(globalObject->zombieFrameCallee());
         RELEASE_AND_RETURN(scope, throwNotAFunctionErrorFromCallIC(globalObject, owner, callee, calleeFrame->thisValue(), callLinkInfo));
     }
 
@@ -198,6 +202,16 @@ ALWAYS_INLINE void* linkFor(VM& vm, JSCell* owner, CallFrame* calleeFrame, CallL
 
     JSValue calleeAsValue = calleeFrame->guaranteedJSValueCallee();
     JSCell* calleeAsFunctionCell = getJSFunction(calleeAsValue);
+    if (vm.pythonRuntime && isCall(kind)) [[unlikely]] {
+        auto [caller, index] = callLinkInfo->retrieveCaller(owner);
+        bool isCalledFromPython = caller && caller->isPython();
+        if (isCalledFromPython)
+            Py::willLinkCall(caller->baselineAlternative(), index, calleeAsValue);
+        if (Py::needsIndirectCall(isCalledFromPython, calleeAsValue, calleeAsFunctionCell)) {
+            callLinkInfo->setVirtualCall(vm);
+            RELEASE_AND_RETURN(throwScope, virtualForWithFunction(vm, owner, calleeFrame, callLinkInfo, calleeAsFunctionCell));
+        }
+    }
     if (!calleeAsFunctionCell) {
         // The call site sees the proxy as its callee, so it must not be linked to the target.
         if (forwardProxyCallToTarget(calleeFrame, calleeAsValue, kind)) {
@@ -231,10 +245,11 @@ ALWAYS_INLINE void* linkFor(VM& vm, JSCell* owner, CallFrame* calleeFrame, CallL
 
             return codePtr.taggedPtr();
         }
+
         RELEASE_AND_RETURN(throwScope, handleHostCall(vm, owner, calleeFrame, calleeAsValue, callLinkInfo));
     }
 
-    JSFunction* callee = uncheckedDowncast<JSFunction>(calleeAsFunctionCell);
+    JSFunction* callee = static_cast<JSFunction*>(calleeAsFunctionCell);
     JSScope* scope = callee->scopeUnchecked();
     ExecutableBase* executable = callee->executable();
 
@@ -303,6 +318,14 @@ ALWAYS_INLINE void* virtualForWithFunction(VM& vm, JSCell* owner, CallFrame* cal
 
     JSValue calleeAsValue = calleeFrame->guaranteedJSValueCallee();
     calleeAsFunctionCell = getJSFunction(calleeAsValue);
+    if (auto* caller = vm.pythonRuntime ? dynamicDowncast<CodeBlock>(owner) : nullptr; caller && caller->isPython() && Py::needsIndirectCall(true, calleeAsValue, calleeAsFunctionCell)) [[unlikely]] {
+        calleeAsFunctionCell = nullptr;
+        calleeFrame->setCodeBlock(nullptr);
+        NativeCallFrameTracer tracer(vm, calleeFrame);
+        vm.encodedHostCallReturnValue = Py::callIndirectly(calleeFrame);
+        RETURN_IF_EXCEPTION(throwScope, nullptr);
+        return LLInt::getHostCallReturnValueEntrypoint().code().taggedPtr();
+    }
     // The call site sees the proxy as its callee, so a forwarded call must not report the target for linking.
     bool forwardedFromProxy = false;
     if (!calleeAsFunctionCell) [[unlikely]] {
@@ -319,10 +342,11 @@ ALWAYS_INLINE void* virtualForWithFunction(VM& vm, JSCell* owner, CallFrame* cal
             ASSERT(!!codePtr);
             return codePtr.taggedPtr();
         }
+
         RELEASE_AND_RETURN(throwScope, handleHostCall(vm, owner, calleeFrame, calleeAsValue, callLinkInfo));
     }
 
-    JSFunction* function = uncheckedDowncast<JSFunction>(calleeAsFunctionCell);
+    JSFunction* function = static_cast<JSFunction*>(calleeAsFunctionCell);
     if (forwardedFromProxy)
         calleeAsFunctionCell = nullptr;
     JSScope* scope = function->scopeUnchecked();

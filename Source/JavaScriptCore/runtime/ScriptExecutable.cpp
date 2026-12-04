@@ -44,6 +44,7 @@
 #include "ModuleProgramCodeBlock.h"
 #include "ParserError.h"
 #include "ProgramCodeBlock.h"
+#include "PyHooks.h"
 #include "VMInlines.h"
 
 namespace JSC {
@@ -217,6 +218,9 @@ void ScriptExecutable::installCode(VM& vm, CodeBlock* genericCodeBlock, CodeType
         genericCodeBlock->m_isJettisoned = false;
         
         dataLogLnIf(Options::verboseOSR(), "Installing ", *genericCodeBlock);
+
+        if (Py::namesMachineCode && genericCodeBlock->isPython()) [[unlikely]]
+            Py::didInstallCode(genericCodeBlock);
         
         if (vm.m_perBytecodeProfiler) [[unlikely]]
             vm.m_perBytecodeProfiler->ensureBytecodesFor(genericCodeBlock);
@@ -313,6 +317,11 @@ CodeBlock* ScriptExecutable::newCodeBlockFor(CodeSpecializationKind kind, JSFunc
     RELEASE_ASSERT(function);
     FunctionExecutable* executable = uncheckedDowncast<FunctionExecutable>(this);
     RELEASE_ASSERT(!executable->codeBlockFor(kind));
+    if (function->structure()->typeInfo().isPythonObject()) {
+        UnlinkedFunctionCodeBlock* unlinkedCodeBlock = Py::translate(function);
+        RETURN_IF_EXCEPTION(throwScope, nullptr);
+        RELEASE_AND_RETURN(throwScope, FunctionCodeBlock::create(vm, executable, unlinkedCodeBlock, scope));
+    }
     ParserError error;
     OptionSet<CodeGenerationMode> codeGenerationMode = globalObject->defaultCodeGenerationMode();
     // We continue using the same CodeGenerationMode for Generators because live generator objects can
@@ -445,7 +454,7 @@ void ScriptExecutable::prepareForExecutionImpl(VM& vm, JSFunction* function, JSS
     }
 #endif
     if (!installedUnlinkedBaselineCode) {
-        if (Options::useLLInt())
+        if (Options::useLLInt() && !(Py::namesMachineCode && codeBlock->isPython() && Py::mayCompile(codeBlock)))
             setupLLInt(codeBlock);
         else
             setupJIT(vm, codeBlock);

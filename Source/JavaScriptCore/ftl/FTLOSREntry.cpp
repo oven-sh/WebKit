@@ -32,6 +32,7 @@
 #include "FTLForOSREntryJITCode.h"
 #include "JSCJSValueInlines.h"
 #include "OperandsInlines.h"
+#include "PyDFG.h"
 #include "VMInlines.h"
 
 #if ENABLE(FTL_JIT)
@@ -67,6 +68,9 @@ void* prepareOSREntry(
         return nullptr;
     }
     
+    if (baseline->isPython() && !Py::canEnter(callFrame, entryCodeBlock))
+        return nullptr;
+
     Operands<std::optional<JSValue>> values;
     dfgCode->reconstruct(callFrame, dfgCodeBlock, CodeOrigin(bytecodeIndex), streamIndex, values);
     

@@ -1251,6 +1251,7 @@ aotOp(op_instanceof, OpInstanceof, macro (size, get, dispatch, metadata, return)
     btqnz t3, notCellMask, .slow
     bbb JSCell::m_type[t3], ObjectType, .slow
     btbz JSCell::m_flags[t3], ImplementsDefaultHasInstance, .slow
+    btbnz JSCell::m_flags[t3], constexpr CountsReferences, .slow
     loadTableInstance(t5, .slow)
     loadi JSCell::m_structureID[t3], t2
     loadp InstanceHasInstanceUID[t5], t1
@@ -1269,7 +1270,7 @@ aotOp(op_instanceof, OpInstanceof, macro (size, get, dispatch, metadata, return)
     bbb JSCell::m_type[t0], ObjectType, .slow
 
 .nextLink:
-    btbnz JSCell::m_flags[t7], OverridesGetPrototype, .slow
+    btbnz JSCell::m_flags[t7], MayOverrideGetPrototype, .slow
     loadStructureWithScratch(t7, t1, t2)
     loadq Structure::m_prototype[t1], t1
     btqz t1, .hasPolyProto
@@ -2044,7 +2045,7 @@ aotOp(op_put_by_val, OpPutByVal, macro (size, get, dispatch, metadata, return)
     # A number of the kind that the array holds. The index and the value of what is left are loaded anew.
 .isNoArray:
     sxi2q t3, t3
-    loadTypedArrayVector(t0, t3, NumberOfTypedArrayTypesExcludingBigIntArraysAndDataView, macro (scratch) end, t1, .ordinary)
+    loadTypedArrayVector(t0, t3, NumberOfTypedArrayTypesExcludingBigIntArraysAndDataView, constexpr (isResizableOrGrowableSharedMode | isImmutableMode), macro (scratch) end, t1, .ordinary)
     loadConstantOrVariable(size, t5, t0)
     bia t2, Uint32ArrayType - FirstTypedArrayType, .storesFloat
     bqb t0, numberTag, .ordinary
@@ -2812,6 +2813,7 @@ macro truncateDouble(value, scratch, cannot)
     btqz value, numberTag, cannot
     addq numberTag, value
     fq2d value, ft0
+    bdnequn ft0, ft0, cannot
     truncated2qs ft0, value
     move 0x4000000000000000, scratch
     addq value, scratch
@@ -3527,6 +3529,7 @@ macro aotJumpOnTruthiness(opcodeName, opcodeStruct, ifTruthy, ifFalsy)
         btqz t0, numberTag, .isNoNumber
         addq numberTag, t0
         fq2d t0, ft0
+        bdnequn ft0, ft0, .slow
         move 0, t1
         fq2d t1, ft1
         bdneq ft0, ft1, .truthy
@@ -3537,7 +3540,7 @@ macro aotJumpOnTruthiness(opcodeName, opcodeStruct, ifTruthy, ifFalsy)
         loadb JSCell::m_type[t0], t1
         bbeq t1, StringType, .string
         bbbeq t1, constexpr LastValueCompareCellType, .slow
-        btbz JSCell::m_flags[t0], constexpr MasqueradesAsUndefined, .truthy
+        bbneq JSCell::m_flags[t0], constexpr inlineFlagsOfMasqueraders, .truthy
     .slow:
         callSlowPath(_llint_slow_path_%opcodeName%)
         nextInstruction()
@@ -3621,6 +3624,7 @@ macro numberToDouble(number, result)
     bqaeq number, numberTag, .isInt32
     addq numberTag, number
     fq2d number, result
+    pyDecodeFloat(number, result)
     jmp .isConverted
 .isInt32:
     ci2ds number, result
@@ -3676,6 +3680,7 @@ macro compareStrictly(size, get, opcodeName, equal, notEqual)
     bqaeq t0, numberTag, equal
     addq numberTag, t0
     fq2d t0, ft0
+    pyDecodeFloat(t0, ft0)
     bdeq ft0, ft0, equal
     jmp notEqual
 
@@ -4841,6 +4846,7 @@ _llint_aot_is_nan_thunk:
     btqz t0, t1, .isNaNHostFunction
     addq t1, t0
     fq2d t0, ft0
+    pyDecodeFloat(t0, ft0)
     bdnequn ft0, ft0, .isNaN
 .isNoNaN:
     move ValueFalse, r0
@@ -4861,12 +4867,9 @@ _llint_aot_is_finite_thunk:
     addq t1, t0
     move 0x7ff0000000000000, t1
     andq t1, t0
-    bqeq t0, t1, .isNotFinite
+    bqeq t0, t1, .isFiniteHostFunction
 .isFinite:
     move ValueTrue, r0
-    ret
-.isNotFinite:
-    move ValueFalse, r0
     ret
 .isFiniteHostFunction:
     jmp _llint_native_call_trampoline
@@ -4889,9 +4892,9 @@ _llint_aot_is_array_thunk:
     move constexpr JSValue::NotCellMask, t1
     btqnz t0, t1, .isNoArray
     loadb JSCell::m_type[t0], t1
-    bbeq t1, ArrayType, .isArray
-    bbeq t1, constexpr DerivedArrayType, .isArray
     bbeq t1, constexpr ProxyObjectType, .isArrayHostFunction
+    subi constexpr FirstArrayType, t1
+    bibeq t1, constexpr (DerivedArrayType - FirstArrayType), .isArray
 .isNoArray:
     move ValueFalse, r0
     ret
@@ -5037,6 +5040,7 @@ macro loadThunkDouble(value, tag, scratch, result, hostFunction)
     move value, scratch
     addq tag, scratch
     fq2d scratch, result
+    bdnequn result, result, hostFunction
     jmp .isLoaded
 .isInt32:
     ci2ds value, result

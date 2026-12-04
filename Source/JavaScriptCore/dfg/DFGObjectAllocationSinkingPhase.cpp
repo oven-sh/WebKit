@@ -270,6 +270,11 @@ public:
 
     NODELETE Node* identifier() const { return m_identifier; }
 
+    unsigned pythonCount { 1 };
+    RegisteredStructure fixedStructure; // Of a Python object with internal fields.
+    uint64_t fieldsThatMayCount { 0 };
+    bool hasToBeClosed { false };
+
     NODELETE Kind kind() const { return m_kind; }
 
     NODELETE bool isEscapedAllocation() const
@@ -511,7 +516,7 @@ public:
             if (allocationIter == other.m_allocations.end())
                 continue;
 
-            if (allocationEntry.value.kind() != allocationIter->value.kind()) {
+            if (allocationEntry.value.kind() != allocationIter->value.kind() || allocationEntry.value.pythonCount != allocationIter->value.pythonCount) {
                 toEscape.addVoid(allocationEntry.key);
                 for (const auto& fieldEntry : allocationIter->value.fields())
                     toEscape.addVoid(fieldEntry.value);
@@ -519,6 +524,8 @@ public:
                 mergePointerSets(allocationEntry.value.fields(), allocationIter->value.fields(), toEscape);
                 allocationEntry.value.mergeStructures(allocationIter->value);
                 allocationEntry.value.mergeInitializedIndices(allocationIter->value);
+                allocationEntry.value.fieldsThatMayCount |= allocationIter->value.fieldsThatMayCount;
+                allocationEntry.value.hasToBeClosed |= allocationIter->value.hasToBeClosed;
             }
         }
 
@@ -733,6 +740,7 @@ private:
         });
     }
 
+public:
     void escapeAllocation(Node* identifier)
     {
         Vector<Node*, 16> worklist;
@@ -754,6 +762,7 @@ private:
         }
     }
 
+private:
     void prune()
     {
         NodeSet reachable;
@@ -867,6 +876,7 @@ private:
 
         dataLogIf(Options::verboseObjectAllocationSinking(), "Graph before elimination:\n", m_graph);
 
+        findPythonReleases();
         performAnalysis();
         ASSERT(m_rootInsertionSet.isEmpty());
 
@@ -992,6 +1002,107 @@ private:
         if (arraySize >= MIN_ARRAY_STORAGE_CONSTRUCTION_LENGTH)
             return false;
         return true;
+    }
+
+    // The releases of a Python instruction are dealt with at the first one, whose exit has to know the others.
+    void findPythonReleases()
+    {
+        for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
+            Node* first = nullptr;
+            for (Node* node : *block) {
+                if (node->op() == PutInternalField && Py::isAtom(node->child2().node()))
+                    m_storesOfPythonAtoms.addVoid(node);
+                if (node->isPyIntrinsic(Py::Intrinsic::Release))
+                    m_pythonReleases.add(first = first && Py::Counting(first->pyData().payload).exits() ? first : node, Vector<Node*>()).iterator->value.append(node);
+                else if (node->origin.exitOK)
+                    first = nullptr;
+            }
+        }
+    }
+
+    Allocation* unescapedAllocation(Node* node)
+    {
+        Allocation* allocation = m_heap.onlyLocalAllocation(node);
+        return allocation && !allocation->isEscapedAllocation() ? allocation : nullptr;
+    }
+
+    bool closesPythonCycle(Node* identifier, Allocation* target)
+    {
+        return m_graph.isPython() && identifier && (identifier == target->identifier() || std::ranges::any_of(m_heap.getAllocation(identifier).fields().values(), [&](Node* field) { return closesPythonCycle(field, target); }));
+    }
+
+    void hintPythonCount(const Allocation& allocation, Node* where)
+    {
+        Node* count = ensureConstant(allocation.pythonCount);
+        if (m_lowering.block && m_sinkCandidates.contains(allocation.identifier()))
+            m_insertionSet.insert(m_lowering.index + 1, PromotedHeapLocation(PyCountPLoc, allocation.identifier()).createHint(m_graph, where->origin.withInvalidExit(), count));
+    }
+
+    void releaseInPython(Node* identifier, Node* where, Py::Counting counting, Edge ownership, Vector<Node*>* result, size_t& room, NOESCAPE const ScopedLambda<Node*()>& value, NOESCAPE const auto& heapResolve)
+    {
+        Allocation* allocation = identifier && m_heap.isUnescapedAllocation(identifier) ? &m_heap.getAllocation(identifier) : nullptr;
+        std::optional<Vector<PromotedLocationDescriptor>> references;
+        if (allocation && allocation->pythonCount <= 1) {
+            if (RegisteredStructure structure = allocation->isObjectAllocation() ? allocation->structures().onlyStructure() : allocation->fixedStructure; structure && allocation->pythonCount && !allocation->hasToBeClosed)
+                references = m_pythonReferences.ensure({ identifier, structure.get() }, [&] { return Py::referencesOf(m_graph, identifier, structure.get()); }).iterator->value;
+            if (references && allocation->fixedStructure)
+                references->removeAllMatching([&](auto& field) { return !(allocation->fieldsThatMayCount >> field.info() & 1); });
+            if (references && references->size() <= room)
+                room -= references->size();
+            else
+                m_heap.escapeAllocation(identifier), allocation = nullptr;
+        }
+        if (Node* node = value(); result && !(allocation && m_sinkCandidates.contains(identifier)))
+            std::exchange(result, nullptr)->append(m_graph.addNode(SpecNone, PyIntrinsic, where->origin, OpInfo(std::bit_cast<uint64_t>(Py::NodeData { Py::Intrinsic::Release, counting })), OpInfo(SpecNone), Edge(node), ownership));
+        if (!allocation)
+            return;
+        --allocation->pythonCount;
+        hintPythonCount(*allocation, where);
+        counting.mayBeEmpty = true;
+        for (auto descriptor : references.value_or(Vector<PromotedLocationDescriptor>()))
+            releaseInPython(allocation->get(descriptor), where, counting, Edge(), result, room, [&] { return heapResolve(PromotedHeapLocation(identifier, descriptor)); }, heapResolve);
+    }
+
+    bool handlePythonIntrinsic(Node* node, NOESCAPE const auto& heapResolve)
+    {
+        auto kind = node->pyData().intrinsic();
+        if (kind == Py::Intrinsic::Release) {
+            Vector<Node*> result, releases = m_pythonReleases.get(node);
+            size_t room = Py::maxPendingReleases - 2 * releases.size();
+            for (Node* release : releases) {
+                Node* value = release->child1().node();
+                releaseInPython(m_heap.follow(value), node, release->pyData().payload, release->child2(), m_lowering.block ? &result : nullptr, room, [&] { return m_lowering.block ? resolve(m_lowering.block, value) : nullptr; }, heapResolve);
+            }
+            for (Node* release : result) {
+                release->setResult(0);
+                if (release->child2())
+                    release->child2().setNode(resolve(m_lowering.block, release->child2().node()));
+                m_insertionSet.insert(m_lowering.index + 1, release);
+            }
+            if (m_lowering.block)
+                node->removeWithoutChecks();
+            return true;
+        }
+        Allocation* allocation = node->child1() ? unescapedAllocation(node->child1().node()) : nullptr;
+        if (!allocation || allocation->isArrayAllocation())
+            return false;
+        switch (kind) {
+        case Py::Intrinsic::Retain:
+            if (allocation->pythonCount - 1 >= 8)
+                return false;
+            ++allocation->pythonCount;
+            hintPythonCount(*allocation, node);
+            if (m_lowering.block && m_sinkCandidates.contains(allocation->identifier()))
+                node->removeWithoutChecks();
+            return true;
+        case Py::Intrinsic::IsUnique:
+        case Py::Intrinsic::IsCounting:
+            if (m_lowering.block)
+                m_graph.convertToConstant(node, jsBoolean(kind == Py::Intrinsic::IsCounting ? allocation->isObjectAllocation() || allocation->fixedStructure->typeInfo().type() != PyRangeType : allocation->pythonCount == 1));
+            return true;
+        default:
+            return false;
+        }
     }
 
     template<typename WriteFunctor, typename ResolveFunctor>
@@ -1137,6 +1248,18 @@ private:
             target->setStructures(node->structure());
             writes.add(
                 StructurePLoc, LazyNode(m_graph.freeze(node->structure().get())));
+            if (m_graph.isPython())
+                hintPythonCount(*target, node);
+            break;
+
+        case PyIntrinsic:
+            if (!handlePythonIntrinsic(node, heapResolve))
+                goto escapeChildren;
+            break;
+
+        case CheckNotEmpty:
+            if (m_lowering.block && m_heap.follow(node->child1().node()))
+                node->removeWithoutChecks();
             break;
 
         case NewFunction:
@@ -1195,7 +1318,13 @@ private:
                 target = handleInternalFieldClass<JSAsyncGenerator>(node, writes);
                 break;
             default:
-                DFG_CRASH(m_graph, node, "Bad structure"_s);
+                target = &m_heap.newAllocation(node, Allocation::Kind::InternalFieldObject);
+                writes.add(StructurePLoc, LazyNode(m_graph.freeze(node->structure().get())));
+                for (unsigned index = 0; index < node->pyFieldCount(); ++index)
+                    writes.add(PromotedLocationDescriptor(InternalFieldObjectPLoc, index), LazyNode(m_graph.freeze(JSValue())));
+                target->fixedStructure = node->structure();
+                target->hasToBeClosed = Py::hasToBeClosed(m_graph, node);
+                hintPythonCount(*target, node);
             }
             break;
         }
@@ -1259,6 +1388,9 @@ private:
                 allocation->setStructures(filteredStructures);
                 if (Node* value = heapResolve(PromotedHeapLocation(allocation->identifier(), StructurePLoc)))
                     node->convertToCheckStructureImmediate(value);
+            } else if (allocation && allocation->fixedStructure && node->structureSet().contains(allocation->fixedStructure)) {
+                if (m_lowering.block)
+                    node->removeWithoutChecks();
             } else
                 m_heap.escape(node->child1().node());
             break;
@@ -1340,7 +1472,7 @@ private:
 
         case PutByOffset:
             target = m_heap.onlyLocalAllocation(node->child2().node());
-            if (target && target->isObjectAllocation()) {
+            if (target && target->isObjectAllocation() && !closesPythonCycle(m_heap.follow(node->child3().node()), target)) {
                 unsigned identifierNumber = node->storageAccessData().identifierNumber;
                 writes.add(
                     PromotedLocationDescriptor(NamedPropertyPLoc, identifierNumber),
@@ -1385,6 +1517,8 @@ private:
             target = m_heap.onlyLocalAllocation(node->child1().node());
             if (target && target->isFunctionAllocation())
                 exactRead = FunctionExecutablePLoc;
+            else if (target && target->isInternalFieldObjectAllocation() && target->fixedStructure)
+                exactRead = PromotedLocationDescriptor(InternalFieldObjectPLoc, 1);
             else
                 m_heap.escape(node->child1().node());
             break;
@@ -1429,9 +1563,13 @@ private:
 
         case PutInternalField: {
             target = m_heap.onlyLocalAllocation(node->child1().node());
-            if (target && target->isInternalFieldObjectAllocation())
+            if (target && target->isInternalFieldObjectAllocation() && !closesPythonCycle(m_heap.follow(node->child2().node()), target)) {
                 writes.add(PromotedLocationDescriptor(InternalFieldObjectPLoc, node->internalFieldIndex()), LazyNode(node->child2().node()));
-            else {
+                if (uint64_t bit = 1ULL << node->internalFieldIndex(); target->fixedStructure) {
+                    target->fieldsThatMayCount = m_storesOfPythonAtoms.contains(node) ? target->fieldsThatMayCount & ~bit : target->fieldsThatMayCount | bit;
+                    target->hasToBeClosed &= bit > 1 || !Py::finishes(node->child2().node());
+                }
+            } else {
                 m_heap.escape(node->child1().node());
                 m_heap.escape(node->child2().node());
             }
@@ -1447,6 +1585,9 @@ private:
                         return;
 
                     if (alreadyChecked(edge.useKind(), SpecObject))
+                        return;
+
+                    if (Allocation* allocation = unescapedAllocation(edge.node()); allocation && allocation->fixedStructure && alreadyChecked(edge.useKind(), speculationFromStructure(allocation->fixedStructure.get())))
                         return;
 
                     m_heap.escape(edge.node());
@@ -1587,7 +1728,7 @@ escapeChildren:
             m_heap.pruneByLiveness(m_combinedLiveness.liveAtTail[block]);
 
             for (Node* identifier : allocations) {
-                if (!m_heap.isAllocation(identifier))
+                if (!m_heap.isAllocation(identifier) || !m_heap.getAllocation(identifier).pythonCount)
                     m_sinkCandidates.addVoid(identifier);
             }
         }
@@ -1634,11 +1775,11 @@ escapeChildren:
             }
         };
 
-        auto shouldDemote = [] (Node* candidate, Node* where) {
+        auto shouldDemote = [&] (Node* candidate, Node* where) {
             for (InlineCallFrame* inlineCallFrame = candidate->origin.semantic.inlineCallFrame(); inlineCallFrame; inlineCallFrame = inlineCallFrame->directCaller.inlineCallFrame()) {
                 // Only the innermost closure-call or varargs frame needs checking: if `where` is
                 // inlined into that one, it is inlined into all of its callers as well.
-                if (inlineCallFrame->isClosureCall || inlineCallFrame->isVarargs())
+                if ((inlineCallFrame->isClosureCall && !m_graph.isPython()) || inlineCallFrame->isVarargs())
                     return !where->origin.semantic.inlineStackContains(*inlineCallFrame);
             }
             return false;
@@ -1922,6 +2063,7 @@ escapeChildren:
             Node* materialization = createMaterialization(allocation, where);
             materializations.append(materialization);
             m_materializationToEscapee.add(materialization, allocation.identifier());
+            m_pythonCounts.add(materialization, allocation.pythonCount);
         }
 
         if (!toRecover.isEmpty()) {
@@ -2307,7 +2449,7 @@ escapeChildren:
             for (unsigned nodeIndex = 0; nodeIndex < block->size(); ++nodeIndex) {
                 Node* node = block->at(nodeIndex);
                 bool canExit = true;
-                bool nextCanExit = node->origin.exitOK;
+                bool nextCanExit = node->origin.exitOK && !(m_graph.isPython() && m_sinkCandidates.contains(node));
                 for (PromotedHeapLocation location : m_locationsForAllocation.get(node)) {
                     if (location.kind() != NamedPropertyPLoc && location.kind() != ArrayIndexedPropertyPLoc)
                         continue;
@@ -2330,6 +2472,8 @@ escapeChildren:
                     populateMaterialization(block, materialization, escapee);
                     m_escapeeToMaterialization.set(escapee, materialization);
                     m_insertionSet.insert(nodeIndex, materialization);
+                    if (unsigned count = m_pythonCounts.get(materialization); count != 1)
+                        m_insertionSet.insertNode(nodeIndex, SpecNone, PyIntrinsic, materialization->origin, OpInfo(std::bit_cast<uint64_t>(Py::NodeData { Py::Intrinsic::SetCount, count })), OpInfo(SpecNone), Edge(materialization, KnownCellUse))->setResult(0);
                     dataLogLnIf(Options::verboseObjectAllocationSinking(), "Materializing ", escapee, " => ", materialization, " at ", node);
                 }
 
@@ -2363,6 +2507,7 @@ escapeChildren:
                 bool desiredNextExitOK = node->origin.exitOK && !clobbersExitState(m_graph, node);
 
                 bool doLower = false;
+                m_lowering = { block, nodeIndex };
                 handleNode(
                     node,
                     [&] (PromotedHeapLocation location, LazyNode value) {
@@ -3140,6 +3285,15 @@ escapeChildren:
     IndexMap<BasicBlock*, LocalHeap> m_heapAtHead;
     IndexMap<BasicBlock*, LocalHeap> m_heapAtTail;
     LocalHeap m_heap;
+
+    struct {
+        BasicBlock* block { nullptr };
+        unsigned index { 0 };
+    } m_lowering;
+    UncheckedKeyHashMap<Node*, Vector<Node*>> m_pythonReleases;
+    UncheckedKeyHashMap<Node*, unsigned> m_pythonCounts;
+    NodeSet m_storesOfPythonAtoms;
+    UncheckedKeyHashMap<std::pair<Node*, Structure*>, std::optional<Vector<PromotedLocationDescriptor>>> m_pythonReferences;
 
     Node* m_bottom { nullptr };
     Node* m_empty { nullptr };

@@ -545,7 +545,7 @@ void StackVisitor::readInlinedFrame(CallFrame* callFrame, CodeOrigin* codeOrigin
         m_frame.m_codeBlock = inlineCallFrame->baselineCodeBlock.get();
         m_frame.m_bytecodeIndex = codeOrigin->bytecodeIndex();
 
-        JSFunction* callee = inlineCallFrame->calleeForCallFrame(callFrame);
+        JSObject* callee = m_frame.m_codeBlock->isPython() ? callFrame->jsCallee() : inlineCallFrame->calleeForCallFrame(callFrame);
         m_frame.m_callee = callee;
         ASSERT(!!m_frame.callee().rawPtr());
 

@@ -199,7 +199,7 @@ void emitCallOfBooleanConstructor(StubAssembler& jit, GPRReg scratch)
     isCell.link(&jit);
     jit.load8(Address(value, JSCell::typeInfoTypeOffset()), scratch);
     Jump isNotObject = jit.branch32(CCallHelpers::Below, scratch, TrustedImm32(ObjectType));
-    callsFunction.append(jit.branchTest8(CCallHelpers::NonZero, Address(value, JSCell::typeInfoFlagsOffset()), TrustedImm32(MasqueradesAsUndefined)));
+    callsFunction.append(jit.branch8(CCallHelpers::Equal, Address(value, JSCell::typeInfoFlagsOffset()), TrustedImm32(inlineFlagsOfMasqueraders)));
     returnBoolean(true);
 
     isNotObject.link(&jit);

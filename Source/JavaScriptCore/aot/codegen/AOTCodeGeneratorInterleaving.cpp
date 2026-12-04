@@ -1409,7 +1409,7 @@ std::optional<CodeGenerator::LoopDistribution> CodeGenerator::findLoopDistributi
             const Operation& operation = code().at(value);
             if (operation.opcode == Opcode::PutTypedArrayElement) {
                 const Type& stored = typeOf(operation.valueOperand());
-                if (operation.typedArrayType() == NotTypedArray || stored.hasObjects() || stored.primitives & cellPrimitives || (view && (operation.viewOperand() != view || operation.typedArrayType() != typedArrayType)))
+                if (operation.typedArrayType() == NotTypedArray || operation.level() != KnowledgeLevel::Proven || stored.hasObjects() || stored.primitives & cellPrimitives || (view && (operation.viewOperand() != view || operation.typedArrayType() != typedArrayType)))
                     return std::nullopt;
                 view = operation.viewOperand();
                 typedArrayType = operation.typedArrayType();

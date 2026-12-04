@@ -354,6 +354,8 @@ unsigned BunV8HeapSnapshotBuilder::getNodeTypeIndex(JSCell* cell)
     // JSArrays are kObject. DevTools' calculateShallowSizes() zeroes kArray
     // selfSize and reattributes it to the owner, so mis-typing JS arrays here
     // makes every Array show 0 shallow size.
+    case JSType::PyTupleType:
+    case JSType::PyDerivedTupleType:
     case JSType::ArrayType:
     case JSType::DerivedArrayType:
     // V8 maps scopes/contexts and Wasm Module/Instance to kObject, not kCode.

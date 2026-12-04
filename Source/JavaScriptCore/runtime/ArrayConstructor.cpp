@@ -34,6 +34,7 @@
 #include "ExecutableBaseInlines.h"
 #include "IndexingTypeInlines.h"
 #include "JSCInlines.h"
+#include "PyHooks.h"
 #include "JSMapIterator.h"
 #include "JSSet.h"
 #include "JSSetInlines.h"
@@ -118,6 +119,9 @@ static inline JSArray* constructArrayWithSizeQuirk(JSGlobalObject* globalObject,
 
 JSC_DEFINE_HOST_FUNCTION(constructWithArrayConstructor, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    VM& vm = globalObject->vm();
+    if (auto result = vm.pythonRuntime ? Py::initializeInstead(vm, callFrame) : std::nullopt) [[unlikely]]
+        return *result;
     ArgList args(callFrame);
     return JSValue::encode(constructArrayWithSizeQuirk(globalObject, args, callFrame->newTarget()));
 }
@@ -159,7 +163,7 @@ static ALWAYS_INLINE bool isArraySlowInline(JSGlobalObject* globalObject, ProxyO
         }
         JSObject* argument = proxy->target();
 
-        if (argument->type() == ArrayType ||  argument->type() == DerivedArrayType)
+        if (argument->inherits<JSArray>())
             return true;
 
         if (argument->type() != ProxyObjectType)

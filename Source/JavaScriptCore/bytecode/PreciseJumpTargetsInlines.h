@@ -60,6 +60,12 @@ namespace JSC {
     CASE_OP(OpJnstricteq) \
     CASE_OP(OpJbelow) \
     CASE_OP(OpJbeloweq) \
+    CASE_OP(OpPyJcompare) \
+    CASE_OP(OpPyJis) \
+    CASE_OP(OpPyJtrue) \
+    CASE_OP(OpPyJfalse) \
+    CASE_OP(OpPyJcounts) \
+    CASE_OP(OpPyForIter) \
     CASE_OP(OpIteratorCloseCheck) \
     case op_switch_imm: { \
         auto bytecode = instruction->as<OpSwitchImm>(); \

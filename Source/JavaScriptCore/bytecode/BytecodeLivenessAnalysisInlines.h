@@ -65,7 +65,8 @@ inline void BytecodeLivenessPropagation::stepOverBytecodeIndexDef(CodeBlockType*
     computeDefsForBytecodeIndex(
         codeBlock, instruction, bytecodeIndex.checkpoint(),
         [&] (VirtualRegister operand) {
-            if (isValidRegisterForLiveness(operand))
+            // Python code can look at the variables of any frame at any time.
+            if (isValidRegisterForLiveness(operand) && (!codeBlock->isPython() || static_cast<unsigned>(operand.toLocal()) >= codeBlock->numVars() || !bytecodeIndex.offset()))
                 def(operand.toLocal());
         });
 }
@@ -74,6 +75,10 @@ template<typename CodeBlockType, typename UseFunctor>
 inline void BytecodeLivenessPropagation::stepOverBytecodeIndexUse(CodeBlockType* codeBlock, const JSInstructionStream& instructions, BytecodeGraph&, BytecodeIndex bytecodeIndex, NOESCAPE const UseFunctor& use)
 {
     auto* instruction = instructions.at(bytecodeIndex).ptr();
+    if (codeBlock->isPython() && (isTerminal(instruction->opcodeID()) || instruction->opcodeID() == op_loop_hint)) {
+        for (unsigned local = codeBlock->scopeRegister().toLocal() + 1; local < codeBlock->numVars(); ++local)
+            use(local);
+    }
     computeUsesForBytecodeIndex(
         codeBlock, instruction, bytecodeIndex.checkpoint(),
         [&] (VirtualRegister operand) {

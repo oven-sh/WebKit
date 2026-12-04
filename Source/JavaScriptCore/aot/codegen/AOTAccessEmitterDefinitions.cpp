@@ -532,7 +532,7 @@ void AccessEmitter::generateGetSuperBase(const ValueContext& value)
 
     LBasicBlock slowPath = newBlock();
     Join<Boxed> join(m_out);
-    branchUnless(hasNoBits(loadByte(home, m_heaps.JSCell_typeInfoFlags), OverridesGetPrototype), slowPath);
+    branchUnless(hasNoBits(loadByte(home, m_heaps.JSCell_typeInfoFlags), MayOverrideGetPrototype), slowPath);
     Boxed base = loadField<Boxed>(loadStructure(home), m_heaps.Structure_prototype);
     branchUnless(isNotEmpty(base), slowPath);
     join.add(base);

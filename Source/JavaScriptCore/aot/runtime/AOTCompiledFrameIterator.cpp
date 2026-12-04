@@ -426,7 +426,7 @@ bool Modules::isHostRequestStale() const
         case StackVisitor::Frame::CodeType::Eval:
         case StackVisitor::Frame::CodeType::Module:
         case StackVisitor::Frame::CodeType::Global:
-            isInterpreted = true;
+            isInterpreted = !visitor->codeBlock()->isPython() || m_currentHostRequest.wasMadeBeforeEntering(visitor->callFrame());
             return IterationStatus::Done;
         case StackVisitor::Frame::CodeType::Native:
         case StackVisitor::Frame::CodeType::Wasm:

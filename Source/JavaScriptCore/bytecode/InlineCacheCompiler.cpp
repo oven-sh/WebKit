@@ -2595,7 +2595,7 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
                 jit.convertInt32ToDouble(valueGPR, m_scratchFPR);
                 auto ready = jit.jump();
                 notInt.link(&jit);
-                jit.unboxDoubleWithoutAssertions(valueGPR, scratch2GPR, m_scratchFPR);
+                jit.unboxDoubleUnlessBoxedNaN(valueGPR, scratch2GPR, m_scratchFPR);
                 failAndRepatch.append(jit.branchIfNaN(m_scratchFPR));
                 ready.link(&jit);
 
@@ -2691,8 +2691,7 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
         GPRReg propertyGPR = m_propertyCache.propertyGPR();
 
         fallThrough.append(jit.branch8(CCallHelpers::NotEqual, CCallHelpers::Address(baseGPR, JSCell::typeInfoTypeOffset()), CCallHelpers::TrustedImm32(typeForTypedArrayType(type))));
-        if (!isResizableOrGrowableShared)
-            fallThrough.append(jit.branchTest8(CCallHelpers::NonZero, CCallHelpers::Address(baseGPR, JSArrayBufferView::offsetOfMode()), CCallHelpers::TrustedImm32(isResizableOrGrowableSharedMode)));
+        fallThrough.append(jit.branchTest8(CCallHelpers::NonZero, CCallHelpers::Address(baseGPR, JSArrayBufferView::offsetOfMode()), CCallHelpers::TrustedImm32(isImmutableMode | (isResizableOrGrowableShared ? 0 : isResizableOrGrowableSharedMode))));
 
         if (isInt(type))
             m_failAndRepatch.append(jit.branchIfNotInt32(valueGPR));

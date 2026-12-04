@@ -1066,7 +1066,7 @@ void SpeculativeJIT::emitCall(Node* node)
         Edge calleeEdge = m_graph.child(node, 0);
         JSGlobalObject* calleeScope = nullptr;
         if (JSValue calleeValue = m_state.forNode(calleeEdge).value()) {
-            if (auto* callee = dynamicDowncast<JSFunction>(calleeValue)) {
+            if (auto* callee = m_graph.functionOrNull(calleeValue)) {
                 m_graph.freeze(callee);
                 calleeScope = callee->realm();
             }
@@ -3457,7 +3457,7 @@ void SpeculativeJIT::compile(Node* node)
         case AnyIntUse: {
             GPRTemporary result(this);
             GPRReg resultGPR = result.gpr();
-            ASSERT(!bytecodeCanIgnoreNegativeZero(node->arithNodeFlags()));
+            ASSERT(!bytecodeCanIgnoreNegativeZero(node->arithNodeFlags()) || m_graph.isPython());
             convertAnyInt(node->child1(), resultGPR, false);
             strictInt52Result(resultGPR, node);
             break;
@@ -4535,7 +4535,7 @@ void SpeculativeJIT::compile(Node* node)
         }
         case UntypedUse: {
             JSValueOperand argument(this, node->child1());
-            GPRTemporary result(this, Reuse, argument);
+            GPRTemporary result = m_graph.m_decodesPythonFloats ? GPRTemporary(this) : GPRTemporary(this, Reuse, argument);
 
             GPRReg argumentGPR = argument.gpr();
             GPRReg resultGPR = result.gpr();
@@ -4549,7 +4549,8 @@ void SpeculativeJIT::compile(Node* node)
                 flushRegisters();
                 callOperation(operationToNumber, resultGPR, LinkableConstant::globalObject(*this, node), argumentGPR);
             } else {
-                Jump notNumber = branchIfNotNumber(argumentGPR);
+                JumpList notNumber { branchIfNotNumber(argumentGPR) };
+                notNumber.append(branchIfMayHavePythonPayload(argumentGPR, resultGPR));
                 move(argumentGPR, resultGPR);
                 Jump done = jump();
 
@@ -4780,6 +4781,14 @@ void SpeculativeJIT::compile(Node* node)
         compileNewObject(node);
         break;
     }
+
+    case PyOperation:
+    case PyTry:
+    case PyOperationVarargs:
+    case PyTryVarargs:
+    case PyIntrinsic:
+        compilePython(node);
+        break;
 
     case NewInternalFieldObject: {
         compileNewInternalFieldObject(node);
@@ -6866,6 +6875,7 @@ void SpeculativeJIT::compile(Node* node)
     case PhantomNewAsyncFunction:
     case PhantomNewAsyncGeneratorFunction:
     case PhantomNewInternalFieldObject:
+    case PyFlush:
     case PhantomNewPromise:
     case PhantomCreateActivation:
     case PhantomNewRegExp:
@@ -6934,7 +6944,7 @@ void SpeculativeJIT::convertAnyInt(Edge valueEdge, GPRReg resultGPR, bool canIgn
     auto done = jump();
 
     notInt32.link(this);
-    unboxDouble(valueGPR, resultGPR, scratch2FPR);
+    unboxDoubleUnlessBoxedNaN(valueGPR, resultGPR, scratch2FPR);
     branchConvertDoubleToInt52(scratch2FPR, resultGPR, failureCases, scratch1GPR, scratch3FPR, canIgnoreNegativeZero);
     done.link(this);
 

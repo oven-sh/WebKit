@@ -102,6 +102,10 @@ enum class SourceCodeRepresentation : uint8_t {
 extern JS_EXPORT_PRIVATE const ASCIILiteral SymbolCoercionError;
 extern JS_EXPORT_PRIVATE std::atomic<unsigned> activeJSGlobalObjectSignpostIntervalCount;
 
+namespace Py {
+struct PyType;
+}
+
 class JSValue {
     friend struct JSOrderedHashTableTraits;
     friend struct EncodedJSValueHashTraits;
@@ -138,13 +142,14 @@ public:
     enum JSCellTag { JSCellType };
     enum EncodeAsDoubleTag { EncodeAsDouble };
 
-    JSValue();
+    constexpr JSValue() : u { .asInt64 = ValueEmpty } { }
     JSValue(JSNullTag);
-    JSValue(JSUndefinedTag);
-    JSValue(JSTrueTag);
-    JSValue(JSFalseTag);
+    constexpr JSValue(JSUndefinedTag) : u { .asInt64 = ValueUndefined } { }
+    constexpr JSValue(JSTrueTag) : u { .asInt64 = ValueTrue } { }
+    constexpr JSValue(JSFalseTag) : u { .asInt64 = ValueFalse } { }
     JSValue(JSCell* ptr);
     JSValue(const JSCell* ptr);
+    template<std::same_as<Py::PyType> T> JSValue(T* type) : JSValue(type ? type->face : nullptr) { }
 
     // Numbers
     JSValue(EncodeAsDoubleTag, double);
@@ -374,6 +379,23 @@ public:
     static constexpr size_t DoubleEncodeOffsetBit = JSValueDoubleEncodeOffsetBit;
     static constexpr int64_t DoubleEncodeOffset = JSValueDoubleEncodeOffset;
 
+    // A Python float whose value is an Int52 is boxed as the NaN sign | (IntegralFloatBase + magnitude), where the count skips PNaN.
+    // The payload of any other NaN is its identity in Python.
+    static constexpr uint64_t IntegralFloatBase = 0x7ff0000000000001ULL;
+    static constexpr uint64_t QuietNaNBit = 1ULL << 51;
+    static constexpr uint64_t FirstNaNIdentity = 3;
+    static double decodeBoxedNaN(uint64_t bits)
+    {
+        uint64_t payload = bits & (QuietNaNBit * 2 - 1);
+        if (payload == QuietNaNBit || payload >= QuietNaNBit + FirstNaNIdentity)
+            return std::bit_cast<double>(bits & ~(QuietNaNBit - 1));
+        return std::bit_cast<double>(std::bit_cast<uint64_t>(static_cast<double>(static_cast<int64_t>(payload - 1 - payload / QuietNaNBit))) | (bits & (1ULL << 63)));
+    }
+    double asNumberUnlessBoxedNaN() const { return isInt32() ? asInt32() : std::bit_cast<double>(u.asInt64 - DoubleEncodeOffset); } // NaN for what a plain double cannot stand for.
+    bool hasPythonPayload() const { return isDouble() && std::isnan(asNumberUnlessBoxedNaN()) && ((u.asInt64 - DoubleEncodeOffset) & (QuietNaNBit - 1)); }
+    inline JSValue withoutPythonPayload() const;
+    bool isIntegralFloat() const { return isDouble() && std::isnan(std::bit_cast<double>(u.asInt64 - DoubleEncodeOffset)) && !std::isnan(asDouble()); }
+
     // If all bits in the mask are set, this indicates an integer number,
     // if any but not all are set this value is a double precision number.
     static constexpr int64_t NumberTag = 0xfffe000000000000ll;
@@ -589,12 +611,6 @@ inline JSValue JSValue::decode(EncodedJSValue encodedJSValue)
     return v;
 }
 
-// 0x0 can never occur naturally because it has a tag of 00, indicating a pointer value, but a payload of 0x0, which is in the (invalid) zero page.
-inline JSValue::JSValue()
-{
-    u.asInt64 = ValueEmpty;
-}
-
 // 0x4 can never occur naturally because it has a tag of 00, indicating a pointer value, but a payload of 0x4, which is in the (invalid) zero page.
 inline JSValue::JSValue(HashTableDeletedValueTag)
 {
@@ -668,21 +684,6 @@ inline JSValue::JSValue(JSNullTag)
     u.asInt64 = ValueNull;
 }
 
-inline JSValue::JSValue(JSUndefinedTag)
-{
-    u.asInt64 = ValueUndefined;
-}
-
-inline JSValue::JSValue(JSTrueTag)
-{
-    u.asInt64 = ValueTrue;
-}
-
-inline JSValue::JSValue(JSFalseTag)
-{
-    u.asInt64 = ValueFalse;
-}
-
 inline bool JSValue::isUndefinedOrNull() const
 {
     // Undefined and null share the same value, bar the 'undefined' bit in the extended tag.
@@ -727,7 +728,10 @@ inline JSValue::JSValue(int i)
 inline double JSValue::asDouble() const
 {
     ASSERT(isDouble());
-    return reinterpretInt64ToDouble(u.asInt64 - JSValue::DoubleEncodeOffset);
+    double result = reinterpretInt64ToDouble(u.asInt64 - JSValue::DoubleEncodeOffset);
+    if (result != result) [[unlikely]]
+        return decodeBoxedNaN(u.asInt64 - JSValue::DoubleEncodeOffset);
+    return result;
 }
 
 inline bool JSValue::isNumber() const
@@ -827,6 +831,7 @@ ALWAYS_INLINE EncodedJSValue encodedJSValue()
 }
 
 inline bool operator==(const JSValue a, const JSCell* b) { return a == JSValue(b); }
+template<std::same_as<Py::PyType> T> bool operator==(const JSValue a, T* b) { return a == JSValue(b); }
 
 inline int64_t tryConvertToInt52(double number)
 {

@@ -48,7 +48,7 @@ static void emitStoreInsideVector(StubAssembler& jit, GPRReg kind, GPRReg butter
     callsOperation.append(jit.branchIfNotNumber(value));
     jit.saveFPR(number, savedNumber);
     Jump isInt32 = jit.branchIfInt32(value);
-    unboxDouble(jit, value, kind, number);
+    jit.unboxDoubleUnlessBoxedNaN(value, kind, number);
     doesNotFit.append(jit.branchIfNaN(number));
     Jump isDouble = jit.jump();
     isInt32.link(&jit);
@@ -154,7 +154,7 @@ void generateStoreWideningIntegers(StubAssembler& jit)
 
     Jump isNoNumber = jit.branchIfNotNumber(value);
     isLeft.append(jit.branchIfInt32(value));
-    unboxDouble(jit, value, scratch, number);
+    jit.unboxDoubleUnlessBoxedNaN(value, scratch, number);
     Jump isNaN = jit.branchIfNaN(number);
     jit.load32(Address(array, JSCell::structureIDOffset()), scratch);
     isLeft.append(jit.branch32(CCallHelpers::NotEqual, scratch, Address(instanceGPR, Instance::offsetOfNewArrayHeader(ArrayWithInt32))));

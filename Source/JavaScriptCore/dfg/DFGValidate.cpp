@@ -364,6 +364,7 @@ public:
                         VALIDATE(
                             (node),
                             structure->classInfoForCells() == JSFinalObject::info()
+                            || structure->typeInfo().type() == PyInstanceType
                             || structure->classInfoForCells() == JSArray::info());
 
                         // We only support certain indexing shapes.

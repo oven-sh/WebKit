@@ -382,7 +382,7 @@ public:
         m_out.appendTo(isInt32OfSomeValue);
         branch(equal(unboxInt32(other), expected), targets);
         m_out.appendTo(isNotInt32);
-        if (expected.value()->hasInt32() && expected.value()->asInt32())
+        if (expected.value()->hasInt32() && expected.value()->asInt32() && !m_hasPython)
             branch(equal(other, boxedConstant(JSValue(JSValue::EncodeAsDouble, static_cast<double>(expected.value()->asInt32())))), targets);
         else {
             Condition otherIsNumber = isNumber(other);
@@ -413,7 +413,7 @@ public:
         m_out.appendTo(isOtherInt32);
         join.add(boolean(false));
         m_out.appendTo(isNotInt32);
-        if (expected.value()->hasInt32() && expected.value()->asInt32())
+        if (expected.value()->hasInt32() && expected.value()->asInt32() && !m_hasPython)
             join.add(equal(other, boxedConstant(JSValue(JSValue::EncodeAsDouble, static_cast<double>(expected.value()->asInt32())))));
         else {
             Condition otherIsNumber = isNumber(other);

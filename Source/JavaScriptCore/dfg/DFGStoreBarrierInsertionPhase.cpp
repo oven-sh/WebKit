@@ -365,6 +365,18 @@ private:
                 break;
             }
 
+            case PyIntrinsic: {
+                if (m_node->pyData().intrinsic() == Py::Intrinsic::ListAppend)
+                    considerBarrier(m_node->child1(), m_node->child2());
+                break;
+            }
+
+            case PyTry: {
+                if (m_node->pyData().operation() == Py::Operation::dictReplace)
+                    considerBarrier(m_node->child1(), m_node->child3());
+                break;
+            }
+
             case PerformPromiseThenOneHandler: {
                 considerBarrier(m_node->child1(), m_node->child2());
                 considerBarrier(m_node->child1(), m_node->child3());
@@ -527,7 +539,7 @@ private:
                     });
                 };
 
-                bool wroteHeapOrStack = false;
+                bool wroteHeapOrStack = m_node->op() == PutInternalField;
                 unsigned numberOfPreciseStackWrites = 0;
                 AbstractHeap preciseStackWrite;
                 auto writeFunc = [&] (const AbstractHeap& heap) {

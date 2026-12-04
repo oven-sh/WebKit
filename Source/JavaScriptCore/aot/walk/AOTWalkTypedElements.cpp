@@ -6131,6 +6131,16 @@ static bool buildViewReadOfTypedElements(const AccessOfTypedElements& access, Ty
     return true;
 }
 
+static bool mayBeImmutableViewInTypedElements(const AccessOfTypedElements& access)
+{
+    if (!access.walker.program().hasPython)
+        return false;
+    if (access.isOnlyAskedAbout || !access.base.isValue())
+        return true;
+    const Operation& definition = access.walker.code().at(underlyingCellOf(access.walker.code(), access.base.id()));
+    return definition.opcode != Opcode::CallInline || definition.inlineBuiltin() != InlineBuiltin::TypedArrayWithLength;
+}
+
 static KnowledgeLevel levelOfViewStoreOfTypedElements(const AccessOfTypedElements& access, TypedArrayType typedArrayType)
 {
     TypeArena& types = access.walker.types();
@@ -6141,7 +6151,7 @@ static KnowledgeLevel levelOfViewStoreOfTypedElements(const AccessOfTypedElement
     bool convertsWithoutCode = !stored.isNever() && (stored.isNumberLike() || isConvertedInLoop);
     bool convertsInLine = convertsWithoutCode && readsElementsInLineInTypedElements(typedArrayType) && access.walker.has(Mechanism::UnboxedNumbers);
     bool fits = isBigInt(typedArrayType) ? !stored.isNever() && stored.hasOnlyPrimitives(Primitive::BigInt) : stored.isNumber() || convertsInLine;
-    if (fits)
+    if (fits && !mayBeImmutableViewInTypedElements(access))
         return KnowledgeLevel::Proven;
     bool mayPassTests = readsElementsInLineInTypedElements(typedArrayType) && access.typeOfKey.isInteger() && types.overlap(storedID, TypeTable::number);
     return mayPassTests ? KnowledgeLevel::Expected : KnowledgeLevel::Unknown;

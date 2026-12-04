@@ -93,8 +93,8 @@ public:
     }
 
 private:
-    SetForScope<bool> m_isResolvingImportCall;
-    SetForScope<bool> m_isResolvingImportCallWithoutAttributes;
+    SetForScopeOfThread<bool> m_isResolvingImportCall;
+    SetForScopeOfThread<bool> m_isResolvingImportCallWithoutAttributes;
 };
 
 static AbstractModuleRecord::ModulePhase targetPhaseOf(const ModuleExportData& moduleExport)
@@ -4099,6 +4099,7 @@ JSObject* Modules::createNamespace(ModuleID module, ModulePhase phase, bool shou
 
 void Modules::createDynamicExports(ModuleID module, JSCellButterfly*& names, JSObject*& capturedValues, JSObject*& liveSources, Environment* instance)
 {
+    OrderedScope orderedScope(*m_instance.vm);
     VM& vm = *m_instance.vm;
     JSGlobalObject* realm = m_instance.globalObject;
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -8698,7 +8699,7 @@ AbstractModuleRecord* moduleRecord(JSGlobalObject* realm, ModuleID module)
     RETURN_IF_EXCEPTION(scope, nullptr);
     VMState& state = realm->vm().aotState();
     bool isFirstAskedForByImport = state.importFrameInLoader && (!state.stackPointerOfImport || state.stackPointerOfImport > static_cast<void*>(state.importFrameInLoader));
-    SetForScope stackPointerOfImport(state.stackPointerOfImport, isFirstAskedForByImport ? currentStackPointer() : state.stackPointerOfImport);
+    SetForScopeOfThread stackPointerOfImport(state.stackPointerOfImport, isFirstAskedForByImport ? currentStackPointer() : state.stackPointerOfImport);
     if (!modules->isInHostRequest()) {
         if (std::optional<ModuleFailureID> failure = modules->loadFailure(module); failure && !modules->statementThatEndsLoad(module)) [[unlikely]] {
             scope.release();
@@ -8858,7 +8859,7 @@ JSC_DEFINE_HOST_FUNCTION(importBehindFactories, (JSGlobalObject* realm, CallFram
     JSValue order = deferredCall->getIndexQuickly(1);
     std::optional<int64_t> referrerAsyncOrder = order.isUndefined() ? std::nullopt : std::optional(static_cast<int64_t>(order.asNumber()));
     auto caller = deferredCall->getIndexQuickly(2).asBoolean() ? Modules::ImportCaller::Host : Modules::ImportCaller::CompiledCode;
-    SetForScope wasHeldForBody(modulesOf(realm)->m_wasHeldForBody, deferredCall->getIndexQuickly(6).asBoolean());
+    SetForScopeOfThread wasHeldForBody(modulesOf(realm)->m_wasHeldForBody, deferredCall->getIndexQuickly(6).asBoolean());
     return JSValue::encode(modulesOf(realm)->startImport(module, referrerAsyncOrder, caller, static_cast<Modules::ImportSourceState>(deferredCall->getIndexQuickly(3).asUInt32()), nullptr, deferredCall->getIndexQuickly(4)));
 }
 
@@ -11569,6 +11570,7 @@ JSValue Modules::readOffNamespaceThatListsName(ModuleID reader, JSObject* namesp
             RELEASE_AND_RETURN(scope, namespaceOfProvider->get(realm, resolution.localName));
         }
     }
+    OrderedScope orderedScope(*m_instance.vm);
     m_namesBeingReadOffListers.append(read);
     auto endRead = makeScopeExit([&] {
         m_namesBeingReadOffListers.removeLast();

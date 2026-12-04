@@ -37,6 +37,7 @@ inline constexpr CCallHelpers::Address numberTag { instanceGPR, AOT_INSTANCE_OFF
 inline constexpr GPRReg numberTag = GPRInfo::numberTagRegister;
 #endif
 
+void makeExponentOfNaNIfFalsy(StubAssembler&, GPRReg bitsAndResult);
 void unboxDouble(StubAssembler&, GPRReg boxed, GPRReg scratch, FPRReg result);
 class PureDouble {
 public:
