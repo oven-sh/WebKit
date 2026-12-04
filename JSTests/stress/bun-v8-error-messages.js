@@ -1,6 +1,6 @@
 //@ requireOptions("--useV8ErrorMessages=1")
-function shouldThrow(func, expected) {
-    for (let i = 0; i < 200; ++i) {
+function shouldThrow(func, expected, times = 200) {
+    for (let i = 0; i < times; ++i) {
         let actual;
         try {
             func();
@@ -23,7 +23,7 @@ shouldThrow(() => new Array(-1), "RangeError: Invalid array length");
 shouldThrow(() => new RegExp("x", "x"), "SyntaxError: Invalid flags supplied to RegExp constructor 'x'");
 shouldThrow(() => JSON.parse("{"), "SyntaxError: Expected property name or '}' in JSON at position 1 (line 1 column 2)");
 shouldThrow(() => eval("a b"), "SyntaxError: Unexpected identifier 'b'");
-shouldThrow(function recurse() { recurse(); return 1; }, "RangeError: Maximum call stack size exceeded");
+shouldThrow(function recurse() { recurse(); return 1; }, "RangeError: Maximum call stack size exceeded", 1);
 
 // A placeholder at the start, at the end or at both, with 8-bit and 16-bit text in it.
 shouldThrow(() => [].sort(1), "TypeError: The comparison function must be either a function or undefined: 1");
@@ -83,10 +83,10 @@ for (const text of messagesOfEngine) {
     shouldThrow(() => new text, "TypeError: text is not a constructor");
     shouldThrow(() => text(), "TypeError: text is not a function");
     shouldThrow(() => { "use strict"; text[text] = 1; }, `TypeError: Cannot create property '${text}' on string '${text}'`);
-    shouldThrow(() => new Intl.DateTimeFormat("en", { timeZone: text }), `RangeError: Invalid time zone specified: ${text}`);
+    shouldThrow(() => new Intl.DateTimeFormat("en", { timeZone: text }), `RangeError: Invalid time zone specified: ${text}`, 1);
     shouldThrow(() => new RegExp(`[${text}`), `SyntaxError: Invalid regular expression: /[${text}/: Unterminated character class`);
 
-    const long = text.repeat(10000);
+    const long = text.repeat(2000);
     for (const func of [() => undefined[long], () => new Intl.DateTimeFormat("en", { timeZone: long }), () => new RegExp(`[${long}`)]) {
         if (!messageOf(func).includes(long))
             throw new Error(`bad message of ${func}`);

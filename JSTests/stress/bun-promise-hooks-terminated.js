@@ -19,6 +19,7 @@ const cases = [
     async () => { await getter; run(); for await (const value of iterable) break; },
 ];
 
+let limit = 1;
 for (const func of cases) {
     let isCutShort = true;
     for (let at = 1; isCutShort; ++at) {
@@ -31,12 +32,17 @@ for (const func of cases) {
         };
         $vm.setPromiseHooks(hook, hook, hook, hook);
         try {
-            $vm.callWithTimeLimit(() => { func(); drainMicrotasks(); }, 20);
+            $vm.callWithTimeLimit(() => { func(); drainMicrotasks(); }, limit);
+            isCutShort = false;
         } catch { }
         $vm.setPromiseHooks();
-        isCutShort = calls >= at;
-        if (isCutShort && ran)
+        if (calls >= at && ran)
             throw new Error(`script ran behind call ${at} of a hook in ${func}`);
+        if (isCutShort && calls < at) {
+            // Too early: this machine needs more time.
+            limit *= 2;
+            --at;
+        }
         drainMicrotasks();
     }
 }
