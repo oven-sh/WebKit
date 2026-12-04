@@ -807,8 +807,17 @@ NEVER_INLINE bool Collector::runConcurrentPhase(GCConductor conn)
         bool mutatorIsRunningWithHeapAccess = (worldState & Heap::hasAccessBit) && !(worldState & Heap::mutatorWaitingBit);
         {
             ParallelModeEnabler enabler(visitor);
+            // Bun: this thread also marks where no helper is in the collection. The helpers are tasks of the pool of helper
+            // threads that every heap of the process shares, and the pool promises no collector a thread. Upstream waits
+            // for a helper there, with no time limit under the stochastic scheduler, and nothing marks until one comes.
+            // With this lock held, a helper that is in the collection is counted as active or as waiting, and none leaves
+            // while this thread has the conn.
+            auto hasMarkingHelper = [&] {
+                Locker locker { m_markingMutex };
+                return m_numberOfActiveParallelMarkers || m_numberOfWaitingParallelMarkers;
+            };
             // If the mutator is running, don't compete for a core. Helpers that start lazily may never start: this thread marks then.
-            if (Options::numberOfGCMarkers() > 1 && !startsHelpersLazily() && mutatorIsRunningWithHeapAccess)
+            if (Options::numberOfGCMarkers() > 1 && !startsHelpersLazily() && mutatorIsRunningWithHeapAccess && hasMarkingHelper())
                 visitor.drainInParallelPassively(m_scheduler->timeToStop());
             else
                 visitor.drainInParallel(m_scheduler->timeToStop());
