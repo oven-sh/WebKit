@@ -78,6 +78,10 @@ AsyncFromSyncIteratorPrototype* AsyncFromSyncIteratorPrototype::create(VM& vm, J
 static void awaitAndContinue(JSGlobalObject* globalObject, VM& vm, JSAsyncFromSyncIterator* iterator, JSObject* target, bool closeSyncIteratorOnRejection, JSValue value, bool done)
 {
     InternalMicrotask task = done ? InternalMicrotask::AsyncFromSyncIteratorDone : InternalMicrotask::AsyncFromSyncIteratorContinue;
+#if USE(BUN_JSC_ADDITIONS)
+    if (iterator->target()) [[unlikely]]
+        iterator = JSAsyncFromSyncIterator::create(vm, iterator->structure(), iterator->syncIterator(), iterator->nextMethod(), iterator->iterationMode());
+#endif
     iterator->setTarget(vm, target, closeSyncIteratorOnRejection);
 #if ENABLE(AOT)
     if (JSValue awaited = vm.hasCompiledCode() ? AOT::tryAwaitInCurrentStep(globalObject, target, value) : JSValue()) {
