@@ -21,6 +21,7 @@ if (platformSupportsSamplingProfiler()) {
 
         tally = new Tally().repeatUntil(tally => tally.withTopFrame("sleepSeconds") >= 10, () => sleepSeconds(0.002));
         assert(!tally.Idle && !tally.Program, "a wait beneath a frame belongs to that frame: " + tally);
+        expectStackTracesToTellWorkFromWait();
 
         // A stack trace between two waits ends the run of the first.
         await new Tally().repeatAsyncUntil(tally => tally.stackTraces >= 20 && tally.Idle >= 20, async () => {
