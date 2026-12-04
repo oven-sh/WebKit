@@ -82,6 +82,8 @@ struct DecimalOperatorPreamble {
     }
 };
 
+void computePreciseJumpTargets(CodeBlock*, std::span<const DecimalOperatorPreamble> withoutJumps, Vector<JSInstructionStream::Offset, 32>& out);
+
 template<typename Functor>
 void forEachDecimalOperatorPreamble(CodeBlock* codeBlock, NOESCAPE const Functor& functor)
 {
