@@ -540,11 +540,51 @@ String ErrorInstance::tryGetMessageForDebugging()
     return emptyString();
 }
 
-static bool hasUnmarkedFrame(VM& vm, const Vector<StackFrame>& frames)
+#if USE(BUN_JSC_ADDITIONS)
+// A live value with the name of the same type. Empty if there is none.
+static JSValue standInForDeadReceiver(VM& vm, JSValue receiver)
 {
-    return std::ranges::any_of(frames, [&](const StackFrame& frame) {
+    if (receiver.isString())
+        return vm.smallStrings.emptyString();
+    auto isNamedByConstructor = [](JSObject* object) {
+        return object && object->isCallableWithConcurrency<Concurrency::ConcurrentThread>() == TriState::False
+            && object->type() != ProxyObjectType && object->type() != GlobalProxyType && object->type() != JSGeneratorType;
+    };
+    JSObject* object = receiver.getObject();
+    if (!isNamedByConstructor(object))
+        return { };
+    for (auto* name : { vm.propertyNames->constructor.impl(), vm.propertyNames->toStringTagSymbol.impl() }) {
+        if (isValidOffset(object->structure()->getConcurrently(name)))
+            return { };
+    }
+    JSObject* prototype = object->getPrototypeDirect().getObject();
+    if (JSGlobalObject* realm = prototype ? nullptr : object->realmMayBeNull())
+        prototype = realm->objectPrototype();
+    return isNamedByConstructor(prototype) && vm.heap.isMarked(prototype) ? JSValue(prototype) : JSValue();
+}
+#endif
+
+static bool hasUnmarkedFrame(VM& vm, [[maybe_unused]] JSCell* owner, Vector<StackFrame>& frames)
+{
+    auto isUnmarked = [&](const StackFrame& frame) {
         return !frame.isMarked(vm);
-    });
+    };
+    if (std::ranges::none_of(frames, isUnmarked))
+        return false;
+#if USE(BUN_JSC_ADDITIONS)
+    // Most receivers die young, and the host can format the frames without them.
+    auto needsMoreThanStandIn = [&](const StackFrame& frame) {
+        return isUnmarked(frame) && ((frame.callee() && !vm.heap.isMarked(frame.callee())) || (frame.codeBlock() && !vm.heap.isMarked(frame.codeBlock())) || !standInForDeadReceiver(vm, frame.thisValue()));
+    };
+    if (std::ranges::none_of(frames, needsMoreThanStandIn)) {
+        for (auto& frame : frames) {
+            if (isUnmarked(frame))
+                frame.setThisValue(vm, owner, standInForDeadReceiver(vm, frame.thisValue()));
+        }
+        return false;
+    }
+#endif
+    return true;
 }
 
 void ErrorInstance::reconcileWeakReferencesAtGCEnd(VM& vm, CollectionScope)
@@ -554,7 +594,7 @@ void ErrorInstance::reconcileWeakReferencesAtGCEnd(VM& vm, CollectionScope)
     // get caught in a trace.
     // Since the frames are weak, a dead one means the trace can no longer be reconstructed, so
     // materialize it into strings while it is still readable.
-    if (m_capturedStackTrace && hasUnmarkedFrame(vm, *m_capturedStackTrace)) {
+    if (m_capturedStackTrace && hasUnmarkedFrame(vm, this, *m_capturedStackTrace)) {
         DeferGCForAWhile deferGC(vm);
         String stackString = Interpreter::stackTraceAsString(vm, *m_capturedStackTrace);
         Locker locker { cellLock() };
@@ -569,7 +609,7 @@ void ErrorInstance::reconcileWeakReferencesAtGCEnd(VM& vm, CollectionScope)
         return;
     }
 #endif
-    if (m_stackTrace && hasUnmarkedFrame(vm, *m_stackTrace))
+    if (m_stackTrace && hasUnmarkedFrame(vm, this, *m_stackTrace))
         computeErrorInfo(vm, false);
 }
 
