@@ -2399,6 +2399,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionSetStackFramesOfError);
 static JSC_DECLARE_HOST_FUNCTION(functionSetHeapSizeLimit);
 static JSC_DECLARE_HOST_FUNCTION(functionHeapSizeLimit);
 static JSC_DECLARE_HOST_FUNCTION(functionTimesHeapSizeLimitWasReached);
+static JSC_DECLARE_HOST_FUNCTION(functionMarkingVersion);
 static JSC_DECLARE_HOST_FUNCTION(functionSpecifiersOfRequestsWithAttributes);
 static JSC_DECLARE_HOST_FUNCTION(functionSetMaxStackUsage);
 #endif
@@ -4607,6 +4608,13 @@ JSC_DEFINE_HOST_FUNCTION(functionTimesHeapSizeLimitWasReached, (JSGlobalObject*,
     return JSValue::encode(jsNumber(timesHeapSizeLimitWasReached));
 }
 
+// Goes up by one with each full collection.
+JSC_DEFINE_HOST_FUNCTION(functionMarkingVersion, (JSGlobalObject* globalObject, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    return JSValue::encode(jsNumber(globalObject->vm().heap.objectSpace().markingVersion()));
+}
+
 JSC_DEFINE_HOST_FUNCTION(functionHeapSizeLimit, (JSGlobalObject* globalObject, CallFrame*))
 {
     DollarVMAssertScope assertScope;
@@ -6690,6 +6698,7 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, alwaysAllow, "setHeapSizeLimit"_s, functionSetHeapSizeLimit, 2);
     addFunction(vm, alwaysAllow, "heapSizeLimit"_s, functionHeapSizeLimit, 0);
     addFunction(vm, alwaysAllow, "timesHeapSizeLimitWasReached"_s, functionTimesHeapSizeLimitWasReached, 0);
+    addFunction(vm, alwaysAllow, "markingVersion"_s, functionMarkingVersion, 0);
     addFunction(vm, alwaysAllow, "specifiersOfRequestsWithAttributes"_s, functionSpecifiersOfRequestsWithAttributes, 1);
     addFunction(vm, alwaysAllow, "setMaxStackUsage"_s, functionSetMaxStackUsage, 1);
 #endif

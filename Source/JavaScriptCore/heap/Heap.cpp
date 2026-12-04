@@ -2745,11 +2745,15 @@ void Heap::applySizeLimit()
 
     size_t remaining = m_sizeLimit - std::min(m_sizeLimit, bytesUnderSizeLimit());
     m_bytesAllowedBySizeLimit = std::max<size_t>(std::min(remaining / 2, m_maxEdenSizeUnderSizeLimit), 128 * KB);
+    bool wasExact = std::exchange(m_sizeUnderLimitIsExact, didCollectFully && isNearSizeLimit());
     if (!isNearSizeLimit())
         return;
-    m_sizeUnderLimitIsExact = didCollectFully;
-    if (!didCollectFully)
+    bool trapIsPending = vm().traps().needHandling(VMTraps::NeedHeapSizeLimitHandling);
+    if (!didCollectFully || trapIsPending)
         m_shouldDoFullCollection = true;
+    // No script has run for two full collections: native code allocates, and takes quadratic time in small steps.
+    if (didCollectFully && wasExact && trapIsPending)
+        m_bytesAllowedBySizeLimit = std::max(m_bytesAllowedBySizeLimit, bytesUnderSizeLimit() / 4);
     vm().traps().fireTrap(VMTraps::NeedHeapSizeLimitHandling);
 }
 
