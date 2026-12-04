@@ -681,10 +681,10 @@ private:
         dataLogLnIf(DFGStoreBarrierInsertionPhaseInternal::verbose, "        Considering adding barrier on ", base);
         
         // We don't need a store barrier if the epoch of the base is identical to the current
-        // epoch. That means that we either just allocated the object and so it's guaranteed to
-        // be in newgen, or we just ran a barrier on it so it's guaranteed to be remembered
-        // already.
-        if (base->epoch() == m_currentEpoch) {
+        // epoch. That means that we just allocated the object and it has not escaped. This needs
+        // the store to be visible before the store that lets the object escape, which only x86
+        // guarantees: the allocation's own fence comes before both.
+        if (isX86() && base->epoch() == m_currentEpoch) {
             dataLogLnIf(DFGStoreBarrierInsertionPhaseInternal::verbose, "            Rejecting because it's in the current epoch.");
             return;
         }
