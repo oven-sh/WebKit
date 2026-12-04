@@ -925,8 +925,9 @@ SourceCode Interpreter::withEvalOrigin([[maybe_unused]] JSGlobalObject* globalOb
         return source;
     DeferGCForAWhile deferGC(vm);
     Vector<StackFrame> caller;
-    StackFrameFilter hasCode = [](const StackFrame& frame) { return !!frame.codeBlock(); };
-    getStackTrace(globalObject, caller, 0, 1, nullptr, nullptr, nullptr, &hasCode);
+    auto hasCode = [](const StackFrame& frame) { return !!frame.codeBlock(); };
+    StackFrameFilter filter = hasCode;
+    getStackTrace(globalObject, caller, 0, 1, nullptr, nullptr, nullptr, &filter);
     source.provider()->setEvalOrigin("eval at <anonymous> (unknown source)"_s);
     // The filter hears of the frames on the stack only.
     if (caller.isEmpty() || caller[0].isAsyncFrame() || !caller[0].codeBlock())
