@@ -101,7 +101,7 @@ private:
 static_assert(sizeof(StatusWord) == sizeof(uint64_t));
 
 // Table sizes are powers of two and at least wordSize, so the status bytes are a whole number of words.
-class StatusBytes {
+class WTF_VIEW_TYPE StatusBytes {
 public:
     static constexpr unsigned wordSize = sizeof(StatusWord);
 
@@ -696,9 +696,9 @@ static_assert(std::is_trivial_v<StatusBytes>);
             }
         }
 
-        ValueType* lookup(const Key& key) { return lookup<IdentityTranslatorType>(key); }
-        template<typename HashTranslator, typename T> ValueType* lookup(const T&);
-        template<typename HashTranslator, typename T> ValueType* inlineLookup(const T&);
+        ValueType* lookup(const Key& key) LIFETIME_BOUND { return lookup<IdentityTranslatorType>(key); }
+        template<typename HashTranslator, typename T> ValueType* lookup(const T&) LIFETIME_BOUND;
+        template<typename HashTranslator, typename T> ValueType* inlineLookup(const T&) LIFETIME_BOUND;
 
         ALWAYS_INLINE bool isNullStorage() const { return !m_table; }
         // Starts the cache miss a lookup/add of a key with this hash will take on its first probe.
@@ -865,14 +865,14 @@ static_assert(std::is_trivial_v<StatusBytes>);
 
     template<typename Key, typename Value, typename Extractor, typename HashFunctions, typename Traits, typename KeyTraits, typename Malloc>
     template<typename HashTranslator, typename T>
-    inline auto HashTable<Key, Value, Extractor, HashFunctions, Traits, KeyTraits, Malloc>::lookup(const T& key) -> ValueType*
+    inline auto HashTable<Key, Value, Extractor, HashFunctions, Traits, KeyTraits, Malloc>::lookup(const T& key) LIFETIME_BOUND -> ValueType*
     {
         return inlineLookup<HashTranslator>(key);
     }
 
     template<typename Key, typename Value, typename Extractor, typename HashFunctions, typename Traits, typename KeyTraits, typename Malloc>
     template<typename HashTranslator, typename T>
-    ALWAYS_INLINE auto HashTable<Key, Value, Extractor, HashFunctions, Traits, KeyTraits, Malloc>::inlineLookup(const T& key) -> ValueType*
+    ALWAYS_INLINE auto HashTable<Key, Value, Extractor, HashFunctions, Traits, KeyTraits, Malloc>::inlineLookup(const T& key) LIFETIME_BOUND -> ValueType*
     {
         static_assert(sizeof(Value) <= 150, "Your HashTable types are too big to efficiently move when rehashing.  Consider using UniqueRef instead");
 

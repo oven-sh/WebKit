@@ -4513,7 +4513,7 @@ private:
     void compileGetByValMegamorphic()
     {
         JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
-        LValue object = lowObject(m_graph.child(m_node, 0));
+        LValue base = lowCell(m_graph.child(m_node, 0));
         UseKind subscriptUseKind = m_graph.child(m_node, 1).useKind();
         bool propertyIsString = subscriptUseKind == StringUse;
         bool propertyIsSymbol = subscriptUseKind == SymbolUse;
@@ -4534,7 +4534,7 @@ private:
         bool needsRopeCase = !propertyIsSymbol && canBeRope(m_graph.child(m_node, 1));
 
         PatchpointValue* patchpoint = m_out.patchpoint(Int64);
-        patchpoint->appendSomeRegister(object);
+        patchpoint->appendSomeRegister(base);
         patchpoint->appendSomeRegister(subscript);
         patchpoint->append(m_notCellMask, ValueRep::lateReg(GPRInfo::notCellMaskRegister));
         patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
@@ -4570,7 +4570,11 @@ private:
 
             CCallHelpers::JumpList slowCases = jit.loadCacheableIdentifierImpl(subscriptGPR, scratch4GPR, propertyIsString, propertyIsSymbol, needsRopeCase);
 
-            slowCases.append(jit.loadMegamorphicProperty(state->vm(), baseGPR, scratch4GPR, nullptr, resultGPR, scratch1GPR, scratch2GPR, scratch3GPR));
+            jit.move(baseGPR, scratch1GPR);
+            auto notString = jit.branchIfNotString(baseGPR);
+            jit.move(CCallHelpers::TrustedImmPtr(globalObject->stringPrototype()), scratch1GPR);
+            notString.link(jit);
+            slowCases.append(jit.loadMegamorphicProperty(state->vm(), baseGPR, scratch1GPR, scratch4GPR, nullptr, resultGPR, scratch1GPR, scratch2GPR, scratch3GPR));
             CCallHelpers::Label doneForSlow = jit.label();
 
             params.addLatePath([=](CCallHelpers& jit) {
@@ -8062,16 +8066,6 @@ IGNORE_CLANG_WARNINGS_END
         Node* node = m_node;
         CodeOrigin nodeSemanticOrigin = node->origin.semantic;
         UseKind child1UseKind = node->child1().useKind();
-        UseKind child2UseKind = UntypedUse;
-        switch (kind) {
-        case DelByKind::ByIdStrict:
-        case DelByKind::ByIdSloppy:
-            break;
-        case DelByKind::ByValStrict:
-        case DelByKind::ByValSloppy:
-            child2UseKind = node->child2().useKind();
-            break;
-        }
         patchpoint->setGenerator(
             [=] (CCallHelpers& jit, const StackmapGenerationParams& params) {
                 JIT_COMMENT(jit, "DelBy");
@@ -8106,11 +8100,8 @@ IGNORE_CLANG_WARNINGS_END
                 const auto subscript = [&] {
                     if constexpr (kind == DelByKind::ByIdStrict || kind == DelByKind::ByIdSloppy)
                         return CCallHelpers::TrustedImmPtr(subscriptValue.rawBits());
-                    else {
-                        if (child2UseKind == UntypedUse)
-                            slowCases.append(jit.branchIfNotCell(params[2].gpr()));
+                    else
                         return params[2].gpr();
-                    }
                 }();
 
                 const auto generator = [&] {
@@ -15676,11 +15667,8 @@ IGNORE_CLANG_WARNINGS_END
 
                 jit.storeWasmCalleeToCalleeCallFrame(wasmFunction->boxedCallee());
 
-                // FIXME: Currently we just do an indirect jump. But we should teach the Module
-                // how to repatch us:
-                // https://bugs.webkit.org/show_bug.cgi?id=196570
-                jit.loadPtr(wasmFunction->entrypointLoadLocation(), scratchGPR);
-                jit.call(scratchGPR, WasmEntryPtrTag);
+                // The entrypoint reaches the function's current tier and never changes, so call it directly.
+                jit.nearCallThunk(CodeLocationLabel<WasmEntryPtrTag> { wasmFunction->entrypoint() });
 
                 // Restore stack pointer after call (we may tail call)
                 jit.addPtr(MacroAssembler::TrustedImm32(-static_cast<int32_t>(params.proc().frameSize())), MacroAssembler::framePointerRegister, MacroAssembler::stackPointerRegister);
@@ -19482,7 +19470,8 @@ IGNORE_CLANG_WARNINGS_END
     void compileExtractFromTuple()
     {
         auto& loweredNodeValue = m_tupleValues.at(m_node->tupleIndex());
-        ASSERT(isValid(loweredNodeValue));
+        if (!isValid(loweredNodeValue))
+            DFG_CRASH(m_graph, m_node, "Tuple value not defined for slot"_s, m_node->op(), m_node->tupleIndex(), m_graph.m_tupleData.at(m_node->tupleIndex()).resultFlags);
         LValue result = loweredNodeValue.value();
 
         switch (m_graph.m_tupleData.at(m_node->tupleIndex()).resultFlags) {
@@ -21904,6 +21893,7 @@ IGNORE_CLANG_WARNINGS_END
     {
         Node* node = m_node;
         CacheableIdentifier identifier = node->cacheableIdentifier();
+        bool throwsIfAbsent = node->hasGetByIdData() && node->getByIdData().m_throwsIfAbsent;
 
         PatchpointValue* patchpoint = m_out.patchpoint(Int64);
         patchpoint->appendSomeRegister(base);
@@ -21955,6 +21945,7 @@ IGNORE_CLANG_WARNINGS_END
                     jit.codeBlock(), propertyCache, JITType::FTLJIT, semanticNodeOrigin, callSiteIndex,
                     params.unavailableRegisters(), identifier, params[1].gpr(),
                     params[0].gpr(), propertyCacheGPR, type, CacheType::GetByIdSelf);
+                generator->propertyCache()->throwsIfAbsent = throwsIfAbsent;
 
                 generator->generateFastPath(jit);
                 CCallHelpers::Label done = jit.label();

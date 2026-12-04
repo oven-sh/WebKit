@@ -263,6 +263,8 @@ NEVER_INLINE bool ErrorInstance::tryRetainReturnAddresses(VM& vm, bool useCurren
 
 void ErrorInstance::captureStackTrace(VM& vm, JSGlobalObject* globalObject, size_t framesToSkip, bool append)
 {
+    size_t limit = globalObject->stackTraceLimit().value_or(0); // Can collect.
+
     if (m_returnAddresses) [[unlikely]] {
         if (append)
             materializeStackTrace();
@@ -274,7 +276,6 @@ void ErrorInstance::captureStackTrace(VM& vm, JSGlobalObject* globalObject, size
     {
         Locker locker { cellLock() };
 
-        size_t limit = globalObject->stackTraceLimit().value_or(0);
         std::unique_ptr<Vector<StackFrame>> stackTrace = makeUnique<Vector<StackFrame>>();
         vm.interpreter.getStackTrace(this, *stackTrace, framesToSkip, limit);
 

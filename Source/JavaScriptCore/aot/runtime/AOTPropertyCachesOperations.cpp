@@ -25,13 +25,30 @@
 #include "AOTSlimClosure.h"
 #include "AOTStaticFields.h"
 #include "DeferTermination.h"
+#include "ErrorInstance.h"
 #include "ExceptionHelpers.h"
 #include "GetterSetter.h"
 #include "JSCInlines.h"
+#include "Lookup.h"
 #include "NumericStrings.h"
 #include "ProxyObject.h"
 
 namespace JSC { namespace AOT {
+
+// What makes such a property may call JavaScript, which an inquiry forbids.
+static bool lookupMayMakeProperty(VM& vm, JSObject* base, UniquedStringImpl* uid)
+{
+    for (JSObject* object = base; object; object = object->getPrototypeDirect().getObject()) {
+        if (object->type() == GlobalProxyType || (object->isErrorInstance() && ErrorInstance::isLazilyMaterialized(vm, uid) && !uncheckedDowncast<ErrorInstance>(object)->hasMaterializedErrorInfo()))
+            return true;
+        Structure* structure = object->structure();
+        if (!structure->hasNonReifiedStaticProperties())
+            continue;
+        if (auto entry = structure->findPropertyHashEntry(uid); entry && entry->value->attributes() & PropertyAttribute::PropertyCallback && !isValidOffset(structure->get(vm, uid)))
+            return true;
+    }
+    return false;
+}
 
 static void fileRead(Instance* instance, JSValue base, Structure* structureBefore, const CachedName& name, const PropertySlot& slot)
 {
@@ -45,6 +62,8 @@ static void fileRead(Instance* instance, JSValue base, Structure* structureBefor
         PropertyCaches& caches = *instance->state->propertyCaches;
         caches.didFileNothing();
         if (structureNow != structureBefore && caches.tables().find(structureNow->id(), name, SlotAccess::Read))
+            return;
+        if (lookupMayMakeProperty(vm, asObject(base), name.uid))
             return;
         PropertySlot again(slot.thisValue(), PropertySlot::InternalMethodType::VMInquiry, &vm);
         asObject(base)->getPropertySlot(instance->globalObject, Identifier::fromUid(vm, name.uid), again);
@@ -903,7 +922,7 @@ static NEVER_INLINE void putFirstElement(Instance* instance, JSObject* object, u
 {
     JSGlobalObject* globalObject = instance->globalObject;
     auto scope = DECLARE_THROW_SCOPE(*instance->vm);
-    Structure* before = object->structure();
+    Structure* before = WTF::opaque(object->structure());
     bool isOrdinary = isOrdinaryStructureWithoutElements(globalObject, before);
     JSValue(object).putByIndex(globalObject, index, value, isStrict);
     RETURN_IF_EXCEPTION(scope, void());
@@ -918,9 +937,8 @@ static void putByVal(Instance* instance, JSValue base, JSValue property, JSValue
     JSGlobalObject* globalObject = instance->globalObject;
     VM& vm = *instance->vm;
     auto scope = DECLARE_THROW_SCOPE(vm);
+    // Before the key is converted, as PutValue has it and as the engine's putByVal() does (WebKit/WebKit@b516585947).
     if (base.isUndefinedOrNull()) [[unlikely]] {
-        property.toPropertyKey(globalObject);
-        RETURN_IF_EXCEPTION(scope, void());
         throwException(globalObject, scope, createNotAnObjectError(globalObject, base, property));
         return;
     }
@@ -1460,6 +1478,8 @@ static bool hasAndCache(Instance* instance, JSObject* object, const CachedName& 
         if (result || !shouldFile || object->structure() != structureBefore)
             return result;
         if (!structureBefore->isCompiledStructure() && !structureProvesOwnAbsence(vm, object, structureBefore, name.uid, ChainWalkMode::MayAllocate))
+            return false;
+        if (lookupMayMakeProperty(vm, object, name.uid))
             return false;
         PropertySlot inquiry(object, PropertySlot::InternalMethodType::VMInquiry, &vm);
         lookUpOnChain(inquiry);

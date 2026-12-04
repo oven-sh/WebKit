@@ -1635,6 +1635,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
 
     inspector/CommandLineAPIHost.h
     inspector/DebuggerPauseSessionIdentifier.h
+    inspector/EmulationOverrides.h
     inspector/FrameInspectorController.h
     inspector/InspectorBackendClient.h
     inspector/InspectorDebuggableType.h
@@ -1864,11 +1865,11 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     loader/cache/CachedResourceRequest.h
     loader/cache/CachedSVGDocument.h
     loader/cache/CachedSVGDocumentClient.h
-    loader/cache/CachedSVGDocumentReference.h
     loader/cache/CachedStyleSheetClient.h
     loader/cache/KeepaliveRequestTracker.h
     loader/cache/MemoryCache.h
     loader/cache/TrustedFonts.h
+    loader/cache/VisibleInViewportState.h
 
     loader/images/Image.h
     loader/images/ImageAdapter.h
@@ -2419,12 +2420,15 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/graphics/CachedSubimage.h
     platform/graphics/Color.h
     platform/graphics/ColorBlending.h
+    platform/graphics/ColorChromaticAdaptation.h
     platform/graphics/ColorComponents.h
     platform/graphics/ColorConversion.h
+    platform/graphics/ColorGamutMapping.h
     platform/graphics/ColorHash.h
     platform/graphics/ColorInterpolation.h
     platform/graphics/ColorInterpolationMethod.h
     platform/graphics/ColorMatrix.h
+    platform/graphics/ColorMissingComponents.h
     platform/graphics/ColorModels.h
     platform/graphics/ColorNormalization.h
     platform/graphics/ColorSerialization.h
@@ -2433,6 +2437,7 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     platform/graphics/ColorTransferFunctions.h
     platform/graphics/ColorTypes.h
     platform/graphics/ColorUtilities.h
+    platform/graphics/ColorWhitePoint.h
     platform/graphics/ComplexTextController.h
     platform/graphics/ContentTypeUtilities.h
     platform/graphics/ContentsFormat.h
@@ -2981,7 +2986,6 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     rendering/CaretRectComputation.h
     rendering/ClipRect.h
     rendering/EventRegion.h
-    rendering/FloatingObjects.h
     rendering/GapRects.h
     rendering/GlyphDisplayListCacheRemoval.h
     rendering/HitTestLocation.h
@@ -3329,6 +3333,8 @@ set(WebCore_PRIVATE_FRAMEWORK_HEADERS
     style/values/images/StyleObjectViewBox.h
 
     style/values/images/kinds/StyleImage.h
+    style/values/images/kinds/StyleImageClient.h
+    style/values/images/kinds/StyleImageClientSet.h
 
     style/values/inline/StyleLineFitEdge.h
     style/values/inline/StyleLineHeight.h

@@ -48,6 +48,14 @@ class _NoisyOutputFilter(logging.Filter):
 _log.addFilter(_NoisyOutputFilter())
 
 
+def suite_name(test_name):
+    # GoogleTest names are BINARY.SUITE.TESTCASE, where SUITE and TESTCASE can contain slashes.
+    # Swift Testing names are BINARY.SUITE/test(), where nested suites are also separated by slashes.
+    if test_name.endswith(')'):
+        return test_name.rsplit('/', 1)[0]
+    return test_name.rsplit('.', 1)[0]
+
+
 def setup_shard(port=None, devices=None, log_limit=None):
     if devices and getattr(port, 'DEVICE_MANAGER', None):
         port.DEVICE_MANAGER.AVAILABLE_DEVICES = devices.get('available_devices', [])
@@ -157,14 +165,10 @@ class Runner(object):
         return args
 
     @staticmethod
-    def _suite_name(test):
-        return '.'.join(test.split('.')[:-1])
-
-    @staticmethod
     def _shard_tests(tests, fully_parallel):
         shards = {}
         for test in tests:
-            suite = Runner._suite_name(test)
+            suite = suite_name(test)
             if suite not in shards:
                 shards[suite] = []
             shards[suite].append(test)
@@ -250,13 +254,22 @@ class Runner(object):
             shards = Runner._shard_tests(parallel_tests, self.port.get_option('fully_parallel'))
             self._num_workers = min(workers, max(len(shards), 1))
 
+            pool_groups = [group for group in mutually_exclusive_groups if group != 'system']
             with TaskPool(
                 workers=self._num_workers,
-                mutually_exclusive_groups=[group for group in mutually_exclusive_groups if group != 'system'],
+                mutually_exclusive_groups=pool_groups,
                 setup=setup_shard, setupkwargs=setupkwargs, teardown=teardown_shard,
             ) as pool:
+                shard_groups = {name: self.port.group_for_shard(name, suite='api-tests') for name in shards}
+
+                # Dispatch shards from groups first, so we start dedicated groups running before all our other shards
                 for name, shard_tests in iteritems(shards):
-                    pool.do(run_shard, name, *shard_tests)
+                    if shard_groups[name] in pool_groups:
+                        pool.do(run_shard, name, *shard_tests, group=shard_groups[name])
+
+                for name, shard_tests in iteritems(shards):
+                    if shard_groups[name] not in pool_groups:
+                        pool.do(run_shard, name, *shard_tests)
 
                 pool.wait()
 
@@ -293,8 +306,8 @@ class Runner(object):
             _log.info('Test-parallel-safety mode: no tests to check')
             return
 
-        checked_suites = {Runner._suite_name(test) for test in checked_tests}
-        background_chunks = Runner._parallel_safety_background_chunks([test for test in parallel_tests if Runner._suite_name(test) not in checked_suites], checked_tests)
+        checked_suites = {suite_name(test) for test in checked_tests}
+        background_chunks = Runner._parallel_safety_background_chunks([test for test in parallel_tests if suite_name(test) not in checked_suites], checked_tests)
         iterations = self.port.get_option('parallel_safety_iterations') or 1
         checked_workers = min(len(checked_tests), max(1, workers // 3))
         background_workers = min(len(background_chunks), workers - checked_workers)

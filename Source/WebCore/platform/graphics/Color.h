@@ -27,6 +27,7 @@
 #pragma once
 
 #include <WebCore/ColorConversion.h>
+#include <WebCore/ColorMissingComponents.h>
 #include <WebCore/ColorSpaceName.h>
 #include <WebCore/ColorUtilities.h>
 #include <wtf/HashFunctions.h>
@@ -84,10 +85,10 @@ public:
     Color(std::optional<SRGBA<uint8_t>>, OptionSet<Flags> = { });
     WEBCORE_EXPORT Color(std::optional<ColorDataForIPC>&&);
 
-    template<IsColorTypeWithComponentType<float> ColorType>
+    template<ColorTypeWithComponentType<float> ColorType>
     Color(const ColorType&, OptionSet<Flags> = { });
 
-    template<IsColorTypeWithComponentType<float> ColorType>
+    template<ColorTypeWithComponentType<float> ColorType>
     Color(const std::optional<ColorType>&, OptionSet<Flags> = { });
 
     explicit Color(WTF::HashTableEmptyValueType);
@@ -122,15 +123,16 @@ public:
 
     bool anyComponentIsNone() const;
 
-    template<typename Functor> decltype(auto) callOnUnderlyingType(NOESCAPE const Functor&) const;
+    decltype(auto) callOnUnderlyingType(NOESCAPE const auto&) const;
 
     // This will convert the underlying color into ColorType, potentially lossily if the gamut
-    // or precision of ColorType is smaller than the current underlying type.
-    template<typename ColorType> ColorType toColorTypeLossy() const;
+    // or precision of ColorType is smaller than the current underlying type. Conversions to a
+    // bounded RGB type bring the color into its gamut with `GamutMapping`.
+    template<ColorType Output, GamutMappingAlgorithm = ClipGamutMapping> Output toColorTypeLossy() const;
 
     // This acts just like toColorTypeLossy(), but will carry forward missing components
     // from the underlying type into any analogous components in ColorType.
-    template<typename ColorType> ColorType toColorTypeLossyCarryingForwardMissing() const;
+    template<ColorType Output, GamutMappingAlgorithm = ClipGamutMapping> Output toColorTypeLossyCarryingForwardMissing() const;
 
     WEBCORE_EXPORT ColorComponents<float, 4> toResolvedColorComponentsInColorSpace(ColorSpaceName) const;
     ColorComponents<float, 4> toResolvedColorComponentsInColorSpace(const ColorSpace&) const;
@@ -366,13 +368,13 @@ inline Color::Color(std::optional<SRGBA<uint8_t>> color, OptionSet<Flags> flags)
         setColor(*color, toFlagsIncludingPrivate(flags));
 }
 
-template<IsColorTypeWithComponentType<float> ColorType>
+template<ColorTypeWithComponentType<float> ColorType>
 inline Color::Color(const ColorType& color, OptionSet<Flags> flags)
 {
     setOutOfLineComponents(OutOfLineComponents::create(asColorComponents(color.unresolved())), ColorSpaceFor<ColorType>, toFlagsIncludingPrivate(flags));
 }
 
-template<IsColorTypeWithComponentType<float> ColorType>
+template<ColorTypeWithComponentType<float> ColorType>
 inline Color::Color(const std::optional<ColorType>& color, OptionSet<Flags> flags)
 {
     if (color)
@@ -447,25 +449,27 @@ inline ColorSpaceName Color::colorSpace() const
     return decodedColorSpace(m_colorAndFlags);
 }
 
-template<typename Functor> decltype(auto) Color::callOnUnderlyingType(NOESCAPE const Functor& functor) const
+decltype(auto) Color::callOnUnderlyingType(NOESCAPE const auto& functor) const
 {
     if (isOutOfLine())
         return callWithColorType(asOutOfLine().unresolvedComponents(), colorSpace(), functor);
     return std::invoke(functor, asInline());
 }
 
-template<typename ColorType> ColorType Color::toColorTypeLossy() const
+template<ColorType Output, GamutMappingAlgorithm GamutMapping> Output Color::toColorTypeLossy() const
 {
     if (isOutOfLine())
-        return convertColorComponents<ColorType>(colorSpace(), asOutOfLine().unresolvedComponents());
-    return convertColor<ColorType>(asInline());
+        return convertColorComponents<Output, GamutMapping>(colorSpace(), asOutOfLine().unresolvedComponents());
+    // Inline colors are bounded sRGB so never need gamut mapping.
+    return convertColor<Output>(asInline());
 }
 
-template<typename ColorType> ColorType Color::toColorTypeLossyCarryingForwardMissing() const
+template<ColorType Output, GamutMappingAlgorithm GamutMapping> Output Color::toColorTypeLossyCarryingForwardMissing() const
 {
     if (isOutOfLine())
-        return convertColorComponentsCarryingForwardMissing<ColorType>(colorSpace(), asOutOfLine().unresolvedComponents());
-    return convertColorCarryingForwardMissing<ColorType>(asInline());
+        return convertColorComponentsCarryingForwardMissing<Output, GamutMapping>(colorSpace(), asOutOfLine().unresolvedComponents());
+    // Inline colors are bounded sRGB so never need gamut mapping.
+    return convertColorCarryingForwardMissing<Output>(asInline());
 }
 
 inline Color Color::invertedColorWithAlpha(std::optional<float> alpha) const

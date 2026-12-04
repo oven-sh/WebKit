@@ -27,7 +27,6 @@
 
 #include "config.h"
 
-#if ENABLE(DAMAGE_TRACKING) && USE(SKIA)
 #include "Helpers/Test.h"
 #include <WebCore/Color.h>
 #include <WebCore/CoordinatedBackingStoreProxy.h>
@@ -404,7 +403,7 @@ TEST(SkiaCompositingLayerDamage, ReplicatedLayerIsDamagedWithItsReplica)
 
 static Ref<CoordinatedTileBuffer> createPaintedTileBuffer(const IntSize& size)
 {
-    Ref buffer = CoordinatedUnacceleratedTileBuffer::create(size, CoordinatedTileBuffer::NoFlags, 0, std::nullopt);
+    Ref buffer = CoordinatedUnacceleratedTileBuffer::create(size, CoordinatedTileBuffer::NoFlags, 0, CoordinatedTileBuffer::IsInScrollDirection::No, std::nullopt);
     buffer->beginPainting();
     buffer->completePainting();
     static_cast<CoordinatedUnacceleratedTileBuffer&>(buffer.get()).takeData();
@@ -608,5 +607,3 @@ TEST(SkiaCompositingLayerDamage, ScaledTileUploadDamagesTheUnscaledArea)
 }
 
 } // namespace TestWebKitAPI
-
-#endif // ENABLE(DAMAGE_TRACKING) && USE(SKIA)

@@ -172,9 +172,11 @@ public:
 
     void loadURL(const URL&, const String& referrer = String());
     // Sub frames only. For main frames, use WebPageProxy::loadData.
-    void loadData(std::span<const uint8_t>, const String& MIMEType, const String& encodingName, const URL& baseURL);
+    void loadData(NOESCAPE_FOR_SWIFT std::span<const uint8_t>, const String& mimeType, const String& encodingName, const URL& baseURL);
 
     const URL& url() const LIFETIME_BOUND { return m_frameLoadState.url(); }
+    // FIXME: (rdar://193738426) Remove once Swift can call url(), which returns a reference, without unsafe.
+    URL urlCopy() const { return m_frameLoadState.url(); }
     const URL& provisionalURL() const LIFETIME_BOUND { return m_frameLoadState.provisionalURL(); }
 
     void setUnreachableURL(const URL&);
@@ -273,12 +275,12 @@ public:
     bool consumeTransientActivation();
     MonotonicTime lastActivationTimestamp() const { return m_lastActivationTimestamp; }
 
-    NODELETE WebProcessProxy& process() const;
+    NODELETE WebProcessProxy& process() const LIFETIME_BOUND;
     void setProcess(FrameProcess&);
-    const FrameProcess& frameProcess() const { return m_frameProcess.get(); }
-    FrameProcess& frameProcess() { return m_frameProcess.get(); }
+    const FrameProcess& frameProcess() const LIFETIME_BOUND { return m_frameProcess.get(); }
+    FrameProcess& frameProcess() LIFETIME_BOUND { return m_frameProcess.get(); }
     void removeChildFrames();
-    ProvisionalFrameProxy* provisionalFrame() { return m_provisionalFrame.get(); }
+    ProvisionalFrameProxy* provisionalFrame() LIFETIME_BOUND { return m_provisionalFrame.get(); }
     RefPtr<ProvisionalFrameProxy> takeProvisionalFrame();
     void cancelProvisionalFrame(WebProcessProxy& provisionalProcess);
     NODELETE WebProcessProxy& provisionalLoadProcess();
@@ -327,7 +329,7 @@ public:
     WebCore::ScrollbarMode scrollingMode() const { return m_scrollingMode; }
     void updateScrollingMode(WebCore::ScrollbarMode);
 
-    const HashSet<WebCore::SecurityOriginData>& cspOriginsThatUpgradeInsecureNavigations() const { return m_cspOriginsThatUpgradeInsecureNavigations; }
+    const HashSet<WebCore::SecurityOriginData>& cspOriginsThatUpgradeInsecureNavigations() const LIFETIME_BOUND { return m_cspOriginsThatUpgradeInsecureNavigations; }
     void setCSPOriginsThatUpgradeInsecureNavigations(HashSet<WebCore::SecurityOriginData>&& origins) { m_cspOriginsThatUpgradeInsecureNavigations = WTF::move(origins); }
 
     void updateOpener(std::optional<WebCore::FrameIdentifier>);

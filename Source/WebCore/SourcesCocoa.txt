@@ -158,7 +158,6 @@ bridge/objc/objc_runtime.mm @nonARC @no-unify-when(bundle<=8) @cost:5
 bridge/objc/objc_utility.mm @nonARC @no-unify-when(bundle<=8) @cost:5
 crypto/cocoa/CommonCryptoDERUtilities.cpp
 crypto/cocoa/CryptoAlgorithmAESCBCCocoa.cpp
-crypto/cocoa/CryptoAlgorithmAESCFBCocoa.cpp
 crypto/cocoa/CryptoAlgorithmAESCTRCocoa.cpp
 crypto/cocoa/CryptoAlgorithmAESGCMCocoa.cpp
 crypto/cocoa/CryptoAlgorithmAESKWCocoa.cpp
@@ -523,6 +522,7 @@ platform/graphics/coretext/SimpleFontDataCoreText.cpp
 platform/graphics/cv/CVUtilities.mm @nonARC
 platform/graphics/cv/ImageTransferSessionVT.mm @nonARC
 platform/graphics/cv/PixelBufferConformerCV.cpp
+platform/graphics/cv/PixelBufferConverterCV.mm @nonARC
 platform/graphics/cv/PlanarImageConverterCV.mm @nonARC
 platform/graphics/cv/VideoFrameCV.mm @nonARC
 platform/graphics/coreimage/FEBlendCoreImageApplier.mm @nonARC
@@ -703,6 +703,8 @@ platform/mediastream/ios/AVAudioSessionCaptureDevice.mm @nonARC
 platform/mediastream/ios/AVAudioSessionCaptureDeviceManager.mm @nonARC @no-unify
 platform/mediastream/ios/CoreAudioCaptureSourceIOS.mm @nonARC
 platform/mediastream/libwebrtc/LibWebRTCProviderCocoa.cpp
+platform/mediastream/libwebrtc/LibWebRTCVideoDecoderAdapter.cpp
+platform/mediastream/libwebrtc/LibWebRTCVideoDecoderFactoryCocoa.cpp
 platform/mock/MediaPlaybackTargetMock.cpp
 platform/mock/MediaPlaybackTargetPickerMock.cpp
 platform/mock/MockAudioDestinationCocoa.cpp
@@ -756,5 +758,6 @@ testing/cocoa/WebViewVisualIdentificationOverlay.mm @nonARC
 // The following files aren't unified with others to prevent them from being merged
 // with files that include system headers that include system OpenGL headers.
 
+Modules/WebGPU/GraphicsContextGLANGLEWebGPU.cpp @no-unify // ANGLE headers redefine GL types/macros that collide with system OpenGL.
 platform/graphics/angle/GraphicsContextGLANGLE.cpp @no-unify // ANGLE headers redefine GL types/macros that collide with system OpenGL.
 platform/graphics/cocoa/GraphicsContextGLCocoa.mm @nonARC @no-unify // ANGLE headers redefine GL types/macros that collide with system OpenGL.

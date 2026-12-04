@@ -124,7 +124,7 @@ void ConcurrentPtrHashSet::resizeIfNecessary()
     // because m_stubTable will tell addSlow() think that the table is out of
     // space and it needs to resize. NOTE: m_stubTable always says it is out of
     // space.
-    m_table.store(m_stubTable.get());
+    m_table.storeFullyFenced(m_stubTable.get());
 
     std::unique_ptr<Table> newTable = Table::create(table->size * 2);
     unsigned mask = newTable->mask;
