@@ -1695,8 +1695,9 @@ void VM::updateStackLimits()
     void* newSoftStackLimit = 0;
     if (m_stackPointerAtVMEntry) {
         char* startOfStack = reinterpret_cast<char*>(m_stackPointerAtVMEntry);
-        newSoftStackLimit = stack.recursionLimit(startOfStack, m_maxStackUsage, m_currentSoftReservedZoneSize);
-        m_stackLimit = stack.recursionLimit(startOfStack, m_maxStackUsage, reservedZoneSize);
+        size_t maxStackUsage = m_maxStackUsage ? m_maxStackUsage : Options::maxPerThreadStackUsage();
+        newSoftStackLimit = stack.recursionLimit(startOfStack, maxStackUsage, m_currentSoftReservedZoneSize);
+        m_stackLimit = stack.recursionLimit(startOfStack, maxStackUsage, reservedZoneSize);
     } else {
         newSoftStackLimit = stack.recursionLimit(m_currentSoftReservedZoneSize);
         m_stackLimit = stack.recursionLimit(reservedZoneSize);

@@ -4601,6 +4601,7 @@ JSC_DEFINE_HOST_FUNCTION(functionHeapSizeLimit, (JSGlobalObject* globalObject, C
     return JSValue::encode(jsNumber(globalObject->vm().heap.sizeLimit()));
 }
 
+// Usage: $vm.setMaxStackUsage(bytes, byOption). The second needs --disableOptionsFreezingForTesting.
 JSC_DEFINE_HOST_FUNCTION(functionSetMaxStackUsage, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     DollarVMAssertScope assertScope;

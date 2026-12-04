@@ -1491,7 +1491,7 @@ private:
 
     void* m_stackPointerAtVMEntry { nullptr };
     size_t m_currentSoftReservedZoneSize;
-    size_t m_maxStackUsage { Options::maxPerThreadStackUsage() };
+    size_t m_maxStackUsage { 0 }; // Zero: Options::maxPerThreadStackUsage().
     void* m_stackLimit { nullptr };
     void* m_lastStackTop { nullptr };
 
