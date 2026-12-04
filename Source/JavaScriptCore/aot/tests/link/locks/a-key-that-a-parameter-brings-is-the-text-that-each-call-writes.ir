@@ -1,0 +1,40 @@
+# a function stores on the global object under a key that a parameter brings. The flow follows the key from each call:
+# where every call writes a text, the store lands on the members of those names and on no other
+# function put(id, value) { globalThis[id] = value; }      put("__helper", 41);      print(parseFloat("1") + __helper);
+# RUN: run-in-shell
+# CHECK: 42
+# CHECK-NEXT: exited with 0
+# RUN(LOCKS): locks open
+# LOCKS: locked ParseFloat constant
+# LOCKS-NOT: holder-written-under-any-name
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = NewClosure function=f2
+    v1 = String string="__helper"
+    v2 = Integer integer=41
+    v3 = Call v0, -, v1, v2
+    v4 = Builtin builtin=GlobalThis
+    v5 = PropGet v4 key="parseFloat" [isFreeName]
+    v6 = String string="1"
+    v7 = Call v5, -, v6
+    v8 = PropGet v4 key="__helper" [isFreeName]
+    v9 = Add v7, v8
+    v10 = PropGet v4 key="print" [isFreeName]
+    v11 = Call v10, -, v9
+    Return v9
+}
+function f1 name="one" module=m0 thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = Integer integer=42
+    Return v0
+}
+function f2 name="put" module=m0 length=2 thisType={type=anything} parameters=[{type=anything}, {type=anything}] results=[{type=anything}] {
+  b0(v0: anything, v1: anything):
+    v2 = Builtin builtin=GlobalThis
+    ElemSet v2, v0, v1
+    v4 = Undefined
+    Return v4
+}

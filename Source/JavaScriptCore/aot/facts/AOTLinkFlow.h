@@ -1466,6 +1466,7 @@ public:
     void noteFieldWithUnseenAccessor(FieldReference);
     void noteDeletion(LayoutID, PropertyKeyID);
     void takeOverCallsWhoseRowsLinkTells();
+    void tellKeysOfReadsOffBuiltins();
     static constexpr uint32_t byCode = 1;
     static constexpr uint32_t byRowThatMayRunCode = 2;
     static constexpr uint32_t asConstructor = 4;

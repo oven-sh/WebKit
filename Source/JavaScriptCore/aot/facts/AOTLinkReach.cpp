@@ -2203,6 +2203,7 @@ bool StateOfLinkReach::enterLibraryInReach()
     m_builtinsThatCameIntoReach.shrink(0);
     m_builtinsThatCameOutOfSight.shrink(0);
     m_flow.takeOverCallsWhoseRowsLinkTells();
+    m_flow.tellKeysOfReadsOffBuiltins();
     m_builtinsInReach.settle(m_builtinsThatCameIntoReach, m_builtinsThatCameOutOfSight);
     if (m_flow.hasSomethingLaidAbovePrototype()) {
         m_flow.noteWhatIsLaidAbovePrototype();

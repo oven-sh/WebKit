@@ -101,6 +101,11 @@ static bool holdsObjectsForLinkAccesses(const LinkType& type)
     return type.objects != LinkType::Objects::None || type.functions != LinkType::Functions::None || type.classes != LinkType::Classes::None || type.hasUnknownObjects || type.builtin;
 }
 
+static bool holdsOnlyNumbersForLinkAccesses(const LinkType& key)
+{
+    return !holdsObjectsForLinkAccesses(key) && !(key.primitives & ~LinkType::closed(Primitive::Number));
+}
+
 struct SharedAccessInLinkAccesses {
     enum class Subjects : uint8_t { PrototypeObjects, ClassObjects };
 
@@ -1161,7 +1166,7 @@ bool AccessInLinkAccesses::readKey()
             m_flow.addEdge(node, m_flow.unseen());
         mayThrow();
     }
-    m_keyIsOnlyNumbers = !holdsObjects && !(key.primitives & ~LinkType::closed(Primitive::Number));
+    m_keyIsOnlyNumbers = holdsOnlyNumbersForLinkAccesses(key);
     m_keyCannotNameBuiltin = !(key.primitives & LinkType::closed(Primitive::AnyString | Primitive::AnySymbol)) && (!holdsObjects || (isRead() && isTextOfFunctions(key)));
     m_keyIsNumberBooleanOrNullish = !holdsObjects && !(key.primitives & ~LinkType::closed(Primitive::Number | Primitive::Boolean | Primitive::UndefinedOrNull));
     m_keyIsSymbolAsFarAsIsSeen = hasNode && LinkFlow::isSymbolAsFarAsIsSeen(key);
@@ -5159,7 +5164,7 @@ void AccessInLinkAccesses::resolveOnBuiltin(BuiltinID builtin)
         giveWhatIsFoundFrom(builtin, EngineMayDefineInheritedNames::Yes);
         return;
     }
-    if (isRead())
+    if (isRead() && (!m_keyIsOnlyNumbers || m_program.admitsReplacedBuiltins))
         m_flow.noteLossOf(builtin);
     bool mayStoreUnderPrototypeLink = isNamed() ? m_flow.nameClassOf(m_access.key) == NameClass::Proto : !m_keyIsOnlyNumbers;
     if (m_access.kind == Kind::Store && mayStoreUnderPrototypeLink && !m_table.hasLockedPrototypeLink(builtin)) {
@@ -6025,6 +6030,32 @@ void LinkFlow::accessObserved(const FlowObserver& observer, const LinkType&)
         AccessInLinkAccesses underSymbol(*this, parts, observer);
         underSymbol.goByKey(symbol);
         underSymbol.resolve();
+    }
+}
+
+// The look at a body leaves a read off a built-in under a key to this place. A key that is a number is no name of a member that the table lists,
+// and such a read hands on no object that lies on the built-in. Under any other key the read is what the look at the body takes it for without Link.
+void LinkFlow::tellKeysOfReadsOffBuiltins()
+{
+    Vector<uint64_t> waiting = builtinsInReach().readsOffBuiltinsThatWaitForKeys();
+    std::ranges::sort(waiting);
+    for (size_t first = 0, end = 0; first < waiting.size(); first = end) {
+        while (end < waiting.size() && waiting[end] >> 32 == waiting[first] >> 32)
+            ++end;
+        std::span<const uint64_t> ofReader = waiting.span().subspan(first, end - first);
+        FunctionID reader = BuiltinsInReach::readerOfReadOffBuiltin(waiting[first]);
+        for (const SummaryAccess& access : summaries.at(reader).accesses) {
+            if (!access.site || !std::ranges::binary_search(ofReader, BuiltinsInReach::wordOfReadOffBuiltin(reader, access.site)))
+                continue;
+            bool mayNameMember = access.kind != SummaryAccess::Kind::Read || access.key || access.isToContents() || access.keyNode == noSummaryNode;
+            if (!mayNameMember) {
+                LinkType key = typeAt(nodeOf(reader, access.keyNode));
+                key.primitives &= LinkType::closed(Primitive::All);
+                mayNameMember = !key.isNever() && !holdsOnlyNumbersForLinkAccesses(key);
+            }
+            if (mayNameMember)
+                builtinsInReach().noteReadOffBuiltinUnderKeyThatMayNameMember(reader, access.site);
+        }
     }
 }
 

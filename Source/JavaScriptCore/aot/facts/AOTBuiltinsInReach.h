@@ -167,6 +167,10 @@ public:
     void noteTypeHandedToHandler(BuiltinTypeID);
     void recordUsedViaFlow(BuiltinID);
     void noteFoundWhereFlowBroughtHolder(BuiltinID, FunctionID reader);
+    Vector<uint64_t> readsOffBuiltinsThatWaitForKeys() const;
+    static uint64_t wordOfReadOffBuiltin(FunctionID reader, ValueID site) { return (static_cast<uint64_t>(reader.index()) + 1) << 32 | site.index(); }
+    static FunctionID readerOfReadOffBuiltin(uint64_t word) { return FunctionID(static_cast<uint32_t>(word >> 32) - 1); }
+    void noteReadOffBuiltinUnderKeyThatMayNameMember(FunctionID reader, ValueID site);
     void noteStandsAboveClass(BuiltinID, FunctionID constructor);
     void noteEntryHandsHostNothing(uint32_t entry);
     void noteHostMayFindSomethingAt(uint32_t entry);

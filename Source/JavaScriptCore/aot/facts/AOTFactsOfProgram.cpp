@@ -430,6 +430,7 @@ struct FindingOfProgramFacts {
     bool isCalledWithoutRow : 1 { false };
     bool waitsForLink : 1 { false };
     bool isCalledWhereLinkTakesAnotherCallee : 1 { false };
+    bool waitsForLinkToTellKey : 1 { false };
     uint32_t subject { Wire::none };
     uint32_t key { Wire::none };
     Witness witness { noWitness };
@@ -667,6 +668,7 @@ static constexpr OperandUses usesThatOnlyWriteOnOperandInProgramFacts {
 };
 static constexpr uint8_t writeIsNamedByRowInProgramFacts = 1;
 static constexpr uint8_t writeOnlyDeletesInProgramFacts = 2;
+static constexpr uint8_t writeIsUnderKeyThatLinkTellsInProgramFacts = 4;
 
 struct BuiltinsHeldByVariablesInProgramFacts {
     Vector<BuiltinID> held;
@@ -699,7 +701,7 @@ public:
 
 private:
     using Finding = FindingOfProgramFacts;
-    enum class Fate : uint8_t { IsInspected, IsWrittenOn, IsLeftToLink, IsFollowedByLink, IsCalled, IsConstructed, StandsAboveClass, IsAskedForAnyMember, IsHeldByVariable, IsLetGo };
+    enum class Fate : uint8_t { IsInspected, IsWrittenOn, IsLeftToLink, IsFollowedByLink, IsCalled, IsConstructed, StandsAboveClass, IsAskedForAnyMember, IsAskedForMemberThatLinkTells, IsHeldByVariable, IsLetGo };
 
     Witness witnessAt(const BodyValue& value) const { return { m_id.index(), value.id().index(), m_function.locationOf(value) }; }
     Witness witnessAt(const BodyTerminator& terminator) const { return { m_id.index(), Wire::none, m_function.locationOf(terminator) }; }
@@ -802,6 +804,7 @@ private:
     bool rowOnlyInspects(BuiltinID callee, BuiltinCallMode, BuiltinOperand, BuiltinID receiver, OperandUses usesBeside = { }) const;
     bool rowsOnlyBindAsReceiver(BuiltinID callee, BuiltinOperand) const;
     bool linkFollowsWritesOn(ValueID written, ValueID site) const;
+    bool linkTellsKeyOfAccessOn(ValueID holder, ValueID site) const;
     bool linkHoldsAsTheObject(ValueID) const;
     bool storesGlobalObjectOnItself(const BodyValue&) const;
     bool rowsOnlyConstructReceiver(BuiltinID callee, BuiltinID receiver) const;
@@ -854,7 +857,7 @@ void BodyLookOfProgramFacts::note(Finding::Kind kind, uint8_t detail, uint32_t s
     bool isCalledOutOfSightOfLink = isUse && OptionSet<BuiltinUse>::fromRaw(detail).containsAny(callingUsesInProgramFacts) && !linkSeesCallAt(witness, m_builtins.canonicalID(BuiltinID(subject)));
     bool isCalledWithoutRow = isCalledOutOfSightOfLink && !linkHasCallAt(witness);
     bool isCalledWhereLinkTakesAnotherCallee = isCalledOutOfSightOfLink && usesFeaturesUnderConditionsOnOperands(m_builtins.canonicalID(BuiltinID(subject))) && !linkTakesCalleeAt(witness, m_builtins.canonicalID(BuiltinID(subject)));
-    m_found.append(Finding { kind, detail, m_isOfProgram, isCalledOutOfSightOfLink, isCalledWithoutRow, false, isCalledWhereLinkTakesAnotherCallee, subject, key, witness });
+    m_found.append(Finding { kind, detail, m_isOfProgram, isCalledOutOfSightOfLink, isCalledWithoutRow, false, isCalledWhereLinkTakesAnotherCallee, false, subject, key, witness });
 }
 
 static BuiltinID calleeThatLinkTakesInProgramFacts(const SummaryCall& call)
@@ -945,6 +948,10 @@ void BodyLookOfProgramFacts::noteFate(ValueID value, Fate fate, const auto& plac
             break;
         case Fate::IsAskedForAnyMember:
             note(Finding::Kind::ReadOfAnyMember, static_cast<uint8_t>(OptionSet<BuiltinUse>(BuiltinUse::Escaped).toRaw()), builtin.index(), witnessAt(place));
+            break;
+        case Fate::IsAskedForMemberThatLinkTells:
+            note(Finding::Kind::ReadOfAnyMember, static_cast<uint8_t>(OptionSet<BuiltinUse>(BuiltinUse::Escaped).toRaw()), builtin.index(), witnessAt(place));
+            m_found.last().waitsForLinkToTellKey = true;
             break;
         case Fate::IsHeldByVariable:
             break;
@@ -1278,6 +1285,24 @@ bool BodyLookOfProgramFacts::linkFollowsWritesOn(ValueID written, ValueID site) 
     return linkHoldsAsTheObject(written) && (std::ranges::contains(m_summary.calls, site, &SummaryCall::site) || std::ranges::contains(m_summary.accesses, site, &SummaryAccess::site) || std::ranges::contains(m_summary.changes, site, &SummaryChange::site));
 }
 
+// Link has the access under a key, holds the built-in as the object and knows what the flow brings to the key: a number is no name of a member,
+// a text that every call writes is one name, and a text that nobody can read may be every name. Where the operand may be another object,
+// where the access goes to contents or is a copy that a loop spells, and in a test run, the look at the body says what it said without Link.
+bool BodyLookOfProgramFacts::linkTellsKeyOfAccessOn(ValueID holder, ValueID site) const
+{
+    if (m_program.admitsReplacedBuiltins || !builtinSurelyAt(holder) || !linkHoldsAsTheObject(holder))
+        return false;
+    bool hasAccess = false;
+    for (const SummaryAccess& access : m_summary.accesses) {
+        if (access.site != site)
+            continue;
+        if (access.isToContents() || access.isCopySpelledByLoop)
+            return false;
+        hasAccess = true;
+    }
+    return hasAccess;
+}
+
 bool BodyLookOfProgramFacts::storesGlobalObjectOnItself(const BodyValue& store) const
 {
     if (store.opcode() != Opcode::PropSet)
@@ -1479,6 +1504,8 @@ BodyLookOfProgramFacts::Fate BodyLookOfProgramFacts::fateOf(const BodyValue& use
             return Fate::IsInspected;
         if (opcode == Opcode::PropSet && operandIndex == OperandIndex::PropSet::value && linkFollowsWritesOn(user.operand(operandIndex), user.id()))
             return Fate::IsFollowedByLink;
+        if (opcode == Opcode::ElemGet && isOnlyInspected && receiverOf(opcode) == operandIndex && linkTellsKeyOfAccessOn(user.operand(operandIndex), user.id()))
+            return Fate::IsAskedForMemberThatLinkTells;
         if (accessClassOf(opcode) == AccessClass::ByName)
             return isOnlyInspected && receiverOf(opcode) == operandIndex ? Fate::IsAskedForAnyMember : Fate::IsLetGo;
         if ((opcode == Opcode::NewArray || opcode == Opcode::NewClosure || opcode == Opcode::PutEnvironmentField || (opcode == Opcode::NewObject && operandIndex != OperandIndex::NewObject::prototype)) && linkHoldsAsTheObject(user.operand(operandIndex)))
@@ -2576,8 +2603,10 @@ ALWAYS_INLINE void BodyLookOfProgramFacts::look(const BodyValue& value)
         }
         if ((fate == Fate::IsInspected || fate == Fate::IsWrittenOn) && builtinAt(operand) && (opcode == Opcode::ElemHas || fate == Fate::IsWrittenOn || mayGoThroughOwnKeysOf(value, operandIndex)))
             note(Finding::Kind::KeysOfBuiltinListed, 0, builtinAt(operand).index(), witnessAt(value));
-        if ((fate == Fate::IsLetGo || fate == Fate::IsWrittenOn) && builtinAt(operand) && accessClassOf(opcode) == AccessClass::ByName && receiverOf(opcode) == operandIndex)
-            noteWrite(builtinAt(operand), { }, value, opcode == Opcode::ElemDelete ? writeOnlyDeletesInProgramFacts : 0);
+        if ((fate == Fate::IsLetGo || fate == Fate::IsWrittenOn) && builtinAt(operand) && accessClassOf(opcode) == AccessClass::ByName && receiverOf(opcode) == operandIndex) {
+            bool linkTellsKey = fate == Fate::IsWrittenOn && opcode == Opcode::ElemSet && linkTellsKeyOfAccessOn(operand, value.id());
+            noteWrite(builtinAt(operand), { }, value, opcode == Opcode::ElemDelete ? writeOnlyDeletesInProgramFacts : linkTellsKey ? writeIsUnderKeyThatLinkTellsInProgramFacts : 0);
+        }
         if ((fate == Fate::IsWrittenOn || fate == Fate::IsLeftToLink) && builtinAt(operand) && callsByValueInProgramFacts.contains(opcode) && !builtinAt(value.id())) {
             m_builtinOfValue[value.id().index()] = builtinAt(operand);
             m_mayBeSomethingElse.set(value.id().index());
@@ -4275,6 +4304,8 @@ void WritesOnBuiltinsInProgramFacts::take(const FindingOfProgramFacts& finding)
         break;
     case Kind::WriteOnBuiltin: {
         BuiltinID holder = m_builtins.canonicalID(BuiltinID(finding.subject));
+        if (finding.detail & writeIsUnderKeyThatLinkTellsInProgramFacts)
+            break;
         if (finding.key == Wire::none && isFileOfProductInTestRun(m_source, FunctionID(finding.witness.function))) {
             for (BuiltinID member : m_builtins.membersOf(holder))
                 noteWritten(member);
@@ -4500,6 +4531,8 @@ public:
     void noteLetGoByLink(BuiltinID);
     void noteStandsAboveClass(BuiltinID, FunctionID constructor);
     void noteFoundWhereFlowBroughtHolder(BuiltinID, FunctionID reader);
+    void noteReadOffBuiltinUnderKeyThatMayNameMember(FunctionID reader, ValueID site);
+    Vector<uint64_t> readsOffBuiltinsThatWaitForKeys() const { return copyToVector(m_readsOffBuiltinsThatWaitForKeys); }
     void noteInstancesMayReachFormatters(BuiltinClassID);
     void noteInstancesOfAnyClassMayReachFormatters();
     void noteInstanceHasEscaped(BuiltinClassID);
@@ -4727,6 +4760,7 @@ private:
     bool m_objectsThatShowWhatTheirMethodAnswersMayExist { false };
     bool m_makesWhatLinkFollows { false };
     BitVector m_isLetGoByLink;
+    HashSet<uint64_t> m_readsOffBuiltinsThatWaitForKeys;
     HashMap<uint32_t, Vector<Finding, 1>, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_findingsThatWaitForLink;
     BitVector m_typesMadeOutOfSight;
 
@@ -4989,6 +5023,15 @@ void BuilderOfProgramFacts::noteFoundWhereFlowBroughtHolder(BuiltinID builtin, F
     take(std::span<const Finding>(&finding, 1));
 }
 
+void BuilderOfProgramFacts::noteReadOffBuiltinUnderKeyThatMayNameMember(FunctionID reader, ValueID site)
+{
+    m_readsOffBuiltinsThatWaitForKeys.remove(BuiltinsInReach::wordOfReadOffBuiltin(reader, site));
+    for (const Finding& finding : m_inputs.looks.of(reader)) {
+        if (finding.waitsForLinkToTellKey && finding.witness.value == site.index())
+            take(std::span<const Finding>(&finding, 1));
+    }
+}
+
 void BuilderOfProgramFacts::noteStandsAboveClass(BuiltinID builtin, FunctionID constructor)
 {
     BuiltinID canonical = m_builtins.canonicalID(builtin);
@@ -5063,6 +5106,10 @@ void BuilderOfProgramFacts::take(std::span<const Finding> findings)
 {
     for (const Finding& found : findings) {
         Finding finding = found;
+        if (uint64_t read = finding.waitsForLinkToTellKey ? BuiltinsInReach::wordOfReadOffBuiltin(FunctionID(finding.witness.function), ValueID(finding.witness.value)) : 0; read && !m_inputs.linked.lookups.readsOffBuiltinsUnderKeysThatMayNameMembers.contains(read)) {
+            m_readsOffBuiltinsThatWaitForKeys.add(read);
+            finding.detail = static_cast<uint8_t>(OptionSet<BuiltinUse>(BuiltinUse::Tested).toRaw());
+        }
         if (finding.waitsForLink && !m_isLetGoByLink.get(m_builtins.canonicalID(BuiltinID(finding.subject)).index())) {
             m_findingsThatWaitForLink.add(m_builtins.canonicalID(BuiltinID(finding.subject)).index(), Vector<Finding, 1>()).iterator->value.append(finding);
             finding.detail = static_cast<uint8_t>(OptionSet<BuiltinUse>(BuiltinUse::Tested).toRaw());
@@ -5101,7 +5148,7 @@ void BuilderOfProgramFacts::take(std::span<const Finding> findings)
             BuiltinID member = finding.key == Wire::none ? BuiltinID() : findOwnMember(m_source, holder, PropertyKeyID(finding.key));
             if (member)
                 m_uses[member.index()].add(BuiltinUse::Written);
-            else if (finding.key == Wire::none && !(finding.detail & writeOnlyDeletesInProgramFacts))
+            else if (finding.key == Wire::none && !(finding.detail & (writeOnlyDeletesInProgramFacts | writeIsUnderKeyThatLinkTellsInProgramFacts)))
                 noteStoreUnderKeyNobodyKnowsOn(holder);
             if ((finding.detail & writeOnlyDeletesInProgramFacts) && (member || finding.key == Wire::none))
                 noteDeletionOfMemberOf(holder);
@@ -7931,6 +7978,19 @@ void BuiltinsInReach::noteFoundWhereFlowBroughtHolder(BuiltinID builtin, Functio
         return;
     m_wasToldSomethingNew = true;
     m_builder->noteFoundWhereFlowBroughtHolder(builtin, reader);
+}
+
+Vector<uint64_t> BuiltinsInReach::readsOffBuiltinsThatWaitForKeys() const
+{
+    return m_builder->readsOffBuiltinsThatWaitForKeys();
+}
+
+void BuiltinsInReach::noteReadOffBuiltinUnderKeyThatMayNameMember(FunctionID reader, ValueID site)
+{
+    if (!m_linked->lookups.readsOffBuiltinsUnderKeysThatMayNameMembers.add(BuiltinsInReach::wordOfReadOffBuiltin(reader, site)).isNewEntry)
+        return;
+    m_wasToldSomethingNew = true;
+    m_builder->noteReadOffBuiltinUnderKeyThatMayNameMember(reader, site);
 }
 
 void BuiltinsInReach::recordUsedViaFlow(BuiltinID builtin)

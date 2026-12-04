@@ -1,0 +1,40 @@
+# the key of a store on the global object is one of two texts that the body writes: the store lands on the member of that name, and every other member keeps its lock
+# globalThis[more ? "parseFloat" : "__x"] = one;      print(parseFloat("1")); parseInt("1");
+# RUN: run-in-shell globalThis.more = true;
+# CHECK: 42
+# CHECK-NEXT: exited with 0
+# RUN(LOCKS): locks open
+# LOCKS: locked ParseInt constant
+# LOCKS: open ParseFloat written-under-its-name
+# LOCKS-NOT: holder-written-under-any-name
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = Builtin builtin=GlobalThis
+    v1 = PropGet v0 key="more" [isFreeName]
+    v2 = String string="parseFloat"
+    v3 = String string="__x"
+    Branch v1 -> taken b1(), notTaken b2()
+  b1():
+    Jump -> next b3(v2)
+  b2():
+    Jump -> next b3(v3)
+  b3(v4):
+    v5 = NewClosure function=f1
+    ElemSet v0, v4, v5
+    v7 = PropGet v0 key="parseFloat" [isFreeName]
+    v8 = String string="1"
+    v9 = Call v7, -, v8
+    v10 = PropGet v0 key="print" [isFreeName]
+    v11 = Call v10, -, v9
+    v12 = PropGet v0 key="parseInt" [isFreeName]
+    v13 = Call v12, -, v8
+    Return v9
+}
+function f1 name="one" module=m0 thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = Integer integer=42
+    Return v0
+}
