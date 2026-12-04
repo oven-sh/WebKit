@@ -19,6 +19,7 @@
 #include "DFGPhase.h"
 #include "DecimalObject.h"
 #include "JSCJSValueInlines.h"
+#include <wtf/HashCountedSet.h>
 #include <wtf/IndexMap.h>
 
 namespace JSC { namespace DFG {
@@ -40,6 +41,7 @@ public:
             return false;
         // What else has an object can then not change its structure.
         m_mayWatchStructure = m_structure->dfgMayWatch();
+        bool changed = removePhisBehindTheirOnlyUpsilon();
 
         performGraphPackingAndLivenessAnalysis(m_graph);
         performCFA(m_graph);
@@ -54,7 +56,7 @@ public:
         } while (removeUnfitPhis());
         m_phis.removeAllMatching([&](Node* phi) { return !candidateFor(phi)->isChosen(); });
         if (m_phis.isEmpty())
-            return false;
+            return changed;
 
         if (m_mayWatchStructure)
             m_graph.watch(m_structure.get());
@@ -79,7 +81,7 @@ private:
         Vector<Input, 2> inputs { };
         bool getsNewObject { false };
         bool hasWordsRead { false };
-        bool hasStructureChecked { false };
+        bool hasKindChecked { false };
         bool mayHaveObject { false };
 
         bool isChosen() const { return getsNewObject && hasWordsRead; }
@@ -96,10 +98,39 @@ private:
         return { };
     }
 
+    // A branch that was found to end in an exit leaves these, once the blocks around it are merged.
+    bool removePhisBehindTheirOnlyUpsilon()
+    {
+        HashCountedSet<Node*> upsilons;
+        for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
+            for (Node* node : *block) {
+                if (node->op() == Upsilon)
+                    upsilons.add(node->phi());
+            }
+        }
+
+        bool changed = false;
+        m_graph.clearReplacements();
+        for (BasicBlock* block : m_graph.blocksInPreOrder()) {
+            HashMap<Node*, Node*> onlyUpsilons;
+            for (Node* node : *block) {
+                m_graph.performSubstitution(node);
+                if (node->op() == Upsilon && upsilons.count(node->phi()) == 1 && (node->child1()->op() == NewDecimal || node->child1()->op() == Phi))
+                    onlyUpsilons.add(node->phi(), node);
+                else if (Node* upsilon = node->op() == Phi ? onlyUpsilons.get(node) : nullptr) {
+                    node->replaceWith(m_graph, upsilon->child1().node());
+                    upsilon->remove(m_graph);
+                    changed = true;
+                }
+            }
+        }
+        return changed;
+    }
+
     static unsigned sizeOfHead(BasicBlock* block)
     {
         unsigned size = 0;
-        while ((block->at(size)->op() == Phi || block->at(size)->op() == MovHint) && !block->at(size)->origin.exitOK)
+        while ((block->at(size)->op() == Phi || block->at(size)->op() == MovHint || block->at(size)->isConstant()) && !block->at(size)->origin.exitOK)
             ++size;
         return size;
     }
@@ -218,7 +249,7 @@ private:
             StructureClobberState state = block->cfaStructureClobberStateAtHead;
             for (Node* node : *block) {
                 if (Candidate* candidate = holdsOfDecimal(node, state) ? candidateFor(node->child1().node()) : nullptr) {
-                    candidate->hasStructureChecked |= node->op() == CheckStructure;
+                    candidate->hasKindChecked |= node->op() == CheckStructure || node->op() == CheckJSCast;
                     m_checks.append(node);
                     continue;
                 }
@@ -283,7 +314,7 @@ private:
                 return set(candidate.getsNewObject, true);
             bool changed = set(candidate.getsNewObject, source->getsNewObject);
             changed |= set(source->hasWordsRead, candidate.hasWordsRead);
-            changed |= set(source->hasStructureChecked, candidate.hasStructureChecked);
+            changed |= set(source->hasKindChecked, candidate.hasKindChecked);
             return changed;
         });
         forInputsUntilSettled([&](Candidate& candidate, Input& input) {
@@ -298,21 +329,33 @@ private:
         return candidate ? candidate->isChosen() : m_owners.contains(value);
     }
 
-    bool mayCheckStructureOf(const Input& input)
+    bool needsCheck(const Candidate& candidate, Node* value) { return !candidate.structureIsProved && !hasWords(value); }
+
+    bool hasExitedAt(const Input& input)
     {
-        NodeOrigin origin = input.upsilon->origin;
-        return origin.exitOK && input.value()->op() != NewDecimal && std::ranges::none_of(std::array { TDZFailure, BadType, BadCache, BadConstantCache }, [&](ExitKind kind) {
-            return m_graph.hasExitSite(origin.semantic, kind);
+        return std::ranges::any_of(std::array { TDZFailure, BadType, BadDecimalStructure }, [&](ExitKind kind) {
+            return m_graph.hasExitSite(input.upsilon->origin.semantic, kind);
         });
     }
 
     bool removeUnfitPhis()
     {
+        // A compilation that leaves at its first wrong guess learns nothing of the next one.
+        for (Node* phi : m_phis) {
+            Candidate& candidate = *candidateFor(phi);
+            for (Input& input : candidate.inputs) {
+                if (candidate.isChosen() && needsCheck(candidate, input.value()) && hasExitedAt(input))
+                    m_wrongGuesses.add(input.upsilon->origin.semantic);
+            }
+        }
+        auto mayCheck = [&](const Input& input) {
+            return m_wrongGuesses.size() < 2 && input.upsilon->origin.exitOK && input.value()->op() != NewDecimal && !hasExitedAt(input);
+        };
         auto isFit = [&](Candidate& candidate) {
             if (candidate.mayHaveObject && !m_mayWatchStructure)
                 return false;
-            return candidate.structureIsProved || std::ranges::all_of(candidate.inputs, [&](const Input& input) {
-                return hasWords(input.value()) || (candidate.hasStructureChecked && mayCheckStructureOf(input));
+            return std::ranges::all_of(candidate.inputs, [&](const Input& input) {
+                return !needsCheck(candidate, input.value()) || (candidate.hasKindChecked && mayCheck(input));
             });
         };
         return m_phis.removeAllMatching([&](Node* phi) {
@@ -378,9 +421,10 @@ private:
                 Node* target = node->phi();
                 Node* value = node->child1().node();
                 bool isNew = hasWords(value);
-                if (!isNew && !candidateFor(target)->structureIsProved) {
+                if (needsCheck(*candidateFor(target), value)) {
+                    m_graph.m_learnsFromExitSitesAlone = true;
                     insertionSet.insertNode(index + 1, SpecNone, CheckNotEmpty, node->origin, Edge(value));
-                    insertionSet.insertNode(index + 1, SpecNone, CheckStructure, node->origin, OpInfo(m_graph.addStructureSet(m_structure)), Edge(value, CellUse));
+                    insertionSet.insertNode(index + 1, SpecNone, CheckStructure, node->origin, OpInfo(m_graph.addStructureSet(m_structure)), Edge(value, CellUse))->setIsCheckOfDecimalPhi();
                 }
                 auto insertUpsilon = [&](Edge phi, Node* incoming) {
                     insertionSet.insertNode(index + 1, SpecNone, Upsilon, node->origin, OpInfo(phi.node()), Edge(incoming, phi.useKind()));
@@ -394,8 +438,19 @@ private:
                 }
                 node->remove(m_graph);
             }
-            insertionSet.execute(block);
+            if (insertionSet.execute(block))
+                moveUpsilonsToEnd(block);
         }
+    }
+
+    // Constant folding cuts a block off behind a check that is sure to fail. An Upsilon ahead of it would outlive its Phi.
+    static void moveUpsilonsToEnd(BasicBlock* block)
+    {
+        auto end = block->begin() + block->findTerminal().index;
+        auto begin = end;
+        while (begin != block->begin() && begin[-1]->op() != Phi)
+            --begin;
+        std::stable_partition(begin, end, [](Node* node) { return node->op() != Upsilon; });
     }
 
     RegisteredStructure m_structure;
@@ -405,6 +460,7 @@ private:
     Vector<Node*> m_phis;
     HashMap<Node*, Candidate> m_candidates;
     HashMap<Node*, BasicBlock*> m_owners;
+    HashSet<CodeOrigin> m_wrongGuesses;
 };
 
 bool performDecimalPhiUnboxing(Graph& graph)

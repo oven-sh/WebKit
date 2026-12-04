@@ -9,6 +9,7 @@ function shouldBe(actual, expected) {
 
 const D = text => new Decimal(text);
 const amounts = ["0.25", "0.75", "1.5", "2.5", "0.05", "0.95"].map(D);
+const none = amounts.slice(0, 0);
 const names = list => {
     let ids = new Map;
     return list.map(value => {
@@ -233,6 +234,32 @@ test((start, list) => { let total = start; for (let x of list) total = total ? t
         f => shouldBe(f(sub, amounts).toString(), "7"),
         f => shouldBe(f(amounts[0], amounts).toString(), "6.25"),
         f => shouldBe(f(sub, [...amounts, ...amounts]).toString(), "18.75"));
+
+    // It is only ever an argument, which can be of any class or realm.
+    const make = () => test(copyOf((start, list) => { let total = start; for (let x of list) total = x.add(total); return total; })(), f => shouldBe(f(amounts[0], amounts).toString(), "6.25"));
+    for (let start of [sub, new (createGlobalObject().Decimal)(1)]) {
+        let f = make();
+        for (let i = 0; i < testLoopCount / 10; ++i) {
+            shouldBe(f(start, amounts).toString(), "7");
+            shouldBe(f(start, []), start);
+        }
+    }
+    // The compiler can tell that this one is of another kind.
+    for (let start of [sub, new (createGlobalObject().Decimal)(1), new ArrayBuffer(8)]) {
+        test(copyOf(list => { let total = start; for (let i = 0; i < list.length; i++) total = i ? total.add(list[i]) : list[0].add(list[0]); return total; }, "start")(start),
+            f => shouldBe(f(amounts).toString(), "6.25"), f => shouldBe(f(none), start));
+    }
+    for (let start of [new Error, new Number(1), null]) {
+        let f = make();
+        shouldBe(f(start, []), start);
+        let error;
+        try {
+            f(start, amounts);
+        } catch (e) {
+            error = e;
+        }
+        shouldBe(error instanceof TypeError, true);
+    }
 }
 
 {
@@ -330,8 +357,11 @@ test((flag, list) => {
     function change(value, i, at) { if (i === at) value.add = () => new Decimal(42); }
     noInline(change);
     const make = () => copyOf((start, list, at) => { let total = start; for (let i = 0; i < list.length; i++) { change(start, i, at); if (i > 2) total = total.add(list[i]); } return total; }, "change")(change);
+    let asArgument = test((start, list) => { let total = start; for (let i = 0; i < list.length; i++) total = i < 9 ? list[i].add(total) : total; return total.note ?? total.toString(); },
+        f => shouldBe(f(amounts[0], amounts), "6.25"), f => shouldBe(f(amounts[0], none), "0.25"));
     let f = test(make(), f => shouldBe(f(amounts[0], amounts, 9).toString(), "3.75"));
     shouldBe(f(D("1"), amounts, 1).toString(), "43");
+    shouldBe(asArgument(Object.assign(D("1"), { note: "noted" }), none), "noted");
     f = test(make(), f => shouldBe(f(amounts[0], amounts, 9).toString(), "3.75"));
     shouldBe(f(D("1"), amounts, 1).toString(), "43");
     f = test((list, at) => { let total = new Decimal(0); for (let i = 0; i < list.length; i++) { if (i >= at) change(total, i, at); total = total.add(list[i]); } return total; },

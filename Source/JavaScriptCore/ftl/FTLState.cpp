@@ -57,6 +57,8 @@ State::State(Graph& graph)
         RefPtr<ForOSREntryJITCode> code = adoptRef(new ForOSREntryJITCode());
         code->initializeEntryBuffer(graph.m_vm, graph.m_profiledBlock->numCalleeLocals());
         code->setBytecodeIndex(graph.m_plan.osrEntryBytecodeIndex());
+        // CodeBlock::jettison() does not do it for such code.
+        code->m_talliesExitsAtOnce = graph.m_learnsFromExitSitesAlone;
         jitCode = code;
         break;
     }

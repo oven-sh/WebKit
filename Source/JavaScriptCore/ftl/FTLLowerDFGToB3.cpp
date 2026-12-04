@@ -4171,7 +4171,9 @@ private:
     void compileCheckStructure()
     {
         ExitKind exitKind;
-        if (m_node->child1()->hasConstant())
+        if (m_node->isCheckOfDecimalPhi())
+            exitKind = BadDecimalStructure;
+        else if (m_node->child1()->hasConstant())
             exitKind = BadConstantCache;
         else
             exitKind = BadCache;

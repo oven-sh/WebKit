@@ -703,6 +703,9 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationCompileFTLOSRExit, void*, (CallFrame*
         }
     }
 
+    if (jitCode->m_talliesExitsAtOnce)
+        exit.considerAddingAsFrequentExitSite(codeBlock->baselineAlternative());
+
     jitCode->m_osrExitStubs.append({ exitID, compileStub(vm, exitID, jitCode, exit, exitValues, valueReps, codeBlock) });
     CodePtr<OSRExitPtrTag> code = jitCode->m_osrExitStubs.last().code.code();
 
