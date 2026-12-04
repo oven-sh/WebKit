@@ -220,9 +220,10 @@ static bool tryMoveLoadedPages(std::span<const uint8_t> pages, void* target)
     return false;
 }
 
-// Linux before 5.13 refuses MREMAP_DONTUNMAP for the pages of a file. Nothing reads the code where it was loaded, but the image still owns those addresses.
-static bool tryMoveLoadedCodeForGood(std::span<const uint8_t> code, size_t executableSize, uint8_t* target)
+// Linux before 5.13 refuses MREMAP_DONTUNMAP for the pages of a file. The image still owns the addresses where the code was loaded, and the program's tables reach the shape sets among the constants there.
+static bool tryMoveLoadedCodeForGood(std::span<const uint8_t> code, const ImageHeader& header, uint8_t* target)
 {
+    size_t executableSize = header.executableSize;
     auto* loaded = const_cast<uint8_t*>(code.data());
     auto move = [](uint8_t* from, uint8_t* to, size_t size) {
         return !size || mremap(from, size, size, MREMAP_MAYMOVE | MREMAP_FIXED, to) == to;
@@ -234,11 +235,17 @@ static bool tryMoveLoadedCodeForGood(std::span<const uint8_t> code, size_t execu
         return false;
     }
     RELEASE_ASSERT(mmap(loaded, code.size(), PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == loaded);
+    size_t start = WTF::roundDownToMultipleOf(pageSize(), static_cast<size_t>(header.code.constantsOffset));
+    size_t size = header.code.constantsOffset + header.code.constantsSize - start;
+    RELEASE_ASSERT(!mprotect(loaded + start, size, PROT_READ | PROT_WRITE));
+    memcpy(loaded + start, target + start, size);
+    RELEASE_ASSERT(!mprotect(loaded + start, size, PROT_READ));
     return true;
 }
 
-static void* moveLoadedCode(std::span<const uint8_t> code, size_t executableSize, bool mayRunWhereLoaded)
+static void* moveLoadedCode(std::span<const uint8_t> code, const ImageHeader& header, bool mayRunWhereLoaded)
 {
+    size_t executableSize = header.executableSize;
     void* target = mapAtAddressForCode(code.size(), PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
     if (target == MAP_FAILED)
         return nullptr;
@@ -247,7 +254,7 @@ static void* moveLoadedCode(std::span<const uint8_t> code, size_t executableSize
     };
     bool isMoved = move(0, executableSize)
         ? move(executableSize, code.size() - executableSize)
-        : !mayRunWhereLoaded && tryMoveLoadedCodeForGood(code, executableSize, static_cast<uint8_t*>(target));
+        : !mayRunWhereLoaded && tryMoveLoadedCodeForGood(code, header, static_cast<uint8_t*>(target));
     if (isMoved)
         return target;
     munmap(target, code.size());
@@ -526,7 +533,7 @@ static const void* mapCodeOfImage(std::span<const uint8_t> bytes, std::optional<
         mapping = mapCode(position->descriptor, position->offset + header.codeOffset, size, executableSize);
 #if OS(LINUX) && !defined(BUN_REFUSES_EXECUTE_ONLY_START)
     if (!mapping && isLoadedExecutable)
-        mapping = moveLoadedCode(code, executableSize, !segment->isWhereItWasLinked);
+        mapping = moveLoadedCode(code, header, !segment->isWhereItWasLinked);
 #endif
     if (mapping) {
 #if defined(BUN_HARDENED)
