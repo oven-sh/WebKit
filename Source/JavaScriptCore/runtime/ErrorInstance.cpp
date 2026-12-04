@@ -26,6 +26,7 @@
 #include "CodeBlock.h"
 #include "CustomGetterSetter.h"
 #include "ErrorInstanceInlines.h"
+#include "GetterSetter.h"
 #include "InlineCallFrame.h"
 #include "IntegrityInlines.h"
 #include "Interpreter.h"
@@ -541,13 +542,47 @@ String ErrorInstance::tryGetMessageForDebugging()
 }
 
 #if USE(BUN_JSC_ADDITIONS)
-// A live value with the name of the same type. Empty if there is none.
-static JSValue standInForDeadReceiver(VM& vm, JSValue receiver)
+static bool mayBeBodyOf(JSCell* callee, JSValue value)
 {
+    auto* body = dynamicDowncast<JSFunction>(callee);
+    auto* function = value ? dynamicDowncast<JSFunction>(value) : nullptr;
+    return body && function && !body->isHostFunction() && !function->isHostFunction()
+        && isGeneratorOrAsyncFunctionBodyParseMode(body->jsExecutable()->parseMode())
+        && body->jsExecutable()->source().provider() == function->jsExecutable()->source().provider()
+        && body->jsExecutable()->source().endOffset() == function->jsExecutable()->source().endOffset();
+}
+
+static bool mayHoldCallee(JSObject* object, JSCell* callee)
+{
+    unsigned propertiesLeft = 256;
+    bool result = false;
+    object->structure()->forEachPropertyConcurrently([&](const PropertyTableEntry& entry) {
+        JSValue value = object->getDirect(entry.offset());
+        if (entry.attributes() & PropertyAttribute::Accessor) {
+            auto* accessor = uncheckedDowncast<GetterSetter>(value);
+            result = accessor->getterConcurrently() == callee || accessor->setterConcurrently() == callee;
+        } else
+            result = value == JSValue(callee) || (!(entry.attributes() & PropertyAttribute::CustomAccessorOrValue) && mayBeBodyOf(callee, value));
+        result |= !--propertiesLeft;
+        return !result;
+    });
+    return result;
+}
+
+// A live value that gives the frame the same names of type and method. Empty if there is none.
+static JSValue standInForDeadReceiver(VM& vm, const StackFrame& frame)
+{
+    JSValue receiver = frame.thisValue();
     if (receiver.isString())
         return vm.smallStrings.emptyString();
+    if (receiver.isHeapBigInt())
+        return vm.heapBigIntConstantZero.get();
+    if (receiver.isSymbol()) {
+        Symbol* symbol = vm.symbolImplToSymbolMap.get(static_cast<SymbolImpl*>(vm.propertyNames->iteratorSymbol.impl()));
+        return symbol && vm.heap.isMarked(symbol) ? JSValue(symbol) : JSValue();
+    }
     auto isNamedByConstructor = [](JSObject* object) {
-        return object && object->isCallableWithConcurrency<Concurrency::ConcurrentThread>() == TriState::False
+        return object && object->isCallableWithConcurrency<Concurrency::ConcurrentThread>() == TriState::False && !object->isGlobalObject()
             && object->type() != ProxyObjectType && object->type() != GlobalProxyType && object->type() != JSGeneratorType;
     };
     JSObject* object = receiver.getObject();
@@ -558,9 +593,7 @@ static JSValue standInForDeadReceiver(VM& vm, JSValue receiver)
             return { };
     }
     JSObject* prototype = object->getPrototypeDirect().getObject();
-    if (JSGlobalObject* realm = prototype ? nullptr : object->realmMayBeNull())
-        prototype = realm->objectPrototype();
-    return isNamedByConstructor(prototype) && vm.heap.isMarked(prototype) ? JSValue(prototype) : JSValue();
+    return isNamedByConstructor(prototype) && vm.heap.isMarked(prototype) && !mayHoldCallee(object, frame.callee()) ? JSValue(prototype) : JSValue();
 }
 #endif
 
@@ -574,12 +607,12 @@ static bool hasUnmarkedFrame(VM& vm, [[maybe_unused]] JSCell* owner, Vector<Stac
 #if USE(BUN_JSC_ADDITIONS)
     // Most receivers die young, and the host can format the frames without them.
     auto needsMoreThanStandIn = [&](const StackFrame& frame) {
-        return isUnmarked(frame) && ((frame.callee() && !vm.heap.isMarked(frame.callee())) || (frame.codeBlock() && !vm.heap.isMarked(frame.codeBlock())) || !standInForDeadReceiver(vm, frame.thisValue()));
+        return isUnmarked(frame) && ((frame.callee() && !vm.heap.isMarked(frame.callee())) || (frame.codeBlock() && !vm.heap.isMarked(frame.codeBlock())) || !standInForDeadReceiver(vm, frame));
     };
     if (std::ranges::none_of(frames, needsMoreThanStandIn)) {
         for (auto& frame : frames) {
             if (isUnmarked(frame))
-                frame.setThisValue(vm, owner, standInForDeadReceiver(vm, frame.thisValue()));
+                frame.setThisValue(vm, owner, standInForDeadReceiver(vm, frame));
         }
         return false;
     }

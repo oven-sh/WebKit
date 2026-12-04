@@ -6,7 +6,7 @@ function method() { "use strict"; return new Error; }
 noInline(method);
 
 // The name that a frame has is read when the stack is.
-for (const make of [() => new Type, () => ({ }), () => Object.create(null), () => [], () => new Map, () => Promise.resolve(), i => `${i}${i}`]) {
+function stacksMadeByCollection(make) {
     const errors = [];
     method.displayName = "early";
     for (let i = 0; i < 20; ++i)
@@ -14,8 +14,16 @@ for (const make of [() => new Type, () => ({ }), () => Object.create(null), () =
     edenGC();
     fullGC();
     method.displayName = "late";
-    for (const error of errors) {
-        if (!error.stack.startsWith("late@"))
-            throw new Error(`the stack was made by a collection, with ${make}`);
-    }
+    return errors.filter(error => !error.stack.startsWith("late@")).length;
+}
+
+for (const make of [() => new Type, () => ({ }), () => [], () => new Map, () => Promise.resolve(), i => `${i}${i}`, () => Symbol(), i => (1n << 100n) + BigInt(i)]) {
+    if (stacksMadeByCollection(make))
+        throw new Error(`the stack was made by a collection, with ${make}`);
+}
+
+// Nothing else gives the names that these give.
+for (const make of [() => Object.create(null), () => ({ alias: method }), () => Object.defineProperty({ }, "alias", { get: method }), () => Object.defineProperty({ }, "alias", { set: method })]) {
+    if (!stacksMadeByCollection(make))
+        throw new Error(`the receiver was replaced, with ${make}`);
 }
