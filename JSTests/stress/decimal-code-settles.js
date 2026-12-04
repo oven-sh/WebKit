@@ -73,3 +73,19 @@ for (const [source, argument] of [["try { return x.add(y); } catch { }", 1], ["t
     if (compiles > 4 && compiles < 1000)
         throw new Error(`a total: compiled ${compiles} times`);
 }
+
+// Nor may loops whose values are of a subclass ask for a compilation each.
+class Sub extends Decimal { }
+const constant = new Sub(1);
+for (const [start, next, argument] of [["argument", "x.add(a)", constant], ["x.add(x)", "i == 5 ? argument : x.add(a)", constant], ["constant", "i == 5 ? argument : x.add(a)", x]]) {
+    const loop = `{ let a = ${start}; for (let i = 0; i < 10; ++i) a = ${next}; s += a.isNaN() ? 1 : 2; } `;
+    const run = Function("x", "argument", `let s = 0; ${loop.repeat(6)} return s;`);
+    noInline(run);
+    for (let i = 0; i < 10 * testLoopCount; ++i) {
+        if (run(x, argument) != 12)
+            throw new Error(`${loop}: wrong result`);
+    }
+    const compiles = numberOfDFGCompiles(run);
+    if (compiles > 4 && compiles < 1000)
+        throw new Error(`${loop}: compiled ${compiles} times`);
+}

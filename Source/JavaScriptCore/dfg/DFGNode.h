@@ -1873,6 +1873,10 @@ public:
         return m_opInfo2.as<unsigned>();
     }
 
+    // A CheckStructure that has the origin of an instruction which has nothing to do with it.
+    void setIsCheckOfDecimalPhi() { mergeFlags(NodeMiscFlag1); }
+    bool isCheckOfDecimalPhi() { return flags() & NodeMiscFlag1; }
+
     // The node exits for values that it does not take, unless the edge rules them out.
     Edge& argumentOfDecimalNode()
     {
