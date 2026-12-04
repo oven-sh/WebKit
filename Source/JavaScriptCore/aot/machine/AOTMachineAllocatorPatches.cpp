@@ -1100,7 +1100,7 @@ void Allocator::allocatePatch(PatchOperation* patch)
         }
         const RegisterMask registersNamedByPatch = fixedResults | wanted | registersNamedBesideWanted;
         if ((written | registersNamedByPatch) & m_file.calleeSaved) [[unlikely]] {
-            written &= ~m_file.calleeSavedClobberedAtSuspensions;
+            written &= ~(m_file.calleeSavedClobberedAtSuspensions | m_file.calleeSavedInPart);
             written |= registersNamedByPatch;
             written &= m_file.calleeSaved;
             if (written) {
@@ -1463,7 +1463,7 @@ void Allocator::allocatePatch(PatchOperation* patch)
                 written |= clobber.mask;
         }
     }
-    written &= ~m_file.calleeSavedClobberedAtSuspensions;
+    written &= ~(m_file.calleeSavedClobberedAtSuspensions | m_file.calleeSavedInPart);
     written |= fixedResults | registersNamedForOperands;
     written &= m_file.calleeSaved;
     if (written) {

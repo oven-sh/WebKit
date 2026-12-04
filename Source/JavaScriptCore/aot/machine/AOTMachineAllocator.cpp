@@ -469,6 +469,7 @@ Allocator::Allocator(Procedure& proc, Allocation& allocation)
     const uint32_t capacityOfPatchAssignments = numberOfOperations / 4 + 4;
     if (isARM64() && numberOfOperations > Frame::wordsWithinReachOfStackPointer) [[unlikely]]
         keepRegisterForFarWords();
+    allocation.m_usedCalleeSaves |= proc.registersSavedInAnyCase() & m_file.calleeSaved;
     const size_t numberOfWordsForBlocks = (static_cast<size_t>(numberOfBlocks) + 63) / 64;
     const size_t numberOfWordsForRareRegions = (m_order.rareRegions().size() + 63) / 64;
 
@@ -517,6 +518,17 @@ Allocator::Allocator(Procedure& proc, Allocation& allocation)
     });
     forEachIndexOfListOfAllocator(numberOfBlocks, [&](uint32_t index) ALWAYS_INLINE_LAMBDA {
         stepsOfBlocks[index].terminator = BlockSteps { }.terminator;
+    });
+}
+
+static bool codeMayWriteScratchFPR(const Procedure& proc, const Allocation& allocation)
+{
+    for (uint32_t index = 0; index < proc.numberOfOperations(); ++index) {
+        if (const Operation* operation = proc.operationAt(index); operation && operation->type().isInNumberRegister())
+            return true;
+    }
+    return std::ranges::any_of(allocation.steps(), [](const Step& step) {
+        return step.destination == Location::reg(Reg(scratchFPR));
     });
 }
 
@@ -620,6 +632,8 @@ void Allocator::run()
 
     m_rareRegion = noRareRegion;
     m_isOutsideFramedPart = false;
+    if (RegisterMask scratch = m_file.calleeSaved & maskOf(Reg(scratchFPR)); scratch && codeMayWriteScratchFPR(m_proc, m_allocation))
+        m_allocation.m_usedCalleeSaves |= scratch;
     if (m_allocation.usedCalleeSaves())
         noteFrameUse();
     findDeadSlots();

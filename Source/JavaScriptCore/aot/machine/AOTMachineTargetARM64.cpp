@@ -200,8 +200,8 @@ RegisterFile registerFileFor(const ProcedureTraits& traits)
 {
     if (traits.isNativeFunction) {
         return {
-            .allocatable = { arm64TargetAllocatableGPRs | arm64TargetGPRsSavedByNativeCallees, arm64TargetAllocatableFPRs & ~(traits.leavesCalleeSavedFPRsAlone ? arm64TargetCalleeSavedFPRs : 0) },
-            .calleeSaved = arm64TargetGPRsSavedByNativeCallees | (traits.leavesCalleeSavedFPRsAlone ? 0 : arm64TargetCalleeSavedFPRs),
+            .allocatable = { arm64TargetAllocatableGPRs | arm64TargetGPRsSavedByNativeCallees, arm64TargetAllocatableFPRs & ~(traits.calleesSaveTooLittleOfFPRs ? arm64TargetCalleeSavedFPRs : 0) },
+            .calleeSaved = arm64TargetGPRsSavedByNativeCallees | (traits.calleesSaveTooLittleOfFPRs ? 0 : arm64TargetCalleeSavedFPRs),
             .calleeSavedClobberedAtSuspensions = 0,
         };
     }

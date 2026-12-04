@@ -11,10 +11,12 @@
 #include "AOTNativeTest.h"
 #include "CPU.h"
 #include "JSCJSValue.h"
+#include "MacroAssembler.h"
 #include <array>
 #include <bit>
 #include <wtf/MathExtras.h>
 #include <wtf/OSAllocator.h>
+#include <wtf/UnalignedAccess.h>
 #include <wtf/Vector.h>
 
 #if !OS(WINDOWS)
@@ -49,13 +51,17 @@ public:
 
 private:
     static constexpr size_t bytes = 64 * KB;
-    static constexpr size_t alignment = 32;
+    static constexpr size_t alignment = 64;
 };
 
 class TestCFunction {
 public:
     static constexpr uint32_t ownSymbol = 1;
     static constexpr uint32_t otherSymbol = 2;
+
+    void followWindows() { m_followsWindows = true; }
+    const Vector<Save>& saves() const LIFETIME_BOUND { return m_saves; }
+    uint32_t endOfFrameSetup() const { return m_endOfFrameSetup; }
 
     uint32_t variable(Type type, uint32_t size = 8, uint8_t flags = 0, int32_t offset = 0)
     {
@@ -96,20 +102,21 @@ public:
 
     uint32_t call(std::span<const uint32_t> arguments)
     {
-        constexpr uint32_t numberOfRegisters = isARM64() ? 8 : 6;
+        uint32_t numberOfRegisters = isARM64() ? 8 : m_followsWindows ? 4 : 6;
+        uint32_t bytesOfHome = isX86_64() && m_followsWindows ? 32 : 0;
         uint32_t first = m_extra.size();
         uint32_t count = arguments.size();
-        m_extra.appendList<uint32_t>({ count > numberOfRegisters ? (count - numberOfRegisters) * 8 : 0, 0, 0, 0 });
+        m_extra.appendList<uint32_t>({ bytesOfHome + (count > numberOfRegisters ? (count - numberOfRegisters) * 8 : 0), 0, 0, 0 });
         for (uint32_t index = 0; index < count; ++index)
-            m_extra.appendList<uint32_t>({ arguments[index], index < numberOfRegisters ? index : Place::stack | (index - numberOfRegisters) * 8 });
-        return node(Op::Call, Type::I64, otherSymbol, first, count, Node::callIsDirect);
+            m_extra.appendList<uint32_t>({ arguments[index], index < numberOfRegisters ? index : Place::stack | (bytesOfHome + (index - numberOfRegisters) * 8) });
+        return node(Op::Call, Type::I64, otherSymbol, first, count, Node::callIsDirect | Node::goesThroughWord);
     }
 
     uint32_t callThatFills(uint32_t variable, uint8_t parts)
     {
         uint32_t first = m_extra.size();
         m_extra.appendList<uint32_t>({ 0, 0, variable, parts });
-        return node(Op::Call, Type::Void, otherSymbol, first, 0, Node::callIsDirect | Node::callReturnsAggregate);
+        return node(Op::Call, Type::Void, otherSymbol, first, 0, Node::callIsDirect | Node::goesThroughWord | Node::callReturnsAggregate);
     }
 
     // The first pattern adds two vectors of bytes, and the second one moves the lower half of a vector to a general register.
@@ -124,7 +131,6 @@ public:
     {
         uint32_t parameters = m_extra.size();
         m_extra.appendVector(m_parameters);
-        m_addressesOfLabels.fill(0, m_labels.size());
         Input input { };
         input.nodes = m_nodes.span().data();
         input.statements = m_statements.span().data();
@@ -143,21 +149,16 @@ public:
         input.function.flags = flags;
         input.function.symbol = ownSymbol;
         input.labels = m_labels.span().data();
-        input.addressesOfLabels = m_addressesOfLabels.mutableSpan().data();
         input.numberOfLabels = m_labels.size();
         input.frameThatIsLeft = frameThatIsLeft;
-        input.addressOf = [](uint32_t) { return std::bit_cast<uint64_t>(MemoryOfCFunctionTests::start()); };
-        input.calleeOf = [](uint32_t symbol, bool* isFinal) {
-            AOT_TEST_CHECK(symbol == otherSymbol);
-            *isFinal = false;
-            return std::bit_cast<uint64_t>(MemoryOfCFunctionTests::start());
-        };
-        input.symbolNamed = [](const char*) { return otherSymbol; };
-        input.allocateCode = MemoryOfCFunctionTests::allocate;
         input.patterns = patterns.data();
+        input.context = this;
         input.encode = encode;
+        input.take = take;
+        input.followsWindows = m_followsWindows;
         input.validates = true;
-        return C::compile(input);
+        C::compile(input);
+        return m_code;
     }
 
     uint64_t addressOfLabel(unsigned index) const { return m_addressesOfLabels[index]; }
@@ -169,7 +170,47 @@ private:
         0, 0, 0, 1 | 1 << 16, 0, 0, Pattern::anyRegister, Pattern::anyRegister,
     };
 
-    static const uint8_t* encode(uint32_t pattern, const Bound* bound, uint32_t, const Manner*, uint32_t* size, uint32_t*)
+    // All symbols lie at the start of the memory, and the words with their addresses behind the first.
+    static void take(void* context, const Output* output)
+    {
+        auto& function = *static_cast<TestCFunction*>(context);
+        uint8_t* code = MemoryOfCFunctionTests::allocate(output->size);
+        AOT_TEST_CHECK(!(std::bit_cast<uintptr_t>(code) % output->alignment));
+        memcpySpan(std::span(code, output->size), std::span(output->code, output->size));
+        for (const Reference& reference : std::span(output->references, output->numberOfReferences)) {
+            uint8_t* place = code + reference.offset;
+            int64_t site = place - MemoryOfCFunctionTests::start();
+            int64_t target = reference.addend + (reference.target == TargetOfReference::WordWithAddress ? 8 : 0);
+            uint32_t word = WTF::unalignedLoad<uint32_t>(place);
+            switch (reference.kind) {
+            case KindOfReference::Near32:
+                word = target - site;
+                break;
+            case KindOfReference::Branch26:
+                word |= (target - site) >> 2 & 0x3ffffff;
+                break;
+            case KindOfReference::Page21: {
+                int64_t pages = (target >> 12) - (site >> 12);
+                word |= (pages & 3) << 29 | (pages >> 2 & 0x7ffff) << 5;
+                break;
+            }
+            case KindOfReference::OffsetInPage: {
+                bool isLoad = word >> 30 == 3;
+                word |= (target & 0xfff) >> (isLoad ? 3 : 0) << 10;
+                break;
+            }
+            }
+            WTF::unalignedStore<uint32_t>(place, word);
+        }
+        MacroAssembler::cacheFlush(code, output->size);
+        for (uint32_t offset : std::span(output->offsetsOfLabels, function.m_labels.size()))
+            function.m_addressesOfLabels.append(std::bit_cast<uint64_t>(code) + offset);
+        function.m_saves.append(std::span(output->saves, output->numberOfSaves));
+        function.m_endOfFrameSetup = output->endOfFrameSetup;
+        function.m_code = code;
+    }
+
+    static const uint8_t* encode(void*, uint32_t pattern, const Bound* bound, uint32_t, const Manner*, uint32_t* size, uint32_t*)
     {
         static std::array<uint8_t, 5> bytes;
         auto number = [&](unsigned index) -> uint32_t { return bound[index].registerOrBase & (isARM64() ? 31 : 15); };
@@ -202,6 +243,10 @@ private:
     Vector<uint32_t> m_aliasOfLabel { 0 };
     Vector<uint32_t> m_labels;
     Vector<uint64_t> m_addressesOfLabels;
+    Vector<Save> m_saves;
+    uint32_t m_endOfFrameSetup { 0 };
+    bool m_followsWindows { false };
+    void* m_code { nullptr };
 };
 
 static void cFunctionWithLongDoubleIsRefused()
@@ -466,6 +511,14 @@ static void cFunctionAddsLargeDistanceToSymbol()
     }
 }
 
+static void cFunctionFindsAddressInWord()
+{
+    TestCFunction function;
+    function.statement(StatementKind::Ret, function.node(Op::GAddr, Type::I64, TestCFunction::otherSymbol, 5, 0, Node::goesThroughWord));
+    WTF::unalignedStore<int64_t>(MemoryOfCFunctionTests::start() + 8, 37);
+    AOT_TEST_CHECK(runTestCFunction(function.compile(), 0) == 42);
+}
+
 static void cFunctionJumpsToAddressOfLabel()
 {
     TestCFunction function;
@@ -554,6 +607,178 @@ static void cFunctionHasInstructionsThatTheFrontEndEncodes()
     AOT_TEST_CHECK(first[0] == 0x0503 && first[1] == 0x100000000000000b);
 }
 
+#if !ENABLE(RETURN_ADDRESS_SIGNING)
+
+#if CPU(ARM64)
+#define AOT_TEST_AS_ON_WINDOWS
+#else
+#define AOT_TEST_AS_ON_WINDOWS __attribute__((ms_abi))
+#endif
+
+// By the index of the Reg.
+using RegistersAroundTestCFunction = std::array<std::array<uint64_t, 2>, 64>;
+
+static constexpr RegistersAroundTestCFunction registersAheadOfTestCFunction = [] {
+    RegistersAroundTestCFunction result { };
+    for (uint64_t index = 0; index < result.size(); ++index)
+        result[index] = { 1000 + index, 2000 + index };
+    return result;
+}();
+
+static int64_t runTestCFunctionAsOnWindows(void* code, int64_t first, int64_t second = 0)
+{
+    AOT_TEST_CHECK(code);
+    int64_t result = std::bit_cast<int64_t>(code);
+    auto registers = registersAheadOfTestCFunction;
+    MemoryOfCFunctionTests::protect(PROT_READ | PROT_EXEC);
+#if CPU(ARM64)
+    register int64_t x0 asm("x0") = first;
+    register int64_t x1 asm("x1") = second;
+    register int64_t x2 asm("x2") = result;
+    register void* x3 asm("x3") = registers.data();
+    asm volatile(
+        "str x3, [sp, #-16]!\n"
+        ".irp n, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28\n"
+        "ldr x\\n, [x3, #\\n * 16]\n"
+        ".endr\n"
+        ".irp n, 8, 9, 10, 11, 12, 13, 14, 15\n"
+        "ldr d\\n, [x3, #512 + \\n * 16]\n"
+        ".endr\n"
+        "blr x2\n"
+        "ldr x3, [sp], #16\n"
+        ".irp n, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28\n"
+        "str x\\n, [x3, #\\n * 16]\n"
+        ".endr\n"
+        ".irp n, 8, 9, 10, 11, 12, 13, 14, 15\n"
+        "str d\\n, [x3, #512 + \\n * 16]\n"
+        ".endr\n"
+        : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3)
+        :
+        : "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17",
+        "x19", "x20", "x21", "x22", "x23", "x24", "x25", "x26", "x27", "x28", "x30",
+        "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15", "v16", "v17", "v18", "v19",
+        "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31", "memory", "cc");
+    result = x0;
+#else
+    void* address = registers.data();
+    asm volatile(
+        "leaq -128(%%rsp), %%rsp\n"
+        "pushq %%rbp\n"
+        "movq %%rsp, %%rbp\n"
+        "pushq %%rdi\n"
+        "andq $-16, %%rsp\n"
+        "subq $32, %%rsp\n"
+        ".irp n, 12, 13, 14, 15\n"
+        "movq \\n * 16(%%rdi), %%r\\n\n"
+        ".endr\n"
+        ".irp n, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15\n"
+        "movups 256 + \\n * 16(%%rdi), %%xmm\\n\n"
+        ".endr\n"
+        "movq 48(%%rdi), %%rbx\n"
+        "movq 96(%%rdi), %%rsi\n"
+        "movq 112(%%rdi), %%rdi\n"
+        "callq *%%rax\n"
+        "movq -8(%%rbp), %%rcx\n"
+        ".irp n, 12, 13, 14, 15\n"
+        "movq %%r\\n, \\n * 16(%%rcx)\n"
+        ".endr\n"
+        ".irp n, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15\n"
+        "movups %%xmm\\n, 256 + \\n * 16(%%rcx)\n"
+        ".endr\n"
+        "movq %%rbx, 48(%%rcx)\n"
+        "movq %%rsi, 96(%%rcx)\n"
+        "movq %%rdi, 112(%%rcx)\n"
+        "leave\n"
+        "leaq 128(%%rsp), %%rsp\n"
+        : "+a"(result), "+c"(first), "+d"(second), "+D"(address)
+        :
+        : "rbx", "rsi", "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15", "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7",
+        "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15", "memory", "cc");
+#endif
+    MemoryOfCFunctionTests::protect(PROT_READ | PROT_WRITE);
+    AOT_TEST_CHECK(registers == registersAheadOfTestCFunction);
+    return result;
+}
+
+static const TestCFunction* testCFunctionThatRuns;
+
+AOT_TEST_AS_ON_WINDOWS static int64_t findSavesOfTestCFunction(const uint8_t* frame, int64_t b, int64_t c, int64_t d, int64_t e, int64_t f, int64_t g, int64_t h, int64_t i, int64_t j)
+{
+    for (const Save& save : testCFunctionThatRuns->saves()) {
+        size_t size = isX86_64() && Reg::fromIndex(save.reg).isFPR() ? 16 : 8;
+        AOT_TEST_CHECK(equalSpans(std::span(frame + save.offsetFromFramePointer, size), asByteSpan(registersAheadOfTestCFunction[save.reg]).first(size)));
+    }
+    return weighArgumentsOfTestCFunction(0, b, c, d, e, f, g, h, i, j);
+}
+
+static void cFunctionSavesWhatWindowsCountsOn()
+{
+    constexpr unsigned numberOfValues = 12;
+    constexpr uint8_t number = static_cast<uint8_t>(Type::F64);
+    *std::bit_cast<void**>(MemoryOfCFunctionTests::start()) = std::bit_cast<void*>(&findSavesOfTestCFunction);
+    for (uint32_t bytesInFrame : { 16, 3000, 4080, 20000 }) {
+        for (uint32_t flags : { 0u, Function::movesStackPointer }) {
+            TestCFunction function;
+            function.followWindows();
+            testCFunctionThatRuns = &function;
+            uint32_t words = function.parameter();
+            uint32_t seed = function.parameter();
+            uint32_t array = function.variable(Type::Agg, bytesInFrame, Variable::hasAddress);
+            uint32_t room = function.variable(Type::I64);
+            function.set(room, flags ? function.node(Op::Alloca, Type::I64, function.constant(bytesInFrame)) : function.node(Op::LAddr, Type::I64, array, 8));
+            function.store(function.get(room), function.constant(7000));
+            function.store(function.node(Op::LAddr, Type::I64, array), function.constant(80000));
+
+            std::array<uint32_t, numberOfValues> integers;
+            std::array<uint32_t, numberOfValues> numbers;
+            std::array<double, numberOfValues> values;
+            for (unsigned index = 0; index < numberOfValues; ++index) {
+                values[index] = 1 << index;
+                uint32_t address = function.add(function.get(words), function.constant(index * 8));
+                numbers[index] = function.variable(Type::F64);
+                function.statement(StatementKind::Eval, function.node(Op::SetVar, Type::F64, numbers[index], function.node(Op::Load, Type::F64, address, 0, 0, number), 0, number));
+                integers[index] = function.variable(Type::I64);
+                function.set(integers[index], function.node(Op::F2I, Type::I64, function.node(Op::Var, Type::F64, numbers[index], 0, 0, number)));
+            }
+            std::array<uint32_t, 10> arguments { function.node(Op::FrameAddr, Type::I64) };
+            for (unsigned index = 1; index < arguments.size(); ++index)
+                arguments[index] = function.add(function.get(seed), function.constant(index));
+            uint32_t sum = function.variable(Type::I64);
+            for (unsigned turn = 0; turn < 3; ++turn) {
+                uint32_t value = function.call(arguments);
+                for (unsigned index = 0; index < numberOfValues; ++index) {
+                    uint32_t doubled = function.node(Op::Add, Type::F64, function.node(Op::Var, Type::F64, numbers[index], 0, 0, number), function.node(Op::Var, Type::F64, numbers[index], 0, 0, number));
+                    function.statement(StatementKind::Eval, function.node(Op::SetVar, Type::F64, numbers[index], doubled, 0, number));
+                    value = function.add(value, function.add(function.get(integers[index]), function.node(Op::F2I, Type::I64, function.node(Op::Var, Type::F64, numbers[index], 0, 0, number))));
+                }
+                function.set(sum, value);
+            }
+            function.statement(StatementKind::Ret, function.add(function.get(sum), function.add(function.load(function.get(room)), function.load(function.node(Op::LAddr, Type::I64, array)))));
+            void* code = function.compile(flags | Function::namesItsFrame);
+            AOT_TEST_CHECK(runTestCFunctionAsOnWindows(code, std::bit_cast<int64_t>(values.data()), 3) == resultOfCallWithTenArguments(3) - 3 + 4095 * 9 + 87000);
+            AOT_TEST_CHECK(function.endOfFrameSetup());
+            AOT_TEST_CHECK(function.saves().size() > 10);
+        }
+    }
+}
+
+static void cFunctionHasFrameOnWindowsIfItNeedsOne()
+{
+    for (uint32_t flags : { 0u, Function::isEntryPoint }) {
+        TestCFunction function;
+        function.followWindows();
+        uint32_t first = function.parameter();
+        uint32_t second = function.parameter();
+        function.statement(StatementKind::Ret, function.add(function.get(first), function.add(function.get(second), function.get(second))));
+        AOT_TEST_CHECK(runTestCFunctionAsOnWindows(function.compile(flags), 1, 20) == 41);
+        AOT_TEST_CHECK(!function.endOfFrameSetup() == !flags);
+    }
+}
+
+#undef AOT_TEST_AS_ON_WINDOWS
+
+#endif // !ENABLE(RETURN_ADDRESS_SIGNING)
+
 #if CPU(ARM64)
 
 static void cFunctionStoresResultThatComesInThreeRegisters()
@@ -585,12 +810,17 @@ std::span<const NativeTest> cFunctionTests()
         { "c-function/volatile-variable-in-the-frame-that-is-left"_s, C::cFunctionFindsVolatileVariableInFrameThatIsLeft },
         { "c-function/access-outside-of-the-frame-that-never-runs"_s, C::cFunctionMayReachOutsideOfItsFrameWhereItNeverRuns },
         { "c-function/loop-with-two-entries-loads-again"_s, C::cFunctionLoadsAgainInLoopWithTwoEntries },
+        { "c-function/address-in-a-word"_s, C::cFunctionFindsAddressInWord },
         { "c-function/large-distance-from-a-symbol"_s, C::cFunctionAddsLargeDistanceToSymbol },
         { "c-function/jump-to-the-address-of-a-label"_s, C::cFunctionJumpsToAddressOfLabel },
         { "c-function/result-in-two-registers-is-stored"_s, C::cFunctionStoresResultThatComesInTwoRegisters },
         { "c-function/atomic-change-of-a-word"_s, C::cFunctionChangesWordAtomically },
         { "c-function/rotation-by-a-variable"_s, C::cFunctionRotatesByVariable },
         { "c-function/instructions-that-the-front-end-encodes"_s, C::cFunctionHasInstructionsThatTheFrontEndEncodes },
+#if !ENABLE(RETURN_ADDRESS_SIGNING)
+        { "c-function/windows/registers-of-the-caller-are-saved"_s, C::cFunctionSavesWhatWindowsCountsOn },
+        { "c-function/windows/frame-if-needed"_s, C::cFunctionHasFrameOnWindowsIfItNeedsOne },
+#endif
 #if CPU(ARM64)
         { "c-function/result-in-three-registers-is-stored"_s, C::cFunctionStoresResultThatComesInThreeRegisters },
 #endif

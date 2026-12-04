@@ -28,11 +28,21 @@ namespace JSC { namespace AOT { namespace C {
 
 #define AOT_C_PLACES_OF_OPERANDS Register, Number, Memory, Near
 
+#define AOT_C_KINDS_OF_REFERENCES Near32, Branch26, Page21, OffsetInPage
+
+#define AOT_C_TARGETS_OF_REFERENCES Symbol, WordWithAddress, WordWithCode
+
+// Beyond SSE4.2 and POPCNT, or ARMv8.0.
+#define AOT_C_FEATURES Avx, Avx2, Lzcnt, Bmi, F16c, Lse, Fp16, Frintts, Sha3, DotProd
+
 enum class Type : uint8_t { AOT_C_TYPES };
 enum class Op : uint8_t { AOT_C_OPS };
 enum class Condition : uint8_t { AOT_C_CONDITIONS };
 enum class StatementKind : uint8_t { AOT_C_STATEMENTS };
 enum class PlaceOfOperand : uint8_t { AOT_C_PLACES_OF_OPERANDS };
+enum class KindOfReference : uint8_t { AOT_C_KINDS_OF_REFERENCES };
+enum class TargetOfReference : uint8_t { AOT_C_TARGETS_OF_REFERENCES };
+enum class Feature : uint8_t { AOT_C_FEATURES };
 
 struct Node {
     static constexpr uint8_t isVolatile = 8;
@@ -50,6 +60,8 @@ struct Node {
     static constexpr uint8_t callReturnsAggregate = 8;
     static constexpr uint8_t callIsDirect = 16;
     static constexpr uint8_t callSetsTwoVariables = 32;
+    // In x, of GAddr and of a direct Call: the symbol is out of reach, or its code may change.
+    static constexpr uint8_t goesThroughWord = 64;
 
     int64_t immediate() const { return static_cast<int64_t>(b | static_cast<uint64_t>(c) << 32); }
     Type memoryType() const { return static_cast<Type>(x); }
@@ -166,6 +178,7 @@ struct Function {
     static constexpr uint32_t isVariadic = 1;
     static constexpr uint32_t movesStackPointer = 4;
     static constexpr uint32_t namesItsFrame = 16;
+    static constexpr uint32_t isEntryPoint = 1 << 12;
     static constexpr uint32_t hasVEX = 1 << 16;
     static constexpr uint32_t holds256Bits = 1 << 17;
     static constexpr uint32_t holds512Bits = 1 << 18;
@@ -185,6 +198,36 @@ struct Function {
     uint32_t symbol;
 };
 
+// Four bytes of the code that are to be filled in, as in an object file. The targets lie within 1.5 GB behind symbol zero, and so does the code.
+struct Reference {
+    uint32_t offset;
+    KindOfReference kind;
+    TargetOfReference target;
+    uint32_t symbol;
+    int32_t addend;
+};
+
+struct Save {
+    // The index of a Reg.
+    uint32_t reg;
+    int32_t offsetFromFramePointer;
+};
+
+struct Output {
+    const uint8_t* code;
+    const Reference* references;
+    // As many as Input has labels.
+    const uint32_t* offsetsOfLabels;
+    // By ascending register and offset.
+    const Save* saves;
+    uint32_t size;
+    uint32_t alignment;
+    uint32_t numberOfReferences;
+    uint32_t numberOfSaves;
+    // If Input follows Windows. The code begins with it, unless this is zero.
+    uint32_t endOfFrameSetup;
+};
+
 struct Input {
     const Node* nodes;
     const Statement* statements;
@@ -195,30 +238,31 @@ struct Input {
     const uint32_t* patterns;
     Function function;
 
-    // The labels that IJmp can reach. It finds no other addresses than those written to addressesOfLabels, and nothing else reads them.
+    // The labels that IJmp can reach.
     const uint32_t* labels;
-    uint64_t* addressesOfLabels;
     uint32_t numberOfLabels;
 
     // For code that takes over in the middle of a call: the variable that holds the frame pointer of the code that it replaces.
     uint32_t frameThatIsLeft;
 
-    uint64_t (*addressOf)(uint32_t symbol);
-    // The code if it is final, and else the word that holds its address.
-    uint64_t (*calleeOf)(uint32_t symbol, bool* isFinal);
-    uint32_t (*symbolNamed)(const char*);
-    // Within 2 GB of what addressOf(0) answers, and within reach of a call of all final code. Null if there is no more room.
-    uint8_t* (*allocateCode)(uint32_t bytes);
-    // Valid until the next call, and null if there is no such instruction. What is Near lies at the distance from the end that is to be added at placeOfDistance.
-    const uint8_t* (*encode)(uint32_t pattern, const Bound*, uint32_t count, const Manner*, uint32_t* size, uint32_t* placeOfDistance);
+    uint32_t symbolOfMemcpy;
+    uint32_t symbolOfMemset;
 
+    // A bit for each Feature.
+    uint32_t features;
+    bool followsWindows;
     bool validates;
+
+    void* context;
+    // Valid until the next call, and null if there is no such instruction. What is Near lies at the distance from the end that is to be added at placeOfDistance.
+    const uint8_t* (*encode)(void* context, uint32_t pattern, const Bound*, uint32_t count, const Manner*, uint32_t* size, uint32_t* placeOfDistance);
+    void (*take)(void* context, const Output*);
 };
 
-// The entry point, or null for a function that only the front end's own code generator compiles. One call at a time.
-JS_EXPORT_PRIVATE void* compile(const Input&);
+// Does not call take() for a function that only the front end's own code generator compiles.
+JS_EXPORT_PRIVATE void compile(const Input&);
 
-// Of the names in the five lists above, in lower case, the sizes of the structures and the constants in them. Zero where compile() is missing.
+// Of the names in the lists above, in lower case, the sizes of the structures and the constants in them.
 JS_EXPORT_PRIVATE uint32_t hashOfDeclarations();
 
 } } } // namespace JSC::AOT::C

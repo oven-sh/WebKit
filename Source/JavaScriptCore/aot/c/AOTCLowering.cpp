@@ -6,7 +6,7 @@
 #include "config.h"
 #include "AOTCLowering.h"
 
-#if ENABLE(AOT) && !OS(WINDOWS)
+#if ENABLE(AOT)
 
 #include "AOTMachineFrame.h"
 #include "AOTMachineTarget.h"
@@ -29,6 +29,7 @@ static constexpr FPRReg firstCArgumentFPR = ARM64Registers::q0;
 static constexpr GPRReg targetOfCTailCall = ARM64Registers::x9;
 #else
 static constexpr std::array cArgumentGPRs { X86Registers::edi, X86Registers::esi, X86Registers::edx, X86Registers::ecx, X86Registers::r8, X86Registers::r9 };
+static constexpr std::array cArgumentGPRsOnWindows { X86Registers::ecx, X86Registers::edx, X86Registers::r8, X86Registers::r9 };
 static constexpr std::array cResultGPRs { X86Registers::eax, X86Registers::edx };
 static constexpr FPRReg firstCArgumentFPR = X86Registers::xmm0;
 static constexpr GPRReg targetOfCTailCall = X86Registers::r10;
@@ -77,7 +78,16 @@ static unsigned sizeOfCType(Type type)
     return type <= Type::U8 ? 1 : type <= Type::U16 ? 2 : type == Type::I32 || type == Type::F32 ? 4 : 8;
 }
 
-static Reg registerOfCArgument(uint32_t place)
+std::span<const GPRReg> Lowering::argumentGPRs() const
+{
+#if CPU(X86_64)
+    if (m_input.followsWindows)
+        return cArgumentGPRsOnWindows;
+#endif
+    return cArgumentGPRs;
+}
+
+Reg Lowering::registerOfArgument(uint32_t place) const
 {
     if (place >= Place::fpr)
         return static_cast<FPRReg>(firstCArgumentFPR + (place & Place::numberMask));
@@ -85,7 +95,7 @@ static Reg registerOfCArgument(uint32_t place)
     // The address of the result follows the arguments, in x8.
     return static_cast<GPRReg>(ARM64Registers::x0 + place);
 #else
-    return cArgumentGPRs[place];
+    return argumentGPRs()[place];
 #endif
 }
 
@@ -115,10 +125,49 @@ static void clearUpperHalvesOfCVectors([[maybe_unused]] CCallHelpers& jit)
 #endif
 }
 
+// On Windows the stack grows by a page at a time.
+static void touchCStackDownTo(CCallHelpers& jit, GPRReg lowest, GPRReg cursor)
+{
+    auto touch = [&](GPRReg address) {
+#if CPU(ARM64)
+        jit.load64(CCallHelpers::Address(address), ARM64Registers::zr);
+#else
+        jit.m_assembler.cmpl_im(0, 0, address);
+#endif
+    };
+    jit.move(CCallHelpers::stackPointerRegister, cursor);
+    CCallHelpers::Label again = jit.label();
+    touch(cursor);
+    jit.sub64(CCallHelpers::TrustedImm32(4 * KB), cursor);
+    jit.branch64(CCallHelpers::Above, cursor, lowest).linkTo(again, &jit);
+    touch(lowest);
+}
+
+// A call on ARM64 touches nothing, so two frames have to stay within a page.
+static constexpr unsigned mostBytesOfCStackTakenUntouched = isARM64() ? 2 * KB : 4 * KB - 16;
+
+static void touchCFrame(void*, CCallHelpers& jit, const Machine::Frame&, const Machine::StackCheckSite& site)
+{
+    if (site.bytesBelowFrameRecord <= mostBytesOfCStackTakenUntouched)
+        return;
+#if CPU(ARM64)
+    GPRReg lowest = jit.getCachedDataTempRegisterIDAndInvalidate();
+    GPRReg cursor = jit.getCachedMemoryTempRegisterIDAndInvalidate();
+    jit.sub64(CCallHelpers::framePointerRegister, CCallHelpers::TrustedImm32(site.bytesBelowFrameRecord), lowest);
+#else
+    GPRReg lowest = X86Registers::r10;
+    GPRReg cursor = jit.scratchRegister();
+    jit.add64(CCallHelpers::TrustedImm32(-static_cast<int32_t>(site.bytesBelowFrameRecord)), CCallHelpers::framePointerRegister, lowest);
+#endif
+    touchCStackDownTo(jit, lowest, cursor);
+}
+
 static bool isWideCVector(Machine::Type type)
 {
     return type == Machine::Vector256 || type == Machine::Vector512;
 }
+
+static constexpr uint64_t bytesOfCProgram = 1536 * MB;
 
 Lowering::Lowering(const Input& input, const Graph& graph, Machine::Procedure& proc, Machine::AbstractHeap memory)
     : m_input(input)
@@ -131,6 +180,10 @@ Lowering::Lowering(const Input& input, const Graph& graph, Machine::Procedure& p
     m_values.fill(nullptr, graph.targetOfDispatch() + 1);
     if (graph.holdsVectors())
         proc.noteVectors();
+    if (input.followsWindows)
+        proc.setStackCheckGenerator(touchCFrame, nullptr);
+    Machine::RegisterFile file = Machine::registerFileFor(proc.traits());
+    m_registersLostInCalls = Machine::maskOf(RegisterSet::registersToSaveForCCall(RegisterSet::allRegisters())) & ~(file.calleeSaved & ~file.calleeSavedInPart);
 }
 
 // Scopes that do not overlap share the stack.
@@ -194,10 +247,10 @@ void Lowering::receiveArguments()
         }
         Type typeInRegister = static_cast<Type>(parameter[3]);
         if (typeInRegister == Type::F80) {
-            storeWholeRegister(registerOfCArgument(place), addressOf(variable, parameter[2]));
+            storeWholeRegister(registerOfArgument(place), addressOf(variable, parameter[2]));
             continue;
         }
-        Reg reg = registerOfCArgument(place);
+        Reg reg = registerOfArgument(place);
         Value value = isVector(typeInRegister) ? m_out.vectorInArgumentRegister(reg.fpr(), machineTypeOf(typeInRegister)) : m_out.argumentRegister(reg);
         if (typeInRegister == Type::F32) {
             value = pure(Machine::Float, PureFunction::LowFloat, value, [](CCallHelpers& jit, const PatchParameters& params) {
@@ -212,12 +265,16 @@ void Lowering::receiveArguments()
             writeBits(variable, value);
     }
 
-    if (!(function.flags & Function::isVariadic) || !function.saveArea)
+    if (!(function.flags & Function::isVariadic))
+        return;
+    for (unsigned index = function.namedGPRs; index < bytesOfHome() / 8; ++index)
+        store(Type::I64, m_out.argumentRegister(argumentGPRs()[index]), m_out.framePointer(), offsetOfIncomingCArguments + index * 8);
+    if (!function.saveArea)
         return;
     for (unsigned index = function.namedGPRs; index < cArgumentGPRs.size(); ++index)
         store(Type::I64, m_out.argumentRegister(cArgumentGPRs[index]), addressOf(function.saveArea, index * 8));
     for (unsigned index = namedFPRs; index < numberOfCArgumentFPRs; ++index)
-        storeWholeRegister(registerOfCArgument(Place::fpr | index), addressOf(function.saveArea, cArgumentGPRs.size() * 8 + index * 16));
+        storeWholeRegister(registerOfArgument(Place::fpr | index), addressOf(function.saveArea, cArgumentGPRs.size() * 8 + index * 16));
 }
 
 void Lowering::storeWholeRegister(Reg reg, Value address)
@@ -282,12 +339,20 @@ auto Lowering::addressOf(uint32_t variable, int32_t offset) -> Value
     return plus(home == Home::StackSlot ? m_out.slotBase(m_stackSlot) : m_out.framePointer(), static_cast<int64_t>(start) + offset);
 }
 
-uint32_t Lowering::symbolFor(uint64_t address)
+uint32_t Lowering::symbolFor(Target target)
 {
-    auto result = m_symbolOfAddress.add(address, m_addresses.size());
+    auto result = m_symbolOfTarget.add(static_cast<uint64_t>(target.isWord) << 63 | static_cast<uint64_t>(target.symbol) << 32 | static_cast<uint32_t>(target.addend), m_targets.size());
     if (result.isNewEntry)
-        m_addresses.append(address);
+        m_targets.append(target);
     return result.iterator->value;
+}
+
+auto Lowering::addressOfSymbol(uint32_t symbol, int64_t addend) -> Value
+{
+    constexpr int64_t reach = 256 * MB;
+    if (addend < -reach || addend >= (symbol ? reach : static_cast<int64_t>(bytesOfCProgram) + reach))
+        return plus(addressOfSymbol(symbol, 0), addend);
+    return m_out.addressOf(CodeSymbol { SymbolSpace::Function, symbolFor({ symbol, static_cast<int32_t>(addend) }) });
 }
 
 template<typename Generator>
@@ -672,8 +737,9 @@ void Lowering::copyOrFill(const Node& node)
     uint32_t size = node.c;
     if (size > (from ? mostBytesCopiedInline : mostBytesFilledInline)) {
         Arguments arguments;
-        arguments.inRegisters = { { to, cArgumentGPRs[0] }, { from ? from : m_out.const32(node.b), cArgumentGPRs[1] }, { m_out.const64(size), cArgumentGPRs[2] } };
-        call(m_input.symbolNamed(from ? "memcpy" : "memset"), nullptr, arguments, { }, IsTail::No);
+        arguments.bytesOnStack = bytesOfHome();
+        arguments.inRegisters = { { to, argumentGPRs()[0] }, { from ? from : m_out.const32(node.b), argumentGPRs()[1] }, { m_out.const64(size), argumentGPRs()[2] } };
+        call(from ? m_input.symbolOfMemcpy : m_input.symbolOfMemset, true, nullptr, arguments, { }, IsTail::No);
         return;
     }
     for (uint32_t done = 0; done < size;) {
@@ -726,7 +792,7 @@ void Lowering::passCopy(Arguments& arguments, const Node& node, unsigned offset)
     }
 }
 
-auto Lowering::call(uint32_t symbol, Value callee, const Arguments& arguments, std::span<const Machine::Type> results, IsTail isTail) -> Value
+auto Lowering::call(uint32_t symbol, bool goesThroughWord, Value callee, const Arguments& arguments, std::span<const Machine::Type> results, IsTail isTail) -> Value
 {
     ASSERT(isTail == IsTail::No || results.empty());
     auto* patch = m_out.patch(results.empty() ? Machine::Type(Machine::Void) : results.size() == 1 ? results[0] : m_proc.addTuple(results));
@@ -750,23 +816,24 @@ auto Lowering::call(uint32_t symbol, Value callee, const Arguments& arguments, s
             m_isSupported &= !value->type().isVector();
             patch->append(value, ValueRep::WarmAny);
             pushed.append({ value->type(), offset });
-        } else {
+        } else
             patch->append(value, ValueRep::stackArgument(static_cast<int32_t>(offset)));
-            m_proc.requestCallArgAreaSizeInBytes(bytesOnStack);
-        }
     }
+    unsigned bytesPushed = movesStackPointer() ? bytesOnStack : 0;
+    m_isSupported &= !m_input.followsWindows || bytesPushed <= mostBytesOfCStackTakenUntouched;
+    if (!movesStackPointer() && isTail == IsTail::No)
+        m_proc.requestCallArgAreaSizeInBytes(bytesOnStack);
     bool clearsHalves = clearsUpperHalves();
     for (auto [value, reg] : arguments.inRegisters) {
         patch->append(value, ValueRep::reg(reg));
         clearsHalves &= !isWideCVector(value->type());
     }
 
-    bool isDirect = !callee && symbol == m_input.function.symbol && !m_input.frameThatIsLeft;
-    uint64_t address = isDirect || callee ? 0 : m_input.calleeOf(symbol, &isDirect);
-    CodeSymbol target { SymbolSpace::Function, isDirect ? symbolFor(address) : 0 };
+    bool namesNoSymbol = callee || goesThroughWord || symbol == m_input.function.symbol;
+    CodeSymbol target { SymbolSpace::Function, namesNoSymbol ? 0 : symbolFor({ symbol, 0 }) };
     auto transfer = [=, this](CCallHelpers& jit) {
-        if (!isDirect) {
-            m_transfersThroughWords.append({ jit.labelIgnoringWatchpoints(), address });
+        if (goesThroughWord) {
+            m_transfersThroughWords.append({ jit.labelIgnoringWatchpoints(), symbol });
 #if CPU(ARM64)
             GPRReg scratch = jit.scratchRegister();
             jit.m_assembler.adrp(scratch, 0);
@@ -788,12 +855,19 @@ auto Lowering::call(uint32_t symbol, Value callee, const Arguments& arguments, s
         patch->effects.terminal = true;
         patch->setRunsWithoutFrame(true);
         patch->clobber(RegisterSet::macroClobberedGPRs());
+        [[maybe_unused]] bool marksJump = callee && followsWindowsOnX86();
         patch->setGenerator([=](CCallHelpers& jit, const PatchParameters& params) {
             AllowMacroScratchRegisterUsage allowScratch(jit);
-            if (params.frameIsSetUp())
-                Machine::emitFrameTeardown(jit, params.frame());
             if (clearsHalves)
                 clearUpperHalvesOfCVectors(jit);
+            if (params.frameIsSetUp())
+                Machine::emitFrameTeardown(jit, params.frame());
+#if CPU(X86_64)
+            // The unwinder takes REX.W for the mark of a jump that leaves the function.
+            static_assert(targetOfCTailCall == X86Registers::r10);
+            if (marksJump)
+                return putBytesOfCInstruction(jit, { 0x49, 0xff, 0xe2 });
+#endif
             if (callee)
                 jit.farJump(targetOfCTailCall, NoPtrTag);
             else
@@ -803,13 +877,13 @@ auto Lowering::call(uint32_t symbol, Value callee, const Arguments& arguments, s
     }
 
     patch->describeNewCall(movesStackPointer(), false);
-    patch->clobberLate(RegisterSet::registersToSaveForCCall(RegisterSet::allRegisters()));
+    patch->clobberLate(m_registersLostInCalls);
     if (!pushed.isEmpty())
         patch->clobberEarly(RegisterSet::macroClobberedGPRs());
-    patch->setGenerator([=](CCallHelpers& jit, const PatchParameters& params) {
+    patch->setGenerator([=, this, numberOfResults = results.size()](CCallHelpers& jit, const PatchParameters& params) {
         AllowMacroScratchRegisterUsage allowScratch(jit);
-        if (!pushed.isEmpty())
-            jit.sub64(CCallHelpers::TrustedImm32(bytesOnStack), CCallHelpers::stackPointerRegister);
+        if (bytesPushed)
+            jit.sub64(CCallHelpers::TrustedImm32(bytesPushed), CCallHelpers::stackPointerRegister);
         for (unsigned index = 0; index < pushed.size(); ++index) {
             const ValueRep& from = params[indexOfCallee + !!callee + index];
             auto [type, offset] = pushed[index];
@@ -835,8 +909,15 @@ auto Lowering::call(uint32_t symbol, Value callee, const Arguments& arguments, s
             jit.call(params[indexOfCallee].gpr(), NoPtrTag);
         else
             transfer(jit);
-        if (!pushed.isEmpty())
-            jit.add64(CCallHelpers::TrustedImm32(bytesOnStack), CCallHelpers::stackPointerRegister);
+        // The unwinder skips the handler of a function that has come to its epilogue.
+        if (followsWindowsOnX86() && m_proc.traits().needsFrameAtEntry)
+            jit.nop();
+        if (bytesPushed)
+            jit.add64(CCallHelpers::TrustedImm32(bytesPushed), CCallHelpers::stackPointerRegister);
+        if (followsWindowsOnX86() && numberOfResults == 2) {
+            jit.moveDoubleTo64(firstCArgumentFPR, cResultGPRs[0]);
+            jit.vectorExtractLane(SIMDLane::i64x2, SIMDSignMode::None, CCallHelpers::TrustedImm32(1), firstCArgumentFPR, cResultGPRs[1]);
+        }
     });
     return patch;
 }
@@ -851,7 +932,7 @@ auto Lowering::call(const Node& node, IsTail isTail) -> Value
         uint32_t argument = extra[4 + index * 2];
         uint32_t place = extra[5 + index * 2];
         if (place < Place::stack)
-            arguments.inRegisters.append({ lower(argument), registerOfCArgument(place) });
+            arguments.inRegisters.append({ lower(argument), registerOfArgument(place) });
         else if (place < Place::copyOnStack) {
             unsigned narrowSize = place % Place::fpr / Place::byte;
             passOnStack(arguments, lower(argument), place & Place::numberMask, narrowSize ? narrowSize : sizeOfCType(m_input.nodes[argument].type));
@@ -859,14 +940,14 @@ auto Lowering::call(const Node& node, IsTail isTail) -> Value
             passCopy(arguments, m_input.nodes[argument], place & Place::numberMask);
     }
 #if CPU(X86_64)
-    if (node.x & Node::callIsVariadic)
+    if (node.x & Node::callIsVariadic && !m_input.followsWindows)
         arguments.inRegisters.append({ m_out.const32(extra[1]), X86Registers::eax });
 #endif
 
     if (!(node.x & Node::callReturnsAggregate)) {
         Machine::Type type = machineTypeOf(node.type);
         bool hasResult = node.type != Type::Void && isTail == IsTail::No;
-        return call(node.a, callee, arguments, std::span(&type, hasResult), isTail);
+        return call(node.a, node.x & Node::goesThroughWord, callee, arguments, std::span(&type, hasResult), isTail);
     }
 
     uint8_t parts = extra[3];
@@ -881,7 +962,7 @@ auto Lowering::call(const Node& node, IsTail isTail) -> Value
         }
     }
     auto types = WTF::map<4>(typesAndNumbers, [](auto& part) { return machineTypeOf(part.first); });
-    Value result = call(node.a, callee, arguments, types.span(), isTail);
+    Value result = call(node.a, node.x & Node::goesThroughWord, callee, arguments, types.span(), isTail);
     Vector<Value, 4> values;
     for (unsigned index = 0; index < types.size(); ++index)
         values.append(types.size() == 1 ? result : m_out.extract(result, index));
@@ -919,10 +1000,10 @@ auto Lowering::lower(uint32_t index) -> Value
         return addressOf(node.a, node.b);
 
     case Op::GAddr: {
-        uint64_t address = m_input.addressOf(node.a) + node.immediate();
-        if (address - m_input.addressOf(0) > static_cast<uint64_t>(INT32_MAX))
-            return m_out.const64(address);
-        return m_out.addressOf(CodeSymbol { SymbolSpace::Function, symbolFor(address) });
+        if (!(node.x & Node::goesThroughWord))
+            return addressOfSymbol(node.a, node.immediate());
+        Machine::AbstractHeap words(m_memory.index(), 0, Machine::HeapTrait::Immutable);
+        return plus(m_out.load(Machine::Load, Machine::Int64, m_out.addressOf(CodeSymbol { SymbolSpace::Function, symbolFor({ node.a, 0, true }) }), 0, words), node.immediate());
     }
 
     case Op::Load:
@@ -1027,6 +1108,19 @@ auto Lowering::lower(uint32_t index) -> Value
         Value size = binary(Machine::BitAnd, plus(lower(node.a), 15), m_out.const64(-16));
         auto* patch = patchOfStackPointer(Machine::Int64);
         patch->append(size, ValueRep::SomeRegister);
+        if (m_input.followsWindows) {
+            patch->clobber(RegisterSet::macroClobberedGPRs());
+            patch->setGenerator([](CCallHelpers& jit, const PatchParameters& params) {
+                AllowMacroScratchRegisterUsage allowScratch(jit);
+                GPRReg scratch = jit.scratchRegister();
+                jit.move(CCallHelpers::stackPointerRegister, scratch);
+                jit.sub64(params[1].gpr(), scratch);
+                jit.move(scratch, params[0].gpr());
+                touchCStackDownTo(jit, params[0].gpr(), scratch);
+                jit.move(params[0].gpr(), CCallHelpers::stackPointerRegister);
+            });
+            return patch;
+        }
         patch->setGenerator([](CCallHelpers& jit, const PatchParameters& params) {
             jit.sub64(params[1].gpr(), CCallHelpers::stackPointerRegister);
             jit.move(CCallHelpers::stackPointerRegister, params[0].gpr());
@@ -1128,6 +1222,10 @@ auto Lowering::vectorOfSameBits(Machine::Type type, bool bit) -> Value
     patch->setRunsWithoutFrame(true);
     patch->setGenerator([type, bit](CCallHelpers& jit, const PatchParameters& params) {
         FPRReg result = params[0].fpr();
+#if CPU(X86_64)
+        if (!bit && isWideCVector(type))
+            return jit.m_assembler.vxorps_rrr(result, result, result);
+#endif
         if (!bit)
             return jit.moveZeroToVector(result);
 #if CPU(ARM64)
@@ -1171,7 +1269,7 @@ auto Lowering::lowerInstruction(const Node& node) -> Value
 
     Vector<Value, 8> values;
     Vector<ValueRep, 8> constraints;
-    uint64_t addressOfWhatIsNear = 0;
+    int32_t addressOfWhatIsNear = 0;
     unsigned numberContinued = 0;
     bool reads = pattern.effects & Pattern::reads;
     bool isToldByOperands = true;
@@ -1191,9 +1289,9 @@ auto Lowering::lowerInstruction(const Node& node) -> Value
         if (foldsLoad || how & Pattern::isAddress) {
             const Node& address = foldsLoad ? m_input.nodes[source.a] : source;
             isToldByOperands = false;
-            if (foldsLoad && address.op == Op::GAddr && !address.a && !addressOfWhatIsNear) {
+            if (foldsLoad && address.op == Op::GAddr && !address.a && !addressOfWhatIsNear && static_cast<uint64_t>(address.immediate()) < bytesOfCProgram) {
                 operand.place = PlaceOfOperand::Near;
-                addressOfWhatIsNear = m_input.addressOf(0) + address.immediate();
+                addressOfWhatIsNear = address.immediate();
                 bound.append(operand);
                 continue;
             }
@@ -1275,6 +1373,10 @@ auto Lowering::lowerInstruction(const Node& node) -> Value
     if (!placesOfResults.isEmpty())
         patch->resultConstraints = placesOfResults;
     Machine::RegisterMask clobbered = pattern.clobbered[0] | static_cast<uint64_t>(pattern.clobbered[1]) << 32;
+    if (followsWindowsOnX86()) {
+        bool mayTakeScratchFPR = bound.containsIf([](const Bound& operand) { return operand.type >= Type::F32; });
+        m_proc.saveInAnyCase(clobbered | (mayTakeScratchFPR ? Machine::maskOf(Reg(Machine::scratchFPR)) : 0));
+    }
     patch->clobberEarly(clobbered);
     patch->clobberLate(clobbered);
     bool takesScratch = pattern.effects & Pattern::takesScratch;
@@ -1312,7 +1414,7 @@ auto Lowering::lowerInstruction(const Node& node) -> Value
 
         uint32_t size = 0;
         uint32_t placeOfDistance = 0;
-        const uint8_t* bytes = m_input.encode(numberOfPattern, placed.span().data(), placed.size(), &manner, &size, &placeOfDistance);
+        const uint8_t* bytes = m_input.encode(m_input.context, numberOfPattern, placed.span().data(), placed.size(), &manner, &size, &placeOfDistance);
         if (!bytes) {
             m_isSupported = false;
             return;
@@ -1630,8 +1732,9 @@ void Lowering::lowerReturn(const Statement& statement)
 {
     if (statement.kind == StatementKind::Ret) {
         const Node& node = m_input.nodes[statement.a];
-        bool calleeMayNeedFrame = m_stackSlot || m_input.function.flags & (Function::movesStackPointer | Function::namesItsFrame);
-        if (node.op == Op::Call && !calleeMayNeedFrame && !m_input.extra[node.b] && !(node.x & (Node::callReturnsAggregate | Node::callReturnsTwice))) {
+        bool homeIsInUse = bytesOfHome() && m_input.function.flags & Function::isVariadic;
+        bool calleeMayNeedFrame = m_stackSlot || homeIsInUse || m_proc.traits().setsUpFrameAtEntry() || m_input.function.flags & Function::namesItsFrame;
+        if (node.op == Op::Call && !calleeMayNeedFrame && m_input.extra[node.b] <= bytesOfHome() && !(node.x & (Node::callReturnsAggregate | Node::callReturnsTwice))) {
             call(node, IsTail::Yes);
             return;
         }
@@ -1669,12 +1772,17 @@ void Lowering::lowerReturn(const Statement& statement)
     patch->clobber(RegisterSet::macroClobberedGPRs());
     for (unsigned index = 0; index < values.size(); ++index)
         patch->append(values[index], registers[index]);
-    patch->setGenerator([clearsHalves = clearsUpperHalves() && !types.containsIf(isWideCVector)](CCallHelpers& jit, const PatchParameters& params) {
+    bool joinsHalves = followsWindowsOnX86() && values.size() == 2;
+    patch->setGenerator([=, clearsHalves = clearsUpperHalves() && !types.containsIf(isWideCVector)](CCallHelpers& jit, const PatchParameters& params) {
         AllowMacroScratchRegisterUsage allowScratch(jit);
-        if (params.frameIsSetUp())
-            Machine::emitFrameTeardown(jit, params.frame());
         if (clearsHalves)
             clearUpperHalvesOfCVectors(jit);
+        if (joinsHalves) {
+            jit.move64ToDouble(cResultGPRs[0], firstCArgumentFPR);
+            jit.vectorReplaceLane(SIMDLane::i64x2, CCallHelpers::TrustedImm32(1), cResultGPRs[1], firstCArgumentFPR);
+        }
+        if (params.frameIsSetUp())
+            Machine::emitFrameTeardown(jit, params.frame());
         jit.ret();
     });
 }
@@ -1789,4 +1897,4 @@ bool Lowering::run()
 
 } } } // namespace JSC::AOT::C
 
-#endif // ENABLE(AOT) && !OS(WINDOWS)
+#endif // ENABLE(AOT)

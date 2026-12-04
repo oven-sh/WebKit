@@ -985,11 +985,14 @@ struct ProcedureTraits {
     // Saves the registers that the platform's C functions save, and finds nothing in the registers that compiled JavaScript pins.
     bool isNativeFunction { false };
     bool movesStackPointer { false };
-    // Of a native function: callees save no more than a part of these, which is too little for its vectors.
-    bool leavesCalleeSavedFPRsAlone { false };
+    // Of a native function: in the registers that it saves, and in a frame that the tables of the system's unwinder can describe.
+    bool followsWindows { false };
+    bool needsFrameAtEntry { false };
+    // Of a native function: callees save no more than a part of a floating point register, which is too little for its vectors.
+    bool calleesSaveTooLittleOfFPRs { false };
     CPUFeatureSet features;
 
-    bool setsUpFrameAtEntry() const { return savesFrameOnSuspend || hasHandlers || rejectsOnThrow || movesStackPointer; }
+    bool setsUpFrameAtEntry() const { return savesFrameOnSuspend || hasHandlers || rejectsOnThrow || movesStackPointer || needsFrameAtEntry; }
 };
 
 inline constexpr unsigned maxBytesAllocatedBeforeStackCheck = 4 * KB;
@@ -1097,6 +1100,9 @@ public:
     }
     std::span<PatchOperation* const> loopPolls() const { return m_loopPolls.span(); }
     bool holdsVectors() const { return m_holdsVectors; }
+    // Those of them that callers count on.
+    void saveInAnyCase(RegisterMask registers) { m_registersSavedInAnyCase |= registers; }
+    RegisterMask registersSavedInAnyCase() const { return m_registersSavedInAnyCase; }
 
     JS_EXPORT_PRIVATE Block* addBlock();
     Block* addBlockThatOnlyJumps();
@@ -1242,6 +1248,7 @@ private:
     const ProcedureTraits m_traits;
     bool m_orderWasMadeAgain { false };
     bool m_holdsVectors { false };
+    RegisterMask m_registersSavedInAnyCase { 0 };
     std::array<ListOfHeapsWithItsSet, 4> m_lastListsOfHeaps { };
     MachineCoreListsOfHeapsKept* m_listsOfHeapsKept { nullptr };
     unsigned m_numberOfListsOfHeapsKept { 0 };

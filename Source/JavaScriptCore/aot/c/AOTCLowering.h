@@ -5,7 +5,7 @@
 
 #pragma once
 
-#if ENABLE(AOT) && !OS(WINDOWS)
+#if ENABLE(AOT)
 
 #include "AOTCGraph.h"
 #include "AOTMachineBuilder.h"
@@ -31,11 +31,16 @@ public:
     void setRecorder(RelocationRecorder& recorder) { m_recorder = &recorder; }
 
     // What a CodeSymbol in SymbolSpace::Function stands for. Zero is the function itself.
-    uint64_t addressOfSymbol(uint32_t index) const { return m_addresses[index]; }
+    struct Target {
+        uint32_t symbol;
+        int32_t addend;
+        bool isWord { false };
+    };
+    Target targetOfSymbol(uint32_t index) const { return m_targets[index]; }
 
     struct TransferThroughWord {
         CCallHelpers::Label instruction;
-        uint64_t word;
+        uint32_t symbol;
     };
     const Vector<TransferThroughWord>& transfersThroughWords() const LIFETIME_BOUND { return m_transfersThroughWords; }
 
@@ -43,7 +48,7 @@ public:
         CCallHelpers::Label code;
         uint32_t placeOfDistance;
         uint32_t size;
-        uint64_t target;
+        int32_t target;
     };
     const Vector<ReferenceToWhatIsNear>& referencesToWhatIsNear() const LIFETIME_BOUND { return m_referencesToWhatIsNear; }
 
@@ -91,6 +96,12 @@ private:
 
     bool movesStackPointer() const { return m_input.function.flags & Function::movesStackPointer; }
 
+    bool followsWindowsOnX86() const { return isX86_64() && m_input.followsWindows; }
+    // What a caller leaves free ahead of the arguments on the stack.
+    unsigned bytesOfHome() const { return followsWindowsOnX86() ? 32 : 0; }
+    std::span<const GPRReg> argumentGPRs() const;
+    Reg registerOfArgument(uint32_t place) const;
+
     bool hasVEX() const { return m_input.function.flags & Function::hasVEX; }
     bool clearsUpperHalves() const { return hasVEX() && m_input.function.flags & (Function::holds256Bits | Function::holds512Bits); }
 
@@ -107,7 +118,8 @@ private:
     void write(uint32_t variable, Value);
     void writeBits(uint32_t variable, Value);
     Value addressOf(uint32_t variable, int32_t offset);
-    uint32_t symbolFor(uint64_t address);
+    uint32_t symbolFor(Target);
+    Value addressOfSymbol(uint32_t symbol, int64_t addend);
 
     template<typename Generator> Value pure(Machine::Type, PureFunction, Value operand, const Generator&, unsigned numberOfScratchGPRs = 0);
     Machine::PatchOperation* orderedPatch(Machine::Type);
@@ -127,7 +139,7 @@ private:
     void copyOrFill(const Node&);
     void passOnStack(Arguments&, Value, unsigned offset, unsigned bytes);
     void passCopy(Arguments&, const Node&, unsigned offset);
-    Value call(uint32_t symbol, Value callee, const Arguments&, std::span<const Machine::Type> results, IsTail);
+    Value call(uint32_t symbol, bool goesThroughWord, Value callee, const Arguments&, std::span<const Machine::Type> results, IsTail);
     Value call(const Node&, IsTail);
     Value vectorOfSameBits(Machine::Type, bool bit);
     Value lowerInstruction(const Node&);
@@ -153,6 +165,7 @@ private:
     Machine::Builder m_out;
     Machine::AbstractHeap m_memory;
     RelocationRecorder* m_recorder { nullptr };
+    Machine::RegisterMask m_registersLostInCalls;
 
     Vector<BlockState> m_blocks;
     Vector<Value> m_values;
@@ -164,8 +177,8 @@ private:
     Vector<std::pair<Home, int32_t>> m_homes;
     Machine::StackSlot* m_stackSlot { nullptr };
 
-    Vector<uint64_t> m_addresses;
-    HashMap<uint64_t, uint32_t, IntHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_symbolOfAddress;
+    Vector<Target> m_targets { Target { } };
+    HashMap<uint64_t, uint32_t, IntHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_symbolOfTarget;
     Vector<TransferThroughWord> m_transfersThroughWords;
     Vector<ReferenceToWhatIsNear> m_referencesToWhatIsNear;
     Vector<Box<CCallHelpers::Label>> m_targetsOfDispatch;
@@ -174,4 +187,4 @@ private:
 
 } } } // namespace JSC::AOT::C
 
-#endif // ENABLE(AOT) && !OS(WINDOWS)
+#endif // ENABLE(AOT)

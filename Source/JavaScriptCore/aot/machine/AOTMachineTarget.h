@@ -19,6 +19,8 @@ struct RegisterFile {
     RegisterMask allocatable[numberOfBanks] { 0, 0 };
     RegisterMask calleeSaved { 0 };
     RegisterMask calleeSavedClobberedAtSuspensions { 0 };
+    // Calls clobber them as far as the function's own values go. What its callers count on survives.
+    RegisterMask calleeSavedInPart { 0 };
 };
 
 JS_EXPORT_PRIVATE RegisterFile registerFileFor(const ProcedureTraits&);
@@ -39,6 +41,19 @@ inline RegisterMask pinnedRegisters(const ProcedureTraits& traits)
 #endif
 }
 constexpr Bank bankOf(Reg reg) { return reg.isGPR() ? Bank::GP : Bank::FP; }
+
+inline Width widthOfSave(const ProcedureTraits& traits, Reg reg)
+{
+    return isX86_64() && traits.followsWindows && reg.isFPR() ? Width128 : Width64;
+}
+inline unsigned numberOfWordsOfSaves(const ProcedureTraits& traits, RegisterMask saves)
+{
+    unsigned bytes = 0;
+    forEachRegister(saves, [&](Reg reg) {
+        bytes += bytesForWidth(widthOfSave(traits, reg));
+    });
+    return bytes / sizeof(CPURegister);
+}
 
 #if CPU(ARM64)
 inline constexpr GPRReg scratchGPR = MacroAssembler::dataTempRegister;

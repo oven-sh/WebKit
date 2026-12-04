@@ -126,6 +126,8 @@ bool FrameChecker::checkShape()
         return fail(FailureKind::MissingFrameSetup);
     if (!m_frame.hasFrame())
         return true;
+    if (m_proc.traits().followsWindows && (m_frame.coverage() != FrameCoverage::WholeFunction || !m_frame.hasFrameRecord()))
+        return fail(FailureKind::MissingFrameSetup);
     if (!m_frame.hasFrameRecord() && (!m_proc.traits().mayOmitFrameRecord || m_proc.traits().setsUpFrameAtEntry() || !m_proc.stackSlots().empty()))
         return fail(FailureKind::MissingFrameSetup);
     if ((m_bytesBelowFrameRecord + bytesOfFrameRecord) % stackAlignmentBytes())
@@ -162,13 +164,14 @@ bool FrameChecker::checkCalleeSaves()
     const RegisterAtOffsetList& list = m_frame.calleeSaveRegisterAtOffsetList();
     size_t count = list.registerCount();
     RegisterMask listed = 0;
+    int64_t offsetInRun = offsetOfFirstSaveOf(m_frame);
     for (size_t index = 0; index < count; ++index) {
         const RegisterAtOffset& save = list.at(index);
-        int64_t offsetInRun = offsetOfFirstSaveOf(m_frame) + static_cast<int64_t>(bytesPerWord * index);
-        if (save.reg().index() > Reg::maxIndex() || maskOf(save.reg()) <= listed || save.offset() != offsetInRun)
+        if (save.reg().index() > Reg::maxIndex() || maskOf(save.reg()) <= listed || save.offset() != offsetInRun || save.width() != widthOfSave(m_proc.traits(), save.reg()))
             return fail(FailureKind::WrongValueInSpillSlot);
-        if (!holdThroughout(save.offset(), bytesPerWord, bytesPerWord))
+        if (!holdThroughout(save.offset(), save.byteSize(), save.byteSize()))
             return false;
+        offsetInRun += save.byteSize();
         listed |= maskOf(save.reg());
     }
     return listed == saves || fail(FailureKind::WrongValueInSpillSlot);

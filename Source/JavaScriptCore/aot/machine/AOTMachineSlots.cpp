@@ -241,7 +241,7 @@ void SlotAssigner::bringBusyWordsNearEndsOfFrame()
 {
     constexpr uint32_t reachOfOneByte = 128;
     const uint32_t numberOfWords = m_slots.m_bytesInAll / bytesPerPlaceWord;
-    const uint32_t bytesOfSaves = roundUpPlaceDistance(static_cast<uint32_t>(std::popcount(m_allocation.usedCalleeSaves())) * bytesPerPlaceWord, stackAlignmentBytes());
+    const uint32_t bytesOfSaves = roundUpPlaceDistance(numberOfWordsOfSaves(m_proc.traits(), m_allocation.usedCalleeSaves()) * bytesPerPlaceWord, stackAlignmentBytes());
     const uint32_t bytesBelowSaves = roundUpPlaceDistance(bytesOfSaves + m_slots.m_bytesInAll + m_proc.callArgAreaSizeInBytes(), stackAlignmentBytes()) - bytesOfSaves;
     FrameWords words;
     words.endOfReachOfFramePointer = (reachOfOneByte - std::min(reachOfOneByte, bytesOfSaves)) / bytesPerPlaceWord;

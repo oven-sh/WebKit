@@ -44,6 +44,13 @@ static constexpr Reg parallelMoveScratchRegister(Bank bank)
     return bank == Bank::GP ? Reg(scratchGPR) : Reg(scratchFPR);
 }
 
+// Callers on Windows count on the scratch FPR.
+static bool parallelMoveBetweenPlacesInMemoryPrefersFPR(const PendingMove& move)
+{
+    const Block* owner = move.value->owner();
+    return isX86_64() && !(owner && owner->procedure().traits().followsWindows);
+}
+
 enum class ParallelMoveRank : uint8_t {
     Save,
     Move,
@@ -384,7 +391,7 @@ ALWAYS_INLINE Reg ParallelMoveResolver::loadIntoScratch(const PendingMove& move,
 {
     bool isRematerialized = move.source.isImmediate();
     Bank bank = bankOf(move.value->type());
-    if (!isRematerialized && (isX86_64() || m_cycleScratch))
+    if (!isRematerialized && (m_cycleScratch || parallelMoveBetweenPlacesInMemoryPrefersFPR(move)))
         bank = Bank::FP;
     Reg scratch = parallelMoveScratchRegister(bank);
 
@@ -511,7 +518,7 @@ static ALWAYS_INLINE void constructStepsOfIndependentParallelMove(Step*& next, c
     if (!source.isRegister()) {
         bool isRematerialized = source.isImmediate();
         Bank bank = bankOf(value->type());
-        if (!isRematerialized && isX86_64())
+        if (!isRematerialized && parallelMoveBetweenPlacesInMemoryPrefersFPR(move))
             bank = Bank::FP;
         holder = Location::reg(parallelMoveScratchRegister(bank));
         constructParallelMoveStep(next++, isRematerialized ? StepKind::Materialize : StepKind::Reload, std::max(Width32, width), holder, source, value);

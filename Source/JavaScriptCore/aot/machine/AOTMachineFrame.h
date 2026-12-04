@@ -44,6 +44,7 @@ public:
     RegisterSet calleeSaveRegisters() const { return registerSetOf(m_calleeSaves); }
     const RegisterAtOffsetList& calleeSaveRegisterAtOffsetList() const LIFETIME_BOUND { return m_calleeSaveOffsets; }
     unsigned numberOfCalleeSaves() const { return static_cast<unsigned>(m_calleeSaveOffsets.registerCount()); }
+    unsigned numberOfWordsOfCalleeSaves() const { return static_cast<unsigned>(m_calleeSaveOffsets.sizeOfAreaInBytes() / sizeof(CPURegister)); }
     RegisterSet calleeSavesClobberedAtSuspensions() const { return registerSetOf(m_calleeSavesClobberedAtSuspensions); }
 
     JS_EXPORT_PRIVATE bool isPinned(Reg) const;
