@@ -47,6 +47,7 @@
 #include "SyntheticModuleRecord.h"
 #endif
 #include "UnlinkedModuleProgramCodeBlock.h"
+#include "ModuleAnalyzer.h"
 #include "V8ErrorMessages.h"
 #include "WebAssemblyModuleRecord.h"
 #include <wtf/Scope.h>
@@ -197,7 +198,7 @@ void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, Ref
                 return;
 #endif
             if (usesV8ErrorMessages())
-                throwException(globalObject, scope, createErrorWithV8Message(globalObject, ErrorType::SyntaxError, tryMakeString("The requested module '"_s, e.moduleName.string(), "' does not provide an export named '"_s, e.importName.string(), '\'')));
+                throwException(globalObject, scope, createErrorWithV8Message(globalObject, ErrorType::SyntaxError, tryMakeString("The requested module '"_s, ModuleAnalyzer::specifierOfRequest(e.moduleName), "' does not provide an export named '"_s, e.importName.string(), '\'')));
             else
                 throwSyntaxError(globalObject, scope, makeString("export '"_s, StringView(e.exportName.impl()), "' not found in '"_s, StringView(e.moduleName.impl()), "'"_s));
 #else
@@ -294,7 +295,7 @@ void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, Ref
                     return;
 #endif
                 if (usesV8ErrorMessages()) {
-                    throwException(globalObject, scope, createErrorWithV8Message(globalObject, ErrorType::SyntaxError, tryMakeString("The requested module '"_s, in.moduleRequest.string(), "' does not provide an export named '"_s, in.importName.string(), "'"_s)));
+                    throwException(globalObject, scope, createErrorWithV8Message(globalObject, ErrorType::SyntaxError, tryMakeString("The requested module '"_s, ModuleAnalyzer::specifierOfRequest(in.moduleRequest), "' does not provide an export named '"_s, in.importName.string(), "'"_s)));
                     return;
                 }
                 if (!(in.localName.isNull() || in.localName.isPrivateName() || in.localName.isSymbol())) {
@@ -322,7 +323,7 @@ void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, Ref
             case Resolution::Type::Error:
 #if USE(BUN_JSC_ADDITIONS)
                 if (usesV8ErrorMessages()) {
-                    throwException(globalObject, scope, createErrorWithV8Message(globalObject, ErrorType::SyntaxError, tryMakeString("The requested module '"_s, in.moduleRequest.string(), "' does not provide an export named 'default'"_s)));
+                    throwException(globalObject, scope, createErrorWithV8Message(globalObject, ErrorType::SyntaxError, tryMakeString("The requested module '"_s, ModuleAnalyzer::specifierOfRequest(in.moduleRequest), "' does not provide an export named 'default'"_s)));
                     return;
                 }
                 if (!(in.localName.isNull() || in.localName.isPrivateName() || in.localName.isSymbol())) {

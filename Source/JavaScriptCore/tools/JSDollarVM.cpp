@@ -69,6 +69,7 @@
 #include "JSString.h"
 #include "LinkBuffer.h"
 #include "MarkedSpaceInlines.h"
+#include "ModuleAnalyzer.h"
 #include "NativeCallee.h"
 #include "ObjectConstructor.h"
 #include "ObjectPropertyCondition.h"
@@ -2398,6 +2399,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionSetStackFramesOfError);
 static JSC_DECLARE_HOST_FUNCTION(functionSetHeapSizeLimit);
 static JSC_DECLARE_HOST_FUNCTION(functionHeapSizeLimit);
 static JSC_DECLARE_HOST_FUNCTION(functionTimesHeapSizeLimitWasReached);
+static JSC_DECLARE_HOST_FUNCTION(functionSpecifiersOfRequestsWithAttributes);
 static JSC_DECLARE_HOST_FUNCTION(functionSetMaxStackUsage);
 #endif
 #if ENABLE(FFI)
@@ -4625,6 +4627,33 @@ JSC_DEFINE_HOST_FUNCTION(functionSetMaxStackUsage, (JSGlobalObject* globalObject
     return JSValue::encode(jsUndefined());
 }
 
+// Usage: $vm.specifiersOfRequestsWithAttributes(sourceOfModule). One for each request, after ModuleAnalyzer::nameRequestsWithAttributes().
+JSC_DEFINE_HOST_FUNCTION(functionSpecifiersOfRequestsWithAttributes, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    String text = callFrame->argument(0).toWTFString(globalObject);
+    RETURN_IF_EXCEPTION(scope, { });
+    SourceCode source = makeSource(text, { }, SourceTaintedOrigin::Untainted, { }, { }, SourceProviderSourceType::Module);
+    ParserError error;
+    auto node = parseRootNode<ModuleProgramNode>(vm, source, ImplementationVisibility::Public, JSParserBuiltinMode::NotBuiltin, StrictModeLexicallyScopedFeature, JSParserScriptMode::Module, SourceParseMode::ModuleAnalyzeMode, error);
+    if (!node)
+        return JSValue::encode(jsUndefined());
+    ModuleAnalyzer analyzer(globalObject, globalObject->moduleLoader(), vm.propertyNames->emptyIdentifier, source, node->features());
+    analyzer.nameRequestsWithAttributes();
+    auto record = analyzer.analyze(*node);
+    if (!record)
+        return JSValue::encode(jsUndefined());
+    JSArray* result = constructEmptyArray(globalObject, nullptr);
+    RETURN_IF_EXCEPTION(scope, { });
+    for (auto& request : record.value()->requestedModules()) {
+        result->push(globalObject, jsString(vm, ModuleAnalyzer::specifierOfRequest(request.m_specifier)));
+        RETURN_IF_EXCEPTION(scope, { });
+    }
+    return JSValue::encode(result);
+}
+
 // The embedder's AsyncLocalStorage frame slot (JSGlobalObject::m_asyncContextData
 // field 0), which promise reactions and async continuations capture and restore.
 JSC_DEFINE_HOST_FUNCTION(functionAsyncContext, (JSGlobalObject* globalObject, CallFrame*))
@@ -6661,6 +6690,7 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, alwaysAllow, "setHeapSizeLimit"_s, functionSetHeapSizeLimit, 2);
     addFunction(vm, alwaysAllow, "heapSizeLimit"_s, functionHeapSizeLimit, 0);
     addFunction(vm, alwaysAllow, "timesHeapSizeLimitWasReached"_s, functionTimesHeapSizeLimitWasReached, 0);
+    addFunction(vm, alwaysAllow, "specifiersOfRequestsWithAttributes"_s, functionSpecifiersOfRequestsWithAttributes, 1);
     addFunction(vm, alwaysAllow, "setMaxStackUsage"_s, functionSetMaxStackUsage, 1);
 #endif
 #if ENABLE(FFI)

@@ -302,6 +302,7 @@ Not upstream's: a sync neither brings nor changes them. Most are named `stress/b
 | `stress/bun-error-set-stack-frames.js` | `ErrorInstance::setStackFrames()` replaces `stack`, `line`, `column` and `sourceURL` only where a store could |
 | `stress/bun-promise-hooks-import-cycle.js` | with promise hooks set, `import()` of a module that imports the module that waits for it settles, however the promise gets there |
 | `stress/bun-promise-hooks-async-stack-trace.js` | with promise hooks set, an async stack trace goes on behind `Promise.all()`, `allSettled()`, `any()` and `race()` |
+| `stress/bun-module-requests-with-attributes.js` | `ModuleAnalyzer::nameRequestsWithAttributes()` keeps requests apart whatever their specifiers and attributes hold |
 | `stress/bun-promise-hooks-terminated.js` | no script runs behind a promise hook that was terminated |
 | `stress/bun-heap-size-limit.js` | `Heap::setSizeLimit()` calls the embedder soon after the heap passes the limit, also from an optimized loop |
 | `stress/bun-max-stack-usage.js` | `VM::setMaxStackUsage()` moves the depth at which the stack overflows |
