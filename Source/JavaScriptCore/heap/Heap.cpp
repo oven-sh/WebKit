@@ -2716,11 +2716,12 @@ void Heap::updateAllocationLimits()
 }
 
 #if USE(BUN_JSC_ADDITIONS)
+// Zero is no limit, for either size.
 void Heap::setSizeLimit(size_t limit, size_t maxEdenSize, SizeLimitHandler handler)
 {
     PreventCollectionScope preventCollection(*this);
     m_sizeLimit = limit;
-    m_maxEdenSizeUnderSizeLimit = maxEdenSize;
+    m_maxEdenSizeUnderSizeLimit = maxEdenSize ? maxEdenSize : std::numeric_limits<size_t>::max();
     m_sizeLimitHandler = handler;
     m_bytesAllowedBySizeLimit = std::numeric_limits<size_t>::max();
     if (limit)
