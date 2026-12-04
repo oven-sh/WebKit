@@ -15717,6 +15717,36 @@ IGNORE_CLANG_WARNINGS_END
 
 #if ENABLE(FFI)
 
+    LValue callWithNumberOfFPRsForVariadicTarget(LType returnType, LValue callee, const Vector<LValue>& operands, const FFI::CallLayout& layout)
+    {
+        PatchpointValue* patchpoint = m_out.patchpoint(returnType);
+        patchpoint->append(ConstrainedValue(callee, ValueRep::reg(GPRInfo::nonArgGPR0)));
+        m_proc.requestCallArgAreaSizeInBytes(layout.stackBytes);
+        unsigned numberOfFPRs = 0;
+        for (unsigned i = 0; i < operands.size(); ++i) {
+            const FFI::ArgLocation& location = layout.arguments[i];
+            if (location.kind == FFI::ArgLocation::Kind::Stack)
+                patchpoint->append(ConstrainedValue(operands[i], ValueRep::stackArgument(static_cast<int32_t>(location.stackOffset))));
+            else if (location.kind == FFI::ArgLocation::Kind::FPR) {
+                patchpoint->append(ConstrainedValue(operands[i], ValueRep::reg(FFI::floatArgumentRegisters(layout.cc)[location.regIndex])));
+                ++numberOfFPRs;
+            } else
+                patchpoint->append(ConstrainedValue(operands[i], ValueRep::reg(FFI::integerArgumentRegisters(layout.cc)[location.regIndex])));
+        }
+        if (returnType == Float || returnType == Double)
+            patchpoint->resultConstraints = { ValueRep::reg(FPRInfo::returnValueFPR) };
+        else if (returnType != Void)
+            patchpoint->resultConstraints = { ValueRep::reg(GPRInfo::returnValueGPR) };
+        patchpoint->clobber(RegisterSet::macroClobberedGPRs());
+        patchpoint->clobberLate(RegisterSet::registersToSaveForCCall(RegisterSet::allScalarRegisters()));
+        patchpoint->setGenerator([=](CCallHelpers& jit, const StackmapGenerationParams&) {
+            static_assert(GPRInfo::nonArgGPR0 != GPRInfo::returnValueGPR);
+            jit.move(CCallHelpers::TrustedImm32(numberOfFPRs), GPRInfo::returnValueGPR);
+            jit.call(GPRInfo::nonArgGPR0, CFunctionPtrTag);
+        });
+        return patchpoint;
+    }
+
     template<bool DirectCall>
     void compileCallFFIImpl()
     {
@@ -15993,7 +16023,9 @@ IGNORE_CLANG_WARNINGS_END
                 returnLType = Int64;
                 break;
             }
-            LValue rawReturn = m_out.call(returnLType, callee, directOperands);
+            LValue rawReturn = isX86()
+                ? callWithNumberOfFPRsForVariadicTarget(returnLType, callee, directOperands, signature.callLayout())
+                : m_out.call(returnLType, callee, directOperands);
             TypedPointer returnSlot = slotPointer(nativeArgumentCount);
             switch (returnType) {
             case FFI::Type::Void:
