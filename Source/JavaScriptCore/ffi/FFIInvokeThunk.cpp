@@ -206,6 +206,8 @@ MacroAssemblerCodeRef<JITThunkPtrTag> generateInvokeThunk(const Signature& signa
         default:
             RELEASE_ASSERT_NOT_REACHED();
         }
+        if (cc == NativeCC::Win64)
+            jit.load64(slotAddress(slotsReg, i), integerArgumentRegs[loc.regIndex]);
     }
     for (unsigned i = 0; i < layout.arguments.size(); ++i) {
         const ArgLocation& loc = layout.arguments[i];
@@ -371,6 +373,8 @@ void invokeThroughStub(InvokeStubFunction stub, const Signature& signature, void
             break;
         case ArgLocation::Kind::FPR:
             arguments.fprs[location.regIndex] = slots[i];
+            if (layout.cc == NativeCC::Win64)
+                arguments.gprs[location.regIndex] = slots[i];
             ++arguments.numberOfFPRsUsed;
             break;
         case ArgLocation::Kind::Stack:
