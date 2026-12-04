@@ -2397,6 +2397,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionSetPromiseHooks);
 static JSC_DECLARE_HOST_FUNCTION(functionSetStackFramesOfError);
 static JSC_DECLARE_HOST_FUNCTION(functionSetHeapSizeLimit);
 static JSC_DECLARE_HOST_FUNCTION(functionHeapSizeLimit);
+static JSC_DECLARE_HOST_FUNCTION(functionTimesHeapSizeLimitWasReached);
 static JSC_DECLARE_HOST_FUNCTION(functionSetMaxStackUsage);
 #endif
 #if ENABLE(FFI)
@@ -4585,14 +4586,23 @@ JSC_DEFINE_HOST_FUNCTION(functionSetStackFramesOfError, (JSGlobalObject* globalO
     return JSValue::encode(jsUndefined());
 }
 
-// Usage: $vm.setHeapSizeLimit(bytes, maxEdenBytes). $vm.heapSizeLimit() is zero once the limit is reached.
+static thread_local unsigned timesHeapSizeLimitWasReached;
+
+// Usage: $vm.setHeapSizeLimit(bytes, maxEdenBytes, stays). $vm.heapSizeLimit() is zero once the limit is reached, unless it stays.
 JSC_DEFINE_HOST_FUNCTION(functionSetHeapSizeLimit, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     DollarVMAssertScope assertScope;
-    globalObject->vm().heap.setSizeLimit(callFrame->argument(0).asNumber(), callFrame->argument(1).asNumber(), [](VM& vm) {
-        vm.heap.setSizeLimit(0, 0, nullptr);
-    });
+    timesHeapSizeLimitWasReached = 0;
+    auto count = [](VM&) { timesHeapSizeLimitWasReached++; };
+    auto remove = [](VM& vm) { vm.heap.setSizeLimit(0, 0, nullptr); };
+    globalObject->vm().heap.setSizeLimit(callFrame->argument(0).asNumber(), callFrame->argument(1).asNumber(), callFrame->argument(2).isTrue() ? +count : +remove);
     return JSValue::encode(jsUndefined());
+}
+
+JSC_DEFINE_HOST_FUNCTION(functionTimesHeapSizeLimitWasReached, (JSGlobalObject*, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    return JSValue::encode(jsNumber(timesHeapSizeLimitWasReached));
 }
 
 JSC_DEFINE_HOST_FUNCTION(functionHeapSizeLimit, (JSGlobalObject* globalObject, CallFrame*))
@@ -4605,6 +4615,12 @@ JSC_DEFINE_HOST_FUNCTION(functionHeapSizeLimit, (JSGlobalObject* globalObject, C
 JSC_DEFINE_HOST_FUNCTION(functionSetMaxStackUsage, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     DollarVMAssertScope assertScope;
+    if (callFrame->argument(1).isTrue()) {
+        if (!g_jscConfig.isPermanentlyFrozen() && g_wtfConfig.disabledFreezingForTesting)
+            Options::maxPerThreadStackUsage() = callFrame->argument(0).asNumber();
+        JSDollarVMHelper(globalObject->vm()).updateVMStackLimits();
+        return JSValue::encode(jsUndefined());
+    }
     globalObject->vm().setMaxStackUsage(callFrame->argument(0).asNumber());
     return JSValue::encode(jsUndefined());
 }
@@ -6644,6 +6660,7 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, alwaysAllow, "setStackFramesOfError"_s, functionSetStackFramesOfError, 1);
     addFunction(vm, alwaysAllow, "setHeapSizeLimit"_s, functionSetHeapSizeLimit, 2);
     addFunction(vm, alwaysAllow, "heapSizeLimit"_s, functionHeapSizeLimit, 0);
+    addFunction(vm, alwaysAllow, "timesHeapSizeLimitWasReached"_s, functionTimesHeapSizeLimitWasReached, 0);
     addFunction(vm, alwaysAllow, "setMaxStackUsage"_s, functionSetMaxStackUsage, 1);
 #endif
 #if ENABLE(FFI)

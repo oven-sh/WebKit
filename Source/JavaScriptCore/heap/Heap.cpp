@@ -2761,6 +2761,7 @@ void Heap::handleSizeLimit()
         if (isDeferred() || vm().hasCompiledCode())
             return;
         collectNow(Sync, CollectionScope::Full);
+        vm().traps().clearTrap(VMTraps::NeedHeapSizeLimitHandling);
         if (!isNearSizeLimit())
             return;
     }
