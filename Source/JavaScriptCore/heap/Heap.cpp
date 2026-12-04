@@ -3275,6 +3275,11 @@ void Heap::collectIfNecessaryOrDefer(GCDeferralContext* deferralContext)
         deferralContext->m_shouldGC = true;
     else if (isDeferred())
         m_didDeferGCWork = true;
+#if USE(BUN_JSC_ADDITIONS)
+    // A concurrent collection may only end at a later allocation, and its end is what finds the heap above the limit.
+    else if (m_sizeLimit && bytesUnderSizeLimit() + totalBytesAllocatedThisCycle() > m_sizeLimit) [[unlikely]]
+        collectSync();
+#endif
     else {
         collectAsync();
         stopIfNecessary(); // This will immediately start the collection if we have the conn.
