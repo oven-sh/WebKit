@@ -44,6 +44,7 @@
 #include "AOTReactionChain.h"
 #endif
 #include "JSPromiseCombinatorsContext.h"
+#include "JSPromiseCombinatorsGlobalContext.h"
 #include "JSPromiseConstructor.h"
 #include "JSPromisePrototype.h"
 #include "JSPromiseReaction.h"
@@ -506,6 +507,24 @@ JSValue JSPromise::asyncStackTraceContext() const
     switch (inlineReactionKind()) {
     case InlineReactionKind::None: {
         auto* head = uncheckedDowncast<JSPromiseReaction>(payloadCell());
+#if USE(BUN_JSC_ADDITIONS)
+        // With promise hooks a combinator calls then() with functions.
+        if (auto* full = head && vm().hasPromiseHooks() ? dynamicDowncast<JSFullPromiseReaction>(head) : nullptr; full && full->internalMicrotask() == InternalMicrotask::None) [[unlikely]] {
+            for (JSValue handler : { full->onRejected(), full->onFulfilled() }) {
+                auto* function = dynamicDowncast<JSFunctionWithFields>(handler);
+                if (!function)
+                    break;
+                JSValue field = function->getField(JSFunctionWithFields::Field::FirstResolvingPromise);
+                if (auto* element = field ? dynamicDowncast<JSPromiseCombinatorsContext>(field) : nullptr) {
+                    JSValue promise = element->globalContext()->promise();
+                    auto* resolve = dynamicDowncast<JSFunctionWithFields>(promise);
+                    return resolve ? resolve->getField(JSFunctionWithFields::Field::FirstResolvingPromise) : promise;
+                }
+                if (function->nativeFunction() == toTagged(promiseFirstResolvingFunctionResolve))
+                    return field;
+            }
+        }
+#endif
         return head ? JSPromiseReaction::tryGetContext(head) : JSValue();
     }
     case InlineReactionKind::InternalMicrotask: {
