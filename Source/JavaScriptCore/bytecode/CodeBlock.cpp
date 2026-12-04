@@ -49,6 +49,7 @@
 #include "DFGCapabilities.h"
 #include "DFGCommon.h"
 #include "DFGJITCode.h"
+#include "DecimalOperatorPreamble.h"
 #include "EvalCodeBlock.h"
 #include "FunctionCodeBlock.h"
 #include "FunctionExecutableDump.h"
@@ -891,6 +892,10 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
             break;
         }
     }
+    // Optimized code has this only where Decimals were met, see costOfDecimalOperators(). Counted, a function of two operators is too large to be inlined.
+    forEachDecimalOperatorPreamble(this, [&](const DecimalOperatorPreamble& preamble) {
+        bytecodeCost -= preamble.cost(this);
+    });
     m_bytecodeCost = bytecodeCost;
 
 #undef CASE
@@ -3610,20 +3615,30 @@ bool CodeBlock::shouldOptimizeNowFromBaseline()
     updateAllArrayProfilePredictions();
     updateAllArrayAllocationProfilePredictions();
 
+    // An operator on numbers leaves the profile of this call empty however long the wait.
+    unsigned numberOfNonArgumentProfilesToFill = numberOfNonArgumentValueProfiles();
+    unsigned numberOfProfilesToFill = totalNumberOfValueProfiles();
+    forEachDecimalOperatorPreamble(this, [&](const DecimalOperatorPreamble& preamble) {
+        if (!valueProfileForOffset(instructions().at(preamble.call)->as<OpCall>().m_valueProfile).isSampledBefore()) {
+            --numberOfNonArgumentProfilesToFill;
+            --numberOfProfilesToFill;
+        }
+    });
+
     double livenessRate = 1.0;
-    if (numberOfNonArgumentValueProfiles())
-        livenessRate = static_cast<double>(numberOfLiveNonArgumentValueProfiles) / numberOfNonArgumentValueProfiles();
+    if (numberOfNonArgumentProfilesToFill)
+        livenessRate = static_cast<double>(numberOfLiveNonArgumentValueProfiles) / numberOfNonArgumentProfilesToFill;
     double fullnessRate = 1.0;
-    if (totalNumberOfValueProfiles())
-        fullnessRate = static_cast<double>(numberOfSamplesInProfiles) / ValueProfile::numberOfBuckets / totalNumberOfValueProfiles();
+    if (numberOfProfilesToFill)
+        fullnessRate = static_cast<double>(numberOfSamplesInProfiles) / ValueProfile::numberOfBuckets / numberOfProfilesToFill;
 
     if (Options::verboseOSR()) {
         dataLogF(
             "Profile hotness: %lf (%u / %u), %lf (%u / %u)\n",
             livenessRate,
-            numberOfLiveNonArgumentValueProfiles, numberOfNonArgumentValueProfiles(),
+            numberOfLiveNonArgumentValueProfiles, numberOfNonArgumentProfilesToFill,
             fullnessRate,
-            numberOfSamplesInProfiles, ValueProfile::numberOfBuckets * numberOfNonArgumentValueProfiles());
+            numberOfSamplesInProfiles, ValueProfile::numberOfBuckets * numberOfNonArgumentProfilesToFill);
     }
 
     double requiredLivenessRate = Options::desiredProfileLivenessRate();
@@ -3661,7 +3676,7 @@ bool CodeBlock::shouldOptimizeNowFromBaseline()
 #endif
 
     auto* codeBlock = this;
-    CODEBLOCK_LOG_EVENT(codeBlock, "delayOptimizeToDFG", ("insufficient profiling (", livenessRate,  " / ", fullnessRate, ") for ", numberOfNonArgumentValueProfiles(), " ", totalNumberOfValueProfiles()));
+    CODEBLOCK_LOG_EVENT(codeBlock, "delayOptimizeToDFG", ("insufficient profiling (", livenessRate,  " / ", fullnessRate, ") for ", numberOfNonArgumentProfilesToFill, " ", numberOfProfilesToFill));
 
     ASSERT(m_optimizationDelayCounter < std::numeric_limits<uint8_t>::max());
     m_optimizationDelayCounter++;
@@ -4205,19 +4220,42 @@ unsigned CodeBlock::bytecodeCost() const
     return m_bytecodeCost;
 }
 
-unsigned CodeBlock::bytecodeCostForFTLInlining() const
+// The baseline compiler gets here while the collector runs, so the sample can be dead.
+unsigned CodeBlock::costOfDecimalOperators()
+{
+    unsigned cost = 0;
+    forEachDecimalOperatorPreamble(this, [&](const DecimalOperatorPreamble& preamble) {
+        ValueProfileRef profile = valueProfileForBytecodeIndex(BytecodeIndex(preamble.call));
+        JSValue sample = JSValue::decodeConcurrent(profile.m_buckets);
+        if ((profile.prediction() & ~SpecOther) || (sample && !sample.isUndefined()))
+            cost += preamble.cost(this);
+    });
+    return cost;
+}
+
+unsigned CodeBlock::bytecodeCostForDFGInlining()
+{
+    bool isTooLargeAnyway = m_bytecodeCost > std::max({
+        Options::maximumFunctionForCallInlineCandidateBytecodeCostForDFG(), Options::maximumFunctionForClosureCallInlineCandidateBytecodeCostForDFG(), Options::maximumFunctionForConstructInlineCandidateBytecodeCostForDFG(),
+        Options::maximumFunctionForCallInlineCandidateBytecodeCostForFTL(), Options::maximumFunctionForClosureCallInlineCandidateBytecodeCostForFTL(), Options::maximumFunctionForConstructInlineCandidateBytecodeCostForFTL() });
+    return isTooLargeAnyway ? m_bytecodeCost : m_bytecodeCost + costOfDecimalOperators();
+}
+
+unsigned CodeBlock::bytecodeCostForFTLInlining()
 {
 #if ENABLE(FTL_JIT)
-    if (jitType() == JITType::FTLJIT)
-        return bytecodeCost();
+    if (jitType() == JITType::FTLJIT) {
+        if (auto* jitCode = static_cast<FTL::JITCode*>(m_jitCode.get()))
+            return std::min(approximateBytecodeCostForFTLNodes(jitCode->numberOfCompiledDFGNodes()), bytecodeCostForDFGInlining());
+    }
 
     const CodeBlock* baseline = m_alternative ? m_alternative.get() : this;
     if (baseline->jitType() == JITType::BaselineJIT) {
         if (unsigned numberOfCompiledFTLNodes = static_cast<BaselineJITCode*>(baseline->m_jitCode.get())->numberOfCompiledFTLNodes())
-            return std::min(approximateBytecodeCostForFTLNodes(numberOfCompiledFTLNodes), m_bytecodeCost);
+            return std::min(approximateBytecodeCostForFTLNodes(numberOfCompiledFTLNodes), bytecodeCostForDFGInlining());
     }
 #endif
-    return m_bytecodeCost;
+    return bytecodeCostForDFGInlining();
 }
 
 bool CodeBlock::hasInstalledVMTrapsBreakpoints() const

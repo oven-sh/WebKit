@@ -59,6 +59,7 @@
 #include "DecimalObject.h"
 #include "DecimalOperations.h"
 #include "DecimalOperator.h"
+#include "DecimalOperatorPreamble.h"
 #include "DecimalPrototype.h"
 #include "DeleteByStatus.h"
 #include "FunctionCodeBlock.h"
@@ -248,7 +249,7 @@ unsigned InliningPlan::priceCandidate(CallVariant callee, CodeSpecializationKind
             return UINT_MAX;
     }
 
-    return m_jitType == JITType::FTLJIT ? targetCodeBlock->bytecodeCostForFTLInlining() : targetCodeBlock->bytecodeCost();
+    return m_jitType == JITType::FTLJIT ? targetCodeBlock->bytecodeCostForFTLInlining() : targetCodeBlock->bytecodeCostForDFGInlining();
 }
 
 // Because call frequency data is available only for polymorphic sites and not monomorphic ones,
@@ -437,6 +438,8 @@ private:
 
     // Just parse from m_currentIndex to the end of the current CodeBlock.
     void parseCodeBlock();
+    void leaveOutHalvesOfOperators(Vector<JSInstructionStream::Offset, 32>& jumpTargets);
+    const DecimalOperatorPreamble* preambleAtCurrentIndex(const Vector<DecimalOperatorPreamble>&);
 
     // Survey and rank the compilation's inlining candidates before parsing, so that the budget
     // goes to the best of them rather than to whichever call sites come first in bytecode order.
@@ -1647,6 +1650,12 @@ private:
         // cannot have two blocks that have the same bytecodeBegin.
         Vector<BasicBlock*> m_blockLinkingTargets;
 
+        // See leaveOutHalvesOfOperators().
+        Vector<DecimalOperatorPreamble> m_operatorsOnDecimals;
+        Vector<DecimalOperatorPreamble> m_operatorsOnOtherValues;
+        Vector<DecimalOperatorPreamble> m_operatorsThatMayNotHaveRun;
+        Vector<DecimalOperatorPreamble> m_operatorsThatMayNotMeetDecimals;
+
         // Optional: a continuation block for returns to jump to. It is set by early returns if it does not exist.
         BasicBlock* m_continuationBlock;
         BasicBlock* m_entryBlockForRecursiveTailCall { nullptr };
@@ -1734,6 +1743,9 @@ private:
     const JSInstruction* m_currentInstruction;
     const bool m_hasDebuggerEnabled;
     bool m_hasAnyForceOSRExits { false };
+    bool m_mayGuessWhichHalfOfOperatorRuns { true };
+    bool m_mayGuessClassOfOperands { true };
+    bool m_mayLeaveOutOperatorsThatMetObjects { true };
 };
 
 BasicBlock* ByteCodeParser::allocateTargetableBlock(BytecodeIndex bytecodeIndex)
@@ -2238,7 +2250,7 @@ std::tuple<unsigned, InlineAttribute> ByteCodeParser::inliningCost(CallVariant c
     VERBOSE_LOG("    Inlining should be possible.\n");
     
     // It might be possible to inline.
-    unsigned cost = m_graph.m_plan.isFTL() ? targetCodeBlock->bytecodeCostForFTLInlining() : targetCodeBlock->bytecodeCost();
+    unsigned cost = m_graph.m_plan.isFTL() ? targetCodeBlock->bytecodeCostForFTLInlining() : targetCodeBlock->bytecodeCostForDFGInlining();
     return { cost, codeBlock->ownerExecutable()->inlineAttribute() };
 }
 
@@ -7147,17 +7159,13 @@ Node* ByteCodeParser::handleDecimalOperator(int registerOffset, SpeculatedType p
         return nullptr;
 
     // The result is undefined where the operands are not Decimals.
-    if ((prediction & SpecOther) && (prediction & ~SpecOther))
+    if (prediction & SpecOther)
         return nullptr;
 
     insertChecks();
+    m_graph.m_learnsFromExitSitesAlone = true;
     Node* left = get(virtualRegisterForArgumentIncludingThis(2, registerOffset));
     Node* right = get(virtualRegisterForArgumentIncludingThis(3, registerOffset));
-    if (prediction & SpecOther) {
-        addToGraph(CheckNotJSCast, OpInfo(DecimalObject::info()), left);
-        return jsConstant(jsUndefined());
-    }
-
     auto x = checkDecimal(left);
     auto binary = [&](DecimalOperation operation) {
         return emitDecimalOperation(operation, x, checkDecimal(right), prediction);
@@ -9739,6 +9747,19 @@ void ByteCodeParser::parseBlock(unsigned limit)
         }
 
         case op_is_object: {
+            if (auto* preamble = preambleAtCurrentIndex(m_inlineStackTop->m_operatorsOnOtherValues)) [[unlikely]] {
+                bool mayNotHaveRun = preambleAtCurrentIndex(m_inlineStackTop->m_operatorsThatMayNotHaveRun);
+                bool mayNotMeetDecimals = preambleAtCurrentIndex(m_inlineStackTop->m_operatorsThatMayNotMeetDecimals);
+                addToGraph(CheckNotBothDecimals, OpInfo(static_cast<unsigned>(mayNotHaveRun)), OpInfo(static_cast<unsigned>(mayNotMeetDecimals)), get(preamble->left), get(preamble->right));
+                m_currentIndex = BytecodeIndex(preamble->end);
+                continue;
+            }
+            if (auto* preamble = preambleAtCurrentIndex(m_inlineStackTop->m_operatorsOnDecimals)) [[unlikely]] {
+                m_graph.m_learnsFromExitSitesAlone = true;
+                addToGraph(Check, Edge(get(preamble->left), ObjectUse), Edge(get(preamble->right), ObjectUse));
+                m_currentIndex = BytecodeIndex(preamble->moves);
+                continue;
+            }
             auto bytecode = currentInstruction->as<OpIsObject>();
             Node* value = get(bytecode.m_operand);
             set(bytecode.m_dst, addToGraph(IsObject, value));
@@ -10404,6 +10425,11 @@ void ByteCodeParser::parseBlock(unsigned limit)
 
         case op_jmp: {
             ASSERT(!m_currentBlock->terminal());
+            if (auto* preamble = preambleAtCurrentIndex(m_inlineStackTop->m_operatorsOnDecimals)) [[unlikely]] {
+                RELEASE_ASSERT(preamble->end < limit);
+                m_currentIndex = instructions.at(preamble->end).next().index();
+                continue;
+            }
             auto bytecode = currentInstruction->as<OpJmp>();
             int relativeOffset = jumpTarget(bytecode.m_targetLabel);
             addToGraph(Jump, OpInfo(m_currentIndex.offset() + relativeOffset));
@@ -10518,6 +10544,11 @@ void ByteCodeParser::parseBlock(unsigned limit)
 
         case op_jstricteq: {
             auto bytecode = currentInstruction->as<OpJstricteq>();
+            if (auto* preamble = preambleAtCurrentIndex(m_inlineStackTop->m_operatorsOnDecimals)) [[unlikely]] {
+                keepUsesOfCurrentInstructionAlive(instructions.at(preamble->end).ptr(), noCheckpoints);
+                addToGraph(CheckIsConstant, OpInfo(m_graph.freeze(jsBoolean(false))), addToGraph(IsUndefinedOrNull, get(bytecode.m_lhs)));
+                NEXT_OPCODE(op_jstricteq);
+            }
             unsigned relativeOffset = jumpTarget(bytecode.m_targetLabel);
             Node* op1 = get(bytecode.m_lhs);
             Node* op2 = get(bytecode.m_rhs);
@@ -12389,6 +12420,102 @@ ByteCodeParser::InlineStackEntry::~InlineStackEntry()
     m_byteCodeParser->m_icContextStack.removeLast();
 }
 
+// The fast paths of baseline code record little, and comparisons nothing.
+static bool ordinaryOperatorIsKnownToHaveRun(CodeBlock* codeBlock, const DecimalOperatorPreamble& preamble)
+{
+    auto* instruction = codeBlock->instructions().at(preamble.end).ptr();
+    if (auto* profile = codeBlock->binaryArithProfileForPC(instruction))
+        return !profile->isObservedTypeEmpty();
+    auto* profile = codeBlock->unaryArithProfileForPC(instruction);
+    return profile && !profile->isObservedTypeEmpty();
+}
+
+// An operator has two halves, the one for Decimals and the ordinary one. The half that has not run would spoil what is predicted of the result,
+// and the jumps would cut the block, with which ends what is known of the uses of a number. So a check stands in for them.
+void ByteCodeParser::leaveOutHalvesOfOperators(Vector<JSInstructionStream::Offset, 32>& jumpTargets)
+{
+    CodeBlock* codeBlock = m_inlineStackTop->m_profiledBlock;
+    auto& instructions = codeBlock->instructions();
+    auto hasExited = [&](JSInstructionStream::Offset offset, ExitKind kind) { return m_inlineStackTop->m_exitProfile.hasExitSite(BytecodeIndex(offset), kind); };
+
+    // A compilation that leaves at its first wrong guess learns nothing of the next one, be it in a function that is inlined later.
+    bool hasMetBothKinds = false;
+    Vector<std::pair<DecimalOperatorPreamble, SpeculatedType>> operators;
+    forEachDecimalOperatorPreamble(codeBlock, [&](const DecimalOperatorPreamble& preamble) {
+        SpeculatedType prediction = getPredictionWithoutOSRExit(BytecodeIndex(preamble.call));
+        operators.append({ preamble, prediction });
+        if (prediction & ~SpecOther) {
+            if ((prediction & SpecOther) || ordinaryOperatorIsKnownToHaveRun(codeBlock, preamble))
+                hasMetBothKinds = true;
+            if (hasExited(preamble.begin, BadType) || hasExited(preamble.call, BadType) || hasExited(instructions.at(preamble.call).next().offset(), BadConstantValue))
+                m_mayGuessWhichHalfOfOperatorRuns = false;
+            return;
+        }
+        if (!prediction && hasExited(preamble.begin, InadequateCoverage))
+            m_mayGuessWhichHalfOfOperatorRuns = false;
+        if (prediction && hasExited(preamble.begin, BadType))
+            m_mayGuessClassOfOperands = false;
+        if (hasExited(preamble.begin, BadConstantValue))
+            m_mayLeaveOutOperatorsThatMetObjects = false;
+    });
+    bool mayGuess = m_mayGuessWhichHalfOfOperatorRuns && !hasMetBothKinds;
+
+    // It was small enough when the DFG looked, and has met Decimals since. If it goes on meeting them, the DFG looks again.
+    if (m_graph.m_plan.isFTL() && codeBlock->bytecodeCost() + codeBlock->costOfDecimalOperators() > Options::maximumFTLCandidateBytecodeCost()) [[unlikely]] {
+        mayGuess = false;
+        for (auto& [preamble, prediction] : operators)
+            prediction = SpecNone;
+    }
+
+    // The code behind an exit takes either half, so what it can read has to be read by what is parsed.
+    auto liveOnlyAtFirst = [&](JSInstructionStream::Offset first, JSInstructionStream::Offset second) -> FastBitVector {
+        auto& liveness = m_graph.livenessFor(codeBlock);
+        return liveness.getLiveness(BytecodeIndex(first), LivenessCalculationPoint::BeforeUse) & ~liveness.getLiveness(BytecodeIndex(second), LivenessCalculationPoint::BeforeUse);
+    };
+
+    Vector<DecimalOperatorPreamble> withoutJumps;
+    for (auto& [preamble, prediction] : operators) {
+        if (*std::ranges::upper_bound(jumpTargets, preamble.begin) != preamble.end)
+            continue;
+        FastBitVector unread;
+        auto isRead = [&](VirtualRegister operand) {
+            if (operand.isLocal())
+                unread[operand.toLocal()] = false;
+        };
+        if (prediction & ~SpecOther) {
+            if (!mayGuess || !preamble.returnsOrJumpsOverOrdinaryOperator(codeBlock))
+                continue;
+            unread = liveOnlyAtFirst(preamble.end, instructions.at(preamble.call).next().next().offset());
+            computeUsesForBytecodeIndex(codeBlock, instructions.at(preamble.end).ptr(), noCheckpoints, isRead);
+        } else {
+            if ((prediction && !m_mayLeaveOutOperatorsThatMetObjects) || hasExited(preamble.begin, BadConstantValue))
+                continue;
+            unread = liveOnlyAtFirst(preamble.begin, preamble.end);
+            isRead(preamble.left);
+            isRead(preamble.right);
+        }
+        if (!unread.isEmpty())
+            continue;
+
+        withoutJumps.append(preamble);
+        (prediction & ~SpecOther ? m_inlineStackTop->m_operatorsOnDecimals : m_inlineStackTop->m_operatorsOnOtherValues).append(preamble);
+        if (mayGuess && !prediction && !ordinaryOperatorIsKnownToHaveRun(codeBlock, preamble))
+            m_inlineStackTop->m_operatorsThatMayNotHaveRun.append(preamble);
+        if (m_mayGuessClassOfOperands && prediction)
+            m_inlineStackTop->m_operatorsThatMayNotMeetDecimals.append(preamble);
+    }
+    if (withoutJumps.isEmpty())
+        return;
+    jumpTargets.shrink(0);
+    computePreciseJumpTargets(m_inlineStackTop->m_codeBlock, withoutJumps.span(), jumpTargets);
+}
+
+const DecimalOperatorPreamble* ByteCodeParser::preambleAtCurrentIndex(const Vector<DecimalOperatorPreamble>& preambles)
+{
+    auto* preamble = std::ranges::upper_bound(preambles, m_currentIndex.offset(), { }, &DecimalOperatorPreamble::end);
+    return preamble != preambles.end() && preamble->begin <= m_currentIndex.offset() ? preamble : nullptr;
+}
+
 void ByteCodeParser::parseCodeBlock()
 {
     clearCaches();
@@ -12424,6 +12551,7 @@ void ByteCodeParser::parseCodeBlock()
 
     Vector<JSInstructionStream::Offset, 32> jumpTargets;
     computePreciseJumpTargets(codeBlock, jumpTargets);
+    leaveOutHalvesOfOperators(jumpTargets);
     if (Options::dumpBytecodeAtDFGTime()) [[unlikely]] {
         WTF::dataFile().atomically([&](auto&) {
             dataLog("Jump targets: ");

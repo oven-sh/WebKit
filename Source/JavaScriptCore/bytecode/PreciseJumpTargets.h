@@ -30,9 +30,11 @@
 namespace JSC {
 
 class UnlinkedCodeBlock;
+struct DecimalOperatorPreamble;
 
 // Return a sorted list of bytecode index that are the destination of a jump.
 void computePreciseJumpTargets(CodeBlock*, Vector<JSInstructionStream::Offset, 32>& out);
+void computePreciseJumpTargets(CodeBlock*, std::span<const DecimalOperatorPreamble> withoutJumps, Vector<JSInstructionStream::Offset, 32>& out);
 void computePreciseJumpTargets(CodeBlock*, const JSInstructionStream& instructions, Vector<JSInstructionStream::Offset, 32>& out);
 void computePreciseJumpTargets(UnlinkedCodeBlock*, Vector<JSInstructionStream::Offset, 32>& out);
 void computePreciseJumpTargets(UnlinkedCodeBlockGenerator*, const JSInstructionStream&, Vector<JSInstructionStream::Offset, 32>& out);
