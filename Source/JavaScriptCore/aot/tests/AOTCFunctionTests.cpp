@@ -12,6 +12,7 @@
 #include "CPU.h"
 #include "JSCJSValue.h"
 #include "MacroAssembler.h"
+#include "Reg.h"
 #include <array>
 #include <bit>
 #include <wtf/MathExtras.h>
