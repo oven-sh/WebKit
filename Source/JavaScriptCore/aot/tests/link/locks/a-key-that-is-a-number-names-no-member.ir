@@ -1,0 +1,45 @@
+# a store or a read on a built-in under a key that is a number names no member that the table lists: every member keeps its lock, and the read hands on no object that lies on the built-in
+# the first key is a number that is written, the others are what Date.now() answers: only the flow knows that these are numbers
+# globalThis[7] = 1; if (typeof globalThis[Date.now()] === "undefined") globalThis[Date.now()] = 1;      print(parseFloat("1") + globalThis[7]);
+# RUN: run-in-shell
+# CHECK: 2
+# CHECK-NEXT: exited with 0
+# RUN(LOCKS): locks open
+# LOCKS: locked ParseFloat constant
+# LOCKS-NOT: holder-written-under-any-name
+# RUN(NOW): locks open
+# NOW: locked DateNow constant
+# NOW-NOT: holder-let-go-by-program
+# nobody gets the global object by the read, so the build keeps nothing for what they might do with it
+# RUN(KEPT): features
+# KEPT-NOT: unnamed
+
+module m0 path="main.js" displayPath="main.js" body=f0
+entry module=m0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] {
+  b0():
+    v0 = Builtin builtin=GlobalThis
+    v1 = Integer integer=7
+    v2 = Integer integer=1
+    ElemSet v0, v1, v2
+    v4 = PropGet v0 key="Date" [isFreeName]
+    v5 = PropGet v4 key="now"
+    v6 = Call v5, v4
+    v7 = ElemGet v0, v6
+    v8 = TypeTest v7 testedType=undefined
+    Branch v8 -> taken b1(), notTaken b2()
+  b1():
+    v9 = Call v5, v4
+    v10 = Integer integer=1
+    ElemSet v0, v9, v10
+    Jump -> next b2()
+  b2():
+    v12 = PropGet v0 key="parseFloat" [isFreeName]
+    v13 = String string="1"
+    v14 = Call v12, -, v13
+    v15 = ElemGet v0, v1
+    v16 = Add v14, v15
+    v17 = PropGet v0 key="print" [isFreeName]
+    v18 = Call v17, -, v16
+    Return v16
+}
