@@ -108,7 +108,8 @@ using WTF::TryMallocReturnValue;
 using WTF::DisableMallocRestrictionsForCurrentThreadScope;
 using WTF::ForbidMallocUseForCurrentThreadScope;
 
-// A class that inherits operator new is told apart from its base by these alone.
+// A class that inherits operator new is told apart from its base by these alone. They are templates, which a local class
+// cannot have, and so are not part of WTF_DEPRECATED_MAKE_FAST_ALLOCATED.
 #if USE(MALLOC_CONTENT) && COMPILER_HAS_CLANG_EXTENSION(cxx_type_aware_allocators)
 #define WTF_TYPE_AWARE_OPERATOR_NEW_AND_DELETE(alloc) \
     IGNORE_CLANG_WARNINGS_BEGIN("ext-cxx-type-aware-allocators") \

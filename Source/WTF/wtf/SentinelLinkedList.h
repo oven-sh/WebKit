@@ -49,6 +49,8 @@ template<typename T, typename PassedPtrTraits = RawPtrTraits<T>>
 class BasicRawSentinelNode {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(BasicRawSentinelNode);
 public:
+    WTF_TYPE_AWARE_OPERATOR_NEW_AND_DELETE(FastMalloc)
+
     using PtrTraits = typename PassedPtrTraits::template RebindTraits<BasicRawSentinelNode>;
 
     BasicRawSentinelNode(SentinelTag)

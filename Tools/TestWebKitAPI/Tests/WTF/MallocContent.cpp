@@ -36,6 +36,7 @@ struct Inherits : ThreadSafeRefCounted<Inherits> { };
 struct alignas(256) Aligned : ThreadSafeRefCounted<Aligned> { };
 struct Destroys {
     WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(Destroys);
+    WTF_TYPE_AWARE_OPERATOR_NEW_AND_DELETE(FastMalloc)
     explicit Destroys(bool& wasDestroyed)
         : wasDestroyed(wasDestroyed)
     {

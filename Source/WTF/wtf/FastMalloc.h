@@ -622,7 +622,6 @@ using WTF::fastCompactAlignedMalloc;
     { \
         ::WTF::fastFree(p); \
     } \
-    WTF_TYPE_AWARE_OPERATOR_NEW_AND_DELETE(::WTF::FastMalloc) \
     void* operator new(size_t, NotNullTag, void* location) \
     { \
         ASSERT(location); \
@@ -682,7 +681,6 @@ using WTF::fastCompactAlignedMalloc;
     { \
         ::WTF::fastFree(p); \
     } \
-    WTF_TYPE_AWARE_OPERATOR_NEW_AND_DELETE(::WTF::FastCompactMalloc) \
     void* operator new(size_t, NotNullTag, void* location) \
     { \
         ASSERT(location); \
@@ -775,6 +773,7 @@ using __thisIsHereToForceASemicolonAfterThisMacro UNUSED_TYPE_ALIAS = int
 #else // ENABLE(MALLOC_HEAP_BREAKDOWN)
 
 #define WTF_DEPRECATED_MAKE_FAST_ALLOCATED_WITH_HEAP_IDENTIFIER_IMPL(className, heapgroup) \
+    WTF_TYPE_AWARE_OPERATOR_NEW_AND_DELETE(::WTF::FastMalloc) \
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED_IMPL(className)
 
 #define WTF_DEPRECATED_MAKE_FAST_ALLOCATED_WITH_HEAP_IDENTIFIER(className, heapgroup) \
@@ -789,6 +788,7 @@ public: \
 using __thisIsHereToForceASemicolonAfterThisMacro UNUSED_TYPE_ALIAS = int
 
 #define WTF_DEPRECATED_MAKE_FAST_COMPACT_ALLOCATED_WITH_HEAP_IDENTIFIER_IMPL(className, heapgroup) \
+    WTF_TYPE_AWARE_OPERATOR_NEW_AND_DELETE(::WTF::FastCompactMalloc) \
     WTF_DEPRECATED_MAKE_FAST_COMPACT_ALLOCATED_IMPL(className)
 
 #define WTF_DEPRECATED_MAKE_FAST_COMPACT_ALLOCATED_WITH_HEAP_IDENTIFIER(className, heapgroup) \

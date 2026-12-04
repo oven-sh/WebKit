@@ -37,6 +37,8 @@ namespace Detail {
 class CallableWrapperAllocatorBase {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(CallableWrapperAllocatorBase);
 public:
+    WTF_TYPE_AWARE_OPERATOR_NEW_AND_DELETE(FastMalloc)
+
     virtual ~CallableWrapperAllocatorBase() { }
 };
 

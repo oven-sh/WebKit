@@ -40,6 +40,8 @@ class WTF_EMPTY_BASE_CLASS ThreadSafeRefCountedWithSuppressingSaferCPPCheckingBa
     WTF_MAKE_NONCOPYABLE(ThreadSafeRefCountedWithSuppressingSaferCPPCheckingBase);
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(ThreadSafeRefCountedWithSuppressingSaferCPPCheckingBase);
 public:
+    WTF_TYPE_AWARE_OPERATOR_NEW_AND_DELETE(FastMalloc)
+
     void refSuppressingSaferCPPChecking() const
     {
 #if CHECK_REF_COUNTED_LIFECYCLE

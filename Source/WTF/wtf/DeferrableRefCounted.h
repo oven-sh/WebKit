@@ -97,6 +97,8 @@ template<typename T>
 class DeferrableRefCounted : public DeferrableRefCountedBase {
     WTF_MAKE_NONCOPYABLE(DeferrableRefCounted); WTF_DEPRECATED_MAKE_FAST_ALLOCATED(DeferrableRefCounted);
 public:
+    WTF_TYPE_AWARE_OPERATOR_NEW_AND_DELETE(FastMalloc)
+
     SWIFT_UNSAFE void deref() const
     {
         // T derives from DeferrableRefCounted<T> (CRTP), so this is always a T.

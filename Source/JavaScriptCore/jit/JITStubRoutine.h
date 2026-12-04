@@ -57,6 +57,8 @@ class JITStubRoutine {
     WTF_MAKE_NONCOPYABLE(JITStubRoutine);
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(JITStubRoutine);
 public:
+    WTF_TYPE_AWARE_OPERATOR_NEW_AND_DELETE(FastMalloc)
+
     enum class Type : uint8_t {
         JITStubRoutineType,
         GCAwareJITStubRoutineType,

@@ -77,6 +77,8 @@ template<typename T> class RefCounted : public RefCountedBase {
     WTF_MAKE_NONCOPYABLE(RefCounted);
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(RefCounted);
 public:
+    WTF_TYPE_AWARE_OPERATOR_NEW_AND_DELETE(FastMalloc)
+
     SWIFT_UNSAFE void deref() const
     {
         // T derives from RefCounted<T> (CRTP), so this is always a T.
