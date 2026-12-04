@@ -35,6 +35,7 @@
 #include "AirPhaseScope.h"
 #include "Options.h"
 #include "RegisterSet.h"
+#include <wtf/Borrow.h>
 #include <wtf/GraphOrdering.h>
 #include <wtf/IndexMap.h>
 #include <wtf/ListDump.h>

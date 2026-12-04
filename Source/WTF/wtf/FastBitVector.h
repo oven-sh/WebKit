@@ -39,7 +39,7 @@ DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER(FastBitVector);
 
 inline constexpr size_t fastBitVectorArrayLength(size_t numBits) { return (numBits + 31) / 32; }
 
-class FastBitVectorWordView {
+class WTF_VIEW_TYPE FastBitVectorWordView {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(FastBitVectorWordView);
 public:
     typedef FastBitVectorWordView ViewType;
@@ -87,7 +87,7 @@ public:
             FastBitVectorMalloc::free(m_words);
     }
     
-    FastBitVectorWordView view() const { return FastBitVectorWordView(m_words, m_numBits); }
+    FastBitVectorWordView view() const LIFETIME_BOUND { return FastBitVectorWordView(m_words, m_numBits); }
     
     FastBitVectorWordOwner& operator=(const FastBitVectorWordOwner& other)
     {
@@ -140,8 +140,8 @@ public:
     uint32_t word(size_t index) const { return words()[index]; }
     uint32_t& word(size_t index) LIFETIME_BOUND { return words()[index]; }
 
-    std::span<uint32_t> words() { return unsafeMakeSpan(m_words, arrayLength()); }
-    std::span<const uint32_t> words() const { return unsafeMakeSpan(m_words, arrayLength()); }
+    std::span<uint32_t> words() LIFETIME_BOUND { return unsafeMakeSpan(m_words, arrayLength()); }
+    std::span<const uint32_t> words() const LIFETIME_BOUND { return unsafeMakeSpan(m_words, arrayLength()); }
 
 private:
     WTF_EXPORT_PRIVATE void setEqualsSlow(const FastBitVectorWordOwner& other);
@@ -152,7 +152,7 @@ private:
 };
 
 template<typename Left, typename Right>
-class FastBitVectorAndWords {
+class WTF_VIEW_TYPE FastBitVectorAndWords {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(FastBitVectorAndWords);
 public:
     typedef FastBitVectorAndWords ViewType;
@@ -182,7 +182,7 @@ private:
 };
     
 template<typename Left, typename Right>
-class FastBitVectorOrWords {
+class WTF_VIEW_TYPE FastBitVectorOrWords {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(FastBitVectorOrWords);
 public:
     typedef FastBitVectorOrWords ViewType;
@@ -212,7 +212,7 @@ private:
 };
     
 template<typename View>
-class FastBitVectorNotWords {
+class WTF_VIEW_TYPE FastBitVectorNotWords {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(FastBitVectorNotWords);
 public:
     typedef FastBitVectorNotWords ViewType;
@@ -417,7 +417,7 @@ private:
     Words m_words;
 };
 
-class FastBitReference {
+class WTF_VIEW_TYPE FastBitReference {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(FastBitReference);
 public:
     FastBitReference() = default;
@@ -576,13 +576,13 @@ public:
         return atImpl(index);
     }
     
-    FastBitReference at(size_t index)
+    FastBitReference at(size_t index) LIFETIME_BOUND
     {
         RELEASE_ASSERT(index < numBits());
         return FastBitReference(&m_words.word(index >> 5), 1 << (index & 31));
     }
     
-    FastBitReference operator[](size_t index)
+    FastBitReference operator[](size_t index) LIFETIME_BOUND
     {
         return at(index);
     }

@@ -223,24 +223,6 @@ void RenderEmbeddedObject::setUnavailablePluginIndicatorIsPressed(bool pressed)
     repaint();
 }
 
-void RenderEmbeddedObject::paint(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
-{
-    // The relevant repainted object heuristic is not tuned for plugin documents.
-    bool countsTowardsRelevantObjects = !document().isPluginDocument() && paintInfo.phase == PaintPhase::Foreground;
-
-    if (isPluginUnavailable()) {
-        if (countsTowardsRelevantObjects)
-            protect(page())->addRelevantUnpaintedObject(*this, visualOverflowRect());
-        RenderReplaced::paint(paintInfo, paintOffset);
-        return;
-    }
-
-    if (countsTowardsRelevantObjects)
-        protect(page())->addRelevantRepaintedObject(*this, visualOverflowRect());
-
-    RenderWidget::paint(paintInfo, paintOffset);
-}
-
 static void drawReplacementArrow(GraphicsContext& context, const FloatRect& insideRect)
 {
     GraphicsContextStateSaver stateSaver(context);
@@ -392,34 +374,6 @@ void RenderEmbeddedObject::layout()
 
     if (m_hasShadowContent)
         layoutShadowContent(oldSize);
-}
-
-bool RenderEmbeddedObject::nodeAtPoint(const HitTestRequest& request, HitTestResult& result, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction hitTestAction)
-{
-    if (!RenderWidget::nodeAtPoint(request, result, locationInContainer, accumulatedOffset, hitTestAction))
-        return false;
-
-    if (!is<PluginViewBase>(widget()))
-        return true;
-
-    Ref view = downcast<PluginViewBase>(*widget());
-    IntPoint roundedPoint = locationInContainer.roundedPoint();
-
-    if (RefPtr horizontalScrollbar = view->horizontalScrollbar()) {
-        if (horizontalScrollbar->shouldParticipateInHitTesting() && horizontalScrollbar->frameRect().contains(roundedPoint)) {
-            result.setScrollbar(WTF::move(horizontalScrollbar));
-            return true;
-        }
-    }
-
-    if (RefPtr verticalScrollbar = view->verticalScrollbar()) {
-        if (verticalScrollbar->shouldParticipateInHitTesting() && verticalScrollbar->frameRect().contains(roundedPoint)) {
-            result.setScrollbar(WTF::move(verticalScrollbar));
-            return true;
-        }
-    }
-
-    return true;
 }
 
 bool RenderEmbeddedObject::scroll(ScrollDirection direction, ScrollGranularity granularity, unsigned, Element**, RenderBox*, const IntPoint&)

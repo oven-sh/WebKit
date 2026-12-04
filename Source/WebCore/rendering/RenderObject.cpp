@@ -53,6 +53,7 @@
 #include "Editing.h"
 #include "OutlinePainter.h"
 #include "Page.h"
+#include "PaintDispatcher.h"
 #include "PlatformRenderTheme.h"
 #include "PseudoElement.h"
 #include "ReferencedSVGResources.h"
@@ -93,6 +94,7 @@
 #include "SelectionGeometry.h"
 #include "Settings.h"
 #include "StyleDocumentScope.h"
+#include "StyleImage.h"
 #include "StylePrimitiveNumericTypes+Evaluation.h"
 #include "StyleResolver.h"
 #include "StyleTransformResolver.h"
@@ -118,7 +120,7 @@ using namespace HTMLNames;
 
 WTF_MAKE_PREFERABLY_COMPACT_TZONE_ALLOCATED_IMPL(RenderObject);
 WTF_MAKE_PREFERABLY_COMPACT_TZONE_ALLOCATED_IMPL(RenderObject::RenderObjectRareData);
-WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderObject::CachedImageListener);
+WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderObject::StyleImageClient);
 
 #if ASSERT_ENABLED
 
@@ -236,7 +238,7 @@ void RenderObject::setFragmentedFlowStateIncludingDescendants(FragmentedFlowStat
         if (child->isOutOfFlowPositioned()) {
             // Fragmented status propagation stops at out-of-flow boundary.
             auto isInsideMulticolumnFlow = [&] {
-                auto* containingBlock = child->containingBlock();
+                CheckedPtr containingBlock = child->containingBlock();
                 if (!containingBlock) {
                     ASSERT_NOT_REACHED();
                     return false;
@@ -364,7 +366,7 @@ RenderObject* RenderObject::nextInPreOrderAfterChildren(const RenderObject* stay
 RenderObject* RenderObject::previousInPreOrder() const
 {
     if (RenderObject* o = previousSibling()) {
-        while (RenderObject* last = o->lastChildSlow())
+        while (CheckedPtr last = o->lastChildSlow())
             o = last;
         return o;
     }
@@ -392,7 +394,7 @@ RenderObject* RenderObject::firstLeafChild() const
 {
     RenderObject* r = firstChildSlow();
     while (r) {
-        RenderObject* n = nullptr;
+        CheckedPtr<RenderObject> n;
         n = r->firstChildSlow();
         if (!n)
             break;
@@ -405,7 +407,7 @@ RenderObject* RenderObject::lastLeafChild() const
 {
     RenderObject* r = lastChildSlow();
     while (r) {
-        RenderObject* n = nullptr;
+        CheckedPtr<RenderObject> n;
         n = r->lastChildSlow();
         if (!n)
             break;
@@ -415,7 +417,7 @@ RenderObject* RenderObject::lastLeafChild() const
 }
 
 // Non-recursive version of the DFS search.
-RenderObject* RenderObject::traverseNext(const RenderObject* stayWithin, HeightTypeTraverseNextInclusionFunction inclusionFunction, int& currentDepth, int& newFixedDepth) const
+CheckedPtr<RenderObject> RenderObject::traverseNext(const RenderObject* stayWithin, HeightTypeTraverseNextInclusionFunction inclusionFunction, int& currentDepth, int& newFixedDepth) const
 {
     BlockContentHeightType overflowType;
 
@@ -427,7 +429,7 @@ RenderObject* RenderObject::traverseNext(const RenderObject* stayWithin, HeightT
             if (overflowType == OverflowHeight)
                 newFixedDepth = currentDepth;
             ASSERT(!stayWithin || child->isDescendantOf(stayWithin));
-            return child.unsafeGet();
+            return child;
         }
     }
 
@@ -450,7 +452,7 @@ RenderObject* RenderObject::traverseNext(const RenderObject* stayWithin, HeightT
                 if (overflowType == OverflowHeight)
                     newFixedDepth = currentDepth;
                 ASSERT(!stayWithin || !n->nextSibling() || n->nextSibling()->isDescendantOf(stayWithin));
-                return sibling.unsafeGet();
+                return sibling;
             }
         }
         if (!stayWithin || n->parent() != stayWithin) {
@@ -481,23 +483,37 @@ RenderBoxModelObject& RenderObject::enclosingBoxModelObject() const
     return *lineageOfType<RenderBoxModelObject>(const_cast<RenderObject&>(*this)).first();
 }
 
-RenderBox* RenderObject::enclosingScrollableContainer() const
+static RenderBox* enclosingScrollableContainer(const RenderObject& renderer, std::optional<BoxAxis> axis)
 {
     // Walk up the container chain to find the scrollable container that contains
     // this RenderObject. The important thing here is that `container()` respects
     // the containing block chain for positioned elements. This is important because
     // scrollable overflow does not establish a new containing block for children.
-    for (auto* candidate = container(); candidate; candidate = candidate->container()) {
+    for (auto* candidate = renderer.container(); candidate; candidate = candidate->container()) {
         // Currently the RenderView can look like it has scrollable overflow, but we never
         // want to return this as our container. Instead we should use the root element.
         if (candidate->isRenderView())
             break;
-        if (candidate->hasPotentiallyScrollableOverflow())
-            return downcast<RenderBox>(candidate);
+        if (!candidate->hasPotentiallyScrollableOverflow())
+            continue;
+        if (axis && !isScrollableOverflow(*axis == BoxAxis::Horizontal ? candidate->style().overflowX() : candidate->style().overflowY()))
+            continue;
+        return downcast<RenderBox>(candidate);
     }
 
     // If we reach the root, then the root element is the scrolling container.
-    return document().documentElement() ? document().documentElement()->renderBox() : nullptr;
+    RefPtr documentElement = renderer.document().documentElement();
+    return documentElement ? documentElement->renderBox() : nullptr;
+}
+
+RenderBox* RenderObject::enclosingScrollableContainer() const
+{
+    return WebCore::enclosingScrollableContainer(*this, std::nullopt);
+}
+
+RenderBox* RenderObject::enclosingScrollableContainer(BoxAxis axis) const
+{
+    return WebCore::enclosingScrollableContainer(*this, axis);
 }
 
 static inline bool isLayoutBoundary(const RenderElement& renderer)
@@ -593,7 +609,7 @@ RenderElement* RenderObject::markContainingBlocksForLayout(RenderElement* layout
     if (is<RenderView>(*this))
         return downcast<RenderElement>(this);
 
-    CheckedPtr ancestor = container();
+    auto* ancestor = container();
 
     bool simplifiedNormalFlowLayout = needsSimplifiedNormalFlowLayout() && !selfNeedsLayout() && !normalChildNeedsLayout();
     bool hasOutOfFlowPosition = isOutOfFlowPositioned();
@@ -604,7 +620,7 @@ RenderElement* RenderObject::markContainingBlocksForLayout(RenderElement* layout
 
         // Don't mark the outermost object of an unrooted subtree. That object will be
         // marked when the subtree is added to the document.
-        CheckedPtr container = ancestor->container();
+        auto* container = ancestor->container();
         if (!container && !ancestor->isRenderView()) {
             // Internal render tree shuffle.
             return { };
@@ -640,13 +656,13 @@ RenderElement* RenderObject::markContainingBlocksForLayout(RenderElement* layout
             if (ancestor == layoutRoot)
                 return layoutRoot;
         } else if (isLayoutBoundary(*ancestor))
-            return ancestor.unsafeGet();
+            return ancestor;
 
-        if (auto* renderGrid = dynamicDowncast<RenderGrid>(container.get()); renderGrid && renderGrid->isExtrinsicallySized())
+        if (auto* renderGrid = dynamicDowncast<RenderGrid>(container); renderGrid && renderGrid->isExtrinsicallySized())
             simplifiedNormalFlowLayout = true;
 
         hasOutOfFlowPosition = ancestor->isOutOfFlowPositioned();
-        ancestor = WTF::move(container);
+        ancestor = container;
     }
     return { };
 }
@@ -1841,13 +1857,13 @@ static inline RenderElement* containerForElement(const RenderObject& renderer, c
     auto position = renderElement->style().position();
     if (position == PositionType::Static || position == PositionType::Relative || position == PositionType::Sticky)
         return renderElement->parent();
-    CheckedPtr parent = renderElement->parent();
+    auto* parent = renderElement->parent();
     if (position == PositionType::Absolute) {
         for (; parent && !parent->canContainAbsolutelyPositionedObjects(); parent = parent->parent()) {
             if (repaintContainerSkipped && repaintContainer == parent)
                 *repaintContainerSkipped = true;
         }
-        return parent.unsafeGet();
+        return parent;
     }
     for (; parent && !parent->canContainFixedPositionObjects(); parent = parent->parent()) {
         if (isInTopLayerOrBackdrop(parent->style(), parent->element())) {
@@ -1857,7 +1873,7 @@ static inline RenderElement* containerForElement(const RenderObject& renderer, c
         if (repaintContainerSkipped && repaintContainer == parent)
             *repaintContainerSkipped = true;
     }
-    return parent.unsafeGet();
+    return parent;
 }
 
 RenderElement* RenderObject::container() const
@@ -1942,7 +1958,7 @@ void RenderObject::willBeDestroyed()
     if (RefPtr node = this->node()) {
         ASSERT(!node->renderer() || node->renderer() == this);
         if (node->renderer() == this)
-            node->setRenderer({ });
+            node->setRenderer(nullptr);
     }
 
     view().willDestroyRenderer();
@@ -2012,20 +2028,20 @@ bool RenderObject::hitTest(const HitTestRequest& request, HitTestResult& result,
     bool inside = false;
     if (hitTestFilter != HitTestFilter::Self) {
         // First test the foreground layer (lines and inlines).
-        inside = nodeAtPoint(request, result, locationInContainer, accumulatedOffset, HitTestAction::Foreground);
+        inside = Paint::hitTest(*this, request, result, locationInContainer, accumulatedOffset, HitTestAction::Foreground);
 
         // Test floats next.
         if (!inside)
-            inside = nodeAtPoint(request, result, locationInContainer, accumulatedOffset, HitTestAction::Float);
+            inside = Paint::hitTest(*this, request, result, locationInContainer, accumulatedOffset, HitTestAction::Float);
 
         // Finally test to see if the mouse is in the background (within a child block's background).
         if (!inside)
-            inside = nodeAtPoint(request, result, locationInContainer, accumulatedOffset, HitTestAction::ChildBlockBackgrounds);
+            inside = Paint::hitTest(*this, request, result, locationInContainer, accumulatedOffset, HitTestAction::ChildBlockBackgrounds);
     }
 
     // See if the mouse is inside us but not any of our descendants
     if (hitTestFilter != HitTestFilter::Descendants && !inside)
-        inside = nodeAtPoint(request, result, locationInContainer, accumulatedOffset, HitTestAction::BlockBackground);
+        inside = Paint::hitTest(*this, request, result, locationInContainer, accumulatedOffset, HitTestAction::BlockBackground);
 
     return inside;
 }
@@ -3190,78 +3206,79 @@ TextStream& operator<<(TextStream& ts, const RenderObject::RepaintRects& repaint
     return ts;
 }
 
-auto RenderObject::CachedImageListener::create(RenderObject& renderer) -> Ref<CachedImageListener>
+auto RenderObject::StyleImageClient::create(RenderObject& renderer) -> Ref<StyleImageClient>
 {
-    return adoptRef(*new CachedImageListener(renderer));
+    return adoptRef(*new StyleImageClient(renderer));
 }
 
-RenderObject::CachedImageListener::CachedImageListener(RenderObject& renderer)
+RenderObject::StyleImageClient::StyleImageClient(RenderObject& renderer)
     : m_renderer(renderer)
 {
 }
 
-void RenderObject::CachedImageListener::notifyFinished(CachedResource& resource, const NetworkLoadMetrics& metrics, LoadWillContinueInAnotherProcess loadWillContinueInAnotherProcess)
+void RenderObject::StyleImageClient::imageChanged(const Style::Image& image, const IntRect* changedRect)
 {
     if (CheckedPtr renderer = m_renderer.get())
-        renderer->notifyFinished(resource, metrics, loadWillContinueInAnotherProcess);
+        renderer->imageChanged(image, changedRect);
 }
 
-void RenderObject::CachedImageListener::imageChanged(CachedImage* image, const IntRect* rect)
+void RenderObject::StyleImageClient::imageFinishedLoading(const Style::Image& image)
 {
     if (CheckedPtr renderer = m_renderer.get())
-        renderer->imageChanged(static_cast<WrappedImagePtr>(image), rect);
+        renderer->imageFinishedLoading(image);
 }
 
-bool RenderObject::CachedImageListener::allowsAnimation() const
+void RenderObject::StyleImageClient::imageFrameAvailable(const Style::Image& image)
+{
+    if (CheckedPtr renderer = m_renderer.get())
+        renderer->imageFrameAvailable(image);
+}
+
+void RenderObject::StyleImageClient::imageContentChanged(const Style::Image& image)
+{
+    if (CheckedPtr renderer = m_renderer.get())
+        renderer->imageContentChanged(image);
+}
+
+void RenderObject::StyleImageClient::imageAnimationPaused(const Style::Image& image)
+{
+    if (CheckedPtr renderer = m_renderer.get())
+        renderer->imageAnimationPaused(image);
+}
+
+void RenderObject::StyleImageClient::scheduleRenderingUpdateForImage(const Style::Image& image)
+{
+    if (CheckedPtr renderer = m_renderer.get())
+        renderer->scheduleRenderingUpdateForImage(image);
+}
+
+bool RenderObject::StyleImageClient::isShowingImageVisibly(const Style::Image&) const
+{
+    if (CheckedPtr renderer = m_renderer.get())
+        return renderer->isShowingImageVisibly();
+    return false;
+}
+
+bool RenderObject::StyleImageClient::isShowingImageVisiblyInDocument(const Style::Image&, const Document& document) const
+{
+    if (CheckedPtr renderer = m_renderer.get())
+        return renderer->isShowingImageVisiblyInDocument(document);
+    return false;
+}
+
+bool RenderObject::StyleImageClient::allowsImageAnimation(const Style::Image&) const
 {
     if (CheckedPtr renderer = m_renderer.get())
         return renderer->allowsAnimation();
     return true;
 }
 
-bool RenderObject::CachedImageListener::canDestroyDecodedData() const
+void RenderObject::StyleImageClient::collectElementsShowingImage(const Style::Image&, HashSet<Ref<Element>>& elements) const
 {
-    if (CheckedPtr renderer = m_renderer.get())
-        return renderer->canDestroyDecodedData();
-    return true;
-}
-
-VisibleInViewportState RenderObject::CachedImageListener::imageFrameAvailable(CachedImage& image, ImageAnimatingState state, const IntRect* rect)
-{
-    if (CheckedPtr renderer = m_renderer.get())
-        return renderer->imageFrameAvailable(image, state, rect);
-    return VisibleInViewportState::No;
-}
-
-VisibleInViewportState RenderObject::CachedImageListener::imageVisibleInViewport(const Document& document) const
-{
-    if (CheckedPtr renderer = m_renderer.get())
-        return renderer->imageVisibleInViewport(document);
-    return VisibleInViewportState::No;
-}
-
-void RenderObject::CachedImageListener::didRemoveCachedImageClient(CachedImage& image)
-{
-    if (CheckedPtr renderer = m_renderer.get())
-        renderer->didRemoveCachedImageClient(image);
-}
-
-void RenderObject::CachedImageListener::imageContentChanged(CachedImage& image)
-{
-    if (CheckedPtr renderer = m_renderer.get())
-        renderer->imageContentChanged(image);
-}
-
-void RenderObject::CachedImageListener::scheduleRenderingUpdateForImage(CachedImage& image)
-{
-    if (CheckedPtr renderer = m_renderer.get())
-        renderer->scheduleRenderingUpdateForImage(image);
-}
-
-VisibleInViewportState RenderObject::imageFrameAvailable(CachedImage& image, ImageAnimatingState, const IntRect* changeRect)
-{
-    imageChanged(static_cast<WrappedImagePtr>(&image), changeRect);
-    return VisibleInViewportState::No;
+    if (CheckedPtr renderer = dynamicDowncast<RenderElement>(m_renderer)) {
+        if (RefPtr element = renderer->element())
+            elements.add(element.releaseNonNull());
+    }
 }
 
 bool RenderObject::isOutsideListMarker() const

@@ -298,7 +298,8 @@ bool PageInspectorController::hasRemoteFrontend() const
 
 unsigned PageInspectorController::inspectionLevel() const
 {
-    return m_inspectorFrontendClient ? m_inspectorFrontendClient->inspectionLevel() : 0;
+    RefPtr inspectorFrontendClient = m_inspectorFrontendClient;
+    return inspectorFrontendClient ? inspectorFrontendClient->inspectionLevel() : 0;
 }
 
 void PageInspectorController::didClearWindowObjectInWorld(LocalFrame& frame, DOMWrapperWorld& world)
@@ -311,8 +312,10 @@ void PageInspectorController::didClearWindowObjectInWorld(LocalFrame& frame, DOM
 
     // If the page is supposed to serve as InspectorFrontend notify inspector frontend
     // client that it's cleared so that the client can expose inspector bindings.
-    if (m_inspectorFrontendClient && frame.isMainFrame())
-        m_inspectorFrontendClient->windowObjectCleared();
+    if (!frame.isMainFrame())
+        return;
+    if (RefPtr inspectorFrontendClient = m_inspectorFrontendClient)
+        inspectorFrontendClient->windowObjectCleared();
 }
 
 void PageInspectorController::connectFrontend(Inspector::FrontendChannel& frontendChannel, bool isAutomaticInspection, bool immediatelyPause)
@@ -369,8 +372,8 @@ void PageInspectorController::disconnectFrontend(FrontendChannel& frontendChanne
 void PageInspectorController::disconnectAllFrontends()
 {
     // If the local frontend page was destroyed, close the window.
-    if (m_inspectorFrontendClient)
-        m_inspectorFrontendClient->closeWindow();
+    if (RefPtr inspectorFrontendClient = m_inspectorFrontendClient)
+        inspectorFrontendClient->closeWindow();
 
     // The frontend should call setInspectorFrontendClient(nullptr) under closeWindow().
     ASSERT(!m_inspectorFrontendClient);
@@ -634,7 +637,7 @@ JSC::Debugger* PageInspectorController::debugger()
     return m_debugger.get();
 }
 
-bool PageInspectorController::coversGlobalObjectForSampling(JSC::JSGlobalObject& globalObject) const
+bool PageInspectorController::coversGlobalObject(JSC::JSGlobalObject& globalObject) const
 {
     Ref page = m_page;
     if (page->settings().siteIsolationEnabled()) {
@@ -646,7 +649,7 @@ bool PageInspectorController::coversGlobalObjectForSampling(JSC::JSGlobalObject&
     if (!window)
         return false;
 
-    // See FrameInspectorController::coversGlobalObjectForSampling() for why this goes through the window proxy.
+    // See FrameInspectorController::coversGlobalObject() for why this goes through the window proxy.
     RefPtr frame = protect(window->proxy().wrapped())->frame();
     return frame && frame->page() == page.ptr();
 }

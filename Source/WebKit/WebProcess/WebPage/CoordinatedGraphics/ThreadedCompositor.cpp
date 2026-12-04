@@ -79,6 +79,8 @@ ThreadedCompositor::ThreadedCompositor(WebPage& webPage, LayerTreeHost& layerTre
     , m_layerTreeHost(&layerTreeHost)
     , m_surface(AcceleratedSurface::create(webPage, [this] { frameComplete(); }, AcceleratedSurface::RenderingPurpose::Composited))
     , m_sceneState(&sceneState)
+    , m_viewportSize(webPage.size().scaled(webPage.deviceScaleFactor()))
+    , m_deviceScaleFactor(webPage.deviceScaleFactor())
     , m_renderTimer(m_workQueue->runLoop(), "ThreadedCompositor::RenderTimer"_s, this, &ThreadedCompositor::renderLayerTree)
 {
     ASSERT(RunLoop::isMain());
@@ -88,14 +90,11 @@ ThreadedCompositor::ThreadedCompositor(WebPage& webPage, LayerTreeHost& layerTre
     }));
 
     initializeFPSCounter();
-#if ENABLE(DAMAGE_TRACKING)
+
     if (const auto* showDamageEnvvar = getenv("WEBKIT_SHOW_DAMAGE")) {
         if (auto value = parseInteger<unsigned>(StringView::fromLatin1(showDamageEnvvar)); value && *value)
             m_damage.showAccumulatedDamageOverlay = true;
     }
-#endif
-
-    updateSceneAttributes(webPage.size(), webPage.deviceScaleFactor());
 
     m_surface->didCreateCompositingRunLoop(m_workQueue->runLoop());
 
@@ -145,7 +144,7 @@ void ThreadedCompositor::invalidate()
     m_didCompositeRunLoopObserver->invalidate();
     m_workQueue->dispatchSync([this] {
         // Update the scene at this point ensures the layers state are correctly propagated.
-        flushCompositingState(CompositionReason::RenderingUpdate);
+        m_sceneState->flushCompositingState(CompositionReason::RenderingUpdate, m_sceneState->takeRenderingUpdate());
 
         m_sceneState->invalidateCommittedLayers();
         m_surface->willDestroyGLContext();
@@ -286,14 +285,6 @@ void ThreadedCompositor::preRenderedTilesDidChange()
     });
 }
 
-void ThreadedCompositor::setSize(const IntSize& size, float deviceScaleFactor)
-{
-    ASSERT(RunLoop::isMain());
-    Locker locker { m_attributes.lock };
-    updateSceneAttributes(size, deviceScaleFactor);
-}
-
-#if ENABLE(DAMAGE_TRACKING)
 void ThreadedCompositor::setDamagePropagationSettings(std::optional<OptionSet<DamagePropagationFlags>> flags, unsigned rectangleThreshold)
 {
     m_damage.flags = flags;
@@ -319,15 +310,19 @@ bool ThreadedCompositor::drawsOverlay() const
     return m_damage.showAccumulatedDamageOverlay;
 }
 
+#if ENABLE(DAMAGE_TESTING)
 void ThreadedCompositor::enableFrameDamageNotificationForTesting()
 {
     m_damage.shouldNotifyFrameDamageForTesting = true;
 }
+#endif
 
 void ThreadedCompositor::recordFrameDamage(Damage&& damage)
 {
+#if ENABLE(DAMAGE_TESTING)
     if (m_damage.shouldNotifyFrameDamageForTesting && m_layerTreeHost)
         m_layerTreeHost->notifyFrameDamageForTesting(damage.regionForTesting());
+#endif
 
     // Nothing changed this frame: an empty damage contributes nothing to the targets, since Damage::add()
     // ignores empty damage. Skip it rather than replace the recorded frame damage with an empty one.
@@ -350,32 +345,18 @@ static void drawDamageOverlay(SkCanvas& canvas, const Damage& damage, const IntS
     else
         canvas.drawPaint(paint);
 }
-#endif
 
-void ThreadedCompositor::flushCompositingState(const OptionSet<CompositionReason>& reasons)
-{
-    if (reasons.hasExactlyOneBitSet() && reasons.contains(CompositionReason::Animation))
-        return;
-
-#if ASSERT_ENABLED
-    {
-        Locker locker { m_state.lock };
-        ASSERT(!reasons.contains(CompositionReason::RenderingUpdate) || !m_state.isWaitingForTiles);
-    }
-#endif
-
-    if (m_sceneState->flushCompositingState(reasons) == CoordinatedSceneState::ChangedPreRenderedTiles::Yes)
-        preRenderedTilesDidChange();
-}
-
-TargetContents ThreadedCompositor::paintToCurrentGLContext(const TransformationMatrix& matrix, const IntSize& size, const OptionSet<CompositionReason>& reasons)
+TargetContents ThreadedCompositor::paintToCurrentGLContext(const OptionSet<CompositionReason>& reasons)
 {
     auto* canvas = m_surface->canvas();
     if (!canvas)
         return TargetContents::Invalid;
 
+    TransformationMatrix viewportTransform;
+    viewportTransform.scale(m_deviceScaleFactor);
+
     auto& rootLayer = m_sceneState->rootLayer().ensureTarget();
-    rootLayer.setTransform(matrix);
+    rootLayer.setTransform(viewportTransform);
 
     // paint() collects this frame's damage into frameDamage, and limits the draw to what this target must
     // redraw: priorTargetDamage - what changed since the target was last current, read before this frame
@@ -384,10 +365,9 @@ TargetContents ThreadedCompositor::paintToCurrentGLContext(const TransformationM
     std::optional<Damage> priorTargetDamage;
     const std::optional<SkColor> clearColor = m_surface->skiaClearColor(reasons);
 
-#if ENABLE(DAMAGE_TRACKING)
     // Also collect for the accumulated-damage overlay, so it works with the compositing feature off.
     if (m_damage.flags || m_damage.showAccumulatedDamageOverlay)
-        frameDamage = Damage(size, m_damage.flags && m_damage.flags->contains(DamagePropagationFlags::Unified) ? Damage::Mode::BoundingBox : Damage::Mode::Rectangles);
+        frameDamage = Damage(m_viewportSize, m_damage.flags && m_damage.flags->contains(DamagePropagationFlags::Unified) ? Damage::Mode::BoundingBox : Damage::Mode::Rectangles);
 
     // No layer damages the counter's box, so seed it here, before paint() collects.
     if (frameDamage && m_fpsCounter.drawsFPS)
@@ -396,20 +376,18 @@ TargetContents ThreadedCompositor::paintToCurrentGLContext(const TransformationM
     // Read the target's record before this frame is recorded into it.
     if (damageUsedForCompositing() && !drawsOverlay())
         priorTargetDamage = m_surface->renderTargetDamage();
-#endif
 
     canvas->save();
     const bool hasRunningAnimations = rootLayer.paint(*canvas, frameDamage, priorTargetDamage, clearColor);
     canvas->restore();
 
-#if ENABLE(DAMAGE_TRACKING)
     // Record into every target, so each one repaints this frame's damage the next time it is used.
     if (frameDamage)
         recordFrameDamage(WTF::move(*frameDamage));
 
     if (m_damage.showAccumulatedDamageOverlay) {
         if (const auto& damage = m_surface->renderTargetDamage(); damage && !damage->isEmpty()) {
-            drawDamageOverlay(*canvas, *damage, size, SkColorSetARGB(128, 0, 255, 0));
+            drawDamageOverlay(*canvas, *damage, m_viewportSize, SkColorSetARGB(128, 0, 255, 0));
 
             // Schedule one more composition, so that once damage stops the next frame repaints the
             // overlay away instead of leaving it frozen on an idle page.
@@ -420,8 +398,7 @@ TargetContents ThreadedCompositor::paintToCurrentGLContext(const TransformationM
     // An overlay is redrawn every frame and is in no layer's damage, so tell the platform the whole
     // surface changed. Otherwise it may leave the previous frame's overlay on screen.
     if (drawsOverlay())
-        m_surface->setFrameDamageForPlatformOnly(Damage(size, Damage::Mode::Full));
-#endif
+        m_surface->setFrameDamageForPlatformOnly(Damage(m_viewportSize, Damage::Mode::Full));
 
     if (m_fpsCounter.drawsFPS)
         drawFPSCounter(*canvas);
@@ -460,6 +437,7 @@ void ThreadedCompositor::renderLayerTree()
         return;
 
     OptionSet<CompositionReason> reasons;
+    std::optional<uint64_t> renderingUpdateID;
     bool shouldNotifiyDidComposite = false;
     {
         Locker locker { m_state.lock };
@@ -477,51 +455,60 @@ void ThreadedCompositor::renderLayerTree()
             if (m_state.isWaitingForTiles) {
                 reasons.remove(CompositionReason::RenderingUpdate);
                 m_state.reasons.add(CompositionReason::RenderingUpdate);
-            } else
+            } else {
                 shouldNotifiyDidComposite = !!m_state.didCompositeRenderingUpdateFunction;
+                renderingUpdateID = std::exchange(m_state.renderingUpdateID, std::nullopt);
+            }
         }
 
         ASSERT(m_state.state == State::Scheduled);
         m_state.state = State::InProgress;
+
+        ASSERT(!reasons.contains(CompositionReason::RenderingUpdate) || !m_state.isWaitingForTiles);
     }
 
-    // Retrieve the scene attributes in a thread-safe manner.
-    IntSize viewportSize;
-    float deviceScaleFactor;
-    {
-        Locker locker { m_attributes.lock };
-        viewportSize = m_attributes.viewportSize;
-        deviceScaleFactor = m_attributes.deviceScaleFactor;
+    std::optional<CoordinatedSceneState::RenderingUpdate> renderingUpdate;
+    if (renderingUpdateID) {
+        renderingUpdate = m_sceneState->takeRenderingUpdate();
+        if (renderingUpdate) {
+            ASSERT(renderingUpdate->id == *renderingUpdateID);
+            if (renderingUpdate->viewportSize) {
+                m_viewportSize = renderingUpdate->viewportSize->size;
+                m_deviceScaleFactor = renderingUpdate->viewportSize->deviceScaleFactor;
+            }
+        }
     }
 
-    if (viewportSize.isEmpty()) {
+    auto flushCompositingState = [&] {
+        WTFBeginSignpost(this, FlushCompositingState);
+        if (m_sceneState->flushCompositingState(reasons, WTF::move(renderingUpdate)) == CoordinatedSceneState::ChangedPreRenderedTiles::Yes)
+            preRenderedTilesDidChange();
+        WTFEndSignpost(this, FlushCompositingState);
+    };
+
+    if (m_viewportSize.isEmpty()) {
         // Nothing can be painted while the viewport is empty, for example while the view has no height.
         // Still commit the layer state and complete the rendering update, so that the next one, which
         // applies the new size when the view gets one, can run. No frame is sent, so frameComplete() is
         // not called for this composition: call it here to leave the InProgress state.
-        flushCompositingState(reasons);
+        flushCompositingState();
         if (shouldNotifiyDidComposite)
             m_didCompositeRunLoopObserver->schedule(&RunLoop::mainSingleton());
         frameComplete();
         return;
     }
 
-    TransformationMatrix viewportTransform;
-    viewportTransform.scale(deviceScaleFactor);
-
-    m_surface->willRenderFrame(viewportSize);
+    m_surface->willRenderFrame(m_viewportSize);
 
     RunLoop::mainSingleton().dispatch([this, protectedThis = Ref { *this }] {
         if (m_layerTreeHost)
             m_layerTreeHost->willRenderFrame();
     });
 
-    WTFBeginSignpost(this, FlushCompositingState);
-    flushCompositingState(reasons);
-    WTFEndSignpost(this, FlushCompositingState);
+    flushCompositingState();
 
     WTFBeginSignpost(this, PaintToGLContext);
-    const auto targetContents = paintToCurrentGLContext(viewportTransform, viewportSize, reasons);
+    const auto targetContents = paintToCurrentGLContext(reasons);
     WTFEndSignpost(this, PaintToGLContext);
 
     updateFPSCounter();
@@ -542,11 +529,12 @@ void ThreadedCompositor::renderLayerTree()
     });
 }
 
-void ThreadedCompositor::requestCompositionForRenderingUpdate(Function<void()>&& didCompositeFunction)
+void ThreadedCompositor::requestCompositionForRenderingUpdate(uint64_t renderingUpdateID, Function<void()>&& didCompositeFunction)
 {
     ASSERT(RunLoop::isMain());
     Locker locker { m_state.lock };
     m_state.reasons.add(CompositionReason::RenderingUpdate);
+    m_state.renderingUpdateID = renderingUpdateID;
     ASSERT(!m_state.didCompositeRenderingUpdateFunction);
     m_state.didCompositeRenderingUpdateFunction = WTF::move(didCompositeFunction);
     if (m_sceneState->pendingTiles())
@@ -645,13 +633,6 @@ void ThreadedCompositor::didCompositeRunLoopObserverFired()
         didCompositeFunction();
 }
 
-void ThreadedCompositor::updateSceneAttributes(const IntSize& size, float deviceScaleFactor)
-{
-    m_attributes.viewportSize = size;
-    m_attributes.deviceScaleFactor = deviceScaleFactor;
-    m_attributes.viewportSize.scale(m_attributes.deviceScaleFactor);
-}
-
 void ThreadedCompositor::initializeFPSCounter()
 {
     // When the envvar is set, the FPS is logged to the console, so it may be necessary to enable the
@@ -746,7 +727,6 @@ void ThreadedCompositor::updateFPSCounterGeometry()
     m_fpsCounter.textBaseline = -textBounds.fTop + padding;
 }
 
-#if ENABLE(DAMAGE_TRACKING)
 IntRect ThreadedCompositor::takeFPSCounterDamage()
 {
     // Nothing to repaint on the frames between counts, and drawFPSCounter() redraws the box regardless.
@@ -760,7 +740,6 @@ IntRect ThreadedCompositor::takeFPSCounterDamage()
     damage.unite(std::exchange(m_fpsCounter.lastDrawnRect, damage));
     return damage;
 }
-#endif
 
 void ThreadedCompositor::drawFPSCounter(SkCanvas& canvas)
 {

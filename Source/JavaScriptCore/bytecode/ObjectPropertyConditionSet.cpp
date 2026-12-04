@@ -27,6 +27,7 @@
 #include "ObjectPropertyConditionSet.h"
 
 #include "JSCInlines.h"
+#include <wtf/Borrow.h>
 #include <wtf/ListDump.h>
 
 namespace JSC {
@@ -351,7 +352,7 @@ ObjectPropertyConditionSet generateConditions(JSGlobalObject* globalObject, Stru
     }
 
     if (ObjectPropertyConditionSetInternal::verbose)
-        dataLog("Returning conditions: ", listDump(conditions), "\n");
+        dataLog("Returning conditions: ", listDump(borrow(conditions)), "\n");
     return ObjectPropertyConditionSet::create(WTF::move(conditions));
 }
 
@@ -360,6 +361,9 @@ ObjectPropertyConditionSet generateConditions(JSGlobalObject* globalObject, Stru
 ObjectPropertyConditionSet generateConditionsForPropertyMiss(
     VM& vm, JSCell* owner, JSGlobalObject* globalObject, Structure* headStructure, UniquedStringImpl* uid)
 {
+    if (isValidOffset(headStructure->getConcurrently(uid)))
+        return ObjectPropertyConditionSet::invalid();
+
     return generateConditions(
         globalObject, headStructure, nullptr, uid,
         [&](auto& conditions, JSObject* object, Structure* structure) -> bool {
@@ -405,6 +409,9 @@ ObjectPropertyConditionSet generateConditionsForPrototypePropertyHit(
     VM& vm, JSCell* owner, JSGlobalObject* globalObject, Structure* headStructure, JSObject* prototype,
     UniquedStringImpl* uid)
 {
+    if (isValidOffset(headStructure->getConcurrently(uid)))
+        return ObjectPropertyConditionSet::invalid();
+
     return generateConditions(
         globalObject, headStructure, prototype, uid,
         [&](auto& conditions, JSObject* object, Structure* structure) -> bool {
@@ -423,6 +430,9 @@ ObjectPropertyConditionSet generateConditionsForPrototypePropertyHitCustom(
     VM& vm, JSCell* owner, JSGlobalObject* globalObject, Structure* headStructure, JSObject* prototype,
     UniquedStringImpl* uid, unsigned attributes)
 {
+    if (isValidOffset(headStructure->getConcurrently(uid)))
+        return ObjectPropertyConditionSet::invalid();
+
     return generateConditions(
         globalObject, headStructure, prototype, uid,
         [&](auto& conditions, JSObject* object, Structure* structure) -> bool {

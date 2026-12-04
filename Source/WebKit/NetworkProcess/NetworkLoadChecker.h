@@ -112,14 +112,15 @@ public:
 
     const URL& url() const LIFETIME_BOUND { return m_url; }
     NODELETE WebCore::StoredCredentialsPolicy storedCredentialsPolicy() const;
+    void applyCredentialsPolicy(WebCore::ResourceRequest&, WebCore::StoredCredentialsPolicy&) const;
 
     WebCore::NetworkLoadInformation takeNetworkLoadInformation() { return WTF::move(m_loadInformation); }
     void storeRedirectionIfNeeded(const WebCore::ResourceRequest&, const WebCore::ResourceResponse&);
 
     void enableContentExtensionsCheck() { m_checkContentExtensions = true; }
 
-    WebCore::SecurityOrigin* origin() const { return m_origin; }
-    WebCore::SecurityOrigin* topOrigin() const { return m_topOrigin; }
+    WebCore::SecurityOrigin* origin() const LIFETIME_BOUND { return m_origin; }
+    WebCore::SecurityOrigin* topOrigin() const LIFETIME_BOUND { return m_topOrigin; }
 
     const WebCore::FetchOptions& options() const LIFETIME_BOUND { return m_options; }
 

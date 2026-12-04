@@ -599,7 +599,7 @@ void Object::didCreateField(State& state, const FieldData& field, bool withStora
         }
     }
     bool sharesStep = isKnownNotToBeListed && sharesStepsOfKeyOrder(*this);
-    StructureID structureBefore = structureID();
+    Structure* structureBefore = WTF::opaque(structure());
     if (sharesStep && (tryStepInOutOfLineKeyOrder(*this, singleElementSpan(index)) || tryRepeatStepOfKeyOrder(vm(), state, *this, index, StructureTable::KindOfStep::Creates)))
         return;
     std::optional<uint32_t> numberOfKeysOfStars = numberOfKeysOfPendingStars(vm(), *this);
@@ -629,7 +629,8 @@ void Object::didCreateField(State& state, const FieldData& field, bool withStora
     }
     appendEntriesToUnnumberedKeyOrder(vm(), state, *this, added.span());
     if (sharesStep)
-        rememberStepOfKeyOrder(state, *this, structureBefore, before, index, StructureTable::KindOfStep::Creates);
+        rememberStepOfKeyOrder(state, *this, structureBefore->id(), before, index, StructureTable::KindOfStep::Creates);
+    ensureStillAliveHere(structureBefore);
 }
 
 ALWAYS_INLINE_INTO_OTHER_FILES bool Object::trySetNumberedKeyOrder(VM& vm, State& state, std::span<const uint16_t> keys)
@@ -682,7 +683,7 @@ void removeFieldFromKeyOrder(VM& vm, State& state, Object& object, const FieldDa
     bool sharesStep = sharesStepsOfKeyOrder(object);
     if (sharesStep && tryRepeatStepOfKeyOrder(vm, state, object, index, StructureTable::KindOfStep::Removes))
         return;
-    StructureID structureBefore = object.structureID();
+    Structure* structureBefore = WTF::opaque(object.structure());
     uint32_t orderAndCountBefore = object.orderWord() & orderAndCountMask;
     auto removeFromOrderOfItsOwn = [&] {
         const CompiledStructure& structure = object.compiledStructure();
@@ -734,7 +735,8 @@ void removeFieldFromKeyOrder(VM& vm, State& state, Object& object, const FieldDa
     }
     if (object.trySetNumberedKeyOrder(vm, state, remaining.span()) || trySearchForHeldKeyOrder(vm, state, object, remaining.span())) {
         if (sharesStep)
-            rememberStepOfKeyOrder(state, object, structureBefore, orderAndCountBefore, index, StructureTable::KindOfStep::Removes);
+            rememberStepOfKeyOrder(state, object, structureBefore->id(), orderAndCountBefore, index, StructureTable::KindOfStep::Removes);
+        ensureStillAliveHere(structureBefore);
         return;
     }
     if (hasPendingStars(object)) {
@@ -939,7 +941,7 @@ JSCellButterfly* Object::keysWithExtraProperties(VM& vm) const
     if (!keys)
         return nullptr;
     for (unsigned index = 0; index < list->properties.size(); ++index)
-        keys->setIndex(vm, index, jsOwnedString(vm, String(list->properties[index].name)));
+        keys->setIndex(vm, index, jsOwnedStringKeepingImpl(vm, String(list->properties[index].name)));
     list->keys = keys;
     return keys;
 }
@@ -1001,7 +1003,7 @@ static JSCellButterfly* keysOfObjectWithExtraProperties(VM& vm, const Object& ob
     if (!list)
         return nullptr;
     for (unsigned index = 0; index < names.size(); ++index)
-        list->setIndex(vm, index, jsOwnedString(vm, String(names[index])));
+        list->setIndex(vm, index, jsOwnedStringKeepingImpl(vm, String(names[index])));
     cacheEntry = { orderWord, structureWord, list };
     return list;
 }

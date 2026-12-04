@@ -24,6 +24,7 @@
 
 #include "ConservativeRoots.h"
 #include "MachineContext.h"
+#include <algorithm>
 #include <wtf/BitVector.h>
 #include <wtf/PageBlock.h>
 #include <wtf/StdLibExtras.h>
@@ -147,15 +148,21 @@ void MachineThreads::tryCopyOtherThreadStack(const ThreadSuspendLocker& locker, 
 
 bool MachineThreads::tryCopyOtherThreadStacks(const AbstractLocker& locker, void* buffer, size_t capacity, size_t* size, Thread& conductorThread)
 {
+    *size = 0;
+
+    auto& currentThread = Thread::currentSingleton();
+    const ListHashSet<Ref<Thread>>& threads = m_threadGroup->threads(locker);
+    auto isOtherThread = [&](const Ref<Thread>& thread) {
+        return thread.ptr() != &currentThread && thread.ptr() != &conductorThread;
+    };
+    if (std::none_of(threads.begin(), threads.end(), isOtherThread))
+        return true;
+
     // Prevent two VMs from suspending each other's threads at the same time,
     // which can cause deadlock: <rdar://problem/20300842>.
     static Lock suspendLock;
     Locker suspendLocker { suspendLock };
 
-    *size = 0;
-
-    auto& currentThread = Thread::currentSingleton();
-    const ListHashSet<Ref<Thread>>& threads = m_threadGroup->threads(locker);
     BitVector isSuspended(threads.size());
 
     {
@@ -163,8 +170,7 @@ bool MachineThreads::tryCopyOtherThreadStacks(const AbstractLocker& locker, void
         {
             unsigned index = 0;
             for (const Ref<Thread>& thread : threads) {
-                if (thread.ptr() != &currentThread
-                    && thread.ptr() != &conductorThread) {
+                if (isOtherThread(thread)) {
                     auto result = thread->suspend(threadSuspendLocker);
                     if (result)
                         isSuspended.set(index);

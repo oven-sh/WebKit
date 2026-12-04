@@ -62,6 +62,7 @@
 #include "SVGViewElement.h"
 #include "SVGViewSpec.h"
 #include "Settings.h"
+#include "SpatialMediaFragment.h"
 #include "StaticNodeList.h"
 #include "TransformState.h"
 #include "TreeScopeInlines.h"
@@ -242,7 +243,7 @@ void SVGSVGElement::svgAttributeChanged(const QualifiedName& attrName)
     if (attrName == SVGNames::transformAttr && isOutermostSVGSVGElement()) {
         InstanceInvalidationGuard guard(*this);
         invalidateConcatenatedTransformCache();
-        setPresentationalHintStyleIsDirty();
+        invalidatePresentationalHintStyle();
         return;
     }
 
@@ -258,7 +259,7 @@ void SVGSVGElement::svgAttributeChanged(const QualifiedName& attrName)
 
     if (PropertyRegistry::isKnownAttribute(attrName)) {
         InstanceInvalidationGuard guard(*this);
-        setPresentationalHintStyleIsDirty();
+        invalidatePresentationalHintStyle();
 
         if (attrName == SVGNames::widthAttr || attrName == SVGNames::heightAttr) {
             // FIXME: try to get rid of this custom handling of embedded SVG invalidation, maybe through abstraction.
@@ -615,7 +616,7 @@ Node::NeedsPostConnectionSteps SVGSVGElement::insertionSteps(InsertionType inser
     }
 
     if (!transform().isEmpty())
-        setPresentationalHintStyleIsDirty();
+        invalidatePresentationalHintStyle();
 
     return SVGGraphicsElement::insertionSteps(insertionType, parentOfInsertedTree);
 }
@@ -629,7 +630,7 @@ void SVGSVGElement::removingSteps(RemovalType removalType, ContainerNode& oldPar
     }
 
     if (!transform().isEmpty())
-        setPresentationalHintStyleIsDirty();
+        invalidatePresentationalHintStyle();
 
     SVGGraphicsElement::removingSteps(removalType, oldParentOfRemovedTree);
 }
@@ -969,6 +970,21 @@ bool SVGSVGElement::setViewForFragment(StringView fragmentIdentifier)
             if (CheckedPtr renderer = rootElement->renderer())
                 invalidateCurrentView(*renderer);
             m_currentViewFragmentIdentifier = fragmentIdentifier.toString();
+            return true;
+        }
+    }
+
+    // https://w3c.github.io/svgwg/svg2-draft/linking.html#SVGFragmentIdentifiersDefinitions
+    if (document().settings().svgSpatialMediaFragmentsEnabled()) {
+        if (auto fragmentViewBox = viewBoxForSpatialMediaFragment(fragmentIdentifier, naturalDimensions())) {
+            if (!view)
+                view = currentView(); // Create the SVGViewSpec.
+            view->setViewBox(*fragmentViewBox);
+            view->setPreserveAspectRatio(preserveAspectRatio());
+            view->setZoomAndPan(zoomAndPan());
+            m_useCurrentView = true;
+            if (renderer)
+                invalidateCurrentView(*renderer);
             return true;
         }
     }

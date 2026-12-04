@@ -143,23 +143,22 @@ JSObject* ProxyObject::getHandlerTrap(JSGlobalObject* globalObject, JSObject* ha
     } else if (m_handlerStructureID)
         clearHandlerTrapsOffsetsCache();
 
+    // isHandlerTrapsCacheValid treats a matching handler StructureID as proof that the prototype is
+    // unchanged, which only holds for mono-proto: setPrototypeOf on a poly-proto object keeps its structure.
+    JSValue handlerPrototype = handler->getPrototypeDirect();
+    bool isHandlerPrototypeChainCacheable = handler->type() == FinalObjectType && handler->structure()->hasMonoProto() && !handler->structure()->isDictionary()
+        && handlerPrototype.inherits<ObjectPrototype>() && !asObject(handlerPrototype)->structure()->isDictionary();
+
     PropertySlot slot(handler, PropertySlot::InternalMethodType::Get);
     bool hasProperty = handler->getPropertySlot(globalObject, ident, slot);
     RETURN_IF_EXCEPTION(scope, { });
 
     bool isSlotCacheable = slot.isUnset() || (slot.isCacheableValue() && slot.slotBase() == handler);
-    if (isSlotCacheable) {
-        JSValue handlerPrototype = handler->getPrototypeDirect();
-        // isHandlerTrapsCacheValid treats a matching handler StructureID as proof that the prototype is
-        // unchanged, which only holds for mono-proto: setPrototypeOf on a poly-proto object keeps its structure.
-        bool isHandlerPrototypeChainCacheable = handler->type() == FinalObjectType && handler->structure()->hasMonoProto() && !handler->structure()->isDictionary()
-            && handlerPrototype.inherits<ObjectPrototype>() && !asObject(handlerPrototype)->structure()->isDictionary();
-        if (isHandlerPrototypeChainCacheable) {
-            m_handlerTrapsOffsetsCache[static_cast<uint8_t>(trap)] = ProxyHandlerOffset(slot.cachedOffset());
-            if (!isCacheValid) {
-                m_handlerStructureID.set(vm, this, handler->structure());
-                m_handlerPrototypeStructureID.set(vm, this, asObject(handlerPrototype)->structure());
-            }
+    if (isHandlerPrototypeChainCacheable && isSlotCacheable) {
+        m_handlerTrapsOffsetsCache[static_cast<uint8_t>(trap)] = ProxyHandlerOffset(slot.cachedOffset());
+        if (!isCacheValid) {
+            m_handlerStructureID.set(vm, this, handler->structure());
+            m_handlerPrototypeStructureID.set(vm, this, asObject(handlerPrototype)->structure());
         }
     }
 
@@ -201,11 +200,11 @@ NEVER_INLINE JSObject* ProxyObject::getTrapOfCompiledHandler(JSGlobalObject* glo
     } else if (m_handlerStructureID)
         clearHandlerTrapsOffsetsCache();
 
+    JSValue handlerPrototype = handler->getPrototypeDirect();
     PropertySlot slot(handler, PropertySlot::InternalMethodType::Get);
     bool hasProperty = handler->getPropertySlot(globalObject, ident, slot);
     RETURN_IF_EXCEPTION(scope, { });
 
-    JSValue handlerPrototype = handler->getPrototypeDirect();
     if (mayUseCache && handlerPrototype.inherits<ObjectPrototype>() && !asObject(handlerPrototype)->structure()->isDictionary()) {
         const AOT::FieldData* field = compiledHandler->fieldNamed(compiledHandler->state(), ident);
         ProxyHandlerOffset offset;

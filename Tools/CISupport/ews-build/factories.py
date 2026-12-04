@@ -43,8 +43,12 @@ class Factory(factory.BuildFactory):
     def __init__(self, platform, configuration=None, architectures=None, buildOnly=True, triggers=None, triggered_by=None, remotes=None, additionalArguments=None, rebuild_without_change_on_builder=False, deployment_target=None, **kwargs):
         factory.BuildFactory.__init__(self)
         self.addStep(ConfigureBuild(platform=platform, configuration=configuration, architectures=architectures, buildOnly=buildOnly, triggers=triggers, triggered_by=triggered_by, remotes=remotes, additionalArguments=additionalArguments, rebuild_without_change_on_builder=rebuild_without_change_on_builder, deployment_target=deployment_target))
-        if self.changeRelevance:
-            self.addStep(CheckChangeRelevance(self.changeRelevance))
+        changeRelevance = self.changeRelevance
+        if changeRelevance and changeRelevance.include and platform in LINUX_PLATFORMS:
+            changeRelevance = changeRelevance.including(relevance.LINUX_SDK)
+        changeRelevance = relevance.narrowed_to_platform(changeRelevance, platform)
+        if changeRelevance:
+            self.addStep(CheckChangeRelevance(changeRelevance))
         excluded = [] if platform in LINUX_PLATFORMS else self.excluded_branches
         self.addStep(ValidateChange(branches=self.branches, excluded_branches=excluded, excludeFeatureBranches=self.excludeFeatureBranches))
         self.addStep(PrintConfiguration())
@@ -97,7 +101,7 @@ class SaferCPPStaticAnalyzerFactory(factory.BuildFactory):
     def __init__(self, platform, configuration=None, architectures=None, buildOnly=True, triggers=None, triggered_by=None, remotes=None, additionalArguments=None, **kwargs):
         factory.BuildFactory.__init__(self)
         self.addStep(ConfigureBuild(platform=platform, configuration=configuration, architectures=architectures, buildOnly=buildOnly, triggers=triggers, triggered_by=triggered_by, remotes=remotes, additionalArguments=additionalArguments))
-        self.addStep(CheckChangeRelevance(self.changeRelevance))
+        self.addStep(CheckChangeRelevance(relevance.narrowed_to_platform(self.changeRelevance, platform)))
         excluded = [] if platform in LINUX_PLATFORMS else self.excluded_branches
         self.addStep(ValidateChange(excluded_branches=excluded))
         self.addStep(PrintConfiguration())
@@ -161,6 +165,9 @@ class BuildFactory(Factory):
     changeRelevance = relevance.BUILD
 
     def __init__(self, platform, configuration=None, architectures=None, triggers=None, additionalArguments=None, rebuild_without_change_on_builder=False, deployment_target=None, **kwargs):
+        if not triggers and self.changeRelevance in (relevance.BUILD, relevance.API_TESTS_BUILD, relevance.GLIB_API_TESTS_BUILD):
+            # Nothing runs after this build, so changes that only touch tests can't affect it.
+            self.changeRelevance = relevance.BUILD_ONLY
         Factory.__init__(self, platform=platform, configuration=configuration, architectures=architectures, buildOnly=False, triggers=triggers, additionalArguments=additionalArguments, rebuild_without_change_on_builder=rebuild_without_change_on_builder, deployment_target=deployment_target)
         self.addStep(KillOldProcesses())
         if platform == 'gtk':
@@ -181,6 +188,7 @@ class TestFactory(Factory):
     APITestClass = None
     willTriggerCrashLogSubmission = False
     skipBuildIfNoResult = False
+    changeRelevance = relevance.BUILD
 
     def getProduct(self):
         self.addStep(DownloadBuiltProduct())
@@ -213,6 +221,7 @@ class TestFactory(Factory):
 class StressTestFactory(TestFactory):
     findModifiedLayoutTests = True
     skipBuildIfNoResult = True
+    changeRelevance = relevance.LAYOUT_TESTS
 
     def __init__(self, platform, configuration=None, architectures=None, triggered_by=None, additionalArguments=None, **kwargs):
         Factory.__init__(self, platform=platform, configuration=configuration, architectures=architectures, buildOnly=False, triggered_by=triggered_by, additionalArguments=additionalArguments)
@@ -275,6 +284,12 @@ class JSCTestsFactory(Factory):
 
 class APITestsFactory(TestFactory):
     APITestClass = RunAPITests
+    changeRelevance = relevance.API_TESTS
+
+    def __init__(self, platform, **kwargs):
+        if platform in ('gtk', 'wpe'):
+            self.changeRelevance = relevance.GLIB_API_TESTS
+        super().__init__(platform, **kwargs)
 
 
 class WebDriverTestsFactory(TestFactory):
@@ -289,7 +304,7 @@ class WebDriverTestsFactory(TestFactory):
 
 
 class iOSBuildFactory(BuildFactory):
-    pass
+    changeRelevance = relevance.API_TESTS_BUILD
 
 
 class iOSEmbeddedBuildFactory(BuildFactory):
@@ -300,6 +315,13 @@ class iOSTestsFactory(TestFactory):
     LayoutTestClass = RunWebKitTests
     findModifiedLayoutTests = True
     willTriggerCrashLogSubmission = True
+    changeRelevance = relevance.LAYOUT_TESTS
+
+    def __init__(self, platform, configuration=None, architectures=None, triggered_by=None, additionalArguments=None, **kwargs):
+        arguments = additionalArguments or []
+        if 'imported/w3c/web-platform-tests' in arguments and '--exclude-tests' not in arguments:
+            self.changeRelevance = relevance.WPT_TESTS
+        super().__init__(platform=platform, configuration=configuration, architectures=architectures, triggered_by=triggered_by, additionalArguments=additionalArguments, **kwargs)
 
 
 class visionOSBuildFactory(BuildFactory):
@@ -314,14 +336,16 @@ class visionOSTestsFactory(TestFactory):
     LayoutTestClass = RunWebKitTests
     findModifiedLayoutTests = True
     willTriggerCrashLogSubmission = True
+    changeRelevance = relevance.LAYOUT_TESTS
 
 
 class macOSBuildFactory(BuildFactory):
-    pass
+    changeRelevance = relevance.API_TESTS_BUILD
 
 
 class macOSBuildOnlyFactory(BuildFactory):
     skipUpload = True
+    changeRelevance = relevance.API_TESTS_BUILD
 
 
 class watchOSBuildFactory(BuildFactory):
@@ -343,11 +367,13 @@ class macOSWK2Factory(TestFactory):
     LayoutTestClass = RunWebKitTests
     findModifiedLayoutTests = True
     willTriggerCrashLogSubmission = True
+    changeRelevance = relevance.LAYOUT_TESTS
 
 
 class macOSSiteIsolationFactory(TestFactory):
     findModifiedLayoutTests = True
     willTriggerCrashLogSubmission = True
+    changeRelevance = relevance.WPT_TESTS
 
     def __init__(self, platform, configuration=None, architectures=None, triggered_by=None, additionalArguments=None, **kwargs):
         Factory.__init__(self, platform=platform, configuration=configuration, architectures=architectures, buildOnly=False, triggered_by=triggered_by, additionalArguments=additionalArguments)
@@ -371,28 +397,34 @@ class WinBuildFactory(BuildFactory):
 
 class WinTestsFactory(TestFactory):
     LayoutTestClass = RunWebKitTests
+    changeRelevance = relevance.LAYOUT_TESTS
 
 
 class GTKBuildFactory(BuildFactory):
     branches = [r'main', r'webkit.+']
+    changeRelevance = relevance.GLIB_API_TESTS_BUILD
 
 
 class GTKTestsFactory(TestFactory):
     LayoutTestClass = RunWebKitTestsRedTree
     findModifiedLayoutTests = True
+    changeRelevance = relevance.LAYOUT_TESTS
 
 
 class WPEBuildFactory(BuildFactory):
     branches = [r'main', r'webkit.+']
+    changeRelevance = relevance.GLIB_API_TESTS_BUILD
 
 
 class GTK3GCCBuildFactory(GTKBuildFactory):
     skipUpload = True
+    changeRelevance = relevance.BUILD
 
 
 class WPETestsFactory(TestFactory):
     LayoutTestClass = RunWebKitTestsRedTree
     findModifiedLayoutTests = True
+    changeRelevance = relevance.LAYOUT_TESTS
 
 
 class ServicesFactory(Factory):
@@ -441,6 +473,7 @@ class MergeQueueFactory(MergeQueueFactoryBase):
     def __init__(self, platform, **kwargs):
         super(MergeQueueFactory, self).__init__(platform, **kwargs)
 
+        self.addStep(DetermineChangeRelevance(relevance.narrowed_to_platform(relevance.BUILD, platform)))
         self.addStep(KillOldProcesses())
         self.addStep(CompileWebKit(skipUpload=True))
         self.addStep(KillOldProcesses())

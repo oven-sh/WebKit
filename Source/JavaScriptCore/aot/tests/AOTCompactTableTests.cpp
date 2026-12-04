@@ -10,7 +10,9 @@
 #include "AOTChildProcess.h"
 #include "AOTCompactTable.h"
 #include "AOTDriver.h"
+#include "AOTGrowingText.h"
 #include "AOTImage.h"
+#include "AOTInstance.h"
 #include "AOTLoadedProgramTestSupport.h"
 #include "AOTOperationCallScope.h"
 #include "AOTSchemaRuntimeOperations.h"
@@ -35,6 +37,7 @@
 #include <wtf/PageBlock.h>
 #include <wtf/SetForScope.h>
 #include <wtf/text/MakeString.h>
+#include <wtf/text/StringBuilder.h>
 #if OS(LINUX)
 #include <sys/mman.h>
 #endif
@@ -696,6 +699,44 @@ static void testFindByCharacters(LoadedProgram& program)
     AOT_TEST_CHECK(!set.has(jsString(program.realm(), jsString(vm, String("al"_s)), jsString(vm, String("ph"_s)))));
 }
 
+static JSString* longRopeOnSubstring(LoadedProgram& program, ASCIILiteral ending)
+{
+    static constexpr unsigned numberOfCharacters = 100000;
+    VM& vm = program.vm();
+    JSGlobalObject* realm = program.realm();
+    StringBuilder characters;
+    for (unsigned i = 0; i < numberOfCharacters; ++i)
+        characters.append('a');
+    JSString* part = jsSubstring(realm, jsString(vm, characters.toString()), 1, numberOfCharacters - 1);
+    AOT_TEST_CHECK(part->isSubstring());
+    JSString* rope = jsString(realm, part, jsString(vm, String(ending)));
+    AOT_TEST_CHECK(rope->isNonSubstringRope() && rope->length() >= minLengthSharedWithBuffer);
+    return rope;
+}
+
+static void testLongRopesAreKeysInARealmWithoutInstance(LoadedProgram& program)
+{
+    VM& vm = program.vm();
+    Strong<JSGlobalObject> realm(vm, JSGlobalObject::create(vm, JSGlobalObject::createStructure(vm, jsNull())));
+    AOT_TEST_CHECK(!Instance::of(realm.get()) && Instance::of(program.realm()));
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+
+    Collection set(program, Collection::Kind::Set);
+    uncheckedDowncast<JSSet>(set.owner())->add(realm.get(), longRopeOnSubstring(program, "first"_s));
+    AOT_TEST_CHECK(!scope.exception() && set.table()->size() == 1);
+    AOT_TEST_CHECK(set.table()->find(realm.get(), longRopeOnSubstring(program, "first"_s)) == 0u && !scope.exception());
+    AOT_TEST_CHECK(!set.table()->find(realm.get(), longRopeOnSubstring(program, "other"_s)) && !scope.exception());
+    AOT_TEST_CHECK(set.has(longRopeOnSubstring(program, "first"_s)));
+
+    Collection map(program, Collection::Kind::Map);
+    uncheckedDowncast<JSMap>(map.owner())->set(realm.get(), longRopeOnSubstring(program, "first"_s), jsNumber(7));
+    AOT_TEST_CHECK(!scope.exception() && map.table()->size() == 1);
+    uncheckedDowncast<JSMap>(map.owner())->set(realm.get(), longRopeOnSubstring(program, "first"_s), jsNumber(8));
+    AOT_TEST_CHECK(!scope.exception() && map.table()->size() == 1 && map.get(longRopeOnSubstring(program, "first"_s)) == jsNumber(8));
+    AOT_TEST_CHECK(uncheckedDowncast<JSMap>(map.owner())->remove(realm.get(), longRopeOnSubstring(program, "first"_s)) && !scope.exception());
+    AOT_TEST_CHECK(!map.has(longRopeOnSubstring(program, "first"_s)));
+}
+
 static void testTheCountOfMovedEntriesRisesWithEveryDeedThatMovesOne(LoadedProgram& program)
 {
     VM& vm = program.vm();
@@ -980,6 +1021,8 @@ std::span<const NativeTest> compactTableTests()
         { "compact-table/wide-references/map-from-pairs"_s, wide<testAMapIsFilledFromPairsWithStringKeys> },
         { "compact-table/clearing-a-table-that-nobody-has-walked-empties-it"_s, narrow<testClearingATableThatNobodyHasWalkedEmptiesIt> },
         { "compact-table/find-by-characters"_s, narrow<testFindByCharacters> },
+        { "compact-table/long-ropes-are-keys-in-a-realm-without-instance"_s, narrow<testLongRopesAreKeysInARealmWithoutInstance> },
+        { "compact-table/wide-references/long-ropes-are-keys-in-a-realm-without-instance"_s, wide<testLongRopesAreKeysInARealmWithoutInstance> },
         { "compact-table/ordinary-table-has-no-prefix"_s, narrow<testAnOrdinaryTableHasNoDeletedPrefix> },
         { "compact-table/readded-key-keeps-one-slot"_s, narrow<testAKeyThatIsDeletedAndAddedAgainKeepsOneSlot> },
         { "compact-table/the-count-of-moved-entries-rises-with-every-deed-that-moves-one"_s, narrow<testTheCountOfMovedEntriesRisesWithEveryDeedThatMovesOne> },

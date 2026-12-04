@@ -86,6 +86,8 @@ public:
             block->m_hasOnlyOnePredecessor = true;
         }
         m_numbering.restore(fork.mark);
+        if (m_numbering.hasSuspended()) [[unlikely]]
+            beginScopeEpoch();
         begin(block);
     }
     bool canRestoreScope(const ScopeFork& fork) const { return m_numbering.canRestore(fork.mark); }
@@ -93,6 +95,8 @@ public:
     {
         sealPendingPatch();
         m_numbering.restore(fork.mark);
+        if (m_numbering.hasSuspended()) [[unlikely]]
+            beginScopeEpoch();
         begin(block);
     }
     ALWAYS_INLINE void appendToSuccessor(Block* block, const ScopeFork& fork)
@@ -105,8 +109,7 @@ public:
         }
         block->m_hasOnlyOnePredecessor = true;
         m_numbering.inheritScope(fork.mark);
-        ++m_scopeEpoch;
-        m_hasInheritedFindsInEpoch = false;
+        beginScopeEpoch();
         m_block = block;
     }
 
@@ -226,6 +229,11 @@ private:
     Operation* findNumberedLoad(const NumberingKey&, uint32_t hash);
     Operation* noteIfInherited(const Numbering::Found&);
     void noteInheritedFind(const Operation*);
+    ALWAYS_INLINE void beginScopeEpoch()
+    {
+        ++m_scopeEpoch;
+        m_hasInheritedFindsInEpoch = false;
+    }
     ALWAYS_INLINE Operation* duplicateIfFusable(Operation* operand)
     {
         if (!wasFoundInInheritedScope(operand)) [[likely]]

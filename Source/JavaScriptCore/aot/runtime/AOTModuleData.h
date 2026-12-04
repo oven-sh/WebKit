@@ -62,6 +62,7 @@ struct ModuleData {
         IsLinkedWithEntryPoint = 1 << 11,
         EvaluatesItself = 1 << 12,
         IsLibraryCodeWithFilePath = 1 << 13,
+        HasTypeInPath = 1 << 13,
         MayRunAsOriginal = 1 << 13,
         IsOfLibrary = 1 << 14,
         CapturesOnDemand = 1 << 15,
@@ -137,7 +138,8 @@ struct ModuleData {
     bool loaderReturnsNamespace() const { return kind == ModuleKind::Data && importedWhileItRunsOrAsNamespace; }
     bool hasRequireCacheValue() const { return (kind == ModuleKind::RuntimeSource || kind == ModuleKind::Runtime) && importedWhileItRunsOrAsNamespace; }
     SlotData requireCacheValue() const { return SlotData::create(value.offset + sizeof(EncodedJSValue), SlotRepresentation::JSValue); }
-    bool isLibraryCodeWithFilePath() const { return kind != ModuleKind::CommonJs && has(Flag::IsLibraryCodeWithFilePath); }
+    bool isLibraryCodeWithFilePath() const { return isOfLibrary() && kind != ModuleKind::CommonJs && has(Flag::IsLibraryCodeWithFilePath); }
+    bool hasTypeInPath() const { return isESModuleOfProgram() && has(Flag::HasTypeInPath); }
     bool mayRunAsOriginal() const { return kind == ModuleKind::CommonJs && has(Flag::MayRunAsOriginal); }
     bool isOfLibrary() const { return has(Flag::IsOfLibrary); }
     bool hasLinkPlan() const { return isEntryPoint() && isLinkedWithEntryPoint(); }

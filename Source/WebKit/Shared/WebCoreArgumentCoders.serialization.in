@@ -287,6 +287,11 @@ struct WebCore::CharacterRange {
     [Validator='!(CheckedUint64 { *location } + *length).hasOverflowed()'] uint64_t length
 }
 
+header: <WebCore/EmulationOverrides.h>
+[CustomHeader] struct Inspector::EmulationOverrides {
+    std::optional<String> emulatedMedia;
+}
+
 webkit_platform_headers: <WebCore/AffineTransform.h>
 
 [AdditionalEncoder=StreamConnectionEncoder, WebKitPlatform] class WebCore::AffineTransform {
@@ -1199,7 +1204,7 @@ header: <WebCore/ResourceRequest.h>
     Vector<String> m_responseContentDispositionEncodingFallbackArray;
     WebCore::ResourceRequestCachePolicy m_cachePolicy;
     WebCore::ResourceRequestBase::SameSiteDisposition m_sameSiteDisposition;
-    WebCore::ResourceLoadPriority m_priority;
+    WebCore::ResourceLoadPriority m_internalPriority;
     WebCore::ResourceRequestRequester m_requester;
     [BitField] bool m_allowCookies;
     [BitField] bool m_isTopSite;
@@ -6259,7 +6264,7 @@ header: <WebCore/ImageBitmap.h>
 };
 
 [RefCounted] class WebCore::SerializedScriptValue {
-    std::unique_ptr<WebCore::SerializedScriptValueInternals> m_internals;
+    [Validator='!!*m_internals'] std::unique_ptr<WebCore::SerializedScriptValueInternals> m_internals;
 };
 
 header: <WebCore/SharedBuffer.h>
@@ -6511,7 +6516,7 @@ header: <WebCore/TextAttachmentForSerialization.h>
 
 [CustomHeader] struct WebCore::MultiRepresentationHEICAttachmentSingleImage {
     RefPtr<WebCore::NativeImage> image;
-    WebCore::FloatSize size;
+    [Validator='WebCore::isValidMultiRepresentationHEICImageSize(*size)'] WebCore::FloatSize size;
 }
 
 [CustomHeader] struct WebCore::MultiRepresentationHEICAttachmentData {
@@ -7833,6 +7838,11 @@ webkit_platform_headers: <WebCore/QuirkMatchPattern.h> <WebCore/QuirksData.h> <W
     [Validator='WebCore::QuirkMatchPattern::parse(*string)'] String string()
 };
 
+[CustomHeader, WebKitPlatform] struct WebCore::QuirkStyleDeclaration {
+    String longhandProperty;
+    String value;
+};
+
 [CustomHeader, WebKitPlatform] struct WebCore::QuirkBehavior {
     [Validator='*id != WebCore::QuirkBehaviorID::NumberOfIDs'] WebCore::QuirkBehaviorID id;
     String script;
@@ -7840,8 +7850,10 @@ webkit_platform_headers: <WebCore/QuirkMatchPattern.h> <WebCore/QuirksData.h> <W
     String chromeCompatibilityVersion;
     Vector<String> cookieNames;
     String styleSheet;
+    Vector<WebCore::QuirkStyleDeclaration> styleOverride;
     String elementSelector;
     String documentSelector;
+    Vector<WebCore::QuirkStyleDeclaration> computedStyle;
     Vector<WebCore::QuirkMatchPattern> secondaryURL;
 };
 

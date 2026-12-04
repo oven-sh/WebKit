@@ -1678,6 +1678,7 @@ void Builder::sealPatch()
         patch->m_owner->m_writesMemory = true;
         m_numbering.didWrite(HeapSet::top());
         m_numbering.didSuspend();
+        beginScopeEpoch();
         return;
     }
     if (!patch->effects.writes.isEmpty() || (patch->opcode() == Patch && !patch->onlyKeepsChildrenAlive))

@@ -637,7 +637,7 @@ static JSPromise* promiseOfDirectCall(JSGlobalObject* globalObject, VM& vm, JSVa
 {
     if (result.isCell()) {
         JSCell* cell = result.asCell();
-        if (cell->structureID() == globalObject->promiseStructure()->id())
+        if (cell->type() == JSPromiseType)
             return uncheckedDowncast<JSPromise>(cell);
         if (cell->classInfo() == AOT::SavedFrame::info())
             return uncheckedDowncast<AOT::SavedFrame>(cell)->ensurePromise(globalObject, vm);
@@ -654,7 +654,7 @@ static bool tryAddDirectCallWithoutPromise(JSGlobalObject* globalObject, VM& vm,
 
     if (result.isCell()) {
         JSCell* cell = result.asCell();
-        if (cell->structureID() == globalObject->promiseStructure()->id())
+        if (cell->type() == JSPromiseType)
             return false;
         if (cell->classInfo() == AOT::SavedFrame::info()) {
             auto* savedFrame = uncheckedDowncast<AOT::SavedFrame>(cell);

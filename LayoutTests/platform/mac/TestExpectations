@@ -176,8 +176,14 @@ accessibility/aria-switch-sends-notification.html [ Skip ]
 accessibility/isolated-tree/aria-switch-sends-notification.html [ Skip ]
 accessibility/multiselect-list-reports-active-option.html [ Skip ]
 
+# WebKitTestRunner does not implement the orientation lock on macOS.
+webkit.org/b/333191 fast/screen-orientation/change-event-tree-order.html [ Skip ]
+
 # uiController.simulateRotationLikeSafari() is not implemented on macOS.
 fast/screen-orientation/orientation-in-resize-event.html [ Skip ]
+
+# WebKitTestRunner does not implement the orientation lock on macOS.
+webkit.org/b/333217 fast/screen-orientation/lock-twice-second-resolves.html [ Skip ]
 
 # The dismiss action doesn't return a result on macOS
 accessibility/dismiss-action-returns-whether-keyevent-handled.html [ Skip ]
@@ -1793,8 +1799,6 @@ webkit.org/b/331641 imported/w3c/web-platform-tests/webcodecs/video-encoder-hbd.
 webkit.org/b/331641 imported/w3c/web-platform-tests/webcodecs/video-encoder-hbd.https.any.html?vp9_p2 [ Pass Failure ]
 webkit.org/b/331641 imported/w3c/web-platform-tests/webcodecs/video-encoder-hbd.https.any.worker.html?vp9 [ Pass Failure ]
 webkit.org/b/331641 imported/w3c/web-platform-tests/webcodecs/video-encoder-hbd.https.any.worker.html?vp9_p2 [ Pass Failure ]
-webkit.org/b/332142 imported/w3c/web-platform-tests/webcodecs/video-encoder-hbd.https.any.html?h264 [ Failure ]
-webkit.org/b/332142 imported/w3c/web-platform-tests/webcodecs/video-encoder-hbd.https.any.worker.html?h264 [ Failure ]
 
 
 [ x86_64 ] imported/w3c/web-platform-tests/webcodecs/audioDecoder-codec-specific.https.any.html?mp3 [ Failure ]
@@ -2310,6 +2314,8 @@ webkit.org/b/292182 [ x86_64 ] webgl/1.0.x/conformance/textures/misc/texture-srg
 imported/w3c/web-platform-tests/html/canvas/element/manual/drawing-images-to-the-canvas/drawimage_canvas.html [ Pass ImageOnlyFailure Failure ]
 imported/w3c/web-platform-tests/fetch/h1-parsing/lone-cr.window.html [ Pass Failure ]
 imported/w3c/web-platform-tests/digital-credentials/allow-attribute-with-get.https.html [ Pass Failure ]
+webkit.org/b/332651 imported/w3c/web-platform-tests/digital-credentials/protocol-filtering-openid4vp.https.html [ Failure ]
+webkit.org/b/332651 imported/w3c/web-platform-tests/digital-credentials/webdriver/get-openid4vp.https.html [ Failure ]
 imported/w3c/web-platform-tests/cookies/name/name-ctl.html [ Pass Failure ]
 imported/w3c/web-platform-tests/cookies/value/value-ctl.html [ Pass Failure ]
 http/tests/inspector/network/xhr-response-body.html [ Pass Failure ]

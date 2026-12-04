@@ -91,6 +91,9 @@ public:
 
     InliningNode* root() LIFETIME_BOUND { return &m_root; }
 
+    // True if the root or any function chosen for inlining uses SIMD. Valid after expand().
+    bool usesSIMD() const { return m_usesSIMD; }
+
 private:
     bool canInline(InliningNode*, size_t initialWasmSize, size_t inlinedWasmSize);
 
@@ -99,6 +102,7 @@ private:
     HashMap<const IPIntCallee*, std::unique_ptr<MergedProfile>> m_profiles;
     InliningNode& m_root;
     uint32_t m_inlinedCount { 0 };
+    bool m_usesSIMD { false };
     double m_maxGrowthFactor { 0 };
     size_t m_budgetCap { 0 };
 };

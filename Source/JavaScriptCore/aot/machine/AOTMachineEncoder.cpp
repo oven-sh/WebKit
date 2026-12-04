@@ -291,7 +291,7 @@ void Encoder::findBlocksWithoutCode()
         m_nextLayoutIndexWithCode[index] = m_nextLayoutIndexWithCode[index + 1];
         --m_numberOfBlocksWithCode;
     }
-    if (layoutIndexesOfMoveBlocks.size() >= 2)
+    if (layoutIndexesOfMoveBlocks.size() >= 2 && !m_allocation.baseOfFarWords())
         removeRepeatedMoveBlocks(layoutIndexesOfMoveBlocks.span(), layoutIndexesOfBlocksThatOnlyJumpOn.span());
 }
 

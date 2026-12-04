@@ -97,6 +97,7 @@ public:
     JS_EXPORT_PRIVATE static JSFunction* create(VM&, JSGlobalObject*, BuiltinCode, JSScope*);
     JS_EXPORT_PRIVATE static JSFunction* create(VM&, JSGlobalObject*, BuiltinCode, JSScope*, Structure*);
     static FunctionExecutable* linkBuiltinCodeFromText(VM&, BuiltinCode);
+    static JSFunction* createGeneratorBody(VM&, JSGlobalObject*, FunctionExecutable*, JSScope*, JSValue wrapper);
 
     JS_EXPORT_PRIVATE String name(VM&);
     JS_EXPORT_PRIVATE String displayName(VM&);
@@ -164,6 +165,8 @@ public:
             return std::bit_cast<FunctionRareData*>(executableOrRareData & ~rareDataTag);
         return nullptr;
     }
+
+    JSFunction* cachedGeneratorBody(FunctionExecutable*, JSScope*);
 
     bool isHostOrBuiltinFunction() const;
     bool isHostOrPrivateBuiltinFunction() const;

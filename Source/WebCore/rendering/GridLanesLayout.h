@@ -28,6 +28,7 @@
 #include "GridTrackSizingAlgorithm.h"
 #include "LayoutUnit.h"
 #include "RenderBox.h"
+#include "StyleGridAutoFlow.h"
 #include <wtf/CheckedRef.h>
 #include <wtf/WeakPtr.h>
 
@@ -75,7 +76,13 @@ public:
 
     using ResolvedFitTolerance = Variant<LayoutUnit, CSS::Keyword::Infinite>;
 
-    GridLanesResult performGridLanesPlacement(const GridTrackSizingAlgorithm&, ResolvedFitTolerance, Phase);
+    // The space left in a track above an item placed below the track's running position.
+    struct SkippedSpace {
+        LayoutUnit start;
+        LayoutUnit end;
+    };
+
+    GridLanesResult performGridLanesPlacement(const GridTrackSizingAlgorithm&, ResolvedFitTolerance, Phase, Style::GridAutoFlow::Packing);
 
 private:
     GridArea gridAreaForIndefiniteGridAxisItem(const RenderBox& item, ResolvedFitTolerance);
@@ -86,13 +93,30 @@ private:
         LayoutUnit marginBoxEnd;
     };
 
-    GridLanesResult placeGridLanesItems(const GridTrackSizingAlgorithm&, ResolvedFitTolerance, Phase);
+    struct ItemPlacement {
+        GridArea area;
+        StackingAxisPlacement placement;
+    };
+
+    enum class IsAutoPlacedInGridAxis : bool { No, Yes };
+
+    // The skipped spaces of each grid axis track, from highest to lowest.
+    using SkippedSpaces = Vector<Vector<SkippedSpace>>;
+
+    GridLanesResult placeGridLanesItems(const GridTrackSizingAlgorithm&, ResolvedFitTolerance, Phase, Style::GridAutoFlow::Packing);
     void setItemContainingBlockToGridArea(const GridTrackSizingAlgorithm&, RenderBox&);
     void layoutGridItem(const GridTrackSizingAlgorithm&, RenderBox&, const GridArea&, Phase);
     LayoutUnit calculateGridLanesIntrinsicLogicalWidth(RenderBox&, Phase);
 
     LayoutUnit stackingAxisMarginBoxForItem(const RenderBox& gridItem);
+    GridSpan clampedGridAxisTracks(const GridArea&) const;
     StackingAxisPlacement updateRunningPositions(const GridArea&, LayoutUnit marginBoxSize);
+
+    ItemPlacement placeItemSparsely(const GridArea&, LayoutUnit marginBoxSize, IsAutoPlacedInGridAxis);
+    ItemPlacement placeItemDensely(SkippedSpaces&, const Vector<UniqueRef<GridTrack>>& gridAxisTracks, const GridArea& normalPlacementArea, LayoutUnit marginBoxSize, IsAutoPlacedInGridAxis, ResolvedFitTolerance);
+    std::optional<ItemPlacement> placeIntoSkippedSpace(SkippedSpaces&, const Vector<UniqueRef<GridTrack>>& gridAxisTracks, const GridArea& normalPlacementArea, LayoutUnit marginBoxSize, IsAutoPlacedInGridAxis, ResolvedFitTolerance);
+    Vector<std::optional<LayoutUnit>> skippedSpacePositions(const SkippedSpaces&, const Vector<UniqueRef<GridTrack>>& gridAxisTracks, const GridSpan& normalPlacementTracks, LayoutUnit spaceNeeded, IsAutoPlacedInGridAxis) const;
+    void recordSkippedSpaces(SkippedSpaces&, const GridSpan&) const;
     NODELETE LayoutUnit maxRunningPositionForSpan(unsigned startLine, unsigned spanLength) const;
     bool tracksAcceptAutoPlacedItem(unsigned startLine, unsigned trackCount) const;
     NODELETE inline Style::GridTrackSizingDirection gridAxisDirection() const;

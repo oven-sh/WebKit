@@ -20,6 +20,7 @@
 #include "FunctionExecutable.h"
 #include "JSCInlines.h"
 #include "JSFunction.h"
+#include "ParserError.h"
 #include "PutPropertySlot.h"
 #include <limits>
 #include <tuple>
@@ -431,6 +432,51 @@ static void testTextStoresIntoUnboxedSlots(LoadedProgram& program)
     }
 }
 
+// WebKit/WebKit@22542a3def lets the wrapper of a generator or of an async function keep one body function for its calls, in
+// its rare data. Beside compiled code the interpreter makes a body at each call, as before (slow_path_new_func_exp()). The
+// wrapper of an async function then has no rare data at all, and compiled code calls a function that has some the long way.
+// The wrapper of a generator has the Structure of its generators there in any case.
+static void testWrapperOfGeneratorOfTextKeepsNoBody(LoadedProgram& program)
+{
+    VM& vm = program.vm();
+    DeferGC deferGC(vm);
+    auto* callsTwice = uncheckedDowncast<JSFunction>(program.realms().evaluate(program.realm(), "(make => { make(); make(); return 7; })"_s));
+    for (ASCIILiteral text : { "(function* () { yield 7; })"_s, "(async function* () { yield 7; })"_s, "(async function () { return 7; })"_s }) {
+        auto* wrapper = uncheckedDowncast<JSFunction>(program.realms().evaluate(program.realm(), text));
+        AOT_TEST_CHECK(callWith(program, callsTwice, wrapper) == jsNumber(7));
+        AOT_TEST_CHECK(!wrapper->rareData() || !wrapper->rareData()->generatorBodyFunction());
+        if (wrapper->jsExecutable()->parseMode() == SourceParseMode::AsyncFunctionMode)
+            AOT_TEST_CHECK(!wrapper->rareData());
+    }
+}
+
+// op_restore_generator_locals (WebKit/WebKit@b61ddcc172) stores to one value profile for each local that lives across a
+// suspension, and names them by the first. Beside compiled code all operations share one profile, and the table has a bucket
+// for each local of its longest run (UnlinkedMetadataTable::addValueProfiles()). With one bucket in the table the stores
+// for the other locals went below its allocation.
+// The program of this test has no library, so nothing here steps the generator: the body gets its bytecode as its first call
+// would give it.
+static void testGeneratorOfTextHasBucketForEachLocalThatItRestores(LoadedProgram& program)
+{
+    VM& vm = program.vm();
+    DeferGC deferGC(vm);
+    auto* makes = uncheckedDowncast<JSFunction>(program.realms().evaluate(program.realm(), "(make => { make(10); return 7; })"_s));
+    auto* wrapper = uncheckedDowncast<JSFunction>(program.realms().evaluate(program.realm(), "(function* (seed) { let a = seed + 1, b = seed + 2, c = seed + 3, d = seed + 4; const sent = yield a; return a + b + c + d + sent; })"_s));
+    AOT_TEST_CHECK(callWith(program, makes, wrapper) == jsNumber(7));
+    FunctionExecutable* executableOfWrapper = wrapper->jsExecutable();
+    UnlinkedCodeBlock* codeOfWrapper = executableOfWrapper->codeBlockForCall()->unlinkedCodeBlock();
+    UnlinkedFunctionCodeBlock* codeOfBody = nullptr;
+    for (size_t index = 0; index < codeOfWrapper->numberOfFunctionExprs(); ++index) {
+        UnlinkedFunctionExecutable* body = codeOfWrapper->functionExpr(index);
+        if (body->parseMode() != SourceParseMode::GeneratorBodyMode)
+            continue;
+        ParserError error;
+        codeOfBody = body->unlinkedCodeBlockFor(vm, body->linkedSourceCode(executableOfWrapper->source()), CodeSpecializationKind::CodeForCall, { }, error, body->parseMode());
+        AOT_TEST_CHECK(!error.isValid());
+    }
+    AOT_TEST_CHECK(codeOfBody && codeOfBody->metadata().numValueProfiles() >= 4);
+}
+
 template<LoadedProgramTest body>
 static constexpr void (*withProgram)() = runNativeTestWithLoadedProgram<interpreterSiteCacheTests, programText, body>;
 
@@ -450,6 +496,8 @@ std::span<const NativeTest> interpreterSiteCacheTests()
         { "interpreter-site-cache/place-of-extra-property"_s, withProgram<testPlaceOfExtraProperty> },
         { "interpreter-site-cache/read-of-text-fills-its-site"_s, withProgram<testReadOfTextFillsItsSite> },
         { "interpreter-site-cache/site-goes-over-to-what-keeps-coming-by"_s, withProgram<testSiteGoesOverToWhatKeepsComingBy> },
+        { "interpreter-functions/the-wrapper-of-a-generator-of-text-keeps-no-body"_s, withProgram<testWrapperOfGeneratorOfTextKeepsNoBody> },
+        { "interpreter-functions/a-generator-of-text-has-a-bucket-for-each-local-that-it-restores"_s, withProgram<testGeneratorOfTextHasBucketForEachLocalThatItRestores> },
         { "interpreter-stores/text-stores-into-unboxed-slots"_s, withUnboxedNumbers<testTextStoresIntoUnboxedSlots> },
         { "interpreter-stores/marker-in-a-raw-field-marks-the-cell"_s, withTypedSlots<testMarkerStoredByTextMarksCell>, noTypedSlots },
         { "interpreter-stores/marker-that-a-field-never-takes-leaves-the-slot"_s, withTypedSlots<testMarkerThatFieldNeverTakesLeavesSlot>, noTypedSlots },

@@ -389,6 +389,10 @@ void BytecodeOptimizerAccess::decode()
         insn.instruction = instruction.ptr();
         insn.oldOffset = instruction.offset();
         insn.opcode = instruction->opcodeID();
+        // Generatorification makes these two, behind this pass. Each names its locals by a bit vector of the code block,
+        // which no renaming of this pass rewrites, and the second names a run of value profiles, which a re-emit would
+        // not ask for.
+        RELEASE_ASSERT(insn.opcode != op_save_generator_locals && insn.opcode != op_restore_generator_locals);
         insn.hasCheckpoints = static_cast<unsigned>(insn.opcode) < NUMBER_OF_BYTECODE_WITH_CHECKPOINTS;
         insn.clobberEnd = m_numLocals;
         m_offsetToIndex[insn.oldOffset] = m_insns.size();
@@ -483,7 +487,11 @@ static constexpr uint64_t bytecodeListFingerprint()
 // opcode numbers that a bytecode cache stores. So the build stops here when the list changes. Give each new opcode its
 // cases, raise cachedTypesFormatRevision (CachedTypes.cpp) where a number moved, and then put the new value here (the
 // compiler prints it).
-static_assert(bytecodeListFingerprint() == 15177338073115851959ull, "The bytecode list changed: classify each new opcode in BytecodeOptimizer.cpp and raise cachedTypesFormatRevision in CachedTypes.cpp");
+// op_save_generator_locals and op_restore_generator_locals (328061@main) have no case: generatorification makes them, and it
+// runs behind this pass, so decode() stops at one. The second stores to one value profile for each local: an opcode that
+// names more than one profile asks for them as a run (UnlinkedMetadataTable::addValueProfiles()), so that a table whose
+// operations share one profile has a bucket for each.
+static_assert(bytecodeListFingerprint() == 16893415209540247776ull, "The bytecode list changed: classify each new opcode in BytecodeOptimizer.cpp and raise cachedTypesFormatRevision in CachedTypes.cpp");
 
 void BytecodeOptimizerAccess::computeImplicitUses(Insn& insn)
 {
@@ -616,12 +624,16 @@ void BytecodeOptimizerAccess::computeUseDef(Insn& insn)
         if (!insn.defs.contains(r))
             insn.defs.append(r);
     };
+    auto bitVector = [&](unsigned index) -> const BitVector& {
+        return m_codeBlock->bitVector(index);
+    };
     ScopedLambda<void(VirtualRegister)> useFunctor(addUse);
     ScopedLambda<void(VirtualRegister)> defFunctor(addDef);
+    ScopedLambda<const BitVector&(unsigned)> bitVectorFunctor(bitVector);
     unsigned checkpoints = insn.hasCheckpoints ? bytecodeCheckpointCountTable[insn.opcode] : 1;
     for (unsigned checkpoint = 0; checkpoint < checkpoints; ++checkpoint) {
-        computeUsesForBytecodeIndexImpl(insn.instruction, checkpoint, useFunctor);
-        computeDefsForBytecodeIndexImpl(m_originalNumVars, insn.instruction, checkpoint, defFunctor);
+        computeUsesForBytecodeIndexImpl(insn.instruction, checkpoint, useFunctor, bitVectorFunctor);
+        computeDefsForBytecodeIndexImpl(m_originalNumVars, insn.instruction, checkpoint, defFunctor, bitVectorFunctor);
     }
     applySubstitutions(insn);
     if (insn.copyTo.isValid())

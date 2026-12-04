@@ -158,7 +158,7 @@ WI.TimelineRecording = class TimelineRecording extends WI.Object
     get startTime() { return this._startTime; }
     get endTime() { return this._endTime; }
 
-    start(initiatingTarget)
+    start(initiatingTarget, {autoCapture} = {})
     {
         console.assert(!this._capturing, "Attempted to start an already started session.");
         console.assert(!this._readonly, "Attempted to start a readonly session.");
@@ -166,7 +166,7 @@ WI.TimelineRecording = class TimelineRecording extends WI.Object
         this._capturing = true;
 
         for (let instrument of this._instruments)
-            instrument.startInstrumentation(initiatingTarget);
+            instrument.startInstrumentation(initiatingTarget, {autoCapture});
 
         if (!isNaN(this._discontinuityStartTime)) {
             for (let instrument of this._instruments)
@@ -180,6 +180,14 @@ WI.TimelineRecording = class TimelineRecording extends WI.Object
 
         for (let instrument of this._instruments)
             instrument.startInstrumentationForTarget(target);
+    }
+
+    startInstrumentationForProcessLeader(target)
+    {
+        console.assert(this._capturing, "Attempted to instrument a target in a stopped session.");
+
+        for (let instrument of this._instruments)
+            instrument.startInstrumentationForProcessLeader(target);
     }
 
     stop()
@@ -209,6 +217,14 @@ WI.TimelineRecording = class TimelineRecording extends WI.Object
 
     capturingStopped(endTime)
     {
+        // Capturing has stopped, so add the records that still wait for a process to report.
+        for (let timeline of this._timelines.values()) {
+            if (timeline instanceof WI.ProcessSampleTimeline) {
+                for (let record of timeline.flushProcessRecords(WI.targetManager.processLeaders))
+                    this.addRecord(record);
+            }
+        }
+
         this._discontinuityStartTime = endTime;
     }
 
