@@ -1,4 +1,6 @@
-//@ requireOptions("--useReceiverInStackTrace=1")
+//@ runDefault("--useReceiverInStackTrace=1")
+//@ runDefault("--useReceiverInStackTrace=1", "--useJIT=0")
+//@ runDefault("--useReceiverInStackTrace=1", "--collectContinuously=1", "--useJIT=0")
 class Type { }
 function method() { "use strict"; return new Error; }
 noInline(method);
