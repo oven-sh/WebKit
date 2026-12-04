@@ -1,4 +1,3 @@
-//@ skip if $memoryLimited
 //@ runDefault
 //@ runDefault("--useJIT=0")
 //@ runDefault("--usePollingTraps=1")

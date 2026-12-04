@@ -4592,13 +4592,17 @@ JSC_DEFINE_HOST_FUNCTION(functionSetStackFramesOfError, (JSGlobalObject* globalO
 static thread_local unsigned timesHeapSizeLimitWasReached;
 
 // Usage: $vm.setHeapSizeLimit(bytes, maxEdenBytes, stays). $vm.heapSizeLimit() is zero once the limit is reached, unless it stays.
+// With "terminate" for stays, the script ends there.
 JSC_DEFINE_HOST_FUNCTION(functionSetHeapSizeLimit, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     DollarVMAssertScope assertScope;
     timesHeapSizeLimitWasReached = 0;
     auto count = [](VM&) { timesHeapSizeLimitWasReached++; };
     auto remove = [](VM& vm) { vm.heap.setSizeLimit(0, 0, nullptr); };
-    globalObject->vm().heap.setSizeLimit(callFrame->argument(0).asNumber(), callFrame->argument(1).asNumber(), callFrame->argument(2).isTrue() ? +count : +remove);
+    auto terminate = [](VM& vm) { vm.notifyNeedTermination(); };
+    if (callFrame->argument(2).isString())
+        globalObject->vm().ensureTerminationException();
+    globalObject->vm().heap.setSizeLimit(callFrame->argument(0).asNumber(), callFrame->argument(1).asNumber(), callFrame->argument(2).isString() ? +terminate : callFrame->argument(2).isTrue() ? +count : +remove);
     return JSValue::encode(jsUndefined());
 }
 

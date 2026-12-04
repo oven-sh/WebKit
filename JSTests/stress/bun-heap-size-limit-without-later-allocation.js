@@ -18,3 +18,26 @@ for (let i = 0; i < 5; ++i) {
         throw new Error("the limit was not reached");
     $vm.setHeapSizeLimit(0, 0);
 }
+
+for (let i = 0; i < 5; ++i) {
+    fullGC();
+    $vm.setHeapSizeLimit(8 * MB, 0, true);
+    const warm = new Array(1);
+    const only = new Array(2 * MB);
+    nothing();
+    if (!$vm.timesHeapSizeLimitWasReached())
+        throw new Error("the last allocation did not count");
+    $vm.setHeapSizeLimit(0, 0);
+}
+
+fullGC();
+$vm.setHeapSizeLimit(8 * MB, 0, true);
+const before = $vm.markingVersion();
+for (let i = 0; i < 20; ++i) {
+    new ArrayBuffer(16 * MB);
+    nothing();
+}
+const withLimit = $vm.markingVersion() - before;
+if ($vm.timesHeapSizeLimitWasReached() || withLimit > 10)
+    throw new Error(`the contents of buffers count: ${withLimit} full collections`);
+$vm.setHeapSizeLimit(0, 0);

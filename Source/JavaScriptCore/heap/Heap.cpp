@@ -636,6 +636,20 @@ void Heap::reportExtraMemoryAllocatedPossiblyFromAlreadyMarkedCell(const JSCell*
     reportExtraMemoryVisited(size);
 }
 
+#if USE(BUN_JSC_ADDITIONS)
+static size_t bytesAllowedBySizeLimit(size_t limit, size_t bytesUnderLimit, size_t maxEdenSize)
+{
+    size_t remaining = limit - std::min(limit, bytesUnderLimit);
+    return std::max<size_t>(std::min(remaining / 2, maxEdenSize), 128 * KB);
+}
+
+// What the limit does not count is added to the allowance when it is allocated.
+#define BYTES_ALLOWED_BEYOND_SIZE_LIMIT() \
+    (m_bytesAllowedBySizeLimit - bytesAllowedBySizeLimit(m_sizeLimit, bytesUnderSizeLimit(), m_maxEdenSizeUnderSizeLimit))
+#define MAY_BE_NEAR_SIZE_LIMIT() \
+    (bytesUnderSizeLimit() + totalBytesAllocatedThisCycle() - std::min(totalBytesAllocatedThisCycle(), BYTES_ALLOWED_BEYOND_SIZE_LIMIT()) > m_sizeLimit - m_sizeLimit / 32)
+#endif
+
 void Heap::reportExtraMemoryAllocatedSlowCase(GCDeferralContext* deferralContext, const JSCell* cell, size_t size)
 {
     ASSERT(deferralContext || isDeferred() || !AssertNoGC::isInEffectOnCurrentThread());
@@ -646,6 +660,8 @@ void Heap::reportExtraMemoryAllocatedSlowCase(GCDeferralContext* deferralContext
     m_extraMemoryBytesSinceLastCollectionCheck += size;
 #if USE(BUN_JSC_ADDITIONS)
     m_extraMemoryAllocatedThisCycle += size;
+    if (m_sizeLimit && !(cell && cell->isString())) [[unlikely]]
+        m_bytesAllowedBySizeLimit = saturatingSum<size_t>(m_bytesAllowedBySizeLimit, size);
 #endif
     bool shouldCheckForCollection = m_extraMemoryBytesSinceLastCollectionCheck >= MarkedBlock::blockSize;
     if (shouldCheckForCollection) {
@@ -2716,7 +2732,8 @@ void Heap::updateAllocationLimits()
 }
 
 #if USE(BUN_JSC_ADDITIONS)
-// Zero is no limit, for either size.
+// A limit of zero removes the limit, and maxEdenSize with it. A maxEdenSize of zero leaves eden to the limit alone.
+// A handler that finds collection deferred cannot collect.
 void Heap::setSizeLimit(size_t limit, size_t maxEdenSize, SizeLimitHandler handler)
 {
     PreventCollectionScope preventCollection(*this);
@@ -2743,8 +2760,8 @@ void Heap::applySizeLimit()
         m_bytesOutsideSizeLimit = extraBytes - std::min(extraBytes, bytesOfCharacters);
     }
 
-    size_t remaining = m_sizeLimit - std::min(m_sizeLimit, bytesUnderSizeLimit());
-    m_bytesAllowedBySizeLimit = std::max<size_t>(std::min(remaining / 2, m_maxEdenSizeUnderSizeLimit), 128 * KB);
+    bool didUseAllowance = totalBytesAllocatedThisCycle() > m_bytesAllowedBySizeLimit;
+    m_bytesAllowedBySizeLimit = bytesAllowedBySizeLimit(m_sizeLimit, bytesUnderSizeLimit(), m_maxEdenSizeUnderSizeLimit);
     bool wasExact = std::exchange(m_sizeUnderLimitIsExact, didCollectFully && isNearSizeLimit());
     if (!isNearSizeLimit())
         return;
@@ -2752,17 +2769,17 @@ void Heap::applySizeLimit()
     if (!didCollectFully || trapIsPending)
         m_shouldDoFullCollection = true;
     // No script has run for two full collections: native code allocates, and takes quadratic time in small steps.
-    if (didCollectFully && wasExact && trapIsPending)
+    if (didCollectFully && wasExact && trapIsPending && didUseAllowance)
         m_bytesAllowedBySizeLimit = std::max(m_bytesAllowedBySizeLimit, bytesUnderSizeLimit() / 4);
     vm().traps().fireTrap(VMTraps::NeedHeapSizeLimitHandling);
 }
 
 void Heap::handleSizeLimit()
 {
-    if (!isNearSizeLimit())
+    if (!m_sizeLimit || !(isNearSizeLimit() || MAY_BE_NEAR_SIZE_LIMIT()))
         return;
     if (!m_sizeUnderLimitIsExact) {
-        // Compiled code has trap checks at which nothing may collect. The next collection is a full one, and comes back here.
+        // Compiled code has trap checks at which nothing may collect. The next collection comes back here.
         if (isDeferred() || vm().hasCompiledCode())
             return;
         collectNow(Sync, CollectionScope::Full);
@@ -2856,6 +2873,11 @@ void Heap::didAllocate(size_t bytes)
     if (bytes >= oversizedAllocationThreshold) {
         m_oversizedBytesAllocatedThisCycle += bytes;
         m_lastOversizedAllocationThisCycle = bytes;
+#if USE(BUN_JSC_ADDITIONS)
+        // The cell cannot be collected yet, and no allocation may follow it.
+        if (m_sizeLimit && bytesUnderSizeLimit() + bytes > m_sizeLimit && MAY_BE_NEAR_SIZE_LIMIT()) [[unlikely]]
+            vm().traps().fireTrap(VMTraps::NeedHeapSizeLimitHandling);
+#endif
     } else
         m_nonOversizedBytesAllocatedThisCycle += bytes;
 
@@ -3277,8 +3299,17 @@ void Heap::collectIfNecessaryOrDefer(GCDeferralContext* deferralContext)
         m_didDeferGCWork = true;
 #if USE(BUN_JSC_ADDITIONS)
     // A concurrent collection may only end at a later allocation, and its end is what finds the heap above the limit.
-    else if (m_sizeLimit && bytesUnderSizeLimit() + totalBytesAllocatedThisCycle() > m_sizeLimit) [[unlikely]]
-        collectSync();
+    else if (m_sizeLimit && (isNearSizeLimit() || MAY_BE_NEAR_SIZE_LIMIT())) [[unlikely]] {
+        collectAsync();
+        GCRequest::Ticket ticket;
+        {
+            Locker locker { *m_collector->m_threadLock };
+            ticket = m_collector->m_lastGrantedTicket;
+        }
+        waitForCollection(ticket);
+        if (isNearSizeLimit() && !m_sizeUnderLimitIsExact)
+            collectSync(CollectionScope::Full);
+    }
 #endif
     else {
         collectAsync();

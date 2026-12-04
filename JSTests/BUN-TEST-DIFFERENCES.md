@@ -303,10 +303,11 @@ Not upstream's: a sync neither brings nor changes them. Most are named `stress/b
 | `stress/bun-promise-hooks-import-cycle.js` | with promise hooks set, `import()` of a module that imports the module that waits for it settles, however the promise gets there |
 | `stress/bun-promise-hooks-async-stack-trace.js` | with promise hooks set, an async stack trace goes on behind `Promise.all()`, `allSettled()`, `any()` and `race()` |
 | `stress/bun-module-requests-with-attributes.js` | `ModuleAnalyzer::nameRequestsWithAttributes()` keeps requests apart whatever their specifiers and attributes hold |
-| `stress/bun-dead-receiver-in-stack-trace.js` | with `--useReceiverInStackTrace=1` a collection does not format a stack because the receiver of a frame died |
+| `stress/bun-dead-receiver-in-stack-trace.js` | with `--useReceiverInStackTrace=1` a collection does not format a stack because the receiver of a frame died. It still does for a receiver that nothing can stand in for: a function, a Proxy, a generator, a global object, an object with a null or dead prototype, with an own `constructor` or `Symbol.toStringTag`, with an own property that holds the callee, or with 256 own properties |
 | `stress/bun-heap-size-limit-without-eden-size.js` | `Heap::setSizeLimit()` takes a `maxEdenSize` of zero for none |
-| `stress/bun-heap-size-limit-in-native-code.js` | a call of native code that allocates above the limit of `Heap::setSizeLimit()` takes few collections |
-| `stress/bun-heap-size-limit-without-later-allocation.js` | the limit of `Heap::setSizeLimit()` is noticed by script that no longer allocates |
+| `stress/bun-heap-size-limit-in-native-code.js` | a call of native code that allocates above the limit of `Heap::setSizeLimit()` takes few collections, and the embedder is called when it has returned |
+| `stress/bun-heap-size-limit-in-wasm-loop.js` | the embedder is called from a loop of compiled WebAssembly, which cannot collect |
+| `stress/bun-heap-size-limit-without-later-allocation.js` | the limit of `Heap::setSizeLimit()` is noticed by script that no longer allocates; the contents of buffers cause no full collections |
 | `stress/bun-promise-hooks-terminated.js` | no script runs behind a promise hook that was terminated |
 | `stress/bun-heap-size-limit.js` | `Heap::setSizeLimit()` calls the embedder soon after the heap passes the limit, also from an optimized loop |
 | `stress/bun-max-stack-usage.js` | `VM::setMaxStackUsage()` moves the depth at which the stack overflows |

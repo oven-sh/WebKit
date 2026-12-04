@@ -1,6 +1,7 @@
 //@ runDefault("--useReceiverInStackTrace=1")
 //@ runDefault("--useReceiverInStackTrace=1", "--useJIT=0")
 //@ runDefault("--useReceiverInStackTrace=1", "--collectContinuously=1", "--useJIT=0")
+//@ runDefault("--useReceiverInStackTrace=1", "--scribbleFreeCells=1", "--evacuateAuxiliaryBlocksAfterEveryFullCollection=1")
 class Type { }
 function method() { "use strict"; return new Error; }
 noInline(method);
@@ -26,4 +27,23 @@ for (const make of [() => new Type, () => ({ }), () => [], () => new Map, () => 
 for (const make of [() => Object.create(null), () => ({ alias: method }), () => Object.defineProperty({ }, "alias", { get: method }), () => Object.defineProperty({ }, "alias", { set: method })]) {
     if (!stacksMadeByCollection(make))
         throw new Error(`the receiver was replaced, with ${make}`);
+}
+
+// The properties are read from storage in a block, storage that has been moved and storage that is a precise allocation.
+function withStorage(object, last) {
+    for (let i = 0; i < 40; ++i)
+        object["p" + i] = i;
+    object.last = last;
+    return object;
+}
+for (const make of [() => ({ }), () => new Array(4096).fill(0)]) {
+    for (const last of [0, method]) {
+        let receivers = Array.from({ length: 200 }, () => withStorage(make(), last)).filter((_, i) => !(i % 10));
+        fullGC();
+        Array.from({ length: 1000 }, () => withStorage({ }));
+        fullGC();
+        const made = stacksMadeByCollection(() => receivers.pop());
+        if (last ? !made : made)
+            throw new Error(`${made} stacks were made by a collection, with ${make}`);
+    }
 }
