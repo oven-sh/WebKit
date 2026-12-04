@@ -118,11 +118,15 @@ const variants = {
   // "lto-hardened-aot" with ENABLE_WEBASSEMBLY=0: there is no global of that name, and JavaScriptCore's code for it is not
   // in the libraries.
   "lto-hardened-aot-no-webassembly": { buildType: "Release", mimalloc: true, lto: true, hardened: true, webAssembly: false },
+  // "lto-aot" with USE_MALLOC_CONTENT: the libraries leave the functions of bmalloc/MallocContent.h for bun to define.
+  "lto-aot-malloc-content": { buildType: "Release", mimalloc: true, lto: true, mallocContent: true },
 };
 const NO_ASAN = ["release", "aot", "lto", "lto-aot", "debug-aot"];
 const ALL = [...NO_ASAN, "asan-aot", "debug-asan-aot"];
 const FUZZING = ["assertions-aot", "coverage-aot", "assertions-coverage-aot"];
 const HARDENED = ["hardened-aot", "lto-hardened", "lto-hardened-aot", "lto-hardened-aot-no-webassembly"];
+// Only Dockerfile, Dockerfile.macos and Dockerfile.windows take it.
+const MALLOC_CONTENT = "lto-aot-malloc-content";
 // "lto-aot" is "lto" with the compiler, and "asan-aot" is what bun calls "asan".
 const withoutAOT = variant => (variant === "aot" ? "release" : variant.replace(/-aot$/, ""));
 
@@ -154,12 +158,12 @@ const platforms = [
     dockerfile: "Dockerfile",
     packageOS: "linux",
     lanes: {
-      amd64: [...ALL, ...FUZZING, ...HARDENED],
+      amd64: [...ALL, ...FUZZING, ...HARDENED, MALLOC_CONTENT],
       // Nothing asks for the others of FUZZING and HARDENED here.
-      arm64: [...ALL, "assertions-aot", "assertions-coverage-aot", "lto-hardened", "lto-hardened-aot", "lto-hardened-aot-no-webassembly"],
+      arm64: [...ALL, "assertions-aot", "assertions-coverage-aot", "lto-hardened", "lto-hardened-aot", "lto-hardened-aot-no-webassembly", MALLOC_CONTENT],
     },
     tested: {
-      amd64: { on: "linux-x64-gh", variants: ["lto", "lto-aot", "lto-hardened-aot"] },
+      amd64: { on: "linux-x64-gh", variants: ["lto", "lto-aot", "lto-hardened-aot", MALLOC_CONTENT] },
       arm64: { on: "linux-arm64-gh", variants: ["lto", "lto-aot", "lto-hardened", "lto-hardened-aot"] },
     },
     testPrograms: ["testb3", "testair", "testmasm", "TestWTF"],
@@ -203,7 +207,7 @@ const platforms = [
     packageOS: "darwin",
     // ASAN is arm64 only: the darwin sanitizer runtime (mirrored at the compiler-rt-darwin-* release tag, a Linux LLVM
     // install doesn't ship it) is extracted from the official LLVM macOS release, which is published for arm64 only.
-    lanes: { arm64: ALL, amd64: NO_ASAN },
+    lanes: { arm64: [...ALL, MALLOC_CONTENT], amd64: NO_ASAN },
     bunTests: () => ["lto"],
     image: arch => `macos-${arch}`,
     imageInputs: ["macos-cross"],
@@ -224,7 +228,7 @@ const platforms = [
     packageOS: "windows",
     // ASAN is x64 only: LLVM ships no Windows ARM64 ASAN runtime. The sanitizer runtime (import lib, /MT runtime
     // thunk, DLL) comes from the compiler-rt-windows-* release tag.
-    lanes: { amd64: [...NO_ASAN, "asan-aot"], arm64: NO_ASAN },
+    lanes: { amd64: [...NO_ASAN, "asan-aot", MALLOC_CONTENT], arm64: NO_ASAN },
     lto: LTO_WINDOWS,
     bunTests: () => ["lto"],
     image: () => "windows",
@@ -330,6 +334,7 @@ const lanes = platforms.flatMap(platform =>
         LTO_FLAG: v.lto ? (platform.lto ?? LTO) : "",
         USE_MIMALLOC: v.mimalloc ? "ON" : "OFF",
         USE_EXTERNAL_MIMALLOC: v.mimalloc ? "ON" : "OFF",
+        ...(v.mallocContent ? { USE_MALLOC_CONTENT: "ON" } : {}),
         // Not without the compiler: testb3 and testair set the policies that only the compiler sets.
         ...(platform.testPrograms ? { TEST_PROGRAMS: test && v.aot !== false ? platform.testPrograms.join(" ") : "" } : {}),
         ...platform.args(arch, v, variant),

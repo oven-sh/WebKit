@@ -17,6 +17,7 @@ ARG HARDENING_FLAGS=""
 ARG ENABLE_WEBASSEMBLY="ON"
 ARG USE_MIMALLOC="OFF"
 ARG USE_EXTERNAL_MIMALLOC="OFF"
+ARG USE_MALLOC_CONTENT="OFF"
 # Test programs to build besides what ships. They go to /output/test-bin, which CI hands to its `test` job and does not package.
 ARG TEST_PROGRAMS=""
 # What the lane is built for: x86_64, which is what this container is, or aarch64, cross-compiled against the sysroot
@@ -320,6 +321,7 @@ ARG HARDENING_FLAGS
 ARG ENABLE_WEBASSEMBLY
 ARG USE_MIMALLOC
 ARG USE_EXTERNAL_MIMALLOC
+ARG USE_MALLOC_CONTENT
 ARG TEST_PROGRAMS
 ARG LINUX_ARCH
 ARG ICU_VERSION
@@ -469,6 +471,7 @@ RUN --mount=type=tmpfs,target=/webkitbuild \
     $(if [ "$ENABLE_WEBASSEMBLY" = OFF ]; then echo "-DENABLE_WEBASSEMBLY=OFF -DENABLE_WEBASSEMBLY_BBQJIT=OFF -DENABLE_WEBASSEMBLY_OMGJIT=OFF"; fi) \
     -DUSE_MIMALLOC="$USE_MIMALLOC" \
     -DUSE_EXTERNAL_MIMALLOC="$USE_EXTERNAL_MIMALLOC" \
+    -DUSE_MALLOC_CONTENT="$USE_MALLOC_CONTENT" \
     -DENABLE_BUN_TEST_PROGRAMS=$(if [ -n "$TEST_PROGRAMS" ]; then echo ON; else echo OFF; fi) \
     -G Ninja \
     /webkit && \
