@@ -47,7 +47,7 @@ inline unsigned numberOfWordsAboveSlotsOf(const Frame& frame)
     return static_cast<unsigned>((top - frame.topOfSlots()) / wordSize);
 }
 
-void emitFrameSetup(CCallHelpers&, const Procedure&, std::span<const GPRReg> registersPushedIntoFirstSlots);
+void emitFrameSetup(CCallHelpers&, const Procedure&, std::span<const GPRReg> registersPushedIntoFirstSlots, SetupMayStopFunction);
 void emitTeardownOfFrameThatPopsWords(CCallHelpers&, const Frame&, std::span<const GPRReg> registersPoppedOutOfWords);
 
 #if CPU(X86_64)

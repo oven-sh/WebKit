@@ -36,14 +36,14 @@ class RenderSVGResourceFEImage final : public RenderSVGResourceFilterPrimitive {
     WTF_MAKE_TZONE_ALLOCATED(RenderSVGResourceFEImage);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderSVGResourceFEImage);
 public:
-    RenderSVGResourceFEImage(SVGFEImageElement&, Style::ComputedStyle&&);
+    RenderSVGResourceFEImage(SVGFEImageElement&, UniqueRef<Style::ComputedStyle>&&);
     virtual ~RenderSVGResourceFEImage();
 
-    RenderImageResource& imageResource() const { return m_imageResource; }
+    RenderImageResource& imageResource() const LIFETIME_BOUND { return m_imageResource; }
 
 private:
     void willBeDestroyed() final;
-    void imageChanged(WrappedImagePtr, const IntRect* = nullptr) final;
+    void imageChanged(const Style::Image&, const IntRect* = nullptr) override final;
     void forEachStyleImage(NOESCAPE const ScopedLambda<void(Style::Image&)>&) override final;
 
     const UniqueRef<RenderImageResource> m_imageResource;

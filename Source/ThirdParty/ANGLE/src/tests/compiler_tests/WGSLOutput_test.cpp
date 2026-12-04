@@ -22,6 +22,7 @@ class WGSLVertexOutputTest : public MatchOutputCodeTest
     {
         ShCompileOptions defaultCompileOptions = {};
         defaultCompileOptions.validateAST      = true;
+        defaultCompileOptions.outputDebugInfo  = true;
         setDefaultCompileOptions(defaultCompileOptions);
     }
 };
@@ -33,6 +34,7 @@ class WGSLOutputTest : public MatchOutputCodeTest
     {
         ShCompileOptions defaultCompileOptions = {};
         defaultCompileOptions.validateAST      = true;
+        defaultCompileOptions.outputDebugInfo  = true;
         setDefaultCompileOptions(defaultCompileOptions);
 
         getResources()->MaxDrawBuffers = 2;
@@ -1041,12 +1043,12 @@ fn _umain()
 {
   for (var _ui : i32 = (0i); (_ui) < (5i); (_ui)++)
   {
-    ANGLE_postIncFunc_0(&((ANGLE_output_global._ucolor).x));
+    ANGLE_postIncPriv_0(&((ANGLE_output_global._ucolor).x));
   }
   var _ui : u32 = (0u);
   while ((ANGLE_postIncFunc_1(&(_ui))) < (5u))
   {
-    ANGLE_postIncFunc_0(&((ANGLE_output_global._ucolor).y));
+    ANGLE_postIncPriv_0(&((ANGLE_output_global._ucolor).y));
   }
   ANGLE_postIncPriv_2(&(ANGLE_output_global._ucolor));
   var _uiv : vec4<i32> = (vec4<i32>(1i, 2i, 3i, 4i));
@@ -2613,9 +2615,7 @@ void main() {
 }
 )";
 
-    // TODO(anglebug.com/389145696): these are incorrect translations in vertex shaders, They should
-    // be textureLoad(), as the basic textureSample*() functions aren't available in WGSL vertex
-    // shaders.
+    // Implicit-LOD lookups use an explicit LOD of 0 in vertex shaders.
     const std::string &outputString =
         R"(diagnostic(warning,derivative_uniformity);
 struct ANGLE_Output_Global {
@@ -2659,10 +2659,10 @@ struct ANGLEUniformBlock
 fn _umain()
 {
   (ANGLE_output_global.gl_Position_) = (vec4<f32>(0.0f, 0.0f, 0.0f, 0.0f));
-  (ANGLE_output_global.gl_Position_) += (textureSample(ANGLE_texture_samp2D, ANGLE_sampler_samp2D, (vec2<f32>(0.0f, 0.0f)).xy));
-  (ANGLE_output_global.gl_Position_) += (textureSample(ANGLE_texture_samp2D, ANGLE_sampler_samp2D, (vec3<f32>(0.0f, 0.0f, 0.0f)).xy / (vec3<f32>(0.0f, 0.0f, 0.0f)).z));
-  (ANGLE_output_global.gl_Position_) += (textureSample(ANGLE_texture_samp2D, ANGLE_sampler_samp2D, (vec4<f32>(0.0f, 0.0f, 0.0f, 0.0f)).xy / (vec4<f32>(0.0f, 0.0f, 0.0f, 0.0f)).w));
-  (ANGLE_output_global.gl_Position_) += (textureSample(ANGLE_texture_sampCube, ANGLE_sampler_sampCube, (vec3<f32>(0.0f, 0.0f, 0.0f)).xyz));
+  (ANGLE_output_global.gl_Position_) += (textureSampleLevel(ANGLE_texture_samp2D, ANGLE_sampler_samp2D, (vec2<f32>(0.0f, 0.0f)).xy, 0.0f));
+  (ANGLE_output_global.gl_Position_) += (textureSampleLevel(ANGLE_texture_samp2D, ANGLE_sampler_samp2D, (vec3<f32>(0.0f, 0.0f, 0.0f)).xy / (vec3<f32>(0.0f, 0.0f, 0.0f)).z, 0.0f));
+  (ANGLE_output_global.gl_Position_) += (textureSampleLevel(ANGLE_texture_samp2D, ANGLE_sampler_samp2D, (vec4<f32>(0.0f, 0.0f, 0.0f, 0.0f)).xy / (vec4<f32>(0.0f, 0.0f, 0.0f, 0.0f)).w, 0.0f));
+  (ANGLE_output_global.gl_Position_) += (textureSampleLevel(ANGLE_texture_sampCube, ANGLE_sampler_sampCube, (vec3<f32>(0.0f, 0.0f, 0.0f)).xyz, 0.0f));
   (ANGLE_output_global.gl_Position_) += (textureSampleLevel(ANGLE_texture_samp2D, ANGLE_sampler_samp2D, (vec2<f32>(0.0f, 0.0f)).xy, 0.0f));
   (ANGLE_output_global.gl_Position_) += (textureSampleLevel(ANGLE_texture_samp2D, ANGLE_sampler_samp2D, (vec3<f32>(0.0f, 0.0f, 0.0f)).xy / (vec3<f32>(0.0f, 0.0f, 0.0f)).z, 0.0f));
   (ANGLE_output_global.gl_Position_) += (textureSampleLevel(ANGLE_texture_samp2D, ANGLE_sampler_samp2D, (vec4<f32>(0.0f, 0.0f, 0.0f, 0.0f)).xy / (vec4<f32>(0.0f, 0.0f, 0.0f, 0.0f)).w, 0.0f));

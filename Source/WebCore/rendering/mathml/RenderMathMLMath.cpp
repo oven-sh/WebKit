@@ -41,7 +41,7 @@ using namespace MathMLNames;
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderMathMLMath);
 
-RenderMathMLMath::RenderMathMLMath(MathMLRowElement& element, Style::ComputedStyle&& style)
+RenderMathMLMath::RenderMathMLMath(MathMLRowElement& element, UniqueRef<Style::ComputedStyle>&& style)
     : RenderMathMLRow(Type::MathMLMath, element, WTF::move(style))
 {
     ASSERT(isRenderMathMLMath());
@@ -49,17 +49,14 @@ RenderMathMLMath::RenderMathMLMath(MathMLRowElement& element, Style::ComputedSty
 
 RenderMathMLMath::~RenderMathMLMath() = default;
 
-void RenderMathMLMath::centerChildren(LayoutUnit contentWidth)
+void RenderMathMLMath::moveInFlowChildrenHorizontally(LayoutUnit offset)
 {
-    auto centerBlockOffset = (logicalWidth() - contentWidth) / 2;
-    if (!centerBlockOffset)
+    if (!offset)
         return;
 
-    if (!style().writingMode().deprecatedIsLeftToRightDirection())
-        centerBlockOffset = -centerBlockOffset;
     for (CheckedPtr child = firstInFlowChildBox(); child; child = child->nextInFlowSiblingBox()) {
         auto repaintRect = child->checkForRepaintDuringLayout() ? std::make_optional(child->borderBoxRectInContainer()) : std::nullopt;
-        child->move(centerBlockOffset, { });
+        child->move(offset, { });
         if (repaintRect) {
             repaintRect->uniteEvenIfEmpty(child->borderBoxRectInContainer());
             repaintRectangle(*repaintRect);
@@ -91,20 +88,32 @@ void RenderMathMLMath::layoutBlock(RelayoutChildren relayoutChildren, LayoutUnit
     LayoutUnit width, ascent, descent;
     stretchVerticalOperatorsAndLayoutChildren();
     getContentBoundingBox(width, ascent, descent);
-    layoutRowItems(logicalWidth(), ascent);
+    layoutRowItems(width, ascent);
 
-    // Display formulas must be centered horizontally if there is extra space left.
-    // Otherwise, logical width must be updated to the content width to avoid truncation.
-    if (width < logicalWidth())
-        centerChildren(width);
-    else
-        setLogicalWidth(width);
+    // MathML Core: "if the computed display property is equal to block math then that math content box
+    // is rendered horizontally centered within the content box."
+    // CSS Box Alignment, safe: "If the size of the alignment subject overflows the alignment container,
+    // the alignment subject is instead aligned as if the alignment mode were flow-start."
+    auto availableContentWidth = logicalWidth() - borderAndPaddingLogicalWidth() - scrollbarLogicalWidth();
+    LayoutUnit centerOffset;
+    if (width < availableContentWidth)
+        centerOffset = (availableContentWidth - width) / 2;
+    else if (writingMode().isBidiRTL())
+        centerOffset = availableContentWidth - width;
+
+    auto contentLeft = borderAndPaddingLogicalLeft();
+    if (shouldPlaceVerticalScrollbarOnLeft())
+        contentLeft += scrollbarLogicalWidth();
+    moveInFlowChildrenHorizontally(contentLeft + centerOffset);
     shiftInFlowChildren(0_lu, borderAndPaddingBefore());
 
     setLogicalHeight(ascent + descent + borderAndPaddingLogicalHeight() + horizontalScrollbarHeight());
     updateLogicalHeight();
 
+    computeInFlowOverflow(blockStartRelativeContentBoxRect(), { ComputeOverflowOptions::MarginsExtendContentAreaX, ComputeOverflowOptions::MarginsExtendContentAreaY });
+
     layoutOutOfFlowBoxes(relayoutChildren);
+    addOverflowFromOutOfFlowBoxes();
 }
 
 }

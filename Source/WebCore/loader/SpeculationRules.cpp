@@ -29,6 +29,7 @@
 #include "Node.h"
 #include "ReferrerPolicy.h"
 #include <algorithm>
+#include <wtf/Borrow.h>
 #include <wtf/HashSet.h>
 #include <wtf/JSONValues.h>
 #include <wtf/NeverDestroyed.h>
@@ -402,8 +403,8 @@ Vector<URL> SpeculationRules::unregisterSpeculationRules(Node& sourceNode)
     Vector<URL> removedURLs;
     auto it = m_prefetchRulesByNode.find(sourceNode);
     if (it != m_prefetchRulesByNode.end()) {
-        for (const auto& rule : it->value) {
-            for (const auto& url : rule.urls)
+        for (const auto& rule : borrow(it->value)) {
+            for (const auto& url : borrow(rule.urls))
                 removedURLs.append(url);
         }
         m_prefetchRulesByNode.remove(it);

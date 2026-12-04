@@ -29,9 +29,9 @@
 
 #if ENABLE(WEBASSEMBLY)
 
-#include "CPU.h"
 #include "WasmPlan.h"
 #include <wtf/TZoneMallocInlines.h>
+#include <wtf/Vector.h>
 
 namespace JSC { namespace Wasm {
 
@@ -46,98 +46,99 @@ void Worklist::dump(PrintStream& out) const
     out.print("Queue Size = ", m_queue.size());
 }
 
-// The Thread class is designed to prevent threads from blocking when there is still work
-// in the queue. Wasm's Plans have some phases, Validiation, Preparation, and Completion,
-// that can only be done by one thread, and another phase, Compilation, that can be done
-// many threads. In order to stop a thread from wasting time we remove any plan that is
-// is currently in a single threaded state from the work queue so other plans can run.
-class Worklist::Thread final : public AutomaticThread {
-    WTF_MAKE_TZONE_ALLOCATED_INLINE(Thread);
-    WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(Thread);
-public:
-    using Base = AutomaticThread;
-    static Ref<Thread> create(const AbstractLocker& locker, Worklist& work)
-    {
-        return adoptRef(*new Thread(locker, work));
+bool Worklist::dequeuePlan(const AbstractLocker&, WorkerSlot& slot)
+{
+    while (!m_queue.isEmpty()) {
+        slot.element = m_queue.peek();
+        bool multiThreaded = slot.element.plan->multiThreaded();
+        // Only one thread should validate/prepare.
+        if (!multiThreaded)
+            m_queue.dequeue();
+
+        if (slot.element.plan->hasWork())
+            return true;
+
+        // There must be another thread linking this plan so we can dequeue and see if there is other work.
+        if (multiThreaded)
+            m_queue.dequeue();
+        slot.element = QueueElement();
     }
+    return false;
+}
 
-private:
-    Thread(const AbstractLocker& locker, Worklist& work)
-        : Base(locker, work.m_lock, work.m_planEnqueued.copyRef(), ThreadType::Compiler, compilerThreadQOS())
-        , worklist(work)
-    {
-
-    }
-
-    PollResult poll(const AbstractLocker&) final
-    {
-        auto& queue = worklist.m_queue;
-        synchronize.notifyAll();
-
-        while (!queue.isEmpty()) {
-            Priority priority = queue.peek().priority;
-            if (priority == Worklist::Priority::Shutdown)
-                return PollResult::Stop;
-
-            element = queue.peek();
-            // Only one thread should validate/prepare.
-            if (!queue.peek().plan->multiThreaded())
-                queue.dequeue();
-
-            if (element.plan->hasWork())
-                return PollResult::Work;
-
-            // There must be a another thread linking this plan so we can deque and see if there is other work.
-            queue.dequeue();
-            element = QueueElement();
-        }
-        return PollResult::Wait;
-    }
-
-    WorkResult work() final
-    {
+void Worklist::runOnSlot(WorkerSlot& slot)
+{
 #if USE(PROTECTED_JIT)
-        // Must be constructed before we allocate anything using
-        // SequesteredArenaMalloc
-        ArenaLifetime m_saLifetime { };
+    // Must be constructed before we allocate anything using
+    // SequesteredArenaMalloc
+    ArenaLifetime m_saLifetime { };
 #endif
 
-        auto complete = [&] (const AbstractLocker&) {
-            // We need to hold the lock to release our plan otherwise the main thread, while canceling plans
-            // might use after free the plan we are looking at
-            element = QueueElement();
-            return WorkResult::Continue;
-        };
+    auto complete = [&](const AbstractLocker& locker) {
+        // We need to hold the lock to release our plan otherwise the main thread, while canceling plans
+        // might use after free the plan we are looking at
+        slot.element = QueueElement();
+        slot.synchronize.notifyAll();
+        // Multithreaded plans stay in m_queue while running; dequeue completed ones before demand can drop to 0.
+        while (!m_queue.isEmpty() && m_queue.peek().plan && !m_queue.peek().plan->hasWork())
+            m_queue.dequeue();
+        publishDemand(locker);
+    };
 
-        Plan* plan = element.plan.get();
-        ASSERT(plan);
+    Plan* plan = slot.element.plan.get();
+    ASSERT(plan);
 
-        bool wasMultiThreaded = plan->multiThreaded();
-        plan->work();
+    bool wasMultiThreaded = plan->multiThreaded();
+    plan->work();
 
-        ASSERT(!plan->hasWork() || plan->multiThreaded());
-        if (plan->hasWork() && !wasMultiThreaded && plan->multiThreaded()) {
-            Locker locker { *worklist.m_lock };
-            element.setToNextPriority();
-            worklist.m_queue.enqueue(WTF::move(element));
-            worklist.m_planEnqueued->notifyAll(locker);
-            return complete(locker);
-        }
-
-        return complete(Locker { *worklist.m_lock });
+    ASSERT(!plan->hasWork() || plan->multiThreaded());
+    if (plan->hasWork() && !wasMultiThreaded && plan->multiThreaded()) {
+        Locker locker { m_lock };
+        slot.element.setToNextPriority();
+        m_queue.enqueue(WTF::move(slot.element));
+        complete(locker);
+        return;
     }
 
-    ASCIILiteral name() const final
+    complete(Locker { m_lock });
+}
+
+void Worklist::publishDemand(const AbstractLocker&)
+{
+    unsigned maxDemand = m_slots.size();
+    unsigned demand = 0;
+    for (auto& slot : m_slots) {
+        if (slot.element.plan)
+            demand++;
+    }
+    for (const auto& element : m_queue) {
+        if (demand >= maxDemand)
+            break;
+        if (element.plan && element.plan->hasWork())
+            demand += element.plan->multiThreaded() ? maxDemand : 1;
+    }
+    HelperThreadPool::singleton().setDemand(*this, std::min(demand, maxDemand));
+}
+
+auto Worklist::runOneTask() -> TaskResult
+{
+    WorkerSlot* slot = nullptr;
     {
-        return "Wasm Worklist Helper Thread"_s;
+        Locker locker { m_lock };
+        for (auto& candidate : m_slots) {
+            if (!candidate.element.plan) {
+                slot = &candidate;
+                break;
+            }
+        }
+        if (!slot || !dequeuePlan(locker, *slot)) {
+            publishDemand(locker);
+            return TaskResult::NoWork;
+        }
     }
-
-public:
-    Condition synchronize;
-    Worklist& worklist;
-    // We can only modify element when holding the lock. A synchronous compile might look at each thread's tasks in order to boost the priority.
-    QueueElement element;
-};
+    runOnSlot(*slot);
+    return TaskResult::Ran;
+}
 
 void Worklist::QueueElement::setToNextPriority()
 {
@@ -155,7 +156,7 @@ void Worklist::QueueElement::setToNextPriority()
 
 void Worklist::enqueue(Ref<Plan> plan)
 {
-    Locker locker { *m_lock };
+    Locker locker { m_lock };
 
     if (ASSERT_ENABLED) {
         for (const auto& element : m_queue)
@@ -164,17 +165,14 @@ void Worklist::enqueue(Ref<Plan> plan)
 
     dataLogLnIf(WasmWorklistInternal::verbose, "Enqueuing plan");
     bool multiThreaded = plan->multiThreaded();
-    m_queue.enqueue({ multiThreaded ? Priority::Compilation : Priority::Preparation, nextTicket(),  WTF::move(plan) });
-    if (multiThreaded)
-        m_planEnqueued->notifyAll(locker);
-    else
-        m_planEnqueued->notifyOne(locker);
+    m_queue.enqueue({ multiThreaded ? Priority::Compilation : Priority::Preparation, nextTicket(), WTF::move(plan) });
+    publishDemand(locker);
 }
 
 void Worklist::completePlanSynchronously(Plan& plan)
 {
     {
-        Locker locker { *m_lock };
+        Locker locker { m_lock };
         m_queue.increaseKey([&] (QueueElement& element) {
             if (element.plan == &plan) {
                 element.priority = Priority::Synchronous;
@@ -183,9 +181,9 @@ void Worklist::completePlanSynchronously(Plan& plan)
             return false;
         });
 
-        for (auto& thread : m_threads) {
-            if (thread->element.plan == &plan)
-                thread->element.priority = Priority::Synchronous;
+        for (auto& slot : m_slots) {
+            if (slot.element.plan == &plan)
+                slot.element.priority = Priority::Synchronous;
         }
     }
 
@@ -194,7 +192,7 @@ void Worklist::completePlanSynchronously(Plan& plan)
 
 void Worklist::stopAllPlansForContext(VM& vm)
 {
-    Locker locker { *m_lock };
+    Locker locker { m_lock };
     Vector<QueueElement> elements;
     while (!m_queue.isEmpty()) {
         QueueElement element = m_queue.dequeue();
@@ -206,37 +204,26 @@ void Worklist::stopAllPlansForContext(VM& vm)
     for (auto& element : elements)
         m_queue.enqueue(WTF::move(element));
 
-    for (auto& thread : m_threads) {
-        if (thread->element.plan) {
-            bool didCancel = thread->element.plan->tryRemoveContextAndCancelIfLast(vm);
-            if (didCancel) {
-                // We don't have to worry about the deadlocking since the thread can't block without checking for a new plan and must hold the lock to do so.
-                thread->synchronize.wait(*m_lock);
-            }
+    for (auto& slot : m_slots) {
+        RefPtr plan = slot.element.plan;
+        if (plan && plan->tryRemoveContextAndCancelIfLast(vm)) {
+            while (slot.element.plan == plan)
+                slot.synchronize.wait(m_lock);
         }
     }
+
+    publishDemand(locker);
 }
 
 Worklist::Worklist()
-    : m_lock(Box<Lock>::create())
-    , m_planEnqueued(AutomaticThreadCondition::create())
+    : m_slots(HelperThreadPool::singleton().maxConcurrency(HelperThreadClass::Wasm))
 {
-    unsigned numberOfCompilationThreads = Options::useConcurrentJIT() ? Options::numberOfWasmCompilerThreads() : 1;
-    Locker locker { *m_lock };
-    m_threads = Vector<Ref<Thread>>(numberOfCompilationThreads, [&](size_t) {
-        return Worklist::Thread::create(locker, *this);
-    });
+    HelperThreadPool::singleton().registerClient(*this, HelperThreadClass::Wasm, m_slots.size());
 }
 
 Worklist::~Worklist()
 {
-    {
-        Locker locker { *m_lock };
-        m_queue.enqueue({ Priority::Shutdown, nextTicket(), nullptr });
-        m_planEnqueued->notifyAll(locker);
-    }
-    for (unsigned i = 0; i < m_threads.size(); ++i)
-        Ref { m_threads[i] }->join();
+    HelperThreadPool::singleton().unregisterClient(*this);
 }
 
 static Worklist* globalWorklist;

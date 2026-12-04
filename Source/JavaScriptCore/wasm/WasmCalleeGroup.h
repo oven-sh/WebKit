@@ -184,6 +184,7 @@ public:
     // published; m_bbqCalleeLock covers the pointer itself. Thread safety analysis cannot express
     // this, hence WTF_IGNORES_THREAD_SAFETY_ANALYSIS.
     RefPtr<BBQCallee> tryGetBBQCalleeForLoopOSRConcurrently(VM&, FunctionCodeIndex) WTF_IGNORES_THREAD_SAFETY_ANALYSIS;
+    RefPtr<BBQCallee> tryGetBBQCalleeConcurrently(FunctionCodeIndex) WTF_IGNORES_THREAD_SAFETY_ANALYSIS;
 #endif
 #if ENABLE(WEBASSEMBLY_OMGJIT)
     RefPtr<OMGCallee> tryGetOMGCalleeConcurrently(FunctionCodeIndex) WTF_IGNORES_THREAD_SAFETY_ANALYSIS;
@@ -239,11 +240,13 @@ public:
     void releaseBBQCallee(const AbstractLocker&, FunctionCodeIndex) WTF_REQUIRES_LOCK(m_lock);
 #endif
 
-    CodePtr<WasmEntryPtrTag>* entrypointLoadLocationFromFunctionIndexSpace(FunctionSpaceIndex functionIndexSpace)
+    // Entering a function here reaches whichever tier is current, so callers may cache it, or call it directly,
+    // for as long as this group is alive.
+    CodePtr<WasmEntryPtrTag> entrypointFromFunctionIndexSpace(FunctionSpaceIndex functionIndexSpace) const
     {
         RELEASE_ASSERT(functionIndexSpace >= functionImportCount());
         unsigned calleeIndex = functionIndexSpace - functionImportCount();
-        return &m_wasmIndirectCallEntrypoints[calleeIndex];
+        return m_wasmIndirectCallEntrypoints[calleeIndex];
     }
 
     RefPtr<Wasm::IPIntCallee> wasmCalleeFromFunctionIndexSpace(FunctionSpaceIndex functionIndexSpace)
@@ -285,6 +288,10 @@ private:
     void takeEntrypoints(const ModuleInformation&);
     CodePtr<WasmEntryPtrTag> interpreterEntrypoint(unsigned functionCodeIndex) const;
     void setCompilationFinished() WTF_REQUIRES_LOCK(m_lock);
+    [[nodiscard]] bool initializeEntrypoints();
+#if ENABLE(WEBASSEMBLY_OMGJIT) || ENABLE(WEBASSEMBLY_BBQJIT)
+    bool tryCreateEntryGates();
+#endif
 
     OptimizedCallees* optimizedCalleesTuple(const AbstractLocker&, FunctionCodeIndex index) WTF_REQUIRES_LOCK(m_lock)
     {
@@ -336,21 +343,27 @@ private:
     Vector<Ref<OptimizingJITCallee>, 4> m_pendingPublishCallees WTF_GUARDED_BY_LOCK(m_lock);
 #endif
     const Ref<IPIntCallees> m_ipintCallees;
-    UncheckedKeyHashMap<uint32_t, RefPtr<JSToWasmCallee>, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_jsToWasmCallees WTF_GUARDED_BY_LOCK(m_jsToWasmCalleesLock);
+    HashMap<uint32_t, RefPtr<JSToWasmCallee>> m_jsToWasmCallees WTF_GUARDED_BY_LOCK(m_jsToWasmCalleesLock);
     mutable Lock m_jsToWasmCalleesLock;
 #if ENABLE(WEBASSEMBLY_BBQJIT) || ENABLE(WEBASSEMBLY_OMGJIT)
     // FIXME: We should probably find some way to prune dead entries periodically.
-    UncheckedKeyHashMap<uint32_t, ThreadSafeWeakPtr<OMGOSREntryCallee>, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_osrEntryCallees WTF_GUARDED_BY_LOCK(m_lock);
+    HashMap<uint32_t, ThreadSafeWeakPtr<OMGOSREntryCallee>> m_osrEntryCallees WTF_GUARDED_BY_LOCK(m_lock);
 #endif
 
     // functionCodeIndex -> functionCodeIndex of internal functions that have direct JIT callsites to the lhs.
     // Note, this can grow over time since OMG inlining can add to the set of callers and we'll tranisition from
     // a sparse adjacency matrix to a bit vector based one if that's more space efficient.
     // FIXME: This should be a WTF class and we should use it in the JIT Plans.
-    using SparseCallers = UncheckedKeyHashSet<uint32_t, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>>;
+    using SparseCallers = HashSet<uint32_t>;
     using DenseCallers = BitVector;
     FixedVector<Variant<SparseCallers, DenseCallers>> m_callers WTF_GUARDED_BY_LOCK(m_lock);
+    // Never changes once initialized. When functions can tier up, each entry is the function's gate.
     FixedVector<CodePtr<WasmEntryPtrTag>> m_wasmIndirectCallEntrypoints;
+#if ENABLE(WEBASSEMBLY_OMGJIT) || ENABLE(WEBASSEMBLY_BBQJIT)
+    // One patchable jump per function to its current tier, see tryCreateEntryGates().
+    MacroAssemblerCodeRef<WasmEntryPtrTag> m_entryGatesCode;
+    FixedVector<CodeLocationNearCall<WasmEntryPtrTag>> m_entryGates;
+#endif
     FixedVector<RefPtr<Wasm::IPIntCallee>> m_wasmIndirectCallWasmCallees;
     FixedVector<MacroAssemblerCodeRef<WasmEntryPtrTag>> m_wasmToWasmExitStubs;
     bool m_crashesOnInterpreterUse { false };

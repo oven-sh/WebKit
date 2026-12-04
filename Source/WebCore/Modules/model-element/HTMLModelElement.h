@@ -134,7 +134,7 @@ public:
     // MARK: DOM Functions and Attributes
 
     using ReadyPromise = DOMPromiseProxyWithResolveCallback<IDLInterface<HTMLModelElement>>;
-    ReadyPromise& ready() { return m_readyPromise.get(); }
+    ReadyPromise& ready() LIFETIME_BOUND { return m_readyPromise.get(); }
 
     NODELETE WEBCORE_EXPORT RefPtr<Model> model() const;
 
@@ -150,7 +150,7 @@ public:
 
 #if ENABLE(MODEL_ELEMENT_ENVIRONMENT_MAP)
     using EnvironmentMapPromise = DOMPromiseProxy<IDLUndefined>;
-    EnvironmentMapPromise& environmentMapReady() { return m_environmentMapReadyPromise.get(); }
+    EnvironmentMapPromise& environmentMapReady() LIFETIME_BOUND { return m_environmentMapReadyPromise.get(); }
 
     const URL& environmentMap() const;
 #if ENABLE(SPATIAL_PORTAL)
@@ -182,6 +182,7 @@ public:
 
 #if ENABLE(MODEL_ELEMENT_IMMERSIVE)
     void requestImmersive(DOMPromiseDeferred<void>&&);
+    std::optional<LayerHostingContextIdentifier> immersiveContextID() const { return m_immersiveContextID; }
 #endif
 
     NODELETE WEBCORE_EXPORT bool supportsDragging() const;
@@ -286,7 +287,6 @@ private:
     HTMLElement& asHTMLElement() final { return *this; }
     bool isImmersiveEnabled() const final;
     void prepareImmersivePresentation(CompletionHandler<void(ExceptionOr<void>)>&&) final;
-    void presentImmersivePresentation(ChromeClient&, CompletionHandler<void(bool)>&&) final;
     void exitImmersivePresentation(CompletionHandler<void()>&&) final;
 #endif
 
@@ -300,7 +300,7 @@ private:
     void collectPresentationalHintsForAttribute(const QualifiedName&, const AtomString&, MutableStyleProperties&) final;
 
     // Rendering overrides.
-    RenderPtr<RenderElement> createElementRenderer(Style::ComputedStyle&&, const RenderTreePosition&) final;
+    RenderPtr<RenderElement> createElementRenderer(UniqueRef<Style::ComputedStyle>&&, const RenderTreePosition&) final;
     bool isReplaced(const Style::ComputedStyle* = nullptr) const final;
     NODELETE bool rendersFallbackContent() const;
     bool rendererIsNeeded(const Style::ComputedStyle&) final;

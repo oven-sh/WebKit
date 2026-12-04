@@ -59,9 +59,9 @@ public:
     WebCore::ProcessIdentifier lastProcessIdentifier() const { return m_lastProcessIdentifier; }
     void setLastProcessIdentifier(const WebCore::ProcessIdentifier& identifier) { m_lastProcessIdentifier = identifier; }
 
-    BrowsingContextGroup* browsingContextGroup() const { return m_browsingContextGroup.get(); }
+    BrowsingContextGroup* browsingContextGroup() const LIFETIME_BOUND { return m_browsingContextGroup.get(); }
 
-    NODELETE const FrameState& mainFrameState() const;
+    NODELETE const FrameState& mainFrameState() const LIFETIME_BOUND;
     Ref<FrameState> copyMainFrameState() const;
     Ref<FrameState> copyMainFrameStateWithChildren() const;
 
@@ -72,27 +72,25 @@ public:
 
     const URL& resourceDirectoryURL() const LIFETIME_BOUND { return m_resourceDirectoryURL; }
     void setResourceDirectoryURL(URL&& url) { m_resourceDirectoryURL = WTF::move(url); }
-    RefPtr<WebsiteDataStore> dataStoreForWebArchive() const { return m_dataStoreForWebArchive; }
-    void setDataStoreForWebArchive(WebsiteDataStore* dataStore) { m_dataStoreForWebArchive = dataStore; }
 
     bool itemIsClone(const WebBackForwardListItem&);
     bool hasSameMainFrameHistoryEntry(const WebBackForwardListItem&) const;
 
 #if PLATFORM(COCOA) || PLATFORM(GTK) || PLATFORM(WPE)
-    ViewSnapshot* snapshot() const { return m_snapshot.get(); }
+    ViewSnapshot* snapshot() const LIFETIME_BOUND { return m_snapshot.get(); }
     void setSnapshot(RefPtr<ViewSnapshot>&& snapshot) { m_snapshot = WTF::move(snapshot); }
 #endif
 
     void wasRemovedFromBackForwardList();
 
-    WebBackForwardCacheEntry* backForwardCacheEntry() const { return m_backForwardCacheEntry.get(); }
+    WebBackForwardCacheEntry* backForwardCacheEntry() const LIFETIME_BOUND { return m_backForwardCacheEntry.get(); }
     NODELETE WebBackForwardCacheEntry* backForwardCacheEntryForProcess(WebCore::ProcessIdentifier) const;
 
     NODELETE SuspendedPageProxy* suspendedPage() const;
 
     std::optional<WebCore::FrameIdentifier> navigatedFrameID() const { return m_navigatedFrameID; }
 
-    NODELETE WebBackForwardListFrameItem& navigatedFrameItem() const;
+    NODELETE WebBackForwardListFrameItem& navigatedFrameItem() const LIFETIME_BOUND;
 
     // rdar://168057355
     WebBackForwardListFrameItem* WTF_NONNULL mainFrameItemPtrForSwift() const SWIFT_NAME(mainFrameItem()) { return &mainFrameItem(); }
@@ -114,8 +112,6 @@ private:
 
     friend class WebBackForwardCache;
     void setBackForwardCacheEntry(RefPtr<WebBackForwardCacheEntry>&&);
-
-    RefPtr<WebsiteDataStore> m_dataStoreForWebArchive;
 
     const WebCore::BackForwardItemIdentifier m_identifier;
     const Ref<WebBackForwardListFrameItem> m_mainFrameItem;

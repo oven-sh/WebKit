@@ -37,7 +37,7 @@ class RenderVideo final : public RenderMedia {
     WTF_MAKE_TZONE_ALLOCATED(RenderVideo);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderVideo);
 public:
-    RenderVideo(HTMLVideoElement&, Style::ComputedStyle&&);
+    RenderVideo(HTMLVideoElement&, UniqueRef<Style::ComputedStyle>&&);
     virtual ~RenderVideo();
 
     NODELETE WEBCORE_EXPORT HTMLVideoElement& videoElement() const;
@@ -84,7 +84,7 @@ private:
     std::optional<LayoutRect> objectFitContentsRectForFullscreenCompositing(const LayoutRect&) const;
     LayoutSize posterAwareIntrinsicSize() const;
 
-    void imageChanged(WrappedImagePtr, const IntRect*) final;
+    void imageChanged(const Style::Image&, const IntRect*) override final;
 
     ASCIILiteral renderName() const final { return "RenderVideo"_s; }
 

@@ -60,14 +60,14 @@ public:
     void setLabel(String&&);
 
     using MapAsyncPromise = DOMPromiseDeferred<void>;
-    void mapAsync(GPUMapModeFlags, GPUSize64 offset, std::optional<GPUSize64> sizeForMap, MapAsyncPromise&&);
+    void mapAsync(ScriptExecutionContext&, GPUMapModeFlags, GPUSize64 offset, std::optional<GPUSize64> sizeForMap, MapAsyncPromise&&);
     ExceptionOr<Ref<JSC::ArrayBuffer>> getMappedRange(GPUSize64 offset, std::optional<GPUSize64> rangeSize);
     void unmap(ScriptExecutionContext&);
 
     void destroy(ScriptExecutionContext&);
 
-    ::WebGPU::Buffer& backing() { return m_backing; }
-    const ::WebGPU::Buffer& backing() const { return m_backing; }
+    ::WebGPU::Buffer& backing() LIFETIME_BOUND { return m_backing; }
+    const ::WebGPU::Buffer& backing() const LIFETIME_BOUND { return m_backing; }
 
     NODELETE GPUDevice* device() const;
 
@@ -104,7 +104,7 @@ private:
     WeakPtr<GPUDevice, WeakPtrImplWithEventTargetData> m_device;
     using MappedRanges = WTF::RangeSet<WTF::Range<size_t>>;
     MappedRanges m_mappedRanges;
-    HashSet<size_t, DefaultHash<size_t>, WTF::UnsignedWithZeroKeyHashTraits<size_t>> m_mappedPoints;
+    HashSet<size_t> m_mappedPoints;
     bool m_destroyed { false };
     bool m_mappedAtCreation { false };
     std::atomic<size_t> m_memoryCost { 0 }; // Atomic, accessed from arbitrary thread by GC.

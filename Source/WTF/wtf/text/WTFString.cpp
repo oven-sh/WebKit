@@ -35,7 +35,6 @@
 #include <wtf/text/MakeString.h>
 #include <wtf/text/StringBuilder.h>
 #include <wtf/text/StringToIntegerConversion.h>
-#include <wtf/unicode/UTF8Conversion.h>
 
 namespace WTF {
 
@@ -387,9 +386,7 @@ Vector<String> String::splitAllowingEmptyEntries(StringView separator) const
 
 ASCIICString String::ascii() const
 {
-    if (is8Bit())
-        return StringImpl::asciiForCharacters(span8());
-    return StringImpl::asciiForCharacters(span16());
+    return StringView { *this }.ascii();
 }
 
 Latin1CString String::latin1() const
@@ -412,23 +409,6 @@ Latin1CString String::latin1() const
         characterBuffer[characterBufferIndex++] = !isLatin1(character) ? Latin1Character { '?' } : static_cast<Latin1Character>(character);
 
     return result;
-}
-
-std::expected<UTF8CString, UTF8ConversionError> String::tryGetUTF8(ConversionMode mode) const
-{
-    SUPPRESS_UNCOUNTED_ARG return m_impl ? m_impl->tryGetUTF8(mode) : UTF8CString { u8""_span };
-}
-
-std::expected<UTF8CString, UTF8ConversionError> String::tryGetUTF8() const
-{
-    return tryGetUTF8(LenientConversion);
-}
-
-UTF8CString String::utf8(ConversionMode mode) const
-{
-    auto expectedString = tryGetUTF8(mode);
-    RELEASE_ASSERT(expectedString);
-    return expectedString.value();
 }
 
 String String::make8Bit(std::span<const char16_t> source)
@@ -456,25 +436,7 @@ String String::fromUTF8(std::span<const char8_t> codeUnits)
 
 String String::fromUTF8ReplacingInvalidSequences(std::span<const char8_t> string)
 {
-    if (!string.data())
-        return { };
-
-    RELEASE_ASSERT(string.size() <= String::MaxLength);
-
-    if (string.empty())
-        return emptyString();
-
-    if (charactersAreAllASCII(string))
-        return StringImpl::create(byteCast<Latin1Character>(string));
-
-    Vector<char16_t, 1024> buffer(string.size());
-
-    auto result = Unicode::convertReplacingInvalidSequences(string, buffer.mutableSpan());
-    if (result.code != Unicode::ConversionResultCode::Success)
-        return { };
-
-    RELEASE_ASSERT_WITH_SECURITY_IMPLICATION(result.buffer.size() <= string.size());
-    return StringImpl::create(result.buffer);
+    return StringImpl::createReplacingInvalidSequences(string);
 }
 
 String String::fromUTF8WithLatin1Fallback(std::span<const char8_t> string)

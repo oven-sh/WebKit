@@ -160,7 +160,6 @@ GPRReg SpeculativeJIT::fillJSValue(Edge edge)
 
 void SpeculativeJIT::cachedGetById(Node* node, CodeOrigin codeOrigin, GPRReg baseGPR, GPRReg resultGPR, CacheableIdentifier identifier, bool needsBaseCellCheck, AccessType type, CacheType cacheType)
 {
-    UNUSED_PARAM(node);
     CallSiteIndex callSite = recordCallSiteAndGenerateExceptionHandlingOSRExitIfNeeded(codeOrigin, m_stream.size());
     RegisterSet usedRegisters = this->usedRegisters();
 
@@ -175,6 +174,11 @@ void SpeculativeJIT::cachedGetById(Node* node, CodeOrigin codeOrigin, GPRReg bas
     JITGetByIdGenerator gen(
         codeBlock(), propertyCache, JITType::DFGJIT, codeOrigin, callSite, usedRegisters, identifier,
         BaselineJITRegisters::GetById::baseGPR, resultGPR, BaselineJITRegisters::GetById::propertyCacheGPR, type, cacheType);
+    if (node->hasGetByIdData() && node->getByIdData().m_throwsIfAbsent) {
+        WTF::visit([&](auto* propertyCache) {
+            propertyCache->throwsIfAbsent = true;
+        }, propertyCache);
+    }
     JumpList slowCases;
     if (needsBaseCellCheck)
         slowCases.append(branchIfNotCell(BaselineJITRegisters::GetById::baseGPR));
@@ -1120,7 +1124,7 @@ void SpeculativeJIT::emitCall(Node* node)
             return;
         }
 
-        auto* callLinkInfo = jitCode()->common.m_directCallLinkInfos.add(m_currentNode->origin.semantic, DirectCallLinkInfo::UseDataIC::No, m_graph.m_codeBlock, executable);
+        auto* callLinkInfo = m_jitCode->common.m_directCallLinkInfos.add(m_currentNode->origin.semantic, DirectCallLinkInfo::UseDataIC::No, m_graph.m_codeBlock, executable);
         callLinkInfo->setCallType(callType);
         callLinkInfo->setMaxArgumentCountIncludingThis(numAllocatedArgs);
 
@@ -3595,6 +3599,10 @@ void SpeculativeJIT::compile(Node* node)
     case ArithAbs:
         compileArithAbs(node);
         break;
+
+    case ArithSign:
+        compileArithSign(node);
+        break;
         
     case ArithMin:
     case ArithMax: {
@@ -5090,6 +5098,11 @@ void SpeculativeJIT::compile(Node* node)
 
     case GetPrototypeOf: {
         compileGetPrototypeOf(node);
+        break;
+    }
+
+    case GetTypedArrayBuffer: {
+        compileGetTypedArrayBuffer(node);
         break;
     }
 
@@ -7384,8 +7397,6 @@ void SpeculativeJIT::compileDeleteByVal(Node* node)
             codeBlock(), propertyCache, JITType::DFGJIT, codeOrigin, callSite, node->ecmaMode().isStrict() ? AccessType::DeleteByValStrict : AccessType::DeleteByValSloppy, usedRegisters,
             BaselineJITRegisters::DelByVal::baseGPR, BaselineJITRegisters::DelByVal::propertyGPR, resultGPR, BaselineJITRegisters::DelByVal::propertyCacheGPR);
         JumpList slowCases;
-        if (needsTypeCheck(node->child2(), SpecCell))
-            slowCases.append(branchIfNotCell(BaselineJITRegisters::DelByVal::propertyGPR));
 
         auto* operation = node->ecmaMode().isStrict() ? operationDeleteByValStrictOptimize : operationDeleteByValSloppyOptimize;
 
@@ -8316,7 +8327,6 @@ void SpeculativeJIT::compileGetByValMegamorphic(Node* node)
     GPRReg scratch3GPR = scratch3.gpr();
     GPRReg scratch4GPR = scratch4.gpr();
 
-    speculateObject(m_graph.child(node, 0), baseGPR);
     bool propertyIsString = subscriptUseKind == StringUse;
     bool propertyIsSymbol = subscriptUseKind == SymbolUse;
     if (propertyIsString)
@@ -8333,7 +8343,12 @@ void SpeculativeJIT::compileGetByValMegamorphic(Node* node)
 
     JumpList slowCases = loadCacheableIdentifierImpl(subscriptGPR, scratch4GPR, propertyIsString, propertyIsSymbol, !propertyIsSymbol && canBeRope(m_graph.child(node, 1)));
 
-    slowCases.append(loadMegamorphicProperty(vm(), baseGPR, scratch4GPR, nullptr, scratch3GPR, scratch1GPR, scratch2GPR, scratch3GPR));
+    JSGlobalObject* globalObject = m_graph.globalObjectFor(node->origin.semantic);
+    move(baseGPR, scratch1GPR);
+    auto notString = branchIfNotString(baseGPR);
+    loadLinkableConstant(LinkableConstant(*this, globalObject->stringPrototype()), scratch1GPR);
+    notString.link(this);
+    slowCases.append(loadMegamorphicProperty(vm(), baseGPR, scratch1GPR, scratch4GPR, nullptr, scratch3GPR, scratch1GPR, scratch2GPR, scratch3GPR));
     addSlowPathGenerator(slowPathCall(slowCases, this, operationGetByValMegamorphicGeneric, scratch3GPR, LinkableConstant::globalObject(*this, node), baseGPR, subscriptGPR));
     jsValueResult(scratch3GPR, node);
 }
@@ -8549,7 +8564,7 @@ void SpeculativeJIT::compileEnumeratorPutByVal(Node* node)
             // FIXME: If we know there's only one structure for base we can just embed it here.
             load32(Address(baseGPR, JSCell::structureIDOffset()), scratchGPR);
 
-            genericOrRecoverCase.append(branch32(NotEqual, scratchGPR, Address(enumeratorGPR, JSPropertyNameEnumerator::cachedStructureIDOffset())));
+            genericOrRecoverCase.append(branch32(NotEqual, scratchGPR, Address(enumeratorGPR, JSPropertyNameEnumerator::cachedStructureIDForNamesAndOffsetsOffset())));
             emitNonNullDecodeZeroExtendedStructureID(scratchGPR, scratchGPR);
             genericOrRecoverCase.append(branchTest32(NonZero, Address(scratchGPR, Structure::bitFieldOffset()), TrustedImm32(Structure::s_hasReadOnlyOrGetterSetterPropertiesExcludingProtoBits | Structure::s_isWatchingReplacementBits | Structure::s_anyImmutablePropertiesBits)));
 
@@ -8831,19 +8846,21 @@ void SpeculativeJIT::compileCreateClonedArguments(Node* node)
     cellResult(resultGPR, node);
 }
 
-void SpeculativeJIT::unboxRealNumberDouble(Node* node, FPRReg boxedFPR, FPRReg resultFPR, GPRReg scratchGPR)
+void SpeculativeJIT::unboxNumberAsDouble(Node* node, FPRReg boxedFPR, FPRReg resultFPR, GPRReg scratchGPR)
 {
     ASSERT(boxedFPR != resultFPR);
 
     move64ToDouble(TrustedImm64(std::bit_cast<uint64_t>(JSValue::DoubleEncodeOffset)), resultFPR);
     sub64(boxedFPR, resultFPR, resultFPR);
-    auto doneCase = branchIfNotNaN(resultFPR);
+    JumpList doneCases;
+    doneCases.append(branchIfNotNaN(resultFPR));
 
     moveDoubleTo64(boxedFPR, scratchGPR);
-    speculationCheck(BadType, JSValueSource { }, node, branchIfNotInt32(scratchGPR));
+    speculationCheck(BadType, JSValueSource { }, node, branchIfNotNumber(scratchGPR));
+    doneCases.append(branchIfNotInt32(scratchGPR));
     convertInt32ToDouble(scratchGPR, resultFPR);
 
-    doneCase.link(this);
+    doneCases.link(this);
 }
 
 void SpeculativeJIT::boxDoubleAsDouble(FPRReg inputFPR, FPRReg resultFPR)

@@ -76,7 +76,6 @@ public:
     OrderRecorder(const Image& image, int file)
         : m_image(image)
         , m_code(const_cast<uint8_t*>(image.code().data()))
-        , m_original(image.bytes().data() + image.header().codeOffset)
         , m_functionsEnd(image.header().code.functionsEnd)
         , m_numberOfUnits(image.header().counts.functions)
         , m_file(file)
@@ -103,7 +102,7 @@ private:
         char kind;
         uint32_t rank;
     };
-    using NumberMap = UncheckedKeyHashMap<uint32_t, uint32_t, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>>;
+    using NumberMap = HashMap<uint32_t, uint32_t, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>>;
     UnitName nameUnit(uint32_t unit) WTF_REQUIRES_LOCK(m_lock);
     void appendLineForUnit(Vector<uint8_t>&, const ModuleTable&, uint32_t unit) WTF_REQUIRES_LOCK(m_lock);
     void findBodies() WTF_REQUIRES_LOCK(m_lock);
@@ -116,7 +115,7 @@ private:
 
     const Image& m_image;
     uint8_t* const m_code;
-    const uint8_t* m_original;
+    const uint8_t* m_original { nullptr };
     const uint32_t m_functionsEnd;
     const uint32_t m_numberOfUnits;
     const int m_file;
@@ -133,7 +132,7 @@ private:
     uint32_t m_numberOfListedUnits WTF_GUARDED_BY_LOCK(m_lock) { 0 };
     Vector<uint8_t> m_bytesToWrite WTF_GUARDED_BY_LOCK(m_lock);
     bool m_hasWrittenNumberOfFunctions WTF_GUARDED_BY_LOCK(m_lock) { false };
-    UncheckedKeyHashMap<String, uint32_t> m_numbersOfFiles WTF_GUARDED_BY_LOCK(m_lock);
+    HashMap<String, uint32_t> m_numbersOfFiles WTF_GUARDED_BY_LOCK(m_lock);
     NumberMap m_firstFunctionsOfModules WTF_GUARDED_BY_LOCK(m_lock);
     Vector<uint32_t> m_ranksOfOtherUnits WTF_GUARDED_BY_LOCK(m_lock);
     static constexpr uint32_t noBody = UINT32_MAX;
@@ -274,13 +273,11 @@ ASCIILiteral OrderRecorder::start()
     m_size = WTF::roundUpToMultipleOf(pageSize(), static_cast<size_t>(m_functionsEnd));
     if (!m_numberOfUnits || m_size > m_image.header().executableSize || reinterpret_cast<uintptr_t>(m_code) % pageSize())
         return "the program has no code that could be recorded"_s;
-    if (m_original == m_code) {
-        void* copy = mapMemoryForRecorder(m_size);
-        if (!copy)
-            return "there is not enough memory"_s;
-        memcpy(copy, m_code, m_size);
-        m_original = static_cast<const uint8_t*>(copy);
-    }
+    void* copy = mapMemoryForRecorder(m_size);
+    if (!copy)
+        return "there is not enough memory"_s;
+    memcpy(copy, m_code, m_size);
+    m_original = static_cast<const uint8_t*>(copy);
     m_copyOfPage = static_cast<uint8_t*>(mapMemoryForRecorder(m_size / pageSize()));
     m_wasEntered = static_cast<uint8_t*>(mapMemoryForRecorder(m_numberOfUnits));
     m_enteredUnits = static_cast<uint32_t*>(mapMemoryForRecorder(m_numberOfUnits * sizeof(uint32_t)));
@@ -314,7 +311,7 @@ ASCIILiteral OrderRecorder::start()
 
 static void appendTextToOrder(Vector<uint8_t>& out, StringView text)
 {
-    for (uint8_t byte : byteCast<uint8_t>(text.utf8().span()))
+    for (uint8_t byte : byteCast<uint8_t>(makeUTF8CString(text).span()))
         out.append(std::max<uint8_t>(byte, ' '));
 }
 
@@ -420,7 +417,7 @@ HashOfNames OrderRecorder::hashNamesOfFile(uint32_t first, ModuleID module) cons
         if (definition && definition->source != module)
             break;
         if (definition)
-            hash.add(byteCast<uint8_t>(writtenFunctionName(FunctionID(function)).utf8().span()));
+            hash.add(byteCast<uint8_t>(makeUTF8CString(writtenFunctionName(FunctionID(function))).span()));
     }
     return hash;
 }

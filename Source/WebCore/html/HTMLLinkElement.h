@@ -68,7 +68,7 @@ public:
 
     NODELETE std::optional<LinkIconType> iconType() const;
 
-    CSSStyleSheet* sheet() const { return m_sheet.get(); }
+    CSSStyleSheet* sheet() const LIFETIME_BOUND { return m_sheet.get(); }
 
     NODELETE bool styleSheetIsLoading() const;
 
@@ -161,7 +161,6 @@ private:
 
     String m_type;
     String m_media;
-    String m_integrityMetadataForPendingSheetRequest;
     URL m_url;
     const std::unique_ptr<DOMTokenList> m_sizes;
     const std::unique_ptr<DOMTokenList> m_relList;

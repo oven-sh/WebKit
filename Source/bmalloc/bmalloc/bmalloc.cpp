@@ -35,6 +35,7 @@
 #include "tagged_bmalloc_heap_utils.h"
 #include "pas_page_sharing_pool.h"
 #include "pas_platform.h"
+#include "pas_prefault_supply.h"
 #include "pas_probabilistic_guard_malloc_allocator.h"
 #include "pas_scavenger.h"
 #include "pas_thread_local_cache.h"
@@ -63,6 +64,24 @@ pas_primitive_heap_ref gigacageHeaps[static_cast<size_t>(Gigacage::NumberOfKinds
 void* mallocOutOfLine(size_t size, CompactAllocationMode mode, HeapKind kind)
 {
     return malloc(size, mode, kind);
+}
+
+void* tryMallocWithBackgroundPrefault(size_t size, CompactAllocationMode mode)
+{
+    void* result = tryMalloc(size, mode);
+#if BUSE(LIBPAS)
+    pas_prefault_supply_request_fault_in(result, size);
+#endif
+    return result;
+}
+
+void* mallocWithBackgroundPrefault(size_t size, CompactAllocationMode mode)
+{
+    void* result = malloc(size, mode);
+#if BUSE(LIBPAS)
+    pas_prefault_supply_request_fault_in(result, size);
+#endif
+    return result;
 }
 
 void freeOutOfLine(void* object, HeapKind kind)
@@ -156,10 +175,10 @@ void freeLargeVirtual(void* object, size_t size, HeapKind kind)
 void scavengeThisThread(bool force)
 {
 #if BENABLE(LIBPAS)
-    BUNUSED(force);
     pas_thread_local_cache_shrink(pas_thread_local_cache_try_get(),
                                   pas_lock_is_not_held);
-#elif BUSE(MIMALLOC)
+#endif
+#if BUSE(MIMALLOC)
     mi_theap_collect(mi_theap_get_default(), force);
 #else
     BUNUSED(force);
@@ -187,8 +206,9 @@ void scavenge()
 {
 #if BENABLE(LIBPAS)
     pas_scavenger_run_synchronously_now();
+#endif
     scavengeThisThread();
-#elif BUSE(MIMALLOC)
+#if BUSE(MIMALLOC)
     mi_collect(/* force */ true);
 #endif
     if (SystemHeap* systemHeap = SystemHeap::tryGetIfShouldSupplantBmalloc()) {

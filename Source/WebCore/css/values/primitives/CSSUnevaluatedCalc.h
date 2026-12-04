@@ -82,15 +82,13 @@ public:
 
     static std::optional<UnevaluatedCalcBase> parseBase(CSSParserTokenRange&, PropertyParserState&, Category, Range, CSSCalcSymbolsAllowed&&, const CSSPropertyParserOptions&);
 
-    CSSCalc::Value& calcValue() const { return m_calc; }
+    CSSCalc::Value& calcValue() const LIFETIME_BOUND { return m_calc; }
     NODELETE [[nodiscard]] CSSCalc::Value& leakRef();
 
     NODELETE Category runtimeCategory() const;
     NODELETE CSSUnitType primitiveType() const;
     NODELETE bool rootNodeIsPercentage() const;
     NODELETE bool requiresConversionData() const;
-
-    NODELETE bool canBeCastedTo(Category) const;
 
     WTF::String serializationForCSS(const SerializationContext&) const;
     void serializationForCSS(StringBuilder&, const SerializationContext&) const;

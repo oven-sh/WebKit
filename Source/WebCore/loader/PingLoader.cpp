@@ -34,7 +34,11 @@
 #include "config.h"
 #include "PingLoader.h"
 
+#include "CachedRawResource.h"
+#include "CachedRawResourceClient.h"
+#include "CachedResourceHandle.h"
 #include "CachedResourceRequest.h"
+#include "CachedResourceRequestInitiatorTypes.h"
 #include "ContentRuleListResults.h"
 #include "ContentSecurityPolicy.h"
 #include "DocumentLoader.h"
@@ -63,6 +67,37 @@
 #include "LocalFrameInlines.h"
 
 namespace WebCore {
+
+class DeferredFetchLoader final : public RefCounted<DeferredFetchLoader>, private CachedRawResourceClient {
+    WTF_MAKE_TZONE_ALLOCATED_INLINE(DeferredFetchLoader);
+public:
+    static void create(Ref<CachedRawResource>&& resource)
+    {
+        Ref loader = adoptRef(*new DeferredFetchLoader(resource.copyRef()));
+        loader->m_selfReference = loader.copyRef();
+        resource->addClient(loader);
+    }
+
+    void ref() const final { RefCounted::ref(); }
+    void deref() const final { RefCounted::deref(); }
+
+private:
+    explicit DeferredFetchLoader(Ref<CachedRawResource>&& resource)
+        : m_resource(WTF::move(resource))
+    {
+    }
+
+    void notifyFinished(CachedResource& resource, const NetworkLoadMetrics&, LoadWillContinueInAnotherProcess) final
+    {
+        Ref protectedThis { *this };
+        resource.removeClient(*this);
+        m_resource = nullptr;
+        m_selfReference = nullptr;
+    }
+
+    CachedResourceHandle<CachedRawResource> m_resource;
+    RefPtr<DeferredFetchLoader> m_selfReference;
+};
 
 #if ENABLE(CONTENT_EXTENSIONS)
 
@@ -243,7 +278,22 @@ void PingLoader::startPingLoad(LocalFrame& frame, ResourceRequest& request, Shou
     }
 
     CachedResourceRequest cachedResourceRequest { ResourceRequest { request }, options };
+    if (request.requester() == ResourceRequestRequester::Ping)
+        cachedResourceRequest.setInitiatorType(cachedResourceRequestInitiatorTypes().ping);
     std::ignore = protect(protect(frame.document())->cachedResourceLoader())->requestPingResource(WTF::move(cachedResourceRequest));
+}
+
+void PingLoader::startDeferredFetch(LocalFrame& frame, ResourceRequest& request, const ResourceLoaderOptions& options)
+{
+    // Deferred fetches are sent as keepalive loads, so the network process keeps
+    // them alive after the document that queued them has gone away.
+    ASSERT(options.keepAlive);
+
+    Ref cachedResourceLoader = protect(frame.document())->cachedResourceLoader();
+    CachedResourceRequest cachedResourceRequest { ResourceRequest { request }, options };
+    auto cachedResourceOrError = cachedResourceLoader->requestBeaconResource(WTF::move(cachedResourceRequest));
+    if (cachedResourceOrError)
+        DeferredFetchLoader::create(WTF::move(cachedResourceOrError.value()));
 }
 
 // // https://html.spec.whatwg.org/multipage/origin.html#sanitize-url-report

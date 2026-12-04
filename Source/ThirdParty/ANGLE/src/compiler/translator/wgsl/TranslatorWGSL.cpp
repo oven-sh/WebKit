@@ -39,8 +39,10 @@
 #include "compiler/translator/tree_util/BuiltIn_autogen.h"
 #include "compiler/translator/tree_util/DriverUniform.h"
 #include "compiler/translator/tree_util/FindMain.h"
+#include "compiler/translator/tree_util/FindSymbolNode.h"
 #include "compiler/translator/tree_util/IntermNode_util.h"
 #include "compiler/translator/tree_util/IntermTraverse.h"
+#include "compiler/translator/tree_util/ReplaceVariable.h"
 #include "compiler/translator/tree_util/RunAtTheEndOfShader.h"
 #include "compiler/translator/util.h"
 #include "compiler/translator/wgsl/OutputUniformBlocks.h"
@@ -88,6 +90,18 @@ struct OperatorInfo
 
     bool IsSymbolicOperator() const { return opName && !std::isalnum(opName[0]); }
 };
+
+// Returns the address space of a pointer to the value modified by an assignment, increment or
+// decrement node.
+WgslPointerAddressSpace GetAddressSpaceOfModifiedValue(TIntermNode *assignmentOrIncrement)
+{
+    if (TIntermUnary *unary = assignmentOrIncrement->getAsUnaryNode())
+    {
+        return GetWgslAddressSpaceForPointer(unary->getOperand());
+    }
+    ASSERT(assignmentOrIncrement->getAsBinaryNode());
+    return GetWgslAddressSpaceForPointer(assignmentOrIncrement->getAsBinaryNode()->getLeft());
+}
 
 // When emitting a list of statements, this determines whether a semicolon follows the statement.
 bool RequiresSemicolonTerminator(TIntermNode &node)
@@ -150,7 +164,8 @@ class OutputWGSLTraverser : public TIntermTraverser
                         UniformBlockMetadata *uniformBlockMetadata,
                         WGSLGenerationMetadataForUniforms *arrayElementTypesInUniforms,
                         const TUnorderedSet<TSymbolUniqueId> *overloadedFunctions,
-                        WGSLProgramPrelude *prelude);
+                        WGSLProgramPrelude *prelude,
+                        GLenum shaderType);
     ~OutputWGSLTraverser() override;
 
   protected:
@@ -227,6 +242,7 @@ class OutputWGSLTraverser : public TIntermTraverser
     WGSLGenerationMetadataForUniforms *mWGSLGenerationMetadataForUniforms;
     const TUnorderedSet<TSymbolUniqueId> *mOverloadedFunctions;
     WGSLProgramPrelude *mPrelude;
+    const GLenum mShaderType;
 
     int mIndentLevel        = -1;
     int mLastIndentationPos = -1;
@@ -240,14 +256,16 @@ OutputWGSLTraverser::OutputWGSLTraverser(
     UniformBlockMetadata *uniformBlockMetadata,
     WGSLGenerationMetadataForUniforms *wgslGenerationMetadataForUniforms,
     const TUnorderedSet<TSymbolUniqueId> *overloadedFunctions,
-    WGSLProgramPrelude *prelude)
+    WGSLProgramPrelude *prelude,
+    GLenum shaderType)
     : TIntermTraverser(true, false, false),
       mSink(*sink),
       mRewritePipelineVarOutput(rewritePipelineVarOutput),
       mUniformBlockMetadata(uniformBlockMetadata),
       mWGSLGenerationMetadataForUniforms(wgslGenerationMetadataForUniforms),
       mOverloadedFunctions(overloadedFunctions),
-      mPrelude(prelude)
+      mPrelude(prelude),
+      mShaderType(shaderType)
 {}
 
 OutputWGSLTraverser::~OutputWGSLTraverser() = default;
@@ -554,7 +572,9 @@ OperatorInfo OutputWGSLTraverser::useOperatorAndGetInfo(TIntermNode *current,
             }
             else
             {
-                return OperatorInfo{nullptr, mPrelude->assign(*argType0, *argType1, op)};
+                return OperatorInfo{nullptr,
+                                    mPrelude->assign(*argType0, *argType1, op,
+                                                     GetAddressSpaceOfModifiedValue(current))};
             }
 
         case TOperator::EOpAdd:
@@ -633,7 +653,8 @@ OperatorInfo OutputWGSLTraverser::useOperatorAndGetInfo(TIntermNode *current,
             }
             else
             {
-                return OperatorInfo{"", mPrelude->postIncrement(*argType0)};
+                return OperatorInfo{
+                    "", mPrelude->postIncrement(*argType0, GetAddressSpaceOfModifiedValue(current))};
             }
         case TOperator::EOpPostDecrement:
             if (isStatement(current) && argType0->isScalarInt())
@@ -642,7 +663,8 @@ OperatorInfo OutputWGSLTraverser::useOperatorAndGetInfo(TIntermNode *current,
             }
             else
             {
-                return OperatorInfo{"", mPrelude->postDecrement(*argType0)};
+                return OperatorInfo{
+                    "", mPrelude->postDecrement(*argType0, GetAddressSpaceOfModifiedValue(current))};
             }
         // NOTE: ++ and -- can only be postfix unary operators in WGSL. If the current expression is
         // a statement and is a scalar integer, just use the postfix operator, otherwise use a
@@ -654,7 +676,8 @@ OperatorInfo OutputWGSLTraverser::useOperatorAndGetInfo(TIntermNode *current,
             }
             else
             {
-                return OperatorInfo{"", mPrelude->preIncrement(*argType0)};
+                return OperatorInfo{
+                    "", mPrelude->preIncrement(*argType0, GetAddressSpaceOfModifiedValue(current))};
             }
         case TOperator::EOpPreDecrement:
             if (isStatement(current) && argType0->isScalarInt())
@@ -663,7 +686,8 @@ OperatorInfo OutputWGSLTraverser::useOperatorAndGetInfo(TIntermNode *current,
             }
             else
             {
-                return OperatorInfo{"", mPrelude->preDecrement(*argType0)};
+                return OperatorInfo{
+                    "", mPrelude->preDecrement(*argType0, GetAddressSpaceOfModifiedValue(current))};
             }
         case TOperator::EOpVectorTimesScalar:
             return {"*"};
@@ -1574,7 +1598,10 @@ void OutputWGSLTraverser::emitFunctionParameter(const TFunction &func, const TVa
     // they are mutated.
     EmitVariableDeclarationConfig evdConfig;
     evdConfig.isParameter = true;
-    emitVariableDeclaration({param.symbolType(), param.name(), param.getType()}, evdConfig);
+    // WGSL requires a name, so use the one name() generates for a nameless parameter.
+    const SymbolType symbolType =
+        param.symbolType() == SymbolType::Empty ? SymbolType::AngleInternal : param.symbolType();
+    emitVariableDeclaration({symbolType, param.name(), param.getType()}, evdConfig);
 }
 
 void OutputWGSLTraverser::visitFunctionPrototype(TIntermFunctionPrototype *funcProtoNode)
@@ -1650,7 +1677,8 @@ void OutputWGSLTraverser::emitTextureBuiltin(const TOperator op, const TIntermSe
     TBasicType samplerType = samplerNode->getType().getBasicType();
     ASSERT(IsSampler(samplerType));
 
-    bool isProj = false;
+    bool isProj       = false;
+    bool useLevelZero = false;
 
     auto setWgslTextureVarName = [&]() {
         wgslTextureVarName =
@@ -1663,8 +1691,9 @@ void OutputWGSLTraverser::emitTextureBuiltin(const TOperator op, const TIntermSe
     };
 
     auto setTextureSampleFunctionNameFromBias = [&]() {
-        // TODO(anglebug.com/389145696): these are incorrect translations in vertex shaders, where
-        // they should probably use textureLoad() (and textureDimensions()).
+        // Vertex shaders can't compute an implicit LOD, so use an explicit LOD of 0.
+        const bool isFragmentShader = mShaderType == GL_FRAGMENT_SHADER;
+        ASSERT(isFragmentShader || biasIndex == 0);
         if (IsShadowSampler(samplerType))
         {
             if (biasIndex != 0)
@@ -1676,12 +1705,18 @@ void OutputWGSLTraverser::emitTextureBuiltin(const TOperator op, const TIntermSe
             }
             else
             {
-                wgslFunctionName = ImmutableString("textureSampleCompare");
+                wgslFunctionName = ImmutableString(isFragmentShader ? "textureSampleCompare"
+                                                                    : "textureSampleCompareLevel");
             }
         }
         else
         {
-            if (biasIndex == 0)
+            if (!isFragmentShader)
+            {
+                wgslFunctionName = ImmutableString("textureSampleLevel");
+                useLevelZero     = true;
+            }
+            else if (biasIndex == 0)
             {
                 wgslFunctionName = ImmutableString("textureSample");
             }
@@ -1982,6 +2017,10 @@ void OutputWGSLTraverser::emitTextureBuiltin(const TOperator op, const TIntermSe
     {
         mSink << ", ";
         args[lodIndex]->traverse(this);
+    }
+    else if (useLevelZero)
+    {
+        mSink << ", 0.0f";
     }
 
     if (dpdxIndex != 0)
@@ -2411,8 +2450,8 @@ bool OutputWGSLTraverser::visitDeclaration(Visit, TIntermDeclaration *declNode)
             {
                 mIsActuallyOfPointerType.insert(leftSymbolNode->uniqueId());
 
-                evdConfig.emitAsPointer = GetWgslAddressSpaceForPointer(
-                    FindRootVariable(valueNode->getAsAggregate()->getChildNode(0))->getType());
+                evdConfig.emitAsPointer =
+                    GetWgslAddressSpaceForPointer(valueNode->getAsAggregate()->getChildNode(0));
             }
         }
 
@@ -2688,6 +2727,54 @@ bool AppendVertexShaderDepthCorrectionToMain(TCompiler *compiler,
     return RunAtTheEndOfShader(compiler, root, ifCall, &compiler->getSymbolTable());
 }
 
+// WebGPU's @builtin(position) is in framebuffer coordinates, with the origin at the upper left
+// corner, and the backend renders the default framebuffer upside down relative to GL so that its
+// origin is at the lower left corner. This operation flips gl_FragCoord.y for flipped framebuffers.
+// It replaces gl_FragCoord with a variable that is set at the start of main():
+//
+//     ANGLE_flippedFragCoord = vec4((gl_FragCoord.xy - pivot) * flipXY + pivot, gl_FragCoord.zw)
+//
+// where pivot is half the render area and flipXY is the driver uniforms' fragment flip.
+[[nodiscard]] bool InsertFragCoordCorrection(TCompiler *compiler,
+                                             TIntermBlock *root,
+                                             const DriverUniform *driverUniforms)
+{
+    TSymbolTable *symbolTable  = &compiler->getSymbolTable();
+    const TVariable *fragCoord = static_cast<const TVariable *>(
+        symbolTable->findBuiltIn(ImmutableString("gl_FragCoord"), compiler->getShaderVersion()));
+
+    TVariable *flippedFragCoord =
+        new TVariable(symbolTable, ImmutableString("ANGLE_flippedFragCoord"),
+                      StaticType::GetBasic<EbtFloat, EbpHigh, 4>(), SymbolType::AngleInternal);
+    DeclareGlobalVariable(root, flippedFragCoord);
+    if (!ReplaceVariable(compiler, root, fragCoord, flippedFragCoord))
+    {
+        return false;
+    }
+
+    TIntermTyped *flipXY = driverUniforms->getFlipXY(symbolTable, DriverUniformFlip::Fragment);
+    TIntermTyped *pivot  = driverUniforms->getHalfRenderArea();
+
+    TIntermSwizzle *fragCoordXY = new TIntermSwizzle(new TIntermSymbol(fragCoord), {0, 1});
+    TIntermSwizzle *fragCoordZW = new TIntermSwizzle(new TIntermSymbol(fragCoord), {2, 3});
+
+    // Create the expression "(gl_FragCoord.xy - pivot) * flipXY + pivot"
+    TIntermBinary *removePivot = new TIntermBinary(EOpSub, fragCoordXY, pivot);
+    TIntermBinary *flippedXY   = new TIntermBinary(EOpMul, removePivot, flipXY);
+    TIntermBinary *plusPivot   = new TIntermBinary(EOpAdd, flippedXY, pivot->deepCopy());
+
+    TIntermSequence args = {plusPivot, fragCoordZW};
+    TIntermTyped *flippedValue =
+        TIntermAggregate::CreateConstructor(*StaticType::GetBasic<EbtFloat, EbpHigh, 4>(), &args);
+    TIntermBinary *assignment =
+        new TIntermBinary(EOpAssign, new TIntermSymbol(flippedFragCoord), flippedValue);
+
+    TIntermSequence *mainSequence = FindMain(root)->getBody()->getSequence();
+    mainSequence->insert(mainSequence->begin(), assignment);
+
+    return compiler->validateAST(root);
+}
+
 }  // namespace
 
 TranslatorWGSL::TranslatorWGSL(sh::GLenum type, ShShaderSpec spec, ShShaderOutput output)
@@ -2752,6 +2839,15 @@ bool TranslatorWGSL::preTranslateTreeModifications(TIntermBlock *root,
         }
 
         if (!AppendVertexShaderDepthCorrectionToMain(this, root, &driverUniforms))
+        {
+            return false;
+        }
+    }
+
+    if (getShaderType() == GL_FRAGMENT_SHADER &&
+        FindSymbolNode(root, BuiltInVariable::gl_FragCoord()->name()) != nullptr)
+    {
+        if (!InsertFragCoordCorrection(this, root, &driverUniforms))
         {
             return false;
         }
@@ -2860,6 +2956,7 @@ bool TranslatorWGSL::translate(TIntermBlock *root,
                                const ShCompileOptions &compileOptions,
                                PerformanceDiagnostics *perfDiagnostics)
 {
+    ASSERT(!compileOptions.useIR);
     // TODO(https://issues.angleproject.org/issues/42264589#comment3): remove this, as it is
     // deprecated.
     mValidateASTOptions.validateNoRawFunctionCalls = false;
@@ -2929,7 +3026,7 @@ bool TranslatorWGSL::translate(TIntermBlock *root,
     TInfoSinkBase traverserOutput;
     OutputWGSLTraverser traverser(&traverserOutput, &rewritePipelineVarOutput,
                                   &uniformBlockMetadata, &wgslGenerationMetadataForUniforms,
-                                  &overloadedFunctions, &prelude);
+                                  &overloadedFunctions, &prelude, getShaderType());
     root->traverse(&traverser);
 
     // The makeup of the prelude is determined by the traverser, and then must be outputted near the

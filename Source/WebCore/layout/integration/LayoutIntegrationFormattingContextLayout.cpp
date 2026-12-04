@@ -27,8 +27,8 @@
 #include "LayoutIntegrationFormattingContextLayout.h"
 
 #include "BlockLayoutState.h"
-#include "FloatingObjects.h"
 #include "InlineLayoutState.h"
+#include "LayoutContainingBlockChainIterator.h"
 #include "LayoutIntegrationBoxGeometryUpdater.h"
 #include "LayoutIntegrationUtils.h"
 #include "RenderBlock.h"
@@ -40,8 +40,7 @@
 #include "RenderObjectInlines.h"
 #include "TextBoxTrimmer.h"
 
-namespace WebCore {
-namespace LayoutIntegration {
+namespace WebCore::LayoutIntegration {
 
 static inline const Layout::ElementBox& rootLayoutBox(const Layout::ElementBox& child)
 {
@@ -88,7 +87,7 @@ static void layoutRendererAndUpdateBoxGeometry(const Layout::ElementBox& box, Re
 void layoutWithFormattingContextForBox(const Layout::ElementBox& box, std::optional<LayoutUnit> overridingBorderBoxLogicalWidth, std::optional<LayoutUnit> overridingBorderBoxLogicalHeight, Layout::LayoutState& layoutState)
 {
     CheckedRef renderer = downcast<RenderBox>(*box.rendererForIntegration());
-    auto containingBlockInlineSize = overridingBorderBoxLogicalWidth.value_or(renderer->containingBlock()->contentBoxLogicalWidth());
+    auto containingBlockInlineSize = overridingBorderBoxLogicalWidth.value_or(protect(renderer->containingBlock())->contentBoxLogicalWidth());
     layoutRendererAndUpdateBoxGeometry(box, renderer.get(), overridingBorderBoxLogicalWidth, overridingBorderBoxLogicalHeight, containingBlockInlineSize, layoutState);
 }
 
@@ -96,79 +95,27 @@ static void updateGridItemBoxGeometry(const Layout::ElementBox& box, LayoutUnit 
 {
     ASSERT(box.isGridItem());
     auto updater = BoxGeometryUpdater { layoutState, rootLayoutBox(box) };
-    updater.updateBoxGeometryAfterIntegrationLayout(box, gridAreaInlineSize);
+    updater.updateGridItemBoxGeometryAfterIntegrationLayout(box, gridAreaInlineSize);
 }
 
-void layoutGridItemWithFormattingContext(const Layout::ElementBox& box, std::optional<LayoutUnit> overridingBorderBoxLogicalWidth, std::optional<LayoutUnit> overridingBorderBoxLogicalHeight, LayoutUnit gridAreaInlineSize, Layout::LayoutState& layoutState)
+void layoutGridItemWithFormattingContext(const Layout::ElementBox& box, std::optional<LayoutUnit> overridingBorderBoxLogicalWidth, std::optional<LayoutUnit> overridingBorderBoxLogicalHeight, LayoutUnit gridAreaInlineSize, std::optional<LayoutUnit> gridAreaBlockSize, Layout::LayoutState& layoutState)
 {
     ASSERT(box.isGridItem());
     CheckedRef renderer = downcast<RenderBox>(*box.rendererForIntegration());
 
-    // A grid item's containing block is its grid area. Keep the grid area's inline size set on the renderer so
-    // descendants resolve percentage/calc sizes against it during layout, and resolve the item's own geometry
-    // against it below rather than against the grid container's content box.
+    // A grid item's containing block is its grid area. Keep the grid area's size set on the renderer so
+    // descendants resolve percentage/calc sizes and offsets against it during layout (including when the item
+    // computes its overflow), and resolve the item's own geometry against it below rather than against the grid
+    // container's content box.
     renderer->setGridAreaContentLogicalWidth(gridAreaInlineSize);
+    // A grid item measured while sizing the rows has no grid area block size yet. Leave it unset rather than
+    // set it to an indefinite size, which hasDefiniteLogicalHeightForPercentageResolutionFromStyle() would
+    // treat as definite.
+    if (gridAreaBlockSize)
+        renderer->setGridAreaContentLogicalHeight(*gridAreaBlockSize);
     layoutRendererWithOverridingBorderBoxSize(renderer.get(), overridingBorderBoxLogicalWidth, overridingBorderBoxLogicalHeight);
     updateGridItemBoxGeometry(box, gridAreaInlineSize, layoutState);
     renderer->clearGridAreaContentSize();
-}
-
-static inline void populateRootRendererWithFloatsFromIFC(auto& rootBlockContainer, auto& placedFloats)
-{
-    auto blockFormattingContextRootWritingMode = placedFloats.blockFormattingContextRoot().style().writingMode();
-    for (auto& floatItem : placedFloats.list()) {
-        CheckedPtr layoutBox = floatItem.layoutBox();
-        if (!layoutBox) {
-            // Floats inherited by IFC do not have associated layout boxes.
-            continue;
-        }
-        auto& floatingObject = rootBlockContainer.insertFloatingBox(downcast<RenderBox>(*layoutBox->rendererForIntegration()));
-        if (floatingObject.isPlaced()) {
-            // We have already inserted this float when laying out a previous middle-block.
-            continue;
-        }
-
-        auto [marginBoxVisualRect, borderBoxVisualRect] = Layout::IntegrationUtils::toMarginAndBorderBoxVisualRect(floatItem.boxGeometry(), rootBlockContainer.borderBoxSize(), blockFormattingContextRootWritingMode);
-        rootBlockContainer.placeFloatingBox(floatingObject, marginBoxVisualRect, { borderBoxVisualRect.x() - marginBoxVisualRect.x(), borderBoxVisualRect.y() - marginBoxVisualRect.y() });
-    }
-}
-
-static inline void populateIFCWithNewlyPlacedFloats(auto& blockRenderer, auto& placedFloats, auto blockLogicalTopLeft)
-{
-    auto* renderBlockFlow = dynamicDowncast<RenderBlockFlow>(blockRenderer);
-    if (!renderBlockFlow)
-        return;
-
-    if (!renderBlockFlow->containsFloats() || renderBlockFlow->createsNewFormattingContext())
-        return;
-
-    for (auto& floatingObject : *renderBlockFlow->floatingObjectSet()) {
-        if (!floatingObject->renderer())
-            continue;
-        if (!floatingObject->isDescendant())
-            continue;
-
-        auto floatRect = floatingObject->frameRect();
-
-        auto borderBoxSize = floatingObject->renderer()->borderBoxSize();
-        auto marginOffset = floatingObject->marginOffset();
-        auto borderBoxTopLeft = floatRect.location() + marginOffset;
-
-        auto boxGeometry = Layout::BoxGeometry { };
-        boxGeometry.setTopLeft(blockLogicalTopLeft + borderBoxTopLeft);
-        boxGeometry.setContentBoxWidth(borderBoxSize.width());
-        boxGeometry.setContentBoxHeight(borderBoxSize.height());
-        boxGeometry.setBorder({ });
-        boxGeometry.setPadding({ });
-        boxGeometry.setHorizontalMargin({ marginOffset.width(), floatRect.width() - marginOffset.width() - borderBoxSize.width() });
-        boxGeometry.setVerticalMargin({ marginOffset.height(), floatRect.height() - marginOffset.height() - borderBoxSize.height() });
-
-        auto shapeOutsideInfo = floatingObject->renderer()->shapeOutsideInfo();
-        RefPtr shape = shapeOutsideInfo ? &shapeOutsideInfo->computedShape() : nullptr;
-
-        auto usedPosition = floatingObject->renderer()->usedStyle().floating() == UsedFloat::Left ? Layout::PlacedFloats::Item::Position::Start : Layout::PlacedFloats::Item::Position::End;
-        placedFloats.add({ usedPosition, boxGeometry, borderBoxTopLeft, WTF::move(shape) });
-    }
 }
 
 NODELETE static inline size_t remainingLinesForLineClamp(auto& inlineLayoutState)
@@ -198,7 +145,7 @@ static inline void updateRenderTreeLineClampBeforeLayout(auto& inlineLayoutState
     }
 
     if (auto renderTreeLineClamp = renderTreeLayoutState.lineClamp())
-        renderTreeLayoutState.setLineClamp(RenderLayoutState::LineClamp { remainingLinesForLineClamp(inlineLayoutState), renderTreeLineClamp->shouldDiscardOverflow, renderTreeLineClamp->clampAfterBox, renderTreeLineClamp->isStableTextWrap, renderTreeLineClamp->hasConstrainedTextWrapContent });
+        renderTreeLayoutState.setLineClamp(RenderLayoutState::LineClamp { remainingLinesForLineClamp(inlineLayoutState), renderTreeLineClamp->shouldDiscardOverflow, renderTreeLineClamp->clampAfterBox, renderTreeLineClamp->isStableTextWrap, renderTreeLineClamp->hasConstrainedTextWrapContent, renderTreeLineClamp->shouldTrimEndAtClampPoint });
 }
 
 NODELETE static inline void updateIFCLineClampAfterLayout(auto& inlineLayoutState, auto& renderTreeLayoutState)
@@ -227,16 +174,11 @@ NODELETE static inline void updateIFCLineClampAfterLayout(auto& inlineLayoutStat
 void layoutWithFormattingContextForBlockInInline(const Layout::ElementBox& block, LayoutPoint blockLineLogicalTopLeft, Layout::InlineLayoutState& inlineLayoutState, Layout::LayoutState& layoutState)
 {
     auto& parentBlockLayoutState = inlineLayoutState.parentBlockLayoutState();
-    auto& placedFloats = parentBlockLayoutState.placedFloats();
     CheckedRef blockRenderer = downcast<RenderBox>(*block.rendererForIntegration());
     CheckedRef rootBlockContainer = downcast<RenderBlockFlow>(*rootLayoutBox(block).rendererForIntegration());
     auto& renderTreeLayoutState = *rootBlockContainer->view().frameView().layoutContext().layoutState();
 
-    auto updateRenderTreeBeforeLayout = [&] {
-        populateRootRendererWithFloatsFromIFC(rootBlockContainer.get(), placedFloats);
-        updateRenderTreeLineClampBeforeLayout(inlineLayoutState, renderTreeLayoutState);
-    };
-    updateRenderTreeBeforeLayout();
+    updateRenderTreeLineClampBeforeLayout(inlineLayoutState, renderTreeLayoutState);
 
     auto positionAndMargin = RenderBlockFlow::BlockPositionAndMargin { };
     auto layoutBlockRenderer = [&] {
@@ -275,8 +217,6 @@ void layoutWithFormattingContextForBlockInInline(const Layout::ElementBox& block
         blockGeometry.setTopLeft(LayoutPoint { blockGeometry.marginStart(), borderBoxTop });
 
         updateIFCLineClampAfterLayout(inlineLayoutState, renderTreeLayoutState);
-        // Floats are positioned relative to their containing block's border box, which sits at borderBoxTop within the line (see setTopLeft above) and not at the line's top left.
-        populateIFCWithNewlyPlacedFloats(blockRenderer.get(), placedFloats, blockLineLogicalTopLeft + LayoutSize { blockGeometry.marginStart(), borderBoxTop });
         auto marginState = Layout::IntegrationUtils::toMarginState(positionAndMargin.marginInfo);
         // This box's clearance sits above its margin before, so that margin is behind the position the content after
         // the box starts at, even though the box keeps it for that content (CSS 2.2 8.3.1, 9.5.2). A negative margin
@@ -307,7 +247,8 @@ LayoutUnit formattingContextRootLogicalWidthForType(const Layout::ElementBox& bo
         // Laying the box out for its block size lays out its content too, where the box is the root and gets its geometry set in its
         // own writing mode (one BoxGeometry per box, see BoxGeometryUpdater::updateBoxGeometryAfterIntegrationLayout).
         // Put back the geometry the formatting context asking for this width has for the box, e.g. its margins along the line.
-        auto& boxGeometry = renderer->view().layoutState().ensureGeometryForBox(box);
+        CheckedRef layoutState = renderer->view().layoutState();
+        auto& boxGeometry = layoutState->ensureGeometryForBox(box);
         auto boxGeometryInParentFormattingContext = Layout::BoxGeometry { boxGeometry };
         auto intrinsicBlockSize = renderer->computeIntrinsicLogicalHeight();
         boxGeometry = boxGeometryInParentFormattingContext;
@@ -325,7 +266,7 @@ LayoutUnit formattingContextRootLogicalWidthForType(const Layout::ElementBox& bo
         return renderer->minContentLogicalWidthContribution();
     case LogicalWidthType::MaxContent:
     case LogicalWidthType::MinContent: {
-        auto intrinsicWidthComputationScope = IntrinsicLogicalWidthComputationScope { renderer->view().frameView().layoutContext(), renderer.get() };
+        auto intrinsicWidthComputationScope = IntrinsicLogicalWidthComputationScope { protect(renderer->view().frameView().layoutContext()), renderer.get() };
         auto [minimunLogicalWidth, maximumLogicalWidth] = renderer->computeIntrinsicLogicalWidths();
         return logicalWidthType == LogicalWidthType::MaxContent ? maximumLogicalWidth : minimunLogicalWidth;
     }
@@ -351,5 +292,4 @@ LayoutUnit formattingContextRootLogicalHeightForType(const Layout::ElementBox& b
     }
 }
 
-}
 }

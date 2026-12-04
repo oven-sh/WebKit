@@ -1070,8 +1070,9 @@ void storeFieldByTable(StubAssembler& jit, const FieldTableProbe& probe, GPRReg 
         (mayRepeatCreation ? createsBoxedField : goesByItsRecord).append(jit.branchTest64(CCallHelpers::Zero, boxedSlot));
         leaveIfFieldIsFixed();
         if (!jit.options().checksProofs) {
+            const uint16_t isStoredAsInt32 = operation == SlotOperation::Define ? FieldRecordIndex::isDefinedByEveryInt32 : FieldRecordIndex::takesEveryInt32;
             Jump isNotInt32 = jit.branchIfNotInt32(value);
-            goesByItsRecord.append(jit.branchTest32(CCallHelpers::Zero, scratch, TrustedImm32(FieldRecordIndex::takesEveryInt32)));
+            goesByItsRecord.append(jit.branchTest32(CCallHelpers::Zero, scratch, TrustedImm32(isStoredAsInt32)));
             jit.store64(value, boxedSlot);
             jit.returnToCaller();
             isNotInt32.link(&jit);
@@ -1173,7 +1174,7 @@ void generatePutValueThatSlotRefuses(StubAssembler& jit)
     JumpList cannot;
 
     jit.load32(Address(object, JSCell::structureIDOffset()), scratch);
-    jit.urshift32(scratch, TrustedImm32(StructureRowWords::granuleShift), exit);
+    jit.urshift32(scratch, TrustedImm32(structureIDPlaceShift), exit);
     jit.add32(name, exit);
     jit.and32(TrustedImm32(FieldExit::numberOfPlaces - 1), exit);
     jit.lshift32(TrustedImm32(FieldExit::sizeShift), exit);
@@ -1287,7 +1288,7 @@ void repeatFieldExitFoundBySlotAndReturn(StubAssembler& jit, const FieldExitBySl
     };
     jit.subPtr(object, offsetOfSlot);
     jit.load32(Address(object, JSCell::structureIDOffset()), scratch);
-    jit.urshift32(scratch, TrustedImm32(StructureRowWords::granuleShift), exit);
+    jit.urshift32(scratch, TrustedImm32(structureIDPlaceShift), exit);
     jit.urshift32(offsetOfSlot, TrustedImm32(2), extra);
     jit.add32(extra, exit);
     jit.and32(TrustedImm32(FieldExit::numberOfPlacesBySlot - 1), exit);

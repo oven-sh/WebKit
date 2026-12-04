@@ -47,21 +47,18 @@
 #include "TransparencyLayerContextSwitcher.h"
 #include <wtf/PointerComparison.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 FilterImage::FilterImage(RefPtr<Image>&& image, Filter&& filter)
     : GeneratedImage { Type::FilterImage }
     , m_image { WTF::move(image) }
     , m_filter { WTF::move(filter) }
-    , m_inputImageIsReady { false }
 {
 }
 
 FilterImage::~FilterImage()
 {
-    if (RefPtr cachedImage = m_cachedImage)
-        cachedImage->removeClient(*this);
+    ASSERT(!m_isClientOfInput);
 }
 
 bool FilterImage::operator==(const Image& other) const
@@ -102,31 +99,74 @@ bool FilterImage::isPending() const
 
 void FilterImage::load(CachedResourceLoader& cachedResourceLoader, const ResourceLoaderOptions& options)
 {
-    RefPtr oldCachedImage = m_cachedImage;
-
-    if (RefPtr image = m_image) {
+    if (RefPtr image = m_image)
         image->load(cachedResourceLoader, options);
-        m_cachedImage = image->cachedImage();
-    } else
-        m_cachedImage = nullptr;
 
-    if (m_cachedImage != oldCachedImage) {
-        if (oldCachedImage)
-            oldCachedImage->removeClient(*this);
-        if (RefPtr cachedImage = m_cachedImage)
-            cachedImage->addClient(*this);
-    }
+    updateIsClientOfInput();
+}
 
-    for (auto& value : m_filter) {
-        WTF::switchOn(value,
-            [&](FilterReference& filterReference) {
-                filterReference.loadExternalDocumentIfNeeded(cachedResourceLoader, options);
-            },
-            []<CSSValueID C, typename T>(FunctionNotation<C, T>&) { }
-        );
-    }
+void FilterImage::updateIsClientOfInput()
+{
+    bool shouldBeClientOfInput = !clients().isEmpty() && !isPending();
+    if (shouldBeClientOfInput == m_isClientOfInput)
+        return;
+    m_isClientOfInput = shouldBeClientOfInput;
 
-    m_inputImageIsReady = true;
+    RefPtr image = m_image;
+    if (!image)
+        return;
+    if (shouldBeClientOfInput)
+        image->addClient(*this);
+    else
+        image->removeClient(*this);
+}
+
+void FilterImage::sendInitialNotifications(ImageClient& client, const Image& shownImage) const
+{
+    if (RefPtr image = m_image)
+        image->sendInitialNotifications(client, shownImage);
+}
+
+bool FilterImage::isAnimated() const
+{
+    RefPtr image = m_image;
+    return image && image->isAnimated();
+}
+
+bool FilterImage::hasAnimation() const
+{
+    RefPtr image = m_image;
+    return image && image->hasAnimation();
+}
+
+void FilterImage::startAnimation()
+{
+    if (RefPtr image = m_image)
+        image->startAnimation();
+}
+
+void FilterImage::stopAnimation()
+{
+    if (RefPtr image = m_image)
+        image->stopAnimation();
+}
+
+void FilterImage::clearAnimationOverride()
+{
+    if (RefPtr image = m_image)
+        image->clearAnimationOverride();
+}
+
+void FilterImage::resetAnimation()
+{
+    if (RefPtr image = m_image)
+        image->resetAnimation();
+}
+
+bool FilterImage::hasHDRContent() const
+{
+    RefPtr image = m_image;
+    return image && image->hasHDRContent();
 }
 
 RefPtr<ImageBuffer> FilterImage::resolvedImage(const RenderElement& renderElement, const FloatSize& size, const GraphicsContext& destinationContext, bool isForFirstLine) const
@@ -228,14 +268,14 @@ bool FilterImage::knownToBeOpaque(const RenderElement&) const
 
 bool FilterImage::canDrawAtSize(const RenderElement& renderer, const FloatSize& size) const
 {
-    return !size.isEmpty() && m_image && protect(m_image)->canDrawAtSize(renderer, size);
+    return !size.isEmpty() && m_image && m_image->canDrawAtSize(renderer, size);
 }
 
 DecodingMode FilterImage::decodingModeForImageDraw(const RenderBoxModelObject& renderer, const PaintInfo& paintInfo) const
 {
     if (!m_image)
         return Image::decodingModeForImageDraw(renderer, paintInfo);
-    return protect(m_image)->decodingModeForImageDraw(renderer, paintInfo);
+    return m_image->decodingModeForImageDraw(renderer, paintInfo);
 }
 
 InterpolationQuality FilterImage::interpolationQualityForImageDraw(GraphicsContext& context, const RenderElement& renderer, ConcreteObjectSize, const void* layer, const LayoutSize& size) const
@@ -245,7 +285,7 @@ InterpolationQuality FilterImage::interpolationQualityForImageDraw(GraphicsConte
 
 bool FilterImage::containsCurrentColor() const
 {
-    return (m_image && protect(m_image)->containsCurrentColor())
+    return (m_image && m_image->containsCurrentColor())
         || m_filter.hasFilterThatRequiresRepaintForCurrentColorChange();
 }
 
@@ -256,24 +296,4 @@ NaturalDimensions FilterImage::naturalDimensions(const RenderElement& renderer, 
     return NaturalDimensions::zero();
 }
 
-void FilterImage::imageChanged(WebCore::CachedImage*, const IntRect*)
-{
-    if (!m_inputImageIsReady)
-        return;
-
-    for (auto entry : clients()) {
-        CheckedRef client = entry.key;
-        client->imageChanged(static_cast<WrappedImagePtr>(this));
-    }
-}
-
-void FilterImage::scheduleRenderingUpdateForImage(WebCore::CachedImage& cachedImage)
-{
-    for (auto entry : clients()) {
-        CheckedRef client = entry.key;
-        client->scheduleRenderingUpdateForImage(cachedImage);
-    }
-}
-
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

@@ -37,6 +37,10 @@ struct WebKit::PrintInfo {
 #if PLATFORM(IOS_FAMILY)
     bool snapshotFirstPage;
 #endif
+#if PLATFORM(COCOA)
+    float minimumTopMargin;
+    float minimumBottomMargin;
+#endif
 
 #if PLATFORM(GTK)
     GRefPtr<GtkPrintSettings> printSettings;

@@ -65,7 +65,6 @@
 #include "WebExtensionControllerProxy.h"
 #include "WebFrame.h"
 #include "WebFullScreenManager.h"
-#include "WebGPUDowncastConvertToBackingContext.h"
 #include "WebHitTestResultData.h"
 #include "WebImage.h"
 #include "WebLocalFrameLoaderClient.h"
@@ -175,6 +174,11 @@
 #include "RemoteGraphicsContextGLProxy.h"
 #endif
 
+#if ENABLE(WEBGL) && ENABLE(GPU_PROCESS) && ENABLE(WEBGL_WEBGPU)
+#include "RemoteWebGPUInstanceProxy.h"
+#include <WebCore/GraphicsContextGLANGLEWebGPU.h>
+#endif
+
 #if ENABLE(WEBGL)
 #include <WebCore/GraphicsContextGL.h>
 #endif
@@ -206,7 +210,7 @@
 #include "ScrollbarsControllerCoordinated.h"
 #endif
 
-#if ENABLE(DAMAGE_TRACKING)
+#if ENABLE(DAMAGE_TESTING)
 #include <WebCore/Damage.h>
 #endif
 
@@ -531,6 +535,19 @@ bool WebChromeClient::isPopup() const
         return false;
     return page->isPopup();
 }
+
+#if ENABLE(DOCUMENT_PIP)
+bool WebChromeClient::supportsDocumentPictureInPicture() const
+{
+    return true;
+}
+
+void WebChromeClient::startDocumentPictureInPictureWindowDrag()
+{
+    if (RefPtr page = m_page)
+        page->send(Messages::WebPageProxy::StartDocumentPictureInPictureWindowDrag());
+}
+#endif
 
 void WebChromeClient::setResizable(bool resizable)
 {
@@ -1308,8 +1325,53 @@ std::unique_ptr<WebCore::WorkerClient> WebChromeClient::createWorkerClient(Seria
 }
 
 #if ENABLE(WEBGL)
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGL_WEBGPU)
+// A context that runs ANGLE in the Web Process on its WebGPU backend, over a WebGPU device of its own
+// in the GPU process.
+static RefPtr<GraphicsContextGL> createWebGPUGraphicsContextGL(const GraphicsContextGLAttributes& attributes, WebPage& page)
+{
+    RefPtr gpu = RemoteGPUProxy::create(ModelDowncastConvertToBackingContext::create(), page);
+    if (!gpu)
+        return nullptr;
+
+    // The adapter and the device of the GPU process reply synchronously. The futures of the C API
+    // that ANGLE waits for on the device complete through this instance, which dispatches the
+    // replies of this GPU proxy only.
+    std::optional<::WebGPU::PowerPreference> powerPreference;
+    if (attributes.powerPreference == GraphicsContextGLPowerPreference::LowPower)
+        powerPreference = ::WebGPU::PowerPreference::LowPower;
+    else if (attributes.powerPreference == GraphicsContextGLPowerPreference::HighPerformance)
+        powerPreference = ::WebGPU::PowerPreference::HighPerformance;
+    RefPtr<::WebGPU::Adapter> adapter;
+    gpu->ensureInstance()->requestAdapter({ .powerPreference = powerPreference, .forceFallbackAdapter = false, .xrCompatible = false }, [&](RefPtr<::WebGPU::Adapter>&& result) {
+        adapter = WTF::move(result);
+    });
+    if (!adapter)
+        return nullptr;
+
+    // ANGLE derives the GL limits from the limits of the device, so the device has the limits of the
+    // adapter instead of the defaults of WebGPU.
+    RefPtr<::WebGPU::Device> device;
+    adapter->requestDevice({ .label = "WebGL"_s, .requiredFeatures = { }, .requiredLimits = adapter->limits() }, [&](std::expected<Ref<::WebGPU::Device>, String>&& result) {
+        if (result)
+            device = WTF::move(*result);
+    });
+    if (!device)
+        return nullptr;
+
+    return WebCore::GraphicsContextGLANGLEWebGPU::create(attributes, gpu.releaseNonNull(), device.releaseNonNull());
+}
+#endif
+
 RefPtr<GraphicsContextGL> WebChromeClient::createGraphicsContextGL(const GraphicsContextGLAttributes& attributes) const
 {
+#if ENABLE(GPU_PROCESS) && ENABLE(WEBGL_WEBGPU)
+    if (RefPtr page = m_page) {
+        auto& settings = page->corePage()->settings();
+        if (settings.webGLOnWebGPUEnabled() && settings.webGPUEnabled())
+            return createWebGPUGraphicsContextGL(attributes, *page);
+    }
+#endif
 #if PLATFORM(GTK) || ENABLE(WPE_PLATFORM)
     WebProcess::singleton().initializePlatformDisplayIfNeeded();
     WebProcess::singleton().initializeVulkanIfNeeded();
@@ -1336,7 +1398,7 @@ RefPtr<WebCore::WebGPUIntegration> WebChromeClient::createGPUForWebGPU() const
     RefPtr page = m_page.get();
     if (!page)
         return nullptr;
-    return RemoteGPUProxy::create(WebGPU::DowncastConvertToBackingContext::create(), ModelDowncastConvertToBackingContext::create(), page.releaseNonNull());
+    return RemoteGPUProxy::create(ModelDowncastConvertToBackingContext::create(), page.releaseNonNull());
 #else
     return WebCore::createWebGPUIntegration([](Function<void()>&& workItem) {
         callOnMainRunLoop(WTF::move(workItem));
@@ -1768,6 +1830,18 @@ bool WebChromeClient::supportsFullScreenForElement(const Element& element, bool 
     return page && protect(page->fullScreenManager())->supportsFullScreenForElement(element, withKeyboard);
 }
 
+void WebChromeClient::beginRequestFullscreen()
+{
+    if (RefPtr page = m_page)
+        protect(page->fullScreenManager())->beginRequestFullscreen();
+}
+
+void WebChromeClient::endRequestFullscreen()
+{
+    if (RefPtr page = m_page)
+        protect(page->fullScreenManager())->endRequestFullscreen();
+}
+
 void WebChromeClient::enterFullScreenForElement(Element& element, HTMLMediaElementEnums::VideoFullscreenMode mode, CompletionHandler<void(ExceptionOr<void>)>&& willEnterFullscreen, CompletionHandler<bool(bool)>&& didEnterFullscreen)
 {
     RefPtr page = m_page.get();
@@ -1907,10 +1981,10 @@ void WebChromeClient::allowImmersiveElement(CompletionHandler<void(bool)>&& comp
         completion(false);
 }
 
-void WebChromeClient::presentImmersiveElement(const LayerHostingContextIdentifier contextID, CompletionHandler<void(bool)>&& completion) const
+void WebChromeClient::presentImmersiveElement(ImmersiveElement& element, CompletionHandler<void(bool)>&& completion) const
 {
     if (RefPtr page = m_page.get())
-        page->presentImmersiveElement(contextID, WTF::move(completion));
+        page->presentImmersiveElement(element, WTF::move(completion));
     else
         completion(false);
 }
@@ -2116,6 +2190,12 @@ bool WebChromeClient::shouldDispatchFakeMouseMoveEvents() const
 {
     auto* page = m_page.get();
     return page && page->shouldDispatchFakeMouseMoveEvents();
+}
+
+void WebChromeClient::dispatchFakeMouseMoveEventInRemoteFrame(FrameIdentifier frameID, const DoublePoint& eventPoint, const DoublePoint& globalPoint)
+{
+    if (RefPtr page = m_page)
+        page->send(Messages::WebPageProxy::DispatchFakeMouseMoveEventInRemoteFrame(frameID, eventPoint, globalPoint));
 }
 
 RefPtr<API::Object> userDataFromJSONData(JSON::Value& value)
@@ -2713,7 +2793,7 @@ void WebChromeClient::didProgrammaticallyClearTextFormControl(const HTMLTextForm
         page->didProgrammaticallyClearTextFormControl(element);
 }
 
-#if ENABLE(DAMAGE_TRACKING)
+#if ENABLE(DAMAGE_TESTING)
 void WebChromeClient::resetDamageHistoryForTesting()
 {
     if (!m_page)

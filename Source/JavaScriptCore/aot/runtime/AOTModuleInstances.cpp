@@ -460,7 +460,7 @@ Vector<ModuleID, 16> Modules::collectUnlinkedInstances(ModuleID root)
     Vector<ModuleID, 16> work { root };
     while (!work.isEmpty()) {
         ModuleID module = work.takeLast();
-        if ((module != root && isEvicted(module)) || m_linkedInstances.get(module.index()) || (!hasInstances(module) && !data(module).isESModuleOfProgram()))
+        if ((module != root && isEvicted(module) && status(module) > ModuleStatus::Linked) || m_linkedInstances.get(module.index()) || (!hasInstances(module) && !data(module).isESModuleOfProgram()))
             continue;
         found.append(module);
         auto visit = [&](ModuleID target) {
@@ -1082,7 +1082,7 @@ JSValue Modules::readLinkedMock(ModuleNamespace* word, const Identifier& key)
 
 BitVector Modules::modulesOnImportCycle(ModuleID module) const
 {
-    UncheckedKeyHashMap<ModuleID, Vector<ModuleID, 2>> importers;
+    HashMap<ModuleID, Vector<ModuleID, 2>> importers;
     BitVector seen(m_table.size());
     Vector<ModuleID, 16> work { module };
     seen.quickSet(module.index());
@@ -1886,7 +1886,7 @@ bool Modules::hasOutdatedLinkForName(ModuleID module, const Identifier& name, En
         Identifier name;
         Environment* instance;
     };
-    UncheckedKeyHashSet<std::pair<uint32_t, UniquedStringImpl*>> seen;
+    HashSet<std::pair<uint32_t, UniquedStringImpl*>> seen;
     Vector<Step, 8> work { { module, name, instance } };
     while (!work.isEmpty()) {
         Step step = work.takeLast();
@@ -1964,7 +1964,7 @@ auto Modules::followStars(ModuleID module, const Identifier& name, Environment* 
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
     std::optional<StarResolution> resolution;
     Vector<Environment*, 8> passed;
-    UncheckedKeyHashSet<Environment*> seenInstances;
+    HashSet<Environment*> seenInstances;
     bool isInStarCycle = false;
     while (true) {
         if (auto known = answersByLinks().starResolutions.find({ instance, name.impl() }); known != answersByLinks().starResolutions.end()) {
@@ -3153,6 +3153,8 @@ void Modules::releaseLoadedModule(ModuleID module)
     }
     if (m_loadedByPreloadHooks.clear(module.index())) [[unlikely]]
         m_releasedLoadsOfPreloadHooks.set(module.index());
+    if (m_filesRunByPreloadHooks.clear(module.index())) [[unlikely]]
+        m_releasedFilesRunByPreloadHooks.set(module.index());
     LoadedModule& loaded = ensureLoaded(module);
     if (loaded.instanceBesideMock.get())
         m_modulesThatRanBesideMockAlone.set(module.index());
@@ -3181,6 +3183,13 @@ void Modules::releaseLoadedModule(ModuleID module)
     }
 }
 
+bool Modules::wasLinkedBeforeMock(ModuleID mocked, ModuleID importer) const
+{
+    if (!host().wasLinkedBeforeMock || !m_table.hasFilePath(mocked) || !m_table.hasFilePath(importer))
+        return false;
+    return host().wasLinkedBeforeMock(m_instance.globalObject, scopedLambda<String()>([&] { return m_table.fullPath(mocked); }), scopedLambda<String()>([&] { return m_table.fullPath(importer); }));
+}
+
 bool Modules::isReachedByBlockedLoad(ModuleID module, ModuleID mocked)
 {
     auto isReachedFrom = [&](ModuleID root) {
@@ -3189,7 +3198,7 @@ bool Modules::isReachedByBlockedLoad(ModuleID module, ModuleID mocked)
             return false;
         for (size_t index : closure) {
             for (const ModuleRequestData& request : m_table.imports(ModuleID(index))) {
-                if (ModuleID file = fileOf(request.targetModule()); file != fileOf(mocked) && isMockPending(file))
+                if (ModuleID file = fileOf(request.targetModule()); !request.isHoisted && file != fileOf(mocked) && file != fileOf(ModuleID(index)) && isMockPending(file) && !wasLinkedBeforeMock(file, ModuleID(index)))
                     return true;
             }
         }
@@ -3527,7 +3536,8 @@ bool Modules::requiresPatch(ModuleID module, JSObject*& exports) const
 {
     ModuleID file = fileOf(module);
     const LoadedModule* loaded = loadedIfExists(module);
-    if (!host().requiresPatch || (loaded && (loaded->requiredValue || loaded->wasRequiredByHost)) || !data(file).isESModuleOfProgram() || data(file).isFacade() || !m_table.hasFilePath(file))
+    bool mayBePatched = data(file).isOfLibrary() || (!(loaded && (loaded->requiredValue || loaded->wasRequiredByHost)) && data(file).isESModuleOfProgram() && !data(file).isFacade() && m_table.hasFilePath(file));
+    if (!host().requiresPatch || !mayBePatched)
         return false;
     return host().requiresPatch(m_instance.globalObject, scopedLambda<String()>([&] {
         return m_table.fullPath(file);
@@ -3600,6 +3610,23 @@ void tellIfMockedBelowImport(JSGlobalObject* realm, ModuleID file, std::optional
 {
     if (Modules* modules = modulesOf(realm))
         modules->tellIfMockedBelowImport(file, caller);
+}
+
+Vector<String, 2> importersFetchedByRunningTestFile(JSGlobalObject* realm, ModuleID module)
+{
+    Modules* modules = modulesOf(realm);
+    return modules ? modules->importersFetchedByRunningTestFile(module) : Vector<String, 2>();
+}
+
+Vector<String, 2> importersInLoadsThatWaitForFactories(JSGlobalObject* realm, ModuleID module)
+{
+    Modules* modules = modulesOf(realm);
+    if (!modules)
+        return { };
+    Vector<String, 2> importers = modules->importersInLoadsThatWaitForFactories(module);
+    if (!importers.isEmpty())
+        modules->tellOfFileThatLoadsKeep(module);
+    return importers;
 }
 
 bool hasInstances(JSGlobalObject* realm, ModuleID module)

@@ -60,7 +60,7 @@
 #include "AccessibilityTableColumn.h"
 #include "AccessibilityTableHeaderContainer.h"
 #include "AriaNotifyOptions.h"
-#include "BorderShape.h"
+#include "BorderShapePainter.h"
 #include "CaretRectComputation.h"
 #include "Chrome.h"
 #include "ChromeClient.h"
@@ -113,6 +113,7 @@
 #include "InlineIteratorLogicalOrderTraversal.h"
 #include "InlineRunAndOffset.h"
 #include "KeyboardEvent.h"
+#include "LayoutIntegrationLineLayout.h"
 #include "LocalFrame.h"
 #include "Logging.h"
 #include "MathMLElement.h"
@@ -131,7 +132,7 @@
 #include "RenderLayer.h"
 #include "RenderLineBreak.h"
 #include "RenderListBox.h"
-#include "RenderListOutsideMarker.h"
+#include "RenderListItem.h"
 #include "RenderMathMLOperator.h"
 #include "RenderMeter.h"
 #include "RenderObjectInlines.h"
@@ -725,7 +726,7 @@ bool AXObjectCache::modalElementHasAccessibleContent(Element& element)
 
 void AXObjectCache::updateCurrentModalNode()
 {
-    auto recomputeModalElement = [&] () -> Element* {
+    auto recomputeModalElement = [&] -> RefPtr<Element> {
         // There might be multiple modal dialog nodes.
         // We use this function to pick the one we want.
         if (m_modalElements.isEmpty())
@@ -738,7 +739,7 @@ void AXObjectCache::updateCurrentModalNode()
         // Pick the document active modal <dialog> element if it exists.
         if (RefPtr activeModalDialog = document->activeModalDialog()) {
             AX_ASSERT(m_modalElements.contains(activeModalDialog.get()));
-            return activeModalDialog.unsafeGet();
+            return activeModalDialog;
         }
 
         SetForScope retrievingCurrentModalNode(m_isRetrievingCurrentModalNode, true);
@@ -777,7 +778,7 @@ void AXObjectCache::updateCurrentModalNode()
         RefPtr object = getOrCreate(modalElementToReturn.get());
         if (!object || object->isAXHidden())
             return nullptr;
-        return modalElementToReturn.unsafeGet();
+        return modalElementToReturn;
     };
 
     RefPtr previousModal = m_currentModalElement.get();
@@ -871,7 +872,7 @@ AccessibilityObject* AXObjectCache::focusedImageMapUIElement(HTMLAreaElement& ar
     return nullptr;
 }
 
-AccessibilityObject* AXObjectCache::focusedObjectForPage(const Page* page)
+RefPtr<AccessibilityObject> AXObjectCache::focusedObjectForPage(const Page* page)
 {
 #if ENABLE_ACCESSIBILITY_LOCAL_FRAME
     return focusedObjectForLocalFrame();
@@ -897,7 +898,7 @@ AccessibilityObject* AXObjectCache::focusedObjectForPage(const Page* page)
         // so ATs can follow it to the remote process to get the actual focused element.
         if (RefPtr remoteFrameView = remoteFrame->view()) {
             if (RefPtr scrollView = dynamicDowncast<AccessibilityScrollView>(getOrCreate(remoteFrameView.get())))
-                return scrollView->remoteFrame().unsafeGet();
+                return scrollView->remoteFrame();
         }
     }
 
@@ -906,7 +907,7 @@ AccessibilityObject* AXObjectCache::focusedObjectForPage(const Page* page)
     return focusedObjectForNode(document.get());
 }
 
-AccessibilityObject* AXObjectCache::focusedObjectForLocalFrame()
+RefPtr<AccessibilityObject> AXObjectCache::focusedObjectForLocalFrame()
 {
     AX_ASSERT(isMainThread());
 
@@ -938,7 +939,7 @@ AccessibilityObject* AXObjectCache::focusedObjectForLocalFrame()
         // so ATs can follow it to the remote process to get the actual focused element.
         if (RefPtr remoteFrameView = remoteFrame->view()) {
             if (RefPtr scrollView = dynamicDowncast<AccessibilityScrollView>(getOrCreate(remoteFrameView.get())))
-                return scrollView->remoteFrame().unsafeGet();
+                return scrollView->remoteFrame();
         }
     }
 
@@ -949,7 +950,7 @@ AccessibilityObject* AXObjectCache::focusedObjectForLocalFrame()
 }
 
 #if ENABLE(ACCESSIBILITY_LOCAL_FRAME)
-AccessibilityObject* AXObjectCache::localFrameLeadingToFocusedFrame()
+RefPtr<AccessibilityObject> AXObjectCache::localFrameLeadingToFocusedFrame()
 {
     AX_ASSERT(isMainThread());
 
@@ -993,7 +994,7 @@ void AXObjectCache::updateAncestorFramesFocusedObject()
 }
 #endif // ENABLE(ACCESSIBILITY_ISOLATED_TREE) && ENABLE(ACCESSIBILITY_LOCAL_FRAME)
 
-AccessibilityObject* AXObjectCache::focusedObjectForNode(Node* focusedNode)
+RefPtr<AccessibilityObject> AXObjectCache::focusedObjectForNode(Node* focusedNode)
 {
     if (auto* area = dynamicDowncast<HTMLAreaElement>(focusedNode))
         return focusedImageMapUIElement(*area);
@@ -1004,12 +1005,12 @@ AccessibilityObject* AXObjectCache::focusedObjectForNode(Node* focusedNode)
 
     if (focus->shouldFocusActiveDescendant()) {
         if (RefPtr descendant = focus->activeDescendant())
-            return dynamicDowncast<AccessibilityObject>(descendant.unsafeGet());
+            return dynamicDowncast<AccessibilityObject>(WTF::move(descendant));
     }
 
     if (focus->isIgnored())
         return focus->parentObjectUnignored();
-    return focus.unsafeGet();
+    return focus;
 }
 
 #if ENABLE(ACCESSIBILITY_ISOLATED_TREE)
@@ -1286,7 +1287,7 @@ AccessibilityObject* AXObjectCache::getOrCreateSlow(Widget& widget)
         return nullptr;
 
     cacheAndInitializeWrapper(*newObject, &widget);
-    return newObject.unsafeGet();
+    return m_objects.get(newObject->objectID());
 }
 
 AccessibilityObject* AXObjectCache::getOrCreateSlow(Node& node, IsPartOfRelation isPartOfRelation)
@@ -1334,7 +1335,7 @@ AccessibilityObject* AXObjectCache::getOrCreateSlow(Node& node, IsPartOfRelation
         } else
             object = AccessibilityListBoxOption::create(AXID::generate(), downcast<HTMLElement>(node), *this);
         cacheAndInitializeWrapper(*object, &node);
-        return object.unsafeGet();
+        return m_objects.get(object->objectID());
     }
 
     bool inCanvasSubtree = lineageOfType<HTMLCanvasElement>(*composedParent).first();
@@ -1362,8 +1363,8 @@ AccessibilityObject* AXObjectCache::getOrCreateSlow(Node& node, IsPartOfRelation
     }
 
     // The object may have already been created during relations update.
-    if (RefPtr object = get(node))
-        return object.unsafeGet();
+    if (auto* object = get(node))
+        return object;
 
     // Fallback content is only focusable as long as the canvas is displayed and visible.
     // Update the style before Element::isFocusable() gets called.
@@ -1381,7 +1382,7 @@ AccessibilityObject* AXObjectCache::getOrCreateSlow(Node& node, IsPartOfRelation
     // it will disappear when this function is finished, leading to a use-after-free.
     if (newObject->isDetached())
         return nullptr;
-    return newObject.unsafeGet();
+    return m_objects.get(newObject->objectID());
 }
 
 AccessibilityObject* AXObjectCache::getOrCreate(RenderObject& renderer)
@@ -1389,8 +1390,8 @@ AccessibilityObject* AXObjectCache::getOrCreate(RenderObject& renderer)
     if (renderer.isYouTubeReplacement()) [[unlikely]]
         return getOrCreate(protect(renderer.node()));
 
-    if (RefPtr object = get(renderer))
-        return object.unsafeGet();
+    if (auto* object = get(renderer))
+        return object;
 
     // Don't create an object for this renderer if it's being destroyed.
     if (renderer.beingDestroyed())
@@ -1418,7 +1419,7 @@ AccessibilityObject* AXObjectCache::getOrCreate(RenderObject& renderer)
     if (object->isDetached())
         return nullptr;
 
-    return object.unsafePtr();
+    return m_objects.get(object->objectID());
 }
 
 #if ENABLE(ACCESSIBILITY_ISOLATED_TREE)
@@ -1545,10 +1546,8 @@ void AXObjectCache::setFrameGeometry(LocalFrame& frame, const AXFrameGeometry& g
 
     // Reset to zero to avoid leaving a stale value in the case of a null frame.view().
     m_frameViewOriginScrollPosition = { };
-    if (CheckedPtr view = frame.view()) {
-        // FIXME: Remove suppression once rdar://189998444 is fixed.
-        SUPPRESS_MEMORY_UNSAFE_CAST m_frameViewOriginScrollPosition = IntPoint(view->documentScrollPositionRelativeToViewOrigin());
-    }
+    if (CheckedPtr view = frame.view())
+        m_frameViewOriginScrollPosition = IntPoint(view->documentScrollPositionRelativeToViewOrigin());
 
 #if ENABLE(ACCESSIBILITY_ISOLATED_TREE)
     if (RefPtr tree = AXIsolatedTree::treeForFrameID(m_frameID))
@@ -1603,7 +1602,7 @@ AccessibilityObject* AXObjectCache::create(AccessibilityRole role)
     // root's wrapper on the AXLocalFrame via setWrapperFrom(); attaching one here would
     // immediately be discarded.
     cacheAndInitializeWrapper(*object, /* DOMObjectVariant */ nullptr, role == AccessibilityRole::LocalFrame ? ShouldAttachWrapper::No : ShouldAttachWrapper::Yes);
-    return object.unsafeGet();
+    return m_objects.get(object->objectID());
 }
 
 Ref<AccessibilitySpinButton> AXObjectCache::createSpinButton(SpinButtonElement& spinButtonElement)
@@ -1959,7 +1958,7 @@ void AXObjectCache::handleChildrenChanged(AccessibilityObject& object)
         return;
     } else if (RefPtr nodeObject = dynamicDowncast<AccessibilityNodeObject>(object); nodeObject && nodeObject->isTable())
         deferRecomputeTableCellSlots(*nodeObject);
-    else if (auto* parentTable = dynamicDowncast<AccessibilityNodeObject>(object.parentTableIfExposedTableRow()))
+    else if (RefPtr parentTable = dynamicDowncast<AccessibilityNodeObject>(object.parentTableIfExposedTableRow()))
         deferRecomputeTableCellSlots(*parentTable);
     else if (RefPtr scrollView = dynamicDowncast<AccessibilityScrollView>(object)) {
 #if ENABLE(ACCESSIBILITY_LOCAL_FRAME)
@@ -2074,6 +2073,19 @@ void AXObjectCache::handleRecomputeCellSlots(AccessibilityNodeObject& axTable)
 #endif
 }
 
+void AXObjectCache::remoteFrameDidChangeProcess(RemoteFrame& frame)
+{
+    // The remote frame child is still bound to the process the frame left, so bind it to the new one.
+    RefPtr view = frame.view();
+    if (RefPtr scrollView = dynamicDowncast<AccessibilityScrollView>(view ? get(*view) : nullptr))
+        scrollView->rebindRemoteFrame();
+}
+
+void AXObjectCache::repostFocusedUIElementChanged()
+{
+    platformHandleFocusedUIElementChanged(nullptr, focusedObjectForLocalFrame().get());
+}
+
 void AXObjectCache::onRemoteFrameInitialized(AXRemoteFrame& remoteFrame)
 {
 #if ENABLE(ACCESSIBILITY_ISOLATED_TREE)
@@ -2122,7 +2134,7 @@ void AXObjectCache::setDirtyStitchGroups(const RenderBlock& renderBlock)
 #if ENABLE(ACCESSIBILITY_ISOLATED_TREE)
 void AXObjectCache::onTextRunsChanged(const RenderObject& renderer)
 {
-    if (renderer.isInlineBox() || is<RenderListOutsideMarker>(renderer)) {
+    if (renderer.isInlineBox() || renderer.isOutsideListMarker()) {
         // Fast-path exit for common renderers that will never produce text runs.
         return;
     }
@@ -2192,11 +2204,15 @@ void AXObjectCache::initializeLiveRegionManager()
     // ignored many times over, so cache the answers.
     AXAttributeCacheScope enableCache(this);
 
-    RefPtr current = rootWebArea();
-    while ((current = current ? downcast<AccessibilityObject>(current->nextInPreOrder()) : nullptr)) {
-        if (current->supportsLiveRegion())
-            m_liveRegionManager->registerLiveRegion(*current);
-    }
+    RefPtr webArea = rootWebArea();
+    if (!webArea)
+        return;
+
+    webArea->traverseDescendantsIncludingIgnored([&](AXCoreObject& descendant) {
+        if (descendant.supportsLiveRegion())
+            m_liveRegionManager->registerLiveRegion(downcast<AccessibilityObject>(descendant));
+        return AXTraversalResult::Descend;
+    });
 }
 #endif
 
@@ -2226,8 +2242,8 @@ void AXObjectCache::deferAddUnconnectedNode(AccessibilityObject& axObject)
 AccessibilityObject* AXObjectCache::getIncludingAncestors(RenderObject& renderer) const
 {
     for (CheckedPtr current = &renderer; current; current = current->parent()) {
-        if (RefPtr object = get(*current))
-            return object.unsafeGet();
+        if (auto* object = get(*current))
+            return object;
     }
     return nullptr;
 }
@@ -2495,7 +2511,7 @@ void AXObjectCache::deferReRenderedContent(Node& node)
 
 bool AXObjectCache::isReRenderedContent(const AccessibilityObject& object) const
 {
-    if (m_deferredReRenderedContent.isEmptyIgnoringNullReferences())
+    if (m_deferredReRenderedContent.computeIsEmpty())
         return false;
 
     RefPtr document = m_document.get();
@@ -3044,7 +3060,7 @@ void AXObjectCache::handleFocusedUIElementChanged(Element* oldElement, Element* 
 #if ENABLE(ACCESSIBILITY_ISOLATED_TREE)
     // Use focusedObjectForLocalFrame() instead of focusedObjectForNode() to properly handle
     // the case where focus is in a site-isolated sub-frame (returns the AXRemoteFrame).
-    setIsolatedTreeFocusedObject(protect(focusedObjectForLocalFrame()));
+    setIsolatedTreeFocusedObject(focusedObjectForLocalFrame().get());
 #if ENABLE(ACCESSIBILITY_LOCAL_FRAME)
     // Only the focused frame's own cache runs this handler, so also refresh the isolated-tree focus
     // of each ancestor local frame. This keeps an ancestor tree (e.g. the main frame's, which
@@ -3184,8 +3200,14 @@ void AXObjectCache::onSelectedOptionChanged(Element& element)
         postNotification(&element, AXNotification::SelectedCellsChanged);
     else if (RefPtr option = dynamicDowncast<HTMLOptionElement>(element)) {
         postNotification(&element, AXNotification::SelectedStateChanged);
-        if (RefPtr select = option->ownerSelectElement(); select && !select->isDropdownBox())
-            deferSelectedChildrenChanged(*select);
+        if (RefPtr select = option->ownerSelectElement()) {
+            if (!select->isDropdownBox())
+                deferSelectedChildrenChanged(*select);
+            else if (select->multiple()) {
+                // Its value lists the selected options, which can change without their count changing.
+                deferMenuListValueChange(select.get());
+            }
+        }
     } else if (RefPtr axObject = getOrCreate(element)) {
         if (RefPtr ancestor = Accessibility::findAncestor<AccessibilityObject>(*axObject, false, [] (const auto& object) {
             return object.canHaveSelectedChildren();
@@ -4998,14 +5020,14 @@ void AXObjectCache::handleAttributeChange(Element* element, const QualifiedName&
             updateIsolatedTree(protect(get(*element)), AXProperty::SupportsARIAOwns);
 #endif
         auto updateStitchGroups = [&] (const AtomString& ariaOwnsValue) {
-            // Stitch groups are computed by the containing block-flow, so loop over the owned DOM id's
-            // to find the associated element's containing-block flow and mark it dirty.
+            // Stitch groups are computed by the block that establishes the inline formatting context, so loop over the owned DOM id's
+            // to find the block that establishes the associated element's inline formatting context and mark it dirty.
             SpaceSplitString ids(ariaOwnsValue, SpaceSplitString::ShouldFoldCase::No);
             for (auto& id : ids) {
                 if (RefPtr ownsTarget = protect(element->treeScope())->elementByIdResolvingReferenceTarget(id)) {
                     CheckedPtr renderer = ownsTarget->renderer();
-                    if (CheckedPtr containingBlock = renderer ? renderer->containingBlock() : nullptr)
-                        setDirtyStitchGroups(*containingBlock);
+                    if (CheckedPtr formattingContextRoot = renderer ? LayoutIntegration::LineLayout::blockContainer(*renderer) : nullptr)
+                        setDirtyStitchGroups(*formattingContextRoot);
                 }
             }
         };
@@ -5979,7 +6001,7 @@ NODELETE static bool characterOffsetNodeIsBR(const CharacterOffset& characterOff
     return WebCore::elementName(*characterOffset.node) == ElementName::HTML_br;
 }
 
-static Node* parentEditingBoundary(Node* node)
+static RefPtr<Node> parentEditingBoundary(Node* node)
 {
     if (!node)
         return nullptr;
@@ -5993,7 +6015,7 @@ static Node* parentEditingBoundary(Node* node)
     while (boundary != documentElement && boundary->nonShadowBoundaryParentNode() && nodeHasEditableStyle == protect(boundary->parentNode())->hasEditableStyle())
         boundary = boundary->nonShadowBoundaryParentNode();
 
-    return boundary.unsafeGet();
+    return boundary;
 }
 
 CharacterOffset AXObjectCache::nextBoundary(const CharacterOffset& characterOffset, BoundarySearchFunction searchFunction)
@@ -6384,10 +6406,10 @@ CharacterOffset AXObjectCache::characterOffsetForIndex(int index, const AXCoreOb
     return result;
 }
 
-const Element* AXObjectCache::rootAXEditableElement(const Node* node)
+RefPtr<Element> AXObjectCache::rootAXEditableElement(const Node* node)
 {
-    CheckedPtr<const Element> result = node->rootEditableElement();
-    CheckedPtr element = dynamicDowncast<Element>(*node);
+    RefPtr result = node->rootEditableElement();
+    RefPtr element = dynamicDowncast<Element>(const_cast<Node&>(*node));
     if (!element)
         element = node->parentElement();
 
@@ -6396,7 +6418,7 @@ const Element* AXObjectCache::rootAXEditableElement(const Node* node)
             result = element;
     }
 
-    return result.unsafeGet();
+    return result;
 }
 
 static void conditionallyAddNodeToFilterList(Node* node, const Document& document, HashSet<Ref<Node>>& nodesToRemove)
@@ -7240,18 +7262,17 @@ void AXObjectCache::onPaint(const RenderObject& renderer, IntRect&& paintRect, c
                         [&](const Style::BasicShapePath& clipPath) {
                             auto borderRect = renderBox->borderBoxRect();
                             borderRect.inflate(shapePathInflationPx);
-                            // FIXME: Remove suppression once rdar://189998444 is fixed.
-                            SUPPRESS_MEMORY_UNSAFE_CAST auto referenceBox = FloatRect(WTF::move(borderRect));
+                            auto referenceBox = FloatRect(WTF::move(borderRect));
                             auto path = Style::path(clipPath.shape(), referenceBox, renderBox->style().usedZoomForLength());
                             mapPathToPaintRect(path);
                             m_geometryManager->cachePathForID(*axID, WTF::makeUnique<Path>(WTF::move(path)));
                         },
                         [](const auto&) { }
                     );
-                } else if (renderBox->style().border().hasBorderRadius()) {
+                } else if (renderBox->usedStyle().hasBorderRadius()) {
                     auto borderRect = renderBox->borderBoxRect();
                     borderRect.inflate(shapePathInflationPx);
-                    auto borderShape = BorderShape::shapeForBorderRect(renderBox->usedStyle(), WTF::move(borderRect));
+                    auto borderShape = Paint::BorderShapePainter::shapeForBorderRect(renderBox->usedStyle(), WTF::move(borderRect));
                     auto path = borderShape.pathForOuterShape(renderer.document().deviceScaleFactor());
                     mapPathToPaintRect(path);
                     m_geometryManager->cachePathForID(*axID, WTF::makeUnique<Path>(WTF::move(path)));
@@ -8248,7 +8269,7 @@ void AXObjectCache::scheduleCacheUpdate()
 
 void AXObjectCache::updateDetectedFormErrors()
 {
-    if (m_detectedFormErrors.isEmptyIgnoringNullReferences())
+    if (m_detectedFormErrors.computeIsEmpty())
         return;
 
     Vector<Ref<Element>> fieldsWithDeadMessage;
@@ -8284,7 +8305,7 @@ void AXObjectCache::updateDetectedFormErrors()
 
 void AXObjectCache::clearDetectedErrorsForContainer(Element& container)
 {
-    if (m_detectedFormErrors.isEmptyIgnoringNullReferences())
+    if (m_detectedFormErrors.computeIsEmpty())
         return;
 
     for (Ref field : fieldsForErrorPairing(container))

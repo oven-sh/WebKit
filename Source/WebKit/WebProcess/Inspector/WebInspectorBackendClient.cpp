@@ -27,6 +27,7 @@
 #include "WebInspectorBackendClient.h"
 
 #include "DrawingArea.h"
+#include "EmulationManager.h"
 #include "MessageSenderInlines.h"
 #include "WebInspectorBackend.h"
 #include "WebPage.h"
@@ -230,7 +231,7 @@ RefPtr<PageOverlay> WebInspectorBackendClient::ensureHighlightOverlayForFrame(Lo
         // root layer and attachViewOverlayGraphicsLayer() to stop hardcoding the main frame.
         // DoNotFade matches hideHighlightForFrame(): a Fade uninstall defers the real uninstall.
         Ref newOverlay = PageOverlay::create(*this, PageOverlay::OverlayType::Document);
-        newOverlay->setAssociatedFrame(&frame);
+        newOverlay->setAssociatedFrame(frame);
         corePage->pageOverlayController().installPageOverlay(newOverlay.copyRef(), PageOverlay::FadeMode::DoNotFade);
         return newOverlay.ptr();
     }).iterator->value;
@@ -246,7 +247,8 @@ void WebInspectorBackendClient::highlightFrame(LocalFrame& frame)
         return;
 
     // Only a local root hosts its own compositing tree; a local subframe draws via the page overlay.
-    // FIXME: a nested local subframe's state lives on its own overlay, which nothing consults.
+    // FIXME: <https://webkit.org/b/331841> A nested local subframe's state lives on its own overlay,
+    // which nothing consults.
     if (!frame.isRootFrame()) {
         highlight();
         return;
@@ -311,7 +313,7 @@ void WebInspectorBackendClient::hideHighlightForFrame(LocalFrame& frame)
 #endif
 }
 
-auto WebInspectorBackendClient::ensurePaintRectOverlayForFrame(LocalFrame& frame) -> PaintRectOverlayForFrame&
+auto WebInspectorBackendClient::ensurePaintRectOverlayForFrame(LocalFrame& frame) LIFETIME_BOUND -> PaintRectOverlayForFrame&
 {
     RefPtr page = m_page.get();
     ASSERT(page && page->corePage());
@@ -321,7 +323,7 @@ auto WebInspectorBackendClient::ensurePaintRectOverlayForFrame(LocalFrame& frame
         Ref overlay = PageOverlay::create(*this, PageOverlay::OverlayType::Document);
         // Scope the overlay to this local root so the controller hosts it in that frame's own
         // compositing tree; sibling local roots in one process each flash in the right place.
-        overlay->setAssociatedFrame(&frame);
+        overlay->setAssociatedFrame(frame);
         newBucket.overlay = overlay.copyRef();
         newBucket.layerClient = makeUnique<RepaintIndicatorLayerClient>(*this, frame);
         page->corePage()->pageOverlayController().installPageOverlay(overlay, PageOverlay::FadeMode::DoNotFade);
@@ -415,6 +417,12 @@ void WebInspectorBackendClient::frameDebuggerDidPause(WebCore::FrameIdentifier f
         page->send(Messages::WebPageProxy::FrameDidPauseForDebugger(frameID));
 }
 
+void WebInspectorBackendClient::debuggerDidPause()
+{
+    if (RefPtr page = m_page)
+        page->send(Messages::WebPageProxy::DebuggerDidPause());
+}
+
 void WebInspectorBackendClient::frameDebuggerDidContinue(WebCore::FrameIdentifier frameID)
 {
     if (RefPtr page = m_page.get())
@@ -428,8 +436,7 @@ void WebInspectorBackendClient::willDestroyFrameOverlays(LocalFrame& frame)
     RefPtr page = m_page.get();
     RefPtr corePage = page ? page->corePage() : nullptr;
 
-    // Tear the highlight overlay down too, or a stale one re-parents under the main frame.
-    // Erase it first: uninstalling re-enters willMoveToPage(), which mutates this map.
+    // Erase the highlight overlay first: uninstalling re-enters willMoveToPage(), which mutates this map.
     if (auto highlightOverlay = m_frameHighlightOverlays.takeOptional(frame); highlightOverlay && corePage) {
         if (RefPtr overlay = *highlightOverlay)
             corePage->pageOverlayController().uninstallPageOverlay(*overlay, PageOverlay::FadeMode::DoNotFade);
@@ -516,6 +523,18 @@ void WebInspectorBackendClient::timelineRecordingChanged(bool active)
         inspector->timelineRecordingChanged(active);
 }
 
+void WebInspectorBackendClient::takeTimelineScreenshot(const WebCore::IntRect& rect, double timestamp, CompletionHandler<void()>&& completionHandler)
+{
+    RefPtr page = m_page;
+    RefPtr inspector = page ? page->inspector() : nullptr;
+    if (!inspector) {
+        completionHandler();
+        return;
+    }
+
+    inspector->takeTimelineScreenshot(rect, timestamp, WTF::move(completionHandler));
+}
+
 void WebInspectorBackendClient::setShowPaintRects(bool show)
 {
     RefPtr page = m_page.get();
@@ -534,6 +553,49 @@ void WebInspectorBackendClient::setShowPaintRects(bool show)
     // every WebContent process (see WebInspectorBackend::setShowPaintRects).
     if (RefPtr inspector = page->inspector())
         inspector->showPaintRectsChanged(show);
+}
+
+bool WebInspectorBackendClient::ownsEmulatedMedia() const
+{
+    // Without Site Isolation the whole frame tree lives in this process, and the real
+    // InspectorPageAgent keeps the override itself. Leave that path untouched.
+    RefPtr page = m_page;
+    RefPtr corePage = page ? page->corePage() : nullptr;
+    return corePage && corePage->settings().siteIsolationEnabled();
+}
+
+String WebInspectorBackendClient::emulatedMedia() const
+{
+    // Under Site Isolation the WebInspectorBackend's EmulationManager owns the override. With no
+    // backend nothing has set an override in this process.
+    RefPtr page = m_page;
+    if (!page)
+        return { };
+
+    RefPtr inspector = page->inspector(WebPage::LazyCreationPolicy::UseExistingOnly);
+    if (!inspector)
+        return { };
+
+    return inspector->emulationManager().overrides().emulatedMedia.value_or(String { });
+}
+
+void WebInspectorBackendClient::setEmulatedMedia(const String& media, EmulatedMediaRelay relay)
+{
+    RefPtr page = m_page;
+    if (!page)
+        return;
+
+    // Under Site Isolation cross-origin subframes run in their own processes, which a page-target
+    // command never reaches. Store the override in this process's EmulationManager, which both
+    // the main frame's PageAgentProxy and the InspectorPageAgent read, so the agent's style update
+    // right after this call already sees the new value. Then notify the UIProcess so its
+    // ProxyingPageAgent fans the override out to every other WebContent process (see
+    // WebInspectorBackend::setEmulationOverrides).
+    if (RefPtr inspector = page->inspector()) {
+        protect(inspector->emulationManager())->setEmulatedMedia(media);
+        if (relay == EmulatedMediaRelay::Yes)
+            inspector->pageTargetEmulatedMediaChanged(media);
+    }
 }
 
 void WebInspectorBackendClient::setDeveloperPreferenceOverride(WebCore::InspectorBackendClient::DeveloperPreference developerPreference, std::optional<bool> overrideValue)

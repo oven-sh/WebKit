@@ -44,11 +44,11 @@
 #include "GraphicsLayerKeyframeValueList.h"
 #include "MediaPlayer.h"
 #include "NativeImage.h"
+#include "TiledBacking.h"
 #include <wtf/Locker.h>
+#include <wtf/MemoryPressureHandler.h>
 
 namespace WebCore {
-
-static constexpr uint32_t s_maxDamageRectanglesForHighResolutionDamage = 32;
 
 bool GraphicsLayer::supportsLayerType(Type type)
 {
@@ -90,6 +90,8 @@ GraphicsLayerCoordinated::~GraphicsLayerCoordinated()
 {
     if (m_contentsBufferProxy)
         m_contentsBufferProxy->invalidate();
+    if (m_contentsDisplayDelegate)
+        m_contentsDisplayDelegate->clearTargetLayer(m_platformLayer.get());
     m_platformLayer->setOwner(nullptr);
     if (m_parent)
         downcast<GraphicsLayerCoordinated>(*m_parent).noteLayerPropertyChanged(Change::Children, ScheduleFlush::Yes);
@@ -136,7 +138,7 @@ void GraphicsLayerCoordinated::setNeedsDisplayInRect(const FloatRect& initialRec
     addRepaintRect(rect);
 
     if (!m_dirtyRegion)
-        m_dirtyRegion = Damage(m_size, Damage::Mode::Rectangles, s_maxDamageRectanglesForHighResolutionDamage);
+        m_dirtyRegion = Damage(m_size, Damage::Mode::Rectangles, Damage::MaxRectanglesForHighResolution);
 
     if (m_dirtyRegion->add(rect))
         noteLayerPropertyChanged(Change::DirtyRegion, ScheduleFlush::Yes);
@@ -389,16 +391,13 @@ void GraphicsLayerCoordinated::setContentsNeedsDisplayInRect(const FloatRect& re
     if (!m_contentsDisplayDelegate)
         return;
 
-#if ENABLE(DAMAGE_TRACKING)
     if (!rect.isEmpty() && m_contentsVisible && !m_size.isEmpty()) {
         if (!m_contentsDirtyRegion)
-            m_contentsDirtyRegion = Damage(m_size, Damage::Mode::Rectangles, s_maxDamageRectanglesForHighResolutionDamage);
+            m_contentsDirtyRegion = Damage(m_size, Damage::Mode::Rectangles, Damage::MaxRectanglesForHighResolution);
 
         m_contentsDirtyRegion->add(rect);
     }
-#else
-    UNUSED_PARAM(rect);
-#endif
+
     noteLayerPropertyChanged(Change::ContentsBufferNeedsDisplay, ScheduleFlush::Yes);
 }
 
@@ -422,7 +421,8 @@ void GraphicsLayerCoordinated::setContentsToMediaPlayer(MediaPlayer* player, Con
     if (player) {
         m_contentsBufferProxy = CoordinatedPlatformLayerBufferProxy::create(m_platformLayer.copyRef());
         player->setPlatformLayerBufferProxy(Ref { *m_contentsBufferProxy });
-        m_contentsDisplayDelegate = nullptr;
+        if (RefPtr delegate = std::exchange(m_contentsDisplayDelegate, nullptr))
+            delegate->clearTargetLayer(m_platformLayer.get());
         change.add(Change::ContentsBufferNeedsDisplay);
     } else
         m_contentsBufferProxy = nullptr;
@@ -435,6 +435,8 @@ void GraphicsLayerCoordinated::setContentsDisplayDelegate(RefPtr<GraphicsLayerCo
     if (m_contentsDisplayDelegate == delegate)
         return;
 
+    if (m_contentsDisplayDelegate)
+        m_contentsDisplayDelegate->clearTargetLayer(m_platformLayer.get());
     m_contentsDisplayDelegate = WTF::move(delegate);
 
     EnumSet<Change> change = { Change::ContentsBuffer };
@@ -446,6 +448,7 @@ void GraphicsLayerCoordinated::setContentsDisplayDelegate(RefPtr<GraphicsLayerCo
             m_contentsBufferProxy->invalidate();
             m_contentsBufferProxy = nullptr;
         }
+        m_contentsDisplayDelegate->setTargetLayer(m_platformLayer.get());
         change.add(Change::ContentsBufferNeedsDisplay);
     }
     noteLayerPropertyChanged(change, ScheduleFlush::Yes);
@@ -762,6 +765,18 @@ Vector<GraphicsLayer::AcceleratedAnimationForTesting> GraphicsLayerCoordinated::
     return animations;
 }
 
+#if !USE(TEXTURE_MAPPER)
+void GraphicsLayerCoordinated::setTileCoverage(TileCoverage tileCoverage)
+{
+    if (m_tileCoverage && *m_tileCoverage == tileCoverage)
+        return;
+
+    GraphicsLayer::setTileCoverage(tileCoverage);
+    m_tileCoverage = tileCoverage;
+    noteLayerPropertyChanged(Change::TileCoverage, ScheduleFlush::Yes);
+}
+#endif
+
 void GraphicsLayerCoordinated::setShowDebugBorder(bool showDebugBorder)
 {
     if (m_showDebugBorder == showDebugBorder)
@@ -790,7 +805,7 @@ static void dumpInnerLayer(TextStream& textStream, const String& label, Coordina
     textStream << indent << "(" << label << " ";
     if (options & LayerTreeAsTextOptions::Debug)
         textStream << " " << static_cast<void*>(layer);
-    textStream << layer->boundsOrigin().x() << ", " << layer->boundsOrigin().y() << " " << layer->size().width() << " x " << layer->size().height();
+    textStream << layer->effectiveBoundsOriginForScrolling().x() << ", " << layer->effectiveBoundsOriginForScrolling().y() << " " << layer->size().width() << " x " << layer->size().height();
     if (!layer->contentsVisible())
         textStream << " hidden";
     textStream << ")\n";
@@ -852,6 +867,7 @@ void GraphicsLayerCoordinated::flushCompositingState(const FloatRect& visibleRec
 {
     CommitState commitState;
     commitState.visibleRect = visibleRect;
+    commitState.coverageRect = visibleRect;
     if (m_visibleRect != visibleRect) {
         m_visibleRect = visibleRect;
         commitState.ancestorHadChanges = true;
@@ -933,17 +949,19 @@ void GraphicsLayerCoordinated::computePixelAlignmentIfNeeded(float pageScaleFact
 
 void GraphicsLayerCoordinated::updateGeometry(float pageScaleFactor, const FloatPoint& positionRelativeToBase)
 {
+    assertIsMainThread();
     assertIsHeld(m_platformLayer->lock());
+
     FloatPoint adjustedPosition;
     FloatPoint adjustedBoundsOrigin;
     FloatPoint3D adjustedAnchorPoint;
     FloatSize adjustedSize;
     computePixelAlignmentIfNeeded(pageScaleFactor, positionRelativeToBase, adjustedPosition, adjustedBoundsOrigin, adjustedAnchorPoint, adjustedSize);
 
-    m_platformLayer->setPosition(WTF::move(adjustedPosition));
-    m_platformLayer->setBoundsOrigin(WTF::move(adjustedBoundsOrigin));
-    m_platformLayer->setAnchorPoint(WTF::move(adjustedAnchorPoint));
-    m_platformLayer->setSize(WTF::move(adjustedSize));
+    m_platformLayer->setPosition(adjustedPosition);
+    m_platformLayer->setBoundsOrigin(adjustedBoundsOrigin);
+    m_platformLayer->setAnchorPoint(adjustedAnchorPoint);
+    m_platformLayer->setSize(adjustedSize);
 }
 
 void GraphicsLayerCoordinated::computeLayerTransformIfNeeded(bool affectedByTransformAnimation)
@@ -993,6 +1011,72 @@ void GraphicsLayerCoordinated::computeLayerTransformIfNeeded(bool affectedByTran
     m_platformLayer->didUpdateLayerTransform();
 }
 
+#if !USE(TEXTURE_MAPPER)
+std::optional<FloatRect> GraphicsLayerCoordinated::computeCoverageRect(const FloatRect& rootVisibleRect, TileCoverage tileCoverage)
+{
+    if (tileCoverage == TiledBacking::CoverageForVisibleArea || MemoryPressureHandler::singleton().isUnderMemoryPressure()) {
+        m_scrollDirection = { };
+        m_previousCoverageVisibleRect = { };
+        return std::nullopt;
+    }
+
+    FloatRect bounds { { }, m_size };
+    FloatRect visibleRect = m_layerTransform.cachedInverse->clampedBoundsOfProjectedQuad(FloatQuad(rootVisibleRect));
+    clampToSizeIfRectIsInfinite(visibleRect, m_size);
+    if (!visibleRect.intersects(bounds)) {
+        m_scrollDirection = { };
+        m_previousCoverageVisibleRect = { };
+        return std::nullopt;
+    }
+
+    if (visibleRect.size() != m_previousCoverageVisibleRect.size())
+        m_scrollDirection = { };
+    else {
+        auto delta = visibleRect.location() - m_previousCoverageVisibleRect.location();
+        if (delta.width())
+            m_scrollDirection.setWidth(delta.width() > 0 ? 1 : -1);
+        if (delta.height())
+            m_scrollDirection.setHeight(delta.height() > 0 ? 1 : -1);
+    }
+    m_previousCoverageVisibleRect = visibleRect;
+
+    FloatRect coverageRect = visibleRect;
+    static constexpr float aheadRatio = 0.75;
+    auto grow = [](float& minEdge, float& maxEdge, float extra, int direction) {
+        float ahead = direction ? extra * aheadRatio : extra / 2;
+        float behind = extra - ahead;
+        minEdge -= direction < 0 ? ahead : behind;
+        maxEdge += direction < 0 ? behind : ahead;
+    };
+    if (tileCoverage & TiledBacking::CoverageForHorizontalScrolling) {
+        float minX = coverageRect.x();
+        float maxX = coverageRect.maxX();
+        grow(minX, maxX, visibleRect.width(), m_scrollDirection.width());
+        coverageRect.shiftXEdgeTo(minX);
+        coverageRect.shiftMaxXEdgeTo(maxX);
+    }
+    if (tileCoverage & TiledBacking::CoverageForVerticalScrolling) {
+        float minY = coverageRect.y();
+        float maxY = coverageRect.maxY();
+        grow(minY, maxY, visibleRect.height(), m_scrollDirection.height());
+        coverageRect.shiftYEdgeTo(minY);
+        coverageRect.shiftMaxYEdgeTo(maxY);
+    }
+
+    if (coverageRect.x() < bounds.x())
+        coverageRect.setX(bounds.x());
+    else if (coverageRect.maxX() > bounds.maxX())
+        coverageRect.setX(bounds.maxX() - coverageRect.width());
+    if (coverageRect.y() < bounds.y())
+        coverageRect.setY(bounds.y());
+    else if (coverageRect.maxY() > bounds.maxY())
+        coverageRect.setY(bounds.maxY() - coverageRect.height());
+    coverageRect.intersect(bounds);
+
+    return m_layerTransform.current.combined().mapRect(coverageRect);
+}
+#endif
+
 void GraphicsLayerCoordinated::clampToSizeIfRectIsInfinite(FloatRect& rect, const FloatSize& contentsSize)
 {
     if (rect.width() >= LayoutUnit::nearlyMax() || rect.width() <= LayoutUnit::nearlyMin()) {
@@ -1006,30 +1090,66 @@ void GraphicsLayerCoordinated::clampToSizeIfRectIsInfinite(FloatRect& rect, cons
     }
 }
 
-void GraphicsLayerCoordinated::updateVisibleRect(const FloatRect& rect)
+#if !USE(TEXTURE_MAPPER)
+static IntSize mapDirection(const TransformationMatrix& matrix, const FloatPoint& origin, const IntSize& direction)
 {
+    if (direction.isZero())
+        return { };
+
+    auto delta = matrix.mapPoint(origin + FloatSize(direction)) - matrix.mapPoint(origin);
+    const float threshold = std::max(std::abs(delta.width()), std::abs(delta.height())) / 2;
+    if (!threshold)
+        return { };
+
+    auto sign = [threshold](float v) {
+        return std::abs(v) < threshold ? 0 : (v > 0 ? 1 : -1);
+    };
+    return { sign(delta.width()), sign(delta.height()) };
+}
+#endif
+
+void GraphicsLayerCoordinated::updateVisibleAndCoverageRects(const FloatRect& visibleRect, const FloatRect& coverageRect, const IntSize& scrollDirection)
+{
+    assertIsMainThread();
+#if USE(TEXTURE_MAPPER)
     assertIsHeld(m_platformLayer->lock());
-    m_platformLayer->setVisibleRect(rect);
+#endif
+    m_platformLayer->setVisibleRect(visibleRect);
 
     // Non-invertible layers are not visible.
     if (!m_layerTransform.cachedInverse) {
+#if USE(TEXTURE_MAPPER)
         m_platformLayer->setTransformedVisibleRect({ });
+#else
+        m_platformLayer->setTransformedVisibleAndCoverageRects({ }, { }, { });
+#endif
         return;
     }
 
     // Return a projection of the rect (surface coordinates) onto the layer's plane (layer coordinates).
     // The resulting quad might be squewed and the result is the bounding box of this quad,
-    // so it might spread further than the real visible area (and then even more amplified by the cover rect multiplier).
+    // so it might spread further than the real visible area.
     ASSERT(m_layerTransform.cachedInverse == m_layerTransform.current.combined().inverse());
-    auto transformedRect = [&](const TransformationMatrix& matrix) -> IntRect {
-        FloatRect result = matrix.clampedBoundsOfProjectedQuad(FloatQuad(rect));
-        clampToSizeIfRectIsInfinite(result, m_size);
-        return enclosingIntRect(result);
+    auto projectRect = [&](const FloatRect& rect) -> IntRect {
+        auto transformedRect = [&](const TransformationMatrix& matrix) -> IntRect {
+            FloatRect result = matrix.clampedBoundsOfProjectedQuad(FloatQuad(rect));
+            clampToSizeIfRectIsInfinite(result, m_size);
+            return enclosingIntRect(result);
+        };
+        auto result = transformedRect(*m_layerTransform.cachedInverse);
+        if (m_layerTransform.cachedFutureInverse && m_layerTransform.cachedInverse != m_layerTransform.cachedFutureInverse)
+            result.unite(transformedRect(*m_layerTransform.cachedFutureInverse));
+        return result;
     };
-    auto visibleRect = transformedRect(*m_layerTransform.cachedInverse);
-    if (m_layerTransform.cachedFutureInverse && m_layerTransform.cachedInverse != m_layerTransform.cachedFutureInverse)
-        visibleRect.unite(transformedRect(*m_layerTransform.cachedFutureInverse));
-    m_platformLayer->setTransformedVisibleRect(WTF::move(visibleRect));
+
+#if USE(TEXTURE_MAPPER)
+    m_platformLayer->setTransformedVisibleRect(projectRect(visibleRect));
+    UNUSED_PARAM(coverageRect);
+    UNUSED_PARAM(scrollDirection);
+#else
+    m_platformLayer->setTransformedVisibleAndCoverageRects(projectRect(visibleRect), projectRect(coverageRect),
+        mapDirection(*m_layerTransform.cachedInverse, visibleRect.center(), scrollDirection));
+#endif
 }
 
 #if USE(TEXTURE_MAPPER)
@@ -1091,9 +1211,10 @@ void GraphicsLayerCoordinated::updateBackdropFiltersRect()
 
 void GraphicsLayerCoordinated::updateAnimations()
 {
+    assertIsMainThread();
+#if USE(TEXTURE_MAPPER)
     assertIsHeld(m_platformLayer->lock());
 
-#if USE(TEXTURE_MAPPER)
     m_animations.setTranslate(client().transformMatrixForProperty(AnimatedProperty::Translate));
     m_animations.setRotate(client().transformMatrixForProperty(AnimatedProperty::Rotate));
     m_animations.setScale(client().transformMatrixForProperty(AnimatedProperty::Scale));
@@ -1112,7 +1233,10 @@ void GraphicsLayerCoordinated::updateAnimations()
 
 void GraphicsLayerCoordinated::updateIndicators()
 {
+    assertIsMainThread();
+#if USE(TEXTURE_MAPPER)
     assertIsHeld(m_platformLayer->lock());
+#endif
 
     Color borderColor;
     float borderWidth = 0;
@@ -1125,7 +1249,20 @@ void GraphicsLayerCoordinated::updateIndicators()
 
 void GraphicsLayerCoordinated::commitLayerChanges(CommitState& commitState, float pageScaleFactor, const FloatPoint& positionRelativeToBase, bool affectedByTransformAnimation)
 {
+    assertIsMainThread();
+
+#if USE(TEXTURE_MAPPER)
     Locker locker { m_platformLayer->lock() };
+    const bool containsChangesRequiringLock = true;
+#else
+    const bool containsChangesRequiringLock = m_pendingChanges.containsAny({
+        Change::Geometry, Change::Transform, Change::MasksToBounds, Change::Mask, Change::EventRegion,
+#if ENABLE(SCROLLING_THREAD)
+        Change::ScrollingNode,
+#endif
+        Change::Children
+    });
+#endif
 
     if (m_pendingChanges.contains(Change::ContentsBuffer)) {
         if (!m_contentsBufferProxy) {
@@ -1147,11 +1284,37 @@ void GraphicsLayerCoordinated::commitLayerChanges(CommitState& commitState, floa
         }
     }
 
-    if (m_pendingChanges.containsAny(Change::Geometry))
-        updateGeometry(pageScaleFactor, positionRelativeToBase);
+    if (containsChangesRequiringLock) {
+#if !USE(TEXTURE_MAPPER)
+        Locker locker { m_platformLayer->lock() };
+#endif
 
-    if (m_pendingChanges.contains(Change::Transform))
-        m_platformLayer->setTransform(transform());
+        if (m_pendingChanges.containsAny(Change::Geometry))
+            updateGeometry(pageScaleFactor, positionRelativeToBase);
+
+        if (m_pendingChanges.contains(Change::Transform))
+            m_platformLayer->setTransform(transform());
+
+        if (m_pendingChanges.contains(Change::MasksToBounds))
+            m_platformLayer->setMasksToBounds(m_masksToBounds);
+
+#if ENABLE(SCROLLING_THREAD)
+        if (m_pendingChanges.contains(Change::ScrollingNode))
+            m_platformLayer->setScrollingNodeID(m_scrollingNodeID);
+#endif
+
+        if (m_pendingChanges.contains(Change::Mask))
+            m_platformLayer->setMask(m_maskLayer ? &downcast<GraphicsLayerCoordinated>(m_maskLayer)->coordinatedPlatformLayer() : nullptr);
+
+        if (m_pendingChanges.contains(Change::EventRegion))
+            m_platformLayer->setEventRegion(m_eventRegion);
+
+        if (m_pendingChanges.contains(Change::Children)) {
+            m_platformLayer->setChildren(m_children.map<Vector<Ref<CoordinatedPlatformLayer>>>([](const auto& child) {
+                return Ref { downcast<GraphicsLayerCoordinated>(child).coordinatedPlatformLayer() };
+            }));
+        }
+    }
 
     if (m_pendingChanges.contains(Change::ChildrenTransform))
         m_platformLayer->setChildrenTransform(childrenTransform());
@@ -1159,16 +1322,17 @@ void GraphicsLayerCoordinated::commitLayerChanges(CommitState& commitState, floa
     if (m_pendingChanges.contains(Change::Preserves3D))
         m_platformLayer->setPreserves3D(m_preserves3D);
 
-    if (m_pendingChanges.contains(Change::MasksToBounds))
-        m_platformLayer->setMasksToBounds(m_masksToBounds);
 
     computeLayerTransformIfNeeded(affectedByTransformAnimation);
-    updateVisibleRect(commitState.visibleRect);
-
-#if ENABLE(SCROLLING_THREAD)
-    if (m_pendingChanges.contains(Change::ScrollingNode))
-        m_platformLayer->setScrollingNodeID(m_scrollingNodeID);
+#if !USE(TEXTURE_MAPPER)
+    if (m_tileCoverage && m_layerTransform.cachedInverse) {
+        if (auto coverageRect = computeCoverageRect(commitState.visibleRect, *m_tileCoverage)) {
+            commitState.coverageRect.unite(*coverageRect);
+            commitState.scrollDirection = mapDirection(m_layerTransform.current.combined(), m_previousCoverageVisibleRect.center(), m_scrollDirection);
+        }
+    }
 #endif
+    updateVisibleAndCoverageRects(commitState.visibleRect, commitState.coverageRect, commitState.scrollDirection);
 
     if (m_pendingChanges.contains(Change::DrawsContent))
         m_platformLayer->setDrawsContent(m_drawsContent);
@@ -1234,9 +1398,6 @@ void GraphicsLayerCoordinated::commitLayerChanges(CommitState& commitState, floa
     if (m_pendingChanges.contains(Change::Filters))
         m_platformLayer->setFilters(m_filters);
 
-    if (m_pendingChanges.contains(Change::Mask))
-        m_platformLayer->setMask(m_maskLayer ? &downcast<GraphicsLayerCoordinated>(m_maskLayer)->coordinatedPlatformLayer() : nullptr);
-
     if (m_pendingChanges.contains(Change::Replica))
         m_platformLayer->setReplica(m_replicaLayer ? &downcast<GraphicsLayerCoordinated>(m_replicaLayer)->coordinatedPlatformLayer() : nullptr);
 
@@ -1263,20 +1424,11 @@ void GraphicsLayerCoordinated::commitLayerChanges(CommitState& commitState, floa
     if (m_pendingChanges.contains(Change::Animations))
         updateAnimations();
 
-    if (m_pendingChanges.contains(Change::EventRegion))
-        m_platformLayer->setEventRegion(m_eventRegion);
-
     if (m_pendingChanges.contains(Change::Shape))
         m_platformLayer->setClipPath(m_shapeLayerPath, m_shapeLayerWindRule);
 
     if (m_pendingChanges.contains(Change::DebugIndicators))
         updateIndicators();
-
-    if (m_pendingChanges.contains(Change::Children)) {
-        m_platformLayer->setChildren(m_children.map<Vector<Ref<CoordinatedPlatformLayer>>>([](const auto& child) {
-            return Ref { downcast<GraphicsLayerCoordinated>(child).coordinatedPlatformLayer() };
-        }));
-    }
 
     m_platformLayer->updateContents(affectedByTransformAnimation);
 

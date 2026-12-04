@@ -648,7 +648,7 @@ macro ipintLoopOSRTierUp()
 if WEBASSEMBLY_BBQJIT
     move cfr, a1
     move PC, a2
-    # Add 1 to the index due to WTF::UncheckedKeyHashMap not supporting 0 as a key
+    # Add 1 to the index due to WTF::HashMap not supporting 0 as a key
     addq 1, a2
     move sp, a3
     operationCall(macro() cCall4(_ipint_extern_loop_osr) end)
@@ -1022,8 +1022,7 @@ end
     getWebAssemblyFunctionAndSetNativeCalleeAndInstance(ws1, ws0)
 
     # Load callee entrypoint
-    loadp WebAssemblyFunction::m_importableFunction + Wasm::WasmOrJSImportableFunction::entrypointLoadLocation[ws1], ws0
-    loadp [ws0], ws0
+    loadp WebAssemblyFunction::m_importableFunction + Wasm::WasmOrJSImportableFunction::entrypoint[ws1], ws0
 
     # Set the callee's interpreter Wasm::Callee
     transferp WebAssemblyFunction::m_importableFunction + Wasm::WasmOrJSImportableFunction::boxedCallee[ws1], constexpr (CallFrameSlot::callee - CallerFrameAndPC::sizeInRegisters) * 8[sp]

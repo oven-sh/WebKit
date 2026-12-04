@@ -271,7 +271,7 @@ void AccessibilityScrollView::removeChildScrollbar(AccessibilityObject* scrollba
     }
 }
 
-AccessibilityScrollbar* AccessibilityScrollView::addChildScrollbar(Scrollbar* scrollbar)
+RefPtr<AccessibilityScrollbar> AccessibilityScrollView::addChildScrollbar(Scrollbar* scrollbar)
 {
     if (!scrollbar)
         return nullptr;
@@ -283,7 +283,7 @@ AccessibilityScrollbar* AccessibilityScrollView::addChildScrollbar(Scrollbar* sc
     Ref scrollBarObject = uncheckedDowncast<AccessibilityScrollbar>(*cache->getOrCreate(*scrollbar));
     scrollBarObject->setParent(this);
     addChild(scrollBarObject.get());
-    return scrollBarObject.unsafePtr();
+    return scrollBarObject;
 }
 
 void AccessibilityScrollView::clearChildren()
@@ -370,6 +370,58 @@ void AccessibilityScrollView::addLocalFrameChild()
 #endif // ENABLE(ACCESSIBILITY_LOCAL_FRAME)
 }
 
+#if PLATFORM(COCOA)
+void AccessibilityScrollView::bindRemoteFrame(AXRemoteFrame& remoteFrame)
+{
+    RefPtr scrollFrameView = dynamicDowncast<RemoteFrameView>(m_scrollView);
+    if (!scrollFrameView)
+        return;
+
+    // Generate a new token and pass it back to the other remote frame so it can bind these objects together.
+    Ref scrollFrame = scrollFrameView->frame();
+    scrollFrame->bindRemoteAccessibilityFrames(getpid(), remoteFrame.generateRemoteToken(), [this, protectedThis = Ref { *this }, weakScrollFrame = WeakPtr { scrollFrame.get() }, protectedRemoteFrame = Ref { remoteFrame }](AccessibilityRemoteToken token, int processIdentifier) mutable {
+        protectedRemoteFrame->initializePlatformElementWithRemoteToken(token, processIdentifier);
+
+        RefPtr scrollFrame = weakScrollFrame;
+        if (!scrollFrame)
+            return;
+
+        // Update the remote side with the offset so it can calculate frames correctly.
+        // This is the position of this iframe element within its parent frame,
+        // adjusted for scroll via contentsToView().
+        auto iframePosition = flooredIntPoint(elementRect().location());
+        RefPtr parentAXScrollView = frameRootScrollView();
+        if (RefPtr parentScrollView = parentAXScrollView ? parentAXScrollView->scrollView() : nullptr)
+            iframePosition = parentScrollView->contentsToView(iframePosition);
+        scrollFrame->updateRemoteFrameOffsetInMainFrame(iframePosition);
+
+#if ENABLE(ACCESSIBILITY_LOCAL_FRAME)
+        scrollFrame->updateRemoteFrameAccessibilityInheritedState(hostingFrameInheritedState());
+
+        // Request the screen position for the UI process to update asynchronously.
+        if (RefPtr page = this->page())
+            page->chrome().client().requestFrameScreenPosition(scrollFrame->frameID());
+#endif
+    });
+}
+#endif // PLATFORM(COCOA)
+
+void AccessibilityScrollView::rebindRemoteFrame()
+{
+#if PLATFORM(COCOA)
+    RefPtr remoteFrame = m_remoteFrame;
+    if (!remoteFrame)
+        return;
+
+#if PLATFORM(MAC)
+    // Release the registration for the process the frame left. Binding registers the process it moved to.
+    if (RefPtr remoteFrameView = dynamicDowncast<RemoteFrameView>(m_scrollView))
+        protect(remoteFrameView->frame())->unbindRemoteAccessibilityFrames(remoteFrame->remoteFramePID());
+#endif
+    bindRemoteFrame(*remoteFrame);
+#endif
+}
+
 void AccessibilityScrollView::addRemoteFrameChild()
 {
     RefPtr scrollFrameView = dynamicDowncast<RemoteFrameView>(m_scrollView.get());
@@ -390,33 +442,8 @@ void AccessibilityScrollView::addRemoteFrameChild()
         addChild(*remoteFrame);
 
 #if PLATFORM(COCOA)
-        // Generate a new token and pass it back to the other remote frame so it can bind these objects together.
-        Ref scrollFrame = scrollFrameView->frame();
-        remoteFrame->setFrameID(scrollFrame->frameID());
-        scrollFrame->bindRemoteAccessibilityFrames(getpid(), remoteFrame->generateRemoteToken(), [this, protectedThis = Ref { *this }, weakScrollFrame = WeakPtr { scrollFrame.get() }, protectedRemoteFrame = Ref { *remoteFrame }] (AccessibilityRemoteToken token, int processIdentifier) mutable {
-            protectedRemoteFrame->initializePlatformElementWithRemoteToken(token, processIdentifier);
-
-            RefPtr scrollFrame = weakScrollFrame.get();
-            if (!scrollFrame)
-                return;
-
-            // Update the remote side with the offset so it can calculate frames correctly.
-            // This is the position of this iframe element within its parent frame,
-            // adjusted for scroll via contentsToView().
-            auto iframePosition = flooredIntPoint(elementRect().location());
-            RefPtr parentAXScrollView = frameRootScrollView();
-            if (RefPtr parentScrollView = parentAXScrollView ? parentAXScrollView->scrollView() : nullptr)
-                iframePosition = parentScrollView->contentsToView(iframePosition);
-            scrollFrame->updateRemoteFrameOffsetInMainFrame(iframePosition);
-
-#if ENABLE(ACCESSIBILITY_LOCAL_FRAME)
-            scrollFrame->updateRemoteFrameAccessibilityInheritedState(hostingFrameInheritedState());
-
-            // Request the screen position for the UI process to update asynchronously.
-            if (RefPtr page = this->page())
-                page->chrome().client().requestFrameScreenPosition(scrollFrame->frameID());
-#endif
-        });
+        remoteFrame->setFrameID(scrollFrameView->frame().frameID());
+        bindRemoteFrame(*remoteFrame);
 #endif // PLATFORM(COCOA)
     } else {
         remoteFrame->setParent(this);
@@ -546,13 +573,12 @@ AccessibilityObject* AccessibilityScrollView::parentObject() const
             ancestorElement = remoteFrameView->frame().ownerElement();
     }
 
-    RefPtr<AccessibilityObject> ancestorAccessibilityObject;
-    while (ancestorElement && !ancestorAccessibilityObject) {
-        if ((ancestorAccessibilityObject = cache->getOrCreate(*ancestorElement)))
-            break;
+    while (ancestorElement) {
+        if (auto* ancestorAccessibilityObject = cache->getOrCreate(*ancestorElement))
+            return ancestorAccessibilityObject;
         ancestorElement = ancestorElement->parentElementInComposedTree();
     }
-    return ancestorAccessibilityObject.unsafeGet();
+    return nullptr;
 }
 
 #if ENABLE(ACCESSIBILITY_LOCAL_FRAME)
@@ -590,21 +616,18 @@ AccessibilityObject* AccessibilityScrollView::crossFrameParentObject() const
     if (!ancestorCache)
         return nullptr;
 
-    RefPtr<AccessibilityObject> ancestorAccessibilityObject;
-    while (ancestorElement && !ancestorAccessibilityObject) {
-        if ((ancestorAccessibilityObject = ancestorCache->getOrCreate(*ancestorElement)))
-            break;
+    while (ancestorElement) {
+        if (RefPtr ancestorAccessibilityObject = ancestorCache->getOrCreate(*ancestorElement)) {
+            // An ignored owner (e.g. a role="presentation" iframe) may itself be in a frame whose root is
+            // ignored, as when a presentational iframe hosts a document that contains another iframe, so the
+            // walk to an unignored parent must be able to cross more than one frame boundary.
+            if (ancestorAccessibilityObject->isIgnored())
+                return downcast<AccessibilityObject>(ancestorAccessibilityObject->crossFrameParentObjectUnignored());
+            return ancestorCache->get(*ancestorElement);
+        }
         ancestorElement = ancestorElement->parentElementInComposedTree();
     }
-
-    // An ignored owner (e.g. a role="presentation" iframe) may itself be in a frame whose root is
-    // ignored, as when a presentational iframe hosts a document that contains another iframe, so the
-    // walk to an unignored parent must be able to cross more than one frame boundary.
-    if (ancestorAccessibilityObject && ancestorAccessibilityObject->isIgnored())
-        return downcast<AccessibilityObject>(ancestorAccessibilityObject->crossFrameParentObjectUnignored());
-
-    // TODO: this should return a RefPtr
-    return ancestorAccessibilityObject.unsafeGet();  // NOLINT
+    return nullptr;
 }
 
 AccessibilityObject* AccessibilityScrollView::crossFrameChildObject() const

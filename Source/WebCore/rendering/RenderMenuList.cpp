@@ -54,7 +54,7 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderMenuList);
 
-RenderMenuList::RenderMenuList(HTMLSelectElement& element, Style::ComputedStyle&& style)
+RenderMenuList::RenderMenuList(HTMLSelectElement& element, UniqueRef<Style::ComputedStyle>&& style)
     : RenderFlexibleBox(Type::MenuList, element, WTF::move(style))
     , m_needsOptionsWidthUpdate(true)
     , m_optionsWidth(0)
@@ -100,9 +100,9 @@ void RenderMenuList::updateOptionsWidth()
         auto transformed = applyTextTransform(style, text);
         if (transformed.isEmpty())
             return;
-        CheckedRef font = style->fontCascade();
+        auto& font = style->fontCascade();
         auto run = RenderBlock::constructTextRun(transformed, style);
-        maxOptionWidth = std::max(maxOptionWidth, font->width(run));
+        maxOptionWidth = std::max(maxOptionWidth, font.width(run));
     };
 
     if (RefPtr button = select->buttonElement()) {
@@ -122,15 +122,16 @@ void RenderMenuList::updateOptionsWidth()
 
     // https://html.spec.whatwg.org/#width-of-the-select's-labels
     if (select->multiple()) {
-        CheckedRef font = style->fontCascade();
+        auto& font = style->fontCascade();
         // A button shows the count in place of its selectedcontent elements, see HTMLSelectElement::buttonText().
         bool countReplacesSelectedContent = select->buttonElement() && select->updatesSelectedContent();
         auto countTextWidth = [&](unsigned count) {
             auto text = htmlSelectMultipleItems(count);
             if (countReplacesSelectedContent)
                 text = select->buttonLabelText(text);
-            auto run = RenderBlock::constructTextRun(applyTextTransform(style, text), style);
-            return font->width(run);
+            auto transformed = applyTextTransform(style, text);
+            auto run = RenderBlock::constructTextRun(transformed, style);
+            return font.width(run);
         };
         widthWithoutOptions = countTextWidth(0);
         maxOptionWidth = std::max(maxOptionWidth, widthWithoutOptions);
@@ -165,7 +166,7 @@ void RenderMenuList::updateFromElement()
 
 LayoutRect RenderMenuList::controlClipRect(const LayoutPoint& additionalOffset) const
 {
-    auto internalPadding = theme().popupInternalPaddingBox(protect(style()));
+    auto internalPadding = theme().popupInternalPaddingBox(protect(style()), document().deviceScaleFactor());
     auto zoom = style().usedZoomForLength();
 
     float paddingBoxTop = 0;
@@ -198,7 +199,7 @@ std::pair<LayoutUnit, LayoutUnit> RenderMenuList::computeIntrinsicLogicalWidths(
     auto minimumSize = LayoutUnit { theme().minimumMenuListSize(style) };
     auto maxLogicalWidth = std::max(LayoutUnit { shouldApplySizeContainment() ? m_widthWithoutOptions : m_optionsWidth }, minimumSize);
 
-    auto internalPadding = theme().popupInternalPaddingBox(style);
+    auto internalPadding = theme().popupInternalPaddingBox(style, document().deviceScaleFactor());
     if (auto start = internalPadding.start(writingMode()).tryFixed())
         maxLogicalWidth += LayoutUnit(start->resolveZoom(style->usedZoomForLength()));
     if (auto end = internalPadding.end(writingMode()).tryFixed())
@@ -225,7 +226,7 @@ std::pair<LayoutUnit, LayoutUnit> RenderMenuList::computeIntrinsicLogicalWidthCo
         return RenderFlexibleBox::computeIntrinsicLogicalWidthContributions();
 
     if (auto fixedLogicalWidth = style().logicalWidth().tryFixed(); fixedLogicalWidth && fixedLogicalWidth->isPositive()) {
-        auto logicalWidth = adjustContentBoxLogicalWidthForBoxSizing(*fixedLogicalWidth);
+        auto logicalWidth = adjustContentBoxLogicalWidthForBoxSizing(style().logicalWidth(), LayoutUnit { fixedLogicalWidth->resolveZoom(style().usedZoomForLength()) }, 0_lu);
         return { logicalWidth, logicalWidth };
     }
 
@@ -297,28 +298,6 @@ LayoutUnit RenderMenuList::clientPaddingRight() const
         return endOfLinePadding;
 
     return paddingRight();
-}
-#endif
-
-#if PLATFORM(IOS_FAMILY)
-void RenderMenuList::layout()
-{
-    RenderFlexibleBox::layout();
-
-    // Ideally, we should not be adjusting styles during layout. However, for a
-    // pill-shaped appearance, the horizontal border radius is dependent on the
-    // computed height of the box. This means that the appearance cannot be declared
-    // prior to layout, since CSS only allows the horizontal border radius to be
-    // dependent on the computed width of the box.
-    //
-    // Ignoring the style's border radius and forcing a pill-shaped appearance at
-    // paint time is not an option, since focus rings and tap highlights will not
-    // use the correct border radius. Consequently, we need to adjust the border
-    // radius here.
-    //
-    // Note that similar adjustments are made in RenderSliderThumb, RenderButton
-    // and RenderTextControlSingleLine.
-    RenderThemeIOS::adjustRoundBorderRadius(protect(mutableStyle()), *this);
 }
 #endif
 

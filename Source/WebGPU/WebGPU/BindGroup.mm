@@ -36,6 +36,7 @@
 #import "Sampler.h"
 #import "TextureView.h"
 #import <ranges>
+#import <wtf/Borrow.h>
 #import <wtf/EnumeratedArray.h>
 #import <wtf/TZoneMallocInlines.h>
 #import <wtf/spi/cocoa/IOSurfaceSPI.h>
@@ -649,16 +650,22 @@ static id<MTLTexture> gbTextureFromRGB(id<MTLTexture> texture, bool alphaFirst, 
     return [texture newTextureViewWithPixelFormat:texture.pixelFormat textureType:texture.textureType levels:NSMakeRange(0, texture.mipmapLevelCount) slices:NSMakeRange(0, texture.arrayLength) swizzle:swizzle];
 }
 
-Device::ExternalTextureData Device::createExternalTextureFromPixelBuffer(CVPixelBufferRef pixelBuffer, WebGPU::PredefinedColorSpace colorSpace, PremultiplyAlpha premultiplyAlpha) const
+Device::ExternalTextureData Device::createExternalTextureFromPixelBuffer(CVPixelBufferRef pixelBuffer, std::optional<WebGPU::PredefinedColorSpace> destinationColorSpace, float linearHeadroom, PremultiplyAlpha premultiplyAlpha) const
 {
 #if HAVE(COREVIDEO_METAL_SUPPORT)
-    // colorMatrixBetweenPrimaries() is row-major, and Metal indexes a float3x3 by column.
+    // Only a shader which converts the frame's color itself needs the matrix, which is zero otherwise.
     simd::float3x4 primariesConversionMatrix = simd::float3x4(0.f);
-    if (auto matrix = primariesConversionMatrixForPixelBuffer(pixelBuffer, colorSpace)) {
-        auto& m = *matrix;
-        primariesConversionMatrix = simd::float3x4(simd::make_float4(m[0], m[3], m[6], 0.f), simd::make_float4(m[1], m[4], m[7], 0.f), simd::make_float4(m[2], m[5], m[8], 0.f));
+    if (destinationColorSpace) {
+        // colorMatrixBetweenPrimaries() is row-major, and Metal indexes a float3x3 by column.
+        if (auto matrix = primariesConversionMatrixForPixelBuffer(pixelBuffer, *destinationColorSpace)) {
+            auto& m = *matrix;
+            primariesConversionMatrix = simd::float3x4(simd::make_float4(m[0], m[3], m[6], 0.f), simd::make_float4(m[1], m[4], m[7], 0.f), simd::make_float4(m[2], m[5], m[8], 0.f));
+        }
+        primariesConversionMatrix.columns[0].w = static_cast<float>(hdrTransferFunctionForPixelBuffer(pixelBuffer));
+        bool destinationIsLinear = *destinationColorSpace == WebGPU::PredefinedColorSpace::SRGBLinear || *destinationColorSpace == WebGPU::PredefinedColorSpace::DisplayP3Linear;
+        primariesConversionMatrix.columns[1].w = destinationIsLinear ? 1.f : 0.f;
+        primariesConversionMatrix.columns[2].w = shaderTargetHeadroom(linearHeadroom);
     }
-    primariesConversionMatrix.columns[0].w = static_cast<float>(hdrTransferFunctionForPixelBuffer(pixelBuffer));
 
     auto premultiplyParameters = premultiplyAlpha == PremultiplyAlpha::Yes ? premultiplyAlphaParameters(pixelBuffer) : PremultiplyAlphaParameters { };
 
@@ -779,7 +786,7 @@ Device::ExternalTextureData Device::createExternalTextureFromPixelBuffer(CVPixel
             mtlTexture1 = [mtlTexture1 newTextureViewWithPixelFormat:mtlTexture1.pixelFormat textureType:mtlTexture1.textureType levels:NSMakeRange(0, mtlTexture1.mipmapLevelCount) slices:NSMakeRange(0, mtlTexture1.arrayLength) swizzle:*secondPlaneSwizzle];
     }
 
-    protect(m_defaultQueue)->onSubmittedWorkDone(CompletionHandler<void()> { [plane0 = adoptCF(plane0), plane1 = adoptCF(plane1)] { } });
+    protect(m_defaultQueue)->onSubmittedWorkDone(CompletionHandler<void(bool)> { [plane0 = adoptCF(plane0), plane1 = adoptCF(plane1)](bool) { } });
 
     float Ax = 1.f / (upperRight[0] - lowerLeft[0]);
     float Bx = -Ax * lowerLeft[0];
@@ -798,7 +805,8 @@ Device::ExternalTextureData Device::createExternalTextureFromPixelBuffer(CVPixel
     return { mtlTexture0, mtlTexture1, uvRemappingMatrix, colorSpaceConversionMatrix, primariesConversionMatrix };
 #else
     UNUSED_PARAM(pixelBuffer);
-    UNUSED_PARAM(colorSpace);
+    UNUSED_PARAM(destinationColorSpace);
+    UNUSED_PARAM(linearHeadroom);
     UNUSED_PARAM(premultiplyAlpha);
     return { };
 #endif
@@ -1207,7 +1215,7 @@ static std::optional<Ref<BindGroup>> validateTextureOrBindGroup(WebGPU::Metal::D
         }
         auto textureUsage = apiTextureView->usage();
         if ((textureEntry && !textureUsage.contains(WebGPU::TextureUsage::TextureBinding)) || (storageTextureEntry && !textureUsage.contains(WebGPU::TextureUsage::StorageBinding))) {
-            VALIDATION_ERROR([NSString stringWithFormat:@"Storage texture usage(%llu) did not have storage usage or storage texture entry did not have storage binding", toAPI(textureUsage)]);
+            VALIDATION_ERROR([NSString stringWithFormat:@"Storage texture usage(%llu) did not have storage usage or storage texture entry did not have storage binding", static_cast<unsigned long long>(textureUsage.toRaw())]);
             return BindGroup::createInvalid(object);
         }
         if (textureEntry && (3 * (textureEntry->multisampled ? 1 : 0) + 1 != apiTextureView->sampleCount())) {
@@ -1344,8 +1352,8 @@ static void addResourceHolder(const BindGroupEntryUsageData::Resource& resource,
 template<typename Holder>
 static void registerResourceHolderImpl(const Vector<BindableResources>& resources, const Holder& holder)
 {
-    for (const auto& bindableResources : resources) {
-        for (const auto& resourceUsage : bindableResources.resourceUsages)
+    for (const auto& bindableResources : borrow(resources)) {
+        for (const auto& resourceUsage : borrow(bindableResources.resourceUsages))
             addResourceHolder(resourceUsage.resource, holder);
     }
 }
@@ -1380,7 +1388,7 @@ id<MTLResource> placeholderForDestroyedResource(const BindGroupEntryUsageData::R
 bool replaceDestroyedResourcesWithPlaceholders(Vector<BindableResources>& resources)
 {
     bool replacedAnything = false;
-    for (auto& bindableResources : resources) {
+    for (auto& bindableResources : borrow(resources)) {
         auto resourceCount = std::min(bindableResources.mtlResources.size(), bindableResources.resourceUsages.size());
         for (size_t i = 0; i < resourceCount; ++i) {
             id<MTLResource> placeholder = placeholderForDestroyedResource(bindableResources.resourceUsages[i].resource);
@@ -1424,7 +1432,7 @@ RefPtr<WebGPU::BindGroup> Device::createBindGroup(const WebGPU::BindGroupDescrip
     auto& bindGroupLayoutEntries = bindGroupLayout->entries();
     BindGroup::DynamicBuffersContainer dynamicBuffers;
     BindGroup::SamplersContainer samplersSet;
-    HashSet<uint32_t, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> usedBindingSlots;
+    HashSet<uint32_t> usedBindingSlots;
 
     for (auto& entry : descriptor.entries) {
         auto* bufferBinding = std::get_if<WebGPU::BufferBinding>(&entry.resource);
@@ -1490,7 +1498,7 @@ RefPtr<WebGPU::BindGroup> Device::createBindGroup(const WebGPU::BindGroupDescrip
                     }
 
                     if (!hasProperUsageFlags(layoutBinding->type, apiBuffer->usage())) {
-                        VALIDATION_ERROR([NSString stringWithFormat:@"Unexpected type(%u), buffer.usage(%llu)", layoutBinding->type, toAPI(apiBuffer->usage())]);
+                        VALIDATION_ERROR([NSString stringWithFormat:@"Unexpected type(%u), buffer.usage(%llu)", layoutBinding->type, static_cast<unsigned long long>(apiBuffer->usage().toRaw())]);
                         return BindGroup::createInvalid(*this);
                     }
 
@@ -1582,7 +1590,7 @@ RefPtr<WebGPU::BindGroup> Device::createBindGroup(const WebGPU::BindGroupDescrip
                     VALIDATION_ERROR(@"External texture was created from a different device");
                     return BindGroup::createInvalid(*this);
                 }
-                auto textureData = createExternalTextureFromPixelBuffer(protect(externalTexture->pixelBuffer()), externalTexture->colorSpace(), PremultiplyAlpha::Yes);
+                auto textureData = createExternalTextureFromPixelBuffer(protect(externalTexture->pixelBuffer()), externalTexture->colorSpace(), externalTexture->linearHeadroom(), PremultiplyAlpha::Yes);
                 id<MTLTexture> texture0 = textureData.texture0 ?: placeholderTexture(WebGPU::TextureFormat::Bgra8unorm);
                 auto metalStage = metalRenderStage(stage);
                 if (stage != ShaderStage::Undefined) {
@@ -1824,8 +1832,8 @@ bool BindGroup::updateExternalTextures(WebGPU::ExternalTexture& apiExternalTextu
         return false;
 
     bool foundBoundExternalTexture = false;
-    for (auto& resource : m_resources) {
-        for (auto& resourceUsage : resource.resourceUsages) {
+    for (auto& resource : borrow(m_resources)) {
+        for (auto& resourceUsage : borrow(resource.resourceUsages)) {
             auto* boundExternalTexture = std::get_if<RefPtr<const ExternalTexture>>(&resourceUsage.resource);
             if (!boundExternalTexture || !*boundExternalTexture)
                 continue;
@@ -1841,7 +1849,7 @@ bool BindGroup::updateExternalTextures(WebGPU::ExternalTexture& apiExternalTextu
         return false;
 
     Ref device = m_device;
-    auto textureData = device->createExternalTextureFromPixelBuffer(protect(externalTexture.pixelBuffer()), externalTexture.colorSpace(), Device::PremultiplyAlpha::Yes);
+    auto textureData = device->createExternalTextureFromPixelBuffer(protect(externalTexture.pixelBuffer()), externalTexture.colorSpace(), externalTexture.linearHeadroom(), Device::PremultiplyAlpha::Yes);
     id<MTLTexture> texture0 = textureData.texture0 ?: device->placeholderTexture(WebGPU::TextureFormat::Bgra8unorm);
     id<MTLTexture> texture1 = textureData.texture1 ?: device->placeholderTexture(WebGPU::TextureFormat::Bgra8unorm);
     externalTexture.updateExternalTextures(texture0, texture1);
@@ -1930,24 +1938,3 @@ bool BindGroup::previouslyValidatedBindGroup(uint32_t groupIndex, uint64_t pipel
 }
 
 } // namespace WebGPU::Metal
-
-#pragma mark WGPU Stubs
-
-NODELETE void wgpuBindGroupAddRef(WGPUBindGroup bindGroup)
-{
-    WebGPU::Metal::fromAPI(bindGroup).ref();
-}
-
-void wgpuBindGroupRelease(WGPUBindGroup bindGroup)
-{
-    @autoreleasepool {
-        WebGPU::Metal::fromAPI(bindGroup).deref();
-    }
-}
-
-void wgpuBindGroupSetLabel(WGPUBindGroup bindGroup, WGPUStringView label)
-{
-    @autoreleasepool {
-        protect(WebGPU::Metal::fromAPI(bindGroup))->setLabel(WebGPU::Metal::fromAPI(label));
-    }
-}

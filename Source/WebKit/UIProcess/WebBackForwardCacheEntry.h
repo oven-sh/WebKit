@@ -55,11 +55,12 @@ public:
 
     NODELETE WebBackForwardCache* backForwardCache() const;
 
-    SuspendedPageProxy* suspendedPage() const { return m_suspendedPage.get(); }
+    SuspendedPageProxy* suspendedPage() const LIFETIME_BOUND { return m_suspendedPage.get(); }
     void setSuspendedPage(Ref<SuspendedPageProxy>&&);
     void clearSuspendedPage();
     Ref<SuspendedPageProxy> takeSuspendedPage();
     WebCore::ProcessIdentifier processIdentifier() const { return m_processIdentifier; }
+    std::optional<WebCore::BackForwardFrameItemIdentifier> backForwardFrameItemID() const { return m_backForwardFrameItemID; }
     RefPtr<WebProcessProxy> process() const;
 
     // Subframes of the cached main frame that were detached from

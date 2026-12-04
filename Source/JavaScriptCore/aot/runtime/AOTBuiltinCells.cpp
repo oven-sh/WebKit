@@ -401,10 +401,8 @@ JSCell* BuiltinCells::cell(uint32_t number)
     DeferTerminationForAWhile deferTermination(*m_instance.vm);
     SuspendExceptionScope exceptionOnItsWay(*m_instance.vm);
     UseOfStackKeptFromProgram stackKeptFromProgram(*m_instance.vm);
-    bool didEnterVM = m_instance.vm->didEnterVM;
     loadModuleOf(key->builtin());
     auto found = find(*key);
-    m_instance.vm->didEnterVM = didEnterVM;
     if (JSCell* filledDuringLookup = m_cells[number])
         return filledDuringLookup;
 
@@ -1006,9 +1004,9 @@ void unlockNameWithoutImage(uint32_t holder, std::span<const uint8_t> name)
 static constinit RejectedChangeListener rejectedChangeListener = nullptr;
 static constinit Lock namesOfLockedObjectsLock;
 
-static UncheckedKeyHashMap<JSObject*, BuiltinID>& namesOfLockedObjects() WTF_REQUIRES_LOCK(namesOfLockedObjectsLock)
+static HashMap<JSObject*, BuiltinID>& namesOfLockedObjects() WTF_REQUIRES_LOCK(namesOfLockedObjectsLock)
 {
-    static NeverDestroyed<UncheckedKeyHashMap<JSObject*, BuiltinID>> names;
+    static NeverDestroyed<HashMap<JSObject*, BuiltinID>> names;
     return names;
 }
 

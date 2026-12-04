@@ -12,6 +12,7 @@
 #include "AOTBuiltinTypes.h"
 #include "AOTAccessEmitter.h"
 #include "AOTArrayStorageForms.h"
+#include "AOTBarrierEmitter.h"
 #include "AOTCallEmitter.h"
 #include "AOTCallingConventions.h"
 #include "AOTCodeRecords.h"
@@ -115,6 +116,7 @@ GenerationResult CodeGenerator::run()
     m_values = allocateZeroedSpan<LValue>(m_proc.arena(), code().numberOfValues());
     m_looksBehindEachOperation = m_checksAllocation || code().someBarrierIsCountedOn();
     m_storesBehindWhichOwnerIsRemembered.clearAll();
+    m_storesThatLeftBarriers.clearAll();
     m_storesWithLaterOrderWord.clearAll();
     m_lastFirstStores.shrink(0);
     m_regionsAtHeads.shrink(0);
@@ -338,7 +340,29 @@ GenerationResult CodeGenerator::run()
         RELEASE_ASSERT(m_hasFailed || !leftOut->numberOfIncomingEdges());
     RELEASE_ASSERT(m_hasFailed || !m_limitOfWrittenLoop);
     RELEASE_ASSERT(m_hasFailed || !emitter<TruthinessEmitter>().hasDeferredTruthTests());
-    return m_hasFailed ? GenerationResult::Failed : GenerationResult::Generated;
+    if (m_hasFailed)
+        return GenerationResult::Failed;
+    if (!m_storesThatLeftBarriers.isEmpty() && !m_proc.failure() && emitter<BarrierEmitter>().someWayStopsInFrontOfLaterBarrier())
+        return GenerationResult::MustNotLeaveBarriers;
+    return GenerationResult::Generated;
+}
+
+// The sweep calls a cell young only where jumps alone lead from its block to the store's, so whatever runs between them was appended between them.
+// A callee that may only throw counts too, since calleeMayStopFunction() does not tell them apart.
+bool CodeGenerator::mayHaveCollectedBehindBirthOf(ValueID allocation)
+{
+    for (; m_numberOfOperationsAskedForCollections < m_proc.numberOfOperations(); ++m_numberOfOperationsAskedForCollections) {
+        const Machine::Operation* operation = m_proc.operationAt(m_numberOfOperationsAskedForCollections);
+        if (operation->opcode() != Machine::Patch)
+            continue;
+        const Machine::PatchOperation* patch = operation->as<Machine::PatchOperation>();
+        if (patch->effects.mayCollect || patch->calleeMayStopFunction())
+            m_lastPatchThatMayCollect = patch;
+    }
+    if (!m_lastPatchThatMayCollect || m_lastPatchThatMayCollect->origin() == machineOriginOf(allocation))
+        return false;
+    LValue cell = m_values[allocation.index()];
+    return !cell || cell->index() < m_lastPatchThatMayCollect->index();
 }
 
 ALWAYS_INLINE_INTO_OTHER_FILES bool CodeGenerator::leavesOutBlockThatNothingLeadsTo(BlockID id)
@@ -2064,7 +2088,7 @@ void CodeGenerator::findLoopCarriedNumbers()
     if (candidates.isEmpty())
         return;
 
-    UncheckedKeyHashMap<uint32_t, BlockID, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> blocksOfConversions;
+    HashMap<uint32_t, BlockID, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> blocksOfConversions;
     auto forEachBackEdge = [&](const LoopCarriedNumber& carried, const auto& functor) {
         code().forEachIncomingEdgeUnsealed(carried.head, [&](const Edge& edge) {
             if (code().isReached(edge.from) && dominates(carried.head, edge.from))
@@ -2180,7 +2204,7 @@ bool CodeGenerator::isKnownAtEveryEdgeInto(BlockID block, ValueID list)
     return true;
 }
 
-void CodeGenerator::carryListStorageFrom(uint32_t storage, BlockID start, UncheckedKeyHashSet<uint64_t>& joinsOfLists)
+void CodeGenerator::carryListStorageFrom(uint32_t storage, BlockID start, HashSet<uint64_t>& joinsOfLists)
 {
     constexpr unsigned mostBlocks = 10;
     auto leavesListsAlone = [&](ValueID id) {
@@ -2264,7 +2288,7 @@ void CodeGenerator::findCarriedListStorages()
     m_callsOnListStorages.shrink(0);
     if (m_keepsValuesInHeapFrame || !code().hasLoops() || code().hasSuspensions())
         return;
-    UncheckedKeyHashSet<uint64_t> joinsOfLists;
+    HashSet<uint64_t> joinsOfLists;
     for (BlockID call : m_order) {
         const Block& block = code().at(call);
         if (!paysForCodeInLine(call) || block.frequency == BlockFrequency::Rare)
@@ -3902,13 +3926,13 @@ std::span<const ValueID> CodeGenerator::valuesWithBitsAtFirstUses(BlockID id, st
     if (numberOfBits < fewestBitsOfOneBlock)
         return values;
     inOrderOfUses.reserveInitialCapacity(values.size());
-    UncheckedKeyHashSet<uint32_t, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> waiting;
-    UncheckedKeyHashMap<uint32_t, ValueID, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> conversionsAhead;
-    UncheckedKeyHashSet<uint32_t, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> converted;
+    HashSet<uint32_t, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> waiting;
+    HashMap<uint32_t, ValueID, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> conversionsAhead;
+    HashSet<uint32_t, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> converted;
     if (const Terminator& end = code().at(id).terminator; end.kind == TerminatorKind::Jump && code().at(code().at(end.next()).to).isLoopHead) {
         const Edge& back = code().at(end.next());
         std::span<const ValueID> parameters = code().at(back.to).parameters();
-        UncheckedKeyHashMap<uint32_t, ValueID, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> conversionsOfIntegers;
+        HashMap<uint32_t, ValueID, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> conversionsOfIntegers;
         for (ValueID value : values) {
             if (code().at(value).opcode == Opcode::IntegerToNumber)
                 conversionsOfIntegers.add(code().at(value).valueOperand().index(), value);
@@ -7545,7 +7569,7 @@ void CodeGenerator::findBoxesLeftToHandlers()
 {
     static constexpr uint8_t usesAreNotCounted = std::numeric_limits<uint8_t>::max();
     m_boxesLeftToHandlers.clearAll();
-    UncheckedKeyHashMap<uint32_t, uint32_t> numberOfReads;
+    HashMap<uint32_t, uint32_t> numberOfReads;
     for (BlockID id : m_order) {
         EdgeID handler = code().at(id).isInLoop ? code().handlerOf(id) : EdgeID();
         if (!handler)

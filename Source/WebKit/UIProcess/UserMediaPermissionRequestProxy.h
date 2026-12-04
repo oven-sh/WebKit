@@ -41,7 +41,11 @@ class SecurityOrigin;
 
 namespace WebKit {
 
+#if HAVE(WINDOW_CAPTURE)
+class TabCaptureWindow;
+#endif
 class UserMediaPermissionRequestManagerProxy;
+class WebPageProxy;
 
 class UserMediaPermissionRequestProxy : public API::ObjectImpl<API::Object::Type::UserMediaPermissionRequest>, public CanMakeWeakPtr<UserMediaPermissionRequestProxy> {
 public:
@@ -110,10 +114,10 @@ public:
     const FrameInfoData& frameInfo() const LIFETIME_BOUND { return m_frameInfo; }
     WebCore::FrameIdentifier frameID() const { return m_frameInfo.frameID; }
 
-    WebCore::SecurityOrigin& topLevelDocumentSecurityOrigin() { return m_topLevelDocumentSecurityOrigin.get(); }
-    WebCore::SecurityOrigin& userMediaDocumentSecurityOrigin() { return m_userMediaDocumentSecurityOrigin.get(); }
-    const WebCore::SecurityOrigin& topLevelDocumentSecurityOrigin() const { return m_topLevelDocumentSecurityOrigin.get(); }
-    const WebCore::SecurityOrigin& userMediaDocumentSecurityOrigin() const { return m_userMediaDocumentSecurityOrigin.get(); }
+    WebCore::SecurityOrigin& topLevelDocumentSecurityOrigin() LIFETIME_BOUND { return m_topLevelDocumentSecurityOrigin.get(); }
+    WebCore::SecurityOrigin& userMediaDocumentSecurityOrigin() LIFETIME_BOUND { return m_userMediaDocumentSecurityOrigin.get(); }
+    const WebCore::SecurityOrigin& topLevelDocumentSecurityOrigin() const LIFETIME_BOUND { return m_topLevelDocumentSecurityOrigin.get(); }
+    const WebCore::SecurityOrigin& userMediaDocumentSecurityOrigin() const LIFETIME_BOUND { return m_userMediaDocumentSecurityOrigin.get(); }
 
     const WebCore::MediaStreamRequest& userRequest() const LIFETIME_BOUND { return m_request; }
 
@@ -132,6 +136,13 @@ public:
     CompletionHandler<void(bool)> decisionCompletionHandler() { return std::exchange(m_decisionCompletionHandler, { }); }
     void setBeforeStartingCaptureCallback(Function<void()>&& callback) { m_beforeStartingCaptureCallback = WTF::move(callback); }
     Function<void()> beforeStartingCaptureCallback() { return std::exchange(m_beforeStartingCaptureCallback, { }); }
+
+#if HAVE(WINDOW_CAPTURE)
+    void setTabCaptureWindow(Ref<TabCaptureWindow>&&);
+    RefPtr<TabCaptureWindow> takeTabCaptureWindow();
+#endif
+
+    RefPtr<WebPageProxy> page();
 
 protected:
     UserMediaPermissionRequestProxy(UserMediaPermissionRequestManagerProxy&, std::optional<WebCore::UserMediaRequestIdentifier>, WebCore::FrameIdentifier mainFrameID, FrameInfoData&&, Ref<WebCore::SecurityOrigin>&& userMediaDocumentOrigin, Ref<WebCore::SecurityOrigin>&& topLevelDocumentOrigin, Vector<WebCore::CaptureDevice>&& audioDevices, Vector<WebCore::CaptureDevice>&& videoDevices, WebCore::MediaStreamRequest&&, CompletionHandler<void(bool)>&&, Kind);
@@ -158,6 +169,9 @@ private:
     CompletionHandler<void(bool)> m_decisionCompletionHandler;
     Function<void()> m_beforeStartingCaptureCallback;
     const Kind m_kind;
+#if HAVE(WINDOW_CAPTURE)
+    RefPtr<TabCaptureWindow> m_tabCaptureWindow;
+#endif
 #if PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
     CapturePreviewPromptHandles m_previewPromptHandles;
     uint64_t m_deviceListGeneration { 0 };

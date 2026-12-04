@@ -27,10 +27,12 @@
 
 #if PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
 
+#include "TabCaptureWindowIdentifier.h"
 #include "UserMediaPermissionRequestProxy.h"
 #include "WebPageProxy.h"
 #include <WebCore/SecurityOriginData.h>
 #include <wtf/CompletionHandler.h>
+#include <wtf/HashCountedSet.h>
 #include <wtf/WeakPtr.h>
 
 namespace WebCore {
@@ -38,6 +40,8 @@ class SecurityOrigin;
 }
 
 namespace WebKit {
+
+class TabCapturePicker;
 
 class DisplayCaptureSessionManager {
 public:
@@ -47,8 +51,14 @@ public:
     DisplayCaptureSessionManager();
     ~DisplayCaptureSessionManager();
 
-    void promptForGetDisplayMedia(UserMediaPermissionRequestProxy::UserMediaDisplayCapturePromptType, WebPageProxy&, const WebCore::SecurityOriginData&, CompletionHandler<void(std::optional<WebCore::CaptureDevice>)>&&);
+    void promptForGetDisplayMedia(UserMediaPermissionRequestProxy&, UserMediaPermissionRequestProxy::UserMediaDisplayCapturePromptType, WebPageProxy&, const WebCore::SecurityOriginData&, CompletionHandler<void(std::optional<WebCore::CaptureDevice>)>&&);
     void cancelGetDisplayMediaPrompt(WebPageProxy&);
+    void pageVisibilityDidChange();
+    void pageObscuredContentRectDidChange();
+#if HAVE(WINDOW_CAPTURE)
+    bool hasTabCapture(TabCaptureWindowIdentifier identifier) const { return m_tabCaptureCounts.contains(identifier); }
+    void tabCaptureDidEnd(TabCaptureWindowIdentifier);
+#endif
     bool canRequestDisplayCapturePermission();
     void setIndexOfDeviceSelectedForTesting(std::optional<unsigned> index) { m_indexOfDeviceSelectedForTesting = index; }
 
@@ -59,8 +69,13 @@ public:
 private:
 
 #if HAVE(SCREEN_CAPTURE_KIT)
-    enum class CaptureSessionType { None, Screen, Window };
+    enum class CaptureSessionType : uint8_t { None, Screen, Window, WindowOrScreen, Tab };
     void alertForGetDisplayMedia(WebPageProxy&, const WebCore::SecurityOriginData&, CompletionHandler<void(DisplayCaptureSessionManager::CaptureSessionType)>&&);
+#if HAVE(WINDOW_CAPTURE)
+    void showTabPicker(WebPageProxy&, UserMediaPermissionRequestProxy&, const WebCore::SecurityOriginData&, CompletionHandler<void(std::optional<WebCore::CaptureDevice>)>&&);
+    void startTabCapture(UserMediaPermissionRequestProxy&, WebPageProxy& capturedPage, CompletionHandler<void(std::optional<WebCore::CaptureDevice>)>&&);
+#endif
+    void showWindowOrScreenPicker(WebPageProxy&, CompletionHandler<void(std::optional<WebCore::CaptureDevice>)>&&);
 #endif
     void showWindowPicker(const WebCore::SecurityOriginData&, CompletionHandler<void(std::optional<WebCore::CaptureDevice>)>&&);
     void showScreenPicker(const WebCore::SecurityOriginData&, CompletionHandler<void(std::optional<WebCore::CaptureDevice>)>&&);
@@ -70,6 +85,11 @@ private:
 
     std::optional<unsigned> m_indexOfDeviceSelectedForTesting;
     PromptOverride m_systemCanPromptForTesting { PromptOverride::Default };
+
+#if HAVE(WINDOW_CAPTURE)
+    HashCountedSet<TabCaptureWindowIdentifier> m_tabCaptureCounts;
+    RefPtr<TabCapturePicker> m_tabCapturePicker;
+#endif
 };
 
 } // namespace WebKit

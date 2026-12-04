@@ -56,7 +56,7 @@ public:
     virtual ~FileInputType();
 
     String firstElementPathForInputValue() const; // Checked first, before internal storage or the value attribute.
-    FileList& files() const { return m_fileList; }
+    FileList& files() const LIFETIME_BOUND { return m_fileList; }
     void setFiles(RefPtr<FileList>&&, WasSetByJavaScript);
 
     static std::pair<Vector<FileChooserFileInfo>, String> filesFromFormControlState(const FormControlState&);
@@ -72,7 +72,7 @@ private:
     bool appendFormData(DOMFormData&) const final;
     String valueMissingText() const final;
     void handleDOMActivateEvent(Event&) final;
-    RenderPtr<RenderElement> createInputRenderer(Style::ComputedStyle&&) final;
+    RenderPtr<RenderElement> createInputRenderer(UniqueRef<Style::ComputedStyle>&&) final;
     enum class RequestIcon : bool { No, Yes };
     void setFiles(RefPtr<FileList>&&, RequestIcon, WasSetByJavaScript);
     NODELETE String displayString() const final;

@@ -47,11 +47,13 @@
 #include "PropertyOffset.h"
 #include "RegExpObject.h"
 #include "SlotVisitorInlines.h"
+#include "StructureAlignedMemoryAllocator.h"
 #include <array>
 #include <bit>
 #include <mutex>
 #include <type_traits>
 #include <wtf/Atomics.h>
+#include <wtf/OSAllocator.h>
 #include <wtf/PageBlock.h>
 #include <wtf/SIMDHelpers.h>
 #include <wtf/StdLibExtras.h>
@@ -98,8 +100,17 @@ static void* reservePagesOfTable(VM& vm, size_t size)
     return result;
 }
 
-#if OS(LINUX) && !ENABLE(AOT_GUARDED_PAGES)
+#if OS(WINDOWS)
 static constexpr bool pagesOfTablesCanGrow = true;
+static constexpr bool pagesOfTablesGrowInPlace = true;
+
+static void* tryGrowPagesOfTable(VM&, void* pages, size_t size, size_t newSize)
+{
+    return OSAllocator::tryProtect(static_cast<uint8_t*>(pages) + size, newSize - size, true, true) ? pages : nullptr;
+}
+#elif OS(LINUX) && !ENABLE(AOT_GUARDED_PAGES)
+static constexpr bool pagesOfTablesCanGrow = true;
+static constexpr bool pagesOfTablesGrowInPlace = false;
 
 static void* tryGrowPagesOfTable(VM& vm, void* pages, size_t size, size_t newSize)
 {
@@ -112,6 +123,7 @@ static void* tryGrowPagesOfTable(VM& vm, void* pages, size_t size, size_t newSiz
 }
 #else
 static constexpr bool pagesOfTablesCanGrow = false;
+static constexpr bool pagesOfTablesGrowInPlace = false;
 static void* tryGrowPagesOfTable(VM&, void*, size_t, size_t) { return nullptr; }
 #endif
 
@@ -139,8 +151,12 @@ StructureRows::StructureRows()
     size_t size = g_jscConfig.sizeOfStructureHeap;
     RELEASE_ASSERT(start && size);
     RELEASE_ASSERT((start & StructureID::structureIDMask) + (size - 1) <= StructureID::structureIDMask);
+#if OS(WINDOWS)
+    void* words = StructureAlignedMemoryAllocator::reserveSideTable(StructureRowWords::granuleShift - StructureRowWords::wordShift);
+#else
     size_t sizeOfWords = (size >> StructureRowWords::granuleShift) << StructureRowWords::wordShift;
     void* words = reserveGuardedPages(sizeOfWords);
+#endif
 #if OS(LINUX)
     while (madvise(words, sizeOfWords, MADV_NOHUGEPAGE) == -1 && errno == EAGAIN) { }
 #endif
@@ -149,6 +165,8 @@ StructureRows::StructureRows()
 
 size_t RowDisplacementTable::sizeOfPagesAtStart(uint64_t valueOfLimitOfBases)
 {
+    if (pagesOfTablesGrowInPlace)
+        return 0;
     return PagesOfPlanes(numberOfBasesAtStart(static_cast<uint32_t>(std::clamp<uint64_t>(valueOfLimitOfBases, firstBase + 1, maxNumberOfBases)))).size;
 }
 
@@ -162,13 +180,16 @@ RowDisplacementTable::RowDisplacementTable(VM& vm, CacheRegistry& registry, cons
     m_limitOfBases = limitOfBasesInFrontTable;
     m_capacityOfBases = numberOfBasesAtStart(m_limitOfBases);
     PagesOfPlanes layout(m_capacityOfBases);
-    auto* pages = static_cast<uint8_t*>(reservePagesOfTable(vm, layout.size));
+    PagesOfPlanes places(pagesOfTablesGrowInPlace ? m_limitOfBases : m_capacityOfBases);
+    auto* pages = static_cast<uint8_t*>(pagesOfTablesGrowInPlace ? OSAllocator::reserveUncommitted(places.size, OSAllocator::FastMallocPages) : reservePagesOfTable(vm, places.size));
     for (unsigned i = 0; i < numberOfSlotAccesses; ++i) {
-        uint8_t* plane = pages + i * layout.sizeOfPlane;
+        uint8_t* plane = pages + i * places.sizeOfPlane;
+        RELEASE_ASSERT(!pagesOfTablesGrowInPlace || tryGrowPagesOfTable(vm, plane, 0, layout.sizeOfPlane));
         m_planes[i] = reinterpret_cast<RememberedSlot<PackedSlot>*>(plane);
         m_writtenRegions[i] = makeUniqueWithoutFastMallocCheck<RememberedSlotSet>(std::span<const uint8_t> { plane, layout.sizeOfCellsInPlane }, regionShift);
     }
-    m_occupied = reinterpret_cast<uint64_t*>(pages + layout.offsetOfOccupied);
+    m_occupied = reinterpret_cast<uint64_t*>(pages + places.offsetOfOccupied);
+    RELEASE_ASSERT(!pagesOfTablesGrowInPlace || tryGrowPagesOfTable(vm, m_occupied, 0, layout.sizeOfOccupied));
     m_numbersOfBasesWithPages.fill(m_capacityOfBases);
     registry.add(CacheKind::WeakByKey, "RowDisplacementTable"_s, *this);
 }
@@ -176,6 +197,10 @@ RowDisplacementTable::RowDisplacementTable(VM& vm, CacheRegistry& registry, cons
 RowDisplacementTable::~RowDisplacementTable()
 {
     clear();
+    if (pagesOfTablesGrowInPlace) {
+        OSAllocator::releaseDecommitted(m_planes[0], PagesOfPlanes(limitOfBasesInFrontTable).size, 0);
+        return;
+    }
     PagesOfVM& pages = *m_vm.aotState().pages;
     if (!pagesOfTablesCanGrow) {
         pages.release(m_planes[0], PagesOfPlanes(m_capacityOfBases).size);
@@ -238,10 +263,20 @@ void RowDisplacementTable::clearCell(SlotAccess access, uint32_t index)
     writeCell(access, index, access == SlotAccess::Read ? emptyCellNamed(reservationAt(index).name) : PackedSlot { }, false);
 }
 
+// The base of the row, if this table owns it.
+uint32_t RowDisplacementTable::baseOfOwnRow(StructureID id) const
+{
+    uint32_t base = baseOf(id);
+    if (!base || base >= m_endOfBases)
+        return 0;
+    const PackedSlot& marker = reservationAt(base);
+    return marker.name == rowMarkerTag && m_rows[marker.payload].owner == id ? base : 0;
+}
+
 uint32_t RowDisplacementTable::indexOfReservedCell(StructureID id, uint32_t column) const
 {
     ASSERT(hasColumn(column));
-    uint32_t base = baseOf(id);
+    uint32_t base = baseOfOwnRow(id);
     return base && reservationAt(base + column).name == column ? base + column : 0;
 }
 
@@ -266,7 +301,7 @@ bool RowDisplacementTable::trySet(Structure* structure, uint32_t column, SlotAcc
 std::optional<Slot> RowDisplacementTable::find(StructureID id, uint32_t column, SlotAccess access) const
 {
     ASSERT(hasColumn(column));
-    uint32_t base = baseOf(id);
+    uint32_t base = baseOfOwnRow(id);
     if (!base)
         return std::nullopt;
     const PackedSlot& cell = cellAt(access, base + column);
@@ -278,7 +313,7 @@ std::optional<Slot> RowDisplacementTable::find(StructureID id, uint32_t column, 
 void RowDisplacementTable::remove(StructureID id, uint32_t column, SlotAccess access)
 {
     ASSERT(hasColumn(column));
-    uint32_t base = baseOf(id);
+    uint32_t base = baseOfOwnRow(id);
     if (base && cellAt(access, base + column).name == column)
         clearCell(access, base + column);
 }
@@ -306,7 +341,7 @@ size_t RowDisplacementTable::removeChainDependentCells(StructureID id, uint32_t 
 
 void RowDisplacementTable::releaseRowOf(StructureID id)
 {
-    if (uint32_t base = baseOf(id))
+    if (uint32_t base = baseOfOwnRow(id))
         release(base);
 }
 
@@ -1585,12 +1620,12 @@ static std::optional<Slot> slotBehindCreatedMember(const Slot& slot, const Creat
 
 static bool belongsToOneObject(Structure*);
 
-bool VMPropertyCaches::keepChainDependent(VM& vm, uint32_t structureIDBits, UniquedStringImpl* uid, const CreatedMembers& created)
+bool VMPropertyCaches::keepChainDependent(VM& vm, uint32_t structureIDBits, UniquedStringImpl* uid, unsigned hashOfUID, const CreatedMembers& created)
 {
     ASSERT(uid);
     ASSERT(vm.heap.isDeferred());
     unsigned attributes = 0;
-    PropertyOffset offset = created.prototype->structure()->get(vm, uid, attributes);
+    PropertyOffset offset = created.prototype->structure()->getWithoutReadingName(vm, uid, hashOfUID, attributes);
     if (!isValidOffset(offset))
         return true;
     StructureID id = std::bit_cast<StructureID>(structureIDBits);
@@ -1893,7 +1928,7 @@ void PropertyCaches::remember(const FieldExit& exit)
     FieldExit& place = placeOf(exit.structureBefore, exit.name);
     putAtPlace(place, m_fieldExitsBesideTable, exit);
     if (exit.widthOfSlot)
-        m_state.instance.propertyCaches.placesOfFieldExitsBySlot[((exit.structureBefore.bits() >> StructureRowWords::granuleShift) + (exit.offsetOfSlot >> 2)) % FieldExit::numberOfPlacesBySlot] = static_cast<uint8_t>(&place - m_fieldExits.data());
+        m_state.instance.propertyCaches.placesOfFieldExitsBySlot[((exit.structureBefore.bits() >> structureIDPlaceShift) + (exit.offsetOfSlot >> 2)) % FieldExit::numberOfPlacesBySlot] = static_cast<uint8_t>(&place - m_fieldExits.data());
 }
 
 void PropertyCaches::didFileNothing()
@@ -1925,7 +1960,7 @@ bool FirstAdditions::shouldMakeStructure(Structure* structure, UniquedStringImpl
 bool FirstAdditions::recordAddition(Structure* structure, UniquedStringImpl* uid)
 {
     constexpr uint32_t cameOnce = 1u << 31;
-    uint32_t hash = WTF::pairIntHash(structure->id().bits(), uid->existingSymbolAwareHash()) | cameOnce;
+    uint32_t hash = WTF::pairIntHash(structure->id().bits() >> structureIDPlaceShift, uid->existingSymbolAwareHash()) | cameOnce;
     constexpr uint32_t numberOfSets = numberOfPairs / pairsPerSet;
     static_assert(hasOneBitSet(numberOfSets) && !(pairsPerSet % SIMD::stride<uint32_t>));
     uint32_t* set = &m_pairs[hash % numberOfSets * pairsPerSet];
@@ -1981,7 +2016,7 @@ static bool isBeingFilled(JSObject* object)
 bool FirstAdditions::adoptSharedStructure(VM& vm, ObjectBeingFilled& filled)
 {
     Structure* structure = filled.object->structure();
-    if (!filled.sharedStructure || filled.object->type() != FinalObjectType || structure->mayBePrototype() || !structure->isStructureExtensible())
+    if (!filled.sharedStructure || filled.object->type() != FinalObjectType || structure->mayBePrototype() || !structure->isStructureExtensible() || structure->isBrandedStructure())
         return false;
     Structure* shared = filled.sharedStructure.decode();
     bool isShared = true;
@@ -2263,13 +2298,13 @@ void SiteCaches::dropChainDependent(VM&, uint32_t siteIndex, UniquedStringImpl*)
         clear(at(siteIndex));
 }
 
-bool SiteCaches::keepChainDependent(VM& vm, uint32_t siteIndex, UniquedStringImpl* uid, const CreatedMembers& created)
+bool SiteCaches::keepChainDependent(VM& vm, uint32_t siteIndex, UniquedStringImpl* uid, unsigned hashOfUID, const CreatedMembers& created)
 {
     ASSERT(vm.heap.isDeferred());
     if (!uid)
         return false;
     unsigned attributes = 0;
-    PropertyOffset offset = created.prototype->structure()->get(vm, uid, attributes);
+    PropertyOffset offset = created.prototype->structure()->getWithoutReadingName(vm, uid, hashOfUID, attributes);
     if (!isValidOffset(offset))
         return true;
     Slot slot = m_slots[siteIndex].get();
@@ -3437,7 +3472,7 @@ void PropertyCaches::fileOwnPlainValueUnlessFiled(JSObject* base, uint32_t ident
 bool PropertyCaches::mayReadDictionary(Structure* structure)
 {
     static constexpr uint32_t maxReads = 16;
-    DictionaryReads& reads = m_readsOfDictionaries[(structure->id().bits() >> 4) % m_readsOfDictionaries.size()];
+    DictionaryReads& reads = m_readsOfDictionaries[(structure->id().bits() >> structureIDPlaceShift) % m_readsOfDictionaries.size()];
     if (reads.structure != structure->id().bits())
         reads = { structure->id().bits(), 0 };
     return reads.count < maxReads && ++reads.count;

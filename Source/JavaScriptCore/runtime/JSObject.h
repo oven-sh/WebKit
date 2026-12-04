@@ -75,6 +75,8 @@ struct HashTableValue;
 
 JS_EXPORT_PRIVATE Exception* throwTypeError(JSGlobalObject*, ThrowScope&, const String&);
 extern JS_EXPORT_PRIVATE const ASCIILiteral NonExtensibleObjectPropertyDefineError;
+extern JS_EXPORT_PRIVATE const ASCIILiteral NonExtensibleObjectPrivateFieldDefineError;
+extern JS_EXPORT_PRIVATE const ASCIILiteral NonExtensibleObjectPrivateMethodDefineError;
 extern JS_EXPORT_PRIVATE const ASCIILiteral ImmutablePropertyDefineError;
 extern JS_EXPORT_PRIVATE const ASCIILiteral ReadonlyPropertyWriteError;
 extern JS_EXPORT_PRIVATE const ASCIILiteral ReadonlyPropertyChangeError;
@@ -571,7 +573,7 @@ public:
     // You should call this when performing [[IsExtensible]] trap in a place
     // that is described in the specification. This performs the fully virtual
     // [[IsExtensible]] trap.
-    bool isExtensible(JSGlobalObject*);
+    inline bool isExtensible(JSGlobalObject*);
     bool indexingShouldBeSparse()
     {
         Structure* structure = this->structure();
@@ -1282,6 +1284,8 @@ ALWAYS_INLINE bool JSObject::getPropertySlot(JSGlobalObject* globalObject, Prope
             if (object->getOwnNonIndexPropertySlot<debugLLIntGetById>(vm, structure, propertyName, slot))
                 return true;
         }
+        if (TypeInfo::hasStaticPropertyTable(object->inlineTypeFlags()))
+            structure = object->structure();
         // FIXME: This doesn't look like it's following the specification:
         // https://bugs.webkit.org/show_bug.cgi?id=172572
         JSValue prototype = structure->storedPrototype(object);

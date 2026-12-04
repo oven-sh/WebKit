@@ -30,7 +30,7 @@
 #include "AXObjectCache.h"
 #include "AccessibilityObject.h"
 #include "BitmapImage.h"
-#include "BorderShape.h"
+#include "BorderShapePainter.h"
 #include "ContainerNodeInlines.h"
 #include "Document.h"
 #include "ElementAncestorIteratorInlines.h"
@@ -62,6 +62,7 @@
 #include "RenderBoxInlines.h"
 #include "RenderChildIterator.h"
 #include "RenderElementInlines.h"
+#include "RenderElementStyleInlines.h"
 #include "RenderImage.h"
 #include "RenderImageResource.h"
 #include "RenderLayer.h"
@@ -75,6 +76,7 @@
 #include "StyleImage.h"
 #include "StyleResolver.h"
 #include "TextIterator.h"
+#include <wtf/Borrow.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/text/MakeString.h>
 #include "FrameDestructionObserverInlines.h"
@@ -127,7 +129,7 @@ std::optional<Path> InteractionRegionPathCache::get(const Image& image, const In
     if (iterator == m_imageCache.end())
         return std::nullopt;
 
-    for (auto& entry : iterator->value) {
+    for (auto& entry : borrow(iterator->value)) {
         if (entry.rect == rect && entry.orientation == orientation && entry.rendition == rendition)
             return entry.path;
     }
@@ -212,6 +214,39 @@ static bool shouldAllowAccessibilityRoleAsPointerCursorReplacement(const Element
     }
 }
 
+static bool shouldAllowAccessibilityRoleAsButtonOrLinkReplacement(const Element& element)
+{
+    switch (AccessibilityObject::ariaRoleToWebCoreRole(element.attributeWithoutSynchronization(HTMLNames::roleAttr))) {
+    case AccessibilityRole::Button:
+    case AccessibilityRole::Link:
+        return true;
+    default:
+        return false;
+    }
+}
+
+static Ref<Element> interactiveElementForRegion(Element& element, const RenderObject& styleRenderer)
+{
+    bool isLabelable = [&] {
+        RefPtr htmlElement = dynamicDowncast<HTMLElement>(element);
+        return htmlElement && htmlElement->isLabelable();
+    }();
+    // Content that paints its own box keeps its own region inside an ARIA button or link.
+    bool canMatchOnRole = !styleRenderer.hasVisibleBoxDecorations();
+    for (RefPtr<ContainerNode> node = &element; node; node = node->parentInComposedTree()) {
+        RefPtr ancestor = dynamicDowncast<Element>(node);
+        if (!ancestor)
+            continue;
+        bool matchedButton = is<HTMLButtonElement>(*ancestor);
+        RefPtr label = dynamicDowncast<HTMLLabelElement>(*ancestor);
+        bool matchedLabel = label && (isLabelable || hasInteractiveCursorType(*label) || label->control());
+        bool matchedLink = ancestor->isLink();
+        if (matchedButton || matchedLabel || matchedLink || (canMatchOnRole && shouldAllowAccessibilityRoleAsButtonOrLinkReplacement(*ancestor)))
+            return ancestor.releaseNonNull();
+    }
+    return element;
+}
+
 static bool elementMatchesHoverRules(Element& element)
 {
     bool foundHoverRules = false;
@@ -223,7 +258,7 @@ static bool elementMatchesHoverRules(Element& element)
         if (!invalidationRuleSets)
             continue;
 
-        for (auto& invalidationRuleSet : *invalidationRuleSets) {
+        for (auto& invalidationRuleSet : borrow(*invalidationRuleSets)) {
             element.document().userActionElements().setHovered(element, invalidationRuleSet.isNegation == Style::IsNegation::No);
             Ref ruleSet = *invalidationRuleSet.ruleSet;
             Style::ElementRuleCollector ruleCollector(element, ruleSet, nullptr, SelectorChecker::Mode::StyleInvalidation);
@@ -330,32 +365,6 @@ static bool styleIsChallengingToHighlight(const Style::ComputedStyle& style)
     return colorIsChallengingToHighlight(colorResolver.colorResolvingCurrentColor(*color));
 }
 
-static bool isGuardContainer(const Element& element)
-{
-    bool isButton = is<HTMLButtonElement>(element);
-    bool isLink = element.isLink();
-    if (!isButton && !isLink)
-        return false;
-
-    if (!element.firstElementChild()
-        || element.firstElementChild() != element.lastElementChild())
-        return false;
-
-    if (!element.renderer())
-        return false;
-
-    CheckedRef renderer = *element.renderer();
-    CheckedRef style = renderer->style();
-    if (hasTransparentContainerStyle(style))
-        return true;
-
-    if (!hasTransparentBoxDecorations(style) || style->border().hasBorderRadius())
-        return false;
-
-    CheckedPtr childRenderer = element.firstElementChild()->renderer();
-    return childRenderer && !hasTransparentBoxDecorations(protect(childRenderer->style()));
-}
-
 static bool fillsContainer(const RenderBox& box, const RenderBox& container)
 {
     return box.container() == &container && box.borderBoxRectInContainer() == container.borderBoxRect();
@@ -395,6 +404,66 @@ static CheckedPtr<const RenderBox> backgroundPaintedBySibling(const RenderElemen
     }
 
     return nullptr;
+}
+
+static bool guardedChildHasRegionInOwnLayer(const Element& container, Element& child, float maximumInteractionArea)
+{
+    CheckedPtr box = dynamicDowncast<RenderBox>(child.renderer());
+    CheckedPtr layer = box ? box->layer() : nullptr;
+    if (!layer || !layer->isComposited() || layer->backing()->paintsIntoCompositedAncestor())
+        return false;
+
+    // The child's own box must add a region. It doesn't if it's an <svg>, an iframe or a plugin, or if it can't be hit.
+    if (box->isRenderOrLegacyRenderSVGRoot() || box->isRenderWidget() || !box->visibleToHitTesting())
+        return false;
+
+    // The region must belong to the container instead of the child itself.
+    if (interactiveElementForRegion(child, *box).ptr() != &container)
+        return false;
+
+    FloatSize size = box->borderBoxSize();
+    return !size.isEmpty() && size.area() <= maximumInteractionArea;
+}
+
+enum class GuardContainerStatus : uint8_t {
+    No,
+    Yes,
+    YesWithCompositedContent,
+};
+
+struct GuardContainer {
+    GuardContainerStatus status { GuardContainerStatus::No };
+    // Set, with the status No, when a sibling paints the container's background, which then shapes the region.
+    CheckedPtr<const RenderBox> siblingBackground { };
+};
+
+static GuardContainer guardContainerStatus(const Element& element, const RenderElement& renderer, float maximumInteractionArea)
+{
+    if (!is<HTMLButtonElement>(element) && !element.isLink())
+        return { };
+
+    RefPtr child = element.firstElementChild();
+    if (!child || child != element.lastElementChild())
+        return { };
+
+    CheckedRef style = renderer.style();
+    if (!hasTransparentContainerStyle(style)) {
+        if (!hasTransparentBoxDecorations(style) || renderer.usedStyle().hasBorderRadius())
+            return { };
+
+        CheckedPtr childRenderer = child->renderer();
+        if (!childRenderer || hasTransparentBoxDecorations(protect(childRenderer->style())))
+            return { };
+    }
+
+    // A guard container lets its child shape the region, unless a sibling already paints its background.
+    if (CheckedPtr siblingBackground = backgroundPaintedBySibling(renderer, maximumInteractionArea))
+        return { GuardContainerStatus::No, WTF::move(siblingBackground) };
+
+    if (guardedChildHasRegionInOwnLayer(element, *child, maximumInteractionArea))
+        return { GuardContainerStatus::YesWithCompositedContent };
+
+    return { GuardContainerStatus::Yes };
 }
 
 static FloatSize boundingSize(const RenderObject& renderer, const std::optional<AffineTransform>& transform)
@@ -538,23 +607,7 @@ std::optional<RenderedInteractionRegion> interactionRegionForRenderedRegion(cons
     if (!matchedElement)
         return std::nullopt;
 
-    bool isLabelable = [&] {
-        RefPtr htmlElement = dynamicDowncast<HTMLElement>(matchedElement);
-        return htmlElement && htmlElement->isLabelable();
-    }();
-    for (RefPtr<ContainerNode> node = matchedElement; node; node = node->parentInComposedTree()) {
-        RefPtr element = dynamicDowncast<Element>(node);
-        if (!element)
-            continue;
-        bool matchedButton = is<HTMLButtonElement>(*element);
-        RefPtr label = dynamicDowncast<HTMLLabelElement>(*element);
-        bool matchedLabel = label && (isLabelable || hasInteractiveCursorType(*label) || label->control());
-        bool matchedLink = element->isLink();
-        if (matchedButton || matchedLabel || matchedLink) {
-            matchedElement = element;
-            break;
-        }
-    }
+    matchedElement = interactiveElementForRegion(*matchedElement, styleRenderer.get());
 
     if (!shouldAllowElement(*matchedElement))
         return std::nullopt;
@@ -584,8 +637,7 @@ std::optional<RenderedInteractionRegion> interactionRegionForRenderedRegion(cons
         return std::nullopt;
     }
 
-    // FIXME: Remove suppression once rdar://189998444 is fixed.
-    SUPPRESS_MEMORY_UNSAFE_CAST auto viewportSize = FloatSize(pageView->baseLayoutViewportSize());
+    auto viewportSize = FloatSize(pageView->baseLayoutViewportSize());
     auto viewportArea = viewportSize.area();
     auto maximumInteractionArea = viewportArea / 3;
     bool isTooBigForInteraction = bounds.area() > maximumInteractionArea;
@@ -657,19 +709,18 @@ std::optional<RenderedInteractionRegion> interactionRegionForRenderedRegion(cons
         }
     }
 
-    bool matchedElementIsGuardContainer = isGuardContainer(*matchedElement);
-
-    // A guard container lets its child shape the region, unless a sibling already paints its background.
-    CheckedPtr siblingBackground = matchedElementIsGuardContainer ? backgroundPaintedBySibling(renderer.get(), maximumInteractionArea) : nullptr;
-    if (siblingBackground)
-        matchedElementIsGuardContainer = false;
+    auto guardContainer = guardContainerStatus(*matchedElement, renderer.get(), maximumInteractionArea);
+    bool matchedElementIsGuardContainer = guardContainer.status != GuardContainerStatus::No;
 
     if (isOriginalMatch && matchedElementIsGuardContainer) {
-        return RenderedInteractionRegion { {
-            InteractionRegion::Type::Guard,
-            nodeIdentifier,
-            bounds
-        } };
+        return RenderedInteractionRegion {
+            .region = {
+                InteractionRegion::Type::Guard,
+                nodeIdentifier,
+                bounds
+            },
+            .guardsCompositedContent = guardContainer.status == GuardContainerStatus::YesWithCompositedContent
+        };
     }
 
     // The parent will get its own InteractionRegion.
@@ -694,7 +745,7 @@ std::optional<RenderedInteractionRegion> interactionRegionForRenderedRegion(cons
     std::optional<Path> clipPath;
     bool shapeIsInset = false;
 
-    CheckedPtr<const RenderBox> backgroundBox = isOriginalMatch ? siblingBackground.get() : nullptr;
+    CheckedPtr<const RenderBox> backgroundBox = isOriginalMatch ? guardContainer.siblingBackground.get() : nullptr;
     CheckedRef style = styleRenderer->style();
     CheckedPtr<const RenderBox> regionRendererBox;
 
@@ -757,7 +808,7 @@ std::optional<RenderedInteractionRegion> interactionRegionForRenderedRegion(cons
         clipPath = path;
     } else if ((regionRendererBox = dynamicDowncast<RenderBox>(regionRenderer))) {
         CheckedRef shapeBox = backgroundBox ? *backgroundBox : *regionRendererBox;
-        auto borderShape = BorderShape::shapeForBorderRect(shapeBox->usedStyle(), shapeBox->borderBoxRect());
+        auto borderShape = Paint::BorderShapePainter::shapeForBorderRect(shapeBox->usedStyle(), shapeBox->borderBoxRect());
         auto borderRadii = borderShape.radii();
         auto minRadius = borderRadii.minimumRadius();
         auto maxRadius = borderRadii.maximumRadius();

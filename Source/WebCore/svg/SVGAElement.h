@@ -43,9 +43,7 @@ public:
     ~SVGAElement();
 
     AtomString target() const final { return AtomString { m_target->currentValue() }; }
-    SVGAnimatedString& targetAnimated() { return m_target; }
-
-    URL hrefURL() const;
+    SVGAnimatedString& targetAnimated() LIFETIME_BOUND { return m_target; }
 
     SharedStringHash visitedLinkHash() const;
 
@@ -62,7 +60,7 @@ private:
     void attributeChanged(const QualifiedName&, const AtomString& oldValue, const AtomString& newValue, AttributeModificationReason) final;
     void svgAttributeChanged(const QualifiedName&) final;
 
-    RenderPtr<RenderElement> createElementRenderer(Style::ComputedStyle&&, const RenderTreePosition&) final;
+    RenderPtr<RenderElement> createElementRenderer(UniqueRef<Style::ComputedStyle>&&, const RenderTreePosition&) final;
     bool childShouldCreateRenderer(const Node&) const final;
 
     bool isValid() const final { return SVGTests::isValid(); }

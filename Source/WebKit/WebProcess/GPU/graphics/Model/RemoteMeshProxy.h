@@ -30,6 +30,7 @@
 #include "Mesh.h"
 #include "RemoteDeviceProxy.h"
 #include "WebModelIdentifier.h"
+#include <WebCore/IntSize.h>
 #include <WebCore/StageModeOperations.h>
 #include <wtf/HashMap.h>
 #include <wtf/TZoneMalloc.h>
@@ -59,14 +60,14 @@ class ModelConvertToBackingContext;
 class RemoteMeshProxy final : public Mesh {
     WTF_MAKE_TZONE_ALLOCATED(RemoteMeshProxy);
 public:
-    static Ref<RemoteMeshProxy> create(Ref<RemoteGPUProxy>&& root, ModelConvertToBackingContext& convertToBackingContext, WebModelIdentifier identifier)
+    static Ref<RemoteMeshProxy> create(Ref<RemoteGPUProxy>&& root, ModelConvertToBackingContext& convertToBackingContext, WebModelIdentifier identifier, const WebCore::IntSize& renderBufferSize, bool standardDynamicRange)
     {
-        return adoptRef(*new RemoteMeshProxy(WTF::move(root), convertToBackingContext, identifier));
+        return adoptRef(*new RemoteMeshProxy(WTF::move(root), convertToBackingContext, identifier, renderBufferSize, standardDynamicRange));
     }
 
     virtual ~RemoteMeshProxy();
 
-    RemoteGPUProxy& root() const { return m_root; }
+    RemoteGPUProxy& root() const LIFETIME_BOUND { return m_root; }
     static bool supportsTransform(const WebCore::TransformationMatrix&);
 
 private:
@@ -81,7 +82,7 @@ private:
     };
 #endif
 
-    RemoteMeshProxy(Ref<RemoteGPUProxy>&&, ModelConvertToBackingContext&, WebModelIdentifier);
+    RemoteMeshProxy(Ref<RemoteGPUProxy>&&, ModelConvertToBackingContext&, WebModelIdentifier, const WebCore::IntSize& renderBufferSize, bool standardDynamicRange);
 
     RemoteMeshProxy(const RemoteMeshProxy&) = delete;
     RemoteMeshProxy(RemoteMeshProxy&&) = delete;
@@ -116,7 +117,7 @@ private:
     std::optional<std::pair<simd_float4, simd_float4>> centerAndExtents(WebCore::NodeIdentifier) const final;
     void removeModel(WebCore::NodeIdentifier) final;
     void sizeDidChange(unsigned, unsigned, CompletionHandler<void(Vector<MachSendRight>&&)>&&) final;
-    void paintCurrentFrameToImageBuffer(WebCore::RenderingResourceIdentifier, uint32_t bufferIndex) final;
+    RefPtr<WebCore::NativeImage> copyNativeImage(uint32_t bufferIndex) final;
 #endif
     void play(bool) final;
 
@@ -139,10 +140,13 @@ private:
 #if ENABLE(SPATIAL_PORTAL) && PLATFORM(COCOA)
     void setPortalTransform(const WebCore::UsedPortalTransform&) final;
     void setPortalChildTransform(WebCore::NodeIdentifier, const WebModel::Float4x4&) final;
+    void setPortalChildQuads(Vector<PortalChildQuad>&&) final;
     std::optional<WebModel::Float4x4> resolvedPortalTransform() const final;
 #endif
 #if ENABLE(SPATIAL_PORTAL) && ENABLE(GPU_PROCESS_MODEL)
     std::pair<simd_float4, simd_float4> portalContentCenterAndExtents(const simd_float4x4& transformBeforeAuto) const;
+    std::optional<WebModel::Float4x4> portalChildQuadTransform(const PortalChildQuad&) const;
+    void updatePortalChildQuads();
 #endif
     void setEnvironmentMap(WebModel::UpdateTextureDescriptor&&) final;
 #if ENABLE(SPATIAL_PORTAL)
@@ -160,6 +164,13 @@ private:
     std::optional<WebModel::Float4x4> m_computedTransform;
 #endif
 #if ENABLE(GPU_PROCESS_MODEL)
+    // The GPU process creates the render buffers for the size that was last sent, and the images of
+    // their contents are described up front.
+    WebCore::IntSize m_renderBufferSize;
+    const bool m_standardDynamicRange { false };
+#if HAVE(SUPPORT_HDR_DISPLAY)
+    std::optional<float> m_contentsHeadroom;
+#endif
     float m_viewportWidth { 0.f };
     float m_viewportHeight { 0.f };
     WebCore::StageModeOperation m_stageMode { WebCore::StageModeOperation::None };
@@ -168,6 +179,10 @@ private:
 #if ENABLE(SPATIAL_PORTAL) && ENABLE(GPU_PROCESS_MODEL)
     std::optional<WebCore::UsedPortalTransform> m_portalTransform;
     std::optional<WebModel::Float4x4> m_fittedPortalTransform;
+    std::optional<WebModel::Float4x4> m_sentEntityTransform;
+    Vector<PortalChildQuad> m_portalChildQuads;
+    HashMap<WebCore::NodeIdentifier, WebModel::Float4x4> m_sentPortalChildTransforms;
+    Vector<WebModel::PortalContentSource> m_sentPortalContentSources;
 #endif
 };
 

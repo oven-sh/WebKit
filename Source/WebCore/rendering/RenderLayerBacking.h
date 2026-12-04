@@ -48,6 +48,7 @@ class GraphicsLayerAnimation;
 class PaintedContentsInfo;
 class RegionContext;
 class RenderLayerCompositor;
+class SpatialPortalController;
 class TiledBacking;
 class TransformationMatrix;
 
@@ -89,7 +90,7 @@ public:
     const InlineWeakKeyListHashSet<RenderLayer>& backingSharingLayers() const LIFETIME_BOUND { return m_backingSharingLayers; }
     void setBackingSharingLayers(InlineWeakKeyListHashSet<RenderLayer>&&);
 
-    bool hasBackingSharingLayers() const { return !m_backingSharingLayers.isEmptyIgnoringNullReferences(); }
+    bool hasBackingSharingLayers() const { return !m_backingSharingLayers.computeIsEmpty(); }
 
     void removeBackingSharingLayer(RenderLayer&, OptionSet<UpdateBackingSharingFlags>);
     void clearBackingSharingLayers(OptionSet<UpdateBackingSharingFlags>);
@@ -111,7 +112,7 @@ public:
     
     void updateAfterLayout(bool needsClippingUpdate, bool needsFullRepaint);
     
-    GraphicsLayer* graphicsLayer() const { return m_graphicsLayer.get(); }
+    GraphicsLayer* graphicsLayer() const LIFETIME_BOUND { return m_graphicsLayer.get(); }
     bool hasContentsDisplayDelegate() const;
 
     // Layer to clip children
@@ -125,12 +126,12 @@ public:
     void ensureOverflowControlsHostLayerAncestorClippingStack(const RenderLayer* compositedAncestor);
     LayerAncestorClippingStack* overflowControlsHostLayerAncestorClippingStack() const LIFETIME_BOUND { return m_overflowControlsHostLayerAncestorClippingStack.get(); }
 
-    GraphicsLayer* contentsContainmentLayer() const { return m_contentsContainmentLayer.get(); }
-    GraphicsLayer* viewportAnchorLayer() const { return m_viewportAnchorLayer.get(); }
-    GraphicsLayer* viewportClippingOrAnchorLayer() const { return m_viewportClippingLayer.get() ?: viewportAnchorLayer(); }
+    GraphicsLayer* contentsContainmentLayer() const LIFETIME_BOUND { return m_contentsContainmentLayer.get(); }
+    GraphicsLayer* viewportAnchorLayer() const LIFETIME_BOUND { return m_viewportAnchorLayer.get(); }
+    GraphicsLayer* viewportClippingOrAnchorLayer() const LIFETIME_BOUND { return m_viewportClippingLayer.get() ?: viewportAnchorLayer(); }
 
-    GraphicsLayer* foregroundLayer() const { return m_foregroundLayer.get(); }
-    GraphicsLayer* backgroundLayer() const { return m_backgroundLayer.get(); }
+    GraphicsLayer* foregroundLayer() const LIFETIME_BOUND { return m_foregroundLayer.get(); }
+    GraphicsLayer* backgroundLayer() const LIFETIME_BOUND { return m_backgroundLayer.get(); }
     bool backgroundLayerPaintsFixedRootBackground() const { return m_backgroundLayerPaintsFixedRootBackground; }
 
     bool hasSVGPaintOrderSegments() const { return !m_svgPaintOrderSegments.isEmpty(); }
@@ -138,7 +139,7 @@ public:
     NODELETE std::optional<WTF::Range<unsigned>> svgSegmentRangeForGraphicsLayer(const GraphicsLayer&) const;
 
 #if USE(SYSTEM_PREVIEW) && ENABLE(MODEL_PROCESS)
-    GraphicsLayer* systemPreviewBadgeLayer() const { return m_systemPreviewBadgeLayer.get(); }
+    GraphicsLayer* systemPreviewBadgeLayer() const LIFETIME_BOUND { return m_systemPreviewBadgeLayer.get(); }
 #endif
 
     bool needsRepaintOnCompositedScroll() const;
@@ -147,8 +148,8 @@ public:
     NODELETE void setRequiresBackgroundLayer(bool);
 
     bool hasScrollingLayer() const { return m_scrollContainerLayer != nullptr; }
-    GraphicsLayer* scrollContainerLayer() const { return m_scrollContainerLayer.get(); }
-    GraphicsLayer* scrolledContentsLayer() const { return m_scrolledContentsLayer.get(); }
+    GraphicsLayer* scrollContainerLayer() const LIFETIME_BOUND { return m_scrollContainerLayer.get(); }
+    GraphicsLayer* scrolledContentsLayer() const LIFETIME_BOUND { return m_scrolledContentsLayer.get(); }
 
     void detachFromScrollingCoordinator(OptionSet<ScrollCoordinationRole>);
 
@@ -214,7 +215,7 @@ public:
     void animationFinished(const String& name);
     void transformRelatedPropertyDidChange();
 
-    const IntOutsets& filterAnimationOutsets() const { return m_filterAnimationOutsets; }
+    const IntOutsets& filterAnimationOutsets() const LIFETIME_BOUND { return m_filterAnimationOutsets; }
 
 #if ENABLE(THREADED_ANIMATIONS)
     NODELETE const AcceleratedEffectStack* acceleratedEffectStack() const;
@@ -298,6 +299,11 @@ public:
 
     LayoutSize subpixelOffsetFromRenderer() const { return m_subpixelOffsetFromRenderer; }
 
+#if ENABLE(SPATIAL_PORTAL)
+    SpatialPortalController* hostingSpatialPortalController() const;
+    void updateHostedPromotedChildren();
+#endif
+
     TransformationMatrix transformMatrixForProperty(AnimatedProperty) const final;
 
     void dumpProperties(const GraphicsLayer*, TextStream&, OptionSet<LayerTreeAsTextOptions>) const final;
@@ -320,10 +326,10 @@ public:
     // For informative purposes only.
     WEBCORE_EXPORT CompositingLayerType compositingLayerType() const;
     
-    GraphicsLayer* layerForHorizontalScrollbar() const { return m_layerForHorizontalScrollbar.get(); }
-    GraphicsLayer* layerForVerticalScrollbar() const { return m_layerForVerticalScrollbar.get(); }
-    GraphicsLayer* layerForScrollCorner() const { return m_layerForScrollCorner.get(); }
-    GraphicsLayer* overflowControlsContainer() const { return m_overflowControlsContainer.get(); }
+    GraphicsLayer* layerForHorizontalScrollbar() const LIFETIME_BOUND { return m_layerForHorizontalScrollbar.get(); }
+    GraphicsLayer* layerForVerticalScrollbar() const LIFETIME_BOUND { return m_layerForVerticalScrollbar.get(); }
+    GraphicsLayer* layerForScrollCorner() const LIFETIME_BOUND { return m_layerForScrollCorner.get(); }
+    GraphicsLayer* overflowControlsContainer() const LIFETIME_BOUND { return m_overflowControlsContainer.get(); }
 
     GraphicsLayer* layerForContents() const;
 
@@ -397,8 +403,7 @@ private:
 #if ENABLE(MODEL_PROCESS)
     bool updateContentsContainmentLayer();
 #endif
-    bool updateMaskingLayer(bool hasMask, bool hasClipPath, bool hasCornerShapeMask);
-    bool needsCornerShapeMask() const;
+    bool updateMaskingLayer(bool hasMask, bool hasClipPath);
     void updateReflectionLayer();
     bool updateTransformFlatteningLayer(const RenderLayer* compositingAncestor);
 #if USE(SYSTEM_PREVIEW) && ENABLE(MODEL_PROCESS)
@@ -434,12 +439,19 @@ private:
     void connectClippingStackLayers(LayerAncestorClippingStack&);
 
     void updateOpacity(const Style::ComputedStyle&);
+#if ENABLE(SPATIAL_PORTAL)
+    void configureSpatialPortalLayer(SpatialPortalController&);
+    void updatePortalPromotedChildren(SpatialPortalController&);
+    void updateIsHostedInSpatialPortalScene();
+    SpatialPortalController* promotedChildPortalController() const;
+#endif
     void updateTransform(const Style::ComputedStyle&);
     void updateChildrenTransformAndAnchorPoint(const LayoutRect& primaryGraphicsLayerRect, LayoutSize offsetFromParentGraphicsLayer);
     void updateFilters(const Style::ComputedStyle&);
     void updateBackdropFilters(const Style::ComputedStyle&);
     void updateBackdropFiltersGeometry();
     bool updateBackdropRoot();
+    void updateScreenCaptureProtection();
     void updateBlendMode(const Style::ComputedStyle&);
 #if ENABLE(VIDEO)
     void updateVideoGravity(const Style::ComputedStyle&);
@@ -488,7 +500,7 @@ private:
     void updateFilterAnimationOutsets();
 
     bool hasTiledBackingFlatteningLayer() const { return (m_childContainmentLayer && m_isFrameLayerWithTiledBacking); }
-    GraphicsLayer* tileCacheFlatteningLayer() const { return m_isFrameLayerWithTiledBacking ? m_childContainmentLayer.get() : nullptr; }
+    GraphicsLayer* tileCacheFlatteningLayer() const LIFETIME_BOUND { return m_isFrameLayerWithTiledBacking ? m_childContainmentLayer.get() : nullptr; }
 
     void paintIntoLayer(const GraphicsLayer*, GraphicsContext&, const IntRect& paintDirtyRect, OptionSet<PaintBehavior>, RegionContext* = nullptr);
     OptionSet<RenderLayer::PaintLayerFlag> paintFlagsForLayer(const GraphicsLayer&) const;

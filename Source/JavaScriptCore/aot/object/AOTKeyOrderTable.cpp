@@ -564,7 +564,7 @@ JSCellButterfly* KeyOrderTable::tryCreateKeyList(VM& vm, const LayoutData& layou
         return nullptr;
     for (unsigned i = 0; i < listed.size(); ++i) {
         UniquedStringImpl* name = layouts.nameOf(vm, layout.fields()[listed[i]]);
-        list->setIndex(vm, i, i < numberOfStrings ? JSValue(jsOwnedString(vm, String(name))) : JSValue(Symbol::create(vm, static_cast<SymbolImpl&>(*name))));
+        list->setIndex(vm, i, i < numberOfStrings ? JSValue(jsOwnedStringKeepingImpl(vm, String(name))) : JSValue(Symbol::create(vm, static_cast<SymbolImpl&>(*name))));
     }
     return list;
 }
@@ -807,7 +807,7 @@ static bool reportsEveryChangeOfKeys(JSObject* prototype)
 void KeyOrderTable::publishEnumerator(const Object& object, JSPropertyNameEnumerator* enumerator)
 {
     bool listsNothing = enumerator == m_state.instance.vm->emptyPropertyNameEnumerator();
-    if (!listsNothing && enumerator->cachedStructureID() != object.structureID())
+    if (!listsNothing && enumerator->cachedStructureIDForNames() != object.structureID())
         return;
     ChainObjects chain;
     for (JSObject* prototype = object.getPrototypeDirect().getObject(); prototype; prototype = prototype->getPrototypeDirect().getObject()) {

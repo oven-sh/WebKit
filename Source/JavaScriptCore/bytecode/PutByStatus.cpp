@@ -36,6 +36,7 @@
 #include "InlineCallFrame.h"
 #include "PropertyInlineCache.h"
 #include "StructureInlines.h"
+#include <wtf/Borrow.h>
 #include <wtf/ListDump.h>
 
 namespace JSC {
@@ -293,6 +294,9 @@ PutByStatus PutByStatus::computeForPropertyInlineCache(const ConcurrentJSLocker&
                     return PutByStatus(JSC::slowVersion(summary), *propertyCache);
 
                 case ComplexGetStatus::Inlineable: {
+                    if (!(complexGetStatus.attributes() & PropertyAttribute::Accessor))
+                        return PutByStatus(JSC::slowVersion(summary), *propertyCache);
+
                     auto callLinkStatus = makeUnique<CallLinkStatus>();
                     if (CallLinkInfo* callLinkInfo = propertyCache->callLinkInfoAt(locker, i, access))
                         *callLinkStatus = CallLinkStatus::computeFor(locker, profiledBlock, *callLinkInfo, callExitSiteData);
@@ -455,7 +459,10 @@ PutByStatus PutByStatus::computeFor(JSGlobalObject* globalObject, const Structur
         // If the structure is for prototype, we should do a slow path which can invalidate MegamorphicCache.
         if (structure->mayBePrototype())
             return PutByStatus(LikelyTakesSlowPath);
-    
+
+        if (privateFieldPutKind.isDefine() && !structure->privateElementAdditionsAreCacheable())
+            return PutByStatus(LikelyTakesSlowPath);
+
         ObjectPropertyConditionSet conditionSet;
         if (!isDirect) {
             ASSERT(privateFieldPutKind.isNone());
@@ -646,7 +653,7 @@ void PutByStatus::dump(PrintStream& out) const
         out.print("ObservedSlowPathAndMakesCalls");
         break;
     }
-    out.print(", ", listDump(m_variants), ")");
+    out.print(", ", listDump(borrow(m_variants)), ")");
 }
 
 } // namespace JSC

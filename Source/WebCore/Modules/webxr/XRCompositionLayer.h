@@ -52,7 +52,7 @@ public:
         XRLayerInit,
         XRProjectionLayerInit
     >;
-    const WebXRLayerInit& init() const { return m_init; }
+    const WebXRLayerInit& init() const LIFETIME_BOUND { return m_init; }
 
     XRLayerLayout layout() const { return m_layout; }
     void setLayout(XRLayerLayout layout) { m_layout = layout; }
@@ -71,11 +71,14 @@ public:
     XRLayerQuality quality() const { return XRLayerQuality::Default; }
     void setQuality(XRLayerQuality) { }
 
+    // FIXME: No backend detects a resource loss yet, so nothing sets this to true again after the first draw.
     bool needsRedraw() const { return m_needsRedraw; }
     void setNeedsRedraw(bool needsRedraw) { m_needsRedraw = needsRedraw; }
 
     bool isStatic() const { return m_isStatic; }
     void setIsStatic(bool isStatic) { m_isStatic = isStatic; }
+
+    void markContentUpdated() { m_contentUpdatedThisFrame = true; }
 
     XRLayerBacking& backing();
     PlatformXR::LayerHandle layerHandle() const final;
@@ -84,10 +87,10 @@ public:
     bool isDestroyed() const final { return m_destroyed; }
     void destroy();
 
-    const Vector<RefPtr<WebGLOpaqueTexture>>& colorTextures() const { return m_colorTextures; }
+    const Vector<RefPtr<WebGLOpaqueTexture>>& colorTextures() const LIFETIME_BOUND { return m_colorTextures; }
     void setColorTextures(Vector<RefPtr<WebGLOpaqueTexture>>&&);
 
-    const Vector<RefPtr<WebGLOpaqueTexture>>& depthStencilTextures() const { return m_depthStencilTextures; }
+    const Vector<RefPtr<WebGLOpaqueTexture>>& depthStencilTextures() const LIFETIME_BOUND { return m_depthStencilTextures; }
     void setDepthStencilTextures(Vector<RefPtr<WebGLOpaqueTexture>>&&);
 
     const WebXRSpace& space() const;
@@ -109,7 +112,7 @@ protected:
     // Composition layers fill in their specific data in their overrides.
     virtual void fillInTypeSpecificDeviceLayerData(PlatformXR::DeviceLayer&) const { }
 
-    const PlatformXR::FrameData::Pose& poseInLocalSpace() const { return m_poseInLocalSpace; }
+    const PlatformXR::Pose& poseInLocalSpace() const LIFETIME_BOUND { return m_poseInLocalSpace; }
 
     const Ref<XRLayerBacking> m_backing;
     const WebXRLayerInit m_init;
@@ -125,6 +128,7 @@ private:
     bool m_destroyed { false };
     bool m_isStatic { false };
     bool m_needsRedraw { true };
+    bool m_contentUpdatedThisFrame { false };
     XRLayerLayout m_layout { XRLayerLayout::Stereo };
     bool m_blendTextureSourceAlpha { false };
     bool m_forceMonoPresentation { false };
@@ -134,7 +138,7 @@ private:
 
     RefPtr<WebXRSpace> m_space;
     RefPtr<WebXRRigidTransform> m_transform;
-    PlatformXR::FrameData::Pose m_poseInLocalSpace;
+    PlatformXR::Pose m_poseInLocalSpace;
 };
 
 } // namespace WebCore

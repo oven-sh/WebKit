@@ -33,7 +33,6 @@
 #include "DateTimeChooser.h"
 #include "DigitalCredentialsRequestData.h"
 #include "DigitalCredentialsResponseData.h"
-#include "DocumentType.h"
 #include "DocumentView.h"
 #include "DocumentWindow.h"
 #include "ExceptionData.h"
@@ -69,6 +68,7 @@
 #include "WindowFeatures.h"
 #include "WorkerClient.h"
 #include <JavaScriptCore/VM.h>
+#include <wtf/Borrow.h>
 #include <wtf/NativePromise.h>
 #include <wtf/SetForScope.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -400,7 +400,7 @@ bool Chrome::print(LocalFrame& frame)
     // FIXME: This should have PageGroupLoadDeferrer, like runModal() or runJavaScriptAlert(), because it's no different from those.
 
     if (frame.document()->isSandboxed(SandboxFlag::Modals)) {
-        protect(frame.document()->window())->printErrorMessage("Use of window.print is not allowed in a sandboxed frame when the allow-modals flag is not set."_s);
+        protect(frame.document()->window())->printErrorMessage("Use of window.print is not allowed in a sandboxed frame when the allow-modals flag is not set."_s, MessageSource::Security);
         return false;
     }
 
@@ -628,19 +628,6 @@ bool Chrome::requiresFullscreenForVideoPlayback()
     return m_client->requiresFullscreenForVideoPlayback();
 }
 
-void Chrome::didReceiveDocType(LocalFrame& frame)
-{
-#if !PLATFORM(IOS_FAMILY)
-    UNUSED_PARAM(frame);
-#else
-    if (!frame.isMainFrame())
-        return;
-
-    RefPtr doctype = protect(frame.document())->doctype();
-    m_client->didReceiveMobileDocType(doctype && doctype->publicId().containsIgnoringASCIICase("xhtml mobile"_s));
-#endif
-}
-
 void Chrome::registerPopupOpeningObserver(PopupOpeningObserver& observer)
 {
     m_popupOpeningObservers.append(observer);
@@ -655,7 +642,7 @@ void Chrome::unregisterPopupOpeningObserver(PopupOpeningObserver& observer)
 void Chrome::notifyPopupOpeningObservers() const
 {
     auto observers = m_popupOpeningObservers;
-    for (auto& weakObserver : observers) {
+    for (auto& weakObserver : borrow(observers)) {
         if (RefPtr observer = weakObserver.get())
             observer->willOpenPopup();
     }

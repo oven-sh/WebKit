@@ -29,8 +29,7 @@
 #include "XPathValue.h"
 #include <wtf/TZoneMalloc.h>
 
-namespace WebCore {
-namespace XPath {
+namespace WebCore::XPath {
 
 struct EvaluationContext {
     RefPtr<Node> node;
@@ -59,7 +58,7 @@ protected:
     NODELETE Expression();
 
     unsigned subexpressionCount() const { return m_subexpressions.size(); }
-    const Expression& subexpression(unsigned i) const { return *m_subexpressions[i]; }
+    const Expression& subexpression(unsigned i) const LIFETIME_BOUND { return *m_subexpressions[i]; }
 
     void addSubexpression(std::unique_ptr<Expression> expression)
     {
@@ -84,5 +83,4 @@ private:
     bool m_isContextSizeSensitive;
 };
 
-} // namespace XPath
-} // namespace WebCore
+} // namespace WebCore::XPath

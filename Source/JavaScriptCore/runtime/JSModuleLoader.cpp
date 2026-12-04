@@ -949,7 +949,7 @@ JSPromise* JSModuleLoader::hostLoadImportedModule(JSGlobalObject* globalObject, 
                     RETURN_IF_EXCEPTION(scope, nullptr);
 #if ENABLE(AOT)
                 // AOT-compiled code may evaluate a CommonJS module before the loader reaches it. If that module threw, or is still evaluating while compiled code transfers this synchronous load to the loader, requeue its fetch-settled step (once per load) instead of running it now, as if the fetch were still pending. During a transfer the same applies to an ES module that has not started evaluating.
-                } else if (bool shouldRequeueStep = false; vm.hasCompiledCode() && fetchPromise->status() == JSPromise::Status::Fulfilled && AOT::ModuleRecord::isBlockedOnModuleTransfer(globalObject, resolved, shouldRequeueStep)) {
+                } else if (bool shouldRequeueStep = false; vm.hasCompiledCode() && fetchPromise->status() == JSPromise::Status::Fulfilled && AOT::ModuleRecord::isBlockedOnModuleTransfer(globalObject, resolved, record ? AOT::compiledModule(vm, record) : nullptr, shouldRequeueStep)) {
                     if (shouldRequeueStep)
                         fetchPromise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::ModuleRegistryFetchSettled, modulePromise, mapEntry);
                 // Compiled code started evaluating this CommonJS module before this load reached it, and it is still evaluating. Its fetch-settled step is the one in progress, and that step ends when the module finishes.
@@ -1691,6 +1691,7 @@ void JSModuleLoader::drainSynchronousModuleQueue(JSGlobalObject* globalObject)
             continue;
 #endif
         runInternalMicrotask(globalObject, vm, t.task, t.payload, t.arg0, t.arg1, t.arg2, t.arg3);
+        vm.didEnterVM = true;
         if (scope.exception()) [[unlikely]] {
             // The remaining entries are reactions that performPromiseThen…/
             // triggerPromiseReactions diverted off the global microtask queue.

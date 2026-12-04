@@ -31,6 +31,7 @@
 #include "config.h"
 #include "RenderListBox.h"
 
+#include "BlockHitTester.h"
 #include <wtf/Borrow.h>
 #include "CSSFontSelector.h"
 #include "DocumentInlines.h"
@@ -92,10 +93,11 @@ const int optionsSpacingInlineStart = 2;
 // Default size when the multiple attribute is present but size attribute is absent.
 const int defaultSize = 4;
 
-RenderListBox::RenderListBox(HTMLSelectElement& element, Style::ComputedStyle&& style)
+RenderListBox::RenderListBox(HTMLSelectElement& element, UniqueRef<Style::ComputedStyle>&& style)
     : RenderBlockFlow(Type::ListBox, element, WTF::move(style))
 {
     protect(view().frameView())->addScrollableArea(this);
+    protect(document())->setMayHaveListBoxes();
 }
 
 // Do not add any code in below destructor. Add it to willBeDestroyed() instead.
@@ -140,13 +142,13 @@ void RenderListBox::updateFromElement()
             if (text.isEmpty())
                 continue;
             if (isGroupLabel && !boldFont) {
-                FontCascade bolderFont = bolder(protect(document()), protect(style->fontCascade()));
+                FontCascade bolderFont = bolder(protect(document()), style->fontCascade());
                 boldFont = WTF::move(bolderFont);
             }
-            CheckedRef font = isGroupLabel ? *boldFont : style->fontCascade();
+            auto& font = isGroupLabel ? *boldFont : style->fontCascade();
             text = applyTextTransform(style, text);
             auto textRun = constructTextRun(text, style, ExpansionBehavior::allowRightOnly());
-            logicalWidth = std::max(logicalWidth, font->width(textRun));
+            logicalWidth = std::max(logicalWidth, font.width(textRun));
         }
         // FIXME: Is ceiling right here, or should we be doing some kind of rounding instead?
         m_optionsLogicalWidth = static_cast<int>(std::ceil(logicalWidth));
@@ -252,7 +254,7 @@ std::pair<LayoutUnit, LayoutUnit> RenderListBox::computeIntrinsicLogicalWidthCon
     ASSERT(!m_optionsChanged || Style::postResolutionCallbacksAreSuspended());
 
     if (auto fixedLogicalWidth = style().logicalWidth().tryFixed(); fixedLogicalWidth && fixedLogicalWidth->isPositive()) {
-        auto logicalWidth = adjustContentBoxLogicalWidthForBoxSizing(*fixedLogicalWidth);
+        auto logicalWidth = adjustContentBoxLogicalWidthForBoxSizing(style().logicalWidth(), LayoutUnit { fixedLogicalWidth->resolveZoom(style().usedZoomForLength()) }, 0_lu);
         return { logicalWidth, logicalWidth };
     }
 
@@ -429,6 +431,11 @@ bool RenderListBox::useDarkAppearance() const
     return RenderBlockFlow::useDarkAppearance();
 }
 
+std::optional<ScrollbarStyle> RenderListBox::scrollbarStyleOverride() const
+{
+    return page().scrollbarStyleOverride();
+}
+
 void RenderListBox::paintScrollbar(PaintInfo& paintInfo, const LayoutPoint& paintOffset, Scrollbar& scrollbar)
 {
     auto scrollRect = rectForScrollbar(scrollbar);
@@ -510,7 +517,7 @@ void RenderListBox::paintItemForeground(PaintInfo& paintInfo, const LayoutPoint&
     paintInfo.context().setFillColor(textColor);
 
     TextRun textRun(itemText, 0, 0, ExpansionBehavior::allowRightOnly(), itemStyle->writingMode().bidiDirection(), isOverride(itemStyle->unicodeBidi()), true);
-    FontCascade itemFont { CheckedRef { style->fontCascade() } };
+    FontCascade itemFont { style->fontCascade() };
     LayoutRect r = itemBoundingBoxRect(paintOffset, listIndex);
     r.move(itemOffsetForAlignment(textRun, style, itemStyle, itemFont, r));
 
@@ -979,7 +986,7 @@ void RenderListBox::setLogicalScrollTop(int newLogicalScrollTop)
 
 bool RenderListBox::nodeAtPoint(const HitTestRequest& request, HitTestResult& result, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction hitTestAction)
 {
-    if (!RenderBlockFlow::nodeAtPoint(request, result, locationInContainer, accumulatedOffset, hitTestAction))
+    if (!Paint::BlockHitTester::hitTest(*this, request, result, locationInContainer, accumulatedOffset, hitTestAction))
         return false;
     Ref element = selectElement();
     const auto& listItems = element->listItems();

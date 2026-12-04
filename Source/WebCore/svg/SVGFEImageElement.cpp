@@ -115,7 +115,7 @@ String SVGFEImageElement::imageSourceURL() const
     return href();
 }
 
-RenderPtr<RenderElement> SVGFEImageElement::createElementRenderer(Style::ComputedStyle&& style, const RenderTreePosition&)
+RenderPtr<RenderElement> SVGFEImageElement::createElementRenderer(UniqueRef<Style::ComputedStyle>&& style, const RenderTreePosition&)
 {
     if (document().settings().layerBasedSVGEngineEnabled())
         return createRenderer<RenderSVGResourceFEImage>(*this, WTF::move(style));
@@ -125,10 +125,10 @@ RenderPtr<RenderElement> SVGFEImageElement::createElementRenderer(Style::Compute
 
 RenderImageResource* SVGFEImageElement::imageResource() const
 {
-    if (CheckedPtr renderer = dynamicDowncast<RenderSVGResourceFEImage>(this->renderer()))
-        return &renderer->imageResource();
-    if (CheckedPtr renderer = dynamicDowncast<LegacyRenderSVGResourceFEImage>(this->renderer()))
-        return &renderer->imageResource();
+    if (is<RenderSVGResourceFEImage>(renderer()))
+        return &downcast<RenderSVGResourceFEImage>(*renderer()).imageResource();
+    if (is<LegacyRenderSVGResourceFEImage>(renderer()))
+        return &downcast<LegacyRenderSVGResourceFEImage>(*renderer()).imageResource();
     return nullptr;
 }
 

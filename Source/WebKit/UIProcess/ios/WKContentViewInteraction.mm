@@ -29,7 +29,6 @@
 #if PLATFORM(IOS_FAMILY)
 
 #import "APIUIClient.h"
-#import "CocoaImage.h"
 #import "CompletionHandlerCallChecker.h"
 #import "DefaultWebBrowserChecks.h"
 #import "DocumentEditingContext.h"
@@ -66,13 +65,17 @@
 #import "WKExtendedTextInputTraits.h"
 #import "WKFocusedFormControlView.h"
 #import "WKFormColorControl.h"
+#import "WKFormInputSession.h"
 #import "WKFormSelectControl.h"
+#import "WKFormSelectPicker.h"
+#import "WKFoundTextRange.h"
 #import "WKFrameInfoInternal.h"
 #import "WKHighlightLongPressGestureRecognizer.h"
 #import "WKImageAnalysisGestureRecognizer.h"
 #import "WKImagePreviewViewController.h"
 #import "WKInspectorNodeSearchGestureRecognizer.h"
 #import "WKNSURLExtras.h"
+#import "WKPickerPresenter.h"
 #import "WKPreviewActionItemIdentifiers.h"
 #import "WKPreviewActionItemInternal.h"
 #import "WKPreviewElementInfoInternal.h"
@@ -83,10 +86,12 @@
 #import "WKTextInputListViewController.h"
 #import "WKTextInteractionWrapper.h"
 #import "WKTextPlaceholder.h"
+#import "WKTextRange.h"
 #import "WKTextSelectionRect.h"
 #import "WKTimePickerViewController.h"
 #import "WKTouchEventsGestureRecognizer.h"
 #import "WKUIDelegatePrivate.h"
+#import "WKVisualSearchPreviewPresenter.h"
 #import "WKWebViewConfiguration.h"
 #import "WKWebViewConfigurationPrivate.h"
 #import "WKWebViewIOS.h"
@@ -97,7 +102,6 @@
 #import "WebAutocorrectionData.h"
 #import "WebDataListSuggestionsDropdownIOS.h"
 #import "WebEvent.h"
-#import "WebFoundTextRange.h"
 #import "WebFrameProxy.h"
 #import "WebIOSEventFactory.h"
 #import "WebMouseEvent.h"
@@ -155,7 +159,6 @@
 #import <WebCore/VisibleSelection.h>
 #import <WebCore/WebCoreCALayerExtras.h>
 #import <WebCore/WebEventPrivate.h>
-#import <WebCore/WebTextIndicatorLayer.h>
 #import <WebCore/WindowsKeyboardCodes.h>
 #import <WebCore/WritingDirection.h>
 #import <WebKit/WebSelectionRect.h> // FIXME: WebKit should not include WebKitLegacy headers!
@@ -171,6 +174,7 @@
 #import <ranges>
 #import <wtf/BlockObjCExceptions.h>
 #import <wtf/BlockPtr.h>
+#import <wtf/Borrow.h>
 #import <wtf/CallbackAggregator.h>
 #import <wtf/RuntimeApplicationChecks.h>
 #import <wtf/Scope.h>
@@ -211,10 +215,6 @@
 #import <pal/spi/cocoa/AVKitSPI.h>
 #endif
 
-#if ENABLE(WEB_AUTHN)
-#import "WKDigitalCredentialsPicker.h"
-#endif
-
 #if ENABLE(WRITING_TOOLS)
 #import "WKTextAnimationManagerIOS.h"
 #import "WKTextEffectManager.h"
@@ -227,59 +227,14 @@
 #import <pal/cocoa/VisionKitCoreSoftLink.h>
 #import <pal/cocoa/TranslationUIServicesSoftLink.h>
 #import <pal/ios/ManagedConfigurationSoftLink.h>
-#import <pal/ios/QuickLookSoftLink.h>
 #import <pal/spi/ios/DataDetectorsUISoftLink.h>
 
 #if HAVE(AUTOCORRECTION_ENHANCEMENTS)
 #define UIWKDocumentRequestAutocorrectedRanges (1 << 7)
 #endif
 
-#if USE(BROWSERENGINEKIT)
-
-@interface WKUITextSelectionRect : UITextSelectionRect
-+ (instancetype)selectionRectWithCGRect:(CGRect)rect;
-@end
-
-@implementation WKUITextSelectionRect {
-    CGRect _selectionRect;
-}
-
-+ (instancetype)selectionRectWithCGRect:(CGRect)rect
-{
-    return adoptNS([[WKUITextSelectionRect alloc] initWithCGRect:rect]).autorelease();
-}
-
-- (instancetype)initWithCGRect:(CGRect)rect
-{
-    if (self = [super init])
-        _selectionRect = rect;
-    return self;
-}
-
-- (CGRect)rect
-{
-    return _selectionRect;
-}
-
-@end
-
-#endif // USE(BROWSERENGINEKIT)
-
 #if HAVE(LINK_PREVIEW) && USE(UICONTEXTMENU)
 static NSString * const webkitShowLinkPreviewsPreferenceKey = @"WebKitShowLinkPreviews";
-#endif
-
-#if HAVE(UI_POINTER_INTERACTION)
-static NSString * const pointerRegionIdentifier = @"WKPointerRegion";
-static NSString * const editablePointerRegionIdentifier = @"WKEditablePointerRegion";
-
-@interface WKContentView (WKUIPointerInteractionDelegate) <UIPointerInteractionDelegate>
-@end
-#endif
-
-#if HAVE(PENCILKIT_TEXT_INPUT)
-@interface WKContentView (WKUIIndirectScribbleInteractionDelegate) <UIIndirectScribbleInteractionDelegate>
-@end
 #endif
 
 #if HAVE(ADDITIONAL_ESIM_AUTOFILL_IDENTIFIERS)
@@ -305,13 +260,6 @@ static void *WKContentViewKVOTransformContext = &WKContentViewKVOTransformContex
 
 @interface WKContentView (ImageAnalysis) <WKImageAnalysisGestureRecognizerDelegate>
 @end
-
-#if USE(QUICK_LOOK)
-
-@interface WKContentView (ImageAnalysisPreview) <QLPreviewControllerDelegate, QLPreviewControllerDataSource, QLPreviewItemDataProvider>
-@end
-
-#endif // USE(QUICK_LOOK)
 
 #endif // ENABLE(IMAGE_ANALYSIS)
 
@@ -514,132 +462,13 @@ private:
 
 #endif // ENABLE(IMAGE_ANALYSIS)
 
-enum class TextPositionAnchor : uint8_t {
-    Start = 1 << 0,
-    End = 1 << 1
-};
-
 enum class NotifyInputDelegate : bool { No, Yes };
 
 } // namespace WebKit
 
-@interface WKRelativeTextPosition : UITextPosition
-- (instancetype)initWithAnchors:(OptionSet<WebKit::TextPositionAnchor>)start offset:(NSInteger)offset;
-@property (nonatomic, readonly) OptionSet<WebKit::TextPositionAnchor> anchors;
-@property (nonatomic, readonly, getter=isRelativeToStart) BOOL relativeToStart;
-@property (nonatomic, readonly) NSInteger offset;
-@end
-
-@interface WKRelativeTextRange : UITextRange
-- (instancetype)initWithStart:(UITextPosition *)start end:(UITextPosition *)end;
-@property (nonatomic, readonly) WKRelativeTextPosition *start;
-@property (nonatomic, readonly) WKRelativeTextPosition *end;
-@end
-
 constexpr float highlightDelay = 0.12;
 constexpr float tapAndHoldDelay = 0.75;
 constexpr double fasterTapSignificantZoomThreshold = 0.8;
-
-@interface WKTextRange : UITextRange {
-    CGRect _startRect;
-    CGRect _endRect;
-    BOOL _isNone;
-    BOOL _isRange;
-    BOOL _isEditable;
-    RetainPtr<NSArray<WKTextSelectionRect *>> _selectionRects;
-    NSUInteger _selectedTextLength;
-}
-@property (nonatomic) CGRect startRect;
-@property (nonatomic) CGRect endRect;
-@property (nonatomic) BOOL isNone;
-@property (nonatomic) BOOL isRange;
-@property (nonatomic) BOOL isEditable;
-@property (nonatomic) NSUInteger selectedTextLength;
-@property (copy, nonatomic) NSArray<WKTextSelectionRect *> *selectionRects;
-
-+ (WKTextRange *)textRangeWithState:(BOOL)isNone isRange:(BOOL)isRange isEditable:(BOOL)isEditable startRect:(CGRect)startRect endRect:(CGRect)endRect selectionRects:(NSArray *)selectionRects selectedTextLength:(NSUInteger)selectedTextLength;
-
-@end
-
-@interface WKTextPosition : UITextPosition
-
-@property (nonatomic) CGRect positionRect;
-@property (nonatomic) OptionSet<WebKit::TextPositionAnchor> anchors;
-
-+ (WKTextPosition *)textPositionWithRect:(CGRect)positionRect;
-
-@end
-
-#if HAVE(UIFINDINTERACTION)
-
-@interface WKFoundTextRange : UITextRange
-
-@property (nonatomic) NSUInteger order;
-@property (nonatomic, copy) NSArray *pathToFrame;
-
-+ (WKFoundTextRange *)foundTextRangeWithWebFoundTextRange:(WebKit::WebFoundTextRange)range;
-
-- (WebKit::WebFoundTextRange)webFoundTextRange;
-
-@end
-
-@interface WKFoundTextPosition : UITextPosition
-
-@property (nonatomic) NSUInteger order;
-
-@end
-
-@interface WKFoundDOMTextRange : WKFoundTextRange
-
-@property (nonatomic) NSUInteger location;
-@property (nonatomic) NSUInteger length;
-
-@end
-
-@interface WKFoundDOMTextPosition : WKFoundTextPosition
-
-@property (nonatomic) NSUInteger offset;
-
-+ (WKFoundDOMTextPosition *)textPositionWithOffset:(NSUInteger)offset order:(NSUInteger)order;
-
-@end
-
-@interface WKFoundPDFTextRange : WKFoundTextRange
-
-@property (nonatomic) NSUInteger startPage;
-@property (nonatomic) NSUInteger startPageOffset;
-@property (nonatomic) NSUInteger endPage;
-@property (nonatomic) NSUInteger endPageOffset;
-
-@end
-
-@interface WKFoundCueTextRange : WKFoundTextRange
-
-@property (nonatomic) uint64_t mediaElementIdentifier;
-@property (nonatomic) uint64_t documentOffset;
-@property (nonatomic) uint64_t seekTimeMilliseconds;
-
-@end
-
-@interface WKFoundPDFTextPosition : WKFoundTextPosition
-
-@property (nonatomic) NSUInteger page;
-@property (nonatomic) NSUInteger offset;
-
-+ (WKFoundPDFTextPosition *)textPositionWithPage:(NSUInteger)page offset:(NSUInteger)offset;
-
-@end
-
-@interface WKFoundCueTextPosition : WKFoundTextPosition
-
-@property (nonatomic) uint64_t documentOffset;
-@property (nonatomic) uint64_t seekTimeMilliseconds;
-
-+ (WKFoundCueTextPosition *)textPositionWithDocumentOffset:(uint64_t)documentOffset seekTimeMilliseconds:(uint64_t)seekTimeMilliseconds order:(NSUInteger)order;
-
-@end
-
-#endif
 
 inline static UITextPosition *positionWithOffsetFrom(UITextPosition *position, NSInteger offset)
 {
@@ -653,17 +482,6 @@ inline static UITextPosition *positionWithOffsetFrom(UITextPosition *position, N
         return adoptNS([[WKRelativeTextPosition alloc] initWithAnchors:[relativePosition anchors] offset:offset + [relativePosition offset]]).autorelease();
 
     return nil;
-}
-
-inline static std::pair<OptionSet<WebKit::TextPositionAnchor>, NSInteger> anchorsAndOffset(UITextPosition *position)
-{
-    if (auto concretePosition = dynamic_objc_cast<WKTextPosition>(position); concretePosition.anchors)
-        return { concretePosition.anchors, 0 };
-
-    if (auto relativePosition = dynamic_objc_cast<WKRelativeTextPosition>(position))
-        return { relativePosition.anchors, relativePosition.offset };
-
-    return { { }, 0 };
 }
 
 inline static RetainPtr<NSString> textRelativeToSelectionStart(WKRelativeTextRange *range, const WebKit::EditorState::PostLayoutData& data, std::optional<char32_t> lastInsertedCharacterOverride)
@@ -704,353 +522,8 @@ inline static RetainPtr<NSString> textRelativeToSelectionStart(WKRelativeTextRan
     return string.createNSString();
 }
 
-@implementation WKRelativeTextPosition
-
-- (instancetype)initWithAnchors:(OptionSet<WebKit::TextPositionAnchor>)anchors offset:(NSInteger)offset
-{
-    if (self = [super init]) {
-        _anchors = anchors;
-        _offset = offset;
-    }
-    return self;
-}
-
-- (BOOL)isRelativeToStart
-{
-    return _anchors.contains(WebKit::TextPositionAnchor::Start);
-}
-
-- (NSString *)description
-{
-    return [NSString stringWithFormat:@"WKRelativeTextPosition(%s, %d)", _anchors.contains(WebKit::TextPositionAnchor::Start) ? "start" : "end", static_cast<int>(_offset)];
-}
-
-@end
-
-@implementation WKRelativeTextRange {
-    RetainPtr<WKRelativeTextPosition> _start;
-    RetainPtr<WKRelativeTextPosition> _end;
-}
-
-- (instancetype)initWithStart:(UITextPosition *)start end:(UITextPosition *)end
-{
-    if (self = [super init]) {
-        auto [startAnchors, startOffset] = anchorsAndOffset(start);
-        auto [endAnchors, endOffset] = anchorsAndOffset(end);
-        if (!startAnchors.isEmpty() && !endAnchors.isEmpty()) {
-            _start = adoptNS([[WKRelativeTextPosition alloc] initWithAnchors:startAnchors offset:startOffset]);
-            _end = adoptNS([[WKRelativeTextPosition alloc] initWithAnchors:endAnchors offset:endOffset]);
-        }
-    }
-    return self;
-}
-
-- (WKRelativeTextPosition *)start
-{
-    return _start.get();
-}
-
-- (WKRelativeTextPosition *)end
-{
-    return _end.get();
-}
-
-- (BOOL)isEmpty
-{
-    return [_start anchors] == [_end anchors] && [_start offset] == [_end offset];
-}
-
-- (NSString *)description
-{
-    return [NSString stringWithFormat:@"WKRelativeTextRange(start=%@, end=%@)", _start.get(), _end.get()];
-}
-
-@end
-
-@interface WKAutocorrectionRects : UIWKAutocorrectionRects
-+ (WKAutocorrectionRects *)autocorrectionRectsWithFirstCGRect:(CGRect)firstRect lastCGRect:(CGRect)lastRect;
-@end
-
-@interface WKAutocorrectionContext : UIWKAutocorrectionContext
-+ (WKAutocorrectionContext *)emptyAutocorrectionContext;
-+ (WKAutocorrectionContext *)autocorrectionContextWithWebContext:(const WebKit::WebAutocorrectionContext&)context;
-@end
-
 @interface UIView (UIViewInternalHack)
 + (BOOL)_addCompletion:(void(^)(BOOL))completion;
-@end
-
-@interface WKFocusedElementInfo : NSObject <_WKFocusedElementInfo>
-- (instancetype)initWithFocusedElementInformation:(const WebKit::FocusedElementInformation&)information isUserInitiated:(BOOL)isUserInitiated webView:(WKWebView *)webView userObject:(NSObject <NSSecureCoding> *)userObject;
-@end
-
-@implementation WKFormInputSession {
-    WeakObjCPtr<WKContentView> _contentView;
-    RetainPtr<WKFocusedElementInfo> _focusedElementInfo;
-    RetainPtr<UIView> _customInputView;
-    RetainPtr<UIView> _customInputAccessoryView;
-    RetainPtr<NSArray<UITextSuggestion *>> _suggestions;
-    BOOL _accessoryViewShouldNotShow;
-    BOOL _forceSecureTextEntry;
-    BOOL _requiresStrongPasswordAssistance;
-}
-
-- (instancetype)initWithContentView:(WKContentView *)view focusedElementInfo:(WKFocusedElementInfo *)elementInfo requiresStrongPasswordAssistance:(BOOL)requiresStrongPasswordAssistance
-{
-    if (!(self = [super init]))
-        return nil;
-
-    _contentView = view;
-    _focusedElementInfo = elementInfo;
-    _requiresStrongPasswordAssistance = requiresStrongPasswordAssistance;
-
-    return self;
-}
-
-- (id <_WKFocusedElementInfo>)focusedElementInfo
-{
-    return _focusedElementInfo.get();
-}
-
-- (NSObject <NSSecureCoding> *)userObject
-{
-    return [_focusedElementInfo userObject];
-}
-
-- (BOOL)isValid
-{
-    return !!_contentView;
-}
-
-- (NSString *)accessoryViewCustomButtonTitle
-{
-    return [_contentView.get() formAccessoryView].autoFillButtonItem.title;
-}
-
-- (void)setAccessoryViewCustomButtonTitle:(NSString *)title
-{
-    if (title.length)
-        [[_contentView.get() formAccessoryView] showAutoFillButtonWithTitle:title];
-    else
-        [[_contentView.get() formAccessoryView] hideAutoFillButton];
-    if (!PAL::currentUserInterfaceIdiomIsSmallScreen())
-        [_contentView.get() reloadInputViews];
-}
-
-- (BOOL)accessoryViewShouldNotShow
-{
-    return _accessoryViewShouldNotShow;
-}
-
-- (void)setAccessoryViewShouldNotShow:(BOOL)accessoryViewShouldNotShow
-{
-    if (_accessoryViewShouldNotShow == accessoryViewShouldNotShow)
-        return;
-
-    _accessoryViewShouldNotShow = accessoryViewShouldNotShow;
-    [_contentView.get() reloadInputViews];
-}
-
-- (BOOL)forceSecureTextEntry
-{
-    return _forceSecureTextEntry;
-}
-
-- (void)setForceSecureTextEntry:(BOOL)forceSecureTextEntry
-{
-    if (_forceSecureTextEntry == forceSecureTextEntry)
-        return;
-
-    _forceSecureTextEntry = forceSecureTextEntry;
-    [_contentView.get() reloadInputViews];
-}
-
-- (UIView *)customInputView
-{
-    return _customInputView.get();
-}
-
-- (void)setCustomInputView:(UIView *)customInputView
-{
-    if (customInputView == _customInputView)
-        return;
-
-    _customInputView = customInputView;
-    [_contentView.get() reloadInputViews];
-}
-
-- (UIView *)customInputAccessoryView
-{
-    return _customInputAccessoryView.get();
-}
-
-- (void)setCustomInputAccessoryView:(UIView *)customInputAccessoryView
-{
-    if (_customInputAccessoryView == customInputAccessoryView)
-        return;
-
-    _customInputAccessoryView = customInputAccessoryView;
-    [_contentView.get() reloadInputViews];
-}
-
-- (void)endEditing
-{
-    if ([_customInputView conformsToProtocol:@protocol(WKFormControl)])
-        [(id<WKFormControl>)_customInputView.get() controlEndEditing];
-}
-
-- (NSArray<UITextSuggestion *> *)suggestions
-{
-    return _suggestions.get();
-}
-
-- (void)setSuggestions:(NSArray<UITextSuggestion *> *)suggestions
-{
-    if (suggestions == _suggestions || [suggestions isEqualToArray:_suggestions.get()])
-        return;
-
-    _suggestions = adoptNS([suggestions copy]);
-    [_contentView.get() updateTextSuggestionsForInputDelegate];
-}
-
-- (BOOL)requiresStrongPasswordAssistance
-{
-    return _requiresStrongPasswordAssistance;
-}
-
-- (void)invalidate
-{
-    RetainPtr<WKContentView> contentView = _contentView.get();
-    _contentView = nil;
-    [contentView _provideSuggestionsToInputDelegate:nil];
-}
-
-- (void)reloadFocusedElementContextView
-{
-    [_contentView.get() reloadContextViewForPresentedListViewController];
-}
-
-@end
-
-@implementation WKFocusedElementInfo {
-    WKInputType _type;
-    RetainPtr<NSString> _value;
-    BOOL _isUserInitiated;
-    RetainPtr<NSObject <NSSecureCoding>> _userObject;
-    RetainPtr<NSString> _placeholder;
-    RetainPtr<NSString> _label;
-    RetainPtr<WKFrameInfo> _frame;
-}
-
-- (instancetype)initWithFocusedElementInformation:(const WebKit::FocusedElementInformation&)information isUserInitiated:(BOOL)isUserInitiated webView:(WKWebView *)webView userObject:(NSObject <NSSecureCoding> *)userObject
-{
-    if (!(self = [super init]))
-        return nil;
-
-    switch (information.elementType) {
-    case WebKit::InputType::ContentEditable:
-        _type = WKInputTypeContentEditable;
-        break;
-    case WebKit::InputType::Text:
-        _type = WKInputTypeText;
-        break;
-    case WebKit::InputType::Password:
-        _type = WKInputTypePassword;
-        break;
-    case WebKit::InputType::TextArea:
-        _type = WKInputTypeTextArea;
-        break;
-    case WebKit::InputType::Search:
-        _type = WKInputTypeSearch;
-        break;
-    case WebKit::InputType::Email:
-        _type = WKInputTypeEmail;
-        break;
-    case WebKit::InputType::URL:
-        _type = WKInputTypeURL;
-        break;
-    case WebKit::InputType::Phone:
-        _type = WKInputTypePhone;
-        break;
-    case WebKit::InputType::Number:
-        _type = WKInputTypeNumber;
-        break;
-    case WebKit::InputType::NumberPad:
-        _type = WKInputTypeNumberPad;
-        break;
-    case WebKit::InputType::Date:
-        _type = WKInputTypeDate;
-        break;
-    case WebKit::InputType::DateTimeLocal:
-        _type = WKInputTypeDateTimeLocal;
-        break;
-    case WebKit::InputType::Month:
-        _type = WKInputTypeMonth;
-        break;
-    case WebKit::InputType::Week:
-        _type = WKInputTypeWeek;
-        break;
-    case WebKit::InputType::Time:
-        _type = WKInputTypeTime;
-        break;
-    case WebKit::InputType::Select:
-        _type = WKInputTypeSelect;
-        break;
-    case WebKit::InputType::Drawing:
-        _type = WKInputTypeDrawing;
-        break;
-    case WebKit::InputType::Color:
-        _type = WKInputTypeColor;
-        break;
-    case WebKit::InputType::None:
-        _type = WKInputTypeNone;
-        break;
-    }
-    _value = information.value.createNSString().get();
-    _isUserInitiated = isUserInitiated;
-    _userObject = userObject;
-    _placeholder = information.placeholder.createNSString().get();
-    _label = information.label.createNSString().get();
-    if (information.frame)
-        _frame = wrapper(API::FrameInfo::create(WebKit::FrameInfoData { *information.frame }));
-    return self;
-}
-
-- (WKInputType)type
-{
-    return _type;
-}
-
-- (NSString *)value
-{
-    return _value.get();
-}
-
-- (BOOL)isUserInitiated
-{
-    return _isUserInitiated;
-}
-
-- (NSObject <NSSecureCoding> *)userObject
-{
-    return _userObject.get();
-}
-
-- (NSString *)label
-{
-    return _label.get();
-}
-
-- (NSString *)placeholder
-{
-    return _placeholder.get();
-}
-
-- (WKFrameInfo *)frame
-{
-    return _frame.get();
-}
-
 @end
 
 #if ENABLE(DRAG_SUPPORT)
@@ -1387,7 +860,7 @@ static WKDragSessionContext *ensureLocalDragSessionContext(id <UIDragSession> se
 #if ENABLE(IMAGE_ANALYSIS)
     _imageAnalysisDeferringGestureRecognizer = adoptNS([[WKDeferringGestureRecognizer alloc] initWithDeferringGestureDelegate:self]);
     [_imageAnalysisDeferringGestureRecognizer setName:@"Deferrer for image analysis"];
-    [_imageAnalysisDeferringGestureRecognizer setImmediatelyFailsAfterActionEnd:YES];
+    [_imageAnalysisDeferringGestureRecognizer setImmediatelyFailsAfterTouchEnd:YES];
     [_imageAnalysisDeferringGestureRecognizer setEnabled:WebKit::isLiveTextAvailableAndEnabled()];
 #endif
 
@@ -1461,11 +934,17 @@ static WKDragSessionContext *ensureLocalDragSessionContext(id <UIDragSession> se
 #endif
 
 #if HAVE(UI_POINTER_INTERACTION)
-    [self setUpPointerInteraction];
+    if (!_pointerInteractionController)
+        _pointerInteractionController = adoptNS([[WKPointerInteractionController alloc] initWithContentView:self]);
+    [_pointerInteractionController setUpPointerInteraction];
+    [self addInteraction:[_pointerInteractionController pointerInteraction]];
 #endif
 
 #if HAVE(PENCILKIT_TEXT_INPUT)
-    [self setUpScribbleInteraction];
+    if (!_scribbleController)
+        _scribbleController = adoptNS([[WKScribbleController alloc] initWithContentView:self]);
+    [_scribbleController setUpScribbleInteraction];
+    [self addInteraction:[_scribbleController scribbleInteraction]];
 #endif
 
     _twoFingerSingleTapGestureRecognizer = adoptNS([[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(_twoFingerSingleTapGestureRecognized:)]);
@@ -1689,15 +1168,15 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 #endif
 
 #if HAVE(UI_POINTER_INTERACTION)
-    [self removeInteraction:_pointerInteraction.get()];
-    _pointerInteraction = nil;
-    _pointerInteractionRegionNeedsUpdate = NO;
+    [self removeInteraction:[_pointerInteractionController pointerInteraction]];
+    [_pointerInteractionController cleanUp];
 #endif
 
     _revealFocusedElementDeferrer = nullptr;
 
 #if HAVE(PENCILKIT_TEXT_INPUT)
-    [self cleanUpScribbleInteraction];
+    [self removeInteraction:[_scribbleController scribbleInteraction]];
+    [_scribbleController cleanUp];
 #endif
 
     _inspectorNodeSearchEnabled = NO;
@@ -1755,6 +1234,12 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     _cachedHasCustomTintColor = std::nullopt;
     _cachedSelectedTextRange = nil;
     _cachedSelectionContainerView = nil;
+
+    NSNotificationCenter *center = [NSNotificationCenter defaultCenter];
+ALLOW_DEPRECATED_DECLARATIONS_BEGIN
+    [center removeObserver:self name:UIMenuControllerWillHideMenuNotification object:nil];
+ALLOW_DEPRECATED_DECLARATIONS_END
+    [center removeObserver:self name:UIKeyboardPrivateDidRequestDismissalNotification object:nil];
 }
 
 - (void)cleanUpInteractionPreviewContainers
@@ -2088,7 +1573,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
         // If the file upload panel kept the keyboard up for the menu and then resigned when a picker was presented,
         // becoming first responder again brings the keyboard back for the focused element without going through
         // -_elementDidFocus:, so reveal the element once the keyboard has shown so that it does not overlap the content.
-        if (!_revealFocusedElementDeferrer && [_fileUploadPanel didDeferResigningFirstResponderUntilPickerIsPresented])
+        if (!_revealFocusedElementDeferrer && [protect([_pickerPresenter fileUploadPanel]) didDeferResigningFirstResponderUntilPickerIsPresented])
             _revealFocusedElementDeferrer = WebKit::RevealFocusedElementDeferrer::create(self, WebKit::RevealFocusedElementDeferralReason::KeyboardDidShow);
 
         if (self._shouldActivateSelectionAfterBecomingFirstResponder) {
@@ -2618,7 +2103,7 @@ static void appendRecognizerIfNonNull(RetainPtr<NSMutableArray>& array, const Re
     return protect(_page)->exposedContentRect();
 }
 
-- (BOOL)clickHighlightControllerIsPotentialClickInProgress:(WKClickHighlightController *)controller
+- (BOOL)clickHighlightControllerIsPotentialTapInProgress:(WKClickHighlightController *)controller
 {
     return _potentialTapInProgress;
 }
@@ -2706,8 +2191,49 @@ static void appendRecognizerIfNonNull(RetainPtr<NSMutableArray>& array, const Re
     [_touchEventGestureRecognizer cancel];
 }
 
+- (BOOL)_selectionIsInSiteIsolatedSubframe
+{
+    RefPtr page = _page;
+    if (!page || !page->editorState().hasVisualData())
+        return NO;
+
+    auto rootFrameID = page->editorState().visualData->rootFrameID;
+    RefPtr mainFrame = page->mainFrame();
+    return rootFrameID && mainFrame && mainFrame->frameID() != *rootFrameID;
+}
+
+- (void)_updateEditorStateForSiteIsolatedSelectionAfterScrolling
+{
+    if (![self _selectionIsInSiteIsolatedSubframe])
+        return;
+
+    protect(_page)->scheduleFullEditorStateUpdate();
+}
+
+- (void)_refreshSiteIsolatedSelectionWhileScrolling
+{
+    if (_hasPendingSiteIsolatedSelectionRefreshDuringScrolling)
+        return;
+
+    if (![self _selectionIsInSiteIsolatedSubframe])
+        return;
+
+    RefPtr page = _page;
+    if (!page)
+        return;
+
+    _hasPendingSiteIsolatedSelectionRefreshDuringScrolling = YES;
+    page->scheduleFullEditorStateUpdate();
+    page->callAfterNextPresentationUpdate([weakSelf = WeakObjCPtr<WKContentView>(self)] {
+        if (auto strongSelf = weakSelf.get())
+            strongSelf->_hasPendingSiteIsolatedSelectionRefreshDuringScrolling = NO;
+    });
+}
+
 - (void)_didScroll
 {
+    [self _refreshSiteIsolatedSelectionWhileScrolling];
+
     [self _updateFrameOfContainerForContextMenuHintPreviewsIfNeeded];
 
     [self _cancelLongPressGestureRecognizer];
@@ -2722,6 +2248,8 @@ static void appendRecognizerIfNonNull(RetainPtr<NSMutableArray>& array, const Re
 - (void)_scrollingNodeScrollingDidEnd:(std::optional<WebCore::ScrollingNodeID>)scrollingNodeID
 {
     RefPtr page = _page;
+    [self _updateEditorStateForSiteIsolatedSelectionAfterScrolling];
+
     if (auto& state = page->editorState(); state.hasVisualData() && scrollingNodeID && scrollingNodeID == state.visualData->enclosingScrollingNodeID) {
         page->scheduleFullEditorStateUpdate();
         _waitingForEditorStateAfterScrollingSelectionContainer = YES;
@@ -2857,7 +2385,7 @@ static void appendRecognizerIfNonNull(RetainPtr<NSMutableArray>& array, const Re
     });
 
 #if USE(UICONTEXTMENU)
-    [_fileUploadPanel repositionContextMenuIfNeeded:WebKit::KeyboardIsDismissing::No];
+    [protect([_pickerPresenter fileUploadPanel]) repositionContextMenuIfNeeded:WebKit::KeyboardIsDismissing::No];
 #endif
 }
 
@@ -3299,14 +2827,14 @@ ALLOW_DEPRECATED_DECLARATIONS_END
     auto updatedPositionInformation = _positionInformation;
 
     for (size_t index = 0; index < _pendingPositionInformationHandlers.size(); ++index) {
-        auto requestAndHandler = _pendingPositionInformationHandlers[index];
+        auto requestAndHandler = borrow(_pendingPositionInformationHandlers)[index];
         if (!requestAndHandler)
             continue;
 
         if (![self _currentPositionInformationIsValidForRequest:requestAndHandler->first])
             continue;
 
-        _pendingPositionInformationHandlers[index] = std::nullopt;
+        borrow(_pendingPositionInformationHandlers)[index] = std::nullopt;
 
         if (requestAndHandler->second)
             requestAndHandler->second(updatedPositionInformation);
@@ -3366,7 +2894,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 - (BOOL)_pointIsInsideSelectionRect:(CGPoint)point outBoundingRect:(WebCore::FloatRect *)outBoundingRect
 {
     BOOL pointIsInSelectionRect = NO;
-    for (auto& rectInfo : _lastSelectionDrawingInfo.selectionGeometries) {
+    for (auto& rectInfo : borrow(_lastSelectionDrawingInfo.selectionGeometries)) {
         auto rect = rectInfo.rect();
         if (rect.isEmpty())
             continue;
@@ -3804,7 +3332,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 - (void)_doubleTapRecognizedForDoubleClick:(UITapGestureRecognizer *)gestureRecognizer
 {
     RELEASE_ASSERT(_layerTreeTransactionIdAtLastInteractionStart);
-    protect(_page)->handleDoubleTapForDoubleClickAtPoint(WebCore::IntPoint([gestureRecognizer locationInView:self]), WebKit::webEventModifierFlags(gestureRecognizer.modifierFlags), *_layerTreeTransactionIdAtLastInteractionStart, WebKit::WebEventInputSource::UserDriven, WebKit::WebMouseEventSyntheticClickType::OneFingerTap);
+    protect(_page)->handleDoubleTapForDoubleClickAtPoint(WebCore::IntPoint([gestureRecognizer locationInView:self]), WebKit::webEventModifierFlags(gestureRecognizer.modifierFlags), *_layerTreeTransactionIdAtLastInteractionStart, WebKit::WebEventInputSource::Default, WebKit::WebMouseEventSyntheticClickType::OneFingerTap);
 }
 
 - (void)_twoFingerSingleTapGestureRecognized:(UITapGestureRecognizer *)gestureRecognizer
@@ -3869,7 +3397,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
         RELEASE_LOG(ViewGestures, "Single tap identified. Request details on potential zoom. (%p, pageProxyID=%llu)", self, _page->identifier().toUInt64());
 
     auto requestID = [self nextTapIdentifier];
-    protect(_page)->potentialTapAtPosition(std::nullopt, position, shouldRequestMagnificationInformation, requestID, WebKit::WebEventInputSource::UserDriven);
+    protect(_page)->potentialTapAtPosition(std::nullopt, position, shouldRequestMagnificationInformation, requestID, WebKit::WebEventInputSource::Default);
     _potentialTapInProgress = YES;
     [_clickHighlightController beginRequest:requestID expectsFastCommit:![_doubleTapGestureRecognizer isEnabled]];
 }
@@ -4147,6 +3675,8 @@ static void cancelPotentialTapIfNecessary(WKContentView* contentView)
 
 - (void)_didEndScrollingOrZooming
 {
+    [self _updateEditorStateForSiteIsolatedSelectionAfterScrolling];
+
     if (!_needsDeferredEndScrollingSelectionUpdate)
         [protect(_textInteractionWrapper) didEndScrollingOrZooming];
     protect(_page)->setIsScrollingOrZooming(false);
@@ -4965,7 +4495,7 @@ ALLOW_DEPRECATED_DECLARATIONS_END
         _keyboardDidRequestDismissal = YES;
 
 #if USE(UICONTEXTMENU)
-    [_fileUploadPanel repositionContextMenuIfNeeded:WebKit::KeyboardIsDismissing::Yes];
+    [protect([_pickerPresenter fileUploadPanel]) repositionContextMenuIfNeeded:WebKit::KeyboardIsDismissing::Yes];
 #endif
 }
 
@@ -5777,7 +5307,7 @@ static void logTextInteraction(const char* methodName, UIGestureRecognizer *loup
     if (selectionFlags)
         selectionChangeStream << ", " << "selectionFlags=" << toSelectionFlags(*selectionFlags);
 
-    RELEASE_LOG(TextInteraction, "Text interaction changing selection using '%s' (%s).", methodName, selectionChangeStream.release().utf8());
+    RELEASE_LOG(TextInteraction, "Text interaction changing selection using '%s' (%s).", methodName, makeUTF8CString(selectionChangeStream.release()));
 }
 
 - (void)selectPositionAtPoint:(CGPoint)point completionHandler:(void (^)(void))completionHandler
@@ -6207,6 +5737,8 @@ static void logTextInteraction(const char* methodName, UIGestureRecognizer *loup
 #endif
 
     [_textInteractionWrapper reset];
+
+    [self cancelAutoscroll];
 
     _keyboardDismissedInCurrentPresentationUpdate = NO;
     _editingEndedByUser = YES;
@@ -6684,7 +6216,7 @@ static Vector<WebCore::CompositionUnderline> extractUnderlines(NSAttributedStrin
     if (!underlines.isEmpty())
         mergedUnderlines.append({ underlines.first().startOffset, underlines.last().endOffset, WebCore::CompositionUnderlineColor::GivenColor, WebCore::Color::black, false });
 
-    for (auto& underline : underlines) {
+    for (auto& underline : borrow(underlines)) {
         if (underline.thick)
             mergedUnderlines.append(underline);
     }
@@ -6714,7 +6246,7 @@ static Vector<WebCore::CompositionHighlight> compositionHighlights(NSAttributedS
     std::ranges::sort(highlights);
 
     Vector<WebCore::CompositionHighlight> mergedHighlights(ReserveCapacityTag { }, highlights.size());
-    for (auto& highlight : highlights) {
+    for (auto& highlight : borrow(highlights)) {
         if (mergedHighlights.isEmpty() || mergedHighlights.last().backgroundColor != highlight.backgroundColor || mergedHighlights.last().foregroundColor != highlight.foregroundColor)
             mergedHighlights.append(highlight);
         else
@@ -6969,7 +6501,7 @@ static WebKit::WritingDirection coreWritingDirection(NSWritingDirection directio
 - (BOOL)_shouldSimulateKeyboardInputOnTextInsertion
 {
 #if HAVE(PENCILKIT_TEXT_INPUT)
-    return [_scribbleInteraction isHandlingWriting];
+    return [[_scribbleController scribbleInteraction] isHandlingWriting];
 #else
     return NO;
 #endif
@@ -7859,15 +7391,12 @@ static UITextAutocapitalizationType toUITextAutocapitalize(WebCore::Autocapitali
 
 - (NSArray<NSString *> *)filePickerAcceptedTypeIdentifiers
 {
-    if (!_fileUploadPanel)
-        return @[];
-
-    return [_fileUploadPanel acceptedTypeIdentifiers];
+    return [_pickerPresenter filePickerAcceptedTypeIdentifiers];
 }
 
 - (void)dismissFilePicker
 {
-    [_fileUploadPanel dismissIfNeededWithReason:WebKit::PickerDismissalReason::Testing];
+    [_pickerPresenter dismissFilePicker];
 }
 
 - (BOOL)isScrollableForKeyboardScrollViewAnimator:(WKKeyboardScrollViewAnimator *)animator
@@ -8256,6 +7785,12 @@ static UITextAutocapitalizationType toUITextAutocapitalize(WebCore::Autocapitali
 - (Vector<WebKit::OptionItem>&)focusedSelectElementOptions
 {
     return _focusedElementInformation.selectOptions;
+}
+
+- (WKSelectPicker *)visibleSelectPicker
+{
+    RetainPtr picker = dynamic_objc_cast<WKSelectPicker>([self.selectControl control]);
+    return [picker isShowingMenu] ? picker.autorelease() : nil;
 }
 
 // Note that selectability is also affected by the CSS property user-select.
@@ -8771,6 +8306,9 @@ static RetainPtr<NSObject <WKFormPeripheral>> createInputPeripheralWithView(WebK
 
         [_webView.get() didEndFormControlInteraction];
         protect(_page)->setIsShowingInputViewForFocusedElement(_focusedElementInformation.frameID(), false);
+
+        if (!_isChangingFocus)
+            [_webView.get() _didBlurFocusedElement];
     }
 
     _page->setWaitingForPostLayoutEditorStateUpdateAfterFocusingElement(false);
@@ -9529,7 +9067,7 @@ static bool canUseQuickboardControllerFor(UITextContentType type)
                 return { };
             }();
             _lastSiblingBeforeSelectionHighlight = [self _siblingBeforeSelectionHighlight];
-            _lastSelectionContainerViewOrigin = [containerView frame].origin;
+            _lastSelectionContainerViewOrigin = [self _originOfSelectionContainerView:containerView.get()];
         }
 
         _selectionNeedsUpdate = NO;
@@ -9569,6 +9107,14 @@ static bool canUseQuickboardControllerFor(UITextContentType type)
     return [[_textInteractionWrapper selectionHighlightView] _wk_previousSibling];
 }
 
+- (CGPoint)_originOfSelectionContainerView:(UIView *)selectionContainer
+{
+    RetainPtr<UIView> referenceView = [selectionContainer _wk_parentScrollView];
+    if (!referenceView)
+        referenceView = self;
+    return [selectionContainer convertPoint:CGPointZero toView:referenceView.get()];
+}
+
 - (void)_updateSelectionViewsIfNeeded
 {
     RetainPtr selectionContainer = [self _selectionContainerViewInternal];
@@ -9596,8 +9142,9 @@ static bool canUseQuickboardControllerFor(UITextContentType type)
         if (selectionContainer == self)
             return NO;
 
-        auto previousOrigin = std::exchange(_lastSelectionContainerViewOrigin, [selectionContainer frame].origin);
-        return previousOrigin && !CGPointEqualToPoint(*previousOrigin, [selectionContainer frame].origin);
+        auto origin = [self _originOfSelectionContainerView:selectionContainer.get()];
+        auto previousOrigin = std::exchange(_lastSelectionContainerViewOrigin, origin);
+        return previousOrigin && !CGPointEqualToPoint(*previousOrigin, origin);
     };
 
     BOOL needsUpdateDueToScrolling = updateLastSelectionChildScrollViewContentOffset();
@@ -9788,65 +9335,17 @@ static bool canUseQuickboardControllerFor(UITextContentType type)
 
 - (void)_showPlaybackTargetPicker:(BOOL)hasVideo fromRect:(const WebCore::IntRect&)elementRect routeSharingPolicy:(WebCore::RouteSharingPolicy)routeSharingPolicy routingContextUID:(NSString *)routingContextUID
 {
-#if ENABLE(AIRPLAY_PICKER)
-    if (!_airPlayRoutePicker)
-        _airPlayRoutePicker = adoptNS([[WKAirPlayRoutePicker alloc] init]);
-    [_airPlayRoutePicker showFromView:self routeSharingPolicy:routeSharingPolicy routingContextUID:routingContextUID hasVideo:hasVideo];
-#endif
+    [_pickerPresenter showPlaybackTargetPicker:hasVideo fromRect:elementRect routeSharingPolicy:routeSharingPolicy routingContextUID:routingContextUID];
 }
 
 - (BOOL)_showRunOpenPanel:(API::OpenPanelParameters*)parameters frameInfo:(const WebKit::FrameInfoData&)frameInfo resultListener:(WebKit::WebOpenPanelResultListenerProxy*)listener
 {
-    // The panel still showing may belong to a frame whose process has exited.
-    if (_fileUploadPanel)
-        return NO;
-
-    _frameInfoForFileUploadPanel = frameInfo;
-    _fileUploadPanel = adoptNS([[WKFileUploadPanel alloc] initWithView:self]);
-    [_fileUploadPanel setDelegate:self];
-    [_fileUploadPanel presentWithParameters:parameters resultListener:listener];
-    return YES;
+    return [_pickerPresenter showFileUploadPanelWithParameters:parameters frameInfo:frameInfo resultListener:listener];
 }
-
-- (void)fileUploadPanelDidDismiss:(WKFileUploadPanel *)fileUploadPanel
-{
-    ASSERT(_fileUploadPanel.get() == fileUploadPanel);
-
-    if ([self window] && ![[self window] firstResponder])
-        [self becomeFirstResponder];
-
-    [_fileUploadPanel setDelegate:nil];
-    _fileUploadPanel = nil;
-}
-
-- (BOOL)fileUploadPanelDestinationIsManaged:(WKFileUploadPanel *)fileUploadPanel
-{
-    ASSERT(_fileUploadPanel.get() == fileUploadPanel);
-
-    auto webView = _webView.get();
-    id <WKUIDelegatePrivate> uiDelegate = static_cast<id <WKUIDelegatePrivate>>([webView UIDelegate]);
-    return [uiDelegate respondsToSelector:@selector(_webView:fileUploadPanelContentIsManagedWithInitiatingFrame:)]
-        && [uiDelegate _webView:webView.get() fileUploadPanelContentIsManagedWithInitiatingFrame:_frameInfoForFileUploadPanel ? wrapper(API::FrameInfo::create(*std::exchange(_frameInfoForFileUploadPanel, std::nullopt))).get() : nil];
-}
-
-#if HAVE(PHOTOS_UI)
-- (BOOL)fileUploadPanelPhotoPickerPrefersOriginalImageFormat:(WKFileUploadPanel *)fileUploadPanel
-{
-    ASSERT(_fileUploadPanel.get() == fileUploadPanel);
-    return protect(_page->preferences())->photoPickerPrefersOriginalImageFormat();
-}
-#endif
 
 - (void)_showShareSheet:(const WebCore::ShareDataWithParsedURL&)data inRect:(std::optional<WebCore::FloatRect>)rect completionHandler:(CompletionHandler<void(bool)>&&)completionHandler
 {
-#if HAVE(SHARE_SHEET_UI)
-    if (_shareSheet)
-        [_shareSheet dismissIfNeededWithReason:WebKit::PickerDismissalReason::ResetState];
-
-    _shareSheet = adoptNS([[WKShareSheet alloc] initWithView:self.webView]);
-    [_shareSheet setDelegate:self];
-
-#if HAVE(UIKIT_WITH_MOUSE_SUPPORT)
+#if HAVE(SHARE_SHEET_UI) && HAVE(UIKIT_WITH_MOUSE_SUPPORT)
     if (!rect) {
         if (auto lastLocation = [_mouseInteraction lastLocation]) {
             auto hoverLocationInWebView = [self convertPoint:*lastLocation toView:self.webView];
@@ -9854,94 +9353,30 @@ static bool canUseQuickboardControllerFor(UITextContentType type)
         }
     }
 #endif
-    
-    [_shareSheet presentWithParameters:data inRect:rect completionHandler:WTF::move(completionHandler)];
-#endif // HAVE(SHARE_SHEET_UI)
+
+    [_pickerPresenter showShareSheet:data inRect:rect completionHandler:WTF::move(completionHandler)];
 }
-
-#if HAVE(SHARE_SHEET_UI)
-
-- (void)shareSheetDidDismiss:(WKShareSheet *)shareSheet
-{
-    ASSERT(_shareSheet == shareSheet);
-
-    [_shareSheet setDelegate:nil];
-    _shareSheet = nil;
-}
-
-- (void)shareSheet:(WKShareSheet *)shareSheet willShowActivityItems:(NSArray *)activityItems
-{
-    ASSERT(_shareSheet == shareSheet);
-
-    RetainPtr uiDelegate = static_cast<id <WKUIDelegatePrivate>>([_webView.get() UIDelegate]);
-    if ([uiDelegate respondsToSelector:@selector(_webView:willShareActivityItems:)])
-        [uiDelegate _webView:self.webView willShareActivityItems:activityItems];
-}
-
-#endif // HAVE(SHARE_SHEET_UI)
 
 #if ENABLE(WEB_AUTHN)
 - (void)_showDigitalCredentialsChooser:(const WebCore::DigitalCredentialsRequestData&)requestData completionHandler:(WTF::CompletionHandler<void(std::expected<WebCore::DigitalCredentialsResponseData, WebCore::ExceptionData>&&)>&&)completionHandler
 {
-    _digitalCredentialsPicker = adoptNS([[WKDigitalCredentialsPicker alloc] initWithView:self.webView page:_page.get()]);
-    [_digitalCredentialsPicker presentWithRequestData:requestData completionHandler:WTF::move(completionHandler)];
+    [_pickerPresenter showDigitalCredentialsChooser:requestData completionHandler:WTF::move(completionHandler)];
 }
 
 - (void)_dismissDigitalCredentialsChooser:(WTF::CompletionHandler<void(bool)>&&)completionHandler
 {
-    if (!_digitalCredentialsPicker) {
-        LOG(DigitalCredentials, "Digital credentials chooser is not presented.");
-        completionHandler(false);
-        return;
-    }
-    [_digitalCredentialsPicker dismissWithCompletionHandler:WTF::move(completionHandler)];
+    [_pickerPresenter dismissDigitalCredentialsChooser:WTF::move(completionHandler)];
 }
 #endif // ENABLE(WEB_AUTHN)
 
 - (void)_showContactPicker:(const WebCore::ContactsRequestData&)requestData completionHandler:(WTF::CompletionHandler<void(std::optional<Vector<WebCore::ContactInfo>>&&)>&&)completionHandler
 {
-#if HAVE(CONTACTSUI)
-    _contactPicker = adoptNS([[WKContactPicker alloc] initWithView:self.webView]);
-    [_contactPicker setDelegate:self];
-    [_contactPicker presentWithRequestData:requestData completionHandler:WTF::move(completionHandler)];
-#else
-    completionHandler(std::nullopt);
-#endif
+    [_pickerPresenter showContactPicker:requestData completionHandler:WTF::move(completionHandler)];
 }
-
-#if HAVE(CONTACTSUI)
-- (void)contactPickerDidPresent:(WKContactPicker *)contactPicker
-{
-    ASSERT(_contactPicker == contactPicker);
-
-    [_webView.get() _didPresentContactPicker];
-}
-
-- (void)contactPickerDidDismiss:(WKContactPicker *)contactPicker
-{
-    ASSERT(_contactPicker == contactPicker);
-
-    [_contactPicker setDelegate:nil];
-    _contactPicker = nil;
-
-    [_webView.get() _didDismissContactPicker];
-}
-#endif
 
 - (void)dismissPickersIfNeededWithReason:(WebKit::PickerDismissalReason)reason
 {
-    if ([_fileUploadPanel dismissIfNeededWithReason:reason])
-        _fileUploadPanel = nil;
-
-#if !PLATFORM(WATCHOS) && !PLATFORM(APPLETV)
-    if ([_shareSheet dismissIfNeededWithReason:reason])
-        _shareSheet = nil;
-#endif
-
-#if HAVE(CONTACTSUI)
-    if ([_contactPicker dismissIfNeededWithReason:reason])
-        _contactPicker = nil;
-#endif
+    [_pickerPresenter dismissPickersIfNeededWithReason:reason];
 }
 
 #if PLATFORM(WATCHOS)
@@ -10507,7 +9942,7 @@ static WebCore::DataOwnerType coreDataOwnerType(_UIDataOwner platformType)
 
 #pragma mark - WKDeferringGestureRecognizerDelegate
 
-- (BOOL)deferringGestureRecognizer:(WKDeferringGestureRecognizer *)deferringGestureRecognizer shouldDeferGesturesForEventThatWillBeginAction:(UIEvent *)event
+- (BOOL)deferringGestureRecognizer:(WKDeferringGestureRecognizer *)deferringGestureRecognizer shouldDeferGesturesForEventThatWillBeginTouches:(UIEvent *)event
 {
     protect(self.gestureRecognizerConsistencyEnforcer)->beginTracking(deferringGestureRecognizer);
 
@@ -10525,7 +9960,7 @@ static WebCore::DataOwnerType coreDataOwnerType(_UIDataOwner platformType)
         protect(self.gestureRecognizerConsistencyEnforcer)->endTracking(deferringGestureRecognizer);
 }
 
-- (void)deferringGestureRecognizer:(WKDeferringGestureRecognizer *)deferringGestureRecognizer didEndActionWithEvent:(UIEvent *)event
+- (void)deferringGestureRecognizer:(WKDeferringGestureRecognizer *)deferringGestureRecognizer didEndTouchesWithEvent:(UIEvent *)event
 {
     protect(protect(self).get().gestureRecognizerConsistencyEnforcer).get().endTracking(deferringGestureRecognizer);
 
@@ -11037,7 +10472,7 @@ static NSArray<NSItemProvider *> *extractItemProvidersFromDropSession(id <UIDrop
         return;
     }
 
-    RELEASE_LOG(DragAndDrop, "Drag session: %p preparing to drag with attachment identifier: %s", session.get(), info.attachmentIdentifier.utf8());
+    RELEASE_LOG(DragAndDrop, "Drag session: %p preparing to drag with attachment identifier: %s", session.get(), makeUTF8CString(info.attachmentIdentifier));
 
     RetainPtr<NSString> utiType;
     RetainPtr<NSString> fileName;
@@ -11067,7 +10502,7 @@ static NSArray<NSItemProvider *> *extractItemProvidersFromDropSession(id <UIDrop
 
         if (auto attachment = protect(strongSelf->_page)->attachmentForIdentifier(info.attachmentIdentifier); attachment && !attachment->isEmpty()) {
             attachment->doWithFileWrapper([&](NSFileWrapper *fileWrapper) {
-                RELEASE_LOG(DragAndDrop, "Drag session: %p delivering promised attachment: %s at path: %@", session.get(), info.attachmentIdentifier.utf8(), destinationURL.get().path);
+                RELEASE_LOG(DragAndDrop, "Drag session: %p delivering promised attachment: %s at path: %@", session.get(), makeUTF8CString(info.attachmentIdentifier), destinationURL.get().path);
                 NSError *fileWrapperError = nil;
                 if ([fileWrapper writeToURL:destinationURL.get() options:0 originalContentsURL:nil error:&fileWrapperError])
                     callback(destinationURL.get(), nil);
@@ -11427,19 +10862,19 @@ static Vector<WebCore::IntSize> sizesOfPlaceholderElementsToInsertWhenDroppingIt
     _isAnimatingDragCancel = YES;
     RELEASE_LOG(DragAndDrop, "Drag interaction willAnimateCancelWithAnimator");
     auto previewViews = _dragDropInteractionState.takePreviewViewsForDragCancel();
-    for (auto& previewView : previewViews)
+    for (auto& previewView : borrow(previewViews))
         [previewView setAlpha:0];
 
     auto frameID = _dragDropInteractionState.dragSourceFrameIDForItem(item);
     [animator addCompletion:[protectedSelf = retainPtr(self), previewViews = WTF::move(previewViews), page = _page, frameID] (UIViewAnimatingPosition finalPosition) mutable {
         RELEASE_LOG(DragAndDrop, "Drag interaction willAnimateCancelWithAnimator (animation completion block fired)");
-        for (auto& previewView : previewViews)
+        for (auto& previewView : borrow(previewViews))
             [previewView setAlpha:1];
 
         page->dragCancelled(frameID);
 
         page->callAfterNextPresentationUpdate([previewViews = WTF::move(previewViews), protectedSelf = WTF::move(protectedSelf)] {
-            for (auto& previewView : previewViews)
+            for (auto& previewView : borrow(previewViews))
                 [previewView removeFromSuperview];
 
             protectedSelf->_isAnimatingDragCancel = NO;
@@ -11996,7 +11431,7 @@ static RetainPtr<UITargetedPreview> createFallbackTargetedPreview(UIView *rootVi
         return;
 #endif
     // and for the file upload panel...
-    if (_fileUploadPanel)
+    if ([_pickerPresenter fileUploadPanel])
         return;
 
     // and for the date/time picker.
@@ -12482,204 +11917,17 @@ static WebKit::DocumentEditingContextRequest toWebRequest(id request)
 
 #if HAVE(UI_POINTER_INTERACTION)
 
-- (void)setUpPointerInteraction
-{
-    _pointerInteraction = adoptNS([[UIPointerInteraction alloc] initWithDelegate:self]);
-    [self addInteraction:_pointerInteraction.get()];
-}
-
 - (UIPointerRegion *)pointerInteraction:(UIPointerInteraction *)interaction regionForRequest:(UIPointerRegionRequest *)request defaultRegion:(UIPointerRegion *)defaultRegion
 {
-    [self _updateLastPointerRegionIfNeeded:request];
-    return _lastPointerRegion.get();
-}
-
-- (void)_updateLastPointerRegionIfNeeded:(UIPointerRegionRequest *)request
-{
-    WebKit::InteractionInformationRequest interactionInformationRequest;
-    interactionInformationRequest.point = WebCore::roundedIntPoint(request.location);
-    interactionInformationRequest.includeCursorContext = true;
-    interactionInformationRequest.includeHasDoubleClickHandler = false;
-
-    if ([self _currentPositionInformationIsValidForRequest:interactionInformationRequest]) {
-        _lastPointerRegion = [self pointerRegionForPositionInformation:_positionInformation point:request.location];
-        [_webView.get() _setPointerTouchCompatibilitySimulatorEnabled:_positionInformation.needsPointerTouchCompatibilityQuirk];
-        _pointerInteractionRegionNeedsUpdate = NO;
-        return;
-    }
-
-    // Note: In this case where position information is not up-to-date, checking the last cached
-    // position information may not yield expected results, since the client (or any other code in
-    // WebKit) may have queried position information at a totally different location, for unrelated
-    // reasons. However, this seems to work well in practice, since pointer updates are very frequent,
-    // so any invalid state would only persist for a single frame.
-    if (self.webView._editable && !_positionInformation.cursorContext.shouldNotUseIBeamInEditableContent) {
-        auto lastRegionRect = _lastPointerRegion ? [_lastPointerRegion rect] : self.bounds;
-        _lastPointerRegion = [UIPointerRegion regionWithRect:lastRegionRect identifier:editablePointerRegionIdentifier];
-    }
-
-    if (_pointerInteractionRegionNeedsUpdate)
-        return;
-
-    _pointerInteractionRegionNeedsUpdate = YES;
-
-    [self doAfterPositionInformationUpdate:[weakSelf = WeakObjCPtr<WKContentView>(self), location = request.location](WebKit::InteractionInformationAtPosition information) {
-        auto strongSelf = weakSelf.get();
-        if (!strongSelf)
-            return;
-
-        strongSelf->_pointerInteractionRegionNeedsUpdate = NO;
-        strongSelf->_lastPointerRegion = [strongSelf pointerRegionForPositionInformation:information point:location];
-        [strongSelf->_webView.get() _setPointerTouchCompatibilitySimulatorEnabled:information.needsPointerTouchCompatibilityQuirk];
-        [strongSelf->_pointerInteraction invalidate];
-    } forRequest:interactionInformationRequest];
-}
-
-- (UIPointerRegion *)pointerRegionForPositionInformation:(const WebKit::InteractionInformationAtPosition&)interactionInformation point:(CGPoint)location
-{
-    WebCore::FloatRect expandedLineRect = enclosingIntRect(interactionInformation.cursorContext.lineCaretExtent);
-
-    // Pad lines of text in order to avoid switching back to the dot cursor between lines.
-    // This matches the value that UIKit uses.
-    // FIXME: Should this account for vertical writing mode?
-    expandedLineRect.inflateY(10);
-
-    if (auto cursor = interactionInformation.cursorContext.cursor) {
-        auto cursorType = cursor->type();
-        if (cursorType == WebCore::Cursor::Type::Hand)
-            return [UIPointerRegion regionWithRect:interactionInformation.bounds identifier:pointerRegionIdentifier];
-
-        if (cursorType == WebCore::Cursor::Type::IBeam && expandedLineRect.contains(location))
-            return [UIPointerRegion regionWithRect:expandedLineRect identifier:pointerRegionIdentifier];
-    }
-
-    if (self.webView._editable) {
-        if (expandedLineRect.contains(location))
-            return [UIPointerRegion regionWithRect:expandedLineRect identifier:pointerRegionIdentifier];
-        return [UIPointerRegion regionWithRect:self.bounds identifier:editablePointerRegionIdentifier];
-    }
-
-    return [UIPointerRegion regionWithRect:self.bounds identifier:pointerRegionIdentifier];
+    return [_pointerInteractionController regionForRequest:request];
 }
 
 - (UIPointerStyle *)pointerInteraction:(UIPointerInteraction *)interaction styleForRegion:(UIPointerRegion *)region
 {
-    double scaleFactor = self._contentZoomScale;
-
-    auto lineCaretExtent = _positionInformation.cursorContext.lineCaretExtent;
-    UIPointerStyle *(^iBeamCursor)(void) = ^{
-        bool isVertical = _positionInformation.cursorContext.isVerticalWritingMode;
-        float beamLength = (isVertical ? lineCaretExtent.width() : lineCaretExtent.height()) * scaleFactor;
-        auto axisOrientation = isVertical ? UIAxisHorizontal : UIAxisVertical;
-        auto iBeamConstraintAxes = isVertical ? UIAxisHorizontal : UIAxisVertical;
-        auto regionLengthInBlockAxis = isVertical ? CGRectGetWidth(region.rect) : CGRectGetHeight(region.rect);
-
-        // If the I-beam is so large that the magnetism is hard to fight, we should not apply any magnetism.
-        static constexpr auto maximumBeamSnappingLength = 100;
-        if (beamLength > maximumBeamSnappingLength || regionLengthInBlockAxis > maximumBeamSnappingLength)
-            iBeamConstraintAxes = UIAxisNeither;
-
-        // If the region is the size of the view, we should not apply any magnetism.
-        if ([region.identifier isEqual:editablePointerRegionIdentifier])
-            iBeamConstraintAxes = UIAxisNeither;
-
-        return [UIPointerStyle styleWithShape:[UIPointerShape beamWithPreferredLength:beamLength axis:axisOrientation] constrainedAxes:iBeamConstraintAxes];
-    };
-
-    if (self.webView._editable) {
-        if (_positionInformation.cursorContext.shouldNotUseIBeamInEditableContent)
-            return [UIPointerStyle systemPointerStyle];
-        return iBeamCursor();
-    }
-
-    if (auto cursor = _positionInformation.cursorContext.cursor; cursor && [region.identifier isEqual:pointerRegionIdentifier]) {
-        auto cursorType = cursor->type();
-        if (cursorType == WebCore::Cursor::Type::Hand)
-            return [UIPointerStyle systemPointerStyle];
-
-        if (cursorType == WebCore::Cursor::Type::IBeam && lineCaretExtent.contains(_positionInformation.request.point))
-            return iBeamCursor();
-    }
-
-    return [UIPointerStyle systemPointerStyle];
+    return [_pointerInteractionController styleForRegion:region];
 }
 
 #endif // HAVE(UI_POINTER_INTERACTION)
-
-#if HAVE(PENCILKIT_TEXT_INPUT)
-
-- (void)setUpScribbleInteraction
-{
-    _scribbleInteraction = adoptNS([[UIIndirectScribbleInteraction alloc] initWithDelegate:self]);
-    [self addInteraction:_scribbleInteraction.get()];
-}
-
-- (void)cleanUpScribbleInteraction
-{
-    [self removeInteraction:_scribbleInteraction.get()];
-    _scribbleInteraction = nil;
-}
-
-- (_WKTextInputContext *)_textInputContextByScribbleIdentifier:(UIScribbleElementIdentifier)identifier
-{
-    _WKTextInputContext *textInputContext = (_WKTextInputContext *)identifier;
-    if (![textInputContext isKindOfClass:_WKTextInputContext.class])
-        return nil;
-    auto elementContext = textInputContext._textInputContext;
-    if (elementContext.webPageIdentifier != _page->webPageIDInMainFrameProcess())
-        return nil;
-    return textInputContext;
-}
-
-- (BOOL)_elementForTextInputContextIsFocused:(_WKTextInputContext *)context
-{
-    // We ignore bounding rect changes as the bounding rect of the focused element is not kept up-to-date.
-    return context && [self _isSameAsFocusedElement:context._textInputContext];
-}
-
-- (void)indirectScribbleInteraction:(UIIndirectScribbleInteraction *)interaction requestElementsInRect:(CGRect)rect completion:(void(^)(NSArray<UIScribbleElementIdentifier> *))completion
-{
-    ASSERT(_scribbleInteraction.get() == interaction);
-    [self _requestTextInputContextsInRect:rect completionHandler:completion];
-}
-
-- (BOOL)indirectScribbleInteraction:(UIIndirectScribbleInteraction *)interaction isElementFocused:(UIScribbleElementIdentifier)identifier
-{
-    ASSERT(_scribbleInteraction.get() == interaction);
-    return [self _elementForTextInputContextIsFocused:[self _textInputContextByScribbleIdentifier:identifier]];
-}
-
-- (void)indirectScribbleInteraction:(UIIndirectScribbleInteraction *)interaction focusElementIfNeeded:(UIScribbleElementIdentifier)identifier referencePoint:(CGPoint)initialPoint completion:(void (^)(UIResponder<UITextInput> *))completionBlock
-{
-    ASSERT(_scribbleInteraction.get() == interaction);
-    if (auto *textInputContext = [self _textInputContextByScribbleIdentifier:identifier])
-        [self _focusTextInputContext:textInputContext placeCaretAt:initialPoint completionHandler:completionBlock];
-    else
-        completionBlock(nil);
-}
-
-- (CGRect)indirectScribbleInteraction:(UIIndirectScribbleInteraction *)interaction frameForElement:(UIScribbleElementIdentifier)identifier
-{
-    ASSERT(_scribbleInteraction.get() == interaction);
-    auto *textInputContext = [self _textInputContextByScribbleIdentifier:identifier];
-    return textInputContext ? textInputContext.boundingRect : CGRectNull;
-}
-
-- (void)indirectScribbleInteraction:(UIIndirectScribbleInteraction *)interaction willBeginWritingInElement:(UIScribbleElementIdentifier)identifier
-{
-    ASSERT(_scribbleInteraction.get() == interaction);
-    if (auto *textInputContext = [self _textInputContextByScribbleIdentifier:identifier])
-        [self _willBeginTextInteractionInTextInputContext:textInputContext];
-}
-
-- (void)indirectScribbleInteraction:(UIIndirectScribbleInteraction *)interaction didFinishWritingInElement:(UIScribbleElementIdentifier)identifier
-{
-    ASSERT(_scribbleInteraction.get() == interaction);
-    if (auto *textInputContext = [self _textInputContextByScribbleIdentifier:identifier])
-        [self _didFinishTextInteractionInTextInputContext:textInputContext];
-}
-
-#endif // HAVE(PENCILKIT_TEXT_INPUT)
 
 #if ENABLE(ATTACHMENT_ELEMENT)
 
@@ -12776,100 +12024,7 @@ static RetainPtr<NSItemProvider> createItemProvider(const WebKit::WebPageProxy& 
     return [self layer];
 }
 
-- (void)setUpTextIndicator:(Ref<WebCore::TextIndicator>)textIndicator
-{
-    if (_textIndicator == textIndicator.ptr())
-        return;
-    
-    [self teardownTextIndicatorLayer];
-    [NSObject cancelPreviousPerformRequestsWithTarget:self selector:@selector(startFadeOut) object:nil];
-    
-    _textIndicator = textIndicator.ptr();
-
-    CGRect frame = _textIndicator->textBoundingRectInRootViewCoordinates();
-    _textIndicatorLayer = adoptNS([[WebTextIndicatorLayer alloc] initWithFrame:frame
-        textIndicator:textIndicator.ptr() margin:CGSizeZero offset:CGPointZero]);
-    
-    [[self layer] addSublayer:_textIndicatorLayer.get()];
-
-    if (_textIndicator->presentationTransition() != WebCore::TextIndicatorPresentationTransition::None)
-        [_textIndicatorLayer present];
-    
-    [self performSelector:@selector(startFadeOut) withObject:self afterDelay:WebCore::timeBeforeFadeStarts.value()];
-}
-
-- (void)updateTextIndicator:(Ref<WebCore::TextIndicator>)textIndicator
-{
-    if (_textIndicator != textIndicator.ptr())
-        return;
-
-    CGRect frame = _textIndicator->textBoundingRectInRootViewCoordinates();
-    _textIndicatorLayer = adoptNS([[WebTextIndicatorLayer alloc] initWithFrame:frame
-        textIndicator:textIndicator.ptr() margin:CGSizeZero offset:CGPointZero]);
-
-    [[self layer] addSublayer:_textIndicatorLayer.get()];
-}
-
-- (void)clearTextIndicator:(WebCore::TextIndicatorDismissalAnimation)animation
-{
-    RefPtr<WebCore::TextIndicator> textIndicator = WTF::move(_textIndicator);
-    
-    if ([_textIndicatorLayer isFadingOut])
-        return;
-
-    if (textIndicator && textIndicator->wantsManualAnimation() && [_textIndicatorLayer hasCompletedAnimation] && animation == WebCore::TextIndicatorDismissalAnimation::FadeOut) {
-        [self startFadeOut];
-        return;
-    }
-
-    [self teardownTextIndicatorLayer];
-}
-
-- (void)setTextIndicatorAnimationProgress:(float)animationProgress
-{
-    if (!_textIndicator)
-        return;
-
-    [_textIndicatorLayer setAnimationProgress:animationProgress];
-}
-
-- (void)teardownTextIndicatorLayer
-{
-    [_textIndicatorLayer removeFromSuperlayer];
-    _textIndicatorLayer = nil;
-}
-
-- (void)startFadeOut
-{
-    [_textIndicatorLayer setFadingOut:YES];
-        
-    [_textIndicatorLayer hideWithCompletionHandler:[weakSelf = WeakObjCPtr<WKContentView>(self)] {
-        auto strongSelf = weakSelf.get();
-        [strongSelf teardownTextIndicatorLayer];
-    }];
-}
-
 #if HAVE(UIFINDINTERACTION)
-
-- (void)find:(id)sender
-{
-    [self.webView find:sender];
-}
-
-- (void)findAndReplace:(id)sender
-{
-    [self.webView findAndReplace:sender];
-}
-
-- (void)findNext:(id)sender
-{
-    [self.webView findNext:sender];
-}
-
-- (void)findPrevious:(id)sender
-{
-    [self.webView findPrevious:sender];
-}
 
 - (void)useSelectionForFindForWebView:(id)sender
 {
@@ -12894,124 +12049,6 @@ static RetainPtr<NSItemProvider> createItemProvider(const WebKit::WebPageProxy& 
 {
     [self useSelectionForFindForWebView:sender];
     [self.webView find:sender];
-}
-
-- (void)performTextSearchWithQueryString:(NSString *)string usingOptions:(UITextSearchOptions *)options resultAggregator:(id<UITextSearchAggregator>)aggregator
-{
-    OptionSet<WebKit::FindOptions> findOptions;
-    switch (options.wordMatchMethod) {
-    case UITextSearchMatchMethodStartsWith:
-        findOptions.add(WebKit::FindOptions::AtWordStarts);
-        break;
-    case UITextSearchMatchMethodFullWord:
-        findOptions.add({ WebKit::FindOptions::AtWordStarts, WebKit::FindOptions::AtWordEnds });
-        break;
-    default:
-        break;
-    }
-
-    if (options.stringCompareOptions & NSCaseInsensitiveSearch)
-        findOptions.add(WebKit::FindOptions::CaseInsensitive);
-
-    // The limit matches the limit set on existing WKWebView find API.
-    constexpr auto maxMatches = 1000;
-    protect(_page)->findTextRangesForStringMatches(string, findOptions, maxMatches, [string = retainPtr(string), aggregator = retainPtr(aggregator)](const Vector<WebKit::WebFoundTextRange> ranges) {
-        for (auto& range : ranges) {
-            RetainPtr textRange = [WKFoundTextRange foundTextRangeWithWebFoundTextRange:range];
-            [aggregator foundRange:textRange.get() forSearchString:string.get() inDocument:nil];
-        }
-
-        [aggregator finishedSearching];
-    });
-}
-
-- (void)replaceFoundTextInRange:(UITextRange *)range inDocument:(UITextSearchDocumentIdentifier)document withText:(NSString *)replacementText
-{
-    if (!self.supportsTextReplacement)
-        return;
-
-    auto foundTextRange = dynamic_objc_cast<WKFoundTextRange>(range);
-    if (!foundTextRange)
-        return;
-
-    protect(_page)->replaceFoundTextRangeWithString([foundTextRange webFoundTextRange], replacementText);
-}
-
-- (void)decorateFoundTextRange:(UITextRange *)range inDocument:(UITextSearchDocumentIdentifier)document usingStyle:(UITextSearchFoundTextStyle)style
-{
-    auto foundTextRange = dynamic_objc_cast<WKFoundTextRange>(range);
-    if (!foundTextRange)
-        return;
-
-    auto decorationStyle = WebKit::FindDecorationStyle::Normal;
-    if (style == UITextSearchFoundTextStyleFound)
-        decorationStyle = WebKit::FindDecorationStyle::Found;
-    else if (style == UITextSearchFoundTextStyleHighlighted)
-        decorationStyle = WebKit::FindDecorationStyle::Highlighted;
-
-    protect(_page)->decorateTextRangeWithStyle([foundTextRange webFoundTextRange], decorationStyle);
-}
-
-- (void)scrollRangeToVisible:(UITextRange *)range inDocument:(UITextSearchDocumentIdentifier)document
-{
-    if (auto foundTextRange = dynamic_objc_cast<WKFoundTextRange>(range))
-        protect(_page)->scrollTextRangeToVisible([foundTextRange webFoundTextRange]);
-}
-
-- (void)clearAllDecoratedFoundText
-{
-    protect(_page)->clearAllDecoratedFoundText();
-}
-
-- (void)didBeginTextSearchOperation
-{
-    [self.webView _showFindOverlay];
-    protect(_page)->didBeginTextSearchOperation();
-}
-
-- (void)didEndTextSearchOperation
-{
-    [self.webView _hideFindOverlay];
-}
-
-- (BOOL)supportsTextReplacement
-{
-    return self.webView.supportsTextReplacement;
-}
-
-- (BOOL)supportsTextReplacementForWebView
-{
-    return self.webView._editable;
-}
-
-- (NSInteger)offsetFromPosition:(UITextPosition *)from toPosition:(UITextPosition *)toPosition inDocument:(UITextSearchDocumentIdentifier)document
-{
-    return [self offsetFromPosition:from toPosition:toPosition];
-}
-
-- (NSComparisonResult)compareFoundRange:(UITextRange *)fromRange toRange:(UITextRange *)toRange inDocument:(UITextSearchDocumentIdentifier)document
-{
-    NSInteger offset = [self offsetFromPosition:fromRange.start toPosition:toRange.start];
-
-    if (offset < 0)
-        return NSOrderedAscending;
-
-    if (offset > 0)
-        return NSOrderedDescending;
-
-    return NSOrderedSame;
-}
-
-- (void)requestRectForFoundTextRange:(UITextRange *)range completionHandler:(void (^)(CGRect))completionHandler
-{
-    if (RetainPtr foundTextRange = dynamic_objc_cast<WKFoundTextRange>(range)) {
-        protect(_page)->requestRectForFoundTextRange([foundTextRange webFoundTextRange], [completionHandler = makeBlockPtr(completionHandler)] (WebCore::FloatRect rect) {
-            completionHandler(rect);
-        });
-        return;
-    }
-
-    completionHandler(CGRectZero);
 }
 
 #endif // HAVE(UIFINDINTERACTION)
@@ -13044,87 +12081,9 @@ static RetainPtr<NSItemProvider> createItemProvider(const WebKit::WebPageProxy& 
 {
     ASSERT(self.hasSelectableTextForImageContextMenu || self.hasVisualSearchResultsForImageContextMenu);
 
-    ASSERT(!_visualSearchPreviewController);
-    _visualSearchPreviewController = adoptNS([PAL::allocQLPreviewControllerInstance() init]);
-    [_visualSearchPreviewController setDelegate:self];
-    [_visualSearchPreviewController setDataSource:self];
-    [_visualSearchPreviewController setAppearanceActions:appearanceActions];
-    [_visualSearchPreviewController setModalPresentationStyle:UIModalPresentationOverFullScreen];
-
-    ASSERT(!_visualSearchPreviewImage);
-    _visualSearchPreviewImage = image;
-
-    ASSERT(!_visualSearchPreviewTitle);
-    _visualSearchPreviewTitle = title;
-
-    ASSERT(!_visualSearchPreviewImageURL);
-    _visualSearchPreviewImageURL = imageURL;
-
-    _visualSearchPreviewImageBounds = imageBounds;
-
-    auto currentPresentingViewController = self._wk_viewControllerForFullScreenPresentation;
-    [currentPresentingViewController presentViewController:_visualSearchPreviewController.get() animated:YES completion:nil];
-}
-
-#pragma mark - QLPreviewControllerDelegate
-
-- (CGRect)previewController:(QLPreviewController *)controller frameForPreviewItem:(id <QLPreviewItem>)item inSourceView:(UIView **)outView
-{
-    *outView = self;
-    return _visualSearchPreviewImageBounds;
-}
-
-- (UIImage *)previewController:(QLPreviewController *)controller transitionImageForPreviewItem:(id <QLPreviewItem>)item contentRect:(CGRect *)outContentRect
-{
-    // FIXME: We should remove this caching when UIKit doesn't call this delegate method twice, with
-    // the second call being in the midst of an ongoing animation. See <rdar://problem/131368437>.
-    if (!_cachedVisualSearchPreviewImageBoundsInWindowCoordinates)
-        _cachedVisualSearchPreviewImageBoundsInWindowCoordinates = { CGPointZero, [self convertRect:_visualSearchPreviewImageBounds toView:nil].size };
-    *outContentRect = *_cachedVisualSearchPreviewImageBoundsInWindowCoordinates;
-    return _visualSearchPreviewImage.get();
-}
-
-- (void)previewControllerDidDismiss:(QLPreviewController *)controller
-{
-    ASSERT(controller == _visualSearchPreviewController);
-    _visualSearchPreviewController.clear();
-    _visualSearchPreviewImage.clear();
-    _visualSearchPreviewTitle.clear();
-    _visualSearchPreviewImageURL.clear();
-    _cachedVisualSearchPreviewImageBoundsInWindowCoordinates.reset();
-}
-
-#pragma mark - QLPreviewControllerDataSource
-
-- (NSInteger)numberOfPreviewItemsInPreviewController:(QLPreviewController *)controller
-{
-    ASSERT(controller == _visualSearchPreviewController);
-    return 1;
-}
-
-- (id <QLPreviewItem>)previewController:(QLPreviewController *)controller previewItemAtIndex:(NSInteger)index
-{
-    ASSERT(controller == _visualSearchPreviewController);
-    ASSERT(!index);
-    auto item = adoptNS([PAL::allocQLItemInstance() initWithDataProvider:self contentType:UTTypeTIFF.identifier previewTitle:_visualSearchPreviewTitle.get()]);
-    if ([item respondsToSelector:@selector(setPreviewOptions:)]) {
-        auto previewOptions = adoptNS([[NSMutableDictionary alloc] initWithCapacity:2]);
-        if (_visualSearchPreviewImageURL)
-            [previewOptions setObject:_visualSearchPreviewImageURL.get() forKey:@"imageURL"];
-        if (auto pageURL = URL { protect(_page)->currentURL() }; !pageURL.isEmpty())
-            [previewOptions setObject:pageURL.createNSURL().get() forKey:@"pageURL"];
-        if ([previewOptions count])
-            [item setPreviewOptions:previewOptions.get()];
-    }
-    return item.autorelease();
-}
-
-#pragma mark - QLPreviewItemDataProvider
-
-- (NSData *)provideDataForItem:(QLItem *)item
-{
-    ASSERT(_visualSearchPreviewImage);
-    return WebKit::transcode(protect([_visualSearchPreviewImage CGImage]), protect((__bridge CFStringRef)UTTypeTIFF.identifier).get()).autorelease();
+    if (!_visualSearchPreviewPresenter)
+        _visualSearchPreviewPresenter = adoptNS([[WKVisualSearchPreviewPresenter alloc] initWithContentView:self]);
+    [_visualSearchPreviewPresenter presentVisualSearchPreviewControllerForImage:image imageURL:imageURL title:title imageBounds:imageBounds appearanceActions:appearanceActions];
 }
 
 #pragma mark - WKActionSheetAssistantDelegate
@@ -14520,7 +13479,7 @@ static inline WKTextAnimationType toWKTextAnimationType(WebCore::TextAnimationTy
     if (!layerTreeNode)
         return nil;
 
-    return layerTreeNode->uiView();
+    return protect(layerTreeNode->uiView()).autorelease();
 }
 
 - (NSArray<UIView *> *)allViewsIntersectingSelectionRange
@@ -14760,7 +13719,7 @@ static inline WKTextAnimationType toWKTextAnimationType(WebCore::TextAnimationTy
 - (void)_simulateDoubleClickAtLocation:(CGPoint)location
 {
     _layerTreeTransactionIdAtLastInteractionStart = protect(downcast<WebKit::RemoteLayerTreeDrawingAreaProxy>(*_page->drawingArea()))->lastCommittedMainFrameLayerTreeTransactionID();
-    protect(_page)->handleDoubleTapForDoubleClickAtPoint(WebCore::IntPoint(location), { }, *_layerTreeTransactionIdAtLastInteractionStart, WebKit::WebEventInputSource::UserDriven, WebKit::WebMouseEventSyntheticClickType::OneFingerTap);
+    protect(_page)->handleDoubleTapForDoubleClickAtPoint(WebCore::IntPoint(location), { }, *_layerTreeTransactionIdAtLastInteractionStart, WebKit::WebEventInputSource::Default, WebKit::WebMouseEventSyntheticClickType::OneFingerTap);
 }
 
 - (void)selectFormAccessoryPickerRow:(NSInteger)rowIndex
@@ -14891,9 +13850,10 @@ static inline WKTextAnimationType toWKTextAnimationType(WebCore::TextAnimationTy
 #endif // ENABLE(MEDIA_CONTROLS_CONTEXT_MENUS) && USE(UICONTEXTMENU)
 
     if ([userInterfaceItem isEqualToString:@"fileUploadPanelMenu"]) {
-        if (!_fileUploadPanel)
+        RetainPtr fileUploadPanel = [_pickerPresenter fileUploadPanel];
+        if (!fileUploadPanel)
             return @{ userInterfaceItem: @[] };
-        return @{ userInterfaceItem: [_fileUploadPanel currentAvailableActionTitles] };
+        return @{ userInterfaceItem: [fileUploadPanel currentAvailableActionTitles] };
     }
 
     if ([userInterfaceItem isEqualToString:@"selectMenu"]) {
@@ -14907,9 +13867,7 @@ static inline WKTextAnimationType toWKTextAnimationType(WebCore::TextAnimationTy
 
 - (void)_dismissContactPickerWithContacts:(NSArray *)contacts
 {
-#if HAVE(CONTACTSUI)
-    [_contactPicker dismissWithContacts:contacts];
-#endif
+    [_pickerPresenter dismissContactPickerWithContacts:contacts];
 }
 
 #if ENABLE(MODEL_PROCESS)
@@ -16119,340 +15077,5 @@ ALLOW_DEPRECATED_DECLARATIONS_END
 @end
 
 #endif // HAVE(LINK_PREVIEW)
-
-// UITextRange and UITextPosition implementations for WK2
-// FIXME: Move these out into separate files.
-
-@implementation WKTextRange (UITextInputAdditions)
-
-- (BOOL)_isCaret
-{
-    return self.empty;
-}
-
-- (BOOL)_isRanged
-{
-    return !self.empty;
-}
-
-@end
-
-@implementation WKTextRange
-
-+ (WKTextRange *)textRangeWithState:(BOOL)isNone isRange:(BOOL)isRange isEditable:(BOOL)isEditable startRect:(CGRect)startRect endRect:(CGRect)endRect selectionRects:(NSArray *)selectionRects selectedTextLength:(NSUInteger)selectedTextLength
-{
-    auto range = adoptNS([[WKTextRange alloc] init]);
-    [range setIsNone:isNone];
-    [range setIsRange:isRange];
-    [range setIsEditable:isEditable];
-    [range setStartRect:startRect];
-    [range setEndRect:endRect];
-    [range setSelectedTextLength:selectedTextLength];
-    [range setSelectionRects:selectionRects];
-    return range.autorelease();
-}
-
-- (void)dealloc
-{
-    [super dealloc];
-}
-
-- (NSArray<WKTextSelectionRect *> *)selectionRects
-{
-    return _selectionRects.get();
-}
-
-- (void)setSelectionRects:(NSArray<WKTextSelectionRect *> *)selectionRects
-{
-    _selectionRects = adoptNS([selectionRects copy]);
-}
-
-- (NSString *)description
-{
-    return [NSString stringWithFormat:@"%@(%p) - start:%@, end:%@", [self class], self, protect(NSStringFromCGRect(self.startRect)).get(), protect(NSStringFromCGRect(self.endRect)).get()];
-}
-
-- (WKTextPosition *)start
-{
-    WKTextPosition *position = [WKTextPosition textPositionWithRect:self.startRect];
-    OptionSet anchors { WebKit::TextPositionAnchor::Start };
-    if (self.isEmpty)
-        anchors.add(WebKit::TextPositionAnchor::End);
-    position.anchors = anchors;
-    return position;
-}
-
-- (WKTextPosition *)end
-{
-    WKTextPosition *position = [WKTextPosition textPositionWithRect:self.endRect];
-    OptionSet anchors { WebKit::TextPositionAnchor::End };
-    if (self.isEmpty)
-        anchors.add(WebKit::TextPositionAnchor::Start);
-    position.anchors = anchors;
-    return position;
-}
-
-- (BOOL)isEmpty
-{
-    return !self.isRange;
-}
-
-// FIXME: Overriding isEqual: without overriding hash will cause trouble if this ever goes into an NSSet or is the key in an NSDictionary,
-// since two equal items could have different hashes.
-- (BOOL)isEqual:(id)other
-{
-    if (![other isKindOfClass:[WKTextRange class]])
-        return NO;
-
-    WKTextRange *otherRange = (WKTextRange *)other;
-
-    if (self == other)
-        return YES;
-
-    // FIXME: Probably incorrect for equality to ignore so much of the object state.
-    // It ignores isNone, isEditable, selectedTextLength, and selectionRects.
-
-    if (self.isRange) {
-        if (!otherRange.isRange)
-            return NO;
-        return CGRectEqualToRect(self.startRect, otherRange.startRect) && CGRectEqualToRect(self.endRect, otherRange.endRect);
-    } else {
-        if (otherRange.isRange)
-            return NO;
-        // FIXME: Do we need to check isNone here?
-        return CGRectEqualToRect(self.startRect, otherRange.startRect);
-    }
-}
-
-@end
-
-@implementation WKTextPosition
-
-@synthesize positionRect = _positionRect;
-
-+ (WKTextPosition *)textPositionWithRect:(CGRect)positionRect
-{
-    auto pos = adoptNS([[WKTextPosition alloc] init]);
-    [pos setPositionRect:positionRect];
-    return pos.autorelease();
-}
-
-// FIXME: Overriding isEqual: without overriding hash will cause trouble if this ever goes into a NSSet or is the key in an NSDictionary,
-// since two equal items could have different hashes.
-- (BOOL)isEqual:(id)other
-{
-    if (![other isKindOfClass:[WKTextPosition class]])
-        return NO;
-
-    return CGRectEqualToRect(self.positionRect, ((WKTextPosition *)other).positionRect);
-}
-
-- (NSString *)description
-{
-    return [NSString stringWithFormat:@"<WKTextPosition: %p, {%@}>", self, protect(NSStringFromCGRect(self.positionRect)).get()];
-}
-
-@end
-
-#if HAVE(UIFINDINTERACTION)
-
-@implementation WKFoundTextRange
-
-+ (WKFoundTextRange *)foundTextRangeWithWebFoundTextRange:(WebKit::WebFoundTextRange)webRange
-{
-    RetainPtr range = WTF::switchOn(webRange.data,
-        [] (const WebKit::WebFoundTextRange::DOMData& domData) -> RetainPtr<WKFoundTextRange> {
-            RetainPtr foundDOMTextRange = adoptNS([[WKFoundDOMTextRange alloc] init]);
-            [foundDOMTextRange setLocation:domData.location];
-            [foundDOMTextRange setLength:domData.length];
-            return foundDOMTextRange;
-        },
-        [] (const WebKit::WebFoundTextRange::PDFData& pdfData) -> RetainPtr<WKFoundTextRange> {
-            RetainPtr foundPDFTextRange = adoptNS([[WKFoundPDFTextRange alloc] init]);
-            [foundPDFTextRange setStartPage:pdfData.startPage];
-            [foundPDFTextRange setStartPageOffset:pdfData.startOffset];
-            [foundPDFTextRange setEndPage:pdfData.endPage];
-            [foundPDFTextRange setEndPageOffset:pdfData.endOffset];
-            return foundPDFTextRange;
-        },
-        [] (const WebKit::WebFoundTextRange::CueData& cueData) -> RetainPtr<WKFoundTextRange> {
-            RetainPtr foundCueTextRange = adoptNS([[WKFoundCueTextRange alloc] init]);
-            [foundCueTextRange setMediaElementIdentifier:cueData.mediaElementIdentifier.toUInt64()];
-            [foundCueTextRange setDocumentOffset:cueData.documentOffset];
-            [foundCueTextRange setSeekTimeMilliseconds:cueData.seekTimeMilliseconds];
-            return foundCueTextRange;
-        }
-    );
-
-    [range setPathToFrame:createNSArray(webRange.pathToFrame, [](uint64_t index) {
-        return @(index);
-    }).get()];
-    [range setOrder:webRange.order];
-    return range.autorelease();
-}
-
-- (void)dealloc
-{
-    [super dealloc];
-}
-
-- (BOOL)isEmpty
-{
-    return NO;
-}
-
-- (WebKit::WebFoundTextRange)webFoundTextRange
-{
-    return { };
-}
-
-@end
-
-@implementation WKFoundTextPosition
-@end
-
-@implementation WKFoundDOMTextRange
-
-- (WKFoundDOMTextPosition *)start
-{
-    WKFoundDOMTextPosition *position = [WKFoundDOMTextPosition textPositionWithOffset:self.location order:self.order];
-    return position;
-}
-
-- (WKFoundDOMTextPosition *)end
-{
-    WKFoundDOMTextPosition *position = [WKFoundDOMTextPosition textPositionWithOffset:(self.location + self.length) order:self.order];
-    return position;
-}
-
-- (WebKit::WebFoundTextRange)webFoundTextRange
-{
-    WebKit::WebFoundTextRange::DOMData data { self.location, self.length };
-    auto pathToFrameVector = makeVector(self.pathToFrame, [](id number) -> std::optional<uint64_t> {
-        return [number unsignedLongValue];
-    });
-    return { data, WTF::move(pathToFrameVector), self.order };
-}
-
-@end
-
-@implementation WKFoundDOMTextPosition
-
-+ (WKFoundDOMTextPosition *)textPositionWithOffset:(NSUInteger)offset order:(NSUInteger)order
-{
-    RetainPtr pos = adoptNS([[WKFoundDOMTextPosition alloc] init]);
-    [pos setOffset:offset];
-    [pos setOrder:order];
-    return pos.autorelease();
-}
-
-@end
-
-@implementation WKFoundPDFTextRange
-
-- (WKFoundPDFTextPosition *)start
-{
-    WKFoundPDFTextPosition *position = [WKFoundPDFTextPosition textPositionWithPage:self.startPage offset:self.startPageOffset];
-    return position;
-}
-
-- (WKFoundPDFTextPosition *)end
-{
-    WKFoundPDFTextPosition *position = [WKFoundPDFTextPosition textPositionWithPage:self.endPage offset:self.endPageOffset];
-    return position;
-}
-
-- (WebKit::WebFoundTextRange)webFoundTextRange
-{
-    WebKit::WebFoundTextRange::PDFData data { self.startPage, self.startPageOffset, self.endPage, self.endPageOffset };
-    auto pathToFrameVector = makeVector(self.pathToFrame, [](id number) -> std::optional<uint64_t> {
-        return [number unsignedLongValue];
-    });
-    return { data, WTF::move(pathToFrameVector), self.order };
-}
-
-@end
-
-@implementation WKFoundPDFTextPosition
-
-+ (WKFoundPDFTextPosition *)textPositionWithPage:(NSUInteger)page offset:(NSUInteger)offset
-{
-    RetainPtr pos = adoptNS([[WKFoundPDFTextPosition alloc] init]);
-    [pos setPage:page];
-    [pos setOffset:offset];
-    return pos.autorelease();
-}
-
-@end
-
-@implementation WKFoundCueTextRange
-
-- (WKFoundCueTextPosition *)start
-{
-    return [WKFoundCueTextPosition textPositionWithDocumentOffset:self.documentOffset seekTimeMilliseconds:self.seekTimeMilliseconds order:self.order];
-}
-
-- (WKFoundCueTextPosition *)end
-{
-    return [WKFoundCueTextPosition textPositionWithDocumentOffset:self.documentOffset seekTimeMilliseconds:self.seekTimeMilliseconds order:self.order];
-}
-
-- (WebKit::WebFoundTextRange)webFoundTextRange
-{
-    WebKit::WebFoundTextRange::CueData data { WebCore::MediaPlayerClientIdentifier(self.mediaElementIdentifier), self.documentOffset, self.seekTimeMilliseconds };
-    auto pathToFrameVector = makeVector(self.pathToFrame, [](id number) -> std::optional<uint64_t> {
-        return [number unsignedLongValue];
-    });
-    return { data, WTF::move(pathToFrameVector), self.order };
-}
-
-@end
-
-@implementation WKFoundCueTextPosition
-
-+ (WKFoundCueTextPosition *)textPositionWithDocumentOffset:(uint64_t)documentOffset seekTimeMilliseconds:(uint64_t)seekTimeMilliseconds order:(NSUInteger)order
-{
-    RetainPtr pos = adoptNS([[WKFoundCueTextPosition alloc] init]);
-    [pos setDocumentOffset:documentOffset];
-    [pos setSeekTimeMilliseconds:seekTimeMilliseconds];
-    [pos setOrder:order];
-    return pos.autorelease();
-}
-
-@end
-
-#endif
-
-@implementation WKAutocorrectionRects
-
-+ (WKAutocorrectionRects *)autocorrectionRectsWithFirstCGRect:(CGRect)firstRect lastCGRect:(CGRect)lastRect
-{
-    auto rects = adoptNS([[WKAutocorrectionRects alloc] init]);
-    [rects setFirstRect:firstRect];
-    [rects setLastRect:lastRect];
-    return rects.autorelease();
-}
-
-@end
-
-@implementation WKAutocorrectionContext
-
-+ (WKAutocorrectionContext *)emptyAutocorrectionContext
-{
-    return [self autocorrectionContextWithWebContext:WebKit::WebAutocorrectionContext { }];
-}
-
-+ (WKAutocorrectionContext *)autocorrectionContextWithWebContext:(const WebKit::WebAutocorrectionContext&)webCorrection
-{
-    auto correction = adoptNS([[WKAutocorrectionContext alloc] init]);
-    [correction setContextBeforeSelection:nsStringNilIfEmpty(webCorrection.contextBefore).get()];
-    [correction setSelectedText:nsStringNilIfEmpty(webCorrection.selectedText).get()];
-    [correction setMarkedText:nsStringNilIfEmpty(webCorrection.markedText).get()];
-    [correction setContextAfterSelection:nsStringNilIfEmpty(webCorrection.contextAfter).get()];
-    [correction setRangeInMarkedText:webCorrection.selectedRangeInMarkedText];
-    return correction.autorelease();
-}
-
-@end
 
 #endif // PLATFORM(IOS_FAMILY)

@@ -45,8 +45,7 @@ class CryptoKeyEC;
 class CryptoKeyHMAC;
 }
 
-namespace fido {
-namespace pin {
+namespace fido::pin {
 
 // Subcommand enumerates the subcommands to the main |authenticatorClientPIN|
 // command. See
@@ -138,7 +137,7 @@ private:
 
 struct SetPinRequest {
 public:
-    const WebCore::CryptoKeyAES& sharedKey() const { return m_sharedKey.get(); }
+    const WebCore::CryptoKeyAES& sharedKey() const LIFETIME_BOUND { return m_sharedKey.get(); }
     WEBCORE_EXPORT static std::optional<SetPinRequest> tryCreate(PINUVAuthProtocol, const String& newPin, const WebCore::CryptoKeyEC&);
     NODELETE WEBCORE_EXPORT const Vector<uint8_t>& pinAuth() const;
 
@@ -165,7 +164,7 @@ public:
 
     // sharedKey returns the shared ECDH key that was used to encrypt the PIN.
     // This is needed to decrypt the response.
-    const WebCore::CryptoKeyAES& sharedKey() const { return m_sharedKey.get(); }
+    const WebCore::CryptoKeyAES& sharedKey() const LIFETIME_BOUND { return m_sharedKey.get(); }
 
     friend Vector<uint8_t> encodeAsCBOR(const TokenRequest&);
 
@@ -207,7 +206,7 @@ public:
     HmacSecretRequest(HmacSecretRequest&&) = default;
     HmacSecretRequest& operator=(HmacSecretRequest&&) = default;
 
-    const WebCore::CryptoKeyAES& sharedKey() const { return m_sharedKey.get(); }
+    const WebCore::CryptoKeyAES& sharedKey() const LIFETIME_BOUND { return m_sharedKey.get(); }
 
     const cbor::CBORValue::MapValue& coseKey() const LIFETIME_BOUND { return m_coseKey; }
 
@@ -244,7 +243,6 @@ WEBCORE_EXPORT Vector<uint8_t> encodeAsCBOR(const KeyAgreementRequest&);
 WEBCORE_EXPORT Vector<uint8_t> encodeAsCBOR(const TokenRequest&);
 WEBCORE_EXPORT Vector<uint8_t> encodeAsCBOR(const SetPinRequest&);
 
-} // namespace pin
-} // namespace fido
+} // namespace fido::pin
 
 #endif // ENABLE(WEB_AUTHN)

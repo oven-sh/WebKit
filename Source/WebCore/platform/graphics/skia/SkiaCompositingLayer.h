@@ -84,44 +84,41 @@ public:
     void setChildrenTransform(const TransformationMatrix& matrix) { m_childrenTransform = matrix; }
     void setPreserves3D(bool preserves3D) { m_preserves3D = preserves3D; }
     void setBackfaceVisibility(bool visible) { m_backfaceVisibility = visible; }
-    void setBackgroundColor(const Color& color) { m_backgroundColor = color; }
+    void setBackgroundColor(Color&& color) { m_backgroundColor = WTF::move(color); }
     void setContentsVisible(bool visible) { m_contentsVisible = visible; }
     void setContentsOpaque(bool opaque) { m_contentsOpaque = opaque; }
-    void setMasksToBounds(bool masksToBounds) { m_masksToBounds = masksToBounds; }
-    void setContentsClippingRect(const FloatRoundedRect& rect) { m_contentsClippingRect = rect; }
-    void setContentsClipPath(std::optional<SkPath>&& clipPath) { m_contentsClipPath = WTF::move(clipPath); }
-    void setContentsRectClipsDescendants(bool clips) { m_contentsRectClipsDescendants = clips; }
+    void setMasksToBounds(bool masksToBounds) { setClipGeometry(m_masksToBounds, masksToBounds); }
+    void setContentsClippingRect(const FloatRoundedRect& rect) { setClipGeometry(m_contentsClippingRect, rect); }
+    void setContentsClipPath(std::optional<SkPath>&& clipPath) { setClipGeometry(m_contentsClipPath, WTF::move(clipPath)); }
+    void setContentsRectClipsDescendants(bool clips) { setClipGeometry(m_contentsRectClipsDescendants, clips); }
     void setOpacity(float);
     void setBlendMode(BlendMode);
     void setContentsRect(const FloatRect& rect) { m_contentsRect = rect; }
-    void setAnimations(const AcceleratedAnimations& animations) { m_animations = animations; }
+    void setAnimations(AcceleratedAnimations&& animations) { m_animations = WTF::move(animations); }
     void setContentsTiling(const FloatSize& size, const FloatSize& phase) { m_contentsTiling = { size, phase }; }
     void setClipPath(SkPath&& clipPath) { m_clipPath = WTF::move(clipPath); }
     void setMask(RefPtr<SkiaCompositingLayer>&&);
     void setReplica(RefPtr<SkiaCompositingLayer>&&);
-    void setFilters(const FilterOperations&);
-    void setBackdropFilters(const FilterOperations&);
+    void setFilters(FilterOperations&&);
+    void setBackdropFilters(FilterOperations&&);
     void setBackdropFiltersRect(const FloatRoundedRect&);
     void setBackdropFiltersClipPath(std::optional<SkPath>&& clipPath) { m_backdrop.clipPath = WTF::move(clipPath); }
     void setIsBackdropRoot(bool isBackdropRoot) { m_isBackdropRoot = isBackdropRoot; }
     void setChildren(Vector<Ref<SkiaCompositingLayer>>&&);
 
-#if ENABLE(DAMAGE_TRACKING)
     void setDamagePropagationEnabled(bool enabled) { m_damagePropagationEnabled = enabled; }
     void addDamage(Damage&&);
-#endif
 
-    void damageWholeLayer()
+    bool damageWholeLayer()
     {
-#if ENABLE(DAMAGE_TRACKING)
         if (!damagePropagationEnabled() || m_rect.isEmpty())
-            return;
+            return false;
 
         if (!m_layerDamage)
             m_layerDamage = Damage(m_rect.size(), Damage::Mode::Full);
         else
             m_layerDamage->makeFull();
-#endif
+        return true;
     }
 
     void setUseBackingStore(bool, CoordinatedAnimatedBackingStoreClient* = nullptr);
@@ -133,7 +130,7 @@ public:
     void setContentsBuffer(std::unique_ptr<CoordinatedPlatformLayerBuffer>&&);
     std::unique_ptr<CoordinatedPlatformLayerBuffer> takeContentsBuffer();
     CoordinatedPlatformLayerBuffer* contentsBuffer() const { return m_contentsBuffer.get(); }
-    void setContentsSolidColor(const Color&);
+    void setContentsSolidColor(Color&&);
 
     void setDebugIndicators(Color&& debugBorderColor, std::optional<float> debugBorderWidth, std::optional<unsigned> repaintCount);
 
@@ -169,7 +166,6 @@ private:
 
     bool computeTransformsAndAnimations(const TransformationMatrix& parentTransform, const TransformationMatrix& futureParentTransform, MonotonicTime);
 
-#if ENABLE(DAMAGE_TRACKING)
     // Where every layer that has painted last frame and where it is painting now, keyed by an identifier
     // given out on a layer's first paint. The root holds this rather than the layer itself, because the
     // place a layer that leaves the tree used to be still needs a repaint, and the layer may already be
@@ -179,10 +175,15 @@ private:
     class LayerRectTracker {
         WTF_MAKE_TZONE_ALLOCATED_INLINE(LayerRectTracker);
     public:
+        // Whether a tracked rect bounds what the layer paints, or matches it exactly.
+        enum class Coverage : bool { Bounds, Exact };
+        // Whether the layer damaged its whole rect this frame, like one that moved.
+        enum class FullyDamaged : bool { No, Yes };
+
         void advanceToNextFrame() { ++m_currentFrameID; }
         uint64_t generateLayerRectID() { return ++m_lastLayerRectID; }
 
-        void recordVisit(uint64_t layerRectID, const FloatRect& rectInFrame);
+        void recordVisit(uint64_t layerRectID, const FloatRect& rectInFrame, Coverage, FullyDamaged);
 
         // Adds what has to be repainted to the damage, then advances every surviving entry to the rect it
         // painted this frame and drops the entries of the layers that no longer paint.
@@ -192,6 +193,9 @@ private:
         struct Entry {
             FloatRect previousRect;
             FloatRect currentRect; // United over every visit of the walk.
+            Coverage previousRectCoverage { Coverage::Bounds };
+            Coverage currentRectCoverage { Coverage::Bounds };
+            FullyDamaged currentRectFullyDamaged { FullyDamaged::No };
             uint64_t lastVisitedFrameID { 0 };
         };
 
@@ -201,7 +205,6 @@ private:
         uint64_t m_currentFrameID { 0 };
         uint64_t m_lastLayerRectID { 0 };
     };
-#endif
 
     struct FilteredImage {
         sk_sp<SkImage> image;
@@ -211,7 +214,6 @@ private:
 
     // The damage-collecting walk gathers damage and draws nothing. The painting walk is the reverse.
     struct PaintContext {
-#if ENABLE(DAMAGE_TRACKING)
         // What the collecting walk gathers into. Only that walk engages it, which is how the two walks
         // tell themselves apart.
         struct CollectState {
@@ -223,9 +225,9 @@ private:
         std::optional<CollectState> collectState;
 
         bool shouldDraw() const { return !collectState; }
-#endif
-        std::optional<SkiaDamageRegion> compositingDamageRegion;
         const SkiaDamageRegion* damageRegionOrNull() const { return compositingDamageRegion ? &*compositingDamageRegion : nullptr; }
+
+        std::optional<SkiaDamageRegion> compositingDamageRegion;
         float opacity { 1 };
         std::optional<SkBlendMode> blendMode;
         sk_sp<SkColorFilter> colorFilter;
@@ -269,13 +271,11 @@ private:
     void paintContents(SkCanvas&, PaintContext&);
     void paintDebugBorder(SkCanvas&, PaintContext&);
     void paintRepaintCounter(SkCanvas&, PaintContext&);
-#if ENABLE(DAMAGE_TRACKING)
     void collectFrameDamage(SkCanvas&, PaintContext&);
     void collectBackdropDamage(SkCanvas&, PaintContext&);
     void collectGroupDamage(SkCanvas&, PaintContext&);
     void addGroupDamage(SkCanvas&, PaintContext&, const Vector<IntRect, 1>& overlapRects);
     static void resolveBackdropDamage(const Vector<FloatRect>& backdropRectsInFrame, Damage&);
-#endif
     bool stopPaintingIntoBackdropIfNeeded(PaintContext&);
     void paintSelfAndChildren(SkCanvas&, PaintContext&);
     void paintWithIntermediateSurface(SkCanvas&, PaintContext&, const IntRect&, SkPaint*, NOESCAPE const PaintFunction&);
@@ -292,27 +292,30 @@ private:
     void collect3DRenderingContextLayers(Vector<SkiaCompositingLayer3DRenderingContext::Layer>&);
     void recursiveCleanUpAfterPaint();
 
+    template<typename T, typename U> void setClipGeometry(T& member, U&& value)
+    {
+        if (member == value)
+            return;
+        member = std::forward<U>(value);
+        m_clipGeometryChanged = true;
+    }
+
     void clipRect(SkCanvas&, const FloatRoundedRect&, const TransformationMatrix& = { });
-    void clipRectToDevicePixels(SkCanvas&, const FloatRoundedRect&, const TransformationMatrix&);
+    enum class ClipAlignment : bool { NotPixelAligned, PixelAligned };
+    ClipAlignment clipRectToDevicePixels(SkCanvas&, const FloatRoundedRect&, const TransformationMatrix&);
+    void collectDescendantClipDamage(const SkCanvas&, PaintContext&, std::optional<ClipAlignment>);
 
     enum class IncludesReplica : bool { No, Yes };
     enum class IncludesFilterOutsets : bool { No, Yes };
     void computeOverlapRegions(ComputeOverlapRegionData&, const TransformationMatrix& accumulatedReplicaTransform, IncludesReplica = IncludesReplica::Yes, IncludesFilterOutsets = IncludesFilterOutsets::Yes);
 
-    void groupPropertyChanged()
-    {
-#if ENABLE(DAMAGE_TRACKING)
-        m_groupPropertyChanged = true;
-#endif
-    }
-
-#if ENABLE(DAMAGE_TRACKING)
+    void groupPropertyChanged() { m_groupPropertyChanged = true; }
     bool damagePropagationEnabled() const { return m_damagePropagationEnabled; }
     bool hasLayerDamage() const { return m_layerDamage && !m_layerDamage->isEmpty(); }
     bool hasGroupPropertyDamage() const;
     bool hasDamageInSubtree() const;
-    void trackLayerRect(PaintContext&, const FloatRect& layerRectInFrame);
-#endif
+    void trackLayerRect(PaintContext&, const FloatRect& layerRectInFrame, LayerRectTracker::Coverage, LayerRectTracker::FullyDamaged);
+    bool combinedTransformMovedOnScreen() const;
 
     struct AnimationsState {
         std::optional<TransformationMatrix> transform;
@@ -403,13 +406,16 @@ private:
         TransformationMatrix combined;
         TransformationMatrix futureCombined;
     } m_transforms;
-#if ENABLE(DAMAGE_TRACKING)
+
     bool m_damagePropagationEnabled { false };
     std::optional<Damage> m_layerDamage;
     const std::unique_ptr<LayerRectTracker> m_layerRectTracker;
     uint64_t m_layerRectID { 0 };
+    std::optional<TransformationMatrix> m_transformAtLastDamage;
+    std::optional<IntRect> m_descendantClipRectInFrame;
     bool m_groupPropertyChanged { false };
-#endif
+    bool m_clipGeometryChanged { false };
+    bool m_movedOnScreen { false };
 };
 
 } // namespace WebCore

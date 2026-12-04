@@ -39,6 +39,7 @@
 #include "RenderLayerBacking.h"
 #include "RenderObjectNode.h"
 #include "RenderTheme.h"
+#include "Settings.h"
 #include "StyleComputedStyle+GettersInlines.h"
 #include "StyleDifference.h"
 #include <wtf/TZoneMallocInlines.h>
@@ -47,7 +48,7 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderModel);
 
-RenderModel::RenderModel(HTMLModelElement& element, Style::ComputedStyle&& style)
+RenderModel::RenderModel(HTMLModelElement& element, UniqueRef<Style::ComputedStyle>&& style)
     : RenderReplaced { Type::Model, element, WTF::move(style) }
 {
     ASSERT(isRenderModel());

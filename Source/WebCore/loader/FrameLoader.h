@@ -105,6 +105,9 @@ enum class NavigationPolicyDecision : uint8_t;
 enum class ShouldTreatAsContinuingLoad : uint8_t;
 enum class IsMainResource : bool { No, Yes };
 enum class ShouldUpdateAppInitiatedValue : bool { No, Yes };
+enum class ClearWindowProperties : bool { No, Yes };
+enum class ClearScriptObjects : bool { No, Yes };
+enum class ClearFrameView : bool { No, Yes };
 
 struct WindowFeatures;
 
@@ -135,9 +138,9 @@ public:
 
     NODELETE WEBCORE_EXPORT LocalFrame& frame() const;
 
-    PolicyChecker& policyChecker() const { return m_policyChecker; }
+    PolicyChecker& policyChecker() const LIFETIME_BOUND { return m_policyChecker; }
 
-    HistoryController& history() const { return m_history; }
+    HistoryController& history() const LIFETIME_BOUND { return m_history; }
 
     ResourceLoadNotifier& notifier() const LIFETIME_BOUND { return m_notifier; }
 
@@ -181,8 +184,8 @@ public:
     void stop();
     void stopLoading(UnloadEventPolicy);
     WEBCORE_EXPORT void closeURL();
-    // FIXME: clear() is trying to do too many things. We should break it down into smaller functions (ideally with fewer raw Boolean parameters).
-    void clear(RefPtr<Document>&& newDocument, bool clearWindowProperties = true, bool clearScriptObjects = true, bool clearFrameView = true, NOESCAPE const Function<void()>& handleDOMWindowCreation = nullptr);
+    // FIXME: detachCurrentDocument() is trying to do too many things. We should break it down into smaller functions.
+    void detachCurrentDocument(RefPtr<Document>&& newDocument, ClearWindowProperties = ClearWindowProperties::Yes, ClearScriptObjects = ClearScriptObjects::Yes, ClearFrameView = ClearFrameView::Yes, NOESCAPE const Function<void()>& handleDOMWindowCreation = nullptr);
 
     NODELETE bool isLoading() const;
     NODELETE WEBCORE_EXPORT bool frameHasLoaded() const;
@@ -195,9 +198,9 @@ public:
     String outgoingOrigin() const;
 
     NODELETE WEBCORE_EXPORT DocumentLoader* activeDocumentLoader() const;
-    DocumentLoader* documentLoader() const { return m_documentLoader.get(); }
-    DocumentLoader* policyDocumentLoader() const { return m_policyDocumentLoader.get(); }
-    DocumentLoader* provisionalDocumentLoader() const { return m_provisionalDocumentLoader.get(); }
+    DocumentLoader* documentLoader() const LIFETIME_BOUND { return m_documentLoader.get(); }
+    DocumentLoader* policyDocumentLoader() const LIFETIME_BOUND { return m_policyDocumentLoader.get(); }
+    DocumentLoader* provisionalDocumentLoader() const LIFETIME_BOUND { return m_provisionalDocumentLoader.get(); }
     FrameState state() const { return m_state; }
 
     enum class CanIncludeCurrentDocumentLoader : bool { No, Yes };
@@ -205,6 +208,7 @@ public:
 
     bool shouldReportResourceTimingToParentFrame() const { return m_shouldReportResourceTimingToParentFrame; };
     void setShouldReportResourceTimingToParentFrame(bool value) { m_shouldReportResourceTimingToParentFrame = value; }
+    RefPtr<Frame> parentFrameForResourceTiming() const;
     
 #if PLATFORM(IOS_FAMILY)
     RetainPtr<CFDictionaryRef> connectionProperties(ResourceLoader*);
@@ -249,8 +253,8 @@ public:
     static void addSameSiteInfoToRequestIfNeeded(ResourceRequest&, const Document* initiator = nullptr);
     static URL partitionedFirstPartyForCookiesForSubframeNavigation(const Document&);
 
-    const LocalFrameLoaderClient& client() const { return m_client.get(); }
-    LocalFrameLoaderClient& client() { return m_client.get(); }
+    const LocalFrameLoaderClient& client() const LIFETIME_BOUND { return m_client.get(); }
+    LocalFrameLoaderClient& client() LIFETIME_BOUND { return m_client.get(); }
 
     NODELETE WEBCORE_EXPORT FrameIdentifier frameID() const;
 
@@ -342,6 +346,8 @@ public:
     NavigationUpgradeToHTTPSBehavior navigationUpgradeToHTTPSBehavior() const { return m_navigationUpgradeToHTTPSBehavior; }
     void setNavigationUpgradeToHTTPSBehavior(NavigationUpgradeToHTTPSBehavior behavior) { m_navigationUpgradeToHTTPSBehavior = behavior; }
 
+    WEBCORE_EXPORT void setRedirectedRequestForContinuingHistoryLoad(std::optional<ResourceRequest>&&);
+
     bool shouldSkipHTTPSUpgradeForSameSiteNavigation() const { return m_shouldSkipHTTPSUpgradeForSameSiteNavigation; }
 
     WEBCORE_EXPORT void completePageTransitionIfNeeded();
@@ -378,7 +384,7 @@ public:
 
     // HistoryController specific.
     void loadItem(HistoryItem&, HistoryItem* fromItem, FrameLoadType, ShouldTreatAsContinuingLoad, ShouldRestoreFromBackForwardCache = ShouldRestoreFromBackForwardCache::Unspecified);
-    HistoryItem* requestedHistoryItem() const { return m_requestedHistoryItem.get(); }
+    HistoryItem* requestedHistoryItem() const LIFETIME_BOUND { return m_requestedHistoryItem.get(); }
     WEBCORE_EXPORT void setRequestedHistoryItem(HistoryItem&);
     WEBCORE_EXPORT void loadRequestedHistoryItem(FrameLoadType, PolicyAlreadyDecided = PolicyAlreadyDecided::No);
 
@@ -399,7 +405,7 @@ public:
     WEBCORE_EXPORT void prefetchDNSIfNeeded(const URL&);
 
     void prefetch(const URL&, const Vector<String>&, std::optional<ReferrerPolicy>, bool lowPriority = false);
-    DocumentPrefetcher& documentPrefetcher() { return m_documentPrefetcher.get(); }
+    DocumentPrefetcher& documentPrefetcher() LIFETIME_BOUND { return m_documentPrefetcher.get(); }
 
     bool loadChildHistoryItemIntoFrame(LocalFrame&);
     WEBCORE_EXPORT void continueLoadURLIntoChildFrame(const URL&, const String& referer, LocalFrame&);
@@ -476,7 +482,7 @@ private:
     bool shouldCheckNavigationPolicyAfterDispatchingEvents(DocumentLoader&);
     void load(DocumentLoader&, const SecurityOrigin* requesterOrigin); // Calls loadWithDocumentLoader
 
-    void loadWithNavigationAction(ResourceRequest&&, NavigationAction&&, FrameLoadType, RefPtr<const FormSubmission>&&, AllowNavigationToInvalidURL, ShouldTreatAsContinuingLoad, ShouldRestoreFromBackForwardCache = ShouldRestoreFromBackForwardCache::Unspecified, std::optional<NavigationIdentifier> navigationIDForCacheOnlyLoadRetry = std::nullopt, CompletionHandler<void()>&& = [] { }); // Calls loadWithDocumentLoader
+    void loadWithNavigationAction(ResourceRequest&&, NavigationAction&&, FrameLoadType, RefPtr<const FormSubmission>&&, AllowNavigationToInvalidURL, ShouldTreatAsContinuingLoad, ShouldRestoreFromBackForwardCache = ShouldRestoreFromBackForwardCache::Unspecified, std::optional<NavigationIdentifier> navigationIDForCacheOnlyLoadRetry = std::nullopt, CompletionHandler<void()>&& = [] { }, ResourceRequest&& originalRequest = { }); // Calls loadWithDocumentLoader
 
     void loadPostRequest(FrameLoadRequest&&, const String& referrer, FrameLoadType, Event*, RefPtr<const FormSubmission>&&, CompletionHandler<void()>&&);
     void loadURL(FrameLoadRequest&&, const String& referrer, FrameLoadType, Event*, RefPtr<const FormSubmission>&&, std::optional<PrivateClickMeasurement>&&, CompletionHandler<void()>&&);
@@ -565,7 +571,7 @@ private:
 
     PageDismissalType m_pageDismissalEventBeingDispatched { PageDismissalType::None };
     bool m_isComplete { false };
-    bool m_needsClear { false };
+    bool m_needsToDetachDocument { false };
 
     URL m_submittedFormURL;
 
@@ -602,6 +608,7 @@ private:
 
     bool m_inStopForBackForwardCache { false };
     NavigationUpgradeToHTTPSBehavior m_navigationUpgradeToHTTPSBehavior { NavigationUpgradeToHTTPSBehavior::BasedOnPolicy };
+    std::unique_ptr<ResourceRequest> m_redirectedRequestForContinuingHistoryLoad;
     bool m_shouldSkipHTTPSUpgradeForSameSiteNavigation { false };
     bool m_shouldRestoreScrollPositionAndViewState { false };
 

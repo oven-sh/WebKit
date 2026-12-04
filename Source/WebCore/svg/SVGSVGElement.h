@@ -1,7 +1,7 @@
 /*
  * Copyright (C) 2004, 2005, 2006 Nikolas Zimmermann <zimmermann@kde.org>
  * Copyright (C) 2004, 2005, 2006, 2007, 2010 Rob Buis <buis@kde.org>
- * Copyright (C) 2015-2019 Apple Inc. All rights reserved.
+ * Copyright (C) 2015-2026 Apple Inc. All rights reserved.
  *
  * This library is free software; you can redistribute it and/or
  * modify it under the terms of the GNU Library General Public
@@ -49,7 +49,7 @@ public: // DOM
     float currentScale() const;
     void setCurrentScale(float);
 
-    SVGPoint& currentTranslate() { return m_currentTranslate; }
+    SVGPoint& currentTranslate() LIFETIME_BOUND { return m_currentTranslate; }
     FloatPoint currentTranslateValue() const { return m_currentTranslate->value(); }
 
     bool useCurrentView() const { return m_useCurrentView; }
@@ -97,8 +97,8 @@ public:
     using SVGGraphicsElement::ref;
     using SVGGraphicsElement::deref;
 
-    SMILTimeContainer& timeContainer() { return m_timeContainer.get(); }
-    const SMILTimeContainer& timeContainer() const { return m_timeContainer.get(); }
+    SMILTimeContainer& timeContainer() LIFETIME_BOUND { return m_timeContainer.get(); }
+    const SMILTimeContainer& timeContainer() const LIFETIME_BOUND { return m_timeContainer.get(); }
 
     void setCurrentTranslate(const FloatPoint&); // Used to pan.
     void updateCurrentTranslate();
@@ -135,10 +135,10 @@ public:
     const SVGLengthValue& width() const LIFETIME_BOUND { return m_width->currentValue(); }
     const SVGLengthValue& height() const LIFETIME_BOUND { return m_height->currentValue(); }
 
-    SVGAnimatedLength& xAnimated() { return m_x; }
-    SVGAnimatedLength& yAnimated() { return m_y; }
-    SVGAnimatedLength& widthAnimated() { return m_width; }
-    SVGAnimatedLength& heightAnimated() { return m_height; }
+    SVGAnimatedLength& xAnimated() LIFETIME_BOUND { return m_x; }
+    SVGAnimatedLength& yAnimated() LIFETIME_BOUND { return m_y; }
+    SVGAnimatedLength& widthAnimated() LIFETIME_BOUND { return m_width; }
+    SVGAnimatedLength& heightAnimated() LIFETIME_BOUND { return m_height; }
 
     void inheritViewAttributes(const SVGViewElement&);
     void invalidateCurrentView(RenderElement&);
@@ -152,9 +152,10 @@ private:
     void collectExtraStyleForPresentationalHints(MutableStyleProperties&) final;
     bool selfHasRelativeLengths() const override;
     bool isValid() const override;
+    bool supportsFocus() const final;
 
     bool rendererIsNeeded(const Style::ComputedStyle&) override;
-    RenderPtr<RenderElement> createElementRenderer(Style::ComputedStyle&&, const RenderTreePosition&) override;
+    RenderPtr<RenderElement> createElementRenderer(UniqueRef<Style::ComputedStyle>&&, const RenderTreePosition&) override;
     bool isReplaced(const Style::ComputedStyle* = nullptr) const final;
     NeedsPostConnectionSteps insertionSteps(InsertionType, ContainerNode&) override;
     void removingSteps(RemovalType, ContainerNode&) override;
@@ -167,10 +168,12 @@ private:
     Ref<NodeList> collectIntersectionOrEnclosureList(SVGRect&, SVGElement*, bool (*checkFunction)(SVGElement&, SVGRect&));
 
     FloatSize computeCurrentViewportSizeExcludingZoom() const;
+    FloatRect synthesizedViewBoxForSVGImage(float viewWidth, float viewHeight) const;
 
     RefPtr<SVGViewElement> findViewAnchor(StringView fragmentIdentifier) const;
     NODELETE SVGSVGElement* findRootAnchor(const SVGViewElement*) const;
     SVGSVGElement* findRootAnchor(StringView) const;
+    void copyViewAttributesTo(SVGViewSpec&) const;
 
     const Ref<SMILTimeContainer> m_timeContainer;
     const RefPtr<SVGViewSpec> m_viewSpec;

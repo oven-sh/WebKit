@@ -23,9 +23,9 @@ namespace JSC { namespace AOT { namespace Typed {
 static String keyOfFormatterRequest(const FormatterRequest& request)
 {
     StringBuilder builder;
-    builder.append(static_cast<unsigned>(request.kind), '\0', static_cast<unsigned>(request.required), '\0', static_cast<unsigned>(request.defaults), '\0', request.locale, '\0', request.hasOptions ? '1' : '0');
+    builder.append(static_cast<unsigned>(request.kind), '\0', static_cast<unsigned>(request.required), '\0', static_cast<unsigned>(request.defaults), '\0', request.locale.length(), '\0', request.locale, '\0', request.hasOptions ? '1' : '0');
     for (auto& option : request.options)
-        builder.append('\0', option.name, '\0', static_cast<unsigned>(option.kind), '\0', option.string, '\0', option.number);
+        builder.append('\0', option.name.length(), '\0', option.name, '\0', static_cast<unsigned>(option.kind), '\0', option.string.length(), '\0', option.string, '\0', std::bit_cast<uint64_t>(option.number));
     return builder.toString();
 }
 
@@ -34,7 +34,7 @@ static std::optional<WTF::Vector<uint8_t>> serializedArgumentsOfFormatter(const 
     WTF::Vector<uint8_t> bytes;
     bool isValid = request.options.size() <= 0xff;
     auto appendText = [&](const String& text) {
-        auto utf8 = text.utf8();
+        auto utf8 = makeUTF8CString(text);
         isValid &= utf8.length() <= 0xffff;
         bytes.append(static_cast<uint8_t>(utf8.length()));
         bytes.append(static_cast<uint8_t>(utf8.length() >> 8));

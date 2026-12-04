@@ -129,10 +129,17 @@ typedef struct _CARenderContext CARenderContext;
 
 @interface CAPresentationModifier : NSObject
 - (instancetype)initWithKeyPath:(NSString *)keyPath initialValue:(id)value additive:(BOOL)additive group:(CAPresentationModifierGroup *)group;
+@property (readonly, copy) NSString *keyPath;
 @property (strong) id value;
 @end
 
+typedef NS_OPTIONS(unsigned int, CADisableUpdateMask) {
+    kCALayerDisableUpdateSnapshot = 1U << 1,
+    kCALayerDisableUpdateCloned = 1U << 4,
+};
+
 @interface CALayer ()
+@property CADisableUpdateMask disableUpdateMask;
 - (CAContext *)context;
 - (void)setContextId:(uint32_t)contextID;
 - (CGSize)size;
@@ -140,6 +147,7 @@ typedef struct _CARenderContext CARenderContext;
 - (void)reloadValueForKeyPath:(NSString *)keyPath;
 - (void)addPresentationModifier:(CAPresentationModifier *)modifier;
 - (void)removePresentationModifier:(CAPresentationModifier *)modifier;
+@property (copy) NSArray<CAPresentationModifier *> *presentationModifiers;
 @property BOOL allowsGroupBlending;
 @property BOOL allowsHitTesting;
 @property BOOL hitTestsContentsAlphaChannel;

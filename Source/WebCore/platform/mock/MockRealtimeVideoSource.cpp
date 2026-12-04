@@ -4,28 +4,23 @@
  * Redistribution and use in source and binary forms, with or without
  * modification, are permitted provided that the following conditions
  * are met:
- *
  * 1. Redistributions of source code must retain the above copyright
  *    notice, this list of conditions and the following disclaimer.
  * 2. Redistributions in binary form must reproduce the above copyright
- *    notice, this list of conditions and the following disclaimer
- *    in the documentation and/or other materials provided with the
- *    distribution.
- * 3. Neither the name of Google Inc. nor the names of its contributors
- *    may be used to endorse or promote products derived from this
- *    software without specific prior written permission.
+ *    notice, this list of conditions and the following disclaimer in the
+ *    documentation and/or other materials provided with the distribution.
  *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
- * "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
- * LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
- * A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
- * OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
- * SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
- * LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
- * DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
- * THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
- * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
- * OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ * THIS SOFTWARE IS PROVIDED BY APPLE INC. AND ITS CONTRIBUTORS ``AS IS''
+ * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO,
+ * THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR
+ * PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL APPLE INC. OR ITS CONTRIBUTORS
+ * BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+ * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+ * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+ * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
+ * THE POSSIBILITY OF SUCH DAMAGE.
  */
 
 #include "config.h"
@@ -107,7 +102,7 @@ const FontCascade& MockRealtimeVideoSource::DrawingState::timeFont()
     description.setComputedSize(m_baseFontSize);
     description.setUsedSize(m_baseFontSize);
     m_timeFont = { FontCascadeDescription { description } };
-    protect(*m_timeFont)->update(nullptr);
+    m_timeFont->update(nullptr);
 
     return *m_timeFont;
 }
@@ -121,7 +116,7 @@ const FontCascade& MockRealtimeVideoSource::DrawingState::bipBopFont()
     description.setComputedSize(m_bipBopFontSize);
     description.setUsedSize(m_bipBopFontSize);
     m_bipBopFont = { FontCascadeDescription { description } };
-    protect(*m_bipBopFont)->update(nullptr);
+    m_bipBopFont->update(nullptr);
 
     return *m_bipBopFont;
 }
@@ -135,7 +130,7 @@ const FontCascade& MockRealtimeVideoSource::DrawingState::statsFont()
     description.setComputedSize(m_statsFontSize);
     description.setUsedSize(m_statsFontSize);
     m_statsFont = { FontCascadeDescription { description } };
-    protect(*m_statsFont)->update(nullptr);
+    m_statsFont->update(nullptr);
 
     return *m_statsFont;
 }
@@ -339,7 +334,7 @@ const RealtimeMediaSourceSettings& MockRealtimeVideoSource::settings()
     if (mockCamera())
         settings.setFacingMode(facingMode());
     else {
-        settings.setDisplaySurface(mockScreen() ? DisplaySurfaceType::Monitor : DisplaySurfaceType::Window);
+        settings.setDisplaySurface(toDisplaySurfaceType(mockDisplayDeviceType()));
         settings.setLogicalSurface(false);
     }
     settings.setDeviceId(hashedId());
@@ -611,30 +606,30 @@ void MockRealtimeVideoSource::drawText(GraphicsContext& context)
     context.setFillColor(Color::white);
     context.setTextDrawingMode(TextDrawingMode::Fill);
     auto string = makeString(pad('0', 2, hours), ':', pad('0', 2, minutes), ':', pad('0', 2, seconds), '.', pad('0', 3, milliseconds % 1000));
-    context.drawText(protect(drawingState.timeFont()), TextRun { string }, timeLocation);
+    context.drawText(drawingState.timeFont(), TextRun { string }, timeLocation);
 
     string = makeString(pad('0', 6, m_frameNumber++));
     timeLocation.move(0, drawingState.baseFontSize());
-    context.drawText(protect(drawingState.timeFont()), TextRun { string }, timeLocation);
+    context.drawText(drawingState.timeFont(), TextRun { string }, timeLocation);
 
     FloatPoint statsLocation(captureSize.width() * .45, captureSize.height() * .75);
     string = makeString("Requested frame rate: "_s, FormattedNumber::fixedWidth(frameRate(), 1), " fps"_s);
-    context.drawText(protect(drawingState.statsFont()), TextRun { string }, statsLocation);
+    context.drawText(drawingState.statsFont(), TextRun { string }, statsLocation);
 
     statsLocation.move(0, drawingState.statsFontSize());
     string = makeString("Observed frame rate: "_s, FormattedNumber::fixedWidth(observedFrameRate(), 1), " fps"_s);
-    context.drawText(protect(drawingState.statsFont()), TextRun { string }, statsLocation);
+    context.drawText(drawingState.statsFont(), TextRun { string }, statsLocation);
 
     auto size = this->size();
     statsLocation.move(0, drawingState.statsFontSize());
     string = makeString("Size: "_s, size.width(), " x "_s, size.height());
-    context.drawText(protect(drawingState.statsFont()), TextRun { string }, statsLocation);
+    context.drawText(drawingState.statsFont(), TextRun { string }, statsLocation);
 
     String deviceString;
     if (mockCamera()) {
         statsLocation.move(0, drawingState.statsFontSize());
         string = makeString("Preset size: "_s, captureSize.width(), " x "_s, captureSize.height());
-        context.drawText(protect(drawingState.statsFont()), TextRun { string }, statsLocation);
+        context.drawText(drawingState.statsFont(), TextRun { string }, statsLocation);
 
         ASCIILiteral camera;
         switch (facingMode()) {
@@ -665,18 +660,18 @@ void MockRealtimeVideoSource::drawText(GraphicsContext& context)
         deviceString = "Unknown capture"_s;
 
     statsLocation.move(0, drawingState.statsFontSize());
-    context.drawText(protect(drawingState.statsFont()), TextRun { string }, statsLocation);
+    context.drawText(drawingState.statsFont(), TextRun { string }, statsLocation);
 
     FloatPoint bipBopLocation(captureSize.width() * .6, captureSize.height() * .6);
     unsigned frameMod = m_frameNumber % 60;
     if (frameMod <= 15) {
         context.setFillColor(Color::cyan);
         String bip("Bip"_s);
-        context.drawText(protect(drawingState.bipBopFont()), TextRun { bip }, bipBopLocation);
+        context.drawText(drawingState.bipBopFont(), TextRun { bip }, bipBopLocation);
     } else if (frameMod > 30 && frameMod <= 45) {
         context.setFillColor(Color::yellow);
         String bop("Bop"_s);
-        context.drawText(protect(drawingState.bipBopFont()), TextRun { bop }, bipBopLocation);
+        context.drawText(drawingState.bipBopFont(), TextRun { bop }, bipBopLocation);
     }
 }
 
@@ -692,7 +687,7 @@ void MockRealtimeVideoSource::delaySamples(Seconds delta)
 
 RefPtr<ImageBuffer> MockRealtimeVideoSource::generatePhoto()
 {
-    ASSERT(!isMainThread());
+    assertIsCurrent(m_runLoop.get());
 
     Locker lock { m_frameGenerationLock };
     invalidateDrawingState();
@@ -728,7 +723,7 @@ RefPtr<ImageBuffer> MockRealtimeVideoSource::generateFrameInternal()
 
 void MockRealtimeVideoSource::generateFrame()
 {
-    ASSERT(!isMainThread());
+    assertIsCurrent(m_runLoop.get());
 
     if (m_delayUntil) {
         if (m_delayUntil < MonotonicTime::now())

@@ -55,8 +55,8 @@ public:
 
     WEBCORE_EXPORT const HTTPHeaderMap* originalHeaders() const;
 
-    const SecurityOrigin* origin() const { return m_origin.get(); }
-    SecurityOrigin* origin() { return m_origin.get(); }
+    const SecurityOrigin* origin() const LIFETIME_BOUND { return m_origin.get(); }
+    SecurityOrigin* origin() LIFETIME_BOUND { return m_origin.get(); }
 #if PLATFORM(IOS_FAMILY)
     void startLoading() final;
 
@@ -77,6 +77,9 @@ public:
     void didReceiveResponse(ResourceResponse&&, CompletionHandler<void()>&& policyCompletionHandler) final;
     void didReceiveBuffer(const FragmentedSharedBuffer&, long long encodedDataLength, DataPayloadType) final;
     void didFinishLoading(const NetworkLoadMetrics&) final;
+#if USE(QUICK_LOOK)
+    void didFinishQuickLookLoading(URL&& temporaryQuickLookFileURL) final;
+#endif
     void didFail(const ResourceError&) final;
     void willCancel(const ResourceError&) final;
     void didCancel(LoadWillContinueInAnotherProcess) final;

@@ -92,6 +92,7 @@
 #include "VisibleUnits.h"
 #include "WindowFeatures.h"
 #include "markup.h"
+#include <wtf/Borrow.h>
 #include <wtf/SetForScope.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/unicode/CharacterNames.h>
@@ -992,7 +993,7 @@ void ContextMenuController::createAndAppendUnicodeSubMenu(ContextMenuItem& unico
 static bool contextualClickSkippedWordSelection(const Event* event, const Editor& editor)
 {
     RefPtr mouseEvent = dynamicDowncast<MouseEvent>(event);
-    return mouseEvent && editor.behavior().shouldSelectOnContextualMenuClick() && mouseEvent->inputSource() == MouseEventInputSource::Automation && !mouseEvent->ctrlKey();
+    return mouseEvent && editor.behavior().shouldSelectOnContextualMenuClick() && mouseEvent->inputSource() == MouseEventInputSource::Touch && !mouseEvent->ctrlKey();
 }
 
 static Vector<SimpleRange, 2> wordRangesForContextualClick(const HitTestResult& result)
@@ -1195,7 +1196,7 @@ void ContextMenuController::populate()
         if (!frame->page())
             return false;
 
-        return Image::systemAllowsAnimationControls() || frame->page()->settings().allowAnimationControlsOverride();
+        return !frame->page()->systemImageAnimationEnabled() || frame->page()->settings().allowAnimationControlsOverride();
     };
 
     bool shouldAddPlayAllPauseAllAnimationsItem = canAddAnimationControls();
@@ -1419,7 +1420,7 @@ void ContextMenuController::populate()
                             appendItem(*separatorItem(), m_contextMenu.get());
                         }
                     } else {
-                        for (const auto& guess : guesses) {
+                        for (const auto& guess : borrow(guesses)) {
                             if (!guess.isEmpty()) {
                                 ContextMenuItem item(ContextMenuItemType::Action, ContextMenuItemTagSpellingGuess, guess);
                                 appendItem(item, m_contextMenu.get());
@@ -1452,7 +1453,7 @@ void ContextMenuController::populate()
                 // Spelling and grammar checking is mutually exclusive with dictation alternatives.
                 Vector<String> dictationAlternatives = m_context.hitTestResult().dictationAlternatives();
                 if (!dictationAlternatives.isEmpty()) {
-                    for (auto& alternative : dictationAlternatives) {
+                    for (auto& alternative : borrow(dictationAlternatives)) {
                         ContextMenuItem item(ContextMenuItemType::Action, ContextMenuItemTagDictationAlternative, alternative);
                         appendItem(item, m_contextMenu.get());
                     }
@@ -2002,7 +2003,7 @@ void ContextMenuController::showContextMenuAt(LocalFrame& frame, const IntPoint&
     clearContextMenu();
     
     // Simulate a click in the middle of the accessibility object.
-    PlatformMouseEvent mouseEvent(clickPoint, clickPoint, MouseButton::Right, PlatformEvent::Type::MousePressed, 1, { }, MonotonicTime::now(), ForceAtClick, SyntheticClickType::NoTap, MouseEventInputSource::UserDriven);
+    PlatformMouseEvent mouseEvent(clickPoint, clickPoint, MouseButton::Right, PlatformEvent::Type::MousePressed, 1, { }, MonotonicTime::now(), ForceAtClick, SyntheticClickType::NoTap, MouseEventInputSource::Default);
 
     auto result = frame.eventHandler().handleMousePressEvent(mouseEvent);
     if (result.wasHandledByPageOverlay())

@@ -153,7 +153,7 @@ private:
 
     TextBreakIterator take(StringView string, std::span<const char16_t> priorContext, TextBreakIterator::Mode mode, TextBreakIterator::ContentAnalysis contentAnalysis, const AtomString& locale)
     {
-        ASSERT(isMainThread());
+        ASSERT_WITH_SECURITY_IMPLICATION(isMainThread());
         auto iter = std::ranges::find_if(m_unused, [&](TextBreakIterator& candidate) {
             return candidate.mode() == mode && candidate.contentAnalysis() == contentAnalysis && candidate.locale() == locale;
         });
@@ -167,7 +167,7 @@ private:
 
     void put(TextBreakIterator&& iterator)
     {
-        ASSERT(isMainThread());
+        ASSERT_WITH_SECURITY_IMPLICATION(isMainThread());
         m_unused.append(WTF::move(iterator));
         if (m_unused.size() > capacity)
             m_unused.removeAt(0);
@@ -282,7 +282,7 @@ public:
             return result;
         }
 
-        std::span<const char16_t> characters() const
+        std::span<const char16_t> characters() const LIFETIME_BOUND
         {
             return std::span<const char16_t>(m_priorContext).last(length());
         }
@@ -303,7 +303,7 @@ public:
     {
     }
 
-    StringView stringView() const { return m_stringView; }
+    StringView stringView() const LIFETIME_BOUND_FOR_SWIFT { return m_stringView; }
     TextBreakIterator::LineMode::Behavior mode() const { return m_mode; }
     TextBreakIterator::ContentAnalysis contentAnalysis() const { return m_contentAnalysis; }
 
@@ -366,7 +366,7 @@ public:
 
     NonSharedCharacterBreakIterator(NonSharedCharacterBreakIterator&&);
 
-    operator UBreakIterator*() const { return m_iterator.get(); }
+    operator UBreakIterator*() const LIFETIME_BOUND { return m_iterator.get(); }
 
 private:
     UBreakIteratorPtr m_iterator;
@@ -381,7 +381,7 @@ public:
 
     NonSharedSentenceBreakIterator(NonSharedSentenceBreakIterator&&);
 
-    operator UBreakIterator*() const { return m_iterator.get(); }
+    operator UBreakIterator*() const LIFETIME_BOUND { return m_iterator.get(); }
 
 private:
     UBreakIteratorPtr m_iterator;

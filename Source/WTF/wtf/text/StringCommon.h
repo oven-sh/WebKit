@@ -42,37 +42,37 @@
 
 namespace WTF {
 
-inline std::span<const Latin1Character> span(const Latin1Character& character)
+inline std::span<const Latin1Character> span(const Latin1Character& character LIFETIME_BOUND)
 {
     return unsafeMakeSpan(&character, 1);
 }
 
-inline std::span<const char16_t> span(const char16_t& character)
+inline std::span<const char16_t> span(const char16_t& character LIFETIME_BOUND)
 {
     return unsafeMakeSpan(&character, 1);
 }
 
-inline std::span<const char> unsafeSpan(const char* string)
+inline std::span<const char> unsafeSpan(const char* string LIFETIME_BOUND)
 {
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
     return unsafeMakeSpan(string, string ? strlen(string) : 0);
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 }
 
-inline std::span<const char> unsafeSpanIncludingNullTerminator(const char* string)
+inline std::span<const char> unsafeSpanIncludingNullTerminator(const char* string LIFETIME_BOUND)
 {
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
     return unsafeMakeSpan(string, string ? strlen(string) + 1 : 0);
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 }
 
-inline std::span<const char8_t> unsafeSpan(const char8_t* string)
+inline std::span<const char8_t> unsafeSpan(const char8_t* string LIFETIME_BOUND)
 {
     return byteCast<char8_t>(unsafeSpan(byteCast<char>(string)));
 }
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
-inline std::span<const char16_t> unsafeSpan(const char16_t* string)
+inline std::span<const char16_t> unsafeSpan(const char16_t* string LIFETIME_BOUND)
 {
     if (!string)
         return { };
@@ -84,7 +84,7 @@ inline std::span<const char16_t> unsafeSpan(const char16_t* string)
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 
 #if !HAVE(MISSING_U8STRING)
-inline std::span<const char8_t> span(const std::u8string& string)
+inline std::span<const char8_t> span(const std::u8string& string LIFETIME_BOUND)
 {
     return unsafeMakeSpan(string.data(), string.length());
 }
@@ -465,8 +465,8 @@ NODELETE bool equal(const StringClass& string, std::span<const char8_t> span)
 
 template<typename CharacterTypeA, typename CharacterTypeB> NODELETE SUPPRESS_NODELETE inline bool equalIgnoringASCIICaseWithLength(std::span<const CharacterTypeA> a, std::span<const CharacterTypeB> b, size_t lengthToCheck)
 {
-    ASSERT(a.size() >= lengthToCheck);
-    ASSERT(b.size() >= lengthToCheck);
+    ASSERT_WITH_SECURITY_IMPLICATION(a.size() >= lengthToCheck);
+    ASSERT_WITH_SECURITY_IMPLICATION(b.size() >= lengthToCheck);
 
 #if CPU(ARM64) || CPU(X86_64)
     if constexpr (sizeof(CharacterTypeA) == sizeof(CharacterTypeB)) {
@@ -1084,7 +1084,6 @@ NODELETE WTF_EXPORT_PRIVATE const char16_t* find16NonASCIIAlignedImpl(std::span<
 NODELETE WTF_EXPORT_PRIVATE bool isWellFormedUTF16(std::span<const char16_t>);
 NODELETE WTF_EXPORT_PRIVATE void toWellFormedUTF16(std::span<const char16_t> input, std::span<char16_t> output);
 
-#if CPU(ARM64)
 NODELETE SUPPRESS_NODELETE ALWAYS_INLINE const Latin1Character* find8NonASCII(std::span<const Latin1Character> data)
 {
     constexpr size_t thresholdLength = 16;
@@ -1126,7 +1125,6 @@ NODELETE SUPPRESS_NODELETE ALWAYS_INLINE const char16_t* find16NonASCII(std::spa
     ASSERT(index < length);
     return find16NonASCIIAlignedImpl({ pointer + index, length - index });
 }
-#endif
 
 template<typename T> concept IsFindableCharacter = std::is_integral_v<T> || std::same_as<T, Latin1Character>;
 
@@ -1245,8 +1243,8 @@ template<typename CharacterType, typename OneByteCharacterType>
     requires SearchableStringByOneByteCharacter<CharacterType, OneByteCharacterType>
 NODELETE SUPPRESS_NODELETE inline bool equalLettersIgnoringASCIICaseWithLength(std::span<const CharacterType> characters, std::span<const OneByteCharacterType> lowercaseLetters, size_t length)
 {
-    ASSERT(characters.size() >= length);
-    ASSERT(lowercaseLetters.size() >= length);
+    ASSERT_WITH_SECURITY_IMPLICATION(characters.size() >= length);
+    ASSERT_WITH_SECURITY_IMPLICATION(lowercaseLetters.size() >= length);
 
 #if CPU(ARM64) || CPU(X86_64)
     if constexpr (sizeof(CharacterType) == sizeof(OneByteCharacterType)) {
@@ -1307,7 +1305,7 @@ template<typename StringClass> NODELETE bool inline hasPrefixWithLettersIgnoring
     for (auto lowercaseLetter : lowercaseLetters)
         ASSERT(!lowercaseLetter || toASCIILowerUnchecked(lowercaseLetter) == lowercaseLetter);
 #endif
-    ASSERT(string.length() >= lowercaseLetters.size());
+    ASSERT_WITH_SECURITY_IMPLICATION(string.length() >= lowercaseLetters.size());
 
     if (string.is8Bit())
         return equalLettersIgnoringASCIICaseWithLength(string.span8(), lowercaseLetters, lowercaseLetters.size());

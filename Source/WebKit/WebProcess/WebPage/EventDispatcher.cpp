@@ -321,12 +321,10 @@ void EventDispatcher::touchEvent(PageIdentifier pageID, FrameIdentifier frameID,
         scrollingTree = m_scrollingTrees.get(pageID);
     }
 
-    if (!scrollingTree) {
-        dispatchTouchEventViaMainThread(pageID, WTF::move(touchEvent), WTF::move(completionHandler));
-        return;
-    }
-
-    auto trackingType = scrollingTree->eventTrackingTypeForTouchEvent(platform(touchEvent));
+    // Without a scrolling tree, the touch event regions aren't known, so handle the event as if the page listened to it.
+    auto trackingType = scrollingTree ? scrollingTree->eventTrackingTypeForTouchEvent(platform(touchEvent)) : TrackingType::Synchronous;
+    if (trackingType == TrackingType::Synchronous && !touchEvent->canPreventNativeGestures())
+        trackingType = TrackingType::Asynchronous;
 
     if (trackingType == TrackingType::NotTracking) {
         completionHandler(touchEvent->type(), false);
@@ -351,7 +349,7 @@ void EventDispatcher::dispatchWheelEventViaMainThread(WebCore::PageIdentifier pa
 
 void EventDispatcher::dispatchWheelEvent(PageIdentifier pageID, const WebWheelEvent& wheelEvent, OptionSet<WheelEventProcessingSteps> processingSteps, CompletionHandler<void(bool)>&& completionHandler)
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
 
     RefPtr webPage = WebProcess::singleton().webPage(pageID);
 
@@ -367,7 +365,7 @@ void EventDispatcher::dispatchWheelEvent(PageIdentifier pageID, const WebWheelEv
 #if ENABLE(MAC_GESTURE_EVENTS)
 void EventDispatcher::dispatchGestureEvent(FrameIdentifier frameID, PageIdentifier pageID, const WebGestureEvent& gestureEvent, CompletionHandler<void(std::optional<WebEventType>, bool, std::optional<RemoteUserInputEventData>)>&& completionHandler)
 {
-    ASSERT(RunLoop::isMain());
+    RELEASE_ASSERT(RunLoop::isMain());
 
     RefPtr webPage = WebProcess::singleton().webPage(pageID);
     if (!webPage)
@@ -391,7 +389,7 @@ void EventDispatcher::displayDidRefresh(PlatformDisplayID displayID, const Displ
 {
     tracePoint(DisplayRefreshDispatchingToMainThread, displayID, sendToMainThread);
 
-    ASSERT(!RunLoop::isMain());
+    assertIsCurrent(queue());
 
 #if ENABLE(MOMENTUM_EVENT_DISPATCHER)
     m_momentumEventDispatcher->displayDidRefresh(displayID);

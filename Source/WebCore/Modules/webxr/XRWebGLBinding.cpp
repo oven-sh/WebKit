@@ -319,6 +319,28 @@ static ExceptionOr<void> checkCanSetSpace(const WebXRSpace& space, const WebXRSe
     return { };
 }
 
+ExceptionOr<void> XRWebGLBinding::validateCompositionLayerDimensions(const XRLayerInit& init, XRLayerLayout resolvedLayout) const
+{
+    if (!init.viewPixelWidth || !init.viewPixelHeight)
+        return Exception { ExceptionCode::TypeError, "Layer dimensions must be greater than 0."_s };
+
+    uint64_t maxTextureSize = WTF::switchOn(m_context,
+        [](const Ref<WebGLRenderingContextBase>& baseContext) -> uint64_t {
+            auto* context = baseContext->graphicsContextGL();
+            return context ? std::max(context->maxTextureSize(), 0) : 0;
+        });
+    uint64_t textureWidth = init.viewPixelWidth;
+    uint64_t textureHeight = init.viewPixelHeight;
+    if (resolvedLayout == XRLayerLayout::StereoLeftRight)
+        textureWidth *= 2;
+    else if (resolvedLayout == XRLayerLayout::StereoTopBottom)
+        textureHeight *= 2;
+    if (textureWidth > maxTextureSize || textureHeight > maxTextureSize)
+        return Exception { ExceptionCode::TypeError, "Layer dimensions exceed the maximum texture size."_s };
+
+    return { };
+}
+
 ExceptionOr<void> XRWebGLBinding::validateCompositionLayerInitParameters(const XRLayerInit& init) const
 {
     if (init.layout == XRLayerLayout::Default)
@@ -334,7 +356,7 @@ ExceptionOr<void> XRWebGLBinding::validateCompositionLayerInitParameters(const X
                 return false;
             });
         if (!isWebGL2Context)
-            return Exception { ExceptionCode::InvalidStateError, "Texture array is only supported on WebGL 2.0 contexts."_s };
+            return Exception { ExceptionCode::TypeError, "Texture array is only supported on WebGL 2.0 contexts."_s };
     }
 
     if (init.mipLevels < 1)
@@ -369,9 +391,21 @@ ExceptionOr<Ref<XRQuadLayer>> XRWebGLBinding::createQuadLayer(ScriptExecutionCon
             if (baseContext->isContextLost())
                 return Exception { ExceptionCode::InvalidStateError, "Cannot create a quad layer with a lost WebGL context"_s };
 
+            if (init.width <= 0 || init.height <= 0)
+                return Exception { ExceptionCode::TypeError, "Quad layer width and height must be greater than 0."_s };
+
             auto validateInitResult = validateCompositionLayerInitParameters(init);
             if (validateInitResult.hasException())
                 return validateInitResult.releaseException();
+
+            auto layoutResult = determineLayout(init.textureType, init.layout);
+            if (layoutResult.hasException())
+                return layoutResult.releaseException();
+            auto layout = layoutResult.releaseReturnValue();
+
+            auto validateDimensionsResult = validateCompositionLayerDimensions(init, layout);
+            if (validateDimensionsResult.hasException())
+                return validateDimensionsResult.releaseException();
 
             auto createBackingResult = XRWebGLQuadLayerBacking::create(m_session, baseContext, init);
             if (createBackingResult.hasException())
@@ -385,10 +419,6 @@ ExceptionOr<Ref<XRQuadLayer>> XRWebGLBinding::createQuadLayer(ScriptExecutionCon
             Ref layer = XRQuadLayer::create(scriptExecutionContext, m_session, WTF::move(backing), init);
             initializeCompositionLayer(layer.get());
 
-            auto layoutResult = determineLayout(init.textureType, init.layout);
-            if (layoutResult.hasException())
-                return layoutResult.releaseException();
-            auto layout = layoutResult.releaseReturnValue();
             layer->setLayout(layout);
             layer->setNeedsRedraw(true);
 
@@ -551,6 +581,15 @@ ExceptionOr<Ref<XREquirectLayer>> XRWebGLBinding::createEquirectLayer(ScriptExec
             if (validateInitResult.hasException())
                 return validateInitResult.releaseException();
 
+            auto layoutResult = determineLayout(init.textureType, init.layout);
+            if (layoutResult.hasException())
+                return layoutResult.releaseException();
+            auto layout = layoutResult.releaseReturnValue();
+
+            auto validateDimensionsResult = validateCompositionLayerDimensions(init, layout);
+            if (validateDimensionsResult.hasException())
+                return validateDimensionsResult.releaseException();
+
             auto createBackingResult = XRWebGLEquirectLayerBacking::create(m_session, baseContext, init);
             if (createBackingResult.hasException())
                 return createBackingResult.releaseException();
@@ -563,10 +602,6 @@ ExceptionOr<Ref<XREquirectLayer>> XRWebGLBinding::createEquirectLayer(ScriptExec
             Ref layer = XREquirectLayer::create(scriptExecutionContext, m_session, WTF::move(backing), init);
             initializeCompositionLayer(layer.get());
 
-            auto layoutResult = determineLayout(init.textureType, init.layout);
-            if (layoutResult.hasException())
-                return layoutResult.releaseException();
-            auto layout = layoutResult.releaseReturnValue();
             layer->setLayout(layout);
             layer->setNeedsRedraw(true);
 
@@ -592,6 +627,19 @@ ExceptionOr<Ref<XRCylinderLayer>> XRWebGLBinding::createCylinderLayer(ScriptExec
             if (baseContext->isContextLost())
                 return Exception { ExceptionCode::InvalidStateError, "Cannot create a cylinder layer with a lost WebGL context"_s };
 
+            if (!std::isfinite(init.radius) || !std::isfinite(init.aspectRatio) || !std::isfinite(init.centralAngle))
+                return Exception { ExceptionCode::TypeError, "Cylinder layer parameters must be finite."_s };
+
+            if (init.radius < 0)
+                return Exception { ExceptionCode::TypeError, "Cylinder layer radius must be >= 0."_s };
+
+            if (init.aspectRatio <= 0)
+                return Exception { ExceptionCode::TypeError, "Cylinder layer radius must be greater than 0."_s };
+
+            constexpr float twoPiFloat = static_cast<float>(std::numbers::pi * 2);
+            if (init.centralAngle < 0 || init.centralAngle > twoPiFloat)
+                return Exception { ExceptionCode::TypeError, "Cylinder layer central angle must be 0 < angle < 2*pi."_s };
+
             if (!protect(init.space)->isReferenceSpace())
                 return Exception { ExceptionCode::TypeError, "The space is not a reference space."_s };
 
@@ -601,6 +649,15 @@ ExceptionOr<Ref<XRCylinderLayer>> XRWebGLBinding::createCylinderLayer(ScriptExec
             auto validateInitResult = validateCompositionLayerInitParameters(init);
             if (validateInitResult.hasException())
                 return validateInitResult.releaseException();
+
+            auto layoutResult = determineLayout(init.textureType, init.layout);
+            if (layoutResult.hasException())
+                return layoutResult.releaseException();
+            auto layout = layoutResult.releaseReturnValue();
+
+            auto validateDimensionsResult = validateCompositionLayerDimensions(init, layout);
+            if (validateDimensionsResult.hasException())
+                return validateDimensionsResult.releaseException();
 
             auto createBackingResult = XRWebGLCylinderLayerBacking::create(m_session, baseContext, init);
             if (createBackingResult.hasException())
@@ -614,10 +671,6 @@ ExceptionOr<Ref<XRCylinderLayer>> XRWebGLBinding::createCylinderLayer(ScriptExec
             Ref layer = XRCylinderLayer::create(scriptExecutionContext, m_session, WTF::move(backing), init);
             initializeCompositionLayer(layer.get());
 
-            auto layoutResult = determineLayout(init.textureType, init.layout);
-            if (layoutResult.hasException())
-                return layoutResult.releaseException();
-            auto layout = layoutResult.releaseReturnValue();
             layer->setLayout(layout);
             layer->setNeedsRedraw(true);
 
@@ -662,6 +715,11 @@ ExceptionOr<Ref<XRCubeLayer>> XRWebGLBinding::createCubeLayer(ScriptExecutionCon
             if (validateInitResult.hasException())
                 return validateInitResult.releaseException();
 
+            auto layout = init.layout == XRLayerLayout::Stereo ? XRLayerLayout::Stereo : XRLayerLayout::Mono;
+            auto validateDimensionsResult = validateCompositionLayerDimensions(init, layout);
+            if (validateDimensionsResult.hasException())
+                return validateDimensionsResult.releaseException();
+
             auto createBackingResult = XRWebGLCubeLayerBacking::create(m_session, baseContext, init);
             if (createBackingResult.hasException())
                 return createBackingResult.releaseException();
@@ -674,7 +732,7 @@ ExceptionOr<Ref<XRCubeLayer>> XRWebGLBinding::createCubeLayer(ScriptExecutionCon
             Ref layer = XRCubeLayer::create(scriptExecutionContext, m_session, WTF::move(backing), init);
             initializeCompositionLayer(layer.get());
 
-            layer->setLayout(init.layout == XRLayerLayout::Stereo ? XRLayerLayout::Stereo : XRLayerLayout::Mono);
+            layer->setLayout(layout);
             layer->setNeedsRedraw(true);
 
             return layer;
@@ -742,6 +800,8 @@ ExceptionOr<Ref<XRWebGLSubImage>> XRWebGLBinding::getSubImage(XRCompositionLayer
 
             if (!validateXRWebGLSubImageCreation(layer, frame))
                 return Exception { ExceptionCode::InvalidStateError, "Validation does not PASS."_s };
+
+            layer.markContentUpdated();
 
             int viewsPerTexture = layout == XRLayerLayout::StereoLeftRight || layout == XRLayerLayout::StereoTopBottom ? 2 : 1;
             Ref viewport = initializeViewport(IntSize(init.viewPixelWidth, init.viewPixelHeight), layout, init.textureType, index, viewsPerTexture);

@@ -47,6 +47,7 @@ SpeculatedType PredictionFileCreatingFuzzerAgent::getPredictionInternal(CodeBloc
     case op_get_argument:
     case op_get_from_arguments:
     case op_get_from_scope:
+    case op_restore_generator_locals:
     case op_get_by_id:
     case op_get_length:
     case op_get_by_id_with_this:
@@ -63,7 +64,7 @@ SpeculatedType PredictionFileCreatingFuzzerAgent::getPredictionInternal(CodeBloc
     case op_call_varargs_with_spread:
     case op_tail_call:
     case op_tail_call_varargs:
-        SAFE_DATALOGF("%s:%" PRIx64 "\n", predictionTarget.lookupKey.utf8(), original);
+        SAFE_DATALOGF("%s:%" PRIx64 "\n", makeUTF8CString(predictionTarget.lookupKey), original);
         break;
 
     default:

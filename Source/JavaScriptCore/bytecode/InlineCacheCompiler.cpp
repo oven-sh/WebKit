@@ -314,6 +314,9 @@ NODELETE static bool needsScratchFPR(AccessCase::AccessType type)
     case AccessCase::IndexedInt32Store:
     case AccessCase::IndexedContiguousStore:
     case AccessCase::IndexedArrayStorageStore:
+    case AccessCase::IndexedInt32Delete:
+    case AccessCase::IndexedDoubleDelete:
+    case AccessCase::IndexedContiguousDelete:
     case AccessCase::IndexedTypedArrayInt8Store:
     case AccessCase::IndexedTypedArrayUint8Store:
     case AccessCase::IndexedTypedArrayUint8ClampedStore:
@@ -436,6 +439,9 @@ NODELETE static bool forInBy(AccessCase::AccessType type)
     case AccessCase::IndexedDoubleStore:
     case AccessCase::IndexedContiguousStore:
     case AccessCase::IndexedArrayStorageStore:
+    case AccessCase::IndexedInt32Delete:
+    case AccessCase::IndexedDoubleDelete:
+    case AccessCase::IndexedContiguousDelete:
     case AccessCase::IndexedTypedArrayInt8Store:
     case AccessCase::IndexedTypedArrayUint8Store:
     case AccessCase::IndexedTypedArrayUint8ClampedStore:
@@ -621,6 +627,9 @@ NODELETE static bool isStateless(AccessCase::AccessType type)
     case AccessCase::IndexedDoubleStore:
     case AccessCase::IndexedContiguousStore:
     case AccessCase::IndexedArrayStorageStore:
+    case AccessCase::IndexedInt32Delete:
+    case AccessCase::IndexedDoubleDelete:
+    case AccessCase::IndexedContiguousDelete:
     case AccessCase::IndexedTypedArrayInt8Store:
     case AccessCase::IndexedTypedArrayUint8Store:
     case AccessCase::IndexedTypedArrayUint8ClampedStore:
@@ -773,6 +782,9 @@ NODELETE bool doesJSCalls(AccessCase::AccessType type)
     case AccessCase::IndexedDoubleStore:
     case AccessCase::IndexedContiguousStore:
     case AccessCase::IndexedArrayStorageStore:
+    case AccessCase::IndexedInt32Delete:
+    case AccessCase::IndexedDoubleDelete:
+    case AccessCase::IndexedContiguousDelete:
     case AccessCase::IndexedTypedArrayInt8Store:
     case AccessCase::IndexedTypedArrayUint8Store:
     case AccessCase::IndexedTypedArrayUint8ClampedStore:
@@ -926,6 +938,9 @@ NODELETE static bool isMegamorphic(AccessCase::AccessType type)
     case AccessCase::IndexedDoubleStore:
     case AccessCase::IndexedContiguousStore:
     case AccessCase::IndexedArrayStorageStore:
+    case AccessCase::IndexedInt32Delete:
+    case AccessCase::IndexedDoubleDelete:
+    case AccessCase::IndexedContiguousDelete:
     case AccessCase::IndexedTypedArrayInt8Store:
     case AccessCase::IndexedTypedArrayUint8Store:
     case AccessCase::IndexedTypedArrayUint8ClampedStore:
@@ -1073,6 +1088,9 @@ bool canBeViaGlobalProxy(AccessCase::AccessType type)
     case AccessCase::IndexedDoubleStore:
     case AccessCase::IndexedContiguousStore:
     case AccessCase::IndexedArrayStorageStore:
+    case AccessCase::IndexedInt32Delete:
+    case AccessCase::IndexedDoubleDelete:
+    case AccessCase::IndexedContiguousDelete:
     case AccessCase::IndexedTypedArrayInt8Store:
     case AccessCase::IndexedTypedArrayUint8Store:
     case AccessCase::IndexedTypedArrayUint8ClampedStore:
@@ -2524,6 +2542,61 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
         return;
     }
 
+    case AccessCase::IndexedInt32Delete:
+    case AccessCase::IndexedDoubleDelete:
+    case AccessCase::IndexedContiguousDelete: {
+        ASSERT(!accessCase.viaGlobalProxy());
+        GPRReg propertyGPR = m_propertyCache.propertyGPR();
+
+        IndexingType expectedShape;
+        int64_t hole = JSValue::encode(JSValue());
+        switch (accessCase.m_type) {
+        case AccessCase::IndexedInt32Delete:
+            expectedShape = Int32Shape;
+            break;
+        case AccessCase::IndexedDoubleDelete:
+            ASSERT(Options::allowDoubleShape());
+            expectedShape = DoubleShape;
+            hole = std::bit_cast<int64_t>(PNaN);
+            break;
+        case AccessCase::IndexedContiguousDelete:
+            expectedShape = ContiguousShape;
+            break;
+        default:
+            RELEASE_ASSERT_NOT_REACHED();
+            break;
+        }
+
+        jit.load8(CCallHelpers::Address(baseGPR, JSCell::typeInfoTypeOffset()), scratchGPR);
+        auto isFinalObject = jit.branch32(CCallHelpers::Equal, scratchGPR, CCallHelpers::TrustedImm32(FinalObjectType));
+        fallThrough.append(jit.branch32(CCallHelpers::NotEqual, scratchGPR, CCallHelpers::TrustedImm32(ArrayType)));
+        isFinalObject.link(&jit);
+
+        jit.load8(CCallHelpers::Address(baseGPR, JSCell::indexingTypeAndMiscOffset()), scratchGPR);
+        jit.and32(CCallHelpers::TrustedImm32(IndexingShapeAndWritabilityMask), scratchGPR);
+        fallThrough.append(jit.branch32(CCallHelpers::NotEqual, scratchGPR, CCallHelpers::TrustedImm32(expectedShape)));
+
+        auto allocator = makeDefaultScratchAllocator(scratchGPR);
+        GPRReg scratch2GPR = allocator.allocateScratchGPR();
+        auto preservedState = allocator.preserveReusedRegistersByPushing(jit, ScratchRegisterAllocator::ExtraStackSpace::NoExtraSpace);
+
+        jit.loadPtr(CCallHelpers::Address(baseGPR, JSObject::butterflyOffset()), scratchGPR);
+        auto isOutOfBounds = jit.branch32(CCallHelpers::AboveOrEqual, propertyGPR, CCallHelpers::Address(scratchGPR, Butterfly::offsetOfVectorLength()));
+        jit.zeroExtend32ToWord(propertyGPR, scratch2GPR);
+        jit.store64(CCallHelpers::TrustedImm64(hole), CCallHelpers::BaseIndex(scratchGPR, scratch2GPR, CCallHelpers::TimesEight));
+
+        auto deleted = jit.label();
+        jit.move(CCallHelpers::TrustedImm32(true), valueGPR);
+        allocator.restoreReusedRegistersByPopping(jit, preservedState);
+        succeed();
+
+        isOutOfBounds.link(&jit);
+        jit.branch32(CCallHelpers::GreaterThanOrEqual, propertyGPR, CCallHelpers::TrustedImm32(0)).linkTo(deleted, &jit);
+        allocator.restoreReusedRegistersByPopping(jit, preservedState);
+        m_failAndIgnore.append(jit.jump());
+        return;
+    }
+
     case AccessCase::IndexedInt32Store:
     case AccessCase::IndexedDoubleStore:
     case AccessCase::IndexedContiguousStore:
@@ -2878,6 +2951,7 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
         GPRReg scratch2GPR = allocator.allocateScratchGPR();
         GPRReg scratch3GPR = allocator.allocateScratchGPR();
         GPRReg scratch4GPR = allocator.allocateScratchGPR();
+        bool isPrivate = m_propertyCache.accessType == AccessType::GetPrivateName;
 
         ScratchRegisterAllocator::PreservedState preservedState = allocator.preserveReusedRegistersByPushing(jit, ScratchRegisterAllocator::ExtraStackSpace::NoExtraSpace);
 
@@ -2885,7 +2959,19 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
 
         slowCases.append(jit.loadCacheableIdentifierImpl(propertyGPR, scratch4GPR, m_propertyCache.propertyIsString, m_propertyCache.propertyIsSymbol));
 
-        slowCases.append(jit.loadMegamorphicProperty(vm, baseGPR, scratch4GPR, nullptr, valueGPR, scratchGPR, scratch2GPR, scratch3GPR));
+        if (isPrivate)
+            slowCases.append(jit.loadMegamorphicPrivateProperty(vm, baseGPR, scratch4GPR, nullptr, valueGPR, scratchGPR, scratch2GPR, scratch3GPR));
+        else {
+            jit.move(baseGPR, scratchGPR);
+            auto notString = jit.branchIfNotString(baseGPR);
+            if (useHandlerIC()) {
+                jit.loadPtr(CCallHelpers::Address(m_propertyCache.propertyCacheGPR(), PropertyInlineCache::offsetOfGlobalObject()), scratchGPR);
+                jit.loadPtr(CCallHelpers::Address(scratchGPR, JSGlobalObject::offsetOfStringPrototype()), scratchGPR);
+            } else
+                jit.move(CCallHelpers::TrustedImmPtr(m_globalObject->stringPrototype()), scratchGPR);
+            notString.link(jit);
+            slowCases.append(jit.loadMegamorphicProperty(vm, baseGPR, scratchGPR, scratch4GPR, nullptr, valueGPR, scratchGPR, scratch2GPR, scratch3GPR));
+        }
 
         allocator.restoreReusedRegistersByPopping(jit, preservedState);
         succeed();
@@ -2907,32 +2993,41 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
         auto allocator = makeDefaultScratchAllocator(scratchGPR);
         GPRReg scratch2GPR = allocator.allocateScratchGPR();
         GPRReg scratch3GPR = allocator.allocateScratchGPR();
-        GPRReg scratch4GPR = allocator.allocateScratchGPR();
-        GPRReg scratch5GPR = allocator.allocateScratchGPR();
+        GPRReg uidGPR = useHandlerIC() ? allocator.allocateScratchGPR() : InvalidGPRReg;
+        bool isPrivate = m_propertyCache.accessType == AccessType::GetPrivateNameById;
+        GPRReg loadBaseGPR = isPrivate ? baseGPR : allocator.allocateScratchGPR();
 
         ScratchRegisterAllocator::PreservedState preservedState = allocator.preserveReusedRegistersByPushing(jit, ScratchRegisterAllocator::ExtraStackSpace::NoExtraSpace);
 
         CCallHelpers::JumpList slowCases;
 
-        jit.move(baseGPR, scratch5GPR);
-        auto isString = jit.branchIfString(scratch5GPR);
-        auto label = jit.label();
         if (useHandlerIC()) {
-            jit.loadPtr(CCallHelpers::Address(GPRInfo::handlerGPR, InlineCacheHandler::offsetOfUid()), scratch4GPR);
-            slowCases.append(jit.loadMegamorphicProperty(vm, scratch5GPR, scratch4GPR, nullptr, valueGPR, scratchGPR, scratch2GPR, scratch3GPR));
-        } else
-            slowCases.append(jit.loadMegamorphicProperty(vm, scratch5GPR, InvalidGPRReg, uid, valueGPR, scratchGPR, scratch2GPR, scratch3GPR));
+            ASSERT(!uid);
+            jit.loadPtr(CCallHelpers::Address(GPRInfo::handlerGPR, InlineCacheHandler::offsetOfUid()), uidGPR);
+        }
 
-        allocator.restoreReusedRegistersByPopping(jit, preservedState);
-        succeed();
+        if (isPrivate) {
+            slowCases.append(jit.loadMegamorphicPrivateProperty(vm, loadBaseGPR, uidGPR, uid, valueGPR, scratchGPR, scratch2GPR, scratch3GPR));
 
-        isString.link(jit);
-        if (useHandlerIC()) {
-            jit.loadPtr(CCallHelpers::Address(m_propertyCache.propertyCacheGPR(), PropertyInlineCache::offsetOfGlobalObject()), scratch5GPR);
-            jit.loadPtr(CCallHelpers::Address(scratch5GPR, JSGlobalObject::offsetOfStringPrototype()), scratch5GPR);
-        } else
-            jit.move(CCallHelpers::TrustedImmPtr(m_globalObject->stringPrototype()), scratch5GPR);
-        jit.jump().linkTo(label, jit);
+            allocator.restoreReusedRegistersByPopping(jit, preservedState);
+            succeed();
+        } else {
+            jit.move(baseGPR, loadBaseGPR);
+            auto isString = jit.branchIfString(loadBaseGPR);
+            auto label = jit.label();
+            slowCases.append(jit.loadMegamorphicProperty(vm, loadBaseGPR, uidGPR, uid, valueGPR, scratchGPR, scratch2GPR, scratch3GPR));
+
+            allocator.restoreReusedRegistersByPopping(jit, preservedState);
+            succeed();
+
+            isString.link(jit);
+            if (useHandlerIC()) {
+                jit.loadPtr(CCallHelpers::Address(m_propertyCache.propertyCacheGPR(), PropertyInlineCache::offsetOfGlobalObject()), loadBaseGPR);
+                jit.loadPtr(CCallHelpers::Address(loadBaseGPR, JSGlobalObject::offsetOfStringPrototype()), loadBaseGPR);
+            } else
+                jit.move(CCallHelpers::TrustedImmPtr(m_globalObject->stringPrototype()), loadBaseGPR);
+            jit.jump().linkTo(label, jit);
+        }
 
         if (allocator.didReuseRegisters()) {
             slowCases.link(&jit);
@@ -3942,6 +4037,9 @@ void InlineCacheCompiler::generateAccessCase(unsigned index, AccessCase& accessC
     case AccessCase::IndexedDoubleStore:
     case AccessCase::IndexedContiguousStore:
     case AccessCase::IndexedArrayStorageStore:
+    case AccessCase::IndexedInt32Delete:
+    case AccessCase::IndexedDoubleDelete:
+    case AccessCase::IndexedContiguousDelete:
     case AccessCase::IndexedTypedArrayInt8Store:
     case AccessCase::IndexedTypedArrayUint8Store:
     case AccessCase::IndexedTypedArrayUint8ClampedStore:
@@ -4344,6 +4442,7 @@ bool InlineCacheCompiler::canEmitIntrinsicGetter(PropertyInlineCache& propertyCa
         return true;
     }
     case TypedArrayByteOffsetIntrinsic:
+    case TypedArrayBufferIntrinsic:
     case TypedArrayByteLengthIntrinsic:
     case TypedArrayLengthIntrinsic: {
         if (!isTypedView(structure->typeInfo().type()))
@@ -4512,6 +4611,46 @@ void InlineCacheCompiler::emitIntrinsicGetter(IntrinsicGetterAccessCase& accessC
         jit.load32(MacroAssembler::Address(baseGPR, JSArrayBufferView::offsetOfByteOffset()), valueGPR);
         jit.boxInt32(valueGPR, valueGPR);
 #endif
+        succeed();
+        return;
+    }
+
+    case TypedArrayBufferIntrinsic: {
+        auto slowCases = jit.loadTypedArrayBufferWrapper(baseGPR, m_scratchGPR);
+        jit.move(m_scratchGPR, valueGPR);
+        succeed();
+
+        slowCases.link(&jit);
+        InlineCacheCompiler::SpillState spillState = preserveLiveRegistersToStackForCall();
+
+        if (m_propertyCache.isHandlerIC()) {
+            callSiteIndexForExceptionHandlingOrOriginal();
+            jit.transfer32(CCallHelpers::Address(m_propertyCache.propertyCacheGPR(), PropertyInlineCache::offsetOfCallSiteIndex()), CCallHelpers::highWordFor(CallFrameSlot::argumentCountIncludingThis));
+        } else
+            jit.store32(CCallHelpers::TrustedImm32(callSiteIndexForExceptionHandlingOrOriginal().bits()), CCallHelpers::highWordFor(CallFrameSlot::argumentCountIncludingThis));
+
+        if (m_propertyCache.isHandlerIC())
+            InlineCacheCompiler::emitDataICPrepareForCall(jit);
+        jit.makeSpaceOnStackForCCall();
+
+        jit.setupArguments<decltype(operationGetTypedArrayBuffer)>(CCallHelpers::TrustedImmPtr(accessCase.structure()->realm()), baseGPR);
+        jit.prepareCallOperation(m_vm);
+        jit.callOperation<OperationPtrTag>(operationGetTypedArrayBuffer);
+        jit.setupResults(valueGPR);
+
+        jit.reclaimSpaceOnStackForCCall();
+        if (m_propertyCache.isHandlerIC())
+            InlineCacheCompiler::emitDataICRestoreAfterCall(jit);
+
+        CCallHelpers::Jump noException = jit.emitExceptionCheck(m_vm, CCallHelpers::InvertedExceptionCheck);
+
+        restoreLiveRegistersFromStackForCallWithThrownException(spillState);
+        emitExplicitExceptionHandler();
+
+        noException.link(&jit);
+        RegisterSet dontRestore;
+        dontRestore.add(valueGPR, IgnoreVectors);
+        restoreLiveRegistersFromStackForCall(spillState, dontRestore);
         succeed();
         return;
     }
@@ -4693,7 +4832,8 @@ RefPtr<AccessCase> InlineCacheCompiler::tryFoldToMegamorphic(CodeBlock* codeBloc
             return AccessCase::create(vm(), codeBlock, AccessCase::InstanceOfMegamorphic, nullptr);
 
         case AccessType::GetById:
-        case AccessType::GetByIdWithThis: {
+        case AccessType::GetByIdWithThis:
+        case AccessType::GetPrivateNameById: {
             auto identifier = m_propertyCache.m_identifier;
 
             // Currently, we do not apply megamorphic cache for "length" property since Array#length and String#length are too common.
@@ -4732,7 +4872,8 @@ RefPtr<AccessCase> InlineCacheCompiler::tryFoldToMegamorphic(CodeBlock* codeBloc
             return AccessCase::create(vm(), codeBlock, AccessCase::LoadMegamorphic, useHandlerIC() ? nullptr : identifier);
         }
         case AccessType::GetByVal:
-        case AccessType::GetByValWithThis: {
+        case AccessType::GetByValWithThis:
+        case AccessType::GetPrivateName: {
             unsigned numberOfUndesiredMegamorphicAccessVariants = 0;
             for (auto& accessCase : cases) {
                 if (accessCase->type() != AccessCase::Load && accessCase->type() != AccessCase::Miss)
@@ -4849,6 +4990,17 @@ RefPtr<AccessCase> InlineCacheCompiler::tryFoldToMegamorphic(CodeBlock* codeBloc
 
             if (numberOfUndesiredMegamorphicAccessVariants) {
                 if ((numberOfUndesiredMegamorphicAccessVariants / static_cast<double>(cases.size())) >= Options::thresholdForUndesiredMegamorphicAccessVariantListSize())
+                    return nullptr;
+            }
+
+            return AccessCase::create(vm(), codeBlock, AccessCase::IndexedMegamorphicIn, nullptr);
+        }
+        case AccessType::HasPrivateName: {
+            for (auto& accessCase : cases) {
+                if (accessCase->type() != AccessCase::InHit && accessCase->type() != AccessCase::InMiss)
+                    return nullptr;
+
+                if (accessCase->viaGlobalProxy())
                     return nullptr;
             }
 

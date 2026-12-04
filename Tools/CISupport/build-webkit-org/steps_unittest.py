@@ -214,7 +214,7 @@ class TestRunBindingsTests(BuildStepMixinAdditions, unittest.TestCase):
             ExpectShell(
                 workdir='wkdir',
                 timeout=1200,
-                log_environ=True,
+                log_environ=False,
                 command=['python3', 'Tools/Scripts/run-bindings-tests'],
             ).exit(0),
         )
@@ -227,7 +227,7 @@ class TestRunBindingsTests(BuildStepMixinAdditions, unittest.TestCase):
             ExpectShell(
                 workdir='wkdir',
                 timeout=1200,
-                log_environ=True,
+                log_environ=False,
                 command=['python3', 'Tools/Scripts/run-bindings-tests'],
             ).exit(2)
             .log('stdio', stdout='FAIL: (JS) JSTestInterface.cpp'),
@@ -250,7 +250,7 @@ class TestKillOldProcesses(BuildStepMixinAdditions, unittest.TestCase):
             ExpectShell(
                 workdir='wkdir',
                 timeout=1200,
-                log_environ=True,
+                log_environ=False,
                 command=['python3', 'Tools/CISupport/kill-old-processes', 'buildbot'],
             ).exit(0),
         )
@@ -263,7 +263,7 @@ class TestKillOldProcesses(BuildStepMixinAdditions, unittest.TestCase):
             ExpectShell(
                 workdir='wkdir',
                 timeout=1200,
-                log_environ=True,
+                log_environ=False,
                 command=['python3', 'Tools/CISupport/kill-old-processes', 'buildbot'],
             ).exit(2)
             .log('stdio', stdout='Unexpected error.'),
@@ -289,7 +289,7 @@ class TestCleanBuildIfScheduled(BuildStepMixinAdditions, unittest.TestCase):
             ExpectShell(
                 workdir='wkdir',
                 timeout=1200,
-                log_environ=True,
+                log_environ=False,
                 command=['python3', 'Tools/CISupport/clean-build', '--platform=ios-14', '--release'],
             ).exit(0),
         )
@@ -305,7 +305,7 @@ class TestCleanBuildIfScheduled(BuildStepMixinAdditions, unittest.TestCase):
             ExpectShell(
                 workdir='wkdir',
                 timeout=1200,
-                log_environ=True,
+                log_environ=False,
                 command=['python3', 'Tools/CISupport/clean-build', '--platform=ios-simulator-14', '--debug'],
             ).exit(2)
             .log('stdio', stdout='Unexpected error.'),
@@ -336,7 +336,7 @@ class TestInstallGtkDependencies(BuildStepMixinAdditions, unittest.TestCase):
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         timeout=1200,
-                        log_environ=True,
+                        log_environ=False,
                         command=['perl', 'Tools/Scripts/update-webkitgtk-libs', '--release'],
                         )
             .exit(0),
@@ -352,7 +352,7 @@ class TestInstallGtkDependencies(BuildStepMixinAdditions, unittest.TestCase):
             ExpectShell(
                 workdir='wkdir',
                 timeout=1200,
-                log_environ=True,
+                log_environ=False,
                 command=['perl', 'Tools/Scripts/update-webkitgtk-libs', '--debug'],
             ).exit(2)
             .log('stdio', stdout='Unexpected error.'),
@@ -377,7 +377,7 @@ class TestInstallWpeDependencies(BuildStepMixinAdditions, unittest.TestCase):
             ExpectShell(
                 workdir='wkdir',
                 timeout=1200,
-                log_environ=True,
+                log_environ=False,
                 command=['perl', 'Tools/Scripts/update-webkitwpe-libs', '--release'],
             ).exit(0),
         )
@@ -392,7 +392,7 @@ class TestInstallWpeDependencies(BuildStepMixinAdditions, unittest.TestCase):
             ExpectShell(
                 workdir='wkdir',
                 timeout=1200,
-                log_environ=True,
+                log_environ=False,
                 command=['perl', 'Tools/Scripts/update-webkitwpe-libs', '--release'],
             ).exit(2)
             .log('stdio', stdout='Unexpected error.'),
@@ -417,7 +417,7 @@ class TestCompileWebKit(BuildStepMixinAdditions, unittest.TestCase):
             ExpectShell(
                 workdir='wkdir',
                 timeout=3600,
-                log_environ=True,
+                log_environ=False,
                 command=['perl', 'Tools/Scripts/build-webkit', '--no-fatal-warnings', '--release'],
             ).exit(0),
         )
@@ -432,7 +432,7 @@ class TestCompileWebKit(BuildStepMixinAdditions, unittest.TestCase):
             ExpectShell(
                 workdir='wkdir',
                 timeout=7200,
-                log_environ=True,
+                log_environ=False,
                 command=['perl', 'Tools/Scripts/build-webkit', '--no-fatal-warnings', '--release'],
             ).exit(0),
         )
@@ -449,7 +449,7 @@ class TestCompileWebKit(BuildStepMixinAdditions, unittest.TestCase):
             ExpectShell(
                 workdir='wkdir',
                 timeout=3600,
-                log_environ=True,
+                log_environ=False,
                 command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'perl Tools/Scripts/build-webkit --no-fatal-warnings --release --architecture "x86_64 arm64" WK_VALIDATE_DEPENDENCIES=YES WK_ENABLE_SLOW_BUILD_VERIFICATION=YES 2>&1 | perl Tools/Scripts/filter-build-webkit -logfile build-log.txt'],
             ).exit(0),
         )
@@ -468,7 +468,7 @@ class TestCompileWebKit(BuildStepMixinAdditions, unittest.TestCase):
             ExpectShell(
                 workdir='wkdir',
                 timeout=3600,
-                log_environ=True,
+                log_environ=False,
                 env={'PATH': '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/Applications/CMake.app/Contents/bin/:BuildDir'},
                 command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'perl Tools/Scripts/build-webkit --no-fatal-warnings --debug --cmake --architecture "x86_64 arm64" 2>&1 | perl Tools/Scripts/filter-build-webkit -logfile build-log.txt'],
             ).exit(0),
@@ -489,7 +489,7 @@ class TestCompileWebKit(BuildStepMixinAdditions, unittest.TestCase):
             ExpectShell(
                 workdir='wkdir',
                 timeout=3600,
-                log_environ=True,
+                log_environ=False,
                 env={'PATH': '/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:/Applications/CMake.app/Contents/bin/:BuildDir'},
                 command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'perl Tools/Scripts/build-webkit --no-fatal-warnings --release --cmake --dsym --cmakeargs="-DCMAKE_C_FLAGS=-gline-tables-only -DCMAKE_CXX_FLAGS=-gline-tables-only -DCMAKE_OBJC_FLAGS=-gline-tables-only -DCMAKE_OBJCXX_FLAGS=-gline-tables-only -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0" 2>&1 | perl Tools/Scripts/filter-build-webkit -logfile build-log.txt'],
             ).exit(0),
@@ -505,7 +505,7 @@ class TestCompileWebKit(BuildStepMixinAdditions, unittest.TestCase):
             ExpectShell(
                 workdir='wkdir',
                 timeout=3600,
-                log_environ=True,
+                log_environ=False,
                 command=['perl', 'Tools/Scripts/build-webkit', '--no-fatal-warnings', '--release'],
             ).exit(0),
         )
@@ -521,7 +521,7 @@ class TestCompileWebKit(BuildStepMixinAdditions, unittest.TestCase):
             ExpectShell(
                 workdir='wkdir',
                 timeout=3600,
-                log_environ=True,
+                log_environ=False,
                 command=['perl', 'Tools/Scripts/build-webkit', '--no-fatal-warnings', '--release', '--gtk'],
             ).exit(0),
         )
@@ -537,7 +537,7 @@ class TestCompileWebKit(BuildStepMixinAdditions, unittest.TestCase):
             ExpectShell(
                 workdir='wkdir',
                 timeout=3600,
-                log_environ=True,
+                log_environ=False,
                 command=['perl', 'Tools/Scripts/build-webkit', '--no-fatal-warnings', '--release', '--wpe'],
             ).exit(0),
         )
@@ -552,7 +552,7 @@ class TestCompileWebKit(BuildStepMixinAdditions, unittest.TestCase):
             ExpectShell(
                 workdir='wkdir',
                 timeout=3600,
-                log_environ=True,
+                log_environ=False,
                 command=['perl', 'Tools/Scripts/build-webkit', '--no-fatal-warnings', '--debug'],
             ).exit(2)
             .log('stdio', stdout='1 error generated.'),
@@ -577,7 +577,7 @@ class TestCompileJSCOnly(BuildStepMixinAdditions, unittest.TestCase):
             ExpectShell(
                 workdir='wkdir',
                 timeout=3600,
-                log_environ=True,
+                log_environ=False,
                 command=['perl', 'Tools/Scripts/build-jsc', '--release'],
             ).exit(0),
         )
@@ -592,7 +592,7 @@ class TestCompileJSCOnly(BuildStepMixinAdditions, unittest.TestCase):
             ExpectShell(
                 workdir='wkdir',
                 timeout=3600,
-                log_environ=True,
+                log_environ=False,
                 command=['perl', 'Tools/Scripts/build-jsc', '--debug'],
             ).exit(2)
             .log('stdio', stdout='1 error generated.'),
@@ -655,7 +655,7 @@ class TestRunWebKitPerlTests(BuildStepMixinAdditions, unittest.TestCase):
             ExpectShell(
                 workdir='wkdir',
                 timeout=1200,
-                log_environ=True,
+                log_environ=False,
                 command=['perl', 'Tools/Scripts/test-webkitperl'],
             ).exit(0),
         )
@@ -668,7 +668,7 @@ class TestRunWebKitPerlTests(BuildStepMixinAdditions, unittest.TestCase):
             ExpectShell(
                 workdir='wkdir',
                 timeout=1200,
-                log_environ=True,
+                log_environ=False,
                 command=['perl', 'Tools/Scripts/test-webkitperl'],
             ).exit(2)
             .log('stdio', stdout='''Failed tests:  1-3, 5-7, 9, 11-13
@@ -805,7 +805,7 @@ class TestRunLLDBWebKitTests(BuildStepMixinAdditions, unittest.TestCase):
             ExpectShell(
                 workdir='wkdir',
                 timeout=1200,
-                log_environ=True,
+                log_environ=False,
                 command=['python3', 'Tools/Scripts/test-lldb-webkit', '--verbose', '--no-build', '--release'],
             ).exit(0),
         )
@@ -819,7 +819,7 @@ class TestRunLLDBWebKitTests(BuildStepMixinAdditions, unittest.TestCase):
             ExpectShell(
                 workdir='wkdir',
                 timeout=1200,
-                log_environ=True,
+                log_environ=False,
                 command=['python3', 'Tools/Scripts/test-lldb-webkit', '--verbose', '--no-build', '--release'],
             ).exit(2),
         )
@@ -833,7 +833,7 @@ class TestRunLLDBWebKitTests(BuildStepMixinAdditions, unittest.TestCase):
             ExpectShell(
                 workdir='wkdir',
                 timeout=1200,
-                log_environ=True,
+                log_environ=False,
                 command=['python3', 'Tools/Scripts/test-lldb-webkit', '--verbose', '--no-build', '--release'],
             ).exit(2)
             .log('stdio', stdout='FAILED (failures=2, errors=0)'),
@@ -848,7 +848,7 @@ class TestRunLLDBWebKitTests(BuildStepMixinAdditions, unittest.TestCase):
             ExpectShell(
                 workdir='wkdir',
                 timeout=1200,
-                log_environ=True,
+                log_environ=False,
                 command=['python3', 'Tools/Scripts/test-lldb-webkit', '--verbose', '--no-build', '--release'],
             ).exit(2)
             .log('stdio', stdout='FAILED (failures=0, errors=2)'),
@@ -863,7 +863,7 @@ class TestRunLLDBWebKitTests(BuildStepMixinAdditions, unittest.TestCase):
             ExpectShell(
                 workdir='wkdir',
                 timeout=1200,
-                log_environ=True,
+                log_environ=False,
                 command=['python3', 'Tools/Scripts/test-lldb-webkit', '--verbose', '--no-build', '--release'],
             ).exit(2)
             .log('stdio', stdout='FAILED (failures=30, errors=2)'),
@@ -1083,6 +1083,28 @@ Failed to upload test results to https://results.webkit.org (1 failed), exiting 
                 log_environ=False,
                 command=['/bin/bash', '--posix', '-o', 'pipefail', '-c',
                          f'python3 Tools/Scripts/run-webkit-tests --no-build --no-show-results --no-new-test-results --clobber-old-results --builder-name WPE-Linux-64-bit-Release-Tests --build-number 103 --buildbot-worker wpe103 --buildbot-master {CURRENT_HOSTNAME} --exit-after-n-crashes-or-timeouts 50 --exit-after-n-failures 500 --release --wpe --report {RESULTS_WEBKIT_URL} --results-directory layout-test-results --debug-rwt-logging --enable-core-dumps-nolimit 2>&1 | python3 Tools/Scripts/filter-test-logs layout'],
+                env={'RESULTS_SERVER_API_KEY': 'test-api-key'}
+            ).exit(0),
+        )
+        self.expect_outcome(result=SUCCESS, state_string='layout-tests')
+        return self.run_step()
+
+    def test_wpe_gpu_parameters(self):
+        self.configureStep()
+        self.setProperty('fullPlatform', 'wpe')
+        self.setProperty('platform', 'wpe')
+        self.setProperty('configuration', 'release')
+        self.setProperty('buildername', 'WPE-Linux-64-bit-Release-Tests-GPU')
+        self.setProperty('buildnumber', '103')
+        self.setProperty('workername', 'wpe103')
+        self.setProperty('additionalArguments', ['--gl-rendering-backend=gpu'])
+        self.expectRemoteCommands(
+            ExpectShell(
+                workdir='wkdir',
+                timeout=10800,
+                log_environ=False,
+                command=['/bin/bash', '--posix', '-o', 'pipefail', '-c',
+                         f'python3 Tools/Scripts/run-webkit-tests --no-build --no-show-results --no-new-test-results --clobber-old-results --builder-name WPE-Linux-64-bit-Release-Tests-GPU --build-number 103 --buildbot-worker wpe103 --buildbot-master {CURRENT_HOSTNAME} --exit-after-n-crashes-or-timeouts 50 --exit-after-n-failures 500 --release --wpe --report {RESULTS_WEBKIT_URL} --results-directory layout-test-results --debug-rwt-logging --enable-core-dumps-nolimit --gl-rendering-backend=gpu 2>&1 | python3 Tools/Scripts/filter-test-logs layout'],
                 env={'RESULTS_SERVER_API_KEY': 'test-api-key'}
             ).exit(0),
         )
@@ -1886,7 +1908,7 @@ class TestGenerateUploadBundleSteps(BuildStepMixinAdditions, unittest.TestCase):
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         command=['Tools/Scripts/generate-bundle', '--release', '--platform=gtk', '--bundle=MiniBrowser', '--syslibs=bundle-all', '--compression=tar.xz', '--compression-level=9', '--revision=261281@main', '--builder-name', 'GTK-Linux-64-bit-Release-Build'],
-                        log_environ=True,
+                        log_environ=False,
                         timeout=1200,
                         )
             .exit(0),
@@ -1903,7 +1925,7 @@ class TestGenerateUploadBundleSteps(BuildStepMixinAdditions, unittest.TestCase):
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         command=['Tools/Scripts/generate-bundle', '--release', '--platform=gtk', '--bundle=MiniBrowser', '--syslibs=bundle-all', '--compression=tar.xz', '--compression-level=9', '--revision=261281@main', '--builder-name', 'GTK-Linux-64-bit-Release-Build'],
-                        log_environ=True,
+                        log_environ=False,
                         timeout=1200,
                         )
             .exit(2),
@@ -1923,7 +1945,7 @@ class TestGenerateUploadBundleSteps(BuildStepMixinAdditions, unittest.TestCase):
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'Tools/Scripts/test-bundle --platform=gtk --bundle-type=universal WebKitBuild/MiniBrowser_gtk_release.tar.xz 2>&1 | python3 Tools/Scripts/filter-test-logs test-bundle'],
-                        log_environ=True,
+                        log_environ=False,
                         timeout=1200,
                         )
             .exit(0),
@@ -1942,7 +1964,7 @@ class TestGenerateUploadBundleSteps(BuildStepMixinAdditions, unittest.TestCase):
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'Tools/Scripts/test-bundle --platform=gtk --bundle-type=universal WebKitBuild/MiniBrowser_gtk_release.tar.xz 2>&1 | python3 Tools/Scripts/filter-test-logs test-bundle'],
-                        log_environ=True,
+                        log_environ=False,
                         timeout=1200,
                         )
             .log('stdio', stdout="""[BUNDLETEST][ENV-FAIL] Environment setup (deps install) failed on mageia:latest
@@ -1963,7 +1985,7 @@ class TestGenerateUploadBundleSteps(BuildStepMixinAdditions, unittest.TestCase):
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'Tools/Scripts/test-bundle --platform=gtk --bundle-type=universal WebKitBuild/MiniBrowser_gtk_release.tar.xz 2>&1 | python3 Tools/Scripts/filter-test-logs test-bundle'],
-                        log_environ=True,
+                        log_environ=False,
                         timeout=1200,
                         )
             .exit(2),
@@ -1980,7 +2002,7 @@ class TestGenerateUploadBundleSteps(BuildStepMixinAdditions, unittest.TestCase):
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         command=['Tools/Scripts/generate-bundle', '--builder-name', 'GTK-Linux-64-bit-Release-Build', '--bundle=jsc', '--syslibs=bundle-all', '--platform=gtk', '--release', '--revision=261281@main'],
-                        log_environ=True,
+                        log_environ=False,
                         timeout=1200,
                         )
             .exit(0),
@@ -1996,7 +2018,7 @@ class TestGenerateUploadBundleSteps(BuildStepMixinAdditions, unittest.TestCase):
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         command=['Tools/Scripts/generate-bundle', '--builder-name', 'GTK-Linux-64-bit-Release-Build', '--bundle=jsc', '--syslibs=bundle-all', '--platform=gtk', '--release', '--revision=261281@main'],
-                        log_environ=True,
+                        log_environ=False,
                         timeout=1200,
                         )
             .exit(2),
@@ -2012,7 +2034,7 @@ class TestGenerateUploadBundleSteps(BuildStepMixinAdditions, unittest.TestCase):
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         command=['python3', 'Tools/CISupport/Shared/transfer-archive-via-sftp', '--remote-config-file', '../../remote-minibrowser-bundle-upload-config.json', '--remote-file', 'MiniBrowser_gtk_261281@main.tar.xz', 'WebKitBuild/MiniBrowser_gtk_release.tar.xz'],
-                        log_environ=True,
+                        log_environ=False,
                         timeout=1200,
                         )
             .exit(0),
@@ -2026,7 +2048,7 @@ class TestGenerateUploadBundleSteps(BuildStepMixinAdditions, unittest.TestCase):
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         command=['python3', 'Tools/CISupport/Shared/transfer-archive-via-sftp', '--remote-config-file', '../../remote-jsc-bundle-upload-config.json', '--remote-file', '261281@main.zip', 'WebKitBuild/jsc_gtk_release.zip'],
-                        log_environ=True,
+                        log_environ=False,
                         timeout=1200,
                         )
             .exit(0),
@@ -2061,7 +2083,7 @@ class TestCheckIfNeededUpdateCrossTargetImageSteps(BuildStepMixinAdditions, unit
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         command=['python3', 'Tools/Scripts/cross-toolchain-helper', '--check-if-image-is-updated', 'deployed', '--cross-target=rpi4-64bits-mesa'],
-                        log_environ=True,
+                        log_environ=False,
                         timeout=1200,
                         )
             .exit(0),
@@ -2078,7 +2100,7 @@ class TestCheckIfNeededUpdateCrossTargetImageSteps(BuildStepMixinAdditions, unit
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         command=['python3', 'Tools/Scripts/cross-toolchain-helper', '--check-if-image-is-updated', 'deployed', '--cross-target=rpi4-64bits-mesa'],
-                        log_environ=True,
+                        log_environ=False,
                         timeout=1200,
                         )
             .exit(1),
@@ -2095,7 +2117,7 @@ class TestCheckIfNeededUpdateCrossTargetImageSteps(BuildStepMixinAdditions, unit
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         command=['python3', 'Tools/Scripts/cross-toolchain-helper', '--check-if-image-is-updated', 'running'],
-                        log_environ=True,
+                        log_environ=False,
                         timeout=1200,
                         )
             .exit(0),
@@ -2112,7 +2134,7 @@ class TestCheckIfNeededUpdateCrossTargetImageSteps(BuildStepMixinAdditions, unit
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         command=['python3', 'Tools/Scripts/cross-toolchain-helper', '--check-if-image-is-updated', 'running'],
-                        log_environ=True,
+                        log_environ=False,
                         timeout=1200,
                         )
             .exit(1),
@@ -2463,6 +2485,57 @@ exit 1''')
         with current_hostname(BUILD_WEBKIT_HOSTNAMES[0]):
             return self.run_step()
 
+    @defer.inlineCallbacks
+    def test_failure_retries_with_new_url(self):
+        generate_step = GenerateS3URL('mac-sequoia-x86_64-release', minified=True)
+        self.setup_step(UploadFileToS3('WebKitBuild/minified-release.zip', links={'compile-webkit': 'Minified Archive'}), previous_steps=[generate_step])
+        self.build.s3url = 'https://test-s3-url'
+        steps_added = []
+        self.patch(self.build, 'addStepsAfterCurrentStep', lambda steps: steps_added.extend(steps))
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir',
+                        env=dict(UPLOAD_URL='https://test-s3-url'),
+                        log_environ=False,
+                        command=['python3', 'Tools/Scripts/upload-file-to-url', '--filename', 'WebKitBuild/minified-release.zip'],
+                        timeout=1860,
+                        )
+            .exit(255),
+        )
+        self.expect_outcome(result=WARNINGS, state_string='Failed to upload WebKitBuild/minified-release.zip to S3 (attempt 1 of 3), retrying')
+        with current_hostname(BUILD_WEBKIT_HOSTNAMES[0]):
+            yield self.run_step()
+
+        self.assertEqual([step.name for step in steps_added], ['generate-s3-url', 'upload-file-to-s3'])
+        new_generate_step, new_upload_step = steps_added
+        self.assertEqual(
+            (new_generate_step.identifier, new_generate_step.extension, new_generate_step.additions, new_generate_step.content_type, new_generate_step.minified),
+            ('mac-sequoia-x86_64-release', 'zip', None, None, True),
+        )
+        self.assertEqual(
+            (new_upload_step.file, new_upload_step.links, new_upload_step.content_type, new_upload_step.attempt),
+            ('WebKitBuild/minified-release.zip', {'compile-webkit': 'Minified Archive'}, None, 2),
+        )
+
+    @defer.inlineCallbacks
+    def test_failure_after_max_attempts(self):
+        self.setup_step(UploadFileToS3('WebKitBuild/release.zip', attempt=UploadFileToS3.MAX_ATTEMPTS), previous_steps=[GenerateS3URL('mac-sequoia-x86_64-release')])
+        self.build.s3url = 'https://test-s3-url'
+        steps_added = []
+        self.patch(self.build, 'addStepsAfterCurrentStep', lambda steps: steps_added.extend(steps))
+        self.expectRemoteCommands(
+            ExpectShell(workdir='wkdir',
+                        env=dict(UPLOAD_URL='https://test-s3-url'),
+                        log_environ=False,
+                        command=['python3', 'Tools/Scripts/upload-file-to-url', '--filename', 'WebKitBuild/release.zip'],
+                        timeout=1860,
+                        )
+            .exit(255),
+        )
+        self.expect_outcome(result=FAILURE, state_string='Failed to upload WebKitBuild/release.zip to S3. Please inform an admin.')
+        with current_hostname(BUILD_WEBKIT_HOSTNAMES[0]):
+            yield self.run_step()
+        self.assertEqual(steps_added, [])
+
     def test_skipped(self):
         self.configureStep()
         self.expect_outcome(result=SKIPPED, state_string='Skipped upload to S3')
@@ -2490,10 +2563,10 @@ class TestScanBuild(BuildStepMixinAdditions, unittest.TestCase):
         self.setProperty('configuration', 'release')
 
         self.expectRemoteCommands(
-            ExpectShell(workdir=self.WORK_DIR,
+            ExpectShell(log_environ=False, workdir=self.WORK_DIR,
                         command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'/bin/rm -rf wkdir/build/{SCAN_BUILD_OUTPUT_DIR}'],
                         timeout=2 * 60 * 60).exit(0),
-            ExpectShell(workdir=self.WORK_DIR,
+            ExpectShell(log_environ=False, workdir=self.WORK_DIR,
                         command=self.EXPECTED_BUILD_COMMAND,
                         timeout=2 * 60 * 60)
             .log('stdio', stdout='scan-build-static-analyzer: No bugs found.\nTotal issue count: 123\n')
@@ -2513,11 +2586,11 @@ class TestScanBuild(BuildStepMixinAdditions, unittest.TestCase):
         self.patch(self.build, 'addStepsAfterCurrentStep', lambda s: next_steps.extend(s))
 
         self.expectRemoteCommands(
-            ExpectShell(workdir=self.WORK_DIR,
+            ExpectShell(log_environ=False, workdir=self.WORK_DIR,
                         command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'/bin/rm -rf wkdir/build/{SCAN_BUILD_OUTPUT_DIR}'],
                         timeout=2 * 60 * 60)
             .exit(0),
-            ExpectShell(workdir=self.WORK_DIR,
+            ExpectShell(log_environ=False, workdir=self.WORK_DIR,
                         command=self.EXPECTED_BUILD_COMMAND,
                         timeout=2 * 60 * 60)
             .log('stdio', stdout='ANALYZE SUCCEEDED No issues found.\n')
@@ -2546,11 +2619,11 @@ class TestScanBuild(BuildStepMixinAdditions, unittest.TestCase):
         self.setProperty('configuration', 'release')
 
         self.expectRemoteCommands(
-            ExpectShell(workdir=self.WORK_DIR,
+            ExpectShell(log_environ=False, workdir=self.WORK_DIR,
                         command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'/bin/rm -rf wkdir/build/{SCAN_BUILD_OUTPUT_DIR}'],
                         timeout=2 * 60 * 60)
             .exit(0),
-            ExpectShell(workdir=self.WORK_DIR,
+            ExpectShell(log_environ=False, workdir=self.WORK_DIR,
                         command=self.EXPECTED_BUILD_COMMAND,
                         timeout=2 * 60 * 60)
             .log('stdio', stdout='ANALYZE SUCCEEDED\n Total issue count: 300\n')
@@ -2570,11 +2643,11 @@ class TestScanBuild(BuildStepMixinAdditions, unittest.TestCase):
         self.patch(self.build, 'addStepsAfterCurrentStep', lambda s: next_steps.extend(s))
 
         self.expectRemoteCommands(
-            ExpectShell(workdir=self.WORK_DIR,
+            ExpectShell(log_environ=False, workdir=self.WORK_DIR,
                         command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', f'/bin/rm -rf wkdir/build/{SCAN_BUILD_OUTPUT_DIR}'],
                         timeout=2 * 60 * 60)
             .exit(0),
-            ExpectShell(workdir=self.WORK_DIR,
+            ExpectShell(log_environ=False, workdir=self.WORK_DIR,
                         command=self.EXPECTED_IOS_BUILD_COMMAND,
                         timeout=2 * 60 * 60)
             .log('stdio', stdout='ANALYZE SUCCEEDED No issues found.\n')
@@ -2603,7 +2676,7 @@ class TestParseStaticAnalyzerResults(BuildStepMixinAdditions, unittest.TestCase)
         command = ['python3', 'Tools/Scripts/generate-dirty-files', f'wkdir/build/{SCAN_BUILD_OUTPUT_DIR}', '--output-dir', 'wkdir/smart-pointer-result-archive/1234', '--build-dir', 'wkdir/build']
 
         self.expectRemoteCommands(
-            ExpectShell(workdir='wkdir',
+            ExpectShell(log_environ=False, workdir='wkdir',
                         command=command)
             .log('stdio', stdout='Total (24247) WebKit (327) WebCore (23920)\n')
             .exit(0),
@@ -2644,7 +2717,7 @@ class TestFindUnexpectedStaticAnalyzerResults(BuildStepMixinAdditions, unittest.
         self.configureStep()
 
         self.expectRemoteCommands(
-            ExpectShell(workdir='wkdir',
+            ExpectShell(log_environ=False, workdir='wkdir',
                         command=self.command + self.upload_options + self.configuration,
                         env={'RESULTS_SERVER_API_KEY': 'test-api-key'})
             .log('stdio', stdout='').exit(0),
@@ -2656,7 +2729,7 @@ class TestFindUnexpectedStaticAnalyzerResults(BuildStepMixinAdditions, unittest.
         self.configureStep()
 
         self.expectRemoteCommands(
-            ExpectShell(workdir='wkdir',
+            ExpectShell(log_environ=False, workdir='wkdir',
                         command=self.command + self.upload_options + self.configuration,
                         env={'RESULTS_SERVER_API_KEY': 'test-api-key'})
             .log('stdio', stdout='Total unexpected failing files: 123\nTotal unexpected passing files: 456\nTotal unexpected issues: 789\n').exit(0),
@@ -2681,11 +2754,11 @@ class TestUpdateSaferCPPBaseline(BuildStepMixinAdditions, unittest.TestCase):
         self.setProperty('buildnumber', 2)
 
         self.expectRemoteCommands(
-            ExpectShell(workdir='wkdir',
+            ExpectShell(log_environ=False, workdir='wkdir',
                         command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'rm -r wkdir/smart-pointer-result-archive/baseline'],)
             .log('stdio', stdout='')
             .exit(0),
-            ExpectShell(workdir='wkdir',
+            ExpectShell(log_environ=False, workdir='wkdir',
                         command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'cp -r wkdir/smart-pointer-result-archive/2 wkdir/smart-pointer-result-archive/baseline'],)
             .log('stdio', stdout='')
             .exit(0),
@@ -2805,7 +2878,7 @@ class TestRunTest262Tests(BuildStepMixinAdditions, unittest.TestCase):
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         timeout=3600,
-                        log_environ=True,
+                        log_environ=False,
                         command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'Tools/Scripts/test262-runner --verbose --release 2>&1 | python3 Tools/Scripts/filter-test-logs test262'],
                         )
             .exit(0),
@@ -2820,7 +2893,7 @@ class TestRunTest262Tests(BuildStepMixinAdditions, unittest.TestCase):
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         timeout=3600,
-                        log_environ=True,
+                        log_environ=False,
                         command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'Tools/Scripts/test262-runner --verbose --debug 2>&1 | python3 Tools/Scripts/filter-test-logs test262'],
                         )
             .log('stdio', stdout='''! NEW FAIL: test/built-ins/Array/prototype/at/index-non-numeric.js
@@ -2840,7 +2913,7 @@ class TestRunTest262Tests(BuildStepMixinAdditions, unittest.TestCase):
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         timeout=3600,
-                        log_environ=True,
+                        log_environ=False,
                         command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'Tools/Scripts/test262-runner --verbose --release 2>&1 | python3 Tools/Scripts/filter-test-logs test262'],
                         )
             .exit(0),
@@ -2856,7 +2929,7 @@ class TestRunTest262Tests(BuildStepMixinAdditions, unittest.TestCase):
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         timeout=3600,
-                        log_environ=True,
+                        log_environ=False,
                         command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'Tools/Scripts/test262-runner --verbose --release --gtk 2>&1 | python3 Tools/Scripts/filter-test-logs test262'],
                         )
             .exit(0),
@@ -2872,7 +2945,7 @@ class TestRunTest262Tests(BuildStepMixinAdditions, unittest.TestCase):
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         timeout=3600,
-                        log_environ=True,
+                        log_environ=False,
                         command=['/bin/bash', '--posix', '-o', 'pipefail', '-c', 'Tools/Scripts/test262-runner --verbose --debug --wpe 2>&1 | python3 Tools/Scripts/filter-test-logs test262'],
                         )
             .exit(0),
@@ -2896,7 +2969,7 @@ class TestRunBenchmarkTests(BuildStepMixinAdditions, unittest.TestCase):
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         timeout=2000,
-                        log_environ=True,
+                        log_environ=False,
                         command=['python3', 'Tools/Scripts/browserperfdash-benchmark', '--plans-from-config', '--config-file', '../../browserperfdash-benchmark-config.txt',
                                  '--browser-version', '12345@main', '--timestamp-from-repo', '.', '--build-log-url', 'http://localhost:8080/#/builders/1/builds/13'],
                         )
@@ -2913,7 +2986,7 @@ class TestRunBenchmarkTests(BuildStepMixinAdditions, unittest.TestCase):
         self.expectRemoteCommands(
             ExpectShell(workdir='wkdir',
                         timeout=2000,
-                        log_environ=True,
+                        log_environ=False,
                         command=['python3', 'Tools/Scripts/browserperfdash-benchmark', '--plans-from-config', '--config-file', '../../browserperfdash-benchmark-config.txt',
                                  '--browser-version', '12345@main', '--timestamp-from-repo', '.', '--build-log-url', 'http://localhost:8080/#/builders/1/builds/13'],
                         )

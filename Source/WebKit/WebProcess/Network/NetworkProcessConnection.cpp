@@ -285,7 +285,7 @@ void NetworkProcessConnection::didCacheResource(const ResourceRequest& request, 
     
     auto buffer = WTF::move(handle).tryWrapInSharedBuffer();
     if (!buffer) {
-        LOG_ERROR("Unable to create FragmentedSharedBuffer from ShareableResource handle for resource url %s", request.url().string().utf8());
+        LOG_ERROR("Unable to create FragmentedSharedBuffer from ShareableResource handle for resource url %s", makeUTF8CString(request.url().string()));
         return;
     }
 
@@ -293,7 +293,7 @@ void NetworkProcessConnection::didCacheResource(const ResourceRequest& request, 
 }
 #endif
 
-WebIDBConnectionToServer& NetworkProcessConnection::idbConnectionToServer()
+WebIDBConnectionToServer& NetworkProcessConnection::idbConnectionToServer() LIFETIME_BOUND
 {
     if (!m_webIDBConnection)
         m_webIDBConnection = WebIDBConnectionToServer::create(WebProcess::singleton().sessionID());
@@ -301,14 +301,14 @@ WebIDBConnectionToServer& NetworkProcessConnection::idbConnectionToServer()
     return *m_webIDBConnection;
 }
 
-WebSWClientConnection& NetworkProcessConnection::serviceWorkerConnection()
+WebSWClientConnection& NetworkProcessConnection::serviceWorkerConnection() LIFETIME_BOUND
 {
     if (!m_swConnection)
         m_swConnection = WebSWClientConnection::create();
     return *m_swConnection;
 }
 
-WebSharedWorkerObjectConnection& NetworkProcessConnection::sharedWorkerConnection()
+WebSharedWorkerObjectConnection& NetworkProcessConnection::sharedWorkerConnection() LIFETIME_BOUND
 {
     if (!m_sharedWorkerConnection)
         lazyInitialize(m_sharedWorkerConnection, WebSharedWorkerObjectConnection::create());
@@ -351,7 +351,7 @@ void NetworkProcessConnection::loadCancelledDownloadRedirectRequestInFrame(WebCo
         loadParameters.request = request;
         webPage->loadRequest(WTF::move(loadParameters));
     } else
-        RELEASE_LOG_ERROR(Process, "Trying to load Invalid page or frame for %s", request.url().string().utf8());
+        RELEASE_LOG_ERROR(Process, "Trying to load Invalid page or frame for %s", makeUTF8CString(request.url().string()));
 }
 
 #if ENABLE(WEB_RTC)

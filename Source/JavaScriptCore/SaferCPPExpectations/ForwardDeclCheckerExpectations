@@ -15,11 +15,9 @@ dfg/DFGPromotedHeapLocation.h
 ftl/FTLFormattedValue.h
 ftl/FTLState.h
 heap/HeapProfiler.h
-heap/HeapSnapshotBuilder.h
 inspector/InspectorBackendDispatchers.h
 jit/JIT.h
 jit/JITCode.h
-jit/JITWorklistThread.h
 parser/Parser.h
 parser/ParserArena.h
 runtime/ArrayConstructor.cpp

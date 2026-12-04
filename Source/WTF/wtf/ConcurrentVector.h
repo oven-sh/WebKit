@@ -35,7 +35,7 @@ namespace WTF {
 
 // An iterator for ConcurrentVector. It supports only the pre ++ operator
 template <typename T, size_t SegmentSize = 8> class ConcurrentVector;
-template <typename T, size_t SegmentSize = 8> class ConcurrentVectorIterator {
+template <typename T, size_t SegmentSize = 8> class WTF_VIEW_TYPE ConcurrentVectorIterator {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(ConcurrentVectorIterator);
 private:
     friend class ConcurrentVector<T, SegmentSize>;
@@ -81,7 +81,7 @@ private:
 // elements and another thread continues to access elements at lower indices. Only one thread can
 // append at a time, so that activity still needs locking. size() and last() are racy with append(),
 // in the sense that last() may crash if an append() is running concurrently because size()-1 does yet
-// have a segment. If you want size() to be safe with additions use appendConcurrently() but note
+// have a segment. If you want iteration to be safe with additions use appendConcurrently() but note
 // appendConcurrently() is not multi-writer safe.
 //
 // Typical users of ConcurrentVector already have some way of ensuring that by the time someone is
@@ -214,7 +214,10 @@ public:
 
     Iterator end() LIFETIME_BOUND
     {
-        return Iterator(*this, m_size);
+        size_t size = m_size;
+        // Pairs with the fence in appendConcurrently().
+        WTF::loadLoadFence();
+        return Iterator(*this, size);
     }
 
 private:
@@ -250,7 +253,7 @@ private:
 
     void ensureSegment(size_t segmentIndex)
     {
-        ASSERT_WITH_SECURITY_IMPLICATION(segmentIndex <= m_numSegments);
+        RELEASE_ASSERT(segmentIndex <= m_numSegments);
         if (segmentIndex == m_numSegments)
             allocateSegment();
     }

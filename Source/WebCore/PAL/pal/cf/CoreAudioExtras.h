@@ -45,17 +45,17 @@ inline std::span<T> mutableSpan(AudioBuffer& buffer)
     return unsafeMakeSpan(static_cast<T*>(buffer.mData), buffer.mDataByteSize / sizeof(T));
 }
 
-inline std::span<AudioBuffer> span(AudioBufferList& list)
+inline std::span<AudioBuffer> span(AudioBufferList& list LIFETIME_BOUND)
 {
     return unsafeMakeSpan(list.mBuffers, list.mNumberBuffers);
 }
 
-inline std::span<const AudioBuffer> span(const AudioBufferList& list)
+inline std::span<const AudioBuffer> span(const AudioBufferList& list LIFETIME_BOUND)
 {
     return unsafeMakeSpan(list.mBuffers, list.mNumberBuffers);
 }
 
-inline std::span<const AudioChannelDescription> span(const AudioChannelLayout& layout)
+inline std::span<const AudioChannelDescription> span(const AudioChannelLayout& layout LIFETIME_BOUND)
 {
     return unsafeMakeSpan(layout.mChannelDescriptions, layout.mNumberChannelDescriptions);
 }
@@ -81,7 +81,7 @@ inline std::unique_ptr<AudioBufferList, WTF::SystemFree<AudioBufferList>> create
         ? SystemMallocBase<AudioBufferList>::zeroedMalloc(bufferListSize.value())
         : SystemMallocBase<AudioBufferList>::malloc(bufferListSize.value()));
     bufferList->mNumberBuffers = bufferCount;
-    ASSERT(allocationSize(*bufferList) == bufferListSize.value());
+    RELEASE_ASSERT(allocationSize(*bufferList) == bufferListSize.value());
     return bufferList;
 }
 
@@ -95,7 +95,7 @@ inline std::unique_ptr<AudioChannelLayout, WTF::SystemFree<AudioChannelLayout>> 
         ? SystemMallocBase<AudioChannelLayout>::zeroedMalloc(channelLayoutSize.value())
         : SystemMallocBase<AudioChannelLayout>::malloc(channelLayoutSize.value()));
     channelLayout->mNumberChannelDescriptions = channelCount;
-    ASSERT(allocationSize(*channelLayout) == channelLayoutSize.value());
+    RELEASE_ASSERT(allocationSize(*channelLayout) == channelLayoutSize.value());
     return channelLayout;
 }
 

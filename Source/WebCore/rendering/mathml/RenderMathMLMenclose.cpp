@@ -29,6 +29,7 @@
 
 #if ENABLE(MATHML)
 
+#include "BlockPainter.h"
 #include "GraphicsContext.h"
 #include "MathMLNames.h"
 #include "PaintInfo.h"
@@ -50,7 +51,7 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderMathMLMenclose);
 // For now, we use a Bezier curve and this somewhat arbitrary value.
 const unsigned short longDivLeftSpace = 10;
 
-RenderMathMLMenclose::RenderMathMLMenclose(MathMLMencloseElement& element, Style::ComputedStyle&& style)
+RenderMathMLMenclose::RenderMathMLMenclose(MathMLMencloseElement& element, UniqueRef<Style::ComputedStyle>&& style)
     : RenderMathMLRow(Type::MathMLMenclose, element, WTF::move(style))
 {
     ASSERT(isRenderMathMLMenclose());
@@ -220,7 +221,7 @@ static void drawLine(PaintInfo& info, const LayoutUnit& xStart, const LayoutUnit
 
 void RenderMathMLMenclose::paint(PaintInfo& info, const LayoutPoint& paintOffset)
 {
-    RenderMathMLRow::paint(info, paintOffset);
+    Paint::BlockPainter::paint(*this, info, paintOffset);
 
     if (info.context().paintingDisabled() || info.phase != PaintPhase::Foreground || usedStyle().visibility() != UsedVisibility::Visible)
         return;

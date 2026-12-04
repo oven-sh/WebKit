@@ -25,10 +25,15 @@
 
 #pragma once
 
+#if !__has_feature(objc_arc)
+#error This header requires ARC. Include it only from files compiled with -fobjc-arc.
+#endif
+
 #import "BindableResource.h"
 #import <WebGPU/WebGPU.h>
 #import <WebGPU/WebGPUCpp.h>
 #import <optional>
+#import <wtf/BitVector.h>
 #import <wtf/FastMalloc.h>
 #import <wtf/Range.h>
 #import <wtf/RangeSet.h>
@@ -77,14 +82,20 @@ public:
     NODELETE void setOverrideLocation(QuerySet& otherQuerySet, uint32_t beginningOfPassIndex, uint32_t endOfPassIndex);
 
     Device& device() const { return m_device; }
-    uint32_t count() const { return m_count; }
+    NODELETE uint32_t count() const final { return m_count; }
     // std::nullopt only for invalid query sets.
-    std::optional<WebGPU::QueryType> type() const { return m_type; }
+    std::optional<WebGPU::QueryType> type() const final { return m_type; }
     id<MTLBuffer> visibilityBuffer() const { return m_visibilityBuffer; }
     NODELETE CounterSampleBuffer counterSampleBufferWithOffset() const;
 
     void setCommandEncoder(CommandEncoder&) const;
     NODELETE bool isDestroyed() const;
+    NODELETE bool isSlotWritten(uint32_t slot) const { return m_writtenSlots.get(slot); }
+    void markSlotWritten(uint32_t slot) const
+    {
+        if (slot < m_count)
+            m_writtenSlots.set(slot);
+    }
     static void destroyQuerySet(const QuerySet&);
     static CounterSampleBuffer counterSampleBufferWithOffsetForDevice(size_t, const Device&);
     static void createContainersIfNeeded();
@@ -111,6 +122,7 @@ private:
         uint32_t otherIndex;
     };
     bool m_destroyed { false };
+    mutable BitVector m_writtenSlots;
 
     // static is intentional here as the limit is per process
     static constexpr uint32_t maxCounterSampleBuffers = 32;

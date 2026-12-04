@@ -60,14 +60,14 @@ public:
     void defaultEventHandler(Event&);
 
     bool hasRel(Relation) const;
-    DOMTokenList& relList();
+    DOMTokenList& relList() LIFETIME_BOUND;
 
     String referrerPolicyForBindings() const;
     ReferrerPolicy referrerPolicy() const;
 
 private:
     MathMLAnchorElement(const QualifiedName&, Document&);
-    RenderPtr<RenderElement> createElementRenderer(Style::ComputedStyle&&, const RenderTreePosition&) final;
+    RenderPtr<RenderElement> createElementRenderer(UniqueRef<Style::ComputedStyle>&&, const RenderTreePosition&) final;
 
     AtomString effectiveTarget() const;
 

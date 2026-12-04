@@ -499,7 +499,8 @@ bool CalleeSummarizerForLinkEffects::isSuperConstructorRead(FunctionID id, const
 bool CalleeSummarizerForLinkEffects::ownsPrototype(FunctionID id) const
 {
     const Function& function = m_program.at(id);
-    return isClassConstructorOf(function.kind) || (function.kind == FunctionKind::Plain && !function.isCoroutine());
+    // A function of the library is made without one.
+    return isClassConstructorOf(function.kind) || (function.kind == FunctionKind::Plain && !function.isCoroutine() && !isLibraryCode(m_program, function));
 }
 
 template<typename Functor>
@@ -1392,6 +1393,21 @@ void CalleeSummarizerForLinkEffects::findCodeEnteredByCall(FunctionID id, const 
     case SummaryCall::Callee::Builtin:
         break;
     }
+    if (call.isConstruction) {
+        PropertyKeyID prototype = m_program.keyOf(BuiltinNames::prototype);
+        auto lookForPrototype = [&](FunctionID callee) {
+            if (prototype && !found.mayBeUnseen && m_program.at(callee).kind == FunctionKind::Plain)
+                lookOffFunction(callee, prototype, MethodKind::Getter, false, found);
+        };
+        if (call.callee == SummaryCall::Callee::Binding && call.function)
+            lookForPrototype(call.function);
+        for (FunctionID callee : callees.listed())
+            lookForPrototype(callee);
+        for (uint32_t shared : callees.shared()) {
+            for (FunctionID callee : m_flow.calleesOfSharedCalls[shared].listed())
+                lookForPrototype(callee);
+        }
+    }
 
     Effects ofRows = Effects::none();
     for (BuiltinID builtin : builtinsEnteredBy(id, summary, index)) {
@@ -1751,7 +1767,7 @@ void writePrototypeObjectsThatAreSettled(const LinkFlow& flow, LinkTables& table
             continue;
         const LinkedFunction& function = tables.functions[record.constructor.index()];
         layout.prototypeObjectIsSettledAheadOfEveryObject = function.prototypePropertyStaysAsMade;
-        if (!flow.findsPlainProperties(record.constructor))
+        if (!flow.findsPlainProperties(record.constructor, tables))
             continue;
         for (const SummaryStoreOnPrototype& laid : std::ranges::equal_range(flow.storesBeforeInstances, record.constructor, { }, &SummaryStoreOnPrototype::function)) {
             if (laid.kind == SummaryStoreOnPrototype::Kind::LiteralBeforeInstances)

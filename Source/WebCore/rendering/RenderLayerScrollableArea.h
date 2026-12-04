@@ -72,7 +72,7 @@ public:
 
     void clear();
 
-    RenderMarquee* marquee() const { return m_marquee.get(); }
+    RenderMarquee* marquee() const LIFETIME_BOUND { return m_marquee.get(); }
     void updateMarqueePosition();
     void createOrDestroyMarquee();
 
@@ -124,6 +124,7 @@ public:
     NODELETE Style::ScrollbarGutter scrollbarGutterStyle() const final;
     NODELETE ScrollbarWidth scrollbarWidthStyle() const final;
     std::optional<ScrollbarColor> scrollbarColorStyle() const final;
+    std::optional<ScrollbarStyle> scrollbarStyleOverride() const final;
 
     bool requiresScrollPositionReconciliation() const { return m_requiresScrollPositionReconciliation; }
     void setRequiresScrollPositionReconciliation(bool requiresReconciliation = true) { m_requiresScrollPositionReconciliation = requiresReconciliation; }
@@ -153,6 +154,7 @@ public:
 public:
     // All methods in this section override ScrollableaArea methods (final).
     void availableContentSizeChanged(AvailableSizeChangeReason) final;
+    void scrollbarStyleChanged(ScrollbarStyle, bool forceUpdate) final;
 
     NativeScrollbarVisibility horizontalNativeScrollbarVisibility() const final;
     NativeScrollbarVisibility verticalNativeScrollbarVisibility() const final;
@@ -161,8 +163,8 @@ public:
 
     ScrollPosition scrollPosition() const final { return m_scrollPosition; }
 
-    Scrollbar* horizontalScrollbar() const final { return m_hBar.get(); }
-    Scrollbar* verticalScrollbar() const final { return m_vBar.get(); }
+    Scrollbar* horizontalScrollbar() const LIFETIME_BOUND final { return m_hBar.get(); }
+    Scrollbar* verticalScrollbar() const LIFETIME_BOUND final { return m_vBar.get(); }
     ScrollableArea* enclosingScrollableArea() const final;
 
     bool handleWheelEventForScrolling(const PlatformWheelEvent&, std::optional<WheelScrollGestureState>) final;
@@ -185,7 +187,7 @@ public:
     NODELETE GraphicsLayer* layerForVerticalScrollbar() const final;
     NODELETE GraphicsLayer* layerForScrollCorner() const final;
 
-    bool usesCompositedScrolling() const final;
+    NODELETE bool usesCompositedScrolling() const final;
     bool usesAsyncScrolling() const final;
 
     NODELETE bool shouldPlaceVerticalScrollbarOnLeft() const final;
@@ -213,6 +215,7 @@ public:
     bool isRubberBandInProgress() const final;
     NODELETE bool forceUpdateScrollbarsOnMainThreadForPerformanceTesting() const final;
     bool isScrollSnapInProgress() const final;
+    bool prefersSmoothScrolling() const final;
     NODELETE bool scrollAnimatorEnabled() const final;
     NODELETE bool mockScrollbarsControllerEnabled() const final;
     void logMockScrollbarsControllerMessage(const String&) const final;
@@ -259,7 +262,7 @@ public:
     LayoutRect scrollRectToVisible(const LayoutRect& absoluteRect, const ScrollRectToVisibleOptions&);
     std::optional<LayoutRect> updateScrollPositionForScrollIntoView(const ScrollPositionChangeOptions&, const LayoutSize& revealOffset, const LayoutRect& localExposeRect);
 
-    ScrollAnchoringController* scrollAnchoringController() const final { return m_scrollAnchoringController.get(); }
+    ScrollAnchoringController* scrollAnchoringController() const LIFETIME_BOUND final { return m_scrollAnchoringController.get(); }
 
     void updateAnchorPositionedAfterScroll() final;
 
@@ -285,6 +288,7 @@ private:
     void computeScrollOrigin();
 
     void updateScrollableAreaSet(bool hasOverflow);
+    void setNeedsLayoutForScrollbarsChange();
 
     void updateScrollCornerStyle();
     void updateResizerStyle();
@@ -296,7 +300,7 @@ private:
     void clearResizer();
 
     void updateScrollbarPresenceAndState(std::optional<bool> hasHorizontalOverflow = std::nullopt, std::optional<bool> hasVerticalOverflow = std::nullopt);
-    void registerScrollableAreaForAnimatedScroll();
+    void registerScrollableAreaForAnimatedScroll() final;
 
     float deviceScaleFactor() const final;
     void scrollDidEnd() final;

@@ -38,10 +38,10 @@ class RenderMathMLFenced final : public RenderMathMLRow {
     WTF_MAKE_TZONE_ALLOCATED(RenderMathMLFenced);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderMathMLFenced);
 public:
-    RenderMathMLFenced(MathMLRowElement&, Style::ComputedStyle&&);
+    RenderMathMLFenced(MathMLRowElement&, UniqueRef<Style::ComputedStyle>&&);
     virtual ~RenderMathMLFenced();
 
-    StringImpl* separators() const { return m_separators.get(); }
+    StringImpl* separators() const LIFETIME_BOUND { return m_separators.get(); }
     String openingBrace() const { return m_open; }
     String closingBrace() const { return m_close; }
 

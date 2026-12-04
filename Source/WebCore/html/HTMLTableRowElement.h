@@ -52,6 +52,8 @@ public:
 
 private:
     HTMLTableRowElement(const QualifiedName&, Document&);
+
+    const ImmutableStyleProperties* additionalPresentationalHintStyle() const final;
 };
 
 } // namespace

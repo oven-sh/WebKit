@@ -398,6 +398,7 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
     get assertionFailuresBreakpoint() { return this._assertionFailuresBreakpoint; }
     get allMicrotasksBreakpoint() { return this._allMicrotasksBreakpoint; }
     get breakpoints() { return this._breakpoints; }
+    get symbolicBreakpoints() { return this._symbolicBreakpoints; }
 
     createAssertionFailuresBreakpoint(options = {})
     {
@@ -786,6 +787,18 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
     continueUntilNextRunLoop(target)
     {
         return this.dataForTarget(target).continueUntilNextRunLoop();
+    }
+
+    resumeThread(target)
+    {
+        let targetData = this.dataForTarget(target);
+
+        // A frame target pauses independently of everything else, so resuming one is a full resume.
+        // Other targets live in the page's process, so keep the bounded advance (bug 164305): resuming
+        // fully would let the target run free while the rest of the process is still paused.
+        if (target instanceof WI.FrameTarget)
+            return targetData.resumeIfNeeded();
+        return targetData.continueUntilNextRunLoop();
     }
 
     continueToLocation(script, lineNumber, columnNumber)
@@ -1324,7 +1337,8 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
 
         function didSetBreakpoint(target, error, breakpointIdentifier, locations) {
             if (error) {
-                WI.reportInternalError(error);
+                if (!target.isDestroyed)
+                    WI.reportInternalError(error);
                 return;
             }
 
@@ -1375,7 +1389,8 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
         function didRemoveBreakpoint(target, error)
         {
             if (error) {
-                WI.reportInternalError(error);
+                if (!target.isDestroyed)
+                    WI.reportInternalError(error);
                 return;
             }
 
@@ -1639,8 +1654,8 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
         if (breakpoint.disabled)
             return;
 
-        console.assert(breakpoint.editable);
-        if (!breakpoint.editable)
+        console.assert(breakpoint.supportsOptions);
+        if (!breakpoint.supportsOptions)
             return;
 
         // Remove the breakpoint with its old id.
@@ -1826,11 +1841,6 @@ WI.DebuggerManager = class DebuggerManager extends WI.Object
     _mainResourceDidChange(event)
     {
         this._tryAssociateScripts(event.target.mainResource);
-
-        if (!event.target.isMainFrame())
-            return;
-
-        this._didResumeInternal(WI.mainTarget);
     }
 
     _handleResourceAdded(event)

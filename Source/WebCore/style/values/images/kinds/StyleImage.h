@@ -29,6 +29,7 @@
 #include <WebCore/FloatSize.h>
 #include <WebCore/Image.h>
 #include <WebCore/RenderObject.h>
+#include <WebCore/StyleImageClientSet.h>
 #include <WebCore/StylePrimitiveNumeric.h>
 #include <WebCore/StyleURL.h>
 #include <wtf/RefCountedAndCanMakeWeakPtr.h>
@@ -73,23 +74,27 @@ public:
     virtual Ref<CSSValue> computedStyleValue(const Style::ComputedStyle&) const = 0;
     virtual Ref<DeprecatedCSSOMValue> computedStyleDeprecatedCSSOMValue(CSSValuePool&, const Style::ComputedStyle&, CSSStyleDeclaration&) const = 0;
 
-    // Opaque representation.
-    virtual WrappedImagePtr data() const = 0;
-
     // Loading.
     virtual bool isPending() const = 0;
     virtual void load(CachedResourceLoader&, const ResourceLoaderOptions&) = 0;
     virtual bool isLoaded(const RenderElement*) const { return true; }
-    virtual bool errorOccurred() const { return false; }
+    NODELETE virtual bool errorOccurred() const { return false; }
     virtual bool usesDataProtocol() const { return false; }
     virtual bool hasImage() const { return false; }
     virtual bool hasDecodedImage() const { return true; }
     virtual URL url() const { return { }; }
 
     // Clients.
-    virtual void addClient(RenderElement&) = 0;
-    virtual void removeClient(RenderElement&) = 0;
-    virtual bool hasClient(RenderElement&) const = 0;
+    void addClient(ImageClient&);
+    void removeClient(ImageClient&);
+    bool hasClient(const ImageClient& client) const { return m_clients.contains(client); }
+    const ImageClientSet& clients() const LIFETIME_BOUND { return m_clients; }
+
+    virtual void sendInitialNotifications(ImageClient&, const Image& /* shownImage */) const { }
+
+    virtual void addClientWaitingForAsyncDecoding(ImageClient&) { }
+    virtual bool isClientWaitingForAsyncDecoding(const ImageClient&) const { return false; }
+    virtual void removeAllClientsWaitingForAsyncDecoding() { }
 
     // Size / scale.
     virtual Resolution<> imageResolution() const { return 1; }
@@ -99,9 +104,10 @@ public:
     ConcreteObjectSize negotiate(const RenderElement&, const ImageSizingContext&) const;
 
     // Platform Image.
-    virtual WebCore::CachedImage* cachedImage() const { return nullptr; }
+    NODELETE virtual WebCore::CachedImage* cachedImage() const { return nullptr; }
     virtual bool currentFrameIsComplete(const RenderElement*) const { return true; }
     virtual std::optional<IntPoint> hotSpot() const { return std::nullopt; }
+    virtual ColorSpace colorSpace(const ColorSpace& defaultColorSpace = ColorSpace::SRGB()) const { return defaultColorSpace; }
 
     // Multiple Image selection.
     virtual Image* selectedImage() { return this; }
@@ -115,8 +121,10 @@ public:
     virtual bool containsCurrentColor() const = 0;
     virtual bool canDrawAtSize(const RenderElement&, const FloatSize& size) const { return !size.isEmpty(); }
     virtual bool drawsSVGImage() const { return false; }
+    virtual bool hasHDRContent() const { return false; }
     virtual WTF::String accessibilityDescription() const { return { }; }
     virtual bool isAnimated() const { return false; }
+    virtual bool hasAnimation() const { return isAnimated() || drawsSVGImage(); }
     virtual void startAnimation() { }
     virtual void stopAnimation() { }
     virtual void clearAnimationOverride() { }
@@ -142,11 +150,12 @@ public:
     ALWAYS_INLINE bool isCachedImage() const { return m_type == Type::CachedImage; }
     ALWAYS_INLINE bool isCursorImage() const { return m_type == Type::CursorImage; }
     ALWAYS_INLINE bool isImageSet() const { return m_type == Type::ImageSet; }
-    ALWAYS_INLINE bool isGeneratedImage() const { return isFilterImage() || isCanvasImage() || isCrossfadeImage() || isGradientImage() || isMeshGradientImage() || isNamedImage() || isColorImage() || isPaintImage() || isInvalidImage(); }
+    ALWAYS_INLINE bool isGeneratedImage() const { return isFilterImage() || isCanvasImage() || isCrossfadeImage() || isGradientImage() || isFreeformGradientImage() || isMeshGradientImage() || isNamedImage() || isColorImage() || isPaintImage() || isInvalidImage(); }
     ALWAYS_INLINE bool isFilterImage() const { return m_type == Type::FilterImage; }
     ALWAYS_INLINE bool isCanvasImage() const { return m_type == Type::CanvasImage; }
     ALWAYS_INLINE bool isCrossfadeImage() const { return m_type == Type::CrossfadeImage; }
     ALWAYS_INLINE bool isGradientImage() const { return m_type == Type::GradientImage; }
+    ALWAYS_INLINE bool isFreeformGradientImage() const { return m_type == Type::FreeformGradientImage; }
     ALWAYS_INLINE bool isMeshGradientImage() const { return m_type == Type::MeshGradientImage; }
     ALWAYS_INLINE bool isNamedImage() const { return m_type == Type::NamedImage; }
     ALWAYS_INLINE bool isColorImage() const { return m_type == Type::ColorImage; }
@@ -164,6 +173,7 @@ protected:
         CanvasImage,
         CrossfadeImage,
         GradientImage,
+        FreeformGradientImage,
         MeshGradientImage,
         NamedImage,
         ColorImage,
@@ -175,6 +185,12 @@ protected:
         : m_type { type }
     {
     }
+
+    virtual void didAddFirstClient() { }
+    virtual void didRemoveLastClient() { }
+
+    virtual void didAddClient(ImageClient&) { }
+    virtual void didRemoveClient(ImageClient&) { }
 
     static FloatRect mapSourceToSize(const FloatRect&, ConcreteObjectSize, const FloatSize&);
     static FloatRect mapSizeToSource(const FloatRect&, const FloatSize&, ConcreteObjectSize);
@@ -196,7 +212,7 @@ protected:
     static ImageDrawResult drawResolvedTiled(GraphicsContext&, ImageBuffer&, const ImageDrawDescriptor&, const FloatRect& destination, const FloatPoint& phase, const FloatSize& tileSize, const FloatSize& spacing);
     static ImageDrawResult drawResolvedNinePiece(GraphicsContext&, ImageBuffer&, const ImageDrawDescriptor&, const NinePieceGeometry&);
 
-    static ImageDrawResult drawPatternBuffer(GraphicsContext&, ImageBuffer&, const ImageDrawDescriptor&, const FloatRect& destination, const FloatRect& tile, const AffineTransform&, const FloatPoint& phase, const FloatSize& spacing);
+    static ImageDrawResult drawPatternBuffer(GraphicsContext&, ImageBuffer&, const FloatSize&, const ImageDrawDescriptor&, const FloatRect& destination, const FloatRect& tile, const AffineTransform&, const FloatPoint& phase, const FloatSize& spacing);
 
     using DestinationPaint = ImageDrawResult(GraphicsContext&);
     using PatternBufferPaint = void(GraphicsContext&);
@@ -232,6 +248,9 @@ private:
 
 protected:
     Type m_type;
+
+private:
+    ImageClientSet m_clients;
 };
 
 } // namespace Style

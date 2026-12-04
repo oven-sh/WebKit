@@ -56,6 +56,8 @@ typedef struct _WebKitInputMethodContextMock {
     // Offset of the input method caret inside the preedit, or -1 for the end of the preedit.
     // Counted in bytes, like GString::len, which matches the ASCII preedits used here.
     int preeditCursorOffset;
+    // End of the underline under the preedit, or -1 for the end of the preedit. Counted in bytes too.
+    int preeditUnderlineEnd;
     char* surroundingText;
     unsigned surroundingCursorIndex;
     unsigned surroundingSelectionIndex;
@@ -103,7 +105,7 @@ static void webkitInputMethodContextMockGetPreedit(WebKitInputMethodContext* con
     if (text)
         *text = mock->preedit ? g_strdup(mock->preedit->str) : g_strdup("");
     if (underlines)
-        *underlines = mock->preedit ? g_list_prepend(*underlines, webkit_input_method_underline_new(0, mock->preedit->len)) : nullptr;
+        *underlines = mock->preedit ? g_list_prepend(*underlines, webkit_input_method_underline_new(0, mock->preeditUnderlineEnd < 0 ? mock->preedit->len : std::min<unsigned>(mock->preeditUnderlineEnd, mock->preedit->len))) : nullptr;
     if (cursorOffset) {
         if (!mock->preedit)
             *cursorOffset = 0;
@@ -313,6 +315,7 @@ static void webkit_input_method_context_mock_class_init(WebKitInputMethodContext
 static void webkit_input_method_context_mock_init(WebKitInputMethodContextMock* mock)
 {
     mock->preeditCursorOffset = -1;
+    mock->preeditUnderlineEnd = -1;
 }
 
 class InputMethodTest: public WebViewTest {
@@ -516,6 +519,29 @@ public:
         waitUntilInputMethodDisabled();
     }
 
+    // When an element is blurred, WebPage::setInputMethodState() doesn't reset the input method state
+    // right away: WebPage::elementDidBlur() does it in the next run loop iteration, unless an element
+    // gets the focus in the meantime. The result of a script run after that is received after the reset.
+    void waitForPendingInputMethodResetAfterBlur()
+    {
+        runJavaScriptAndWaitUntilFinished("void 0", nullptr);
+    }
+
+#if ENABLE(WPE_PLATFORM)
+    void setViewFocused(bool focused)
+    {
+        auto* view = webkit_web_view_get_wpe_view(m_webView.get());
+        if (focused)
+            wpe_view_focus_in(view);
+        else
+            wpe_view_focus_out(view);
+        assertJavaScriptBecomesTrue(focused ? "document.hasFocus()" : "!document.hasFocus()");
+        // The page gets a blur event when the view loses the focus.
+        if (!focused)
+            waitForPendingInputMethodResetAfterBlur();
+    }
+#endif
+
     void resetEditable()
     {
         runJavaScriptAndWaitUntilFinished("document.getElementById('editable').value = ''", nullptr);
@@ -649,6 +675,7 @@ public:
     }
 
     void setPreeditCursorOffset(int offset) { m_context->preeditCursorOffset = offset; }
+    void setPreeditUnderlineEnd(int end) { m_context->preeditUnderlineEnd = end; }
 
     void waitForCursorAreaCount(unsigned count, unsigned timeoutMilliseconds = 0)
     {
@@ -1673,6 +1700,65 @@ static void testWebKitInputMethodContextPreeditCursor(InputMethodTest* test, gco
     test->keyStrokeAndWaitForEvents(KEY(Escape), 3);
 }
 
+static void testWebKitInputMethodContextPreeditCursorMove(InputMethodTest* test, gconstpointer)
+{
+    test->loadHtml(testHTML, nullptr);
+    test->waitUntilLoadFinished();
+
+    test->focusEditableAndWaitUntilInputMethodEnabled();
+
+    test->keyStrokeAndWaitForEvents(KEY(w), 4, { WebViewTest::Modifiers::Control, WebViewTest::Modifiers::Shift });
+    test->keyStrokeAndWaitForEvents(KEY(g), 7);
+    test->keyStrokeAndWaitForEvents(KEY(t), 10);
+    test->m_events.clear();
+    g_assert_cmpuint(test->editableSelectionStart(), ==, 3);
+    test->runJavaScriptAndWaitUntilFinished("window.inputTypes = []; input.addEventListener('beforeinput', event => inputTypes.push(event.inputType))", nullptr);
+
+    // The input method moves its caret inside the preedit without changing the text.
+    test->setPreeditCursorOffset(1);
+    g_signal_emit_by_name(test->m_context.get(), "preedit-changed", nullptr);
+    {
+        auto editableValue = test->editableValue();
+        g_assert_cmpstr(editableValue.get(), ==, "wgt");
+    }
+    g_assert_cmpuint(test->editableSelectionStart(), ==, 1);
+    g_assert_cmpuint(test->editableSelectionEnd(), ==, 1);
+    g_assert_cmpuint(test->m_events.size(), ==, 2);
+    g_assert_true(test->m_events[0].type == InputMethodTest::Event::Type::KeyDown);
+    g_assert_cmpuint(test->m_events[0].keyCode, ==, 229);
+    g_assert_true(test->m_events[1].type == InputMethodTest::Event::Type::CompositionUpdate);
+    ASSERT_CMP_CSTRING(test->m_events[1].data, ==, "wgt");
+    test->m_events.clear();
+    {
+        auto* jsResult = test->runJavaScriptAndWaitUntilFinished("JSON.stringify(inputTypes)", nullptr);
+        GUniquePtr<char> inputTypes(WebViewTest::javascriptResultToCString(jsResult));
+        g_assert_cmpstr(inputTypes.get(), ==, "[\"insertCompositionText\"]");
+    }
+
+    // And back to the end.
+    test->setPreeditCursorOffset(3);
+    g_signal_emit_by_name(test->m_context.get(), "preedit-changed", nullptr);
+    g_assert_cmpuint(test->editableSelectionStart(), ==, 3);
+    g_assert_cmpuint(test->editableSelectionEnd(), ==, 3);
+    test->m_events.clear();
+
+    // An update with nothing changed is still ignored.
+    g_signal_emit_by_name(test->m_context.get(), "preedit-changed", nullptr);
+    g_assert_cmpuint(test->editableSelectionStart(), ==, 3);
+    g_assert_true(test->m_events.isEmpty());
+
+    // An update that only changes the underlines, as when a Japanese input method moves to another clause.
+    test->setPreeditUnderlineEnd(1);
+    g_signal_emit_by_name(test->m_context.get(), "preedit-changed", nullptr);
+    g_assert_cmpuint(test->editableSelectionStart(), ==, 3);
+    g_assert_cmpuint(test->m_events.size(), ==, 2);
+    g_assert_true(test->m_events[1].type == InputMethodTest::Event::Type::CompositionUpdate);
+    ASSERT_CMP_CSTRING(test->m_events[1].data, ==, "wgt");
+    test->m_events.clear();
+
+    test->keyStrokeAndWaitForEvents(KEY(Escape), 3);
+}
+
 static void testWebKitInputMethodContextPreeditOverSelection(InputMethodTest* test, gconstpointer)
 {
     test->loadHtml(testHTML, nullptr);
@@ -1835,11 +1921,9 @@ static void testWebKitInputMethodContextFocusBlurRefocus(InputMethodTest* test, 
     test->waitForSurroundingText("one");
 
     // Calling blur() and then focus() on the field in the same task is not a focus change for the embedder.
-    // The second script makes sure that a reset held back until the next run loop iteration, if any,
-    // has reached the UI process before checking the counters.
     test->clearInputMethodCounters();
     test->runJavaScriptAndWaitUntilFinished("editable.blur(); editable.focus()", nullptr);
-    test->runJavaScriptAndWaitUntilFinished("void 0", nullptr);
+    test->waitForPendingInputMethodResetAfterBlur();
     test->assertJavaScriptBecomesTrue("document.activeElement.id === 'editable'");
     g_assert_cmpuint(test->focusOutCount(), ==, 0);
     g_assert_cmpuint(test->focusInCount(), ==, 0);
@@ -1858,7 +1942,7 @@ static void testWebKitInputMethodContextFocusBlurRefocus(InputMethodTest* test, 
     test->clearInputMethodCounters();
     test->runJavaScriptAndWaitUntilFinished("editable.blur(); second.focus()", nullptr);
     test->waitForSurroundingText("two");
-    test->runJavaScriptAndWaitUntilFinished("void 0", nullptr);
+    test->waitForPendingInputMethodResetAfterBlur();
     g_assert_cmpuint(test->focusOutCount(), ==, 0);
     g_assert_cmpuint(test->focusInCount(), ==, 0);
     g_assert_cmpuint(test->contentTypeNotificationCount(), ==, 0);
@@ -1893,7 +1977,7 @@ static void testWebKitInputMethodContextBlurRefocusInteraction(InputMethodTest* 
     test->clearInputMethodCounters();
     test->clickMouseButton(20, 65);
     test->waitForContentType(WEBKIT_INPUT_PURPOSE_FREE_FORM, 0);
-    test->runJavaScriptAndWaitUntilFinished("void 0", nullptr);
+    test->waitForPendingInputMethodResetAfterBlur();
     test->assertJavaScriptBecomesTrue("document.activeElement.id === 'editable'");
     g_assert_cmpuint(test->focusOutCount(), ==, 0);
     g_assert_cmpuint(test->focusInCount(), ==, 0);
@@ -1972,8 +2056,8 @@ static void testWebKitInputMethodContextViewFocusOutAndIn(InputMethodTest* test,
         return;
 
     // A field focused by a user interaction gets the input method back, with the cursor area and the surrounding text.
-    // The page getting the focus back is not a user interaction, so the on-screen keyboard is inhibited until the user
-    // taps the field again.
+    // The page getting the focus back is not a user interaction, so by default the on-screen keyboard is inhibited
+    // until the user taps the field again.
     clickFieldAndWaitUntilInputMethodEnabled(test);
     test->runJavaScriptAndWaitUntilFinished("editable.value = 'abc'; editable.setSelectionRange(3, 3)", nullptr);
     hideViewAndWaitUntilPageUnfocused(test);
@@ -2052,6 +2136,27 @@ static void testWebKitInputMethodContextViewFocusOutAndInVisibleContentEditable(
     g_assert_true(test->isInputMethodEnabled());
     g_assert_cmpuint(test->focusInCount(), ==, 1);
     waitForCursorAreaAndSurroundingText(test);
+}
+
+static void testWebKitInputMethodContextViewFocusOutAndInShowOnScreenKeyboard(InputMethodTest* test, gconstpointer)
+{
+    webkit_settings_set_show_on_screen_keyboard_on_view_focus(webkit_web_view_get_settings(test->webView()), TRUE);
+    if (!loadFieldForViewFocusTest(test))
+        return;
+
+    // With show-on-screen-keyboard-on-view-focus, the field gets the on-screen keyboard back, even if a script
+    // focused it.
+    test->focusEditableAndWaitUntilInputMethodEnabled();
+    g_assert_cmpuint(test->hints(), ==, WEBKIT_INPUT_HINT_INHIBIT_OSK);
+    hideViewAndWaitUntilPageUnfocused(test);
+    g_assert_false(test->isInputMethodEnabled());
+
+    test->clearInputMethodCounters();
+    showViewAndWaitUntilPageFocused(test);
+    test->assertJavaScriptBecomesTrue("document.activeElement.id === 'editable'");
+    g_assert_true(test->isInputMethodEnabled());
+    g_assert_cmpuint(test->focusInCount(), ==, 1);
+    g_assert_cmpuint(test->hints(), ==, WEBKIT_INPUT_HINT_NONE);
 }
 
 static void testWebKitInputMethodContextViewFocusOutRefocus(InputMethodTest* test, gconstpointer)
@@ -2162,6 +2267,79 @@ static void testWebKitInputMethodContextViewFocusOutTypeChange(InputMethodTest* 
     g_assert_cmpuint(test->focusInCount(), ==, 1);
     g_assert_cmpuint(test->purpose(), ==, WEBKIT_INPUT_PURPOSE_EMAIL);
     g_assert_cmpuint(test->hints(), ==, WEBKIT_INPUT_HINT_INHIBIT_OSK);
+}
+
+static void testWebKitInputMethodContextBlurWhileViewUnfocused(InputMethodTest* test, gconstpointer)
+{
+    if (!test->m_display) {
+        g_test_skip("The view focus can only be changed with the WPE platform API");
+        return;
+    }
+
+    test->loadHtml("<input id='editable' type='text' spellcheck='false'>", nullptr);
+    test->waitUntilLoadFinished();
+    test->focusEditableAndWaitUntilInputMethodEnabled();
+
+    // The page gets a blur event when the view loses the focus, but the field keeps the focus.
+    // The input method context gets a single focus out.
+    test->clearInputMethodCounters();
+    test->setViewFocused(false);
+    test->assertJavaScriptBecomesTrue("document.activeElement.id === 'editable'");
+    g_assert_cmpuint(test->focusOutCount(), ==, 1);
+    g_assert_false(test->isInputMethodEnabled());
+
+    // Blurring the field while the view is unfocused doesn't send another focus out.
+    test->runJavaScriptAndWaitUntilFinished("editable.blur()", nullptr);
+    test->waitForPendingInputMethodResetAfterBlur();
+    test->assertJavaScriptBecomesTrue("document.activeElement === document.body");
+    g_assert_cmpuint(test->focusOutCount(), ==, 1);
+    g_assert_cmpuint(test->focusInCount(), ==, 0);
+}
+
+static void testWebKitInputMethodContextFocusWhileViewUnfocused(InputMethodTest* test, gconstpointer)
+{
+    if (!test->m_display) {
+        g_test_skip("The view focus can only be changed with the WPE platform API");
+        return;
+    }
+
+    test->loadHtml("<input id='editable' type='text' value='one' spellcheck='false'>", nullptr);
+    test->waitUntilLoadFinished();
+    test->setViewFocused(false);
+
+    // Focusing and blurring the field while the view is unfocused doesn't notify the input method
+    // context of a focus in or out: it never got a focus in. The surrounding text is sent, though,
+    // so it is cached.
+    test->clearInputMethodCounters();
+    test->runJavaScriptAndWaitUntilFinished("editable.focus()", nullptr);
+    test->assertJavaScriptBecomesTrue("document.activeElement.id === 'editable'");
+    test->waitForSurroundingCount(1, 1000);
+    g_assert_cmpuint(test->focusInCount(), ==, 0);
+    test->runJavaScriptAndWaitUntilFinished("editable.blur()", nullptr);
+    test->waitForPendingInputMethodResetAfterBlur();
+    test->assertJavaScriptBecomesTrue("document.activeElement === document.body");
+    g_assert_cmpuint(test->focusInCount(), ==, 0);
+    g_assert_cmpuint(test->focusOutCount(), ==, 0);
+
+    // Focusing the field again once the view has the focus sends the surrounding text again,
+    // although it hasn't changed.
+    test->setViewFocused(true);
+    test->clearInputMethodCounters();
+    test->focusEditableAndWaitUntilInputMethodEnabled();
+    test->waitForSurroundingCount(1, 1000);
+    g_assert_cmpuint(test->focusInCount(), ==, 1);
+
+    // A field focused while the view is unfocused gets the focus in when the view gets the focus.
+    test->unfocusEditableAndWaitUntilInputMethodDisabled();
+    test->setViewFocused(false);
+    test->clearInputMethodCounters();
+    test->runJavaScriptAndWaitUntilFinished("editable.focus()", nullptr);
+    g_assert_cmpuint(test->focusInCount(), ==, 0);
+    test->setViewFocused(true);
+    test->waitUntilInputMethodEnabled();
+    g_assert_cmpuint(test->focusInCount(), ==, 1);
+    g_assert_cmpuint(test->focusOutCount(), ==, 0);
+    g_assert_cmpuint(test->hints() & WEBKIT_INPUT_HINT_INHIBIT_OSK, ==, WEBKIT_INPUT_HINT_INHIBIT_OSK);
 }
 #endif
 
@@ -2439,6 +2617,30 @@ static void testWebKitInputMethodContextContentType(InputMethodTest* test, gcons
     g_assert_cmpuint(test->hints(), ==, WEBKIT_INPUT_HINT_SPELLCHECK | WEBKIT_INPUT_HINT_UPPERCASE_CHARS | WEBKIT_INPUT_HINT_INHIBIT_OSK);
     test->unfocusEditableAndWaitUntilInputMethodDisabled();
 }
+
+#if ENABLE(WPE_PLATFORM)
+static void testWebKitInputMethodContextPlatformHints(InputMethodTest* test, gconstpointer)
+{
+    if (!test->m_display) {
+        g_test_skip("The WPE legacy API has no platform input method context");
+        return;
+    }
+
+    // A web view created without a display uses the mock one, which keeps its platform input method context.
+    GRefPtr<WebKitWebView> webView = adoptGRef(WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW, nullptr)));
+    test->assertObjectIsDeletedWhenTestFinishes(G_OBJECT(webView.get()));
+    auto* context = webkit_web_view_get_input_method_context(webView.get());
+    auto* platformContext = WPE_INPUT_METHOD_CONTEXT(g_object_get_data(G_OBJECT(webkit_web_view_get_wpe_view(webView.get())), "wpe-mock-input-method-context"));
+    g_assert_nonnull(platformContext);
+
+    // Hints without SPELLCHECK, including the initial ones, mean that spell checking is disabled.
+    g_assert_cmpuint(wpe_input_method_context_get_input_hints(platformContext), ==, WPE_INPUT_HINT_NO_SPELLCHECK);
+    webkit_input_method_context_set_input_hints(context, WEBKIT_INPUT_HINT_SPELLCHECK);
+    g_assert_cmpuint(wpe_input_method_context_get_input_hints(platformContext), ==, WPE_INPUT_HINT_SPELLCHECK);
+    webkit_input_method_context_set_input_hints(context, WEBKIT_INPUT_HINT_LOWERCASE);
+    g_assert_cmpuint(wpe_input_method_context_get_input_hints(platformContext), ==, WPE_INPUT_HINT_NO_SPELLCHECK | WPE_INPUT_HINT_LOWERCASE);
+}
+#endif
 
 static void testWebKitInputMethodContextInputMode(InputMethodTest* test, gconstpointer)
 {
@@ -2783,6 +2985,7 @@ void beforeAll()
     InputMethodTest::add("WebKitInputMethodContext", "reset", testWebKitInputMethodContextReset);
     InputMethodTest::add("WebKitInputMethodContext", "cursor-area", testWebKitInputMethodContextCursorArea);
     InputMethodTest::add("WebKitInputMethodContext", "preedit-cursor", testWebKitInputMethodContextPreeditCursor);
+    InputMethodTest::add("WebKitInputMethodContext", "preedit-cursor-move", testWebKitInputMethodContextPreeditCursorMove);
     InputMethodTest::add("WebKitInputMethodContext", "preedit-over-selection", testWebKitInputMethodContextPreeditOverSelection);
     InputMethodTest::add("WebKitInputMethodContext", "commit-without-preedit", testWebKitInputMethodContextCommitWithoutPreedit);
 #if ENABLE(WPE_PLATFORM)
@@ -2800,18 +3003,24 @@ void beforeAll()
     InputMethodTest::add("WebKitInputMethodContext", "view-focus-out-and-in-script-focus", testWebKitInputMethodContextViewFocusOutAndInScriptFocus);
     InputMethodTest::add("WebKitInputMethodContext", "view-focus-out-and-in-visible", testWebKitInputMethodContextViewFocusOutAndInVisible);
     InputMethodTest::add("WebKitInputMethodContext", "view-focus-out-and-in-visible-contenteditable", testWebKitInputMethodContextViewFocusOutAndInVisibleContentEditable);
+    InputMethodTest::add("WebKitInputMethodContext", "view-focus-out-and-in-show-on-screen-keyboard", testWebKitInputMethodContextViewFocusOutAndInShowOnScreenKeyboard);
     InputMethodTest::add("WebKitInputMethodContext", "view-focus-out-refocus", testWebKitInputMethodContextViewFocusOutRefocus);
     InputMethodTest::add("WebKitInputMethodContext", "view-focus-out-focus-change", testWebKitInputMethodContextViewFocusOutFocusChange);
     InputMethodTest::add("WebKitInputMethodContext", "view-focus-out-window-focus-handler", testWebKitInputMethodContextViewFocusOutWindowFocusHandler);
     InputMethodTest::add("WebKitInputMethodContext", "view-focus-out-blur", testWebKitInputMethodContextViewFocusOutBlur);
     InputMethodTest::add("WebKitInputMethodContext", "view-focus-out-remove", testWebKitInputMethodContextViewFocusOutRemove);
     InputMethodTest::add("WebKitInputMethodContext", "view-focus-out-type-change", testWebKitInputMethodContextViewFocusOutTypeChange);
+    InputMethodTest::add("WebKitInputMethodContext", "blur-while-view-unfocused", testWebKitInputMethodContextBlurWhileViewUnfocused);
+    InputMethodTest::add("WebKitInputMethodContext", "focus-while-view-unfocused", testWebKitInputMethodContextFocusWhileViewUnfocused);
 #endif
     InputMethodTest::add("WebKitInputMethodContext", "focus-back-forward-cache", testWebKitInputMethodContextFocusBackForwardCache);
     InputMethodTest::add("WebKitInputMethodContext", "back-forward-cache-without-focus", testWebKitInputMethodContextBackForwardCacheWithoutFocus);
     InputMethodTest::add("WebKitInputMethodContext", "click-after-script-focus", testWebKitInputMethodContextClickAfterScriptFocus);
     InputMethodTest::add("WebKitInputMethodContext", "focus-interaction", testWebKitInputMethodContextFocusInteraction);
     InputMethodTest::add("WebKitInputMethodContext", "content-type", testWebKitInputMethodContextContentType);
+#if ENABLE(WPE_PLATFORM)
+    InputMethodTest::add("WebKitInputMethodContext", "platform-hints", testWebKitInputMethodContextPlatformHints);
+#endif
     InputMethodTest::add("WebKitInputMethodContext", "read-only", testWebKitInputMethodContextReadOnly);
     InputMethodTest::add("WebKitInputMethodContext", "read-only-change", testWebKitInputMethodContextReadOnlyChange);
     InputMethodTest::add("WebKitInputMethodContext", "input-mode", testWebKitInputMethodContextInputMode);

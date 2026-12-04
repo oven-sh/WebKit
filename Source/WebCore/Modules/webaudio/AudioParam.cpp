@@ -37,6 +37,7 @@
 #include "Logging.h"
 #include "VectorMath.h"
 #include <algorithm>
+#include <wtf/Borrow.h>
 #include <wtf/MathExtras.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/TZoneMallocInlines.h>
@@ -72,7 +73,11 @@ AudioParam::AudioParam(BaseAudioContext& context, const String& name, float defa
     ALWAYS_LOG(LOGIDENTIFIER, "name = ", m_name, ", value = ", m_value, ", default = ", m_defaultValue, ", min = ", m_minValue, ", max = ", m_maxValue);
 }
 
-AudioParam::~AudioParam() = default;
+AudioParam::~AudioParam()
+{
+    if (RefPtr context = this->context())
+        context->removeMarkedSummingJunction(this);
+}
 
 float AudioParam::value()
 {
@@ -330,7 +335,7 @@ void AudioParam::calculateFinalValues(std::span<float> values, bool sampleAccura
     ASSERT(values.size() <= AudioUtilities::renderQuantumSize);
     m_summingBus->setChannelMemory(0, values.first(sampleAccurate ? values.size() : 1));
 
-    for (auto& output : m_renderingOutputs) {
+    for (auto& output : borrow(m_renderingOutputs)) {
         ASSERT(output);
 
         // Render audio from this output.
@@ -372,7 +377,7 @@ void AudioParam::calculateTimelineValues(std::span<float> values)
 void AudioParam::connect(AudioNodeOutput* output)
 {
     ASSERT(context());
-    ASSERT(context()->isGraphOwner());
+    RELEASE_ASSERT(protect(context())->isGraphOwner());
 
     ASSERT(output);
     if (!output)
@@ -388,7 +393,7 @@ void AudioParam::connect(AudioNodeOutput* output)
 void AudioParam::disconnect(AudioNodeOutput* output)
 {
     ASSERT(context());
-    ASSERT(context()->isGraphOwner());
+    RELEASE_ASSERT(protect(context())->isGraphOwner());
 
     ASSERT(output);
     if (!output)

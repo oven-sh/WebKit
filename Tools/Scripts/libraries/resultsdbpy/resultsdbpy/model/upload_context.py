@@ -23,6 +23,8 @@
 import calendar
 import io
 import json
+import re
+import sys
 import time
 import zipfile
 
@@ -42,6 +44,7 @@ class UploadContext(object):
     MAX_ATTEMPTS = 5
     RETRY_TIME = 10 * 60  # After 10 minutes, re-try a task even if it's in-flight
     MAX_TASKS_IN_SCAN = 40
+    SUITE_NAME_RE = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}')
 
     class SuitesByConfiguration(ClusteredByConfiguration):
         __table_name__ = 'suites_by_configuration_and_branch'
@@ -185,9 +188,13 @@ class UploadContext(object):
                     timestamp=data['timestamp'],
                     test_results=data['test_results'],
                 )
+            else:
+                sys.stderr.write(f'Discarding queued upload {key}, no data is associated with it\n')
             job_complete = True
         finally:
             if job_complete or attempts >= self.MAX_ATTEMPTS:
+                if not job_complete:
+                    sys.stderr.write(f'Discarding queued upload {key} after {attempts} attempts to process it\n')
                 self.redis.delete(key)
                 self.redis.delete(f'data_for_{key}')
             else:
@@ -240,9 +247,15 @@ class UploadContext(object):
             )
         return {key: dict(status='Queued') for key in list(self._process_upload_callbacks[suite].keys()) + list(self._process_upload_callbacks[None].keys())}
 
-    def upload_test_results(self, configuration, commits, suite, test_results, timestamp=None, version=0):
+    @classmethod
+    def assert_valid_suite(cls, suite):
         if not isinstance(suite, str):
             raise TypeError(f'Expected type {str}, got {type(suite)}')
+        if not cls.SUITE_NAME_RE.fullmatch(suite):
+            raise ValueError('Suite names may only contain letters, digits, ".", "_" and "-", and be at most 128 characters long')
+
+    def upload_test_results(self, configuration, commits, suite, test_results, timestamp=None, version=0):
+        self.assert_valid_suite(suite)
         for commit in commits:
             if not isinstance(commit, Commit):
                 raise TypeError(f'Expected type {Commit}, got {type(commit)}')

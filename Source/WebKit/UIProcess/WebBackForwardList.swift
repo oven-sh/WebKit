@@ -55,6 +55,9 @@ extension WebKit.VectorBackForwardListItemState: CxxVector {
 }
 
 extension WebKit.WebBackForwardListItem {
+    #if hasAttribute(diagnose)
+    @diagnose(DeprecatedDeclaration, as: ignored, reason: "Uses __urlUnsafe() until Swift 6.5 is required")
+    #endif
     private borrowing func getUrlCopy() -> WTF.String {
         // Safety: we immediately make a copy of the string before
         // it could be freed or mutated. FIXME(rdar://145054011): remove
@@ -162,7 +165,7 @@ final class WebBackForwardList {
             )
 
         // We should have always started out with an m_page and we should never close the page twice
-        #if compiler(>=6.4) && !SWIFT_WEBKIT_TOOLCHAIN
+        #if compiler(>=6.4)
         let pageAvailable = Bool(fromCxx: page)
         #else
         let pageAvailable = page.__convertToBool()
@@ -338,7 +341,7 @@ final class WebBackForwardList {
     private func currentEntry() -> WebKit.WebBackForwardListItem? {
         assertValidIndex()
 
-        #if compiler(>=6.4) && !SWIFT_WEBKIT_TOOLCHAIN
+        #if compiler(>=6.4)
         guard Bool(fromCxx: page) else {
             return nil
         }
@@ -363,7 +366,7 @@ final class WebBackForwardList {
     private func backEntry() -> WebKit.WebBackForwardListItem? {
         assertValidIndex()
 
-        #if compiler(>=6.4) && !SWIFT_WEBKIT_TOOLCHAIN
+        #if compiler(>=6.4)
         guard Bool(fromCxx: page) else {
             return nil
         }
@@ -395,7 +398,7 @@ final class WebBackForwardList {
     private func forwardEntry() -> WebKit.WebBackForwardListItem? {
         assertValidIndex()
 
-        #if compiler(>=6.4) && !SWIFT_WEBKIT_TOOLCHAIN
+        #if compiler(>=6.4)
         guard Bool(fromCxx: page) else {
             return nil
         }
@@ -428,7 +431,7 @@ final class WebBackForwardList {
     private func entryAtDeltaFromCurrentIndex(delta: Int, allowSkipping: Bool) -> WebKit.WebBackForwardListItem? {
         assertValidIndex()
 
-        #if compiler(>=6.4) && !SWIFT_WEBKIT_TOOLCHAIN
+        #if compiler(>=6.4)
         guard Bool(fromCxx: page) else {
             return nil
         }
@@ -472,7 +475,7 @@ final class WebBackForwardList {
     }
 
     func itemAtIndexWithoutSkipping(index: Int) -> (item: WebKit.WebBackForwardListItem?, index: Int) {
-        #if compiler(>=6.4) && !SWIFT_WEBKIT_TOOLCHAIN
+        #if compiler(>=6.4)
         guard Bool(fromCxx: page) else {
             return (nil, index)
         }
@@ -492,7 +495,7 @@ final class WebBackForwardList {
     private func rawBackListEntryCount() -> Int {
         assertValidIndex()
 
-        #if compiler(>=6.4) && !SWIFT_WEBKIT_TOOLCHAIN
+        #if compiler(>=6.4)
         guard Bool(fromCxx: page) else {
             return 0
         }
@@ -512,7 +515,7 @@ final class WebBackForwardList {
     private func rawForwardListEntryCount() -> Int {
         assertValidIndex()
 
-        #if compiler(>=6.4) && !SWIFT_WEBKIT_TOOLCHAIN
+        #if compiler(>=6.4)
         guard Bool(fromCxx: page) else {
             return 0
         }
@@ -570,7 +573,7 @@ final class WebBackForwardList {
     private func backListWithLimitInternal(limit: UInt, makeAPIArray: Bool) -> (count: Int, array: API.RefAPIArray?) {
         assertValidIndex()
 
-        #if compiler(>=6.4) && !SWIFT_WEBKIT_TOOLCHAIN
+        #if compiler(>=6.4)
         guard Bool(fromCxx: page) else {
             return WebBackForwardList.makeListPairResult(items: [], makeAPIArray: makeAPIArray)
         }
@@ -620,7 +623,7 @@ final class WebBackForwardList {
     private func forwardListWithLimitInternal(limit: UInt, makeAPIArray: Bool) -> (count: Int, array: API.RefAPIArray?) {
         assertValidIndex()
 
-        #if compiler(>=6.4) && !SWIFT_WEBKIT_TOOLCHAIN
+        #if compiler(>=6.4)
         guard Bool(fromCxx: page) else {
             return WebBackForwardList.makeListPairResult(items: [], makeAPIArray: makeAPIArray)
         }
@@ -741,7 +744,12 @@ final class WebBackForwardList {
         }
 
         for (i, entry) in entries.enumerated() {
-            if filter.pointee.__convertToBool() && !filter.pointee(entry) {
+            #if compiler(>=6.5) && !SWIFT_WEBKIT_TOOLCHAIN
+            let hasFilter = Bool(fromCxx: filter.pointee)
+            #else
+            let hasFilter = filter.pointee.__convertToBool()
+            #endif
+            if hasFilter && !filter.pointee(entry) {
                 if let stateCurrentIndex = Optional(fromCxx: backForwardListState.currentIndex) {
                     if i <= stateCurrentIndex && stateCurrentIndex != 0 {
                         setOptionalUInt32Value(&backForwardListState.currentIndex, stateCurrentIndex - 1)
@@ -1017,14 +1025,18 @@ final class WebBackForwardList {
         return result
     }
 
-    private func addChildItem(parentFrameID: WebCore.FrameIdentifier, frameState: WebKit.RefFrameState) {
+    private func addChildItem(
+        parentFrameID: WebCore.FrameIdentifier,
+        frameState: WebKit.RefFrameState
+    ) -> WebCore.BackForwardItemIdentifier? {
         guard let currentItem = currentEntry() else {
-            return
+            return nil
         }
         guard let parentItem = currentItem.mainFrameItem().childItemForFrameID(parentFrameID) else {
-            return
+            return nil
         }
         parentItem.setChild(consuming: frameState)
+        return currentItem.identifier()
     }
 
     func setBackForwardItemIdentifier(frameState: WebKit.FrameState, itemID: WebCore.BackForwardItemIdentifier) {
@@ -1098,7 +1110,6 @@ final class WebBackForwardList {
     func backForwardAddItemShared(
         connection: IPC.Connection,
         navigatedFrameState: WebKit.RefFrameState,
-        loadedWebArchive: WebKit.LoadedWebArchive,
         browsingContextGroup: WebKit.BrowsingContextGroup
     ) {
         // Also reached from C++ (WebPageProxy::backForwardAddItemShared), so this rather than
@@ -1107,7 +1118,6 @@ final class WebBackForwardList {
             try addItemInternal(
                 connection: connection,
                 navigatedFrameState: navigatedFrameState,
-                loadedWebArchive: loadedWebArchive,
                 browsingContextGroup: browsingContextGroup
             )
         }
@@ -1116,12 +1126,11 @@ final class WebBackForwardList {
     private func addItemInternal(
         connection: IPC.Connection,
         navigatedFrameState: WebKit.RefFrameState,
-        loadedWebArchive: WebKit.LoadedWebArchive,
         browsingContextGroup: WebKit.BrowsingContextGroup
     ) throws(InvalidMessage) {
         let process = WebKit.WebProcessProxy.fromConnection(connection)
 
-        #if compiler(>=6.4) && !SWIFT_WEBKIT_TOOLCHAIN
+        #if compiler(>=6.4)
         let hasItemID = Bool(fromCxx: navigatedFrameState.ptr().itemID)
         let hasFrameItemID = Bool(fromCxx: navigatedFrameState.ptr().frameItemID)
         #else
@@ -1165,7 +1174,11 @@ final class WebBackForwardList {
         if targetFrame.isPendingInitialHistoryItem() {
             targetFrame.setIsPendingInitialHistoryItem(false)
             if let parent = targetFrame.parentFrame() {
-                addChildItem(parentFrameID: parent.frameID(), frameState: navigatedFrameState)
+                // The child now has the identifier of the item it was added to. Updates from the frame's process have to
+                // carry it to find the child.
+                if let itemID = addChildItem(parentFrameID: parent.frameID(), frameState: navigatedFrameState) {
+                    sendDidAddHistoryItemToBackForwardItem(process.ptr(), targetFrame.frameID(), navigatedFrameState.ptr(), itemID)
+                }
             }
             return
         }
@@ -1183,10 +1196,13 @@ final class WebBackForwardList {
             )
             .ptr()
         item.setResourceDirectoryURL(consuming: webPageProxy.currentResourceDirectoryURL())
-        item.setEnhancedSecurity(process.ptr().enhancedSecurity())
-        if loadedWebArchive == WebKit.LoadedWebArchive.Yes {
-            item.setDataStoreForWebArchive(process.ptr().websiteDataStore())
+        var enhancedSecurity = process.ptr().enhancedSecurity()
+        if !targetFrame.isMainFrame() && webPageProxy.preferences().siteIsolationSharedProcessEnhancedSecurityEnabled(),
+            let mainFrame = webPageProxy.mainFrame()
+        {
+            enhancedSecurity = frameProcessEnhancedSecurity(mainFrame)
         }
+        item.setEnhancedSecurity(enhancedSecurity)
         addItem(newItem: item)
     }
 
@@ -1206,7 +1222,6 @@ final class WebBackForwardList {
             try addItemInternal(
                 connection: connection,
                 navigatedFrameState: navigatedFrameState,
-                loadedWebArchive: page.didLoadWebArchive() ? .Yes : .No,
                 browsingContextGroup: page.browsingContextGroup()
             )
         }
@@ -1252,7 +1267,7 @@ final class WebBackForwardList {
             try messageCheckItemURLs(frameState: frameState, process: process)
         }
 
-        #if compiler(>=6.4) && !SWIFT_WEBKIT_TOOLCHAIN
+        #if compiler(>=6.4)
         let hasItemID = Bool(fromCxx: frameState.ptr().itemID)
         let hasFrameItemID = Bool(fromCxx: frameState.ptr().frameItemID)
         #else

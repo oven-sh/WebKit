@@ -316,6 +316,15 @@ void LibWebRTCProvider::setUseL4S(bool useL4S)
     clearFactory();
 }
 
+void LibWebRTCProvider::setUseWebCoreVideoDecoder(bool useWebCoreVideoDecoder)
+{
+    if (m_useWebCoreVideoDecoder == useWebCoreVideoDecoder)
+        return;
+
+    m_useWebCoreVideoDecoder = useWebCoreVideoDecoder;
+    clearFactory();
+}
+
 class LibWebRTCProviderFieldTrials final : public webrtc::FieldTrialsView {
     WTF_MAKE_TZONE_ALLOCATED(LibWebRTCProviderFieldTrials);
 public:
@@ -351,7 +360,6 @@ Ref<webrtc::PeerConnectionFactoryInterface> LibWebRTCProvider::createPeerConnect
 #endif
     );
     dependencies.network_thread = networkThread;
-    dependencies.worker_thread = networkThread;
     dependencies.signaling_thread = signalingThread;
     dependencies.event_log_factory = std::make_unique<webrtc::RtcEventLogFactory>();
 

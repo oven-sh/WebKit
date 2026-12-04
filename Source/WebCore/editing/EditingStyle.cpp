@@ -75,6 +75,7 @@
 #include "StyledElement.h"
 #include "VisibleUnits.h"
 #include <array>
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/MakeString.h>
 
@@ -778,8 +779,7 @@ Ref<EditingStyle> EditingStyle::copy() const
     return copy;
 }
 
-// This is the list of properties we want to copy in the copyBlockProperties() function.
-// It is the list of CSS properties that apply specially to block-level elements.
+// CSS properties that apply specially to block-level elements.
 static constexpr auto blockProperties = WTF::toArray<CSSPropertyID>({
     CSSPropertyID::Orphans,
     CSSPropertyID::Overflow, // This can be also be applied to replaced elements
@@ -1639,7 +1639,7 @@ void EditingStyle::removeEquivalentProperties(T& style)
             alreadyHandled.add(longhandID);
         }
     }
-    mutableStyle->removeProperties(propertiesToRemove.span());
+    mutableStyle->removeProperties(borrow(propertiesToRemove)->span());
 }
 
 void EditingStyle::forceDisplayInline()

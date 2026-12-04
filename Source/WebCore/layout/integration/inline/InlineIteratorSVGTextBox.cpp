@@ -32,9 +32,9 @@
 #include "RenderSVGText.h"
 #include "SVGTextBoxPainter.h"
 #include "SVGTextFragment.h"
+#include "Settings.h"
 
-namespace WebCore {
-namespace InlineIterator {
+namespace WebCore::InlineIterator {
 
 static_assert(std::ranges::bidirectional_range<SVGTextBoxRange> && std::ranges::common_range<SVGTextBoxRange> && std::ranges::view<SVGTextBoxRange> && std::ranges::borrowed_range<SVGTextBoxRange>);
 
@@ -48,6 +48,21 @@ FloatRect SVGTextBox::calculateBoundariesIncludingSVGTransform() const
     return calculateBoundariesIncludingSVGTransform(protect(renderer()), textFragments());
 }
 
+LayoutSize SVGTextBox::localToUserSpaceOffset() const
+{
+    CheckedRef textRoot = formattingContextRoot();
+    if (!textRoot->settings().layerBasedSVGEngineEnabled())
+        return { };
+    return toLayoutSize(textRoot->nominalSVGLayoutLocation());
+}
+
+FloatRect SVGTextBox::localBoundariesIncludingSVGTransform() const
+{
+    auto boundaries = calculateBoundariesIncludingSVGTransform();
+    boundaries.move(-localToUserSpaceOffset());
+    return boundaries;
+}
+
 FloatRect SVGTextBox::calculateBoundariesIncludingSVGTransform(const RenderSVGInlineText& text, std::span<const SVGTextFragment> fragments)
 {
     FloatRect textRect;
@@ -55,7 +70,7 @@ FloatRect SVGTextBox::calculateBoundariesIncludingSVGTransform(const RenderSVGIn
     float scalingFactor = text.scalingFactor();
     ASSERT(scalingFactor);
 
-    float baseline = protect(text.scaledFont())->metricsOfPrimaryFont().ascent() / scalingFactor;
+    float baseline = text.scaledFont().metricsOfPrimaryFont().ascent() / scalingFactor;
     for (auto& fragment : fragments) {
         auto fragmentRect = FloatRect { fragment.x, fragment.y - baseline, fragment.width, fragment.height };
 
@@ -97,6 +112,10 @@ LayoutRect SVGTextBox::localSelectionRect(unsigned start, unsigned end) const
         selectionRect.unite(fragmentRect);
     }
 
+    if (selectionRect.isEmpty())
+        return LayoutRect();
+
+    selectionRect.move(-localToUserSpaceOffset());
     return enclosingIntRect(selectionRect);
 }
 
@@ -143,5 +162,4 @@ BoxIterator lastBoxFor(const RenderSVGText& svgText)
     return { };
 }
 
-}
 }

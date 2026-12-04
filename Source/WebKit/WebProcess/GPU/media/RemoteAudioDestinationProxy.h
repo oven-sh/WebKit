@@ -75,8 +75,8 @@ private:
     void stopRenderingThread();
     void renderAudio(unsigned frameCount);
 
-    IPC::Connection* connection();
-    IPC::Connection* existingConnection();
+    RefPtr<IPC::Connection> connection();
+    RefPtr<IPC::Connection> existingConnection();
 
     // GPUProcessConnection::Client.
     void gpuProcessConnectionDidClose(GPUProcessConnection&) final;
@@ -103,7 +103,7 @@ private:
     String m_inputDeviceId;
     unsigned m_numberOfInputChannels;
     float m_remoteSampleRate;
-    size_t m_audioUnitLatency;
+    size_t m_audioUnitLatency { 0 };
 #if PLATFORM(IOS_FAMILY)
     String m_sceneIdentifier;
 #endif

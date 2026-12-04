@@ -197,6 +197,11 @@ public:
         }
         rareData->outOfLineKeyOrder.append(field);
     }
+    void removeFromKeyOrderOfOneObject(size_t place) const
+    {
+        ASSERT(hasKeyOrderOfOneObject());
+        const_cast<RareData*>(rareData())->outOfLineKeyOrder.removeAt(place);
+    }
     void replaceKeyNamedByOrder(size_t index, UniquedStringImpl* key) const
     {
         ASSERT(hasKeyOrderOfOneObject());
@@ -315,7 +320,7 @@ private:
     const uint64_t* m_wordsOfObjectWithoutFields { nullptr };
 };
 #if CPU(ADDRESS64) && !HAVE(36BIT_ADDRESS)
-static_assert(sizeof(CompiledStructure) == 160);
+static_assert(sizeof(CompiledStructure) == 168);
 #endif
 
 ALWAYS_INLINE const CompiledStructure* compiledObjectStructureOrNull(const Structure* structure)

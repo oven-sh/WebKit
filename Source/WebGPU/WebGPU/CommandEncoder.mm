@@ -42,6 +42,7 @@
 #import <WebGPU/WebGPU.h>
 #import "WebGPUSwift-Generated.h"
 #endif
+#import <wtf/Borrow.h>
 #import <wtf/CheckedArithmetic.h>
 #import <wtf/IndexedRange.h>
 #import <wtf/TZoneMallocInlines.h>
@@ -141,7 +142,7 @@ CommandEncoder::CommandEncoder(id<MTLCommandBuffer> commandBuffer, Device& devic
                 continue;
             apiBuffer->removeSkippedValidationCommandEncoder(commandEncoder.uniqueId());
             if (apiBuffer->mustTakeSlowIndexValidationPath()) {
-                for (auto& keyValuePair : skippedDrawIndexedValidationKeys) {
+                for (auto& keyValuePair : borrow(skippedDrawIndexedValidationKeys)) {
                     auto& key = keyValuePair.first;
                     auto& value = keyValuePair.second;
                     apiBuffer->takeSlowIndexValidationPath(commandBuffer, key.firstIndex, key.indexCount, key.indexType(), key.primitiveOffset(), value);
@@ -156,7 +157,7 @@ CommandEncoder::CommandEncoder(id<MTLCommandBuffer> commandBuffer, Device& devic
             RefPtr apiBuffer = commandBuffer.device().lookupBuffer(bufferIdentifier);
             if (!apiBuffer)
                 continue;
-            for (auto& draw : reusedIndirectIndexedDraws) {
+            for (auto& draw : borrow(reusedIndirectIndexedDraws)) {
                 if (draw.indexGeneration == apiBuffer->indexContentsGeneration())
                     continue;
                 apiBuffer->takeSlowBundleIndirectDrawValidationPath(commandBuffer, draw);
@@ -199,7 +200,7 @@ void CommandEncoder::releasePriorCommandBuffers()
 {
     auto priorCommandBuffers = std::exchange(m_priorCommandBuffers, { });
     Ref queue = m_device->getQueue();
-    for (auto& commandBuffer : priorCommandBuffers)
+    for (auto& commandBuffer : borrow(priorCommandBuffers))
         queue->removeMTLCommandBuffer(commandBuffer.get());
 }
 
@@ -360,6 +361,16 @@ RefPtr<WebGPU::ComputePassEncoder> CommandEncoder::beginComputePass(const std::o
     return beginComputePass(descriptor ? *descriptor : WebGPU::ComputePassDescriptor { });
 }
 
+RefPtr<WebGPU::RenderPassEncoder> CommandEncoder::beginInvalidRenderPass(String&& error)
+{
+    return RenderPassEncoder::createInvalid(*this, m_device, error.createNSString().get());
+}
+
+RefPtr<WebGPU::ComputePassEncoder> CommandEncoder::beginInvalidComputePass(String&& error)
+{
+    return ComputePassEncoder::createInvalid(*this, m_device, error.createNSString().get());
+}
+
 void CommandEncoder::copyBufferToBuffer(const WebGPU::Buffer& source, uint64_t sourceOffset, WebGPU::Buffer& destination, uint64_t destinationOffset, uint64_t size)
 {
     copyBufferToBuffer(downcast<Buffer>(source), sourceOffset, downcast<Buffer>(destination), destinationOffset, size);
@@ -383,8 +394,12 @@ void CommandEncoder::resolveQuerySet(const WebGPU::QuerySet& querySet, uint32_t 
 Ref<ComputePassEncoder> CommandEncoder::beginComputePass(const WebGPU::ComputePassDescriptor& descriptor)
 {
 #if ENABLE(WEBGPU_SWIFT)
-    if (isWebGPUSwiftEnabled())
-        return commandEncoderBeginComputePass(this, descriptor);
+    if (isWebGPUSwiftEnabled()) {
+        auto encoder = commandEncoderBeginComputePass(this, descriptor);
+        if (encoder->isValid() && descriptor.timestampWrites)
+            recordTimestampWrites(*descriptor.timestampWrites);
+        return encoder;
+    }
 #endif
 
     if (!prepareTheEncoderState()) {
@@ -413,6 +428,7 @@ Ref<ComputePassEncoder> CommandEncoder::beginComputePass(const WebGPU::ComputePa
         Ref timestampWrites = metal(apiTimestampWrites->querySet);
         counterSampleBuffer = timestampWrites->counterSampleBufferWithOffset();
         timestampWrites->setCommandEncoder(*this);
+        recordTimestampWrites(*apiTimestampWrites);
     }
 
     if (m_device->enableEncoderTimestamps() || counterSampleBuffer.buffer) {
@@ -659,8 +675,12 @@ static bool isMultisampleTexture(id<MTLTexture> texture)
 RefPtr<WebGPU::RenderPassEncoder> CommandEncoder::beginRenderPass(const WebGPU::RenderPassDescriptor& descriptor)
 {
 #if ENABLE(WEBGPU_SWIFT)
-    if (isWebGPUSwiftEnabled())
-        return commandEncoderBeginRenderPass(this, descriptor);
+    if (isWebGPUSwiftEnabled()) {
+        RefPtr encoder = commandEncoderBeginRenderPass(this, descriptor);
+        if (encoder && encoder->isValid() && descriptor.timestampWrites)
+            recordTimestampWrites(*descriptor.timestampWrites);
+        return encoder;
+    }
 #endif
 
     auto maxDrawCount = descriptor.maxDrawCount.value_or(std::numeric_limits<uint64_t>::max());
@@ -717,9 +737,10 @@ RefPtr<WebGPU::RenderPassEncoder> CommandEncoder::beginRenderPass(const WebGPU::
     uint32_t bytesPerSample = 0;
     const auto maxColorAttachmentBytesPerSample = m_device->limits().maxColorAttachmentBytesPerSample;
     uint32_t textureWidth = 0, textureHeight = 0, sampleCount = 0;
-    using SliceSet = HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>>;
+    using SliceSet = HashSet<uint64_t>;
     HashMap<void*, SliceSet> depthSlices;
     NSUInteger compositorTextureSlice = 0;
+    uint8_t promotedLazyClearMask = 0;
     for (size_t i = 0; i < descriptor.colorAttachments.size(); ++i) {
         auto optionalAttachment = resolvedColorAttachment(descriptor, i);
         if (!optionalAttachment)
@@ -831,11 +852,35 @@ RefPtr<WebGPU::RenderPassEncoder> CommandEncoder::beginRenderPass(const WebGPU::
         }
 
         if (textureToClear) {
-            TextureAndClearColor *textureWithResolve = [[TextureAndClearColor alloc] initWithTexture:textureToClear];
-            [attachmentsToClear setObject:textureWithResolve forKey:@(i)];
-            texture.setProvisionallyCleared(*this);
+            if (texture.is3DTexture()) {
+                if (RefPtr parentTexture = texture.parentTextureObject()) {
+                    CommandEncoder::clearTextureIfNeeded(*parentTexture, baseMipLevel, 0, m_device, ensureBlitCommandEncoder(), this);
+                    finalizeBlitCommandEncoder();
+                }
+            } else if (mtlAttachment.storeAction == MTLStoreActionStore && !attachment.resolveTarget && !mtlDescriptor.rasterizationRateMap) {
+                // Promoting to MTLLoadActionClear also keeps canDeferRenderCommandEncoder false so a draw-less pass still clears.
+                mtlAttachment.loadAction = MTLLoadActionClear;
+                mtlAttachment.clearColor = MTLClearColorMake(0, 0, 0, 0);
+                promotedLazyClearMask |= static_cast<uint8_t>(1u << i);
+            } else {
+                TextureAndClearColor *textureWithResolve = [[TextureAndClearColor alloc] initWithTexture:textureToClear];
+                [attachmentsToClear setObject:textureWithResolve forKey:@(i)];
+            }
+            if (!texture.is3DTexture())
+                texture.setProvisionallyCleared(*this);
             if (auto resolveTarget = attachment.resolveTarget)
                 resolveTarget->setProvisionallyCleared(*this);
+        }
+    }
+
+    if (mtlDescriptor.rasterizationRateMap && promotedLazyClearMask) {
+        for (size_t i = 0; i < descriptor.colorAttachments.size(); ++i) {
+            if (!(promotedLazyClearMask & (1u << i)))
+                continue;
+            const auto& mtlAttachment = mtlDescriptor.colorAttachments[i];
+            mtlAttachment.loadAction = MTLLoadActionLoad;
+            TextureAndClearColor *textureWithResolve = [[TextureAndClearColor alloc] initWithTexture:mtlAttachment.texture];
+            [attachmentsToClear setObject:textureWithResolve forKey:@(i)];
         }
     }
 
@@ -965,6 +1010,9 @@ RefPtr<WebGPU::RenderPassEncoder> CommandEncoder::beginRenderPass(const WebGPU::
 
     if (!m_device->isValid())
         return RenderPassEncoder::createInvalid(*this, m_device, @"GPUDevice was invalid, this will be an error submitting the command buffer");
+
+    if (descriptor.timestampWrites)
+        recordTimestampWrites(*descriptor.timestampWrites);
 
     return createRenderPassEncoder(descriptor, visibilityResultBufferSize, depthReadOnly, stencilReadOnly, visibilityResultBuffer, maxDrawCount, mtlDescriptor);
 }
@@ -1533,7 +1581,7 @@ void CommandEncoder::clearTextureIfNeeded(Texture& texture, NSUInteger mipLevel,
     NSUInteger bufferLength = checkedBufferLength.value();
     if (!bufferLength)
         return;
-    id<MTLBuffer> temporaryBuffer = device.safeCreateBuffer(bufferLength);
+    id<MTLBuffer> temporaryBuffer = device.zeroBuffer(bufferLength);
 
     if (!temporaryBuffer)
         return;
@@ -1608,7 +1656,7 @@ bool CommandEncoder::waitForCommandBufferCompletion()
 
 void CommandEncoder::recordGPUExecutionWindowOnCanvasTextures(double startTime, double endTime) const
 {
-    for (auto& texture : m_trackedTextures) {
+    for (auto& texture : borrow(m_trackedTextures)) {
         if (texture->isCanvasBacking())
             texture->recordGPUExecutionWindow(startTime, endTime);
     }
@@ -1635,6 +1683,11 @@ void CommandEncoder::makeInvalid(NSString* errorString)
     m_lastErrorString = errorString;
     if (RefPtr commandBuffer = m_cachedCommandBuffer.get())
         commandBuffer->makeInvalid(errorString);
+}
+
+void CommandEncoder::makeInvalid(String&& error)
+{
+    makeInvalid(error.createNSString().get());
 }
 
 void CommandEncoder::addICB(id<MTLIndirectCommandBuffer> icb)
@@ -2316,7 +2369,7 @@ RefPtr<WebGPU::CommandBuffer> CommandEncoder::finish(const WebGPU::CommandBuffer
     m_existingCommandEncoder = nil;
 
     commandBuffer.label = descriptor.label.createNSString().get();
-    for (auto& priorCommandBuffer : m_priorCommandBuffers)
+    for (auto& priorCommandBuffer : borrow(m_priorCommandBuffers))
         [priorCommandBuffer.get() setLabel:commandBuffer.label];
 
 #if CPU(X86_64) && (PLATFORM(MAC) || PLATFORM(MACCATALYST))
@@ -2438,7 +2491,8 @@ void CommandEncoder::resolveQuerySet(const QuerySet& querySet, uint32_t firstQue
 #if ENABLE(WEBGPU_SWIFT)
     // FIXME: rdar://138047285 const_cast is needed as a workaround.
     if (isWebGPUSwiftEnabled()) {
-        commandEncoderResolveQuerySet(this, const_cast<QuerySet*>(&querySet), firstQuery, queryCount, &destination, destinationOffset);
+        if (commandEncoderResolveQuerySet(this, const_cast<QuerySet*>(&querySet), firstQuery, queryCount, &destination, destinationOffset) && querySet.type() == WebGPU::QueryType::Timestamp)
+            clearUnusedTimestampSlots(querySet, firstQuery, queryCount, destination, destinationOffset);
         return;
     }
 #endif
@@ -2477,6 +2531,7 @@ void CommandEncoder::resolveQuerySet(const QuerySet& querySet, uint32_t firstQue
         ensureBlitCommandEncoder();
         auto counterSampleBuffer = querySet.counterSampleBufferWithOffset();
         [m_blitCommandEncoder resolveCounters:counterSampleBuffer.buffer inRange:NSMakeRange(firstQuery + counterSampleBuffer.offset, queryCount) destinationBuffer:destination.buffer() destinationOffset:destinationOffset];
+        clearUnusedTimestampSlots(querySet, firstQuery, queryCount, destination, destinationOffset);
         break;
     }
     default:
@@ -2529,15 +2584,15 @@ size_t CommandEncoder::computeSize(TrackedResourceContainer& container, const De
 void CommandEncoder::clearTracking()
 {
     auto identifier = uniqueId();
-    for (auto& resource : m_trackedBuffers)
+    for (auto& resource : borrow(m_trackedBuffers))
         resource->removeEncoder(identifier);
-    for (auto& resource : m_trackedTextures)
+    for (auto& resource : borrow(m_trackedTextures))
         resource->removeEncoder(identifier);
-    for (auto& resource : m_trackedTextureViews)
+    for (auto& resource : borrow(m_trackedTextureViews))
         resource->removeEncoder(identifier);
-    for (auto& resource : m_trackedExternalTextures)
+    for (auto& resource : borrow(m_trackedExternalTextures))
         resource->removeEncoder(identifier);
-    for (auto& resource : m_trackedQuerySets)
+    for (auto& resource : borrow(m_trackedQuerySets))
         resource->removeEncoder(identifier);
 
     m_trackedBuffers.clear();
@@ -2545,6 +2600,7 @@ void CommandEncoder::clearTracking()
     m_trackedTextureViews.clear();
     m_trackedExternalTextures.clear();
     m_trackedQuerySets.clear();
+    m_writtenTimestampSlots.clear();
 }
 
 bool CommandEncoder::trackEncoderForBuffer(const Buffer& buffer, TrackedResourceContainer& encoderContainer)
@@ -2554,15 +2610,19 @@ bool CommandEncoder::trackEncoderForBuffer(const Buffer& buffer, TrackedResource
         m_trackedBuffers.append(buffer);
     return addResult.isNewEntry;
 }
-void CommandEncoder::trackEncoderForTexture(const Texture& texture, TrackedResourceContainer& encoderContainer)
+bool CommandEncoder::trackEncoderForTexture(const Texture& texture, TrackedResourceContainer& encoderContainer)
 {
-    if (encoderContainer.add(uniqueId()).isNewEntry)
+    auto addResult = encoderContainer.add(uniqueId());
+    if (addResult.isNewEntry)
         m_trackedTextures.append(texture);
+    return addResult.isNewEntry;
 }
-void CommandEncoder::trackEncoderForTextureView(const TextureView& textureView, TrackedResourceContainer& encoderContainer)
+bool CommandEncoder::trackEncoderForTextureView(const TextureView& textureView, TrackedResourceContainer& encoderContainer)
 {
-    if (encoderContainer.add(uniqueId()).isNewEntry)
+    auto addResult = encoderContainer.add(uniqueId());
+    if (addResult.isNewEntry)
         m_trackedTextureViews.append(textureView);
+    return addResult.isNewEntry;
 }
 void CommandEncoder::trackEncoderForExternalTexture(const ExternalTexture& externalTexture, TrackedResourceContainer& encoderContainer)
 {
@@ -2575,7 +2635,7 @@ void CommandEncoder::trackEncoderForQuerySet(const QuerySet& querySet, TrackedRe
         m_trackedQuerySets.append(querySet);
 }
 
-void CommandEncoder::trackEncoder(CommandEncoder& commandEncoder, HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>>& encoderContainer)
+void CommandEncoder::trackEncoder(CommandEncoder& commandEncoder, HashSet<uint64_t>& encoderContainer)
 {
     encoderContainer.add(commandEncoder.uniqueId());
 }
@@ -2605,7 +2665,7 @@ bool CommandEncoder::useResidencySet(id<MTLResidencySet> residencySet)
 
 void CommandEncoder::skippedDrawIndexedValidation(uint64_t bufferIdentifier, DrawIndexCacheContainerIterator it)
 {
-    m_skippedDrawIndexedValidationKeys.add(bufferIdentifier, Vector<std::pair<DrawIndexCacheContainerValue, uint32_t>> { }).iterator->value.append(std::make_pair(DrawIndexCacheContainerValue(it->key.key()), it->value.vertexCount));
+    m_skippedDrawIndexedValidationKeys.add(bufferIdentifier, Vector<std::pair<DrawIndexCacheContainerValue, uint32_t>> { }).iterator->value.append(std::make_pair(DrawIndexCacheContainerValue(it->key), it->value.vertexCount));
 }
 
 void CommandEncoder::skippedBundleIndirectDrawValidation(uint64_t bufferIdentifier, ReusedIndirectIndexedDraw&& draw)
@@ -2617,153 +2677,55 @@ void CommandEncoder::skippedBundleIndirectDrawValidation(uint64_t bufferIdentifi
 
 void CommandEncoder::rebindSamplersPreCommit(const BindGroup& group)
 {
-    m_bindGroups.append(group);
+    m_bindGroups.add(group);
+}
+
+void CommandEncoder::recordTimestampWrites(const WebGPU::PassTimestampWrites& timestampWrites)
+{
+    Ref querySet = metal(timestampWrites.querySet);
+    auto& slots = m_writtenTimestampSlots.add(querySet.ptr(), BitVector { }).iterator->value;
+    std::optional<uint32_t> beginningIndex = timestampWrites.beginningOfPassWriteIndex;
+    std::optional<uint32_t> endIndex = timestampWrites.endOfPassWriteIndex;
+    if (beginningIndex && *beginningIndex < querySet->count())
+        slots.set(*beginningIndex);
+    if (endIndex && *endIndex < querySet->count())
+        slots.set(*endIndex);
+    addOnCommitHandler([querySet, beginningIndex, endIndex](CommandBuffer&, CommandEncoder&) {
+        if (beginningIndex)
+            querySet->markSlotWritten(*beginningIndex);
+        if (endIndex)
+            querySet->markSlotWritten(*endIndex);
+        return true;
+    });
+}
+
+void CommandEncoder::clearUnusedTimestampSlots(const QuerySet& querySet, uint32_t firstQuery, uint32_t queryCount, Buffer& destination, uint64_t destinationOffset)
+{
+    if (!isValid() || !m_blitCommandEncoder || !encoderIsCurrent(m_blitCommandEncoder) || querySet.isDestroyed() || destination.isDestroyed() || !queryCount)
+        return;
+    if (!validateResolveQuerySet(querySet, firstQuery, queryCount, destination, destinationOffset) || !isValidToUseWith(querySet, *this) || !isValidToUseWith(destination, *this))
+        return;
+    id<MTLBuffer> destinationBuffer = destination.buffer();
+    auto endQueryChecked = checkedSum<uint32_t>(firstQuery, queryCount);
+    auto endByteChecked = checkedSum<uint64_t>(destinationOffset, checkedProduct<uint64_t>(queryCount, sizeof(uint64_t)));
+    if (!destinationBuffer || endQueryChecked.hasOverflowed() || endQueryChecked.value() > querySet.count() || endByteChecked.hasOverflowed() || endByteChecked.value() > destinationBuffer.length)
+        return;
+    auto it = m_writtenTimestampSlots.find(&querySet);
+    BitVector encoderSlots = it != m_writtenTimestampSlots.end() ? it->value : BitVector { };
+    uint32_t endQuery = endQueryChecked.value();
+    uint32_t query = firstQuery;
+    while (query < endQuery) {
+        if (querySet.isSlotWritten(query) || encoderSlots.get(query)) {
+            ++query;
+            continue;
+        }
+        uint32_t runStart = query;
+        while (query < endQuery && !querySet.isSlotWritten(query) && !encoderSlots.get(query))
+            ++query;
+        NSUInteger byteOffset = static_cast<NSUInteger>(destinationOffset + static_cast<uint64_t>(runStart - firstQuery) * sizeof(uint64_t));
+        NSUInteger byteLength = static_cast<NSUInteger>(query - runStart) * sizeof(uint64_t);
+        [m_blitCommandEncoder fillBuffer:destinationBuffer range:NSMakeRange(byteOffset, byteLength) value:0];
+    }
 }
 
 } // namespace WebGPU::Metal
-
-#pragma mark WGPU Stubs
-
-NODELETE void wgpuCommandEncoderAddRef(WGPUCommandEncoder commandEncoder)
-{
-    WebGPU::Metal::fromAPI(commandEncoder).ref();
-}
-
-void wgpuCommandEncoderRelease(WGPUCommandEncoder commandEncoder)
-{
-    @autoreleasepool {
-        WebGPU::Metal::fromAPI(commandEncoder).deref();
-    }
-}
-
-WGPUComputePassEncoder wgpuCommandEncoderBeginComputePass(WGPUCommandEncoder commandEncoder, const WGPUComputePassDescriptor* descriptor)
-{
-    @autoreleasepool {
-        Ref protectedCommandEncoder = WebGPU::Metal::fromAPI(commandEncoder);
-        // A null descriptor is the default one.
-        WGPUComputePassDescriptor defaultDescriptor = WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
-        auto apiDescriptor = WebGPU::Metal::fromAPI(descriptor ? *descriptor : defaultDescriptor);
-        if (!apiDescriptor)
-            return WebGPU::Metal::releaseToAPI(WebGPU::Metal::ComputePassEncoder::createInvalid(protectedCommandEncoder, protectedCommandEncoder->device(), @"GPUComputePassDescriptor has timestamp writes without a query set"));
-        return WebGPU::Metal::releaseToAPI(protectedCommandEncoder->beginComputePass(*apiDescriptor));
-    }
-}
-
-WGPURenderPassEncoder wgpuCommandEncoderBeginRenderPass(WGPUCommandEncoder commandEncoder, const WGPURenderPassDescriptor* descriptor)
-{
-    @autoreleasepool {
-        Ref protectedCommandEncoder = WebGPU::Metal::fromAPI(commandEncoder);
-        WebGPU::Metal::RenderPassDescriptorStorage storage;
-        auto apiDescriptor = WebGPU::Metal::fromAPI(*descriptor, storage);
-        if (!apiDescriptor)
-            return WebGPU::Metal::releaseToAPI(WebGPU::Metal::RenderPassEncoder::createInvalid(protectedCommandEncoder, protectedCommandEncoder->device(), @"GPURenderPassDescriptor has an invalid enum value, a depth stencil attachment without a view or timestamp writes without a query set"));
-        // Every WebGPU::RenderPassEncoder that a WebGPU::Metal::CommandEncoder creates is a WebGPU::Metal::RenderPassEncoder.
-        Ref renderPassEncoder = downcast<WebGPU::Metal::RenderPassEncoder>(*protectedCommandEncoder->beginRenderPass(*apiDescriptor));
-        return WebGPU::Metal::releaseToAPI(WTF::move(renderPassEncoder));
-    }
-}
-
-void wgpuCommandEncoderCopyBufferToBuffer(WGPUCommandEncoder commandEncoder, WGPUBuffer source, uint64_t sourceOffset, WGPUBuffer destination, uint64_t destinationOffset, uint64_t size)
-{
-    @autoreleasepool {
-        protect(WebGPU::Metal::fromAPI(commandEncoder))->copyBufferToBuffer(protect(WebGPU::Metal::fromAPI(source)), sourceOffset, protect(WebGPU::Metal::fromAPI(destination)), destinationOffset, size);
-    }
-}
-
-// A copy whose source or destination does not convert invalidates the encoder, as a failed copy
-// validation does.
-static constexpr auto invalidTexelCopyMessage = @"GPUCommandEncoder copy has a null buffer or texture or an invalid aspect";
-
-void wgpuCommandEncoderCopyBufferToTexture(WGPUCommandEncoder commandEncoder, const WGPUTexelCopyBufferInfo* source, const WGPUTexelCopyTextureInfo* destination, const WGPUExtent3D* copySize)
-{
-    @autoreleasepool {
-        Ref protectedCommandEncoder = WebGPU::Metal::fromAPI(commandEncoder);
-        auto apiSource = WebGPU::Metal::fromAPI(*source);
-        auto apiDestination = WebGPU::Metal::fromAPI(*destination);
-        if (!apiSource || !apiDestination)
-            return protectedCommandEncoder->makeInvalid(invalidTexelCopyMessage);
-        protectedCommandEncoder->copyBufferToTexture(*apiSource, *apiDestination, WebGPU::Metal::fromAPI(*copySize));
-    }
-}
-
-void wgpuCommandEncoderCopyTextureToBuffer(WGPUCommandEncoder commandEncoder, const WGPUTexelCopyTextureInfo* source, const WGPUTexelCopyBufferInfo* destination, const WGPUExtent3D* copySize)
-{
-    @autoreleasepool {
-        Ref protectedCommandEncoder = WebGPU::Metal::fromAPI(commandEncoder);
-        auto apiSource = WebGPU::Metal::fromAPI(*source);
-        auto apiDestination = WebGPU::Metal::fromAPI(*destination);
-        if (!apiSource || !apiDestination)
-            return protectedCommandEncoder->makeInvalid(invalidTexelCopyMessage);
-        protectedCommandEncoder->copyTextureToBuffer(*apiSource, *apiDestination, WebGPU::Metal::fromAPI(*copySize));
-    }
-}
-
-void wgpuCommandEncoderCopyTextureToTexture(WGPUCommandEncoder commandEncoder, const WGPUTexelCopyTextureInfo* source, const WGPUTexelCopyTextureInfo* destination, const WGPUExtent3D* copySize)
-{
-    @autoreleasepool {
-        Ref protectedCommandEncoder = WebGPU::Metal::fromAPI(commandEncoder);
-        auto apiSource = WebGPU::Metal::fromAPI(*source);
-        auto apiDestination = WebGPU::Metal::fromAPI(*destination);
-        if (!apiSource || !apiDestination)
-            return protectedCommandEncoder->makeInvalid(invalidTexelCopyMessage);
-        protectedCommandEncoder->copyTextureToTexture(*apiSource, *apiDestination, WebGPU::Metal::fromAPI(*copySize));
-    }
-}
-
-void wgpuCommandEncoderClearBuffer(WGPUCommandEncoder commandEncoder, WGPUBuffer buffer, uint64_t offset, uint64_t size)
-{
-    @autoreleasepool {
-        protect(WebGPU::Metal::fromAPI(commandEncoder))->clearBuffer(protect(WebGPU::Metal::fromAPI(buffer)), offset, size == WGPU_WHOLE_SIZE ? std::nullopt : std::optional { size });
-    }
-}
-
-WGPUCommandBuffer wgpuCommandEncoderFinish(WGPUCommandEncoder commandEncoder, const WGPUCommandBufferDescriptor* descriptor)
-{
-    @autoreleasepool {
-        // Every WebGPU::CommandBuffer that a WebGPU::Metal::CommandEncoder creates is a WebGPU::Metal::CommandBuffer.
-        Ref commandBuffer = downcast<WebGPU::Metal::CommandBuffer>(*protect(WebGPU::Metal::fromAPI(commandEncoder))->finish({ .label = descriptor ? WebGPU::Metal::fromAPI(descriptor->label) : String() }));
-        return WebGPU::Metal::releaseToAPI(WTF::move(commandBuffer));
-    }
-}
-
-void wgpuCommandEncoderInsertDebugMarker(WGPUCommandEncoder commandEncoder, WGPUStringView markerLabel)
-{
-    @autoreleasepool {
-        protect(WebGPU::Metal::fromAPI(commandEncoder))->insertDebugMarker(WebGPU::Metal::fromAPI(markerLabel));
-    }
-}
-
-void wgpuCommandEncoderPopDebugGroup(WGPUCommandEncoder commandEncoder)
-{
-    @autoreleasepool {
-        protect(WebGPU::Metal::fromAPI(commandEncoder))->popDebugGroup();
-    }
-}
-
-void wgpuCommandEncoderPushDebugGroup(WGPUCommandEncoder commandEncoder, WGPUStringView groupLabel)
-{
-    @autoreleasepool {
-        protect(WebGPU::Metal::fromAPI(commandEncoder))->pushDebugGroup(WebGPU::Metal::fromAPI(groupLabel));
-    }
-}
-
-void wgpuCommandEncoderResolveQuerySet(WGPUCommandEncoder commandEncoder, WGPUQuerySet querySet, uint32_t firstQuery, uint32_t queryCount, WGPUBuffer destination, uint64_t destinationOffset)
-{
-    @autoreleasepool {
-        protect(WebGPU::Metal::fromAPI(commandEncoder))->resolveQuerySet(protect(WebGPU::Metal::fromAPI(querySet)), firstQuery, queryCount, protect(WebGPU::Metal::fromAPI(destination)), destinationOffset);
-    }
-}
-
-void wgpuCommandEncoderWriteTimestamp(WGPUCommandEncoder commandEncoder, WGPUQuerySet querySet, uint32_t queryIndex)
-{
-    @autoreleasepool {
-        protect(WebGPU::Metal::fromAPI(commandEncoder))->writeTimestamp(protect(WebGPU::Metal::fromAPI(querySet)), queryIndex);
-    }
-}
-
-void wgpuCommandEncoderSetLabel(WGPUCommandEncoder commandEncoder, WGPUStringView label)
-{
-    @autoreleasepool {
-        protect(WebGPU::Metal::fromAPI(commandEncoder))->setLabel(WebGPU::Metal::fromAPI(label));
-    }
-}

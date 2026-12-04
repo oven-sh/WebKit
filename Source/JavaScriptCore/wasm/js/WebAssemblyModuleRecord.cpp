@@ -150,7 +150,7 @@ static void initializeBuiltinImport(VM& vm, WriteBarrier<JSWebAssemblyInstance>&
     info->boxedCallee = builtin->callee(); // boxed by operator=
     instance->setBuiltinCalleeBits(builtin->id(), info->boxedCallee);
     info->importFunctionStub = builtin->callee()->entrypointImpl();
-    info->entrypointLoadLocation = &info->importFunctionStub;
+    info->entrypoint = info->importFunctionStub;
     info->targetInstance.set(vm, instance.get(), instance.get());
     info->rtt = &instance->moduleInformation().rtt(instance->moduleInformation().importFunctionTypeSignatureIndices[import.kindIndex]);
 }
@@ -183,20 +183,15 @@ NEVER_INLINE void WebAssemblyModuleRecord::initializeImports(JSGlobalObject* glo
         const auto& import = moduleInformation.imports[importIndex];
         const Identifier& moduleName = importNames[importIndex].module;
 
-        // Imports related to builtins or importedStringConstants are special and bypass
-        // the normal procedure of looking up a value in importObject.
         if (moduleInformation.importedStringConstantsEquals(import.module)) {
             defineImportedStringConstant(vm, m_instance, import);
             continue;
         }
-        const WebAssemblyBuiltinSet* builtinSet = findEnabledBuiltinSet(import, moduleInformation);
-        if (builtinSet) {
-            String fieldName = makeString(import.field);
-            auto* builtin = builtinSet->findBuiltin(fieldName);
-            if (!builtin)
-                return exception(createTypeError(globalObject, importFailMessage(import, "import"_s, "is not a valid builtin reference"_s)));
-            initializeBuiltinImport(vm, m_instance, import, builtin);
-            continue;
+        if (const auto* builtinSet = findEnabledBuiltinSet(import, moduleInformation)) {
+            if (const auto* builtin = builtinSet->findBuiltin(makeString(import.field))) {
+                initializeBuiltinImport(vm, m_instance, import, builtin);
+                continue;
+            }
         }
 
         const Identifier& fieldName = importNames[importIndex].field;
@@ -296,7 +291,7 @@ NEVER_INLINE void WebAssemblyModuleRecord::initializeImports(JSGlobalObject* glo
                 return exception(createJSWebAssemblyLinkError(globalObject, vm, importFailMessage(import, "import function"_s, "must be callable"_s)));
 
             JSWebAssemblyInstance* calleeInstance = m_instance.get();
-            WasmToWasmImportableFunction::LoadLocation entrypointLoadLocation = nullptr;
+            CodePtr<WasmEntryPtrTag> entrypoint;
             CalleeBits boxedCallee { &Wasm::WasmToJSCallee::singleton() };
             JSObject* function = uncheckedDowncast<JSObject>(value);
 
@@ -309,7 +304,7 @@ NEVER_INLINE void WebAssemblyModuleRecord::initializeImports(JSGlobalObject* glo
                 if (wasmFunction) {
                     importedRTT = wasmFunction->rtt();
                     calleeInstance = wasmFunction->instance();
-                    entrypointLoadLocation = wasmFunction->entrypointLoadLocation();
+                    entrypoint = wasmFunction->entrypoint();
                     boxedCallee = wasmFunction->boxedCallee();
                 } else {
                     importedRTT = wasmWrapperFunction->rtt();
@@ -330,7 +325,7 @@ NEVER_INLINE void WebAssemblyModuleRecord::initializeImports(JSGlobalObject* glo
             auto* info = m_instance->importFunctionInfo(import.kindIndex);
             info->boxedCallee = boxedCallee;
             info->targetInstance.set(vm, m_instance.get(), calleeInstance);
-            info->entrypointLoadLocation = entrypointLoadLocation;
+            info->entrypoint = entrypoint;
             info->rtt = &moduleInformation.rtt(moduleInformation.importFunctionTypeSignatureIndices[import.kindIndex]);
             m_instance->importFunction(import.kindIndex).set(vm, m_instance.get(), function);
             break;
@@ -861,8 +856,7 @@ NEVER_INLINE void WebAssemblyModuleRecord::initializeExports(JSGlobalObject* glo
         } else {
             auto wasmCallee = calleeGroup->wasmCalleeFromFunctionIndexSpace(startFunctionIndexSpace);
             ASSERT(wasmCallee);
-            Wasm::WasmToWasmImportableFunction::LoadLocation entrypointLoadLocation = calleeGroup->entrypointLoadLocationFromFunctionIndexSpace(startFunctionIndexSpace);
-            WebAssemblyFunction* function = WebAssemblyFunction::create(vm, globalObject, globalObject->webAssemblyFunctionStructure(), rtt->argumentCount(), "start"_s, m_instance.get(), *wasmCallee, entrypointLoadLocation, WTF::move(rtt));
+            WebAssemblyFunction* function = WebAssemblyFunction::create(vm, globalObject, globalObject->webAssemblyFunctionStructure(), rtt->argumentCount(), "start"_s, m_instance.get(), *wasmCallee, calleeGroup->entrypointFromFunctionIndexSpace(startFunctionIndexSpace), WTF::move(rtt));
             m_startFunction.set(vm, this, function);
         }
     }

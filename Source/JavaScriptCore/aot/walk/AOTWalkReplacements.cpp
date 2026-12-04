@@ -558,7 +558,12 @@ static void buildStepOfArrayIteratorAsReplacement(Walker& walker, const BodyValu
         byList.endFirstArm({ done, value });
     }
     ArmsOfReplacements byRange(builder, buildTestOfPositionInIteratedObjectForReplacement(builder, iterated, index), 2);
+    // Reading the length may have run a next() of this iterator that finished it. It stays finished.
+    Reference indexBehindLength = builder.converted(builder.proveOrTrap(builder.getInternalField(iterator, JSArrayIterator::Field::Index), TypeTable::integer), Representation::Int64);
+    ArmsOfReplacements byFinishedBehindLength(builder, builder.applyOperator(Opcode::Less, indexBehindLength, builder.integer(0)), 0);
+    byFinishedBehindLength.endFirstArm({ });
     builder.putInternalField(iterator, JSArrayIterator::Field::Index, builder.applyOperator(Opcode::Add, index, builder.integer(1)));
+    byFinishedBehindLength.endSecondArm({ });
     byRange.endFirstArm({ builder.boolean(false), buildValueAtPositionOfArrayIteratorForReplacement(builder, iterator, iterated, index) });
     builder.putInternalField(iterator, JSArrayIterator::Field::Index, builder.integer(JSArrayIterator::doneIndex));
     byRange.endSecondArm({ builder.boolean(true), builder.undefined() });
@@ -1340,8 +1345,10 @@ Walker::KeyOfAccess Walker::tellKeyOfAccessApartByItsTexts(const BodyValue& writ
     ValueID user = written.opcode() == Opcode::ElemGet ? index.onlyUsingValue(written.id()) : ValueID();
     uint32_t placeOfUser = user && block.holds(user) ? user.index() - block.firstValue().index() : limit;
     bool isCalled = placeOfUser < limit && index.opcodeOf(user) == Opcode::Call && index.value(user).as<Opcode::Call>().calleeOperand() == written.id();
-    for (uint32_t place = begin + 1; isCalled && place < placeOfUser; ++place)
-        isCalled = !opcodesThatCallDirectlyTakes.contains(index.opcodeOf(ValueID(block.firstValue().index() + place)));
+    for (uint32_t place = begin + 1; isCalled && place < placeOfUser; ++place) {
+        BodyValue between = index.value(ValueID(block.firstValue().index() + place));
+        isCalled = !opcodesThatCallDirectlyTakes.contains(between.opcode()) && mayBeInStretchOfArms(index, between);
+    }
     size_t mostTexts = isCalled ? maxDistinguishedCallees : textsAreOnlyExpected && isKeyPassedIntoLoop(*this, written) ? mostTextsOfPassedKey : mostTextsToldApart;
     if (uint32_t numberOfTexts = m_types.at(type.stringLiterals).size(); numberOfTexts < (textsAreOnlyExpected ? 1 : 2) || numberOfTexts > mostTexts)
         return KeyOfAccess::IsAnyValue;
@@ -1380,6 +1387,8 @@ Walker::KeyOfAccess Walker::tellKeyOfAccessApartByItsTexts(const BodyValue& writ
         }
         for (uint32_t place = end; hasLaterUse && place < limit; ++place) {
             BodyValue later = index.value(ValueID(block.firstValue().index() + place));
+            if (!mayBeInStretchOfArms(index, later))
+                break;
             if ((later.opcode() == Opcode::ElemGet || later.opcode() == Opcode::ElemSet) && index.stripCasts(later.propertyOperand()) == rootOfKey)
                 end = place + 1;
         }

@@ -33,12 +33,19 @@ namespace WebCore {
 static const unsigned unsetRowIndex = 0x7FFFFFFF;
 static const unsigned maxRowIndex = 0x7FFFFFFE; // 2,147,483,646
 
+namespace Paint {
+class TableHitTester;
+class TablePainter;
+}
+
 class RenderTableRow final : public RenderBlock {
     WTF_MAKE_TZONE_ALLOCATED(RenderTableRow);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderTableRow);
+    friend class Paint::TableHitTester;
+    friend class Paint::TablePainter;
 public:
-    RenderTableRow(Element&, Style::ComputedStyle&&);
-    RenderTableRow(Document&, Style::ComputedStyle&&);
+    RenderTableRow(Element&, UniqueRef<Style::ComputedStyle>&&);
+    RenderTableRow(Document&, UniqueRef<Style::ComputedStyle>&&);
     virtual ~RenderTableRow();
 
     RenderTableRow* nextRow() const;
@@ -49,8 +56,6 @@ public:
 
     RenderTable* table() const;
 
-    void paintOutlineForRowIfNeeded(PaintInfo&, const LayoutPoint&);
-    void paintShadowForRowIfNeeded(PaintInfo&, const LayoutPoint&);
 
     void setRowIndex(unsigned);
     bool rowIndexWasSet() const { return m_rowIndex != unsetRowIndex; }
@@ -60,8 +65,6 @@ public:
     inline const BorderValue& borderAdjoiningTableEnd() const LIFETIME_BOUND;
     NODELETE const BorderValue& borderAdjoiningStartCell(const RenderTableCell&) const LIFETIME_BOUND;
     NODELETE const BorderValue& borderAdjoiningEndCell(const RenderTableCell&) const LIFETIME_BOUND;
-
-    bool nodeAtPoint(const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction) override;
 
     RenderTableSection* section() const { return downcast<RenderTableSection>(parent()); }
 
@@ -85,8 +88,7 @@ private:
     std::pair<LayoutUnit, LayoutUnit> computeIntrinsicLogicalWidths() const override { return { }; }
 
     bool requiresLayer() const final;
-    void paint(PaintInfo&, const LayoutPoint&) override;
-    void imageChanged(WrappedImagePtr, const IntRect* = 0) override;
+    void imageChanged(const Style::Image&, const IntRect* = nullptr) override;
     void styleDidChange(Style::Difference, const Style::ComputedStyle* oldStyle) override;
 
     void firstChild() const = delete;

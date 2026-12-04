@@ -67,7 +67,7 @@ class CheckedPtr {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(CheckedPtr);
 public:
 
-    constexpr CheckedPtr()
+    NODELETE constexpr CheckedPtr()
         : m_ptr(nullptr)
     { }
 
@@ -143,7 +143,6 @@ public:
     ALWAYS_INLINE explicit operator bool() const { return PtrTraits::unwrap(m_ptr); }
 
     ALWAYS_INLINE T* get() const LIFETIME_BOUND { return PtrTraits::unwrap(m_ptr); }
-    ALWAYS_INLINE T* unsafeGet() const { return PtrTraits::unwrap(m_ptr); }
     ALWAYS_INLINE operator T*() const LIFETIME_BOUND { return PtrTraits::unwrap(m_ptr); }
     ALWAYS_INLINE T& operator*() const LIFETIME_BOUND { RELEASE_ASSERT(m_ptr); return *get(); }
     ALWAYS_INLINE T* operator->() const LIFETIME_BOUND { RELEASE_ASSERT(m_ptr); return get(); }

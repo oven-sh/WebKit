@@ -90,8 +90,8 @@ SOFT_LINK_CLASS(UIKit, UIPhysicalKeyboardEvent)
 
     for (UIView *subview in self.subviews.reverseObjectEnumerator) {
         CGPoint convertedPoint = [subview convertPoint:point fromView:self];
-        if (RetainPtr frontmostView = [subview _wtr_frontmostViewAtPoint:convertedPoint])
-            return frontmostView.unsafeGet();
+        if (auto* frontmostView = [subview _wtr_frontmostViewAtPoint:convertedPoint])
+            return frontmostView;
     }
 
     if (![self.layer.presentationLayer containsPoint:point])
@@ -1583,7 +1583,7 @@ void UIScriptControllerIOS::setFocusStartsInputSessionPolicy(JSStringRef policyJ
     else if (policyString == "auto"_s)
         webView.get().focusStartsInputSessionPolicy = _WKFocusStartsInputSessionPolicyAuto;
     else
-        SAFE_WTFLOGALWAYS("setFocusStartsInputSessionPolicy received an invalid policy `%s`.", policyString.utf8());
+        SAFE_WTFLOGALWAYS("setFocusStartsInputSessionPolicy received an invalid policy `%s`.", makeUTF8CString(policyString));
 }
 
 // FIXME: Write this in terms of HIDEventGenerator once we know how to reset caps lock state

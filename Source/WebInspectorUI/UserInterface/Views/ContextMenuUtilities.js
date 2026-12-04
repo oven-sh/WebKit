@@ -307,13 +307,13 @@ WI.appendContextMenuItemsForDOMNode = function(contextMenu, domNode, options = {
 
     if (!options.usingLocalDOMNode) {
         if (domNode.isCustomElement()) {
-            contextMenu.appendItem(WI.UIString("Jump to Definition"), () => {
-                function didGetFunctionDetails(error, response) {
+            contextMenu.appendItem(WI.UIString("Jump to Definition"), async () => {
+                function didGetFunctionDetails(target, error, response) {
                     if (error)
                         return;
 
                     let location = response.location;
-                    let sourceCode = WI.debuggerManager.scriptForIdentifier(location.scriptId, WI.mainTarget);
+                    let sourceCode = WI.debuggerManager.scriptForStackTraceIdentifier(location.scriptId, target, {deliveredOnTarget: true});
                     if (!sourceCode)
                         return;
 
@@ -324,16 +324,16 @@ WI.appendContextMenuItemsForDOMNode = function(contextMenu, domNode, options = {
                     });
                 }
 
-                WI.RemoteObject.resolveNode(domNode).then((remoteObject) => {
+                using remoteObject = await WI.RemoteObject.resolveNode(domNode);
+                let constructorProperty = await new Promise((resolve) => {
                     remoteObject.getProperty("constructor", (error, result, wasThrown) => {
-                        if (error)
-                            return;
-                        if (result.type === "function")
-                            remoteObject.target.DebuggerAgent.getFunctionDetails(result.objectId, didGetFunctionDetails);
-                        result.release();
+                        resolve({error, result, wasThrown});
                     });
-                    remoteObject.release();
                 });
+                using result = constructorProperty.result;
+                let target = remoteObject.target;
+                if (!constructorProperty.error && !constructorProperty.wasThrown && result?.type === "function")
+                    target.DebuggerAgent.getFunctionDetails(result.objectId, didGetFunctionDetails.bind(null, target));
             });
 
             contextMenu.appendSeparator();
@@ -393,25 +393,25 @@ WI.appendContextMenuItemsForDOMNode = function(contextMenu, domNode, options = {
         }
 
         if (WI.FileUtilities.canSave(WI.FileUtilities.SaveMode.SingleFile) && InspectorBackend.hasCommand("Page.snapshotNode") && attached) {
-            contextMenu.appendItem(WI.UIString("Capture Screenshot", "Capture screenshot of the selected DOM node"), () => {
-                let target = WI.assumingMainTarget();
-                target.PageAgent.snapshotNode(domNode.id, (error, dataURL) => {
-                    if (error) {
-                        const target = WI.mainTarget;
-                        const source = WI.ConsoleMessage.MessageSource.Other;
-                        const level = WI.ConsoleMessage.MessageLevel.Error;
-                        let consoleMessage = new WI.ConsoleMessage(target, source, level, error);
-                        consoleMessage.shouldRevealConsole = true;
+            contextMenu.appendItem(WI.UIString("Capture Screenshot", "Capture screenshot of the selected DOM node"), async () => {
+                let dataURL;
+                try {
+                    dataURL = await domNode.snapshot();
+                } catch (error) {
+                    const target = WI.mainTarget;
+                    const source = WI.ConsoleMessage.MessageSource.Other;
+                    const level = WI.ConsoleMessage.MessageLevel.Error;
+                    let consoleMessage = new WI.ConsoleMessage(target, source, level, error.message);
+                    consoleMessage.shouldRevealConsole = true;
 
-                        WI.consoleLogViewController.appendConsoleMessage(consoleMessage);
-                        return;
-                    }
+                    WI.consoleLogViewController.appendConsoleMessage(consoleMessage);
+                    return;
+                }
 
-                    WI.FileUtilities.save(WI.FileUtilities.SaveMode.SingleFile, {
-                        content: parseDataURL(dataURL).data,
-                        base64Encoded: true,
-                        suggestedName: WI.FileUtilities.screenshotString() + ".png",
-                    });
+                WI.FileUtilities.save(WI.FileUtilities.SaveMode.SingleFile, {
+                    content: parseDataURL(dataURL).data,
+                    base64Encoded: true,
+                    suggestedName: WI.FileUtilities.screenshotString() + ".png",
                 });
             });
         }
@@ -465,7 +465,7 @@ WI.appendContextMenuItemsForDOMNodeBreakpoints = function(contextMenu, domNode, 
     contextMenu.appendSeparator();
 
     if (breakpoints.length === 1)
-        WI.BreakpointPopover.appendContextMenuItems(contextMenu, breakpoints[0], options.popoverTargetElement);
+        WI.DOMBreakpointPopover.appendContextMenuItems(contextMenu, breakpoints[0], options.popoverTargetElement, options.popoverDelegate);
     else if (breakpoints.length) {
         let shouldEnable = breakpoints.some((breakpoint) => breakpoint.disabled);
         contextMenu.appendItem(shouldEnable ? WI.UIString("Enable Breakpoints") : WI.UIString("Disable Breakpoints"), () => {

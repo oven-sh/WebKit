@@ -965,6 +965,7 @@ struct Draft : DraftWords {
     ExpectedType expected;
     bool resultIsReturnedAtOnce { false };
     bool restIsDefinedBehind { false };
+    bool undefinedTakesSlowPath { false };
     bool standsForNoValueOfInput { false };
     ValueID inputValueGiven;
     std::optional<PassedTest> testsPassed;
@@ -983,6 +984,7 @@ struct Draft : DraftWords {
         expected = { };
         resultIsReturnedAtOnce = false;
         restIsDefinedBehind = false;
+        undefinedTakesSlowPath = false;
         standsForNoValueOfInput = false;
         inputValueGiven = { };
         testsPassed = std::nullopt;
@@ -1413,7 +1415,7 @@ private:
     Vector<uint8_t> m_marks;
     Vector<uint8_t> m_useCounts;
     Vector<ValueID> m_onlyUsers;
-    mutable UncheckedKeyHashMap<uint32_t, uint32_t> m_valuesBehindRowsOfNarrowed;
+    mutable HashMap<uint32_t, uint32_t> m_valuesBehindRowsOfNarrowed;
     Vector<ValueID> m_parametersFed;
     Vector<ValueID> m_order;
     uint32_t m_numberOfOperationsInOrder { 0 };

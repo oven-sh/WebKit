@@ -53,7 +53,7 @@ public:
 
     NODELETE bool isPending() const;
     CachedImage* loadImage(CachedResourceLoader&, const ResourceLoaderOptions&);
-    CachedImage* cachedImage() const { return m_cachedImage ? m_cachedImage.value().get() : nullptr; }
+    CachedImage* cachedImage() const LIFETIME_BOUND { return m_cachedImage ? m_cachedImage.value().get() : nullptr; }
 
     // Take care when using this, and read https://drafts.csswg.org/css-values/#relative-urls
     const CSS::URL& url() const LIFETIME_BOUND { return m_location; }
@@ -68,8 +68,6 @@ public:
     bool equals(const CSSImageValue&) const;
 
     RefPtr<Style::Image> createStyleImage(const Style::BuilderState&) const;
-
-    NODELETE bool isLoadedFromOpaqueSource() const;
 
     IterationStatus customVisitChildren(NOESCAPE const Function<IterationStatus(CSSValue&)>& func) const
     {

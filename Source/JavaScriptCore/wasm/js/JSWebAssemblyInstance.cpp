@@ -91,6 +91,7 @@ JSWebAssemblyInstance::JSWebAssemblyInstance(VM& vm, Structure* structure, JSWeb
     , m_jsModule(module, WriteBarrierEarlyInit)
     , m_moduleRecord(moduleRecord, WriteBarrierEarlyInit)
     , m_memories(cachedMemoryBaseSizePairCount(module->module().moduleInformation()))
+    , m_wasmMemories(cachedMemoryBaseSizePairCount(module->module().moduleInformation()))
     , m_tables(module->module().moduleInformation().tableCount())
     , m_module(module->module())
     , m_moduleInformation(module->moduleInformation())
@@ -393,12 +394,14 @@ JSWebAssemblyInstance* JSWebAssemblyInstance::tryCreate(VM& vm, Structure* insta
                         return exception(createJSWebAssemblyLinkError(globalObject, vm, makeString("Import module '"_s, StringView(moduleName.impl()), "' is reserved"_s)));
                     if (isReservedESMName(import.field))
                         return exception(createJSWebAssemblyLinkError(globalObject, vm, makeString("Import name '"_s, StringView(fieldName.impl()), "' is reserved"_s)));
-                }
-                skipRequestedModule = isStringConstantImport || moduleInformation.builtinSetsInclude(import.module);
+                } else
+                    skipRequestedModule = true;
             }
-            auto result = specifiers.add(moduleName.impl());
-            if (result.isNewEntry && !skipRequestedModule)
-                moduleRecord->appendRequestedModule(moduleName, nullptr);
+            if (!skipRequestedModule) {
+                auto result = specifiers.add(moduleName.impl());
+                if (result.isNewEntry)
+                    moduleRecord->appendRequestedModule(moduleName, nullptr);
+            }
             moduleRecord->addImportEntry(WebAssemblyModuleRecord::ImportEntry {
                 WebAssemblyModuleRecord::ImportEntryType::Single,
                 WebAssemblyModuleRecord::ModulePhase::Evaluation,
@@ -562,9 +565,8 @@ JSValue JSWebAssemblyInstance::ensureFunctionWrapper(FunctionSpaceIndex function
         Wasm::CalleeGroup* calleeGroup = this->calleeGroup();
         auto wasmCallee = calleeGroup->wasmCalleeFromFunctionIndexSpace(functionIndexSpace);
         ASSERT(wasmCallee);
-        Wasm::WasmToWasmImportableFunction::LoadLocation entrypointLoadLocation = calleeGroup->entrypointLoadLocationFromFunctionIndexSpace(functionIndexSpace);
         Ref rtt = m_module->rttFromFunctionIndexSpace(functionIndexSpace);
-        WebAssemblyFunction* function = WebAssemblyFunction::create(vm, globalObject, globalObject->webAssemblyFunctionStructure(), rtt->argumentCount(), makeString(functionIndexSpace.rawIndex()), this, *wasmCallee, entrypointLoadLocation, WTF::move(rtt));
+        WebAssemblyFunction* function = WebAssemblyFunction::create(vm, globalObject, globalObject->webAssemblyFunctionStructure(), rtt->argumentCount(), makeString(functionIndexSpace.rawIndex()), this, *wasmCallee, calleeGroup->entrypointFromFunctionIndexSpace(functionIndexSpace), WTF::move(rtt));
         wrapper = function;
     }
 

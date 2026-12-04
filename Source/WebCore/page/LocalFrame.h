@@ -167,20 +167,20 @@ public:
     inline Editor& editor() LIFETIME_BOUND; // Defined in LocalFrameInlines.h
     inline const Editor& editor() const LIFETIME_BOUND; // Defined in LocalFrameInlines.h
 
-    EventHandler& eventHandler() { return m_eventHandler; }
-    const EventHandler& eventHandler() const { return m_eventHandler; }
+    EventHandler& eventHandler() LIFETIME_BOUND { return m_eventHandler; }
+    const EventHandler& eventHandler() const LIFETIME_BOUND { return m_eventHandler; }
 
     const FrameLoader& loader() const LIFETIME_BOUND { return m_loader.get(); }
     FrameLoader& loader() LIFETIME_BOUND { return m_loader.get(); }
 
     inline FrameSelection& selection(); // Defined in LocalFrameInlines.h
     inline const FrameSelection& selection() const; // Defined in LocalFrameInlines.h
-    ScriptController& script() { return m_script; }
-    const ScriptController& script() const { return m_script; }
+    ScriptController& script() LIFETIME_BOUND { return m_script; }
+    const ScriptController& script() const LIFETIME_BOUND { return m_script; }
     void resetScript();
     NODELETE FrameView* virtualView() const final;
 
-    bool isRootFrame() const final { return m_rootFrame.get() == this; }
+    NODELETE bool isRootFrame() const final { return m_rootFrame.get() == this; }
     const LocalFrame& rootFrame() const { return *m_rootFrame; }
     LocalFrame& rootFrame() { return *m_rootFrame; }
 
@@ -230,11 +230,15 @@ public:
     WEBCORE_EXPORT void setPageZoomFactor(float);
     WEBCORE_EXPORT void setTextZoomFactor(float);
     WEBCORE_EXPORT void setPageAndTextZoomFactors(float pageZoomFactor, float textZoomFactor);
+    WEBCORE_EXPORT void frameOwnerZoomDidChange();
 
     float pageZoomFactor() const { return m_pageZoomFactor; }
+    // The zoom of this frame's document. Use it to convert between CSS and layout units.
+    float effectiveZoomFactor() const { return m_pageZoomFactor * m_frameOwnerZoomFactor; }
     float textZoomFactor() const { return m_textZoomFactor; }
+    float frameOwnerZoomFactor() const { return m_frameOwnerZoomFactor; }
 
-    float frameScaleFactorForChild(const Frame&) const final;
+    float frameOwnerZoomFactorForChild(const Frame&) const final;
 
     void deviceOrPageScaleFactorChanged();
 
@@ -265,7 +269,7 @@ public:
     const ViewportArguments& viewportArguments() const LIFETIME_BOUND;
     WEBCORE_EXPORT void setViewportArguments(const ViewportArguments&);
 
-    WEBCORE_EXPORT Node* deepestNodeAtLocation(const FloatPoint& viewportLocation);
+    WEBCORE_EXPORT RefPtr<Node> deepestNodeAtLocation(const FloatPoint& viewportLocation);
     WEBCORE_EXPORT RefPtr<Node> nodeRespondingToScrollWheelEvents(const FloatPoint& viewportLocation);
     WEBCORE_EXPORT RefPtr<Node> approximateNodeAtViewportLocationLegacy(const FloatPoint& viewportLocation, FloatPoint& adjustedViewportLocation);
 
@@ -378,10 +382,10 @@ public:
 
     bool frameCanCreatePaymentSession() const final;
 
-    FrameInspectorController& inspectorController() { return m_inspectorController.get(); }
-    const FrameInspectorController& inspectorController() const { return m_inspectorController.get(); }
-    FrameConsoleClient& console() { return m_consoleClient.get(); }
-    const FrameConsoleClient& console() const { return m_consoleClient.get(); }
+    FrameInspectorController& inspectorController() LIFETIME_BOUND { return m_inspectorController.get(); }
+    const FrameInspectorController& inspectorController() const LIFETIME_BOUND { return m_inspectorController.get(); }
+    FrameConsoleClient& console() LIFETIME_BOUND { return m_consoleClient.get(); }
+    const FrameConsoleClient& console() const LIFETIME_BOUND { return m_consoleClient.get(); }
 
     // The debugger to attach to this frame's global objects.
     NODELETE JSC::Debugger* debugger() const LIFETIME_BOUND;
@@ -435,6 +439,7 @@ private:
 
     float m_pageZoomFactor;
     float m_textZoomFactor;
+    float m_frameOwnerZoomFactor { 1 };
     ScrollbarMode m_scrollingMode { ScrollbarMode::Auto };
 
     int m_activeDOMObjectsAndAnimationsSuspendedCount { 0 };

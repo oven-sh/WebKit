@@ -229,6 +229,7 @@ WI.DOMNode = class DOMNode extends WI.Object
     get owningTarget() { return this._owningTarget || this.parentNode?.owningTarget || null; }
     get frameIdentifier() { return this._frameIdentifier; }
     get contentFrameIdentifier() { return this._contentFrameIdentifier; }
+    get contentDocument() { return this._contentDocument || null; }
     get backendNodeId() { return this._rawNodeId ?? this.id; }
     get nextSibling() { return this._nextSibling; }
     get previousSibling() { return this._previousSibling; }
@@ -578,27 +579,23 @@ WI.DOMNode = class DOMNode extends WI.Object
         target.DOMAgent.removeAttribute(this.backendNodeId, name, mycallback.bind(this));
     }
 
-    toggleClass(className, flag)
+    async toggleClass(className, flag)
     {
         if (!className || !className.length)
             return;
 
-        if (this.isPseudoElement()) {
-            this.parentNode.toggleClass(className, flag);
-            return;
-        }
+        if (this.isPseudoElement())
+            return this.parentNode.toggleClass(className, flag);
 
         if (this.nodeType() !== Node.ELEMENT_NODE)
             return;
 
-        WI.RemoteObject.resolveNode(this).then((object) => {
-            function inspectedPage_node_toggleClass(className, flag) {
-                this.classList.toggle(className, flag);
-            }
+        using object = await WI.RemoteObject.resolveNode(this);
 
-            object.callFunction(inspectedPage_node_toggleClass, [className, flag]);
-            object.release();
-        });
+        function inspectedPage_node_toggleClass(className, flag) {
+            this.classList.toggle(className, flag);
+        }
+        await object.callFunction(inspectedPage_node_toggleClass, [className, flag]);
     }
 
     querySelector(selector, callback)
@@ -813,16 +810,28 @@ WI.DOMNode = class DOMNode extends WI.Object
             this.showLayoutOverlay({color});
     }
 
-    scrollIntoView()
+    async scrollIntoView()
     {
-        WI.RemoteObject.resolveNode(this).then((object) => {
-            function inspectedPage_node_scrollIntoView() {
-                this.scrollIntoViewIfNeeded(true);
-            }
+        using object = await WI.RemoteObject.resolveNode(this);
 
-            object.callFunction(inspectedPage_node_scrollIntoView);
-            object.release();
-        });
+        function inspectedPage_node_scrollIntoView() {
+            this.scrollIntoViewIfNeeded(true);
+        }
+        await object.callFunction(inspectedPage_node_scrollIntoView);
+    }
+
+    async snapshot()
+    {
+        // Under Site Isolation only the backend target can draw frames that other processes host.
+        if (WI.backendTarget && WI.networkManager.enabledPageForSiteIsolation && WI.backendTarget.hasCommand("Page.snapshotNode", "targetId")) {
+            let {dataURL} = await WI.backendTarget.PageAgent.snapshotNode(this.backendNodeId, this.owningTarget?.identifier);
+            return dataURL;
+        }
+
+        console.assert(!this.owningTarget, this);
+        let target = WI.assumingMainTarget();
+        let {dataURL} = await target.PageAgent.snapshotNode(this.id);
+        return dataURL;
     }
 
     getChildNodes(callback)
@@ -970,6 +979,8 @@ WI.DOMNode = class DOMNode extends WI.Object
                 listener.owningTarget = owningTarget;
                 if (listener.nodeId)
                     listener.node = owningTarget ? WI.domManager.nodeForIdInFrameTarget(listener.nodeId, owningTarget) : WI.domManager.nodeForId(listener.nodeId);
+                if (listener.onWindow)
+                    listener.windowNode = this;
             }
             return result;
         });
@@ -1420,12 +1431,8 @@ WI.DOMNode = class DOMNode extends WI.Object
     // COMPATIBILITY (macOS 14.4, iOS 17.4): `DOM.getMediaStats` did not exist yet.
     async getMediaStats()
     {
-        // FIXME: <https://webkit.org/b/298980> Media stats for cross-origin frame nodes are not yet supported.
-        if (this.owningTarget)
-            return null;
-
-        let target = WI.assumingMainTarget();
-        let {mediaStats} = await target.DOMAgent.getMediaStats(this.id);
+        let target = this.owningTarget || WI.assumingMainTarget();
+        let {mediaStats} = await target.DOMAgent.getMediaStats(this.backendNodeId);
         return mediaStats;
     }
 };

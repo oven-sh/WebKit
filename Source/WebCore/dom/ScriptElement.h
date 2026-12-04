@@ -81,7 +81,7 @@ public:
     bool readyToBeParserExecuted() const { return m_readyToBeParserExecuted; }
     bool willExecuteWhenDocumentFinishedParsing() const { return m_willExecuteWhenDocumentFinishedParsing; }
     bool willExecuteInOrder() const { return m_willExecuteInOrder; }
-    LoadableScript* loadableScript() const { return m_loadableScript.get(); }
+    LoadableScript* loadableScript() const LIFETIME_BOUND { return m_loadableScript.get(); }
 
     ScriptType scriptType() const { return m_scriptType; }
 
@@ -124,10 +124,10 @@ protected:
 
 private:
     void executeScriptAndDispatchEvent(LoadableScript&);
+    void runRespectingUserGestureIndicator(NOESCAPE const Function<void()>&);
 
     std::optional<ScriptType> determineScriptType() const;
     NODELETE bool ignoresLoadRequest() const;
-    void dispatchLoadEventRespectingUserGestureIndicator();
 
     bool requestClassicScript(const String& sourceURL);
     bool requestModuleScript(const String& sourceText, const TextPosition& scriptStartPosition);

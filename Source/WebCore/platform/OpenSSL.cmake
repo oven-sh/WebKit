@@ -1,6 +1,5 @@
 list(APPEND WebCore_SOURCES
     crypto/openssl/CryptoAlgorithmAESCBCOpenSSL.cpp
-    crypto/openssl/CryptoAlgorithmAESCFBOpenSSL.cpp
     crypto/openssl/CryptoAlgorithmAESCTROpenSSL.cpp
     crypto/openssl/CryptoAlgorithmAESGCMOpenSSL.cpp
     crypto/openssl/CryptoAlgorithmAESKWOpenSSL.cpp
@@ -20,4 +19,8 @@ list(APPEND WebCore_SOURCES
     crypto/openssl/CryptoKeyRSAOpenSSL.cpp
     crypto/openssl/OpenSSLUtilities.cpp
     crypto/openssl/SerializedCryptoKeyWrapOpenSSL.cpp
+)
+
+list(APPEND WebCore_PRIVATE_FRAMEWORK_HEADERS
+    crypto/openssl/OpenSSLCryptoUniquePtr.h
 )

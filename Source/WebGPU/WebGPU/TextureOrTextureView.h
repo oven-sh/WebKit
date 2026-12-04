@@ -25,10 +25,12 @@
 
 #pragma once
 
+#if !__has_feature(objc_arc)
+#error This header requires ARC. Include it only from files compiled with -fobjc-arc.
+#endif
+
 #import "Texture.h"
 #import "TextureView.h"
-
-#import "WebGPUCppConversions.h"
 #import <WebGPU/WebGPU.h>
 #import <wtf/Ref.h>
 
@@ -82,6 +84,11 @@ public:
 
     TEXTURE_OR_VIEW_HELPER_REF(apiParentTexture)
     TEXTURE_OR_VIEW_HELPER_REF(device)
+
+    Texture* parentTextureObject() const
+    {
+        return m_view ? &protect(m_view)->apiParentTexture() : m_texture.get();
+    }
 
     void setCommandEncoder(CommandEncoder& encoder)
     {

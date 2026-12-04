@@ -49,13 +49,13 @@ public:
 
     bool addDisplayNoneSelector(const String& selector, uint32_t selectorID);
 
-    CSSStyleSheet& styleSheet() { return m_styleSheet.get(); }
+    CSSStyleSheet& styleSheet() LIFETIME_BOUND { return m_styleSheet.get(); }
 
 private:
     ContentExtensionStyleSheet(Document&);
 
     const Ref<CSSStyleSheet> m_styleSheet;
-    HashSet<uint32_t, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_addedSelectorIDs;
+    HashSet<uint32_t> m_addedSelectorIDs;
 };
 
 } // namespace ContentExtensions

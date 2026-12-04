@@ -1520,7 +1520,7 @@ static void collectValueUsesOfBody(Walker& walker, const BodyIndex& index, BodyS
     kept.callsStoredLeavesOffReads = callsOfStoredLeavesOffReads >= minNamesUsedElsewhere;
     if (hasLoops && (asksElementOfReadInLoop || namesMemberOfOneClass || kept.callsStoredLeavesOffReads || (namesReaderOfCharacters && !walker.program().at(walker.currentFunction()).has(FunctionFlags::IsChecked)))) {
         Vector<uint32_t> places(numberOfValues, [](size_t number) { return static_cast<uint32_t>(number); });
-        UncheckedKeyHashMap<uint64_t, uint32_t, IntHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> firstReadsOfPlaces;
+        HashMap<uint64_t, uint32_t, IntHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> firstReadsOfPlaces;
         auto placeOf = [&](ValueID value) {
             return places[roots[value.index()]];
         };
@@ -1938,6 +1938,18 @@ Walker::RememberedExpectation& Walker::rememberedExpectationOf(ValueID value)
     if (m_trialVisitDepth) [[unlikely]]
         m_expectationsInTries.append(ExpectationInTry { static_cast<uint32_t>(m_frames.size() - 1), value, frame.expectations[value.index()] });
     return frame.expectations[value.index()];
+}
+
+void Walker::forgetExpectationsOfLook(std::span<const ValueID> remembered, size_t numberInTriesBeforeLook)
+{
+    if (remembered.empty())
+        return;
+    auto& expectations = m_frames.last().expectations;
+    for (ValueID value : remembered)
+        expectations[value.index()] = { };
+    m_expectationsInTries.removeAllMatching([&](const ExpectationInTry& logged) {
+        return logged.frame == m_frames.size() - 1 && expectations[logged.value.index()].isKnown == RememberedExpectation::IsUnknown;
+    }, numberInTriesBeforeLook);
 }
 
 Reference Walker::drawWhetherGuessFails(Origin origin)
@@ -13917,6 +13929,7 @@ void forEachTypeThatGuessWouldProveAt(Walker& walker, const BodyValue& operation
         return;
     TypeArena& types = walker.types();
     Vector<ValueID, 16> remembered;
+    size_t numberInTriesBeforeLook = walker.numberOfExpectationsInTries();
     bool forgetsItself = !walker.expectationsRememberedForLook();
     if (forgetsItself)
         walker.setExpectationsRememberedForLook(&remembered);
@@ -13969,8 +13982,7 @@ void forEachTypeThatGuessWouldProveAt(Walker& walker, const BodyValue& operation
     if (!forgetsItself)
         return;
     walker.setExpectationsRememberedForLook(nullptr);
-    for (ValueID value : remembered)
-        walker.rememberedExpectationOf(value) = { };
+    walker.forgetExpectationsOfLook(remembered.span(), numberInTriesBeforeLook);
 }
 
 bool guessAtCalleeAsksForBuiltinWhereItFails(Walker& walker, const BodyValue& operation, ValueID operand)
@@ -15323,6 +15335,8 @@ bool tryReadAtSiteOfItsOpcodes(Walker& walker, const BodyValue& read)
             readAgain = std::nullopt;
         while (Reference checked = !isReadInFront && found.isValue() ? walker.state().checkedNameOf(found) : Reference())
             found = checked;
+        if (walker.checksWalk() && !looksUpCallee && found.isRecord() && (!found.isValue() || found.id().index() < numberOfRecordsInFront))
+            walker.noteAnswerThatStateGave(found);
     }
     if (writtenDefault && !isReadInFront && !lookedUpBefore && bindNumberOrWrittenDefault(walker, read, found, *writtenDefault, origin)) {
         if (readAgain)
@@ -15761,6 +15775,8 @@ static Vector<uint32_t, 8> endsOfReadArm(Walker& walker, const BodyBlock& block,
     unsigned numberOfElementsStored = 0;
     for (uint32_t place = begin, limit = limitOfStretchOfArms(walker, block); place < limit; ++place) {
         BodyValue operation = index.value(ValueID(block.firstValue().index() + place));
+        if (standsInNoStretchOfGuess(index, operation))
+            break;
         if (!elementsStored.isEmpty() && !runsWithPendingStores.contains(operation.opcode()) && !constantElementIndex(index, operation)) {
             ends.append(place);
             elementsStored.shrink(0);
@@ -19773,7 +19789,7 @@ static Reference operandOfRowInLookForGuesses(Walker& walker, const BodyValue& r
         return row.holder;
     if (variable && variable == row.variableOfKey)
         return row.key;
-    if (row.holderField && row.holder) {
+    if (row.holderField && row.holder && row.body == &index && row.frameIndex == walker.currentFrameIndex()) {
         LoopID loopOfField = index.loopOf(index.blockOf(read.id()));
         if (loopOfField && readsSameField(index, operand, row.holderField, index.block(index.loop(loopOfField).head).firstParameter().index()))
             return row.holder;
@@ -20050,6 +20066,8 @@ Walker::RowFoundUnderKey readVariablesOfRowInFrontOfLoop(Walker& walker, const B
     if (ValueID field = findFieldRead(index, read.objectOperand(), firstValueOfLoop)) {
         operands.holder = readHoistedArrayField(walker, index.value(field), whereRowIsNotFound);
         operands.holderField = field;
+        operands.body = &index;
+        operands.frameIndex = walker.currentFrameIndex();
         ValueID holder = valueBehindCastsOfLoopForGuesses(index, index.value(field).objectOperand(), firstValueOfLoop);
         operands.fieldHolder = holder.index() < firstValueOfLoop ? walker.referenceOf(holder) : Reference();
     } else
@@ -22235,7 +22253,7 @@ static uint32_t findParametersThatBodyLeansOn(Walker& walker, std::span<Paramete
         TypeID behindGuard;
         TypeID inFrontOfGuard;
     };
-    UncheckedKeyHashMap<uint32_t, NarrowedName, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> narrowedNames;
+    HashMap<uint32_t, NarrowedName, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> narrowedNames;
     BitVector blocksThatNoRunEnters;
     std::array<BitVector, 2> branchesWithEdgeThatNoRunTakes;
     BitVector iterationsThatLean;

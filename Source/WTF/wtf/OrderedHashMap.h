@@ -47,7 +47,7 @@ struct OrderedHashTableValuesIterator;
 // Iterator adapters for OrderedHashMap (KeyValuePair specialization)
 
 template<typename HashTableType, typename KeyType, typename MappedType>
-struct OrderedHashTableConstIteratorAdapter {
+struct WTF_VIEW_TYPE OrderedHashTableConstIteratorAdapter {
     using iterator_category = std::forward_iterator_tag;
     using value_type = KeyValuePair<KeyType, MappedType>;
     using difference_type = ptrdiff_t;
@@ -76,7 +76,7 @@ struct OrderedHashTableConstIteratorAdapter {
 };
 
 template<typename HashTableType, typename KeyType, typename MappedType>
-struct OrderedHashTableIteratorAdapter {
+struct WTF_VIEW_TYPE OrderedHashTableIteratorAdapter {
     using iterator_category = std::forward_iterator_tag;
     using value_type = KeyValuePair<KeyType, MappedType>;
     using difference_type = ptrdiff_t;
@@ -137,7 +137,7 @@ inline bool operator==(const OrderedHashTableConstIteratorAdapter<T, U, V>& a, c
 // Keys iterators
 
 template<typename HashTableType, typename KeyType, typename MappedType>
-struct OrderedHashTableConstKeysIterator {
+struct WTF_VIEW_TYPE OrderedHashTableConstKeysIterator {
     using iterator_category = std::forward_iterator_tag;
     using value_type = KeyType;
     using difference_type = ptrdiff_t;
@@ -159,7 +159,7 @@ struct OrderedHashTableConstKeysIterator {
 };
 
 template<typename HashTableType, typename KeyType, typename MappedType>
-struct OrderedHashTableKeysIterator {
+struct WTF_VIEW_TYPE OrderedHashTableKeysIterator {
     using iterator_category = std::forward_iterator_tag;
     using value_type = KeyType;
     using difference_type = ptrdiff_t;
@@ -188,7 +188,7 @@ struct OrderedHashTableKeysIterator {
 // Values iterators
 
 template<typename HashTableType, typename KeyType, typename MappedType>
-struct OrderedHashTableConstValuesIterator {
+struct WTF_VIEW_TYPE OrderedHashTableConstValuesIterator {
     using iterator_category = std::forward_iterator_tag;
     using value_type = MappedType;
     using difference_type = ptrdiff_t;
@@ -210,7 +210,7 @@ struct OrderedHashTableConstValuesIterator {
 };
 
 template<typename HashTableType, typename KeyType, typename MappedType>
-struct OrderedHashTableValuesIterator {
+struct WTF_VIEW_TYPE OrderedHashTableValuesIterator {
     using iterator_category = std::forward_iterator_tag;
     using value_type = MappedType;
     using difference_type = ptrdiff_t;
@@ -284,6 +284,7 @@ public:
 
 private:
     using MappedPeekType = typename MappedTraits::PeekType;
+    static constexpr bool hasLifetimeBoundPeek = HasLifetimeBoundPeek<MappedTraits>;
     using MappedTakeType = typename MappedTraits::TakeType;
 
     using HashFunctions = HashArg;
@@ -291,7 +292,7 @@ private:
     using HashTableType = OrderedHashTable<KeyType, KeyValuePairType, KeyValuePairKeyExtractor<KeyValuePairType>, HashFunctions, KeyValuePairTraits, KeyTraits, Malloc>;
 
 public:
-    struct AddResult {
+    struct WTF_VIEW_TYPE AddResult {
         using IteratorType = OrderedHashTableIteratorAdapter<HashTableType, KeyType, MappedType>;
         IteratorType iterator;
         bool isNewEntry;
@@ -337,13 +338,8 @@ public:
     const_iterator find(const KeyType& key) const LIFETIME_BOUND { return m_impl.find(key); }
     bool contains(const KeyType& key) const { return m_impl.contains(key); }
 
-    MappedPeekType get(const KeyType& key) const
-    {
-        auto* entry = m_impl.lookup(key);
-        if (!entry)
-            return MappedTraits::peek(MappedTraits::emptyValue());
-        return MappedTraits::peek(entry->value);
-    }
+    template<bool lifetimeBound = hasLifetimeBoundPeek> MappedPeekType get(const KeyType& key) const LIFETIME_BOUND requires (lifetimeBound) { return peekEntry(m_impl.lookup(key)); }
+    template<bool lifetimeBound = hasLifetimeBoundPeek> MappedPeekType get(const KeyType& key) const requires (!lifetimeBound) { return peekEntry(m_impl.lookup(key)); }
 
     std::optional<MappedType> getOptional(const KeyType& key) const
     {
@@ -353,7 +349,8 @@ public:
         return { entry->value };
     }
 
-    MappedPeekType inlineGet(const KeyType& key) const { return get(key); }
+    template<bool lifetimeBound = hasLifetimeBoundPeek> MappedPeekType inlineGet(const KeyType& key) const LIFETIME_BOUND requires (lifetimeBound) { return get(key); }
+    template<bool lifetimeBound = hasLifetimeBoundPeek> MappedPeekType inlineGet(const KeyType& key) const requires (!lifetimeBound) { return get(key); }
 
     template<typename V>
     AddResult set(const KeyType& key, V&& value) LIFETIME_BOUND
@@ -456,14 +453,10 @@ public:
         return m_impl.template contains<HashTranslator>(key);
     }
 
-    template<typename HashTranslator, typename T>
-    MappedPeekType get(const T& key) const
-    {
-        auto* entry = m_impl.template lookup<HashTranslator>(key);
-        if (!entry)
-            return MappedTraits::peek(MappedTraits::emptyValue());
-        return MappedTraits::peek(entry->value);
-    }
+    template<typename HashTranslator, typename T, bool lifetimeBound = hasLifetimeBoundPeek>
+    MappedPeekType get(const T& key) const LIFETIME_BOUND requires (lifetimeBound) { return peekEntry(m_impl.template lookup<HashTranslator>(key)); }
+    template<typename HashTranslator, typename T, bool lifetimeBound = hasLifetimeBoundPeek>
+    MappedPeekType get(const T& key) const requires (!lifetimeBound) { return peekEntry(m_impl.template lookup<HashTranslator>(key)); }
 
     static bool isValidKey(const KeyType& key)
     {
@@ -480,6 +473,13 @@ public:
     }
 
 private:
+    ALWAYS_INLINE static MappedPeekType peekEntry(const KeyValuePairType* entry)
+    {
+        if (!entry)
+            return MappedTraits::peek(MappedTraits::emptyValue());
+        return MappedTraits::peek(entry->value);
+    }
+
     template<typename K, typename V>
     AddResult inlineSet(K&& key, V&& value)
     {

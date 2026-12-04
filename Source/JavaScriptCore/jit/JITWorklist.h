@@ -27,9 +27,13 @@
 
 #if ENABLE(JIT)
 
+#include "HelperThreadPool.h"
 #include "JITPlan.h"
-#include "JITWorklistThread.h"
+#include "JITSafepoint.h"
+#include <wtf/CheckedRef.h>
+#include <wtf/Condition.h>
 #include <wtf/Deque.h>
+#include <wtf/FixedVector.h>
 #include <wtf/Lock.h>
 #include <wtf/Noncopyable.h>
 #include <wtf/RefPtr.h>
@@ -41,11 +45,34 @@ namespace JSC {
 class CodeBlock;
 class VM;
 
-class JITWorklist {
+// The state of one in-flight compile. The set of slots is fixed, so the GC can enumerate them.
+class JITWorkerSlot final : public CanMakeThreadSafeCheckedPtr<JITWorkerSlot> {
+    WTF_MAKE_NONCOPYABLE(JITWorkerSlot);
+    WTF_MAKE_TZONE_ALLOCATED(JITWorkerSlot);
+    WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(JITWorkerSlot);
+
+    friend class JITWorklist;
+    friend class Safepoint;
+
+public:
+    JITWorkerSlot() = default;
+
+    const Safepoint* safepoint() const { return m_safepoint; }
+
+private:
+    // The GC suspends compiles by locking every slot's m_rightToRun, and a compile
+    // releases it only inside a Safepoint.
+    Lock m_rightToRun;
+    RefPtr<JITPlan> m_plan { nullptr };
+    unsigned m_planLoad { 0 };
+    Safepoint* m_safepoint { nullptr };
+    // A pool thread owns this slot until its WorkScope ends, which is after m_plan has been handed off.
+    bool m_isInUse { false };
+};
+
+class JITWorklist final : public HelperThreadClient {
     WTF_MAKE_NONCOPYABLE(JITWorklist);
     WTF_MAKE_TZONE_ALLOCATED(JITWorklist);
-
-    friend class JITWorklistThread;
 
 public:
     ~JITWorklist();
@@ -58,6 +85,8 @@ public:
 
     void suspendAllThreads();
     void resumeAllThreads();
+
+    void lockRightToRun(JITWorkerSlot& slot) WTF_ACQUIRES_LOCK(slot.m_rightToRun);
 
     enum State { NotKnown, Compiling, Compiled };
     State compilationState(VM&, JITCompilationKey);
@@ -73,8 +102,8 @@ public:
 
     void removeDeadPlans(VM&);
 
-    NODELETE unsigned setMaximumNumberOfConcurrentDFGCompilations(unsigned);
-    NODELETE unsigned setMaximumNumberOfConcurrentFTLCompilations(unsigned);
+    unsigned setMaximumNumberOfConcurrentDFGCompilations(unsigned);
+    unsigned setMaximumNumberOfConcurrentFTLCompilations(unsigned);
 
     // Only called on the main thread after suspending all threads.
     template<typename Visitor>
@@ -88,10 +117,22 @@ public:
     size_t totalOngoingCompilations() const;
 
 private:
+    class WorkScope;
+
     JITWorklist();
 
     void wakeThreads(const AbstractLocker&, unsigned enqueuedTier);
+    unsigned numberOfRunnablePlans(const AbstractLocker&) const;
+    unsigned threadsForCurrentLoad() const;
     unsigned planLoad(JITPlan&);
+
+    bool canDequeueFromTier(unsigned tier) const;
+    bool hasDequeueablePlan() const;
+    bool dequeuePlan(const AbstractLocker&, JITWorkerSlot&);
+    void compileOnSlot(JITWorkerSlot&);
+
+    TaskResult runOneTask() final;
+    void publishDemand(const AbstractLocker&);
 
     size_t queueLength(const AbstractLocker&) const;
     NODELETE size_t totalOngoingCompilations(const AbstractLocker&) const;
@@ -111,25 +152,26 @@ private:
     std::array<unsigned, static_cast<size_t>(JITPlan::Tier::Count)> m_maximumNumberOfConcurrentCompilationsPerTier;
     std::array<unsigned, static_cast<size_t>(JITPlan::Tier::Count)> m_loadWeightsPerTier;
 
-    Vector<Ref<JITWorklistThread>> m_threads;
+    bool m_isSuspended { false };
 
-    // Used to inform the thread about what work there is left to do.
+    // The GC walks this list without taking any locks. That's ok because this list is immutable after setup.
+    FixedVector<JITWorkerSlot> m_slots;
+
     std::array<Deque<RefPtr<JITPlan>>, static_cast<size_t>(JITPlan::Tier::Count)> m_queues;
 
     // Used to answer questions about the current state of a code block. This
     // is particularly great for the cti_optimize OSR slow path, which wants
     // to know: did I get here because a better version of me just got
     // compiled?
-    UncheckedKeyHashMap<JITCompilationKey, RefPtr<JITPlan>> m_plans;
+    HashMap<JITCompilationKey, RefPtr<JITPlan>> m_plans;
 
     // Used to quickly find which plans have been compiled and are ready to
     // be completed.
     Vector<Ref<JITPlan>, 16> m_readyPlans;
 
     Lock m_suspensionLock;
-    Box<Lock> m_lock;
+    mutable Lock m_lock;
 
-    const Ref<AutomaticThreadCondition> m_planEnqueued;
     Condition m_planCompiledOrCancelled;
 };
 

@@ -15,7 +15,16 @@ if (ENABLE_STATIC_JSC)
     list(APPEND aotProgramSources ${aotBuiltinTableObjects})
 endif ()
 
-set(jsc_SOURCES ../jsc.cpp ../tools/JSDollarVMShell.cpp ${aotShellSources} ${aotProgramSources})
+set(jsc_SOURCES
+    StructuredClone.cpp
+    Worker.cpp
+    WorkerChannel.cpp
+
+    ../jsc.cpp
+    ../tools/JSDollarVMShell.cpp
+    ${aotShellSources}
+    ${aotProgramSources}
+)
 set(jsc_LIBRARIES ${CMAKE_DL_LIBS})
 set(jsc_FRAMEWORKS
     JavaScriptCore
@@ -292,6 +301,9 @@ if (DEVELOPER_MODE OR ENABLE_BUN_TEST_PROGRAMS)
         )
         set(testLibJSCTools_FRAMEWORKS ${jsc_FRAMEWORKS})
         set(testLibJSCTools_LIBRARIES JavaScriptCoreTools)
+
+        # testLibJSCToolsHelper is a test inspection target. Must NOT link WTF nor JavaScriptCore.
+        set(testLibJSCToolsHelper_SOURCES ../corpse/tests/testLibJSCToolsHelper.cpp)
     endif ()
 
     set(testwasmdebugger_SOURCES
@@ -330,6 +342,7 @@ if (DEVELOPER_MODE OR ENABLE_BUN_TEST_PROGRAMS)
 
     if (ENABLE_JAVASCRIPTCORE_TOOLS)
         WEBKIT_EXECUTABLE_DECLARE(testLibJSCTools)
+        WEBKIT_EXECUTABLE_DECLARE(testLibJSCToolsHelper)
     endif ()
 
     if (COMPILER_IS_GCC_OR_CLANG)
@@ -384,6 +397,8 @@ if (DEVELOPER_MODE OR ENABLE_BUN_TEST_PROGRAMS)
 
     if (ENABLE_JAVASCRIPTCORE_TOOLS)
         WEBKIT_EXECUTABLE(testLibJSCTools)
+        WEBKIT_EXECUTABLE(testLibJSCToolsHelper)
+        add_dependencies(testLibJSCTools testLibJSCToolsHelper)
     endif ()
 
     WEBKIT_ADD_PREFIX_HEADER(testapi ../JavaScriptCorePrefix.h PREFIX_NO_CODEGEN PREFIX_LANGUAGES CXX)

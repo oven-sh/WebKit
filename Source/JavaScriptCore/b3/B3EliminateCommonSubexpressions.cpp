@@ -44,6 +44,7 @@
 #include "B3UpsilonValue.h"
 #include "B3ValueInlines.h"
 #include "B3ValueKeyInlines.h"
+#include <wtf/Borrow.h>
 #include <wtf/CommaPrinter.h>
 #include <wtf/HashMap.h>
 #include <wtf/IndexSet.h>
@@ -86,7 +87,7 @@ public:
     void removeIf(NOESCAPE const Functor& functor)
     {
         m_map.removeIf(
-            [&] (UncheckedKeyHashMap<Value*, Matches>::KeyValuePairType& entry) -> bool {
+            [&](HashMap<Value*, Matches>::KeyValuePairType& entry) -> bool {
                 entry.value.removeAllMatching(
                     [&] (Value* value) -> bool {
                         if (MemoryValue* memory = value->as<MemoryValue>())
@@ -110,7 +111,7 @@ public:
     {
         dataLogLnIf(B3EliminateCommonSubexpressionsInternal::verbose, "        Looking for ", pointerDump(ptr), " in ", *this);
         if (Matches* matches = find(ptr)) {
-            dataLogLnIf(B3EliminateCommonSubexpressionsInternal::verbose, "        Matches: ", pointerListDump(*matches));
+            dataLogLnIf(B3EliminateCommonSubexpressionsInternal::verbose, "        Matches: ", pointerListDump(borrow(*matches)));
             for (Value* candidateValue : *matches) {
                 dataLogLnIf(B3EliminateCommonSubexpressionsInternal::verbose, "        Having candidate: ", pointerDump(candidateValue));
                 if (MemoryValue* candidateMemory = candidateValue->as<MemoryValue>()) {
@@ -127,7 +128,7 @@ public:
         out.print("{"_s);
         CommaPrinter comma;
         for (auto& entry : m_map)
-            out.print(comma, pointerDump(entry.key), "=>"_s, pointerListDump(entry.value));
+            out.print(comma, pointerDump(entry.key), "=>"_s, pointerListDump(borrow(entry.value)));
         out.print("}"_s);
     }
     
@@ -136,7 +137,7 @@ private:
     // - It cannot be a MemoryValue* because the key is imprecise. Many MemoryValues could have the
     //   same key while being unaliased.
     // - It can't be a MemoryMatches array because the MemoryValue*'s could be turned into Identity's.
-    UncheckedKeyHashMap<Value*, Matches> m_map;
+    HashMap<Value*, Matches> m_map;
 };
 
 struct ImpureBlockData {
@@ -157,7 +158,7 @@ struct ImpureBlockData {
     MemoryValueMap memoryValuesAtTail;
 
     // This Maps x->y in "y = WasmAddress(@x)"
-    UncheckedKeyHashMap<Value*, Value*> m_candidateWasmAddressesAtTail;
+    HashMap<Value*, Value*> m_candidateWasmAddressesAtTail;
 };
 
 class CSE {
@@ -726,7 +727,7 @@ private:
         if (matches.isEmpty())
             return false;
 
-        dataLogLnIf(B3EliminateCommonSubexpressionsInternal::verbose, "Eliminating ", *m_value, " due to ", pointerListDump(matches));
+        dataLogLnIf(B3EliminateCommonSubexpressionsInternal::verbose, "Eliminating ", *m_value, " due to ", pointerListDump(borrow(matches)));
         
         m_changed = true;
 
@@ -834,7 +835,7 @@ private:
             worklist.pushAll(block->predecessors());
         }
 
-        dataLogLnIf(B3EliminateCommonSubexpressionsInternal::verbose, "    Got matches: ", pointerListDump(matches));
+        dataLogLnIf(B3EliminateCommonSubexpressionsInternal::verbose, "    Got matches: ", pointerListDump(borrow(matches)));
         return matches;
     }
 
@@ -908,7 +909,7 @@ private:
 
     // Match -> extra fixup values (e.g. BitAnd masks for packed Wasm types),
     // flushed at match site during finalize().
-    UncheckedKeyHashMap<Value*, Vector<Value*>> m_sets;
+    HashMap<Value*, Vector<Value*>> m_sets;
     IndexSet<Value*> m_matched;
     // Blocks that own at least one m_sets key, so finalize() can skip whole blocks.
     IndexSet<BasicBlock*> m_blocksWithSets;

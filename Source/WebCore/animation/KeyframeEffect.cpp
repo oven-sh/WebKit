@@ -418,12 +418,12 @@ static inline ExceptionOr<KeyframeEffect::KeyframeLikeObject> processKeyframeLik
             }
         } else
             baseProperties.offset = nullptr;
-        baseProperties.easing = baseKeyframe.easing;
+        baseProperties.easing = WTF::move(baseKeyframe.easing);
         baseProperties.composite = baseKeyframe.composite;
     }
 
     KeyframeEffect::KeyframeLikeObject keyframeOuput;
-    keyframeOuput.baseProperties = baseProperties;
+    keyframeOuput.baseProperties = WTF::move(baseProperties);
 
     // 2. Build up a list of animatable properties as follows:
     //
@@ -477,10 +477,10 @@ static inline ExceptionOr<KeyframeEffect::KeyframeLikeObject> processKeyframeLik
     sortPropertiesInAscendingOrder(physicalLonghands);
 
     Vector<JSC::Identifier> animationProperties;
-    animationProperties.appendVector(logicalShorthands);
-    animationProperties.appendVector(physicalShorthands);
-    animationProperties.appendVector(logicalLonghands);
-    animationProperties.appendVector(physicalLonghands);
+    animationProperties.appendVector(WTF::move(logicalShorthands));
+    animationProperties.appendVector(WTF::move(physicalShorthands));
+    animationProperties.appendVector(WTF::move(logicalLonghands));
+    animationProperties.appendVector(WTF::move(physicalLonghands));
 
     // 6. For each property name in animation properties,
     size_t numberOfAnimationProperties = animationProperties.size();
@@ -529,9 +529,9 @@ static inline ExceptionOr<KeyframeEffect::KeyframeLikeObject> processKeyframeLik
 
         // 5. Add a property to to keyframe output with normalized property name as the property name, and property values as the property value.
         if (cssPropertyID == CSSPropertyID::Custom)
-            keyframeOuput.propertiesAndValues.append({ cssPropertyID, propertyName, propertyValues });
+            keyframeOuput.propertiesAndValues.append({ cssPropertyID, propertyName, WTF::move(propertyValues) });
         else
-            keyframeOuput.propertiesAndValues.append({ cssPropertyID, emptyAtom(), propertyValues });
+            keyframeOuput.propertiesAndValues.append({ cssPropertyID, emptyAtom(), WTF::move(propertyValues) });
     }
 
     // 7. Return keyframe output.
@@ -540,30 +540,33 @@ static inline ExceptionOr<KeyframeEffect::KeyframeLikeObject> processKeyframeLik
 
 static inline ExceptionOr<void> processIterableKeyframes(JSGlobalObject& lexicalGlobalObject, Document& document, Strong<JSObject>&& keyframesInput, JSValue method, Vector<KeyframeEffect::ParsedKeyframe>& parsedKeyframes)
 {
+    VM& vm = lexicalGlobalObject.vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
     CSSParserContext parserContext(document);
 
     // 1. Let iter be GetIterator(object, method).
-    forEachInIterable(lexicalGlobalObject, keyframesInput.get(), method, [&parsedKeyframes, &document, &parserContext](VM& vm, JSGlobalObject& lexicalGlobalObject, JSValue nextValue) -> ExceptionOr<void> {
+    forEachInIterable(lexicalGlobalObject, keyframesInput.get(), method, [&parsedKeyframes, &document, &parserContext](VM& vm, JSGlobalObject& lexicalGlobalObject, JSValue nextValue) {
         // Steps 2 through 5 are already implemented by forEachInIterable().
         auto scope = DECLARE_THROW_SCOPE(vm);
 
         // 6. If Type(nextItem) is not Undefined, Null or Object, then throw a TypeError and abort these steps.
         if (!nextValue.isUndefinedOrNull() && !nextValue.isObject()) {
             throwException(&lexicalGlobalObject, scope, JSC::Exception::create(vm, createTypeError(&lexicalGlobalObject)));
-            return { };
+            return;
         }
 
         if (!nextValue.isObject()) {
             parsedKeyframes.append({ });
-            return { };
+            return;
         }
 
         // 7. Append to processed keyframes the result of running the procedure to process a keyframe-like object passing nextItem
         // as the keyframe input and with the allow lists flag set to false.
         auto processKeyframeLikeObjectResult = processKeyframeLikeObject(lexicalGlobalObject, document, Strong<JSObject>(vm, nextValue.toObject(&lexicalGlobalObject)), false);
         if (processKeyframeLikeObjectResult.hasException())
-            return processKeyframeLikeObjectResult.releaseException();
-        auto keyframeLikeObject = processKeyframeLikeObjectResult.returnValue();
+            return;
+        auto keyframeLikeObject = processKeyframeLikeObjectResult.releaseReturnValue();
 
         KeyframeEffect::ParsedKeyframe keyframeOutput;
 
@@ -574,7 +577,7 @@ static inline ExceptionOr<void> processIterableKeyframes(JSGlobalObject& lexical
         else if (auto* timelineRangeOffset = std::get_if<TimelineRangeOffset>(&keyframeLikeObject.baseProperties.offset)) {
             if (!isTimelineRangeOffsetValid(*timelineRangeOffset)) {
                 throwException(&lexicalGlobalObject, scope, JSC::Exception::create(vm, createTypeError(&lexicalGlobalObject)));
-                return Exception { ExceptionCode::TypeError };
+                return;
             }
             keyframeOutput.offset = *timelineRangeOffset;
         }
@@ -594,9 +597,9 @@ static inline ExceptionOr<void> processIterableKeyframes(JSGlobalObject& lexical
             // When calling processKeyframeLikeObject() with the "allow lists" flag set to false,
             // there should only ever be a single value for a given property.
             ASSERT(propertyAndValue.values.size() == 1);
-            auto stringValue = propertyAndValue.values[0];
+            auto& stringValue = propertyAndValue.values[0];
             if (cssPropertyId == CSSPropertyID::Custom) {
-                auto customProperty = propertyAndValue.customProperty;
+                auto& customProperty = propertyAndValue.customProperty;
                 if (protect(keyframeOutput.style)->setCustomProperty(customProperty, stringValue, parserContext))
                     keyframeOutput.customStyleStrings.set(customProperty, stringValue);
             } else if (protect(keyframeOutput.style)->setProperty(cssPropertyId, stringValue, parserContext))
@@ -604,9 +607,8 @@ static inline ExceptionOr<void> processIterableKeyframes(JSGlobalObject& lexical
         }
 
         parsedKeyframes.append(WTF::move(keyframeOutput));
-
-        return { };
     });
+    RETURN_IF_EXCEPTION(scope, Exception { ExceptionCode::ExistingExceptionError });
 
     return { };
 }
@@ -617,7 +619,7 @@ static inline ExceptionOr<void> processPropertyIndexedKeyframes(JSGlobalObject& 
     auto processKeyframeLikeObjectResult = processKeyframeLikeObject(lexicalGlobalObject, document, WTF::move(keyframesInput), true);
     if (processKeyframeLikeObjectResult.hasException())
         return processKeyframeLikeObjectResult.releaseException();
-    auto propertyIndexedKeyframe = processKeyframeLikeObjectResult.returnValue();
+    auto propertyIndexedKeyframe = processKeyframeLikeObjectResult.releaseReturnValue();
 
     CSSParserContext parserContext(document);
 
@@ -629,7 +631,7 @@ static inline ExceptionOr<void> processPropertyIndexedKeyframes(JSGlobalObject& 
         //    keyframe after m.
         //    We skip this test since we split those properties and the actual CSS properties that we're currently iterating over.
         // 3. Let property values be the value for m.
-        auto propertyValues = m.values;
+        auto& propertyValues = m.values;
         // 4. Let property keyframes be an empty sequence of keyframes.
         Vector<KeyframeEffect::ParsedKeyframe> propertyKeyframes;
         // 5. For each value, v, in property values perform the following steps:
@@ -650,7 +652,7 @@ static inline ExceptionOr<void> processPropertyIndexedKeyframes(JSGlobalObject& 
         computeMissingKeyframeOffsets(propertyKeyframes, nullptr, nullptr);
 
         // 7. Add keyframes in property keyframes to processed keyframes.
-        parsedKeyframes.appendVector(propertyKeyframes);
+        parsedKeyframes.appendVector(WTF::move(propertyKeyframes));
     }
 
     // 3. Sort processed keyframes by the computed keyframe offset of each keyframe in increasing order.
@@ -731,7 +733,7 @@ static inline ExceptionOr<void> processPropertyIndexedKeyframes(JSGlobalObject& 
     //    - DOMString, a sequence of length one with the value of “easing” as its single item, i.e. « easing »,
     Vector<String> easings;
     if (std::holds_alternative<Vector<String>>(propertyIndexedKeyframe.baseProperties.easing))
-        easings = std::get<Vector<String>>(propertyIndexedKeyframe.baseProperties.easing);
+        easings = std::get<Vector<String>>(WTF::move(propertyIndexedKeyframe.baseProperties.easing));
     else if (std::holds_alternative<String>(propertyIndexedKeyframe.baseProperties.easing))
         easings.append(std::get<String>(propertyIndexedKeyframe.baseProperties.easing));
 
@@ -759,7 +761,7 @@ static inline ExceptionOr<void> processPropertyIndexedKeyframes(JSGlobalObject& 
     // 12. If the “composite” member of the property-indexed keyframe is not an empty sequence:
     Vector<CompositeOperationOrAuto> compositeModes;
     if (std::holds_alternative<Vector<CompositeOperationOrAuto>>(propertyIndexedKeyframe.baseProperties.composite))
-        compositeModes = std::get<Vector<CompositeOperationOrAuto>>(propertyIndexedKeyframe.baseProperties.composite);
+        compositeModes = std::get<Vector<CompositeOperationOrAuto>>(WTF::move(propertyIndexedKeyframe.baseProperties.composite));
     else if (std::holds_alternative<CompositeOperationOrAuto>(propertyIndexedKeyframe.baseProperties.composite))
         compositeModes.append(std::get<CompositeOperationOrAuto>(propertyIndexedKeyframe.baseProperties.composite));
     if (!compositeModes.isEmpty()) {
@@ -814,7 +816,7 @@ ExceptionOr<Ref<KeyframeEffect>> KeyframeEffect::create(JSGlobalObject& lexicalG
                 options.iterations,
                 *convertedDuration,
                 options.direction,
-                options.easing
+                WTF::move(options.easing)
             };
         }
     );
@@ -1119,7 +1121,7 @@ ExceptionOr<void> KeyframeEffect::setKeyframes(JSGlobalObject& lexicalGlobalObje
 
         // Need a full style invalidation since the new keyframes may interact differently with the base style.
         if (auto target = targetStyleable())
-            protect(target->element)->invalidateStyle();
+            target->element->invalidateStyle();
     }
 
     return processKeyframesResult;
@@ -1442,7 +1444,7 @@ void KeyframeEffect::computeCSSAnimationBlendingKeyframes(const Style::ComputedS
 
         // Ensure resource loads for all the frames.
         for (auto& keyframe : blendingKeyframes) {
-            if (CheckedPtr style = const_cast<Style::ComputedStyle*>(keyframe.style()))
+            if (CheckedPtr style = keyframe.style())
                 Style::loadPendingResources(*style, protect(*document()), m_target.get());
         }
     }
@@ -1581,7 +1583,7 @@ void KeyframeEffect::setTarget(RefPtr<Element>&& newTarget)
     auto& previousTargetStyleable = targetStyleable();
     RefPtr<Element> protector;
     if (previousTargetStyleable)
-        protector = previousTargetStyleable->element;
+        protector = previousTargetStyleable->element.ptr();
     m_target = WTF::move(newTarget);
     didChangeTargetStyleable(previousTargetStyleable);
 }
@@ -1912,8 +1914,18 @@ void KeyframeEffect::setAnimatedPropertiesInStyle(Style::ComputedStyle& targetSt
             continue;
         }
 
-        auto startKeyframeStyle = Style::ComputedStyle::clone(*startBlendingKeyframe->style());
-        auto endKeyframeStyle = Style::ComputedStyle::clone(*endBlendingKeyframe->style());
+        // Keyframe styles are only cloned when composited or accumulated into.
+        std::unique_ptr<Style::ComputedStyle> startKeyframeStyleClone;
+        std::unique_ptr<Style::ComputedStyle> endKeyframeStyleClone;
+        CheckedPtr<const Style::ComputedStyle> startKeyframeStyle = startBlendingKeyframe->style();
+        CheckedPtr<const Style::ComputedStyle> endKeyframeStyle = endBlendingKeyframe->style();
+        auto mutableKeyframeStyle = [](std::unique_ptr<Style::ComputedStyle>& clone, CheckedPtr<const Style::ComputedStyle>& style) -> Style::ComputedStyle& {
+            if (!clone) {
+                clone = Style::ComputedStyle::clonePtr(*style);
+                style = clone.get();
+            }
+            return *clone;
+        };
 
         interpolateKeyframes(property, interval, iterationProgress, currentIteration, iterationDuration(), before, [&](const KeyframeInterpolation::Keyframe& keyframe, CompositeOperation compositeOperation) {
             auto* blendingKeyframe = dynamicDowncast<BlendingKeyframe>(keyframe);
@@ -1923,9 +1935,9 @@ void KeyframeEffect::setAnimatedPropertiesInStyle(Style::ComputedStyle& targetSt
             }
 
             if (blendingKeyframe->offset() == startBlendingKeyframe->offset())
-                Style::Interpolation::interpolate(property, startKeyframeStyle, targetStyle, *protect(blendingKeyframe->style()), 1, compositeOperation, *this);
+                Style::Interpolation::interpolate(property, protect(mutableKeyframeStyle(startKeyframeStyleClone, startKeyframeStyle)), targetStyle, *protect(blendingKeyframe->style()), 1, compositeOperation, *this);
             else
-                Style::Interpolation::interpolate(property, endKeyframeStyle, targetStyle, *protect(blendingKeyframe->style()), 1, compositeOperation, *this);
+                Style::Interpolation::interpolate(property, protect(mutableKeyframeStyle(endKeyframeStyleClone, endKeyframeStyle)), targetStyle, *protect(blendingKeyframe->style()), 1, compositeOperation, *this);
         }, [&](const KeyframeInterpolation::Keyframe& keyframe) {
             auto* blendingKeyframe = dynamicDowncast<BlendingKeyframe>(keyframe);
             if (!blendingKeyframe) {
@@ -1933,14 +1945,17 @@ void KeyframeEffect::setAnimatedPropertiesInStyle(Style::ComputedStyle& targetSt
                 return;
             }
 
-            if (blendingKeyframe->offset() == startBlendingKeyframe->offset())
-                Style::Interpolation::interpolate(property, startKeyframeStyle, *protect(endBlendingKeyframe->style()), startKeyframeStyle, 1, CompositeOperation::Accumulate, *this);
-            else
-                Style::Interpolation::interpolate(property, endKeyframeStyle, *protect(endBlendingKeyframe->style()), endKeyframeStyle, 1, CompositeOperation::Accumulate, *this);
+            if (blendingKeyframe->offset() == startBlendingKeyframe->offset()) {
+                CheckedRef style = mutableKeyframeStyle(startKeyframeStyleClone, startKeyframeStyle);
+                Style::Interpolation::interpolate(property, style, *protect(endBlendingKeyframe->style()), style, 1, CompositeOperation::Accumulate, *this);
+            } else {
+                CheckedRef style = mutableKeyframeStyle(endKeyframeStyleClone, endKeyframeStyle);
+                Style::Interpolation::interpolate(property, style, *protect(endBlendingKeyframe->style()), style, 1, CompositeOperation::Accumulate, *this);
+            }
         }, [&](double intervalProgress, double currentIteration, IterationCompositeOperation iterationCompositeOperation) {
-            Style::Interpolation::interpolate(property, targetStyle, startKeyframeStyle, endKeyframeStyle, intervalProgress, CompositeOperation::Replace, iterationCompositeOperation, currentIteration, *this);
+            Style::Interpolation::interpolate(property, targetStyle, *startKeyframeStyle, *endKeyframeStyle, intervalProgress, CompositeOperation::Replace, iterationCompositeOperation, currentIteration, *this);
         }, [&] {
-            return Style::Interpolation::requiresInterpolationForAccumulativeIteration(property, startKeyframeStyle, endKeyframeStyle, *this);
+            return Style::Interpolation::requiresInterpolationForAccumulativeIteration(property, *startKeyframeStyle, *endKeyframeStyle, *this);
         });
     }
 

@@ -39,7 +39,6 @@
 #include "LayoutElementBox.h"
 #include "LayoutInlineTextBox.h"
 #include "RenderBox.h"
-#include "RenderGlyph.h"
 #include "RenderText.h"
 #include "StyleComputedStyle+GettersInlines.h"
 #include "SurrogatePairAwareTextIterator.h"
@@ -50,10 +49,10 @@
 #include <numeric>
 #include <wtf/text/CharacterProperties.h>
 #include <wtf/text/ParsingUtilities.h>
+#include <wtf/text/StringBuilder.h>
 #include <wtf/text/TextBreakIterator.h>
 
-namespace WebCore {
-namespace Layout {
+namespace WebCore::Layout {
 
 InlineLayoutUnit TextUtil::singleSpaceWidth(const FontCascade& fontCascade, bool canUseSimplifiedContentMeasuring)
 {
@@ -99,9 +98,9 @@ InlineLayoutUnit TextUtil::width(const InlineTextBox& inlineTextBox, const FontC
         return 0;
 
     if (inlineTextBox.hasSynthesizedGlyph()) {
-        if (CheckedPtr glyphRenderer = dynamicDowncast<RenderGlyph>(inlineTextBox.rendererForIntegration()))
-            return glyphRenderer->advanceRatio() * fontCascade.size();
-        return (fontCascade.metricsOfPrimaryFont().intAscent() * 2 / 3 + 1) / 2 + 2; // List bullet.
+        if (inlineTextBox.contentGlyph())
+            return InlineTextBox::contentGlyphAdvanceRatio * fontCascade.size();
+        return std::floor(InlineTextBox::listBulletSize(fontCascade.metricsOfPrimaryFont().intAscent())) + 2;
     }
 
     if (inlineTextBox.isCombined())
@@ -216,11 +215,11 @@ TextUtil::FallbackFontList TextUtil::fallbackFontsForText(StringView textContent
 
         if (textRun.is8Bit()) {
             Latin1TextIterator textIterator { textRun.span8(), 0, textRun.length() };
-            fallbackFontsForRunWithIterator(fallbackFonts, protect(style.fontCascade()), textRun, textIterator);
+            fallbackFontsForRunWithIterator(fallbackFonts, style.fontCascade(), textRun, textIterator);
             return;
         }
         SurrogatePairAwareTextIterator textIterator { textRun.span16(), 0, textRun.length() };
-        fallbackFontsForRunWithIterator(fallbackFonts, protect(style.fontCascade()), textRun, textIterator);
+        fallbackFontsForRunWithIterator(fallbackFonts, style.fontCascade(), textRun, textIterator);
     };
 
     if (includeHyphen == IncludeHyphen::Yes)
@@ -264,17 +263,17 @@ TextUtil::EnclosingAscentDescent TextUtil::enclosingGlyphBoundsForText(StringVie
         return { };
 
     if (shouldUseSimpleGlyphOverflowCodePath == ShouldUseSimpleGlyphOverflowCodePath::No) {
-        auto overflow = ComplexTextController::enclosingGlyphBoundsForTextRun(protect(style.fontCascade()), TextRun { textContent });
+        auto overflow = ComplexTextController::enclosingGlyphBoundsForTextRun(style.fontCascade(), TextRun { textContent });
         return { overflow.first, overflow.second };
     }
 
     if (textContent.is8Bit()) {
         Latin1TextIterator textIterator { textContent.span8(), 0, textContent.length() };
-        return enclosingGlyphBoundsForRunWithIterator(protect(style.fontCascade()), style.writingMode().isBidiRTL(), textIterator);
+        return enclosingGlyphBoundsForRunWithIterator(style.fontCascade(), style.writingMode().isBidiRTL(), textIterator);
     }
 
     SurrogatePairAwareTextIterator textIterator { textContent.span16(), 0, textContent.length() };
-    return enclosingGlyphBoundsForRunWithIterator(protect(style.fontCascade()), style.writingMode().isBidiRTL(), textIterator);
+    return enclosingGlyphBoundsForRunWithIterator(style.fontCascade(), style.writingMode().isBidiRTL(), textIterator);
 }
 
 TextUtil::WordBreakLeft TextUtil::breakWord(const InlineTextItem& inlineTextItem, const FontCascade& fontCascade, InlineLayoutUnit textWidth, InlineLayoutUnit availableWidth, InlineLayoutUnit contentLogicalLeft)
@@ -739,9 +738,42 @@ AtomString TextUtil::ellipsisText()
     return ellipsisStr;
 }
 
+// "Preserved segment breaks, and—regardless of the white-space value—any Unicode character with the BK and NL line breaking
+// class, must be treated as forced line breaks."
+// https://drafts.csswg.org/css-text-3/#forced-line-break
+static bool isForcedLineBreak(char16_t character)
+{
+    constexpr char16_t nextLine = 0x0085;
+    return character == newlineCharacter || character == verticalTabulation || character == formFeed || character == nextLine
+        || character == lineSeparator || character == paragraphSeparator;
+}
+
+AtomString TextUtil::ellipsisStringWithCollapsedForcedLineBreaks(const String& string)
+{
+    // "All forced line breaks inside the specified string (regardless of white-space value) must be collapsed, as defined for
+    // collapsible segment breaks in CSS Text 3 § 4.1.3 Segment Break Transformation Rules."
+    // https://drafts.csswg.org/css-overflow-4/#overflow-string
+    // FIXME: Segment breaks between East Asian characters are converted to a space too, rather than removed.
+    if (string.find(isForcedLineBreak) == notFound)
+        return AtomString { string };
+
+    StringBuilder builder;
+    builder.reserveCapacity(string.length());
+    auto followsForcedLineBreak = false;
+    for (auto character : StringView { string }.codeUnits()) {
+        auto isBreak = isForcedLineBreak(character);
+        if (!isBreak)
+            builder.append(character);
+        else if (!followsForcedLineBreak)
+            builder.append(space);
+        followsForcedLineBreak = isBreak;
+    }
+    return builder.toAtomString();
+}
+
 InlineLayoutUnit TextUtil::hyphenWidth(const Style::ComputedStyle& style)
 {
-    return std::max(0.f, protect(style.fontCascade())->width(StringView { style.hyphenString() }));
+    return std::max(0.f, style.fontCascade().width(StringView { style.hyphenString() }));
 }
 
 NODELETE static bool isASCIIHangableQuote(char32_t character)
@@ -779,7 +811,7 @@ float TextUtil::hangablePunctuationStartWidth(const InlineTextItem& inlineTextIt
         return { };
     ASSERT(inlineTextItem.length());
     auto leadingPosition = inlineTextItem.start();
-    return width(inlineTextItem, protect(style.fontCascade()), leadingPosition, leadingPosition + 1, { });
+    return width(inlineTextItem, style.fontCascade(), leadingPosition, leadingPosition + 1, { });
 }
 
 bool TextUtil::hasHangablePunctuationEnd(const InlineTextItem& inlineTextItem, const Style::ComputedStyle& style)
@@ -796,7 +828,7 @@ float TextUtil::hangablePunctuationEndWidth(const InlineTextItem& inlineTextItem
         return { };
     ASSERT(inlineTextItem.length());
     auto trailingPosition = inlineTextItem.end() - 1;
-    return width(inlineTextItem, protect(style.fontCascade()), trailingPosition, trailingPosition + 1, { });
+    return width(inlineTextItem, style.fontCascade(), trailingPosition, trailingPosition + 1, { });
 }
 
 float TextUtil::hangablePunctuationEndWidth(const String& text, const Style::ComputedStyle& style)
@@ -805,7 +837,7 @@ float TextUtil::hangablePunctuationEndWidth(const String& text, const Style::Com
         return { };
     if (!isHangableClosePunctuation(text[text.length() - 1]))
         return { };
-    return protect(style.fontCascade())->width(text.right(1));
+    return style.fontCascade().width(text.right(1));
 }
 
 bool TextUtil::hasHangableStopOrCommaEnd(const InlineTextItem& inlineTextItem, const Style::ComputedStyle& style)
@@ -830,7 +862,7 @@ float TextUtil::hangableStopOrCommaEndWidth(const InlineTextItem& inlineTextItem
         return { };
     ASSERT(inlineTextItem.length());
     auto trailingPosition = inlineTextItem.end() - 1;
-    return width(inlineTextItem, protect(style.fontCascade()), trailingPosition, trailingPosition + 1, { });
+    return width(inlineTextItem, style.fontCascade(), trailingPosition, trailingPosition + 1, { });
 }
 
 template<typename CharacterType>
@@ -888,5 +920,4 @@ SUPPRESS_NODELETE char32_t TextUtil::lastBaseCharacterFromText(StringView string
     return 0;
 }
 
-}
 }

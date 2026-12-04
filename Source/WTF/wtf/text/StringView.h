@@ -29,6 +29,7 @@
 #include <unicode/utypes.h>
 #include <wtf/Forward.h>
 #include <wtf/RetainPtr.h>
+#include <wtf/SwiftBridging.h>
 #include <wtf/Vector.h>
 #include <wtf/text/CString.h>
 #include <wtf/text/ConversionMode.h>
@@ -50,8 +51,12 @@ class AdaptiveStringSearcherTables;
 template<typename T> class ValueOrReference;
 
 // StringView is a non-owning reference to a string, similar to the proposed std::string_view.
+// SWIFT_SAFE because Swift 6.5 can't tell what the untyped m_characters points at, so it would treat every StringView
+// as unsafe. SWIFT_VIEW keeps a StringView from outliving its characters, except through a StringView& parameter,
+// whose lifetime Swift doesn't check. Members that hand out the characters without that protection, or read them
+// without checking is8Bit(), are SWIFT_UNSAFE.
 
-class StringView final {
+class WTF_VIEW_TYPE SWIFT_VIEW SWIFT_SAFE StringView final {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(StringView);
 public:
     StringView();
@@ -61,6 +66,13 @@ public:
     StringView(const StringView&);
     NODELETE StringView& operator=(StringView&&);
     StringView& operator=(const StringView&);
+#else
+    // FIXME: (rdar://193741772) Swift counts a class that declares a copy constructor as owning what it points at, and
+    // takes a method that returns a class that doesn't, from one that does, for an unsafe projection: Swift 6.3 and 6.4
+    // drop it and Swift 6.5 requires unsafe, despite SWIFT_VIEW and LIFETIME_BOUND. Declaring the copy operations,
+    // though StringView owns nothing, keeps methods such as URL::path() safe.
+    StringView(const StringView&) = default;
+    StringView& operator=(const StringView&) = default;
 #endif
 
     StringView(const AtomString& string LIFETIME_BOUND);
@@ -72,10 +84,10 @@ public:
     StringView(std::span<const char16_t> span LIFETIME_BOUND);
     StringView(std::span<const char> span LIFETIME_BOUND); // FIXME: Consider dropping this overload. Callers should pass Latin1Character/char16_t instead.
     StringView(const void* string LIFETIME_BOUND, unsigned length, bool is8bit);
-    StringView(ASCIILiteral);
+    StringView(ASCIILiteral literal LIFETIME_BOUND_FOR_SWIFT_BEFORE_6_5) LIFETIME_FOR_SWIFT_6_5(immortal);
     StringView(const ASCIICString& string LIFETIME_BOUND);
 
-    ALWAYS_INLINE static StringView fromLatin1(const char* characters) { return StringView { characters }; }
+    ALWAYS_INLINE static StringView fromLatin1(const char* characters LIFETIME_BOUND) { return StringView { characters }; }
 
     unsigned length() const;
     bool isEmpty() const;
@@ -102,8 +114,9 @@ public:
     unsigned sizeInBytes() const;
 
     const void* rawCharacters() const LIFETIME_BOUND { return m_characters; }
-    std::span<const Latin1Character> span8() const LIFETIME_BOUND;
-    std::span<const char16_t> span16() const LIFETIME_BOUND;
+    // SWIFT_UNSAFE because these check is8Bit() only when security assertions are enabled.
+    SWIFT_UNSAFE std::span<const Latin1Character> span8() const LIFETIME_BOUND;
+    SWIFT_UNSAFE std::span<const char16_t> span16() const LIFETIME_BOUND;
     std::span<const char16_t> unsafeSpan16() const { return span16(); }
     template<typename CharacterType> std::span<const CharacterType> span() const LIFETIME_BOUND;
 
@@ -112,29 +125,24 @@ public:
     bool containsOnlyASCII() const;
 
     String toString() const;
-    String toStringWithoutCopying() const;
+    // SWIFT_UNSAFE because what the WithoutCopying functions return doesn't keep the characters alive.
+    SWIFT_UNSAFE String toStringWithoutCopying() const;
     AtomString toAtomString() const;
     AtomString toExistingAtomString() const;
 
 #if USE(CF)
     // These functions convert null strings to empty strings.
     WTF_EXPORT_PRIVATE RetainPtr<CFStringRef> createCFString() const;
-    WTF_EXPORT_PRIVATE RetainPtr<CFStringRef> createCFStringWithoutCopying() const;
+    WTF_EXPORT_PRIVATE SWIFT_UNSAFE RetainPtr<CFStringRef> createCFStringWithoutCopying() const;
 #endif
 
 #ifdef __OBJC__
     // These functions convert null strings to empty strings.
     WTF_EXPORT_PRIVATE RetainPtr<NSString> createNSString() const;
-    WTF_EXPORT_PRIVATE RetainPtr<NSString> createNSStringWithoutCopying() const;
+    WTF_EXPORT_PRIVATE SWIFT_UNSAFE RetainPtr<NSString> createNSStringWithoutCopying() const;
 #endif
 
     WTF_EXPORT_PRIVATE ASCIICString ascii() const;
-
-    WTF_EXPORT_PRIVATE std::expected<UTF8CString, UTF8ConversionError> tryGetUTF8(ConversionMode = LenientConversion) const;
-    WTF_EXPORT_PRIVATE UTF8CString utf8(ConversionMode = LenientConversion) const;
-
-    template<typename Func>
-    std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> tryGetUTF8(NOESCAPE const Func&, ConversionMode = LenientConversion) const;
 
     template<size_t N>
     class UpconvertedCharactersWithSize;
@@ -151,11 +159,11 @@ public:
     WTF_EXPORT_PRIVATE void getCharactersWithASCIICase(CaseConvertType, std::span<Latin1Character>) const;
     WTF_EXPORT_PRIVATE void getCharactersWithASCIICase(CaseConvertType, std::span<char16_t>) const;
 
-    StringView substring(unsigned start, unsigned length = std::numeric_limits<unsigned>::max()) const;
-    StringView left(unsigned length) const { return substring(0, length); }
-    StringView right(unsigned length) const { return substring(this->length() - length, length); }
+    StringView substring(unsigned start, unsigned length = std::numeric_limits<unsigned>::max()) const LIFETIME_BOUND_FOR_SWIFT_BEFORE_6_5 LIFETIME_FOR_SWIFT_6_5(copy self);
+    StringView left(unsigned length) const LIFETIME_BOUND_FOR_SWIFT_BEFORE_6_5 LIFETIME_FOR_SWIFT_6_5(copy self) { return substring(0, length); }
+    StringView right(unsigned length) const LIFETIME_BOUND_FOR_SWIFT_BEFORE_6_5 LIFETIME_FOR_SWIFT_6_5(copy self) { return substring(this->length() - length, length); }
 
-    StringView trim(CodeUnitMatchFunction) const;
+    StringView trim(CodeUnitMatchFunction) const LIFETIME_BOUND_FOR_SWIFT_BEFORE_6_5 LIFETIME_FOR_SWIFT_6_5(copy self);
 
     class SplitResult;
     SplitResult split(char16_t) const;
@@ -222,7 +230,7 @@ public:
 
 private:
     // Clients should use StringView(ASCIILiteral) or StringView::fromLatin1() instead.
-    explicit StringView(const char*);
+    explicit StringView(const char* characters LIFETIME_BOUND);
 
     friend bool equal(StringView, StringView);
     friend bool equal(StringView, StringView, unsigned length);
@@ -264,6 +272,10 @@ private:
 #endif
 };
 
+#if !CHECK_STRINGVIEW_LIFETIME
+static_assert(std::is_trivially_copyable_v<StringView>);
+#endif
+
 template<typename CharacterType, size_t inlineCapacity> void append(Vector<CharacterType, inlineCapacity>&, StringView);
 
 bool equal(StringView, StringView);
@@ -291,14 +303,33 @@ WTF_EXPORT_PRIVATE StringViewWithUnderlyingString normalizedNFC(StringView);
 
 WTF_EXPORT_PRIVATE String normalizedNFC(const String&);
 
-inline StringView nullStringView() { return { }; }
-inline StringView emptyStringView() { return ""_span; }
+WTF_EXPORT_PRIVATE Vector<uint8_t> utf8Bytes(StringView);
+
+LIFETIME_FOR_SWIFT_6_5(immortal) inline StringView nullStringView() { return { }; }
+LIFETIME_FOR_SWIFT_6_5(immortal) inline StringView emptyStringView() { return ""_span; }
 
 NODELETE WTF_EXPORT_PRIVATE std::strong_ordering codePointCompare(StringView, StringView);
 NODELETE inline bool codePointCompareLessThan(StringView a, StringView b)
 {
     return codePointCompare(a, b) < 0;
 }
+
+WTF_EXPORT_PRIVATE size_t utf8Length(StringView);
+
+WTF_EXPORT_PRIVATE std::expected<UTF8CString, UTF8ConversionError> tryMakeUTF8CString(StringView, ConversionMode = ConversionMode::Lenient);
+WTF_EXPORT_PRIVATE std::expected<UTF8CString, UTF8ConversionError> tryMakeUTF8CString(std::span<const Latin1Character>);
+WTF_EXPORT_PRIVATE std::expected<UTF8CString, UTF8ConversionError> tryMakeUTF8CString(std::span<const char16_t>, ConversionMode = ConversionMode::Lenient);
+WTF_EXPORT_PRIVATE UTF8CString makeUTF8CString(StringView, ConversionMode = ConversionMode::Lenient);
+WTF_EXPORT_PRIVATE UTF8CString makeUTF8CString(std::span<const Latin1Character>);
+WTF_EXPORT_PRIVATE UTF8CString makeUTF8CString(std::span<const char16_t>, ConversionMode = ConversionMode::Lenient);
+
+template<typename Func>
+std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> tryGetUTF8(NOESCAPE const Func&, StringView, ConversionMode = ConversionMode::Lenient);
+template<typename Func>
+std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> tryGetUTF8(NOESCAPE const Func&, std::span<const Latin1Character>);
+template<typename Func>
+std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> tryGetUTF8(NOESCAPE const Func&, std::span<const char16_t>, ConversionMode = ConversionMode::Lenient);
+WTF_EXPORT_PRIVATE std::expected<void, UTF8ConversionError> convertToUTF8(std::span<const char16_t>, Vector<char8_t, 1024>&, ConversionMode);
 
 } // namespace WTF
 
@@ -427,7 +458,7 @@ inline StringView::StringView(std::span<const char16_t> characters LIFETIME_BOUN
     initialize(characters);
 }
 
-inline StringView::StringView(const char* characters)
+inline StringView::StringView(const char* characters LIFETIME_BOUND)
     : StringView { unsafeSpan(characters) }
 {
 }
@@ -508,14 +539,14 @@ inline void StringView::clear()
 
 inline std::span<const Latin1Character> StringView::span8() const LIFETIME_BOUND
 {
-    ASSERT(is8Bit());
+    ASSERT_WITH_SECURITY_IMPLICATION(is8Bit());
     ASSERT(underlyingStringIsValid());
     return unsafeMakeSpan(static_cast<const Latin1Character*>(m_characters), m_length);
 }
 
 inline std::span<const char16_t> StringView::span16() const LIFETIME_BOUND
 {
-    ASSERT(!is8Bit() || isEmpty());
+    ASSERT_WITH_SECURITY_IMPLICATION(!is8Bit() || isEmpty());
     ASSERT(underlyingStringIsValid());
     return unsafeMakeSpan(static_cast<const char16_t*>(m_characters), m_length);
 }
@@ -863,7 +894,7 @@ inline bool equalIgnoringASCIICase(StringView a, ASCIILiteral b)
     return equalIgnoringASCIICaseCommon(a, b.characters());
 }
 
-class StringView::SplitResult {
+class WTF_VIEW_TYPE StringView::SplitResult {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(SplitResult);
 public:
     SplitResult(StringView view LIFETIME_BOUND, char16_t separator, bool allowEmptyEntries);
@@ -878,7 +909,7 @@ private:
     bool m_allowEmptyEntries;
 };
 
-class StringView::GraphemeClusters {
+class WTF_VIEW_TYPE StringView::GraphemeClusters {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(GraphemeClusters);
 public:
     explicit GraphemeClusters(StringView view LIFETIME_BOUND);
@@ -891,7 +922,7 @@ private:
     StringView m_stringView;
 };
 
-class StringView::CodePoints {
+class WTF_VIEW_TYPE StringView::CodePoints {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(CodePoints);
 public:
     explicit CodePoints(StringView view LIFETIME_BOUND);
@@ -905,7 +936,7 @@ private:
     StringView m_stringView;
 };
 
-class StringView::CodeUnits {
+class WTF_VIEW_TYPE StringView::CodeUnits {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(CodeUnits);
 public:
     explicit CodeUnits(StringView view LIFETIME_BOUND);
@@ -918,7 +949,7 @@ private:
     StringView m_stringView;
 };
 
-class StringView::SplitResult::Iterator {
+class WTF_VIEW_TYPE StringView::SplitResult::Iterator {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(Iterator);
 public:
     using iterator_category = std::forward_iterator_tag;
@@ -927,7 +958,7 @@ public:
     using pointer = value_type*;
     using reference = value_type&;
 
-    NODELETE StringView operator*() const;
+    NODELETE StringView operator*() const LIFETIME_BOUND_FOR_SWIFT;
 
     NODELETE WTF_EXPORT_PRIVATE Iterator& operator++();
 
@@ -948,7 +979,7 @@ private:
     bool m_isDone;
 };
 
-class StringView::GraphemeClusters::Iterator {
+class WTF_VIEW_TYPE StringView::GraphemeClusters::Iterator {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(Iterator);
 public:
     Iterator() = delete;
@@ -960,7 +991,7 @@ public:
     Iterator& operator=(const Iterator&) = delete;
     Iterator& operator=(Iterator&&) = delete;
 
-    NODELETE WTF_EXPORT_PRIVATE StringView operator*() const;
+    NODELETE WTF_EXPORT_PRIVATE StringView operator*() const LIFETIME_BOUND_FOR_SWIFT;
     WTF_EXPORT_PRIVATE Iterator& operator++();
 
     NODELETE WTF_EXPORT_PRIVATE bool operator==(const Iterator&) const;
@@ -971,7 +1002,7 @@ private:
     std::unique_ptr<Impl> m_impl;
 };
 
-class StringView::CodePoints::Iterator {
+class WTF_VIEW_TYPE StringView::CodePoints::Iterator {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(Iterator);
 public:
     using iterator_category = std::bidirectional_iterator_tag;
@@ -998,7 +1029,7 @@ private:
 #endif
 };
 
-class StringView::CodeUnits::Iterator {
+class WTF_VIEW_TYPE StringView::CodeUnits::Iterator {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(Iterator);
 public:
     Iterator(StringView view LIFETIME_BOUND, unsigned index);
@@ -1073,7 +1104,7 @@ inline auto StringView::CodePoints::Iterator::operator++() -> Iterator&
 #if CHECK_STRINGVIEW_LIFETIME
     ASSERT(m_stringView.underlyingStringIsValid());
 #endif
-    ASSERT(m_current < m_end);
+    ASSERT_WITH_SECURITY_IMPLICATION(m_current < m_end);
     if (m_is8Bit)
         m_current = static_cast<const Latin1Character*>(m_current) + 1;
     else {
@@ -1097,7 +1128,7 @@ inline auto StringView::CodePoints::Iterator::operator--() -> Iterator&
 #if CHECK_STRINGVIEW_LIFETIME
     ASSERT(m_stringView.underlyingStringIsValid());
 #endif
-    ASSERT(m_current > m_begin);
+    ASSERT_WITH_SECURITY_IMPLICATION(m_current > m_begin);
     if (m_is8Bit)
         m_current = static_cast<const Latin1Character*>(m_current) - 1;
     else {
@@ -1122,7 +1153,7 @@ inline char32_t StringView::CodePoints::Iterator::operator*() const
 #if CHECK_STRINGVIEW_LIFETIME
     ASSERT(m_stringView.underlyingStringIsValid());
 #endif
-    ASSERT(m_current < m_end);
+    ASSERT_WITH_SECURITY_IMPLICATION(m_current < m_end);
     if (m_is8Bit)
         return *static_cast<const Latin1Character*>(m_current);
     char32_t codePoint;
@@ -1237,7 +1268,7 @@ inline StringView::SplitResult::Iterator::Iterator(const SplitResult& result, Po
 {
 }
 
-inline StringView StringView::SplitResult::Iterator::operator*() const
+inline StringView StringView::SplitResult::Iterator::operator*() const LIFETIME_BOUND_FOR_SWIFT
 {
     ASSERT(m_position <= m_result.m_string.length());
     ASSERT(!m_isDone);
@@ -1301,10 +1332,7 @@ inline bool equalIgnoringNullity(StringView a, StringView b)
 
 inline bool hasUnpairedSurrogate(StringView string)
 {
-    // Fast path for 8-bit strings; they can't have any surrogates.
-    if (string.is8Bit())
-        return false;
-    return !isWellFormedUTF16(string.span16());
+    return !string.is8Bit() && !isWellFormedUTF16(string.span16());
 }
 
 inline size_t findCommon(StringView haystack, StringView needle, unsigned start)
@@ -1579,13 +1607,61 @@ inline bool AtomString::endsWithIgnoringASCIICase(StringView string) const
     return m_string.endsWithIgnoringASCIICase(string);
 }
 
-template<typename Func>
-inline std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> StringView::tryGetUTF8(NOESCAPE const Func& function, ConversionMode mode) const
+static inline std::span<const char8_t> nonNullEmptyUTF8Span()
 {
-    if (is8Bit())
-        return StringImpl::tryGetUTF8ForCharacters(function, span8());
-    return StringImpl::tryGetUTF8ForCharacters(function, span16(), mode);
+    static constexpr char8_t empty = 0;
+    return { &empty, 0 };
 }
+
+template<typename Func>
+inline std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> tryGetUTF8(NOESCAPE const Func& function, std::span<const Latin1Character> characters)
+{
+    if (characters.empty())
+        return function(nonNullEmptyUTF8Span());
+
+    auto* firstNonASCII = find8NonASCII(characters);
+    if (!firstNonASCII)
+        return function(byteCast<char8_t>(characters));
+
+    size_t prefixLength = firstNonASCII - characters.data();
+    auto bufferSize = checkedSum<size_t>(prefixLength, checkedProduct<size_t>(characters.size() - prefixLength, 2));
+    if (bufferSize.hasOverflowed() || !isValidCapacityForVector<char8_t>(bufferSize.value())) [[unlikely]]
+        return makeUnexpected(UTF8ConversionError::OutOfMemory);
+
+    Vector<char8_t, 1024> buffer(bufferSize.value());
+    memcpySpan(buffer.mutableSpan(), characters.first(prefixLength));
+    auto result = Unicode::convert(characters.subspan(prefixLength), buffer.mutableSpan().subspan(prefixLength));
+    ASSERT(result.code == Unicode::ConversionResultCode::Success);
+    return function(buffer.span().first(prefixLength + result.buffer.size()));
+}
+
+template<typename Func>
+inline std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> tryGetUTF8(NOESCAPE const Func& function, std::span<const char16_t> characters, ConversionMode mode)
+{
+    if (characters.empty())
+        return function(nonNullEmptyUTF8Span());
+
+    Vector<char8_t, 1024> bufferVector;
+    if (auto result = convertToUTF8(characters, bufferVector, mode); !result)
+        return makeUnexpected(result.error());
+    return function(bufferVector.span());
+}
+
+template<typename Func>
+inline std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8ConversionError> tryGetUTF8(NOESCAPE const Func& function, StringView string, ConversionMode mode)
+{
+    if (string.is8Bit())
+        return tryGetUTF8(function, string.span8());
+    return tryGetUTF8(function, string.span16(), mode);
+}
+
+#ifdef __swift__
+// Swift does not convert a String to a StringView.
+inline UTF8CString makeUTF8CString(const String& string, ConversionMode mode = ConversionMode::Lenient)
+{
+    return makeUTF8CString(StringView { string }, mode);
+}
+#endif
 
 template<> struct VectorTraits<StringView> : VectorTraitsBase<false, void> {
     static constexpr bool canMoveWithMemcpy = true;
@@ -1605,7 +1681,12 @@ using WTF::makeStringBySimplifyingNewLines;
 using WTF::StringView;
 using WTF::StringViewWithUnderlyingString;
 using WTF::hasUnpairedSurrogate;
+using WTF::utf8Length;
+using WTF::tryGetUTF8;
+using WTF::makeUTF8CString;
+using WTF::tryMakeUTF8CString;
 using WTF::nullStringView;
 using WTF::emptyStringView;
 using WTF::codePointCompare;
 using WTF::codePointCompareLessThan;
+using WTF::utf8Bytes;

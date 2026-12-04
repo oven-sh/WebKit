@@ -30,6 +30,7 @@
 
 #include "ScrollingStateTree.h"
 #include <ranges>
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/TextStream.h>
 
@@ -80,9 +81,6 @@ ScrollingStateFrameScrollingNode::ScrollingStateFrameScrollingNode(
     int footerHeight,
     ScrollBehaviorForFixedElements&& scrollBehaviorForFixedElements,
     FloatBoxExtent&& obscuredContentInsets,
-#if HAVE(NSREFRESHCONTROLLER)
-    float topScrollStretchForRefreshController,
-#endif
     bool visualViewportIsSmallerThanLayoutViewport,
     bool asyncFrameOrOverflowScrollingEnabled,
     bool wheelEventGesturesBecomeNonBlocking,
@@ -139,9 +137,6 @@ ScrollingStateFrameScrollingNode::ScrollingStateFrameScrollingNode(
     , m_overrideVisualViewportSize(overrideVisualViewportSize)
     , m_frameScaleFactor(frameScaleFactor)
     , m_obscuredContentInsets(obscuredContentInsets)
-#if HAVE(NSREFRESHCONTROLLER)
-    , m_topScrollStretchForRefreshController(topScrollStretchForRefreshController)
-#endif
     , m_headerHeight(headerHeight)
     , m_footerHeight(footerHeight)
     , m_insetForLeftScrollbarSpace(insetForLeftScrollbarSpace)
@@ -172,9 +167,6 @@ ScrollingStateFrameScrollingNode::ScrollingStateFrameScrollingNode(const Scrolli
     , m_overrideVisualViewportSize(stateNode.overrideVisualViewportSize())
     , m_frameScaleFactor(stateNode.frameScaleFactor())
     , m_obscuredContentInsets(stateNode.obscuredContentInsets())
-#if HAVE(NSREFRESHCONTROLLER)
-    , m_topScrollStretchForRefreshController(stateNode.topScrollStretchForRefreshController())
-#endif
     , m_headerHeight(stateNode.headerHeight())
     , m_footerHeight(stateNode.footerHeight())
     , m_insetForLeftScrollbarSpace(stateNode.insetForLeftScrollbarSpace())
@@ -226,9 +218,6 @@ OptionSet<ScrollingStateNode::Property> ScrollingStateFrameScrollingNode::applic
         Property::FooterLayer,
         Property::BehaviorForFixedElements,
         Property::ObscuredContentInsets,
-#if HAVE(NSREFRESHCONTROLLER)
-        Property::TopScrollStretchForRefreshController,
-#endif
         Property::VisualViewportIsSmallerThanLayoutViewport,
         Property::AsyncFrameOrOverflowScrollingEnabled,
         Property::WheelEventGesturesBecomeNonBlocking,
@@ -355,19 +344,6 @@ void ScrollingStateFrameScrollingNode::setInsetForLeftScrollbarSpace(int insetFo
     m_insetForLeftScrollbarSpace = insetForLeftScrollbarSpace;
     setPropertyChanged(Property::InsetForLeftScrollbarSpace);
 }
-
-#if HAVE(NSREFRESHCONTROLLER)
-
-void ScrollingStateFrameScrollingNode::setTopScrollStretchForRefreshController(float topScrollStretchForRefreshController)
-{
-    if (m_topScrollStretchForRefreshController == topScrollStretchForRefreshController)
-        return;
-
-    m_topScrollStretchForRefreshController = topScrollStretchForRefreshController;
-    setPropertyChanged(Property::TopScrollStretchForRefreshController);
-}
-
-#endif
 
 void ScrollingStateFrameScrollingNode::setRootContentsLayer(const LayerRepresentation& layerRepresentation)
 {
@@ -502,10 +478,6 @@ void ScrollingStateFrameScrollingNode::dumpProperties(TextStream& ts, OptionSet<
         ts.dumpProperty("left content inset"_s, m_obscuredContentInsets.left());
     if (m_obscuredContentInsets.right())
         ts.dumpProperty("right content inset"_s, m_obscuredContentInsets.right());
-#if HAVE(NSREFRESHCONTROLLER)
-    if (m_topScrollStretchForRefreshController)
-        ts.dumpProperty("top scroll stretch for refresh controller"_s, m_topScrollStretchForRefreshController);
-#endif
     if (m_headerHeight)
         ts.dumpProperty("header height"_s, m_headerHeight);
     if (m_footerHeight)
@@ -535,7 +507,7 @@ void ScrollingStateFrameScrollingNode::dumpProperties(TextStream& ts, OptionSet<
     if (!synchronousDispatchRegionMap.isEmpty()) {
         auto eventRegionNames = copyToVector(synchronousDispatchRegionMap.keys());
         std::ranges::sort(eventRegionNames);
-        for (const auto& name : eventRegionNames) {
+        for (const auto& name : borrow(eventRegionNames)) {
             const auto& region = synchronousDispatchRegionMap.get(name);
             TextStream::GroupScope scope(ts);
             ts << "synchronous event dispatch region for event "_s << EventTrackingRegions::eventName(name);

@@ -35,7 +35,6 @@ class CSSCustomPropertyValue;
 class CSSVariableData;
 enum class CSSWideKeyword : uint8_t;
 struct CSSCustomPropertySyntax;
-struct CSSRegisteredCustomProperty;
 
 namespace Style {
 
@@ -57,6 +56,8 @@ public:
     // highlight pseudo-element of the originating element's parent, before applying the cascade on top.
     // https://drafts.csswg.org/css-pseudo-4/#highlight-cascade
     void applyHighlightInheritance();
+
+    static void applyQuirkOverride(Style::ComputedStyle&, BuilderContext&&, CSSPropertyID, CSSValue&);
 
     void applyProperty(CSSPropertyID propertyID) { applyProperties(propertyID, propertyID); }
     void applyCustomProperty(const AtomString& name);

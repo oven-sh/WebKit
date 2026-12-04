@@ -1162,7 +1162,7 @@ bool Graph::watchGlobalProperty(JSGlobalObject* globalObject, unsigned identifie
 
 FullBytecodeLiveness& Graph::livenessFor(CodeBlock* codeBlock)
 {
-    UncheckedKeyHashMap<CodeBlock*, std::unique_ptr<FullBytecodeLiveness>>::iterator iter = m_bytecodeLiveness.find(codeBlock);
+    HashMap<CodeBlock*, std::unique_ptr<FullBytecodeLiveness>>::iterator iter = m_bytecodeLiveness.find(codeBlock);
     if (iter != m_bytecodeLiveness.end())
         return *iter->value;
     
@@ -1291,7 +1291,8 @@ unsigned Graph::stackPointerOffset()
 unsigned Graph::requiredRegisterCountForExit()
 {
     unsigned count = JIT::frameRegisterCountFor(m_profiledBlock);
-    for (InlineCallFrameSet::iterator iter = m_plan.inlineCallFrames().unsafeGet()->begin(); !!iter; ++iter) {
+    RefPtr inlineCallFrames = m_plan.inlineCallFrames();
+    for (InlineCallFrameSet::iterator iter = inlineCallFrames->begin(); !!iter; ++iter) {
         InlineCallFrame* inlineCallFrame = *iter;
         CodeBlock* codeBlock = baselineCodeBlockForInlineCallFrame(inlineCallFrame);
         unsigned requiredCount = VirtualRegister(inlineCallFrame->stackOffset).toLocal() + 1 + JIT::frameRegisterCountFor(codeBlock);
@@ -1353,13 +1354,14 @@ JSValue Graph::tryGetConstantProperty(
     // determine if the structure belongs to the proven set.
 
     JSValue result;
+    Structure* objectStructure;
     auto set = structureSet.toStructureSet();
     {
         Locker cellLock { object->cellLock() };
-        Structure* structure = object->structure();
-        if (!set.contains(structure))
+        objectStructure = object->structure();
+        if (!set.contains(objectStructure))
             return JSValue();
-        result = object->getDirectConcurrently(cellLock, structure, offset);
+        result = object->getDirectConcurrently(cellLock, objectStructure, offset);
     }
 
     if (!result)
@@ -1378,15 +1380,17 @@ JSValue Graph::tryGetConstantProperty(
     if (allAreWatchable) {
         for (unsigned i = structureSet.size(); i--;)
             watch(structureSet[i].get());
-        return result;
     }
 
     // However, if structures transitions are not watched, then object can get to the one of the structures transitively while it is changing the value.
     // But we can still optimize it if StructureSet is only one: in that case, there is no way to fulfill Structure requirement while changing the property
     // and avoiding the replacement watchpoint firing.
-    if (structureSet.size() != 1)
+    if (!allAreWatchable && structureSet.size() != 1)
         return JSValue();
 
+    // Checked again on the main thread when the plan is finalized.
+    freeze(object);
+    watchpoints().addLoadedProperty(object, objectStructure, offset, result);
     return result;
 }
 
@@ -1477,6 +1481,7 @@ JSValue Graph::tryGetConstantClosureVar(JSValue base, ScopeOffset offset)
         if (set->state() != IsWatched)
             return JSValue();
         
+        WTF::loadLoadFence();
         ASSERT(entry->scopeOffset() == offset);
         value = activation->variableAt(offset).get();
         if (!value)
@@ -1508,6 +1513,9 @@ JSArrayBufferView* Graph::tryGetFoldableView(JSValue value)
         return nullptr;
     JSArrayBufferView* view = dynamicDowncast<JSArrayBufferView>(value);
     if (!view)
+        return nullptr;
+    // No caller folds these.
+    if (view->isResizableOrGrowableShared())
         return nullptr;
     if (!view->length())
         return nullptr;
@@ -1992,6 +2000,8 @@ MethodOfGettingAValueProfile Graph::methodOfGettingAValueProfileFor(Node* curren
                 }
                 case op_call_ignore_result:
                     return { };
+                case op_restore_generator_locals:
+                    return MethodOfGettingAValueProfile::generatorLocalValueProfiles(node->origin.semantic);
                 default: {
                     if (!profiledBlock->tryGetValueProfileForBytecodeIndex(node->origin.semantic.bytecodeIndex()))
                         return { };
@@ -2415,9 +2425,9 @@ void Graph::appendIonGraphPass(const String& passName)
     m_ionGraphPasses->pushObject(pass);
 }
 
-UncheckedKeyHashMap<Node*, uint32_t> Graph::collectIRDumpDebugInfo(IRDumpDebugInfo& debugInfo)
+HashMap<Node*, uint32_t> Graph::collectIRDumpDebugInfo(IRDumpDebugInfo& debugInfo)
 {
-    UncheckedKeyHashMap<Node*, uint32_t> nodeToLineIndex;
+    HashMap<Node*, uint32_t> nodeToLineIndex;
     for (BlockIndex blockIndex = 0; blockIndex < numBlocks(); ++blockIndex) {
         auto* block = this->block(blockIndex);
         if (!block)

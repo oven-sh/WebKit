@@ -37,8 +37,8 @@ class RenderTableCol final : public RenderBox {
     WTF_MAKE_TZONE_ALLOCATED(RenderTableCol);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderTableCol);
 public:
-    RenderTableCol(Element&, Style::ComputedStyle&&);
-    RenderTableCol(Document&, Style::ComputedStyle&&);
+    RenderTableCol(Element&, UniqueRef<Style::ComputedStyle>&&);
+    RenderTableCol(Document&, UniqueRef<Style::ComputedStyle>&&);
     virtual ~RenderTableCol();
 
     NODELETE void clearContentLogicalWidthsInvalidation();
@@ -83,10 +83,9 @@ private:
     LayoutRect clippedOverflowRect(const RenderLayerModelObject* repaintContainer, const VisibleRectContext&) const override;
     RepaintRects rectsForRepaintingAfterLayout(const RenderLayerModelObject* repaintContainer, RepaintOutlineBounds) const override;
 
-    void imageChanged(WrappedImagePtr, const IntRect* = 0) override;
+    void imageChanged(const Style::Image&, const IntRect* = nullptr) override;
 
     void styleDidChange(Style::Difference, const Style::ComputedStyle* oldStyle) override;
-    void paint(PaintInfo&, const LayoutPoint&) override { }
 
     NODELETE RenderTable* table() const;
 

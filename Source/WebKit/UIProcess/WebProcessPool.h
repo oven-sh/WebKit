@@ -42,6 +42,7 @@
 #include <WebCore/ProcessIdentifier.h>
 #include <pal/SessionID.h>
 #include <wtf/ApproximateTime.h>
+#include <wtf/Borrow.h>
 #include <wtf/CheckedRef.h>
 #include <wtf/Forward.h>
 #include <wtf/Function.h>
@@ -105,7 +106,6 @@ class Site;
 enum class ActivityStateForCPUSampling : uint8_t;
 enum class EventMakesGamepadsVisible : bool;
 enum class GamepadHapticEffectType : uint8_t;
-enum class ProcessSwapDisposition : uint8_t;
 struct GamepadEffectParameters;
 struct MockMediaDevice;
 struct ScreenProperties;
@@ -171,7 +171,7 @@ public:
     void ref() const final { API::ObjectImpl<API::Object::Type::ProcessPool>::ref(); }
     void deref() const final { API::ObjectImpl<API::Object::Type::ProcessPool>::deref(); }
 
-    API::ProcessPoolConfiguration& configuration() { return m_configuration.get(); }
+    API::ProcessPoolConfiguration& configuration() LIFETIME_BOUND { return m_configuration.get(); }
 
     static Vector<Ref<WebProcessPool>> allProcessPools();
 
@@ -192,7 +192,7 @@ public:
     void removeMessageReceiver(IPC::ReceiverName);
     void removeMessageReceiver(IPC::ReceiverName, uint64_t destinationID);
 
-    WebBackForwardCache& backForwardCache() { return m_backForwardCache.get(); }
+    WebBackForwardCache& backForwardCache() LIFETIME_BOUND { return m_backForwardCache.get(); }
     
     void addMessageReceiver(IPC::ReceiverName messageReceiverName, const ObjectIdentifierGenericBase& destinationID, IPC::MessageReceiver& receiver)
     {
@@ -227,7 +227,7 @@ public:
 
     void processDidFinishLaunching(WebProcessProxy&);
 
-    WebProcessCache& webProcessCache() { return m_webProcessCache.get(); }
+    WebProcessCache& webProcessCache() LIFETIME_BOUND { return m_webProcessCache.get(); }
 
     // Disconnect the process from the context.
     void disconnectProcess(WebProcessProxy&);
@@ -238,7 +238,7 @@ public:
     void pageEndUsingWebsiteDataStore(WebPageProxy&, WebsiteDataStore&);
     bool hasPagesUsingWebsiteDataStore(WebsiteDataStore&) const;
 
-    const String& injectedBundlePath() const { return m_configuration->injectedBundlePath(); }
+    const String& injectedBundlePath() const LIFETIME_BOUND { return m_configuration->injectedBundlePath(); }
 
     Ref<DownloadProxy> download(WebsiteDataStore&, WebPageProxy* initiatingPage, const WebCore::ResourceRequest&, const std::optional<FrameInfoData>&, const String& suggestedFilename = { });
     Ref<DownloadProxy> resumeDownload(WebsiteDataStore&, WebPageProxy* initiatingPage, const API::Data& resumeData, const String& path, CallDownloadDidStart);
@@ -263,7 +263,7 @@ public:
 #endif
 
 #if PLATFORM(MAC)
-    const WebCore::ScreenProperties& cachedScreenProperties();
+    const WebCore::ScreenProperties& cachedScreenProperties() LIFETIME_BOUND;
     void displayPropertiesChanged(WebCore::PlatformDisplayID, CGDisplayChangeSummaryFlags);
 #endif
 
@@ -277,9 +277,10 @@ public:
     HashSet<ProcessID> prewarmedProcessIdentifiers();
     HashSet<ProcessID> crossOriginIsolatedProcessIdentifiers();
     void activePagesOriginsInWebProcessForTesting(ProcessID, CompletionHandler<void(Vector<String>&&)>&&);
+    void unhandledMessagesInWebProcessForTesting(ProcessID, CompletionHandler<void(std::optional<uint64_t>, Vector<String>&&)>&&);
     void countWebPagesInAllProcessesForTesting(CompletionHandler<void(unsigned)>&&);
 
-    WebPageGroup& defaultPageGroup() { return m_defaultPageGroup.get(); }
+    WebPageGroup& defaultPageGroup() LIFETIME_BOUND { return m_defaultPageGroup.get(); }
 
     void setAlwaysUsesComplexTextCodePath(bool);
     void setDisableFontSubpixelAntialiasingForTesting(bool);
@@ -297,7 +298,7 @@ public:
     void registerURLSchemeAsCachePartitioned(const String&);
     void registerURLSchemeAsCanDisplayOnlyIfCanRequest(const String&);
 
-    VisitedLinkStore& visitedLinkStore() { return m_visitedLinkStore.get(); }
+    VisitedLinkStore& visitedLinkStore() LIFETIME_BOUND { return m_visitedLinkStore.get(); }
 
     void setCacheModel(CacheModel);
     void setCacheModelSynchronouslyForTesting(CacheModel);
@@ -335,7 +336,14 @@ public:
 
     void reportWebContentCPUTime(Seconds cpuTime, WebCore::ActivityStateForCPUSampling);
 
-    Ref<WebProcessProxy> processForSite(WebsiteDataStore&, WebProcessProxy::IsolatedProcessType, const std::optional<WebCore::Site>&, const std::optional<WebCore::Site>& mainFrameSite, WebProcessProxy::LockdownMode, EnhancedSecurity, const API::PageConfiguration&, WebCore::ProcessSwapDisposition, ProcessCrossOriginIsolation, const std::optional<WebCore::SecurityOriginData>& coopOrigin = std::nullopt, WebProcessProxy* reusableProvisionalProcess = nullptr, const std::optional<WebCore::SecurityOriginData>& cachedCOOPProcessOrigin = std::nullopt); // Will return an existing one if limit is met or due to caching.
+    // A process for a browsing context group switch due to Cross-Origin-Opener-Policy is keyed by the origin of the
+    // navigation. processForSite() reuses one from the COOP process cache for that origin, and never one found by site,
+    // in the process cache or with a suspended page: such a process can host other origins of the site, and even be the
+    // one the navigation is leaving. The process is cached for its origin afterwards, and never without one.
+    struct ProcessForCOOPSwitch {
+        std::optional<WebCore::SecurityOriginData> origin;
+    };
+    Ref<WebProcessProxy> processForSite(WebsiteDataStore&, WebProcessProxy::IsolatedProcessType, const std::optional<WebCore::Site>&, const std::optional<WebCore::Site>& mainFrameSite, WebProcessProxy::LockdownMode, EnhancedSecurity, const API::PageConfiguration&, ProcessCrossOriginIsolation, const std::optional<ProcessForCOOPSwitch>& = std::nullopt, WebProcessProxy* reusableProvisionalProcess = nullptr, const std::optional<WebCore::SecurityOriginData>& cachedCOOPProcessOrigin = std::nullopt); // Will return an existing one if limit is met or due to caching.
 
     void prewarmProcess(WebsiteDataStore* = nullptr);
 
@@ -346,7 +354,7 @@ public:
 
     void updateAutomationCapabilities() const;
     void setAutomationSession(RefPtr<WebAutomationSession>&&);
-    WebAutomationSession* automationSession() const { return m_automationSession.get(); }
+    WebAutomationSession* automationSession() const LIFETIME_BOUND { return m_automationSession.get(); }
 
     // Defaults to false.
     void setHTTPPipeliningEnabled(bool);
@@ -388,8 +396,8 @@ public:
 
     void createGPUProcessConnection(WebProcessProxy&, IPC::Connection::Handle&&, WebKit::GPUProcessConnectionParameters&&);
 
-    GPUProcessProxy& ensureGPUProcess();
-    GPUProcessProxy* gpuProcess() const { return m_gpuProcess.get(); }
+    GPUProcessProxy& ensureGPUProcess() LIFETIME_BOUND;
+    GPUProcessProxy* gpuProcess() const LIFETIME_BOUND { return m_gpuProcess.get(); }
 #endif
 
 #if ENABLE(GPU_PROCESS) && PLATFORM(COCOA)
@@ -405,7 +413,7 @@ public:
 
     void createModelProcessConnection(WebProcessProxy&, IPC::Connection::Handle&&, WebKit::ModelProcessConnectionParameters&&);
 
-    ModelProcessProxy* modelProcess() const { return m_modelProcess.get(); }
+    ModelProcessProxy* modelProcess() const LIFETIME_BOUND { return m_modelProcess.get(); }
 #endif
 
     // Network Process Management
@@ -441,7 +449,7 @@ public:
     void updateProcessSuppressionState();
 
     NSMutableDictionary *ensureBundleParameters();
-    NSMutableDictionary *bundleParameters() { return m_bundleParameters.get(); }
+    NSMutableDictionary *bundleParameters() LIFETIME_BOUND { return m_bundleParameters.get(); }
 #else
     void updateProcessSuppressionState() const { }
 #endif
@@ -581,7 +589,7 @@ public:
 #endif
 
 #if ENABLE(EXTENSION_CAPABILITIES)
-    ExtensionCapabilityGranter& extensionCapabilityGranter();
+    ExtensionCapabilityGranter& extensionCapabilityGranter() LIFETIME_BOUND;
 #endif
 
     bool usesSingleWebProcess() const { return m_configuration->usesSingleWebProcess(); }
@@ -617,7 +625,7 @@ public:
 
 #if PLATFORM(COCOA)
     void registerAssetFonts(WebProcessProxy&);
-    const HashMap<String, bool>& mediaSourceTypesSupported() const { return m_mediaSourceTypesSupported; }
+    const HashMap<String, bool>& mediaSourceTypesSupported() const LIFETIME_BOUND { return m_mediaSourceTypesSupported; }
     void cacheMediaSourceTypeSupported(const String& type, bool isSupported);
 #endif
 
@@ -788,7 +796,7 @@ private:
 #endif
 
 #if ENABLE(MODEL_PROCESS)
-    NODELETE ModelProcessProxy& ensureModelProcess();
+    NODELETE ModelProcessProxy& ensureModelProcess() LIFETIME_BOUND;
     void updateModelProcessAssertion();
     void terminateAllWebContentProcessesWithModelPlayers();
 #endif
@@ -835,7 +843,7 @@ private:
         PrintProcessUseCounter useCounter;
     };
 
-    PrintProcessState& printProcessState(WebProcessProxy::LockdownMode lockdownMode) { return lockdownMode == WebProcessProxy::LockdownMode::Enabled ? m_lockdownPrintProcessState : m_printProcessState; }
+    PrintProcessState& printProcessState(WebProcessProxy::LockdownMode lockdownMode) LIFETIME_BOUND { return lockdownMode == WebProcessProxy::LockdownMode::Enabled ? m_lockdownPrintProcessState : m_printProcessState; }
     void shutDownPrintProcess(WebProcessProxy::LockdownMode);
     void printProcessDidDisconnect(WebProcessProxy&);
     void printProcessUseCountDidChange(WebProcessProxy::LockdownMode);
@@ -1118,7 +1126,7 @@ private:
 template<typename T>
 void WebProcessPool::sendToAllProcesses(const T& message)
 {
-    for (auto& process : m_processes) {
+    for (auto& process : borrow(m_processes)) {
         if (process->canSendMessage())
             process->send(T(message), 0);
     }

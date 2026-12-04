@@ -82,18 +82,18 @@ public:
     float kernelUnitLengthY() const { return m_kernelUnitLengthY->currentValue(); }
     bool preserveAlpha() const { return m_preserveAlpha->currentValue(); }
 
-    SVGAnimatedString& in1Animated() { return m_in1; }
-    SVGAnimatedInteger& orderXAnimated() { return m_orderX; }
-    SVGAnimatedInteger& orderYAnimated() { return m_orderY; }
-    SVGAnimatedNumberList& kernelMatrixAnimated() { return m_kernelMatrix; }
-    SVGAnimatedNumber& divisorAnimated() { return m_divisor; }
-    SVGAnimatedNumber& biasAnimated() { return m_bias; }
-    SVGAnimatedInteger& targetXAnimated() { return m_targetX; }
-    SVGAnimatedInteger& targetYAnimated() { return m_targetY; }
-    SVGAnimatedEnumeration& edgeModeAnimated() { return m_edgeMode; }
-    SVGAnimatedNumber& kernelUnitLengthXAnimated() { return m_kernelUnitLengthX; }
-    SVGAnimatedNumber& kernelUnitLengthYAnimated() { return m_kernelUnitLengthY; }
-    SVGAnimatedBoolean& preserveAlphaAnimated() { return m_preserveAlpha; }
+    SVGAnimatedString& in1Animated() LIFETIME_BOUND { return m_in1; }
+    SVGAnimatedInteger& orderXAnimated() LIFETIME_BOUND { return m_orderX; }
+    SVGAnimatedInteger& orderYAnimated() LIFETIME_BOUND { return m_orderY; }
+    SVGAnimatedNumberList& kernelMatrixAnimated() LIFETIME_BOUND { return m_kernelMatrix; }
+    SVGAnimatedNumber& divisorAnimated() LIFETIME_BOUND { return m_divisor; }
+    SVGAnimatedNumber& biasAnimated() LIFETIME_BOUND { return m_bias; }
+    SVGAnimatedInteger& targetXAnimated() LIFETIME_BOUND { return m_targetX; }
+    SVGAnimatedInteger& targetYAnimated() LIFETIME_BOUND { return m_targetY; }
+    SVGAnimatedEnumeration& edgeModeAnimated() LIFETIME_BOUND { return m_edgeMode; }
+    SVGAnimatedNumber& kernelUnitLengthXAnimated() LIFETIME_BOUND { return m_kernelUnitLengthX; }
+    SVGAnimatedNumber& kernelUnitLengthYAnimated() LIFETIME_BOUND { return m_kernelUnitLengthY; }
+    SVGAnimatedBoolean& preserveAlphaAnimated() LIFETIME_BOUND { return m_preserveAlpha; }
 
     using PropertyRegistry = SVGPropertyOwnerRegistry<SVGFEConvolveMatrixElement, SVGFilterPrimitiveStandardAttributes>;
 
@@ -106,13 +106,13 @@ private:
     void attributeChanged(const QualifiedName&, const AtomString& oldValue, const AtomString& newValue, AttributeModificationReason) override;
     void svgAttributeChanged(const QualifiedName&) override;
 
-    bool isValidTargetXOffset() const;
-    bool isValidTargetYOffset() const;
+    IntSize effectiveOrder() const;
+    float effectiveDivisor() const;
+    IntPoint effectiveTargetOffset(const IntSize& order) const;
+    FloatPoint effectiveKernelUnitLength() const;
     bool setFilterEffectAttribute(FilterEffect&, const QualifiedName&) override;
     Vector<AtomString> filterEffectInputsNames() const override { return { AtomString { in1() } }; }
     RefPtr<FilterEffect> createFilterEffect(const FilterEffectVector&, const GraphicsContext& destinationContext) const override;
-
-    bool m_hasInvalidOrderAttribute { false };
 
     const Ref<SVGAnimatedString> m_in1 { SVGAnimatedString::create(this) };
     const Ref<SVGAnimatedInteger> m_orderX { SVGAnimatedInteger::create(this, initialOrderValue) };

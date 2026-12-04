@@ -871,13 +871,13 @@ public:
         BuiltinClassID builtinClass;
         BuiltinID method;
     };
-    UncheckedKeyHashMap<uint64_t, Vector<MethodGivenUnderKey, 2>>& methodsGivenUnderKeys;
+    HashMap<uint64_t, Vector<MethodGivenUnderKey, 2>>& methodsGivenUnderKeys;
     struct ReceiverMadeInBody {
         ValueID made;
         uint8_t classesItStaysAsMadeOf;
         uint32_t firstPlaceWhereItIsHandedOn;
     };
-    UncheckedKeyHashMap<uint32_t, Vector<ReceiverMadeInBody, 4>, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>>& receiversMadeInBodies;
+    HashMap<uint32_t, Vector<ReceiverMadeInBody, 4>, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>>& receiversMadeInBodies;
     struct GettersExpectedInFunction {
         FunctionID function;
         std::span<const LinkedGetterAtRead> reads;
@@ -1181,6 +1181,7 @@ public:
     BlockID currentBlock() const { return m_block; }
     static uint16_t initialPrimitiveOf(const Program&, VariableID);
     uint32_t inlineFrameAtWork() const { return m_frames.last().inlineFrame; }
+    uint32_t inlineFrameOfFirstStep(uint32_t inlineFrame) const;
     bool isInGeneratorConsumer() const { return !m_generatorsWalkedInConsumers.isEmpty(); }
     Origin originOf(const BodyValue& value) const
     {
@@ -1373,6 +1374,7 @@ public:
     Reference addIndexedIteration(IndexedIteration&&);
     struct CopiedCollection {
         uint32_t inlineFrame { 0 };
+        FunctionID function;
         ValueID call;
         BuiltinClassID builtinClass;
         IndexedIteration::Contents contents { IndexedIteration::Contents::Set };
@@ -1871,6 +1873,8 @@ public:
     void noteWhereUsesOfTextEnd(ValueID text, bool goOnThroughJoins, ValueID end) { m_frames.last().endsOfUsesOfTexts.set(text.index() * 2 + goOnThroughJoins, end.index()); }
     Vector<ValueID, 16>* expectationsRememberedForLook() { return m_expectationsRememberedForLook; }
     void setExpectationsRememberedForLook(Vector<ValueID, 16>* list) { m_expectationsRememberedForLook = list; }
+    size_t numberOfExpectationsInTries() const { return m_expectationsInTries.size(); }
+    void forgetExpectationsOfLook(std::span<const ValueID>, size_t numberInTriesBeforeLook);
     const ScopedLambda<TypeID(ValueID)>* typesOfInputsInLook() const { return m_typesOfInputsInLook; }
     void setTypesOfInputsInLook(const ScopedLambda<TypeID(ValueID)>* types) { m_typesOfInputsInLook = types; }
     bool lookHasAskedAboutUnbuiltValue() const { return m_lookHasAskedAboutUnbuiltValue; }
@@ -1890,7 +1894,7 @@ public:
     ValueID valueBeingWalked() const { return m_valueBeingWalked; }
     bool appendNamesUsedOffViewsOf(ValueID, Vector<PropertyKeyID, 16>&);
     std::span<const uint64_t> castsOf(ValueID);
-    enum class RoundKeptByWalker : uint8_t { OnlyLayoutWithAllNames, ShapesOfLayouts, DescribesBagOfOptions, OnlyLayoutWithName, RecordsThatFileWrites, LiteralsWithoutNames, AreAllOfCreatedObjects, PrivateNameHolders, MemberLacksNames };
+    enum class RoundKeptByWalker : uint8_t { OnlyLayoutWithAllNames, ShapesOfLayouts, DescribesBagOfOptions, OnlyLayoutWithName, RecordsThatFileWrites, LiteralsWithoutNames, AreAllOfCreatedObjects, MemberLacksNames };
     static bool keepsRoundsOver(const TypeArena&, LayoutSetID);
     std::optional<uint32_t> roundKept(RoundKeptByWalker, LayoutSetID, uint32_t second) const;
     void keepRound(RoundKeptByWalker, LayoutSetID, uint32_t second, uint32_t answer);
@@ -2013,6 +2017,7 @@ public:
     ALWAYS_INLINE bool checksProofs() const { return m_positionsWithoutProofs && m_inputs.options.sourcesOfProofsChecked == everySourceOfProofs && walksBodyWhoseProofsAreChecked(); }
     bool checksProofsOf(ProofSource source) const { return m_positionsWithoutProofs && (m_inputs.options.sourcesOfProofsChecked & bitOfSourceOfProofs(source)); }
     bool checksWalk() const { return m_inputs.options.checksWalk; }
+    void noteAnswerThatStateGave(Reference answer) { m_answerThatStateGave = answer; }
     bool hasUnprovenSecondCounter();
     void refuseSecondCounters() { m_refusesSecondCounters = true; }
     bool verifiesCode() const { return m_inputs.options.verifiesCode; }
@@ -2533,6 +2538,8 @@ public:
         VariableID variableOfKey;
         ValueID holderField;
         Reference fieldHolder;
+        const BodyIndex* body { nullptr };
+        size_t frameIndex { 0 };
     };
     const RowFoundUnderKey& rowOfCopyFoundUnderKey() const { return m_rowOfCopyFoundUnderKey; }
     bool isBuiltInRestartableIteration(Reference) const;
@@ -2929,8 +2936,8 @@ private:
         std::unique_ptr<UsesInLoops> usesInLoops;
         std::unique_ptr<Vector<std::pair<ValueID, BlockID>>> arithmeticInLoops;
         Vector<uint16_t> operatorsFoundBehindValuesForGuesses;
-        UncheckedKeyHashMap<uint32_t, uint32_t, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> numbersOfLongListsOfNamesOfRoots;
-        UncheckedKeyHashMap<uint32_t, uint32_t, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> endsOfUsesOfTexts;
+        HashMap<uint32_t, uint32_t, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> numbersOfLongListsOfNamesOfRoots;
+        HashMap<uint32_t, uint32_t, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> endsOfUsesOfTexts;
         BitVector loopsInTrialVisits;
         BitVector loopsWithBlocksTouched;
         std::span<const LinkedVariableStoredFirst> variablesStoredFirst;
@@ -2938,7 +2945,7 @@ private:
         NamesOfValues references;
         Vector<RememberedExpectation, 32> expectations;
         Vector<WholeExpectation> wholeExpectations;
-        UncheckedKeyHashMap<uint32_t, uint32_t, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> shapesOfValues;
+        HashMap<uint32_t, uint32_t, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> shapesOfValues;
         uint32_t loopDepthAtCall { 0 };
         bool isInCallbackCopy { false };
         mutable BlockID blockOfLoopDepth;
@@ -3020,7 +3027,7 @@ private:
         };
         Vector<PlaceOfNarrowerName> placesOfNarrowerNames;
         bool findsNarrowerNamesByReference { false };
-        UncheckedKeyHashMap<uint32_t, uint32_t, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> numbersOfNarrowedReferences;
+        HashMap<uint32_t, uint32_t, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> numbersOfNarrowedReferences;
         struct NarrowerNameInTables {
             uint32_t numberOfValue { 0 };
             uint32_t numberOfName { 0 };
@@ -3367,6 +3374,7 @@ private:
     void checkProofThatSlotIsFilled(const Draft& read);
     bool checkWhatIsRememberedOf(const BodyValue& read);
     void askObjectAgainWhereStateHasAnswered(const BodyValue& read, PropertyKeyID);
+    Reference m_answerThatStateGave;
     bool isTypedByWhatLinkSaysOfContents(const Draft&) const;
     ProofSource sourceOfProofOf(const Draft&) const;
     void checkProofOfRecord(ValueID record, const Draft&, TypeID proven);
@@ -3814,6 +3822,7 @@ private:
 public:
     void noteTestSeenInTries(Reference value, ValueID operation = { }, TypeID tested = { });
     void noteGuardOfStoresAskedInTries(const MemberConditionRecord&);
+    void noteReadGuardInTrialIterations(const MemberConditionRecord&);
     bool isAllocatedInTrialIteration(Reference object) const { return !m_trialVisits.isEmpty() && object && object.isValue() && object.id().index() >= m_trialVisits.last().firstRecord; }
     void noteBirthInTries(LayoutID classLayout);
     void noteGuardsBegunInTries(LayoutID classLayout);
@@ -4536,6 +4545,7 @@ private:
             ValueID isFromZeroUp;
             ValueID isBelow;
             ValueID remainder;
+            Reference boundBuiltInFront;
         };
         Vector<SecondCounterGuard, 1> secondCounterGuards { };
         ValueID secondCounterTest { };
@@ -4613,7 +4623,7 @@ private:
     NEVER_INLINE bool narrowSecondCounters(EdgeID&, BlockID from, BlockID to, uint32_t targetIndex, Vector<Reference, 8>& arguments);
     std::optional<Range> stepsOfHeadParameter(BlockID inputHead, uint32_t position);
     NEVER_INLINE std::optional<Range> expectedStepsOfSum(BlockID inputHead, uint32_t position, const Operation& test, uint32_t operandIndex, const SecondCounter&);
-    UncheckedKeyHashMap<uint64_t, Range, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_stepsOfHeadParameters;
+    HashMap<uint64_t, Range, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_stepsOfHeadParameters;
     Reference buildSecondCounter(const SecondCounter&, Reference name, ValueID test, uint32_t operandIndex, bool isOnTakenEdge, EdgeID&, BlockID to);
     bool handTurnOverWhereLesserBoundIsReached(const BodyTerminator&);
     uint32_t m_restartPointCount { 0 };
@@ -4702,7 +4712,7 @@ private:
     Reference buildGeneratorPrototype(Reference function, Origin);
     bool isResumableGenerator(FunctionID generatorFunction);
     Reference buildSuspendedGeneratorFrame(size_t place, Origin);
-    Reference buildSuspendedIteration(const Frame& suspended, ValueID open, Reference state, Origin);
+    Reference buildSuspendedIteration(const Frame& suspended, ValueID open, ValueID yield, Reference state, Origin);
     void closeByChangedReturn(size_t place, IteratorCompletion, BlockID inPlace, BlockID after, Origin);
     bool runsNothingSinceCall(Reference generator) const;
     bool isOnlyPassedToCopy(Reference generator);
@@ -4845,7 +4855,7 @@ private:
     bool narrowHolderOfTestedFieldOnEdge(BlockID from, uint32_t targetIndex, const BodyEdgeResult&, BlockID to);
     struct MembersByTag {
         WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(MembersByTag);
-        UncheckedKeyHashMap<uint64_t, Vector<LayoutID, 1>, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> members;
+        HashMap<uint64_t, Vector<LayoutID, 1>, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> members;
     };
     const MembersByTag* findMembersByTag(LayoutSetID, const Operation& read);
     void shareMembersByTag(LayoutSetID whole, LayoutSetID part, PropertyKeyID);
@@ -4858,7 +4868,7 @@ private:
     bool isNameOfCellAskedForShape(Reference name, ValueID asked) const;
     std::optional<Draft> draftOfHolderNarrowedByShape(BlockID from, uint32_t targetIndex, Reference holder, Reference test);
     Vector<std::unique_ptr<MembersByTag>> m_listsOfMembersByTag;
-    UncheckedKeyHashMap<uint64_t, uint32_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_membersByTagOfSets;
+    HashMap<uint64_t, uint32_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_membersByTagOfSets;
     bool isReadOfSlotOffHolder(Reference read, Reference holder, PropertyKeyID) const;
 public:
     Reference buildTestOfTagAsTestOfShape(const BodyValue& comparison);
@@ -5079,6 +5089,7 @@ private:
         bool isIntoIterationObject { false };
     };
     void recordPendingUndoableStore(UndoableStore);
+    void recordPendingUndoableStoreBehind(UndoableStore);
     struct MergedUndoableStore {
         UndoableStore store;
         Vector<Reference, 4> heldOnPaths;
@@ -5101,7 +5112,7 @@ private:
     uint32_t m_pendingUndoableStore { 0 };
     bool m_isUndoingStores { false };
     uint32_t m_emptySlotCaseCount { 0 };
-    UncheckedKeyHashMap<uint32_t, Vector<FieldIndex, 2>, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_fillersOfAllocations;
+    HashMap<uint32_t, Vector<FieldIndex, 2>, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_fillersOfAllocations;
     uint32_t m_foldedSliceCount { 0 };
     Vector<CountOfUnit, 4>& m_countsOfUnit;
     uint32_t m_numberOfValuesWalked { 0 };
@@ -5113,10 +5124,10 @@ private:
     std::unique_ptr<KeptForInt32Promises, DeleterOfKeptForInt32Promises> m_keptForInt32Promises;
     struct ListOfNames {
         Vector<PropertyKeyID> names;
-        UncheckedKeyHashMap<uint32_t, uint32_t, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> answers;
+        HashMap<uint32_t, uint32_t, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> answers;
         HashMap<uint64_t, bool, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> areAllPlainFields;
-        UncheckedKeyHashMap<uint32_t, Vector<LayoutID, 4>, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> fewInstances;
-        UncheckedKeyHashMap<uint32_t, Vector<LayoutID, 8>, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> hierarchies;
+        HashMap<uint32_t, Vector<LayoutID, 4>, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> fewInstances;
+        HashMap<uint32_t, Vector<LayoutID, 8>, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> hierarchies;
     };
     Vector<ListOfNames>& m_listsOfNames;
     HashMap<uint64_t, Vector<uint32_t, 1>, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>>& m_numbersOfListsOfNames;

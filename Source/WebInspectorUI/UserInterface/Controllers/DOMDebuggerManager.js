@@ -203,6 +203,12 @@ WI.DOMDebuggerManager = class DOMDebuggerManager extends WI.Object
         return breakpoints ? Array.from(breakpoints) : [];
     }
 
+    domBreakpointsForURL(url)
+    {
+        let breakpoints = this._domBreakpointURLMap.get(url);
+        return breakpoints ? Array.from(breakpoints) : [];
+    }
+
     domBreakpointsInSubtree(node)
     {
         console.assert(node instanceof WI.DOMNode);
@@ -307,14 +313,7 @@ WI.DOMDebuggerManager = class DOMDebuggerManager extends WI.Object
             return false;
 
         // Matches FrameDOMDebuggerAgent::setDOMBreakpoint, which only accepts nodes of its frame's own document.
-        let frameDocument = WI.domManager.frameTargetDocumentForTarget(target);
-        for (let ancestor = node; ancestor; ancestor = ancestor.parentNode) {
-            if (ancestor === frameDocument)
-                return true;
-            if (ancestor.nodeType() === Node.DOCUMENT_NODE || ancestor.parentNode?.templateContent() === ancestor)
-                return false;
-        }
-        return false;
+        return WI.domManager.isNodeInFrameTargetDocument(node, target);
     }
 
     domBreakpointForPauseData(pauseData, target)
@@ -627,7 +626,8 @@ WI.DOMDebuggerManager = class DOMDebuggerManager extends WI.Object
 
         domBreakpointNodeIdentifierMap.add(node, breakpoint);
 
-        breakpoint.domNode = node;
+        console.assert(!breakpoint.domNode || breakpoint.domNode === node, breakpoint, node);
+        breakpoint.domNode ||= node;
     }
 
     _setDOMBreakpoint(breakpoint, target)

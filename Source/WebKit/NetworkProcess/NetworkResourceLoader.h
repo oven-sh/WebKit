@@ -113,7 +113,8 @@ public:
 
     const WebCore::ResourceRequest& originalRequest() const LIFETIME_BOUND { return m_parameters.request; }
 
-    NetworkLoad* networkLoad() const { return m_networkLoad.get(); }
+    NetworkLoad* networkLoad() const LIFETIME_BOUND { return m_networkLoad.get(); }
+    NetworkLoadChecker& networkLoadChecker() const LIFETIME_BOUND { return m_networkLoadChecker.get(); }
 
     void start();
     void abort();
@@ -129,12 +130,12 @@ public:
     void pendingStreamEnd();
     void pendingStreamError();
 
-    WebCore::PendingStreamState* pendingStreamState() const { return m_pendingStreamState.get(); }
+    WebCore::PendingStreamState* pendingStreamState() const LIFETIME_BOUND { return m_pendingStreamState.get(); }
 
     void setResponse(WebCore::ResourceResponse&& response) { m_response = WTF::move(response); }
     const WebCore::ResourceResponse& response() const LIFETIME_BOUND { return m_response; }
 
-    NetworkConnectionToWebProcess& connectionToWebProcess() const { return m_connection; }
+    NetworkConnectionToWebProcess& connectionToWebProcess() const LIFETIME_BOUND { return m_connection; }
     PAL::SessionID sessionID() const { return m_connection->sessionID(); }
     WebCore::ResourceLoaderIdentifier coreIdentifier() const { return *m_parameters.identifier; }
     WebCore::FrameIdentifier frameID() const { return m_parameters.webFrameID; }
@@ -152,7 +153,7 @@ public:
     // NetworkLoadClient.
     void didSendData(uint64_t bytesSent, uint64_t totalBytesToBeSent) final;
     bool isSynchronous() const final;
-    bool isAllowedToAskUserForCredentials() const final { return m_isAllowedToAskUserForCredentials; }
+    bool isAllowedToAskUserForCredentials() const final;
     void willSendRedirectedRequest(WebCore::ResourceRequest&&, WebCore::ResourceRequest&& redirectRequest, WebCore::ResourceResponse&&, CompletionHandler<void(WebCore::ResourceRequest&&)>&&) final;
     void didReceiveInformationalResponse(WebCore::ResourceResponse&&) final;
     void didReceiveResponse(WebCore::ResourceResponse&&, PrivateRelayed, ResponseCompletionHandler&&) final;
@@ -356,6 +357,10 @@ private:
     bool isLocalFileLoadAllowed(const URL&);
 #endif
 
+#if USE(QUICK_LOOK)
+    void removeQuickLookTemporaryFilesIfNeeded(const String& folder);
+#endif
+
     NetworkResourceLoadParameters m_parameters;
     Vector<Ref<SandboxExtension>> m_extensionsToRevoke;
 
@@ -389,7 +394,7 @@ private:
     std::unique_ptr<NetworkCache::Entry> m_cacheEntryForMaxAgeCapValidation;
     bool m_isWaitingContinueWillSendRequestForCachedRedirect { false };
     std::unique_ptr<NetworkCache::Entry> m_cacheEntryWaitingForContinueDidReceiveResponse;
-    const RefPtr<NetworkLoadChecker> m_networkLoadChecker;
+    const Ref<NetworkLoadChecker> m_networkLoadChecker;
     bool m_shouldRestartLoad { false };
     // Holds the completion handler of the response currently awaiting ContinueDidReceiveResponse from the WebProcess.
     // Multipart/x-mixed-replace can add more than one when the network layer does not serialize the parts itself
@@ -423,6 +428,7 @@ private:
     bool m_shouldCaptureExtraNetworkLoadMetrics { false };
     bool m_isKeptAlive { false };
     bool m_didSendResponse { false };
+    bool m_isDone { false };
     bool m_hasReceivedEarlyHints { false };
     bool m_canUseCompressionDictionary { false };
 
@@ -446,6 +452,11 @@ private:
     MemoryCompactRobinHoodHashMap<String, String> m_reportingEndpoints;
 
     std::unique_ptr<WebCore::ResourceResponse> m_redirectionForCurrentNavigation;
+
+#if USE(QUICK_LOOK)
+    String m_temporaryQuickLookFilename;
+    FileSystem::FileHandle m_temporaryQuickLookFileHandle;
+#endif
 };
 
 } // namespace WebKit

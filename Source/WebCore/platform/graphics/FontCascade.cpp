@@ -92,9 +92,7 @@ FontCascade::FontCascade(FontCascadeDescription&& description, const FontCascade
 }
 
 FontCascade::FontCascade(const FontCascade& other)
-    : CanMakeWeakPtr<FontCascade>()
-    , CanMakeCheckedPtr<FontCascade, WTF::DefaultedOperatorEqual::No, WTF::CheckedPtrDeleteCheckException::Yes>()
-    , m_fontDescription(other.m_fontDescription)
+    : m_fontDescription(other.m_fontDescription)
     , m_spacing(other.m_spacing)
     , m_fonts(other.m_fonts)
     , m_fontSelector(other.m_fontSelector)
@@ -337,7 +335,7 @@ float FontCascade::width(const TextRun& run, SingleThreadWeakHashSet<const Font>
         fallbackFonts = &localFallbackFonts;
 
     float result = width(codePathToUse, run, fallbackFonts, glyphOverflow);
-    bool hasFallbackFonts = !fallbackFonts->isEmptyIgnoringNullReferences();
+    bool hasFallbackFonts = !fallbackFonts->computeIsEmpty();
 
     if (cacheEntry) {
         if (!hasFallbackFonts || canUseFallbackFontCacheEntry) {
@@ -1870,7 +1868,7 @@ public:
 
 private:
     unsigned m_index { 0 };
-    CheckedRef<const TextRun> m_textRun;
+    const TextRun m_textRun;
     const GlyphBuffer& m_glyphBuffer;
     Ref<const Font> m_fontData;
     AffineTransform m_translation;

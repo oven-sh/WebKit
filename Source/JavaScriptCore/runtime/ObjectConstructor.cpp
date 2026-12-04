@@ -299,7 +299,7 @@ static void objectAssignGeneric(JSGlobalObject* globalObject, VM& vm, JSObject* 
 #if ENABLE(AOT)
     if (target->structure()->isCompiledStructure() && !goesOnKeyByKey) {
         // Same as for an ordinary target that accepts direct property puts.
-        if (source->hasNonReifiedStaticProperties() && AOT::PropertyWalk::testIntegrity(target, AOT::PropertyWalk::Integrity::NonExtensible) == AOT::PropertyWalk::Presence::Absent) {
+        if (source->hasNonReifiedStaticProperties() && AOT::PropertyWalk::wouldPerformFastPut(vm, target)) {
             source->reifyAllStaticProperties(globalObject);
             RETURN_IF_EXCEPTION(scope, void());
         }
@@ -1075,10 +1075,8 @@ static JSValue defineProperties(JSGlobalObject* globalObject, JSObject* object, 
 
     unsigned index = 0;
     unsigned numProperties = propertyNames.size();
-    Vector<PropertyDescriptor, 16> descriptors;
+    Vector<PropertyDescriptor, 16> descriptors(ReserveCapacityTag { }, numProperties);
     MarkedArgumentBuffer markBuffer;
-
-    descriptors.reserveInitialCapacity(numProperties);
 
 #define RETURN_IF_EXCEPTION_CLEARING_OVERFLOW(value) do { \
     if (scope.exception()) [[unlikely]] { \
@@ -1494,7 +1492,7 @@ static JSArray* getPropertyKeys(JSGlobalObject* globalObject, JSObject* object, 
 
 #if ENABLE(AOT)
     // An object that is still being filled is a dictionary, and the keys of a dictionary are not cached.
-    if (vm.aotState().hasObjectsBeingFilled && object->type() == FinalObjectType && object->structure()->isDictionary()) [[unlikely]]
+    if (vm.aotState().hasObjectsBeingFilled && propertyNameMode != PropertyNameMode::Symbols && object->type() == FinalObjectType && object->structure()->isDictionary()) [[unlikely]]
         AOT::flattenOnce(vm, object);
 #endif
 

@@ -216,6 +216,7 @@ void WebExtensionTab::clearChangedProperties()
 {
     m_changedProperties = { };
     m_pendingChangedParameters = { };
+    ++m_changedPropertiesBatch;
 }
 
 WebExtensionTabParameters WebExtensionTab::changedParameters(ValueSource valueSource) const
@@ -553,6 +554,11 @@ void WebExtensionTab::setReaderModeActive(bool showReaderMode, CompletionHandler
 
     if (!isValid() || !m_respondsToSetReaderModeActive) {
         completionHandler(toWebExtensionError(apiName, nullString(), @"it is not implemented"));
+        return;
+    }
+
+    if (showReaderMode && !isReaderModeActive() && !isReaderModeAvailable()) {
+        completionHandler(toWebExtensionError(apiName, nullString(), @"the specified tab cannot be placed into reader mode"));
         return;
     }
 

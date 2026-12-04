@@ -60,6 +60,7 @@
 #include "StyleComputedStyle+GettersInlines.h"
 #include "WebAnimation.h"
 #include <ranges>
+#include <wtf/Borrow.h>
 #include <wtf/HashCountedSet.h>
 #include <wtf/OptionSet.h>
 #include <wtf/Ref.h>
@@ -198,7 +199,7 @@ std::optional<Color> PageColorSampler::sampleTop(Page& page)
         return std::nullopt;
 
     // Don't attempt to hit test or sample if we don't have any content yet.
-    if (!frameView->isVisuallyNonEmpty() || !frameView->hasContentfulDescendants() || !ContentfulPaintChecker::qualifiesForContentfulPaint(*frameView))
+    if (!frameView->isVisuallyNonEmpty() || !frameView->hasContentfulDescendants() || !Paint::ContentfulPaintChecker::qualifiesForContentfulPaint(*frameView))
         return std::nullopt;
 
     // Decrease the width by one pixel so that the last sample is within bounds and not off-by-one.
@@ -402,7 +403,7 @@ Variant<PredominantColorType, Color> PageColorSampler::predominantColor(LocalFra
     unsigned mostFrequentColorCount = 0;
 
     // FIXME: This doesn't account for the case where a predominant color is not similar to the color with the highest frequency.
-    for (auto& [color, count] : colorsByDescendingFrequency) {
+    for (auto& [color, count] : borrow(colorsByDescendingFrequency)) {
         if (!mostFrequentColor) {
             mostFrequentColor = color;
             mostFrequentColorCount = count;

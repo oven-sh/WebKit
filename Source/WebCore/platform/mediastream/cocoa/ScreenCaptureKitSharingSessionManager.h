@@ -27,8 +27,10 @@
 #if HAVE(SCREEN_CAPTURE_KIT)
 
 #include <WebCore/DisplayCapturePromptType.h>
+#include <WebCore/ScreenCaptureKitSelection.h>
 #include <wtf/AbstractCanMakeCheckedPtr.h>
 #include <wtf/CompletionHandler.h>
+#include <wtf/Function.h>
 #include <wtf/RefCountedAndCanMakeWeakPtr.h>
 #include <wtf/RetainPtr.h>
 #include <wtf/RunLoop.h>
@@ -63,8 +65,8 @@ public:
     static Ref<ScreenCaptureSessionSource> create(WeakPtr<ScreenCaptureSessionSourceObserver>, RetainPtr<SCStream>, RetainPtr<SCContentFilter>, CleanupFunction&&);
     virtual ~ScreenCaptureSessionSource();
 
-    SCStream* stream() const { return m_stream.get(); }
-    SCContentFilter* contentFilter() const { return m_contentFilter.get(); }
+    SCStream* stream() const LIFETIME_BOUND { return m_stream.get(); }
+    SCContentFilter* contentFilter() const LIFETIME_BOUND { return m_contentFilter.get(); }
     ScreenCaptureSessionSourceObserver* observer() const { return m_observer.get(); }
 
     void updateContentFilter(SCContentFilter*);
@@ -94,18 +96,20 @@ public:
 
     void cancelPicking();
 
-    RetainPtr<SCContentFilter> contentFilter(const CaptureDevice&);
+    std::unique_ptr<ScreenCaptureKitSelection> takeContentSelection(const CaptureDevice&);
     RefPtr<ScreenCaptureSessionSource> createSessionSourceForDevice(WeakPtr<ScreenCaptureSessionSourceObserver>, SCContentFilter*, SCStreamConfiguration*, SCStreamDelegate*);
-    void cancelPendingSessionForDevice(const CaptureDevice&);
+    void captureSourceWasDestroyedWithoutSession();
 
     WEBCORE_EXPORT void promptForGetDisplayMedia(DisplayCapturePromptType, CompletionHandler<void(std::optional<CaptureDevice>)>&&);
+    WEBCORE_EXPORT void selectWindowForCapture(uint32_t windowID, CompletionHandler<void(std::optional<CaptureDevice>)>&&, ScreenCaptureKitSelection::UnregisterHandler&&);
     WEBCORE_EXPORT void cancelGetDisplayMediaPrompt();
 
 private:
     ScreenCaptureKitSharingSessionManager();
 
     void cleanupAllSessions();
-    void completeDeviceSelection(SCContentFilter*);
+    enum class IsTab : bool { No, Yes };
+    void completeDeviceSelection(SCContentFilter*, IsTab = IsTab::No, ScreenCaptureKitSelection::UnregisterHandler&& = { });
 
     bool promptWithSCContentSharingPicker(DisplayCapturePromptType);
 
@@ -115,11 +119,13 @@ private:
 
     Vector<WeakPtr<ScreenCaptureSessionSource>> m_activeSources;
 
-    RetainPtr<SCContentFilter> m_pendingContentFilter;
+    // FIXME: m_pendingContentSelection should be cleared after some time if not taken by a capture source.
+    std::unique_ptr<ScreenCaptureKitSelection> m_pendingContentSelection;
 
     RetainPtr<WebDisplayMediaPromptHelper> m_promptHelper;
     CompletionHandler<void(std::optional<CaptureDevice>)> m_completionHandler;
-    std::unique_ptr<RunLoop::Timer> m_promptWatchdogTimer;
+    std::unique_ptr<RunLoop::Timer> m_watchdogTimer;
+    size_t m_requestCount { 0 };
 };
 
 } // namespace WebCore

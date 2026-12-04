@@ -67,6 +67,8 @@ private:
     bool isFrameAddress(const Operation*) const;
     bool isComputedFromFrameAddress(const Operation*) const;
     bool isInnerPointer(const Operation* value) const { return value->has(OperationFlag::IsInnerPointer) || (!value->hasNoPosition() && m_joinsInnerPointers.get(value->index())); }
+    bool holdsCompressedPointer(const Operation*) const;
+    bool isPointerHeldAcross(const Operation*, const Safepoint&) const;
     const Operation* keeperOf(const Operation*) const;
 
     void findFrameAddresses();
@@ -197,6 +199,36 @@ bool CollectorRulesChecker::isComputedFromFrameAddress(const Operation* value) c
     if (opcode == Select)
         return isFrameAddress(value->child(1)) || isFrameAddress(value->child(2));
     return false;
+}
+
+bool CollectorRulesChecker::holdsCompressedPointer(const Operation* value) const
+{
+    if (!m_proc.traits().usesNarrowReferences)
+        return false;
+    bool holds = false;
+    forEachPointerBehindCompressedWord(value, [&](const Operation* pointer) {
+        holds |= !pointer->hasNoPosition() && !pointer->has(OperationFlag::NamesPermanentCell);
+    });
+    return holds;
+}
+
+bool CollectorRulesChecker::isPointerHeldAcross(const Operation* pointer, const Safepoint& safepoint) const
+{
+    if (pointer->hasNoPosition() || pointer->has(OperationFlag::NamesPermanentCell) || isCageBase(pointer))
+        return true;
+    if (needsPointerBeside(pointer)) {
+        uint32_t watched = m_watchedOf[pointer->index()];
+        return watched != none && spillHolds(m_watched[watched].pointerBeside, pointer, true, safepoint);
+    }
+    if (!m_liveness.isFused(pointer))
+        return isHeld(pointer, safepoint);
+    if (isLoad(pointer->opcode()))
+        return false;
+    bool isHeldByLeaves = true;
+    forEachLeaf(m_liveness, pointer, [&](const Operation*, unsigned, const Operation* leaf) {
+        isHeldByLeaves &= isPointerHeldAcross(leaf, safepoint);
+    });
+    return isHeldByLeaves;
 }
 
 const Operation* CollectorRulesChecker::keeperOf(const Operation* value) const
@@ -339,7 +371,7 @@ void CollectorRulesChecker::define(const Operation* value, const Block* block, P
                 m_isDisplaced.set(index);
         }
     }
-    if (!needsPointerBeside(value) && !m_isFrameAddress.get(index) && !m_joinsInnerPointers.get(index) && !keeperOf(value))
+    if (!needsPointerBeside(value) && !holdsCompressedPointer(value) && !m_isFrameAddress.get(index) && !m_joinsInnerPointers.get(index) && !keeperOf(value))
         return;
     m_watchedOf[index] = m_watched.size();
     m_watched.append(m_arena, WatchedValue { value, block, definition });
@@ -559,6 +591,14 @@ bool CollectorRulesChecker::checkAcross(const Operation* value, const Safepoint&
         return fail(FailureKind::FrameAddressAcrossSuspension, value);
     if (isSuspension && m_joinsInnerPointers.get(value->index()))
         return fail(FailureKind::InnerPointerWithoutOwner, value);
+
+    if (!needsPointerBeside(value) && holdsCompressedPointer(value)) {
+        bool everyPointerIsHeld = true;
+        forEachPointerBehindCompressedWord(value, [&](const Operation* pointer) {
+            everyPointerIsHeld &= isPointerHeldAcross(pointer, safepoint);
+        });
+        return everyPointerIsHeld || !safepoint.patch->effects.mayCollect || fail(FailureKind::NarrowReferenceWithoutPointer, value);
+    }
 
     const Operation* keeper = value;
     while (const Operation* next = keeperOf(keeper))

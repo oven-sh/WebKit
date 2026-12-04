@@ -22,7 +22,7 @@
 #include "config.h"
 #include "RenderTheme.h"
 
-#include "BorderShape.h"
+#include "BorderShapePainter.h"
 #include "ButtonPart.h"
 #include "CSSContrastColorResolver.h"
 #include "CSSPropertyNames.h"
@@ -74,6 +74,7 @@
 #include "SearchFieldCancelButtonPart.h"
 #include "SearchFieldPart.h"
 #include "SearchFieldResultsPart.h"
+#include "Settings.h"
 #include "SliderThumbElement.h"
 #include "SliderThumbPart.h"
 #include "SliderTrackPart.h"
@@ -328,6 +329,14 @@ void RenderTheme::adjustStyle(Style::ComputedStyle& style, const Style::Computed
     if (!supportsBoxShadow(style))
         style.setBoxShadow(CSS::Keyword::None { });
 
+    adjustStyleForAppearance(style, appearance, element);
+
+    if (element)
+        adjustControlBorderRadius(style, *element);
+}
+
+void RenderTheme::adjustStyleForAppearance(Style::ComputedStyle& style, StyleAppearance appearance, const Element* element) const
+{
     switch (appearance) {
     case StyleAppearance::Checkbox:
         return adjustCheckboxStyle(style, element);
@@ -391,6 +400,10 @@ void RenderTheme::adjustStyle(Style::ComputedStyle& style, const Style::Computed
     default:
         break;
     }
+}
+
+void RenderTheme::adjustControlBorderRadius(Style::ComputedStyle&, const Element&) const
+{
 }
 
 StyleAppearance RenderTheme::autoAppearanceForElement(Style::ComputedStyle& style, const Element* elementPtr) const
@@ -849,7 +862,7 @@ ControlStyle RenderTheme::extractControlStyleForRenderer(const RenderElement& re
         style->usedZoom(),
         style->usedAccentColor(renderObject.styleColorOptions(StyleColorOptionsPurpose::Rendering)),
         style->visitedDependentColorApplyingColorFilter(),
-        Style::evaluate<FloatBoxExtent>(Style::effectiveBorderWidths(style.get()).to<Style::LineWidthBox>(), style->usedZoomForLength(), style->deviceScaleFactor())
+        Style::evaluate<FloatBoxExtent>(Style::effectiveBorderWidths(style.get()).to<Style::LineWidthBox>(), style->usedZoomForLength(), renderer->document().deviceScaleFactor())
     };
 }
 
@@ -871,7 +884,7 @@ bool RenderTheme::paint(const RenderBox& box, ControlPart& part, const PaintInfo
 
     float deviceScaleFactor = box.document().deviceScaleFactor();
     auto zoomedRect = snapRectToDevicePixels(rect, deviceScaleFactor);
-    auto borderShape = BorderShape::shapeForBorderRect(box.usedStyle(), LayoutRect(zoomedRect));
+    auto borderShape = Paint::BorderShapePainter::shapeForBorderRect(box.usedStyle(), LayoutRect(zoomedRect));
     auto controlStyle = extractControlStyleForRenderer(box);
     auto& context = paintInfo.context();
 
@@ -1387,9 +1400,9 @@ Style::LineWidthBox RenderTheme::controlBorder(StyleAppearance appearance, const
 void RenderTheme::adjustButtonOrCheckboxOrColorWellOrInnerSpinButtonOrRadioStyle(Style::ComputedStyle& style, const Element* element) const
 {
     auto appearance = style.usedAppearance();
-    CheckedRef fontCascade = style.fontCascade();
+    auto& fontCascade = style.fontCascade();
 
-    auto borderBox = controlBorder(appearance, fontCascade.get(), Style::effectiveBorderWidths(style).to<Style::LineWidthBox>(), style.usedZoom(), element);
+    auto borderBox = controlBorder(appearance, fontCascade, Style::effectiveBorderWidths(style).to<Style::LineWidthBox>(), style.usedZoom(), element);
 
     auto supportsVerticalWritingMode = [](StyleAppearance appearance) {
         return appearance == StyleAppearance::Button
@@ -1403,7 +1416,7 @@ void RenderTheme::adjustButtonOrCheckboxOrColorWellOrInnerSpinButtonOrRadioStyle
         borderBox.transpose();
 
     auto zoom = style.usedZoomForLength();
-    auto deviceScaleFactor = style.deviceScaleFactor();
+    auto deviceScaleFactor = element ? element->document().deviceScaleFactor() : 1.0f;
 
     if (Style::evaluate<float>(borderBox.top(), zoom, deviceScaleFactor) != Style::evaluate<int>(Style::effectiveBorderWidths(style).top(), zoom, deviceScaleFactor)) {
         if (!borderBox.top().isZero())
@@ -1445,14 +1458,14 @@ void RenderTheme::adjustButtonOrCheckboxOrColorWellOrInnerSpinButtonOrRadioStyle
     // The width and height here are affected by the zoom.
     // FIXME: Check is flawed, since it doesn't take min-width/max-width into account.
     auto zoomForDeterminingControlSize = Style::ZoomFactor { usedZoomForComputedStyle(style) };
-    auto controlSize = this->controlSize(appearance, fontCascade.get(), { style.width(), style.height() }, zoomForDeterminingControlSize.value);
+    auto controlSize = this->controlSize(appearance, fontCascade, { style.width(), style.height() }, zoomForDeterminingControlSize.value);
     if (controlSize.width() != style.width())
         style.setWidth(Style::PreferredSize { controlSize.width() });
     if (controlSize.height() != style.height())
         style.setHeight(Style::PreferredSize { controlSize.height() });
 
     // Min-Width / Min-Height
-    auto minimumControlSize = this->minimumControlSize(appearance, fontCascade.get(), { style.minWidth(), style.minHeight() }, { style.width(), style.height() }, zoomForDeterminingControlSize.value);
+    auto minimumControlSize = this->minimumControlSize(appearance, fontCascade, { style.minWidth(), style.minHeight() }, { style.width(), style.height() }, zoomForDeterminingControlSize.value);
 
     // FIXME: The min-width/min-heigh value should use `calc-size()` when supported to make non-specified overrides work.
 
@@ -1505,7 +1518,7 @@ void RenderTheme::adjustButtonOrCheckboxOrColorWellOrInnerSpinButtonOrRadioStyle
     }
 
     // Font
-    if (auto controlFont = this->controlFont(appearance, fontCascade.get(), style.usedZoom())) {
+    if (auto controlFont = this->controlFont(appearance, fontCascade, style.usedZoom())) {
         // If overriding the specified font with the theme font, also override the line height with the standard line height.
         style.setLineHeight(Style::ComputedStyle::initialLineHeight());
         style.setTextAutosizingAdjustedLineHeight(Style::ComputedStyle::initialLineHeight());
@@ -1715,14 +1728,14 @@ void RenderTheme::adjustSwitchStyle(Style::ComputedStyle& style, const Element*)
     // FIXME: This probably has the same flaw as
     // RenderTheme::adjustButtonOrCheckboxOrColorWellOrInnerSpinButtonOrRadioStyle() by not taking
     // min-width/min-height into account.
-    auto controlSize = this->controlSize(StyleAppearance::Switch, protect(style.fontCascade()).get(), { style.logicalWidth(), style.logicalHeight() }, usedZoomForComputedStyle(style));
+    auto controlSize = this->controlSize(StyleAppearance::Switch, style.fontCascade(), { style.logicalWidth(), style.logicalHeight() }, usedZoomForComputedStyle(style));
     style.setLogicalWidth(Style::PreferredSize { controlSize.width() });
     style.setLogicalHeight(Style::PreferredSize { controlSize.height() });
 }
 
-Style::PaddingBox RenderTheme::popupInternalPaddingBox(const Style::ComputedStyle& style) const
+Style::PaddingBox RenderTheme::popupInternalPaddingBox(const Style::ComputedStyle& style, float deviceScaleFactor) const
 {
-    auto padding = platformPopupInternalPaddingBox(style);
+    auto padding = platformPopupInternalPaddingBox(style, deviceScaleFactor);
     auto mode = style.writingMode();
     // Platform returns padding in horizontal-tb LTR.
     Style::PaddingBox result { 0_css_px };
@@ -1738,7 +1751,7 @@ Style::PaddingBox RenderTheme::popupInternalPaddingBox(const Style::ComputedStyl
     return result;
 }
 
-Style::PaddingBox RenderTheme::platformPopupInternalPaddingBox(const Style::ComputedStyle&) const
+Style::PaddingBox RenderTheme::platformPopupInternalPaddingBox(const Style::ComputedStyle&, float) const
 {
     return Style::PaddingBox { 0_css_px };
 }

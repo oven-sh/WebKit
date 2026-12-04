@@ -46,13 +46,11 @@ GST_DEBUG_CATEGORY(webkit_audio_provider_debug);
 #define ASP_TRACE(...) GST_TRACE_ID(m_providerId.data(), __VA_ARGS__)
 #define ASP_WARNING(...) GST_WARNING_ID(m_providerId.data(), __VA_ARGS__)
 #define ASP_MEMDUMP(...) GST_MEMDUMP_ID(m_providerId.data(), __VA_ARGS__)
-#define ASP_TRACE(...) GST_TRACE_ID(m_providerId.data(), __VA_ARGS__)
 #else
 #define ASP_DEBUG(...) GST_DEBUG(__VA_ARGS__)
 #define ASP_TRACE(...) GST_TRACE(__VA_ARGS__)
 #define ASP_WARNING(...) GST_WARNING(__VA_ARGS__)
 #define ASP_MEMDUMP(...) GST_MEMDUMP(__VA_ARGS__)
-#define ASP_TRACE(...) GST_TRACE(__VA_ARGS__)
 #endif
 
 static void initializeAudioSourceProviderDebugCategory()
@@ -125,7 +123,7 @@ AudioSourceProviderGStreamer::AudioSourceProviderGStreamer(MediaStreamTrackPriva
         pipelineNamePrefix = "incoming-"_s;
 
     auto pipelineName = makeString(pipelineNamePrefix, "WebAudioProvider_MediaStreamTrack_"_s, source.id());
-    m_pipeline = gst_element_factory_make("pipeline", pipelineName.utf8().legacyCStringPointer());
+    m_pipeline = gst_element_factory_make("pipeline", makeUTF8CString(pipelineName).legacyCStringPointer());
     registerActivePipeline(m_pipeline);
     ASP_DEBUG("MediaStream WebAudio provider created");
 
@@ -259,8 +257,13 @@ void AudioSourceProviderGStreamer::provideInput(AudioBus& bus, size_t framesToPr
     }
 
     Locker locker { AdoptLock, m_adapterLock };
-    for (const auto& [channelId, adapter] : m_adapters)
+    for (const auto& [channelId, adapter] : m_adapters) {
+        if (static_cast<unsigned>(channelId) > bus.numberOfChannels()) {
+            gst_adapter_flush(adapter.get(), std::min<size_t>(gst_adapter_available(adapter.get()), framesToProcess * sizeof(float)));
+            continue;
+        }
         copyGStreamerBuffersToAudioChannel(adapter.get(), bus, channelId - 1, framesToProcess);
+    }
 }
 
 void AudioSourceProviderGStreamer::provideLiveCaptureInput(AudioBus& bus, size_t framesToProcess)

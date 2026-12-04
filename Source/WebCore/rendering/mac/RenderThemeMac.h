@@ -78,7 +78,7 @@ public:
     NODELETE IntSize sliderTickSize() const final;
     NODELETE int sliderTickOffsetFromTrackCenter() const final;
 
-    Style::PaddingBox platformPopupInternalPaddingBox(const Style::ComputedStyle&) const final;
+    Style::PaddingBox platformPopupInternalPaddingBox(const Style::ComputedStyle&, float deviceScaleFactor) const final;
     PopupMenuStyle::Size popupMenuSize(const Style::ComputedStyle&, IntRect&) const final;
 
     std::optional<FontCascadeDescription> controlFont(StyleAppearance, const FontCascade&, float zoomFactor) const final;
@@ -101,7 +101,7 @@ public:
     // Controls color values returned from platformFocusRingColor(). systemColor() will be used when false.
     NODELETE bool usesTestModeFocusRingColor() const;
 
-    WEBCORE_EXPORT static IconAndSize iconForAttachment(const String& fileName, const String& attachmentType, const String& title);
+    WEBCORE_EXPORT static IconAndSize iconForAttachment(const String& fileExtension, const String& attachmentType, const String& title);
     WEBCORE_EXPORT Color systemColor(CSSValueID, OptionSet<StyleColorOptions>) const final;
     Seconds switchAnimationVisuallyOnDuration() const final { return 300_ms; }
     bool hasSwitchHapticFeedback(SwitchTrigger trigger) const final { return trigger == SwitchTrigger::PointerTracking; }

@@ -347,7 +347,7 @@ Operand ConversionEmitter::unbox(Boxed value, const Type& type, Representation t
 
 Operand ConversionEmitter::unboxOptional(Boxed value, const Type& type, Representation to)
 {
-    if ((type.primitives & markerPrimitives) == Primitive::Undefined && !emittersCheckProofs()) {
+    if ((type.primitives & markerPrimitives) == Primitive::Undefined && !emittersCheckProofs() && !sourcesOfProofsCheckedUnder(build().options().testing)) {
         if (LValue word = emitter<SlotEmitter>().findSlotWord(value.value()))
             value = Boxed(word);
     }
@@ -716,7 +716,7 @@ static bool isArithmeticThatMakesNumber(LValue number)
 }
 
 template<typename Answer>
-static void answerOperandsFirst(LValue number, UncheckedKeyHashMap<LValue, Answer>& answers, NOESCAPE const Invocable<Answer(LValue)> auto& answerFor)
+static void answerOperandsFirst(LValue number, HashMap<LValue, Answer>& answers, NOESCAPE const Invocable<Answer(LValue)> auto& answerFor)
 {
     Vector<LValue, 16> pending { number };
     while (!pending.isEmpty()) {
@@ -821,7 +821,7 @@ bool ConversionEmitter::comesRoundToIntegerBehind(LValue number)
         return false;
     if (std::exchange(m_integerThatComesRound, joined) != joined)
         m_holdsIntegerThatComesRound.clear();
-    UncheckedKeyHashMap<LValue, bool>& holdsJoinedInteger = m_holdsIntegerThatComesRound;
+    HashMap<LValue, bool>& holdsJoinedInteger = m_holdsIntegerThatComesRound;
     answerOperandsFirst<bool>(number, holdsJoinedInteger, [&](LValue value) {
         if (value->opcode() == Machine::IToD)
             return value->child(0) == joined;
@@ -1073,6 +1073,15 @@ std::optional<Integer> ConversionEmitter::exactIntegerBehind(Number number)
         return std::nullopt;
     build().statistics().count(StatisticID::DoublesRecomputedAsIntegers);
     return Integer(exact->value);
+}
+
+Word32 ConversionEmitter::narrowNotingExtended(Integer extended)
+{
+    unsigned firstNewOperation = m_proc.numberOfOperations();
+    Word32 word = low32(extended);
+    if (word.value()->index() >= firstNewOperation && !word.value()->isConstant())
+        noteSignExtended(word, extended);
+    return word;
 }
 
 Integer ConversionEmitter::widen(Word32 value, Range range)

@@ -189,7 +189,7 @@ namespace JSC {
         NODELETE static int stackPointerOffsetFor(UnlinkedCodeBlock*);
         static int stackPointerOffsetFor(CodeBlock*);
 
-        JS_EXPORT_PRIVATE static UncheckedKeyHashMap<ASCIICString, Seconds> compileTimeStats();
+        JS_EXPORT_PRIVATE static HashMap<ASCIICString, Seconds> compileTimeStats();
         NODELETE JS_EXPORT_PRIVATE static Seconds totalCompileTime();
 
     private:
@@ -289,6 +289,10 @@ namespace JSC {
 
         template<typename Op> void compileOpStrictEq(const JSInstruction*);
         template<typename Op> void compileOpStrictEqJump(const JSInstruction*);
+        template<typename Op> void compileOpEq(const JSInstruction*);
+        template<typename Op> void compileOpEqJump(const JSInstruction*);
+        template<typename Op> void compileOpEqSlowCase(const JSInstruction*, Vector<SlowCaseEntry>::iterator&);
+        template<typename Op> void compileOpEqJumpSlowCase(const JSInstruction*, Vector<SlowCaseEntry>::iterator&);
 
         enum class WriteBarrierMode { UnconditionalWriteBarrier, ShouldFilterBase, ShouldFilterValue, ShouldFilterBaseAndValue };
         using enum WriteBarrierMode;
@@ -300,6 +304,7 @@ namespace JSC {
         void emitWriteBarrier(JSCell* owner);
         void emitWriteBarrier(GPRReg owner);
 
+        void emitValueProfilingSite(unsigned profileOffset, GPRReg);
         template<typename Bytecode> void emitValueProfilingSite(const Bytecode&, GPRReg);
         template<typename Bytecode> void emitValueProfilingSite(const Bytecode&, BytecodeIndex, GPRReg);
 
@@ -326,7 +331,12 @@ namespace JSC {
         ECMAMode ecmaMode(Op);
 
         void emitGetVirtualRegister(VirtualRegister src, GPRReg dst);
+        void emitGetVirtualRegisters(std::initializer_list<std::pair<VirtualRegister, GPRReg>>);
         void emitPutVirtualRegister(VirtualRegister dst, GPRReg src);
+        // Records that, on every path reaching the current location, the register holds the virtual register's value.
+        void noteVirtualRegisterIsInRegister(VirtualRegister, GPRReg);
+        void emitLoadVirtualRegister(VirtualRegister src, GPRReg dst);
+        void emitGetVirtualRegisterWithReusableResult(VirtualRegister src, GPRReg dst);
 
         Jump emitJumpIfNotInt(GPRReg, GPRReg, GPRReg scratch);
         void emitJumpSlowCaseIfNotInt(GPRReg, GPRReg, GPRReg scratch);
@@ -408,6 +418,7 @@ namespace JSC {
         void emit_op_instanceof(const JSInstruction*);
         void emit_op_is_empty(const JSInstruction*);
         void emit_op_typeof_is_undefined(const JSInstruction*);
+        void emit_op_typeof_is_object(const JSInstruction*);
         void emit_op_typeof_is_function(const JSInstruction*);
         void emit_op_is_undefined_or_null(const JSInstruction*);
         void emit_op_is_boolean(const JSInstruction*);
@@ -469,6 +480,8 @@ namespace JSC {
         void emit_op_new_reg_exp(const JSInstruction*);
         void emit_op_new_reg_exp_shared(const JSInstruction*);
         void emit_op_create_lexical_environment(const JSInstruction*);
+        void emit_op_save_generator_locals(const JSInstruction*);
+        void emit_op_restore_generator_locals(const JSInstruction*);
         void emit_op_create_direct_arguments(const JSInstruction*);
         void emit_op_create_scoped_arguments(const JSInstruction*);
         void emit_op_create_cloned_arguments(const JSInstruction*);
@@ -626,6 +639,13 @@ namespace JSC {
         bool isOperandConstantInt(VirtualRegister);
         int32_t getOperandConstantInt(VirtualRegister src);
         bool isOperandConstantChar(VirtualRegister);
+        bool isOperandConstantBoolean(VirtualRegister);
+
+        struct BooleanLiteralEquality {
+            VirtualRegister operand;
+            bool literal;
+        };
+        std::optional<BooleanLiteralEquality> booleanLiteralEquality(VirtualRegister lhs, VirtualRegister rhs);
 
         template <typename Op, typename Generator, typename ProfiledFunction, typename NonProfiledFunction>
         void emitMathICFast(JITUnaryMathIC<Generator>*, const JSInstruction*, ProfiledFunction, NonProfiledFunction);
@@ -823,6 +843,7 @@ namespace JSC {
 #if ASSERT_ENABLED
         static MacroAssemblerCodeRef<JITThunkPtrTag> consistencyCheckGenerator(VM&);
         void emitConsistencyCheck();
+        void emitConsistencyCheckCall(GPRReg preservedGPR);
 #endif
 
         static bool reportCompileTimes();
@@ -837,8 +858,39 @@ namespace JSC {
         BaselineJITPlan& m_plan;
         Vector<FarCallRecord> m_farCalls;
         Vector<Label> m_labels;
-        UncheckedKeyHashMap<BytecodeIndex, Label> m_checkpointLabels;
-        UncheckedKeyHashMap<BytecodeIndex, Label> m_fastPathResumeLabels;
+
+        // When the previous bytecode ends by storing a register to a stack slot (or by noting that
+        // the register holds a slot's value), and nothing is emitted or bound after that, the next
+        // bytecode's operand loads can copy the register instead of reloading the slot. Jump
+        // targets never do this. Every other entry that is not fall-through (slow paths of the
+        // previous bytecode, OSR exits, anything else resolved through m_labels) goes through an
+        // out-of-line stub that reloads the register first.
+        struct FallThroughPoint {
+            size_t codeSize;
+            unsigned boundLabelCount;
+            friend bool operator==(const FallThroughPoint&, const FallThroughPoint&) = default;
+        };
+        FallThroughPoint fallThroughPoint() { return { m_assembler.buffer().codeSize(), boundLabelCount() }; }
+        static bool canHoldResultAcrossBytecodes(GPRReg);
+
+        struct ResultInRegister {
+            VirtualRegister virtualRegister;
+            GPRReg gpr;
+            FallThroughPoint storeEnd;
+        };
+        struct ResultReload {
+            BytecodeIndex bytecodeIndex;
+            VirtualRegister virtualRegister;
+            GPRReg gpr;
+            Label bytecodeStart;
+        };
+        std::optional<ResultInRegister> m_resultInRegister;
+        std::optional<ResultInRegister> m_reusableResult;
+        FallThroughPoint m_operandLoadsEnd { };
+        Vector<ResultReload> m_resultReloads;
+
+        HashMap<BytecodeIndex, Label> m_checkpointLabels;
+        HashMap<BytecodeIndex, Label> m_fastPathResumeLabels;
         Vector<JITGetByIdGenerator> m_getByIds;
         Vector<JITGetByValGenerator> m_getByVals;
         Vector<JITGetByIdWithThisGenerator> m_getByIdsWithThis;
@@ -880,12 +932,12 @@ namespace JSC {
         Label m_arityCheck;
 
         std::unique_ptr<JITDisassembler> m_disassembler;
-        RefPtr<Profiler::Compilation> m_compilation;
+        const RefPtr<Profiler::Compilation> m_compilation;
 
         PCToCodeOriginMapBuilder m_pcToCodeOriginMapBuilder;
 
-        UncheckedKeyHashMap<const JSInstruction*, void*> m_instructionToMathIC;
-        UncheckedKeyHashMap<const JSInstruction*, UniqueRef<MathICGenerationState>> m_instructionToMathICGenerationState;
+        HashMap<const JSInstruction*, void*> m_instructionToMathIC;
+        HashMap<const JSInstruction*, UniqueRef<MathICGenerationState>> m_instructionToMathICGenerationState;
 
         bool m_canBeOptimized;
         bool m_shouldEmitProfiling;

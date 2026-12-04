@@ -58,6 +58,7 @@
 #include "inspector/InspectorInstrumentation.h"
 #include <JavaScriptCore/ConsoleTypes.h>
 #include <optional>
+#include <wtf/Borrow.h>
 #include <wtf/Language.h>
 #include <wtf/RunLoop.h>
 #include <wtf/StdLibExtras.h>
@@ -298,7 +299,7 @@ void Navigator::initializePluginAndMimeTypeArrays()
     // of exactly five PDF view plugins, in a particular order. They also must return
     // a specific plain English string for 'Navigator.plugins[x].description':
     constexpr auto navigatorPDFDescription = "Portable Document Format"_s;
-    for (auto& currentDummyName : dummyPDFPluginNames()) {
+    for (auto& currentDummyName : borrow(dummyPDFPluginNames())) {
         pdfPluginInfo.name = currentDummyName;
         pdfPluginInfo.desc = navigatorPDFDescription;
         domPlugins.append(DOMPlugin::create(*this, pdfPluginInfo));
@@ -306,7 +307,7 @@ void Navigator::initializePluginAndMimeTypeArrays()
         // Register the copy of the PluginInfo using the generic 'PDF Viewer' name
         // as the handler for PDF MIME type to match the specification.
         if (currentDummyName == genericPDFViewerName)
-            domMimeTypes.appendVector(domPlugins.last()->mimeTypes());
+            domMimeTypes.appendVector(borrow(domPlugins)->last()->mimeTypes());
     }
 
     m_plugins = DOMPluginArray::create(*this, WTF::move(domPlugins));
@@ -371,6 +372,19 @@ bool Navigator::standalone() const
 
 #endif
 
+#if HAVE(WEBGPU_IMPLEMENTATION)
+// Used both for the first backing of navigator.gpu and for each one that replaces a lost backing.
+static RefPtr<WebGPUIntegration> createGPUForWebGPU(LocalFrame& frame)
+{
+    if (!frame.settings().webGPUEnabled())
+        return nullptr;
+    RefPtr page = frame.page();
+    if (!page)
+        return nullptr;
+    return page->chrome().createGPUForWebGPU();
+}
+#endif
+
 GPU* Navigator::gpu()
 {
 #if HAVE(WEBGPU_IMPLEMENTATION)
@@ -378,16 +392,16 @@ GPU* Navigator::gpu()
         RefPtr frame = this->frame();
         if (!frame)
             return nullptr;
-        if (!frame->settings().webGPUEnabled())
-            return nullptr;
-        RefPtr page = frame->page();
-        if (!page)
-            return nullptr;
-        RefPtr gpu = page->chrome().createGPUForWebGPU();
+        RefPtr gpu = createGPUForWebGPU(*frame);
         if (!gpu)
             return nullptr;
 
-        lazyInitialize(m_gpuForWebGPU, GPU::create(*gpu));
+        lazyInitialize(m_gpuForWebGPU, GPU::create(*gpu, [weakFrame = WeakPtr { *frame }] -> RefPtr<WebGPUIntegration> {
+            RefPtr frame = weakFrame;
+            if (!frame)
+                return nullptr;
+            return createGPUForWebGPU(*frame);
+        }));
     }
 #endif
 

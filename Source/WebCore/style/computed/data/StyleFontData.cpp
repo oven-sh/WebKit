@@ -32,8 +32,7 @@
 #include "StyleKeyword+Logging.h"
 #include "StylePrimitiveNumericTypes+Logging.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 DEFINE_ALLOCATOR_WITH_HEAP_IDENTIFIER(FontData);
 
@@ -46,7 +45,7 @@ FontData::FontData()
 FontData::FontData(const FontData& o)
     : letterSpacing(o.letterSpacing)
     , wordSpacing(o.wordSpacing)
-    , fontCascade(protect(o.fontCascade))
+    , fontCascade(o.fontCascade)
 {
 }
 
@@ -70,5 +69,4 @@ void FontData::dumpDifferences(TextStream& ts, const FontData& other) const
 }
 #endif
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

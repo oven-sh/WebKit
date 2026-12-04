@@ -75,7 +75,7 @@ inline JSValue opEnumeratorGetByVal(JSGlobalObject* globalObject, JSValue baseVa
     }
     case JSPropertyNameEnumerator::OwnStructureMode: {
         if (baseValue.isCell()) [[likely]] {
-            if (baseValue.asCell()->structureID() == enumerator->cachedStructureID()) {
+            if (baseValue.asCell()->structureID() == enumerator->cachedStructureIDForNamesAndOffsets()) {
                 // We'll only match the structure ID if the base is an object.
                 ASSERT(index < enumerator->endStructurePropertyIndex());
                 RELEASE_AND_RETURN(scope, baseValue.getObject()->getDirect(index < enumerator->cachedInlineCapacity() ? index : index - enumerator->cachedInlineCapacity() + firstOutOfLineOffset));
@@ -206,15 +206,13 @@ static ALWAYS_INLINE void putDirectWithReify(VM& vm, JSGlobalObject* globalObjec
     if (result)
         *result = structure;
 
-    if (canPutDirectFast(vm, structure, propertyName, isJSFunction)) [[likely]] {
-        bool success = baseObject->putDirect(vm, propertyName, value, 0, slot);
-        ASSERT_UNUSED(success, success);
-    } else {
-        slot.disableCaching();
-        scope.release();
-        PropertyDescriptor descriptor(value, 0);
-        baseObject->methodTable()->defineOwnProperty(baseObject, globalObject, propertyName, descriptor, slot.isStrictMode());
-    }
+    if (canPutDirectFast(vm, structure, propertyName, isJSFunction && baseObject->type() != CompiledClosureType) && baseObject->putDirect(vm, propertyName, value, 0, slot)) [[likely]]
+        return;
+
+    slot.disableCaching();
+    scope.release();
+    PropertyDescriptor descriptor(value, 0);
+    baseObject->methodTable()->defineOwnProperty(baseObject, globalObject, propertyName, descriptor, slot.isStrictMode());
 }
 
 static ALWAYS_INLINE void putDirectAccessorWithReify(VM& vm, JSGlobalObject* globalObject, JSObject* baseObject, PropertyName propertyName, GetterSetter* accessor, unsigned attribute)

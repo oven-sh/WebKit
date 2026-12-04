@@ -143,23 +143,22 @@ JSObject* ProxyObject::getHandlerTrap(JSGlobalObject* globalObject, JSObject* ha
     } else if (m_handlerStructureID)
         clearHandlerTrapsOffsetsCache();
 
+    // isHandlerTrapsCacheValid treats a matching handler StructureID as proof that the prototype is
+    // unchanged, which only holds for mono-proto: setPrototypeOf on a poly-proto object keeps its structure.
+    JSValue handlerPrototype = handler->getPrototypeDirect();
+    bool isHandlerPrototypeChainCacheable = handler->type() == FinalObjectType && handler->structure()->hasMonoProto() && !handler->structure()->isDictionary()
+        && handlerPrototype.inherits<ObjectPrototype>() && !asObject(handlerPrototype)->structure()->isDictionary();
+
     PropertySlot slot(handler, PropertySlot::InternalMethodType::Get);
     bool hasProperty = handler->getPropertySlot(globalObject, ident, slot);
     RETURN_IF_EXCEPTION(scope, { });
 
     bool isSlotCacheable = slot.isUnset() || (slot.isCacheableValue() && slot.slotBase() == handler);
-    if (isSlotCacheable) {
-        JSValue handlerPrototype = handler->getPrototypeDirect();
-        // isHandlerTrapsCacheValid treats a matching handler StructureID as proof that the prototype is
-        // unchanged, which only holds for mono-proto: setPrototypeOf on a poly-proto object keeps its structure.
-        bool isHandlerPrototypeChainCacheable = handler->type() == FinalObjectType && handler->structure()->hasMonoProto() && !handler->structure()->isDictionary()
-            && handlerPrototype.inherits<ObjectPrototype>() && !asObject(handlerPrototype)->structure()->isDictionary();
-        if (isHandlerPrototypeChainCacheable) {
-            m_handlerTrapsOffsetsCache[static_cast<uint8_t>(trap)] = ProxyHandlerOffset(slot.cachedOffset());
-            if (!isCacheValid) {
-                m_handlerStructureID.set(vm, this, handler->structure());
-                m_handlerPrototypeStructureID.set(vm, this, asObject(handlerPrototype)->structure());
-            }
+    if (isHandlerPrototypeChainCacheable && isSlotCacheable) {
+        m_handlerTrapsOffsetsCache[static_cast<uint8_t>(trap)] = ProxyHandlerOffset(slot.cachedOffset());
+        if (!isCacheValid) {
+            m_handlerStructureID.set(vm, this, handler->structure());
+            m_handlerPrototypeStructureID.set(vm, this, asObject(handlerPrototype)->structure());
         }
     }
 
@@ -201,11 +200,11 @@ NEVER_INLINE JSObject* ProxyObject::getTrapOfCompiledHandler(JSGlobalObject* glo
     } else if (m_handlerStructureID)
         clearHandlerTrapsOffsetsCache();
 
+    JSValue handlerPrototype = handler->getPrototypeDirect();
     PropertySlot slot(handler, PropertySlot::InternalMethodType::Get);
     bool hasProperty = handler->getPropertySlot(globalObject, ident, slot);
     RETURN_IF_EXCEPTION(scope, { });
 
-    JSValue handlerPrototype = handler->getPrototypeDirect();
     if (mayUseCache && handlerPrototype.inherits<ObjectPrototype>() && !asObject(handlerPrototype)->structure()->isDictionary()) {
         const AOT::FieldData* field = compiledHandler->fieldNamed(compiledHandler->state(), ident);
         ProxyHandlerOffset offset;
@@ -1442,7 +1441,7 @@ void ProxyObject::performGetOwnPropertyNames(JSGlobalObject* globalObject, Prope
         return;
     }
 
-    UncheckedKeyHashSet<UniquedStringImpl*> uncheckedResultKeys;
+    HashSet<UniquedStringImpl*> uncheckedResultKeys;
     forEachInArrayLike(globalObject, asObject(trapResult), [&] (JSValue value) -> bool {
         if (!value.isString() && !value.isSymbol()) {
             throwTypeError(globalObject, scope, "Proxy handler's 'ownKeys' method must return an array-like object containing only Strings and Symbols"_s);
@@ -1476,8 +1475,8 @@ void ProxyObject::performGetOwnPropertyNames(JSGlobalObject* globalObject, Prope
     PropertyNameArrayBuilder targetKeys(vm, PropertyNameMode::StringsAndSymbols, PrivateSymbolMode::Exclude);
     target->methodTable()->getOwnPropertyNames(target, globalObject, targetKeys, DontEnumPropertiesMode::Include);
     RETURN_IF_EXCEPTION(scope, void());
-    UncheckedKeyHashSet<UniquedStringImpl*> targetNonConfigurableKeys;
-    UncheckedKeyHashSet<UniquedStringImpl*> targetConfigurableKeys;
+    HashSet<UniquedStringImpl*> targetNonConfigurableKeys;
+    HashSet<UniquedStringImpl*> targetConfigurableKeys;
     for (const Identifier& ident : targetKeys) {
         PropertyDescriptor descriptor;
         bool isPropertyDefined = target->getOwnPropertyDescriptor(globalObject, ident.impl(), descriptor); 

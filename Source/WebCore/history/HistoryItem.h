@@ -92,6 +92,8 @@ public:
     WEBCORE_EXPORT Ref<HistoryItem> copy() const;
 
     BackForwardItemIdentifier itemID() const { return m_itemID; }
+    // For a web process to adopt the identifier the UI process gave the item when it added it to the back/forward list.
+    void setItemID(BackForwardItemIdentifier itemID) { m_itemID = itemID; }
     BackForwardFrameItemIdentifier frameItemID() const { return m_frameItemID; }
 
     // Resets the HistoryItem to its initial state, as returned by create().
@@ -149,10 +151,10 @@ public:
     void setIsTargetItem(bool isTargetItem) { m_isTargetItem = isTargetItem; }
     
     WEBCORE_EXPORT void setStateObject(RefPtr<SerializedScriptValue>&&);
-    SerializedScriptValue* stateObject() const { return m_stateObject.get(); }
+    SerializedScriptValue* stateObject() const LIFETIME_BOUND { return m_stateObject.get(); }
 
     void setNavigationAPIStateObject(RefPtr<SerializedScriptValue>&&);
-    SerializedScriptValue* navigationAPIStateObject() const { return m_navigationAPIStateObject.get(); }
+    SerializedScriptValue* navigationAPIStateObject() const LIFETIME_BOUND { return m_navigationAPIStateObject.get(); }
 
     const WTF::UUID& navigationAPIKey() const LIFETIME_BOUND { return m_navigationAPIKey; }
     void setNavigationAPIKey(const WTF::UUID& navigationAPIKey) { m_navigationAPIKey = navigationAPIKey; }

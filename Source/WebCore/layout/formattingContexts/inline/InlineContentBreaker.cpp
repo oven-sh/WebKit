@@ -35,8 +35,7 @@
 #include "TextUtil.h"
 #include <wtf/unicode/CharacterNames.h>
 
-namespace WebCore {
-namespace Layout {
+namespace WebCore::Layout {
 
 NODELETE static inline bool hasLeadingTextContent(const InlineContentBreaker::ContinuousContent& continuousContent)
 {
@@ -140,7 +139,8 @@ static inline bool canBreakBefore(char32_t character, LineBreak lineBreak)
 static inline InlineContentBreaker::PartialRun firstCharacterBreakRespectingLineStartProhibitions(const InlineTextItem& inlineTextItem, const InlineContentBreaker::ContinuousContent::Run& textRun, InlineLayoutUnit contentLogicalRight)
 {
     auto firstCharacterLength = TextUtil::firstUserPerceivedCharacterLength(inlineTextItem);
-    auto firstCharacterWidth = TextUtil::width(inlineTextItem, textRun.style.fontCascade(), inlineTextItem.start(), inlineTextItem.start() + firstCharacterLength, contentLogicalRight);
+    auto& fontCascade = textRun.style->fontCascade();
+    auto firstCharacterWidth = TextUtil::width(inlineTextItem, fontCascade, inlineTextItem.start(), inlineTextItem.start() + firstCharacterLength, contentLogicalRight);
     if (inlineTextItem.inlineTextBox().content().is8Bit())
         return { firstCharacterLength, firstCharacterWidth };
 
@@ -148,11 +148,11 @@ static inline InlineContentBreaker::PartialRun firstCharacterBreakRespectingLine
     auto breakWidth = firstCharacterWidth;
     auto text = inlineTextItem.inlineTextBox().content();
     while (inlineTextItem.start() + breakPosition < inlineTextItem.end()) {
-        if (canBreakBefore(text[inlineTextItem.start() + breakPosition], textRun.style.lineBreak()))
+        if (canBreakBefore(text[inlineTextItem.start() + breakPosition], textRun.style->lineBreak()))
             break;
         auto nextPosition = inlineTextItem.start() + breakPosition;
         U16_FWD_1(text, nextPosition, inlineTextItem.end());
-        breakWidth = TextUtil::width(inlineTextItem, textRun.style.fontCascade(), inlineTextItem.start(), nextPosition, contentLogicalRight);
+        breakWidth = TextUtil::width(inlineTextItem, fontCascade, inlineTextItem.start(), nextPosition, contentLogicalRight);
         breakPosition = nextPosition - inlineTextItem.start();
     }
     return { breakPosition, breakWidth };
@@ -434,7 +434,7 @@ static inline std::optional<size_t> lastValidBreakingPosition(const InlineConten
     auto& textRun = runs[textRunIndex];
     auto& inlineTextItem = downcast<InlineTextItem>(textRun.inlineItem);
     ASSERT(inlineTextItem.length());
-    auto lineBreak = textRun.style.lineBreak();
+    auto lineBreak = textRun.style->lineBreak();
 
     auto lastValidBreakingPositionInsideTextRun = [&]() -> std::optional<size_t> {
         // Find out if the candidate position for arbitrary breaking is valid. We can't always break between any characters.
@@ -472,15 +472,16 @@ static inline std::optional<size_t> lastValidBreakingPosition(const InlineConten
 
 static std::optional<TextUtil::WordBreakLeft> midWordBreak(const InlineContentBreaker::ContinuousContent::Run& textRun, InlineLayoutUnit runLogicalLeft, InlineLayoutUnit availableWidth)
 {
-    ASSERT(textRun.style.wordBreak() == WordBreak::BreakAll);
+    ASSERT(textRun.style->wordBreak() == WordBreak::BreakAll);
     auto& inlineTextItem = downcast<InlineTextItem>(textRun.inlineItem);
 
-    auto wordBreak = TextUtil::breakWord(inlineTextItem, textRun.style.fontCascade(), textRun.spaceRequired(), availableWidth, runLogicalLeft);
+    auto& fontCascade = textRun.style->fontCascade();
+    auto wordBreak = TextUtil::breakWord(inlineTextItem, fontCascade, textRun.spaceRequired(), availableWidth, runLogicalLeft);
     if (!wordBreak.length || wordBreak.length == inlineTextItem.length())
         return { };
 
     // Find out if the candidate position for arbitrary breaking is valid. We can't always break between any characters.
-    auto lineBreak = textRun.style.lineBreak();
+    auto lineBreak = textRun.style->lineBreak();
     auto text = inlineTextItem.inlineTextBox().content();
     if (canBreakBefore(text[inlineTextItem.start() + wordBreak.length], lineBreak))
         return wordBreak;
@@ -494,7 +495,7 @@ static std::optional<TextUtil::WordBreakLeft> midWordBreak(const InlineContentBr
     }
     if (left == right)
         return { };
-    return TextUtil::WordBreakLeft { right - left, TextUtil::width(inlineTextItem, textRun.style.fontCascade(), left, right, runLogicalLeft) };
+    return TextUtil::WordBreakLeft { right - left, TextUtil::width(inlineTextItem, fontCascade, left, right, runLogicalLeft) };
 }
 
 NODELETE static size_t limitBeforeValue(const Style::ComputedStyle& style)
@@ -585,7 +586,7 @@ std::optional<InlineContentBreaker::PartialRun> InlineContentBreaker::tryBreakin
     if (breakRules.isEmpty())
         return { };
 
-    CheckedRef fontCascade = style->fontCascade();
+    auto& fontCascade = style->fontCascade();
     if (breakRules.contains(WordBreakRule::AtArbitraryPositionWithinWords)) {
         auto tryBreakingAtArbitraryPositionWithinWords = [&]() -> std::optional<PartialRun> {
             // Breaking is allowed within “words”: specifically, in addition to soft wrap opportunities allowed for normal, any typographic letter units
@@ -625,7 +626,7 @@ std::optional<InlineContentBreaker::PartialRun> InlineContentBreaker::tryBreakin
                             if (canBreakBefore(text[right], style->lineBreak())) {
                                 if (right == inlineTextItem.end())
                                     return { };
-                                return TextUtil::WordBreakLeft { right - left, TextUtil::width(inlineTextItem, style->fontCascade(), left, right, candidateTextRun.logicalLeft) };
+                                return TextUtil::WordBreakLeft { right - left, TextUtil::width(inlineTextItem, fontCascade, left, right, candidateTextRun.logicalLeft) };
                             }
                         }
                         return { };
@@ -658,7 +659,7 @@ std::optional<InlineContentBreaker::PartialRun> InlineContentBreaker::tryBreakin
                     return lastHyphenPosition(inlineTextItem.content(), style);
 
                 auto availableWidthExcludingHyphen = availableWidth - hyphenWidth;
-                auto hasSomeRoomForContent = availableWidthExcludingHyphen > 0 && enoughWidthForHyphenation(availableWidthExcludingHyphen, fontCascade->size());
+                auto hasSomeRoomForContent = availableWidthExcludingHyphen > 0 && enoughWidthForHyphenation(availableWidthExcludingHyphen, fontCascade.size());
                 if (hasSomeRoomForContent && candidateRun.spaceRequired()) {
                     auto leftSideLength = TextUtil::breakWord(inlineTextItem, fontCascade, candidateRun.spaceRequired(), availableWidthExcludingHyphen, candidateTextRun.logicalLeft).length;
                     if (auto position = hyphenPositionBefore(inlineTextItem.content(), style, leftSideLength))
@@ -850,10 +851,10 @@ std::optional<InlineContentBreaker::OverflowingTextContent::BreakingPosition> In
         overflowingRunStartPosition += index < overflowingRunIndex ? inlineTextItem->length() : 0;
     }
     // Only non-whitespace text runs with same style.
-    CheckedRef fontCascade = style->fontCascade();
+    auto& fontCascade = style->fontCascade();
     auto hyphenWidth = TextUtil::hyphenWidth(style.get());
     auto availableWidthExcludingHyphen = lineStatus.availableWidth - hyphenWidth;
-    if (availableWidthExcludingHyphen <= 0 || !enoughWidthForHyphenation(availableWidthExcludingHyphen, fontCascade->size()))
+    if (availableWidthExcludingHyphen <= 0 || !enoughWidthForHyphenation(availableWidthExcludingHyphen, fontCascade.size()))
         return { };
 
     auto& overflowingRun = runs[overflowingRunIndex];
@@ -1052,5 +1053,4 @@ void InlineContentBreaker::ContinuousContent::reset()
     m_hasShapedContent = false;
 }
 
-}
 }

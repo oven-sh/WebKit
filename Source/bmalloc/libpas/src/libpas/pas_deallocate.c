@@ -35,6 +35,7 @@
 #include "pas_malloc_stack_logging.h"
 #include "pas_mte.h"
 #include "pas_page_base.h"
+#include "pas_prefault_supply.h"
 #include "pas_probabilistic_guard_malloc_allocator.h"
 #include "pas_scavenger.h"
 #include "pas_segregated_page_inlines.h"
@@ -48,6 +49,10 @@ bool pas_try_deallocate_known_large(void* ptr,
 
     begin = (uintptr_t)ptr;
     PAS_PROFILE(TRY_DEALLOCATE_KNOWN_LARGE, config, begin);
+
+#if PAS_ENABLE_BMALLOC
+    pas_prefault_supply_cancel_fault_in(ptr);
+#endif
 
     pas_heap_lock_lock();
 
@@ -89,6 +94,11 @@ bool pas_try_deallocate_pgm_large(void* ptr,
     bool result = pas_probabilistic_guard_malloc_check_exists(begin);
 
     if (result) {
+#if PAS_ENABLE_BMALLOC
+        /* PGM serves large allocations too, and freeing one here skips pas_try_deallocate_known_large.
+           PGM is rare enough to wait for a chunk with the heap lock held. */
+        pas_prefault_supply_cancel_fault_in(ptr);
+#endif
         pas_msl_free_logging(ptr, config_ptr, pas_lock_is_held);
         pas_probabilistic_guard_malloc_deallocate((void *) begin);
     }

@@ -39,11 +39,16 @@ namespace DisplayList {
 class RecorderImpl;
 }
 
+namespace Paint {
+class ReplacedHitTester;
+}
+
 class RenderHTMLCanvas final : public RenderReplaced {
     WTF_MAKE_TZONE_ALLOCATED(RenderHTMLCanvas);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderHTMLCanvas);
+    friend class Paint::ReplacedHitTester;
 public:
-    RenderHTMLCanvas(HTMLCanvasElement&, Style::ComputedStyle&&);
+    RenderHTMLCanvas(HTMLCanvasElement&, UniqueRef<Style::ComputedStyle>&&);
     virtual ~RenderHTMLCanvas();
 
     NODELETE HTMLCanvasElement& canvasElement() const;
@@ -53,7 +58,7 @@ public:
     RenderBlock* innerRenderer() const { return m_innerRenderer.get(); }
     NODELETE void setInnerRenderer(RenderBlock*);
 
-    bool hasDrawableContent() const final;
+    bool hasDrawableContent() const;
 
     DisplayList::RecorderImpl* canvasDrawableRecorder(RenderElement&, GraphicsContext&, const IntRect& elementRelativeBounds) const;
     std::optional<CanvasElementSnapshot> canvasDrawableSnapshot(RenderElement&) const;
@@ -72,7 +77,6 @@ private:
 
     void layout() override;
     void paintReplaced(PaintInfo&, const LayoutPoint&) override;
-    bool nodeAtPoint(const HitTestRequest&, HitTestResult&, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction) override;
 
     void intrinsicSizeChanged() override { canvasSizeChanged(); }
     void styleDidChange(Style::Difference, const Style::ComputedStyle* oldStyle) override;

@@ -63,7 +63,7 @@ public:
 
     const Vector<Key>& keys() const LIFETIME_BOUND { return m_keys; };
 
-    const StyleProperties& properties() const { return m_properties; }
+    const StyleProperties& properties() const LIFETIME_BOUND { return m_properties; }
     MutableStyleProperties& mutableProperties();
 
     String cssText() const;
@@ -94,7 +94,7 @@ private:
     StyleRuleType styleRuleType() const final { return StyleRuleType::Keyframe; }
 
     const Ref<StyleRuleKeyframe> m_keyframe;
-    mutable RefPtr<StyleRuleCSSStyleProperties> m_propertiesCSSOMWrapper;
+    const RefPtr<StyleRuleCSSStyleProperties> m_propertiesCSSOMWrapper;
     
     friend class CSSKeyframesRule;
 };

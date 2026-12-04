@@ -264,18 +264,18 @@ window.UIHelper = class UIHelper {
         });
     }
 
-    static tapElement(element, delay = 0)
+    static tapElement(element)
     {
         const x = element.offsetLeft + (element.offsetWidth / 2);
         const y = element.offsetTop + (element.offsetHeight / 2);
-        this.tapAt(x, y);
+        return this.tapAt(x, y);
     }
 
     static doubleTapElement(element, delay = 0)
     {
         const x = element.offsetLeft + (element.offsetWidth / 2);
         const y = element.offsetTop + (element.offsetHeight / 2);
-        this.doubleTapAt(x, y, delay);
+        return this.doubleTapAt(x, y, delay);
     }
 
     static doubleTapAt(x, y, delay = 0)
@@ -1572,12 +1572,18 @@ window.UIHelper = class UIHelper {
     {
         const zoomScale = () => new Promise(resolve => testRunner.runUIScript('uiController.uiScriptComplete(uiController.zoomScale)', resolve));
 
+        const isHoldingAnUpdate = async () => {
+            if (!this.isWebKit2() || !this.isMac())
+                return false;
+            return /holding the web process update until the ease ends|holding viewport-constrained layers until the web process lays out/.test(await UIHelper.delegatedZoomOverrideAsText());
+        };
+
         let lastScale = await zoomScale();
         let stableCount = 0;
         for (let i = 0; i < 60 && stableCount < 3; ++i) {
             await UIHelper.ensurePresentationUpdate();
             const scale = await zoomScale();
-            stableCount = (scale === lastScale) ? stableCount + 1 : 0;
+            stableCount = (scale === lastScale && !await isHoldingAnUpdate()) ? stableCount + 1 : 0;
             lastScale = scale;
         }
         return parseFloat(lastScale);
@@ -2341,6 +2347,15 @@ window.UIHelper = class UIHelper {
             if (timeline.identifier == identifier)
                 return timeline;
         }
+    }
+
+    static async schedulesUpdatesForMonotonicAnimations()
+    {
+        if (!this.isWebKit2())
+            return Promise.resolve(false);
+
+        const script = `uiController.schedulesUpdatesForMonotonicAnimations()`;
+        return new Promise(resolve => testRunner.runUIScript(script, result => resolve(result === "true")));
     }
 
     static async displayLinkWantsHighFrameRate()

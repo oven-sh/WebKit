@@ -25,13 +25,12 @@
 
 #pragma once
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 enum class Validity : uint8_t {
     Valid,
     AnimationInvalid,
-    InlineStyleInvalid,
+    InlineOrPresentationalHintStyleInvalid,
     ElementInvalid,
     SubtreeInvalid,
 };
@@ -49,5 +48,4 @@ enum class InvalidationScope : uint8_t {
     Descendants
 };
 
-}
 }

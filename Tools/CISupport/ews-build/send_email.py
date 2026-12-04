@@ -70,11 +70,11 @@ def send_email(to_emails, subject, text, reference=''):
         msg.add_header('references', '{}@webkit.org'.format(reference))
 
     server = smtplib.SMTP(SERVER)
-    server.sendmail(FROM_EMAIL, to_emails, msg.as_string())
+    server.send_message(msg)
     server.quit()
 
 
-def send_email_to_patch_author(author_email, subject, text, reference=''):
+def send_email_to_change_author(author_email, subject, text, reference=''):
     if not author_email:
         return
     if author_email in get_email_ids('EMAIL_IDS_TO_UNSUBSCRIBE'):

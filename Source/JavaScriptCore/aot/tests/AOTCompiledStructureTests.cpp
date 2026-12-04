@@ -40,7 +40,7 @@ namespace JSC::AOT {
 
 std::span<const NativeTest> compiledStructureTests();
 
-static_assert(sizeof(Structure) == 112);
+static_assert(sizeof(Structure) == 120);
 
 static constexpr ASCIILiteral programText = R"IR(layout L0 name="Circle" fields=[{key="radius" declared={type=number} flags=[IsRequired]}]
 layout L1 name="Tagged" fields=[{key="name" declared={type=anything} flags=[IsRequired]}, {key=symbol("tag")@m0:120 declared={type=anything} flags=[IsRequired]}]
@@ -321,6 +321,24 @@ static void testVisitOfPoisonedEnvironment(LoadedProgram& program)
     VisitRecorder after;
     AOT_TEST_CHECK(!Environment::tryVisitFields(environment, structure, after));
     AOT_TEST_CHECK(after.values.isEmpty());
+}
+
+static void testLockOfPoisonedCell(LoadedProgram& program)
+{
+    VM& vm = program.vm();
+    DeferGC deferGC(vm);
+    JSArray* array = constructEmptyArray(program.realm(), nullptr);
+    array->cellLock().lock();
+    AOT_TEST_CHECK(PoisonedCell::tryPoison(vm, array, 0));
+    AOT_TEST_CHECK(array->classInfo() == PoisonedCell::info() && array->cellLock().isLocked());
+    if (array->cellLock().isLocked())
+        array->cellLock().unlock();
+    AOT_TEST_CHECK(array->indexingMode() == NonArray);
+
+    Environment* environment = allocateEnvironment(program);
+    environment->at<uint8_t>(offsetOfEnvironmentShapeLowByte) = 0xff;
+    AOT_TEST_CHECK(PoisonedCell::tryPoison(vm, environment, 0));
+    AOT_TEST_CHECK(!environment->cellLock().isLocked());
 }
 
 static void testSitesOfPoisonedCells(LoadedProgram& program)
@@ -661,6 +679,7 @@ std::span<const NativeTest> compiledStructureTests()
         { "compiled-structures/collector-takes-a-link-between-environments-for-no-cell"_s, withProgram<testCollectorTakesLinkBetweenEnvironmentsForNoCell> },
         { "compiled-structures/visit-of-poisoned-object"_s, withProgram<testVisitOfPoisonedObject> },
         { "compiled-structures/visit-of-poisoned-environment"_s, withProgram<testVisitOfPoisonedEnvironment> },
+        { "compiled-structures/lock-of-poisoned-cell"_s, withProgram<testLockOfPoisonedCell> },
         { "compiled-structures/sites-of-poisoned-cells"_s, withProgram<testSitesOfPoisonedCells> },
         { "compiled-structures/closure-moved-to-the-heap-marks-the-environment-that-it-holds"_s, withProgram<testClosureMovedToHeapMarksEnvironmentThatItHolds> },
         { "compiled-structures/closure-moved-to-the-heap-takes-along-the-closures-of-frames-that-it-holds"_s, withProgram<testClosureMovedToHeapTakesAlongClosuresOfFramesThatItHolds> },

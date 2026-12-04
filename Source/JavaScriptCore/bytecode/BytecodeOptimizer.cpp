@@ -328,7 +328,7 @@ private:
         unsigned via; // identifier index given to resolve_scope, or environmentVia(...) for a statically located record, or UINT_MAX for |base| itself
     };
     static unsigned environmentVia(unsigned localScopeDepth, unsigned hops) { return 0x80000000u | (localScopeDepth << 16) | hops; }
-    UncheckedKeyHashMap<int, ScopeValue, IntHash<int>, WTF::SignedWithZeroKeyHashTraits<int>> m_scopeCacheContents; // cache register -> what it holds
+    HashMap<int, ScopeValue, IntHash<int>, WTF::SignedWithZeroKeyHashTraits<int>> m_scopeCacheContents; // cache register -> what it holds
     bool cacheScopeResolutions();
     bool resolveScopesStatically();
     unsigned m_staticResolves { 0 };
@@ -389,6 +389,10 @@ void BytecodeOptimizerAccess::decode()
         insn.instruction = instruction.ptr();
         insn.oldOffset = instruction.offset();
         insn.opcode = instruction->opcodeID();
+        // Generatorification makes these two, behind this pass. Each names its locals by a bit vector of the code block,
+        // which no renaming of this pass rewrites, and the second names a run of value profiles, which a re-emit would
+        // not ask for.
+        RELEASE_ASSERT(insn.opcode != op_save_generator_locals && insn.opcode != op_restore_generator_locals);
         insn.hasCheckpoints = static_cast<unsigned>(insn.opcode) < NUMBER_OF_BYTECODE_WITH_CHECKPOINTS;
         insn.clobberEnd = m_numLocals;
         m_offsetToIndex[insn.oldOffset] = m_insns.size();
@@ -483,7 +487,11 @@ static constexpr uint64_t bytecodeListFingerprint()
 // opcode numbers that a bytecode cache stores. So the build stops here when the list changes. Give each new opcode its
 // cases, raise cachedTypesFormatRevision (CachedTypes.cpp) where a number moved, and then put the new value here (the
 // compiler prints it).
-static_assert(bytecodeListFingerprint() == 15177338073115851959ull, "The bytecode list changed: classify each new opcode in BytecodeOptimizer.cpp and raise cachedTypesFormatRevision in CachedTypes.cpp");
+// op_save_generator_locals and op_restore_generator_locals (328061@main) have no case: generatorification makes them, and it
+// runs behind this pass, so decode() stops at one. The second stores to one value profile for each local: an opcode that
+// names more than one profile asks for them as a run (UnlinkedMetadataTable::addValueProfiles()), so that a table whose
+// operations share one profile has a bucket for each.
+static_assert(bytecodeListFingerprint() == 16893415209540247776ull, "The bytecode list changed: classify each new opcode in BytecodeOptimizer.cpp and raise cachedTypesFormatRevision in CachedTypes.cpp");
 
 void BytecodeOptimizerAccess::computeImplicitUses(Insn& insn)
 {
@@ -616,12 +624,16 @@ void BytecodeOptimizerAccess::computeUseDef(Insn& insn)
         if (!insn.defs.contains(r))
             insn.defs.append(r);
     };
+    auto bitVector = [&](unsigned index) -> const BitVector& {
+        return m_codeBlock->bitVector(index);
+    };
     ScopedLambda<void(VirtualRegister)> useFunctor(addUse);
     ScopedLambda<void(VirtualRegister)> defFunctor(addDef);
+    ScopedLambda<const BitVector&(unsigned)> bitVectorFunctor(bitVector);
     unsigned checkpoints = insn.hasCheckpoints ? bytecodeCheckpointCountTable[insn.opcode] : 1;
     for (unsigned checkpoint = 0; checkpoint < checkpoints; ++checkpoint) {
-        computeUsesForBytecodeIndexImpl(insn.instruction, checkpoint, useFunctor);
-        computeDefsForBytecodeIndexImpl(m_originalNumVars, insn.instruction, checkpoint, defFunctor);
+        computeUsesForBytecodeIndexImpl(insn.instruction, checkpoint, useFunctor, bitVectorFunctor);
+        computeDefsForBytecodeIndexImpl(m_originalNumVars, insn.instruction, checkpoint, defFunctor, bitVectorFunctor);
     }
     applySubstitutions(insn);
     if (insn.copyTo.isValid())
@@ -1216,7 +1228,7 @@ bool BytecodeOptimizerAccess::propagateCopies()
 {
     // Forward "available copies" dataflow: after `mov d, s`, uses of d can read s instead until either is
     // redefined. Meet is intersection; exception handler entry blocks start empty.
-    using CopyMap = UncheckedKeyHashMap<int, int, IntHash<int>, WTF::SignedWithZeroKeyHashTraits<int>>; // d.offset() -> s.offset()
+    using CopyMap = HashMap<int, int, IntHash<int>, WTF::SignedWithZeroKeyHashTraits<int>>; // d.offset() -> s.offset()
 
     auto killRegister = [](CopyMap& copies, VirtualRegister r) {
         if (copies.isEmpty())
@@ -1345,7 +1357,7 @@ bool BytecodeOptimizerAccess::resolveScopesStatically()
     for (auto& block : m_blocks) {
         if (!block.reachable)
             continue;
-        UncheckedKeyHashMap<int, Known, IntHash<int>, WTF::SignedWithZeroKeyHashTraits<int>> regEnv;
+        HashMap<int, Known, IntHash<int>, WTF::SignedWithZeroKeyHashTraits<int>> regEnv;
         for (unsigned i = block.start; i < block.end; ++i) {
             auto& insn = m_insns[i];
             if (!insn.live)
@@ -1559,8 +1571,8 @@ bool BytecodeOptimizerAccess::eliminateRedundantTDZChecks()
     // removing follow their binding's first use closely, so forgetting old ones costs little.
     struct KeySet {
         enum { capacity = 256 };
-        using Keys = UncheckedKeyHashSet<uint64_t, IntHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>>;
-        UncheckedKeyHashMap<int, Keys, IntHash<int>, WTF::SignedWithZeroKeyHashTraits<int>> byBase;
+        using Keys = HashSet<uint64_t, IntHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>>;
+        HashMap<int, Keys, IntHash<int>, WTF::SignedWithZeroKeyHashTraits<int>> byBase;
         unsigned size { 0 };
 
         bool contains(const Key& key) const
@@ -1636,10 +1648,10 @@ bool BytecodeOptimizerAccess::eliminateRedundantTDZChecks()
     auto transfer = [&](Block& block, KeySet& checked, bool apply) -> bool {
         bool changed = false;
         // Block-local knowledge about registers: which scope value / which binding's value they hold.
-        UncheckedKeyHashMap<int, ScopeValue, IntHash<int>, WTF::SignedWithZeroKeyHashTraits<int>> regScope;
-        UncheckedKeyHashMap<int, Key, IntHash<int>, WTF::SignedWithZeroKeyHashTraits<int>> regBinding;
+        HashMap<int, ScopeValue, IntHash<int>, WTF::SignedWithZeroKeyHashTraits<int>> regScope;
+        HashMap<int, Key, IntHash<int>, WTF::SignedWithZeroKeyHashTraits<int>> regBinding;
         // Registers defined in this block by something that cannot produce the empty value.
-        UncheckedKeyHashSet<int, IntHash<int>, WTF::SignedWithZeroKeyHashTraits<int>> neverEmpty;
+        HashSet<int, IntHash<int>, WTF::SignedWithZeroKeyHashTraits<int>> neverEmpty;
 
         auto scopeValueOf = [&](VirtualRegister scope) -> ScopeValue {
             auto it = regScope.find(scope.offset());

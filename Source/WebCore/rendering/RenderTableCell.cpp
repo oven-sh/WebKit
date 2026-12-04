@@ -27,12 +27,9 @@
 #include "config.h"
 #include "RenderTableCell.h"
 
-#include "BackgroundPainter.h"
-#include "BorderPainter.h"
 #include "CollapsedBorderValue.h"
 #include "ElementInlines.h"
 #include "FloatQuad.h"
-#include "GraphicsContext.h"
 #include "HTMLNames.h"
 #include "HTMLTableCellElement.h"
 #include "HTMLTableRowElement.h"
@@ -49,7 +46,6 @@
 #include "RenderTheme.h"
 #include "RenderView.h"
 #include "Settings.h"
-#include "StyleBoxShadow.h"
 #include "StylePrimitiveNumericTypes+Evaluation.h"
 #include "StyleProperties.h"
 #include "TransformState.h"
@@ -79,7 +75,7 @@ struct SameSizeAsRenderTableCell : public RenderBlockFlow {
 static_assert(sizeof(RenderTableCell) == sizeof(SameSizeAsRenderTableCell), "RenderTableCell should stay small");
 static_assert(sizeof(CollapsedBorderValue) <= 24, "CollapsedBorderValue should stay small");
 
-RenderTableCell::RenderTableCell(Element& element, Style::ComputedStyle&& style)
+RenderTableCell::RenderTableCell(Element& element, UniqueRef<Style::ComputedStyle>&& style)
     : RenderBlockFlow(Type::TableCell, element, WTF::move(style))
 {
     // We only update the flags when notified of DOM changes in colSpanOrRowSpanChanged()
@@ -88,7 +84,7 @@ RenderTableCell::RenderTableCell(Element& element, Style::ComputedStyle&& style)
     ASSERT(isRenderTableCell());
 }
 
-RenderTableCell::RenderTableCell(Document& document, Style::ComputedStyle&& style)
+RenderTableCell::RenderTableCell(Document& document, UniqueRef<Style::ComputedStyle>&& style)
     : RenderBlockFlow(Type::TableCell, document, WTF::move(style))
 {
     ASSERT(isRenderTableCell());
@@ -106,8 +102,8 @@ void RenderTableCell::willBeRemovedFromTree()
     RenderBlockFlow::willBeRemovedFromTree();
     if (!table() || !section())
         return;
-    RenderTableSection* section = this->section();
-    table()->invalidateCollapsedBorders();
+    CheckedPtr section = this->section();
+    protect(table())->invalidateCollapsedBorders();
     section->removeCachedCollapsedBorders(*this);
     section->setNeedsCellRecalc();
 }
@@ -143,9 +139,7 @@ unsigned RenderTableCell::calculateRowSpanForRowSpanZero() const
     // Handle rowspan="0" which means "span all remaining rows in the row group"
     // Per HTML spec: https://html.spec.whatwg.org/multipage/tables.html#attr-tdth-rowspan
     if (CheckedPtr renderSection = this->section()) {
-        unsigned totalRows = 0;
-        for (CheckedPtr<RenderTableRow> row = renderSection->firstRow(); row; row = row->nextRow())
-            ++totalRows;
+        unsigned totalRows = renderSection->rowCount();
         unsigned currentRow = this->rowIndex();
         if (currentRow < totalRows)
             return totalRows - currentRow;
@@ -177,7 +171,7 @@ void RenderTableCell::colSpanOrRowSpanChanged()
 
     setNeedsLayoutAndInvalidateContentLogicalWidths();
     if (parent() && section())
-        section()->setNeedsCellRecalc();
+        protect(section())->setNeedsCellRecalc();
 }
 
 Style::PreferredSize RenderTableCell::logicalWidthFromColumns(RenderTableCol* firstColForThisCell, const Style::PreferredSize& widthFromStyle) const
@@ -246,10 +240,9 @@ void RenderTableCell::constrainIntrinsicLogicalWidthContributionsByMinMax(Layout
         // In quirks mode, when nowrap is set on a cell that also has an explicit fixed width,
         // WinIE/Moz treat the fixed width as the minimum width of the cell. Affected the top
         // of hiptop.com.
-        minContentLogicalWidthContribution = std::max(adjustBorderBoxLogicalWidthForBoxSizing(LayoutUnit(fixedLogicalWidth->resolveZoom(usedZoom))), minContentLogicalWidthContribution);
+        minContentLogicalWidthContribution = std::max(adjustBorderBoxLogicalWidthForBoxSizing(logicalWidth, LayoutUnit(fixedLogicalWidth->resolveZoom(usedZoom)), 0_lu), minContentLogicalWidthContribution);
     }
 }
-
 
 bool RenderTableCell::computeIntrinsicPadding(LayoutUnit heightConstraint)
 {
@@ -294,7 +287,7 @@ bool RenderTableCell::computeIntrinsicPadding(LayoutUnit heightConstraint)
 
         auto needsIntrinsicPadding = baseline > borderAndPaddingBefore() || !borderBoxLogicalHeight;
         if (needsIntrinsicPadding)
-            intrinsicPaddingBefore = section()->rowBaseline(rowIndex()) - (baseline - oldIntrinsicPaddingBefore);
+            intrinsicPaddingBefore = protect(section())->rowBaseline(rowIndex()) - (baseline - oldIntrinsicPaddingBefore);
     };
 
     WTF::switchOn(alignment,
@@ -549,25 +542,25 @@ auto RenderTableCell::localRectsForRepaint(RepaintOutlineBounds repaintOutlineBo
     LayoutUnit top = std::max(borderHalfTop(true), outlineSize);
     LayoutUnit bottom = std::max(borderHalfBottom(true), outlineSize);
     if ((left && !flippedInline) || (right && flippedInline)) {
-        if (RenderTableCell* before = table()->cellBefore(this)) {
+        if (CheckedPtr before = protect(table())->cellBefore(this)) {
             top = std::max(top, before->borderHalfTop(true));
             bottom = std::max(bottom, before->borderHalfBottom(true));
         }
     }
     if ((left && flippedInline) || (right && !flippedInline)) {
-        if (RenderTableCell* after = table()->cellAfter(this)) {
+        if (CheckedPtr after = protect(table())->cellAfter(this)) {
             top = std::max(top, after->borderHalfTop(true));
             bottom = std::max(bottom, after->borderHalfBottom(true));
         }
     }
     if (top) {
-        if (RenderTableCell* above = table()->cellAbove(this)) {
+        if (CheckedPtr above = protect(table())->cellAbove(this)) {
             left = std::max(left, above->borderHalfLeft(true));
             right = std::max(right, above->borderHalfRight(true));
         }
     }
     if (bottom) {
-        if (RenderTableCell* below = table()->cellBelow(this)) {
+        if (CheckedPtr below = protect(table())->cellBelow(this)) {
             left = std::max(left, below->borderHalfLeft(true));
             right = std::max(right, below->borderHalfRight(true));
         }
@@ -648,7 +641,7 @@ void RenderTableCell::styleDidChange(Style::Difference diff, const Style::Comput
     if (parent() && section() && oldStyle) {
         auto rowWritingMode = row()->writingMode();
         if (style().logicalHeight(rowWritingMode) != oldStyle->logicalHeight(rowWritingMode))
-            section()->rowLogicalHeightChanged(rowIndex());
+            protect(section())->rowLogicalHeightChanged(rowIndex());
     }
 
     // Our intrinsic padding pushes us down to align with the baseline of other cells on the row. If our vertical-align
@@ -657,12 +650,12 @@ void RenderTableCell::styleDidChange(Style::Difference diff, const Style::Comput
         clearIntrinsicPadding();
 
     if (CheckedPtr table = this->table(); table && oldStyle) {
-        table->invalidateCollapsedBordersAfterStyleChangeIfNeeded(*oldStyle, style(), this);
+        table->invalidateCollapsedBordersAfterStyleChangeIfNeeded(*oldStyle, protect(style()), this);
         if (table->collapseBorders() && diff == Style::DifferenceResult::Layout) {
-            markCellDirtyWhenCollapsedBorderChanges(table->cellBelow(this));
-            markCellDirtyWhenCollapsedBorderChanges(table->cellAbove(this));
-            markCellDirtyWhenCollapsedBorderChanges(table->cellBefore(this));
-            markCellDirtyWhenCollapsedBorderChanges(table->cellAfter(this));
+            markCellDirtyWhenCollapsedBorderChanges(protect(table->cellBelow(this)));
+            markCellDirtyWhenCollapsedBorderChanges(protect(table->cellAbove(this)));
+            markCellDirtyWhenCollapsedBorderChanges(protect(table->cellBefore(this)));
+            markCellDirtyWhenCollapsedBorderChanges(protect(table->cellAfter(this)));
         }
     }
 }
@@ -730,7 +723,7 @@ bool RenderTableCell::hasEndBorderAdjoiningTable() const
 
 CollapsedBorderValue RenderTableCell::emptyBorder() const
 {
-    return CollapsedBorderValue(BorderValue(), Color(), BorderPrecedence::Cell, style().usedZoomForLength(), style().deviceScaleFactor());
+    return CollapsedBorderValue(BorderValue(), Color(), BorderPrecedence::Cell, style().usedZoomForLength(), document().deviceScaleFactor());
 }
 
 CollapsedBorderValue RenderTableCell::collapsedStartBorder(IncludeBorderColorOrNot includeColor) const
@@ -742,12 +735,12 @@ CollapsedBorderValue RenderTableCell::collapsedStartBorder(IncludeBorderColorOrN
         return emptyBorder();
 
     if (table()->collapsedBordersAreValid())
-        return section()->cachedCollapsedBorder(*this, CollapsedBorderSide::Start);
+        return protect(section())->cachedCollapsedBorder(*this, CollapsedBorderSide::Start);
 
     CollapsedBorderValue result = computeCollapsedStartBorder(includeColor);
     setHasEmptyCollapsedBorder(CollapsedBorderSide::Start, !result.width());
     if (includeColor && !m_hasEmptyCollapsedStartBorder)
-        section()->setCachedCollapsedBorder(*this, CollapsedBorderSide::Start, result);
+        protect(section())->setCachedCollapsedBorder(*this, CollapsedBorderSide::Start, result);
     return result;
 }
 
@@ -774,16 +767,16 @@ CollapsedBorderValue RenderTableCell::computeCollapsedStartBorder(IncludeBorderC
     // (1) Our start border.
     CSSPropertyID startColorProperty = includeColor ? CSSProperty::resolveDirectionAwareProperty(CSSPropertyID::BorderInlineStartColor, tableWritingMode()) : CSSPropertyID::Invalid;
     CSSPropertyID endColorProperty = includeColor ? CSSProperty::resolveDirectionAwareProperty(CSSPropertyID::BorderInlineEndColor, tableWritingMode()) : CSSPropertyID::Invalid;
-    auto deviceScaleFactor = style().deviceScaleFactor();
-    CollapsedBorderValue result(style().borderStart(tableWritingMode()), includeColor ? resolvedBorderColor(style(), startColorProperty) : Color(), BorderPrecedence::Cell, style().usedZoomForLength(), deviceScaleFactor);
+    auto deviceScaleFactor = document().deviceScaleFactor();
+    CollapsedBorderValue result(style().borderStart(tableWritingMode()), includeColor ? resolvedBorderColor(protect(style()), startColorProperty) : Color(), BorderPrecedence::Cell, style().usedZoomForLength(), deviceScaleFactor);
 
-    RenderTable* table = this->table();
+    CheckedPtr table = this->table();
     if (!table)
         return result;
     // (2) The end border of the preceding cell.
-    RenderTableCell* cellBefore = table->cellBefore(this);
+    CheckedPtr cellBefore = table->cellBefore(this);
     if (cellBefore) {
-        CollapsedBorderValue cellBeforeAdjoiningBorder = CollapsedBorderValue(cellBefore->borderAdjoiningCellAfter(*this), includeColor ? resolvedBorderColor(cellBefore->style(), endColorProperty) : Color(), BorderPrecedence::Cell, cellBefore->style().usedZoomForLength(), deviceScaleFactor);
+        CollapsedBorderValue cellBeforeAdjoiningBorder = CollapsedBorderValue(cellBefore->borderAdjoiningCellAfter(*this), includeColor ? resolvedBorderColor(protect(cellBefore->style()), endColorProperty) : Color(), BorderPrecedence::Cell, cellBefore->style().usedZoomForLength(), deviceScaleFactor);
         // |result| should be the 2nd argument as |cellBefore| should win in case of equality per CSS 2.1 (Border conflict resolution, point 4).
         result = chooseBorder(cellBeforeAdjoiningBorder, result);
         if (!result.exists())
@@ -793,12 +786,12 @@ CollapsedBorderValue RenderTableCell::computeCollapsedStartBorder(IncludeBorderC
     bool startBorderAdjoinsTable = hasStartBorderAdjoiningTable();
     if (startBorderAdjoinsTable) {
         // (3) Our row's start border.
-        result = chooseBorder(result, CollapsedBorderValue(row()->borderAdjoiningStartCell(*this), includeColor ? resolvedBorderColor(parent()->style(), startColorProperty) : Color(), BorderPrecedence::Row, row()->style().usedZoomForLength(), deviceScaleFactor));
+        result = chooseBorder(result, CollapsedBorderValue(row()->borderAdjoiningStartCell(*this), includeColor ? resolvedBorderColor(protect(parent()->style()), startColorProperty) : Color(), BorderPrecedence::Row, row()->style().usedZoomForLength(), deviceScaleFactor));
         if (!result.exists())
             return result;
 
         // (4) Our row group's start border.
-        result = chooseBorder(result, CollapsedBorderValue(section()->borderAdjoiningStartCell(*this), includeColor ? resolvedBorderColor(section()->style(), startColorProperty) : Color(), BorderPrecedence::RowGroup, section()->style().usedZoomForLength(), deviceScaleFactor));
+        result = chooseBorder(result, CollapsedBorderValue(section()->borderAdjoiningStartCell(*this), includeColor ? resolvedBorderColor(protect(section()->style()), startColorProperty) : Color(), BorderPrecedence::RowGroup, section()->style().usedZoomForLength(), deviceScaleFactor));
         if (!result.exists())
             return result;
     }
@@ -806,22 +799,22 @@ CollapsedBorderValue RenderTableCell::computeCollapsedStartBorder(IncludeBorderC
     // (5) Our column and column group's start borders.
     bool startColEdge;
     bool endColEdge;
-    if (RenderTableCol* colElt = table->colElement(col(), &startColEdge, &endColEdge)) {
+    if (CheckedPtr colElt = table->colElement(col(), &startColEdge, &endColEdge)) {
         if (colElt->isTableColumnGroup() && startColEdge) {
             // The |colElt| is a column group and is also the first colgroup (in case of spanned colgroups).
-            result = chooseBorder(result, CollapsedBorderValue(colElt->borderAdjoiningCellStartBorder(), includeColor ? resolvedBorderColor(colElt->style(), startColorProperty) : Color(), BorderPrecedence::ColumnGroup, colElt->style().usedZoomForLength(), deviceScaleFactor));
+            result = chooseBorder(result, CollapsedBorderValue(colElt->borderAdjoiningCellStartBorder(), includeColor ? resolvedBorderColor(protect(colElt->style()), startColorProperty) : Color(), BorderPrecedence::ColumnGroup, colElt->style().usedZoomForLength(), deviceScaleFactor));
             if (!result.exists())
                 return result;
         } else if (!colElt->isTableColumnGroup()) {
             // We first consider the |colElt| and irrespective of whether it is a spanned col or not, we apply
             // its start border. This is as per HTML5 which states that: "For the purposes of the CSS table model,
             // the col element is expected to be treated as if it was present as many times as its span attribute specifies".
-            result = chooseBorder(result, CollapsedBorderValue(colElt->borderAdjoiningCellStartBorder(), includeColor ? resolvedBorderColor(colElt->style(), startColorProperty) : Color(), BorderPrecedence::Column, colElt->style().usedZoomForLength(), deviceScaleFactor));
+            result = chooseBorder(result, CollapsedBorderValue(colElt->borderAdjoiningCellStartBorder(), includeColor ? resolvedBorderColor(protect(colElt->style()), startColorProperty) : Color(), BorderPrecedence::Column, colElt->style().usedZoomForLength(), deviceScaleFactor));
             if (!result.exists())
                 return result;
             // Next, apply the start border of the enclosing colgroup but only if it is adjacent to the cell's edge.
-            if (RenderTableCol* enclosingColumnGroup = colElt->enclosingColumnGroupIfAdjacentBefore()) {
-                result = chooseBorder(result, CollapsedBorderValue(enclosingColumnGroup->borderAdjoiningCellStartBorder(), includeColor ? resolvedBorderColor(enclosingColumnGroup->style(), startColorProperty) : Color(), BorderPrecedence::ColumnGroup, enclosingColumnGroup->style().usedZoomForLength(), deviceScaleFactor));
+            if (CheckedPtr enclosingColumnGroup = colElt->enclosingColumnGroupIfAdjacentBefore()) {
+                result = chooseBorder(result, CollapsedBorderValue(enclosingColumnGroup->borderAdjoiningCellStartBorder(), includeColor ? resolvedBorderColor(protect(enclosingColumnGroup->style()), startColorProperty) : Color(), BorderPrecedence::ColumnGroup, enclosingColumnGroup->style().usedZoomForLength(), deviceScaleFactor));
                 if (!result.exists())
                     return result;
             }
@@ -830,21 +823,21 @@ CollapsedBorderValue RenderTableCell::computeCollapsedStartBorder(IncludeBorderC
     
     // (6) The end border of the preceding column.
     if (cellBefore) {
-        if (RenderTableCol* colElt = table->colElement(col() - 1, &startColEdge, &endColEdge)) {
+        if (CheckedPtr colElt = table->colElement(col() - 1, &startColEdge, &endColEdge)) {
             if (colElt->isTableColumnGroup() && endColEdge) {
                 // The element is a colgroup and is also the last colgroup (in case of spanned colgroups).
-                result = chooseBorder(CollapsedBorderValue(colElt->borderAdjoiningCellAfter(*this), includeColor ? resolvedBorderColor(colElt->style(), endColorProperty) : Color(), BorderPrecedence::ColumnGroup, colElt->style().usedZoomForLength(), deviceScaleFactor), result);
+                result = chooseBorder(CollapsedBorderValue(colElt->borderAdjoiningCellAfter(*this), includeColor ? resolvedBorderColor(protect(colElt->style()), endColorProperty) : Color(), BorderPrecedence::ColumnGroup, colElt->style().usedZoomForLength(), deviceScaleFactor), result);
                 if (!result.exists())
                     return result;
             } else if (colElt->isTableColumn()) {
                 // Resolve the collapsing border against the col's border ignoring any 'span' as per HTML5.
-                result = chooseBorder(CollapsedBorderValue(colElt->borderAdjoiningCellAfter(*this), includeColor ? resolvedBorderColor(colElt->style(), endColorProperty) : Color(), BorderPrecedence::Column, colElt->style().usedZoomForLength(), deviceScaleFactor), result);
+                result = chooseBorder(CollapsedBorderValue(colElt->borderAdjoiningCellAfter(*this), includeColor ? resolvedBorderColor(protect(colElt->style()), endColorProperty) : Color(), BorderPrecedence::Column, colElt->style().usedZoomForLength(), deviceScaleFactor), result);
                 if (!result.exists())
                     return result;
                 // Next, if the previous col has a parent colgroup then its end border should be applied
                 // but only if it is adjacent to the cell's edge.
-                if (RenderTableCol* enclosingColumnGroup = colElt->enclosingColumnGroupIfAdjacentAfter()) {
-                    result = chooseBorder(CollapsedBorderValue(enclosingColumnGroup->borderAdjoiningCellEndBorder(), includeColor ? resolvedBorderColor(enclosingColumnGroup->style(), endColorProperty) : Color(), BorderPrecedence::ColumnGroup, enclosingColumnGroup->style().usedZoomForLength(), deviceScaleFactor), result);
+                if (CheckedPtr enclosingColumnGroup = colElt->enclosingColumnGroupIfAdjacentAfter()) {
+                    result = chooseBorder(CollapsedBorderValue(enclosingColumnGroup->borderAdjoiningCellEndBorder(), includeColor ? resolvedBorderColor(protect(enclosingColumnGroup->style()), endColorProperty) : Color(), BorderPrecedence::ColumnGroup, enclosingColumnGroup->style().usedZoomForLength(), deviceScaleFactor), result);
                     if (!result.exists())
                         return result;
                 }
@@ -854,7 +847,7 @@ CollapsedBorderValue RenderTableCell::computeCollapsedStartBorder(IncludeBorderC
 
     if (startBorderAdjoinsTable) {
         // (7) The table's start border.
-        result = chooseBorder(result, CollapsedBorderValue(table->style().borderStart(), includeColor ? resolvedBorderColor(table->style(), startColorProperty) : Color(), BorderPrecedence::Table, table->style().usedZoomForLength(), deviceScaleFactor));
+        result = chooseBorder(result, CollapsedBorderValue(table->style().borderStart(), includeColor ? resolvedBorderColor(protect(table->style()), startColorProperty) : Color(), BorderPrecedence::Table, table->style().usedZoomForLength(), deviceScaleFactor));
         if (!result.exists())
             return result;
     }
@@ -871,12 +864,12 @@ CollapsedBorderValue RenderTableCell::collapsedEndBorder(IncludeBorderColorOrNot
         return emptyBorder();
 
     if (table()->collapsedBordersAreValid())
-        return section()->cachedCollapsedBorder(*this, CollapsedBorderSide::End);
+        return protect(section())->cachedCollapsedBorder(*this, CollapsedBorderSide::End);
 
     CollapsedBorderValue result = computeCollapsedEndBorder(includeColor);
     setHasEmptyCollapsedBorder(CollapsedBorderSide::End, !result.width());
     if (includeColor && !m_hasEmptyCollapsedEndBorder)
-        section()->setCachedCollapsedBorder(*this, CollapsedBorderSide::End, result);
+        protect(section())->setCachedCollapsedBorder(*this, CollapsedBorderSide::End, result);
     return result;
 }
 
@@ -887,10 +880,10 @@ CollapsedBorderValue RenderTableCell::computeCollapsedEndBorder(IncludeBorderCol
     CSSPropertyID startColorProperty = includeColor
         ? CSSProperty::resolveDirectionAwareProperty(CSSPropertyID::BorderInlineStartColor, tableWritingMode()) : CSSPropertyID::Invalid;
     CSSPropertyID endColorProperty = includeColor ? CSSProperty::resolveDirectionAwareProperty(CSSPropertyID::BorderInlineEndColor, tableWritingMode()) : CSSPropertyID::Invalid;
-    auto deviceScaleFactor = style().deviceScaleFactor();
-    CollapsedBorderValue result = CollapsedBorderValue(style().borderEnd(tableWritingMode()), includeColor ? resolvedBorderColor(style(), endColorProperty) : Color(), BorderPrecedence::Cell, style().usedZoomForLength(), deviceScaleFactor);
+    auto deviceScaleFactor = document().deviceScaleFactor();
+    CollapsedBorderValue result = CollapsedBorderValue(style().borderEnd(tableWritingMode()), includeColor ? resolvedBorderColor(protect(style()), endColorProperty) : Color(), BorderPrecedence::Cell, style().usedZoomForLength(), deviceScaleFactor);
 
-    RenderTable* table = this->table();
+    CheckedPtr table = this->table();
     if (!table)
         return result;
     // Note: We have to use the effective column information instead of whether we have a cell after as a table doesn't
@@ -898,8 +891,8 @@ CollapsedBorderValue RenderTableCell::computeCollapsedEndBorder(IncludeBorderCol
     bool isEndColumn = table->colToEffCol(col() + colSpan() - 1) == table->numEffCols() - 1;
     // (2) The start border of the following cell.
     if (!isEndColumn) {
-        if (RenderTableCell* cellAfter = table->cellAfter(this)) {
-            CollapsedBorderValue cellAfterAdjoiningBorder = CollapsedBorderValue(cellAfter->borderAdjoiningCellBefore(*this), includeColor ? resolvedBorderColor(cellAfter->style(), startColorProperty) : Color(), BorderPrecedence::Cell, cellAfter->style().usedZoomForLength(), deviceScaleFactor);
+        if (CheckedPtr cellAfter = table->cellAfter(this)) {
+            CollapsedBorderValue cellAfterAdjoiningBorder = CollapsedBorderValue(cellAfter->borderAdjoiningCellBefore(*this), includeColor ? resolvedBorderColor(protect(cellAfter->style()), startColorProperty) : Color(), BorderPrecedence::Cell, cellAfter->style().usedZoomForLength(), deviceScaleFactor);
             result = chooseBorder(result, cellAfterAdjoiningBorder);
             if (!result.exists())
                 return result;
@@ -909,12 +902,12 @@ CollapsedBorderValue RenderTableCell::computeCollapsedEndBorder(IncludeBorderCol
     bool endBorderAdjoinsTable = hasEndBorderAdjoiningTable();
     if (endBorderAdjoinsTable) {
         // (3) Our row's end border.
-        result = chooseBorder(result, CollapsedBorderValue(row()->borderAdjoiningEndCell(*this), includeColor ? resolvedBorderColor(parent()->style(), endColorProperty) : Color(), BorderPrecedence::Row, row()->style().usedZoomForLength(), deviceScaleFactor));
+        result = chooseBorder(result, CollapsedBorderValue(row()->borderAdjoiningEndCell(*this), includeColor ? resolvedBorderColor(protect(parent()->style()), endColorProperty) : Color(), BorderPrecedence::Row, row()->style().usedZoomForLength(), deviceScaleFactor));
         if (!result.exists())
             return result;
         
         // (4) Our row group's end border.
-        result = chooseBorder(result, CollapsedBorderValue(section()->borderAdjoiningEndCell(*this), includeColor ? resolvedBorderColor(section()->style(), endColorProperty) : Color(), BorderPrecedence::RowGroup, section()->style().usedZoomForLength(), deviceScaleFactor));
+        result = chooseBorder(result, CollapsedBorderValue(section()->borderAdjoiningEndCell(*this), includeColor ? resolvedBorderColor(protect(section()->style()), endColorProperty) : Color(), BorderPrecedence::RowGroup, section()->style().usedZoomForLength(), deviceScaleFactor));
         if (!result.exists())
             return result;
     }
@@ -922,22 +915,22 @@ CollapsedBorderValue RenderTableCell::computeCollapsedEndBorder(IncludeBorderCol
     // (5) Our column and column group's end borders.
     bool startColEdge;
     bool endColEdge;
-    if (RenderTableCol* colElt = table->colElement(col() + colSpan() - 1, &startColEdge, &endColEdge)) {
+    if (CheckedPtr colElt = table->colElement(col() + colSpan() - 1, &startColEdge, &endColEdge)) {
         if (colElt->isTableColumnGroup() && endColEdge) {
             // The element is a colgroup and is also the last colgroup (in case of spanned colgroups).
-            result = chooseBorder(result, CollapsedBorderValue(colElt->borderAdjoiningCellEndBorder(), includeColor ? resolvedBorderColor(colElt->style(), endColorProperty) : Color(), BorderPrecedence::ColumnGroup, colElt->style().usedZoomForLength(), deviceScaleFactor));
+            result = chooseBorder(result, CollapsedBorderValue(colElt->borderAdjoiningCellEndBorder(), includeColor ? resolvedBorderColor(protect(colElt->style()), endColorProperty) : Color(), BorderPrecedence::ColumnGroup, colElt->style().usedZoomForLength(), deviceScaleFactor));
             if (!result.exists())
                 return result;
         } else if (!colElt->isTableColumnGroup()) {
             // First apply the end border of the column irrespective of whether it is spanned or not. This is as per
             // HTML5 which states that: "For the purposes of the CSS table model, the col element is expected to be
             // treated as if it was present as many times as its span attribute specifies".
-            result = chooseBorder(result, CollapsedBorderValue(colElt->borderAdjoiningCellEndBorder(), includeColor ? resolvedBorderColor(colElt->style(), endColorProperty) : Color(), BorderPrecedence::Column, colElt->style().usedZoomForLength(), deviceScaleFactor));
+            result = chooseBorder(result, CollapsedBorderValue(colElt->borderAdjoiningCellEndBorder(), includeColor ? resolvedBorderColor(protect(colElt->style()), endColorProperty) : Color(), BorderPrecedence::Column, colElt->style().usedZoomForLength(), deviceScaleFactor));
             if (!result.exists())
                 return result;
             // Next, if it has a parent colgroup then we apply its end border but only if it is adjacent to the cell.
-            if (RenderTableCol* enclosingColumnGroup = colElt->enclosingColumnGroupIfAdjacentAfter()) {
-                result = chooseBorder(result, CollapsedBorderValue(enclosingColumnGroup->borderAdjoiningCellEndBorder(), includeColor ? resolvedBorderColor(enclosingColumnGroup->style(), endColorProperty) : Color(), BorderPrecedence::ColumnGroup, enclosingColumnGroup->style().usedZoomForLength(), deviceScaleFactor));
+            if (CheckedPtr enclosingColumnGroup = colElt->enclosingColumnGroupIfAdjacentAfter()) {
+                result = chooseBorder(result, CollapsedBorderValue(enclosingColumnGroup->borderAdjoiningCellEndBorder(), includeColor ? resolvedBorderColor(protect(enclosingColumnGroup->style()), endColorProperty) : Color(), BorderPrecedence::ColumnGroup, enclosingColumnGroup->style().usedZoomForLength(), deviceScaleFactor));
                 if (!result.exists())
                     return result;
             }
@@ -946,20 +939,20 @@ CollapsedBorderValue RenderTableCell::computeCollapsedEndBorder(IncludeBorderCol
     
     // (6) The start border of the next column.
     if (!isEndColumn) {
-        if (RenderTableCol* colElt = table->colElement(col() + colSpan(), &startColEdge, &endColEdge)) {
+        if (CheckedPtr colElt = table->colElement(col() + colSpan(), &startColEdge, &endColEdge)) {
             if (colElt->isTableColumnGroup() && startColEdge) {
                 // This case is a colgroup without any col, we only compute it if it is adjacent to the cell's edge.
-                result = chooseBorder(result, CollapsedBorderValue(colElt->borderAdjoiningCellBefore(*this), includeColor ? resolvedBorderColor(colElt->style(), startColorProperty) : Color(), BorderPrecedence::ColumnGroup, colElt->style().usedZoomForLength(), deviceScaleFactor));
+                result = chooseBorder(result, CollapsedBorderValue(colElt->borderAdjoiningCellBefore(*this), includeColor ? resolvedBorderColor(protect(colElt->style()), startColorProperty) : Color(), BorderPrecedence::ColumnGroup, colElt->style().usedZoomForLength(), deviceScaleFactor));
                 if (!result.exists())
                     return result;
             } else if (colElt->isTableColumn()) {
                 // Resolve the collapsing border against the col's border ignoring any 'span' as per HTML5.
-                result = chooseBorder(result, CollapsedBorderValue(colElt->borderAdjoiningCellBefore(*this), includeColor ? resolvedBorderColor(colElt->style(), startColorProperty) : Color(), BorderPrecedence::Column, colElt->style().usedZoomForLength(), deviceScaleFactor));
+                result = chooseBorder(result, CollapsedBorderValue(colElt->borderAdjoiningCellBefore(*this), includeColor ? resolvedBorderColor(protect(colElt->style()), startColorProperty) : Color(), BorderPrecedence::Column, colElt->style().usedZoomForLength(), deviceScaleFactor));
                 if (!result.exists())
                     return result;
                 // If we have a parent colgroup, resolve the border only if it is adjacent to the cell.
-                if (RenderTableCol* enclosingColumnGroup = colElt->enclosingColumnGroupIfAdjacentBefore()) {
-                    result = chooseBorder(result, CollapsedBorderValue(enclosingColumnGroup->borderAdjoiningCellStartBorder(), includeColor ? resolvedBorderColor(enclosingColumnGroup->style(), startColorProperty) : Color(), BorderPrecedence::ColumnGroup, enclosingColumnGroup->style().usedZoomForLength(), deviceScaleFactor));
+                if (CheckedPtr enclosingColumnGroup = colElt->enclosingColumnGroupIfAdjacentBefore()) {
+                    result = chooseBorder(result, CollapsedBorderValue(enclosingColumnGroup->borderAdjoiningCellStartBorder(), includeColor ? resolvedBorderColor(protect(enclosingColumnGroup->style()), startColorProperty) : Color(), BorderPrecedence::ColumnGroup, enclosingColumnGroup->style().usedZoomForLength(), deviceScaleFactor));
                     if (!result.exists())
                         return result;
                 }
@@ -969,7 +962,7 @@ CollapsedBorderValue RenderTableCell::computeCollapsedEndBorder(IncludeBorderCol
 
     if (endBorderAdjoinsTable) {
         // (7) The table's end border.
-        result = chooseBorder(result, CollapsedBorderValue(table->style().borderEnd(), includeColor ? resolvedBorderColor(table->style(), endColorProperty) : Color(), BorderPrecedence::Table, table->style().usedZoomForLength(), deviceScaleFactor));
+        result = chooseBorder(result, CollapsedBorderValue(table->style().borderEnd(), includeColor ? resolvedBorderColor(protect(table->style()), endColorProperty) : Color(), BorderPrecedence::Table, table->style().usedZoomForLength(), deviceScaleFactor));
         if (!result.exists())
             return result;
     }
@@ -986,12 +979,12 @@ CollapsedBorderValue RenderTableCell::collapsedBeforeBorder(IncludeBorderColorOr
         return emptyBorder();
 
     if (table()->collapsedBordersAreValid())
-        return section()->cachedCollapsedBorder(*this, CollapsedBorderSide::Before);
+        return protect(section())->cachedCollapsedBorder(*this, CollapsedBorderSide::Before);
 
     CollapsedBorderValue result = computeCollapsedBeforeBorder(includeColor);
     setHasEmptyCollapsedBorder(CollapsedBorderSide::Before, !result.width());
     if (includeColor && !m_hasEmptyCollapsedBeforeBorder)
-        section()->setCachedCollapsedBorder(*this, CollapsedBorderSide::Before, result);
+        protect(section())->setCachedCollapsedBorder(*this, CollapsedBorderSide::Before, result);
     return result;
 }
 
@@ -1001,22 +994,22 @@ CollapsedBorderValue RenderTableCell::computeCollapsedBeforeBorder(IncludeBorder
     // (1) Our before border.
     CSSPropertyID beforeColorProperty = includeColor ? CSSProperty::resolveDirectionAwareProperty(CSSPropertyID::BorderBlockStartColor, tableWritingMode()) : CSSPropertyID::Invalid;
     CSSPropertyID afterColorProperty = includeColor ? CSSProperty::resolveDirectionAwareProperty(CSSPropertyID::BorderBlockEndColor, tableWritingMode()) : CSSPropertyID::Invalid;
-    auto deviceScaleFactor = style().deviceScaleFactor();
-    CollapsedBorderValue result = CollapsedBorderValue(style().borderBefore(tableWritingMode()), includeColor ? resolvedBorderColor(style(), beforeColorProperty) : Color(), BorderPrecedence::Cell, style().usedZoomForLength(), deviceScaleFactor);
+    auto deviceScaleFactor = document().deviceScaleFactor();
+    CollapsedBorderValue result = CollapsedBorderValue(style().borderBefore(tableWritingMode()), includeColor ? resolvedBorderColor(protect(style()), beforeColorProperty) : Color(), BorderPrecedence::Cell, style().usedZoomForLength(), deviceScaleFactor);
 
-    RenderTable* table = this->table();
+    CheckedPtr table = this->table();
     if (!table)
         return result;
-    RenderTableCell* previousCell = table->cellAbove(this);
+    CheckedPtr previousCell = table->cellAbove(this);
     if (previousCell) {
         // (2) A before cell's after border.
-        result = chooseBorder(CollapsedBorderValue(previousCell->style().borderAfter(tableWritingMode()), includeColor ? resolvedBorderColor(previousCell->style(), afterColorProperty) : Color(), BorderPrecedence::Cell, previousCell->style().usedZoomForLength(), deviceScaleFactor), result);
+        result = chooseBorder(CollapsedBorderValue(previousCell->style().borderAfter(tableWritingMode()), includeColor ? resolvedBorderColor(protect(previousCell->style()), afterColorProperty) : Color(), BorderPrecedence::Cell, previousCell->style().usedZoomForLength(), deviceScaleFactor), result);
         if (!result.exists())
             return result;
     }
     
     // (3) Our row's before border.
-    result = chooseBorder(result, CollapsedBorderValue(parent()->style().borderBefore(tableWritingMode()), includeColor ? resolvedBorderColor(parent()->style(), beforeColorProperty) : Color(), BorderPrecedence::Row, parent()->style().usedZoomForLength(), deviceScaleFactor));
+    result = chooseBorder(result, CollapsedBorderValue(parent()->style().borderBefore(tableWritingMode()), includeColor ? resolvedBorderColor(protect(parent()->style()), beforeColorProperty) : Color(), BorderPrecedence::Row, parent()->style().usedZoomForLength(), deviceScaleFactor));
     if (!result.exists())
         return result;
     
@@ -1029,24 +1022,24 @@ CollapsedBorderValue RenderTableCell::computeCollapsedBeforeBorder(IncludeBorder
             previousRow = previousCell->section()->lastRow();
     
         if (previousRow) {
-            result = chooseBorder(CollapsedBorderValue(previousRow->style().borderAfter(tableWritingMode()), includeColor ? resolvedBorderColor(previousRow->style(), afterColorProperty) : Color(), BorderPrecedence::Row, previousRow->style().usedZoomForLength(), deviceScaleFactor), result);
+            result = chooseBorder(CollapsedBorderValue(previousRow->style().borderAfter(tableWritingMode()), includeColor ? resolvedBorderColor(protect(previousRow->style()), afterColorProperty) : Color(), BorderPrecedence::Row, previousRow->style().usedZoomForLength(), deviceScaleFactor), result);
             if (!result.exists())
                 return result;
         }
     }
     
     // Now check row groups.
-    RenderTableSection* currSection = section();
+    CheckedPtr currSection = section();
     if (!rowIndex()) {
         // (5) Our row group's before border.
-        result = chooseBorder(result, CollapsedBorderValue(currSection->style().borderBefore(tableWritingMode()), includeColor ? resolvedBorderColor(currSection->style(), beforeColorProperty) : Color(), BorderPrecedence::RowGroup, currSection->style().usedZoomForLength(), deviceScaleFactor));
+        result = chooseBorder(result, CollapsedBorderValue(currSection->style().borderBefore(tableWritingMode()), includeColor ? resolvedBorderColor(protect(currSection->style()), beforeColorProperty) : Color(), BorderPrecedence::RowGroup, currSection->style().usedZoomForLength(), deviceScaleFactor));
         if (!result.exists())
             return result;
         
         // (6) Previous row group's after border.
         currSection = table->sectionAbove(currSection, SkipEmptySections::Yes);
         if (currSection) {
-            result = chooseBorder(CollapsedBorderValue(currSection->style().borderAfter(tableWritingMode()), includeColor ? resolvedBorderColor(currSection->style(), afterColorProperty) : Color(), BorderPrecedence::RowGroup, currSection->style().usedZoomForLength(), deviceScaleFactor), result);
+            result = chooseBorder(CollapsedBorderValue(currSection->style().borderAfter(tableWritingMode()), includeColor ? resolvedBorderColor(protect(currSection->style()), afterColorProperty) : Color(), BorderPrecedence::RowGroup, currSection->style().usedZoomForLength(), deviceScaleFactor), result);
             if (!result.exists())
                 return result;
         }
@@ -1054,20 +1047,20 @@ CollapsedBorderValue RenderTableCell::computeCollapsedBeforeBorder(IncludeBorder
     
     if (!currSection) {
         // (8) Our column and column group's before borders.
-        RenderTableCol* colElt = table->colElement(col());
+        CheckedPtr colElt = table->colElement(col());
         if (colElt) {
-            result = chooseBorder(result, CollapsedBorderValue(colElt->style().borderBefore(tableWritingMode()), includeColor ? resolvedBorderColor(colElt->style(), beforeColorProperty) : Color(), BorderPrecedence::Column, colElt->style().usedZoomForLength(), deviceScaleFactor));
+            result = chooseBorder(result, CollapsedBorderValue(colElt->style().borderBefore(tableWritingMode()), includeColor ? resolvedBorderColor(protect(colElt->style()), beforeColorProperty) : Color(), BorderPrecedence::Column, colElt->style().usedZoomForLength(), deviceScaleFactor));
             if (!result.exists())
                 return result;
-            if (RenderTableCol* enclosingColumnGroup = colElt->enclosingColumnGroup()) {
-                result = chooseBorder(result, CollapsedBorderValue(enclosingColumnGroup->style().borderBefore(tableWritingMode()), includeColor ? resolvedBorderColor(enclosingColumnGroup->style(), beforeColorProperty) : Color(), BorderPrecedence::ColumnGroup, enclosingColumnGroup->style().usedZoomForLength(), deviceScaleFactor));
+            if (CheckedPtr enclosingColumnGroup = colElt->enclosingColumnGroup()) {
+                result = chooseBorder(result, CollapsedBorderValue(enclosingColumnGroup->style().borderBefore(tableWritingMode()), includeColor ? resolvedBorderColor(protect(enclosingColumnGroup->style()), beforeColorProperty) : Color(), BorderPrecedence::ColumnGroup, enclosingColumnGroup->style().usedZoomForLength(), deviceScaleFactor));
                 if (!result.exists())
                     return result;
             }
         }
         
         // (9) The table's before border.
-        result = chooseBorder(result, CollapsedBorderValue(table->style().borderBefore(), includeColor ? resolvedBorderColor(table->style(), beforeColorProperty) : Color(), BorderPrecedence::Table, table->style().usedZoomForLength(), deviceScaleFactor));
+        result = chooseBorder(result, CollapsedBorderValue(table->style().borderBefore(), includeColor ? resolvedBorderColor(protect(table->style()), beforeColorProperty) : Color(), BorderPrecedence::Table, table->style().usedZoomForLength(), deviceScaleFactor));
         if (!result.exists())
             return result;
     }
@@ -1084,12 +1077,12 @@ CollapsedBorderValue RenderTableCell::collapsedAfterBorder(IncludeBorderColorOrN
         return emptyBorder();
 
     if (table()->collapsedBordersAreValid())
-        return section()->cachedCollapsedBorder(*this, CollapsedBorderSide::After);
+        return protect(section())->cachedCollapsedBorder(*this, CollapsedBorderSide::After);
 
     CollapsedBorderValue result = computeCollapsedAfterBorder(includeColor);
     setHasEmptyCollapsedBorder(CollapsedBorderSide::After, !result.width());
     if (includeColor && !m_hasEmptyCollapsedAfterBorder)
-        section()->setCachedCollapsedBorder(*this, CollapsedBorderSide::After, result);
+        protect(section())->setCachedCollapsedBorder(*this, CollapsedBorderSide::After, result);
     return result;
 }
 
@@ -1099,16 +1092,16 @@ CollapsedBorderValue RenderTableCell::computeCollapsedAfterBorder(IncludeBorderC
     // (1) Our after border.
     CSSPropertyID beforeColorProperty = includeColor ? CSSProperty::resolveDirectionAwareProperty(CSSPropertyID::BorderBlockStartColor, tableWritingMode()) : CSSPropertyID::Invalid;
     CSSPropertyID afterColorProperty = includeColor ? CSSProperty::resolveDirectionAwareProperty(CSSPropertyID::BorderBlockEndColor, tableWritingMode()) : CSSPropertyID::Invalid;
-    auto deviceScaleFactor = style().deviceScaleFactor();
-    CollapsedBorderValue result = CollapsedBorderValue(style().borderAfter(tableWritingMode()), includeColor ? resolvedBorderColor(style(), afterColorProperty) : Color(), BorderPrecedence::Cell, style().usedZoomForLength(), deviceScaleFactor);
+    auto deviceScaleFactor = document().deviceScaleFactor();
+    CollapsedBorderValue result = CollapsedBorderValue(style().borderAfter(tableWritingMode()), includeColor ? resolvedBorderColor(protect(style()), afterColorProperty) : Color(), BorderPrecedence::Cell, style().usedZoomForLength(), deviceScaleFactor);
 
-    RenderTable* table = this->table();
+    CheckedPtr table = this->table();
     if (!table)
         return result;
-    RenderTableCell* nextCell = table->cellBelow(this);
+    CheckedPtr nextCell = table->cellBelow(this);
     if (nextCell) {
         // (2) An after cell's before border.
-        result = chooseBorder(result, CollapsedBorderValue(nextCell->style().borderBefore(tableWritingMode()), includeColor ? resolvedBorderColor(nextCell->style(), beforeColorProperty) : Color(), BorderPrecedence::Cell, nextCell->style().usedZoomForLength(), deviceScaleFactor));
+        result = chooseBorder(result, CollapsedBorderValue(nextCell->style().borderBefore(tableWritingMode()), includeColor ? resolvedBorderColor(protect(nextCell->style()), beforeColorProperty) : Color(), BorderPrecedence::Cell, nextCell->style().usedZoomForLength(), deviceScaleFactor));
         if (!result.exists())
             return result;
     }
@@ -1118,30 +1111,30 @@ CollapsedBorderValue RenderTableCell::computeCollapsedAfterBorder(IncludeBorderC
     // of the last row in the span, not the first row.
     size_t lastRowIndex = rowIndex() + rowSpan() - 1;
     if (CheckedPtr lastRowInSpan = section()->rowRendererAt(lastRowIndex)) {
-        result = chooseBorder(result, CollapsedBorderValue(lastRowInSpan->style().borderAfter(tableWritingMode()), includeColor ? resolvedBorderColor(lastRowInSpan->style(), afterColorProperty) : Color(), BorderPrecedence::Row, lastRowInSpan->style().usedZoomForLength(), deviceScaleFactor));
+        result = chooseBorder(result, CollapsedBorderValue(lastRowInSpan->style().borderAfter(tableWritingMode()), includeColor ? resolvedBorderColor(protect(lastRowInSpan->style()), afterColorProperty) : Color(), BorderPrecedence::Row, lastRowInSpan->style().usedZoomForLength(), deviceScaleFactor));
         if (!result.exists())
             return result;
     }
 
     // (4) The next row's before border.
     if (nextCell) {
-        result = chooseBorder(result, CollapsedBorderValue(nextCell->parent()->style().borderBefore(tableWritingMode()), includeColor ? resolvedBorderColor(nextCell->parent()->style(), beforeColorProperty) : Color(), BorderPrecedence::Row, nextCell->parent()->style().usedZoomForLength(), deviceScaleFactor));
+        result = chooseBorder(result, CollapsedBorderValue(nextCell->parent()->style().borderBefore(tableWritingMode()), includeColor ? resolvedBorderColor(protect(nextCell->parent()->style()), beforeColorProperty) : Color(), BorderPrecedence::Row, nextCell->parent()->style().usedZoomForLength(), deviceScaleFactor));
         if (!result.exists())
             return result;
     }
     
     // Now check row groups.
-    RenderTableSection* currSection = section();
+    CheckedPtr currSection = section();
     if (rowIndex() + rowSpan() >= currSection->numRows()) {
         // (5) Our row group's after border.
-        result = chooseBorder(result, CollapsedBorderValue(currSection->style().borderAfter(tableWritingMode()), includeColor ? resolvedBorderColor(currSection->style(), afterColorProperty) : Color(), BorderPrecedence::RowGroup, currSection->style().usedZoomForLength(), deviceScaleFactor));
+        result = chooseBorder(result, CollapsedBorderValue(currSection->style().borderAfter(tableWritingMode()), includeColor ? resolvedBorderColor(protect(currSection->style()), afterColorProperty) : Color(), BorderPrecedence::RowGroup, currSection->style().usedZoomForLength(), deviceScaleFactor));
         if (!result.exists())
             return result;
         
         // (6) Following row group's before border.
         currSection = table->sectionBelow(currSection, SkipEmptySections::Yes);
         if (currSection) {
-            result = chooseBorder(result, CollapsedBorderValue(currSection->style().borderBefore(tableWritingMode()), includeColor ? resolvedBorderColor(currSection->style(), beforeColorProperty) : Color(), BorderPrecedence::RowGroup, currSection->style().usedZoomForLength(), deviceScaleFactor));
+            result = chooseBorder(result, CollapsedBorderValue(currSection->style().borderBefore(tableWritingMode()), includeColor ? resolvedBorderColor(protect(currSection->style()), beforeColorProperty) : Color(), BorderPrecedence::RowGroup, currSection->style().usedZoomForLength(), deviceScaleFactor));
             if (!result.exists())
                 return result;
         }
@@ -1149,19 +1142,19 @@ CollapsedBorderValue RenderTableCell::computeCollapsedAfterBorder(IncludeBorderC
     
     if (!currSection) {
         // (8) Our column and column group's after borders.
-        RenderTableCol* colElt = table->colElement(col());
+        CheckedPtr colElt = table->colElement(col());
         if (colElt) {
-            result = chooseBorder(result, CollapsedBorderValue(colElt->style().borderAfter(tableWritingMode()), includeColor ? resolvedBorderColor(colElt->style(), afterColorProperty) : Color(), BorderPrecedence::Column, colElt->style().usedZoomForLength(), deviceScaleFactor));
+            result = chooseBorder(result, CollapsedBorderValue(colElt->style().borderAfter(tableWritingMode()), includeColor ? resolvedBorderColor(protect(colElt->style()), afterColorProperty) : Color(), BorderPrecedence::Column, colElt->style().usedZoomForLength(), deviceScaleFactor));
             if (!result.exists()) return result;
-            if (RenderTableCol* enclosingColumnGroup = colElt->enclosingColumnGroup()) {
-                result = chooseBorder(result, CollapsedBorderValue(enclosingColumnGroup->style().borderAfter(tableWritingMode()), includeColor ? resolvedBorderColor(enclosingColumnGroup->style(), afterColorProperty) : Color(), BorderPrecedence::ColumnGroup, enclosingColumnGroup->style().usedZoomForLength(), deviceScaleFactor));
+            if (CheckedPtr enclosingColumnGroup = colElt->enclosingColumnGroup()) {
+                result = chooseBorder(result, CollapsedBorderValue(enclosingColumnGroup->style().borderAfter(tableWritingMode()), includeColor ? resolvedBorderColor(protect(enclosingColumnGroup->style()), afterColorProperty) : Color(), BorderPrecedence::ColumnGroup, enclosingColumnGroup->style().usedZoomForLength(), deviceScaleFactor));
                 if (!result.exists())
                     return result;
             }
         }
         
         // (9) The table's after border.
-        result = chooseBorder(result, CollapsedBorderValue(table->style().borderAfter(tableWritingMode()), includeColor ? resolvedBorderColor(table->style(), afterColorProperty) : Color(), BorderPrecedence::Table, table->style().usedZoomForLength(), deviceScaleFactor));
+        result = chooseBorder(result, CollapsedBorderValue(table->style().borderAfter(tableWritingMode()), includeColor ? resolvedBorderColor(protect(table->style()), afterColorProperty) : Color(), BorderPrecedence::Table, table->style().usedZoomForLength(), deviceScaleFactor));
         if (!result.exists())
             return result;
     }
@@ -1169,37 +1162,41 @@ CollapsedBorderValue RenderTableCell::computeCollapsedAfterBorder(IncludeBorderC
     return result;    
 }
 
-inline CollapsedBorderValue RenderTableCell::cachedCollapsedLeftBorder(const WritingMode writingMode) const
+CollapsedBorderValue RenderTableCell::cachedCollapsedLeftBorder(const WritingMode writingMode) const
 {
+    CheckedPtr section = this->section();
     if (writingMode.isHorizontal())
-        return writingMode.isInlineLeftToRight() ? section()->cachedCollapsedBorder(*this, CollapsedBorderSide::Start) : section()->cachedCollapsedBorder(*this, CollapsedBorderSide::End);
-    return writingMode.isBlockLeftToRight() ? section()->cachedCollapsedBorder(*this, CollapsedBorderSide::Before) : section()->cachedCollapsedBorder(*this, CollapsedBorderSide::After);
+        return writingMode.isInlineLeftToRight() ? section->cachedCollapsedBorder(*this, CollapsedBorderSide::Start) : section->cachedCollapsedBorder(*this, CollapsedBorderSide::End);
+    return writingMode.isBlockLeftToRight() ? section->cachedCollapsedBorder(*this, CollapsedBorderSide::Before) : section->cachedCollapsedBorder(*this, CollapsedBorderSide::After);
 }
 
-inline CollapsedBorderValue RenderTableCell::cachedCollapsedRightBorder(const WritingMode writingMode) const
+CollapsedBorderValue RenderTableCell::cachedCollapsedRightBorder(const WritingMode writingMode) const
 {
+    CheckedPtr section = this->section();
     if (writingMode.isHorizontal())
-        return writingMode.isInlineLeftToRight() ? section()->cachedCollapsedBorder(*this, CollapsedBorderSide::End) : section()->cachedCollapsedBorder(*this, CollapsedBorderSide::Start);
-    return writingMode.isBlockLeftToRight() ? section()->cachedCollapsedBorder(*this, CollapsedBorderSide::After) : section()->cachedCollapsedBorder(*this, CollapsedBorderSide::Before);
+        return writingMode.isInlineLeftToRight() ? section->cachedCollapsedBorder(*this, CollapsedBorderSide::End) : section->cachedCollapsedBorder(*this, CollapsedBorderSide::Start);
+    return writingMode.isBlockLeftToRight() ? section->cachedCollapsedBorder(*this, CollapsedBorderSide::After) : section->cachedCollapsedBorder(*this, CollapsedBorderSide::Before);
 }
 
-inline CollapsedBorderValue RenderTableCell::cachedCollapsedTopBorder(const WritingMode writingMode) const
+CollapsedBorderValue RenderTableCell::cachedCollapsedTopBorder(const WritingMode writingMode) const
 {
+    CheckedPtr section = this->section();
     if (writingMode.isHorizontal())
-        return writingMode.isBlockTopToBottom() ? section()->cachedCollapsedBorder(*this, CollapsedBorderSide::Before) : section()->cachedCollapsedBorder(*this, CollapsedBorderSide::After);
-    return writingMode.isInlineTopToBottom() ? section()->cachedCollapsedBorder(*this, CollapsedBorderSide::Start) : section()->cachedCollapsedBorder(*this, CollapsedBorderSide::End);
+        return writingMode.isBlockTopToBottom() ? section->cachedCollapsedBorder(*this, CollapsedBorderSide::Before) : section->cachedCollapsedBorder(*this, CollapsedBorderSide::After);
+    return writingMode.isInlineTopToBottom() ? section->cachedCollapsedBorder(*this, CollapsedBorderSide::Start) : section->cachedCollapsedBorder(*this, CollapsedBorderSide::End);
 }
 
-inline CollapsedBorderValue RenderTableCell::cachedCollapsedBottomBorder(const WritingMode writingMode) const
+CollapsedBorderValue RenderTableCell::cachedCollapsedBottomBorder(const WritingMode writingMode) const
 {
+    CheckedPtr section = this->section();
     if (writingMode.isHorizontal())
-        return writingMode.isBlockTopToBottom() ? section()->cachedCollapsedBorder(*this, CollapsedBorderSide::After) : section()->cachedCollapsedBorder(*this, CollapsedBorderSide::Before);
-    return writingMode.isInlineTopToBottom() ? section()->cachedCollapsedBorder(*this, CollapsedBorderSide::End) : section()->cachedCollapsedBorder(*this, CollapsedBorderSide::Start);
+        return writingMode.isBlockTopToBottom() ? section->cachedCollapsedBorder(*this, CollapsedBorderSide::After) : section->cachedCollapsedBorder(*this, CollapsedBorderSide::Before);
+    return writingMode.isInlineTopToBottom() ? section->cachedCollapsedBorder(*this, CollapsedBorderSide::End) : section->cachedCollapsedBorder(*this, CollapsedBorderSide::Start);
 }
 
 RectEdges<LayoutUnit> RenderTableCell::borderWidths() const
 {
-    RenderTable* table = this->table();
+    CheckedPtr table = this->table();
     if (!table)
         return RenderBlockFlow::borderWidths();
 
@@ -1216,7 +1213,7 @@ RectEdges<LayoutUnit> RenderTableCell::borderWidths() const
 
 LayoutUnit RenderTableCell::borderLeft() const
 {
-    RenderTable* table = this->table();
+    CheckedPtr table = this->table();
     if (!table)
         return RenderBlockFlow::borderLeft();
     return table->collapseBorders() ? borderHalfLeft(false) : RenderBlockFlow::borderLeft();
@@ -1224,7 +1221,7 @@ LayoutUnit RenderTableCell::borderLeft() const
 
 LayoutUnit RenderTableCell::borderRight() const
 {
-    RenderTable* table = this->table();
+    CheckedPtr table = this->table();
     if (!table)
         return RenderBlockFlow::borderRight();
     return table->collapseBorders() ? borderHalfRight(false) : RenderBlockFlow::borderRight();
@@ -1232,7 +1229,7 @@ LayoutUnit RenderTableCell::borderRight() const
 
 LayoutUnit RenderTableCell::borderTop() const
 {
-    RenderTable* table = this->table();
+    CheckedPtr table = this->table();
     if (!table)
         return RenderBlockFlow::borderTop();
     return table->collapseBorders() ? borderHalfTop(false) : RenderBlockFlow::borderTop();
@@ -1240,7 +1237,7 @@ LayoutUnit RenderTableCell::borderTop() const
 
 LayoutUnit RenderTableCell::borderBottom() const
 {
-    RenderTable* table = this->table();
+    CheckedPtr table = this->table();
     if (!table)
         return RenderBlockFlow::borderBottom();
     return table->collapseBorders() ? borderHalfBottom(false) : RenderBlockFlow::borderBottom();
@@ -1250,7 +1247,7 @@ LayoutUnit RenderTableCell::borderBottom() const
 // work with different block flow values instead of being hard-coded to top-to-bottom.
 LayoutUnit RenderTableCell::borderStart() const
 {
-    RenderTable* table = this->table();
+    CheckedPtr table = this->table();
     if (!table)
         return RenderBlockFlow::borderStart();
     return table->collapseBorders() ? borderHalfStart(false) : RenderBlockFlow::borderStart();
@@ -1258,7 +1255,7 @@ LayoutUnit RenderTableCell::borderStart() const
 
 LayoutUnit RenderTableCell::borderEnd() const
 {
-    RenderTable* table = this->table();
+    CheckedPtr table = this->table();
     if (!table)
         return RenderBlockFlow::borderEnd();
     return table->collapseBorders() ? borderHalfEnd(false) : RenderBlockFlow::borderEnd();
@@ -1266,7 +1263,7 @@ LayoutUnit RenderTableCell::borderEnd() const
 
 LayoutUnit RenderTableCell::borderBefore() const
 {
-    RenderTable* table = this->table();
+    CheckedPtr table = this->table();
     if (!table)
         return RenderBlockFlow::borderBefore();
     return table->collapseBorders() ? borderHalfBefore(false) : RenderBlockFlow::borderBefore();
@@ -1274,7 +1271,7 @@ LayoutUnit RenderTableCell::borderBefore() const
 
 LayoutUnit RenderTableCell::borderAfter() const
 {
-    RenderTable* table = this->table();
+    CheckedPtr table = this->table();
     if (!table)
         return RenderBlockFlow::borderAfter();
     return table->collapseBorders() ? borderHalfAfter(false) : RenderBlockFlow::borderAfter();
@@ -1344,62 +1341,6 @@ LayoutUnit RenderTableCell::borderHalfAfter(bool outer) const
     return 0;
 }
 
-void RenderTableCell::paint(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
-{
-    ASSERT(paintInfo.phase != PaintPhase::CollapsedTableBorders);
-    RenderBlockFlow::paint(paintInfo, paintOffset);
-}
-
-struct CollapsedBorder {
-    CollapsedBorderValue borderValue;
-    BoxSide side;
-    bool shouldPaint;
-    LayoutUnit x1;
-    LayoutUnit y1;
-    LayoutUnit x2;
-    LayoutUnit y2;
-    BorderStyle style;
-};
-
-class CollapsedBorders {
-public:
-    CollapsedBorders()
-        : m_count(0)
-    {
-    }
-    
-    void addBorder(const CollapsedBorderValue& borderValue, BoxSide borderSide, bool shouldPaint,
-        LayoutUnit x1, LayoutUnit y1, LayoutUnit x2, LayoutUnit y2, BorderStyle borderStyle)
-    {
-        if (borderValue.exists() && shouldPaint) {
-            m_borders[m_count].borderValue = borderValue;
-            m_borders[m_count].side = borderSide;
-            m_borders[m_count].shouldPaint = shouldPaint;
-            m_borders[m_count].x1 = x1;
-            m_borders[m_count].x2 = x2;
-            m_borders[m_count].y1 = y1;
-            m_borders[m_count].y2 = y2;
-            m_borders[m_count].style = borderStyle;
-            m_count++;
-        }
-    }
-
-    NODELETE CollapsedBorder* nextBorder()
-    {
-        for (unsigned i = 0; i < m_count; i++) {
-            if (m_borders[i].borderValue.exists() && m_borders[i].shouldPaint) {
-                m_borders[i].shouldPaint = false;
-                return &m_borders[i];
-            }
-        }
-        
-        return 0;
-    }
-    
-    std::array<CollapsedBorder, 4> m_borders;
-    unsigned m_count;
-};
-
 static void addBorderStyle(RenderTable::CollapsedBorderValues& borderValues,
                            CollapsedBorderValue borderValue)
 {
@@ -1425,270 +1366,9 @@ void RenderTableCell::sortBorderValues(RenderTable::CollapsedBorderValues& borde
     std::ranges::sort(borderValues, compareBorders);
 }
 
-void RenderTableCell::paintCollapsedBorders(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
+bool RenderTableCell::isHiddenEmptyCell() const
 {
-    ASSERT(paintInfo.phase == PaintPhase::CollapsedTableBorders);
-
-    if (!paintInfo.shouldPaintWithinRoot(*this) || usedStyle().visibility() != UsedVisibility::Visible)
-        return;
-
-    LayoutRect localRepaintRect = paintInfo.rect;
-    LayoutRect paintRect = LayoutRect(paintOffset + location(), borderBoxSize());
-    if (paintRect.y() - table()->outerBorderTop() >= localRepaintRect.maxY())
-        return;
-
-    if (paintRect.maxY() + table()->outerBorderBottom() <= localRepaintRect.y())
-        return;
-
-    GraphicsContext& graphicsContext = paintInfo.context();
-    if (!table()->currentBorderValue() || graphicsContext.paintingDisabled())
-        return;
-
-    WritingMode writingMode = tableWritingMode();
-    CollapsedBorderValue leftVal = cachedCollapsedLeftBorder(writingMode);
-    CollapsedBorderValue rightVal = cachedCollapsedRightBorder(writingMode);
-    CollapsedBorderValue topVal = cachedCollapsedTopBorder(writingMode);
-    CollapsedBorderValue bottomVal = cachedCollapsedBottomBorder(writingMode);
-
-    // Adjust our x/y/width/height so that we paint the collapsed borders at the correct location.
-    LayoutUnit topWidth = topVal.width();
-    LayoutUnit bottomWidth = bottomVal.width();
-    LayoutUnit leftWidth = leftVal.width();
-    LayoutUnit rightWidth = rightVal.width();
-
-    float deviceScaleFactor = document().deviceScaleFactor();
-    LayoutUnit leftHalfCollapsedBorder = CollapsedBorderValue::adjustedCollapsedBorderWidth(leftWidth , deviceScaleFactor, false);
-    LayoutUnit topHalfCollapsedBorder = CollapsedBorderValue::adjustedCollapsedBorderWidth(topWidth, deviceScaleFactor, false);
-    LayoutUnit rightHalfCollapsedBorder = CollapsedBorderValue::adjustedCollapsedBorderWidth(rightWidth, deviceScaleFactor, true);
-    LayoutUnit bottomHalfCollapsedBorder = CollapsedBorderValue::adjustedCollapsedBorderWidth(bottomWidth, deviceScaleFactor, true);
-    
-    LayoutRect borderRect = LayoutRect(paintRect.x() - leftHalfCollapsedBorder,
-        paintRect.y() - topHalfCollapsedBorder,
-        paintRect.width() + leftHalfCollapsedBorder + rightHalfCollapsedBorder,
-        paintRect.height() + topHalfCollapsedBorder + bottomHalfCollapsedBorder);
-
-    BorderStyle topStyle = collapsedBorderStyle(topVal.style());
-    BorderStyle bottomStyle = collapsedBorderStyle(bottomVal.style());
-    BorderStyle leftStyle = collapsedBorderStyle(leftVal.style());
-    BorderStyle rightStyle = collapsedBorderStyle(rightVal.style());
-    
-    bool renderTop = topStyle > BorderStyle::Hidden && !topVal.isTransparent() && floorToDevicePixel(topWidth, deviceScaleFactor);
-    bool renderBottom = bottomStyle > BorderStyle::Hidden && !bottomVal.isTransparent() && floorToDevicePixel(bottomWidth, deviceScaleFactor);
-    bool renderLeft = leftStyle > BorderStyle::Hidden && !leftVal.isTransparent() && floorToDevicePixel(leftWidth, deviceScaleFactor);
-    bool renderRight = rightStyle > BorderStyle::Hidden && !rightVal.isTransparent() && floorToDevicePixel(rightWidth, deviceScaleFactor);
-
-    // We never paint diagonals at the joins.  We simply let the border with the highest
-    // precedence paint on top of borders with lower precedence.  
-    CollapsedBorders borders;
-    borders.addBorder(topVal, BoxSide::Top, renderTop, borderRect.x(), borderRect.y(), borderRect.maxX(), borderRect.y() + topWidth, topStyle);
-    borders.addBorder(bottomVal, BoxSide::Bottom, renderBottom, borderRect.x(), borderRect.maxY() - bottomWidth, borderRect.maxX(), borderRect.maxY(), bottomStyle);
-    borders.addBorder(leftVal, BoxSide::Left, renderLeft, borderRect.x(), borderRect.y(), borderRect.x() + leftWidth, borderRect.maxY(), leftStyle);
-    borders.addBorder(rightVal, BoxSide::Right, renderRight, borderRect.maxX() - rightWidth, borderRect.y(), borderRect.maxX(), borderRect.maxY(), rightStyle);
-
-    bool antialias = BorderPainter::shouldAntialiasLines(graphicsContext);
-    
-    for (CollapsedBorder* border = borders.nextBorder(); border; border = borders.nextBorder()) {
-        if (border->borderValue.isSameIgnoringColor(*table()->currentBorderValue()))
-            BorderPainter::drawLineForBoxSide(graphicsContext, protect(document()), LayoutRect(LayoutPoint(border->x1, border->y1), LayoutPoint(border->x2, border->y2)), border->side,
-                border->borderValue.color(), border->style, 0, 0, antialias);
-    }
-}
-
-NODELETE static LayoutRect backgroundRectForRow(const RenderBox& tableRow, const RenderTable& table)
-{
-    LayoutRect rect = { tableRow.location(), tableRow.borderBoxSize() };
-    if (!table.collapseBorders()) {
-        // Row border boxes include unwanted hSpacing on both inline ends.
-        auto hSpacing = table.hBorderSpacing();
-        LayoutUnit vSpacing = 0_lu;
-        if (table.writingMode().isHorizontal())
-            rect.contract({ vSpacing, hSpacing, vSpacing, hSpacing });
-        else
-            rect.contract({ hSpacing, vSpacing, hSpacing, vSpacing });
-    }
-    return rect;
-}
-
-NODELETE static LayoutRect backgroundRectForSection(const RenderTableSection& tableSection, const RenderTable& table)
-{
-    LayoutRect rect = { { }, tableSection.borderBoxSize() };
-    if (!table.collapseBorders()) {
-        auto hSpacing = table.hBorderSpacing();
-        auto vSpacing = table.vBorderSpacing();
-        // All sections' size()s include unwanted vSpacing at the block-end
-        // position. The first section's size() includes additional unwanted
-        // vSpacing at the block-start position. All sections' size()s include
-        // unwanted hSpacing on both inline ends.
-        auto beforeBlockSpacing = &tableSection == table.topSection() ? vSpacing : 0_lu;
-        if (table.writingMode().isHorizontal())
-            rect.contract({ beforeBlockSpacing, hSpacing, vSpacing, hSpacing });
-        else if (table.writingMode().isBlockFlipped())
-            rect.contract({ hSpacing, beforeBlockSpacing, hSpacing, vSpacing });
-        else
-            rect.contract({ hSpacing, vSpacing, hSpacing, beforeBlockSpacing });
-    }
-    return rect;
-}
-
-void RenderTableCell::paintBackgroundsBehindCell(PaintInfo& paintInfo, LayoutPoint paintOffset, RenderBox* backgroundObject, LayoutPoint backgroundPaintOffset)
-{
-    ASSERT(backgroundObject);
-
-    if (!paintInfo.shouldPaintWithinRoot(*this))
-        return;
-
-    if (usedStyle().visibility() != UsedVisibility::Visible)
-        return;
-
-    RenderTable* tableElt = table();
-    if (!tableElt->collapseBorders() && style().emptyCells() == EmptyCell::Hide && !firstChild())
-        return;
-
-    const auto& style = backgroundObject->style();
-    auto& bgLayers = style.backgroundLayers();
-
-    auto color = style.visitedDependentUsedBackgroundColor();
-    if (!Style::hasImageInAnyLayer(bgLayers) && !color.isVisible())
-        return;
-
-    Style::ColorResolver colorResolver { style };
-    color = colorResolver.colorApplyingColorFilter(color);
-
-    LayoutPoint adjustedPaintOffset = paintOffset;
-    if (backgroundObject != this)
-        adjustedPaintOffset.moveBy(location());
-
-    // Background images attached to the row or row group must span the row
-    // or row group. Draw them at the backgroundObject's dimensions, but
-    // clipped to this cell.
-    // FIXME: This should also apply to columns and column groups.
-    bool paintBackgroundObject = backgroundObject != this && Style::hasImageInAnyLayer(bgLayers) && !is<RenderTableCol>(backgroundObject);
-    // We have to clip here because the background would paint
-    // on top of the borders otherwise. This only matters for cells and rows.
-    bool shouldClip = paintBackgroundObject || (backgroundObject->hasLayer() && (backgroundObject == this || backgroundObject == parent()) && tableElt->collapseBorders());
-    GraphicsContextStateSaver stateSaver(paintInfo.context(), shouldClip);
-    if (paintBackgroundObject)
-        paintInfo.context().clip({ adjustedPaintOffset, borderBoxSize() });
-    else if (shouldClip) {
-        LayoutRect clipRect(adjustedPaintOffset.x() + borderLeft(), adjustedPaintOffset.y() + borderTop(),
-            borderBoxWidth() - borderLeft() - borderRight(), borderBoxHeight() - borderTop() - borderBottom());
-        paintInfo.context().clip(clipRect);
-    }
-    LayoutRect fillRect;
-    if (paintBackgroundObject) {
-        if (auto* tableSectionRenderer = dynamicDowncast<RenderTableSection>(backgroundObject))
-            fillRect = backgroundRectForSection(*tableSectionRenderer, *tableElt);
-        else
-            fillRect = backgroundRectForRow(*backgroundObject, *tableElt);
-        fillRect.moveBy(backgroundPaintOffset);
-    } else
-        fillRect = LayoutRect { adjustedPaintOffset, borderBoxSize() };
-
-    // When painting a cell's own background with collapsed borders, inset the
-    // fill rect at the table's outer edges to match this cell's collapsed
-    // border extent. The cell's allocated width includes space for the maximum
-    // collapsed border inner halves across all cells in the same column. If
-    // this cell has narrower borders at the table edge, its background should
-    // not paint into that extra space. Interior column edges are not adjusted
-    // so that cell backgrounds remain continuous across the row.
-    if (backgroundObject == this && tableElt->collapseBorders()) {
-        bool isFirstColumn = !tableElt->colToEffCol(col());
-        bool isLastColumn = tableElt->colToEffCol(col() + colSpan() - 1) == tableElt->numEffCols() - 1;
-
-        LayoutUnit leftInset;
-        LayoutUnit rightInset;
-
-        if (isFirstColumn || isLastColumn) {
-            LayoutUnit cellLeftHalf = isFirstColumn ? borderHalfLeft(false) : 0_lu;
-            LayoutUnit cellRightHalf = isLastColumn ? borderHalfRight(false) : 0_lu;
-            LayoutUnit maxLeftHalf = cellLeftHalf;
-            LayoutUnit maxRightHalf = cellRightHalf;
-
-            for (auto* cell = tableElt->cellAbove(this); cell; cell = tableElt->cellAbove(cell)) {
-                if (isFirstColumn)
-                    maxLeftHalf = std::max(maxLeftHalf, cell->borderHalfLeft(false));
-                if (isLastColumn)
-                    maxRightHalf = std::max(maxRightHalf, cell->borderHalfRight(false));
-            }
-            for (auto* cell = tableElt->cellBelow(this); cell; cell = tableElt->cellBelow(cell)) {
-                if (isFirstColumn)
-                    maxLeftHalf = std::max(maxLeftHalf, cell->borderHalfLeft(false));
-                if (isLastColumn)
-                    maxRightHalf = std::max(maxRightHalf, cell->borderHalfRight(false));
-            }
-
-            leftInset = maxLeftHalf - cellLeftHalf;
-            rightInset = maxRightHalf - cellRightHalf;
-        }
-
-        if (leftInset || rightInset) {
-            fillRect.shiftXEdgeBy(leftInset);
-            fillRect.shiftMaxXEdgeBy(-rightInset);
-        }
-    }
-
-    auto compositeOp = protect(document())->compositeOperatorForBackgroundColor(color, *this);
-
-    BackgroundPainter painter { *this, paintInfo };
-
-    bool hasBackgroundClipText = false;
-    for (auto& backgroundLayer : style.backgroundLayers().usedValues()) {
-        if (backgroundLayer.clip() == FillBox::Text)
-            hasBackgroundClipText = true;
-    }
-
-    if (backgroundObject != this && !hasBackgroundClipText) {
-        painter.setOverrideClip(FillBox::BorderBox);
-        painter.setOverrideOrigin(FillBox::BorderBox);
-    }
-    painter.paintFillLayers(color, bgLayers, style.usedZoomForLength(), fillRect, BleedAvoidance::None, compositeOp, backgroundObject);
-}
-
-void RenderTableCell::paintBoxDecorations(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
-{
-    if (!paintInfo.shouldPaintWithinRoot(*this))
-        return;
-
-    RenderTable* table = this->table();
-    if (!table->collapseBorders() && style().emptyCells() == EmptyCell::Hide && !firstChild())
-        return;
-
-    LayoutRect paintRect = LayoutRect(paintOffset, borderBoxSize());
-    adjustBorderBoxRectForPainting(paintRect);
-
-    BackgroundPainter backgroundPainter { *this, paintInfo };
-    backgroundPainter.paintBoxShadow(paintRect, usedStyle(), Style::ShadowStyle::Normal);
-
-    // Paint our cell background.
-    paintBackgroundsBehindCell(paintInfo, paintOffset, this, paintOffset);
-
-    // For collapsed borders, we expand from inner edge to outer edge for inset shadow painting.
-    LayoutRect insetShadowRect = paintRect;
-    if (table->collapseBorders())
-        insetShadowRect.expand(RectEdges<LayoutUnit> { borderTop(), borderRight(), borderBottom(), borderLeft() });
-
-    backgroundPainter.paintBoxShadow(insetShadowRect, usedStyle(), Style::ShadowStyle::Inset);
-
-    if (!style().border().hasBorder() || table->collapseBorders())
-        return;
-
-    BorderPainter borderPainter { *this, paintInfo };
-    borderPainter.paintBorder(paintRect, usedStyle());
-}
-
-void RenderTableCell::paintMask(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
-{
-    if (usedStyle().visibility() != UsedVisibility::Visible || paintInfo.phase != PaintPhase::Mask)
-        return;
-
-    RenderTable* tableElt = table();
-    if (!tableElt->collapseBorders() && style().emptyCells() == EmptyCell::Hide && !firstChild())
-        return;
-   
-    LayoutRect paintRect = LayoutRect(paintOffset, borderBoxSize());
-    adjustBorderBoxRectForPainting(paintRect);
-
-    paintMaskImages(paintInfo, paintRect);
+    return !table()->collapseBorders() && style().emptyCells() == EmptyCell::Hide && !firstChild();
 }
 
 void RenderTableCell::scrollbarsChanged(bool horizontalScrollbarChanged, bool verticalScrollbarChanged)

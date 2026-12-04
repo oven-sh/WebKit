@@ -25,6 +25,7 @@
 #pragma once
 
 #include "SVGImageInstance.h"
+#include <wtf/Borrow.h>
 #include <wtf/Noncopyable.h>
 #include <wtf/TZoneMalloc.h>
 #include <wtf/Vector.h>
@@ -40,7 +41,7 @@ public:
 
     void reset(RefPtr<SVGImageInstance>&& defaultInstance);
 
-    SVGImageInstance* defaultInstance() const { return m_defaultInstance.get(); }
+    SVGImageInstance* defaultInstance() const LIFETIME_BOUND { return m_defaultInstance.get(); }
     SVGImageInstance* find(const SVGImageInstanceKey&) const;
     void add(Ref<SVGImageInstance>&&);
 
@@ -48,7 +49,7 @@ public:
     {
         if (RefPtr defaultInstance = m_defaultInstance)
             function(*defaultInstance);
-        for (auto& instance : m_otherInstances)
+        for (auto& instance : borrow(m_otherInstances))
             function(instance.get());
     }
 

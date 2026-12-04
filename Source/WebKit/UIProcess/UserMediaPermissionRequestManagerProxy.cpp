@@ -67,6 +67,11 @@
 #include <WebCore/ScreenCaptureKitCaptureSource.h>
 #endif
 
+#if HAVE(WINDOW_CAPTURE)
+#include "DisplayCaptureSessionManager.h"
+#include "TabCaptureWindow.h"
+#endif
+
 namespace WebKit {
 using namespace WebCore;
 
@@ -86,6 +91,13 @@ void UserMediaPermissionRequestManagerProxy::forEach(NOESCAPE const WTF::Functio
     for (Ref proxy : proxies())
         function(proxy);
 }
+
+#if HAVE(WINDOW_CAPTURE)
+void UserMediaPermissionRequestManagerProxy::removeTabCaptureWindow(TabCaptureWindowIdentifier identifier)
+{
+    m_tabCaptureWindows.remove(identifier);
+}
+#endif
 #endif
 
 #if !PLATFORM(COCOA)
@@ -186,6 +198,9 @@ void UserMediaPermissionRequestManagerProxy::stopCapture()
     invalidatePendingRequests();
     if (RefPtr page = m_page.get())
         page->stopMediaCapture(MediaProducerMediaCaptureKind::EveryKind);
+#if HAVE(WINDOW_CAPTURE)
+    m_tabCaptureWindows.clear();
+#endif
 }
 
 #if PLATFORM(COCOA) && ENABLE(MEDIA_STREAM)
@@ -413,6 +428,13 @@ void UserMediaPermissionRequestManagerProxy::finishGrantingRequest(UserMediaPerm
                 request->setEligibleVideoDevices(WTF::move(validDevices->videoDevices));
                 request->reapplyDeviceSelection({ validDevices->bestMatchingAudioDeviceCount, validDevices->bestMatchingVideoDeviceCount });
             }
+#if HAVE(WINDOW_CAPTURE)
+        } else if (RefPtr tabCaptureWindow = request->takeTabCaptureWindow()) {
+            // The GPU process selection may already be gone, in which case we do not keep the window.
+            auto identifier = tabCaptureWindow->identifier();
+            if (DisplayCaptureSessionManager::singleton().hasTabCapture(identifier))
+                protectedThis->m_tabCaptureWindows.set(identifier, tabCaptureWindow.releaseNonNull());
+#endif
         }
 #endif
         page->sendWithAsyncReplyToProcessContainingFrame(request->frameID(), Messages::WebPage::UserMediaAccessWasGranted { *request->userMediaID(), request->audioDevice(), request->videoDevice(), request->deviceIdentifierHashSalts(), WTF::move(handles) }, WTF::move(completionHandler));
@@ -1112,7 +1134,7 @@ static void moveDeviceWithCapabilitiesToFrontOfKind(Vector<CaptureDeviceWithCapa
     if (index == notFound || index <= firstOfKindIndex)
         return;
 
-    auto device = WTF::move(devices[index]);
+    auto device = WTF::move(borrow(devices)[index]);
     devices.removeAt(index);
     devices.insert(firstOfKindIndex, WTF::move(device));
 }

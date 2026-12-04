@@ -32,6 +32,7 @@ public:
     AtomString();
     AtomString(std::span<const Latin1Character>);
     AtomString(std::span<const char16_t>);
+    explicit AtomString(std::span<const char8_t>);
 
     AtomString(AtomStringImpl*);
     AtomString(RefPtr<AtomStringImpl>&&);
@@ -138,8 +139,6 @@ private:
     enum class CaseConvertType { Upper, Lower };
     template<CaseConvertType> AtomString convertASCIICase() const;
 
-    WTF_EXPORT_PRIVATE static AtomString fromUTF8Internal(std::span<const char>);
-
     String m_string;
 };
 
@@ -158,8 +157,22 @@ NODELETE bool equalIgnoringASCIICase(const AtomString&, ASCIILiteral);
 bool equalLettersIgnoringASCIICase(const AtomString&, ASCIILiteral);
 bool startsWithLettersIgnoringASCIICase(const AtomString&, ASCIILiteral);
 
-WTF_EXPORT_PRIVATE AtomString replaceUnpairedSurrogatesWithReplacementCharacter(AtomString&&);
-WTF_EXPORT_PRIVATE String replaceUnpairedSurrogatesWithReplacementCharacter(String&&);
+WTF_EXPORT_PRIVATE AtomString replaceUnpairedSurrogatesWithReplacementCharacterIn16BitString(AtomString&&);
+WTF_EXPORT_PRIVATE String replaceUnpairedSurrogatesWithReplacementCharacterIn16BitString(String&&);
+
+inline AtomString replaceUnpairedSurrogatesWithReplacementCharacter(AtomString&& string)
+{
+    if (string.is8Bit()) [[likely]]
+        return WTF::move(string);
+    return replaceUnpairedSurrogatesWithReplacementCharacterIn16BitString(WTF::move(string));
+}
+
+inline String replaceUnpairedSurrogatesWithReplacementCharacter(String&& string)
+{
+    if (string.is8Bit()) [[likely]]
+        return WTF::move(string);
+    return replaceUnpairedSurrogatesWithReplacementCharacterIn16BitString(WTF::move(string));
+}
 
 inline AtomString::AtomString()
 {
@@ -171,6 +184,11 @@ inline AtomString::AtomString(std::span<const Latin1Character> string)
 }
 
 inline AtomString::AtomString(std::span<const char16_t> string)
+    : m_string(AtomStringImpl::add(string))
+{
+}
+
+inline AtomString::AtomString(std::span<const char8_t> string)
     : m_string(AtomStringImpl::add(string))
 {
 }
@@ -260,20 +278,12 @@ inline AtomString::AtomString(ASCIILiteral literal)
 
 inline AtomString AtomString::fromUTF8(std::span<const char> characters)
 {
-    if (!characters.data())
-        return nullAtom();
-    if (characters.empty())
-        return emptyAtom();
-    return fromUTF8Internal(characters);
+    return AtomString { byteCast<char8_t>(characters) };
 }
 
 inline AtomString AtomString::fromUTF8(const char* characters)
 {
-    if (!characters)
-        return nullAtom();
-    if (!*characters)
-        return emptyAtom();
-    return fromUTF8Internal(unsafeSpan(characters));
+    return AtomString { byteCast<char8_t>(unsafeSpan(characters)) };
 }
 
 inline AtomString String::toExistingAtomString() const

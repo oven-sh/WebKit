@@ -58,7 +58,7 @@ public:
     AffineTransform* ensureSupplementalTransform() override;
     AffineTransform* supplementalTransform() const LIFETIME_BOUND override { return m_supplementalTransform.get(); }
 
-    const AffineTransform& concatenatedTransform() const
+    const AffineTransform& concatenatedTransform() const LIFETIME_BOUND
     {
         if (!m_cachedConcatenatedTransform)
             m_cachedConcatenatedTransform = transform().concatenate().value_or(AffineTransform { });
@@ -78,14 +78,14 @@ public:
 
     // "base class" methods for all the elements which render as paths
     virtual Path toClipPath();
-    RenderPtr<RenderElement> createElementRenderer(Style::ComputedStyle&&, const RenderTreePosition&) override;
+    RenderPtr<RenderElement> createElementRenderer(UniqueRef<Style::ComputedStyle>&&, const RenderTreePosition&) override;
 
     size_t approximateMemoryCost() const override { return sizeof(*this); }
 
     using PropertyRegistry = SVGPropertyOwnerRegistry<SVGGraphicsElement, SVGElement, SVGTests>;
 
     const SVGTransformList& transform() const LIFETIME_BOUND { return m_transform->currentValue(); }
-    SVGAnimatedTransformList& transformAnimated() { return m_transform; }
+    SVGAnimatedTransformList& transformAnimated() LIFETIME_BOUND { return m_transform; }
 
 protected:
     SVGGraphicsElement(const QualifiedName&, Document&, const SVGPropertyRegistry&, OptionSet<TypeFlag> = { });

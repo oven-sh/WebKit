@@ -91,10 +91,7 @@ public:
 
     NODELETE FontFaceSet* fontFaceSetIfExists();
     FontFaceSet& fontFaceSet();
-    CSSFontFaceSet& cssFontFaceSet() { return m_cssFontFaceSet; }
-
-    void incrementIsComputingRootStyleFont() { ++m_computingRootStyleFontCount; }
-    void decrementIsComputingRootStyleFont() { --m_computingRootStyleFontCount; }
+    CSSFontFaceSet& cssFontFaceSet() LIFETIME_BOUND { return m_cssFontFaceSet; }
 
     void loadPendingFonts();
 
@@ -150,7 +147,6 @@ private:
 
     unsigned m_uniqueId;
     unsigned m_version;
-    unsigned m_computingRootStyleFontCount { 0 };
     bool m_creatingFont { false };
     bool m_buildIsUnderway { false };
     bool m_isStopped { false };

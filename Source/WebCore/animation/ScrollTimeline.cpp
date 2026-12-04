@@ -140,7 +140,8 @@ RefPtr<Element> ScrollTimeline::source() const
     switch (m_scroller) {
     case Scroller::Nearest: {
         if (CheckedPtr subjectRenderer = source->renderer()) {
-            if (CheckedPtr nearestScrollableContainer = subjectRenderer->enclosingScrollableContainer()) {
+            auto nearest = nearestScrollContainer(*subjectRenderer);
+            if (CheckedPtr nearestScrollableContainer = nearest ? nearest->renderer : nullptr) {
                 if (RefPtr nearestSource = nearestScrollableContainer->element()) {
                     Ref document = nearestSource->document();
                     RefPtr documentElement = document->documentElement();
@@ -150,16 +151,16 @@ RefPtr<Element> ScrollTimeline::source() const
                     // quirks mode, but the scrolling element in that case is the <body> element, so we must
                     // make sure to return Document::scrollingElement() in case the document element is
                     // returned by enclosingScrollableContainer() but it was not explicitly set as the source.
-                    return &source->element == documentElement ? nearestSource : document->scrollingElement();
+                    return source->element.ptr() == documentElement ? nearestSource : document->scrollingElement();
                 }
             }
         }
         return nullptr;
     }
     case Scroller::Root:
-        return protect(source->element.document())->scrollingElement();
+        return protect(source->element->document())->scrollingElement();
     case Scroller::Self:
-        return &source->element;
+        return source->element.ptr();
     }
 
     ASSERT_NOT_REACHED();
@@ -184,12 +185,12 @@ void ScrollTimeline::setSource(const Styleable& styleable)
     auto previousSource = m_source.element();
     m_source = styleable;
 
-    if (previousSource && &previousSource->document() == &styleable.element.document())
+    if (previousSource && &previousSource->document() == &styleable.element->document())
         return;
 
     removeTimelineFromDocument(protect(previousSource.get()));
 
-    protect(protect(styleable.element.document())->ensureTimelinesController())->addTimeline(*this);
+    protect(protect(styleable.element->document())->ensureTimelinesController())->addTimeline(*this);
 }
 
 void ScrollTimeline::removeTimelineFromDocument(Element* element)
@@ -203,8 +204,72 @@ void ScrollTimeline::removeTimelineFromDocument(Element* element)
 AnimationTimelinesController* ScrollTimeline::controller() const
 {
     if (auto stylable = m_source.styleable())
-        return &protect(stylable->element.document())->ensureTimelinesController();
+        return &protect(stylable->element->document())->ensureTimelinesController();
     return nullptr;
+}
+
+auto ScrollTimeline::sourceFromNearestScrollContainer() const -> std::optional<NearestScrollContainer>
+{
+    if (m_scroller != Scroller::Nearest)
+        return std::nullopt;
+    auto source = m_source.styleable();
+    if (!source)
+        return std::nullopt;
+    CheckedPtr renderer = source->renderer();
+    if (!renderer)
+        return std::nullopt;
+    return nearestScrollContainer(*renderer);
+}
+
+auto ScrollTimeline::nearestScrollContainer(const RenderElement& renderer) const -> std::optional<NearestScrollContainer>
+{
+    // https://drafts.csswg.org/scroll-animations-1/#valdef-scroll-nearest
+    // With single-axis scroll containers, the nearest scroll container is the nearest one that scrolls in the
+    // timeline's axis. A logical axis resolves against the writing mode of the nearest scroll container of either axis.
+    // https://github.com/w3c/csswg-drafts/issues/12289
+    CheckedPtr nearestScrollContainer = renderer.enclosingScrollableContainer();
+    if (!nearestScrollContainer)
+        return std::nullopt;
+
+    bool isVertical = isVerticalAxis(nearestScrollContainer->writingMode());
+    // The document element stands for the viewport, which scrolls in both axes whatever its overflow: clip on the
+    // viewport behaves as hidden, which still scrolls (https://drafts.csswg.org/css-overflow-3/#overflow-propagation).
+    CheckedRef style = nearestScrollContainer->style();
+    if (nearestScrollContainer->isDocumentElementRenderer() || isScrollableOverflow(isVertical ? style->overflowY() : style->overflowX()))
+        return NearestScrollContainer { nearestScrollContainer.get(), isVertical };
+
+    // A single-axis scroll container that doesn't scroll in the axis; keep looking further out, up to the document element.
+    return NearestScrollContainer { nearestScrollContainer->enclosingScrollableContainer(isVertical ? BoxAxis::Vertical : BoxAxis::Horizontal), isVertical };
+}
+
+bool ScrollTimeline::isVerticalAxis(WritingMode writingMode) const
+{
+    switch (m_axis) {
+    case ScrollAxis::Block:
+        // https://drafts.csswg.org/scroll-animations-1/#valdef-scroll-block
+        // Specifies to use the measure of progress along the block axis of the scroll container.
+        // https://drafts.csswg.org/css-writing-modes-4/#block-axis
+        // The axis in the block dimension, i.e. the vertical axis in horizontal writing modes and
+        // the horizontal axis in vertical writing modes.
+        return writingMode.isHorizontal();
+    case ScrollAxis::Inline:
+        // https://drafts.csswg.org/scroll-animations-1/#valdef-scroll-inline
+        // Specifies to use the measure of progress along the inline axis of the scroll container.
+        // https://drafts.csswg.org/css-writing-modes-4/#inline-axis
+        // The axis in the inline dimension, i.e. the horizontal axis in horizontal writing modes and
+        // the vertical axis in vertical writing modes.
+        return writingMode.isVertical();
+    case ScrollAxis::X:
+        // https://drafts.csswg.org/scroll-animations-1/#valdef-scroll-x
+        // Specifies to use the measure of progress along the horizontal axis of the scroll container.
+        return false;
+    case ScrollAxis::Y:
+        // https://drafts.csswg.org/scroll-animations-1/#valdef-scroll-y
+        // Specifies to use the measure of progress along the vertical axis of the scroll container.
+        return true;
+    }
+    ASSERT_NOT_REACHED();
+    return true;
 }
 
 ScrollTimeline::ResolvedScrollDirection ScrollTimeline::resolvedScrollDirection() const
@@ -218,35 +283,12 @@ ScrollTimeline::ResolvedScrollDirection ScrollTimeline::resolvedScrollDirection(
         return { Style::ComputedStyle::initialWritingMode(), Style::ComputedStyle::initialDirection(), Style::ComputedStyle::initialTextOrientation() };
     }();
 
+    // Use the same physical axis that was used to pick the source.
     auto isVertical = [&] {
-        switch (m_axis) {
-        case ScrollAxis::Block:
-            // https://drafts.csswg.org/scroll-animations-1/#valdef-scroll-block
-            // Specifies to use the measure of progress along the block axis of the scroll container.
-            // https://drafts.csswg.org/css-writing-modes-4/#block-axis
-            // The axis in the block dimension, i.e. the vertical axis in horizontal writing modes and
-            // the horizontal axis in vertical writing modes.
-            return writingMode.isHorizontal();
-        case ScrollAxis::Inline:
-            // https://drafts.csswg.org/scroll-animations-1/#valdef-scroll-inline
-            // Specifies to use the measure of progress along the inline axis of the scroll container.
-            // https://drafts.csswg.org/css-writing-modes-4/#inline-axis
-            // The axis in the inline dimension, i.e. the horizontal axis in horizontal writing modes and
-            // the vertical axis in vertical writing modes.
-            return writingMode.isVertical();
-        case ScrollAxis::X:
-            // https://drafts.csswg.org/scroll-animations-1/#valdef-scroll-x
-            // Specifies to use the measure of progress along the horizontal axis of the scroll container.
-            return false;
-        case ScrollAxis::Y:
-            // https://drafts.csswg.org/scroll-animations-1/#valdef-scroll-y
-            // Specifies to use the measure of progress along the vertical axis of the scroll container.
-            return true;
-        }
-        ASSERT_NOT_REACHED();
-        return true;
+        if (auto nearestScrollContainer = sourceFromNearestScrollContainer())
+            return nearestScrollContainer->isVertical;
+        return isVerticalAxis(writingMode);
     }();
-
     auto isReversed = (isVertical && !writingMode.isAnyTopToBottom()) || (!isVertical && !writingMode.isAnyLeftToRight());
 
     return { isVertical, isReversed };
@@ -292,7 +334,7 @@ AnimationTimeline::ShouldUpdateAnimationsAndSendEvents ScrollTimeline::documentW
 {
     cacheCurrentTime();
     auto source = m_source.styleable();
-    if (source && source->element.isConnected())
+    if (source && source->element->isConnected())
         return AnimationTimeline::ShouldUpdateAnimationsAndSendEvents::Yes;
     return AnimationTimeline::ShouldUpdateAnimationsAndSendEvents::No;
 }
@@ -323,12 +365,12 @@ void ScrollTimeline::updateCurrentTimeIfStale()
     }
 
     if (needsStyleUpdate)
-        protect(source->element.document())->updateStyleIfNeeded();
+        protect(source->element->document())->updateStyleIfNeeded();
 }
 
-void ScrollTimeline::setTimelineScopeElement(const Element& element)
+void ScrollTimeline::setScopeElement(const Element& element)
 {
-    m_timelineScopeElement = WeakPtr { &element };
+    m_scopeElement = WeakPtr { &element };
 }
 
 ScrollableArea* ScrollTimeline::scrollableAreaForSourceRenderer(const RenderElement* renderer, Document& document)
@@ -484,13 +526,18 @@ std::optional<ScrollingNodeID> ScrollTimeline::scrollingNodeIDForTesting() const
 {
     if (!m_acceleratedRepresentation)
         return std::nullopt;
-    if (RefPtr source = this->source()) {
-        if (CheckedPtr sourceScrollableArea = scrollableAreaForSourceRenderer(protect(source->renderer()), protect(source->document())))
-            return sourceScrollableArea->scrollingNodeID();
-    }
+    if (CheckedPtr sourceScrollableArea = this->sourceScrollableArea())
+        return sourceScrollableArea->scrollingNodeID();
     return std::nullopt;
 }
 #endif
+
+ScrollableArea* ScrollTimeline::sourceScrollableArea() const
+{
+    if (RefPtr source = this->source())
+        return scrollableAreaForSourceRenderer(protect(source->renderer()), protect(source->document()));
+    return nullptr;
+}
 
 TextStream& operator<<(TextStream& ts, const ScrollTimeline& timeline)
 {

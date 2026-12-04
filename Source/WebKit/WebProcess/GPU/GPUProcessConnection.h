@@ -85,7 +85,7 @@ public:
     void ref() const final { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::ref(); }
     void deref() const final { ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr::deref(); }
 
-    IPC::Connection& connection() { return m_connection.get(); }
+    IPC::Connection& connection() LIFETIME_BOUND { return m_connection.get(); }
     IPC::MessageReceiverMap& messageReceiverMap() LIFETIME_BOUND { return m_messageReceiverMap; }
 
     void didBecomeUnresponsive();
@@ -98,12 +98,12 @@ public:
     void resetAudioMediaStreamTrackRendererInternalUnit(AudioMediaStreamTrackRendererInternalUnitIdentifier);
 #endif
 #if ENABLE(VIDEO)
-    RemoteVideoFrameObjectHeapProxy& videoFrameObjectHeapProxy();
+    RemoteVideoFrameObjectHeapProxy& videoFrameObjectHeapProxy() LIFETIME_BOUND;
     RemoteMediaPlayerManager& mediaPlayerManager();
 #endif
 
 #if PLATFORM(COCOA) && ENABLE(WEB_AUDIO)
-    RemoteAudioSourceProviderManager& audioSourceProviderManager();
+    RemoteAudioSourceProviderManager& audioSourceProviderManager() LIFETIME_BOUND;
 #endif
 
     void updateMediaConfiguration(bool forceUpdate);
@@ -126,8 +126,8 @@ public:
     void createGraphicsContextGL(RemoteGraphicsContextGLIdentifier, const WebCore::GraphicsContextGLAttributes&, RemoteRenderingBackendIdentifier, IPC::StreamServerConnection::Handle&&);
     void releaseGraphicsContextGL(RemoteGraphicsContextGLIdentifier);
 #endif
-    void createGPU(WebGPUIdentifier, RemoteRenderingBackendIdentifier, IPC::StreamServerConnection::Handle&&);
-    void releaseGPU(WebGPUIdentifier);
+    void createGPU(RemoteGPUIdentifier, RemoteRenderingBackendIdentifier, IPC::StreamServerConnection::Handle&&);
+    void releaseGPU(RemoteGPUIdentifier);
 
     class Client : public AbstractThreadSafeRefCountedAndCanMakeWeakPtr {
     public:
@@ -139,6 +139,7 @@ public:
 
     static constexpr Seconds defaultTimeout = 3_s;
     bool waitForDidInitialize();
+    void close();
 
 private:
     GPUProcessConnection(Ref<IPC::Connection>&&);

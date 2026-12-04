@@ -271,8 +271,9 @@ void AutomaticThread::start(const AbstractLocker&)
                         // Wait a little first, so that a thread which is notified again right away
                         // (the usual case between tasks) does not pay for the release.
                         //
-                        // poll() runs once per notify: JITWorklistThread counts a thread as active
-                        // from the notify until its poll() returns Wait. So the thread stays in the
+                        // poll() runs once per notify: HelperThreadPool counts a worker that was
+                        // notified and has not polled yet as one that is about to take a task
+                        // (Worker::isAwaitingWork()). So the thread stays in the
                         // waiting state through the release, and polls again only if a notify
                         // arrived meanwhile (notify() clears m_isWaiting, which is checked under the
                         // lock, so a notify during the release is not lost).
@@ -299,14 +300,18 @@ void AutomaticThread::start(const AbstractLocker&)
                             m_waitCondition.waitFor(*m_lock, timeout);
                         if (verbose && !awokenByNotify && !m_isWaiting)
                             dataLog(RawPointer(this), ": waitFor timed out, but notified via m_isWaiting flag!\n");
-                        if (m_isWaiting && shouldSleep(locker)) {
+                        if (m_isWaiting) {
+                            // Clear this even if we keep running, or notifyOne() could pick this thread
+                            // while it works and the notification would be lost.
                             m_isWaiting = false;
-                            if (verbose)
-                                dataLog(RawPointer(this), ": Going to sleep!\n");
-                            // It's important that we don't release the lock until we have completely
-                            // indicated that the thread is kaput. Otherwise we'll have a a notify
-                            // race that manifests as a deadlock on VM shutdown.
-                            return stopForTimeout(locker);
+                            if (shouldSleep(locker)) {
+                                if (verbose)
+                                    dataLog(RawPointer(this), ": Going to sleep!\n");
+                                // It's important that we don't release the lock until we have completely
+                                // indicated that the thread is kaput. Otherwise we'll have a notify
+                                // race that manifests as a deadlock on VM shutdown.
+                                return stopForTimeout(locker);
+                            }
                         }
                     }
                 }

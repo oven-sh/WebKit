@@ -87,7 +87,7 @@ public:
 #endif
 
     NODELETE WEBCORE_EXPORT FrameLoader* frameLoader() const;
-    DocumentLoader* documentLoader() const { return m_documentLoader.get(); }
+    DocumentLoader* documentLoader() const LIFETIME_BOUND { return m_documentLoader.get(); }
     const ResourceRequest& originalRequest() const LIFETIME_BOUND { return m_originalRequest; }
 
     WEBCORE_EXPORT void start();
@@ -121,6 +121,9 @@ public:
     virtual void didReceiveData(const SharedBuffer&, long long encodedDataLength, DataPayloadType);
     virtual void didReceiveBuffer(const FragmentedSharedBuffer&, long long encodedDataLength, DataPayloadType);
     virtual void didFinishLoading(const NetworkLoadMetrics&);
+#if USE(QUICK_LOOK)
+    virtual void didFinishQuickLookLoading(URL&& temporaryQuickLookFileURL);
+#endif
     virtual void didFail(const ResourceError&);
 
     WEBCORE_EXPORT void didBlockAuthenticationChallenge();
@@ -137,7 +140,7 @@ public:
 #endif
 
     const URL& url() const LIFETIME_BOUND { return m_request.url(); }
-    ResourceHandle* handle() const { return m_handle.get(); }
+    ResourceHandle* handle() const LIFETIME_BOUND { return m_handle.get(); }
     bool shouldSendResourceLoadCallbacks() const { return m_options.sendLoadCallbacks == SendCallbackPolicy::SendCallbacks; }
     void setSendCallbackPolicy(SendCallbackPolicy sendLoadCallbacks) { m_options.sendLoadCallbacks = sendLoadCallbacks; }
     bool shouldSniffContent() const { return m_options.sniffContent == ContentSniffingPolicy::SniffContent; }
@@ -183,6 +186,7 @@ protected:
     bool wasCancelled() const { return m_cancellationStatus >= Cancelled; }
 
     void setReferrerPolicy(ReferrerPolicy referrerPolicy) { m_options.referrerPolicy = referrerPolicy; }
+    void setStoredCredentialsPolicy(StoredCredentialsPolicy storedCredentialsPolicy) { m_options.storedCredentialsPolicy = storedCredentialsPolicy; }
     ReferrerPolicy referrerPolicy() const { return m_options.referrerPolicy; }
 
 #if PLATFORM(COCOA)

@@ -103,7 +103,7 @@ void Structure::checkOffsetConsistency(PropertyTable* propertyTable, NOESCAPE co
 }
 
 #if DUMP_STRUCTURE_ID_STATISTICS
-static UncheckedKeyHashSet<Structure*>& liveStructureSet = *(new UncheckedKeyHashSet<Structure*>);
+static HashSet<Structure*>& liveStructureSet = *(new HashSet<Structure*>);
 #endif
 
 inline void StructureTransitionTable::setSingleTransition(VM& vm, JSCell* owner, Structure* structure)
@@ -424,6 +424,9 @@ Structure::Structure(VM& vm, StructureVariant variant, Structure* previous)
     setDictionaryKind(previous->dictionaryKind());
     setIsPinnedPropertyTable(false);
     setHasBeenFlattenedBefore(previous->hasBeenFlattenedBefore());
+    setGrewPastTransitionLimitThroughPutById(previous->grewPastTransitionLimitThroughPutById());
+    m_keyedAddsPastTransitionLimit = previous->m_keyedAddsPastTransitionLimit;
+    setPrototypeReflattenCount(previous->prototypeReflattenCount());
     setHasAnyKindOfGetterSetterProperties(previous->hasAnyKindOfGetterSetterProperties());
     setHasReadOnlyOrGetterSetterPropertiesExcludingProto(previous->hasReadOnlyOrGetterSetterPropertiesExcludingProto());
     setHasNonEnumerableProperties(previous->hasNonEnumerableProperties());
@@ -523,12 +526,14 @@ bool Structure::isValidPrototype(JSValue prototype)
     return prototype.isNull() || (prototype.isObject() && prototype.getObject()->mayBePrototype());
 }
 
-bool Structure::findStructuresAndMapForMaterialization(Vector<Structure*, 8>& structures, Structure*& structure, PropertyTable*& table)
+template<typename Entry>
+bool Structure::findStructuresAndMapForMaterialization(Vector<Entry, 8>& structures, Structure*& structure, PropertyTable*& table)
 {
     ASSERT(structures.isEmpty());
     table = nullptr;
 
-    for (structure = this; structure; structure = structure->previousID()) {
+    structure = this;
+    while (structure) {
         structure->m_lock.lock();
         
         table = structure->propertyTableOrNull();
@@ -539,13 +544,17 @@ bool Structure::findStructuresAndMapForMaterialization(Vector<Structure*, 8>& st
         }
         
         structures.append(structure);
+        Structure* previous = structure->previousID();
         structure->m_lock.unlock();
+        structure = previous;
     }
     
     ASSERT(!structure);
     ASSERT(!table);
     return false;
 }
+
+template bool Structure::findStructuresAndMapForMaterialization(Vector<TransitionSnapshot, 8>&, Structure*&, PropertyTable*&);
 
 PropertyTable* Structure::materializePropertyTable(VM& vm, bool setPropertyTable)
 {
@@ -916,6 +925,12 @@ Structure* Structure::addNewPropertyTransition(VM& vm, Structure* structure, Pro
 #endif
 
     Structure* transition = Structure::create(vm, structure, deferred);
+    if (structure->transitionCountEstimate() >= s_maxTransitionLength) {
+        if (context == PutPropertySlot::PutById)
+            transition->setGrewPastTransitionLimitThroughPutById(true);
+        else if (structure->grewPastTransitionLimitThroughPutById())
+            ++transition->m_keyedAddsPastTransitionLimit;
+    }
 
     transition->m_cachedPrototypeChain.setMayBeNull(vm, transition, structure->m_cachedPrototypeChain.get());
     
@@ -1343,8 +1358,11 @@ Structure* Structure::nonPropertyTransitionSlow(VM& vm, Structure* structure, Tr
     if (preventsExtensions(transitionKind))
         transition->setDidPreventExtensions(true);
 
-    if (transitionKind == TransitionKind::BecomePrototype || transitionKind == TransitionKind::FreezeElementsInPlace)
+    if (transitionKind == TransitionKind::BecomePrototype || transitionKind == TransitionKind::FreezeElementsInPlace) {
         transition->setMayBePrototype(true);
+        // Allow one more flattening, since inline caches give up on every access that goes through a dictionary prototype.
+        transition->setHasBeenFlattenedBefore(false);
+    }
 
     if (makesAllPropertiesImmutable(transitionKind)) {
         transition->setHasImmutableProperties(true);
@@ -1355,7 +1373,7 @@ Structure* Structure::nonPropertyTransitionSlow(VM& vm, Structure* structure, Tr
         // hasCustomProperties()). This transition adds and changes none, so the answer is the one the object had.
         transition->setDidTransition(structure->didTransition());
     }
-    
+
     if (setsDontDeleteOnAllProperties(transitionKind) || setsReadOnlyOnNonAccessorProperties(transitionKind)) {
         // We pin the property table on transitions that do wholesale editing of the property
         // table, since our logic for walking the property transition chain to rematerialize the
@@ -1577,7 +1595,7 @@ static bool hasDuplicateNames(std::span<UniquedStringImpl* const> names)
         }
         return false;
     }
-    UncheckedKeyHashSet<UniquedStringImpl*> seenNames;
+    HashSet<UniquedStringImpl*> seenNames;
     for (UniquedStringImpl* name : names) {
         if (!seenNames.add(name).isNewEntry)
             return true;
@@ -1891,6 +1909,8 @@ Structure* Structure::flattenDictionaryStructure(VM& vm, JSObject* object)
     }
 
     setDictionaryKind(NoneDictionaryKind);
+    if (hasBeenFlattenedBefore())
+        setPrototypeReflattenCount(std::min<unsigned>(prototypeReflattenCount() + 1, s_prototypeReflattenCountMask));
     setHasBeenFlattenedBefore(true);
 
     ASSERT(this->outOfLineCapacity() == afterOutOfLineCapacity);
@@ -2038,64 +2058,32 @@ PropertyTable* Structure::copyPropertyTableForPinning(VM& vm)
 
 PropertyOffset Structure::getConcurrently(UniquedStringImpl* uid, unsigned& attributes)
 {
-    Vector<Structure*, 8> structures;
-    Structure* tableStructure;
-    PropertyTable* table;
+    for (Structure* structure = this; structure;) {
+        Locker locker { structure->m_lock };
 
-    bool didFindStructure = findStructuresAndMapForMaterialization(structures, tableStructure, table);
+        if (PropertyTable* table = structure->propertyTableOrNull()) {
+            // Because uid is UniquedStringImpl, it is guaranteed that the hash is already computed.
+            // So we can use PropertyTable::get even from the concurrent compilers.
+            // Even though taking a lock, all you can do is getting value from this table. We must not modify the table
+            // from non mutator thread.
+            auto [offset, entryAttributes] = table->get(uid);
+            if (offset != invalidOffset)
+                attributes = entryAttributes;
+            return offset;
+        }
 
-    for (auto* structure : structures) {
-        if (!structure->m_transitionPropertyName)
-            continue;
-
-        switch (structure->transitionKind()) {
-        case TransitionKind::PropertyAddition:
-        case TransitionKind::PropertyAttributeChange:
-            break;
-        case TransitionKind::PropertyDeletion:
-            if (structure->m_transitionPropertyName.get() == uid) {
-                if (didFindStructure) {
-                    assertIsHeld(tableStructure->m_lock); // Sadly Clang needs some help here.
-                    tableStructure->m_lock.unlock();
-                }
+        if (structure->m_transitionPropertyName.get() == uid && structure->transitionKind() != TransitionKind::SetBrand) {
+            if (structure->transitionKind() == TransitionKind::PropertyDeletion)
                 return invalidOffset;
-            }
-            continue;
-        case TransitionKind::SetBrand:
-            continue;
-        default:
-            ASSERT_NOT_REACHED();
-            break;
-        }
-
-        if (structure->m_transitionPropertyName.get() == uid) {
-            PropertyOffset result = structure->transitionOffset();
+            ASSERT(structure->transitionKind() == TransitionKind::PropertyAddition || structure->transitionKind() == TransitionKind::PropertyAttributeChange);
             attributes = structure->transitionPropertyAttributes();
-            if (didFindStructure) {
-                assertIsHeld(tableStructure->m_lock); // Sadly Clang needs some help here.
-                tableStructure->m_lock.unlock();
-            }
-            return result;
+            return structure->transitionOffset();
         }
+
+        structure = structure->previousID();
     }
 
-    PropertyOffset result = invalidOffset;
-
-    if (didFindStructure) {
-        assertIsHeld(tableStructure->m_lock); // Sadly Clang needs some help here.
-        // Because uid is UniquedStringImpl, it is guaranteed that the hash is already computed.
-        // So we can use PropertyTable::get even from the concurrent compilers.
-        // Even though taking a lock, all you can do is getting value from this table. We must not modify the table
-        // from non mutator thread.
-        auto [offset, entryAttributes] = table->get(uid);
-        if (offset != invalidOffset) {
-            result = offset;
-            attributes = entryAttributes;
-        }
-        tableStructure->m_lock.unlock();
-    }
-
-    return result;
+    return invalidOffset;
 }
 
 std::optional<PropertyOffset> Structure::getWithoutMaterializing(UniquedStringImpl* uid, unsigned& attributes) const

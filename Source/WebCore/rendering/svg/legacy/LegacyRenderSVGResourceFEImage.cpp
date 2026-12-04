@@ -35,7 +35,7 @@ namespace WebCore {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(LegacyRenderSVGResourceFEImage);
 
-LegacyRenderSVGResourceFEImage::LegacyRenderSVGResourceFEImage(SVGFEImageElement& element, Style::ComputedStyle&& style)
+LegacyRenderSVGResourceFEImage::LegacyRenderSVGResourceFEImage(SVGFEImageElement& element, UniqueRef<Style::ComputedStyle>&& style)
     : LegacyRenderSVGResourceFilterPrimitive(Type::LegacySVGResourceFEImage, element, WTF::move(style))
     , m_imageResource(makeUniqueRef<RenderImageResource>())
 {
@@ -50,7 +50,7 @@ void LegacyRenderSVGResourceFEImage::willBeDestroyed()
     LegacyRenderSVGResourceFilterPrimitive::willBeDestroyed();
 }
 
-void LegacyRenderSVGResourceFEImage::imageChanged(WrappedImagePtr, const IntRect*)
+void LegacyRenderSVGResourceFEImage::imageChanged(const Style::Image&, const IntRect*)
 {
     protect(filterPrimitiveElement())->markFilterEffectForRebuild();
 }

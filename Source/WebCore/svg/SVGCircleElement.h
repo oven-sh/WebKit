@@ -37,9 +37,9 @@ public:
     const SVGLengthValue& cy() const LIFETIME_BOUND { return m_cy->currentValue(); }
     const SVGLengthValue& r() const LIFETIME_BOUND { return m_r->currentValue(); }
 
-    SVGAnimatedLength& cxAnimated() { return m_cx; }
-    SVGAnimatedLength& cyAnimated() { return m_cy; }
-    SVGAnimatedLength& rAnimated() { return m_r; }
+    SVGAnimatedLength& cxAnimated() LIFETIME_BOUND { return m_cx; }
+    SVGAnimatedLength& cyAnimated() LIFETIME_BOUND { return m_cy; }
+    SVGAnimatedLength& rAnimated() LIFETIME_BOUND { return m_r; }
 
     using PropertyRegistry = SVGPropertyOwnerRegistry<SVGCircleElement, SVGGeometryElement>;
 
@@ -54,7 +54,7 @@ private:
     bool isValid() const final { return SVGTests::isValid(); }
     bool selfHasRelativeLengths() const final { return true; }
 
-    RenderPtr<RenderElement> createElementRenderer(Style::ComputedStyle&&, const RenderTreePosition&) final;
+    RenderPtr<RenderElement> createElementRenderer(UniqueRef<Style::ComputedStyle>&&, const RenderTreePosition&) final;
 
     const Ref<SVGAnimatedLength> m_cx { SVGAnimatedLength::create(this, SVGLengthMode::Width) };
     const Ref<SVGAnimatedLength> m_cy { SVGAnimatedLength::create(this, SVGLengthMode::Height) };

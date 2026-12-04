@@ -55,12 +55,22 @@ void WebInspectorBackendProxy::elementSelectionChanged(bool active)
 
 void WebInspectorBackendProxy::timelineRecordingChanged(bool active)
 {
-    m_proxy->timelineRecordingChanged(active);
+    protect(m_proxy)->timelineRecordingChanged(active);
+}
+
+void WebInspectorBackendProxy::takeTimelineScreenshot(const WebCore::IntRect& rect, double timestamp, CompletionHandler<void()>&& completionHandler)
+{
+    protect(m_proxy)->takeTimelineScreenshot(rect, timestamp, WTF::move(completionHandler));
 }
 
 void WebInspectorBackendProxy::showPaintRectsChanged(bool show)
 {
     protect(m_proxy)->showPaintRectsChanged(show);
+}
+
+void WebInspectorBackendProxy::pageTargetEmulatedMediaChanged(IPC::Connection& connection, const String& media)
+{
+    protect(m_proxy)->pageTargetEmulatedMediaChanged(connection, media);
 }
 
 void WebInspectorBackendProxy::setDeveloperPreferenceOverride(WebCore::InspectorBackendClient::DeveloperPreference developerPreference, std::optional<bool> overrideValue)

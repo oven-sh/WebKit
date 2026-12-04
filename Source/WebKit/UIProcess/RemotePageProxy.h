@@ -104,17 +104,17 @@ public:
     NODELETE WebPageProxy* page() const;
 
     void injectPageIntoNewProcess();
-    void processDidTerminate(WebProcessProxy&, ProcessTerminationReason);
+    void processDidTerminate();
 
     WebPageProxyMessageReceiverRegistration& messageReceiverRegistration() LIFETIME_BOUND { return m_messageReceiverRegistration; }
 
-    WebProcessProxy& process() { return m_process.get(); }
-    WebProcessProxy& siteIsolatedProcess() const { return m_process.get(); }
+    WebProcessProxy& process() LIFETIME_BOUND { return m_process.get(); }
+    WebProcessProxy& siteIsolatedProcess() const LIFETIME_BOUND { return m_process.get(); }
     WebCore::PageIdentifier pageID() const { return m_webPageID; } // FIXME: Remove this in favor of identifierInSiteIsolatedProcess.
     WebCore::PageIdentifier identifierInSiteIsolatedProcess() const { return m_webPageID; }
     const WebCore::Site& site() const LIFETIME_BOUND { return m_site; }
 
-    NODELETE WebProcessActivityState& processActivityState();
+    NODELETE WebProcessActivityState& processActivityState() LIFETIME_BOUND;
 
     WebCore::MediaProducerMediaStateFlags mediaState() const { return m_mediaState; }
     void setDrawingArea(DrawingAreaProxy*);
@@ -131,6 +131,7 @@ public:
 #endif
 
     void disconnect(ShouldSendCloseMessage = ShouldSendCloseMessage::Yes);
+    bool isDisconnected() const { return m_disconnected; }
 
 #if ENABLE(DEVICE_ORIENTATION)
     void clearDeviceOrientationAndMotionPermissions();
@@ -192,9 +193,7 @@ private:
 #if ENABLE(MODEL_PROCESS)
     bool m_hasModelElement { false };
 #endif
-#if ASSERT_ENABLED
     bool m_disconnected { false };
-#endif
 #if HAVE(VISIBILITY_PROPAGATION_VIEW)
     LayerHostingContextID m_contextIDForVisibilityPropagationInWebProcess { 0 };
 #endif

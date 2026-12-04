@@ -399,6 +399,10 @@ protected:
     NODELETE void prepareTexture();
 #if PLATFORM(COCOA)
     static bool makeCurrent(GCGLDisplay, GCGLContext);
+
+    void destroyContext();
+    virtual void platformDidLoseDisplay();
+    GCGLint initializeConfigAndContext(std::span<const GCGLint> platformContextAttributes);
 #endif
     virtual bool reshapeDrawingBuffer() = 0;
 
@@ -417,6 +421,9 @@ protected:
     NODELETE GCGLenum adjustWebGL1TextureInternalFormat(GCGLenum internalformat, GCGLenum format, GCGLenum type);
     void setPackParameters(GCGLint alignment, GCGLint rowLength, GCGLboolean reverseRowOrder);
     NODELETE bool validateClearBufferv(GCGLenum buffer, size_t valuesSize);
+    // Returns true if `attachment` of the framebuffer bound to `target` is the drawing buffer of the
+    // internal FBO that emulates the default framebuffer.
+    bool isDrawingBufferAttachment(GCGLenum target, GCGLenum attachment) const;
 
     HashSet<UTF8CString> m_allRequestableExtensions;
     HashSet<UTF8CString> m_allEnabledRequestableExtensions;
@@ -424,7 +431,7 @@ protected:
     GCGLuint m_texture { 0 };
     GCGLuint m_fbo { 0 };
     GCGLErrorCodeSet m_errors;
-    bool m_isForWebGL2 { false };
+    const bool m_isForWebGL2;
     bool m_failNextStatusCheck { false };
     bool m_failNextDrawingBufferAllocation { false };
     bool m_failNextRenderbufferAllocation { false };
@@ -446,8 +453,8 @@ protected:
     GCGLboolean m_packReverseRowOrder { false };
     uint32_t m_nextExternalImageName { 0 };
     uint32_t m_nextExternalSyncName { 0 };
-    HashMap<uint32_t, void*, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_eglImages;
-    HashMap<uint32_t, void*, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_eglSyncs;
+    HashMap<uint32_t, void*> m_eglImages;
+    HashMap<uint32_t, void*> m_eglSyncs;
     IntSize m_maxInternalFramebufferSize;
 };
 

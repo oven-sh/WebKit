@@ -33,7 +33,7 @@ class RenderLineBreak final : public RenderBoxModelObject {
     WTF_MAKE_TZONE_ALLOCATED(RenderLineBreak);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderLineBreak);
 public:
-    RenderLineBreak(HTMLElement&, Style::ComputedStyle&&);
+    RenderLineBreak(HTMLElement&, UniqueRef<Style::ComputedStyle>&&);
     virtual ~RenderLineBreak();
 
     // FIXME: The lies here keep render tree dump based test results unchanged.
@@ -53,8 +53,7 @@ private:
     void node() const = delete;
 
     bool canHaveChildren() const final { return false; }
-    void paint(PaintInfo&, const LayoutPoint&) final { }
-    void imageChanged(WrappedImagePtr, const IntRect*) final { }
+    void imageChanged(const Style::Image&, const IntRect*) override final { }
 
     PositionWithAffinity positionForPoint(const LayoutPoint&, HitTestSource, const RenderFragmentContainer*) final;
     int caretMinOffset() const final;

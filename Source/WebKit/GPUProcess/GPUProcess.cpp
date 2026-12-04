@@ -188,7 +188,7 @@ bool GPUProcess::shouldTerminate()
 
 bool GPUProcess::canExitUnderMemoryPressure() const
 {
-    ASSERT(isMainRunLoop());
+    RELEASE_ASSERT(isMainRunLoop());
 #if ENABLE(MEDIA_STREAM) && PLATFORM(COCOA)
     if (m_capturePreviewManager)
         return false;
@@ -211,7 +211,7 @@ void GPUProcess::tryExitIfUnusedAndUnderMemoryPressure()
 
 void GPUProcess::tryExitIfUnused()
 {
-    ASSERT(isMainRunLoop());
+    RELEASE_ASSERT(isMainRunLoop());
     if (!canExitUnderMemoryPressure()) {
         m_idleExitTimer.stop();
         return;
@@ -901,7 +901,7 @@ void GPUProcess::startCapturePreview(std::optional<WebCore::CaptureDevice>&& vid
 
     // Do not consumePermanently(): the preview's extensions are revoked when the prompt is dismissed. If the user
     // gives permission to capture the sandbox will be extended as necessary.
-    for (auto& handle : sandboxExtensions) {
+    for (auto& handle : borrow(sandboxExtensions)) {
         if (RefPtr extension = SandboxExtension::create(WTF::move(handle)); extension && extension->consume())
             m_capturePreviewSandboxExtensions.append(extension.releaseNonNull());
     }
@@ -1124,6 +1124,14 @@ void GPUProcess::promptForGetDisplayMedia(WebCore::DisplayCapturePromptType type
     WebCore::ScreenCaptureKitSharingSessionManager::singleton().promptForGetDisplayMedia(type, WTF::move(completionHandler));
 }
 
+void GPUProcess::selectWindowForCapture(uint32_t windowID, TabCaptureWindowIdentifier tabCaptureWindowIdentifier, CompletionHandler<void(std::optional<WebCore::CaptureDevice>)>&& completionHandler)
+{
+    auto unregisterHandler = [tabCaptureWindowIdentifier] {
+        protect(GPUProcess::singleton().parentProcessConnection())->send(Messages::GPUProcessProxy::TabCaptureDidEnd { tabCaptureWindowIdentifier }, 0);
+    };
+    WebCore::ScreenCaptureKitSharingSessionManager::singleton().selectWindowForCapture(windowID, WTF::move(completionHandler), WTF::move(unregisterHandler));
+}
+
 void GPUProcess::cancelGetDisplayMediaPrompt()
 {
     WebCore::ScreenCaptureKitSharingSessionManager::singleton().cancelGetDisplayMediaPrompt();
@@ -1187,7 +1195,7 @@ WebCore::NowPlayingManager& GPUProcess::nowPlayingManager()
 }
 
 #if ENABLE(GPU_PROCESS) && USE(AUDIO_SESSION)
-RemoteAudioSessionProxyManager& GPUProcess::audioSessionManager()
+RemoteAudioSessionProxyManager& GPUProcess::audioSessionManager() LIFETIME_BOUND
 {
     if (!m_audioSessionManager)
         m_audioSessionManager = RemoteAudioSessionProxyManager::create(*this);
@@ -1196,7 +1204,7 @@ RemoteAudioSessionProxyManager& GPUProcess::audioSessionManager()
 #endif
 
 #if ENABLE(MEDIA_STREAM) && PLATFORM(COCOA)
-WorkQueue& GPUProcess::videoMediaStreamTrackRendererQueue()
+WorkQueue& GPUProcess::videoMediaStreamTrackRendererQueue() LIFETIME_BOUND
 {
     if (!m_videoMediaStreamTrackRendererQueue)
         lazyInitialize(m_videoMediaStreamTrackRendererQueue, WorkQueue::create("RemoteVideoMediaStreamTrackRenderer"_s, WorkQueue::QOS::UserInitiated));
@@ -1205,7 +1213,7 @@ WorkQueue& GPUProcess::videoMediaStreamTrackRendererQueue()
 #endif
 
 #if USE(LIBWEBRTC) && PLATFORM(COCOA)
-WorkQueue& GPUProcess::libWebRTCCodecsQueue()
+WorkQueue& GPUProcess::libWebRTCCodecsQueue() LIFETIME_BOUND
 {
     if (!m_libWebRTCCodecsQueue)
         lazyInitialize(m_libWebRTCCodecsQueue, WorkQueue::create("LibWebRTCCodecsQueue"_s, WorkQueue::QOS::UserInitiated));

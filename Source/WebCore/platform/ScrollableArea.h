@@ -161,6 +161,10 @@ public:
     virtual ScrollbarWidth scrollbarWidthStyle() const { return ScrollbarWidth::Auto; }
     virtual std::optional<ScrollbarColor> scrollbarColorStyle() const { return { }; }
 
+    WEBCORE_EXPORT ScrollbarStyle scrollbarStyle() const;
+    bool usesOverlayScrollbars() const { return scrollbarStyle() == ScrollbarStyle::Overlay; }
+    virtual std::optional<ScrollbarStyle> scrollbarStyleOverride() const { return std::nullopt; }
+
     WEBCORE_EXPORT bool allowsHorizontalScrolling() const;
     WEBCORE_EXPORT bool allowsVerticalScrolling() const;
 
@@ -314,6 +318,10 @@ public:
     ScrollType currentScrollType() const { return m_currentScrollType; }
     void setCurrentScrollType(ScrollType scrollType) { m_currentScrollType = scrollType; }
 
+    // https://drafts.csswg.org/css-conditional-5/#scrolled
+    void setCurrentScrollRelativity(ScrollRelativity scrollRelativity) { m_currentScrollRelativity = scrollRelativity; }
+    RectEdges<bool> scrolledDirections() const { return m_scrolledDirections; }
+
     // This reflects animated scrolls triggered by CSS OM View "smooth" scrolls.
     ScrollAnimationStatus scrollAnimationStatus() { return m_scrollAnimationStatus; }
     void setScrollAnimationStatus(ScrollAnimationStatus status) { m_scrollAnimationStatus = status; }
@@ -379,6 +387,8 @@ public:
     virtual bool isUserScrollInProgress() const { return false; }
     virtual bool isRubberBandInProgress() const { return false; }
     virtual bool isScrollSnapInProgress() const { return false; }
+    virtual bool prefersSmoothScrolling() const { return false; }
+    virtual void registerScrollableAreaForAnimatedScroll() { }
 
     virtual bool scrollAnimatorEnabled() const { return false; }
 
@@ -497,6 +507,9 @@ protected:
     bool isAwaitingScrollend() const { return m_isAwaitingScrollend; }
     void setIsAwaitingScrollend(bool isAwaitingScrollend) { m_isAwaitingScrollend = isAwaitingScrollend; }
 
+    bool shouldTrackScrolledDirections() const { return m_currentScrollRelativity == ScrollRelativity::Delta; }
+    void updateScrolledDirections(const ScrollPosition& oldPosition, const ScrollPosition& newPosition);
+
 private:
     WEBCORE_EXPORT virtual IntRect visibleContentRectInternal(VisibleContentRectIncludesScrollbars, VisibleContentRectBehavior) const;
     void scrollPositionChanged(const ScrollPosition&);
@@ -536,6 +549,11 @@ private:
 
     ScrollType m_currentScrollType { ScrollType::User };
     ScrollAnimationStatus m_scrollAnimationStatus { ScrollAnimationStatus::NotAnimating };
+
+    // Edges the most recent delta scroll moved toward, per axis.
+    // It persists until the next delta scroll that actually moves the container along the same axis.
+    RectEdges<bool> m_scrolledDirections;
+    ScrollRelativity m_currentScrollRelativity { ScrollRelativity::Absolute };
 
     bool m_inLiveResize { false };
     bool m_scrollOriginChanged { false };

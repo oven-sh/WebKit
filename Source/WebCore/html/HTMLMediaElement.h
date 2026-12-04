@@ -204,9 +204,9 @@ public:
     void ref() const final { HTMLElement::ref(); }
     void deref() const final { HTMLElement::deref(); }
 
-    TrackOpaqueRoot& trackOpaqueRoot() { return m_trackOpaqueRoot; }
+    TrackOpaqueRoot& trackOpaqueRoot() LIFETIME_BOUND { return m_trackOpaqueRoot; }
 
-    MediaPlayer* player() const { return m_player.get(); }
+    MediaPlayer* player() const LIFETIME_BOUND { return m_player.get(); }
     WEBCORE_EXPORT std::optional<MediaPlayerIdentifier> playerIdentifier() const;
 
     virtual bool isVideo() const { return false; }
@@ -235,7 +235,7 @@ public:
     RetainPtr<PlatformLayer> createVideoFullscreenLayer();
     WEBCORE_EXPORT void setVideoFullscreenLayer(PlatformLayer*, Function<void()>&& completionHandler = [] { });
 #ifdef __OBJC__
-    PlatformLayer* videoFullscreenLayer() const { return m_videoFullscreenLayer.get(); }
+    PlatformLayer* videoFullscreenLayer() const LIFETIME_BOUND { return m_videoFullscreenLayer.get(); }
 #endif
     virtual void setVideoFullscreenFrame(const FloatRect&);
     void setVideoFullscreenGravity(MediaPlayer::VideoGravity);
@@ -367,7 +367,7 @@ public:
 #endif
 
 #if ENABLE(LEGACY_ENCRYPTED_MEDIA)
-    WebKitMediaKeys* webkitKeys() const { return m_webKitMediaKeys.get(); }
+    WebKitMediaKeys* webkitKeys() const LIFETIME_BOUND { return m_webKitMediaKeys.get(); }
     void webkitSetMediaKeys(WebKitMediaKeys*);
 
     void keyAdded();
@@ -414,9 +414,9 @@ public:
     AudioTrackList& ensureAudioTracks();
     TextTrackList& ensureTextTracks();
     VideoTrackList& ensureVideoTracks();
-    AudioTrackList* audioTracks() const { return m_audioTracks.get(); }
-    TextTrackList* textTracks() const { return m_textTracks.get(); }
-    VideoTrackList* videoTracks() const { return m_videoTracks.get(); }
+    AudioTrackList* audioTracks() const LIFETIME_BOUND { return m_audioTracks.get(); }
+    TextTrackList* textTracks() const LIFETIME_BOUND { return m_textTracks.get(); }
+    VideoTrackList* videoTracks() const LIFETIME_BOUND { return m_videoTracks.get(); }
 
     CueList currentlyActiveCues() const;
 
@@ -612,14 +612,14 @@ public:
 
     MediaPlayer::Preload preloadValue() const { return m_preload; }
     NODELETE MediaPlayer::Preload effectivePreloadValue() const;
-    MediaElementSession* mediaSessionIfExists() const { return m_mediaSession.get(); }
+    MediaElementSession* mediaSessionIfExists() const LIFETIME_BOUND { return m_mediaSession.get(); }
     WEBCORE_EXPORT MediaElementSession& mediaSession() const;
 
     void pageScaleFactorChanged();
     void userInterfaceLayoutDirectionChanged();
     WEBCORE_EXPORT void setMediaControlsMaximumRightContainerButtonCountOverride(size_t);
     WEBCORE_EXPORT void setMediaControlsHidePlaybackRates(bool);
-    MediaControlsHost* mediaControlsHost() { return m_mediaControlsHost.get(); }
+    MediaControlsHost* mediaControlsHost() LIFETIME_BOUND { return m_mediaControlsHost.get(); }
 
     bool isDisablingSleep() const { return m_sleepDisabler.get(); }
 
@@ -642,10 +642,14 @@ public:
     bool isIntersectingViewport() const { return m_isIntersectingViewport; }
 
     // <video> tracks viewport intersection for its whole lifetime to drive accelerated
-    // rendering teardown (311380@main). <audio> is observed only while a lazy load is parked,
-    // and detaches once that load resumes.
+    // rendering teardown (311380@main). <audio> is observed only while a lazy load is parked
+    // or its controls are deferred, and detaches once neither is pending.
     virtual bool tracksViewportIntersection() const { return false; }
     WEBCORE_EXPORT ViewportVisibility viewportVisibility() const;
+
+    bool hasDeferredMediaControls() const { return m_controlsState == ControlsState::Deferred; }
+    WEBCORE_EXPORT void scheduleEnsureDeferredMediaControls();
+
     NODELETE bool hasEverNotifiedAboutPlaying() const;
     void setShouldDelayLoadEvent(bool);
 
@@ -692,7 +696,7 @@ public:
     enum class AutoplayEventPlaybackState { None, PreventedAutoplay, StartedWithUserGesture, StartedWithoutUserGesture };
 
 #if ENABLE(WIRELESS_PLAYBACK_TARGET)
-    RemotePlayback& remote() { return m_remote; }
+    RemotePlayback& remote() LIFETIME_BOUND { return m_remote; }
     void remoteHasAvailabilityCallbacksChanged();
 #endif
 
@@ -727,7 +731,7 @@ public:
     void setShowingStats(bool);
 
     enum class SpeechSynthesisState : uint8_t { None, Speaking, CompletingExtendedDescription, Paused };
-    TextTrackCue* cueBeingSpoken() const { return m_cueBeingSpoken.get(); }
+    TextTrackCue* cueBeingSpoken() const LIFETIME_BOUND { return m_cueBeingSpoken.get(); }
 #if ENABLE(SPEECH_SYNTHESIS)
     WEBCORE_EXPORT SpeechSynthesis& speechSynthesis();
 #endif
@@ -814,7 +818,7 @@ protected:
 
     bool isMediaElement() const final { return true; }
 
-    RenderPtr<RenderElement> createElementRenderer(Style::ComputedStyle&&, const RenderTreePosition&) override;
+    RenderPtr<RenderElement> createElementRenderer(UniqueRef<Style::ComputedStyle>&&, const RenderTreePosition&) override;
     bool isReplaced(const Style::ComputedStyle* = nullptr) const override { return true; }
 
     SecurityOriginData documentSecurityOrigin() const final;
@@ -868,6 +872,8 @@ protected:
     void stop() override;
     void suspend(ReasonForSuspension) override;
 
+    void configureMediaControls();
+
 private:
     friend class Internals;
 
@@ -878,6 +884,7 @@ private:
 #endif
 
     bool supportsFocus() const override;
+    void dispatchFocusEvent(RefPtr<Element>&& oldFocusedElement, const FocusOptions&) final;
     bool rendererIsNeeded(const Style::ComputedStyle&) override;
     bool childShouldCreateRenderer(const Node&) const override;
     NeedsPostConnectionSteps insertionSteps(InsertionType, ContainerNode&) override;
@@ -1015,7 +1022,7 @@ private:
     bool shouldLazyLoadMediaResource() const;
     bool deferMediaResourceLoadIfNeeded();
     bool isMediaResourceLoadDeferred() const { return m_lazyLoadState == LazyLoadState::Deferred; }
-    bool shouldObserveViewportIntersection() const { return tracksViewportIntersection() || isMediaResourceLoadDeferred(); }
+    bool shouldObserveViewportIntersection() const { return tracksViewportIntersection() || isMediaResourceLoadDeferred() || hasDeferredMediaControls(); }
     void clearLazyLoadState();
     void resumeDeferredMediaResourceLoad();
     void queueLoadMediaResourceTask();
@@ -1103,7 +1110,10 @@ private:
 
     NODELETE void invalidateOfficialPlaybackPosition();
 
-    void configureMediaControls();
+    bool deferMediaControlsIfNeeded();
+    void cancelDeferredMediaControls();
+    void ensureMediaControlsStyleSheets();
+    WEBCORE_EXPORT void ensureDeferredMediaControls();
 
     void prepareMediaFragmentURI();
     void applyMediaFragmentURI();
@@ -1289,6 +1299,7 @@ private:
     TaskCancellationGroup m_asyncEventsCancellationGroup;
     TaskCancellationGroup m_periodicTimeupdateCancellationGroup;
     TaskCancellationGroup m_volumeRevertTaskCancellationGroup;
+    TaskCancellationGroup m_ensureDeferredMediaControlsTaskCancellationGroup;
 
     const Ref<NativePromiseRequest> m_beginPlaybackRequest;
     PlayPromiseVector m_pendingPlayPromises;
@@ -1341,6 +1352,7 @@ private:
     LazyLoadState m_lazyLoadState { LazyLoadState::NotDeferred };
 
     bool m_isIntersectingViewport { false };
+    bool m_hasMediaControlsStyleSheets { false };
     RefPtr<HTMLSourceElement> m_currentSourceNode;
     RefPtr<HTMLSourceElement> m_nextChildNodeToConsider;
 
@@ -1447,7 +1459,7 @@ private:
 
     IntRect m_textTrackRepresentationBounds;
 
-    enum class ControlsState : uint8_t { None, Initializing, Ready, PartiallyDeinitialized };
+    enum class ControlsState : uint8_t { None, Initializing, Ready, PartiallyDeinitialized, Deferred };
     friend String convertEnumerationToString(HTMLMediaElement::ControlsState enumerationValue);
     ControlsState m_controlsState { ControlsState::None };
 
@@ -1460,7 +1472,7 @@ private:
 
     std::optional<CaptionUserPreferences::CaptionDisplayMode> m_captionDisplayMode;
 
-    Ref<TrackOpaqueRoot> m_trackOpaqueRoot;
+    const Ref<TrackOpaqueRoot> m_trackOpaqueRoot;
     const RefPtr<AudioTrackList> m_audioTracks;
     const RefPtr<TextTrackList> m_textTracks;
     const RefPtr<VideoTrackList> m_videoTracks;

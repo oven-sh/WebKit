@@ -782,7 +782,7 @@ VideoPresentationManagerProxy::ModelInterfacePair VideoPresentationManagerProxy:
     return std::make_pair(WTF::move(model), WTF::move(interface));
 }
 
-const VideoPresentationManagerProxy::ModelInterfacePair& VideoPresentationManagerProxy::ensureModelAndInterface(PlaybackSessionContextIdentifier contextId)
+const VideoPresentationManagerProxy::ModelInterfacePair& VideoPresentationManagerProxy::ensureModelAndInterface(PlaybackSessionContextIdentifier contextId) LIFETIME_BOUND
 {
     auto addResult = m_contextMap.ensure(contextId, [&] {
         return createModelAndInterface(contextId);
@@ -1780,7 +1780,7 @@ RefPtr<PlatformVideoPresentationInterface> VideoPresentationManagerProxy::bestVi
     RefPtr<WebCore::PlatformVideoPresentationInterface> largestVisibleVideo;
     constexpr auto minimumViewportRatioForLargestMediaElement = 0.25;
     float minimumAreaForLargestElement = minimumViewportRatioForLargestMediaElement * unobscuredArea;
-    for (auto& candidate : candidates) {
+    for (auto& candidate : borrow(candidates)) {
         RetainPtr candidateLayer = candidate->playerLayer();
         if (!candidateLayer)
             continue;

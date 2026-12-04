@@ -71,7 +71,7 @@ struct AllocationRows {
     Vector<AllocationRow> rows;
     Vector<AllocationData> forms;
     Vector<ConstructedAllocationData> constructedAllocations;
-    UncheckedKeyHashMap<uint64_t, uint32_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> numbersOfForms;
+    HashMap<uint64_t, uint32_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> numbersOfForms;
 };
 
 } // anonymous namespace
@@ -592,6 +592,8 @@ static LayoutRecordParts collectPartsOfObjectLayoutRecord(const TableEncoder& en
         parts.namedGuards = WTF::move(classParts.namedGuards);
         LayoutID classLayout = Typed::declaredLayoutOf(program, id);
         data.evaluationBits = static_cast<uint32_t>(classOfLayoutRecordIsEvaluatedOnce(encoder.inputs, classLayout ? classLayout : id) ? EvaluationState::ProvenOnce : EvaluationState::PredictedOnce);
+        if (program.admitsReplacedBuiltins && data.isPredictedOnce() && layout.has(Typed::LayoutFlags::IsConstructorFunction) && layout.constructor && !encoder.numbers.isClosureNamedByNumber(layout.constructor))
+            data.evaluationBits = LayoutData::predictedOnceAndNeverNamedByNumber;
     }
     data.kindBits = static_cast<uint32_t>(layout.kind);
     data.isDerived = layout.isDerived();

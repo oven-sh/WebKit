@@ -82,7 +82,7 @@ CommandLineAPIHost::CommandLineAPIHost()
 {
 }
 
-static InstrumentingAgents* instrumentingAgentsForGlobalObject(JSC::JSGlobalObject& globalObject)
+static RefPtr<InstrumentingAgents> instrumentingAgentsForGlobalObject(JSC::JSGlobalObject& globalObject)
 {
     auto* domGlobalObject = dynamicDowncast<JSDOMGlobalObject>(&globalObject);
     if (!domGlobalObject)
@@ -240,6 +240,11 @@ JSValue CommandLineAPIHost::wrapper(JSGlobalObject* exec, JSDOMGlobalObject* glo
     m_wrappers.addWrapper(globalObject, commandLineAPIHost);
 
     return commandLineAPIHost;
+}
+
+void CommandLineAPIHost::removeWrapper(JSGlobalObject* globalObject)
+{
+    m_wrappers.removeWrapper(globalObject);
 }
 
 void CommandLineAPIHost::clearAllWrappers()

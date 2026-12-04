@@ -163,6 +163,10 @@
 #define SUPPRESS_ASAN
 #endif
 
+/* UBSAN_ENABLED */
+
+#define UBSAN_ENABLED COMPILER_HAS_CLANG_FEATURE(undefined_behavior_sanitizer)
+
 /* TSAN_ENABLED and SUPPRESS_TSAN */
 
 #ifdef __SANITIZE_THREAD__
@@ -289,6 +293,18 @@
 
 #if !defined(LIFETIME_BOUND)
 #define LIFETIME_BOUND
+#endif
+
+/* WTF_VIEW_TYPE: marks a class as a non-owning view, so Clang's lifetime analysis and the Unborrowed checkers treat it as a loan. */
+
+#if !defined(WTF_VIEW_TYPE) && defined(__cplusplus)
+#if COMPILER_HAS_CPP_ATTRIBUTE(gsl::Pointer)
+#define WTF_VIEW_TYPE [[gsl::Pointer]]
+#endif
+#endif
+
+#if !defined(WTF_VIEW_TYPE)
+#define WTF_VIEW_TYPE
 #endif
 
 /* NEVER_INLINE */
@@ -597,6 +613,9 @@
 #define SUPPRESS_UNCOUNTED_LOCAL \
     IGNORE_CLANG_STATIC_ANALYZER_WARNINGS_ATTRIBUTE("alpha.webkit.UncountedLocalVarsChecker")
 
+#define SUPPRESS_UNBORROWED_ARG \
+    IGNORE_CLANG_STATIC_ANALYZER_WARNINGS_ATTRIBUTE_ON_MEMBER("alpha.webkit.UnborrowedCallArgsChecker")
+
 #define SUPPRESS_UNBORROWED_LOCAL \
     IGNORE_CLANG_STATIC_ANALYZER_WARNINGS_ATTRIBUTE("alpha.webkit.UnborrowedLocalVarsChecker")
 
@@ -688,6 +707,72 @@
 #define NOESCAPE [[clang::noescape]]
 #else
 #define NOESCAPE
+#endif
+#endif
+
+/* NOESCAPE_FOR_SWIFT */
+/* NOESCAPE on a parameter that isn't a pointer, such as a std::span or a StringView, which Swift needs to pass a Span
+   to the function or to call it without unsafe. Only Swift sees it, because PlayStation's compiler rejects NOESCAPE on
+   a parameter that isn't a pointer. */
+// FIXME: Use NOESCAPE instead once every compiler WebKit builds with accepts it on a parameter that isn't a pointer.
+
+#if !defined(NOESCAPE_FOR_SWIFT)
+#if defined(__swift__)
+#define NOESCAPE_FOR_SWIFT NOESCAPE
+#else
+#define NOESCAPE_FOR_SWIFT
+#endif
+#endif
+
+/* LIFETIME_BOUND_EXCEPT_FOR_SWIFT */
+/* LIFETIME_BOUND for C++ alone. Swift treats a call to a LIFETIME_BOUND accessor of a type it imports as a shared
+   reference as unsafe when the accessor returns another shared reference, though Swift retains what it returns. Use it
+   only on an accessor that returns a reference-counted object Swift imports as a shared reference and retains. Hiding
+   the bound from Swift on anything else would let a reference dangle. */
+// FIXME: (rdar://193769594) Use LIFETIME_BOUND instead once Swift accepts it on an accessor of a shared reference.
+
+#if !defined(LIFETIME_BOUND_EXCEPT_FOR_SWIFT)
+#if defined(__swift__)
+#define LIFETIME_BOUND_EXCEPT_FOR_SWIFT
+#else
+#define LIFETIME_BOUND_EXCEPT_FOR_SWIFT LIFETIME_BOUND
+#endif
+#endif
+
+/* LIFETIME_BOUND_FOR_SWIFT */
+/* LIFETIME_BOUND for Swift alone, which needs a lifetime on each initializer and function that returns a SWIFT_VIEW
+   type, where the result points at what the argument points at rather than at the argument: an iterator's element,
+   or the string a view's substring comes from. In C++ the bound would tie the result to the argument itself, so
+   clang would flag a view of a temporary, parameter or local as dangling. Swift reads it as a borrow of the argument,
+   except that Swift 6.3 and 6.4 read it on the this of a SWIFT_VIEW type as a copy of that view's lifetime. */
+
+#if !defined(LIFETIME_BOUND_FOR_SWIFT)
+#if defined(__swift__)
+#define LIFETIME_BOUND_FOR_SWIFT LIFETIME_BOUND
+#else
+#define LIFETIME_BOUND_FOR_SWIFT
+#endif
+#endif
+
+/* LIFETIME_FOR_SWIFT_6_5, LIFETIME_BOUND_FOR_SWIFT_BEFORE_6_5 */
+/* LIFETIME_FOR_SWIFT_6_5(copy self) or LIFETIME_FOR_SWIFT_6_5(immortal) states a lifetime in Swift's own terms,
+   which only Swift 6.5 and later read on a C++ declaration. Earlier versions report it as missing, so pair it with
+   LIFETIME_BOUND_FOR_SWIFT_BEFORE_6_5 where they need a bound instead. __swift__ is the language version Swift's
+   Clang importer defines, which in Swift 6 mode is the compiler's version. */
+// FIXME: Use LIFETIME_FOR_SWIFT_6_5 alone once WebKit no longer builds its Swift with Swift 6.4 or earlier.
+
+#if !defined(LIFETIME_FOR_SWIFT_6_5) && !defined(LIFETIME_BOUND_FOR_SWIFT_BEFORE_6_5)
+#if defined(__swift__)
+#if __swift__ >= 60500
+#define LIFETIME_FOR_SWIFT_6_5(...) __attribute__((swift_attr("@_lifetime(" #__VA_ARGS__ ")")))
+#define LIFETIME_BOUND_FOR_SWIFT_BEFORE_6_5
+#else
+#define LIFETIME_FOR_SWIFT_6_5(...)
+#define LIFETIME_BOUND_FOR_SWIFT_BEFORE_6_5 LIFETIME_BOUND
+#endif
+#else
+#define LIFETIME_FOR_SWIFT_6_5(...)
+#define LIFETIME_BOUND_FOR_SWIFT_BEFORE_6_5
 #endif
 #endif
 

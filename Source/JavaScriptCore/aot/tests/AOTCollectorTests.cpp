@@ -16,6 +16,7 @@
 #include "FastMarkAppender.h"
 #include "HeapHelperPool.h"
 #include "HeapInlines.h"
+#include "HelperThreadPool.h"
 #include "JSArrayInlines.h"
 #include "JSCInlines.h"
 #include "JSLock.h"
@@ -87,6 +88,7 @@ static void runInProcessWithCompiledCodeOptions()
     }
 
     ChildProcessLauncher launcher(String(programPath()), { });
+    // The collector of compiled code has its helpers on heapHelperPool(), and no other has (collector/helpers/small-heap-starts-none).
     Vector<String> arguments { String(nativeSubcommandName), String(singleProcessFlag), String(name), "--useAOT=true"_s, "--numberOfGCMarkers=4"_s };
     if constexpr (pause == CollectorPause::Unlimited)
         arguments.appendList({ "--minimumGCPauseMS=10000"_str, "--gcPauseScale=10000"_str });
@@ -303,11 +305,21 @@ static void testHelpersStartEagerlyWithoutCompiledCode()
 {
     if (Options::useAOT())
         return;
+    unsigned numberOfHelpers = Options::numberOfGCMarkers() - 1;
+    std::atomic<unsigned> demandWhileMarking { 0 };
     TestVM test;
     test.createRealm();
-    AOT_TEST_CHECK(heapHelperPool().numberOfThreads() == Options::numberOfGCMarkers() - 1);
+    test.heap().addMarkingConstraint(makeUnique<SimpleMarkingConstraint>(
+        "Hd"_s, "Helper Demand of a Test"_s,
+        MarkingConstraintExecutorPair([](AbstractSlotVisitor&) { }, [&](SlotVisitor&) {
+            demandWhileMarking = HelperThreadPool::singleton().statistics().classes[static_cast<unsigned>(HelperThreadClass::GC)].demand;
+        }),
+        ConstraintVolatility::GreyedByExecution,
+        ConstraintConcurrency::Concurrent,
+        ConstraintParallelism::Sequential));
     test.heap().collectSync(CollectionScope::Full);
     AOT_TEST_CHECK(test.heap().collector().hasStartedHelpers());
+    AOT_TEST_CHECK(demandWhileMarking >= numberOfHelpers);
 }
 
 static void checkEdenCollectionWithEmptyEdenSkipsMarking()

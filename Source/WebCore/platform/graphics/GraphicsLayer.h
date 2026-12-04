@@ -140,7 +140,7 @@ public:
 
     virtual void initialize(Type) { }
 
-    virtual std::optional<PlatformLayerIdentifier> primaryLayerID() const { return std::nullopt; }
+    NODELETE virtual std::optional<PlatformLayerIdentifier> primaryLayerID() const { return std::nullopt; }
     virtual std::optional<PlatformLayerIdentifier> backdropLayerID() const { return std::nullopt; }
     virtual std::optional<PlatformLayerIdentifier> layerIDIgnoringStructuralLayer() const { return primaryLayerID(); }
 
@@ -174,7 +174,7 @@ public:
     WEBCORE_EXPORT void removeFromParent();
 
     // The parent() of a maskLayer is set to the layer being masked.
-    GraphicsLayer* maskLayer() const { return m_maskLayer.get(); }
+    GraphicsLayer* maskLayer() const LIFETIME_BOUND { return m_maskLayer.get(); }
     WEBCORE_EXPORT virtual void setMaskLayer(RefPtr<GraphicsLayer>&&);
 
     void setIsMaskLayer(bool isMask) { m_isMaskLayer = isMask; }
@@ -188,7 +188,7 @@ public:
     // Whether this layer is being replicated by another layer.
     bool isReplicated() const { return m_replicaLayer; }
     // The layer that replicates this layer (if any).
-    GraphicsLayer* replicaLayer() const { return m_replicaLayer.get(); }
+    GraphicsLayer* replicaLayer() const LIFETIME_BOUND { return m_replicaLayer.get(); }
 
     const FloatPoint& replicatedLayerPosition() const LIFETIME_BOUND { return m_replicatedLayerPosition; }
     void setReplicatedLayerPosition(const FloatPoint& p) { m_replicatedLayerPosition = p; }
@@ -351,7 +351,7 @@ public:
     FloatRoundedRect contentsClippingRect() const { return m_contentsClippingRect; }
     virtual void setContentsClippingRect(const FloatRoundedRect& roundedRect) { m_contentsClippingRect = roundedRect; }
 
-    const Path& contentsClipShapePath() const { return m_contentsClipShapePath; }
+    const Path& contentsClipShapePath() const LIFETIME_BOUND { return m_contentsClipShapePath; }
     virtual void setContentsClipShapePath(const Path& path) { m_contentsClipShapePath = path; }
     
     // If true, contentsClippingRect is used to clip child GraphicsLayers.
@@ -468,7 +468,7 @@ public:
 
     virtual FloatSize pixelAlignmentOffset() const { return FloatSize(); }
     
-    virtual void setAppliesPageScale(bool appliesScale = true) { m_appliesPageScale = appliesScale; }
+    NODELETE virtual void setAppliesPageScale(bool appliesScale = true) { m_appliesPageScale = appliesScale; }
     virtual bool appliesPageScale() const { return m_appliesPageScale; }
 
     void setAppliesDeviceScale(bool appliesScale = true) { m_appliesDeviceScale = appliesScale; }
@@ -555,7 +555,7 @@ public:
     virtual void markFrontBufferVolatileForTesting() { }
 
 #if ENABLE(THREADED_ANIMATIONS)
-    const AcceleratedEffectStack* acceleratedEffectStack() const { return m_effectStack.get(); }
+    const AcceleratedEffectStack* acceleratedEffectStack() const LIFETIME_BOUND { return m_effectStack.get(); }
     WEBCORE_EXPORT virtual void setAcceleratedEffectsAndBaseValues(AcceleratedEffects&&, AcceleratedEffectValues&&);
 #endif
 
@@ -563,6 +563,14 @@ public:
     virtual void purgeBackBufferForTesting() { }
 
     virtual void setShadowPath(const Path&);
+
+    virtual void setHidesFromScreenCapture(bool hides) { m_hidesFromScreenCapture = hides; }
+    bool hidesFromScreenCapture() const { return m_hidesFromScreenCapture; }
+
+#if ENABLE(SPATIAL_PORTAL)
+    virtual void setIsHostedInSpatialPortalScene(bool hosted) { m_isHostedInSpatialPortalScene = hosted; }
+    bool isHostedInSpatialPortalScene() const { return m_isHostedInSpatialPortalScene; }
+#endif
 
 protected:
     WEBCORE_EXPORT explicit GraphicsLayer(Type, GraphicsLayerClient&);
@@ -673,11 +681,15 @@ protected:
     bool m_showFrameProcessBorders : 1;
     bool m_isMaskLayer : 1;
     bool m_isBackdropRoot : 1;
+    bool m_hidesFromScreenCapture : 1;
     bool m_isTrackingDisplayListReplay : 1;
     bool m_userInteractionEnabled : 1;
     bool m_canDetachBackingStore : 1;
     bool m_shouldPaintUsingCompositeCopy : 1;
     bool m_renderingIsSuppressedIncludingDescendants : 1 { false };
+#if ENABLE(SPATIAL_PORTAL)
+    bool m_isHostedInSpatialPortalScene : 1 { false };
+#endif
 #if HAVE(CORE_ANIMATION_SEPARATED_LAYERS)
     bool m_isSeparated : 1;
     bool m_isSeparatedImage : 1;

@@ -103,7 +103,7 @@ public:
     bool hasObservationTargets() const
     {
         Locker locker { m_observationTargetsLock };
-        return !m_observationTargets.isEmptyIgnoringNullReferences();
+        return !m_observationTargets.computeIsEmpty();
     }
     NODELETE bool isObserving(const Element&) const;
 
@@ -130,7 +130,7 @@ public:
     void appendQueuedEntry(Ref<IntersectionObserverEntry>&&);
     void notify();
 
-    IntersectionObserverCallback& callbackConcurrently() { return m_callback; }
+    IntersectionObserverCallback& callbackConcurrently() LIFETIME_BOUND { return m_callback; }
     bool isReachableFromOpaqueRoots(JSC::AbstractSlotVisitor&) const;
 
 private:

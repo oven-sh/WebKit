@@ -1346,7 +1346,7 @@ aotOp(op_enumerator_next, OpEnumeratorNext, macro (size, get, dispatch, metadata
         loadConstantOrVariableCell(size, t1, t0, .slow)
         bbneq JSCell::m_type[t0], CompiledObjectType, .slow
         loadVariable(get, m_enumerator, t1)
-        loadi JSPropertyNameEnumerator::m_cachedStructureID[t1], t2
+        loadi JSPropertyNameEnumerator::m_cachedStructureIDForNames[t1], t2
         bineq t2, JSCell::m_structureID[t0], .slow
         loadi (constexpr AOT::offsetOfOrderWord)[t0], t2
         andi JSPropertyNameEnumerator::m_cachedOrderWordMask[t1], t2
@@ -1370,7 +1370,7 @@ aotOp(op_enumerator_next, OpEnumeratorNext, macro (size, get, dispatch, metadata
         btinz JSPropertyNameEnumerator::m_indexedLength[t1], .slow
         get(m_base, t2)
         loadConstantOrVariableCell(size, t2, t0, .slow)
-        loadi JSPropertyNameEnumerator::m_cachedStructureID[t1], t2
+        loadi JSPropertyNameEnumerator::m_cachedStructureIDForNames[t1], t2
         bineq t2, JSCell::m_structureID[t0], .slow
         bbeq JSCell::m_type[t0], CompiledObjectType, .firstOfCompiledObject
         btiz JSPropertyNameEnumerator::m_endStructurePropertyIndex[t1], .slow
@@ -1384,7 +1384,7 @@ aotOp(op_enumerator_next, OpEnumeratorNext, macro (size, get, dispatch, metadata
         storeVariable(get, m_index, numberTag, t2)
         dispatch()
 
-        # The same over a compiled object that still has the order word of the enumerator. Its names go by GenericMode: an index is no offset there.
+        # The same over a compiled object that still has the order word of the enumerator. Its names go by GenericMode: OwnStructureMode takes a name as present on the StructureID alone, without the order word.
     .firstOfCompiledObject:
         loadi (constexpr AOT::offsetOfOrderWord)[t0], t2
         andi JSPropertyNameEnumerator::m_cachedOrderWordMask[t1], t2
@@ -1443,12 +1443,13 @@ aotOp(op_enumerator_get_by_val, OpEnumeratorGetByVal, macro (size, get, dispatch
 end)
 
 # Whoever gives a property of a prototype another value tells those who have looked it up from below: the slow path does, and the store by offset of the ordinary handler tells nobody.
+# That store is made under the enumerator's Structure for names and offsets, which is the one for names or null.
 aotOp(op_enumerator_put_by_val, OpEnumeratorPutByVal, macro (size, get, dispatch, metadata, return)
     get(m_base, t1)
     loadConstantOrVariableCell(size, t1, t0, .ordinary)
     loadi JSCell::m_structureID[t0], t2
     loadVariable(get, m_enumerator, t1)
-    bineq t2, JSPropertyNameEnumerator::m_cachedStructureID[t1], .otherStructure
+    bineq t2, JSPropertyNameEnumerator::m_cachedStructureIDForNames[t1], .otherStructure
     structureIDToStructureWithScratch(t2, t3)
     btinz Structure::m_bitField[t2], (constexpr Structure::s_mayBePrototypeBits), .slow
 .ordinary:
@@ -1489,6 +1490,10 @@ end)
 # Heap::writeBarrier(). While the collector marks beside this thread, the threshold sends every cell to the slow path, which has the fence.
 macro writeBarrierOnCell(cell, scratch)
     loadp CodeBlock[cfr], scratch
+    writeBarrierOnCellWithCodeBlock(cell, scratch)
+end
+
+macro writeBarrierOnCellWithCodeBlock(cell, scratch)
     loadp CodeBlock::m_vm[scratch], scratch
     loadi (constexpr (VM::offsetOfHeapBarrierThreshold()))[scratch], scratch
     bba JSCell::m_cellState[cell], scratch, .isRememberedOrInEden
@@ -2576,28 +2581,35 @@ aotOp(op_put_to_scope, OpPutToScope, macro (size, get, dispatch, metadata, retur
 .valueIsConstant:
     loadConstantOperand(size, t1, t2, .hasValue)
 
+    # The ordinary handler initializes, and checks what is stored to before it is initialized.
+    macro storeGlobal(loadOwner)
+        loadSitePointer(OpPutToScope, m_watchpointSet, t5, t2)
+        btpz t2, .isNotWatched
+        notifyWrite(t2, t0, .ordinary)
+    .isNotWatched:
+        loadSitePointer(OpPutToScope, m_operand, t5, t3)
+        loadq [t3], t0
+        btqz t0, .ordinary
+        get(m_value, t1)
+        loadConstantOrVariable(size, t1, t2)
+        storeq t2, [t3]
+        btqnz t2, notCellMask, .isDone
+        loadp CodeBlock[cfr], t1
+        loadp CodeBlock::m_globalObject[t1], t0
+        loadOwner(t0)
+        writeBarrierOnCellWithCodeBlock(t0, t1)
+        dispatch()
+    end
+
 .isNotClosureVariable:
-    bieq t0, GlobalLexicalVar, .storesGlobal
+    bieq t0, GlobalLexicalVar, .storesGlobalLexical
     bia t0, GlobalVar, .maybeContextVariable
     bieq t0, GlobalProperty, .storesGlobalProperty
     varReadOnlyCheck(.ordinary, t2)
-.storesGlobal:
-    # The ordinary handler initializes, and checks what is stored to before it is initialized.
-    loadSitePointer(OpPutToScope, m_watchpointSet, t5, t2)
-    btpz t2, .isNotWatched
-    notifyWrite(t2, t0, .ordinary)
-.isNotWatched:
-    loadSitePointer(OpPutToScope, m_operand, t5, t3)
-    loadq [t3], t0
-    btqz t0, .ordinary
-    get(m_value, t1)
-    loadConstantOrVariable(size, t1, t2)
-    storeq t2, [t3]
-    btqnz t2, notCellMask, .isDone
-    get(m_scope, t0)
-    loadq [cfr, t0, 8], t0
-    writeBarrierOnCell(t0, t1)
-    dispatch()
+    storeGlobal(macro (owner) end)
+
+.storesGlobalLexical:
+    storeGlobal(macro (owner) loadp JSGlobalObject::m_globalLexicalEnvironment[owner], owner end)
 
 .storesGlobalProperty:
     get(m_scope, t0)

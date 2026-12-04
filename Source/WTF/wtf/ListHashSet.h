@@ -26,27 +26,47 @@
 #include <wtf/HashSet.h>
 
 #if CHECK_HASHTABLE_ITERATORS
-#include <wtf/WeakPtr.h>
+#include <wtf/Ref.h>
+#include <wtf/RefPtr.h>
+#include <wtf/ThreadSafeRefCounted.h>
 #endif
 
 namespace WTF {
-template<typename Value, typename HashFunctions> class ListHashSet;
-struct ListHashSetLink;
-template<typename ValueArg, typename HashArg> class ListHashSetConstIterator;
-}
 
-namespace WTF {
-template<typename T> struct IsDeprecatedWeakRefSmartPointerException;
-template<typename Value, typename HashFunctions> struct IsDeprecatedWeakRefSmartPointerException<WTF::ListHashSet<Value, HashFunctions>> : std::true_type { };
-template<> struct IsDeprecatedWeakRefSmartPointerException<WTF::ListHashSetLink> : std::true_type { };
-template<typename ValueArg, typename HashArg> struct IsDeprecatedWeakRefSmartPointerException<WTF::ListHashSetConstIterator<ValueArg, HashArg>> : std::true_type { };
-}
+#if CHECK_HASHTABLE_ITERATORS
+// Debug-only helpers used by ListHashSet iterators to detect that the set, or the
+// node they point to, has been destroyed. Unlike WeakPtr, the token never hands out
+// a pointer to its owner; it can only be queried for liveness.
+class ListHashSetLivenessToken final : public ThreadSafeRefCounted<ListHashSetLivenessToken> {
+public:
+    static Ref<ListHashSetLivenessToken> create() { return adoptRef(*new ListHashSetLivenessToken); }
 
-namespace WTF {
+    bool isAlive() const { return m_isAlive; }
+    void invalidate() { m_isAlive = false; }
+
+private:
+    ListHashSetLivenessToken() = default;
+
+    bool m_isAlive { true };
+};
+
+class ListHashSetLivenessTracker {
+public:
+    ListHashSetLivenessTracker() = default;
+    ListHashSetLivenessTracker(const ListHashSetLivenessTracker&) { }
+    ListHashSetLivenessTracker& operator=(const ListHashSetLivenessTracker&) { return *this; }
+    ~ListHashSetLivenessTracker() { m_livenessToken->invalidate(); }
+
+    ListHashSetLivenessToken& livenessToken() const LIFETIME_BOUND { return m_livenessToken.get(); }
+
+private:
+    const Ref<ListHashSetLivenessToken> m_livenessToken { ListHashSetLivenessToken::create() };
+};
+#endif
 
 struct ListHashSetLink
 #if CHECK_HASHTABLE_ITERATORS
-    : CanMakeWeakPtr<ListHashSetLink, WeakPtrFactoryInitialization::Eager>
+    : ListHashSetLivenessTracker
 #endif
 {
     ~ListHashSetLink();
@@ -80,7 +100,7 @@ template<typename HashArg> struct ListHashSetTranslator;
 
 template<typename ValueArg, typename HashArg> class ListHashSet final
 #if CHECK_HASHTABLE_ITERATORS
-    : public CanMakeWeakPtr<ListHashSet<ValueArg, HashArg>, WeakPtrFactoryInitialization::Eager>
+    : public ListHashSetLivenessTracker
 #endif
 {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(ListHashSet);
@@ -188,7 +208,9 @@ public:
 
     // Useful when the key type is WeakPtr
     size_t computeSize() const requires (ValueTraits::hasIsWeakNullValueFunction);
-    bool isEmptyIgnoringNullReferences() const requires (ValueTraits::hasIsWeakNullValueFunction);
+    size_t computeSize() requires (ValueTraits::hasIsWeakNullValueFunction);
+    bool computeIsEmpty() const requires (ValueTraits::hasIsWeakNullValueFunction);
+    bool computeIsEmpty() requires (ValueTraits::hasIsWeakNullValueFunction);
     void removeWeakNullEntries() requires (ValueTraits::hasIsWeakNullValueFunction);
 
     // Overloads for smart pointer values that take the raw pointer type as the parameter.
@@ -284,7 +306,7 @@ inline void ListHashSetLink::insertBefore(ListHashSetLink* next)
     m_next->m_prev = this;
 }
 
-template<typename ValueArg, typename HashArg> class ListHashSetIterator {
+template<typename ValueArg, typename HashArg> class WTF_VIEW_TYPE ListHashSetIterator {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(ListHashSetIterator);
 private:
     typedef ListHashSet<ValueArg, HashArg> ListHashSetType;
@@ -344,7 +366,7 @@ private:
     const_iterator m_iterator;
 };
 
-template<typename ValueArg, typename HashArg> class ListHashSetConstIterator {
+template<typename ValueArg, typename HashArg> class WTF_VIEW_TYPE ListHashSetConstIterator {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(ListHashSetConstIterator);
 private:
     typedef ListHashSet<ValueArg, HashArg> ListHashSetType;
@@ -362,8 +384,8 @@ private:
         : m_position(position)
         , m_sentinel(sentinel)
 #if CHECK_HASHTABLE_ITERATORS
-        , m_weakSet(set, EnableWeakPtrThreadingAssertions::No)
-        , m_weakPosition(position, EnableWeakPtrThreadingAssertions::No)
+        , m_setLiveness(set ? &set->livenessToken() : nullptr)
+        , m_positionLiveness(&position->livenessToken())
 #endif
     {
         UNUSED_PARAM(set);
@@ -384,7 +406,7 @@ public:
     const ValueType* get() const
     {
 #if CHECK_HASHTABLE_ITERATORS
-        ASSERT(m_weakPosition);
+        ASSERT(isAlive(m_positionLiveness));
 #endif
         return std::addressof(node()->m_value);
     }
@@ -395,12 +417,12 @@ public:
     const_iterator& operator++()
     {
 #if CHECK_HASHTABLE_ITERATORS
-        ASSERT(m_weakSet);
-        ASSERT(m_weakPosition);
+        ASSERT(isAlive(m_setLiveness));
+        ASSERT(isAlive(m_positionLiveness));
 #endif
         m_position = m_position->m_next;
 #if CHECK_HASHTABLE_ITERATORS
-        m_weakPosition = m_position;
+        m_positionLiveness = &m_position->livenessToken();
 #endif
         skipEmptyBuckets();
         return *this;
@@ -416,12 +438,12 @@ public:
     const_iterator& operator--()
     {
 #if CHECK_HASHTABLE_ITERATORS
-        ASSERT(m_weakSet);
-        ASSERT(m_weakPosition);
+        ASSERT(isAlive(m_setLiveness));
+        ASSERT(isAlive(m_positionLiveness));
 #endif
         m_position = m_position->m_prev;
 #if CHECK_HASHTABLE_ITERATORS
-        m_weakPosition = m_position;
+        m_positionLiveness = &m_position->livenessToken();
 #endif
         skipEmptyBucketsBackwards();
         return *this;
@@ -446,7 +468,7 @@ private:
         while (m_position != m_sentinel && isHashTraitsWeakNullValue<ValueTraits>(node()->m_value)) {
             m_position = m_position->m_next;
 #if CHECK_HASHTABLE_ITERATORS
-            m_weakPosition = m_position;
+            m_positionLiveness = &m_position->livenessToken();
 #endif
         }
     }
@@ -456,7 +478,7 @@ private:
         while (m_position != m_sentinel && isHashTraitsWeakNullValue<ValueTraits>(node()->m_value)) {
             m_position = m_position->m_prev;
 #if CHECK_HASHTABLE_ITERATORS
-            m_weakPosition = m_position;
+            m_positionLiveness = &m_position->livenessToken();
 #endif
         }
     }
@@ -464,8 +486,8 @@ private:
     const Node* node() const
     {
 #if CHECK_HASHTABLE_ITERATORS
-        ASSERT(m_weakSet);
-        ASSERT(m_weakPosition);
+        ASSERT(isAlive(m_setLiveness));
+        ASSERT(isAlive(m_positionLiveness));
         ASSERT(m_position != m_sentinel);
 #endif
         return static_cast<const Node*>(m_position);
@@ -474,8 +496,8 @@ private:
     const Link* link() const
     {
 #if CHECK_HASHTABLE_ITERATORS
-        ASSERT(m_weakSet);
-        ASSERT(m_weakPosition);
+        ASSERT(isAlive(m_setLiveness));
+        ASSERT(isAlive(m_positionLiveness));
 #endif
         return m_position;
     }
@@ -483,8 +505,10 @@ private:
     const Link* m_position { nullptr };
     const Link* m_sentinel { nullptr };
 #if CHECK_HASHTABLE_ITERATORS
-    WeakPtr<const ListHashSetType> m_weakSet;
-    WeakPtr<Link> m_weakPosition;
+    static bool isAlive(const RefPtr<ListHashSetLivenessToken>& token) { return token && token->isAlive(); }
+
+    RefPtr<ListHashSetLivenessToken> m_setLiveness;
+    RefPtr<ListHashSetLivenessToken> m_positionLiveness;
 #endif
 };
 
@@ -602,7 +626,7 @@ inline void ListHashSet<T, U>::removeFirst()
 template<typename T, typename U>
 inline T ListHashSet<T, U>::takeFirst()
 {
-    auto it = m_impl.template find<BaseTranslator, ShouldValidateKey::Yes>(first());
+    auto it = m_impl.template find<BaseTranslator>(first());
 
     T result = WTF::move((*it)->m_value);
     m_impl.remove(it);
@@ -636,7 +660,7 @@ template<typename T, typename U>
 inline T ListHashSet<T, U>::takeLast()
 {
     ASSERT(!isEmpty());
-    auto it = m_impl.template find<BaseTranslator, ShouldValidateKey::Yes>(last());
+    auto it = m_impl.template find<BaseTranslator>(last());
 
     T result = WTF::move((*it)->m_value);
     m_impl.remove(it);
@@ -647,7 +671,7 @@ inline T ListHashSet<T, U>::takeLast()
 template<typename T, typename U>
 inline auto ListHashSet<T, U>::find(const ValueType& value) LIFETIME_BOUND -> iterator
 {
-    auto it = m_impl.template find<BaseTranslator, ShouldValidateKey::Yes>(value);
+    auto it = m_impl.template find<BaseTranslator>(value);
     if (it == m_impl.end())
         return end();
     return makeIterator(it->get());
@@ -656,7 +680,7 @@ inline auto ListHashSet<T, U>::find(const ValueType& value) LIFETIME_BOUND -> it
 template<typename T, typename U>
 inline auto ListHashSet<T, U>::find(const ValueType& value) const LIFETIME_BOUND -> const_iterator
 {
-    auto it = m_impl.template find<BaseTranslator, ShouldValidateKey::Yes>(value);
+    auto it = m_impl.template find<BaseTranslator>(value);
     if (it == m_impl.end())
         return end();
     return makeConstIterator(it->get());
@@ -672,7 +696,7 @@ template<typename ValueType, typename U>
 template<typename HashTranslator, typename T>
 inline auto ListHashSet<ValueType, U>::find(const T& value) LIFETIME_BOUND -> iterator
 {
-    auto it = m_impl.template find<ListHashSetTranslatorAdapter<HashTranslator>, ShouldValidateKey::Yes>(value);
+    auto it = m_impl.template find<ListHashSetTranslatorAdapter<HashTranslator>>(value);
     if (it == m_impl.end())
         return end();
     return makeIterator(it->get());
@@ -682,7 +706,7 @@ template<typename ValueType, typename U>
 template<typename HashTranslator, typename T>
 inline auto ListHashSet<ValueType, U>::find(const T& value) const LIFETIME_BOUND -> const_iterator
 {
-    auto it = m_impl.template find<ListHashSetTranslatorAdapter<HashTranslator>, ShouldValidateKey::Yes>(value);
+    auto it = m_impl.template find<ListHashSetTranslatorAdapter<HashTranslator>>(value);
     if (it == m_impl.end())
         return end();
     return makeConstIterator(it->get());
@@ -692,19 +716,19 @@ template<typename ValueType, typename U>
 template<typename HashTranslator, typename T>
 inline bool ListHashSet<ValueType, U>::contains(const T& value) const
 {
-    return m_impl.template contains<ListHashSetTranslatorAdapter<HashTranslator>, ShouldValidateKey::Yes>(value);
+    return m_impl.template contains<ListHashSetTranslatorAdapter<HashTranslator>>(value);
 }
 
 template<typename T, typename U>
 inline bool ListHashSet<T, U>::contains(const ValueType& value) const
 {
-    return m_impl.template contains<BaseTranslator, ShouldValidateKey::Yes>(value);
+    return m_impl.template contains<BaseTranslator>(value);
 }
 
 template<typename T, typename U>
 auto ListHashSet<T, U>::add(const ValueType& value) LIFETIME_BOUND -> AddResult
 {
-    auto result = m_impl.template add<BaseTranslator, ShouldValidateKey::Yes>(value, [] { return nullptr; });
+    auto result = m_impl.template add<BaseTranslator>(value, [] { return nullptr; });
     if (result.isNewEntry)
         appendNode(result.iterator->get());
     return AddResult(makeIterator(result.iterator->get()), result.isNewEntry);
@@ -713,7 +737,7 @@ auto ListHashSet<T, U>::add(const ValueType& value) LIFETIME_BOUND -> AddResult
 template<typename T, typename U>
 auto ListHashSet<T, U>::add(ValueType&& value) LIFETIME_BOUND -> AddResult
 {
-    auto result = m_impl.template add<BaseTranslator, ShouldValidateKey::Yes>(WTF::move(value), [] { return nullptr; });
+    auto result = m_impl.template add<BaseTranslator>(WTF::move(value), [] { return nullptr; });
     if (result.isNewEntry)
         appendNode(result.iterator->get());
     return AddResult(makeIterator(result.iterator->get()), result.isNewEntry);
@@ -722,7 +746,7 @@ auto ListHashSet<T, U>::add(ValueType&& value) LIFETIME_BOUND -> AddResult
 template<typename T, typename U>
 auto ListHashSet<T, U>::appendOrMoveToLast(const ValueType& value) LIFETIME_BOUND -> AddResult
 {
-    auto result = m_impl.template add<BaseTranslator, ShouldValidateKey::Yes>(value, [] { return nullptr; });
+    auto result = m_impl.template add<BaseTranslator>(value, [] { return nullptr; });
     Node* node = result.iterator->get();
     if (!result.isNewEntry)
         unlink(node);
@@ -734,7 +758,7 @@ auto ListHashSet<T, U>::appendOrMoveToLast(const ValueType& value) LIFETIME_BOUN
 template<typename T, typename U>
 auto ListHashSet<T, U>::appendOrMoveToLast(ValueType&& value) LIFETIME_BOUND -> AddResult
 {
-    auto result = m_impl.template add<BaseTranslator, ShouldValidateKey::Yes>(WTF::move(value), [] { return nullptr; });
+    auto result = m_impl.template add<BaseTranslator>(WTF::move(value), [] { return nullptr; });
     Node* node = result.iterator->get();
     if (!result.isNewEntry)
         unlink(node);
@@ -746,7 +770,7 @@ auto ListHashSet<T, U>::appendOrMoveToLast(ValueType&& value) LIFETIME_BOUND -> 
 template<typename T, typename U>
 bool ListHashSet<T, U>::moveToLastIfPresent(const ValueType& value)
 {
-    auto iterator = m_impl.template find<BaseTranslator, ShouldValidateKey::Yes>(value);
+    auto iterator = m_impl.template find<BaseTranslator>(value);
     if (iterator == m_impl.end())
         return false;
     Node* node = iterator->get();
@@ -758,7 +782,7 @@ bool ListHashSet<T, U>::moveToLastIfPresent(const ValueType& value)
 template<typename T, typename U>
 auto ListHashSet<T, U>::prependOrMoveToFirst(const ValueType& value) LIFETIME_BOUND -> AddResult
 {
-    auto result = m_impl.template add<BaseTranslator, ShouldValidateKey::Yes>(value, [] { return nullptr; });
+    auto result = m_impl.template add<BaseTranslator>(value, [] { return nullptr; });
     Node* node = result.iterator->get();
     if (!result.isNewEntry)
         unlink(node);
@@ -770,7 +794,7 @@ auto ListHashSet<T, U>::prependOrMoveToFirst(const ValueType& value) LIFETIME_BO
 template<typename T, typename U>
 auto ListHashSet<T, U>::prependOrMoveToFirst(ValueType&& value) LIFETIME_BOUND -> AddResult
 {
-    auto result = m_impl.template add<BaseTranslator, ShouldValidateKey::Yes>(WTF::move(value), [] { return nullptr; });
+    auto result = m_impl.template add<BaseTranslator>(WTF::move(value), [] { return nullptr; });
     Node* node = result.iterator->get();
     if (!result.isNewEntry)
         unlink(node);
@@ -794,7 +818,7 @@ auto ListHashSet<T, U>::insertBefore(const ValueType& beforeValue, ValueType&& n
 template<typename T, typename U>
 auto ListHashSet<T, U>::insertBefore(iterator it, const ValueType& newValue) LIFETIME_BOUND -> AddResult
 {
-    auto result = m_impl.template add<BaseTranslator, ShouldValidateKey::Yes>(newValue, [] { return nullptr; });
+    auto result = m_impl.template add<BaseTranslator>(newValue, [] { return nullptr; });
     if (result.isNewEntry)
         insertNodeBefore(it.link(), result.iterator->get());
     return AddResult(makeIterator(result.iterator->get()), result.isNewEntry);
@@ -803,7 +827,7 @@ auto ListHashSet<T, U>::insertBefore(iterator it, const ValueType& newValue) LIF
 template<typename T, typename U>
 auto ListHashSet<T, U>::insertBefore(iterator it, ValueType&& newValue) LIFETIME_BOUND -> AddResult
 {
-    auto result = m_impl.template add<BaseTranslator, ShouldValidateKey::Yes>(WTF::move(newValue), [] { return nullptr; });
+    auto result = m_impl.template add<BaseTranslator>(WTF::move(newValue), [] { return nullptr; });
     if (result.isNewEntry)
         insertNodeBefore(it.link(), result.iterator->get());
     return AddResult(makeIterator(result.iterator->get()), result.isNewEntry);
@@ -829,7 +853,7 @@ inline bool ListHashSet<T, U>::removeIf(NOESCAPE const Invocable<bool(ValueType&
 template<typename T, typename U>
 inline bool ListHashSet<T, U>::remove(const ValueType& value)
 {
-    auto it = m_impl.template find<BaseTranslator, ShouldValidateKey::Yes>(value);
+    auto it = m_impl.template find<BaseTranslator>(value);
     if (it == m_impl.end())
         return false;
     m_impl.remove(it);
@@ -843,9 +867,21 @@ inline size_t ListHashSet<T, U>::computeSize() const requires (ValueTraits::hasI
 }
 
 template<typename T, typename U>
-inline bool ListHashSet<T, U>::isEmptyIgnoringNullReferences() const requires (ValueTraits::hasIsWeakNullValueFunction)
+inline size_t ListHashSet<T, U>::computeSize() requires (ValueTraits::hasIsWeakNullValueFunction)
 {
-    return m_impl.isEmptyIgnoringNullReferences();
+    return m_impl.computeSize();
+}
+
+template<typename T, typename U>
+inline bool ListHashSet<T, U>::computeIsEmpty() const requires (ValueTraits::hasIsWeakNullValueFunction)
+{
+    return m_impl.computeIsEmpty();
+}
+
+template<typename T, typename U>
+inline bool ListHashSet<T, U>::computeIsEmpty() requires (ValueTraits::hasIsWeakNullValueFunction)
+{
+    return m_impl.computeIsEmpty();
 }
 
 template<typename T, typename U>
@@ -864,7 +900,7 @@ template<typename T, typename U>
 template<SmartPtr V>
 inline auto ListHashSet<T, U>::find(std::add_const_t<typename GetPtrHelper<V>::UnderlyingType>* value) LIFETIME_BOUND -> iterator
 {
-    auto it = m_impl.template find<BaseTranslator, ShouldValidateKey::Yes>(value);
+    auto it = m_impl.template find<BaseTranslator>(value);
     if (it == m_impl.end())
         return end();
     return makeIterator(it->get());
@@ -874,7 +910,7 @@ template<typename T, typename U>
 template<SmartPtr V>
 inline auto ListHashSet<T, U>::find(std::add_const_t<typename GetPtrHelper<V>::UnderlyingType>* value) const LIFETIME_BOUND -> const_iterator
 {
-    auto it = m_impl.template find<BaseTranslator, ShouldValidateKey::Yes>(value);
+    auto it = m_impl.template find<BaseTranslator>(value);
     if (it == m_impl.end())
         return end();
     return makeConstIterator(it->get());
@@ -884,7 +920,7 @@ template<typename T, typename U>
 template<SmartPtr V>
 inline auto ListHashSet<T, U>::contains(std::add_const_t<typename GetPtrHelper<V>::UnderlyingType>* value) const -> bool
 {
-    return m_impl.template contains<BaseTranslator, ShouldValidateKey::Yes>(value);
+    return m_impl.template contains<BaseTranslator>(value);
 }
 
 template<typename T, typename U>
@@ -905,7 +941,7 @@ template<typename T, typename U>
 template<SmartPtr V>
 inline auto ListHashSet<T, U>::remove(std::add_const_t<typename GetPtrHelper<V>::UnderlyingType>* value) -> bool
 {
-    auto it = m_impl.template find<BaseTranslator, ShouldValidateKey::Yes>(value);
+    auto it = m_impl.template find<BaseTranslator>(value);
     if (it == m_impl.end())
         return false;
     m_impl.remove(it);

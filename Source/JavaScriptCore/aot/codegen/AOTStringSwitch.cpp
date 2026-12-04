@@ -82,7 +82,7 @@ public:
     {
         Vector<SwitchCase, 8> cases;
         for (const CodeGenerator::ComparisonWithLiteral& comparison : chain.comparisons) {
-            bool isRepeated = std::ranges::any_of(cases, [&](const SwitchCase& earlier) { return earlier.string == comparison.literal; });
+            bool isRepeated = std::ranges::any_of(cases, [&](const SwitchCase& earlier) { return types().spellSameText(earlier.string, comparison.literal); });
             if (!isRepeated)
                 cases.append(SwitchCase { comparison.literal, m_strings.textOf(comparison.literal), cases.isEmpty() ? first.branchTargets().taken : generator().edgeOutOf(comparison.block, 0) });
         }
@@ -204,7 +204,7 @@ private:
     KeyedCaseGroups groupCases(const CaseGroup& cases, NOESCAPE const Invocable<uint64_t(const SwitchCase&)> auto& keyOf)
     {
         KeyedCaseGroups groups;
-        UncheckedKeyHashMap<uint64_t, size_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> indexByKey;
+        HashMap<uint64_t, size_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> indexByKey;
         for (const SwitchCase* switchCase : cases) {
             uint64_t key = keyOf(*switchCase);
             size_t index = indexByKey.ensure(key, [&] {

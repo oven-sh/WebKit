@@ -105,6 +105,7 @@ public:
     bool overridesGetOwnPropertySlot() const { return overridesGetOwnPropertySlot(inlineTypeFlags()); }
     bool hasStaticPropertyTable() const { return isSetOnFlags1<HasStaticPropertyTable>(); }
     static bool overridesGetOwnPropertySlot(InlineTypeFlags flags) { return flags & OverridesGetOwnPropertySlot; }
+    static bool overridesGetPrototype(InlineTypeFlags flags) { return flags & OverridesGetPrototype; }
     static bool hasStaticPropertyTable(InlineTypeFlags flags) { return flags & HasStaticPropertyTable; }
     static bool isPristine(InlineTypeFlags flags) { return flags & IsPristine; }
     static bool perCellBit(InlineTypeFlags flags) { return flags & TypeInfoPerCellBit; }

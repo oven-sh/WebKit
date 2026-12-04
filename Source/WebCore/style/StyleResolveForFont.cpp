@@ -61,8 +61,7 @@
 #include "StylePrimitiveNumericTypes+Evaluation.h"
 #include "WebKitFontFamilyNames.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 using namespace WebKitFontFamilyNames;
 
@@ -294,7 +293,7 @@ static ResolvedFontSize fontSizeFromUnresolvedFontSize(const CSSPropertyParserHe
                             // <length> values should behave here.
 
                             RefPtr document = dynamicDowncast<Document>(context);
-                            CheckedPtr rootFontCascade = rootFontCascadeForRootFontUnits(context);
+                            auto* rootFontCascade = rootFontCascadeForRootFontUnits(context);
                             return {
                                 .size = static_cast<float>(Style::resolveLength(lengthPercentage.value, lengthUnit, CSSPropertyID::FontSize, fontCascade, rootFontCascade ? *rootFontCascade : fontCascade, document ? document->renderView() : nullptr)),
                                 .keyword = CSSValueID::Invalid
@@ -449,5 +448,4 @@ std::optional<FontCascade> resolveForUnresolvedFont(const CSSPropertyParserHelpe
     return fontCascade;
 }
 
-}
 }

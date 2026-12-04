@@ -36,7 +36,7 @@ class LegacyRenderSVGImage final : public LegacyRenderSVGModelObject {
     WTF_MAKE_TZONE_ALLOCATED(LegacyRenderSVGImage);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(LegacyRenderSVGImage);
 public:
-    LegacyRenderSVGImage(SVGImageElement&, Style::ComputedStyle&&);
+    LegacyRenderSVGImage(SVGImageElement&, UniqueRef<Style::ComputedStyle>&&);
     virtual ~LegacyRenderSVGImage();
 
     NODELETE SVGImageElement& imageElement() const;
@@ -45,8 +45,8 @@ public:
     void setNeedsBoundariesUpdate() override { m_needsBoundariesUpdate = true; }
     void setNeedsTransformUpdate() override { m_needsTransformUpdate = true; }
 
-    RenderImageResource& imageResource() { return m_imageResource; }
-    const RenderImageResource& imageResource() const { return m_imageResource; }
+    RenderImageResource& imageResource() LIFETIME_BOUND { return m_imageResource; }
+    const RenderImageResource& imageResource() const LIFETIME_BOUND { return m_imageResource; }
 
     // Note: Assumes the PaintInfo context has had all local transforms applied.
     void paintForeground(PaintInfo&);
@@ -64,7 +64,7 @@ private:
 
     const AffineTransform& localToParentTransform() const LIFETIME_BOUND override { return m_localTransform; }
 
-    void notifyFinished(CachedResource& newImage, const NetworkLoadMetrics&, LoadWillContinueInAnotherProcess) override;
+    void imageFinishedLoading(const Style::Image&) override;
 
     FloatRect calculateObjectBoundingBox() const;
     FloatRect objectBoundingBox() const override { return m_objectBoundingBox; }
@@ -74,7 +74,7 @@ private:
 
     void addFocusRingRects(Vector<LayoutRect>&, const LayoutPoint& additionalOffset, const RenderLayerModelObject* paintContainer = nullptr) const override;
 
-    void imageChanged(WrappedImagePtr, const IntRect* = nullptr) override;
+    void imageChanged(const Style::Image&, const IntRect* = nullptr) override;
     void forEachStyleImage(NOESCAPE const ScopedLambda<void(Style::Image&)>&) override final;
 
     void layout() override;

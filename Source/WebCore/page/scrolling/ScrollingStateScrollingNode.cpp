@@ -29,6 +29,7 @@
 #if ENABLE(ASYNC_SCROLLING)
 
 #include "ScrollingStateTree.h"
+#include <wtf/Borrow.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/TextStream.h>
 
@@ -325,7 +326,8 @@ void ScrollingStateScrollingNode::mergeOrAppendScrollRequest(RequestedScrollData
 
     auto accumulateDelta = [](ScrollRequestData& scrollRequests, RequestedScrollData&& newRequest) {
         ASSERT(scrollRequests.size() == 1);
-        auto& request = scrollRequests[0];
+        Borrow borrowedScrollRequests = scrollRequests;
+        auto& request = borrowedScrollRequests[0];
         switch (request.requestType) {
         case ScrollRequestType::PositionUpdate:
             request.scrollPositionOrDelta = std::get<FloatPoint>(request.scrollPositionOrDelta) + std::get<FloatSize>(newRequest.scrollPositionOrDelta);
@@ -371,11 +373,20 @@ void ScrollingStateScrollingNode::mergeOrAppendScrollRequest(RequestedScrollData
             accumulateDelta(m_requestedScrollData, WTF::move(scrollRequest));
             break;
         case ScrollRequestType::ImplicitDeltaUpdate:
-            m_requestedScrollData[0].requestType = ScrollRequestType::DeltaUpdate;
+            if (scrollRequest.requestType == ScrollRequestType::DeltaUpdate)
+                m_requestedScrollData[0].requestType = ScrollRequestType::DeltaUpdate;
             accumulateDelta(m_requestedScrollData, WTF::move(scrollRequest));
             break;
         case ScrollRequestType::AnimatedPositionUpdate:
         case ScrollRequestType::AnimatedDeltaUpdate:
+            if (scrollRequest.requestType == ScrollRequestType::ImplicitDeltaUpdate) {
+                // Keep the animated scroll, after the delta. The last request carries the most recent identifier.
+                auto animatedRequest = std::exchange(m_requestedScrollData[0], WTF::move(scrollRequest));
+                m_requestedScrollData[0].requestType = ScrollRequestType::DeltaUpdate;
+                std::swap(m_requestedScrollData[0].identifier, animatedRequest.identifier);
+                m_requestedScrollData.append(WTF::move(animatedRequest));
+                break;
+            }
             m_requestedScrollData[0] = WTF::move(scrollRequest);
             break;
         case ScrollRequestType::CancelAnimatedScroll:
@@ -649,7 +660,7 @@ void ScrollingStateScrollingNode::dumpProperties(TextStream& ts, OptionSet<Scrol
             ts.dumpProperty("requested scroll animation curve"_s, request.animationCurve);
     };
 
-    for (auto& request : m_requestedScrollData)
+    for (auto& request : borrow(m_requestedScrollData))
         dumpRequest(request);
 
     if (!m_scrollOrigin.isZero())

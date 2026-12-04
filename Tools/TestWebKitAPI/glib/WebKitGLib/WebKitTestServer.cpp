@@ -21,6 +21,7 @@
 #include "WebKitTestServer.h"
 
 #include "TestMain.h"
+#include <wtf/MainThread.h>
 #include <wtf/Threading.h>
 #include <wtf/glib/GLibExtras.h>
 #include <wtf/glib/GUniquePtr.h>
@@ -29,7 +30,8 @@
 WebKitTestServer::WebKitTestServer(ServerOptionsBitSet options)
 {
     if (options[ServerRunInThread]) {
-        WTF::initialize();
+        // Initialize the main thread before the server thread is created, so that the main thread gets uid 1.
+        WTF::initializeMainThread();
         m_queue = WorkQueue::create("WebKitTestServer"_s);
     }
 
@@ -96,12 +98,12 @@ UTF8CString WebKitTestServer::getWebSocketURIForPath(const char* path) const
 {
     g_assert_false(m_baseWebSocketURL.isNull());
     g_assert_true(path && *path == '/');
-    return URL(m_baseWebSocketURL, String::fromLatin1(path + 1)).string().utf8(); // Ignore the leading slash.
+    return makeUTF8CString(URL(m_baseWebSocketURL, String::fromLatin1(path + 1)).string()); // Ignore the leading slash.
 }
 
 UTF8CString WebKitTestServer::getURIForPath(const char* path) const
 {
-    return URL(m_baseURL, String::fromLatin1(path)).string().utf8();
+    return makeUTF8CString(URL(m_baseURL, String::fromLatin1(path)).string());
 }
 
 unsigned WebKitTestServer::port() const

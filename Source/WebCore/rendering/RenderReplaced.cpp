@@ -26,7 +26,8 @@
 #include "RenderReplaced.h"
 
 #include "BackgroundPainter.h"
-#include "BorderShape.h"
+#include "BorderShapePainter.h"
+#include "BoxDecorationPainter.h"
 #include "DocumentMarkerController.h"
 #include "ElementRuleCollector.h"
 #include "FloatRoundedRect.h"
@@ -42,6 +43,7 @@
 #include "LayoutRepainter.h"
 #include "LegacyRenderSVGRoot.h"
 #include "LocalFrame.h"
+#include "MaskPainter.h"
 #include "PositionedLayoutConstraints.h"
 #include "PaintInfoInlines.h"
 #include "RenderBlock.h"
@@ -63,6 +65,8 @@
 #include "RenderView.h"
 #include "RenderedDocumentMarker.h"
 #include "ReplacedElementSizing.h"
+#include "ReplacedHitTester.h"
+#include "ReplacedPainter.h"
 #include "SVGResources.h"
 #include "SVGResourcesCache.h"
 #include "Settings.h"
@@ -87,7 +91,7 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderReplaced);
 const int cDefaultWidth = 300;
 const int cDefaultHeight = 150;
 
-RenderReplaced::RenderReplaced(Type type, Element& element, Style::ComputedStyle&& style, OptionSet<ReplacedFlag> flags)
+RenderReplaced::RenderReplaced(Type type, Element& element, UniqueRef<Style::ComputedStyle>&& style, OptionSet<ReplacedFlag> flags)
     : RenderBox(type, element, WTF::move(style), { }, flags)
     , m_intrinsicSize(cDefaultWidth, cDefaultHeight)
 {
@@ -96,7 +100,7 @@ RenderReplaced::RenderReplaced(Type type, Element& element, Style::ComputedStyle
     ASSERT(isRenderReplaced());
 }
 
-RenderReplaced::RenderReplaced(Type type, Element& element, Style::ComputedStyle&& style, const LayoutSize& intrinsicSize, OptionSet<ReplacedFlag> flags)
+RenderReplaced::RenderReplaced(Type type, Element& element, UniqueRef<Style::ComputedStyle>&& style, const LayoutSize& intrinsicSize, OptionSet<ReplacedFlag> flags)
     : RenderBox(type, element, WTF::move(style), { }, flags)
     , m_intrinsicSize(intrinsicSize)
 {
@@ -105,7 +109,7 @@ RenderReplaced::RenderReplaced(Type type, Element& element, Style::ComputedStyle
     ASSERT(isRenderReplaced());
 }
 
-RenderReplaced::RenderReplaced(Type type, Document& document, Style::ComputedStyle&& style, const LayoutSize& intrinsicSize, OptionSet<ReplacedFlag> flags)
+RenderReplaced::RenderReplaced(Type type, Document& document, UniqueRef<Style::ComputedStyle>&& style, const LayoutSize& intrinsicSize, OptionSet<ReplacedFlag> flags)
     : RenderBox(type, document, WTF::move(style), { }, flags)
     , m_intrinsicSize(intrinsicSize)
 {
@@ -198,20 +202,6 @@ bool RenderReplaced::shouldDrawSelectionTint() const
     return selectionState() != HighlightState::None && !document().printing();
 }
 
-inline static bool contentContainsReplacedElement(const Vector<WeakPtr<RenderedDocumentMarker>>& markers, const Element& element)
-{
-    for (auto& marker : markers) {
-        if (marker->type() == DocumentMarkerType::DraggedContent) {
-            if (std::get<RefPtr<Node>>(marker->data()) == &element)
-                return true;
-        } else if (marker->type() == DocumentMarkerType::TransparentContent) {
-            if (std::get<DocumentMarker::TransparentContentData>(marker->data()).node == &element)
-                return true;
-        }
-    }
-    return false;
-}
-
 Color RenderReplaced::calculateHighlightColor() const
 {
     RenderHighlight renderHighlight;
@@ -246,7 +236,7 @@ Color RenderReplaced::calculateHighlightColor() const
                 if (!isHighlighted(state, renderHighlight))
                     continue;
 
-                if (auto highlightStyle = lazyPseudoElementStyle({ PseudoElementType::Highlight, highlight.key }, &style()))
+                if (CheckedPtr highlightStyle = lazyPseudoElementStyle({ PseudoElementType::Highlight, highlight.key }, protect(&style()).get()))
                     return highlightStyle->usedBackgroundColorResolvingCurrentColor();
             }
         }
@@ -271,187 +261,6 @@ Color RenderReplaced::calculateHighlightColor() const
         }
     }
     return Color();
-}
-
-void RenderReplaced::paint(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
-{
-    if (!shouldPaint(paintInfo, paintOffset))
-        return;
-
-    LayoutPoint adjustedPaintOffset = paintOffset + location();
-
-    if (paintInfo.phase == PaintPhase::EventRegion) {
-        auto* resources = SVGResourcesCache::cachedResourcesForRenderer(*this);
-        bool svgRootHasChildrenOrFilters = isRenderOrLegacyRenderSVGRoot() && (firstChild() || (resources && resources->filter()) || svgFilterResourceFromStyle());
-
-        // Always add the element's own border rect so events targeting the element itself
-        // (e.g. a listener on an <svg>) dispatch even where descendants don't cover its area.
-        // For SVG roots whose children will be painted below, skip the interaction-region
-        // contribution so the SVG root's border rect doesn't change the interaction-region
-        // shape. The children still register their precise bounds via paintReplaced.
-        if (visibleToHitTesting()) {
-            auto borderRect = LayoutRect(adjustedPaintOffset, borderBoxSize());
-            auto borderShape = BorderShape::shapeForBorderRect(usedStyle(), borderRect);
-            auto contributeToInteractionRegions = (svgRootHasChildrenOrFilters && !isSkippedContentRoot(*this))
-                ? EventRegionContext::ContributeToInteractionRegions::No
-                : EventRegionContext::ContributeToInteractionRegions::Yes;
-            paintInfo.eventRegionContext()->unite(borderShape.deprecatedPixelSnappedRoundedRect(document().deviceScaleFactor()), *this, style(), false, contributeToInteractionRegions);
-        }
-
-        if (svgRootHasChildrenOrFilters && !isSkippedContentRoot(*this))
-            paintReplaced(paintInfo, adjustedPaintOffset);
-        return;
-    }
-
-    if (paintInfo.phase == PaintPhase::Accessibility) {
-        paintInfo.accessibilityRegionContext()->takeBounds(*this, adjustedPaintOffset);
-        return;
-    }
-
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
-    if (paintInfo.phase == PaintPhase::AXCustomColorCollectBackgrounds) {
-        paintInfo.axCustomColorBackdropContext()->recordBackdrop(*this, FloatRect { LayoutRect(adjustedPaintOffset, borderBoxSize()) }, paintInfo.paintBehavior);
-        return;
-    }
-
-    if (paintInfo.phase == PaintPhase::AXCustomColorComputeBackdrops)
-        paintInfo.axCustomColorBackdropContext()->updateImageBackdrop(*this, FloatRect { LayoutRect(adjustedPaintOffset, borderBoxSize()) });
-#endif
-
-    SetLayoutNeededForbiddenScope scope(*this);
-
-    GraphicsContextStateSaver savedGraphicsContext(paintInfo.context(), false);
-    if (element() && element()->parentOrShadowHostElement()) {
-        RefPtr parentContainer = element()->parentOrShadowHostElement();
-        ASSERT(parentContainer);
-        CheckedPtr markers = document().markersIfExists();
-        if (markers) {
-            if (contentContainsReplacedElement(markers->markersFor(*parentContainer, DocumentMarkerType::DraggedContent), protect(*element()))) {
-                savedGraphicsContext.save();
-                paintInfo.context().setAlpha(0.25);
-            }
-            if (contentContainsReplacedElement(markers->markersFor(*parentContainer, DocumentMarkerType::TransparentContent), protect(*element()))) {
-                savedGraphicsContext.save();
-                paintInfo.context().setAlpha(0.0);
-            }
-        }
-    }
-
-    if (hasVisibleBoxDecorations() && paintInfo.phase == PaintPhase::Foreground)
-        paintBoxDecorations(paintInfo, adjustedPaintOffset);
-    
-    if (paintInfo.phase == PaintPhase::Mask) {
-        paintMask(paintInfo, adjustedPaintOffset);
-        return;
-    }
-
-    if (paintInfo.phase == PaintPhase::ClippingMask && usedStyle().visibility() == UsedVisibility::Visible) {
-        paintClippingMask(paintInfo, adjustedPaintOffset);
-        return;
-    }
-
-    LayoutRect paintRect = LayoutRect(adjustedPaintOffset, borderBoxSize());
-    if (paintInfo.phase == PaintPhase::Outline || paintInfo.phase == PaintPhase::SelfOutline) {
-        if (style().hasOutline())
-            paintOutline(paintInfo, paintRect);
-        return;
-    }
-
-    if (!canHaveChildren() && paintInfo.phase != PaintPhase::Foreground && paintInfo.phase != PaintPhase::Selection)
-        return;
-
-    if (!paintInfo.shouldPaintWithinRoot(*this))
-        return;
-
-    Color highlightColor;
-    if (!document().printing() && !paintInfo.paintBehavior.contains(PaintBehavior::ExcludeSelection))
-        highlightColor = calculateHighlightColor();
-
-    bool drawSelectionTint = shouldDrawSelectionTint();
-    if (paintInfo.phase == PaintPhase::Selection) {
-        if (selectionState() == HighlightState::None)
-            return;
-        drawSelectionTint = false;
-    }
-
-    bool completelyClippedOut = false;
-    if (style().border().hasBorderRadius()) {
-        completelyClippedOut = borderBoxSize().isEmpty();
-        if (!completelyClippedOut) {
-            // Push a clip if we have a border radius, since we want to round the foreground content that gets painted.
-            paintInfo.context().save();
-            clipToContentBoxShape(paintInfo.context(), adjustedPaintOffset, document().pixelSnappingScaleFactor());
-        }
-    }
-
-    if (!completelyClippedOut) {
-        if (!isSkippedContentRoot(*this))
-            paintReplaced(paintInfo, adjustedPaintOffset);
-
-        if (style().border().hasBorderRadius())
-            paintInfo.context().restore();
-    }
-
-    // The selection tint never gets clipped by border-radius rounding, since we want it to run right up to the edges of
-    // surrounding content.
-    if (drawSelectionTint) {
-        LayoutRect selectionPaintingRect = localSelectionRect();
-        selectionPaintingRect.moveBy(adjustedPaintOffset);
-        paintInfo.context().fillRect(snappedIntRect(selectionPaintingRect), selectionBackgroundColor());
-    }
-
-    if (highlightColor.isVisible()) {
-        auto selectionPaintingRect = localSelectionRect(false);
-        selectionPaintingRect.moveBy(adjustedPaintOffset);
-        paintInfo.context().fillRect(snappedIntRect(selectionPaintingRect), highlightColor);
-    }
-}
-
-bool RenderReplaced::shouldPaint(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
-{
-    if ((paintInfo.paintBehavior.contains(PaintBehavior::ExcludeSelection)) && isSelected())
-        return false;
-
-    if (paintInfo.paintBehavior.contains(PaintBehavior::ExcludeReplacedContentExceptForIFrames) && !isRenderIFrame())
-        return false;
-
-    if ((!canHaveChildren() || hasDrawableContent())
-        && paintInfo.phase != PaintPhase::Foreground
-        && paintInfo.phase != PaintPhase::Outline
-        && paintInfo.phase != PaintPhase::SelfOutline
-        && paintInfo.phase != PaintPhase::Selection
-        && paintInfo.phase != PaintPhase::Mask
-        && paintInfo.phase != PaintPhase::ClippingMask
-        && paintInfo.phase != PaintPhase::EventRegion
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
-        && paintInfo.phase != PaintPhase::AXCustomColorCollectBackgrounds
-        && paintInfo.phase != PaintPhase::AXCustomColorComputeBackdrops
-#endif
-        && paintInfo.phase != PaintPhase::Accessibility)
-        return false;
-
-    if (!paintInfo.shouldPaintWithinRoot(*this))
-        return false;
-
-    // if we're invisible or haven't received a layout yet, then just bail.
-    if (usedStyle().visibility() != UsedVisibility::Visible)
-        return false;
-
-    LayoutRect paintRect(visualOverflowRect());
-    paintRect.moveBy(paintOffset + location());
-
-    // Early exit if the element touches the edges.
-    LayoutUnit top = paintRect.y();
-    LayoutUnit bottom = paintRect.maxY();
-
-    LayoutRect localRepaintRect = paintInfo.rect;
-    if (paintRect.x() >= localRepaintRect.maxX() || paintRect.maxX() <= localRepaintRect.x())
-        return false;
-
-    if (top >= localRepaintRect.maxY() || bottom <= localRepaintRect.y())
-        return false;
-
-    return true;
 }
 
 bool RenderReplaced::hasReplacedLogicalHeight() const
@@ -670,13 +479,11 @@ bool RenderReplaced::objectViewBoxIsContainedWithinNaturalSize() const
     if (!naturalSize)
         return true;
 
-    // FIXME: Remove suppression once rdar://189998444 is fixed.
-    SUPPRESS_MEMORY_UNSAFE_CAST auto viewBox = resolvedObjectViewBox(FloatSize(*naturalSize));
+    auto viewBox = resolvedObjectViewBox(FloatSize(*naturalSize));
     if (!viewBox)
         return true;
 
-    // FIXME: Remove suppression once rdar://189998444 is fixed.
-    SUPPRESS_MEMORY_UNSAFE_CAST return FloatRect({ }, FloatSize(*naturalSize)).contains(*viewBox);
+    return FloatRect({ }, FloatSize(*naturalSize)).contains(*viewBox);
 }
 
 LayoutRect RenderReplaced::computePaintRectForObjectViewBox(const LayoutRect& destRect) const
@@ -688,8 +495,7 @@ LayoutRect RenderReplaced::computePaintRectForObjectViewBox(const LayoutRect& de
 
 LayoutRect RenderReplaced::computePaintRectForObjectViewBox(const LayoutRect& destRect, const LayoutSize& intrinsicSize) const
 {
-    // FIXME: Remove suppression once rdar://189998444 is fixed.
-    SUPPRESS_MEMORY_UNSAFE_CAST if (auto viewBox = resolvedObjectViewBox(FloatSize(intrinsicSize)))
+    if (auto viewBox = resolvedObjectViewBox(FloatSize(intrinsicSize)))
         return LayoutRect(fullRectFromSubrectAndSize(FloatSize(intrinsicSize), *viewBox, FloatRect(destRect)));
     return destRect;
 }
@@ -738,7 +544,15 @@ LayoutRect RenderReplaced::replacedContentRect(NaturalDimensions zoomedNaturalDi
 
 LayoutRect RenderReplaced::replacedContentPaintRect() const
 {
-    return computePaintRectForObjectViewBox(replacedContentRect());
+    auto naturalDimensions = zoomedNaturalDimensions();
+    return replacedContentPaintRect(replacedContentRect(naturalDimensions), naturalDimensions);
+}
+
+LayoutRect RenderReplaced::replacedContentPaintRect(const LayoutRect& replacedContentRect, NaturalDimensions zoomedNaturalDimensions) const
+{
+    if (!zoomedNaturalDimensions.width || !zoomedNaturalDimensions.height)
+        return replacedContentRect;
+    return computePaintRectForObjectViewBox(replacedContentRect, LayoutSize { FloatSize { *zoomedNaturalDimensions.width, *zoomedNaturalDimensions.height } });
 }
 
 std::optional<double> RenderReplaced::preferredAspectRatio() const
@@ -824,9 +638,9 @@ LayoutUnit RenderReplaced::computeReplacedLogicalWidth(IsComputingIntrinsicSize 
 {
     auto& style = this->style();
     if (style.logicalWidth().isSpecified())
-        return computeReplacedLogicalWidthRespectingMinMaxWidth(computeReplacedLogicalWidthUsing(style.logicalWidth()), isComputingIntrinsicSize);
+        return computeReplacedLogicalWidthRespectingMinMaxWidth(computeReplacedLogicalWidthUsing(style.logicalWidth(), isComputingIntrinsicSize), isComputingIntrinsicSize);
     if (style.logicalWidth().isIntrinsicOrStretch())
-        return computeReplacedLogicalWidthRespectingMinMaxWidth(computeReplacedLogicalWidthUsing(style.logicalWidth()), isComputingIntrinsicSize);
+        return computeReplacedLogicalWidthRespectingMinMaxWidth(computeReplacedLogicalWidthUsing(style.logicalWidth(), isComputingIntrinsicSize), isComputingIntrinsicSize);
 
     // What follows is the used width of an auto inline size, which is also what the `size`
     // keyword stands for in a calc-size() over an auto basis.
@@ -1003,17 +817,18 @@ std::pair<LayoutUnit, LayoutUnit> RenderReplaced::computeAspectRatioAdjustedIntr
     auto computedIntrinsicLogicalWidth = minLogicalWidth;
 
     if (hasReplacedLogicalHeight())
-        computedIntrinsicLogicalWidth = LayoutUnit { computeReplacedLogicalHeightUsing(style.logicalHeight()) * computedAspectRatio };
+        computedIntrinsicLogicalWidth = LayoutUnit { computeReplacedLogicalHeightUsing(style.logicalHeight(), IsComputingIntrinsicSize::Yes) * computedAspectRatio };
 
     // computeReplacedLogicalHeightUsing() returns a content-box height, so the min/max clamps have to be
     // content-box too - computeIntrinsicLogicalWidthContributions() adds the border and padding at the end.
+    // A stretch() takes its margins off, resolved against zero as the contributions resolve them.
     if (auto fixedLogicalMaxHeight = style.logicalMaxHeight().tryFixed()) {
-        auto maxHeight = adjustContentBoxLogicalHeightForBoxSizing(LayoutUnit { fixedLogicalMaxHeight->resolveZoom(style.usedZoomForLength()) });
+        auto maxHeight = adjustContentBoxLogicalHeightForBoxSizing(style.logicalMaxHeight(), LayoutUnit { fixedLogicalMaxHeight->resolveZoom(style.usedZoomForLength()) }, 0_lu);
         computedIntrinsicLogicalWidth = std::min(computedIntrinsicLogicalWidth, LayoutUnit { maxHeight * computedAspectRatio });
     }
 
     if (auto fixedLogicalMinHeight = style.logicalMinHeight().tryFixed()) {
-        auto minHeight = adjustContentBoxLogicalHeightForBoxSizing(LayoutUnit { fixedLogicalMinHeight->resolveZoom(style.usedZoomForLength()) });
+        auto minHeight = adjustContentBoxLogicalHeightForBoxSizing(style.logicalMinHeight(), LayoutUnit { fixedLogicalMinHeight->resolveZoom(style.usedZoomForLength()) }, 0_lu);
         computedIntrinsicLogicalWidth = std::max(computedIntrinsicLogicalWidth, LayoutUnit { minHeight * computedAspectRatio });
     }
 
@@ -1072,7 +887,7 @@ void RenderReplaced::constrainIntrinsicLogicalWidthContributionsByMinMax(LayoutU
             if (style.logicalWidth().isAuto())
                 return logicalMaxWidth.isMaxContent() ? maxLogicalWidth : minLogicalWidth;
         }
-        return computeReplacedLogicalWidthUsing(logicalMaxWidth);
+        return computeReplacedLogicalWidthUsing(logicalMaxWidth, IsComputingIntrinsicSize::Yes);
     }();
 
     // A min-content/max-content keyword min-width floors the contribution by the box's own min-content/max-content size;
@@ -1085,7 +900,7 @@ void RenderReplaced::constrainIntrinsicLogicalWidthContributionsByMinMax(LayoutU
             return minLogicalWidth;
         if (logicalMinWidth.isAuto() || logicalMinWidth.isPercentOrCalculated())
             return { };
-        return computeReplacedLogicalWidthUsing(logicalMinWidth);
+        return computeReplacedLogicalWidthUsing(logicalMinWidth, IsComputingIntrinsicSize::Yes);
     }();
 
     // Clamp by max-width before min-width so that min-width wins when min > max (CSS 2.1 section 10.4).
@@ -1155,8 +970,7 @@ LayoutRect RenderReplaced::selectionRectForRepaint(const RenderLayerModelObject*
     LayoutRect rect = localSelectionRect();
     if (clipToVisibleContent)
         return computeRectForRepaint(rect, repaintContainer);
-    // FIXME: Remove suppression once rdar://189998444 is fixed.
-    SUPPRESS_MEMORY_UNSAFE_CAST return localToContainerQuad(FloatRect(rect), repaintContainer).enclosingBoundingBox();
+    return localToContainerQuad(FloatRect(rect), repaintContainer).enclosingBoundingBox();
 }
 
 LayoutRect RenderReplaced::localSelectionRect(bool checkWhetherSelected) const
@@ -1258,8 +1072,8 @@ void RenderReplaced::layoutShadowContent(const LayoutSize& oldSize)
 
         if (is<RenderImage>(this)) {
             bool childNeedsLayout = renderBox.needsLayout();
-            // If the region chain has changed we also need to relayout the children to update the region box info.
-            // FIXME: We can do better once we compute region box info for RenderReplaced, not only for RenderBlock.
+            // If the enclosing fragmented flow's page size changed, also relayout the children to update their fragment box info.
+            // FIXME: We can do better once we compute fragment box info for RenderReplaced, not only for RenderBlock.
             if (CheckedPtr fragmentedFlow = enclosingFragmentedFlow(); fragmentedFlow && !childNeedsLayout) {
                 if (fragmentedFlow->pageLogicalSizeChanged())
                     childNeedsLayout = true;
@@ -1275,9 +1089,9 @@ void RenderReplaced::layoutShadowContent(const LayoutSize& oldSize)
         LayoutStateMaintainer statePusher(*this, locationOffset(), isTransformed() || hasReflection() || writingMode().isBlockFlipped());
         renderBox.setLocation(LayoutPoint(borderLeft(), borderTop()) + LayoutSize(paddingLeft(), paddingTop()));
 
-        auto usedZoom = renderBox.style().usedZoomForLength();
-        renderBox.mutableStyle().setHeight(Style::PreferredSize::Fixed { newSize.height() / usedZoom.value });
-        renderBox.mutableStyle().setWidth(Style::PreferredSize::Fixed { newSize.width() / usedZoom.value });
+        auto logicalSize = renderBox.isHorizontalWritingMode() ? newSize : newSize.transposedSize();
+        renderBox.setOverridingBorderBoxLogicalWidth(renderBox.adjustBorderBoxLogicalWidthForBoxSizing(logicalSize.width()));
+        renderBox.setOverridingBorderBoxLogicalHeight(renderBox.adjustBorderBoxLogicalHeightForBoxSizing(logicalSize.height()));
 
         renderBox.setNeedsLayout(MarkingBehavior::OnlyThis);
         renderBox.layout();
@@ -1338,8 +1152,11 @@ LayoutUnit RenderReplaced::computeReplacedLogicalWidthRespectingMinMaxWidth(Layo
 }
 
 template<typename SizeType>
-LayoutUnit RenderReplaced::computeReplacedLogicalWidthUsing(const SizeType& logicalWidth) const
+LayoutUnit RenderReplaced::computeReplacedLogicalWidthUsing(const SizeType& logicalWidth, IsComputingIntrinsicSize isComputingIntrinsicSize) const
 {
+    // Margins resolve against zero in the intrinsic size contributions.
+    auto containingBlockLogicalWidth = isComputingIntrinsicSize == IsComputingIntrinsicSize::Yes ? std::optional { 0_lu } : containingBlockLogicalWidthForBoxSizing(logicalWidth);
+
     auto calculateContainerWidth = [&] {
         if (isOutOfFlowPositioned()) {
             PositionedLayoutConstraints constraints(*this, LogicalBoxAxis::Inline);
@@ -1350,14 +1167,14 @@ LayoutUnit RenderReplaced::computeReplacedLogicalWidthUsing(const SizeType& logi
         return perpendicularContainingBlockLogicalHeight();
     };
 
-    auto percentageOrCalc = [&](Style::IsPercentageOrCalcOrCalcSize auto const& logicalWidth) {
+    auto percentageOrCalc = [&](Style::IsPercentageOrCalcOrCalcSize auto const& percentageOrCalcLogicalWidth) {
         // FIXME: Handle cases when containing block width is calculated or viewport percent.
         // https://bugs.webkit.org/show_bug.cgi?id=91071
         if (auto containerWidth = calculateContainerWidth(); containerWidth > 0 || (!containerWidth && (containingBlock()->style().logicalWidth().isSpecified()))) {
-            if constexpr (Style::IsPercentage<std::decay_t<decltype(logicalWidth)>>)
-                return adjustContentBoxLogicalWidthForBoxSizing(Style::evaluate<LayoutUnit>(logicalWidth, containerWidth));
+            if constexpr (Style::IsPercentage<std::decay_t<decltype(percentageOrCalcLogicalWidth)>>)
+                return adjustContentBoxLogicalWidthForBoxSizing(logicalWidth, Style::evaluate<LayoutUnit>(percentageOrCalcLogicalWidth, containerWidth), containingBlockLogicalWidth);
             else
-                return adjustContentBoxLogicalWidthForBoxSizing(Style::evaluate<LayoutUnit>(logicalWidth, containerWidth, style().usedZoomForLength()));
+                return adjustContentBoxLogicalWidthForBoxSizing(logicalWidth, Style::evaluate<LayoutUnit>(percentageOrCalcLogicalWidth, containerWidth, style().usedZoomForLength()), containingBlockLogicalWidth);
         }
         return 0_lu;
     };
@@ -1366,14 +1183,14 @@ LayoutUnit RenderReplaced::computeReplacedLogicalWidthUsing(const SizeType& logi
         // FIXME: Handle cases when containing block width is calculated or viewport percent.
         // https://bugs.webkit.org/show_bug.cgi?id=91071
         auto borderAndPadding = borderAndPaddingLogicalWidth();
-        if (logicalWidth.isCalcSize())
+        if (logicalWidth.isCalcSize() || logicalWidth.isFitContentFunction())
             return computeSizingKeywordLogicalWidthUsing(logicalWidth, availableLogicalWidth, borderAndPadding) - borderAndPadding;
         return computeSizingKeywordLogicalWidthUsing(keyword, availableLogicalWidth, borderAndPadding) - borderAndPadding;
     };
 
     return WTF::switchOn(logicalWidth,
         [&](const typename SizeType::Fixed& fixedLogicalWidth) -> LayoutUnit {
-            return adjustContentBoxLogicalWidthForBoxSizing(fixedLogicalWidth);
+            return adjustContentBoxLogicalWidthForBoxSizing(logicalWidth, LayoutUnit { fixedLogicalWidth.resolveZoom(style().usedZoomForLength()) }, containingBlockLogicalWidth);
         },
         [&](const typename SizeType::Percentage& percentageLogicalWidth) -> LayoutUnit {
             return percentageOrCalc(percentageLogicalWidth);
@@ -1394,10 +1211,11 @@ LayoutUnit RenderReplaced::computeReplacedLogicalWidthUsing(const SizeType& logi
             LayoutUnit marginEnd;
             auto logicalWidthResult = fillAvailableMeasure(availableWidth, marginStart, marginEnd);
             // Block-level replaced elements need to shrink their stretch size to account for float
-            // intrusion. Inline replaced elements don't avoid floats this way — they flow alongside
-            // them. The legacy -webkit-fill-available branch below intentionally skips this shrink
+            // intrusion. Inline replaced elements don't avoid floats this way, as they flow alongside
+            // them, and floats resolve stretch against the containing block (see RenderBox::computeSizingKeywordLogicalWidthUsing()).
+            // The legacy -webkit-fill-available branch below intentionally skips this shrink
             // to preserve its pre-stretch-keyword behavior.
-            if (!isInline()) {
+            if (!isInline() && !isFloating()) {
                 ASSERT(containingBlock());
                 if (CheckedRef containingBlock = *this->containingBlock(); containingBlock->containsFloats()) {
                     LayoutUnit logicalHeight;
@@ -1495,8 +1313,11 @@ LayoutUnit RenderReplaced::computeReplacedLogicalHeightRespectingMinMaxHeight(La
 }
 
 template<typename SizeType>
-LayoutUnit RenderReplaced::computeReplacedLogicalHeightUsingGeneric(const SizeType& logicalHeight) const
+LayoutUnit RenderReplaced::computeReplacedLogicalHeightUsingGeneric(const SizeType& logicalHeight, IsComputingIntrinsicSize isComputingIntrinsicSize) const
 {
+    // Margins resolve against zero in the intrinsic size contributions.
+    auto containingBlockLogicalWidth = isComputingIntrinsicSize == IsComputingIntrinsicSize::Yes ? std::optional { 0_lu } : containingBlockLogicalWidthForBoxSizing(logicalHeight);
+
 #if ASSERT_ENABLED
     // This function should get called with Style::MinimumSize/Style::MaximumSize only if replaced[Min|Max]LogicalHeightComputesAsNone
     // returns false, otherwise we should not try to compute those values as they may be incorrect. The caller should make sure this
@@ -1507,7 +1328,7 @@ LayoutUnit RenderReplaced::computeReplacedLogicalHeightUsingGeneric(const SizeTy
         ASSERT(!replacedMaxLogicalHeightComputesAsNone());
 #endif
 
-    auto percentageOrCalculated = [&](Style::IsPercentageOrCalcOrCalcSize auto const& logicalHeight) {
+    auto percentageOrCalculated = [&](Style::IsPercentageOrCalcOrCalcSize auto const& percentageOrCalcLogicalHeight) {
         auto* container = isOutOfFlowPositioned() ? this->container() : containingBlock();
         while (container && container->shouldSkipForPercentageResolution()) {
             // Stop at rendering context root.
@@ -1535,10 +1356,10 @@ LayoutUnit RenderReplaced::computeReplacedLogicalHeightUsingGeneric(const SizeTy
             LayoutUnit borderPaddingAdjustment = isOutOfFlowPositioned() ? block.borderLogicalHeight() : block.borderAndPaddingLogicalHeight();
             LayoutUnit newContentHeight = computedValues.extent - block.scrollbarLogicalHeight() - borderPaddingAdjustment;
 
-            if constexpr (Style::IsPercentage<std::decay_t<decltype(logicalHeight)>>)
-                return adjustContentBoxLogicalHeightForBoxSizing(Style::evaluate<LayoutUnit>(logicalHeight, newContentHeight));
+            if constexpr (Style::IsPercentage<std::decay_t<decltype(percentageOrCalcLogicalHeight)>>)
+                return adjustContentBoxLogicalHeightForBoxSizing(logicalHeight, Style::evaluate<LayoutUnit>(percentageOrCalcLogicalHeight, newContentHeight), containingBlockLogicalWidth);
             else
-                return adjustContentBoxLogicalHeightForBoxSizing(Style::evaluate<LayoutUnit>(logicalHeight, newContentHeight, style().usedZoomForLength()));
+                return adjustContentBoxLogicalHeightForBoxSizing(logicalHeight, Style::evaluate<LayoutUnit>(percentageOrCalcLogicalHeight, newContentHeight, style().usedZoomForLength()), containingBlockLogicalWidth);
         }
 
         LayoutUnit availableHeight;
@@ -1562,20 +1383,20 @@ LayoutUnit RenderReplaced::computeReplacedLogicalHeightUsingGeneric(const SizeTy
                     // Don't let table cells squeeze percent-height replaced elements
                     // <http://bugs.webkit.org/show_bug.cgi?id=15359>
                     availableHeight = std::max(availableHeight, intrinsicLogicalHeight());
-                    if constexpr (Style::IsPercentage<std::decay_t<decltype(logicalHeight)>>)
-                        return Style::evaluate<LayoutUnit>(logicalHeight, availableHeight - borderAndPaddingLogicalHeight());
+                    if constexpr (Style::IsPercentage<std::decay_t<decltype(percentageOrCalcLogicalHeight)>>)
+                        return Style::evaluate<LayoutUnit>(percentageOrCalcLogicalHeight, availableHeight - borderAndPaddingLogicalHeight());
                     else
-                        return Style::evaluate<LayoutUnit>(logicalHeight, availableHeight - borderAndPaddingLogicalHeight(), style().usedZoomForLength());
+                        return Style::evaluate<LayoutUnit>(percentageOrCalcLogicalHeight, availableHeight - borderAndPaddingLogicalHeight(), style().usedZoomForLength());
                 }
                 SUPPRESS_MEMORY_UNSAFE_CAST downcast<RenderBlock>(*container).addPercentHeightDescendant(const_cast<RenderReplaced&>(*this));
                 container = container->containingBlock();
             }
         }
 
-        if constexpr (Style::IsPercentage<std::decay_t<decltype(logicalHeight)>>)
-            return adjustContentBoxLogicalHeightForBoxSizing(Style::evaluate<LayoutUnit>(logicalHeight, availableHeight));
+        if constexpr (Style::IsPercentage<std::decay_t<decltype(percentageOrCalcLogicalHeight)>>)
+            return adjustContentBoxLogicalHeightForBoxSizing(logicalHeight, Style::evaluate<LayoutUnit>(percentageOrCalcLogicalHeight, availableHeight), containingBlockLogicalWidth);
         else
-            return adjustContentBoxLogicalHeightForBoxSizing(Style::evaluate<LayoutUnit>(logicalHeight, availableHeight, style().usedZoomForLength()));
+            return adjustContentBoxLogicalHeightForBoxSizing(logicalHeight, Style::evaluate<LayoutUnit>(percentageOrCalcLogicalHeight, availableHeight, style().usedZoomForLength()), containingBlockLogicalWidth);
     };
 
     auto content = [&] {
@@ -1584,7 +1405,7 @@ LayoutUnit RenderReplaced::computeReplacedLogicalHeightUsingGeneric(const SizeTy
 
     return WTF::switchOn(logicalHeight,
         [&](const typename SizeType::Fixed& fixedLogicalHeight) -> LayoutUnit {
-            return adjustContentBoxLogicalHeightForBoxSizing(LayoutUnit { fixedLogicalHeight.resolveZoom(style().usedZoomForLength()) });
+            return adjustContentBoxLogicalHeightForBoxSizing(logicalHeight, LayoutUnit { fixedLogicalHeight.resolveZoom(style().usedZoomForLength()) }, containingBlockLogicalWidth);
         },
         [&](const typename SizeType::Percentage& percentageLogicalHeight) -> LayoutUnit {
             return percentageOrCalculated(percentageLogicalHeight);
@@ -1636,9 +1457,9 @@ LayoutUnit RenderReplaced::computeReplacedLogicalHeightUsingGeneric(const SizeTy
     );
 }
 
-LayoutUnit RenderReplaced::computeReplacedLogicalHeightUsing(const Style::PreferredSize& logicalHeight) const
+LayoutUnit RenderReplaced::computeReplacedLogicalHeightUsing(const Style::PreferredSize& logicalHeight, IsComputingIntrinsicSize isComputingIntrinsicSize) const
 {
-    return computeReplacedLogicalHeightUsingGeneric(logicalHeight);
+    return computeReplacedLogicalHeightUsingGeneric(logicalHeight, isComputingIntrinsicSize);
 }
 
 LayoutUnit RenderReplaced::computeReplacedLogicalHeightUsing(const Style::MinimumSize& logicalHeight) const

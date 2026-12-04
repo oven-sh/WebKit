@@ -62,6 +62,7 @@ struct ModuleData {
         IsLinkedWithEntryPoint = 1 << 11,
         EvaluatesItself = 1 << 12,
         IsLibraryCodeWithFilePath = 1 << 13,
+        HasTypeInPath = 1 << 13,
         MayRunAsOriginal = 1 << 13,
         IsOfLibrary = 1 << 14,
         CapturesOnDemand = 1 << 15,
@@ -90,7 +91,7 @@ struct ModuleData {
     Number24 firstEvaluationRequest;
     uint8_t hasInstalledPositions : 1;
     uint8_t loadedByLoader : 1;
-    uint8_t wrapsCommonJSModule : 1;
+    uint8_t wrapsCommonJSModuleOrHasExportsReadOffModuleObject : 1;
     uint8_t importedByModule : 1;
     uint8_t importedWhileItRunsOrAsNamespace : 1;
     uint8_t wrappedByFacade : 1;
@@ -121,7 +122,13 @@ struct ModuleData {
     bool isLinkedWithEntryPoint() const { return has(Flag::IsLinkedWithEntryPoint); }
     bool evaluatesItself() const { return has(Flag::EvaluatesItself); }
     bool isLoadedByLoader() const { return loadedByLoader; }
-    bool isFacade() const { return wrapsCommonJSModule; }
+    bool isFacade() const
+    {
+        if (!wrapsCommonJSModuleOrHasExportsReadOffModuleObject) [[likely]]
+            return false;
+        return kind != ModuleKind::CommonJs;
+    }
+    bool hasExportsReadOffModuleObject() const { return kind == ModuleKind::CommonJs && wrapsCommonJSModuleOrHasExportsReadOffModuleObject; }
     bool hasFacade() const { return wrappedByFacade; }
     bool mayBeEvicted() const { return !isOfLibrary() && evictableOrRejectsOverride; }
     bool rejectsRequireCacheOverride() const { return isOfLibrary() && evictableOrRejectsOverride; }
@@ -131,7 +138,8 @@ struct ModuleData {
     bool loaderReturnsNamespace() const { return kind == ModuleKind::Data && importedWhileItRunsOrAsNamespace; }
     bool hasRequireCacheValue() const { return (kind == ModuleKind::RuntimeSource || kind == ModuleKind::Runtime) && importedWhileItRunsOrAsNamespace; }
     SlotData requireCacheValue() const { return SlotData::create(value.offset + sizeof(EncodedJSValue), SlotRepresentation::JSValue); }
-    bool isLibraryCodeWithFilePath() const { return kind != ModuleKind::CommonJs && has(Flag::IsLibraryCodeWithFilePath); }
+    bool isLibraryCodeWithFilePath() const { return isOfLibrary() && kind != ModuleKind::CommonJs && has(Flag::IsLibraryCodeWithFilePath); }
+    bool hasTypeInPath() const { return isESModuleOfProgram() && has(Flag::HasTypeInPath); }
     bool mayRunAsOriginal() const { return kind == ModuleKind::CommonJs && has(Flag::MayRunAsOriginal); }
     bool isOfLibrary() const { return has(Flag::IsOfLibrary); }
     bool hasLinkPlan() const { return isEntryPoint() && isLinkedWithEntryPoint(); }

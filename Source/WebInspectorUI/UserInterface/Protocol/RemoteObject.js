@@ -63,6 +63,14 @@ WI.RemoteObject = class RemoteObject
                 this._functionDescription = this._description;
                 this._description = "class " + className;
             }
+
+            if (!this._isFakeObject()) {
+                this._unregisterToken = Symbol();
+                WI.RemoteObject._finalizationRegistry.register(this, {
+                    targetWeakRef: new WeakRef(this._target),
+                    objectId: this._objectId,
+                }, this._unregisterToken);
+            }
         } else {
             // Primitive, BigInt, or null.
             console.assert(type !== "object" || value === null);
@@ -142,12 +150,33 @@ WI.RemoteObject = class RemoteObject
     {
         console.assert(typeof callback === "function");
 
-        let target = WI.assumingMainTarget();
+        let target = WI.networkManager.networkTargetForCommand(WI.assumingMainTarget(), "Network.resolveWebSocket");
+        let objectTarget = webSocketResource.target;
+
+        // Under Site Isolation the Network domain lives on the backend target. A main-frame socket is wrapped by the
+        // page's injected script, so it belongs to the page target, which holds the console's default context. Any other
+        // socket is wrapped by the injected script of the frame that opened it, so it belongs to that frame's target.
+        // Object ids are only meaningful on the target whose injected script made them, so never guess another target.
+        // FIXME: Keep this main-frame check in sync with the one in Inspector::ResourceUtilities::resolveWebSocketInFrame: injected script object ids restart at 1 in each injected script manager. Remove both when the page target goes away, or have the reply say which target's injected script wrapped the object. https://bugs.webkit.org/show_bug.cgi?id=332480
+        if (target === WI.backendTarget) {
+            let parentFrame = webSocketResource.parentFrame;
+            if (!parentFrame)
+                objectTarget = null;
+            else if (parentFrame.isMainFrame())
+                objectTarget = WI.pageTarget;
+            else
+                objectTarget = WI.targets.find((candidate) => candidate instanceof WI.FrameTarget && candidate.executionContext?.frame === parentFrame);
+            if (!objectTarget) {
+                callback(null);
+                return;
+            }
+        }
+
         target.NetworkAgent.resolveWebSocket(webSocketResource.requestIdentifier, objectGroup, (error, object) => {
             if (error || !object)
                 callback(null);
             else
-                callback(WI.RemoteObject.fromPayload(object, webSocketResource.target));
+                callback(WI.RemoteObject.fromPayload(object, objectTarget));
         });
     }
 
@@ -168,14 +197,14 @@ WI.RemoteObject = class RemoteObject
     {
         console.assert(typeof callback === "function");
 
+        let target = animation.target;
+
         function wrapCallback(error, object) {
             if (error || !object)
                 callback(null);
             else
-                callback(WI.RemoteObject.fromPayload(object, WI.mainTarget));
+                callback(WI.RemoteObject.fromPayload(object, target));
         }
-
-        let target = WI.assumingMainTarget();
 
         // COMPATIBILITY (iOS 13.1): Animation.resolveAnimation did not exist yet.
         console.assert(target.hasCommand("Animation.resolveAnimation"));
@@ -539,8 +568,16 @@ WI.RemoteObject = class RemoteObject
 
     release()
     {
-        if (this._objectId && !this._isFakeObject())
-            this._target.RuntimeAgent.releaseObject(this._objectId);
+        if (!this._objectId || this._isFakeObject())
+            return;
+
+        if (!this._unregisterToken)
+            return;
+
+        this._target.RuntimeAgent.releaseObject(this._objectId);
+
+        WI.RemoteObject._finalizationRegistry.unregister(this._unregisterToken);
+        this._unregisterToken = null;
     }
 
     arrayLength()
@@ -563,22 +600,29 @@ WI.RemoteObject = class RemoteObject
     async findFunctionSourceCodeLocation()
     {
         if (!this._isFunction() || !this._objectId)
-            return WI.RemoteObject.SourceCodeLocationPromise.MissingObjectId;
+            return null;
 
         let location;
         try {
             let {details} = await this._target.DebuggerAgent.getFunctionDetails(this._objectId);
             location = details.location;
         } catch {
-            return WI.RemoteObject.SourceCodeLocationPromise.NoSourceFound;
+            return null;
         }
 
         let sourceCode = WI.debuggerManager.scriptForIdentifier(location.scriptId, this._target);
+        if (!sourceCode)
+            return null;
 
-        if (!sourceCode || (!WI.settings.engineeringShowInternalScripts.value && isWebKitInternalScript(sourceCode.sourceURL)))
-            return WI.RemoteObject.SourceCodeLocationPromise.NoSourceFound
+        if (!WI.settings.engineeringShowInternalScripts.value && isWebKitInternalScript(sourceCode.sourceURL))
+            return null;
 
         return sourceCode.createSourceCodeLocation(location.lineNumber, location.columnNumber || 0);
+    }
+
+    [Symbol.dispose]()
+    {
+        this.release();
     }
 
     // Private
@@ -647,7 +691,8 @@ WI.RemoteObject = class RemoteObject
 
 WI.RemoteObject.FakeRemoteObjectId = "fake-remote-object";
 
-WI.RemoteObject.SourceCodeLocationPromise = {
-    NoSourceFound: "remote-object-source-code-location-promise-no-source-found",
-    MissingObjectId: "remote-object-source-code-location-promise-missing-object-id"
-};
+WI.RemoteObject._finalizationRegistry = new FinalizationRegistry(function(heldValue) {
+    let target = heldValue.targetWeakRef.deref();
+    if (target && !target.isDestroyed)
+        target.RuntimeAgent.releaseObject(heldValue.objectId);
+});

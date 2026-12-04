@@ -49,6 +49,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include "WasmExceptionType.h"
 #include "WasmExecutionHandler.h"
 #include "WasmIPIntGenerator.h"
+#include "WasmMachineThreads.h"
 #include "WasmModuleInformation.h"
 #include "WasmOSREntryPlan.h"
 #include "WasmOperationsInlines.h"
@@ -190,10 +191,13 @@ static inline RefPtr<Wasm::JITCallee> jitCompileAndSetHeuristics(Wasm::IPIntCall
             }
             return nullptr;
         }
-        case OSRFor::Epilogue: {
-            return nullptr;
-        }
+        case OSRFor::Epilogue:
         case OSRFor::Loop: {
+            // If there's a retired but not-yet-collected BBQCallee, use it. For both Loop and
+            // Epilogue OSR, it can be the case that such retired BBQCallees still need to be
+            // patched in some callers. Not using it means a new BBQ compilation can be triggered,
+            // which can overwrite the retired BBQCallee, leaving updateCallsitesToCallUs() unable
+            // to patch those callers.
             return calleeGroup.tryGetBBQCalleeForLoopOSRConcurrently(instance->vm(), functionIndex);
         }
         }
@@ -209,10 +213,16 @@ static inline RefPtr<Wasm::JITCallee> jitCompileAndSetHeuristics(Wasm::IPIntCall
     }
 
     bool compile = false;
+    RefPtr<Wasm::BBQCallee> retiredCallee;
     {
         Locker locker { tierUpCounter.m_lock };
         switch (tierUpCounter.compilationStatus(memoryMode)) {
         case Wasm::IPIntTierUpCounter::CompilationStatus::NotCompiled:
+            retiredCallee = calleeGroup.tryGetBBQCalleeConcurrently(functionIndex);
+            if (retiredCallee) {
+                tierUpCounter.optimizeSoon();
+                break;
+            }
             compile = true;
             tierUpCounter.setCompilationStatus(memoryMode, Wasm::IPIntTierUpCounter::CompilationStatus::Compiling);
             break;
@@ -256,6 +266,7 @@ WASM_IPINT_EXTERN_CPP_DECL(prologue_osr, CallFrame* callFrame)
 
     if (RefPtr replacement = jitCompileAndSetHeuristics(*callee, instance, OSRFor::Prologue)) {
         instance->ensureBaselineData(callee->functionIndex());
+        Wasm::synchronizeCurrentThreadWithCodePublication();
         WASM_RETURN_TWO(replacement->entrypoint().taggedPtr(), nullptr);
     }
     WASM_RETURN_TWO(nullptr, nullptr);
@@ -354,6 +365,7 @@ WASM_IPINT_EXTERN_CPP_DECL(loop_osr, CallFrame* callFrame, uint8_t* pc, IPIntSta
     RELEASE_ASSERT(sharedLoopEntrypoint);
 
     instance->ensureBaselineData(callee->functionIndex());
+    Wasm::synchronizeCurrentThreadWithCodePublication();
     WASM_RETURN_TWO(buffer, sharedLoopEntrypoint->taggedPtr());
 }
 
@@ -1028,7 +1040,7 @@ WASM_IPINT_EXTERN_CPP_DECL(trace, CallFrame* callFrame, uint8_t* pc, uint8_t* mc
     SAFE_DATALOGF("<%p> %p%s / %p: executing +0x%x, %s, pc = %p, mc = %p\n",
         &Thread::currentSingleton(),
         instance,
-        makeString(callee->indexOrName()).utf8(),
+        makeUTF8CString(makeString(callee->indexOrName())),
         callFrame,
         static_cast<uint32_t>(pc - callee->bytecode()),
         opcodeName(pc),
@@ -1156,13 +1168,13 @@ static ALWAYS_INLINE UGPRPair prepareCallImpl(JSWebAssemblyInstance* instance, C
             codePtr = functionInfo->importFunctionStub;
             wasmInstanceReturn = reinterpret_cast<uintptr_t>(functionInfo);
         } else {
-            codePtr = *functionInfo->entrypointLoadLocation;
+            codePtr = functionInfo->entrypoint;
             targetInstance = functionInfo->targetInstance.get();
             wasmInstanceReturn = targetInstance;
         }
     } else {
         // Target is a wasm function within the same instance
-        codePtr = *instance->calleeGroup()->entrypointLoadLocationFromFunctionIndexSpace(functionIndex);
+        codePtr = instance->calleeGroup()->entrypointFromFunctionIndexSpace(functionIndex);
         auto nativeCallee = instance->calleeGroup()->wasmCalleeFromFunctionIndexSpace(functionIndex);
         calleeReturn = CalleeBits::encodeNativeCallee(nativeCallee.get());
         wasmInstanceReturn = instance;
@@ -1227,7 +1239,7 @@ static ALWAYS_INLINE UGPRPair prepareCallIndirectImpl(JSWebAssemblyInstance* ins
 
     IPINT_HANDLE_STEP_INTO_CALL(instance->vm(), function->boxedCallee, function->targetInstance.get());
 
-    auto callTarget = *function->entrypointLoadLocation;
+    auto callTarget = function->entrypoint;
     WASM_CALL_RETURN(function->targetInstance.get(), callTarget);
 }
 
@@ -1265,7 +1277,7 @@ static ALWAYS_INLINE UGPRPair prepareCallRefImpl(JSWebAssemblyInstance* instance
 
     IPINT_HANDLE_STEP_INTO_CALL(instance->vm(), function.boxedCallee, calleeInstance);
 
-    auto callTarget = *function.entrypointLoadLocation;
+    auto callTarget = function.entrypoint;
     WASM_CALL_RETURN(calleeInstance, callTarget);
 }
 

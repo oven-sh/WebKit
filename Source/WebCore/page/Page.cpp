@@ -189,6 +189,7 @@
 #include "ScriptRunner.h"
 #include "ScriptedAnimationController.h"
 #include "ScrollLatchingController.h"
+#include "ScrollbarTheme.h"
 #include "ScrollingCoordinator.h"
 #include "ServiceWorkerGlobalScope.h"
 #include "ServiceWorkerThread.h"
@@ -363,7 +364,7 @@ static void networkStateChanged(bool isOnLine)
     }
 
     auto& eventName = isOnLine ? eventNames().onlineEvent : eventNames().offlineEvent;
-    for (auto& frame : frames) {
+    for (auto& frame : borrow(frames)) {
         if (RefPtr document = frame->document())
             document->dispatchWindowEvent(Event::create(eventName, Event::CanBubble::No, Event::IsCancelable::No));
     }
@@ -1507,7 +1508,7 @@ struct FindReplacementRange {
 static void replaceRanges(Page& page, const Vector<FindReplacementRange>& ranges, const String& replacementText)
 {
     HashMap<Ref<ContainerNode>, Vector<FindReplacementRange>> rangesByContainerNode;
-    for (auto& range : ranges) {
+    for (auto& range : borrow(ranges)) {
         auto& rangeList = rangesByContainerNode.ensure(range.root, [] {
             return Vector<FindReplacementRange> { };
         }).iterator->value;
@@ -1554,14 +1555,14 @@ static void replaceRanges(Page& page, const Vector<FindReplacementRange>& ranges
         return frameToTraversalIndexMap.get(*firstFrame) > frameToTraversalIndexMap.get(*secondFrame);
     });
 
-    for (auto& container : containerNodesInOrderOfReplacement) {
+    for (auto& container : borrow(containerNodesInOrderOfReplacement)) {
         RefPtr frame = container->document().frame();
         if (!frame)
             continue;
 
         // Iterate backwards through ranges when replacing text, such that earlier text replacements don't clobber replacement ranges later on.
-        auto& ranges = rangesByContainerNode.find(container)->value;
-        for (auto iterator = ranges.rbegin(); iterator != ranges.rend(); ++iterator) {
+        Borrow ranges = rangesByContainerNode.find(container)->value;
+        for (auto iterator = ranges->rbegin(); iterator != ranges->rend(); ++iterator) {
             auto range = resolveCharacterRange(makeRangeSelectingNodeContents(container), iterator->range);
             if (range.collapsed())
                 continue;
@@ -1941,6 +1942,15 @@ void Page::setDeviceScaleFactor(float scaleFactor)
     setNeedsRecalcStyleInAllFrames();
     for (auto& rootFrame : m_rootFrames)
         rootFrame->deviceOrPageScaleFactorChanged();
+
+    // Layout snaps to device pixels.
+    forEachDocument([](Document& document) {
+        if (CheckedPtr renderView = document.renderView()) {
+            renderView->setNeedsLayoutAndInvalidateContentLogicalWidths();
+            for (CheckedRef renderer : descendantsOfType<RenderElement>(*renderView))
+                renderer->setNeedsLayoutAndInvalidateContentLogicalWidths();
+        }
+    });
     BackForwardCache::singleton().markPagesForDeviceOrPageScaleChanged(*this);
 
     pageOverlayController().didChangeDeviceScaleFactor();
@@ -2204,9 +2214,30 @@ void Page::lockAllOverlayScrollbarsToHidden(bool lockOverlayScrollbars)
         if (!scrollableAreas)
             continue;
 
-        for (CheckedRef area : *scrollableAreas)
-            area->lockOverlayScrollbarStateToHidden(lockOverlayScrollbars);
+        // Unlocking runs pending scroll bar style updates, which can add and remove scrollable areas.
+        for (auto& weakArea : copyToVectorOf<WeakPtr<ScrollableArea>>(*scrollableAreas)) {
+            if (CheckedPtr area = weakArea.get())
+                area->lockOverlayScrollbarStateToHidden(lockOverlayScrollbars);
+        }
     }
+}
+
+void Page::setScrollbarStyleOverride(std::optional<ScrollbarStyle> styleOverride)
+{
+    if (styleOverride == m_scrollbarStyleOverride)
+        return;
+
+    m_scrollbarStyleOverride = styleOverride;
+
+    forEachLocalFrame([](LocalFrame& frame) {
+        if (RefPtr frameView = frame.view())
+            frameView->scrollbarStyleDidChange();
+    });
+}
+
+ScrollbarStyle Page::scrollbarStyle() const
+{
+    return m_scrollbarStyleOverride.value_or(ScrollbarTheme::theme().scrollbarStyle());
 }
 
 PageGroup& Page::group()
@@ -2467,7 +2498,7 @@ void Page::enumerateLocalFrameGeometry(NOESCAPE const Function<void(LocalFrame&,
                 ownerIsFullyClipped,
                 frameView->childFrameOwnerToRootContentTransform(*child),
                 WTF::move(absoluteToChildFrameOwnerLocalTransform),
-                frame.frameScaleFactorForChild(*child),
+                frame.frameOwnerZoomFactorForChild(*child),
                 contentBoxLocation,
                 frameView->appearanceOfOwnerElementOfChildFrame(*child)
             ));
@@ -2979,7 +3010,6 @@ bool Page::imageAnimationEnabled() const
     return m_imageAnimationTimeline->allowsAnimation();
 }
 
-#if ENABLE(ACCESSIBILITY_ANIMATION_CONTROL)
 void Page::setImageAnimationEnabled(bool enabled)
 {
     // This method overrides any individually set animation play-states (so we need to do work even if `enabled` is
@@ -2991,7 +3021,6 @@ void Page::setImageAnimationEnabled(bool enabled)
     updatePlayStateForAllAnimations();
     chrome().client().isAnyAnimationAllowedToPlayDidChange(enabled);
 }
-#endif // ENABLE(ACCESSIBILITY_ANIMATION_CONTROL)
 
 #if ENABLE(ACCESSIBILITY_VIDEO_AUTOPLAY_CONTROL)
 void Page::setVideoAutoplayPreviewsEnabled(bool enabled)
@@ -3030,6 +3059,11 @@ void Page::timelineControllerMaximumAnimationFrameRateDidChange(AnimationTimelin
     if (CheckedPtr scheduler = existingRenderingUpdateScheduler())
         scheduler->adjustRenderingUpdateFrequency();
     chrome().client().renderingUpdateFramesPerSecondChanged();
+}
+
+bool Page::isWebExtensionPage() const
+{
+    return m_contentSecurityPolicyModeForExtension != ContentSecurityPolicyModeForExtension::None;
 }
 
 std::optional<FramesPerSecond> Page::preferredRenderingUpdateFramesPerSecond(OptionSet<PreferredRenderingUpdateOption> flags) const
@@ -3158,7 +3192,7 @@ void Page::userStyleSheetLocationChanged()
         if (auto result = DataURLDecoder::decode(url)) {
             Ref decoder = TextResourceDecoder::create(TextResourceDecoder::ContentType::CSS, PAL::UTF8Encoding());
             decoder->setEncoding(result->charset, TextResourceDecoder::EncodingSource::HTTPHeader);
-            m_userStyleSheet = decoder->decodeAndFlush(result->data.span());
+            m_userStyleSheet = decoder->decodeAndFlush(borrow(result->data)->span());
         }
     }
 
@@ -4365,7 +4399,7 @@ void Page::setVisitedLinkStore(Ref<VisitedLinkStore>&& visitedLinkStore)
 
 std::optional<uint64_t> Page::noiseInjectionHashSaltForDomain(const RegistrableDomain& domain)
 {
-    if (!m_noiseInjectionHashSalts.isValidKey(domain))
+    if (domain.string().isNull())
         return std::nullopt;
 
     return m_noiseInjectionHashSalts.ensure(domain, [] {
@@ -4763,7 +4797,7 @@ void Page::setFullscreenAutoHideDuration(Seconds duration)
     });
 }
 
-Document* Page::outermostFullscreenDocument() const
+RefPtr<Document> Page::outermostFullscreenDocument() const
 {
 #if ENABLE(FULLSCREEN_API)
     RefPtr localMainFrame = dynamicDowncast<LocalFrame>(m_mainFrame.get());
@@ -4784,7 +4818,7 @@ Document* Page::outermostFullscreenDocument() const
 
         currentDocument = fullscreenFrame->contentDocument();
     }
-    return outermostFullscreenDocument.unsafeGet();
+    return outermostFullscreenDocument;
 #else
     return nullptr;
 #endif
@@ -4895,7 +4929,7 @@ void Page::forEachDocumentFromMainFrame(const Frame& mainFrame, NOESCAPE const F
             documents.append(document.releaseNonNull());
     }
 
-    for (auto& document : documents)
+    for (auto& document : borrow(documents))
         functor(document);
 }
 
@@ -4955,7 +4989,7 @@ void Page::forEachRenderableDocument(NOESCAPE const Function<void(Document&)>& f
             continue;
         documents.append(document.releaseNonNull());
     }
-    for (auto& document : documents)
+    for (auto& document : borrow(documents))
         functor(document);
 }
 
@@ -4978,7 +5012,7 @@ void Page::forEachLocalFrame(NOESCAPE const Function<void(LocalFrame&)>& functor
             frames.append(localFrame.releaseNonNull());
     }
 
-    for (auto& frame : frames)
+    for (auto& frame : borrow(frames))
         functor(frame);
 }
 
@@ -4989,7 +5023,7 @@ void Page::forEachRootFrameView(NOESCAPE const Function<void(LocalFrameView&)>& 
         return rootFrame->view();
     });
 
-    for (auto& view : views)
+    for (auto& view : borrow(views))
         functor(view);
 }
 
@@ -5088,7 +5122,7 @@ static void dispatchPrintEvent(Frame& mainFrame, const AtomString& eventType, Di
         frames.append(localFrame.releaseNonNull());
     }
 
-    for (auto& frame : frames) {
+    for (auto& frame : borrow(frames)) {
         if (RefPtr window = frame->window()) {
             auto dispatchEvent = [window = WTF::move(window), eventType] {
                 window->dispatchEvent(Event::create(eventType, Event::CanBubble::No, Event::IsCancelable::No), protect(window->document()).get());
@@ -5454,7 +5488,7 @@ void Page::resetImageAnalysisQueue()
 
 void Page::updateElementsWithTextRecognitionResults()
 {
-    if (m_textRecognitionResults.isEmptyIgnoringNullReferences())
+    if (m_textRecognitionResults.computeIsEmpty())
         return;
 
     m_textRecognitionResults.removeNullReferences();
@@ -5478,7 +5512,7 @@ void Page::updateElementsWithTextRecognitionResults()
         elementsToUpdate.append({ WTF::move(protectedElement), result });
     }
 
-    for (auto& [element, result] : elementsToUpdate) {
+    for (auto& [element, result] : borrow(elementsToUpdate)) {
         protect(protect(element->document())->eventLoop())->queueTask(TaskSource::InternalAsyncTask, [result = TextRecognitionResult { result }, weakElement = WeakPtr { element }] {
             if (RefPtr element = weakElement.get())
                 ImageOverlay::updateWithTextRecognitionResult(*element, result, ImageOverlay::CacheTextRecognitionResults::No);
@@ -5534,7 +5568,7 @@ JSC::JSGlobalObject* Page::serviceWorkerGlobalObject(DOMWrapperWorld& world)
 
 void Page::setServiceWorkerGlobalScope(ServiceWorkerGlobalScope& serviceWorkerGlobalScope)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     ASSERT(m_isServiceWorkerPage);
     m_serviceWorkerGlobalScope = serviceWorkerGlobalScope;
 }
@@ -5609,7 +5643,6 @@ void Page::forceRepaintAllFrames()
     }
 }
 
-#if ENABLE(ACCESSIBILITY_ANIMATION_CONTROL)
 void Page::updatePlayStateForAllAnimations()
 {
     for (auto& rootFrame : m_rootFrames) {
@@ -5638,7 +5671,6 @@ void Page::removeIndividuallyPlayingAnimationElement(HTMLImageElement& element)
     if (!m_individuallyPlayingAnimationElements.computeSize() && !imageAnimationEnabled())
         chrome().client().isAnyAnimationAllowedToPlayDidChange(false);
 }
-#endif // ENABLE(ACCESSIBILITY_ANIMATION_CONTROL)
 
 ScreenOrientationManager* Page::screenOrientationManager() const
 {
@@ -5688,12 +5720,12 @@ void Page::removeRootFrame(LocalFrame& frame)
     chrome().client().rootFrameRemoved(frame);
 }
 
-String Page::ensureMediaKeysStorageDirectoryForOrigin(const SecurityOriginData& origin)
+String Page::ensureMediaKeysStorageDirectoryForOrigin(const SecurityOriginData& origin, std::optional<FrameIdentifier> frameID)
 {
     if (usesEphemeralSession())
         return emptyString();
 
-    return m_storageProvider->ensureMediaKeysStorageDirectoryForOrigin(origin);
+    return m_storageProvider->ensureMediaKeysStorageDirectoryForOrigin(origin, frameID);
 }
 
 void Page::setMediaKeysStorageDirectory(const String& directory)
@@ -5952,12 +5984,10 @@ void Page::setAccessibilityRootObject(AccessibilityRootAtspi* rootObject)
 #endif // USE(ATSPI)
 
 #if ENABLE(WEBXR)
-#if PLATFORM(IOS_FAMILY)
 bool Page::hasActiveImmersiveSession() const
 {
     return !!activeImmersiveXRSession();
 }
-#endif // PLATFORM(IOS_FAMILY)
 
 RefPtr<WebXRSession> Page::activeImmersiveXRSession() const
 {
@@ -5971,8 +6001,10 @@ RefPtr<WebXRSession> Page::activeImmersiveXRSession() const
         if (!navigator)
             continue;
 
-        if (RefPtr xrSystem = NavigatorWebXR::xrIfExists(*navigator))
-            return xrSystem->activeImmersiveSession();
+        if (RefPtr xrSystem = NavigatorWebXR::xrIfExists(*navigator)) {
+            if (RefPtr session = xrSystem->activeImmersiveSession())
+                return session;
+        }
     }
 
     return nullptr;
@@ -6258,7 +6290,7 @@ bool Page::requiresScriptTrackingPrivacyProtections(const URL& scriptURL) const
 {
     RefPtr localMainFrame = dynamicDowncast<LocalFrame>(m_mainFrame.get());
     if (RefPtr document = localMainFrame ? localMainFrame->document() : nullptr) {
-        if (document->quirks().needsConsistentQueryParameterFilteringQuirk(scriptURL))
+        if (document->quirks().needsConsistentQueryParameterFilteringQuirkForScript(scriptURL))
             return true;
     }
     if (!advancedPrivacyProtections().contains(AdvancedPrivacyProtections::ScriptTrackingPrivacy))

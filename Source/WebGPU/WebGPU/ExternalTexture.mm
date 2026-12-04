@@ -42,14 +42,15 @@ RefPtr<WebGPU::ExternalTexture> Device::importExternalTexture(const WebGPU::Exte
         return ExternalTexture::createInvalid(*this);
 
     // The external texture keeps the C API color space, which the pixel buffer conversions take.
-    return ExternalTexture::create(descriptor.pixelBuffer.get(), descriptor.colorSpace, simd::uint2 { descriptor.visibleSize.width, descriptor.visibleSize.height }, *this);
+    return ExternalTexture::create(descriptor.pixelBuffer.get(), descriptor.colorSpace, descriptor.linearHeadroom, simd::uint2 { descriptor.visibleSize.width, descriptor.visibleSize.height }, *this);
 }
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(ExternalTexture);
 
-ExternalTexture::ExternalTexture(CVPixelBufferRef pixelBuffer, WebGPU::PredefinedColorSpace colorSpace, simd::uint2 visibleSize, Device& device)
+ExternalTexture::ExternalTexture(CVPixelBufferRef pixelBuffer, WebGPU::PredefinedColorSpace colorSpace, float linearHeadroom, simd::uint2 visibleSize, Device& device)
     : m_pixelBuffer(pixelBuffer)
     , m_colorSpace(colorSpace)
+    , m_linearHeadroom(linearHeadroom)
     , m_visibleSize(visibleSize)
     , m_device(device)
 {
@@ -86,7 +87,7 @@ void ExternalTexture::undestroy()
 
 void ExternalTexture::setCommandEncoder(CommandEncoder& commandEncoder) const
 {
-    CommandEncoder::trackEncoder(commandEncoder, m_commandEncoders);
+    commandEncoder.trackEncoderForExternalTexture(*this, m_commandEncoders);
     commandEncoder.addTexture(m_texture0);
     commandEncoder.addTexture(m_texture1);
     if (isDestroyed())
@@ -115,7 +116,8 @@ void ExternalTexture::update(CVPixelBufferRef pixelBuffer)
     }
 #endif
     m_pixelBuffer = pixelBuffer;
-    m_commandEncoders.clear();
+    if (m_destroyed)
+        m_device->makeSubmitInvalidClearingEncoders(m_commandEncoders);
     m_destroyed = false;
 }
 
@@ -125,24 +127,3 @@ size_t ExternalTexture::openCommandEncoderCount() const
 }
 
 } // namespace WebGPU::Metal
-
-#pragma mark WGPU Stubs
-
-NODELETE void wgpuExternalTextureAddRef(WGPUExternalTexture externalTexture)
-{
-    WebGPU::Metal::fromAPI(externalTexture).ref();
-}
-
-void wgpuExternalTextureRelease(WGPUExternalTexture externalTexture)
-{
-    @autoreleasepool {
-        WebGPU::Metal::fromAPI(externalTexture).deref();
-    }
-}
-
-void wgpuExternalTextureDestroy(WGPUExternalTexture externalTexture)
-{
-    @autoreleasepool {
-        protect(WebGPU::Metal::fromAPI(externalTexture))->destroy();
-    }
-}

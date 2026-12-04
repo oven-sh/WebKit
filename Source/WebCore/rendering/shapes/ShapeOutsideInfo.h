@@ -34,67 +34,25 @@
 #include <wtf/HashMap.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/TZoneMalloc.h>
+#include <wtf/WeakRef.h>
 
 namespace WebCore {
 
-class RenderBlockFlow;
 class RenderBox;
-class FloatingObject;
 
 Ref<const LayoutShape> makeShapeForShapeOutside(const RenderBox&);
-
-class ShapeOutsideDeltas final {
-    WTF_MAKE_TZONE_ALLOCATED(ShapeOutsideDeltas);
-public:
-    ShapeOutsideDeltas() = default;
-
-    ShapeOutsideDeltas(LayoutUnit leftMarginBoxDelta, LayoutUnit rightMarginBoxDelta, bool lineOverlapsShape, LayoutUnit borderBoxLineTop, LayoutUnit lineHeight)
-        : m_leftMarginBoxDelta(leftMarginBoxDelta)
-        , m_rightMarginBoxDelta(rightMarginBoxDelta)
-        , m_borderBoxLineTop(borderBoxLineTop)
-        , m_lineHeight(lineHeight)
-        , m_lineOverlapsShape(lineOverlapsShape)
-        , m_isValid(true)
-    {
-    }
-
-    bool isForLine(LayoutUnit borderBoxLineTop, LayoutUnit lineHeight)
-    {
-        return m_isValid && m_borderBoxLineTop == borderBoxLineTop && m_lineHeight == lineHeight;
-    }
-
-    bool isValid() { return m_isValid; }
-    LayoutUnit leftMarginBoxDelta() { ASSERT(m_isValid); return m_leftMarginBoxDelta; }
-    LayoutUnit rightMarginBoxDelta() { ASSERT(m_isValid); return m_rightMarginBoxDelta; }
-    bool lineOverlapsShape() { ASSERT(m_isValid); return m_lineOverlapsShape; }
-
-private:
-    LayoutUnit m_leftMarginBoxDelta;
-    LayoutUnit m_rightMarginBoxDelta;
-    LayoutUnit m_borderBoxLineTop;
-    LayoutUnit m_lineHeight;
-    unsigned m_lineOverlapsShape : 1 { false };
-    unsigned m_isValid : 1 { false };
-};
 
 class ShapeOutsideInfo final {
     WTF_MAKE_TZONE_ALLOCATED(ShapeOutsideInfo);
 public:
-    ShapeOutsideInfo(const RenderBox& renderer)
-        : m_renderer(renderer)
-    {
-    }
+    explicit ShapeOutsideInfo(const RenderBox&);
+    ~ShapeOutsideInfo();
 
     static bool isEnabledFor(const RenderBox&);
 
-    ShapeOutsideDeltas computeDeltasForContainingBlockLine(const RenderBlockFlow&, const FloatingObject&, LayoutUnit lineTop, LayoutUnit lineHeight);
-
     void invalidateForSizeChangeIfNeeded();
 
-    LayoutUnit shapeLogicalBottom() const { return computedShape().shapeMarginLogicalBoundingBox().maxY(); }
-
     void markShapeAsDirty() { m_shape = nullptr; }
-    bool isShapeDirty() { return !m_shape; }
 
     LayoutRect computedShapePhysicalBoundingBox() const;
     NODELETE FloatPoint shapeToRendererPoint(const FloatPoint&) const;
@@ -105,12 +63,11 @@ private:
     LayoutUnit logicalTopOffset() const;
     LayoutUnit logicalLeftOffset() const;
 
-    const RenderBox& m_renderer;
+    // The info is kept in a weak map and can outlive the renderer.
+    const SingleThreadWeakRef<const RenderBox> m_renderer;
 
     mutable RefPtr<const LayoutShape> m_shape;
     LayoutSize m_cachedShapeLogicalSize;
-
-    ShapeOutsideDeltas m_shapeOutsideDeltas;
 };
 
 }

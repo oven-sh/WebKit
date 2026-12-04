@@ -114,6 +114,30 @@ public:
             for (size_t i = 0; i < block->numNodes(); ++i)
                 m_myRefCounts.add(block->node(i), 0);
         }
+
+        // Validate that every tuple producer owns a disjoint range of the graph's tuple buffers.
+        // Everything keyed off Node::tupleOffset() (Graph::m_tupleData, the abstract
+        // interpreter's tuple values, FTL's m_tupleValues) holds exactly one entry per slot, so
+        // two producers sharing a range means one of them silently reads the other's results.
+        {
+            Vector<Node*> tupleOwners(FillWith { }, m_graph.m_tupleData.size(), nullptr);
+            for (BlockIndex blockIndex = 0; blockIndex < m_graph.numBlocks(); ++blockIndex) {
+                BasicBlock* block = m_graph.block(blockIndex);
+                if (!block)
+                    continue;
+                for (size_t i = 0; i < block->numNodes(); ++i) {
+                    Node* node = block->node(i);
+                    if (!node->isTuple())
+                        continue;
+                    VALIDATE((node), node->tupleOffset() + node->tupleSize() <= m_graph.m_tupleData.size());
+                    for (unsigned j = 0; j < node->tupleSize(); ++j) {
+                        VALIDATE((node), !tupleOwners[node->tupleOffset() + j]);
+                        tupleOwners[node->tupleOffset() + j] = node;
+                    }
+                }
+            }
+        }
+
         for (BlockIndex blockIndex = 0; blockIndex < m_graph.numBlocks(); ++blockIndex) {
             BasicBlock* block = m_graph.block(blockIndex);
             if (!block)
@@ -513,7 +537,7 @@ public:
 
         for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
             // We expect the predecessor list to be de-duplicated.
-            UncheckedKeyHashSet<BasicBlock*> predecessors;
+            HashSet<BasicBlock*> predecessors;
             for (BasicBlock* predecessor : block->predecessors)
                 predecessors.add(predecessor);
             VALIDATE((block), predecessors.size() == block->predecessors.size());
@@ -533,8 +557,8 @@ private:
             if (!block)
                 continue;
             
-            UncheckedKeyHashSet<Node*> phisInThisBlock;
-            UncheckedKeyHashSet<Node*> nodesInThisBlock;
+            HashSet<Node*> phisInThisBlock;
+            HashSet<Node*> nodesInThisBlock;
             
             for (size_t i = 0; i < block->numNodes(); ++i) {
                 Node* node = block->node(i);
@@ -550,7 +574,7 @@ private:
             }
 
             {
-                UncheckedKeyHashSet<Node*> seenNodes;
+                HashSet<Node*> seenNodes;
                 for (size_t i = 0; i < block->size(); ++i) {
                     Node* node = block->at(i);
                     m_graph.doToChildren(node, [&] (const Edge& edge) {
@@ -817,7 +841,7 @@ private:
 
         if (m_graph.m_form == ThreadedCPS) {
             Vector<Node*> worklist;
-            UncheckedKeyHashSet<Node*> seen;
+            HashSet<Node*> seen;
             for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
                 for (Node* node : *block) {
                     if (node->op() == GetLocal || node->op() == PhantomLocal) {
@@ -887,7 +911,7 @@ private:
 
             bool isOSRExited = false;
             
-            UncheckedKeyHashSet<Node*> nodesInThisBlock;
+            HashSet<Node*> nodesInThisBlock;
 
             for (auto* node : *block) {
                 switch (node->op()) {
@@ -1182,9 +1206,9 @@ private:
     GraphDumpMode m_graphDumpMode;
     UTF8CString m_graphDumpBeforePhase;
 
-    UncheckedKeyHashMap<Node*, unsigned> m_myRefCounts;
+    HashMap<Node*, unsigned> m_myRefCounts;
     Vector<uint32_t> m_myTupleRefCounts;
-    UncheckedKeyHashSet<Node*> m_acceptableNodes;
+    HashSet<Node*> m_acceptableNodes;
 };
 
 } // End anonymous namespace.

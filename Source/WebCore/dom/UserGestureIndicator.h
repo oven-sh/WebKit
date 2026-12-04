@@ -84,7 +84,7 @@ public:
 
     static constexpr Seconds maximumIntervalForUserGestureForwarding { 1_s }; // One second matches Gecko.
     NODELETE static const Seconds& maximumIntervalForUserGestureForwardingForFetch();
-    NODELETE WEBCORE_EXPORT static void setMaximumIntervalForUserGestureForwardingForFetchForTesting(Seconds);
+    NODELETE WEBCORE_EXPORT static void setMaximumIntervalForUserGestureForwardingForFetchForTesting(std::optional<Seconds>);
 
     static Ref<UserGestureToken> create(IsProcessingUserGesture, UserGestureType, Document*, std::optional<WTF::UUID> authorizationToken, CanRequestDOMPaste, MonotonicTime, DOMPasteAccessPolicy, GestureScope, RemoveTransientActivation);
 
@@ -146,7 +146,7 @@ public:
 
     RefPtr<JSC::MicrotaskDispatcher> createMicrotaskDispatcher(JSC::VM&, JSC::JSGlobalObject*) override;
 
-    const UserGestureTokenData& data() const { return m_data; }
+    const UserGestureTokenData& data() const LIFETIME_BOUND { return m_data; }
 
 private:
     UserGestureToken(const UserGestureTokenData&, Frame* documentFrame, Document*);

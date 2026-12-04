@@ -192,7 +192,7 @@ struct AdaptiveStructureWatchpointAdaptor {
 template<typename WatchpointSetType, typename Adaptor = SetPointerAdaptor<WatchpointSetType>>
 class GenericDesiredWatchpoints {
 #if ASSERT_ENABLED
-    typedef UncheckedKeyHashMap<WatchpointSetType, bool> StateMap;
+    typedef HashMap<WatchpointSetType, bool> StateMap;
 #endif
 public:
     GenericDesiredWatchpoints()
@@ -236,7 +236,7 @@ public:
     }
 
 private:
-    UncheckedKeyHashSet<WatchpointSetType> m_sets;
+    HashSet<WatchpointSetType> m_sets;
     bool m_reallyAdded;
 };
 
@@ -256,6 +256,9 @@ public:
     void addLazily(const ObjectPropertyCondition&);
 
     void addLazily(DesiredGlobalProperty&&);
+
+    // The caller keeps the object alive.
+    void addLoadedProperty(JSObject*, Structure*, PropertyOffset, JSValue);
     
     void countWatchpoints(CodeBlock*, DesiredIdentifiers&, CommonData*);
     
@@ -311,7 +314,8 @@ private:
     GenericDesiredWatchpoints<JSArrayBufferView*, ArrayBufferViewWatchpointAdaptor> m_bufferViews;
     GenericDesiredWatchpoints<ObjectPropertyCondition, AdaptiveStructureWatchpointAdaptor> m_adaptiveStructureSets;
     DesiredGlobalProperties m_globalProperties;
-    UncheckedKeyHashSet<Structure*> m_registeredNotWatchedStructures;
+    HashSet<std::tuple<JSObject*, Structure*, PropertyOffset, EncodedJSValue>> m_loadedProperties;
+    HashSet<Structure*> m_registeredNotWatchedStructures;
 };
 
 } } // namespace JSC::DFG

@@ -41,6 +41,7 @@
 #include "SecurityOrigin.h"
 #include "URLKeepingBlobAlive.h"
 #include <mutex>
+#include <wtf/Borrow.h>
 #include <wtf/CrossThreadQueue.h>
 #include <wtf/CrossThreadTask.h>
 #include <wtf/HashCountedSet.h>
@@ -109,7 +110,7 @@ void ThreadableBlobRegistry::registerInternalBlobURL(const URL& url, Vector<Blob
         blobRegistry()->registerInternalBlobURL(url, WTF::move(blobParts), contentType);
         return;
     }
-    for (auto& part : blobParts)
+    for (auto& part : borrow(blobParts))
         part.detachFromCurrentThread();
     callOnMainThread([url = url.isolatedCopy(), blobParts = WTF::move(blobParts), contentType = contentType.isolatedCopy()]() mutable {
         blobRegistry()->registerInternalBlobURL(url, WTF::move(blobParts), contentType);
@@ -118,7 +119,7 @@ void ThreadableBlobRegistry::registerInternalBlobURL(const URL& url, Vector<Blob
 
 static void unregisterBlobURLOriginIfNecessaryOnMainThread(const URL& url)
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     if (!isBlobURLContainingNullOrigin(url))
         return;
 

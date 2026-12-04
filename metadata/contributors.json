@@ -413,6 +413,13 @@
    },
    {
       "emails" : [
+         "asb@igalia.com"
+      ],
+      "github" : "asb",
+      "name" : "Alex Bradbury"
+   },
+   {
+      "emails" : [
          "achristensen@apple.com",
          "achristensen@webkit.org",
          "alex.christensen@flexsim.com"
@@ -1077,7 +1084,7 @@
       "nicks" : [
          "anuj"
       ],
-      "status" : "committer"
+      "status" : "reviewer"
    },
    {
       "emails" : [
@@ -1793,6 +1800,13 @@
       "nicks" : [
          "chirag_m_shah"
       ]
+   },
+   {
+      "emails" : [
+         "chloe_ong22@apple.com"
+      ],
+      "github" : "ChloeOngz",
+      "name" : "Chloe Ong"
    },
    {
       "emails" : [
@@ -2864,7 +2878,7 @@
       ],
       "github" : "elijahsawyers",
       "name" : "Elijah Sawyers",
-      "status" : "committer"
+      "status" : "reviewer"
    },
    {
       "emails" : [
@@ -7798,7 +7812,8 @@
       "name" : "Sean Patterson",
       "nicks" : [
          "spatters"
-      ]
+      ],
+      "status" : "committer"
    },
    {
       "emails" : [

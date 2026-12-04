@@ -39,8 +39,7 @@
 #include "StylePrimitiveNumericTypes+Serialization.h"
 #include "StyleSnapLengthAsBorderWidth.h"
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // MARK: - Conversion
 
@@ -60,7 +59,7 @@ auto CSSValueConversion<LineWidth>::operator()(BuilderState& state, const CSSVal
         }
     }
 
-    return snapLengthAsBorderWidth(toStyleFromCSSValue<LineWidth::Length>(state, value), state.style().deviceScaleFactor());
+    return snapLengthAsBorderWidth(toStyleFromCSSValue<LineWidth::Length>(state, value), state.document().deviceScaleFactor());
 }
 
 // MARK: - Blending
@@ -106,5 +105,4 @@ auto Evaluation<LineWidthBox, LayoutBoxExtent>::operator()(const LineWidthBox& v
     };
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

@@ -56,8 +56,10 @@ public:
     void didClose();
     void bringToFront();
     void elementSelectionChanged(bool);
-    NODELETE void timelineRecordingChanged(bool);
+    void timelineRecordingChanged(bool);
+    void takeTimelineScreenshot(const WebCore::IntRect&, double timestamp, CompletionHandler<void()>&&);
     void showPaintRectsChanged(bool);
+    void pageTargetEmulatedMediaChanged(IPC::Connection&, const String&);
     void setDeveloperPreferenceOverride(WebCore::InspectorBackendClient::DeveloperPreference, std::optional<bool>);
 
 #if ENABLE(INSPECTOR_NETWORK_THROTTLING)

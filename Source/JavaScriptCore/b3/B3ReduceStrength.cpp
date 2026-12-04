@@ -2614,11 +2614,12 @@ private:
                     int32_t offset = 0;
                     Vector<MemoryValue*, 16> loads;
 
-                    // Only 64-bit accesses are known to be single-copy atomic per word on every target.
+                    // A GC safe move only emits 128-bit and 64-bit accesses, which are single-copy
+                    // atomic per 8-byte word when 8-byte aligned. gcSafeMemcpy relies on the same.
                     if (memoryCopy->isGCSafe())
                         RELEASE_ASSERT(!(count % sizeof(uint64_t)));
 
-                    if (count >= 16 && !memoryCopy->isGCSafe() && m_proc.usesSIMD()) {
+                    if (count >= 16 && m_proc.usesSIMD()) {
                         while (count >= 16) {
                             MemoryValue* load = m_insertionSet.insert<MemoryValue>(m_index, Load, V128, m_value->origin(), m_value->child(1), offset);
                             load->setRange(memoryCopy->readRange());
@@ -2688,62 +2689,37 @@ private:
             break;
         }
 
-        case MemoryFill: {
-            if (m_value->child(1)->hasInt() && m_value->child(2)->hasInt()) {
-                auto* memoryFill = m_value->as<BulkMemoryValue>();
-                uint64_t target = static_cast<uint8_t>(m_value->child(1)->asInt());
-                uint64_t count = m_value->child(2)->asInt();
-                constexpr uint64_t threshold = 128;
-                if (count <= threshold) {
-                    int32_t offset = 0;
-                    if (count >= 16 && m_proc.usesSIMD()) {
-                        uint64_t mask64 = target << 56 | target << 48 | target << 40 | target << 32 | target << 24 | target << 16 | target << 8 | target << 0;
-                        v128_t mask { mask64, mask64 };
-                        auto* maskValue = m_insertionSet.insert<Const128Value>(m_index, m_value->origin(), mask);
-                        while (count >= 16) {
-                            m_insertionSet.insert<MemoryValue>(m_index, Store, m_value->origin(), maskValue, m_value->child(0), offset, memoryFill->writeRange());
-                            offset += 16;
-                            count -= 16;
-                        }
-                    }
+        case MemoryFill8:
+        case MemoryFill16:
+        case MemoryFill32:
+        case MemoryFill64:
+        case MemoryFill128: {
+            if (!m_value->child(2)->hasInt())
+                break;
+            auto* memoryFill = m_value->as<BulkMemoryValue>();
+            unsigned elementSize = bytesForWidth(memoryFill->fillWidth());
+            uint64_t count = m_value->child(2)->asInt();
+            constexpr uint64_t threshold = 128;
+            if (count > threshold / elementSize)
+                break;
 
-                    if (count >= 8) {
-                        uint64_t mask = target << 56 | target << 48 | target << 40 | target << 32 | target << 24 | target << 16 | target << 8 | target << 0;
-                        auto* maskValue = m_insertionSet.insert<Const64Value>(m_index, m_value->origin(), mask);
-                        while (count >= 8) {
-                            m_insertionSet.insert<MemoryValue>(m_index, Store, m_value->origin(), maskValue, m_value->child(0), offset, memoryFill->writeRange());
-                            offset += 8;
-                            count -= 8;
-                        }
-                    }
-
-                    {
-                        uint32_t mask = target << 24 | target << 16 | target << 8 | target << 0;
-                        auto* maskValue = m_insertionSet.insert<Const32Value>(m_index, m_value->origin(), mask);
-                        while (count >= 4) {
-                            m_insertionSet.insert<MemoryValue>(m_index, Store, m_value->origin(), maskValue, m_value->child(0), offset, memoryFill->writeRange());
-                            offset += 4;
-                            count -= 4;
-                        }
-
-                        while (count >= 2) {
-                            m_insertionSet.insert<MemoryValue>(m_index, Store16, m_value->origin(), maskValue, m_value->child(0), offset, memoryFill->writeRange());
-                            offset += 2;
-                            count -= 2;
-                        }
-
-                        while (count >= 1) {
-                            m_insertionSet.insert<MemoryValue>(m_index, Store8, m_value->origin(), maskValue, m_value->child(0), offset, memoryFill->writeRange());
-                            offset += 1;
-                            count -= 1;
-                        }
-                    }
-
-                    m_value->replaceWithNop();
-                    m_changed = true;
-                    break;
-                }
+            int32_t byteCount = count * elementSize;
+            if (byteCount) {
+                Width storeWidth = std::min(memoryFill->widestFillStoreWidth(m_proc), widthForBytes(std::bit_floor(static_cast<unsigned>(byteCount))));
+                int32_t storeSize = bytesForWidth(storeWidth);
+                Value* pattern = memoryFill->splatFillPattern(m_proc, storeWidth, [&](Value* value) {
+                    m_insertionSet.insertValue(m_index, value);
+                });
+                Opcode store = storeOpcode(storeWidth == Width128 ? FP : GP, storeWidth);
+                int32_t offset = 0;
+                for (; offset + storeSize <= byteCount; offset += storeSize)
+                    m_insertionSet.insert<MemoryValue>(m_index, store, m_value->origin(), pattern, m_value->child(0), offset, memoryFill->writeRange());
+                if (offset < byteCount)
+                    m_insertionSet.insert<MemoryValue>(m_index, store, m_value->origin(), pattern, m_value->child(0), byteCount - storeSize, memoryFill->writeRange());
             }
+
+            m_value->replaceWithNop();
+            m_changed = true;
             break;
         }
 
@@ -4929,7 +4905,7 @@ private:
         NaturalLoops& loops = m_proc.naturalLoops();
         // A shift comes before the sums that it is part of.
         for (Opcode opcode : { Shl, Add }) {
-            UncheckedKeyHashMap<ValueKey, Vector<Value*, 8>> valuesByKey;
+            HashMap<ValueKey, Vector<Value*, 8>> valuesByKey;
             for (Value* value : newParts) {
                 if (value->opcode() != opcode || !value->owner)
                     continue;
@@ -5092,7 +5068,41 @@ private:
         if (std::optional<Value*> match = m_layeredCSE.findOrAdd(key, m_value)) {
             m_value->replaceWithIdentity(*match);
             m_changed = true;
+            return;
         }
+
+        if (m_value->opcode() == WasmArrayLength) {
+            if (Value* selected = selectAvailableWasmArrayLengths()) {
+                m_layeredCSE.overlay(key, selected);
+                replaceWithIdentity(selected);
+            }
+        }
+    }
+
+    // The length check of an array access through `(c ? a : b)`; see selectAvailableWasmGCValues.
+    // A length that dominates here, trapping or not, means its array is not null, so when both arms
+    // have one, this length cannot trap either.
+    Value* selectAvailableWasmArrayLengths()
+    {
+        Value* select = m_value->child(0);
+        if (select->opcode() != Select)
+            return nullptr;
+        auto availableLength = [&](Value* array) -> Value* {
+            Kind kind = m_value->kind();
+            if (std::optional<Value*> length = m_layeredCSE.find(ValueKey(kind, Int32, array)))
+                return *length;
+            kind.setTraps(!kind.traps());
+            if (std::optional<Value*> length = m_layeredCSE.find(ValueKey(kind, Int32, array)))
+                return *length;
+            return nullptr;
+        };
+        Value* thenLength = availableLength(select->child(1));
+        if (!thenLength)
+            return nullptr;
+        Value* elseLength = availableLength(select->child(2));
+        if (!elseLength)
+            return nullptr;
+        return m_insertionSet.insert<Value>(m_index, Select, m_value->origin(), select->child(0), thenLength, elseLength);
     }
 
     void enterBlockForNumbering(BasicBlock* block)
@@ -5211,16 +5221,53 @@ private:
     {
         WasmGCAccessKey key = wasmGCKeyFor(location);
         if (std::optional<WasmGCAvailableValue> available = m_wasmGCMap.findOrAdd(key, WasmGCAvailableValue { m_value, 0 })) {
-            Value* forwarded = available->value;
-            if (available->packedMask) {
-                // A value forwarded out of a store into a packed (i8/i16) field still needs the narrowing the
-                // load would have done; signed reads apply their own sign extension outside the load, so
-                // masking is always the right fixup.
-                Value* mask = m_insertionSet.insert<Const32Value>(m_index, m_value->origin(), available->packedMask);
-                forwarded = m_insertionSet.insert<Value>(m_index, BitAnd, m_value->origin(), forwarded, mask);
-            }
-            replaceWithIdentity(forwarded);
+            replaceWithIdentity(materializeWasmGCAvailableValue(*available));
+            return;
         }
+        if (Value* selected = selectAvailableWasmGCValues(location)) {
+            m_wasmGCMap.overlay(key, WasmGCAvailableValue { selected, 0 });
+            replaceWithIdentity(selected);
+        }
+    }
+
+    Value* materializeWasmGCAvailableValue(const WasmGCAvailableValue& available)
+    {
+        if (!available.packedMask)
+            return available.value;
+        // A value forwarded out of a store into a packed (i8/i16) field still needs the narrowing the
+        // load would have done; signed reads apply their own sign extension outside the load, so
+        // masking is always the right fixup.
+        Value* mask = m_insertionSet.insert<Const32Value>(m_index, m_value->origin(), available.packedMask);
+        return m_insertionSet.insert<Value>(m_index, BitAnd, m_value->origin(), available.value, mask);
+    }
+
+    // Binaryen turns `c ? a.f : b.f` into `(c ? a : b).f`, and likewise for array elements. When
+    // both arms' values are already available, selecting them avoids a load that depends on the
+    // select. An available value means a dominating access already went through that arm at this
+    // location, so neither arm can trap.
+    Value* selectAvailableWasmGCValues(const WasmGCLocation& location)
+    {
+        Value* select = location.base;
+        if (select->opcode() != Select)
+            return nullptr;
+        // A vector Select, and on x86_64 a floating-point one, lowers to a branch, which costs more
+        // than the load it would replace.
+        if (m_value->type().isVector() || (isX86() && m_value->type().isFloat()))
+            return nullptr;
+        auto availableFor = [&](Value* base) {
+            WasmGCLocation armLocation = location;
+            armLocation.base = base;
+            return m_wasmGCMap.find(wasmGCKeyFor(armLocation));
+        };
+        std::optional<WasmGCAvailableValue> thenAvailable = availableFor(select->child(1));
+        if (!thenAvailable)
+            return nullptr;
+        std::optional<WasmGCAvailableValue> elseAvailable = availableFor(select->child(2));
+        if (!elseAvailable)
+            return nullptr;
+        Value* thenValue = materializeWasmGCAvailableValue(*thenAvailable);
+        Value* elseValue = materializeWasmGCAvailableValue(*elseAvailable);
+        return m_insertionSet.insert<Value>(m_index, Select, m_value->origin(), select->child(0), thenValue, elseValue);
     }
 
     void recordWasmGCStore(const WasmGCLocation& location, Value* stored, uint32_t packedMask)
@@ -6026,7 +6073,7 @@ private:
     Procedure& m_proc;
     ReduceStrengthPass m_pass;
     InsertionSet m_insertionSet;
-    UncheckedKeyHashMap<ValueKey, Value*> m_valueForConstant;
+    HashMap<ValueKey, Value*> m_valueForConstant;
     BasicBlock* m_root { nullptr };
     BasicBlock* m_block { nullptr };
     unsigned m_index { 0 };
@@ -6034,7 +6081,7 @@ private:
     Dominators* m_dominators { nullptr };
     bool m_valueOwnersAreCurrent { false };
     BasicBlock* m_blockOfPhisByInputs { nullptr };
-    UncheckedKeyHashMap<unsigned, Value*, IntHash<unsigned>, WTF::UnsignedWithZeroKeyHashTraits<unsigned>> m_phisByInputs;
+    HashMap<unsigned, Value*, IntHash<unsigned>, WTF::UnsignedWithZeroKeyHashTraits<unsigned>> m_phisByInputs;
     Vector<Value*> m_inputInBlock;
     std::optional<BitVector> m_hasUserThatKeepsSum;
     Vector<Value*, 8> m_newPartsOfAddresses;
@@ -6050,8 +6097,8 @@ private:
     const bool m_narrowsIntegers { m_proc.policy().optimization.narrowsIntegers };
     const bool m_mergesBlocksAfterForwardingJumps { m_proc.policy().optimization.mergesBlocksAfterForwardingJumps };
     BitVector m_isUsedForLowWord;
-    UncheckedKeyHashMap<Value*, Value*> m_lowWords;
-    UncheckedKeyHashSet<Value*> m_integersConvertedFromDoubles;
+    HashMap<Value*, Value*> m_lowWords;
+    HashSet<Value*> m_integersConvertedFromDoubles;
     std::optional<MemoryNumbering> m_numbering;
     DominatingConditionStack m_conditions;
     const bool m_validatesIRAtEachPhase { shouldValidateIRAtEachPhase(m_proc) };

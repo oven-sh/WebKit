@@ -1470,7 +1470,7 @@ bool ClassTable::tryLeaveHoldersOut(VM& vm, const LayoutData& layout, Closure* c
         return false;
     if (!m_classObjectOfHolderLeftOut)
         m_classObjectOfHolderLeftOut = PrivateSymbolImpl::create(*StringImpl::create("class"_span8).ptr());
-    prototype->putDirect(vm, PropertyName(m_classObjectOfHolderLeftOut.get()), classObject, PropertyAttribute::ReadOnly | PropertyAttribute::DontEnum | PropertyAttribute::DontDelete);
+    prototype->putDirect(vm, PropertyName(m_classObjectOfHolderLeftOut.get()), classObject, PropertyAttribute::DontEnum | PropertyAttribute::DontDelete);
     prototype->didBecomePrototype(vm);
     m_hasHoldersLeftOut = true;
     return true;
@@ -2308,7 +2308,7 @@ bool ClassTable::takesObjectsLaidBelowPrototype(VM& vm, const LayoutData& instan
     for (JSObject* object = firstAbove; object != holder; object = object->getPrototypeDirect().getObject()) {
         if (Object* compiled = object ? compiledObjectOrNull(object) : nullptr) {
             JSObject* extra = extraPropertiesIfCreated(*compiled);
-            if (compiled->isInFrame() || compiled->structure()->realm() != realm || !compiled->structure()->mayBePrototype() || (extra && (!flattenOnce(vm, extra) || extra->structure()->isDictionary())))
+            if (compiled->isInFrame() || compiled->structure()->realm() != realm || !compiled->structure()->mayBePrototype() || (extra && (extra->structure()->isUncacheableDictionary() || !flattenOnce(vm, extra) || extra->structure()->isDictionary())))
                 return false;
             between.append(object);
             continue;
@@ -2436,7 +2436,7 @@ void ClassTable::defineClassOfCreatedObjects(VM& vm, const LayoutData& classLayo
         return;
     Structure* structure = m_state.objects->structures.objectStructure(vm, classLayout.shape);
     JSGlobalObject* realm = m_state.instance.globalObject;
-    UncheckedKeyHashSet<uint32_t, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> bitsThatDoNotBegin;
+    HashSet<uint32_t, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> bitsThatDoNotBegin;
     uint32_t nameAsked = 0;
     bool passes = false;
     for (size_t index = 0; index < guards.size(); ++index) {

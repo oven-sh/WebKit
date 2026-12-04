@@ -22,6 +22,7 @@
 #include "config.h"
 #include "SVGTextLayoutEngineBaseline.h"
 
+#include "BaselineAlignment.h"
 #include "FontCascadeInlines.h"
 #include "RenderElementInlines.h"
 #include "RenderSVGInlineText.h"
@@ -44,13 +45,13 @@ float SVGTextLayoutEngineBaseline::calculateBaselineShift(const Style::ComputedS
             return 0;
         },
         [&](const CSS::Keyword::Sub&) -> float {
-            return -m_font->metricsOfPrimaryFont().height() / 2;
+            return -m_font.metricsOfPrimaryFont().height() / 2;
         },
         [&](const CSS::Keyword::Super&) -> float {
-            return m_font->metricsOfPrimaryFont().height() / 2;
+            return m_font.metricsOfPrimaryFont().height() / 2;
         },
         [&](const Style::SVGBaselineShift::LengthPercentage& value) -> float {
-            return Style::evaluate<float>(value, m_font->size(), style.usedZoomForLength());
+            return Style::evaluate<float>(value, m_font.size(), style.usedZoomForLength());
         }
     );
 }
@@ -89,6 +90,10 @@ AlignmentBaseline SVGTextLayoutEngineBaseline::dominantBaselineToAlignmentBaseli
         return AlignmentBaseline::TextAfterEdge;
     case DominantBaseline::TextBeforeEdge:
         return AlignmentBaseline::TextBeforeEdge;
+    case DominantBaseline::TextTop:
+        return AlignmentBaseline::TextTop;
+    case DominantBaseline::TextBottom:
+        return AlignmentBaseline::TextBottom;
     default:
         ASSERT_NOT_REACHED();
         return AlignmentBaseline::Baseline;
@@ -103,36 +108,7 @@ float SVGTextLayoutEngineBaseline::calculateAlignmentBaselineShift(bool isVertic
         baseline = dominantBaselineToAlignmentBaseline(isVerticalText, textStyle);
         ASSERT(baseline != AlignmentBaseline::Baseline);
     }
-
-    const FontMetrics& fontMetrics = m_font->metricsOfPrimaryFont();
-    float ascent = fontMetrics.ascent();
-    float descent = fontMetrics.descent();
-
-    // Note: http://wiki.apache.org/xmlgraphics-fop/LineLayout/AlignmentHandling
-    switch (baseline) {
-    case AlignmentBaseline::BeforeEdge:
-    case AlignmentBaseline::TextBeforeEdge:
-        return ascent;
-    case AlignmentBaseline::Middle:
-        return fontMetrics.xHeight().value_or(0.f) / 2;
-    case AlignmentBaseline::Central:
-        return (ascent - descent) / 2;
-    case AlignmentBaseline::AfterEdge:
-    case AlignmentBaseline::TextAfterEdge:
-    case AlignmentBaseline::Ideographic:
-        return -descent;
-    case AlignmentBaseline::Alphabetic:
-        return 0;
-    case AlignmentBaseline::Hanging:
-        return ascent * 8 / 10.f;
-    case AlignmentBaseline::Mathematical:
-        return ascent / 2;
-    case AlignmentBaseline::Baseline:
-        ASSERT_NOT_REACHED();
-        return 0;
-    }
-    ASSERT_NOT_REACHED();
-    return 0;
+    return BaselineAlignment::baselineOffsetFromAlphabeticBaseline(baseline, m_font.metricsOfPrimaryFont());
 }
 
 float SVGTextLayoutEngineBaseline::calculateGlyphOrientationAngle(bool isVerticalText, const Style::ComputedStyle& style, const char32_t& character) const
@@ -197,7 +173,7 @@ float SVGTextLayoutEngineBaseline::calculateGlyphAdvanceAndOrientation(bool isVe
     // Spec: If if the 'glyph-orientation-vertical' results in an orientation angle that is not a multiple of
     // 180 degrees, then the current text position is incremented according to the horizontal metrics of the glyph.
 
-    const FontMetrics& fontMetrics = m_font->metricsOfPrimaryFont();
+    const FontMetrics& fontMetrics = m_font.metricsOfPrimaryFont();
     float ascent = fontMetrics.ascent();
     float descent = fontMetrics.descent();
 

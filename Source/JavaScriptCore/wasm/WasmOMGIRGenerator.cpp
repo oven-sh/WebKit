@@ -894,12 +894,12 @@ public:
     [[nodiscard]] PartialResult addCallIndirect(unsigned, unsigned tableIndex, const RTT&, ArgumentList& args, ResultList& results, CallType = CallType::Call);
     [[nodiscard]] PartialResult addCallRef(unsigned, const RTT&, ArgumentList& args, ResultList& results, CallType = CallType::Call);
     [[nodiscard]] PartialResult addUnreachable();
-    [[nodiscard]] PartialResult addCrash();
 
     using ValueResults = Vector<Value*, 16>;
     void fillCallResults(Value* callResult, const RTT& signature, ValueResults&);
     [[nodiscard]] PartialResult emitDirectCall(unsigned, FunctionSpaceIndex functionIndexSpace, const RTT&, const ArgumentList& args, ValueResults&, CallType = CallType::Call);
-    [[nodiscard]] PartialResult emitIndirectCall(Value* calleeInstance, Value* calleeCode, Value* calleeCodeLocation, Value* boxedCalleeCallee, const RTT&, const ArgumentList& args, ValueResults&, CallType = CallType::Call);
+    [[nodiscard]] PartialResult emitIndirectCall(Value* calleeInstance, Value* calleeCode, Value* importRecord, Value* boxedCalleeCallee, const RTT&, const ArgumentList& args, ValueResults&, CallType = CallType::Call);
+    Value* importRecordForCallIndirect(unsigned tableIndex, Value* calleeIndex, Value* boxedCalleeCallee);
 
     Vector<ConstrainedValue> createCallConstrainedArgs(BasicBlock*, const CallInformation& wasmCalleeInfo, const ArgumentList&);
     auto createCallPatchpoint(BasicBlock*, const RTT&, const CallInformation&, const ArgumentList& tmpArgs, Value* passedGlobal = nullptr) -> CallPatchpointData;
@@ -966,7 +966,7 @@ private:
         return block->appendNew<CCallValue>(m_proc, resultType, origin(), operationValue, std::forward<Args>(args)...);
     }
 
-    enum class ProcessPointerKind : uint8_t { Operation, TypeDefinition, OwnCallee, InterpreterCallee };
+    enum class ProcessPointerKind : uint8_t { Operation, TypeDefinition, OwnCallee, InterpreterCallee, WasmToJSCallee };
     [[nodiscard]] UnexpectedResult declineForImage();
     std::optional<uint32_t> imagePointerSlot(ProcessPointerKind, const void*);
     Value* processPointer(BasicBlock*, ProcessPointerKind, const void*);
@@ -1220,9 +1220,9 @@ private:
     Vector<UnlinkedWasmToWasmCall>& m_unlinkedWasmToWasmCalls; // List each call site and the function index whose address it should be patched with.
     FixedBitVector& m_directCallees; // Note this includes call targets from functions we inline.
     unsigned* m_osrEntryScratchBufferSize;
-    UncheckedKeyHashMap<ValueKey, Value*> m_constantPool;
-    UncheckedKeyHashMap<const RTT*, B3::Type> m_tupleMap;
-    UncheckedKeyHashMap<const RTT*, B3::Type> m_tupleWithPassedGlobalMap;
+    HashMap<ValueKey, Value*> m_constantPool;
+    HashMap<const RTT*, B3::Type> m_tupleMap;
+    HashMap<const RTT*, B3::Type> m_tupleWithPassedGlobalMap;
     B3::Type m_int64PairTupleType { };
     InsertionSet m_constantInsertionValues;
     // Indexed by local. Entries are restored at the end of the scope that proved them.
@@ -1281,7 +1281,7 @@ private:
     StackMaps m_stackmaps;
     Vector<UnlinkedHandlerInfo> m_exceptionHandlers;
 
-    RefPtr<B3::Air::PrologueGenerator> m_prologueGenerator;
+    const RefPtr<B3::Air::PrologueGenerator> m_prologueGenerator;
 
     Vector<std::unique_ptr<OMGIRGenerator>> m_protectedInlineeGenerators;
     Vector<std::unique_ptr<FunctionParser<OMGIRGenerator>>> m_protectedInlineeParsers;
@@ -1520,7 +1520,7 @@ OMGIRGenerator::OMGIRGenerator(AbstractHeapRepository& heaps, CompilationContext
         }
     }
 
-    m_prologueGenerator = createSharedTask<B3::Air::PrologueGeneratorFunction>([=, this](CCallHelpers& jit, B3::Air::Code& code, B3::Air::GenerationContext& context) {
+    lazyInitialize(m_prologueGenerator, createSharedTask<B3::Air::PrologueGeneratorFunction>([=, this](CCallHelpers& jit, B3::Air::Code& code, B3::Air::GenerationContext& context) {
         RELEASE_ASSERT(m_callee);
         AllowMacroScratchRegisterUsage allowScratch(jit);
 
@@ -1536,7 +1536,7 @@ OMGIRGenerator::OMGIRGenerator(AbstractHeapRepository& heaps, CompilationContext
             emitDirectEntry(jit, context);
         if (!emitsShrinkWrappedFrame())
             storeInstanceAndCallee(jit, wasmCallingConvention().prologueScratchGPRs[0]);
-    });
+    }));
     if (m_context.codeForImage && m_context.codeForImage->passedGlobal && emitsShrinkWrappedFrame()) {
         m_passedGlobal = m_proc.addVariable(Int32);
         m_isResumable = isResumable(m_info, FunctionCodeIndex(m_functionIndex), *m_context.codeForImage->passedGlobal);
@@ -1720,6 +1720,8 @@ std::optional<uint32_t> OMGIRGenerator::imagePointerSlot(ProcessPointerKind kind
         return code.pointers.callee(m_inlineRoot->m_functionIndex);
     case ProcessPointerKind::InterpreterCallee:
         return decline();
+    case ProcessPointerKind::WasmToJSCallee:
+        return ImagePointerTable::wasmToJSCallee;
     }
     RELEASE_ASSERT_NOT_REACHED();
 }
@@ -1739,6 +1741,7 @@ Value* OMGIRGenerator::processPointer(BasicBlock* block, ProcessPointerKind kind
     case ProcessPointerKind::TypeDefinition:
     case ProcessPointerKind::OwnCallee:
     case ProcessPointerKind::InterpreterCallee:
+    case ProcessPointerKind::WasmToJSCallee:
         return constant(pointerType(), std::bit_cast<uintptr_t>(pointer));
     }
     RELEASE_ASSERT_NOT_REACHED();
@@ -2517,16 +2520,6 @@ auto OMGIRGenerator::addUnreachable() -> PartialResult
     return { };
 }
 
-auto OMGIRGenerator::addCrash() -> PartialResult
-{
-    B3::PatchpointValue* unreachable = m_currentBlock->appendNew<B3::PatchpointValue>(m_proc, B3::Void, origin());
-    unreachable->setGenerator([] (CCallHelpers& jit, const B3::StackmapGenerationParams&) {
-        jit.breakpoint();
-    });
-    unreachable->effects.terminal = true;
-    return { };
-}
-
 void OMGIRGenerator::fillCallResults(Value* callResult, const RTT& signature, ValueResults& results)
 {
     B3::Type returnType = toB3ResultType(&signature);
@@ -2598,9 +2591,47 @@ static void emitWasmCallStackResultsAndSPRestore(CCallHelpers& jit,
         jit.addPtr(CCallHelpers::TrustedImm32(-frameSize), GPRInfo::callFrameRegister, MacroAssembler::stackPointerRegister);
 }
 
-auto OMGIRGenerator::emitIndirectCall(Value* calleeInstance, Value* calleeCode, Value* calleeCodeLocation, Value* boxedCalleeCallee, const RTT& signature, const ArgumentList& args, ValueResults& results, CallType callType) -> PartialResult
+// The callee of an indirect call may be a function of JavaScript that a module without code in the image imports. Where nothing
+// generates code, the way there is wasm_to_js_wrapper_entry, which finds the record of the import in the slot of the code block
+// in the callee's frame. Every other callee writes that slot in its prologue. The table keeps the wrapper of such a function
+// beside its entry, and the wrapper has the record, as prepareCallIndirectImpl() of the interpreter reads it.
+Value* OMGIRGenerator::importRecordForCallIndirect(unsigned tableIndex, Value* calleeIndex, Value* boxedCalleeCallee)
+{
+    BasicBlock* isJavaScript = m_proc.addBlock();
+    BasicBlock* continuation = m_proc.addBlock();
+    Value* record = continuation->appendNew<Value>(m_proc, Phi, pointerType(), origin());
+
+    Value* wasmToJSCallee = processPointer(m_currentBlock, ProcessPointerKind::WasmToJSCallee, CalleeBits::boxNativeCallee(&WasmToJSCallee::singleton()));
+    m_currentBlock->appendNew<UpsilonValue>(m_proc, origin(), constant(pointerType(), 0), record);
+    m_currentBlock->setSuccessors(FrequentedBlock(isJavaScript, FrequencyClass::Rare), FrequentedBlock(continuation));
+    m_currentBlock->appendNew<Value>(m_proc, B3::Branch, origin(), m_currentBlock->appendNew<Value>(m_proc, Equal, origin(), boxedCalleeCallee, wasmToJSCallee));
+
+    m_currentBlock = isJavaScript;
+    auto* table = m_currentBlock->appendNew<MemoryValue>(m_proc, Load, pointerType(), origin(), instanceValue(), safeCast<int32_t>(JSWebAssemblyInstance::offsetOfTable(m_info, tableIndex)));
+    m_heaps.decorateMemory(&m_heaps.JSWebAssemblyInstance_tables[tableIndex], table);
+    table->setReadsMutability(B3::Mutability::Immutable);
+    table->setControlDependent(false);
+
+    static_assert(sizeof(WriteBarrier<WebAssemblyFunctionBase>) == 8);
+    auto* wrappers = m_currentBlock->appendNew<MemoryValue>(m_proc, Load, pointerType(), origin(), table, safeCast<int32_t>(FuncRefTable::offsetOfWrappers()));
+    m_heaps.decorateMemory(&m_heaps.WasmFuncRefTable_wrappers, wrappers);
+    Value* slot = m_currentBlock->appendNew<Value>(m_proc, Add, origin(), wrappers, m_currentBlock->appendNew<Value>(m_proc, Shl, origin(), calleeIndex, constant(Int32, 3)));
+    auto* wrapper = m_currentBlock->appendNew<MemoryValue>(m_proc, Load, pointerType(), origin(), slot);
+    m_heaps.decorateMemory(&m_heaps.WasmFuncRefTable_wrappersBuffer.atAnyIndex(), wrapper);
+    auto* recordOfWrapper = m_currentBlock->appendNew<MemoryValue>(m_proc, Load, pointerType(), origin(), wrapper, safeCast<int32_t>(WebAssemblyFunctionBase::offsetOfCallLinkInfo()));
+    m_heaps.decorateMemory(&m_heaps.WebAssemblyFunctionBase_callLinkInfo, recordOfWrapper);
+    m_currentBlock->appendNew<UpsilonValue>(m_proc, origin(), recordOfWrapper, record);
+    m_currentBlock->setSuccessors(continuation);
+    m_currentBlock->appendNew<Value>(m_proc, Jump, origin());
+
+    m_currentBlock = continuation;
+    return record;
+}
+
+auto OMGIRGenerator::emitIndirectCall(Value* calleeInstance, Value* calleeCode, Value* importRecord, Value* boxedCalleeCallee, const RTT& signature, const ArgumentList& args, ValueResults& results, CallType callType) -> PartialResult
 {
     WASM_DECLINE_FOR_IMAGE_IF(callType == CallType::TailCall);
+    ASSERT(!!importRecord == !!m_context.codeForImage);
     const bool isTailCallRootCaller = callType == CallType::TailCall && !m_inlineParent;
 
     m_makesCalls = true;
@@ -2696,13 +2727,19 @@ auto OMGIRGenerator::emitIndirectCall(Value* calleeInstance, Value* calleeCode, 
         return { };
     }
 
+    // The record of an import (importRecordForCallIndirect()) goes where an argument on the stack goes: into the frame
+    // that the call makes, at the slot of the code block. So it takes no register from the call. With six arguments in
+    // registers x86-64 has none left.
+    const ValueRep importRecordRep = ValueRep::stackArgument(CCallHelpers::calleeFrameCodeBlockBeforeCall().offset);
+
     if (callsRestorePinnedRegisters()) {
         auto [patchpoint, handle, prepareForCall] = createCallPatchpoint(m_currentBlock, signature, wasmCalleeInfo, args);
         prepareToRestorePinnedRegisters(patchpoint);
         unsigned patchArgsIndex = patchpoint->reps().size();
         patchpoint->append(calleeInstance, ValueRep::SomeRegister);
-        patchpoint->append(calleeCodeLocation, ValueRep::SomeRegister);
+        patchpoint->append(calleeCode, ValueRep::SomeRegister);
         patchpoint->append(boxedCalleeCallee, ValueRep::SomeRegister);
+        patchpoint->append(importRecord, importRecordRep);
         patchArgsIndex += m_proc.resultCount(patchpoint->type());
         patchpoint->setGenerator([this, handle = handle, prepareForCall = prepareForCall, patchArgsIndex, signature = Ref<const RTT>(signature), wasmCalleeInfo = WTF::move(wasmCalleeInfo)](CCallHelpers& jit, const B3::StackmapGenerationParams& params) {
             AllowMacroScratchRegisterUsage allowScratch(jit);
@@ -2712,7 +2749,7 @@ auto OMGIRGenerator::emitIndirectCall(Value* calleeInstance, Value* calleeCode, 
                 handle->collectStackMap(this, params);
 
             GPRReg calleeInstanceGPR = params[patchArgsIndex].gpr();
-            GPRReg calleeCodeLocationGPR = params[patchArgsIndex + 1].gpr();
+            GPRReg calleeCodeGPR = params[patchArgsIndex + 1].gpr();
             GPRReg scratch = scratchForCaging(params);
             auto leavesInstance = jit.branchPtr(CCallHelpers::NotEqual, calleeInstanceGPR, GPRInfo::wasmContextInstancePointer);
             auto pinnedRegistersAreSet = jit.label();
@@ -2724,10 +2761,7 @@ auto OMGIRGenerator::emitIndirectCall(Value* calleeInstance, Value* calleeCode, 
             });
 
             jit.storeWasmCalleeToCalleeCallFrame(params[patchArgsIndex + 2].gpr());
-            GPRReg functionInfo = jit.scratchRegister();
-            jit.addPtr(CCallHelpers::TrustedImm32(-static_cast<int32_t>(OBJECT_OFFSETOF(WasmOrJSImportableFunction, importFunctionStub))), calleeCodeLocationGPR, functionInfo);
-            jit.storePtr(functionInfo, CCallHelpers::calleeFrameCodeBlockBeforeCall());
-            jit.call(CCallHelpers::Address(calleeCodeLocationGPR, WasmCallableFunction::offsetOfValueOfLoadLocation()), WasmEntryPtrTag);
+            jit.call(calleeCodeGPR, WasmEntryPtrTag);
             emitWasmCallStackResultsAndSPRestore(jit, params, signature, wasmCalleeInfo);
             emitPinnedRegistersRestore(jit, scratch);
         });
@@ -2736,9 +2770,6 @@ auto OMGIRGenerator::emitIndirectCall(Value* calleeInstance, Value* calleeCode, 
         return { };
     }
 
-    Value* functionInfo = nullptr;
-    if (m_context.codeForImage)
-        functionInfo = m_currentBlock->appendNew<Value>(m_proc, Sub, origin(), calleeCodeLocation, constant(pointerType(), OBJECT_OFFSETOF(WasmOrJSImportableFunction, importFunctionStub)));
     auto [patchpoint, handle, prepareForCall] = createCallPatchpoint(m_currentBlock, signature, wasmCalleeInfo, args);
     // We need to clobber all potential pinned registers since we might be leaving the instance.
     // We pessimistically assume we're always calling something that is bounds checking so
@@ -2752,8 +2783,8 @@ auto OMGIRGenerator::emitIndirectCall(Value* calleeInstance, Value* calleeCode, 
     patchpoint->append(calleeCode, ValueRep(GPRInfo::nonPreservedNonArgumentGPR0)); // patchArgsIndex
     patchpoint->append(boxedCalleeCallee, ValueRep::SomeRegister); // patchArgsIndex + 1
     patchpoint->append(calleeInstance, ValueRep::SomeRegister); // patchArgsIndex + 2
-    if (functionInfo)
-        patchpoint->append(functionInfo, ValueRep::SomeRegister); // patchArgsIndex + 3
+    if (importRecord)
+        patchpoint->append(importRecord, importRecordRep);
     // cageConditionally clobbers its scratch, so the scratch must not be one of the registers we
     // just loaded, nor the jump target we still have to consume. In BoundsChecking mode
     // wasmBoundsCheckingSizeRegister is pinned, so the callee instance (dead by now) cannot be
@@ -2771,13 +2802,11 @@ auto OMGIRGenerator::emitIndirectCall(Value* calleeInstance, Value* calleeCode, 
         GPRReg calleeCodeGPR = params[patchArgsIndex].gpr();
         GPRReg boxedCalleeCalleeGPR = params[patchArgsIndex + 1].gpr();
         jit.storeWasmCalleeToCalleeCallFrame(boxedCalleeCalleeGPR);
-        if (m_context.codeForImage)
-            jit.storePtr(params[patchArgsIndex + 3].gpr(), CCallHelpers::calleeFrameCodeBlockBeforeCall());
         GPRReg calleeInstanceGPR = params[patchArgsIndex + 2].gpr();
         // Safe to reuse the callee instance in BoundsChecking mode: it is dead once
         // storeWasmContextInstance below has copied it, and the caging happens after that.
         // Code for an image loads the base of the cage into the scratch before that store, while the callee instance is still needed.
-        // It takes the register of the boxed callee, which is dead since the store above: with six arguments in registers x86-64 has no other one left.
+        // It takes the register of the boxed callee, which is dead since the store above, so the call asks for no register more.
         GPRReg cageScratch = mode == MemoryMode::Signaling ? params.gpScratch(0) : m_context.codeForImage ? boxedCalleeCalleeGPR : calleeInstanceGPR;
 
         // Do a context switch if needed. We pessimistically assume we're calling something with
@@ -2871,7 +2900,7 @@ void OMGIRGenerator::emitMemoryFill(Value* dstAddressValue, Value* targetValue, 
         });
 
         m_currentBlock->appendNew<BulkMemoryValue>(
-            m_proc, MemoryFill, origin(),
+            m_proc, MemoryFill8, origin(),
             m_currentBlock->appendNew<WasmAddressValue>(m_proc, origin(), dstAddressValue, GPRInfo::wasmBaseMemoryPointer),
             targetValue,
             countValue);
@@ -4803,76 +4832,19 @@ auto OMGIRGenerator::addArrayLen(TypedExpression arrayref, ExpressionType& resul
     return { };
 }
 
-static std::optional<uint8_t> repeatedFillByte(Value* value, size_t elementSize)
-{
-    ASSERT(elementSize <= sizeof(uint64_t));
-    uint64_t bits;
-    if (value->hasInt())
-        bits = value->asInt();
-    else if (value->hasFloat())
-        bits = std::bit_cast<uint32_t>(value->asFloat());
-    else if (value->hasDouble())
-        bits = std::bit_cast<uint64_t>(value->asDouble());
-    else
-        return std::nullopt;
-
-    uint8_t byte = bits & 0xff;
-    for (size_t i = 1; i < elementSize; ++i) {
-        if (((bits >> (i * 8)) & 0xff) != byte)
-            return std::nullopt;
-    }
-    return byte;
-}
-
 void OMGIRGenerator::emitArrayFillRange(StorageType elementType, Value* array, Value* offsetValue, Value* valueValue, Value* sizeValue)
 {
-    size_t elementSize = elementType.elementSize();
     Value* address = emitArrayElementAddress(elementType, array, offsetValue);
     Value* count = pointerOfInt32(sizeValue);
 
-    if (isRefType(elementType.unpacked())) {
-        callWasmOperation(m_currentBlock, B3::Void, operationWasmArrayFillRefs, address, valueValue, count);
+    Value* pattern = valueValue;
+    if (pattern->type().isFloat())
+        pattern = m_currentBlock->appendNew<Value>(m_proc, BitwiseCast, origin(), pattern);
+
+    bool isRef = isRefType(elementType.unpacked());
+    m_currentBlock->appendNew<BulkMemoryValue>(m_proc, memoryFillOpcode(widthForBytes(elementType.elementSize())), origin(), address, pattern, count, isRef);
+    if (isRef)
         emitWriteBarrier(pointerOfWasmRef(array));
-        return;
-    }
-
-    if (elementType.unpacked().isV128()) {
-        Value* lane0 = m_currentBlock->appendNew<SIMDValue>(m_proc, origin(), B3::VectorExtractLane, B3::Int64, SIMDLane::i64x2, SIMDSignMode::None, uint8_t { 0 }, valueValue);
-        Value* lane1 = m_currentBlock->appendNew<SIMDValue>(m_proc, origin(), B3::VectorExtractLane, B3::Int64, SIMDLane::i64x2, SIMDSignMode::None, uint8_t { 1 }, valueValue);
-        callWasmOperation(m_currentBlock, B3::Void, operationWasmArrayFill16B, address, lane0, lane1, count);
-        return;
-    }
-
-    if (elementSize == 1) {
-        m_currentBlock->appendNew<BulkMemoryValue>(m_proc, MemoryFill, origin(), address, valueValue, count);
-        return;
-    }
-
-    if (auto fillByte = repeatedFillByte(valueValue, elementSize)) {
-        m_currentBlock->appendNew<BulkMemoryValue>(m_proc, MemoryFill, origin(), address, constant(Int32, *fillByte),
-            m_currentBlock->appendNew<Value>(m_proc, Mul, origin(), count,
-                m_currentBlock->appendNew<ConstPtrValue>(m_proc, origin(), elementSize)));
-        return;
-    }
-
-    Value* bits = valueValue;
-    if (bits->type().isFloat())
-        bits = m_currentBlock->appendNew<Value>(m_proc, BitwiseCast, origin(), bits);
-    if (bits->type() == Int32)
-        bits = m_currentBlock->appendNew<Value>(m_proc, ZExt32, origin(), bits);
-
-    switch (elementSize) {
-    case 2:
-        callWasmOperation(m_currentBlock, B3::Void, operationWasmArrayFill2B, address, bits, count);
-        return;
-    case 4:
-        callWasmOperation(m_currentBlock, B3::Void, operationWasmArrayFill4B, address, bits, count);
-        return;
-    case 8:
-        callWasmOperation(m_currentBlock, B3::Void, operationWasmArrayFill8B, address, bits, count);
-        return;
-    }
-    RELEASE_ASSERT_NOT_REACHED();
 }
 
 auto OMGIRGenerator::addArrayFill(TypeSignatureIndex typeIndex, TypedExpression arrayref, ExpressionType offset, ExpressionType value, ExpressionType size) -> PartialResult
@@ -7755,8 +7727,8 @@ auto OMGIRGenerator::addCallIndirect(unsigned callProfileIndex, unsigned tableIn
 
     auto fastValuesList = WTF::move(inliningResult.value());
 
-    Value* calleeCodeLocation = m_currentBlock->appendNew<MemoryValue>(m_proc, Load, pointerType(), origin(), callableFunction, safeCast<int32_t>(FuncRefTable::Function::offsetOfEntrypointLoadLocation()));
-    m_heaps.decorateMemory(&m_heaps.WasmFuncRefTableFunction_entrypointLoadLocation, calleeCodeLocation);
+    Value* calleeCode = m_currentBlock->appendNew<MemoryValue>(m_proc, Load, pointerType(), origin(), callableFunction, safeCast<int32_t>(FuncRefTable::Function::offsetOfEntrypoint()));
+    m_heaps.decorateMemory(&m_heaps.WasmFuncRefTableFunction_entrypoint, calleeCode);
 
     Value* calleeRTT = m_currentBlock->appendNew<MemoryValue>(m_proc, Load, pointerType(), origin(), callableFunction, safeCast<int32_t>(FuncRefTable::Function::offsetOfRTT()));
     m_heaps.decorateMemory(&m_heaps.WasmFuncRefTableFunction_rtt, calleeRTT);
@@ -7806,11 +7778,10 @@ auto OMGIRGenerator::addCallIndirect(unsigned callProfileIndex, unsigned tableIn
         m_currentBlock = checkDone;
     }
 
-    Value* calleeCode = m_currentBlock->appendNew<MemoryValue>(m_proc, Load, pointerType(), origin(), calleeCodeLocation);
-    m_heaps.decorateMemory(&m_heaps.WasmWasmCallableFunctionLocation_value, calleeCode);
+    Value* importRecord = m_context.codeForImage ? importRecordForCallIndirect(tableIndex, calleeIndex, calleeCallee) : nullptr;
 
     ValueResults slowValues;
-    auto result = emitIndirectCall(calleeInstance, calleeCode, calleeCodeLocation, calleeCallee, signature, args, slowValues, callType);
+    auto result = emitIndirectCall(calleeInstance, calleeCode, importRecord, calleeCallee, signature, args, slowValues, callType);
     if (!result.has_value()) [[unlikely]]
         return result;
 
@@ -7886,14 +7857,12 @@ auto OMGIRGenerator::addCallRef(unsigned callProfileIndex, const RTT& signature,
 
     auto fastValuesList = WTF::move(inliningResult.value());
 
-    Value* calleeCodeLocation = m_currentBlock->appendNew<MemoryValue>(m_proc, Load, pointerType(), origin(), pointerOfWasmRef(callee), safeCast<int32_t>(WebAssemblyFunctionBase::offsetOfEntrypointLoadLocation()));
-    m_heaps.decorateMemory(&m_heaps.WebAssemblyFunctionBase_entrypointLoadLocation, calleeCodeLocation);
+    Value* calleeCode = m_currentBlock->appendNew<MemoryValue>(m_proc, Load, pointerType(), origin(), pointerOfWasmRef(callee), safeCast<int32_t>(WebAssemblyFunctionBase::offsetOfEntrypoint()));
+    m_heaps.decorateMemory(&m_heaps.WebAssemblyFunctionBase_entrypoint, calleeCode);
 
-    Value* calleeCode = m_currentBlock->appendNew<MemoryValue>(m_proc, Load, pointerType(), origin(), calleeCodeLocation);
-    m_heaps.decorateMemory(&m_heaps.WasmWasmCallableFunctionLocation_value, calleeCode);
-
+    // Code for an image has no call_ref: it is declined above.
     ValueResults slowValues;
-    auto result = emitIndirectCall(calleeInstance, calleeCode, calleeCodeLocation, calleeCallee, signature, args, slowValues, callType);
+    auto result = emitIndirectCall(calleeInstance, calleeCode, nullptr, calleeCallee, signature, args, slowValues, callType);
     if (!result.has_value()) [[unlikely]]
         return result;
 
@@ -8031,9 +8000,9 @@ std::expected<std::unique_ptr<InternalFunction>, String> parseAndCompileOMG(Comp
     if (!compilationContext.codeForImage)
         compilationContext.wasmEntrypointJIT = makeUnique<CCallHelpers>();
     if (auto* codeForImage = compilationContext.codeForImage)
-        compilationContext.procedure = makeUniqueWithoutFastMallocCheck<Procedure>(*codeForImage->policy, codeForImage->scratch, info.usesSIMD(functionIndex));
+        compilationContext.procedure = makeUniqueWithoutFastMallocCheck<Procedure>(*codeForImage->policy, codeForImage->scratch, inliningDecision.usesSIMD());
     else
-        compilationContext.procedure = makeUniqueWithoutFastMallocCheck<Procedure>(info.usesSIMD(functionIndex));
+        compilationContext.procedure = makeUniqueWithoutFastMallocCheck<Procedure>(inliningDecision.usesSIMD());
 
     Procedure& procedure = *compilationContext.procedure;
     procedure.setIsWasm(true);

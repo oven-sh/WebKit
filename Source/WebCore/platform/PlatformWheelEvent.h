@@ -141,8 +141,8 @@ public:
         return copy;
     }
 
-    const IntPoint& position() const { return m_position; } // PlatformWindow coordinates.
-    const IntPoint& globalPosition() const { return m_globalPosition; } // Screen coordinates.
+    const IntPoint& position() const LIFETIME_BOUND { return m_position; } // PlatformWindow coordinates.
+    const IntPoint& globalPosition() const LIFETIME_BOUND { return m_globalPosition; } // Screen coordinates.
 
     float deltaX() const { return m_deltaX; }
     float deltaY() const { return m_deltaY; }
@@ -205,7 +205,7 @@ protected:
     PlatformWheelEventGranularity m_granularity { PlatformWheelEventGranularity::ScrollByPixelWheelEvent };
     bool m_directionInvertedFromDevice { false };
     bool m_hasPreciseScrollingDeltas { false };
-    MouseEventInputSource m_inputSource { MouseEventInputSource::UserDriven };
+    MouseEventInputSource m_inputSource { MouseEventInputSource::Default };
 
     IntPoint m_position;
     IntPoint m_globalPosition;

@@ -28,6 +28,7 @@
 
 #include <WebCore/FrameIdentifier.h>
 #include <optional>
+#include <wtf/CompletionHandler.h>
 #include <wtf/Forward.h>
 #include <wtf/Seconds.h>
 
@@ -38,6 +39,7 @@ class FrontendChannel;
 namespace WebCore {
 
 class FloatRect;
+class IntRect;
 class LocalFrame;
 class Page;
 class PageInspectorController;
@@ -72,6 +74,14 @@ public:
 
     virtual bool overridesShowPaintRects() const { return false; }
     virtual void setShowPaintRects(bool) { }
+    // Under Site Isolation the client owns the page's Page.setEmulatedMedia override, so every process
+    // hosting a frame of the page reads a single copy and InspectorPageAgent keeps none of its own.
+    // setEmulatedMedia() stores the override and, with EmulatedMediaRelay::Yes, sends it to the other
+    // processes. An empty string clears it.
+    enum class EmulatedMediaRelay : bool { No, Yes };
+    virtual bool ownsEmulatedMedia() const { return false; }
+    virtual String emulatedMedia() const { return { }; }
+    virtual void setEmulatedMedia(const String&, EmulatedMediaRelay) { }
     virtual void showPaintRect(const FloatRect&) { }
     // Frame-aware variant: draw the paint rect scoped to a specific local root frame (Site Isolation
     // per-frame overlays). Defaults to the frame-less version for clients that don't distinguish frames.
@@ -85,10 +95,14 @@ public:
 
     virtual void frameDebuggerDidPause(FrameIdentifier) { }
     virtual void frameDebuggerDidContinue(FrameIdentifier) { }
+    virtual void debuggerDidPause() { }
     virtual unsigned paintRectCount() const { return 0; }
     virtual void didSetSearchingForNode(bool) { }
     virtual void elementSelectionChanged(bool) { }
     virtual void timelineRecordingChanged(bool) { }
+    // Takes a Timeline screenshot that includes frames in other processes, and sends the record to
+    // the frontend on behalf of the page. The completion handler runs once the screenshot is done.
+    virtual void takeTimelineScreenshot(const IntRect&, double /* timestamp */, CompletionHandler<void()>&& completionHandler) { completionHandler(); }
 
     using DeveloperPreference = InspectorBackendClientDeveloperPreference;
     virtual void setDeveloperPreferenceOverride(DeveloperPreference, std::optional<bool>) { }

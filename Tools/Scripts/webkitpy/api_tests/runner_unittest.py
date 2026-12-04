@@ -25,7 +25,7 @@
 import unittest
 from unittest.mock import MagicMock, patch
 
-from webkitpy.api_tests.runner import EarlyExitException, Runner, report_result, run_background_load, run_parallel_safety_iterations, run_shard
+from webkitpy.api_tests.runner import EarlyExitException, Runner, report_result, run_background_load, run_parallel_safety_iterations, run_shard, suite_name
 from webkitpy.common.program_status import ProgramStatus
 from webkitpy.common.program_status_mock import TTYStringIO, encoded
 
@@ -51,6 +51,37 @@ class RunnerTest(unittest.TestCase):
     def test_is_disabled_test_allows_enabled_test(self):
         self.assertFalse(Runner._is_disabled_test(
             "TestWebKitAPI.SiteIsolation.LoadingCallbacksAndPostMessage"))
+
+    def test_is_disabled_test_allows_swift_test(self):
+        self.assertFalse(Runner._is_disabled_test('TestWebKitAPI.SwiftSuite/works()'))
+
+    def test_suite_name(self):
+        self.assertEqual(suite_name('TestWebKitAPI.WebKit.A'), 'TestWebKitAPI.WebKit')
+        self.assertEqual(suite_name('TestWTF.WTF_Int128IntegerConversionTest/0.Basic'), 'TestWTF.WTF_Int128IntegerConversionTest/0')
+        self.assertEqual(suite_name('TestIPC.ConnectionTest/ConnectionRunLoopTest.SendAsync/ClientIsA'), 'TestIPC.ConnectionTest/ConnectionRunLoopTest')
+        self.assertEqual(suite_name('TestWebKitAPI.SwiftSuite/works()'), 'TestWebKitAPI.SwiftSuite')
+        self.assertEqual(suite_name('TestWebKitAPI.SwiftSuite/works(inset:expectHit:)'), 'TestWebKitAPI.SwiftSuite')
+        self.assertEqual(suite_name('TestWebKitAPI.Outer/Inner/works()'), 'TestWebKitAPI.Outer/Inner')
+
+    def test_shard_tests_groups_tests_by_suite(self):
+        tests = [
+            'TestIPC.ConnectionTest/ConnectionRunLoopTest.SendAsync/ClientIsA',
+            'TestIPC.ConnectionTest/ConnectionRunLoopTest.SendAsync/ServerIsA',
+            'TestWebKitAPI.Outer/Inner/works()',
+            'TestWebKitAPI.Outer/works()',
+            'TestWebKitAPI.SwiftSuite/works()',
+            'TestWebKitAPI.SwiftSuite/works(argument:)',
+            'TestWebKitAPI.OtherSwiftSuite/works()',
+            'TestWebKitAPI.WebKit.A',
+        ]
+        self.assertEqual(Runner._shard_tests(tests, False), {
+            'TestIPC.ConnectionTest/ConnectionRunLoopTest': tests[0:2],
+            'TestWebKitAPI.Outer/Inner': ['TestWebKitAPI.Outer/Inner/works()'],
+            'TestWebKitAPI.Outer': ['TestWebKitAPI.Outer/works()'],
+            'TestWebKitAPI.SwiftSuite': tests[4:6],
+            'TestWebKitAPI.OtherSwiftSuite': ['TestWebKitAPI.OtherSwiftSuite/works()'],
+            'TestWebKitAPI.WebKit': ['TestWebKitAPI.WebKit.A'],
+        })
 
     def test_chunk_shards_splits_large_shards(self):
         shards = {
@@ -78,13 +109,13 @@ class RunnerTest(unittest.TestCase):
 
 
 class RunnerRunTest(unittest.TestCase):
-    ALLOWLISTED = [
+    PARALLEL = [
         'TestWebKitAPI.SiteIsolation.Target',
         'TestWebKitAPI.SiteIsolation.Other',
         'TestWebKitAPI.WebKit.A',
         'TestWebKitAPI.WebKit.B',
     ]
-    NOT_ALLOWLISTED = ['TestWebKitAPI.System.Target']
+    BLOCKLISTED = ['TestWebKitAPI.System.Target']
 
     def setUp(self):
         self._saved_instance = Runner.instance
@@ -93,14 +124,16 @@ class RunnerRunTest(unittest.TestCase):
     def tearDown(self):
         Runner.instance = self._saved_instance
 
-    def _run(self, parallel_safety_tests, num_workers=6, iterations=3):
+    def _run(self, parallel_safety_tests, num_workers=6, iterations=3, parallel=None, groups=None):
         options = dict(test_parallel_safety=parallel_safety_tests, parallel_safety_iterations=iterations, fully_parallel=False)
         port = MagicMock()
         port.get_option.side_effect = lambda name: options.get(name)
-        port.filter_api_tests_by_allowlist.return_value = (self.ALLOWLISTED, self.NOT_ALLOWLISTED)
-        port.sharding_groups.return_value = {}
+        parallel = parallel or self.PARALLEL
+        port.filter_api_tests_by_blocklist.return_value = (parallel, self.BLOCKLISTED)
+        port.sharding_groups.return_value = {group: None for group in (groups or {}).values()}
+        port.group_for_shard.side_effect = lambda shard, suite=None: (groups or {}).get(shard)
         with patch('webkitpy.api_tests.runner.TaskPool') as task_pool:
-            Runner(port, MagicMock()).run(self.ALLOWLISTED + self.NOT_ALLOWLISTED, num_workers)
+            Runner(port, MagicMock()).run(parallel + self.BLOCKLISTED, num_workers)
         return task_pool
 
     @staticmethod
@@ -122,12 +155,24 @@ class RunnerRunTest(unittest.TestCase):
         self.assertEqual(background_tests, ['TestWebKitAPI.WebKit.A', 'TestWebKitAPI.WebKit.B'])
         self.assertEqual(task_pool.call_args.kwargs['workers'], 2 + len(background_calls))
 
-    def test_parallel_safety_checks_a_test_outside_the_allowlist(self):
+    def test_parallel_safety_leaves_only_the_checked_swift_suite_out_of_the_background(self):
+        self.PARALLEL = [
+            'TestWebKitAPI.SwiftSuite/target()',
+            'TestWebKitAPI.SwiftSuite/other()',
+            'TestWebKitAPI.OtherSwiftSuite/works()',
+            'TestWebKitAPI.WebKit.A',
+        ]
+        task_pool = self._run(['TestWebKitAPI.SwiftSuite/target()'])
+
+        background_tests = sorted(test for call in self._calls(task_pool, run_background_load) for _, tests in call.args[1] for test in tests)
+        self.assertEqual(background_tests, ['TestWebKitAPI.OtherSwiftSuite/works()', 'TestWebKitAPI.WebKit.A'])
+
+    def test_parallel_safety_checks_a_blocklisted_test(self):
         task_pool = self._run(['TestWebKitAPI.System.Target'], iterations=1)
 
         self.assertEqual([call.args[1:] for call in self._calls(task_pool, run_parallel_safety_iterations)], [('TestWebKitAPI.System.Target', 1)])
         background_tests = sorted(test for call in self._calls(task_pool, run_background_load) for _, tests in call.args[1] for test in tests)
-        self.assertEqual(background_tests, sorted(self.ALLOWLISTED))
+        self.assertEqual(background_tests, sorted(self.PARALLEL))
         self.assertEqual(self._calls(task_pool, run_shard), [])
 
     def test_parallel_safety_skips_unavailable_tests(self):
@@ -156,6 +201,33 @@ class RunnerRunTest(unittest.TestCase):
         shard_names = [call.args[1] for call in self._calls(task_pool, run_shard)]
         self.assertEqual(shard_names, ['TestWebKitAPI.SiteIsolation', 'TestWebKitAPI.WebKit', 'TestWebKitAPI.System'])
         self.assertEqual(self._calls(task_pool, run_background_load), [])
+
+    def test_without_parallel_safety_dispatches_grouped_shards_first(self):
+        parallel = [
+            'TestWebKitAPI.SiteIsolation.Target',
+            'TestWebKitAPI.MediaLoading.A',
+            'TestWebKitAPI.WebKit.A',
+            'TestWebKitAPI.WebAudio.A',
+        ]
+        task_pool = self._run(None, parallel=parallel, groups={'TestWebKitAPI.MediaLoading': 'media', 'TestWebKitAPI.WebAudio': 'media'})
+
+        self.assertEqual(task_pool.call_args_list[0].kwargs['mutually_exclusive_groups'], ['media'])
+        self.assertEqual(
+            [(call.args[1], call.kwargs.get('group')) for call in self._calls(task_pool, run_shard)],
+            [
+                ('TestWebKitAPI.MediaLoading', 'media'),
+                ('TestWebKitAPI.WebAudio', 'media'),
+                ('TestWebKitAPI.SiteIsolation', None),
+                ('TestWebKitAPI.WebKit', None),
+                ('TestWebKitAPI.System', None),
+            ],
+        )
+
+    def test_without_parallel_safety_never_sends_the_system_group_to_the_pool(self):
+        task_pool = self._run(None, groups={'TestWebKitAPI.WebKit': 'system'})
+
+        self.assertEqual(task_pool.call_args_list[0].kwargs['mutually_exclusive_groups'], [])
+        self.assertTrue(all('group' not in call.kwargs for call in self._calls(task_pool, run_shard)))
 
 
 class ReportResultEarlyExitTest(unittest.TestCase):

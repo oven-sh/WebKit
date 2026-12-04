@@ -38,7 +38,7 @@ public:
     static Ref<SVGClipPathElement> create(const QualifiedName&, Document&);
 
     SVGUnitTypes::SVGUnitType clipPathUnits() const { return m_clipPathUnits->currentValue<SVGUnitTypes::SVGUnitType>(); }
-    SVGAnimatedEnumeration& clipPathUnitsAnimated() { return m_clipPathUnits; }
+    SVGAnimatedEnumeration& clipPathUnitsAnimated() LIFETIME_BOUND { return m_clipPathUnits; }
 
     RefPtr<SVGGraphicsElement> shouldApplyPathClipping() const;
 
@@ -56,7 +56,7 @@ private:
     bool supportsFocus() const final { return false; }
     bool needsPendingResourceHandling() const final { return false; }
 
-    RenderPtr<RenderElement> createElementRenderer(Style::ComputedStyle&&, const RenderTreePosition&) final;
+    RenderPtr<RenderElement> createElementRenderer(UniqueRef<Style::ComputedStyle>&&, const RenderTreePosition&) final;
 
     const Ref<SVGAnimatedEnumeration> m_clipPathUnits { SVGAnimatedEnumeration::create(this, SVGUnitTypes::SVG_UNIT_TYPE_USERSPACEONUSE) };
 };

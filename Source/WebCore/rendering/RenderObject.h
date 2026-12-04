@@ -25,13 +25,13 @@
 
 #pragma once
 
-#include <WebCore/CachedImageClient.h>
 #include <WebCore/LayoutRect.h>
 #include <WebCore/PlatformLayerIdentifier.h>
 #include <WebCore/Position.h>
 #include <WebCore/RenderObjectEnums.h>
 #include <WebCore/RenderStyleConstants.h>
 #include <WebCore/RepaintRectCalculation.h>
+#include <WebCore/StyleImageClient.h>
 #include <wtf/CheckedPtr.h>
 #include <wtf/EnumSet.h>
 #include <wtf/Forward.h>
@@ -49,6 +49,7 @@ class Box;
 }
 
 class AffineTransform;
+enum class BoxAxis : uint8_t;
 class Color;
 class ControlPart;
 class Cursor;
@@ -99,6 +100,7 @@ struct VisibleRectState;
 
 namespace Style {
 class ComputedStyle;
+class Image;
 class PseudoElementRequest;
 }
 
@@ -110,8 +112,6 @@ enum class RepaintOutlineBounds : bool { No, Yes };
 enum class PointerEvents : uint8_t;
 enum class RequiresFullRepaint : bool { No, Yes };
 enum class StyleColorOptions : uint8_t;
-
-typedef const void* WrappedImagePtr;
 
 // Base class for all rendering tree objects.
 // Only RenderElement and RenderText derive from RenderObject directly. Their second base is their layout box.
@@ -139,7 +139,6 @@ public:
         FlexibleBox,
         Frame,
         FrameSet,
-        Glyph,
         Grid,
         HTMLCanvas,
         IFrame,
@@ -148,7 +147,6 @@ public:
         LineBreak,
         ListBox,
         ListItem,
-        ListOutsideMarker,
         Media,
         MenuList,
         Meter,
@@ -216,7 +214,6 @@ public:
         SVGResourcePattern,
         SVGResourceRadialGradient,
         SVGRoot,
-        SVGTSpan,
         SVGText,
         SVGTextPath,
         SVGTransformableContainer,
@@ -397,13 +394,15 @@ public:
     };
 
     typedef BlockContentHeightType (*HeightTypeTraverseNextInclusionFunction)(const RenderObject&);
-    RenderObject* traverseNext(const RenderObject* stayWithin, HeightTypeTraverseNextInclusionFunction, int& currentDepth, int& newFixedDepth) const;
+    CheckedPtr<RenderObject> traverseNext(const RenderObject* stayWithin, HeightTypeTraverseNextInclusionFunction, int& currentDepth, int& newFixedDepth) const;
 
     NODELETE WEBCORE_EXPORT RenderLayer* enclosingLayer() const;
 
     NODELETE WEBCORE_EXPORT RenderBox& enclosingBox() const;
     NODELETE RenderBoxModelObject& enclosingBoxModelObject() const;
     RenderBox* enclosingScrollableContainer() const;
+    // The nearest scroll container that can scroll in the given axis, skipping single-axis scroll containers that clip it.
+    RenderBox* enclosingScrollableContainer(BoxAxis) const;
 
     // Return our enclosing flow thread if we are contained inside one. Follows the containing block chain.
     RenderFragmentedFlow* enclosingFragmentedFlow() const;
@@ -429,7 +428,7 @@ public:
 
     void outputRenderObject(WTF::TextStream&, bool mark, int depth) const;
     void outputRenderSubTreeAndMark(WTF::TextStream&, const RenderObject* markedObject, int depth) const;
-    void outputRegionsInformation(WTF::TextStream&) const;
+    void outputFragmentInformation(WTF::TextStream&) const;
 #endif
 
     inline bool isPseudoElement() const; // Defined in RenderObjectNode.h
@@ -446,7 +445,6 @@ public:
     inline bool isNonReplacedAtomicInlineLevelBox() const;
 
     bool isRenderCounter() const { return type() == Type::Counter; }
-    bool isRenderGlyph() const { return type() == Type::Glyph; }
 
     bool isRenderEmbeddedObject() const { return type() == Type::EmbeddedObject; }
     NODELETE bool isFieldset() const;
@@ -456,7 +454,10 @@ public:
     virtual bool isImage() const { return false; }
     bool isRenderListBox() const { return type() == Type::ListBox; }
     bool isRenderListItem() const { return type() == Type::ListItem; }
-    bool isRenderListOutsideMarker() const { return type() == Type::ListOutsideMarker; }
+    inline bool isListMarkerBox() const; // Defined in RenderObjectInlines.h
+    // An outside list marker: the inline-block with the ::marker style holding what the marker shows. It is always the
+    // direct child of its list item, never wrapped in an anonymous block, and takes no part in in-flow layout.
+    NODELETE bool isOutsideListMarker() const;
     bool isRenderMedia() const { return isRenderReplaced() && m_typeSpecificFlags.replacedFlags().contains(ReplacedFlag::IsMedia); }
     bool isRenderMenuList() const { return type() == Type::MenuList; }
     bool isRenderMeter() const { return type() == Type::Meter; }
@@ -573,8 +574,7 @@ public:
     bool isRenderSVGRect() const { return type() == Type::SVGRect; }
     bool isRenderSVGText() const { return type() == Type::SVGText; }
     bool isRenderSVGTextPath() const { return type() == Type::SVGTextPath; }
-    bool isRenderSVGTSpan() const { return type() == Type::SVGTSpan; }
-    bool isRenderSVGInline() const { return type() == Type::SVGInline || type() == Type::SVGTSpan || type() == Type::SVGTextPath; }
+    bool isRenderSVGInline() const { return type() == Type::SVGInline || type() == Type::SVGTextPath; }
     bool isRenderSVGInlineText() const { return type() == Type::SVGInlineText; }
     bool isLegacyRenderSVGImage() const { return type() == Type::LegacySVGImage; }
     bool isRenderSVGImage() const { return type() == Type::SVGImage; }
@@ -696,7 +696,6 @@ public:
     bool isExcludedFromNormalLayout() const { return m_stateBitfields.hasFlag(StateFlag::IsExcludedFromNormalLayout); }
     void setIsExcludedFromNormalLayout(bool excluded) { m_stateBitfields.setFlag(StateFlag::IsExcludedFromNormalLayout, excluded); }
     bool isExcludedAndPlacedInBorder() const { return isExcludedFromNormalLayout() && isLegend(); }
-    NODELETE bool isExcludedMarker() const;
 
     bool isYouTubeReplacement() const { return hasRareData() && rareData().isYouTubeReplacement; }
     void markIsYouTubeReplacement();
@@ -769,6 +768,12 @@ public:
     inline void setNeedsLayout(MarkingBehavior = MarkingBehavior::ContainingBlockChain);
     enum class HadSkippedLayout { No, Yes };
     void clearNeedsLayout(HadSkippedLayout = HadSkippedLayout::No);
+
+    // The bits that tell what kind of layout this renderer needs, for code that puts off a layout.
+    class NeedsLayoutState;
+    NeedsLayoutState needsLayoutState() const;
+    // Adds the bits without marking ancestors.
+    void restoreNeedsLayoutState(NeedsLayoutState);
     void invalidateContentLogicalWidths(MarkingBehavior = MarkingBehavior::ContainingBlockChain, const RenderBoxModelObject* ancestorUpdateBoundary = nullptr);
     void clearContentLogicalWidthsInvalidation() { m_stateBitfields.setFlag(StateFlag::ContentLogicalWidthsInvalidated, { }); }
 
@@ -956,7 +961,7 @@ public:
                 outlineBoundsRect->unite(*other.outlineBoundsRect);
         }
 
-        void flipForWritingMode(LayoutSize containerSize, bool isHorizontalWritingMode)
+        void blockStartRelativeToPhysical(LayoutSize containerSize, bool isHorizontalWritingMode)
         {
             if (isHorizontalWritingMode) {
                 clippedOverflowRect.setY(containerSize.height() - clippedOverflowRect.maxY());
@@ -1072,17 +1077,45 @@ public:
     virtual int previousOffsetForBackwardDeletion(int current) const;
     virtual int nextOffset(int current) const;
 
-    // CachedImageClient emulation.
-    virtual void notifyFinished(CachedResource&, const NetworkLoadMetrics&, LoadWillContinueInAnotherProcess) { }
-    virtual void imageChanged(WrappedImagePtr, const IntRect* = nullptr) { }
+    // Style::ImageClient emulation.
+    virtual void imageChanged(const Style::Image&, const IntRect* = nullptr) { }
+    virtual void imageFinishedLoading(const Style::Image&) { }
+    virtual void imageFrameAvailable(const Style::Image&) { }
+    virtual void imageContentChanged(const Style::Image&) { }
+    virtual void imageAnimationPaused(const Style::Image&) { }
+    virtual void scheduleRenderingUpdateForImage(const Style::Image&) { }
+    virtual bool isShowingImageVisibly() const { return false; }
+    virtual bool isShowingImageVisiblyInDocument(const Document&) const { return false; }
     virtual bool allowsAnimation() const { return true; }
-    virtual bool canDestroyDecodedData() const { return true; }
-    virtual VisibleInViewportState imageFrameAvailable(CachedImage&, ImageAnimatingState, const IntRect*);
-    virtual VisibleInViewportState imageVisibleInViewport(const Document&) const { return VisibleInViewportState::No; }
-    virtual void didRemoveCachedImageClient(CachedImage&) { }
-    virtual void imageContentChanged(CachedImage&) { }
-    virtual void scheduleRenderingUpdateForImage(CachedImage&) { }
-    CachedImageClient& cachedImageClient() const;
+
+    // This class is to avoid making RenderObject refcounted.
+    class StyleImageClient final : public Style::ImageClient, public RefCounted<StyleImageClient> {
+        WTF_MAKE_TZONE_ALLOCATED(StyleImageClient);
+    public:
+        NODELETE static Ref<StyleImageClient> create(RenderObject&);
+
+        void ref() const override final { RefCounted::ref(); }
+        void deref() const override final { RefCounted::deref(); }
+
+    private:
+        // Style::ImageClient.
+        void imageChanged(const Style::Image&, const IntRect*) override final;
+        void imageFinishedLoading(const Style::Image&) override final;
+        void imageFrameAvailable(const Style::Image&) override final;
+        void imageContentChanged(const Style::Image&) override final;
+        void imageAnimationPaused(const Style::Image&) override final;
+        void scheduleRenderingUpdateForImage(const Style::Image&) override final;
+        bool isShowingImageVisibly(const Style::Image&) const override final;
+        bool isShowingImageVisiblyInDocument(const Style::Image&, const Document&) const override final;
+        bool allowsImageAnimation(const Style::Image&) const override final;
+        void collectElementsShowingImage(const Style::Image&, HashSet<Ref<Element>>&) const override final;
+
+        explicit StyleImageClient(RenderObject&);
+
+        SingleThreadWeakPtr<RenderObject> m_renderer;
+    };
+
+    StyleImageClient& styleImageClient() const;
 
     // Map points and quads through elements, potentially via 3d transforms. You should never need to call these directly; use
     // localToAbsolute/absoluteToLocal methods instead.
@@ -1149,36 +1182,6 @@ protected:
     BoxDecorationState boxDecorationState() const { return m_stateBitfields.boxDecorationState(); }
 
 private:
-    // This class is to avoid making RenderObject refcounted.
-    class CachedImageListener final : public CachedImageClient, public RefCounted<CachedImageListener> {
-        WTF_MAKE_TZONE_ALLOCATED(CachedImageListener);
-    public:
-        NODELETE static Ref<CachedImageListener> create(RenderObject&);
-
-        // CachedImageClient.
-        void ref() const final { RefCounted::ref(); }
-        void deref() const final { RefCounted::deref(); }
-
-    private:
-        // CachedResourceClient.
-        void notifyFinished(CachedResource&, const NetworkLoadMetrics&, LoadWillContinueInAnotherProcess) final;
-
-        // CachedImageClient.
-        void imageChanged(CachedImage*, const IntRect* = nullptr) final;
-        bool allowsAnimation() const final;
-        bool canDestroyDecodedData() const final;
-        VisibleInViewportState imageFrameAvailable(CachedImage&, ImageAnimatingState, const IntRect*) final;
-        VisibleInViewportState imageVisibleInViewport(const Document&) const final;
-        void didRemoveCachedImageClient(CachedImage&) final;
-        void imageContentChanged(CachedImage&) final;
-        void scheduleRenderingUpdateForImage(CachedImage&) final;
-        bool isRendererClient() const final { return true; }
-
-        explicit CachedImageListener(RenderObject&);
-
-        SingleThreadWeakPtr<RenderObject> m_renderer;
-    };
-
     virtual RepaintRects localRectsForRepaint(RepaintOutlineBounds) const;
 
     void addAbsoluteRectForLayer(LayoutRect& result, RespectTransforms = RespectTransforms::No);
@@ -1233,6 +1236,30 @@ private:
         CapturedInViewTransition                            = 1 << 22
     };
 
+public:
+    static constexpr OptionSet<StateFlag> needsLayoutStateFlags {
+        StateFlag::NeedsLayout,
+        StateFlag::NeedsOutOfFlowMovementLayout,
+        StateFlag::NormalChildNeedsLayout,
+        StateFlag::OutOfFlowChildNeedsLayout,
+        StateFlag::NeedsSimplifiedNormalFlowLayout,
+        StateFlag::OutOfFlowChildNeedsStaticPositionLayout,
+    };
+
+    class NeedsLayoutState {
+    public:
+        NeedsLayoutState() = default;
+
+    private:
+        friend class RenderObject;
+        explicit NeedsLayoutState(OptionSet<StateFlag> flags)
+            : m_flags(flags)
+        {
+        }
+        OptionSet<StateFlag> m_flags;
+    };
+
+private:
     class StateBitfields {
         enum PositionedState {
             IsStaticallyPositioned = 0,
@@ -1260,6 +1287,8 @@ private:
             ASSERT(flags() == newFlags);
         }
         void clearFlag(StateFlag flag) { setFlag(flag, false); }
+        void addFlags(OptionSet<StateFlag> flags) { m_flags = (this->flags() | flags).toRaw(); }
+        void clearFlags(OptionSet<StateFlag> flags) { m_flags = (this->flags() - flags).toRaw(); }
 
         bool isOutOfFlowPositioned() const { return m_positionedState == IsOutOfFlowPositioned; }
         bool isRelativelyPositioned() const { return m_positionedState == IsRelativelyPositioned; }
@@ -1294,7 +1323,7 @@ private:
     SingleThreadPackedWeakPtr<RenderObject> m_next;
     const TypeSpecificFlags m_typeSpecificFlags;
 
-    const RefPtr<CachedImageListener> m_cachedImageClient;
+    const RefPtr<StyleImageClient> m_styleImageClient;
 
     // FIXME: This should be RenderElementRareData.
     class RenderObjectRareData {
@@ -1431,18 +1460,18 @@ inline RenderObject::SetLayoutNeededForbiddenScope::SetLayoutNeededForbiddenScop
 
 inline RenderObject* RenderObject::previousInFlowSibling() const
 {
-    CheckedPtr previousSibling = this->previousSibling();
+    auto* previousSibling = this->previousSibling();
     while (previousSibling && !previousSibling->isInFlow())
         previousSibling = previousSibling->previousSibling();
-    return previousSibling.unsafeGet();
+    return previousSibling;
 }
 
 inline RenderObject* RenderObject::nextInFlowSibling() const
 {
-    CheckedPtr nextSibling = this->nextSibling();
+    auto* nextSibling = this->nextSibling();
     while (nextSibling && !nextSibling->isInFlow())
         nextSibling = nextSibling->nextSibling();
-    return nextSibling.unsafeGet();
+    return nextSibling;
 }
 
 #if ENABLE(MATHML)
@@ -1488,12 +1517,11 @@ inline bool RenderObject::usesBoundaryCaching() const
         || (m_typeSpecificFlags.kind() == TypeSpecificFlags::Kind::SVGModelObject && m_typeSpecificFlags.svgFlags().contains(SVGModelObjectFlag::UsesBoundaryCaching));
 }
 
-inline CachedImageClient& RenderObject::cachedImageClient() const
+inline RenderObject::StyleImageClient& RenderObject::styleImageClient() const
 {
-    if (!m_cachedImageClient) {
-        lazyInitialize(m_cachedImageClient, CachedImageListener::create(*const_cast<RenderObject*>(this)));
-    }
-    return *m_cachedImageClient.get();
+    if (!m_styleImageClient)
+        lazyInitialize(m_styleImageClient, StyleImageClient::create(*const_cast<RenderObject*>(this)));
+    return *m_styleImageClient.get();
 }
 
 std::partial_ordering renderTreeOrder(const RenderObject&, const RenderObject&);

@@ -33,8 +33,66 @@
 #include "StyleComputedStyle+GettersInlines.h"
 #include "StyleGridPositionsResolver.h"
 #include "WritingMode.h"
+#include <wtf/Borrow.h>
 
 namespace WebCore {
+
+static bool isWithinFitTolerance(LayoutUnit position, LayoutUnit highestPosition, GridLanesLayout::ResolvedFitTolerance fitTolerance)
+{
+    return WTF::holdsAlternative<CSS::Keyword::Infinite>(fitTolerance) || position <= highestPosition + std::get<LayoutUnit>(fitTolerance);
+}
+
+// The start of the highest skipped space in the track that starts above the item's normal placement and has room for it.
+static std::optional<LayoutUnit> highestSkippedSpaceWithRoom(const Vector<GridLanesLayout::SkippedSpace>& skippedSpacesWithinTrack, LayoutUnit normalPlacementPosition, LayoutUnit spaceNeeded)
+{
+    for (auto skippedSpace : skippedSpacesWithinTrack) {
+        if (skippedSpace.start >= normalPlacementPosition)
+            break;
+        if (skippedSpace.start + spaceNeeded <= skippedSpace.end)
+            return skippedSpace.start;
+    }
+    return std::nullopt;
+}
+
+// "If there are multiple valid spaces within the tie threshold of the highest space, place it in the start-most of them."
+// The highest space is nearest the start of the stacking axis, and the start-most one is nearest the start of the grid axis.
+static std::optional<unsigned> startMostTrackWithinTieThreshold(const Vector<std::optional<LayoutUnit>>& skippedSpacePositions, GridLanesLayout::ResolvedFitTolerance fitTolerance)
+{
+    std::optional<LayoutUnit> highestPosition;
+    for (auto position : skippedSpacePositions) {
+        if (!position)
+            continue;
+
+        if (!highestPosition || *position < *highestPosition)
+            highestPosition = position;
+    }
+    if (!highestPosition)
+        return std::nullopt;
+
+    for (unsigned track = 0; track < skippedSpacePositions.size(); ++track) {
+        auto position = skippedSpacePositions[track];
+        if (position && isWithinFitTolerance(*position, *highestPosition, fitTolerance))
+            return track;
+    }
+    ASSERT_NOT_REACHED();
+    return std::nullopt;
+}
+
+// The item fills the top of the skipped space, and the rest of the space stays skipped.
+static void fillSkippedSpace(Vector<GridLanesLayout::SkippedSpace>& skippedSpacesWithinTrack, LayoutUnit marginBoxStart, LayoutUnit spaceNeeded)
+{
+    for (size_t index = 0; index < skippedSpacesWithinTrack.size(); ++index) {
+        auto skippedSpace = skippedSpacesWithinTrack[index];
+        if (skippedSpace.start != marginBoxStart)
+            continue;
+        if (marginBoxStart + spaceNeeded < skippedSpace.end)
+            borrow(skippedSpacesWithinTrack)[index].start = marginBoxStart + spaceNeeded;
+        else
+            skippedSpacesWithinTrack.removeAt(index);
+        return;
+    }
+    ASSERT_NOT_REACHED();
+}
 
 GridLanesLayout::GridLanesLayout(RenderGrid& renderGrid, unsigned gridAxisTracksCount, Style::GridTrackSizingDirection stackingAxisDirection)
     : m_runningPositions(gridAxisTracksCount)
@@ -46,51 +104,82 @@ GridLanesLayout::GridLanesLayout(RenderGrid& renderGrid, unsigned gridAxisTracks
     m_renderGrid->populateExplicitGridAndOrderIterator();
 }
 
-GridLanesResult GridLanesLayout::performGridLanesPlacement(const GridTrackSizingAlgorithm& algorithm, ResolvedFitTolerance fitTolerance, Phase layoutPhase)
+GridLanesResult GridLanesLayout::performGridLanesPlacement(const GridTrackSizingAlgorithm& algorithm, ResolvedFitTolerance fitTolerance, Phase layoutPhase, Style::GridAutoFlow::Packing packing)
 {
     // 4.4 Grid Lanes Layout and Placement Algorithm
     // https://drafts.csswg.org/css-grid-3/#grid-lanes-layout-algorithm
-    return placeGridLanesItems(algorithm, fitTolerance, layoutPhase);
+    return placeGridLanesItems(algorithm, fitTolerance, layoutPhase, packing);
 }
 
-GridLanesResult GridLanesLayout::placeGridLanesItems(const GridTrackSizingAlgorithm& algorithm, ResolvedFitTolerance fitTolerance, Phase layoutPhase)
+GridLanesResult GridLanesLayout::placeGridLanesItems(const GridTrackSizingAlgorithm& algorithm, ResolvedFitTolerance fitTolerance, Phase layoutPhase, Style::GridAutoFlow::Packing packing)
 {
     if (!gridAxisTracksCount())
         return { };
 
-    HashMap<SingleThreadWeakRef<const RenderBox>, LayoutUnit> stackingAxisOffsets;
+    struct PlacedItem {
+        CheckedRef<RenderBox> gridItem;
+        GridArea area;
+        LayoutUnit marginBoxStart;
+    };
+    Vector<PlacedItem> placedItems;
     LayoutUnit gridContentSize;
+    auto& gridAxisTracks = algorithm.tracks(gridAxisDirection());
+    SkippedSpaces skippedSpaces(packing == Style::GridAutoFlow::Packing::Dense ? gridAxisTracksCount() : 0);
 
     auto& grid = m_renderGrid->currentGrid();
     for (CheckedRef gridItem : grid.orderIterator().gridItems()) {
-        bool isAutoPlacedInGridAxis = !hasDefiniteGridAxisPosition(gridItem, gridAxisDirection());
-        auto gridArea = isAutoPlacedInGridAxis ? gridAreaForIndefiniteGridAxisItem(gridItem, fitTolerance) : gridAreaForDefiniteGridAxisItem(gridItem);
-        auto placement = insertIntoGridAndLayoutItem(algorithm, gridItem, gridArea, layoutPhase);
+        auto isAutoPlacedInGridAxis = hasDefiniteGridAxisPosition(gridItem, gridAxisDirection()) ? IsAutoPlacedInGridAxis::No : IsAutoPlacedInGridAxis::Yes;
+        auto gridArea = isAutoPlacedInGridAxis == IsAutoPlacedInGridAxis::Yes ? gridAreaForIndefiniteGridAxisItem(gridItem, fitTolerance) : gridAreaForDefiniteGridAxisItem(gridItem);
+        layoutGridItem(algorithm, gridItem, gridArea, layoutPhase);
+        auto marginBoxSize = stackingAxisMarginBoxForItem(gridItem);
 
-        if (isAutoPlacedInGridAxis)
-            m_autoFlowNextCursor = gridAxisSpanFromArea(gridArea).endLine() % gridAxisTracksCount();
-
-        stackingAxisOffsets.set(gridItem.get(), placement.marginBoxStart);
-        gridContentSize = std::max(gridContentSize, placement.marginBoxEnd);
+        auto itemPlacement = packing == Style::GridAutoFlow::Packing::Dense ? placeItemDensely(skippedSpaces, gridAxisTracks, gridArea, marginBoxSize, isAutoPlacedInGridAxis, fitTolerance) : placeItemSparsely(gridArea, marginBoxSize, isAutoPlacedInGridAxis);
+        placedItems.append({ gridItem, itemPlacement.area, itemPlacement.placement.marginBoxStart });
+        gridContentSize = std::max(gridContentSize, itemPlacement.placement.marginBoxEnd);
     }
 
-    return { WTF::move(stackingAxisOffsets), gridContentSize };
+    // A backfilled item is placed after the items below it in its tracks.
+    if (packing == Style::GridAutoFlow::Packing::Dense)
+        std::ranges::stable_sort(placedItems, { }, &PlacedItem::marginBoxStart);
+
+    // Each cell lists its items in stacking axis order, since "Whether an item is “first” or “last” depends only on placement (including dense packing adjustments)".
+    for (auto placedItem : placedItems)
+        grid.insert(placedItem.gridItem, placedItem.area);
+
+    // "For the last item in a track, the alignment container extends to the lowest bottom outer edge among all the last items in all tracks."
+    auto lowestLastItemEdge = std::ranges::max(m_runningPositions) - m_stackingAxisGridGap;
+    Vector<LayoutUnit> alignmentContainerEnds(FillWith { }, gridAxisTracksCount(), lowestLastItemEdge);
+    HashMap<SingleThreadWeakRef<const RenderBox>, GridLanesResult::StackingAxisAlignmentContainer> stackingAxisAlignmentContainers;
+    // "In the stacking axis, the self-alignment properties only apply to items that are adjacent to a “gap” in the layout,
+    // i.e. placed in their grid track(s) either immediately before a spanning item or as the last item."
+    for (auto placedItem : std::views::reverse(placedItems)) {
+        auto alignmentContainerEnd = lowestLastItemEdge;
+        // Walking backwards, alignmentContainerEnds[track] is where the next item in the track starts, less the gap.
+        for (auto track : clampedGridAxisTracks(placedItem.area)) {
+            alignmentContainerEnd = std::min(alignmentContainerEnd, alignmentContainerEnds[track]);
+            alignmentContainerEnds[track] = placedItem.marginBoxStart - m_stackingAxisGridGap;
+        }
+        stackingAxisAlignmentContainers.set(placedItem.gridItem.get(), GridLanesResult::StackingAxisAlignmentContainer { placedItem.marginBoxStart, alignmentContainerEnd - placedItem.marginBoxStart });
+    }
+
+    return { WTF::move(stackingAxisAlignmentContainers), gridContentSize };
 }
 
 GridArea GridLanesLayout::gridAreaForDefiniteGridAxisItem(const RenderBox& gridItem) const
 {
-    auto itemSpan = m_renderGrid->currentGrid().gridItemSpan(gridItem, gridAxisDirection());
-    ASSERT(!itemSpan.isIndefinite());
-    itemSpan.translate(m_renderGrid->currentGrid().explicitGridStart(gridAxisDirection()));
-    return gridAreaFromGridAxisSpan(itemSpan);
+    auto& grid = m_renderGrid->currentGrid();
+    auto itemArea = grid.gridItemArea(gridItem);
+    grid.clampAreaToSubgridIfNeeded(itemArea);
+    auto gridAxisPosition = gridAxisSpanFromArea(itemArea);
+    ASSERT(!gridAxisPosition.isIndefinite());
+    gridAxisPosition.translate(grid.explicitGridStart(gridAxisDirection()));
+    return gridAreaFromGridAxisSpan(gridAxisPosition);
 }
 
 LayoutUnit GridLanesLayout::calculateGridLanesIntrinsicLogicalWidth(RenderBox& gridItem, Phase layoutPhase)
 {
     auto intrinsicWidthComputationScope = IntrinsicLogicalWidthComputationScope { protect(gridItem.layoutContext()), gridItem };
     switch (layoutPhase) {
-    case Phase::MinContent:
-        return gridItem.computeSizingKeywordLogicalWidthUsing(CSS::Keyword::MinContent { }, { }, gridItem.borderAndPaddingLogicalWidth());
     case Phase::MaxContent:
         return gridItem.computeSizingKeywordLogicalWidthUsing(CSS::Keyword::MaxContent { }, { }, gridItem.borderAndPaddingLogicalWidth());
     case Phase::Layout:
@@ -124,7 +213,7 @@ void GridLanesLayout::setItemContainingBlockToGridArea(const GridTrackSizingAlgo
     gridItem.setChildNeedsLayout(MarkingBehavior::OnlyThis);
 }
 
-GridLanesLayout::StackingAxisPlacement GridLanesLayout::insertIntoGridAndLayoutItem(const GridTrackSizingAlgorithm& algorithm, RenderBox& gridItem, const GridArea& area, Phase layoutPhase)
+void GridLanesLayout::layoutGridItem(const GridTrackSizingAlgorithm& algorithm, RenderBox& gridItem, const GridArea& area, Phase layoutPhase)
 {
     auto shouldOverrideLogicalWidth = [&](RenderBox& gridItem, Phase layoutPhase) {
         if (layoutPhase == Phase::Layout)
@@ -147,10 +236,10 @@ GridLanesLayout::StackingAxisPlacement GridLanesLayout::insertIntoGridAndLayoutI
     if (shouldOverrideLogicalWidth(gridItem, layoutPhase))
         gridItem.setOverridingBorderBoxLogicalWidth(calculateGridLanesIntrinsicLogicalWidth(gridItem, layoutPhase));
 
-    m_renderGrid->currentGrid().insert(gridItem, area);
+    // The item is inserted into the grid once its tracks are settled.
+    m_renderGrid->currentGrid().setGridItemArea(gridItem, area);
     setItemContainingBlockToGridArea(algorithm, gridItem);
     gridItem.layoutIfNeeded();
-    return updateRunningPositions(gridItem, area);
 }
 
 LayoutUnit GridLanesLayout::stackingAxisMarginBoxForItem(const RenderBox& gridItem)
@@ -171,22 +260,113 @@ LayoutUnit GridLanesLayout::stackingAxisMarginBoxForItem(const RenderBox& gridIt
     return marginBoxSize;
 }
 
-GridLanesLayout::StackingAxisPlacement GridLanesLayout::updateRunningPositions(const RenderBox& gridItem, const GridArea& area)
+GridSpan GridLanesLayout::clampedGridAxisTracks(const GridArea& area) const
 {
-    auto gridAxisSpan = gridAxisSpanFromArea(area);
-    ASSERT(gridAxisSpan.startLine() < m_runningPositions.size() && gridAxisSpan.endLine() <= m_runningPositions.size());
-    gridAxisSpan.clamp(m_runningPositions.size());
+    auto gridAxisTracks = gridAxisSpanFromArea(area);
+    ASSERT(gridAxisTracks.startLine() < m_runningPositions.size() && gridAxisTracks.endLine() <= m_runningPositions.size());
+    gridAxisTracks.clamp(m_runningPositions.size());
+    return gridAxisTracks;
+}
+
+GridLanesLayout::StackingAxisPlacement GridLanesLayout::updateRunningPositions(const GridArea& area, LayoutUnit marginBoxSize)
+{
+    auto gridAxisSpan = clampedGridAxisTracks(area);
 
     LayoutUnit previousRunningPosition;
-    for (auto line : gridAxisSpan)
-        previousRunningPosition = std::max(previousRunningPosition, m_runningPositions[line]);
+    for (auto track : gridAxisSpan)
+        previousRunningPosition = std::max(previousRunningPosition, m_runningPositions[track]);
 
-    auto marginBoxEnd = previousRunningPosition + stackingAxisMarginBoxForItem(gridItem);
+    auto marginBoxEnd = previousRunningPosition + marginBoxSize;
 
-    for (auto span : gridAxisSpan)
-        m_runningPositions[span] = marginBoxEnd + m_stackingAxisGridGap;
+    // "Set the running position of the spanned grid axis tracks to max_pos + outer size + grid-gap.
+    // For this purpose, the outer sizes of the box are floored at zero."
+    auto runningPosition = previousRunningPosition + std::max(0_lu, marginBoxSize) + m_stackingAxisGridGap;
+    for (auto track : gridAxisSpan)
+        m_runningPositions[track] = runningPosition;
 
     return { previousRunningPosition, marginBoxEnd };
+}
+
+// Sparse packing places the item at the running position of its tracks.
+GridLanesLayout::ItemPlacement GridLanesLayout::placeItemSparsely(const GridArea& area, LayoutUnit marginBoxSize, IsAutoPlacedInGridAxis isAutoPlacedInGridAxis)
+{
+    auto placement = updateRunningPositions(area, marginBoxSize);
+    if (isAutoPlacedInGridAxis == IsAutoPlacedInGridAxis::Yes)
+        m_autoFlowNextCursor = gridAxisSpanFromArea(area).endLine() % gridAxisTracksCount();
+    return { area, placement };
+}
+
+// Dense packing places the item into a skipped space with room for it. Otherwise it places the item sparsely and keeps the spaces the item skips.
+GridLanesLayout::ItemPlacement GridLanesLayout::placeItemDensely(SkippedSpaces& skippedSpaces, const Vector<UniqueRef<GridTrack>>& gridAxisTracks, const GridArea& normalPlacementArea, LayoutUnit marginBoxSize, IsAutoPlacedInGridAxis isAutoPlacedInGridAxis, ResolvedFitTolerance fitTolerance)
+{
+    // "Rewind the auto-placement cursor and the running position to their values before this item's placement."
+    if (auto placement = placeIntoSkippedSpace(skippedSpaces, gridAxisTracks, normalPlacementArea, marginBoxSize, isAutoPlacedInGridAxis, fitTolerance))
+        return *placement;
+
+    recordSkippedSpaces(skippedSpaces, clampedGridAxisTracks(normalPlacementArea));
+    return placeItemSparsely(normalPlacementArea, marginBoxSize, isAutoPlacedInGridAxis);
+}
+
+// "If the grid lanes container uses dense packing, and there exists skipped spaces in the layout (e.g. due to spanning items)
+// into which the item, as it is sized now, could have fit if it were placed earlier, and where the spanned tracks have the same
+// total used size as the tracks into which it is currently placed, then instead place it into the highest such space.
+// If there are multiple valid spaces within the tie threshold of the highest space, place it in the start-most of them."
+std::optional<GridLanesLayout::ItemPlacement> GridLanesLayout::placeIntoSkippedSpace(SkippedSpaces& skippedSpaces, const Vector<UniqueRef<GridTrack>>& gridAxisTracks, const GridArea& normalPlacementArea, LayoutUnit marginBoxSize, IsAutoPlacedInGridAxis isAutoPlacedInGridAxis, ResolvedFitTolerance fitTolerance)
+{
+    auto normalPlacementTracks = clampedGridAxisTracks(normalPlacementArea);
+    // FIXME: Place items that span several tracks into skipped spaces.
+    if (normalPlacementTracks.integerSpan() != 1)
+        return std::nullopt;
+
+    auto spaceNeeded = std::max(0_lu, marginBoxSize + m_stackingAxisGridGap);
+    const auto positions = skippedSpacePositions(skippedSpaces, gridAxisTracks, normalPlacementTracks, spaceNeeded, isAutoPlacedInGridAxis);
+    auto track = startMostTrackWithinTieThreshold(positions, fitTolerance);
+    if (!track)
+        return std::nullopt;
+
+    auto marginBoxStart = *positions[*track];
+    fillSkippedSpace(borrow(skippedSpaces)[*track], marginBoxStart, spaceNeeded);
+    return ItemPlacement {
+        gridAreaFromGridAxisSpan(GridSpan::translatedDefiniteGridSpan(*track, *track + 1)),
+        { marginBoxStart, marginBoxStart + marginBoxSize }
+    };
+}
+
+// For each track the item could move to, the highest skipped space with room for it. The track needs the same used size as the
+// item's normal placement. An item with a definite position can only move within its own track.
+Vector<std::optional<LayoutUnit>> GridLanesLayout::skippedSpacePositions(const SkippedSpaces& skippedSpaces, const Vector<UniqueRef<GridTrack>>& gridAxisTracks, const GridSpan& normalPlacementTracks, LayoutUnit spaceNeeded, IsAutoPlacedInGridAxis isAutoPlacedInGridAxis) const
+{
+    auto normalPlacementTrack = normalPlacementTracks.startLine();
+    // FIXME: The intrinsic width pass sizes these tracks without the container's definite height, so it can backfill differently than layout.
+    auto usedSize = gridAxisTracks[normalPlacementTrack]->baseSize();
+    auto normalPlacementPosition = m_runningPositions[normalPlacementTrack];
+
+    Vector<std::optional<LayoutUnit>> positions;
+    for (unsigned track = 0; track < gridAxisTracksCount(); ++track) {
+        bool canMoveToTrack = isAutoPlacedInGridAxis == IsAutoPlacedInGridAxis::Yes ? tracksAcceptAutoPlacedItem(track, 1) : track == normalPlacementTrack;
+        if (canMoveToTrack && gridAxisTracks[track]->baseSize() == usedSize)
+            positions.append(highestSkippedSpaceWithRoom(skippedSpaces[track], normalPlacementPosition, spaceNeeded));
+        else
+            positions.append(std::nullopt);
+    }
+    return positions;
+}
+
+// A spanning item skips the space above itself in each of its tracks whose running position is above the item.
+void GridLanesLayout::recordSkippedSpaces(SkippedSpaces& skippedSpaces, const GridSpan& itemTracks) const
+{
+    auto itemPosition = maxRunningPositionForSpan(itemTracks.startLine(), itemTracks.integerSpan());
+    for (auto track : itemTracks) {
+        LayoutUnit runningPosition = m_runningPositions[track];
+        if (runningPosition < itemPosition)
+            borrow(skippedSpaces)[track].append({ runningPosition, itemPosition });
+    }
+}
+
+// "A collapsed grid track cannot accept placement of auto-placed items."
+bool GridLanesLayout::tracksAcceptAutoPlacedItem(unsigned startLine, unsigned trackCount) const
+{
+    return !m_renderGrid->currentGrid().containsEmptyAutoRepeatTrack(gridAxisDirection(), GridSpan::translatedDefiniteGridSpan(startLine, startLine + trackCount));
 }
 
 LayoutUnit GridLanesLayout::maxRunningPositionForSpan(unsigned startLine, unsigned spanLength) const
@@ -211,29 +391,36 @@ GridArea GridLanesLayout::gridAreaForIndefiniteGridAxisItem(const RenderBox& ite
         if (startingLine + itemSpanLength > gridAxisTracksCount())
             startingLine = 0;
 
+        for (unsigned attempt = 0; attempt < gridAxisTracksCount() && !tracksAcceptAutoPlacedItem(startingLine, itemSpanLength); ++attempt) {
+            if (++startingLine + itemSpanLength > gridAxisTracksCount())
+                startingLine = 0;
+        }
+
         auto gridAxisPosition = GridSpan::translatedDefiniteGridSpan(startingLine, startingLine + itemSpanLength);
         return gridAreaFromGridAxisSpan(gridAxisPosition);
     }
 
     // For normal and length-percentage tolerances, find positions within tolerance of the shortest track
-    auto toleranceValue = std::get<LayoutUnit>(fitTolerance);
-
     // Step 1: Find the absolute shortest position across all tracks
     auto maxStartingLine = gridAxisLines - itemSpanLength;
     LayoutUnit absoluteShortest = LayoutUnit::max();
-    for (unsigned i = 0; i < maxStartingLine; i++)
-        absoluteShortest = std::min(absoluteShortest, maxRunningPositionForSpan(i, itemSpanLength));
+    for (unsigned startingLine = 0; startingLine < maxStartingLine; ++startingLine) {
+        if (tracksAcceptAutoPlacedItem(startingLine, itemSpanLength))
+            absoluteShortest = std::min(absoluteShortest, maxRunningPositionForSpan(startingLine, itemSpanLength));
+    }
 
     // Step 2: Find first position within tolerance of shortest, starting from the cursor position.
     unsigned smallestMaxPosLine = 0;
     auto autoFlowNextCursorShift = (m_autoFlowNextCursor > maxStartingLine) ? 0 : m_autoFlowNextCursor;
-    for (unsigned i = 0; i < maxStartingLine; i++) {
-        auto startingLine = (autoFlowNextCursorShift + i) % maxStartingLine;
+    for (unsigned offsetFromCursor = 0; offsetFromCursor < maxStartingLine; ++offsetFromCursor) {
+        auto startingLine = (autoFlowNextCursorShift + offsetFromCursor) % maxStartingLine;
+        if (!tracksAcceptAutoPlacedItem(startingLine, itemSpanLength))
+            continue;
 
         auto maxPosForCurrentStartingLine = maxRunningPositionForSpan(startingLine, itemSpanLength);
 
         // Accept first position within tolerance of the absolute shortest
-        if (maxPosForCurrentStartingLine <= absoluteShortest + toleranceValue) {
+        if (isWithinFitTolerance(maxPosForCurrentStartingLine, absoluteShortest, fitTolerance)) {
             smallestMaxPosLine = startingLine;
             break;
         }
@@ -243,9 +430,9 @@ GridArea GridLanesLayout::gridAreaForIndefiniteGridAxisItem(const RenderBox& ite
     return gridAreaFromGridAxisSpan(gridAxisPosition);
 }
 
-LayoutUnit GridLanesResult::stackingAxisOffsetForGridItem(const RenderBox& gridItem) const
+GridLanesResult::StackingAxisAlignmentContainer GridLanesResult::stackingAxisAlignmentContainerForGridItem(const RenderBox& gridItem) const
 {
-    return m_stackingAxisOffsets.getOptional(gridItem).value_or(0_lu);
+    return m_stackingAxisAlignmentContainers.getOptional(gridItem).value_or(StackingAxisAlignmentContainer { });
 }
 
 inline Style::GridTrackSizingDirection GridLanesLayout::gridAxisDirection() const

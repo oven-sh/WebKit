@@ -3,6 +3,19 @@
 <head>
 <script src="../../http/tests/inspector/resources/inspector-test.js"></script>
 <script>
+async function removeFrameWithPayload()
+{
+    const frame = document.createElement("iframe");
+    // Keep the iframe scriptless so its page code cannot keep the window alive after removal.
+    frame.srcdoc = "<!doctype html>";
+    const loaded = new Promise((resolve) => frame.onload = resolve);
+    document.body.append(frame);
+    await loaded;
+    frame.contentWindow.payload = Array.from({length: 1000}, (_, i) => ({i}));
+    window.payloadRef = new WeakRef(frame.contentWindow.payload);
+    frame.remove();
+}
+
 function test()
 {
     let suite = InspectorTest.createAsyncSuite("Heap.gc");
@@ -11,11 +24,11 @@ function test()
         name: "TriggerGCShouldCreateGCEvent",
         description: "Calling Heap.gc should trigger Heap.garbageCollected event if enabled.",
         test(resolve, reject) {
-            HeapAgent.gc();
+            InspectorTest.mainFrameTarget.HeapAgent.gc();
             let resolving = false;
             WI.heapManager.addEventListener(WI.HeapManager.Event.GarbageCollected, (event) => {
                 // Due to the asynchronous nature of Heap.garbageCollected events, we may see
-                // non-Full GC events before we see the Full collection triggered by HeapAgent.gc.
+                // non-Full GC events before we see the Full collection triggered by InspectorTest.mainFrameTarget.HeapAgent.gc.
                 if (!resolving && event.data.collection.type === WI.GarbageCollection.Type.Full) {
                     InspectorTest.expectThat(event.data.collection instanceof WI.GarbageCollection, "Event should have GarbageCollection data.");
                     InspectorTest.expectThat(event.data.collection.type === WI.GarbageCollection.Type.Full, "GarbageCollection type should be Full.");
@@ -23,6 +36,20 @@ function test()
                     resolve();
                 }
             });
+        }
+    });
+
+    suite.addTestCase({
+        name: "GCShouldCollectRemovedIframePayload",
+        description: "Calling Heap.gc should collect the payload of a removed iframe.",
+        async test() {
+            const evaluation = await RuntimeAgent.evaluate.invoke({expression: "removeFrameWithPayload()", objectGroup: "test"});
+            await RuntimeAgent.awaitPromise.invoke({promiseObjectId: evaluation.result.objectId});
+            await RuntimeAgent.releaseObjectGroup("test");
+
+            await HeapAgent.gc();
+            const {result} = await RuntimeAgent.evaluate.invoke({expression: "payloadRef.deref() === undefined", returnByValue: true});
+            InspectorTest.expectTrue(result.value, "GC should collect the removed iframe's payload.");
         }
     });
 

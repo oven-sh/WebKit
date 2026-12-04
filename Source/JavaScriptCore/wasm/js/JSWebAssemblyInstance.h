@@ -79,7 +79,7 @@ class BaselineData;
 }
 
 // The layout of a JSWebAssemblyInstance is
-//     { struct JSWebAssemblyInstance }[ WasmMemoryBaseAndSize ][ WasmOrJSImportableFunctionCallLinkInfo ][ Wasm::Table* ][ Global::Value ][ Wasm::BaselineData* ][ WebAssemblyGCStructure* ][ Allocator* ][ WriteBarrier<Unknown> function wrappers ]
+//     { struct JSWebAssemblyInstance }[ WasmMemoryBaseAndSize ][ WriteBarrierStructureID ][ Global::Value ][ WasmOrJSImportableFunctionCallLinkInfo ][ Wasm::Table* ][ Wasm::BaselineData* ][ Allocator ][ WriteBarrier<Unknown> function wrappers ]
 // in a compound TrailingArray-like format.
 class JSWebAssemblyInstance final : public JSNonFinalObject {
     friend class LLIntOffsetsExtractor;
@@ -128,14 +128,19 @@ public:
             RELEASE_ASSERT(!m_wasmMemory);
 
         m_memories[i].set(vm, this, value);
-        // during initialization, this cannot be run in updateCachedMemories()
-        updateCachedMemoryBaseSizePair(i);
-        if (!i) {
-            WTF::storeStoreFence();
-            m_cachedMemory0Size = m_memories[i]->memory().size();
-            m_wasmMemory = value->memory();
+        m_wasmMemories[i] = value->memory();
+        if (!i)
+            m_wasmMemory = m_wasmMemories[i];
+
+        value->memory().registerInstance(*this);
+        {
+            Locker locker { value->memory().handle().lock() };
+            cachedMemoryBaseSizePairs()[i] = { m_wasmMemories[i]->basePointer(), m_wasmMemories[i]->mappedCapacity() };
+            if (!i) {
+                WTF::storeStoreFence();
+                m_cachedMemory0Size = m_wasmMemories[i]->size();
+            }
         }
-        m_memories[i]->memory().registerInstance(*this);
     }
 
     // FIXME: is setDummyMemory necessary at all?
@@ -226,35 +231,24 @@ public:
 
     void updateCachedMemories()
     {
-        if (m_wasmMemory) {
-            // Note: In MemoryMode::BoundsChecking, mappedCapacity() == size().
-            // We assert this in the constructor of MemoryHandle.
-
-            // reload all of the cached base and size pointers
-            for (unsigned i = 0; i < m_moduleInformation->memoryCount(); i++) {
-                if (!m_memories[i])
-                    continue;
-                cachedMemoryBaseSizePairs()[i] = {
-                    m_memories[i]->basePointer(),
-                    m_memories[i]->mappedCapacity()
-                };
-            }
-            m_cachedMemory0Size = m_memories[0]->memory().size();
+        for (unsigned i = 0; i < m_wasmMemories.size(); ++i) {
+            if (!m_wasmMemories[i])
+                continue;
+            cachedMemoryBaseSizePairs()[i] = { m_wasmMemories[i]->basePointer(), m_wasmMemories[i]->mappedCapacity() };
+            if (!i)
+                m_cachedMemory0Size = m_wasmMemories[i]->size();
         }
     }
 
     NEVER_INLINE void updateMatchingCachedMemoriesConcurrently(const SharedArrayBufferContents& grownMemory)
     {
         JSC_REMOVABLE_DEFINITION(WebAssembly, &JSWebAssemblyInstance::updateMatchingCachedMemoriesConcurrently);
-        if (!m_wasmMemory)
-            return;
-
-        for (unsigned i = 0; i < m_moduleInformation->memoryCount(); i++) {
-            if (!m_memories[i] || m_memories[i]->memory().shared() != &grownMemory)
+        for (unsigned i = 0; i < m_wasmMemories.size(); ++i) {
+            if (!m_wasmMemories[i] || m_wasmMemories[i]->shared() != &grownMemory)
                 continue;
-            updateCachedMemoryBaseSizePair(i);
+            cachedMemoryBaseSizePairs()[i] = { m_wasmMemories[i]->basePointer(), m_wasmMemories[i]->mappedCapacity() };
             if (!i)
-                m_cachedMemory0Size = m_memories[i]->memory().size();
+                m_cachedMemory0Size = m_wasmMemories[i]->size();
         }
     }
 
@@ -358,9 +352,26 @@ public:
         return std::max(1U, info.memoryCount());
     }
 
+    // Type checks and global accesses are the most frequent instance loads in Wasm code, so their slots
+    // come first, where a load's immediate offset can reach them.
+    static ptrdiff_t offsetOfGCObjectStructureID(const Wasm::ModuleInformation& info, unsigned index)
+    {
+        return roundUpToMultipleOf<alignof(WriteBarrierStructureID)>(offsetOfCachedMemoryBaseSizePair(cachedMemoryBaseSizePairCount(info))) + sizeof(WriteBarrierStructureID) * index;
+    }
+
+    static unsigned gcObjectStructureIDCount(const Wasm::ModuleInformation& info)
+    {
+        return info.hasGCObjectTypes() ? info.typeCount() : 0;
+    }
+
+    static ptrdiff_t offsetOfGlobal(const Wasm::ModuleInformation& info, unsigned index)
+    {
+        return roundUpToMultipleOf<alignof(Wasm::Global::Value)>(offsetOfGCObjectStructureID(info, gcObjectStructureIDCount(info))) + sizeof(Wasm::Global::Value) * index;
+    }
+
     static ptrdiff_t offsetOfImportFunctionInfo(const Wasm::ModuleInformation& info, unsigned index)
     {
-        return WTF::roundUpToMultipleOf<alignof(WasmOrJSImportableFunctionCallLinkInfo)>(offsetOfCachedMemoryBaseSizePair(cachedMemoryBaseSizePairCount(info))) + sizeof(WasmOrJSImportableFunctionCallLinkInfo) * index;
+        return WTF::roundUpToMultipleOf<alignof(WasmOrJSImportableFunctionCallLinkInfo)>(offsetOfGlobal(info, info.globalCount())) + sizeof(WasmOrJSImportableFunctionCallLinkInfo) * index;
     }
 
     static ptrdiff_t offsetOfTable(const Wasm::ModuleInformation& info, unsigned index)
@@ -368,24 +379,14 @@ public:
         return roundUpToMultipleOf<alignof(RefPtr<Wasm::Table>)>(offsetOfImportFunctionInfo(info, info.importFunctionCount())) + sizeof(RefPtr<Wasm::Table>) * index;
     }
 
-    static ptrdiff_t offsetOfGlobal(const Wasm::ModuleInformation& info, unsigned index)
-    {
-        return roundUpToMultipleOf<alignof(Wasm::Global::Value)>(offsetOfTable(info, info.tableCount())) + sizeof(Wasm::Global::Value) * index;
-    }
-
     static ptrdiff_t offsetOfBaselineData(const Wasm::ModuleInformation& info, unsigned index)
     {
-        return roundUpToMultipleOf<alignof(RefPtr<Wasm::BaselineData>)>(offsetOfGlobal(info, info.globalCount())) + sizeof(RefPtr<Wasm::BaselineData>) * index;
-    }
-
-    static ptrdiff_t offsetOfGCObjectStructureID(const Wasm::ModuleInformation& info, unsigned index)
-    {
-        return roundUpToMultipleOf<alignof(WriteBarrierStructureID)>(offsetOfBaselineData(info, info.internalFunctionCount())) + sizeof(WriteBarrierStructureID) * index;
+        return roundUpToMultipleOf<alignof(RefPtr<Wasm::BaselineData>)>(offsetOfTable(info, info.tableCount())) + sizeof(RefPtr<Wasm::BaselineData>) * index;
     }
 
     static ptrdiff_t offsetOfAllocatorForGCObject(const Wasm::ModuleInformation& info, unsigned index)
     {
-        return roundUpToMultipleOf<alignof(Allocator)>(offsetOfGCObjectStructureID(info, info.typeCount())) + sizeof(Allocator) * index;
+        return roundUpToMultipleOf<alignof(Allocator)>(offsetOfBaselineData(info, info.internalFunctionCount())) + sizeof(Allocator) * index;
     }
 
     static ptrdiff_t offsetOfFunctionWrapper(const Wasm::ModuleInformation& info, unsigned index)
@@ -397,7 +398,6 @@ public:
     }
 
     static size_t offsetOfTargetInstance(const Wasm::ModuleInformation& info, size_t importFunctionNum) { return offsetOfImportFunctionInfo(info, importFunctionNum) + OBJECT_OFFSETOF(Wasm::WasmOrJSImportableFunctionCallLinkInfo, targetInstance); }
-    static size_t offsetOfEntrypointLoadLocation(const Wasm::ModuleInformation& info, size_t importFunctionNum) { return offsetOfImportFunctionInfo(info, importFunctionNum) + OBJECT_OFFSETOF(Wasm::WasmOrJSImportableFunctionCallLinkInfo, entrypointLoadLocation); }
     static size_t offsetOfBoxedCallee(const Wasm::ModuleInformation& info, size_t importFunctionNum) { return offsetOfImportFunctionInfo(info, importFunctionNum) + OBJECT_OFFSETOF(Wasm::WasmOrJSImportableFunctionCallLinkInfo, boxedCallee); }
     static size_t offsetOfImportFunctionStub(const Wasm::ModuleInformation& info, size_t importFunctionNum) { return offsetOfImportFunctionInfo(info, importFunctionNum) + OBJECT_OFFSETOF(WasmOrJSImportableFunctionCallLinkInfo, importFunctionStub); }
     static size_t offsetOfImportFunction(const Wasm::ModuleInformation& info, size_t importFunctionNum) { return offsetOfImportFunctionInfo(info, importFunctionNum) + OBJECT_OFFSETOF(WasmOrJSImportableFunctionCallLinkInfo, importFunction); }
@@ -430,7 +430,7 @@ public:
 
     std::span<WriteBarrierStructureID> gcObjectStructureIDs()
     {
-        return std::span { std::bit_cast<WriteBarrierStructureID*>(std::bit_cast<uint8_t*>(this) + offsetOfGCObjectStructureID(m_moduleInformation, 0)), m_moduleInformation->typeCount() };
+        return std::span { std::bit_cast<WriteBarrierStructureID*>(std::bit_cast<uint8_t*>(this) + offsetOfGCObjectStructureID(m_moduleInformation, 0)), gcObjectStructureIDCount(m_moduleInformation) };
     }
 
     std::span<Allocator, MarkedSpace::numSizeClasses> allocators()
@@ -501,6 +501,7 @@ private:
     WriteBarrier<JSWebAssemblyModule> m_jsModule;
     WriteBarrier<WebAssemblyModuleRecord> m_moduleRecord;
     FixedVector<WriteBarrier<JSWebAssemblyMemory>> m_memories;
+    FixedVector<RefPtr<Wasm::Memory>> m_wasmMemories;
     FixedVector<WriteBarrier<JSWebAssemblyTable>> m_tables;
     StackManager::Mirror m_stackMirror;
     Wasm::FuncRefTable::Function* m_cachedTable0Buffer { nullptr };
@@ -508,22 +509,22 @@ private:
     const Ref<Wasm::Module> m_module;
     const Ref<const Wasm::ModuleInformation> m_moduleInformation;
     RefPtr<Wasm::InstanceAnchor> m_anchor;
-    RefPtr<SourceProvider> m_sourceProvider;
+    const RefPtr<SourceProvider> m_sourceProvider;
     MemoryIsMemory64BitSet m_memoryIsMemory64Bits;
     uint64_t m_cachedMemory0Size { 0 }; // memory.size for memory 0, handled specially to avoid performance regressions
 
     RefPtr<Wasm::Memory> m_wasmMemory;
     Wasm::Global::Value* m_globals { nullptr };
 
-    using ConstantExpressionValueMap = UncheckedKeyHashMap<uint64_t, WriteBarrier<Unknown>, IntHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>>;
+    using ConstantExpressionValueMap = HashMap<uint64_t, WriteBarrier<Unknown>>;
     ConstantExpressionValueMap m_constantExpressionValues;
     BitVector m_globalsToMark;
     BitVector m_globalsToBinding;
     unsigned m_numImportFunctions { 0 };
-    UncheckedKeyHashMap<uint32_t, Ref<Wasm::Global>, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_linkedGlobals;
-    using TagWrapperMap = UncheckedKeyHashMap<uint32_t, WriteBarrier<JSWebAssemblyTag>, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>>;
+    HashMap<uint32_t, Ref<Wasm::Global>> m_linkedGlobals;
+    using TagWrapperMap = HashMap<uint32_t, WriteBarrier<JSWebAssemblyTag>>;
     TagWrapperMap m_tagWrappers;
-    using GlobalWrapperMap = UncheckedKeyHashMap<uint32_t, WriteBarrier<JSWebAssemblyGlobal>, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>>;
+    using GlobalWrapperMap = HashMap<uint32_t, WriteBarrier<JSWebAssemblyGlobal>>;
     GlobalWrapperMap m_importedGlobalWrappers;
     BitVector m_passiveElements;
     BitVector m_passiveDataSegments;

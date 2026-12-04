@@ -33,11 +33,11 @@
 #include <wtf/text/WTFString.h>
 
 #define TEXT_MARKER_ASSERT(assertion) \
-    ASSERT_WITH_MESSAGE(assertion, "Text marker origin: %s", originToString(origin()).utf8())
+    ASSERT_WITH_MESSAGE(assertion, "Text marker origin: %s", makeUTF8CString(originToString(origin())))
 #define TEXT_MARKER_ASSERT_SINGLE(assertion, marker) \
-    ASSERT_WITH_MESSAGE(assertion, "Text marker origin: %s", originToString(marker.origin()).utf8())
+    ASSERT_WITH_MESSAGE(assertion, "Text marker origin: %s", makeUTF8CString(originToString(marker.origin())))
 #define TEXT_MARKER_ASSERT_DOUBLE(assertion, marker1, marker2) \
-    ASSERT_WITH_MESSAGE(assertion, "Text marker origins: %s, %s", originToString(marker1.origin()).utf8(), originToString(marker2.origin()).utf8())
+    ASSERT_WITH_MESSAGE(assertion, "Text marker origins: %s, %s", makeUTF8CString(originToString(marker1.origin())), makeUTF8CString(originToString(marker2.origin())))
 
 namespace WebCore {
 
@@ -500,7 +500,7 @@ enum class TraversalPoint : bool { ReachedInPreOrder, AscendedOutOf };
 // walks the light DOM), but walks resolving a marker within a text control must.
 enum class EnterUserAgentShadowContent : bool { No, Yes };
 
-AXIsolatedObject* findObjectWithRuns(AXIsolatedObject& start, AXDirection, std::optional<AXID> stopAtID = std::nullopt, NOESCAPE const std::function<void(AXIsolatedObject&, TraversalPoint)>& visitObject = [] (AXIsolatedObject&, TraversalPoint) { }, EnterUserAgentShadowContent = EnterUserAgentShadowContent::Yes);
+RefPtr<AXIsolatedObject> findObjectWithRuns(AXIsolatedObject& start, AXDirection, std::optional<AXID> stopAtID = std::nullopt, NOESCAPE const std::function<void(AXIsolatedObject&, TraversalPoint)>& visitObject = [](AXIsolatedObject&, TraversalPoint) { }, EnterUserAgentShadowContent = EnterUserAgentShadowContent::Yes);
 
 // The characters the AX-thread text walks emit for an object that has no text runs of its own,
 // mirroring TextIterator: a U+FFFC in place of replaced content (form controls, plugins, and other

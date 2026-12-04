@@ -75,14 +75,14 @@ public:
 
     const WebCore::ProcessIdentity& resourceOwner() const LIFETIME_BOUND { return m_resourceOwner; }
 #if HAVE(IOSURFACE)
-    WebCore::IOSurfacePool& ioSurfacePool() const { return m_ioSurfacePool; }
+    WebCore::IOSurfacePool& ioSurfacePool() const LIFETIME_BOUND { return m_ioSurfacePool; }
 #endif
 
     NODELETE void didCreateImageBuffer(WebCore::RenderingPurpose, WebCore::RenderingMode);
     NODELETE void didReleaseImageBuffer(WebCore::RenderingPurpose, WebCore::RenderingMode);
-    NODELETE bool reachedAcceleratedImageBufferLimit(WebCore::RenderingPurpose) const;
+    NODELETE bool reachedAcceleratedImageBufferLimit(WebCore::RenderingPurpose, size_t globalAcceleratedImageBufferLimit) const;
     NODELETE bool reachedImageBufferForCanvasLimit() const;
-    NODELETE WebCore::ImageBufferResourceLimits getResourceLimitsForTesting() const;
+    NODELETE WebCore::ImageBufferResourceLimits getResourceLimitsForTesting(size_t globalAcceleratedImageBufferLimit) const;
 
     void lowMemoryHandler();
 

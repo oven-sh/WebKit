@@ -75,13 +75,20 @@ public:
     void suspendPendingRequests() final;
     void resumePendingRequests() final;
 
+    std::pair<std::optional<WebCore::DeferredFetchIdentifier>, uint64_t> reserveDeferredFetchQuota(WebCore::LocalFrame&, WebCore::FrameIdentifier controlFrameIdentifier, const WebCore::SecurityOriginData& reportingOrigin, uint64_t maximumQuota, bool isTopLevelControlFrame, uint64_t requestedBytes) final;
+    void releaseDeferredFetchQuota(WebCore::DeferredFetchIdentifier) final;
+
+    bool addDeferredFetch(WebCore::LocalFrame&, WebCore::DeferredFetchIdentifier, const WebCore::ResourceRequest&, const WebCore::ResourceLoaderOptions&) final;
+    void sendDeferredFetch(WebCore::DeferredFetchIdentifier) final;
+    void removeDeferredFetch(WebCore::DeferredFetchIdentifier) final;
+
     void preconnectTo(WebCore::ResourceRequest&&, WebPage&, WebFrame&, WebCore::StoredCredentialsPolicy, ShouldPreconnectAsFirstParty, PreconnectCompletionHandler&& = nullptr);
     void preconnectTo(WebCore::FrameLoader&, WebCore::ResourceRequest&&, WebCore::StoredCredentialsPolicy, ShouldPreconnectAsFirstParty, PreconnectCompletionHandler&&) final;
     void didFinishPreconnection(WebCore::ResourceLoaderIdentifier preconnectionIdentifier, WebCore::ResourceError&&);
 
     void setCaptureExtraNetworkLoadMetricsEnabled(bool) final;
 
-    WebResourceLoader* webResourceLoaderForIdentifier(WebCore::ResourceLoaderIdentifier identifier) const { return m_webResourceLoaders.get(identifier); }
+    WebResourceLoader* webResourceLoaderForIdentifier(WebCore::ResourceLoaderIdentifier identifier) const LIFETIME_BOUND { return m_webResourceLoaders.get(identifier); }
     void schedulePluginStreamLoad(WebCore::LocalFrame&, WebCore::NetscapePlugInStreamLoaderClient&, WebCore::ResourceRequest&&, WebCore::FetchOptions::Destination, CompletionHandler<void(RefPtr<WebCore::NetscapePlugInStreamLoader>&&)>&&);
 
     void networkProcessCrashed();
@@ -140,6 +147,7 @@ private:
 
     bool shouldPerformSecurityChecks() const final;
     bool havePerformedSecurityChecks(const WebCore::ResourceResponse&) const final;
+    bool hasExistingNetworkLoadToResume() const final { return !!m_existingNetworkResourceLoadIdentifierToResume; }
 
     void isResourceLoadFinished(WebCore::CachedResource&, CompletionHandler<void(bool)>&&) final;
 

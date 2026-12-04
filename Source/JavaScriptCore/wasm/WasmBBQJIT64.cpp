@@ -2018,18 +2018,17 @@ void BBQJIT::emitArraySetUnchecked(TypeSignatureIndex typeIndex, Value arrayref,
                 };
             } else {
                 emitMove(fillBits, Location::fromGPR(valueGPR));
-                // A one-byte element goes to the memory fill, which takes its pattern as an i32.
-                TypeKind valueType = elementType.elementSize() == 1 ? TypeKind::I32 : TypeKind::I64;
+                TypeKind valueType = elementType.elementSize() <= sizeof(uint32_t) ? TypeKind::I32 : TypeKind::I64;
                 arguments = { payload, Value::pinned(valueType, Location::fromGPR(valueGPR)), count };
             }
         }
 
         if (fillsVector)
-            emitCCall(&operationWasmArrayFill16B, arguments);
+            emitCCall(&B3::operationMemoryFill128, arguments);
         else if (isRefType(elementType.unpacked())) {
             // A reference has to be stored whole or the concurrent collector could read a torn JSValue,
             // which a wider store does not promise.
-            emitCCall(&operationWasmArrayFillRefs, arguments);
+            emitCCall(&B3::operationGCSafeMemoryFill64, arguments);
 
             // emitWriteBarrier() allocates its own scratches, so stage the cell somewhere they cannot take.
             emitMove(arrayref, Location::fromGPR(wasmScratchGPR));
@@ -2037,16 +2036,16 @@ void BBQJIT::emitArraySetUnchecked(TypeSignatureIndex typeIndex, Value arrayref,
         } else {
             switch (elementType.elementSize()) {
             case 1:
-                emitCCall(&B3::operationMemoryFill, arguments);
+                emitCCall(&B3::operationMemoryFill8, arguments);
                 break;
             case 2:
-                emitCCall(&operationWasmArrayFill2B, arguments);
+                emitCCall(&B3::operationMemoryFill16, arguments);
                 break;
             case 4:
-                emitCCall(&operationWasmArrayFill4B, arguments);
+                emitCCall(&B3::operationMemoryFill32, arguments);
                 break;
             case 8:
-                emitCCall(&operationWasmArrayFill8B, arguments);
+                emitCCall(&B3::operationMemoryFill64, arguments);
                 break;
             default:
                 RELEASE_ASSERT_NOT_REACHED();
@@ -4437,6 +4436,8 @@ void BBQJIT::materializeVectorConstant(v128_t value, Location result)
             ScratchScope<0, 1> scratches(*this, valueLocation, resultLocation);
             if (info.signMode == SIMDSignMode::Signed)
                 m_jit.vectorTruncSat(info, valueLocation.asFPR(), resultLocation.asFPR(), wasmScratchGPR, wasmScratchFPR, scratches.fpr(0));
+            else if (op == JSC::SIMDLaneOperation::RelaxedTruncSat)
+                m_jit.vectorRelaxedTruncUnsignedFloat32(valueLocation.asFPR(), resultLocation.asFPR(), wasmScratchGPR, wasmScratchFPR, scratches.fpr(0));
             else
                 m_jit.vectorTruncSatUnsignedFloat32(valueLocation.asFPR(), resultLocation.asFPR(), wasmScratchGPR, wasmScratchFPR, scratches.fpr(0));
             break;
@@ -5274,6 +5275,11 @@ void BBQJIT::emitMove(StorageType type, Value src, Address dst)
 
             GPRReg calleePtr = calleeLocation.asGPR();
             m_jit.addPtr(TrustedImm32(WebAssemblyFunctionBase::offsetOfImportableFunction()), calleePtr, importableFunction);
+            if (m_codeForImage) {
+                // As in emitStoreImportRecordOfTableEntry(). The function has its record, and one of WebAssembly has none.
+                m_jit.loadPtr(Address(calleePtr, WebAssemblyFunctionBase::offsetOfCallLinkInfo()), wasmScratchGPR);
+                m_jit.storePtr(wasmScratchGPR, CCallHelpers::calleeFrameCodeBlockBeforeCall());
+            }
         }
     }
 
@@ -5453,6 +5459,25 @@ void BBQJIT::emitNearJumpInImage(uint32_t symbol)
 void BBQJIT::emitJumpToImageStub(ImageStub stub)
 {
     emitNearJumpInImage(imageSymbolOf(stub));
+}
+
+// The callee of an indirect call may be a function of JavaScript that a module without code in the image imports. Where nothing
+// generates code, the way there is wasm_to_js_wrapper_entry, which finds the record of the import in the slot of the code block
+// in the callee's frame. Every other callee writes that slot in its prologue. The table keeps the wrapper of such a function
+// beside its entry, and the wrapper has the record, as prepareCallIndirectImpl() of the interpreter reads it. The slot is the
+// lowest word of this frame: a call leaves it where it is, and emitIndirectTailCall() moves it to the frame of the callee.
+void BBQJIT::emitStoreImportRecordOfTableEntry(unsigned tableIndex, GPRReg index, GPRReg importableFunction, GPRReg scratch)
+{
+    ASSERT(noOverlap(index, importableFunction, scratch, GPRInfo::wasmContextInstancePointer));
+    static_assert(sizeof(WriteBarrier<WebAssemblyFunctionBase>) == 8);
+    loadImagePointer(m_jit, GPRInfo::wasmContextInstancePointer, ImagePointerTable::wasmToJSCallee, scratch);
+    Jump isNotJavaScript = m_jit.branchPtr(RelationalCondition::NotEqual, CCallHelpers::Address(importableFunction, WasmToWasmImportableFunction::offsetOfBoxedCallee()), scratch);
+    m_jit.loadPtr(Address(GPRInfo::wasmContextInstancePointer, JSWebAssemblyInstance::offsetOfTable(m_info, tableIndex)), scratch);
+    m_jit.loadPtr(Address(scratch, FuncRefTable::offsetOfWrappers()), scratch);
+    m_jit.loadPtr(BaseIndex(scratch, index, MacroAssembler::TimesEight), scratch);
+    m_jit.loadPtr(Address(scratch, WebAssemblyFunctionBase::offsetOfCallLinkInfo()), scratch);
+    m_jit.storePtr(scratch, CCallHelpers::calleeFrameCodeBlockBeforeCall());
+    isNotJavaScript.link(m_jit);
 }
 
 // The other instance may be of a module without code in the image, which has no pointer table: whatever the table is asked, it is asked in front of the switch.

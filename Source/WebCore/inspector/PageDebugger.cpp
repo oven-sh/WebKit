@@ -98,7 +98,11 @@ void PageDebugger::didPause(JSGlobalObject* globalObject)
 {
     JSC::Debugger::didPause(globalObject);
 
-    setJavaScriptPaused(protect(protect(m_page)->group()), true);
+    Ref page = m_page;
+    if (auto* client = page->inspectorController().inspectorBackendClient())
+        client->debuggerDidPause();
+
+    setJavaScriptPaused(protect(page->group()), true);
 }
 
 void PageDebugger::didContinue(JSGlobalObject* globalObject)
@@ -179,7 +183,7 @@ void PageDebugger::setJavaScriptPaused(const PageGroup& pageGroup, bool paused)
             setJavaScriptPaused(*localFrame, paused);
         }
 
-        if (auto* frontendClient = page->inspectorController().inspectorFrontendClient()) {
+        if (RefPtr frontendClient = page->inspectorController().inspectorFrontendClient()) {
             if (paused)
                 frontendClient->pagePaused();
             else

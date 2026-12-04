@@ -98,10 +98,10 @@ ThreadableLoaderOptions ThreadableLoaderOptions::isolatedCopy() const
     copy.initiatorContext = this->initiatorContext;
     copy.initiator = this->initiator;
     copy.clientCredentialPolicy = this->clientCredentialPolicy;
-    copy.maxRedirectCount = this->maxRedirectCount;
+    copy.remainingRedirectCount = this->remainingRedirectCount;
     copy.preflightPolicy = this->preflightPolicy;
     copy.navigationPreloadIdentifier = this->navigationPreloadIdentifier;
-    copy.fetchPriority = this->fetchPriority;
+    copy.priority = this->priority;
     copy.shouldEnableContentExtensionsCheck = this->shouldEnableContentExtensionsCheck;
     copy.workerIdentifier = this->workerIdentifier;
     copy.workerURL = this->workerURL.isolatedCopy();
@@ -167,7 +167,8 @@ void ThreadableLoader::logError(ScriptExecutionContext& context, const ResourceE
         messageStart = "Cannot load "_s;
 
     String messageEnd = error.isAccessControl() ? " due to access control checks."_s : "."_s;
-    context.addConsoleMessage(MessageSource::JS, MessageLevel::Error, makeString(messageStart, error.failingURL().stringCenterEllipsizedToLength(), messageEnd));
+    auto source = error.isAccessControl() ? MessageSource::Security : MessageSource::Network;
+    context.addConsoleMessage(source, MessageLevel::Error, makeString(messageStart, error.failingURL().stringCenterEllipsizedToLength(), messageEnd));
 }
 
 } // namespace WebCore

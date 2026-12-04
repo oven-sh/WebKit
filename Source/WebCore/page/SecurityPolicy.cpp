@@ -34,6 +34,7 @@
 #include "SecurityOrigin.h"
 #include "UserContentURLPattern.h"
 #include <memory>
+#include <wtf/Borrow.h>
 #include <wtf/HashMap.h>
 #include <wtf/Lock.h>
 #include <wtf/MainThread.h>
@@ -52,7 +53,7 @@ using OriginAccessMap = HashMap<SecurityOriginData, std::unique_ptr<OriginAccess
 static Lock originAccessMapLock;
 NODELETE static OriginAccessMap& originAccessMap() WTF_REQUIRES_LOCK(originAccessMapLock)
 {
-    ASSERT(originAccessMapLock.isHeld());
+    ASSERT_WITH_SECURITY_IMPLICATION(originAccessMapLock.isHeld());
     static NeverDestroyed<OriginAccessMap> originAccessMap;
     return originAccessMap;
 }
@@ -175,6 +176,16 @@ bool SecurityPolicy::shouldInheritSecurityOriginFromOwner(const URL& url)
     return url.isEmpty() || url.isAboutBlank() || url.isAboutSrcDoc() || equalIgnoringASCIICase(url.string(), aboutBlankURL().string());
 }
 
+// https://html.spec.whatwg.org/#determining-the-origin
+Ref<SecurityOrigin> SecurityPolicy::determineOrigin(const URL& url, SandboxFlags sandboxFlags, SecurityOrigin* sourceOrigin)
+{
+    if (sandboxFlags.contains(SandboxFlag::Origin))
+        return SecurityOrigin::createOpaque();
+    if (sourceOrigin && shouldInheritSecurityOriginFromOwner(url))
+        return *sourceOrigin;
+    return SecurityOrigin::create(url);
+}
+
 bool SecurityPolicy::isBaseURLSchemeAllowed(const URL& url)
 {
     // See <https://github.com/whatwg/html/issues/2249>.
@@ -203,7 +214,7 @@ bool SecurityPolicy::isAccessAllowed(const SecurityOrigin& activeOrigin, const S
     {
         Locker locker { originAccessMapLock };
         if (auto* list = originAccessMap().get(activeOrigin.data())) {
-            for (auto& entry : *list) {
+            for (auto& entry : borrow(*list)) {
                 if (entry.matchesOrigin(targetOrigin))
                     return true;
             }

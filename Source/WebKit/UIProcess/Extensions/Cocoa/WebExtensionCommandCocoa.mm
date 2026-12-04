@@ -222,7 +222,13 @@ String WebExtensionCommand::userVisibleShortcut() const
         return emptyString();
 
 #if PLATFORM(MAC)
+#if HAVE(NSKEYBOARDSHORTCUT_MODIFIER_FLAGS)
+    NSKeyboardShortcut *shortcut = [NSKeyboardShortcut shortcutWithKeyEquivalent:key.createNSString().get() modifierFlags:flags.toRaw()];
+#else
+ALLOW_DEPRECATED_DECLARATIONS_BEGIN
     NSKeyboardShortcut *shortcut = [NSKeyboardShortcut shortcutWithKeyEquivalent:key.createNSString().get() modifierMask:flags.toRaw()];
+ALLOW_DEPRECATED_DECLARATIONS_END
+#endif
     return shortcut.localizedDisplayName ?: @"";
 #else
     static NeverDestroyed<HashMap<String, String>> specialKeyMap = HashMap<String, String> {

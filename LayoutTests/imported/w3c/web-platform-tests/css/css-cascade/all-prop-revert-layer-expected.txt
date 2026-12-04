@@ -250,6 +250,7 @@ PASS padding-inline-start
 PASS padding-left
 PASS padding-right
 PASS padding-top
+PASS page
 PASS paint-order
 PASS perspective
 PASS perspective-origin
@@ -347,6 +348,7 @@ PASS transition-property
 PASS transition-timing-function
 PASS translate
 PASS unicode-bidi
+PASS user-select
 PASS vector-effect
 PASS vertical-align
 PASS view-timeline-axis

@@ -32,6 +32,7 @@
 #include "PseudoClassChangeInvalidation.h"
 #include "RenderProgress.h"
 #include "ScriptDisallowedScope.h"
+#include "Settings.h"
 #include "ShadowRoot.h"
 #include "StyleAppearance.h"
 #include "StyleComputedStyle+GettersInlines.h"
@@ -62,9 +63,9 @@ bool HTMLProgressElement::supportsBaseAppearance(StyleAppearance appearance) con
     return appearance == StyleAppearance::Base;
 }
 
-RenderPtr<RenderElement> HTMLProgressElement::createElementRenderer(Style::ComputedStyle&& style, const RenderTreePosition&)
+RenderPtr<RenderElement> HTMLProgressElement::createElementRenderer(UniqueRef<Style::ComputedStyle>&& style, const RenderTreePosition&)
 {
-    if (!style.hasUsedAppearance())
+    if (!style->hasUsedAppearance())
         return RenderElement::createFor(*this, WTF::move(style));
 
     return createRenderer<RenderProgress>(*this, WTF::move(style));

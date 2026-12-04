@@ -44,8 +44,9 @@ ALTERNATE_HEADER_SEARCH_PATHS_iosmac = $(BUILT_PRODUCTS_DIR)$(WK_ALTERNATE_FRAME
 PROJECT_HEADER_SEARCH_PATHS = $(SRCROOT)/../../Source/WebKit/Platform/cocoa $(PROJECT_HEADER_SEARCH_PATHS_$(WK_COCOA_TOUCH)) $(SRCROOT)/../TestRunnerShared/spi $(SRCROOT)/../TestRunnerShared/cocoa $(SRCROOT)/../TestRunnerShared/mac $(SRCROOT)/../../Source/WebKit/Platform/spi/Cocoa;
 PROJECT_HEADER_SEARCH_PATHS_cocoatouch = $(inherited) $(SRCROOT)/../../Source/WebKit/Platform/spi/ios $(SRCROOT)/../../Source/WebKit/UIProcess/ios $(SRCROOT)/../../Source/WebKit/Shared/ios;
 
+// WTF's Swift module is in the build products' or SDK's library Swift folder (see WTF.xcconfig).
 // Needed to resolve the SPI modules WebKit's Swift interface publicly imports on public SDKs.
-SWIFT_INCLUDE_PATHS = $(inherited) $(SWIFT_INCLUDE_PATHS_$(USE_INTERNAL_SDK));
+SWIFT_INCLUDE_PATHS = $(inherited) $(BUILT_PRODUCTS_DIR)/swift $(WK_PRIVATE_SDK_DIR)$(WK_ALTERNATE_WEBKIT_SDK_PATH)$(WK_LIBRARY_INSTALL_PATH)/swift $(SWIFT_INCLUDE_PATHS_$(USE_INTERNAL_SDK));
 SWIFT_INCLUDE_PATHS_ = $(SRCROOT)/../../Source/WebKit/Platform/spi/Cocoa;
 
 // Use the internal SDK's testing frameworks when they are available.
@@ -127,29 +128,8 @@ EXCLUDED_SOURCE_FILE_NAMES_cocoatouch = *Mac.h *Mac.cpp *Mac.mm */mac/*;
 OTHER_CFLAGS = $(inherited) --system-header-prefix=WebKit/;
 OTHER_CFLAGS[sdk=macosx*] = $(inherited) -iframework $(SDKROOT)$(SYSTEM_LIBRARY_DIR)/PrivateFrameworks;
 
-// FIXME: (rdar://149216417) Enable this on all platforms when possible.
+SWIFT_OBJC_INTEROP_MODE = objcxx;
 
-WK_SUPPORTS_SWIFT_OBJCXX_INTEROP = YES;
+_SWIFT_EXPLICIT_MODULES_ALLOW_CXX_INTEROP = YES;
 
-WK_SUPPORTS_SWIFT_OBJCXX_INTEROP[sdk=*26.2*] = ;
-WK_SUPPORTS_SWIFT_OBJCXX_INTEROP[sdk=*26.3*] = ;
-WK_SUPPORTS_SWIFT_OBJCXX_INTEROP[sdk=*26.4*] = ;
-WK_SUPPORTS_SWIFT_OBJCXX_INTEROP[sdk=watch*26.*] = ;
-WK_SUPPORTS_SWIFT_OBJCXX_INTEROP[sdk=appletv*26.*] = ;
-
-WK_SUPPORTS_SWIFT_OBJCXX_INTEROP[sdk=macosx*] = YES;
-
-SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) $(WK_SWIFT_ACTIVE_COMPILATION_CONDITIONS_$(WK_SUPPORTS_SWIFT_OBJCXX_INTEROP));
-WK_SWIFT_ACTIVE_COMPILATION_CONDITIONS_ = ;
-WK_SWIFT_ACTIVE_COMPILATION_CONDITIONS_NO = ;
-WK_SWIFT_ACTIVE_COMPILATION_CONDITIONS_YES = ENABLE_CXX_INTEROP;
-
-SWIFT_OBJC_INTEROP_MODE = $(SWIFT_OBJC_INTEROP_MODE_SUPPORTS_SWIFT_OBJCXX_INTEROP_$(WK_SUPPORTS_SWIFT_OBJCXX_INTEROP));
-SWIFT_OBJC_INTEROP_MODE_SUPPORTS_SWIFT_OBJCXX_INTEROP_YES = objcxx;
-SWIFT_OBJC_INTEROP_MODE_SUPPORTS_SWIFT_OBJCXX_INTEROP_NO = $(inherited);
-
-_SWIFT_EXPLICIT_MODULES_ALLOW_CXX_INTEROP = $(WK_SUPPORTS_SWIFT_OBJCXX_INTEROP);
-
-OTHER_SWIFT_FLAGS = $(inherited) @$(BUILT_PRODUCTS_DIR)/DerivedSources/TestWebKitAPI/platform-enabled-swift-args.$(arch).resp $(OTHER_SWIFT_FLAGS_SUPPORTS_SWIFT_OBJCXX_INTEROP_$(WK_SUPPORTS_SWIFT_OBJCXX_INTEROP));
-OTHER_SWIFT_FLAGS_SUPPORTS_SWIFT_OBJCXX_INTEROP_YES = -Xcc -std=c++2b -no-verify-emitted-module-interface;
-OTHER_SWIFT_FLAGS_SUPPORTS_SWIFT_OBJCXX_INTEROP_NO = ;
+OTHER_SWIFT_FLAGS = $(inherited) @$(BUILT_PRODUCTS_DIR)/DerivedSources/TestWebKitAPI/platform-enabled-swift-args.$(arch).resp -Xcc -std=c++2b -no-verify-emitted-module-interface;

@@ -125,8 +125,8 @@ struct AXTreeData {
     void dumpToStderr() const
     {
         for (const String& warning : warnings)
-            SAFE_FPRINTF(stderr, "WARNING: %s\n", warning.utf8());
-        SAFE_FPRINTF(stderr, "==AX Trees (PID %d)==\n%s\n%s\n", getpid(), liveTree.utf8(), isolatedTree.utf8());
+            SAFE_FPRINTF(stderr, "WARNING: %s\n", makeUTF8CString(warning));
+        SAFE_FPRINTF(stderr, "==AX Trees (PID %d)==\n%s\n%s\n", getpid(), makeUTF8CString(liveTree), makeUTF8CString(isolatedTree));
     }
 };
 
@@ -244,6 +244,10 @@ public:
     // Returns the root object for a specific frame.
     WEBCORE_EXPORT AXCoreObject* rootObjectForFrame(LocalFrame&);
     AccessibilityObject* rootWebArea();
+    // Called when a subframe hosted by another process moves to yet another process.
+    WEBCORE_EXPORT void remoteFrameDidChangeProcess(RemoteFrame&);
+    // Called when this frame's content becomes reachable from its parent process, after focus may already have settled in it.
+    WEBCORE_EXPORT void repostFocusedUIElementChanged();
 #if ENABLE(ACCESSIBILITY_LOCAL_FRAME)
     WEBCORE_EXPORT void setFrameInheritedState(LocalFrame&, const InheritedFrameState&);
     WEBCORE_EXPORT void setFrameGeometry(LocalFrame&, const AXFrameGeometry&);
@@ -566,8 +570,8 @@ public:
     static bool shouldSpellCheck() { return true; }
 #endif
 
-    WEBCORE_EXPORT AccessibilityObject* focusedObjectForPage(const Page*);
-    WEBCORE_EXPORT AccessibilityObject* focusedObjectForLocalFrame();
+    WEBCORE_EXPORT RefPtr<AccessibilityObject> focusedObjectForPage(const Page*);
+    WEBCORE_EXPORT RefPtr<AccessibilityObject> focusedObjectForLocalFrame();
 
     // Enhanced user interface accessibility can be toggled by the assistive technology.
     WEBCORE_EXPORT static void setEnhancedUserInterfaceAccessibility(bool flag);
@@ -594,7 +598,7 @@ public:
     static bool shouldServeInitialCachedFrame();
 #endif
 
-    const Element* rootAXEditableElement(const Node*);
+    RefPtr<Element> rootAXEditableElement(const Node*);
     bool elementIsTextControl(const Element&);
 
     AccessibilityObject* objectForID(const AXID id) const { return m_objects.get(id); }
@@ -927,7 +931,7 @@ private:
     AccessibilityObject* getIncludingAncestors(RenderObject&) const;
 
     // The AX focus is more finegrained than the notion of focused Node. This method handles those cases where the focused AX object is a descendant or a sub-part of the focused Node.
-    AccessibilityObject* focusedObjectForNode(Node*);
+    RefPtr<AccessibilityObject> focusedObjectForNode(Node*);
     static AccessibilityObject* focusedImageMapUIElement(HTMLAreaElement&);
 
     void notificationPostTimerFired();
@@ -995,7 +999,7 @@ private:
     // Returns the AXLocalFrame in this cache's tree that proxies the direct child frame leading toward
     // the focused subframe, or nullptr if focus is not in a descendant local frame. Resolves the frame
     // owner element via TreeScope::focusedElementInScope() (as Document::activeElement() does).
-    AccessibilityObject* localFrameLeadingToFocusedFrame();
+    RefPtr<AccessibilityObject> localFrameLeadingToFocusedFrame();
 #endif
     void handleMenuListValueChanged(Element&);
     void handleTextChanged(AccessibilityObject*);
@@ -1192,7 +1196,7 @@ private:
     std::optional<WeakPtr<Element, WeakPtrImplWithEventTargetData>> m_suppressedFocusChange;
     WeakHashSet<AccessibilityObject> m_deferredUnconnectedObjects;
 #if PLATFORM(MAC)
-    HashMap<PreSortedObjectType, Vector<Ref<AccessibilityObject>>, IntHash<PreSortedObjectType>, WTF::StrongEnumHashTraits<PreSortedObjectType>> m_deferredUnsortedObjects;
+    HashMap<PreSortedObjectType, Vector<Ref<AccessibilityObject>>, IntHash<PreSortedObjectType>> m_deferredUnsortedObjects;
     Vector<WeakPtr<Document, WeakPtrImplWithEventTargetData>> m_deferredDocumentsWithNewRenderTrees;
 #endif
     Vector<DeferredNotificationData> m_deferredNotifications;

@@ -86,7 +86,7 @@ public:
 
     String title() const override;
     virtual bool supportsMarkers() const { return false; }
-    bool hasRelativeLengths() const { return m_selfHasRelativeLengths || !m_childElementsWithRelativeLengths.isEmptyIgnoringNullReferences(); }
+    bool hasRelativeLengths() const { return m_selfHasRelativeLengths || !m_childElementsWithRelativeLengths.computeIsEmpty(); }
     virtual bool needsPendingResourceHandling() const { return true; }
     NODELETE bool instanceUpdatesBlocked() const;
     NODELETE void setInstanceUpdatesBlocked(bool);
@@ -117,7 +117,7 @@ public:
     virtual AffineTransform* supplementalTransform() const { return nullptr; }
 
     inline void setAnimatedSVGAttributesAreDirty();
-    inline void setPresentationalHintStyleIsDirty();
+    void invalidateStyleForPresentationAttributeChangedWithoutNotification();
     void updateSVGRendererForElementChange(Style::SVGRendererUpdateType = Style::SVGRendererUpdateType { });
 
     // The instances of an element are clones made in shadow trees to implement <use>.
@@ -162,8 +162,6 @@ public:
 
     bool hasTagName(const SVGQualifiedName& name) const { return hasLocalName(name.localName()); }
 
-    void callClearTarget() { clearTarget(); }
-
     class InstanceUpdateBlocker;
     class InstanceInvalidationGuard;
 
@@ -193,7 +191,7 @@ public:
 
     // These are needed for the RenderTree, animation and DOM.
     inline AtomString className() const; // Defined in SVGElementInlines.h
-    SVGAnimatedString& classNameAnimated() { return m_className; }
+    SVGAnimatedString& classNameAnimated() LIFETIME_BOUND { return m_className; }
 
     SVGConditionalProcessingAttributes& conditionalProcessingAttributes();
     NODELETE SVGConditionalProcessingAttributes* conditionalProcessingAttributesIfExists() const;

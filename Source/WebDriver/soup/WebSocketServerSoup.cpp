@@ -52,9 +52,9 @@ static bool soupServerListen(SoupServer* server, const String& host, unsigned po
     if (host == "all"_s)
         return soup_server_listen_all(server, port, options, error);
 
-    GRefPtr<GSocketAddress> address = adoptGRef(g_inet_socket_address_new_from_string(host.utf8().legacyCStringPointer(), port));
+    GRefPtr<GSocketAddress> address = adoptGRef(g_inet_socket_address_new_from_string(makeUTF8CString(host).legacyCStringPointer(), port));
     if (!address) {
-        SAFE_G_SET_ERROR(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, "Invalid host IP address '%s'", host.utf8());
+        SAFE_G_SET_ERROR(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT, "Invalid host IP address '%s'", makeUTF8CString(host));
         return false;
     }
 
@@ -71,11 +71,11 @@ static void handleIncomingHandshake(SoupServer*, SoupServerMessage* message, con
     auto originHeader = String::fromLatin1(soup_message_headers_get_one(requestHeaders, "Origin"));
     auto result = webSocketServer->messageHandler().validateHandshakeHeaders(hostHeader, originHeader);
     if (!result) {
-        RELEASE_LOG_ERROR(WebDriverBiDi, "Rejected WebSocket handshake: %s", result.error().utf8());
+        RELEASE_LOG_ERROR(WebDriverBiDi, "Rejected WebSocket handshake: %s", makeUTF8CString(result.error()));
         auto response = HTTPRequestHandler::rejectedRequestResponse(result.error());
         auto responseCharacters = byteCast<char>(response.data.span());
         soup_server_message_set_status(message, response.statusCode, nullptr);
-        soup_server_message_set_response(message, response.contentType.utf8().legacyCStringPointer(), SOUP_MEMORY_COPY, responseCharacters.data(), responseCharacters.size());
+        soup_server_message_set_response(message, makeUTF8CString(response.contentType).legacyCStringPointer(), SOUP_MEMORY_COPY, responseCharacters.data(), responseCharacters.size());
         return;
     }
 
@@ -99,10 +99,24 @@ static void handleIncomingHandshake(SoupServer*, SoupServerMessage* message, con
     RELEASE_LOG(WebDriverBiDi, "Error during handshake, sending error response: %s", errorResponse.data);
     soup_server_message_set_status(message, errorResponse.statusCode, nullptr);
     auto* responseHeaders = soup_server_message_get_response_headers(message);
-    soup_message_headers_append(responseHeaders, "Content-Type", errorResponse.contentType.utf8().legacyCStringPointer());
+    soup_message_headers_append(responseHeaders, "Content-Type", makeUTF8CString(errorResponse.contentType).legacyCStringPointer());
     soup_message_headers_append(responseHeaders, "Cache-Control", "no-cache");
     auto* responseBody = soup_server_message_get_response_body(message);
     soup_message_body_append(responseBody, SOUP_MEMORY_COPY, errorResponse.data.data(), errorResponse.data.length());
+}
+
+static void sendTextMessage(SoupWebsocketConnection* connection, std::span<const uint8_t> payload)
+{
+    // A reply can complete after session cleanup or the peer started closing the connection, and
+    // libsoup rejects sends on a connection that is no longer open.
+    if (soup_websocket_connection_get_state(connection) != SOUP_WEBSOCKET_STATE_OPEN) {
+        RELEASE_LOG(WebDriverBiDi, "Dropping message for a WebSocket connection that is not open");
+        return;
+    }
+
+    GRefPtr rawMessage = gBytesNew(payload);
+    // Using send_message to avoid dealing with null chars in the middle of the message
+    soup_websocket_connection_send_message(connection, SOUP_WEBSOCKET_DATA_TEXT, rawMessage.get());
 }
 
 static void handleWebSocketMessage(SoupWebsocketConnection* connection, SoupWebsocketDataType messageType, GBytes* message, gpointer userData)
@@ -111,8 +125,7 @@ static void handleWebSocketMessage(SoupWebsocketConnection* connection, SoupWebs
     if (messageType != SOUP_WEBSOCKET_DATA_TEXT) {
         RELEASE_LOG(WebDriverBiDi, "websocket message handler received non-text message. error return");
         auto errorReply = WebSocketMessageHandler::Message::fail(CommandResult::ErrorCode::InvalidArgument, std::nullopt, { "Non-text message received"_s });
-        GRefPtr rawMessage = gBytesNew(errorReply.payload.span());
-        soup_websocket_connection_send_message(connection, SOUP_WEBSOCKET_DATA_TEXT, rawMessage.get());
+        sendTextMessage(connection, asBytes(errorReply.payload.span()));
         return;
     }
     auto webSocketServer = static_cast<WebSocketServer*>(userData);
@@ -125,11 +138,14 @@ static void handleWebSocketMessage(SoupWebsocketConnection* connection, SoupWebs
             RELEASE_LOG(WebDriverBiDi, "No connection found when trying to send message: %s", message.payload);
             return;
         }
-        GRefPtr rawMessage = gBytesNew(message.payload.span());
-        // Using send_message to avoid dealing with null chars in the middle of the message
-        soup_websocket_connection_send_message(message.connection.get(), SOUP_WEBSOCKET_DATA_TEXT, rawMessage.get());
+        sendTextMessage(message.connection.get(), asBytes(message.payload.span()));
     });
 }
+
+// The same limit as the Cocoa HTTP server's for a classic command body. Each message is escaped again as
+// a JSON string before it is relayed to the browser, which can make it several times larger, so a
+// higher cap risks a failed allocation or a relay message over SocketConnection's 512 MB limit.
+static constexpr uint64_t maximumIncomingMessageSize = 64 * MB;
 
 static void handleWebSocketConnection(SoupServer*, SoupServerMessage*, const char* path, SoupWebsocketConnection* connection, gpointer userData)
 {
@@ -142,6 +158,14 @@ static void handleWebSocketConnection(SoupServer*, SoupServerMessage*, const cha
         auto connectionForKey = WebSocketMessageHandler::Connection(connection);
         webSocketServer->addConnection({ connection }, sessionId);
     }
+
+    // SoupServer fails the connection on any message over 128 KiB by default. BiDi commands can carry
+    // much more than that, such as large script.callFunction arguments.
+    soup_websocket_connection_set_max_incoming_payload_size(connection, maximumIncomingMessageSize);
+#if SOUP_CHECK_VERSION(3, 7, 1)
+    // Since 3.7.1, SoupServer also limits a whole message to 128 KiB.
+    soup_websocket_connection_set_max_total_message_size(connection, maximumIncomingMessageSize);
+#endif
 
     g_signal_connect(connection, "closed", G_CALLBACK(+[](SoupWebsocketConnection* connection, gpointer userData) {
         auto webSocketServer = static_cast<WebSocketServer*>(userData);
@@ -194,9 +218,8 @@ std::optional<String> WebSocketServer::listen(const String& host, unsigned port)
 void WebSocketServer::sendMessage(WebSocketMessageHandler::Connection connection, const String& message)
 {
     ASSERT(connection);
-    RELEASE_LOG(WebDriverBiDi, "Sending message: %s", message.utf8());
-    GRefPtr rawMessage = gBytesNew(message.utf8().span());
-    soup_websocket_connection_send_message(connection.get(), SOUP_WEBSOCKET_DATA_TEXT, rawMessage.get());
+    RELEASE_LOG(WebDriverBiDi, "Sending message: %s", makeUTF8CString(message));
+    sendTextMessage(connection.get(), asBytes(makeUTF8CString(message).span()));
 }
 
 void WebSocketServer::disconnect()
@@ -209,19 +232,33 @@ void WebSocketServer::disconnect()
             continue;
         g_signal_handlers_disconnect_by_data(connection.get(), this);
     }
+    for (const auto& connection : m_staticConnections)
+        g_signal_handlers_disconnect_by_data(connection.get(), this);
 
     soup_server_disconnect(m_soupServer.get());
     m_soupServer = nullptr;
 }
 
-void WebSocketServer::disconnectSession(const String& sessionId)
+void WebSocketServer::closeSessionConnection(const WebSocketMessageHandler::Connection& connection)
 {
-    auto connection = this->connection(sessionId);
-    if (!connection || !connection->get())
+    auto* webSocket = connection.get();
+    if (!webSocket)
         return;
 
-    soup_websocket_connection_close(connection->get(), SOUP_WEBSOCKET_CLOSE_NORMAL, nullptr);
-    g_signal_handlers_disconnect_by_data(connection->get(), this);
+    g_signal_handlers_disconnect_by_data(webSocket, this);
+    if (soup_websocket_connection_get_state(webSocket) == SOUP_WEBSOCKET_STATE_CLOSED)
+        return;
+
+    // The server holds the only reference to the connection, and dropping it closes the stream
+    // at once, without the closing handshake. Keep a reference until the connection is closed.
+    g_object_ref(webSocket);
+    g_signal_connect(webSocket, "closed", G_CALLBACK(+[](SoupWebsocketConnection* closedWebSocket, gpointer) {
+        g_object_unref(closedWebSocket);
+    }), nullptr);
+
+    // The closing handshake has started already if the client began it.
+    if (soup_websocket_connection_get_state(webSocket) == SOUP_WEBSOCKET_STATE_OPEN)
+        soup_websocket_connection_close(webSocket, SOUP_WEBSOCKET_CLOSE_NORMAL, nullptr);
 }
 
 } // namespace WebDriver

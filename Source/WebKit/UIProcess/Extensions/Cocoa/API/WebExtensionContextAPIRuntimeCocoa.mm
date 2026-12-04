@@ -476,12 +476,14 @@ void WebExtensionContext::runtimeConnectNative(const String& applicationID, WebE
         completionHandler({ });
 
         sendQueuedNativePortMessagesIfNeeded(channelIdentifier);
+        fireQueuedPortMessageEventsIfNeeded(sourceContentWorldType, channelIdentifier);
         firePortDisconnectEventIfNeeded(sourceContentWorldType, targetContentWorldType, channelIdentifier);
         clearQueuedPortMessages(targetContentWorldType, channelIdentifier);
+        clearQueuedPortMessages(sourceContentWorldType, channelIdentifier);
     }).get()];
 }
 
-void WebExtensionContext::runtimeWebPageSendMessage(const String& extensionID, const String& messageJSON, const WebExtensionMessageSenderParameters& senderParameters, CompletionHandler<void(std::expected<String, WebExtensionError>&&)>&& completionHandler)
+void WebExtensionContext::runtimeWebPageSendMessage(const String& extensionID, const WebExtensionMessage& message, const WebExtensionMessageSenderParameters& senderParameters, CompletionHandler<void(std::expected<WebExtensionMessage, WebExtensionError>&&)>&& completionHandler)
 {
     RefPtr extensionController = this->extensionController();
     if (!extensionController) {
@@ -491,7 +493,8 @@ void WebExtensionContext::runtimeWebPageSendMessage(const String& extensionID, c
 
     RefPtr destinationExtension = extensionController->extensionContext(extensionID);
     RefPtr tab = getTab(senderParameters.pageProxyIdentifier);
-    if (!destinationExtension || !tab) {
+    bool isOffscreenSender = isOffscreenPage(senderParameters.pageProxyIdentifier);
+    if (!destinationExtension || (!tab && !isOffscreenSender)) {
         callAfterRandomDelay([completionHandler = WTF::move(completionHandler)]() mutable {
             completionHandler({ });
         });
@@ -500,7 +503,7 @@ void WebExtensionContext::runtimeWebPageSendMessage(const String& extensionID, c
     }
 
     WebExtensionMessageSenderParameters completeSenderParameters = senderParameters;
-    completeSenderParameters.tabParameters = tab->parameters();
+    completeSenderParameters.tabParameters = tab ? std::optional(tab->parameters()) : std::nullopt;
     completeSenderParameters.windowIdentifier = windowIdentifierForPage(senderParameters.pageProxyIdentifier);
 
     auto url = completeSenderParameters.url;
@@ -524,18 +527,16 @@ void WebExtensionContext::runtimeWebPageSendMessage(const String& extensionID, c
             return;
         }
 
-        auto callbackAggregator = EagerCallbackAggregator<void(std::expected<String, WebExtensionError>)>::create(WTF::move(completionHandler), { });
+        auto callbackAggregator = EagerCallbackAggregator<void(std::expected<WebExtensionMessage, WebExtensionError>)>::create(WTF::move(completionHandler), { });
 
         for (auto& process : mainWorldProcesses) {
-            process->sendWithAsyncReply(Messages::WebExtensionContextProxy::DispatchRuntimeMessageEvent(WebExtensionContentWorldType::Main, WebExtensionMessage { messageJSON }, std::nullopt, completeSenderParameters, resolvedUserGesture), [callbackAggregator](std::optional<WebExtensionMessage>&& reply) {
+            process->sendWithAsyncReply(Messages::WebExtensionContextProxy::DispatchRuntimeMessageEvent(WebExtensionContentWorldType::Main, message, std::nullopt, completeSenderParameters, resolvedUserGesture), [callbackAggregator](std::optional<WebExtensionMessage>&& reply) {
                 // A missing reply means no listeners replied. Don't call the callbackAggregator
                 // to give other listeners in a different process a chance to reply.
                 if (!reply)
                     return;
 
-                // Replies to a web page are always JSON.
-                if (auto replyJSON = reply->json())
-                    callbackAggregator.get()(WTF::move(*replyJSON));
+                callbackAggregator.get()(WTF::move(*reply));
             }, identifier());
         }
     });
@@ -556,7 +557,8 @@ void WebExtensionContext::runtimeWebPageConnect(const String& extensionID, WebEx
 
     RefPtr destinationExtension = extensionController->extensionContext(extensionID);
     RefPtr tab = getTab(senderParameters.pageProxyIdentifier);
-    if (!destinationExtension || !tab) {
+    bool isOffscreenSender = isOffscreenPage(senderParameters.pageProxyIdentifier);
+    if (!destinationExtension || (!tab && !isOffscreenSender)) {
         callAfterRandomDelay([=, this, protectedThis = Ref { *this }, completionHandler = WTF::move(completionHandler)]() mutable {
             completionHandler({ });
             firePortDisconnectEventIfNeeded(sourceContentWorldType, targetContentWorldType, channelIdentifier);
@@ -567,7 +569,7 @@ void WebExtensionContext::runtimeWebPageConnect(const String& extensionID, WebEx
     }
 
     WebExtensionMessageSenderParameters completeSenderParameters = senderParameters;
-    completeSenderParameters.tabParameters = tab->parameters();
+    completeSenderParameters.tabParameters = tab ? std::optional(tab->parameters()) : std::nullopt;
     completeSenderParameters.windowIdentifier = windowIdentifierForPage(senderParameters.pageProxyIdentifier);
 
     auto url = completeSenderParameters.url;

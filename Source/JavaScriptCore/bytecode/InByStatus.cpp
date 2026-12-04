@@ -33,6 +33,7 @@
 #include "ICStatusUtils.h"
 #include "InlineCacheCompiler.h"
 #include "PropertyInlineCache.h"
+#include <wtf/Borrow.h>
 #include <wtf/ListDump.h>
 #include <wtf/TZoneMallocInlines.h>
 
@@ -216,6 +217,9 @@ InByStatus InByStatus::computeForPropertyInlineCacheWithoutExitSiteFeedback(cons
                     return InByStatus(TakesSlowPath);
                 }
 
+                if ((access.type() == AccessCase::InMiss) == isValidOffset(complexGetStatus.offset()))
+                    return InByStatus(TakesSlowPath);
+
                 InByVariant variant(
                     access.identifier(), StructureSet(structure), complexGetStatus.offset(),
                     complexGetStatus.conditionSet());
@@ -345,7 +349,7 @@ void InByStatus::dump(PrintStream& out) const
         out.print("TakesSlowPath");
         break;
     }
-    out.print(", ", listDump(m_variants), ")");
+    out.print(", ", listDump(borrow(m_variants)), ")");
 }
 
 } // namespace JSC

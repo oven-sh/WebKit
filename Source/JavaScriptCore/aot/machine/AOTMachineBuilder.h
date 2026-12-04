@@ -86,6 +86,8 @@ public:
             block->m_hasOnlyOnePredecessor = true;
         }
         m_numbering.restore(fork.mark);
+        if (m_numbering.hasSuspended()) [[unlikely]]
+            beginScopeEpoch();
         begin(block);
     }
     bool canRestoreScope(const ScopeFork& fork) const { return m_numbering.canRestore(fork.mark); }
@@ -93,6 +95,8 @@ public:
     {
         sealPendingPatch();
         m_numbering.restore(fork.mark);
+        if (m_numbering.hasSuspended()) [[unlikely]]
+            beginScopeEpoch();
         begin(block);
     }
     ALWAYS_INLINE void appendToSuccessor(Block* block, const ScopeFork& fork)
@@ -105,8 +109,7 @@ public:
         }
         block->m_hasOnlyOnePredecessor = true;
         m_numbering.inheritScope(fork.mark);
-        ++m_scopeEpoch;
-        m_hasInheritedFindsInEpoch = false;
+        beginScopeEpoch();
         m_block = block;
     }
 
@@ -141,8 +144,8 @@ public:
             int conversions { 0 };
             unsigned operations { 0 };
         };
-        UncheckedKeyHashMap<Operation*, Cost> costs;
-        UncheckedKeyHashMap<Operation*, Operation*> made;
+        HashMap<Operation*, Cost> costs;
+        HashMap<Operation*, Operation*> made;
     };
     LowWords& lowWords() LIFETIME_BOUND { return m_lowWords; }
     JS_EXPORT_PRIVATE Operation* lowWord(Operation*);
@@ -225,6 +228,11 @@ private:
     Operation* findNumberedLoad(const NumberingKey&, uint32_t hash);
     Operation* noteIfInherited(const Numbering::Found&);
     void noteInheritedFind(const Operation*);
+    ALWAYS_INLINE void beginScopeEpoch()
+    {
+        ++m_scopeEpoch;
+        m_hasInheritedFindsInEpoch = false;
+    }
     ALWAYS_INLINE Operation* duplicateIfFusable(Operation* operand)
     {
         if (!wasFoundInInheritedScope(operand)) [[likely]]
@@ -315,7 +323,7 @@ private:
     bool m_isDuplicating { false };
     bool m_isVerifyingReusedLoad { false };
     Vector<HeapIndex, 2> m_heapsWrittenByOtherThreads;
-    UncheckedKeyHashMap<uint64_t, Vector<Operation*, 2>, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_numberedLoadsByPlace;
+    HashMap<uint64_t, Vector<Operation*, 2>, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_numberedLoadsByPlace;
     Function<void(Operation*)> m_verifierOfReusedLoads;
     LowWords m_lowWords;
     Origin m_origin;

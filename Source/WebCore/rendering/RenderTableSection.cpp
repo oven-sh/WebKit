@@ -27,14 +27,12 @@
 #include "config.h"
 #include "RenderTableSection.h"
 
-#include "BorderPainter.h"
 #include "Document.h"
 #include "HTMLFieldSetElement.h"
 #include "HTMLFormControlElement.h"
 #include "HTMLNames.h"
 #include "HitTestResult.h"
 #include "PaintInfo.h"
-#include "PaintInfoInlines.h"
 #include "RenderBoxInlines.h"
 #include "RenderBoxModelObjectInlines.h"
 #include "RenderChildIterator.h"
@@ -50,6 +48,8 @@
 #include "RenderTreeBuilder.h"
 #include "RenderView.h"
 #include "StylePrimitiveNumericTypes+Evaluation.h"
+#include "TableHitTester.h"
+#include "TablePainter.h"
 #include <limits>
 #include <ranges>
 #include <wtf/HashSet.h>
@@ -64,7 +64,6 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(RenderTableSection);
 
 // Those 2 variables are used to balance the memory consumption vs the repaint time on big tables.
 static const unsigned gMinTableSizeToUseFastPaintPathWithOverflowingCell = 75 * 75;
-static const float gMaxAllowedOverflowingCellRatioForFastPaintPath = 0.1f;
 
 static inline void setRowLogicalHeightToRowStyleLogicalHeight(RenderTableSection::RowStruct& row)
 {
@@ -90,14 +89,14 @@ static inline void updateLogicalHeightForCell(RenderTableSection::RowStruct& row
     }
 }
 
-RenderTableSection::RenderTableSection(Element& element, Style::ComputedStyle&& style)
+RenderTableSection::RenderTableSection(Element& element, UniqueRef<Style::ComputedStyle>&& style)
     : RenderBox(Type::TableSection, element, WTF::move(style))
 {
     setInline(false);
     ASSERT(isRenderTableSection());
 }
 
-RenderTableSection::RenderTableSection(Document& document, Style::ComputedStyle&& style)
+RenderTableSection::RenderTableSection(Document& document, UniqueRef<Style::ComputedStyle>&& style)
     : RenderBox(Type::TableSection, document, WTF::move(style))
 {
     setInline(false);
@@ -117,7 +116,7 @@ void RenderTableSection::styleDidChange(Style::Difference diff, const Style::Com
     propagateStyleToAnonymousChildren(StylePropagationType::AllChildren);
 
     if (CheckedPtr table = this->table(); table && oldStyle)
-        table->invalidateCollapsedBordersAfterStyleChangeIfNeeded(*oldStyle, style());
+        table->invalidateCollapsedBordersAfterStyleChangeIfNeeded(*oldStyle, protect(style()));
 }
 
 void RenderTableSection::willBeRemovedFromTree()
@@ -195,11 +194,11 @@ void RenderTableSection::addCell(RenderTableCell* cell, RenderTableRow* row)
     while (cSpan) {
         unsigned currentSpan;
         if (m_cCol >= nCols) {
-            table()->appendColumn(cSpan);
+            protect(table())->appendColumn(cSpan);
             currentSpan = cSpan;
         } else {
             if (cSpan < columns[m_cCol].span)
-                table()->splitColumn(m_cCol, cSpan);
+                protect(table())->splitColumn(m_cCol, cSpan);
             currentSpan = columns[m_cCol].span;
         }
         for (unsigned r = 0; r < rSpan; r++) {
@@ -234,7 +233,7 @@ LayoutUnit RenderTableSection::calcRowLogicalHeight()
 
     ASSERT(!needsLayout());
 
-    RenderTableCell* cell;
+    CheckedPtr<RenderTableCell> cell;
 
     // We ignore the border-spacing on any non-top section as it is already included in the previous section's last row position.
     LayoutUnit spacing;
@@ -279,7 +278,7 @@ LayoutUnit RenderTableSection::calcRowLogicalHeight()
                         CellStruct nextRowCell = cellAt(r + 1, col);
 
                         // We are trying to find that next row is valid or not.
-                        while (nextRowCell.cells.size() && nextRowCell.cells[0]->rowSpan() > 1 && nextRowCell.cells[0]->rowIndex() < (r + 1)) {
+                        while (nextRowCell.cells.size() && protect(nextRowCell.cells[0])->rowSpan() > 1 && nextRowCell.cells[0]->rowIndex() < (r + 1)) {
                             col++;
                             if (col < totalCols)
                                 nextRowCell = cellAt(r + 1, col);
@@ -391,7 +390,7 @@ void RenderTableSection::layout()
         // if there was a column logical width change.
         for (size_t startColumn = 0; startColumn < numberOfColumns; ++startColumn) {
             auto& currentColumn = columnList[startColumn];
-            auto* cell = currentColumn.primaryCell();
+            CheckedPtr cell = currentColumn.primaryCell();
             if (!cell || currentColumn.inColSpan)
                 continue;
 
@@ -611,7 +610,7 @@ void RenderTableSection::layoutRows()
     auto numberOfRows = m_grid.size();
 
     // Set the width of our section now.  The rows will also be this width.
-    setLogicalWidth(table()->contentBoxLogicalWidth());
+    setLogicalWidth(protect(table())->contentBoxLogicalWidth());
     m_forceSlowPaintPathWithOverflowingCell = false;
 
     LayoutUnit vspacing = table()->vBorderSpacing();
@@ -626,7 +625,7 @@ void RenderTableSection::layoutRows()
 
             for (size_t columnIndex = 0; columnIndex < numberOfEffectiveColumns; columnIndex++) {
                 CellStruct& cs = cellAt(rowIndex, columnIndex);
-                RenderTableCell* cell = cs.primaryCell();
+                CheckedPtr cell = cs.primaryCell();
 
                 if (!cell || cs.inColSpan)
                     continue;
@@ -760,7 +759,7 @@ void RenderTableSection::computeOverflowFromCells(unsigned totalRows, unsigned n
     clearOverflow();
     m_overflowingCells.clear();
     unsigned totalCellsCount = nEffCols * totalRows;
-    unsigned maxAllowedOverflowingCellsCount = totalCellsCount < gMinTableSizeToUseFastPaintPathWithOverflowingCell ? 0 : gMaxAllowedOverflowingCellRatioForFastPaintPath * totalCellsCount;
+    unsigned maxAllowedOverflowingCellsCount = totalCellsCount < gMinTableSizeToUseFastPaintPathWithOverflowingCell ? 0 : maxAllowedOverflowingCellRatioForFastPaintPath * totalCellsCount;
 
 #if ASSERT_ENABLED
     bool hasOverflowingCell = false;
@@ -772,7 +771,7 @@ void RenderTableSection::computeOverflowFromCells(unsigned totalRows, unsigned n
             addOverflowFromContainedBox(*row);
         for (unsigned c = 0; c < nEffCols; c++) {
             CellStruct& cs = cellAt(r, c);
-            RenderTableCell* cell = cs.primaryCell();
+            CheckedPtr cell = cs.primaryCell();
             if (!cell || cs.inColSpan)
                 continue;
             if (r < totalRows - 1 && cell == primaryCellAt(r + 1, c))
@@ -807,36 +806,37 @@ LayoutUnit RenderTableSection::calcBlockDirectionOuterBorder(BlockBorderSide sid
     if (sectionBorder.hasHiddenStyle())
         return -1;
 
-    auto deviceScaleFactor = style().deviceScaleFactor();
+    auto deviceScaleFactor = document().deviceScaleFactor();
     if (sectionBorder.hasVisibleStyle())
         borderWidth = Style::evaluate<float>(sectionBorder.width, style().usedZoomForLength(), deviceScaleFactor);
 
-    const RenderTableRow* row = (side == BlockBorderSide::BorderBefore) ? firstRow() : lastRow();
-    auto& rowStyle = row->style();
-    const BorderValue& rowBorder = (side == BlockBorderSide::BorderBefore) ? rowStyle.borderBefore(writingMode) : rowStyle.borderAfter(writingMode);
+    CheckedPtr<const RenderTableRow> row = (side == BlockBorderSide::BorderBefore) ? firstRow() : lastRow();
+    CheckedRef rowStyle = row->style();
+    const BorderValue& rowBorder = (side == BlockBorderSide::BorderBefore) ? rowStyle->borderBefore(writingMode) : rowStyle->borderAfter(writingMode);
 
     if (rowBorder.hasHiddenStyle())
         return -1;
 
     if (rowBorder.hasVisibleStyle()) {
-        float rowBorderWidth = Style::evaluate<float>(rowBorder.width, rowStyle.usedZoomForLength(), deviceScaleFactor);
+        float rowBorderWidth = Style::evaluate<float>(rowBorder.width, rowStyle->usedZoomForLength(), deviceScaleFactor);
         if (rowBorderWidth > borderWidth)
             borderWidth = rowBorderWidth;
     }
 
     bool allHidden = true;
     unsigned rowIndex = (side == BlockBorderSide::BorderBefore) ? 0 : (m_grid.size() - 1);
+    CheckedPtr table = this->table();
     for (unsigned c = 0; c < totalCols; c++) {
         const CellStruct& current = cellAt(rowIndex, c);
         if (current.inColSpan || !current.hasCells())
             continue;
 
         // FIXME: Make this work with perpendicular and flipped cells.
-        auto& cellBorderStyle = current.primaryCell()->style();
-        const BorderValue& cellBorder = (side == BlockBorderSide::BorderBefore) ? cellBorderStyle.borderBefore(writingMode) : cellBorderStyle.borderAfter(writingMode);
+        CheckedRef cellBorderStyle = current.primaryCell()->style();
+        const BorderValue& cellBorder = (side == BlockBorderSide::BorderBefore) ? cellBorderStyle->borderBefore(writingMode) : cellBorderStyle->borderAfter(writingMode);
 
         // FIXME: Don't repeat for the same col group
-        RenderTableCol* colGroup = table()->colElement(c);
+        CheckedPtr colGroup = table->colElement(c);
         if (colGroup) {
             auto& colGroupStyle = colGroup->style();
             const BorderValue& colBorder = (side == BlockBorderSide::BorderBefore) ? colGroupStyle.borderBefore(writingMode) : colGroupStyle.borderAfter(writingMode);
@@ -851,7 +851,7 @@ LayoutUnit RenderTableSection::calcBlockDirectionOuterBorder(BlockBorderSide sid
                     borderWidth = colBorderWidth;
             }
             if (cellBorder.hasVisibleStyle()) {
-                float cellBorderWidth = Style::evaluate<float>(cellBorder.width, cellBorderStyle.usedZoomForLength(), deviceScaleFactor);
+                float cellBorderWidth = Style::evaluate<float>(cellBorder.width, cellBorderStyle->usedZoomForLength(), deviceScaleFactor);
                 if (cellBorderWidth > borderWidth)
                     borderWidth = cellBorderWidth;
             }
@@ -861,7 +861,7 @@ LayoutUnit RenderTableSection::calcBlockDirectionOuterBorder(BlockBorderSide sid
             allHidden = false;
 
             if (cellBorder.hasVisibleStyle()) {
-                float cellBorderWidth = Style::evaluate<float>(cellBorder.width, cellBorderStyle.usedZoomForLength(), deviceScaleFactor);
+                float cellBorderWidth = Style::evaluate<float>(cellBorder.width, cellBorderStyle->usedZoomForLength(), deviceScaleFactor);
                 if (cellBorderWidth > borderWidth)
                     borderWidth = cellBorderWidth;
             }
@@ -886,12 +886,12 @@ LayoutUnit RenderTableSection::calcInlineDirectionOuterBorder(InlineBorderSide s
     if (sectionBorder.hasHiddenStyle())
         return -1;
 
-    auto deviceScaleFactor = style().deviceScaleFactor();
+    auto deviceScaleFactor = document().deviceScaleFactor();
     if (sectionBorder.hasVisibleStyle())
         borderWidth = Style::evaluate<float>(sectionBorder.width, style().usedZoomForLength(), deviceScaleFactor);
 
     unsigned colIndex = (side == InlineBorderSide::BorderStart) ? 0 : (totalCols - 1);
-    if (RenderTableCol* colGroup = table()->colElement(colIndex)) {
+    if (CheckedPtr colGroup = protect(table())->colElement(colIndex)) {
         auto& colGroupStyle = colGroup->style();
         const BorderValue& colBorder = (side == InlineBorderSide::BorderStart) ? colGroupStyle.borderStart(writingMode) : colGroupStyle.borderEnd(writingMode);
 
@@ -978,7 +978,7 @@ std::optional<LayoutUnit> RenderTableSection::baselineFromCellContentEdges(ItemP
     std::optional<LayoutUnit> result;
     for (size_t i = 0; i < row.size(); ++i) {
         const CellStruct& cs = row.at(i);
-        const RenderTableCell* cell = cs.primaryCell();
+        CheckedPtr cell = cs.primaryCell();
         // Only cells with content have a baseline
         if (cell && cell->contentBoxLogicalHeight()) {
             LayoutUnit candidate = m_rowPos[cell->rowIndex()] + cell->borderAndPaddingBefore() + cell->contentBoxLogicalHeight();
@@ -988,86 +988,11 @@ std::optional<LayoutUnit> RenderTableSection::baselineFromCellContentEdges(ItemP
     return result;
 }
 
-void RenderTableSection::paint(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
-{
-    ASSERT(!needsLayout());
-    // avoid crashing on bugs that cause us to paint with dirty layout
-    if (needsLayout())
-        return;
-    
-    unsigned totalRows = m_grid.size();
-    unsigned totalCols = table()->columns().size();
-
-    if (!totalRows || !totalCols)
-        return;
-
-    LayoutPoint adjustedPaintOffset = paintOffset + location();
-
-    PaintPhase phase = paintInfo.phase;
-    bool pushedClip = pushContentsClip(paintInfo, adjustedPaintOffset);
-    paintObject(paintInfo, adjustedPaintOffset);
-    if (pushedClip)
-        popContentsClip(paintInfo, phase, adjustedPaintOffset);
-
-    if ((phase == PaintPhase::Outline || phase == PaintPhase::SelfOutline) && usedStyle().visibility() == UsedVisibility::Visible)
-        paintOutline(paintInfo, LayoutRect(adjustedPaintOffset, borderBoxSize()));
-}
-
-NODELETE static inline bool compareCellPositions(const SingleThreadWeakPtr<RenderTableCell>& elem1, const SingleThreadWeakPtr<RenderTableCell>& elem2)
-{
-    return elem1->rowIndex() < elem2->rowIndex();
-}
-
-// This comparison is used only when we have overflowing cells as we have an unsorted array to sort. We thus need
-// to sort both on rows and columns to properly repaint.
-NODELETE static inline bool compareCellPositionsWithOverflowingCells(const SingleThreadWeakPtr<RenderTableCell>& elem1, const SingleThreadWeakPtr<RenderTableCell>& elem2)
-{
-    if (elem1->rowIndex() != elem2->rowIndex())
-        return elem1->rowIndex() < elem2->rowIndex();
-
-    return elem1->col() < elem2->col();
-}
-
-void RenderTableSection::paintCell(RenderTableCell* cell, PaintInfo& paintInfo, const LayoutPoint& paintOffset)
-{
-    auto& row = downcast<RenderTableRow>(*cell->parent());
-    auto rowBackgroundPaintOffset = flipForWritingModeForChild(row, paintOffset);
-    auto rowPaintOffset = rowBackgroundPaintOffset + row.location();
-    auto cellPoint = row.flipForWritingModeForChild(*cell, rowPaintOffset);
-    PaintPhase paintPhase = paintInfo.phase;
-
-    if (paintPhase == PaintPhase::BlockBackground || paintPhase == PaintPhase::ChildBlockBackground) {
-        // We need to handle painting a stack of backgrounds.  This stack (from bottom to top) consists of
-        // the column group, column, row group, row, and then the cell.
-
-        // Column groups and columns first.
-        // FIXME: Columns and column groups do not currently support opacity, and they are being painted "too late" in
-        // the stack, since we have already opened a transparency layer (potentially) for the table row group.
-        // Note that we deliberately ignore whether or not the cell has a layer, since these backgrounds paint "behind" the
-        // cell.
-        if (RenderTableCol* column = table()->colElement(cell->col())) {
-            if (RenderTableCol* columnGroup = column->enclosingColumnGroup())
-                cell->paintBackgroundsBehindCell(paintInfo, cellPoint, columnGroup, cellPoint);
-            cell->paintBackgroundsBehindCell(paintInfo, cellPoint, column, cellPoint);
-        }
-
-        // Paint the row group next.
-        cell->paintBackgroundsBehindCell(paintInfo, cellPoint, this, paintOffset);
-
-        // Paint the row next, but only if it doesn't have a layer.  If a row has a layer, it will be responsible for
-        // painting the row background for the cell.
-        if (!row.hasSelfPaintingLayer())
-            cell->paintBackgroundsBehindCell(paintInfo, cellPoint, &row, rowBackgroundPaintOffset);
-    }
-    if ((!cell->hasSelfPaintingLayer() && !row.hasSelfPaintingLayer()))
-        cell->paint(paintInfo, cellPoint);
-}
-
 LayoutRect RenderTableSection::logicalRectForWritingModeAndDirection(const LayoutRect& rect) const
 {
     LayoutRect tableAlignedRect(rect);
 
-    flipForWritingMode(tableAlignedRect);
+    physicalToBlockStartRelative(tableAlignedRect);
 
     if (!writingMode().isHorizontal())
         tableAlignedRect = tableAlignedRect.transposedRect();
@@ -1088,10 +1013,11 @@ CellSpan RenderTableSection::dirtiedRows(const LayoutRect& damageRect) const
     CellSpan coveredRows = spannedRows(damageRect, IncludeAllIntersectingCells);
 
     // To repaint the border we might need to repaint first or last row even if they are not spanned themselves.
-    if (coveredRows.start >= m_rowPos.size() - 1 && m_rowPos.last() + table()->outerBorderAfter() >= damageRect.y())
+    CheckedPtr table = this->table();
+    if (coveredRows.start >= m_rowPos.size() - 1 && m_rowPos.last() + table->outerBorderAfter() >= damageRect.y())
         --coveredRows.start;
 
-    if (!coveredRows.end && m_rowPos[0] - table()->outerBorderBefore() <= damageRect.maxY())
+    if (!coveredRows.end && m_rowPos[0] - table->outerBorderBefore() <= damageRect.maxY())
         ++coveredRows.end;
 
     return coveredRows;
@@ -1104,22 +1030,23 @@ CellSpan RenderTableSection::dirtiedColumns(const LayoutRect& damageRect) const
 
     CellSpan coveredColumns = spannedColumns(damageRect, IncludeAllIntersectingCells);
 
-    const Vector<LayoutUnit>& columnPos = table()->columnPositions();
+    CheckedPtr table = this->table();
+    const Vector<LayoutUnit>& columnPos = table->columnPositions();
     // To repaint the border we might need to repaint first or last column even if they are not spanned themselves.
-    if (coveredColumns.start >= columnPos.size() - 1 && columnPos.last() + table()->outerBorderEnd() >= damageRect.x())
+    if (coveredColumns.start >= columnPos.size() - 1 && columnPos.last() + table->outerBorderEnd() >= damageRect.x())
         --coveredColumns.start;
 
-    if (!coveredColumns.end && columnPos[0] - table()->outerBorderStart() <= damageRect.maxX())
+    if (!coveredColumns.end && columnPos[0] - table->outerBorderStart() <= damageRect.maxX())
         ++coveredColumns.end;
 
     return coveredColumns;
 }
 
-CellSpan RenderTableSection::spannedRows(const LayoutRect& flippedRect, ShouldIncludeAllIntersectingCells shouldIncludeAllIntersectionCells) const
+CellSpan RenderTableSection::spannedRows(const LayoutRect& tableAlignedRect, ShouldIncludeAllIntersectingCells shouldIncludeAllIntersectionCells) const
 {
     // Find the first row that starts after rect top.
-    unsigned nextRow = std::ranges::upper_bound(m_rowPos, flippedRect.y()) - m_rowPos.begin();
-    if (shouldIncludeAllIntersectionCells == IncludeAllIntersectingCells && nextRow && m_rowPos[nextRow - 1] == flippedRect.y())
+    unsigned nextRow = std::ranges::upper_bound(m_rowPos, tableAlignedRect.y()) - m_rowPos.begin();
+    if (shouldIncludeAllIntersectionCells == IncludeAllIntersectingCells && nextRow && m_rowPos[nextRow - 1] == tableAlignedRect.y())
         --nextRow;
 
     if (nextRow == m_rowPos.size())
@@ -1129,10 +1056,10 @@ CellSpan RenderTableSection::spannedRows(const LayoutRect& flippedRect, ShouldIn
 
     // Find the first row that starts after rect bottom.
     unsigned endRow;
-    if (m_rowPos[nextRow] >= flippedRect.maxY())
+    if (m_rowPos[nextRow] >= tableAlignedRect.maxY())
         endRow = nextRow;
     else {
-        endRow = std::upper_bound(m_rowPos.subspan(static_cast<int32_t>(nextRow)).data(), m_rowPos.end(), flippedRect.maxY()) - m_rowPos.begin();
+        endRow = std::upper_bound(m_rowPos.subspan(static_cast<int32_t>(nextRow)).data(), m_rowPos.end(), tableAlignedRect.maxY()) - m_rowPos.begin();
         if (endRow == m_rowPos.size())
             endRow = m_rowPos.size() - 1;
     }
@@ -1140,7 +1067,7 @@ CellSpan RenderTableSection::spannedRows(const LayoutRect& flippedRect, ShouldIn
     return CellSpan(startRow, endRow);
 }
 
-CellSpan RenderTableSection::spannedColumns(const LayoutRect& flippedRect, ShouldIncludeAllIntersectingCells shouldIncludeAllIntersectionCells) const
+CellSpan RenderTableSection::spannedColumns(const LayoutRect& tableAlignedRect, ShouldIncludeAllIntersectingCells shouldIncludeAllIntersectionCells) const
 {
     const Vector<LayoutUnit>& columnPos = table()->columnPositions();
 
@@ -1149,8 +1076,8 @@ CellSpan RenderTableSection::spannedColumns(const LayoutRect& flippedRect, Shoul
     // cell on the logical top/left.
     // upper_bound on the other hand properly returns the cell on the logical bottom/right, which also
     // matches the behavior of other browsers.
-    unsigned nextColumn = std::ranges::upper_bound(columnPos, flippedRect.x()) - columnPos.begin();
-    if (shouldIncludeAllIntersectionCells == IncludeAllIntersectingCells && nextColumn && columnPos[nextColumn - 1] == flippedRect.x())
+    unsigned nextColumn = std::ranges::upper_bound(columnPos, tableAlignedRect.x()) - columnPos.begin();
+    if (shouldIncludeAllIntersectionCells == IncludeAllIntersectingCells && nextColumn && columnPos[nextColumn - 1] == tableAlignedRect.x())
         --nextColumn;
 
     if (nextColumn == columnPos.size())
@@ -1160,10 +1087,10 @@ CellSpan RenderTableSection::spannedColumns(const LayoutRect& flippedRect, Shoul
 
     // Find the first column that starts after rect right.
     unsigned endColumn;
-    if (columnPos[nextColumn] >= flippedRect.maxX())
+    if (columnPos[nextColumn] >= tableAlignedRect.maxX())
         endColumn = nextColumn;
     else {
-        endColumn = std::upper_bound(columnPos.subspan(static_cast<int32_t>(nextColumn)).data(), columnPos.end(), flippedRect.maxX()) - columnPos.begin();
+        endColumn = std::upper_bound(columnPos.subspan(static_cast<int32_t>(nextColumn)).data(), columnPos.end(), tableAlignedRect.maxX()) - columnPos.begin();
         if (endColumn == columnPos.size())
             endColumn = columnPos.size() - 1;
     }
@@ -1175,27 +1102,17 @@ Color RenderTableSection::rowGroupBorderColor(CSSPropertyID borderColor) const
 {
     switch (borderColor) {
     case CSSPropertyID::BorderTopColor:
-        return style().visitedDependentBorderTopColorApplyingColorFilter();
+        return protect(style())->visitedDependentBorderTopColorApplyingColorFilter();
     case CSSPropertyID::BorderRightColor:
-        return style().visitedDependentBorderRightColorApplyingColorFilter();
+        return protect(style())->visitedDependentBorderRightColorApplyingColorFilter();
     case CSSPropertyID::BorderBottomColor:
-        return style().visitedDependentBorderBottomColorApplyingColorFilter();
+        return protect(style())->visitedDependentBorderBottomColorApplyingColorFilter();
     case CSSPropertyID::BorderLeftColor:
-        return style().visitedDependentBorderLeftColorApplyingColorFilter();
+        return protect(style())->visitedDependentBorderLeftColorApplyingColorFilter();
     default:
         ASSERT_NOT_REACHED();
         return Color::black;
     }
-}
-
-void RenderTableSection::paintRowGroupBorder(const PaintInfo& paintInfo, bool antialias, LayoutRect rect, BoxSide side, CSSPropertyID borderColor, BorderStyle borderStyle, BorderStyle tableBorderStyle)
-{
-    if (tableBorderStyle == BorderStyle::Hidden)
-        return;
-    rect.intersect(paintInfo.rect);
-    if (rect.isEmpty())
-        return;
-    BorderPainter::drawLineForBoxSide(paintInfo.context(), protect(document()), rect, side, rowGroupBorderColor(borderColor), borderStyle, 0, 0, antialias);
 }
 
 LayoutUnit RenderTableSection::offsetLeftForRowGroupBorder(RenderTableCell* cell, const LayoutRect& rowGroupRect, unsigned row)
@@ -1243,307 +1160,12 @@ LayoutUnit RenderTableSection::horizontalRowGroupBorderWidth(RenderTableCell* ce
     return m_rowPos[row + 1] - m_rowPos[row] + (isLastRow ? outerBorderLeft(table()->writingMode()) : !row ? outerBorderRight(table()->writingMode()) : 0_lu);
 }
 
-void RenderTableSection::paintRowGroupBorderIfRequired(const PaintInfo& paintInfo, const LayoutPoint& paintOffset, unsigned row, unsigned column, BoxSide borderSide, RenderTableCell* cell)
-{
-    if (table()->currentBorderValue()->precedence() > BorderPrecedence::RowGroup)
-        return;
-    if (paintInfo.context().paintingDisabled())
-        return;
-
-    const Style::ComputedStyle& style = this->style();
-    bool antialias = BorderPainter::shouldAntialiasLines(paintInfo.context());
-    LayoutRect rowGroupRect = LayoutRect(paintOffset, borderBoxSize());
-    rowGroupRect.moveBy(-LayoutPoint(outerBorderLeft(table()->writingMode()), (borderSide == BoxSide::Right) ? 0_lu : outerBorderTop(table()->writingMode())));
-
-    switch (borderSide) {
-    case BoxSide::Top:
-        paintRowGroupBorder(
-            paintInfo,
-            antialias,
-            LayoutRect {
-                paintOffset.x() + offsetLeftForRowGroupBorder(cell, rowGroupRect, row),
-                rowGroupRect.y(),
-                horizontalRowGroupBorderWidth(cell, rowGroupRect, row, column),
-                Style::evaluate<LayoutUnit>(style.borderTop().width, style.usedZoomForLength(), style.deviceScaleFactor()),
-            },
-            BoxSide::Top,
-            CSSPropertyID::BorderTopColor,
-            style.borderTopStyle(),
-            table()->style().borderTopStyle()
-        );
-        break;
-    case BoxSide::Bottom:
-        paintRowGroupBorder(
-            paintInfo,
-            antialias,
-            LayoutRect {
-                paintOffset.x() + offsetLeftForRowGroupBorder(cell, rowGroupRect, row),
-                rowGroupRect.y() + rowGroupRect.height(),
-                horizontalRowGroupBorderWidth(cell, rowGroupRect, row, column),
-                Style::evaluate<LayoutUnit>(style.borderBottom().width, style.usedZoomForLength(), style.deviceScaleFactor()),
-            },
-            BoxSide::Bottom,
-            CSSPropertyID::BorderBottomColor,
-            style.borderBottomStyle(),
-            table()->style().borderBottomStyle()
-        );
-        break;
-    case BoxSide::Left:
-        paintRowGroupBorder(
-            paintInfo,
-            antialias,
-            LayoutRect {
-                rowGroupRect.x(),
-                rowGroupRect.y() + offsetTopForRowGroupBorder(cell, borderSide, row),
-                Style::evaluate<LayoutUnit>(style.borderLeft().width, style.usedZoomForLength(), style.deviceScaleFactor()),
-                verticalRowGroupBorderHeight(cell, rowGroupRect, row),
-            },
-            BoxSide::Left,
-            CSSPropertyID::BorderLeftColor,
-            style.borderLeftStyle(),
-            table()->style().borderLeftStyle()
-        );
-        break;
-    case BoxSide::Right:
-        paintRowGroupBorder(
-            paintInfo,
-            antialias,
-            LayoutRect {
-                rowGroupRect.x() + rowGroupRect.width(),
-                rowGroupRect.y() + offsetTopForRowGroupBorder(cell, borderSide, row),
-                Style::evaluate<LayoutUnit>(style.borderRight().width, style.usedZoomForLength(), style.deviceScaleFactor()),
-                verticalRowGroupBorderHeight(cell, rowGroupRect, row),
-            },
-            BoxSide::Right,
-            CSSPropertyID::BorderRightColor,
-            style.borderRightStyle(),
-            table()->style().borderRightStyle()
-        );
-        break;
-    default:
-        break;
-    }
-
-}
-
-NODELETE static BoxSide physicalBorderForDirection(const WritingMode writingMode, CollapsedBorderSide side)
-{
-    // FIXME: Replace this with types/methods from BoxSides.h
-    switch (side) {
-    case CollapsedBorderSide::Start:
-        if (writingMode.isHorizontal())
-            return writingMode.isInlineLeftToRight() ? BoxSide::Left : BoxSide::Right;
-        return writingMode.isInlineTopToBottom() ? BoxSide::Top : BoxSide::Bottom;
-    case CollapsedBorderSide::End:
-        if (writingMode.isHorizontal())
-            return writingMode.isInlineLeftToRight() ? BoxSide::Right : BoxSide::Left;
-        return writingMode.isInlineTopToBottom() ? BoxSide::Bottom : BoxSide::Top;
-    case CollapsedBorderSide::Before:
-        if (writingMode.isHorizontal())
-            return writingMode.isBlockTopToBottom() ? BoxSide::Top : BoxSide::Bottom;
-        return writingMode.isBlockLeftToRight() ? BoxSide::Left : BoxSide::Right;
-    case CollapsedBorderSide::After:
-        if (writingMode.isHorizontal())
-            return writingMode.isBlockTopToBottom() ? BoxSide::Bottom : BoxSide::Top;
-        return writingMode.isBlockLeftToRight() ? BoxSide::Right : BoxSide::Left;
-    }
-    ASSERT_NOT_REACHED();
-    return BoxSide::Left;
-}
-
 void RenderTableSection::paintObject(PaintInfo& paintInfo, const LayoutPoint& paintOffset)
 {
-    if (paintInfo.phase == PaintPhase::Accessibility) {
-        if (auto* context = paintInfo.accessibilityRegionContext()) {
-            context->takeBounds(*this, paintOffset);
-            for (auto& rowStruct : m_grid) {
-                if (auto* row = rowStruct.rowRenderer; row && !row->hasSelfPaintingLayer())
-                    context->takeBounds(*row, paintOffset + row->location());
-            }
-        }
-    }
-
-    auto localRepaintRect = paintInfo.rect;
-    localRepaintRect.moveBy(-paintOffset);
-
-    CellSpan dirtiedRows { 0, 0 };
-    CellSpan dirtiedColumns { 0, 0 };
-
-    if (localRepaintRect.contains(borderBoxRectInContainer())) {
-        dirtiedRows = fullTableRowSpan();
-        dirtiedColumns = fullTableColumnSpan();
-    } else {
-        auto tableAlignedRect = logicalRectForWritingModeAndDirection(localRepaintRect);
-        dirtiedRows = this->dirtiedRows(tableAlignedRect);
-        dirtiedColumns = this->dirtiedColumns(tableAlignedRect);
-    }
-
-    if (dirtiedColumns.start == dirtiedColumns.end)
-        return;
-
-    auto paintRowOutline = [&](unsigned rowIndex, PaintPhase phase) {
-        if (phase != PaintPhase::Outline && phase != PaintPhase::SelfOutline)
-            return;
-
-        auto* row = m_grid[rowIndex].rowRenderer;
-        if (row && !row->hasSelfPaintingLayer() && row->hasOutline())
-            row->paintOutlineForRowIfNeeded(paintInfo, paintOffset);
-    };
-
-    auto paintRowShadow = [&](unsigned rowIndex, PaintPhase phase) {
-        if (phase != PaintPhase::BlockBackground && phase != PaintPhase::ChildBlockBackground)
-            return;
-
-        auto* row = m_grid[rowIndex].rowRenderer;
-        if (row && !row->hasSelfPaintingLayer() && !row->style().boxShadow().isNone())
-            row->paintShadowForRowIfNeeded(paintInfo, paintOffset);
-    };
-
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
-    auto recordRowBackdrop = [&](unsigned rowIndex, PaintPhase phase) {
-        if (phase != PaintPhase::AXCustomColorCollectBackgrounds)
-            return;
-
-        CheckedPtr row = m_grid[rowIndex].rowRenderer;
-        if (!row || row->hasSelfPaintingLayer())
-            return;
-
-        auto rowPaintOffset = flipForWritingModeForChild(*row, paintOffset) + row->location();
-        auto rowBorderRect = FloatRect { LayoutRect(rowPaintOffset, row->borderBoxSize()) };
-        paintInfo.axCustomColorBackdropContext()->recordBackdrop(*row, rowBorderRect, paintInfo.paintBehavior);
-    };
-#endif
-
-    auto paintContiguousCells = [&]() {
-        // Draw the dirty cells in the order that they appear.
-        for (unsigned r = dirtiedRows.start; r < dirtiedRows.end; r++) {
-            paintRowShadow(r , paintInfo.phase);
-            paintRowOutline(r, paintInfo.phase);
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
-            recordRowBackdrop(r, paintInfo.phase);
-#endif
-
-            for (unsigned c = dirtiedColumns.start; c < dirtiedColumns.end; c++) {
-                CellStruct& current = cellAt(r, c);
-                RenderTableCell* cell = current.primaryCell();
-                if (!cell || (r > dirtiedRows.start && primaryCellAt(r - 1, c) == cell) || (c > dirtiedColumns.start && primaryCellAt(r, c - 1) == cell))
-                    continue;
-                paintCell(cell, paintInfo, paintOffset);
-            }
-        }
-    };
-
-    auto paintContiguousCellsWithCollapsedBorders = [&]() {
-        // Collapsed borders are painted from the bottom right to the top left so that precedence
-        // due to cell position is respected. We need to paint one row beyond the topmost dirtied
-        // row to calculate its collapsed border value.
-        unsigned startRow = dirtiedRows.start ? dirtiedRows.start - 1 : 0;
-        for (unsigned r = dirtiedRows.end; r > startRow; r--) {
-            unsigned row = r - 1;
-            bool shouldPaintRowGroupBorder = false;
-            for (unsigned c = dirtiedColumns.end; c > dirtiedColumns.start; c--) {
-                unsigned col = c - 1;
-                CellStruct& current = cellAt(row, col);
-                RenderTableCell* cell = current.primaryCell();
-                if (!cell) {
-                    if (!c)
-                        paintRowGroupBorderIfRequired(paintInfo, paintOffset, row, col, physicalBorderForDirection(table()->writingMode(), CollapsedBorderSide::Start));
-                    else if (c == table()->numEffCols())
-                        paintRowGroupBorderIfRequired(paintInfo, paintOffset, row, col, physicalBorderForDirection(table()->writingMode(), CollapsedBorderSide::End));
-
-                    shouldPaintRowGroupBorder = true;
-                    continue;
-                }
-
-                if ((row > dirtiedRows.start && primaryCellAt(row - 1, col) == cell) || (col > dirtiedColumns.start && primaryCellAt(row, col - 1) == cell))
-                    continue;
-
-                // If we had a run of null cells paint their corresponding section of the row group's border if necessary. Note that
-                // this will only happen once within a row as the null cells will always be clustered together on one end of the row.
-                if (shouldPaintRowGroupBorder) {
-                    if (r == m_grid.size())
-                        paintRowGroupBorderIfRequired(paintInfo, paintOffset, row, col, physicalBorderForDirection(table()->writingMode(), CollapsedBorderSide::After), cell);
-                    else if (!row && !table()->sectionAbove(this))
-                        paintRowGroupBorderIfRequired(paintInfo, paintOffset, row, col, physicalBorderForDirection(table()->writingMode(), CollapsedBorderSide::Before), cell);
-
-                    shouldPaintRowGroupBorder = false;
-                }
-
-                auto& row = downcast<RenderTableRow>(*cell->parent());
-                auto rowPaintOffset = flipForWritingModeForChild(row, paintOffset) + row.location();
-                auto cellPoint = row.flipForWritingModeForChild(*cell, rowPaintOffset);
-                cell->paintCollapsedBorders(paintInfo, cellPoint);
-            }
-        }
-    };
-
-    auto paintDirtyCells = [&]() {
-        // The overflowing cells should be scarce to avoid adding a lot of cells to the HashSet.
-#if ASSERT_ENABLED
-        unsigned totalRows = m_grid.size();
-        unsigned totalCols = table()->columns().size();
-        ASSERT(m_overflowingCells.computeSize() < totalRows * totalCols * gMaxAllowedOverflowingCellRatioForFastPaintPath);
-#endif
-
-        // To make sure we properly repaint the section, we repaint all the overflowing cells that we collected.
-        auto cells = copyToVector(m_overflowingCells);
-
-        HashSet<CheckedPtr<RenderTableCell>> spanningCells;
-
-        for (unsigned r = dirtiedRows.start; r < dirtiedRows.end; r++) {
-            paintRowOutline(r, paintInfo.phase);
-#if ENABLE(AX_CUSTOM_COLOR_MODE)
-            recordRowBackdrop(r, paintInfo.phase);
-#endif
-
-            for (unsigned c = dirtiedColumns.start; c < dirtiedColumns.end; c++) {
-                CellStruct& current = cellAt(r, c);
-                if (!current.hasCells())
-                    continue;
-
-                for (unsigned i = 0; i < current.cells.size(); ++i) {
-                    if (m_overflowingCells.contains(*current.cells[i]))
-                        continue;
-
-                    if (current.cells[i]->rowSpan() > 1 || current.cells[i]->colSpan() > 1) {
-                        if (!spanningCells.add(current.cells[i]).isNewEntry)
-                            continue;
-                    }
-
-                    cells.append(current.cells[i]);
-                }
-            }
-        }
-
-        // Sort the dirty cells by paint order.
-        if (m_overflowingCells.isEmptyIgnoringNullReferences())
-            std::ranges::stable_sort(cells, compareCellPositions);
-        else
-            std::ranges::sort(cells, compareCellPositionsWithOverflowingCells);
-
-        if (paintInfo.phase == PaintPhase::CollapsedTableBorders) {
-            for (unsigned i = cells.size(); i > 0; --i) {
-                auto& row = downcast<RenderTableRow>(*cells[i - 1]->parent());
-                auto rowPaintOffset = flipForWritingModeForChild(row, paintOffset) + row.location();
-                auto cellPoint = row.flipForWritingModeForChild(*cells[i - 1], rowPaintOffset);
-                cells[i - 1]->paintCollapsedBorders(paintInfo, cellPoint);
-            }
-        } else {
-            for (unsigned i = 0; i < cells.size(); ++i)
-                paintCell(cells[i].get(), paintInfo, paintOffset);
-        }
-    };
-
-    if (!m_hasMultipleCellLevels && m_overflowingCells.isEmptyIgnoringNullReferences()) {
-        if (paintInfo.phase == PaintPhase::CollapsedTableBorders)
-            paintContiguousCellsWithCollapsedBorders();
-        else
-            paintContiguousCells();
-    } else
-        paintDirtyCells();
+    Paint::TablePainter::paintObject(*this, paintInfo, paintOffset);
 }
 
-void RenderTableSection::imageChanged(WrappedImagePtr, const IntRect*)
+void RenderTableSection::imageChanged(const Style::Image&, const IntRect*)
 {
     // FIXME: Examine cells and repaint only the rect the image paints in.
     if (!parent())
@@ -1563,18 +1185,22 @@ void RenderTableSection::recalcCells()
     m_cRow = 0;
     m_grid.clear();
 
-    for (RenderTableRow* row = firstRow(); row; row = row->nextRow()) {
+    // Insert every row before any cell, so that rowCount() is the final row
+    // count when addCell() asks a rowspan="0" cell for its span.
+    for (CheckedPtr row = firstRow(); row; row = row->nextRow()) {
         unsigned insertionRow = m_cRow;
         m_cRow++;
-        m_cCol = 0;
         ensureRows(m_cRow);
 
-        m_grid[insertionRow].rowRenderer = row;
+        m_grid[insertionRow].rowRenderer = row.get();
         row->setRowIndex(insertionRow);
         setRowLogicalHeightToRowStyleLogicalHeight(m_grid[insertionRow]);
+    }
 
-        for (RenderTableCell* cell = row->firstCell(); cell; cell = cell->nextCell())
-            addCell(cell, row);
+    for (CheckedPtr row = firstRow(); row; row = row->nextRow()) {
+        m_cCol = 0;
+        for (CheckedPtr cell = row->firstCell(); cell; cell = cell->nextCell())
+            addCell(cell.get(), row.get());
     }
 
     m_grid.shrinkToFit();
@@ -1599,8 +1225,8 @@ void RenderTableSection::rowLogicalHeightChanged(unsigned rowIndex)
 
     setRowLogicalHeightToRowStyleLogicalHeight(m_grid[rowIndex]);
 
-    for (RenderTableCell* cell = m_grid[rowIndex].rowRenderer->firstCell(); cell; cell = cell->nextCell())
-        updateLogicalHeightForCell(m_grid[rowIndex], cell);
+    for (CheckedPtr cell = m_grid[rowIndex].rowRenderer->firstCell(); cell; cell = cell->nextCell())
+        updateLogicalHeightForCell(m_grid[rowIndex], cell.get());
 }
 
 void RenderTableSection::setNeedsCellRecalc()
@@ -1610,7 +1236,7 @@ void RenderTableSection::setNeedsCellRecalc()
     // Clear the grid now to ensure that we don't hold onto any stale pointers (e.g. a cell renderer that is being removed).
     m_grid.clear();
 
-    if (RenderTable* t = table())
+    if (CheckedPtr t = table())
         t->setNeedsSectionRecalc();
 }
 
@@ -1661,7 +1287,7 @@ void RenderTableSection::splitColumn(unsigned pos, unsigned first)
         r.insert(pos + 1, CellStruct());
         if (r[pos].hasCells()) {
             r[pos + 1].cells.appendVector(r[pos].cells);
-            RenderTableCell* cell = r[pos].primaryCell();
+            CheckedPtr cell = r[pos].primaryCell();
             ASSERT(cell);
             ASSERT(cell->colSpan() >= (r[pos].inColSpan ? 1u : 0));
             unsigned colleft = cell->colSpan() - r[pos].inColSpan;
@@ -1676,72 +1302,6 @@ void RenderTableSection::splitColumn(unsigned pos, unsigned first)
 }
 
 // Hit Testing
-bool RenderTableSection::nodeAtPoint(const HitTestRequest& request, HitTestResult& result, const HitTestLocation& locationInContainer, const LayoutPoint& accumulatedOffset, HitTestAction action)
-{
-    // If we have no children then we have nothing to do.
-    if (!firstRow())
-        return false;
-
-    // Table sections cannot ever be hit tested.  Effectively they do not exist.
-    // Just forward to our children always.
-    LayoutPoint adjustedLocation = accumulatedOffset + location();
-
-    if (hasNonVisibleOverflow() && !locationInContainer.intersects(overflowClipRect(adjustedLocation)))
-        return false;
-
-    if (hasOverflowingCell()) {
-        for (RenderTableRow* row = lastRow(); row; row = row->previousRow()) {
-            // FIXME: We have to skip over inline flows, since they can show up inside table rows
-            // at the moment (a demoted inline <form> for example). If we ever implement a
-            // table-specific hit-test method (which we should do for performance reasons anyway),
-            // then we can remove this check.
-            if (!row->hasSelfPaintingLayer()) {
-                auto rowOffset = flipForWritingModeForChild(*row, adjustedLocation);
-                if (row->nodeAtPoint(request, result, locationInContainer, rowOffset, action))
-                    return true;
-            }
-        }
-        return false;
-    }
-
-    recalcCellsIfNeeded();
-
-    LayoutRect hitTestRect = locationInContainer.boundingBox();
-    hitTestRect.moveBy(-adjustedLocation);
-
-    LayoutRect tableAlignedRect = logicalRectForWritingModeAndDirection(hitTestRect);
-    CellSpan rowSpan = spannedRows(tableAlignedRect, DoNotIncludeAllIntersectingCells);
-    CellSpan columnSpan = spannedColumns(tableAlignedRect, DoNotIncludeAllIntersectingCells);
-
-    // Now iterate over the spanned rows and columns.
-    for (unsigned hitRow = rowSpan.start; hitRow < rowSpan.end; ++hitRow) {
-        for (unsigned hitColumn = columnSpan.start; hitColumn < columnSpan.end; ++hitColumn) {
-            CellStruct& current = cellAt(hitRow, hitColumn);
-
-            // If the cell is empty, there's nothing to do
-            if (!current.hasCells())
-                continue;
-
-            for (unsigned i = current.cells.size() ; i; ) {
-                --i;
-                RenderTableCell* cell = current.cells[i];
-                auto& row = downcast<RenderTableRow>(*cell->parent());
-                auto rowPoint = flipForWritingModeForChild(row, adjustedLocation) + row.location();
-                auto cellPoint = row.flipForWritingModeForChild(*cell, rowPoint);
-                if (static_cast<RenderObject*>(cell)->nodeAtPoint(request, result, locationInContainer, cellPoint, action)) {
-                    updateHitTestResult(result, locationInContainer.point() - toLayoutSize(cellPoint));
-                    return true;
-                }
-            }
-            if (!request.resultIsElementList())
-                break;
-        }
-        if (!request.resultIsElementList())
-            break;
-    }
-
-    return false;
-}
 
 void RenderTableSection::clearCachedCollapsedBorders()
 {
@@ -1772,7 +1332,7 @@ CollapsedBorderValue RenderTableSection::cachedCollapsedBorder(const RenderTable
     auto it = m_cellsCollapsedBorders.find(std::make_pair(&cell, std::to_underlying(side)));
     // Only non-empty collapsed borders are in the hashmap.
     if (it == m_cellsCollapsedBorders.end())
-        return CollapsedBorderValue(BorderValue(), Color(), BorderPrecedence::Cell, cell.style().usedZoomForLength(), cell.style().deviceScaleFactor());
+        return CollapsedBorderValue(BorderValue(), Color(), BorderPrecedence::Cell, cell.style().usedZoomForLength(), document().deviceScaleFactor());
     return it->value;
 }
 

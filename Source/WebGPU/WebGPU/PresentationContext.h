@@ -25,6 +25,10 @@
 
 #pragma once
 
+#if !__has_feature(objc_arc)
+#error This header requires ARC. Include it only from files compiled with -fobjc-arc.
+#endif
+
 #import <WebGPU/WebGPUCpp.h>
 #import <wtf/FastMalloc.h>
 #import <wtf/Ref.h>
@@ -63,6 +67,7 @@ public:
     // The texture is owned by the presentation context.
     virtual Texture* currentTexture(uint32_t);
     RefPtr<WebGPU::Texture> getCurrentTexture(uint32_t) final;
+    void renderBufferWasReplaced(uint32_t) final { }
     virtual TextureView* getCurrentTextureView(); // FIXME: This should return a TextureView&.
 
     Seconds lastFrameGPUCost() const override { return 0_s; }
@@ -70,7 +75,7 @@ public:
 
     virtual bool isPresentationContextIOSurface() const { return false; }
     virtual bool isPresentationContextCoreAnimation() const { return false; }
-    RetainPtr<CGImageRef> getTextureAsNativeImage(uint32_t, bool&) override { return nullptr; }
+    bool copyRenderBuffer(uint32_t, IOSurfaceRef, WebGPU::RenderBufferCopyColorSpace) override { return false; }
 
     void setLabel(String&&) override { }
     bool isValid() const override { return false; }

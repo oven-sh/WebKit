@@ -408,11 +408,8 @@ static RetainPtr<CFDataRef> encodeSessionHistoryEntryData(const FrameState& fram
 
 static RetainPtr<CFDictionaryRef> createDictionary(std::initializer_list<std::pair<CFStringRef, CFTypeRef>> keyValuePairs)
 {
-    Vector<CFTypeRef> keys;
-    Vector<CFTypeRef> values;
-
-    keys.reserveInitialCapacity(keyValuePairs.size());
-    values.reserveInitialCapacity(keyValuePairs.size());
+    Vector<CFTypeRef> keys(ReserveCapacityTag { }, keyValuePairs.size());
+    Vector<CFTypeRef> values(ReserveCapacityTag { }, keyValuePairs.size());
 
     for (const auto& keyValuePair : keyValuePairs) {
         keys.append(keyValuePair.first);
@@ -520,7 +517,7 @@ RefPtr<API::Data> encodeLegacySessionState(const SessionState& sessionState)
     return API::Data::createWithoutCopying(bytes, [data = WTF::move(data)] { });
 }
 
-class HistoryEntryDataDecoder {
+class WTF_VIEW_TYPE HistoryEntryDataDecoder {
 public:
     HistoryEntryDataDecoder(std::span<const uint8_t> buffer)
         : m_buffer(buffer)

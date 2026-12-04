@@ -28,6 +28,7 @@
 #if ENABLE(MEDIA_STREAM) && USE(AVFOUNDATION)
 
 #include <WebCore/FrameRateMonitor.h>
+#include <WebCore/PixelBufferConverterCV.h>
 #include <WebCore/SampleBufferDisplayLayer.h>
 #include <WebCore/VideoFrame.h>
 #include <wtf/Deque.h>
@@ -65,7 +66,8 @@ public:
 
     NODELETE PlatformLayer* displayLayer();
 
-    void updateSampleLayerBoundsAndPosition(std::optional<CGRect>);
+    enum class UseRootLayerBounds : bool { No, Yes };
+    void updateSampleLayerBoundsAndPosition(std::optional<CGRect>, UseRootLayerBounds = UseRootLayerBounds::No);
 
     // SampleBufferDisplayLayer.
     PlatformLayer* rootLayer() final;
@@ -99,7 +101,7 @@ private:
     void onIrregularFrameRateNotification(MonotonicTime frameTime, MonotonicTime lastFrameTime);
 #endif
 
-    WorkQueue& workQueue() { return m_processingQueue.get(); }
+    WorkQueue& workQueue() LIFETIME_BOUND { return m_processingQueue.get(); }
 
 private:
     const RetainPtr<WebAVSampleBufferStatusChangeListener> m_statusChangeListener;
@@ -115,10 +117,12 @@ private:
 
     WebCore::VideoFrameRotation m_videoFrameRotation { WebCore::VideoFrameRotation::None };
     CGAffineTransform m_affineTransform { CGAffineTransformIdentity };
+    bool m_hasEnqueuedVideoFrame { false };
 
     bool m_paused { false };
     bool m_didFail { false };
     Seconds m_lastMetricsSampleTime WTF_GUARDED_BY_CAPABILITY(workQueue());
+    PixelBufferConverter m_converter WTF_GUARDED_BY_CAPABILITY(workQueue()) { PixelBufferConverter::UseIOSurface::Yes };
 #if !RELEASE_LOG_DISABLED
     uint64_t m_logIdentifier;
     FrameRateMonitor m_frameRateMonitor WTF_GUARDED_BY_CAPABILITY(workQueue());

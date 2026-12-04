@@ -566,7 +566,7 @@ static void fillFunctionsGivenToVariablesForFacts(const Program& program, const 
         return;
     }
     FunctionID callerWhoseCallsAreListed;
-    UncheckedKeyHashMap<uint32_t, uint32_t, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> callsBySite;
+    HashMap<uint32_t, uint32_t, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> callsBySite;
     for (const LinkedCall& listed : linked.calls) {
         if (!functionsThatStoreParameter.get(listed.callee.index()))
             continue;
@@ -1373,11 +1373,18 @@ static std::optional<BitVector> findFunctionsReachingEvaluation(const Program& p
     for (const LinkedCall& call : linked.calls)
         callersByCallee.append({ call.callee, call.caller });
     std::ranges::sort(callersByCallee);
+    auto isBegunByHostAlone = [&](const Entry& entry) {
+        return linked.modulesBegunInSightAlone.get(entry.module.index())
+            && !std::ranges::binary_search(callersByCallee, program.at(entry.module).body, { }, &std::pair<FunctionID, FunctionID>::first)
+            && std::ranges::none_of(program.modules, [&](const Module& other) {
+                return std::ranges::contains(other.requests, entry.module, &ModuleRequest::target) || (other.body == program.at(entry.module).body && &other != &program.at(entry.module));
+            });
+    };
     while (!pending.isEmpty()) {
         FunctionID id = pending.takeLast();
         const Function& function = program.at(id);
         if (function.isModuleBody()) {
-            if (!std::ranges::any_of(program.entries, [&](const Entry& entry) { return program.at(entry.module).body == id; }))
+            if (!std::ranges::any_of(program.entries, [&](const Entry& entry) { return program.at(entry.module).body == id && isBegunByHostAlone(entry); }))
                 return std::nullopt;
             continue;
         }
@@ -1446,11 +1453,15 @@ static std::unique_ptr<LinkFlow> fillBeforeEvaluation(Program& program, const Bo
     static constexpr size_t mostMarks = 2;
     if (before.marks.isEmpty() || before.marks.size() > mostMarks)
         return nullptr;
+    BitVector bodiesOfEntries(program.functions.size());
+    for (const Entry& entry : program.entries) {
+        if (FunctionID body = program.at(entry.module).body)
+            bodiesOfEntries.quickSet(body.index());
+    }
     FunctionsThatEvaluate functionsThatEvaluate;
     for (uint32_t index = 0; index < program.functions.size(); ++index) {
         FunctionID id(index);
-        bool isBodyOfEntry = std::ranges::any_of(program.entries, [&](const Entry& entry) { return program.at(entry.module).body == id; });
-        if (!summaries.at(id).has(SummaryTrait::HasDirectEval) || isBodyOfEntry)
+        if (!summaries.at(id).has(SummaryTrait::HasDirectEval) || bodiesOfEntries.quickGet(index))
             continue;
         if (isEnteredByCallsAlone(program.at(id)) && !isClassConstructorOf(program.at(id).kind))
             functionsThatEvaluate.enteredByCallsAlone.append(id);

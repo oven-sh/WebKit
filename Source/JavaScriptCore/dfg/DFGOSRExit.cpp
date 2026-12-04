@@ -186,7 +186,7 @@ OSRExit OSRExitStream::at(unsigned index) const
 
 void OSRExit::emitRestoreArguments(CCallHelpers& jit, VM& vm, const Operands<ValueRecovery>& operands)
 {
-    UncheckedKeyHashMap<MinifiedID, VirtualRegister> alreadyAllocatedArguments; // Maps phantom arguments node ID to operand.
+    HashMap<MinifiedID, VirtualRegister> alreadyAllocatedArguments; // Maps phantom arguments node ID to operand.
     for (size_t index = 0; index < operands.size(); ++index) {
         const ValueRecovery& recovery = operands[index];
 
@@ -860,6 +860,7 @@ void OSRExit::compileExit(CCallHelpers& jit, VM& vm, const OSRExit& exit, const 
     // Reify inlined call frames.
 
     reifyInlinedCallFrames(jit, exit);
+    exit.m_valueProfile.emitReportGeneratorLocals(jit, vm, exit.m_codeOrigin);
 
     // And finish.
     adjustAndJumpToTarget(vm, jit, exit);

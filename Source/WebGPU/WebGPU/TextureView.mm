@@ -204,8 +204,8 @@ void TextureView::destroy()
 
 void TextureView::setCommandEncoder(CommandEncoder& commandEncoder) const
 {
-    commandEncoder.trackEncoderForTextureView(*this, m_commandEncoders);
-    m_parentTexture->setCommandEncoder(commandEncoder);
+    if (commandEncoder.trackEncoderForTextureView(*this, m_commandEncoders) || m_parentTexture->sharedEvent() || m_parentTexture->isCanvasBacking())
+        m_parentTexture->setCommandEncoder(commandEncoder);
     if (isDestroyed() && !m_parentTexture->isCanvasBacking())
         commandEncoder.makeSubmitInvalid();
 }
@@ -216,24 +216,3 @@ id<MTLRasterizationRateMap> TextureView::rasterizationMapForSlice(uint32_t slice
 }
 
 } // namespace WebGPU::Metal
-
-#pragma mark WGPU Stubs
-
-NODELETE void wgpuTextureViewAddRef(WGPUTextureView textureView)
-{
-    WebGPU::Metal::fromAPI(textureView).ref();
-}
-
-void wgpuTextureViewRelease(WGPUTextureView textureView)
-{
-    @autoreleasepool {
-        WebGPU::Metal::fromAPI(textureView).deref();
-    }
-}
-
-void wgpuTextureViewSetLabel(WGPUTextureView textureView, WGPUStringView label)
-{
-    @autoreleasepool {
-        protect(WebGPU::Metal::fromAPI(textureView))->setLabel(WebGPU::Metal::fromAPI(label));
-    }
-}

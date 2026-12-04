@@ -51,11 +51,12 @@ struct FunctionInputs {
     TypeArena& types;
     const CodeGenerationInputs& program;
     const Code& code;
+    bool mayLeaveBarriersToLaterOnes { true };
 };
 
 struct PinnedValues {
-    UncheckedKeyHashMap<LValue, LValue> wordsOfInt32Elements;
-    UncheckedKeyHashMap<LValue, LValue> narrowWordsOfIntegers;
+    HashMap<LValue, LValue> wordsOfInt32Elements;
+    HashMap<LValue, LValue> narrowWordsOfIntegers;
     LValue instance { nullptr };
     LValue instancePrefix { nullptr };
     LValue numberTag { nullptr };
@@ -63,7 +64,7 @@ struct PinnedValues {
     LValue cellCageBase { nullptr };
 };
 
-enum class GenerationResult : uint8_t { Failed, Generated };
+enum class GenerationResult : uint8_t { Failed, Generated, MustNotLeaveBarriers };
 
 inline Machine::Origin machineOriginOf(ValueID id)
 {
@@ -207,13 +208,16 @@ public:
     bool isTrapOfProxy() const { return m_isTrapOfProxy; }
     bool isInRecursion(BlockID block) const { return code().callsItself() && code().at(block).frequency != BlockFrequency::Rare; }
     bool usesLoopForms(BlockID block) const { return (isInLoop(block) || isTrapOfProxy()) && code().at(block).frequency != BlockFrequency::Rare; }
-    bool laterBarrierCovers(ValueID store) const { return code().marksOf(store).contains(SweepMark::LaterBarrierCovers); }
+    bool laterBarrierCovers(ValueID store) const { return m_inputs.mayLeaveBarriersToLaterOnes && code().marksOf(store).contains(SweepMark::LaterBarrierCovers); }
+    void noteThatBarrierIsLeft(ValueID store) { m_storesThatLeftBarriers.set(store.index()); }
+    bool barrierIsLeft(ValueID store) const { return m_storesThatLeftBarriers.get(store.index()); }
     bool barrierIsCountedOn(ValueID store) const { return code().barrierIsCountedOn(store); }
     void noteThatOwnerIsRememberedBehind(ValueID store)
     {
         if (barrierIsCountedOn(store)) [[unlikely]]
             m_storesBehindWhichOwnerIsRemembered.set(store.index());
     }
+    bool mayHaveCollectedBehindBirthOf(ValueID allocation);
     void noteFirstStores(ValueID allocation, std::span<const ValueID> stores)
     {
         for (ValueID store : stores.first(stores.size() - 1))
@@ -706,7 +710,7 @@ private:
     const RowGuard* findCheckingGuardSlow(BlockID) const;
     void findLoopCarriedTables();
     void findCarriedListStorages();
-    void carryListStorageFrom(uint32_t storage, BlockID, UncheckedKeyHashSet<uint64_t>& joinsOfLists);
+    void carryListStorageFrom(uint32_t storage, BlockID, HashSet<uint64_t>& joinsOfLists);
     bool isBackEdgeOfSimpleLoop(BlockID from, BlockID head);
     bool isJoinWithRareCode(BlockID) const;
     bool isKnownAtEveryEdgeInto(BlockID, ValueID list);
@@ -729,9 +733,9 @@ private:
     bool isLeftOfCarriedSubstring(ValueID, BlockID head, Vector<CarriedSubstring, 4>&);
     Vector<CarriedSubstring, 4> m_carriedSubstrings;
     Vector<LoopCarriedNumber, 4> m_loopCarriedNumbers;
-    using IndexMap = UncheckedKeyHashMap<uint32_t, size_t, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>>;
+    using IndexMap = HashMap<uint32_t, size_t, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>>;
     IndexMap m_firstLoopCarriedNumbers;
-    UncheckedKeyHashMap<uint32_t, LValue, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_phisOfLoopCarriedNumbers;
+    HashMap<uint32_t, LValue, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_phisOfLoopCarriedNumbers;
     Vector<ValueID, 4> m_ropeTolerantStrings;
     Vector<LoopCarriedString, 4> m_loopCarriedStrings;
 public:
@@ -872,7 +876,7 @@ private:
     BlockID m_blockOfViewAccesses;
     Vector<ValueID, 8> m_viewsAccessed;
     Vector<ValueID, 8> m_viewsAccessedRepeatedly;
-    UncheckedKeyHashMap<uint32_t, ValueID, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_elementsMadePresentAtHeadsOfBlocks;
+    HashMap<uint32_t, ValueID, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_elementsMadePresentAtHeadsOfBlocks;
     Operand getSlow(ValueID, const Operation&);
     Operand zeroInPlaceOfValueOfFailedCode(Representation);
     Operand getNumberInFormKept(ValueID, LValue lowered);
@@ -1416,7 +1420,7 @@ private:
     void startFromConstant(const CountedLoop&);
     static Range boundsOnEntry(const CountedLoop&, Range bounds, Range counters);
     Vector<LoopExit, 4> m_loopExits;
-    UncheckedKeyHashMap<uint32_t, uint32_t, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_loopExitsByBlock;
+    HashMap<uint32_t, uint32_t, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_loopExitsByBlock;
     Vector<uint32_t> m_scopesByPlace;
     uint32_t m_currentLoopExit { noLoopExit };
     bool m_hasReadersOfLoopParameters { false };
@@ -1451,7 +1455,7 @@ private:
     bool m_keepsValuesInHeapFrame { false };
     ValueID m_conversionLeftToConcatenation;
     BitVector m_productsLeftToRemainders;
-    UncheckedKeyHashMap<uint32_t, Vector<ValueID, 2>, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_productsMadeInRareBlocks;
+    HashMap<uint32_t, Vector<ValueID, 2>, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_productsMadeInRareBlocks;
     bool m_remakesValuesInRareBlocks { false };
     bool m_copiesBigIntsInRareBlocks { false };
     Vector<std::pair<ValueID, LValue>> m_bigIntsInFrame;
@@ -1467,6 +1471,9 @@ private:
     bool m_looksBehindEachOperation { false };
     bool m_generatesWatched { false };
     BitVector m_storesBehindWhichOwnerIsRemembered;
+    BitVector m_storesThatLeftBarriers;
+    uint32_t m_numberOfOperationsAskedForCollections { 0 };
+    const Machine::Operation* m_lastPatchThatMayCollect { nullptr };
     BitVector m_storesWithLaterOrderWord;
     Vector<std::pair<ValueID, ValueID>, 2> m_lastFirstStores;
     PinnedValues m_pinned;
@@ -1523,7 +1530,7 @@ private:
         LBasicBlock passed { nullptr };
         bool coversStorage { false };
     };
-    UncheckedKeyHashMap<uint32_t, HeaderTest, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_headerTests;
+    HashMap<uint32_t, HeaderTest, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_headerTests;
     Machine::UncheckedSpan<ScopeFork> m_scopeAtEndOfBlock;
     BlockID m_onlyEntryBlock;
     bool m_firstBlockHasOtherWaysIn { false };
@@ -1558,13 +1565,13 @@ private:
     BitVector m_carriedSums;
     bool m_checksSums { false };
     BitVector m_checkedSums;
-    UncheckedKeyHashMap<LValue, LValue> m_wordsOfCheckedSums;
+    HashMap<LValue, LValue> m_wordsOfCheckedSums;
     Vector<ValueID, 4> m_parametersThatMaySum;
-    UncheckedKeyHashMap<uint32_t, LValue, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_integersOfCarriedSums;
+    HashMap<uint32_t, LValue, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_integersOfCarriedSums;
     BitVector m_valuesDefinedBoxed;
     bool m_hasKeysAskedTwice { false };
     BitVector m_keysAskedTwice;
-    UncheckedKeyHashMap<uint32_t, BlockID, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_blocksOfFirstAccesses;
+    HashMap<uint32_t, BlockID, DefaultHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_blocksOfFirstAccesses;
     bool m_followsNumbersOutOfBytes { false };
     bool m_followsMarkers { false };
     BitVector m_valuesHoldingAnyNaN;

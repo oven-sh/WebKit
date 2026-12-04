@@ -30,6 +30,7 @@
 #include <WebCore/CertificateInfo.h>
 #include <WebCore/HTTPHeaderMap.h>
 #include <WebCore/IPAddressSpace.h>
+#include <WebCore/IncludesCredentials.h>
 #include <WebCore/NetworkLoadMetrics.h>
 #include <WebCore/ParsedContentRange.h>
 #include <optional>
@@ -92,6 +93,8 @@ public:
     WEBCORE_EXPORT bool isSuccessful() const;
 
     WEBCORE_EXPORT const URL& url() const LIFETIME_BOUND;
+    // FIXME: (rdar://193738426) Remove once Swift can call url(), which returns a reference, without unsafe.
+    URL urlCopy() const { return url(); }
     WEBCORE_EXPORT void setURL(URL&&);
 
     WEBCORE_EXPORT const String& mimeType() const LIFETIME_BOUND;
@@ -122,6 +125,9 @@ public:
 
     String httpHeaderField(StringView name) const;
     WEBCORE_EXPORT String httpHeaderField(HTTPHeaderName) const;
+    // FIXME: Remove these when WebKit no longer builds its Swift with Swift 6.4, which fails to link httpHeaderField().
+    String httpLocation() const { return httpHeaderField(HTTPHeaderName::Location); }
+    String httpXFrameOptions() const { return httpHeaderField(HTTPHeaderName::XFrameOptions); }
     WEBCORE_EXPORT void setHTTPHeaderField(const String& name, const String& value);
     WEBCORE_EXPORT void setUncommonHTTPHeaderField(const String& name, const String& value);
     WEBCORE_EXPORT void setHTTPHeaderField(HTTPHeaderName, const String& value);
@@ -230,6 +236,10 @@ public:
     bool isFromPrevalentDomain() const { return m_isFromPrevalentDomain; }
     void setIsFromPrevalentDomain(bool isFromPrevalentDomain) { m_isFromPrevalentDomain = isFromPrevalentDomain; }
 
+    // https://fetch.spec.whatwg.org/#response-request-includes-credentials
+    IncludesCredentials requestIncludesCredentials() const { return m_requestIncludesCredentials; }
+    void setRequestIncludesCredentials(IncludesCredentials requestIncludesCredentials) { m_requestIncludesCredentials = requestIncludesCredentials; }
+
     WEBCORE_EXPORT bool containsInvalidHTTPHeaders() const;
 
     WEBCORE_EXPORT static ResourceResponse dataURLResponse(const URL&, const DataURLDecoder::Result&);
@@ -301,6 +311,7 @@ private:
     bool m_isRedirected : 1 { false };
     bool m_isRangeRequested : 1 { false };
     bool m_isFromPrevalentDomain : 1 { false };
+    IncludesCredentials m_requestIncludesCredentials : 1 { IncludesCredentials::Yes };
 
     Tainting m_tainting : bitWidthOfTainting { Tainting::Basic };
     Source m_source : bitWidthOfSource { Source::Unknown };
@@ -315,7 +326,7 @@ struct ResourceResponseData {
     ResourceResponseData() = default;
     ResourceResponseData(ResourceResponseData&&) = default;
     ResourceResponseData& operator=(ResourceResponseData&&) = default;
-    ResourceResponseData(URL&& url, String&& mimeType, long long expectedContentLength, String&& textEncodingName, int httpStatusCode, String&& httpStatusText, String&& httpVersion, HTTPHeaderMap&& httpHeaderFields, std::optional<NetworkLoadMetrics>&& networkLoadMetrics, ResourceResponseSource source, ResourceResponseBaseType type, ResourceResponseBaseTainting tainting, bool isRedirected, UsedLegacyTLS usedLegacyTLS, WasPrivateRelayed wasPrivateRelayed, String&& proxyName, bool isRangeRequested, std::optional<CertificateInfo>&& certificateInfo, IPAddressSpace ipAddressSpace, bool isFromPrevalentDomain)
+    ResourceResponseData(URL&& url, String&& mimeType, long long expectedContentLength, String&& textEncodingName, int httpStatusCode, String&& httpStatusText, String&& httpVersion, HTTPHeaderMap&& httpHeaderFields, std::optional<NetworkLoadMetrics>&& networkLoadMetrics, ResourceResponseSource source, ResourceResponseBaseType type, ResourceResponseBaseTainting tainting, bool isRedirected, UsedLegacyTLS usedLegacyTLS, WasPrivateRelayed wasPrivateRelayed, String&& proxyName, bool isRangeRequested, std::optional<CertificateInfo>&& certificateInfo, IPAddressSpace ipAddressSpace, bool isFromPrevalentDomain, IncludesCredentials requestIncludesCredentials)
         : url(WTF::move(url))
         , mimeType(WTF::move(mimeType))
         , expectedContentLength(expectedContentLength)
@@ -336,6 +347,7 @@ struct ResourceResponseData {
         , certificateInfo(WTF::move(certificateInfo))
         , ipAddressSpace(ipAddressSpace)
         , isFromPrevalentDomain(isFromPrevalentDomain)
+        , requestIncludesCredentials(requestIncludesCredentials)
     {
     }
 
@@ -361,6 +373,7 @@ struct ResourceResponseData {
     std::optional<CertificateInfo> certificateInfo;
     IPAddressSpace ipAddressSpace;
     bool isFromPrevalentDomain { false };
+    IncludesCredentials requestIncludesCredentials { IncludesCredentials::Yes };
 };
 
 } // namespace WebCore

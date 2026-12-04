@@ -78,8 +78,7 @@
 #include <WebCore/StyleColorScheme.h>
 #endif
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 class AppleColorFilterData;
 class CustomPropertyData;
@@ -102,10 +101,6 @@ public:
 #endif
 
     float usedZoom;
-    // This lives here so that we can access the device scale factor cheaply during
-    // layout in order to perform pixel snapping for StyleLineWidth evaluations.
-    // Otherwise, we get significant regressions on performance benchmarks.
-    float deviceScaleFactor;
     WebkitTextStrokeWidth textStrokeWidth;
 
     Color textStrokeColor;
@@ -245,5 +240,4 @@ private:
     InheritedRareData(const InheritedRareData&);
 };
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

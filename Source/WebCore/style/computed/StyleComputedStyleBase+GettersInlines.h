@@ -81,8 +81,7 @@
 #include <WebCore/StyleWebKitLocale.h>
 #include <WebCore/ViewTimeline.h>
 
-namespace WebCore {
-namespace Style {
+namespace WebCore::Style {
 
 // MARK: - ComputedStyleBase::NonInheritedFlags
 
@@ -373,11 +372,6 @@ inline float ComputedStyleBase::usedZoom() const
     return m_inheritedRareData->usedZoom;
 }
 
-inline float ComputedStyleBase::deviceScaleFactor() const
-{
-    return m_inheritedRareData->deviceScaleFactor;
-}
-
 inline ZoomFactor ComputedStyleBase::usedZoomForLength() const
 {
     static constexpr ZoomFactor unzoomed(1.0f);
@@ -569,5 +563,4 @@ inline const PageSize& ComputedStyleBase::pageSize() const
     return m_nonInheritedData->rareData->pageSize;
 }
 
-} // namespace Style
-} // namespace WebCore
+} // namespace WebCore::Style

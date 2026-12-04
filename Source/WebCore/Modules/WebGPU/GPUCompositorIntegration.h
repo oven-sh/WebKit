@@ -36,7 +36,8 @@
 
 namespace WebCore {
 class ColorSpace;
-class ImageBuffer;
+class NativeImage;
+class VideoFrame;
 
 class GPUCompositorIntegration : public RefCountedAndCanMakeWeakPtr<GPUCompositorIntegration> {
 public:
@@ -46,18 +47,20 @@ public:
     }
 
 #if PLATFORM(COCOA)
-    Vector<MachSendRight> recreateRenderBuffers(int width, int height, WebCore::ColorSpace&&, WebCore::AlphaPremultiplication, ::WebGPU::TextureFormat, unsigned bufferCount, ::WebGPU::Device&) const;
+    uint32_t recreateRenderBuffers(int width, int height, WebCore::ColorSpace&&, WebCore::AlphaPremultiplication, ::WebGPU::TextureFormat, ::WebGPU::Device&) const;
+    void prepareForDisplay(uint32_t frameIndex, CompletionHandler<void(MachSendRight&& displayBuffer, std::optional<uint32_t> replacedRenderBufferIndex)>&&);
 #endif
-
-    void prepareForDisplay(uint32_t frameIndex, CompletionHandler<void()>&&);
 
     Seconds lastFrameGPUCost() const { return m_backing->lastFrameGPUCost(); }
     Seconds lastFramePresentStall() const { return m_backing->lastFramePresentStall(); }
 
-    WebGPUCompositorIntegration& backing() { return m_backing; }
-    const WebGPUCompositorIntegration& backing() const { return m_backing; }
+    WebGPUCompositorIntegration& backing() LIFETIME_BOUND { return m_backing; }
+    const WebGPUCompositorIntegration& backing() const LIFETIME_BOUND { return m_backing; }
 
-    void paintCompositedResultsToCanvas(WebCore::ImageBuffer&, uint32_t);
+    RefPtr<NativeImage> copyNativeImage(uint32_t bufferIndex);
+#if ENABLE(MEDIA_STREAM) || ENABLE(WEB_CODECS)
+    RefPtr<VideoFrame> copyVideoFrame(uint32_t bufferIndex);
+#endif
     void updateContentsHeadroom(float);
 
 private:

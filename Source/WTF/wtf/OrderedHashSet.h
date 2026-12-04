@@ -49,7 +49,7 @@ private:
     using HashTableType = OrderedHashTable<ValueType, ValueType, IdentityExtractor, HashFunctions, ValueTraits, ValueTraits, Malloc>;
 
 public:
-    struct AddResult {
+    struct WTF_VIEW_TYPE AddResult {
         using IteratorType = OrderedHashTableConstIterator<HashTableType, ValueType>;
         IteratorType iterator;
         bool isNewEntry;
@@ -206,8 +206,8 @@ public:
 
     TakeType takeAny() { return take(begin()); }
 
-    const ValueType& first() const { ASSERT(!isEmpty()); return *begin(); }
-    const ValueType& last() const { ASSERT(!isEmpty()); return *rbegin(); }
+    const ValueType& first() const LIFETIME_BOUND { ASSERT(!isEmpty()); return *begin(); }
+    const ValueType& last() const LIFETIME_BOUND { ASSERT(!isEmpty()); return *rbegin(); }
 
     static bool isValidValue(const ValueType& value)
     {

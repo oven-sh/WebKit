@@ -20,9 +20,11 @@
 #include "RenderLayer.h"
 
 #include "CSSFilterRenderer.h"
-#include "ClipPathPaintScope.h"
 #include "HitTestRequest.h"
 #include "HitTestResult.h"
+#include "PaintClipPathScope.h"
+#include "PaintDispatcher.h"
+#include "PaintTransformScope.h"
 #include "ReferencedSVGResources.h"
 #include "RenderAncestorIterator.h"
 #include "RenderBoxInlines.h"
@@ -53,7 +55,6 @@
 #include "SVGSVGElement.h"
 #include "Settings.h"
 #include "StyleTransformResolver.h"
-#include "TransformPaintScope.h"
 #include "TransformationMatrix.h"
 #include <wtf/TZoneMallocInlines.h>
 
@@ -62,7 +63,7 @@ namespace WebCore {
 WTF_MAKE_STRUCT_TZONE_ALLOCATED_IMPL(RenderLayer::SVGData);
 
 // Applies clip-path and mask to a non-layer SVG renderer for the lifetime of the scope, the
-// non-layer counterpart of the layer paint flow. A clip-path clips with a path via ClipPathPaintScope
+// non-layer counterpart of the layer paint flow. A clip-path clips with a path via ClipPathScope
 // when possible. A mask, and a clip-path that cannot be a path, need a transparency layer capturing
 // the renderer's foreground, which the destructor composites the mask and the clipper over with
 // destination-in once the content is done.
@@ -84,7 +85,7 @@ public:
         m_offsetFromRoot = *offsetFromRoot;
 
         if (child.hasClipPath())
-            m_clipScope.emplace(context, paintingInfo.regionContext, *svgChild, *offsetFromRoot, LayoutSize(), LayoutRect(), isCollectingEventRegion, ClipPathPaintScope::CoordinateMode::NonLayerPaint, stateSavedByCaller);
+            m_clipScope.emplace(context, paintingInfo.regionContext, *svgChild, *offsetFromRoot, LayoutSize(), LayoutRect(), isCollectingEventRegion, Paint::ClipPathScope::CoordinateMode::NonLayerPaint, stateSavedByCaller);
 
         // The mask, and a clip that can't be a path, composite over the foreground, so they need a
         // painting context. While only the event region is collected there is nothing to composite.
@@ -131,7 +132,7 @@ private:
     void paintPhase(RenderLayerModelObject& renderer, PaintPhase phase, const LayoutPoint& paintOffset)
     {
         PaintInfo paintInfo(m_context, m_paintingInfo.paintDirtyRect, phase, m_paintBehavior, m_subtreePaintRoot.get(), nullptr, nullptr, &m_paintingInfo.rootLayer->renderer(), m_hostLayer.ptr());
-        renderer.paint(paintInfo, paintOffset);
+        Paint::paint(renderer, paintInfo, paintOffset);
     }
 
     GraphicsContext& m_context;
@@ -141,7 +142,7 @@ private:
     CheckedRef<RenderLayer> m_hostLayer;
     CheckedPtr<RenderLayerModelObject> m_renderer;
     LayoutSize m_offsetFromRoot;
-    std::optional<ClipPathPaintScope> m_clipScope;
+    std::optional<Paint::ClipPathScope> m_clipScope;
     std::optional<TransparencyLayerScope> m_maskLayer;
     bool m_paintsMask : 1 { false };
     bool m_paintsClippingMask : 1 { false };
@@ -402,6 +403,8 @@ void RenderLayer::updateAncestorDependentStateForSVG()
     ASSERT(m_svgData);
     ASSERT(renderer().document().settings().layerBasedSVGEngineEnabled());
     m_svgData->enclosingHiddenOrResourceContainer = ancestorsOfType<RenderSVGHiddenContainer>(renderer()).first();
+    if (renderer().isRenderSVGRoot())
+        updateEstablishesBlendingIsolationGroup();
 }
 
 void RenderLayer::dirtyChildrenInDOMOrderForSVG()
@@ -596,7 +599,7 @@ void RenderLayer::paintNonLayerChildForFragmentsForSVG(RenderElement& childRende
             childPaintOffset.moveBy(svgRootScrollAdjustment);
 
         auto finalOffset = childPaintOffset + accumulatedAncestorOffset;
-        childRenderer.paint(paintInfo, finalOffset);
+        Paint::paint(childRenderer, paintInfo, finalOffset);
     }
 }
 
@@ -718,7 +721,7 @@ void RenderLayer::paintChildrenInDOMOrderForSVG(GraphicsContext& context, const 
                     clipToRect(context, *stateSaver, *regionContextStateSaver, paintingInfo, paintBehavior, fragment.dirtyForegroundRect());
                 }
 
-                // nominalCorrection is applied inside the scope, so TransformPaintScope concatenates it
+                // nominalCorrection is applied inside the scope, so TransformScope concatenates it
                 // onto the CTM and inverse-maps paintDirtyRect through it together. The leaf
                 // visual-overflow cull (RenderSVGShape::paint) then compares the shifted subtree against
                 // a matching damage rect, so overhanging leaves survive incremental repaints
@@ -832,7 +835,7 @@ void RenderLayer::paintRendererByApplyingTransformForSVG(GraphicsContext& contex
     LayoutSize adjustedSubpixelOffset;
 
     // Fold the container's nominal pre-translation into the scope transform rather than a separate
-    // context.translate, so TransformPaintScope concatenates it onto the CTM and inverse-maps
+    // context.translate, so TransformScope concatenates it onto the CTM and inverse-maps
     // paintDirtyRect through it together, keeping content and the leaf visual-overflow cull in one
     // coordinate space. translateRight post-multiplies, placing the offset in this container's own
     // space, where nominal lives.
@@ -843,7 +846,7 @@ void RenderLayer::paintRendererByApplyingTransformForSVG(GraphicsContext& contex
     bool paintsShapeWithSharedState = is<RenderSVGShape>(rendererToPaint.get()) && !rendererToPaint->hasSelfPaintingLayer() && !rendererToPaint->hasOutline() && !rendererToPaint->hasMask();
     auto stateSavedByCaller = paintsShapeWithSharedState ? StateSavedByCaller::Yes : StateSavedByCaller::No;
     GraphicsContextStateSaver sharedStateSaver(context, paintsShapeWithSharedState);
-    TransformPaintScope scope(context, paintingInfo, scopeTransform, deviceScaleFactor, adjustedSubpixelOffset, nullptr, stateSavedByCaller);
+    Paint::TransformScope scope(context, paintingInfo, scopeTransform, deviceScaleFactor, adjustedSubpixelOffset, nullptr, stateSavedByCaller);
 
     auto adjustedPaintFlags = paintFlags;
     adjustedPaintFlags.remove(PaintLayerFlag::PaintingOverflowContents);
@@ -862,7 +865,7 @@ void RenderLayer::paintRendererByApplyingTransformForSVG(GraphicsContext& contex
                 nullptr, nullptr, &transformedPaintingInfo.rootLayer->renderer(), this,
                 transformedPaintingInfo.requireSecurityOriginAccessForWidgets);
             paintInfo.stateSavedByCaller = rendererStateSavedByCaller;
-            rendererToPaint->paint(paintInfo, offset);
+            Paint::paint(rendererToPaint.get(), paintInfo, offset);
         };
 
         // A renderer's own paint() positions content at paintOffset + currentSVGLayoutLocation() - at a
@@ -909,8 +912,7 @@ void RenderLayer::paintSubtreeWithinTransformScopeForSVG(GraphicsContext& contex
         if (!viewportContainer->hasSelfPaintingLayer() && SVGRenderSupport::isOverflowHidden(*viewportContainer)) {
             clipSaver.save();
             auto clipOffset = viewportContainer->isTransformed() ? LayoutPoint() : paintOffset;
-            // FIXME: Remove suppression once rdar://189998444 is fixed.
-            SUPPRESS_MEMORY_UNSAFE_CAST context.clip(FloatRect(viewportContainer->overflowClipRect(clipOffset)));
+            context.clip(FloatRect(viewportContainer->overflowClipRect(clipOffset)));
         }
     }
 
@@ -975,17 +977,17 @@ void RenderLayer::paintSubtreeWithinTransformScopeForSVG(GraphicsContext& contex
                 PaintInfo outlinePaintInfo(context, paintingInfo.paintDirtyRect, PaintPhase::SelfOutline, paintBehavior, subtreePaintRoot,
                     nullptr, nullptr, &paintingInfo.rootLayer->renderer(), this,
                     paintingInfo.requireSecurityOriginAccessForWidgets);
-                child->paint(outlinePaintInfo, paintOffset);
+                Paint::paint(child.get(), outlinePaintInfo, paintOffset);
             } else {
                 LayoutRect dirtyRect = paintingInfo.paintDirtyRect;
                 PaintInfo paintInfo(context, dirtyRect, PaintPhase::Foreground, paintBehavior, subtreePaintRoot,
                     nullptr, nullptr, &paintingInfo.rootLayer->renderer(), this,
                     paintingInfo.requireSecurityOriginAccessForWidgets);
-                child->paint(paintInfo, paintOffset);
+                Paint::paint(child.get(), paintInfo, paintOffset);
 
                 PaintInfo outlinePaintInfo(paintInfo);
                 outlinePaintInfo.phase = PaintPhase::Outline;
-                child->paint(outlinePaintInfo, paintOffset);
+                Paint::paint(child.get(), outlinePaintInfo, paintOffset);
             }
         }
     }
@@ -1038,7 +1040,7 @@ RenderLayer::HitLayer RenderLayer::hitTestChildrenInDOMOrderForSVG(RenderLayer* 
         LayoutPoint accumulatedOffset(svgOffset);
         accumulatedOffset += childToPaint.accumulatedAncestorOffset;
 
-        if (childRenderer->nodeAtPoint(request, result, userSpaceLocation, accumulatedOffset, HitTestAction::Foreground))
+        if (Paint::hitTest(childRenderer.get(), request, result, userSpaceLocation, accumulatedOffset, HitTestAction::Foreground))
             return { this, 0 };
     }
 
@@ -1058,8 +1060,7 @@ RenderLayer::HitLayer RenderLayer::hitTestRendererByInversingTransformForSVG(Ren
         return { };
 
     auto localPoint = inverse->mapPoint(hitTestLocation.point());
-    // FIXME: Remove suppression once rdar://189998444 is fixed.
-    SUPPRESS_MEMORY_UNSAFE_CAST auto localRect = enclosingLayoutRect(inverse->mapRect(FloatRect(hitTestRect)));
+    auto localRect = enclosingLayoutRect(inverse->mapRect(FloatRect(hitTestRect)));
 
     HitTestLocation localLocation { LayoutPoint { localPoint } };
 
@@ -1077,7 +1078,7 @@ RenderLayer::HitLayer RenderLayer::hitTestRendererByInversingTransformForSVG(Ren
         if (CheckedPtr parentSvgModel = dynamicDowncast<RenderSVGModelObject>(*parentRenderer))
             accumulatedOffset = parentSvgModel->nominalSVGLayoutLocation();
     }
-    if (rendererToTest.nodeAtPoint(request, result, localLocation, accumulatedOffset, HitTestAction::Foreground))
+    if (Paint::hitTest(rendererToTest, request, result, localLocation, accumulatedOffset, HitTestAction::Foreground))
         return { this, 0 };
     return { };
 }
@@ -1101,7 +1102,7 @@ RenderLayer::HitLayer RenderLayer::hitTestSubtreeWithinTransformScopeForSVG(Rend
         }
 
         if (childElement->hasSelfPaintingLayer()) {
-            if (childElement->nodeAtPoint(request, result, hitTestLocation, accumulatedOffset, HitTestAction::Foreground))
+            if (Paint::hitTest(*childElement, request, result, hitTestLocation, accumulatedOffset, HitTestAction::Foreground))
                 return { this, 0 };
             continue;
         }
@@ -1118,7 +1119,7 @@ RenderLayer::HitLayer RenderLayer::hitTestSubtreeWithinTransformScopeForSVG(Rend
             if (auto hitLayer = hitTestSubtreeWithinTransformScopeForSVG(*childElement, adjustedOffset, request, result, hitTestRect, hitTestLocation); hitLayer.layer)
                 return hitLayer;
         } else {
-            if (childElement->nodeAtPoint(request, result, hitTestLocation, accumulatedOffset, HitTestAction::Foreground))
+            if (Paint::hitTest(*childElement, request, result, hitTestLocation, accumulatedOffset, HitTestAction::Foreground))
                 return { this, 0 };
         }
     }

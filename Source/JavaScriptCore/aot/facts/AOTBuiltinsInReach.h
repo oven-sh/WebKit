@@ -121,6 +121,7 @@ public:
     Vector<NameOnHolder> takeNamesLaidAfterAll() { return std::exchange(m_namesLaidAfterAll, { }); }
     std::span<const NameOnHolder> namesTakenForUnlaid() const LIFETIME_BOUND { return m_namesTakenForUnlaid.span(); }
     NameOnHolder nameTakenForUnlaid(BuiltinID canonicalHolder, PropertyKeyID) const;
+    Vector<NameOnHolder> forgetAbsentNamesThatNeedLock();
     bool canLockAbsentName(BuiltinID canonicalHolder, PropertyKeyID) const;
     bool needsAbsentNameLock(const NameOnHolder&) const;
 
@@ -189,7 +190,7 @@ private:
     BitVector m_builtinsWorthFollowingToWrites;
     Vector<BuiltinID> m_membersWrittenAfterAll;
     Vector<NameOnHolder> m_namesTakenForUnlaid;
-    UncheckedKeyHashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_namesEverTakenForUnlaid;
+    HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_namesEverTakenForUnlaid;
     Vector<NameOnHolder> m_namesLaidAfterAll;
     bool m_wasToldSomethingNew { true };
     bool m_writersMayRunUnseen { false };

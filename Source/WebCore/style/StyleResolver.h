@@ -46,19 +46,11 @@ class BlendingKeyframes;
 class CSSStyleSheet;
 class Document;
 class Element;
-class RuleData;
-class RuleSet;
-class SelectorFilter;
 class Settings;
 class StyleRuleKeyframe;
-class StyleProperties;
 class StyleRule;
 class StyleRuleKeyframes;
-class StyleRulePage;
-class StyleSheet;
-class StyleSheetList;
 class TimingFunction;
-class ViewportStyleResolver;
 
 enum class RuleMatchingBehavior: uint8_t {
     MatchAllRules,
@@ -180,7 +172,8 @@ private:
     State initializeStateAndStyle(const Element&, const ResolutionContext&, std::unique_ptr<Style::ComputedStyle>&& initialStyle = { });
     NODELETE BuilderContext builderContext(State&) const;
 
-    void applyMatchedProperties(State&, const MatchResult&, PropertyCascade::IncludedProperties&&);
+    void applyMatchedProperties(State&, const MatchResult&);
+    void applyMatchedPropertiesPartially(State&, const MatchResult&, Vector<CSSPropertyID, 4>&& properties);
     void setGlobalStateAfterApplyingProperties(const BuilderState&);
 
     WeakPtr<Document, WeakPtrImplWithEventTargetData> m_document;

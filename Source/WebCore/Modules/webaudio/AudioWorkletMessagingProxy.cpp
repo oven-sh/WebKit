@@ -71,7 +71,8 @@ static WorkletParameters generateWorkletParameters(AudioWorklet& worklet, Transf
         document->crossOriginIsolated() ? CanBeCrossOriginIsolated::Yes : CanBeCrossOriginIsolated::No,
         protect(document->contentSecurityPolicy())->responseHeaders(),
         document->networkLoadPolicy(),
-        WTF::move(globalScopePort)
+        WTF::move(globalScopePort),
+        document->identifier()
     };
 }
 
@@ -97,11 +98,14 @@ void AudioWorkletMessagingProxy::stopThread(StopThread option)
         if (RefPtr worklet = m_worklet)
             worklet->releaseProcessors(*this);
     }
-    m_workletThread->stop();
+    m_workletThread->stop([protectedThis = Ref { *this }] {
+        protectedThis->m_workletThread->clearProxies();
+    });
 }
 
 AudioWorkletMessagingProxy::~AudioWorkletMessagingProxy()
 {
+    ASSERT(m_wasAskedToTerminate);
     stopThread(StopThread::ThreadOnly);
     m_workletThread->clearProxies();
 }
@@ -126,7 +130,7 @@ RefPtr<IDBClient::IDBConnectionProxy> AudioWorkletMessagingProxy::createIDBConne
 
 RefPtr<RTCDataChannelRemoteHandlerConnection> AudioWorkletMessagingProxy::createRTCDataChannelRemoteHandlerConnection()
 {
-    ASSERT(isMainThread());
+    RELEASE_ASSERT(isMainThread());
     RefPtr worklet = m_worklet.get();
     if (!worklet)
         return nullptr;

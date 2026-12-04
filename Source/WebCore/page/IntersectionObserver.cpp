@@ -64,6 +64,7 @@
 #include "WebCoreOpaqueRootInlines.h"
 #include <JavaScriptCore/AbstractSlotVisitorInlines.h>
 #include <ranges>
+#include <wtf/Borrow.h>
 #include <wtf/ScopedLambda.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/Vector.h>
@@ -535,10 +536,8 @@ auto IntersectionObserver::computeIntersectionState(const IntersectionObserverRe
     auto rootLocalIntersectionRect = intersectionState.rootBounds;
     intersectionState.isIntersecting = rootRelativeTargetRect && rootLocalIntersectionRect.edgeInclusiveIntersect(*rootRelativeTargetRect);
 
-    if (isFirstObservation || intersectionState.isIntersecting) {
-        // FIXME: Remove suppression once rdar://189998444 is fixed.
-        SUPPRESS_MEMORY_UNSAFE_CAST intersectionState.absoluteTargetRect = targetRenderer->localToAbsoluteQuad(FloatRect(localTargetBounds)).boundingBox();
-    }
+    if (isFirstObservation || intersectionState.isIntersecting)
+        intersectionState.absoluteTargetRect = targetRenderer->localToAbsoluteQuad(FloatRect(localTargetBounds)).boundingBox();
 
     auto rootLocalToAbsoluteRect = [&] (FloatRect rect) {
         if (rootRenderer)
@@ -592,10 +591,8 @@ auto IntersectionObserver::computeIntersectionState(const IntersectionObserverRe
     if (intersectionState.observationChanged) {
         intersectionState.absoluteRootBounds = rootLocalToAbsoluteRect(intersectionState.rootBounds);
 
-        if (!intersectionState.absoluteTargetRect) {
-            // FIXME: Remove suppression once rdar://189998444 is fixed.
-            SUPPRESS_MEMORY_UNSAFE_CAST intersectionState.absoluteTargetRect = targetRenderer->localToAbsoluteQuad(FloatRect(localTargetBounds)).boundingBox();
-        }
+        if (!intersectionState.absoluteTargetRect)
+            intersectionState.absoluteTargetRect = targetRenderer->localToAbsoluteQuad(FloatRect(localTargetBounds)).boundingBox();
     }
 
     return intersectionState;
@@ -637,7 +634,8 @@ auto IntersectionObserver::updateObservations(const Frame& hostFrame) -> NeedNot
             return registration.observer.get() == this;
         });
         ASSERT(index != notFound);
-        auto& registration = targetRegistrations[index];
+        Borrow borrowedRegistrations = targetRegistrations;
+        auto& registration = borrowedRegistrations[index];
 
         bool isSameOriginObservation = [&] () {
             if (RefPtr hostFrameSecurityOrigin = hostFrame.frameDocumentSecurityOrigin())
@@ -780,12 +778,14 @@ bool IntersectionObserver::isReachableFromOpaqueRoots(JSC::AbstractSlotVisitor& 
             return true;
     }
 
-    for (auto& target : m_pendingTargets) {
+    // Cannot borrow on the GC thread.
+    for (SUPPRESS_UNBORROWED_LOCAL auto& target : m_pendingTargets) {
         SUPPRESS_UNCOUNTED_ARG SUPPRESS_UNCHECKED_ARG if (containsWebCoreOpaqueRoot(visitor, target.get()))
             return true;
     }
 
-    for (auto& target : m_targetsWaitingForFirstObservation) {
+    // Cannot borrow on the GC thread.
+    for (SUPPRESS_UNBORROWED_LOCAL auto& target : m_targetsWaitingForFirstObservation) {
         SUPPRESS_UNCOUNTED_ARG SUPPRESS_UNCHECKED_ARG if (containsWebCoreOpaqueRoot(visitor, target.get()))
             return true;
     }

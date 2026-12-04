@@ -37,12 +37,17 @@ static const unsigned maxColumnIndex = 0x1FFFFFE; // 33554430
 
 enum IncludeBorderColorOrNot { DoNotIncludeBorderColor, IncludeBorderColor };
 
+namespace Paint {
+class TablePainter;
+}
+
 class RenderTableCell final : public RenderBlockFlow {
     WTF_MAKE_TZONE_ALLOCATED(RenderTableCell);
     WTF_OVERRIDE_DELETE_FOR_CHECKED_PTR(RenderTableCell);
+    friend class Paint::TablePainter;
 public:
-    RenderTableCell(Element&, Style::ComputedStyle&&);
-    RenderTableCell(Document&, Style::ComputedStyle&&);
+    RenderTableCell(Element&, UniqueRef<Style::ComputedStyle>&&);
+    RenderTableCell(Document&, UniqueRef<Style::ComputedStyle>&&);
     virtual ~RenderTableCell();
     
     unsigned colSpan() const;
@@ -84,10 +89,7 @@ public:
 
     void layout() override;
 
-    void paint(PaintInfo&, const LayoutPoint&) override;
-
-    void paintCollapsedBorders(PaintInfo&, const LayoutPoint&);
-    void paintBackgroundsBehindCell(PaintInfo&, LayoutPoint paintOffset, RenderBox* backgroundObject, LayoutPoint backgroundPaintOffset);
+    bool isHiddenEmptyCell() const;
 
     LayoutUnit cellBaselinePosition() const;
     bool isBaselineAligned() const;
@@ -157,8 +159,6 @@ private:
 
     void updateLogicalWidth() override;
 
-    void paintBoxDecorations(PaintInfo&, const LayoutPoint&) override;
-    void paintMask(PaintInfo&, const LayoutPoint&) override;
 
     LayoutSize offsetFromContainer(const RenderElement&, const LayoutPoint&, bool* offsetDependsOnPoint = 0) const override;
     std::optional<RepaintRects> computeVisibleRectsInContainer(const RepaintRects&, const RenderLayerModelObject* container, const VisibleRectContext&, VisibleRectState) const override;

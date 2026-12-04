@@ -50,8 +50,7 @@
 #include <numbers>
 #include <wtf/SortedArrayMap.h>
 
-namespace WebCore {
-namespace CSSCalc {
+namespace WebCore::CSSCalc {
 
 // MARK: - Constants
 
@@ -696,8 +695,11 @@ static std::optional<TypedChild> consumeRandom(CSSParserTokenRange& tokens, int 
 
     using Op = Random;
 
+    auto& parserState = state.propertyParserState;
     auto keySource = CSSPropertyParserHelpers::RandomKeySource {
-        .property = { state.propertyParserState.currentProperty, state.propertyParserState.currentCustomPropertyName, RandomFunction::Random },
+        .property = parserState.earlyRandomProperty
+            ? RandomScopedProperty { *parserState.earlyRandomProperty, RandomFunction::Random, true }
+            : RandomScopedProperty { propertyOrCustomPropertyName(parserState.currentProperty, parserState.currentCustomPropertyName), RandomFunction::Random },
         .autoElementScoped = CSS::Keyword::ElementScoped { }
     };
 
@@ -1666,5 +1668,4 @@ std::optional<TypedChild> parseCalcDimension(const CSSParserToken& token, Parser
     return TypedChild { WTF::move(child), type };
 }
 
-} // namespace CSSCalc
-} // namespace WebCore
+} // namespace WebCore::CSSCalc

@@ -84,7 +84,7 @@ JSC_DEFINE_HOST_FUNCTION(errorConstructorCaptureStackTrace, (JSGlobalObject* glo
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    if (!callFrame->argument(0).isObject()) {
+    if (!callFrame->argument(0).isObject() || callFrame->argument(0).asCell()->type() == WebAssemblyGCObjectType) {
         throwTypeError(globalObject, scope, "captureStackTrace expects the first argument to be an object"_s);
         return { };
     }

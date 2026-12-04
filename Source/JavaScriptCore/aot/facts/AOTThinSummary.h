@@ -247,6 +247,7 @@ struct SummaryAccess {
     bool storesObjectMadeForIt : 1 { false };
     bool storesConstructedObject : 1 { false };
     bool standsForObjectMadeAtSite : 1 { false };
+    bool objectTakesStoresApartFromSubject : 1 { false };
     bool liesOnNoWayToReturn : 1 { false };
     bool keyIsSurelyIndex : 1 { false };
     bool storesSurelyIndex : 1 { false };
@@ -473,6 +474,7 @@ struct SummaryStoreOnPrototype {
     PropertyKeyID key;
     bool isOnEveryPath { false };
     Kind kind { Kind::Store };
+    bool mayBeDropped { false };
 
     friend constexpr auto operator<=>(const SummaryStoreOnPrototype&, const SummaryStoreOnPrototype&) = default;
 };

@@ -26,6 +26,7 @@
 #pragma once
 
 #include <algorithm>
+#include <wtf/HashMap.h>
 #include <wtf/HashTable.h>
 #include <wtf/WeakPtr.h>
 
@@ -39,14 +40,15 @@ public:
     using WeakKeyType = WeakPtr<KeyType, WeakPtrImplType>;
     using ValueTraits = HashTraits<ValueType>;
     using MapType = HashMap<WeakKeyType, ValueType>;
+    static constexpr bool hasLifetimeBoundPeek = HasLifetimeBoundPeek<ValueTraits>;
 
-    struct PeekType {
+    struct WTF_VIEW_TYPE PeekType {
         // PeekType is a short-lived view created during iteration and never stored, so a raw reference is safe.
         SUPPRESS_UNCOUNTED_MEMBER SUPPRESS_UNCHECKED_MEMBER KeyType& key;
         ValueType& value;
     };
 
-    struct PeekPtrType {
+    struct WTF_VIEW_TYPE PeekPtrType {
         PeekPtrType(const PeekType& peek)
             : m_peek(peek)
         { }
@@ -104,7 +106,7 @@ public:
         IteratorType m_endPosition;
     };
 
-    class WeakHashMapIterator : public WeakHashMapIteratorBase<WeakHashMap, typename MapType::iterator, PeekPtrType, PeekType> {
+    class WTF_VIEW_TYPE WeakHashMapIterator : public WeakHashMapIteratorBase<WeakHashMap, typename MapType::iterator, PeekPtrType, PeekType> {
     public:
         using Base = WeakHashMapIteratorBase<WeakHashMap, typename MapType::iterator, PeekPtrType, PeekType>;
 
@@ -128,7 +130,7 @@ public:
         template<typename, typename, typename> friend class WeakHashMap;
     };
 
-    class WeakHashMapConstIterator : public WeakHashMapIteratorBase<const WeakHashMap, typename MapType::const_iterator, const PeekPtrType, const PeekType> {
+    class WTF_VIEW_TYPE WeakHashMapConstIterator : public WeakHashMapIteratorBase<const WeakHashMap, typename MapType::const_iterator, const PeekPtrType, const PeekType> {
     public:
         using Base = WeakHashMapIteratorBase<const WeakHashMap, typename MapType::const_iterator, const PeekPtrType, const PeekType>;
 
@@ -152,7 +154,7 @@ public:
         template<typename, typename, typename> friend class WeakHashMap;
     };
 
-    struct AddResult {
+    struct WTF_VIEW_TYPE AddResult {
         AddResult() : isNewEntry(false) { }
         AddResult(WeakHashMapIterator&& it, bool isNewEntry)
             : iterator(WTF::move(it))
@@ -167,13 +169,13 @@ public:
     using iterator = WeakHashMapIterator;
     using const_iterator = WeakHashMapConstIterator;
 
-    iterator begin() { return WeakHashMapIterator(*this, m_map.begin()); }
-    iterator end() { return WeakHashMapIterator(*this, m_map.end()); }
-    const_iterator begin() const { return WeakHashMapConstIterator(*this, m_map.begin()); }
-    const_iterator end() const { return WeakHashMapConstIterator(*this, m_map.end()); }
+    iterator begin() LIFETIME_BOUND { return WeakHashMapIterator(*this, m_map.begin()); }
+    iterator end() LIFETIME_BOUND { return WeakHashMapIterator(*this, m_map.end()); }
+    const_iterator begin() const LIFETIME_BOUND { return WeakHashMapConstIterator(*this, m_map.begin()); }
+    const_iterator end() const LIFETIME_BOUND { return WeakHashMapConstIterator(*this, m_map.end()); }
 
     template<typename Functor>
-    AddResult ensure(const KeyType* key, NOESCAPE const Functor& functor)
+    AddResult ensure(const KeyType* key, NOESCAPE const Functor& functor) LIFETIME_BOUND
     {
         amortizedCleanupIfNeeded();
         auto result = m_map.ensure(key, functor);
@@ -181,13 +183,13 @@ public:
     }
 
     template<typename Functor>
-    AddResult ensure(const KeyType& key, NOESCAPE const Functor& functor)
+    AddResult ensure(const KeyType& key, NOESCAPE const Functor& functor) LIFETIME_BOUND
     {
         return ensure(&key, functor);
     }
 
     template<typename T>
-    AddResult add(const KeyType* key, T&& value)
+    AddResult add(const KeyType* key, T&& value) LIFETIME_BOUND
     {
         amortizedCleanupIfNeeded();
         auto addResult = m_map.add(key, std::forward<T>(value));
@@ -195,13 +197,13 @@ public:
     }
 
     template<typename T>
-    AddResult add(const KeyType& key, T&& value)
+    AddResult add(const KeyType& key, T&& value) LIFETIME_BOUND
     {
         return add(&key, std::forward<T>(value));
     }
 
     template<typename V>
-    AddResult set(const KeyType* key, V&& value)
+    AddResult set(const KeyType* key, V&& value) LIFETIME_BOUND
     {
         amortizedCleanupIfNeeded();
         auto addResult = m_map.set(key, std::forward<V>(value));
@@ -209,29 +211,29 @@ public:
     }
 
     template<typename V>
-    AddResult set(const KeyType& key, V&& value)
+    AddResult set(const KeyType& key, V&& value) LIFETIME_BOUND
     {
         return set(&key, std::forward<V>(value));
     }
 
-    iterator find(const KeyType* key)
+    iterator find(const KeyType* key) LIFETIME_BOUND
     {
         increaseOperationCountSinceLastCleanup();
         return WeakHashMapIterator(*this, m_map.find(key));
     }
 
-    iterator find(const KeyType& key)
+    iterator find(const KeyType& key) LIFETIME_BOUND
     {
         return find(&key);
     }
 
-    const_iterator find(const KeyType* key) const
+    const_iterator find(const KeyType* key) const LIFETIME_BOUND
     {
         increaseOperationCountSinceLastCleanup();
         return WeakHashMapConstIterator(*this, m_map.find(key));
     }
 
-    const_iterator find(const KeyType& key) const
+    const_iterator find(const KeyType& key) const LIFETIME_BOUND
     {
         return find(&key);
     }
@@ -269,16 +271,11 @@ public:
         return takeOptional(&key);
     }
 
-    typename ValueTraits::PeekType get(const KeyType* key) const
-    {
-        increaseOperationCountSinceLastCleanup();
-        return m_map.get(key);
-    }
+    template<bool lifetimeBound = hasLifetimeBoundPeek> typename ValueTraits::PeekType get(const KeyType* key) const LIFETIME_BOUND requires (lifetimeBound) { return getImpl(key); }
+    template<bool lifetimeBound = hasLifetimeBoundPeek> typename ValueTraits::PeekType get(const KeyType* key) const requires (!lifetimeBound) { return getImpl(key); }
 
-    typename ValueTraits::PeekType get(const KeyType& key) const
-    {
-        return get(&key);
-    }
+    template<bool lifetimeBound = hasLifetimeBoundPeek> typename ValueTraits::PeekType get(const KeyType& key) const LIFETIME_BOUND requires (lifetimeBound) { return getImpl(&key); }
+    template<bool lifetimeBound = hasLifetimeBoundPeek> typename ValueTraits::PeekType get(const KeyType& key) const requires (!lifetimeBound) { return getImpl(&key); }
 
     std::optional<ValueType> getOptional(const KeyType* key) const
     {
@@ -331,17 +328,6 @@ public:
 
     unsigned capacity() const { return m_map.capacity(); }
 
-    bool isEmptyIgnoringNullReferences() const
-    {
-        if (m_map.isEmpty())
-            return true;
-
-        auto onlyContainsNullReferences = begin() == end();
-        if (onlyContainsNullReferences) [[unlikely]]
-            const_cast<WeakHashMap&>(*this).clear();
-        return onlyContainsNullReferences;
-    }
-
     bool hasNullReferences() const
     {
         unsigned count = 0;
@@ -359,11 +345,26 @@ public:
         return result;
     }
 
-    unsigned computeSize() const
+    unsigned computeSize() const { return m_map.computeSize(); }
+    unsigned computeSize()
     {
-        const_cast<WeakHashMap&>(*this).removeNullReferences();
-        return m_map.size();
+        unsigned result = m_map.computeSize();
+        cleanupHappened();
+        return result;
     }
+
+    bool computeIsEmpty() const { return m_map.computeIsEmpty(); }
+    bool computeIsEmpty()
+    {
+        bool result = m_map.computeIsEmpty();
+        if (result)
+            cleanupHappened();
+        return result;
+    }
+
+    // FIXME: Update Apple-internal code to stop calling these, then remove them.
+    bool isEmptyIgnoringNullReferences() const { return computeIsEmpty(); }
+    bool isEmptyIgnoringNullReferences() { return computeIsEmpty(); }
 
     NEVER_INLINE void removeNullReferences()
     {
@@ -378,6 +379,12 @@ public:
 #endif
 
 private:
+    typename ValueTraits::PeekType getImpl(const KeyType* key) const
+    {
+        increaseOperationCountSinceLastCleanup();
+        return m_map.get(key);
+    }
+
     ALWAYS_INLINE void cleanupHappened() const
     {
         m_operationCountSinceLastCleanup = 0;

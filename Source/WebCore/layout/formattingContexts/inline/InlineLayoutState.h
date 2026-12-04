@@ -28,8 +28,7 @@
 #include <WebCore/AvailableLineWidthOverride.h>
 #include <WebCore/BlockLayoutState.h>
 
-namespace WebCore {
-namespace Layout {
+namespace WebCore::Layout {
 
 class InlineLayoutState {
 public:
@@ -49,6 +48,9 @@ public:
 
     void setAvailableLineWidthOverride(AvailableLineWidthOverride&& availableLineWidthOverride) { m_availableLineWidthOverride = WTF::move(availableLineWidthOverride); }
     const AvailableLineWidthOverride& availableLineWidthOverride() const LIFETIME_BOUND { return m_availableLineWidthOverride; }
+    // The content fits within the line-clamp's maximum lines when laid out without the constrained (e.g. balanced) line widths.
+    void setContentFitsWithinMaximumLinesWithoutLineWidthOverride(bool contentFits) { m_contentFitsWithinMaximumLinesWithoutLineWidthOverride = contentFits; }
+    bool contentFitsWithinMaximumLinesWithoutLineWidthOverride() const { return m_contentFitsWithinMaximumLinesWithoutLineWidthOverride; }
 
     void setLegacyClampedLineIndex(size_t lineIndex) { m_legacyClampedLineIndex = lineIndex; }
     std::optional<size_t> legacyClampedLineIndex() const { return m_legacyClampedLineIndex; }
@@ -65,9 +67,6 @@ public:
     void resetSuccessiveHyphenatedLineCount() { m_successiveHyphenatedLineCount = 0; }
     bool isHyphenationDisabled() const { return m_hyphenateLimitLines && *m_hyphenateLimitLines <= m_successiveHyphenatedLineCount; }
 
-    void setFirstLineStartTrimForInitialLetter(InlineLayoutUnit trimmedThisMuch) { m_firstLineStartTrimForInitialLetter = trimmedThisMuch; }
-    InlineLayoutUnit firstLineStartTrimForInitialLetter() const { return m_firstLineStartTrimForInitialLetter; }
-
     void setInStandardsMode() { m_inStandardsMode = true; }
     bool inStandardsMode() const { return m_inStandardsMode; }
     void setInQuirksMode() { m_inQuirksMode = true; }
@@ -76,13 +75,14 @@ public:
     void setShouldShapeTextAcrossInlineBoxes() { m_shouldShapeTextAcrossInlineBoxes = true; }
     bool shouldShapeTextAcrossInlineBoxes() const { return m_shouldShapeTextAcrossInlineBoxes; }
 
-    // Excluded list markers belonging to ancestor list items, which are aligned with this formatting context's first formatted line but are no part of its content.
-    using AscentAndDescent = std::pair<InlineLayoutUnit, InlineLayoutUnit>;
-    void setExcludedMarkerLayoutBounds(Vector<AscentAndDescent>&& layoutBounds) { m_excludedMarkerLayoutBounds = WTF::move(layoutBounds); }
-    const Vector<AscentAndDescent>& excludedMarkerLayoutBounds() const LIFETIME_BOUND { return m_excludedMarkerLayoutBounds; }
+    void setShouldUseAlignmentBaseline() { m_shouldUseAlignmentBaseline = true; }
+    bool shouldUseAlignmentBaseline() const { return m_shouldUseAlignmentBaseline; }
 
-    void setNestedListMarkerOffsets(HashMap<CheckedRef<const ElementBox>, LayoutUnit>&& nestedListMarkerOffsets) { m_nestedListMarkerOffsets = WTF::move(nestedListMarkerOffsets); }
-    LayoutUnit nestedListMarkerOffset(const ElementBox& listMarkerBox) const { return m_nestedListMarkerOffsets.get(listMarkerBox); }
+    // Outside list markers belonging to ancestor list items, which are aligned with this formatting context's first formatted line but are no part of its content.
+    using AscentAndDescent = std::pair<InlineLayoutUnit, InlineLayoutUnit>;
+    void setOutsideMarkerLayoutBounds(Vector<AscentAndDescent>&& layoutBounds) { m_outsideMarkerLayoutBounds = WTF::move(layoutBounds); }
+    const Vector<AscentAndDescent>& outsideMarkerLayoutBounds() const LIFETIME_BOUND { return m_outsideMarkerLayoutBounds; }
+
     void setShouldNotSynthesizeInlineBlockBaseline() { m_shouldNotSynthesizeInlineBlockBaseline = true; }
     bool shouldNotSynthesizeInlineBlockBaseline() const { return m_shouldNotSynthesizeInlineBlockBaseline; }
 
@@ -93,21 +93,21 @@ private:
     BlockLayoutState& m_parentBlockLayoutState;
     InlineLayoutUnit m_clearGapBeforeFirstLine { 0.f };
     InlineLayoutUnit m_clearGapAfterLastLine { 0.f };
-    InlineLayoutUnit m_firstLineStartTrimForInitialLetter { 0.f };
     std::optional<size_t> m_legacyClampedLineIndex { };
     std::optional<size_t> m_hyphenateLimitLines { };
     size_t m_successiveHyphenatedLineCount { 0 };
     size_t m_lineCount { 0 }; // Note that this does not include lines from nested blocks and it does not include lines with no content either.
     size_t m_lineCountWithInlineContentIncludingNestedBlocks { 0 };
     // FIXME: This is required by the integaration codepath.
-    HashMap<CheckedRef<const ElementBox>, LayoutUnit> m_nestedListMarkerOffsets;
-    Vector<AscentAndDescent> m_excludedMarkerLayoutBounds;
+    Vector<AscentAndDescent> m_outsideMarkerLayoutBounds;
     AvailableLineWidthOverride m_availableLineWidthOverride;
+    bool m_contentFitsWithinMaximumLinesWithoutLineWidthOverride { false };
     bool m_contentMayHaveInkOverflow { false };
     bool m_shouldNotSynthesizeInlineBlockBaseline { false };
     bool m_inStandardsMode { false };
     bool m_inQuirksMode { false };
     bool m_shouldShapeTextAcrossInlineBoxes { false };
+    bool m_shouldUseAlignmentBaseline { false };
 };
 
 inline InlineLayoutState::InlineLayoutState(BlockLayoutState& parentBlockLayoutState)
@@ -121,5 +121,4 @@ inline void InlineLayoutState::setClearGapAfterLastLine(InlineLayoutUnit vertica
     m_clearGapAfterLastLine = verticalGap;
 }
 
-}
 }

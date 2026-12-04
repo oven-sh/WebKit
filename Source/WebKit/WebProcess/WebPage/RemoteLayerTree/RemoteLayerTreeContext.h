@@ -34,6 +34,7 @@
 #include <WebCore/HTMLMediaElementIdentifier.h>
 #include <WebCore/PlatformCALayer.h>
 #include <wtf/CheckedPtr.h>
+#include <wtf/OptionSet.h>
 #include <wtf/RefCountedAndCanMakeWeakPtr.h>
 #include <wtf/TZoneMalloc.h>
 #include <wtf/Vector.h>
@@ -49,6 +50,7 @@ namespace WebKit {
 class GraphicsLayerCARemote;
 class PlatformCALayerRemote;
 class RemoteRenderingBackendProxy;
+enum class LayerChange : uint64_t;
 class WebFrame;
 class WebPage;
 
@@ -86,6 +88,18 @@ public:
 
     void layerPropertyChangedWhileBuildingTransaction(PlatformCALayerRemote&);
 
+    class FullStateEncodingScope {
+        WTF_MAKE_NONCOPYABLE(FullStateEncodingScope);
+    public:
+        explicit FullStateEncodingScope(RemoteLayerTreeContext&);
+        ~FullStateEncodingScope();
+
+        UniqueRef<RemoteLayerTreeTransaction> buildLayersTransaction(RemoteLayerTreeContext&) const;
+
+    private:
+        Vector<std::pair<Ref<PlatformCALayerRemote>, OptionSet<LayerChange>>> m_layers;
+    };
+
     // From the UI process
     void animationDidStart(WebCore::PlatformLayerIdentifier, const String& key, MonotonicTime startTime);
     void animationDidEnd(WebCore::PlatformLayerIdentifier, const String& key);
@@ -96,7 +110,7 @@ public:
 
     void adoptLayersFromContext(RemoteLayerTreeContext&);
 
-    RemoteRenderingBackendProxy& ensureRemoteRenderingBackendProxy();
+    Ref<RemoteRenderingBackendProxy> ensureRemoteRenderingBackendProxy();
 
     bool useDynamicContentScalingDisplayListsForDOMRendering() const { return m_useDynamicContentScalingDisplayListsForDOMRendering; }
     void setUseDynamicContentScalingDisplayListsForDOMRendering(bool useDynamicContentScalingDisplayLists) { m_useDynamicContentScalingDisplayListsForDOMRendering = useDynamicContentScalingDisplayLists; }

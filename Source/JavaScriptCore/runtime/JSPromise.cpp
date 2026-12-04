@@ -831,7 +831,20 @@ void JSPromise::rejectPromise(VM& vm, JSValue argument)
     }
 }
 
+// Storing a non-cell needs no write barrier, so splitting on that keeps the common path free of calls, removing stack frame.
 void JSPromise::fulfillPromise(VM& vm, JSValue argument)
+{
+    if (argument.isCell()) [[unlikely]]
+        return fulfillPromiseWithCell(vm, argument.asCell());
+    fulfillPromiseImpl(vm, argument);
+}
+
+NEVER_INLINE void JSPromise::fulfillPromiseWithCell(VM& vm, JSCell* argument)
+{
+    fulfillPromiseImpl(vm, argument);
+}
+
+ALWAYS_INLINE void JSPromise::fulfillPromiseImpl(VM& vm, JSValue argument)
 {
     ASSERT(status() == Status::Pending);
     JSGlobalObject* globalObject = realm();
@@ -1187,7 +1200,7 @@ void JSPromise::triggerPromiseReactions(VM& vm, JSGlobalObject* globalObject, St
 
     auto* current = head;
     do {
-        auto* next = current->next();
+        auto* next = WTF::opaque(current->next());
         queue(current);
         current = next;
     } while (current);
@@ -1221,6 +1234,7 @@ void JSPromise::resolveWithInternalMicrotaskForAsyncAwait(JSGlobalObject* global
         }
         if (error) [[unlikely]] {
             runInternalMicrotask(globalObject, vm, task, static_cast<uint8_t>(JSPromise::Status::Rejected), jsUndefined(), error, context BUN_ASYNC_CONTEXT);
+            vm.didEnterVM = true;
             return;
         }
 

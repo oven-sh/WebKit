@@ -661,6 +661,8 @@ class TestExpectedBuildSteps(unittest.TestCase):
             'kill-old-processes',
             'delete-WebKitBuild-directory',
             'delete-stale-build-files',
+            'install-cmake',
+            'install-ninja',
             'compile-webkit',
             'trigger'
         ],
@@ -1257,6 +1259,25 @@ class TestExpectedBuildSteps(unittest.TestCase):
             'webkitperl-test',
             'bindings-generation-tests',
             'builtins-generator-tests'
+        ],
+        'WPE-Linux-64-bit-Release-Tests-GPU': [
+            'configure-build',
+            'configuration',
+            'clean-and-update-working-directory',
+            'checkout-specific-revision',
+            'show-identifier',
+            'kill-old-processes',
+            'delete-WebKitBuild-directory',
+            'delete-stale-build-files',
+            'jhbuild',
+            'download-built-product',
+            'extract-built-product',
+            'layout-test',
+            'dashboard-tests',
+            'archive-test-results',
+            'upload',
+            'extract-test-results',
+            'set-permissions'
         ],
         'WPE-Linux-64-bit-Release-JS-Tests': [
             'configure-build',

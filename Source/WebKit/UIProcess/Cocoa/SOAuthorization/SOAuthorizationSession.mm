@@ -204,7 +204,7 @@ void SOAuthorizationSession::start()
 
 void SOAuthorizationSession::continueStartAfterGetAuthorizationHints(const String& hints)
 {
-    AUTHORIZATIONSESSION_RELEASE_LOG("continueStartAfterGetAuthorizationHints: (hints=%s)", hints.utf8());
+    AUTHORIZATIONSESSION_RELEASE_LOG("continueStartAfterGetAuthorizationHints: (hints=%s)", makeUTF8CString(hints));
 
     ASSERT(m_state == State::Active);
     RefPtr page = m_page.get();
@@ -278,8 +278,12 @@ void SOAuthorizationSession::beginAuthorizationIfReady()
 #endif
 
     RetainPtr nsRequest = m_navigationAction->request().nsURLRequest(WebCore::HTTPBodyUpdatePolicy::UpdateHTTPBody);
+    // AppSSO declares the header fields and body nonnull, and gives the extension an empty dictionary and body for nil
+    // ones, so a request without them sends empty ones.
+    RetainPtr<NSDictionary> httpHeaders = nsRequest.get().allHTTPHeaderFields ?: @{ };
+    RetainPtr<NSData> httpBody = nsRequest.get().HTTPBody ?: [NSData data];
     AUTHORIZATIONSESSION_RELEASE_LOG("beginAuthorizationIfReady: Beginning authorization with AppSSO.");
-    [m_soAuthorization beginAuthorizationWithURL:retainPtr(nsRequest.get().URL).get() httpHeaders:retainPtr(nsRequest.get().allHTTPHeaderFields).get() httpBody:retainPtr(nsRequest.get().HTTPBody).get()];
+    [m_soAuthorization beginAuthorizationWithURL:retainPtr(nsRequest.get().URL).get() httpHeaders:httpHeaders.get() httpBody:httpBody.get()];
 }
 
 void SOAuthorizationSession::fallBackToWebPath(UserCancel userCancel)

@@ -40,6 +40,7 @@
 #include "StyleDocumentScope.h"
 #include "StylePrimitiveNumericTypes+Evaluation.h"
 #include "StyleResolver.h"
+#include <wtf/IndexedRange.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/MakeString.h>
 
@@ -99,39 +100,23 @@ void PrintContext::computePageRects(const FloatRect& printRect, float headerHeig
     computePageRectsWithPageSizeInternal(FloatSize(pageWidth / userScaleFactor, pageHeight / userScaleFactor), allowHorizontalTiling);
 }
 
-FloatBoxExtent PrintContext::computedPageMargin(FloatBoxExtent printMargin)
+FloatBoxExtent PrintContext::computedPageMargin(FloatSize pageBoxSize, const FloatBoxExtent& printMargin)
 {
     RefPtr document = frame() ? frame()->document() : nullptr;
     if (!document)
         return printMargin;
-    // FIXME Currently no pseudo class is supported.
-    auto style = protect(protect(document->styleScope())->resolver())->styleForPage(0);
-
-    float pixelToPointScaleFactor = 1.0f / CSS::pixelsPerPt;
-
-    auto marginTop = style->marginTop().tryFixed();
-    auto marginRight = style->marginRight().tryFixed();
-    auto marginBottom = style->marginBottom().tryFixed();
-    auto marginLeft = style->marginLeft().tryFixed();
-    const auto& zoomFactor = style->usedZoomForLength();
-
-    return {
-        marginTop ? marginTop->resolveZoom(zoomFactor) * pixelToPointScaleFactor : printMargin.top(),
-        marginRight ? marginRight->resolveZoom(zoomFactor) * pixelToPointScaleFactor : printMargin.right(),
-        marginBottom ? marginBottom->resolveZoom(zoomFactor) * pixelToPointScaleFactor : printMargin.bottom(),
-        marginLeft ? marginLeft->resolveZoom(zoomFactor) * pixelToPointScaleFactor : printMargin.left(),
+    // FIXME: Use each page's own @page margins (rdar://191464090).
+    auto margin = document->pageMarginInPixels(0, pageBoxSize * static_cast<float>(CSS::pixelsPerPt));
+    constexpr float pixelToPointScaleFactor = 1.0f / CSS::pixelsPerPt;
+    auto toPoints = [&](std::optional<float> side, float printSide) {
+        return side ? *side * pixelToPointScaleFactor : printSide;
     };
-}
-
-FloatSize PrintContext::computedPageSize(FloatSize pageSize, FloatBoxExtent printMargin)
-{
-    auto computedMargin = computedPageMargin(printMargin);
-    if (computedMargin == printMargin)
-        return pageSize;
-
-    auto horizontalMarginDelta = (printMargin.left() - computedMargin.left()) + (printMargin.right() - computedMargin.right()); 
-    auto verticalMarginDelta = (printMargin.top() - computedMargin.top()) + (printMargin.bottom() - computedMargin.bottom());
-    return { pageSize.width() + horizontalMarginDelta, pageSize.height() + verticalMarginDelta };
+    return {
+        toPoints(margin.top(), printMargin.top()),
+        toPoints(margin.right(), printMargin.right()),
+        toPoints(margin.bottom(), printMargin.bottom()),
+        toPoints(margin.left(), printMargin.left()),
+    };
 }
 
 void PrintContext::computePageRectsWithPageSize(const FloatSize& pageSizeInPixels, bool allowHorizontalTiling)
@@ -307,6 +292,7 @@ void PrintContext::end()
     ASSERT(m_isPrinting);
     m_isPrinting = false;
     frame->setPrinting(false, FloatSize(), FloatSize(), 0, AdjustViewSize::Yes);
+    m_cssPrintBox = std::nullopt;
     m_linkedDestinations = nullptr;
 }
 
@@ -529,14 +515,30 @@ static IntSize marginSize(const IntBoxExtent& margin)
     return { margin.left() + margin.right(), margin.top() + margin.bottom() };
 }
 
-struct PrintContext::PageBox {
-    IntSize pageAreaSize;
-    IntBoxExtent margin;
+IntSize PrintContext::PrintBox::pageSize() const
+{
+    return pageAreaSize + marginSize(margin);
+}
 
-    IntSize size() const { return pageAreaSize + marginSize(margin); }
-};
+// Page boxes are stacked vertically with a 1px line between them, like spoolAllPagesWithBoundaries().
+static constexpr int pageBoxSeparatorHeight = 1;
 
-auto PrintContext::beginWithPageBoxSize(const IntSize& defaultPageBoxSize, const IntBoxExtent& defaultPageMargin) -> std::optional<PageBox>
+IntSize PrintContext::PrintBox::totalSize() const
+{
+    auto pageSize = this->pageSize();
+    // An empty snapshot would produce no image so draw one separator line. A match then fails and a mismatch passes as in wptrunner.
+    if (pageIndexes.isEmpty())
+        return { pageSize.width(), pageBoxSeparatorHeight };
+    return { pageSize.width(), static_cast<int>(pageIndexes.size()) * (pageSize.height() + pageBoxSeparatorHeight) - pageBoxSeparatorHeight };
+}
+
+IntRect PrintContext::PrintBox::pageRect(unsigned position) const
+{
+    auto pageSize = this->pageSize();
+    return { { 0, static_cast<int>(position) * (pageSize.height() + pageBoxSeparatorHeight) }, pageSize };
+}
+
+auto PrintContext::beginWithPrintBox(const PrintBox& defaultPrintBox) -> std::optional<PrintBox>
 {
     RefPtr frame = this->frame();
     if (!frame)
@@ -546,7 +548,7 @@ auto PrintContext::beginWithPageBoxSize(const IntSize& defaultPageBoxSize, const
     if (!document || !frame->view() || !document->renderView())
         return std::nullopt;
 
-    auto defaultPageAreaSize = defaultPageBoxSize - marginSize(defaultPageMargin);
+    auto defaultPageAreaSize = defaultPrintBox.pageAreaSize;
     // The test runner passes the default page box, and its page area is never empty.
     ASSERT(!defaultPageAreaSize.isEmpty());
 
@@ -556,66 +558,57 @@ auto PrintContext::beginWithPageBoxSize(const IntSize& defaultPageBoxSize, const
     // FIXME: Lay out each page with its own @page size and margins (rdar://191464090). Every page uses the
     // first page's, so :left, :right and named pages can't change them.
     // FIXME: Size the page area with @page width and height, as css-page-3 does (rdar://191464115).
-    // FIXME: Resolve top and bottom margin percentages against the page height, and margin: auto as for a
-    // block in normal flow, as css-page-3 does (rdar://191464164). They resolve against the width, and auto keeps the default
-    // margin. Real printing (computedPageMargin()) ignores percentage margins.
-    auto pageBoxSize = defaultPageBoxSize;
-    auto margin = defaultPageMargin;
-    document->pageSizeAndMarginsInPixels(0, pageBoxSize, margin.top(), margin.right(), margin.bottom(), margin.left());
-    PageBox pageBox { pageBoxSize - marginSize(margin), margin };
+    // FIXME: Resolve margin: auto as for a block in normal flow, as css-page-3 does. It keeps the default margin.
+    auto pageSize = defaultPrintBox.pageSize();
+    auto margin = defaultPrintBox.margin;
+    document->pageSizeAndMarginsInPixels(0, pageSize, margin.top(), margin.right(), margin.bottom(), margin.left());
+    PrintBox printBox { pageSize - marginSize(margin), margin };
     // css/printing/zero-size-*-print.tentative.html expect a default page box as an empty page area can't be paginated.
-    if (pageBox.pageAreaSize.isEmpty())
-        pageBox = { defaultPageAreaSize, defaultPageMargin };
+    if (printBox.pageAreaSize.isEmpty())
+        printBox = defaultPrintBox;
 
-    // FIXME: Make the first page's page area the initial containing block, as css-page-3 does (rdar://191464194).
-    // Only its width is used. Viewport units and percentage heights still resolve against the view, since
-    // LocalFrameView::calculateSizeForCSSViewportUnitsOverride() has no printing case and
-    // RenderView::availableLogicalHeight() uses the layout size. Real printing has the same problem.
-    if (pageBox.pageAreaSize != defaultPageAreaSize)
-        frame->setPrinting(true, pageBox.pageAreaSize, pageBox.pageAreaSize, 1, AdjustViewSize::Yes);
+    // FIXME: Fixed-position boxes and boxes positioned against the view still size against the view, not the page area.
+    if (printBox.pageAreaSize != defaultPageAreaSize)
+        frame->setPrinting(true, printBox.pageAreaSize, printBox.pageAreaSize, 1, AdjustViewSize::Yes);
 
-    computePageRectsWithPageSize(pageBox.pageAreaSize, false);
+    computePageRectsWithPageSize(printBox.pageAreaSize, false);
 
     if (m_pageRects.isEmpty())
-        m_pageRects.append({ { }, pageBox.pageAreaSize });
+        m_pageRects.append({ { }, printBox.pageAreaSize });
 
-    return pageBox;
+    return printBox;
 }
 
-IntSize PrintContext::cssPageBoxesSize(LocalFrame& frame, const IntSize& defaultPageBoxSize, const IntBoxExtent& defaultPageMargin)
+IntSize PrintContext::beginCSSPageBoxes(const IntSize& defaultPageBoxSize, const IntBoxExtent& defaultPageMargin, const Vector<std::pair<unsigned, unsigned>>& pageRanges)
 {
-    Ref protectedFrame { frame };
-
-    Ref printContext = PrintContext::create(&frame);
-    auto pageBox = printContext->beginWithPageBoxSize(defaultPageBoxSize, defaultPageMargin);
-    if (!pageBox)
+    m_cssPrintBox = beginWithPrintBox({ defaultPageBoxSize - marginSize(defaultPageMargin), defaultPageMargin });
+    if (!m_cssPrintBox)
         return { };
 
-    int pageCount = static_cast<int>(printContext->pageCount());
-    auto pageBoxSize = pageBox->size();
-    return { pageBoxSize.width(), pageCount * (pageBoxSize.height() + 1) - 1 };
+    for (unsigned pageIndex = 0; pageIndex < pageCount(); ++pageIndex) {
+        unsigned pageNumber = pageIndex + 1;
+        if (pageRanges.isEmpty() || std::ranges::any_of(pageRanges, [&](auto& range) { return range.first <= pageNumber && pageNumber <= range.second; }))
+            m_cssPrintBox->pageIndexes.append(pageIndex);
+    }
+
+    return m_cssPrintBox->totalSize();
 }
 
-void PrintContext::spoolAllCSSPageBoxes(LocalFrame& frame, GraphicsContext& graphicsContext, const IntSize& defaultPageBoxSize, const IntBoxExtent& defaultPageMargin)
+void PrintContext::spoolCSSPageBoxes(GraphicsContext& graphicsContext)
 {
-    Ref protectedFrame { frame };
-
-    Ref printContext = PrintContext::create(&frame);
-    auto pageBox = printContext->beginWithPageBoxSize(defaultPageBoxSize, defaultPageMargin);
-    if (!pageBox)
+    ASSERT(m_cssPrintBox);
+    if (!m_cssPrintBox)
         return;
 
-    int pageCount = static_cast<int>(printContext->pageCount());
-    auto pageBoxSize = pageBox->size();
-    graphicsContext.fillRect(IntRect(0, 0, pageBoxSize.width(), pageCount * (pageBoxSize.height() + 1) - 1), Color::blue);
+    graphicsContext.fillRect({ { }, m_cssPrintBox->totalSize() }, Color::blue);
 
-    for (int pageIndex = 0; pageIndex < pageCount; ++pageIndex) {
-        IntRect pageBoxRect { { 0, pageIndex * (pageBoxSize.height() + 1) }, pageBoxSize };
+    for (auto [position, pageIndex] : indexedRange(m_cssPrintBox->pageIndexes)) {
+        auto pageBoxRect = m_cssPrintBox->pageRect(position);
         graphicsContext.fillRect(pageBoxRect, Color::white);
 
         GraphicsContextStateSaver stateSaver(graphicsContext);
-        graphicsContext.translate(pageBoxRect.x() + pageBox->margin.left(), pageBoxRect.y() + pageBox->margin.top());
-        printContext->spoolPage(graphicsContext, pageIndex, printContext->pageRect(pageIndex).width());
+        graphicsContext.translate(pageBoxRect.x() + m_cssPrintBox->margin.left(), pageBoxRect.y() + m_cssPrintBox->margin.top());
+        spoolPage(graphicsContext, pageIndex, pageRect(pageIndex).width());
     }
 }
 
