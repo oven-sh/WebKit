@@ -997,12 +997,12 @@ Operation* Builder::argumentRegister(Reg reg)
     return result;
 }
 
-Operation* Builder::vectorInArgumentRegister(FPRReg reg)
+Operation* Builder::vectorInArgumentRegister(FPRReg reg, Type type)
 {
     sealPendingPatch();
     ASSERT(m_block->isEntry());
     m_proc.noteVectors();
-    Operation* result = appendNew(ArgumentReg, Vector128);
+    Operation* result = appendNew(ArgumentReg, type);
     result->m_payload.bits = Reg(reg).index();
     return result;
 }
@@ -1282,7 +1282,7 @@ void Builder::stopIfLoadOfStoredWordStands(const Operation* store)
 
 void Builder::verifyReusedLoad(Operation* load, Operation* baseAsked, int32_t offsetAsked)
 {
-    if (m_isVerifyingReusedLoad || load->has(OperationFlag::ReadsImmutableHeap) || isWrittenByOtherThreads(load->heap()) || load->type() == Vector128)
+    if (m_isVerifyingReusedLoad || load->has(OperationFlag::ReadsImmutableHeap) || isWrittenByOtherThreads(load->heap()) || load->type().isVector())
         return;
     SetForScope<bool> isVerifying(m_isVerifyingReusedLoad, true);
 

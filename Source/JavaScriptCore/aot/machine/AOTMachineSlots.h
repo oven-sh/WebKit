@@ -54,7 +54,7 @@ public:
 
     enum Part : uint8_t { KeptAtSuspensions, DeadAtSuspensions };
     static constexpr unsigned numberOfParts = 2;
-    enum Size : uint8_t { Half, Word, Pair };
+    enum Size : uint8_t { Half, Word, SeveralWords };
     static constexpr unsigned numberOfSizes = 2;
 
     struct Holder {
@@ -79,6 +79,7 @@ public:
     void releasePlacesFreeAt(Position);
     void releasePlacesOfNextSpillsFreeAt(Position);
     uint32_t takePlace(Part, Size, Position begin, Position endOfFirstPart, Position beginBehindGap, Position end);
+    uint32_t takePlaceOfVector(uint32_t bytes, Position begin, Position end);
     void joinParts();
     void findWordsDeadAcrossSuspensions();
     void bringBusyWordsNearEndsOfFrame();
@@ -107,7 +108,12 @@ public:
     Position m_beginOfLastSearch { noPosition };
     uint32_t m_endOfNextSearch { 0 };
     uint32_t m_bytesOfPart[numberOfParts] { 0, 0 };
-    bool m_holdsPairs { false };
+    struct PlaceOfVector {
+        uint32_t distance;
+        uint32_t bytes;
+        Position end;
+    };
+    ArenaVector<PlaceOfVector> m_placesOfVectors;
     ArenaVector<Part> m_partOfSpill;
     ArenaVector<Part> m_partOfStackSlot;
 };

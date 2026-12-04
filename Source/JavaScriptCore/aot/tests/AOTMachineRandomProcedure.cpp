@@ -199,6 +199,8 @@ static uint64_t canonicalRandomBits(TypeKind type, uint64_t bits)
     case Double:
         return bits;
     case Vector128:
+    case Vector256:
+    case Vector512:
     case Void:
     case Tuple:
         break;
@@ -230,6 +232,8 @@ static uint64_t bitsOfRandomResult(TypeKind type, uint64_t sum)
     case Double:
         return bitsOfRandomValue(number);
     case Vector128:
+    case Vector256:
+    case Vector512:
     case Void:
     case Tuple:
         break;
@@ -441,6 +445,8 @@ static uint64_t evaluateRandomOperation(Opcode opcode, TypeKind type, uint64_t l
     case Double:
         return evaluateRandomOperationOn<double>(opcode, std::bit_cast<double>(left), std::bit_cast<double>(right));
     case Vector128:
+    case Vector256:
+    case Vector512:
     case Void:
     case Tuple:
         break;
@@ -621,6 +627,8 @@ static void storeRandomResult(CCallHelpers& jit, const ValueRep& rep, TypeKind t
         return;
     }
     case Vector128:
+    case Vector256:
+    case Vector512:
     case Void:
     case Tuple:
         break;
@@ -907,6 +915,8 @@ private:
                 return bitsOfRandomValue(numbers[pick(numbers.size())]);
             return bitsOfRandomValue(static_cast<double>(static_cast<int32_t>(m_random.getUint32())) / 8);
         case Vector128:
+        case Vector256:
+        case Vector512:
         case Void:
         case Tuple:
             break;
@@ -926,6 +936,8 @@ private:
         case Double:
             return bitsOfRandomValue(static_cast<double>(static_cast<int32_t>(bits)) / 16 + 0.03125);
         case Vector128:
+        case Vector256:
+        case Vector512:
         case Void:
         case Tuple:
             break;
@@ -1038,6 +1050,8 @@ private:
             s.operands[0] = variableOf(Double);
             return s;
         case Vector128:
+        case Vector256:
+        case Vector512:
         case Void:
         case Int64:
         case Tuple:
@@ -1235,6 +1249,8 @@ private:
                 setUnary(s, BitwiseCast, Int32);
             return s;
         case Vector128:
+        case Vector256:
+        case Vector512:
         case Void:
         case Tuple:
             break;
@@ -1718,6 +1734,8 @@ private:
         case Double:
             return m_out.constDouble(std::bit_cast<double>(bits));
         case Vector128:
+        case Vector256:
+        case Vector512:
         case Void:
         case Tuple:
             break;
@@ -1736,6 +1754,8 @@ private:
         case Double:
             return m_out.bitwiseCast(m_out.opaque(constant(Int64, bits)), Double);
         case Vector128:
+        case Vector256:
+        case Vector512:
         case Void:
         case Tuple:
             break;
@@ -1764,6 +1784,8 @@ private:
         case Double:
             return m_out.bitCast(value, Int64);
         case Vector128:
+        case Vector256:
+        case Vector512:
         case Void:
         case Tuple:
             break;

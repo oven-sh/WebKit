@@ -527,6 +527,8 @@ static Operation* foldMachineBitwiseCast(Builder& builder, Type result, Operatio
     case Double:
         return operand->hasInt64() ? builder.constDouble(std::bit_cast<double>(operand->asInt64())) : nullptr;
     case Vector128:
+    case Vector256:
+    case Vector512:
     case Void:
     case Tuple:
         return nullptr;

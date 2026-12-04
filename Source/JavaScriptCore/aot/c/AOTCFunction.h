@@ -14,22 +14,25 @@
 namespace JSC { namespace AOT { namespace C {
 
 // How a value lies in memory. From I32 on these are also the types of values.
-#define AOT_C_TYPES I8, U8, I16, U16, I32, I64, F32, F64, F80, Agg, Void
+#define AOT_C_TYPES I8, U8, I16, U16, I32, I64, F32, F64, F80, V128, V256, V512, Agg, Void
 
 #define AOT_C_OPS \
     Nop, Const, FConst, Var, LAddr, GAddr, LabelAddr, Load, Store, SetVar, PostSet, RMW, \
     Add, Sub, Mul, Div, UDiv, Mod, UMod, And, Or, Xor, Shl, Shr, Sar, Rol, Ror, MulHi, UMulHi, \
     Neg, Not, FAbs, Sqrt, Clz, Ctz, PopCnt, BSwap, Cmp, Ext, SExt, ZExt, Trunc, I2F, U2F, F2I, F2U, F2F, BitCast, \
-    Select, Comma, Call, Copy, Zero, Alloca, SPSave, SPRestore, FrameAddr, Atomic, CmpXchg, Fence, Trap, Prefetch, Asm, Opaque
+    Select, Comma, Call, Copy, Zero, Alloca, SPSave, SPRestore, FrameAddr, Atomic, CmpXchg, Fence, Trap, Prefetch, Asm, Insn, Opaque
 
 #define AOT_C_CONDITIONS Eq, Ne, Lt, Ge, Le, Gt, B, Ae, Be, A, Unord, Ord
 
 #define AOT_C_STATEMENTS Nop, Eval, Label, Jmp, Brt, Brf, Ret, Ret2, Switch, IJmp, Scope
 
+#define AOT_C_PLACES_OF_OPERANDS Register, Number, Memory, Near
+
 enum class Type : uint8_t { AOT_C_TYPES };
 enum class Op : uint8_t { AOT_C_OPS };
 enum class Condition : uint8_t { AOT_C_CONDITIONS };
 enum class StatementKind : uint8_t { AOT_C_STATEMENTS };
+enum class PlaceOfOperand : uint8_t { AOT_C_PLACES_OF_OPERANDS };
 
 struct Node {
     static constexpr uint8_t isVolatile = 8;
@@ -38,6 +41,8 @@ struct Node {
     static constexpr uint8_t negatesCondition = 16;
     // In c, of a volatile Load that acquires or Store that releases.
     static constexpr uint32_t isOrdered = 1;
+    // In c, of the Load of a vector from a multiple of its size.
+    static constexpr uint32_t isAligned = 2;
 
     static constexpr uint8_t callIsVariadic = 1;
     static constexpr uint8_t callReturnsTwice = 2;
@@ -99,7 +104,7 @@ struct Parts {
     static constexpr uint8_t floats = 0x20;
     static constexpr uint8_t x87Register = 0x41;
 
-    static constexpr Type typeOfFloats(uint8_t parts) { return static_cast<Type>(static_cast<unsigned>(Type::F32) + (parts >> 2 & 3)); }
+    static constexpr Type typeOfFloats(uint8_t parts) { return static_cast<Type>(static_cast<unsigned>(Type::F32) + (parts >> 2 & 7)); }
 };
 
 // Where an argument goes: the kind in the upper four bits, a number or an offset below them.
@@ -112,10 +117,58 @@ struct Place {
     static constexpr uint32_t numberMask = byte - 1;
 };
 
+// Instructions that the front end encodes once their registers are known. Insn names one in a. In extra at b: c operands, and the variables for all results but the first.
+struct Pattern {
+    static constexpr uint32_t numberOfWords = 6;
+
+    static constexpr uint32_t reads = 1;
+    static constexpr uint32_t writes = 2;
+    static constexpr uint32_t stays = 4;
+    static constexpr uint32_t commutes = 8;
+    static constexpr uint32_t takesScratch = 16;
+    static constexpr uint32_t keepsBits = 32;
+
+    // Of a result or an operand. The lowest byte is the index of a Reg.
+    static constexpr uint32_t anyRegister = 255;
+    static constexpr uint32_t isNumber = 1 << 8;
+    static constexpr uint32_t orRegister = 1 << 9;
+    static constexpr uint32_t isAddress = 1 << 10;
+    static constexpr uint32_t orMemory = 1 << 11;
+    static constexpr uint32_t staysApart = 1 << 12;
+    static constexpr uint32_t continues = 1 << 13;
+    static constexpr uint32_t unlessVEX = 1 << 14;
+
+    uint32_t text[2];
+    uint32_t effects;
+    uint16_t numberOfResults;
+    uint16_t numberOfOperands;
+    uint32_t clobbered[2];
+};
+static_assert(sizeof(Pattern) == Pattern::numberOfWords * sizeof(uint32_t));
+
+struct Bound {
+    PlaceOfOperand place;
+    Type type;
+    uint8_t registerOrBase;
+    uint8_t index;
+    // Zero if there is no index.
+    uint8_t shiftPlusOne;
+    int64_t value;
+};
+
+struct Manner {
+    bool hasVEX;
+    uint8_t scratchFPR;
+    uint8_t scratchGPR;
+};
+
 struct Function {
     static constexpr uint32_t isVariadic = 1;
     static constexpr uint32_t movesStackPointer = 4;
     static constexpr uint32_t namesItsFrame = 16;
+    static constexpr uint32_t hasVEX = 1 << 16;
+    static constexpr uint32_t holds256Bits = 1 << 17;
+    static constexpr uint32_t holds512Bits = 1 << 18;
 
     uint32_t endOfStatements;
     uint32_t endOfVariables;
@@ -139,6 +192,7 @@ struct Input {
     const Scope* scopes;
     const uint32_t* extra;
     const uint32_t* aliasOfLabel;
+    const uint32_t* patterns;
     Function function;
 
     // The labels that IJmp can reach. It finds no other addresses than those written to addressesOfLabels, and nothing else reads them.
@@ -155,6 +209,8 @@ struct Input {
     uint32_t (*symbolNamed)(const char*);
     // Within 2 GB of what addressOf(0) answers, and within reach of a call of all final code. Null if there is no more room.
     uint8_t* (*allocateCode)(uint32_t bytes);
+    // Valid until the next call, and null if there is no such instruction. What is Near lies at the distance from the end that is to be added at placeOfDistance.
+    const uint8_t* (*encode)(uint32_t pattern, const Bound*, uint32_t count, const Manner*, uint32_t* size, uint32_t* placeOfDistance);
 
     bool validates;
 };
@@ -162,7 +218,7 @@ struct Input {
 // The entry point, or null for a function that only the front end's own code generator compiles. One call at a time.
 JS_EXPORT_PRIVATE void* compile(const Input&);
 
-// Of the names in the four lists above, in lower case, the sizes of the structures and the constants in them. Zero where compile() is missing.
+// Of the names in the five lists above, in lower case, the sizes of the structures and the constants in them. Zero where compile() is missing.
 JS_EXPORT_PRIVATE uint32_t hashOfDeclarations();
 
 } } } // namespace JSC::AOT::C

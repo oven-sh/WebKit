@@ -98,6 +98,8 @@ static LValue memoryTestValueOfType(TestProcedure& test, unsigned argument, Type
     case Double:
         return out.bitCast(bits, Double);
     case Vector128:
+    case Vector256:
+    case Vector512:
     case Void:
     case Tuple:
         break;

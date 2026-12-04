@@ -26,6 +26,7 @@ public:
     Lowering(const Input&, const Graph&, Machine::Procedure&, Machine::AbstractHeap memory);
 
     bool run();
+    bool isSupported() const { return m_isSupported; }
 
     void setRecorder(RelocationRecorder& recorder) { m_recorder = &recorder; }
 
@@ -37,6 +38,14 @@ public:
         uint64_t word;
     };
     const Vector<TransferThroughWord>& transfersThroughWords() const LIFETIME_BOUND { return m_transfersThroughWords; }
+
+    struct ReferenceToWhatIsNear {
+        CCallHelpers::Label code;
+        uint32_t placeOfDistance;
+        uint32_t size;
+        uint64_t target;
+    };
+    const Vector<ReferenceToWhatIsNear>& referencesToWhatIsNear() const LIFETIME_BOUND { return m_referencesToWhatIsNear; }
 
     // By successor of the dispatch block. Empty if no computed goto is reached.
     const Vector<Box<CCallHelpers::Label>>& targetsOfDispatch() const LIFETIME_BOUND { return m_targetsOfDispatch; }
@@ -72,10 +81,16 @@ private:
         SignedToFloat,
         UnsignedToFloat,
         LowFloat,
+        NoBits,
+        AllBits,
+        FirstPattern,
     };
     enum class IsTail : bool { No, Yes };
 
     bool movesStackPointer() const { return m_input.function.flags & Function::movesStackPointer; }
+
+    bool hasVEX() const { return m_input.function.flags & Function::hasVEX; }
+    bool clearsUpperHalves() const { return hasVEX() && m_input.function.flags & (Function::holds256Bits | Function::holds512Bits); }
 
     void layOutVariablesInMemory();
     void receiveArguments();
@@ -111,6 +126,8 @@ private:
     void passCopy(Arguments&, const Node&, unsigned offset);
     Value call(uint32_t symbol, Value callee, const Arguments&, std::span<const Machine::Type> results, IsTail);
     Value call(const Node&, IsTail);
+    Value vectorOfSameBits(Machine::Type, bool bit);
+    Value lowerInstruction(const Node&);
     Value lowerUnary(const Node&);
     Value lower(uint32_t node);
 
@@ -147,6 +164,7 @@ private:
     Vector<uint64_t> m_addresses;
     HashMap<uint64_t, uint32_t, IntHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_symbolOfAddress;
     Vector<TransferThroughWord> m_transfersThroughWords;
+    Vector<ReferenceToWhatIsNear> m_referencesToWhatIsNear;
     Vector<Box<CCallHelpers::Label>> m_targetsOfDispatch;
     bool m_isSupported { true };
 };

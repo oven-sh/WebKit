@@ -32,19 +32,22 @@ uint32_t hashOfDeclarations()
         auto add = [&](uint32_t value) {
             hash = (hash ^ value) * 16777619u;
         };
-        for (char character : std::string_view(AOT_C_TEXT_OF(AOT_C_TYPES) "," AOT_C_TEXT_OF(AOT_C_OPS) "," AOT_C_TEXT_OF(AOT_C_CONDITIONS) "," AOT_C_TEXT_OF(AOT_C_STATEMENTS) ",")) {
+        for (char character : std::string_view(AOT_C_TEXT_OF(AOT_C_TYPES) "," AOT_C_TEXT_OF(AOT_C_OPS) "," AOT_C_TEXT_OF(AOT_C_CONDITIONS) "," AOT_C_TEXT_OF(AOT_C_STATEMENTS) "," AOT_C_TEXT_OF(AOT_C_PLACES_OF_OPERANDS) ",")) {
             if (character != ' ')
                 add(character | asciiCaseBit);
         }
-        for (size_t size : { sizeof(Node), sizeof(Statement), sizeof(Variable), sizeof(Scope), sizeof(Function), sizeof(Input) })
+        for (size_t size : { sizeof(Node), sizeof(Statement), sizeof(Variable), sizeof(Scope), sizeof(Function), sizeof(Bound), sizeof(Manner), sizeof(Input) })
             add(size);
         for (uint32_t value : std::initializer_list<uint32_t> {
             Node::isVolatile, Node::yieldsOldValue, Node::negatesCondition,
             Node::callIsVariadic, Node::callReturnsTwice, Node::callNeverReturns, Node::callReturnsAggregate, Node::callIsDirect, Node::callSetsTwoVariables,
             Variable::hasAddress, Variable::isVolatile, Variable::liesInFrameThatIsLeft,
-            Node::isOrdered, Parts::floats, Parts::x87Register,
+            Node::isOrdered, Node::isAligned,
+            Pattern::numberOfWords, Pattern::reads, Pattern::writes, Pattern::stays, Pattern::commutes, Pattern::takesScratch, Pattern::keepsBits,
+            Pattern::anyRegister, Pattern::isNumber, Pattern::orRegister, Pattern::isAddress, Pattern::orMemory, Pattern::staysApart, Pattern::continues, Pattern::unlessVEX,
+            Parts::floats, Parts::x87Register,
             Place::fpr, Place::stack, Place::copyOnStack, Place::byte,
-            Function::isVariadic, Function::movesStackPointer, Function::namesItsFrame })
+            Function::isVariadic, Function::movesStackPointer, Function::namesItsFrame, Function::hasVEX, Function::holds256Bits, Function::holds512Bits })
             add(value);
         return hash;
     }();
@@ -119,7 +122,8 @@ void* compile(const Input& input)
     traits.mayOmitFrameRecord = !(input.function.flags & Function::namesItsFrame);
     traits.mayJumpOverUnlikelySides = true;
     traits.checksAllocation = input.validates;
-    traits.features = CPUFeatureSet::buildTarget();
+    traits.leavesCalleeSavedFPRsAlone = graph.holdsVectors() && graph.calls();
+    traits.features = CPUFeatureSet::host();
 
     static NeverDestroyed<HeapsOfCFunctions> heaps;
     Machine::Arena arena;
@@ -135,7 +139,7 @@ void* compile(const Input& input)
     RelocationRecorder recorder(jit, AssemblerPolicy::forImage(traits.features));
     lowering.setRecorder(recorder);
     Machine::generate(proc, jit, recorder);
-    if (backEndRefusesCFunction(input, proc))
+    if (backEndRefusesCFunction(input, proc) || !lowering.isSupported())
         return nullptr;
     ImageLinkBuffer buffer(jit, LinkBuffer::Profile::Uncategorized);
     buffer.finalize(false, "C function"_s);
@@ -175,6 +179,11 @@ void* compile(const Input& input)
     }
     for (auto& transfer : lowering.transfersThroughWords())
         aimTransferThroughWord(code, link.offsetOf(transfer.instruction), transfer.word);
+    for (auto& reference : lowering.referencesToWhatIsNear()) {
+        size_t offset = link.offsetOf(reference.code);
+        uint8_t* place = code.subspan(offset + reference.placeOfDistance, sizeof(uint32_t)).data();
+        WTF::unalignedStore<uint32_t>(place, WTF::unalignedLoad<uint32_t>(place) + static_cast<uint32_t>(reference.target - (start + offset + reference.size)));
+    }
     for (const Relocation& relocation : *relocations) {
         uint64_t target = start;
         if (relocation.space == SymbolSpace::Constant)

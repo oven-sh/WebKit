@@ -161,6 +161,8 @@ static void moveSumToResultOfTestPatch(CCallHelpers& jit, GPRReg sum, const Valu
         jit.move64ToDouble(sum, result.fpr());
         return;
     case Vector128:
+    case Vector256:
+    case Vector512:
     case Void:
     case Tuple:
         break;
@@ -324,6 +326,8 @@ static Operation* seedOfTestValues(Output& out, Operation* seed, Type type)
     case Double:
         return seed->type() == Float ? out.floatToDouble(seed) : out.intToDouble(seed);
     case Vector128:
+    case Vector256:
+    case Vector512:
     case Void:
     case Tuple:
         break;
@@ -342,6 +346,8 @@ static Operation* addendOfTestValue(Output& out, Type type, unsigned index)
     case Double:
         return out.constDouble(index + 1.5);
     case Vector128:
+    case Vector256:
+    case Vector512:
     case Void:
     case Tuple:
         break;

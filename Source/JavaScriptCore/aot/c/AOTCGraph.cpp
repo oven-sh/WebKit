@@ -39,6 +39,11 @@ static void forEachChildOfCNode(const Input& input, const Node& node, const Func
             functor(input.extra[node.b + 4 + index * 2]);
         return;
 
+    case Op::Insn:
+        for (uint32_t index = 0; index < node.c; ++index)
+            functor(input.extra[node.b + index]);
+        return;
+
     case Op::Select:
     case Op::CmpXchg:
         functor(node.a);
@@ -128,7 +133,7 @@ bool Graph::isValue(uint32_t variable) const
     if (variable == targetOfDispatch())
         return true;
     const Variable& data = m_input.variables[variable];
-    return !(data.flags & (Variable::hasAddress | Variable::isVolatile)) && data.type <= Type::F64;
+    return !(data.flags & (Variable::hasAddress | Variable::isVolatile)) && data.type < Type::Agg && data.type != Type::F80;
 }
 
 bool Graph::endsBlock(const Statement& statement) const
@@ -333,6 +338,8 @@ void Graph::survey(uint32_t index, uint32_t block)
     const Node& node = m_input.nodes[index];
     if (node.type == Type::F80 || node.op == Op::LabelAddr)
         m_isSupported = false;
+    m_holdsVectors |= isVector(node.type);
+    m_calls |= node.op == Op::Call || (node.op == Op::Copy && node.c > mostBytesCopiedInline) || (node.op == Op::Zero && node.c > mostBytesFilledInline);
 
     if (node.op == Op::Var || node.op == Op::PostSet)
         noteUse(node.a, block);
@@ -345,7 +352,10 @@ void Graph::survey(uint32_t index, uint32_t block)
 
     if (node.op == Op::SetVar || node.op == Op::PostSet)
         noteDefinition(node.a, block);
-    else if (node.op == Op::Call && node.x & Node::callSetsTwoVariables) {
+    else if (node.op == Op::Insn) {
+        for (uint32_t index = 1; index < patternOf(m_input, node).numberOfResults; ++index)
+            noteDefinition(m_input.extra[node.b + node.c + index - 1], block);
+    } else if (node.op == Op::Call && node.x & Node::callSetsTwoVariables) {
         noteDefinition(m_input.extra[node.b + 2], block);
         noteDefinition(m_input.extra[node.b + 3] >> 8, block);
     } else if (node.op == Op::Call && node.x & Node::callReturnsAggregate) {

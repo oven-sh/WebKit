@@ -360,6 +360,7 @@ bool MachineBlockMerger::areEqual(const PatchOperation* a, const PatchOperation*
         || a->numGPScratchRegisters != b->numGPScratchRegisters
         || a->numFPScratchRegisters != b->numFPScratchRegisters
         || a->onlyKeepsChildrenAlive != b->onlyKeepsChildrenAlive
+        || a->numberOfOperandsThatResultsContinue != b->numberOfOperandsThatResultsContinue
         || a->pureFunction != b->pureFunction
         || a->earlyClobberedMask() != b->earlyClobberedMask()
         || a->lateClobberedMask() != b->lateClobberedMask()

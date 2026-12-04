@@ -604,6 +604,8 @@ static void moveArmOfX86Select(Encoder& encoder, const X86SelectArm& arm, Reg de
             jit.loadDouble(address, destination.fpr());
             return;
         case Vector128:
+        case Vector256:
+        case Vector512:
         case Void:
         case Tuple:
             break;

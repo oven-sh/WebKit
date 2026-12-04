@@ -9,6 +9,8 @@
 #if ENABLE(AOT) && !OS(WINDOWS)
 
 #include "AOTMachineFrame.h"
+#include "AOTMachineTarget.h"
+#include "AOTMachineVectorMoves.h"
 #include "AOTRelocation.h"
 #include "AllowMacroScratchRegisterUsage.h"
 #include <array>
@@ -48,6 +50,12 @@ static Machine::Type machineTypeOf(Type type)
         return Machine::Float;
     case Type::F64:
         return Machine::Double;
+    case Type::V128:
+        return Machine::Vector128;
+    case Type::V256:
+        return Machine::Vector256;
+    case Type::V512:
+        return Machine::Vector512;
     case Type::F80:
     case Type::Agg:
     case Type::Void:
@@ -63,6 +71,8 @@ static Type unsignedCTypeOfSize(uint32_t bytes)
 
 static unsigned sizeOfCType(Type type)
 {
+    if (isVector(type))
+        return Machine::sizeOf(machineTypeOf(type));
     return type <= Type::U8 ? 1 : type <= Type::U16 ? 2 : type == Type::I32 || type == Type::F32 ? 4 : 8;
 }
 
@@ -96,6 +106,19 @@ static void putBytesOfCInstruction(CCallHelpers& jit, std::initializer_list<int>
 }
 #endif
 
+// Instructions without VEX wait for them.
+static void clearUpperHalvesOfCVectors([[maybe_unused]] CCallHelpers& jit)
+{
+#if CPU(X86_64)
+    putBytesOfCInstruction(jit, { 0xc5, 0xf8, 0x77 });
+#endif
+}
+
+static bool isWideCVector(Machine::Type type)
+{
+    return type == Machine::Vector256 || type == Machine::Vector512;
+}
+
 Lowering::Lowering(const Input& input, const Graph& graph, Machine::Procedure& proc, Machine::AbstractHeap memory)
     : m_input(input)
     , m_graph(graph)
@@ -105,6 +128,8 @@ Lowering::Lowering(const Input& input, const Graph& graph, Machine::Procedure& p
 {
     m_blocks.grow(graph.blocks().size());
     m_values.fill(nullptr, graph.targetOfDispatch() + 1);
+    if (graph.holdsVectors())
+        proc.noteVectors();
 }
 
 // Scopes that do not overlap share the stack.
@@ -171,7 +196,8 @@ void Lowering::receiveArguments()
             storeWholeRegister(registerOfCArgument(place), addressOf(variable, parameter[2]));
             continue;
         }
-        Value value = m_out.argumentRegister(registerOfCArgument(place));
+        Reg reg = registerOfCArgument(place);
+        Value value = isVector(typeInRegister) ? m_out.vectorInArgumentRegister(reg.fpr(), machineTypeOf(typeInRegister)) : m_out.argumentRegister(reg);
         if (typeInRegister == Type::F32) {
             value = pure(Machine::Float, PureFunction::LowFloat, value, [](CCallHelpers& jit, const PatchParameters& params) {
                 jit.moveDouble(params[1].fpr(), params[0].fpr());
@@ -212,6 +238,8 @@ auto Lowering::valueOf(uint32_t variable) -> Value
         return m_out.constDouble(0);
     if (type == Machine::Float)
         return m_out.constFloat(0);
+    if (type.isVector())
+        return vectorOfSameBits(type, false);
     return m_out.constantOfType(type, 0);
 }
 
@@ -336,7 +364,9 @@ auto Lowering::load(Type type, Value address, int32_t offset, bool isVolatile) -
     patch->append(address, ValueRep::SomeRegister);
     patch->setGenerator([type, offset](CCallHelpers& jit, const PatchParameters& params) {
         CCallHelpers::Address from(params[1].gpr(), offset);
-        if (type == Type::F64)
+        if (isVector(type))
+            Machine::loadVectorOfWidth(jit, Machine::widthOf(machineTypeOf(type)), from, params[0].fpr());
+        else if (type == Type::F64)
             jit.loadDouble(from, params[0].fpr());
         else if (type == Type::F32)
             jit.loadFloat(from, params[0].fpr());
@@ -363,7 +393,9 @@ void Lowering::store(Type type, Value value, Value address, int32_t offset, bool
     patch->append(address, ValueRep::SomeRegister);
     patch->setGenerator([type, offset](CCallHelpers& jit, const PatchParameters& params) {
         CCallHelpers::Address to(params[1].gpr(), offset);
-        if (type == Type::F64)
+        if (isVector(type))
+            Machine::storeVectorOfWidth(jit, Machine::widthOf(machineTypeOf(type)), params[0].fpr(), to);
+        else if (type == Type::F64)
             jit.storeDouble(params[0].fpr(), to);
         else if (type == Type::F32)
             jit.storeFloat(params[0].fpr(), to);
@@ -596,8 +628,6 @@ auto Lowering::atomic(Op op, Type type, Value operand, Value address, Value expe
 
 void Lowering::copyOrFill(const Node& node)
 {
-    constexpr uint32_t mostBytesCopiedInline = 64;
-    constexpr uint32_t mostBytesFilledInline = 128;
     Value to = lower(node.a);
     Value from = node.op == Op::Copy ? lower(node.b) : nullptr;
     uint32_t size = node.c;
@@ -678,6 +708,7 @@ auto Lowering::call(uint32_t symbol, Value callee, const Arguments& arguments, s
     Vector<std::pair<Machine::Type, unsigned>> pushed;
     for (auto [value, offset] : arguments.onStack) {
         if (movesStackPointer()) {
+            m_isSupported &= !value->type().isVector();
             patch->append(value, ValueRep::WarmAny);
             pushed.append({ value->type(), offset });
         } else {
@@ -685,8 +716,11 @@ auto Lowering::call(uint32_t symbol, Value callee, const Arguments& arguments, s
             m_proc.requestCallArgAreaSizeInBytes(bytesOnStack);
         }
     }
-    for (auto [value, reg] : arguments.inRegisters)
+    bool clearsHalves = clearsUpperHalves();
+    for (auto [value, reg] : arguments.inRegisters) {
         patch->append(value, ValueRep::reg(reg));
+        clearsHalves &= !isWideCVector(value->type());
+    }
 
     bool isDirect = !callee && symbol == m_input.function.symbol && !m_input.frameThatIsLeft;
     uint64_t address = isDirect || callee ? 0 : m_input.calleeOf(symbol, &isDirect);
@@ -719,6 +753,8 @@ auto Lowering::call(uint32_t symbol, Value callee, const Arguments& arguments, s
             AllowMacroScratchRegisterUsage allowScratch(jit);
             if (params.frameIsSetUp())
                 Machine::emitFrameTeardown(jit, params.frame());
+            if (clearsHalves)
+                clearUpperHalvesOfCVectors(jit);
             if (callee)
                 jit.farJump(targetOfCTailCall, NoPtrTag);
             else
@@ -754,6 +790,8 @@ auto Lowering::call(uint32_t symbol, Value callee, const Arguments& arguments, s
                 jit.store64(scratch, to);
             }
         }
+        if (clearsHalves)
+            clearUpperHalvesOfCVectors(jit);
         if (callee)
             jit.call(params[indexOfCallee].gpr(), NoPtrTag);
         else
@@ -829,6 +867,8 @@ auto Lowering::lower(uint32_t index) -> Value
         return m_out.constantOfType(machineTypeOf(node.type), node.immediate());
 
     case Op::FConst: {
+        if (isVector(node.type))
+            return vectorOfSameBits(machineTypeOf(node.type), node.b);
         double number = std::bit_cast<double>(node.immediate());
         return node.type == Type::F32 ? m_out.constFloat(static_cast<float>(number)) : m_out.constDouble(number);
     }
@@ -1028,11 +1068,237 @@ auto Lowering::lower(uint32_t index) -> Value
         return result;
     }
 
+    case Op::Insn:
+        return lowerInstruction(node);
+
     case Op::LabelAddr:
     case Op::Opaque:
         break;
     }
     RELEASE_ASSERT_NOT_REACHED();
+}
+
+auto Lowering::vectorOfSameBits(Machine::Type type, bool bit) -> Value
+{
+    Machine::PureFunction function { static_cast<uint64_t>(bit ? PureFunction::AllBits : PureFunction::NoBits) + 1, true };
+    if (Value found = m_out.findPurePatch(function, type, { }))
+        return found;
+    auto* patch = m_out.patch(type);
+    patch->effects = Machine::Effects::none();
+    patch->pureFunction = function;
+    patch->setRunsWithoutFrame(true);
+    patch->setGenerator([type, bit](CCallHelpers& jit, const PatchParameters& params) {
+        FPRReg result = params[0].fpr();
+        if (!bit)
+            return jit.moveZeroToVector(result);
+#if CPU(ARM64)
+        UNUSED_VARIABLE(type);
+        jit.m_assembler.buffer().putInt(0x6f07e7e0 | result);
+#else
+        int extensions = (~result & 8) << 4 | 0x40 | (~result & 8) << 2;
+        int source = (~result & 15) << 3;
+        int operands = 0xc0 | (result & 7) * 9;
+        if (type == Machine::Vector128 && jit.supportsAVX())
+            jit.m_assembler.vpcmpeqd_rrr(result, result, result);
+        else if (type == Machine::Vector128)
+            putBytesOfCInstruction(jit, { 0x66, result & 8 ? 0x45 : 0x40, 0x0f, 0x76, operands });
+        else if (type == Machine::Vector256) {
+            // vcmptrueps, since AVX has no integers of this width
+            jit.moveZeroToVector(result);
+            putBytesOfCInstruction(jit, { 0xc4, extensions | 0x01, source | 0x04, 0xc2, operands, 15 });
+        } else
+            putBytesOfCInstruction(jit, { 0x62, extensions | 0x13, source | 0x05, 0x48, 0x25, operands, 255 });
+#endif
+    });
+    m_out.recordPurePatch(patch);
+    return patch;
+}
+
+auto Lowering::lowerInstruction(const Node& node) -> Value
+{
+    const Pattern& pattern = patternOf(m_input, node);
+    const uint32_t* howOfResults = m_input.patterns + node.a + Pattern::numberOfWords;
+    const uint32_t* howOfOperands = howOfResults + pattern.numberOfResults;
+    const uint32_t* variablesOfResults = m_input.extra + node.b + node.c - 1;
+    Manner manner { hasVEX(), static_cast<uint8_t>(Reg(Machine::scratchFPR).index()), static_cast<uint8_t>(Reg(Machine::scratchGPR).index()) };
+
+    Vector<Bound, 8> bound;
+    Vector<Machine::Type, 2> typesOfResults;
+    for (unsigned index = 0; index < pattern.numberOfResults; ++index) {
+        Type type = index ? m_input.variables[variablesOfResults[index]].type : node.type;
+        bound.append({ PlaceOfOperand::Register, type, 0, 0, 0, 0 });
+        typesOfResults.append(machineTypeOf(type));
+    }
+
+    Vector<Value, 8> values;
+    Vector<ValueRep, 8> constraints;
+    uint64_t addressOfWhatIsNear = 0;
+    unsigned numberContinued = 0;
+    bool reads = pattern.effects & Pattern::reads;
+    bool isToldByOperands = true;
+    for (unsigned index = 0; index < node.c; ++index) {
+        uint32_t how = howOfOperands[index];
+        uint32_t child = m_input.extra[node.b + index];
+        Bound operand { PlaceOfOperand::Register, m_input.nodes[child].type, 0, 0, 0, 0 };
+        ValueRep someRegister = how & Pattern::staysApart ? ValueRep::SomeLateRegister : ValueRep::SomeRegister;
+        bool fitsAnywhere = hasVEX() || operand.type != Type::V128;
+        auto add = [&](Value value, ValueRep constraint) {
+            values.append(value);
+            constraints.append(constraint);
+        };
+
+        const Node& source = m_input.nodes[child];
+        bool foldsLoad = isX86_64() && how & Pattern::orMemory && source.op == Op::Load && !(source.flags & Node::isVolatile) && source.memoryType() == source.type && (fitsAnywhere || source.c == Node::isAligned);
+        if (foldsLoad || how & Pattern::isAddress) {
+            const Node& address = foldsLoad ? m_input.nodes[source.a] : source;
+            isToldByOperands = false;
+            if (foldsLoad && address.op == Op::GAddr && !address.a && !addressOfWhatIsNear) {
+                operand.place = PlaceOfOperand::Near;
+                addressOfWhatIsNear = m_input.addressOf(0) + address.immediate();
+                bound.append(operand);
+                continue;
+            }
+            reads |= foldsLoad;
+            operand.place = PlaceOfOperand::Memory;
+            Value base = lower(foldsLoad ? source.a : child);
+            if (isX86_64() && base->opcode() == Machine::Add && base->child(1)->hasInt64() && isRepresentableAs<int32_t>(base->child(1)->asInt64())) {
+                operand.value = base->child(1)->asInt64();
+                base = base->child(0);
+            }
+            if (isX86_64() && base->opcode() == Machine::Add && !base->child(1)->hasInt64()) {
+                Value scaled = base->child(1);
+                operand.shiftPlusOne = 1;
+                if (scaled->opcode() == Machine::Shl && scaled->child(1)->hasInt32() && static_cast<uint32_t>(scaled->child(1)->asInt32()) <= 3) {
+                    operand.shiftPlusOne += scaled->child(1)->asInt32();
+                    scaled = scaled->child(0);
+                }
+                add(base->child(0), someRegister);
+                base = scaled;
+            }
+            add(base, someRegister);
+            bound.append(operand);
+            continue;
+        }
+
+        // The register is the same, whatever it is taken for.
+        if (source.op == Op::Insn && patternOf(m_input, source).effects & Pattern::keepsBits) {
+            child = m_input.extra[source.b];
+            isToldByOperands = false;
+        }
+        Value value = lower(child);
+        if (how & Pattern::isNumber && value->hasInt()) {
+            operand.place = PlaceOfOperand::Number;
+            add(value, ValueRep::ColdAny);
+        } else if (how & Pattern::isNumber && !(how & Pattern::orRegister)) {
+            m_isSupported = false;
+            return value;
+        } else if ((how & Pattern::anyRegister) != Pattern::anyRegister)
+            add(value, ValueRep::reg(Reg::fromIndex(how & Pattern::anyRegister)));
+        else if (how & Pattern::continues && !(how & Pattern::unlessVEX && hasVEX())) {
+            RELEASE_ASSERT(index == numberContinued && index == values.size());
+            ++numberContinued;
+            add(value, ValueRep::SomeRegister);
+        } else if (isX86_64() && how & Pattern::orMemory && !(how & Pattern::staysApart) && fitsAnywhere && !value->hasNoPosition() && value->type() == machineTypeOf(operand.type))
+            add(value, ValueRep::WarmAny);
+        else
+            add(value, someRegister);
+        bound.append(operand);
+    }
+
+    Machine::Type type = typesOfResults.isEmpty() ? Machine::Type(Machine::Void) : typesOfResults.size() == 1 ? typesOfResults[0] : m_proc.addTuple(typesOfResults.span());
+    if (pattern.effects & Pattern::keepsBits && values[0]->type() == type)
+        return values[0];
+    bool isPure = isToldByOperands && typesOfResults.size() == 1 && !(pattern.effects & (Pattern::reads | Pattern::writes | Pattern::stays));
+    Machine::PureFunction function { static_cast<uint64_t>(PureFunction::FirstPattern) + 1 + node.a, true };
+    if (Value found = isPure ? m_out.findPurePatch(function, type, values.span()) : nullptr)
+        return found;
+
+    auto* patch = m_out.patch(type);
+    patch->effects = Machine::Effects::none();
+    patch->effects.controlDependent = reads || pattern.effects & (Pattern::writes | Pattern::stays);
+    patch->effects.writesLocalState = pattern.effects & Pattern::stays;
+    if (reads)
+        patch->effects.reads = Machine::HeapSet::top();
+    if (pattern.effects & Pattern::writes)
+        patch->effects.writes = Machine::HeapSet::top();
+    patch->setRunsWithoutFrame(true);
+    patch->numberOfOperandsThatResultsContinue = numberContinued;
+    for (unsigned index = 0; index < values.size(); ++index)
+        patch->append(values[index], constraints[index]);
+    Vector<ValueRep, 1> placesOfResults;
+    for (unsigned index = 0; index < pattern.numberOfResults; ++index) {
+        uint32_t how = howOfResults[index];
+        if ((how & Pattern::anyRegister) != Pattern::anyRegister)
+            placesOfResults.append(ValueRep::reg(Reg::fromIndex(how & Pattern::anyRegister)));
+        else
+            placesOfResults.append(how & Pattern::staysApart ? ValueRep::SomeEarlyRegister : ValueRep::SomeRegister);
+    }
+    if (!placesOfResults.isEmpty())
+        patch->resultConstraints = placesOfResults;
+    Machine::RegisterMask clobbered = pattern.clobbered[0] | static_cast<uint64_t>(pattern.clobbered[1]) << 32;
+    patch->clobberEarly(clobbered);
+    patch->clobberLate(clobbered);
+    bool takesScratch = pattern.effects & Pattern::takesScratch;
+    if (takesScratch)
+        patch->clobber(RegisterSet::macroClobberedGPRs());
+
+    patch->setGenerator([=, this, numberOfPattern = node.a, numberOfResults = pattern.numberOfResults](CCallHelpers& jit, const PatchParameters& params) {
+        auto placed = bound;
+        unsigned next = 0;
+        for (unsigned index = 0; index < placed.size(); ++index) {
+            Bound& operand = placed[index];
+            if (operand.place == PlaceOfOperand::Near)
+                continue;
+            const ValueRep& place = params[next++];
+            if (operand.place == PlaceOfOperand::Number)
+                operand.value = place.value();
+            else if (place.isStack())
+                operand = { PlaceOfOperand::Memory, operand.type, static_cast<uint8_t>(GPRInfo::callFrameRegister), 0, 0, place.offsetFromFP() };
+            else
+                operand.registerOrBase = place.reg().index();
+            if (operand.shiftPlusOne)
+                operand.index = params[next++].reg().index();
+            if (index < numberOfResults || index - numberOfResults >= numberContinued)
+                continue;
+
+            Reg result = params[index - numberOfResults].reg();
+            operand.registerOrBase = result.index();
+            if (result == place.reg())
+                continue;
+            if (result.isGPR())
+                jit.move(place.gpr(), result.gpr());
+            else
+                Machine::moveVectorOfWidth(jit, std::max(Width128, Machine::widthOf(machineTypeOf(std::min(operand.type, placed[index - numberOfResults].type)))), place.fpr(), result.fpr());
+        }
+
+        uint32_t size = 0;
+        uint32_t placeOfDistance = 0;
+        const uint8_t* bytes = m_input.encode(numberOfPattern, placed.span().data(), placed.size(), &manner, &size, &placeOfDistance);
+        if (!bytes) {
+            m_isSupported = false;
+            return;
+        }
+        if (placeOfDistance)
+            m_referencesToWhatIsNear.append({ jit.labelIgnoringWatchpoints(), placeOfDistance, size, addressOfWhatIsNear });
+        for (uint8_t byte : std::span(bytes, size))
+            jit.m_assembler.buffer().putByte(static_cast<int8_t>(byte));
+        // The assembler forgets what it has kept in its own registers.
+        if (takesScratch)
+            jit.label();
+    });
+    if (isPure) {
+        patch->pureFunction = function;
+        m_out.recordPurePatch(patch);
+    }
+    if (typesOfResults.size() <= 1)
+        return typesOfResults.isEmpty() ? nullptr : patch;
+
+    Vector<Value, 4> results;
+    for (unsigned index = 0; index < typesOfResults.size(); ++index)
+        results.append(m_out.extract(patch, index));
+    for (unsigned index = 1; index < results.size(); ++index)
+        write(variablesOfResults[index], results[index]);
+    return results[0];
 }
 
 auto Lowering::lowerUnary(const Node& node) -> Value
@@ -1325,11 +1591,13 @@ void Lowering::lowerReturn(const Statement& statement)
             call(node, IsTail::Yes);
             return;
         }
-        if (Value value = lower(statement.a))
-            m_out.ret(value);
-        else
-            m_out.retVoid();
-        return;
+        if (!isVector(node.type) && !clearsUpperHalves()) {
+            if (Value value = lower(statement.a))
+                m_out.ret(value);
+            else
+                m_out.retVoid();
+            return;
+        }
     }
 
     // More than two come in pairs.
@@ -1341,7 +1609,7 @@ void Lowering::lowerReturn(const Statement& statement)
             types.append(value->type());
         }
     };
-    for (uint32_t index : { statement.a, statement.b }) {
+    for (uint32_t index : { statement.a, statement.kind == StatementKind::Ret ? 0 : statement.b }) {
         const Node& node = m_input.nodes[index];
         add(node.op == Op::Opaque ? node.a : index);
         if (node.op == Op::Opaque)
@@ -1357,10 +1625,12 @@ void Lowering::lowerReturn(const Statement& statement)
     patch->clobber(RegisterSet::macroClobberedGPRs());
     for (unsigned index = 0; index < values.size(); ++index)
         patch->append(values[index], registers[index]);
-    patch->setGenerator([](CCallHelpers& jit, const PatchParameters& params) {
+    patch->setGenerator([clearsHalves = clearsUpperHalves() && !types.containsIf(isWideCVector)](CCallHelpers& jit, const PatchParameters& params) {
         AllowMacroScratchRegisterUsage allowScratch(jit);
         if (params.frameIsSetUp())
             Machine::emitFrameTeardown(jit, params.frame());
+        if (clearsHalves)
+            clearUpperHalvesOfCVectors(jit);
         jit.ret();
     });
 }

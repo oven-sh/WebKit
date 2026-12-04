@@ -983,6 +983,8 @@ static ALWAYS_INLINE void readOperandsOfScannedPatch(BackwardScan& scan, PatchOp
         }
         const ValueRep& constraint = constraints[index];
         Reg hint = constraint.isReg() ? constraint.reg() : patch->registerToBringOperandTo(index);
+        if (!index && patch->numberOfOperandsThatResultsContinue && !hint) [[unlikely]]
+            hint = own.hint;
         readLeafOfScannedOperation<regionsHaveKinds>(scan, patch, index, leaf, read, early, hint.index(), true, true);
     }
 }

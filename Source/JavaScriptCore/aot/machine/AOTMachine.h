@@ -598,6 +598,8 @@ public:
     uint8_t numGPScratchRegisters { 0 };
     uint8_t numFPScratchRegisters { 0 };
     bool onlyKeepsChildrenAlive { false };
+    // The generator copies each of so many first operands to the result with the same number, ahead of reading the others.
+    uint8_t numberOfOperandsThatResultsContinue { 0 };
 
 private:
     uint16_t m_bits { 0 };
@@ -983,6 +985,8 @@ struct ProcedureTraits {
     // Saves the registers that the platform's C functions save, and finds nothing in the registers that compiled JavaScript pins.
     bool isNativeFunction { false };
     bool movesStackPointer { false };
+    // Of a native function: callees save no more than a part of these, which is too little for its vectors.
+    bool leavesCalleeSavedFPRsAlone { false };
     CPUFeatureSet features;
 
     bool setsUpFrameAtEntry() const { return savesFrameOnSuspend || hasHandlers || rejectsOnThrow || movesStackPointer; }

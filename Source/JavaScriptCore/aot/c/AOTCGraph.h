@@ -15,6 +15,13 @@ namespace JSC { namespace AOT { namespace C {
 
 inline constexpr uint32_t noIndex = UINT32_MAX;
 
+inline constexpr uint32_t mostBytesCopiedInline = 64;
+inline constexpr uint32_t mostBytesFilledInline = 128;
+
+constexpr bool isVector(Type type) { return type >= Type::V128 && type <= Type::V512; }
+
+inline const Pattern& patternOf(const Input& input, const Node& node) { return *std::bit_cast<const Pattern*>(input.patterns + node.a); }
+
 struct BasicBlock {
     uint32_t firstStatement { 0 };
     uint32_t endOfStatements { 0 };
@@ -38,6 +45,8 @@ public:
     explicit Graph(const Input&);
 
     bool isSupported() const { return m_isSupported; }
+    bool holdsVectors() const { return m_holdsVectors; }
+    bool calls() const { return m_calls; }
     const Vector<BasicBlock>& blocks() const LIFETIME_BOUND { return m_blocks; }
     uint32_t blockAt(uint32_t label) const;
 
@@ -82,6 +91,8 @@ private:
     Vector<bool> m_isUsed;
     uint32_t m_dispatch { noIndex };
     bool m_isSupported { true };
+    bool m_holdsVectors { false };
+    bool m_calls { false };
 };
 
 } } } // namespace JSC::AOT::C

@@ -29,7 +29,7 @@ static NEVER_INLINE void encodeArgumentRegister(Encoder& encoder, const Step& st
     if (source.isGPR())
         encoder.m_jit.move(source.gpr(), destination.gpr());
     else if (step.operation->type().isVector())
-        encoder.m_jit.moveVector(source.fpr(), destination.fpr());
+        moveVectorOfWidth(encoder.m_jit, widthOf(step.operation->type()), source.fpr(), destination.fpr());
     else
         encoder.m_jit.moveDouble(source.fpr(), destination.fpr());
 }
@@ -39,7 +39,11 @@ static NEVER_INLINE void encodeOpaqueNumber(Encoder& encoder, const Step& step)
     RELEASE_ASSERT(step.sources[0].isRegister() && step.destination.isRegister());
     FPRReg source = step.sources[0].fpr();
     FPRReg destination = step.destination.fpr();
-    if (source != destination)
+    if (source == destination)
+        return;
+    if (step.operation->type().isVector())
+        moveVectorOfWidth(encoder.m_jit, widthOf(step.operation->type()), source, destination);
+    else
         encoder.m_jit.moveDouble(source, destination);
 }
 
@@ -1431,7 +1435,9 @@ void Encoder::storeToSpill(const Operation* value)
         m_jit.storeDouble(source.fpr(), address);
         return;
     case Vector128:
-        m_jit.storeVector(source.fpr(), address);
+    case Vector256:
+    case Vector512:
+        storeVectorOfWidth(m_jit, widthOf(value->type()), source.fpr(), address);
         return;
     case Void:
     case Tuple:
