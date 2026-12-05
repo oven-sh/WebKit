@@ -1419,8 +1419,12 @@ template <class TreeBuilder> TreeDestructuringPattern Parser<LexerType>::parseDe
                         bool isEvalOrArguments = m_vm.propertyNames->eval.impl() == propertyName || m_vm.propertyNames->arguments.impl() == propertyName;
                         failIfTrueIfStrict(isEvalOrArguments, "Cannot modify '", propertyName, "' in strict mode");
 
-                        if (match(EQUAL))
+                        // Anything else is no pattern: the name of a method, or `get`, `set` or `async` in front of one.
+                        if (match(COMMA) || match(CLOSEBRACE) || match(EQUAL)) {
                             currentScope()->useVariable(propertyName, m_vm.propertyNames->eval.impl() == propertyName);
+                            if (m_vm.propertyNames->arguments.impl() == propertyName)
+                                context.propagateArgumentsUse();
+                        }
                     }
                     innerPattern = createBindingPattern(context, kind, exportType, propertyName, identifierToken, bindingContext, duplicateIdentifier);
                 }
