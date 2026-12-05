@@ -107,7 +107,7 @@ bool plannedBlockOnlyReturns(const Procedure& proc, const Block* block)
 
 static uint64_t mostBytesBelowRecordOfPlannedFrame(const Procedure& proc)
 {
-    const uint64_t bytesOfSaves = WTF::roundUpToMultipleOf(stackAlignmentBytes(), static_cast<uint64_t>(numberOfWordsOfSaves(proc.traits(), proc.allocation().usedCalleeSaves())) * plannedFrameWordSize);
+    const uint64_t bytesOfSaves = WTF::roundUpToMultipleOf(stackAlignmentBytes(), static_cast<uint64_t>(std::popcount(proc.allocation().usedCalleeSaves())) * plannedFrameWordSize);
     return WTF::roundUpToMultipleOf(stackAlignmentBytes(), bytesOfSaves + proc.slots().bytesInAll() + proc.callArgAreaSizeInBytes());
 }
 
@@ -191,7 +191,7 @@ static FrameCoverage chooseCoverageOfPlannedFrame(const Procedure& proc, bool ha
     const uint32_t numberOfRareRegions = static_cast<uint32_t>(proc.order().rareRegions().size());
     for (uint32_t region = 0; region < numberOfRareRegions; ++region) {
         if (allocation.needsFrameIn(region))
-            return proc.traits().followsWindows ? FrameCoverage::WholeFunction : FrameCoverage::RareRegions;
+            return FrameCoverage::RareRegions;
     }
     return FrameCoverage::None;
 }
@@ -373,21 +373,15 @@ Frame* planFrame(Procedure& proc)
     RELEASE_ASSERT(numberOfSaves <= ImageFrame::maxCalleeSavesStart);
     frame->m_calleeSaves = saves;
     frame->m_calleeSavesClobberedAtSuspensions = saves & plannedFrameSuspensionClobbers;
-    if (saves) {
-        RegisterSet savesWithWidths;
-        forEachRegister(saves, [&](Reg reg) {
-            savesWithWidths.add(reg, widthOfSave(traits, reg));
-        });
-        frame->m_calleeSaveOffsets = RegisterAtOffsetList(savesWithWidths, RegisterAtOffsetList::FramePointerBased);
-    }
-    RELEASE_ASSERT(frame->numberOfCalleeSaves() == numberOfSaves && frame->numberOfWordsOfCalleeSaves() == numberOfWordsOfSaves(traits, saves));
+    if (saves)
+        frame->m_calleeSaveOffsets = RegisterAtOffsetList(registerSetOf(saves), RegisterAtOffsetList::FramePointerBased);
+    RELEASE_ASSERT(frame->m_calleeSaveOffsets.registerCount() == numberOfSaves && frame->m_calleeSaveOffsets.sizeOfAreaInBytes() == numberOfSaves * plannedFrameWordSize);
 
     RELEASE_ASSERT(slots.bytesKeptAtSuspensions() <= slots.bytesInAll() && (traits.savesFrameOnSuspend || !slots.bytesKeptAtSuspensions()));
-    const uint64_t bytesOfSaves = WTF::roundUpToMultipleOf(stackAlignmentBytes(), static_cast<uint64_t>(frame->numberOfWordsOfCalleeSaves()) * plannedFrameWordSize);
+    const uint64_t bytesOfSaves = WTF::roundUpToMultipleOf(stackAlignmentBytes(), static_cast<uint64_t>(numberOfSaves) * plannedFrameWordSize);
     const FormOfFrame form = chooseFormOfFrame(proc, frame->m_coverage, saves);
     frame->m_hasFrameRecord = form.hasFrameRecord;
     frame->m_savesLieAtBottom = form.savesLieAtBottom;
-    frame->m_stackPointerMoves = traits.movesStackPointer;
     frame->m_topOfSlots = form.topOfSlots;
     if (saves)
         frame->m_calleeSaveOffsets.adjustOffsets(form.offsetOfFirstSave - frame->m_calleeSaveOffsets.at(0).offset());
@@ -674,7 +668,7 @@ void Allocator::findFramedPart()
 {
     const ProcedureTraits& traits = m_proc.traits();
     std::span<Block* const> blocksInOrder = m_order.blocksInOrder();
-    if (traits.setsUpFrameAtEntry() || traits.followsWindows || traits.savesRegistersOfCallers || m_proc.entrypoints().size() != 1 || blocksInOrder.size() < 3)
+    if (traits.setsUpFrameAtEntry() || traits.savesRegistersOfCallers || m_proc.entrypoints().size() != 1 || blocksInOrder.size() < 3)
         return;
     Block* const* const blocks = blocksInOrder.data();
     const size_t numberOfBlocksInOrder = blocksInOrder.size();

@@ -184,8 +184,6 @@ LValue operationTestValueOfBits(Output& out, LValue bits, Type type)
     case Double:
         return out.bitCast(bits, Double);
     case Vector128:
-    case Vector256:
-    case Vector512:
     case Void:
     case Tuple:
         break;
@@ -205,8 +203,6 @@ LValue operationTestConstant(Output& out, uint64_t bits, Type type)
     case Double:
         return out.constDouble(operationTestValueOf<double>(bits));
     case Vector128:
-    case Vector256:
-    case Vector512:
     case Void:
     case Tuple:
         break;
@@ -226,8 +222,6 @@ LValue operationTestBitsOfValue(Output& out, LValue value)
     case Double:
         return out.bitCast(value, Int64);
     case Vector128:
-    case Vector256:
-    case Vector512:
     case Void:
     case Tuple:
         break;

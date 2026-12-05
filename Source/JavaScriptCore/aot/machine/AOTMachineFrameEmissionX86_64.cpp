@@ -105,13 +105,12 @@ void emitFrameSetup(CCallHelpers& jit, const Procedure& proc, SetupMayStopFuncti
         allocate();
 
     for (const RegisterAtOffset& save : saves) {
-        RELEASE_ASSERT(x86FrameHoldsWords(frame, save.offset(), save.offset() + static_cast<ptrdiff_t>(save.byteSize())));
+        ASSERT(save.width() == Width64);
+        RELEASE_ASSERT(x86FrameHoldsWords(frame, save.offset(), save.offset() + wordSize));
         if (pushesSaves)
             continue;
         if (save.reg().isGPR())
             jit.store64(save.reg().gpr(), x86FrameWordAt(save.offset()));
-        else if (save.width() == Width128)
-            jit.storeVector(save.reg().fpr(), x86FrameWordAt(save.offset()));
         else
             jit.storeDouble(save.reg().fpr(), x86FrameWordAt(save.offset()));
     }
@@ -119,7 +118,7 @@ void emitFrameSetup(CCallHelpers& jit, const Procedure& proc, SetupMayStopFuncti
     const int32_t beginOfWordsToClear = frame.m_beginOfWordsClearedAtSetup;
     const int32_t endOfWordsToClear = frame.m_endOfWordsClearedAtSetup;
     RELEASE_ASSERT(x86FrameHoldsWords(frame, beginOfWordsToClear, endOfWordsToClear));
-    RELEASE_ASSERT(beginOfWordsToClear == endOfWordsToClear || endOfWordsToClear <= -static_cast<ptrdiff_t>(frame.numberOfWordsOfCalleeSaves()) * wordSize);
+    RELEASE_ASSERT(beginOfWordsToClear == endOfWordsToClear || endOfWordsToClear <= -static_cast<ptrdiff_t>(frame.numberOfCalleeSaves()) * wordSize);
     clearWordsOfX86Frame(jit, beginOfWordsToClear, endOfWordsToClear);
 }
 
@@ -128,10 +127,9 @@ void emitCalleeSaveRestore(CCallHelpers& jit, const Frame& frame)
     RELEASE_ASSERT(frame.hasFrame());
     RELEASE_ASSERT(frame.hasFrameRecord());
     for (const RegisterAtOffset& save : frame.calleeSaveRegisterAtOffsetList()) {
+        ASSERT(save.width() == Width64);
         if (save.reg().isGPR())
             jit.load64(x86FrameWordAt(save.offset()), save.reg().gpr());
-        else if (save.width() == Width128)
-            jit.loadVector(x86FrameWordAt(save.offset()), save.reg().fpr());
         else
             jit.loadDouble(x86FrameWordAt(save.offset()), save.reg().fpr());
     }
@@ -144,7 +142,7 @@ void emitFrameTeardown(CCallHelpers& jit, const Frame& frame)
         return;
     }
 
-    if (!frame.stackPointerMoves() && x86FrameHoldsNothingButPushedSaves(frame)) {
+    if (x86FrameHoldsNothingButPushedSaves(frame)) {
         const RegisterAtOffsetList& saves = frame.calleeSaveRegisterAtOffsetList();
         if (saves.registerCount() % 2)
             jit.pop(scratchGPR);
@@ -156,7 +154,7 @@ void emitFrameTeardown(CCallHelpers& jit, const Frame& frame)
 
     emitCalleeSaveRestore(jit, frame);
 
-    if (frame.bytesBelowFrameRecord() || frame.stackPointerMoves())
+    if (frame.bytesBelowFrameRecord())
         jit.m_assembler.leave();
     else
         jit.pop(CCallHelpers::framePointerRegister);

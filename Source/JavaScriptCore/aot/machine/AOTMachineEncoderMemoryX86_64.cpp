@@ -18,49 +18,6 @@ static bool loadOrStoreMayFault(const Encoder& encoder, const Operation* access)
     return access->traps() || encoder.factsOf(access).has(ValueFlag::TakesOverTrap);
 }
 
-void emitMoveOfWideVector(CCallHelpers& jit, Width width, WideVectorMove opcode, FPRReg vector, unsigned base, std::optional<GPRReg> index, unsigned shift, std::optional<int32_t> offset)
-{
-    auto put = [&](unsigned byte) {
-        jit.m_assembler.buffer().putByte(static_cast<int8_t>(byte));
-    };
-    unsigned reg = vector;
-    unsigned numberOfIndex = index.value_or(X86Registers::esp);
-    unsigned invertedExtensions = (~reg & 8) << 4 | (~numberOfIndex & 8) << 3 | (~base & 8) << 2;
-    unsigned scaleOfShortOffset = 1;
-    if (width == widthOfVector256 && (invertedExtensions & 0x60) == 0x60) {
-        put(0xc5);
-        put((invertedExtensions & 0x80) | 0x7c);
-    } else if (width == widthOfVector256) {
-        put(0xc4);
-        put(invertedExtensions | 0x01);
-        put(0x7c);
-    } else {
-        RELEASE_ASSERT(width == widthOfVector512);
-        put(0x62);
-        put(invertedExtensions | 0x11);
-        put(0x7c);
-        put(0x48);
-        scaleOfShortOffset = bytesForWidth(width);
-    }
-    put(static_cast<unsigned>(opcode));
-    if (!offset)
-        return put(0xc0 | (reg & 7) << 3 | (base & 7));
-
-    int32_t shortOffset = *offset / static_cast<int32_t>(scaleOfShortOffset);
-    bool isShort = !(*offset % static_cast<int32_t>(scaleOfShortOffset)) && isRepresentableAs<int8_t>(shortOffset);
-    bool isLeftOut = !*offset && (base & 7) != X86Registers::ebp;
-    bool hasSIB = index || (base & 7) == X86Registers::esp;
-    put((isLeftOut ? 0 : isShort ? 0x40 : 0x80) | (reg & 7) << 3 | (hasSIB ? 4 : base & 7));
-    if (hasSIB)
-        put(shift << 6 | (numberOfIndex & 7) << 3 | (base & 7));
-    if (isLeftOut)
-        return;
-    if (isShort)
-        put(shortOffset);
-    else
-        jit.m_assembler.buffer().putInt(*offset);
-}
-
 static bool loadOrStoreMovesNumber(const Operation* access)
 {
     Type type = isStore(access->opcode()) ? access->child(0)->type() : access->type();
@@ -103,8 +60,6 @@ static ALWAYS_INLINE void emitX86Load(Encoder& encoder, const Operation* load, c
         return;
     }
     withOperandOfLoadOrStore(form, [&](auto address) ALWAYS_INLINE_LAMBDA {
-        if (width > Width128) [[unlikely]]
-            return loadVectorOfWidth(jit, width, address, destination.fpr());
         switch (width) {
         case Width8:
             ASSERT(load->type() == Int32);
@@ -149,8 +104,6 @@ static ALWAYS_INLINE void emitX86StoreOfRegister(Encoder& encoder, const Operati
     Width width = accessWidthOf(store->opcode(), type);
     ASSERT(source.isFPR() == isNumber);
     withOperandOfLoadOrStore(form, [&](auto address) ALWAYS_INLINE_LAMBDA {
-        if (width > Width128) [[unlikely]]
-            return storeVectorOfWidth(jit, width, source.fpr(), address);
         switch (width) {
         case Width8:
             jit.store8(source.gpr(), address);
@@ -229,8 +182,6 @@ static ALWAYS_INLINE void emitX86Store(Encoder& encoder, const Operation* store,
 
 static std::optional<InstanceWordWidth> instanceWordWidthOfLoadOrStore(Width width)
 {
-    if (width > Width128)
-        return std::nullopt;
     switch (width) {
     case Width8:
         return InstanceWordWidth::Byte;

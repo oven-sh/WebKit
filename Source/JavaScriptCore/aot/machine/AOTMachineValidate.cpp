@@ -443,7 +443,7 @@ bool MachineValidator::hasLegalTypes(const Operation* operation) const
     case InstanceAddressOf:
         return type == Int64 && operation->symbol().space == SymbolSpace::InstanceWord;
     case ArgumentReg:
-        return operation->argumentReg().isGPR() ? type == Int64 : type.isVector() || type == Double;
+        return type == (operation->argumentReg().isGPR() ? Int64 : Double);
     case Add:
     case Sub:
     case Mul:

@@ -9,7 +9,7 @@
 
 #include "AOTBitVector.h"
 #include "AOTBuildContext.h"
-#include "AOTBuiltinIDTypes.h"
+#include "AOTBuiltinIDs.h"
 #include "AOTFamilies.h"
 #include "AOTIRProgram.h"
 #include "AOTLinkTables.h"

@@ -59,7 +59,7 @@ static bool namesFewPlacesInFrame(const Procedure& proc)
 static std::optional<FormOfFrame> formOfFrameWithoutRecord(const Procedure& proc, uint64_t numberOfSaves)
 {
     const ProcedureTraits& traits = proc.traits();
-    if (!isX86_64() || !traits.mayOmitFrameRecord || traits.followsWindows || traits.setsUpFrameAtEntry() || traits.savesRegistersOfCallers)
+    if (!isX86_64() || !traits.mayOmitFrameRecord || traits.setsUpFrameAtEntry() || traits.savesRegistersOfCallers)
         return std::nullopt;
     if (proc.namesFramePointer() || !proc.stackSlots().empty() || proc.allocation().holdsPatchThatCountsOnFrameRecord())
         return std::nullopt;
@@ -85,7 +85,7 @@ static std::optional<FormOfFrame> formOfFrameWithoutRecord(const Procedure& proc
 static std::optional<FormOfFrame> formOfFrameWithSavesAtBottom(const Procedure& proc, uint64_t numberOfSaves)
 {
     const ProcedureTraits& traits = proc.traits();
-    if (!isX86_64() || !numberOfSaves || traits.savesFrameOnSuspend || traits.savesRegistersOfCallers || traits.movesStackPointer || traits.followsWindows)
+    if (!isX86_64() || !numberOfSaves || traits.savesFrameOnSuspend || traits.savesRegistersOfCallers)
         return std::nullopt;
     if (!proc.slots().bytesInAll() || proc.callArgAreaSizeInBytes())
         return std::nullopt;
@@ -103,7 +103,7 @@ static std::optional<FormOfFrame> formOfFrameWithSavesAtBottom(const Procedure& 
 
 FormOfFrame chooseFormOfFrame(const Procedure& proc, FrameCoverage coverage, RegisterMask saves)
 {
-    const uint64_t numberOfSaves = numberOfWordsOfSaves(proc.traits(), saves);
+    const uint64_t numberOfSaves = static_cast<uint64_t>(std::popcount(saves));
     if (coverage == FrameCoverage::None)
         return usualFormOfFrame(proc, numberOfSaves);
     if (std::optional<FormOfFrame> form = formOfFrameWithoutRecord(proc, numberOfSaves))

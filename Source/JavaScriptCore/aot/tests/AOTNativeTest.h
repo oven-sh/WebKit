@@ -202,7 +202,6 @@ inline constexpr bool framesAreThoseOfAddressSanitizer = ASAN_ENABLED;
     v(machineExecutionFuzzerTests) \
     v(machineMemoryTests) \
     v(machineCheckerTests) \
-    v(cFunctionTests) \
     v(outputTests)
 
 #define AOT_DECLARE_NATIVE_TEST_PROVIDER(name) std::span<const NativeTest> name();

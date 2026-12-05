@@ -192,7 +192,7 @@ RegisterSet PatchParameters::unavailableRegisters() const
         if (reg != InvalidFPRReg)
             scratch |= maskOf(Reg(reg));
     }
-    return registerSetOf((m_usedRegisters | pinnedRegisters(proc().traits()) | unsavedCalleeSaves) & ~scratch);
+    return registerSetOf((m_usedRegisters | pinnedRegisters() | unsavedCalleeSaves) & ~scratch);
 }
 
 bool PatchParameters::fallsThroughToSuccessor(unsigned successorIndex) const

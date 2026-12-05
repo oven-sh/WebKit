@@ -28,7 +28,6 @@ The compiler takes no profile, runs none of the program's code during the build 
 | `ir/` | the IR: its schema (`ir/AOTSchema.def`, `ir/schema/*.def`), the generator of its C++, the reader and the verifier |
 | `object/`, `runtime/`, `stubs/` | the runtime: objects and classes, the operations that compiled code calls, shared stubs |
 | `builtins/` | the table of built-ins (`*.builtins.ts`) and the emitters of calls to them |
-| `c/` | optimized code for one C function, from the IR of the C front end in oven-sh/bun (`src/cc`). It uses `machine/` and nothing else of the compiler. The code is relocatable, and for any system on this kind of processor |
 | `support/` | options, diagnostics, threads |
 | `tests/` | `testaot` and its tests. See [`tests/README.md`](tests/README.md) |
 

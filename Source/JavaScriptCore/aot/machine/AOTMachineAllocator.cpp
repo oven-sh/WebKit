@@ -459,8 +459,7 @@ Allocator::Allocator(Procedure& proc, Allocation& allocation)
     std::fill_n(m_valueIn, numberOfRegisters, nullptr);
     std::fill_n(m_rematerializedValueKeptIn, numberOfRegisters, nullptr);
     std::fill_n(m_rematerializedValueIsKeptUntil, numberOfRegisters, 0);
-    if (!m_proc.traits().isNativeFunction)
-        m_smallestPinnedConstant = smallestBitsOfPinnedConstants();
+    m_smallestPinnedConstant = smallestBitsOfPinnedConstants();
 
     Arena& arena = proc.arena();
     const uint32_t numberOfOperations = proc.numberOfOperations();
@@ -469,7 +468,6 @@ Allocator::Allocator(Procedure& proc, Allocation& allocation)
     const uint32_t capacityOfPatchAssignments = numberOfOperations / 4 + 4;
     if (isARM64() && numberOfOperations > Frame::wordsWithinReachOfStackPointer) [[unlikely]]
         keepRegisterForFarWords();
-    allocation.m_usedCalleeSaves |= proc.registersSavedInAnyCase() & m_file.calleeSaved;
     const size_t numberOfWordsForBlocks = (static_cast<size_t>(numberOfBlocks) + 63) / 64;
     const size_t numberOfWordsForRareRegions = (m_order.rareRegions().size() + 63) / 64;
 
@@ -518,17 +516,6 @@ Allocator::Allocator(Procedure& proc, Allocation& allocation)
     });
     forEachIndexOfListOfAllocator(numberOfBlocks, [&](uint32_t index) ALWAYS_INLINE_LAMBDA {
         stepsOfBlocks[index].terminator = BlockSteps { }.terminator;
-    });
-}
-
-static bool codeMayWriteScratchFPR(const Procedure& proc, const Allocation& allocation)
-{
-    for (uint32_t index = 0; index < proc.numberOfOperations(); ++index) {
-        if (const Operation* operation = proc.operationAt(index); operation && operation->type().isInNumberRegister())
-            return true;
-    }
-    return std::ranges::any_of(allocation.steps(), [](const Step& step) {
-        return step.destination == Location::reg(Reg(scratchFPR));
     });
 }
 
@@ -632,8 +619,6 @@ void Allocator::run()
 
     m_rareRegion = noRareRegion;
     m_isOutsideFramedPart = false;
-    if (RegisterMask scratch = m_file.calleeSaved & maskOf(Reg(scratchFPR)); scratch && codeMayWriteScratchFPR(m_proc, m_allocation))
-        m_allocation.m_usedCalleeSaves |= scratch;
     if (m_allocation.usedCalleeSaves())
         noteFrameUse();
     findDeadSlots();
@@ -984,7 +969,7 @@ static NEVER_INLINE Location placeAllocatedLeafWithoutPosition(Allocator& alloca
     ASSERT(isImmediate == standsInInstruction(allocator.m_liveness, user, childIndex, leaf));
     if (opcodeOfLeaf == Const64 || opcodeOfLeaf == ConstDouble) {
         uint64_t bits = static_cast<uint64_t>(leaf->constantBits());
-        ASSERT(bits >= allocator.m_smallestPinnedConstant || !findPinnedConstant(allocator.m_proc.traits(), bits));
+        ASSERT(bits >= allocator.m_smallestPinnedConstant || !findPinnedConstant(bits));
         if (bits >= allocator.m_smallestPinnedConstant) {
             if (std::optional<PinnedConstant> found = findPinnedConstant(bits)) {
                 const PinnedConstant pinned = *found;

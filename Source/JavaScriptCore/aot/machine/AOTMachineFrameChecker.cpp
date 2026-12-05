@@ -126,8 +126,6 @@ bool FrameChecker::checkShape()
         return fail(FailureKind::MissingFrameSetup);
     if (!m_frame.hasFrame())
         return true;
-    if (m_proc.traits().followsWindows && (m_frame.coverage() != FrameCoverage::WholeFunction || !m_frame.hasFrameRecord()))
-        return fail(FailureKind::MissingFrameSetup);
     if (!m_frame.hasFrameRecord() && (!m_proc.traits().mayOmitFrameRecord || m_proc.traits().setsUpFrameAtEntry() || !m_proc.stackSlots().empty()))
         return fail(FailureKind::MissingFrameSetup);
     if ((m_bytesBelowFrameRecord + bytesOfFrameRecord) % stackAlignmentBytes())
@@ -164,14 +162,13 @@ bool FrameChecker::checkCalleeSaves()
     const RegisterAtOffsetList& list = m_frame.calleeSaveRegisterAtOffsetList();
     size_t count = list.registerCount();
     RegisterMask listed = 0;
-    int64_t offsetInRun = offsetOfFirstSaveOf(m_frame);
     for (size_t index = 0; index < count; ++index) {
         const RegisterAtOffset& save = list.at(index);
-        if (save.reg().index() > Reg::maxIndex() || maskOf(save.reg()) <= listed || save.offset() != offsetInRun || save.width() != widthOfSave(m_proc.traits(), save.reg()))
+        int64_t offsetInRun = offsetOfFirstSaveOf(m_frame) + static_cast<int64_t>(bytesPerWord * index);
+        if (save.reg().index() > Reg::maxIndex() || maskOf(save.reg()) <= listed || save.offset() != offsetInRun)
             return fail(FailureKind::WrongValueInSpillSlot);
-        if (!holdThroughout(save.offset(), save.byteSize(), save.byteSize()))
+        if (!holdThroughout(save.offset(), bytesPerWord, bytesPerWord))
             return false;
-        offsetInRun += save.byteSize();
         listed |= maskOf(save.reg());
     }
     return listed == saves || fail(FailureKind::WrongValueInSpillSlot);
@@ -525,11 +522,11 @@ bool FrameChecker::checkPlaces()
     spillsInCells.reserve(m_arena, 4 * numberOfSpills);
     for (SpillIndex spill = 0; spill < numberOfSpills; ++spill) {
         const SpillFacts& facts = m_spills[spill];
-        if (facts.width < Width32)
+        if (facts.width != Width32 && facts.width != Width64 && facts.width != Width128)
             return fail(FailureKind::WrongValueInSpillSlot, facts.value);
         uint32_t byteSize = facts.isPointerBesideNarrowReference ? bytesPerWord : static_cast<uint32_t>(bytesForWidth(facts.width));
         CellRange cells;
-        if (!findCells(m_frame.offsetFromFPOf(spill), byteSize, facts.width >= Width128 ? bytesPerWord : byteSize, cells))
+        if (!findCells(m_frame.offsetFromFPOf(spill), byteSize, facts.width == Width128 ? bytesPerWord : byteSize, cells))
             return fail(FailureKind::WrongValueInSpillSlot, facts.value);
         if (facts.hasGap() && (facts.beginOfGap <= facts.begin || facts.endOfGap < facts.beginOfGap || facts.end <= facts.endOfGap))
             return fail(FailureKind::WrongValueInSpillSlot, facts.value);

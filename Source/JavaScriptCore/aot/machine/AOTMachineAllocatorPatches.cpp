@@ -647,7 +647,7 @@ static NEVER_INLINE RegistersPatchTakesBesideOperands takeRegistersOfPatchBeside
     return taken;
 }
 
-static NEVER_INLINE void placeResultsOfPatch(Allocator& allocator, PatchOperation* patch, ArenaVector<Reg>& registersAtDefinitions, RegisterMask fixedResults, std::span<Location> locationsOfResults, std::span<const Location> locationsOfOperands, RegisterMask locked)
+static NEVER_INLINE void placeResultsOfPatch(Allocator& allocator, PatchOperation* patch, ArenaVector<Reg>& registersAtDefinitions, RegisterMask fixedResults, std::span<Location> locationsOfResults, RegisterMask locked)
 {
     const Type type = patch->type();
     const std::span<const ValueRep> constraints = patch->resultConstraints.span();
@@ -668,17 +668,7 @@ static NEVER_INLINE void placeResultsOfPatch(Allocator& allocator, PatchOperatio
             reg = constraints[index].reg();
             break;
         case ValueRep::SomeRegister:
-            available &= ~patch->lateClobberedMask() & patch->registersOfResults();
-            if (index < patch->numberOfOperandsThatResultsContinue) {
-                RegisterMask own = maskOf(locationsOfOperands[index].reg());
-                for (Location operand : locationsOfOperands) {
-                    if (operand.isRegister())
-                        available &= ~maskOf(operand.reg()) | own;
-                }
-                if (RegisterMask isFree = available & own & ~allocator.m_bound)
-                    available = isFree;
-            }
-            reg = takeRegisterForPatchResult(allocator, bank, available, value);
+            reg = takeRegisterForPatchResult(allocator, bank, available & ~patch->lateClobberedMask() & patch->registersOfResults(), value);
             break;
         case ValueRep::SomeEarlyRegister:
             if (locationsOfResults[index].isRegister())
@@ -941,7 +931,7 @@ void Allocator::allocatePatch(PatchOperation* patch)
         const Type type = patch->type();
         const unsigned numberOfResults = patch->resultConstraints.size();
         if (patch->opcode() != Patch || type.isTuple() || numberOfResults != (type.kind() == Void ? 0u : 1u)
-            || (bits & PatchOperation::IsSuspension) || patch->numberOfOperandsThatResultsContinue) [[unlikely]]
+            || (bits & PatchOperation::IsSuspension)) [[unlikely]]
             return false;
         if (patch->onlyKeepsChildrenAlive && !childrenKeptAliveArePlacedAsConstrained(patch)) [[unlikely]]
             return false;
@@ -1100,7 +1090,7 @@ void Allocator::allocatePatch(PatchOperation* patch)
         }
         const RegisterMask registersNamedByPatch = fixedResults | wanted | registersNamedBesideWanted;
         if ((written | registersNamedByPatch) & m_file.calleeSaved) [[unlikely]] {
-            written &= ~(m_file.calleeSavedClobberedAtSuspensions | m_file.calleeSavedInPart);
+            written &= ~m_file.calleeSavedClobberedAtSuspensions;
             written |= registersNamedByPatch;
             written &= m_file.calleeSaved;
             if (written) {
@@ -1463,7 +1453,7 @@ void Allocator::allocatePatch(PatchOperation* patch)
                 written |= clobber.mask;
         }
     }
-    written &= ~(m_file.calleeSavedClobberedAtSuspensions | m_file.calleeSavedInPart);
+    written &= ~m_file.calleeSavedClobberedAtSuspensions;
     written |= fixedResults | registersNamedForOperands;
     written &= m_file.calleeSaved;
     if (written) {
@@ -1586,7 +1576,7 @@ void Allocator::allocatePatch(PatchOperation* patch)
         return;
 
     if (numberOfResults) {
-        placeResultsOfPatch(*this, patch, m_allocation.m_registerAtDefinition, fixedResults, locationsOfResults, locationsOfOperands, besideOperands.gpScratch | besideOperands.fpScratch | besideOperands.earlyResults | heldLate);
+        placeResultsOfPatch(*this, patch, m_allocation.m_registerAtDefinition, fixedResults, locationsOfResults, besideOperands.gpScratch | besideOperands.fpScratch | besideOperands.earlyResults | heldLate);
         if (m_proc.failure()) [[unlikely]]
             return;
     }

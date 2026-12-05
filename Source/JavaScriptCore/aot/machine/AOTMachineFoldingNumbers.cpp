@@ -243,8 +243,6 @@ Operation* foldFloatingPoint(Builder& builder, Opcode opcode, Type type, Operati
     case Double:
         return foldMachineNumber<double>(builder, opcode, left, rightOrNull);
     case Vector128:
-    case Vector256:
-    case Vector512:
     case Void:
     case Int32:
     case Int64:

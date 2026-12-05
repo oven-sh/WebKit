@@ -46,7 +46,7 @@ void prepareForGeneration(Procedure& procedure)
     if (runsChecks && !runCheckBeforeGeneration(procedure, validate))
         return;
 
-    if (procedure.holdsVectors() && !procedure.traits().isNativeFunction && !checkVectorsAcrossCalls(procedure)) [[unlikely]]
+    if (procedure.holdsVectors() && !checkVectorsAcrossCalls(procedure)) [[unlikely]]
         return;
 
     if (procedure.m_roomsThatBuildingLeaves) [[unlikely]]

@@ -253,11 +253,11 @@ static NEVER_INLINE bool scannedLeafWithoutPositionNeedsRegister(BackwardScan& s
     if (leaf->opcode() == ArgumentReg || user->as<PatchOperation>())
         return false;
     bool isTested = isComparison(user->opcode()) || (user->opcode() == BitAnd && liveness.isFused(user));
-    if (std::optional<unsigned> held = isTested ? heldConstantIndex(scan.m_proc.traits(), *leaf) : std::nullopt) {
+    if (std::optional<unsigned> held = isTested ? heldConstantIndex(*leaf) : std::nullopt) {
         uint8_t& comparisons = scan.m_loopStates[scan.m_placeOfReads.loop].comparisonsWithHeldConstants[*held];
         return comparisons < fewestHeldConstantReads && ++comparisons == fewestHeldConstantReads;
     }
-    if ((leaf->hasInt64() || leaf->hasDouble()) && findPinnedConstant(scan.m_proc.traits(), static_cast<uint64_t>(leaf->constantBits())))
+    if ((leaf->hasInt64() || leaf->hasDouble()) && findPinnedConstant(static_cast<uint64_t>(leaf->constantBits())))
         return false;
     if (isX86_64() && !childIndex && !liveness.isFused(user) && !leaf->type().isFloat()) {
         Opcode opcode = user->opcode();
@@ -983,8 +983,6 @@ static ALWAYS_INLINE void readOperandsOfScannedPatch(BackwardScan& scan, PatchOp
         }
         const ValueRep& constraint = constraints[index];
         Reg hint = constraint.isReg() ? constraint.reg() : patch->registerToBringOperandTo(index);
-        if (!index && patch->numberOfOperandsThatResultsContinue && !hint) [[unlikely]]
-            hint = own.hint;
         readLeafOfScannedOperation<regionsHaveKinds>(scan, patch, index, leaf, read, early, hint.index(), true, true);
     }
 }

@@ -51,7 +51,6 @@ static constexpr RegisterMask arm64TargetCalleeSavedGPRs = arm64TargetMaskOfRang
 static constexpr RegisterMask arm64TargetCalleeSavedFPRs = arm64TargetMaskOfRange(ARM64Registers::q8, ARM64Registers::q15);
 static constexpr RegisterMask arm64TargetAllocatableGPRs = arm64TargetMaskOfRange(ARM64Registers::x0, ARM64Registers::x15) | arm64TargetCalleeSavedGPRs;
 static constexpr RegisterMask arm64TargetAllocatableFPRs = arm64TargetMaskOfRange(ARM64Registers::q0, ARM64Registers::q30);
-static constexpr RegisterMask arm64TargetGPRsSavedByNativeCallees = arm64TargetMaskOfRange(ARM64Registers::x19, ARM64Registers::x28);
 static constexpr RegisterMask arm64TargetGPRsClobberedAtSuspensions = arm64TargetMaskOfList(suspensionClobberedGPRs);
 
 static_assert(arm64TargetPinnedRegisters == (arm64TargetMaskOf(ARM64Registers::x18) | arm64TargetMaskOfRange(ARM64Registers::x25, ARM64Registers::x28)));
@@ -198,13 +197,6 @@ static bool arm64TargetAddressAcceptsBase(const Operation& access, const Operati
 
 RegisterFile registerFileFor(const ProcedureTraits& traits)
 {
-    if (traits.isNativeFunction) {
-        return {
-            .allocatable = { arm64TargetAllocatableGPRs | arm64TargetGPRsSavedByNativeCallees, arm64TargetAllocatableFPRs & ~(traits.calleesSaveTooLittleOfFPRs ? arm64TargetCalleeSavedFPRs : 0) },
-            .calleeSaved = arm64TargetGPRsSavedByNativeCallees | (traits.calleesSaveTooLittleOfFPRs ? 0 : arm64TargetCalleeSavedFPRs),
-            .calleeSavedClobberedAtSuspensions = 0,
-        };
-    }
     if (traits.savesFrameOnSuspend) {
         return {
             .allocatable = { arm64TargetAllocatableGPRs, arm64TargetAllocatableFPRs & ~arm64TargetCalleeSavedFPRs },

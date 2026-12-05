@@ -598,8 +598,6 @@ public:
     uint8_t numGPScratchRegisters { 0 };
     uint8_t numFPScratchRegisters { 0 };
     bool onlyKeepsChildrenAlive { false };
-    // The generator copies each of so many first operands to the result with the same number, ahead of reading the others.
-    uint8_t numberOfOperandsThatResultsContinue { 0 };
 
 private:
     uint16_t m_bits { 0 };
@@ -982,17 +980,9 @@ struct ProcedureTraits {
     bool shouldIgnoreCollectorSpillReads { false };
     bool notesRangesOfOrigins { false };
     bool checksProofs { false };
-    // Saves the registers that the platform's C functions save, and finds nothing in the registers that compiled JavaScript pins.
-    bool isNativeFunction { false };
-    bool movesStackPointer { false };
-    // Of a native function: in the registers that it saves, and in a frame that the tables of the system's unwinder can describe.
-    bool followsWindows { false };
-    bool needsFrameAtEntry { false };
-    // Of a native function: callees save no more than a part of a floating point register, which is too little for its vectors.
-    bool calleesSaveTooLittleOfFPRs { false };
     CPUFeatureSet features;
 
-    bool setsUpFrameAtEntry() const { return savesFrameOnSuspend || hasHandlers || rejectsOnThrow || movesStackPointer || needsFrameAtEntry; }
+    bool setsUpFrameAtEntry() const { return savesFrameOnSuspend || hasHandlers || rejectsOnThrow; }
 };
 
 inline constexpr unsigned maxBytesAllocatedBeforeStackCheck = 4 * KB;
@@ -1100,9 +1090,6 @@ public:
     }
     std::span<PatchOperation* const> loopPolls() const { return m_loopPolls.span(); }
     bool holdsVectors() const { return m_holdsVectors; }
-    // Those of them that callers count on.
-    void saveInAnyCase(RegisterMask registers) { m_registersSavedInAnyCase |= registers; }
-    RegisterMask registersSavedInAnyCase() const { return m_registersSavedInAnyCase; }
 
     JS_EXPORT_PRIVATE Block* addBlock();
     Block* addBlockThatOnlyJumps();
@@ -1248,7 +1235,6 @@ private:
     const ProcedureTraits m_traits;
     bool m_orderWasMadeAgain { false };
     bool m_holdsVectors { false };
-    RegisterMask m_registersSavedInAnyCase { 0 };
     std::array<ListOfHeapsWithItsSet, 4> m_lastListsOfHeaps { };
     MachineCoreListsOfHeapsKept* m_listsOfHeapsKept { nullptr };
     unsigned m_numberOfListsOfHeapsKept { 0 };

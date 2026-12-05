@@ -8,7 +8,6 @@
 
 #if ENABLE(AOT)
 
-#include "AOTAccessEmitter.h"
 #include "AOTBuiltinMembers.h"
 #include "AOTCallingConventions.h"
 #include "AOTClosureTestEmitter.h"

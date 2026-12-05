@@ -69,9 +69,9 @@ static void materializeSumOfBaseAndOffset(CCallHelpers& jit, BaseOfMaterializedA
     jit.add64(address.base, destination);
 }
 
-static bool tryMaterializeBitsBesidePinnedRegister(const ProcedureTraits& traits, CCallHelpers& jit, uint64_t bits, GPRReg destination)
+static bool tryMaterializeBitsBesidePinnedRegister(CCallHelpers& jit, uint64_t bits, GPRReg destination)
 {
-    if (!isARM64() || traits.isNativeFunction)
+    if (!isARM64())
         return false;
     for (uint64_t pinnedBits : bitsOfPinnedConstants()) {
         int64_t distance = static_cast<int64_t>(bits - pinnedBits);
@@ -86,10 +86,10 @@ static bool tryMaterializeBitsBesidePinnedRegister(const ProcedureTraits& traits
     return false;
 }
 
-static void materializeBitsInGPR(const ProcedureTraits& traits, CCallHelpers& jit, uint64_t bits, Width width, GPRReg destination)
+static void materializeBitsInGPR(CCallHelpers& jit, uint64_t bits, Width width, GPRReg destination)
 {
     bool hasOnlyLowHalf = !encodedMoveIsWide(width) || isRepresentableAs<uint32_t>(static_cast<size_t>(bits));
-    if (bits && hasOnlyLowHalf && tryMoveSmallConstant(traits, jit, static_cast<int32_t>(static_cast<uint32_t>(bits)), destination))
+    if (bits && hasOnlyLowHalf && tryMoveSmallConstant(jit, static_cast<int32_t>(static_cast<uint32_t>(bits)), destination))
         return;
     if (!encodedMoveIsWide(width)) {
         jit.move(CCallHelpers::TrustedImm32(static_cast<int32_t>(static_cast<uint32_t>(bits))), destination);
@@ -97,28 +97,28 @@ static void materializeBitsInGPR(const ProcedureTraits& traits, CCallHelpers& ji
     }
 
     if (bits) {
-        if (std::optional<PinnedConstant> pinned = findPinnedConstant(traits, bits)) {
+        if (std::optional<PinnedConstant> pinned = findPinnedConstant(bits)) {
             if (pinned->offset)
                 jit.load64(MacroAssembler::Address(pinned->reg, *pinned->offset), destination);
             else
                 jit.move(pinned->reg, destination);
             return;
         }
-        if (tryMaterializeBitsBesidePinnedRegister(traits, jit, bits, destination))
+        if (tryMaterializeBitsBesidePinnedRegister(jit, bits, destination))
             return;
     }
     jit.move(CCallHelpers::TrustedImm64(static_cast<int64_t>(bits)), destination);
 }
 
 #if CPU(X86_64)
-static bool isLoadedIntoGPR(const ProcedureTraits& traits, uint64_t bits)
+static bool isLoadedIntoGPR(uint64_t bits)
 {
     if (isRepresentableAs<uint32_t>(static_cast<size_t>(bits)) || isRepresentableAs<int32_t>(static_cast<int64_t>(bits)))
         return false;
     constexpr unsigned shiftOfTag = 48;
     constexpr uint64_t lowBytesOfLongDouble = (1ull << 40) - 1;
     bool isBoxedInteger = bits >> shiftOfTag == static_cast<uint64_t>(JSValue::NumberTag) >> shiftOfTag;
-    return (isBoxedInteger || !(bits >> shiftOfTag) || !(bits & lowBytesOfLongDouble)) && !findPinnedConstant(traits, bits);
+    return (isBoxedInteger || !(bits >> shiftOfTag) || !(bits & lowBytesOfLongDouble)) && !findPinnedConstant(bits);
 }
 #endif
 
@@ -146,7 +146,7 @@ void Encoder::materializeBitsInFPR(uint64_t bits, Width width, FPRReg destinatio
         jit.moveZeroToDouble(destination);
         return;
     }
-    if (std::optional<PinnedConstant> pinned = findPinnedConstant(m_proc.traits(), bits)) {
+    if (std::optional<PinnedConstant> pinned = findPinnedConstant(bits)) {
         if (pinned->offset)
             jit.loadDouble(MacroAssembler::Address(pinned->reg, *pinned->offset), destination);
         else
@@ -218,9 +218,9 @@ void Encoder::encodeSwap(const Step& step)
     static_assert(scratchFPR == MacroAssembler::fpTempRegister);
     RELEASE_ASSERT(first.fpr() != scratchFPR && second.fpr() != scratchFPR);
     if (isEncodedMoveOfVector(step.width, first)) {
-        moveVectorOfWidth(m_jit, step.width, first.fpr(), scratchFPR);
-        moveVectorOfWidth(m_jit, step.width, second.fpr(), first.fpr());
-        moveVectorOfWidth(m_jit, step.width, scratchFPR, second.fpr());
+        m_jit.moveVector(first.fpr(), scratchFPR);
+        m_jit.moveVector(second.fpr(), first.fpr());
+        m_jit.moveVector(scratchFPR, second.fpr());
         return;
     }
     m_jit.swapDouble(first.fpr(), second.fpr());
@@ -260,7 +260,7 @@ void Encoder::encodeMaterialize(const Operation* operation, Reg destination)
         if (width == Width32)
             bits = static_cast<uint32_t>(bits);
 #if CPU(X86_64)
-        if (destination.isGPR() && encodedMoveIsWide(width) && isLoadedIntoGPR(m_proc.traits(), bits)) {
+        if (destination.isGPR() && encodedMoveIsWide(width) && isLoadedIntoGPR(bits)) {
             auto bytes = std::bit_cast<std::array<uint8_t, sizeof(uint64_t)>>(bits);
             uint32_t index = m_proc.addConstantData(std::span<const uint8_t>(bytes), sizeof(uint64_t), ConstantKind::Number);
             m_relocations.load64(CodeSymbol { SymbolSpace::Constant, index }, destination.gpr());
@@ -268,7 +268,7 @@ void Encoder::encodeMaterialize(const Operation* operation, Reg destination)
         }
 #endif
         if (destination.isGPR())
-            materializeBitsInGPR(m_proc.traits(), m_jit, bits, width, destination.gpr());
+            materializeBitsInGPR(m_jit, bits, width, destination.gpr());
         else
             materializeBitsInFPR(bits, width, destination.fpr());
         return;
