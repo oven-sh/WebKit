@@ -95,6 +95,14 @@ public:
 
     std::unique_ptr<MergedProfile> createMergedProfile(const IPIntCallee&);
 
+    // For tests: the compiles of each kind that a function has asked for and does not have yet.
+    struct TierUpsInFlight {
+        unsigned bbq { 0 };
+        unsigned omg { 0 };
+        unsigned osrEntry { 0 };
+    };
+    JS_EXPORT_PRIVATE TierUpsInFlight tierUpsInFlight();
+
 private:
     Ref<CalleeGroup> getOrCreateCalleeGroup(VM&, MemoryMode);
 
