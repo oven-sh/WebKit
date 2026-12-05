@@ -15,7 +15,9 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace AOT { namespace Machine {
+#include "TargetCPUBegin.h"
+
+namespace JSC { namespace AOT { namespace Machine { namespace ON_TARGET_CPU {
 
 using PlaceOfScannedReads = BackwardScan::PlaceOfReads;
 using SummaryOfScannedReads = BackwardScan::SummaryOfReads;
@@ -1428,7 +1430,9 @@ void BackwardScan::leaveLoopsBeginningAt(uint32_t innermostLoop, Position begin)
     }
 }
 
-} } } // namespace JSC::AOT::Machine
+} } } } // namespace JSC::AOT::Machine::ON_TARGET_CPU
+
+#include "TargetCPUEnd.h"
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

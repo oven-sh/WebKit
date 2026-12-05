@@ -18,7 +18,7 @@
 #include "B3ProcedureInlines.h"
 #include "B3StackmapGenerationParams.h"
 #include "B3ValueInlines.h"
-#include "CCallHelpers.h"
+#include "MacroAssemblerX86_64.h"
 #include "CPU.h"
 #include <tuple>
 #include <wtf/HashSet.h>
@@ -185,9 +185,10 @@ private:
         });
     }
 
-    static void storeZeroVectors(CCallHelpers& jit, GPRReg base, FPRReg zero, int32_t firstOffset, size_t numberOfVectors)
+    static void storeZeroVectors(CCallHelpersOfEitherCPU jitOfEitherCPU, GPRReg base, FPRReg zero, int32_t firstOffset, size_t numberOfVectors)
     {
-#if CPU(X86_64)
+#if JSC_KNOWS_X86_64
+        auto& jit = jitOfEitherCPU.asMacroAssembler<MacroAssemblerX86_64>();
         jit.moveZeroToDouble(zero);
         for (size_t i = 0; i < numberOfVectors; ++i) {
             int32_t offset = firstOffset + static_cast<int32_t>(i * 16);
@@ -197,7 +198,7 @@ private:
                 jit.m_assembler.movups_rm(zero, offset, base);
         }
 #else
-        UNUSED_PARAM(jit);
+        UNUSED_PARAM(jitOfEitherCPU);
         UNUSED_PARAM(base);
         UNUSED_PARAM(zero);
         UNUSED_PARAM(firstOffset);
@@ -222,7 +223,7 @@ private:
             patchpoint->appendSomeRegister(first->lastChild());
             patchpoint->numFPScratchRegisters = 1;
             patchpoint->setRunsWithoutFrame(true);
-            patchpoint->setGenerator([firstOffset = first->offset(), numberOfVectors = stretch.stores.size() / 2](CCallHelpers& jit, const StackmapGenerationParams& params) {
+            patchpoint->setGenerator([firstOffset = first->offset(), numberOfVectors = stretch.stores.size() / 2](CCallHelpersOfEitherCPU jit, const StackmapGenerationParams& params) {
                 storeZeroVectors(jit, params[0].gpr(), params.fpScratch(0), firstOffset, numberOfVectors);
             });
             for (const ConstantStore& zeroStore : stretch.stores) {

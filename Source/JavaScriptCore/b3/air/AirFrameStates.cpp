@@ -59,7 +59,7 @@ uint64_t savedCalleeSaveBits(const Code& code)
 
 bool isIncomingArgumentAddress(const Arg& arg)
 {
-    const Tmp framePointer(GPRInfo::callFrameRegister);
+    const Tmp framePointer { B3Target::callFrameRegister() };
     return (arg.isAddr() || (arg.isIndex() && arg.index() != framePointer))
         && arg.base() == framePointer
         && arg.offset() >= static_cast<Value::OffsetType>(sizeof(CallerFrameAndPC));
@@ -92,9 +92,9 @@ FrameNeeds frameNeedsOf(Inst& inst, uint64_t savedCalleeSaves)
         if (!tmp.isReg())
             return;
         Reg reg = tmp.reg();
-        if (reg == Reg(GPRInfo::callFrameRegister) || (savedCalleeSaves & bitOf(reg)))
+        if (reg == Reg(B3Target::callFrameRegister()) || (savedCalleeSaves & bitOf(reg)))
             result.needsFrame = true;
-        else if (reg == Reg(MacroAssembler::stackPointerRegister))
+        else if (reg == Reg(B3Target::stackPointerRegister()))
             result.namesStackPointer = true;
     };
     for (Arg& arg : inst.args()) {

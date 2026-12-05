@@ -85,6 +85,8 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
+#include "TargetCPUBegin.h"
+
 namespace JSC { namespace B3 {
 
 namespace {
@@ -1931,7 +1933,7 @@ private:
 
             Value* isNull = nullptr;
             if (referenceIsNullable) {
-                if (auto offset = castAccessOffset(); m_proc.policy().upstream.usesWasmFaultSignalHandler && offset && offset.value() <= Wasm::maxAcceptableOffsetForNullReference()) {
+                if (auto offset = castAccessOffset(); m_proc.policy().upstream.usesWasmFaultSignalHandler && offset && offset.value() <= m_proc.policy().upstream.maxAcceptableOffsetForNullReference) {
                     isNull = constant(Int32, 0);
                     canTrap = true;
                 } else
@@ -2291,14 +2293,24 @@ private:
 
 } // anonymous namespace
 
+#if JSC_COMPILES_FOR_THIS_CPU
 bool lowerMacros(Procedure& proc)
+#else
+bool lowerMacrosForOtherCPU(Procedure& proc)
+#endif
 {
+#if JSC_COMPILES_FOR_THIS_CPU
+    if (auto* phases = phasesOfOtherCPU()) [[unlikely]]
+        return phases->lowerMacros(proc);
+#endif
     PhaseScope phaseScope(proc, "B3::lowerMacros"_s);
     LowerMacros lowerMacros(proc);
     return lowerMacros.run();
 }
 
 } } // namespace JSC::B3
+
+#include "TargetCPUEnd.h"
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

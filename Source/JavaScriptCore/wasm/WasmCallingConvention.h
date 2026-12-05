@@ -241,8 +241,6 @@ public:
         return WTF::roundUpToMultipleOf<stackAlignmentBytes()>(std::max(argStackOffset, resultStackOffset));
     }
 
-    RegisterSet argumentGPRs() const { return RegisterSet::argumentGPRs(); }
-
     const Vector<GPRReg> gprArgs;
     const Vector<FPRReg> fprArgs;
     const Vector<GPRReg> prologueScratchGPRs;
@@ -253,9 +251,10 @@ class JSCallingConvention {
 public:
     static constexpr unsigned headerSizeInBytes = CallFrame::headerSizeInRegisters * sizeof(Register);
 
-    JSCallingConvention(Vector<GPRReg>&& gprs, Vector<FPRReg>&& fprs, RegisterSet&& calleeSaves)
+    JSCallingConvention(Vector<GPRReg>&& gprs, Vector<FPRReg>&& fprs, GPRReg result, RegisterSet&& calleeSaves)
         : gprArgs(WTF::move(gprs))
         , fprArgs(WTF::move(fprs))
+        , returnValueGPR(result)
         , calleeSaveRegisters(calleeSaves)
     { }
 
@@ -331,17 +330,20 @@ public:
             [&](unsigned index) {
                 return marshallLocation(role, signature.argumentType(index), gpArgumentCount, fpArgumentCount, stackOffset);
             });
-        Vector<ArgumentLocation, 1> results { ArgumentLocation { ValueLocation { GPRInfo::returnValueGPR }, Width64 } };
+        Vector<ArgumentLocation, 1> results { ArgumentLocation { ValueLocation { returnValueGPR }, Width64 } };
         return { thisArgument, WTF::move(params), WTF::move(results), stackOffset, headerSize };
     }
 
     const Vector<GPRReg> gprArgs;
     const Vector<FPRReg> fprArgs;
+    const GPRReg returnValueGPR;
     const RegisterSet calleeSaveRegisters;
 };
 
 const JSCallingConvention& jsCallingConvention();
+const JSCallingConvention& jsCallingConventionOfOtherCPU();
 const WasmCallingConvention& wasmCallingConvention();
+const WasmCallingConvention& wasmCallingConventionOfOtherCPU();
 
 } } // namespace JSC::Wasm
 

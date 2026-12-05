@@ -105,7 +105,7 @@ static const int8_t* bufferSlotsByRegisterIndex()
 static ALWAYS_INLINE void copyFrameSavedRegisters(VMEntryRecord& record, const int8_t* bufferSlots, CallFrame* callFrame, const ImageFrame& imageFrame)
 {
     const CPURegister* slot = reinterpret_cast<const CPURegister*>(callFrame->registers()) - imageFrame.startOfCalleeSaves();
-    for (uint64_t mask = ImageFrame::unpackRegisters(imageFrame.calleeSaveRegisters); mask; mask &= mask - 1, ++slot) {
+    for (uint64_t mask = ImageFrame::unpackRegisters(hostArchitecture(), imageFrame.calleeSaveRegisters); mask; mask &= mask - 1, ++slot) {
         int8_t bufferSlot = bufferSlots[WTF::ctz(mask)];
         ASSERT(bufferSlot >= 0);
         record.calleeSaveRegistersBuffer[bufferSlot] = *slot;
@@ -195,7 +195,7 @@ static void finishAtEndOfRun(CompiledUnwindResult& result, Instance* instance, C
     }
 
     if (result.runEnd.adapterFrame) {
-        copyStubSavedRegisters(record, bufferSlots, result.runEnd.adapterFrame, AdapterFrame::savedRegisters);
+        copyStubSavedRegisters(record, bufferSlots, result.runEnd.adapterFrame, AdapterFrame::savedRegisters.onThisCPU());
         if (leftFrame)
             instance->coroutines.resumableFrame = nullptr;
     }
@@ -293,7 +293,7 @@ static ALWAYS_INLINE CompiledUnwindResult unwindFramesOfRun(VM& vm, const Return
                 asyncGeneratorBodyFrameLeft = place.callee;
                 break;
             case StubFrameKind::EngineCallee:
-                copyStubSavedRegisters(record, bufferSlots, callFrame, EngineCalleeFrame::savedRegisters);
+                copyStubSavedRegisters(record, bufferSlots, callFrame, EngineCalleeFrame::savedRegisters.onThisCPU());
                 break;
             case StubFrameKind::Adapter:
             case StubFrameKind::ConstructAdapter:
@@ -350,7 +350,7 @@ CompiledUnwindResult unwindCompiledFrames(VM& vm, const CompiledFrameIterator& f
     if (CallFrame* stubFrame = frames.generatorStubFrameLeft(); stubFrame && !isTermination)
         completeGeneratorLeftByThrow(stubFrame);
     if (CallFrame* stubFrame = frames.engineCalleeStubFrameLeft())
-        copyStubSavedRegisters(record, bufferSlots, stubFrame, EngineCalleeFrame::savedRegisters);
+        copyStubSavedRegisters(record, bufferSlots, stubFrame, EngineCalleeFrame::savedRegisters.onThisCPU());
     if (frames.isAtEnd()) {
         CompiledUnwindResult result;
         result.runEnd = frames.runEnd();

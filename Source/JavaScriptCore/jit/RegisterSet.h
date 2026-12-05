@@ -34,23 +34,74 @@
 #include "MacroAssembler.h"
 #include "MemoryMode.h"
 #include "Reg.h"
+#include "RuntimeLayout.h"
 #include "Width.h"
 #include <wtf/BitSet.h>
 #include <wtf/CommaPrinter.h>
 
+#include <bit>
 #include <ranges>
 
 namespace JSC {
 
+class RegisterSet;
 class ScalarRegisterSet;
-using RegisterBitSet = WTF::BitSet<MacroAssembler::numGPRs + MacroAssembler::numFPRs>;
+using RegisterBitSet = WTF::BitSet<Reg::maxIndex() + 1>;
 class RegisterAtOffsetList;
 struct ScalarRegisterSetHash;
 
 enum IgnoreVectorsTag { IgnoreVectors };
 
-class RegisterSet final {
+inline size_t numberOfGPRsIn(const RegisterBitSet& bits)
+{
+    static_assert(sizeof(RegisterBitSet) == sizeof(uint64_t) && MachineRegisters::maxNumberOfGPRs == 32);
+    return std::popcount(static_cast<uint32_t>(bits.storage()[0]));
+}
+
+#define JSC_DECLARE_REGISTER_SETS_OF_CPU(name, defaultLayout) \
+    struct name { \
+        friend constexpr bool operator==(const name&, const name&) = default; \
+        NODELETE JS_EXPORT_PRIVATE static RegisterSet allGPRs(); \
+        NODELETE JS_EXPORT_PRIVATE static RegisterSet allFPRs(); \
+        NODELETE JS_EXPORT_PRIVATE static RegisterSet allRegisters(); \
+        JS_EXPORT_PRIVATE static RegisterSet allScalarRegisters(); \
+        NODELETE JS_EXPORT_PRIVATE static RegisterSet stackRegisters(); \
+        NODELETE JS_EXPORT_PRIVATE static RegisterSet reservedHardwareRegisters(const RuntimeLayout& defaultLayout); \
+        NODELETE JS_EXPORT_PRIVATE static RegisterSet macroClobberedGPRs(); \
+        NODELETE JS_EXPORT_PRIVATE static RegisterSet macroClobberedFPRs(); \
+        NODELETE JS_EXPORT_PRIVATE static RegisterSet runtimeTagRegisters(); \
+        NODELETE JS_EXPORT_PRIVATE static RegisterSet specialRegisters(const RuntimeLayout& defaultLayout); \
+        NODELETE JS_EXPORT_PRIVATE static RegisterSet calleeSaveRegisters(); \
+        NODELETE JS_EXPORT_PRIVATE static RegisterSet vmCalleeSaveRegisters(); \
+        JS_EXPORT_PRIVATE static RegisterAtOffsetList* vmCalleeSaveRegisterOffsets(); \
+        JS_EXPORT_PRIVATE static std::span<const int8_t> vmCalleeSaveBufferSlotsByRegIndex(); \
+        NODELETE JS_EXPORT_PRIVATE static RegisterSet llintBaselineCalleeSaveRegisters(); \
+        NODELETE JS_EXPORT_PRIVATE static RegisterSet dfgCalleeSaveRegisters(); \
+        NODELETE JS_EXPORT_PRIVATE static RegisterSet ftlCalleeSaveRegisters(); \
+        NODELETE JS_EXPORT_PRIVATE static RegisterSet stubUnavailableRegisters(const RuntimeLayout& defaultLayout); \
+        NODELETE JS_EXPORT_PRIVATE static RegisterSet argumentGPRs(); \
+        NODELETE JS_EXPORT_PRIVATE static RegisterSet argumentFPRs(); \
+        NODELETE JS_EXPORT_PRIVATE static RegisterSet wasmPinnedRegisters(); \
+        NODELETE JS_EXPORT_PRIVATE static RegisterSet ipintCalleeSaveRegisters(); \
+        NODELETE JS_EXPORT_PRIVATE static RegisterSet bbqCalleeSaveRegisters(); \
+        NODELETE JS_EXPORT_PRIVATE static RegisterSet registersToSaveForJSCall(RegisterSet live, const RuntimeLayout& defaultLayout); \
+        NODELETE JS_EXPORT_PRIVATE static RegisterSet registersToSaveForCCall(RegisterSet live, const RuntimeLayout& defaultLayout); \
+    }
+
+JSC_DECLARE_REGISTER_SETS_OF_CPU(RegisterSetsOfThisCPU, = layoutOfThisRuntime);
+JSC_DECLARE_REGISTER_SETS_OF_CPU(RegisterSetsOfOtherCPU, );
+
+#undef JSC_DECLARE_REGISTER_SETS_OF_CPU
+
+#if JSC_COMPILES_FOR_THIS_CPU
+using RegisterSetsOfTarget = RegisterSetsOfThisCPU;
+#else
+using RegisterSetsOfTarget = RegisterSetsOfOtherCPU;
+#endif
+
+class RegisterSet final : public RegisterSetsOfTarget {
     friend ScalarRegisterSet;
+    friend RegisterSetsOfTarget;
 
 public:
     constexpr RegisterSet() = default;
@@ -88,16 +139,12 @@ public:
 
     inline size_t numberOfSetGPRs() const
     {
-        RegisterBitSet temp = m_bits;
-        temp.filter(RegisterSet::allGPRs().m_bits);
-        return temp.count();
+        return numberOfGPRsIn(m_bits);
     }
 
     inline size_t numberOfSetFPRs() const
     {
-        RegisterBitSet temp = m_bits;
-        temp.filter(RegisterSet::allFPRs().m_bits);
-        return temp.count();
+        return m_bits.count() - numberOfGPRsIn(m_bits);
     }
 
     inline constexpr size_t numberOfSetRegisters() const
@@ -250,33 +297,6 @@ public:
 
     friend constexpr bool operator==(const RegisterSet&, const RegisterSet&) = default;
 
-    NODELETE JS_EXPORT_PRIVATE static RegisterSet allGPRs();
-    NODELETE JS_EXPORT_PRIVATE static RegisterSet allFPRs();
-    NODELETE JS_EXPORT_PRIVATE static RegisterSet allRegisters();
-    JS_EXPORT_PRIVATE static RegisterSet allScalarRegisters();
-    NODELETE JS_EXPORT_PRIVATE static RegisterSet stackRegisters();
-    NODELETE JS_EXPORT_PRIVATE static RegisterSet reservedHardwareRegisters();
-    NODELETE JS_EXPORT_PRIVATE static RegisterSet macroClobberedGPRs();
-    NODELETE JS_EXPORT_PRIVATE static RegisterSet macroClobberedFPRs();
-    NODELETE JS_EXPORT_PRIVATE static RegisterSet runtimeTagRegisters();
-    NODELETE JS_EXPORT_PRIVATE static RegisterSet specialRegisters();
-    NODELETE JS_EXPORT_PRIVATE static RegisterSet calleeSaveRegisters();
-    NODELETE JS_EXPORT_PRIVATE static RegisterSet vmCalleeSaveRegisters();
-    JS_EXPORT_PRIVATE static RegisterAtOffsetList* vmCalleeSaveRegisterOffsets();
-    JS_EXPORT_PRIVATE static std::span<const int8_t> vmCalleeSaveBufferSlotsByRegIndex();
-    NODELETE JS_EXPORT_PRIVATE static RegisterSet llintBaselineCalleeSaveRegisters();
-    NODELETE JS_EXPORT_PRIVATE static RegisterSet dfgCalleeSaveRegisters();
-    NODELETE JS_EXPORT_PRIVATE static RegisterSet ftlCalleeSaveRegisters();
-    NODELETE JS_EXPORT_PRIVATE static RegisterSet stubUnavailableRegisters();
-    NODELETE JS_EXPORT_PRIVATE static RegisterSet argumentGPRs();
-    NODELETE JS_EXPORT_PRIVATE static RegisterSet argumentFPRs();
-#if ENABLE(WEBASSEMBLY)
-    NODELETE JS_EXPORT_PRIVATE static RegisterSet wasmPinnedRegisters();
-    NODELETE JS_EXPORT_PRIVATE static RegisterSet ipintCalleeSaveRegisters();
-    NODELETE JS_EXPORT_PRIVATE static RegisterSet bbqCalleeSaveRegisters();
-#endif
-    NODELETE JS_EXPORT_PRIVATE static RegisterSet registersToSaveForJSCall(RegisterSet live);
-    NODELETE JS_EXPORT_PRIVATE static RegisterSet registersToSaveForCCall(RegisterSet live);
 
 private:
     inline constexpr void setAny(Reg reg) { ASSERT_UNDER_CONSTEXPR_CONTEXT(!reg.isFPR()); add(reg, IgnoreVectors); }
@@ -348,16 +368,12 @@ public:
 
     inline size_t numberOfSetGPRs() const
     {
-        RegisterBitSet temp = m_bits;
-        temp.filter(RegisterSet::allGPRs().m_bits);
-        return temp.count();
+        return numberOfGPRsIn(m_bits);
     }
 
     inline size_t numberOfSetFPRs() const
     {
-        RegisterBitSet temp = m_bits;
-        temp.filter(RegisterSet::allFPRs().m_bits);
-        return temp.count();
+        return m_bits.count() - numberOfGPRsIn(m_bits);
     }
 
     inline constexpr size_t numberOfSetRegisters() const

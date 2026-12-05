@@ -33,8 +33,6 @@
 
 namespace JSC {
 
-class LinkBuffer;
-
 namespace AOT {
 
 struct OperationCall {
@@ -100,9 +98,8 @@ public:
     explicit OwnedScratchRegister(CCallHelpers& jit)
         : m_register(jit.scratchRegister())
     {
-#if CPU(X86_64)
-        m_forbidsAssembler.emplace(jit);
-#endif
+        if (isX86_64())
+            m_forbidsAssembler.emplace(jit);
     }
 
     OwnedScratchRegister(CCallHelpers& jit, GPRReg handedOn)
@@ -111,25 +108,18 @@ public:
         if (handedOn != registerToHandOn)
             return;
         jit.scratchRegister();
-#if CPU(X86_64)
-        m_forbidsAssembler.emplace(jit);
-#endif
+        if (isX86_64())
+            m_forbidsAssembler.emplace(jit);
     }
 
-#if CPU(X86_64)
-    static constexpr GPRReg registerToHandOn = CCallHelpers::s_scratchRegister;
-#else
-    static constexpr GPRReg registerToHandOn = CCallHelpers::dataTempRegister;
-#endif
+    static constexpr PerCPUGPR registerToHandOn { CCallHelpers::s_scratchRegister, CCallHelpers::dataTempRegister };
 
     GPRReg gpr() const { return m_register; }
     operator GPRReg() const { return m_register; }
 
 private:
     GPRReg m_register;
-#if CPU(X86_64)
     std::optional<DisallowMacroScratchRegisterUsage<CCallHelpers>> m_forbidsAssembler;
-#endif
 };
 
 void readTagsFromInstance(CCallHelpers&);
@@ -217,11 +207,8 @@ public:
     void returnToCaller();
     void boxBooleanAtEveryReturn() { m_boxesBooleanAtEveryReturn = true; }
     void goOnAtEveryReturnIn(std::optional<StubKey> stub) { m_stubBehindEveryReturn = stub; }
-#if CPU(X86_64)
     void emitFramelessCallerEpilogue();
-#else
     void emitFramelessCallerEpilogueAndReturn();
-#endif
     // As a callee would save it here: for C++, which takes the signature off.
     void loadCallerReturnAddress(unsigned bytesPushed, GPRReg result);
     void jumpToResumeAddress(GPRReg asStored, GPRReg savedFrame);
@@ -324,11 +311,10 @@ private:
     void loadEntry(Entry, GPRReg);
     void loadCalledOperation(const CalledOperation&, GPRReg function);
     void loadFirstArgument(OperationCall::FirstArgument);
-#if CPU(X86_64)
-    using OperationToCall = Address;
-#else
-    using OperationToCall = GPRReg;
-#endif
+    using OperationToCall = Variant<Address, GPRReg>;
+    void callOperation(const OperationToCall&);
+    void emitOperationCallSavingRegistersOnX86_64(const CalledOperation&, const OperationCall&, const ScopedLambda<void()>& beforeReturn);
+    void emitOperationCallSavingRegistersOnARM64(const CalledOperation&, const OperationCall&, const ScopedLambda<void()>& beforeReturn);
     OperationToCall setUpOperationCall(const CalledOperation&, const OperationCall&);
     void prepareCallOperation();
     void emitOperationCallAndReturn(const CalledOperation&, const OperationCall&, const ScopedLambda<void()>& beforeReturn, SavedRegistersAreRead);
@@ -439,42 +425,40 @@ void StubAssembler::preserving(std::span<const GPRReg> saved, const Functor& fun
 template<typename Functor>
 void StubAssembler::preservingCallerSavedRegisters(bool hasResult, const RegisterSet& lostAnyway, const Functor& functor)
 {
-#if CPU(X86_64)
-    emitFunctionPrologue();
-    subPtr(TrustedImm32(sizeof(CPURegister)), stackPointerRegister);
-    preservingRegistersClobberedBy(StubCallee::Operation, hasResult, lostAnyway, [&](unsigned bytes) {
-        functor(bytes + 2 * static_cast<unsigned>(sizeof(CPURegister)));
-    });
-    emitFunctionEpilogue();
-#else
-    preservingRegistersClobberedBy(StubCallee::Operation, hasResult, lostAnyway, functor);
-#endif
+    if (isX86_64()) {
+        emitFunctionPrologue();
+        subPtr(TrustedImm32(sizeof(CPURegister)), stackPointerRegister);
+        preservingRegistersClobberedBy(StubCallee::Operation, hasResult, lostAnyway, [&](unsigned bytes) {
+            functor(bytes + 2 * static_cast<unsigned>(sizeof(CPURegister)));
+        });
+        emitFunctionEpilogue();
+    } else
+        preservingRegistersClobberedBy(StubCallee::Operation, hasResult, lostAnyway, functor);
 }
 
 template<typename Functor>
 void StubAssembler::preservingRegistersClobberedBy(StubCallee callee, bool hasResult, const RegisterSet& lostAnyway, const Functor& functor)
 {
-#if CPU(ARM64)
-    constexpr unsigned bytesPushed = 2 * sizeof(CPURegister);
-    emitPushLinkRegister(*this);
-#else
-    constexpr unsigned bytesPushed = 0;
-#endif
+    unsigned bytesPushed = 0;
+    if (isARM64()) {
+        bytesPushed = 2 * sizeof(CPURegister);
+        emitPushLinkRegister(*this);
+    } else
+        bytesPushed = 0;
     SavedRegisterArea area = storeRegistersClobberedBy(callee, hasResult, lostAnyway);
     withSavedRegisters(RegisterSet::fromIterable(area.registers), [&] {
         functor(area.bytes + bytesPushed);
     });
     loadSavedRegisters(area);
-#if CPU(ARM64)
-    emitPopLinkRegister(*this);
-#endif
+    if (isARM64())
+        emitPopLinkRegister(*this);
 }
 
-inline constexpr GPRReg sp = CCallHelpers::stackPointerRegister;
-inline constexpr GPRReg fp = GPRInfo::callFrameRegister;
-inline constexpr GPRReg A0 = gprOf(StubRegister::A0);
-inline constexpr GPRReg A1 = gprOf(StubRegister::A1);
-inline constexpr GPRReg T11 = gprOf(StubRegister::T11);
+inline constexpr PerCPUGPR sp { CCallHelpers::stackPointerRegister };
+inline constexpr PerCPUGPR fp { GPRInfo::callFrameRegister };
+inline constexpr PerCPUGPR A0 { gprOf(StubRegister::A0) };
+inline constexpr PerCPUGPR A1 { gprOf(StubRegister::A1) };
+inline constexpr PerCPUGPR T11 { gprOf(StubRegister::T11) };
 
 } } // namespace JSC::AOT
 

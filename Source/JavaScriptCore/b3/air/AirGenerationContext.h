@@ -46,7 +46,7 @@ public:
 
     GenerationContext() = default;
 
-    typedef void LatePathFunction(CCallHelpers&, GenerationContext&);
+    typedef void LatePathFunction(CCallHelpersOfEitherCPU, GenerationContext&);
     typedef SharedTask<LatePathFunction> LatePath;
 
     template<typename Functor>
@@ -55,7 +55,7 @@ public:
         latePaths.append(std::tuple {
             origin,
             createSharedTask<LatePathFunction>(
-                [=](CCallHelpers& jit, GenerationContext&) {
+                [=](CCallHelpersOfEitherCPU jit, GenerationContext&) {
                     functor(jit);
                 })
             });
@@ -77,7 +77,8 @@ public:
     bool frameIsSetUp { true };
     Vector<FrameRange> frameRanges;
 
-    JS_EXPORT_PRIVATE void setFrameIsSetUp(CCallHelpers&, bool);
+    JS_EXPORT_PRIVATE void setFrameIsSetUp(CCallHelpersOfThisCPU&, bool);
+    JS_EXPORT_PRIVATE void setFrameIsSetUp(CCallHelpersOfOtherCPU&, bool);
 };
 
 } } } // namespace JSC::B3::Air

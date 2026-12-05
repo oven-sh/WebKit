@@ -91,29 +91,28 @@ void emitHashOfBits(StubAssembler& jit, GPRReg key, GPRReg hash, GPRReg scratch,
     jit.xor64(key, hash);
     jit.load64(Address(instanceGPR, offsetOfHashSecrets + sizeof(uint64_t)), scratch);
     jit.xor64(key, scratch);
-#if CPU(ARM64)
-    jit.mul64(hash, scratch, scratch2);
-    jit.uMulHigh64(hash, scratch, hash);
-    jit.xor64(scratch2, hash);
-#else
-    UNUSED_PARAM(scratch2);
-    ASSERT(hash == X86Registers::eax && scratch == X86Registers::edx);
-    jit.m_assembler.mulq_r(scratch);
-    jit.xor64(scratch, hash);
-#endif
+    if (isARM64()) {
+        jit.mul64(hash, scratch, scratch2);
+        jit.uMulHigh64(hash, scratch, hash);
+        jit.xor64(scratch2, hash);
+    } else {
+        ASSERT(hash == X86Registers::eax && scratch == X86Registers::edx);
+        jit.x86Assembler().mulq_r(scratch);
+        jit.xor64(scratch, hash);
+    }
 }
 
 void emitHashOfKeyBits(StubAssembler& jit, GPRReg key, GPRReg hash, GPRReg scratch)
 {
     ASSERT(noOverlap(key, hash, scratch));
     jit.load64(Address(instanceGPR, AOT_INSTANCE_OFFSET(numbers.keyMultiplierOfTables)), hash);
-#if CPU(ARM64)
-    jit.mul64(key, hash, scratch);
-    jit.uMulHigh64(key, hash, hash);
-#else
-    ASSERT(hash == X86Registers::eax && scratch == X86Registers::edx);
-    jit.m_assembler.mulq_r(key);
-#endif
+    if (isARM64()) {
+        jit.mul64(key, hash, scratch);
+        jit.uMulHigh64(key, hash, hash);
+    } else {
+        ASSERT(hash == X86Registers::eax && scratch == X86Registers::edx);
+        jit.x86Assembler().mulq_r(key);
+    }
     jit.xor64(scratch, hash);
 }
 
@@ -126,15 +125,15 @@ void emitLoadTagOfSlot(StubAssembler& jit, GPRReg hash)
 
 void emitMarkThatKeyLeftHomeSlot(StubAssembler& jit, BaseIndex tagAtHome)
 {
-#if CPU(X86_64)
-    jit.or8(TrustedImm32(CompactTable::keyLeftHomeSlot), tagAtHome);
-#else
-    const OwnedScratchRegister ownedScratch(jit);
-    const GPRReg tag = ownedScratch;
-    jit.load8(tagAtHome, tag);
-    jit.or32(TrustedImm32(CompactTable::keyLeftHomeSlot), tag);
-    jit.store8(tag, tagAtHome);
-#endif
+    if (isX86_64())
+        jit.or8(TrustedImm32(CompactTable::keyLeftHomeSlot), tagAtHome);
+    else {
+        const OwnedScratchRegister ownedScratch(jit);
+        const GPRReg tag = ownedScratch;
+        jit.load8(tagAtHome, tag);
+        jit.or32(TrustedImm32(CompactTable::keyLeftHomeSlot), tag);
+        jit.store8(tag, tagAtHome);
+    }
 }
 
 void emitLoadValuesOfCompactTable(StubAssembler& jit, const HashTableRegisters& registers, GPRReg values, JumpList* keysAreNarrow, JumpList* keysAreWide, bool everyoneKnowsTheWidth)
@@ -181,7 +180,7 @@ static Vector<GPRReg, 8> registersToSaveForLeafCall(const StubAssembler& jit, co
 
 static void emitCallStringLeaf(StubAssembler& jit, const HashTableRegisters& registers, Entry leaf, GPRReg first, std::optional<GPRReg> second)
 {
-    constexpr GPRReg scratch = leafFunctionGPR;
+    const GPRReg scratch = leafFunctionGPR;
     RELEASE_ASSERT(second != scratch);
     const Vector<GPRReg, 8> saved = registersToSaveForLeafCall(jit, registers);
     jit.preserving(saved.span(), [&] {
@@ -226,7 +225,7 @@ static void emitCompareWithEntry(StubAssembler& jit, const HashTableRegisters& r
         jit.add32(registers.entry, candidate);
         jit.load32(BaseIndex(registers.keys, candidate, CCallHelpers::TimesFour), candidate);
         static_assert(InstanceLayout::sizeOfStringCell == sizeof(uint32_t));
-        jit.load32(BaseIndex(instanceGPR, candidate, CCallHelpers::TimesFour, InstanceLayout::offsetOfStringCells), candidate);
+        jit.load32(BaseIndex(instanceGPR, candidate, CCallHelpers::TimesFour, instancePagesOfTarget().offsetOfStringCells()), candidate);
         search.needsCharacters.append(jit.branchTest32(CCallHelpers::Zero, candidate));
         decodeCell32(jit, candidate, candidate);
         found.append(jit.branch64(CCallHelpers::Equal, candidate, key));
@@ -488,11 +487,10 @@ static void emitProbeTags(StubAssembler& jit, const HashTableRegisters& register
         jit.addPtr(TrustedImm32(index + CompactTable::maxCapacityWithTags), table, keys);
         absent.append(jit.branchTest64(CCallHelpers::Zero, matches));
     } else {
-#if CPU(X86_64)
-        absent.append(Jump(jit.m_assembler.jCC(X86Assembler::ConditionE)));
-#else
-        absent.append(jit.branchTest64(CCallHelpers::Zero, matches));
-#endif
+        if (isX86_64())
+            absent.append(Jump(jit.x86Assembler().jCC(X86Assembler::ConditionE)));
+        else
+            absent.append(jit.branchTest64(CCallHelpers::Zero, matches));
         jit.addPtr(TrustedImm32(index + CompactTable::maxCapacityWithTags), table, keys);
     }
 
@@ -679,18 +677,19 @@ static void emitProbeHomeSlot(StubAssembler& jit, const HashTableRegisters& regi
     emitLoadHomeSlot(jit, registers);
     emitLoadTagToSearchFor(jit, search, hash);
 
-#if CPU(X86_64)
-    const GPRReg difference = hash;
-    auto compareWithTagAtHome = [&] { jit.xor32(tagAtHome, hash); };
-    auto restoreTag = compareWithTagAtHome;
-#else
-    const GPRReg difference = entry;
+    const GPRReg difference = isX86_64() ? hash : entry;
     auto compareWithTagAtHome = [&] {
-        jit.load8(tagAtHome, entry);
-        jit.xor32(hash, entry);
+        if (isX86_64())
+            jit.xor32(tagAtHome, hash);
+        else {
+            jit.load8(tagAtHome, entry);
+            jit.xor32(hash, entry);
+        }
     };
-    auto restoreTag = [] { };
-#endif
+    auto restoreTag = [&] {
+        if (isX86_64())
+            compareWithTagAtHome();
+    };
     compareWithTagAtHome();
     Jump isNotAtHome = jit.branchTest32(CCallHelpers::NonZero, difference, TrustedImm32(0xff & ~CompactTable::keyLeftHomeSlot));
     JumpList hasOtherKey;
@@ -752,11 +751,7 @@ static void emitSearchGroups(StubAssembler& jit, const HashTableRegisters& regis
 
     Label compareTags = jit.label();
     emitCompareEightTags(jit, registers, entry, candidate, entry);
-#if CPU(X86_64)
-    Jump hasNoMatch = Jump(jit.m_assembler.jCC(X86Assembler::ConditionE));
-#else
-    Jump hasNoMatch = jit.branchTest64(CCallHelpers::Zero, candidate);
-#endif
+    Jump hasNoMatch = isX86_64() ? Jump(jit.x86Assembler().jCC(X86Assembler::ConditionE)) : jit.branchTest64(CCallHelpers::Zero, candidate);
 
     Label nextMatch = jit.label();
     countTrailingZerosOfNonZero(jit, candidate, candidate);
@@ -813,13 +808,13 @@ static void emitSearchCompactTable(StubAssembler& jit, const HashTableRegisters&
         jit.load8SignedExtendTo32(indexBits, cursor);
         hasNoSlots = jit.branch32(CCallHelpers::LessThanOrEqual, cursor, TrustedImm32(0));
     } else {
-#if CPU(X86_64)
-        hasNoSlots = jit.branch8(CCallHelpers::Equal, indexBits, TrustedImm32(0));
-        jit.load8(indexBits, cursor);
-#else
-        jit.load8SignedExtendTo32(indexBits, cursor);
-        hasNoSlots = jit.branchTest32(CCallHelpers::Zero, cursor);
-#endif
+        if (isX86_64()) {
+            hasNoSlots = jit.branch8(CCallHelpers::Equal, indexBits, TrustedImm32(0));
+            jit.load8(indexBits, cursor);
+        } else {
+            jit.load8SignedExtendTo32(indexBits, cursor);
+            hasNoSlots = jit.branchTest32(CCallHelpers::Zero, cursor);
+        }
     }
     if (isByBits)
         emitHashOfKeyBits(jit, registers.key, hash, registers.candidate);
@@ -866,11 +861,10 @@ static void emitSearchCompactTable(StubAssembler& jit, const HashTableRegisters&
 
     hasNoSlots.link(&jit);
     if (!entryOfHugeTable) {
-#if CPU(X86_64)
-        Jump(jit.m_assembler.jCC(X86Assembler::ConditionS)).linkTo(hugeTable, &jit);
-#else
-        jit.branchTest32(CCallHelpers::Signed, cursor).linkTo(hugeTable, &jit);
-#endif
+        if (isX86_64())
+            Jump(jit.x86Assembler().jCC(X86Assembler::ConditionS)).linkTo(hugeTable, &jit);
+        else
+            jit.branchTest32(CCallHelpers::Signed, cursor).linkTo(hugeTable, &jit);
     }
     if (isByBits) {
         JumpList hasMoreKeys;
@@ -969,11 +963,7 @@ static void emitFindStringKey(StubAssembler& jit, const HashTableRegisters& regi
     Jump isRope = jit.branchTestPtr(CCallHelpers::NonZero, impl, TrustedImm32(JSString::isRopeInPointer));
     jit.load32(Address(impl, StringImpl::flagsOffset()), hash);
     jit.urshift32(TrustedImm32(StringImpl::s_flagCount), hash);
-#if CPU(X86_64)
-    Jump isNotHashed = Jump(jit.m_assembler.jCC(X86Assembler::ConditionE));
-#else
-    Jump isNotHashed = jit.branchTest32(CCallHelpers::Zero, hash);
-#endif
+    Jump isNotHashed = isX86_64() ? Jump(jit.x86Assembler().jCC(X86Assembler::ConditionE)) : jit.branchTest32(CCallHelpers::Zero, hash);
 
     Label isHashed = jit.label();
     emitLoadTable(jit, registers, lookup, exits);
@@ -1014,15 +1004,14 @@ static void emitFindStringKey(StubAssembler& jit, const HashTableRegisters& regi
 
 static void emitMultiplyInto(StubAssembler& jit, GPRReg low, GPRReg high, GPRReg scratch)
 {
-#if CPU(ARM64)
-    jit.mul64(low, high, scratch);
-    jit.uMulHigh64(low, high, high);
-    jit.move(scratch, low);
-#else
-    UNUSED_PARAM(scratch);
-    RELEASE_ASSERT(low == X86Registers::eax && high == X86Registers::edx);
-    jit.m_assembler.mulq_r(high);
-#endif
+    if (isARM64()) {
+        jit.mul64(low, high, scratch);
+        jit.uMulHigh64(low, high, high);
+        jit.move(scratch, low);
+    } else {
+        RELEASE_ASSERT(low == X86Registers::eax && high == X86Registers::edx);
+        jit.x86Assembler().mulq_r(high);
+    }
 }
 
 static consteval uint64_t mixOfHashOfCharacters(uint64_t a, uint64_t b)

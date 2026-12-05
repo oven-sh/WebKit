@@ -73,10 +73,10 @@ class Disassembler;
 class InstObserver;
 struct GenerationContext;
 
-typedef void WasmBoundsCheckGeneratorFunction(CCallHelpers&, WasmBoundsCheckValue*, GPRReg);
+typedef void WasmBoundsCheckGeneratorFunction(CCallHelpersOfEitherCPU, WasmBoundsCheckValue*, GPRReg);
 typedef SharedTask<WasmBoundsCheckGeneratorFunction> WasmBoundsCheckGenerator;
 
-typedef void PrologueGeneratorFunction(CCallHelpers&, Code&, GenerationContext&);
+typedef void PrologueGeneratorFunction(CCallHelpersOfEitherCPU, Code&, GenerationContext&);
 typedef SharedTask<PrologueGeneratorFunction> PrologueGenerator;
 
 struct StackCheckSite {
@@ -87,7 +87,7 @@ struct StackCheckSite {
     unsigned bytesLeftToAllocate { 0 };
 };
 
-typedef void StackCheckGeneratorFunction(CCallHelpers&, GenerationContext&, const StackCheckSite&);
+typedef void StackCheckGeneratorFunction(CCallHelpersOfEitherCPU, GenerationContext&, const StackCheckSite&);
 typedef SharedTask<StackCheckGeneratorFunction> StackCheckGenerator;
 
 struct FrameRange {
@@ -414,8 +414,8 @@ public:
     MacroAssembler::Address addressInFrame(intptr_t offsetFromFP) const
     {
         if (m_frameLayout.hasFrameRecord)
-            return MacroAssembler::Address(MacroAssembler::framePointerRegister, safeCast<int32_t>(offsetFromFP));
-        return MacroAssembler::Address(MacroAssembler::stackPointerRegister, safeCast<int32_t>(offsetFromFP + static_cast<intptr_t>(bytesBelowFrameRecord())));
+            return MacroAssembler::Address(B3Target::callFrameRegister(), safeCast<int32_t>(offsetFromFP));
+        return MacroAssembler::Address(B3Target::stackPointerRegister(), safeCast<int32_t>(offsetFromFP + static_cast<intptr_t>(bytesBelowFrameRecord())));
     }
     StackSlot* calleeSaveStackSlot() const { return m_calleeSaveStackSlot; }
     const Vector<FrameRange>& frameRanges() const LIFETIME_BOUND { return m_frameRanges; }
@@ -430,8 +430,10 @@ public:
     void recordRareCodeStart(MacroAssembler::Label label) { m_rareCodeStart = label; }
     MacroAssembler::Label rareCodeStart() const { return m_rareCodeStart; }
     
-    void emitDefaultPrologue(CCallHelpers&, GenerationContext&);
-    JS_EXPORT_PRIVATE void emitEpilogue(CCallHelpers&);
+    void emitDefaultPrologue(CCallHelpersOfThisCPU&, GenerationContext&);
+    void emitDefaultPrologue(CCallHelpersOfOtherCPU&, GenerationContext&);
+    JS_EXPORT_PRIVATE void emitEpilogue(CCallHelpersOfThisCPU&);
+    JS_EXPORT_PRIVATE void emitEpilogue(CCallHelpersOfOtherCPU&);
 
     std::unique_ptr<GenerateAndAllocateRegisters> m_generateAndAllocateRegisters;
 

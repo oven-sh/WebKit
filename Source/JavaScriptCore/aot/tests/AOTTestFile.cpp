@@ -8,7 +8,7 @@
 
 #if ENABLE(AOT)
 
-#include "AOTCodeSites.h"
+#include "AOTBuiltinTableEnums.h"
 #include "AOTCompileOptions.h"
 #include "AOTProgramFile.h"
 #include "AOTVector.h"
@@ -720,11 +720,6 @@ static constexpr bool isBuiltWithAddressSanitizer = true;
 #else
 static constexpr bool isBuiltWithAddressSanitizer = false;
 #endif
-#if OS(WINDOWS)
-static constexpr bool isForWindows = true;
-#else
-static constexpr bool isForWindows = false;
-#endif
 
 void TestFileParser::parseRequires(const DirectiveLine& directive)
 {
@@ -901,10 +896,13 @@ void TestFileParser::validateCheckGroup(const PendingCheckGroup& group)
 
 void TestFileParser::finishCheckGroups()
 {
+    const TargetRuntime& target = targetRuntime();
+    bool isForWindows = target.platform == BuiltinPlatform::Windows;
+    bool targetHasJSCVT = target.architecture == Architecture::ARM64 && target.cpuFeatures.contains(CPUFeature::JSCVT);
     for (PendingCheckGroup& group : m_checkGroups) {
         if (!group.hasMalformedLine)
             validateCheckGroup(group);
-        if (group.requiredArchitecture.value_or(m_architecture) != m_architecture || (group.requiresUnsanitizedCode && isBuiltWithAddressSanitizer) || (group.requiresOtherThanWindows && isForWindows) || (group.requiresWindows && !isForWindows) || (group.requiresFaultingLoopPolls && !hasFaultingLoopPolls) || (group.requiresCallingLoopPolls && hasFaultingLoopPolls) || (group.requiresCodeOutsideImage && isHardenedBuild) || (group.requiresTargetWithoutJSCVT && targetHasJSCVT)) {
+        if (group.requiredArchitecture.value_or(m_architecture) != m_architecture || (group.requiresUnsanitizedCode && isBuiltWithAddressSanitizer) || (group.requiresOtherThanWindows && isForWindows) || (group.requiresWindows && !isForWindows) || (group.requiresFaultingLoopPolls && !target.sizeOfLoopPoll) || (group.requiresCallingLoopPolls && target.sizeOfLoopPoll) || (group.requiresCodeOutsideImage && isHardenedBuild) || (group.requiresTargetWithoutJSCVT && targetHasJSCVT)) {
             m_file.runs.removeAllMatching([&](const RunDirective& run) {
                 return run.prefix == group.prefix;
             });

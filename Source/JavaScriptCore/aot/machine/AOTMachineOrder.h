@@ -248,7 +248,10 @@ void threadJumps(Procedure&);
 void mergeIdenticalBlocks(Procedure&);
 Order* orderBlocks(Procedure&);
 
-bool mayTestSumByOverflow(const Operation* branch);
+AOT_MACHINE_ON_EACH_CPU(bool mayTestSumByOverflow(const Operation* branch);)
+namespace OnTarget {
+inline bool mayTestSumByOverflow(const Operation* branch) { return AOT_MACHINE_ON_TARGET(mayTestSumByOverflow(branch)); }
+}
 
 } } } // namespace JSC::AOT::Machine
 

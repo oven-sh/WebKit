@@ -6,7 +6,7 @@
 #include "config.h"
 #include "AOTMachineEncoder.h"
 
-#if ENABLE(AOT) && CPU(X86_64)
+#if ENABLE(AOT) && TARGET_CPU(X86_64)
 
 #include "AllowMacroScratchRegisterUsage.h"
 #include <array>
@@ -16,7 +16,9 @@
 #include <span>
 #include <utility>
 
-namespace JSC { namespace AOT { namespace Machine {
+#include "TargetCPUBegin.h"
+
+namespace JSC { namespace AOT { namespace Machine { namespace ON_TARGET_CPU {
 
 struct X86ConditionsOfComparison {
     std::optional<MacroAssembler::RelationalCondition> ofIntegers;
@@ -699,7 +701,7 @@ static bool tryEncodeX86SelectWithUnlikelyArm(Encoder& encoder, const X86Compari
         moveArmOfX86SelectAfterTest(*encoder, rare, destination);
         jit.jump().linkTo(done, &jit);
     };
-    encoder.addLatePath(encoder.m_arena.create<LatePathOf<decltype(moveRareArm)>>(moveRareArm));
+    encoder.addLatePathThatRuns(moveRareArm);
     return true;
 }
 
@@ -724,7 +726,7 @@ static bool tryEncodeX86SelectOfExactIntegerBound(Encoder& encoder, const X86Com
         moveArmOfX86SelectAfterTest(*encoder, rare, Reg(destination));
         jit.jump().linkTo(done, &jit);
     };
-    encoder.addLatePath(encoder.m_arena.create<LatePathOf<decltype(moveRareArm)>>(moveRareArm));
+    encoder.addLatePathThatRuns(moveRareArm);
     return true;
 }
 
@@ -1046,7 +1048,7 @@ void Encoder::encodeComparison(const Step& step)
     if (clearsDestinationFirst)
         m_jit.move(MacroAssembler::TrustedImm32(0), destination);
     MacroAssembler::RelationalCondition condition = emitFlagsOfX86Comparison(*this, comparison);
-    m_jit.m_assembler.setCC_r(static_cast<X86Assembler::Condition>(condition), destination);
+    m_jit.m_assembler.setCC_r(MacroAssembler::x86Condition(condition), destination);
     if (!clearsDestinationFirst)
         m_jit.zeroExtend8To32(destination, destination);
 }
@@ -1101,6 +1103,8 @@ void Encoder::encodeSelect(const Step& step)
     encodeX86SelectByBranching(*this, comparison, whenItHolds, otherwise, destination);
 }
 
-} } } // namespace JSC::AOT::Machine
+} } } } // namespace JSC::AOT::Machine::ON_TARGET_CPU
 
-#endif // ENABLE(AOT) && CPU(X86_64)
+#include "TargetCPUEnd.h"
+
+#endif // ENABLE(AOT) && TARGET_CPU(X86_64)

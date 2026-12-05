@@ -175,11 +175,10 @@ LValue PrimitiveEmitter::countTrailingZerosOfNonZero(LValue bits)
     count->effects = Machine::Effects::none();
     count->setRunsWithoutFrame(true);
     count->setGenerator([](CCallHelpers& jit, const Machine::PatchParameters& params) {
-#if CPU(X86_64)
-        jit.m_assembler.tzcntq_rr(params[1].gpr(), params[0].gpr());
-#else
-        AOT::countTrailingZerosOfNonZero(jit, params[1].gpr(), params[0].gpr());
-#endif
+        if (isX86_64())
+            jit.x86Assembler().tzcntq_rr(params[1].gpr(), params[0].gpr());
+        else
+            AOT::countTrailingZerosOfNonZero(jit, params[1].gpr(), params[0].gpr());
     });
     return count;
 }

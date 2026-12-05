@@ -37,14 +37,18 @@
 #include "LinkBuffer.h"
 #include "WasmCallingConvention.h"
 
+#include "TargetCPUBegin.h"
+
 namespace JSC { namespace Wasm {
 
 using JIT = CCallHelpers;
 
+#if JSC_COMPILES_FOR_THIS_CPU
 bool isForImage(const CCallHelpers& jit)
 {
     return jit.policy().recordsProcessAddresses;
 }
+#endif
 
 void loadImagePointer(CCallHelpers& jit, GPRReg instance, uint32_t slot, GPRReg dest)
 {
@@ -132,6 +136,7 @@ void emitWasmToWasm(CCallHelpers& jit, const Wasm::ModuleInformation& info, unsi
     jit.farJump(scratch, WasmEntryPtrTag);
 }
 
+#if JSC_COMPILES_FOR_THIS_CPU
 std::expected<MacroAssemblerCodeRef<WasmEntryPtrTag>, BindingFailure> wasmToWasm(const Wasm::ModuleInformation& info, unsigned importIndex)
 {
     // FIXME: Consider uniquify the stubs based on signature + index to see if this saves memory.
@@ -145,7 +150,10 @@ std::expected<MacroAssemblerCodeRef<WasmEntryPtrTag>, BindingFailure> wasmToWasm
 
     return FINALIZE_WASM_CODE(patchBuffer, WasmEntryPtrTag, nullptr, "WebAssembly->WebAssembly import[%i]", importIndex);
 }
+#endif
 
 } } // namespace JSC::Wasm
+
+#include "TargetCPUEnd.h"
 
 #endif // ENABLE(WEBASSEMBLY) && ENABLE(CODE_GENERATION)

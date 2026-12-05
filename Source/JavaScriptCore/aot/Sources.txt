@@ -417,6 +417,8 @@ aot/support/AOTDiagnostics.cpp
 aot/support/AOTPhaseTimes.cpp
 aot/support/AOTStatistics.cpp
 aot/support/AOTSystemResources.cpp
+aot/support/AOTTarget.cpp
+aot/support/AOTTargetAssembler.cpp
 aot/support/AOTThreads.cpp
 aot/walk/AOTArrayStorageForms.cpp
 aot/walk/AOTArrivals.cpp

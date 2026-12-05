@@ -31,6 +31,8 @@
 #include <numeric>
 #include <wtf/ListDump.h>
 
+#include "TargetCPUBegin.h"
+
 namespace JSC {
 
 namespace BinarySwitchInternal {
@@ -497,6 +499,8 @@ void BinarySwitch::BranchCode::dump(PrintStream& out) const
 }
 
 } // namespace JSC
+
+#include "TargetCPUEnd.h"
 
 #endif // ENABLE(JIT)
 

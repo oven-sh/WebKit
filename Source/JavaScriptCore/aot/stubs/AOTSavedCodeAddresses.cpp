@@ -29,13 +29,12 @@ struct ReturnAddressWord {
 
 CCallHelpers::Jump emitBranchOnCallerReturnAddress(CCallHelpers& jit, CCallHelpers::RelationalCondition condition, StubFrameKind kind, GPRReg scratch)
 {
-#if CPU(ARM64)
-    jit.loadPtr(ReturnAddressWord::ofStub(kind), scratch);
-    return jit.branchPtr(condition, CCallHelpers::linkRegister, scratch);
-#else
+    if (isARM64()) {
+        jit.loadPtr(ReturnAddressWord::ofStub(kind), scratch);
+        return jit.branchPtr(condition, CCallHelpers::linkRegister, scratch);
+    }
     jit.loadPtr(CCallHelpers::Address(CCallHelpers::stackPointerRegister), scratch);
     return jit.branchPtr(condition, scratch, ReturnAddressWord::ofStub(kind));
-#endif
 }
 
 CCallHelpers::Jump HeldReturnAddress::branch(CCallHelpers& jit, CCallHelpers::RelationalCondition condition, StubFrameKind kind) const
@@ -179,13 +178,12 @@ ptrdiff_t offsetOfResumeAddressWithoutSignature()
     return ResumeAddressWord::offset;
 }
 
-#if CPU(ARM64)
 static void emitPopPairAndReturnToOldLinkRegister(CCallHelpers& jit, GPRReg first)
 {
     GPRReg returnAddress = jit.getCachedMemoryTempRegisterIDAndInvalidate();
     jit.move(CCallHelpers::linkRegister, returnAddress);
     jit.popPair(first, CCallHelpers::linkRegister);
-    jit.m_assembler.ret(returnAddress);
+    jit.arm64Assembler().ret(returnAddress);
 }
 
 void emitPopLinkRegisterAndReturnToOldOne(CCallHelpers& jit)
@@ -197,7 +195,6 @@ void emitPopFrameRecordAndReturnToOldLinkRegister(CCallHelpers& jit)
 {
     emitPopPairAndReturnToOldLinkRegister(jit, GPRInfo::callFrameRegister);
 }
-#endif
 
 #endif
 
@@ -213,12 +210,12 @@ void emitStoreResumeAddressThatCallerHasSigned(CCallHelpers& jit, GPRReg signedO
 
 void emitClearResumeAddressAndStorePromiseOrWaiter(CCallHelpers& jit, GPRReg promiseOrWaiter, GPRReg savedFrame)
 {
-#if CPU(ARM64)
-    jit.storePair64(ARM64Registers::zr, promiseOrWaiter, savedFrame, CCallHelpers::TrustedImm32(ResumeAddressWord::offset));
-#else
-    jit.store64(CCallHelpers::TrustedImm32(0), ResumeAddressWord::in(savedFrame));
-    jit.store64(promiseOrWaiter, CCallHelpers::Address(savedFrame, SavedFrame::offsetOfPromiseOrWaiter()));
-#endif
+    if (isARM64())
+        jit.storePair64(ARM64Registers::zr, promiseOrWaiter, savedFrame, CCallHelpers::TrustedImm32(ResumeAddressWord::offset));
+    else {
+        jit.store64(CCallHelpers::TrustedImm32(0), ResumeAddressWord::in(savedFrame));
+        jit.store64(promiseOrWaiter, CCallHelpers::Address(savedFrame, SavedFrame::offsetOfPromiseOrWaiter()));
+    }
 }
 
 } } // namespace JSC::AOT

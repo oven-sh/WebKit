@@ -8,16 +8,11 @@
 #if ENABLE(AOT)
 
 #include "AOTRecordTypes.h"
+#include "AOTTarget.h"
 #include <algorithm>
 #include <limits>
 #include <wtf/MathExtras.h>
 #include <wtf/StdLibExtras.h>
-
-#if defined(BUN_HARDENED) || CPU(ARM64)
-#define AOT_BOXED_CALLS_LIE_OUTSIDE_INSTANCE 1
-#else
-#define AOT_BOXED_CALLS_LIE_OUTSIDE_INSTANCE 0
-#endif
 
 namespace JSC { namespace AOT {
 
@@ -31,16 +26,6 @@ struct InstanceSizes {
 static_assert(sizeof(InstanceSizes) == 20 && isImageRecord<InstanceSizes>);
 
 struct InstanceLayout {
-#if CPU(ARM64) && OS(LINUX)
-    static constexpr size_t largestPageSize = 64 * KB;
-    static constexpr size_t distanceToPageEdge = 16 * KB;
-#else
-    static constexpr size_t largestPageSize = 16 * KB;
-    static constexpr size_t distanceToPageEdge = 0;
-#endif
-    static constexpr size_t bytesReservedForLoopPollPage = largestPageSize;
-    static constexpr size_t bytesReservedForPrefixAndPollPage = 1 * MB + (distanceToPageEdge ? largestPageSize - distanceToPageEdge : 0);
-    static constexpr size_t shiftAboveLoopPollPage = largestPageSize - 16 * KB;
     static constexpr size_t granuleBelowInstance = 64 * KB;
     static constexpr size_t granuleAboveInstance = 16 * KB;
     static constexpr unsigned cardShift = 8;
@@ -53,18 +38,15 @@ struct InstanceLayout {
     static constexpr size_t sizeOfIndexOfSiteAnswers = 1 << sizeOfIndexOfSiteAnswersShift;
     static constexpr uint16_t nameOfSiteStandsBehind = UINT16_MAX;
     static constexpr uint32_t numbersOfSiteWhoseNameStandsBehind = 3;
-    static constexpr size_t offsetOfStringCells = 384 * KB + shiftAboveLoopPollPage;
 #if defined(BUN_HARDENED)
     static constexpr size_t offsetOfWordsWrittenOnce = 16 * KB;
 #endif
-#if AOT_BOXED_CALLS_LIE_OUTSIDE_INSTANCE
 #if defined(BUN_HARDENED) && CPU(ARM64) && OS(LINUX)
     static constexpr ptrdiff_t offsetOfBoxedCalls = 32 * KB;
 #else
     static constexpr ptrdiff_t offsetOfBoxedCalls = -static_cast<ptrdiff_t>(32 * KB);
 #endif
     static constexpr size_t bytesReservedForBoxedCalls = 16 * KB;
-#endif
     static constexpr ptrdiff_t offsetOfKeyedValuePlaces = -static_cast<ptrdiff_t>(80 * KB);
     static constexpr size_t bytesReservedForKeyedValuePlaces = 32 * KB;
     static constexpr size_t bytesReservedForSiteAnswers = sizeof(uint64_t) << (8 * sizeOfIndexOfSiteAnswers);
@@ -73,83 +55,106 @@ struct InstanceLayout {
     static constexpr ptrdiff_t offsetOfMissesOfPlaces = offsetOfSiteAnswers - static_cast<ptrdiff_t>(bytesReservedForMissesOfPlaces);
     static constexpr ptrdiff_t offsetOfCopiesWithoutFrame = -static_cast<ptrdiff_t>(48 * KB);
     static constexpr size_t bytesReservedForCopiesWithoutFrame = 16 * KB;
-    static constexpr size_t offsetOfTablesAboveInstance = 32 * KB + shiftAboveLoopPollPage;
-    static constexpr size_t offsetOfBuiltinCells = 128 * KB + shiftAboveLoopPollPage;
-    static constexpr size_t offsetOfBuiltinValues = 256 * KB + shiftAboveLoopPollPage;
-
-#if CPU(ARM64) && !defined(BUN_HARDENED)
-    static constexpr ptrdiff_t offsetOfLoopPollPage() { return static_cast<ptrdiff_t>(offsetOfTablesAboveInstance - bytesReservedForLoopPollPage); }
-#else
-    static constexpr ptrdiff_t offsetOfLoopPollPage() { return -static_cast<ptrdiff_t>(bytesReservedForPrefixAndPollPage); }
-#endif
-    static constexpr ptrdiff_t offsetOfStatics(InstanceSizes sizes) { return -static_cast<ptrdiff_t>(bytesReservedForPrefixAndPollPage + bytesReservedForStatics(sizes)); }
-    static constexpr ptrdiff_t offsetOfCards(InstanceSizes sizes) { return offsetOfStatics(sizes) - static_cast<ptrdiff_t>(bytesReservedForStatics(sizes) >> cardShift); }
-    static constexpr size_t bytesReservedBelowInstance(InstanceSizes sizes)
-    {
-        size_t statics = bytesReservedForStatics(sizes);
-        return bytesReservedForPrefixAndPollPage + statics + roundUpToMultipleOf<granuleBelowInstance>(statics >> cardShift);
-    }
-
-    static constexpr bool holdsBuiltinCells(size_t numberOfKeys) { return numberOfKeys * sizeof(void*) <= offsetOfBuiltinValues - offsetOfBuiltinCells; }
-
-    static constexpr size_t offsetOfStringCell(uint32_t number) { return offsetOfStringCells + number * sizeOfStringCell; }
-    static constexpr size_t offsetOfGlobalBindings(InstanceSizes sizes) { return roundUpToMultipleOf<sizeof(uint64_t)>(offsetOfStringCell(sizes.numberOfStringCells)); }
-    static constexpr size_t endOfGlobalBindings(InstanceSizes sizes) { return offsetOfGlobalBindings(sizes) + sizes.numberOfGlobalBindings * sizeOfGlobalBinding; }
-    static constexpr bool beginsAtPage(ptrdiff_t offset) { return !((offset - static_cast<ptrdiff_t>(distanceToPageEdge)) % static_cast<ptrdiff_t>(largestPageSize)); }
-    static constexpr size_t firstPageAt(size_t offset) { return roundUpToMultipleOf<largestPageSize>(offset - distanceToPageEdge) + distanceToPageEdge; }
-    static constexpr size_t offsetOfMethodTable(InstanceSizes sizes) { return firstPageAt(endOfGlobalBindings(sizes)); }
-    static constexpr size_t bytesReservedForMethodTable(InstanceSizes sizes) { return roundUpToMultipleOf<largestPageSize>(sizes.sizeOfMethodTable); }
-    static constexpr size_t offsetOfSiteCaches(InstanceSizes sizes) { return offsetOfMethodTable(sizes) + bytesReservedForMethodTable(sizes); }
-    static constexpr size_t offsetOfSiteCache(InstanceSizes sizes, uint32_t number) { return offsetOfSiteCaches(sizes) + number * sizeOfSiteCache; }
-    static constexpr size_t offsetOfIndicesOfSiteAnswers(InstanceSizes sizes) { return firstPageAt(offsetOfSiteCache(sizes, sizes.numberOfSiteCaches)); }
-    static constexpr size_t offsetOfIndexOfSiteAnswers(InstanceSizes sizes, uint32_t number) { return offsetOfIndicesOfSiteAnswers(sizes) + number * sizeOfIndexOfSiteAnswers; }
-    static constexpr size_t bytesReservedFromInstance(InstanceSizes sizes) { return firstPageAt(offsetOfIndexOfSiteAnswers(sizes, sizes.numberOfSiteCaches)); }
 
     static constexpr size_t reachAboveInstance = static_cast<size_t>(std::numeric_limits<int32_t>::max());
     static constexpr size_t reachBelowInstance = static_cast<size_t>(std::numeric_limits<int32_t>::max());
-    static constexpr bool isAddressable(InstanceSizes sizes)
-    {
-        return bytesReservedFromInstance(sizes) <= reachAboveInstance && bytesReservedBelowInstance(sizes) <= reachBelowInstance;
-    }
 
-private:
     static constexpr size_t bytesReservedForStatics(InstanceSizes sizes) { return roundUpToMultipleOf<granuleBelowInstance>(std::max<size_t>(sizes.sizeOfStatics, 1)); }
 };
 
-static_assert(InstanceLayout::largestPageSize <= InstanceLayout::granuleBelowInstance && !(InstanceLayout::largestPageSize % InstanceLayout::granuleAboveInstance));
-static_assert(InstanceLayout::beginsAtPage(-static_cast<ptrdiff_t>(InstanceLayout::bytesReservedForPrefixAndPollPage)) && InstanceLayout::beginsAtPage(InstanceLayout::offsetOfLoopPollPage()));
-static_assert(!(InstanceLayout::offsetOfStringCells % InstanceLayout::granuleAboveInstance));
+// What follows from the size of the pages that the runtime is built for.
+struct InstancePages {
+    constexpr size_t bytesReservedForLoopPollPage() const { return largestPageSize; }
+    constexpr size_t bytesReservedForPrefixAndPollPage() const { return 1 * MB + (distanceToPageEdge ? largestPageSize - distanceToPageEdge : 0); }
+    constexpr size_t shiftAboveLoopPollPage() const { return largestPageSize - 16 * KB; }
+    constexpr size_t offsetOfStringCells() const { return 384 * KB + shiftAboveLoopPollPage(); }
+    constexpr size_t offsetOfTablesAboveInstance() const { return 32 * KB + shiftAboveLoopPollPage(); }
+    constexpr size_t offsetOfBuiltinCells() const { return 128 * KB + shiftAboveLoopPollPage(); }
+    constexpr size_t offsetOfBuiltinValues() const { return 256 * KB + shiftAboveLoopPollPage(); }
+    constexpr ptrdiff_t offsetOfLoopPollPage() const { return loopPollPageLiesAboveInstance ? static_cast<ptrdiff_t>(offsetOfTablesAboveInstance() - bytesReservedForLoopPollPage()) : -static_cast<ptrdiff_t>(bytesReservedForPrefixAndPollPage()); }
+    constexpr ptrdiff_t offsetOfStatics(InstanceSizes sizes) const { return -static_cast<ptrdiff_t>(bytesReservedForPrefixAndPollPage() + InstanceLayout::bytesReservedForStatics(sizes)); }
+    constexpr ptrdiff_t offsetOfCards(InstanceSizes sizes) const { return offsetOfStatics(sizes) - static_cast<ptrdiff_t>(InstanceLayout::bytesReservedForStatics(sizes) >> InstanceLayout::cardShift); }
+    constexpr size_t bytesReservedBelowInstance(InstanceSizes sizes) const
+    {
+        size_t statics = InstanceLayout::bytesReservedForStatics(sizes);
+        return bytesReservedForPrefixAndPollPage() + statics + roundUpToMultipleOf<InstanceLayout::granuleBelowInstance>(statics >> InstanceLayout::cardShift);
+    }
+    constexpr bool holdsBuiltinCells(size_t numberOfKeys) const { return numberOfKeys * sizeof(void*) <= offsetOfBuiltinValues() - offsetOfBuiltinCells(); }
+    constexpr size_t offsetOfStringCell(uint32_t number) const { return offsetOfStringCells() + number * InstanceLayout::sizeOfStringCell; }
+    constexpr size_t offsetOfGlobalBindings(InstanceSizes sizes) const { return roundUpToMultipleOf<sizeof(uint64_t)>(offsetOfStringCell(sizes.numberOfStringCells)); }
+    constexpr size_t endOfGlobalBindings(InstanceSizes sizes) const { return offsetOfGlobalBindings(sizes) + sizes.numberOfGlobalBindings * InstanceLayout::sizeOfGlobalBinding; }
+    constexpr bool beginsAtPage(ptrdiff_t offset) const { return !((offset - static_cast<ptrdiff_t>(distanceToPageEdge)) % static_cast<ptrdiff_t>(largestPageSize)); }
+    constexpr size_t firstPageAt(size_t offset) const { return roundUpToMultipleOf(largestPageSize, offset - distanceToPageEdge) + distanceToPageEdge; }
+    constexpr size_t offsetOfMethodTable(InstanceSizes sizes) const { return firstPageAt(endOfGlobalBindings(sizes)); }
+    constexpr size_t bytesReservedForMethodTable(InstanceSizes sizes) const { return roundUpToMultipleOf(largestPageSize, sizes.sizeOfMethodTable); }
+    constexpr size_t offsetOfSiteCaches(InstanceSizes sizes) const { return offsetOfMethodTable(sizes) + bytesReservedForMethodTable(sizes); }
+    constexpr size_t offsetOfSiteCache(InstanceSizes sizes, uint32_t number) const { return offsetOfSiteCaches(sizes) + number * InstanceLayout::sizeOfSiteCache; }
+    constexpr size_t offsetOfIndicesOfSiteAnswers(InstanceSizes sizes) const { return firstPageAt(offsetOfSiteCache(sizes, sizes.numberOfSiteCaches)); }
+    constexpr size_t offsetOfIndexOfSiteAnswers(InstanceSizes sizes, uint32_t number) const { return offsetOfIndicesOfSiteAnswers(sizes) + number * InstanceLayout::sizeOfIndexOfSiteAnswers; }
+    constexpr size_t bytesReservedFromInstance(InstanceSizes sizes) const { return firstPageAt(offsetOfIndexOfSiteAnswers(sizes, sizes.numberOfSiteCaches)); }
+    constexpr bool isAddressable(InstanceSizes sizes) const
+    {
+        return bytesReservedFromInstance(sizes) <= InstanceLayout::reachAboveInstance && bytesReservedBelowInstance(sizes) <= InstanceLayout::reachBelowInstance;
+    }
+
+    size_t largestPageSize;
+    size_t distanceToPageEdge;
+    bool loopPollPageLiesAboveInstance;
+};
+
+inline constexpr InstancePages instancePagesOfThisRuntime {
+#if CPU(ARM64) && OS(LINUX)
+    .largestPageSize = 64 * KB,
+    .distanceToPageEdge = 16 * KB,
+#else
+    .largestPageSize = 16 * KB,
+    .distanceToPageEdge = 0,
+#endif
+#if CPU(ARM64) && !defined(BUN_HARDENED)
+    .loopPollPageLiesAboveInstance = true,
+#else
+    .loopPollPageLiesAboveInstance = false,
+#endif
+};
+
+ALWAYS_INLINE InstancePages instancePagesOfTarget()
+{
+    const TargetRuntime& target = targetRuntime();
+    return { target.largestPageSizeOfInstance, target.distanceFromInstanceToPageEdge, target.loopPollPageLiesAboveInstance };
+}
+
+static_assert(instancePagesOfThisRuntime.largestPageSize <= InstanceLayout::granuleBelowInstance && !(instancePagesOfThisRuntime.largestPageSize % InstanceLayout::granuleAboveInstance));
+static_assert(instancePagesOfThisRuntime.beginsAtPage(-static_cast<ptrdiff_t>(instancePagesOfThisRuntime.bytesReservedForPrefixAndPollPage())) && instancePagesOfThisRuntime.beginsAtPage(instancePagesOfThisRuntime.offsetOfLoopPollPage()));
+static_assert(!(instancePagesOfThisRuntime.offsetOfStringCells() % InstanceLayout::granuleAboveInstance));
 #if defined(BUN_HARDENED)
-static_assert(InstanceLayout::beginsAtPage(InstanceLayout::offsetOfWordsWrittenOnce) && InstanceLayout::beginsAtPage(InstanceLayout::offsetOfTablesAboveInstance));
+static_assert(instancePagesOfThisRuntime.beginsAtPage(InstanceLayout::offsetOfWordsWrittenOnce) && instancePagesOfThisRuntime.beginsAtPage(instancePagesOfThisRuntime.offsetOfTablesAboveInstance()));
 static_assert(InstanceLayout::offsetOfBoxedCalls < 0
-    ? InstanceLayout::beginsAtPage(InstanceLayout::offsetOfBoxedCalls) && InstanceLayout::beginsAtPage(InstanceLayout::offsetOfBoxedCalls + static_cast<ptrdiff_t>(InstanceLayout::bytesReservedForBoxedCalls))
-    : static_cast<size_t>(InstanceLayout::offsetOfBoxedCalls) + InstanceLayout::bytesReservedForBoxedCalls <= InstanceLayout::offsetOfTablesAboveInstance);
+    ? instancePagesOfThisRuntime.beginsAtPage(InstanceLayout::offsetOfBoxedCalls) && instancePagesOfThisRuntime.beginsAtPage(InstanceLayout::offsetOfBoxedCalls + static_cast<ptrdiff_t>(InstanceLayout::bytesReservedForBoxedCalls))
+    : static_cast<size_t>(InstanceLayout::offsetOfBoxedCalls) + InstanceLayout::bytesReservedForBoxedCalls <= instancePagesOfThisRuntime.offsetOfTablesAboveInstance());
 #endif
-#if AOT_BOXED_CALLS_LIE_OUTSIDE_INSTANCE
 static_assert(!(InstanceLayout::offsetOfBoxedCalls % static_cast<ptrdiff_t>(InstanceLayout::granuleAboveInstance)) && !(InstanceLayout::bytesReservedForBoxedCalls % InstanceLayout::granuleAboveInstance));
-static_assert(-static_cast<ptrdiff_t>(InstanceLayout::bytesReservedForPrefixAndPollPage - InstanceLayout::bytesReservedForLoopPollPage) <= InstanceLayout::offsetOfBoxedCalls);
-#endif
-static_assert(-static_cast<ptrdiff_t>(InstanceLayout::bytesReservedForPrefixAndPollPage - InstanceLayout::bytesReservedForLoopPollPage) <= InstanceLayout::offsetOfKeyedValuePlaces);
+static_assert(-static_cast<ptrdiff_t>(instancePagesOfThisRuntime.bytesReservedForPrefixAndPollPage() - instancePagesOfThisRuntime.bytesReservedForLoopPollPage()) <= InstanceLayout::offsetOfBoxedCalls);
+static_assert(-static_cast<ptrdiff_t>(instancePagesOfThisRuntime.bytesReservedForPrefixAndPollPage() - instancePagesOfThisRuntime.bytesReservedForLoopPollPage()) <= InstanceLayout::offsetOfKeyedValuePlaces);
 static_assert(InstanceLayout::offsetOfKeyedValuePlaces + static_cast<ptrdiff_t>(InstanceLayout::bytesReservedForKeyedValuePlaces) <= InstanceLayout::offsetOfCopiesWithoutFrame);
-static_assert(-static_cast<ptrdiff_t>(InstanceLayout::bytesReservedForPrefixAndPollPage - InstanceLayout::bytesReservedForLoopPollPage) <= InstanceLayout::offsetOfSiteAnswers && !(InstanceLayout::offsetOfSiteAnswers % static_cast<ptrdiff_t>(InstanceLayout::sizeOfSiteAnswers)));
-static_assert(-static_cast<ptrdiff_t>(InstanceLayout::bytesReservedForPrefixAndPollPage - InstanceLayout::bytesReservedForLoopPollPage) <= InstanceLayout::offsetOfMissesOfPlaces);
+static_assert(-static_cast<ptrdiff_t>(instancePagesOfThisRuntime.bytesReservedForPrefixAndPollPage() - instancePagesOfThisRuntime.bytesReservedForLoopPollPage()) <= InstanceLayout::offsetOfSiteAnswers && !(InstanceLayout::offsetOfSiteAnswers % static_cast<ptrdiff_t>(InstanceLayout::sizeOfSiteAnswers)));
+static_assert(-static_cast<ptrdiff_t>(instancePagesOfThisRuntime.bytesReservedForPrefixAndPollPage() - instancePagesOfThisRuntime.bytesReservedForLoopPollPage()) <= InstanceLayout::offsetOfMissesOfPlaces);
 static_assert(InstanceLayout::offsetOfCopiesWithoutFrame + static_cast<ptrdiff_t>(InstanceLayout::bytesReservedForCopiesWithoutFrame) <= -static_cast<ptrdiff_t>(32 * KB));
-static_assert(!(InstanceLayout::offsetOfLoopPollPage() % static_cast<ptrdiff_t>(InstanceLayout::granuleAboveInstance)) && !(InstanceLayout::bytesReservedForLoopPollPage % InstanceLayout::granuleAboveInstance));
-static_assert(InstanceLayout::offsetOfLoopPollPage() < 0 || InstanceLayout::offsetOfLoopPollPage() + InstanceLayout::bytesReservedForLoopPollPage <= InstanceLayout::offsetOfTablesAboveInstance);
-static_assert(InstanceLayout::offsetOfTablesAboveInstance <= InstanceLayout::offsetOfBuiltinCells);
-static_assert(InstanceLayout::offsetOfStringCells - InstanceLayout::offsetOfBuiltinValues == InstanceLayout::offsetOfBuiltinValues - InstanceLayout::offsetOfBuiltinCells);
-static_assert(InstanceLayout::offsetOfStringCell(1) <= InstanceLayout::bytesReservedFromInstance({ 0, 1, 0 }) && InstanceLayout::beginsAtPage(static_cast<ptrdiff_t>(InstanceLayout::bytesReservedFromInstance({ 0, 1, 0 }))));
-static_assert(InstanceLayout::offsetOfStringCell(1) <= InstanceLayout::offsetOfGlobalBindings({ 0, 1, 1 }) && !(InstanceLayout::offsetOfGlobalBindings({ 0, 1, 1 }) % sizeof(uint64_t)) && !(InstanceLayout::sizeOfGlobalBinding % sizeof(uint64_t)));
-static_assert(InstanceLayout::endOfGlobalBindings({ 0, 1, 1 }) <= InstanceLayout::bytesReservedFromInstance({ 0, 1, 1 }) && InstanceLayout::beginsAtPage(static_cast<ptrdiff_t>(InstanceLayout::bytesReservedFromInstance({ 0, 1, 1 }))));
-static_assert(!(InstanceLayout::granuleAboveInstance % InstanceLayout::sizeOfSiteCache) && InstanceLayout::endOfGlobalBindings({ 0, 1, 1, 1 }) <= InstanceLayout::offsetOfSiteCaches({ 0, 1, 1, 1 }));
-static_assert(InstanceLayout::offsetOfSiteCache({ 0, 1, 1, 1 }, 1) <= InstanceLayout::bytesReservedFromInstance({ 0, 1, 1, 1 }) && InstanceLayout::beginsAtPage(static_cast<ptrdiff_t>(InstanceLayout::bytesReservedFromInstance({ 0, 1, 1, 1 }))));
-static_assert(InstanceLayout::beginsAtPage(static_cast<ptrdiff_t>(InstanceLayout::offsetOfMethodTable({ 0, 1, 1, 1, 4 }))) && InstanceLayout::endOfGlobalBindings({ 0, 1, 1, 1, 4 }) <= InstanceLayout::offsetOfMethodTable({ 0, 1, 1, 1, 4 }));
-static_assert(InstanceLayout::offsetOfMethodTable({ 0, 1, 1, 1, 4 }) + 4 <= InstanceLayout::offsetOfSiteCaches({ 0, 1, 1, 1, 4 }) && InstanceLayout::beginsAtPage(static_cast<ptrdiff_t>(InstanceLayout::offsetOfSiteCaches({ 0, 1, 1, 1, 4 }))));
-static_assert(InstanceLayout::offsetOfSiteCache({ 0, 1, 1, 1, 4 }, 1) <= InstanceLayout::bytesReservedFromInstance({ 0, 1, 1, 1, 4 }) && InstanceLayout::beginsAtPage(static_cast<ptrdiff_t>(InstanceLayout::bytesReservedFromInstance({ 0, 1, 1, 1, 4 }))));
-static_assert(InstanceLayout::isAddressable({ 64 * MB, 4 * MB, MB, 4 * MB, 16 * MB }) && !InstanceLayout::isAddressable({ 0, 0, 0, 128 * MB, 0 }) && !InstanceLayout::isAddressable({ UINT32_MAX, 0, 0, 0, 0 }));
-static_assert(InstanceLayout::offsetOfCards({ 0, 0, 0 }) < InstanceLayout::offsetOfStatics({ 0, 0, 0 }) && InstanceLayout::offsetOfStatics({ 0, 0, 0 }) < InstanceLayout::offsetOfLoopPollPage(), "The collector reads a word of cards even when the statics are empty, and the loop poll page can be inaccessible.");
-static_assert(-InstanceLayout::offsetOfCards({ 1, 0, 0 }) <= static_cast<ptrdiff_t>(InstanceLayout::bytesReservedBelowInstance({ 1, 0, 0 })));
-static_assert(InstanceLayout::isAddressable({ 0, 0, 0 }));
+static_assert(!(instancePagesOfThisRuntime.offsetOfLoopPollPage() % static_cast<ptrdiff_t>(InstanceLayout::granuleAboveInstance)) && !(instancePagesOfThisRuntime.bytesReservedForLoopPollPage() % InstanceLayout::granuleAboveInstance));
+static_assert(instancePagesOfThisRuntime.offsetOfLoopPollPage() < 0 || instancePagesOfThisRuntime.offsetOfLoopPollPage() + instancePagesOfThisRuntime.bytesReservedForLoopPollPage() <= instancePagesOfThisRuntime.offsetOfTablesAboveInstance());
+static_assert(instancePagesOfThisRuntime.offsetOfTablesAboveInstance() <= instancePagesOfThisRuntime.offsetOfBuiltinCells());
+static_assert(instancePagesOfThisRuntime.offsetOfStringCells() - instancePagesOfThisRuntime.offsetOfBuiltinValues() == instancePagesOfThisRuntime.offsetOfBuiltinValues() - instancePagesOfThisRuntime.offsetOfBuiltinCells());
+static_assert(instancePagesOfThisRuntime.offsetOfStringCell(1) <= instancePagesOfThisRuntime.bytesReservedFromInstance({ 0, 1, 0 }) && instancePagesOfThisRuntime.beginsAtPage(static_cast<ptrdiff_t>(instancePagesOfThisRuntime.bytesReservedFromInstance({ 0, 1, 0 }))));
+static_assert(instancePagesOfThisRuntime.offsetOfStringCell(1) <= instancePagesOfThisRuntime.offsetOfGlobalBindings({ 0, 1, 1 }) && !(instancePagesOfThisRuntime.offsetOfGlobalBindings({ 0, 1, 1 }) % sizeof(uint64_t)) && !(InstanceLayout::sizeOfGlobalBinding % sizeof(uint64_t)));
+static_assert(instancePagesOfThisRuntime.endOfGlobalBindings({ 0, 1, 1 }) <= instancePagesOfThisRuntime.bytesReservedFromInstance({ 0, 1, 1 }) && instancePagesOfThisRuntime.beginsAtPage(static_cast<ptrdiff_t>(instancePagesOfThisRuntime.bytesReservedFromInstance({ 0, 1, 1 }))));
+static_assert(!(InstanceLayout::granuleAboveInstance % InstanceLayout::sizeOfSiteCache) && instancePagesOfThisRuntime.endOfGlobalBindings({ 0, 1, 1, 1 }) <= instancePagesOfThisRuntime.offsetOfSiteCaches({ 0, 1, 1, 1 }));
+static_assert(instancePagesOfThisRuntime.offsetOfSiteCache({ 0, 1, 1, 1 }, 1) <= instancePagesOfThisRuntime.bytesReservedFromInstance({ 0, 1, 1, 1 }) && instancePagesOfThisRuntime.beginsAtPage(static_cast<ptrdiff_t>(instancePagesOfThisRuntime.bytesReservedFromInstance({ 0, 1, 1, 1 }))));
+static_assert(instancePagesOfThisRuntime.beginsAtPage(static_cast<ptrdiff_t>(instancePagesOfThisRuntime.offsetOfMethodTable({ 0, 1, 1, 1, 4 }))) && instancePagesOfThisRuntime.endOfGlobalBindings({ 0, 1, 1, 1, 4 }) <= instancePagesOfThisRuntime.offsetOfMethodTable({ 0, 1, 1, 1, 4 }));
+static_assert(instancePagesOfThisRuntime.offsetOfMethodTable({ 0, 1, 1, 1, 4 }) + 4 <= instancePagesOfThisRuntime.offsetOfSiteCaches({ 0, 1, 1, 1, 4 }) && instancePagesOfThisRuntime.beginsAtPage(static_cast<ptrdiff_t>(instancePagesOfThisRuntime.offsetOfSiteCaches({ 0, 1, 1, 1, 4 }))));
+static_assert(instancePagesOfThisRuntime.offsetOfSiteCache({ 0, 1, 1, 1, 4 }, 1) <= instancePagesOfThisRuntime.bytesReservedFromInstance({ 0, 1, 1, 1, 4 }) && instancePagesOfThisRuntime.beginsAtPage(static_cast<ptrdiff_t>(instancePagesOfThisRuntime.bytesReservedFromInstance({ 0, 1, 1, 1, 4 }))));
+static_assert(instancePagesOfThisRuntime.isAddressable({ 64 * MB, 4 * MB, MB, 4 * MB, 16 * MB }) && !instancePagesOfThisRuntime.isAddressable({ 0, 0, 0, 128 * MB, 0 }) && !instancePagesOfThisRuntime.isAddressable({ UINT32_MAX, 0, 0, 0, 0 }));
+static_assert(instancePagesOfThisRuntime.offsetOfCards({ 0, 0, 0 }) < instancePagesOfThisRuntime.offsetOfStatics({ 0, 0, 0 }) && instancePagesOfThisRuntime.offsetOfStatics({ 0, 0, 0 }) < instancePagesOfThisRuntime.offsetOfLoopPollPage(), "The collector reads a word of cards even when the statics are empty, and the loop poll page can be inaccessible.");
+static_assert(-instancePagesOfThisRuntime.offsetOfCards({ 1, 0, 0 }) <= static_cast<ptrdiff_t>(instancePagesOfThisRuntime.bytesReservedBelowInstance({ 1, 0, 0 })));
+static_assert(instancePagesOfThisRuntime.isAddressable({ 0, 0, 0 }));
 
 } } // namespace JSC::AOT
 

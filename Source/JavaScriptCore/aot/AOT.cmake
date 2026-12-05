@@ -16,6 +16,28 @@ set(JavaScriptCore_AOT_RUNTIME_FACTS_GENERATED_HEADERS
     "${JavaScriptCore_AOT_GENERATED_DIR}/AOTRuntimeFactsOfLayoutsIncludes.h"
 )
 
+# What it reads outside aot/: generators of code for images that the JITs use too.
+set(JavaScriptCore_AOT_RUNTIME_FACTS_SHARED_SOURCES
+    "${JAVASCRIPTCORE_DIR}/b3/B3LowerMacros.cpp"
+    "${JAVASCRIPTCORE_DIR}/ffi/FFIStubEmitters.cpp"
+    "${JAVASCRIPTCORE_DIR}/jit/AssemblyHelpers.cpp"
+    "${JAVASCRIPTCORE_DIR}/jit/AssemblyHelpers.h"
+    "${JAVASCRIPTCORE_DIR}/jit/CCallHelpers.cpp"
+    "${JAVASCRIPTCORE_DIR}/jit/CCallHelpers.h"
+    "${JAVASCRIPTCORE_DIR}/wasm/WasmBBQJIT.cpp"
+    "${JAVASCRIPTCORE_DIR}/wasm/WasmBBQJIT.h"
+    "${JAVASCRIPTCORE_DIR}/wasm/WasmBBQJIT64.cpp"
+    "${JAVASCRIPTCORE_DIR}/wasm/WasmBBQJIT64.h"
+    "${JAVASCRIPTCORE_DIR}/wasm/WasmBinding.cpp"
+    "${JAVASCRIPTCORE_DIR}/wasm/WasmIRGeneratorHelpers.h"
+    "${JAVASCRIPTCORE_DIR}/wasm/WasmOMGIRGenerator.cpp"
+    "${JAVASCRIPTCORE_DIR}/wasm/WasmThunks.cpp"
+    "${JAVASCRIPTCORE_DIR}/wasm/js/JSToWasm.cpp"
+    "${JAVASCRIPTCORE_DIR}/wasm/js/WasmToJS.cpp"
+    "${JAVASCRIPTCORE_DIR}/yarr/YarrJIT.cpp"
+    "${JAVASCRIPTCORE_DIR}/yarr/YarrSharedRoutines.cpp"
+)
+
 # WEBKIT_COMPUTE_SOURCES bundles aot/ as it bundles the rest of JavaScriptCore. There are three lists because a bundle is compiled with one set of options.
 set(JavaScriptCoreAOT_UNIFIED_SOURCE_LIST_FILES "aot/Sources.txt")
 # People keep these two lists. Build-only sources: nothing of them is left in an executable without the compiler.
@@ -28,6 +50,22 @@ set(JavaScriptCoreAOTCompiledForMinimumSize_UNIFIED_SOURCE_BUNDLE_PREFIX "Compil
 # All that a build without AoT (-DENABLE_AOT=0 among the compiler's flags) compiles of the three lists: what the rest of JavaScriptCore calls either way.
 set(JavaScriptCore_AOT_SOURCES_WITHOUT_AOT
     aot/runtime/AOTRemovableFeature.cpp
+)
+
+# The generators of machine code once more, for the processor that the compiler does not run on (assembler/TargetCPU.h). They take no precompiled header.
+set(JavaScriptCore_OTHER_CPU_SOURCES
+    othercpu/OtherCPUAir.cpp
+    othercpu/OtherCPUAssembler.cpp
+    othercpu/OtherCPUB3.cpp
+    othercpu/OtherCPUWasmBBQ.cpp
+    othercpu/OtherCPUWasmOMG.cpp
+    othercpu/OtherCPUWasmStubs.cpp
+    othercpu/OtherCPUYarr.cpp
+)
+# The same for sources of aot/, with the options of aot/Sources.txt.
+set(JavaScriptCore_OTHER_CPU_AOT_SOURCES
+    othercpu/OtherCPUAOTAllocator.cpp
+    othercpu/OtherCPUAOTEncoder.cpp
 )
 
 list(APPEND JavaScriptCore_SOURCES
@@ -176,6 +214,10 @@ set(JavaScriptCore_AOT_EXPORTED_HEADERS
     aot/support/AOTHostFunctionSources.h
     aot/support/AOTLimits.h
     aot/support/AOTSort.h
+    aot/support/AOTStandardLibraryAssertions.h
+    aot/support/AOTTarget.h
+    aot/support/AOTTargetAssembler.h
+    aot/support/AOTTargetAssemblerOperations.def
     aot/support/AOTThreads.h
     aot/support/AOTVector.h
     aot/tests/AOTBuiltProgramTestSupport.h
@@ -457,19 +499,25 @@ function(AOT_COMPUTE_SOURCES)
         set_source_files_properties(${JavaScriptCoreAOTCompiledForSize_SOURCES} ${JavaScriptCore_AOT_GENERATED_SOURCES_COMPILED_FOR_SIZE} PROPERTIES COMPILE_OPTIONS "$<$<NOT:$<CONFIG:Debug>>:-mllvm=-force-attribute=optsize>")
         set_source_files_properties(${JavaScriptCoreAOTCompiledForMinimumSize_SOURCES} PROPERTIES COMPILE_OPTIONS "$<$<NOT:$<CONFIG:Debug>>:-mllvm=-force-attribute=minsize>")
         # Unrolling loops whose trip count is not known adds 2% to this code and no speed. Under ThinLTO loops are unrolled in the link, so this counts where the objects are machine code.
-        set_source_files_properties(${JavaScriptCoreAOT_SOURCES} PROPERTIES COMPILE_OPTIONS "$<$<NOT:$<CONFIG:Debug>>:-mllvm=-unroll-runtime=false>")
+        set_source_files_properties(${JavaScriptCoreAOT_SOURCES} ${JavaScriptCore_OTHER_CPU_AOT_SOURCES} PROPERTIES COMPILE_OPTIONS "$<$<NOT:$<CONFIG:Debug>>:-mllvm=-unroll-runtime=false>")
     endif ()
     if (COMPILER_IS_GCC_OR_CLANG AND NOT MSVC)
         # A switch that has no default names every enumerator: whoever adds one is shown each question it has to answer.
         # The prefix is read as text. A precompiled header is loaded in front of every -include, and AOTPrefix.h begins with what has to stand in front of the standard library's headers.
         set_property(SOURCE ${JavaScriptCoreAOT_SOURCES} ${JavaScriptCoreAOTCompiledForSize_SOURCES} ${JavaScriptCoreAOTCompiledForMinimumSize_SOURCES} APPEND PROPERTY COMPILE_OPTIONS -Werror=switch -include "${JAVASCRIPTCORE_DIR}/aot/support/AOTPrefix.h")
         set_source_files_properties(${JavaScriptCoreAOT_SOURCES} ${JavaScriptCoreAOTCompiledForSize_SOURCES} ${JavaScriptCoreAOTCompiledForMinimumSize_SOURCES} PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+        set_property(SOURCE ${JavaScriptCore_OTHER_CPU_AOT_SOURCES} APPEND PROPERTY COMPILE_OPTIONS -Werror=switch)
+    elseif (MSVC)
+        # clang-cl skips what is included in front of a precompiled header, and CMake puts these options there.
+        set_property(SOURCE ${JavaScriptCoreAOT_SOURCES} ${JavaScriptCoreAOTCompiledForSize_SOURCES} ${JavaScriptCoreAOTCompiledForMinimumSize_SOURCES} APPEND PROPERTY COMPILE_OPTIONS "/FI${JAVASCRIPTCORE_DIR}/aot/support/AOTPrefix.h")
+        set_source_files_properties(${JavaScriptCoreAOT_SOURCES} ${JavaScriptCoreAOTCompiledForSize_SOURCES} ${JavaScriptCoreAOTCompiledForMinimumSize_SOURCES} PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
     endif ()
+    set_source_files_properties(${JavaScriptCore_OTHER_CPU_SOURCES} ${JavaScriptCore_OTHER_CPU_AOT_SOURCES} PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
     if (COMPILER_IS_CLANG)
         # No pointer, reference or view into a temporary is kept beyond the statement that made the temporary. Both drivers of clang take the flag.
-        set_property(SOURCE ${JavaScriptCoreAOT_SOURCES} ${JavaScriptCoreAOTCompiledForSize_SOURCES} ${JavaScriptCoreAOTCompiledForMinimumSize_SOURCES} APPEND PROPERTY COMPILE_OPTIONS -Werror=dangling)
+        set_property(SOURCE ${JavaScriptCoreAOT_SOURCES} ${JavaScriptCoreAOTCompiledForSize_SOURCES} ${JavaScriptCoreAOTCompiledForMinimumSize_SOURCES} ${JavaScriptCore_OTHER_CPU_AOT_SOURCES} APPEND PROPERTY COMPILE_OPTIONS -Werror=dangling)
     endif ()
-    set(JavaScriptCore_SOURCES ${JavaScriptCore_SOURCES} ${JavaScriptCoreAOT_SOURCES} ${JavaScriptCoreAOTCompiledForSize_SOURCES} ${JavaScriptCoreAOTCompiledForMinimumSize_SOURCES} PARENT_SCOPE)
+    set(JavaScriptCore_SOURCES ${JavaScriptCore_SOURCES} ${JavaScriptCore_OTHER_CPU_SOURCES} ${JavaScriptCore_OTHER_CPU_AOT_SOURCES} ${JavaScriptCoreAOT_SOURCES} ${JavaScriptCoreAOTCompiledForSize_SOURCES} ${JavaScriptCoreAOTCompiledForMinimumSize_SOURCES} PARENT_SCOPE)
 endfunction()
 
 # The generators run while CMake configures, so that every generated file is there before anything is compiled. A file is written only when its text changes.
@@ -545,8 +593,8 @@ function(AOT_GENERATE_RUNTIME_FACTS)
     file(GLOB_RECURSE sources CONFIGURE_DEPENDS "${JAVASCRIPTCORE_DIR}/aot/*.cpp" "${JAVASCRIPTCORE_DIR}/aot/*.h")
     add_custom_command(
         OUTPUT ${JavaScriptCore_AOT_RUNTIME_FACTS_GENERATED_HEADERS}
-        DEPENDS ${sources} "${JAVASCRIPTCORE_DIR}/aot/image/generator/runtime-facts.ts" "${JAVASCRIPTCORE_DIR}/aot/image/AOTRuntimeFactsLeftOut.txt"
-        COMMAND "${NODE_EXECUTABLE}" "${JAVASCRIPTCORE_DIR}/aot/image/generator/runtime-facts.ts" --javascriptcore "${JAVASCRIPTCORE_DIR}" --out "${JavaScriptCore_AOT_GENERATED_DIR}"
+        DEPENDS ${sources} ${JavaScriptCore_AOT_RUNTIME_FACTS_SHARED_SOURCES} "${JAVASCRIPTCORE_DIR}/jit/RuntimeLayout.h" "${JAVASCRIPTCORE_DIR}/aot/image/generator/runtime-facts.ts" "${JAVASCRIPTCORE_DIR}/aot/image/AOTRuntimeFactsLeftOut.txt"
+        COMMAND "${NODE_EXECUTABLE}" "${JAVASCRIPTCORE_DIR}/aot/image/generator/runtime-facts.ts" --javascriptcore "${JAVASCRIPTCORE_DIR}" --out "${JavaScriptCore_AOT_GENERATED_DIR}" ${JavaScriptCore_AOT_RUNTIME_FACTS_SHARED_SOURCES}
         VERBATIM
     )
     set(JavaScriptCore_SOURCES ${JavaScriptCore_SOURCES} "${JavaScriptCore_AOT_GENERATED_DIR}/AOTRuntimeFactsOfLayoutsIncludes.h" PARENT_SCOPE)

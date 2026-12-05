@@ -262,11 +262,11 @@ static void collectFaultingAccesses(const DescribedUnit& described, CodeRecords&
             reportUndeclaredTrap(described, value);
             continue;
         }
-#if CPU(ARM64)
-        uint32_t instruction;
-        memcpy(&instruction, body.bytes.subspan(access.codeOffset, sizeof(instruction)).data(), sizeof(instruction));
-        RELEASE_ASSERT((instruction & 0x0a000000) == 0x08000000, instruction);
-#endif
+        if (isARM64()) {
+            uint32_t instruction;
+            memcpy(&instruction, body.bytes.subspan(access.codeOffset, sizeof(instruction)).data(), sizeof(instruction));
+            RELEASE_ASSERT((instruction & 0x0a000000) == 0x08000000, instruction);
+        }
         Vector<uint32_t, 3> words = throwSiteWords(site->throwSite, access.referenceIsNarrow ? Representation::Cell32 : site->representation, static_cast<unsigned>(access.reference));
         uint8_t wordsThatAreMentions = mentionsAmongThrowSiteWords(site->throwSite, words.size());
         accesses.appendWithinCapacity(access.codeOffset, OptionalIndex { site->callSite }, ThrowSiteWords(words.span()), wordsThatAreMentions);
@@ -645,7 +645,7 @@ static void describeFrameOfUnit(const CodeRecords& records, EmittedCode& emitted
     Machine::describeFrame(emitted.procedure, linkBuffer, frame);
     RELEASE_ASSERT(emitted.procedure.frame().hasFrame() || !frame.hasFrame());
     if (emitted.procedure.traits().savesRegistersOfCallers) {
-        RegisterSet restoredByUnwinding = RegisterSet::vmCalleeSaveRegisters();
+        RegisterSet restoredByUnwinding = TargetRegisters::vmCalleeSaveRegisters();
         for (const RegisterAtOffset& save : frame.calleeSaveRegisters)
             RELEASE_ASSERT(!restoredByUnwinding.contains(save.reg(), IgnoreVectors));
         frame.calleeSaveRegisters = { };
@@ -740,7 +740,7 @@ static bool describedSiteStandsWhereItSays(const Code& code, const FormsSaid& sa
 
 static uint32_t describedBytesOfCallFor(const Operation& operation)
 {
-    constexpr uint32_t bytesOfInstructionThatBringsWord = isX86_64() ? 10 : 2 * sizeof(uint32_t);
+    const uint32_t bytesOfInstructionThatBringsWord = isX86_64() ? 10 : 2 * sizeof(uint32_t);
     return static_cast<uint32_t>(sizeOfNearCall) + bytesOfInstructionThatBringsWord * (1 + static_cast<uint32_t>(operation.payload().size()));
 }
 
@@ -1003,8 +1003,9 @@ static void fitPaddingOfDescribedUnit(CompiledCode& code)
     auto& bytes = code.body.bytes;
     RELEASE_ASSERT(bytes.size() >= codeOffsetUnit);
     size_t paddingStart = bytes.size() - codeOffsetUnit;
-    std::array<uint8_t, codeOffsetUnit> padding;
-    memcpySpan(std::span { padding }, bytes.subspan(paddingStart));
+    std::array<uint8_t, std::max(codeOffsetUnit.onX86_64, codeOffsetUnit.onARM64)> storage;
+    std::span padding = std::span { storage }.first(codeOffsetUnit);
+    memcpySpan(padding, bytes.subspan(paddingStart));
 
     std::optional<uint32_t> lastReturnSite = endOfLastReturnSiteOfDescribedUnit(code);
     size_t size = std::max<size_t>(paddingStart, lastReturnSite ? *lastReturnSite + codeOffsetUnit : 0);

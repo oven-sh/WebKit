@@ -8,17 +8,14 @@
 #if ENABLE(AOT)
 
 #include "AOTCellFormat.h"
+#include "AOTTarget.h"
 #include <wtf/Assertions.h>
 
 namespace JSC { namespace AOT {
 
 struct ClosureWord {
     static constexpr unsigned numberOfOffsetBits = 32;
-#if CPU(ARM64)
-    static constexpr unsigned offsetUnit = 4;
-#else
-    static constexpr unsigned offsetUnit = 1;
-#endif
+    static constexpr PerCPU<unsigned> offsetUnit { 1, 4 };
     static constexpr unsigned functionShift = numberOfOffsetBits;
     static constexpr unsigned numberOfFunctionBits = 22;
     static constexpr unsigned borrowsArgumentShift = 54;
@@ -37,7 +34,7 @@ struct ClosureWord {
     static constexpr uint64_t offsetMask = (1ULL << numberOfOffsetBits) - 1;
     static constexpr uint32_t functionMask = (1u << numberOfFunctionBits) - 1;
     static constexpr uint32_t firstReservedFunction = (functionMask & shapeBlockMarker) - 16;
-    static constexpr uint64_t maxSizeOfCode = (offsetMask + 1) * offsetUnit;
+    static constexpr PerCPU<uint64_t> maxSizeOfCode = (offsetMask + 1) * offsetUnit;
     static constexpr unsigned maxNumberOfParameters = (1u << numberOfParametersBits) - 1;
 
     struct Entry {
@@ -55,9 +52,9 @@ struct ClosureWord {
         friend constexpr bool operator==(const Flags&, const Flags&) = default;
     };
 
-    static constexpr bool canEncode(Entry entry, uint32_t function)
+    static constexpr bool canEncode(Architecture cpu, Entry entry, uint32_t function)
     {
-        return entry.distanceFromCode && !(entry.distanceFromCode % offsetUnit) && entry.distanceFromCode < maxSizeOfCode
+        return entry.distanceFromCode && !(entry.distanceFromCode % offsetUnit.on(cpu)) && entry.distanceFromCode < maxSizeOfCode.on(cpu)
             && entry.numberOfParameters <= maxNumberOfParameters && function < firstReservedFunction;
     }
 
@@ -75,14 +72,14 @@ struct ClosureWord {
             | static_cast<uint32_t>(flags.isNotCallable) << (isNotCallableBit - numberOfOffsetBits);
     }
 
-    static constexpr uint64_t encode(Entry entry, uint32_t function, Flags flags)
+    static constexpr uint64_t encode(Architecture cpu, Entry entry, uint32_t function, Flags flags)
     {
-        RELEASE_ASSERT_UNDER_CONSTEXPR_CONTEXT(canEncode(entry, function));
-        return entry.distanceFromCode / offsetUnit | static_cast<uint64_t>(encodeUpperHalf(entry.numberOfParameters, function, flags)) << numberOfOffsetBits;
+        RELEASE_ASSERT_UNDER_CONSTEXPR_CONTEXT(canEncode(cpu, entry, function));
+        return entry.distanceFromCode / offsetUnit.on(cpu) | static_cast<uint64_t>(encodeUpperHalf(entry.numberOfParameters, function, flags)) << numberOfOffsetBits;
     }
 
     static constexpr uint32_t closureNumberOf(uint64_t word) { return word >> functionShift & functionMask; }
-    static constexpr uintptr_t addressOf(uint64_t word, uintptr_t code) { return code + (word & offsetMask) * offsetUnit; }
+    static constexpr uintptr_t addressOf(uint64_t word, uintptr_t code) { return code + (word & offsetMask) * offsetUnit.onThisCPU(); }
     static constexpr unsigned numberOfParametersOf(uint64_t word) { return maxNumberOfParameters - (word >> numberOfParametersShift & maxNumberOfParameters); }
     static constexpr int8_t minTopByteOfCalleeTaking(unsigned numberOfArguments)
     {
@@ -101,13 +98,13 @@ static constexpr uint32_t upperHalfOfClosureWordWithAllFlags(uint32_t function) 
 static_assert(!canPassShapeTest(upperHalfOfClosureWordWithAllFlags(ClosureWord::firstReservedFunction - 1)) && !canPassShapeTest(upperHalfOfClosureWordWithAllFlags((ClosureWord::functionMask & shapeBlockMarker) - 1)));
 static_assert(canPassShapeTest(upperHalfOfClosureWordWithAllFlags(ClosureWord::functionMask & shapeBlockMarker)));
 static_assert(closureWordMarker == 1u << (ClosureWord::isClosureWordBit - 32) && compiledObjectShapeBit == 1u << (ClosureWord::isNotCallableBit - 32));
-static_assert(ClosureWord::numberOfParametersOf(ClosureWord::encode({ 16, 3 }, 7, { })) == 3 && mayBeUpperHalfOfSlimClosureWord(ClosureWord::encodeUpperHalf(3, 7, { })));
-static_assert(static_cast<int64_t>(ClosureWord::encode({ 16, 3 }, 7, { })) >= ClosureWord::minWordOfCalleeTaking(3) && static_cast<int64_t>(ClosureWord::encode({ 16, 3 }, 7, { .takesNewTarget = true })) < ClosureWord::minWordOfCalleeTaking(2));
-static_assert(static_cast<int64_t>(ClosureWord::encode({ 16, 0 }, 7, { .isNotCallable = true })) < ClosureWord::minWordOfCalleeTaking(ClosureWord::maxNumberOfParameters));
-static_assert(static_cast<int64_t>(ClosureWord::encode({ 16, 3 }, 7, { .takesNewTarget = true, .borrowedArguments = 3 })) < ClosureWord::minWordOfCalleeTaking(2) && ClosureWord::borrowedArgumentsOf(ClosureWord::encode({ 16, 3 }, 7, { .borrowedArguments = 2 })) == 2);
-static_assert(static_cast<int64_t>(ClosureWord::encode({ 16, 0 }, 7, { .returnsCapture = true })) >= ClosureWord::minWordOfCalleeTaking(0) && ClosureWord::encode({ 16, 0 }, 7, { .returnsCapture = true }) >> ClosureWord::returnsCaptureBit & 1);
-static_assert(ClosureWord::endsItsTailCalls(ClosureWord::encode({ 16, 3 }, 7, { .endsItsTailCalls = true })) && !ClosureWord::endsItsTailCalls(ClosureWord::encode({ 16, 3 }, 7, { .takesNewTarget = true, .borrowedArguments = 3 })));
-static_assert(static_cast<int64_t>(ClosureWord::encode({ 16, 3 }, 7, { .takesNewTarget = true, .endsItsTailCalls = true })) < ClosureWord::minWordOfCalleeTaking(2));
+static_assert(ClosureWord::numberOfParametersOf(ClosureWord::encode(hostArchitecture(), { 16, 3 }, 7, { })) == 3 && mayBeUpperHalfOfSlimClosureWord(ClosureWord::encodeUpperHalf(3, 7, { })));
+static_assert(static_cast<int64_t>(ClosureWord::encode(hostArchitecture(), { 16, 3 }, 7, { })) >= ClosureWord::minWordOfCalleeTaking(3) && static_cast<int64_t>(ClosureWord::encode(hostArchitecture(), { 16, 3 }, 7, { .takesNewTarget = true })) < ClosureWord::minWordOfCalleeTaking(2));
+static_assert(static_cast<int64_t>(ClosureWord::encode(hostArchitecture(), { 16, 0 }, 7, { .isNotCallable = true })) < ClosureWord::minWordOfCalleeTaking(ClosureWord::maxNumberOfParameters));
+static_assert(static_cast<int64_t>(ClosureWord::encode(hostArchitecture(), { 16, 3 }, 7, { .takesNewTarget = true, .borrowedArguments = 3 })) < ClosureWord::minWordOfCalleeTaking(2) && ClosureWord::borrowedArgumentsOf(ClosureWord::encode(hostArchitecture(), { 16, 3 }, 7, { .borrowedArguments = 2 })) == 2);
+static_assert(static_cast<int64_t>(ClosureWord::encode(hostArchitecture(), { 16, 0 }, 7, { .returnsCapture = true })) >= ClosureWord::minWordOfCalleeTaking(0) && ClosureWord::encode(hostArchitecture(), { 16, 0 }, 7, { .returnsCapture = true }) >> ClosureWord::returnsCaptureBit & 1);
+static_assert(ClosureWord::endsItsTailCalls(ClosureWord::encode(hostArchitecture(), { 16, 3 }, 7, { .endsItsTailCalls = true })) && !ClosureWord::endsItsTailCalls(ClosureWord::encode(hostArchitecture(), { 16, 3 }, 7, { .takesNewTarget = true, .borrowedArguments = 3 })));
+static_assert(static_cast<int64_t>(ClosureWord::encode(hostArchitecture(), { 16, 3 }, 7, { .takesNewTarget = true, .endsItsTailCalls = true })) < ClosureWord::minWordOfCalleeTaking(2));
 static_assert(offsetOfSlimClosureWord + static_cast<ptrdiff_t>(sizeof(uint32_t)) == offsetOfShapeWord);
 
 } } // namespace JSC::AOT

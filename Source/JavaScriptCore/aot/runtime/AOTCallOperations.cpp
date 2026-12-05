@@ -213,7 +213,7 @@ static StringView nameOfCalleeAtCallSite(VM& vm)
     const void* returnAddress = CompiledFrameIterator::topFrameReturnAddress(vm);
     if (!returnAddress)
         return { };
-    std::optional<FaultSite> site = Image::current()->faultSiteAt(static_cast<const uint8_t*>(returnAddress) - sizeOfNearCall);
+    std::optional<FaultSite> site = Image::current()->faultSiteAt(static_cast<const uint8_t*>(returnAddress) - sizeOfNearCall.onThisCPU());
     if (!site || site->kind != FaultSiteKind::NullCheck)
         return { };
     ThrowSiteWord word = std::bit_cast<ThrowSiteWord>(site->throwSite[0]);
@@ -745,21 +745,21 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTBytesAllocatedAtPrologueCheck, UGP
     RELEASE_ASSERT(check);
     const ImageFrame& frame = image.frameOf(check->function);
     size_t bytesBelowReturnAddress = frame.hasFrameRecord() ? 0 : frame.frameSizeInBytes() + sizeof(void*);
-    size_t bytesAboveReturnAddress = image.function(check->function).has(ImageFunctionFlag::SpillsArgumentRegisters) ? sizeOfSpilledArgumentRegisters : 0;
+    size_t bytesAboveReturnAddress = image.function(check->function).has(ImageFunctionFlag::SpillsArgumentRegisters) ? sizeOfSpilledArgumentRegisters.onThisCPU() : 0;
     return makeUGPRPair(bytesBelowReturnAddress, bytesAboveReturnAddress);
 }
 
 static NEVER_INLINE JSValue enterWithManyArguments(VM& vm, const CallData& callData, JSObject* callee, JSValue thisSlot, JSCell* context, const ArgList& args)
 {
     ProtoCallFrame protoCallFrame;
-    if (args.size() <= adapterArgumentCountWithOutOfLineArguments) {
+    if (args.size() <= adapterArgumentCountWithOutOfLineArguments.onThisCPU()) {
         protoCallFrame.init(nullptr, callData.compiled.realm, callee, thisSlot, context, 1 + args.size(), args.data());
         return JSValue::decode(vmEntryToJavaScript(const_cast<void*>(callData.compiled.entrypoint), &vm, &protoCallFrame));
     }
-    std::array<EncodedJSValue, adapterArgumentCountWithOutOfLineArguments> frameArguments;
-    std::copy_n(args.data(), numberOfArgumentGPRs, frameArguments.begin());
-    frameArguments[numberOfArgumentGPRs] = static_cast<EncodedJSValue>(static_cast<uint64_t>(outOfLineArgumentCountTag) << outOfLineArgumentCountTagShift | args.size());
-    frameArguments[numberOfArgumentGPRs + 1] = std::bit_cast<EncodedJSValue>(args.data());
+    std::array<EncodedJSValue, adapterArgumentCountWithOutOfLineArguments.onThisCPU()> frameArguments;
+    std::copy_n(args.data(), numberOfArgumentGPRs.onThisCPU(), frameArguments.begin());
+    frameArguments[numberOfArgumentGPRs.onThisCPU()] = static_cast<EncodedJSValue>(static_cast<uint64_t>(outOfLineArgumentCountTag) << outOfLineArgumentCountTagShift | args.size());
+    frameArguments[numberOfArgumentGPRs.onThisCPU() + 1] = std::bit_cast<EncodedJSValue>(args.data());
     protoCallFrame.init(nullptr, callData.compiled.realm, callee, thisSlot, context, 1 + frameArguments.size(), frameArguments.data());
     return JSValue::decode(vmEntryToJavaScript(const_cast<void*>(callData.compiled.entrypoint), &vm, &protoCallFrame));
 }

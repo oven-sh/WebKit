@@ -13,7 +13,9 @@
 #include <array>
 #include <bit>
 
-namespace JSC { namespace AOT { namespace Machine {
+#include "TargetCPUBegin.h"
+
+namespace JSC { namespace AOT { namespace Machine { namespace ON_TARGET_CPU {
 
 static void decodeKeptReference(CCallHelpers& jit, GPRReg reference, GPRReg pointer, bool upperHalfIsClear)
 {
@@ -48,7 +50,7 @@ static BaseOfMaterializedAddress baseOfMaterializedAddress(const Encoder& encode
     }
     if (operation->opcode() == SlotBase) {
         RELEASE_ASSERT(encoder.m_frameIsSetUp);
-        MacroAssembler::Address slot = encoder.m_frame.addressInFrame(operation->slot()->offsetFromFP());
+        MacroAssembler::Address slot = encoder.m_frame.addressInFrame(architecture, operation->slot()->offsetFromFP());
         return { slot.base, static_cast<int64_t>(offset + static_cast<uint64_t>(static_cast<int64_t>(slot.offset))) };
     }
 
@@ -360,6 +362,8 @@ bool Encoder::tryEncodePairOfMoves(const Step& first, const Step& second)
 #endif
 }
 
-} } } // namespace JSC::AOT::Machine
+} } } } // namespace JSC::AOT::Machine::ON_TARGET_CPU
+
+#include "TargetCPUEnd.h"
 
 #endif // ENABLE(AOT)

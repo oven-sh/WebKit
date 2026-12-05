@@ -20,11 +20,9 @@ namespace JSC { namespace AOT {
 
 StubSignature signatureOfIntegerToString(StubKey)
 {
-#if CPU(ARM64)
-    return StubSignature::withGPRResult({ gprOf(StubRegister::T11) });
-#else
+    if (isARM64())
+        return StubSignature::withGPRResult({ gprOf(StubRegister::T11) });
     return StubSignature::withGPRResult({ gprOf(StubRegister::A1) });
-#endif
 }
 
 StubSignature signatureOfDoubleToString(StubKey) { return StubSignature::withGPRResult({ FPRInfo::argumentFPR0 }); }
@@ -41,13 +39,12 @@ void locateKeysOfPair(StubAssembler& jit, GPRReg first, GPRReg second, GPRReg se
     jit.add32(first, set);
     jit.mul32(TrustedImm32(static_cast<int32_t>(StringKeyCache::keyOfPairMultiplier)), set, set);
     jit.urshift32(TrustedImm32(StringKeyCache::keyOfPairHashShift), set);
-#if CPU(X86_64)
-    UNUSED_PARAM(scratch);
-    jit.and64(Address(instanceGPR, AOT_INSTANCE_OFFSET(realm.keyOfPairMask)), set);
-#else
-    jit.load64(Address(instanceGPR, AOT_INSTANCE_OFFSET(realm.keyOfPairMask)), scratch);
-    jit.and64(scratch, set);
-#endif
+    if (isX86_64())
+        jit.and64(Address(instanceGPR, AOT_INSTANCE_OFFSET(realm.keyOfPairMask)), set);
+    else {
+        jit.load64(Address(instanceGPR, AOT_INSTANCE_OFFSET(realm.keyOfPairMask)), scratch);
+        jit.and64(scratch, set);
+    }
     jit.addPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(realm.keysOfPairs)), set);
 }
 
@@ -55,13 +52,8 @@ static void joinLongStringGenerically(StubAssembler& jit, GPRReg first, GPRReg s
 {
     JumpList isNotLongString;
     const StubKey joinOfTwo = concatenate(2);
-#if CPU(ARM64)
-    const GPRReg firstOfJoin = jit.allocateScratch(StubRegister::T11);
-    const GPRReg secondOfJoin = jit.reuseScratch(StubRegister::T12);
-#else
-    const GPRReg firstOfJoin = scratch;
-    const GPRReg secondOfJoin = second;
-#endif
+    const GPRReg firstOfJoin = isX86_64() ? scratch : jit.allocateScratch(StubRegister::T11);
+    const GPRReg secondOfJoin = isX86_64() ? second : jit.reuseScratch(StubRegister::T12);
     RELEASE_ASSERT(signatureOf(joinOfTwo).operands[0] == firstOfJoin && signatureOf(joinOfTwo).operands[1] == secondOfJoin);
     isNotLongString.append(jit.branchIfNotCell(first));
     isNotLongString.append(jit.branchIfNotType(first, StringType));
@@ -118,11 +110,10 @@ void generateConcatenateKeyOfPair(StubAssembler& jit)
         returnResult(jit, first);
         isNoInteger.link(&jit);
     }
-#if CPU(X86_64)
-    locateKeysOfPair(jit, first, second, set, InvalidGPRReg);
-#else
-    locateKeysOfPair(jit, first, second, set, jit.allocateScratch(StubRegister::T12));
-#endif
+    if (isX86_64())
+        locateKeysOfPair(jit, first, second, set, InvalidGPRReg);
+    else
+        locateKeysOfPair(jit, first, second, set, jit.allocateScratch(StubRegister::T12));
     for (unsigned way = 0; way < StringKeyCache::waysOfKeysOfPairs; ++way) {
         const int32_t entry = way * sizeof(StringKeyCache::KeyOfPair);
         Jump hasOtherFirst = jit.branch64(CCallHelpers::NotEqual, Address(set, entry + OBJECT_OFFSETOF(StringKeyCache::KeyOfPair, first)), first);
@@ -168,16 +159,19 @@ void generateIntegerToString(StubAssembler& jit)
 {
     const GPRReg result = jit.result();
     const GPRReg value = jit.operand(0);
-#if CPU(ARM64)
-    const GPRReg first = jit.allocateScratch(StubRegister::T12);
-    const GPRReg second = jit.allocateScratch(StubRegister::T13);
-    const GPRReg high = jit.allocateScratch(StubRegister::T14);
-#else
-    const GPRReg first = result;
-    const GPRReg second = jit.allocateScratch(StubRegister::T10);
-    const GPRReg high = jit.allocateScratch(StubRegister::A2);
-    static_assert(gprOf(StubRegister::R0) == X86Registers::eax && gprOf(StubRegister::A2) == X86Registers::edx, "mul writes its product to rdx:rax");
-#endif
+    GPRReg first = InvalidGPRReg;
+    GPRReg second = InvalidGPRReg;
+    GPRReg high = InvalidGPRReg;
+    if (isARM64()) {
+        first = jit.allocateScratch(StubRegister::T12);
+        second = jit.allocateScratch(StubRegister::T13);
+        high = jit.allocateScratch(StubRegister::T14);
+    } else {
+        first = result;
+        second = jit.allocateScratch(StubRegister::T10);
+        high = jit.allocateScratch(StubRegister::A2);
+        static_assert(holdsOnX86_64(gprOf(StubRegister::R0) == X86Registers::eax) && holdsOnX86_64(gprOf(StubRegister::A2) == X86Registers::edx), "mul writes its product to rdx:rax");
+    }
     static_assert(sizeof(NumericStrings::StringWithJSString) == 2 * sizeof(void*) && sizeof(NumericStrings::CacheEntryWithJSString<int>) == 3 * sizeof(void*));
     JumpList slow;
     Jump isSmall = jit.branch64(CCallHelpers::Below, value, TrustedImm32(NumericStrings::cacheSize));
@@ -204,12 +198,11 @@ void generateIntegerToString(StubAssembler& jit)
     jit.xor64(first, second);
     jit.load64(Address(instanceGPR, AOT_INSTANCE_OFFSET(numbers.hashSecrets[0])), high);
     jit.xor64(high, first);
-#if CPU(ARM64)
-    jit.uMulHigh64(first, second, high);
-    jit.mul64(second, first);
-#else
-    jit.x86UMulHigh64(second, first, high);
-#endif
+    if (isARM64()) {
+        jit.uMulHigh64(first, second, high);
+        jit.mul64(second, first);
+    } else
+        jit.x86UMulHigh64(second, first, high);
     jit.xor32(high, first);
     jit.and32(TrustedImm32(NumericStrings::cacheSize - 1), first);
     jit.getEffectiveAddress(BaseIndex(first, first, CCallHelpers::TimesTwo), first);

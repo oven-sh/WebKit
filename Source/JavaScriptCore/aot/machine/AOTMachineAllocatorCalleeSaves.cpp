@@ -12,7 +12,9 @@
 #include "AOTMachineCallsOnWays.h"
 #include <bit>
 
-namespace JSC { namespace AOT { namespace Machine {
+#include "TargetCPUBegin.h"
+
+namespace JSC { namespace AOT { namespace Machine { namespace ON_TARGET_CPU {
 
 static constexpr unsigned costOfCalleeSaveNotYetSaved = 2;
 static constexpr unsigned mostReloadsThatCostNoMoreBytesThanCalleeSave = 4;
@@ -129,6 +131,8 @@ ALWAYS_INLINE_INTO_OTHER_FILES RegisterMask Allocator::calleeSavesWorthTakingFor
     return calleeSaved & ~notYetSaved;
 }
 
-} } } // namespace JSC::AOT::Machine
+} } } } // namespace JSC::AOT::Machine::ON_TARGET_CPU
+
+#include "TargetCPUEnd.h"
 
 #endif // ENABLE(AOT)

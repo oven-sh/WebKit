@@ -24,7 +24,7 @@ constexpr StubKey startModule() { return StubKey(StubFamily::StartModule); }
 constexpr StubKey startModuleThatRunTimeNames() { return StubKey(StubFamily::StartModuleThatRunTimeNames); }
 
 void emitEnterAdapter(StubAssembler&, unsigned extraBytes = 0);
-static constexpr unsigned adapterArgumentCountWithOutOfLineArguments = numberOfArgumentGPRs + 2;
+static constexpr PerCPU<unsigned> adapterArgumentCountWithOutOfLineArguments { numberOfArgumentGPRs + 2 };
 static constexpr unsigned outOfLineArgumentCountTagShift = 48;
 static constexpr uint16_t outOfLineArgumentCountTag = 1;
 static_assert(!((static_cast<uint64_t>(outOfLineArgumentCountTag) << outOfLineArgumentCountTagShift) & JSValue::NumberTag));

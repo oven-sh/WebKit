@@ -47,13 +47,16 @@ namespace JSC { namespace B3 { namespace Air {
 class CCallSpecial final : public Special {
     WTF_MAKE_SEQUESTERED_ARENA_ALLOCATED(CCallSpecial);
 public:
-    CCallSpecial(bool isSIMDContext);
+    CCallSpecial(bool isSIMDContext, const RuntimeLayout&);
     ~CCallSpecial() final;
 
     // You cannot use this register to pass arguments. It just so happens that this register is not
     // used for arguments in the C calling convention. By the way, this is the only thing that causes
     // this special to be specific to C calls.
-    static constexpr GPRReg scratchRegister = GPRInfo::nonPreservedNonArgumentGPR0;
+    static GPRReg scratchRegister() { return B3Target::nonPreservedNonArgumentGPR0(); }
+
+    MacroAssembler::Jump generateImpl(Inst&, CCallHelpersOfThisCPU&);
+    MacroAssembler::Jump generateImpl(Inst&, CCallHelpersOfOtherCPU&);
 
 private:
     void forEachArg(Inst&, NOESCAPE const ScopedLambda<Inst::EachArgCallback>&) final;
@@ -61,7 +64,7 @@ private:
     bool admitsStack(Inst&, unsigned argIndex) final;
     bool admitsExtendedOffsetAddr(Inst&, unsigned) final;
     void reportUsedRegisters(Inst&, const RegisterSet&) final;
-    MacroAssembler::Jump generate(Inst&, CCallHelpers&, GenerationContext&) final;
+    MacroAssembler::Jump generate(Inst&, CCallHelpersOfEitherCPU, GenerationContext&) final;
     RegisterSet extraEarlyClobberedRegs(Inst&) final;
     RegisterSet extraClobberedRegs(Inst&) final;
 

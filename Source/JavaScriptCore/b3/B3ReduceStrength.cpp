@@ -207,10 +207,10 @@ static inline std::optional<CanonicalShuffleInfo> canonicalShuffleInfo(Canonical
     if (!result)
         return std::nullopt;
 
-    if constexpr (isARM64())
+    if (isARM64())
         return result;
 
-    if constexpr (isX86_64()) {
+    if (isX86_64()) {
         // On x86-64, only certain opcode+lane combinations have efficient single-instruction mappings.
         switch (result->opcode) {
         case VectorZipLower:
@@ -1099,7 +1099,7 @@ private:
                     Value* dividend = m_value->child(0);
 
                     Value* magicQuotient = nullptr;
-                    if constexpr (isARM64() || isX86()) {
+                    if (isARM64() || isX86()) {
                         if (!(divisor > 0 && magic.magicMultiplier < 0) && !(divisor < 0 && magic.magicMultiplier > 0)) {
                             magicQuotient = m_insertionSet.insert<Value>(m_index, MulHigh, m_value->origin(),
                                 dividend,
@@ -1208,7 +1208,7 @@ private:
                     // This replaces 5 operations (mul + sub + 2 shifts + add) with 1 multiply.
                     // https://arxiv.org/abs/2604.07902
                     if (magic.add) {
-                        if constexpr (isARM64() || isX86()) {
+                        if (isARM64() || isX86()) {
                             ASSERT(!magic.preShift);
                             uint64_t fullMagic = static_cast<uint64_t>(magic.magicMultiplier) | (1ULL << 32);
                             uint64_t shiftedMagic = fullMagic << (31 - magic.shift);
@@ -1231,7 +1231,7 @@ private:
 
                     // Compute the high part of the multiplication: UMulHigh(dividend, magic)
                     Value* magicQuotient = nullptr;
-                    if constexpr (isARM64() || isX86()) {
+                    if (isARM64() || isX86()) {
                         magicQuotient = m_insertionSet.insert<Value>(m_index, UMulHigh, m_value->origin(),
                             dividend,
                             m_insertionSet.insert<Const32Value>(m_index, m_value->origin(), magic.magicMultiplier));
@@ -3546,11 +3546,9 @@ private:
             // Turn this: VectorDotProduct(v, splatOne16)
             // Into this: VectorExtaddPairwise(v)
             constexpr v128_t splatOne16 = v128_t::fromU16x8(1, 1, 1, 1, 1, 1, 1, 1);
-#if CPU(X86_64)
-            // There it is the same multiplication with the ones made on the spot, in a form that needs AVX.
-            if (!m_proc.policy().targetFeatures.contains(CPUFeature::AVX))
+            // On X86_64 it is the same multiplication with the ones made on the spot, in a form that needs AVX.
+            if (isX86_64() && !m_proc.policy().targetFeatures.contains(CPUFeature::AVX))
                 break;
-#endif
             if (m_value->child(1)->hasV128() && bitEquals(m_value->child(1)->asV128(), splatOne16)) {
                 // VectorExtaddPairwise uses the input lane type (i16x8), not the output (i32x4).
                 replaceWithNew<SIMDValue>(m_value->origin(), VectorExtaddPairwise, B3::V128, SIMDLane::i16x8, SIMDSignMode::Signed, m_value->child(0));
@@ -3568,7 +3566,7 @@ private:
                     break;
                 }
 
-                if (SIMDShuffle::isAllOutOfBoundsForUnaryShuffle(pattern)) {
+                if (SIMDShuffle::isAllOutOfBoundsForUnaryShuffle<B3Target>(pattern)) {
                     replaceWithNewValue(m_proc.addConstant(m_value->origin(), B3::V128, vectorAllZeros()));
                     break;
                 }
@@ -3865,7 +3863,7 @@ private:
         }
 
         case VectorMul: {
-            if constexpr (isARM64()) {
+            if (isARM64()) {
                 SIMDValue* value = m_value->as<SIMDValue>();
                 Value* left = m_value->child(0);
                 Value* right = m_value->child(1);

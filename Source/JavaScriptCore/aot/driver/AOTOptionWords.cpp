@@ -45,6 +45,7 @@ struct SplitOptionText {
 
 struct NamedCPU {
     ASCIILiteral name;
+    Architecture architecture;
     CPUFeatureSet features;
 };
 
@@ -475,20 +476,16 @@ static void listChecks(PrintStream& out)
     }
 }
 
-#if CPU(ARM64)
 static constexpr NamedCPU namedCPUs[] = {
-    { "apple-m1"_s, CPUFeatureSet().with(CPUFeature::LSE).with(CPUFeature::JSCVT).with(CPUFeature::Float16).with(CPUFeature::FRINT).with(CPUFeature::SHA3).with(CPUFeature::DotProd) },
+    { "apple-m1"_s, Architecture::ARM64, CPUFeatureSet().with(CPUFeature::LSE).with(CPUFeature::JSCVT).with(CPUFeature::Float16).with(CPUFeature::FRINT).with(CPUFeature::SHA3).with(CPUFeature::DotProd) },
 };
-#else
-static constexpr std::array<NamedCPU, 0> namedCPUs { };
-#endif
 
 static std::optional<String> applyCPU(Wire::CompileOptions& options, const OptionWord& word, StringView value)
 {
     for (const NamedCPU& cpu : namedCPUs) {
-        if (value != cpu.name)
+        if (value != cpu.name || options.target.architecture != cpu.architecture)
             continue;
-        options.target.features = cpu.features.unionWith(CPUFeatureSet::buildTarget()).bits();
+        options.target.features = options.target.features | cpu.features.bits();
         return std::nullopt;
     }
     return unknownNameSentence(word.noun, value);

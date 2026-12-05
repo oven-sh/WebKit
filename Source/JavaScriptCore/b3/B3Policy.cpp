@@ -10,6 +10,7 @@
 
 #include "MacroAssembler.h"
 #include "Options.h"
+#include "WasmFaultSignalHandler.h"
 #include <limits>
 #include <wtf/CommaPrinter.h>
 #include <wtf/StringPrintStream.h>
@@ -29,6 +30,9 @@ Policy Policy::fromProcessOptions()
     policy.upstream.hoistsLoopInvariantValues = Options::useB3HoistLoopInvariantValues();
     policy.upstream.eliminatesWasmGCAllocations = Options::useB3EliminateWasmGCAllocations();
     policy.upstream.usesWasmFaultSignalHandler = Options::useWasmFaultSignalHandler();
+#if ENABLE(WEBASSEMBLY)
+    policy.upstream.maxAcceptableOffsetForNullReference = Wasm::maxAcceptableOffsetForNullReference();
+#endif
     policy.upstream.allowsSIMD = Options::useWasmSIMD();
     policy.upstream.forcesSIMD = Options::forceAllFunctionsToUseSIMD();
     policy.limits.set(Limit::MaxLeavesToRebalance, std::numeric_limits<uint64_t>::max());
@@ -140,34 +144,22 @@ void Policy::applyDisabledSwitches()
 
 bool Policy::supportsFloatingPointRounding() const
 {
-    return MacroAssembler::supportsFloatingPointRounding(targetFeatures);
+    return !isX86_64() || targetFeatures.contains(CPUFeature::SSE4_1);
 }
 
 bool Policy::supportsRoundingFloatToIntegerFloat() const
 {
-#if CPU(ARM64)
-    return MacroAssembler::supportsRoundFloatToIntegerFloat(targetFeatures);
-#else
-    return false;
-#endif
+    return isARM64() && targetFeatures.contains(CPUFeature::FRINT);
 }
 
 bool Policy::supportsAtomicMemoryOperations() const
 {
-#if CPU(ARM64)
-    return MacroAssembler::supportsLSE(targetFeatures);
-#else
-    return false;
-#endif
+    return isARM64() && targetFeatures.contains(CPUFeature::LSE);
 }
 
 bool Policy::supportsSHA3() const
 {
-#if CPU(ARM64)
-    return MacroAssembler::supportsSHA3(targetFeatures);
-#else
-    return false;
-#endif
+    return isARM64() && targetFeatures.contains(CPUFeature::SHA3);
 }
 
 #define PRINT_IF_DIFFERENT(policy, field) \
@@ -206,6 +198,7 @@ static void dumpUpstream(PrintStream& out, CommaPrinter& comma, const UpstreamPo
     PRINT_IF_DIFFERENT(upstream, maxTailDuplicationBlockSize);
     PRINT_IF_DIFFERENT(upstream, maxTailDuplicationBlockSuccessors);
     PRINT_IF_DIFFERENT(upstream, maxWasmGCEpochSnapshotEntries);
+    PRINT_IF_DIFFERENT(upstream, maxAcceptableOffsetForNullReference);
     PRINT_IF_DIFFERENT(upstream, specializesSelects);
     PRINT_IF_DIFFERENT(upstream, duplicatesTails);
     PRINT_IF_DIFFERENT(upstream, canonicalizesIncrements);

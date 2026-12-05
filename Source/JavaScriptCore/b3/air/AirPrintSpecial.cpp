@@ -33,6 +33,8 @@
 #include "MacroAssemblerPrinter.h"
 #include <wtf/TZoneMallocInlines.h>
 
+#include "TargetCPUBegin.h"
+
 namespace JSC { namespace B3 { namespace Air {
 
 WTF_MAKE_SEQUESTERED_ARENA_ALLOCATED_IMPL(PrintSpecial);
@@ -74,8 +76,9 @@ void PrintSpecial::reportUsedRegisters(Inst&, const RegisterSet&)
 {
 }
 
-MacroAssembler::Jump PrintSpecial::generate(Inst& inst, CCallHelpers& jit, GenerationContext&)
+MacroAssembler::Jump PrintSpecial::generate(Inst& inst, CCallHelpersOfEitherCPU jitOfEitherCPU, GenerationContext&)
 {
+    CCallHelpers& jit = jitOfEitherCPU;
     size_t currentArg = numSpecialArgs;
     for (auto& term : *m_printRecordList) {
         if (term.printer == Printer::printAirArg) {
@@ -136,5 +139,7 @@ namespace Printer {
 } // namespace Printer
 
 } // namespace JSC
+
+#include "TargetCPUEnd.h"
 
 #endif // ENABLE(B3_JIT)

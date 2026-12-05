@@ -194,7 +194,7 @@ const RegExpMatchPlan* ResolvedCallEmitter::matchPlanOf(BlockID block, const Reg
 
 Pointer ResolvedCallEmitter::matchOutput()
 {
-    return Pointer(m_out.loadPtr(m_out.address(m_heaps.entire(AbstractHeap::RegExpState), vm().value(), VM::offsetOfAOTState() + VMState::offsetOfRegExpMatchOutput())));
+    return Pointer(m_out.loadPtr(m_out.address(m_heaps.entire(AbstractHeap::RegExpState), vm().value(), targetLayout().offsetOfAOTStateInVM + VMState::offsetOfRegExpMatchOutput())));
 }
 
 void ResolvedCallEmitter::storeBounds(RegExpMatchEmitter& matcher, const RegExpMatchEmitter::Bounds& bounds, LValue output, ptrdiff_t offset)

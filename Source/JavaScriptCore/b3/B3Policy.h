@@ -13,6 +13,7 @@
 #include "B3Origin.h"
 #include "GPRInfo.h"
 #include "CPUFeatureSet.h"
+#include "RuntimeLayout.h"
 #include "Reg.h"
 #include <wtf/EnumTraits.h>
 #include <wtf/PrintStream.h>
@@ -114,6 +115,7 @@ struct UpstreamPolicy {
     unsigned maxTailDuplicationBlockSize { 3 };
     unsigned maxTailDuplicationBlockSuccessors { 3 };
     unsigned maxWasmGCEpochSnapshotEntries { 1024 * 1024 };
+    ptrdiff_t maxAcceptableOffsetForNullReference { 0 };
     bool specializesSelects { true };
     bool duplicatesTails { true };
     bool canonicalizesIncrements { false };
@@ -263,6 +265,7 @@ struct Policy {
     B3_POLICY_OF_CLIENT(ValidationPolicy, validation);
     LimitValues limits;
     CPUFeatureSet targetFeatures { CPUFeatureSet::host() };
+    const RuntimeLayout* runtimeLayout { &layoutOfThisRuntime };
     Air::Policy air;
     bool collectsRemarks { false };
     Vector<ClientPhase, 4> clientPhases;

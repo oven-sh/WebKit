@@ -59,7 +59,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 namespace JSC { namespace AOT {
 
 inline constexpr auto markedFPRs = [] {
-    std::array<FPRReg, static_cast<size_t>(MacroAssembler::fpTempRegister)> registers { };
+    std::array<FPRReg, static_cast<size_t>(JSC::MacroAssembler::fpTempRegister)> registers { };
     for (size_t i = 0; i < registers.size(); ++i)
         registers[i] = static_cast<FPRReg>(i);
     return registers;
@@ -210,7 +210,7 @@ struct FakeAllocator : FakeMemory<std::array<uint8_t, sizeof(LocalAllocator)>> {
 };
 
 using RecordedArguments = std::array<uint64_t, 5>;
-using ArgumentRegisters = std::array<uint64_t, numberOfArgumentGPRs>;
+using ArgumentRegisters = std::array<uint64_t, numberOfArgumentGPRs.onThisCPU()>;
 
 struct CallRegisterValues {
     uint64_t callee;
@@ -230,12 +230,12 @@ struct LandedCall {
 struct StubEnvironment {
     static StubEnvironment& of(Instance* instance) { return *reinterpret_cast<StubEnvironment*>(reinterpret_cast<uint8_t*>(instance) - OBJECT_OFFSETOF(StubEnvironment, instance)); }
 
-    static constexpr size_t bytesBelowInstance = WTF::roundUpToMultipleOf<InstanceLayout::granuleBelowInstance>(static_cast<size_t>(std::max({ static_cast<ptrdiff_t>(sizeof(InstancePrefix)), -InstanceLayout::offsetOfKeyedValuePlaces, -InstanceLayout::offsetOfMissesOfPlaces, -Instance::offsetOfBoxedCalls() })));
+    static constexpr size_t bytesBelowInstance = WTF::roundUpToMultipleOf<InstanceLayout::granuleBelowInstance>(static_cast<size_t>(std::max({ static_cast<ptrdiff_t>(sizeof(InstancePrefix)), -InstanceLayout::offsetOfKeyedValuePlaces, -InstanceLayout::offsetOfMissesOfPlaces, -Instance::offsetOfBoxedCalls().onThisCPU() })));
 
     std::array<uint8_t, bytesBelowInstance - sizeof(InstancePrefix)> tablesAndUnusedBelowPrefix;
     InstancePrefix prefix;
     Instance instance;
-    std::array<uint8_t, InstanceLayout::offsetOfStringCells - sizeof(Instance)> unusedBelowStringCells;
+    std::array<uint8_t, instancePagesOfThisRuntime.offsetOfStringCells() - sizeof(Instance)> unusedBelowStringCells;
     std::array<uint32_t, 16> stringCells;
     ZeroedStorage<VM> vm;
     std::array<void*, numberOfEntries> runtimeTable;
@@ -245,7 +245,7 @@ struct StubEnvironment {
     std::array<uint64_t, markedFPRs.size()> numbers;
     uint64_t result;
     std::array<uint64_t, markedFPRs.size()> numbersAfterCall;
-    std::array<uint64_t, allocatableGPRs.size()> registersAfterCall;
+    std::array<uint64_t, allocatableGPRs.onThisCPU().size()> registersAfterCall;
     unsigned numberOfOperationCalls;
     unsigned numberOfRecordedCalls;
     RecordedArguments recordedArguments;
@@ -263,7 +263,7 @@ struct StubEnvironment {
     std::array<uint8_t, AccessTable::alignment + sizeof(AccessTable)> roomForAccessTable;
 };
 static_assert(OBJECT_OFFSETOF(StubEnvironment, instance) == OBJECT_OFFSETOF(StubEnvironment, prefix) + sizeof(InstancePrefix) && OBJECT_OFFSETOF(StubEnvironment, instance) == StubEnvironment::bytesBelowInstance);
-static_assert(OBJECT_OFFSETOF(StubEnvironment, stringCells) == OBJECT_OFFSETOF(StubEnvironment, instance) + InstanceLayout::offsetOfStringCells && sizeof(uint32_t) == InstanceLayout::sizeOfStringCell);
+static_assert(OBJECT_OFFSETOF(StubEnvironment, stringCells) == OBJECT_OFFSETOF(StubEnvironment, instance) + instancePagesOfThisRuntime.offsetOfStringCells() && sizeof(uint32_t) == InstanceLayout::sizeOfStringCell);
 
 struct StubRun {
     uint64_t result;
@@ -290,7 +290,7 @@ public:
     StubRun run(StubKey, std::initializer_list<uint64_t> operands, std::optional<uint32_t> immediate = std::nullopt);
     StubRun runOperationCall(StubKey, std::initializer_list<uint64_t> arguments);
     StubRun runCall(StubKey, uint64_t callee, uint64_t thisValue, std::initializer_list<uint64_t> arguments, std::optional<uint32_t> immediate = std::nullopt);
-    uint64_t closureWord(unsigned numberOfParameters, ClosureWord::Flags flags = { }) const { return ClosureWord::encode({ distanceOfCompiledFunction, numberOfParameters }, 1, flags); }
+    uint64_t closureWord(unsigned numberOfParameters, ClosureWord::Flags flags = { }) const { return ClosureWord::encode(hostArchitecture(), { distanceOfCompiledFunction, numberOfParameters }, 1, flags); }
     Instance& instance() { return m_environment->instance; }
     void forgetAccessTable() { instance().propertyCaches.accessTable.forgetEverything(); }
     void rememberNameOfText(const NameOfText& name) { m_environment->namesOfTexts[NameOfText::firstIndexFor(name.first, name.last, static_cast<uint32_t>(name.length))] = name; }
@@ -337,13 +337,13 @@ private:
     static CCallHelpers::Address environmentSlot(size_t offsetInEnvironment, size_t index = 0);
     static constexpr uint64_t markOfRegister(size_t indexInAllocatableGPRs) { return 0x6d61726b00000000ULL + indexInAllocatableGPRs; }
     static std::optional<GPRReg> registerThatHoldsAddressOfStub(const StubSignature&, bool passesImmediate);
-    static void emitStubCall(CCallHelpers&, const StubSignature&, bool passesImmediate);
+    static void emitStubCall(JSC::CCallHelpers&, const StubSignature&, bool passesImmediate);
     static MacroAssemblerCodeRef<JSEntryPtrTag> compileStubCaller(const StubSignature&, bool passesImmediate);
     static bool areCalledAlike(const StubSignature&, const StubSignature&);
     void* callerFor(const StubSignature&, bool passesImmediate);
-    static void emitLandingInCompiledFunction(CCallHelpers&);
-    static void emitLandingInEngineCallee(CCallHelpers&);
-    static void emitLandingThatCountsWordsNobodyWrote(CCallHelpers&, bool leavesStub);
+    static void emitLandingInCompiledFunction(JSC::CCallHelpers&);
+    static void emitLandingInEngineCallee(JSC::CCallHelpers&);
+    static void emitLandingThatCountsWordsNobodyWrote(JSC::CCallHelpers&, bool leavesStub);
     void compileLandings();
     void* addressOf(StubKey) const;
     StubRun run(StubKey, const StubSignature&, std::initializer_list<uint64_t> operands, std::optional<uint32_t> immediate);
@@ -447,9 +447,9 @@ inline CCallHelpers::Address StubRunner::environmentSlot(size_t offsetInEnvironm
 
 inline std::optional<GPRReg> StubRunner::registerThatHoldsAddressOfStub(const StubSignature& signature, bool passesImmediate)
 {
-    bool takesScratchRegister = passesImmediate && containsRegister(RegisterSet::macroClobberedGPRs(), *signature.immediate);
+    bool takesScratchRegister = passesImmediate && containsRegister(TargetRegisters::macroClobberedGPRs(), *signature.immediate);
     for (unsigned i = 0; i < signature.numberOfOperands; ++i)
-        takesScratchRegister |= containsRegister(RegisterSet::macroClobberedGPRs(), signature.operands[i]);
+        takesScratchRegister |= containsRegister(TargetRegisters::macroClobberedGPRs(), signature.operands[i]);
     if (!isARM64() || !takesScratchRegister)
         return std::nullopt;
     GPRReg reg = namesRegister(signature, gprOf(StubRegister::T15)) ? gprOf(StubRegister::T14) : gprOf(StubRegister::T15);
@@ -457,7 +457,7 @@ inline std::optional<GPRReg> StubRunner::registerThatHoldsAddressOfStub(const St
     return reg;
 }
 
-inline void StubRunner::emitStubCall(CCallHelpers& jit, const StubSignature& signature, bool passesImmediate)
+inline void StubRunner::emitStubCall(JSC::CCallHelpers& jit, const StubSignature& signature, bool passesImmediate)
 {
     std::optional<GPRReg> addressOfStub = registerThatHoldsAddressOfStub(signature, passesImmediate);
     jit.move(CCallHelpers::TrustedImm64(wordThatNobodyWrote), GPRInfo::regT0);
@@ -494,7 +494,7 @@ inline void StubRunner::emitStubCall(CCallHelpers& jit, const StubSignature& sig
         if (passesImmediate)
             jit.load64(environmentSlot(OBJECT_OFFSETOF(StubEnvironment, immediate)), *signature.immediate);
         for (unsigned i = 0; i < signature.numberOfOperands; ++i) {
-            if (containsRegister(RegisterSet::macroClobberedGPRs(), signature.operands[i]))
+            if (containsRegister(TargetRegisters::macroClobberedGPRs(), signature.operands[i]))
                 jit.load64(environmentSlot(OBJECT_OFFSETOF(StubEnvironment, operands), i), signature.operands[i].gpr());
         }
         jit.call(*addressOfStub, JITThunkPtrTag);
@@ -520,7 +520,7 @@ inline MacroAssemblerCodeRef<JSEntryPtrTag> StubRunner::compileStubCaller(const 
 {
     Vector<GPRReg> savedRegisters;
     Vector<FPRReg> savedNumbers;
-    RegisterSet::vmCalleeSaveRegisters().forEach([&](Reg reg) {
+    TargetRegisters::vmCalleeSaveRegisters().forEach([&](Reg reg) {
         if (reg.isGPR())
             savedRegisters.append(reg.gpr());
         else
@@ -531,7 +531,7 @@ inline MacroAssemblerCodeRef<JSEntryPtrTag> StubRunner::compileStubCaller(const 
         return CCallHelpers::Address(GPRInfo::callFrameRegister, -static_cast<int32_t>((index + 1) * sizeof(CPURegister)));
     };
 
-    CCallHelpers jit;
+    JSC::CCallHelpers jit;
     jit.emitFunctionPrologue();
     jit.subPtr(CCallHelpers::TrustedImm32(WTF::roundUpToMultipleOf<stackAlignmentBytes()>((savedRegisters.size() + savedNumbers.size()) * sizeof(CPURegister))), CCallHelpers::stackPointerRegister);
     for (size_t i = 0; i < savedRegisters.size(); ++i)
@@ -547,7 +547,7 @@ inline MacroAssemblerCodeRef<JSEntryPtrTag> StubRunner::compileStubCaller(const 
     jit.emitFunctionEpilogue();
     jit.ret();
 
-    LinkBuffer linkBuffer(jit, nullptr);
+    JSC::LinkBuffer linkBuffer(jit, nullptr);
     return FINALIZE_CODE(linkBuffer, JSEntryPtrTag, nullptr, "AOT stub caller");
 }
 
@@ -575,7 +575,7 @@ inline void* StubRunner::callerFor(const StubSignature& signature, bool passesIm
     return untagCFunctionPtr<JSEntryPtrTag>(m_callers[index].code.code().taggedPtr());
 }
 
-inline void StubRunner::emitLandingInCompiledFunction(CCallHelpers& jit)
+inline void StubRunner::emitLandingInCompiledFunction(JSC::CCallHelpers& jit)
 {
     jit.pushToSave(GPRInfo::returnValueGPR);
     jit.load64(environmentSlot(OBJECT_OFFSETOF(StubEnvironment, landedCall.values.callee)), GPRInfo::returnValueGPR);
@@ -599,9 +599,9 @@ inline void StubRunner::emitLandingInCompiledFunction(CCallHelpers& jit)
     jit.ret();
 }
 
-inline void StubRunner::emitLandingInEngineCallee(CCallHelpers& jit)
+inline void StubRunner::emitLandingInEngineCallee(JSC::CCallHelpers& jit)
 {
-    constexpr GPRReg word = gprOf(StubRegister::T9);
+    constexpr GPRReg word = valueOn(hostArchitecture(), gprOf(StubRegister::T9));
     static_assert(noOverlap(word, BaselineJITRegisters::Call::calleeGPR, instanceGPR));
     auto copySlot = [&](CallFrameSlot slot, unsigned index, size_t offsetInEnvironment) {
         int32_t offset = (static_cast<int32_t>(slot) + static_cast<int32_t>(index)) * static_cast<int32_t>(sizeof(Register)) - static_cast<int32_t>(prologueStackPointerDelta());
@@ -620,11 +620,11 @@ inline void StubRunner::emitLandingInEngineCallee(CCallHelpers& jit)
     jit.ret();
 }
 
-inline void StubRunner::emitLandingThatCountsWordsNobodyWrote(CCallHelpers& jit, bool leavesStub)
+inline void StubRunner::emitLandingThatCountsWordsNobodyWrote(JSC::CCallHelpers& jit, bool leavesStub)
 {
-    constexpr GPRReg cursor = GPRInfo::argumentGPR1;
+    constexpr GPRReg cursor = valueOn(hostArchitecture(), GPRInfo::argumentGPR1);
     constexpr GPRReg count = GPRInfo::argumentGPR2;
-    constexpr GPRReg word = GPRInfo::argumentGPR3;
+    constexpr GPRReg word = valueOn(hostArchitecture(), GPRInfo::argumentGPR3);
     jit.move(CCallHelpers::stackPointerRegister, cursor);
 #if CPU(X86_64)
     jit.addPtr(CCallHelpers::TrustedImm32(sizeof(CPURegister)), cursor);
@@ -649,7 +649,8 @@ inline void StubRunner::emitLandingThatCountsWordsNobodyWrote(CCallHelpers& jit,
 
 inline void StubRunner::compileLandings()
 {
-    ImageAssembler jit;
+    ImageAssembler assembler;
+    JSC::CCallHelpers& jit = assembler.as<JSC::CCallHelpers>();
     CCallHelpers::Label compiledFunction = jit.label();
     emitLandingInCompiledFunction(jit);
     CCallHelpers::Label engineCallee = jit.label();
@@ -659,7 +660,7 @@ inline void StubRunner::compileLandings()
     CCallHelpers::Label countsWordsNobodyWroteAndLeavesStub = jit.label();
     emitLandingThatCountsWordsNobodyWrote(jit, true);
 
-    LinkBuffer linkBuffer(jit, nullptr);
+    JSC::LinkBuffer linkBuffer(jit, nullptr);
     m_landingThatCountsWordsNobodyWrote = linkBuffer.locationOf<JSEntryPtrTag>(countsWordsNobodyWrote).untaggedPtr();
     m_landingThatCountsWordsNobodyWroteAndLeavesStub = linkBuffer.locationOf<JSEntryPtrTag>(countsWordsNobodyWroteAndLeavesStub).untaggedPtr();
     m_environment->instance.image.code = linkBuffer.locationOf<JSEntryPtrTag>(compiledFunction).untaggedPtr<const uint8_t*>() - distanceOfCompiledFunction;

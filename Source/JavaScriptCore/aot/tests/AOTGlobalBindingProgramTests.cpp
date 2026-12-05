@@ -599,11 +599,11 @@ static void checkRoomForRecords(LoadedProgram& program)
     InstanceSizes sizes = tables.instanceSizes;
     AOT_TEST_CHECK(sizes.numberOfGlobalBindings >= 2 * numberOfNamesOfLargeProgram);
     AOT_TEST_CHECK(sizes.numberOfGlobalBindings == tables.globalBindings().size());
-    AOT_TEST_CHECK(InstanceLayout::offsetOfStringCell(sizes.numberOfStringCells) <= InstanceLayout::offsetOfGlobalBindings(sizes));
-    AOT_TEST_CHECK(InstanceLayout::endOfGlobalBindings(sizes) <= InstanceLayout::bytesReservedFromInstance(sizes));
+    AOT_TEST_CHECK(instancePagesOfThisRuntime.offsetOfStringCell(sizes.numberOfStringCells) <= instancePagesOfThisRuntime.offsetOfGlobalBindings(sizes));
+    AOT_TEST_CHECK(instancePagesOfThisRuntime.endOfGlobalBindings(sizes) <= instancePagesOfThisRuntime.bytesReservedFromInstance(sizes));
 
     GlobalBindings& bindings = *program.state().globalBindings;
-    AOT_TEST_CHECK(&bindings.at(0) == program.instance().tableAt<GlobalBinding>(InstanceLayout::offsetOfGlobalBindings(sizes)));
+    AOT_TEST_CHECK(&bindings.at(0) == program.instance().tableAt<GlobalBinding>(instancePagesOfThisRuntime.offsetOfGlobalBindings(sizes)));
     for (uint32_t number = 0; number < sizes.numberOfGlobalBindings; ++number) {
         const GlobalBinding& record = bindings.at(number);
         AOT_TEST_CHECK(!record.constant && !record.structureID && !record.location);

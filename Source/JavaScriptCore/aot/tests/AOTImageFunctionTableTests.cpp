@@ -177,7 +177,7 @@ static SUPPRESS_ASAN void testSampleInNativeCode()
 
     SampledRegisters withoutFrameRecord { &stack[recordOfCaller], nativeCode, nullptr, &stack[endOfNativeFrame - 8] };
     AOT_TEST_CHECK(isTop(withoutFrameRecord, recordOfOuter, returnAddressIn(2)));
-    if constexpr (isX86_64()) {
+    if (isX86_64()) {
         stack[endOfNativeFrame - 6] = returnAddressIn(3);
         AOT_TEST_CHECK(isTop(withoutFrameRecord, recordOfOuter, returnAddressIn(2)));
         stack[endOfNativeFrame - 1] = const_cast<uint8_t*>(image.address(1, sizeof(uint32_t)));
@@ -204,7 +204,7 @@ static SUPPRESS_ASAN void testSampleInNativeCode()
     }
     stack[recordOfCaller + 1] = returnAddressIn(2);
 
-    if constexpr (isARM64()) {
+    if (isARM64()) {
         auto check = [&](void* returnAddress) {
             SampledRegisters inLeaf { &stack[recordOfCaller], nativeCode, returnAddress, &stack[endOfNativeFrame] };
             AOT_TEST_CHECK(isTop(inLeaf, recordOfCaller, returnAddressIn(1)));
@@ -326,7 +326,7 @@ static CompiledCode bodyWithEpilogues(uint32_t function, Vector<uint32_t>& retur
 #if CPU(X86_64)
 static void checkFrameAtFaultingAccesses(unsigned sizeOfAccess)
 {
-    static_assert(sizeOfNearCall == 5);
+    static_assert(sizeOfNearCall.onX86_64 == 5);
     CodeSketch sketch(1);
     uint32_t accessBeforeFrame = sketch.pinnedBytes(sizeOfAccess);
     uint32_t begin = sketch.pinnedBytes(8);

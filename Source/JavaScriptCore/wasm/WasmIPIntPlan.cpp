@@ -134,7 +134,7 @@ void IPIntPlan::compileFunction(FunctionCodeIndex functionIndex)
 #endif
     if (!imageFunctionMetadata && !m_wasmInternalFunctions[functionIndex]) {
         beginCompilerSignpost(CompilationMode::IPIntMode, functionIndexSpace);
-        auto parseAndCompileResult = parseAndCompileMetadata(function.data, signature, m_moduleInformation.get(), functionIndex);
+        auto parseAndCompileResult = parseAndCompileMetadata(function.data, signature, m_moduleInformation.get(), functionIndex, *m_conventionOfCallees);
         endCompilerSignpost(CompilationMode::IPIntMode, functionIndexSpace);
 
         if (!parseAndCompileResult) [[unlikely]] {

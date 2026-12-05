@@ -34,13 +34,13 @@ static constexpr unsigned maxCharactersUnrolled = 4;
 static constexpr unsigned maxLoadedTablePlanCost = 4;
 static constexpr std::array registersOfMatcher { gprOf(StubRegister::A0), gprOf(StubRegister::A3), gprOf(StubRegister::A4), gprOf(StubRegister::T9), gprOf(StubRegister::A5), gprOf(StubRegister::T13), gprOf(StubRegister::A1) };
 static constexpr std::array registersOfRecordingMatcher { gprOf(StubRegister::A0), gprOf(StubRegister::A3), gprOf(StubRegister::A4), gprOf(StubRegister::T9) };
-static constexpr GPRReg characterGPR = gprOf(StubRegister::Operation);
+static constexpr PerCPUGPR characterGPR { gprOf(StubRegister::Operation) };
 static constexpr GPRReg endGPR = gprOf(registerOfMatcherEnd);
-static constexpr GPRReg startGPR = gprOf(registerOfMatcherCharacters);
+static constexpr PerCPUGPR startGPR { gprOf(registerOfMatcherCharacters) };
 static constexpr GPRReg recordedStringGPR = gprOf(StubRegister::A2);
-static constexpr GPRReg recordedStartGPR = gprOf(StubRegister::A3);
-static constexpr GPRReg recordedEndGPR = gprOf(StubRegister::A4);
-static constexpr GPRReg recordedCharactersGPR = gprOf(StubRegister::T9);
+static constexpr PerCPUGPR recordedStartGPR { gprOf(StubRegister::A3) };
+static constexpr PerCPUGPR recordedEndGPR { gprOf(StubRegister::A4) };
+static constexpr PerCPUGPR recordedCharactersGPR { gprOf(StubRegister::T9) };
 static_assert(registerOfMatcherCharacters == StubRegister::A0 && registersOfMatcher[0] == startGPR && registersOfRecordingMatcher[0] == startGPR && registersOfRecordingMatcher[1] == recordedStartGPR);
 static_assert(areDistinctOnEveryISA(StubRegister::A0, StubRegister::A1, StubRegister::A3, StubRegister::A4, StubRegister::T9, registerOfMatcherEnd, registerOfMatcherString, registerOfMatcherRecorder, StubRegister::Operation));
 static_assert(areDistinctOnEveryISA(StubRegister::A0, StubRegister::A3, StubRegister::A4, StubRegister::A5, StubRegister::T13, StubRegister::A1, StubRegister::T9, StubRegister::Operation, registerOfMatcherEnd));
@@ -60,7 +60,7 @@ public:
         : m_jit(jit)
         , m_addressing(addressing)
         , m_plan(plan)
-        , m_positionRegisters(recordsMatches ? std::span<const GPRReg>(registersOfRecordingMatcher) : std::span<const GPRReg>(registersOfMatcher))
+        , m_positionRegisters(recordsMatches ? std::span<const PerCPUGPR>(registersOfRecordingMatcher) : std::span<const PerCPUGPR>(registersOfMatcher))
         , m_recordsMatches(recordsMatches)
         , m_keepsStart(keepsStart)
     {
@@ -133,7 +133,7 @@ private:
     CCallHelpers& m_jit;
     ImageCodeAddressing& m_addressing;
     const RegExpMatchPlan& m_plan;
-    const std::span<const GPRReg> m_positionRegisters;
+    const std::span<const PerCPUGPR> m_positionRegisters;
     const bool m_recordsMatches;
     const bool m_keepsStart;
     bool m_needsStart { false };
@@ -240,12 +240,12 @@ void MatcherCompiler::failUnlessCharacterIsIn(GPRReg base, int32_t offset, const
             return;
         }
         const MacroAssembler::BaseIndex entry(table.address, characterGPR, MacroAssembler::TimesOne);
-#if CPU(X86_64)
-        fails.append(m_jit.branchTest8(MacroAssembler::Zero, entry, TrustedImm32(table.mask)));
-#else
-        m_jit.load8(entry, characterGPR);
-        fails.append(m_jit.branchTest32(MacroAssembler::Zero, characterGPR, TrustedImm32(table.mask)));
-#endif
+        if (isX86_64())
+            fails.append(m_jit.branchTest8(MacroAssembler::Zero, entry, TrustedImm32(table.mask)));
+        else {
+            m_jit.load8(entry, characterGPR);
+            fails.append(m_jit.branchTest32(MacroAssembler::Zero, characterGPR, TrustedImm32(table.mask)));
+        }
         return;
     }
     const auto isInRange = [&](const Latin1Range& range, bool isIn) -> Jump {
@@ -731,8 +731,8 @@ std::unique_ptr<RegExpCode> compileRegExpMatcher(const RegExpMatchPlan& plan, bo
             continue;
         ImageAssembler jit;
         ImageCodeAddressing addressing(jit, PCRelativeReach::Far, policy, context);
-        jit.m_assembler.buffer().putInt(plan.isSearched ? maxLengthSearchedByMatcher : std::numeric_limits<uint32_t>::max());
-        jit.m_assembler.buffer().putInt(0);
+        jit.buffer().putInt(plan.isSearched ? maxLengthSearchedByMatcher : std::numeric_limits<uint32_t>::max());
+        jit.buffer().putInt(0);
         jit.tagReturnAddress();
         switch (MatcherCompiler(jit, addressing, plan, recordsMatches, keepsStart).compile()) {
         case MatcherCompiler::Outcome::NeedsStart:

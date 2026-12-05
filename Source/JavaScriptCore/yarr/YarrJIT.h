@@ -518,27 +518,22 @@ struct CodeGenerationRequest {
     std::optional<bool>* remembersFailedSearches { nullptr };
 };
 
-struct CodeGenerationAttempt;
-
 class GeneratedCode {
     WTF_MAKE_NONCOPYABLE(GeneratedCode);
 public:
-    JS_EXPORT_PRIVATE explicit GeneratedCode(std::unique_ptr<CodeGenerationAttempt>);
-    JS_EXPORT_PRIVATE GeneratedCode(GeneratedCode&&);
-    JS_EXPORT_PRIVATE ~GeneratedCode();
+    virtual ~GeneratedCode() = default;
 
-    JS_EXPORT_PRIVATE CCallHelpers& jit();
-    JS_EXPORT_PRIVATE CodeAddressing& addressing();
-    JS_EXPORT_PRIVATE bool hasElidedFrame() const;
-    JS_EXPORT_PRIVATE bool handsLongSearchesOver() const;
-    JS_EXPORT_PRIVATE unsigned classTableLimitHits() const;
-    CodeGenerationAttempt& attempt() { return *m_attempt; }
+    virtual CodeAddressing& addressing() = 0;
+    virtual bool hasElidedFrame() const = 0;
+    virtual bool handsLongSearchesOver() const = 0;
+    virtual unsigned classTableLimitHits() const = 0;
 
-private:
-    std::unique_ptr<CodeGenerationAttempt> m_attempt;
+protected:
+    GeneratedCode() = default;
 };
 
-JS_EXPORT_PRIVATE std::expected<GeneratedCode, JITFailureReason> generateCode(const CodeGenerationRequest&);
+JS_EXPORT_PRIVATE std::expected<std::unique_ptr<GeneratedCode>, JITFailureReason> generateCode(const CodeGenerationRequest&);
+std::expected<std::unique_ptr<GeneratedCode>, JITFailureReason> generateCodeOfOtherCPU(const CodeGenerationRequest&);
 
 #if ENABLE(YARR_JIT_REGEXP_TEST_INLINE)
 

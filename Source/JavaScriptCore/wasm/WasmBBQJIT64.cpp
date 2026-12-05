@@ -37,7 +37,6 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include "B3Operations.h"
 #include "B3ValueRep.h"
 #include "BinarySwitch.h"
-#include "BytecodeStructs.h"
 #include "CCallHelpers.h"
 #include "CPU.h"
 #include "CompilerTimingScope.h"
@@ -75,6 +74,8 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include <wtf/Compiler.h>
 #include <wtf/MathExtras.h>
 #include <wtf/StdLibExtras.h>
+
+#include "TargetCPUBegin.h"
 
 namespace JSC { namespace Wasm { namespace BBQJITImpl {
 
@@ -188,7 +189,7 @@ Value BBQJIT::instanceValue()
         }
 
         if (table.type() == TableElementType::Funcref) {
-            m_jit.loadPtr(Address(tableGPR, FuncRefTable::offsetOfWrappers()), tableGPR);
+            m_jit.loadPtr(Address(tableGPR, m_jit.runtimeLayout().offsetOfWrappersInFuncRefTable), tableGPR);
             static_assert(sizeof(WriteBarrier<WebAssemblyFunctionBase>) == 8);
             m_jit.load64(MacroAssembler::BaseIndex(tableGPR, indexGPR, MacroAssembler::TimesEight), valueGPR);
 
@@ -207,7 +208,7 @@ Value BBQJIT::instanceValue()
                 jit.move(GPRInfo::returnValueGPR, valueGPR);
             } });
         } else {
-            m_jit.loadPtr(Address(tableGPR, ExternOrAnyRefTable::offsetOfJSValues()), tableGPR);
+            m_jit.loadPtr(Address(tableGPR, m_jit.runtimeLayout().offsetOfJSValuesInExternOrAnyRefTable), tableGPR);
             static_assert(sizeof(WriteBarrier<Unknown>) == 8);
             m_jit.load64(MacroAssembler::BaseIndex(tableGPR, indexGPR, MacroAssembler::TimesEight), valueGPR);
         }
@@ -1483,7 +1484,7 @@ void BBQJIT::emitAllocateGCArrayUninitialized(GPRReg resultGPR, TypeSignatureInd
         if (sizeInBytes)
             *sizeInBytes += paddingOverShapeWord(elementSize);
 
-        if (sizeInBytes && sizeInBytes.value() <= MarkedSpace::largeCutoff) {
+        if (sizeInBytes && sizeInBytes.value() <= m_jit.runtimeLayout().largeCutoff) {
             size_t sizeClassIndex = MarkedSpace::sizeClassToIndex(sizeInBytes.value());
             m_jit.loadPtr(allocatorBufferBase.withOffset(sizeClassIndex * sizeof(Allocator)), scratchGPR2);
             JIT_COMMENT(m_jit, "Do array allocation constant sized");
@@ -2094,7 +2095,7 @@ void BBQJIT::emitAllocateGCStructUninitialized(GPRReg resultGPR, TypeSignatureIn
 
     size_t sizeInBytes = allocationSizeOfStruct(rtt);
 
-    if (sizeInBytes <= MarkedSpace::largeCutoff) {
+    if (sizeInBytes <= m_jit.runtimeLayout().largeCutoff) {
         size_t sizeClassIndex = MarkedSpace::sizeClassToIndex(sizeInBytes);
         m_jit.loadPtr(allocatorBufferBase.withOffset(sizeClassIndex * sizeof(Allocator)), scratchGPR2);
         JIT_COMMENT(m_jit, "Do struct allocation");
@@ -5308,9 +5309,7 @@ bool BBQJIT::faultHandlerCatchesNullAt(ptrdiff_t offsetOfAccess)
     if (!m_codeForImage)
         return Options::useWasmFaultSignalHandler() && offsetOfAccess <= maxAcceptableOffsetForNullReference();
 
-    // As maxAcceptableOffsetForNullReference(), for whichever process runs the code.
-    constexpr ptrdiff_t maxOffset = lowestAccessibleAddressOfEveryTarget - static_cast<ptrdiff_t>(JSValue::ValueNull) - static_cast<ptrdiff_t>(sizeof(v128_t) * 2);
-    if (offsetOfAccess > maxOffset)
+    if (offsetOfAccess > maxAcceptableOffsetForNullReferenceOnEveryTarget)
         return false;
     m_codeForImage->dependsOnFlavor = true;
     return m_codeForImage->flavor == ImageCodeFlavor::Trapping;
@@ -5473,7 +5472,7 @@ void BBQJIT::emitStoreImportRecordOfTableEntry(unsigned tableIndex, GPRReg index
     loadImagePointer(m_jit, GPRInfo::wasmContextInstancePointer, ImagePointerTable::wasmToJSCallee, scratch);
     Jump isNotJavaScript = m_jit.branchPtr(RelationalCondition::NotEqual, CCallHelpers::Address(importableFunction, WasmToWasmImportableFunction::offsetOfBoxedCallee()), scratch);
     m_jit.loadPtr(Address(GPRInfo::wasmContextInstancePointer, JSWebAssemblyInstance::offsetOfTable(m_info, tableIndex)), scratch);
-    m_jit.loadPtr(Address(scratch, FuncRefTable::offsetOfWrappers()), scratch);
+    m_jit.loadPtr(Address(scratch, m_jit.runtimeLayout().offsetOfWrappersInFuncRefTable), scratch);
     m_jit.loadPtr(BaseIndex(scratch, index, MacroAssembler::TimesEight), scratch);
     m_jit.loadPtr(Address(scratch, WebAssemblyFunctionBase::offsetOfCallLinkInfo()), scratch);
     m_jit.storePtr(scratch, CCallHelpers::calleeFrameCodeBlockBeforeCall());
@@ -5522,6 +5521,8 @@ void BBQJIT::linkTableInImage(MacroAssembler::Label table, Vector<Box<CCallHelpe
 }
 
 } } } // namespace JSC::Wasm::BBQJITImpl
+
+#include "TargetCPUEnd.h"
 
 #endif // ENABLE(WEBASSEMBLY_BBQJIT)
 

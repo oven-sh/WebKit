@@ -69,16 +69,15 @@ public:
     }
 
     static constexpr unsigned wordsWithinReachOfStackPointer = 4096;
-    MacroAssembler::Address addressInFrame(intptr_t offsetFromFP) const
+    ALWAYS_INLINE MacroAssembler::Address addressInFrame(Architecture cpu, intptr_t offsetFromFP) const
     {
         ASSERT(hasFrame());
         intptr_t offsetFromSP = offsetFromFP + static_cast<intptr_t>(m_bytesBelowFrameRecord);
-#if CPU(X86_64)
-        if (m_hasFrameRecord && (isRepresentableAs<int8_t>(static_cast<int64_t>(offsetFromFP)) || !isRepresentableAs<int8_t>(static_cast<int64_t>(offsetFromSP))))
-            return MacroAssembler::Address(MacroAssembler::framePointerRegister, safeCast<int32_t>(offsetFromFP));
-#endif
-        return MacroAssembler::Address(MacroAssembler::stackPointerRegister, safeCast<int32_t>(offsetFromSP));
+        if (cpu == Architecture::X86_64 && m_hasFrameRecord && (isRepresentableAs<int8_t>(static_cast<int64_t>(offsetFromFP)) || !isRepresentableAs<int8_t>(static_cast<int64_t>(offsetFromSP))))
+            return MacroAssembler::Address(MacroAssembler::framePointerRegister.on(cpu), safeCast<int32_t>(offsetFromFP));
+        return MacroAssembler::Address(MacroAssembler::stackPointerRegister.on(cpu), safeCast<int32_t>(offsetFromSP));
     }
+    MacroAssembler::Address addressInFrame(intptr_t offsetFromFP) const { return addressInFrame(targetArchitecture(), offsetFromFP); }
 
     JS_EXPORT_PRIVATE void dump(PrintStream&) const;
 
@@ -108,8 +107,6 @@ private:
     int32_t m_endOfWordsClearedAtSetup { 0 };
     std::span<uint8_t> m_frameAtBlocks;
     BitSpan m_setupsThatMustNotStopFunction;
-
-    friend void emitFrameSetup(CCallHelpers&, const Procedure&, SetupMayStopFunction);
 };
 
 Frame* planFrame(Procedure&);
@@ -119,6 +116,12 @@ bool plannedBlockOnlyReturns(const Procedure&, const Block*);
 JS_EXPORT_PRIVATE void emitFrameSetup(CCallHelpers&, const Procedure&, SetupMayStopFunction = SetupMayStopFunction::Yes);
 JS_EXPORT_PRIVATE void emitFrameTeardown(CCallHelpers&, const Frame&);
 JS_EXPORT_PRIVATE void emitCalleeSaveRestore(CCallHelpers&, const Frame&);
+
+AOT_MACHINE_ON_EACH_CPU(
+    void emitFrameSetupThrough(TargetAssembler&, const Procedure&, SetupMayStopFunction);
+    void emitFrameTeardownThrough(TargetAssembler&, const Frame&);
+    void emitCalleeSaveRestoreThrough(TargetAssembler&, const Frame&);
+)
 
 } } } // namespace JSC::AOT::Machine
 

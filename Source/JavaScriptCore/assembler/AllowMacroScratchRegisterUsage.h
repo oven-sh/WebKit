@@ -35,7 +35,7 @@ namespace JSC {
 
 class AllowMacroScratchRegisterUsage {
 public:
-    AllowMacroScratchRegisterUsage(MacroAssembler& masm)
+    AllowMacroScratchRegisterUsage(AbstractMacroAssemblerBase& masm)
         : m_masm(masm)
         , m_oldValueOfAllowScratchRegister(masm.m_allowScratchRegister)
     {
@@ -52,7 +52,7 @@ public:
     }
 
 private:
-    MacroAssembler& m_masm;
+    AbstractMacroAssemblerBase& m_masm;
     bool m_oldValueOfAllowScratchRegister;
 };
 

@@ -124,6 +124,8 @@ enum class ImageCodeFlavor : uint8_t {
 static constexpr unsigned numberOfImageCodeFlavors = 2;
 
 static constexpr ptrdiff_t lowestAccessibleAddressOfEveryTarget = 4 * KB;
+// As maxAcceptableOffsetForNullReference(), for whichever process runs the code.
+static constexpr ptrdiff_t maxAcceptableOffsetForNullReferenceOnEveryTarget = lowestAccessibleAddressOfEveryTarget - static_cast<ptrdiff_t>(JSValue::ValueNull) - static_cast<ptrdiff_t>(sizeof(v128_t) * 2);
 
 enum class ImageStub : uint32_t {
     ThrowException,
@@ -279,7 +281,7 @@ struct CodeForImage {
     const ImagePointerTable& pointers;
     const HashMap<const RTT*, uint32_t>& typeIndices;
     const Vector<StructLayoutInImage>& structLayouts;
-    CCallHelpers& jit;
+    CCallHelpersOfEitherCPU jit;
     AOT::RelocationRecorder& recorder;
     ImageCodeFlavor flavor;
 
@@ -290,7 +292,7 @@ struct CodeForImage {
     uint32_t pointerSpace { 0 };
     unsigned threadedJumps { 0 };
     unsigned firstStateTests { 0 };
-    static constexpr GPRReg passedGlobalGPR = GPRInfo::wasmScratchGPR0;
+    template<typename RegistersOfCPU> static constexpr auto passedGlobalGPR = RegistersOfCPU::wasmScratchGPR0;
     std::optional<uint32_t> passedGlobal { };
 };
 

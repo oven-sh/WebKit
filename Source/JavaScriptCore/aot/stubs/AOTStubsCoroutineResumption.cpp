@@ -337,7 +337,7 @@ void generateEnterSavedFrame(StubAssembler& jit)
     jit.storePtr(saved, calleeSlot);
     jit.storePtr(saved, coroutineWord(AOT_INSTANCE_OFFSET(coroutines.enteredFrame)));
     jit.loadPtr(Address(fp), next);
-    jit.storePtr(saved, Address(next, EntryFrame::vmEntryRecordOffset() + OBJECT_OFFSETOF(VMEntryRecord, m_context)));
+    jit.storePtr(saved, Address(next, targetLayout().offsetOfVMEntryRecordInEntryFrame + OBJECT_OFFSETOF(VMEntryRecord, m_context)));
     jit.store8(TrustedImm32(SavedFrame::isEnteredByJobLoopFlag), Address(saved, SavedFrame::offsetOfFlags()));
     jit.jump().linkTo(enter, &jit);
 
@@ -379,15 +379,13 @@ void generateEnterSavedFrame(StubAssembler& jit)
         const GPRReg promise = driver;
         const GPRReg handler = mode;
         const GPRReg result = GPRInfo::returnValueGPR;
-#if CPU(X86_64)
         Jump returnsFulfillment;
-#endif
         JumpList hasHandlerOfReactionChain;
         auto callHandler = [&](bool hasArgument, JumpList& doesNotGoOn) {
             jit.storePtr(CCallHelpers::TrustedImmPtr(nullptr), coroutineWord(AOT_INSTANCE_OFFSET(coroutines.enteredFrame)));
             jit.storePtr(handler, calleeSlot);
             jit.loadPtr(Address(fp), next);
-            jit.storePtr(handler, Address(next, EntryFrame::vmEntryRecordOffset() + OBJECT_OFFSETOF(VMEntryRecord, m_context)));
+            jit.storePtr(handler, Address(next, targetLayout().offsetOfVMEntryRecordInEntryFrame + OBJECT_OFFSETOF(VMEntryRecord, m_context)));
             if (hasArgument)
                 hasHandlerOfReactionChain.link(&jit);
             if (hasArgument)
@@ -397,12 +395,12 @@ void generateEnterSavedFrame(StubAssembler& jit)
             jit.move(TrustedImm64(JSValue::ValueUndefined), thisGPR);
             jit.callStub(hasArgument ? callValue(1) : callValueCell(0));
             jit.bindReturnLabel(StubFrameKind::HandlerOfJob);
-#if CPU(X86_64)
-            if (hasArgument) {
-                jit.bindEntry(handlerOfJobReturn());
-                returnsFulfillment = jit.branchTest8(CCallHelpers::NonZero, coroutineWord(AOT_INSTANCE_OFFSET(coroutines.handlerReturnsFulfillment)));
+            if (isX86_64()) {
+                if (hasArgument) {
+                    jit.bindEntry(handlerOfJobReturn());
+                    returnsFulfillment = jit.branchTest8(CCallHelpers::NonZero, coroutineWord(AOT_INSTANCE_OFFSET(coroutines.handlerReturnsFulfillment)));
+                }
             }
-#endif
             jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), vm);
             doesNotGoOn.append(jit.branchTestPtr(CCallHelpers::NonZero, Address(vm, VM::exceptionOffset())));
             doesNotGoOn.append(jit.branchPtr(CCallHelpers::Below, sp, trapAwareSoftStackLimit()));
@@ -420,7 +418,7 @@ void generateEnterSavedFrame(StubAssembler& jit)
             jit.storePtr(CCallHelpers::TrustedImmPtr(nullptr), coroutineWord(AOT_INSTANCE_OFFSET(coroutines.enteredFrame)));
             jit.storePtr(promiseOfChain, calleeSlot);
             jit.loadPtr(Address(fp), next);
-            jit.storePtr(promiseOfChain, Address(next, EntryFrame::vmEntryRecordOffset() + OBJECT_OFFSETOF(VMEntryRecord, m_context)));
+            jit.storePtr(promiseOfChain, Address(next, targetLayout().offsetOfVMEntryRecordInEntryFrame + OBJECT_OFFSETOF(VMEntryRecord, m_context)));
             hasHandlerOfReactionChain.append(jit.jump());
 
             isForOtherStatus.link(&jit);
@@ -451,19 +449,17 @@ void generateEnterSavedFrame(StubAssembler& jit)
         emitResolveReactionChain(jit, promise, result, slot, { mode, value, next, scratch }, leave);
         jit.jump().linkTo(hasSettledPromise, &jit);
 
-#if CPU(X86_64)
-        returnsFulfillment.link(&jit);
-        leave.append(jit.branchPtr(CCallHelpers::Below, sp, trapAwareSoftStackLimit()));
-        leave.append(jit.branchTest64(CCallHelpers::Zero, endsJob));
-        jit.load64(generatorArgument, promise);
-        emitQueueResolutionWithFulfillment(jit, promise, result, slot, { mode, value, next, scratch }, leave);
-        jit.store8(TrustedImm32(0), coroutineWord(AOT_INSTANCE_OFFSET(coroutines.handlerReturnsFulfillment)));
-        jit.branchPtr(CCallHelpers::NotEqual, chainArgument, promise).linkTo(hasSettledPromise, &jit);
-        emitAdvanceReactionChain(jit, promise);
-        jit.jump().linkTo(hasSettledPromise, &jit);
-#else
-        UNUSED_VARIABLE(hasSettledPromise);
-#endif
+        if (isX86_64()) {
+            returnsFulfillment.link(&jit);
+            leave.append(jit.branchPtr(CCallHelpers::Below, sp, trapAwareSoftStackLimit()));
+            leave.append(jit.branchTest64(CCallHelpers::Zero, endsJob));
+            jit.load64(generatorArgument, promise);
+            emitQueueResolutionWithFulfillment(jit, promise, result, slot, { mode, value, next, scratch }, leave);
+            jit.store8(TrustedImm32(0), coroutineWord(AOT_INSTANCE_OFFSET(coroutines.handlerReturnsFulfillment)));
+            jit.branchPtr(CCallHelpers::NotEqual, chainArgument, promise).linkTo(hasSettledPromise, &jit);
+            emitAdvanceReactionChain(jit, promise);
+            jit.jump().linkTo(hasSettledPromise, &jit);
+        }
 
         callsFunction.link(&jit);
         emitTakePerformMicrotaskJob(jit, { next, slot, scratch }, handler, leaveWithSentinel);
@@ -490,7 +486,7 @@ void generateEnterSavedFrame(StubAssembler& jit)
     jit.storePtr(saved, calleeSlot);
     jit.storePtr(saved, coroutineWord(AOT_INSTANCE_OFFSET(coroutines.enteredFrame)));
     jit.loadPtr(Address(fp), next);
-    jit.storePtr(driver, Address(next, EntryFrame::vmEntryRecordOffset() + OBJECT_OFFSETOF(VMEntryRecord, m_context)));
+    jit.storePtr(driver, Address(next, targetLayout().offsetOfVMEntryRecordInEntryFrame + OBJECT_OFFSETOF(VMEntryRecord, m_context)));
     jit.jump().linkTo(enter, &jit);
 
     leaveWithSentinel.link(&jit);
@@ -499,56 +495,52 @@ void generateEnterSavedFrame(StubAssembler& jit)
     emitAdapterEpilogue(jit);
 }
 
-#if CPU(ARM64)
-void emitMoveRegistersSavedInFrame(StubAssembler& jit, GPRReg word, unsigned shift, RegistersSavedInFrame direction)
-{
-    auto move = [&](GPRReg first, GPRReg second, int32_t offset) {
-        if (direction == RegistersSavedInFrame::AreRestored)
-            jit.loadPair64(fp, TrustedImm32(offset), first, second);
-        else
-            jit.storePair64(first, second, fp, TrustedImm32(offset));
-    };
-    static_assert(SavedFrame::savedRegisterBits == 2);
-    static_assert(suspensionClobberedGPRs[5] == ARM64Registers::x24 && suspensionClobberedGPRs[4] == ARM64Registers::x23 && suspensionClobberedGPRs[3] == ARM64Registers::x22);
-    static_assert(suspensionClobberedGPRs[2] == ARM64Registers::x21 && suspensionClobberedGPRs[1] == ARM64Registers::x20 && suspensionClobberedGPRs[0] == ARM64Registers::x19);
-    JumpList isDone;
-    isDone.append(jit.branchTest32(CCallHelpers::Zero, word, TrustedImm32(3 << shift)));
-    move(ARM64Registers::x23, ARM64Registers::x24, -16);
-    isDone.append(jit.branchTest32(CCallHelpers::Zero, word, TrustedImm32(2 << shift)));
-    move(ARM64Registers::x21, ARM64Registers::x22, -32);
-    isDone.append(jit.branchTest32(CCallHelpers::Zero, word, TrustedImm32(1 << shift)));
-    move(ARM64Registers::x19, ARM64Registers::x20, -48);
-    isDone.link(&jit);
-}
-#elif CPU(X86_64)
 static constexpr int32_t savedPreservedRegisterBit = SavedFrame::functionSavesPreservedRegister >> SavedFrame::liveSlotMapOffsetBits;
 static constexpr int32_t savedR15Bit = SavedFrame::functionSavesR15 >> SavedFrame::liveSlotMapOffsetBits;
-static_assert(savedPreservedRegisterBit == 1 && savedR15Bit == 2);
-static_assert(1u << SavedFrame::liveSlotMapOffsetBits == SavedFrame::functionSavesPreservedRegister && 2u << SavedFrame::liveSlotMapOffsetBits == SavedFrame::functionSavesR15);
-static_assert(suspensionClobberedGPRs.size() == 1 && suspensionClobberedGPRs[0] == X86Registers::r15);
-
+static_assert(holdsOnX86_64(savedPreservedRegisterBit == 1) && holdsOnX86_64(savedR15Bit == 2));
+static_assert(holdsOnX86_64(1u << SavedFrame::liveSlotMapOffsetBits == SavedFrame::functionSavesPreservedRegister) && holdsOnX86_64(2u << SavedFrame::liveSlotMapOffsetBits == SavedFrame::functionSavesR15));
+static_assert(suspensionClobberedGPRsOnX86_64.size() == 1 && suspensionClobberedGPRsOnX86_64[0] == X86Registers::r15);
 void emitMoveRegistersSavedInFrame(StubAssembler& jit, GPRReg word, unsigned shift, RegistersSavedInFrame direction)
 {
-    auto move = [&](GPRReg reg, int wordsBelowFramePointer) {
-        const Address place(fp, -wordsBelowFramePointer * static_cast<int>(sizeof(CPURegister)));
-        if (direction == RegistersSavedInFrame::AreRestored)
-            jit.loadPtr(place, reg);
-        else
-            jit.storePtr(reg, place);
-    };
-    Jump doesNotSaveR15 = jit.branchTest32(CCallHelpers::Zero, word, TrustedImm32(savedR15Bit << shift));
-    move(X86Registers::r15, 1);
-    Jump savesOnlyR15 = jit.branchTest32(CCallHelpers::Zero, word, TrustedImm32(savedPreservedRegisterBit << shift));
-    move(SavedFrame::preservedRegister, 2);
-    Jump hasMovedBoth = jit.jump();
-    doesNotSaveR15.link(&jit);
-    Jump savesNothing = jit.branchTest32(CCallHelpers::Zero, word, TrustedImm32(savedPreservedRegisterBit << shift));
-    move(SavedFrame::preservedRegister, 1);
-    savesNothing.link(&jit);
-    savesOnlyR15.link(&jit);
-    hasMovedBoth.link(&jit);
+    if (isARM64()) {
+        auto move = [&](GPRReg first, GPRReg second, int32_t offset) {
+            if (direction == RegistersSavedInFrame::AreRestored)
+                jit.loadPair64(fp, TrustedImm32(offset), first, second);
+            else
+                jit.storePair64(first, second, fp, TrustedImm32(offset));
+        };
+        static_assert(holdsOnARM64(SavedFrame::savedRegisterBits == 2));
+        static_assert(suspensionClobberedGPRsOnARM64[5] == ARM64Registers::x24 && suspensionClobberedGPRsOnARM64[4] == ARM64Registers::x23 && suspensionClobberedGPRsOnARM64[3] == ARM64Registers::x22);
+        static_assert(suspensionClobberedGPRsOnARM64[2] == ARM64Registers::x21 && suspensionClobberedGPRsOnARM64[1] == ARM64Registers::x20 && suspensionClobberedGPRsOnARM64[0] == ARM64Registers::x19);
+        JumpList isDone;
+        isDone.append(jit.branchTest32(CCallHelpers::Zero, word, TrustedImm32(3 << shift)));
+        move(ARM64Registers::x23, ARM64Registers::x24, -16);
+        isDone.append(jit.branchTest32(CCallHelpers::Zero, word, TrustedImm32(2 << shift)));
+        move(ARM64Registers::x21, ARM64Registers::x22, -32);
+        isDone.append(jit.branchTest32(CCallHelpers::Zero, word, TrustedImm32(1 << shift)));
+        move(ARM64Registers::x19, ARM64Registers::x20, -48);
+        isDone.link(&jit);
+    } else {
+        auto move = [&](GPRReg reg, int wordsBelowFramePointer) {
+            const Address place(fp, -wordsBelowFramePointer * static_cast<int>(sizeof(CPURegister)));
+            if (direction == RegistersSavedInFrame::AreRestored)
+                jit.loadPtr(place, reg);
+            else
+                jit.storePtr(reg, place);
+        };
+        Jump doesNotSaveR15 = jit.branchTest32(CCallHelpers::Zero, word, TrustedImm32(savedR15Bit << shift));
+        move(X86Registers::r15, 1);
+        Jump savesOnlyR15 = jit.branchTest32(CCallHelpers::Zero, word, TrustedImm32(savedPreservedRegisterBit << shift));
+        move(SavedFrame::preservedRegister, 2);
+        Jump hasMovedBoth = jit.jump();
+        doesNotSaveR15.link(&jit);
+        Jump savesNothing = jit.branchTest32(CCallHelpers::Zero, word, TrustedImm32(savedPreservedRegisterBit << shift));
+        move(SavedFrame::preservedRegister, 1);
+        savesNothing.link(&jit);
+        savesOnlyR15.link(&jit);
+        hasMovedBoth.link(&jit);
+    }
 }
-#endif
 
 struct RestoredFrame { GPRReg saved, mode, value, count, scratch; };
 
@@ -557,113 +549,110 @@ static void emitLoadNumbersOfWords(StubAssembler& jit, GPRReg saved, GPRReg kept
     jit.load16(Address(saved, SavedFrame::offsetOfNumberOfWords()), kept);
     jit.load16(Address(saved, SavedFrame::offsetOfNumberOfWordsSkippedAtBottom()), skippedAtBottom);
     jit.load8(Address(saved, SavedFrame::offsetOfNumberOfSavedRegisterPairs()), inFrame);
-#if CPU(X86_64)
-    static_assert(SavedFrame::skippedAtTopFor(3) == 2 && !SavedFrame::skippedAtTopFor(2) && !SavedFrame::skippedAtTopFor(1) && !SavedFrame::skippedAtTopFor(0));
-    jit.add32(TrustedImm32(1), inFrame);
-    jit.urshift32(TrustedImm32(2), inFrame);
-    jit.getEffectiveAddress(BaseIndex(skippedAtBottom, inFrame, CCallHelpers::TimesTwo), inFrame);
-#elif CPU(ARM64)
-    static_assert(SavedFrame::skippedAtTopFor(3) == 6 && SavedFrame::skippedAtTopFor(1) == 2);
-    jit.addLeftShift64(skippedAtBottom, inFrame, TrustedImm32(1), inFrame);
-#endif
+    if (isX86_64()) {
+        static_assert(holdsOnX86_64(SavedFrame::skippedAtTopFor(3) == 2) && holdsOnX86_64(!SavedFrame::skippedAtTopFor(2)) && holdsOnX86_64(!SavedFrame::skippedAtTopFor(1)) && holdsOnX86_64(!SavedFrame::skippedAtTopFor(0)));
+        jit.add32(TrustedImm32(1), inFrame);
+        jit.urshift32(TrustedImm32(2), inFrame);
+        jit.getEffectiveAddress(BaseIndex(skippedAtBottom, inFrame, CCallHelpers::TimesTwo), inFrame);
+    } else {
+        static_assert(holdsOnARM64(SavedFrame::skippedAtTopFor(3) == 6) && holdsOnARM64(SavedFrame::skippedAtTopFor(1) == 2));
+        jit.addLeftShift64(skippedAtBottom, inFrame, TrustedImm32(1), inFrame);
+    }
     jit.add32(kept, inFrame);
 }
 
-#if CPU(X86_64)
 static void emitCopyFrameToStack(StubAssembler& jit, const RestoredFrame& frame)
 {
-    const auto [saved, mode, value, count, scratch] = frame;
-    const GPRReg second = jit.allocateScratch(StubRegister::A3);
-    const GPRReg destination = jit.allocateScratch(StubRegister::T10);
-    const FPRReg pair = jit.allocateScratch(FPRInfo::fpRegT0);
-    const FPRReg secondPair = jit.allocateScratch(FPRInfo::fpRegT1);
-    RELEASE_ASSERT(saved == X86Registers::edi && mode == X86Registers::esi && second == X86Registers::ecx);
-    RELEASE_ASSERT(noOverlap(saved, mode, value, count, scratch, second, destination, instanceGPR));
+    if (isX86_64()) {
+        const auto [saved, mode, value, count, scratch] = frame;
+        const GPRReg second = jit.allocateScratch(StubRegister::A3);
+        const GPRReg destination = jit.allocateScratch(StubRegister::T10);
+        const FPRReg pair = jit.allocateScratch(FPRInfo::fpRegT0);
+        const FPRReg secondPair = jit.allocateScratch(FPRInfo::fpRegT1);
+        RELEASE_ASSERT(saved == X86Registers::edi && mode == X86Registers::esi && second == X86Registers::ecx);
+        RELEASE_ASSERT(noOverlap(saved, mode, value, count, scratch, second, destination, instanceGPR));
 
-    const GPRReg skippedAtBottom = second;
-    emitLoadNumbersOfWords(jit, saved, count, skippedAtBottom, scratch);
-    jit.lshift64(TrustedImm32(3), scratch);
-    jit.addPtr(TrustedImm32(sizeOfStepGeneratorFrame - static_cast<int32_t>(sizeof(void*))), sp, destination);
-    jit.subPtr(scratch, destination);
-    jit.checkStackBeforeEntering(destination);
+        const GPRReg skippedAtBottom = second;
+        emitLoadNumbersOfWords(jit, saved, count, skippedAtBottom, scratch);
+        jit.lshift64(TrustedImm32(3), scratch);
+        jit.addPtr(TrustedImm32(sizeOfStepGeneratorFrame - static_cast<int32_t>(sizeof(void*))), sp, destination);
+        jit.subPtr(scratch, destination);
+        jit.checkStackBeforeEntering(destination);
 
-    jit.emitFunctionPrologue();
-    jit.subPtr(scratch, sp);
-    jit.getEffectiveAddress(BaseIndex(sp, skippedAtBottom, CCallHelpers::TimesEight), destination);
-    Jump isEmpty = jit.branchTest32(CCallHelpers::Zero, count);
-    Jump isLong = jit.branch32(CCallHelpers::AboveOrEqual, count, TrustedImm32(SavedFrame::minWordsForStringMove));
-    auto copyPair = [&](FPRReg vector, int32_t wordsBelowCount, bool stores) {
-        const int32_t offset = -(wordsBelowCount + 2) * static_cast<int32_t>(sizeof(uint64_t));
-        if (stores)
-            jit.storeVector(vector, BaseIndex(destination, count, CCallHelpers::TimesEight, offset));
-        else
-            jit.loadVector(BaseIndex(saved, count, CCallHelpers::TimesEight, SavedFrame::offsetOfWords() + offset), vector);
-    };
-    Jump isMultipleOfFour = jit.branchTest32(CCallHelpers::Zero, count, TrustedImm32(2));
-    copyPair(pair, 0, false);
-    copyPair(pair, 0, true);
-    Jump isPair = jit.branchSub32(CCallHelpers::Zero, TrustedImm32(2), count);
-    isMultipleOfFour.link(&jit);
-    Label next = jit.label();
-    copyPair(pair, 0, false);
-    copyPair(secondPair, 2, false);
-    copyPair(pair, 0, true);
-    copyPair(secondPair, 2, true);
-    jit.branchSub32(CCallHelpers::NonZero, TrustedImm32(4), count).linkTo(next, &jit);
-    isPair.link(&jit);
-    isEmpty.link(&jit);
-    Label isMoved = jit.label();
-    jit.addOutOfLinePart([=](StubAssembler& jit) {
-        isLong.link(&jit);
-        jit.move(count, X86Registers::ecx);
-        jit.move(mode, count);
-        jit.move(saved, scratch);
-        jit.addPtr(TrustedImm32(SavedFrame::offsetOfWords()), saved, X86Registers::esi);
-        jit.move(destination, X86Registers::edi);
-        jit.x86RepeatMoveString64();
-        jit.move(scratch, saved);
-        jit.move(count, mode);
-        jit.jump().linkTo(isMoved, &jit);
-    });
+        jit.emitFunctionPrologue();
+        jit.subPtr(scratch, sp);
+        jit.getEffectiveAddress(BaseIndex(sp, skippedAtBottom, CCallHelpers::TimesEight), destination);
+        Jump isEmpty = jit.branchTest32(CCallHelpers::Zero, count);
+        Jump isLong = jit.branch32(CCallHelpers::AboveOrEqual, count, TrustedImm32(SavedFrame::minWordsForStringMove));
+        auto copyPair = [&](FPRReg vector, int32_t wordsBelowCount, bool stores) {
+            const int32_t offset = -(wordsBelowCount + 2) * static_cast<int32_t>(sizeof(uint64_t));
+            if (stores)
+                jit.storeVector(vector, BaseIndex(destination, count, CCallHelpers::TimesEight, offset));
+            else
+                jit.loadVector(BaseIndex(saved, count, CCallHelpers::TimesEight, SavedFrame::offsetOfWords() + offset), vector);
+        };
+        Jump isMultipleOfFour = jit.branchTest32(CCallHelpers::Zero, count, TrustedImm32(2));
+        copyPair(pair, 0, false);
+        copyPair(pair, 0, true);
+        Jump isPair = jit.branchSub32(CCallHelpers::Zero, TrustedImm32(2), count);
+        isMultipleOfFour.link(&jit);
+        Label next = jit.label();
+        copyPair(pair, 0, false);
+        copyPair(secondPair, 2, false);
+        copyPair(pair, 0, true);
+        copyPair(secondPair, 2, true);
+        jit.branchSub32(CCallHelpers::NonZero, TrustedImm32(4), count).linkTo(next, &jit);
+        isPair.link(&jit);
+        isEmpty.link(&jit);
+        Label isMoved = jit.label();
+        jit.addOutOfLinePart([=](StubAssembler& jit) {
+            isLong.link(&jit);
+            jit.move(count, X86Registers::ecx);
+            jit.move(mode, count);
+            jit.move(saved, scratch);
+            jit.addPtr(TrustedImm32(SavedFrame::offsetOfWords()), saved, X86Registers::esi);
+            jit.move(destination, X86Registers::edi);
+            jit.x86RepeatMoveString64();
+            jit.move(scratch, saved);
+            jit.move(count, mode);
+            jit.jump().linkTo(isMoved, &jit);
+        });
+    } else {
+        const auto [saved, mode, value, count, source] = frame;
+        const GPRReg destination = jit.allocateScratch(StubRegister::T10);
+        const GPRReg first = jit.allocateScratch(StubRegister::T12);
+        const GPRReg second = jit.allocateScratch(StubRegister::T13);
+        const FPRReg firstVector = jit.allocateScratch(FPRInfo::fpRegT0);
+        const FPRReg secondVector = jit.allocateScratch(FPRInfo::fpRegT1);
+        const GPRReg inFrame = first;
+        const GPRReg skippedAtBottom = second;
+        RELEASE_ASSERT(noOverlap(saved, mode, value, count, source, destination, first, second, instanceGPR));
+
+        emitLoadNumbersOfWords(jit, saved, count, skippedAtBottom, inFrame);
+        jit.move(sp, destination);
+        jit.subLeftShift64(destination, inFrame, TrustedImm32(3), destination);
+        jit.addPtr(TrustedImm32(sizeOfStepGeneratorFrame - static_cast<int32_t>(sizeof(CallerFrameAndPC))), destination, source);
+        jit.checkStackBeforeEntering(source);
+
+        jit.emitFunctionPrologue();
+        jit.subPtr(TrustedImm32(sizeof(CallerFrameAndPC)), destination);
+        jit.move(destination, sp);
+        jit.addLeftShift64(destination, skippedAtBottom, TrustedImm32(3), destination);
+        jit.addPtr(TrustedImm32(SavedFrame::offsetOfWords()), saved, source);
+        Jump isEmpty = jit.branchTest32(CCallHelpers::Zero, count);
+        Jump isMultipleOfFour = jit.branchTest32(CCallHelpers::Zero, count, TrustedImm32(2));
+        jit.loadPair64(CCallHelpers::PostIndexAddress(source, 2 * sizeof(uint64_t)), first, second);
+        jit.storePair64(first, second, CCallHelpers::PostIndexAddress(destination, 2 * sizeof(uint64_t)));
+        Jump isMoved = jit.branchSub32(CCallHelpers::Zero, TrustedImm32(2), count);
+        isMultipleOfFour.link(&jit);
+        Label next = jit.label();
+        jit.loadPairVector(CCallHelpers::PostIndexAddress(source, 4 * sizeof(uint64_t)), firstVector, secondVector);
+        jit.storePairVector(firstVector, secondVector, CCallHelpers::PostIndexAddress(destination, 4 * sizeof(uint64_t)));
+        jit.branchSub32(CCallHelpers::NonZero, TrustedImm32(4), count).linkTo(next, &jit);
+        isMoved.link(&jit);
+        isEmpty.link(&jit);
+    }
 }
-#elif CPU(ARM64)
-static void emitCopyFrameToStack(StubAssembler& jit, const RestoredFrame& frame)
-{
-    const auto [saved, mode, value, count, source] = frame;
-    const GPRReg destination = jit.allocateScratch(StubRegister::T10);
-    const GPRReg first = jit.allocateScratch(StubRegister::T12);
-    const GPRReg second = jit.allocateScratch(StubRegister::T13);
-    const FPRReg firstVector = jit.allocateScratch(FPRInfo::fpRegT0);
-    const FPRReg secondVector = jit.allocateScratch(FPRInfo::fpRegT1);
-    const GPRReg inFrame = first;
-    const GPRReg skippedAtBottom = second;
-    RELEASE_ASSERT(noOverlap(saved, mode, value, count, source, destination, first, second, instanceGPR));
-
-    emitLoadNumbersOfWords(jit, saved, count, skippedAtBottom, inFrame);
-    jit.move(sp, destination);
-    jit.subLeftShift64(destination, inFrame, TrustedImm32(3), destination);
-    jit.addPtr(TrustedImm32(sizeOfStepGeneratorFrame - static_cast<int32_t>(sizeof(CallerFrameAndPC))), destination, source);
-    jit.checkStackBeforeEntering(source);
-
-    jit.emitFunctionPrologue();
-    jit.subPtr(TrustedImm32(sizeof(CallerFrameAndPC)), destination);
-    jit.move(destination, sp);
-    jit.addLeftShift64(destination, skippedAtBottom, TrustedImm32(3), destination);
-    jit.addPtr(TrustedImm32(SavedFrame::offsetOfWords()), saved, source);
-    Jump isEmpty = jit.branchTest32(CCallHelpers::Zero, count);
-    Jump isMultipleOfFour = jit.branchTest32(CCallHelpers::Zero, count, TrustedImm32(2));
-    jit.loadPair64(CCallHelpers::PostIndexAddress(source, 2 * sizeof(uint64_t)), first, second);
-    jit.storePair64(first, second, CCallHelpers::PostIndexAddress(destination, 2 * sizeof(uint64_t)));
-    Jump isMoved = jit.branchSub32(CCallHelpers::Zero, TrustedImm32(2), count);
-    isMultipleOfFour.link(&jit);
-    Label next = jit.label();
-    jit.loadPairVector(CCallHelpers::PostIndexAddress(source, 4 * sizeof(uint64_t)), firstVector, secondVector);
-    jit.storePairVector(firstVector, secondVector, CCallHelpers::PostIndexAddress(destination, 4 * sizeof(uint64_t)));
-    jit.branchSub32(CCallHelpers::NonZero, TrustedImm32(4), count).linkTo(next, &jit);
-    isMoved.link(&jit);
-    isEmpty.link(&jit);
-}
-#endif
 
 static void emitContinueAtSite(StubAssembler& jit, const RestoredFrame& frame)
 {
@@ -674,22 +663,23 @@ static void emitContinueAtSite(StubAssembler& jit, const RestoredFrame& frame)
     RELEASE_ASSERT(flags == resumeMode);
     RELEASE_ASSERT(noOverlap(result, mode, value, resumeMode, scratch));
 
-#if CPU(X86_64)
-    static_assert(!static_cast<int32_t>(AsyncGeneratorStepStatus::Result));
-    RELEASE_ASSERT(noOverlap(flags, saved, value));
-    const GPRReg resumeAddress = emitLoadResumeAddressLosingLinkRegister(jit, saved, scratch);
-    Jump isOther = jit.branchTest32(CCallHelpers::Zero, mode, TrustedImm32(resumesFunctionOfJobBit));
-    jit.move(value, result);
-    jit.storePtr(fp, Address(instanceGPR, AOT_INSTANCE_OFFSET(coroutines.resumableFrame)));
-    jit.move(TrustedImm32(static_cast<int32_t>(AsyncGeneratorStepStatus::Result)), resumeMode);
-    emitSiteContinuationNote(jit);
-    jit.farJump(resumeAddress, JSEntryPtrTag);
-    isOther.link(&jit);
-    jit.load8(Address(saved, SavedFrame::offsetOfFlags()), flags);
-#else
-    jit.load8(Address(saved, SavedFrame::offsetOfFlags()), flags);
-    const GPRReg resumeAddress = emitLoadResumeAddressLosingLinkRegister(jit, saved, scratch);
-#endif
+    GPRReg resumeAddress = InvalidGPRReg;
+    if (isX86_64()) {
+        static_assert(holdsOnX86_64(!static_cast<int32_t>(AsyncGeneratorStepStatus::Result)));
+        RELEASE_ASSERT(noOverlap(flags, saved, value));
+        resumeAddress = emitLoadResumeAddressLosingLinkRegister(jit, saved, scratch);
+        Jump isOther = jit.branchTest32(CCallHelpers::Zero, mode, TrustedImm32(resumesFunctionOfJobBit));
+        jit.move(value, result);
+        jit.storePtr(fp, Address(instanceGPR, AOT_INSTANCE_OFFSET(coroutines.resumableFrame)));
+        jit.move(TrustedImm32(static_cast<int32_t>(AsyncGeneratorStepStatus::Result)), resumeMode);
+        emitSiteContinuationNote(jit);
+        jit.farJump(resumeAddress, JSEntryPtrTag);
+        isOther.link(&jit);
+        jit.load8(Address(saved, SavedFrame::offsetOfFlags()), flags);
+    } else {
+        jit.load8(Address(saved, SavedFrame::offsetOfFlags()), flags);
+        resumeAddress = emitLoadResumeAddressLosingLinkRegister(jit, saved, scratch);
+    }
     jit.move(value, result);
     Jump isNotEnteredByJobLoop = jit.branchTest32(CCallHelpers::Zero, flags, TrustedImm32(SavedFrame::isEnteredByJobLoopFlag));
     Jump mustSuspendAtAwaits = jit.branchTest8(CCallHelpers::NonZero, Address(instanceGPR, AOT_INSTANCE_OFFSET(awaitMustSuspend)));
@@ -709,11 +699,10 @@ static void emitContinueAtSite(StubAssembler& jit, const RestoredFrame& frame)
 
     throws.link(&jit);
     jit.store64(value, Address(instanceGPR, AOT_INSTANCE_OFFSET(runtime.exceptions.thrownValue)));
-#if CPU(X86_64)
-    jit.push(resumeAddress);
-#elif CPU(ARM64)
-    jit.move(resumeAddress, CCallHelpers::linkRegister);
-#endif
+    if (isX86_64())
+        jit.push(resumeAddress);
+    else
+        jit.move(resumeAddress, CCallHelpers::linkRegister);
     jit.jumpToStub(handleException(false));
 }
 
@@ -773,46 +762,46 @@ void generateRestoreSavedFrameToStack(StubAssembler& jit)
     emitCopyFrameToStack(jit, frame);
 
     const GPRReg bits = frame.scratch;
-#if CPU(X86_64)
-    Jump savesFewer = jit.branch8(CCallHelpers::NotEqual, Address(frame.saved, SavedFrame::offsetOfNumberOfSavedRegisterPairs()), TrustedImm32(savedPreservedRegisterBit | savedR15Bit));
-    jit.storePtr(X86Registers::r15, Address(fp, -static_cast<int>(sizeof(CPURegister))));
-    jit.storePtr(SavedFrame::preservedRegister, Address(fp, -2 * static_cast<int>(sizeof(CPURegister))));
-    jit.load64(Address(frame.saved, SavedFrame::offsetOfPreservedRegister()), SavedFrame::preservedRegister);
-    Label hasSavedRegisters = jit.label();
-    jit.addOutOfLinePart([savesFewer, hasSavedRegisters, frame, bits](StubAssembler& jit) {
-        savesFewer.link(&jit);
+    if (isX86_64()) {
+        Jump savesFewer = jit.branch8(CCallHelpers::NotEqual, Address(frame.saved, SavedFrame::offsetOfNumberOfSavedRegisterPairs()), TrustedImm32(savedPreservedRegisterBit | savedR15Bit));
+        jit.storePtr(X86Registers::r15, Address(fp, -static_cast<int>(sizeof(CPURegister))));
+        jit.storePtr(SavedFrame::preservedRegister, Address(fp, -2 * static_cast<int>(sizeof(CPURegister))));
+        jit.load64(Address(frame.saved, SavedFrame::offsetOfPreservedRegister()), SavedFrame::preservedRegister);
+        Label hasSavedRegisters = jit.label();
+        jit.addOutOfLinePart([savesFewer, hasSavedRegisters, frame, bits](StubAssembler& jit) {
+            savesFewer.link(&jit);
+            jit.load8(Address(frame.saved, SavedFrame::offsetOfNumberOfSavedRegisterPairs()), bits);
+            emitMoveRegistersSavedInFrame(jit, bits, 0, RegistersSavedInFrame::AreStored);
+            Jump doesNotSavePreservedRegister = jit.branchTest32(CCallHelpers::Zero, bits, TrustedImm32(savedPreservedRegisterBit));
+            jit.load64(Address(frame.saved, SavedFrame::offsetOfPreservedRegister()), SavedFrame::preservedRegister);
+            doesNotSavePreservedRegister.link(&jit);
+            jit.jump().linkTo(hasSavedRegisters, &jit);
+        });
+    } else {
         jit.load8(Address(frame.saved, SavedFrame::offsetOfNumberOfSavedRegisterPairs()), bits);
         emitMoveRegistersSavedInFrame(jit, bits, 0, RegistersSavedInFrame::AreStored);
-        Jump doesNotSavePreservedRegister = jit.branchTest32(CCallHelpers::Zero, bits, TrustedImm32(savedPreservedRegisterBit));
-        jit.load64(Address(frame.saved, SavedFrame::offsetOfPreservedRegister()), SavedFrame::preservedRegister);
-        doesNotSavePreservedRegister.link(&jit);
-        jit.jump().linkTo(hasSavedRegisters, &jit);
-    });
-#else
-    jit.load8(Address(frame.saved, SavedFrame::offsetOfNumberOfSavedRegisterPairs()), bits);
-    emitMoveRegistersSavedInFrame(jit, bits, 0, RegistersSavedInFrame::AreStored);
-#endif
+    }
 
     const Address version(frame.saved, SavedFrame::offsetOfVersion());
     const Address liveSlotMapOffsetPlusOne(frame.saved, SavedFrame::offsetOfLiveSlotMapOffsetPlusOne());
-#if CPU(X86_64)
-    Jump collectorMayRead = jit.branchTest8(CCallHelpers::NonZero, Address(instanceGPR, AOT_INSTANCE_OFFSET(mutatorShouldBeFenced)));
-    jit.store32(TrustedImm32(0), liveSlotMapOffsetPlusOne);
-    Label isOnStack = jit.label();
-    jit.addOutOfLinePart([=](StubAssembler& jit) {
-        collectorMayRead.link(&jit);
-        jit.add32(TrustedImm32(1), version);
+    if (isX86_64()) {
+        Jump collectorMayRead = jit.branchTest8(CCallHelpers::NonZero, Address(instanceGPR, AOT_INSTANCE_OFFSET(mutatorShouldBeFenced)));
         jit.store32(TrustedImm32(0), liveSlotMapOffsetPlusOne);
+        Label isOnStack = jit.label();
+        jit.addOutOfLinePart([=](StubAssembler& jit) {
+            collectorMayRead.link(&jit);
+            jit.add32(TrustedImm32(1), version);
+            jit.store32(TrustedImm32(0), liveSlotMapOffsetPlusOne);
+            jit.add32(TrustedImm32(1), version);
+            jit.jump().linkTo(isOnStack, &jit);
+        });
+    } else {
         jit.add32(TrustedImm32(1), version);
-        jit.jump().linkTo(isOnStack, &jit);
-    });
-#else
-    jit.add32(TrustedImm32(1), version);
-    jit.storeFence();
-    jit.store32(TrustedImm32(0), liveSlotMapOffsetPlusOne);
-    jit.storeFence();
-    jit.add32(TrustedImm32(1), version);
-#endif
+        jit.storeFence();
+        jit.store32(TrustedImm32(0), liveSlotMapOffsetPlusOne);
+        jit.storeFence();
+        jit.add32(TrustedImm32(1), version);
+    }
 
     emitContinueAtSite(jit, frame);
 

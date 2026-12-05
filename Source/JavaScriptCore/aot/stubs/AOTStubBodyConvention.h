@@ -16,7 +16,7 @@ struct StubBodyConvention {
     static constexpr unsigned maxNumberOfOperandFPRs = 2;
     static constexpr unsigned maxNumberOfResultGPRs = 2;
 
-    static constexpr GPRReg operandGPR(unsigned index)
+    ALWAYS_INLINE static constexpr PerCPUGPR operandGPR(unsigned index)
     {
         ASSERT_UNDER_CONSTEXPR_CONTEXT(index < maxNumberOfOperandGPRs);
         return GPRInfo::toArgumentRegister(index);
@@ -28,7 +28,7 @@ struct StubBodyConvention {
         return FPRInfo::toArgumentRegister(index);
     }
 
-    static constexpr GPRReg resultGPR(unsigned index)
+    ALWAYS_INLINE static constexpr PerCPUGPR resultGPR(unsigned index)
     {
         ASSERT_UNDER_CONSTEXPR_CONTEXT(index < maxNumberOfResultGPRs);
         return index ? GPRInfo::returnValueGPR2 : GPRInfo::returnValueGPR;

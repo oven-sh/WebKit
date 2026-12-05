@@ -35,6 +35,8 @@ ROOT = os.path.realpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
 LIBRARIES = ("JavaScriptCore", "WTF", "bmalloc")
 # Another header includes these below its own declarations, which they name. So do the generated headers.
 INCLUDED_BELOW_DECLARATIONS = ("aot/builtins/AOTBuiltinTableGuards.h", "aot/runtime/AOTHeapCellVisits.h")
+# They have a place among the includes of a source, and say so where they are out of it.
+INCLUDED_IN_ORDER = ("assembler/TargetCPUEnd.h", "othercpu/OtherCPUAOTPrefix.h", "othercpu/OtherCPUPrefix.h")
 
 
 def git(*arguments):
@@ -114,7 +116,7 @@ def main():
     else:
         untracked = set(git("ls-files", "--others", "--exclude-standard", "--", *folders).split())
         changed = git("diff", "--name-only", arguments.base, "--", *folders).split() + sorted(untracked)
-        files = [f for f in changed if f.endswith(suffix) and "/aot/" not in f and os.path.exists(os.path.join(ROOT, f))]
+        files = [f for f in changed if f.endswith(suffix) and "/aot/" not in f and not f.endswith(INCLUDED_IN_ORDER) and os.path.exists(os.path.join(ROOT, f))]
     scratch = tempfile.mkdtemp(prefix="check-includes-")
 
     def check(path):

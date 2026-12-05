@@ -25,7 +25,7 @@ static void generateLoopHint(StraightEmitter& emitter, const BodyValue& value)
 {
     CCallHelpers& jit = emitter.jit();
     AllowMacroScratchRegisterUsage allowScratch(jit);
-    if (!hasFaultingLoopPolls) {
+    if (!targetHasFaultingLoopPolls()) {
         CCallHelpers::Jump goesOn = branchIfStopRequest(jit, StopRequest::IsAbsent);
         emitter.callOperation(value, RuntimeOperation::PollSlow, { });
         goesOn.link(&jit);
@@ -34,12 +34,11 @@ static void generateLoopHint(StraightEmitter& emitter, const BodyValue& value)
     uint32_t site = emitter.addSite(value.origin(), { }, value.opcode());
     emitter.noteSiteMayThrow(site);
     CCallHelpers::Label label = jit.labelIgnoringWatchpoints();
-    ptrdiff_t offset = InstanceLayout::offsetOfLoopPollPage();
-#if CPU(ARM64)
-    jit.m_assembler.ldr<64>(ARM64Registers::zr, instanceGPR, static_cast<unsigned>(offset));
-#else
-    jit.load32(CCallHelpers::Address(instanceGPR, offset), jit.scratchRegister());
-#endif
+    ptrdiff_t offset = instancePagesOfTarget().offsetOfLoopPollPage();
+    if (isARM64())
+        jit.arm64Assembler().ldr<64>(ARM64Registers::zr, instanceGPR, static_cast<unsigned>(offset));
+    else
+        jit.load32(CCallHelpers::Address(instanceGPR, offset), jit.scratchRegister());
     jit.addLinkTask([records = &emitter.records(), label, site](LinkBuffer& linkBuffer) {
         records->traps.pollSites.append(PollSite { linkBuffer.offsetOf(label), false, OptionalIndex { site } });
     });

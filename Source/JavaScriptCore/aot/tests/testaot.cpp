@@ -50,6 +50,7 @@
 #include <wtf/FilePrintStream.h>
 #include <wtf/FileSystem.h>
 #include <wtf/StdLibExtras.h>
+#include <wtf/text/MakeString.h>
 #include <wtf/text/StringToIntegerConversion.h>
 
 namespace JSC { namespace AOT {
@@ -69,6 +70,8 @@ static constexpr ASCIILiteral filterFlag = "--filter"_s;
 static constexpr ASCIILiteral jobsFlag = "--jobs"_s;
 static constexpr ASCIILiteral programOfTagFlag = "--program-of-tag"_s;
 static constexpr ASCIILiteral wireFlag = "--wire"_s;
+static constexpr ASCIILiteral targetRuntimeFlag = "--target-runtime"_s;
+static constexpr ASCIILiteral otherCPU = "other-cpu"_s;
 static constexpr ASCIILiteral showRefusedBodiesFlag = "--show-refused-bodies"_s;
 
 static constexpr ASCIILiteral runFlags[] { filterFlag, jobsFlag, showOutputFlag, singleProcessRunFlag, optionFlag, onlyDiagnosticFlag };
@@ -83,7 +86,7 @@ static constexpr SubcommandEntry subcommandEntries[] {
     { "all"_s, Subcommand::All, { }, "<folder>"_s },
     { runSubcommandName, Subcommand::Run, runFlags, "<file or folder>.. [--filter=<text>] [--jobs=<n>] [--show-output] [--single-process] [--option=<option word>].. [--only-diagnostic=<kind>]"_s },
     { nativeSubcommandName, Subcommand::Native, nativeFlags, "[<filter>] [--after=<name>] [--part=<i>/<n>] [--single-process]"_s },
-    { "list"_s, Subcommand::List, { }, "commands|options|mechanisms|statistics|diagnostics|image-format|rows-of-effects"_s },
+    { "list"_s, Subcommand::List, { }, "commands|options|mechanisms|statistics|diagnostics|image-format|rows-of-effects|runtime-description"_s },
     { "<command>"_s, Subcommand::Command, commandFlags, "<program> { argument } { option word } [mechanisms=<list>] [--program-of-tag]"_s },
     { "print"_s, Subcommand::Print, printFlags, "<program> --wire"_s },
     { "compile"_s, Subcommand::Compile, compileFlags, "<program> --output=<image> { option word | statistic } [mechanisms=<list>] [--program-of-tag]"_s },
@@ -122,6 +125,7 @@ static int reportUsage(std::optional<Subcommand> subcommand = std::nullopt)
             errors.println("usage: testaot ", entry.name, " ", entry.synopsis);
     }
     errors.println("each takes ", mechanismsFlag, "=<list>: `testaot list mechanisms` prints the grammar");
+    errors.println("each takes ", targetRuntimeFlag, "=<file>|", otherCPU, ": compiles for the executable whose `testaot list runtime-description` is in the file, or for one like this on the other processor");
     errors.println("each takes ", showRefusedBodiesFlag, ": each body that the verifier of bodies refuses is printed to stderr");
     return exitCodeForInvalidCommandLine;
 }
@@ -143,6 +147,7 @@ struct CommandLine {
     Vector<String> arguments;
     Vector<String> jscOptions;
     String mechanismsArgument;
+    String targetRuntimeArgument;
     bool showsRefusedBodies { false };
 };
 
@@ -153,6 +158,10 @@ static std::optional<CommandLine> takeJSCOptions(std::span<char*> arguments, std
         StringView flagName = flagNameOf(StringView::fromLatin1(argument));
         if (flagName == mechanismsFlag) {
             commandLine.mechanismsArgument = String::fromLatin1(argument);
+            continue;
+        }
+        if (flagName == targetRuntimeFlag) {
+            commandLine.targetRuntimeArgument = String::fromUTF8(argument);
             continue;
         }
         if (flagName == showRefusedBodiesFlag) {
@@ -341,6 +350,12 @@ static void listImageFormat(PrintStream& out)
     out.println("offset ProgramTables::ranges ", offsetof(ProgramTables, ranges));
 }
 
+static void listRuntimeDescription(PrintStream&)
+{
+    Vector<uint8_t> description = describeForTesting(targetRuntime());
+    RELEASE_ASSERT(fwrite(description.span().data(), 1, description.size(), stdout) == description.size());
+}
+
 static void listRowsOfEffects(PrintStream& out)
 {
     auto print = [&](ASCIILiteral part, unsigned row) {
@@ -401,6 +416,7 @@ static constexpr ListEntry listEntries[] {
     { "diagnostics"_s, listDiagnostics },
     { "image-format"_s, listImageFormat },
     { "rows-of-effects"_s, listRowsOfEffects },
+    { "runtime-description"_s, listRuntimeDescription },
 };
 
 static int runListSubcommand(std::span<const String> arguments)
@@ -430,6 +446,20 @@ static int runWriteOutSubcommand(std::span<const String> arguments)
     FilePrintStream out(stdout, FilePrintStream::Borrow);
     out.print(file->text);
     return exitCodeForSuccess;
+}
+
+static std::expected<TargetRuntime, String> readTargetRuntime(StringView value)
+{
+    if (!ENABLE_AOT_CROSS_COMPILATION)
+        return makeUnexpected("this engine compiles for itself only"_s);
+    if (value == otherCPU)
+        return thisRuntimeOnOtherCPU();
+    std::optional<Vector<uint8_t>> description = FileSystem::readEntireFile(value.toString());
+    if (!description)
+        return makeUnexpected("cannot read the file"_s);
+    if (std::optional<RuntimeDifference> difference = findRuntimeDifference(description->span()))
+        return makeUnexpected(difference->name.isNull() ? "that is no description"_s : makeString(difference->name, " is "_s, difference->there, " there and "_s, difference->here, " here"_s));
+    return targetRuntimeDescribedBy(description->span());
 }
 
 } } // namespace JSC::AOT
@@ -488,6 +518,16 @@ int main(int argc, char** argv)
         parsedCommandLine->jscOptions.append(argument);
     }
 
+    TargetRuntime target = thisRuntimeAsTarget;
+    if (const String& argument = parsedCommandLine->targetRuntimeArgument; !argument.isNull()) {
+        StringView value = StringView(argument).substring(targetRuntimeFlag.length() + 1);
+        auto described = readTargetRuntime(value);
+        if (!described)
+            return reportError(exitCodeForInvalidCommandLine, "testaot: ", argument, ": ", described.error());
+        target = *described;
+        parsedCommandLine->jscOptions.append(value == otherCPU ? argument : makeString(targetRuntimeFlag, '=', FileSystem::realPath(value.toString())));
+    }
+    TargetScope targetScope(target);
     if (parsedCommandLine->showsRefusedBodies) {
         Typed::printerOfBodiesForVerifier = [](const Typed::Program& program, Typed::FunctionID id, ASCIILiteral heading) {
             StringPrintStream out;

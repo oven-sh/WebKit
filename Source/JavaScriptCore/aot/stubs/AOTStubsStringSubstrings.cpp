@@ -135,17 +135,10 @@ void generateSubstring(StubAssembler& jit)
     const GPRReg to = jit.operand(2);
     const GPRReg result = jit.result();
     constexpr StubRegister spanRegister = StubRegister::T9;
-#if CPU(ARM64)
-    constexpr StubRegister fiberRegister = StubRegister::T11;
-    const GPRReg flags = jit.allocateScratch(StubRegister::T12);
-    const GPRReg base = jit.allocateScratch(StubRegister::T13);
-    const GPRReg start = jit.allocateScratch(StubRegister::T14);
-#else
-    constexpr StubRegister fiberRegister = StubRegister::T10;
-    const GPRReg flags = jit.allocateScratch(StubRegister::T11);
-    const GPRReg base = jit.allocateScratch(StubRegister::T12);
-    const GPRReg start = jit.allocateScratch(StubRegister::T13);
-#endif
+    constexpr PerCPU<StubRegister> fiberRegister { StubRegister::T10, StubRegister::T11 };
+    const GPRReg flags = isX86_64() ? jit.allocateScratch(StubRegister::T11) : jit.allocateScratch(StubRegister::T12);
+    const GPRReg base = isX86_64() ? jit.allocateScratch(StubRegister::T12) : jit.allocateScratch(StubRegister::T13);
+    const GPRReg start = isX86_64() ? jit.allocateScratch(StubRegister::T13) : jit.allocateScratch(StubRegister::T14);
     const GPRReg span = jit.allocateScratch(spanRegister);
     const GPRReg fiber = jit.allocateScratch(fiberRegister);
     const GPRReg allocator = jit.reuseScratch(fiberRegister);

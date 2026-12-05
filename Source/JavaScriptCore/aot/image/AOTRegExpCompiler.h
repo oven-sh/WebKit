@@ -103,6 +103,7 @@ private:
     void moveAddressOfSymbol(RegExpSymbol&&, GPRReg dest, PCRelativeReach);
     MacroAssembler::Jump branchTestTableByte(MacroAssembler::ResultCondition, GPRReg character, RegExpSymbol&&, PCRelativeReach, uint8_t bit);
 
+    ImageAssembler& m_jit;
     RelocationRecorder m_recorder;
     PCRelativeReach m_reach;
     BuildContext* m_context;

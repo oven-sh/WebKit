@@ -29,7 +29,7 @@
 #if ENABLE(WEBASSEMBLY) && ENABLE(JIT)
 
 #include "AOTWasmInterface.h"
-#if ENABLE(AOT) && CPU(X86_64)
+#if ENABLE(AOT) && TARGET_CPU(X86_64)
 #include "AOTCellFormat.h"
 #include "AOTClosureWord.h"
 #include "AOTConvention.h"
@@ -52,6 +52,8 @@
 #include "WasmOperations.h"
 #include "WasmTypeDefinitionInlines.h"
 #include <wtf/FunctionTraits.h>
+
+#include "TargetCPUBegin.h"
 
 namespace JSC { namespace Wasm {
 
@@ -82,18 +84,18 @@ static void emitCallThroughCallLinkInfo(JIT& jit)
     constexpr GPRReg callLinkInfoGPR = BaselineJITRegisters::Call::callLinkInfoGPR;
     constexpr GPRReg callTargetGPR = BaselineJITRegisters::Call::callTargetGPR;
     JIT::JumpList found;
-    jit.loadPtr(JIT::Address(callLinkInfoGPR, CallLinkInfo::offsetOfMonomorphicCallDestination()), callTargetGPR);
+    jit.loadPtr(JIT::Address(callLinkInfoGPR, jit.runtimeLayout().offsetOfMonomorphicCallDestinationInCallLinkInfo), callTargetGPR);
     {
         GPRReg scratchGPR = jit.scratchRegister();
         DisallowMacroScratchRegisterUsage disallowScratch(jit);
-        jit.loadPtr(JIT::Address(callLinkInfoGPR, CallLinkInfo::offsetOfCallee()), scratchGPR);
+        jit.loadPtr(JIT::Address(callLinkInfoGPR, jit.runtimeLayout().offsetOfCalleeInCallLinkInfo), scratchGPR);
         found.append(jit.branchPtr(JIT::Equal, scratchGPR, calleeGPR));
         found.append(jit.branchTestPtr(JIT::NonZero, scratchGPR, JIT::TrustedImm32(CallLinkInfo::polymorphicCalleeMask)));
     }
     loadImagePointer(jit, GPRInfo::wasmContextInstancePointer, ImagePointerTable::defaultJSCall, callTargetGPR);
 
     found.link(&jit);
-    jit.transferPtr(JIT::Address(callLinkInfoGPR, CallLinkInfo::offsetOfCodeBlock()), JIT::calleeFrameCodeBlockBeforeCall());
+    jit.transferPtr(JIT::Address(callLinkInfoGPR, jit.runtimeLayout().offsetOfCodeBlockInCallLinkInfo), JIT::calleeFrameCodeBlockBeforeCall());
     jit.call(callTargetGPR, JSEntryPtrTag);
 }
 
@@ -123,27 +125,27 @@ static void emitCallCompiledClosure(CCallHelpers& jit, const Wasm::ModuleInforma
     const RTT& signature = info.rtt(info.importFunctionTypeSignatureIndices[importIndex]);
     const unsigned argCount = signature.argumentCount();
     const unsigned numberOfGPRs = wasmCC.gprArgs.size();
-    constexpr GPRReg closureGPR = AOT::thisGPR;
-    constexpr GPRReg scratchGPR = AOT::countGPR;
+    constexpr GPRReg closureGPR = AOT::thisGPR.onX86_64;
+    constexpr GPRReg scratchGPR = AOT::countGPR.onX86_64;
     constexpr GPRReg wordGPR = X86Registers::r9;
     constexpr GPRReg tagGPR = X86Registers::r12;
-    static_assert(noOverlap(closureGPR, scratchGPR, wordGPR, tagGPR, AOT::instanceGPR, AOT::cellCageBaseGPR, GPRInfo::wasmContextInstancePointer, AOT::calleeGPR));
-    for (unsigned index = 0; index < AOT::numberOfArgumentGPRs; ++index)
-        RELEASE_ASSERT(wasmCC.gprArgs[index] == AOT::argumentGPR(index));
+    static_assert(noOverlap(closureGPR, scratchGPR, wordGPR, tagGPR, AOT::instanceGPR.onX86_64, AOT::cellCageBaseGPR.onX86_64, GPRInfo::wasmContextInstancePointer, AOT::calleeGPR.onX86_64));
+    for (unsigned index = 0; index < AOT::numberOfArgumentGPRs.onX86_64; ++index)
+        RELEASE_ASSERT(wasmCC.gprArgs[index] == AOT::argumentGPR(index).onX86_64);
     for (GPRReg reg : wasmCC.gprArgs)
         RELEASE_ASSERT(noOverlap(reg, closureGPR, scratchGPR, tagGPR));
 
     JIT::JumpList isOther;
     materializeImportJSCell(jit, info, importIndex, closureGPR);
     isOther.append(jit.branchIfNotType(closureGPR, SlimClosureType));
-    if (argCount < AOT::numberOfArgumentGPRs) {
+    if (argCount < AOT::numberOfArgumentGPRs.onX86_64) {
         jit.load64(JIT::Address(closureGPR, AOT::offsetOfSlimClosureWord), wordGPR);
         jit.urshift64(JIT::TrustedImm32(AOT::ClosureWord::numberOfParametersShift), wordGPR);
         jit.and32(JIT::TrustedImm32(AOT::ClosureWord::maxNumberOfParameters), wordGPR);
         isOther.append(jit.branch32(JIT::Below, wordGPR, JIT::TrustedImm32(AOT::ClosureWord::maxNumberOfParameters - argCount)));
     }
     jit.loadPtr(JIT::Address(GPRInfo::wasmContextInstancePointer, JSWebAssemblyInstance::offsetOfVM()), scratchGPR);
-    jit.loadPtr(JIT::Address(scratchGPR, VM::offsetOfAOTState() + AOT::VMState::offsetOfOnlyInstance()), scratchGPR);
+    jit.loadPtr(JIT::Address(scratchGPR, jit.runtimeLayout().offsetOfAOTStateInVM + AOT::VMState::offsetOfOnlyInstance()), scratchGPR);
     isOther.append(jit.branchTestPtr(JIT::Zero, scratchGPR));
 
     JIT::Address calleeFrame(MacroAssembler::stackPointerRegister, -static_cast<ptrdiff_t>(sizeof(CallerFrameAndPC)));
@@ -155,14 +157,14 @@ static void emitCallCompiledClosure(CCallHelpers& jit, const Wasm::ModuleInforma
 
     const AssemblerLabel adapter = jit.m_assembler.label();
     jit.emitFunctionPrologue();
-    const unsigned numberOfStackWords = argCount - std::min(argCount, AOT::numberOfArgumentGPRs);
+    const unsigned numberOfStackWords = argCount - std::min(argCount, AOT::numberOfArgumentGPRs.onX86_64);
     const unsigned bytesOfStackWords = WTF::roundUpToMultipleOf<stackAlignmentBytes()>(numberOfStackWords * static_cast<unsigned>(sizeof(Register)));
-    jit.subPtr(JIT::TrustedImm32(AOT::AdapterFrame::saveAreaSize + bytesOfStackWords), MacroAssembler::stackPointerRegister);
-    for (const AOT::AdapterFrame::SavedRegister& saved : AOT::AdapterFrame::savedRegisters)
+    jit.subPtr(JIT::TrustedImm32(AOT::AdapterFrame::saveAreaSize.onX86_64 + bytesOfStackWords), MacroAssembler::stackPointerRegister);
+    for (const AOT::AdapterFrame::SavedRegister& saved : AOT::AdapterFrame::savedRegistersOnX86_64)
         jit.storePtr(saved.reg, JIT::Address(GPRInfo::callFrameRegister, static_cast<int32_t>(saved.offset)));
-    jit.storePtr(scratchGPR, JIT::Address(GPRInfo::callFrameRegister, AOT::AdapterFrame::offsetOfInstance));
-    jit.move(scratchGPR, AOT::instanceGPR);
-    jit.loadPtr(JIT::Address(AOT::instanceGPR, AOT_INSTANCE_OFFSET(cellCageBase)), AOT::cellCageBaseGPR);
+    jit.storePtr(scratchGPR, JIT::Address(GPRInfo::callFrameRegister, AOT::AdapterFrame::offsetOfInstance.onX86_64));
+    jit.move(scratchGPR, AOT::instanceGPR.onX86_64);
+    jit.loadPtr(JIT::Address(AOT::instanceGPR.onX86_64, AOT_INSTANCE_OFFSET(cellCageBase)), AOT::cellCageBaseGPR.onX86_64);
 
     jit.move(JIT::TrustedImm64(JSValue::NumberTag), tagGPR);
     auto boxArgument = [&](unsigned index, GPRReg reg) {
@@ -171,7 +173,7 @@ static void emitCallCompiledClosure(CCallHelpers& jit, const Wasm::ModuleInforma
         jit.zeroExtend32ToWord(reg, reg);
         jit.or64(tagGPR, reg);
     };
-    for (unsigned index = AOT::numberOfArgumentGPRs; index < argCount; ++index) {
+    for (unsigned index = AOT::numberOfArgumentGPRs.onX86_64; index < argCount; ++index) {
         GPRReg reg = wordGPR;
         if (index < numberOfGPRs) {
             reg = wasmCC.gprArgs[index];
@@ -186,15 +188,15 @@ static void emitCallCompiledClosure(CCallHelpers& jit, const Wasm::ModuleInforma
             } else
                 jit.load64(argument, reg);
         }
-        jit.store64(reg, JIT::Address(MacroAssembler::stackPointerRegister, (index - AOT::numberOfArgumentGPRs) * sizeof(Register)));
+        jit.store64(reg, JIT::Address(MacroAssembler::stackPointerRegister, (index - AOT::numberOfArgumentGPRs.onX86_64) * sizeof(Register)));
     }
-    for (unsigned index = 0; index < std::min(argCount, AOT::numberOfArgumentGPRs); ++index)
+    for (unsigned index = 0; index < std::min(argCount, AOT::numberOfArgumentGPRs.onX86_64); ++index)
         boxArgument(index, wasmCC.gprArgs[index]);
-    jit.move(closureGPR, AOT::calleeGPR);
-    jit.load64(JIT::Address(AOT::calleeGPR, AOT::offsetOfSlimClosureWord), wordGPR);
-    jit.move(JIT::TrustedImm32(argCount), AOT::countGPR);
-    jit.move(JIT::TrustedImm64(JSValue::ValueUndefined), AOT::thisGPR);
-    jit.farJump(JIT::Address(AOT::instanceGPR, AOT_INSTANCE_OFFSET(stubs.closureEntryWithLoadedArguments)), JSEntryPtrTag);
+    jit.move(closureGPR, AOT::calleeGPR.onX86_64);
+    jit.load64(JIT::Address(AOT::calleeGPR.onX86_64, AOT::offsetOfSlimClosureWord), wordGPR);
+    jit.move(JIT::TrustedImm32(argCount), AOT::countGPR.onX86_64);
+    jit.move(JIT::TrustedImm64(JSValue::ValueUndefined), AOT::thisGPR.onX86_64);
+    jit.farJump(JIT::Address(AOT::instanceGPR.onX86_64, AOT_INSTANCE_OFFSET(stubs.closureEntryWithLoadedArguments)), JSEntryPtrTag);
 
     // No jump that linking shortens is between the adapter and its call.
     callsAdapter.link(&jit);
@@ -645,6 +647,7 @@ void emitWasmToJS(CCallHelpers& jit, const Wasm::ModuleInformation& info, unsign
     }
 }
 
+#if JSC_COMPILES_FOR_THIS_CPU
 std::expected<MacroAssemblerCodeRef<WasmEntryPtrTag>, BindingFailure> wasmToJS(const Wasm::ModuleInformation& info, unsigned importIndex)
 {
     const RTT& signature = info.rtt(info.importFunctionTypeSignatureIndices[importIndex]);
@@ -658,6 +661,7 @@ std::expected<MacroAssemblerCodeRef<WasmEntryPtrTag>, BindingFailure> wasmToJS(c
 
     return FINALIZE_WASM_CODE(patchBuffer, WasmEntryPtrTag, nullptr, "WebAssembly->JavaScript import[%i] %s", importIndex, signature.toString().ascii().data());
 }
+#endif
 
 void emitThrowWasmToJSException(CCallHelpers& jit, GPRReg wasmInstance, Wasm::ExceptionType type)
 {
@@ -679,5 +683,7 @@ void emitThrowWasmToJSException(CCallHelpers& jit, GPRReg wasmInstance, Wasm::Ex
 }
 
 } } // namespace JSC::Wasm
+
+#include "TargetCPUEnd.h"
 
 #endif // ENABLE(WEBASSEMBLY) && ENABLE(JIT)

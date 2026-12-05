@@ -40,7 +40,6 @@
 #include "AirHelpers.h"
 #include "AirInsertionSet.h"
 #include "AirInstInlines.h"
-#include "AirPrintSpecial.h"
 #include "B3ArgumentRegValue.h"
 #include "B3AtomicValue.h"
 #include "B3BlockWorklist.h"
@@ -73,6 +72,10 @@
 #include <wtf/StdLibExtras.h>
 #include <wtf/TZoneMallocInlines.h>
 
+#if JSC_COMPILES_FOR_THIS_CPU
+#include "AirPrintSpecial.h"
+#endif
+
 // On Windows, there's macros for these which interfere with the opcodes. The
 // undefs have to follow every #include: <windows.h> defines them, so anything
 // that pulls it in later would put them back.
@@ -97,6 +100,8 @@ IGNORE_RETURN_TYPE_WARNINGS_BEGIN
 #endif
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
+
+#include "TargetCPUBegin.h"
 
 namespace JSC { namespace B3 {
 
@@ -322,7 +327,7 @@ private:
     {
         if (!m_procedure.policy().selection.extendsInstructionSelection && Air::isExtendedForm(opcode, kinds...))
             return false;
-        return Air::isValidForm(m_code.targetFeatures(), opcode, kinds...);
+        return Air::isValidFormOn<B3Target>(m_code.targetFeatures(), opcode, kinds...);
     }
 
     class ArgPromise {
@@ -1035,7 +1040,7 @@ private:
         if (!isRepresentableAs<int32_t>(bigScale))
             return std::nullopt;
         unsigned scale = static_cast<int32_t>(bigScale);
-        if (!Arg::isValidIndexForm(scale, offset, width))
+        if (!Arg::isValidIndexForm<B3Target>(scale, offset, width))
             return std::nullopt;
         return scale;
     }
@@ -1046,7 +1051,7 @@ private:
     {
         // This function currently is currently only used for loads/stores, so
         // using Air::Move is appropriate.
-        ASSERT(Arg::isValidAddrForm(Air::Move, offset, width));
+        ASSERT(Arg::isValidAddrForm<B3Target>(Air::Move, offset, width));
         
         auto fallback = [&] () -> Arg {
             return Arg::addr(tmp(address), offset);
@@ -1057,7 +1062,7 @@ private:
 
         if (address->opcode() == WasmAddress && address->child(0)->hasInt64() && m_procedure.policy().selection.extendsInstructionSelection) {
             CheckedInt32 displacement = CheckedInt32 { offset } + address->child(0)->asInt64();
-            if (!displacement.hasOverflowed() && Arg::isValidAddrForm(Air::Move, displacement.value(), width))
+            if (!displacement.hasOverflowed() && Arg::isValidAddrForm<B3Target>(Air::Move, displacement.value(), width))
                 return Arg::addr(Tmp(address->as<WasmAddressValue>()->pinnedGPR()), displacement.value());
         }
 
@@ -1087,7 +1092,7 @@ private:
                 return result;
 
             if (m_locked.contains(left) || m_locked.contains(right)
-                || !Arg::isValidIndexForm(1, offset, width))
+                || !Arg::isValidIndexForm<B3Target>(1, offset, width))
                 return fallback();
 
             if (isMergeableValue(left, ZExt32) || isMergeableValue(left, SExt32))
@@ -1102,7 +1107,7 @@ private:
             // amount is greater than 1, then there isn't really anything smart that we could do here.
             // We avoid using baseless indexes because their encoding isn't particularly efficient.
             if (m_locked.contains(left) || !address->child(1)->isInt32(1)
-                || !Arg::isValidIndexForm(1, offset, width))
+                || !Arg::isValidIndexForm<B3Target>(1, offset, width))
                 return fallback();
 
             return indexArg(tmp(left), left, 1, offset);
@@ -1120,14 +1125,14 @@ private:
             Tmp base = Tmp(wasmAddress->pinnedGPR());
             if (pointer->hasInt64() && !sumOverflows<int64_t>(pointer->asInt64(), offset)) {
                 int64_t constantOffset = pointer->asInt64() + offset;
-                if (isRepresentableAs<Int>(constantOffset) && Arg::isValidAddrForm(Air::Move, static_cast<Int>(constantOffset), width))
+                if (isRepresentableAs<Int>(constantOffset) && Arg::isValidAddrForm<B3Target>(Air::Move, static_cast<Int>(constantOffset), width))
                     return Arg::addr(base, static_cast<Int>(constantOffset));
             }
 
             // Why don't we need to check m_locked for the WasmAddressValue itself? It is purely used for address computation,
             // which is different from the other operations. And we already know that numUses(address) is below the threshold.
             // If we ensure that all use of WasmAddress gets indexArg form, we do not need to have WasmAddressValue's instruction actually.
-            if (!Arg::isValidIndexForm(1, offset, width))
+            if (!Arg::isValidIndexForm<B3Target>(1, offset, width))
                 return fallback();
 
             std::optional<unsigned> scale = scaleForShl(pointer, offset, width);
@@ -1201,7 +1206,7 @@ private:
         if (!base.isReg() || !m_code.isPinned(base.reg()))
             return Arg();
         Arg address = Arg::addr(base, load->offset());
-        return address.isValidForm(Air::Move, load->accessWidth()) ? address : Arg();
+        return address.isValidForm<B3Target>(Air::Move, load->accessWidth()) ? address : Arg();
     }
 
     ArgPromise loadPromiseAnyOpcode(Value* loadValue, AddrRequestMode mode = AddrRequestMode::NoRestriction)
@@ -1272,7 +1277,7 @@ private:
 
     Arg imm(int64_t intValue)
     {
-        if (Arg::isValidImmForm(intValue))
+        if (Arg::isValidImmForm<B3Target>(intValue))
             return Arg::imm(intValue);
         return Arg();
     }
@@ -1288,7 +1293,7 @@ private:
     {
         if (value->hasInt()) {
             int64_t intValue = value->asInt();
-            if (Arg::isValidBitImmForm(intValue))
+            if (Arg::isValidBitImmForm<B3Target>(intValue))
                 return Arg::bitImm(intValue);
         }
         return Arg();
@@ -1298,7 +1303,7 @@ private:
     {
         if (value->hasInt()) {
             int64_t intValue = value->asInt();
-            if (Arg::isValidBitImm64Form(intValue))
+            if (Arg::isValidBitImm64Form<B3Target>(intValue))
                 return Arg::bitImm64(intValue);
         }
         return Arg();
@@ -1308,7 +1313,7 @@ private:
     {
         if (value->hasInt()) {
             int64_t intValue = value->asInt();
-            if (Arg::isValidFPImm32Form(intValue))
+            if (Arg::isValidFPImm32Form<B3Target>(intValue))
                 return Arg::fpImm32(intValue);
         }
         return Arg();
@@ -1318,7 +1323,7 @@ private:
     {
         if (value->hasInt()) {
             int64_t intValue = value->asInt();
-            if (Arg::isValidFPImm64Form(intValue))
+            if (Arg::isValidFPImm64Form<B3Target>(intValue))
                 return Arg::fpImm64(intValue);
         }
         return Arg();
@@ -1328,7 +1333,7 @@ private:
     {
         if (value->hasV128()) {
             auto v128Value = value->asV128();
-            if (Arg::isValidFPImm128Form(v128Value))
+            if (Arg::isValidFPImm128Form<B3Target>(v128Value))
                 return Arg::fpImm128(v128Value);
         }
         return Arg();
@@ -2443,6 +2448,7 @@ private:
         print(origin, std::forward<Arguments>(arguments)...);
     }
 
+#if JSC_COMPILES_FOR_THIS_CPU
     template<typename... Arguments>
     [[maybe_unused]] void print(Value* origin, Arguments&&... arguments)
     {
@@ -2453,6 +2459,7 @@ private:
         Printer::appendAirArgs(args, std::forward<Arguments>(arguments)...);
         append(Inst(Air::Patch, origin, WTF::move(args)));
     }
+#endif
 
     template<typename... Arguments>
     void append(Air::Kind kind, Arguments&&... arguments)
@@ -3105,7 +3112,7 @@ private:
             }
         }
 
-        if (Arg::isValidBitImmForm(-1)) {
+        if (Arg::isValidBitImmForm<B3Target>(-1)) {
             if (canCommitInternal && value->as<MemoryValue>()) {
                 // Handle things like Branch(Load8Z(value))
 
@@ -3811,7 +3818,7 @@ private:
                 continue;
             bool is32Bit = leaves[i]->type() == Int32;
             uint64_t bits = is32Bit ? static_cast<uint32_t>(right->asInt()) : static_cast<uint64_t>(right->asInt());
-            if (!(is32Bit ? Arg::isValidBitImmForm(right->asInt()) : Arg::isValidBitImm64Form(right->asInt())))
+            if (!(is32Bit ? Arg::isValidBitImmForm<B3Target>(right->asInt()) : Arg::isValidBitImm64Form<B3Target>(right->asInt())))
                 continue;
             unsigned halfwords = is32Bit ? 2 : 4;
             unsigned zeroHalfwords = 0;
@@ -4814,7 +4821,7 @@ private:
                     return false;
                 intptr_t offset = address->child(1)->asIntPtr();
                 Value::OffsetType smallOffset = static_cast<Value::OffsetType>(offset);
-                if (smallOffset != offset || !Arg::isValidIncrementIndexForm(smallOffset))
+                if (smallOffset != offset || !Arg::isValidIncrementIndexForm<B3Target>(smallOffset))
                     return false;
 
                 Arg incrementArg = Arg();
@@ -5936,7 +5943,7 @@ private:
                     return false;
                 intptr_t offset = address->child(1)->asIntPtr();
                 Value::OffsetType smallOffset = static_cast<Value::OffsetType>(offset);
-                if (smallOffset != offset || !Arg::isValidIncrementIndexForm(smallOffset))
+                if (smallOffset != offset || !Arg::isValidIncrementIndexForm<B3Target>(smallOffset))
                     return false;
 
                 Arg incrementArg = Arg();
@@ -6948,13 +6955,13 @@ private:
         case ConstFloat: {
             uint32_t imm = std::bit_cast<uint32_t>(m_value->asFloat());
 
-            if (Arg::isValidFPImm32Form(imm)) {
+            if (Arg::isValidFPImm32Form<B3Target>(imm)) {
                 append(MoveFloat, Arg::fpImm32(imm), tmp(m_value));
                 return;
             }
 
             auto scratch = m_code.newTmp(GP);
-            if (Arg::isValidImmForm(imm))
+            if (Arg::isValidImmForm<B3Target>(imm))
                 append(Move, Arg::imm(imm), scratch);
             else
                 append(Move, Arg::bigImm(imm), scratch);
@@ -6978,7 +6985,7 @@ private:
                     break;
                 case Int32:
                 case Int64:
-                    ASSERT(Arg::isValidImmForm(0));
+                    ASSERT(Arg::isValidImmForm<B3Target>(0));
                     append(Move, imm(static_cast<int64_t>(0)), tmp.tmp());
                     break;
                 case Float:
@@ -7939,8 +7946,16 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(LowerToAir::CompareChainNode);
 
 } // anonymous namespace
 
+#if JSC_COMPILES_FOR_THIS_CPU
 void lowerToAir(Procedure& procedure)
+#else
+void lowerToAirForOtherCPU(Procedure& procedure)
+#endif
 {
+#if JSC_COMPILES_FOR_THIS_CPU
+    if (auto* phases = phasesOfOtherCPU()) [[unlikely]]
+        return phases->lowerToAir(procedure);
+#endif
     PhaseScope phaseScope(procedure, "lowerToAir"_s);
     LowerToAir lowerToAir(procedure);
     lowerToAir.run();
@@ -7948,6 +7963,8 @@ void lowerToAir(Procedure& procedure)
 }
 
 } } // namespace JSC::B3
+
+#include "TargetCPUEnd.h"
 
 #if !ASSERT_ENABLED
 IGNORE_RETURN_TYPE_WARNINGS_END

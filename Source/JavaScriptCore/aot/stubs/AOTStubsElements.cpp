@@ -956,11 +956,9 @@ static void storeTypedArrayElementAndReturn(StubAssembler& jit, const ElementReg
     forJSType(Float32ArrayType, storeFloat);
     Jump isClamped = jit.branch32(CCallHelpers::Equal, type, TrustedImm32(Uint8ClampedArrayType));
     slow.append(jit.branch32(CCallHelpers::Above, type, TrustedImm32(Uint32ArrayType)));
-#if CPU(ARM64)
-    if (jit.supportsDoubleToInt32ConversionUsingJavaScriptSemantics())
+    if (CCallHelpers::supportsDoubleToInt32ConversionUsingJavaScriptSemantics(jit.policy().features))
         jit.convertDoubleToInt32UsingJavaScriptSemantics(number, doubleBits);
     else
-#endif
         slow.append(jit.branchTruncateDoubleToInt32ViaInt64(number, doubleBits));
     Jump hasWords = jit.branch32(CCallHelpers::AboveOrEqual, type, TrustedImm32(Int32ArrayType));
     Jump hasHalfWords = jit.branch32(CCallHelpers::AboveOrEqual, type, TrustedImm32(Int16ArrayType));
@@ -1354,11 +1352,10 @@ static void accessExpectedElementAndReturn(StubAssembler& jit, const ElementRegi
         case ExpectedElements::Characters:
             RELEASE_ASSERT_NOT_REACHED();
         }
-#if CPU(X86_64)
-        jit.or64(numberTag, jit.result());
-#else
-        boxInt32(jit, jit.result(), jit.result());
-#endif
+        if (isX86_64())
+            jit.or64(numberTag, jit.result());
+        else
+            boxInt32(jit, jit.result(), jit.result());
         jit.returnToCaller();
         return;
     }

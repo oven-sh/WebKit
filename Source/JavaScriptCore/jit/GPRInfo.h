@@ -103,15 +103,27 @@ private:
 };
 
 
-#if CPU(X86_64)
-#define NUMBER_OF_ARGUMENT_REGISTERS 6u
-#define NUMBER_OF_CALLEE_SAVES_REGISTERS 5u
+#define NUMBER_OF_ARGUMENT_REGISTERS_X86_64 6u
+#define NUMBER_OF_CALLEE_SAVES_REGISTERS_X86_64 5u
+#define NUMBER_OF_ARGUMENT_REGISTERS_ARM64 8u
+// Callee Saves includes x19..x28 and FP registers q8..q15
+#define NUMBER_OF_CALLEE_SAVES_REGISTERS_ARM64 18u
 
-class GPRInfo {
+#if CPU(X86_64)
+#define NUMBER_OF_ARGUMENT_REGISTERS NUMBER_OF_ARGUMENT_REGISTERS_X86_64
+#define NUMBER_OF_CALLEE_SAVES_REGISTERS NUMBER_OF_CALLEE_SAVES_REGISTERS_X86_64
+#elif CPU(ARM64)
+#define NUMBER_OF_ARGUMENT_REGISTERS NUMBER_OF_ARGUMENT_REGISTERS_ARM64
+#define NUMBER_OF_CALLEE_SAVES_REGISTERS NUMBER_OF_CALLEE_SAVES_REGISTERS_ARM64
+#endif
+
+#if JSC_KNOWS_X86_64
+
+class GPRInfoX86_64 {
 public:
     typedef GPRReg RegisterType;
     static constexpr unsigned numberOfRegisters = 10;
-    static constexpr unsigned numberOfArgumentRegisters = NUMBER_OF_ARGUMENT_REGISTERS;
+    static constexpr unsigned numberOfArgumentRegisters = 6;
     static constexpr unsigned numberOfCalleeSaveRegisters = 5;
 
     // These registers match the baseline JIT.
@@ -164,7 +176,7 @@ public:
     static constexpr GPRReg nonPreservedNonArgumentGPR0 = X86Registers::r10; // regT5
     static constexpr GPRReg nonPreservedNonArgumentGPR1 = X86Registers::eax;
 
-    static constexpr GPRReg handlerGPR = GPRInfo::nonPreservedNonArgumentGPR1;
+    static constexpr GPRReg handlerGPR = nonPreservedNonArgumentGPR1;
 
     static constexpr GPRReg wasmScratchGPR0 = X86Registers::eax;
     static constexpr GPRReg wasmScratchGPR1 = X86Registers::r10;
@@ -176,7 +188,7 @@ public:
     // FIXME: I believe that all uses of this are dead in the sense that it just causes the scratch
     // register allocator to select a different register and potentially spill things. It would be better
     // if we instead had a more explicit way of saying that we don't have a scratch register.
-    static constexpr GPRReg patchpointScratchRegister = MacroAssembler::s_scratchRegister;
+    static constexpr GPRReg patchpointScratchRegister = X86Registers::r11;
 
     static constexpr GPRReg toRegister(unsigned index)
     {
@@ -211,13 +223,13 @@ public:
     static ASCIILiteral debugName(GPRReg reg)
     {
         ASSERT(reg != InvalidGPRReg);
-        return MacroAssembler::gprName(reg);
+        return X86Registers::gprName(reg);
     }
 
     static const std::array<GPRReg, 3>& reservedRegisters()
     {
         static const std::array<GPRReg, 3> reservedRegisters { {
-            MacroAssembler::s_scratchRegister,
+            X86Registers::r11,
             numberTagRegister,
             notCellMaskRegister,
         } };
@@ -227,21 +239,18 @@ public:
     static constexpr unsigned InvalidIndex = 0xffffffff;
 };
 
-static_assert(GPRInfo::regT0 == X86Registers::eax);
-static_assert(GPRInfo::returnValueGPR2 == X86Registers::edx);
+static_assert(GPRInfoX86_64::regT0 == X86Registers::eax);
+static_assert(GPRInfoX86_64::returnValueGPR2 == X86Registers::edx);
 
-#endif // CPU(X86_64)
+#endif // JSC_KNOWS_X86_64
 
-#if CPU(ARM64)
-#define NUMBER_OF_ARGUMENT_REGISTERS 8u
-// Callee Saves includes x19..x28 and FP registers q8..q15
-#define NUMBER_OF_CALLEE_SAVES_REGISTERS 18u
+#if JSC_KNOWS_ARM64
 
-class GPRInfo {
+class GPRInfoARM64 {
 public:
     typedef GPRReg RegisterType;
     static constexpr unsigned numberOfRegisters = 16;
-    static constexpr unsigned numberOfArgumentRegisters = NUMBER_OF_ARGUMENT_REGISTERS;
+    static constexpr unsigned numberOfArgumentRegisters = 8;
     static constexpr unsigned numberOfCalleeSaveRegisters = 10;
 
     // These registers match the baseline JIT.
@@ -252,8 +261,8 @@ public:
     static constexpr GPRReg wasmIPIntPCRegister = ARM64Registers::x26; // IPInt PC = csr7 = x26
     static constexpr GPRReg wasmIPIntMCRegister = ARM64Registers::x25; // IPInt MC = csr6 = x25
     static constexpr GPRReg metadataTableRegister = ARM64Registers::x25;
-    static constexpr GPRReg dataTempRegister = MacroAssembler::dataTempRegister;
-    static constexpr GPRReg memoryTempRegister = MacroAssembler::memoryTempRegister;
+    static constexpr GPRReg dataTempRegister = ARM64Registers::ip0;
+    static constexpr GPRReg memoryTempRegister = ARM64Registers::ip1;
     // Temporary registers.
     static constexpr GPRReg regT0 = ARM64Registers::x0;
     static constexpr GPRReg regT1 = ARM64Registers::x1;
@@ -298,7 +307,7 @@ public:
     static constexpr GPRReg nonPreservedNonArgumentGPR0 = ARM64Registers::x8;
     static constexpr GPRReg nonPreservedNonArgumentGPR1 = ARM64Registers::x9;
 
-    static constexpr GPRReg handlerGPR = GPRInfo::nonPreservedNonArgumentGPR1;
+    static constexpr GPRReg handlerGPR = nonPreservedNonArgumentGPR1;
     static constexpr GPRReg patchpointScratchRegister = ARM64Registers::ip0;
 
     static constexpr GPRReg wasmScratchGPR0 = ARM64Registers::x9;
@@ -364,7 +373,7 @@ public:
     static ASCIILiteral debugName(GPRReg reg)
     {
         ASSERT(reg != InvalidGPRReg);
-        return MacroAssembler::gprName(reg);
+        return ARM64Registers::gprName(reg);
     }
 
     static const std::array<GPRReg, 4>& reservedRegisters()
@@ -381,7 +390,15 @@ public:
     static constexpr unsigned InvalidIndex = 0xffffffff;
 };
 
-#endif // CPU(ARM64)
+#endif // JSC_KNOWS_ARM64
+
+#if !JSC_COMPILES_FOR_THIS_CPU
+// There is none outside TargetCPUBegin.h and TargetCPUEnd.h.
+#elif CPU(X86_64)
+using GPRInfo = GPRInfoX86_64;
+#elif CPU(ARM64)
+using GPRInfo = GPRInfoARM64;
+#endif
 
 #if CPU(RISCV64)
 
@@ -523,10 +540,21 @@ public:
 
 // The baseline JIT uses "accumulator" style execution with regT0 serving as the
 // accumulator register for passing results of one opcode to the next. Hence:
+#include "TargetCPUBegin.h"
 static_assert(GPRInfo::regT0 == GPRInfo::returnValueGPR);
+
+#if CPU(X86_64)
+static_assert(GPRInfo::patchpointScratchRegister == MacroAssembler::s_scratchRegister);
+#elif CPU(ARM64)
+static_assert(GPRInfo::dataTempRegister == MacroAssembler::dataTempRegister && GPRInfo::memoryTempRegister == MacroAssembler::memoryTempRegister);
+#endif
+#if CPU(X86_64) || CPU(ARM64)
+static_assert(GPRInfo::numberOfArgumentRegisters == NUMBER_OF_ARGUMENT_REGISTERS);
+#endif
 
 // We use this hack to get the GPRInfo from the GPRReg type in templates because our code is bad and we should feel bad..
 constexpr GPRInfo toInfoFromReg(GPRReg) { return GPRInfo(); }
+#include "TargetCPUEnd.h"
 
 // FIXME: We should just use a RegisterSet for this check since RegisterSet is constexpr anyway.
 class NoOverlapImpl {
@@ -595,6 +623,8 @@ constexpr bool noOverlap(Args... args) { return NoOverlapImpl::entry(args...); }
 template<typename OperationType, size_t ArgNum>
 concept HasNthArgument = FunctionTraits<OperationType>::arity > ArgNum;
 
+#include "TargetCPUBegin.h"
+
 class PreferredArgumentImpl {
     private:
     template<typename OperationType, size_t ArgNum>
@@ -640,6 +670,8 @@ constexpr GPRReg preferredArgumentGPR()
     return PreferredArgumentImpl::preferredArgumentGPR<OperationType, ArgNum>();
 }
 
+#include "TargetCPUEnd.h"
+
 template<typename RegisterBank, auto... registers>
 struct StaticScratchRegisterAllocator {
     static_assert(noOverlap(registers...));
@@ -666,6 +698,11 @@ struct StaticScratchRegisterAllocator {
 template<typename RegisterBank, auto... registers>
 inline constexpr auto allocatedScratchRegisters = StaticScratchRegisterAllocator<RegisterBank, registers...>::values;
 
+#if ENABLE(AOT_CROSS_COMPILATION)
+// On the processor that this thread generates code for.
+JS_EXPORT_PRIVATE ASCIILiteral nameOfRegisterOfTarget(GPRReg);
+#endif
+
 #endif // ENABLE(ASSEMBLER)
 
 } // namespace JSC
@@ -674,7 +711,9 @@ namespace WTF {
 
 inline void printInternal(PrintStream& out, JSC::GPRReg reg)
 {
-#if ENABLE(ASSEMBLER)
+#if ENABLE(AOT_CROSS_COMPILATION)
+    out.print("%", JSC::nameOfRegisterOfTarget(reg));
+#elif ENABLE(ASSEMBLER)
     out.print("%", JSC::GPRInfo::debugName(reg));
 #else
     out.printf("%%r%d", reg);

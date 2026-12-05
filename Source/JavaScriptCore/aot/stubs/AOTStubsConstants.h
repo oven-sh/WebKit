@@ -23,7 +23,7 @@ constexpr bool isWordOfStoreStringConstant(uint64_t offset) { return !(offset % 
 constexpr StubKey storeStringConstant(uint64_t offset) { return StubKey(StubFamily::StoreStringConstant).withCount(static_cast<unsigned>(offset / sizeof(uint64_t))); }
 constexpr StubKey createConstantAtSite(ConstantAtSite constant) { return StubKey(StubFamily::CreateConstantAtSite).withForm(static_cast<uint8_t>(constant)); }
 
-inline constexpr int32_t offsetOfNumberBehindCall = static_cast<int32_t>(ThrowSiteWord::sizeOfWordBehindCall - sizeof(uint32_t));
+inline constexpr PerCPU<int32_t> offsetOfNumberBehindCall { ThrowSiteWord::sizeOfWordBehindCall - sizeof(uint32_t) };
 
 struct LazyHeaderRegisters {
     GPRReg number;
@@ -41,13 +41,13 @@ void createLazyHeader(StubAssembler&, const LazyHeaderRegisters&, unsigned longe
 static_assert(exists(createConstant(CreatedConstant::Key)) && !exists(createConstant(CreatedConstant::Key).withForm(3)));
 static_assert(exists(builtinCell()) && exists(builtinCell().withImmediate(1)) && !exists(createConstant(CreatedConstant::Key).withImmediate(1)));
 static_assert(exists(createConstantAtSite(ConstantAtSite::BuiltinCell)) && !exists(createConstantAtSite(ConstantAtSite::BuiltinCell).withForm(3)));
-static_assert([] {
-    for (GPRReg reg : allocatableGPRs) {
-        if (!exists(createConstantAtSite(ConstantAtSite::String).withOperandRegister(reg)))
+static_assert(holdsOnEachCPU([](Architecture cpu) {
+    for (GPRReg reg : allocatableGPRs.on(cpu)) {
+        if (!existsOn(cpu, createConstantAtSite(ConstantAtSite::String).withOperandRegister(reg)))
             return false;
     }
     return true;
-}());
+}));
 
 } } // namespace JSC::AOT
 

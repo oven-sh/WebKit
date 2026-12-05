@@ -40,16 +40,15 @@ static void emitFaultingLoad(CCallHelpers& jit, const Machine::PatchParameters& 
     AllowMacroScratchRegisterUsage allowScratch(jit);
     bool isFrameless = !params.frameIsSetUp();
     CCallHelpers::Label label = jit.labelIgnoringWatchpoints();
-    size_t start = jit.m_assembler.codeSize();
-    ptrdiff_t offset = InstanceLayout::offsetOfLoopPollPage() + (isFrameless ? offsetOfLeafPollInLoopPollPage : 0) + (leavesOwedError ? offsetOfPollLeavingOwedErrorInLoopPollPage : 0);
-#if CPU(ARM64)
-    static_assert(sizeOfWordLoadedByLoopPoll == sizeof(uint64_t));
-    RELEASE_ASSERT(ARM64Assembler::canEncodePImmOffset<64>(static_cast<int32_t>(offset)));
-    jit.m_assembler.ldr<64>(ARM64Registers::zr, instanceGPR, static_cast<unsigned>(offset));
-#else
-    jit.load32(CCallHelpers::Address(instanceGPR, offset), jit.scratchRegister());
-#endif
-    RELEASE_ASSERT(jit.m_assembler.codeSize() - start == sizeOfLoopPoll);
+    size_t start = jit.codeSize();
+    ptrdiff_t offset = instancePagesOfTarget().offsetOfLoopPollPage() + (isFrameless ? offsetOfLeafPollInLoopPollPage : 0) + (leavesOwedError ? offsetOfPollLeavingOwedErrorInLoopPollPage : 0);
+    if (isARM64()) {
+        static_assert(holdsOnARM64(sizeOfWordLoadedByLoopPoll == sizeof(uint64_t)));
+        RELEASE_ASSERT(ARM64Assembler::canEncodePImmOffset<64>(static_cast<int32_t>(offset)));
+        jit.arm64Assembler().ldr<64>(ARM64Registers::zr, instanceGPR, static_cast<unsigned>(offset));
+    } else
+        jit.load32(CCallHelpers::Address(instanceGPR, offset), jit.scratchRegister());
+    RELEASE_ASSERT(jit.codeSize() - start == targetRuntime().sizeOfLoopPoll);
     jit.addLinkTask([=](LinkBuffer& linkBuffer) {
         records->traps.pollSites.append(PollSite { linkBuffer.offsetOf(label), isFrameless, OptionalIndex { site } });
     });
@@ -179,7 +178,7 @@ void HintEmitter::generateGuessFailsUnasked(const ValueContext& value)
     drawn->effects = Machine::Effects::none();
     drawn->effects.writesLocalState = true;
     drawn->setRunsWithoutFrame(true);
-    drawn->clobber(RegisterSet::macroClobberedGPRs());
+    drawn->clobber(TargetRegisters::macroClobberedGPRs());
     drawn->setGenerator([step](CCallHelpers& jit, const Machine::PatchParameters& params) {
         AllowMacroScratchRegisterUsage allowScratch(jit);
         CCallHelpers::Address state(instanceGPR, AOT_INSTANCE_OFFSET(runtime.exceptions.stateOfGuessesThatFail));
@@ -245,9 +244,9 @@ void HintEmitter::crashIfLifetimeEnded(const OperationContext& context, CellPoin
 
 void HintEmitter::pollWhereNoFrameIsSetUp(const OperationContext& context)
 {
-    RELEASE_ASSERT(hasFaultingLoopPolls);
+    RELEASE_ASSERT(targetHasFaultingLoopPolls());
     Machine::PatchOperation* patchpoint = m_out.patchpoint(Machine::Void);
-    patchpoint->clobber(RegisterSet::macroClobberedGPRs());
+    patchpoint->clobber(TargetRegisters::macroClobberedGPRs());
     patchpoint->setRunsWithoutFrame(true);
     patchpoint->setShowsRegistersToCollector(true);
     uint32_t site = emitter<RuntimeCallEmitter>().addSite(context);
@@ -264,12 +263,12 @@ void HintEmitter::emitPoll(const ValueContext& value)
     RELEASE_ASSERT(effects.mayBeTerminated && effects.mayThrow.isDeclaredOnlyForLackOfMemory());
     effects.writes.remove(AbstractHeapSet { AbstractHeap::RuntimeState });
     emitter<RuntimeCallEmitter>().applyEffects(patchpoint, effects, ArgumentBufferAccess::None, false, RuntimeCallEmitter::CellConversions::None);
-    patchpoint->clobber(RegisterSet::macroClobberedGPRs());
+    patchpoint->clobber(TargetRegisters::macroClobberedGPRs());
     m_out.procedure().noteLoopPoll(patchpoint);
     uint32_t site = emitter<RuntimeCallEmitter>().addSite(value);
 
     bool leavesOwedError = m_code.marksOf(value.id()).contains(SweepMark::LeavesOwedError);
-    if (hasFaultingLoopPolls) {
+    if (targetHasFaultingLoopPolls()) {
         patchpoint->setRunsWithoutFrame(!isARM64());
         patchpoint->setShowsRegistersToCollector(true);
         patchpoint->setGenerator([records = &m_records, site, leavesOwedError](CCallHelpers& jit, const Machine::PatchParameters& params) {

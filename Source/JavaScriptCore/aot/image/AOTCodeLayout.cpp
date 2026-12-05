@@ -22,8 +22,8 @@
 
 namespace JSC { namespace AOT {
 
-static constexpr int64_t reachOfNearCall = MacroAssembler::relocationReach(RelocationKind::Call);
-static_assert(MacroAssembler::relocationReach(RelocationKind::Jump) == reachOfNearCall);
+static constexpr PerCPU<int64_t> reachOfNearCall { MacroAssembler::reachOf<RelocationKind::Call> };
+static_assert(MacroAssembler::reachOf<RelocationKind::Jump> == reachOfNearCall);
 
 static constexpr size_t alignmentOfCodeAfterSharedCode = 64;
 static constexpr size_t maxSizeOfRunOfBodies = 1 * MB;
@@ -42,7 +42,7 @@ unsigned chooseCodeGranuleShift(const LinkedFunctions& functions, BuildContext& 
         }
     });
     for (size_t index = 1; index < functionEnds.size(); ++index)
-        functionEnds[index] += WTF::roundUpToMultipleOf<imageFunctionAlignment>(functionEnds[index - 1]);
+        functionEnds[index] += WTF::roundUpToMultipleOf(imageFunctionAlignment.ofTarget(), functionEnds[index - 1]);
     auto walkIsShort = [&](unsigned shift) {
         size_t groupsPassed = 0;
         size_t lookups = 0;
@@ -80,7 +80,7 @@ static std::optional<size_t> computeNopSize(const CompiledCode& function)
 {
     size_t startMisalignment = (imageFunctionAlignment - function.body.primaryEntryOffset() % imageFunctionAlignment) % imageFunctionAlignment;
     auto roundUpToAlignedEnd = [&](size_t size) {
-        return WTF::roundUpToMultipleOf<imageFunctionAlignment>(size + startMisalignment) - startMisalignment;
+        return WTF::roundUpToMultipleOf(imageFunctionAlignment.ofTarget(), size + startMisalignment) - startMisalignment;
     };
     size_t offset = function.body.relocations.last().offset;
     std::optional<uint32_t> lastReturnSite = endOfLastReturnSite(function);
@@ -222,14 +222,15 @@ static UnitPlacement placeBodies(const LinkedFunctions& functions, std::span<con
 
     size_t codeSizeBound = sharedCodeSize + imageStubsAlignment + alignmentOfCodeAfterSharedCode;
     for (size_t index = 0; index < numberOfBodies; ++index)
-        codeSizeBound += WTF::roundUpToMultipleOf<imageFunctionAlignment>(unitSizes[index]) + imageFunctionAlignment + (placesInLine[index] == UINT64_MAX ? 0 : sizeOfCodeLine);
+        codeSizeBound += WTF::roundUpToMultipleOf(imageFunctionAlignment.ofTarget(), unitSizes[index]) + imageFunctionAlignment + (placesInLine[index] == UINT64_MAX ? 0 : sizeOfCodeLine);
     bool oneCopyReachesAllCode = static_cast<int64_t>(codeSizeBound) <= reachOfNearCall;
 
     const CopyableUnit sharedCode { sharedCodeSize, imageStubsAlignment };
+    const size_t functionAlignment = imageFunctionAlignment;
     UnitPlacement placement = placeUnits({
         .sizes = unitSizes,
         .alignedOffsets = alignedOffsets,
-        .alignments = singleElementSpan(imageFunctionAlignment),
+        .alignments = singleElementSpan(functionAlignment),
         .placesInLine = placesInLine.span(),
         .fallsIntoNext = fallsIntoNext,
         .copyables = singleElementSpan(sharedCode),
@@ -249,12 +250,12 @@ static UnitPlacement placeBodies(const LinkedFunctions& functions, std::span<con
 
 static void layOutWhatFollowsFunctions(const CodeLayoutInputs& inputs, CodeLayout& layout, size_t functionsEnd, uint64_t codeSizeLimit)
 {
-    static_assert(!(imagePageSize % RegExpSection::alignment));
+    static_assert(!(imagePageSizeOfThisRuntime % RegExpSection::alignment));
     const RegExpSection& regExpSection = inputs.regExpSection;
     size_t webAssemblyCodeOffset = WTF::roundUpToMultipleOf(inputs.webAssemblyCodeAlignment, functionsEnd);
     size_t ffiCodeOffset = WTF::roundUpToMultipleOf(inputs.ffiCodeAlignment, webAssemblyCodeOffset + inputs.webAssemblyCodeSize);
     size_t endOfFFICode = ffiCodeOffset + inputs.ffiCodeSize;
-    size_t executableSize = WTF::roundUpToMultipleOf<imagePageSize>(endOfFFICode + regExpSection.dataOffset);
+    size_t executableSize = WTF::roundUpToMultipleOf(targetRuntime().imagePageSize, endOfFFICode + regExpSection.dataOffset);
     size_t regExpCodeOffset = executableSize - regExpSection.dataOffset;
     size_t constantsOffset = WTF::roundUpToMultipleOf<imageConstantsAlignment>(regExpCodeOffset + regExpSection.bytes.size());
     size_t sizeOfAlignedConstants = WTF::roundUpToMultipleOf<imageConstantsAlignment>(inputs.constantsSize);

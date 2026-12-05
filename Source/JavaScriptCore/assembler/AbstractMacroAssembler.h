@@ -25,7 +25,6 @@
 
 #pragma once
 
-#include "ARM64Assembler.h"
 #include "AbortReason.h"
 #include "AssemblerBuffer.h"
 #include "AssemblerCommon.h"
@@ -35,10 +34,12 @@
 #include "CodeLocation.h"
 #include "JSCJSValue.h"
 #include "JSCPtrTag.h"
+#include "MachineRegisters.h"
 #include "MacroAssemblerCodeRef.h"
 #include "MacroAssemblerHelpers.h"
 #include "Options.h"
 #include "RelocationKind.h"
+#include "TargetCPU.h"
 #include <span>
 #include <wtf/MathExtras.h>
 #include <wtf/Noncopyable.h>
@@ -51,11 +52,18 @@
 #include <wtf/Vector.h>
 #include <wtf/WeakRandom.h>
 
+#if CPU(ARM64)
+#include "ARM64Assembler.h"
+#elif CPU(RISCV64)
+#include "RISCV64Assembler.h"
+#endif
+
 namespace JSC {
 
 #if ENABLE(ASSEMBLER)
 
 class AllowMacroScratchRegisterUsage;
+class AllowMacroScratchRegisterUsageIf;
 class LinkBuffer;
 class Watchpoint;
 
@@ -83,9 +91,70 @@ struct ExternalLink {
     uintptr_t target;
 };
 
-class AbstractMacroAssemblerBase {
-    WTF_MAKE_TZONE_NON_HEAP_ALLOCATABLE(AbstractMacroAssemblerBase);
+template<class AssemblerType> class AbstractMacroAssembler;
+
+// What stands in for a macro assembler and hands each request on to one.
+template<typename T> concept MacroAssemblerFront = requires { typename T::IsMacroAssemblerFront; };
+
+// What code that is compiled once hands to a generator of code. The generator names the class that it works with.
+class CCallHelpersOfEitherCPU {
 public:
+    CCallHelpersOfEitherCPU(CCallHelpersOfThisCPU& jit)
+        : m_jit(&jit)
+    {
+    }
+
+    CCallHelpersOfEitherCPU(CCallHelpersOfOtherCPU& jit)
+        : m_jit(&jit)
+#if ASSERT_ENABLED
+        , m_isOfOtherCPU(true)
+#endif
+    {
+    }
+
+    operator CCallHelpersOfThisCPU&() const
+    {
+        ASSERT(!m_isOfOtherCPU);
+        return *static_cast<CCallHelpersOfThisCPU*>(m_jit);
+    }
+
+    operator CCallHelpersOfOtherCPU&() const
+    {
+        ASSERT(m_isOfOtherCPU);
+        return *static_cast<CCallHelpersOfOtherCPU*>(m_jit);
+    }
+
+    template<MacroAssemblerFront Front> operator Front&() const { return Front::inFrontOf(m_jit); }
+
+    // MacroAssemblerX86_64 or MacroAssemblerARM64, with which a CCallHelpers begins.
+    template<typename T> T& asMacroAssembler() const
+    {
+        ASSERT(m_isOfOtherCPU != T::Assembler::isOfThisCPU);
+        return *static_cast<T*>(m_jit);
+    }
+
+private:
+    void* m_jit;
+#if ASSERT_ENABLED
+    bool m_isOfOtherCPU { false };
+#endif
+};
+
+// These types are the same whichever processor the code is for.
+class MacroAssemblerOperands {
+public:
+    template<PtrTag tag> using CodeRef = MacroAssemblerCodeRef<tag>;
+
+    class Jump;
+
+#if CPU(RISCV64)
+    using RegisterID = RISCV64Registers::RegisterID;
+    using FPRegisterID = RISCV64Registers::FPRegisterID;
+#else
+    using RegisterID = MachineRegisters::RegisterID;
+    using FPRegisterID = MachineRegisters::FPRegisterID;
+#endif
+
     enum StatusCondition {
         Success,
         Failure
@@ -103,88 +172,244 @@ public:
         return Success;
     }
 
-    const AssemblerPolicy& policy() const { return m_policy; }
+#if CPU(X86_64) || CPU(ARM64)
+    // The numbers are those that the processor we run on has in its instructions. The macro assembler of the other one translates them.
+#if CPU(X86_64)
+#define JSC_CONDITION(onX86_64, onARM64) onX86_64
+#else
+#define JSC_CONDITION(onX86_64, onARM64) onARM64
+#endif
+    enum RelationalCondition {
+        Equal = JSC_CONDITION(4, 0),
+        NotEqual = JSC_CONDITION(5, 1),
+        Above = JSC_CONDITION(7, 8),
+        AboveOrEqual = JSC_CONDITION(3, 2),
+        Below = JSC_CONDITION(2, 3),
+        BelowOrEqual = JSC_CONDITION(6, 9),
+        GreaterThan = JSC_CONDITION(15, 12),
+        GreaterThanOrEqual = JSC_CONDITION(13, 10),
+        LessThan = JSC_CONDITION(12, 11),
+        LessThanOrEqual = JSC_CONDITION(14, 13),
+    };
 
-    [[nodiscard]] static bool addToDistance32(std::span<uint8_t> word, int64_t distance)
+    enum ResultCondition {
+        Carry = JSC_CONDITION(2, 2),
+        Overflow = JSC_CONDITION(0, 6),
+        Signed = JSC_CONDITION(8, 4),
+        PositiveOrZero = JSC_CONDITION(9, 5),
+        Zero = JSC_CONDITION(4, 0),
+        NonZero = JSC_CONDITION(5, 1),
+    };
+
+    // FIXME: it would be neat to rename this to FloatingPointCondition in every assembler.
+    enum DoubleCondition {
+        // These conditions will only evaluate to true if the comparison is ordered - i.e. neither operand is NaN.
+        DoubleEqualAndOrdered = JSC_CONDITION(0x24, 0),
+        DoubleNotEqualAndOrdered = JSC_CONDITION(0x05, 7),
+        DoubleGreaterThanAndOrdered = JSC_CONDITION(0x07, 12),
+        DoubleGreaterThanOrEqualAndOrdered = JSC_CONDITION(0x03, 10),
+        DoubleLessThanAndOrdered = JSC_CONDITION(0x17, 3),
+        DoubleLessThanOrEqualAndOrdered = JSC_CONDITION(0x13, 9),
+        // If either operand is NaN, these conditions always evaluate to true.
+        DoubleEqualOrUnordered = JSC_CONDITION(0x04, 6),
+        DoubleNotEqualOrUnordered = JSC_CONDITION(0x25, 1),
+        DoubleGreaterThanOrUnordered = JSC_CONDITION(0x12, 8),
+        DoubleGreaterThanOrEqualOrUnordered = JSC_CONDITION(0x16, 2),
+        DoubleLessThanOrUnordered = JSC_CONDITION(0x02, 11),
+        DoubleLessThanOrEqualOrUnordered = JSC_CONDITION(0x06, 13),
+    };
+
+#undef JSC_CONDITION
+
+    // Invert a relational condition, e.g. == becomes !=, < becomes >=, etc.
+    static RelationalCondition invert(RelationalCondition cond)
     {
-        RELEASE_ASSERT(word.size() == sizeof(int32_t));
-        int64_t sum = static_cast<int64_t>(WTF::unalignedLoad<int32_t>(word.data())) + distance;
-        if (!isRepresentableAs<int32_t>(sum))
+        return static_cast<RelationalCondition>(cond ^ 1);
+    }
+#elif CPU(RISCV64)
+    enum RelationalCondition {
+        Equal = RISCV64Assembler::ConditionEQ,
+        NotEqual = RISCV64Assembler::ConditionNE,
+        Above = RISCV64Assembler::ConditionGTU,
+        AboveOrEqual = RISCV64Assembler::ConditionGEU,
+        Below = RISCV64Assembler::ConditionLTU,
+        BelowOrEqual = RISCV64Assembler::ConditionLEU,
+        GreaterThan = RISCV64Assembler::ConditionGT,
+        GreaterThanOrEqual = RISCV64Assembler::ConditionGE,
+        LessThan = RISCV64Assembler::ConditionLT,
+        LessThanOrEqual = RISCV64Assembler::ConditionLE,
+    };
+
+    static constexpr RelationalCondition invert(RelationalCondition cond)
+    {
+        return static_cast<RelationalCondition>(RISCV64Assembler::invert(static_cast<RISCV64Assembler::Condition>(cond)));
+    }
+
+    enum ResultCondition {
+        Carry, // <- not implemented
+        Overflow,
+        Signed,
+        PositiveOrZero,
+        Zero,
+        NonZero,
+    };
+
+    enum DoubleCondition {
+        DoubleEqualAndOrdered,
+        DoubleNotEqualAndOrdered,
+        DoubleGreaterThanAndOrdered,
+        DoubleGreaterThanOrEqualAndOrdered,
+        DoubleLessThanAndOrdered,
+        DoubleLessThanOrEqualAndOrdered,
+        DoubleEqualOrUnordered,
+        DoubleNotEqualOrUnordered,
+        DoubleGreaterThanOrUnordered,
+        DoubleGreaterThanOrEqualOrUnordered,
+        DoubleLessThanOrUnordered,
+        DoubleLessThanOrEqualOrUnordered,
+    };
+#endif
+
+    enum BranchTruncateType { BranchIfTruncateFailed, BranchIfTruncateSuccessful };
+
+    static DoubleCondition invert(DoubleCondition cond)
+    {
+        switch (cond) {
+        case DoubleEqualAndOrdered:
+            return DoubleNotEqualOrUnordered;
+        case DoubleNotEqualAndOrdered:
+            return DoubleEqualOrUnordered;
+        case DoubleGreaterThanAndOrdered:
+            return DoubleLessThanOrEqualOrUnordered;
+        case DoubleGreaterThanOrEqualAndOrdered:
+            return DoubleLessThanOrUnordered;
+        case DoubleLessThanAndOrdered:
+            return DoubleGreaterThanOrEqualOrUnordered;
+        case DoubleLessThanOrEqualAndOrdered:
+            return DoubleGreaterThanOrUnordered;
+        case DoubleEqualOrUnordered:
+            return DoubleNotEqualAndOrdered;
+        case DoubleNotEqualOrUnordered:
+            return DoubleEqualAndOrdered;
+        case DoubleGreaterThanOrUnordered:
+            return DoubleLessThanOrEqualAndOrdered;
+        case DoubleGreaterThanOrEqualOrUnordered:
+            return DoubleLessThanAndOrdered;
+        case DoubleLessThanOrUnordered:
+            return DoubleGreaterThanOrEqualAndOrdered;
+        case DoubleLessThanOrEqualOrUnordered:
+            return DoubleGreaterThanAndOrdered;
+        }
+        RELEASE_ASSERT_NOT_REACHED();
+        return DoubleEqualAndOrdered; // make compiler happy
+    }
+
+    static bool isInvertible(ResultCondition cond)
+    {
+        switch (cond) {
+        case Zero:
+        case NonZero:
+        case Signed:
+        case PositiveOrZero:
+            return true;
+        default:
             return false;
-        WTF::unalignedStore<int32_t>(word.data(), static_cast<int32_t>(sum));
-        return true;
+        }
     }
 
-protected:
-    uint32_t random()
+    static ResultCondition invert(ResultCondition cond)
     {
-        if (!m_randomSource)
-            initializeRandom();
-        return m_randomSource->getUint32();
+        switch (cond) {
+        case Zero:
+            return NonZero;
+        case NonZero:
+            return Zero;
+        case Signed:
+            return PositiveOrZero;
+        case PositiveOrZero:
+            return Signed;
+        default:
+            RELEASE_ASSERT_NOT_REACHED();
+            return Zero; // Make compiler happy for release builds.
+        }
     }
-    bool blindsConstants() const { return m_policy.blindsConstants; }
 
-    void appendWideImmediate(uint32_t offset, ImmediateProvenance provenance, uint64_t value)
+    static RelationalCondition flip(RelationalCondition cond)
     {
-        bool isPointer = provenance == ImmediateProvenance::Pointer && value;
-        bool fitsInt32 = static_cast<int64_t>(value) == static_cast<int32_t>(value);
-        bool fitsUInt32 = value == static_cast<uint32_t>(value);
-        if (!isPointer && (fitsInt32 || fitsUInt32))
-            return;
+        switch (cond) {
+        case Equal:
+        case NotEqual:
+            return cond;
+        case Above:
+            return Below;
+        case AboveOrEqual:
+            return BelowOrEqual;
+        case Below:
+            return Above;
+        case BelowOrEqual:
+            return AboveOrEqual;
+        case GreaterThan:
+            return LessThan;
+        case GreaterThanOrEqual:
+            return LessThanOrEqual;
+        case LessThan:
+            return GreaterThan;
+        case LessThanOrEqual:
+            return GreaterThanOrEqual;
+        }
 
-        WideImmediate immediate { offset, provenance, value };
-        if (!m_wideImmediates.isEmpty() && m_wideImmediates.last() == immediate)
-            return;
-        m_wideImmediates.append(immediate);
+        RELEASE_ASSERT_NOT_REACHED();
+        return Equal;
     }
 
-    void didEmitPatchablePointer()
+    static bool isSigned(RelationalCondition cond)
     {
-        if (m_policy.recordsProcessAddresses) [[unlikely]]
-            ++m_patchablePointerCount;
+        return MacroAssemblerHelpers::isSigned<MacroAssemblerOperands>(cond);
     }
 
-    AssemblerPolicy m_policy { AssemblerPolicy::forJIT() };
+    static bool isUnsigned(RelationalCondition cond)
+    {
+        return MacroAssemblerHelpers::isUnsigned<MacroAssemblerOperands>(cond);
+    }
 
-private:
-    friend class LinkBuffer;
+    static bool isSigned(ResultCondition cond)
+    {
+        return MacroAssemblerHelpers::isSigned<MacroAssemblerOperands>(cond);
+    }
 
-    JS_EXPORT_PRIVATE void initializeRandom();
+    static bool isUnsigned(ResultCondition cond)
+    {
+        return MacroAssemblerHelpers::isUnsigned<MacroAssemblerOperands>(cond);
+    }
 
-    std::optional<WeakRandom> m_randomSource;
-    unsigned m_patchablePointerCount { 0 };
-    Vector<WideImmediate> m_wideImmediates;
-};
+    // Commute a relational condition, returns a new condition that will produce
+    // the same results given the same inputs but with their positions exchanged.
+    static RelationalCondition commute(RelationalCondition condition)
+    {
+        switch (condition) {
+        case Above:
+            return Below;
+        case AboveOrEqual:
+            return BelowOrEqual;
+        case Below:
+            return Above;
+        case BelowOrEqual:
+            return AboveOrEqual;
+        case GreaterThan:
+            return LessThan;
+        case GreaterThanOrEqual:
+            return LessThanOrEqual;
+        case LessThan:
+            return GreaterThan;
+        case LessThanOrEqual:
+            return GreaterThanOrEqual;
+        default:
+            break;
+        }
 
-template <class AssemblerType>
-class AbstractMacroAssembler : public AbstractMacroAssemblerBase {
-public:
-    typedef AbstractMacroAssembler<AssemblerType> AbstractMacroAssemblerType;
-    typedef AssemblerType AssemblerType_T;
-    friend class SuppressRegisterAllocationValidation;
-
-    template<PtrTag tag> using CodeRef = MacroAssemblerCodeRef<tag>;
-
-    class Jump;
-
-    typedef typename AssemblerType::RegisterID RegisterID;
-    typedef typename AssemblerType::SPRegisterID SPRegisterID;
-    typedef typename AssemblerType::FPRegisterID FPRegisterID;
-    
-    static constexpr RegisterID firstRegister() { return AssemblerType::firstRegister(); }
-    static constexpr RegisterID lastRegister() { return AssemblerType::lastRegister(); }
-    static constexpr unsigned numberOfRegisters() { return AssemblerType::numberOfRegisters(); }
-    static ASCIILiteral gprName(RegisterID id) { return AssemblerType::gprName(id); }
-
-    static constexpr SPRegisterID firstSPRegister() { return AssemblerType::firstSPRegister(); }
-    static constexpr SPRegisterID lastSPRegister() { return AssemblerType::lastSPRegister(); }
-    static constexpr unsigned numberOfSPRegisters() { return AssemblerType::numberOfSPRegisters(); }
-    static ASCIILiteral sprName(SPRegisterID id) { return AssemblerType::sprName(id); }
-
-    static constexpr FPRegisterID firstFPRegister() { return AssemblerType::firstFPRegister(); }
-    static constexpr FPRegisterID lastFPRegister() { return AssemblerType::lastFPRegister(); }
-    static constexpr unsigned numberOfFPRegisters() { return AssemblerType::numberOfFPRegisters(); }
-    static ASCIILiteral fprName(FPRegisterID id) { return AssemblerType::fprName(id); }
+        ASSERT(condition == Equal || condition == NotEqual);
+        return condition;
+    }
 
     // Section 1: MacroAssembler operand types
     //
@@ -234,7 +459,7 @@ public:
         
         Address withSwappedRegister(RegisterID left, RegisterID right)
         {
-            return Address(AbstractMacroAssembler::withSwappedRegister(base, left, right), offset);
+            return Address(MacroAssemblerOperands::withSwappedRegister(base, left, right), offset);
         }
         
         BaseIndex indexedBy(RegisterID index, Scale) const;
@@ -269,7 +494,7 @@ public:
             , offset(offset)
             , extend(extend)
         {
-#if !CPU(ARM64)
+#if !JSC_KNOWS_ARM64
             ASSERT(extend == Extend::None);
 #endif
         }
@@ -281,7 +506,7 @@ public:
 
         BaseIndex withSwappedRegister(RegisterID left, RegisterID right)
         {
-            return BaseIndex(AbstractMacroAssembler::withSwappedRegister(base, left, right), AbstractMacroAssembler::withSwappedRegister(index, left, right), scale, offset, extend);
+            return BaseIndex(MacroAssemblerOperands::withSwappedRegister(base, left, right), MacroAssemblerOperands::withSwappedRegister(index, left, right), scale, offset, extend);
         }
 
         friend bool operator==(const BaseIndex&, const BaseIndex&) = default;
@@ -417,7 +642,7 @@ public:
         {
         }
 
-#if !CPU(X86_64)
+#if !CPU(X86_64) || JSC_KNOWS_ARM64
         explicit constexpr TrustedImm32(TrustedImmPtr ptr)
             : m_value(ptr.asIntptr())
         {
@@ -433,7 +658,7 @@ public:
             : TrustedImm32(value)
         {
         }
-#if !CPU(X86_64)
+#if !CPU(X86_64) || JSC_KNOWS_ARM64
         explicit constexpr Imm32(TrustedImmPtr ptr)
             : TrustedImm32(ptr)
         {
@@ -496,26 +721,32 @@ public:
     // A Label records a point in the generated instruction stream, typically such that
     // it may be used as a destination for a jump.
     class Label {
-        friend class AbstractMacroAssembler<AssemblerType>;
+        template<class> friend class AbstractMacroAssembler;
+        friend class MacroAssemblerOperands;
         friend struct DFG::OSRExit;
         friend class Jump;
         template<PtrTag> friend class MacroAssemblerCodeRef;
-        friend class LinkBuffer;
+        JSC_FRIEND_CLASS_OF_EITHER_CPU(LinkBuffer);
         friend class Watchpoint;
 
     public:
         Label() = default;
 
-        Label(AbstractMacroAssemblerType& masm)
+        template<class AssemblerType>
+        Label(AbstractMacroAssembler<AssemblerType>& masm)
             : Label(&masm)
         { }
 
-        Label(AbstractMacroAssemblerType* masm)
+        template<class AssemblerType>
+        Label(AbstractMacroAssembler<AssemblerType>* masm)
             : m_label(masm->m_assembler.label())
         {
             masm->invalidateAllTempRegisters();
             ++masm->m_boundLabelCount;
         }
+
+        template<MacroAssemblerFront Front> Label(Front& front) : Label(front.label()) { }
+        template<MacroAssemblerFront Front> Label(Front* front) : Label(front->label()) { }
 
         friend bool operator==(const Label&, const Label&) = default;
 
@@ -535,15 +766,17 @@ public:
     //
     // addPtr(TrustedImmPtr(i), a, b)
     class ConvertibleLoadLabel {
-        friend class AbstractMacroAssembler<AssemblerType>;
-        friend class LinkBuffer;
+        template<class> friend class AbstractMacroAssembler;
+        friend class MacroAssemblerOperands;
+        JSC_FRIEND_CLASS_OF_EITHER_CPU(LinkBuffer);
         
     public:
         ConvertibleLoadLabel()
         {
         }
         
-        ConvertibleLoadLabel(AbstractMacroAssemblerType* masm)
+        template<class AssemblerType>
+        ConvertibleLoadLabel(AbstractMacroAssembler<AssemblerType>* masm)
             : m_label(masm->m_assembler.labelIgnoringWatchpoints())
         {
         }
@@ -558,14 +791,16 @@ public:
     // A DataLabelPtr is used to refer to a location in the code containing a pointer to be
     // patched after the code has been generated.
     class DataLabelPtr {
-        friend class AbstractMacroAssembler<AssemblerType>;
-        friend class LinkBuffer;
+        template<class> friend class AbstractMacroAssembler;
+        friend class MacroAssemblerOperands;
+        JSC_FRIEND_CLASS_OF_EITHER_CPU(LinkBuffer);
     public:
         DataLabelPtr()
         {
         }
 
-        DataLabelPtr(AbstractMacroAssemblerType* masm)
+        template<class AssemblerType>
+        DataLabelPtr(AbstractMacroAssembler<AssemblerType>* masm)
             : m_label(masm->m_assembler.label())
         {
         }
@@ -581,14 +816,16 @@ public:
     // A DataLabel32 is used to refer to a location in the code containing a 32-bit constant to be
     // patched after the code has been generated.
     class DataLabel32 {
-        friend class AbstractMacroAssembler<AssemblerType>;
-        friend class LinkBuffer;
+        template<class> friend class AbstractMacroAssembler;
+        friend class MacroAssemblerOperands;
+        JSC_FRIEND_CLASS_OF_EITHER_CPU(LinkBuffer);
     public:
         DataLabel32()
         {
         }
 
-        DataLabel32(AbstractMacroAssemblerType* masm)
+        template<class AssemblerType>
+        DataLabel32(AbstractMacroAssembler<AssemblerType>* masm)
             : m_label(masm->m_assembler.label())
         {
         }
@@ -604,14 +841,16 @@ public:
     // A DataLabelCompact is used to refer to a location in the code containing a
     // compact immediate to be patched after the code has been generated.
     class DataLabelCompact {
-        friend class AbstractMacroAssembler<AssemblerType>;
-        friend class LinkBuffer;
+        template<class> friend class AbstractMacroAssembler;
+        friend class MacroAssemblerOperands;
+        JSC_FRIEND_CLASS_OF_EITHER_CPU(LinkBuffer);
     public:
         DataLabelCompact()
         {
         }
         
-        DataLabelCompact(AbstractMacroAssemblerType* masm)
+        template<class AssemblerType>
+        DataLabelCompact(AbstractMacroAssembler<AssemblerType>* masm)
             : m_label(masm->m_assembler.label())
         {
         }
@@ -634,7 +873,8 @@ public:
     // relative offset such that when executed it will call to the desired
     // destination.
     class Call {
-        friend class AbstractMacroAssembler<AssemblerType>;
+        template<class> friend class AbstractMacroAssembler;
+        friend class MacroAssemblerOperands;
 
     public:
         enum Flags {
@@ -667,22 +907,22 @@ public:
             return Call(jump.m_label, Linkable);
         }
 
-        template<PtrTag tag>
-        void linkThunk(CodeLocationLabel<tag> label, AbstractMacroAssemblerType* masm) const
+        template<PtrTag tag, class AssemblerType>
+        void linkThunk(CodeLocationLabel<tag> label, AbstractMacroAssembler<AssemblerType>* masm) const
         {
             ASSERT(isFlagSet(Near));
             ASSERT(isFlagSet(Linkable));
-#if CPU(ARM64)
-            if (isFlagSet(Tail))
-                masm->m_assembler.linkJumpThunk(m_label, label.dataLocation(), ARM64Assembler::JumpNoCondition, ARM64Assembler::ConditionInvalid);
-            else
-                masm->m_assembler.linkNearCallThunk(m_label, label.dataLocation());
-#else
-            Call target = *this;
-            masm->addLinkTask([=](auto& linkBuffer) {
-                linkBuffer.link(target, label);
-            });
-#endif
+            if constexpr (AssemblerType::linksJumpsByType) {
+                if (isFlagSet(Tail))
+                    masm->m_assembler.linkJumpThunk(m_label, label.dataLocation(), AssemblerType::JumpNoCondition, AssemblerType::ConditionInvalid);
+                else
+                    masm->m_assembler.linkNearCallThunk(m_label, label.dataLocation());
+            } else {
+                Call target = *this;
+                masm->addLinkTask([=](auto& linkBuffer) {
+                    linkBuffer.link(target, label);
+                });
+            }
         }
 
         AssemblerLabel m_label;
@@ -697,10 +937,11 @@ public:
     // relative offset such that when executed it will jump to the desired
     // destination.
     class Jump {
-        friend class AbstractMacroAssembler<AssemblerType>;
+        template<class> friend class AbstractMacroAssembler;
+        friend class MacroAssemblerOperands;
         friend class Call;
         friend struct DFG::OSRExit;
-        friend class LinkBuffer;
+        JSC_FRIEND_CLASS_OF_EITHER_CPU(LinkBuffer);
     public:
         Jump() = default;
 
@@ -731,11 +972,24 @@ public:
         {
             ASSERT((type == ARM64Assembler::JumpTestBit) || (type == ARM64Assembler::JumpTestBitFixedSize));
         }
+
+        template<typename AssemblerType> typename AssemblerType::EmittedJump asEmittedBy(const void*) const { return { m_bitNumber, m_type, m_condition, m_is64Bit, m_compareRegister }; }
 #else
         Jump(AssemblerLabel jmp)    
             : m_label(jmp)
         {
         }
+#if JSC_KNOWS_ARM64
+        // A jump is no larger than those of the processor we run on. The rest stands in the instruction.
+        template<typename JumpType, typename... Rest> requires std::is_enum_v<JumpType>
+        Jump(AssemblerLabel jmp, JumpType type, Rest...)
+            : m_label(jmp)
+        {
+            RELEASE_ASSERT(canBeReadFromInstruction(type));
+        }
+
+        template<typename AssemblerType> typename AssemblerType::EmittedJump asEmittedBy(const void* code) const { return AssemblerType::jumpEmittedAt(code, m_label); }
+#endif
 #endif
         
         Label label() const
@@ -745,8 +999,10 @@ public:
             return result;
         }
 
-        void link(AbstractMacroAssemblerType& masm) const { link(&masm); }
-        void link(AbstractMacroAssemblerType* masm) const
+        template<class AssemblerType>
+        void link(AbstractMacroAssembler<AssemblerType>& masm) const { link(&masm); }
+        template<class AssemblerType>
+        void link(AbstractMacroAssembler<AssemblerType>* masm) const
         {
             masm->invalidateAllTempRegisters();
             ++masm->m_boundLabelCount;
@@ -755,54 +1011,62 @@ public:
             masm->checkRegisterAllocationAgainstBranchRange(m_label.offset(), masm->debugOffset());
 #endif
 
-#if CPU(ARM64)
-            if ((m_type == ARM64Assembler::JumpCompareAndBranch) || (m_type == ARM64Assembler::JumpCompareAndBranchFixedSize))
-                masm->m_assembler.linkJump(m_label, masm->m_assembler.label(), m_type, m_condition, m_is64Bit, m_compareRegister);
-            else if ((m_type == ARM64Assembler::JumpTestBit) || (m_type == ARM64Assembler::JumpTestBitFixedSize))
-                masm->m_assembler.linkJump(m_label, masm->m_assembler.label(), m_type, m_condition, m_bitNumber, m_compareRegister);
-            else
-                masm->m_assembler.linkJump(m_label, masm->m_assembler.label(), m_type, m_condition);
-#else
-            masm->m_assembler.linkJump(m_label, masm->m_assembler.label());
-#endif
+            if constexpr (AssemblerType::linksJumpsByType) {
+                typename AssemblerType::EmittedJump jump = asEmittedBy<AssemblerType>(masm->m_assembler.buffer().readOnlyData());
+                if ((jump.type == AssemblerType::JumpCompareAndBranch) || (jump.type == AssemblerType::JumpCompareAndBranchFixedSize))
+                    masm->m_assembler.linkJump(m_label, masm->m_assembler.label(), jump.type, jump.condition, jump.is64Bit, jump.compareRegister);
+                else if ((jump.type == AssemblerType::JumpTestBit) || (jump.type == AssemblerType::JumpTestBitFixedSize))
+                    masm->m_assembler.linkJump(m_label, masm->m_assembler.label(), jump.type, jump.condition, jump.bitNumber, jump.compareRegister);
+                else
+                    masm->m_assembler.linkJump(m_label, masm->m_assembler.label(), jump.type, jump.condition);
+            } else
+                masm->m_assembler.linkJump(m_label, masm->m_assembler.label());
         }
 
-        void linkTo(Label label, AbstractMacroAssemblerType& masm) const { linkTo(label, &masm); }
-        void linkTo(Label label, AbstractMacroAssemblerType* masm) const
+        template<class AssemblerType>
+        void linkTo(Label label, AbstractMacroAssembler<AssemblerType>& masm) const { linkTo(label, &masm); }
+        template<class AssemblerType>
+        void linkTo(Label label, AbstractMacroAssembler<AssemblerType>* masm) const
         {
 #if ENABLE(DFG_REGISTER_ALLOCATION_VALIDATION)
             masm->checkRegisterAllocationAgainstBranchRange(label.m_label.offset(), m_label.offset());
 #endif
 
-#if CPU(ARM64)
-            if ((m_type == ARM64Assembler::JumpCompareAndBranch) || (m_type == ARM64Assembler::JumpCompareAndBranchFixedSize))
-                masm->m_assembler.linkJump(m_label, label.m_label, m_type, m_condition, m_is64Bit, m_compareRegister);
-            else if ((m_type == ARM64Assembler::JumpTestBit) || (m_type == ARM64Assembler::JumpTestBitFixedSize))
-                masm->m_assembler.linkJump(m_label, label.m_label, m_type, m_condition, m_bitNumber, m_compareRegister);
-            else
-                masm->m_assembler.linkJump(m_label, label.m_label, m_type, m_condition);
-#else
-            masm->m_assembler.linkJump(m_label, label.m_label);
-#endif
+            if constexpr (AssemblerType::linksJumpsByType) {
+                typename AssemblerType::EmittedJump jump = asEmittedBy<AssemblerType>(masm->m_assembler.buffer().readOnlyData());
+                if ((jump.type == AssemblerType::JumpCompareAndBranch) || (jump.type == AssemblerType::JumpCompareAndBranchFixedSize))
+                    masm->m_assembler.linkJump(m_label, label.m_label, jump.type, jump.condition, jump.is64Bit, jump.compareRegister);
+                else if ((jump.type == AssemblerType::JumpTestBit) || (jump.type == AssemblerType::JumpTestBitFixedSize))
+                    masm->m_assembler.linkJump(m_label, label.m_label, jump.type, jump.condition, jump.bitNumber, jump.compareRegister);
+                else
+                    masm->m_assembler.linkJump(m_label, label.m_label, jump.type, jump.condition);
+            } else
+                masm->m_assembler.linkJump(m_label, label.m_label);
         }
 
-        template<PtrTag tag>
-        void linkThunk(CodeLocationLabel<tag> label, AbstractMacroAssemblerType* masm) const
+        template<PtrTag tag, class AssemblerType>
+        void linkThunk(CodeLocationLabel<tag> label, AbstractMacroAssembler<AssemblerType>* masm) const
         {
-#if CPU(ARM64)
-            if ((m_type == ARM64Assembler::JumpCompareAndBranch) || (m_type == ARM64Assembler::JumpCompareAndBranchFixedSize))
-                masm->m_assembler.linkJumpThunk(m_label, label.dataLocation(), m_type, m_condition, m_is64Bit, m_compareRegister);
-            else if ((m_type == ARM64Assembler::JumpTestBit) || (m_type == ARM64Assembler::JumpTestBitFixedSize))
-                masm->m_assembler.linkJumpThunk(m_label, label.dataLocation(), m_type, m_condition, m_bitNumber, m_compareRegister);
-            else
-                masm->m_assembler.linkJumpThunk(m_label, label.dataLocation(), m_type, m_condition);
-#else
-            Jump target = *this;
-            masm->addLinkTask([=](auto& linkBuffer) {
-                linkBuffer.link(target, label);
-            });
-#endif
+            if constexpr (AssemblerType::linksJumpsByType) {
+                typename AssemblerType::EmittedJump jump = asEmittedBy<AssemblerType>(masm->m_assembler.buffer().readOnlyData());
+                if ((jump.type == AssemblerType::JumpCompareAndBranch) || (jump.type == AssemblerType::JumpCompareAndBranchFixedSize))
+                    masm->m_assembler.linkJumpThunk(m_label, label.dataLocation(), jump.type, jump.condition, jump.is64Bit, jump.compareRegister);
+                else if ((jump.type == AssemblerType::JumpTestBit) || (jump.type == AssemblerType::JumpTestBitFixedSize))
+                    masm->m_assembler.linkJumpThunk(m_label, label.dataLocation(), jump.type, jump.condition, jump.bitNumber, jump.compareRegister);
+                else
+                    masm->m_assembler.linkJumpThunk(m_label, label.dataLocation(), jump.type, jump.condition);
+            } else {
+                Jump target = *this;
+                masm->addLinkTask([=](auto& linkBuffer) {
+                    linkBuffer.link(target, label);
+                });
+            }
         }
+
+        template<MacroAssemblerFront Front> void link(Front& front) const { front.linkToHere(*this); }
+        template<MacroAssemblerFront Front> void link(Front* front) const { front->linkToHere(*this); }
+        template<MacroAssemblerFront Front> void linkTo(Label label, Front& front) const { front.linkToLabel(*this, label); }
+        template<MacroAssemblerFront Front> void linkTo(Label label, Front* front) const { front->linkToLabel(*this, label); }
 
         bool isSet() const { return m_label.isSet(); }
 
@@ -829,8 +1093,8 @@ public:
 
         operator Jump&() { return m_jump; }
 
-        template<PtrTag tag>
-        void linkThunk(CodeLocationLabel<tag> label, AbstractMacroAssemblerType* masm) const
+        template<PtrTag tag, class AssemblerType>
+        void linkThunk(CodeLocationLabel<tag> label, AbstractMacroAssembler<AssemblerType>* masm) const
         {
             m_jump.linkThunk(label, masm);
         }
@@ -854,27 +1118,34 @@ public:
                 append(jump);
         }
 
-        void link(AbstractMacroAssemblerType& masm) const { link(&masm); }
-        void link(AbstractMacroAssemblerType* masm) const
+        template<class AssemblerType>
+        void link(AbstractMacroAssembler<AssemblerType>& masm) const { link(&masm); }
+        template<class AssemblerType>
+        void link(AbstractMacroAssembler<AssemblerType>* masm) const
         {
             size_t size = m_jumps.size();
             for (size_t i = 0; i < size; ++i)
                 m_jumps[i].link(masm);
         }
         
-        void linkTo(Label label, AbstractMacroAssemblerType* masm) const
+        template<class AssemblerType>
+        void linkTo(Label label, AbstractMacroAssembler<AssemblerType>* masm) const
         {
             for (auto& jump : m_jumps)
                 jump.linkTo(label, masm);
         }
 
-        template<PtrTag tag>
-        void linkThunk(CodeLocationLabel<tag> label, AbstractMacroAssemblerType* masm) const
+        template<PtrTag tag, class AssemblerType>
+        void linkThunk(CodeLocationLabel<tag> label, AbstractMacroAssembler<AssemblerType>* masm) const
         {
             for (auto& jump : m_jumps)
                 jump.linkThunk(label, masm);
         }
         
+        template<MacroAssemblerFront Front> void link(Front& front) const { front.linkToHere(*this); }
+        template<MacroAssemblerFront Front> void link(Front* front) const { front->linkToHere(*this); }
+        template<MacroAssemblerFront Front> void linkTo(Label label, Front* front) const { front->linkToLabel(*this, label); }
+
         void append(Jump jump)
         {
             if (jump.isSet())
@@ -907,6 +1178,142 @@ public:
         JumpVector m_jumps;
     };
 
+    struct FreeListRefill {
+        Jump isExhausted;
+        Label hasRoom;
+        RegisterID result { RegisterID::InvalidGPRReg };
+        RegisterID allocator { RegisterID::InvalidGPRReg };
+        RegisterID scratch { RegisterID::InvalidGPRReg };
+    };
+
+    template<typename T, typename U>
+    static ptrdiff_t differenceBetween(T from, U to)
+    {
+        return static_cast<int>(to.m_label.offset() - from.m_label.offset());
+    }
+
+    template<PtrTag aTag, PtrTag bTag>
+    static ptrdiff_t differenceBetweenCodePtr(const CodePtr<aTag>& a, const CodePtr<bTag>& b)
+    {
+        return b.template dataLocation<ptrdiff_t>() - a.template dataLocation<ptrdiff_t>();
+    }
+};
+
+class AbstractMacroAssemblerBase : public MacroAssemblerOperands {
+    WTF_MAKE_TZONE_NON_HEAP_ALLOCATABLE(AbstractMacroAssemblerBase);
+public:
+    const AssemblerPolicy& policy() const { return m_policy; }
+    const RuntimeLayout& runtimeLayout() const { return *m_policy.runtimeLayout; }
+
+    // Incremented whenever a label is bound or a jump is linked at the current location. If neither this
+    // nor the code size changed since an earlier point, the current location is reached from that point
+    // only by falling through.
+    unsigned boundLabelCount() const { return m_boundLabelCount; }
+
+    [[nodiscard]] static bool addToDistance32(std::span<uint8_t> word, int64_t distance)
+    {
+        RELEASE_ASSERT(word.size() == sizeof(int32_t));
+        int64_t sum = static_cast<int64_t>(WTF::unalignedLoad<int32_t>(word.data())) + distance;
+        if (!isRepresentableAs<int32_t>(sum))
+            return false;
+        WTF::unalignedStore<int32_t>(word.data(), static_cast<int32_t>(sum));
+        return true;
+    }
+
+protected:
+    uint32_t random()
+    {
+        if (!m_randomSource)
+            initializeRandom();
+        return m_randomSource->getUint32();
+    }
+    bool blindsConstants() const { return m_policy.blindsConstants; }
+
+    void appendWideImmediate(uint32_t offset, ImmediateProvenance provenance, uint64_t value)
+    {
+        bool isPointer = provenance == ImmediateProvenance::Pointer && value;
+        bool fitsInt32 = static_cast<int64_t>(value) == static_cast<int32_t>(value);
+        bool fitsUInt32 = value == static_cast<uint32_t>(value);
+        if (!isPointer && (fitsInt32 || fitsUInt32))
+            return;
+
+        WideImmediate immediate { offset, provenance, value };
+        if (!m_wideImmediates.isEmpty() && m_wideImmediates.last() == immediate)
+            return;
+        m_wideImmediates.append(immediate);
+    }
+
+    void didEmitPatchablePointer()
+    {
+        if (m_policy.recordsProcessAddresses) [[unlikely]]
+            ++m_patchablePointerCount;
+    }
+
+    ALWAYS_INLINE void invalidateAllTempRegisters()
+    {
+        m_tempRegistersValidBits = 0;
+    }
+
+    ALWAYS_INLINE bool isTempRegisterValid(unsigned registerMask)
+    {
+        return (m_tempRegistersValidBits & registerMask);
+    }
+
+    ALWAYS_INLINE void clearTempRegisterValid(unsigned registerMask)
+    {
+        m_tempRegistersValidBits &=  ~registerMask;
+    }
+
+    ALWAYS_INLINE void setTempRegisterValid(unsigned registerMask)
+    {
+        m_tempRegistersValidBits |= registerMask;
+    }
+
+    friend class AllowMacroScratchRegisterUsage;
+    friend class AllowMacroScratchRegisterUsageIf;
+    template<typename T> friend class DisallowMacroScratchRegisterUsage;
+    friend class MacroAssemblerOperands::Jump;
+    friend class MacroAssemblerOperands::Label;
+
+    AssemblerPolicy m_policy { AssemblerPolicy::forJIT() };
+    unsigned m_tempRegistersValidBits { 0 };
+    unsigned m_boundLabelCount { 0 };
+    bool m_allowScratchRegister { true };
+
+private:
+    JSC_FRIEND_CLASS_OF_EITHER_CPU(LinkBuffer);
+
+    JS_EXPORT_PRIVATE void initializeRandom();
+
+    std::optional<WeakRandom> m_randomSource;
+    unsigned m_patchablePointerCount { 0 };
+    Vector<WideImmediate> m_wideImmediates;
+};
+
+template <class AssemblerType>
+class AbstractMacroAssembler : public AbstractMacroAssemblerBase {
+public:
+    typedef AbstractMacroAssembler<AssemblerType> AbstractMacroAssemblerType;
+    typedef AssemblerType AssemblerType_T;
+    using LinkBufferType = std::conditional_t<AssemblerType::isOfThisCPU, LinkBuffer, LinkBufferOfOtherCPU>;
+    JSC_FRIEND_CLASS_OF_EITHER_CPU(SuppressRegisterAllocationValidation);
+
+    typedef typename AssemblerType::SPRegisterID SPRegisterID;
+
+    static constexpr RegisterID firstRegister() { return AssemblerType::firstRegister(); }
+    static constexpr RegisterID lastRegister() { return AssemblerType::lastRegister(); }
+    static constexpr unsigned numberOfRegisters() { return AssemblerType::numberOfRegisters(); }
+    static ASCIILiteral gprName(RegisterID id) { return AssemblerType::gprName(id); }
+
+    static constexpr SPRegisterID firstSPRegister() { return AssemblerType::firstSPRegister(); }
+    static constexpr SPRegisterID lastSPRegister() { return AssemblerType::lastSPRegister(); }
+    static constexpr unsigned numberOfSPRegisters() { return AssemblerType::numberOfSPRegisters(); }
+    static ASCIILiteral sprName(SPRegisterID id) { return AssemblerType::sprName(id); }
+
+    static constexpr FPRegisterID firstFPRegister() { return AssemblerType::firstFPRegister(); }
+    static constexpr FPRegisterID lastFPRegister() { return AssemblerType::lastFPRegister(); }
+    static constexpr unsigned numberOfFPRegisters() { return AssemblerType::numberOfFPRegisters(); }
+    static ASCIILiteral fprName(FPRegisterID id) { return AssemblerType::fprName(id); }
 
     // Section 3: Misc admin methods
 #if ENABLE(DFG_JIT)
@@ -940,9 +1347,8 @@ public:
     {
         RELEASE_ASSERT(!m_assembler.codeSize());
         m_policy = policy;
-#if CPU(X86_64)
-        m_assembler.setRecordsJumps(policy.recordsLinkedSites || policy.shortensJumps);
-#endif
+        if constexpr (requires { m_assembler.setRecordsJumps(true); })
+            m_assembler.setRecordsJumps(policy.recordsLinkedSites || policy.shortensJumps);
     }
 
     // Marks the current code offset for bookkeeping such as comments and size statistics. Unlike the
@@ -953,11 +1359,6 @@ public:
         result.m_label = m_assembler.labelIgnoringWatchpoints();
         return result;
     }
-
-    // Incremented whenever a label is bound or a jump is linked at the current location. If neither this
-    // nor the code size changed since an earlier point, the current location is reached from that point
-    // only by falling through.
-    unsigned boundLabelCount() const { return m_boundLabelCount; }
 
     void padBeforePatch()
     {
@@ -1046,18 +1447,6 @@ public:
             checkRegisterAllocationAgainstBranchRange(jump.label().m_label.offset(), debugOffset());
     }
 #endif
-
-    template<typename T, typename U>
-    static ptrdiff_t differenceBetween(T from, U to)
-    {
-        return AssemblerType::getDifferenceBetweenLabels(from.m_label, to.m_label);
-    }
-
-    template<PtrTag aTag, PtrTag bTag>
-    static ptrdiff_t differenceBetweenCodePtr(const CodePtr<aTag>& a, const CodePtr<bTag>& b)
-    {
-        return b.template dataLocation<ptrdiff_t>() - a.template dataLocation<ptrdiff_t>();
-    }
 
     unsigned debugOffset() { return m_assembler.debugOffset(); }
 
@@ -1160,13 +1549,13 @@ public:
     template<typename Functor>
     void addLinkTask(const Functor& functor)
     {
-        m_linkTasks.append(createSharedTask<void(LinkBuffer&)>(functor));
+        m_linkTasks.append(createSharedTask<void(LinkBufferType&)>(functor));
     }
 
     template<typename Functor>
     void addLateLinkTask(const Functor& functor) // Run after all link tasks
     {
-        m_lateLinkTasks.append(createSharedTask<void(LinkBuffer&)>(functor));
+        m_lateLinkTasks.append(createSharedTask<void(LinkBufferType&)>(functor));
     }
 
 #if COMPILER(GCC)
@@ -1179,19 +1568,19 @@ public:
 
     void emitNops(size_t memoryToFillWithNopsInBytes)
     {
-#if CPU(ARM64)
-        constexpr size_t nopSize = 4;
-        RELEASE_ASSERT(memoryToFillWithNopsInBytes % nopSize == 0);
-        for (unsigned i = 0; i < memoryToFillWithNopsInBytes / nopSize; ++i)
-            m_assembler.nop();
-#else
-        AssemblerBuffer& buffer = m_assembler.buffer();
-        size_t startCodeSize = buffer.codeSize();
-        size_t targetCodeSize = startCodeSize + memoryToFillWithNopsInBytes;
-        buffer.ensureSpace(memoryToFillWithNopsInBytes);
-        AssemblerType::fillNops(static_cast<char*>(buffer.data()) + startCodeSize, memoryToFillWithNopsInBytes);
-        buffer.setCodeSize(targetCodeSize);
-#endif
+        if constexpr (AssemblerType::linksJumpsByType) {
+            constexpr size_t nopSize = 4;
+            RELEASE_ASSERT(memoryToFillWithNopsInBytes % nopSize == 0);
+            for (unsigned i = 0; i < memoryToFillWithNopsInBytes / nopSize; ++i)
+                m_assembler.nop();
+        } else {
+            AssemblerBuffer& buffer = m_assembler.buffer();
+            size_t startCodeSize = buffer.codeSize();
+            size_t targetCodeSize = startCodeSize + memoryToFillWithNopsInBytes;
+            buffer.ensureSpace(memoryToFillWithNopsInBytes);
+            AssemblerType::fillNops(static_cast<char*>(buffer.data()) + startCodeSize, memoryToFillWithNopsInBytes);
+            buffer.setCodeSize(targetCodeSize);
+        }
     }
 
     ALWAYS_INLINE void tagReturnAddress() { }
@@ -1299,48 +1688,19 @@ protected:
         unsigned m_validBit;
     };
 
-    ALWAYS_INLINE void invalidateAllTempRegisters()
-    {
-        m_tempRegistersValidBits = 0;
-    }
-
-    ALWAYS_INLINE bool isTempRegisterValid(unsigned registerMask)
-    {
-        return (m_tempRegistersValidBits & registerMask);
-    }
-
-    ALWAYS_INLINE void clearTempRegisterValid(unsigned registerMask)
-    {
-        m_tempRegistersValidBits &=  ~registerMask;
-    }
-
-    ALWAYS_INLINE void setTempRegisterValid(unsigned registerMask)
-    {
-        m_tempRegistersValidBits |= registerMask;
-    }
-
     void commentImpl(String&& str) { m_comments.append({ offsetMarkerLabel(), WTF::move(str) }); }
-
-    friend class AllowMacroScratchRegisterUsage;
-    friend class AllowMacroScratchRegisterUsageIf;
-    template<typename T> friend class DisallowMacroScratchRegisterUsage;
-    unsigned m_tempRegistersValidBits;
-    unsigned m_boundLabelCount { 0 };
-    bool m_allowScratchRegister { true };
 
     Vector<std::pair<Label, String>> m_comments;
 
-    Vector<Ref<SharedTask<void(LinkBuffer&)>>> m_linkTasks;
-    Vector<Ref<SharedTask<void(LinkBuffer&)>>> m_lateLinkTasks;
+    Vector<Ref<SharedTask<void(LinkBufferType&)>>> m_linkTasks;
+    Vector<Ref<SharedTask<void(LinkBufferType&)>>> m_lateLinkTasks;
 
-    friend class LinkBuffer;
+    JSC_FRIEND_CLASS_OF_EITHER_CPU(LinkBuffer);
+    friend class MacroAssemblerOperands::Jump;
+    friend class MacroAssemblerOperands::Label;
 }; // class AbstractMacroAssembler
 
-template <class AssemblerType>
-inline typename AbstractMacroAssembler<AssemblerType>::BaseIndex
-AbstractMacroAssembler<AssemblerType>::Address::indexedBy(
-    typename AbstractMacroAssembler<AssemblerType>::RegisterID index,
-    typename AbstractMacroAssembler<AssemblerType>::Scale scale) const
+inline MacroAssemblerOperands::BaseIndex MacroAssemblerOperands::Address::indexedBy(RegisterID index, Scale scale) const
 {
     return BaseIndex(base, index, scale, offset);
 }

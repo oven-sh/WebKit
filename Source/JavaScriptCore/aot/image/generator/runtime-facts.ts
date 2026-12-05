@@ -1,5 +1,5 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { basename, join, resolve } from "node:path";
+import { basename, join, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
 
 const compilerDirectories = [
@@ -16,6 +16,15 @@ const compilerDirectories = [
 ];
 const runtimeHeadersWithNamedOffsets = ["runtime/AOTAsyncAwaitConditions.h"];
 const instanceLayoutHeader = "runtime/AOTInstanceLayout.h";
+const layoutToldByRuntimeHeader = "jit/RuntimeLayout.h";
+const namespaceOfFolder = new Map([
+  ["aot", "AOT"],
+  ["b3", "B3"],
+  ["ffi", "FFI"],
+  ["jit", "AOT"],
+  ["wasm", "Wasm"],
+  ["yarr", "Yarr"],
+]);
 const factsFile = "AOTRuntimeFactsOfLayouts.def";
 const includesFile = "AOTRuntimeFactsOfLayoutsIncludes.h";
 const leftOutFile = "aot/image/AOTRuntimeFactsLeftOut.txt";
@@ -40,6 +49,11 @@ const patterns: {
     pattern: /\b(AOT_INSTANCE_(?:PREFIX_)?OFFSET)\(\s*([\w.[\]]+)\s*\)/g,
     expression: match => `${match[1]}(${match[2]})`,
     owner: () => "Instance",
+  },
+  {
+    pattern: /\b(MarkedBlock|MarkedSpace|PreciseAllocation)::([a-z]\w*)\b(?!\s*[(<])/g,
+    expression: match => `${match[1]}::${match[2]}`,
+    owner: match => match[1]!,
   },
 ];
 
@@ -94,7 +108,10 @@ function forEachLineWithGuard(text: string, visit: (line: string, guard: string)
   for (const line of text.split("\n")) {
     const directive = /^\s*#\s*(if|ifdef|ifndef|elif|else|endif)\b\s*(.*?)\s*(?:\/\/.*)?$/.exec(line);
     if (!directive) {
-      const conditions = frames.map(conditionOf).filter(condition => condition !== "ENABLE(AOT)");
+      // Every platform lists the same facts, so that one can be compared with another.
+      const conditions = frames
+        .map(conditionOf)
+        .filter(condition => condition !== "ENABLE(AOT)" && !/\b(?:TARGET_CPU|CPU|OS)\(|\bJSC_COMPILES_FOR_THIS_CPU\b/.test(condition));
       visit(line, conditions.length ? allOf(conditions) : "");
       continue;
     }
@@ -111,7 +128,7 @@ function forEachLineWithGuard(text: string, visit: (line: string, guard: string)
   }
 }
 
-function collectRuntimeFacts(javaScriptCore: string): RuntimeFacts {
+function collectRuntimeFacts(javaScriptCore: string, generatorsSharedWithJITs: string[]): RuntimeFacts {
   const leftOutPath = join(javaScriptCore, leftOutFile);
   const leftOut = new Set(
     (existsSync(leftOutPath) ? readFileSync(leftOutPath, "utf8") : "")
@@ -119,11 +136,23 @@ function collectRuntimeFacts(javaScriptCore: string): RuntimeFacts {
       .filter(line => line && !line.startsWith("#"))
       .map(line => line.split(" | ")[0]!),
   );
+  const told = new Map<string, string>();
+  for (const [, name, value] of readFileSync(join(javaScriptCore, layoutToldByRuntimeHeader), "utf8").matchAll(
+    /^    macro\(\w+, (\w+), (.*)\)(?: \\)?$/gm,
+  )) {
+    for (const { pattern, expression } of patterns) {
+      const [match] = value!.matchAll(pattern);
+      if (match?.[0] === value!.replace(/^Wasm::/, "") || match?.[0] === value) told.set(expression(match).replace(/^Wasm::/, ""), name!);
+    }
+  }
+  const errors = new Set<string>();
   const owners = new Map<string, string>();
+  const namespaces = new Map<string, string>();
   const guards = new Map<string, Set<string>>();
   const sources = [
     ...compilerDirectories.flatMap(directory => filesUnder(join(javaScriptCore, "aot", directory), isCompilerSource)),
     ...runtimeHeadersWithNamedOffsets.map(header => join(javaScriptCore, "aot", header)),
+    ...generatorsSharedWithJITs,
   ];
   for (const file of sources) {
     forEachLineWithGuard(readFileSync(file, "utf8"), (line, guard) => {
@@ -131,7 +160,15 @@ function collectRuntimeFacts(javaScriptCore: string): RuntimeFacts {
       for (const { pattern, expression, owner } of patterns) {
         for (const match of code.matchAll(pattern)) {
           const text = expression(match);
-          if (leftOut.has(text)) continue;
+          if (leftOut.has(`${basename(file)}: ${text}`) || leftOut.has(text)) continue;
+          const member = told.get(text.replace(/^Wasm::/, ""));
+          if (member) {
+            if (!/^\s*static_assert\(/.test(code))
+              errors.add(`${file}: ${text} is not the same on every platform. Read RuntimeLayout::${member}.`);
+            continue;
+          }
+          const namespace = namespaceOfFolder.get(relative(javaScriptCore, file).split(sep)[0]!)!;
+          if (!namespaces.has(text) || namespace === "AOT") namespaces.set(text, namespace);
           owners.set(text, owner(match));
           if (!guards.has(text)) guards.set(text, new Set());
           guards.get(text)!.add(guard);
@@ -139,11 +176,13 @@ function collectRuntimeFacts(javaScriptCore: string): RuntimeFacts {
       }
     });
   }
+  if (errors.size) throw new Error([...errors].join("\n"));
   forEachLineWithGuard(readFileSync(join(javaScriptCore, "aot", instanceLayoutHeader), "utf8"), (line, guard) => {
     const constant = /^    static constexpr \w+ (\w+) = /.exec(line);
     if (!constant) return;
     const text = `InstanceLayout::${constant[1]}`;
     owners.set(text, "InstanceLayout");
+    namespaces.set(text, "AOT");
     if (!guards.has(text)) guards.set(text, new Set());
     guards.get(text)!.add(guard);
   });
@@ -156,15 +195,17 @@ function collectRuntimeFacts(javaScriptCore: string): RuntimeFacts {
     }
   }
   const includes = new Set<string>();
-  for (const owner of owners.values()) {
+  for (const [text, owner] of owners) {
+    const namespace = namespaces.get(text)!;
     for (const part of owner.replace(/<.*/, "").split("::")) {
-      const named = [`${part}.h`, `AOT${part}.h`, `Yarr${part}.h`].filter(header => headers.has(header));
-      const declaring = named.length ? [] : (headersDeclaring.get(part) ?? []);
+      const named = [`${part}.h`, `${namespace}${part}.h`, `Yarr${part}.h`].filter(header => headers.has(header));
+      const declaring = named.length || namespace !== "AOT" ? [] : (headersDeclaring.get(part) ?? []);
       if (declaring.length > 1) throw new Error(`${part} is declared in ${declaring.join(" and in ")}`);
       for (const header of [...named, ...declaring]) includes.add(header);
     }
   }
-  const byGuard = new Map<string, string[]>();
+  const byGuard = new Map<string, { facts: string; constants: string }>();
+  let numberOfConstants = 0;
   for (const text of [...owners.keys()].sort(byCodeUnit)) {
     const seen = guards.get(text)!;
     const guard = seen.has("")
@@ -173,22 +214,35 @@ function collectRuntimeFacts(javaScriptCore: string): RuntimeFacts {
           .sort(byCodeUnit)
           .map(one => (seen.size > 1 ? `(${one})` : one))
           .join(" || ");
-    if (!byGuard.has(guard)) byGuard.set(guard, []);
-    byGuard.get(guard)!.push(`AOT_RUNTIME_FACT("${text}", static_cast<uint32_t>(${text}))\n`);
+    if (!byGuard.has(guard)) byGuard.set(guard, { facts: "", constants: "" });
+    const block = byGuard.get(guard)!;
+    const namespace = namespaces.get(text)!;
+    let value = text;
+    if (namespace !== "AOT") {
+      const constant = `runtimeFact${numberOfConstants++}`;
+      block.constants += `namespace JSC::${namespace} { static constexpr auto ${constant} = ${text}; }\n`;
+      value = `${namespace}::${constant}`;
+    }
+    block.facts += `AOT_RUNTIME_FACT("${text}", asWord(${value}))\n`;
   }
   const head = "// Generated by aot/image/generator/runtime-facts.ts from the sources of the compiler. Do not edit.\n";
-  const blocks = [...byGuard.keys()].sort(byCodeUnit).map(guard => {
-    const lines = byGuard.get(guard)!.join("");
-    return guard ? `#if ${guard}\n${lines}#endif\n` : lines;
-  });
+  const blocks = (part: "facts" | "constants"): string =>
+    [...byGuard.keys()]
+      .sort(byCodeUnit)
+      .map(guard => {
+        const lines = byGuard.get(guard)![part];
+        return guard && lines ? `#if ${guard}\n${lines}#endif\n` : lines;
+      })
+      .join("");
   return {
-    facts: head + blocks.join(""),
+    facts: head + blocks("facts"),
     includes:
       head +
       [...includes]
         .sort(byCodeUnit)
         .map(header => `#include "${header}"\n`)
-        .join(""),
+        .join("") +
+      blocks("constants"),
   };
 }
 
@@ -197,17 +251,18 @@ function writeIfChanged(path: string, text: string): void {
   writeFileSync(path, text);
 }
 
-const { values } = parseArgs({
+const { values, positionals } = parseArgs({
   strict: true,
+  allowPositionals: true,
   options: { "javascriptcore": { type: "string" }, "out": { type: "string" } },
 });
 if (values.javascriptcore === undefined || values.out === undefined) {
   console.error(
-    "usage: <bun or node> aot/image/generator/runtime-facts.ts --javascriptcore <Source/JavaScriptCore> --out <dir>",
+    "usage: <bun or node> aot/image/generator/runtime-facts.ts --javascriptcore <Source/JavaScriptCore> --out <dir> <generator shared with the JITs>..",
   );
   process.exit(1);
 }
-const { facts, includes } = collectRuntimeFacts(resolve(values.javascriptcore));
+const { facts, includes } = collectRuntimeFacts(resolve(values.javascriptcore), positionals);
 mkdirSync(values.out, { recursive: true });
 writeIfChanged(join(values.out, factsFile), facts);
 writeIfChanged(join(values.out, includesFile), includes);

@@ -34,6 +34,8 @@
 #include "CompilerTimingScope.h"
 #include "LinkBuffer.h"
 
+#include "TargetCPUBegin.h"
+
 namespace JSC { namespace B3 {
 
 Compilation compile(Procedure& proc)
@@ -50,6 +52,8 @@ Compilation compile(Procedure& proc)
 }
 
 } } // namespace JSC::B3
+
+#include "TargetCPUEnd.h"
 
 #endif // ENABLE(B3_JIT)
 

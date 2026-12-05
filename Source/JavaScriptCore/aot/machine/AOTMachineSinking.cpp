@@ -10,7 +10,9 @@
 
 #include <algorithm>
 
-namespace JSC { namespace AOT { namespace Machine {
+#include "TargetCPUBegin.h"
+
+namespace JSC { namespace AOT { namespace Machine { namespace ON_TARGET_CPU {
 
 static bool canSinkIntoRareRegion(const Operation* operation)
 {
@@ -165,6 +167,8 @@ void BackwardScan::noteRegionOfUse(Operation* value, const Block* user)
         regionOfUses = region;
 }
 
-} } } // namespace JSC::AOT::Machine
+} } } } // namespace JSC::AOT::Machine::ON_TARGET_CPU
+
+#include "TargetCPUEnd.h"
 
 #endif // ENABLE(AOT)

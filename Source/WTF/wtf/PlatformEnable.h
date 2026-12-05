@@ -1027,6 +1027,15 @@
 #define ENABLE_YARR_JIT_UNICODE_CAN_INCREMENT_INDEX_FOR_NON_BMP 1
 #endif
 
+/* The ahead-of-time compiler also writes code for the one of X86_64 and ARM64 that it does not run on (JavaScriptCore's TargetCPU.h). */
+#if !defined(ENABLE_AOT_CROSS_COMPILATION)
+#if ENABLE(AOT) && !CPU(ARM64E) && !defined(BUN_HARDENED)
+#define ENABLE_AOT_CROSS_COMPILATION 1
+#else
+#define ENABLE_AOT_CROSS_COMPILATION 0
+#endif
+#endif
+
 /* Something emits machine code through jit/'s helpers: a JIT tier, or the back end of the ahead-of-time compiler. */
 #if ENABLE(JIT) || ENABLE(B3_JIT) || ENABLE(YARR_JIT)
 #define ENABLE_CODE_GENERATION 1

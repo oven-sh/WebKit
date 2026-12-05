@@ -73,7 +73,7 @@ static constexpr JSTypeRange typedArrayTypes { static_cast<JSType>(FirstTypedArr
 
 constexpr int32_t hasNoBoxedCallEntry = UINT8_MAX;
 static_assert(StubWords::numberOfBoxedCallEntries < hasNoBoxedCallEntry);
-constexpr int32_t offsetOfBoxedCallTable = Instance::offsetOfBoxedCalls();
+constexpr PerCPU<int32_t> offsetOfBoxedCallTable { Instance::offsetOfBoxedCalls() };
 constexpr StubRegister boxedCallEntryRegister = StubRegister::T9;
 constexpr int32_t mostValuesMovedByShiftInStub = 16;
 constexpr int32_t mostValuesMovedBySpliceInStub = 256;
@@ -87,7 +87,7 @@ void emitBoxedCallDispatch(StubAssembler& jit, const CallRegisters& registers, u
     const GPRReg executable = registers.scratch;
     const GPRReg entry = jit.allocateScratch(boxedCallEntryRegister);
     RELEASE_ASSERT(noOverlap(executable, registers.word, entry, instanceGPR, calleeGPR, thisGPR, argumentGPR(0), argumentGPR(1), argumentGPR(2), argumentGPR(3)));
-    constexpr unsigned numberOfForms = descriptorOf(StubFamily::CallBoxedBuiltin).numberOfForms;
+    const unsigned numberOfForms = descriptorOf(StubFamily::CallBoxedBuiltin).numberOfForms;
 
     const Address indexOfBoxedCall(executable, NativeExecutable::offsetOfIndexOfBoxedCall());
     Label isLookedUp = jit.label();
@@ -197,8 +197,8 @@ static void emitArrayIsArray(StubAssembler& jit, GPRReg scratch, JumpList& calls
 
 static void emitObjectIs(StubAssembler& jit, GPRReg scratch, JumpList& callsHostFunction)
 {
-    constexpr GPRReg first = argumentGPR(0);
-    constexpr GPRReg second = argumentGPR(1);
+    const GPRReg first = argumentGPR(0);
+    const GPRReg second = argumentGPR(1);
     Jump hasSameBits = jit.branch64(CCallHelpers::Equal, first, second);
     callsHostFunction.append(jit.branchIfNumber(first));
     JumpList differs;
@@ -215,7 +215,7 @@ static void emitObjectIs(StubAssembler& jit, GPRReg scratch, JumpList& callsHost
 
 static void emitObjectFreeze(StubAssembler& jit, GPRReg scratch, JumpList& callsHostFunction)
 {
-    constexpr GPRReg object = argumentGPR(0);
+    const GPRReg object = argumentGPR(0);
     constexpr LayoutData bitsThatForbid = [] {
         LayoutData bits { };
         bits.impossibleMutationsRaw = OptionSet<ObjectMutation>(ObjectMutation::ChangeIntegrity).toRaw();
@@ -255,7 +255,7 @@ static void emitObjectHasOwnProperty(StubAssembler& jit, GPRReg scratch, JumpLis
 static void emitObjectIntegrityTest(StubAssembler& jit, GPRReg scratch, JumpList& callsHostFunction)
 {
     const bool testsExtensibility = static_cast<BoxedCallForm>(jit.key().form()) == BoxedCallForm::ObjectIsExtensible;
-    constexpr GPRReg object = argumentGPR(0);
+    const GPRReg object = argumentGPR(0);
     JumpList isNoObject;
     isNoObject.append(jit.branchIfNotCell(object));
     jit.load8(Address(object, JSCell::typeInfoTypeOffset()), scratch);
@@ -280,7 +280,7 @@ static void emitObjectIntegrityTest(StubAssembler& jit, GPRReg scratch, JumpList
 static void emitIsNaN(StubAssembler& jit, GPRReg scratch, JumpList& callsHostFunction)
 {
     constexpr uint64_t infinityWithoutSign = std::bit_cast<uint64_t>(std::numeric_limits<double>::infinity()) << 1;
-    constexpr GPRReg value = argumentGPR(0);
+    const GPRReg value = argumentGPR(0);
     Jump isInt32 = jit.branchIfInt32(value);
     callsHostFunction.append(jit.branchIfNotNumber(value));
     jit.move(value, scratch);
@@ -503,7 +503,7 @@ static void emitDateGetTime(StubAssembler& jit, GPRReg, JumpList&)
 
 static void emitObjectGetPrototypeOf(StubAssembler& jit, GPRReg scratch, JumpList& callsHostFunction)
 {
-    constexpr GPRReg object = argumentGPR(0);
+    const GPRReg object = argumentGPR(0);
     const GPRReg prototype = scratch;
     callsHostFunction.append(jit.branchIfNotCell(object));
     callsHostFunction.append(jit.branchIfNotObject(object));
@@ -521,7 +521,7 @@ static void emitObjectGetPrototypeOf(StubAssembler& jit, GPRReg scratch, JumpLis
 
 static void emitJSONStringify(StubAssembler& jit, GPRReg scratch, JumpList& callsHostFunction)
 {
-    constexpr GPRReg value = argumentGPR(0);
+    const GPRReg value = argumentGPR(0);
     if (jit.key().count() == 2)
         callsHostFunction.append(jit.branchIfNotOther(argumentGPR(1), scratch));
     Jump isNotCell = jit.branchIfNotCell(value);
@@ -576,7 +576,7 @@ static void emitStringTrim(StubAssembler& jit, GPRReg scratch, JumpList& callsHo
 
 static void emitArraySearch(StubAssembler& jit, GPRReg scratch, JumpList& callsHostFunction)
 {
-    constexpr GPRReg searched = argumentGPR(0);
+    const GPRReg searched = argumentGPR(0);
     const GPRReg cursor = jit.reuseScratch(StubRegister::A1);
     const GPRReg flags = jit.reuseScratch(StubRegister::A2);
     const GPRReg element = jit.reuseScratch(StubRegister::A3);
@@ -816,8 +816,8 @@ static void emitObjectSetPrototypeOf(StubAssembler& jit, GPRReg scratch, JumpLis
 {
     static_assert(sizeof(PrototypeTransition) == 16 && hasOneBitSet(numberOfPrototypeTransitions));
     static_assert(indexOfPrototypeTransition(5 << prototypeTransitionHashShift, 3 << prototypeTransitionHashShift) == 6);
-    constexpr GPRReg object = argumentGPR(0);
-    constexpr GPRReg prototype = argumentGPR(1);
+    const GPRReg object = argumentGPR(0);
+    const GPRReg prototype = argumentGPR(1);
     const GPRReg transition = scratch;
     const GPRReg structureID = jit.allocateScratch(StubRegister::T11);
     RELEASE_ASSERT(noOverlap(object, prototype, transition, structureID, calleeGPR, thisGPR, instanceGPR));
@@ -1053,7 +1053,7 @@ static void returnNewArray(StubAssembler& jit, const NewArrayRegisters& register
 static void concatPlainArrays(StubAssembler& jit, GPRReg scratch, JumpList& isLeftToOperation)
 {
     static_assert(areDistinctOnEveryISA(StubRegister::A0, StubRegister::A1, StubRegister::A2, StubRegister::A3, StubRegister::A5, StubRegister::T13));
-    constexpr GPRReg second = argumentGPR(0);
+    const GPRReg second = argumentGPR(0);
     const GPRReg kind = jit.clobberRegister(calleeGPR);
     const GPRReg allocator = jit.reuseScratch(StubRegister::A1);
     const GPRReg storage = jit.reuseScratch(StubRegister::A2);
@@ -1115,7 +1115,7 @@ static void concatPlainArrays(StubAssembler& jit, GPRReg scratch, JumpList& isLe
 
 static void emitArrayConcat(StubAssembler& jit, GPRReg scratch, JumpList& callsHostFunction)
 {
-    constexpr GPRReg argument = argumentGPR(0);
+    constexpr PerCPUGPR argument { argumentGPR(0) };
     static_assert(argument == operationArgumentGPR(0) && noOverlap(thisGPR, operationArgumentGPR(1), operationArgumentGPR(2)));
     callsHostFunction.append(branchIfNotPristine(jit, thisGPR));
     checkCalleeRealm(jit, scratch, callsHostFunction);
@@ -1220,8 +1220,8 @@ static void emitArraySplice(StubAssembler& jit, GPRReg scratch, JumpList& callsH
 
     static_assert(areDistinctOnEveryISA(StubRegister::A0, StubRegister::A1, StubRegister::A2, StubRegister::A3, StubRegister::A5, StubRegister::T13));
     const bool inserts = count == 3;
-    constexpr GPRReg start = argumentGPR(0);
-    constexpr GPRReg deleteCount = argumentGPR(1);
+    const GPRReg start = argumentGPR(0);
+    const GPRReg deleteCount = argumentGPR(1);
     constexpr GPRReg item = argumentGPR(2);
     const GPRReg kind = jit.clobberRegister(calleeGPR);
     const GPRReg from = jit.reuseScratch(StubRegister::A3);
@@ -1880,7 +1880,7 @@ static void branchUnlessPasses(StubAssembler& jit, ArgumentGuard guard, GPRReg v
 
 static void emitJumpToTarget(StubAssembler& jit, GPRReg scratch, JumpList& callsHostFunction)
 {
-    std::array registers { thisGPR, argumentGPR(0), argumentGPR(1), argumentGPR(2), argumentGPR(3) };
+    std::array<GPRReg, 5> registers { thisGPR, argumentGPR(0), argumentGPR(1), argumentGPR(2), argumentGPR(3) };
     static_assert(registers.size() == BoxedCallEntry::maxArgumentCount + 1);
     const BoxedCallHandler& handler = boxedCallHandlers[jit.key().form()];
     registers[0] = signatureOf(handler.target).operands[0].gpr();
@@ -1896,7 +1896,7 @@ static void emitJumpToTarget(StubAssembler& jit, GPRReg scratch, JumpList& calls
 static void emitPromiseResolve(StubAssembler& jit, GPRReg scratch, JumpList& callsHostFunction)
 {
     const bool hasValue = jit.key().count() == 1;
-    constexpr GPRReg value = argumentGPR(0);
+    const GPRReg value = argumentGPR(0);
     const GPRReg made = jit.clobberRegister(StubRegister::A5);
     const GPRReg allocator = jit.clobberRegister(StubRegister::A2);
     const GPRReg word = jit.clobberRegister(StubRegister::A3);
@@ -1920,11 +1920,11 @@ static void emitPromiseResolve(StubAssembler& jit, GPRReg scratch, JumpList& cal
     }
 
     makesPromise.link(&jit);
-#if CPU(X86_64)
-    if (!hasValue)
-        jit.move(TrustedImm64(JSValue::ValueUndefined), scratch);
-    emitReturnFulfillmentIfTakenInsteadOfPromise(jit, hasValue ? value : scratch, jit.result(), { made, allocator, word });
-#endif
+    if (isX86_64()) {
+        if (!hasValue)
+            jit.move(TrustedImm64(JSValue::ValueUndefined), scratch);
+        emitReturnFulfillmentIfTakenInsteadOfPromise(jit, hasValue ? value : scratch, jit.result(), { made, allocator, word });
+    }
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(allocation.inlineAllocations[static_cast<unsigned>(InlineAllocation::Promise)].allocator)), allocator);
     callsHostFunction.append(jit.branchTestPtr(CCallHelpers::Zero, allocator));
     auto refill = allocateCellWithLateRefill(jit, made, allocator, word, callsHostFunction);
@@ -1952,8 +1952,8 @@ static void emitPromiseReaction(StubAssembler& jit, GPRReg scratch, JumpList& ca
     const bool isCatch = static_cast<BoxedCallForm>(jit.key().form()) == BoxedCallForm::PromiseCatch;
     const bool takesBoth = jit.key().count() == 2;
     const StubKey target = promiseThen(isCatch ? PromiseHandler::OnRejected : PromiseHandler::OnFulfilled);
-    constexpr GPRReg handler = argumentGPR(0);
-    constexpr GPRReg second = argumentGPR(1);
+    const GPRReg handler = argumentGPR(0);
+    const GPRReg second = argumentGPR(1);
     const GPRReg made = jit.clobberRegister(StubRegister::A5);
     const GPRReg allocator = jit.clobberRegister(StubRegister::A2);
     const GPRReg word = jit.clobberRegister(StubRegister::A3);
@@ -1973,15 +1973,15 @@ static void emitPromiseReaction(StubAssembler& jit, GPRReg scratch, JumpList& ca
     callsHostFunction.append(jit.branchTestPtr(CCallHelpers::Zero, allocator));
     auto refill = allocateCellWithLateRefill(jit, made, allocator, word, callsHostFunction);
     jit.load64(Address(instanceGPR, offsetOfPromiseHeader), word);
-#if CPU(ARM64)
-    jit.storePair64(word, ARM64Registers::zr, made, TrustedImm32(0));
-    jit.storePair64(ARM64Registers::zr, ARM64Registers::zr, made, TrustedImm32(JSPromise::offsetOfPacked()));
-#else
-    jit.store64(word, Address(made));
-    jit.store64(TrustedImm32(0), Address(made, JSObject::butterflyOffset()));
-    jit.store64(TrustedImm32(0), Address(made, JSPromise::offsetOfPacked()));
-    jit.store64(TrustedImm32(0), Address(made, JSPromise::offsetOfSlot()));
-#endif
+    if (isARM64()) {
+        jit.storePair64(word, ARM64Registers::zr, made, TrustedImm32(0));
+        jit.storePair64(ARM64Registers::zr, ARM64Registers::zr, made, TrustedImm32(JSPromise::offsetOfPacked()));
+    } else {
+        jit.store64(word, Address(made));
+        jit.store64(TrustedImm32(0), Address(made, JSObject::butterflyOffset()));
+        jit.store64(TrustedImm32(0), Address(made, JSPromise::offsetOfPacked()));
+        jit.store64(TrustedImm32(0), Address(made, JSPromise::offsetOfSlot()));
+    }
     fenceAfterAllocation(jit);
 
     const StubSignature signature = signatureOf(target);
@@ -2052,7 +2052,7 @@ static void emitFirstCallThatFits(StubAssembler& jit, GPRReg scratch, JumpList& 
         if (call.operation)
             jit.jumpToCallOfOperation(*call.operation);
         else {
-            std::array registers { gprOf(operands[0]), gprOf(operands[1]), gprOf(operands[2]) };
+            std::array<GPRReg, 3> registers { gprOf(operands[0]), gprOf(operands[1]), gprOf(operands[2]) };
             checkStubOperands(call.stub, std::span(registers).first(count + 1));
             jit.jumpToStub(call.stub);
         }

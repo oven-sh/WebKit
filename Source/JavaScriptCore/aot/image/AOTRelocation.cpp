@@ -15,41 +15,45 @@
 
 namespace JSC { namespace AOT {
 
-static_assert(sizeOfNearCall == MacroAssembler::relocationSize(RelocationKind::Call) && sizeOfJump == MacroAssembler::relocationSize(RelocationKind::Jump));
-static_assert(MacroAssembler::relocationSize(RelocationKind::Distance32) == sizeof(int32_t) && MacroAssembler::relocationSize(RelocationKind::NumberWord) == sizeof(uint32_t));
-static constexpr size_t reachOfInstanceWord = isARM64() ? static_cast<size_t>(std::numeric_limits<int32_t>::max()) : static_cast<size_t>(MacroAssembler::relocationReach(RelocationKind::InstanceAccess));
+template<typename MacroAssemblerType>
+static constexpr bool hasSizesOf(Architecture cpu)
+{
+    return sizeOfNearCall.on(cpu) == MacroAssemblerType::relocationSize(RelocationKind::Call) && sizeOfJump.on(cpu) == MacroAssemblerType::relocationSize(RelocationKind::Jump)
+        && MacroAssemblerType::relocationSize(RelocationKind::Distance32) == sizeof(int32_t) && MacroAssemblerType::relocationSize(RelocationKind::NumberWord) == sizeof(uint32_t);
+}
+static_assert(hasSizesOf<MacroAssemblerX86_64>(Architecture::X86_64) && hasSizesOf<MacroAssemblerARM64>(Architecture::ARM64));
+static constexpr PerCPU<size_t> reachOfInstanceWord { static_cast<size_t>(MacroAssemblerX86_64::relocationReach(RelocationKind::InstanceAccess)), static_cast<size_t>(std::numeric_limits<int32_t>::max()) };
 static_assert(InstanceLayout::reachAboveInstance <= reachOfInstanceWord && InstanceLayout::reachBelowInstance <= reachOfInstanceWord);
 
 // On ARM64 only LinkBuffer's compaction loop picks the encoding of a jump that was linked inside the assembler, and a jump without an encoding is never linked.
 ImageLinkBuffer::ImageLinkBuffer(ImageAssembler& jit, LinkBuffer::Profile profile)
     : m_end(jit.label())
-    , m_storage(roundUpToMultipleOf<sizeof(uint32_t)>(std::max<size_t>(jit.m_assembler.codeSize() + planBranchIslands(jit), sizeof(uint32_t))))
-    , m_linkBuffer(jit, CodePtr<LinkBufferPtrTag>::fromUntaggedPtr(m_storage.mutableSpan().data()), m_storage.size(), profile)
+    , m_storage(roundUpToMultipleOf<sizeof(uint32_t)>(std::max<size_t>(jit.codeSize() + planBranchIslands(jit), sizeof(uint32_t))))
+    , m_linkBuffer(jit, m_storage.mutableSpan(), profile)
 {
     RELEASE_ASSERT(jit.policy().recordsProcessAddresses);
 }
 
 size_t ImageLinkBuffer::planBranchIslands([[maybe_unused]] CCallHelpers& jit)
 {
-#if CPU(ARM64)
-    const uint32_t reach = jit.policy().branchReach;
-    if (jit.m_assembler.codeSize() <= reach / 2) [[likely]]
-        return 0;
-    m_branchIslands = jit.m_assembler.planBranchIslands(reach);
-    if (m_branchIslands.islands.isEmpty())
-        return 0;
-    m_hasBranchIslands = true;
-    jit.m_assembler.setBranchIslands(&m_branchIslands);
-    return m_branchIslands.size();
-#else
+    if (isARM64()) {
+        const uint32_t reach = jit.policy().branchReach;
+        if (jit.codeSize() <= reach / 2) [[likely]]
+            return 0;
+        m_branchIslands = jit.arm64Assembler().planBranchIslands(reach);
+        if (m_branchIslands.islands.isEmpty())
+            return 0;
+        m_hasBranchIslands = true;
+        jit.arm64Assembler().setBranchIslands(&m_branchIslands);
+        return m_branchIslands.size();
+    }
     return 0;
-#endif
 }
 
 void ImageLinkBuffer::finalize(bool dumpsDisassembly, ASCIILiteral name)
 {
     RELEASE_ASSERT(!didFailToAllocate() && !m_didFinalize);
-    FINALIZE_CODE_IF(dumpsDisassembly, m_linkBuffer, JITThunkPtrTag, nullptr, "%s", name.characters());
+    m_linkBuffer.finalize(dumpsDisassembly, name);
     m_sizeOfCode = m_linkBuffer.offsetOf(m_end);
     m_didFinalize = true;
 }
@@ -69,22 +73,20 @@ Vector<uint8_t> ImageLinkBuffer::takeBytes()
 
 void emitPadding(CCallHelpers& jit)
 {
-#if CPU(X86_64)
-    constexpr uint8_t halt = 0xf4;
-    jit.m_assembler.buffer().putByte(static_cast<int8_t>(halt));
-#else
-    jit.breakpoint();
-#endif
+    if (isX86_64()) {
+        constexpr uint8_t halt = 0xf4;
+        jit.x86Assembler().buffer().putByte(static_cast<int8_t>(halt));
+    } else
+        jit.breakpoint();
 }
 
 void emitUnreachable(CCallHelpers& jit)
 {
-#if CPU(X86_64)
-    constexpr uint8_t undefinedInstruction = 0xd6;
-    jit.m_assembler.buffer().putByte(static_cast<int8_t>(undefinedInstruction));
-#else
-    jit.oops();
-#endif
+    if (isX86_64()) {
+        constexpr uint8_t undefinedInstruction = 0xd6;
+        jit.x86Assembler().buffer().putByte(static_cast<int8_t>(undefinedInstruction));
+    } else
+        jit.oops();
 }
 
 RelocationRecorder::RelocationRecorder(ImageAssembler& jit, const AssemblerPolicy& policy)
@@ -106,7 +108,6 @@ void RelocationRecorder::load64(CodeSymbol symbol, GPRReg dest)
     append(m_jit.loadPCRelative64(dest), RelocationKind::Load64, symbol);
 }
 
-#if CPU(X86_64)
 void RelocationRecorder::compare64(GPRReg left, CodeSymbol symbol)
 {
     append(m_jit.comparePCRelative64(left), RelocationKind::Load64, symbol);
@@ -136,12 +137,11 @@ void RelocationRecorder::divDouble(CodeSymbol symbol, FPRReg dest)
 {
     append(m_jit.divPCRelativeDouble(dest), RelocationKind::Load64, symbol);
 }
-#endif
 
 void RelocationRecorder::emitNumber32(CodeSymbol symbol)
 {
     CCallHelpers::Label site = m_jit.label();
-    m_jit.m_assembler.buffer().putInt(0);
+    m_jit.buffer().putInt(0);
     append(site, RelocationKind::NumberWord, symbol);
 }
 
@@ -187,9 +187,8 @@ void RelocationRecorder::loadInstanceDouble(CodeSymbol symbol, GPRReg instance, 
 
 void RelocationRecorder::storeInstanceWord(CodeSymbol symbol, InstanceWordWidth width, GPRReg source, GPRReg instance)
 {
-#if CPU(ARM64)
-    RELEASE_ASSERT(source != MacroAssembler::memoryTempRegister);
-#endif
+    if (isARM64())
+        RELEASE_ASSERT(source != MacroAssembler::memoryTempRegister);
     switch (width) {
     case InstanceWordWidth::Byte:
         append(m_jit.storeInstanceWord8(source, instance), RelocationKind::InstanceAccess, symbol);
@@ -215,7 +214,7 @@ void RelocationRecorder::storeInstanceDouble(CodeSymbol symbol, FPRReg source, G
 
 bool RelocationRecorder::exceedsBranchReach() const
 {
-    return isARM64() && m_jit.m_assembler.codeSize() > m_jit.policy().branchReach / 2;
+    return isARM64() && m_jit.codeSize() > m_jit.policy().branchReach / 2;
 }
 
 CCallHelpers::Label RelocationRecorder::returnAddressOf(uint32_t call) const
@@ -227,42 +226,42 @@ CCallHelpers::Label RelocationRecorder::returnAddressOf(uint32_t call) const
 
 void RelocationRecorder::routeTransfersThroughEnd()
 {
-#if CPU(ARM64)
-    if (!exceedsBranchReach()) [[likely]]
-        return;
+    if (isARM64()) {
+        if (!exceedsBranchReach()) [[likely]]
+            return;
 
-    const CCallHelpers::Label start = CCallHelpers::Jump(AssemblerLabel(0)).label();
-    auto labelOf = [&](CCallHelpers::Label site) {
-        return AssemblerLabel(static_cast<uint32_t>(MacroAssembler::differenceBetween(start, site)));
-    };
-    HashMap<uint64_t, uint32_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> jumpOfSymbol;
-    Vector<PendingRelocation, 32> others;
-    Vector<PendingRelocation> jumps;
-    for (const PendingRelocation& pending : m_pending) {
-        if (pending.kind != RelocationKind::Call && pending.kind != RelocationKind::Jump) {
-            others.append(pending);
-            continue;
+        const CCallHelpers::Label start = CCallHelpers::Jump(AssemblerLabel(0)).label();
+        auto labelOf = [&](CCallHelpers::Label site) {
+            return AssemblerLabel(static_cast<uint32_t>(MacroAssembler::differenceBetween(start, site)));
+        };
+        HashMap<uint64_t, uint32_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> jumpOfSymbol;
+        Vector<PendingRelocation, 32> others;
+        Vector<PendingRelocation> jumps;
+        for (const PendingRelocation& pending : m_pending) {
+            if (pending.kind != RelocationKind::Call && pending.kind != RelocationKind::Jump) {
+                others.append(pending);
+                continue;
+            }
+            uint64_t key = static_cast<uint64_t>(pending.space) << 48 | static_cast<uint64_t>(pending.entry) << 32 | pending.symbol;
+            uint32_t jump = jumpOfSymbol.ensure(key, [&] {
+                CCallHelpers::Label site = m_jit.label();
+                m_jit.nearTailCall();
+                jumps.append(PendingRelocation { site, pending.symbol, pending.entry, RelocationKind::Jump, pending.space });
+                return static_cast<uint32_t>(jumps.size() - 1);
+            }).iterator->value;
+            if (pending.kind == RelocationKind::Call)
+                m_jit.arm64Assembler().linkNearCall(labelOf(pending.site), labelOf(jumps[jump].site));
+            else
+                m_jit.arm64Assembler().linkJump(labelOf(pending.site), labelOf(jumps[jump].site), ARM64Assembler::JumpNoCondition, ARM64Assembler::ConditionInvalid);
         }
-        uint64_t key = static_cast<uint64_t>(pending.space) << 48 | static_cast<uint64_t>(pending.entry) << 32 | pending.symbol;
-        uint32_t jump = jumpOfSymbol.ensure(key, [&] {
-            CCallHelpers::Label site = m_jit.label();
-            m_jit.nearTailCall();
-            jumps.append(PendingRelocation { site, pending.symbol, pending.entry, RelocationKind::Jump, pending.space });
-            return static_cast<uint32_t>(jumps.size() - 1);
-        }).iterator->value;
-        if (pending.kind == RelocationKind::Call)
-            m_jit.m_assembler.linkNearCall(labelOf(pending.site), labelOf(jumps[jump].site));
-        else
-            m_jit.m_assembler.linkJump(labelOf(pending.site), labelOf(jumps[jump].site), ARM64Assembler::JumpNoCondition, ARM64Assembler::ConditionInvalid);
+        others.appendVector(jumps);
+        m_pending = WTF::move(others);
     }
-    others.appendVector(jumps);
-    m_pending = WTF::move(others);
-#endif
 }
 
 std::expected<RelocatableCode, LinkFailure> RelocationRecorder::finalize(LinkBuffer::Profile profile, BuildContext* context)
 {
-    if (!m_jit.m_assembler.codeSize())
+    if (!m_jit.codeSize())
         return RelocatableCode { };
 
     ImageLinkBuffer buffer(m_jit, profile);
@@ -278,12 +277,10 @@ std::expected<RelocatableCode, LinkFailure> RelocationRecorder::finalize(LinkBuf
 
 namespace {
 
-#if CPU(X86_64)
-
-class OffsetsOfAscendingSites {
+class OffsetsOfAscendingSitesOnX86_64 {
 public:
-    OffsetsOfAscendingSites(CCallHelpers& jit, ImageLinkBuffer& buffer)
-        : m_jumps(jit.m_assembler.takeLinkedJumps())
+    OffsetsOfAscendingSitesOnX86_64(CCallHelpers& jit, ImageLinkBuffer& buffer)
+        : m_jumps(jit.x86Assembler().takeLinkedJumps())
         , m_start(CCallHelpers::Jump(AssemblerLabel(0)).label())
     {
         RELEASE_ASSERT(!buffer.linkBuffer().policy().recordsLinkedSites);
@@ -324,11 +321,9 @@ private:
     uint64_t m_emittedEndOfNextShortJump { 0 };
 };
 
-#else
-
-class OffsetsOfAscendingSites {
+class OffsetsOfAscendingSitesOnARM64 {
 public:
-    OffsetsOfAscendingSites(CCallHelpers&, ImageLinkBuffer& buffer)
+    OffsetsOfAscendingSitesOnARM64(CCallHelpers&, ImageLinkBuffer& buffer)
         : m_buffer(buffer)
         , m_sizeOfCode(static_cast<uint32_t>(buffer.bytes().size()))
     {
@@ -352,8 +347,6 @@ private:
     bool m_isBehindLastShortenedJump { false };
 };
 
-#endif
-
 } // anonymous namespace
 
 std::expected<Vector<Relocation>, LinkFailure> RelocationRecorder::link(ImageLinkBuffer& buffer, BuildContext*)
@@ -364,6 +357,14 @@ std::expected<Vector<Relocation>, LinkFailure> RelocationRecorder::link(ImageLin
     if (linkBuffer.hasBranchOutOfReach())
         return makeUnexpected(LinkFailure::OutOfPCRelativeReach);
 
+    if (isX86_64())
+        return takeRelocations<MacroAssemblerX86_64, OffsetsOfAscendingSitesOnX86_64>(buffer);
+    return takeRelocations<MacroAssemblerARM64, OffsetsOfAscendingSitesOnARM64>(buffer);
+}
+
+template<typename MacroAssemblerType, typename OffsetsOfAscendingSites>
+Vector<Relocation> RelocationRecorder::takeRelocations(ImageLinkBuffer& buffer)
+{
     std::span<uint8_t> bytes = buffer.bytes();
     std::span<const PendingRelocation> pendingRelocations = m_pending.span();
     uint32_t previousOffset = 0;
@@ -371,11 +372,11 @@ std::expected<Vector<Relocation>, LinkFailure> RelocationRecorder::link(ImageLin
     Vector<Relocation> relocations(pendingRelocations.size(), [&](size_t index) {
         const PendingRelocation& pending = pendingRelocations[index];
         uint32_t offset = offsets.offsetOf(pending.site);
-        ASSERT(offset == linkBuffer.offsetOf(pending.site));
+        ASSERT(offset == buffer.linkBuffer().offsetOf(pending.site));
         RELEASE_ASSERT(offset >= previousOffset);
         previousOffset = offset;
         withKindAsConstant(pending.kind, [&](auto kind) ALWAYS_INLINE_LAMBDA {
-            MacroAssembler::clearRelocation(kind, bytes.subspan(offset, MacroAssembler::relocationSize(kind)));
+            MacroAssemblerType::clearRelocation(kind, bytes.subspan(offset, MacroAssemblerType::relocationSize(kind)));
         });
         return Relocation { offset, pending.kind, pending.space, pending.entry, pending.symbol };
     });
@@ -413,13 +414,12 @@ std::expected<CodeTemplates, LinkFailure> CodeTemplates::create(const AssemblerP
         emitPadding(jit);
     });
     RelocatableCode veneer = emit([]([[maybe_unused]] CCallHelpers& jit, RelocationRecorder& recorder) {
-#if CPU(ARM64)
-        static_assert(scratchImmediateGPR != ARM64Registers::ip0);
-        recorder.moveAddress(placeholderSymbol, ARM64Registers::ip0, PCRelativeReach::Far);
-        jit.farJump(ARM64Registers::ip0, NoPtrTag);
-#else
-        recorder.jump(placeholderSymbol);
-#endif
+        if (isARM64()) {
+            static_assert(holdsOnARM64(scratchImmediateGPR != ARM64Registers::ip0));
+            recorder.moveAddress(placeholderSymbol, ARM64Registers::ip0, PCRelativeReach::Far);
+            jit.farJump(ARM64Registers::ip0, NoPtrTag);
+        } else
+            recorder.jump(placeholderSymbol);
     });
     if (failure)
         return std::unexpected(*failure);
@@ -451,12 +451,11 @@ void CodeTemplates::fillWithBreakpoints(std::span<uint8_t> bytes) const
 
 void fillWithNops(std::span<uint8_t> bytes)
 {
-#if CPU(ARM64)
-    RELEASE_ASSERT(!(bytes.size() % sizeof(uint32_t)));
-    ARM64Assembler::fillNops<memcpyRepatch>(bytes.data(), bytes.size());
-#else
-    X86Assembler::fillNops(bytes.data(), bytes.size());
-#endif
+    if (isARM64()) {
+        RELEASE_ASSERT(!(bytes.size() % sizeof(uint32_t)));
+        ARM64Assembler::fillNops<memcpyRepatch>(bytes.data(), bytes.size());
+    } else
+        X86Assembler::fillNops(bytes.data(), bytes.size());
 }
 
 } } // namespace JSC::AOT

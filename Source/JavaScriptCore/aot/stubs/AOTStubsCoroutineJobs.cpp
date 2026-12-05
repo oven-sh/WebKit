@@ -188,50 +188,48 @@ void emitDequeueHeadJob(StubAssembler& jit, GPRReg queue, GPRReg scratch)
     hasMarkedNone.link(&jit);
     jit.load64(Address(queue, MicrotaskQueue::offsetOfStart()), scratch);
     jit.add64(TrustedImm32(1), scratch);
-#if CPU(X86_64)
-    jit.and64(Address(queue, MicrotaskQueue::offsetOfCapacityMask()), scratch);
-#else
-    jit.load64(Address(queue, MicrotaskQueue::offsetOfCapacityMask()), queue);
-    jit.and64(queue, scratch);
-    jit.loadPtr(Address(instanceGPR, offsetOfMicrotaskQueue), queue);
-#endif
+    if (isX86_64())
+        jit.and64(Address(queue, MicrotaskQueue::offsetOfCapacityMask()), scratch);
+    else {
+        jit.load64(Address(queue, MicrotaskQueue::offsetOfCapacityMask()), queue);
+        jit.and64(queue, scratch);
+        jit.loadPtr(Address(instanceGPR, offsetOfMicrotaskQueue), queue);
+    }
     jit.store64(scratch, Address(queue, MicrotaskQueue::offsetOfStart()));
 }
 
 void emitDequeueHeadJobAndPrefetch(StubAssembler& jit, GPRReg queue, GPRReg scratch, PrefetchedJobs kind)
 {
     emitDequeueHeadJob(jit, queue, scratch);
-#if CPU(X86_64)
-    constexpr int32_t jobsInBetween = 5;
-    constexpr int32_t bytesPerCacheLine = 64;
-    jit.add64(TrustedImm32(jobsInBetween), scratch);
-    jit.and64(Address(queue, MicrotaskQueue::offsetOfCapacityMask()), scratch);
-    jit.getEffectiveAddress(BaseIndex(scratch, scratch, CCallHelpers::TimesFour), scratch);
-    jit.loadPtr(Address(queue, MicrotaskQueue::offsetOfBuffer()), queue);
-    jit.getEffectiveAddress(BaseIndex(queue, scratch, CCallHelpers::TimesEight), scratch);
-    auto prefetchArgument = [&](unsigned index) {
-        jit.load64(argumentOfJob(scratch, index), queue);
-        jit.prefetch(Address(queue));
-    };
-    switch (kind) {
-    case PrefetchedJobs::Reactions:
-    case PrefetchedJobs::ThenableResolutions:
-        prefetchArgument(0);
-        prefetchArgument(1);
-        break;
-    case PrefetchedJobs::Resolutions:
-        prefetchArgument(0);
-        break;
-    case PrefetchedJobs::FunctionResumes:
-        prefetchArgument(2);
-        static_assert(sizeof(SavedFrame) == bytesPerCacheLine);
-        jit.prefetch(Address(queue, bytesPerCacheLine));
-        jit.prefetch(Address(queue, 2 * bytesPerCacheLine));
-        break;
+    if (isX86_64()) {
+        constexpr int32_t jobsInBetween = 5;
+        constexpr int32_t bytesPerCacheLine = 64;
+        jit.add64(TrustedImm32(jobsInBetween), scratch);
+        jit.and64(Address(queue, MicrotaskQueue::offsetOfCapacityMask()), scratch);
+        jit.getEffectiveAddress(BaseIndex(scratch, scratch, CCallHelpers::TimesFour), scratch);
+        jit.loadPtr(Address(queue, MicrotaskQueue::offsetOfBuffer()), queue);
+        jit.getEffectiveAddress(BaseIndex(queue, scratch, CCallHelpers::TimesEight), scratch);
+        auto prefetchArgument = [&](unsigned index) {
+            jit.load64(argumentOfJob(scratch, index), queue);
+            jit.prefetch(Address(queue));
+        };
+        switch (kind) {
+        case PrefetchedJobs::Reactions:
+        case PrefetchedJobs::ThenableResolutions:
+            prefetchArgument(0);
+            prefetchArgument(1);
+            break;
+        case PrefetchedJobs::Resolutions:
+            prefetchArgument(0);
+            break;
+        case PrefetchedJobs::FunctionResumes:
+            prefetchArgument(2);
+            static_assert(holdsOnX86_64(sizeof(SavedFrame) == bytesPerCacheLine));
+            jit.prefetch(Address(queue, bytesPerCacheLine));
+            jit.prefetch(Address(queue, 2 * bytesPerCacheLine));
+            break;
+        }
     }
-#else
-    UNUSED_PARAM(kind);
-#endif
 }
 
 } } // namespace JSC::AOT

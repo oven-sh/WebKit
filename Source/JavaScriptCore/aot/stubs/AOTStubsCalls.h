@@ -32,20 +32,15 @@ constexpr StubKey callCellWithCount(CallPosition position = CallPosition::Ordina
 constexpr StubKey callNotClosureWithCount(CallPosition position = CallPosition::Ordinary) { return StubKey(StubFamily::CallNotClosureWithCount).withForm(static_cast<uint8_t>(position)); }
 constexpr StubKey callBoundFunction(CallPosition position = CallPosition::Ordinary) { return StubKey(StubFamily::CallBoundFunction).withForm(static_cast<uint8_t>(position)); }
 constexpr StubKey constructValue(ConstructSyntax syntax) { return StubKey(StubFamily::ConstructValue).withForm(static_cast<uint8_t>(syntax)); }
-constexpr StubKey resolveCallValue(unsigned count) { return StubKey(StubFamily::ResolveCallValue).withCount(std::min(count, numberOfArgumentGPRs + 1)); }
+constexpr StubKey resolveCallValue(unsigned count) { return StubKey(StubFamily::ResolveCallValue).withCount(std::min<unsigned>(count, numberOfArgumentGPRs + 1)); }
 constexpr StubKey callEngineCallee() { return StubKey(StubFamily::CallEngineCallee); }
 constexpr StubKey callEngineFunction() { return StubKey(StubFamily::CallEngineFunction); }
 
 static constexpr unsigned maxArgumentsOfBoundCall = 4096;
 
 inline constexpr StubRegister closureWordRegister = StubRegister::T11;
-#if CPU(X86_64)
-inline constexpr StubRegister callTargetRegister = StubRegister::T11;
-inline constexpr StubRegister callTemporaryRegister = StubRegister::T13;
-#else
-inline constexpr StubRegister callTargetRegister = StubRegister::T12;
-inline constexpr StubRegister callTemporaryRegister = StubRegister::T11;
-#endif
+inline constexpr PerCPU<StubRegister> callTargetRegister { StubRegister::T11, StubRegister::T12 };
+inline constexpr PerCPU<StubRegister> callTemporaryRegister { StubRegister::T13, StubRegister::T11 };
 
 struct CallRegisters {
     GPRReg word;

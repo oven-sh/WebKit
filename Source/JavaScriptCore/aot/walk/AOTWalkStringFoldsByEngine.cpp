@@ -170,7 +170,7 @@ static PrimitiveKnownToFolding textAnsweredInFoldsByEngine(Walker& walker, const
 
 static bool asksICUOfAnotherVersionInFoldsByEngine(const TypeArena& types, std::optional<InlineBuiltin> codeInLine, StringID receiver)
 {
-    if (targetOfThisBuild().platform != BuiltinPlatform::Darwin)
+    if (targetRuntime().platform != BuiltinPlatform::Darwin && targetOfThisBuild().platform != BuiltinPlatform::Darwin)
         return false;
     if (codeInLine != InlineBuiltin::StringToLowerCase && codeInLine != InlineBuiltin::StringToUpperCase && codeInLine != InlineBuiltin::StringNormalize)
         return false;

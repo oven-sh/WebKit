@@ -13,7 +13,9 @@
 #include <algorithm>
 #include <bit>
 
-namespace JSC { namespace AOT { namespace Machine {
+#include "TargetCPUBegin.h"
+
+namespace JSC { namespace AOT { namespace Machine { namespace ON_TARGET_CPU {
 
 static_assert(EdgeClass::Normal < EdgeClass::Unlikely && EdgeClass::Unlikely < EdgeClass::Rare);
 
@@ -185,7 +187,7 @@ void Encoder::encodeRareTerminator(Block* block, const Step& step)
     }
 
     RELEASE_ASSERT(opcode == Oops);
-    emitUnreachable(m_jit);
+    emitUnreachable(frontOf(m_jit));
 }
 
 static ALWAYS_INLINE void addPendingJumpsOnTest(Encoder& encoder, const Test& test, bool whenItHolds, const Block* target)
@@ -422,7 +424,7 @@ void Encoder::encodeBranchOnOverflow(Block* block, const Step& step)
             jit.signExtend32To64(sum, sum);
         finish(widensBelowLeastResult);
     };
-    addLatePath(m_arena.create<LatePathOf<decltype(goOnToFailingSuccessor)>>(goOnToFailingSuccessor));
+    addLatePathThatRuns(goOnToFailingSuccessor);
 }
 
 static GPRReg scratchOfEncodedSwitch(const Encoder& encoder, const Step& step)
@@ -826,6 +828,8 @@ void Encoder::encodeReturn(const Step& step)
         m_teardownSharedByReturns = teardown;
 }
 
-} } } // namespace JSC::AOT::Machine
+} } } } // namespace JSC::AOT::Machine::ON_TARGET_CPU
+
+#include "TargetCPUEnd.h"
 
 #endif // ENABLE(AOT)

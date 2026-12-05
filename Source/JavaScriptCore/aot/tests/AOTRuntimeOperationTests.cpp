@@ -485,7 +485,7 @@ static void checkTextThatIsAddedToGrowsInBuffer(LoadedProgram& program)
     AOT_TEST_CHECK(charactersOf(text) == repeated("ab"_s, numberOfPieces));
 
     for (unsigned timesOfMinLength : { 10u, 100u }) {
-        JSString* longPiece = jsNontrivialString(vm, repeated("0123456789"_s, timesOfMinLength * minLengthOfGrowingText));
+        JSString* longPiece = jsNontrivialString(vm, repeated("0123456789"_s, timesOfMinLength * minLengthOfGrowingTextOfThisRuntime));
         JSString* longText = piece;
         for (unsigned additions = 0; additions < minAdditionsToGrowingText; ++additions) {
             longText = joinFromNativeCode(program, longText, additions == 1 ? longPiece : piece);
@@ -495,7 +495,7 @@ static void checkTextThatIsAddedToGrowsInBuffer(LoadedProgram& program)
         JSString* longer = joinFromNativeCode(program, longText, piece);
         AOT_TEST_CHECK(canGrowInPlace(instance, longer) == additionsAreShort && longer->length() == longText->length() + piece->length());
     }
-    JSString* sharedPiece = jsNontrivialString(vm, repeated("0123456789"_s, 100 * minLengthOfGrowingText));
+    JSString* sharedPiece = jsNontrivialString(vm, repeated("0123456789"_s, 100 * minLengthOfGrowingTextOfThisRuntime));
     JSString* textOfLongPieces = text;
     for (unsigned additions = 0; additions < 4; ++additions)
         textOfLongPieces = joinFromNativeCode(program, textOfLongPieces, sharedPiece);
@@ -807,7 +807,7 @@ NEVER_INLINE static bool lookForCellsWithEyesOfCollector(JSGlobalObject* realm, 
 [[noreturn]] NEVER_INLINE static void enterPollWithCellInEveryRegister(Instance* instance, const uint8_t* poll)
 {
 #if CPU(X86_64)
-    static_assert(instanceGPR == X86Registers::r13 && MacroAssembler::s_scratchRegister == X86Registers::r11);
+    static_assert(instanceGPR.onX86_64 == X86Registers::r13 && MacroAssembler::s_scratchRegister == X86Registers::r11);
     asm volatile(
         "movq %0, %%r13\n"
         "movq %1, %%r11\n"
@@ -842,7 +842,7 @@ NEVER_INLINE static bool lookForCellsWithEyesOfCollector(JSGlobalObject* realm, 
         : "D"(instance), "S"(poll), "d"(s_maskedCellsOfRegistersAtPoll)
         : "memory");
 #elif CPU(ARM64)
-    static_assert(instanceGPR == ARM64Registers::x26);
+    static_assert(instanceGPR.onARM64 == ARM64Registers::x26);
     asm volatile(
         "mov x26, %0\n"
         "mov x17, %1\n"

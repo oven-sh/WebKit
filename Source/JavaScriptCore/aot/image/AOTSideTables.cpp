@@ -470,7 +470,7 @@ SideTables encodeSideTables(const LinkedFunctions& functions, std::span<const Ve
     StepTimes times(context, "image: side tables"_s);
 
     FrameMapPlaces frameMaps = findPlacesOfFrameMaps(functions, loops);
-    static_assert(WTF::isValidCapacityForVector<uint32_t>(defaultLimitValue(LimitID::VectorBytes, hostArchitecture()) / sizeof(uint32_t)));
+    static_assert(WTF::isValidCapacityForVector<uint32_t>(defaultLimit(LimitID::VectorBytes) / sizeof(uint32_t)));
     if (!checkSectionSize(frameMaps.numberOfWords * sizeof(uint32_t), context))
         return { };
 
