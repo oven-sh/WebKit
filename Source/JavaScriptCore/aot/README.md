@@ -55,10 +55,11 @@ Whole programs need the front end, so they are in oven-sh/bun, under `test/aot`.
 | --- | --- | --- |
 | musl with assertions, `-O0`, `ninja -k 0` | What libstdc++ on Alpine does not accept, and code inside `ASSERT` that no longer compiles | `--target=x86_64-alpine-linux-musl --sysroot=<an Alpine root>`, `-DENABLE_ASSERTS=ON` |
 | The hardened lanes' defines, syntax only | Code under `BUN_HARDENED`, `ENABLE_AOT_POSITION_INDEPENDENT_IMAGE`, `ENABLE_AOT_GUARDED_PAGES`, and on ARM64 `ENABLE_RETURN_ADDRESS_SIGNING` | the flags are `HARDENING` and `SIGNED_RETURN_ADDRESSES` in `.github/scripts/lanes.mjs`; `clang -fsyntax-only` over the sources of `aot/` |
-| `-DENABLE_AOT=0` among the compiler's flags, `-O0` | Every lane without `-aot` in its label. What the rest of JavaScriptCore calls outside `ENABLE(AOT)` has to be in `JavaScriptCore_AOT_SOURCES_WITHOUT_AOT` (`AOT.cmake`) | |
 | x64 glibc with ThinLTO, then the checks after the link | `Tools/Scripts/check-classinfo-uniqueness.py`, `Tools/Scripts/aot/find-structures-decoded-behind-calls.py` | |
 
 `Tools/Scripts/aot/check-includes.py` needs no whole build.
+
+No lane is built with `-DENABLE_AOT=0`. Bun's `--aot=off --webkit=local` is: what the rest of JavaScriptCore calls outside `ENABLE(AOT)` has to be in `JavaScriptCore_AOT_SOURCES_WITHOUT_AOT` (`AOT.cmake`).
 
 ## Signed return addresses
 
@@ -109,5 +110,5 @@ Not signed: the targets of calls and jumps through memory (the words of closures
 - The walk never merges or removes a call of a host function or getter. `url.href` twice with nothing between stays two calls.
 - A `Structure*` decoded from its id must not be the only thing that keeps a structure alive across a call that may collect.
 - An operation that compiled code calls says in its declaration whether it may collect, throw or enter the VM.
-- An address that code returns to or resumes at goes through the link register, as "Signed return addresses" says. Only `linux-arm64-lto-hardened-aot` runs that code: look at its tests after a change to frames, calls, stubs, coroutines or unwinding.
+- An address that code returns to or resumes at goes through the link register, as "Signed return addresses" says. Only `linux-arm64-lto-hardened` runs that code: look at its tests after a change to frames, calls, stubs, coroutines or unwinding.
 - Files that upstream owns are not split or moved. It makes every later merge harder.
