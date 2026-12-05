@@ -427,7 +427,7 @@ ENV RELEASE_FLAGS=${RELEASE_FLAGS}
 #
 # find-structures-decoded-behind-calls.py (Tools/Scripts/aot/README.md) reads the machine code of jsc in the optimized lanes. It fails the lane on x86-64 with LTO: that code is what ships. Without LTO, where what is inlined moves with every change, and on ARM64 it only prints its rows: the list of expected rows was made on x86-64 with LTO.
 #
-# check-other-cpu.py compiles the sources once more, with flags of its own, so one lane for each processor runs it: "release".
+# check-other-cpu.py compiles the sources once more, with flags of its own, so one lane for each processor runs it: "release". It leaves out the tests of aot/, which do not ship.
 RUN --mount=type=tmpfs,target=/webkitbuild \
     unset C_INCLUDE_PATH && \
     export G=$(if [ -n "${LTO_FLAG:-}" ]; then echo "-g1"; fi) && \
@@ -481,7 +481,7 @@ RUN --mount=type=tmpfs,target=/webkitbuild \
         python3 /webkit/Tools/Scripts/aot/find-structures-decoded-behind-calls.py $WEBKIT_OUT_DIR/bin/jsc --expected /webkit/Tools/Scripts/aot/structures-decoded-behind-calls-expected.txt || { { [ "$LINUX_ARCH" = aarch64 ] || [ -z "${LTO_FLAG:-}" ]; } && echo "find-structures-decoded-behind-calls.py: not fatal here"; }; \
     fi && \
     if [ "$USE_MIMALLOC" = ON ] && [ -z "${LTO_FLAG:-}" ] && [ -z "$HARDENING_FLAGS" ] && [ "$ENABLE_ASSERTS" != ON ] && [ "$ENABLE_FUZZILLI" != ON ]; then \
-        python3 /webkit/Tools/Scripts/aot/check-other-cpu.py /webkitbuild; \
+        python3 /webkit/Tools/Scripts/aot/check-other-cpu.py /webkitbuild --only '^(?!.*/aot/tests/)'; \
     fi && \
     llvm-readelf -h $WEBKIT_OUT_DIR/bin/jsc | grep Machine: && \
     llvm-readelf -h $WEBKIT_OUT_DIR/bin/jsc | grep -q "Machine:.*$(if [ "$LINUX_ARCH" = aarch64 ]; then echo AArch64; else echo X86-64; fi)" && \

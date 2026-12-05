@@ -8,6 +8,7 @@
 
 #if ENABLE(B3_JIT)
 
+#include "B3Target.h"
 #include "MacroAssembler.h"
 #include "Options.h"
 #include "WasmFaultSignalHandler.h"
@@ -144,22 +145,22 @@ void Policy::applyDisabledSwitches()
 
 bool Policy::supportsFloatingPointRounding() const
 {
-    return !isX86_64() || targetFeatures.contains(CPUFeature::SSE4_1);
+    return !B3Target::isX86_64() || targetFeatures.contains(CPUFeature::SSE4_1);
 }
 
 bool Policy::supportsRoundingFloatToIntegerFloat() const
 {
-    return isARM64() && targetFeatures.contains(CPUFeature::FRINT);
+    return B3Target::isARM64() && targetFeatures.contains(CPUFeature::FRINT);
 }
 
 bool Policy::supportsAtomicMemoryOperations() const
 {
-    return isARM64() && targetFeatures.contains(CPUFeature::LSE);
+    return B3Target::isARM64() && targetFeatures.contains(CPUFeature::LSE);
 }
 
 bool Policy::supportsSHA3() const
 {
-    return isARM64() && targetFeatures.contains(CPUFeature::SHA3);
+    return B3Target::isARM64() && targetFeatures.contains(CPUFeature::SHA3);
 }
 
 #define PRINT_IF_DIFFERENT(policy, field) \

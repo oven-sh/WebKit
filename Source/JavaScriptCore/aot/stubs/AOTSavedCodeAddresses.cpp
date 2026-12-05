@@ -61,7 +61,7 @@ static CCallHelpers::Address emitModifierOfReturnAddress(CCallHelpers& jit, GPRR
 
 static void emitDiscriminatorOfResumeAddress(CCallHelpers& jit)
 {
-    jit.m_assembler.movk<64>(modifierGPR, SavedFrame::discriminatorOfResumeAddress, SavedFrame::discriminatorShift);
+    jit.arm64Assembler().movk<64>(modifierGPR, SavedFrame::discriminatorOfResumeAddress, SavedFrame::discriminatorShift);
 }
 
 void emitModifierOfResumeAddress(CCallHelpers& jit, GPRReg savedFrame)
@@ -76,28 +76,28 @@ CCallHelpers::Jump emitBranchOnReturnAddressOfFrameRecord(CCallHelpers& jit, CCa
     CCallHelpers::Address word = emitModifierOfReturnAddress(jit, record);
     jit.loadPtr(ReturnAddressWord::ofStub(kind), scratch);
     jit.loadPtr(word, pointerGPR);
-    jit.m_assembler.authenticateX17AndCompare(scratch);
+    jit.arm64Assembler().authenticateX17AndCompare(scratch);
     return jit.branchOnFlags(condition);
 }
 
 HeldReturnAddress HeldReturnAddress::loadLosingLinkRegister(CCallHelpers& jit, GPRReg record, GPRReg)
 {
     jit.loadPtr(emitModifierOfReturnAddress(jit, record), pointerGPR);
-    jit.m_assembler.authenticateX17IntoLinkRegister();
+    jit.arm64Assembler().authenticateX17IntoLinkRegister();
     return inLinkRegister();
 }
 
 void HeldReturnAddress::storeInFrameRecord(CCallHelpers& jit, GPRReg record) const
 {
     CCallHelpers::Address word = emitModifierOfReturnAddress(jit, record);
-    jit.m_assembler.signLinkRegisterInX17();
+    jit.arm64Assembler().signLinkRegisterInX17();
     jit.storePtr(pointerGPR, word);
 }
 
 ReturnAddressToLookAt ReturnAddressToLookAt::load(CCallHelpers& jit, GPRReg record, GPRReg result)
 {
     jit.loadPtr(emitModifierOfReturnAddress(jit, record), pointerGPR);
-    jit.m_assembler.authenticateX17ToLookAt(result);
+    jit.arm64Assembler().authenticateX17ToLookAt(result);
     return ReturnAddressToLookAt(result);
 }
 
@@ -106,7 +106,7 @@ GPRReg emitLoadResumeAddressLosingLinkRegister(CCallHelpers& jit, GPRReg savedFr
     emitAddressInModifier(jit, savedFrame, ResumeAddressWord::offset);
     jit.loadPtr(CCallHelpers::Address(modifierGPR), pointerGPR);
     emitDiscriminatorOfResumeAddress(jit);
-    jit.m_assembler.authenticateX17IntoLinkRegister();
+    jit.arm64Assembler().authenticateX17IntoLinkRegister();
     return CCallHelpers::linkRegister;
 }
 
@@ -115,27 +115,27 @@ void emitJumpToResumeAddress(CCallHelpers& jit, GPRReg asStored, GPRReg savedFra
     RELEASE_ASSERT(asStored != modifierGPR);
     emitModifierOfResumeAddress(jit, savedFrame);
     jit.move(asStored, pointerGPR);
-    jit.m_assembler.authenticateX17AndJump();
+    jit.arm64Assembler().authenticateX17AndJump();
 }
 
 void emitStoreLinkRegisterAsResumeAddress(CCallHelpers& jit, GPRReg savedFrame)
 {
     RELEASE_ASSERT(noOverlap(savedFrame, modifierGPR, pointerGPR));
     emitModifierOfResumeAddress(jit, savedFrame);
-    jit.m_assembler.signLinkRegisterInX17();
+    jit.arm64Assembler().signLinkRegisterInX17();
     emitStoreResumeAddressThatCallerHasSigned(jit, pointerGPR, savedFrame);
 }
 
 void emitPopLinkRegisterAndReturnToOldOne(CCallHelpers& jit)
 {
     (void)jit.getCachedMemoryTempRegisterIDAndInvalidate();
-    jit.m_assembler.popLinkRegisterAndReturnToOldOne(ARM64Assembler::FirstOfPoppedPair::Nothing);
+    jit.arm64Assembler().popLinkRegisterAndReturnToOldOne(ARM64Assembler::FirstOfPoppedPair::Nothing);
 }
 
 void emitPopFrameRecordAndReturnToOldLinkRegister(CCallHelpers& jit)
 {
     (void)jit.getCachedMemoryTempRegisterIDAndInvalidate();
-    jit.m_assembler.popLinkRegisterAndReturnToOldOne(ARM64Assembler::FirstOfPoppedPair::FramePointer);
+    jit.arm64Assembler().popLinkRegisterAndReturnToOldOne(ARM64Assembler::FirstOfPoppedPair::FramePointer);
 }
 
 #else

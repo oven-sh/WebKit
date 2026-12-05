@@ -329,7 +329,7 @@ std::optional<RuntimeDifference> findRuntimeDifference(std::span<const uint8_t> 
         return RuntimeDifference { "the number of facts in the description"_s, here.numberOfFacts, there.numberOfFacts };
     if (there.size != here.size)
         return RuntimeDifference { "the size of the description"_s, here.size, there.size };
-    const FactOnOtherCPU* nextOnOtherCPU = there.architecture == here.architecture ? factsOnOtherCPU.end() : factsOnOtherCPU.begin();
+    auto nextOnOtherCPU = there.architecture == here.architecture ? factsOnOtherCPU.end() : factsOnOtherCPU.begin();
     for (unsigned index = 0; index < numberOfRuntimeFacts + (ENABLE_AOT_CROSS_COMPILATION ? 0 : numberOfToldFacts); ++index) {
         uint32_t expected;
         uint32_t fact;

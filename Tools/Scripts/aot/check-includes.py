@@ -36,7 +36,7 @@ LIBRARIES = ("JavaScriptCore", "WTF", "bmalloc")
 # Another header includes these below its own declarations, which they name. So do the generated headers.
 INCLUDED_BELOW_DECLARATIONS = ("aot/builtins/AOTBuiltinTableGuards.h", "aot/runtime/AOTHeapCellVisits.h")
 # They have a place among the includes of a source, and say so where they are out of it.
-INCLUDED_IN_ORDER = ("assembler/TargetCPUEnd.h", "othercpu/OtherCPUAOTPrefix.h", "othercpu/OtherCPUPrefix.h")
+INCLUDED_IN_ORDER = ("assembler/TargetCPUBegin.h", "assembler/TargetCPUEnd.h", "othercpu/OtherCPUAOTPrefix.h", "othercpu/OtherCPUPrefix.h")
 
 
 def git(*arguments):

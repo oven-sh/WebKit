@@ -48,11 +48,6 @@ Wire::TextRange CompileOutput::appendText(const String& text)
     return appendText(byteCast<uint8_t>(makeUTF8CString(text).span()));
 }
 
-size_t imageAlignment()
-{
-    return imagePageSizeOfThisRuntime;
-}
-
 size_t processPeakResidentMegabytes()
 {
     return PhaseTimes::takePeakResidentMegabytes().ofProcess;

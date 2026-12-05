@@ -15,8 +15,8 @@ The build directory must be for ELF and have been built once, so that the genera
 """
 import argparse, collections, concurrent.futures, hashlib, json, os, re, shlex, shutil, struct, subprocess, sys, tempfile
 
-FLAGS_WITH_A_VALUE = {"-o", "-MF", "-MT", "-MQ", "-mllvm"}
-FLAGS_TO_DROP = re.compile(r"^(-MD|-MMD|-O[0-3sz]|-g\S*|-Winvalid-pch|-Werror\S*|-fpch-\S+|-fdiagnostics-color\S*|-flto\S*|-fwhole-program-vtables|-fsanitize\S*|-fprofile\S*|-fdebug-\S+|-Xclang)$")
+FLAGS_WITH_A_VALUE = {"-o", "-c", "-MF", "-MT", "-MQ", "-mllvm"}
+FLAGS_TO_DROP = re.compile(r"^(-MD|-MMD|-O[0-3sz]|-g\S*|-W\S+|-mllvm=\S+|-fpch-\S+|-fdiagnostics-color\S*|-flto\S*|-fwhole-program-vtables|-fsanitize\S*|-fprofile\S*|-fdebug-\S+|-Xclang)$")
 # Position-independent code takes another way to what its own source defines.
 FLAGS_TO_ADD = ["-O0", "-g0", "-w", "-fno-pic", "-fno-pie", "-ffunction-sections", "-fdata-sections", "-DRELEASE_WITHOUT_OPTIMIZATIONS", "-DALWAYS_INLINE=inline", "-DALWAYS_INLINE_LAMBDA=", "-D__COUNTER__=0", "-U_GLIBCXX_ASSERTIONS"]
 SHT_SYMTAB, SHT_RELA, SHT_NOBITS = 2, 4, 8
@@ -84,24 +84,39 @@ class ObjectFile:
         return self.digests[index]
 
 
-def command_for(entry, output, defines):
+def flags_and_prefix_of(entry, defines):
     arguments = shlex.split(entry["command"]) if "command" in entry else list(entry["arguments"])
-    kept, rest = [], iter(arguments)
+    kept, prefix, rest = [], [], iter(arguments)
     for argument in rest:
         if argument in FLAGS_WITH_A_VALUE:
             next(rest)
         elif argument in ("-include", "-include-pch"):
             header = next(rest)
-            # The driver would find the precompiled header next to it again.
-            kept += ["-Xclang", "-include", "-Xclang", (next(rest) if header == "-Xclang" else header).removesuffix(".pch")]
+            header = re.sub(r"\.pch$", "", next(rest) if header == "-Xclang" else header)
+            if header not in prefix:
+                prefix.append(header)
         elif not FLAGS_TO_DROP.match(argument):
             kept.append(argument)
-    return kept + FLAGS_TO_ADD + ["-D" + define for define in defines] + ["-o", output]
+    return tuple(kept + FLAGS_TO_ADD + ["-D" + define for define in defines]), tuple(prefix)
+
+
+def precompiled_prefix(folder, flags, prefix):
+    return os.path.join(folder, hashlib.sha1(repr((flags, prefix)).encode()).hexdigest()[:8] + ".pch")
+
+
+def precompile(directory, flags, prefix, folder):
+    output = precompiled_prefix(folder, flags, prefix)
+    with open(output + ".h", "w") as file:
+        file.writelines('#include "%s"\n' % os.path.join(directory, header) for header in prefix)
+    result = subprocess.run([*flags, "-x", "c++-header", output + ".h", "-o", output], cwd=directory, capture_output=True, text=True)
+    return result.stderr if result.returncode else None
 
 
 def read(entry, folder, options, names):
     output = os.path.join(folder, hashlib.sha1(entry["file"].encode()).hexdigest()[:8] + "-" + os.path.basename(entry["file"]) + ".o")
-    result = subprocess.run(command_for(entry, output, options.define), cwd=entry["directory"], capture_output=True, text=True)
+    flags, prefix = flags_and_prefix_of(entry, options.define)
+    include = ["-include-pch", precompiled_prefix(folder, flags, prefix)] if prefix else []
+    result = subprocess.run([*flags, *include, "-c", entry["file"], "-o", output], cwd=entry["directory"], capture_output=True, text=True)
     if result.returncode:
         return entry["file"], result.stderr, None
     file = ObjectFile(output)
@@ -114,9 +129,12 @@ def read(entry, folder, options, names):
 
 def read_all(entries, folder, options, names):
     with concurrent.futures.ProcessPoolExecutor(options.jobs) as pool:
+        prefixes = {(entry["directory"], *flags_and_prefix_of(entry, options.define)) for entry in entries}
+        for errors in [pool.submit(precompile, *prefix, folder) for prefix in prefixes if prefix[2]]:
+            if errors.result() is not None:
+                sys.exit("A prefix does not compile:\n%s" % errors.result()[:4000])
         for source, errors, result in pool.map(read, entries, [folder] * len(entries), [options] * len(entries), [names] * len(entries)):
             if errors is not None:
-                pool.shutdown(cancel_futures=True)
                 sys.exit("%s does not compile:\n%s" % (source, errors[:4000]))
             yield (source,) + result
 

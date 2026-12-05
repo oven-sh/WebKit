@@ -27,7 +27,11 @@ namespace JSC { namespace AOT {
 
 #if ENABLE(RETURN_ADDRESS_SIGNING)
 
+namespace SignedReturnAddressTests {
+
 using namespace ARM64Registers;
+using CCallHelpers = JSC::CCallHelpers;
+using LinkBuffer = JSC::LinkBuffer;
 using Address = CCallHelpers::Address;
 using Emit = void (*)(CCallHelpers&);
 
@@ -47,12 +51,12 @@ static bool processorSignsAddresses()
 
 static Vector<uint32_t> wordsIn(CCallHelpers& jit)
 {
-    return Vector<uint32_t>(unsafeMakeSpan(static_cast<const uint32_t*>(jit.buffer().readOnlyData()), jit.codeSize() / sizeof(uint32_t)));
+    return Vector<uint32_t>(unsafeMakeSpan(static_cast<const uint32_t*>(jit.m_assembler.buffer().readOnlyData()), jit.m_assembler.codeSize() / sizeof(uint32_t)));
 }
 
 static Vector<uint32_t> wordsForJIT(const Invocable<void(CCallHelpers&)> auto& emit)
 {
-    JSC::CCallHelpers jit;
+    CCallHelpers jit;
     emit(jit);
     return wordsIn(jit);
 }
@@ -61,18 +65,30 @@ static Vector<uint32_t> wordsForImage(const Invocable<void(CCallHelpers&)> auto&
 {
     ImageAssembler jit;
     RelocationRecorder relocations(jit, ImageTests::testAssemblerPolicy());
-    emit(jit);
-    return wordsIn(jit);
+    emit(jit.as<CCallHelpers>());
+    return wordsIn(jit.as<CCallHelpers>());
 }
 
 static ImageTests::ExecutableCopy codeForImage(const Invocable<void(CCallHelpers&)> auto& emit)
 {
     ImageAssembler jit;
     RelocationRecorder relocations(jit, ImageTests::testAssemblerPolicy());
-    emit(jit);
+    emit(jit.as<CCallHelpers>());
     std::expected<RelocatableCode, LinkFailure> code = relocations.finalize(LinkBuffer::Profile::Thunk, nullptr);
     AOT_TEST_CHECK(code.has_value() && code->relocations.isEmpty());
     return ImageTests::ExecutableCopy(code->bytes.span());
+}
+
+// For what wordsForImage() and codeForImage() hand out.
+static TargetAssembler& frontOf(CCallHelpers& jit)
+{
+    return TargetAssembler::inFrontOf(&jit);
+}
+
+template<void (*emit)(TargetAssembler&)>
+static void throughFront(CCallHelpers& jit)
+{
+    emit(frontOf(jit));
 }
 
 #define INSTRUCTION(...) [](CCallHelpers& jit) { jit.m_assembler.__VA_ARGS__; }
@@ -322,13 +338,14 @@ static void testNothingElseSignsAuthenticatesOrStrips()
 }
 
 static_assert(!std::is_constructible_v<ImageLinkBuffer, CCallHelpers&, LinkBuffer::Profile> && !std::is_constructible_v<RelocationRecorder, CCallHelpers&, const AssemblerPolicy&>);
+static_assert(!std::is_constructible_v<ImageLinkBuffer, TargetAssembler&, LinkBuffer::Profile> && !std::is_constructible_v<RelocationRecorder, TargetAssembler&, const AssemblerPolicy&>);
 
 static void testNoPolicySwitchesSigningOff()
 {
     ImageAssembler jit;
-    AOT_TEST_CHECK(jit.m_assembler.signsLinkRegister());
+    AOT_TEST_CHECK(jit.arm64Assembler().signsLinkRegister());
     jit.setPolicy(AssemblerPolicy::forJIT());
-    AOT_TEST_CHECK(jit.m_assembler.signsLinkRegister());
+    AOT_TEST_CHECK(jit.arm64Assembler().signsLinkRegister());
 }
 
 static void testLoadBehindAuthenticationStaysUnlessJumpFollows()
@@ -351,15 +368,15 @@ static void testLoadBehindAuthenticationStaysUnlessJumpFollows()
     static constexpr Emit whatKeepsIt[] = {
         [](CCallHelpers& jit) { (void)jit.label(); },
         [](CCallHelpers& jit) { (void)jit.labelIgnoringWatchpoints(); },
-        [](CCallHelpers& jit) { (void)jit.codeSize(); },
+        [](CCallHelpers& jit) { (void)jit.m_assembler.codeSize(); },
         [](CCallHelpers& jit) { (void)jit.debugOffset(); },
-        [](CCallHelpers& jit) { (void)jit.buffer().isAligned(16); },
-        [](CCallHelpers& jit) { (void)jit.labelAt(jit.buffer().placeToDescribe()); },
+        [](CCallHelpers& jit) { (void)jit.m_assembler.buffer().isAligned(16); },
+        [](CCallHelpers& jit) { (void)jit.labelAt(jit.m_assembler.buffer().placeToDescribe()); },
         [](CCallHelpers& jit) { jit.add64(x1, x0); },
         [](CCallHelpers& jit) { jit.load64(Address(x9), x9); },
         [](CCallHelpers& jit) { jit.store64(x9, Address(x9)); },
         [](CCallHelpers& jit) { jit.m_assembler.cbz<64>(x9, 8); },
-        [](CCallHelpers& jit) { jit.buffer().putInt(0); },
+        [](CCallHelpers& jit) { jit.m_assembler.buffer().putInt(0); },
         [](CCallHelpers& jit) { jit.move(lr, x9); },
         [](CCallHelpers& jit) { jit.pushPair(fp, lr); },
         [](CCallHelpers& jit) { jit.add64(CCallHelpers::TrustedImm32(4), lr); },
@@ -384,7 +401,7 @@ static void testDescriptionDoesNotKeepLoad()
         ptrdiff_t bytesBehindPlace = 0;
         Vector<uint32_t> words = wordsForImage([&](CCallHelpers& jit) {
             jit.emitFunctionEpilogue();
-            AssemblerBuffer::PlaceToDescribe place = jit.buffer().placeToDescribe();
+            AssemblerBuffer::PlaceToDescribe place = jit.m_assembler.buffer().placeToDescribe();
             leave(jit);
             bytesBehindPlace = CCallHelpers::differenceBetween(jit.labelAt(place), jit.label());
         });
@@ -632,8 +649,8 @@ static void testEveryStoreAgreesWithEveryLoad()
             [](CCallHelpers& jit) { jit.m_assembler.ldnp<64>(x10, lr, wordGPR, -8); },
         },
         {
-            [](CCallHelpers& jit) { jit.subPtr(wordGPR, CCallHelpers::TrustedImm32(8), x10); HeldReturnAddress::inLinkRegister().storeInFrameRecord(jit, x10); },
-            [](CCallHelpers& jit) { jit.subPtr(wordGPR, CCallHelpers::TrustedImm32(8), x10); HeldReturnAddress::loadLosingLinkRegister(jit, x10, x11); },
+            [](CCallHelpers& jit) { jit.subPtr(wordGPR, CCallHelpers::TrustedImm32(8), x10); HeldReturnAddress::inLinkRegister().storeInFrameRecord(frontOf(jit), x10); },
+            [](CCallHelpers& jit) { jit.subPtr(wordGPR, CCallHelpers::TrustedImm32(8), x10); HeldReturnAddress::loadLosingLinkRegister(frontOf(jit), x10, x11); },
             x16,
             x17,
         },
@@ -648,7 +665,7 @@ static void testEveryPushAgreesWithEveryPop()
     static constexpr WayToReachWord waysToUpperWord[] = {
         { [](CCallHelpers& jit) { jit.emitFunctionPrologue(); }, [](CCallHelpers& jit) { jit.emitFunctionEpilogueWithEmptyFrame(); } },
         { [](CCallHelpers& jit) { jit.emitFunctionPrologue(); }, [](CCallHelpers& jit) { jit.restoreReturnAddressBeforeReturn(Address(sp, 8)); jit.addPtr(CCallHelpers::TrustedImm32(16), sp); } },
-        { emitPushLinkRegister, emitPopLinkRegister },
+        { throughFront<emitPushLinkRegister>, throughFront<emitPopLinkRegister> },
         { [](CCallHelpers& jit) { jit.subPtr(CCallHelpers::TrustedImm32(16), sp); jit.storePtr(lr, Address(sp, 8)); }, [](CCallHelpers& jit) { jit.loadPair64(sp, x10, lr); jit.addPtr(CCallHelpers::TrustedImm32(16), sp); } },
         { [](CCallHelpers& jit) { jit.subPtr(CCallHelpers::TrustedImm32(16), sp); jit.storePair64(fp, lr, sp); }, [](CCallHelpers& jit) { jit.loadPtr(Address(wordGPR), lr); jit.addPtr(CCallHelpers::TrustedImm32(16), sp); } },
         { [](CCallHelpers& jit) { jit.move(lr, x10); jit.pushPair(fp, x10); }, [](CCallHelpers& jit) { jit.popPair(x11, x10); jit.move(x10, lr); } },
@@ -719,7 +736,7 @@ static void testWordThatIsCopiedElsewhereIsNotReturnedTo()
 static void testReturnToOldLinkRegister()
 {
     using EmitPair = std::pair<Emit, Emit>;
-    for (auto [push, popAndReturn] : { EmitPair { emitPushLinkRegister, emitPopLinkRegisterAndReturnToOldOne }, EmitPair { [](CCallHelpers& jit) { jit.emitFunctionPrologue(); }, emitPopFrameRecordAndReturnToOldLinkRegister } }) {
+    for (auto [push, popAndReturn] : { EmitPair { throughFront<emitPushLinkRegister>, throughFront<emitPopLinkRegisterAndReturnToOldOne> }, EmitPair { [](CCallHelpers& jit) { jit.emitFunctionPrologue(); }, throughFront<emitPopFrameRecordAndReturnToOldLinkRegister> } }) {
         // Nothing uses the popped address in front of the write.
         ImageTests::ExecutableCopy code = codeThatVisits(8, push, [&](CCallHelpers& jit) {
             CCallHelpers::Label site = jit.movePCRelativeAddress(lr, PCRelativeReach::Near);
@@ -730,7 +747,7 @@ static void testReturnToOldLinkRegister()
             jit.move(CCallHelpers::TrustedImm32(__NR_exit_group), x8);
             jit.load8(Address(visitGPR, OBJECT_OFFSETOF(Visit, spoils)), x10);
             CCallHelpers::Jump returns = jit.branchTest32(CCallHelpers::Zero, x10);
-            jit.buffer().putInt(supervisorCall);
+            jit.m_assembler.buffer().putInt(supervisorCall);
             returns.link(&jit);
         });
         Visit visit { nullptr, nullptr, false };
@@ -745,17 +762,17 @@ static void testAddressThatFailedIsNotSignedAgain()
     static constexpr Emit loads[] = {
         [](CCallHelpers& jit) { jit.emitFunctionEpilogue(); },
         [](CCallHelpers& jit) { jit.loadPtr(Address(fp, 8), lr); },
-        [](CCallHelpers& jit) { HeldReturnAddress::loadLosingLinkRegister(jit, fp, x10); },
+        [](CCallHelpers& jit) { HeldReturnAddress::loadLosingLinkRegister(frontOf(jit), fp, x10); },
         [](CCallHelpers& jit) { jit.popPair(fp, x10); jit.move(x10, lr); },
         [](CCallHelpers& jit) { jit.addPtr(CCallHelpers::TrustedImm32(16), fp, x16); jit.loadPtr(Address(fp, 8), x17); jit.m_assembler.authenticateX17AndCompare(x10); },
-        [](CCallHelpers& jit) { ReturnAddressToLookAt::load(jit, fp, x10); },
+        [](CCallHelpers& jit) { ReturnAddressToLookAt::load(frontOf(jit), fp, x10); },
     };
     for (Emit load : loads) {
         checkThatSpoiledWordEndsProcess(codeThatVisits(8, [](CCallHelpers& jit) { jit.emitFunctionPrologue(); }, [&](CCallHelpers& jit) {
             load(jit);
             jit.move(CCallHelpers::TrustedImm32(0), x0);
             jit.move(CCallHelpers::TrustedImm32(__NR_exit_group), x8);
-            jit.buffer().putInt(supervisorCall);
+            jit.m_assembler.buffer().putInt(supervisorCall);
         }), nullptr);
     }
 }
@@ -777,13 +794,13 @@ static void testAddressToLookAtIsReadAndNotJumpedTo()
         });
     };
     AOT_TEST_CHECK(wordBehindCall == codeThatCalls([](CCallHelpers& jit) {
-        jit.load32(ReturnAddressToLookAt::load(jit, fp, x9).at(), x0);
+        jit.load32(ReturnAddressToLookAt::load(frontOf(jit), fp, x9).at(), x0);
         jit.emitFunctionEpilogue();
         jit.ret();
     }).call<uint32_t>(0));
 
     ImageTests::ExecutableCopy jumps = codeThatCalls([](CCallHelpers& jit) {
-        GPRReg address = ReturnAddressToLookAt::load(jit, fp, x9).gpr();
+        GPRReg address = ReturnAddressToLookAt::load(frontOf(jit), fp, x9).gpr();
         jit.emitFunctionEpilogue();
         jit.farJump(address, NoPtrTag);
     });
@@ -799,8 +816,8 @@ static void testResumeAddressComesBackInEveryWay()
     auto findFrame = [](CCallHelpers& jit) { jit.subPtr(wordGPR, CCallHelpers::TrustedImm32(SavedFrame::offsetOfResumeAddressForTesting()), frame); };
 
     static constexpr Emit jumps[] = {
-        [](CCallHelpers& jit) { jit.farJump(emitLoadResumeAddressLosingLinkRegister(jit, frame, x11), NoPtrTag); },
-        [](CCallHelpers& jit) { emitLoadResumeAddressAsStored(jit, frame, x11); emitJumpToResumeAddress(jit, x11, frame); },
+        [](CCallHelpers& jit) { jit.farJump(emitLoadResumeAddressLosingLinkRegister(frontOf(jit), frame, x11), NoPtrTag); },
+        [](CCallHelpers& jit) { emitLoadResumeAddressAsStored(frontOf(jit), frame, x11); emitJumpToResumeAddress(frontOf(jit), x11, frame); },
     };
     for (std::optional<PCRelativeReach> reachOfSignedAddress : { std::optional<PCRelativeReach>(), std::optional(PCRelativeReach::Near) }) {
         for (Emit jump : jumps) {
@@ -809,13 +826,13 @@ static void testResumeAddressComesBackInEveryWay()
                 jit.emitFunctionPrologue();
                 findFrame(jit);
                 if (reachOfSignedAddress) {
-                    emitModifierOfResumeAddress(jit, frame);
+                    emitModifierOfResumeAddress(frontOf(jit), frame);
                     site = jit.moveSignedPCRelativeAddress(*reachOfSignedAddress);
-                    emitStoreResumeAddressThatCallerHasSigned(jit, x17, frame);
+                    emitStoreResumeAddressThatCallerHasSigned(frontOf(jit), x17, frame);
                     return;
                 }
                 site = jit.movePCRelativeAddress(lr, PCRelativeReach::Near);
-                emitStoreLinkRegisterAsResumeAddress(jit, frame);
+                emitStoreLinkRegisterAsResumeAddress(frontOf(jit), frame);
             }, [&](CCallHelpers& jit) {
                 findFrame(jit);
                 jump(jit);
@@ -1320,8 +1337,11 @@ static void checkOutputInEveryWay(ASCIILiteral statements, ASCIILiteral expected
         ProgramWhoseAddressesAreSpoiled(way).checkOutputWithNothingSpoiled(statements, expected);
 }
 
+} // namespace SignedReturnAddressTests
+
 std::span<const NativeTest> signedReturnAddressTests()
 {
+    using namespace SignedReturnAddressTests;
     static constexpr NativeTest tests[] = {
         { "signed-return-addresses/assembler/what-leaves-no-trace-is-emitted-as-it-is"_s, testWhatLeavesNoTraceIsEmittedAsItIs },
         { "signed-return-addresses/assembler/what-is-copied-out-is-signed"_s, testWhatIsCopiedOutIsSigned },

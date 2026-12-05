@@ -89,6 +89,10 @@ public:
         return as<MacroAssemblerARM64>().m_assembler;
     }
 
+#if ENABLE(RETURN_ADDRESS_SIGNING)
+    Label moveSignedPCRelativeAddress(PCRelativeReach reach) { return as<MacroAssemblerARM64>().moveSignedPCRelativeAddress(reach); }
+#endif
+
     AssemblerBuffer& buffer() { return isForARM64() ? arm64Assembler().buffer() : x86Assembler().buffer(); }
     size_t codeSize() const { return const_cast<TargetAssembler*>(this)->buffer().codeSize(); }
     const AssemblerPolicy& policy() const { return as<AbstractMacroAssemblerBase>().policy(); }

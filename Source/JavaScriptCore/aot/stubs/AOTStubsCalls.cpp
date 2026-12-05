@@ -1280,10 +1280,12 @@ static void emitReplaceAdapterFrame(StubAssembler& jit, GPRReg target, Label ret
     jit.move(sp, source);
     emitCopyFromLastWord(jit, Address(source), Address(destination), index, word);
     jit.move(destination, sp);
+#if !ENABLE(RETURN_ADDRESS_SIGNING)
     if (isX86_64()) {
         jit.loadPtr(returnAddressOfStubWithoutSignature(StubFrameKind::EngineCallee), word);
         jit.push(word);
     }
+#endif
     jit.farJump(target, JSEntryPtrTag);
 }
 

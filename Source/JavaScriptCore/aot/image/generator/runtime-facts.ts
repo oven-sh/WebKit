@@ -256,7 +256,7 @@ const { values, positionals } = parseArgs({
   allowPositionals: true,
   options: { "javascriptcore": { type: "string" }, "out": { type: "string" } },
 });
-if (values.javascriptcore === undefined || values.out === undefined) {
+if (values.javascriptcore === undefined || values.out === undefined || positionals.length === 0) {
   console.error(
     "usage: <bun or node> aot/image/generator/runtime-facts.ts --javascriptcore <Source/JavaScriptCore> --out <dir> <generator shared with the JITs>..",
   );
