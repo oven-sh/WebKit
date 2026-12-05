@@ -78,6 +78,9 @@ public:
     JS_EXPORT_PRIVATE void waitForCompletion();
     // Returns true if it cancelled the plan.
     bool tryRemoveContextAndCancelIfLast(VM&);
+    // For a cancelled plan that installs no code. Today that is one that was still in the queue: no thread runs
+    // work() for it. A work() that gives up on a cancelled plan has to call this too.
+    virtual void didCancelWithoutCode() { }
 
 protected:
     void runCompletionTasks() WTF_REQUIRES_LOCK(m_lock);
