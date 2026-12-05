@@ -1,3 +1,5 @@
+//@ requireOptions("--useWasmModuleSharing=0")
+// Bun: each round below is to start from a module without compiled code. With sharing, a round could get the module of the round before.
 //@ runDefaultWasm("--thresholdForOMGOptimizeAfterWarmUp=2000", "--thresholdForOMGOptimizeSoon=100")
 
 // Agents that share one module share its callees. One agent may be about to ask for a BBQ compile of a

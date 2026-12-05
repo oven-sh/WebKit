@@ -2268,6 +2268,9 @@ static JSC_DECLARE_HOST_FUNCTION(functionCreateDOMJITGetterBaseJSObject);
 static JSC_DECLARE_HOST_FUNCTION(functionCreateWasmStreamingParser);
 static JSC_DECLARE_HOST_FUNCTION(functionCreateWasmStreamingCompilerForCompile);
 static JSC_DECLARE_HOST_FUNCTION(functionCreateWasmStreamingCompilerForInstantiate);
+static JSC_DECLARE_HOST_FUNCTION(functionWasmModulesShareCode);
+static JSC_DECLARE_HOST_FUNCTION(functionWasmModuleSharing);
+static JSC_DECLARE_HOST_FUNCTION(functionKeepRecentlySharedWasmModules);
 static JSC_DECLARE_HOST_FUNCTION(functionWasmModuleTierUpsInFlight);
 #endif
 #if ENABLE(WEBASSEMBLY_DEBUGGER)
@@ -3837,6 +3840,46 @@ JSC_DEFINE_HOST_FUNCTION(functionCreateWasmStreamingCompilerForCompile, (JSGloba
     compiler->streamingCompiler().finalize(globalObject);
     RETURN_IF_EXCEPTION(scope, { });
     return JSValue::encode(compiler->promise());
+}
+
+// Whether two WebAssembly.Module objects are the same Wasm::Module, and so tier up once.
+JSC_DEFINE_HOST_FUNCTION(functionWasmModulesShareCode, (JSGlobalObject*, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    auto* first = dynamicDowncast<JSWebAssemblyModule>(callFrame->argument(0));
+    auto* second = dynamicDowncast<JSWebAssemblyModule>(callFrame->argument(1));
+    return JSValue::encode(jsBoolean(first && second && &first->module() == &second->module()));
+}
+
+// Wasm::Module::sharingStatistics(), and for a WebAssembly.Module its Wasm::Module's sharedSource().
+JSC_DEFINE_HOST_FUNCTION(functionWasmModuleSharing, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    VM& vm = globalObject->vm();
+    auto statistics = Wasm::Module::sharingStatistics();
+    JSObject* result = constructEmptyObject(globalObject);
+    result->putDirect(vm, Identifier::fromString(vm, "enabled"_s), jsBoolean(statistics.isEnabled));
+    result->putDirect(vm, Identifier::fromString(vm, "sharedModules"_s), jsNumber(statistics.sharedModules));
+    result->putDirect(vm, Identifier::fromString(vm, "recentModules"_s), jsNumber(statistics.recentModules));
+    result->putDirect(vm, Identifier::fromString(vm, "recentSourceBytes"_s), jsNumber(statistics.recentSourceBytes));
+    result->putDirect(vm, Identifier::fromString(vm, "bytesKeptForComparing"_s), jsNumber(statistics.bytesKeptForComparing));
+    if (auto* module = dynamicDowncast<JSWebAssemblyModule>(callFrame->argument(0))) {
+        auto source = module->module().sharedSource();
+        result->putDirect(vm, Identifier::fromString(vm, "sharedSourceSize"_s), jsNumber(source.size));
+        result->putDirect(vm, Identifier::fromString(vm, "sharedSourceSizeKept"_s), jsNumber(source.sizeKept));
+    }
+    return JSValue::encode(result);
+}
+
+JSC_DEFINE_HOST_FUNCTION(functionKeepRecentlySharedWasmModules, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    double maxSourceBytes = callFrame->argument(0).toIntegerOrInfinity(globalObject);
+    RETURN_IF_EXCEPTION(scope, { });
+    Wasm::Module::keepRecentlySharedModules(maxSourceBytes > 0 ? static_cast<size_t>(std::min<double>(maxSourceBytes, std::numeric_limits<uint32_t>::max())) : 0);
+    return JSValue::encode(jsUndefined());
 }
 
 // [bbq, omg, osrEntry]: Wasm::Module::tierUpsInFlight().
@@ -6455,6 +6498,9 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, allowIfNotFuzz, "createWasmStreamingParser"_s, functionCreateWasmStreamingParser, 0);
     addFunction(vm, allowIfNotFuzz, "createWasmStreamingCompilerForCompile"_s, functionCreateWasmStreamingCompilerForCompile, 0);
     addFunction(vm, allowIfNotFuzz, "createWasmStreamingCompilerForInstantiate"_s, functionCreateWasmStreamingCompilerForInstantiate, 0);
+    addFunction(vm, allowIfNotFuzz, "wasmModulesShareCode"_s, functionWasmModulesShareCode, 2);
+    addFunction(vm, allowIfNotFuzz, "wasmModuleSharing"_s, functionWasmModuleSharing, 1);
+    addFunction(vm, allowIfNotFuzz, "keepRecentlySharedWasmModules"_s, functionKeepRecentlySharedWasmModules, 1);
     addFunction(vm, allowIfNotFuzz, "wasmModuleTierUpsInFlight"_s, functionWasmModuleTierUpsInFlight, 1);
 #endif
 #if ENABLE(WEBASSEMBLY_DEBUGGER)

@@ -72,6 +72,9 @@ public:
         return WTF::move(m_moduleInformation);
     }
 
+    // Empty for a plan that was given a span or a ModuleInformation.
+    std::span<const uint8_t> source() const LIFETIME_BOUND { return m_source.span(); }
+
     Vector<MacroAssemblerCodeRef<WasmEntryPtrTag>>&& takeWasmToWasmExitStubs()
     {
         RELEASE_ASSERT(!failed() && !hasWork());

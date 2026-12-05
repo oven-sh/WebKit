@@ -40,7 +40,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include "WasmOps.h"
 #include <wtf/Lock.h>
 #include <wtf/SharedTask.h>
-#include <wtf/ThreadSafeRefCounted.h>
+#include <wtf/ThreadSafeWeakPtr.h>
 
 namespace JSC {
 
@@ -56,21 +56,87 @@ class MergedProfile;
 struct ModuleInformation;
 enum class BindingFailure;
 
-class Module : public ThreadSafeRefCounted<Module> {
+class Module : public ThreadSafeRefCountedAndCanMakeThreadSafeWeakPtr<Module> {
 public:
     using ValidationResult = std::expected<Ref<Module>, String>;
     typedef void CallbackType(ValidationResult&&);
     using AsyncValidationCallback = RefPtr<SharedTask<CallbackType>>;
 
-    static ValidationResult validateSync(VM&, Vector<uint8_t>&& source);
-    static ValidationResult validateSync(VM&, std::span<const uint8_t> source);
-    static void validateAsync(VM&, Vector<uint8_t>&& source, Module::AsyncValidationCallback&&);
-    static void validateAsync(VM&, Vector<uint8_t>&& source, Name&& sourceURL, Module::AsyncValidationCallback&&);
+    // The same bytes give the same Module while one is alive, in any VM of the process: the code that the tiers above
+    // IPInt compiled for it is the larger part of what a module costs (Options::useWasmModuleSharing()). Bytes that
+    // the process sees for the first time are compiled as if there was no cache, and nothing of them is kept. From
+    // the second time on the Module can tell whether some bytes are its own, and whoever has the same bytes later
+    // gets that Module.
+    //   Shared: the default.
+    //   FindOnly: for a caller that throws the Module away.
+    //   Unshared: for a caller that changes the Module afterwards (applyCompileOptions).
+    enum class Sharing : uint8_t { Shared, FindOnly, Unshared };
 
-    static Ref<Module> create(IPIntPlan& plan, Name&& sourceURL = { })
+    static ValidationResult validateSync(VM&, Vector<uint8_t>&& source, Sharing = Sharing::Shared);
+    static ValidationResult validateSync(VM&, std::span<const uint8_t> source, Sharing = Sharing::Shared);
+    static void validateAsync(VM&, Vector<uint8_t>&& source, Module::AsyncValidationCallback&&, Sharing = Sharing::Shared);
+    // A module with a source URL is never shared.
+    static void validateAsync(VM&, Vector<uint8_t>&& source, Name&& sourceURL, Module::AsyncValidationCallback&&, Sharing = Sharing::Shared);
+
+    // The bytes of a module that arrives in pieces. What decides whether they are worth keeping is known when the code
+    // section starts; until then they are kept.
+    class StreamedSource {
+    public:
+        explicit StreamedSource(Sharing);
+        // Returns the bytes to parse: the copy, if one is kept, so that what is compiled is what is compared later.
+        std::span<const uint8_t> addBytes(std::span<const uint8_t> bytes LIFETIME_BOUND) LIFETIME_BOUND
+        {
+            return m_keeps == Keeps::Nothing ? bytes : keepBytes(bytes);
+        }
+        // The stream does not end in a Module.
+        void stop()
+        {
+            m_bytes = { };
+            m_keeps = Keeps::Nothing;
+        }
+
+    private:
+        friend class Module;
+        enum class Keeps : uint8_t { Nothing, UntilCodeSection, Everything };
+        JS_EXPORT_PRIVATE std::span<const uint8_t> keepBytes(std::span<const uint8_t>);
+
+        Vector<uint8_t> m_bytes;
+        uint64_t m_key { 0 };
+        Keeps m_keeps;
+    };
+    // The plan is the one that compiled what the source returned.
+    static ValidationResult createFromStreaming(IPIntPlan&, StreamedSource&&);
+
+    // A Module that no other caller gets. validateSync(), validateAsync() and createFromStreaming() are what a
+    // caller with bytes wants.
+    static Ref<Module> createUnshared(IPIntPlan& plan, Name&& sourceURL = { })
     {
         return adoptRef(*new Module(plan, WTF::move(sourceURL)));
     }
+
+    // For a process that drops its modules and then loads the same bytes again, as a test runner that gives each
+    // file a realm of its own does. Without this a Module is shared only while something else keeps it alive. With
+    // it, the Modules that were handed out last stay alive, up to this many bytes of source in total, and a Module
+    // is shared from the first time its bytes are compiled. 0, the default, turns it off again.
+    JS_EXPORT_PRIVATE static void keepRecentlySharedModules(size_t maxSourceBytes);
+
+    // If another caller with the same bytes can get this Module: the size of the bytes it was compiled from, and how
+    // many of them it keeps to compare with. If not, zeros.
+    struct SharedSource {
+        size_t size { 0 };
+        size_t sizeKept { 0 };
+    };
+    SharedSource sharedSource() const { return m_cacheKey ? SharedSource { m_sourceSize, m_sourceOutsideFunctions.size() } : SharedSource { }; }
+
+    // For tests.
+    struct SharingStatistics {
+        bool isEnabled { false };
+        size_t sharedModules { 0 };
+        size_t recentModules { 0 };
+        size_t recentSourceBytes { 0 };
+        size_t bytesKeptForComparing { 0 };
+    };
+    JS_EXPORT_PRIVATE static SharingStatistics sharingStatistics();
 
     const Wasm::RTT& rttFromFunctionIndexSpace(FunctionSpaceIndex functionIndexSpace) const;
     const Wasm::ModuleInformation& moduleInformation() const { return m_moduleInformation.get(); }
@@ -104,6 +170,15 @@ public:
     JS_EXPORT_PRIVATE TierUpsInFlight tierUpsInFlight();
 
 private:
+    class Cache;
+    // The key under which the Module of a compile goes into the cache. 0: it does not.
+    using CacheTicket = uint64_t;
+
+    static ValidationResult makeValidationResult(IPIntPlan&, Name&& sourceURL = { }, CacheTicket = 0);
+    [[nodiscard]] bool rememberSource(std::span<const uint8_t>);
+    bool hasSource(std::span<const uint8_t>) const;
+    bool hasSameSourceAs(const Module&) const;
+
     Ref<CalleeGroup> getOrCreateCalleeGroup(VM&, MemoryMode);
 
     Module(IPIntPlan&, Name&& sourceURL);
@@ -113,6 +188,12 @@ private:
     FixedVector<MacroAssemblerCodeRef<WasmEntryPtrTag>> m_wasmToJSExitStubs;
     ThreadSafeWeakHashSet<InstanceAnchor> m_anchors;
     Lock m_lock;
+    // What rememberSource() keeps of the bytes this Module was compiled from: their size, and the ones that are not a
+    // function body. ModuleInformation has the bodies. Set before the Module is put in the cache, and not changed
+    // while it is there.
+    Vector<uint8_t> m_sourceOutsideFunctions;
+    size_t m_sourceSize { 0 };
+    uint64_t m_cacheKey { 0 };
 };
 
 } } // namespace JSC::Wasm

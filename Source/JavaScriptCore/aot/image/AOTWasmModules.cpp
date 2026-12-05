@@ -708,7 +708,7 @@ static std::expected<std::unique_ptr<PendingWasmModule>, Wasm::ImageDeclineReaso
     plan->waitForCompletion();
     if (plan->failed())
         return makeUnexpected(Wasm::ImageDeclineReason::InvalidModule);
-    Ref<Wasm::Module> validated = Wasm::Module::create(plan.get());
+    Ref<Wasm::Module> validated = Wasm::Module::createUnshared(plan.get());
     size_t numberOfFunctions = validated->moduleInformation().internalFunctionCount();
     if (!numberOfFunctions)
         return makeUnexpected(Wasm::ImageDeclineReason::None);

@@ -1,3 +1,5 @@
+//@ requireOptions("--useWasmModuleSharing=0")
+// Bun: the 1000 modules below are to be 1000 modules with code of their own. With sharing, they would be one.
 //@ requireOptions("--useBBQJIT=1")
 // Copyright 2018 the V8 project authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license that can be

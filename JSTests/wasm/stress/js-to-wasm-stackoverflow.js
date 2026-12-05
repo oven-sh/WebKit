@@ -1,3 +1,5 @@
+//@ requireOptions("--useWasmModuleSharing=0")
+// Bun: each level of the recursion below is to compile. With sharing, all but two would get a module that is already compiled.
 //@ skip if !$isSIMDPlatform
 
 function F1(a3, a4) {
