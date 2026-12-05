@@ -105,6 +105,7 @@ public:
     DFG::CommonData common;
     OSRExitStream m_osrExits;
     DFG::OSRExitStubs m_osrExitStubs;
+    bool m_talliesExitsAtOnce { false };
     RegisterAtOffsetList m_calleeSaveRegisters;
     SegmentedVector<OSRExitDescriptor, 8> osrExitDescriptors;
     Vector<EncodedJSValue> osrExitConstants;

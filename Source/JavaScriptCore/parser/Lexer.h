@@ -183,6 +183,7 @@ private:
     JSTokenType lexDecimalWithoutSeparators(JSTokenData*, const T* start, const T* integerEnd, uint64_t integer);
     JSTokenType scanDecimalArrayElementFollowedByComma(double& value, const T* start, const T* integerEnd, uint64_t integer);
     ALWAYS_INLINE std::optional<NumberParseResult> parseDecimal();
+    NEVER_INLINE bool parseDecimalSuffix(JSToken*);
     ALWAYS_INLINE bool parseNumberAfterDecimalPoint();
     ALWAYS_INLINE bool parseNumberAfterExponentIndicator();
     ALWAYS_INLINE bool parseMultilineComment();
