@@ -196,18 +196,17 @@ public:
         Vector<StackFrame> frames;
     };
 
-    enum class ThreadState : uint8_t {
-        Idle, // VM::isIdle(). A wait beneath a frame still belongs to that frame.
-        Program,
-        GarbageCollector,
-    };
-
     struct StackTrace {
         MonotonicTime timestamp;
         Seconds stopwatchTimestamp;
-        ThreadState state; // For whoever shows none of the frames.
         std::span<StackFrame> frames;
         Ref<SharedStackTrace> ownerOfFrames;
+    };
+
+    enum class ThreadState : uint8_t {
+        Idle, // No JavaScript is on the stack, and VM::isIdle(). A wait beneath a JavaScript frame still belongs to that frame.
+        Program, // No JavaScript is on the stack.
+        GarbageCollector,
     };
 
     // Consecutive samples that have no stack trace and found the thread in the same state.
@@ -276,7 +275,7 @@ private:
     class Report;
     class Sampler;
 
-    void appendStackTrace(MonotonicTime, ThreadState, SharedStackTrace&) WTF_REQUIRES_LOCK(m_lock);
+    void appendStackTrace(MonotonicTime, SharedStackTrace&) WTF_REQUIRES_LOCK(m_lock);
     void appendSampleWithoutFrames(MonotonicTime, ThreadState) WTF_REQUIRES_LOCK(m_lock);
     void reportTopFunctions(PrintStream&, Report&);
     void reportTopBytecodes(PrintStream&, Report&);

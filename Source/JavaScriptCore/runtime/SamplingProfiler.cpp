@@ -647,7 +647,7 @@ private:
     void timerLoop();
     bool waitWithoutBeingWokenUp(Locker<Lock>&, Seconds delay) WTF_REQUIRES_LOCK(m_lock);
     void takeSample(std::span<SamplingProfiler*>, Seconds timingInterval, Seconds& stackTraceProcessingTime) WTF_REQUIRES_LOCK(m_lock);
-    size_t takeStackTrace(std::span<SamplingProfiler*>, MonotonicTime timestamp, ThreadState, Seconds& stackTraceProcessingTime) WTF_REQUIRES_LOCK(m_lock);
+    size_t takeStackTrace(std::span<SamplingProfiler*>, MonotonicTime timestamp, Seconds& stackTraceProcessingTime) WTF_REQUIRES_LOCK(m_lock);
 
     Lock m_lock;
     Condition m_timerCondition;
@@ -846,7 +846,7 @@ void SamplingProfiler::Sampler::takeSample(std::span<SamplingProfiler*> profiler
     // returned by then, and their time would go to whatever runs between them.
     MonotonicTime timestamp = MonotonicTime::now();
     bool worldWasStopped = m_vm.heap.worldIsStopped();
-    ThreadState state = m_vm.isIdle() ? ThreadState::Idle : ThreadState::Program;
+    ThreadState state = ThreadState::Program;
     bool isInJavaScript = false;
     CodeBlock* outermostCodeBlock = nullptr;
     CalleeBits outermostCallee;
@@ -857,14 +857,15 @@ void SamplingProfiler::Sampler::takeSample(std::span<SamplingProfiler*> profiler
         outermostCodeBlock = m_vm.outermostCodeBlock;
         outermostCallee = std::bit_cast<CalleeBits>(m_vm.outermostCallee);
         isInJavaScript = !!outermostCallee.rawPtr();
-    }
+    } else if (m_vm.isIdle())
+        state = ThreadState::Idle;
 
     for (SamplingProfiler* profiler : profilers) {
         assertIsHeld(profiler->m_lock);
         profiler->m_stopwatchTimestamp = profiler->m_stopwatch->elapsedTimeSince(timestamp);
     }
 
-    size_t depthServed = takeStackTrace(isInJavaScript ? profilers : profilers.first(profilers.size() - recordingProfilers.size()), timestamp, state, stackTraceProcessingTime);
+    size_t depthServed = takeStackTrace(isInJavaScript ? profilers : profilers.first(profilers.size() - recordingProfilers.size()), timestamp, stackTraceProcessingTime);
     if (recordingProfilers.empty())
         return;
 
@@ -894,7 +895,7 @@ void SamplingProfiler::Sampler::takeSample(std::span<SamplingProfiler*> profiler
         Ref stackTrace = adoptRef(*new SharedStackTrace({ nullptr, nullptr, { { outermostCodeBlock, outermostCallee, CallSiteIndex() } }, false }));
         for (SamplingProfiler* profiler : recordingProfilers) {
             assertIsHeld(profiler->m_lock);
-            profiler->appendStackTrace(timestamp, state, stackTrace);
+            profiler->appendStackTrace(timestamp, stackTrace);
         }
         return;
     }
@@ -980,7 +981,7 @@ CallFrame* SamplingProfiler::findCallerOfSlowPathBeingEntered(VM& vm, const Stac
 }
 
 // Those whose maximum stack depth is no more than the result have got one.
-size_t SamplingProfiler::Sampler::takeStackTrace(std::span<SamplingProfiler*> profilers, MonotonicTime timestamp, ThreadState state, Seconds& stackTraceProcessingTime)
+size_t SamplingProfiler::Sampler::takeStackTrace(std::span<SamplingProfiler*> profilers, MonotonicTime timestamp, Seconds& stackTraceProcessingTime)
 {
     ASSERT(m_lock.isLocked());
     if (!profilers.empty() && m_vm.entryScope && !Options::forceSamplingProfilerToMissStacks()) {
@@ -1179,7 +1180,7 @@ size_t SamplingProfiler::Sampler::takeStackTrace(std::span<SamplingProfiler*> pr
                         index = stackTracesByDepth.size();
                         stackTracesByDepth.append({ depth, adoptRef(*new SharedStackTrace({ machinePC, regExp, WTF::move(stackTrace) })) });
                     }
-                    profiler->appendStackTrace(timestamp, state, stackTracesByDepth[index].second);
+                    profiler->appendStackTrace(timestamp, stackTracesByDepth[index].second);
                 }
             }
 
@@ -1196,9 +1197,9 @@ size_t SamplingProfiler::Sampler::takeStackTrace(std::span<SamplingProfiler*> pr
     return 0;
 }
 
-void SamplingProfiler::appendStackTrace(MonotonicTime timestamp, ThreadState state, SharedStackTrace& stackTrace)
+void SamplingProfiler::appendStackTrace(MonotonicTime timestamp, SharedStackTrace& stackTrace)
 {
-    m_stackTraces.append({ timestamp, m_stopwatchTimestamp, state, { }, stackTrace });
+    m_stackTraces.append({ timestamp, m_stopwatchTimestamp, { }, stackTrace });
     m_canExtendLastSamplesWithoutFrames = false;
 }
 

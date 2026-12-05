@@ -119,23 +119,6 @@ function expectMostStacksToInclude(names, step) {
     }
 }
 
-// For an embedder that does not show the frames. Leaves the thread idle.
-function expectStackTracesToTellWorkFromWait() {
-    for (const state of ["Program", "Idle"]) {
-        pauseSamplingProfiler();
-        setSamplingProfilerThreadIsIdle(state === "Idle");
-        releaseSamplingProfilerSamples();
-        startSamplingProfiler();
-        for (let count = 0; count < 10;) {
-            failIfOutOfTime(() => state);
-            sleepSeconds(0.002);
-            const { stackTraces } = releaseSamplingProfilerSamples();
-            assert(stackTraces.every(stackTrace => stackTrace.state === state), `not all ${state}: ${JSON.stringify(stackTraces)}`);
-            count += stackTraces.length;
-        }
-    }
-}
-
 function spin(milliseconds) {
     const end = preciseTime() + milliseconds / 1000;
     while (preciseTime() < end) { }

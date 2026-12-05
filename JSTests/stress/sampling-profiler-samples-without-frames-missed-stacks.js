@@ -49,7 +49,5 @@ if (platformSupportsSamplingProfiler()) {
             const others = Object.keys(entries).filter(other => other !== name).concat("work", "spin", "toJSON", "compare", "(no frames)");
             assert(!others.some(other => tally.withStack(other)), `${name}: ${tally}`);
         }
-
-        expectStackTracesToTellWorkFromWait();
     });
 }
