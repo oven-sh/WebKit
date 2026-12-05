@@ -314,7 +314,7 @@ static JSWebAssemblyModule* createModuleFrom(JSGlobalObject* globalObject, CallF
     Structure* structure = JSC_GET_DERIVED_STRUCTURE(vm, webAssemblyModuleStructure, newTarget, callFrame->jsCallee());
     RETURN_IF_EXCEPTION(scope, nullptr);
 
-    auto result = Wasm::Module::validateSync(vm, std::forward<Source>(source));
+    auto result = Wasm::Module::validateSync(vm, std::forward<Source>(source), options ? Wasm::Module::Sharing::Unshared : Wasm::Module::Sharing::Shared);
     if (!result.has_value()) [[unlikely]] {
         throwException(globalObject, scope, createJSWebAssemblyCompileError(globalObject, vm, result.error()));
         return nullptr;

@@ -1,3 +1,5 @@
+//@ requireOptions("--useWasmModuleSharing=0")
+// Bun: each run() below is to make a module of its own for the collector. With sharing, they would get one module.
 //@ requireOptions("--useBBQJIT=1")
 // Copyright 2016 the V8 project authors. All rights reserved.
 // Use of this source code is governed by a BSD-style license that can be

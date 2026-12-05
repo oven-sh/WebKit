@@ -1,3 +1,5 @@
+//@ requireOptions("--useWasmModuleSharing=0")
+// Bun: each instantiate() below is to compile on a compiler thread. With sharing, all but two would get a module that is already compiled.
 //@ skip if !$isSIMDPlatform
 let bytes = readFile('./resources/funcref-race.wasm', 'binary');
 (async function () {

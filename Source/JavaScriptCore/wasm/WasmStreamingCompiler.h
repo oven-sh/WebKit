@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include <JavaScriptCore/WasmModule.h>
 #include <JavaScriptCore/WasmStreamingParser.h>
 #include <JavaScriptCore/WebAssemblyCompileOptions.h>
 #include <wtf/Platform.h>
@@ -60,7 +61,8 @@ public:
         if (Options::enableWasmDebugger()) [[unlikely]]
             m_info->debugInfo->source.append(bytes);
 #endif
-        m_parser.addBytes(bytes);
+        if (m_parser.addBytes(m_streamedSource.addBytes(bytes)) == StreamingParser::State::FatalError) [[unlikely]]
+            m_streamedSource.stop();
     }
     JS_EXPORT_PRIVATE void finalize(JSGlobalObject*);
     JS_EXPORT_PRIVATE void fail(JSGlobalObject*, JSValue);
@@ -92,6 +94,7 @@ private:
     StreamingParser m_parser;
     RefPtr<EntryPlan> m_plan;
     SourceCode m_source;
+    Module::StreamedSource m_streamedSource;
 };
 
 

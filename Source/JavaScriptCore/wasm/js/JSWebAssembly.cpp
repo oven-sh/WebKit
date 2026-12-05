@@ -181,6 +181,7 @@ void JSWebAssembly::webAssemblyModuleValidateAsync(JSGlobalObject* globalObject,
     dependencies.append(globalObject);
 
     auto weakTicket = vm.deferredWorkTimer->addPendingWork(DeferredWorkTimer::WorkType::ImminentlyScheduled, vm, promise, WTF::move(dependencies));
+    auto sharing = compileOptions ? Wasm::Module::Sharing::Unshared : Wasm::Module::Sharing::Shared;
     Wasm::Module::validateAsync(vm, WTF::move(source), createSharedTask<Wasm::Module::CallbackType>([weakTicket = WTF::move(weakTicket), compileOptions = WTF::move(compileOptions), &vm] (Wasm::Module::ValidationResult&& result) mutable {
         vm.deferredWorkTimer->scheduleWorkSoonIfActive(weakTicket, [result = WTF::move(result), compileOptions = WTF::move(compileOptions), &vm](DeferredWorkTimer::Ticket& ticket) mutable {
             auto* promise = uncheckedDowncast<JSPromise>(ticket.target());
@@ -207,7 +208,7 @@ void JSWebAssembly::webAssemblyModuleValidateAsync(JSGlobalObject* globalObject,
             scope.release();
             promise->resolve(globalObject, vm, module);
         });
-    }));
+    }), sharing);
 }
 
 enum class Resolve { WithInstance, WithModuleRecord, WithModuleAndInstance };
@@ -306,6 +307,7 @@ static void compileAndInstantiate(VM& vm, JSGlobalObject* globalObject, JSPromis
         auto sourceURLString = sourceProvider->sourceOrigin().url().string();
         sourceURL = Wasm::Name(makeUTF8CString(sourceURLString).span());
     }
+    auto sharing = compileOptions ? Wasm::Module::Sharing::Unshared : Wasm::Module::Sharing::Shared;
     Wasm::Module::validateAsync(vm, WTF::move(source), WTF::move(sourceURL), createSharedTask<Wasm::Module::CallbackType>([weakTicket = WTF::move(weakTicket), importObject, sourceProvider = WTF::move(sourceProvider), compileOptions = WTF::move(compileOptions), resolveKind, creationMode, &vm] (Wasm::Module::ValidationResult&& result) mutable {
         vm.deferredWorkTimer->scheduleWorkSoonIfActive(weakTicket, [importObject, sourceProvider = WTF::move(sourceProvider), compileOptions = WTF::move(compileOptions), result = WTF::move(result), resolveKind, creationMode, &vm](DeferredWorkTimer::Ticket& ticket) mutable {
             auto* promise = uncheckedDowncast<JSPromise>(ticket.target());
@@ -344,7 +346,7 @@ static void compileAndInstantiate(VM& vm, JSGlobalObject* globalObject, JSPromis
                 return;
             }
         });
-    }));
+    }), sharing);
 }
 
 NEVER_INLINE JSValue JSWebAssembly::instantiate(JSGlobalObject* globalObject, JSPromise* promise, JSModuleLoader* moduleLoader, RefPtr<SourceProvider>&& sourceProvider, const Identifier& moduleKey, JSValue argument)
@@ -445,7 +447,7 @@ JSC_DEFINE_HOST_FUNCTION(webAssemblyValidateFunc, (JSGlobalObject* globalObject,
         }
     }
 
-    auto validationResult = Wasm::Module::validateSync(vm, WTF::move(source));
+    auto validationResult = Wasm::Module::validateSync(vm, WTF::move(source), Wasm::Module::Sharing::FindOnly);
     bool success = validationResult.has_value();
     if (success) {
         auto compileOptions = WebAssemblyCompileOptions::tryCreate(globalObject, compileOptionsObject);

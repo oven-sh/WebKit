@@ -1,10 +1,10 @@
 # Where this fork's tests differ from upstream's, and why
 
-`JSTests/`, `LayoutTests/js` and the PerformanceTests collections are upstream's tests. This fork changes 136 of them and
+`JSTests/`, `LayoutTests/js` and the PerformanceTests collections are upstream's tests. This fork changes 145 of them and
 three runner scripts. Every change is listed here by the reason for it, so that after an upstream sync a failing test can
 be sorted into one of three piles:
 
-1. **The fork behaves differently on purpose.** Update the expectation. Sections A1–A12 list every such behavior, how to
+1. **The fork behaves differently on purpose.** Update the expectation. Sections A1–A13 list every such behavior, how to
    recognize it in a failure, and the fork code that causes it. If a failure matches one of these and the fork code is
    still there, the test is the thing to change.
 2. **The test cannot pass in a mode or build we run.** Skip it in that mode only, with the reason. Section B.
@@ -177,6 +177,26 @@ Rules for an edit to an upstream test:
 - File: `stress/object-assign-many-properties.js`: the copy is asked to be no dictionary up to 129 names (upstream: 512),
   and what a rest copy leaves up to 130 (upstream: every count).
 
+### A13. The same WebAssembly bytes give the same module while one is alive
+
+- Fork code: `Module::Cache` (`wasm/WasmModule.cpp`), behind `--useWasmModuleSharing` (on by default). From the second
+  time a process compiles some bytes without compile options, `new WebAssembly.Module()`, `WebAssembly.compile()`,
+  `WebAssembly.instantiate()` and the streaming compiler hand out the `Wasm::Module` that is already compiled for them,
+  with the code of its JIT tiers, while that module is alive. JavaScript sees a `WebAssembly.Module` object of its own
+  for each call, as before.
+- Why: a program that loads a module again (`bun test --isolate` gives each test file a realm of its own, a Worker, a
+  package that is imported twice) paid for validation, the interpreter and every tier again, oven-sh/bun#50055. V8 has
+  the same cache.
+- How to recognize it: no test fails because of it. A test that compiles the same bytes in a loop compiles them twice.
+  Where the loop is there to compile, to make many modules, or to start each turn without compiled code, the test no
+  longer does what it was written for.
+- Files, each with `//@ requireOptions("--useWasmModuleSharing=0")`: `wasm/stress/recgroup-mutual-cycle.js`,
+  `wasm/stress/referenced-function.js`, `wasm/stress/shared-helper-thread-pool-sync-compile-during-gc.js`,
+  `wasm/stress/shared-module-tier-up-in-many-agents.js`, `wasm/stress/js-to-wasm-stackoverflow.js`,
+  `wasm/gc/bug247874.js`, `wasm/v8/committed-code-exhaustion.js`, `wasm/v8/gc-stress.js`,
+  `wasm/v8/regress/regress-824681.js`. They are the ones of the 13 tests that lose nine in ten of their compiles, and of
+  two more that a review named, whose purpose is the compile. After a sync, a new test of that kind gets the same line.
+
 ---
 
 ## B. The test cannot pass in a mode or build we run: narrowed, not changed
@@ -296,6 +316,8 @@ Not upstream's: a sync neither brings nor changes them. Most are named `stress/b
 | `stress/regexp-flat-program-builder-at-end-of-stack.js` | the builder of flat programs checks the stack: a deep nest of groups near the end of the stack is declined, and the process goes on |
 | `stress/regexp-image-start-search-large-minimum-size.js` | with `--useRegExpImageMode=1`: the search for a start reads inside the subject also where the minimum size of a match is 2^30 units |
 | `wasm/stress/shared-module-agent-exit-cancels-tier-up.js`, `-omg-tier-up.js`, `-osr-entry-tier-up.js` | a `Wasm::Module` that two agents run: the BBQ, OMG and OSR entry compiles that an agent asked for and that were still in the queue when it ended (`Wasm::Worklist::stopAllPlansForContext`) leave their functions able to ask again (`Plan::didCancelWithoutCode`), and the other agent gets them compiled |
+| `wasm/stress/module-cache-shares-same-bytes.js` | the same bytes give the same `Wasm::Module` while one is alive (`Module::Cache` in `wasm/WasmModule.cpp`, `--useWasmModuleSharing`): from the second compile, through every way to compile, across realms and agents, never for bytes that differ, never in a mode without BBQ; the cache keeps no module alive unless `Module::keepRecentlySharedModules()` asks, and then no more than it allows |
+| `wasm/stress/module-cache-compile-options.js` | a module that is compiled with options is never the shared one, and never gets it |
 | the fr-CA block of `stress/intl-date-pattern-includes-literal-text.js` (the file is upstream's) | keeps the file's coverage on CLDR 49, where fr's pattern no longer has literal text: an `h` inside literal text is not mistaken for the hour field |
 | the last block of `stress/regexp-test-sticky-first-char-filter.js` (the file is upstream's; nothing of upstream's text changes) | the first-character filter of a sticky `test()` comes from the first sets of the alternatives (`yarr/YarrFirstFollowSets.*`): behind a leading lookbehind, forward reference or lookahead, and in groups nested more than eight deep, a byte that passes the filter still reaches the matcher |
 
