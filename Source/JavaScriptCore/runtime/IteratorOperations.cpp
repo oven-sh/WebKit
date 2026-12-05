@@ -251,7 +251,7 @@ IterationRecord iteratorForIterable(JSGlobalObject* globalObject, JSObject* obje
 
     auto iteratorMethodCallData = JSC::getCallDataInline(iteratorMethod);
     if (iteratorMethodCallData.type == CallData::Type::None) {
-        throwTypeError(globalObject, scope);
+        throwException(globalObject, scope, usesV8ErrorMessages() ? createNotIterableErrorOfV8(globalObject, object) : createTypeError(globalObject));
         return { };
     }
 
@@ -260,7 +260,7 @@ IterationRecord iteratorForIterable(JSGlobalObject* globalObject, JSObject* obje
     RETURN_IF_EXCEPTION(scope, { });
 
     if (!iterator.isObject()) {
-        throwTypeError(globalObject, scope);
+        throwTypeError(globalObject, scope, usesV8ErrorMessages() ? "Result of the Symbol.iterator method is not an object"_s : "Type error"_s);
         return { };
     }
 
@@ -280,7 +280,7 @@ IterationRecord iteratorForIterable(JSGlobalObject* globalObject, JSValue iterab
     
     auto iteratorFunctionCallData = JSC::getCallDataInline(iteratorFunction);
     if (iteratorFunctionCallData.type == CallData::Type::None) {
-        throwTypeError(globalObject, scope);
+        throwException(globalObject, scope, usesV8ErrorMessages() ? createNotIterableErrorOfV8(globalObject, iterable) : createTypeError(globalObject));
         return { };
     }
 
@@ -289,7 +289,7 @@ IterationRecord iteratorForIterable(JSGlobalObject* globalObject, JSValue iterab
     RETURN_IF_EXCEPTION(scope, { });
 
     if (!iterator.isObject()) {
-        throwTypeError(globalObject, scope);
+        throwTypeError(globalObject, scope, usesV8ErrorMessages() ? "Result of the Symbol.iterator method is not an object"_s : "Type error"_s);
         return { };
     }
 

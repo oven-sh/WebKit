@@ -10630,6 +10630,10 @@ IGNORE_CLANG_WARNINGS_END
         JSGlobalObject* globalObject = m_graph.globalObjectFor(m_origin.semantic);
 
         LValue callee = lowCell(m_node->child1());
+        if (!m_graph.isWatchingNoPromiseHooksWatchpoint(m_origin.semantic)) {
+            setJSValue(vmCall(Int64, operationCreatePromise, weakPointer(globalObject), callee));
+            return;
+        }
 
         LBasicBlock derivedCase = m_out.newBlock();
         LBasicBlock isFunctionBlock = m_out.newBlock();

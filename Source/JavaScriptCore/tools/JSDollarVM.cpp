@@ -69,6 +69,7 @@
 #include "JSString.h"
 #include "LinkBuffer.h"
 #include "MarkedSpaceInlines.h"
+#include "ModuleAnalyzer.h"
 #include "NativeCallee.h"
 #include "ObjectConstructor.h"
 #include "ObjectPropertyCondition.h"
@@ -2393,6 +2394,14 @@ static JSC_DECLARE_HOST_FUNCTION(functionWeakBlockCount);
 #if USE(BUN_JSC_ADDITIONS)
 static JSC_DECLARE_HOST_FUNCTION(functionAsyncContext);
 static JSC_DECLARE_HOST_FUNCTION(functionSetAsyncContext);
+static JSC_DECLARE_HOST_FUNCTION(functionSetPromiseHooks);
+static JSC_DECLARE_HOST_FUNCTION(functionSetStackFramesOfError);
+static JSC_DECLARE_HOST_FUNCTION(functionSetHeapSizeLimit);
+static JSC_DECLARE_HOST_FUNCTION(functionHeapSizeLimit);
+static JSC_DECLARE_HOST_FUNCTION(functionTimesHeapSizeLimitWasReached);
+static JSC_DECLARE_HOST_FUNCTION(functionMarkingVersion);
+static JSC_DECLARE_HOST_FUNCTION(functionSpecifiersOfRequestsWithAttributes);
+static JSC_DECLARE_HOST_FUNCTION(functionSetMaxStackUsage);
 #endif
 #if ENABLE(FFI)
 static JSC_DECLARE_HOST_FUNCTION(functionFFIFunction);
@@ -4559,6 +4568,104 @@ JSC_DEFINE_HOST_FUNCTION(functionGlobalObjectForObject, (JSGlobalObject*, CallFr
 }
 
 #if USE(BUN_JSC_ADDITIONS)
+// Usage: $vm.setPromiseHooks(init, before, after, settled)
+JSC_DEFINE_HOST_FUNCTION(functionSetPromiseHooks, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    auto hook = [&](unsigned index) { return callFrame->argument(index).isCallable() ? asObject(callFrame->argument(index)) : nullptr; };
+    globalObject->vm().setPromiseHooks(hook(0), hook(1), hook(2), hook(3));
+    return JSValue::encode(jsUndefined());
+}
+
+// Usage: $vm.setStackFramesOfError(error). They are the frames of the caller.
+JSC_DEFINE_HOST_FUNCTION(functionSetStackFramesOfError, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    if (auto* error = dynamicDowncast<ErrorInstance>(callFrame->argument(0))) {
+        Vector<StackFrame> frames;
+        globalObject->vm().interpreter.getStackTrace(error, frames, 1);
+        error->setStackFrames(globalObject->vm(), WTF::move(frames));
+    }
+    return JSValue::encode(jsUndefined());
+}
+
+static thread_local unsigned timesHeapSizeLimitWasReached;
+
+// Usage: $vm.setHeapSizeLimit(bytes, maxEdenBytes, stays). $vm.heapSizeLimit() is zero once the limit is reached, unless it stays.
+// With "terminate" for stays, the script ends there.
+JSC_DEFINE_HOST_FUNCTION(functionSetHeapSizeLimit, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    timesHeapSizeLimitWasReached = 0;
+    auto count = [](VM&) { timesHeapSizeLimitWasReached++; };
+    auto remove = [](VM& vm) { vm.heap.setSizeLimit(0, 0, nullptr); };
+    auto terminate = [](VM& vm) { vm.notifyNeedTermination(); };
+    if (callFrame->argument(2).isString())
+        globalObject->vm().ensureTerminationException();
+    globalObject->vm().heap.setSizeLimit(callFrame->argument(0).asNumber(), callFrame->argument(1).asNumber(), callFrame->argument(2).isString() ? +terminate : callFrame->argument(2).isTrue() ? +count : +remove);
+    return JSValue::encode(jsUndefined());
+}
+
+JSC_DEFINE_HOST_FUNCTION(functionTimesHeapSizeLimitWasReached, (JSGlobalObject*, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    return JSValue::encode(jsNumber(timesHeapSizeLimitWasReached));
+}
+
+// Goes up by one with each full collection.
+JSC_DEFINE_HOST_FUNCTION(functionMarkingVersion, (JSGlobalObject* globalObject, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    return JSValue::encode(jsNumber(globalObject->vm().heap.objectSpace().markingVersion()));
+}
+
+JSC_DEFINE_HOST_FUNCTION(functionHeapSizeLimit, (JSGlobalObject* globalObject, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    return JSValue::encode(jsNumber(globalObject->vm().heap.sizeLimit()));
+}
+
+// Usage: $vm.setMaxStackUsage(bytes, byOption). The second needs --disableOptionsFreezingForTesting.
+JSC_DEFINE_HOST_FUNCTION(functionSetMaxStackUsage, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    if (callFrame->argument(1).isTrue()) {
+        if (!g_jscConfig.isPermanentlyFrozen() && g_wtfConfig.disabledFreezingForTesting)
+            Options::maxPerThreadStackUsage() = callFrame->argument(0).asNumber();
+        JSDollarVMHelper(globalObject->vm()).updateVMStackLimits();
+        return JSValue::encode(jsUndefined());
+    }
+    globalObject->vm().setMaxStackUsage(callFrame->argument(0).asNumber());
+    return JSValue::encode(jsUndefined());
+}
+
+// Usage: $vm.specifiersOfRequestsWithAttributes(sourceOfModule). One for each request, after ModuleAnalyzer::nameRequestsWithAttributes().
+JSC_DEFINE_HOST_FUNCTION(functionSpecifiersOfRequestsWithAttributes, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    String text = callFrame->argument(0).toWTFString(globalObject);
+    RETURN_IF_EXCEPTION(scope, { });
+    SourceCode source = makeSource(text, { }, SourceTaintedOrigin::Untainted, { }, { }, SourceProviderSourceType::Module);
+    ParserError error;
+    auto node = parseRootNode<ModuleProgramNode>(vm, source, ImplementationVisibility::Public, JSParserBuiltinMode::NotBuiltin, StrictModeLexicallyScopedFeature, JSParserScriptMode::Module, SourceParseMode::ModuleAnalyzeMode, error);
+    if (!node)
+        return JSValue::encode(jsUndefined());
+    ModuleAnalyzer analyzer(globalObject, globalObject->moduleLoader(), vm.propertyNames->emptyIdentifier, source, node->features());
+    analyzer.nameRequestsWithAttributes();
+    auto record = analyzer.analyze(*node);
+    if (!record)
+        return JSValue::encode(jsUndefined());
+    JSArray* result = constructEmptyArray(globalObject, nullptr);
+    RETURN_IF_EXCEPTION(scope, { });
+    for (auto& request : record.value()->requestedModules()) {
+        result->push(globalObject, jsString(vm, ModuleAnalyzer::specifierOfRequest(request.m_specifier)));
+        RETURN_IF_EXCEPTION(scope, { });
+    }
+    return JSValue::encode(result);
+}
+
 // The embedder's AsyncLocalStorage frame slot (JSGlobalObject::m_asyncContextData
 // field 0), which promise reactions and async continuations capture and restore.
 JSC_DEFINE_HOST_FUNCTION(functionAsyncContext, (JSGlobalObject* globalObject, CallFrame*))
@@ -6590,6 +6697,14 @@ void JSDollarVM::finishCreation(VM& vm)
 #if USE(BUN_JSC_ADDITIONS)
     addFunction(vm, alwaysAllow, "asyncContext"_s, functionAsyncContext, 0);
     addFunction(vm, alwaysAllow, "setAsyncContext"_s, functionSetAsyncContext, 1);
+    addFunction(vm, alwaysAllow, "setPromiseHooks"_s, functionSetPromiseHooks, 4);
+    addFunction(vm, alwaysAllow, "setStackFramesOfError"_s, functionSetStackFramesOfError, 1);
+    addFunction(vm, alwaysAllow, "setHeapSizeLimit"_s, functionSetHeapSizeLimit, 2);
+    addFunction(vm, alwaysAllow, "heapSizeLimit"_s, functionHeapSizeLimit, 0);
+    addFunction(vm, alwaysAllow, "timesHeapSizeLimitWasReached"_s, functionTimesHeapSizeLimitWasReached, 0);
+    addFunction(vm, alwaysAllow, "markingVersion"_s, functionMarkingVersion, 0);
+    addFunction(vm, alwaysAllow, "specifiersOfRequestsWithAttributes"_s, functionSpecifiersOfRequestsWithAttributes, 1);
+    addFunction(vm, alwaysAllow, "setMaxStackUsage"_s, functionSetMaxStackUsage, 1);
 #endif
 #if ENABLE(FFI)
     addFunction(vm, allowIfNotFuzz, "ffiFunction"_s, functionFFIFunction, 4);

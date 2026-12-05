@@ -249,7 +249,7 @@ Not upstream's: a sync neither brings nor changes them. Most are named `stress/b
 
 | file | what it holds the engine to |
 |---|---|
-| `stress/bun-async-context-propagation.js` | the embedder's async-context slot is captured when a job is scheduled and current while it runs |
+| `stress/bun-async-context-propagation.js` | the embedder's async-context slot is captured when a job is scheduled and current while it runs, the jobs of the module loader included (its modules are in `stress/resources/bun-async-context-propagation/`). `jsc` has no synchronous load, no host function that evaluates a module for its caller and no filter of what a load keeps (`VM::asyncContextOfLoadFilter`): those rules of the loader are held by Bun's `test/js/bun/plugin/plugins.test.ts` and `test/aot`. What the AOT run time runs inside a job of the loader, and is no part of that job, is held by `testaot` (`module-programs/imports-in-flight-where-file-of-import-under-async-context-calls-import`) and by Bun's `test/aot` |
 | `stress/bun-aot-builtins-table.js` | the ahead-of-time compiler's table of built-ins (`Source/JavaScriptCore/aot/builtins/*.builtins.ts`) agrees with the engine. **After a sync that removes, renames, moves or reimplements a built-in that the table knows this fails, and each line it prints names the entry to fix.** |
 | `stress/sort-scratch-double-pivot.js` | double arithmetic in the comparator of an inlined sort stores no double into an Int32 array |
 | `stress/regexp-flat-program-drops-frames-of-empty-turns.js` | the flat program of a regular expression that drops the frames of empty turns (`DropsEmptyTurnFrames` in `yarr/YarrFlatProgramBuilder.cpp`, `matchDroppingFrames` in `yarr/YarrInterpreter.cpp`) answers as the program that keeps them |
@@ -297,6 +297,23 @@ Not upstream's: a sync neither brings nor changes them. Most are named `stress/b
 | `stress/regexp-image-start-search-large-minimum-size.js` | with `--useRegExpImageMode=1`: the search for a start reads inside the subject also where the minimum size of a match is 2^30 units |
 | the fr-CA block of `stress/intl-date-pattern-includes-literal-text.js` (the file is upstream's) | keeps the file's coverage on CLDR 49, where fr's pattern no longer has literal text: an `h` inside literal text is not mistaken for the hour field |
 | the last block of `stress/regexp-test-sticky-first-char-filter.js` (the file is upstream's; nothing of upstream's text changes) | the first-character filter of a sticky `test()` comes from the first sets of the alternatives (`yarr/YarrFirstFollowSets.*`): behind a leading lookbehind, forward reference or lookahead, and in groups nested more than eight deep, a byte that passes the filter still reaches the matcher |
+| `stress/bun-promise-hooks.js` | `VM::setPromiseHooks()`: init, before, after and settled are called in the order and with the parents that V8 gives them, in every tier, also for code that was optimized before the hooks were set |
+| `stress/bun-promise-hooks-set-and-removed.js` | the hooks see the same promises each time they are set, whatever was compiled in between, and an async function without `await` makes its promise first |
+| `stress/bun-error-set-stack-frames.js` | `ErrorInstance::setStackFrames()` replaces `stack`, `line`, `column` and `sourceURL` only where a store could |
+| `stress/bun-promise-hooks-import-cycle.js` | with promise hooks set, `import()` of a module that imports the module that waits for it settles, however the promise gets there |
+| `stress/bun-promise-hooks-async-stack-trace.js` | with promise hooks set, an async stack trace goes on behind `Promise.all()`, `allSettled()`, `any()` and `race()` |
+| `stress/bun-module-requests-with-attributes.js` | `ModuleAnalyzer::nameRequestsWithAttributes()` keeps requests apart whatever their specifiers and attributes hold |
+| `stress/bun-dead-receiver-in-stack-trace.js` | with `--useReceiverInStackTrace=1` a collection does not format a stack because the receiver of a frame died. It still does for a receiver that nothing can stand in for: a function, a Proxy, a generator, a global object, an object with a null or dead prototype, with an own `constructor` or `Symbol.toStringTag`, with an own property that holds the callee, or with 256 own properties |
+| `stress/bun-heap-size-limit-without-eden-size.js` | `Heap::setSizeLimit()` takes a `maxEdenSize` of zero for none |
+| `stress/bun-heap-size-limit-in-native-code.js` | a call of native code that allocates above the limit of `Heap::setSizeLimit()` takes few collections, and the embedder is called when it has returned |
+| `stress/bun-heap-size-limit-in-wasm-loop.js` | the embedder is called from a loop of compiled WebAssembly, which cannot collect |
+| `stress/bun-heap-size-limit-without-later-allocation.js` | the limit of `Heap::setSizeLimit()` is noticed by script that no longer allocates; the contents of buffers cause no full collections |
+| `stress/bun-promise-hooks-terminated.js` | no script runs behind a promise hook that was terminated |
+| `stress/bun-heap-size-limit.js` | `Heap::setSizeLimit()` calls the embedder soon after the heap passes the limit, also from an optimized loop |
+| `stress/bun-max-stack-usage.js` | `VM::setMaxStackUsage()` moves the depth at which the stack overflows |
+| `stress/bun-v8-error-messages.js` | with `--useV8ErrorMessages=1` the errors of the engine have the text that V8 gives them |
+| `stress/source-phase-imports.js` | `import source` and `import.source()` with `--useSourcePhaseImports=1` |
+| `wasm/stress/terminate-in-loop.js` | a WebAssembly loop that calls nothing can be terminated |
 
 `jsc` cannot compile a program ahead of time by itself (the compiler's input comes from the front end, in Bun's repository), so
 the programs that test ahead-of-time compilation are in Bun's `test/aot`.

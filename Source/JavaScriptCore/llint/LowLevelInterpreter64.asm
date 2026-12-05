@@ -907,6 +907,20 @@ llintOpWithReturn(op_argument_count, OpArgumentCount, macro (size, get, dispatch
 end)
 
 
+llintOpWithReturn(op_new_promise, OpNewPromise, macro (size, get, dispatch, return)
+    getu(size, OpNewPromise, m_onlyForHooks, t0)
+    btiz t0, .opNewPromiseSlow
+    loadp CodeBlock[cfr], t0
+    loadp CodeBlock::m_vm[t0], t0
+    btbnz VM::m_hasPromiseHooks[t0], .opNewPromiseSlow
+    move ValueUndefined, t0
+    return(t0)
+.opNewPromiseSlow:
+    callSlowPath(_slow_path_new_promise)
+    dispatch()
+end)
+
+
 llintOpWithReturn(op_get_scope, OpGetScope, macro (size, get, dispatch, return)
     loadp Callee[cfr], t0
     loadp JSCallee::m_scope[t0], t0

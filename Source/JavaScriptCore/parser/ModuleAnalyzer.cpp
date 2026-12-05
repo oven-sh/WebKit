@@ -32,6 +32,8 @@
 #include "JSModuleRecord.h"
 #include "ModuleScopeData.h"
 #include "StrongInlines.h"
+#include <wtf/text/StringBuilder.h>
+#include <wtf/text/StringToIntegerConversion.h>
 
 namespace JSC {
 
@@ -47,6 +49,46 @@ void ModuleAnalyzer::appendRequestedModule(const Identifier& specifier, RefPtr<S
     if (m_requestedModules[phase].add(key).isNewEntry)
         moduleRecord()->appendRequestedModule(specifier, WTF::move(attributes), phase);
 }
+
+Identifier ModuleAnalyzer::nameOfRequest(ModuleNameNode& moduleName, [[maybe_unused]] ImportAttributesListNode* attributesList, [[maybe_unused]] RefPtr<ScriptFetchParameters>& parameters)
+{
+#if USE(BUN_JSC_ADDITIONS)
+    if (m_namesRequestsWithAttributes) {
+        StringView specifier { moduleName.moduleName() };
+        StringBuilder builder;
+        builder.append(specifier, '\0');
+        if (attributesList) {
+            auto attributes = attributesList->attributes();
+            std::ranges::sort(attributes, [](auto& a, auto& b) {
+                return codePointCompareLessThan(StringView { std::get<0>(a) }, StringView { std::get<0>(b) });
+            });
+            ScriptFetchParameters::AttributesMap map;
+            for (auto& [key, value] : attributes) {
+                builder.append(key->length(), ':', StringView { key }, value->length(), ':', StringView { value });
+                map.add(key, value);
+            }
+            if (!parameters || parameters->type() != ScriptFetchParameters::Type::HostDefined)
+                parameters = ScriptFetchParameters::createUnique(parameters ? parameters->type() : ScriptFetchParameters::Type::JavaScript);
+            parameters->setAttributes(WTF::move(map));
+        }
+        // Every part has its length, and a name without U+0000 is the specifier.
+        if (builder.length() > specifier.length() + 1 || specifier.contains(u'\0')) {
+            builder.append('\0', specifier.length());
+            return Identifier::fromString(m_vm, builder.toString());
+        }
+    }
+#endif
+    SUPPRESS_UNCOUNTED_ARG return Identifier::fromUid(m_vm, moduleName.moduleName());
+}
+
+#if USE(BUN_JSC_ADDITIONS)
+String ModuleAnalyzer::specifierOfRequest(const Identifier& name)
+{
+    const String& string = name.string();
+    size_t end = string.reverseFind(u'\0');
+    return end == notFound ? string : string.left(parseInteger<unsigned>(StringView(string).substring(end + 1)).value_or(string.length()));
+}
+#endif
 
 void ModuleAnalyzer::exportVariable(ModuleProgramNode& moduleProgramNode, const RefPtr<UniquedStringImpl>& localName, const VariableEnvironmentEntry& variable)
 {

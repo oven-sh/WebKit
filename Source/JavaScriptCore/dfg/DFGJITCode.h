@@ -102,6 +102,7 @@ public:
         StringPrototypeChainIsSaneWatchpointSet,
         ObjectPrototypeChainIsSaneWatchpointSet,
         PromiseSpeciesWatchpointSet,
+        NoPromiseHooksWatchpointSet,
     };
 
     using Value = JITConstant<Type>;

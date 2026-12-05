@@ -33,6 +33,7 @@
 #include "NumberPrototype.h"
 #include "ParseInt.h"
 #include "TypeError.h"
+#include "V8ErrorMessages.h"
 #include "ValueRecovery.h"
 #include <wtf/text/MakeString.h>
 
@@ -113,7 +114,7 @@ JSValue JSValue::toBigInt(JSGlobalObject* globalObject) const
     }
 
     ASSERT(primitive.isUndefinedOrNull() || primitive.isNumber() || primitive.isSymbol());
-    throwTypeError(globalObject, scope, "Invalid argument type in ToBigInt operation"_s);
+    throwException(globalObject, scope, usesV8ErrorMessages() ? createErrorWithV8Message(globalObject, ErrorType::TypeError, tryMakeString("Cannot convert "_s, describeAsV8(globalObject, primitive), " to a BigInt"_s)) : createTypeError(globalObject, "Invalid argument type in ToBigInt operation"_s));
     return jsUndefined();
 }
 
@@ -196,6 +197,28 @@ JSObject* JSValue::synthesizePrototype(JSGlobalObject* globalObject) const
     return throwNotAnObjectErrorForSynthesizePrototype(globalObject, *this);
 }
 
+template<typename Key>
+static NEVER_INLINE JSObject* throwNullishAccessError(JSGlobalObject* globalObject, JSValue value, NullishAccess access, Key key)
+{
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    throwException(globalObject, scope, createNullishAccessError(globalObject, value, access, key));
+    return nullptr;
+}
+
+JSObject* JSValue::synthesizePrototypeToRead(JSGlobalObject* globalObject, PropertyName propertyName) const
+{
+    if (isUndefinedOrNull()) [[unlikely]]
+        return throwNullishAccessError(globalObject, *this, NullishAccess::Read, propertyName);
+    return synthesizePrototype(globalObject);
+}
+
+JSObject* JSValue::synthesizePrototypeToRead(JSGlobalObject* globalObject, unsigned propertyName) const
+{
+    if (isUndefinedOrNull()) [[unlikely]]
+        return throwNullishAccessError(globalObject, *this, NullishAccess::Read, jsNumber(propertyName));
+    return synthesizePrototype(globalObject);
+}
+
 // https://tc39.es/ecma262/#sec-ordinaryset
 bool JSValue::putToPrimitive(JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
 {
@@ -206,9 +229,9 @@ bool JSValue::putToPrimitive(JSGlobalObject* globalObject, PropertyName property
         RELEASE_AND_RETURN(scope, putToPrimitiveByIndex(globalObject, index.value(), value, slot.isStrictMode()));
 
     if (isString() && propertyName.uid() == vm.propertyNames->length.impl())
-        return typeError(globalObject, scope, slot.isStrictMode(), ReadonlyPropertyWriteError);
+        return rejectProperty(globalObject, scope, slot.isStrictMode(), ReadonlyPropertyWriteError, RejectedPropertyOperation::Put, *this, propertyName);
     // Check if there are any setters or getters in the prototype chain
-    JSObject* obj = synthesizePrototype(globalObject);
+    JSObject* obj = isUndefinedOrNull() ? throwNullishAccessError(globalObject, *this, NullishAccess::Write, propertyName) : synthesizePrototype(globalObject);
     EXCEPTION_ASSERT(!!scope.exception() == !obj);
     if (!obj) [[unlikely]]
         return false;
@@ -225,7 +248,7 @@ bool JSValue::putToPrimitiveByIndex(JSGlobalObject* globalObject, unsigned prope
         return putToPrimitive(globalObject, Identifier::from(vm, propertyName), value, slot);
     }
 
-    JSObject* prototype = synthesizePrototype(globalObject);
+    JSObject* prototype = isUndefinedOrNull() ? throwNullishAccessError(globalObject, *this, NullishAccess::Write, jsNumber(propertyName)) : synthesizePrototype(globalObject);
     EXCEPTION_ASSERT(!!scope.exception() == !prototype);
     if (!prototype) [[unlikely]]
         return false;
@@ -235,7 +258,7 @@ bool JSValue::putToPrimitiveByIndex(JSGlobalObject* globalObject, unsigned prope
     if (success)
         return putResult;
 
-    return typeError(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError);
+    return rejectProperty(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError, RejectedPropertyOperation::Put, *this, propertyName);
 }
 
 void JSValue::dump(PrintStream& out) const

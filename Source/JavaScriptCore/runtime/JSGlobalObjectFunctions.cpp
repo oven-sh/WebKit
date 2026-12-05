@@ -570,7 +570,7 @@ JSC_DEFINE_HOST_FUNCTION(globalFuncEval, (JSGlobalObject* globalObject, CallFram
     SourceOrigin sourceOrigin = callFrame->callerSourceOrigin(vm);
     SourceTaintedness sourceTaintedOrigin = computeNewSourceTaintednessFromStack(vm, callFrame);
     LexicallyScopedFeatures lexicallyScopedFeatures = globalObject->globalScopeExtension() ? TaintedByWithScopeLexicallyScopedFeature : NoLexicallyScopedFeatures;
-    EvalExecutable* eval = IndirectEvalExecutable::tryCreate(globalObject, makeSource(programSource, sourceOrigin, sourceTaintedOrigin), lexicallyScopedFeatures, DerivedContextType::None, false, EvalContextType::None);
+    EvalExecutable* eval = IndirectEvalExecutable::tryCreate(globalObject, vm.interpreter.withEvalOrigin(globalObject, makeSource(programSource, sourceOrigin, sourceTaintedOrigin)), lexicallyScopedFeatures, DerivedContextType::None, false, EvalContextType::None);
     EXCEPTION_ASSERT(!!scope.exception() == !eval);
     if (!eval)
         return encodedJSValue();
@@ -879,8 +879,9 @@ JSC_DEFINE_HOST_FUNCTION(globalFuncImportModule, (JSGlobalObject* globalObject, 
     // we should retrieve this from the arguments.
     JSValue parameters = callFrame->argument(1);
     bool deferred = callFrame->argument(2).isTrue();
+    bool isSourcePhase = callFrame->argument(2).isNull();
     auto* loader = uncheckedDowncast<JSModuleLoader>(callFrame->argument(3));
-    auto* importPromise = loader->importModule(globalObject, specifier, parameters, sourceOrigin, deferred);
+    auto* importPromise = isSourcePhase ? loader->importModuleSource(globalObject, specifier, parameters, sourceOrigin) : loader->importModule(globalObject, specifier, parameters, sourceOrigin, deferred);
     if (scope.exception()) [[unlikely]]
         return rejectWithCaughtException();
 

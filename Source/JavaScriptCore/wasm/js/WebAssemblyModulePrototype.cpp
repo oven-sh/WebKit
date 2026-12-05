@@ -29,7 +29,10 @@
 #if ENABLE(WEBASSEMBLY)
 
 #include "AuxiliaryBarrierInlines.h"
+#include "GetterSetter.h"
 #include "JSCInlines.h"
+#include "JSWebAssemblyModule.h"
+#include "ObjectConstructor.h"
 
 namespace JSC {
 
@@ -57,6 +60,33 @@ void WebAssemblyModulePrototype::finishCreation(VM& vm)
 WebAssemblyModulePrototype::WebAssemblyModulePrototype(VM& vm, Structure* structure)
     : Base(vm, structure)
 {
+}
+
+static JSC_DECLARE_HOST_FUNCTION(abstractModuleSourceConstructor);
+JSC_DEFINE_HOST_FUNCTION(abstractModuleSourceConstructor, (JSGlobalObject* globalObject, CallFrame*))
+{
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+    return throwVMTypeError(globalObject, scope, "Illegal invocation"_s);
+}
+
+static JSC_DECLARE_HOST_FUNCTION(abstractModuleSourceProtoGetterToStringTag);
+JSC_DEFINE_HOST_FUNCTION(abstractModuleSourceProtoGetterToStringTag, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    if (!callFrame->thisValue().inherits<JSWebAssemblyModule>())
+        return JSValue::encode(jsUndefined());
+    return JSValue::encode(jsNontrivialString(globalObject->vm(), WebAssemblyModulePrototype::info()->className));
+}
+
+// https://tc39.es/proposal-source-phase-imports/#sec-%abstractmodulesource%
+std::pair<JSObject*, JSObject*> createAbstractModuleSource(VM& vm, JSGlobalObject* globalObject)
+{
+    JSObject* prototype = constructEmptyObject(globalObject);
+    auto* constructor = JSFunction::create(vm, globalObject, 0, "AbstractModuleSource"_s, abstractModuleSourceConstructor, ImplementationVisibility::Public, NoIntrinsic, abstractModuleSourceConstructor);
+    constructor->putDirect(vm, vm.propertyNames->prototype, prototype, PropertyAttribute::DontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly);
+    prototype->putDirect(vm, vm.propertyNames->constructor, constructor, static_cast<unsigned>(PropertyAttribute::DontEnum));
+    auto* getter = JSFunction::create(vm, globalObject, 0, "get [Symbol.toStringTag]"_s, abstractModuleSourceProtoGetterToStringTag, ImplementationVisibility::Public);
+    prototype->putDirectNonIndexAccessor(vm, vm.propertyNames->toStringTagSymbol, GetterSetter::create(vm, globalObject, getter, nullptr), PropertyAttribute::DontEnum | PropertyAttribute::Accessor);
+    return { constructor, prototype };
 }
 
 } // namespace JSC

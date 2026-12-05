@@ -28,6 +28,8 @@
 
 #if ENABLE(WEBASSEMBLY)
 
+#include "V8ErrorMessages.h"
+
 #include "ErrorInstanceInlines.h"
 #include "JSCJSValueInlines.h"
 
@@ -43,6 +45,8 @@ JSObject* createJSWebAssemblyRuntimeError(JSGlobalObject* globalObject, VM& vm, 
 {
     ErrorInstance* error = ErrorInstance::create(vm, globalObject->webAssemblyRuntimeErrorStructure(), Wasm::errorMessageForExceptionType(type), JSValue(), defaultSourceAppender, TypeNothing, ErrorType::Error, true);
     error->setCatchableFromWasm(false);
+    if (usesV8ErrorMessages()) [[unlikely]]
+        return rewordAsV8(globalObject, error);
     return error;
 }
     

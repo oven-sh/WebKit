@@ -197,6 +197,7 @@ using JSOrWasmInstruction = Variant<const JSInstruction*, uintptr_t /* IPIntOffs
         // Says of each frame on the stack whether it goes into the results. A frame that it refuses does not count against maxStackSize.
         using StackFrameFilter = ScopedLambda<bool(const StackFrame&)>;
         void getStackTrace(JSCell* owner, Vector<StackFrame>& results, size_t framesToSkip = 0, size_t maxStackSize = std::numeric_limits<size_t>::max(), JSCell* caller = nullptr, JSCell* ownerOfCallLinkInfo = nullptr, CallLinkInfo* = nullptr, const StackFrameFilter* = nullptr);
+        SourceCode withEvalOrigin(JSGlobalObject*, SourceCode&&);
         struct StackTraceStart {
             CallFrame* callFrame { nullptr };
             const AOT::CompiledFrameExit* compiledFrameExit { nullptr };

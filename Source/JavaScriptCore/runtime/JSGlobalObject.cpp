@@ -36,6 +36,7 @@
 #include "AggregateError.h"
 #include "SuppressedError.h"
 #include "InternalFieldTuple.h"
+#include "V8ErrorMessages.h"
 #if USE(BUN_JSC_ADDITIONS)
 #include "FFIContext.h"
 #include "JSFFICallback.h"
@@ -813,6 +814,7 @@ JSC_DEFINE_HOST_FUNCTION(resolvePromise, (JSGlobalObject* globalObject, CallFram
 {
     auto* promise = uncheckedDowncast<JSPromise>(callFrame->uncheckedArgument(0));
     JSValue argument = callFrame->uncheckedArgument(1);
+    promise->willBeSettledByScript(globalObject->vm());
     promise->resolvePromise(globalObject, globalObject->vm(), argument);
     return encodedJSUndefined();
 }
@@ -821,6 +823,7 @@ JSC_DEFINE_HOST_FUNCTION(rejectPromise, (JSGlobalObject* globalObject, CallFrame
 {
     auto* promise = uncheckedDowncast<JSPromise>(callFrame->uncheckedArgument(0));
     JSValue argument = callFrame->uncheckedArgument(1);
+    promise->willBeSettledByScript(globalObject->vm());
     promise->rejectPromise(globalObject->vm(), argument);
     return encodedJSUndefined();
 }
@@ -829,6 +832,7 @@ JSC_DEFINE_HOST_FUNCTION(fulfillPromise, (JSGlobalObject* globalObject, CallFram
 {
     auto* promise = uncheckedDowncast<JSPromise>(callFrame->uncheckedArgument(0));
     JSValue argument = callFrame->uncheckedArgument(1);
+    promise->willBeSettledByScript(globalObject->vm());
     promise->fulfillPromise(globalObject->vm(), argument);
     return encodedJSUndefined();
 }
@@ -850,6 +854,7 @@ JSC_DEFINE_HOST_FUNCTION(resolvePromiseWithFirstResolvingFunctionCallCheck, (JSG
 {
     auto* promise = uncheckedDowncast<JSPromise>(callFrame->uncheckedArgument(0));
     JSValue argument = callFrame->uncheckedArgument(1);
+    promise->willBeSettledByScript(globalObject->vm());
     promise->resolve(globalObject, globalObject->vm(), argument);
     return encodedJSUndefined();
 }
@@ -858,6 +863,7 @@ JSC_DEFINE_HOST_FUNCTION(rejectPromiseWithFirstResolvingFunctionCallCheck, (JSGl
 {
     auto* promise = uncheckedDowncast<JSPromise>(callFrame->uncheckedArgument(0));
     JSValue argument = callFrame->uncheckedArgument(1);
+    promise->willBeSettledByScript(globalObject->vm());
     promise->reject(globalObject->vm(), argument);
     return encodedJSUndefined();
 }
@@ -866,6 +872,7 @@ JSC_DEFINE_HOST_FUNCTION(fulfillPromiseWithFirstResolvingFunctionCallCheck, (JSG
 {
     auto* promise = uncheckedDowncast<JSPromise>(callFrame->uncheckedArgument(0));
     JSValue argument = callFrame->uncheckedArgument(1);
+    promise->willBeSettledByScript(globalObject->vm());
     promise->fulfill(globalObject->vm(), argument);
     return encodedJSUndefined();
 }
@@ -874,7 +881,11 @@ JSC_DEFINE_HOST_FUNCTION(newResolvedPromise, (JSGlobalObject* globalObject, Call
 {
     VM& vm = globalObject->vm();
     JSValue argument = callFrame->uncheckedArgument(0);
-    auto* promise = JSPromise::create(vm, globalObject->promiseStructure());
+    auto* promise = dynamicDowncast<JSPromise>(callFrame->argument(1));
+    if (promise) [[unlikely]]
+        promise->willBeSettledByScript(vm);
+    else
+        promise = JSPromise::createToBeSettledByScript(vm, globalObject->promiseStructure());
     promise->resolve(globalObject, vm, argument);
     return JSValue::encode(promise);
 }
@@ -882,7 +893,12 @@ JSC_DEFINE_HOST_FUNCTION(newResolvedPromise, (JSGlobalObject* globalObject, Call
 JSC_DEFINE_HOST_FUNCTION(newRejectedPromise, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     JSValue argument = callFrame->uncheckedArgument(0);
-    return JSValue::encode(JSPromise::rejectedPromise(globalObject, argument));
+    if (auto* promise = dynamicDowncast<JSPromise>(callFrame->argument(1))) [[unlikely]] {
+        promise->willBeSettledByScript(globalObject->vm());
+        promise->reject(globalObject->vm(), argument);
+        return JSValue::encode(promise);
+    }
+    return JSValue::encode(JSPromise::promiseReject(globalObject, globalObject->promiseConstructor(), argument));
 }
 
 JSC_DEFINE_HOST_FUNCTION(resolveWithInternalMicrotaskForAsyncAwait, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -2370,9 +2386,12 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
     if (featureFlag) {\
         m_ ## properName ## Structure.initLater(\
             [] (LazyClassStructure::Initializer& init) { \
-                init.setPrototype(capitalName##Prototype::create(init.vm, init.global, capitalName##Prototype::createStructure(init.vm, init.global, init.global->prototypeBase ## Prototype()))); \
+                JSObject* basePrototype = init.global->prototypeBase ## Prototype(); \
+                JSObject* constructorPrototype = strcmp(#prototypeBase, "error") == 0 ? init.global->m_errorStructure.constructor(init.global) : init.global->functionPrototype(); \
+                if (std::is_same_v<instanceType, JSWebAssemblyModule> && Options::useSourcePhaseImports() && !init.vm.hasCompiledCode()) \
+                    std::tie(constructorPrototype, basePrototype) = createAbstractModuleSource(init.vm, init.global); \
+                init.setPrototype(capitalName##Prototype::create(init.vm, init.global, capitalName##Prototype::createStructure(init.vm, init.global, basePrototype))); \
                 init.setStructure(instanceType::createStructure(init.vm, init.global, init.prototype)); \
-                auto* constructorPrototype = strcmp(#prototypeBase, "error") == 0 ? init.global->m_errorStructure.constructor(init.global) : init.global->functionPrototype(); \
                 init.setConstructor(capitalName ## Constructor::create(init.vm, capitalName ## Constructor::createStructure(init.vm, init.global, constructorPrototype), uncheckedDowncast<capitalName ## Prototype>(init.prototype))); \
             }); \
     }
@@ -2525,7 +2544,7 @@ bool JSGlobalObject::put(JSCell* cell, JSGlobalObject* globalObject, PropertyNam
         SymbolTableEntry::Fast entry = thisObject->symbolTable()->get(propertyName.uid());
         if (!entry.isNull()) {
             if (entry.isReadOnly())
-                return typeError(globalObject, scope, slot.isStrictMode(), ReadonlyPropertyWriteError);
+                return rejectProperty(globalObject, scope, slot.isStrictMode(), ReadonlyPropertyWriteError, RejectedPropertyOperation::Put, thisObject, propertyName);
             RELEASE_AND_RETURN(scope, JSObject::definePropertyOnReceiver(globalObject, propertyName, value, slot));
         }
         RELEASE_AND_RETURN(scope, Base::put(thisObject, globalObject, propertyName, value, slot));
@@ -4251,8 +4270,15 @@ std::optional<unsigned> JSGlobalObject::stackTraceLimit() const
         return std::nullopt;
 
     double limit = value.asNumber();
+#if USE(BUN_JSC_ADDITIONS)
+    // V8: a limit that is a number but NaN is a limit of 0 (Isolate::GetStackTraceLimit), so the error still
+    // gets a `stack` of its header. Only a limit that is not a number leaves `stack` unset.
+    if (std::isnan(limit))
+        return 0;
+#else
     if (std::isnan(limit))
         return std::nullopt;
+#endif
     return clampToUnsigned(limit);
 }
 

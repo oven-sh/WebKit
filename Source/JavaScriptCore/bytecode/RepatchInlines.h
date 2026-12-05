@@ -37,6 +37,7 @@
 #include "LLIntEntrypoint.h"
 #include "ProxyObject.h"
 #include "Repatch.h"
+#include "V8ErrorMessages.h"
 #include "VMTrapsInlines.h"
 
 namespace JSC {
@@ -51,6 +52,7 @@ inline void* throwNotAFunctionErrorFromCallIC(JSGlobalObject* globalObject, JSCe
         throwOutOfMemoryError(globalObject, scope);
         return nullptr;
     }
+    String messageWithoutSource = errorMessage;
 
     // Call IC will throw these errors after throwing away the caller's frame when it is a tail-call.
     // But we would like to have error information for them from the thrown frame.
@@ -64,6 +66,8 @@ inline void* throwNotAFunctionErrorFromCallIC(JSGlobalObject* globalObject, JSCe
             errorMessage = appendSourceToErrorMessage(codeBlock, bytecodeIndex, errorMessage, runtimeTypeForValue(callee), notAFunctionSourceAppender);
     }
     auto* error = ErrorInstance::create(vm, globalObject->errorStructure(ErrorType::TypeError), errorMessage, JSValue(), ErrorType::TypeError, owner, callLinkInfo);
+    if (usesV8ErrorMessages()) [[unlikely]]
+        rewordAsV8(globalObject, error, StringView(messageWithoutSource).left(messageWithoutSource.length() - " is not a function"_s.length()));
 #if ENABLE(AOT)
     if (vm.hasCompiledCode()) [[unlikely]]
         AOT::explainOmittedMemberError(globalObject, error, receiver);
@@ -82,6 +86,7 @@ inline void* throwNotAConstructorErrorFromCallIC(JSGlobalObject* globalObject, J
         throwOutOfMemoryError(globalObject, scope);
         return nullptr;
     }
+    String messageWithoutSource = errorMessage;
     // Call IC will throw these errors after throwing away the caller's frame when it is a tail-call.
     // But we would like to have error information for them from the thrown frame.
     // This frame information can be reconstructed easily since we have CodeOrigin and owner CodeBlock for CallLinkInfo.
@@ -89,6 +94,8 @@ inline void* throwNotAConstructorErrorFromCallIC(JSGlobalObject* globalObject, J
     if (codeBlock)
         errorMessage = appendSourceToErrorMessage(codeBlock, bytecodeIndex, errorMessage, runtimeTypeForValue(callee), defaultSourceAppender);
     auto* error = ErrorInstance::create(vm, globalObject->errorStructure(ErrorType::TypeError), errorMessage, JSValue(), ErrorType::TypeError, owner, callLinkInfo);
+    if (usesV8ErrorMessages()) [[unlikely]]
+        rewordAsV8(globalObject, error, StringView(messageWithoutSource).left(messageWithoutSource.length() - " is not a constructor"_s.length()));
     throwException(globalObject, scope, error);
     return nullptr;
 }
