@@ -3221,6 +3221,12 @@ JSC_DEFINE_JIT_OPERATION(operationOptimize, UGPRPair, (VM* vmPointer, uint32_t b
             OPERATION_RETURN(scope, encodeResult(nullptr, nullptr));
         }
 
+        if (unsigned cost = codeBlock->costOfDecimalOperators(); cost && codeBlock->bytecodeCost() + cost > Options::maximumOptimizationCandidateBytecodeCost()) [[unlikely]] {
+            codeBlock->dontOptimizeAnytimeSoon();
+            codeBlock->didFailDFGCompilation();
+            OPERATION_RETURN(scope, encodeResult(nullptr, nullptr));
+        }
+
         dataLogLnIf(Options::verboseOSR(), "Triggering optimized compilation of ", *codeBlock, " quickDFGTierUpState=", codeBlock->unlinkedCodeBlock()->quickDFGTierUp(), " counter=", codeBlock->baselineExecuteCounter(), ", optimizationDelayCounter=", codeBlock->optimizationDelayCounter(), " bytecodeCost=", codeBlock->bytecodeCost(), " codeType=", codeBlock->codeType());
 
         unsigned numVarsWithValues = 0;
