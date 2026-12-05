@@ -2763,13 +2763,17 @@ void Heap::applySizeLimit()
     bool didUseAllowance = totalBytesAllocatedThisCycle() > m_bytesAllowedBySizeLimit;
     m_bytesAllowedBySizeLimit = bytesAllowedBySizeLimit(m_sizeLimit, bytesUnderSizeLimit(), m_maxEdenSizeUnderSizeLimit);
     bool wasExact = std::exchange(m_sizeUnderLimitIsExact, didCollectFully && isNearSizeLimit());
+    bool trapIsPending = vm().traps().needHandling(VMTraps::NeedHeapSizeLimitHandling);
+    bool wasLeftPending = didCollectFully && wasExact && trapIsPending;
+    // The first of these collections interrupts optimized script.
+    if (std::exchange(m_sizeLimitTrapWasLeftPending, wasLeftPending) && wasLeftPending)
+        vm().traps().setEventsForBytecodeAreOverdue(true);
     if (!isNearSizeLimit())
         return;
-    bool trapIsPending = vm().traps().needHandling(VMTraps::NeedHeapSizeLimitHandling);
     if (!didCollectFully || trapIsPending)
         m_shouldDoFullCollection = true;
     // No script has run for two full collections: native code allocates, and takes quadratic time in small steps.
-    if (didCollectFully && wasExact && trapIsPending && didUseAllowance)
+    if (wasLeftPending && didUseAllowance)
         m_bytesAllowedBySizeLimit = std::max(m_bytesAllowedBySizeLimit, bytesUnderSizeLimit() / 4);
     vm().traps().fireTrap(VMTraps::NeedHeapSizeLimitHandling);
 }

@@ -307,6 +307,7 @@ Not upstream's: a sync neither brings nor changes them. Most are named `stress/b
 | `stress/bun-heap-size-limit-without-eden-size.js` | `Heap::setSizeLimit()` takes a `maxEdenSize` of zero for none |
 | `stress/bun-heap-size-limit-in-native-code.js` | a call of native code that allocates above the limit of `Heap::setSizeLimit()` takes few collections, and the embedder is called when it has returned |
 | `stress/bun-heap-size-limit-in-wasm-loop.js` | the embedder is called from a loop of compiled WebAssembly, which cannot collect |
+| `stress/bun-heap-size-limit-around-wasm-calls.js` | compiled WebAssembly leaves the call of the embedder to script that runs between its calls, and makes it where none runs |
 | `stress/bun-heap-size-limit-without-later-allocation.js` | the limit of `Heap::setSizeLimit()` is noticed by script that no longer allocates; the contents of buffers cause no full collections |
 | `stress/bun-promise-hooks-terminated.js` | no script runs behind a promise hook that was terminated |
 | `stress/bun-heap-size-limit.js` | `Heap::setSizeLimit()` calls the embedder soon after the heap passes the limit, also from an optimized loop |

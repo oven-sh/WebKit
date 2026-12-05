@@ -1015,6 +1015,7 @@ private:
     void applySizeLimit();
     bool isNearSizeLimit() const { return m_sizeLimit && bytesUnderSizeLimit() > m_sizeLimit - m_sizeLimit / 32; }
     bool m_sizeUnderLimitIsExact { false };
+    bool m_sizeLimitTrapWasLeftPending { false };
     size_t m_sizeLimit { 0 };
     size_t m_maxEdenSizeUnderSizeLimit { 0 };
     size_t m_bytesOutsideSizeLimit { 0 };

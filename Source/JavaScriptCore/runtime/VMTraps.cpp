@@ -487,6 +487,8 @@ bool VMTraps::handleTraps(VMTraps::BitField mask)
     bool didHandleTrap = false;
     while (needHandling(mask)) {
         auto event = takeTopPriorityTrap(mask);
+        if (event & EventsForBytecodeOnly)
+            setEventsForBytecodeAreOverdue(false);
         switch (event) {
         case NeedDebuggerBreak:
             invalidateCodeBlocksOnStack(vm.topCallFrame);

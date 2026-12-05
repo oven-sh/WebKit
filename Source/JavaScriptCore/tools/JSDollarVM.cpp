@@ -4590,6 +4590,7 @@ JSC_DEFINE_HOST_FUNCTION(functionSetStackFramesOfError, (JSGlobalObject* globalO
 }
 
 static thread_local unsigned timesHeapSizeLimitWasReached;
+static thread_local unsigned timesHeapSizeLimitWasReachedWithCollectionDeferred;
 
 // Usage: $vm.setHeapSizeLimit(bytes, maxEdenBytes, stays). $vm.heapSizeLimit() is zero once the limit is reached, unless it stays.
 // With "terminate" for stays, the script ends there.
@@ -4597,7 +4598,11 @@ JSC_DEFINE_HOST_FUNCTION(functionSetHeapSizeLimit, (JSGlobalObject* globalObject
 {
     DollarVMAssertScope assertScope;
     timesHeapSizeLimitWasReached = 0;
-    auto count = [](VM&) { timesHeapSizeLimitWasReached++; };
+    timesHeapSizeLimitWasReachedWithCollectionDeferred = 0;
+    auto count = [](VM& vm) {
+        timesHeapSizeLimitWasReached++;
+        timesHeapSizeLimitWasReachedWithCollectionDeferred += vm.heap.isDeferred();
+    };
     auto remove = [](VM& vm) { vm.heap.setSizeLimit(0, 0, nullptr); };
     auto terminate = [](VM& vm) { vm.notifyNeedTermination(); };
     if (callFrame->argument(2).isString())
@@ -4606,10 +4611,11 @@ JSC_DEFINE_HOST_FUNCTION(functionSetHeapSizeLimit, (JSGlobalObject* globalObject
     return JSValue::encode(jsUndefined());
 }
 
-JSC_DEFINE_HOST_FUNCTION(functionTimesHeapSizeLimitWasReached, (JSGlobalObject*, CallFrame*))
+// Usage: $vm.timesHeapSizeLimitWasReached(withCollectionDeferred)
+JSC_DEFINE_HOST_FUNCTION(functionTimesHeapSizeLimitWasReached, (JSGlobalObject*, CallFrame* callFrame))
 {
     DollarVMAssertScope assertScope;
-    return JSValue::encode(jsNumber(timesHeapSizeLimitWasReached));
+    return JSValue::encode(jsNumber(callFrame->argument(0).isTrue() ? timesHeapSizeLimitWasReachedWithCollectionDeferred : timesHeapSizeLimitWasReached));
 }
 
 // Goes up by one with each full collection.

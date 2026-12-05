@@ -1555,6 +1555,10 @@ OMGIRGenerator::OMGIRGenerator(AbstractHeapRepository& heaps, CompilationContext
         stackOverflowCheck->appendSomeRegister(instanceValue());
         stackOverflowCheck->appendSomeRegister(framePointer());
         stackOverflowCheck->clobber(RegisterSet::macroClobberedGPRs());
+        // Code for an image has no poll: a probe holds addresses of this process.
+        const bool pollsForVMTraps = !m_context.codeForImage;
+        if (pollsForVMTraps)
+            stackOverflowCheck->clobber(RegisterSet { GPRInfo::nonPreservedNonArgumentGPR0 });
         stackOverflowCheck->numGPScratchRegisters = 0;
         stackOverflowCheck->setGenerator([=, this] (CCallHelpers& jit, const B3::StackmapGenerationParams& params) {
             ASSERT(m_proc.frameSize() == params.proc().frameSize());
@@ -1572,10 +1576,27 @@ OMGIRGenerator::OMGIRGenerator(AbstractHeapRepository& heaps, CompilationContext
                 if (m_compilationMode == CompilationMode::OMGForOSREntryMode)
                     jit.checkWasmStackOverflow(contextInstance, CCallHelpers::TrustedImm32(checkSize), fp).linkThunk(CodeLocationLabel<JITThunkPtrTag>(Thunks::singleton().stub(crashDueToOMGStackOverflowGenerator).code()), &jit);
                 else {
-                    auto failure = jit.checkWasmStackOverflow(contextInstance, CCallHelpers::TrustedImm32(checkSize), fp);
+                    CCallHelpers::JumpList failure;
+                    if (!pollsForVMTraps || static_cast<unsigned>(checkSize) > Options::reservedZoneSize())
+                        failure = jit.checkWasmStackOverflow(contextInstance, CCallHelpers::TrustedImm32(checkSize), fp);
+                    CCallHelpers::Jump failureOrTrap;
+                    if (pollsForVMTraps) {
+                        jit.addPtr(CCallHelpers::TrustedImm32(-checkSize), fp, GPRInfo::nonPreservedNonArgumentGPR0);
+                        failureOrTrap = jit.branchPtr(CCallHelpers::Below, GPRInfo::nonPreservedNonArgumentGPR0, CCallHelpers::Address(contextInstance, JSWebAssemblyInstance::offsetOfTrapAwareSoftStackLimit()));
+                    }
+                    CCallHelpers::Label trapResume = jit.label();
                     params.addLatePath(
                         [=, this](CCallHelpers& jit) {
-                            failure.link(jit);
+                            AllowMacroScratchRegisterUsage allowScratch(jit);
+                            CCallHelpers::JumpList allFailures = failure;
+                            if (pollsForVMTraps) {
+                                failureOrTrap.link(&jit);
+                                allFailures.append(jit.checkWasmStackOverflow(contextInstance, CCallHelpers::TrustedImm32(checkSize), fp));
+                                emitHandleVMTraps(jit, VMTraps::EventsForWasmEntry);
+                                jit.branchTestPtr(CCallHelpers::Zero, GPRInfo::nonPreservedNonArgumentGPR0).linkTo(trapResume, &jit);
+                                emitExceptionCheck(jit, Origin(), ExceptionType::Termination);
+                            }
+                            allFailures.link(jit);
                             int32_t stackSpace = WTF::roundUpToMultipleOf<stackAlignmentBytes()>(RegisterSet::calleeSaveRegisters().numberOfSetRegisters() * sizeof(Register));
                             ASSERT(static_cast<unsigned>(stackSpace) < Options::softReservedZoneSize());
                             jit.addPtr(CCallHelpers::TrustedImm32(-stackSpace), GPRInfo::callFrameRegister, MacroAssembler::stackPointerRegister);
@@ -5762,7 +5783,7 @@ auto OMGIRGenerator::addLoop(BlockSignature&& signature, std::span<TypedExpressi
         handle->append(instanceValue(), ValueRep::reg(GPRInfo::wasmContextInstancePointer));
         handle->setGenerator([this, origin = this->origin()](CCallHelpers& jit, const B3::StackmapGenerationParams&) {
             AllowMacroScratchRegisterUsage allowScratch(jit);
-            jit.probe(tagCFunction<JITProbePtrTag>(operationWasmHandleTrapsAtLoop), nullptr);
+            emitHandleVMTraps(jit, VMTraps::EventsForWasmLoop);
             CCallHelpers::Jump resume = jit.branchTestPtr(CCallHelpers::Zero, GPRInfo::nonPreservedNonArgumentGPR0);
             this->emitExceptionCheck(jit, origin, ExceptionType::Termination);
             resume.link(&jit);
