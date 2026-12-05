@@ -15879,6 +15879,41 @@ IGNORE_CLANG_WARNINGS_END
 
                 bool numbersInline = type == FFI::Type::Pointer || type == FFI::Type::CString || type == FFI::Type::Function;
                 bool viewsInline = numbersInline || type == FFI::Type::Buffer;
+                if (type == FFI::Type::Int64 || type == FFI::Type::Uint64 || type == FFI::Type::Int64Fast || type == FFI::Type::Uint64Fast) {
+                    LBasicBlock int32Case = m_out.newBlock();
+                    LBasicBlock notInt32Case = m_out.newBlock();
+                    LBasicBlock doubleCase = m_out.newBlock();
+                    LBasicBlock slowCase = m_out.newBlock();
+                    LBasicBlock done = m_out.newBlock();
+
+                    m_out.branch(isInt32(value, provenType(edge)), unsure(int32Case), unsure(notInt32Case));
+
+                    LBasicBlock lastNext = m_out.appendTo(int32Case, notInt32Case);
+                    ValueFromBlock int32Result = m_out.anchor(m_out.signExt32To64(unboxInt32(value)));
+                    m_out.jump(done);
+
+                    m_out.appendTo(notInt32Case, doubleCase);
+                    m_out.branch(isNumber(value, provenType(edge)), unsure(doubleCase), unsure(slowCase));
+
+                    // What does not fit is truncated to the least or the greatest value, and the conversion is modular.
+                    m_out.appendTo(doubleCase, slowCase);
+                    LValue truncated = m_out.doubleToInt64(unboxDouble(value));
+                    ValueFromBlock doubleResult = m_out.anchor(truncated);
+                    m_out.branch(m_out.belowOrEqual(m_out.sub(truncated, m_out.constInt64(std::numeric_limits<int64_t>::max())), m_out.constInt64(1)), rarely(slowCase), usually(done));
+
+                    m_out.appendTo(slowCase, done);
+                    emitSlowConversion();
+                    ValueFromBlock slowResult = m_out.anchor(m_out.load64(slot));
+                    m_out.jump(done);
+
+                    m_out.appendTo(done, lastNext);
+                    LValue result = m_out.phi(Int64, int32Result, doubleResult, slowResult);
+                    if constexpr (directCall)
+                        directOperand = result;
+                    else
+                        m_out.store64(result, slot);
+                    break;
+                }
                 if (!viewsInline) {
                     emitSlowConversion();
                     break;
@@ -16083,6 +16118,26 @@ IGNORE_CLANG_WARNINGS_END
         case FFI::Type::Buffer: {
             LValue slotValue = m_out.load64(returnSlot);
             LValue typeTag = m_out.constInt32(static_cast<int32_t>(static_cast<uint32_t>(returnType)));
+
+            constexpr int64_t mostExact = (1ll << 53) - 1;
+            LValue isNumberResult = m_out.booleanFalse;
+            if (returnType == FFI::Type::Int64Fast)
+                isNumberResult = m_out.belowOrEqual(m_out.add(slotValue, m_out.constInt64(mostExact)), m_out.constInt64(2 * mostExact));
+            else if (returnType == FFI::Type::Uint64Fast)
+                isNumberResult = m_out.below(slotValue, m_out.constInt64(mostExact));
+            else if (returnType == FFI::Type::Pointer || returnType == FFI::Type::Function || returnType == FFI::Type::Buffer)
+                isNumberResult = m_out.below(m_out.sub(slotValue, m_out.constInt64(1)), m_out.constInt64(mostExact));
+
+            LBasicBlock numberCase = m_out.newBlock();
+            LBasicBlock slowCase = m_out.newBlock();
+            LBasicBlock done = m_out.newBlock();
+            m_out.branch(isNumberResult, unsure(numberCase), unsure(slowCase));
+
+            LBasicBlock lastNext = m_out.appendTo(numberCase, slowCase);
+            ValueFromBlock numberResult = m_out.anchor(strictInt52ToJSValue(slotValue));
+            m_out.jump(done);
+
+            m_out.appendTo(slowCase, done);
             LValue boxed;
             if (needsArena) {
                 callPreflight();
@@ -16091,7 +16146,11 @@ IGNORE_CLANG_WARNINGS_END
                 exceptionCheckWithArenaExit(m_out.extract(result, 1));
             } else
                 boxed = vmCall(Int64, operationFFIBoxSlot, weakPointer(globalObject), typeTag, slotValue, m_out.constInt32(0));
-            setJSValue(boxed);
+            ValueFromBlock slowResult = m_out.anchor(boxed);
+            m_out.jump(done);
+
+            m_out.appendTo(done, lastNext);
+            setJSValue(m_out.phi(Int64, numberResult, slowResult));
             break;
         }
         case FFI::Type::RESERVED_WasNapiEnv:

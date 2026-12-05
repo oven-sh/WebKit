@@ -95,7 +95,7 @@ Structure* JSFFIFunction::createStructure(VM& vm, JSGlobalObject* globalObject, 
     return structure;
 }
 
-JSFFIFunction* JSFFIFunction::create(VM& vm, JSGlobalObject* globalObject, Structure* structure, Ref<FFI::Signature>&& signatureRef, void* target, const String& name, JSObject* owner, const FFI::CallHooks* hooks)
+JSFFIFunction* JSFFIFunction::create(VM& vm, JSGlobalObject* globalObject, Structure* structure, Ref<FFI::Signature>&& signatureRef, void* target, const String& name, JSObject* owner, const FFI::CallHooks* hooks, NativeFunction hostFunction)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -112,6 +112,7 @@ JSFFIFunction* JSFFIFunction::create(VM& vm, JSGlobalObject* globalObject, Struc
     UNUSED_PARAM(name);
     UNUSED_PARAM(owner);
     UNUSED_PARAM(hooks);
+    UNUSED_PARAM(hostFunction);
     throwTypeError(globalObject, scope, "bun:ffi is not supported on this architecture"_s);
     return nullptr;
 #else
@@ -120,7 +121,10 @@ JSFFIFunction* JSFFIFunction::create(VM& vm, JSGlobalObject* globalObject, Struc
 
     globalObject->ffiContext();
 
-    NativeExecutable* base = vm.getHostFunction(FFI::ffiHostCall, ImplementationVisibility::Public, NoIntrinsic, callHostFunctionAsConstructor, nullptr, length, name);
+    ASSERT(!hooks || !hostFunction);
+    if (!hostFunction)
+        hostFunction = FFI::ffiHostCall;
+    NativeExecutable* base = vm.getHostFunction(hostFunction, ImplementationVisibility::Public, NoIntrinsic, callHostFunctionAsConstructor, nullptr, length, name);
 
     RefPtr<JITCode> stub;
 #if ENABLE(JIT)
@@ -130,7 +134,7 @@ JSFFIFunction* JSFFIFunction::create(VM& vm, JSGlobalObject* globalObject, Struc
 
     NativeExecutable* executable = base;
     if (stub)
-        executable = NativeExecutable::create(vm, Ref<JITCode>(*stub), FFI::ffiHostCall, base->generatedJITCodeForConstruct(), callHostFunctionAsConstructor, ImplementationVisibility::Public, length, name);
+        executable = NativeExecutable::create(vm, Ref<JITCode>(*stub), toTagged(hostFunction), base->generatedJITCodeForConstruct(), callHostFunctionAsConstructor, ImplementationVisibility::Public, length, name);
 
     JSFFIFunction* function = new (NotNull, allocateCell<JSFFIFunction>(vm)) JSFFIFunction(vm, executable, globalObject, structure, WTF::move(signature), target, WTF::move(stub), hooks);
     function->finishCreation(vm);
