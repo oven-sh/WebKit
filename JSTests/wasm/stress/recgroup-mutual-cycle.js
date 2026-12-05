@@ -1,3 +1,5 @@
+//@ requireOptions("--useWasmModuleSharing=0")
+// Bun: each turn of the loop below is to make and drop a module of its own. With sharing, the turns would get one module.
 // Smoke test for the RTT cycle-anchoring design. Each ref-bearing slot in an
 // RTT payload (TypeSlot, StructFieldEntry, RTTArrayPayload::m_elementTypeAnchor)
 // holds a RefPtr<const RTT> to the canonical RTT it points at, so intra-recgroup

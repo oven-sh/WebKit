@@ -1,3 +1,5 @@
+//@ requireOptions("--useWasmModuleSharing=0")
+// Bun: each turn of the loop below is to compile. With sharing, all but two would get a module that is already compiled.
 //@ requireOptions("--helperThreadPoolTargetCapacity=1", "--collectContinuously=true")
 
 import * as assert from "../assert.js";

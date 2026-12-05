@@ -1,3 +1,5 @@
+//@ requireOptions("--useWasmModuleSharing=0")
+// Bun: each instantiate() below is to make a module of its own, with its own types. With sharing, equal modules would be one.
 //@ runWebAssemblySuite("--collectContinuously=true")
 
 import { compile, instantiate } from "./wast-wrapper.js";

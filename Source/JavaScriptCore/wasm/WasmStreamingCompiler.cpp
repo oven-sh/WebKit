@@ -49,6 +49,7 @@ StreamingCompiler::StreamingCompiler(VM& vm, CompilerMode compilerMode, JSGlobal
     , m_info(Wasm::ModuleInformation::create())
     , m_parser(m_info.get(), *this)
     , m_source(source)
+    , m_streamedSource(m_compileOptions || !wasmSourceURL.isEmpty() || requestIdentifier ? Module::Sharing::Unshared : Module::Sharing::Shared)
 {
     m_info->sourceURL = Name(makeUTF8CString(wasmSourceURL).span());
     m_info->requestIdentifier = requestIdentifier;
@@ -136,15 +137,8 @@ void StreamingCompiler::completeIfNecessary()
 
 void StreamingCompiler::didComplete()
 {
-
-    auto makeValidationResult = [](EntryPlan& plan) -> Module::ValidationResult {
-        ASSERT(!plan.hasWork());
-        if (plan.failed())
-            return std::unexpected<String>(plan.errorMessage());
-        return JSC::Wasm::Module::ValidationResult(Module::create(static_cast<IPIntPlan&>(plan)));
-    };
-
-    auto result = makeValidationResult(*m_plan);
+    ASSERT(!m_plan->hasWork());
+    auto result = Module::createFromStreaming(static_cast<IPIntPlan&>(*m_plan), WTF::move(m_streamedSource));
     switch (m_compilerMode) {
     case CompilerMode::Validation: {
         m_vm.deferredWorkTimer->scheduleWorkSoonIfActive(m_ticket, [result = WTF::move(result), compileOptions = WTF::move(m_compileOptions)](DeferredWorkTimer::Ticket& ticket) mutable {
@@ -242,6 +236,7 @@ void StreamingCompiler::fail(JSGlobalObject*, JSValue error)
             return;
         m_eagerFailed = true;
     }
+    m_streamedSource.stop();
     auto ticket = takeTicketIfActive();
     if (!ticket)
         return;
@@ -263,6 +258,7 @@ void StreamingCompiler::cancel()
             return;
         m_eagerFailed = true;
     }
+    m_streamedSource.stop();
     auto ticket = takeTicketIfActive();
     if (!ticket)
         return;
