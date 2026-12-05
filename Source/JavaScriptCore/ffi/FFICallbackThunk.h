@@ -34,6 +34,7 @@
 #include "OperationResult.h"
 #include "VM.h"
 #include <span>
+#include <wtf/StackTrace.h>
 
 #if ENABLE(CODE_GENERATION) && !ENABLE(JIT_CAGE) && (CPU(X86_64) || CPU(ARM64))
 #define FFI_CALLBACK_THUNK_SUPPORTED 1
