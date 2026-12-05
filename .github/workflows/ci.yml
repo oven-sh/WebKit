@@ -208,7 +208,7 @@ jobs:
 
   # `build` and `build-tested` are one job in two halves: the same steps, over the lanes `test` does not wait for and
   # the lanes it does. `needs:` names a job, never one leg of its matrix, so the lanes that are tested have to be a job
-  # of their own for `test` to start when they are done rather than when all 42 are.
+  # of their own for `test` to start when they are done rather than when all lanes are.
   build:
     name: ${{ matrix.label }}
     needs: &build_needs
@@ -269,8 +269,8 @@ jobs:
           cd "$RUNNER_TEMP"
           echo "#define BUN_WEBKIT_VERSION \"$BUILD_REF\"" >> bun-webkit/include/cmakeconfig.h
           # Every lane has the compiler, but for the `aot: 0` lanes in the lanes.mjs of a branch that has not merged main.
-          # Those have the labels that bun asks for, and bun refuses them by BUN_WEBKIT_ENABLE_AOT.
-          printf '#define BUN_WEBKIT_ENABLE_AOT %s\n#if !defined(ENABLE_AOT)\n#define ENABLE_AOT %s\n#endif\n' "${AOT:-1}" "${AOT:-1}" >> bun-webkit/include/cmakeconfig.h
+          # Those have the labels that bun asks for, and bun refuses them by ENABLE_AOT.
+          printf '#if !defined(ENABLE_AOT)\n#define ENABLE_AOT %s\n#endif\n' "${AOT:-1}" >> bun-webkit/include/cmakeconfig.h
           # These stand on the lane's command line alone (`defines` in lanes.mjs), and they change the layout of classes in
           # the headers. Whoever links these libraries and says nothing reads the headers as they were compiled here.
           for define in $DEFINES; do printf '#if !defined(%s)\n#define %s %s\n#endif\n' "${define%%=*}" "${define%%=*}" "${define#*=}" >> bun-webkit/include/cmakeconfig.h; done
