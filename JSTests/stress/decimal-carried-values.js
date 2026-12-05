@@ -244,6 +244,9 @@ test((start, list) => { let total = start; for (let x of list) total = total ? t
             shouldBe(f(start, []), start);
         }
     }
+    // An access that has never run ends its branch late, which leaves a Phi in the block that checks the argument.
+    test((start, list) => { let size = list.length + 1; if (size < 0) { if (start[0]) size = 0; } let total = start, i = 0; do total = list[i].add(total); while (++i < list.length); return size + " " + total.toString(); },
+        f => shouldBe(f(amounts[0], amounts), "7 6.25"));
     // The compiler can tell that this one is of another kind.
     for (let start of [sub, new (createGlobalObject().Decimal)(1), new ArrayBuffer(8)]) {
         test(copyOf(list => { let total = start; for (let i = 0; i < list.length; i++) total = i ? total.add(list[i]) : list[0].add(list[0]); return total; }, "start")(start),

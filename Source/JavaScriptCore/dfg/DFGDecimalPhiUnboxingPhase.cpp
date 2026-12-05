@@ -422,7 +422,6 @@ private:
                 Node* value = node->child1().node();
                 bool isNew = hasWords(value);
                 if (needsCheck(*candidateFor(target), value)) {
-                    m_graph.m_learnsFromExitSitesAlone = true;
                     insertionSet.insertNode(index + 1, SpecNone, CheckNotEmpty, node->origin, Edge(value));
                     insertionSet.insertNode(index + 1, SpecNone, CheckStructure, node->origin, OpInfo(m_graph.addStructureSet(m_structure)), Edge(value, CellUse))->setIsCheckOfDecimalPhi();
                 }

@@ -6979,6 +6979,7 @@ auto ByteCodeParser::decimalWordsOfTuple(Node* tuple) -> DecimalWords
 
 auto ByteCodeParser::checkDecimal(Node* value) -> DecimalWords
 {
+    m_graph.m_learnsFromExitSitesAlone = true;
     if (value->op() == NewDecimal)
         return { value->child1().node(), value->child2().node() };
     if (auto* object = value->dynamicCastConstant<DecimalObject*>()) {
@@ -7198,6 +7199,7 @@ bool ByteCodeParser::handleConstantFunction(
             constant = Decimal128::fromDouble(argument->asNumber());
         else if (String text = argument->tryGetString(m_graph); !text.isNull())
             constant = Decimal128::parse(text);
+        m_graph.m_learnsFromExitSitesAlone |= !constant;
         set(result, newDecimal(constant ? decimalConstant(*constant) : decimalWordsOfTuple(addToGraph(ToDecimal, argument))));
         return true;
     }
