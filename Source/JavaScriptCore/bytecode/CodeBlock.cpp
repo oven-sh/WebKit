@@ -2930,6 +2930,12 @@ void CodeBlock::jettison(Profiler::JettisonReason reason, ReoptimizationMode mod
     }
 #endif // ENABLE(DFG_JIT)
 
+#if ENABLE(FTL_JIT)
+    // With those that were let off, like any code that exits too often.
+    if (reason == Profiler::JettisonDueToOSRExit && jitType() == JITType::FTLJIT && m_jitCode->ftl()->m_talliesExitsAtOnce)
+        tallyFrequentExitSites();
+#endif
+
     // If this is not true, then this means that we were never the entrypoint. This can happen for OSR entry code blocks.
     if (this == replacement()) {
 #if ENABLE(DFG_JIT)
