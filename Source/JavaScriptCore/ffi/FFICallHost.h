@@ -38,7 +38,7 @@ class JSGlobalObject;
 
 namespace FFI {
 
-JSC_DECLARE_HOST_FUNCTION(ffiHostCall);
+JS_EXPORT_PRIVATE JSC_DECLARE_HOST_FUNCTION(ffiHostCall);
 
 } // namespace FFI
 

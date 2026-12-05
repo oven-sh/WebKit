@@ -2306,7 +2306,12 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
 #if ENABLE(FFI)
     m_ffiFunctionStructure.initLater(
         [] (const Initializer<Structure>& init) {
-            init.set(JSFFIFunction::createStructure(init.vm, init.owner, init.owner->m_functionPrototype.get()));
+            Structure* structure = JSFFIFunction::createStructure(init.vm, init.owner, init.owner->m_functionPrototype.get());
+            init.set(structure);
+#if ENABLE(AOT)
+            if (init.vm.hasCompiledCode())
+                AOT::RuntimeHooks::didCreateFFIFunctionStructure(init.owner, structure);
+#endif
         });
     m_ffiCallbackStructure.initLater(
         [] (const Initializer<Structure>& init) {
