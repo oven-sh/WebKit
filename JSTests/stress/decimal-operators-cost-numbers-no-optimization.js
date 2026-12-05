@@ -71,6 +71,7 @@ if ($vm.useDFGJIT()) {
         [4, `return ${"(a == b) + (b == a) + ".repeat(4)}1`, [null, other], [other, null], [other, other]],
         [3, `return ${"(a == b) + ".repeat(8)}1`, [d, other]],
         [2, `return ${"(a.x == b.x) + ".repeat(8)}1`, [{ x: d }, { x: { } }], [{ x: { } }, { x: d }]],
+        [2, "return a.x == b.x", ...Array(49).fill([{ x: { } }, { x: null }]), [{ x: other }, { x: null }]],
         [2, "return a < b", [d, d], ...Array(48).fill([d, d]), [new Number(1), new Number(2)]],
         // The interpreter has seen the multiplication.
         [1, "const x = (a.flag = !a.flag) ? 2 : b; return typeof x === 'number' ? x * x : x", [{ flag: false }, other]],

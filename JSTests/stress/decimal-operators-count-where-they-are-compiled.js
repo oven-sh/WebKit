@@ -31,9 +31,22 @@ for (const [isOn, check] of [
     [$vm.useFTLJIT(), reachesLastTier],
     [$vm.useFTLJIT(), isInlined.bind(null, "ftl")],
 ]) {
-    if (isOn && (!check(1) || check(1, new Decimal(1))))
+    if (isOn && (!check(1) || !check({ valueOf: () => 1 }) || check(1, new Decimal(1))))
         throw new Error(check.name);
 }
+
+// Nothing has looked at the profiles of a function that has hardly run.
+function isInlinedCold(value) {
+    const callee = sum(4, "$vm.dfgTrue()");
+    const caller = Function("callee", `return box => box && callee(box.value); // ${numberOfFunctions++}`)(callee);
+    noFTL(caller);
+    for (let i = 0; i < 3; ++i)
+        caller({ value });
+    run(caller, [null]);
+    return caller({ value });
+}
+if ($vm.useDFGJIT() && (!isInlinedCold(1) || isInlinedCold(new Decimal(1))))
+    throw new Error("isInlinedCold");
 
 // What meets Decimals between two tiers is compiled for what it met before.
 if ($vm.useFTLJIT()) {

@@ -1,6 +1,7 @@
 //@ requireOptions("--useDecimal=1", "--useDecimalOperators=1")
 //@ defaultRun
 //@ run("optimized-bytecode", "--useBytecodeOptimizer=1", "--useConcurrentJIT=0")
+//@ runFTLNoCJIT("--useBytecodeOptimizer=1")
 //@ run("calls", "--maximumFunctionForCallInlineCandidateBytecodeCostForDFG=0", "--useFTLJIT=0", "--useConcurrentJIT=0")
 // What the code behind the exit of an operator needs.
 

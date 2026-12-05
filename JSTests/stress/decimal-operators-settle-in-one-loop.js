@@ -1,6 +1,7 @@
 //@ requireOptions("--useDecimal=1", "--useDecimalOperators=1", "--useConcurrentJIT=0", "--thresholdForOptimizeAfterWarmUp=100", "--thresholdForFTLOptimizeAfterWarmUp=1000")
 //@ runDefault
-// Only in this mode: others compile again on purpose.
+//@ runFTLNoCJIT("--maximumFunctionForCallInlineCandidateBytecodeCostForDFG=0", "--maximumFunctionForCallInlineCandidateBytecodeCostForFTL=0")
+// Only in these modes: others compile again on purpose.
 // Code that is entered in a loop learns of its wrong guesses too.
 
 const decimal = new Decimal(1);
@@ -20,4 +21,14 @@ for (const [body, usual, rare] of [
     const compiles = numberOfDFGCompiles(run);
     if (compiles > 4 && compiles < 1000)
         throw new Error(`${body}: compiled ${compiles} times`);
+}
+
+// One operator after the other.
+for (const [usual, rare] of [[{ }, other], [other, decimal]]) {
+    const operators = [0, 1, 2, 3, 4, 5].map(k => `{ const x = list[+(which == ${k})], y = list[2 + (which == ${k})]; result = x == y; }`);
+    const run = Function("list", "n", `let result; for (let i = 0; i < n; ++i) { const which = (i & 8191) == 8000 ? (i >> 13) % 6 : -1; ${operators.join(" ")} } return result; // ${numberOfFunctions++}`);
+    noInline(run);
+    run([usual, rare, usual, rare], testLoopCount * 100);
+    if ($vm.useFTLJIT() && reoptimizationRetryCount(run) > 2)
+        throw new Error(`optimized again ${reoptimizationRetryCount(run)} times`);
 }

@@ -7164,7 +7164,6 @@ Node* ByteCodeParser::handleDecimalOperator(int registerOffset, SpeculatedType p
         return nullptr;
 
     insertChecks();
-    m_graph.m_learnsFromExitSitesAlone = true;
     Node* left = get(virtualRegisterForArgumentIncludingThis(2, registerOffset));
     Node* right = get(virtualRegisterForArgumentIncludingThis(3, registerOffset));
     auto x = checkDecimal(left);

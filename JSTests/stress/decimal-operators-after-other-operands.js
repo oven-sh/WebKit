@@ -2,6 +2,7 @@
 //@ slow!
 //@ defaultRun
 //@ run("optimized-bytecode", "--useBytecodeOptimizer=1", "--useConcurrentJIT=0")
+//@ runFTLNoCJIT("--useBytecodeOptimizer=1")
 //@ run("calls", "--maximumFunctionForCallInlineCandidateBytecodeCostForDFG=0", "--useFTLJIT=0", "--useConcurrentJIT=0")
 // Code that was optimized for one kind of operands finds out that it has another.
 
