@@ -3844,15 +3844,17 @@ JSC_DEFINE_HOST_FUNCTION(functionWasmModuleTierUpsInFlight, (JSGlobalObject* glo
 {
     DollarVMAssertScope assertScope;
     VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
     auto* module = dynamicDowncast<JSWebAssemblyModule>(callFrame->argument(0));
     if (!module)
         return JSValue::encode(jsUndefined());
     auto inFlight = module->module().tierUpsInFlight();
     JSArray* result = constructEmptyArray(globalObject, nullptr);
-    result->push(globalObject, jsNumber(inFlight.bbq));
-    result->push(globalObject, jsNumber(inFlight.omg));
-    result->push(globalObject, jsNumber(inFlight.osrEntry));
-    UNUSED_PARAM(vm);
+    RETURN_IF_EXCEPTION(scope, { });
+    for (unsigned count : { inFlight.bbq, inFlight.omg, inFlight.osrEntry }) {
+        result->push(globalObject, jsNumber(count));
+        RETURN_IF_EXCEPTION(scope, { });
+    }
     return JSValue::encode(result);
 }
 
