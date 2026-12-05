@@ -59,7 +59,7 @@ Whole programs need the front end, so they are in oven-sh/bun, under `test/aot`.
 
 `Tools/Scripts/aot/check-includes.py` needs no whole build.
 
-No lane is built with `-DENABLE_AOT=0`. Bun's `--aot=off --webkit=local` is: what the rest of JavaScriptCore calls outside `ENABLE(AOT)` has to be in `JavaScriptCore_AOT_SOURCES_WITHOUT_AOT` (`AOT.cmake`).
+No lane is built with `-DENABLE_AOT=0`, and Bun does not build against it. For a build that is, what the rest of JavaScriptCore calls outside `ENABLE(AOT)` has to be in `JavaScriptCore_AOT_SOURCES_WITHOUT_AOT` (`AOT.cmake`).
 
 ## Signed return addresses
 
