@@ -169,6 +169,8 @@ public:
         case Double:
             return number(static_cast<double>(value));
         case Vector128:
+        case Vector256:
+        case Vector512:
         case Void:
         case Tuple:
             break;
@@ -285,6 +287,8 @@ private:
         case Double:
             return doubleOperand;
         case Vector128:
+        case Vector256:
+        case Vector512:
         case Void:
         case Tuple:
             break;
@@ -336,6 +340,8 @@ private:
         case Double:
             return foldingTestBitsOf(m_test.call<double>(first, second));
         case Vector128:
+        case Vector256:
+        case Vector512:
         case Void:
         case Tuple:
             break;

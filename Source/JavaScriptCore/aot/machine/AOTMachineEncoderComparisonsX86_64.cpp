@@ -604,6 +604,8 @@ static void moveArmOfX86Select(Encoder& encoder, const X86SelectArm& arm, Reg de
             jit.loadDouble(address, destination.fpr());
             return;
         case Vector128:
+        case Vector256:
+        case Vector512:
         case Void:
         case Tuple:
             break;
@@ -615,7 +617,7 @@ static void moveArmOfX86Select(Encoder& encoder, const X86SelectArm& arm, Reg de
         RELEASE_ASSERT(canMoveArmOfX86SelectWithoutClobberingFlags(arm));
         int64_t constant = arm.value->asInt();
         if (type == Int32 || isRepresentableAs<uint32_t>(constant)) {
-            if (!tryMoveSmallConstant(jit, static_cast<int32_t>(constant), destination.gpr()))
+            if (!tryMoveSmallConstant(encoder.m_proc.traits(), jit, static_cast<int32_t>(constant), destination.gpr()))
                 jit.moveWithoutClobberingFlags(MacroAssembler::TrustedImm32(static_cast<int32_t>(constant)), destination.gpr());
         } else
             jit.moveWithoutClobberingFlags(MacroAssembler::TrustedImm64(constant), destination.gpr());

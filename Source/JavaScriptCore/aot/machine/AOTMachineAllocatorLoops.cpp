@@ -372,7 +372,7 @@ void Allocator::bringInWhatLoopReads(const Loop& loop, Position limitOfDefinitio
             continue;
         const ValueFacts& facts = m_liveness.of(value);
         bool isRematerialized = facts.has(ValueFlag::IsRematerialized);
-        if (isRematerialized && heldConstantIndex(*value)) {
+        if (isRematerialized && heldConstantIndex(m_proc.traits(), *value)) {
             ConstantReadByLoop found { value, countReadsInLoop(*this, value, loop, loopIsRare) };
             for (ConstantReadByLoop& kept : pinnedConstants) {
                 if (found.numberOfReads > kept.numberOfReads)

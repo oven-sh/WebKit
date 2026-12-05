@@ -377,6 +377,8 @@ static void emitCallNotPlainClosure(StubAssembler& jit, const CallRegisters& reg
     jit.linkToStub(jit.branch32(CCallHelpers::Equal, registers.word, Address(instanceGPR, AOT_INSTANCE_OFFSET(realm.hostFunctionStructureID))), callHostFunction(count));
     JumpList isBoundFunction;
     isBoundFunction.append(jit.branch32(CCallHelpers::Equal, registers.word, Address(instanceGPR, AOT_INSTANCE_OFFSET(realm.boundFunctionStructureID))));
+    const StubKey withoutBoxedCall = callHostFunctionWithoutBoxedCall(count);
+    jit.linkToStub(jit.branch32(CCallHelpers::Equal, registers.word, Address(instanceGPR, AOT_INSTANCE_OFFSET(realm.ffiFunctionStructureID))), exists(withoutBoxedCall) ? withoutBoxedCall : callHostFunction(count));
 
     if (jit.options().hasOneInstance) {
         Jump isOther = jit.branchIfNotType(calleeGPR, SlimClosureWithPropertiesType);
@@ -886,6 +888,7 @@ void generateCallNotClosureWithCount(StubAssembler& jit)
     Jump isNotCell = jit.branchIfNotCell(calleeGPR);
     jit.load32(Address(calleeGPR, JSCell::structureIDOffset()), registers.word);
     jit.linkToStub(jit.branch32(CCallHelpers::Equal, registers.word, Address(instanceGPR, AOT_INSTANCE_OFFSET(realm.hostFunctionStructureID))), callHostFunctionWithCount());
+    jit.linkToStub(jit.branch32(CCallHelpers::Equal, registers.word, Address(instanceGPR, AOT_INSTANCE_OFFSET(realm.ffiFunctionStructureID))), callHostFunctionWithCount());
     Jump hasOriginalStructure = jit.branch32(CCallHelpers::Equal, registers.word, Address(instanceGPR, AOT_INSTANCE_OFFSET(realm.boundFunctionStructureID)));
     isEngineCallee.append(jit.branchIfNotType(calleeGPR, JSFunctionType));
     decodeStructureID(jit, registers.word);

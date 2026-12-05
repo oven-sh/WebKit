@@ -10,6 +10,7 @@
 #include "AOTMachineAllocation.h"
 #include "AOTMachineFrame.h"
 #include "AOTMachineSlots.h"
+#include "AOTMachineVectorMoves.h"
 #include "AllowMacroScratchRegisterUsage.h"
 #include "MarkedBlockCage.h"
 #include <wtf/CheckedArithmetic.h>
@@ -116,15 +117,16 @@ enum class MemoryOfEncodedMove : bool { IsRead, IsWritten };
 
 inline constexpr unsigned minBytesOfTeardownSharedByReturns = isARM64() ? 12 : 8;
 
-inline bool tryMoveSmallConstant(CCallHelpers& jit, int32_t constant, GPRReg destination)
+inline bool tryMoveSmallConstant(const ProcedureTraits& traits, CCallHelpers& jit, int32_t constant, GPRReg destination)
 {
 #if CPU(X86_64)
     static_assert(!static_cast<uint32_t>(MarkedBlockCage::maxSize));
-    if (!isRepresentableAs<int8_t>(constant))
+    if (traits.isNativeFunction || !isRepresentableAs<int8_t>(constant))
         return false;
     jit.m_assembler.leal_mr(constant, cellCageBaseGPR, destination);
     return true;
 #else
+    UNUSED_PARAM(traits);
     UNUSED_PARAM(jit);
     UNUSED_PARAM(constant);
     UNUSED_PARAM(destination);
@@ -517,8 +519,8 @@ inline bool encodedMoveIsWide(Width width)
 
 inline bool isEncodedMoveOfVector(Width width, [[maybe_unused]] Reg reg)
 {
-    RELEASE_ASSERT(width != Width128 || reg.isFPR());
-    return width == Width128;
+    RELEASE_ASSERT(width < Width128 || reg.isFPR());
+    return width >= Width128;
 }
 
 inline void checkRegisterOfEncodedMove(Reg reg)
@@ -559,7 +561,7 @@ ALWAYS_INLINE void checkMemoryOfEncodedMove(const Encoder& encoder, Location mem
 ALWAYS_INLINE void loadForEncodedMove(CCallHelpers& jit, MacroAssembler::Address source, Width width, Reg destination)
 {
     if (isEncodedMoveOfVector(width, destination)) [[unlikely]] {
-        jit.loadVector(source, destination.fpr());
+        loadVectorOfWidth(jit, width, source, destination.fpr());
         return;
     }
     bool isWide = encodedMoveIsWide(width);
@@ -580,7 +582,7 @@ ALWAYS_INLINE void loadForEncodedMove(CCallHelpers& jit, MacroAssembler::Address
 ALWAYS_INLINE void storeForEncodedMove(CCallHelpers& jit, Reg source, Width width, MacroAssembler::Address destination)
 {
     if (isEncodedMoveOfVector(width, source)) [[unlikely]] {
-        jit.storeVector(source.fpr(), destination);
+        storeVectorOfWidth(jit, width, source.fpr(), destination);
         return;
     }
     bool isWide = encodedMoveIsWide(width);
@@ -611,7 +613,7 @@ ALWAYS_INLINE void Encoder::encodeMove(const Step& step)
 
     AllowMacroScratchRegisterUsage allowScratch(m_jit);
     if (isEncodedMoveOfVector(step.width, source)) [[unlikely]] {
-        m_jit.moveVector(source.fpr(), destination.fpr());
+        moveVectorOfWidth(m_jit, step.width, source.fpr(), destination.fpr());
         return;
     }
     bool isWide = encodedMoveIsWide(step.width);

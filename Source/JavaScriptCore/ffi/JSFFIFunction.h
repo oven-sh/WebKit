@@ -66,12 +66,14 @@ public:
 
     static Structure* createStructure(VM&, JSGlobalObject*, JSValue prototype);
 
-    JS_EXPORT_PRIVATE static JSFFIFunction* create(VM&, JSGlobalObject*, Structure*, Ref<FFI::Signature>&&, void* target, const String& name, JSObject* owner = nullptr, const FFI::CallHooks* hooks = nullptr);
+    // `hostFunction` has been written for this target. It does what FFI::ffiHostCall does, and takes its place.
+    JS_EXPORT_PRIVATE static JSFFIFunction* create(VM&, JSGlobalObject*, Structure*, Ref<FFI::Signature>&&, void* target, const String& name, JSObject* owner = nullptr, const FFI::CallHooks* hooks = nullptr, NativeFunction hostFunction = nullptr);
 
     DECLARE_VISIT_CHILDREN;
 
     FFI::Signature& signature() const { return m_signature.get(); }
     void* target() const { return m_target; }
+    static constexpr ptrdiff_t offsetOfTarget() { return OBJECT_OFFSETOF(JSFFIFunction, m_target); }
     JSObject* owner() const { return m_owner.get(); }
     const FFI::CallHooks* hooks() const { return m_hooks; }
     bool isHostPathOnly() const { return !!m_hooks; }

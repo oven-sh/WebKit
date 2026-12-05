@@ -22,6 +22,9 @@ enum TypeKind : uint8_t {
     Float,
     Double,
     Vector128,
+    // On x86-64 alone.
+    Vector256,
+    Vector512,
     Tuple,
 };
 
@@ -44,7 +47,7 @@ public:
     constexpr uint16_t tupleIndex() const { return m_tupleIndex; }
     constexpr bool isInt() const { return m_kind == Int32 || m_kind == Int64; }
     constexpr bool isFloat() const { return m_kind == Float || m_kind == Double; }
-    constexpr bool isVector() const { return m_kind == Vector128; }
+    constexpr bool isVector() const { return m_kind >= Vector128 && m_kind <= Vector512; }
     constexpr bool isInNumberRegister() const { return isFloat() || isVector(); }
     constexpr bool isNumeric() const { return isInt() || isInNumberRegister(); }
 
@@ -68,11 +71,14 @@ constexpr Bank bankOf(Type type)
     return type.isInNumberRegister() ? Bank::FP : Bank::GP;
 }
 
+inline constexpr Width widthOfVector256 = static_cast<Width>(static_cast<uint8_t>(Width128) + 1);
+inline constexpr Width widthOfVector512 = static_cast<Width>(static_cast<uint8_t>(Width128) + 2);
+
 constexpr Width widthOf(Type type)
 {
     ASSERT_UNDER_CONSTEXPR_CONTEXT(type.isNumeric());
     if (type.isVector())
-        return Width128;
+        return type == Vector128 ? Width128 : type == Vector256 ? widthOfVector256 : widthOfVector512;
     return type == Int32 || type == Float ? Width32 : Width64;
 }
 

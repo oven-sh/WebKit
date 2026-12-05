@@ -347,7 +347,7 @@ public:
     {
         ASSERT(facts.value);
         ASSERT(facts.begin != noPosition && facts.begin <= facts.end);
-        ASSERT(facts.width == Width32 || facts.width == Width64 || facts.width == Width128);
+        ASSERT(facts.width >= Width32);
         SpillIndex index = m_allocation.m_spills.size();
         m_allocation.m_spills.append(m_arena, facts);
         return index;

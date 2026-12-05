@@ -181,6 +181,10 @@ ASCIILiteral MachinePrinter::nameOf(TypeKind kind)
         return "Double"_s;
     case Vector128:
         return "Vector128"_s;
+    case Vector256:
+        return "Vector256"_s;
+    case Vector512:
+        return "Vector512"_s;
     case Tuple:
         return "Tuple"_s;
     }

@@ -447,6 +447,8 @@ void Encoder::encodeSelect(const Step& step)
         selectNumberOnTest(m_jit, test, fprOfComparisonOperand(whenNotZero), fprOfComparisonOperand(whenZero), fprOfComparisonOperand(step.destination));
         return;
     case Vector128:
+    case Vector256:
+    case Vector512:
     case Void:
     case Tuple:
         break;

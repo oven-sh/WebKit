@@ -52,6 +52,9 @@ static constexpr RegisterMask x86TargetAllocatableGPRs = x86TargetMaskOf(
     X86Registers::r8, X86Registers::r9, X86Registers::r10, X86Registers::r12, X86Registers::r15);
 static constexpr RegisterMask x86TargetAllocatableFPRs = x86TargetRegistersIn(Bank::FP) & ~x86TargetMaskOf(scratchFPR);
 static constexpr RegisterMask x86TargetCalleeSavedGPRs = x86TargetMaskOf(X86Registers::ebx, X86Registers::r15);
+static constexpr RegisterMask x86TargetGPRsSavedByNativeCallees = x86TargetMaskOf(X86Registers::ebx, X86Registers::r12, X86Registers::r13, X86Registers::r14, X86Registers::r15);
+static constexpr RegisterMask x86TargetGPRsSavedOnWindows = x86TargetGPRsSavedByNativeCallees | x86TargetMaskOf(X86Registers::esi, X86Registers::edi);
+static constexpr RegisterMask x86TargetFPRsSavedOnWindows = x86TargetRegistersIn(Bank::FP) & ~(x86TargetMaskOf(X86Registers::xmm6) - 1);
 static constexpr RegisterMask x86TargetGPRsClobberedAtSuspensions = x86TargetMaskOfList(suspensionClobberedGPRs);
 
 static_assert(!(x86TargetAllocatableGPRs & ~x86TargetRegistersIn(Bank::GP)));
@@ -132,6 +135,15 @@ static constexpr uint32_t x86TargetTrapReach = static_cast<uint32_t>(FaultSite::
 
 RegisterFile registerFileFor(const ProcedureTraits& traits)
 {
+    if (traits.isNativeFunction) {
+        RegisterMask savedFPRs = traits.followsWindows ? x86TargetFPRsSavedOnWindows : 0;
+        return {
+            .allocatable = { x86TargetAllocatableGPRs | x86TargetPinnedRegisters, x86TargetAllocatableFPRs },
+            .calleeSaved = (traits.followsWindows ? x86TargetGPRsSavedOnWindows : x86TargetGPRsSavedByNativeCallees) | savedFPRs,
+            .calleeSavedClobberedAtSuspensions = 0,
+            .calleeSavedInPart = traits.calleesSaveTooLittleOfFPRs ? savedFPRs : 0,
+        };
+    }
     if (traits.savesRegistersOfCallers) {
         RegisterMask allocatableGPRs = x86TargetAllocatableGPRs & ~x86TargetCalleeSavedGPRs;
         return {

@@ -58,6 +58,8 @@ bool Encoder::tryEncodePairOfStores(const Step& first, const Step& second)
 
     if (lower || upper)
         return false;
+    if (m_proc.traits().followsWindows && !(m_frame.calleeSavesMask() & maskOf(Reg(scratchFPR))))
+        return false;
     if (m_blockWithClearedScratchFPR != m_block || m_offsetBehindClearedScratchFPR != m_jit.debugOffset())
         m_jit.moveZeroToDouble(scratchFPR);
     m_jit.storeVector(scratchFPR, address);

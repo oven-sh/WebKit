@@ -81,6 +81,32 @@ static void clearFrameWordsAtSetup(CCallHelpers& jit, const Frame& frame, int32_
         jit.store64(ARM64Registers::zr, frame.addressInFrame(offset));
 }
 
+// The unwinder finds the saves above the stack pointer, which it gets from the frame pointer once that is set. It knows of pairs of neighbors only.
+static unsigned setUpFrameRecordAndSavesForWindows(CCallHelpers& jit, const Frame& frame)
+{
+    const RegisterAtOffsetList& saves = frame.calleeSaveRegisterAtOffsetList();
+    const int32_t bytesOfSaves = WTF::roundUpToMultipleOf(stackAlignmentBytes(), saves.sizeOfAreaInBytes());
+    jit.pushPair(CCallHelpers::framePointerRegister, CCallHelpers::linkRegister);
+    if (bytesOfSaves)
+        jit.sub64(CCallHelpers::TrustedImm32(bytesOfSaves), CCallHelpers::stackPointerRegister);
+    for (size_t index = 0; index < saves.registerCount(); ++index) {
+        Reg reg = saves.at(index).reg();
+        CCallHelpers::Address address(CCallHelpers::stackPointerRegister, bytesOfSaves + saves.at(index).offset());
+        if (index + 1 < saves.registerCount() && saves.at(index + 1).reg().index() == reg.index() + 1) {
+            Reg next = saves.at(++index).reg();
+            if (reg.isGPR())
+                jit.storePair64(reg.gpr(), next.gpr(), address);
+            else
+                jit.storePair64(reg.fpr(), next.fpr(), address.base, CCallHelpers::TrustedImm32(address.offset));
+        } else if (reg.isGPR())
+            jit.store64(reg.gpr(), address);
+        else
+            jit.storeDouble(reg.fpr(), address);
+    }
+    jit.m_assembler.add<64>(CCallHelpers::framePointerRegister, CCallHelpers::stackPointerRegister, UInt12(bytesOfSaves));
+    return bytesOfSaves;
+}
+
 void emitFrameSetup(CCallHelpers& jit, const Procedure& procedure, SetupMayStopFunction mayStop)
 {
     const Frame& frame = procedure.frame();
@@ -89,6 +115,16 @@ void emitFrameSetup(CCallHelpers& jit, const Procedure& procedure, SetupMayStopF
     ASSERT(!(bytesBelowFrameRecord % stackAlignmentBytes()));
 
     AllowMacroScratchRegisterUsage allowScratch(jit);
+
+    if (procedure.traits().followsWindows) {
+        ASSERT(frame.m_beginOfWordsClearedAtSetup == frame.m_endOfWordsClearedAtSetup);
+        unsigned bytesLeft = bytesBelowFrameRecord - setUpFrameRecordAndSavesForWindows(jit, frame);
+        if (StackCheckGenerator generator = procedure.stackCheckGenerator())
+            generator(procedure.stackCheckContext(), jit, frame, StackCheckSite { bytesBelowFrameRecord, false, frame.m_nothingCountsOnStackCheck, mayStop == SetupMayStopFunction::No });
+        if (bytesLeft)
+            jit.sub64(CCallHelpers::TrustedImm32(safeCast<int32_t>(bytesLeft)), CCallHelpers::stackPointerRegister);
+        return;
+    }
 
     jit.tagReturnAddress();
     jit.pushPair(CCallHelpers::framePointerRegister, CCallHelpers::linkRegister);
@@ -154,13 +190,13 @@ void emitCalleeSaveRestore(CCallHelpers& jit, const Frame& frame)
 
 void emitFrameTeardown(CCallHelpers& jit, const Frame& frame)
 {
-    if (frameHoldsNothingButSavedGPRs(frame)) {
+    if (!frame.stackPointerMoves() && frameHoldsNothingButSavedGPRs(frame)) {
         forEachPairOfSavedGPRs(frame, false, [&](GPRReg lower, GPRReg upper) {
             jit.popPair(lower, upper);
         });
     } else {
         emitCalleeSaveRestore(jit, frame);
-        if (frame.bytesBelowFrameRecord())
+        if (frame.bytesBelowFrameRecord() || frame.stackPointerMoves())
             jit.move(CCallHelpers::framePointerRegister, CCallHelpers::stackPointerRegister);
     }
     jit.popPair(CCallHelpers::framePointerRegister, CCallHelpers::linkRegister);

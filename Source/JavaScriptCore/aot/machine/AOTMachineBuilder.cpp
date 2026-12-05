@@ -997,6 +997,16 @@ Operation* Builder::argumentRegister(Reg reg)
     return result;
 }
 
+Operation* Builder::vectorInArgumentRegister(FPRReg reg, Type type)
+{
+    sealPendingPatch();
+    ASSERT(m_block->isEntry());
+    m_proc.noteVectors();
+    Operation* result = appendNew(ArgumentReg, type);
+    result->m_payload.bits = Reg(reg).index();
+    return result;
+}
+
 Operation* Builder::framePointer()
 {
     m_proc.m_namesFramePointer = true;
@@ -1118,7 +1128,7 @@ void Builder::noteComparisonOfSum(Operation* comparison)
     auto difference = static_cast<int64_t>(static_cast<uint64_t>(bound->asInt()) - static_cast<uint64_t>(sum->child(1)->asInt()));
     if (sum->type() == Int32)
         difference = static_cast<int32_t>(difference);
-    if (isEncodableArithmeticConstant(difference))
+    if (isEncodableArithmeticConstant(m_proc.traits(), difference))
         m_proc.noteComparisonOfSum(comparison, constantOfType(sum->type(), difference));
 }
 
@@ -1129,7 +1139,7 @@ Operation* Builder::compareTermOfSum(Operation* sum)
     auto bound = static_cast<int64_t>(-static_cast<uint64_t>(sum->child(1)->asInt()));
     if (sum->type() == Int32)
         bound = static_cast<int32_t>(bound);
-    if (!isEncodableArithmeticConstant(bound))
+    if (!isEncodableArithmeticConstant(m_proc.traits(), bound))
         return nullptr;
     Operation* comparison = binary(NotEqual, sum->child(0), constantOfType(sum->type(), bound));
     return comparison->opcode() == NotEqual ? comparison : nullptr;
@@ -1272,7 +1282,7 @@ void Builder::stopIfLoadOfStoredWordStands(const Operation* store)
 
 void Builder::verifyReusedLoad(Operation* load, Operation* baseAsked, int32_t offsetAsked)
 {
-    if (m_isVerifyingReusedLoad || load->has(OperationFlag::ReadsImmutableHeap) || isWrittenByOtherThreads(load->heap()) || load->type() == Vector128)
+    if (m_isVerifyingReusedLoad || load->has(OperationFlag::ReadsImmutableHeap) || isWrittenByOtherThreads(load->heap()) || load->type().isVector())
         return;
     SetForScope<bool> isVerifying(m_isVerifyingReusedLoad, true);
 

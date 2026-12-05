@@ -157,6 +157,7 @@ public:
     JS_EXPORT_PRIVATE Operation* extract(Operation* tuple, unsigned index);
 
     JS_EXPORT_PRIVATE Operation* argumentRegister(Reg);
+    JS_EXPORT_PRIVATE Operation* vectorInArgumentRegister(FPRReg, Type = Vector128);
     JS_EXPORT_PRIVATE Operation* framePointer();
     JS_EXPORT_PRIVATE Operation* slotBase(StackSlot*);
     JS_EXPORT_PRIVATE Operation* addressOf(CodeSymbol);

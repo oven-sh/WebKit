@@ -57,13 +57,15 @@ static SlotAssigner::Size sizeOfSpillPlace(const SpillFacts& facts)
 {
     if (facts.isPointerBesideNarrowReference)
         return SlotAssigner::Word;
+    if (facts.width > Width128)
+        return SlotAssigner::SeveralWords;
     switch (facts.width) {
     case Width32:
         return SlotAssigner::Half;
     case Width64:
         return SlotAssigner::Word;
     case Width128:
-        return SlotAssigner::Pair;
+        return SlotAssigner::SeveralWords;
     case Width8:
     case Width16:
         break;
@@ -159,7 +161,7 @@ static constexpr uint32_t neverReleasedPlace = std::numeric_limits<uint32_t>::ma
 static constexpr uint32_t makeHeldPlace(uint32_t distanceWithinPart, SlotAssigner::Part part, SlotAssigner::Size size)
 {
     ASSERT_UNDER_CONSTEXPR_CONTEXT(!(distanceWithinPart % bytesPerPlaceHalf));
-    if (size == SlotAssigner::Pair)
+    if (size == SlotAssigner::SeveralWords)
         return neverReleasedPlace;
     return distanceWithinPart | static_cast<uint32_t>(part) << 1 | static_cast<uint32_t>(size);
 }
@@ -214,7 +216,8 @@ void SlotAssigner::run()
 
         Part part = savesFrame && facts.livesAcrossSuspension ? KeptAtSuspensions : DeadAtSuspensions;
         Size size = sizeOfSpillPlace(facts);
-        uint32_t distance = takePlace(part, size, range.begin, range.endOfFirstPart(), range.hasGap() ? range.endOfGap + 1 : noPosition, range.end);
+        RELEASE_ASSERT(size != SeveralWords || part == DeadAtSuspensions);
+        uint32_t distance = size == SeveralWords ? takePlaceOfVector(bytesForWidth(facts.width), range.begin, range.end) : takePlace(part, size, range.begin, range.endOfFirstPart(), range.hasGap() ? range.endOfGap + 1 : noPosition, range.end);
         partOfSpill[spill] = part;
         distanceOfSpill[spill] = distance;
         placesOfSpills[spill] = makeHeldPlace(distance, part, size);
@@ -223,7 +226,7 @@ void SlotAssigner::run()
     joinParts();
     if (!m_allocation.suspensions().empty())
         findWordsDeadAcrossSuspensions();
-    if (isX86_64() && !m_holdsPairs)
+    if (isX86_64() && m_placesOfVectors.isEmpty())
         bringBusyWordsNearEndsOfFrame();
 }
 
@@ -238,7 +241,7 @@ void SlotAssigner::bringBusyWordsNearEndsOfFrame()
 {
     constexpr uint32_t reachOfOneByte = 128;
     const uint32_t numberOfWords = m_slots.m_bytesInAll / bytesPerPlaceWord;
-    const uint32_t bytesOfSaves = roundUpPlaceDistance(static_cast<uint32_t>(std::popcount(m_allocation.usedCalleeSaves())) * bytesPerPlaceWord, stackAlignmentBytes());
+    const uint32_t bytesOfSaves = roundUpPlaceDistance(numberOfWordsOfSaves(m_proc.traits(), m_allocation.usedCalleeSaves()) * bytesPerPlaceWord, stackAlignmentBytes());
     const uint32_t bytesBelowSaves = roundUpPlaceDistance(bytesOfSaves + m_slots.m_bytesInAll + m_proc.callArgAreaSizeInBytes(), stackAlignmentBytes()) - bytesOfSaves;
     FrameWords words;
     words.endOfReachOfFramePointer = (reachOfOneByte - std::min(reachOfOneByte, bytesOfSaves)) / bytesPerPlaceWord;
@@ -697,13 +700,6 @@ ALWAYS_INLINE_INTO_OTHER_FILES uint32_t SlotAssigner::takePlace(Part part, Size 
         return distance;
     };
 
-    if (size == Pair) [[unlikely]] {
-        RELEASE_ASSERT(part == DeadAtSuspensions);
-        m_bytesOfPart[part] += 2 * bytesPerPlaceWord;
-        m_holdsPairs = true;
-        return take(m_bytesOfPart[part]);
-    }
-
     ArenaVector<uint32_t>& freePlaces = m_freePlaces[part][size];
     if (taken.isEmpty() && !freePlaces.isEmpty())
         return take(freePlaces.takeLast());
@@ -736,10 +732,23 @@ ALWAYS_INLINE_INTO_OTHER_FILES uint32_t SlotAssigner::takePlace(Part part, Size 
         return take(distance - bytesPerPlaceHalf);
     case Word:
         return take(distance);
-    case Pair:
+    case SeveralWords:
         break;
     }
     RELEASE_ASSERT_NOT_REACHED();
+}
+
+NEVER_INLINE uint32_t SlotAssigner::takePlaceOfVector(uint32_t bytes, Position begin, Position end)
+{
+    for (PlaceOfVector& place : m_placesOfVectors) {
+        if (place.bytes == bytes && place.end < begin) {
+            place.end = end;
+            return place.distance;
+        }
+    }
+    m_bytesOfPart[DeadAtSuspensions] += bytes;
+    m_placesOfVectors.append(m_arena, PlaceOfVector { m_bytesOfPart[DeadAtSuspensions], bytes, end });
+    return m_bytesOfPart[DeadAtSuspensions];
 }
 
 void SlotAssigner::joinParts()

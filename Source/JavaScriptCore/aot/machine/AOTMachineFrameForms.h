@@ -29,13 +29,13 @@ inline int32_t offsetOfFirstSaveOf(const Frame& frame)
     constexpr int32_t wordSize = sizeof(CPURegister);
     if (frame.savesLieAtBottom())
         return -static_cast<int32_t>(frame.bytesBelowFrameRecord());
-    return (frame.hasFrameRecord() ? 0 : wordSize) - wordSize * static_cast<int32_t>(frame.numberOfCalleeSaves());
+    return (frame.hasFrameRecord() ? 0 : wordSize) - wordSize * static_cast<int32_t>(frame.numberOfWordsOfCalleeSaves());
 }
 
 inline unsigned numberOfWordsBesideSavesOf(const Frame& frame)
 {
     constexpr unsigned wordSize = sizeof(CPURegister);
-    return frame.bytesBelowFrameRecord() / wordSize + !frame.hasFrameRecord() - frame.numberOfCalleeSaves();
+    return frame.bytesBelowFrameRecord() / wordSize + !frame.hasFrameRecord() - frame.numberOfWordsOfCalleeSaves();
 }
 
 inline unsigned numberOfWordsAboveSlotsOf(const Frame& frame)
@@ -43,7 +43,7 @@ inline unsigned numberOfWordsAboveSlotsOf(const Frame& frame)
     constexpr int32_t wordSize = sizeof(CPURegister);
     int32_t top = frame.hasFrameRecord() ? 0 : wordSize;
     if (!frame.savesLieAtBottom())
-        top -= wordSize * static_cast<int32_t>(frame.numberOfCalleeSaves());
+        top -= wordSize * static_cast<int32_t>(frame.numberOfWordsOfCalleeSaves());
     return static_cast<unsigned>((top - frame.topOfSlots()) / wordSize);
 }
 

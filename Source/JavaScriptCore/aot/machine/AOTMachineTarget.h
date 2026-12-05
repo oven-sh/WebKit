@@ -19,6 +19,8 @@ struct RegisterFile {
     RegisterMask allocatable[numberOfBanks] { 0, 0 };
     RegisterMask calleeSaved { 0 };
     RegisterMask calleeSavedClobberedAtSuspensions { 0 };
+    // Calls clobber them as far as the function's own values go. What its callers count on survives.
+    RegisterMask calleeSavedInPart { 0 };
 };
 
 JS_EXPORT_PRIVATE RegisterFile registerFileFor(const ProcedureTraits&);
@@ -28,7 +30,30 @@ constexpr RegisterMask pinnedRegisters() { return maskOf(Reg(instanceGPR)) | mas
 JS_EXPORT_PRIVATE RegisterMask pinnedRegisters();
 #endif
 inline bool isPinned(Reg reg) { return pinnedRegisters() & maskOf(reg); }
+inline RegisterMask pinnedRegisters(const ProcedureTraits& traits)
+{
+    if (!traits.isNativeFunction)
+        return pinnedRegisters();
+#if CPU(ARM64)
+    return maskOf(Reg(ARM64Registers::x18));
+#else
+    return 0;
+#endif
+}
 constexpr Bank bankOf(Reg reg) { return reg.isGPR() ? Bank::GP : Bank::FP; }
+
+inline Width widthOfSave(const ProcedureTraits& traits, Reg reg)
+{
+    return isX86_64() && traits.followsWindows && reg.isFPR() ? Width128 : Width64;
+}
+inline unsigned numberOfWordsOfSaves(const ProcedureTraits& traits, RegisterMask saves)
+{
+    unsigned bytes = 0;
+    forEachRegister(saves, [&](Reg reg) {
+        bytes += bytesForWidth(widthOfSave(traits, reg));
+    });
+    return bytes / sizeof(CPURegister);
+}
 
 #if CPU(ARM64)
 inline constexpr GPRReg scratchGPR = MacroAssembler::dataTempRegister;
@@ -45,13 +70,19 @@ struct PinnedConstant {
     bool replacesImmediates { false };
 };
 JS_EXPORT_PRIVATE std::optional<PinnedConstant> findPinnedConstant(uint64_t bits);
+inline std::optional<PinnedConstant> findPinnedConstant(const ProcedureTraits& traits, uint64_t bits)
+{
+    if (traits.isNativeFunction)
+        return std::nullopt;
+    return findPinnedConstant(bits);
+}
 
 inline constexpr unsigned numberOfHeldConstants = 2;
 inline constexpr unsigned fewestHeldConstantReads = 2;
 
-inline std::optional<unsigned> heldConstantIndex(const Operation& constant)
+inline std::optional<unsigned> heldConstantIndex(const ProcedureTraits& traits, const Operation& constant)
 {
-    if (!isX86_64() || !constant.hasInt64())
+    if (!isX86_64() || traits.isNativeFunction || !constant.hasInt64())
         return std::nullopt;
     switch (constant.asInt64()) {
     case JSValue::NumberTag:
@@ -349,6 +380,12 @@ constexpr bool updatesMemoryThroughScratchRegister() { return isARM64(); }
 inline constexpr int64_t maxConstantAddedInScratchRegister = 0xfff;
 
 JS_EXPORT_PRIVATE bool isEncodableArithmeticConstant(int64_t);
+inline bool isEncodableArithmeticConstant(const ProcedureTraits& traits, int64_t constant)
+{
+    if (isX86_64() && traits.isNativeFunction)
+        return isRepresentableAs<int32_t>(constant);
+    return isEncodableArithmeticConstant(constant);
+}
 
 enum class IndexExtension : uint8_t { None, ZeroExtend32, SignExtend32 };
 
