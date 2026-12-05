@@ -5330,7 +5330,12 @@ protected:
     // 15: upstream's op_call_varargs_with_spread (325231@main; opcode numbering).
     // 16: upstream's op_save_generator_locals and op_restore_generator_locals (328061@main; opcode numbering).
     static constexpr uint32_t cachedTypesFormatRevision = 16;
-    static uint32_t currentCacheVersion() { return computeJSCBytecodeCacheVersion() ^ (cachedTypesFormatRevision * 0x9E3779B9u); }
+    static uint32_t currentCacheVersion()
+    {
+        // What the cache lacks is parsed later, like the code of a function for new.
+        uint32_t decimalLiterals = Options::useDecimal() && Options::useDecimalLiterals() ? 0xC2B2AE35u : 0;
+        return computeJSCBytecodeCacheVersion() ^ (cachedTypesFormatRevision * 0x9E3779B9u) ^ decimalLiterals;
+    }
 
     GenericCacheEntry(Encoder& encoder, CachedCodeBlockTag tag)
         : m_cacheVersion(currentCacheVersion())
