@@ -72,6 +72,8 @@ static NEVER_INLINE EncodedJSValue strictCall(JSGlobalObject* globalObject, Call
     // The IC stub calls the thunk of the signature, so that exists.
     if (function.icCode())
         signature.invokeThunk().taggedPtr<InvokeThunkFunction>()(target, slots);
+    else if (const Stubs* stubs = Stubs::current())
+        invokeThroughStub(stubs->invoke(), signature, target, slots);
     else
         invokeWithoutGeneratedCode(signature, target, slots);
     RETURN_IF_EXCEPTION(scope, { });
