@@ -4,7 +4,11 @@
  */
 
 // What code that is compiled once asks of a CCallHelpers: the processors that have it, result, name, parameters, arguments.
-// Where an overload is missing, add its row.
+// Where an overload is missing, add its row. What has one caller, which runs for each function or relocation, is put IN_LINE there.
+
+#ifndef AOT_ASSEMBLER_OPERATION_IN_LINE
+#define AOT_ASSEMBLER_OPERATION_IN_LINE AOT_ASSEMBLER_OPERATION
+#endif
 
 AOT_ASSEMBLER_OPERATION(Both, void, add32, (Address src, GPRReg dest), (src, dest))
 AOT_ASSEMBLER_OPERATION(X86_64, void, add32, (BaseIndex src, GPRReg dest), (src, dest))
@@ -386,15 +390,15 @@ AOT_ASSEMBLER_OPERATION(Both, void, loadDouble, (TrustedImmPtr address, FPRReg d
 AOT_ASSEMBLER_OPERATION(Both, void, loadFloat, (Address address, FPRReg dest), (address, dest))
 AOT_ASSEMBLER_OPERATION(Both, void, loadFloat, (BaseIndex address, FPRReg dest), (address, dest))
 AOT_ASSEMBLER_OPERATION(Both, void, loadFloat, (TrustedImmPtr address, FPRReg dest), (address, dest))
-AOT_ASSEMBLER_OPERATION(Both, Label, loadInstanceDouble, (GPRReg instance, FPRReg dest), (instance, dest))
-AOT_ASSEMBLER_OPERATION(Both, Label, loadInstanceWord32, (GPRReg instance, GPRReg dest), (instance, dest))
-AOT_ASSEMBLER_OPERATION(Both, Label, loadInstanceWord64, (GPRReg instance, GPRReg dest), (instance, dest))
-AOT_ASSEMBLER_OPERATION(Both, Label, loadInstanceWord8, (GPRReg instance, GPRReg dest), (instance, dest))
+AOT_ASSEMBLER_OPERATION_IN_LINE(Both, Label, loadInstanceDouble, (GPRReg instance, FPRReg dest), (instance, dest))
+AOT_ASSEMBLER_OPERATION_IN_LINE(Both, Label, loadInstanceWord32, (GPRReg instance, GPRReg dest), (instance, dest))
+AOT_ASSEMBLER_OPERATION_IN_LINE(Both, Label, loadInstanceWord64, (GPRReg instance, GPRReg dest), (instance, dest))
+AOT_ASSEMBLER_OPERATION_IN_LINE(Both, Label, loadInstanceWord8, (GPRReg instance, GPRReg dest), (instance, dest))
 AOT_ASSEMBLER_OPERATION(ARM64, void, loadLink32, (Address address, GPRReg dest), (address, dest))
 AOT_ASSEMBLER_OPERATION(ARM64, void, loadLinkAcq16, (Address address, GPRReg dest), (address, dest))
 AOT_ASSEMBLER_OPERATION(ARM64, void, loadLinkAcq32, (Address address, GPRReg dest), (address, dest))
 AOT_ASSEMBLER_OPERATION(ARM64, void, loadLinkAcq8, (Address address, GPRReg dest), (address, dest))
-AOT_ASSEMBLER_OPERATION(Both, Label, loadPCRelative64, (GPRReg dest), (dest))
+AOT_ASSEMBLER_OPERATION_IN_LINE(Both, Label, loadPCRelative64, (GPRReg dest), (dest))
 AOT_ASSEMBLER_OPERATION(X86_64, Label, loadPCRelativeDouble, (FPRReg dest), (dest))
 AOT_ASSEMBLER_OPERATION(Both, void, loadPair32, (Address src, GPRReg dest1, GPRReg dest2), (src, dest1, dest2))
 AOT_ASSEMBLER_OPERATION(Both, void, loadPair32, (GPRReg src, GPRReg dest1, GPRReg dest2), (src, dest1, dest2))
@@ -464,8 +468,8 @@ AOT_ASSEMBLER_OPERATION(Both, void, moveDouble, (Address src, Address dest, FPRR
 AOT_ASSEMBLER_OPERATION(Both, void, moveDouble, (FPRReg src, FPRReg dest), (src, dest))
 AOT_ASSEMBLER_OPERATION(Both, void, moveDoubleTo64, (FPRReg src, GPRReg dest), (src, dest))
 AOT_ASSEMBLER_OPERATION(Both, void, moveFloatTo32, (FPRReg src, GPRReg dst), (src, dst))
-AOT_ASSEMBLER_OPERATION(Both, Label, moveInstanceAddress, (GPRReg instance, GPRReg dest), (instance, dest))
-AOT_ASSEMBLER_OPERATION(Both, Label, moveNumber32WithPatch, (GPRReg dest), (dest))
+AOT_ASSEMBLER_OPERATION_IN_LINE(Both, Label, moveInstanceAddress, (GPRReg instance, GPRReg dest), (instance, dest))
+AOT_ASSEMBLER_OPERATION_IN_LINE(Both, Label, moveNumber32WithPatch, (GPRReg dest), (dest))
 AOT_ASSEMBLER_OPERATION(Both, Label, movePCRelativeAddress, (GPRReg dest, PCRelativeReach reach), (dest, reach))
 AOT_ASSEMBLER_OPERATION(Both, void, moveVector, (Address src, Address dest, FPRReg scratch), (src, dest, scratch))
 AOT_ASSEMBLER_OPERATION(Both, void, moveVector, (FPRReg src, FPRReg dest), (src, dest))
@@ -488,6 +492,7 @@ AOT_ASSEMBLER_OPERATION(Both, void, mulDouble, (FPRReg src, FPRReg dest), (src, 
 AOT_ASSEMBLER_OPERATION(X86_64, Label, mulPCRelativeDouble, (FPRReg dest), (dest))
 AOT_ASSEMBLER_OPERATION(ARM64, void, multiplySub32, (GPRReg mulLeft, GPRReg mulRight, GPRReg minuend, GPRReg dest), (mulLeft, mulRight, minuend, dest))
 AOT_ASSEMBLER_OPERATION(Both, Call, nearCall, (), ())
+AOT_ASSEMBLER_OPERATION_IN_LINE(Both, Label, nearCallBehindLabel, (), ())
 AOT_ASSEMBLER_OPERATION(Both, Call, nearTailCall, (), ())
 AOT_ASSEMBLER_OPERATION(X86_64, void, neg32, (Address srcDest), (srcDest))
 AOT_ASSEMBLER_OPERATION(X86_64, void, neg32, (BaseIndex srcDest), (srcDest))
@@ -542,7 +547,7 @@ AOT_ASSEMBLER_OPERATION(Both, void, orPtr, (GPRReg src, GPRReg dest), (src, dest
 AOT_ASSEMBLER_OPERATION(Both, void, orPtr, (TrustedImm32 imm, GPRReg dest), (imm, dest))
 AOT_ASSEMBLER_OPERATION(Both, void, orPtr, (TrustedImm32 imm, GPRReg src, GPRReg dest), (imm, src, dest))
 AOT_ASSEMBLER_OPERATION(Both, void, orPtr, (TrustedImmPtr imm, GPRReg dest), (imm, dest))
-AOT_ASSEMBLER_OPERATION(Both, void, padBeforePatch, (), ())
+AOT_ASSEMBLER_OPERATION_IN_LINE(Both, void, padBeforePatch, (), ())
 AOT_ASSEMBLER_OPERATION(Both, void, pop, (), ())
 AOT_ASSEMBLER_OPERATION(Both, void, pop, (GPRReg dest), (dest))
 AOT_ASSEMBLER_OPERATION(Both, void, popPair, (GPRReg dest1, GPRReg dest2), (dest1, dest2))
@@ -581,7 +586,7 @@ AOT_ASSEMBLER_OPERATION(Both, void, rshift64, (GPRReg src, GPRReg shiftAmount, G
 AOT_ASSEMBLER_OPERATION(Both, void, rshift64, (GPRReg src, TrustedImm32 imm, GPRReg dest), (src, imm, dest))
 AOT_ASSEMBLER_OPERATION(Both, void, rshift64, (TrustedImm32 imm, GPRReg dest), (imm, dest))
 AOT_ASSEMBLER_OPERATION(Both, GPRReg, scratchRegister, (), ())
-AOT_ASSEMBLER_OPERATION(Both, void, setPolicy, (const AssemblerPolicy& policy), (policy))
+AOT_ASSEMBLER_OPERATION_IN_LINE(Both, void, setPolicy, (const AssemblerPolicy& policy), (policy))
 AOT_ASSEMBLER_OPERATION(Both, void, shuffleGPRs, (ThreeGPRs sources, ThreeGPRs destinations), (sources, destinations))
 AOT_ASSEMBLER_OPERATION(Both, void, shuffleGPRs, (TwoGPRs sources, TwoGPRs destinations), (sources, destinations))
 AOT_ASSEMBLER_OPERATION(Both, void, signExtend16To32, (GPRReg src, GPRReg dest), (src, dest))
@@ -623,10 +628,10 @@ AOT_ASSEMBLER_OPERATION(Both, void, storeDouble, (FPRReg src, TrustedImmPtr addr
 AOT_ASSEMBLER_OPERATION(Both, void, storeFence, (), ())
 AOT_ASSEMBLER_OPERATION(Both, void, storeFloat, (FPRReg src, Address address), (src, address))
 AOT_ASSEMBLER_OPERATION(Both, void, storeFloat, (FPRReg src, BaseIndex address), (src, address))
-AOT_ASSEMBLER_OPERATION(Both, Label, storeInstanceDouble, (FPRReg source, GPRReg instance), (source, instance))
-AOT_ASSEMBLER_OPERATION(Both, Label, storeInstanceWord32, (GPRReg source, GPRReg instance), (source, instance))
-AOT_ASSEMBLER_OPERATION(Both, Label, storeInstanceWord64, (GPRReg source, GPRReg instance), (source, instance))
-AOT_ASSEMBLER_OPERATION(Both, Label, storeInstanceWord8, (GPRReg source, GPRReg instance), (source, instance))
+AOT_ASSEMBLER_OPERATION_IN_LINE(Both, Label, storeInstanceDouble, (FPRReg source, GPRReg instance), (source, instance))
+AOT_ASSEMBLER_OPERATION_IN_LINE(Both, Label, storeInstanceWord32, (GPRReg source, GPRReg instance), (source, instance))
+AOT_ASSEMBLER_OPERATION_IN_LINE(Both, Label, storeInstanceWord64, (GPRReg source, GPRReg instance), (source, instance))
+AOT_ASSEMBLER_OPERATION_IN_LINE(Both, Label, storeInstanceWord8, (GPRReg source, GPRReg instance), (source, instance))
 AOT_ASSEMBLER_OPERATION(ARM64, void, storePair32, (FPRReg src1, FPRReg src2, GPRReg dest, TrustedImm32 offset), (src1, src2, dest, offset))
 AOT_ASSEMBLER_OPERATION(Both, void, storePair32, (GPRReg src1, GPRReg src2, Address dest), (src1, src2, dest))
 AOT_ASSEMBLER_OPERATION(Both, void, storePair32, (GPRReg src1, GPRReg src2, GPRReg dest), (src1, src2, dest))
@@ -780,3 +785,5 @@ AOT_ASSEMBLER_OPERATION(Both, void, zeroExtend16To32, (GPRReg src, GPRReg dest),
 AOT_ASSEMBLER_OPERATION(Both, void, zeroExtend32ToWord, (GPRReg src, GPRReg dest), (src, dest))
 AOT_ASSEMBLER_OPERATION(X86_64, void, zeroExtend32ToWord, (TrustedImm32 src, GPRReg dest), (src, dest))
 AOT_ASSEMBLER_OPERATION(Both, void, zeroExtend8To32, (GPRReg src, GPRReg dest), (src, dest))
+
+#undef AOT_ASSEMBLER_OPERATION_IN_LINE

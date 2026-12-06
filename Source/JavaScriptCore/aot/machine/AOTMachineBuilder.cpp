@@ -160,10 +160,9 @@ enum class MachineBuilderLowering : uint8_t {
     Always,
 };
 
-static constexpr MachineBuilderLowering machineBuilderLoweringOf(Architecture cpu, Opcode opcode)
+// On some processor. lowerForTarget() knows on which.
+static constexpr MachineBuilderLowering machineBuilderLoweringOf(Opcode opcode)
 {
-    if (cpu == Architecture::ARM64)
-        return opcode == Mod || opcode == UMod ? MachineBuilderLowering::Always : MachineBuilderLowering::Never;
     if (opcode == Shl || opcode == SShr || opcode == ZShr)
         return MachineBuilderLowering::UnlessRightIsConst32;
     if (opcode == Div || opcode == UDiv || opcode == Mod || opcode == UMod || opcode == MulHigh || opcode == UMulHigh)
@@ -174,13 +173,13 @@ static constexpr MachineBuilderLowering machineBuilderLoweringOf(Architecture cp
 struct MachineBuilderRulesOfOpcode {
     MachineBuilderFoldFamily foldFamily;
     TypeKind kindOfResult;
-    PerCPU<MachineBuilderLowering> lowering { MachineBuilderLowering::Never };
+    MachineBuilderLowering lowering;
 };
 
 static constexpr std::array<MachineBuilderRulesOfOpcode, sizeOfTableByOpcode> machineBuilderRulesOfOpcodes = [] {
     std::array<MachineBuilderRulesOfOpcode, sizeOfTableByOpcode> rules { };
     for (unsigned opcode = 0; opcode < sizeOfTableByOpcode; ++opcode)
-        rules[opcode] = { machineBuilderFoldFamilyOf(static_cast<Opcode>(opcode)), machineBuilderKindOfResult(static_cast<Opcode>(opcode)), onEachCPU([&](Architecture cpu) { return machineBuilderLoweringOf(cpu, static_cast<Opcode>(opcode)); }) };
+        rules[opcode] = { machineBuilderFoldFamilyOf(static_cast<Opcode>(opcode)), machineBuilderKindOfResult(static_cast<Opcode>(opcode)), machineBuilderLoweringOf(static_cast<Opcode>(opcode)) };
     return rules;
 }();
 
@@ -336,9 +335,9 @@ static ALWAYS_INLINE MachineBuilderAddress machineBuilderAddressOf(Builder& buil
     return { base, static_cast<int32_t>(distance) };
 }
 
-static bool accessUsesSharedSum(const MachineBuilderAddress& address)
+static ALWAYS_INLINE bool accessUsesSharedSum(const MachineBuilderAddress& address)
 {
-    if (!isARM64() || !address.offset || address.base->opcode() != Add || address.base->hasNoPosition())
+    if (address.base->opcode() != Add || !isARM64() || !address.offset || address.base->hasNoPosition())
         return false;
     const Operation* pointer = address.base->child(0);
     return pointer->isArgumentReg(cellCageBaseGPR) || pointer->has(OperationFlag::IsInnerPointer);
@@ -1049,8 +1048,8 @@ Operation* Builder::load(Opcode opcode, Type type, Operation* base, ptrdiff_t of
             return existing;
         }
     }
-    if (!usesSharedSum) {
-        if (Operation* ownBase = duplicateIfFusable(address.base); ownBase != address.base)
+    if (wasFoundInInheritedScope(address.base) && !usesSharedSum) [[unlikely]] {
+        if (Operation* ownBase = duplicateInheritedFindIfFusable(address.base); ownBase != address.base)
             return load(opcode, type, ownBase, address.offset, heap, trapping);
     }
 
@@ -1123,7 +1122,7 @@ Operation* Builder::compareTermOfSum(Operation* sum)
 
 Operation* Builder::makeSumOfStore(Operation* sum, const Operation* stored)
 {
-    if (!isX86_64() || sum->opcode() != Add || sum->hasNoPosition() || sum->isNarrowReference())
+    if (sum->opcode() != Add || !isX86_64() || sum->hasNoPosition() || sum->isNarrowReference())
         return duplicateIfFusable(sum);
     Operation* base = sum->child(0);
     Operation* index = sum->child(1);

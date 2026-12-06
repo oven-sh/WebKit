@@ -215,6 +215,7 @@ static size_t inlineFrameCount(const SiteDescription& sites)
     return sites.inlineFrames.isEmpty() ? 0 : sites.inlineFrames.size() - 1;
 }
 
+template<size_t codeOffsetUnit>
 static void encodeSites(CallSiteScratch& scratch, const CompiledCode& code)
 {
     constexpr size_t maxSymbolsOfDistance = 5;
@@ -272,7 +273,7 @@ static void encodeSites(CallSiteScratch& scratch, const CompiledCode& code)
             if (followsDetails) {
                 details.frame = details.kind == CallSiteKind::FirstRead ? FirstReadDetails { !isFirstRead, isFirstRead ? frame : firstReadColumnDelta }.encode() : frame;
                 symbols.append(SideTableByte::SitesSkipped, static_cast<uint8_t>(sitesSkipped));
-                details.append(detailsSymbols);
+                [[clang::always_inline]] details.append(detailsSymbols);
                 ++sitesWithDetails;
                 sitesSkipped = 0;
             } else
@@ -352,7 +353,7 @@ static void encodeStream(Vector<PrefixSymbol>& stream, CallSiteScratch& scratch,
         headSymbols.appendVarint(SideTableByte::InlineFrameCount, inlineFrameCount(sites));
     scratch.head.shrink(headSymbols.end() - firstHeadSymbol);
 
-    encodeSites(scratch, code);
+    withTargetArchitectureAsConstant([&](auto cpu) { encodeSites<codeOffsetUnit.on(cpu)>(scratch, code); });
     head.numberOfHeadSymbols = static_cast<uint32_t>(scratch.head.size());
     head.numberOfParentSymbols = static_cast<uint32_t>(scratch.parents.size());
     head.numberOfFunctionSymbols = static_cast<uint32_t>(scratch.functions.size());

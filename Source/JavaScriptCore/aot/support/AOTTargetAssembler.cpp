@@ -8,6 +8,7 @@
 
 #if ENABLE(AOT)
 
+#include "AOTInliningAcrossFiles.h"
 #include "AOTInstance.h"
 #include "CCallHelpers.h"
 
@@ -42,6 +43,12 @@ struct RealAssembler final : CCallHelpersOfTarget {
             return Call(self.m_assembler.label(), Call::None);
         } else
             return self.call(target, tag);
+    }
+    Label nearCallBehindLabel()
+    {
+        Label site = labelInLine(*this);
+        nearCall();
+        return site;
     }
     void linkToHere(const auto& jumps) { jumps.link(this); }
     void linkToLabel(const auto& jumps, Label target) { jumps.linkTo(target, this); }
@@ -92,15 +99,18 @@ void addLinkTaskTo(RealAssembler& assembler, Ref<SharedTask<void(Front&)>>&& tas
 #define AOT_HAND_ON_FROM_ARM64(...) ASSERT(!isForOtherCPU())
 
 IGNORE_WARNINGS_BEGIN("unused-parameter")
-#define AOT_ASSEMBLER_OPERATION(cpus, Result, name, parameters, arguments) \
-    auto TargetAssembler::name parameters -> Result \
+#define AOT_DEFINE_OPERATION(attributeOfFunction, attributeOfCall, cpus, Result, name, parameters, arguments) \
+    attributeOfFunction auto TargetAssembler::name parameters -> Result \
     { \
         AOT_ON_##cpus( \
-            AOT_HAND_ON_FROM_##cpus(OperationsOfOtherCPU::name arguments); return as<RealAssembler>().name arguments, \
+            AOT_HAND_ON_FROM_##cpus(OperationsOfOtherCPU::name arguments); attributeOfCall return as<RealAssembler>().name arguments, \
             AOT_HAND_ON_TO_OTHER_CPU(OperationsOfOtherCPU::name arguments)); \
     }
+#define AOT_ASSEMBLER_OPERATION(...) AOT_DEFINE_OPERATION(, , __VA_ARGS__)
+#define AOT_ASSEMBLER_OPERATION_IN_LINE(...) AOT_DEFINE_OPERATION(ALWAYS_INLINE_INTO_OTHER_FILES, [[clang::always_inline]], __VA_ARGS__)
 #include "AOTTargetAssemblerOperations.def"
 #undef AOT_ASSEMBLER_OPERATION
+#undef AOT_DEFINE_OPERATION
 IGNORE_WARNINGS_END
 
 TargetAssembler::TargetAssembler()
@@ -165,7 +175,7 @@ auto TargetAssembler::store16(GPRReg source, PlaceOperand place) -> void { retur
 auto TargetAssembler::store32(GPRReg source, PlaceOperand place) -> void { return withAddress(place, [&](auto address) { return store32(source, address); }); }
 auto TargetAssembler::storePtr(GPRReg source, PlaceOperand place) -> void { return withAddress(place, [&](auto address) { return storePtr(source, address); }); }
 
-TargetLinkBuffer::TargetLinkBuffer(TargetAssembler& jit, std::span<uint8_t> memory, Profile profile)
+ALWAYS_INLINE_INTO_OTHER_FILES TargetLinkBuffer::TargetLinkBuffer(TargetAssembler& jit, std::span<uint8_t> memory, Profile profile)
 #if ENABLE(AOT_CROSS_COMPILATION)
     : m_isForOtherCPU(jit.isForOtherCPU())
 #endif
@@ -188,7 +198,7 @@ TargetLinkBuffer::~TargetLinkBuffer()
 }
 
 #define AOT_LINK_BUFFER_OPERATION(Result, name, parameters, arguments) \
-    Result TargetLinkBuffer::name parameters \
+    ALWAYS_INLINE_INTO_OTHER_FILES Result TargetLinkBuffer::name parameters \
     { \
         AOT_HAND_ON_IF_FOR_OTHER_CPU(LinkBufferOperationsOfOtherCPU::name arguments); \
         return as<RealLinkBuffer>().name arguments; \

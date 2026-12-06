@@ -335,7 +335,7 @@ struct CodeLinker {
         return piece.firstVeneer + (veneer - piece.veneers.begin()) * sizeOfVeneer();
     }
 
-    std::optional<size_t> resolve(const PieceOfLinkedCode& piece, const Relocation& relocation) const
+    ALWAYS_INLINE std::optional<size_t> resolve(const PieceOfLinkedCode& piece, const Relocation& relocation) const
     {
         if (formOfLinkTarget(relocation.kind) != formOfLinkTarget(relocation.space))
             return fail(piece, relocation, "its kind does not fit the space of its symbol"_s);
@@ -413,11 +413,17 @@ struct CodeLinker {
 
     uint64_t link(const PieceOfLinkedCode& piece) const
     {
+        return isARM64() ? linkFor<MacroAssemblerARM64>(piece) : linkFor<MacroAssemblerX86_64>(piece);
+    }
+
+    template<typename MacroAssemblerType>
+    uint64_t linkFor(const PieceOfLinkedCode& piece) const
+    {
         write(piece.start, piece.bytes);
         uint64_t numberApplied = 0;
         uint32_t numberOfDetoursTaken = 0;
         for (const Relocation& relocation : piece.relocations) {
-            size_t size = MacroAssembler::relocationSize(relocation.kind);
+            size_t size = MacroAssemblerType::relocationSize(relocation.kind);
             if (!size || !isSumSmallerThanOrEqual<size_t>(relocation.offset, size, piece.bytes.size())) {
                 fail(piece, relocation, "it does not lie within the code"_s);
                 continue;
@@ -427,11 +433,11 @@ struct CodeLinker {
                 continue;
             int32_t distance = static_cast<int32_t>(static_cast<uint32_t>(*target));
             bool isApplied;
-            if (relocation.space == SymbolSpace::InstanceWord && isFarInstanceWord(distance))
+            if (std::is_same_v<MacroAssemblerType, MacroAssemblerARM64> && relocation.space == SymbolSpace::InstanceWord && isFarInstanceWord(distance))
                 isApplied = applyToFarInstanceWord(piece, relocation, distance, numberOfDetoursTaken);
             else {
                 isApplied = withKindAsConstant(relocation.kind, [&](auto kind) ALWAYS_INLINE_LAMBDA {
-                    [[clang::always_inline]] return MacroAssembler::applyRelocation(kind, code, piece.start + relocation.offset, *target);
+                    [[clang::always_inline]] return MacroAssemblerType::applyRelocation(kind, code, piece.start + relocation.offset, *target);
                 });
             }
             if (!isApplied) {

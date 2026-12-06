@@ -13,7 +13,7 @@
 
 namespace JSC { namespace AOT {
 
-JS_EXPORT_PRIVATE Wire::CompileOptions makeDefaultCompileOptions(const TargetRuntime& = targetRuntime());
+JS_EXPORT_PRIVATE Wire::CompileOptions makeDefaultCompileOptions(const TargetRuntime& = targetRuntimeOrThisRuntime());
 
 } } // namespace JSC::AOT
 

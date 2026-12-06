@@ -106,14 +106,13 @@ public:
     std::span<uint8_t> bytes();
     Vector<uint8_t> takeBytes();
     TargetAssembler::Label end() const { return m_end; }
-    bool hasBranchIslands() const { return m_hasBranchIslands; }
+    bool hasBranchIslands() const { return m_branchIslands.has_value(); }
 
 private:
     size_t planBranchIslands(TargetAssembler&);
 
     TargetAssembler::Label m_end;
-    ARM64BranchIslands m_branchIslands;
-    bool m_hasBranchIslands { false };
+    std::optional<ARM64BranchIslands> m_branchIslands;
     Vector<uint8_t> m_storage;
     TargetLinkBuffer m_linkBuffer;
     uint32_t m_sizeOfCode { 0 };
@@ -213,12 +212,7 @@ public:
     void mulDouble(CodeSymbol, FPRReg dest);
     void divDouble(CodeSymbol, FPRReg dest);
     void compare64(GPRReg left, CodeSymbol);
-    ALWAYS_INLINE uint32_t call(CodeSymbol symbol)
-    {
-        TargetAssembler::Label site = m_jit.label();
-        m_jit.nearCall();
-        return append(site, RelocationKind::Call, symbol);
-    }
+    ALWAYS_INLINE uint32_t call(CodeSymbol symbol) { return append(m_jit.nearCallBehindLabel(), RelocationKind::Call, symbol); }
     uint32_t jump(CodeSymbol symbol)
     {
         TargetAssembler::Label site = m_jit.label();

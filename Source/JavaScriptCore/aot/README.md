@@ -82,6 +82,7 @@ What this asks of new code:
 - Code that makes an image has no `#if CPU()`, `#if OS()`, `isDarwin()` or `pageSize()`. It asks `targetRuntime()`.
 - A size or an offset that generated code holds is among the facts. `image/generator/runtime-facts.ts` collects what the sources name, and fails on what it cannot evaluate. If a fact differs between platforms, no build for another platform succeeds: move it to `RuntimeLayout`.
 - The run time takes `onThisCPU()` of a `PerCPU<T>`. Without it the constant reads a variable of the thread, and outside a `TargetScope` that fails an assertion.
+- A loop that runs for each site or relocation asks once, in front of the loop (`withTargetArchitectureAsConstant()`).
 - A value that the compiler works out must not come from the C library, ICU or the processor of the machine that builds, unless all platforms give the same.
 - A class or function that is compiled twice needs another name for the other processor (`assembler/TargetCPU.h`) or an unnamed namespace. The linker does not report two inline definitions that differ. `Tools/Scripts/aot/check-other-cpu.py` does.
 

@@ -450,7 +450,7 @@ ALWAYS_INLINE_INTO_OTHER_FILES void Encoder::encodeLoad(const Step& step)
         return;
     }
 
-    MacroAssembler::Label instruction = m_jit.label();
+    MacroAssembler::Label instruction = labelInLine(m_jit);
     emitX86Load(*this, load, form, destination);
     if (loadOrStoreMayFault(*this, load))
         recordTrappingAccess(load, form, instruction);
@@ -481,7 +481,7 @@ ALWAYS_INLINE_INTO_OTHER_FILES void Encoder::encodeStore(const Step& step)
         return;
     }
 
-    MacroAssembler::Label instruction = m_jit.label();
+    MacroAssembler::Label instruction = labelInLine(m_jit);
     emitX86Store(*this, store, value, form);
     if (loadOrStoreMayFault(*this, store))
         recordTrappingAccess(store, form, instruction);

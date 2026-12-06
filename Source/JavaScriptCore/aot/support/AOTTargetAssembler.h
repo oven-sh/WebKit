@@ -39,6 +39,10 @@ struct PlaceOperand {
 using TwoGPRs = std::array<GPRReg, 2>;
 using ThreeGPRs = std::array<GPRReg, 3>;
 
+// A build that is optimized for size calls a function for label().
+template<typename AssemblerType>
+[[gnu::flatten]] ALWAYS_INLINE JSC::MacroAssemblerOperands::Label labelInLine(AbstractMacroAssembler<AssemblerType>& jit) { return JSC::MacroAssemblerOperands::Label(&jit); }
+
 #define AOT_DEFAULT(...) = __VA_ARGS__
 #define AOT_ASSEMBLER_OPERATION(cpus, Result, name, parameters, arguments) Result name parameters;
 

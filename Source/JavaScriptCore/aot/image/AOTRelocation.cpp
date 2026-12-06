@@ -40,12 +40,11 @@ size_t ImageLinkBuffer::planBranchIslands([[maybe_unused]] CCallHelpers& jit)
         const uint32_t reach = jit.policy().branchReach;
         if (jit.codeSize() <= reach / 2) [[likely]]
             return 0;
-        m_branchIslands = jit.arm64Assembler().planBranchIslands(reach);
-        if (m_branchIslands.islands.isEmpty())
+        ARM64BranchIslands branchIslands = jit.arm64Assembler().planBranchIslands(reach);
+        if (branchIslands.islands.isEmpty())
             return 0;
-        m_hasBranchIslands = true;
-        jit.arm64Assembler().setBranchIslands(&m_branchIslands);
-        return m_branchIslands.size();
+        jit.arm64Assembler().setBranchIslands(&m_branchIslands.emplace(WTF::move(branchIslands)));
+        return m_branchIslands->size();
     }
     return 0;
 }

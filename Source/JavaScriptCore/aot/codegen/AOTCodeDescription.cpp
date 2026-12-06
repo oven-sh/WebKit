@@ -998,16 +998,14 @@ static std::optional<uint32_t> endOfLastReturnSiteOfDescribedUnit(const Compiled
     return end;
 }
 
-static void fitPaddingOfDescribedUnit(CompiledCode& code)
+template<size_t codeOffsetUnit>
+static ALWAYS_INLINE void fitPaddingOfDescribedUnit(decltype(CodeBody::bytes)& bytes, std::optional<uint32_t> lastReturnSite)
 {
-    auto& bytes = code.body.bytes;
     RELEASE_ASSERT(bytes.size() >= codeOffsetUnit);
     size_t paddingStart = bytes.size() - codeOffsetUnit;
-    std::array<uint8_t, std::max(codeOffsetUnit.onX86_64, codeOffsetUnit.onARM64)> storage;
-    std::span padding = std::span { storage }.first(codeOffsetUnit);
-    memcpySpan(padding, bytes.subspan(paddingStart));
+    std::array<uint8_t, codeOffsetUnit> padding;
+    memcpySpan(std::span { padding }, bytes.subspan(paddingStart));
 
-    std::optional<uint32_t> lastReturnSite = endOfLastReturnSiteOfDescribedUnit(code);
     size_t size = std::max<size_t>(paddingStart, lastReturnSite ? *lastReturnSite + codeOffsetUnit : 0);
     RELEASE_ASSERT(!((size - paddingStart) % codeOffsetUnit));
     bytes.shrink(paddingStart);
@@ -1026,7 +1024,8 @@ CompiledCode describeCode(BuildContext& build, const CodeGenerationInputs& input
     describeBody(records, emitted, result.body);
     describeSites({ build, inputs.program, conventions, code }, records, emitted, result.body, result.sites);
     describeFrameOfUnit(records, emitted, result.frame);
-    fitPaddingOfDescribedUnit(result);
+    std::optional<uint32_t> lastReturnSite = endOfLastReturnSiteOfDescribedUnit(result);
+    withTargetArchitectureAsConstant([&](auto cpu) ALWAYS_INLINE_LAMBDA { fitPaddingOfDescribedUnit<codeOffsetUnit.on(cpu)>(result.body.bytes, lastReturnSite); });
     if (emitted.procedure.traits().notesRangesOfOrigins) {
         MeasurementsOfCode& measurements = result.measurements.ensure();
         measurements.bytesByForm = describeBytesByForm(inputs.program, code, records.formsSaid, result.body, emitted, measurements);

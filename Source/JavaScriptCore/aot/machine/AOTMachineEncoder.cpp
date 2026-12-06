@@ -838,7 +838,7 @@ ALWAYS_INLINE void Encoder::encodeBlockUnder(Block* block)
     RELEASE_ASSERT(!label.isSet());
 
     m_block = block;
-    label = m_jit.label();
+    label = labelInLine(m_jit);
     if (place.isRare() && !m_proc.m_rareCodeStart.isSet() && !m_isAmongOtherCode && !m_proc.traits().fallsIntoWhatLiesBehind) {
         m_proc.m_rareCodeStart = label;
         noteStartOfRareCode(m_jit);

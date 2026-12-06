@@ -149,7 +149,7 @@ bool Allocator::registerFileIsConsistent() const
 {
     if (m_bound & ~(m_file.allocatableIn(Bank::GP) | m_file.allocatableIn(Bank::FP)))
         return false;
-    for (unsigned index = 0; index <= Reg::maxIndex(); ++index) {
+    for (unsigned index = 0; index < Reg::indexOfFirstFPR + numberOfFPRs; index = index + 1 == numberOfGPRs ? Reg::indexOfFirstFPR : index + 1) {
         RegisterMask bit = RegisterMask { 1 } << index;
         const Operation* value = m_valueIn[index];
         if (!value != !(m_bound & bit))

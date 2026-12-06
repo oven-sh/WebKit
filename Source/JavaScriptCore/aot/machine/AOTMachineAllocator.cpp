@@ -457,10 +457,13 @@ Allocator::Allocator(Procedure& proc, Allocation& allocation)
     , m_valueFacts(proc.liveness().valueFacts())
     , m_uses(proc.liveness().uses())
 {
-    constexpr unsigned numberOfRegisters = Reg::maxIndex() + 1;
-    std::fill_n(m_valueIn, numberOfRegisters, nullptr);
-    std::fill_n(m_rematerializedValueKeptIn, numberOfRegisters, nullptr);
-    std::fill_n(m_rematerializedValueIsKeptUntil, numberOfRegisters, 0);
+    auto clear = [](auto* byRegister, auto nothing) ALWAYS_INLINE_LAMBDA {
+        std::fill_n(byRegister, numberOfGPRs, nothing);
+        std::fill_n(byRegister + Reg::indexOfFirstFPR, numberOfFPRs, nothing);
+    };
+    clear(m_valueIn, nullptr);
+    clear(m_rematerializedValueKeptIn, nullptr);
+    clear(m_rematerializedValueIsKeptUntil, 0);
     m_smallestPinnedConstant = smallestBitsOfPinnedConstants();
 
     Arena& arena = proc.arena();

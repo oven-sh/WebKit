@@ -144,13 +144,14 @@ static void encodeFrameRanges(SideTableScratch& scratch, const CompiledCode& cod
     bool hasFrame = false;
     uint32_t previousChange = 0;
     uint32_t endOfLastUnitAsked = 0;
+    const uint32_t lastOffsetInUnit = codeOffsetUnit - 1;
     forEachOffsetAskedForFrameInOrder(scratch.offsetsAskedForFrame, code, [&](uint32_t offset) ALWAYS_INLINE_LAMBDA {
         if (hasFrameAt(offset) != hasFrame) {
             appendFrameChange(bytes, previousChange, endOfLastUnitAsked);
             previousChange = endOfLastUnitAsked;
             hasFrame = !hasFrame;
         }
-        endOfLastUnitAsked = (offset / codeOffsetUnit + 1) * codeOffsetUnit;
+        endOfLastUnitAsked = (offset | lastOffsetInUnit) + 1;
     });
 }
 

@@ -157,7 +157,7 @@ struct PerCPU {
             return onX86_64;
         } else {
             if constexpr (std::is_integral_v<T> || std::is_enum_v<T>) {
-                if (onX86_64 == onARM64)
+                if ((ASSERT_ENABLED || __builtin_constant_p(onX86_64 == onARM64)) && onX86_64 == onARM64)
                     return onX86_64;
                 if constexpr (!std::is_same_v<T, bool>) {
                     int64_t x86_64 = static_cast<int64_t>(onX86_64);
@@ -193,6 +193,18 @@ consteval bool holdsOnARM64(auto condition) { return valueOn(Architecture::ARM64
 // The functor is called with each Architecture.
 constexpr auto onEachCPU(const auto& functor) { return PerCPU { functor(Architecture::X86_64), functor(Architecture::ARM64) }; }
 constexpr bool holdsOnEachCPU(const auto& functor) { return functor(Architecture::X86_64) && functor(Architecture::ARM64); }
+
+// The functor is compiled for each Architecture, which it takes as a constant. For what would ask at each turn of a loop.
+ALWAYS_INLINE decltype(auto) withTargetArchitectureAsConstant(const auto& functor)
+{
+#if ENABLE(AOT_CROSS_COMPILATION)
+    if (isARM64())
+        return functor(std::integral_constant<Architecture, Architecture::ARM64> { });
+    return functor(std::integral_constant<Architecture, Architecture::X86_64> { });
+#else
+    return functor(std::integral_constant<Architecture, hostArchitecture()> { });
+#endif
+}
 
 template<typename T> concept NumberOrEnum = std::is_arithmetic_v<T> || std::is_enum_v<T>;
 
@@ -232,9 +244,9 @@ AOT_PER_CPU_OPERATOR(>=)
 IGNORE_WARNINGS_END
 #undef AOT_PER_CPU_OPERATOR
 
-template<typename T> constexpr auto operator!(PerCPU<T> value) { return PerCPU { !value.onX86_64, !value.onARM64 }; }
-template<typename T> constexpr auto operator-(PerCPU<T> value) { return PerCPU { -value.onX86_64, -value.onARM64 }; }
-template<typename T> constexpr auto operator~(PerCPU<T> value) { return PerCPU { ~value.onX86_64, ~value.onARM64 }; }
+template<typename T> ALWAYS_INLINE constexpr auto operator!(PerCPU<T> value) { return PerCPU { !value.onX86_64, !value.onARM64 }; }
+template<typename T> ALWAYS_INLINE constexpr auto operator-(PerCPU<T> value) { return PerCPU { -value.onX86_64, -value.onARM64 }; }
+template<typename T> ALWAYS_INLINE constexpr auto operator~(PerCPU<T> value) { return PerCPU { ~value.onX86_64, ~value.onARM64 }; }
 
 template<typename T>
 struct PerCPUSpan {

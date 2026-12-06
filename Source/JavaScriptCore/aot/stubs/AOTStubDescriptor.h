@@ -17,6 +17,7 @@
 #include "RegisterSet.h"
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <initializer_list>
 #include <optional>
 #include <span>
@@ -459,10 +460,11 @@ void forEachRegisterVariant(StubKey key, const Functor& functor)
     if (!exists(key))
         return;
     functor(key);
-    if (operandRegistersOf(descriptorOf(key.family()).operandRegisters).empty())
-        return;
-    for (unsigned number = 0; number < MacroAssembler::numberOfRegisters(); ++number) {
-        if (std::optional<StubKey> variant = tryWithOperandRegister(key, static_cast<GPRReg>(number)))
+    uint32_t numbers = 0;
+    for (GPRReg reg : operandRegistersOf(descriptorOf(key.family()).operandRegisters).ofTarget())
+        numbers |= 1u << reg;
+    for (; numbers; numbers &= numbers - 1) {
+        if (std::optional<StubKey> variant = tryWithOperandRegister(key, static_cast<GPRReg>(std::countr_zero(numbers))))
             functor(*variant);
     }
 }
@@ -473,7 +475,7 @@ void forEachKeyWithoutImmediate(const Functor& functor)
     constexpr std::array callerFrames { CallerFrame::HasFrame, CallerFrame::Frameless, CallerFrame::StubFrame, CallerFrame::KeepsNoFPRs };
     for (const StubDescriptor& descriptor : StubFamilyTokens::descriptors) {
         for (uint8_t form = 0; form < descriptor.numberOfForms; ++form) {
-            for (unsigned count = descriptor.minCount; count <= descriptor.maxCount; ++count) {
+            for (unsigned count = descriptor.minCount, maxCount = descriptor.maxCount; count <= maxCount; ++count) {
                 StubKey key = StubKey(descriptor.family).withForm(form).withCount(count);
                 for (CallerFrame callerFrame : callerFrames)
                     forEachRegisterVariant(key.withCallerFrame(callerFrame), functor);

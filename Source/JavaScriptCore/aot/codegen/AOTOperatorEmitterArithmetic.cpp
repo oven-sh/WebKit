@@ -9,6 +9,7 @@
 #if ENABLE(AOT)
 
 #include "AOTBuiltinCallEmitter.h"
+#include "AOTBuiltinTable.h"
 #include "AOTConversionEmitter.h"
 #include "AOTPureOperations.h"
 #include "AOTRepresentationRules.h"
@@ -82,13 +83,25 @@ protected:
 
     static bool matchesHardwareNaN(double libraryNaN) { return std::signbit(libraryNaN) == isX86_64(); }
 
-    template<typename Function>
-    static double nanAtRunTime(Function* function, double left, double right)
+    static double nanWithSign(bool isNegative) { return std::copysign(PNaN, isNegative ? -1 : 1); }
+
+    // The library of another platform is not here to be asked, so these two know what it answers. Bun's cross-compile-check steps hold them against macOS, Windows and Linux.
+    static double nanOfFmod(double dividend, double divisor)
     {
-        // The library of another platform is not here to be asked. The language leaves the sign of a NaN open, so the one that the processor makes will do.
-        if (isForOtherPlatform())
-            return std::copysign(PNaN, isX86_64() ? -1 : 1);
-        return WTF::opaque(function)(left, right);
+        if (!isForOtherPlatform())
+            return WTF::opaque(Math::fmodDouble)(dividend, divisor);
+        if (targetRuntime().platform == BuiltinPlatform::Darwin)
+            return nanWithSign(false);
+        if (targetRuntime().platform == BuiltinPlatform::Windows)
+            return nanWithSign(isARM64() || (std::isinf(dividend) && dividend < 0));
+        return nanWithSign(isX86_64());
+    }
+
+    static double nanOfPow(double base, double exponent)
+    {
+        if (!isForOtherPlatform())
+            return WTF::opaque(operationMathPow)(base, exponent);
+        return nanWithSign(isX86_64() || targetRuntime().platform == BuiltinPlatform::Windows);
     }
 
     Number callLibraryIfNaN(Number inlineResult, RuntimeOperation function, Number left, Number right)
@@ -313,7 +326,7 @@ public:
             Condition isWhole = equal(fraction, 0);
             Number result = select(isWhole, mul(dividend, 0), fraction);
             constexpr double infinity = std::numeric_limits<double>::infinity();
-            if (matchesHardwareNaN(nanAtRunTime(Math::fmodDouble, infinity, *constantDivisor)) && matchesHardwareNaN(nanAtRunTime(Math::fmodDouble, -infinity, *constantDivisor)))
+            if (matchesHardwareNaN(nanOfFmod(infinity, *constantDivisor)) && matchesHardwareNaN(nanOfFmod(-infinity, *constantDivisor)))
                 return result;
             return callLibraryIfNaN(result, RuntimeOperation::Fmod, dividend, divisor);
         }
@@ -452,7 +465,7 @@ private:
     bool isInlinePowerOfTwo(std::optional<int64_t> divisor)
     {
         constexpr double infinity = std::numeric_limits<double>::infinity();
-        return divisor && hasOneBitSet(static_cast<uint64_t>(*divisor)) && matchesHardwareNaN(nanAtRunTime(Math::fmodDouble, infinity, static_cast<double>(*divisor))) && matchesHardwareNaN(nanAtRunTime(Math::fmodDouble, -infinity, static_cast<double>(*divisor)));
+        return divisor && hasOneBitSet(static_cast<uint64_t>(*divisor)) && matchesHardwareNaN(nanOfFmod(infinity, static_cast<double>(*divisor))) && matchesHardwareNaN(nanOfFmod(-infinity, static_cast<double>(*divisor)));
     }
 
     Number remainderOfAnyNumbers(Number dividend, Number divisor, std::optional<int64_t> constantWholeDivisor)
@@ -853,7 +866,7 @@ private:
         return quotient;
     }
 
-    static double remainderByZero(double dividend) { return AOT::withoutPayload(nanAtRunTime(Math::fmodDouble, dividend, 0)); }
+    static double remainderByZero(double dividend) { return AOT::withoutPayload(nanOfFmod(dividend, 0)); }
 
     Word32 nonNegativeInt32OrElse(Number number, LBasicBlock otherwise)
     {
@@ -1027,7 +1040,7 @@ private:
                 Number one = number(1);
                 result = select(isZero, infinity, select(isInfinite, zero, div(one, sqrt(base))));
             }
-            if (matchesHardwareNaN(nanAtRunTime(operationMathPow, -1, exponent)))
+            if (matchesHardwareNaN(nanOfPow(-1, exponent)))
                 return result;
             return callLibraryIfNaN(result, RuntimeOperation::Pow, base, number(exponent));
         }

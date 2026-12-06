@@ -154,6 +154,8 @@ AOT_MACHINE_ON_EACH_CPU(
 
 #define AOT_MACHINE_CONSTANTS_ON(cpu) \
     inline constexpr Architecture architecture = Architecture::cpu; \
+    inline constexpr unsigned numberOfGPRs = MacroAssembler##cpu::numberOfRegisters(); \
+    inline constexpr unsigned numberOfFPRs = MacroAssembler##cpu::numberOfFPRegisters(); \
     inline constexpr GPRReg instanceGPR = AOT::instanceGPR.on##cpu; \
     inline constexpr GPRReg cellCageBaseGPR = AOT::cellCageBaseGPR.on##cpu; \
     inline constexpr GPRReg registerWrittenAtFaults = AOT::registerWrittenAtFaults.on##cpu; \
