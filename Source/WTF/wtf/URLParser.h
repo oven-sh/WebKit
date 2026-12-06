@@ -90,6 +90,9 @@ private:
     template<typename CharacterType> void parseAuthority(CodePointIterator<CharacterType>);
     enum class HostParsingResult : uint8_t { InvalidHost, IPv6WithPort, IPv6WithoutPort, IPv4WithPort, IPv4WithoutPort, DNSNameWithPort, DNSNameWithoutPort, NonSpecialHostWithoutPort, NonSpecialHostWithPort };
     template<typename CharacterType> HostParsingResult parseHostAndPort(CodePointIterator<CharacterType>);
+    HostParsingResult hostIsTooLong();
+    void setURLIsTooLong();
+    bool urlIsTooLong() const { return m_inputString.isNull(); }
     template<typename CharacterType> bool parsePort(CodePointIterator<CharacterType>&);
 
     void failure();
@@ -123,6 +126,10 @@ private:
     static Latin1Buffer percentDecode(std::span<const Latin1Character>);
     NODELETE bool hasForbiddenHostCodePoint(const Latin1Buffer&);
     void percentEncodeByte(uint8_t);
+    bool asciiBufferHasRoomFor(size_t) const;
+    bool reserveInFullASCIIBuffer(size_t);
+    void appendToFullASCIIBuffer(std::span<const Latin1Character>);
+    void shrinkASCIIBuffer(size_t);
     void appendToASCIIBuffer(char32_t);
     void appendToASCIIBuffer(std::span<const Latin1Character>);
     void appendToASCIIBuffer(std::span<const char16_t>);

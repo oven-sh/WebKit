@@ -773,17 +773,60 @@ ALWAYS_INLINE bool URLParser::isWindowsDriveLetter(CodePointIterator<CharacterTy
     return iterator.atEnd() || *iterator == '/' || *iterator == '\\' || *iterator == '?' || *iterator == '#';
 }
 
+// m_asciiBuffer holds at most as many characters as a String. A URL that needs more is too long: what does not fit is
+// dropped, and the parser goes on to its end, where the result is the null URL. A position that the parser worked out
+// from dropped characters can be past the end of the buffer, so what reads the buffer at a position allows for that.
+// Vector does not grow the buffer itself: it asks for nextCapacity(), which can be more than a Vector holds.
+NEVER_INLINE bool URLParser::reserveInFullASCIIBuffer(size_t length)
+{
+    size_t newSize = m_asciiBuffer.size() + length;
+    size_t newCapacity = std::min<size_t>(std::max(newSize, VectorBufferMalloc::nextCapacity(m_asciiBuffer.capacity())), String::MaxLength);
+    if (newSize <= String::MaxLength && m_asciiBuffer.tryReserveCapacity(newCapacity))
+        return true;
+    setURLIsTooLong();
+    return false;
+}
+
+NEVER_INLINE void URLParser::appendToFullASCIIBuffer(std::span<const Latin1Character> characters)
+{
+    if (reserveInFullASCIIBuffer(characters.size()))
+        m_asciiBuffer.append(characters);
+}
+
+ALWAYS_INLINE bool URLParser::asciiBufferHasRoomFor(size_t length) const
+{
+    return m_asciiBuffer.size() + length <= m_asciiBuffer.capacity();
+}
+
+void URLParser::shrinkASCIIBuffer(size_t newSize)
+{
+    if (newSize <= m_asciiBuffer.size()) [[likely]]
+        m_asciiBuffer.shrink(newSize);
+    else
+        ASSERT(urlIsTooLong());
+}
+
 ALWAYS_INLINE void URLParser::appendToASCIIBuffer(char32_t codePoint)
 {
     ASSERT(isASCII(codePoint));
-    if (m_didSeeSyntaxViolation) [[unlikely]]
-        m_asciiBuffer.append(codePoint);
+    if (m_didSeeSyntaxViolation) [[unlikely]] {
+        if (asciiBufferHasRoomFor(1)) [[likely]]
+            m_asciiBuffer.append(codePoint);
+        else {
+            auto character = static_cast<Latin1Character>(codePoint);
+            appendToFullASCIIBuffer(singleElementSpan(character));
+        }
+    }
 }
 
 ALWAYS_INLINE void URLParser::appendToASCIIBuffer(std::span<const Latin1Character> characters)
 {
-    if (m_didSeeSyntaxViolation) [[unlikely]]
-        m_asciiBuffer.append(characters);
+    if (m_didSeeSyntaxViolation) [[unlikely]] {
+        if (asciiBufferHasRoomFor(characters.size())) [[likely]]
+            m_asciiBuffer.append(characters);
+        else
+            appendToFullASCIIBuffer(characters);
+    }
 }
 
 ALWAYS_INLINE void URLParser::appendToASCIIBuffer(std::span<const char16_t> characters)
@@ -793,12 +836,12 @@ ALWAYS_INLINE void URLParser::appendToASCIIBuffer(std::span<const char16_t> char
     size_t length = characters.size();
     auto* source = characters.data();
     if (length <= 4) {
-        for (auto character : characters) {
-            ASSERT(isASCII(character));
-            m_asciiBuffer.append(static_cast<Latin1Character>(character));
-        }
+        for (auto character : characters)
+            appendToASCIIBuffer(static_cast<char32_t>(character));
         return;
     }
+    if (!asciiBufferHasRoomFor(length) && !reserveInFullASCIIBuffer(length)) [[unlikely]]
+        return;
     size_t oldSize = m_asciiBuffer.size();
     m_asciiBuffer.grow(oldSize + length);
     auto* destination = std::bit_cast<uint8_t*>(m_asciiBuffer.mutableSpan().data()) + oldSize;
@@ -820,6 +863,8 @@ template<typename CharacterType>
 ALWAYS_INLINE void URLParser::appendToASCIIBufferLowercased(std::span<const CharacterType> characters)
 {
     if (m_didSeeSyntaxViolation) [[unlikely]] {
+        if (!asciiBufferHasRoomFor(characters.size()) && !reserveInFullASCIIBuffer(characters.size())) [[unlikely]]
+            return;
         size_t oldSize = m_asciiBuffer.size();
         m_asciiBuffer.grow(oldSize + characters.size());
         auto destination = m_asciiBuffer.mutableSpan().subspan(oldSize);
@@ -837,7 +882,7 @@ void URLParser::appendWindowsDriveLetter(CodePointIterator<CharacterType>& itera
     if (m_url.m_pathAfterLastSlash > lengthWithOnlyOneSlashInPath) {
         syntaxViolation(iterator);
         m_url.m_pathAfterLastSlash = lengthWithOnlyOneSlashInPath;
-        m_asciiBuffer.resize(lengthWithOnlyOneSlashInPath);
+        shrinkASCIIBuffer(lengthWithOnlyOneSlashInPath);
     }
     ASSERT(isWindowsDriveLetter(iterator));
     appendToASCIIBuffer(*iterator);
@@ -899,7 +944,11 @@ static void percentEncodeByte(uint8_t byte, Vector<Latin1Character>& buffer)
 ALWAYS_INLINE void URLParser::percentEncodeByte(uint8_t byte)
 {
     ASSERT(m_didSeeSyntaxViolation);
-    m_asciiBuffer.appendList<Latin1Character>({ '%', static_cast<Latin1Character>(upperNibbleToASCIIHexDigit(byte)), static_cast<Latin1Character>(lowerNibbleToASCIIHexDigit(byte)) });
+    const std::array<Latin1Character, 3> encoded { '%', static_cast<Latin1Character>(upperNibbleToASCIIHexDigit(byte)), static_cast<Latin1Character>(lowerNibbleToASCIIHexDigit(byte)) };
+    if (asciiBufferHasRoomFor(encoded.size())) [[likely]]
+        m_asciiBuffer.append(std::span<const Latin1Character> { encoded });
+    else
+        appendToFullASCIIBuffer(encoded);
 }
 
 static constexpr auto replacementCharacterUTF8PercentEncoded = "%EF%BF%BD"_s;
@@ -1241,6 +1290,8 @@ void URLParser::copyURLPartsUntil(const URL& base, URLPart part, const CodePoint
 
     m_asciiBuffer.shrink(0);
     copyASCIIStringUntil(base.m_string, urlLengthUntilPart(base, part));
+    if (urlIsTooLong()) [[unlikely]]
+        return;
     switch (part) {
     case URLPart::QueryEnd:
         m_url.m_queryEnd = base.m_queryEnd;
@@ -1402,6 +1453,7 @@ void URLParser::consumeDoubleDotPathSegment(CodePointIterator<CharacterType>& c)
 bool URLParser::shouldPopPath(unsigned newPathAfterLastSlash)
 {
     ASSERT(m_didSeeSyntaxViolation);
+    ASSERT(!urlIsTooLong());
     if (!m_urlIsFile)
         return true;
 
@@ -1415,6 +1467,8 @@ bool URLParser::shouldPopPath(unsigned newPathAfterLastSlash)
 void URLParser::popPath()
 {
     ASSERT(m_didSeeSyntaxViolation);
+    if (urlIsTooLong()) [[unlikely]]
+        return;
     if (m_url.m_pathAfterLastSlash > m_url.m_hostEnd + m_url.m_portLength + 1) {
         auto newPathAfterLastSlash = m_url.m_pathAfterLastSlash - 1;
         if (m_asciiBuffer[newPathAfterLastSlash] == '/')
@@ -1445,7 +1499,7 @@ NEVER_INLINE void URLParser::beginSyntaxViolation(const CodePointIterator<Charac
     size_t codeUnitsToCopy = iterator.codeUnitsSince(reinterpret_cast<const CharacterType*>(m_inputBegin));
     RELEASE_ASSERT(codeUnitsToCopy <= m_inputString.length());
     // Most syntax violations change the length by a few characters at most.
-    m_asciiBuffer.reserveCapacity(m_inputString.length() + 8);
+    m_asciiBuffer.reserveCapacity(std::min<size_t>(m_inputString.length() + 8, String::MaxLength));
     if (m_inputString.is8Bit())
         m_asciiBuffer.append(m_inputString.span8().first(codeUnitsToCopy));
     else
@@ -1456,6 +1510,21 @@ void URLParser::failure()
 {
     m_url.invalidate();
     m_url.m_string = WTF::move(m_inputString);
+}
+
+// The result is the null URL from here on: failure() has no input string to give. The iterators still read the
+// characters of the input, so m_url keeps them until failure() or the end of parse().
+void URLParser::setURLIsTooLong()
+{
+    if (!urlIsTooLong())
+        m_url.m_string = WTF::move(m_inputString);
+}
+
+// For a host that does not fit in a buffer. parse() returns through failure() for InvalidHost.
+auto URLParser::hostIsTooLong() -> HostParsingResult
+{
+    setURLIsTooLong();
+    return HostParsingResult::InvalidHost;
 }
 
 template<typename CharacterType>
@@ -1501,7 +1570,10 @@ bool URLParser::isLocalhost(StringView view)
 ALWAYS_INLINE StringView URLParser::parsedDataView(size_t start, size_t length) LIFETIME_BOUND
 {
     if (m_didSeeSyntaxViolation) [[unlikely]] {
-        ASSERT(start + length <= m_asciiBuffer.size());
+        if (start > m_asciiBuffer.size() || length > m_asciiBuffer.size() - start) [[unlikely]] {
+            ASSERT(urlIsTooLong());
+            return { };
+        }
         return m_asciiBuffer.subspan(start, length);
     }
     ASSERT(start + length <= m_inputString.length());
@@ -1510,8 +1582,13 @@ ALWAYS_INLINE StringView URLParser::parsedDataView(size_t start, size_t length) 
 
 ALWAYS_INLINE char16_t URLParser::parsedDataView(size_t position)
 {
-    if (m_didSeeSyntaxViolation) [[unlikely]]
+    if (m_didSeeSyntaxViolation) [[unlikely]] {
+        if (position >= m_asciiBuffer.size()) [[unlikely]] {
+            ASSERT(urlIsTooLong());
+            return 0;
+        }
         return m_asciiBuffer[position];
+    }
     return m_inputString[position];
 }
 
@@ -1569,7 +1646,8 @@ URLParser::URLParser(URL& result, String&& input, const URL& base, const URLText
     if (!m_didSeeSyntaxViolation) {
         // Force a syntax violation at the beginning to make sure we get the same result.
         URL parsed;
-        URLParser parser(parsed, makeString(' ', inputString), base, nonUTF8QueryEncoding);
+        // The null string, for an input that is as long as a String can be, parses to a URL that is not valid.
+        URLParser parser(parsed, tryMakeString(' ', inputString), base, nonUTF8QueryEncoding);
         if (parsed.isValid())
             ASSERT(allValuesEqual(parsed, m_url));
     }
@@ -1735,7 +1813,11 @@ void URLParser::parse(std::span<const CharacterType> input, const URL& base, con
             m_didSeeSyntaxViolation = true;
             size_t length = p - inputBegin;
             std::span<Latin1Character> buffer;
-            m_url.m_string = StringImpl::createUninitialized(length + 1, buffer);
+            m_url.m_string = String::tryCreateUninitialized(length + 1, buffer);
+            if (m_url.m_string.isNull()) [[unlikely]] {
+                m_url.invalidate();
+                return;
+            }
             StringImpl::copyCharacters(buffer, std::span(inputBegin, p));
             buffer[length] = '/';
             m_url.m_pathAfterLastSlash = length + 1;
@@ -1982,7 +2064,7 @@ void URLParser::parse(std::span<const CharacterType> input, const URL& base, con
                 m_url.m_userStart = currentPosition(c);
                 authorityOrHostBegin = c;
             } else {
-                ASSERT(parsedDataView(currentPosition(c) - 1) == '/');
+                ASSERT(urlIsTooLong() || parsedDataView(currentPosition(c) - 1) == '/');
                 m_url.m_userStart = currentPosition(c) - 1;
                 m_url.m_userEnd = m_url.m_userStart;
                 m_url.m_passwordEnd = m_url.m_userStart;
@@ -2442,7 +2524,7 @@ void URLParser::parse(std::span<const CharacterType> input, const URL& base, con
                         appendWindowsDriveLetter(authorityOrHostBegin);
                     }
                     if (windowsQuirk || authorityOrHostBegin == c) {
-                        ASSERT(windowsQuirk || parsedDataView(currentPosition(c) - 1) == '/');
+                        ASSERT(urlIsTooLong() || windowsQuirk || parsedDataView(currentPosition(c) - 1) == '/');
                         if (*c == '?') [[unlikely]] {
                             syntaxViolation(c);
                             appendToASCIIBuffer("/?"_span8);
@@ -2475,7 +2557,7 @@ void URLParser::parse(std::span<const CharacterType> input, const URL& base, con
                     }
                     if (isLocalhost(parsedDataView(m_url.m_passwordEnd, currentPosition(c) - m_url.m_passwordEnd))) [[unlikely]] {
                         syntaxViolation(c);
-                        m_asciiBuffer.shrink(m_url.m_passwordEnd);
+                        shrinkASCIIBuffer(m_url.m_passwordEnd);
                         m_url.m_hostEnd = currentPosition(c);
                         m_url.m_portLength = 0;
                     }
@@ -2515,7 +2597,7 @@ void URLParser::parse(std::span<const CharacterType> input, const URL& base, con
             LOG_STATE("Path");
             auto* p = positionOf(c);
             bool afterSlash = m_didSeeSyntaxViolation ? (!m_asciiBuffer.isEmpty() && m_asciiBuffer.last() == '/') : (p != inputBegin && p[-1] == '/');
-            ASSERT(afterSlash == (currentPosition(c) && parsedDataView(currentPosition(c) - 1) == '/'));
+            ASSERT(urlIsTooLong() || afterSlash == (currentPosition(c) && parsedDataView(currentPosition(c) - 1) == '/'));
             while (true) {
                 ASSERT(p != inputEnd);
                 if (afterSlash && (*p == '.' || *p == '%')) [[unlikely]] {
@@ -2703,9 +2785,9 @@ void URLParser::parse(std::span<const CharacterType> input, const URL& base, con
         break;
     case State::PathOrAuthority:
         LOG_FINAL_STATE("PathOrAuthority");
-        ASSERT(m_url.m_userStart);
-        ASSERT(m_url.m_userStart == currentPosition(c));
-        ASSERT(parsedDataView(currentPosition(c) - 1) == '/');
+        ASSERT(urlIsTooLong() || m_url.m_userStart);
+        ASSERT(urlIsTooLong() || m_url.m_userStart == currentPosition(c));
+        ASSERT(urlIsTooLong() || parsedDataView(currentPosition(c) - 1) == '/');
         m_url.m_userStart--;
         m_url.m_userEnd = m_url.m_userStart;
         m_url.m_passwordEnd = m_url.m_userStart;
@@ -2856,7 +2938,7 @@ void URLParser::parse(std::span<const CharacterType> input, const URL& base, con
 
         syntaxViolation(c);
         if (isLocalhost(parsedDataView(m_url.m_passwordEnd, currentPosition(c) - m_url.m_passwordEnd))) {
-            m_asciiBuffer.shrink(m_url.m_passwordEnd);
+            shrinkASCIIBuffer(m_url.m_passwordEnd);
             m_url.m_hostEnd = currentPosition(c);
             m_url.m_portLength = 0;
         }
@@ -2899,6 +2981,9 @@ void URLParser::parse(std::span<const CharacterType> input, const URL& base, con
     if (!m_didSeeSyntaxViolation) [[likely]] {
         m_url.m_string = WTF::move(m_inputString);
         ASSERT(m_asciiBuffer.isEmpty());
+    } else if (urlIsTooLong()) [[unlikely]] {
+        failure();
+        return;
     } else
         m_url.m_string = String::adopt(WTF::move(m_asciiBuffer));
     m_url.m_isValid = true;
@@ -3399,8 +3484,12 @@ bool URLParser::needsNonSpecialDotSlash() const
 void URLParser::addNonSpecialDotSlash()
 {
     auto oldPathStart = m_url.m_hostEnd + m_url.m_portLength;
-    auto& oldString = m_url.m_string;
-    m_url.m_string = makeString(StringView(oldString).left(oldPathStart + 1), "./"_s, StringView(oldString).substring(oldPathStart + 1));
+    auto oldString = std::exchange(m_url.m_string, { });
+    m_url.m_string = tryMakeString(StringView(oldString).left(oldPathStart + 1), "./"_s, StringView(oldString).substring(oldPathStart + 1));
+    if (m_url.m_string.isNull()) [[unlikely]] {
+        m_url.invalidate();
+        return;
+    }
     m_url.m_pathAfterLastSlash += 2;
     m_url.m_pathEnd += 2;
     m_url.m_queryEnd += 2;
@@ -3784,9 +3873,8 @@ auto URLParser::parseHostAndPort(CodePointIterator<CharacterType> iterator) -> H
             }
         }
         if (needsCopy) {
-            // A host that does not fit in the buffers below is not one that IDNA accepts.
             if (!buffer.tryReserveInitialCapacity(host.size())) [[unlikely]]
-                return HostParsingResult::InvalidHost;
+                return hostIsTooLong();
             for (auto character : host) {
                 if (!isTabOrNewline(character)) [[likely]]
                     buffer.append(character);
@@ -3824,7 +3912,7 @@ auto URLParser::parseHostAndPort(CodePointIterator<CharacterType> iterator) -> H
             utf8Encoded.append(host);
             Latin1Buffer percentDecoded = percentDecode(utf8Encoded.span(), hostBegin);
             if (!isValidCapacityForVector<char16_t>(percentDecoded.size())) [[unlikely]]
-                return HostParsingResult::InvalidHost;
+                return hostIsTooLong();
             String domain = String::fromUTF8(percentDecoded.span());
             if (domain.isNull())
                 return HostParsingResult::InvalidHost;
@@ -3843,14 +3931,14 @@ auto URLParser::parseHostAndPort(CodePointIterator<CharacterType> iterator) -> H
             if (isError)
                 return HostParsingResult::InvalidHost;
             if (!utf8Encoded.tryAppend(std::span { buffer }.first(offset))) [[unlikely]]
-                return HostParsingResult::InvalidHost;
+                return hostIsTooLong();
         }
         Latin1Buffer percentDecoded = percentDecode(utf8Encoded.span(), hostBegin);
         if (charactersAreAllASCII(percentDecoded.span()))
             asciiDomain = domainToASCII(percentDecoded.span(), hostBegin);
         else {
             if (!isValidCapacityForVector<char16_t>(percentDecoded.size())) [[unlikely]]
-                return HostParsingResult::InvalidHost;
+                return hostIsTooLong();
             String domain = String::fromUTF8(percentDecoded.span());
             if (domain.isNull())
                 return HostParsingResult::InvalidHost;
