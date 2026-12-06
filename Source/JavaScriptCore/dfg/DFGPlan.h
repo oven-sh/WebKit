@@ -80,6 +80,8 @@ public:
 
     void cleanMustHandleValuesIfNecessary();
 
+    CodeBlock* profiledDFGCodeBlock() const { return m_profiledDFGCodeBlock; }
+    bool mayEnterLoopBehindCatch() const { return m_mayEnterLoopBehindCatch; }
     BytecodeIndex osrEntryBytecodeIndex() const { return m_osrEntryBytecodeIndex; }
     const Operands<std::optional<JSValue>>& mustHandleValues() const LIFETIME_BOUND { return m_mustHandleValues; }
     Profiler::Compilation* compilation() const { return m_compilation.get(); }
@@ -120,6 +122,7 @@ private:
     Lock m_mustHandleValueCleaningLock;
 
     bool m_willTryToTierUp { false };
+    bool m_mayEnterLoopBehindCatch { false };
 
     const BytecodeIndex m_osrEntryBytecodeIndex;
 

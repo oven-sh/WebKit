@@ -1,4 +1,4 @@
-//@ requireOptions("--useDecimal=1", "--useConcurrentJIT=0", "--thresholdForOptimizeAfterWarmUp=100", "--thresholdForFTLOptimizeAfterWarmUp=1000")
+//@ requireOptions("--useDecimal=1", "--useGC=0", "--useConcurrentJIT=0", "--quickDFGTierUpThresholdFactor=0.2", "--thresholdForOptimizeAfterWarmUp=100", "--thresholdForFTLOptimizeAfterWarmUp=1000", "--thresholdForOptimizeAfterLongWarmUp=100", "--thresholdForOptimizeSoon=100")
 //@ runDefault
 // Only in this mode: others compile again on purpose.
 // Code that is entered in a loop learns of its wrong guesses too.
@@ -40,49 +40,43 @@ for (const body of [
         throw new Error("the access is generic");
 }
 
-// Behind a second shape or callee the code is not generic, so it notices a third.
-const closure = () => () => 1;
-const replace = (second, third) => (list, isThird) => list[0] = isThird ? third : second;
-const read = o => o.value;
-noDFG(read);
-const constant = { value: 1 };
-Object.assign({ value: 1 }, { second: 1, other: 1 }); // So that its structures are not watched.
-for (const [body, first, change] of [
-    ["total = total.add(x); count += o.value;", { value: 1 }, replace({ second: 1, value: 1 }, { third: 1, value: 1 })],
-    ["total = total.add(x); count += read(o);", { value: 1 }, replace({ second: 1, value: 1 }, { third: 1, value: 1 })],
-    ["total = total.add(x); count += o();", closure(), replace(() => 2, closure())],
-    ["total = total.add(x); count += constant.value;", 0, (list, isThird) => constant[isThird ? "third" : "second"] = 1],
-    // The check of x has the origin of the access. Its other uses keep the check of o from being hoisted.
-    ["if (i & 1023) total = total.add(x); else total = x; count = o.value;", { value: 1 }, replace({ second: 1, value: 1 }, { third: 1, value: 1 })],
-]) {
-    const list = [first, first];
-    let before;
-    const next = i => {
-        if (i == testLoopCount * 10)
-            change(list, false);
-        if (i == testLoopCount * 30) {
-            before = reoptimizationRetryCount(sum);
-            change(list, true);
+// Nor is the total, for what that instruction meets.
+{
+    function run(x, list, n, y) {
+        let total = x, count, before;
+        y = 1;
+        for (let i = 0; i < n * 3; ++i) {
+            if (!(i % n))
+                before = $vm.heapTotalBytesAllocated();
+            y = list[i > n / 2 & (i & 1023) == 1000];
+            if (i & 1023)
+                total = total.add(x);
+            else
+                total = x;
+            count = y * 2;
         }
-        return list[i & 1];
-    };
-    noInline(next);
-    const sum = Function("total", "x", "next", "n", `let count = 0; for (let i = 0; i < n; ++i) { var o = next(i, o, o, o); ${body} } return count + total.isNaN();`);
-    noInline(sum);
-    sum(new Decimal(1), new Decimal(1), next, testLoopCount * 40);
-    if ($vm.useFTLJIT() && reoptimizationRetryCount(sum) == before)
-        throw new Error(`${body}: generic`);
+        return [$vm.heapTotalBytesAllocated() - before, total, count];
+    }
+    noInline(run);
+    const turns = testLoopCount * 10;
+    const [bytes] = run(new Decimal(1), [1, true], turns, "");
+    if ($vm.useFTLJIT() && (bytes >= 8 * turns || reoptimizationRetryCount(run) != 1))
+        throw new Error(`${bytes} bytes in ${turns} turns, optimized again ${reoptimizationRetryCount(run)} times`);
 }
 
-// One error does not make the call an ordinary one, whose result takes 32 bytes.
-for (const [call, good, bad] of [["new Decimal(y)", "1", ""], ["x.round(y)", 1, ""], ["x.add(y)", new Decimal(1), new Intl.Locale("en")]]) {
+// Errors do not make the call an ordinary one, whose result takes 32 bytes.
+for (const [call, good, bad, isBad] of [
+    ["new Decimal(y)", "1", "", "i > n / 2 & i < n * 2 & (i & 1023) == 1000"],
+    ["x.round(y)", 1, 0.5, "i > n / 2 & i < n * 2 & (i & 1023) == 1000"],
+    ["x.add(y)", new Decimal(1), new Intl.Locale("en"), "i == n + 5"],
+]) {
     const run = Function("x", "list", "n", `
         let total = x, before;
         for (let i = 0; i < n * 3; ++i) {
             if (!(i % n))
                 before = $vm.heapTotalBytesAllocated();
             try {
-                if (${call.replace("y", "list[+(i == n + 5)]")}.isNaN())
+                if (${call.replace("y", `list[+(${isBad})]`)}.isNaN())
                     break;
             } catch { }
             total = total.add(x);
@@ -91,6 +85,6 @@ for (const [call, good, bad] of [["new Decimal(y)", "1", ""], ["x.round(y)", 1, 
     noInline(run);
     const turns = testLoopCount * 10;
     const [bytes] = run(new Decimal(1), [good, bad], turns);
-    if ($vm.useFTLJIT() && bytes >= 8 * turns)
-        throw new Error(`${call}: ${bytes} bytes in ${turns} turns`);
+    if ($vm.useFTLJIT() && (bytes >= 8 * turns || reoptimizationRetryCount(run) > 1))
+        throw new Error(`${call}: ${bytes} bytes in ${turns} turns, optimized again ${reoptimizationRetryCount(run)} times`);
 }

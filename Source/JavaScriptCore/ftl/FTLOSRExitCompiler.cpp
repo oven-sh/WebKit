@@ -653,20 +653,6 @@ static MacroAssemblerCodeRef<OSRExitPtrTag> compileStub(VM& vm, unsigned exitID,
         );
 }
 
-static void tallyAtOnce(OSRExit& exit, CodeBlock* baselineCodeBlock)
-{
-    // These make an access or a call generic. The first is let off: an inline cache learns, and an error may be the only one.
-    if (!exit.m_wasHoisted && std::ranges::contains(std::array { BadType, BadConstantValue, BadCache, BadConstantCache, BadDecimalArgument }, exit.m_kind)) {
-        BytecodeIndex index = exit.m_codeOriginForExitProfile.bytecodeIndex();
-        CodeBlock* codeBlock = baselineCodeBlockForOriginAndBaselineCodeBlock(exit.m_codeOriginForExitProfile, baselineCodeBlock);
-        ICStatusMap inlineCaches;
-        codeBlock->getICStatusMap(inlineCaches);
-        if (inlineCaches.contains(CodeOrigin(index)) && ExitProfile::add(codeBlock, FrequentExitSite(index, NotTallied, ExitFromFTL, ExitFromNotInlined)))
-            return;
-    }
-    exit.considerAddingAsFrequentExitSite(baselineCodeBlock);
-}
-
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationCompileFTLOSRExit, void*, (CallFrame* callFrame, void* returnPC))
 {
     VM& vm = callFrame->deprecatedVM();
@@ -717,8 +703,16 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationCompileFTLOSRExit, void*, (CallFrame*
         }
     }
 
-    if (jitCode->m_talliesExitsAtOnce)
-        tallyAtOnce(exit, codeBlock->baselineAlternative());
+    if (CodeBlock* enteringCodeBlock = jitCode->m_enteringCodeBlock.get()) {
+        // Such code is not jettisoned with the rest.
+        if (!exit.isLetOff(codeBlock->baselineAlternative(), enteringCodeBlock, true))
+            exit.considerAddingAsFrequentExitSite(codeBlock->baselineAlternative());
+        // Only what comes again is worth a round of compilations.
+        if (exitKindMayJettison(exit.m_kind)) {
+            codeBlock->discountNextOSRExit();
+            jitCode->m_hasExitedToCheckpoint |= exit.isExitingToCheckpointHandler();
+        }
+    }
 
     jitCode->m_osrExitStubs.append({ exitID, compileStub(vm, exitID, jitCode, exit, exitValues, valueReps, codeBlock) });
     CodePtr<OSRExitPtrTag> code = jitCode->m_osrExitStubs.last().code.code();

@@ -145,6 +145,10 @@ Plan::Plan(CodeBlock* passedCodeBlock, CodeBlock* profiledDFGCodeBlock,
 {
     RELEASE_ASSERT(m_codeBlock->alternative()->jitCode());
     m_inlineCallFrames->disableThreadingChecks();
+#if ENABLE(FTL_JIT)
+    if (mode == JITCompilationMode::FTLForOSREntry)
+        m_mayEnterLoopBehindCatch = profiledDFGCodeBlock->learnsFromExitSitesAlone() || profiledDFGCodeBlock->jitCode()->dfg()->isKeptForReplacement;
+#endif
 }
 
 Plan::~Plan() = default;

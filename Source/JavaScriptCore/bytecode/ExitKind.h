@@ -65,7 +65,7 @@ enum ExitKind : uint8_t {
     SparseIndex, // We exited because we encountered a sparse index in a place we didn't want to see it.
     BadDecimalArgument, // We exited because a function of Decimal has an error to throw.
     BadDecimalStructure, // We exited because what went into a variable was not an ordinary Decimal of the realm.
-    NotTallied, // Code that was entered in a loop exited here, and was let off.
+    NotTallied, // An exit here was let off, see OSRExitBase::isLetOff().
 };
 
 NODELETE bool exitKindMayJettison(ExitKind);

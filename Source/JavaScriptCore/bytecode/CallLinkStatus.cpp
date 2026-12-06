@@ -316,8 +316,13 @@ CallLinkStatus CallLinkStatus::computeFor(
         bool checkStatusFirst = context->optimizedCodeBlock->jitType() == JITType::FTLJIT;
         
         auto bless = [&] (CallLinkStatus& result) {
-            if (!context->isInlined(codeOrigin))
-                result.merge(computeFor(profiledBlock, codeOrigin.bytecodeIndex(), baselineMap, exitSiteData));
+            if (context->isInlined(codeOrigin))
+                return;
+            CallLinkStatus baseline = computeFor(profiledBlock, codeOrigin.bytecodeIndex(), baselineMap, exitSiteData);
+            // Only Baseline code may have met a rare callee, after the exits for it.
+            if (result.size() && context->optimizedCodeBlock->learnsFromExitSitesAlone())
+                result.m_isBasedOnStub |= baseline.m_isBasedOnStub;
+            result.merge(baseline);
         };
         
         auto checkInfo = [&] () -> CallLinkStatus {

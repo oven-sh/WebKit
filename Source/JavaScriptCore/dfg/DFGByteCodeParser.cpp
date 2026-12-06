@@ -606,6 +606,7 @@ private:
 
     template<typename Op>
     void parseGetById(const JSInstruction*, unsigned identifierNumber, CacheableIdentifier);
+    CallLinkStatus statusOfNextCall(VirtualRegister callee);
     void simplifyGetByStatus(Node* base, GetByStatus&);
     void handleGetById(
         VirtualRegister destination, SpeculatedType, Node* base, CacheableIdentifier, unsigned identifierNumber, GetByStatus, AccessType, BytecodeIndex osrExitIndex);
@@ -1581,6 +1582,7 @@ private:
     bool needsDynamicLookup(ResolveType, OpcodeID);
 
     void pruneUnreachableNodes();
+    void determineReachabilityForOSREntry();
 
     VM* const m_vm;
     CodeBlock* const m_codeBlock;
@@ -1743,6 +1745,7 @@ private:
     const JSInstruction* m_currentInstruction;
     const bool m_hasDebuggerEnabled;
     bool m_hasAnyForceOSRExits { false };
+    Vector<std::pair<VariableAccessData*, SpeculatedType>> m_predictionsAtCatches;
     bool m_mayGuessWhichHalfOfOperatorRuns { true };
     bool m_mayGuessClassOfOperands { true };
     bool m_mayLeaveOutOperatorsThatMetObjects { true };
@@ -4211,7 +4214,7 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
         case NoIntrinsic: {
             // The functions of Decimal. Not where only the executable is known: code that sees Decimals of two realms would fail the check of
             // the realm at one call after the other.
-            if (realmToCheck || m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadType) || m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadDecimalArgument))
+            if (realmToCheck || m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadType))
                 return CallOptimizationResult::DidNothing;
             auto function = variant.nativeExecutable()->function();
             Node* result = nullptr;
@@ -7259,8 +7262,6 @@ bool ByteCodeParser::handleConstantFunction(
     if (function->classInfo() == DecimalConstructor::info()) {
         if (kind != CodeSpecializationKind::CodeForConstruct || argumentCountIncludingThis < 2 || get(virtualRegisterForArgumentIncludingThis(0, registerOffset)) != callTargetNode)
             return false;
-        if (m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadDecimalArgument))
-            return false;
 
         insertChecks();
         Node* argument = get(virtualRegisterForArgumentIncludingThis(1, registerOffset));
@@ -8766,6 +8767,24 @@ NODELETE void ByteCodeParser::clearCaches()
     m_constants.shrink(0);
 }
 
+CallLinkStatus ByteCodeParser::statusOfNextCall(VirtualRegister callee)
+{
+    CodeBlock* codeBlock = m_inlineStackTop->m_profiledBlock;
+    bool isOverwritten = false;
+    for (auto instruction = codeBlock->instructions().at(nextOpcodeIndex()); !isOverwritten && instruction.offset() < codeBlock->instructionsSize(); instruction = instruction.next()) {
+        if ((instruction->is<OpCall>() && instruction->as<OpCall>().m_callee == callee)
+            || (instruction->is<OpCallIgnoreResult>() && instruction->as<OpCallIgnoreResult>().m_callee == callee)
+            || (instruction->is<OpTailCall>() && instruction->as<OpTailCall>().m_callee == callee))
+            return CallLinkStatus::computeFor(codeBlock, CodeOrigin(instruction.index(), inlineCallFrame()), m_inlineStackTop->m_baselineMap, m_icContextStack);
+        for (Checkpoint checkpoint = instruction->numberOfCheckpoints(); checkpoint--;) {
+            computeDefsForBytecodeIndex(codeBlock, instruction.ptr(), checkpoint, [&](VirtualRegister operand) {
+                isOverwritten |= operand == callee;
+            });
+        }
+    }
+    return { };
+}
+
 template<typename Op>
 void ByteCodeParser::parseGetById(const JSInstruction* currentInstruction, unsigned identifierNumber, CacheableIdentifier identifier)
 {
@@ -8782,6 +8801,17 @@ void ByteCodeParser::parseGetById(const JSInstruction* currentInstruction, unsig
         m_inlineStackTop->m_profiledBlock,
         m_inlineStackTop->m_baselineMap, m_icContextStack,
         currentCodeOrigin());
+
+    // GetByStatus::computeFromLLInt() makes nothing of a load from a prototype. The cache shows an early object, the call what came later.
+    if constexpr (Op::opcodeID == op_get_by_id) {
+        if (Structure* structure = getByStatus ? nullptr : decimalStructure()) {
+            auto& cache = bytecode.metadata(m_inlineStackTop->m_profiledBlock).m_modeMetadata;
+            if (cache.mode == GetByIdMode::ProtoLoad && cache.protoLoadMode.structureID == structure->id()) {
+                if (auto call = statusOfNextCall(bytecode.m_dst); call.size() == 1 && !call.couldTakeSlowPath() && call[0].nativeExecutable() && decimalOperationOf(call[0].nativeExecutable()->function()))
+                    getByStatus = GetByStatus::computeFor(m_inlineStackTop->m_codeBlock->globalObject(), structure, identifier, GetByStatus::LookupMode::Normal);
+            }
+        }
+    }
 
     handleGetById(bytecode.m_dst, prediction, base, identifier, identifierNumber, getByStatus, type, nextOpcodeIndex());
 }
@@ -10791,7 +10821,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
                 NEXT_OPCODE(op_catch);
             }
 
-            if (m_graph.m_plan.mode() == JITCompilationMode::FTLForOSREntry) {
+            if (m_graph.m_plan.mode() == JITCompilationMode::FTLForOSREntry && !m_graph.m_plan.mayEnterLoopBehindCatch()) {
                 NEXT_OPCODE(op_catch);
             }
 
@@ -10883,7 +10913,11 @@ void ByteCodeParser::parseBlock(unsigned limit)
 
                 for (unsigned argument = 0; argument < argumentPredictions.size(); ++argument) {
                     VariableAccessData* variable = newVariableAccessData(virtualRegisterForArgumentIncludingThis(argument));
-                    variable->predict(argumentPredictions[argument]);
+                    // An ArgumentPosition would keep it if this is no root after all.
+                    if (m_graph.m_plan.mode() == JITCompilationMode::FTLForOSREntry)
+                        m_predictionsAtCatches.append({ variable, argumentPredictions[argument] });
+                    else
+                        variable->predict(argumentPredictions[argument]);
 
                     variable->mergeStructureCheckHoistingFailed(
                         m_inlineStackTop->m_exitProfile.hasExitSite(exitBytecodeIndex, BadCache));
@@ -15060,6 +15094,25 @@ auto ByteCodeParser::handleArraySort(Node* callee, Operand resultOperand, CallVa
     return CallOptimizationResult::Inlined;
 }
 
+// OSREntrypointCreationPhase replaces all roots. Until then a catch is one only if nothing else leads to the loop.
+void ByteCodeParser::determineReachabilityForOSREntry()
+{
+    auto roots = m_graph.m_roots;
+    m_graph.m_roots.shrink(1);
+    m_graph.m_maxLocalsForCatchOSREntry = std::nullopt;
+    m_graph.determineReachability();
+    for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
+        if (block->isReachable && block->isOSRTarget && block->bytecodeBegin == m_graph.m_plan.osrEntryBytecodeIndex()) {
+            m_graph.m_rootToArguments.removeIf([&](auto& entry) { return entry.key != roots[0]; });
+            return;
+        }
+    }
+    m_graph.m_roots = WTF::move(roots);
+    m_graph.resetReachability();
+    for (auto [variable, prediction] : m_predictionsAtCatches)
+        variable->predict(prediction);
+}
+
 void ByteCodeParser::pruneUnreachableNodes()
 {
     bool changed = false;
@@ -15217,7 +15270,10 @@ bool ByteCodeParser::parse()
     parseCodeBlock();
     linkBlocks(inlineStackEntry.m_unlinkedBlocks, inlineStackEntry.m_blockLinkingTargets);
 
-    m_graph.determineReachability();
+    if (m_graph.m_plan.mode() == JITCompilationMode::FTLForOSREntry)
+        determineReachabilityForOSREntry();
+    else
+        m_graph.determineReachability();
 
     // We insert catch variable preservation here to show all bytecode
     // uses to the subsequent backward propagation phase.

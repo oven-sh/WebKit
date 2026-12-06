@@ -3205,6 +3205,16 @@ JSC_DEFINE_JIT_OPERATION(operationOptimize, UGPRPair, (VM* vmPointer, uint32_t b
             replacement->jettison(Profiler::JettisonDueToBaselineLoopReoptimizationTrigger, CountReoptimization);
             OPERATION_RETURN(scope, encodeResult(nullptr, nullptr));
         }
+
+        // An entry at a catch slows down the loop around it. Stay for once, to see if the catch is reached often enough.
+        auto* common = replacement->jitCode()->dfgCommon();
+        common->m_isWaitingForCatch = std::exchange(common->m_missedCatches, 0) && (++common->m_waitsBehindMissedCatches >> common->m_waitsForCatch) >= replacement->exitCountThresholdForReoptimization();
+        if (common->m_isWaitingForCatch) {
+            codeBlock->optimizeAfterTurns(clampTo<int32_t>(static_cast<double>(Options::thresholdForOptimizeAfterWarmUp()) * (8 << common->m_waitsForCatch)));
+            common->m_waitsBehindMissedCatches = 0;
+            common->m_waitsForCatch = std::min(common->m_waitsForCatch + 1, 3);
+            OPERATION_RETURN(scope, encodeResult(nullptr, nullptr));
+        }
     } else {
         if (codeBlock->ensureCatchLivenessIsComputedForExecutedCatches()) {
             // Options::useLazyCatchLiveness(): those catches only start profiling now; give them a warm-up like the other value profiles had.
@@ -3257,11 +3267,23 @@ JSC_DEFINE_JIT_OPERATION(operationOptimize, UGPRPair, (VM* vmPointer, uint32_t b
     CodeBlock* optimizedCodeBlock = codeBlock->replacement();
     ASSERT(optimizedCodeBlock && JSC::JITCode::isOptimizingJIT(optimizedCodeBlock->jitType()));
     
-    if (void* dataBuffer = DFG::prepareOSREntry(vm, callFrame, optimizedCodeBlock, bytecodeIndex)) {
-        CODEBLOCK_LOG_EVENT(optimizedCodeBlock, "osrEntry", ("at bc#", bytecodeIndex));
-        dataLogLnIf(Options::verboseOSR(), "Performing OSR ", codeBlock, " -> ", optimizedCodeBlock);
+    CodeBlock* codeBlockToEnter = optimizedCodeBlock->codeBlockToEnterInLoop(bytecodeIndex);
+    if (void* dataBuffer = DFG::prepareOSREntry(vm, callFrame, codeBlockToEnter, bytecodeIndex)) {
+        CODEBLOCK_LOG_EVENT(codeBlockToEnter, "osrEntry", ("at bc#", bytecodeIndex));
+        dataLogLnIf(Options::verboseOSR(), "Performing OSR ", codeBlock, " -> ", codeBlockToEnter);
 
-        codeBlock->optimizeSoon();
+#if ENABLE(FTL_JIT)
+        if (codeBlockToEnter != optimizedCodeBlock)
+            codeBlockToEnter->jitCode()->dfg()->loopEnteredForReplacement = bytecodeIndex;
+#endif
+
+        optimizedCodeBlock->jitCode()->dfgCommon()->m_failedEntries = 0;
+
+        // An exit that counts sets a wait of its own. After one for an exception, the wait only has to pay for the way back, unless DFG code has proved slow.
+        if (optimizedCodeBlock->learnsFromExitSitesAlone() && !codeBlock->hasGivenUpWayBackIntoLoops())
+            codeBlock->optimizeAfterTurns(Options::thresholdForOptimizeSoon() / 4);
+        else
+            codeBlock->optimizeSoon();
         codeBlock->unlinkedCodeBlock()->setDidOptimize(TriState::True);
         void* targetPC = untagCodePtr<JITThunkPtrTag>(vm.getCTIStub(DFG::osrEntryThunkGenerator).code().taggedPtr());
         targetPC = tagCodePtrWithStackPointerForJITCall(targetPC, callFrame);
@@ -3272,6 +3294,12 @@ JSC_DEFINE_JIT_OPERATION(operationOptimize, UGPRPair, (VM* vmPointer, uint32_t b
         "Optimizing ", codeBlock, " -> ", codeBlock->replacement(),
         " succeeded, OSR failed, after a delay of ",
         codeBlock->optimizationDelayCounter());
+
+    // A loop that is left in its first turn has no entry. After a fixed wait it could be its turn again, time after time.
+    if (optimizedCodeBlock->learnsFromExitSitesAlone() && ++optimizedCodeBlock->jitCode()->dfgCommon()->m_failedEntries % 4) {
+        codeBlock->optimizeAfterTurns(1);
+        OPERATION_RETURN(scope, encodeResult(nullptr, nullptr));
+    }
 
     // Count the OSR failure as a speculation failure. If this happens a lot, then
     // reoptimize.
@@ -3322,7 +3350,22 @@ JSC_DEFINE_JIT_OPERATION(operationTryOSREnterAtCatchAndValueProfile, UGPRPair, (
     case JITType::DFGJIT:
     case JITType::FTLJIT: {
         CodePtr<ExceptionHandlerPtrTag> entry = DFG::prepareCatchOSREntry(vm, callFrame, codeBlock, optimizedReplacement, bytecodeIndex);
-        OPERATION_RETURN(scope, encodeResult(entry.taggedPtr<char*>(), optimizedReplacement));
+        bool isDFG = optimizedReplacement->jitType() == JITType::DFGJIT;
+        if (entry || !optimizedReplacement->learnsFromExitSitesAlone() || !(isDFG ? Options::useOSREntryToDFG() : Options::useOSREntryToFTL()))
+            OPERATION_RETURN(scope, encodeResult(entry.taggedPtr<char*>(), optimizedReplacement));
+
+        // An exception is no exit that counts, nor is a refused argument, so nothing else would lead to code that has an entry here.
+        auto* common = optimizedReplacement->jitCode()->dfgCommon();
+        common->m_missedCatches++;
+        bool isWaitShort = codeBlock->baselineExecuteCounter().m_activeThreshold <= Options::thresholdForOptimizeSoon() / 4;
+        if (common->m_isWaitingForCatch || (common->m_hasRefusedDecimalArgument && common->m_missedCatches >= optimizedReplacement->exitCountThresholdForReoptimization()))
+            optimizedReplacement->jettison(Profiler::JettisonDueToOSRExit, CountReoptimization);
+        else if (isDFG ? isWaitShort && common->m_missedCatches + common->m_waitsBehindMissedCatches < 4 : common->m_missedCatches > 3 || (isWaitShort && optimizedReplacement->wayBackIntoLoops()))
+            OPERATION_RETURN(scope, encodeResult(nullptr, nullptr));
+        // With Options::useLazyCatchLiveness() the first only takes note of the catch.
+        codeBlock->ensureCatchLivenessIsComputedForBytecodeIndex(bytecodeIndex);
+        codeBlock->ensureCatchLivenessIsComputedForExecutedCatches();
+        break;
     }
     default:
         break;
