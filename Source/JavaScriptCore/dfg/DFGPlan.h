@@ -80,6 +80,7 @@ public:
 
     void cleanMustHandleValuesIfNecessary();
 
+    CodeBlock* profiledDFGCodeBlock() const { return m_profiledDFGCodeBlock; }
     BytecodeIndex osrEntryBytecodeIndex() const { return m_osrEntryBytecodeIndex; }
     const Operands<std::optional<JSValue>>& mustHandleValues() const LIFETIME_BOUND { return m_mustHandleValues; }
     Profiler::Compilation* compilation() const { return m_compilation.get(); }

@@ -10348,9 +10348,12 @@ IGNORE_CLANG_WARNINGS_END
 
     void setDecimal(LValue words) { setDecimal({ m_out.extract(words, 0), m_out.extract(words, 1) }); }
 
+    // Out of its branch, the call may not be made.
+    ExitKind exitKindForBadDecimalArgument() { return m_origin.wasHoisted ? HoistingFailed : BadDecimalArgument; }
+
     void setDecimalOrExit(LValue words)
     {
-        speculate(BadDecimalArgument, noValue(), nullptr, m_out.equal(m_out.extract(words, 1), m_out.constInt64(Decimal128::upperOfNoValue)));
+        speculate(exitKindForBadDecimalArgument(), noValue(), nullptr, m_out.equal(m_out.extract(words, 1), m_out.constInt64(Decimal128::upperOfNoValue)));
         setDecimal(words);
     }
 
@@ -10418,7 +10421,7 @@ IGNORE_CLANG_WARNINGS_END
                 return DecimalWords { m_out.extract(result, 0), m_out.extract(result, 1) };
             }, [&] {
                 LValue result = vmCall(words, operationToDecimal, weakPointer(m_graph.globalObjectFor(m_origin.semantic)), value);
-                speculate(BadDecimalArgument, noValue(), nullptr, m_out.equal(m_out.extract(result, 1), m_out.constInt64(Decimal128::upperOfNoValue)));
+                speculate(exitKindForBadDecimalArgument(), noValue(), nullptr, m_out.equal(m_out.extract(result, 1), m_out.constInt64(Decimal128::upperOfNoValue)));
                 return result;
             });
             return;
@@ -10609,7 +10612,7 @@ IGNORE_CLANG_WARNINGS_END
     {
         auto [low, upper] = lowDecimal(0);
         LValue result = vmCall(pointerType(), operationDecimalToFixed, weakPointer(m_graph.globalObjectFor(m_origin.semantic)), low, upper, lowJSValue(m_graph.child(m_node, 2)), lowJSValue(m_graph.child(m_node, 3)));
-        speculate(BadDecimalArgument, noValue(), nullptr, m_out.isNull(result));
+        speculate(exitKindForBadDecimalArgument(), noValue(), nullptr, m_out.isNull(result));
         setJSValue(result);
     }
 

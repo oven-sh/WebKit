@@ -744,6 +744,7 @@ public:
     // to trigger optimization if one of those functions becomes hot
     // in the baseline code.
     void optimizeSoon();
+    void optimizeAfterTurns(int32_t);
 
     void forceOptimizationSlowPathConcurrently();
 
@@ -753,6 +754,7 @@ public:
     uint32_t osrExitCounter() const { return m_osrExitCounter; }
 
     void countOSRExit() { m_osrExitCounter++; }
+    void discountNextOSRExit() { m_osrExitCounter--; }
 
     static constexpr ptrdiff_t offsetOfOSRExitCounter() { return OBJECT_OFFSETOF(CodeBlock, m_osrExitCounter); }
 
@@ -760,7 +762,24 @@ public:
     NODELETE uint32_t exitCountThresholdForReoptimization();
     NODELETE uint32_t exitCountThresholdForReoptimizationFromLoop();
     NODELETE bool shouldReoptimizeNow();
-    NODELETE bool shouldReoptimizeFromLoopNow();
+    bool shouldReoptimizeFromLoopNow();
+
+    bool learnsFromExitSitesAlone(); // Only optimized code with Decimal operations does.
+
+    // Baseline code cannot enter an FTL replacement in a loop, so one exit costs a round of compilations. With
+    // Decimals the replacement leads to the DFG code that it replaced, and that to its code for OSR entry, if it
+    // has any. Their exits count together.
+    CodeBlock* nextCodeBlockInLoops();
+    CodeBlock* wayBackIntoLoops();
+    CodeBlock* codeBlockToEnterInLoop(BytecodeIndex);
+    void forgetOSRExitsOfDFG();
+    void giveUpAsWayBackIntoLoops();
+    bool hasGivenUpWayBackIntoLoops() const { return m_hasGivenUpWayBackIntoLoops; }
+#if ENABLE(DFG_JIT)
+    void tallyFrequentExitSites(Profiler::JettisonReason);
+#else
+    void tallyFrequentExitSites(Profiler::JettisonReason) { }
+#endif
 
     NODELETE void didInstallDFGCode();
     NODELETE void didDFGJettison(Profiler::JettisonReason);
@@ -953,11 +972,6 @@ protected:
 #if ENABLE(JIT)
     void reconcileJITInlineCachesAtGCEnd();
 #endif
-#if ENABLE(DFG_JIT)
-    void tallyFrequentExitSites();
-#else
-    void tallyFrequentExitSites() { }
-#endif
 
 private:
     friend class CodeBlockSet;
@@ -1091,6 +1105,7 @@ private:
     // Mutator-written bits; kept out of the flag byte above, which a Baseline compile thread RMWs (m_capabilityLevelState).
     uint8_t m_isLazyStatePreparedForConcurrentCompilation : 1 { false }; // read by compiler threads; see prepareLazyStateForConcurrentCompilation()
     uint8_t m_hasCatchThatExecutedWithoutBuffer : 1 { false }; // Options::useLazyCatchLiveness()
+    uint8_t m_hasGivenUpWayBackIntoLoops : 1 { false }; // read by compiler threads
     unsigned firstLazilyMaterializedFunctionDecl() const;
     FunctionExecutable* materializeFunctionDeclSlow(unsigned index);
     FunctionExecutable* materializeFunctionExprSlow(unsigned index);

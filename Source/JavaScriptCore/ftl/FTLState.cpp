@@ -48,17 +48,22 @@ using namespace DFG;
 State::State(Graph& graph)
     : graph(graph)
 {
+    CodeBlock* wayIntoLoops = graph.m_learnsFromExitSitesAlone ? graph.m_plan.profiledDFGCodeBlock() : nullptr;
+    if (wayIntoLoops && wayIntoLoops->jitCode()->dfg()->tierUpEntryTriggers.isEmpty())
+        wayIntoLoops = nullptr;
+
     switch (graph.m_plan.mode()) {
     case JITCompilationMode::FTL: {
         jitCode = adoptRef(new JITCode());
+        if (!graph.m_profiledBlock->hasGivenUpWayBackIntoLoops())
+            jitCode->m_replacedCodeBlock.setWithoutWriteBarrier(wayIntoLoops);
         break;
     }
     case JITCompilationMode::FTLForOSREntry: {
         RefPtr<ForOSREntryJITCode> code = adoptRef(new ForOSREntryJITCode());
         code->initializeEntryBuffer(graph.m_vm, graph.m_profiledBlock->numCalleeLocals());
         code->setBytecodeIndex(graph.m_plan.osrEntryBytecodeIndex());
-        // One exit can be the last of such code, which is not jettisoned for it.
-        code->m_talliesExitsAtOnce = graph.m_learnsFromExitSitesAlone;
+        code->m_enteringCodeBlock.setWithoutWriteBarrier(wayIntoLoops);
         jitCode = code;
         break;
     }
@@ -66,6 +71,8 @@ State::State(Graph& graph)
         RELEASE_ASSERT_NOT_REACHED();
         break;
     }
+
+    jitCode->common.m_learnsFromExitSitesAlone = graph.m_learnsFromExitSitesAlone;
 
     graph.m_plan.setFinalizer(makeUnique<JITFinalizer>(graph.m_plan));
     finalizer = static_cast<JITFinalizer*>(graph.m_plan.finalizer());

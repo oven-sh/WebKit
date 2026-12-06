@@ -78,6 +78,7 @@ private:
     struct Candidate {
         BasicBlock* block { nullptr };
         bool structureIsProved { false };
+        bool isCell { false };
         Vector<Input, 2> inputs { };
         bool getsNewObject { false };
         bool hasWordsRead { false };
@@ -156,7 +157,7 @@ private:
                 if (!structureIsProved && phi->prediction() != SpecObjectOther)
                     continue;
                 m_phis.append(phi);
-                m_candidates.add(phi, Candidate { block, structureIsProved });
+                m_candidates.add(phi, Candidate { block, structureIsProved, entry.value.isType(SpecCellCheck) });
             }
         }
     }
@@ -241,7 +242,7 @@ private:
         m_checks.shrink(0);
         for (Node* phi : m_phis) {
             Candidate& candidate = *candidateFor(phi);
-            candidate = { candidate.block, candidate.structureIsProved, WTF::move(candidate.inputs) };
+            candidate = { candidate.block, candidate.structureIsProved, candidate.isCell, WTF::move(candidate.inputs) };
         }
 
         for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
@@ -331,11 +332,10 @@ private:
 
     bool needsCheck(const Candidate& candidate, Node* value) { return !candidate.structureIsProved && !hasWords(value); }
 
-    bool hasExitedAt(const Input& input)
+    bool hasExitedAt(const Candidate& candidate, const Input& input)
     {
-        return std::ranges::any_of(std::array { TDZFailure, BadType, BadDecimalStructure }, [&](ExitKind kind) {
-            return m_graph.hasExitSite(input.upsilon->origin.semantic, kind);
-        });
+        auto hasExitedFor = [&](ExitKind kind) { return m_graph.hasExitSite(input.upsilon->origin.semantic, kind); };
+        return hasExitedFor(TDZFailure) || hasExitedFor(BadDecimalStructure) || (!candidate.isCell && hasExitedFor(BadType));
     }
 
     bool removeUnfitPhis()
@@ -344,18 +344,18 @@ private:
         for (Node* phi : m_phis) {
             Candidate& candidate = *candidateFor(phi);
             for (Input& input : candidate.inputs) {
-                if (candidate.isChosen() && needsCheck(candidate, input.value()) && hasExitedAt(input))
+                if (candidate.isChosen() && needsCheck(candidate, input.value()) && hasExitedAt(candidate, input))
                     m_wrongGuesses.add(input.upsilon->origin.semantic);
             }
         }
-        auto mayCheck = [&](const Input& input) {
-            return m_wrongGuesses.size() < 2 && input.upsilon->origin.exitOK && input.value()->op() != NewDecimal && !hasExitedAt(input);
+        auto mayCheck = [&](const Candidate& candidate, const Input& input) {
+            return m_wrongGuesses.size() < 2 && input.upsilon->origin.exitOK && input.value()->op() != NewDecimal && !hasExitedAt(candidate, input);
         };
         auto isFit = [&](Candidate& candidate) {
             if (candidate.mayHaveObject && !m_mayWatchStructure)
                 return false;
             return std::ranges::all_of(candidate.inputs, [&](const Input& input) {
-                return !needsCheck(candidate, input.value()) || (candidate.hasKindChecked && mayCheck(input));
+                return !needsCheck(candidate, input.value()) || (candidate.hasKindChecked && mayCheck(candidate, input));
             });
         };
         return m_phis.removeAllMatching([&](Node* phi) {

@@ -4196,7 +4196,7 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
         case NoIntrinsic: {
             // The functions of Decimal. Not where only the executable is known: code that sees Decimals of two realms would fail the check of
             // the realm at one call after the other.
-            if (realmToCheck || m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadType) || m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadDecimalArgument))
+            if (realmToCheck || m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadType))
                 return CallOptimizationResult::DidNothing;
             auto function = variant.nativeExecutable()->function();
             Node* result = nullptr;
@@ -7188,8 +7188,6 @@ bool ByteCodeParser::handleConstantFunction(
 
     if (function->classInfo() == DecimalConstructor::info()) {
         if (kind != CodeSpecializationKind::CodeForConstruct || argumentCountIncludingThis < 2 || get(virtualRegisterForArgumentIncludingThis(0, registerOffset)) != callTargetNode)
-            return false;
-        if (m_inlineStackTop->m_exitProfile.hasExitSite(m_currentIndex, BadDecimalArgument))
             return false;
 
         insertChecks();

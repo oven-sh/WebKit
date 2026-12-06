@@ -28,6 +28,8 @@
 
 #if ENABLE(DFG_JIT)
 
+#include "CodeBlock.h"
+#include "DFGJITCode.h"
 #include "InlineCallFrame.h"
 #include <wtf/LEBDecoder.h>
 #include <wtf/LEBEncoder.h>
@@ -57,6 +59,36 @@ void OSRExitBase::considerAddingAsFrequentExitSite(CodeBlock* profiledCodeBlock,
             site = FrequentExitSite(m_codeOriginForExitProfile.bytecodeIndex(), m_kind, jitType, inlineKind);
         ExitProfile::add(sourceProfiledCodeBlock, site);
     }
+}
+
+bool OSRExitBase::isLetOff(CodeBlock* profiledCodeBlock, CodeBlock* dfgCodeBlock, bool mayBeOnlyExit)
+{
+    const CodeOrigin& origin = m_codeOriginForExitProfile;
+    // TypeCheckHoistingPhase checks the result of an instruction, for the uses of the variable that takes it.
+    bool checksVariable = m_kind == BadCache && m_codeOrigin.inlineCallFrame() == origin.inlineCallFrame() && m_codeOrigin.bytecodeIndex() > origin.bytecodeIndex();
+
+    if (m_wasHoisted || checksVariable || !std::ranges::contains(std::array { BadType, BadConstantValue, BadCache, BadConstantCache, VarargsOverflow }, m_kind))
+        return false;
+
+    auto& sitesLetOff = dfgCodeBlock->jitCode()->dfg()->sitesLetOff;
+    std::pair site { baselineCodeBlockForOriginAndBaselineCodeBlock(origin, profiledCodeBlock), origin.bytecodeIndex() };
+    if (sitesLetOff.contains(site))
+        return true;
+
+    if (m_kind != VarargsOverflow) {
+        ICStatusMap inlineCaches;
+        site.first->getICStatusMap(inlineCaches);
+        ICStatus caches = inlineCaches.get(CodeOrigin(site.second));
+        if (!caches.propertyCache && !caches.callLinkInfo)
+            return false;
+        // The handler of a checkpoint goes by the cache. That of a call learns of callees only.
+        if (!mayBeOnlyExit && (isExitingToCheckpointHandler() || (!caches.propertyCache && m_kind != BadConstantValue)))
+            return false;
+    }
+    if (!ExitProfile::add(site.first, FrequentExitSite(site.second, NotTallied, ExitFromFTL, ExitFromNotInlined)))
+        return false;
+    sitesLetOff.append(site);
+    return true;
 }
 
 CodeOriginTag codeOriginTag(const CodeOrigin& codeOrigin, const CodeOrigin& previous)

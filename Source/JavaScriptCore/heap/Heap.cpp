@@ -3543,8 +3543,13 @@ Vector<std::unique_ptr<MarkingConstraint>> Heap::createCoreConstraints()
                 [&] (CodeBlock* codeBlock) {
                     // Visit the CodeBlock as a constraint only if it's black.
                     if (visitor.isMarked(codeBlock)
-                        && codeBlock->cellState() == CellState::PossiblyBlack)
+                        && codeBlock->cellState() == CellState::PossiblyBlack) {
                         visitor.visitAsConstraint(codeBlock);
+#if ENABLE(FTL_JIT)
+                        if (CodeBlock* replacement = Options::useDecimal() ? codeBlock->replacement() : nullptr)
+                            visitor.appendUnbarriered(replacement->wayBackIntoLoops());
+#endif
+                    }
                 });
         })),
         ConstraintVolatility::SeldomGreyed,

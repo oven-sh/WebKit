@@ -41,6 +41,9 @@ namespace JSC { namespace DFG {
 
 void handleExitCounts(VM& vm, CCallHelpers& jit, const OSRExitBase& exit)
 {
+    if (exit.m_kind == BadDecimalArgument)
+        jit.codeBlock()->jitCode()->dfgCommon()->m_hasRefusedDecimalArgument = true;
+
     if (!exitKindMayJettison(exit.m_kind)) {
         // FIXME: We may want to notice that we're frequently exiting
         // at an op_catch that we didn't compile an entrypoint for, and
