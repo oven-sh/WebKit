@@ -600,6 +600,7 @@ private:
 
     template<typename Op>
     void parseGetById(const JSInstruction*, unsigned identifierNumber, CacheableIdentifier);
+    CallLinkStatus statusOfNextCall(VirtualRegister callee);
     void simplifyGetByStatus(Node* base, GetByStatus&);
     void handleGetById(
         VirtualRegister destination, SpeculatedType, Node* base, CacheableIdentifier, unsigned identifierNumber, GetByStatus, AccessType, BytecodeIndex osrExitIndex);
@@ -8696,6 +8697,24 @@ NODELETE void ByteCodeParser::clearCaches()
     m_constants.shrink(0);
 }
 
+CallLinkStatus ByteCodeParser::statusOfNextCall(VirtualRegister callee)
+{
+    CodeBlock* codeBlock = m_inlineStackTop->m_profiledBlock;
+    bool isOverwritten = false;
+    for (auto instruction = codeBlock->instructions().at(nextOpcodeIndex()); !isOverwritten && instruction.offset() < codeBlock->instructionsSize(); instruction = instruction.next()) {
+        if ((instruction->is<OpCall>() && instruction->as<OpCall>().m_callee == callee)
+            || (instruction->is<OpCallIgnoreResult>() && instruction->as<OpCallIgnoreResult>().m_callee == callee)
+            || (instruction->is<OpTailCall>() && instruction->as<OpTailCall>().m_callee == callee))
+            return CallLinkStatus::computeFor(codeBlock, CodeOrigin(instruction.index(), inlineCallFrame()), m_inlineStackTop->m_baselineMap, m_icContextStack);
+        for (Checkpoint checkpoint = instruction->numberOfCheckpoints(); checkpoint--;) {
+            computeDefsForBytecodeIndex(codeBlock, instruction.ptr(), checkpoint, [&](VirtualRegister operand) {
+                isOverwritten |= operand == callee;
+            });
+        }
+    }
+    return { };
+}
+
 template<typename Op>
 void ByteCodeParser::parseGetById(const JSInstruction* currentInstruction, unsigned identifierNumber, CacheableIdentifier identifier)
 {
@@ -8712,6 +8731,17 @@ void ByteCodeParser::parseGetById(const JSInstruction* currentInstruction, unsig
         m_inlineStackTop->m_profiledBlock,
         m_inlineStackTop->m_baselineMap, m_icContextStack,
         currentCodeOrigin());
+
+    // GetByStatus::computeFromLLInt() makes nothing of a load from a prototype. The cache shows an early object, the call what came later.
+    if constexpr (Op::opcodeID == op_get_by_id) {
+        if (Structure* structure = getByStatus ? nullptr : decimalStructure()) {
+            auto& cache = bytecode.metadata(m_inlineStackTop->m_profiledBlock).m_modeMetadata;
+            if (cache.mode == GetByIdMode::ProtoLoad && cache.protoLoadMode.structureID == structure->id()) {
+                if (auto call = statusOfNextCall(bytecode.m_dst); call.size() == 1 && !call.couldTakeSlowPath() && call[0].nativeExecutable() && decimalOperationOf(call[0].nativeExecutable()->function()))
+                    getByStatus = GetByStatus::computeFor(m_inlineStackTop->m_codeBlock->globalObject(), structure, identifier, GetByStatus::LookupMode::Normal);
+            }
+        }
+    }
 
     handleGetById(bytecode.m_dst, prediction, base, identifier, identifierNumber, getByStatus, type, nextOpcodeIndex());
 }
