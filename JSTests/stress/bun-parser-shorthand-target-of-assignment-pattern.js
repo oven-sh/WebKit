@@ -63,4 +63,8 @@ function methodNamedEval(parameter) {
 }
 shouldBe(methodNamedEval(9), 9);
 
+const sizeOfBytecode = name => bytecodeCacheFor(`function f(a, b) { for ({ ${name}() { } }.x of [0]); return () => a; }`, "program").length;
+shouldBe(sizeOfBytecode("eval"), sizeOfBytecode("name"));
+shouldBe(sizeOfBytecode("arguments"), sizeOfBytecode("something"));
+
 shouldBe("a" in globalThis, false);
