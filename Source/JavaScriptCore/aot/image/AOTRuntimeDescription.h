@@ -7,16 +7,19 @@
 
 #if ENABLE(AOT)
 
+#include "AOTTarget.h"
 #include "AOTWireEnums.h"
 #include "JSExportMacros.h"
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <wtf/Vector.h>
 #include <wtf/text/ASCIILiteral.h>
 
 namespace JSC { namespace AOT {
 
+// The facts follow. A compiler has to agree with most of them. It goes by the last few, which make a TargetRuntime.
 struct RuntimeDescription {
     static constexpr uint64_t expectedMagic = 0x5452544f414e5542ULL;
 
@@ -69,7 +72,11 @@ struct RuntimeDifference {
 
 JS_EXPORT_PRIVATE std::span<const uint8_t> descriptionOfThisRuntime();
 JS_EXPORT_PRIVATE std::span<const ASCIILiteral> namesOfRuntimeFacts();
+// What keeps this compiler from making an image for the other runtime.
 JS_EXPORT_PRIVATE std::optional<RuntimeDifference> findRuntimeDifference(std::span<const uint8_t> other);
+// For a description without such a difference.
+JS_EXPORT_PRIVATE TargetRuntime targetRuntimeDescribedBy(std::span<const uint8_t> description);
+JS_EXPORT_PRIVATE Vector<uint8_t> describeForTesting(const TargetRuntime&);
 
 } } // namespace JSC::AOT
 

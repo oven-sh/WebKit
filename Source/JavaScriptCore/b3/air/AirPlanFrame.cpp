@@ -380,10 +380,10 @@ void FramePlanner::clearWordsNotStoredToBeforeSuspensions()
 
     auto addressOf = [&](unsigned word) -> std::optional<Arg> {
         Value::OffsetType offsetFromFramePointer = -static_cast<Value::OffsetType>(word * wordSize);
-        Arg address = Arg::addr(Tmp(GPRInfo::callFrameRegister), offsetFromFramePointer);
+        Arg address = Arg::addr(Tmp(B3Target::callFrameRegister()), offsetFromFramePointer);
         if (address.isValidForm(Move, pointerWidth()))
             return address;
-        address = Arg::addr(Tmp(MacroAssembler::stackPointerRegister), offsetFromFramePointer + static_cast<Value::OffsetType>(m_code.frameSize()));
+        address = Arg::addr(Tmp(B3Target::stackPointerRegister()), offsetFromFramePointer + static_cast<Value::OffsetType>(m_code.frameSize()));
         if (address.isValidForm(Move, pointerWidth()))
             return address;
         return std::nullopt;
@@ -437,7 +437,7 @@ void FramePlanner::planWithoutFrame()
 // lowerStackArgs() turns an address off the frame pointer, and a move of it, into one off the stack pointer. A Patch only describes such an address to its generator.
 bool FramePlanner::needsFramePointer() const
 {
-    const Tmp framePointer(MacroAssembler::framePointerRegister);
+    const Tmp framePointer { B3Target::callFrameRegister() };
     for (BasicBlock* block : m_code) {
         for (Inst& inst : *block) {
             bool isMoveOfFramePointer = inst.kind.opcode == Move && inst.args().size() == 2 && inst.args()[0] == Arg(framePointer) && inst.args()[1].isGPR() && inst.args()[1] != Arg(framePointer);
@@ -505,7 +505,7 @@ int FramePlanner::countBytesThatDependOnFrameRecord() const
     for (const FrameSite& site : m_frameSites)
         bytes += chooseWords(site).bytes;
 
-    const Tmp framePointer(MacroAssembler::framePointerRegister);
+    const Tmp framePointer { B3Target::callFrameRegister() };
     for (BasicBlock* block : m_code) {
         for (Inst& inst : *block) {
             for (Arg& arg : inst.args()) {
@@ -726,11 +726,11 @@ void FramePlanner::findStoresBehindSetup(FrameSite& site)
     const Inst& enterFrame = block->at(site.instIndex);
     RELEASE_ASSERT(enterFrame.kind.opcode == EnterFrame);
 
-    std::array<Reg, MacroAssembler::numberOfRegisters()> valueAtSetupIn;
+    std::array<Reg, MachineRegisters::maxNumberOfGPRs> valueAtSetupIn;
     for (unsigned i = 0; i < valueAtSetupIn.size(); ++i)
         valueAtSetupIn[i] = Reg::fromIndex(i);
-    valueAtSetupIn[Reg(MacroAssembler::stackPointerRegister).index()] = Reg();
-    valueAtSetupIn[Reg(MacroAssembler::framePointerRegister).index()] = Reg();
+    valueAtSetupIn[Reg(B3Target::stackPointerRegister()).index()] = Reg();
+    valueAtSetupIn[Reg(B3Target::callFrameRegister()).index()] = Reg();
     for (unsigned i = 1; i <= EnterFrameCustom::numberOfScratchRegisters(enterFrame); ++i) {
         if (enterFrame.args()[i].isGPR())
             valueAtSetupIn[enterFrame.args()[i].reg().index()] = Reg();
@@ -1031,12 +1031,9 @@ WordsAtFrameSite FramePlanner::chooseWords(const FrameSite& site) const
     const unsigned endWord = numberOfWords - (site.isSetup ? wordsOfSavesAtBottom : wordsOfSavesOnTop);
 
     auto bytesOfPushOrPop = [](Reg reg) {
-#if CPU(X86_64)
+        if (!isX86_64())
+            return 0;
         return reg.gpr() >= X86Registers::r8 ? 2 : 1;
-#else
-        UNUSED_PARAM(reg);
-        return 0;
-#endif
     };
     auto bytesOfStretch = [&](unsigned words) {
         if (!words)

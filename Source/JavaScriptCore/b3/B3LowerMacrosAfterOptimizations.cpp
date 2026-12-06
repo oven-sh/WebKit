@@ -239,7 +239,7 @@ private:
             }
 
             case PopCount: {
-                if (MacroAssembler::supportsCountPopulation(m_proc.policy().targetFeatures))
+                if (isARM64() || (isX86_64() && m_proc.policy().targetFeatures.contains(CPUFeature::Popcnt)))
                     break;
                 Type type = m_value->type();
                 auto constant = [&](uint64_t bits) {

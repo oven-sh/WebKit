@@ -139,14 +139,10 @@ bool FrameChecker::savedFrameCanDescribe(RegisterMask saves) const
 {
     if (saves & ~m_calleeSaved)
         return false;
-#if CPU(ARM64)
-    if (!saves)
+    if (!isARM64() || !saves)
         return true;
     RegisterMask lowestSave = RegisterMask { 1 } << std::countr_zero(saves);
     return !(std::popcount(saves) % 2) && saves + lowestSave == maskOf(Reg(ARM64Registers::x24)) << 1;
-#else
-    return true;
-#endif
 }
 
 bool FrameChecker::checkCalleeSaves()

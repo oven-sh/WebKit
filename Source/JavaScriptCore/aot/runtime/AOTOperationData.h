@@ -12,6 +12,7 @@
 #include "AOTPrimitives.h"
 #include "AOTRecordTypes.h"
 #include "AOTSlotRepresentation.h"
+#include "AOTTarget.h"
 #include "AOTVarint.h"
 #include "JSCJSValue.h"
 #include <bit>
@@ -499,19 +500,10 @@ struct ThrowSiteWord {
     static constexpr uint32_t narrowNone = (1u << narrowABits) - 1;
     static constexpr uint32_t maxNarrowA = narrowNone - 1;
     static constexpr unsigned numberOfRegistersPerBank = 32;
-#if CPU(X86_64)
-    static constexpr unsigned numberOfStoredGPRs = 16;
-    static constexpr unsigned numberOfStoredFPRs = 16;
-#else
-    static constexpr unsigned numberOfStoredGPRs = 30;
-    static constexpr unsigned numberOfStoredFPRs = 32;
-#endif
-#if CPU(X86_64)
-    static constexpr uint8_t opcodeInFrontOfWordBehindCall = 0xa9;
-    static constexpr size_t sizeOfWordBehindCall = sizeof(uint8_t) + sizeof(uint32_t);
-#else
-    static constexpr size_t sizeOfWordBehindCall = sizeof(uint32_t);
-#endif
+    static constexpr PerCPU<unsigned> numberOfStoredGPRs { 16, 30 };
+    static constexpr PerCPU<unsigned> numberOfStoredFPRs { 16, 32 };
+    static constexpr uint8_t opcodeInFrontOfWordBehindCallOnX86_64 = 0xa9;
+    static constexpr PerCPU<size_t> sizeOfWordBehindCall { sizeof(opcodeInFrontOfWordBehindCallOnX86_64) + sizeof(uint32_t), sizeof(uint32_t) };
 
     static constexpr Typed::Representation runtimeErrorRepresentation = Typed::Representation::RawWord;
 

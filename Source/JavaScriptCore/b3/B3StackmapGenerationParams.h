@@ -81,7 +81,7 @@ public:
     // This gives you the used register set that's useful for allocating scratch registers. This set
     // is defined as:
     //
-    //     (usedRegisters() | (RegisterSet::calleeSaveRegisters() - proc.calleeSaveRegisters()))
+    //     (usedRegisters() | (B3Target::calleeSaveRegisters() - proc.calleeSaveRegisters()))
     //     - gpScratchRegisters - fpScratchRegisters
     //
     // I.e. it is like usedRegisters() but also includes unsaved callee-saves and excludes scratch

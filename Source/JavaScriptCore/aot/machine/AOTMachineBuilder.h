@@ -252,11 +252,7 @@ private:
     Operation* makeOwnShiftOfSum(Operation* shift);
     void noteComparisonOfSum(Operation* comparison);
     Operation* compareTermOfSum(Operation* sum);
-#if CPU(ARM64)
     Operation* sharedSumFor(Operation* sum);
-#else
-    Operation* sharedSumFor(Operation* sum) { return sum; }
-#endif
     void verifyReusedLoad(Operation* load, Operation* baseAsked, int32_t offsetAsked);
     void noteNumberedLoadForStores(Operation* load);
     void stopIfLoadOfStoredWordStands(const Operation* store);
@@ -316,9 +312,7 @@ private:
     std::array<Operation*, numberOfSmallConstantsKept> m_smallConstants64 { };
     ArenaVector<uint32_t> m_epochOfLastInheritedFind;
     uint32_t m_scopeEpoch { 0 };
-#if CPU(ARM64)
     std::array<Operation*, 16> m_lastSharedSums { };
-#endif
     bool m_hasInheritedFindsInEpoch { false };
     bool m_isDuplicating { false };
     bool m_isVerifyingReusedLoad { false };
@@ -349,10 +343,10 @@ private:
     Builder& m_builder;
 };
 
+namespace OnX86_64 {
 PatchOperation* appendWithFixedRegisters(Builder&, Opcode, Type, Operation*, Operation*);
-#if CPU(X86_64)
 JS_EXPORT_PRIVATE Operation* appendFoldedProduct(Builder&, Operation*, Operation*);
-#endif
+}
 
 } } } // namespace JSC::AOT::Machine
 

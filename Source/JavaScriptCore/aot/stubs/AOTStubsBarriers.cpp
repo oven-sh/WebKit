@@ -25,65 +25,60 @@ using Saves = OperationCall::Saves;
 
 Jump branchIfBarrierIsNeeded(StubAssembler& jit, GPRReg owner, GPRReg scratch)
 {
-#if CPU(ARM64)
-    jit.load64(Address(owner), scratch);
-    return jit.branch64(CCallHelpers::Below, scratch, Address(instanceGPR, AOT_INSTANCE_OFFSET(barrierHeaderThreshold)));
-#else
+    if (isARM64()) {
+        jit.load64(Address(owner), scratch);
+        return jit.branch64(CCallHelpers::Below, scratch, Address(instanceGPR, AOT_INSTANCE_OFFSET(barrierHeaderThreshold)));
+    }
     jit.load8(Address(owner, JSCell::cellStateOffset()), scratch);
     return jit.branch32(CCallHelpers::BelowOrEqual, scratch, Address(instanceGPR, AOT_INSTANCE_OFFSET(barrierThreshold)));
-#endif
 }
 
 // Does what Heap::addToRememberedSet() does for a black owner while no collector runs concurrently. Falls through when the segment is full, which the operation handles.
 static void returnIfMarkStackTakes(StubAssembler& jit, GPRReg owner, GPRReg scratch)
 {
-#if CPU(X86_64)
-    constexpr GPRReg top = CCallHelpers::s_scratchRegister;
-    RELEASE_ASSERT(noOverlap(owner, scratch, top));
-    JumpList leftToOperation;
-    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(heap.mutatorMarkStack)), scratch);
-    leftToOperation.append(jit.branchTestPtr(CCallHelpers::Zero, scratch));
-    jit.loadPtr(Address(scratch, MutatorMarkStackLayout::offsetOfTop()), top);
-    leftToOperation.append(jit.branch64(CCallHelpers::AboveOrEqual, top, TrustedImm32(MutatorMarkStackLayout::segmentCapacity)));
-    jit.addPtr(TrustedImm32(1), Address(scratch, MutatorMarkStackLayout::offsetOfTop()));
-    jit.loadPtr(Address(scratch, MutatorMarkStackLayout::offsetOfHeadSegment()), scratch);
+    if (isX86_64()) {
+        constexpr GPRReg top = CCallHelpers::s_scratchRegister;
+        RELEASE_ASSERT(noOverlap(owner, scratch, top));
+        JumpList leftToOperation;
+        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(heap.mutatorMarkStack)), scratch);
+        leftToOperation.append(jit.branchTestPtr(CCallHelpers::Zero, scratch));
+        jit.loadPtr(Address(scratch, MutatorMarkStackLayout::offsetOfTop()), top);
+        leftToOperation.append(jit.branch64(CCallHelpers::AboveOrEqual, top, TrustedImm32(MutatorMarkStackLayout::segmentCapacity)));
+        jit.addPtr(TrustedImm32(1), Address(scratch, MutatorMarkStackLayout::offsetOfTop()));
+        jit.loadPtr(Address(scratch, MutatorMarkStackLayout::offsetOfHeadSegment()), scratch);
 #if ASSERT_ENABLED
-    jit.addPtr(TrustedImm32(1), Address(scratch, MutatorMarkStackLayout::offsetOfTopInSegment));
+        jit.addPtr(TrustedImm32(1), Address(scratch, MutatorMarkStackLayout::offsetOfTopInSegment));
 #endif
-    jit.storePtr(owner, BaseIndex(scratch, top, CCallHelpers::TimesEight, MutatorMarkStackLayout::offsetOfFirstCellInSegment));
-    jit.store8(TrustedImm32(static_cast<int32_t>(CellState::PossiblyGrey)), Address(owner, JSCell::cellStateOffset()));
-    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(heap.barriersExecuted)), scratch);
-    jit.addPtr(TrustedImm32(1), Address(scratch));
-    jit.returnToCaller();
-    leftToOperation.link(&jit);
-#elif CPU(ARM64)
-    static_assert(MutatorMarkStackLayout::segmentCapacity < 1 << 12, "The capacity is the immediate of one comparison.");
-    const OwnedScratchRegister ownedScratch(jit);
-    const GPRReg top = ownedScratch;
-    RELEASE_ASSERT(noOverlap(owner, scratch, top));
-    JumpList leftToOperation;
-    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(heap.mutatorMarkStack)), scratch);
-    leftToOperation.append(jit.branchTestPtr(CCallHelpers::Zero, scratch));
-    jit.loadPtr(Address(scratch, MutatorMarkStackLayout::offsetOfTop()), top);
-    leftToOperation.append(jit.branch64(CCallHelpers::AboveOrEqual, top, TrustedImm32(MutatorMarkStackLayout::segmentCapacity)));
-    jit.add64(TrustedImm32(1), top);
-    jit.storePtr(top, Address(scratch, MutatorMarkStackLayout::offsetOfTop()));
-    jit.loadPtr(Address(scratch, MutatorMarkStackLayout::offsetOfHeadSegment()), scratch);
+        jit.storePtr(owner, BaseIndex(scratch, top, CCallHelpers::TimesEight, MutatorMarkStackLayout::offsetOfFirstCellInSegment));
+        jit.store8(TrustedImm32(static_cast<int32_t>(CellState::PossiblyGrey)), Address(owner, JSCell::cellStateOffset()));
+        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(heap.barriersExecuted)), scratch);
+        jit.addPtr(TrustedImm32(1), Address(scratch));
+        jit.returnToCaller();
+        leftToOperation.link(&jit);
+    } else {
+        static_assert(holdsOnARM64(MutatorMarkStackLayout::segmentCapacity < 1 << 12), "The capacity is the immediate of one comparison.");
+        const OwnedScratchRegister ownedScratch(jit);
+        const GPRReg top = ownedScratch;
+        RELEASE_ASSERT(noOverlap(owner, scratch, top));
+        JumpList leftToOperation;
+        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(heap.mutatorMarkStack)), scratch);
+        leftToOperation.append(jit.branchTestPtr(CCallHelpers::Zero, scratch));
+        jit.loadPtr(Address(scratch, MutatorMarkStackLayout::offsetOfTop()), top);
+        leftToOperation.append(jit.branch64(CCallHelpers::AboveOrEqual, top, TrustedImm32(MutatorMarkStackLayout::segmentCapacity)));
+        jit.add64(TrustedImm32(1), top);
+        jit.storePtr(top, Address(scratch, MutatorMarkStackLayout::offsetOfTop()));
+        jit.loadPtr(Address(scratch, MutatorMarkStackLayout::offsetOfHeadSegment()), scratch);
 #if ASSERT_ENABLED
-    jit.storePtr(top, Address(scratch, MutatorMarkStackLayout::offsetOfTopInSegment));
+        jit.storePtr(top, Address(scratch, MutatorMarkStackLayout::offsetOfTopInSegment));
 #endif
-    jit.getEffectiveAddress(BaseIndex(scratch, top, CCallHelpers::TimesEight), scratch);
-    jit.storePtr(owner, Address(scratch, MutatorMarkStackLayout::offsetOfFirstCellInSegment - static_cast<ptrdiff_t>(sizeof(JSCell*))));
-    jit.store8(TrustedImm32(static_cast<int32_t>(CellState::PossiblyGrey)), Address(owner, JSCell::cellStateOffset()));
-    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(heap.barriersExecuted)), scratch);
-    jit.addPtr(TrustedImm32(1), Address(scratch));
-    jit.returnToCaller();
-    leftToOperation.link(&jit);
-#else
-    UNUSED_PARAM(jit);
-    UNUSED_PARAM(owner);
-    UNUSED_PARAM(scratch);
-#endif
+        jit.getEffectiveAddress(BaseIndex(scratch, top, CCallHelpers::TimesEight), scratch);
+        jit.storePtr(owner, Address(scratch, MutatorMarkStackLayout::offsetOfFirstCellInSegment - static_cast<ptrdiff_t>(sizeof(JSCell*))));
+        jit.store8(TrustedImm32(static_cast<int32_t>(CellState::PossiblyGrey)), Address(owner, JSCell::cellStateOffset()));
+        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(heap.barriersExecuted)), scratch);
+        jit.addPtr(TrustedImm32(1), Address(scratch));
+        jit.returnToCaller();
+        leftToOperation.link(&jit);
+    }
 }
 
 static void returnUnlessOperationRemembers(StubAssembler& jit, GPRReg owner, GPRReg scratch)

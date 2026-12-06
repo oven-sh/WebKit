@@ -34,6 +34,8 @@
 #include <tuple>
 #include <wtf/WeakRandom.h>
 
+#include "TargetCPUBegin.h"
+
 namespace JSC {
 
 // The BinarySwitch class makes it easy to emit a switch statement over either
@@ -146,5 +148,7 @@ private:
 };
 
 } // namespace JSC
+
+#include "TargetCPUEnd.h"
 
 #endif // ENABLE(JIT)

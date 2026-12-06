@@ -62,7 +62,7 @@ static void emitDeferredRopeLength(StubAssembler& jit, const DeferredRopeLength&
     jit.load32(Address(late.string, JSRopeString::offsetOfLength()), late.length);
     if (mayGrow) {
         jit.branchTestPtr(CCallHelpers::Zero, late.flags, TrustedImm32(JSRopeString::isSubstringInPointer)).linkTo(late.isLoaded, &jit);
-        mayGrow->append(jit.branch32(CCallHelpers::AboveOrEqual, late.length, TrustedImm32(minLengthOfGrowingText)));
+        mayGrow->append(jit.branch32(CCallHelpers::AboveOrEqual, late.length, TrustedImm32(targetRuntime().minLengthOfGrowingText)));
     }
     jit.jump().linkTo(late.isLoaded, &jit);
 }
@@ -86,21 +86,21 @@ static void emitDeferredRopeLength(StubAssembler& jit, const DeferredRopeLength&
     using CompactFibers = JSRopeString::CompactFibers;
     const GPRReg lengthWord = scratch;
     const GPRReg upperWord = flags;
-#if CPU(ARM64)
-    jit.orLeftShift64(length, second, TrustedImm32(CompactFibers::shiftOfFiber1LowerInLengthWord), lengthWord);
-    jit.urshift64(second, TrustedImm32(CompactFibers::widthOfFiber1LowerInLengthWord), upperWord);
-    if (third)
-        jit.orLeftShift64(upperWord, *third, TrustedImm32(CompactFibers::shiftOfFiber2InUpperWord), upperWord);
-#else
-    jit.lshift64(second, TrustedImm32(CompactFibers::shiftOfFiber1LowerInLengthWord), lengthWord);
-    jit.or64(length, lengthWord);
-    jit.urshift64(second, TrustedImm32(CompactFibers::widthOfFiber1LowerInLengthWord), upperWord);
-    if (third) {
-        const GPRReg shiftedThird = length;
-        jit.lshift64(*third, TrustedImm32(CompactFibers::shiftOfFiber2InUpperWord), shiftedThird);
-        jit.or64(shiftedThird, upperWord);
+    if (isARM64()) {
+        jit.orLeftShift64(length, second, TrustedImm32(CompactFibers::shiftOfFiber1LowerInLengthWord), lengthWord);
+        jit.urshift64(second, TrustedImm32(CompactFibers::widthOfFiber1LowerInLengthWord), upperWord);
+        if (third)
+            jit.orLeftShift64(upperWord, *third, TrustedImm32(CompactFibers::shiftOfFiber2InUpperWord), upperWord);
+    } else {
+        jit.lshift64(second, TrustedImm32(CompactFibers::shiftOfFiber1LowerInLengthWord), lengthWord);
+        jit.or64(length, lengthWord);
+        jit.urshift64(second, TrustedImm32(CompactFibers::widthOfFiber1LowerInLengthWord), upperWord);
+        if (third) {
+            const GPRReg shiftedThird = length;
+            jit.lshift64(*third, TrustedImm32(CompactFibers::shiftOfFiber2InUpperWord), shiftedThird);
+            jit.or64(shiftedThird, upperWord);
+        }
     }
-#endif
     jit.storePair64(lengthWord, upperWord, rope, TrustedImm32(JSRopeString::offsetOfLength()));
     fenceAfterAllocation(jit);
     return refill;
@@ -396,11 +396,7 @@ void makeRopeOfTwoValuesAndReturn(StubAssembler& jit, GPRReg first, GPRReg secon
 
 StubSignature signatureOfConcatenate(StubKey key)
 {
-#if CPU(ARM64)
-    StubSignature signature = StubSignature::withGPRResult({ gprOf(StubRegister::T11), gprOf(StubRegister::T12) });
-#else
-    StubSignature signature = StubSignature::withGPRResult({ gprOf(StubRegister::R0), gprOf(StubRegister::A2) });
-#endif
+    StubSignature signature = isARM64() ? StubSignature::withGPRResult({ gprOf(StubRegister::T11), gprOf(StubRegister::T12) }) : StubSignature::withGPRResult({ gprOf(StubRegister::R0), gprOf(StubRegister::A2) });
     if (key.count() == 3)
         signature.addOperand(gprOf(StubRegister::A3));
     return signature;
@@ -413,15 +409,9 @@ void generateConcatenate(StubAssembler& jit)
         .second = jit.operand(1),
         .third = jit.key().count() == 3 ? std::optional(jit.operand(2)) : std::nullopt,
         .flags = jit.allocateScratch(StubRegister::T9),
-#if CPU(ARM64)
-        .length = jit.allocateScratch(StubRegister::T14),
-        .scratch = jit.allocateScratch(StubRegister::T15),
-        .rope = jit.result(),
-#else
-        .length = jit.allocateScratch(StubRegister::T10),
-        .scratch = jit.allocateScratch(StubRegister::T11),
-        .rope = jit.allocateScratch(StubRegister::T12),
-#endif
+        .length = isARM64() ? jit.allocateScratch(StubRegister::T14) : jit.allocateScratch(StubRegister::T10),
+        .scratch = isARM64() ? jit.allocateScratch(StubRegister::T15) : jit.allocateScratch(StubRegister::T11),
+        .rope = isARM64() ? jit.result() : jit.allocateScratch(StubRegister::T12),
         .allocator = jit.allocateScratch(StubRegister::T13),
     };
     const auto [first, second, third, flags, length, scratch, rope, allocator] = registers;
@@ -560,15 +550,9 @@ static void joinStringBetweenConstantsAndReturn(StubAssembler& jit, GPRReg first
         .second = string,
         .third = last,
         .flags = jit.allocateScratch(StubRegister::T9),
-#if CPU(ARM64)
-        .length = jit.allocateScratch(StubRegister::T14),
-        .scratch = jit.allocateScratch(StubRegister::T15),
-        .rope = jit.result(),
-#else
-        .length = jit.allocateScratch(StubRegister::T10),
-        .scratch = jit.allocateScratch(StubRegister::T11),
-        .rope = jit.allocateScratch(StubRegister::T12),
-#endif
+        .length = isARM64() ? jit.allocateScratch(StubRegister::T14) : jit.allocateScratch(StubRegister::T10),
+        .scratch = isARM64() ? jit.allocateScratch(StubRegister::T15) : jit.allocateScratch(StubRegister::T11),
+        .rope = isARM64() ? jit.result() : jit.allocateScratch(StubRegister::T12),
         .allocator = jit.allocateScratch(StubRegister::T13),
     };
     const GPRReg lengthOfNext = registers.rope;
@@ -601,13 +585,8 @@ static void generateConcatenateIntegersAroundString(StubAssembler& jit)
     const GPRReg first = jit.clobberOperand(0);
     const GPRReg last = jit.clobberOperand(2);
     const GPRReg lastString = jit.allocateScratch(StubRegister::T9);
-#if CPU(ARM64)
-    const GPRReg firstString = jit.allocateScratch(StubRegister::T14);
-    const GPRReg kept = jit.allocateScratch(StubRegister::T15);
-#else
-    const GPRReg firstString = jit.allocateScratch(StubRegister::T10);
-    const GPRReg kept = jit.allocateScratch(StubRegister::T11);
-#endif
+    const GPRReg firstString = isX86_64() ? jit.allocateScratch(StubRegister::T10) : jit.allocateScratch(StubRegister::T14);
+    const GPRReg kept = isX86_64() ? jit.allocateScratch(StubRegister::T11) : jit.allocateScratch(StubRegister::T15);
     JumpList slow;
     slow.append(jit.branch64(CCallHelpers::AboveOrEqual, first, TrustedImm32(NumericStrings::cacheSize)));
     slow.append(jit.branch64(CCallHelpers::AboveOrEqual, last, TrustedImm32(NumericStrings::cacheSize)));
@@ -669,13 +648,8 @@ void generateConcatenateInteger(StubAssembler& jit)
     const bool endsWithInteger = form == ConcatenatedInteger::StringsThenInteger;
     const GPRReg value = jit.clobberOperand(startsWithInteger ? 0 : endsWithInteger ? 2 : 1);
     const GPRReg none = jit.allocateScratch(StubRegister::T9);
-#if CPU(ARM64)
-    const GPRReg entry = jit.allocateScratch(StubRegister::T14);
-    const GPRReg integer = jit.allocateScratch(StubRegister::T15);
-#else
-    const GPRReg entry = jit.allocateScratch(StubRegister::T10);
-    const GPRReg integer = jit.allocateScratch(StubRegister::T11);
-#endif
+    const GPRReg entry = isX86_64() ? jit.allocateScratch(StubRegister::T10) : jit.allocateScratch(StubRegister::T14);
+    const GPRReg integer = isX86_64() ? jit.allocateScratch(StubRegister::T11) : jit.allocateScratch(StubRegister::T15);
     const StubKey joins = concatenate(numberOfOperands(form));
     JumpList slow;
     Jump isSmall = jit.branch64(CCallHelpers::Below, value, TrustedImm32(NumericStrings::cacheSize));

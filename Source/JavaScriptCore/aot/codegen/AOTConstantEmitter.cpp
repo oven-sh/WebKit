@@ -250,7 +250,7 @@ const RegisterSet& ConstantEmitter::registersLostAtSiteOf(ConstantAtSite constan
     if (lost)
         return *lost;
     const StubCatalog& catalog = inputs().stubCatalog;
-    lost = RegisterSet::macroClobberedGPRs();
+    lost = TargetRegisters::macroClobberedGPRs();
     for (GPRReg result : allocatableGPRs) {
         RegisterSet clobbered = catalog.summaryOf(createConstantAtSite(constant).withOperandRegister(result)).clobbered;
         clobbered.remove(result);
@@ -281,7 +281,7 @@ CellPointer ConstantEmitter::makeConstantAtSite(const OperationContext* context,
     RELEASE_ASSERT(!effects.mayExitSideways() && !effects.mayCollect);
 
     Machine::PatchOperation* patch = m_out.patchpoint(Machine::Int64);
-    patch->clobberEarly(RegisterSet::macroClobberedGPRs());
+    patch->clobberEarly(TargetRegisters::macroClobberedGPRs());
     patch->clobberLate(registersLostAtSiteOf(request.constant));
     calls.applyEffects(patch, effects, ArgumentBufferAccess::None, false, request.runsCodeOfHost ? RuntimeCallEmitter::CellConversions::WhateverEffectsSay : RuntimeCallEmitter::CellConversions::None);
     addHeapWrittenByMakerOfCell(m_proc, patch, heapOfWord);
@@ -289,9 +289,8 @@ CellPointer ConstantEmitter::makeConstantAtSite(const OperationContext* context,
         AllowMacroScratchRegisterUsage allowScratch(jit);
         GPRReg result = params[0].gpr();
         records->stubCalls.call(jit, stub.withOperandRegister(result), OptionalIndex { });
-#if CPU(X86_64)
-        jit.m_assembler.buffer().putByte(static_cast<int8_t>(ThrowSiteWord::opcodeInFrontOfWordBehindCall));
-#endif
+        if (isX86_64())
+            jit.x86Assembler().buffer().putByte(static_cast<int8_t>(ThrowSiteWord::opcodeInFrontOfWordBehindCallOnX86_64));
         records->relocations.emitNumber32(CodeSymbol { SymbolSpace::Number, number });
     });
     return CellPointer(patch);
@@ -354,8 +353,8 @@ bool ConstantEmitter::tryStoreStringConstantByStub(const OperationContext& conte
     const GPRReg immediate = *catalog.summaryOf(stub).signature.immediate;
     RegisterSet clobbered = catalog.clobberedByRegisterVariantsOf(stub);
     clobbered.add(immediate, IgnoreVectors);
-    clobbered.merge(RegisterSet::macroClobberedGPRs());
-    RegisterSet clobberedEarly = RegisterSet::macroClobberedGPRs();
+    clobbered.merge(TargetRegisters::macroClobberedGPRs());
+    RegisterSet clobberedEarly = TargetRegisters::macroClobberedGPRs();
     clobberedEarly.add(immediate, IgnoreVectors);
 
     Machine::PatchOperation* patch = m_out.patchpoint(Machine::Void);

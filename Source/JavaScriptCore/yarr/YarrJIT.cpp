@@ -67,6 +67,8 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 #if ENABLE(YARR_JIT)
 
+#include "TargetCPUBegin.h"
+
 namespace JSC { namespace Yarr {
 namespace YarrJITInternal {
 static constexpr bool verbose = false;
@@ -13345,12 +13347,14 @@ public:
 #endif
         }
 
+#if JSC_COMPILES_FOR_THIS_CPU
         if (m_disassembler) {
             // Disassemble after all link tasks are complete.
             m_jit.addLinkTask([=, this] (LinkBuffer& linkBuffer) {
                 m_disassembler->dump(linkBuffer);
             });
         }
+#endif
 
 #if !defined(YARR_FOR_IMAGE)
         LinkBuffer linkBuffer(m_jit, &codeBlock, LinkBuffer::Profile::YarrJIT, JITCompilationCanFail);
@@ -14076,17 +14080,17 @@ void YarrCodeBlock::dumpSimpleName(PrintStream& out) const
 #else
 WTF_MAKE_TZONE_ALLOCATED_TEMPLATE_IMPL(template<class YarrJITRegs>, YarrGenerator<YarrJITRegs>);
 
-} // namespace
-
-struct CodeGenerationAttempt {
+struct CodeGenerationAttempt final : GeneratedCode {
     WTF_MAKE_STRUCT_TZONE_ALLOCATED(CodeGenerationAttempt);
-    WTF_MAKE_NONCOPYABLE(CodeGenerationAttempt);
 
-    CodeGenerationAttempt() = default;
+    CodeAddressing& addressing() final { return *codeAddressing; }
+    bool hasElidedFrame() const final { return generator->frameMode() == FrameMode::Omitted; }
+    bool handsLongSearchesOver() const final { return generator->handsLongSearchesOver(); }
+    unsigned classTableLimitHits() const final { return generator->classTableLimitHits(); }
 
     AOT::ImageAssembler jit;
     StackCheck stackCheck;
-    std::unique_ptr<CodeAddressing> addressing;
+    std::unique_ptr<CodeAddressing> codeAddressing;
     YarrJITDefaultRegisters registers;
     // Refers to the members above, so it is destroyed first.
     std::unique_ptr<YarrGenerator<YarrJITDefaultRegisters>> generator;
@@ -14094,52 +14098,20 @@ struct CodeGenerationAttempt {
 
 WTF_MAKE_STRUCT_TZONE_ALLOCATED_IMPL(CodeGenerationAttempt);
 
+} // namespace
+
 static std::unique_ptr<CodeGenerationAttempt> generateAttempt(const CodeGenerationRequest& request, FrameMode frameMode)
 {
     auto attempt = makeUnique<CodeGenerationAttempt>();
-    attempt->addressing = request.createCodeAddressing(attempt->jit);
-    GeneratorSettings settings { *attempt->addressing, request.policy, frameMode, attempt->stackCheck, request.remembersFailedSearches };
-    attempt->generator = makeUnique<YarrGenerator<YarrJITDefaultRegisters>>(attempt->jit, settings, request.codeBlock, attempt->registers, request.pattern, request.patternString, request.charSize, request.executionMode, request.sampleString);
+    attempt->codeAddressing = request.createCodeAddressing(attempt->jit);
+    GeneratorSettings settings { *attempt->codeAddressing, request.policy, frameMode, attempt->stackCheck, request.remembersFailedSearches };
+    attempt->generator = makeUnique<YarrGenerator<YarrJITDefaultRegisters>>(attempt->jit.as<CCallHelpers>(), settings, request.codeBlock, attempt->registers, request.pattern, request.patternString, request.charSize, request.executionMode, request.sampleString);
     bool didGenerate = attempt->generator->generateCode();
     ASSERT_UNUSED(didGenerate, didGenerate == !attempt->generator->failureReason());
     return attempt;
 }
 
-GeneratedCode::GeneratedCode(std::unique_ptr<CodeGenerationAttempt> attempt)
-    : m_attempt(WTF::move(attempt))
-{
-}
-
-GeneratedCode::GeneratedCode(GeneratedCode&&) = default;
-
-GeneratedCode::~GeneratedCode() = default;
-
-CCallHelpers& GeneratedCode::jit()
-{
-    return m_attempt->jit;
-}
-
-CodeAddressing& GeneratedCode::addressing()
-{
-    return *m_attempt->addressing;
-}
-
-bool GeneratedCode::hasElidedFrame() const
-{
-    return m_attempt->generator->frameMode() == FrameMode::Omitted;
-}
-
-bool GeneratedCode::handsLongSearchesOver() const
-{
-    return m_attempt->generator->handsLongSearchesOver();
-}
-
-unsigned GeneratedCode::classTableLimitHits() const
-{
-    return m_attempt->generator->classTableLimitHits();
-}
-
-std::expected<GeneratedCode, JITFailureReason> generateCode(const CodeGenerationRequest& request)
+std::expected<std::unique_ptr<GeneratedCode>, JITFailureReason> generateCode(const CodeGenerationRequest& request)
 {
     if (request.pattern.m_containsLookbehinds && !request.policy.compilesLookbehinds)
         return makeUnexpected(JITFailureReason::LookbehindJITDisabled);
@@ -14152,16 +14124,18 @@ std::expected<GeneratedCode, JITFailureReason> generateCode(const CodeGeneration
     if (auto failureReason = first->generator->failureReason())
         return makeUnexpected(*failureReason);
     if (!first->generator->hasUnusedFrame())
-        return GeneratedCode { WTF::move(first) };
+        return first;
 
     auto second = generateAttempt(request, FrameMode::Omitted);
     if (second->generator->failureReason() || second->generator->didUseFrame())
-        return GeneratedCode { WTF::move(first) };
-    return GeneratedCode { WTF::move(second) };
+        return first;
+    return second;
 #endif
 }
 
 }}
+
+#include "TargetCPUEnd.h"
 
 #endif
 

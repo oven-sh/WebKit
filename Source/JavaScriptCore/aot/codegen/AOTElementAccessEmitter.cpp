@@ -817,7 +817,7 @@ void ElementAccessEmitter::generateSetArrayLength(const ValueContext& value)
 
         m_out.appendTo(isOther);
         branchUnless(below(length, current), otherwise);
-        branchUnless(belowOrEqual(vectorLength(elements), integer(Asked::mostElementsOfVector)), otherwise);
+        branchUnless(belowOrEqual(vectorLength(elements), integer(Asked::mostElementsOfVector())), otherwise);
         branchUnless(notEqual(kind, word32(ArrayWithDouble)), otherwise);
         ValueFromBlock evenStart = m_out.anchor(current.value());
         branch(isZero(bitAnd(sub(current, length), integer(1))), { normalEdge(loop), normalEdge(clearsOne) });

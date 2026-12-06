@@ -877,8 +877,8 @@ static void testMemoryTrapStaysAheadOfPatch()
             constexpr GPRReg result = GPRInfo::returnValueGPR;
             RegisterFile file = registerFileFor(traits);
             RegisterMask lost = (file.allocatableIn(Bank::GP) | file.allocatableIn(Bank::FP)) & ~maskOf(Reg(result));
-            if constexpr (SavedFrame::preservedRegister != InvalidGPRReg)
-                lost &= ~maskOf(Reg(SavedFrame::preservedRegister));
+            if constexpr (SavedFrame::preservedRegister.onThisCPU() != InvalidGPRReg)
+                lost &= ~maskOf(Reg(SavedFrame::preservedRegister.onThisCPU()));
             PatchOperation* suspension = out.patch(Int64);
             suspension->resultConstraints = { ValueRep::reg(result) };
             suspension->effects = Effects::none();

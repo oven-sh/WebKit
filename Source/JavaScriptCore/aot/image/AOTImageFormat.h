@@ -39,18 +39,18 @@ namespace JSC { namespace AOT {
 
 static constexpr uint64_t imageMagic = 0x3130544f414e5542ULL;
 static constexpr uint32_t imageFormatVersion = 5;
-static constexpr size_t imagePageSize = std::max<size_t>(CeilingOnPageSize, 16 * KB);
-static constexpr size_t imageFunctionAlignment = isX86() ? 2 : sizeof(uint32_t);
+static constexpr size_t imagePageSizeOfThisRuntime = std::max<size_t>(CeilingOnPageSize, 16 * KB);
+static constexpr PerCPU<size_t> imageFunctionAlignment { 2, sizeof(uint32_t) };
 static constexpr size_t imageStubsAlignment = 16;
 static constexpr size_t imageSectionAlignment = 16;
 static constexpr size_t imageConstantsAlignment = 16;
 static constexpr size_t imageFFIDirectoryAlignment = 4;
 constexpr uint32_t alignmentOfConstant(size_t size) { return static_cast<uint32_t>(std::min(imageConstantsAlignment, size_t { 1 } << std::countr_zero(size))); }
-static_assert(!(imagePageSize % imageSectionAlignment));
+static_assert(!(imagePageSizeOfThisRuntime % imageSectionAlignment));
 
-static constexpr size_t sizeOfNearCall = isX86_64() ? 5 : sizeof(uint32_t);
-static constexpr size_t sizeOfJump = isX86_64() ? 5 : sizeof(uint32_t);
-static constexpr size_t codeOffsetUnit = isX86_64() ? 1 : sizeof(uint32_t);
+static constexpr PerCPU<size_t> sizeOfNearCall { 5, sizeof(uint32_t) };
+static constexpr PerCPU<size_t> sizeOfJump { 5, sizeof(uint32_t) };
+static constexpr PerCPU<size_t> codeOffsetUnit { 1, sizeof(uint32_t) };
 
 class FunctionStarts {
 public:
@@ -159,7 +159,7 @@ struct ImageSectionRange {
     uint32_t offset;
     uint32_t size;
 };
-static_assert(defaultLimitValue(LimitID::TableBytes, hostArchitecture()) == 1ull << (8 * sizeof(ImageSectionRange::offset)));
+static_assert(defaultLimit(LimitID::TableBytes) == 1ull << (8 * sizeof(ImageSectionRange::offset)));
 
 struct ImageHeapOptions {
     double sizeClassProgression;
@@ -246,7 +246,7 @@ static_assert(offsetof(ImageHeader, executableSize) == 64, "Bun's writer of ELF 
 static_assert(offsetof(ImageHeader, formatVersion) == 72 && offsetof(ImageHeader, options) == 80, "whoever reads an image without this header finds the members in front of `options` by offset: they stay where they are");
 static_assert(offsetof(ImageHeader, sections) == 112 && numberOfImageSections == 27 && offsetof(ImageHeader, code) + offsetof(ImageCodeRanges, ffiCodeSize) == 360 && offsetof(ImageHeader, code) + offsetof(ImageCodeRanges, constantsOffset) == 368 && offsetof(ImageHeader, code) + offsetof(ImageCodeRanges, constantsSize) == 372 && offsetof(ImageHeader, flags) == 376, "Bun's test/aot/cli/compiled-image.ts reads these members by offset");
 
-JS_EXPORT_PRIVATE uint64_t imageStamp(CPUFeatureSet, const std::array<uint8_t, 16>& identity, Wire::ImageForm = imageFormOfThisRuntime());
+JS_EXPORT_PRIVATE uint64_t imageStamp(const TargetRuntime&, CPUFeatureSet, const std::array<uint8_t, 16>& identity, Wire::ImageForm = imageFormOfThisRuntime());
 
 enum class ImageFunctionFlag : uint8_t {
     HasInlineFrames = 1 << 0,
@@ -316,9 +316,9 @@ private:
     const Number24* m_listedNumbers;
     bool m_hasWholePlaces;
 };
-static_assert(defaultLimitValue(LimitID::ImageFunctions, hostArchitecture()) <= static_cast<uint64_t>(Number24::max) + 1);
-static_assert(defaultLimitValue(LimitID::ImageClosureFunctions, hostArchitecture()) == ClosureWord::firstReservedFunction);
-static_assert(defaultLimitValue(LimitID::CodeBytes, hostArchitecture()) <= ClosureWord::maxSizeOfCode);
+static_assert(defaultLimit(LimitID::ImageFunctions) <= static_cast<uint64_t>(Number24::max) + 1);
+static_assert(defaultLimit(LimitID::ImageClosureFunctions) == ClosureWord::firstReservedFunction);
+static_assert(holdsOnEachCPU([](Architecture cpu) { return defaultLimitValue(LimitID::CodeBytes, cpu) <= ClosureWord::maxSizeOfCode.on(cpu); }));
 
 struct ImageFrame {
     static constexpr unsigned maxCalleeSavesStart = (1u << 6) - 1;
@@ -328,14 +328,15 @@ struct ImageFrame {
     static constexpr uint16_t liesBelowSpilledArgumentsBit = 1u << 14;
     static constexpr uint16_t isEmptyBit = 1u << 13;
     static constexpr ImageFrame empty() { return { 0, hasNoFrameRecordBit | isEmptyBit, 0 }; }
-    static constexpr unsigned firstEncodedGPR = isARM64() ? 16 : 0;
-    static constexpr unsigned firstEncodedFPR = isARM64() ? 32 : 16;
+    static constexpr PerCPU<unsigned> firstEncodedGPR { 0, 16 };
+    // X86_64 saves none. With this value there is nothing to unpack.
+    static constexpr PerCPU<unsigned> firstEncodedFPR { 16, MachineRegisters::maxNumberOfGPRs };
 
-    static uint64_t unpackRegisters(uint32_t packed) { return static_cast<uint64_t>(packed & 0xffff) << firstEncodedGPR | static_cast<uint64_t>(packed >> 16) << firstEncodedFPR; }
-    static uint32_t packRegisters(uint64_t mask)
+    static uint64_t unpackRegisters(Architecture cpu, uint32_t packed) { return static_cast<uint64_t>(packed & 0xffff) << firstEncodedGPR.on(cpu) | static_cast<uint64_t>(packed >> 16) << firstEncodedFPR.on(cpu); }
+    static uint32_t packRegisters(Architecture cpu, uint64_t mask)
     {
-        uint32_t packed = static_cast<uint32_t>(mask >> firstEncodedGPR & 0xffff) | static_cast<uint32_t>(mask >> firstEncodedFPR & 0xffff) << 16;
-        RELEASE_ASSERT(unpackRegisters(packed) == mask);
+        uint32_t packed = static_cast<uint32_t>(mask >> firstEncodedGPR.on(cpu) & 0xffff) | static_cast<uint32_t>(mask >> firstEncodedFPR.on(cpu) & 0xffff) << 16;
+        RELEASE_ASSERT(unpackRegisters(cpu, packed) == mask);
         return packed;
     }
 

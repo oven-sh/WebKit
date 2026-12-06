@@ -16,6 +16,7 @@
 #include "AirPhaseScope.h"
 #include "B3PatchpointValue.h"
 #include "B3ValueInlines.h"
+#include "MacroAssemblerARM64.h"
 #include <algorithm>
 #include <utility>
 #include <wtf/GraphOrdering.h>
@@ -129,15 +130,15 @@ std::optional<MacroAssembler::RelationalCondition> conditionAgainstZero(MacroAss
 // MacroAssemblerARM64 emits cbz, cbnz, tbz or tbnz for these branches, so they have no flags to share.
 bool isFlaglessBranch(const OpcodeParts& parts, const Comparison& comparison)
 {
-#if CPU(ARM64)
-    if (parts.consumer != FlagsConsumer::Branch || comparison.right.isTmp())
+#if JSC_KNOWS_ARM64
+    if (!isARM64() || parts.consumer != FlagsConsumer::Branch || comparison.right.isTmp())
         return false;
 
     switch (parts.producer) {
     case FlagsProducer::Compare:
         if (parts.width == Width32)
-            return MacroAssembler::canBranchWithoutFlags<32>(comparison.condition, comparison.right.value());
-        return MacroAssembler::canBranchWithoutFlags<64>(comparison.condition, comparison.right.value());
+            return MacroAssemblerARM64::canBranchWithoutFlags<32>(comparison.condition, comparison.right.value());
+        return MacroAssemblerARM64::canBranchWithoutFlags<64>(comparison.condition, comparison.right.value());
     case FlagsProducer::Test: {
         if (comparison.condition != MacroAssembler::Equal && comparison.condition != MacroAssembler::NotEqual)
             return false;
@@ -386,7 +387,7 @@ private:
                     flags = AvailableFlags { comparison->definerOpcode, comparison->left, comparison->right, block, index };
             } else if (definesFlagsFromIntegers(inst.kind.opcode))
                 flags = AvailableFlags { inst.kind.opcode, inst.args()[0], inst.args()[1], block, index };
-            else if (!preservesFlags(inst.kind.opcode))
+            else if (flags && !preservesFlags(inst.kind.opcode))
                 flags = std::nullopt;
 
             if (flags && clobbersOperand(inst, *flags))

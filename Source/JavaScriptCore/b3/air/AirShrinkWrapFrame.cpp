@@ -54,7 +54,7 @@ bool takesSlotAddress(Inst& inst)
 
 void addressIncomingArgumentsThroughStackPointer(Inst& inst)
 {
-    const Tmp stackPointer(MacroAssembler::stackPointerRegister);
+    const Tmp stackPointer { B3Target::stackPointerRegister() };
     for (Arg& arg : inst.args()) {
         if (!isIncomingArgumentAddress(arg))
             continue;
@@ -174,7 +174,7 @@ FramePlacement FrameShrinkWrapper::run()
     if (reasonToCoverEveryPath) {
         m_placement.coverage = *reasonToCoverEveryPath;
         if (isFrameLarge)
-            m_scratchRegisters |= bitsOf(RegisterSet::macroClobberedGPRs());
+            m_scratchRegisters |= bitsOf(B3Target::macroClobberedGPRs());
         coverEveryPath();
         if (isFrameLarge || (ASSERT_ENABLED && m_scratchRegisters))
             liveness.emplace(m_code);

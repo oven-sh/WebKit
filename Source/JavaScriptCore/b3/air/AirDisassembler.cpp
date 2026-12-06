@@ -38,6 +38,8 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
+#include "TargetCPUBegin.h"
+
 namespace JSC { namespace B3 { namespace Air {
 
 WTF_MAKE_SEQUESTERED_ARENA_ALLOCATED_IMPL(Disassembler);
@@ -127,6 +129,8 @@ void Disassembler::dump(Code& code, PrintStream& out, LinkBuffer& linkBuffer, co
 }
 
 } } } // namespace JSC::B3::Air
+
+#include "TargetCPUEnd.h"
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

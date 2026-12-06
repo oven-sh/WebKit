@@ -21,7 +21,7 @@ namespace JSC { namespace B3 { namespace Air {
 
 namespace {
 
-constexpr unsigned numberOfRegisters = MacroAssembler::numberOfRegisters() + MacroAssembler::numberOfFPRegisters();
+constexpr unsigned numberOfRegisters = Reg::maxIndex() + 1;
 static_assert(numberOfRegisters <= 64);
 
 constexpr uint64_t bit(Reg reg)
@@ -132,7 +132,7 @@ void forwardRegisterCopies(Code& code)
                 }
                 inst.args()[0] = Tmp(source);
                 copies.forget(bit(copy));
-                if (source != Reg(MacroAssembler::stackPointerRegister))
+                if (source != Reg(B3Target::stackPointerRegister()))
                     copies.add(copy, source);
                 if (isZeroExtended)
                     copies.setZeroExtended(bit(copy));

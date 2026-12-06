@@ -28,7 +28,9 @@
 #include "CPU.h"
 
 #if ENABLE(B3_JIT)
-#if CPU(ARM64)
+#include "TargetCPU.h"
+
+#if JSC_KNOWS_ARM64
 
 namespace JSC { namespace B3 { namespace Air {
 
@@ -40,5 +42,5 @@ bool optimizePairedLoadStore(Code&);
 
 } } } // namespace JSC::B3::Air
 
-#endif // CPU(ARM64)
+#endif // JSC_KNOWS_ARM64
 #endif // ENABLE(B3_JIT)

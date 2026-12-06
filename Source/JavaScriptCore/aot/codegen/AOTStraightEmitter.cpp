@@ -455,12 +455,12 @@ void StraightEmitter::storeWhatWaitsInRegister()
 void StraightEmitter::noteCopyInRegister(ValueID value)
 {
     m_valueCopiedInRegister = rootOf(value);
-    m_sizeOfCodeAtCopy = m_jit->m_assembler.codeSize();
+    m_sizeOfCodeAtCopy = m_jit->codeSize();
 }
 
 bool StraightEmitter::isCopiedInRegister(ValueID value) const
 {
-    return m_valueCopiedInRegister && rootOf(value) == m_valueCopiedInRegister && m_jit->m_assembler.codeSize() == m_sizeOfCodeAtCopy;
+    return m_valueCopiedInRegister && rootOf(value) == m_valueCopiedInRegister && m_jit->codeSize() == m_sizeOfCodeAtCopy;
 }
 
 CCallHelpers::Address StraightEmitter::wordOfScratchArea(uint32_t word) const
@@ -479,7 +479,7 @@ void StraightEmitter::load(ValueID value, GPRReg destination)
     }
     if (isCopiedInRegister(value)) {
         m_jit->move(resultGPR, destination);
-        m_sizeOfCodeAtCopy = m_jit->m_assembler.codeSize();
+        m_sizeOfCodeAtCopy = m_jit->codeSize();
         return;
     }
     if (isResultRegister(destination))
@@ -771,9 +771,7 @@ void StraightEmitter::boxInForm(Representation representation, GPRReg word)
         return;
     case Representation::Int32:
         m_jit->zeroExtend32ToWord(word, word);
-        m_jit->withNumberTag([&](auto tag) {
-            m_jit->or64(tag, word);
-        });
+        m_jit->or64(NumberTagOperand { }, word);
         return;
     case Representation::Int64:
         m_jit->convertInt64ToDouble(word, conversionFPR);
@@ -914,13 +912,12 @@ void emitStraightThrowSite(CCallHelpers& jit, CodeRecords& records, const ThrowS
     }
     records.stubCalls.callForTwoReads(jit, key, { }, OptionalIndex { callSite });
     for (size_t index = 0; index < words.size(); ++index) {
-#if CPU(X86_64)
-        jit.m_assembler.buffer().putByte(static_cast<int8_t>(ThrowSiteWord::opcodeInFrontOfWordBehindCall));
-#endif
+        if (isX86_64())
+            jit.x86Assembler().buffer().putByte(static_cast<int8_t>(ThrowSiteWord::opcodeInFrontOfWordBehindCallOnX86_64));
         if (wordsThatAreMentions & (1 << index))
             records.relocations.emitNumber32(CodeSymbol { SymbolSpace::Number, words[index] });
         else
-            jit.m_assembler.buffer().putInt(words[index]);
+            jit.buffer().putInt(words[index]);
     }
 }
 
@@ -1729,11 +1726,10 @@ void StraightEmitter::jumpTo(CCallHelpers::Jump jump, BlockID to)
 void StraightEmitter::tearDownFrame()
 {
     RELEASE_ASSERT(!m_valueInRegister);
-#if CPU(X86_64)
-    m_jit->m_assembler.leave();
-#else
-    m_jit->emitFunctionEpilogue();
-#endif
+    if (isX86_64())
+        m_jit->x86Assembler().leave();
+    else
+        m_jit->emitFunctionEpilogue();
 }
 
 void StraightEmitter::branchOnCondition(ValueID condition, bool jumpsIfTrue, BlockID target)

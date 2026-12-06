@@ -215,6 +215,7 @@ static size_t inlineFrameCount(const SiteDescription& sites)
     return sites.inlineFrames.isEmpty() ? 0 : sites.inlineFrames.size() - 1;
 }
 
+template<size_t codeOffsetUnit>
 static void encodeSites(CallSiteScratch& scratch, const CompiledCode& code)
 {
     constexpr size_t maxSymbolsOfDistance = 5;
@@ -272,7 +273,7 @@ static void encodeSites(CallSiteScratch& scratch, const CompiledCode& code)
             if (followsDetails) {
                 details.frame = details.kind == CallSiteKind::FirstRead ? FirstReadDetails { !isFirstRead, isFirstRead ? frame : firstReadColumnDelta }.encode() : frame;
                 symbols.append(SideTableByte::SitesSkipped, static_cast<uint8_t>(sitesSkipped));
-                details.append(detailsSymbols);
+                [[clang::always_inline]] details.append(detailsSymbols);
                 ++sitesWithDetails;
                 sitesSkipped = 0;
             } else
@@ -352,7 +353,7 @@ static void encodeStream(Vector<PrefixSymbol>& stream, CallSiteScratch& scratch,
         headSymbols.appendVarint(SideTableByte::InlineFrameCount, inlineFrameCount(sites));
     scratch.head.shrink(headSymbols.end() - firstHeadSymbol);
 
-    encodeSites(scratch, code);
+    withTargetArchitectureAsConstant([&](auto cpu) { encodeSites<codeOffsetUnit.on(cpu)>(scratch, code); });
     head.numberOfHeadSymbols = static_cast<uint32_t>(scratch.head.size());
     head.numberOfParentSymbols = static_cast<uint32_t>(scratch.parents.size());
     head.numberOfFunctionSymbols = static_cast<uint32_t>(scratch.functions.size());
@@ -431,7 +432,7 @@ static StreamHead readHead(const SideTableParts& parts)
         for (uint64_t count = reader.nextVarint(SideTableByte::PrologueCheckCount); count; --count) {
             uint64_t call = reader.nextVarint(SideTableByte::PrologueCall, SideTableByte::PrologueCallContinuation);
             uint64_t resume = reader.nextVarint(SideTableByte::PrologueResume);
-            head.prologueChecks.append({ static_cast<uint32_t>(call * codeOffsetUnit), static_cast<uint32_t>(resume * codeOffsetUnit) });
+            head.prologueChecks.append({ static_cast<uint32_t>(call * codeOffsetUnit.onThisCPU()), static_cast<uint32_t>(resume * codeOffsetUnit.onThisCPU()) });
         }
     }
     head.numberOfSitesWithoutCode = reader.nextVarint(SideTableByte::SitesWithoutCode);
@@ -597,7 +598,7 @@ void SiteFrames::skip(uint64_t numberOfSites)
 static std::optional<CallSiteRecord> findCallSite(const StreamHead* head, uint32_t returnOffset)
 {
     for (auto [callOffset, resumeOffset] : head->prologueChecks) {
-        if (callOffset + sizeOfNearCall == returnOffset)
+        if (callOffset + sizeOfNearCall.onThisCPU() == returnOffset)
             return std::nullopt;
     }
     const uint8_t* block = head->firstBlock();
@@ -608,7 +609,7 @@ static std::optional<CallSiteRecord> findCallSite(const StreamHead* head, uint32
     uint64_t precedingCount = 0;
     for (uint64_t end = SiteCheckpoint::numberFor(count); precedingCount < end;) {
         uint64_t middle = precedingCount + (end - precedingCount) / 2;
-        if (SiteCheckpoint::at(head->checkpoints, middle).offset * codeOffsetUnit < returnOffset)
+        if (SiteCheckpoint::at(head->checkpoints, middle).offset * codeOffsetUnit.onThisCPU() < returnOffset)
             precedingCount = middle + 1;
         else
             end = middle;
@@ -617,7 +618,7 @@ static std::optional<CallSiteRecord> findCallSite(const StreamHead* head, uint32
         --precedingCount;
     if (precedingCount) {
         SiteCheckpoint checkpoint = SiteCheckpoint::at(head->checkpoints, precedingCount - 1);
-        offset = checkpoint.offset * codeOffsetUnit;
+        offset = checkpoint.offset * codeOffsetUnit.onThisCPU();
         frame = checkpoint.frame;
         block += checkpoint.position;
         number += precedingCount * SiteCheckpoint::sitesBetween;
@@ -653,9 +654,9 @@ static std::optional<CallSiteRecord> findCallSite(const StreamHead* head, uint32
         unsigned endOfPlainSites = nextDetailed != detailedSites.end() ? nextDetailed->site : SiteCheckpoint::sitesBetween;
         if (unsigned numberOfPlainSites = static_cast<unsigned>(std::min<uint64_t>(count, endOfPlainSites - siteInBlock))) {
             unsigned remaining = numberOfPlainSites - 1;
-            offset += static_cast<uint32_t>(reader.nextDistance(codes, std::exchange(followsDetails, false)) * codeOffsetUnit);
+            offset += static_cast<uint32_t>(reader.nextDistance(codes, std::exchange(followsDetails, false)) * codeOffsetUnit.onThisCPU());
             for (; remaining && offset < returnOffset; --remaining)
-                offset += static_cast<uint32_t>(reader.nextDistance(codes, false) * codeOffsetUnit);
+                offset += static_cast<uint32_t>(reader.nextDistance(codes, false) * codeOffsetUnit.onThisCPU());
             unsigned numberOfSitesRead = numberOfPlainSites - remaining;
             siteInBlock += numberOfSitesRead;
             count -= numberOfSitesRead;
@@ -672,7 +673,7 @@ static std::optional<CallSiteRecord> findCallSite(const StreamHead* head, uint32
                 break;
             continue;
         }
-        offset += static_cast<uint32_t>(reader.nextDistance(codes, followsDetails) * codeOffsetUnit);
+        offset += static_cast<uint32_t>(reader.nextDistance(codes, followsDetails) * codeOffsetUnit.onThisCPU());
         followsDetails = true;
         ++siteInBlock;
         --count;
@@ -829,7 +830,7 @@ std::optional<PrologueCheck> Image::prologueCheckAt(const void* returnAddress) c
     if (!head)
         return std::nullopt;
     for (auto [callOffset, resumeOffset] : head->prologueChecks) {
-        if (callOffset + sizeOfNearCall == static_cast<size_t>(location.offset) + 1)
+        if (callOffset + sizeOfNearCall.onThisCPU() == static_cast<size_t>(location.offset) + 1)
             return PrologueCheck { location.function, callOffset, resumeOffset };
     }
     return std::nullopt;

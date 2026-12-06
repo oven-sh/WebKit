@@ -72,12 +72,12 @@ void callBinaryOperation(StubAssembler& jit, Entry entry)
 
 static void compareTypeOfCellOnFlags(StubAssembler& jit, GPRReg cell, JSType type, [[maybe_unused]] GPRReg scratch)
 {
-#if CPU(X86_64)
-    jit.m_assembler.cmpb_im(type, JSCell::typeInfoTypeOffset(), cell);
-#else
-    jit.load8(Address(cell, JSCell::typeInfoTypeOffset()), scratch);
-    jit.compareOnFlags32(scratch, TrustedImm32(type));
-#endif
+    if (isX86_64())
+        jit.x86Assembler().cmpb_im(type, JSCell::typeInfoTypeOffset(), cell);
+    else {
+        jit.load8(Address(cell, JSCell::typeInfoTypeOffset()), scratch);
+        jit.compareOnFlags32(scratch, TrustedImm32(type));
+    }
 }
 
 static void generateTruthiness(StubAssembler& jit, bool answersInFlags)
@@ -282,12 +282,12 @@ static void stopAtFalseProofOfKinds(StubAssembler& jit, GPRReg value, GPRReg kin
     word.hasWideA = true;
     word.calleeIsReadFromReceiver = true;
     jit.lshift64(TrustedImm32(32), kindsWithSource);
-#if CPU(X86_64)
-    jit.or64(TrustedImm32(static_cast<int32_t>(std::bit_cast<uint32_t>(word))), kindsWithSource);
-#else
-    jit.move(TrustedImm32(static_cast<int32_t>(std::bit_cast<uint32_t>(word))), scratch);
-    jit.or64(scratch, kindsWithSource);
-#endif
+    if (isX86_64())
+        jit.or64(TrustedImm32(static_cast<int32_t>(std::bit_cast<uint32_t>(word))), kindsWithSource);
+    else {
+        jit.move(TrustedImm32(static_cast<int32_t>(std::bit_cast<uint32_t>(word))), scratch);
+        jit.or64(scratch, kindsWithSource);
+    }
     jit.jumpToStub(throwAtSite(ThrowSiteSource::WordInRegister, CallerFrame::HasFrame));
 }
 
@@ -453,8 +453,8 @@ static void emitCompareStringImplsAndReturn(StubAssembler& jit, GPRReg leftImpl,
     RegisterSet lost = registersClobberedByPreserveMostLeaves();
     lost.add(leafArgumentGPR(0));
     lost.add(leafArgumentGPR(1));
-    lost.filter(RegisterSet::allGPRs());
-    lost.exclude(RegisterSet::macroClobberedGPRs());
+    lost.filter(TargetRegisters::allGPRs());
+    lost.exclude(TargetRegisters::macroClobberedGPRs());
     lost.remove(result);
     for (StubRegister scratch : { StubRegister::T9, StubRegister::T10, StubRegister::T11, StubRegister::T12 })
         lost.remove(gprOf(scratch));
@@ -510,11 +510,7 @@ void generateEqual(StubAssembler& jit)
         });
     };
 
-#if CPU(X86_64)
-    const bool flagsOfLastTestAreAnswer = answersInFlags;
-#else
-    const bool flagsOfLastTestAreAnswer = false;
-#endif
+    const bool flagsOfLastTestAreAnswer = isX86_64() ? answersInFlags : false;
     JumpList flagsSayFalse;
     JumpList& isFalseWhereTestFoundBits = flagsOfLastTestAreAnswer ? flagsSayFalse : isFalse;
 
@@ -872,9 +868,8 @@ static void emitFrontEndThatMakesText(StubAssembler& jit, Entry rawOperation)
     const GPRReg second = jit.allocateScratch(StubRegister::T10);
     const GPRReg high = jit.allocateScratch(isARM64() ? StubRegister::T9 : StubRegister::A2);
     static_assert(sizeof(NumericStrings::StringWithJSString) == 2 * sizeof(void*) && sizeof(NumericStrings::CacheEntryWithJSString<int>) == 3 * sizeof(void*));
-#if CPU(X86_64)
-    static_assert(gprOf(StubRegister::R0) == X86Registers::eax && gprOf(StubRegister::A2) == X86Registers::edx, "mul writes its product to rdx:rax");
-#endif
+    if (isX86_64())
+        static_assert(holdsOnX86_64(gprOf(StubRegister::R0) == X86Registers::eax) && holdsOnX86_64(gprOf(StubRegister::A2) == X86Registers::edx), "mul writes its product to rdx:rax");
 
     JumpList isNotKnown;
     Jump isNoInteger = jit.branch64(CCallHelpers::Below, value, numberTag);
@@ -884,12 +879,11 @@ static void emitFrontEndThatMakesText(StubAssembler& jit, Entry rawOperation)
     jit.xor64(first, second);
     jit.load64(Address(instanceGPR, AOT_INSTANCE_OFFSET(numbers.hashSecrets)), high);
     jit.xor64(high, first);
-#if CPU(ARM64)
-    jit.uMulHigh64(first, second, high);
-    jit.mul64(second, first);
-#else
-    jit.x86UMulHigh64(second, first, high);
-#endif
+    if (isARM64()) {
+        jit.uMulHigh64(first, second, high);
+        jit.mul64(second, first);
+    } else
+        jit.x86UMulHigh64(second, first, high);
     jit.xor32(high, first);
     jit.and32(TrustedImm32(NumericStrings::cacheSize - 1), first);
     jit.getEffectiveAddress(BaseIndex(first, first, CCallHelpers::TimesTwo), first);

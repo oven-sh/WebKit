@@ -27,14 +27,14 @@
 
 namespace JSC { namespace AOT { namespace Typed {
 
-static_assert(defaultLimitValue(LimitID::MaxFrameMapRoots, hostArchitecture()) == SavedFrame::maxNumberOfWords);
-static_assert(defaultLimitValue(LimitID::MaxFrameMapWords, hostArchitecture()) == 1u << SavedFrame::liveSlotMapOffsetBits);
+static_assert(defaultLimit(LimitID::MaxFrameMapRoots) == SavedFrame::maxNumberOfWords);
+static_assert(defaultLimit(LimitID::MaxFrameMapWords) == 1u << SavedFrame::liveSlotMapOffsetBits);
 
 static Machine::RegisterMask registersClobberedBySuspension(const Machine::ProcedureTraits& traits)
 {
     Machine::RegisterFile file = Machine::registerFileFor(traits);
     Machine::RegisterMask clobbered = file.allocatableIn(Machine::Bank::GP) | file.allocatableIn(Machine::Bank::FP);
-    if constexpr (SavedFrame::preservedRegister != InvalidGPRReg)
+    if (SavedFrame::preservedRegister != InvalidGPRReg)
         clobbered &= ~Machine::maskOf(Reg(SavedFrame::preservedRegister));
     return clobbered;
 }
@@ -148,18 +148,18 @@ static std::optional<uint32_t> savedRegistersWordOf(const Machine::Frame& frame)
         if (saves.at(index).offset() != -static_cast<ptrdiff_t>((count - index) * sizeof(CPURegister)))
             return std::nullopt;
     }
-#if CPU(ARM64)
-    constexpr size_t maxCount = suspensionClobberedGPRs.size();
-    static_assert(!(maxCount % 2) && !((maxCount / 2) >> SavedFrame::savedRegisterBits));
-    if (count > maxCount || count % 2)
-        return std::nullopt;
-    for (size_t index = 0; index < count; ++index) {
-        if (saves.at(index).reg() != Reg(suspensionClobberedGPRs[maxCount - count + index]))
+    if (isARM64()) {
+        constexpr size_t maxCount = suspensionClobberedGPRsOnARM64.size();
+        static_assert(!(maxCount % 2) && !((maxCount / 2) >> SavedFrame::savedRegisterBits));
+        if (count > maxCount || count % 2)
             return std::nullopt;
+        for (size_t index = 0; index < count; ++index) {
+            if (saves.at(index).reg() != Reg(suspensionClobberedGPRs[maxCount - count + index]))
+                return std::nullopt;
+        }
+        return static_cast<uint32_t>(count / 2);
     }
-    return static_cast<uint32_t>(count / 2);
-#elif CPU(X86_64)
-    static_assert(suspensionClobberedGPRs.size() == 1 && suspensionClobberedGPRs[0] == X86Registers::r15);
+    static_assert(suspensionClobberedGPRsOnX86_64.size() == 1 && suspensionClobberedGPRsOnX86_64[0] == X86Registers::r15);
     uint32_t word = 0;
     for (size_t index = 0; index < count; ++index) {
         Reg reg = saves.at(index).reg();
@@ -171,7 +171,6 @@ static std::optional<uint32_t> savedRegistersWordOf(const Machine::Frame& frame)
             return std::nullopt;
     }
     return word >> SavedFrame::liveSlotMapOffsetBits;
-#endif
 }
 
 void FrameMapEmitter::releaseSavedRegisters(CCallHelpers& jit, const Machine::PatchParameters& params)
@@ -194,13 +193,13 @@ void FrameMapEmitter::releaseSavedRegisters(CCallHelpers& jit, const Machine::Pa
         if (!isReloaded(index))
             continue;
         CCallHelpers::Address address = frame.addressInFrame(saves.at(index).offset());
-#if CPU(ARM64)
-        if (isReloaded(index + 1) && saves.at(index + 1).offset() == saves.at(index).offset() + static_cast<ptrdiff_t>(sizeof(CPURegister))) {
-            jit.loadPair64(address.base, CCallHelpers::TrustedImm32(address.offset), saves.at(index).reg().gpr(), saves.at(index + 1).reg().gpr());
-            ++index;
-            continue;
+        if (isARM64()) {
+            if (isReloaded(index + 1) && saves.at(index + 1).offset() == saves.at(index).offset() + static_cast<ptrdiff_t>(sizeof(CPURegister))) {
+                jit.loadPair64(address.base, CCallHelpers::TrustedImm32(address.offset), saves.at(index).reg().gpr(), saves.at(index + 1).reg().gpr());
+                ++index;
+                continue;
+            }
         }
-#endif
         jit.loadPtr(address, saves.at(index).reg().gpr());
     }
 }

@@ -61,6 +61,33 @@ Whole programs need the front end, so they are in oven-sh/bun, under `test/aot`.
 
 No lane is built with `-DENABLE_AOT=0`, and Bun does not build against it. For a build that is, what the rest of JavaScriptCore calls outside `ENABLE(AOT)` has to be in `JavaScriptCore_AOT_SOURCES_WITHOUT_AOT` (`AOT.cmake`).
 
+## Cross-compilation
+
+With `ENABLE(AOT_CROSS_COMPILATION)` the compiler makes images for every platform that has the compiler. The image is the one that the platform makes itself, byte for byte, with two exceptions. Where one of the two is Windows, some instructions come in another order, because C++ evaluates the arguments of a call from the right there. Where one of the two is macOS, which has the ICU of the system, a build leaves to the run time what it would ask of ICU. Hardened builds and ARM64E compile for themselves only.
+
+**The target is told, not assumed.** Every executable has a description of its run time in a section (`image/AOTRuntimeDescription.h`). `findRuntimeDifference()` holds most of its facts against those of the compiler and refuses an executable that differs. The last facts may differ, and make a `TargetRuntime` (`support/AOTTarget.h`): the processor, the system, the form of the image, `RuntimeLayout` (`jit/RuntimeLayout.h`) and `FOR_EACH_AOT_FACT_OF_TARGET_RUNTIME`. A thread compiles inside a `TargetScope`.
+
+**Most code is compiled once** and asks for the processor at run time. **What writes instructions is compiled twice:** `othercpu/` includes those sources again, for the processor that we do not run on.
+
+| Code | Compiled | The processor is |
+| --- | --- | --- |
+| `aot/`, but for the next row | once | `isARM64()`, `isX86_64()`, and constants of type `PerCPU<T>`. `CCallHelpers` means `TargetAssembler`, which hands an operation to the assembler of either processor (`support/AOTTargetAssemblerOperations.def`) |
+| the register allocator and the encoder in `machine/` | twice | `CPU()`, between `TargetCPUBegin.h` and `TargetCPUEnd.h` |
+| B3 and Air, but for the next row | once | `B3Target` (`b3/B3Target.h`) |
+| the assemblers, lowering to Air, generation of Air, BBQ, OMG, Yarr | twice | `CPU()`, as above |
+| the JITs for JavaScript, LLInt, the run time | once | `CPU()`, which is the processor that we run on |
+
+What this asks of new code:
+
+- Code that makes an image has no `#if CPU()`, `#if OS()`, `isDarwin()` or `pageSize()`. It asks `targetRuntime()`.
+- A size or an offset that generated code holds is among the facts. `image/generator/runtime-facts.ts` collects what the sources name, and fails on what it cannot evaluate. If a fact differs between platforms, no build for another platform succeeds: move it to `RuntimeLayout`.
+- The run time takes `onThisCPU()` of a `PerCPU<T>`. Without it the constant reads a variable of the thread, and outside a `TargetScope` that fails an assertion.
+- A loop that runs for each site or relocation asks once, in front of the loop (`withTargetArchitectureAsConstant()`).
+- A value that the compiler works out must not come from the C library, ICU or the processor of the machine that builds, unless all platforms give the same.
+- A class or function that is compiled twice needs another name for the other processor (`assembler/TargetCPU.h`) or an unnamed namespace. The linker does not report two inline definitions that differ. `Tools/Scripts/aot/check-other-cpu.py` does.
+
+`testaot <command> --target-runtime=other-cpu` compiles for this system on the other processor. `--target-runtime=<file>` takes what `testaot list runtime-description` has printed on another platform. oven-sh/bun holds executables built on different machines against each other (`test/aot/cli/cross-compile-between-machines.test.ts`).
+
 ## Signed return addresses
 
 With `ENABLE(RETURN_ADDRESS_SIGNING)` (ARM64 Linux, on with `BUN_HARDENED`) an image signs the addresses that its code returns to or resumes at. There is no option: such an engine writes no other images, and the description of the run time makes it refuse them. Every instruction is a hint, so an image still runs on a processor without pointer authentication, unprotected.

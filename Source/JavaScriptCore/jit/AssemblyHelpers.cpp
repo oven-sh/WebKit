@@ -32,7 +32,6 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 #include "AccessCase.h"
 #include "AssemblyHelpersSpoolers.h"
-#include "BaselineJITCode.h"
 #include "JITOperations.h"
 #include "JSArrayBufferView.h"
 #include "JSCJSValueInlines.h"
@@ -46,11 +45,17 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 #include "UnlinkedCodeBlock.h"
 #include "WeakImpl.h"
 
+#if JSC_COMPILES_FOR_THIS_CPU
+#include "BaselineJITCode.h"
+#endif
+
 #if ENABLE(WEBASSEMBLY)
 #include "JSWebAssemblyInstance.h"
 #include "WasmContext.h"
 #include "WasmMemoryInformation.h"
 #endif
+
+#include "TargetCPUBegin.h"
 
 namespace JSC {
 
@@ -1237,7 +1242,7 @@ void AssemblyHelpers::emitAllocateVariableSized(GPRReg resultGPR, const JITAlloc
 
     addPtr(TrustedImm32(MarkedSpace::sizeStep - 1), allocationSize, scratchGPR1);
     urshiftPtr(TrustedImm32(stepShift), scratchGPR1);
-    slowPath.append(branchPtr(Above, scratchGPR1, TrustedImmPtr(MarkedSpace::largeCutoff >> stepShift)));
+    slowPath.append(branchPtr(Above, scratchGPR1, TrustedImmPtr(runtimeLayout().largeCutoff >> stepShift)));
     JIT_COMMENT(*this, "Load the Allocator from the CompleteSubspace's buffer");
     loadPtr(subspaceAllocatorsBase.indexedBy(scratchGPR1, ScalePtr), scratchGPR1);
 
@@ -1344,7 +1349,7 @@ void AssemblyHelpers::restoreCalleeSavesFromVMEntryFrameCalleeSavesBuffer(GPRReg
 void AssemblyHelpers::restoreCalleeSavesFromVMEntryFrameCalleeSavesBufferImpl(GPRReg entryFrameGPR, const RegisterSet& skipList)
 {
 #if NUMBER_OF_CALLEE_SAVES_REGISTERS > 0
-    addPtr(TrustedImm32(EntryFrame::calleeSaveRegistersBufferOffset()), entryFrameGPR);
+    addPtr(TrustedImm32(runtimeLayout().offsetOfVMEntryRecordInEntryFrame + OBJECT_OFFSETOF(VMEntryRecord, calleeSaveRegistersBuffer)), entryFrameGPR);
 
     RegisterAtOffsetList* allCalleeSaves = RegisterSet::vmCalleeSaveRegisterOffsets();
     if constexpr (AssemblyHelpersInternal::dumpVerbose)
@@ -1586,7 +1591,7 @@ AssemblyHelpers::JumpList AssemblyHelpers::branchIfValue(VM& vm, GPRReg value, G
         else if (std::holds_alternative<GPRReg>(globalObject))
             move(std::get<GPRReg>(globalObject), scratchIfShouldCheckMasqueradesAsUndefined);
         else {
-#if ENABLE(JIT)
+#if ENABLE(JIT) && JSC_COMPILES_FOR_THIS_CPU
             loadPtr(Address(GPRInfo::jitDataRegister, BaselineJITData::offsetOfGlobalObject()), scratchIfShouldCheckMasqueradesAsUndefined);
 #else
             RELEASE_ASSERT_NOT_REACHED();
@@ -1662,7 +1667,7 @@ void AssemblyHelpers::copyCalleeSavesToEntryFrameCalleeSavesBufferImpl(GPRReg ca
 {
     JIT_COMMENT(*this, "copyCalleeSavesToEntryFrameCalleeSavesBufferImpl ", calleeSavesBuffer);
 #if NUMBER_OF_CALLEE_SAVES_REGISTERS > 0
-    addPtr(TrustedImm32(EntryFrame::calleeSaveRegistersBufferOffset()), calleeSavesBuffer);
+    addPtr(TrustedImm32(runtimeLayout().offsetOfVMEntryRecordInEntryFrame + OBJECT_OFFSETOF(VMEntryRecord, calleeSaveRegistersBuffer)), calleeSavesBuffer);
 
     RegisterAtOffsetList* allCalleeSaves = RegisterSet::vmCalleeSaveRegisterOffsets();
     auto dontCopyRegisters = RegisterSet::stackRegisters();
@@ -1847,7 +1852,7 @@ void AssemblyHelpers::copyLLIntBaselineCalleeSavesFromFrameOrRegisterToEntryFram
     RELEASE_ASSERT(!allocator.didReuseRegisters());
 
     loadPtr(&topEntryFrame, destBufferGPR);
-    addPtr(TrustedImm32(EntryFrame::calleeSaveRegistersBufferOffset()), destBufferGPR);
+    addPtr(TrustedImm32(runtimeLayout().offsetOfVMEntryRecordInEntryFrame + OBJECT_OFFSETOF(VMEntryRecord, calleeSaveRegistersBuffer)), destBufferGPR);
 
     CopySpooler spooler(*this, framePointerRegister, destBufferGPR, temp1, temp2, fpTemp1, fpTemp2);
 
@@ -2276,6 +2281,8 @@ AssemblyHelpers::JumpList AssemblyHelpers::checkWasmStackOverflow(GPRReg instanc
 #endif // ENABLE(WEBASSEMBLY)
 
 } // namespace JSC
+
+#include "TargetCPUEnd.h"
 
 #endif // ENABLE(CODE_GENERATION)
 

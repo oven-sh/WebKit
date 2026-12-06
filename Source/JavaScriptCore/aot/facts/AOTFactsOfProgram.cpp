@@ -5498,7 +5498,7 @@ void BuilderOfProgramFacts::noteWhatRowsMake(BuiltinID canonical)
             if (place.holdsOnlyWhatIsStored || std::ranges::contains(m_builtins.nativeCellsFilledByCalledFunctions(), place.nativeCell))
                 return true;
             return std::ranges::any_of(m_builtins.hostObjects(), [&](const BuiltinHostObject& object) {
-                return object.nativeCell == place.nativeCell && object.platforms.contains(targetOfThisBuild().platform);
+                return object.nativeCell == place.nativeCell && object.platforms.contains(targetRuntime().platform);
             });
         };
         auto goesIntoResult = [](const BuiltinTransfer& transfer) { return transfer.to.kind == BuiltinPlaceKind::Result; };
@@ -7262,7 +7262,7 @@ void BuilderOfProgramFacts::listLibraryCodeLacked()
     auto listUnlessHeld = [&](RuntimeFunctionID function) {
         if (const RuntimeFunctionEntry* entry = findRuntimeFunction(m_source, function); entry && entry->function)
             return;
-        if (m_builtins.contains(function) && !m_builtins.at(function).platforms.contains(targetOfThisBuild().platform))
+        if (m_builtins.contains(function) && !m_builtins.at(function).platforms.contains(targetRuntime().platform))
             return;
         m_program.missingLibraryFunctions.append(function);
     };

@@ -517,7 +517,7 @@ struct CompiledProgram {
     {
         CPUFeatureSet features = procedure.traits().features;
         ImageAssembler jit;
-        AssemblerPolicy policy = AssemblerPolicy::forImage(features);
+        AssemblerPolicy policy = AssemblerPolicy::forImage(features, layoutOfThisRuntime);
         if (branchReach > 0)
             policy.branchReach = static_cast<uint32_t>(branchReach);
         RelocationRecorder recorder(jit, policy);
@@ -547,7 +547,7 @@ struct CompiledProgram {
         code = ExecutableAllocator::singleton().allocate(image.size() + codeAlignment, JITCompilationMustSucceed);
         uint8_t* start = roundUpToMultipleOf<codeAlignment>(code->start().untaggedPtr<uint8_t*>());
         performJITMemcpy<jitMemcpyRepatch>(start, image.span().data(), image.size());
-        MacroAssembler::cacheFlush(start, image.size());
+        JSC::MacroAssembler::cacheFlush(start, image.size());
         entry = start + entries[0].offset;
         secondEntry = entries.size() > 1 ? start + entries[1].offset : nullptr;
         codeStart = start;
@@ -562,7 +562,7 @@ struct CompiledProgram {
 static MacroAssemblerCodeRef<JSEntryPtrTag>* entryTrampoline;
 static void compileEntryTrampoline()
 {
-    CCallHelpers jit;
+    JSC::CCallHelpers jit;
     AllowMacroScratchRegisterUsage allow(jit);
     GPRReg base = scratchGPR;
     auto loadBase = [&] { jit.move(CCallHelpers::TrustedImm64(std::bit_cast<int64_t>(registerArea)), base); };
@@ -609,7 +609,7 @@ static void compileEntryTrampoline()
         jit.loadDouble(addressOfSlot(OBJECT_OFFSETOF(RegisterArea, hostFPRs), i), static_cast<FPRReg>(i));
     eachG([&](GPRReg reg, unsigned i) { jit.load64(addressOfSlot(OBJECT_OFFSETOF(RegisterArea, hostGPRs), i), reg); });
     jit.ret();
-    LinkBuffer linkBuffer(jit, nullptr);
+    JSC::LinkBuffer linkBuffer(jit, nullptr);
     entryTrampoline = new MacroAssemblerCodeRef<JSEntryPtrTag>(FINALIZE_CODE(linkBuffer, JSEntryPtrTag, nullptr, "gate"));
 }
 
@@ -1289,8 +1289,8 @@ struct ProgramEmitter {
         site->argumentAreaSize = procedure.callArgAreaSizeInBytes();
         if (description.kind == SuspensionPatch) {
             RegisterMask lost = allocatable;
-            if constexpr (SavedFrame::preservedRegister != InvalidGPRReg)
-                lost &= ~maskOf(Reg(SavedFrame::preservedRegister));
+            if constexpr (SavedFrame::preservedRegister.onThisCPU() != InvalidGPRReg)
+                lost &= ~maskOf(Reg(SavedFrame::preservedRegister.onThisCPU()));
             site->lateClobbers |= lost;
             site->isSuspension = true;
             patch->clobberLate(lost);

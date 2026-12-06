@@ -71,17 +71,7 @@
 #define JSC_BUILD_TARGET_HAS_F16C 0
 #endif
 
-#define FOR_EACH_CPU_FEATURE(macro) \
-    macro(SSE3, JSC_BUILD_TARGET_HAS_SSE3) \
-    macro(SupplementalSSE3, JSC_BUILD_TARGET_HAS_SUPPLEMENTAL_SSE3) \
-    macro(SSE4_1, JSC_BUILD_TARGET_HAS_SSE4_1) \
-    macro(SSE4_2, JSC_BUILD_TARGET_HAS_SSE4_2) \
-    macro(Popcnt, JSC_BUILD_TARGET_HAS_POPCNT) \
-    macro(AVX, JSC_BUILD_TARGET_HAS_AVX) \
-    macro(AVX2, JSC_BUILD_TARGET_HAS_AVX2) \
-    macro(LZCNT, JSC_BUILD_TARGET_HAS_LZCNT) \
-    macro(BMI1, JSC_BUILD_TARGET_HAS_BMI1) \
-    macro(F16C, JSC_BUILD_TARGET_HAS_F16C)
+#define FOR_EACH_CPU_FEATURE FOR_EACH_X86_64_CPU_FEATURE
 
 #elif CPU(ARM64)
 
@@ -122,13 +112,7 @@
 #define JSC_BUILD_TARGET_HAS_DOTPROD 0
 #endif
 
-#define FOR_EACH_CPU_FEATURE(macro) \
-    macro(LSE, JSC_BUILD_TARGET_HAS_LSE) \
-    macro(JSCVT, JSC_BUILD_TARGET_HAS_JSCVT) \
-    macro(Float16, JSC_BUILD_TARGET_HAS_FLOAT16) \
-    macro(FRINT, JSC_BUILD_TARGET_HAS_FRINT) \
-    macro(SHA3, JSC_BUILD_TARGET_HAS_SHA3) \
-    macro(DotProd, JSC_BUILD_TARGET_HAS_DOTPROD)
+#define FOR_EACH_CPU_FEATURE FOR_EACH_ARM64_CPU_FEATURE
 
 #else
 
@@ -136,18 +120,46 @@
 
 #endif
 
+#define FOR_EACH_X86_64_CPU_FEATURE(macro) \
+    macro(SSE3, JSC_BUILD_TARGET_HAS_SSE3) \
+    macro(SupplementalSSE3, JSC_BUILD_TARGET_HAS_SUPPLEMENTAL_SSE3) \
+    macro(SSE4_1, JSC_BUILD_TARGET_HAS_SSE4_1) \
+    macro(SSE4_2, JSC_BUILD_TARGET_HAS_SSE4_2) \
+    macro(Popcnt, JSC_BUILD_TARGET_HAS_POPCNT) \
+    macro(AVX, JSC_BUILD_TARGET_HAS_AVX) \
+    macro(AVX2, JSC_BUILD_TARGET_HAS_AVX2) \
+    macro(LZCNT, JSC_BUILD_TARGET_HAS_LZCNT) \
+    macro(BMI1, JSC_BUILD_TARGET_HAS_BMI1) \
+    macro(F16C, JSC_BUILD_TARGET_HAS_F16C)
+
+#define FOR_EACH_ARM64_CPU_FEATURE(macro) \
+    macro(LSE, JSC_BUILD_TARGET_HAS_LSE) \
+    macro(JSCVT, JSC_BUILD_TARGET_HAS_JSCVT) \
+    macro(Float16, JSC_BUILD_TARGET_HAS_FLOAT16) \
+    macro(FRINT, JSC_BUILD_TARGET_HAS_FRINT) \
+    macro(SHA3, JSC_BUILD_TARGET_HAS_SHA3) \
+    macro(DotProd, JSC_BUILD_TARGET_HAS_DOTPROD)
+
 namespace JSC {
 
-enum class CPUFeature : uint8_t {
 #define JSC_DECLARE_CPU_FEATURE(name, isInBuildTarget) name,
-    FOR_EACH_CPU_FEATURE(JSC_DECLARE_CPU_FEATURE)
-#undef JSC_DECLARE_CPU_FEATURE
+enum class CPUFeatureOfARM64 : uint8_t { FOR_EACH_ARM64_CPU_FEATURE(JSC_DECLARE_CPU_FEATURE) };
+
+// A set holds features of one processor, so the numbers of both start at zero.
+enum class CPUFeature : uint8_t {
+    FOR_EACH_X86_64_CPU_FEATURE(JSC_DECLARE_CPU_FEATURE)
+#define JSC_DECLARE_ARM64_CPU_FEATURE(name, isInBuildTarget) name = static_cast<uint8_t>(CPUFeatureOfARM64::name),
+    FOR_EACH_ARM64_CPU_FEATURE(JSC_DECLARE_ARM64_CPU_FEATURE)
+#undef JSC_DECLARE_ARM64_CPU_FEATURE
 };
+#undef JSC_DECLARE_CPU_FEATURE
 
 #define JSC_COUNT_CPU_FEATURE(name, isInBuildTarget) + 1
-static constexpr unsigned numberOfCPUFeatures = 0 FOR_EACH_CPU_FEATURE(JSC_COUNT_CPU_FEATURE);
+static constexpr unsigned numberOfX86_64CPUFeatures = 0 FOR_EACH_X86_64_CPU_FEATURE(JSC_COUNT_CPU_FEATURE);
+static constexpr unsigned numberOfARM64CPUFeatures = 0 FOR_EACH_ARM64_CPU_FEATURE(JSC_COUNT_CPU_FEATURE);
 #undef JSC_COUNT_CPU_FEATURE
-static_assert(numberOfCPUFeatures <= 32);
+static constexpr unsigned maxNumberOfCPUFeatures = numberOfX86_64CPUFeatures > numberOfARM64CPUFeatures ? numberOfX86_64CPUFeatures : numberOfARM64CPUFeatures;
+static_assert(maxNumberOfCPUFeatures <= 32);
 
 class CPUFeatureSet {
 public:
@@ -166,7 +178,7 @@ public:
     JS_EXPORT_PRIVATE static CPUFeatureSet host();
 
 private:
-    static constexpr uint32_t allBits = static_cast<uint32_t>((1ull << numberOfCPUFeatures) - 1);
+    static constexpr uint32_t allBits = static_cast<uint32_t>((1ull << maxNumberOfCPUFeatures) - 1);
 
     explicit constexpr CPUFeatureSet(uint32_t bits)
         : m_bits(bits)

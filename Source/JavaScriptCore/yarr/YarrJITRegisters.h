@@ -38,11 +38,10 @@ namespace Yarr {
 
 enum class YarrRegisters { DefaultRegisters, AllocatedRegisters };
 
-struct YarrJITDefaultRegisters {
-public:
+#if JSC_KNOWS_ARM64
+struct YarrJITDefaultRegistersARM64 {
     static constexpr YarrRegisters registersAssignments = YarrRegisters::DefaultRegisters;
 
-#if CPU(ARM64)
     // Argument registers
     static constexpr GPRReg input = ARM64Registers::x0;
     static constexpr GPRReg index = ARM64Registers::x1;
@@ -82,7 +81,13 @@ public:
     static constexpr FPRReg vectorScratch1 = ARM64Registers::q21;
     static constexpr FPRReg vectorScratch2 = ARM64Registers::q22;
     static constexpr FPRReg vectorScratch3 = ARM64Registers::q23;
-#elif CPU(X86_64)
+};
+#endif
+
+#if JSC_KNOWS_X86_64
+struct YarrJITDefaultRegistersX86_64 {
+    static constexpr YarrRegisters registersAssignments = YarrRegisters::DefaultRegisters;
+
     // Argument registers
     static constexpr GPRReg input = X86Registers::edi;
     static constexpr GPRReg index = X86Registers::esi;
@@ -121,7 +126,13 @@ public:
     static constexpr FPRReg vectorScratch1 = X86Registers::xmm10;
     static constexpr FPRReg vectorScratch2 = X86Registers::xmm11;
     static constexpr FPRReg vectorScratch3 = X86Registers::xmm12;
-#elif CPU(RISCV64)
+};
+#endif
+
+#if CPU(RISCV64)
+struct YarrJITDefaultRegistersRISCV64 {
+    static constexpr YarrRegisters registersAssignments = YarrRegisters::DefaultRegisters;
+
     // Argument registers
     static constexpr GPRReg input = RISCV64Registers::x10;
     static constexpr GPRReg index = RISCV64Registers::x11;
@@ -142,8 +153,18 @@ public:
 
     static constexpr GPRReg returnRegister = RISCV64Registers::x10;
     static constexpr GPRReg returnRegister2 = RISCV64Registers::x11;
-#endif
 };
+#endif
+
+#include "TargetCPUBegin.h"
+#if CPU(ARM64)
+using YarrJITDefaultRegisters = YarrJITDefaultRegistersARM64;
+#elif CPU(X86_64)
+using YarrJITDefaultRegisters = YarrJITDefaultRegistersX86_64;
+#elif CPU(RISCV64)
+using YarrJITDefaultRegisters = YarrJITDefaultRegistersRISCV64;
+#endif
+#include "TargetCPUEnd.h"
 
 #if ENABLE(YARR_JIT_REGEXP_TEST_INLINE)
 class YarrJITRegisters {

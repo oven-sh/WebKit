@@ -120,51 +120,9 @@ public:
     static constexpr bool supportsFloatingPointRounding(CPUFeatureSet) { return true; }
     static constexpr bool supportsFloat16(CPUFeatureSet) { return false; }
 
-    enum RelationalCondition {
-        Equal = Assembler::ConditionEQ,
-        NotEqual = Assembler::ConditionNE,
-        Above = Assembler::ConditionGTU,
-        AboveOrEqual = Assembler::ConditionGEU,
-        Below = Assembler::ConditionLTU,
-        BelowOrEqual = Assembler::ConditionLEU,
-        GreaterThan = Assembler::ConditionGT,
-        GreaterThanOrEqual = Assembler::ConditionGE,
-        LessThan = Assembler::ConditionLT,
-        LessThanOrEqual = Assembler::ConditionLE,
-    };
-
-    static constexpr RelationalCondition invert(RelationalCondition cond)
-    {
-        return static_cast<RelationalCondition>(Assembler::invert(static_cast<Assembler::Condition>(cond)));
-    }
-
-    enum ResultCondition {
-        Carry, // <- not implemented
-        Overflow,
-        Signed,
-        PositiveOrZero,
-        Zero,
-        NonZero,
-    };
-
     enum ZeroCondition {
         IsZero,
         IsNonZero,
-    };
-
-    enum DoubleCondition {
-        DoubleEqualAndOrdered,
-        DoubleNotEqualAndOrdered,
-        DoubleGreaterThanAndOrdered,
-        DoubleGreaterThanOrEqualAndOrdered,
-        DoubleLessThanAndOrdered,
-        DoubleLessThanOrEqualAndOrdered,
-        DoubleEqualOrUnordered,
-        DoubleNotEqualOrUnordered,
-        DoubleGreaterThanOrUnordered,
-        DoubleGreaterThanOrEqualOrUnordered,
-        DoubleLessThanOrUnordered,
-        DoubleLessThanOrEqualOrUnordered,
     };
 
     static constexpr RegisterID stackPointerRegister = RISCV64Registers::sp;
@@ -3276,7 +3234,6 @@ public:
         return branchFP<64>(DoubleEqualOrUnordered, reg, fpTempRegister);
     }
 
-    enum BranchTruncateType { BranchIfTruncateFailed, BranchIfTruncateSuccessful };
     Jump branchTruncateDoubleToInt32(FPRegisterID src, RegisterID dest, BranchTruncateType branchType = BranchIfTruncateFailed)
     {
         auto temp = temps<Data>();

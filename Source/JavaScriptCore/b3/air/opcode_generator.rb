@@ -716,10 +716,11 @@ $runTimeArchs = {
     "ARM64_SHA3" => "ARM64",
     "X86_64_AVX" => "X86_64"
 }
-$runTimeArchQueries = {
-    "ARM64_LSE" => "supportsLSE",
-    "ARM64_SHA3" => "supportsSHA3",
-    "X86_64_AVX" => "supportsAVX"
+$archsOfTarget = [ "X86", "X86_64", "ARM64" ]
+$runTimeArchFeatures = {
+    "ARM64_LSE" => "LSE",
+    "ARM64_SHA3" => "SHA3",
+    "X86_64_AVX" => "AVX"
 }
 
 # A form of a run-time arch is valid when the CPU the code is generated for has the feature,
@@ -727,19 +728,16 @@ $runTimeArchQueries = {
 def writeRunTimeArchQueries(outp)
     $runTimeArchs.each_pair {
         | arch, compileTimeArch |
-        outp.puts "inline bool is#{arch}(CPUFeatureSet features)"
+        outp.puts "template<typename Target = B3Target>"
+        outp.puts "ALWAYS_INLINE bool is#{arch}(CPUFeatureSet features)"
         outp.puts "{"
-        outp.puts "#if CPU(#{compileTimeArch})"
-        outp.puts "return MacroAssembler::#{$runTimeArchQueries[arch]}(features);"
-        outp.puts "#else"
-        outp.puts "UNUSED_PARAM(features);"
-        outp.puts "return false;"
-        outp.puts "#endif"
+        outp.puts "return Target::is#{compileTimeArch}() && features.contains(CPUFeature::#{$runTimeArchFeatures[arch]});"
         outp.puts "}"
     }
 end
 
-def beginArchs(outp, archs)
+# A generated function has a type named Target in scope. Where it is a template parameter, the preprocessor does not know the CPU.
+def beginArchs(outp, archs, isCPUKnownToPreprocessor = true)
     return unless archs
     if archs.empty?
         outp.puts "#if 0"
@@ -754,7 +752,7 @@ def beginArchs(outp, archs)
             compileTime << arch
         end
     }
-    if compileTime.empty?
+    if compileTime.empty? or not isCPUKnownToPreprocessor
         outp.puts("#if 1")
     else
         outp.puts("#if " + compileTime.map {
@@ -764,7 +762,7 @@ def beginArchs(outp, archs)
     end
     outp.puts("if (" + archs.map {
                   | arch |
-                  $runTimeArchs.has_key?(arch) ? "is#{arch}(features)" : "is#{arch}()"
+                  $runTimeArchs.has_key?(arch) ? "is#{arch}<Target>(features)" : (!isCPUKnownToPreprocessor && $archsOfTarget.include?(arch) ? "Target::is#{arch}()" : "is#{arch}()")
               }.join(" || ") + ") {")
 end
 
@@ -774,6 +772,19 @@ def endArchs(outp, archs)
     outp.puts "#endif"
 end
 
+def beginQueryOfEitherCPU(outp, name, type, parameter)
+    outp.puts "#if JSC_COMPILES_FOR_THIS_CPU"
+    outp.puts "bool Inst::#{name}(#{type} #{parameter})"
+    outp.puts "{"
+    outp.puts "if (auto* phases = phasesOfOtherCPU()) [[unlikely]]"
+    outp.puts "return phases->#{name}(*this, #{parameter});"
+    outp.puts "#else"
+    outp.puts "bool Inst::#{name}OnOtherCPU(#{type} #{parameter})"
+    outp.puts "{"
+    outp.puts "#endif"
+    outp.puts "using Target [[maybe_unused]] = B3Target;"
+end
+
 def opcodesWithAttribute(attribute, value)
     $opcodes.values.select {
         | opcode |
@@ -781,13 +792,13 @@ def opcodesWithAttribute(attribute, value)
     }
 end
 
-def writeTrueCases(outp, opcodes)
+def writeTrueCases(outp, opcodes, result = "true")
     return if opcodes.empty?
     opcodes.each {
         | opcode |
         outp.puts "case Opcode::#{opcode.name}:"
     }
-    outp.puts "return true;"
+    outp.puts "return #{result};"
 end
 
 def writeOpcodePredicate(outp, name)
@@ -918,8 +929,8 @@ writeH("OpcodeUtils") {
 
     writeRunTimeArchQueries(outp)
 
-    outp.puts "template<typename... Arguments>"
-    outp.puts "ALWAYS_INLINE bool isValidForm(CPUFeatureSet features, Opcode opcode, Arguments... arguments)"
+    outp.puts "template<typename Target, typename... Arguments>"
+    outp.puts "ALWAYS_INLINE bool isValidFormOn(CPUFeatureSet features, Opcode opcode, Arguments... arguments)"
     outp.puts "{"
     outp.puts "UNUSED_PARAM(features);"
     outp.puts "Arg::Kind kinds[sizeof...(Arguments)] = { arguments... };"
@@ -952,7 +963,7 @@ writeH("OpcodeUtils") {
                     
                     notCustom = (not form.kinds.detect { | kind | kind.custom })
                     if notCustom
-                        beginArchs(outp, form.archs)
+                        beginArchs(outp, form.archs, false)
                         outp.puts "OPGEN_RETURN(true);"
                         endArchs(outp, form.archs)
                     end
@@ -970,6 +981,12 @@ writeH("OpcodeUtils") {
     outp.puts "break;"
     outp.puts "}"
     outp.puts "return false; "
+    outp.puts "}"
+
+    outp.puts "template<typename... Arguments>"
+    outp.puts "ALWAYS_INLINE bool isValidForm(CPUFeatureSet features, Opcode opcode, Arguments... arguments)"
+    outp.puts "{"
+    outp.puts "return isValidFormOn<B3Target>(features, opcode, arguments...);"
     outp.puts "}"
 
     outp.puts "inline bool isDefinitelyTerminal(Opcode opcode)"
@@ -1020,9 +1037,7 @@ writeH("OpcodeUtils") {
 
     writeOpcodePredicate(outp, "preservesFlags") {
         writeTrueCases(outp, opcodesWithAttribute(:preservesFlags, :everywhere))
-        outp.puts "#if CPU(ARM64)"
-        writeTrueCases(outp, opcodesWithAttribute(:preservesFlags, :arm64))
-        outp.puts "#endif"
+        writeTrueCases(outp, opcodesWithAttribute(:preservesFlags, :arm64), "isARM64()")
     }
 
     writeOpcodePredicate(outp, "accessesMemoryFirst") {
@@ -1090,6 +1105,7 @@ writeH("OpcodeGenerated") {
     outp.puts "#undef LoadFence"
     outp.puts "#undef MemoryFence"
 
+    outp.puts "#if JSC_COMPILES_FOR_THIS_CPU"
     outp.puts "namespace WTF {"
     outp.puts "void printInternal(PrintStream& out, JSC::B3::Air::Opcode opcode)"
     outp.puts "{"
@@ -1104,7 +1120,9 @@ writeH("OpcodeGenerated") {
     outp.puts "    RELEASE_ASSERT_NOT_REACHED();"
     outp.puts "}"
     outp.puts "} // namespace WTF"
+    outp.puts "#endif"
     outp.puts "namespace JSC { namespace B3 { namespace Air {"
+    outp.puts "#if JSC_COMPILES_FOR_THIS_CPU"
     
     outp.puts "const uint8_t g_formTable[#{$opcodes.size * formTableWidth}] = {"
     $opcodes.values.each {
@@ -1155,8 +1173,10 @@ writeH("OpcodeGenerated") {
     outp.puts "}"
     outp.puts "}"
     
-    outp.puts "bool Inst::isValidForm(CPUFeatureSet features)"
-    outp.puts "{"
+    outp.puts "#endif // JSC_COMPILES_FOR_THIS_CPU"
+    outp.puts "#include \"TargetCPUBegin.h\""
+
+    beginQueryOfEitherCPU(outp, "isValidForm", "CPUFeatureSet", "features")
     outp.puts "UNUSED_PARAM(features);"
     outp.puts "auto args = this->args();"
     matchInstOverloadForm(outp, :safe, "this") {
@@ -1178,22 +1198,22 @@ writeH("OpcodeGenerated") {
                     outp.puts "if (!args[#{index}].tmp().is#{arg.bank}P())"
                     outp.puts "OPGEN_RETURN(false);"
                 when "Imm"
-                    outp.puts "if (!Arg::isValidImmForm(args[#{index}].value()))"
+                    outp.puts "if (!Arg::isValidImmForm<Target>(args[#{index}].value()))"
                     outp.puts "OPGEN_RETURN(false);"
                 when "BitImm"
-                    outp.puts "if (!Arg::isValidBitImmForm(args[#{index}].value()))"
+                    outp.puts "if (!Arg::isValidBitImmForm<Target>(args[#{index}].value()))"
                     outp.puts "OPGEN_RETURN(false);"
                 when "BitImm64"
-                    outp.puts "if (!Arg::isValidBitImm64Form(args[#{index}].value()))"
+                    outp.puts "if (!Arg::isValidBitImm64Form<Target>(args[#{index}].value()))"
                     outp.puts "OPGEN_RETURN(false);"
                 when "FPImm32"
-                    outp.puts "if (!Arg::isValidFPImm32Form(args[#{index}].value()))"
+                    outp.puts "if (!Arg::isValidFPImm32Form<Target>(args[#{index}].value()))"
                     outp.puts "OPGEN_RETURN(false);"
                 when "FPImm64"
-                    outp.puts "if (!Arg::isValidFPImm64Form(args[#{index}].value()))"
+                    outp.puts "if (!Arg::isValidFPImm64Form<Target>(args[#{index}].value()))"
                     outp.puts "OPGEN_RETURN(false);"
                 when "FPImm128"
-                    outp.puts "if (!Arg::isValidFPImm128Form(args[#{index}].asV128()))"
+                    outp.puts "if (!Arg::isValidFPImm128Form<Target>(args[#{index}].asV128()))"
                     outp.puts "OPGEN_RETURN(false);"
                 when "SimpleAddr"
                     outp.puts "if (!args[#{index}].ptr().isGP())"
@@ -1203,7 +1223,7 @@ writeH("OpcodeGenerated") {
                         outp.puts "if (args[#{index}].isStack() && args[#{index}].stackSlot()->isSpill())"
                         outp.puts "OPGEN_RETURN(false);"
                     end
-                    outp.puts "if (!Arg::isValidAddrForm(this->kind.opcode, args[#{index}].offset()))"
+                    outp.puts "if (!Arg::isValidAddrForm<Target>(this->kind.opcode, args[#{index}].offset()))"
                     outp.puts "OPGEN_RETURN(false);"
                 when "ExtendedOffsetAddr"
                     if arg.role == "UA"
@@ -1211,13 +1231,13 @@ writeH("OpcodeGenerated") {
                         outp.puts "OPGEN_RETURN(false);"
                     end
                 when "Index"
-                    outp.puts "if (!Arg::isValidIndexForm(args[#{index}].scale(), args[#{index}].offset(), #{arg.widthCode}))"
+                    outp.puts "if (!Arg::isValidIndexForm<Target>(args[#{index}].scale(), args[#{index}].offset(), #{arg.widthCode}))"
                     outp.puts "OPGEN_RETURN(false);"
                 when "PreIndex"
-                    outp.puts "if (!Arg::isValidIncrementIndexForm(args[#{index}].offset()))"
+                    outp.puts "if (!Arg::isValidIncrementIndexForm<Target>(args[#{index}].offset()))"
                     outp.puts "OPGEN_RETURN(false);"
                 when "PostIndex"
-                    outp.puts "if (!Arg::isValidIncrementIndexForm(args[#{index}].offset()))"
+                    outp.puts "if (!Arg::isValidIncrementIndexForm<Target>(args[#{index}].offset()))"
                     outp.puts "OPGEN_RETURN(false);"
                 when "BigImm"
                 when "RelCond"
@@ -1241,8 +1261,7 @@ writeH("OpcodeGenerated") {
     outp.puts "return false;"
     outp.puts "}"
 
-    outp.puts "bool Inst::admitsStack(unsigned argIndex)"
-    outp.puts "{"
+    beginQueryOfEitherCPU(outp, "admitsStack", "unsigned", "argIndex")
     outp.puts "auto args = this->args();"
     outp.puts "switch (kind.opcode) {"
     $opcodes.values.each {
@@ -1384,6 +1403,9 @@ writeH("OpcodeGenerated") {
     outp.puts "return false;"
     outp.puts "}"
 
+    outp.puts "#include \"TargetCPUEnd.h\""
+    outp.puts "#if JSC_COMPILES_FOR_THIS_CPU"
+
     outp.puts "bool Inst::admitsExtendedOffsetAddr(unsigned argIndex)"
     outp.puts "{"
     outp.puts "switch (kind.opcode) {"
@@ -1499,8 +1521,12 @@ writeH("OpcodeGenerated") {
     outp.puts "}"
     outp.puts "}"
     
+    outp.puts "#endif // JSC_COMPILES_FOR_THIS_CPU"
+    outp.puts "#include \"TargetCPUBegin.h\""
+
     outp.puts "CCallHelpers::Jump Inst::generate(CCallHelpers& jit, GenerationContext& context)"
     outp.puts "{"
+    outp.puts "using Target [[maybe_unused]] = B3Target;"
     outp.puts "auto args = this->args();"
     outp.puts "UNUSED_PARAM(jit);"
     outp.puts "UNUSED_PARAM(context);"
@@ -1577,6 +1603,7 @@ writeH("OpcodeGenerated") {
     outp.puts "return result;"
     outp.puts "}"
 
+    outp.puts "#include \"TargetCPUEnd.h\""
     outp.puts "} } } // namespace JSC::B3::Air"
 
     outp.puts "#pragma pop_macro(\"RotateLeft32\")"

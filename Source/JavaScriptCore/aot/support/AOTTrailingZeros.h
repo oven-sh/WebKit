@@ -7,17 +7,16 @@
 
 #if ENABLE(AOT)
 
-#include "CCallHelpers.h"
+#include "AOTTargetAssembler.h"
 
 namespace JSC { namespace AOT {
 
 ALWAYS_INLINE void countTrailingZerosOfNonZero(CCallHelpers& jit, GPRReg bits, GPRReg count)
 {
-#if CPU(X86_64)
-    jit.m_assembler.tzcntq_rr(bits, count);
-#else
-    jit.countTrailingZeros64(bits, count);
-#endif
+    if (isX86_64())
+        jit.x86Assembler().tzcntq_rr(bits, count);
+    else
+        jit.countTrailingZeros64(bits, count);
 }
 
 } } // namespace JSC::AOT

@@ -27,13 +27,13 @@ inline constexpr uint32_t noClosureNumber = UINT32_MAX;
 
 void loadSlimClosureWord(StubAssembler&, GPRReg closure, GPRReg word);
 
-static_assert(exists(newClosure(0)) && exists(newClosure(ClosureRequest::maxNumberOfCaptures)) && !exists(newClosure(ClosureRequest::maxNumberOfCaptures + 1)));
+static_assert(holdsOnEachCPU([](Architecture cpu) { return existsOn(cpu, newClosure(0)) && existsOn(cpu, newClosure(ClosureRequest::maxNumberOfCaptures.on(cpu))) && !existsOn(cpu, newClosure(ClosureRequest::maxNumberOfCaptures.on(cpu) + 1)); }));
 static_assert(exists(newSlimClosure(0, 0)) && exists(newSlimClosure(numberOfSlimClosureKinds - 1, ClosureRequest::maxSlimClosureCaptures)));
 static_assert(!exists(newSlimClosure(numberOfSlimClosureKinds, 0)) && !exists(newSlimClosure(0, ClosureRequest::maxSlimClosureCaptures + 1)));
 static_assert(exists(newSlimClosureInFrame(0, 0)) && exists(newSlimClosureInFrame(numberOfSlimClosureKinds - 1, ClosureRequest::maxSlimClosureCaptures)));
 static_assert(!exists(newSlimClosureInFrame(numberOfSlimClosureKinds, 0)) && !exists(newSlimClosureInFrame(0, ClosureRequest::maxSlimClosureCaptures + 1)));
 static_assert(exists(makeClosureOfField(0, false)) && exists(makeClosureOfField(numberOfSlimClosureKinds - 1, true)) && exists(makeClosureOfFieldOverEnvironment(numberOfSlimClosureKinds - 1)) && !exists(makeClosureOfField(0, true).withCount(3)));
-static_assert(exists(changedClosureHasNumber(ChangedClosure::Full).withOperandRegister(allocatableGPRs.back())) && exists(numberOfChangedClosure().withOperandRegister(allocatableGPRs.back())) && !exists(changedClosureHasNumber(ChangedClosure::Slim).withOperandRegister(scratchImmediateGPR)));
+static_assert(holdsOnEachCPU([](Architecture cpu) { return existsOn(cpu, changedClosureHasNumber(ChangedClosure::Full).withOperandRegister(allocatableGPRs.on(cpu).back())) && existsOn(cpu, numberOfChangedClosure().withOperandRegister(allocatableGPRs.on(cpu).back())) && !existsOn(cpu, changedClosureHasNumber(ChangedClosure::Slim).withOperandRegister(scratchImmediateGPR.on(cpu))); }));
 
 } } // namespace JSC::AOT
 

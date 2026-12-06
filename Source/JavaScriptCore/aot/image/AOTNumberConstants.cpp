@@ -332,7 +332,7 @@ static bool isAllowedInPropertyRun(const Typed::Program& program, PropertyKeyID 
 
 bool canBePropertyRun(const Typed::Program& program, std::span<const uint32_t> keys)
 {
-    if (keys.empty() || keys.size() > defaultLimitValue(LimitID::MaxPropertyListNames, hostArchitecture()))
+    if (keys.empty() || keys.size() > defaultLimit(LimitID::MaxPropertyListNames))
         return false;
     Vector<uint32_t, 8> sortedKeys(keys);
     AOT::sort(sortedKeys);
@@ -348,7 +348,7 @@ void ImageNumbersBuilder::numberConstants()
     const Typed::Program& program = inputs.program;
 
     NumberedBuiltinCells builtinCells = numberBuiltinCellsOfImage(inputs, mentions, tables);
-    if (!InstanceLayout::holdsBuiltinCells(builtinCells.cells.size())) {
+    if (!instancePagesOfTarget().holdsBuiltinCells(builtinCells.cells.size())) {
         context.diagnostics().add(InternalError {
             .kind = InternalErrorKind::PlacementCheckFailed,
             .count = static_cast<uint32_t>(builtinCells.cells.size()),

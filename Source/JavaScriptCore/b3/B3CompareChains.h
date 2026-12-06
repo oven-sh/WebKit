@@ -119,7 +119,7 @@ private:
 template<typename Functor>
 inline bool isSelectedAsCompareChain(const Procedure& proc, const Value* condition, const Functor& canBeInternal)
 {
-    if constexpr (!isARM64())
+    if (!isARM64())
         return false;
     return CompareChainMatcher<Functor>(proc, canBeInternal).matches(condition);
 }

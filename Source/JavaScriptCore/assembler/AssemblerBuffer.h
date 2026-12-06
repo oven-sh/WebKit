@@ -371,7 +371,7 @@ namespace JSC {
             return !(m_index & (alignment - 1));
         }
 
-#if !CPU(ARM64)
+#if !CPU(ARM64E)
         void putByteUnchecked(int8_t value) { putIntegralUnchecked(value); }
         void putByte(int8_t value) { putIntegral(value); }
         void putShortUnchecked(int16_t value) { putIntegralUnchecked(value); }
@@ -388,7 +388,7 @@ namespace JSC {
             return m_index;
         }
 
-#if !CPU(ARM64)
+#if !CPU(ARM64E)
         void setCodeSize(size_t index)
         {
             // Warning: Only use this if you know exactly what you are doing.
@@ -467,7 +467,7 @@ namespace JSC {
         //
         // LocalWriter *CANNOT* be mixed with other types of access to AssemblerBuffer.
         // AssemblerBuffer cannot be used until its LocalWriter goes out of scope.
-#if !CPU(ARM64) // If we ever need to use this on arm64e, we would need to make the checksum aware of this.
+#if !CPU(ARM64E) // If we ever need to use this on arm64e, we would need to make the checksum aware of this.
         class LocalWriter {
         public:
             ALWAYS_INLINE LocalWriter(AssemblerBuffer& buffer, unsigned requiredSpace)
@@ -512,9 +512,9 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
             unsigned m_requiredSpace;
 #endif
         };
-#endif // !CPU(ARM64)
+#endif // !CPU(ARM64E)
 
-#if !CPU(ARM64) // If we were to define this on arm64e, we'd need a way to update the hash as we write directly into the buffer.
+#if !CPU(ARM64E) // If we were to define this on arm64e, we'd need a way to update the hash as we write directly into the buffer.
         void* data() const LIFETIME_BOUND { return m_storage.buffer(); }
 #endif
         const void* readOnlyData() const LIFETIME_BOUND { return m_storage.buffer(); }
@@ -537,12 +537,10 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
         void putIntegralUnchecked(IntegralType value)
         {
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
-#if CPU(ARM64)
-            static_assert(sizeof(value) == 4);
 #if ENABLE(JIT_SIGN_ASSEMBLER_BUFFER)
+            static_assert(sizeof(value) == 4);
             uint32_t hash = m_hash.update(value, m_index / sizeof(IntegralType));
             WTF::unalignedStore<uint32_t>(m_hashes.buffer() + m_index, hash);
-#endif
 #endif
             ASSERT(isAvailable(sizeof(IntegralType)));
             WTF::unalignedStore<IntegralType>(m_storage.buffer() + m_index, value);
@@ -581,7 +579,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 #endif
         }
 
-#if !CPU(ARM64)
+#if !CPU(ARM64E)
         friend LocalWriter;
 #endif
         friend LinkBuffer;

@@ -118,20 +118,19 @@ static void boxInt32AndReturn(StubAssembler& jit, GPRReg int32, GPRReg result)
 static void boxResultOfArithmeticAndReturn(StubAssembler& jit, FPRReg number, FPRReg scratchNumber, GPRReg scratch, GPRReg result)
 {
     JumpList notInt32;
-#if CPU(X86_64)
-    constexpr int32_t bitsThatNoInt32Sets = (1 << 22) - 1;
-    ASSERT(noOverlap(result, scratch));
-    jit.moveDoubleTo64(number, result);
-    notInt32.append(jit.branchTest32(CCallHelpers::NonZero, result, TrustedImm32(bitsThatNoInt32Sets)));
-#endif
+    if (isX86_64()) {
+        constexpr int32_t bitsThatNoInt32Sets = (1 << 22) - 1;
+        ASSERT(noOverlap(result, scratch));
+        jit.moveDoubleTo64(number, result);
+        notInt32.append(jit.branchTest32(CCallHelpers::NonZero, result, TrustedImm32(bitsThatNoInt32Sets)));
+    }
     branchIfNotExactInt32(jit, number, scratch, notInt32, scratchNumber);
     boxInt32AndReturn(jit, scratch, result);
     notInt32.link(&jit);
-#if CPU(X86_64)
-    boxDoubleBits(jit, PureDoubleBits::resultOfArithmeticOnBoxedNumbers(result));
-#else
-    boxDouble(jit, PureDouble::resultOfArithmeticOnBoxedNumbers(number), result);
-#endif
+    if (isX86_64())
+        boxDoubleBits(jit, PureDoubleBits::resultOfArithmeticOnBoxedNumbers(result));
+    else
+        boxDouble(jit, PureDouble::resultOfArithmeticOnBoxedNumbers(number), result);
     jit.returnToCaller();
 }
 
@@ -198,17 +197,16 @@ static GPRReg emitInt32RemainderInRegister(StubAssembler& jit, const BinaryRegis
 {
     slow.append(jit.branch32(CCallHelpers::LessThan, registers.left, TrustedImm32(0)));
     slow.append(jit.branch32(CCallHelpers::LessThanOrEqual, registers.right, TrustedImm32(0)));
-#if CPU(X86_64)
-    static_assert(gprOf(StubRegister::R0) == X86Registers::eax && gprOf(StubRegister::A2) == X86Registers::edx);
-    const GPRReg remainder = jit.allocateScratch(StubRegister::A2);
-    jit.x86ConvertToDoubleWord32();
-    jit.x86Div32(registers.right);
-    return remainder;
-#else
+    if (isX86_64()) {
+        static_assert(holdsOnX86_64(gprOf(StubRegister::R0) == X86Registers::eax) && holdsOnX86_64(gprOf(StubRegister::A2) == X86Registers::edx));
+        const GPRReg remainder = jit.allocateScratch(StubRegister::A2);
+        jit.x86ConvertToDoubleWord32();
+        jit.x86Div32(registers.right);
+        return remainder;
+    }
     jit.div32(registers.left, registers.right, registers.scratch);
     jit.multiplySub32(registers.scratch, registers.right, registers.left, registers.scratch);
     return registers.scratch;
-#endif
 }
 
 static void emitInt32Remainder(StubAssembler& jit, const BinaryRegisters& registers, JumpList& slow)
@@ -387,12 +385,12 @@ static Label emitDoubleCase(StubAssembler& jit, const BinaryRegisters& registers
 
 static void emitDoubleToInt32(StubAssembler& jit, FPRReg number, GPRReg result, JumpList& isOutsideInt64)
 {
-#if CPU(ARM64)
-    if (jit.supportsDoubleToInt32ConversionUsingJavaScriptSemantics()) {
-        jit.convertDoubleToInt32UsingJavaScriptSemantics(number, result);
-        return;
+    if (isARM64()) {
+        if (jit.supportsDoubleToInt32ConversionUsingJavaScriptSemantics()) {
+            jit.convertDoubleToInt32UsingJavaScriptSemantics(number, result);
+            return;
+        }
     }
-#endif
     isOutsideInt64.append(jit.branchTruncateDoubleToInt32ViaInt64(number, result));
 }
 

@@ -147,7 +147,7 @@ std::optional<uint32_t> StubBlob::offsetOf(StubKey key) const
 static std::expected<StubBlob, LinkFailure> buildStubBlob(BuildContext& context, const StubCatalog& catalog, const ReachedStubs& reached, PCRelativeReach addressReach)
 {
     StubAssembler jit(catalog.options(), catalog, addressReach);
-    RELEASE_ASSERT(!jit.m_assembler.codeSize());
+    RELEASE_ASSERT(!jit.codeSize());
     for (StubKey body : reached.bodies)
         jit.generate(body);
     jit.linkJumpsBetweenStubs();

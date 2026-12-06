@@ -26,11 +26,9 @@ namespace JSC { namespace AOT {
 
 StubSignature signatureOfNewPromise(StubKey)
 {
-#if CPU(X86_64)
-    return StubSignature::withGPRResult({ }).fillingKeptRegisterInFront(X86Registers::edx);
-#else
+    if (isX86_64())
+        return StubSignature::withGPRResult({ }).fillingKeptRegisterInFront(X86Registers::edx);
     return StubSignature::withGPRResult({ });
-#endif
 }
 
 struct NewPromiseRegisters { GPRReg promise, allocator, scratch; };
@@ -45,15 +43,15 @@ static AssemblyHelpers::FreeListRefill emitAllocatePromise(StubAssembler& jit, c
     slowCases.append(jit.branchTestPtr(CCallHelpers::Zero, allocator));
     auto refill = allocateCellWithLateRefill(jit, promise, allocator, scratch, slowCases);
     jit.load64(Address(instanceGPR, offsetOfPromiseHeader), scratch);
-#if CPU(ARM64)
-    jit.storePair64(scratch, ARM64Registers::zr, promise, TrustedImm32(0));
-    jit.storePair64(ARM64Registers::zr, ARM64Registers::zr, promise, TrustedImm32(JSPromise::offsetOfPacked()));
-#else
-    jit.store64(scratch, Address(promise));
-    jit.store64(TrustedImm32(0), Address(promise, JSObject::butterflyOffset()));
-    jit.store64(TrustedImm32(0), Address(promise, JSPromise::offsetOfPacked()));
-    jit.store64(TrustedImm32(0), Address(promise, JSPromise::offsetOfSlot()));
-#endif
+    if (isARM64()) {
+        jit.storePair64(scratch, ARM64Registers::zr, promise, TrustedImm32(0));
+        jit.storePair64(ARM64Registers::zr, ARM64Registers::zr, promise, TrustedImm32(JSPromise::offsetOfPacked()));
+    } else {
+        jit.store64(scratch, Address(promise));
+        jit.store64(TrustedImm32(0), Address(promise, JSObject::butterflyOffset()));
+        jit.store64(TrustedImm32(0), Address(promise, JSPromise::offsetOfPacked()));
+        jit.store64(TrustedImm32(0), Address(promise, JSPromise::offsetOfSlot()));
+    }
     fenceAfterAllocation(jit);
     return refill;
 }
@@ -73,70 +71,66 @@ StubSignature signatureOfNewPromiseBeforeBody(StubKey key) { return StubSignatur
 
 void generateNewPromiseBeforeBody(StubAssembler& jit)
 {
-#if CPU(X86_64)
-    const GPRReg promise = jit.result();
-    const GPRReg returnAddress = jit.allocateScratch(StubRegister::T13);
-    const GPRReg argumentClobberedByNewPromise = gprOf(promise == gprOf(StubRegister::T11) ? StubRegister::T10 : StubRegister::T11);
-    constexpr int32_t offsetOfReturnAddressOfCaller = sizeof(void*);
-    JumpList resultIsUsedOtherwise;
-    emitBranchUnlessResultIsAwaited(jit, Address(sp, offsetOfReturnAddressOfCaller), { returnAddress, promise, jit.allocateScratch(StubRegister::R0) }, resultIsUsedOtherwise);
-    jit.move(TrustedImm64(JSValue::ValueUndefined), promise);
-    jit.returnToCaller();
+    if (isX86_64()) {
+        const GPRReg promise = jit.result();
+        const GPRReg returnAddress = jit.allocateScratch(StubRegister::T13);
+        const GPRReg argumentClobberedByNewPromise = gprOf(promise == gprOf(StubRegister::T11) ? StubRegister::T10 : StubRegister::T11);
+        constexpr int32_t offsetOfReturnAddressOfCaller = sizeof(void*);
+        JumpList resultIsUsedOtherwise;
+        emitBranchUnlessResultIsAwaited(jit, Address(sp, offsetOfReturnAddressOfCaller), { returnAddress, promise, jit.allocateScratch(StubRegister::R0) }, resultIsUsedOtherwise);
+        jit.move(TrustedImm64(JSValue::ValueUndefined), promise);
+        jit.returnToCaller();
 
-    resultIsUsedOtherwise.link(&jit);
-    JumpList slowCases;
-    auto refill = emitAllocatePromise(jit, { promise, jit.allocateScratch(StubRegister::T9), jit.reuseScratch(StubRegister::R0) }, slowCases);
-    jit.returnToCaller();
+        resultIsUsedOtherwise.link(&jit);
+        JumpList slowCases;
+        auto refill = emitAllocatePromise(jit, { promise, jit.allocateScratch(StubRegister::T9), jit.reuseScratch(StubRegister::R0) }, slowCases);
+        jit.returnToCaller();
 
-    emitLateRefill(jit, refill, slowCases);
-    slowCases.link(&jit);
-    jit.pop(returnAddress);
-    jit.emitFunctionPrologue();
-    jit.preserving({ returnAddress, argumentClobberedByNewPromise }, [&] {
-        jit.callStub(newPromise());
-        jit.move(GPRInfo::returnValueGPR, promise);
-    });
-    jit.emitFunctionEpilogueWithEmptyFrame();
-    jit.farJump(returnAddress, NoPtrTag);
-#else
-    UNUSED_PARAM(jit);
-    RELEASE_ASSERT_NOT_REACHED();
-#endif
+        emitLateRefill(jit, refill, slowCases);
+        slowCases.link(&jit);
+        jit.pop(returnAddress);
+        jit.emitFunctionPrologue();
+        jit.preserving({ returnAddress, argumentClobberedByNewPromise }, [&] {
+            jit.callStub(newPromise());
+            jit.move(GPRInfo::returnValueGPR, promise);
+        });
+        jit.emitFunctionEpilogueWithEmptyFrame();
+        jit.farJump(returnAddress, NoPtrTag);
+    } else
+        RELEASE_ASSERT_NOT_REACHED();
 }
 
 StubSignature signatureOfReturnFulfilledPromise(StubKey) { return StubSignature::withGPRResult({ gprOf(StubRegister::R0) }); }
 
 void generateReturnFulfilledPromise(StubAssembler& jit)
 {
-#if CPU(X86_64)
-    const GPRReg value = jit.clobberOperand(0);
-    const GPRReg promise = jit.allocateScratch(StubRegister::T10);
-    const GPRReg allocator = jit.allocateScratch(StubRegister::T9);
-    const GPRReg scratch = jit.allocateScratch(StubRegister::T11);
-    RELEASE_ASSERT(value == jit.result());
-    emitReturnFulfillmentIfTakenInsteadOfPromise(jit, value, value, { promise, allocator, scratch });
-    JumpList slowCases;
-    auto refill = emitAllocatePromise(jit, { promise, allocator, scratch }, slowCases);
-    Label isAllocated = jit.label();
-    jit.move(TrustedImm64(static_cast<int64_t>(fulfilledPromiseBits)), scratch);
-    jit.store64(value, Address(promise, JSPromise::offsetOfSlot()));
-    jit.store64(scratch, Address(promise, JSPromise::offsetOfPacked()));
-    jit.move(promise, value);
-    jit.returnToCaller();
+    if (isX86_64()) {
+        const GPRReg value = jit.clobberOperand(0);
+        const GPRReg promise = jit.allocateScratch(StubRegister::T10);
+        const GPRReg allocator = jit.allocateScratch(StubRegister::T9);
+        const GPRReg scratch = jit.allocateScratch(StubRegister::T11);
+        RELEASE_ASSERT(value == jit.result());
+        emitReturnFulfillmentIfTakenInsteadOfPromise(jit, value, value, { promise, allocator, scratch });
+        JumpList slowCases;
+        auto refill = emitAllocatePromise(jit, { promise, allocator, scratch }, slowCases);
+        Label isAllocated = jit.label();
+        jit.move(TrustedImm64(static_cast<int64_t>(fulfilledPromiseBits)), scratch);
+        jit.store64(value, Address(promise, JSPromise::offsetOfSlot()));
+        jit.store64(scratch, Address(promise, JSPromise::offsetOfPacked()));
+        jit.move(promise, value);
+        jit.returnToCaller();
 
-    emitLateRefill(jit, refill, slowCases);
-    slowCases.link(&jit);
-    jit.emitFunctionPrologue();
-    jit.preserving({ value }, [&] {
-        jit.callStub(newPromise());
-        jit.move(GPRInfo::returnValueGPR, promise);
-    });
-    jit.emitFunctionEpilogueWithEmptyFrame();
-    jit.jump().linkTo(isAllocated, &jit);
-#else
-    UNUSED_PARAM(jit);
-    RELEASE_ASSERT_NOT_REACHED();
-#endif
+        emitLateRefill(jit, refill, slowCases);
+        slowCases.link(&jit);
+        jit.emitFunctionPrologue();
+        jit.preserving({ value }, [&] {
+            jit.callStub(newPromise());
+            jit.move(GPRInfo::returnValueGPR, promise);
+        });
+        jit.emitFunctionEpilogueWithEmptyFrame();
+        jit.jump().linkTo(isAllocated, &jit);
+    } else
+        RELEASE_ASSERT_NOT_REACHED();
 }
 
 StubSignature signatureOfPromiseThen(StubKey key)
@@ -618,30 +612,27 @@ StubSignature signatureOfReturnAsyncResultInTailPosition(StubKey key)
 
 static void emitLeaveAsyncFrame(StubAssembler& jit, RegistersSavedInAsyncFrame saved)
 {
-#if CPU(X86_64)
-    auto restore = [&](GPRReg reg, int wordsBelowFramePointer) {
-        jit.loadPtr(Address(fp, -wordsBelowFramePointer * static_cast<int>(sizeof(CPURegister))), reg);
-    };
-    switch (saved) {
-    case RegistersSavedInAsyncFrame::None:
-        break;
-    case RegistersSavedInAsyncFrame::RBX:
-        restore(X86Registers::ebx, 1);
-        break;
-    case RegistersSavedInAsyncFrame::R15:
-        restore(X86Registers::r15, 1);
-        break;
-    case RegistersSavedInAsyncFrame::Both:
-        restore(X86Registers::ebx, 2);
-        restore(X86Registers::r15, 1);
-        break;
-    }
-    jit.m_assembler.leave();
-#else
-    UNUSED_PARAM(jit);
-    UNUSED_PARAM(saved);
-    RELEASE_ASSERT_NOT_REACHED();
-#endif
+    if (isX86_64()) {
+        auto restore = [&](GPRReg reg, int wordsBelowFramePointer) {
+            jit.loadPtr(Address(fp, -wordsBelowFramePointer * static_cast<int>(sizeof(CPURegister))), reg);
+        };
+        switch (saved) {
+        case RegistersSavedInAsyncFrame::None:
+            break;
+        case RegistersSavedInAsyncFrame::RBX:
+            restore(X86Registers::ebx, 1);
+            break;
+        case RegistersSavedInAsyncFrame::R15:
+            restore(X86Registers::r15, 1);
+            break;
+        case RegistersSavedInAsyncFrame::Both:
+            restore(X86Registers::ebx, 2);
+            restore(X86Registers::r15, 1);
+            break;
+        }
+        jit.x86Assembler().leave();
+    } else
+        RELEASE_ASSERT_NOT_REACHED();
 }
 
 static void emitReturnAsyncResult(StubAssembler& jit, std::optional<RegistersSavedInAsyncFrame> savedInFrameToLeave, AsyncResult returned)

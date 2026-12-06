@@ -377,30 +377,30 @@ struct Instance : InstanceHeader {
     }
     void didCreateInstanceStructure(BuiltinClassID, Structure*);
 
-    uint8_t* statics() { return reinterpret_cast<uint8_t*>(this) + InstanceLayout::offsetOfStatics(tables().instanceSizes); }
-    const uint8_t* statics() const { return reinterpret_cast<const uint8_t*>(this) + InstanceLayout::offsetOfStatics(tables().instanceSizes); }
-    uint8_t* cards() { return reinterpret_cast<uint8_t*>(this) + InstanceLayout::offsetOfCards(tables().instanceSizes); }
+    uint8_t* statics() { return reinterpret_cast<uint8_t*>(this) + instancePagesOfThisRuntime.offsetOfStatics(tables().instanceSizes); }
+    const uint8_t* statics() const { return reinterpret_cast<const uint8_t*>(this) + instancePagesOfThisRuntime.offsetOfStatics(tables().instanceSizes); }
+    uint8_t* cards() { return reinterpret_cast<uint8_t*>(this) + instancePagesOfThisRuntime.offsetOfCards(tables().instanceSizes); }
     template<typename T> T* tableAt(size_t offsetInInstance) { return reinterpret_cast<T*>(reinterpret_cast<uint8_t*>(this) + offsetInInstance); }
     RememberedSlot<uint32_t>& stringCell(uint32_t number)
     {
         ASSERT(number < tables().instanceSizes.numberOfStringCells);
-        return *reinterpret_cast<RememberedSlot<uint32_t>*>(reinterpret_cast<uint8_t*>(this) + InstanceLayout::offsetOfStringCell(number));
+        return *reinterpret_cast<RememberedSlot<uint32_t>*>(reinterpret_cast<uint8_t*>(this) + instancePagesOfThisRuntime.offsetOfStringCell(number));
     }
     std::span<RememberedSlot<Slot>> siteCaches()
     {
         InstanceSizes sizes = tables().instanceSizes;
-        return { reinterpret_cast<RememberedSlot<Slot>*>(reinterpret_cast<uint8_t*>(this) + InstanceLayout::offsetOfSiteCaches(sizes)), sizes.numberOfSiteCaches };
+        return { reinterpret_cast<RememberedSlot<Slot>*>(reinterpret_cast<uint8_t*>(this) + instancePagesOfThisRuntime.offsetOfSiteCaches(sizes)), sizes.numberOfSiteCaches };
     }
     std::span<SiteAnswers> siteAnswers() { return { reinterpret_cast<SiteAnswers*>(reinterpret_cast<uint8_t*>(this) + InstanceLayout::offsetOfSiteAnswers), InstanceLayout::bytesReservedForSiteAnswers / sizeof(SiteAnswers) }; }
     std::span<uint16_t> indicesOfSiteAnswers()
     {
         InstanceSizes sizes = tables().instanceSizes;
-        return { reinterpret_cast<uint16_t*>(reinterpret_cast<uint8_t*>(this) + InstanceLayout::offsetOfIndicesOfSiteAnswers(sizes)), sizes.numberOfSiteCaches };
+        return { reinterpret_cast<uint16_t*>(reinterpret_cast<uint8_t*>(this) + instancePagesOfThisRuntime.offsetOfIndicesOfSiteAnswers(sizes)), sizes.numberOfSiteCaches };
     }
     std::span<uint32_t> methodTable()
     {
         InstanceSizes sizes = tables().instanceSizes;
-        return { reinterpret_cast<uint32_t*>(reinterpret_cast<uint8_t*>(this) + InstanceLayout::offsetOfMethodTable(sizes)), sizes.sizeOfMethodTable / sizeof(uint32_t) };
+        return { reinterpret_cast<uint32_t*>(reinterpret_cast<uint8_t*>(this) + instancePagesOfThisRuntime.offsetOfMethodTable(sizes)), sizes.sizeOfMethodTable / sizeof(uint32_t) };
     }
 
     static constexpr ptrdiff_t offsetOfReceiverStructureID(Receiver receiver) { return AOT_INSTANCE_PREFIX_OFFSET(collectionStructureIDs) + static_cast<unsigned>(receiver) * static_cast<ptrdiff_t>(sizeof(uint32_t)); }
@@ -429,8 +429,8 @@ struct Instance : InstanceHeader {
     static constexpr ptrdiff_t offsetOfSlotHandlers(SlotHandlerTable);
     static constexpr ptrdiff_t offsetOfAnswerHandlers(AnswerHandlerTable);
 
-    std::span<BoxedCallEntry, StubWords::numberOfBoxedCallEntries> boxedCalls() { return std::span<BoxedCallEntry, StubWords::numberOfBoxedCallEntries> { reinterpret_cast<BoxedCallEntry*>(reinterpret_cast<uint8_t*>(this) + offsetOfBoxedCalls()), StubWords::numberOfBoxedCallEntries }; }
-    static constexpr ptrdiff_t offsetOfBoxedCalls();
+    std::span<BoxedCallEntry, StubWords::numberOfBoxedCallEntries> boxedCalls() { return std::span<BoxedCallEntry, StubWords::numberOfBoxedCallEntries> { reinterpret_cast<BoxedCallEntry*>(reinterpret_cast<uint8_t*>(this) + offsetOfBoxedCalls().onThisCPU()), StubWords::numberOfBoxedCallEntries }; }
+    static constexpr PerCPU<ptrdiff_t> offsetOfBoxedCalls();
     std::span<const MappedCopy*, AllocationWords::numberOfCopiesWithoutFrame> copiesWithoutFrame() { return std::span<const MappedCopy*, AllocationWords::numberOfCopiesWithoutFrame> { reinterpret_cast<const MappedCopy**>(reinterpret_cast<uint8_t*>(this) + InstanceLayout::offsetOfCopiesWithoutFrame), AllocationWords::numberOfCopiesWithoutFrame }; }
     std::span<KeyedValuePlace, KeyedValuePlace::numberOfPlaces> keyedValuePlaces() { return std::span<KeyedValuePlace, KeyedValuePlace::numberOfPlaces> { reinterpret_cast<KeyedValuePlace*>(reinterpret_cast<uint8_t*>(this) + InstanceLayout::offsetOfKeyedValuePlaces), KeyedValuePlace::numberOfPlaces }; }
     static constexpr ptrdiff_t offsetOfAcceptedKindsOfValues = InstanceLayout::offsetOfKeyedValuePlaces + static_cast<ptrdiff_t>(KeyedValuePlace::numberOfPlaces * sizeof(KeyedValuePlace) + KeyedValuePlace::numberOfPlacesPerAccess * sizeof(RestOfPlaceForStores));
@@ -479,12 +479,12 @@ constexpr ptrdiff_t Instance::offsetOfAnswerHandlers(AnswerHandlerTable table)
     return offsetOfSlotHandlers(static_cast<SlotHandlerTable>(numberOfSlotHandlerTables + static_cast<unsigned>(table)));
 }
 
-constexpr ptrdiff_t Instance::offsetOfBoxedCalls()
+constexpr PerCPU<ptrdiff_t> Instance::offsetOfBoxedCalls()
 {
-#if AOT_BOXED_CALLS_LIE_OUTSIDE_INSTANCE
-    return InstanceLayout::offsetOfBoxedCalls;
+#if defined(BUN_HARDENED)
+    return PerCPU { InstanceLayout::offsetOfBoxedCalls };
 #else
-    return AOT_INSTANCE_OFFSET(stubs.boxedCalls);
+    return { roundUpToMultipleOf<sizeof(BoxedCallEntry)>(sizeof(Instance)), InstanceLayout::offsetOfBoxedCalls };
 #endif
 }
 
@@ -501,19 +501,18 @@ static_assert(AOT_INSTANCE_OFFSET(defaultCollator) < InstanceLayout::offsetOfWor
 #else
 static_assert(!OBJECT_OFFSETOF(InstanceHeader, runtimeTable));
 #endif
-#if AOT_BOXED_CALLS_LIE_OUTSIDE_INSTANCE
 static_assert(UINT8_MAX * sizeof(BoxedCallEntry) <= InstanceLayout::bytesReservedForBoxedCalls);
 static_assert(InstanceLayout::offsetOfBoxedCalls < 0
     ? InstanceLayout::offsetOfBoxedCalls + static_cast<ptrdiff_t>(InstanceLayout::bytesReservedForBoxedCalls + sizeof(InstancePrefix)) <= 0
     : static_cast<ptrdiff_t>(sizeof(Instance)) <= InstanceLayout::offsetOfBoxedCalls);
-#endif
+static_assert(Instance::offsetOfBoxedCalls().onX86_64 + static_cast<ptrdiff_t>(UINT8_MAX * sizeof(BoxedCallEntry)) <= static_cast<ptrdiff_t>(32 * KB) || Instance::offsetOfBoxedCalls().onX86_64 == InstanceLayout::offsetOfBoxedCalls);
 static_assert(OBJECT_OFFSETOF(InstanceHeader, globalObject) <= 128);
 static_assert(AOT_INSTANCE_PREFIX_OFFSET(newArrayWithContiguousHeader) >= -128, "On x86-64, a one-byte displacement reaches 128 bytes below the instance.");
 static_assert(sizeof(Instance) <= 32 * KB, "On ARM64, the immediate offset of a 64-bit load reaches 32 KB.");
 static_assert(AOT_INSTANCE_OFFSET(propertyCaches.hashedSlots) <= 504, "On ARM64, the immediate offset of a load of a pair reaches 504 bytes.");
-static_assert(sizeof(Instance) <= InstanceLayout::offsetOfTablesAboveInstance);
-static_assert(InstanceLayout::offsetOfLoopPollPage() < 0 || sizeof(Instance) <= static_cast<size_t>(InstanceLayout::offsetOfLoopPollPage()), "On ARM64 the loop poll page lies behind the instance, where one load reaches it.");
-static_assert(sizeof(InstancePrefix) + InstanceLayout::bytesReservedForLoopPollPage <= InstanceLayout::bytesReservedForPrefixAndPollPage);
+static_assert(sizeof(Instance) <= instancePagesOfThisRuntime.offsetOfTablesAboveInstance());
+static_assert(instancePagesOfThisRuntime.offsetOfLoopPollPage() < 0 || sizeof(Instance) <= static_cast<size_t>(instancePagesOfThisRuntime.offsetOfLoopPollPage()), "On ARM64 the loop poll page lies behind the instance, where one load reaches it.");
+static_assert(sizeof(InstancePrefix) + instancePagesOfThisRuntime.bytesReservedForLoopPollPage() <= instancePagesOfThisRuntime.bytesReservedForPrefixAndPollPage());
 static_assert(sizeof(InstancePrefix) <= 32 * KB);
 static_assert(sizeof(RememberedSlot<uint32_t>) == InstanceLayout::sizeOfStringCell);
 static_assert(Instance::offsetOfAcceptedKindsOfValues + static_cast<ptrdiff_t>(AcceptedKindOfValue::numberOfEntries * sizeof(AcceptedKindOfValue)) <= InstanceLayout::offsetOfKeyedValuePlaces + static_cast<ptrdiff_t>(InstanceLayout::bytesReservedForKeyedValuePlaces));

@@ -1,4 +1,5 @@
 # An expression of the compiler's half that aot/image/AOTRuntimeFacts.def cannot evaluate, and what holds its value instead. aot/image/generator/runtime-facts.ts reads the part in front of the bar.
+# With the name of a file in front, it is left out where that file names it.
 AOT_INSTANCE_OFFSET(allocation.inlineAllocations[kind].allocator) | `kind` is a variable; the first element's two offsets and sizeof(InlineAllocationData) are among the facts
 AOT_INSTANCE_OFFSET(allocation.inlineAllocations[kind].header) | `kind` is a variable; the first element's two offsets and sizeof(InlineAllocationData) are among the facts
 Extension::offsetOfGranuleBits() | a nested type; spelled in a static_assert alone, which holds it to offsetOfExtensionGranuleBits
@@ -35,8 +36,25 @@ Storage::offsetOfLimit() | a name that a function gives to StringBuilderStorage,
 Storage::offsetOfNextFree() | a name that a function gives to StringBuilderStorage, whose offsetOfNextFree() is among the facts
 Storage::offsetOfPosition() | a name that a function gives to StringBuilderStorage, whose offsetOfPosition() is among the facts
 DirectArguments::storageOffset() | no constant expression; it is sizeof(DirectArguments) rounded up, which is among the facts
-EntryFrame::vmEntryRecordOffset() | no constant expression: the interpreter's assembly works it out of sizeof(VMEntryRecord), which is among the facts, and of the registers that the architecture saves
 JSMap::offsetOfDeletedPrefix() | no constant expression; OBJECT_OFFSETOF(JSMap, m_deletedPrefix) is among the facts
 JSMap::offsetOfStorage() | no constant expression; OBJECT_OFFSETOF(JSMap, m_storage) is among the facts
 JSSet::offsetOfStorage() | no constant expression; OBJECT_OFFSETOF(JSSet, m_storage) is among the facts
 WeakMapBucket<WeakMapBucketDataKeyValue>::offsetOfValue() | no constant expression; the bucket's offsetOfKey() and size are among the facts
+AOTAsyncAwaitConditions.h: OBJECT_OFFSETOF(VM, m_asyncContextTrackingEnabled) | for the run time's own test of the condition; the stubs read RuntimeLayout
+AOTThisAllocationInlines.h: OBJECT_OFFSETOF(Heap, cellSpace) | for the interpreter's assembly
+AOTThisAllocationInlines.h: OBJECT_OFFSETOF(VM, heap) | for the interpreter's assembly
+B3LowerMacros.cpp: MarkedSpace::largeCutoff | allocates structs and arrays of WebAssembly, and BBQ compiles the modules of an image that have such types
+Location::asGlobalOffset() | a member function of the compiler
+Location::asStackArgumentOffset() | a member function of the compiler
+Location::asStackOffset() | a member function of the compiler
+ParenContext::beginOffset() | a type of the generator, which only generated code reads
+ParenContext::matchAmountOffset() | a type of the generator, which only generated code reads
+ParenContext::nextOffset() | a type of the generator, which only generated code reads
+ParenContext::returnAddressOffset() | a type of the generator, which only generated code reads
+Entry::offsetOfEpoch() | an entry of MegamorphicCache, which only code of the JITs reads
+Entry::offsetOfHolder() | an entry of MegamorphicCache, which only code of the JITs reads
+Entry::offsetOfOffset() | an entry of MegamorphicCache, which only code of the JITs reads
+Entry::offsetOfStructureID() | an entry of MegamorphicCache, which only code of the JITs reads
+Entry::offsetOfUid() | an entry of MegamorphicCache, which only code of the JITs reads
+MarkedSpace::s_sizeClassForSizeStep | a table of the process; code for an image has MarkedSpace::sizeClassesFor()
+BaselineJITData::offsetOfGlobalObject() | only code of the baseline JIT has such data

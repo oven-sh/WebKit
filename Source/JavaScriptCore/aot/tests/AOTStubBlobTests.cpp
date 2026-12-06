@@ -53,10 +53,10 @@ using EntrySet = WTF::BitSet<numberOfEntries>;
 
 static constexpr GPRReg R0 = gprOf(StubRegister::R0);
 static constexpr GPRReg A2 = gprOf(StubRegister::A2);
-static constexpr GPRReg A3 = gprOf(StubRegister::A3);
-static constexpr GPRReg T9 = gprOf(StubRegister::T9);
-static constexpr GPRReg T12 = gprOf(StubRegister::T12);
-static constexpr GPRReg T13 = gprOf(StubRegister::T13);
+static constexpr GPRReg A3 = valueOn(hostArchitecture(), gprOf(StubRegister::A3));
+static constexpr GPRReg T9 = valueOn(hostArchitecture(), gprOf(StubRegister::T9));
+static constexpr GPRReg T12 = valueOn(hostArchitecture(), gprOf(StubRegister::T12));
+static constexpr GPRReg T13 = valueOn(hostArchitecture(), gprOf(StubRegister::T13));
 
 static constexpr std::array stepChecks { GeneratorStepCheck::IsUnmodifiedGenerator, GeneratorStepCheck::IsGenerator, GeneratorStepCheck::IsUnmodified, GeneratorStepCheck::None };
 static_assert(stepChecks.size() == descriptorOf(StubFamily::StepGenerator).numberOfForms);
@@ -155,7 +155,7 @@ static bool refersOnceBy(const StubCatalog& catalog, StubKey from, StubKey targe
 
 static RegisterSet withoutMacroScratch(RegisterSet registers)
 {
-    return registers.exclude(RegisterSet::macroClobberedGPRs()).exclude(RegisterSet::macroClobberedFPRs());
+    return registers.exclude(TargetRegisters::macroClobberedGPRs()).exclude(TargetRegisters::macroClobberedFPRs());
 }
 
 static RegisterSet setOf(std::initializer_list<GPRReg> registers)
@@ -530,14 +530,14 @@ static void checkSubstringSummary(const StubCatalog& catalog)
 {
     const StubSummary& summary = catalog.summaryOf(substring());
     AOT_TEST_CHECK(summary.clobbered.subsumes(setOf({ R0, T9, T11, T12, T13, gprOf(isARM64() ? StubRegister::T14 : StubRegister::T10) })));
-    for (GPRReg reg : { A1, A2, A3 })
+    for (GPRReg reg : std::initializer_list<GPRReg> { A1, A2, A3 })
         AOT_TEST_CHECK(!containsRegister(summary.clobbered, reg));
 }
 
 static void checkTextSearchSummary(const StubCatalog& catalog)
 {
     const StubSummary& summary = catalog.summaryOf(findText8());
-    for (GPRReg reg : { A2, A3, gprOf(StubRegister::A4) })
+    for (GPRReg reg : std::initializer_list<GPRReg> { A2, A3, gprOf(StubRegister::A4) })
         AOT_TEST_CHECK(containsRegister(summary.clobbered, reg));
 }
 
@@ -552,7 +552,7 @@ static void checkArrayCreationSummary(const StubCatalog& catalog, StubKey key, c
 static void checkArraySummaries(const StubCatalog& catalog)
 {
     constexpr std::array creationFamilies { StubFamily::ArrayLiteral, StubFamily::NewEmptyArray, StubFamily::NewEmptyArrayWithCapacity };
-    constexpr unsigned maxCount = descriptorOf(StubFamily::ArrayLiteral).maxCount;
+    constexpr unsigned maxCount = valueOn(hostArchitecture(), descriptorOf(StubFamily::ArrayLiteral).maxCount);
     const StubSignature& largestLiteral = catalog.summaryOf(arrayLiteral(maxCount)).signature;
     AOT_TEST_CHECK(largestLiteral.numberOfOperands == maxCount);
     for (StubKey key : allStubKeys()) {
@@ -576,13 +576,13 @@ static void checkEqualitySummaries(const StubCatalog& catalog)
 {
     for (StubKey strictEqual : { equal(true), strictEqualInFlags() }) {
         const RegisterSet& clobberedByStrictEqual = catalog.summaryOf(strictEqual).clobbered;
-        for (GPRReg reg : { A1, A2, A3, T13, gprOf(StubRegister::T14) })
+        for (GPRReg reg : std::initializer_list<GPRReg> { A1, A2, A3, T13, gprOf(StubRegister::T14) })
             AOT_TEST_CHECK(!containsRegister(clobberedByStrictEqual, reg));
     }
 
     const StubSummary& stringEquality = catalog.summaryOf(stringsAreEqual());
     AOT_TEST_CHECK(stringEquality.signature.operands[0] == Reg(T11) && stringEquality.signature.operands[1] == Reg(T12));
-    for (GPRReg operand : { T11, T12 })
+    for (GPRReg operand : std::initializer_list<GPRReg> { T11, T12 })
         AOT_TEST_CHECK(containsRegister(stringEquality.clobbered, operand) == isLostInLeafCall(operand));
 }
 
@@ -610,8 +610,8 @@ static void checkClobbersOfRegisterVariants(const StubCatalog& catalog)
 
 static void checkClobbersBesideResults(const StubCatalog& catalog)
 {
-    RegisterSet scratchRegistersOfAssembler = RegisterSet::macroClobberedGPRs();
-    scratchRegistersOfAssembler.merge(RegisterSet::macroClobberedFPRs());
+    RegisterSet scratchRegistersOfAssembler = TargetRegisters::macroClobberedGPRs();
+    scratchRegistersOfAssembler.merge(TargetRegisters::macroClobberedFPRs());
     for (CreatedConstant constant : { CreatedConstant::String, CreatedConstant::Key }) {
         AOT_TEST_CHECK(scratchRegistersOfAssembler.subsumes(catalog.clobberedBesideResultByRegisterVariantsOf(createConstant(constant))));
         for (GPRReg reg : allocatableGPRs) {

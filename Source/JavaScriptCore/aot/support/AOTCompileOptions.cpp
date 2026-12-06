@@ -40,17 +40,17 @@ static_assert(ReferenceWidth { } == ReferenceWidth::Wide);
 
 static_assert(Limits::maxWorkers >= 1);
 
-static constexpr bool hasOnlyKnownFeatures(uint64_t features)
+static constexpr bool hasOnlyKnownFeatures(Architecture architecture, uint64_t features)
 {
     static_assert(numberOfCPUFeatures < 64);
-    return !(features >> numberOfCPUFeatures);
+    return !(features >> numberOfCPUFeatures.on(architecture));
 }
 
 bool RecordedOptions::isCompatibleWithProcess() const
 {
     if (architecture != static_cast<uint8_t>(hostArchitecture()) || form() != imageFormOfThisRuntime())
         return false;
-    if (!hasOnlyKnownFeatures(targetFeatures))
+    if (!hasOnlyKnownFeatures(hostArchitecture(), targetFeatures))
         return false;
     if (!CPUFeatureSet::fromBits(static_cast<uint32_t>(targetFeatures)).isSubsetOf(CPUFeatureSet::host().unionWith(CPUFeatureSet::buildTarget())))
         return false;
@@ -129,11 +129,11 @@ private:
         const Wire::TargetOptions& target = m_wire.target;
 
         Architecture architecture = target.architecture;
-        if (architecture != hostArchitecture())
+        if (architecture != targetArchitecture())
             reportInvalid(target.architecture);
 
         uint64_t features = target.features;
-        if (!hasOnlyKnownFeatures(features)) {
+        if (!hasOnlyKnownFeatures(targetArchitecture(), features)) {
             reportInvalid(target.features);
             features = 0;
         }
@@ -225,16 +225,16 @@ CompileOptions CompileOptions::fromWire(const Wire::CompileOptions& wire, Diagno
     return WireOptionsReader(wire, diagnostics).read();
 }
 
-Wire::CompileOptions makeDefaultCompileOptions()
+Wire::CompileOptions makeDefaultCompileOptions(const TargetRuntime& target)
 {
     static constexpr unsigned mostUsefulThreads = 16;
 
     Wire::CompileOptions options { };
     options.size = sizeof(Wire::CompileOptions);
     options.threadCount = std::clamp<unsigned>(WTF::numberOfProcessorCores(), 1, std::min<unsigned>(Limits::maxWorkers, mostUsefulThreads));
-    options.target.architecture = hostArchitecture();
-    options.target.features = CPUFeatureSet::buildTarget().bits();
-    options.target.imageForm = imageFormOfThisRuntime();
+    options.target.architecture = target.architecture;
+    options.target.features = target.cpuFeatures.bits();
+    options.target.imageForm = target.imageForm;
     options.sizeClassProgression = Options::sizeClassProgressionForCompiledCode;
     return options;
 }

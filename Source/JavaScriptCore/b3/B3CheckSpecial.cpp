@@ -73,6 +73,8 @@ NODELETE unsigned numB3Args(Inst& inst)
 
 } // anonymous namespace
 
+#if JSC_COMPILES_FOR_THIS_CPU
+
 CheckSpecial::Key::Key(const Inst& inst)
 {
     m_kind = inst.kind;
@@ -171,7 +173,18 @@ std::optional<unsigned> CheckSpecial::shouldTryAliasingDef(Inst& inst)
     return std::nullopt;
 }
 
-CCallHelpers::Jump CheckSpecial::generate(Inst& inst, CCallHelpers& jit, GenerationContext& context)
+MacroAssembler::Jump CheckSpecial::generate(Inst& inst, CCallHelpersOfEitherCPU jit, GenerationContext& context)
+{
+    if (auto* phases = phasesOfOtherCPU()) [[unlikely]]
+        return phases->generateCheck(*this, inst, jit, context);
+    return generateImpl(inst, static_cast<CCallHelpers&>(jit), context);
+}
+
+#endif // JSC_COMPILES_FOR_THIS_CPU
+
+#include "TargetCPUBegin.h"
+
+CCallHelpers::Jump CheckSpecial::generateImpl(Air::Inst& inst, CCallHelpers& jit, Air::GenerationContext& context)
 {
     using namespace Air;
     CCallHelpers::Jump fail = hiddenBranch(inst).generate(jit, context);
@@ -206,7 +219,7 @@ CCallHelpers::Jump CheckSpecial::generate(Inst& inst, CCallHelpers& jit, Generat
     context.latePaths.append(std::tuple {
         inst.origin->origin(),
         createSharedTask<GenerationContext::LatePathFunction>(
-            [=, this] (auto& jit, GenerationContext& context) {
+            [=, this] (CCallHelpers& jit, GenerationContext& context) {
                 if (sharedFailures)
                     sharedFailures->link(&jit);
                 else
@@ -294,6 +307,10 @@ CCallHelpers::Jump CheckSpecial::generate(Inst& inst, CCallHelpers& jit, Generat
     return CCallHelpers::Jump(); // As far as Air thinks, we are not a terminal.
 }
 
+#include "TargetCPUEnd.h"
+
+#if JSC_COMPILES_FOR_THIS_CPU
+
 void CheckSpecial::dumpImpl(PrintStream& out) const
 {
     out.print(m_checkKind, "(", m_numCheckArgs, ",", m_stackmapRole, ")");
@@ -303,6 +320,8 @@ void CheckSpecial::deepDumpImpl(PrintStream& out) const
 {
     out.print("B3::CheckValue lowered to ", m_checkKind, " with ", m_numCheckArgs, " args.");
 }
+
+#endif // JSC_COMPILES_FOR_THIS_CPU
 
 } } // namespace JSC::B3
 

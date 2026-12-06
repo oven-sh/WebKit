@@ -25,8 +25,14 @@
 
 #include "config.h"
 
-#if ENABLE(ASSEMBLER) && CPU(X86_64)
+#include "TargetCPU.h"
+
+#if ENABLE(ASSEMBLER) && JSC_KNOWS_X86_64
 #include "MacroAssembler.h"
+
+#include "MacroAssemblerX86_64.h"
+
+#if CPU(X86_64)
 
 #include "OperationResult.h"
 #include "ProbeContext.h"
@@ -587,6 +593,12 @@ CPUFeatureSet MacroAssemblerX86_64::collectCPUFeatures()
     return features;
 }
 
+} // namespace JSC
+
+#endif // CPU(X86_64)
+
+namespace JSC {
+
 void MacroAssemblerX86_64::emitVectorOperationWithoutAVX(VectorOperationWithoutAVX operation, SIMDLane lane, FPRegisterID left, FPRegisterID right, FPRegisterID dest)
 {
     // Of two numbers that are both NaN the left one comes out, so only operations on integers and on bits may change sides.
@@ -633,4 +645,4 @@ void MacroAssemblerX86_64::emitVectorOperationWithoutAVX(VectorOperationWithoutA
 
 } // namespace JSC
 
-#endif // ENABLE(ASSEMBLER) && CPU(X86_64)
+#endif // ENABLE(ASSEMBLER) && JSC_KNOWS_X86_64

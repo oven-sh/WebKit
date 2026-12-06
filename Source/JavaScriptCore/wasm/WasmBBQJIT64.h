@@ -37,6 +37,8 @@
 #include <wtf/CheckedArithmetic.h>
 #include <wtf/Scope.h>
 
+#include "TargetCPUBegin.h"
+
 namespace JSC { namespace Wasm { namespace BBQJITImpl {
 
 template<typename Functor>
@@ -76,7 +78,7 @@ auto BBQJIT::emitCheckAndPrepareAndMaterializePointerApply(Value pointer, uint64
             recordJumpToThrowException(ExceptionType::OutOfBoundsMemoryAccess, m_jit.jump());
         else {
             uint64_t finalOffset = constantPointer + uoffset;
-            if (finalOffset <= static_cast<uint64_t>(std::numeric_limits<int32_t>::max()) && B3::Air::Arg::isValidAddrForm(B3::Air::Move, static_cast<int32_t>(finalOffset), accessWidth)) {
+            if (finalOffset <= static_cast<uint64_t>(std::numeric_limits<int32_t>::max()) && B3::Air::Arg::isValidAddrForm<B3::B3Target>(B3::Air::Move, static_cast<int32_t>(finalOffset), accessWidth)) {
                 switch (memoryModeForAccess(memoryIndex)) {
                 case MemoryMode::BoundsChecking: {
                     m_jit.move(TrustedImmPtr(constantPointer + boundary), wasmScratchGPR);
@@ -148,7 +150,7 @@ auto BBQJIT::emitCheckAndPrepareAndMaterializePointerApply(Value pointer, uint64
     }
     }
 
-    bool canUseOffsetForm = uoffset <= static_cast<uint64_t>(std::numeric_limits<int32_t>::max()) && B3::Air::Arg::isValidAddrForm(B3::Air::Move, static_cast<int32_t>(uoffset), accessWidth);
+    bool canUseOffsetForm = uoffset <= static_cast<uint64_t>(std::numeric_limits<int32_t>::max()) && B3::Air::Arg::isValidAddrForm<B3::B3Target>(B3::Air::Move, static_cast<int32_t>(uoffset), accessWidth);
     if (canUseOffsetForm) {
         if (m_info.memory(memoryIndex).isMemory64())
             return functor(CCallHelpers::BaseIndex(baseRegister, pointerLocation.asGPR(), CCallHelpers::TimesOne, static_cast<int32_t>(uoffset)));
@@ -621,5 +623,7 @@ void BBQJIT::emitCCall(Func function, std::span<const Value> arguments, Value& r
 }
 
 } } } // namespace JSC::Wasm::BBQJITImpl
+
+#include "TargetCPUEnd.h"
 
 #endif // ENABLE(WEBASSEMBLY_BBQJIT)

@@ -45,6 +45,8 @@ class LLIntOffsetsExtractor;
 class Subspace;
 class WeakSet;
 
+struct RuntimeLayout;
+
 typedef uint32_t HeapVersion;
 
 class MarkedSpace {
@@ -106,7 +108,7 @@ public:
     void freeMemory();
 
     static size_t optimalSizeFor(size_t);
-    JS_EXPORT_PRIVATE static Vector<size_t> sizeClassesFor(double progression);
+    JS_EXPORT_PRIVATE static Vector<size_t> sizeClassesFor(double progression, const RuntimeLayout&);
     
     void prepareForAllocation() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
 

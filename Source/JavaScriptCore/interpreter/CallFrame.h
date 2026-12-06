@@ -112,10 +112,10 @@ using JSInstruction = BaseInstruction<JSOpcodeTraits>;
         static constexpr int sizeInRegisters = 2 * sizeof(CPURegister) / sizeof(Register);
     };
     static_assert(CallerFrameAndPC::sizeInRegisters == sizeof(CallerFrameAndPC) / sizeof(Register), "CallerFrameAndPC::sizeInRegisters is incorrect.");
-    static_assert(sizeof(CallerFrameAndPC) >= prologueStackPointerDelta());
+    static_assert(sizeof(CallerFrameAndPC) >= ThisCPU::prologueStackPointerDelta());
 #if !CPU(X86_64)
     // Only x86_64 "call" pushes return address on the stack. Other architecture pushes in the function prologue after the call.
-    static_assert(sizeof(CallerFrameAndPC) == prologueStackPointerDelta());
+    static_assert(sizeof(CallerFrameAndPC) == ThisCPU::prologueStackPointerDelta());
 #endif
 
     //  Layout of CallFrame

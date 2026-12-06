@@ -8,7 +8,7 @@
 #if ENABLE(AOT)
 
 #include "AOTStubFrames.h"
-#include "CCallHelpers.h"
+#include "AOTTargetAssembler.h"
 
 namespace JSC { namespace AOT {
 
@@ -21,9 +21,7 @@ CCallHelpers::Jump emitBranchOnReturnAddressOfFrameRecord(CCallHelpers&, CCallHe
 class HeldReturnAddress {
 public:
     static HeldReturnAddress loadLosingLinkRegister(CCallHelpers&, GPRReg record, GPRReg scratch);
-#if CPU(ARM64)
     static HeldReturnAddress inLinkRegister() { return HeldReturnAddress(CCallHelpers::linkRegister); }
-#endif
 
     CCallHelpers::Jump branch(CCallHelpers&, CCallHelpers::RelationalCondition, StubFrameKind) const;
     void storeInFrameRecord(CCallHelpers&, GPRReg record) const;
@@ -40,9 +38,7 @@ private:
 class ReturnAddressToLookAt {
 public:
     static ReturnAddressToLookAt load(CCallHelpers&, GPRReg record, GPRReg result);
-#if CPU(X86_64)
     static ReturnAddressToLookAt alreadyIn(GPRReg gpr) { return ReturnAddressToLookAt(gpr); }
-#endif
 
     GPRReg gpr() const { return m_gpr; }
     CCallHelpers::Address at(int32_t offset = 0) const { return CCallHelpers::Address(m_gpr, offset + distanceFromRegister); }
@@ -79,13 +75,11 @@ void emitLoadResumeAddressAsStored(CCallHelpers&, GPRReg savedFrame, GPRReg resu
 void emitStoreResumeAddressThatCallerHasSigned(CCallHelpers&, GPRReg signedOrNull, GPRReg savedFrame);
 void emitClearResumeAddressAndStorePromiseOrWaiter(CCallHelpers&, GPRReg promiseOrWaiter, GPRReg savedFrame);
 
-#if CPU(ARM64)
 // The upper word of a pair takes the fewest instructions to sign.
 inline void emitPushLinkRegister(CCallHelpers& jit) { jit.pushPair(ARM64Registers::zr, CCallHelpers::linkRegister); }
 inline void emitPopLinkRegister(CCallHelpers& jit) { jit.popPair(ARM64Registers::zr, CCallHelpers::linkRegister); }
 void emitPopLinkRegisterAndReturnToOldOne(CCallHelpers&);
 void emitPopFrameRecordAndReturnToOldLinkRegister(CCallHelpers&);
-#endif
 
 } } // namespace JSC::AOT
 

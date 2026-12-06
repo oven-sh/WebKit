@@ -7,12 +7,14 @@
 #include "AOTMachineEncoder.h"
 #include "AOTInliningAcrossFiles.h"
 
-#if ENABLE(AOT) && CPU(ARM64)
+#if ENABLE(AOT) && TARGET_CPU(ARM64)
 
 #include "AllowMacroScratchRegisterUsage.h"
 #include <limits>
 
-namespace JSC { namespace AOT { namespace Machine {
+#include "TargetCPUBegin.h"
+
+namespace JSC { namespace AOT { namespace Machine { namespace ON_TARGET_CPU {
 
 struct StoreSourceARM64 {
     bool isNumber() const { return fpr != InvalidFPRReg; }
@@ -468,6 +470,8 @@ void Encoder::encodeBranchInMemory(Block* block, const Step& step)
         jumpTo(stores);
 }
 
-} } } // namespace JSC::AOT::Machine
+} } } } // namespace JSC::AOT::Machine::ON_TARGET_CPU
 
-#endif // ENABLE(AOT) && CPU(ARM64)
+#include "TargetCPUEnd.h"
+
+#endif // ENABLE(AOT) && TARGET_CPU(ARM64)

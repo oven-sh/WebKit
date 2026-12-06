@@ -35,6 +35,11 @@
 
 namespace JSC { namespace B3 {
 
+#if ENABLE(AOT_CROSS_COMPILATION)
+constinit std::atomic<bool> hasGeneratedForOtherCPU { false };
+constinit thread_local const PhasesOfOtherCPU* phasesOfOtherCPUOnThisThread;
+#endif
+
 bool shouldDumpIR(Procedure& procedure, B3CompilationMode mode)
 {
     if (procedure.shouldDumpIR())
@@ -105,9 +110,11 @@ GPRReg extendedOffsetAddrRegister()
 {
     RELEASE_ASSERT(isARM64() || isRISCV64());
 #if ENABLE(RETURN_ADDRESS_SIGNING)
-    return MacroAssembler::memoryTempRegister;
-#elif CPU(ARM64) || CPU(RISCV64)
-    return MacroAssembler::linkRegister;
+    return JSC::MacroAssembler::memoryTempRegister;
+#elif JSC_KNOWS_ARM64
+    return ARM64Registers::lr;
+#elif CPU(RISCV64)
+    return JSC::MacroAssembler::linkRegister;
 #elif CPU(X86_64)
     return GPRReg::InvalidGPRReg;
 #else

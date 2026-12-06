@@ -130,7 +130,7 @@ public:
 
 private:
     friend class Arena;
-    friend class BackwardScan;
+    AOT_MACHINE_FRIEND_ON_EACH_CPU(BackwardScan);
 
     Liveness() = default;
 
@@ -175,7 +175,10 @@ struct MemoryUpdate {
     int64_t bound { 0 };
 };
 
-JS_EXPORT_PRIVATE MemoryUpdate memoryUpdateOf(const Liveness&, const Operation* storeOrBranch);
+AOT_MACHINE_ON_EACH_CPU(JS_EXPORT_PRIVATE MemoryUpdate memoryUpdateOf(const Liveness&, const Operation* storeOrBranch);)
+namespace OnTarget {
+inline MemoryUpdate memoryUpdateOf(const Liveness& liveness, const Operation* storeOrBranch) { return AOT_MACHINE_ON_TARGET(memoryUpdateOf(liveness, storeOrBranch)); }
+}
 
 struct OverflowCheckedSum {
     Operation* left() const { return userOfLeft->child(indexOfLeft); }
@@ -197,7 +200,10 @@ struct OverflowCheckedSum {
     bool isWidenedOnFailure { false };
 };
 
-JS_EXPORT_PRIVATE OverflowCheckedSum overflowCheckedSumOf(const Liveness&, const Operation* sumOrBranch);
+AOT_MACHINE_ON_EACH_CPU(JS_EXPORT_PRIVATE OverflowCheckedSum overflowCheckedSumOf(const Liveness&, const Operation* sumOrBranch);)
+namespace OnTarget {
+inline OverflowCheckedSum overflowCheckedSumOf(const Liveness& liveness, const Operation* sumOrBranch) { return AOT_MACHINE_ON_TARGET(overflowCheckedSumOf(liveness, sumOrBranch)); }
+}
 
 inline bool namesWord(const Operation* operation) { return operation->opcode() == ZExt32 && clearsUpperHalf(operation->child(0)); }
 
@@ -303,7 +309,7 @@ struct WayOutOfBranch {
     Position end { 0 };
     bool leadsOn { false };
 };
-JS_EXPORT_PRIVATE WayOutOfBranch wayOutOfBranchThrough(const Order&, const Block* successor);
+AOT_MACHINE_ON_EACH_CPU(WayOutOfBranch wayOutOfBranchThrough(const Order&, const Block* successor);)
 
 inline constexpr unsigned maxLeaves = 5;
 
@@ -438,12 +444,17 @@ inline bool isLeafOfAddress(const Liveness& liveness, const Operation* user, uns
     return addsScaledIndex(liveness, user);
 }
 
-ALWAYS_INLINE bool standsInInstruction(const Liveness& liveness, const Operation* user, unsigned childIndex, const Operation* leaf)
-{
-    if (addsScaledIndex(liveness, user))
-        return scaledSumAcceptsBase(*leaf);
-    bool mayStandThere = !isLeafOfAddress(liveness, user, childIndex) || isMemoryAccess(user->opcode()) || (user->opcode() == Shl && childIndex == 1);
-    return mayStandThere && acceptsImmediate(*user, childIndex, *leaf);
+AOT_MACHINE_ON_EACH_CPU(
+    ALWAYS_INLINE bool standsInInstruction(const Liveness& liveness, const Operation* user, unsigned childIndex, const Operation* leaf)
+    {
+        if (addsScaledIndex(liveness, user))
+            return scaledSumAcceptsBase(*leaf);
+        bool mayStandThere = !isLeafOfAddress(liveness, user, childIndex) || isMemoryAccess(user->opcode()) || (user->opcode() == Shl && childIndex == 1);
+        return mayStandThere && acceptsImmediate(*user, childIndex, *leaf);
+    }
+)
+namespace OnTarget {
+inline bool standsInInstruction(const Liveness& liveness, const Operation* user, unsigned childIndex, const Operation* leaf) { return AOT_MACHINE_ON_TARGET(standsInInstruction(liveness, user, childIndex, leaf)); }
 }
 
 constexpr bool changesWidthOfInteger(Opcode opcode) { return opcode == SExt32 || opcode == ZExt32 || opcode == Trunc; }
@@ -476,7 +487,11 @@ inline constexpr unsigned maxOperationsBetweenLoadAndUpdate = 24;
 
 constexpr bool mayBeFusedAsAddress(Opcode opcode) { return opcode == Add; }
 
-Liveness* scanBackward(Procedure&);
+AOT_MACHINE_ON_EACH_CPU(Liveness* scanBackward(Procedure&);)
+
+#include "TargetCPUBegin.h"
+
+namespace ON_TARGET_CPU {
 
 class BackwardScan {
     WTF_MAKE_NONCOPYABLE(BackwardScan);
@@ -597,6 +612,10 @@ public:
     };
     ArenaVector<LowHalfUpdate> m_lowHalfUpdatesInLoops;
 };
+
+} // namespace ON_TARGET_CPU
+
+#include "TargetCPUEnd.h"
 
 } } } // namespace JSC::AOT::Machine
 

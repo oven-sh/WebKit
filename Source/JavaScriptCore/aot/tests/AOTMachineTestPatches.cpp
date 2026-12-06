@@ -109,7 +109,7 @@ static int64_t entryOfCallOfTestPatch()
 static RegisterMask registersTestPatchMayPoison(const RegisterFile& file)
 {
     RegisterMask kept = pinnedRegisters() | maskOf(Reg(scratchGPR)) | maskOf(Reg(scratchFPR));
-    if constexpr (secondScratchGPR != InvalidGPRReg)
+    if (secondScratchGPR != InvalidGPRReg)
         kept |= maskOf(Reg(secondScratchGPR));
     return (file.allocatableIn(Bank::GP) | file.allocatableIn(Bank::FP)) & ~kept;
 }

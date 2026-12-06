@@ -15,39 +15,27 @@
 
 namespace JSC { namespace AOT {
 
-constexpr GPRReg argumentGPR(unsigned index) { return GPRInfo::toArgumentRegister(index); }
-#if CPU(ARM64)
-static constexpr unsigned numberOfArgumentGPRs = GPRInfo::numberOfArgumentRegisters;
-static constexpr GPRReg thisGPR = ARM64Registers::x8;
-static constexpr GPRReg countGPR = ARM64Registers::x9;
-static constexpr GPRReg calleeGPR = ARM64Registers::x10;
-static constexpr GPRReg valueEntryGPR = ARM64Registers::x11;
-#elif CPU(X86_64)
-static constexpr unsigned numberOfArgumentGPRs = 4;
-static constexpr GPRReg thisGPR = X86Registers::eax;
-static constexpr GPRReg countGPR = X86Registers::r10;
-static constexpr GPRReg calleeGPR = X86Registers::r8;
-static constexpr GPRReg valueEntryGPR = X86Registers::r12;
-#endif
+ALWAYS_INLINE constexpr PerCPUGPR argumentGPR(unsigned index) { return GPRInfo::toArgumentRegister(index); }
+static constexpr PerCPU<unsigned> numberOfArgumentGPRs { 4, GPRInfoARM64::numberOfArgumentRegisters };
+static constexpr unsigned maxNumberOfArgumentGPRs = std::max(numberOfArgumentGPRs.onX86_64, numberOfArgumentGPRs.onARM64);
+static constexpr PerCPUGPR thisGPR { X86Registers::eax, ARM64Registers::x8 };
+static constexpr PerCPUGPR countGPR { X86Registers::r10, ARM64Registers::x9 };
+static constexpr PerCPUGPR calleeGPR { X86Registers::r8, ARM64Registers::x10 };
+static constexpr PerCPUGPR valueEntryGPR { X86Registers::r12, ARM64Registers::x11 };
 
-#if CPU(X86_64)
-static constexpr unsigned numberOfDirectArgumentGPRs = GPRInfo::numberOfArgumentRegisters + 2;
-constexpr GPRReg directArgumentGPR(unsigned index)
+static constexpr unsigned numberOfDirectArgumentGPRs = PerCPU { GPRInfoX86_64::numberOfArgumentRegisters + 2, numberOfArgumentGPRs.onARM64 };
+ALWAYS_INLINE constexpr PerCPUGPR directArgumentGPR(unsigned index)
 {
-    if (index < GPRInfo::numberOfArgumentRegisters)
-        return GPRInfo::toArgumentRegister(index);
-    return index == GPRInfo::numberOfArgumentRegisters ? X86Registers::eax : X86Registers::r10;
+    if (index < GPRInfoX86_64::numberOfArgumentRegisters)
+        return argumentGPR(index);
+    return { index == GPRInfoX86_64::numberOfArgumentRegisters ? X86Registers::eax : X86Registers::r10, argumentGPR(index).onARM64 };
 }
-#else
-static constexpr unsigned numberOfDirectArgumentGPRs = numberOfArgumentGPRs;
-constexpr GPRReg directArgumentGPR(unsigned index) { return argumentGPR(index); }
-#endif
 static constexpr unsigned numberOfDirectArgumentFPRs = FPRInfo::numberOfArgumentRegisters;
 constexpr FPRReg directArgumentFPR(unsigned index) { return FPRInfo::toArgumentRegister(index); }
 
 static constexpr unsigned sizeOfStackWord = 8;
 static constexpr ptrdiff_t offsetOfStackWordsFromFrame = 2 * sizeOfStackWord;
-static constexpr unsigned sizeOfSpilledArgumentRegisters = numberOfArgumentGPRs * sizeOfStackWord;
+static constexpr PerCPU sizeOfSpilledArgumentRegisters = numberOfArgumentGPRs * sizeOfStackWord;
 static_assert(!(sizeOfSpilledArgumentRegisters % 16));
 
 constexpr ptrdiff_t offsetOfStackWordFromFrame(unsigned stackIndex)
@@ -79,11 +67,7 @@ struct ClosureRequest {
     static constexpr unsigned allocationShift = 32;
     static constexpr unsigned countShift = 56;
     static constexpr unsigned isSlimBit = 31;
-#if CPU(ARM64)
-    static constexpr unsigned maxNumberOfCaptures = 4;
-#else
-    static constexpr unsigned maxNumberOfCaptures = 2;
-#endif
+    static constexpr PerCPU<unsigned> maxNumberOfCaptures { 2, 4 };
     static constexpr unsigned maxSlimClosureCaptures = 8;
     static constexpr unsigned maxSlimClosureCapturesInRegisters = 4;
     static constexpr bool canEncode(uint32_t function, unsigned executable, uint32_t allocation)
@@ -123,14 +107,14 @@ struct ResumeClosureRequest {
 };
 
 static_assert(numberOfArgumentGPRs <= numberOfDirectArgumentGPRs);
-static_assert([] {
-    for (unsigned index = 0; index < numberOfArgumentGPRs; ++index) {
-        GPRReg reg = argumentGPR(index);
-        if (reg != directArgumentGPR(index) || !noOverlap(reg, thisGPR, countGPR, calleeGPR, valueEntryGPR, instanceGPR, cellCageBaseGPR))
+static_assert(holdsOnEachCPU([](Architecture cpu) {
+    for (unsigned index = 0; index < numberOfArgumentGPRs.on(cpu); ++index) {
+        PerCPUGPR reg = argumentGPR(index);
+        if ((reg != directArgumentGPR(index)).on(cpu) || !noOverlap(reg, thisGPR, countGPR, calleeGPR, valueEntryGPR, instanceGPR, cellCageBaseGPR).on(cpu))
             return false;
     }
     return true;
-}());
+}));
 static_assert([] {
     for (unsigned index = 0; index < numberOfDirectArgumentGPRs; ++index) {
         if (!noOverlap(directArgumentGPR(index), valueEntryGPR, instanceGPR, cellCageBaseGPR))
@@ -138,11 +122,8 @@ static_assert([] {
     }
     return true;
 }());
-#if CPU(X86_64)
-static_assert(valueEntryGPR != MacroAssembler::s_scratchRegister && valueEntryGPR == unsavedCalleeSaveGPRs[0]);
-#elif CPU(ARM64)
-static_assert(noOverlap(valueEntryGPR, MacroAssembler::dataTempRegister, MacroAssembler::memoryTempRegister));
-#endif
+static_assert(valueEntryGPR.onX86_64 != MacroAssemblerX86_64::s_scratchRegister && valueEntryGPR.onX86_64 == unsavedCalleeSaveGPRsOnX86_64[0]);
+static_assert(holdsOnARM64(noOverlap(valueEntryGPR, MacroAssemblerARM64::dataTempRegister, MacroAssemblerARM64::memoryTempRegister)));
 
 } } // namespace JSC::AOT
 

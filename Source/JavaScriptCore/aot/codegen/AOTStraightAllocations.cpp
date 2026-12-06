@@ -24,7 +24,7 @@
 
 namespace JSC { namespace AOT { namespace Typed {
 
-static constexpr GPRReg registerOfValueInStraightAllocation = GPRInfo::argumentGPR1;
+static constexpr PerCPUGPR registerOfValueInStraightAllocation { GPRInfo::argumentGPR1 };
 static_assert(!StraightEmitter::isResultRegister(registerOfValueInStraightAllocation));
 
 static_assert([] {

@@ -35,13 +35,8 @@ static_assert(std::is_same_v<decltype(&operationAOTAppendIterable), OperationRet
 static_assert(std::is_same_v<decltype(&operationAOTDestructureIterable), OperationReturnType<void> (JIT_OPERATION_ATTRIBUTES *)(Instance*, EncodedJSValue, uint32_t, EncodedJSValue*)>);
 static_assert(gprOf(StubRegister::A1) == operationArgumentGPR(1) && gprOf(StubRegister::A2) == operationArgumentGPR(2));
 
-#if CPU(ARM64)
-static constexpr StubRegister arrayPushSavedNumberRegister = StubRegister::T12;
-static constexpr StubRegister arrayPushButterflyRegister = StubRegister::T13;
-#elif CPU(X86_64)
-static constexpr StubRegister arrayPushSavedNumberRegister = StubRegister::A5;
-static constexpr StubRegister arrayPushButterflyRegister = StubRegister::A4;
-#endif
+static constexpr PerCPU<StubRegister> arrayPushSavedNumberRegister { StubRegister::A5, StubRegister::T12 };
+static constexpr PerCPU<StubRegister> arrayPushButterflyRegister { StubRegister::A4, StubRegister::T13 };
 
 static void emitSlowPathCall(StubAssembler& jit, Entry operation)
 {

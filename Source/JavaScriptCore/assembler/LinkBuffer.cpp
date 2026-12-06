@@ -45,13 +45,27 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
+#include "TargetCPUBegin.h"
+
 namespace JSC {
+
+[[maybe_unused]] static ALWAYS_INLINE void copyCode(void* to, const void* from, size_t size)
+{
+#if JSC_COMPILES_FOR_THIS_CPU
+    performJITMemcpy<jitMemcpyRepatch>(to, from, size);
+#else
+    // performJITMemcpy() wants the alignment that instructions have on the processor we run on.
+    memcpy(to, from, size);
+#endif
+}
 
 size_t LinkBuffer::s_profileCummulativeLinkedSizes[LinkBuffer::numberOfProfiles];
 size_t LinkBuffer::s_profileCummulativeLinkedCounts[LinkBuffer::numberOfProfiles];
 
+#if JSC_COMPILES_FOR_THIS_CPU
 WTF_MAKE_TZONE_ALLOCATED_IMPL(IRDumpDebugInfo);
 WTF_MAKE_TZONE_ALLOCATED_IMPL(SourceCodeDumpDebugInfo);
+#endif
 WTF_MAKE_TZONE_ALLOCATED_IMPL(LinkBuffer);
 WTF_MAKE_STRUCT_TZONE_ALLOCATED_IMPL(LinkBuffer::Records);
 
@@ -577,7 +591,7 @@ void LinkBuffer::linkCode(MacroAssembler& macroAssembler, JITCompilationEffort e
 #if CPU(ARM64)
     RELEASE_ASSERT(roundUpToMultipleOf<Assembler::instructionSize>(code) == code);
 #endif
-    performJITMemcpy<jitMemcpyRepatch>(code, buffer.data(), buffer.codeSize());
+    copyCode(code, buffer.data(), buffer.codeSize());
 #elif CPU(ARM64)
     copyCompactAndLinkCode<uint32_t>(macroAssembler, effort);
 #endif // !ENABLE(BRANCH_COMPACTION)
@@ -723,7 +737,7 @@ void LinkBuffer::didLinkCall(Call call, AssemblerLabel, const void* target)
         recordExternalLink(call.m_label, target);
 }
 
-void LinkBuffer::didLinkJump(Jump jump, AssemblerLabel emittedLabel, BranchEncoding encoding, const void* target)
+void LinkBuffer::didLinkJump(Jump jump, TypeOfJump typeOfJump, AssemblerLabel emittedLabel, BranchEncoding encoding, const void* target)
 {
     if (!isInBuffer(target)) {
         recordExternalLink(jump.m_label, target);
@@ -736,13 +750,14 @@ void LinkBuffer::didLinkJump(Jump jump, AssemblerLabel emittedLabel, BranchEncod
     uint32_t offset = jump.m_label.offset();
     uint32_t targetOffset = static_cast<uint32_t>(static_cast<const uint8_t*>(target) - static_cast<const uint8_t*>(code()));
 #if CPU(X86_64)
+    UNUSED_PARAM(typeOfJump);
     UNUSED_PARAM(encoding);
     const X86EmittedJump& emitted = findEmittedJump(m_records->emittedJumps.span(), emittedLabel.offset());
     RelocationKind kind = emitted.kind == X86JumpKind::Conditional ? RelocationKind::ConditionalJump : RelocationKind::Jump;
     m_records->linkedSites.append(LinkedSite { offset - MacroAssembler::relocationSize(kind), targetOffset, kind });
 #elif CPU(ARM64)
     UNUSED_PARAM(emittedLabel);
-    switch (jump.m_type) {
+    switch (typeOfJump) {
     case Assembler::JumpNoCondition:
     case Assembler::JumpNoConditionFixedSize:
         m_records->linkedSites.append(LinkedSite { offset, targetOffset, RelocationKind::Jump });
@@ -823,7 +838,7 @@ bool LinkBuffer::link(Label site, RelocationKind kind, Label target)
     for (size_t offset = 0; offset < size; offset += Assembler::instructionSize)
         performJITMemcpy<jitMemcpyRepatch>(siteAddress + offset, instructions.data() + offset, Assembler::instructionSize);
 #else
-    performJITMemcpy<jitMemcpyRepatch>(siteAddress, instructions.data(), size);
+    copyCode(siteAddress, instructions.data(), size);
 #endif
 
     if (m_policy.recordsLinkedSites)
@@ -992,6 +1007,8 @@ void LinkBuffer::dumpProfileStatistics(std::optional<PrintStream*> outStream)
 }
 
 } // namespace JSC
+
+#include "TargetCPUEnd.h"
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

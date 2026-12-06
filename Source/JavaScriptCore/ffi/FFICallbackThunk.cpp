@@ -38,7 +38,8 @@
 #include "FFIContext.h"
 #include "FFIConversions.h"
 #include "FFISignature.h"
-#include "FFIStubEmitters.h"
+#include "FFIStubs.h"
+#include "FFIThunkHelpers.h"
 #include "FFIType.h"
 #include "JSCJSValueInlines.h"
 #include "JSFFICallback.h"
@@ -57,49 +58,6 @@ namespace JSC {
 namespace FFI {
 
 namespace {
-
-#if CPU(X86_64)
-constexpr GPRReg thunkScratchGPR = X86Registers::eax;
-#else
-constexpr GPRReg thunkScratchGPR = ARM64Registers::x9;
-#endif
-
-#if OS(WINDOWS) && CPU(X86_64)
-constexpr unsigned win64XMMSaveCount = 10; // xmm6 .. xmm15
-constexpr unsigned win64SaveAreaBytes = win64XMMSaveCount * 16 + 2 * 8; // 176, a multiple of 16
-constexpr FPRReg win64SaveTempFPR = X86Registers::xmm4;
-#else
-constexpr unsigned win64SaveAreaBytes = 0;
-#endif
-static_assert(!(win64SaveAreaBytes % 16), "the Win64 save area keeps rsp 16-byte aligned");
-
-#if OS(WINDOWS) && CPU(X86_64)
-static void emitSaveWin64Nonvolatiles(CCallHelpers& jit, int saveAreaOffsetFromFP)
-{
-    for (unsigned i = 0; i < win64XMMSaveCount; ++i) {
-        FPRReg reg = static_cast<FPRReg>(X86Registers::xmm6 + i);
-        CCallHelpers::Address low(GPRInfo::callFrameRegister, saveAreaOffsetFromFP + static_cast<int>(i * 16));
-        jit.storeDouble(reg, low);
-        jit.vectorExtractLaneFloat64(CCallHelpers::TrustedImm32(1), reg, win64SaveTempFPR);
-        jit.storeDouble(win64SaveTempFPR, low.withOffset(8));
-    }
-    jit.storePtr(X86Registers::esi, CCallHelpers::Address(GPRInfo::callFrameRegister, saveAreaOffsetFromFP + static_cast<int>(win64XMMSaveCount * 16)));
-    jit.storePtr(X86Registers::edi, CCallHelpers::Address(GPRInfo::callFrameRegister, saveAreaOffsetFromFP + static_cast<int>(win64XMMSaveCount * 16 + 8)));
-}
-
-static void emitRestoreWin64Nonvolatiles(CCallHelpers& jit, int saveAreaOffsetFromFP)
-{
-    for (unsigned i = 0; i < win64XMMSaveCount; ++i) {
-        FPRReg reg = static_cast<FPRReg>(X86Registers::xmm6 + i);
-        CCallHelpers::Address low(GPRInfo::callFrameRegister, saveAreaOffsetFromFP + static_cast<int>(i * 16));
-        jit.loadDouble(low, reg);
-        jit.loadDouble(low.withOffset(8), win64SaveTempFPR);
-        jit.vectorReplaceLaneFloat64(CCallHelpers::TrustedImm32(1), win64SaveTempFPR, reg);
-    }
-    jit.loadPtr(CCallHelpers::Address(GPRInfo::callFrameRegister, saveAreaOffsetFromFP + static_cast<int>(win64XMMSaveCount * 16)), X86Registers::esi);
-    jit.loadPtr(CCallHelpers::Address(GPRInfo::callFrameRegister, saveAreaOffsetFromFP + static_cast<int>(win64XMMSaveCount * 16 + 8)), X86Registers::edi);
-}
-#endif // OS(WINDOWS) && CPU(X86_64)
 
 static void emitStoreIncomingArgumentGPR(CCallHelpers& jit, Type type, GPRReg source, CCallHelpers::Address slot)
 {
@@ -236,7 +194,7 @@ MacroAssemblerCodeRef<JITThunkPtrTag> generateCallbackThunk(VM&, JSFFICallback& 
     const unsigned slotBufferBytes = static_cast<unsigned>(signature.slotBufferBytes());
     ASSERT(slotBufferBytes == signature.slotCount() * slotSize);
 
-    const unsigned frameBytes = win64SaveAreaBytes + WTF::roundUpToMultipleOf<16>(slotBufferBytes);
+    const unsigned frameBytes = saveAreaBytesOfCallback(cc) + WTF::roundUpToMultipleOf<16>(slotBufferBytes);
     const int slotsOffsetFromFP = -static_cast<int>(frameBytes);
 #if OS(WINDOWS) && CPU(X86_64)
     const int saveAreaOffsetFromFP = -static_cast<int>(win64SaveAreaBytes);
@@ -309,67 +267,6 @@ MacroAssemblerCodeRef<JITThunkPtrTag> generateCallbackThunk(VM&, JSFFICallback& 
     patchBuffer.setIsThunk();
     return FINALIZE_CODE_IF(Options::dumpDisassembly() || Options::dumpFFIDisassembly(), patchBuffer, JITThunkPtrTag, "FFICallbackThunk"_s, "FFI callback %s", signature.toString().ascii().data());
 }
-
-#if FFI_STUBS_SUPPORTED
-
-Vector<CCallHelpers::Label> emitCallbackEntries(CCallHelpers& jit, unsigned numberOfEntries, const ContextAddressEmitter& moveContextAddress)
-{
-    constexpr NativeCC cc = hostNativeCC();
-    const auto integerArgumentGPRs = integerArgumentRegisters(cc);
-    const auto floatArgumentFPRs = floatArgumentRegisters(cc);
-
-    constexpr unsigned frameBytes = win64SaveAreaBytes + static_cast<unsigned>(WTF::roundUpToMultipleOf<16>(sizeof(CallbackRegisters)));
-    constexpr int registersOffsetFromFP = -static_cast<int>(frameBytes);
-#if OS(WINDOWS) && CPU(X86_64)
-    constexpr int saveAreaOffsetFromFP = -static_cast<int>(win64SaveAreaBytes);
-#endif
-
-    Vector<CCallHelpers::Label> entries;
-    entries.reserveInitialCapacity(numberOfEntries);
-    CCallHelpers::JumpList toBody;
-    for (unsigned i = 0; i < numberOfEntries; ++i) {
-        entries.append(jit.label());
-        jit.move(CCallHelpers::TrustedImm32(i), thunkScratchGPR);
-        toBody.append(jit.jump());
-    }
-
-    toBody.link(&jit);
-    jit.emitFunctionPrologue();
-
-    jit.subPtr(CCallHelpers::TrustedImm32(frameBytes), CCallHelpers::stackPointerRegister);
-
-#if OS(WINDOWS) && CPU(X86_64)
-    emitSaveWin64Nonvolatiles(jit, saveAreaOffsetFromFP);
-#endif
-
-    for (unsigned i = 0; i < integerArgumentGPRs.size(); ++i)
-        jit.store64(integerArgumentGPRs[i], CCallHelpers::Address(GPRInfo::callFrameRegister, registersOffsetFromFP + static_cast<int>(CallbackRegisters::offsetOfGPR(i))));
-    for (unsigned i = 0; i < floatArgumentFPRs.size(); ++i)
-        jit.storeDouble(floatArgumentFPRs[i], CCallHelpers::Address(GPRInfo::callFrameRegister, registersOffsetFromFP + static_cast<int>(CallbackRegisters::offsetOfFPR(i))));
-
-    jit.move(thunkScratchGPR, GPRInfo::argumentGPR0);
-    jit.addPtr(CCallHelpers::TrustedImm32(registersOffsetFromFP), GPRInfo::callFrameRegister, GPRInfo::argumentGPR1);
-    jit.move(GPRInfo::callFrameRegister, GPRInfo::argumentGPR2);
-    moveContextAddress(jit, thunkScratchGPR);
-    jit.loadPtr(CCallHelpers::Address(thunkScratchGPR, CallbackEntryContext::offsetOfCallbacks()), GPRInfo::argumentGPR3);
-    jit.loadPtr(CCallHelpers::Address(thunkScratchGPR, CallbackEntryContext::offsetOfEnter()), thunkScratchGPR);
-    jit.call(thunkScratchGPR, OperationPtrTag);
-
-    // The body serves every signature: the caller reads the return register its signature names.
-    const CCallHelpers::Address returnValue(GPRInfo::callFrameRegister, registersOffsetFromFP + static_cast<int>(CallbackRegisters::offsetOfReturnValue()));
-    jit.load64(returnValue, GPRInfo::returnValueGPR);
-    jit.loadDouble(returnValue, FPRInfo::returnValueFPR);
-
-#if OS(WINDOWS) && CPU(X86_64)
-    emitRestoreWin64Nonvolatiles(jit, saveAreaOffsetFromFP);
-#endif
-    jit.emitFunctionEpilogue();
-    jit.ret();
-
-    return entries;
-}
-
-#endif // FFI_STUBS_SUPPORTED
 
 } // namespace FFI
 

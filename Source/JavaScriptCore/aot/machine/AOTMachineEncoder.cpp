@@ -17,7 +17,9 @@
 #include <algorithm>
 #include <bit>
 
-namespace JSC { namespace AOT { namespace Machine {
+#include "TargetCPUBegin.h"
+
+namespace JSC { namespace AOT { namespace Machine { namespace ON_TARGET_CPU {
 
 static NEVER_INLINE void encodeArgumentRegister(Encoder& encoder, const Step& step)
 {
@@ -112,14 +114,12 @@ static Origin originOfFrameOrStore(const Encoder& encoder, CodeOfBackEnd code)
 }
 
 Encoder::Encoder(Procedure& proc, CCallHelpers& jit, RelocationRecorder& relocations)
-    : m_proc(proc)
-    , m_arena(proc.arena())
+    : EncoderBase(proc)
     , m_jit(jit)
     , m_relocations(relocations)
     , m_order(proc.order())
     , m_liveness(proc.liveness())
     , m_allocation(proc.allocation())
-    , m_frame(proc.frame())
     , m_coverage(proc.frame().coverage())
     , m_notesRangesOfOrigins(proc.traits().notesRangesOfOrigins)
     , m_hasSpills(!proc.allocation().spills().empty())
@@ -838,7 +838,7 @@ ALWAYS_INLINE void Encoder::encodeBlockUnder(Block* block)
     RELEASE_ASSERT(!label.isSet());
 
     m_block = block;
-    label = m_jit.label();
+    label = labelInLine(m_jit);
     if (place.isRare() && !m_proc.m_rareCodeStart.isSet() && !m_isAmongOtherCode && !m_proc.traits().fallsIntoWhatLiesBehind) {
         m_proc.m_rareCodeStart = label;
         noteStartOfRareCode(m_jit);
@@ -1315,7 +1315,7 @@ MacroAssembler::Address Encoder::addressOffBaseOfFarWords(MacroAssembler::Addres
 bool Encoder::liesOutOfReach(SpillIndex spill) const
 {
     static constexpr int32_t endOfReach = 1 << 12;
-    MacroAssembler::Address address = m_frame.addressInFrame(m_frame.taggedOffsetOf(spill) & ~Frame::deadSlotTag);
+    MacroAssembler::Address address = m_frame.addressInFrame(architecture, m_frame.taggedOffsetOf(spill) & ~Frame::deadSlotTag);
     return address.offset / static_cast<int32_t>(bytesForWidth(m_allocation.spills()[spill].width)) >= endOfReach;
 }
 
@@ -1528,7 +1528,7 @@ void Encoder::runLatePaths()
         PendingLatePath pending = m_latePaths[index];
         noteFrameState(pending.frameIsSetUp);
         noteOrigin(pending.origin, pending.operation);
-        pending.path->run(m_jit);
+        pending.path->run(frontOf(m_jit));
     }
     noteFrameState(false);
 }
@@ -1558,11 +1558,19 @@ void Encoder::addPendingJumps(const MacroAssembler::JumpList& jumps, const Block
         addPendingJump(jump, target);
 }
 
-void addLatePath(Encoder& encoder, LatePath* path)
+void encode(Procedure& procedure, TargetAssembler& jit, RelocationRecorder& relocations)
 {
-    encoder.addLatePath(path);
+    Encoder encoder(procedure, jit.as<CCallHelpers>(), relocations);
+    encoder.run();
 }
 
-} } } // namespace JSC::AOT::Machine
+bool encoderFallsThrough(const EncoderBase& encoder, const Block* from, const Block* target)
+{
+    return static_cast<const Encoder&>(encoder).fallsThroughTo(from, target);
+}
+
+} } } } // namespace JSC::AOT::Machine::ON_TARGET_CPU
+
+#include "TargetCPUEnd.h"
 
 #endif // ENABLE(AOT)

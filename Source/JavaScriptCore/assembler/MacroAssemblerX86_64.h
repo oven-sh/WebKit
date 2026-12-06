@@ -25,12 +25,14 @@
 
 #pragma once
 
+#include "TargetCPU.h"
 #include <wtf/Platform.h>
 
-#if ENABLE(ASSEMBLER) && CPU(X86_64)
+#if ENABLE(ASSEMBLER) && JSC_KNOWS_X86_64
 
 #include "AbstractMacroAssembler.h"
 #include "CPUFeatureSet.h"
+#include "TargetAssemblerDefinitions.h"
 #include "X86Assembler.h"
 #include <array>
 #include <span>
@@ -44,11 +46,11 @@ inline bool CAN_SIGN_EXTEND_32_64(int64_t value) { return value == (int64_t)(int
 
 namespace JSC {
 
-using Assembler = TARGET_ASSEMBLER;
-
-class MacroAssemblerX86_64 : public AbstractMacroAssembler<Assembler> {
+class MacroAssemblerX86_64 : public AbstractMacroAssembler<X86Assembler> {
     WTF_MAKE_TZONE_NON_HEAP_ALLOCATABLE(MacroAssemblerX86_64);
 public:
+    using Assembler = X86Assembler;
+
     static constexpr size_t nearJumpRange = 2 * GB;
 
     // Use this directly only if you're not generating code with it.
@@ -74,45 +76,29 @@ public:
         return value >= -128 && value <= 127;
     }
 
-    enum RelationalCondition {
-        Equal = X86Assembler::ConditionE,
-        NotEqual = X86Assembler::ConditionNE,
-        Above = X86Assembler::ConditionA,
-        AboveOrEqual = X86Assembler::ConditionAE,
-        Below = X86Assembler::ConditionB,
-        BelowOrEqual = X86Assembler::ConditionBE,
-        GreaterThan = X86Assembler::ConditionG,
-        GreaterThanOrEqual = X86Assembler::ConditionGE,
-        LessThan = X86Assembler::ConditionL,
-        LessThanOrEqual = X86Assembler::ConditionLE
-    };
-
-    enum ResultCondition {
-        Carry = X86Assembler::ConditionC,
-        Overflow = X86Assembler::ConditionO,
-        Signed = X86Assembler::ConditionS,
-        PositiveOrZero = X86Assembler::ConditionNS,
-        Zero = X86Assembler::ConditionE,
-        NonZero = X86Assembler::ConditionNE
-    };
-
-    // FIXME: it would be neat to rename this to FloatingPointCondition in every assembler.
-    enum DoubleCondition {
-        // These conditions will only evaluate to true if the comparison is ordered - i.e. neither operand is NaN.
-        DoubleEqualAndOrdered = X86Assembler::ConditionE | DoubleConditionBitSpecial,
-        DoubleNotEqualAndOrdered = X86Assembler::ConditionNE,
-        DoubleGreaterThanAndOrdered = X86Assembler::ConditionA,
-        DoubleGreaterThanOrEqualAndOrdered = X86Assembler::ConditionAE,
-        DoubleLessThanAndOrdered = X86Assembler::ConditionA | DoubleConditionBitInvert,
-        DoubleLessThanOrEqualAndOrdered = X86Assembler::ConditionAE | DoubleConditionBitInvert,
-        // If either operand is NaN, these conditions always evaluate to true.
-        DoubleEqualOrUnordered = X86Assembler::ConditionE,
-        DoubleNotEqualOrUnordered = X86Assembler::ConditionNE | DoubleConditionBitSpecial,
-        DoubleGreaterThanOrUnordered = X86Assembler::ConditionB | DoubleConditionBitInvert,
-        DoubleGreaterThanOrEqualOrUnordered = X86Assembler::ConditionBE | DoubleConditionBitInvert,
-        DoubleLessThanOrUnordered = X86Assembler::ConditionB,
-        DoubleLessThanOrEqualOrUnordered = X86Assembler::ConditionBE,
-    };
+    static constexpr int conditionAndBitsOf(DoubleCondition cond)
+    {
+#if CPU(X86_64)
+        if !consteval {
+            return cond;
+        }
+#endif
+        switch (cond) {
+        case DoubleEqualAndOrdered: return X86Assembler::ConditionE | DoubleConditionBitSpecial;
+        case DoubleNotEqualAndOrdered: return X86Assembler::ConditionNE;
+        case DoubleGreaterThanAndOrdered: return X86Assembler::ConditionA;
+        case DoubleGreaterThanOrEqualAndOrdered: return X86Assembler::ConditionAE;
+        case DoubleLessThanAndOrdered: return X86Assembler::ConditionA | DoubleConditionBitInvert;
+        case DoubleLessThanOrEqualAndOrdered: return X86Assembler::ConditionAE | DoubleConditionBitInvert;
+        case DoubleEqualOrUnordered: return X86Assembler::ConditionE;
+        case DoubleNotEqualOrUnordered: return X86Assembler::ConditionNE | DoubleConditionBitSpecial;
+        case DoubleGreaterThanOrUnordered: return X86Assembler::ConditionB | DoubleConditionBitInvert;
+        case DoubleGreaterThanOrEqualOrUnordered: return X86Assembler::ConditionBE | DoubleConditionBitInvert;
+        case DoubleLessThanOrUnordered: return X86Assembler::ConditionB;
+        case DoubleLessThanOrEqualOrUnordered: return X86Assembler::ConditionBE;
+        }
+        RELEASE_ASSERT_NOT_REACHED_UNDER_CONSTEXPR_CONTEXT();
+    }
     static_assert(
         !((X86Assembler::ConditionE | X86Assembler::ConditionNE | X86Assembler::ConditionA | X86Assembler::ConditionAE | X86Assembler::ConditionB | X86Assembler::ConditionBE) & DoubleConditionBits),
         "DoubleConditionBits should not interfere with X86Assembler Condition codes");
@@ -2554,7 +2540,7 @@ public:
 
     Jump branchDouble(DoubleCondition cond, FPRegisterID left, FPRegisterID right)
     {
-        if (cond & DoubleConditionBitInvert) {
+        if (conditionAndBitsOf(cond) & DoubleConditionBitInvert) {
             if (supportsAVX())
                 m_assembler.vucomisd_rr(left, right);
             else
@@ -2570,7 +2556,7 @@ public:
 
     Jump branchFloat(DoubleCondition cond, FPRegisterID left, FPRegisterID right)
     {
-        if (cond & DoubleConditionBitInvert) {
+        if (conditionAndBitsOf(cond) & DoubleConditionBitInvert) {
             if (supportsAVX())
                 m_assembler.vucomiss_rr(left, right);
             else
@@ -2640,7 +2626,6 @@ public:
     // If the result is not representable as a 32 bit value, branch.
     // May also branch for some values that are representable in 32 bits
     // (specifically, in this case, INT_MIN).
-    enum BranchTruncateType { BranchIfTruncateFailed, BranchIfTruncateSuccessful };
     Jump branchTruncateDoubleToInt32(FPRegisterID src, RegisterID dest, BranchTruncateType branchType = BranchIfTruncateFailed)
     {
         if (supportsAVX())
@@ -2853,7 +2838,7 @@ public:
 
     void moveConditionallyDouble(DoubleCondition cond, FPRegisterID left, FPRegisterID right, RegisterID src, RegisterID dest)
     {
-        if (cond & DoubleConditionBitInvert) {
+        if (conditionAndBitsOf(cond) & DoubleConditionBitInvert) {
             if (supportsAVX())
                 m_assembler.vucomisd_rr(left, right);
             else
@@ -2882,7 +2867,7 @@ public:
             src = elseCase;
         }
 
-        if (cond & DoubleConditionBitInvert) {
+        if (conditionAndBitsOf(cond) & DoubleConditionBitInvert) {
             if (supportsAVX())
                 m_assembler.vucomisd_rr(left, right);
             else
@@ -2917,7 +2902,7 @@ public:
 
     void moveConditionallyFloat(DoubleCondition cond, FPRegisterID left, FPRegisterID right, RegisterID src, RegisterID dest)
     {
-        if (cond & DoubleConditionBitInvert) {
+        if (conditionAndBitsOf(cond) & DoubleConditionBitInvert) {
             if (supportsAVX())
                 m_assembler.vucomiss_rr(left, right);
             else
@@ -2946,7 +2931,7 @@ public:
             src = elseCase;
         }
 
-        if (cond & DoubleConditionBitInvert) {
+        if (conditionAndBitsOf(cond) & DoubleConditionBitInvert) {
             if (supportsAVX())
                 m_assembler.vucomiss_rr(left, right);
             else
@@ -3814,74 +3799,6 @@ public:
     void setCarry(RegisterID dest)
     {
         set32(X86Assembler::ConditionC, dest);
-    }
-
-    // Invert a relational condition, e.g. == becomes !=, < becomes >=, etc.
-    static RelationalCondition invert(RelationalCondition cond)
-    {
-        return static_cast<RelationalCondition>(cond ^ 1);
-    }
-
-    static DoubleCondition invert(DoubleCondition cond)
-    {
-        switch (cond) {
-        case DoubleEqualAndOrdered:
-            return DoubleNotEqualOrUnordered;
-        case DoubleNotEqualAndOrdered:
-            return DoubleEqualOrUnordered;
-        case DoubleGreaterThanAndOrdered:
-            return DoubleLessThanOrEqualOrUnordered;
-        case DoubleGreaterThanOrEqualAndOrdered:
-            return DoubleLessThanOrUnordered;
-        case DoubleLessThanAndOrdered:
-            return DoubleGreaterThanOrEqualOrUnordered;
-        case DoubleLessThanOrEqualAndOrdered:
-            return DoubleGreaterThanOrUnordered;
-        case DoubleEqualOrUnordered:
-            return DoubleNotEqualAndOrdered;
-        case DoubleNotEqualOrUnordered:
-            return DoubleEqualAndOrdered;
-        case DoubleGreaterThanOrUnordered:
-            return DoubleLessThanOrEqualAndOrdered;
-        case DoubleGreaterThanOrEqualOrUnordered:
-            return DoubleLessThanAndOrdered;
-        case DoubleLessThanOrUnordered:
-            return DoubleGreaterThanOrEqualAndOrdered;
-        case DoubleLessThanOrEqualOrUnordered:
-            return DoubleGreaterThanAndOrdered;
-        }
-        RELEASE_ASSERT_NOT_REACHED();
-        return DoubleEqualAndOrdered; // make compiler happy
-    }
-
-    static bool isInvertible(ResultCondition cond)
-    {
-        switch (cond) {
-        case Zero:
-        case NonZero:
-        case Signed:
-        case PositiveOrZero:
-            return true;
-        default:
-            return false;
-        }
-    }
-
-    static ResultCondition invert(ResultCondition cond)
-    {
-        switch (cond) {
-        case Zero:
-            return NonZero;
-        case NonZero:
-            return Zero;
-        case Signed:
-            return PositiveOrZero;
-        case PositiveOrZero:
-            return Signed;
-        default:
-            RELEASE_ASSERT_NOT_REACHED();
-            return Zero; // Make compiler happy for release builds.
-        }
     }
 
     static std::optional<ResultCondition> commuteCompareToZeroIntoTest(RelationalCondition cond)
@@ -4820,19 +4737,71 @@ public:
         m_assembler.cpuid();
     }
 
-protected:
-    X86Assembler::Condition x86Condition(RelationalCondition cond)
+    static constexpr X86Assembler::Condition x86Condition(RelationalCondition cond)
     {
-        return static_cast<X86Assembler::Condition>(cond);
+#if CPU(X86_64)
+        if !consteval {
+            return static_cast<X86Assembler::Condition>(cond);
+        }
+#endif
+        switch (cond) {
+        case Equal: return X86Assembler::ConditionE;
+        case NotEqual: return X86Assembler::ConditionNE;
+        case Above: return X86Assembler::ConditionA;
+        case AboveOrEqual: return X86Assembler::ConditionAE;
+        case Below: return X86Assembler::ConditionB;
+        case BelowOrEqual: return X86Assembler::ConditionBE;
+        case GreaterThan: return X86Assembler::ConditionG;
+        case GreaterThanOrEqual: return X86Assembler::ConditionGE;
+        case LessThan: return X86Assembler::ConditionL;
+        case LessThanOrEqual: return X86Assembler::ConditionLE;
+        }
+        RELEASE_ASSERT_NOT_REACHED_UNDER_CONSTEXPR_CONTEXT();
     }
 
-    X86Assembler::Condition x86Condition(ResultCondition cond)
+protected:
+    static constexpr X86Assembler::Condition x86Condition(ResultCondition cond)
     {
-        return static_cast<X86Assembler::Condition>(cond);
+#if CPU(X86_64)
+        if !consteval {
+            return static_cast<X86Assembler::Condition>(cond);
+        }
+#endif
+        switch (cond) {
+        case Carry: return X86Assembler::ConditionC;
+        case Overflow: return X86Assembler::ConditionO;
+        case Signed: return X86Assembler::ConditionS;
+        case PositiveOrZero: return X86Assembler::ConditionNS;
+        case Zero: return X86Assembler::ConditionE;
+        case NonZero: return X86Assembler::ConditionNE;
+        }
+        RELEASE_ASSERT_NOT_REACHED_UNDER_CONSTEXPR_CONTEXT();
     }
+
+#if CPU(X86_64)
+    static consteval bool conditionsHaveTheNumbersOfThisProcessor()
+    {
+        for (RelationalCondition cond : { Equal, NotEqual, Above, AboveOrEqual, Below, BelowOrEqual, GreaterThan, GreaterThanOrEqual, LessThan, LessThanOrEqual }) {
+            if (static_cast<int>(x86Condition(cond)) != cond)
+                return false;
+        }
+        for (ResultCondition cond : { Carry, Overflow, Signed, PositiveOrZero, Zero, NonZero }) {
+            if (static_cast<int>(x86Condition(cond)) != cond)
+                return false;
+        }
+        for (DoubleCondition cond : { DoubleEqualAndOrdered, DoubleNotEqualAndOrdered, DoubleGreaterThanAndOrdered, DoubleGreaterThanOrEqualAndOrdered, DoubleLessThanAndOrdered, DoubleLessThanOrEqualAndOrdered, DoubleEqualOrUnordered, DoubleNotEqualOrUnordered, DoubleGreaterThanOrUnordered, DoubleGreaterThanOrEqualOrUnordered, DoubleLessThanOrUnordered, DoubleLessThanOrEqualOrUnordered }) {
+            if (static_cast<int>(conditionAndBitsOf(cond)) != cond)
+                return false;
+        }
+        return true;
+    }
+#endif
 
     X86Assembler::Condition x86Condition(StatusCondition cond)
     {
+#if CPU(X86_64)
+        static_assert(conditionsHaveTheNumbersOfThisProcessor());
+#endif
         switch (cond) {
         case Success:
             return X86Assembler::ConditionE;
@@ -4942,8 +4911,8 @@ private:
     template<typename Function>
     void floatingPointCompare(DoubleCondition cond, FPRegisterID left, FPRegisterID right, RegisterID dest, Function compare)
     {
-        if (cond & DoubleConditionBitSpecial) {
-            ASSERT(!(cond & DoubleConditionBitInvert));
+        if (conditionAndBitsOf(cond) & DoubleConditionBitSpecial) {
+            ASSERT(!(conditionAndBitsOf(cond) & DoubleConditionBitInvert));
             if (cond == DoubleEqualAndOrdered) {
                 if (left == right) {
                     compare(right, left);
@@ -4977,11 +4946,11 @@ private:
             return;
         }
 
-        if (cond & DoubleConditionBitInvert)
+        if (conditionAndBitsOf(cond) & DoubleConditionBitInvert)
             compare(left, right);
         else
             compare(right, left);
-        set32(static_cast<X86Assembler::Condition>(cond & ~DoubleConditionBits), dest);
+        set32(static_cast<X86Assembler::Condition>(conditionAndBitsOf(cond) & ~DoubleConditionBits), dest);
     }
 
     Jump jumpAfterFloatingPointCompare(DoubleCondition cond, FPRegisterID left, FPRegisterID right)
@@ -5005,8 +4974,8 @@ private:
             return result;
         }
 
-        ASSERT(!(cond & DoubleConditionBitSpecial));
-        return Jump(m_assembler.jCC(static_cast<X86Assembler::Condition>(cond & ~DoubleConditionBits)));
+        ASSERT(!(conditionAndBitsOf(cond) & DoubleConditionBitSpecial));
+        return Jump(m_assembler.jCC(static_cast<X86Assembler::Condition>(conditionAndBitsOf(cond) & ~DoubleConditionBits)));
     }
 
     // The 32bit Move does not need the REX byte for low registers, making it shorter.
@@ -5043,8 +5012,8 @@ private:
             return;
         }
 
-        ASSERT(!(cond & DoubleConditionBitSpecial));
-        cmov(static_cast<X86Assembler::Condition>(cond & ~DoubleConditionBits), src, dest);
+        ASSERT(!(conditionAndBitsOf(cond) & DoubleConditionBitSpecial));
+        cmov(static_cast<X86Assembler::Condition>(conditionAndBitsOf(cond) & ~DoubleConditionBits), src, dest);
     }
 
 public:
@@ -10795,7 +10764,7 @@ private:
         vectorDupElement(SIMDLane::i32x4, TrustedImm32(lane < 4 ? 0 : 2), dest, dest);
     }
 
-    friend class LinkBuffer;
+    JSC_FRIEND_CLASS_OF_EITHER_CPU(LinkBuffer);
 
     template<PtrTag tag>
     static void linkCall(void* code, Call call, CodePtr<tag> function)

@@ -7,24 +7,24 @@
 
 #include <wtf/Platform.h>
 
-#if ENABLE(CODE_GENERATION)
+#if ENABLE(AOT)
 
-#include "CCallHelpers.h"
+#include "AOTTargetAssembler.h"
 #include <wtf/ForbidHeapAllocation.h>
 
 namespace JSC { namespace AOT {
 
-class ImageAssembler : public CCallHelpers {
+class ImageAssembler : public TargetAssembler {
     WTF_FORBID_HEAP_ALLOCATION;
 public:
     ImageAssembler()
     {
 #if ENABLE(RETURN_ADDRESS_SIGNING)
-        m_assembler.signLinkRegisterFromHereOn();
+        arm64Assembler().signLinkRegisterFromHereOn();
 #endif
     }
 };
 
 } } // namespace JSC::AOT
 
-#endif // ENABLE(CODE_GENERATION)
+#endif // ENABLE(AOT)

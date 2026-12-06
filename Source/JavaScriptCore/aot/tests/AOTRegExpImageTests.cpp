@@ -670,7 +670,7 @@ static void testRoutineCallAcrossLargeBody()
     size_t size = WTF::roundUpToMultipleOf(pageSize(), laidOut.section.bytes.size());
     auto* code = static_cast<uint8_t*>(OSAllocator::reserveAndCommit(size, OSAllocator::UnknownUsage, nullptr, true, true));
     memcpySpan(std::span<uint8_t> { code, size }, laidOut.section.bytes.span());
-    MacroAssembler::cacheFlush(code, size);
+    JSC::MacroAssembler::cacheFlush(code, size);
     Matcher matcher;
     matcher.checkAnswers(laidOut, code, mixedSubjects().span());
     OSAllocator::decommitAndRelease(code, size);

@@ -203,7 +203,7 @@ constexpr StubKey putSlotOrAdd(PlaceOfCreatedSlot place, SlotRepresentation repr
 constexpr StubKey putSlotOrAddAtKeyInRegister(SlotRepresentation representation) { return StubKey(StubFamily::PutSlotOrAddAtKeyInRegister).withCount(countForPutSlotOrAdd(representation)); }
 constexpr PlaceOfCreatedSlot placeOfSlotCreatedBy(StubKey putSlotOrAdd) { return static_cast<PlaceOfCreatedSlot>(putSlotOrAdd.form()); }
 constexpr SlotRepresentation representationStoredBy(StubKey putSlotOrAdd) { return representationsStoredByPutSlotOrAdd[putSlotOrAdd.count()]; }
-static_assert(descriptorOf(StubFamily::PutSlotOrAdd).maxCount + 1 == representationsStoredByPutSlotOrAdd.size() && descriptorOf(StubFamily::PutSlotOrAddAtKeyInRegister).maxCount + 1 == representationsStoredByPutSlotOrAdd.size());
+static_assert(descriptorOf(StubFamily::PutSlotOrAdd).maxCount + 1u == representationsStoredByPutSlotOrAdd.size() && descriptorOf(StubFamily::PutSlotOrAddAtKeyInRegister).maxCount + 1u == representationsStoredByPutSlotOrAdd.size());
 static_assert([] {
     for (SlotRepresentation representation : allMembersOf<SlotRepresentation>) {
         SlotRepresentation withCode = representationWithCodeForPutSlotOrAdd(representation);
@@ -396,7 +396,7 @@ static_assert(putKnownFieldKeepingNumbersAsValues(PutMode::Define).count() == de
 static_assert(!exists(getById().withImmediate(1)));
 static_assert(exists(didCreateFieldOfSlot().withImmediate(1)) && !exists(didCreateField().withImmediate(1)));
 static_assert(exists(putSlotOrAdd(PlaceOfCreatedSlot::OutOfLine, SlotRepresentation::OptionalDouble).withImmediate(1)));
-static_assert(descriptorOf(StubFamily::ReadSlot).maxCount + 1 == numberOfSlotKindsWithHandlers && descriptorOf(StubFamily::StoreSlot).maxCount + 1 == numberOfSlotKindsWithHandlers);
+static_assert(descriptorOf(StubFamily::ReadSlot).maxCount + 1u == numberOfSlotKindsWithHandlers && descriptorOf(StubFamily::StoreSlot).maxCount + 1u == numberOfSlotKindsWithHandlers);
 static_assert(findSlotInGranule(0, 8) == SlotInGranule::Word64 && findSlotInGranule(4, 4) == SlotInGranule::Word32At4 && findSlotInGranule(7, 1) == SlotInGranule::ByteAt7 && !findSlotInGranule(2, 2) && !findSlotInGranule(4, 8));
 static_assert([] {
     for (SlotHandlerTable table : allSlotHandlerTables) {

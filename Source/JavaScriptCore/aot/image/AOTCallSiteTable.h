@@ -51,7 +51,7 @@ static_assert(sizeof(CallSiteRecord) == 20);
 
 inline constexpr unsigned siteNumberBits = 23;
 inline constexpr unsigned maxFirstReadColumnDelta = (1u << (32 - siteNumberBits)) - 1;
-static_assert(defaultLimitValue(LimitID::SitesPerFunction, hostArchitecture()) < 1u << siteNumberBits);
+static_assert(defaultLimit(LimitID::SitesPerFunction) < 1u << siteNumberBits);
 inline CallSiteIndex firstReadSiteInFrontOf(CallSiteIndex site, unsigned columnDelta) { return CallSiteIndex(site.bits() | columnDelta << siteNumberBits); }
 
 struct InlineFrameRecord : InlineFrameRow {

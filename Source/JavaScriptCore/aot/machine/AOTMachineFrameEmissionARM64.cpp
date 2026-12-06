@@ -6,12 +6,15 @@
 #include "config.h"
 #include "AOTMachineFrame.h"
 
-#if ENABLE(AOT) && CPU(ARM64)
+#if ENABLE(AOT) && TARGET_CPU(ARM64)
 
+#include "AOTMachineFrameForms.h"
 #include "AllowMacroScratchRegisterUsage.h"
 #include "StackAlignment.h"
 
-namespace JSC { namespace AOT { namespace Machine {
+#include "TargetCPUBegin.h"
+
+namespace JSC { namespace AOT { namespace Machine { namespace ON_TARGET_CPU {
 
 static_assert(2 * sizeof(CPURegister) == stackAlignmentBytes(), "pushing the frame record keeps the stack pointer aligned");
 
@@ -29,7 +32,7 @@ static void forEachCalleeSaveAccess(const Frame& frame, const PairFunctor& acces
     for (size_t index = 0; index < count; ++index) {
         const RegisterAtOffset& save = saves.at(index);
         ASSERT(save.width() == Width64);
-        CCallHelpers::Address address = frame.addressInFrame(save.offset());
+        CCallHelpers::Address address = frame.addressInFrame(architecture, save.offset());
         if (index + 1 < count && calleeSavesFormPair(save, saves.at(index + 1))) {
             accessPair(save.reg(), saves.at(index + 1).reg(), address);
             ++index;
@@ -76,9 +79,9 @@ static void clearFrameWordsAtSetup(CCallHelpers& jit, const Frame& frame, int32_
 
     int32_t offset = begin;
     for (; offset + 2 * wordSize <= end; offset += 2 * wordSize)
-        jit.storePair64(ARM64Registers::zr, ARM64Registers::zr, frame.addressInFrame(offset));
+        jit.storePair64(ARM64Registers::zr, ARM64Registers::zr, frame.addressInFrame(architecture, offset));
     if (offset < end)
-        jit.store64(ARM64Registers::zr, frame.addressInFrame(offset));
+        jit.store64(ARM64Registers::zr, frame.addressInFrame(architecture, offset));
 }
 
 void emitFrameSetup(CCallHelpers& jit, const Procedure& procedure, SetupMayStopFunction mayStop)
@@ -110,11 +113,11 @@ void emitFrameSetup(CCallHelpers& jit, const Procedure& procedure, SetupMayStopF
     if (allocatesBeforeCheck)
         allocate();
     if (StackCheckGenerator generator = procedure.stackCheckGenerator())
-        generator(procedure.stackCheckContext(), jit, frame, StackCheckSite { bytesBelowFrameRecord, allocatesBeforeCheck, frame.m_nothingCountsOnStackCheck, mayStop == SetupMayStopFunction::No });
+        generator(procedure.stackCheckContext(), frontOf(jit), frame, StackCheckSite { bytesBelowFrameRecord, allocatesBeforeCheck, frame.nothingCountsOnStackCheck(), mayStop == SetupMayStopFunction::No });
     if (!allocatesBeforeCheck)
         allocate();
     if (pushesSaves) {
-        ASSERT(frame.m_beginOfWordsClearedAtSetup == frame.m_endOfWordsClearedAtSetup);
+        ASSERT(frame.beginOfWordsClearedAtSetup() == frame.endOfWordsClearedAtSetup());
         return;
     }
 
@@ -130,7 +133,7 @@ void emitFrameSetup(CCallHelpers& jit, const Procedure& procedure, SetupMayStopF
             jit.storeDouble(reg.fpr(), address);
     });
 
-    clearFrameWordsAtSetup(jit, frame, frame.m_beginOfWordsClearedAtSetup, frame.m_endOfWordsClearedAtSetup);
+    clearFrameWordsAtSetup(jit, frame, frame.beginOfWordsClearedAtSetup(), frame.endOfWordsClearedAtSetup());
 }
 
 void emitCalleeSaveRestore(CCallHelpers& jit, const Frame& frame)
@@ -166,6 +169,8 @@ void emitFrameTeardown(CCallHelpers& jit, const Frame& frame)
     jit.popPair(CCallHelpers::framePointerRegister, CCallHelpers::linkRegister);
 }
 
-} } } // namespace JSC::AOT::Machine
+} } } } // namespace JSC::AOT::Machine::ON_TARGET_CPU
 
-#endif // ENABLE(AOT) && CPU(ARM64)
+#include "TargetCPUEnd.h"
+
+#endif // ENABLE(AOT) && TARGET_CPU(ARM64)

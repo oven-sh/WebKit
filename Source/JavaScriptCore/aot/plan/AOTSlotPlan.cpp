@@ -56,7 +56,7 @@ static_assert(!(offsetOfFirstField % bytesPerSlotInSlotPlan) && !(offsetOfFirstE
 static_assert(widthOf(SlotRepresentation::OptionalInt64) == bytesPerSlotInSlotPlan && widthOf(SlotRepresentation::OptionalDouble) == bytesPerSlotInSlotPlan);
 static_assert(canLeaveSlot(SlotRepresentation::OptionalInt64) && canLeaveSlot(SlotRepresentation::OptionalDouble));
 static_assert(widthOf(hiddenReferenceRepresentation(true)) <= bytesPerSlotInSlotPlan && widthOf(hiddenReferenceRepresentation(false)) <= bytesPerSlotInSlotPlan);
-static_assert(defaultLimitValue(LimitID::MaxFieldOffset, hostArchitecture()) <= SlotData::maxOffset + 1);
+static_assert(defaultLimit(LimitID::MaxFieldOffset) <= SlotData::maxOffset + 1);
 static_assert(representsAbsentAsZero(SlotRepresentation::JSValue) && traitsOf(SlotRepresentation::JSValue).undefinedBits);
 
 PropertyKeyID SlotPlan::keyOf(const Program& program, FieldReference field) const

@@ -29,6 +29,7 @@
 
 #if ENABLE(B3_JIT)
 
+#include "B3Target.h"
 #include "CPU.h"
 #include "GPRInfo.h"
 #include "JSExportMacros.h"

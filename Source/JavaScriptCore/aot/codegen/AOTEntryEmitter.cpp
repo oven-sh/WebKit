@@ -62,7 +62,7 @@ void countEntryIntoCode(Machine::PatchOperation* count)
     count->effects = Machine::Effects::none();
     count->effects.writesLocalState = true;
     count->setRunsWithoutFrame(true);
-    count->clobber(RegisterSet::macroClobberedGPRs());
+    count->clobber(TargetRegisters::macroClobberedGPRs());
     count->setGenerator([](CCallHelpers& jit, const Machine::PatchParameters&) {
         AllowMacroScratchRegisterUsage allowScratch(jit);
         jit.add64(CCallHelpers::TrustedImm32(1), CCallHelpers::Address(instanceGPR, AOT_INSTANCE_OFFSET(effectsNet.entriesIntoCode)));
@@ -288,11 +288,7 @@ static void emitCallEntryMove(CCallHelpers& jit, const PendingCallEntryMove& mov
 
 static bool emitFusedCallEntry(CCallHelpers& jit, const CodeGenerationInputs& inputs, FunctionID function)
 {
-#if CPU(X86_64)
-    constexpr GPRReg scratch = MacroAssembler::s_scratchRegister;
-#elif CPU(ARM64)
-    constexpr GPRReg scratch = MacroAssembler::dataTempRegister;
-#endif
+    constexpr PerCPUGPR scratch { MacroAssembler::s_scratchRegister, MacroAssembler::dataTempRegister };
     const CallingConventions& conventions = inputs.plan.conventions();
     std::optional<Vector<CallEntryMove, 8>> planned = planCallEntryMoves(inputs.program, conventions, function);
     RELEASE_ASSERT(planned);
@@ -421,7 +417,7 @@ std::optional<Vector<QuestionOfEntry, 4>> findQuestionsOfEntryWrittenByHand(cons
     return questions;
 }
 
-static constexpr GPRReg scratchOfEntryWrittenByHand = valueEntryGPR;
+static constexpr PerCPUGPR scratchOfEntryWrittenByHand { valueEntryGPR };
 
 enum class CaseOfQuestionOfEntry : uint8_t { Number, Text, Symbol, BigInteger, Object, CellType, Shape, Boolean, False, True, Undefined, Null };
 
@@ -561,7 +557,7 @@ void emitEntryWrittenByHand(CCallHelpers& jit, const CodeGenerationInputs& input
         jit.breakpoint();
         return;
     }
-    constexpr GPRReg scratch = scratchOfEntryWrittenByHand;
+    const GPRReg scratch = scratchOfEntryWrittenByHand;
     Vector<WaysOutOfQuestionOfEntry, 4> ways(questions.size());
     for (size_t index = 0; index < questions.size(); ++index)
         emitQuestionOfEntry(jit, questions[index], scratch, ways[index]);

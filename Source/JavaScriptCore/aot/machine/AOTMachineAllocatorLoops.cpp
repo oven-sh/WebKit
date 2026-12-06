@@ -15,7 +15,9 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
-namespace JSC { namespace AOT { namespace Machine {
+#include "TargetCPUBegin.h"
+
+namespace JSC { namespace AOT { namespace Machine { namespace ON_TARGET_CPU {
 
 struct ValueLiveThroughLoop {
     Operation* value;
@@ -602,7 +604,9 @@ bool Allocator::isDeadOnEveryPathFrom(const Operation* value, const Block* block
     return isDeadOnEveryPathFromBlockOutsideRareRegions(*this, value, block, place, from, findReadFrom(value, from));
 }
 
-} } } // namespace JSC::AOT::Machine
+} } } } // namespace JSC::AOT::Machine::ON_TARGET_CPU
+
+#include "TargetCPUEnd.h"
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

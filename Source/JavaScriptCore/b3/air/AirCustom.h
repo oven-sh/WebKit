@@ -116,7 +116,7 @@ struct PatchCustom {
     }
 
     static MacroAssembler::Jump generate(
-        Inst& inst, CCallHelpers& jit, GenerationContext& context)
+        Inst& inst, CCallHelpersOfEitherCPU jit, GenerationContext& context)
     {
         return inst.args()[0].special()->generate(inst, jit, context);
     }
@@ -207,7 +207,7 @@ struct CCallCustom : public CommonCustomBase<CCallCustom> {
     }
 
     // This just crashes, since we expect C calls to be lowered before generation.
-    static MacroAssembler::Jump generate(Inst&, CCallHelpers&, GenerationContext&);
+    static MacroAssembler::Jump generate(Inst&, CCallHelpersOfEitherCPU, GenerationContext&);
 };
 
 struct ColdCCallCustom : CCallCustom {
@@ -279,7 +279,7 @@ struct ShuffleCustom : public CommonCustomBase<ShuffleCustom> {
         return false;
     }
 
-    static MacroAssembler::Jump generate(Inst&, CCallHelpers&, GenerationContext&);
+    static MacroAssembler::Jump generate(Inst&, CCallHelpersOfEitherCPU, GenerationContext&);
 };
 
 struct EntrySwitchCustom : public CommonCustomBase<EntrySwitchCustom> {
@@ -324,7 +324,7 @@ struct EntrySwitchCustom : public CommonCustomBase<EntrySwitchCustom> {
         return false;
     }
 
-    static MacroAssembler::Jump generate(Inst&, CCallHelpers&, GenerationContext&)
+    static MacroAssembler::Jump generate(Inst&, CCallHelpersOfEitherCPU, GenerationContext&)
     {
         // This should never be reached because we should have lowered EntrySwitch before
         // generation.
@@ -376,7 +376,8 @@ struct WasmBoundsCheckCustom : public CommonCustomBase<WasmBoundsCheckCustom> {
         return true;
     }
 
-    static MacroAssembler::Jump generate(Inst&, CCallHelpers&, GenerationContext&);
+    static MacroAssembler::Jump generate(Inst&, CCallHelpersOfThisCPU&, GenerationContext&);
+    static MacroAssembler::Jump generate(Inst&, CCallHelpersOfOtherCPU&, GenerationContext&);
 };
 
 // The number of scratch registers, those registers, the registers that the callee saves, then a register and a word of the frame for each spill that the setup pushes.
@@ -436,7 +437,8 @@ struct EnterFrameCustom : public CommonCustomBase<EnterFrameCustom> {
         return true;
     }
 
-    static MacroAssembler::Jump generate(Inst&, CCallHelpers&, GenerationContext&);
+    static MacroAssembler::Jump generate(Inst&, CCallHelpersOfThisCPU&, GenerationContext&);
+    static MacroAssembler::Jump generate(Inst&, CCallHelpersOfOtherCPU&, GenerationContext&);
 };
 
 // The registers that the callee saves, then a register and a word of the frame for each reload that the teardown pops. Words count from the stack pointer.
@@ -487,7 +489,8 @@ struct LeaveFrameCustom : public CommonCustomBase<LeaveFrameCustom> {
         return true;
     }
 
-    static MacroAssembler::Jump generate(Inst&, CCallHelpers&, GenerationContext&);
+    static MacroAssembler::Jump generate(Inst&, CCallHelpersOfThisCPU&, GenerationContext&);
+    static MacroAssembler::Jump generate(Inst&, CCallHelpersOfOtherCPU&, GenerationContext&);
 };
 
 } } } // namespace JSC::B3::Air

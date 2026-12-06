@@ -8,7 +8,7 @@
 #if ENABLE(AOT)
 
 #include "AOTMachineAllocation.h"
-#include "AOTMachineFrame.h"
+#include "AOTMachineFrameForms.h"
 #include "AOTMachineSlots.h"
 #include "AllowMacroScratchRegisterUsage.h"
 #include "MarkedBlockCage.h"
@@ -17,6 +17,46 @@
 namespace JSC { namespace AOT { namespace Machine {
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
+
+// What the generators of patches reach, which are compiled once.
+class EncoderBase {
+    WTF_MAKE_NONCOPYABLE(EncoderBase);
+public:
+    explicit EncoderBase(Procedure& proc)
+        : m_proc(proc)
+        , m_arena(proc.arena())
+        , m_frame(proc.frame())
+    {
+    }
+
+    Procedure& procedure() { return m_proc; }
+    const Frame& frame() const { return m_frame; }
+    void addLatePath(LatePath* path) { m_latePaths.append(m_arena, PendingLatePath { path, m_frameIsSetUp, m_origin, m_operationOfOrigin }); }
+
+    Procedure& m_proc;
+    Arena& m_arena;
+    const Frame& m_frame;
+
+    struct PendingLatePath {
+        LatePath* path;
+        bool frameIsSetUp;
+        Origin origin;
+        uint32_t operation;
+    };
+    ArenaVector<PendingLatePath> m_latePaths;
+    bool m_frameIsSetUp { false };
+    Origin m_origin;
+    uint32_t m_operationOfOrigin { UINT32_MAX };
+};
+
+AOT_MACHINE_ON_EACH_CPU(
+    void encode(Procedure&, TargetAssembler&, RelocationRecorder&);
+    bool encoderFallsThrough(const EncoderBase&, const Block* from, const Block* target);
+)
+
+#include "TargetCPUBegin.h"
+
+namespace ON_TARGET_CPU {
 
 inline Operation* childWithoutCheck(const Operation* operation, unsigned index)
 {
@@ -132,15 +172,17 @@ inline bool tryMoveSmallConstant(CCallHelpers& jit, int32_t constant, GPRReg des
 #endif
 }
 
-class Encoder {
-    WTF_MAKE_NONCOPYABLE(Encoder);
+class Encoder : public EncoderBase {
 public:
     Encoder(Procedure&, CCallHelpers&, RelocationRecorder&);
     void run();
 
-    Procedure& procedure() { return m_proc; }
-    const Frame& frame() const { return m_frame; }
-    void addLatePath(LatePath* path) { m_latePaths.append(m_arena, PendingLatePath { path, m_frameIsSetUp, m_origin, m_operationOfOrigin }); }
+    template<typename Functor>
+    void addLatePathThatRuns(const Functor& functor)
+    {
+        auto run = [functor](TargetAssembler& jit) { functor(jit.as<CCallHelpers>()); };
+        addLatePath(m_arena.create<LatePathOf<decltype(run)>>(run));
+    }
 
     const BlockPlace& placeOf(const Block* block) const { return m_places[block->index()]; }
     const BlockSteps& stepsOf(const Block* block) const { return m_stepsOfBlocks[block->index()]; }
@@ -290,7 +332,7 @@ public:
         switch (memory.kind()) {
         case Location::Spill:
             RELEASE_ASSERT(m_frameIsSetUp);
-            return m_frame.addressInFrame(offsetOfSlot(memory.spillIndex(), use));
+            return m_frame.addressInFrame(architecture, offsetOfSlot(memory.spillIndex(), use));
 
         case Location::Outgoing:
             RELEASE_ASSERT(m_frameIsSetUp);
@@ -432,14 +474,11 @@ public:
     bool tryEncodePairOfStores(const Step& first, const Step& second);
     void encodeBranchInMemory(Block*, const Step&);
 
-    Procedure& m_proc;
-    Arena& m_arena;
     CCallHelpers& m_jit;
     RelocationRecorder& m_relocations;
     const Order& m_order;
     const Liveness& m_liveness;
     const Allocation& m_allocation;
-    const Frame& m_frame;
     const FrameCoverage m_coverage;
     const bool m_notesRangesOfOrigins;
     const bool m_hasSpills;
@@ -475,13 +514,6 @@ public:
         std::span<const Block* const> targets;
     };
     ArenaVector<PendingJumpTable> m_pendingJumpTables;
-    struct PendingLatePath {
-        LatePath* path;
-        bool frameIsSetUp;
-        Origin origin;
-        uint32_t operation;
-    };
-    ArenaVector<PendingLatePath> m_latePaths;
     ArenaVector<SharedLatePath> m_sharedLatePaths;
     std::span<uint32_t> m_sharedLatePathSlots;
     ArenaVector<AssemblerBuffer::PlaceToDescribe> m_beginsOfRangesOfOrigins;
@@ -492,14 +524,11 @@ public:
     Block* m_block { nullptr };
     const Block* m_blockWrittenNext { nullptr };
     bool m_blockIsLeftInFrame { false };
-    bool m_frameIsSetUp { false };
     bool m_frameRangeIsOpen { false };
     ArenaVector<GPRReg> m_registersPushedAtSetup;
     ArenaVector<SpillIndex> m_spillsPushedAtSetup;
     ArenaVector<GPRReg> m_registersPoppedAtTeardown;
     MacroAssembler::Label m_teardownSharedByReturns;
-    Origin m_origin;
-    uint32_t m_operationOfOrigin { UINT32_MAX };
     const Block* m_blockWithClearedScratchFPR { nullptr };
     unsigned m_offsetBehindClearedScratchFPR { 0 };
     const Block* m_blockWhoseWrittenNumberRegistersAreNoted { nullptr };
@@ -768,10 +797,14 @@ ALWAYS_INLINE void Encoder::encodePatch(const Step& step, PatchOperation* patch)
     fillParameters<false>(parameters, step, patch);
     if (isX86_64() && isCall(*patch))
         m_lastCall = m_jit.labelIgnoringWatchpoints();
-    patch->generator()->run(m_jit, parameters);
+    patch->generator()->run(frontOf(m_jit), parameters);
     if (isARM64() && m_allocation.baseOfFarWords() && writesBaseOfFarWords(patch)) [[unlikely]]
         m_offsetOfBaseOfFarWords = noBaseOfFarWords;
 }
+
+} // namespace ON_TARGET_CPU
+
+#include "TargetCPUEnd.h"
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

@@ -121,13 +121,12 @@ static void emitThrowSiteCode(CCallHelpers& jit, CodeRecords& records, const Thr
     }
     records.stubCalls.callForTwoReads(jit, key, code.siteOfNewError, OptionalIndex { code.callSite });
     for (size_t index = 0; index < words.size(); ++index) {
-#if CPU(X86_64)
-        jit.m_assembler.buffer().putByte(static_cast<int8_t>(ThrowSiteWord::opcodeInFrontOfWordBehindCall));
-#endif
+        if (isX86_64())
+            jit.x86Assembler().buffer().putByte(static_cast<int8_t>(ThrowSiteWord::opcodeInFrontOfWordBehindCallOnX86_64));
         if (wordsThatAreMentions & (1 << index))
             records.relocations.emitNumber32(CodeSymbol { SymbolSpace::Number, words[index] });
         else
-            jit.m_assembler.buffer().putInt(words[index]);
+            jit.buffer().putInt(words[index]);
     }
 }
 

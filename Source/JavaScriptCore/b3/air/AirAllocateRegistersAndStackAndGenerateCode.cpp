@@ -46,6 +46,8 @@
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
+#include "TargetCPUBegin.h"
+
 namespace JSC { namespace B3 { namespace Air {
 
 namespace GenerateAndAllocateRegistersInternal {
@@ -1068,6 +1070,8 @@ void GenerateAndAllocateRegisters::generate(CCallHelpers& jit)
 }
 
 } } } // namespace JSC::B3::Air
+
+#include "TargetCPUEnd.h"
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 

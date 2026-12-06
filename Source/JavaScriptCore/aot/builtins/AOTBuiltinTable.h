@@ -10,6 +10,7 @@
 #include "AOTBuiltinIDTypes.h"
 #include "AOTBuiltinTableEnums.h"
 #include "AOTSchemaEnums.h"
+#include "AOTTarget.h"
 #include "AOTVector.h"
 #include "ArrayBufferSharingMode.h"
 #include "IterationKind.h"
@@ -77,6 +78,8 @@ struct BuiltinTarget {
     friend constexpr bool operator==(BuiltinTarget, BuiltinTarget) = default;
 };
 
+inline constexpr PerCPU builtinArchitecture { BuiltinArchitecture::X86_64, BuiltinArchitecture::ARM64 };
+
 constexpr BuiltinTarget targetOfThisBuild()
 {
 #if OS(ANDROID)
@@ -92,14 +95,7 @@ constexpr BuiltinTarget targetOfThisBuild()
 #else
 #error "The table of built-ins has no platform for this operating system."
 #endif
-#if CPU(ARM64)
-    constexpr BuiltinArchitecture architecture = BuiltinArchitecture::ARM64;
-#elif CPU(X86_64)
-    constexpr BuiltinArchitecture architecture = BuiltinArchitecture::X86_64;
-#else
-#error "The table of built-ins has no architecture for this processor."
-#endif
-    return { platform, architecture };
+    return { platform, builtinArchitecture.onThisCPU() };
 }
 
 inline bool readsCharactersOfString(BuiltinConversion conversion)
@@ -939,11 +935,13 @@ struct BuiltinMemberLookup {
 class BuiltinTable {
     WTF_MAKE_NONCOPYABLE(BuiltinTable);
 public:
-    constexpr explicit BuiltinTable(const BuiltinTableData& data)
+    constexpr BuiltinTable(const BuiltinTableData& data, BuiltinTarget target)
         : m_data(data)
+        , m_target(target)
     {
     }
 
+    // Of the realms of this process. The one of a build answers for the target of the build.
     JS_EXPORT_PRIVATE static const BuiltinTable& singleton();
 
     bool contains(BuiltinID id) const { return id.index() < m_data.builtins.size(); }
@@ -1084,7 +1082,7 @@ public:
     JS_EXPORT_PRIVATE Identifier identifierOf(VM&, BuiltinName) const;
     std::optional<double> numberOf(BuiltinID) const;
     std::optional<StringView> stringOf(BuiltinID) const;
-    BuiltinName nameOfString(BuiltinID stringConstant) const { return nameOfString(stringConstant, targetOfThisBuild()); }
+    BuiltinName nameOfString(BuiltinID stringConstant) const { return nameOfString(stringConstant, m_target); }
     BuiltinName nameOfString(BuiltinID stringConstant, BuiltinTarget) const;
 
     String tokenOf(BuiltinID) const;
@@ -1120,6 +1118,7 @@ private:
     }
 
     const BuiltinTableData& m_data;
+    const BuiltinTarget m_target;
 };
 
 class BuiltinTableOfBuild {

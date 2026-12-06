@@ -160,17 +160,14 @@ enum class MachineBuilderLowering : uint8_t {
     Always,
 };
 
+// On some processor. lowerForTarget() knows on which.
 static constexpr MachineBuilderLowering machineBuilderLoweringOf(Opcode opcode)
 {
-#if CPU(ARM64)
-    return opcode == Mod || opcode == UMod ? MachineBuilderLowering::Always : MachineBuilderLowering::Never;
-#else
     if (opcode == Shl || opcode == SShr || opcode == ZShr)
         return MachineBuilderLowering::UnlessRightIsConst32;
     if (opcode == Div || opcode == UDiv || opcode == Mod || opcode == UMod || opcode == MulHigh || opcode == UMulHigh)
         return MachineBuilderLowering::Always;
     return MachineBuilderLowering::Never;
-#endif
 }
 
 struct MachineBuilderRulesOfOpcode {
@@ -220,9 +217,7 @@ static ALWAYS_INLINE Operation* machineBuilderFold(Builder& builder, Opcode opco
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-#if CPU(ARM64)
 static constexpr uint64_t machineBuilderPayloadOfChill = 1;
-#endif
 
 static constexpr uint64_t machineBuilderPayloadOfWordThatIsNotNegative = 1;
 
@@ -340,15 +335,14 @@ static ALWAYS_INLINE MachineBuilderAddress machineBuilderAddressOf(Builder& buil
     return { base, static_cast<int32_t>(distance) };
 }
 
-static bool accessUsesSharedSum(const MachineBuilderAddress& address)
+static ALWAYS_INLINE bool accessUsesSharedSum(const MachineBuilderAddress& address)
 {
-    if (!isARM64() || !address.offset || address.base->opcode() != Add || address.base->hasNoPosition())
+    if (address.base->opcode() != Add || !isARM64() || !address.offset || address.base->hasNoPosition())
         return false;
     const Operation* pointer = address.base->child(0);
     return pointer->isArgumentReg(cellCageBaseGPR) || pointer->has(OperationFlag::IsInnerPointer);
 }
 
-#if CPU(ARM64)
 struct MachineBuilderIndexOfSum {
     explicit MachineBuilderIndexOfSum(const Operation* sum)
         : word(sum->child(1))
@@ -382,7 +376,6 @@ Operation* Builder::sharedSumFor(Operation* sum)
     last = sum;
     return sum;
 }
-#endif
 
 static constexpr unsigned machineBuilderNumberOfSetsOfHeapTraits = 64;
 static_assert(static_cast<unsigned>(HeapTrait::Immutable) < machineBuilderNumberOfSetsOfHeapTraits && static_cast<unsigned>(HeapTrait::HoldsInnerPointer) < machineBuilderNumberOfSetsOfHeapTraits);
@@ -825,22 +818,21 @@ Operation* Builder::lowerForTarget(Opcode opcode, Type type, Operation* left, Op
     if (!type.isInt())
         return nullptr;
 
-#if CPU(ARM64)
+    if (isX86_64()) {
+        bool isShift = opcode == Shl || opcode == SShr || opcode == ZShr;
+        bool namesRegisters = opcode == Div || opcode == UDiv || opcode == Mod || opcode == UMod || opcode == MulHigh || opcode == UMulHigh || (isShift && !right->hasInt32());
+        if (!namesRegisters)
+            return nullptr;
+        PureFunction function { PureFunction::firstIDOfBackEnd | opcode, true };
+        Operation* operands[] = { left, right };
+        if (Operation* existing = findPurePatch(function, type, operands))
+            return existing;
+        return OnX86_64::appendWithFixedRegisters(*this, opcode, type, left, right);
+    }
     if (opcode != Mod && opcode != UMod)
         return nullptr;
     Operation* quotient = binary(opcode == Mod ? Div : UDiv, left, right);
     return binary(Sub, left, binary(Mul, quotient, right));
-#elif CPU(X86_64)
-    bool isShift = opcode == Shl || opcode == SShr || opcode == ZShr;
-    bool namesRegisters = opcode == Div || opcode == UDiv || opcode == Mod || opcode == UMod || opcode == MulHigh || opcode == UMulHigh || (isShift && !right->hasInt32());
-    if (!namesRegisters)
-        return nullptr;
-    PureFunction function { PureFunction::firstIDOfBackEnd | opcode, true };
-    Operation* operands[] = { left, right };
-    if (Operation* existing = findPurePatch(function, type, operands))
-        return existing;
-    return appendWithFixedRegisters(*this, opcode, type, left, right);
-#endif
 }
 
 Operation* Builder::chill(Opcode opcode, Operation* numerator, Operation* denominator)
@@ -862,8 +854,7 @@ Operation* Builder::chill(Opcode opcode, Operation* numerator, Operation* denomi
     if (denominator->hasInt() || range.min > 0 || range.max < -1)
         return binary(opcode, numerator, denominator);
 
-#if CPU(ARM64)
-    if (opcode == Div) {
+    if (isARM64() && opcode == Div) {
         NumberingKey key = machineBuilderKeyOf(Div, type, numerator, denominator, nullptr, machineBuilderPayloadOfChill);
         uint32_t hash = Numbering::hashOf(key);
         if (Operation* existing = findNumbered(key, hash))
@@ -874,10 +865,10 @@ Operation* Builder::chill(Opcode opcode, Operation* numerator, Operation* denomi
         return quotient;
     }
     Operation* denominatorIsSafe = denominator;
-#else
-    Operation* one = constantOfType(type, 1);
-    Operation* denominatorIsSafe = binary(Above, binary(Add, denominator, one), one);
-#endif
+    if (isX86_64()) {
+        Operation* one = constantOfType(type, 1);
+        denominatorIsSafe = binary(Above, binary(Add, denominator, one), one);
+    }
 
     Block* safeCase = newBlock();
     Block* unsafeCase = newBlock();
@@ -888,20 +879,14 @@ Operation* Builder::chill(Opcode opcode, Operation* numerator, Operation* denomi
     branch(denominatorIsSafe, Edge(safeCase), Edge(unsafeCase, EdgeClass::Rare));
 
     appendToArm(safeCase, fork);
-#if CPU(ARM64)
-    Operation* safeResult = binary(Sub, numerator, binary(Mul, chill(Div, numerator, denominator), denominator));
-#else
-    Operation* safeResult = binary(opcode, numerator, denominator);
-#endif
+    Operation* safeResult = isARM64() ? binary(Sub, numerator, binary(Mul, chill(Div, numerator, denominator), denominator)) : binary(opcode, numerator, denominator);
     upsilon(safeResult, result);
     jump(continuation);
 
     appendToArm(unsafeCase, fork);
     Operation* unsafeResult = zero;
-#if !CPU(ARM64)
-    if (opcode == Div)
+    if (isX86_64() && opcode == Div)
         unsafeResult = select(denominator, unary(Neg, numerator), zero);
-#endif
     upsilon(unsafeResult, result);
     jump(continuation);
 
@@ -1063,8 +1048,8 @@ Operation* Builder::load(Opcode opcode, Type type, Operation* base, ptrdiff_t of
             return existing;
         }
     }
-    if (!usesSharedSum) {
-        if (Operation* ownBase = duplicateIfFusable(address.base); ownBase != address.base)
+    if (wasFoundInInheritedScope(address.base) && !usesSharedSum) [[unlikely]] {
+        if (Operation* ownBase = duplicateInheritedFindIfFusable(address.base); ownBase != address.base)
             return load(opcode, type, ownBase, address.offset, heap, trapping);
     }
 
@@ -1137,7 +1122,7 @@ Operation* Builder::compareTermOfSum(Operation* sum)
 
 Operation* Builder::makeSumOfStore(Operation* sum, const Operation* stored)
 {
-    if (!isX86_64() || sum->opcode() != Add || sum->hasNoPosition() || sum->isNarrowReference())
+    if (sum->opcode() != Add || !isX86_64() || sum->hasNoPosition() || sum->isNarrowReference())
         return duplicateIfFusable(sum);
     Operation* base = sum->child(0);
     Operation* index = sum->child(1);

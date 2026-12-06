@@ -126,11 +126,7 @@ static MatchRegisters allocateMatchRegisters(StubAssembler& jit)
         .regExp = jit.allocateScratch(StubRegister::T11),
         .characters = jit.allocateScratch(StubRegister::A0),
         .subjectLength = jit.allocateScratch(StubRegister::T13),
-#if CPU(ARM64)
-        .length = jit.allocateScratch(StubRegister::T12),
-#else
-        .length = jit.result(),
-#endif
+        .length = isARM64() ? jit.allocateScratch(StubRegister::T12) : jit.result(),
     };
 }
 
@@ -348,12 +344,12 @@ static void matchWholeTexts(StubAssembler& jit, const MatchRegisters& registers,
         jit.urshift32(slot, TrustedImm32(6), index);
         jit.and32(TrustedImm32(3), index);
         jit.load64(BaseIndex(program, index, CCallHelpers::TimesEight, OBJECT_OFFSETOF(Yarr::FlatProgram, wholeTextBits)), index);
-#if CPU(X86_64)
-        isMiss.append(jit.branchTestBit64(CCallHelpers::Zero, index, slot));
-#else
-        jit.urshift64(slot, index);
-        isMiss.append(jit.branchTest64(CCallHelpers::Zero, index, TrustedImm32(1)));
-#endif
+        if (isX86_64())
+            isMiss.append(jit.branchTestBit64(CCallHelpers::Zero, index, slot));
+        else {
+            jit.urshift64(slot, index);
+            isMiss.append(jit.branchTest64(CCallHelpers::Zero, index, TrustedImm32(1)));
+        }
         jit.and32(Address(program, OBJECT_OFFSETOF(Yarr::FlatProgram, wholeTextSlotMask)), slot);
         jit.lshift32(TrustedImm32(4), slot);
         jit.loadPtr(Address(program, OBJECT_OFFSETOF(Yarr::FlatProgram, firstWholeTextSlot)), index);
@@ -621,7 +617,7 @@ static void finishMatchAndReturn(StubAssembler& jit, RegExpMatchResult form, con
 }
 
 static constexpr size_t offsetOfButterflyInMatchArrayStorage = initialOutOfLineCapacity * sizeof(EncodedJSValue) + sizeof(IndexingHeader);
-static constexpr unsigned maxGroupsOfMatchArray = (MarkedSpace::largeCutoff - offsetOfButterflyInMatchArrayStorage) / sizeof(EncodedJSValue) - 1;
+static unsigned maxGroupsOfMatchArray() { return (targetLayout().largeCutoff - offsetOfButterflyInMatchArrayStorage) / sizeof(EncodedJSValue) - 1; }
 static constexpr PropertyOffset endOfMatchArrayProperties = firstOutOfLineOffset + initialOutOfLineCapacity;
 static_assert(RegExpMatchesArrayIndexPropertyOffset == firstOutOfLineOffset && RegExpMatchesArrayGroupsPropertyOffset > RegExpMatchesArrayInputPropertyOffset && RegExpMatchesArrayGroupsPropertyOffset < endOfMatchArrayProperties);
 
@@ -746,7 +742,7 @@ void generateFinishRegExpExec(StubAssembler& jit)
         needsOperation.append(jit.branchTestPtr(CCallHelpers::NonZero, Address(regExp, RegExp::offsetOfRareData())));
         jit.load32(Address(regExp, RegExp::offsetOfNumSubpatterns()), numberOfGroups);
     }
-    needsOperation.append(jit.branch32(CCallHelpers::Above, numberOfGroups, TrustedImm32(maxGroupsOfMatchArray)));
+    needsOperation.append(jit.branch32(CCallHelpers::Above, numberOfGroups, TrustedImm32(maxGroupsOfMatchArray())));
     needsOperation.append(branchIfHavingABadTime(jit));
     needsOperation.append(jit.branchTestPtr(CCallHelpers::Zero, Address(instanceGPR, AOT_INSTANCE_OFFSET(allocation.inlineAllocations[kind].allocator))));
 

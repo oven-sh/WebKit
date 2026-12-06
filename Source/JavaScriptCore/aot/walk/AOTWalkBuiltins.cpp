@@ -3915,7 +3915,7 @@ static std::optional<Effects> effectsOfValueComputedOnceInWalkBuiltins(const Bui
         return std::nullopt;
     BuiltinID member = table.canonicalID(row.builtin);
     bool readCallsFunction = std::ranges::any_of(table.calledFunctionsOf(member), [&](const BuiltinCalledFunction& called) {
-        return (!called.condition || !called.condition->objectNobodyKnowsIsWritten) && (!table.contains(called.function) || table.at(called.function).platforms.contains(targetOfThisBuild().platform));
+        return (!called.condition || !called.condition->objectNobodyKnowsIsWritten) && (!table.contains(called.function) || table.at(called.function).platforms.contains(targetRuntime().platform));
     });
     if (readCallsFunction || !table.moduleLoadsOf(member).empty())
         return std::nullopt;
@@ -4298,7 +4298,7 @@ bool callBuiltinForwarded(Walker& walker, const BodyValue& call, const Draft& fo
 }
 
 static constexpr uint32_t closedOperationsOfPushOfList = 2;
-static constexpr int64_t lengthOfShortListPassedToPush = defaultLimitValue(LimitID::MaxReservedStackArguments, hostArchitecture());
+static constexpr int64_t lengthOfShortListPassedToPush = defaultLimit(LimitID::MaxReservedStackArguments);
 
 OperatorForm operatorFormFor(Walker&, const Draft&);
 bool holdsArgumentsOfUnit(Walker&, Reference array);

@@ -149,7 +149,11 @@ static void checkNestingAnswers()
 
 static void runOnThreadWithStack(size_t stackSize, Function<void()>&& function)
 {
-    Thread::create("AOT regexp test"_s, WTF::move(function), ThreadType::Unknown, Thread::defaultQOS, Thread::defaultSchedulingPolicy, StackAllocationSpecification::RequestSize(stackSize))->waitForCompletion();
+    Function<void()> withTarget = [&, &target = targetRuntime()] {
+        TargetScope targetScope(target);
+        function();
+    };
+    Thread::create("AOT regexp test"_s, WTF::move(withTarget), ThreadType::Unknown, Thread::defaultQOS, Thread::defaultSchedulingPolicy, StackAllocationSpecification::RequestSize(stackSize))->waitForCompletion();
 }
 
 static void testDeepNestingDeclines()
@@ -195,7 +199,7 @@ static std::unique_ptr<RegExpCode> generate(const Yarr::YarrPattern& pattern, St
     };
     auto generated = Yarr::generateCode(request);
     AOT_TEST_CHECK(generated.has_value());
-    auto code = static_cast<ImageCodeAddressing&>(generated->addressing()).takeCode();
+    auto code = static_cast<ImageCodeAddressing&>((*generated)->addressing()).takeCode();
     AOT_TEST_CHECK(code.has_value());
     return WTF::move(*code);
 }

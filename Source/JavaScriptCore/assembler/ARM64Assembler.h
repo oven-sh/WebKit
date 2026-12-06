@@ -25,15 +25,16 @@
 
 #pragma once
 
+#include "TargetCPU.h"
 #include <wtf/Platform.h>
 
-#if ENABLE(ASSEMBLER) && CPU(ARM64)
+#if ENABLE(ASSEMBLER) && JSC_KNOWS_ARM64
 
-#include "ARM64Registers.h"
 #include "AssemblerBuffer.h"
 #include "AssemblerCommon.h"
 #include "CPU.h"
 #include "JSCPtrTag.h"
+#include "MachineRegisters.h"
 #include "SIMDInfo.h"
 #include <array>
 #include <limits.h>
@@ -69,6 +70,10 @@
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC {
+
+#if ASSERT_ENABLED && ENABLE(AOT_CROSS_COMPILATION)
+JS_EXPORT_PRIVATE bool threadGeneratesCodeForDarwin();
+#endif
 
 static ALWAYS_INLINE bool is4ByteAligned(const void* ptr)
 {
@@ -171,33 +176,12 @@ inline uint16_t getHalfword(uint64_t value, int which)
     return value >> (which << 4);
 }
 
-namespace RegisterNames {
-
-enum RegisterID : int8_t {
-#define REGISTER_ID(id, name, r, cs) id,
-    FOR_EACH_GP_REGISTER(REGISTER_ID)
-#undef REGISTER_ID
-
-#define REGISTER_ALIAS(id, name, alias) id = alias,
-    FOR_EACH_REGISTER_ALIAS(REGISTER_ALIAS)
-#undef REGISTER_ALIAS
-
-    InvalidGPRReg = -1,
-};
+namespace ARM64Registers {
 
 enum SPRegisterID : int8_t {
 #define REGISTER_ID(id, name) id,
-    FOR_EACH_SP_REGISTER(REGISTER_ID)
+    FOR_EACH_ARM64_SP_REGISTER(REGISTER_ID)
 #undef REGISTER_ID
-};
-
-// ARM64 always has 32 FPU registers 128-bits each. See http://llvm.org/devmtg/2012-11/Northover-AArch64.pdf
-// and Section 5.1.2 in http://infocenter.arm.com/help/topic/com.arm.doc.ihi0055b/IHI0055B_aapcs64.pdf.
-enum FPRegisterID : int8_t {
-#define REGISTER_ID(id, name, r, cs) id,
-    FOR_EACH_FP_REGISTER(REGISTER_ID)
-#undef REGISTER_ID                       
-    InvalidFPRReg = -1,
 };
 
 static constexpr bool isSp(RegisterID reg) { return reg == sp; }
@@ -248,6 +232,8 @@ struct AccessOfWords;
 
 class ARM64Assembler {
 public:
+    static constexpr bool linksJumpsByType = true;
+    static constexpr bool isOfThisCPU = ThisCPU::isARM64();
     static constexpr size_t instructionSize = sizeof(unsigned);
 
     typedef ARM64Registers::RegisterID RegisterID;
@@ -273,7 +259,7 @@ public:
         ASSERT(id >= firstRegister() && id <= lastRegister());
         static constexpr ASCIILiteral nameForRegister[numberOfRegisters()] = {
 #define REGISTER_NAME(id, name, r, cs) name,
-        FOR_EACH_GP_REGISTER(REGISTER_NAME)
+        FOR_EACH_ARM64_GP_REGISTER(REGISTER_NAME)
 #undef REGISTER_NAME
         };
         return nameForRegister[id];
@@ -284,7 +270,7 @@ public:
         ASSERT(id >= firstSPRegister() && id <= lastSPRegister());
         static constexpr ASCIILiteral nameForRegister[numberOfSPRegisters()] = {
 #define REGISTER_NAME(id, name) name,
-        FOR_EACH_SP_REGISTER(REGISTER_NAME)
+        FOR_EACH_ARM64_SP_REGISTER(REGISTER_NAME)
 #undef REGISTER_NAME
         };
         return nameForRegister[id];
@@ -295,7 +281,7 @@ public:
         ASSERT(id >= firstFPRegister() && id <= lastFPRegister());
         static constexpr ASCIILiteral nameForRegister[numberOfFPRegisters()] = {
 #define REGISTER_NAME(id, name, r, cs) name,
-        FOR_EACH_FP_REGISTER(REGISTER_NAME)
+        FOR_EACH_ARM64_FP_REGISTER(REGISTER_NAME)
 #undef REGISTER_NAME
         };
         return nameForRegister[id];
@@ -4243,7 +4229,10 @@ public:
 
     static void cacheFlush(void* code, size_t size)
     {
-#if OS(DARWIN)
+#if !CPU(ARM64)
+        UNUSED_PARAM(code);
+        UNUSED_PARAM(size);
+#elif OS(DARWIN)
         sys_icache_invalidate(code, size);
 #elif OS(FUCHSIA)
         zx_cache_flush(code, size, ZX_CACHE_FLUSH_INSN);
@@ -4277,12 +4266,47 @@ public:
 
     static int jumpSizeDelta(JumpType jumpType, JumpLinkType jumpLinkType) { return JUMP_ENUM_SIZE(jumpType) - JUMP_ENUM_SIZE(jumpLinkType); }
 
+    struct EmittedJump {
+        unsigned bitNumber;
+        JumpType type;
+        Condition condition;
+        bool is64Bit;
+        RegisterID compareRegister;
+    };
+
+    // The label of a conditional jump is at the nop behind the branch.
+    static EmittedJump jumpEmittedAt(const void* code, AssemblerLabel label)
+    {
+        int* where = addressOf(const_cast<void*>(code), label);
+        if (!disassembleNop(where))
+            return { 0, JumpNoCondition, ConditionInvalid, false, ARM64Registers::InvalidGPRReg };
+
+        unsigned op01;
+        int distance;
+        Condition condition;
+        if (disassembleConditionalBranchImmediate(where - 1, op01, distance, condition))
+            return { 0, JumpCondition, condition, false, ARM64Registers::InvalidGPRReg };
+
+        Datasize size;
+        bool branchesIfNotZero;
+        RegisterID tested;
+        if (disassembleCompareAndBranchImmediate(where - 1, size, branchesIfNotZero, distance, tested))
+            return { 0, JumpCompareAndBranch, branchesIfNotZero ? ConditionNE : ConditionEQ, size == Datasize_64, tested };
+
+        unsigned bitNumber;
+        bool isTestAndBranch = disassembleTestAndBranchImmediate(where - 1, branchesIfNotZero, bitNumber, distance, tested);
+        RELEASE_ASSERT(isTestAndBranch);
+        return { bitNumber, JumpTestBit, branchesIfNotZero ? ConditionNE : ConditionEQ, false, tested };
+    }
+
     static bool canCompact(JumpType jumpType)
     {
         // Fixed jumps cannot be compacted
         // Keep in mind that nearCall and tailCall are encoded as JumpNoCondition.
         return (jumpType == JumpNoCondition) || (jumpType == JumpCondition) || (jumpType == JumpCompareAndBranch) || (jumpType == JumpTestBit);
     }
+
+    friend bool canBeReadFromInstruction(JumpType jumpType) { return canCompact(jumpType); }
 
     static JumpLinkType computeJumpType(LinkRecord& record, const uint8_t* from, const uint8_t* to)
     {
@@ -4843,16 +4867,27 @@ protected:
         return (insn & 0x7c000000) == 0x14000000;
     }
 
+#if ASSERT_ENABLED
+    static bool generatesCodeForDarwin()
+    {
+#if ENABLE(AOT_CROSS_COMPILATION)
+        return threadGeneratesCodeForDarwin();
+#else
+        return isDarwin();
+#endif
+    }
+#endif
+
     static int xOrSp(RegisterID reg)
     {
         ASSERT(!isZr(reg));
-        ASSERT(!isDarwin() || reg != ARM64Registers::x18);
+        ASSERT(reg != ARM64Registers::x18 || !generatesCodeForDarwin());
         return reg & 31;
     }
     static int xOrZr(RegisterID reg)
     {
         ASSERT(!isSp(reg));
-        ASSERT(!isDarwin() || reg != ARM64Registers::x18);
+        ASSERT(reg != ARM64Registers::x18 || !generatesCodeForDarwin());
         return reg & 31;
     }
     static FPRegisterID xOrZrAsFPR(RegisterID reg) { return static_cast<FPRegisterID>(xOrZr(reg)); }
@@ -5398,4 +5433,4 @@ public:
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 
-#endif // ENABLE(ASSEMBLER) && CPU(ARM64)
+#endif // ENABLE(ASSEMBLER) && JSC_KNOWS_ARM64

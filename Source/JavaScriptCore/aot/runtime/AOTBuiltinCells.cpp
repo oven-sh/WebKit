@@ -109,8 +109,8 @@ static uint32_t findFirstValue(std::span<const uint32_t> keys)
 static JSCell** allocateCells(State& state)
 {
     size_t numberOfKeys = state.tables.builtinCells().size();
-    if (InstanceLayout::holdsBuiltinCells(numberOfKeys))
-        return state.instance.tableAt<JSCell*>(InstanceLayout::offsetOfBuiltinCells);
+    if (instancePagesOfThisRuntime.holdsBuiltinCells(numberOfKeys))
+        return state.instance.tableAt<JSCell*>(instancePagesOfThisRuntime.offsetOfBuiltinCells());
     return state.tableArena.allocate<JSCell*>(numberOfKeys);
 }
 
@@ -118,8 +118,8 @@ static std::span<EncodedJSValue> allocateValues(State& state, size_t numberOfFir
 {
     size_t numberOfKeys = state.tables.builtinCells().size();
     size_t count = numberOfKeys - numberOfFirstValue;
-    if (InstanceLayout::holdsBuiltinCells(numberOfKeys))
-        return unsafeMakeSpan(state.instance.tableAt<EncodedJSValue>(InstanceLayout::offsetOfBuiltinValues) + numberOfFirstValue, count);
+    if (instancePagesOfThisRuntime.holdsBuiltinCells(numberOfKeys))
+        return unsafeMakeSpan(state.instance.tableAt<EncodedJSValue>(instancePagesOfThisRuntime.offsetOfBuiltinValues()) + numberOfFirstValue, count);
     return unsafeMakeSpan(state.tableArena.allocate<EncodedJSValue>(count), count);
 }
 

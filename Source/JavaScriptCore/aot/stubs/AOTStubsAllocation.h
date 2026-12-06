@@ -53,7 +53,7 @@ constexpr unsigned instructionsToZeroBody(CellInitialization initialization, siz
     return (knowsSize ? chunks : 2 * chunks + 3) + !storesWords(initialization);
 }
 
-constexpr unsigned instructionsToNameTemplate = isX86_64() ? 1 : 2;
+constexpr PerCPU<unsigned> instructionsToNameTemplate { 1, 2 };
 constexpr unsigned instructionsToCopyBody(CellInitialization initialization, size_t bytes)
 {
     unsigned chunks = static_cast<unsigned>((bytes + copyChunkBytes - 1) / copyChunkBytes);

@@ -606,7 +606,7 @@ static void testClosureCellsThatTablesNameComeFirst()
 }
 
 #if CPU(ARM64)
-static constexpr uint64_t reachOfLinkedCall = MacroAssembler::relocationReach(RelocationKind::Call);
+static constexpr uint64_t reachOfLinkedCall = JSC::MacroAssembler::relocationReach(RelocationKind::Call);
 static constexpr size_t sizeOfFillerOfFarBody = reachOfLinkedCall / 8 * 5;
 static constexpr uint32_t numberOfBodiesWithFarCalls = 4;
 static constexpr uint16_t laterEntryOfFarBody = 1;
@@ -813,10 +813,10 @@ static void testBodyWithFarInstanceWordsKeepsItsFinalJump()
 
 static void testFarInstanceWordsAreReached()
 {
-    constexpr GPRReg instance = GPRInfo::argumentGPR0;
-    constexpr GPRReg stored = GPRInfo::argumentGPR1;
-    constexpr GPRReg sum = GPRInfo::argumentGPR2;
-    constexpr GPRReg word = GPRInfo::argumentGPR3;
+    constexpr GPRReg instance = JSC::GPRInfo::argumentGPR0;
+    constexpr GPRReg stored = JSC::GPRInfo::argumentGPR1;
+    constexpr GPRReg sum = JSC::GPRInfo::argumentGPR2;
+    constexpr GPRReg word = JSC::GPRInfo::argumentGPR3;
     constexpr FPRReg number = FPRInfo::fpRegT0;
     constexpr int32_t megabyte = MB;
     constexpr size_t reach = 32 * MB;

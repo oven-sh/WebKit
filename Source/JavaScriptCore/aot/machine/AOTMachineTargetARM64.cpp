@@ -6,7 +6,7 @@
 #include "config.h"
 #include "AOTMachineTarget.h"
 
-#if ENABLE(AOT) && CPU(ARM64)
+#if ENABLE(AOT) && TARGET_CPU(ARM64)
 
 #include "AOTFaultTable.h"
 #include "AOTSavedFrame.h"
@@ -18,7 +18,9 @@
 #include <bit>
 #include <limits>
 
-namespace JSC { namespace AOT { namespace Machine {
+#include "TargetCPUBegin.h"
+
+namespace JSC { namespace AOT { namespace Machine { namespace ON_TARGET_CPU {
 
 template<typename... RegisterIDs>
 static constexpr RegisterMask arm64TargetMaskOf(RegisterIDs... registers)
@@ -60,7 +62,7 @@ static_assert((arm64TargetAllocatableGPRs | arm64TargetAllocatableFPRs | arm64Ta
 static_assert(std::popcount(arm64TargetAllocatableGPRs) + std::popcount(arm64TargetAllocatableFPRs) + std::popcount(arm64TargetPinnedRegisters) + std::popcount(arm64TargetScratchRegisters) + std::popcount(arm64TargetFrameRegisters) == 64);
 static_assert(!(arm64TargetCalleeSavedFPRs & ~arm64TargetAllocatableFPRs));
 static_assert(arm64TargetMaskOfList(pinnedFPRsInFrameSavingFunctions) == arm64TargetCalleeSavedFPRs);
-static_assert(SavedFrame::preservedRegister == InvalidGPRReg && arm64TargetGPRsClobberedAtSuspensions == arm64TargetCalleeSavedGPRs);
+static_assert(SavedFrame::preservedRegister.on(architecture) == InvalidGPRReg && arm64TargetGPRsClobberedAtSuspensions == arm64TargetCalleeSavedGPRs);
 static_assert(unsavedCalleeSaveGPRs.empty());
 static_assert(registerWrittenAtFaults == scratchGPR);
 static_assert(!static_cast<unsigned>(Bank::GP) && static_cast<unsigned>(Bank::FP) == 1);
@@ -364,6 +366,8 @@ uint32_t trapReach()
     return arm64TargetTrapReach;
 }
 
-} } } // namespace JSC::AOT::Machine
+} } } } // namespace JSC::AOT::Machine::ON_TARGET_CPU
 
-#endif // ENABLE(AOT) && CPU(ARM64)
+#include "TargetCPUEnd.h"
+
+#endif // ENABLE(AOT) && TARGET_CPU(ARM64)

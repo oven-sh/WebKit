@@ -9,9 +9,9 @@
 
 #include "AOTRecordTypes.h"
 #include "AOTSavedFrameMap.h"
+#include "AOTTarget.h"
 #include "AOTVector.h"
 #include "CallData.h"
-#include "GPRInfo.h"
 #include "JSObject.h"
 #include "MarkedBlockCage.h"
 #include "MarkedSpace.h"
@@ -66,11 +66,7 @@ public:
     template<typename Visitor> ALWAYS_INLINE static void visitFields(SavedFrame*, Visitor&);
     static CallData getCallData(JSCell*);
 
-#if CPU(X86_64)
-    static constexpr GPRReg preservedRegister = X86Registers::ebx;
-#else
-    static constexpr GPRReg preservedRegister = InvalidGPRReg;
-#endif
+    static constexpr PerCPUGPR preservedRegister { X86Registers::ebx, InvalidGPRReg };
     static constexpr uint32_t locationInRegister = 0;
     static uint32_t locationInFrame(intptr_t offsetFromFramePointer)
     {
@@ -111,14 +107,10 @@ public:
     static constexpr uint32_t liveSlotMapOffsetOf(uint64_t siteWord) { return static_cast<uint32_t>(siteWord) & ((1u << liveSlotMapOffsetBits) - 1); }
     static constexpr uint32_t savedRegistersOrPairsOf(uint64_t siteWord) { return static_cast<uint32_t>(siteWord >> liveSlotMapOffsetBits) & ((1u << savedRegisterBits) - 1); }
     static constexpr uint32_t promiseLocationOf(uint64_t siteWord) { return static_cast<uint32_t>(siteWord >> promiseLocationShift) & ((1u << promiseLocationBits) - 1); }
-    static constexpr uint32_t skippedAtTopOf(uint64_t siteWord) { return skippedAtTopFor(savedRegistersOrPairsOf(siteWord)); }
-    static constexpr uint32_t skippedAtTopFor(uint32_t savedRegistersOrPairs)
+    static constexpr PerCPU<uint32_t> skippedAtTopOf(uint64_t siteWord) { return skippedAtTopFor(savedRegistersOrPairsOf(siteWord)); }
+    static constexpr PerCPU<uint32_t> skippedAtTopFor(uint32_t savedRegistersOrPairs)
     {
-#if CPU(X86_64)
-        return savedRegistersOrPairs == (functionSavesPreservedRegister | functionSavesR15) >> liveSlotMapOffsetBits ? 2 : 0;
-#else
-        return 2 * savedRegistersOrPairs;
-#endif
+        return { savedRegistersOrPairs == (functionSavesPreservedRegister | functionSavesR15) >> liveSlotMapOffsetBits ? 2u : 0u, 2 * savedRegistersOrPairs };
     }
     static constexpr uint32_t skippedAtBottomOf(uint64_t siteWord)
     {
@@ -186,7 +178,7 @@ public:
     static constexpr uint8_t liesOnHeapBit = 128;
     static constexpr unsigned throwsIntoAwaitShift = 8;
     static constexpr uint32_t minWordsForStringMove = 32;
-    static constexpr size_t maxWordsAllocatedInStub = (MarkedSpace::largeCutoff - 64) / sizeof(uint64_t);
+    static constexpr size_t maxWordsAllocatedInStub(size_t largeCutoff) { return (largeCutoff - 64) / sizeof(uint64_t); }
     // The resume address is signed with the address of its word and these bits on top, which no stack pointer has.
     static constexpr uint16_t discriminatorOfResumeAddress = 0x7a5e;
     static constexpr unsigned discriminatorShift = 48;
@@ -220,7 +212,7 @@ private:
     {
     }
 
-    uint32_t numberOfWordsSkippedAtTop() const { return skippedAtTopFor(m_numberOfSavedRegisterPairs); }
+    uint32_t numberOfWordsSkippedAtTop() const { return skippedAtTopFor(m_numberOfSavedRegisterPairs).onThisCPU(); }
 
     uint64_t* words() { return reinterpret_cast<uint64_t*>(this + 1); }
     const uint64_t* words() const { return reinterpret_cast<const uint64_t*>(this + 1); }
@@ -254,7 +246,7 @@ private:
     EncodedJSValue m_asyncContext { 0 };
 };
 static_assert(sizeof(SavedFrame) == 64);
-static_assert(SavedFrame::allocationSize(SavedFrame::maxWordsAllocatedInStub) <= MarkedSpace::largeCutoff && SavedFrame::maxWordsAllocatedInStub <= SavedFrame::maxNumberOfWords);
+static_assert(SavedFrame::allocationSize(SavedFrame::maxWordsAllocatedInStub(MarkedSpace::largeCutoff)) <= MarkedSpace::largeCutoff && SavedFrame::maxWordsAllocatedInStub(MarkedSpace::largeCutoff) <= SavedFrame::maxNumberOfWords);
 static_assert(SavedFrame::offsetOfNumberOfWords() == sizeof(JSObjectWithButterfly) && SavedFrame::offsetOfVersion() == SavedFrame::offsetOfNumberOfWords() + 4);
 static_assert(SavedFrame::offsetOfNumberOfWordsSkippedAtBottom() == SavedFrame::offsetOfNumberOfWords() + 2);
 static_assert(SavedFrame::offsetOfKind() + 1 == SavedFrame::offsetOfContinuation() && SavedFrame::offsetOfContinuation() + 1 == SavedFrame::offsetOfNumberOfSavedRegisterPairs() && SavedFrame::offsetOfNumberOfSavedRegisterPairs() + 1 == SavedFrame::offsetOfFlags());
@@ -269,7 +261,7 @@ inline const void* SavedFrame::modifierOfResumeAddress() const
 
 inline size_t SuspendedMachineFrame::numberOfWords() const
 {
-    size_t numberOfSkippedWords = SavedFrame::skippedAtTopOf(words->siteWord) + SavedFrame::skippedAtBottomOf(words->siteWord);
+    size_t numberOfSkippedWords = SavedFrame::skippedAtTopOf(words->siteWord).onThisCPU() + SavedFrame::skippedAtBottomOf(words->siteWord);
     RELEASE_ASSERT(static_cast<size_t>(frame - bottom) >= numberOfSkippedWords);
     return frame - bottom - numberOfSkippedWords;
 }
@@ -282,7 +274,7 @@ inline const uint64_t* SuspendedMachineFrame::firstSavedWord() const
 ALWAYS_INLINE std::optional<uint64_t> SavedFrame::wordAt(uint32_t location) const
 {
     if (location == locationInRegister) {
-        if constexpr (preservedRegister == InvalidGPRReg)
+        if constexpr (preservedRegister.onThisCPU() == InvalidGPRReg)
             return std::nullopt;
         return m_preservedRegister;
     }
@@ -330,7 +322,7 @@ ALWAYS_INLINE void SavedFrame::visitFields(SavedFrame* saved, Visitor& visitor)
     uint32_t skippedAtTop = saved->numberOfWordsSkippedAtTop();
     uint32_t lastLocation = saved->m_numberOfWords + skippedAtTop;
     bool isWellFormed = !(locations & ((2ull << skippedAtTop) - 2)) && (lastLocation >= 63 || !(locations >> (lastLocation + 1)));
-    if constexpr (preservedRegister == InvalidGPRReg)
+    if constexpr (preservedRegister.onThisCPU() == InvalidGPRReg)
         isWellFormed &= !(locations & 1);
     std::array<JSCell*, 64> cells;
     unsigned numberOfCells = 0;

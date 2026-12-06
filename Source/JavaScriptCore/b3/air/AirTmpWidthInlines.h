@@ -64,7 +64,7 @@ public:
         });
 
         // Assume the worst for registers.
-        RegisterSet::allRegisters().forEach([&](Reg reg) {
+        B3Target::allRegisters().forEach([&](Reg reg) {
             assumeTheWorst(Tmp(reg));
         });
 

@@ -286,22 +286,11 @@ function formatParameter(parameter: ModelParameter, pools: Pools): string {
   ]);
 }
 
-function formatResultType({ type, typesByPlatform }: ModelResult): string {
-  const [first, ...others] = typesByPlatform;
-  if (first === undefined) return formatId("BuiltinTypeID", type);
-  const exceptions = others
-    .filter(other => other.type !== first.type)
-    .map(
-      other =>
-        `targetOfThisBuild().platform == BuiltinPlatform::${other.platform} ? ${formatId("BuiltinTypeID", other.type)} : `,
-    );
-  return `${exceptions.join("")}${formatId("BuiltinTypeID", first.type)}`;
-}
-
 function formatResult(result: ModelResult, pools: Pools): string {
   const { iterationKind } = result;
   return formatAggregate([
-    ["type", formatResultType(result)],
+    // One table serves every target, so a result that has a type for each platform has their union here.
+    ["type", formatId("BuiltinTypeID", result.type)],
     ["rangeRule", formatUnlessDefault("BuiltinRangeRule", result.rangeRule, "None")],
     ["rangeOperand", formatOperand(result.rangeOperand)],
     ["substringOf", formatOperand(result.substringOf)],
