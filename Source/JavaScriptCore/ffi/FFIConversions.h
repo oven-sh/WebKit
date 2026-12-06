@@ -53,7 +53,10 @@ JS_EXPORT_PRIVATE bool writeSlotFromJSValue(JSGlobalObject*, FFIContext&, Type, 
 // The slot of a Number or BigInt that `type` (i8 to u64, f32, f64) holds without coercion. Runs no script and does not throw.
 JS_EXPORT_PRIVATE std::optional<uint64_t> strictSlotFromNumeric(Type, JSValue);
 
-// Addresses that stay valid for as long as the buffer keeps its bytes. Null for an empty buffer that cannot grow.
+// A buffer over bytes that it does not own.
+JS_EXPORT_PRIVATE Ref<ArrayBuffer> createBorrowedArrayBuffer(std::span<const uint8_t>);
+
+// Addresses that stay valid for as long as the buffer keeps its bytes. Null for an empty buffer that cannot grow, unless it is borrowed.
 JS_EXPORT_PRIVATE uint64_t stableAddress(ArrayBuffer&);
 // Gives the view its buffer, which can move the bytes and can fail for lack of memory. The view must be inside its buffer.
 JS_EXPORT_PRIVATE std::optional<uint64_t> stableAddress(JSArrayBufferView&);

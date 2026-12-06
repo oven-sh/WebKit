@@ -2588,6 +2588,17 @@ static void testStrictFunctionInEveryTier()
         failsWith(view, jsNumber(-1), E::InvalidValue, 1);
         failsWith(view, jsUndefined(), E::InvalidValue, 1);
 
+        auto noBytes = view->span().first(0);
+        FFI_CHECK(FFI::stableAddress(FFI::createBorrowedArrayBuffer(noBytes)) == reinterpret_cast<uintptr_t>(noBytes.data()));
+        FFI_CHECK(!FFI::stableAddress(ArrayBuffer::create(noBytes)));
+
+        FFI_CHECK(!FFI::CallbackEntryScope::isActive(vm));
+        {
+            FFI::CallbackEntryScope entryScope(vm);
+            FFI_CHECK(FFI::CallbackEntryScope::isActive(vm));
+        }
+        FFI_CHECK(!FFI::CallbackEntryScope::isActive(vm));
+
         ArrayBufferContents contents;
         FFI_CHECK(view->possiblySharedBuffer()->transferTo(vm, contents));
         failsWith(view, length, E::DetachedView, 0);

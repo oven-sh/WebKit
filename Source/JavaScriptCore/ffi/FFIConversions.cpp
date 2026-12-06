@@ -52,6 +52,8 @@
 #include <bit>
 #include <cmath>
 #include <limits>
+#include <mutex>
+#include <wtf/NeverDestroyed.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/text/ASCIIFastPath.h>
 #include <wtf/text/CString.h>
@@ -486,9 +488,24 @@ std::optional<uint64_t> strictSlotFromNumeric(Type type, JSValue value)
     return bits;
 }
 
+static const ArrayBufferDestructorFunction& destructorOfBorrowedBytes()
+{
+    static LazyNeverDestroyed<ArrayBufferDestructorFunction> destructor;
+    static std::once_flag onceKey;
+    std::call_once(onceKey, [] {
+        destructor.construct(createSharedTask<void(void*)>([](void*) { }));
+    });
+    return destructor.get();
+}
+
+Ref<ArrayBuffer> createBorrowedArrayBuffer(std::span<const uint8_t> bytes)
+{
+    return ArrayBuffer::createFromBytes(bytes, ArrayBufferDestructorFunction { destructorOfBorrowedBytes() });
+}
+
 uint64_t stableAddress(ArrayBuffer& buffer)
 {
-    if (buffer.isFixedLength() && !buffer.byteLength())
+    if (buffer.isFixedLength() && !buffer.byteLength() && !buffer.hasDestructor(destructorOfBorrowedBytes()))
         return 0;
     return reinterpret_cast<uintptr_t>(buffer.data());
 }
