@@ -489,17 +489,15 @@ bool URL::setProtocol(StringView newProtocol)
     return true;
 }
 
-// Appends the punycoded hostname identified by the given string and length to
-// the output buffer. The result will not be null terminated.
-// Return value of false means error in encoding.
-static bool appendEncodedHostname(Vector<char16_t, 512>& buffer, StringView string)
+// Returns the hostname to put in the URL: the punycoded hostname, which is put in the buffer, or the given string
+// itself when it needs no encoding. Such a string is not copied, so its length does not matter.
+// std::nullopt means error in encoding.
+static std::optional<StringView> encodedHostname(Vector<char16_t, 512>& buffer, StringView string)
 {
     // hostnameBuffer needs to be big enough to hold an IDN-encoded name.
     // For host names bigger than this, we won't do IDN encoding, which is almost certainly OK.
-    if (string.length() > URLParser::hostnameBufferLength || string.containsOnlyASCII()) {
-        append(buffer, string);
-        return true;
-    }
+    if (string.length() > URLParser::hostnameBufferLength || string.containsOnlyASCII())
+        return string;
 
     std::array<char16_t, URLParser::hostnameBufferLength> hostnameBuffer;
     UErrorCode error = U_ZERO_ERROR;
@@ -509,9 +507,9 @@ static bool appendEncodedHostname(Vector<char16_t, 512>& buffer, StringView stri
 
     if (U_SUCCESS(error) && !(processingDetails.errors & ~URLParser::allowedNameToASCIIErrors) && numCharactersConverted) {
         buffer.append(std::span { hostnameBuffer }.first(numCharactersConverted));
-        return true;
+        return StringView(buffer.span());
     }
-    return false;
+    return std::nullopt;
 }
 
 unsigned URL::hostStart() const
@@ -554,15 +552,16 @@ bool URL::setHost(StringView newHost)
     if (newHost.contains(':') && !newHost.startsWith('['))
         return false;
 
-    Vector<char16_t, 512> encodedHostName;
-    if (hasSpecialScheme() && !appendEncodedHostname(encodedHostName, newHost))
+    Vector<char16_t, 512> hostNameBuffer;
+    auto encodedHostName = hasSpecialScheme() ? encodedHostname(hostNameBuffer, newHost) : std::optional { newHost };
+    if (!encodedHostName)
         return false;
 
     bool slashSlashNeeded = m_userStart == m_schemeEnd + 1U;
-    parse(makeString(
+    parse(tryMakeString(
         StringView(m_string).left(hostStart()),
         slashSlashNeeded ? "//"_s : ""_s,
-        hasSpecialScheme() ? StringView(encodedHostName.span()) : newHost,
+        *encodedHostName,
         StringView(m_string).substring(m_hostEnd)
     ));
 
@@ -632,15 +631,16 @@ void URL::setHostAndPort(StringView hostAndPort)
     if (!parseInteger<uint16_t>(portString))
         portString = { };
 
-    Vector<char16_t, 512> encodedHostName;
-    if (hasSpecialScheme() && !appendEncodedHostname(encodedHostName, hostName))
+    Vector<char16_t, 512> hostNameBuffer;
+    auto encodedHostName = hasSpecialScheme() ? encodedHostname(hostNameBuffer, hostName) : std::optional { hostName };
+    if (!encodedHostName)
         return;
 
     bool slashSlashNeeded = m_userStart == m_schemeEnd + 1U;
-    parse(makeString(
+    parse(tryMakeString(
         StringView(m_string).left(hostStart()),
         slashSlashNeeded ? "//"_s : ""_s,
-        hasSpecialScheme() ? StringView(encodedHostName.span()) : hostName,
+        *encodedHostName,
         portString.isEmpty() ? ""_s : ":"_s,
         portString,
         StringView(m_string).substring(pathStart())
@@ -683,6 +683,8 @@ static String percentEncodeCharacters(const StringType& input, bool(*shouldEncod
         return input;
 }
 
+// A setter passes tryMakeString() of the parts. That is the null string when the parts are too long together, and the
+// null string parses to the null URL.
 void URL::parse(String&& string)
 {
     URL result;
