@@ -26,6 +26,7 @@ namespace JSC {
 
 class AbstractModuleRecord;
 class CallFrame;
+class Exception;
 class JSCell;
 class JSGlobalObject;
 class JSObject;
@@ -137,6 +138,7 @@ struct ModuleHost {
     bool (*isESModuleInNode)(JSGlobalObject*, const String& path);
     void (*didEvictImporter)(JSGlobalObject*, const String& path);
     bool (*mayFactoryRequestModules)(JSGlobalObject*);
+    bool (*reportThrowOfMainModule)(JSGlobalObject*, Exception*) { nullptr };
 };
 
 const ModuleHost& moduleHostOf(JSGlobalObject*);

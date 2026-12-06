@@ -194,9 +194,12 @@ bool JSModuleEnvironment::getOwnPropertySlot(JSObject* cell, JSGlobalObject* glo
     return true;
 }
 
-void JSModuleEnvironment::getOwnSpecialPropertyNames(JSObject* cell, JSGlobalObject*, PropertyNameArrayBuilder& propertyNamesArray, DontEnumPropertiesMode)
+void JSModuleEnvironment::getOwnSpecialPropertyNames(JSObject* cell, [[maybe_unused]] JSGlobalObject* globalObject, PropertyNameArrayBuilder& propertyNamesArray, [[maybe_unused]] DontEnumPropertiesMode mode)
 {
     JSModuleEnvironment* thisObject = uncheckedDowncast<JSModuleEnvironment>(cell);
+#if USE(BUN_JSC_ADDITIONS)
+    Base::getOwnSpecialPropertyNames(thisObject, globalObject, propertyNamesArray, mode);
+#endif
     if (propertyNamesArray.includeStringProperties()) {
         for (const auto& pair : thisObject->moduleRecord()->importEntries()) {
             const AbstractModuleRecord::ImportEntry& importEntry = pair.value;

@@ -32,6 +32,8 @@
 #include "PropertyDescriptor.h"
 #include "SymbolTable.h"
 #include "ThrowScope.h"
+#include "V8ErrorMessages.h"
+#include <wtf/text/MakeString.h>
 #include "VariableWriteFireDetail.h"
 
 namespace JSC {
@@ -149,8 +151,12 @@ inline bool symbolTablePut(SymbolTableObjectType* object, JSGlobalObject* global
         SymbolTableEntry::Fast fastEntry = iter->value.getFast(wasFat);
         ASSERT(!fastEntry.isNull());
         if (fastEntry.isReadOnly() && !ignoreReadOnlyErrors) {
-            if (shouldThrowReadOnlyError)
-                throwTypeError(globalObject, scope, ReadonlyPropertyWriteError);
+            if (shouldThrowReadOnlyError) {
+                if (usesV8ErrorMessages() && object->isGlobalObject())
+                    throwException(globalObject, scope, createErrorWithV8Message(globalObject, ErrorType::TypeError, tryMakeString("Cannot assign to read only property '"_s, StringView(propertyName.uid()), "' of object '#<Object>'"_s)));
+                else
+                    throwTypeError(globalObject, scope, ReadonlyPropertyWriteError);
+            }
             putResult = false;
             return true;
         }

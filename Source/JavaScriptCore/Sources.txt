@@ -1210,6 +1210,7 @@ runtime/TypeSet.cpp
 runtime/TypedArrayController.cpp
 runtime/TypedArrayType.cpp
 runtime/TypeofType.cpp
+runtime/V8ErrorMessages.cpp
 runtime/VM.cpp
 runtime/VMEntryScope.cpp
 runtime/VMManager.cpp

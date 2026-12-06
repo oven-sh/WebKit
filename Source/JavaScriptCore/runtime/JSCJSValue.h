@@ -311,7 +311,10 @@ public:
     void dumpForBacktrace(PrintStream&) const;
 
     JS_EXPORT_PRIVATE JSObject* synthesizePrototype(JSGlobalObject*) const;
+    JS_EXPORT_PRIVATE JSObject* synthesizePrototypeToRead(JSGlobalObject*, PropertyName) const;
+    JS_EXPORT_PRIVATE JSObject* synthesizePrototypeToRead(JSGlobalObject*, unsigned propertyName) const;
     inline bool requireObjectCoercible(JSGlobalObject*) const; // Defined in ExceptionHelpers.h
+    inline bool requireObjectCoercibleToRead(JSGlobalObject*, JSValue key) const; // Defined in ExceptionHelpers.h
 
     // Constants used for Int52. Int52 isn't part of JSValue right now, but JSValues may be
     // converted to Int52s and back again.

@@ -168,6 +168,10 @@ public:
 
     SourceProvenance provenance() const { return m_provenance; }
 
+    // `eval at f (file.js:1:2)`, with Options::useReceiverInStackTrace().
+    const String& evalOrigin() const LIFETIME_BOUND { return m_evalOrigin; }
+    void setEvalOrigin(String&& origin) { m_evalOrigin = WTF::move(origin); }
+
     // The module record created from this provider gets live exports. See AbstractModuleRecord::hasLiveExports().
     // For a SyntheticSourceProvider, use createWithLazyExports(): the object the generator returns becomes liveExportsSource().
     bool moduleHasLiveExports() const { return m_moduleHasLiveExports; }
@@ -312,6 +316,9 @@ private:
     String m_sourceURLStripped;
     String m_preRedirectURL;
     String m_sourceURLDirective;
+#if USE(BUN_JSC_ADDITIONS)
+    String m_evalOrigin;
+#endif
     String m_sourceMappingURLDirective;
     TextPosition m_startPosition;
     SourceID m_id { 0 };

@@ -1030,7 +1030,7 @@ private:
 
             case CreatePromise: {
                 JSGlobalObject* globalObject = m_graph.globalObjectFor(node->origin.semantic);
-                if (JSValue base = m_state.forNode(node->child1()).m_value) {
+                if (JSValue base = m_state.forNode(node->child1()).m_value; base && m_graph.isWatchingNoPromiseHooksWatchpoint(node->origin.semantic)) {
                     if (base == globalObject->promiseConstructor()) {
                         node->convertToNewPromise(m_graph.registerStructure(globalObject->promiseStructure()));
                         changed = true;

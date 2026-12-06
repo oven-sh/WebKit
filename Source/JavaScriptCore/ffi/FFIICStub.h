@@ -29,6 +29,8 @@
 
 #if USE(BUN_JSC_ADDITIONS) && ENABLE(JIT)
 
+#include "CCallHelpers.h"
+#include "FFIType.h"
 #include <wtf/Forward.h>
 #include <wtf/RefPtr.h>
 
@@ -42,7 +44,10 @@ namespace FFI {
 
 class Signature;
 
-RefPtr<JITCode> generateICStubCode(VM&, JSGlobalObject*, Signature&, void* target);
+RefPtr<JITCode> generateICStubCode(VM&, JSGlobalObject*, Signature&, void* target, bool isStrict);
+
+// Accepts a part of what writeStrictArgumentSlot() accepts. Preserves valueGPR.
+void emitStrictArgumentConversion(CCallHelpers&, Type, GPRReg valueGPR, GPRReg scratchGPR, GPRReg scratch2GPR, FPRReg scratchFPR, CCallHelpers::Address slot, CCallHelpers::JumpList& slowPath);
 
 } } // namespace JSC::FFI
 

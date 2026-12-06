@@ -46,7 +46,7 @@
 
 #define propagateError() do { if (hasError()) [[unlikely]] return 0; } while (0)
 #define internalFailWithMessage(shouldPrintToken, ...) do { updateErrorMessage(shouldPrintToken, __VA_ARGS__); return 0; } while (0)
-#define handleErrorToken() do { if (m_token.m_type == EOFTOK || m_token.m_type & CanBeErrorTokenFlag) { failDueToUnexpectedToken(); } } while (0)
+#define handleErrorToken() do { if ((m_token.m_type == EOFTOK && !usesV8ErrorMessages()) || m_token.m_type & CanBeErrorTokenFlag) { failDueToUnexpectedToken(); } } while (0)
 #define failWithMessage(...) do { { handleErrorToken(); updateErrorMessage(true, __VA_ARGS__); } return 0; } while (0)
 #define failWithStackOverflow() do { updateErrorMessage(false, "Stack exhausted"); m_hasStackOverflow = true; return 0; } while (0)
 #define failIfFalse(cond, ...) do { if (!(cond)) [[unlikely]] { handleErrorToken(); internalFailWithMessage(true, __VA_ARGS__); } } while (0)
@@ -1419,8 +1419,12 @@ template <class TreeBuilder> TreeDestructuringPattern Parser<LexerType>::parseDe
                         bool isEvalOrArguments = m_vm.propertyNames->eval.impl() == propertyName || m_vm.propertyNames->arguments.impl() == propertyName;
                         failIfTrueIfStrict(isEvalOrArguments, "Cannot modify '", propertyName, "' in strict mode");
 
-                        if (match(EQUAL))
+                        // Anything else is no pattern: the name of a method, or `get`, `set` or `async` in front of one.
+                        if (match(COMMA) || match(CLOSEBRACE) || match(EQUAL)) {
                             currentScope()->useVariable(propertyName, m_vm.propertyNames->eval.impl() == propertyName);
+                            if (m_vm.propertyNames->arguments.impl() == propertyName)
+                                context.propagateArgumentsUse();
+                        }
                     }
                     innerPattern = createBindingPattern(context, kind, exportType, propertyName, identifierToken, bindingContext, duplicateIdentifier);
                 }
@@ -3868,13 +3872,29 @@ template <class TreeBuilder> TreeStatement Parser<LexerType>::parseImportDeclara
             restoreSavePoint(context, deferSavePoint);
     }
 
+    if (Options::useSourcePhaseImports() && matchContextualKeyword(m_vm.propertyNames->source.impl())) [[unlikely]] {
+        // import source ImportedBinding FromClause ;
+        SavePoint sourceSavePoint = createSavePoint(context);
+        next();
+        bool isBinding = matchSpecIdentifier();
+        if (matchContextualKeyword(m_vm.propertyNames->from.impl())) {
+            next();
+            isBinding = !match(STRING);
+        }
+        restoreSavePoint(context, sourceSavePoint);
+        if (isBinding) {
+            type = ImportDeclarationNode::ImportType::Source;
+            next();
+        }
+    }
+
     if (matchSpecIdentifier() && !hasImportDefer) {
         // ImportedDefaultBinding :
         // ImportedBinding
         auto specifier = parseImportClauseItem(context, ImportSpecifierType::DefaultImport);
         failIfFalse(specifier, "Cannot parse the default import");
         context.appendImportSpecifier(specifierList, specifier);
-        if (match(COMMA))
+        if (type != ImportDeclarationNode::ImportType::Source && match(COMMA))
             next();
         else
             isFinishedParsingImport = true;
@@ -5473,7 +5493,7 @@ template <class TreeBuilder> TreeExpression Parser<LexerType>::parsePrimaryExpre
         TreeExpression re = context.createRegExp(location, pattern, flags, start, skipSyntaxCheck);
         if (!re) [[unlikely]] {
             Yarr::ErrorCode errorCode = Yarr::checkSyntax(StringView { pattern }, StringView { flags });
-            regexFail(String::fromLatin1(Yarr::errorMessage(errorCode)));
+            regexFail(usesV8ErrorMessages() ? regExpErrorMessageOfV8(Yarr::errorMessage(errorCode), StringView { pattern }, StringView { flags }) : String::fromLatin1(Yarr::errorMessage(errorCode)));
         }
         return re;
     }
@@ -5658,7 +5678,7 @@ template <class TreeBuilder> TreeExpression Parser<LexerType>::parseMemberExpres
         next();
         JSTextPosition expressionEnd = lastTokenEndPosition();
         bool isImportMeta = false;
-        bool deferred = false;
+        auto phase = ImportPhase::Evaluation;
         if (consume(DOT)) {
             if (matchContextualKeyword(m_vm.propertyNames->builtinNames().metaPublicName().impl())) [[likely]] {
                 semanticFailIfFalse(m_scriptMode == JSParserScriptMode::Module, "import.meta is only valid inside modules");
@@ -5669,7 +5689,13 @@ template <class TreeBuilder> TreeExpression Parser<LexerType>::parseMemberExpres
             } else if (Options::useImportDefer() && matchContextualKeyword(m_vm.propertyNames->deferKeyword.impl())) {
                 // ImportCall : import . defer ImportCallArguments
                 // https://tc39.es/proposal-defer-import-eval/#sec-import-call-runtime-semantics-evaluation
-                deferred = true;
+                phase = ImportPhase::Defer;
+                next();
+                expressionEnd = lastTokenEndPosition();
+            } else if (Options::useSourcePhaseImports() && matchContextualKeyword(m_vm.propertyNames->source.impl())) {
+                // ImportCall : import . source ImportCallArguments
+                // https://tc39.es/proposal-source-phase-imports/#sec-import-calls
+                phase = ImportPhase::Source;
                 next();
                 expressionEnd = lastTokenEndPosition();
             } else {
@@ -5692,7 +5718,7 @@ template <class TreeBuilder> TreeExpression Parser<LexerType>::parseMemberExpres
                 }
             }
             consumeOrFail(CLOSEPAREN, "import call expects one or two arguments");
-            base = context.createImportExpr(location, expr, optionExpression, deferred, expressionStart, expressionEnd, lastTokenEndPosition());
+            base = context.createImportExpr(location, expr, optionExpression, phase, expressionStart, expressionEnd, lastTokenEndPosition());
         }
     } else {
         const bool isAsync = matchContextualKeyword(m_vm.propertyNames->async.impl());

@@ -46,12 +46,50 @@ namespace JSC {
 
 namespace FFI {
 
+static NEVER_INLINE EncodedJSValue strictCall(JSGlobalObject* globalObject, CallFrame* callFrame, JSFFIFunction& function)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    Signature& signature = function.signature();
+    unsigned argumentCount = signature.argumentCount();
+    void* target = function.target();
+    if (!target || callFrame->argumentCount() != argumentCount) [[unlikely]] {
+        scope.release();
+        function.throwStrictError(globalObject, target ? StrictError::ArgumentCount : StrictError::Closed, callFrame->argumentCount());
+        return { };
+    }
+
+    FFIContext& context = globalObject->ffiContext();
+    StringArena::Scope arenaScope(context);
+    uint64_t slots[Signature::maxArguments + 1];
+    for (unsigned i = 0; i < argumentCount; ++i) {
+        writeStrictArgumentSlot(globalObject, function, i, callFrame->uncheckedArgument(i), slots[i]);
+        RETURN_IF_EXCEPTION(scope, { });
+    }
+    slots[argumentCount] = 0;
+
+    // The IC stub calls the thunk of the signature, so that exists.
+    if (function.icCode())
+        signature.invokeThunk().taggedPtr<InvokeThunkFunction>()(target, slots);
+    else if (const Stubs* stubs = Stubs::current())
+        invokeThroughStub(stubs->invoke(), signature, target, slots);
+    else
+        invokeWithoutGeneratedCode(signature, target, slots);
+    RETURN_IF_EXCEPTION(scope, { });
+
+    RELEASE_AND_RETURN(scope, JSValue::encode(jsValueFromSlot(globalObject, context, signature.returnType(), slots[argumentCount])));
+}
+
 static ALWAYS_INLINE EncodedJSValue ffiCall(JSGlobalObject* globalObject, CallFrame* callFrame)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     auto* function = uncheckedDowncast<JSFFIFunction>(callFrame->jsCallee());
+    if (function->isStrict())
+        RELEASE_AND_RETURN(scope, strictCall(globalObject, callFrame, *function));
+
     Signature& signature = function->signature();
     FFIContext& context = globalObject->ffiContext();
     StringArena::Scope arenaScope(context);

@@ -29,6 +29,7 @@
 #if ENABLE(FFI)
 
 #include <bit>
+#include <cstdarg>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -334,6 +335,42 @@ void ffi_call_cb_from_thread(void (*cb)(int32_t, int64_t, uint64_t, double), int
         cb(a, b, c, d);
     });
     thread->waitForCompletion();
+}
+
+int32_t ffi_call_cb_i32_from_thread(int32_t (*cb)(int32_t), int32_t x)
+{
+    int32_t result = 0;
+    auto thread = Thread::create("ffi-cb-from-thread"_s, [&] {
+        result = cb(x);
+    });
+    thread->waitForCompletion();
+    return result;
+}
+
+uint64_t ffi_call_cb_then_strlen(const char* string, void (*cb)(void))
+{
+    cb();
+    return strlen(string);
+}
+
+double ffi_sum_variadic_f64(int32_t count, ...)
+{
+    va_list arguments;
+    va_start(arguments, count);
+    double sum = 0;
+    for (int32_t i = 1; i <= count; ++i)
+        sum += i * va_arg(arguments, double);
+    va_end(arguments);
+    return sum;
+}
+
+int32_t ffi_passes_variadic_arguments_like_fixed_ones(void)
+{
+#if CPU(ARM64) && (OS(WINDOWS) || OS(DARWIN))
+    return 0;
+#else
+    return 1;
+#endif
 }
 
 int64_t ffi_call_cb_ret_i8(int8_t (*cb)(void)) { return static_cast<int64_t>(cb()); }
@@ -781,6 +818,10 @@ std::span<const FFIFixtureEntry> ffiTestFixtures()
         FFI_FIXTURE(ffi_canary_call),
         FFI_FIXTURE(ffi_sum_i32_x10),
         FFI_FIXTURE(ffi_call_cb_from_thread),
+        FFI_FIXTURE(ffi_call_cb_i32_from_thread),
+        FFI_FIXTURE(ffi_call_cb_then_strlen),
+        FFI_FIXTURE(ffi_sum_variadic_f64),
+        FFI_FIXTURE(ffi_passes_variadic_arguments_like_fixed_ones),
         FFI_FIXTURE(ffi_align_probe_0),
         FFI_FIXTURE(ffi_align_probe_9),
     };

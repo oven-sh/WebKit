@@ -6063,6 +6063,9 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
         }
 
         case ResolvePromiseWithFirstResolvingFunctionCallCheckIntrinsic: {
+            if (!m_graph.isWatchingNoPromiseHooksWatchpoint(currentCodeOrigin()))
+                return CallOptimizationResult::DidNothing;
+
             if (argumentCountIncludingThis < 3)
                 return CallOptimizationResult::DidNothing;
 
@@ -6075,6 +6078,9 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
         }
 
         case RejectPromiseWithFirstResolvingFunctionCallCheckIntrinsic: {
+            if (!m_graph.isWatchingNoPromiseHooksWatchpoint(currentCodeOrigin()))
+                return CallOptimizationResult::DidNothing;
+
             if (argumentCountIncludingThis < 3)
                 return CallOptimizationResult::DidNothing;
 
@@ -6087,6 +6093,9 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
         }
 
         case FulfillPromiseWithFirstResolvingFunctionCallCheckIntrinsic: {
+            if (!m_graph.isWatchingNoPromiseHooksWatchpoint(currentCodeOrigin()))
+                return CallOptimizationResult::DidNothing;
+
             if (argumentCountIncludingThis < 3)
                 return CallOptimizationResult::DidNothing;
 
@@ -6099,26 +6108,39 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
         }
 
         case NewResolvedPromiseIntrinsic: {
+            if (!m_graph.isWatchingNoPromiseHooksWatchpoint(currentCodeOrigin()))
+                return CallOptimizationResult::DidNothing;
+
             if (argumentCountIncludingThis < 2)
                 return CallOptimizationResult::DidNothing;
 
             insertChecks();
+            if (argumentCountIncludingThis > 2)
+                addToGraph(Check, Edge(get(virtualRegisterForArgumentIncludingThis(2, registerOffset)), OtherUse));
             Node* argument = get(virtualRegisterForArgumentIncludingThis(1, registerOffset));
             setResult(addToGraph(NewResolvedPromise, Edge(argument)));
             return CallOptimizationResult::Inlined;
         }
 
         case NewRejectedPromiseIntrinsic: {
+            if (!m_graph.isWatchingNoPromiseHooksWatchpoint(currentCodeOrigin()))
+                return CallOptimizationResult::DidNothing;
+
             if (argumentCountIncludingThis < 2)
                 return CallOptimizationResult::DidNothing;
 
             insertChecks();
+            if (argumentCountIncludingThis > 2)
+                addToGraph(Check, Edge(get(virtualRegisterForArgumentIncludingThis(2, registerOffset)), OtherUse));
             Node* argument = get(virtualRegisterForArgumentIncludingThis(1, registerOffset));
             setResult(addToGraph(NewRejectedPromise, Edge(argument)));
             return CallOptimizationResult::Inlined;
         }
 
         case PromiseConstructorResolveIntrinsic: {
+            if (!m_graph.isWatchingNoPromiseHooksWatchpoint(currentCodeOrigin()))
+                return CallOptimizationResult::DidNothing;
+
             if (argumentCountIncludingThis < 2)
                 return CallOptimizationResult::DidNothing;
 
@@ -6137,6 +6159,9 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
         }
 
         case PromiseResolveIntrinsic: {
+            if (!m_graph.isWatchingNoPromiseHooksWatchpoint(currentCodeOrigin()))
+                return CallOptimizationResult::DidNothing;
+
             if (argumentCountIncludingThis < 3)
                 return CallOptimizationResult::DidNothing;
 
@@ -6155,6 +6180,9 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
         }
 
         case PromiseConstructorRejectIntrinsic: {
+            if (!m_graph.isWatchingNoPromiseHooksWatchpoint(currentCodeOrigin()))
+                return CallOptimizationResult::DidNothing;
+
             if (argumentCountIncludingThis < 2)
                 return CallOptimizationResult::DidNothing;
 
@@ -6173,6 +6201,9 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
         }
 
         case PromiseRejectIntrinsic: {
+            if (!m_graph.isWatchingNoPromiseHooksWatchpoint(currentCodeOrigin()))
+                return CallOptimizationResult::DidNothing;
+
             if (argumentCountIncludingThis < 3)
                 return CallOptimizationResult::DidNothing;
 
@@ -6191,6 +6222,9 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
         }
 
         case PromisePrototypeThenIntrinsic: {
+            if (!m_graph.isWatchingNoPromiseHooksWatchpoint(currentCodeOrigin()))
+                return CallOptimizationResult::DidNothing;
+
             if (argumentCountIncludingThis < 1)
                 return CallOptimizationResult::DidNothing;
 
@@ -6220,6 +6254,9 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
         }
 
         case PromisePrototypeCatchIntrinsic: {
+            if (!m_graph.isWatchingNoPromiseHooksWatchpoint(currentCodeOrigin()))
+                return CallOptimizationResult::DidNothing;
+
             if (argumentCountIncludingThis < 1)
                 return CallOptimizationResult::DidNothing;
 
@@ -8714,6 +8751,11 @@ void ByteCodeParser::parseBlock(unsigned limit)
             auto bytecode = currentInstruction->as<OpCreatePromise>();
             Node* callee = get(VirtualRegister(bytecode.m_callee));
 
+            if (!m_graph.isWatchingNoPromiseHooksWatchpoint(currentCodeOrigin())) {
+                set(VirtualRegister(bytecode.m_dst), addToGraph(CreatePromise, OpInfo(), OpInfo(), callee));
+                NEXT_OPCODE(op_create_promise);
+            }
+
             bool alreadyEmitted = false;
 
             {
@@ -8803,8 +8845,14 @@ void ByteCodeParser::parseBlock(unsigned limit)
 
         case op_new_promise: {
             auto bytecode = currentInstruction->as<OpNewPromise>();
+            if (bytecode.m_onlyForHooks && m_graph.isWatchingNoPromiseHooksWatchpoint(currentCodeOrigin())) {
+                set(bytecode.m_dst, jsConstant(jsUndefined()));
+                NEXT_OPCODE(op_new_promise);
+            }
             JSGlobalObject* globalObject = m_graph.globalObjectFor(currentNodeOrigin().semantic);
-            Node* promise = addToGraph(NewPromise, OpInfo(m_graph.registerStructure(globalObject->promiseStructure())));
+            Node* promise = m_graph.isWatchingNoPromiseHooksWatchpoint(currentCodeOrigin())
+                ? addToGraph(NewPromise, OpInfo(m_graph.registerStructure(globalObject->promiseStructure())))
+                : addToGraph(CreatePromise, OpInfo(), OpInfo(), weakJSConstant(globalObject->promiseConstructor()));
             set(bytecode.m_dst, promise);
             NEXT_OPCODE(op_new_promise);
         }
@@ -13748,7 +13796,7 @@ void ByteCodeParser::handleAsyncIteratorOpen(const JSInstruction* currentInstruc
 
     JSGlobalObject* globalObject = codeBlock->globalObjectFor(currentCodeOrigin());
 
-    if (!globalObject->promiseSpeciesWatchpointSet().isStillValid()) {
+    if (!globalObject->promiseSpeciesWatchpointSet().isStillValid() || !m_graph.isWatchingNoPromiseHooksWatchpoint(currentCodeOrigin())) {
         seenModes &= ~static_cast<uint32_t>(IterationMode::FastAsyncGenerator);
         seenModes &= ~static_cast<uint32_t>(IterationMode::AsyncFromSync);
     }
@@ -14043,7 +14091,7 @@ void ByteCodeParser::handleAsyncIteratorNext(const JSInstruction* currentInstruc
     // monomorphic site emits only the branch it needs, guarded by a speculation that OSR-exits on mismatch.
     uint32_t seenModes = metadata.m_iterationMetadata.seenModes & (static_cast<uint32_t>(IterationMode::FastAsyncGenerator) | static_cast<uint32_t>(IterationMode::Generic));
 
-    if (!globalObject->promiseSpeciesWatchpointSet().isStillValid())
+    if (!globalObject->promiseSpeciesWatchpointSet().isStillValid() || !m_graph.isWatchingNoPromiseHooksWatchpoint(currentCodeOrigin()))
         seenModes &= ~static_cast<uint32_t>(IterationMode::FastAsyncGenerator);
 
     unsigned numberOfRemainingModes = std::popcount(seenModes);

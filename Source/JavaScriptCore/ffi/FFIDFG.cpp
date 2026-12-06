@@ -58,6 +58,10 @@ bool tryConvertCallToCallFFI(DFG::Graph& graph, DFG::InsertionSet& insertionSet,
     if (ffiFunction->isHostPathOnly())
         return false;
 
+    bool isStrict = ffiFunction->isStrict();
+    if (isStrict && !ffiFunction->isOpenWatchpointSet().isStillValid())
+        return false;
+
     Signature& signature = ffiFunction->signature();
 
     if (node->numChildren() - 2 != signature.argumentCount())
@@ -85,7 +89,7 @@ bool tryConvertCallToCallFFI(DFG::Graph& graph, DFG::InsertionSet& insertionSet,
         case Type::Uint16:
         case Type::Int32:
         case Type::Uint32: {
-            if (argumentNode->shouldSpeculateInt32()) {
+            if (argumentNode->shouldSpeculateInt32() && (!isStrict || type == Type::Int32)) {
                 insertionSet.insertCheck(checkIndex, node->origin, DFG::Edge(argumentNode, DFG::Int32Use));
                 graph.varArgChild(node, childIndex) = DFG::Edge(argumentNode, DFG::KnownInt32Use);
             } else
@@ -128,6 +132,13 @@ bool tryConvertCallToCallFFI(DFG::Graph& graph, DFG::InsertionSet& insertionSet,
         case Type::Buffer:
         case Type::BufferLength:
         case Type::JSValue: {
+            // What is known not to be a string needs no arena.
+            if (isStrict && !graph.hasExitSite(node, BadType)) {
+                if (argumentNode->shouldSpeculateHeapBigInt())
+                    insertionSet.insertCheck(checkIndex, node->origin, DFG::Edge(argumentNode, DFG::HeapBigIntUse));
+                else if (type == Type::Pointer && argumentNode->shouldSpeculateObject())
+                    insertionSet.insertCheck(checkIndex, node->origin, DFG::Edge(argumentNode, DFG::ObjectUse));
+            }
             graph.varArgChild(node, childIndex) = DFG::Edge(argumentNode, DFG::UntypedUse);
             break;
         }
@@ -139,6 +150,9 @@ bool tryConvertCallToCallFFI(DFG::Graph& graph, DFG::InsertionSet& insertionSet,
     }
 
     graph.varArgChild(node, 0) = DFG::Edge(graph.varArgChild(node, 0).node(), DFG::KnownCellUse);
+
+    if (isStrict)
+        graph.watchpoints().addLazily(ffiFunction->isOpenWatchpointSet());
 
     node->convertToCallFFI(graph.freeze(ffiFunction));
     return true;

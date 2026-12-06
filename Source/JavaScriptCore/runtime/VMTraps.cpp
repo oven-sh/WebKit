@@ -487,9 +487,18 @@ bool VMTraps::handleTraps(VMTraps::BitField mask)
     bool didHandleTrap = false;
     while (needHandling(mask)) {
         auto event = takeTopPriorityTrap(mask);
+        if (event & EventsForBytecodeOnly)
+            setEventsForBytecodeAreOverdue(false);
         switch (event) {
         case NeedDebuggerBreak:
             invalidateCodeBlocksOnStack(vm.topCallFrame);
+            didHandleTrap = true;
+            break;
+
+        case NeedHeapSizeLimitHandling:
+#if USE(BUN_JSC_ADDITIONS)
+            vm.heap.handleSizeLimit();
+#endif
             didHandleTrap = true;
             break;
 

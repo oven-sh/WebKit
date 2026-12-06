@@ -183,7 +183,7 @@ NODELETE static bool isFastPromiseConstructor(JSGlobalObject* globalObject, JSVa
     if (value != globalObject->promiseConstructor()) [[unlikely]]
         return false;
 
-    if (!globalObject->promiseResolveWatchpointSet().isStillValid()) [[unlikely]]
+    if (!globalObject->promiseResolveWatchpointSet().isStillValid() || globalObject->vm().hasPromiseHooks()) [[unlikely]]
         return false;
 
     return true;
@@ -191,7 +191,7 @@ NODELETE static bool isFastPromiseConstructor(JSGlobalObject* globalObject, JSVa
 
 static ALWAYS_INLINE bool canSkipIntermediatePromise(JSGlobalObject* globalObject, JSValue value)
 {
-    if (!globalObject->promiseThenWatchpointSet().isStillValid()) [[unlikely]]
+    if (!globalObject->promiseThenWatchpointSet().isStillValid() || globalObject->vm().hasPromiseHooks()) [[unlikely]]
         return false;
     if (!value.isCell())
         return true;
@@ -212,7 +212,7 @@ static ALWAYS_INLINE JSPromise* dynamicCastToPlainPromise(JSGlobalObject* global
         return nullptr;
     if (globalObject->promiseSpeciesWatchpointSet().state() != IsWatched) [[unlikely]]
         return nullptr;
-    if (!globalObject->promiseThenWatchpointSet().isStillValid()) [[unlikely]]
+    if (!globalObject->promiseThenWatchpointSet().isStillValid() || globalObject->vm().hasPromiseHooks()) [[unlikely]]
         return nullptr;
     return uncheckedDowncast<JSPromise>(cell);
 }

@@ -33,15 +33,18 @@
 #include "Error.h"
 #include "ExceptionHelpers.h"
 #include "FFIContext.h"
+#include "FFIStubs.h"
 #include "FFIType.h"
 #include "FrameTracers.h"
 #include "JSArrayBuffer.h"
 #include "JSArrayBufferView.h"
+#include "JSArrayBufferViewInlines.h"
 #include "JSBigInt.h"
 #include "JSBigIntInlines.h"
 #include "JSCInlines.h"
 #include "JSCJSValueInlines.h"
 #include "JSFFICallback.h"
+#include "JSFFIFunction.h"
 #include "JSGlobalObject.h"
 #include "JSString.h"
 #include "MathCommon.h"
@@ -49,6 +52,8 @@
 #include <bit>
 #include <cmath>
 #include <limits>
+#include <mutex>
+#include <wtf/NeverDestroyed.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/text/ASCIIFastPath.h>
 #include <wtf/text/CString.h>
@@ -440,6 +445,144 @@ bool writeSlotFromJSValue(JSGlobalObject* globalObject, FFIContext& context, Typ
     return false;
 }
 
+static std::optional<uint64_t> strictSlotFromBigInt(bool isSignedType, JSValue value)
+{
+    static_assert(sizeof(JSBigInt::Digit) == sizeof(uint64_t));
+    auto* bigInt = value.asHeapBigInt();
+    if (bigInt->length() > 1)
+        return std::nullopt;
+    uint64_t bits = JSBigInt::toBigUInt64(bigInt);
+    bool fits = isSignedType ? (static_cast<int64_t>(bits) < 0) == bigInt->sign() : !bigInt->sign();
+    return fits ? std::optional { bits } : std::nullopt;
+}
+
+std::optional<uint64_t> strictSlotFromNumeric(Type type, JSValue value)
+{
+    ASSERT(isValidStrictArgumentType(type) && type != Type::Pointer);
+    bool is64BitInteger = type == Type::Int64 || type == Type::Uint64;
+    if (!value.isNumber()) {
+        if (is64BitInteger && value.isHeapBigInt())
+            return strictSlotFromBigInt(isSigned(type), value);
+        return std::nullopt;
+    }
+
+    if (type == Type::Double)
+        return std::bit_cast<uint64_t>(value.asNumber());
+    if (type == Type::Float)
+        return std::bit_cast<uint32_t>(static_cast<float>(value.asNumber()));
+
+    int64_t integer;
+    if (value.isInt32())
+        integer = value.asInt32();
+    else {
+        double number = value.asDouble();
+        if (!(std::abs(number) <= maxSafeInteger()) || std::trunc(number) != number)
+            return std::nullopt;
+        integer = static_cast<int64_t>(number);
+    }
+    if (integer < 0 && !isSigned(type))
+        return std::nullopt;
+    uint64_t bits = static_cast<uint64_t>(integer);
+    if (normalizeSlot(type, bits) != bits)
+        return std::nullopt;
+    return bits;
+}
+
+static const ArrayBufferDestructorFunction& destructorOfBorrowedBytes()
+{
+    static LazyNeverDestroyed<ArrayBufferDestructorFunction> destructor;
+    static std::once_flag onceKey;
+    std::call_once(onceKey, [] {
+        destructor.construct(createSharedTask<void(void*)>([](void*) { }));
+    });
+    return destructor.get();
+}
+
+Ref<ArrayBuffer> createBorrowedArrayBuffer(std::span<const uint8_t> bytes)
+{
+    return ArrayBuffer::createFromBytes(bytes, ArrayBufferDestructorFunction { destructorOfBorrowedBytes() });
+}
+
+uint64_t stableAddress(ArrayBuffer& buffer)
+{
+    if (buffer.isFixedLength() && !buffer.byteLength() && !buffer.hasDestructor(destructorOfBorrowedBytes()))
+        return 0;
+    return reinterpret_cast<uintptr_t>(buffer.data());
+}
+
+std::optional<uint64_t> stableAddress(JSArrayBufferView& view)
+{
+    ASSERT(!view.isOutOfBounds());
+    ArrayBuffer* buffer = view.possiblySharedBuffer();
+    if (!buffer) [[unlikely]]
+        return std::nullopt;
+    return stableAddress(*buffer) + view.byteOffset();
+}
+
+void writeStrictArgumentSlot(JSGlobalObject* globalObject, JSFFIFunction& function, unsigned index, JSValue value, uint64_t& slotOut)
+{
+    VM& vm = getVM(globalObject);
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    auto fail = [&](StrictError error) {
+        scope.release();
+        function.throwStrictError(globalObject, error, index);
+    };
+
+    Type type = function.signature().argumentType(index);
+    if (type != Type::Pointer) {
+        auto slot = strictSlotFromNumeric(type, value);
+        if (!slot) [[unlikely]]
+            return fail(StrictError::InvalidValue);
+        slotOut = *slot;
+        return;
+    }
+
+    if (value.isUndefinedOrNull()) {
+        slotOut = 0;
+        return;
+    }
+
+    if (value.isHeapBigInt()) {
+        auto slot = strictSlotFromBigInt(false, value);
+        if (!slot) [[unlikely]]
+            return fail(StrictError::PointerOutOfRange);
+        slotOut = *slot;
+        return;
+    }
+
+    if (value.isString()) {
+        auto string = asString(value)->value(globalObject);
+        RETURN_IF_EXCEPTION(scope, void());
+        if (string->contains(static_cast<char16_t>(0))) [[unlikely]]
+            return fail(StrictError::NullInString);
+        FFIContext& context = globalObject->ffiContext();
+        scope.release();
+        writeCStringSlot(globalObject, context, asString(value), slotOut, &context.stringArena());
+        return;
+    }
+
+    if (auto* view = dynamicDowncast<JSArrayBufferView>(value)) {
+        if (view->isOutOfBounds()) [[unlikely]]
+            return fail(StrictError::DetachedView);
+        auto address = stableAddress(*view);
+        if (!address) [[unlikely]] {
+            throwOutOfMemoryError(globalObject, scope);
+            return;
+        }
+        slotOut = *address;
+        return;
+    }
+
+    if (auto* buffer = dynamicDowncast<JSArrayBuffer>(value); buffer && !buffer->isShared()) {
+        if (buffer->impl()->isDetached()) [[unlikely]]
+            return fail(StrictError::DetachedBuffer);
+        slotOut = stableAddress(*buffer->impl());
+        return;
+    }
+
+    fail(StrictError::InvalidValue);
+}
+
 JSValue jsValueFromSlot(JSGlobalObject* globalObject, FFIContext&, Type type, uint64_t slot)
 {
     switch (type) {
@@ -530,6 +673,18 @@ JSC_DEFINE_JIT_OPERATION(operationFFIWriteSlot, void, (JSGlobalObject* globalObj
     ASSERT(context);
     ASSERT(typeTag < FFI::numberOfTypes);
     FFI::writeSlotFromJSValue(globalObject, *context, static_cast<FFI::Type>(typeTag), JSValue::decode(value), *slot, &context->arena());
+    OPERATION_RETURN(scope);
+}
+
+JSC_DEFINE_JIT_OPERATION(operationFFIWriteStrictSlot, void, (JSFFIFunction* function, uint32_t index, EncodedJSValue value, uint64_t* slot))
+{
+    JSGlobalObject* globalObject = function->globalObject();
+    VM& vm = globalObject->vm();
+    CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
+    JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    FFI::writeStrictArgumentSlot(globalObject, *function, index, JSValue::decode(value), *slot);
     OPERATION_RETURN(scope);
 }
 

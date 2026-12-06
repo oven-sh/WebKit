@@ -206,6 +206,8 @@ MacroAssemblerCodeRef<JITThunkPtrTag> generateInvokeThunk(const Signature& signa
         default:
             RELEASE_ASSERT_NOT_REACHED();
         }
+        if (cc == NativeCC::Win64)
+            jit.load64(slotAddress(slotsReg, i), integerArgumentRegs[loc.regIndex]);
     }
     for (unsigned i = 0; i < layout.arguments.size(); ++i) {
         const ArgLocation& loc = layout.arguments[i];
@@ -371,6 +373,8 @@ void invokeThroughStub(InvokeStubFunction stub, const Signature& signature, void
             break;
         case ArgLocation::Kind::FPR:
             arguments.fprs[location.regIndex] = slots[i];
+            if (layout.cc == NativeCC::Win64)
+                arguments.gprs[location.regIndex] = slots[i];
             ++arguments.numberOfFPRsUsed;
             break;
         case ArgLocation::Kind::Stack:
@@ -394,6 +398,79 @@ void invokeThroughStub(InvokeStubFunction stub, const Signature& signature, void
         break;
     }
 }
+
+#if CPU(X86_64) || CPU(ARM64)
+
+template<typename T, size_t> using Repeated = T;
+
+// A call that fills every argument register and as many words of the stack as any signature of its size does. The caller pops
+// the stack in all three conventions, so the callee does not notice what it did not declare.
+template<typename Result, size_t... words>
+__attribute__((no_sanitize("function"))) static ALWAYS_INLINE Result callWithEveryRegister(void* target, const InvokeArguments& arguments, std::index_sequence<words...>)
+{
+    const auto& gprs = arguments.gprs;
+    [[maybe_unused]] auto word = [&](size_t index) {
+        uint64_t result;
+        memcpy(&result, arguments.stack + shadowStackBytes(hostNativeCC()) + index * sizeof(result), sizeof(result));
+        return result;
+    };
+#if OS(WINDOWS) && CPU(X86_64)
+    // An argument has the integer or the floating-point register of its position, and a variadic call passes a double in both.
+    auto both = [&](unsigned index) { return std::bit_cast<double>(gprs[index] | arguments.fprs[index]); };
+    return reinterpret_cast<Result (*)(...)>(target)(both(0), both(1), both(2), both(3), word(words)...);
+#else
+    auto fpr = [&](unsigned index) { return std::bit_cast<double>(arguments.fprs[index]); };
+#if CPU(X86_64)
+    // Variadic for the number of vector registers in al, which a variadic target reads.
+    return reinterpret_cast<Result (*)(...)>(target)(gprs[0], gprs[1], gprs[2], gprs[3], gprs[4], gprs[5],
+        fpr(0), fpr(1), fpr(2), fpr(3), fpr(4), fpr(5), fpr(6), fpr(7), word(words)...);
+#else
+    using Function = Result (*)(uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t,
+        double, double, double, double, double, double, double, double, Repeated<uint64_t, words>...);
+    return reinterpret_cast<Function>(target)(gprs[0], gprs[1], gprs[2], gprs[3], gprs[4], gprs[5], gprs[6], gprs[7],
+        fpr(0), fpr(1), fpr(2), fpr(3), fpr(4), fpr(5), fpr(6), fpr(7), word(words)...);
+#endif
+#endif
+}
+
+template<typename Result, size_t numberOfWords>
+static void JIT_OPERATION_ATTRIBUTES compiledInvokeStub(void* target, InvokeArguments* arguments)
+{
+    constexpr size_t stackBytes = shadowStackBytes(hostNativeCC()) + numberOfWords * sizeof(uint64_t);
+    static_assert(stackBytes <= InvokeArguments::maxStackBytes);
+    memset(arguments->stack + arguments->stackBytes, 0, stackBytes - arguments->stackBytes);
+    Result result = callWithEveryRegister<Result>(target, *arguments, std::make_index_sequence<numberOfWords>());
+    (std::is_same_v<Result, double> ? arguments->returnFPR : arguments->returnGPR) = std::bit_cast<uint64_t>(result);
+}
+
+template<typename Result>
+static InvokeStubFunction compiledInvokeStubFor(const CallLayout& layout)
+{
+    constexpr size_t fewWords = 4;
+    size_t numberOfWords = (layout.stackBytes - shadowStackBytes(hostNativeCC())) / sizeof(uint64_t);
+    if (!numberOfWords)
+        return compiledInvokeStub<Result, 0>;
+    if (numberOfWords <= fewWords)
+        return compiledInvokeStub<Result, fewWords>;
+    RELEASE_ASSERT(numberOfWords <= Signature::maxArguments);
+    return compiledInvokeStub<Result, Signature::maxArguments>;
+}
+
+void invokeWithoutGeneratedCode(const Signature& signature, void* target, uint64_t* slots)
+{
+    const CallLayout& layout = signature.callLayout();
+    bool returnsInFPR = layout.returnClass == ArgClass::Float || layout.returnClass == ArgClass::Double;
+    invokeThroughStub(returnsInFPR ? compiledInvokeStubFor<double>(layout) : compiledInvokeStubFor<uint64_t>(layout), signature, target, slots);
+}
+
+#else
+
+void invokeWithoutGeneratedCode(const Signature&, void*, uint64_t*)
+{
+    RELEASE_ASSERT_NOT_REACHED();
+}
+
+#endif
 
 } } // namespace JSC::FFI
 

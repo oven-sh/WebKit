@@ -35,6 +35,7 @@
 #include "Exception.h"
 #include "JSObject.h"
 #include "ThrowScope.h"
+#include "V8ErrorMessages.h"
 #include <wtf/text/MakeString.h>
 
 namespace JSC {
@@ -202,6 +203,17 @@ ALWAYS_INLINE bool JSValue::requireObjectCoercible(JSGlobalObject* globalObject)
     if (!isUndefinedOrNull())
         return true;
     throwException(globalObject, scope, createNotAnObjectError(globalObject, *this));
+    return false;
+}
+
+ALWAYS_INLINE bool JSValue::requireObjectCoercibleToRead(JSGlobalObject* globalObject, JSValue key) const
+{
+    VM& vm = getVM(globalObject);
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    if (!isUndefinedOrNull())
+        return true;
+    throwException(globalObject, scope, createNullishAccessError(globalObject, *this, NullishAccess::Read, key));
     return false;
 }
 

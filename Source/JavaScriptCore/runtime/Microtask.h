@@ -62,6 +62,8 @@ using MicrotaskIdentifier = ObjectIdentifier<MicrotaskIdentifierType>;
 #define JSC_FOR_EACH_BUN_INTERNAL_MICROTASK(macro) \
     macro(BunPerformMicrotaskJob) /* Bun's performMicrotask function with async context */ \
     macro(BunInvokeJobWithArguments) /* Invoke job function with up to 4 arguments */ \
+    macro(PromiseHookAwaitJob) /* The job of an await, between the hooks of the promise that stands for it */ \
+    macro(PromiseHookSettledJob) \
 
 #else
 #define JSC_FOR_EACH_BUN_INTERNAL_MICROTASK(macro)

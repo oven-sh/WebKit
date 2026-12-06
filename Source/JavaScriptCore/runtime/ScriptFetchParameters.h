@@ -48,6 +48,8 @@ public:
         HostDefined, // Stays 5: Bun's transpiler writes the number into the module info it serializes.
 #endif
         CSS,
+        // A source phase import. The host answers with a synthetic module whose default export is the module source object.
+        Source,
     };
 
     ScriptFetchParameters(Type type)

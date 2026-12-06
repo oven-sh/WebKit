@@ -436,6 +436,8 @@ namespace JSC {
         RegisterID* generatorRegister() { return m_generatorRegister; }
 
         RegisterID* promiseRegister() { return m_promiseRegister; }
+        // What V8 calls the value that the next object pattern takes apart. Null in a pattern, empty for an argument.
+        String nameOfDestructuredValue;
 
         Ref<Label> newLabel();
         Ref<Label> newEmittedLabel();
@@ -831,7 +833,7 @@ namespace JSC {
         void emitTDZCheckIfNecessary(const Variable&, RegisterID* target, RegisterID* scope);
         void liftTDZCheckIfPossible(const Variable&);
         RegisterID* emitNewObject(RegisterID* dst);
-        RegisterID* emitNewPromise(RegisterID* dst);
+        RegisterID* emitNewPromise(RegisterID* dst, bool onlyForHooks = false);
         RegisterID* emitNewGenerator(RegisterID* dst);
         RegisterID* emitNewAsyncFunctionGenerator(RegisterID* dst);
         RegisterID* emitNewArray(RegisterID* dst, ElementNode*, unsigned length, IndexingType recommendedIndexingType); // stops at first elision

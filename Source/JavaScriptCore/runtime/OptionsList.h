@@ -190,6 +190,10 @@ bool hasCapacityToUseLargeGigacage();
     \
     v(Bool, useFunctionDotArguments, true, Normal, nullptr) \
     v(Bool, useTailCalls, true, Normal, nullptr) \
+    v(Bool, keepModuleVariablesAcrossAwait, false, Normal, "What a top-level variable of a module holds stays alive over a top-level await that follows its last use"_s) \
+    v(Bool, useSourcePhaseImports, false, Normal, "Enable `import source` and `import.source()`"_s) \
+    v(Bool, useV8ErrorMessages, false, Normal, "Words the errors the engine throws as V8 does"_s) \
+    v(Bool, useReceiverInStackTrace, false, Normal, "Keeps the receiver of each frame of a captured stack"_s) \
     v(Bool, optimizeRecursiveTailCalls, true, Normal, nullptr) \
     v(Bool, alwaysUseShadowChicken, false, Normal, nullptr) \
     v(Unsigned, shadowChickenLogSize, 1000, Normal, nullptr) \

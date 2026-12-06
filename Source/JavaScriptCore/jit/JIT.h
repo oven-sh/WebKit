@@ -477,6 +477,7 @@ namespace JSC {
         void emit_op_new_async_generator_func(const JSInstruction*);
         void emit_op_new_async_generator_func_exp(const JSInstruction*);
         void emit_op_new_object(const JSInstruction*);
+        void emit_op_new_promise(const JSInstruction*);
         void emit_op_new_reg_exp(const JSInstruction*);
         void emit_op_new_reg_exp_shared(const JSInstruction*);
         void emit_op_create_lexical_environment(const JSInstruction*);

@@ -211,7 +211,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_create_promise)
     {
         Structure* structure = JSC_GET_DERIVED_STRUCTURE(vm, promiseStructure, constructorAsObject, globalObject->promiseConstructor());
         CHECK_EXCEPTION();
-        result = JSPromise::create(vm, structure);
+        result = JSPromise::createForScript(vm, structure);
     }
 
     JSFunction* constructor = dynamicDowncast<JSFunction>(constructorAsObject);
@@ -229,7 +229,9 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_new_promise)
 {
     BEGIN();
     auto bytecode = pc->as<OpNewPromise>();
-    JSPromise* result = JSPromise::create(vm, globalObject->promiseStructure());
+    if (bytecode.m_onlyForHooks && !vm.hasPromiseHooks())
+        RETURN(jsUndefined());
+    JSPromise* result = JSPromise::createForScript(vm, globalObject->promiseStructure());
     RETURN(result);
 }
 
@@ -897,7 +899,7 @@ ALWAYS_INLINE UGPRPair iteratorOpenTryFastImpl(VM& vm, JSGlobalObject* globalObj
     case IterationMode::Generic: {
         auto validationResult = validateIterable(vm, iterable, symbolIterator);
         if (validationResult != IterableValidationResult::Valid) [[unlikely]] {
-            throwTypeError(globalObject, throwScope, getIteratorErrorMessage(validationResult, iterable));
+            throwException(globalObject, throwScope, usesV8ErrorMessages() ? createNotIterableErrorOfV8(globalObject, iterable) : createTypeError(globalObject, getIteratorErrorMessage(validationResult, iterable)));
             return encodeResult(nullptr, reinterpret_cast<void*>(static_cast<uintptr_t>(IterationMode::Generic)));
         }
 
@@ -946,7 +948,7 @@ ALWAYS_INLINE UGPRPair asyncIteratorOpenTryFastImpl(VM& vm, JSGlobalObject* glob
         metadata.m_iterationMetadata.seenModes = metadata.m_iterationMetadata.seenModes | IterationMode::AsyncFromSync;
         GET(bytecode.m_iterator) = wrapper;
         PROFILE_VALUE_IN(JSValue(wrapper), m_iteratorValueProfile);
-        if (globalObject->promiseSpeciesWatchpointSet().state() == IsWatched) [[likely]]
+        if (globalObject->promiseSpeciesWatchpointSet().state() == IsWatched && !globalObject->vm().hasPromiseHooks()) [[likely]]
             GET(bytecode.m_next) = vm.fastAsyncGeneratorSentinel();
         else
             GET(bytecode.m_next) = globalObject->asyncFromSyncIteratorPrototypeNextFunction();
@@ -972,7 +974,7 @@ ALWAYS_INLINE UGPRPair asyncIteratorOpenTryFastImpl(VM& vm, JSGlobalObject* glob
     if (iterationMode != IterationMode::Generic) {
         if (!canUseFastIterationMode(metadata.m_iterationMetadata.seenModes, iterationMode)) [[unlikely]]
             iterationMode = IterationMode::Generic;
-        else if (globalObject->promiseSpeciesWatchpointSet().state() != IsWatched) [[unlikely]]
+        else if (globalObject->promiseSpeciesWatchpointSet().state() != IsWatched || globalObject->vm().hasPromiseHooks()) [[unlikely]]
             iterationMode = IterationMode::Generic;
     }
 
@@ -1542,7 +1544,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_get_by_val_with_this)
         RETURN_PROFILED(baseValue.get(globalObject, i, slot));
     }
 
-    baseValue.requireObjectCoercible(globalObject);
+    baseValue.requireObjectCoercibleToRead(globalObject, subscript);
     CHECK_EXCEPTION();
     auto property = subscript.toPropertyKey(globalObject);
     CHECK_EXCEPTION();

@@ -103,6 +103,7 @@
 #include "LLIntExceptions.h"
 #include "LLIntThunks.h"
 #include "MarkedBlockInlines.h"
+#include "MarkedSpaceInlines.h"
 #include "MegamorphicCache.h"
 #include "MicrotaskCall.h"
 #include "MicrotaskQueueInlines.h"
@@ -719,6 +720,7 @@ static void didOpenOrCloseSynchronousModuleQueue(VM& vm)
 
 VM::SynchronousModuleQueueScope::SynchronousModuleQueueScope(VM& vm)
     : m_vm(vm)
+    , m_moduleEvaluationAsyncContextScope(std::exchange(vm.m_moduleEvaluationAsyncContextScope, nullptr))
 {
     m_queue.prev = std::exchange(vm.m_synchronousModuleQueue, &m_queue);
     if (!m_queue.prev)
@@ -727,6 +729,7 @@ VM::SynchronousModuleQueueScope::SynchronousModuleQueueScope(VM& vm)
 
 VM::SynchronousModuleQueueScope::~SynchronousModuleQueueScope()
 {
+    m_vm.m_moduleEvaluationAsyncContextScope = m_moduleEvaluationAsyncContextScope;
     m_vm.m_synchronousModuleQueue = m_queue.prev;
     if (!m_queue.prev)
         didOpenOrCloseSynchronousModuleQueue(m_vm);
@@ -1449,8 +1452,11 @@ void VM::pruneUnusedSourceProviderCaches()
 
 NEVER_INLINE bool VM::hasExceptionsAfterHandlingTraps()
 {
-    if (traps().needHandling(VMTraps::NonDebuggerAsyncEvents)) [[unlikely]]
+    if (traps().needHandling(VMTraps::NonDebuggerAsyncEvents)) [[unlikely]] {
+        // This call is the check of whatever ran in front of it, and handleTraps() opens a scope.
+        (void)exception();
         traps().handleTraps(VMTraps::NonDebuggerAsyncEvents);
+    }
     return exception();
 }
 
@@ -1667,6 +1673,12 @@ static void preCommitStackMemory(Thread& thread, void* stackLimit)
 }
 #endif
 
+void VM::setMaxStackUsage(size_t bytes)
+{
+    m_maxStackUsage = bytes;
+    updateStackLimits();
+}
+
 void VM::updateStackLimits()
 {
     void* lastSoftStackLimit = traps().softStackLimit();
@@ -1683,8 +1695,9 @@ void VM::updateStackLimits()
     void* newSoftStackLimit = 0;
     if (m_stackPointerAtVMEntry) {
         char* startOfStack = reinterpret_cast<char*>(m_stackPointerAtVMEntry);
-        newSoftStackLimit = stack.recursionLimit(startOfStack, Options::maxPerThreadStackUsage(), m_currentSoftReservedZoneSize);
-        m_stackLimit = stack.recursionLimit(startOfStack, Options::maxPerThreadStackUsage(), reservedZoneSize);
+        size_t maxStackUsage = m_maxStackUsage ? m_maxStackUsage : Options::maxPerThreadStackUsage();
+        newSoftStackLimit = stack.recursionLimit(startOfStack, maxStackUsage, m_currentSoftReservedZoneSize);
+        m_stackLimit = stack.recursionLimit(startOfStack, maxStackUsage, reservedZoneSize);
     } else {
         newSoftStackLimit = stack.recursionLimit(m_currentSoftReservedZoneSize);
         m_stackLimit = stack.recursionLimit(reservedZoneSize);
@@ -2454,6 +2467,26 @@ void VM::clearMicrotaskCallCaches()
     m_syncResumeCallCache->clear();
 }
 
+#if USE(BUN_JSC_ADDITIONS)
+bool VM::setPromiseHooks(JSObject* init, JSObject* before, JSObject* after, JSObject* settled)
+{
+    if (hasCompiledCode())
+        return false;
+
+    m_promiseHooks[static_cast<unsigned>(PromiseHook::Init)].setWithoutWriteBarrier(init);
+    m_promiseHooks[static_cast<unsigned>(PromiseHook::Before)].setWithoutWriteBarrier(before);
+    m_promiseHooks[static_cast<unsigned>(PromiseHook::After)].setWithoutWriteBarrier(after);
+    m_promiseHooks[static_cast<unsigned>(PromiseHook::Settled)].setWithoutWriteBarrier(settled);
+    m_hasPromiseHooks = init || before || after || settled;
+    if (m_hasPromiseHooks != (m_noPromiseHooksWatchpointSetIndex & 1) && m_noPromiseHooksWatchpointSetIndex + 1u < m_noPromiseHooksWatchpointSets.size()) {
+        noPromiseHooksWatchpointSet().invalidate(*this, StringFireDetail("Promise hooks were set or removed"));
+        WTF::storeStoreFence();
+        ++m_noPromiseHooksWatchpointSetIndex;
+    }
+    return true;
+}
+#endif
+
 template<typename Visitor>
 void VM::visitAggregateImpl(Visitor& visitor)
 {
@@ -2473,6 +2506,8 @@ void VM::visitAggregateImpl(Visitor& visitor)
             visitor.appendUnbarriered(t.arg3);
         }
     }
+    for (auto& hook : m_promiseHooks)
+        visitor.append(hook);
 #endif
     numericStrings.visitAggregate(visitor);
     m_jsonCache->visitAggregate(visitor);

@@ -58,6 +58,7 @@
 #include "SymbolTable.h"
 #include "TopExceptionScope.h"
 #include "TypeError.h"
+#include "V8ErrorMessages.h"
 #include "VMEntryScopeInlines.h"
 #include "VMInlines.h"
 #include "VMTrapsInlines.h"
@@ -556,11 +557,11 @@ bool ordinarySetWithOwnDescriptor(JSGlobalObject* globalObject, JSObject* object
     if (ownDescriptor.isDataDescriptor()) {
         // 9.1.9.1-4-a If ownDesc.[[Writable]] is false, return false.
         if (!ownDescriptor.writable())
-            return typeError(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError);
+            return rejectProperty(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError, RejectedPropertyOperation::Put, receiver, propertyName);
 
         // 9.1.9.1-4-b If Type(Receiver) is not Object, return false.
         if (!receiver.isObject())
-            return typeError(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError);
+            return rejectProperty(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError, RejectedPropertyOperation::Put, receiver, propertyName);
 
         // In OrdinarySet, the receiver may not be the same to the object.
         // So, we perform [[GetOwnProperty]] onto the receiver while we already perform [[GetOwnProperty]] onto the object.
@@ -577,11 +578,11 @@ bool ordinarySetWithOwnDescriptor(JSGlobalObject* globalObject, JSObject* object
         if (existingDescriptorFound) {
             // 9.1.9.1-4-d-i If IsAccessorDescriptor(existingDescriptor) is true, return false.
             if (existingDescriptor.isAccessorDescriptor())
-                return typeError(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError);
+                return rejectProperty(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError, RejectedPropertyOperation::Put, receiver, propertyName);
 
             // 9.1.9.1-4-d-ii If existingDescriptor.[[Writable]] is false, return false.
             if (!existingDescriptor.writable())
-                return typeError(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError);
+                return rejectProperty(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError, RejectedPropertyOperation::Put, receiver, propertyName);
 
             // 9.1.9.1-4-d-iii Let valueDesc be the PropertyDescriptor{[[Value]]: V}.
             PropertyDescriptor valueDescriptor;
@@ -603,7 +604,7 @@ bool ordinarySetWithOwnDescriptor(JSGlobalObject* globalObject, JSObject* object
     // 9.1.9.1-7 If setter is undefined, return false.
     JSValue setter = ownDescriptor.setter();
     if (!setter.isObject())
-        return typeError(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError);
+        return rejectProperty(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError, RejectedPropertyOperation::Put, receiver, propertyName);
 
     // 9.1.9.1-8 Perform ? Call(setter, Receiver, << V >>).
     JSObject* setterObject = asObject(setter);
@@ -787,9 +788,11 @@ bool JSObject::putInlineSlow(JSGlobalObject* globalObject, PropertyName property
 
         if (hasProperty) {
             if (attributes & PropertyAttribute::ReadOnly)
-                return typeError(globalObject, scope, slot.isStrictMode(), ReadonlyPropertyWriteError);
+                return rejectProperty(globalObject, scope, slot.isStrictMode(), ReadonlyPropertyWriteError, RejectedPropertyOperation::Put, slot.thisValue(), propertyName);
             if (attributes & PropertyAttribute::Accessor) {
                 ASSERT(isValidOffset(offset));
+                if (usesV8ErrorMessages() && uncheckedDowncast<GetterSetter>(obj->getDirect(offset))->isSetterNull()) [[unlikely]]
+                    return rejectProperty(globalObject, scope, slot.isStrictMode(), ReadonlyPropertyWriteError, RejectedPropertyOperation::Put, slot.thisValue(), propertyName);
                 // We need to make sure that we decide to cache this property before we potentially execute aribitrary JS.
                 if (!this->structure()->isUncacheableDictionary())
                     slot.setCacheableSetter(obj, offset);
@@ -873,7 +876,7 @@ static NEVER_INLINE bool definePropertyOnReceiverSlow(JSGlobalObject* globalObje
     if (hasProperty) {
         // FIXME: For an accessor with setter, the error message is misleading.
         if (slot.attributes() & PropertyAttribute::ReadOnlyOrAccessorOrCustomAccessor)
-            return typeError(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError);
+            return rejectProperty(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError, RejectedPropertyOperation::Put, originalReceiver, propertyName);
 
         // A custom setter stands in for [[Set]] on the receiver itself. Through a proxy, the property is
         // reached by [[DefineOwnProperty]] instead, which replaces the custom value.
@@ -903,7 +906,7 @@ bool JSObject::definePropertyOnReceiver(JSGlobalObject* globalObject, PropertyNa
     JSObject* receiver = slot.thisValue().getObject();
     // FIXME: For a failure due to primitive receiver, the error message is misleading.
     if (!receiver)
-        return typeError(globalObject, scope, slot.isStrictMode(), ReadonlyPropertyWriteError);
+        return rejectProperty(globalObject, scope, slot.isStrictMode(), ReadonlyPropertyWriteError, RejectedPropertyOperation::Put, slot.thisValue(), propertyName);
     JSObject* originalReceiver = receiver;
     receiver = receiverForDefinePropertyOnReceiver(receiver);
     // Bun: whether the walk above goes through a proxy depends on what the proxy has cached of its handler. Such a store is
@@ -957,7 +960,7 @@ bool JSObject::putInlineFastReplacingStaticPropertyIfNeeded(JSGlobalObject* glob
         if (auto entry = structure->findPropertyHashEntry(propertyName)) {
             if (entry->value->attributes() & PropertyAttribute::ReadOnlyOrAccessorOrCustomAccessor) {
                 // FIXME: For an accessor with setter, the error message is misleading.
-                return typeError(globalObject, scope, slot.isStrictMode(), ReadonlyPropertyWriteError);
+                return rejectProperty(globalObject, scope, slot.isStrictMode(), ReadonlyPropertyWriteError, RejectedPropertyOperation::Put, slot.thisValue(), propertyName);
             }
             if (entry->value->attributes() & PropertyAttribute::CustomValue) {
                 PutValueFunc customSetter = functionUnlessRemoved(entry->value->propertyPutter());
@@ -985,7 +988,7 @@ bool JSObject::putByIndex(JSCell* cell, JSGlobalObject* globalObject, unsigned p
         LockedPropertyPolicy policy = lockedPropertyPolicy(globalObject, thisObject, key.impl(), false);
         if (policy.throwsInSloppyMode && !policy.message.isNull())
             return typeError(globalObject, scope, true, policy.message);
-        return typeError(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError);
+        return rejectProperty(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError, RejectedPropertyOperation::Put, thisObject, propertyName);
     }
 
     if (propertyName > MAX_ARRAY_INDEX) {
@@ -2266,8 +2269,13 @@ bool JSObject::setPrototypeWithCycleCheck(VM& vm, JSGlobalObject* globalObject, 
     bool isExtensible = this->isExtensible(globalObject);
     RETURN_IF_EXCEPTION(scope, false);
 
-    if (!isExtensible)
+    if (!isExtensible) {
+        if (usesV8ErrorMessages() && shouldThrowIfCantSet) {
+            throwException(globalObject, scope, createErrorWithV8Message(globalObject, ErrorType::TypeError, tryMakeString(describeAsV8(globalObject, this), " is not extensible"_s)));
+            return false;
+        }
         return typeError(globalObject, scope, shouldThrowIfCantSet, ReadonlyPropertyWriteError);
+    }
 
     // Some clients would have already done this check because of the order of the check
     // specified in their respective specifications. However, we still do this check here
@@ -3595,7 +3603,7 @@ bool JSObject::defineOwnIndexedProperty(JSGlobalObject* globalObject, unsigned i
     if (result.isNewEntry) {
         if (!isStructureExtensible()) {
             map->remove(static_cast<SparseArrayValueMap::const_iterator>(result.iterator));
-            return typeError(globalObject, scope, throwException, NonExtensibleObjectPropertyDefineError);
+            return rejectProperty(globalObject, scope, throwException, NonExtensibleObjectPropertyDefineError, RejectedPropertyOperation::Define, this, index);
         }
 
         // 4.a. If IsGenericDescriptor(Desc) or IsDataDescriptor(Desc) is true, then create an own data property
@@ -3629,10 +3637,10 @@ bool JSObject::defineOwnIndexedProperty(JSGlobalObject* globalObject, unsigned i
     if (!current.configurable()) {
         // 7.a. Reject, if the [[Configurable]] field of Desc is true.
         if (descriptor.configurablePresent() && descriptor.configurable())
-            return typeError(globalObject, scope, throwException, UnconfigurablePropertyChangeConfigurabilityError);
+            return rejectProperty(globalObject, scope, throwException, UnconfigurablePropertyChangeConfigurabilityError, RejectedPropertyOperation::Define, this, index);
         // 7.b. Reject, if the [[Enumerable]] field of Desc is present and the [[Enumerable]] fields of current and Desc are the Boolean negation of each other.
         if (descriptor.enumerablePresent() && current.enumerable() != descriptor.enumerable())
-            return typeError(globalObject, scope, throwException, UnconfigurablePropertyChangeEnumerabilityError);
+            return rejectProperty(globalObject, scope, throwException, UnconfigurablePropertyChangeEnumerabilityError, RejectedPropertyOperation::Define, this, index);
     }
 
     // 8. If IsGenericDescriptor(Desc) is true, then no further validation is required.
@@ -3641,7 +3649,7 @@ bool JSObject::defineOwnIndexedProperty(JSGlobalObject* globalObject, unsigned i
         if (current.isDataDescriptor() != descriptor.isDataDescriptor()) {
             // 9.a. Reject, if the [[Configurable]] field of current is false.
             if (!current.configurable())
-                return typeError(globalObject, scope, throwException, UnconfigurablePropertyChangeAccessMechanismError);
+                return rejectProperty(globalObject, scope, throwException, UnconfigurablePropertyChangeAccessMechanismError, RejectedPropertyOperation::Define, this, index);
             // 9.b. If IsDataDescriptor(current) is true, then convert the property named P of object O from a
             // data property to an accessor property. Preserve the existing values of the converted property's
             // [[Configurable]] and [[Enumerable]] attributes and set the rest of the property's attributes to
@@ -3655,14 +3663,14 @@ bool JSObject::defineOwnIndexedProperty(JSGlobalObject* globalObject, unsigned i
             if (!current.configurable() && !current.writable()) {
                 // 10.a.i. Reject, if the [[Writable]] field of current is false and the [[Writable]] field of Desc is true.
                 if (descriptor.writable())
-                    return typeError(globalObject, scope, throwException, UnconfigurablePropertyChangeWritabilityError);
+                    return rejectProperty(globalObject, scope, throwException, UnconfigurablePropertyChangeWritabilityError, RejectedPropertyOperation::Define, this, index);
                 // 10.a.ii. If the [[Writable]] field of current is false, then
                 // 10.a.ii.1. Reject, if the [[Value]] field of Desc is present and SameValue(Desc.[[Value]], current.[[Value]]) is false.
                 if (descriptor.value()) {
                     bool isSame = sameValue(globalObject, descriptor.value(), current.value());
                     RETURN_IF_EXCEPTION(scope, false);
                     if (!isSame)
-                        return typeError(globalObject, scope, throwException, ReadonlyPropertyChangeError);
+                        return rejectProperty(globalObject, scope, throwException, ReadonlyPropertyChangeError, RejectedPropertyOperation::Define, this, index);
                 }
             }
             // 10.b. else, the [[Configurable]] field of current is true, so any change is acceptable.
@@ -3727,7 +3735,7 @@ bool JSObject::attemptToInterceptPutByIndexOnHoleForPrototype(JSGlobalObject* gl
         }
 
         if (current->hasFrozenElementsInPlace() && current->canGetIndexQuickly(i)) [[unlikely]] {
-            putResult = typeError(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError);
+            putResult = rejectProperty(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError, RejectedPropertyOperation::Put, thisValue, i);
             return true;
         }
 
@@ -3877,7 +3885,7 @@ bool JSObject::putByIndexBeyondVectorLengthWithArrayStorage(JSGlobalObject* glob
     if (i >= length) {
         // Prohibit growing the array if length is not writable.
         if (map->lengthIsReadOnly() || !isStructureExtensible())
-            return typeError(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError);
+            return rejectProperty(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError, RejectedPropertyOperation::Put, this, i);
         length = i + 1;
         storage->setLength(length);
     }
@@ -4076,9 +4084,9 @@ bool JSObject::putDirectIndexBeyondVectorLengthWithArrayStorage(JSGlobalObject* 
         if (mode != PutDirectIndexLikePutDirect) {
             // Prohibit growing the array if length is not writable.
             if (map->lengthIsReadOnly())
-                return typeError(globalObject, scope, mode == PutDirectIndexShouldThrow, ReadonlyPropertyWriteError);
+                return rejectProperty(globalObject, scope, mode == PutDirectIndexShouldThrow, ReadonlyPropertyWriteError, RejectedPropertyOperation::Define, this, i);
             if (!isStructureExtensible())
-                return typeError(globalObject, scope, mode == PutDirectIndexShouldThrow, NonExtensibleObjectPropertyDefineError);
+                return rejectProperty(globalObject, scope, mode == PutDirectIndexShouldThrow, NonExtensibleObjectPropertyDefineError, RejectedPropertyOperation::Define, this, i);
         }
         length = i + 1;
         storage->setLength(length);
@@ -4634,7 +4642,7 @@ bool validateAndApplyPropertyDescriptor(JSGlobalObject* globalObject, JSObject* 
         if (!isExtensible) {
             if (object && object->structure()->hasImmutableProperties()) [[unlikely]]
                 return rejectWriteToLockedProperty(globalObject, scope, throwException, WriteOrigin::Reflect, object, propertyName, NonExtensibleObjectPropertyDefineError);
-            return typeError(globalObject, scope, throwException, NonExtensibleObjectPropertyDefineError);
+            return rejectProperty(globalObject, scope, throwException, NonExtensibleObjectPropertyDefineError, RejectedPropertyOperation::Define, object, propertyName);
         }
         if (object && object->structure()->isImmutableProperty(propertyName.uid())) [[unlikely]] {
             if (!tryDefineInheritedValue(vm, object, propertyName, descriptor))
@@ -4686,9 +4694,9 @@ bool validateAndApplyPropertyDescriptor(JSGlobalObject* globalObject, JSObject* 
     // Step 4.
     if (!current.configurable()) {
         if (descriptor.configurable())
-            return typeError(globalObject, scope, throwException, UnconfigurablePropertyChangeConfigurabilityError);
+            return rejectProperty(globalObject, scope, throwException, UnconfigurablePropertyChangeConfigurabilityError, RejectedPropertyOperation::Define, object, propertyName);
         if (descriptor.enumerablePresent() && descriptor.enumerable() != current.enumerable())
-            return typeError(globalObject, scope, throwException, UnconfigurablePropertyChangeEnumerabilityError);
+            return rejectProperty(globalObject, scope, throwException, UnconfigurablePropertyChangeEnumerabilityError, RejectedPropertyOperation::Define, object, propertyName);
     }
 
     if (descriptor.isGenericDescriptor()) {
@@ -4698,18 +4706,18 @@ bool validateAndApplyPropertyDescriptor(JSGlobalObject* globalObject, JSObject* 
         // Step 6.
         // Changing between a data property and accessor property
         if (!current.configurable())
-            return typeError(globalObject, scope, throwException, UnconfigurablePropertyChangeAccessMechanismError);
+            return rejectProperty(globalObject, scope, throwException, UnconfigurablePropertyChangeAccessMechanismError, RejectedPropertyOperation::Define, object, propertyName);
     } else if (current.isDataDescriptor() && descriptor.isDataDescriptor()) {
         // Step 7.
         // Changing the value and attributes of an existing data property
         if (!current.configurable() && !current.writable()) {
             if (descriptor.writable())
-                return typeError(globalObject, scope, throwException, UnconfigurablePropertyChangeWritabilityError);
+                return rejectProperty(globalObject, scope, throwException, UnconfigurablePropertyChangeWritabilityError, RejectedPropertyOperation::Define, object, propertyName);
             if (descriptor.value()) {
                 bool isSame = sameValue(globalObject, descriptor.value(), current.value());
                 RETURN_IF_EXCEPTION(scope, false);
                 if (!isSame)
-                    return typeError(globalObject, scope, throwException, ReadonlyPropertyChangeError);
+                    return rejectProperty(globalObject, scope, throwException, ReadonlyPropertyChangeError, RejectedPropertyOperation::Define, object, propertyName);
             }
 
             return true;
