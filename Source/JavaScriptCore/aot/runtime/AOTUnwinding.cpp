@@ -278,6 +278,7 @@ static ALWAYS_INLINE CompiledUnwindResult unwindFramesOfRun(VM& vm, const Return
             case StubFrameKind::AtStubEntry:
                 break;
             case StubFrameKind::ModuleStart:
+                vm.outermostCallee = std::bit_cast<void*>(wordOfModuleStartFrame(callFrame, ModuleStartFrame::offsetOfOutermostCallee));
                 if (!isTermination && abandonsModuleOnThrow(callFrame)) {
                     wordOfModuleStartFrame(callFrame, ModuleStartFrame::offsetOfNextStep) |= ModuleStartFrame::hasThrownBit;
                     finishAtHandler(result, *instance, { callFrame, const_cast<void*>(pc), CompiledHandlerKind::Finally, callFrame }, ModuleStartFrame::size);

@@ -1,0 +1,11 @@
+# an obfuscated image does not say where a hidden body is defined
+# LIBRARY: own
+# OPTIONS: obfuscate
+# RUN: run-in-shell --forceSamplingProfilerToMissStacks=1 work = name => { const profiler = createSamplingProfiler({ intervalInMicroseconds: 100, recordsSamplesWithoutFrames: true }); const found = new Set; for (work.end ??= Date.now() + 60000; !found.size && Date.now() < work.end;) { const { stackTraces, withoutFrames } = profiler.releaseSamples(); for (const { frames } of stackTraces) found.add(JSON.stringify(frames)); for (const { state } of withoutFrames) { if (state !== "GarbageCollector") found.add(state); } } profiler.shutdown(); print(name + " is in " + [...found] + "."); }; drive = later => Promise.resolve().then(later).then(print);
+# CHECK: behindFacade.cjs is in [""].
+# CHECK: wrapped.cjs is in [""].
+# CHECK: imported.mjs is in ["(module)"].
+# CHECK: lateFile.cjs is in [""].
+# CHECK-NEXT: 6object
+# CHECK-NEXT: exited with 0
+# PROGRAM-OF: sampling-profiler-is-told-which-module-runs.ir

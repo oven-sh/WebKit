@@ -13,6 +13,7 @@
 #include "AOTBuiltinCells.h"
 #include "AOTCompiledCall.h"
 #include "AOTErrorMessages.h"
+#include "AOTFunctionTables.h"
 #include "AOTHeapCacheRegistry.h"
 #include "AOTInstance.h"
 #include "AOTModuleNamespace.h"
@@ -642,6 +643,18 @@ JSValue Modules::callBody(ModuleID module)
     RELEASE_AND_RETURN(scope, enterBody(module, *body));
 }
 
+// The callee is the same for all modules, so it does not tell. Null leaves VM::outermostCallee as it is.
+static EncodedJSValue outermostCalleeInBodyOfModule(const Instance& instance, ModuleID module, FunctionID body)
+{
+    const VM& vm = *instance.vm;
+    if (vm.topEntryFrame && std::bit_cast<uintptr_t>(vm.outermostCallee) != VM::startsModules)
+        return JSValue::encode(jsNull());
+    std::span starts = programTables().moduleStarts();
+    if (!starts.empty() && starts[module.index()])
+        return VM::startsModules;
+    return instance.functionTables.closureWords[closureNumberOf(body)];
+}
+
 JSValue Modules::enterBody(ModuleID module, FunctionID body)
 {
 #if ASSERT_ENABLED
@@ -656,14 +669,18 @@ JSValue Modules::enterBody(ModuleID module, FunctionID body)
     const ModuleData& moduleData = data(module);
     auto scope = DECLARE_THROW_SCOPE(vm);
     if ((moduleData.kind == ModuleKind::SourceText && !moduleData.hasTopLevelAwait()) || moduleData.kind == ModuleKind::CommonJs) {
-        EncodedJSValue function = JSValue::encode(jsNumber(static_cast<int32_t>(closureNumberOf(body))));
+        std::array arguments { JSValue::encode(jsNumber(static_cast<int32_t>(closureNumberOf(body)))), outermostCalleeInBodyOfModule(m_instance, module, body) };
+        auto putsBackOutermostCallee = makeScopeExit([&, outermostCallee = vm.outermostCallee] {
+            if (vm.topEntryFrame)
+                vm.outermostCallee = outermostCallee;
+        });
         SetForScope moduleStartedByRuntime(m_moduleStartedByRuntime, std::optional(module));
         m_instance.modules.moduleThatRunTimeStartsPlusOne = module.index() + 1;
         auto forgetsStart = makeScopeExit([&] {
             m_instance.modules.moduleThatRunTimeStartsPlusOne = 0;
         });
         CallData entry = CallData::forCompiledCode(moduleBodyEntrypoint().taggedPtr(), realm);
-        RELEASE_AND_RETURN(scope, callCompiledCode(vm, closures.calleeOfModuleBodies(vm, body), entry, jsUndefined(), nullptr, ArgList(&function, 1)));
+        RELEASE_AND_RETURN(scope, callCompiledCode(vm, closures.calleeOfModuleBodies(vm, body), entry, jsUndefined(), nullptr, ArgList(arguments.data(), arguments.size())));
     }
     RELEASE_AND_RETURN(scope, callCompiledCode(realm, closures.createClosureForOneCall(vm, body), jsUndefined(), ArgList()));
 }

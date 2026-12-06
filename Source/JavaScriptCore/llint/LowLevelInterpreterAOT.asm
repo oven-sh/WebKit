@@ -899,8 +899,8 @@ aotOp(op_get_by_id, OpGetById, macro (size, get, dispatch, metadata, return)
         storei 1, ArgumentCountIncludingThis + LowWordOffset - CallerFrameAndPCSize[sp]
         storeq t2, ThisArgumentOffset - CallerFrameAndPCSize[sp]
         call t1, JSEntryPtrTag
-        restoreStackPointerAfterCall()
         loadPC()
+        restoreStackPointerAfterCall()
         get(m_dst, t1)
         storeq r0, [cfr, t1, 8]
         dispatch()
@@ -1497,6 +1497,7 @@ macro writeBarrierOnCellWithCodeBlock(cell, scratch)
     loadp CodeBlock::m_vm[scratch], scratch
     loadi (constexpr (VM::offsetOfHeapBarrierThreshold()))[scratch], scratch
     bba JSCell::m_cellState[cell], scratch, .isRememberedOrInEden
+    storePC() # For the sampling profiler.
     push PB, PC
     move cell, a1
     move cfr, a0
@@ -1725,8 +1726,8 @@ aotOp(op_put_by_id, OpPutById, macro (size, get, dispatch, metadata, return)
         storeq t2, ThisArgumentOffset - CallerFrameAndPCSize[sp]
         storeq t3, FirstArgumentOffset - CallerFrameAndPCSize[sp]
         call t1, JSEntryPtrTag
-        restoreStackPointerAfterCall()
         loadPC()
+        restoreStackPointerAfterCall()
         dispatch()
     end
 
@@ -4090,7 +4091,6 @@ macro restoreStackPointer()
 end
 
 macro dispatchAfterCallWithoutProfile(size, opcodeStruct, valueProfileName, dstVirtualRegister, dispatch)
-    loadPC()
     get(size, opcodeStruct, dstVirtualRegister, t1)
     storeq r0, [cfr, t1, 8]
     dispatch()
@@ -4139,8 +4139,8 @@ macro aotRegularCall(opcodeName, opcodeStruct, size, get, finish)
 .enters:
     call t5, JSEntryPtrTag
     defineReturnLabel(opcodeName, size)
-    restoreStackPointer()
     loadPC()
+    restoreStackPointer()
     finish()
 
     # t0 is the callee and t2 the CallLinkInfo.
@@ -4525,6 +4525,19 @@ aotOp(op_iterator_next, OpIteratorNext, macro (size, get, dispatch, metadata, re
     jumpToOrdinaryHandler(size, op_iterator_next)
 end)
 
+# In a thunk that stands in for a host function. While the thread is in C code, the sampling profiler has nothing but VM::topCallFrame to go by.
+macro callInFrameOfHostFunction(makeCall)
+    preserveCallerPCAndCFR()
+    storep 0, CodeBlock[cfr]
+    loadp Callee[cfr], t5
+    loadp JSCallee::m_scope[t5], t5
+    loadp JSGlobalObject::m_vm[t5], t5
+    storep cfr, VM::topCallFrame[t5]
+    makeCall()
+    invalidatePC()
+    restoreCallerPCAndCFR()
+end
+
 macro loadInstanceOfCompiledCallee(callee, instance, scratch)
     loadStructureWithScratch(callee, instance, scratch)
     loadp Structure::m_realm[instance], instance
@@ -4535,6 +4548,7 @@ if X86_64 or ARM64
 # The prologue and op_enter in one. Every test stands in front of the first store into the frame, so a rare case gives the frame back and enters the ordinary prologue.
 macro aotFunctionPrologue(ordinaryPrologue, checkArity)
     preserveCallerPCAndCFR()
+    move (constexpr op_enter_length) + OpcodeIDNarrowSize, PC # The sampling profiler reads it from here on.
     loadp CodeBlock[cfr], t1
     loadp CodeBlock::m_vm[t1], t2
     if X86_64
@@ -4601,10 +4615,10 @@ macro aotFunctionPrologue(ordinaryPrologue, checkArity)
     move TagNumber, numberTag
     addq TagOther, numberTag, notCellMask
     assert(macro (ok) bbeq [PB], constexpr op_enter, ok end)
-    move (constexpr op_enter_length) + OpcodeIDNarrowSize, PC
     nextInstruction()
 
 .ordinary:
+    invalidatePC()
     restoreCallerPCAndCFR()
     jmp ordinaryPrologue
 end
@@ -4777,9 +4791,7 @@ _llint_aot_string_index_of_thunk:
     lshiftq 32, t1
     orq t0, t1
     move t3, a0
-    preserveCallerPCAndCFR()
-    cCall3(_llint_aot_index_of_character)
-    restoreCallerPCAndCFR()
+    callInFrameOfHostFunction(macro () cCall3(_llint_aot_index_of_character) end)
     ret
 
 .indexOfMayHaveStart:
@@ -5247,9 +5259,7 @@ macro findInThunk(collectionType, helper, hostFunction)
     move constexpr JSValue::NumberTag, t5
     btqz a1, t5, hostFunction
 .asks:
-    preserveCallerPCAndCFR()
-    cCall2(helper)
-    restoreCallerPCAndCFR()
+    callInFrameOfHostFunction(macro () cCall2(helper) end)
     btqz r0, hostFunction
     ret
 end
@@ -5372,9 +5382,7 @@ macro addInThunk(collectionType, fewestArguments, loadValue, hostFunction)
     btqz a1, t5, hostFunction
 .isNumberOrCell:
     loadValue(a2)
-    preserveCallerPCAndCFR()
-    cCall3(_llint_aot_collection_add)
-    restoreCallerPCAndCFR()
+    callInFrameOfHostFunction(macro () cCall3(_llint_aot_collection_add) end)
     btqz r0, hostFunction
     ret
 end

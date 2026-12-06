@@ -512,6 +512,7 @@ macro jumpImpl(dispatchIndirect, targetOffsetReg)
     btiz targetOffsetReg, .outOfLineJumpTarget
     dispatchIndirect(targetOffsetReg)
 .outOfLineJumpTarget:
+    storePC() # For the sampling profiler.
     callSlowPath(_llint_slow_path_out_of_line_jump_target)
     nextInstruction()
 end
@@ -859,6 +860,11 @@ macro restoreCallerPCAndCFR()
     end
 end
 
+# The sampling profiler would take what is in PC for the position in the frame.
+macro invalidatePC()
+    move -1, PC
+end
+
 macro preserveCalleeSavesUsedByLLInt()
     subp CalleeSaveSpaceStackAligned, sp
     if C_LOOP
@@ -1165,6 +1171,7 @@ macro callTargetFunction(opcodeName, size, opcodeStruct, dispatchAfterCall, valu
         call callee, callPtrTag
     end
     defineReturnLabel(opcodeName, size)
+    loadPC() # The sampling profiler reads it once the stack pointer is restored.
     restoreStackPointerAfterCall()
     dispatchAfterCall(size, opcodeStruct, valueProfileName, dstVirtualRegister, dispatch)
 
@@ -1245,6 +1252,7 @@ macro prepareForTailCall(temp1, temp2, temp3, temp4, storeCodeBlock)
     end
 
     subp temp2, temp1
+    invalidatePC()
     loadp [cfr], cfr
 
 .copyLoop:
@@ -1294,7 +1302,7 @@ macro slowPathForCall(opcodeName, size, opcodeStruct, valueProfileName, dstVirtu
         macro (callee, calleeFramePtr)
             btpz calleeFramePtr, .dontUpdateSP
             move calleeFramePtr, sp
-            prepareCall(t2, t3, t4, t1, macro(address) end)
+            prepareCall(t2, t3, t6, t1, macro(address) end)
         .dontUpdateSP:
             callTargetFunction(%opcodeName%_slow, size, opcodeStruct, dispatchAfterRegularCall, valueProfileName, dstVirtualRegister, dispatch, callee, JSEntrySlowPathPtrTag)
         end)
@@ -1305,8 +1313,8 @@ macro getterSetterOSRExitReturnPoint(opName, size)
 
     defineReturnLabel(opName, size)
 
+    loadPC()
     restoreStackPointerAfterCall()
-    loadi CallSiteIndex[cfr], PC
 end
 
 macro arrayProfile(offset, cell, metadata, scratch)
@@ -1462,6 +1470,7 @@ macro checkSwitchToJITForEpilogue()
     checkSwitchToJIT(
         10,
         macro ()
+            storePC() # For the sampling profiler.
             callSlowPath(_llint_replace)
         end)
 end
@@ -1522,10 +1531,12 @@ macro prologue(osrSlowPath, traceSlowPath)
     if not C_LOOP
         loadp CodeBlock::m_unlinkedCode[t1], t0
         baddis 5, (UnlinkedCodeBlock::m_llintExecuteCounter + BaselineExecutionCounter::m_counter)[t0], .continue
+        storei 0, CallSiteIndex[cfr] # For the sampling profiler.
         move cfr, a0
         move PC, a1
         cCall2(osrSlowPath)
         btpz r0, .recover
+        invalidatePC()
         move cfr, sp # restore the previous sp
         # pop the callerFrame since we will jump to a function that wants to save it
         if ARM64 or RISCV64
@@ -1743,6 +1754,10 @@ if ((ARM64E or ARM64) or X86_64) and ADDRESS64 and not C_LOOP
             storepairq a1, a5, VMEntryRecord::m_vm[sp]
             loadpairq VM::topCallFrame[a1], t8, t9 # topCallFrame and topEntryFrame
             storepairq t8, t9, VMEntryRecord::m_prevTopCallFrame[sp]
+            btpnz t9, .hasNotedOutermost
+            storepairq a2, a3, VM::outermostCodeBlock[a1]
+            btbz VM::hasSamplingProfiler[a1], .hasNotedOutermost
+            emit "dmb ishst" # The sampling profiler reads topEntryFrame first.
         else
             storeq a1, VMEntryRecord::m_vm[sp]
             storeq a5, VMEntryRecord::m_context[sp]
@@ -1750,7 +1765,12 @@ if ((ARM64E or ARM64) or X86_64) and ADDRESS64 and not C_LOOP
             storeq t0, VMEntryRecord::m_prevTopCallFrame[sp]
             loadq VM::topEntryFrame[a1], t0
             storeq t0, VMEntryRecord::m_prevTopEntryFrame[sp]
+            btpnz t0, .hasNotedOutermost
+            storeq a2, VM::outermostCodeBlock[a1]
+            storeq a3, VM::outermostCallee[a1]
         end
+    .hasNotedOutermost:
+        assert(macro (ok) btpnz VM::outermostCallee[a1], ok end)
     end
 
     macro vmEntryToJavaScriptStoreHeader(scratch, argCount)
@@ -1771,8 +1791,8 @@ if ((ARM64E or ARM64) or X86_64) and ADDRESS64 and not C_LOOP
             move sp, t8
             storepairq t8, cfr, VM::topCallFrame[a1] # topCallFrame and topEntryFrame
         else
-            storeq sp, VM::topCallFrame[a1]
             storeq cfr, VM::topEntryFrame[a1]
+            storeq sp, VM::topCallFrame[a1]
         end
     end
 
@@ -2070,6 +2090,11 @@ if not C_LOOP
         tagReturnAddress sp
         vmEntryRecord(a0, r0)
         ret
+
+    # Nothing before this runs in a frame of JavaScript.
+    global _llintVMEntryPCRangeEnd
+    _llintVMEntryPCRangeEnd:
+        break
 end
 
 if ARM64E
@@ -2701,6 +2726,7 @@ _llint_op_call_direct_eval_wide32:
 
 
 commonOp(llint_generic_return_point, macro () end, macro (size)
+    loadPC()
     dispatchAfterRegularCall(size, OpCallDirectEval, m_valueProfile, m_dst, macro ()
         dispatchOp(size, op_call_direct_eval)
     end)
@@ -2745,6 +2771,12 @@ end)
 endSectionPart()
 section "trampolines"
 
+if not C_LOOP
+    global _llintCallTrampolinePCRangeStart
+    _llintCallTrampolinePCRangeStart:
+        break
+end
+
 op(llint_native_call_trampoline, macro ()
     nativeCallTrampoline(NativeExecutable::m_function)
 end)
@@ -2770,6 +2802,7 @@ end)
 # stackBytesClearedForCallSlowPath.
 macro linkFor(function)
     functionPrologue()
+    storei 0, CallSiteIndex[cfr] # For the sampling profiler.
     if not C_LOOP
         # Nothing is written below the stack pointer: it moves down over the window first (a multiple of 16 bytes).
         move sp, t5
@@ -2800,6 +2833,7 @@ macro linkFor(function)
     move t2, a1
     move cfr, a0
     cCall2(function)
+    invalidatePC()
     functionEpilogue()
     untagReturnAddress sp
     btpnz r1, .throw
@@ -2921,6 +2955,12 @@ op(llint_polymorphic_closure_call_trampoline, macro ()
     linkFor(_llint_polymorphic_call)
 end)
 
+if not C_LOOP
+    global _llintCallTrampolinePCRangeEnd
+    _llintCallTrampolinePCRangeEnd:
+        break
+end
+
 endSectionPart()
 section "bytecode"
 
@@ -2941,6 +2981,7 @@ if JIT
         # exit code might not have done it.
         bpneq r0, 1, .notBaselineJIT
         loadBaselineJITConstantPool()
+        move -1, r0 # It ends up in PC. See invalidatePC().
     .notBaselineJIT:
 
     end
@@ -2961,6 +3002,7 @@ op(checkpoint_osr_exit_from_inlined_call_trampoline, macro ()
         move cfr, a0
         # We don't call saveStateForCCall() because we are going to use the bytecodeIndex from our side state.
         cCall2(_llint_slow_path_checkpoint_osr_exit_from_inlined_call)
+        invalidatePC()
 
         setupReturnToBaselineAfterCheckpointExitIfNeeded()
         # At this point, a throw would've been reported via VM::m_exception, not via the
@@ -2990,6 +3032,7 @@ op(checkpoint_osr_exit_trampoline, macro ()
         move cfr, a0
         # We don't call saveStateForCCall() because we are going to use the bytecodeIndex from our side state.
         cCall2(_llint_slow_path_checkpoint_osr_exit)
+        invalidatePC()
         setupReturnToBaselineAfterCheckpointExitIfNeeded()
         # At this point, a throw would've been reported via VM::m_exception, not via the
         # exceptionSignal convention that's checked in restoreStateAfterCCall(). Therefore,
@@ -3019,6 +3062,7 @@ op(array_sort_comparator_return_trampoline, macro ()
 
         move cfr, a0
         cCall2(_llint_slow_path_array_sort_comparator_return)
+        invalidatePC()
 
         setupReturnToBaselineAfterCheckpointExitIfNeeded()
         # At this point, a throw would've been reported via VM::m_exception, not via the

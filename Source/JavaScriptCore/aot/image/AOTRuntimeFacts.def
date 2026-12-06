@@ -48,7 +48,9 @@ AOT_RUNTIME_FACT("AdapterFrame::offsetOfInstance", static_cast<uint32_t>(-Adapte
 AOT_RUNTIME_FACT("AdapterFrame::saveAreaSize", AdapterFrame::saveAreaSize)
 AOT_RUNTIME_FACT("the number of kinds of stub frames", numberOfStubFrameKinds)
 AOT_RUNTIME_FACT("ModuleStartFrame::offsetOfModuleToAbandon", static_cast<uint32_t>(-ModuleStartFrame::offsetOfModuleToAbandon))
+AOT_RUNTIME_FACT("ModuleStartFrame::offsetOfOutermostCallee", static_cast<uint32_t>(-ModuleStartFrame::offsetOfOutermostCallee))
 AOT_RUNTIME_FACT("ModuleStartFrame::size", ModuleStartFrame::size)
+AOT_RUNTIME_FACT("VM::startsModules", VM::startsModules)
 AOT_RUNTIME_FACT("ThrowSiteWord::narrowNone", ThrowSiteWord::narrowNone)
 AOT_RUNTIME_FACT("ThrowSiteWord::sizeOfWordBehindCall", ThrowSiteWord::sizeOfWordBehindCall)
 
