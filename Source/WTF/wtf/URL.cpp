@@ -191,6 +191,12 @@ NODELETE static std::optional<Latin1Character> decodeEscapeSequence(StringView i
     return toASCIIHexValue(digit1, digit2);
 }
 
+// String::fromUTF8() decodes into a Vector<char16_t> unless the bytes are ASCII, and that crashes for more bytes than it holds.
+static bool canDecodeUTF8(std::span<const Latin1Character> bytes)
+{
+    return isValidCapacityForVector<char16_t>(bytes.size()) || charactersAreAllASCII(bytes);
+}
+
 static String decodeEscapeSequencesFromParsedURL(StringView input)
 {
     ASSERT(input.containsOnlyASCII());
@@ -213,6 +219,8 @@ static String decodeEscapeSequencesFromParsedURL(StringView input)
 
     // FIXME: Is UTF-8 always the correct encoding?
     // FIXME: This returns a null string when we encounter an invalid UTF-8 sequence. Is that OK?
+    if (!canDecodeUTF8(percentDecoded.span())) [[unlikely]]
+        return { };
     return String::fromUTF8(percentDecoded.span());
 }
 
@@ -262,6 +270,8 @@ static String decodeEscapeSequencesFromParsedURLForWindowsPath(const std::span<c
         }
     }   
 
+    if (!canDecodeUTF8(percentDecodedUTF8.span())) [[unlikely]]
+        return { };
     return String::fromUTF8ReplacingInvalidSequences(percentDecodedUTF8.span());
 }
 
@@ -333,7 +343,9 @@ static inline String fileSystemPathWindows(WTF::StringView host, WTF::StringView
     // UNC paths look like '\\server\share\etc', but in a URL they look like 'file://server/share/etc'.
     String decodedPath = path.is8Bit() ? decodeEscapeSequencesFromParsedURLForWindowsPath<Latin1Character>(path.span8()) : decodeEscapeSequencesFromParsedURLForWindowsPath<UChar>(path.span16());
     if (host.length() > 0) [[unlikely]] {
-        return makeString("\\\\"_s, host, "\\"_s, decodedPath);
+        if (decodedPath.isNull())
+            return { };
+        return tryMakeString("\\\\"_s, host, "\\"_s, decodedPath);
     }
     return decodedPath;
 }
