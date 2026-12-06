@@ -141,7 +141,8 @@ public:
         
         insertionSet.execute();
 
-        RELEASE_ASSERT(m_graph.m_roots.size() == 1);
+        RELEASE_ASSERT(m_graph.m_roots.size() == 1 || m_graph.m_plan.mayEnterLoopBehindCatch());
+        m_graph.m_roots.shrink(1);
         m_graph.m_roots[0] = newRoot;
         m_graph.m_rootToArguments.clear();
         m_graph.m_rootToArguments.add(newRoot, newArguments);

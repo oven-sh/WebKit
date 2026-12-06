@@ -1575,6 +1575,7 @@ private:
     bool needsDynamicLookup(ResolveType, OpcodeID);
 
     void pruneUnreachableNodes();
+    void determineReachabilityForOSREntry();
 
     VM* const m_vm;
     CodeBlock* const m_codeBlock;
@@ -1731,6 +1732,7 @@ private:
     const JSInstruction* m_currentInstruction;
     const bool m_hasDebuggerEnabled;
     bool m_hasAnyForceOSRExits { false };
+    Vector<std::pair<VariableAccessData*, SpeculatedType>> m_predictionsAtCatches;
 };
 
 BasicBlock* ByteCodeParser::allocateTargetableBlock(BytecodeIndex bytecodeIndex)
@@ -10696,7 +10698,7 @@ void ByteCodeParser::parseBlock(unsigned limit)
                 NEXT_OPCODE(op_catch);
             }
 
-            if (m_graph.m_plan.mode() == JITCompilationMode::FTLForOSREntry) {
+            if (m_graph.m_plan.mode() == JITCompilationMode::FTLForOSREntry && !m_graph.m_plan.mayEnterLoopBehindCatch()) {
                 NEXT_OPCODE(op_catch);
             }
 
@@ -10788,7 +10790,11 @@ void ByteCodeParser::parseBlock(unsigned limit)
 
                 for (unsigned argument = 0; argument < argumentPredictions.size(); ++argument) {
                     VariableAccessData* variable = newVariableAccessData(virtualRegisterForArgumentIncludingThis(argument));
-                    variable->predict(argumentPredictions[argument]);
+                    // An ArgumentPosition would keep it if this is no root after all.
+                    if (m_graph.m_plan.mode() == JITCompilationMode::FTLForOSREntry)
+                        m_predictionsAtCatches.append({ variable, argumentPredictions[argument] });
+                    else
+                        variable->predict(argumentPredictions[argument]);
 
                     variable->mergeStructureCheckHoistingFailed(
                         m_inlineStackTop->m_exitProfile.hasExitSite(exitBytecodeIndex, BadCache));
@@ -14868,6 +14874,25 @@ auto ByteCodeParser::handleArraySort(Node* callee, Operand resultOperand, CallVa
     return CallOptimizationResult::Inlined;
 }
 
+// OSREntrypointCreationPhase replaces all roots. Until then a catch is one only if nothing else leads to the loop.
+void ByteCodeParser::determineReachabilityForOSREntry()
+{
+    auto roots = m_graph.m_roots;
+    m_graph.m_roots.shrink(1);
+    m_graph.m_maxLocalsForCatchOSREntry = std::nullopt;
+    m_graph.determineReachability();
+    for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
+        if (block->isReachable && block->isOSRTarget && block->bytecodeBegin == m_graph.m_plan.osrEntryBytecodeIndex()) {
+            m_graph.m_rootToArguments.removeIf([&](auto& entry) { return entry.key != roots[0]; });
+            return;
+        }
+    }
+    m_graph.m_roots = WTF::move(roots);
+    m_graph.resetReachability();
+    for (auto [variable, prediction] : m_predictionsAtCatches)
+        variable->predict(prediction);
+}
+
 void ByteCodeParser::pruneUnreachableNodes()
 {
     bool changed = false;
@@ -15025,7 +15050,10 @@ bool ByteCodeParser::parse()
     parseCodeBlock();
     linkBlocks(inlineStackEntry.m_unlinkedBlocks, inlineStackEntry.m_blockLinkingTargets);
 
-    m_graph.determineReachability();
+    if (m_graph.m_plan.mode() == JITCompilationMode::FTLForOSREntry)
+        determineReachabilityForOSREntry();
+    else
+        m_graph.determineReachability();
 
     // We insert catch variable preservation here to show all bytecode
     // uses to the subsequent backward propagation phase.
