@@ -68,7 +68,7 @@ struct ProgramOwner {
     void (*releaseBytes)(void* owner) { nullptr };
     HostStringEncoders stringEncoders { };
     std::span<const uint8_t> orderFile { };
-    // The RuntimeDescription of the executable that is going to load the image. Empty: this one.
+    // The RuntimeDescription of the executable that is going to load the image, in which findRuntimeDifference() has found nothing. Empty: this one.
     std::span<const uint8_t> targetRuntime { };
 };
 

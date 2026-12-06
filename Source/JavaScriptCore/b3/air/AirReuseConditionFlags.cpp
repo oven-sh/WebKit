@@ -387,7 +387,7 @@ private:
                     flags = AvailableFlags { comparison->definerOpcode, comparison->left, comparison->right, block, index };
             } else if (definesFlagsFromIntegers(inst.kind.opcode))
                 flags = AvailableFlags { inst.kind.opcode, inst.args()[0], inst.args()[1], block, index };
-            else if (!preservesFlags(inst.kind.opcode))
+            else if (flags && !preservesFlags(inst.kind.opcode))
                 flags = std::nullopt;
 
             if (flags && clobbersOperand(inst, *flags))

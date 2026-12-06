@@ -904,12 +904,9 @@ bool canInvertBranch(const Inst& branch)
     // certainly won't cause any correctness issues.
 
     switch (branch.kind.opcode) {
-    case Branch16:
-        if (!isX86_64())
-            break;
-        [[fallthrough]];
     case BranchOnFlags:
     case Branch8:
+    case Branch16:
     case Branch32:
     case Branch64:
     case BranchTest8:

@@ -3057,10 +3057,14 @@ private:
         };
 
         std::array<unsigned, Reg::maxIndex() + 1> regLinearIndex;
-        for (unsigned i = 0; i <= Reg::maxIndex(); ++i) {
-            regLinearIndex[i] = linearIndex(Tmp(Reg::fromIndex(i)));
-            flags[regLinearIndex[i]] |= isRegFlag;
-        }
+        auto addRegisters = [&](Reg first, unsigned count) ALWAYS_INLINE_LAMBDA {
+            unsigned firstIndex = linearIndex(Tmp(first));
+            for (unsigned i = 0; i < count; ++i)
+                regLinearIndex[first.index() + i] = firstIndex + i;
+            std::fill_n(flags + firstIndex, count, isRegFlag);
+        };
+        addRegisters(Reg::first(), MachineRegisters::maxNumberOfGPRs);
+        addRegisters(Reg::fromIndex(Reg::indexOfFirstFPR), MachineRegisters::maxNumberOfFPRs);
         RegisterOccupancy::ClobberWalk clobberWalk(m_occupancy);
         uint64_t activeRegs = 0;
 
