@@ -2370,6 +2370,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionEvaluateWithScopeExtension);
 static JSC_DECLARE_HOST_FUNCTION(functionHeapExtraMemorySize);
 #if USE(BUN_JSC_ADDITIONS)
 static JSC_DECLARE_HOST_FUNCTION(functionHeapTotalBytesAllocated);
+static JSC_DECLARE_HOST_FUNCTION(functionIsMarked);
 #endif
 static JSC_DECLARE_HOST_FUNCTION(functionCodeBlockCensus);
 #if ENABLE(JIT)
@@ -5378,6 +5379,16 @@ JSC_DEFINE_HOST_FUNCTION(functionHeapTotalBytesAllocated, (JSGlobalObject* globa
     DollarVMAssertScope assertScope;
     return JSValue::encode(jsNumber(globalObject->vm().heap.totalBytesAllocated()));
 }
+
+// Whether the collector has marked the cell. While a full collection is under way, a cell of the heap is marked when a
+// marker has reached it. The answer is read beside the markers, as a write barrier reads it.
+// Usage: $vm.isMarked(cell)
+JSC_DEFINE_HOST_FUNCTION(functionIsMarked, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    DollarVMAssertScope assertScope;
+    JSValue value = callFrame->argument(0);
+    return JSValue::encode(jsBoolean(value.isCell() && globalObject->vm().heap.isMarked(value.asCell())));
+}
 #endif
 
 #if ENABLE(JIT)
@@ -6559,6 +6570,7 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, alwaysAllow, "heapExtraMemorySize"_s, functionHeapExtraMemorySize, 0);
 #if USE(BUN_JSC_ADDITIONS)
     addFunction(vm, alwaysAllow, "heapTotalBytesAllocated"_s, functionHeapTotalBytesAllocated, 0);
+    addFunction(vm, alwaysAllow, "isMarked"_s, functionIsMarked, 1);
 #endif
     addFunction(vm, alwaysAllow, "codeBlockCensus"_s, functionCodeBlockCensus, 0);
 
