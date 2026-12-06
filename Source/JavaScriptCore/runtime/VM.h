@@ -1687,6 +1687,7 @@ private:
     friend class TerminationDeadline;
     friend class SuspendExceptionScope;
 #if USE(BUN_JSC_ADDITIONS)
+    unsigned m_ffiCallbackDepth { 0 };
     friend class FFI::CallbackEntryScope;
 #endif
     friend class VMTraps;

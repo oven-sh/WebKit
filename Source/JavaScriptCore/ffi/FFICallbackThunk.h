@@ -66,6 +66,7 @@ public:
     explicit CallbackEntryScope(VM& vm)
         : m_vm(vm)
     {
+        ++m_vm.m_ffiCallbackDepth;
 #if ENABLE(EXCEPTION_SCOPE_VERIFICATION)
         m_savedNeedExceptionCheck = m_vm.m_needExceptionCheck;
         if (m_savedNeedExceptionCheck) {
@@ -79,6 +80,7 @@ public:
 
     ~CallbackEntryScope()
     {
+        --m_vm.m_ffiCallbackDepth;
 #if ENABLE(EXCEPTION_SCOPE_VERIFICATION)
         if (m_vm.m_needExceptionCheck || !m_savedNeedExceptionCheck)
             return;
@@ -89,8 +91,11 @@ public:
 #endif
     }
 
+    // Whether a native callee is below the script that runs.
+    static bool isActive(const VM& vm) { return vm.m_ffiCallbackDepth; }
+
 private:
-    [[maybe_unused]] VM& m_vm;
+    VM& m_vm;
 #if ENABLE(EXCEPTION_SCOPE_VERIFICATION)
     bool m_savedNeedExceptionCheck { false };
     unsigned m_savedThrowPointRecursionDepth { 0 };
