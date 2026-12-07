@@ -29,10 +29,13 @@
 #include "Helpers/WTFTestUtilities.h"
 #include <wtf/HashSet.h>
 #include <wtf/MainThread.h>
+#include <wtf/OSAllocator.h>
+#include <wtf/PageBlock.h>
 #include <wtf/StringPrintStream.h>
 #include <wtf/URL.h>
 #include <wtf/URLParser.h>
 #include <wtf/Vector.h>
+#include <wtf/text/MakeString.h>
 #include <wtf/text/StringHash.h>
 
 namespace TestWebKitAPI {
@@ -190,6 +193,79 @@ TEST_F(WTF_URL, URLSetFragmentIdentifier)
     EXPECT_EQ(urlWithQuery.string(), urlWithQuery1.string());
     EXPECT_EQ(urlWithQuery.string(), urlWithQuery2.string());
     EXPECT_EQ(urlWithQuery.string(), urlWithQuery3.string());
+}
+
+TEST_F(WTF_URL, URLSettersWithAPartTooLongForAString)
+{
+    // The characters take no memory: the setters give the null URL from the lengths alone.
+    void* characters = OSAllocator::tryReserveUncommitted(String::MaxLength);
+    ASSERT_TRUE(characters);
+    OSAllocator::commit(characters, pageSize(), true, false);
+    StringView tooLong { std::span { static_cast<const Latin1Character*>(characters), static_cast<size_t>(String::MaxLength) } };
+
+    URL url = createURL("http://www.webkit.org/path?query#fragment"_s);
+    url.setQuery(tooLong);
+    EXPECT_TRUE(url.isNull());
+    EXPECT_FALSE(url.isValid());
+
+    url = createURL("http://www.webkit.org/path?query#fragment"_s);
+    url.setFragmentIdentifier(tooLong);
+    EXPECT_TRUE(url.isNull());
+    EXPECT_FALSE(url.isValid());
+
+    OSAllocator::decommitAndRelease(characters, String::MaxLength);
+}
+
+TEST_F(WTF_URL, URLSetPathTooLongForAString)
+{
+    // Each U+00E9 is six characters in a path, so 2^30 of them are more characters than a String holds.
+    std::span<Latin1Character> characters;
+    String path = String::createUninitialized(1u << 30, characters);
+    memsetSpan(characters, 0xE9);
+
+    URL url = createURL("http://www.webkit.org/path?query#fragment"_s);
+    url.setPath(path);
+    EXPECT_TRUE(url.isNull());
+    EXPECT_FALSE(url.isValid());
+}
+
+TEST_F(WTF_URL, URLSetHostOfAnyLength)
+{
+    // An ASCII host name needs no IDNA encoding, so it is not copied into the buffer that IDNA gets. That buffer holds
+    // 512 characters without an allocation, and IDNA takes at most 2048.
+    for (unsigned length : { 1u, 511u, 512u, 513u, 2047u, 2048u, 2049u, 70000u }) {
+        for (bool is8Bit : { true, false }) {
+            String host;
+            if (is8Bit) {
+                std::span<Latin1Character> characters;
+                host = String::createUninitialized(length, characters);
+                std::ranges::fill(characters, 'a');
+            } else {
+                std::span<char16_t> characters;
+                host = String::createUninitialized(length, characters);
+                std::ranges::fill(characters, 'a');
+            }
+
+            URL url = createURL("http://user:password@www.webkit.org:8080/path?query#fragment"_s);
+            EXPECT_TRUE(url.setHost(host));
+            EXPECT_TRUE(url.isValid());
+            EXPECT_EQ(url.host(), host);
+            EXPECT_EQ(url.port(), 8080);
+            EXPECT_EQ(url.string().length(), length + "http://user:password@:8080/path?query#fragment"_s.length());
+            EXPECT_EQ(url.string().is8Bit(), is8Bit);
+
+            url = createURL("http://user:password@www.webkit.org:8080/path?query#fragment"_s);
+            url.setHostAndPort(makeString(host, ":81"_s));
+            EXPECT_TRUE(url.isValid());
+            EXPECT_EQ(url.host(), host);
+            EXPECT_EQ(url.port(), 81);
+            EXPECT_EQ(url.string().is8Bit(), is8Bit);
+        }
+    }
+
+    URL url = createURL("http://www.webkit.org/path"_s);
+    EXPECT_TRUE(url.setHost(String::fromUTF8("b\xC3\xBC" "cher.example")));
+    EXPECT_EQ(url.string(), "http://xn--bcher-kva.example/path"_s);
 }
 
 TEST_F(WTF_URL, URLRemoveQueryAndFragmentIdentifier)
