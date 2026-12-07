@@ -230,6 +230,7 @@ Upstream's too, and run by the `test` job.
 | `StringBuilder.cpp` | the `JSONEscape*` tests are the fork's own | they hold `appendEscapedJSONStringContent()` (`wtf/text/StringBuilderJSON.h`), which the fork vectorizes, to a scalar escaper, to its buffer, and to its check that the output has six characters of room for each one of the input |
 | `PtrTag.cpp` | the file is the fork's own | `WTF::removeReturnAddressSignature()` (`wtf/PtrTag.h`) gives the return address of a function that signs the one it saves. The function is compiled with `pac-ret` on ARM64 Linux in every build. On a processor without pointer authentication nothing is signed and the test passes whatever the code does |
 | `URL.cpp` | `WTF_URL.URLSettersWithAPartTooLongForAString`, `.URLSetPathTooLongForAString` and `.URLSetHostOfAnyLength` are the fork's own | they hold the setters of `WTF::URL` (`wtf/URL.cpp`) to the null URL for parts that are too long together for a `String`, where upstream crashes in `makeString()`, and `setHost()` and `setHostAndPort()` to a host name of any length, which they no longer copy |
+| `URLParser.cpp` | `WTF_URLParser.OutputThatGrows` and `.OutputLimit` are the fork's own | they hold `URLParser::OutputBuffer` (`wtf/URLParser.h`) to the null URL for a URL that the parser writes to more characters than a `String` holds, where upstream crashes in `Vector`. `OutputLimit` lowers the limit with `URLParser::setMaximumOutputLengthForTesting()`, which upstream does not have |
 
 ---
 
