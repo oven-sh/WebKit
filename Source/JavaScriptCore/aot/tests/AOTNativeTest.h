@@ -248,6 +248,8 @@ inline constexpr ASCIILiteral previousNativeTestFlag = "--after"_s;
 inline constexpr ASCIILiteral singleProcessFlag = "--single-process"_s;
 inline constexpr ASCIILiteral nativeTestPartFlag = "--part"_s;
 
+inline constexpr const char* commitsOnDemandVariable = "TESTAOT_COMMITS_ON_DEMAND";
+
 } } // namespace JSC::AOT
 
 #endif // ENABLE(AOT)

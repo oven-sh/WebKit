@@ -121,17 +121,18 @@ public:
 #else
         bool drawsWindow = Options::runsCompiledImage();
 #endif
+        auto access = m_isReadOnlyUntilUsed ? ReservedRangeHeap::InitialAccess::Read : ReservedRangeHeap::InitialAccess::ReadWrite;
         for (unsigned i = 0; i < 8; ++i) {
             // We need to align the address range to mappedHeapSize to ensure that the range does not span
             // across 4GB granules. Otherwise, the top 32 bits of the address may not be constant for all
             // addresses in the range. The top 32 bits being constant is an invariant that we rely on in
             // order to encode StructureIDs.
             if (drawsWindow) {
-                g_jscConfig.startOfStructureHeap = std::bit_cast<uintptr_t>(ReservedRangeHeap::tryReserveRandomWindow(mappedHeapSize, mappedHeapSize, OSAllocator::StructureAllocatorPages, true));
+                g_jscConfig.startOfStructureHeap = std::bit_cast<uintptr_t>(ReservedRangeHeap::tryReserveRandomWindow(mappedHeapSize, mappedHeapSize, OSAllocator::StructureAllocatorPages, access));
                 if (g_jscConfig.startOfStructureHeap)
                     break;
             }
-            g_jscConfig.startOfStructureHeap = reinterpret_cast<uintptr_t>(OSAllocator::tryReserveUncommittedAligned(mappedHeapSize, mappedHeapSize, OSAllocator::StructureAllocatorPages));
+            g_jscConfig.startOfStructureHeap = reinterpret_cast<uintptr_t>(OSAllocator::tryReserveUncommittedAligned(mappedHeapSize, mappedHeapSize, OSAllocator::StructureAllocatorPages, nullptr, !m_isReadOnlyUntilUsed));
             if (g_jscConfig.startOfStructureHeap)
                 break;
             mappedHeapSize /= 2;
@@ -268,7 +269,8 @@ public:
 
     void keepReserve()
     {
-        if (m_blockCount.load(std::memory_order_relaxed) * MarkedBlock::blockSize <= g_jscConfig.sizeOfStructureHeap / reserveThresholdDivisor)
+        size_t sizeThatIsSure = m_isReadOnlyUntilUsed ? std::min<size_t>(g_jscConfig.sizeOfStructureHeap, roomInFirstStep) : g_jscConfig.sizeOfStructureHeap;
+        if (m_blockCount.load(std::memory_order_relaxed) * MarkedBlock::blockSize <= sizeThatIsSure / reserveThresholdDivisor)
             return;
         {
             Locker locker(m_reserveLock);
@@ -293,41 +295,51 @@ public:
         void* block = tryMallocStructureBlockImpl();
         if (block)
             m_blockCount.fetch_add(1, std::memory_order_relaxed);
-#if OS(WINDOWS)
-        if (block && !tryCommitSideTableFor(block)) [[unlikely]]
+        if (commitsOnDemand() && block && !tryCommitStepOf(block)) [[unlikely]]
             freeStructureBlock(std::exchange(block, nullptr));
-#endif
         return block;
     }
 
-#if OS(WINDOWS)
-    void* reserveSideTable(unsigned shift)
+    bool commitsOnDemand() const
     {
-        Locker locker(m_sideTableLock);
-        RELEASE_ASSERT(!m_sideTable && !((sideTableStep >> shift) % pageSize()));
-        void* table = OSAllocator::reserveUncommitted(g_jscConfig.sizeOfStructureHeap >> shift, OSAllocator::FastMallocPages);
-        OSAllocator::protect(table, m_endOfBlocks.load(std::memory_order_relaxed) >> shift, true, true);
-        m_sideTable = std::bit_cast<uintptr_t>(table);
-        m_sideTableShift = shift;
-        return table;
+#if OS(WINDOWS)
+        return true;
+#else
+        return m_isReadOnlyUntilUsed;
+#endif
     }
 
-    bool tryCommitSideTableFor(void* block)
+    bool isRefusedMemory() const { return m_isReadOnlyUntilUsed && isWriteAccessRefused(mostCommittedForBlock); }
+
+    void commitSideTableOnDemand(void* table, unsigned shift)
     {
-        size_t end = std::bit_cast<uintptr_t>(block) - g_jscConfig.startOfStructureHeap + MarkedBlock::blockSize;
-        if (end <= m_endOfBlocks.load(std::memory_order_acquire)) [[likely]]
+        Locker locker(m_commitLock);
+        RELEASE_ASSERT(commitsOnDemand() && !m_sideTable && !((commitStep >> shift) % pageSize()));
+        OSAllocator::protect(table, m_endOfSteps.load(std::memory_order_relaxed) >> shift, true, true);
+        m_sideTable = std::bit_cast<uintptr_t>(table);
+        m_sideTableShift = shift;
+    }
+
+    bool tryCommitStepOf(void* block)
+    {
+        size_t endOfBlock = std::bit_cast<uintptr_t>(block) - g_jscConfig.startOfStructureHeap + MarkedBlock::blockSize;
+        size_t endOfLead = std::min<size_t>(endOfBlock + commitLead, g_jscConfig.sizeOfStructureHeap);
+        if (endOfLead <= m_endOfSteps.load(std::memory_order_acquire)) [[likely]]
             return true;
-        Locker locker(m_sideTableLock);
-        size_t oldEnd = m_endOfBlocks.load(std::memory_order_relaxed);
-        if (end <= oldEnd)
+        Locker locker(m_commitLock);
+        size_t oldEnd = m_endOfSteps.load(std::memory_order_relaxed);
+        if (endOfLead <= oldEnd)
             return true;
-        end = std::min<size_t>(roundUpToMultipleOf<sideTableStep>(end), g_jscConfig.sizeOfStructureHeap);
+        size_t end = std::min<size_t>(roundUpToMultipleOf<commitStep>(endOfLead), g_jscConfig.sizeOfStructureHeap);
         if (m_sideTable && !OSAllocator::tryProtect(std::bit_cast<void*>(m_sideTable + (oldEnd >> m_sideTableShift)), (end - oldEnd) >> m_sideTableShift, true, true))
-            return false;
-        m_endOfBlocks.store(end, std::memory_order_release);
+            return endOfBlock <= oldEnd;
+        // An mprotect() that changes a mapping stops the page faults of every other thread in it, and one that finds the access given does not.
+        // Where this is refused, the next blocks get access as they are allocated.
+        if (m_isReadOnlyUntilUsed)
+            OSAllocator::tryProtect(std::bit_cast<void*>(g_jscConfig.startOfStructureHeap + endOfBlock), end - endOfBlock, true, true);
+        m_endOfSteps.store(end, std::memory_order_release);
         return true;
     }
-#endif
 
     void* tryMallocStructureBlockImpl()
     {
@@ -361,8 +373,17 @@ public:
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
         auto* block = reinterpret_cast<uint8_t*>(g_jscConfig.startOfStructureHeap) + freeIndex * MarkedBlock::blockSize;
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
-        commitBlock(block);
-        return block;
+        if (!m_isReadOnlyUntilUsed) {
+            commitBlock(block);
+            return block;
+        }
+        constexpr bool readable = true;
+        constexpr bool writable = true;
+        if (OSAllocator::tryProtect(block, MarkedBlock::blockSize, readable, writable)) [[likely]]
+            return block;
+        Locker locker(m_lock);
+        m_usedBlocks.quickClear(freeIndex);
+        return nullptr;
     }
 
     void freeStructureBlock(void* blockPtr)
@@ -414,25 +435,50 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 private:
     static size_t computePreferredStructureHeapReservationSize();
 
+    // Not without access: what reads the Structure of an ID that names none, such as 0, reads zeros.
+    static bool shouldBeReadOnlyUntilUsed()
+    {
+#if OS(LINUX)
+#if USE(LIBPAS)
+        // libpas asks for no access before it writes. mimalloc does, for each of its pages, also where it has it already.
+        if (bmalloc::api::isEnabled())
+            return false;
+#endif
+        return ReservedRangeHeap::commitsOnDemand() || hasLimitOnWritableMemory();
+#else
+        return false;
+#endif
+    }
+
     // The actual preferred size will be the next power-of-two below this value
     // This value results in a 512MiB reservation on 3GiB devices, 1GiB on 4GiB
     static constexpr size_t maximumPercentageOfPhysicalMemoryToReserveWhenVAConstrained = 20;
     static constexpr size_t reserveBlockCount = 16;
     static constexpr size_t reserveThresholdDivisor = 4;
     Lock m_lock;
+    const bool m_isReadOnlyUntilUsed { shouldBeReadOnlyUntilUsed() };
     bool m_useSystemHeap { true };
     BitVector m_usedBlocks;
     std::atomic<size_t> m_blockCount { 0 };
     Lock m_reserveLock;
     Vector<void*, reserveBlockCount> m_reserve WTF_GUARDED_BY_LOCK(m_reserveLock);
     bool m_hasReleasedReserve WTF_GUARDED_BY_LOCK(m_reserveLock) { false };
+    // The largest page of mimalloc that holds blocks.
+    static constexpr size_t mostCommittedForBlock = 4 * MB;
 #if OS(WINDOWS)
-    static constexpr size_t sideTableStep = MB;
-    Lock m_sideTableLock;
-    std::atomic<size_t> m_endOfBlocks { 0 };
-    uintptr_t m_sideTable WTF_GUARDED_BY_LOCK(m_sideTableLock) { 0 };
-    unsigned m_sideTableShift WTF_GUARDED_BY_LOCK(m_sideTableLock) { 0 };
+    static constexpr size_t commitStep = MB;
+    static constexpr size_t commitLead = 0;
+#else
+    static constexpr size_t commitStep = 16 * MB;
+    // The next step is taken before the threads have mimalloc commit their next pages there.
+    static constexpr size_t commitLead = 2 * MB;
 #endif
+    // At least. The records of mimalloc for 4 GB take 11 MB at the start of the heap.
+    static constexpr size_t roomInFirstStep = 4 * MB;
+    Lock m_commitLock;
+    std::atomic<size_t> m_endOfSteps { 0 };
+    uintptr_t m_sideTable WTF_GUARDED_BY_LOCK(m_commitLock) { 0 };
+    unsigned m_sideTableShift WTF_GUARDED_BY_LOCK(m_commitLock) { 0 };
 };
 
 static LazyNeverDestroyed<StructureMemoryManager> s_structureMemoryManager;
@@ -474,12 +520,20 @@ void StructureAlignedMemoryAllocator::initializeStructureAddressSpace()
     s_structureMemoryManager.construct();
 }
 
-#if OS(WINDOWS)
-void* StructureAlignedMemoryAllocator::reserveSideTable(unsigned shift)
+bool StructureAlignedMemoryAllocator::commitsOnDemand()
 {
-    return s_structureMemoryManager->reserveSideTable(shift);
+    return s_structureMemoryManager->commitsOnDemand();
 }
-#endif
+
+void StructureAlignedMemoryAllocator::commitSideTableOnDemand(void* table, unsigned shift)
+{
+    s_structureMemoryManager->commitSideTableOnDemand(table, shift);
+}
+
+bool StructureAlignedMemoryAllocator::isRefusedMemory()
+{
+    return s_structureMemoryManager->isRefusedMemory();
+}
 
 size_t StructureMemoryManager::computePreferredStructureHeapReservationSize()
 {
@@ -545,6 +599,11 @@ void StructureAlignedMemoryAllocator::didThrowOutOfMemoryError()
 bool StructureAlignedMemoryAllocator::tryFillReserve()
 {
     return true;
+}
+
+bool StructureAlignedMemoryAllocator::isRefusedMemory()
+{
+    return false;
 }
 
 void StructureAlignedMemoryAllocator::initializeStructureAddressSpace()

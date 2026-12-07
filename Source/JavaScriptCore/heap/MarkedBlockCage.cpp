@@ -292,7 +292,7 @@ static ReservedRangeHeap* tryCreateRange(size_t size, size_t minSize, size_t ran
     // Under a limit on address space nothing is reserved between what lies at the base and the range.
     constexpr unsigned maxPlacements = 4;
     for (unsigned attempt = 0; !reservesAllAboveBase && !range && attempt < maxPlacements; ++attempt) {
-        void* base = ReservedRangeHeap::tryReserveRandomWindow(unusedPrefixSize, MarkedBlockCage::maxSize, request.usage, false);
+        void* base = ReservedRangeHeap::tryReserveRandomWindow(unusedPrefixSize, MarkedBlockCage::maxSize, request.usage, ReservedRangeHeap::InitialAccess::None);
         if (!base)
             base = OSAllocator::tryReserveUncommittedAligned(unusedPrefixSize, MarkedBlockCage::maxSize, request.usage, nullptr, false);
         if (!base)
@@ -935,6 +935,8 @@ static auto withLimitOfMarkedBlockCage(const auto& functor)
 
 static auto withLimitOfStructureHeap(const auto& functor)
 {
+    if (StructureAlignedMemoryAllocator::isRefusedMemory())
+        return functor("The system has no more memory for the shapes of JavaScript objects (Structures). Raise the limit on data (ulimit -d) or on committed memory (vm.overcommit_ratio, vm.overcommit_kbytes)."_s);
     size_t size = g_jscConfig.sizeOfStructureHeap;
     if (hasAddressSpaceLimit() && !Options::structureHeapSizeInKB())
         return functor("The limit on address space (ulimit -v) leaves this executable "_s, size / MB, " MB for the shapes of JavaScript objects (Structures). Raise the limit, or set BUN_JSC_structureHeapSizeInKB to a larger power of two."_s);

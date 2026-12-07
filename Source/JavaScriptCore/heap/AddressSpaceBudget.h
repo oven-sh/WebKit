@@ -12,6 +12,7 @@
 
 #if OS(LINUX)
 #include <fcntl.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <unistd.h>
 #endif
@@ -57,6 +58,33 @@ inline size_t availableAddressSpace()
 inline bool hasAddressSpaceLimit()
 {
     return availableAddressSpace() != std::numeric_limits<size_t>::max();
+}
+
+// RLIMIT_DATA counts what is private and writable, used or not.
+inline bool hasLimitOnWritableMemory()
+{
+#if OS(LINUX)
+    struct rlimit limit;
+    return !getrlimit(RLIMIT_DATA, &limit) && limit.rlim_cur != RLIM_INFINITY;
+#else
+    return false;
+#endif
+}
+
+// Whether the system has the addresses for this much memory and does not let the process write there. Allocates nothing.
+inline bool isWriteAccessRefused(size_t size)
+{
+#if OS(LINUX)
+    void* pages = mmap(nullptr, size, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (pages == MAP_FAILED)
+        return false;
+    bool result = mprotect(pages, size, PROT_READ | PROT_WRITE);
+    munmap(pages, size);
+    return result;
+#else
+    UNUSED_PARAM(size);
+    return false;
+#endif
 }
 
 // malloc, stacks and mapped files get 1/N of the address space still free under RLIMIT_AS.

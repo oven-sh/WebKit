@@ -26,7 +26,8 @@ class ReservedRangeHeap {
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(ReservedRangeHeap);
 public:
     enum class Placement : uint8_t { Anywhere, RandomWindow, AtStart };
-    enum class InitialAccess : uint8_t { ReadWrite, None };
+    // Read is for tryReserveRandomWindow() alone.
+    enum class InitialAccess : uint8_t { ReadWrite, Read, None };
 
     struct Request {
         ASCIILiteral name;
@@ -50,8 +51,8 @@ public:
     };
 
     static ReservedRangeHeap* tryCreate(const Request&);
-    // Null where none of the multiples of the alignment that were drawn is free.
-    static void* tryReserveRandomWindow(size_t, size_t alignment, OSAllocator::Usage, bool isWritable);
+    // Null where none of the multiples of the alignment that were drawn is free. None is Read on the BSDs.
+    static void* tryReserveRandomWindow(size_t, size_t alignment, OSAllocator::Usage, InitialAccess);
     // Every window that is drawn lies between these two. What code knows by a constant address lies outside.
 #if ASAN_ENABLED
     // Below lies the shadow of the address sanitizer.
@@ -65,6 +66,7 @@ public:
     size_t size() const { return m_size; }
     // For a system that charges writable memory when access is given, used or not. malloc then gets a range whole and commits what it uses.
     JS_EXPORT_PRIVATE static void setCommitsOnDemand(bool);
+    static bool commitsOnDemand();
 
     size_t initialSegmentSize() const { return m_initialSegmentSize; }
     size_t reservedSize() const { return m_reservedSize.load(std::memory_order_relaxed); }

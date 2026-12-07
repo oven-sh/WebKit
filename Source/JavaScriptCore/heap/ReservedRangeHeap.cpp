@@ -114,6 +114,11 @@ void ReservedRangeHeap::setCommitsOnDemand(bool commitsOnDemand)
     s_commitsOnDemand = commitsOnDemand;
 }
 
+bool ReservedRangeHeap::commitsOnDemand()
+{
+    return s_commitsOnDemand;
+}
+
 // malloc gets a range that is reserved without access in segments, each as large as all before it, and each with access from the start.
 // If it got memory that it has to commit, it would ask the system for access once for every 64 KB that it first uses.
 static size_t sizeOfFirstSegment(size_t reservedSize, const ReservedRangeHeap::Request& request)
@@ -184,10 +189,10 @@ static size_t granuleIndexOf(uintptr_t start, size_t size, const void* pointer)
 }
 
 // Maps an inaccessible range as PROT_NONE up front, and without MADV_DONTFORK: malloc keeps its metadata for a range inside the range, so a forked child needs it.
-static void* tryReserveAt(size_t size, OSAllocator::Usage usage, void* address, bool isWritable)
+static void* tryReserveAt(size_t size, OSAllocator::Usage usage, void* address, ReservedRangeHeap::InitialAccess access)
 {
 #if OS(LINUX)
-    if (!isWritable) {
+    if (access == ReservedRangeHeap::InitialAccess::None) {
         void* result = mmap(address, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
         if (result == MAP_FAILED)
             return nullptr;
@@ -195,14 +200,14 @@ static void* tryReserveAt(size_t size, OSAllocator::Usage usage, void* address, 
         return result;
     }
 #endif
-    return OSAllocator::tryReserveUncommitted(size, usage, address, isWritable);
+    return OSAllocator::tryReserveUncommitted(size, usage, address, access == ReservedRangeHeap::InitialAccess::ReadWrite);
 }
 
-static void* tryReserveAligned(size_t size, size_t alignment, OSAllocator::Usage usage, bool isWritable)
+static void* tryReserveAligned(size_t size, size_t alignment, OSAllocator::Usage usage, ReservedRangeHeap::InitialAccess access)
 {
 #if OS(LINUX)
-    if (!isWritable) {
-        auto* mapped = static_cast<uint8_t*>(tryReserveAt(size + alignment, usage, nullptr, false));
+    if (access == ReservedRangeHeap::InitialAccess::None) {
+        auto* mapped = static_cast<uint8_t*>(tryReserveAt(size + alignment, usage, nullptr, access));
         if (!mapped)
             return nullptr;
         auto* aligned = std::bit_cast<uint8_t*>(roundUpToMultipleOf(alignment, std::bit_cast<uintptr_t>(mapped)));
@@ -214,11 +219,12 @@ static void* tryReserveAligned(size_t size, size_t alignment, OSAllocator::Usage
         return aligned;
     }
 #endif
-    return OSAllocator::tryReserveUncommittedAligned(size, alignment, usage, nullptr, isWritable);
+    return OSAllocator::tryReserveUncommittedAligned(size, alignment, usage, nullptr, access == ReservedRangeHeap::InitialAccess::ReadWrite);
 }
 
 ReservedRangeHeap* ReservedRangeHeap::tryCreate(const Request& request)
 {
+    RELEASE_ASSERT(request.initialAccess != InitialAccess::Read);
     RELEASE_ASSERT(request.minSize && !(request.size % sizeStep) && !(request.minSize % sizeStep) && request.minSize <= request.size, request.size, request.minSize);
     RELEASE_ASSERT(!request.alignment || hasOneBitSet(request.alignment), request.alignment);
     RELEASE_ASSERT(!(request.unusedPrefixSize % granuleSize) && request.unusedPrefixSize < request.minSize, request.unusedPrefixSize, request.minSize);
@@ -246,22 +252,22 @@ ReservedRangeHeap* ReservedRangeHeap::tryCreate(const Request& request)
     return nullptr;
 }
 
-void* ReservedRangeHeap::tryReserveRandomWindow(size_t size, size_t alignment, OSAllocator::Usage usage, bool isWritable)
+void* ReservedRangeHeap::tryReserveRandomWindow(size_t size, size_t alignment, OSAllocator::Usage usage, InitialAccess access)
 {
     uintptr_t firstWindow = (lowestRandomAddress + alignment - 1) / alignment;
     uintptr_t endWindow = highestRandomAddress / alignment;
     for (unsigned attempt = 0; attempt < maxRandomPlacements && firstWindow < endWindow; ++attempt) {
         void* requestedAddress = std::bit_cast<void*>((firstWindow + cryptographicallyRandomNumber<uint32_t>() % (endWindow - firstWindow)) * alignment);
 #if OS(DARWIN)
-        void* reserved = OSAllocator::tryReserveUncommittedAligned(size, alignment, usage, requestedAddress, isWritable);
+        void* reserved = OSAllocator::tryReserveUncommittedAligned(size, alignment, usage, requestedAddress, access == InitialAccess::ReadWrite);
 #elif OS(FREEBSD)
         // Without these flags the system adds a distance of its own to the address it is asked for.
         UNUSED_PARAM(usage);
-        void* reserved = mmap(requestedAddress, size, isWritable ? PROT_READ | PROT_WRITE : PROT_READ, MAP_PRIVATE | MAP_ANON | MAP_FIXED | MAP_EXCL, -1, 0);
+        void* reserved = mmap(requestedAddress, size, access == InitialAccess::ReadWrite ? PROT_READ | PROT_WRITE : PROT_READ, MAP_PRIVATE | MAP_ANON | MAP_FIXED | MAP_EXCL, -1, 0);
         if (reserved == MAP_FAILED)
             reserved = nullptr;
 #else
-        void* reserved = tryReserveAt(size, usage, requestedAddress, isWritable);
+        void* reserved = tryReserveAt(size, usage, requestedAddress, access);
 #endif
         if (!reserved) {
             if (refusalMeansNoRoomAnywhere)
@@ -281,11 +287,12 @@ void* ReservedRangeHeap::tryReserveRandomWindow(size_t size, size_t alignment, O
 uintptr_t ReservedRangeHeap::tryReserve(size_t size, const Request& request)
 {
     bool isWritable = !reservesWithoutAccess(request);
+    InitialAccess access = isWritable ? InitialAccess::ReadWrite : InitialAccess::None;
     void* address = nullptr;
     if (request.placement == Placement::AtStart) {
         void* requestedAddress = std::bit_cast<void*>(request.start + request.unreservedPrefixSize);
         size_t reservedSize = size - request.unreservedPrefixSize;
-        address = tryReserveAt(reservedSize, request.usage, requestedAddress, isWritable);
+        address = tryReserveAt(reservedSize, request.usage, requestedAddress, access);
         if (!address)
             return 0;
         if (address != requestedAddress) {
@@ -303,9 +310,9 @@ uintptr_t ReservedRangeHeap::tryReserve(size_t size, const Request& request)
     size_t reservedSize = request.reservedSizeBelowStart + size;
     size_t alignment = std::max(request.alignment, roundUpToPowerOfTwo(reservedSize));
     if (request.placement == Placement::RandomWindow)
-        address = tryReserveRandomWindow(reservedSize, alignment, request.usage, isWritable);
+        address = tryReserveRandomWindow(reservedSize, alignment, request.usage, access);
     if (!address)
-        address = tryReserveAligned(reservedSize, alignment, request.usage, isWritable);
+        address = tryReserveAligned(reservedSize, alignment, request.usage, access);
     if (!address)
         return 0;
 #if OS(UNIX)
@@ -610,7 +617,7 @@ bool ReservedRangeHeap::tryAddSegment(size_t allocationSize)
         size = std::min(size, (m_size - offset) / mallocChunkSize * mallocChunkSize);
 
         void* address = std::bit_cast<void*>(m_start + offset);
-        void* reserved = tryReserveAt(size, m_usage, address, false);
+        void* reserved = tryReserveAt(size, m_usage, address, InitialAccess::None);
         if (!reserved) {
             size = size / 2 / mallocChunkSize * mallocChunkSize;
             if (size < minSize)
