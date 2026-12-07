@@ -3584,7 +3584,8 @@ template<typename CharacterType> std::optional<URLParser::Latin1Buffer> URLParse
         return ascii;
     }
 
-    std::array<char16_t, hostnameBufferLength> hostnameBuffer;
+    // The time of the ICU call follows the alignment of its stack, which without this follows the frames of the callers.
+    alignas(64) std::array<char16_t, hostnameBufferLength> hostnameBuffer;
     UErrorCode error = U_ZERO_ERROR;
     UIDNAInfo processingDetails = UIDNA_INFO_INITIALIZER;
     size_t numCharactersConverted = uidna_nameToASCII(&internationalDomainNameTranscoder(), domain.upconvertedCharacters(), domain.length(), hostnameBuffer.data(), hostnameBufferLength, &processingDetails, &error);
