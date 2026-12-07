@@ -2780,6 +2780,7 @@ void Heap::applySizeLimit()
 
 void Heap::handleSizeLimit()
 {
+    m_sizeLimitTrapWasLeftPending = false;
     if (!m_sizeLimit || !(isNearSizeLimit() || MAY_BE_NEAR_SIZE_LIMIT()))
         return;
     if (!m_sizeUnderLimitIsExact) {
