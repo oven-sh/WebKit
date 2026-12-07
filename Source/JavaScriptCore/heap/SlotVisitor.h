@@ -157,7 +157,8 @@ public:
     void donateAndDrain(MonotonicTime timeout = MonotonicTime::infinity());
     
     enum SharedDrainMode { HelperDrain, MainDrain };
-    enum class SharedDrainResult { Done, TimedOut };
+    // Left: a helper with nothing to do gave its thread back before the collection ended (Collector::helperWillLeave).
+    enum class SharedDrainResult { Done, TimedOut, Left };
     SharedDrainResult drainFromShared(SharedDrainMode, MonotonicTime timeout = MonotonicTime::infinity());
 
     SharedDrainResult drainInParallel(MonotonicTime timeout = MonotonicTime::infinity());

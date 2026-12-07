@@ -28,6 +28,7 @@
 
 #if ENABLE(DFG_JIT)
 
+#include "DFGClobberize.h"
 #include "DFGClobbersExitState.h"
 #include "DFGCombinedLiveness.h"
 #include "DFGGraph.h"
@@ -454,12 +455,6 @@ public:
         return &getAllocation(identifier);
     }
 
-    bool isUnescapedAllocation(Node* identifier) const
-    {
-        auto iter = m_allocations.find(identifier);
-        return iter != m_allocations.end() && !iter->value.isEscapedAllocation();
-    }
-
     // This allows us to store the escapees only when necessary. If
     // set, the current escapees can be retrieved at any time using
     // takeEscapees(), which will clear the cached set of escapees;
@@ -481,6 +476,27 @@ public:
             return;
 
         escapeAllocation(identifier);
+    }
+
+    void escapeAllocation(Node* identifier)
+    {
+        Vector<Node*, 16> worklist;
+        worklist.append(identifier);
+
+        while (!worklist.isEmpty()) {
+            Allocation& allocation = getAllocation(worklist.takeLast());
+            if (allocation.isEscapedAllocation())
+                continue;
+
+            Allocation unescaped = WTF::move(allocation);
+            allocation = Allocation(unescaped.identifier(), Allocation::Kind::Escaped);
+
+            for (const auto& entry : unescaped.fields())
+                worklist.append(entry.value);
+
+            if (m_wantEscapees)
+                m_escapees.add(unescaped.identifier(), WTF::move(unescaped));
+        }
     }
 
     void merge(const LocalHeap& other)
@@ -733,27 +749,6 @@ private:
         });
     }
 
-    void escapeAllocation(Node* identifier)
-    {
-        Vector<Node*, 16> worklist;
-        worklist.append(identifier);
-
-        while (!worklist.isEmpty()) {
-            Allocation& allocation = getAllocation(worklist.takeLast());
-            if (allocation.isEscapedAllocation())
-                continue;
-
-            Allocation unescaped = WTF::move(allocation);
-            allocation = Allocation(unescaped.identifier(), Allocation::Kind::Escaped);
-
-            for (const auto& entry : unescaped.fields())
-                worklist.append(entry.value);
-
-            if (m_wantEscapees)
-                m_escapees.add(unescaped.identifier(), WTF::move(unescaped));
-        }
-    }
-
     void prune()
     {
         NodeSet reachable;
@@ -867,6 +862,7 @@ private:
 
         dataLogIf(Options::verboseObjectAllocationSinking(), "Graph before elimination:\n", m_graph);
 
+        findNodesThatMayFireWatchpointsBeforeMaterialization();
         performAnalysis();
         ASSERT(m_rootInsertionSet.isEmpty());
 
@@ -889,6 +885,77 @@ private:
         if (Options::validateGraphAtEachPhase()) [[unlikely]]
             DFG::validate(m_graph, DumpGraph, graphBeforeSinking);
         return true;
+    }
+
+    bool hasArrayToSink()
+    {
+        if (!Options::useArrayAllocationSinking())
+            return false;
+        for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
+            for (Node* node : *block) {
+                if (node->op() == NewArrayWithButterfly)
+                    return true;
+            }
+        }
+        return false;
+    }
+
+    // Arrays have to be materialized before a node that may fire a watchpoint if its InvalidationPoint comes after
+    // a place where we may materialize.
+    void findNodesThatMayFireWatchpointsBeforeMaterialization()
+    {
+        if (!hasArrayToSink())
+            return;
+
+        for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
+            NodeSet live;
+            bool mayMaterializeBeforeInvalidationPoint = block->numSuccessors();
+            for (unsigned nodeIndex = block->size(); nodeIndex--;) {
+                Node* node = block->at(nodeIndex);
+                switch (node->op()) {
+                case InvalidationPoint:
+                    mayMaterializeBeforeInvalidationPoint = false;
+                    break;
+                case MovHint:
+                case ZombieHint:
+                case ExitOK:
+                case KillStack:
+                    break;
+                default:
+                    if (mayMaterializeBeforeInvalidationPoint && writesOverlap(m_graph, node, Watchpoint_fire)) {
+                        NodeSet liveAfterNode = m_combinedLiveness.liveAtTail[block];
+                        for (Node* liveNode : live)
+                            liveAfterNode.addVoid(liveNode);
+                        m_liveAfterWatchpointFire.add(node, WTF::move(liveAfterNode));
+                    }
+                    mayMaterializeBeforeInvalidationPoint = true;
+                    break;
+                }
+                m_graph.doToChildren(node, [&](Edge edge) {
+                    live.addVoid(edge.node());
+                });
+            }
+        }
+    }
+
+    void escapeArraysBeforeWatchpointFire(Node* node)
+    {
+        auto iter = m_liveAfterWatchpointFire.find(node);
+        if (iter == m_liveAfterWatchpointFire.end())
+            return;
+
+        bool hasArray = false;
+        for (const auto& entry : m_heap.allocations())
+            hasArray |= entry.value.kind() == Allocation::Kind::Array;
+        if (!hasArray)
+            return;
+
+        LocalHeap heap = m_heap;
+        heap.pruneByLiveness(iter->value);
+        for (const auto& entry : heap.allocations()) {
+            if (entry.value.kind() == Allocation::Kind::Array)
+                m_heap.escapeAllocation(entry.key);
+        }
     }
 
     void performAnalysis()
@@ -1002,6 +1069,8 @@ private:
     {
         m_heap.assertIsValid();
         ASSERT(m_heap.takeEscapees().isEmpty());
+
+        escapeArraysBeforeWatchpointFire(node);
 
         Allocation* target = nullptr;
         HashMap<PromotedLocationDescriptor, LazyNode> writes;
@@ -1120,6 +1189,9 @@ private:
                 if (node->op() != GetByVal) {
                     Edge value = m_graph.varArgChild(node, 2);
                     if (!isProvenValidTypeForIndexingShapeStorage(target->indexingType(), typeFilterFor(value.useKind())))
+                        goto escapeChildren;
+                    // The check needs the real object.
+                    if (value.willHaveCheck() && m_heap.follow(value.node()))
                         goto escapeChildren;
                     writes.add(PromotedLocationDescriptor(ArrayIndexedPropertyPLoc, index->asInt32()), LazyNode(value.node()));
                     target->setIndexInitialized(index->asInt32());
@@ -1734,10 +1806,8 @@ escapeChildren:
         // When the rhs of the `=` is to be materialized at this `where` point in the program
         // and IdentifierOf(Materialization) is the original sunken allocation of the materialization.
         //
-        // The reason we need to collect all the `identifiers` here is that
-        // we may materialize multiple versions of the allocation along control
-        // flow edges. We will PutHint these values along those edges. However,
-        // we also need to PutHint them when we join and have a Phi of the allocations.
+        // We may materialize multiple versions of the allocation along control
+        // flow edges. We will PutHint these values along those edges.
         Vector<std::pair<PromotedHeapLocation, Node*>> hints;
         for (const auto& entry : m_heap.allocations()) {
             if (escapees.contains(entry.key))
@@ -2119,10 +2189,16 @@ escapeChildren:
         };
 
 
-        Vector<HashSet<PromotedHeapLocation>> hintsForPhi(m_sinkCandidates.size());
-
         for (BasicBlock* block : m_graph.blocksInNaturalOrder()) {
             m_heap = m_heapAtHead[block];
+
+            // These locations get no Phi here, and SSACalculator would not look past this block without a Def.
+            if (block->predecessors.size() > 1) {
+                forEachPointerToSinkCandidate([&](PromotedHeapLocation location, Node* identifier) {
+                    if (SSACalculator::Variable* variable = m_locationToVariable.get(location))
+                        m_pointerSSA.newDef(variable, block, identifier);
+                });
+            }
 
             for (unsigned nodeIndex = 0; nodeIndex < block->size(); ++nodeIndex) {
                 Node* node = block->at(nodeIndex);
@@ -2142,13 +2218,12 @@ escapeChildren:
                     m_allocationSSA.newDef(m_nodeToVariable.get(escapee), block, materialization);
                 }
 
-                for (std::pair<PromotedHeapLocation, Node*> pair : m_materializationSiteToHints.get(node)) {
-                    PromotedHeapLocation location = pair.first;
-                    Node* identifier = pair.second;
-                    // We're materializing `identifier` at this point, and the unmaterialized
-                    // version is inside `location`. We track which SSA variable this belongs
-                    // to in case we also need a PutHint for the Phi.
-                    if (validationEnabled()) [[unlikely]] {
+                if (validationEnabled()) [[unlikely]] {
+                    for (std::pair<PromotedHeapLocation, Node*> pair : m_materializationSiteToHints.get(node)) {
+                        // We're materializing `identifier` at this point, and the unmaterialized
+                        // version is inside `location`.
+                        PromotedHeapLocation location = pair.first;
+                        Node* identifier = pair.second;
                         RELEASE_ASSERT(m_sinkCandidates.contains(location.base()));
                         RELEASE_ASSERT(m_sinkCandidates.contains(identifier));
 
@@ -2162,9 +2237,6 @@ escapeChildren:
                         }
                         RELEASE_ASSERT(found);
                     }
-
-                    SSACalculator::Variable* variable = m_nodeToVariable.get(identifier);
-                    hintsForPhi[variable->index()].addVoid(location);
                 }
 
                 if (m_sinkCandidates.contains(node))
@@ -2292,13 +2364,12 @@ escapeChildren:
                     0, block->at(0)->origin, canExit,
                     availabilityCalculator.m_availability, identifier, phiDef->value());
 
-                for (PromotedHeapLocation location : hintsForPhi[variable->index()]) {
-                    if (m_heap.isUnescapedAllocation(location.base())) {
-                        m_insertionSet.insert(0,
-                            location.createHint(m_graph, block->at(0)->origin.withInvalidExit(), phiDef->value()));
-                        m_localMapping.set(location, phiDef->value());
-                    }
-                }
+                forEachPointerToSinkCandidate([&](PromotedHeapLocation location, Node* pointee) {
+                    if (pointee != identifier || !m_sinkCandidates.contains(location.base()))
+                        return;
+                    m_insertionSet.insert(0,
+                        location.createHint(m_graph, block->at(0)->origin.withInvalidExit(), phiDef->value()));
+                });
             }
 
             dataLogLnIf(Options::verboseObjectAllocationSinking(),
@@ -2493,6 +2564,19 @@ escapeChildren:
 
         // Materializations can insert constants (e.g. for PutByVal)
         m_rootInsertionSet.execute(m_graph.block(0));
+    }
+
+    template<typename Functor>
+    void forEachPointerToSinkCandidate(const Functor& functor)
+    {
+        for (const auto& entry : m_heap.allocations()) {
+            if (entry.value.isEscapedAllocation())
+                continue;
+            for (const auto& field : entry.value.fields()) {
+                if (m_sinkCandidates.contains(field.value))
+                    functor(PromotedHeapLocation(entry.key, field.key), field.value);
+            }
+        }
     }
 
     NEVER_INLINE Node* resolve(BasicBlock* block, PromotedHeapLocation location)
@@ -3124,6 +3208,7 @@ escapeChildren:
     InsertionSet m_insertionSet;
     InsertionSet m_rootInsertionSet;
     CombinedLiveness m_combinedLiveness;
+    HashMap<Node*, NodeSet> m_liveAfterWatchpointFire;
 
     HashMap<JSCell*, bool> m_validInferredValues;
 

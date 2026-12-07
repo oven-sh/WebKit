@@ -54,7 +54,9 @@ void MethodOfGettingAValueProfile::emitReportGeneratorLocals(CCallHelpers& jit, 
     }
 
     CodeBlock* profiledBlock = jit.baselineCodeBlockFor(m_codeOrigin);
-    if (profiledBlock->instructions().at(codeOrigin->bytecodeIndex())->is<OpSaveGeneratorLocals>())
+    // From op_save_generator_locals on, the scope has the locals of another yield. op_ret follows it.
+    auto exitInstruction = profiledBlock->instructions().at(codeOrigin->bytecodeIndex());
+    if (exitInstruction->is<OpSaveGeneratorLocals>() || exitInstruction->is<OpRet>())
         return;
 
     auto instruction = profiledBlock->instructions().at(m_codeOrigin.bytecodeIndex());
