@@ -410,12 +410,16 @@ RUN rm -rf /webkit/WebKitLibraries/windows && ln -s /winsdk /webkit/WebKitLibrar
 # standalone shell wants. It only applies to jsc.exe — the packaged static
 # libraries are unchanged.
 #
+# The -lto variants get line tables only, as in the other Dockerfiles. clang-cl
+# reads what /clang: passes last, so it wins over the /Zi that
+# OptionsMSVC.cmake adds after these flags.
 RUN --mount=type=tmpfs,target=/webkitbuild \
     export LIB="/winsdk/crt/lib/${WIN_ARCH};/winsdk/sdk/lib/um/${WIN_ARCH};/winsdk/sdk/lib/ucrt/${WIN_ARCH};/winsdk" && \
     export CRT="MultiThreaded"; if [ "${WEBKIT_RELEASE_TYPE}" = "Debug" ]; then CRT="MultiThreadedDebug"; fi && \
     SAN_FLAGS=""; ENABLE_ASSERTS="AUTO"; \
     if [ -n "${ENABLE_SANITIZERS}" ]; then SAN_FLAGS="/GF- -D_DISABLE_STRING_ANNOTATION -D_DISABLE_VECTOR_ANNOTATION"; ENABLE_ASSERTS="ON"; fi && \
     EXE_LD_FLAGS=""; if [ -n "${LTO_FLAG}" ]; then EXE_LD_FLAGS="/force:multiple"; fi && \
+    G=""; if [ -n "${LTO_FLAG}" ]; then G="/clang:-g1"; fi && \
     cd /webkitbuild && \
     cmake \
     -DCMAKE_SYSTEM_NAME=Windows \
@@ -458,8 +462,8 @@ RUN --mount=type=tmpfs,target=/webkitbuild \
     "-DCMAKE_EXE_LINKER_FLAGS=${EXE_LD_FLAGS}" \
     "-DCMAKE_C_FLAGS=--target=${WIN_TRIPLE_ARCH}-pc-windows-msvc /Zi /DU_STATIC_IMPLEMENTATION ${MARCH_FLAG} ${SAN_FLAGS}" \
     "-DCMAKE_CXX_FLAGS=--target=${WIN_TRIPLE_ARCH}-pc-windows-msvc /Zi /DU_STATIC_IMPLEMENTATION ${MARCH_FLAG} ${SAN_FLAGS} /clang:-fno-c++-static-destructors" \
-    "-DCMAKE_C_FLAGS_RELEASE=/O2 /Ob2 /DNDEBUG ${LTO_FLAG}" \
-    "-DCMAKE_CXX_FLAGS_RELEASE=/O2 /Ob2 /DNDEBUG ${LTO_FLAG}" \
+    "-DCMAKE_C_FLAGS_RELEASE=/O2 /Ob2 /DNDEBUG ${LTO_FLAG} ${G}" \
+    "-DCMAKE_CXX_FLAGS_RELEASE=/O2 /Ob2 /DNDEBUG ${LTO_FLAG} ${G}" \
     "-DCMAKE_C_FLAGS_DEBUG=/FS /O0 /Ob0" \
     "-DCMAKE_CXX_FLAGS_DEBUG=/FS /O0 /Ob0" \
     -G Ninja \

@@ -4,7 +4,7 @@
 three runner scripts. Every change is listed here by the reason for it, so that after an upstream sync a failing test can
 be sorted into one of three piles:
 
-1. **The fork behaves differently on purpose.** Update the expectation. Sections A1–A12 list every such behavior, how to
+1. **The fork behaves differently on purpose.** Update the expectation. Sections A1–A13 list every such behavior, how to
    recognize it in a failure, and the fork code that causes it. If a failure matches one of these and the fork code is
    still there, the test is the thing to change.
 2. **The test cannot pass in a mode or build we run.** Skip it in that mode only, with the reason. Section B.
@@ -177,6 +177,21 @@ Rules for an edit to an upstream test:
 - File: `stress/object-assign-many-properties.js`: the copy is asked to be no dictionary up to 129 names (upstream: 512),
   and what a rest copy leaves up to 130 (upstream: every count).
 
+### A13. A synchronous compile of a WebAssembly module runs on the thread that asks for it
+
+- Fork code: `Wasm::Module::completeSync` (`wasm/WasmModule.cpp`). `new WebAssembly.Module()` and `WebAssembly.validate()`
+  do the work of their plan themselves. A plan with work for one thread only (less than `wasmSmallPartialCompileLimit`
+  bytes of functions, or code in an image) does not go to `Wasm::Worklist`. A larger one goes there first, and the threads
+  of the pool compile beside the caller. Upstream enqueues every plan and waits for the pool.
+- Why: the pool of helper threads may have no thread for the plan while another compile runs, and the thread that waits
+  for it cannot end a collection of its heap meanwhile. With upstream's code an empty module waits 8 to 9 s on 2 to 8
+  processors while one large function is optimized.
+- How to recognize it: a test that needs a synchronous compile to take a thread of the pool does not get there. A larger
+  module is compiled by its caller too, whether a thread of the pool comes or not.
+- Files: none is changed. `wasm/stress/shared-helper-thread-pool-sync-compile-during-gc.js` passes as upstream has it, but
+  it no longer holds what it was written for: upstream's synchronous compile waits for the thread that the pool promises
+  the Wasm class, and here the caller compiles the module. The pool's minimums are upstream's code and have no test here.
+
 ---
 
 ## B. The test cannot pass in a mode or build we run: narrowed, not changed
@@ -250,6 +265,11 @@ Not upstream's: a sync neither brings nor changes them. Most are named `stress/b
 | file | what it holds the engine to |
 |---|---|
 | `stress/bun-async-context-propagation.js` | the embedder's async-context slot is captured when a job is scheduled and current while it runs, the jobs of the module loader included (its modules are in `stress/resources/bun-async-context-propagation/`). `jsc` has no synchronous load, no host function that evaluates a module for its caller and no filter of what a load keeps (`VM::asyncContextOfLoadFilter`): those rules of the loader are held by Bun's `test/js/bun/plugin/plugins.test.ts` and `test/aot`. What the AOT run time runs inside a job of the loader, and is no part of that job, is held by `testaot` (`module-programs/imports-in-flight-where-file-of-import-under-async-context-calls-import`) and by Bun's `test/aot` |
+| `wasm/stress/marking-helper-leaves-collection-of-sleeping-agent.js` | a marking helper with nothing to do gives its thread back to the pool of helper threads when its collection has waited `gcHelpersLeaveDelayMS` for a mutator to poll (`SlotVisitor::drainFromShared`): an agent sleeps in `Atomics.wait()` with a collection under way, once with the conn and once behind its collector thread, the pool then runs no helper and is asked for none, a collection of the main heap has helpers, and a module is compiled by more than one thread of the pool. It fails with `--gcHelpersLeaveWhenConductorIsAway=0` |
+| `stress/marking-helper-comes-back-to-its-collection.js` | a helper that left is asked for again where its collection has work (`Collector::recallHelpers`): with `--gcHelpersLeaveDelayMS=0`, a synchronous collection takes more tasks of the pool than it has helpers |
+| `stress/marking-helper-stays-in-its-collection-with-the-leave-off.js` | with `--gcHelpersLeaveWhenConductorIsAway=0` a helper has upstream's lifetime: no task of a helper ends without work, and no collection takes more tasks of the pool than it has helpers |
+| `wasm/stress/sync-module-validation-runs-on-caller.js` | `new WebAssembly.Module()` and `WebAssembly.validate()` take no task of the pool for a module with work for one thread, are through while the only thread that the pool may run is in another compile, leave no plan in the queue of the worklist (`Wasm::Worklist::removeCompletedPlan`), and report the first function that does not validate (A13) |
+| `wasm/stress/rejected-async-compile-keeps-nothing.js` | `WebAssembly.compile()` of a module that does not parse keeps no plan in the worklist (`Wasm::Worklist::enqueue`): 150 rejected modules of 1 MB leave the footprint of the process where it was |
 | `stress/bun-aot-builtins-table.js` | the ahead-of-time compiler's table of built-ins (`Source/JavaScriptCore/aot/builtins/*.builtins.ts`) agrees with the engine. **After a sync that removes, renames, moves or reimplements a built-in that the table knows this fails, and each line it prints names the entry to fix.** |
 | `stress/sort-scratch-double-pivot.js` | double arithmetic in the comparator of an inlined sort stores no double into an Int32 array |
 | `stress/regexp-flat-program-drops-frames-of-empty-turns.js` | the flat program of a regular expression that drops the frames of empty turns (`DropsEmptyTurnFrames` in `yarr/YarrFlatProgramBuilder.cpp`, `matchDroppingFrames` in `yarr/YarrInterpreter.cpp`) answers as the program that keeps them |
@@ -324,7 +344,7 @@ the programs that test ahead-of-time compilation are in Bun's `test/aot`.
 
 ## E. After a sync: a failing test, step by step
 
-1. Does the difference match A1–A12 exactly (same text, same shape)? Check that the fork code named there is still in the
+1. Does the difference match A1–A13 exactly (same text, same shape)? Check that the fork code named there is still in the
    tree, then update the expectation with a `// Bun:` comment and add the file to its list here.
 2. Does it fail only in one mode or only with ASan, for a reason in the test and not the engine (it counts JIT compiles,
    depends on allocation never failing, needs more than 300 s)? Narrow it as in B.
