@@ -243,8 +243,26 @@ private:
     void beginCollectionInEachHeap(GCConductor, CollectionScope, MonotonicTime startTime) WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
     void setUpVisitors(CollectionScope) WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
     static bool startsHelpersLazily() { return Options::runsCompiledImage(); }
-    // Nothing else may give m_helperClient its task, or its demand on the shared pool: the guards and hasStartedHelpers() are here for both.
+    // Nothing else may give m_helperClient its task, or its first demand on the shared pool: the guards and hasStartedHelpers()
+    // are here for both. Behind it the demand changes with m_markingMutex held: a helper that leaves takes it away
+    // (helperWillLeave), recallHelpers() gives it back, and the End phase takes it away for the last time.
     void startHelpers();
+
+    // Whether the collection goes on when a mutator polls (Heap::stopIfNecessary), and not before: the concurrent phase
+    // with the conn on a mutator. Nothing says when that is. A mutator can sleep in Atomics.wait or in a system call with
+    // its heap access. For the helpers, which read it with no lock that a conductor takes: the answer can be out of date.
+    bool waitsForMutatorToPoll() const;
+    // A helper of the shared pool with nothing to do leaves the collection when waitsForMutatorToPoll() for longer than
+    // gcHelpersLeaveDelayMS: its thread is one that every heap and every compiler of the process waits for
+    // (SlotVisitor::drainFromShared). Every site that gives the helpers something to do asks for them again with
+    // recallHelpers(): shared cells, a bonus task.
+    void helperWillLeave(const AbstractLocker&) WTF_REQUIRES_LOCK(m_markingMutex);
+    void recallHelpers(const AbstractLocker&) WTF_REQUIRES_LOCK(m_markingMutex)
+    {
+        if (m_helpersHaveLeft) [[unlikely]]
+            recallHelpersSlow();
+    }
+    void recallHelpersSlow() WTF_REQUIRES_LOCK(m_markingMutex);
     void endCollectionInEachHeap(GCConductor) WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
 
     void stopThePeriphery(GCConductor) WTF_REQUIRES_CAPABILITY(conductorRole);
@@ -269,7 +287,8 @@ private:
     void beginSignpost(CollectionScope, GCConductor) WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
     void endSignpost() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
 
-    void runParallelMarkingHelper();
+    // Returns false for a helper that left the collection (helperWillLeave).
+    bool runParallelMarkingHelper();
 
     // The heaps this Collector's collections cover.
     Vector<Heap*, 1> m_heaps;
@@ -282,6 +301,8 @@ private:
     Condition m_markingConditionVariable;
     Condition m_bonusVisitorTaskConditionVariable;
     bool m_parallelMarkersShouldExit { false };
+    // A helper left, and nothing has asked for the helpers since: the demand on the shared pool is 0.
+    bool m_helpersHaveLeft WTF_GUARDED_BY_LOCK(m_markingMutex) { false };
     Lock m_parallelSlotVisitorLock;
     Lock m_raceMarkStackLock;
     std::atomic<bool> m_hasStartedHelpers { false };
@@ -314,7 +335,8 @@ private:
 
     // The phase machine, stepped once per transition.
     CollectorPhase m_lastPhase { CollectorPhase::NotRunning };
-    CollectorPhase m_currentPhase { CollectorPhase::NotRunning };
+    // Atomic for waitsForMutatorToPoll(). Only a conductor writes it.
+    std::atomic<CollectorPhase> m_currentPhase { CollectorPhase::NotRunning };
     CollectorPhase m_nextPhase { CollectorPhase::NotRunning };
     bool m_threadIsWorking WTF_GUARDED_BY_LOCK(*m_threadLock) { false };
     bool m_threadShouldStop WTF_GUARDED_BY_LOCK(*m_threadLock) { false };
