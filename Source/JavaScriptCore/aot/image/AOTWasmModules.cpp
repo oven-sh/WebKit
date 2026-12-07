@@ -708,8 +708,7 @@ static std::expected<std::unique_ptr<PendingWasmModule>, Wasm::ImageDeclineReaso
         return makeUnexpected(Wasm::ImageDeclineReason::InvalidModule);
     Ref<Wasm::IPIntPlan> plan = adoptRef(*new Wasm::IPIntPlan(vm, Vector<uint8_t>(source), Wasm::CompilerMode::Validation, Wasm::Plan::dontFinalize(), Wasm::IPIntPlan::UsesCodeInImage::No));
     plan->setConventionOfCallees(AOT_OF_TARGET_CPU(Wasm::wasmCallingConvention)());
-    Wasm::ensureWorklist().enqueue(plan.get());
-    plan->waitForCompletion();
+    Wasm::Module::completeSync(plan.get());
     if (plan->failed())
         return makeUnexpected(Wasm::ImageDeclineReason::InvalidModule);
     Ref<Wasm::Module> validated = Wasm::Module::create(plan.get());

@@ -544,6 +544,7 @@ void SlotVisitor::donateKnownParallel(MarkStackArray& from, MarkStackArray& to)
     // Otherwise, assume that a thread will go idle soon, and donate.
     from.donateSomeCellsTo(to);
 
+    collector().recallHelpers(locker);
     if (Collector::startsHelpersLazily()) {
         collector().startHelpers();
         collector().m_markingConditionVariable.notifyOne();
@@ -787,6 +788,12 @@ bool SlotVisitor::didReachTermination()
 
 bool SlotVisitor::didReachTermination(const AbstractLocker& locker)
 {
+#if ASSERT_ENABLED
+    // Every site that shares cells or sets a bonus task asks for the helpers that left (Collector::recallHelpers).
+    assertIsHeld(collector().m_markingMutex);
+    ASSERT(!collector().m_helpersHaveLeft
+        || (collector().m_sharedCollectorMarkStack->isEmpty() && collector().m_sharedMutatorMarkStack->isEmpty() && !collector().m_bonusVisitorTask));
+#endif
     return !collector().m_numberOfActiveParallelMarkers
         && !hasWork(locker);
 }
@@ -879,7 +886,45 @@ NEVER_INLINE SlotVisitor::SharedDrainResult SlotVisitor::drainFromShared(SharedD
                         || collector().m_parallelMarkersShouldExit;
                 };
 
-                collector().m_markingConditionVariable.waitUntil(collector().m_markingMutex, timeout, isReady);
+                // Bun: a helper with nothing to do waits for the conductor, which gives it work or ends the collection. It does
+                // not wait for longer than gcHelpersLeaveDelayMS while the collection goes on only when a mutator polls: that
+                // mutator can sleep for any time, and this thread is one of the pool that every heap and every compiler of
+                // the process shares. The helper gives the thread back, and Collector::recallHelpers() asks for it when there
+                // is work again. Only with no marker active: an active one shares cells again and again, and each time would
+                // have to ask.
+                // Upstream keeps the thread (WebKit/WebKit@a3610f18d878): "GC marking helpers hold their pool thread until the
+                // collection ends, including while parked waiting for marking work, as they held their dedicated thread
+                // before. (Lending a parked helper's capacity to other work was tried and measured neutral to negative: the
+                // timed park it needed made collections slower when many VMs collect at once. Instead, JIT always gets at
+                // least 4 threads, so compiles are not starved during a collection.)" Here no capacity is lent: the task
+                // returns. The one wait with a time limit is that of a helper whose collection can go on at a poll of its
+                // mutator only, and the limit is for the mutator whose thread the system has taken a processor from: a helper
+                // that left at once was not back for the next stop of such a mutator, where more heaps collect than the pool
+                // has threads for.
+                auto canLeave = [&] () -> bool {
+                    locker.assertIsHolding(collector().m_markingMutex);
+                    return Options::gcHelpersLeaveWhenConductorIsAway()
+                        && !Collector::startsHelpersLazily()
+                        && !collector().m_numberOfActiveParallelMarkers
+                        && collector().waitsForMutatorToPoll();
+                };
+
+                for (;;) {
+                    bool isReadyOrCanLeave = collector().m_markingConditionVariable.waitUntil(collector().m_markingMutex, timeout, [&] {
+                        return isReady() || canLeave();
+                    });
+                    if (!isReadyOrCanLeave || isReady())
+                        break;
+
+                    if (collector().m_markingConditionVariable.waitFor(collector().m_markingMutex, Seconds::fromMilliseconds(Options::gcHelpersLeaveDelayMS()), isReady))
+                        break;
+                    // The phase and the conn change with no lock held, so the answer can be another one now: a conductor came,
+                    // and has given no work yet.
+                    if (canLeave()) {
+                        collector().helperWillLeave(locker);
+                        return SharedDrainResult::Left;
+                    }
+                }
 
                 if (collector().m_parallelMarkersShouldExit)
                     return SharedDrainResult::Done;
@@ -967,16 +1012,20 @@ void SlotVisitor::donateAll()
     donateAll(Locker { collector().m_markingMutex });
 }
 
-void SlotVisitor::donateAll(const AbstractLocker&)
+void SlotVisitor::donateAll(const AbstractLocker& locker)
 {
+    assertIsHeld(collector().m_markingMutex);
     forEachMarkStack(
         [&] (MarkStackArray& stack) -> IterationStatus {
             stack.transferTo(correspondingGlobalStack(stack));
             return IterationStatus::Continue;
         });
 
-    if (!collector().hasStartedHelpers() && (!collector().m_sharedCollectorMarkStack->isEmpty() || !collector().m_sharedMutatorMarkStack->isEmpty()))
-        collector().startHelpers();
+    if (!collector().m_sharedCollectorMarkStack->isEmpty() || !collector().m_sharedMutatorMarkStack->isEmpty()) {
+        if (!collector().hasStartedHelpers())
+            collector().startHelpers();
+        collector().recallHelpers(locker);
+    }
     collector().m_markingConditionVariable.notifyAll();
 }
 

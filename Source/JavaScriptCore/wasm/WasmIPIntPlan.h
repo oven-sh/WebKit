@@ -65,6 +65,10 @@ public:
 
     void work() final;
     bool hasCodeInImage() const { return m_moduleInImage; }
+    // Whether more than one thread can have a part of what is left to do. False with the code in an image, where nothing is
+    // left to compile, and where one call of work() takes every function: EntryPlan::compileFunctions() hands out at least
+    // wasmSmallPartialCompileLimit bytes.
+    bool hasWorkForSeveralThreads() const { return hasWork() && !hasCodeInImage() && m_moduleInformation->totalFunctionSize() >= Options::wasmSmallPartialCompileLimit(); }
 
     // BBQ takes the size of its frames from the callees of the plan. With the convention of another processor they must not run.
     void setConventionOfCallees(const WasmCallingConvention& convention) { m_conventionOfCallees = &convention; }
