@@ -1184,4 +1184,116 @@ TEST_F(WTF_URLParser, DotSegmentsInLongPaths)
             "http://host/aaaaaaaaaaaaaaaa/cccccccccccccccc"_s });
 }
 
+static String repeated(StringView string, unsigned count)
+{
+    StringBuilder builder;
+    for (unsigned i = 0; i < count; ++i)
+        builder.append(string);
+    return builder.toString();
+}
+
+TEST_F(WTF_URLParser, OutputThatGrows)
+{
+    // The parser writes a URL that it has to change to a buffer that holds the input and eight characters more, and
+    // 256 characters without an allocation. Percent-encoding makes these URLs longer than both.
+    String eAcute = String::fromLatin1("\xE9");
+    EXPECT_TRUE(eAcute.is8Bit());
+    URL url { makeString("http://host/"_s, repeated(eAcute, 500), "?"_s, repeated(eAcute, 500), "#"_s, repeated(eAcute, 500)) };
+    EXPECT_TRUE(url.isValid());
+    EXPECT_EQ(url.string(), makeString("http://host/"_s, repeated("%C3%A9"_s, 500), "?"_s, repeated("%C3%A9"_s, 500), "#"_s, repeated("%C3%A9"_s, 500)));
+
+    String han = String::fromUTF8("\xE4\xB8\xAD");
+    EXPECT_FALSE(han.is8Bit());
+    url = URL { makeString("http://user"_s, repeated(han, 200), "@host/"_s, repeated(han, 200)) };
+    EXPECT_TRUE(url.isValid());
+    EXPECT_EQ(url.string(), makeString("http://user"_s, repeated("%E4%B8%AD"_s, 200), "@host/"_s, repeated("%E4%B8%AD"_s, 200)));
+
+    url = URL { URL { makeString("http://host/"_s, repeated("a"_s, 2000), "/b"_s) }, makeString("../"_s, repeated(eAcute, 500)) };
+    EXPECT_TRUE(url.isValid());
+    EXPECT_EQ(url.string(), makeString("http://host/"_s, repeated("%C3%A9"_s, 500)));
+}
+
+TEST_F(WTF_URLParser, OutputLimit)
+{
+    // A URL that the parser writes to more than String::MaxLength characters is the null URL. The tests lower the
+    // limit, because the real one needs gigabytes. The limit is for what the parser writes: it holds 256 characters
+    // without an allocation, so the limit here is more than that.
+    struct LimitScope {
+        LimitScope(size_t limit) { WTF::URLParser::setMaximumOutputLengthForTesting(limit); }
+        ~LimitScope() { WTF::URLParser::setMaximumOutputLengthForTesting(String::MaxLength); }
+    };
+    String eAcute = String::fromLatin1("\xE9");
+    String han = String::fromUTF8("\xE4\xB8\xAD");
+    EXPECT_TRUE(eAcute.is8Bit());
+    EXPECT_FALSE(han.is8Bit());
+
+    // "http://h/" and six characters for each U+00E9.
+    constexpr unsigned limit = 9 + 6 * 100;
+    LimitScope scope { limit };
+
+    URL atTheLimit { makeString("http://h/"_s, repeated(eAcute, 100)) };
+    EXPECT_TRUE(atTheLimit.isValid());
+    EXPECT_EQ(atTheLimit.string(), makeString("http://h/"_s, repeated("%C3%A9"_s, 100)));
+    URL oneMore { makeString("http://h/"_s, repeated(eAcute, 100), "a"_s) };
+    EXPECT_TRUE(oneMore.isNull());
+    EXPECT_FALSE(oneMore.isValid());
+
+    // Each part of a URL that the parser can make longer, with both kinds of input string.
+    for (auto& tooLong : { repeated(eAcute, 150), repeated(han, 100) }) {
+        for (auto& [before, after] : std::initializer_list<std::pair<ASCIILiteral, ASCIILiteral>> {
+            { "http://"_s, "@h/"_s },
+            { "http://u:"_s, "@h/"_s },
+            { "http://h/"_s, ""_s },
+            { "http://h/?"_s, ""_s },
+            { "http://h/#"_s, ""_s },
+            { "a:"_s, ""_s },
+            { "a://"_s, "/"_s },
+            { "file://localhost/"_s, ""_s },
+            { "file:///c|/"_s, ""_s },
+            { "http://h/a/"_s, "/../b"_s },
+            { "http://h:80/"_s, ""_s },
+        }) {
+            URL url { makeString(before, tooLong, after) };
+            EXPECT_TRUE(url.isNull()) << before.characters() << " ... " << after.characters();
+            EXPECT_FALSE(url.isValid());
+        }
+
+        URL base { "http://h/p?q#f"_s };
+        EXPECT_TRUE(URL(base, makeString("?"_s, tooLong)).isNull());
+        EXPECT_TRUE(URL(base, makeString("#"_s, tooLong)).isNull());
+        EXPECT_TRUE(URL(base, makeString("x/"_s, tooLong)).isNull());
+
+        URL url { "http://h/p?q#f"_s };
+        url.setQuery(tooLong);
+        EXPECT_TRUE(url.isNull());
+        url = URL { "http://h/p?q#f"_s };
+        url.setFragmentIdentifier(tooLong);
+        EXPECT_TRUE(url.isNull());
+    }
+
+    // A base that does not fit when the parser copies it.
+    URL longBase { makeString("http://h/"_s, repeated("a"_s, 1000), "/b"_s) };
+    EXPECT_TRUE(longBase.isValid());
+    EXPECT_TRUE(URL(longBase, "c"_s).isNull());
+
+    // The buffer cannot hold the part of the input before the first change, and the rest is a port, a path and a query.
+    EXPECT_TRUE(URL(makeString("http://"_s, repeated("a"_s, 1000), ":\t80/b c?d e"_s)).isNull());
+    EXPECT_TRUE(URL(makeString("http://"_s, repeated("a"_s, 1000), ":\t/"_s)).isNull());
+
+    // A URL that the parser does not have to change is not written, so it has no limit here.
+    URL unchanged { makeString("http://h/"_s, repeated("a"_s, 1000)) };
+    EXPECT_TRUE(unchanged.isValid());
+    EXPECT_EQ(unchanged.string().length(), 1009u);
+
+    // A URL that is not valid for what follows the part that does not fit is still not valid, and not the null URL.
+    URL notValid { makeString("http://"_s, repeated(eAcute, 150), "@exa mple/"_s) };
+    EXPECT_FALSE(notValid.isValid());
+    EXPECT_FALSE(notValid.isNull());
+
+    // The host is read back from the buffer to see if it ends in a number. After the user name did not fit, the
+    // buffer does not hold the host, and the end of the user name must not be taken for it.
+    EXPECT_TRUE(URL(makeString("http://"_s, repeated(eAcute, 150), "@9s\t/"_s)).isNull());
+    EXPECT_TRUE(URL(makeString("http://"_s, repeated(eAcute, 150), "%39@h.x\t/"_s)).isNull());
+}
+
 } // namespace TestWebKitAPI
