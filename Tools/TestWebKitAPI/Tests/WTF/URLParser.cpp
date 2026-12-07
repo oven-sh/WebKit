@@ -1184,4 +1184,242 @@ TEST_F(WTF_URLParser, DotSegmentsInLongPaths)
             "http://host/aaaaaaaaaaaaaaaa/cccccccccccccccc"_s });
 }
 
+static String repeated(StringView string, unsigned count)
+{
+    StringBuilder builder;
+    for (unsigned i = 0; i < count; ++i)
+        builder.append(string);
+    return builder.toString();
+}
+
+static String sixteenBit(const String& string)
+{
+    std::span<char16_t> characters;
+    auto result = String::createUninitialized(string.length(), characters);
+    for (unsigned i = 0; i < string.length(); ++i)
+        characters[i] = string[i];
+    return result;
+}
+
+struct OutputLimitScope {
+    OutputLimitScope(size_t limit) { WTF::URLParser::setMaximumOutputLengthForTesting(limit); }
+    ~OutputLimitScope() { WTF::URLParser::setMaximumOutputLengthForTesting(String::MaxLength); }
+};
+
+TEST_F(WTF_URLParser, OutputThatGrows)
+{
+    // The parser writes a URL that it has to change to a buffer that holds the input and eight characters more, and
+    // 256 characters without an allocation. Percent-encoding makes these URLs longer than both.
+    String eAcute = String::fromLatin1("\xE9");
+    EXPECT_TRUE(eAcute.is8Bit());
+    URL url { makeString("http://host/"_s, repeated(eAcute, 500), "?"_s, repeated(eAcute, 500), "#"_s, repeated(eAcute, 500)) };
+    EXPECT_TRUE(url.isValid());
+    EXPECT_EQ(url.string(), makeString("http://host/"_s, repeated("%C3%A9"_s, 500), "?"_s, repeated("%C3%A9"_s, 500), "#"_s, repeated("%C3%A9"_s, 500)));
+
+    String han = String::fromUTF8("\xE4\xB8\xAD");
+    EXPECT_FALSE(han.is8Bit());
+    url = URL { makeString("http://user"_s, repeated(han, 200), "@host/"_s, repeated(han, 200)) };
+    EXPECT_TRUE(url.isValid());
+    EXPECT_EQ(url.string(), makeString("http://user"_s, repeated("%E4%B8%AD"_s, 200), "@host/"_s, repeated("%E4%B8%AD"_s, 200)));
+
+    url = URL { URL { makeString("http://host/"_s, repeated("a"_s, 2000), "/b"_s) }, makeString("../"_s, repeated(eAcute, 500)) };
+    EXPECT_TRUE(url.isValid());
+    EXPECT_EQ(url.string(), makeString("http://host/"_s, repeated("%C3%A9"_s, 500)));
+
+    // One character at a time past the 256 characters.
+    url = URL { makeString("http://h/"_s, repeated(eAcute, 41), "a?b#c"_s) };
+    EXPECT_EQ(url.string(), makeString("http://h/"_s, repeated("%C3%A9"_s, 41), "a?b#c"_s));
+
+    // Past them with a run of characters that the parser does not change, and with a host that it lowercases.
+    url = URL { makeString("http://h/"_s, repeated(han, 27), repeated("a"_s, 40)) };
+    EXPECT_EQ(url.string(), makeString("http://h/"_s, repeated("%E4%B8%AD"_s, 27), repeated("a"_s, 40)));
+    url = URL { makeString("http://"_s, repeated(eAcute, 41), "@EXAMPLE.COM/"_s) };
+    EXPECT_EQ(url.string(), makeString("http://"_s, repeated("%C3%A9"_s, 41), "@example.com/"_s));
+
+    // setPath() leaves a space for the parser, which writes three characters for it.
+    for (unsigned count = 80; count < 140; ++count) {
+        URL withPath { "http://h/?q#f"_s };
+        withPath.setPath(repeated(" "_s, count));
+        EXPECT_EQ(withPath.string(), makeString("http://h/"_s, repeated("%20"_s, count), "?q#f"_s)) << count;
+    }
+}
+
+TEST_F(WTF_URLParser, OutputLimit)
+{
+    // A URL that the parser writes to more than String::MaxLength characters is the null URL. The tests lower the
+    // limit, because the real one needs gigabytes. The limit is for what the parser writes: it holds 256 characters
+    // without an allocation, so the limit here is more than that.
+    String eAcute = String::fromLatin1("\xE9");
+    String han = String::fromUTF8("\xE4\xB8\xAD");
+    EXPECT_TRUE(eAcute.is8Bit());
+    EXPECT_FALSE(han.is8Bit());
+
+    // "http://h/" and six characters for each U+00E9.
+    constexpr unsigned limit = 9 + 6 * 100;
+    OutputLimitScope scope { limit };
+
+    URL atTheLimit { makeString("http://h/"_s, repeated(eAcute, 100)) };
+    EXPECT_TRUE(atTheLimit.isValid());
+    EXPECT_EQ(atTheLimit.string(), makeString("http://h/"_s, repeated("%C3%A9"_s, 100)));
+    URL oneMore { makeString("http://h/"_s, repeated(eAcute, 100), "a"_s) };
+    EXPECT_TRUE(oneMore.isNull());
+    EXPECT_FALSE(oneMore.isValid());
+
+    // Each part of a URL that the parser can make longer, with both kinds of input string.
+    for (auto& tooLong : { repeated(eAcute, 150), repeated(han, 100) }) {
+        for (auto& [before, after] : std::initializer_list<std::pair<ASCIILiteral, ASCIILiteral>> {
+            { "http://"_s, "@h/"_s },
+            { "http://u:"_s, "@h/"_s },
+            { "http://h/"_s, ""_s },
+            { "http://h/?"_s, ""_s },
+            { "http://h/#"_s, ""_s },
+            { "a:"_s, ""_s },
+            { "a://"_s, "/"_s },
+            { "file://localhost/"_s, ""_s },
+            { "file:///c|/"_s, ""_s },
+            { "http://h/a/"_s, "/../b"_s },
+            { "http://h:80/"_s, ""_s },
+        }) {
+            URL url { makeString(before, tooLong, after) };
+            EXPECT_TRUE(url.isNull()) << before.characters() << " ... " << after.characters();
+            EXPECT_FALSE(url.isValid());
+        }
+
+        URL base { "http://h/p?q#f"_s };
+        EXPECT_TRUE(URL(base, makeString("?"_s, tooLong)).isNull());
+        EXPECT_TRUE(URL(base, makeString("#"_s, tooLong)).isNull());
+        EXPECT_TRUE(URL(base, makeString("x/"_s, tooLong)).isNull());
+
+        URL url { "http://h/p?q#f"_s };
+        url.setQuery(tooLong);
+        EXPECT_TRUE(url.isNull());
+        url = URL { "http://h/p?q#f"_s };
+        url.setFragmentIdentifier(tooLong);
+        EXPECT_TRUE(url.isNull());
+    }
+
+    // A base that does not fit when the parser copies it.
+    URL longBase { makeString("http://h/"_s, repeated("a"_s, 1000), "/b"_s) };
+    EXPECT_TRUE(longBase.isValid());
+    EXPECT_TRUE(URL(longBase, "c"_s).isNull());
+
+    // The buffer cannot hold the part of the input before the first change, and the rest is a port, a path and a query.
+    EXPECT_TRUE(URL(makeString("http://"_s, repeated("a"_s, 1000), ":\t80/b c?d e"_s)).isNull());
+    EXPECT_TRUE(URL(makeString("http://"_s, repeated("a"_s, 1000), ":\t/"_s)).isNull());
+
+    // A URL that the parser does not have to change is not written, so it has no limit here.
+    URL unchanged { makeString("http://h/"_s, repeated("a"_s, 1000)) };
+    EXPECT_TRUE(unchanged.isValid());
+    EXPECT_EQ(unchanged.string().length(), 1009u);
+
+    // A URL that is not valid for what follows the part that does not fit is still not valid, and not the null URL.
+    URL notValid { makeString("http://"_s, repeated(eAcute, 150), "@exa mple/"_s) };
+    EXPECT_FALSE(notValid.isValid());
+    EXPECT_FALSE(notValid.isNull());
+
+    // The host is read back from the buffer to see if it ends in a number. After the user name did not fit, the
+    // buffer does not hold the host, and the end of the user name must not be taken for it.
+    EXPECT_TRUE(URL(makeString("http://"_s, repeated(eAcute, 150), "@9s\t/"_s)).isNull());
+    EXPECT_TRUE(URL(makeString("http://"_s, repeated(eAcute, 150), "%39@h.x\t/"_s)).isNull());
+
+    // "/.y/" and 700 "a" do not fit, so the parser has no position in the buffer for the last "/" of the path, and
+    // ".." has nothing to go back to. The search for a "/" from that position took 2^32 steps.
+    EXPECT_TRUE(URL(makeString("http://h/"_s, repeated(eAcute, 50), "/.y/"_s, repeated("a"_s, 700), "\t.."_s)).isNull());
+    EXPECT_TRUE(URL(makeString("http://h/"_s, repeated(han, 30), "/.y/"_s, repeated("a"_s, 700), "\t../b"_s)).isNull());
+
+    // Only a run of characters that the parser does not change is too long, in a 16-bit string.
+    EXPECT_TRUE(URL(makeString("http://h/"_s, han, repeated("a"_s, 1000))).isNull());
+    EXPECT_TRUE(URL(makeString("http://h/"_s, repeated(han, 66), "/"_s, repeated("c"_s, 10))).isNull());
+    URL runThatFits { makeString("http://h/"_s, repeated(han, 65), "/"_s, repeated("c"_s, 10)) };
+    EXPECT_EQ(runThatFits.string(), makeString("http://h/"_s, repeated("%E4%B8%AD"_s, 65), "/"_s, repeated("c"_s, 10)));
+
+    // The part of a 16-bit string before the first change is too long.
+    EXPECT_TRUE(URL(sixteenBit(makeString("http://h/"_s, repeated("a"_s, 1000), "/.."_s))).isNull());
+
+    // A host and a scheme that the parser lowercases.
+    String upperCaseHost = makeString("http://h"_s, repeated("A"_s, 700), "/"_s);
+    EXPECT_TRUE(URL(upperCaseHost).isNull());
+    EXPECT_TRUE(URL(sixteenBit(upperCaseHost)).isNull());
+    EXPECT_TRUE(URL(makeString("a"_s, repeated("B"_s, 700), ":x"_s)).isNull());
+
+    // The buffer holds only "http" of this scheme, which is not the scheme of the URL.
+    EXPECT_TRUE(URL(makeString("http"_s, repeated("A"_s, 700), "://"_s)).isNull());
+    EXPECT_TRUE(URL(makeString("file"_s, repeated("A"_s, 700), "://u:p@h/"_s)).isNull());
+
+    // The setters that give the parser something to change.
+    URL url { "http://h/p?q#f"_s };
+    url.setPath(repeated(" "_s, 400));
+    EXPECT_TRUE(url.isNull());
+    url = URL { "http://h/p?q#f"_s };
+    EXPECT_FALSE(url.setHost(repeated("A"_s, 700)));
+    EXPECT_TRUE(url.isNull());
+    url = URL { "http://h/p?q#f"_s };
+    url.setHostAndPort(makeString(repeated("A"_s, 700), ":81"_s));
+    EXPECT_TRUE(url.isNull());
+    url = URL { "http://h/p?q#f"_s };
+    url.setHostAndPort(makeString(repeated("a"_s, 700), ":80"_s));
+    EXPECT_TRUE(url.isNull());
+    url = URL { "foo://h/"_s };
+    url.setHost(repeated(eAcute, 150));
+    EXPECT_TRUE(url.isNull());
+}
+
+TEST_F(WTF_URLParser, OutputLimitAfterARun)
+{
+    // A run that the buffer has to grow for, then each sequence of up to three of the tokens, with the limit one
+    // character under and two over what the run needs. A URL under a limit is the null URL or the URL that it is
+    // without the limit. It is not "not valid" unless it is that without the limit too.
+    static constexpr std::array heads { "http://h/"_s, "HTTP://h/"_s, "http://u@h/x/"_s, "file:///"_s, "foo://h/"_s, "http://"_s, "a"_s };
+    static constexpr std::array tokens { "/"_s, "."_s, ".."_s, "\t"_s, "?"_s, "#"_s, "@"_s, ":"_s, "9"_s, "%2e"_s, "\\"_s };
+    const std::array runs { repeated("a"_s, 300), repeated("A"_s, 300), repeated("%41"_s, 100), repeated(" "_s, 100), repeated(String::fromLatin1("\xE9"), 50) };
+
+    unsigned valid = 0;
+    unsigned null = 0;
+    unsigned notValid = 0;
+    auto check = [&](const String& input, size_t limit) {
+        URL withoutLimit { input };
+        OutputLimitScope scope { limit };
+        URL withLimit { input };
+        if (withLimit.isValid()) {
+            ++valid;
+            EXPECT_TRUE(withoutLimit.isValid() && withLimit.string() == withoutLimit.string()) << input << " with the limit " << limit;
+        } else if (withLimit.isNull()) {
+            ++null;
+            EXPECT_FALSE(withoutLimit.isValid() && withoutLimit.string() == input) << input << " with the limit " << limit;
+        } else {
+            ++notValid;
+            EXPECT_FALSE(withoutLimit.isValid()) << input << " with the limit " << limit;
+        }
+    };
+
+    for (auto head : heads) {
+        for (auto& run : runs) {
+            String start = makeString(head, run);
+            URL startURL { start };
+            size_t needed = startURL.isValid() ? startURL.string().length() : start.length();
+            auto checkTail = [&](const String& tail, bool alsoSixteenBit) {
+                String input = makeString(start, tail);
+                for (size_t limit : { needed - 1, needed + 2 }) {
+                    check(input, limit);
+                    if (alsoSixteenBit)
+                        check(sixteenBit(input), limit);
+                }
+            };
+            checkTail(emptyString(), true);
+            for (auto first : tokens) {
+                checkTail(first, true);
+                for (auto second : tokens) {
+                    checkTail(makeString(first, second), true);
+                    for (auto third : tokens)
+                        checkTail(makeString(first, second, third), false);
+                }
+            }
+        }
+    }
+    // Each kind of result is there.
+    EXPECT_GT(valid, 1000u);
+    EXPECT_GT(null, 1000u);
+    EXPECT_GT(notValid, 1000u);
+}
+
 } // namespace TestWebKitAPI

@@ -58,6 +58,9 @@ public:
     WTF_EXPORT_PRIVATE static std::optional<KeyValuePair<String, String>> parseQueryNameAndValue(StringView);
     WTF_EXPORT_PRIVATE static String serialize(const URLEncodedForm&);
 
+    // The most characters that the parser writes for a URL. String::MaxLength, unless a test lowers it.
+    WTF_EXPORT_PRIVATE static void setMaximumOutputLengthForTesting(size_t);
+
     NODELETE WTF_EXPORT_PRIVATE static bool isSpecialScheme(StringView);
     WTF_EXPORT_PRIVATE static std::optional<String> maybeCanonicalizeScheme(StringView scheme);
 
@@ -74,8 +77,53 @@ private:
 
     friend class URL;
 
+    // The URL as the parser writes it after its first syntax violation. It holds at most as many characters as a
+    // String. A character that does not fit, or that there is no memory for, is dropped: takeString() then gives the
+    // null string, and the result is the null URL. After a character is dropped, a position that the parser worked out
+    // from what it wrote can be past the end, so the reads take any position then. They have the names that Vector
+    // has for them.
+    class OutputBuffer {
+    public:
+        size_t size() const { return m_characters.size(); }
+        bool isEmpty() const { return m_characters.isEmpty(); }
+        bool hasOverflowed() const { return m_hasOverflowed; }
+
+        void reserveCapacity(size_t);
+        void append(Latin1Character);
+        void append(Latin1Character, Latin1Character, Latin1Character);
+        void append(std::span<const Latin1Character>);
+        void append(std::span<const char16_t>);
+        // For the caller to write to. Empty if that many characters do not fit.
+        std::span<Latin1Character> appendUninitialized(size_t);
+
+        Latin1Character operator[](size_t position) const
+        {
+            if (position < m_characters.size()) [[likely]]
+                return m_characters[position];
+            RELEASE_ASSERT(m_hasOverflowed);
+            return 0;
+        }
+        Latin1Character last() const { return m_characters.last(); }
+        // Empty if not all of it is in the buffer.
+        std::span<const Latin1Character> subspan(size_t start, size_t length) const;
+        void shrink(size_t);
+        void removeAt(size_t position, size_t length);
+        String takeString();
+
+    private:
+        bool hasRoomFor(size_t length) const { return m_characters.size() + length <= m_characters.capacity(); }
+        bool reserveWhenFull(size_t);
+        void reserveCapacitySlow(size_t);
+        void appendWhenFull(Latin1Character);
+        void appendWhenFull(Latin1Character, Latin1Character, Latin1Character);
+        void appendWhenFull(std::span<const Latin1Character>);
+
+        Vector<Latin1Character, 256> m_characters;
+        bool m_hasOverflowed { false };
+    };
+
     URL& m_url;
-    Vector<Latin1Character, 256> m_asciiBuffer;
+    OutputBuffer m_asciiBuffer;
     bool m_urlIsSpecial { false };
     bool m_urlIsFile { false };
     bool m_hostHasPercentOrNonASCII { false };
