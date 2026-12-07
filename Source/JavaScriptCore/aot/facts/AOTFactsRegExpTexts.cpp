@@ -18,6 +18,7 @@
 #include "AOTRegExpRecord.h"
 #include "AOTRuntimeHooks.h"
 #include "AOTSort.h"
+#include "AOTTarget.h"
 #include "AOTThinSummary.h"
 #include "Collector.h"
 #include "ErrorInstance.h"
@@ -3550,6 +3551,7 @@ void workOutRegExpTexts(const Program& program, const BodyIndexTable& bodies, co
     if (functions.isEmpty())
         return;
     RuntimeHooks::NoHelperThreadsScope noHelperThreads;
+    TargetScope target(thisRuntimeAsTarget);
     RefPtr<VM> vm = VM::create(HeapType::Large);
     {
         JSLockHolder locker(*vm);

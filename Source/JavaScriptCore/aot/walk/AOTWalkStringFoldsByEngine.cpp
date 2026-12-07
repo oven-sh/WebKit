@@ -13,6 +13,7 @@
 #include "AOTRuntimeHooks.h"
 #include "AOTScratchRealm.h"
 #include "AOTStringTable.h"
+#include "AOTTarget.h"
 #include "AOTTypeArena.h"
 #include "Collector.h"
 #include "JSCInlines.h"
@@ -96,6 +97,7 @@ JSValue ScratchRealm::toJSValue(const TypeArena& types, const Operand& operand)
 
 std::optional<ScratchRealm::Answer> ScratchRealm::call(const TypeArena& types, BuiltinID function, const Operand& receiver, std::span<const Operand> arguments)
 {
+    TargetScope target(thisRuntimeAsTarget);
     makeAtFirstQuestion();
     VM& vm = *m_vm;
     JSLockHolder locker(vm);

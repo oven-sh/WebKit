@@ -48,7 +48,6 @@
 #include "WasmToJS.h"
 #include "WasmTypeDefinition.h"
 #include "WasmTypeDefinitionInlines.h"
-#include "WasmWorklist.h"
 #include <algorithm>
 #include <array>
 #include <limits>
@@ -702,24 +701,33 @@ struct WasmFunctionTask {
 
 }
 
-static std::expected<std::unique_ptr<PendingWasmModule>, Wasm::ImageDeclineReason> prepareWasmModule(VM& vm, std::span<const uint8_t> source, SourceLocation location)
+static std::expected<std::unique_ptr<PendingWasmModule>, Wasm::ImageDeclineReason> validateWasmModule(VM& vm, std::span<const uint8_t> source, const Wasm::WasmCallingConvention& conventionOfTarget)
 {
-    if (source.size() > Wasm::maxModuleSize)
-        return makeUnexpected(Wasm::ImageDeclineReason::InvalidModule);
+    TargetScope target(thisRuntimeAsTarget);
     Ref<Wasm::IPIntPlan> plan = adoptRef(*new Wasm::IPIntPlan(vm, Vector<uint8_t>(source), Wasm::CompilerMode::Validation, Wasm::Plan::dontFinalize(), Wasm::IPIntPlan::UsesCodeInImage::No));
-    plan->setConventionOfCallees(AOT_OF_TARGET_CPU(Wasm::wasmCallingConvention)());
+    plan->setConventionOfCallees(conventionOfTarget);
     Wasm::Module::completeSync(plan.get());
     if (plan->failed())
         return makeUnexpected(Wasm::ImageDeclineReason::InvalidModule);
     Ref<Wasm::Module> validated = Wasm::Module::create(plan.get());
-    size_t numberOfFunctions = validated->moduleInformation().internalFunctionCount();
-    if (!numberOfFunctions)
+    if (!validated->moduleInformation().internalFunctionCount())
         return makeUnexpected(Wasm::ImageDeclineReason::None);
     Ref<Wasm::CalleeGroup> group = validated->compileSync(vm, MemoryMode::BoundsChecking);
     if (!group->runnable())
         return makeUnexpected(Wasm::ImageDeclineReason::InvalidModule);
+    return std::unique_ptr<PendingWasmModule> { new PendingWasmModule { { WTF::move(validated), WTF::move(group) } } };
+}
 
-    std::unique_ptr<PendingWasmModule> module { new PendingWasmModule { { WTF::move(validated), WTF::move(group) } } };
+static std::expected<std::unique_ptr<PendingWasmModule>, Wasm::ImageDeclineReason> prepareWasmModule(VM& vm, std::span<const uint8_t> source, SourceLocation location)
+{
+    if (source.size() > Wasm::maxModuleSize)
+        return makeUnexpected(Wasm::ImageDeclineReason::InvalidModule);
+    auto validated = validateWasmModule(vm, source, AOT_OF_TARGET_CPU(Wasm::wasmCallingConvention)());
+    if (!validated)
+        return validated;
+
+    std::unique_ptr<PendingWasmModule> module = WTF::move(*validated);
+    size_t numberOfFunctions = module->compiler.info.internalFunctionCount();
     module->compiler.numberTypes();
     module->location = location;
     module->code.digest = Wasm::CodeInImage::digestOf(source);
@@ -1295,7 +1303,13 @@ struct WasmModuleSet final : EarlyWasmModules {
         numberCompiled = pendingModules.size();
     }
 
-    RefPtr<VM> vm { VM::create(HeapType::Small) };
+    static Ref<VM> createVM()
+    {
+        TargetScope target(thisRuntimeAsTarget);
+        return VM::create(HeapType::Small);
+    }
+
+    RefPtr<VM> vm { createVM() };
     Vector<KnownModule> modules;
     Vector<std::unique_ptr<PendingWasmModule>> pendingModules;
     Vector<std::optional<Wasm::ModuleForImage>> finishedModules;
