@@ -1217,9 +1217,7 @@ ModuleEvaluationPlan planModuleEvaluation(const Program& program, const Facts& f
         switch (site.kind) {
         case FoundModuleSiteKind::Bare:
         case FoundModuleSiteKind::Late:
-            if (!planner.isCalledWhereRequired.quickGet(site.target.index()))
-                plan.modulesWhosePathNoSiteNames.quickClear(site.target.index());
-            else
+            if (planner.isCalledWhereRequired.quickGet(site.target.index()))
                 statistics.count(StatisticID::RequireSitesBound);
             break;
         case FoundModuleSiteKind::Record:
