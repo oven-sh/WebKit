@@ -5,7 +5,7 @@ import { parseArgs } from "node:util";
 const listFile = "aot/runtime/AOTLateStores.txt";
 const stampFile = "AOTLateStoresChecked.h";
 const foldersOfTheEngine = ["builtins", "object", "runtime"];
-const ownFileOfTheBindings = /^Bun(?:AOT|Compiled|WithoutAOT)\w*\.(?:cpp|h)$/;
+const ownFileOfTheBindings = /^Bun(?:AOT|Compiled)\w*\.(?:cpp|h)$/;
 const prefixOfTheBindings = "bindings/";
 
 const lateStore = "late store";
