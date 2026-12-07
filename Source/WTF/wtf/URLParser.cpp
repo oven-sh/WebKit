@@ -1538,6 +1538,9 @@ bool URLParser::shouldPopPath(unsigned newPathAfterLastSlash)
 void URLParser::popPath()
 {
     ASSERT(m_didSeeSyntaxViolation);
+    // The buffer does not hold all of the path after an overflow, and m_pathAfterLastSlash can be any number then.
+    if (m_asciiBuffer.hasOverflowed()) [[unlikely]]
+        return;
     if (m_url.m_pathAfterLastSlash > m_url.m_hostEnd + m_url.m_portLength + 1) {
         auto newPathAfterLastSlash = m_url.m_pathAfterLastSlash - 1;
         if (m_asciiBuffer.at(newPathAfterLastSlash) == '/')

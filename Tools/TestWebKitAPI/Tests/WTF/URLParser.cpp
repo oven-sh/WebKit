@@ -1294,6 +1294,11 @@ TEST_F(WTF_URLParser, OutputLimit)
     // buffer does not hold the host, and the end of the user name must not be taken for it.
     EXPECT_TRUE(URL(makeString("http://"_s, repeated(eAcute, 150), "@9s\t/"_s)).isNull());
     EXPECT_TRUE(URL(makeString("http://"_s, repeated(eAcute, 150), "%39@h.x\t/"_s)).isNull());
+
+    // "/.y/" and 700 "a" do not fit, so the parser has no position in the buffer for the last "/" of the path, and
+    // ".." has nothing to go back to. The search for a "/" from that position took 2^32 steps.
+    EXPECT_TRUE(URL(makeString("http://h/"_s, repeated(eAcute, 50), "/.y/"_s, repeated("a"_s, 700), "\t.."_s)).isNull());
+    EXPECT_TRUE(URL(makeString("http://h/"_s, repeated(han, 30), "/.y/"_s, repeated("a"_s, 700), "\t../b"_s)).isNull());
 }
 
 } // namespace TestWebKitAPI
