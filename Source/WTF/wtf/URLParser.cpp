@@ -1568,10 +1568,14 @@ URLParser::URLParser(URL& result, String&& input, const URL& base, const URLText
 #if ASSERT_ENABLED
     if (!m_didSeeSyntaxViolation) {
         // Force a syntax violation at the beginning to make sure we get the same result.
-        URL parsed;
-        URLParser parser(parsed, makeString(' ', inputString), base, nonUTF8QueryEncoding);
-        if (parsed.isValid())
-            ASSERT(allValuesEqual(parsed, m_url));
+        // An input that is already String::MaxLength long has no room for the space, and tryMakeString returns a null String for it.
+        String inputStringWithLeadingSpace = tryMakeString(' ', inputString);
+        if (!inputStringWithLeadingSpace.isNull()) {
+            URL parsed;
+            URLParser parser(parsed, WTF::move(inputStringWithLeadingSpace), base, nonUTF8QueryEncoding);
+            if (parsed.isValid())
+                ASSERT(allValuesEqual(parsed, m_url));
+        }
     }
 #endif // ASSERT_ENABLED
 
@@ -1735,7 +1739,11 @@ void URLParser::parse(std::span<const CharacterType> input, const URL& base, con
             m_didSeeSyntaxViolation = true;
             size_t length = p - inputBegin;
             std::span<Latin1Character> buffer;
-            m_url.m_string = StringImpl::createUninitialized(length + 1, buffer);
+            m_url.m_string = String::tryCreateUninitialized(length + 1, buffer);
+            if (m_url.m_string.isNull()) [[unlikely]] {
+                m_url.invalidate();
+                return;
+            }
             StringImpl::copyCharacters(buffer, std::span(inputBegin, p));
             buffer[length] = '/';
             m_url.m_pathAfterLastSlash = length + 1;
@@ -3399,8 +3407,12 @@ bool URLParser::needsNonSpecialDotSlash() const
 void URLParser::addNonSpecialDotSlash()
 {
     auto oldPathStart = m_url.m_hostEnd + m_url.m_portLength;
-    auto& oldString = m_url.m_string;
-    m_url.m_string = makeString(StringView(oldString).left(oldPathStart + 1), "./"_s, StringView(oldString).substring(oldPathStart + 1));
+    auto oldString = std::exchange(m_url.m_string, { });
+    m_url.m_string = tryMakeString(StringView(oldString).left(oldPathStart + 1), "./"_s, StringView(oldString).substring(oldPathStart + 1));
+    if (m_url.m_string.isNull()) [[unlikely]] {
+        m_url.invalidate();
+        return;
+    }
     m_url.m_pathAfterLastSlash += 2;
     m_url.m_pathEnd += 2;
     m_url.m_queryEnd += 2;
