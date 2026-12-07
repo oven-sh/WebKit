@@ -297,31 +297,20 @@ static void forEachPieceOfModulePath(std::span<const uint8_t> path, NOESCAPE con
     }
 }
 
-static bool unseenCodeMayNameFilesOfProgram(const Typed::Facts& facts)
+static bool mayBeNamedByNumber(const Typed::Program& program, const Typed::Module& module)
 {
-    for (const auto& record : facts.unseenCode()) {
-        using Cause = decltype(record.cause);
-        if (record.builtin != Wire::none && record.witness.function == Wire::none)
-            continue;
-        switch (record.cause) {
-        case Cause::EvaluatesText:
-        case Cause::RunsMachineCode:
-            continue;
-        case Cause::LoadsModuleByName:
-            if (record.builtin != Wire::none)
-                return true;
-            continue;
-        case Cause::Unknown:
-        case Cause::ImportsUncompiledModule:
-        case Cause::RunsUnseenCode:
-        case Cause::OptionAdmitsCode:
-        case Cause::FlowResultDisabled:
-        case Cause::LoadsCodeByName:
-            return true;
-        }
-        RELEASE_ASSERT_NOT_REACHED();
+    switch (module.kind) {
+    case ModuleKind::SourceText:
+    case ModuleKind::CommonJs:
+        return true;
+    case ModuleKind::Data:
+        return !module.typeAttribute && !std::ranges::contains(program.string(module.path), '?');
+    case ModuleKind::RuntimeSource:
+    case ModuleKind::Runtime:
+    case ModuleKind::External:
+        return false;
     }
-    return false;
+    RELEASE_ASSERT_NOT_REACHED();
 }
 
 void hidePathsOfModules(Typed::Program& program, const Typed::Facts& facts, const Typed::Plan& plan, const BuildContext& build)
@@ -329,15 +318,8 @@ void hidePathsOfModules(Typed::Program& program, const Typed::Facts& facts, cons
     using Typed::ModuleFlags;
     if (!build.options().obfuscates())
         return;
-    if (unseenCodeMayNameFilesOfProgram(facts))
-        return;
-    const BuiltinTable& builtins = program.builtins();
-    for (const BuiltinMarkedEntry& resolver : builtins.marked(BuiltinMark::AnswersWithPathOfModule)) {
-        if (facts.isUsedByOperation(resolver.builtin) || facts.isUsedByOperation(builtins.canonicalID(resolver.builtin)))
-            return;
-    }
 
-    Typed::BitVector isRead = Typed::modulesThatHostAsksFor(program, true);
+    Typed::BitVector isRead = Typed::modulesThatHostAsksFor(program);
     auto read = [&](ModuleID module) {
         if (module)
             isRead.quickSet(module.index());
@@ -359,7 +341,7 @@ void hidePathsOfModules(Typed::Program& program, const Typed::Facts& facts, cons
     };
     for (uint32_t index = 0; index < program.modules.size(); ++index) {
         Typed::Module& module = program.modules[index];
-        if (isRead.quickGet(index) || module.kind != ModuleKind::SourceText || module.flags.containsAny(isKnownByPath) || module.exposesGlobalObject)
+        if (isRead.quickGet(index) || !mayBeNamedByNumber(program, module) || module.flags.containsAny(isKnownByPath))
             continue;
         if (facts.isPathReadByOperation(ModuleID(index)))
             continue;
