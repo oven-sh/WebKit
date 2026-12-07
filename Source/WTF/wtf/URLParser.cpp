@@ -787,8 +787,16 @@ NEVER_INLINE bool URLParser::OutputBuffer::reserveWhenFull(size_t length)
     if (m_hasOverflowed)
         return false;
     size_t newSize = m_characters.size() + length;
-    if (newSize <= maximumOutputLength && m_characters.tryReserveCapacity(std::min(std::max(newSize, VectorBufferMalloc::nextCapacity(m_characters.capacity())), maximumOutputLength)))
-        return true;
+    if (newSize <= maximumOutputLength) {
+        size_t capacity = m_characters.capacity();
+#if !OS(WINDOWS)
+        // A large buffer takes one step to the limit, not steps of a half: a page that is not written to takes no memory.
+        if (capacity >= 64 * MB && m_characters.tryReserveCapacity(maximumOutputLength))
+            return true;
+#endif
+        if (m_characters.tryReserveCapacity(std::min(std::max(newSize, VectorBufferMalloc::nextCapacity(capacity)), maximumOutputLength)))
+            return true;
+    }
     m_hasOverflowed = true;
     return false;
 }
