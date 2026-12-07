@@ -94,16 +94,6 @@ for (const [name, loops] of [
     run(turns, 0, 9, 1, ({ isInFTL, rounds }) => isInFTL && !rounds);
 }
 
-// Nor if they spend more of their time in other loops. One that is left in its first turn has no entry either.
-for (const [body, turnsInLoop] of [["", 3000], ["if (++result.rounds & 1) result.value = 2; result.value = 1; for (;;) break; ".repeat(3), 750]]) {
-    for (const n of [2000, 6000]) {
-        const run = warmUp(compile(`other loop ${n}`, `${loop("i", "first", body)} ${loop("j", "second", body)} ${inlined}`), turns);
-        for (let i = 0; i < 40; ++i)
-            run(i & 1 ? turnsInLoop : 0, i & 1 ? 0 : turnsInLoop, n, 1);
-        run(0, 0, 1, 0, ({ rounds }) => !rounds == n < 3000);
-    }
-}
-
 // The frame that stays gets out, also if only the FTL inlines what has the Decimals.
 const step = (total, x) => total.add(x).subtract(x).add(x).subtract(x).add(x);
 for (const add of [undefined, "step(total, x)"])

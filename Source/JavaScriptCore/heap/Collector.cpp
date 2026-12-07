@@ -140,8 +140,8 @@ public:
 
     TaskResult runOneTask() final
     {
-        m_collector.runParallelMarkingHelper();
-        return TaskResult::Ran;
+        // A helper that leaves has taken the demand away first (Collector::helperWillLeave).
+        return m_collector.runParallelMarkingHelper() ? TaskResult::Ran : TaskResult::NoWork;
     }
 
 private:
@@ -448,7 +448,7 @@ auto Collector::runCurrentPhase(GCConductor conn, CurrentThreadState* conducting
     }
 
     bool result = false;
-    switch (m_currentPhase) {
+    switch (m_currentPhase.load(std::memory_order_relaxed)) {
     case CollectorPhase::NotRunning:
         result = runNotRunningPhase(conn);
         break;
@@ -657,6 +657,7 @@ void Collector::startHelpers()
     WTF::switchOn(m_helperClient,
         [&](ParallelHelperClient& client) {
             client.setFunction([this] {
+                // A helper of this pool does not leave: SlotVisitor::drainFromShared.
                 runParallelMarkingHelper();
             });
         },
@@ -665,7 +666,37 @@ void Collector::startHelpers()
         });
 }
 
-void Collector::runParallelMarkingHelper()
+bool Collector::waitsForMutatorToPoll() const
+{
+    if (m_currentPhase.load(std::memory_order_relaxed) != CollectorPhase::Concurrent)
+        return false;
+    // The heaps of a Collector change only between collections, and a helper is in one.
+    for (Heap* heap : m_heaps) {
+        if (heap->m_worldState.load() & Heap::mutatorHasConnBit)
+            return true;
+    }
+    return false;
+}
+
+void Collector::helperWillLeave(const AbstractLocker&)
+{
+    // The helpers leave one behind the other: what lets one leave is the same for all, and the one that found it has
+    // notified the others. The first to leave takes the demand away, so that the pool sends no thread here in place of one
+    // that left.
+    if (std::exchange(m_helpersHaveLeft, true))
+        return;
+    // The lock order is m_markingMutex, then the lock of the pool, which is a leaf: as in startHelpers() under
+    // SlotVisitor::donateAll().
+    HelperThreadPool::singleton().setDemand(*std::get<std::unique_ptr<ParallelMarkingClient>>(m_helperClient), 0);
+}
+
+void Collector::recallHelpersSlow()
+{
+    m_helpersHaveLeft = false;
+    HelperThreadPool::singleton().setDemand(*std::get<std::unique_ptr<ParallelMarkingClient>>(m_helperClient), m_parallelSlotVisitors.size());
+}
+
+bool Collector::runParallelMarkingHelper()
 {
     SlotVisitor* visitor;
     {
@@ -674,19 +705,21 @@ void Collector::runParallelMarkingHelper()
         visitor = m_availableParallelSlotVisitors.takeLast();
     }
 
+    SlotVisitor::SharedDrainResult result;
     {
         GCThreadTypeScope gcThreadTypeScope(GCThreadType::Helper);
 #if ENABLE(AOT)
         AOT::HeapHooks::willWorkOnThisThread(heap().vm());
 #endif
         ParallelModeEnabler parallelModeEnabler(*visitor);
-        visitor->drainFromShared(SlotVisitor::HelperDrain);
+        result = visitor->drainFromShared(SlotVisitor::HelperDrain);
     }
 
     {
         Locker locker { m_parallelSlotVisitorLock };
         m_availableParallelSlotVisitors.append(visitor);
     }
+    return result != SlotVisitor::SharedDrainResult::Left;
 }
 
 NEVER_INLINE bool Collector::runFixpointPhase(GCConductor conn)
@@ -838,11 +871,14 @@ NEVER_INLINE bool Collector::runEndPhase(GCConductor conn)
     assertIsConductorWithWorldStopped(conn);
     m_scheduler->endCollection();
 
-    // Stop dispatching helpers first, so that one which returns below is not handed this client again.
-    if (auto* parallelMarkingClient = std::get_if<std::unique_ptr<ParallelMarkingClient>>(&m_helperClient))
-        HelperThreadPool::singleton().setDemand(**parallelMarkingClient, 0);
     {
         Locker locker { m_markingMutex };
+        // Stop dispatching helpers first, so that one which returns below is not handed this client again.
+        // Bun: with the lock, as every change of the demand behind startHelpers(). This one is the last of the collection.
+        if (auto* parallelMarkingClient = std::get_if<std::unique_ptr<ParallelMarkingClient>>(&m_helperClient)) {
+            m_helpersHaveLeft = false;
+            HelperThreadPool::singleton().setDemand(**parallelMarkingClient, 0);
+        }
         m_parallelMarkersShouldExit = true;
         m_markingConditionVariable.notifyAll();
     }
@@ -948,10 +984,10 @@ NEVER_INLINE bool Collector::finishChangingPhase(GCConductor conn)
 {
     checkIsConductor(conn);
 
-    if (m_nextPhase == m_currentPhase)
+    if (m_nextPhase == m_currentPhase.load(std::memory_order_relaxed))
         return true;
 
-    dataLogLnIf(CollectorInternal::verbose, conn, ": Going to phase: ", m_nextPhase, " (from ", m_currentPhase, ")");
+    dataLogLnIf(CollectorInternal::verbose, conn, ": Going to phase: ", m_nextPhase, " (from ", m_currentPhase.load(), ")");
 
     m_phaseVersion++;
 
@@ -982,6 +1018,11 @@ NEVER_INLINE bool Collector::finishChangingPhase(GCConductor conn)
                 heap().waitWhileNeedCollectionEpilogue();
                 if (!heap().stopTheMutator()) {
                     dataLogLnIf(CollectorInternal::verbose, "Returning false.");
+                    // Bun: the helpers that wait with nothing to do waited for this thread. They now wait for a mutator to
+                    // poll, and leave (SlotVisitor::drainFromShared).
+                    Locker locker { m_markingMutex };
+                    if (m_numberOfWaitingParallelMarkers)
+                        m_markingConditionVariable.notifyAll();
                     return false;
                 }
             } else {
@@ -993,7 +1034,7 @@ NEVER_INLINE bool Collector::finishChangingPhase(GCConductor conn)
         }
     }
 
-    m_currentPhase = m_nextPhase;
+    m_currentPhase.store(m_nextPhase, std::memory_order_relaxed);
     return true;
 }
 
@@ -1286,6 +1327,7 @@ void Collector::runTaskInParallel(RefPtr<SharedTask<void(SlotVisitor&)>> task)
     {
         Locker locker { m_markingMutex };
         m_bonusVisitorTask = task;
+        recallHelpers(locker);
         m_markingConditionVariable.notifyAll();
     }
 
