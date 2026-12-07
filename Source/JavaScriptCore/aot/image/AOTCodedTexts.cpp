@@ -134,7 +134,7 @@ Vector<uint8_t> CodedTexts::encode(std::span<const std::span<const uint8_t>> asc
             PrefixSymbolWriter symbols(firstSymbol);
             std::span<const uint8_t> previousText;
             for (std::span<const uint8_t> text : texts) {
-                RELEASE_ASSERT(canHold(text));
+                RELEASE_ASSERT(!text.empty() && !std::ranges::contains(text, 0));
                 size_t front = 0;
                 if (!previousText.empty()) {
                     size_t longest = std::min({ text.size(), previousText.size(), maxSharedPrefixLength });

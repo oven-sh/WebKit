@@ -9,14 +9,20 @@
 #if ENABLE(AOT)
 
 #include "AOTCodedTexts.h"
+#include "AOTIRProgram.h"
+#include "AOTImageBuilder.h"
 #include "AOTImageFormat.h"
 #include "AOTImageText.h"
 #include "AOTProgramTables.h"
 #include "AOTSchemaPackedRecords.h"
+#include "AOTSort.h"
+#include "AOTStringTable.h"
 #include <algorithm>
 #include <array>
 #include <cstring>
 #include <optional>
+#include <utility>
+#include <wtf/BitVector.h>
 #include <wtf/HashSet.h>
 #include <wtf/StdLibExtras.h>
 #include <wtf/StringPrintStream.h>
@@ -34,6 +40,7 @@ namespace {
 static constexpr size_t smallestAlignmentOfImageInFile = 512;
 static constexpr uint64_t smallestPageOfImage = 16 * KB;
 static constexpr size_t sizeOfHeaderInEveryFormat = offsetof(ImageHeader, options);
+static constexpr std::array<uint8_t, 2> encodedNullCharacter { 0xc0, 0x80 };
 
 template<typename Record>
 class RecordsInFile {
@@ -107,7 +114,7 @@ private:
     void beginSection(const StringSection&);
     void appendString(StringSection&, RangeOfBytes characters, ASCIILiteral encoding, StringView);
     void appendUTF8String(StringSection&, RangeOfBytes characters, std::span<const uint8_t> utf8);
-    void appendCodedStrings(const CodedTexts&, std::span<const uint8_t> bytes, uint64_t offsetInFile);
+    void appendCodedStrings(ASCIILiteral sectionName, std::span<const uint8_t> bytes, uint32_t count);
     void appendUncoveredRuns(const StringSection&);
     VerdictOnStoredStrings reportSection(StringSection&, std::span<const uint8_t> text);
 
@@ -189,11 +196,13 @@ void ReaderOfImage::appendUTF8String(StringSection& section, RangeOfBytes charac
     m_result.strings.append(0);
 }
 
-void ReaderOfImage::appendCodedStrings(const CodedTexts& texts, std::span<const uint8_t> bytes, uint64_t offsetInFile)
+void ReaderOfImage::appendCodedStrings(ASCIILiteral sectionName, std::span<const uint8_t> bytes, uint32_t count)
 {
+    CodedTexts texts(bytes, count);
     if (!texts.count())
         return;
-    StringSection section { "coded text"_s, { offsetInFile, offsetInFile + bytes.size() } };
+    uint64_t offsetInFile = m_offsetInFile + static_cast<uint64_t>(bytes.data() - m_image.data());
+    StringSection section { sectionName, { offsetInFile, offsetInFile + bytes.size() } };
     beginSection(section);
     RangeOfBytes group { 0, 0 };
     for (uint32_t number = 0; number < texts.count(); ++number) {
@@ -203,7 +212,12 @@ void ReaderOfImage::appendCodedStrings(const CodedTexts& texts, std::span<const 
             group.end = group.begin + bytesOfGroup.size();
         }
         auto text = texts.at(number);
-        appendString(section, group, "coded"_s, StringView(byteCast<Latin1Character>(text.span())));
+        for (size_t at = text.find(encodedNullCharacter[0]); at != notFound; at = text.find(encodedNullCharacter[0])) {
+            text[at] = 0;
+            text.removeAt(at + 1);
+        }
+        Vector<char16_t> bufferForNonASCII;
+        appendString(section, group, "coded"_s, Typed::viewOfProgramString(text.span(), bufferForNonASCII));
     }
     appendUncoveredRuns(section);
 }
@@ -258,7 +272,7 @@ VerdictOnStoredStrings ReaderOfImage::reportSection(StringSection& section, std:
     return VerdictOnStoredStrings::BytesBesideStringsAreNotZero;
 }
 
-static_assert(imageFormatVersion == 5 && sizeof(ImageHeader) == 576 && sizeof(ProgramTables) == 892 && sizeof(FunctionSources) == 16 && sizeof(FunctionSourceEntry) == 11 && sizeof(QuotedSourceGroupData) == 16, "an image of another build is read by its format alone: whoever changes one of these raises imageFormatVersion");
+static_assert(imageFormatVersion == 6 && sizeof(ImageHeader) == 584 && sizeof(ProgramTables) == 892 && sizeof(FunctionSources) == 16 && sizeof(FunctionSourceEntry) == 11 && sizeof(QuotedSourceGroupData) == 16, "an image of another build is read by its format alone: whoever changes one of these raises imageFormatVersion");
 
 VerdictOnStoredStrings ReaderOfImage::read()
 {
@@ -275,7 +289,8 @@ VerdictOnStoredStrings ReaderOfImage::read()
     auto bytesOfHeaders = section(ImageSection::StringHeaders);
     auto bytesOfConstants = section(ImageSection::StringConstants);
     auto text = section(ImageSection::Text);
-    if (!bytesOfWords || !bytesOfListedStrings || !bytesOfHeaders || !bytesOfConstants || !text)
+    auto bytesOfInlinedStrings = section(ImageSection::InlinedStrings);
+    if (!bytesOfWords || !bytesOfListedStrings || !bytesOfHeaders || !bytesOfConstants || !text || !bytesOfInlinedStrings)
         return refuse("a section lies outside the image");
     RecordsInFile<ImageStringWord> words(*bytesOfWords);
     RecordsInFile<ImageStringWord> constantsAndHashes(*bytesOfConstants);
@@ -293,7 +308,6 @@ VerdictOnStoredStrings ReaderOfImage::read()
     if (numberOfWords > words.size())
         return refuse("a section lies outside the image");
     std::span<const uint8_t> bytesOfCodedTexts = bytesOfWords->subspan(numberOfWords * sizeof(ImageStringWord));
-    CodedTexts codedTexts(bytesOfCodedTexts, m_header.numbers.numberOfCodedTexts);
 
     appendLine("image"_s, ",\"offset\":"_s, static_cast<uint64_t>(m_offsetInFile), ",\"length\":"_s, m_header.size, ",\"format\":"_s, formatVersion);
     uint64_t offsetOfText = m_offsetInFile + m_header.sections[static_cast<unsigned>(ImageSection::Text)].offset;
@@ -341,7 +355,9 @@ VerdictOnStoredStrings ReaderOfImage::read()
         } else
             appendString(sectionOfText, characters, "latin1"_s, StringView(byteCast<Latin1Character>(bytes)));
     }
-    appendCodedStrings(codedTexts, bytesOfCodedTexts, m_offsetInFile + static_cast<uint64_t>(bytesOfCodedTexts.data() - m_image.data()));
+    appendCodedStrings("coded text"_s, bytesOfCodedTexts, m_header.numbers.numberOfCodedTexts);
+    if (RecordsInFile<uint32_t> inlinedStringWords(*bytesOfInlinedStrings); inlinedStringWords.size())
+        appendCodedStrings("inlined text"_s, bytesOfInlinedStrings->subspan(sizeof(uint32_t)), inlinedStringWords[0]);
     VerdictOnStoredStrings verdictOnText = reportSection(sectionOfText, *text);
     return std::max(verdictOnText, readTextsOfProgramTables());
 }
@@ -454,6 +470,61 @@ StoredStrings readStoredStrings(std::span<const uint8_t> file, StoredStringsForm
     }
     result.verdict = worst;
     return result;
+}
+
+Vector<std::span<const uint8_t>> findInlinedStrings(const Typed::Program& program, const LinkedFunctions& functions, const ImageNumbers& numbers)
+{
+    Vector<std::span<const uint8_t>> inlined;
+    for (size_t position = 0; position < functions.size(); ++position) {
+        const MeasurementsOfCode& measurements = *functions[position].measurements;
+        uint32_t begin = 0;
+        for (uint32_t end : measurements.endsOfInlinedStrings) {
+            inlined.append(measurements.bytesOfInlinedStrings.subspan(begin, end - begin));
+            begin = end;
+        }
+    }
+    AOT::sort(inlined, [](std::span<const uint8_t> a, std::span<const uint8_t> b) {
+        return std::ranges::lexicographical_compare(a, b);
+    });
+
+    BitVector stored(program.strings.size());
+    for (Typed::StringID string : numbers.stringsInOrderOfText())
+        stored.quickSet(string.index());
+    for (Typed::StringID string : numbers.stringNumbers().coded())
+        stored.quickSet(string.index());
+    std::span<const uint8_t> previous;
+    inlined.removeAllMatching([&](std::span<const uint8_t> string) {
+        if (equalSpans(std::exchange(previous, string), string))
+            return true;
+        Typed::StringID id = program.strings.find(string);
+        return id && stored.get(id.index());
+    });
+    return inlined;
+}
+
+Vector<uint8_t> encodeInlinedStrings(std::span<const std::span<const uint8_t>> strings, const ParallelLoops& loops)
+{
+    if (strings.empty())
+        return { };
+    Vector<Vector<uint8_t>> texts;
+    for (std::span<const uint8_t> string : strings) {
+        Vector<uint8_t> text;
+        for (uint8_t byte : string) {
+            if (byte)
+                text.append(byte);
+            else
+                text.append(std::span<const uint8_t>(encodedNullCharacter));
+        }
+        texts.append(WTF::move(text));
+    }
+    Vector<std::span<const uint8_t>> spans = texts.map([](const Vector<uint8_t>& text) {
+        return text.span();
+    });
+    auto count = static_cast<uint32_t>(spans.size());
+    Vector<uint8_t> bytes;
+    bytes.append(asByteSpan(count));
+    bytes.appendVector(CodedTexts::encode(spans.span(), loops));
+    return bytes;
 }
 
 } } // namespace JSC::AOT
