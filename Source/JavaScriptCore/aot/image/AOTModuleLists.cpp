@@ -313,6 +313,28 @@ static bool mayBeNamedByNumber(const Typed::Program& program, const Typed::Modul
     RELEASE_ASSERT_NOT_REACHED();
 }
 
+static void forEachModuleWithForms(const Typed::Program& program, NOESCAPE const Invocable<void(ModuleID)> auto& functor)
+{
+    auto precedes = [](std::span<const uint8_t> a, std::span<const uint8_t> b) {
+        return std::ranges::lexicographical_compare(a, b);
+    };
+    Vector<std::span<const uint8_t>> pathsWithForms;
+    for (const Typed::Module& module : program.modules) {
+        std::span<const uint8_t> path = program.string(module.path);
+        for (size_t index = 0; index < path.size(); ++index) {
+            if (path[index] == '?')
+                pathsWithForms.append(path.first(index));
+        }
+    }
+    if (pathsWithForms.isEmpty())
+        return;
+    AOT::sort(pathsWithForms, precedes);
+    for (uint32_t index = 0; index < program.modules.size(); ++index) {
+        if (std::ranges::binary_search(pathsWithForms, program.string(program.modules[index].path), precedes))
+            functor(ModuleID(index));
+    }
+}
+
 void hidePathsOfModules(Typed::Program& program, const Typed::Facts& facts, const Typed::Plan& plan, const BuildContext& build)
 {
     using Typed::ModuleFlags;
@@ -334,6 +356,8 @@ void hidePathsOfModules(Typed::Program& program, const Typed::Facts& facts, cons
         read(failure.exporter);
         read(failure.failedLoadRoot);
     }
+    // The run time finds the other forms of a file, such as "x.json?json", by the path of the file.
+    forEachModuleWithForms(program, read);
     constexpr OptionSet<ModuleFlags> isKnownByPath {
         ModuleFlags::IsLibrary, ModuleFlags::IsBundlerHelper, ModuleFlags::ReachesModuleObjects, ModuleFlags::HasInstalledPositions, ModuleFlags::IsFoundByName,
         ModuleFlags::MayBeMocked, ModuleFlags::MayBeEvicted, ModuleFlags::IsListedInCache, ModuleFlags::MayBeReevaluated, ModuleFlags::IsChangedOnDiskByRun,
