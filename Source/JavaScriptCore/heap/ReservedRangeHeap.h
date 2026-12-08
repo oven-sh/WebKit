@@ -48,6 +48,8 @@ public:
         InitialAccess initialAccess { InitialAccess::ReadWrite };
         // Of a range that is reserved whole without access. malloc finds a segment full by failing, and then it returns the free memory of the whole process to the system.
         size_t firstSegmentSize { 0 };
+        // The first segment gets no access from the start if a limit on data then leaves less than this.
+        size_t writableMemoryToLeave { 0 };
     };
 
     static ReservedRangeHeap* tryCreate(const Request&);

@@ -350,7 +350,9 @@ auto ReservedRangeHeap::tryCreateBacking(uintptr_t start, size_t size, const Req
     bool isCommitted = false;
 #if OS(LINUX)
     // Where the system counts writable memory against a limit it may refuse. malloc then commits what it uses.
-    isCommitted = reservesWithoutAccess(request) && !s_commitsOnDemand && !mprotect(memory, memorySize, PROT_READ | PROT_WRITE);
+    isCommitted = reservesWithoutAccess(request) && !s_commitsOnDemand
+        && (!request.writableMemoryToLeave || memorySize + request.writableMemoryToLeave <= writableMemoryLeft())
+        && !mprotect(memory, memorySize, PROT_READ | PROT_WRITE);
 #endif
     mi_arena_id_t arena { };
     if (!mi_manage_os_memory_ex(memory, memorySize, isCommitted, false, true, -1, true, &arena))

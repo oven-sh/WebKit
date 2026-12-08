@@ -38,6 +38,7 @@
 #include "AOTStubsPropertyKeys.h"
 #include "AOTVMState.h"
 #include "AbstractSlotVisitorInlines.h"
+#include "AddressSpaceBudget.h"
 #include "DeferGCInlines.h"
 #include "ErrorInstance.h"
 #include "FunctionPrototype.h"
@@ -153,6 +154,7 @@ StructureRows::StructureRows()
     RELEASE_ASSERT((start & StructureID::structureIDMask) + (size - 1) <= StructureID::structureIDMask);
     constexpr unsigned shift = StructureRowWords::granuleShift - StructureRowWords::wordShift;
     size_t sizeOfWords = size >> shift;
+    ASSERT(sizeOfWords == sizeOfRowsOfStructureHeap(size));
     bool commitsOnDemand = StructureAlignedMemoryAllocator::commitsOnDemand();
 #if OS(WINDOWS)
     void* words = OSAllocator::reserveUncommitted(sizeOfWords, OSAllocator::FastMallocPages);

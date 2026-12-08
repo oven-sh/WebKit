@@ -282,6 +282,9 @@ static ReservedRangeHeap* tryCreateRange(size_t size, size_t minSize, size_t ran
         .initialAccess = ReservedRangeHeap::InitialAccess::None,
         .firstSegmentSize = GB,
     };
+    // The rows are mapped after the first range. A structure heap that commits on demand grows in the room for them.
+    if (!s_firstRange || StructureAlignedMemoryAllocator::commitsOnDemand())
+        request.writableMemoryToLeave = writableMemoryToStart + sizeOfRowsOfStructureHeap(g_jscConfig.sizeOfStructureHeap);
     ReservedRangeHeap* range = nullptr;
     bool reservesAllAboveBase = !distanceFromBase || !hasAddressSpaceLimit();
     if (reservesAllAboveBase) {

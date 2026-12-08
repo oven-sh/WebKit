@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <optional>
 #include <wtf/PageBlock.h>
 #include <wtf/StdLibExtras.h>
 
@@ -61,14 +62,44 @@ inline bool hasAddressSpaceLimit()
 }
 
 // RLIMIT_DATA counts what is private and writable, used or not.
-inline bool hasLimitOnWritableMemory()
+inline std::optional<size_t> limitOnWritableMemory()
 {
 #if OS(LINUX)
     struct rlimit limit;
-    return !getrlimit(RLIMIT_DATA, &limit) && limit.rlim_cur != RLIM_INFINITY;
-#else
-    return false;
+    if (getrlimit(RLIMIT_DATA, &limit))
+        return std::nullopt;
+    // Linux goes by the hard limit where the soft one is 0.
+    rlim_t size = limit.rlim_cur ? limit.rlim_cur : limit.rlim_max;
+    if (size != RLIM_INFINITY)
+        return size;
 #endif
+    return std::nullopt;
+}
+
+// Returns SIZE_MAX when there is no limit or no way to know. Allocates nothing.
+inline size_t writableMemoryLeft()
+{
+#if OS(LINUX)
+    std::optional<size_t> limit = limitOnWritableMemory();
+    int file = limit ? open("/proc/self/statm", O_RDONLY | O_CLOEXEC) : -1;
+    if (file >= 0) {
+        char text[128];
+        ssize_t length = read(file, text, sizeof(text));
+        close(file);
+        constexpr unsigned fieldsBeforeData = 5;
+        unsigned field = 0;
+        size_t writablePages = 0;
+        for (ssize_t i = 0; i < length && field <= fieldsBeforeData; ++i) {
+            if (text[i] == ' ')
+                ++field;
+            else if (field == fieldsBeforeData)
+                writablePages = writablePages * 10 + (text[i] - '0');
+        }
+        if (field > fieldsBeforeData)
+            return *limit - std::min(*limit, writablePages * pageSize());
+    }
+#endif
+    return std::numeric_limits<size_t>::max();
 }
 
 // Whether the system has the addresses for this much memory and does not let the process write there. Allocates nothing.
@@ -158,6 +189,11 @@ static constexpr size_t sizeOfStackAndMapsOfHost = 16 * MB;
 // malloc takes this much whatever the program is, and this many times the size of the program.
 static constexpr size_t sizeOfAllocationsAtStart = 32 * MB;
 static constexpr unsigned allocationsAtStartPerByteOfProgram = 2;
+
+inline size_t sizeOfRowsOfStructureHeap(size_t size) { return size / 16; }
+
+// What a compiled image maps writable after it has reserved its heaps, beside the rows.
+static constexpr size_t writableMemoryToStart = sizeOfTablesOfFirstThread + sizeOfStackAndMapsOfHost;
 
 // The structure heap takes its share of whatever is free.
 inline size_t withShareOfStructureHeap(size_t size)
