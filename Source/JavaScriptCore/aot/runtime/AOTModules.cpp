@@ -6768,7 +6768,7 @@ void Modules::finishImportOfEvaluatedModule(JSPromise* importPromise, ModuleID m
         loaded->resolve(m_instance.globalObject, vm, namespaceKept);
     else
         resolveWithNamespace(loaded, module);
-    loaded->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::PromiseResolveWithoutHandlerJob, importPromise, jsUndefined());
+    loaded->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::PromiseResolveWithoutHandlerJob, importPromise, AsyncContextSwapScope::current(vm, m_instance.globalObject));
 }
 
 std::unique_ptr<ModuleLinkWalk> Modules::takeLinkWalk(ModuleID root)

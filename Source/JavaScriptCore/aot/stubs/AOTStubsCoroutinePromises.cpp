@@ -427,8 +427,10 @@ void emitRunResolveThenableJob(StubAssembler& jit, GPRReg head, const ResolveThe
     RELEASE_ASSERT(noOverlap(promise, promiseToResolve, other, job.queue, job.slot, job.next, job.scratch, instanceGPR));
     RELEASE_ASSERT(noOverlap(head, promise, promiseToResolve));
     const GPRReg value = promise;
+    const GPRReg asyncContext = job.slot;
     jit.load64(argumentOfJob(head, 0), promise);
     jit.load64(argumentOfJob(head, 1), promiseToResolve);
+    jit.load64(argumentOfJob(head, 2), asyncContext);
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(globalObject)), other);
     isLeftToJobLoop.append(branchIfWatchpointSetIsNotWatched(jit, Address(other, OBJECT_OFFSETOF(JSGlobalObject, m_promiseSpeciesWatchpointSet)), other));
     JumpList isValue;
@@ -440,14 +442,14 @@ void emitRunResolveThenableJob(StubAssembler& jit, GPRReg head, const ResolveThe
     emitBranchUnlessHolds(jit, awaitedTakesInlineReaction, { InvalidGPRReg, promise, job.scratch, other }, isNotPending);
     jit.or64(promiseToResolve, job.scratch);
     jit.or64(TrustedImm64(static_cast<int64_t>(inlineReactionBitsOf(InternalMicrotask::PromiseResolveWithoutHandlerJob))), job.scratch);
-    jit.move(TrustedImm64(JSValue::ValueUndefined), other);
-    jit.store64(other, Address(promise, JSPromise::offsetOfSlot()));
+    jit.store64(asyncContext, Address(promise, JSPromise::offsetOfSlot()));
     jit.store64(job.scratch, Address(promise, JSPromise::offsetOfPacked()));
     emitBarrierInAdapterFrame(jit, promise, other);
     Jump isRegistered = jit.jump();
 
     isNotPending.link(&jit);
     emitBranchUnlessHolds(jit, awaitedIsFulfilled, { InvalidGPRReg, promise, job.scratch, other }, isLeftToJobLoop);
+    jit.move(asyncContext, other);
     emitReserveJob(jit, job, isLeftToJobLoop);
     jit.load64(Address(promise, JSPromise::offsetOfSlot()), value);
     Jump hasValue = jit.jump();
@@ -455,11 +457,11 @@ void emitRunResolveThenableJob(StubAssembler& jit, GPRReg head, const ResolveThe
     hasOtherStructure.link(&jit);
     isLeftToJobLoop.append(jit.branchIfType(promise, JSPromiseType));
     isValue.link(&jit);
+    jit.move(asyncContext, other);
     emitReserveJob(jit, job, isLeftToJobLoop);
     hasValue.link(&jit);
     jit.store64(promiseToResolve, argumentOfJob(job.slot, 0));
     jit.store64(value, argumentOfJob(job.slot, 1));
-    jit.move(TrustedImm64(JSValue::ValueUndefined), other);
     jit.store64(other, argumentOfJob(job.slot, 2));
     jit.store64(TrustedImm32(0), argumentOfJob(job.slot, 3));
     emitPublishJob(jit, InternalMicrotask::PromiseResolveWithoutHandlerJob, JSPromise::Status::Fulfilled, job);

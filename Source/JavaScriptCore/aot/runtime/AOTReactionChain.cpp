@@ -140,8 +140,10 @@ bool takeStepOfReactionChain(VM& vm, JSValue cell, JSValue value, JSPromise::Sta
     chain->advance();
     if (handlesStatus)
         promise = chain->createLink(vm);
-    else
+    else {
+        AsyncContextSwapScope noAsyncContext(vm, chain->promise()->realm(), jsUndefined());
         chain->settle(vm, value, status);
+    }
     return handlesStatus;
 }
 

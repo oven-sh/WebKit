@@ -234,7 +234,7 @@ static void resumeWhenResolutionSettles(Instance& instance, VM& vm, ThrowScope& 
             return;
         }
     } else if (isEndOfJob)
-        uncheckedDowncast<JSPromise>(resolution)->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::PromiseResolveWithoutHandlerJob, promise, jsUndefined());
+        uncheckedDowncast<JSPromise>(resolution)->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::PromiseResolveWithoutHandlerJob, promise, asyncContext);
     else
         globalObject->queueMicrotask(vm, InternalMicrotask::PromiseResolveThenableJobFast, 0, resolution, promise, asyncContext);
     if (promise->status() == JSPromise::Status::Pending && !vm.isAsyncContextTrackingEnabled()) [[likely]]
@@ -898,7 +898,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTResolvePromiseOrReturnResult, EncodedJSValu
             SavedFrame* saved = SavedFrame::forFrame(*instance, frame);
             JSPromise* resolved = promise ? cellArgument<JSPromise>(promise, entry) : saved ? saved->ensurePromise(globalObject, vm) : JSPromise::create(vm, globalObject->promiseStructure());
             if (resolved != inner) {
-                inner->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::PromiseResolveWithoutHandlerJob, resolved, jsUndefined());
+                inner->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::PromiseResolveWithoutHandlerJob, resolved, AsyncContextSwapScope::current(vm, globalObject));
                 OPERATION_RETURN(scope, JSValue::encode(resolved));
             }
         }

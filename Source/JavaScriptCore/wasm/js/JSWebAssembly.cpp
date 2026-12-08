@@ -29,6 +29,7 @@
 #if ENABLE(WEBASSEMBLY)
 
 #include "AOTRemovableFeature.h"
+#include "AsyncContextSwapScope.h"
 #include "AuxiliaryBarrierInlines.h"
 #include "DeferredWorkTimer.h"
 #include "Exception.h"
@@ -497,7 +498,11 @@ JSC_DEFINE_HOST_FUNCTION(webAssemblyCompileStreamingFunc, (JSGlobalObject* globa
     JSPromise* sourcePromise = JSPromise::resolvedPromise(globalObject, callFrame->argument(0));
     RETURN_IF_EXCEPTION(scope, JSValue::encode(promise->rejectWithCaughtException(vm, scope)));
 
+#if USE(BUN_JSC_ADDITIONS)
+    sourcePromise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::WebAssemblyCompileStreaming, nullptr, context, AsyncContextSwapScope::current(vm, globalObject));
+#else
     sourcePromise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::WebAssemblyCompileStreaming, nullptr, context);
+#endif
     return JSValue::encode(promise);
 }
 
@@ -546,7 +551,11 @@ JSC_DEFINE_HOST_FUNCTION(webAssemblyInstantiateStreamingFunc, (JSGlobalObject* g
     JSPromise* sourcePromise = JSPromise::resolvedPromise(globalObject, callFrame->argument(0));
     RETURN_IF_EXCEPTION(scope, JSValue::encode(promise->rejectWithCaughtException(vm, scope)));
 
+#if USE(BUN_JSC_ADDITIONS)
+    sourcePromise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::WebAssemblyInstantiateStreaming, nullptr, context, AsyncContextSwapScope::current(vm, globalObject));
+#else
     sourcePromise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::WebAssemblyInstantiateStreaming, nullptr, context);
+#endif
     return JSValue::encode(promise);
 }
 
