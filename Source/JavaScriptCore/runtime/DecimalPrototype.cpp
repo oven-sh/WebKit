@@ -683,6 +683,7 @@ JSC_DEFINE_HOST_FUNCTION(decimalLiteral, (JSGlobalObject* globalObject, CallFram
 // Not in the proposal, where operators throw. See --useDecimalOperators and BytecodeGenerator::emitDecimalOperator().
 JSC_DEFINE_HOST_FUNCTION(decimalOperator, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    JSC_REMOVABLE_DEFINITION(Decimal, decimalOperator);
     auto* left = DecimalObject::tryCast(callFrame->argument(1));
     auto* right = DecimalObject::tryCast(callFrame->argument(2));
     if (!left || !right)

@@ -50,10 +50,12 @@ DecimalObject* DecimalObject::tryCreateFromCloneText(JSGlobalObject* globalObjec
     // Bytes can come from a process with other options.
     if (!canBeCloned())
         return nullptr;
+    JSC_BEGIN_REMOVABLE_ENTRY_POINT(Decimal, Abort, DecimalObject*)
     auto value = Decimal128::parse(text);
     if (!value)
         return nullptr;
     return create(globalObject->vm(), globalObject->decimalStructure(), *value);
+    JSC_END_REMOVABLE_ENTRY_POINT
 }
 
 } // namespace JSC
