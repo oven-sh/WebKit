@@ -48,6 +48,16 @@ public:
     // For host names bigger than this, we won't do IDN encoding, which is almost certainly OK.
     constexpr static size_t hostnameBufferLength = 2048;
 
+    // How the output buffer of the parser grows. A Vector crashes when it is asked for more than it can hold, and the
+    // step of VectorBufferMalloc asks for that from a buffer of 1,431,655,766 characters. This step stops at the
+    // longest String, so the buffer holds every output that fits in a String.
+    struct OutputBufferMalloc : VectorBufferMalloc {
+        static constexpr ALWAYS_INLINE size_t nextCapacity(size_t capacity)
+        {
+            return std::min<size_t>(VectorBufferMalloc::nextCapacity(capacity), String::MaxLength);
+        }
+    };
+
 #define URLTextEncodingSentinelAllowingC0AtEnd reinterpret_cast<const URLTextEncoding*>(-1)
 
     WTF_EXPORT_PRIVATE static bool allValuesEqual(const URL&, const URL&);
@@ -75,7 +85,7 @@ private:
     friend class URL;
 
     URL& m_url;
-    Vector<Latin1Character, 256> m_asciiBuffer;
+    Vector<Latin1Character, 256, CrashOnOverflow, 16, OutputBufferMalloc> m_asciiBuffer;
     bool m_urlIsSpecial { false };
     bool m_urlIsFile { false };
     bool m_hostHasPercentOrNonASCII { false };

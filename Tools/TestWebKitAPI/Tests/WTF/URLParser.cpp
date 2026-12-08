@@ -1184,4 +1184,73 @@ TEST_F(WTF_URLParser, DotSegmentsInLongPaths)
             "http://host/aaaaaaaaaaaaaaaa/cccccccccccccccc"_s });
 }
 
+// The output buffer of the parser holds 256 characters without an allocation. From there each step of its growth is
+// more than the capacity and not more than a Vector holds, and the last step is the longest String.
+static constexpr bool outputBufferGrowsToTheLongestString()
+{
+    size_t capacity = 256;
+    while (capacity < String::MaxLength) {
+        size_t next = WTF::URLParser::OutputBufferMalloc::nextCapacity(capacity);
+        if (next <= capacity || !WTF::isValidCapacityForVector<Latin1Character>(next))
+            return false;
+        capacity = next;
+    }
+    return capacity == String::MaxLength;
+}
+static_assert(outputBufferGrowsToTheLongestString());
+// The longest String is also the most that a Vector of characters holds, and the step of VectorBufferMalloc from
+// 1,431,655,766 characters is more than that: a Vector that is asked for it crashes.
+static_assert(WTF::isValidCapacityForVector<Latin1Character>(String::MaxLength));
+static_assert(!WTF::isValidCapacityForVector<Latin1Character>(static_cast<size_t>(String::MaxLength) + 1));
+static_assert(WTF::isValidCapacityForVector<Latin1Character>(WTF::VectorBufferMalloc::nextCapacity(1431655765)));
+static_assert(!WTF::isValidCapacityForVector<Latin1Character>(WTF::VectorBufferMalloc::nextCapacity(1431655766)));
+static_assert(WTF::URLParser::OutputBufferMalloc::nextCapacity(1431655766) == String::MaxLength);
+static_assert(WTF::URLParser::OutputBufferMalloc::nextCapacity(String::MaxLength) == String::MaxLength);
+
+static String repeated(StringView string, unsigned count)
+{
+    StringBuilder builder;
+    for (unsigned i = 0; i < count; ++i)
+        builder.append(string);
+    return builder.toString();
+}
+
+TEST_F(WTF_URLParser, OutputThatGrows)
+{
+    // The parser writes a URL that it has to change to a buffer that holds the input and eight characters more, and
+    // 256 characters without an allocation. Percent-encoding makes these URLs longer than both.
+    String eAcute = String::fromLatin1("\xE9");
+    EXPECT_TRUE(eAcute.is8Bit());
+    URL url { makeString("http://host/"_s, repeated(eAcute, 500), "?"_s, repeated(eAcute, 500), "#"_s, repeated(eAcute, 500)) };
+    EXPECT_TRUE(url.isValid());
+    EXPECT_EQ(url.string(), makeString("http://host/"_s, repeated("%C3%A9"_s, 500), "?"_s, repeated("%C3%A9"_s, 500), "#"_s, repeated("%C3%A9"_s, 500)));
+
+    String han = String::fromUTF8("\xE4\xB8\xAD");
+    EXPECT_FALSE(han.is8Bit());
+    url = URL { makeString("http://user"_s, repeated(han, 200), "@host/"_s, repeated(han, 200)) };
+    EXPECT_TRUE(url.isValid());
+    EXPECT_EQ(url.string(), makeString("http://user"_s, repeated("%E4%B8%AD"_s, 200), "@host/"_s, repeated("%E4%B8%AD"_s, 200)));
+
+    url = URL { URL { makeString("http://host/"_s, repeated("a"_s, 2000), "/b"_s) }, makeString("../"_s, repeated(eAcute, 500)) };
+    EXPECT_TRUE(url.isValid());
+    EXPECT_EQ(url.string(), makeString("http://host/"_s, repeated("%C3%A9"_s, 500)));
+
+    // One character at a time past the 256 characters.
+    url = URL { makeString("http://h/"_s, repeated(eAcute, 41), "a?b#c"_s) };
+    EXPECT_EQ(url.string(), makeString("http://h/"_s, repeated("%C3%A9"_s, 41), "a?b#c"_s));
+
+    // Past them with a run of characters that the parser does not change, and with a host that it lowercases.
+    url = URL { makeString("http://h/"_s, repeated(han, 27), repeated("a"_s, 40)) };
+    EXPECT_EQ(url.string(), makeString("http://h/"_s, repeated("%E4%B8%AD"_s, 27), repeated("a"_s, 40)));
+    url = URL { makeString("http://"_s, repeated(eAcute, 41), "@EXAMPLE.COM/"_s) };
+    EXPECT_EQ(url.string(), makeString("http://"_s, repeated("%C3%A9"_s, 41), "@example.com/"_s));
+
+    // setPath() leaves a space for the parser, which writes three characters for it.
+    for (unsigned count = 80; count < 140; ++count) {
+        URL withPath { "http://h/?q#f"_s };
+        withPath.setPath(repeated(" "_s, count));
+        EXPECT_EQ(withPath.string(), makeString("http://h/"_s, repeated("%20"_s, count), "?q#f"_s)) << count;
+    }
+}
+
 } // namespace TestWebKitAPI

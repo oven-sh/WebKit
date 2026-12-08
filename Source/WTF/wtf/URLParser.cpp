@@ -1445,7 +1445,7 @@ NEVER_INLINE void URLParser::beginSyntaxViolation(const CodePointIterator<Charac
     size_t codeUnitsToCopy = iterator.codeUnitsSince(reinterpret_cast<const CharacterType*>(m_inputBegin));
     RELEASE_ASSERT(codeUnitsToCopy <= m_inputString.length());
     // Most syntax violations change the length by a few characters at most.
-    m_asciiBuffer.reserveCapacity(m_inputString.length() + 8);
+    m_asciiBuffer.reserveCapacity(std::min<size_t>(m_inputString.length() + 8, String::MaxLength));
     if (m_inputString.is8Bit())
         m_asciiBuffer.append(m_inputString.span8().first(codeUnitsToCopy));
     else
