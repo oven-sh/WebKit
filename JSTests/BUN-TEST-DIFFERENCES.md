@@ -244,6 +244,7 @@ Upstream's too, and run by the `test` job.
 | `StackTraceTest.cpp` | `StackTraceTest.StackTraceWorks` and `.CaptureStackTraceLimitAndSkip` are `DISABLED_` on Linux | the build, as in B: `DEFAULT_CFLAGS` in `Dockerfile` has `-fno-unwind-tables -fno-asynchronous-unwind-tables`, and glibc's `backtrace()` then returns its own frame alone |
 | `StringBuilder.cpp` | the `JSONEscape*` tests are the fork's own | they hold `appendEscapedJSONStringContent()` (`wtf/text/StringBuilderJSON.h`), which the fork vectorizes, to a scalar escaper, to its buffer, and to its check that the output has six characters of room for each one of the input |
 | `PtrTag.cpp` | the file is the fork's own | `WTF::removeReturnAddressSignature()` (`wtf/PtrTag.h`) gives the return address of a function that signs the one it saves. The function is compiled with `pac-ret` on ARM64 Linux in every build. On a processor without pointer authentication nothing is signed and the test passes whatever the code does |
+| `URLLimits.cpp` | the file is the fork's own | it holds the URL parser (`wtf/URLParser.cpp`) to a result for a URL that fits in a `String`, at two lengths where a step of its buffer is more than a `Vector` holds: the first request of the buffer, for the length of the input and eight characters, and its growth from 1,431,655,766 characters. Upstream crashes at both. One of the tests takes 4 GB, and a machine with less than 8 GB of memory skips it |
 
 ---
 

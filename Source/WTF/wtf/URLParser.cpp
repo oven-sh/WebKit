@@ -43,6 +43,21 @@ namespace WTF {
 #define URL_PARSER_LOG(...)
 #endif
 
+// Whether a Vector of this type that grows a step at a time reaches the capacity of the longest String, with no step
+// that asks for more than a Vector holds. A buffer of this file that grows in that way has a static_assert of it.
+template<typename> constexpr bool growsToTheLongestString = false;
+template<typename T, size_t inlineCapacity, typename OverflowHandler, size_t minCapacity, typename Malloc>
+constexpr bool growsToTheLongestString<Vector<T, inlineCapacity, OverflowHandler, minCapacity, Malloc>> = [] {
+    size_t capacity = std::max(inlineCapacity, minCapacity);
+    while (capacity < String::MaxLength) {
+        size_t next = Malloc::nextCapacity(capacity);
+        if (next <= capacity || !isValidCapacityForVector<T>(next))
+            return false;
+        capacity = next;
+    }
+    return capacity == String::MaxLength;
+}();
+
 ALWAYS_INLINE static void appendCodePoint(Vector<char16_t>& destination, char32_t codePoint)
 {
     if (U_IS_BMP(codePoint)) {
@@ -889,7 +904,8 @@ bool URLParser::shouldCopyFileURL(CodePointIterator<CharacterType> iterator)
     return !isSlashQuestionOrHash(*iterator);
 }
 
-static void percentEncodeByte(uint8_t byte, Vector<Latin1Character>& buffer)
+template<typename Malloc>
+static void percentEncodeByte(uint8_t byte, Vector<Latin1Character, 0, CrashOnOverflow, 16, Malloc>& buffer)
 {
     buffer.append('%');
     buffer.append(upperNibbleToASCIIHexDigit(byte));
@@ -1444,8 +1460,9 @@ NEVER_INLINE void URLParser::beginSyntaxViolation(const CodePointIterator<Charac
     ASSERT(m_asciiBuffer.isEmpty());
     size_t codeUnitsToCopy = iterator.codeUnitsSince(reinterpret_cast<const CharacterType*>(m_inputBegin));
     RELEASE_ASSERT(codeUnitsToCopy <= m_inputString.length());
+    static_assert(growsToTheLongestString<decltype(m_asciiBuffer)>);
     // Most syntax violations change the length by a few characters at most.
-    m_asciiBuffer.reserveCapacity(m_inputString.length() + 8);
+    m_asciiBuffer.reserveCapacity(std::min<size_t>(m_inputString.length() + 8, String::MaxLength));
     if (m_inputString.is8Bit())
         m_asciiBuffer.append(m_inputString.span8().first(codeUnitsToCopy));
     else
@@ -3927,7 +3944,8 @@ std::optional<KeyValuePair<String, String>> URLParser::parseQueryNameAndValue(St
     return std::nullopt;
 }
 
-static void serializeURLEncodedForm(const String& input, Vector<Latin1Character>& output)
+template<typename Malloc>
+static void serializeURLEncodedForm(const String& input, Vector<Latin1Character, 0, CrashOnOverflow, 16, Malloc>& output)
 {
     auto utf8 = makeUTF8CString(input, ConversionMode::Strict);
     for (char byte : utf8.span()) {
@@ -3951,7 +3969,8 @@ String URLParser::serialize(const URLEncodedForm& tuples)
     if (tuples.isEmpty())
         return { };
 
-    Vector<Latin1Character> output;
+    Vector<Latin1Character, 0, CrashOnOverflow, 16, OutputBufferMalloc> output;
+    static_assert(growsToTheLongestString<decltype(output)>);
     for (auto& tuple : tuples) {
         if (!output.isEmpty())
             output.append('&');
