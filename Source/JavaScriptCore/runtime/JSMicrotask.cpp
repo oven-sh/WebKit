@@ -494,7 +494,22 @@ static NEVER_INLINE void rejectInKeptAsyncContext(VM& vm, JSPromise* promise, JS
     AsyncContextSwapScope asyncContextScope(vm, promise->realm(), promise->keptAsyncContext());
     promise->reject(vm, reason);
 }
+
+static NEVER_INLINE void resolveInKeptAsyncContext(JSGlobalObject* globalObject, VM& vm, JSPromise* promise, JSValue resolution)
+{
+    AsyncContextSwapScope asyncContextScope(vm, globalObject, promise->keptAsyncContext());
+    promise->resolve(globalObject, vm, resolution);
+}
 #endif
+
+static ALWAYS_INLINE void resolvePromiseOfCombinator(JSGlobalObject* globalObject, VM& vm, JSPromise* promise, JSValue resolution)
+{
+#if USE(BUN_JSC_ADDITIONS)
+    if (promise->canKeepAsyncContext()) [[unlikely]]
+        return resolveInKeptAsyncContext(globalObject, vm, promise, resolution);
+#endif
+    promise->resolve(globalObject, vm, resolution);
+}
 
 static ALWAYS_INLINE void rejectPromiseOfCombinator(VM& vm, JSPromise* promise, JSValue reason)
 {
@@ -521,7 +536,7 @@ static void runPromiseRaceResolveJob(JSGlobalObject*, VM& vm, InternalMicrotask,
         break;
     }
     case JSPromise::Status::Fulfilled: {
-        promise->resolve(globalObject, vm, resolution);
+        resolvePromiseOfCombinator(globalObject, vm, promise, resolution);
         break;
     }
     case JSPromise::Status::Rejected: {
@@ -628,7 +643,7 @@ static void runPromiseAnyResolveJob(JSGlobalObject*, VM& vm, InternalMicrotask, 
     case JSPromise::Status::Fulfilled: {
         auto* promise = uncheckedDowncast<JSPromise>(globalContext->promise());
         scope.release();
-        promise->resolve(globalObject, vm, resolution);
+        resolvePromiseOfCombinator(globalObject, vm, promise, resolution);
         break;
     }
     case JSPromise::Status::Rejected: {
@@ -2104,6 +2119,8 @@ static void runWebAssemblyCompileStreaming(JSGlobalObject* globalObject, VM& vm,
 {
 #if USE(BUN_JSC_ADDITIONS)
     AsyncContextSwapScope asyncContextScope(vm, globalObject, argument3);
+#else
+    UNUSED_PARAM(argument3);
 #endif
     JSValue resolution = argument1;
     auto* context = uncheckedDowncast<JSWebAssemblyStreamingContext>(argument2.asCell());
@@ -2122,6 +2139,8 @@ static void runWebAssemblyInstantiateStreaming(JSGlobalObject* globalObject, VM&
 {
 #if USE(BUN_JSC_ADDITIONS)
     AsyncContextSwapScope asyncContextScope(vm, globalObject, argument3);
+#else
+    UNUSED_PARAM(argument3);
 #endif
     JSValue resolution = argument1;
     auto* context = uncheckedDowncast<JSWebAssemblyStreamingContext>(argument2.asCell());

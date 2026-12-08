@@ -99,7 +99,7 @@ for (let round = 0; round < Math.max(1, testLoopCount / 1000); round++) {
         shouldBe(asyncContextsWhenRejected.has(derived), false, name);
     });
 
-    forEachCase(passOn, (name, context, run, hasReaction) => {
+    forEachCase({ ...passOn, race: keep.race, any: keep.any }, (name, context, run, hasReaction) => {
         if (hasReaction)
             return;
         let lastReadIn = "never";
