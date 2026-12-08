@@ -111,11 +111,7 @@ public:
     CodeRecords& records() { return m_records; }
     MentionList& mentions() { return m_records.mentions; }
     RelocationRecorder& relocations() { return m_records.relocations; }
-    void recordInlined(std::span<const uint8_t> programString)
-    {
-        if (m_records.inlinedStrings.areRecorded()) [[unlikely]]
-            m_records.inlinedStrings.append(programString);
-    }
+    void recordInlined(std::span<const uint8_t> programString) { m_records.inlinedStrings.append(programString); }
     BodyBlock currentBlock() const { return m_block; }
     bool isNeverEntered(BlockID block) const { return !m_blocksNeverEntered.empty() && std::ranges::binary_search(m_blocksNeverEntered, block); }
 

@@ -1,11 +1,13 @@
-# a name that is made when the program runs may be that of any file, and the message of a load that fails spells it: one reached load by name, and every module keeps its path
+# a name that is made when the program runs is looked up beside the file that asks, and that is the one path that the load reads
 # main.js: import "./a.js"; sink(name => require(name));
 # RUN: summary f2 mechanisms=all
 # REQUIRES: code-outside-image
-# CHECK: may-read-path-of-any-module
+# CHECK: reads-paths-of m0
+# CHECK-NOT: may-read-path-of-any-module
 # RUN(LINK): link layouts mechanisms=all
 # REQUIRES(LINK): code-outside-image
-# LINK-NOT: path-unread
+# LINK-NOT: path-unread m0
+# LINK: path-unread m1
 
 module m0 path="/app/main.js" displayPath="main.js" body=f0 requests=[{target=m1 completes=true}]
 module m1 path="/app/a.js" displayPath="a.js" body=f1

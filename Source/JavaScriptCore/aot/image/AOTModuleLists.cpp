@@ -297,31 +297,42 @@ static void forEachPieceOfModulePath(std::span<const uint8_t> path, NOESCAPE con
     }
 }
 
-static bool unseenCodeMayNameFilesOfProgram(const Typed::Facts& facts)
+static bool mayBeNamedByNumber(const Typed::Program& program, const Typed::Module& module)
 {
-    for (const auto& record : facts.unseenCode()) {
-        using Cause = decltype(record.cause);
-        if (record.builtin != Wire::none && record.witness.function == Wire::none)
-            continue;
-        switch (record.cause) {
-        case Cause::EvaluatesText:
-        case Cause::RunsMachineCode:
-            continue;
-        case Cause::LoadsModuleByName:
-            if (record.builtin != Wire::none)
-                return true;
-            continue;
-        case Cause::Unknown:
-        case Cause::ImportsUncompiledModule:
-        case Cause::RunsUnseenCode:
-        case Cause::OptionAdmitsCode:
-        case Cause::FlowResultDisabled:
-        case Cause::LoadsCodeByName:
-            return true;
-        }
-        RELEASE_ASSERT_NOT_REACHED();
+    switch (module.kind) {
+    case ModuleKind::SourceText:
+    case ModuleKind::CommonJs:
+        return true;
+    case ModuleKind::Data:
+        return !module.typeAttribute && !std::ranges::contains(program.string(module.path), '?');
+    case ModuleKind::RuntimeSource:
+    case ModuleKind::Runtime:
+    case ModuleKind::External:
+        return false;
     }
-    return false;
+    RELEASE_ASSERT_NOT_REACHED();
+}
+
+static void forEachModuleWithForms(const Typed::Program& program, NOESCAPE const Invocable<void(ModuleID)> auto& functor)
+{
+    auto precedes = [](std::span<const uint8_t> a, std::span<const uint8_t> b) {
+        return std::ranges::lexicographical_compare(a, b);
+    };
+    Vector<std::span<const uint8_t>> pathsWithForms;
+    for (const Typed::Module& module : program.modules) {
+        std::span<const uint8_t> path = program.string(module.path);
+        for (size_t index = 0; index < path.size(); ++index) {
+            if (path[index] == '?')
+                pathsWithForms.append(path.first(index));
+        }
+    }
+    if (pathsWithForms.isEmpty())
+        return;
+    AOT::sort(pathsWithForms, precedes);
+    for (uint32_t index = 0; index < program.modules.size(); ++index) {
+        if (std::ranges::binary_search(pathsWithForms, program.string(program.modules[index].path), precedes))
+            functor(ModuleID(index));
+    }
 }
 
 void hidePathsOfModules(Typed::Program& program, const Typed::Facts& facts, const Typed::Plan& plan, const BuildContext& build)
@@ -329,15 +340,8 @@ void hidePathsOfModules(Typed::Program& program, const Typed::Facts& facts, cons
     using Typed::ModuleFlags;
     if (!build.options().obfuscates())
         return;
-    if (unseenCodeMayNameFilesOfProgram(facts))
-        return;
-    const BuiltinTable& builtins = program.builtins();
-    for (const BuiltinMarkedEntry& resolver : builtins.marked(BuiltinMark::AnswersWithPathOfModule)) {
-        if (facts.isUsedByOperation(resolver.builtin) || facts.isUsedByOperation(builtins.canonicalID(resolver.builtin)))
-            return;
-    }
 
-    Typed::BitVector isRead = Typed::modulesThatHostAsksFor(program, true);
+    Typed::BitVector isRead = Typed::modulesThatHostAsksFor(program);
     auto read = [&](ModuleID module) {
         if (module)
             isRead.quickSet(module.index());
@@ -352,14 +356,16 @@ void hidePathsOfModules(Typed::Program& program, const Typed::Facts& facts, cons
         read(failure.exporter);
         read(failure.failedLoadRoot);
     }
+    // The run time finds the other forms of a file, such as "x.json?json", by the path of the file.
+    forEachModuleWithForms(program, read);
     constexpr OptionSet<ModuleFlags> isKnownByPath {
         ModuleFlags::IsLibrary, ModuleFlags::IsBundlerHelper, ModuleFlags::ReachesModuleObjects, ModuleFlags::HasInstalledPositions, ModuleFlags::IsFoundByName,
-        ModuleFlags::MayBeMocked, ModuleFlags::MayBeEvicted, ModuleFlags::IsListedInCache, ModuleFlags::MayBeReevaluated, ModuleFlags::IsChangedOnDiskByRun,
+        ModuleFlags::MayBeMocked, ModuleFlags::MayBeEvicted, ModuleFlags::IsListedInCache, ModuleFlags::IsChangedOnDiskByRun,
         ModuleFlags::IsExposedByRequireCache, ModuleFlags::IsExposedByTestRunner, ModuleFlags::IsImportedWithoutExtension, ModuleFlags::IsImportedWithOtherExtension, ModuleFlags::IsImportedAsDirectory,
     };
     for (uint32_t index = 0; index < program.modules.size(); ++index) {
         Typed::Module& module = program.modules[index];
-        if (isRead.quickGet(index) || module.kind != ModuleKind::SourceText || module.flags.containsAny(isKnownByPath) || module.exposesGlobalObject)
+        if (isRead.quickGet(index) || !mayBeNamedByNumber(program, module) || module.flags.containsAny(isKnownByPath))
             continue;
         if (facts.isPathReadByOperation(ModuleID(index)))
             continue;

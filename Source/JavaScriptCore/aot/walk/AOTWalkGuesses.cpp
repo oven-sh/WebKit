@@ -2284,7 +2284,7 @@ LayoutID Walker::onlyLayoutInSightWithAllNames(std::span<const PropertyKeyID> na
         return { };
     bool isCalledByComparator = facts().linked().functionsCalledByComparators.get(unit().function.index());
     bool looksBeyondOwnFile = isInLoop() || isCalledByComparator;
-    uint32_t asker = own.index() * 8 + asksInstancesAlone * 4 + looksBeyondOwnFile * 2 + recordsAnswer;
+    uint32_t asker = own.index() * 16 + isCalledByComparator * 8 + asksInstancesAlone * 4 + looksBeyondOwnFile * 2 + recordsAnswer;
     if (beside)
         numberOfLongList = std::nullopt;
     if (numberOfLongList) [[unlikely]] {

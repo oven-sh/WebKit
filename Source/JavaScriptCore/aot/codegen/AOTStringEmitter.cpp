@@ -48,6 +48,7 @@ Word32 StringEmitter::word32Of(ValueID id)
 
 String StringEmitter::textOf(StringID id) const
 {
+    m_records.inlinedStrings.append(m_generator.inputs().types.bytesOf(id));
     Vector<char16_t> bufferForNonASCII;
     String text = m_generator.inputs().types.viewOf(id, bufferForNonASCII).toString();
     if (!text.is8Bit() && text.containsOnlyLatin1())
@@ -57,14 +58,12 @@ String StringEmitter::textOf(StringID id) const
 
 void StringEmitter::recordInlined(StringID id)
 {
-    if (m_records.inlinedStrings.areRecorded()) [[unlikely]]
-        m_records.inlinedStrings.append(types().bytesOf(id));
+    m_records.inlinedStrings.append(types().bytesOf(id));
 }
 
 void StringEmitter::recordInlined(char16_t codeUnit)
 {
-    if (m_records.inlinedStrings.areRecorded()) [[unlikely]]
-        m_records.inlinedStrings.append(encodeProgramString(std::span<const char16_t>(singleElementSpan(codeUnit))).span());
+    m_records.inlinedStrings.append(encodeProgramString(std::span<const char16_t>(singleElementSpan(codeUnit))).span());
 }
 
 Word32 StringEmitter::flagsInImpl(Pointer impl)
@@ -735,8 +734,6 @@ void StringEmitter::generateBoundsOfStringSplit(const ValueContext& value)
     Word32 countAndWhetherAllAreCounted = word32(static_cast<int32_t>(count | (value->countsEveryPiece() ? 1u << 31 : 0)));
     String separator = textOf(value->literal());
     bool isOneCodeUnit = separator.length() == 1;
-    if (isOneCodeUnit)
-        recordInlined(value->literal());
     Word32 sought = isOneCodeUnit ? word32(separator[0]) : numberOf(m_mentions.add(NumberSpace::String, value->literal()));
     Word32 numberOfPieces = selectByWidth<Word32>(view.is8Bit, [&](bool is8Bit) {
         RuntimeOperation operation = isOneCodeUnit
