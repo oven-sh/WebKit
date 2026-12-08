@@ -1063,9 +1063,17 @@ void Interpreter::getStackTrace(JSCell* owner, Vector<StackFrame>& results, size
         }
     };
 
-    auto appendIfWanted = [&](StackFrame&& frame) ALWAYS_INLINE_LAMBDA {
-        if (!filter || (*filter)(frame)) [[likely]]
+    auto appendIfWanted = [&]([[maybe_unused]] StackVisitor& visitor, auto&&... arguments) ALWAYS_INLINE_LAMBDA {
+        if (!filter) [[likely]]
+            results.constructAndAppend(arguments...);
+        else if (StackFrame frame(arguments...); (*filter)(frame))
             results.append(WTF::move(frame));
+        else
+            return;
+#if USE(BUN_JSC_ADDITIONS)
+        if (Options::useReceiverInStackTrace() && !visitor->isNativeCalleeFrame()) [[unlikely]]
+            results.last().setThisValue(vm, owner, receiverOfFrame(visitor));
+#endif
     };
 
     StackVisitor::visitWithoutCompiledFrames(callFrame, vm, [&] (StackVisitor& visitor) ALWAYS_INLINE_LAMBDA {
@@ -1091,12 +1099,11 @@ void Interpreter::getStackTrace(JSCell* owner, Vector<StackFrame>& results, size
         }
 
         if (!visitor->isImplementationVisibilityPrivate()) {
-            [[maybe_unused]] size_t previousSize = results.size();
             if (visitor->isNativeCalleeFrame()) {
                 auto* nativeCallee = visitor->callee().asNativeCallee();
                 switch (nativeCallee->category()) {
                 case NativeCallee::Category::Wasm: {
-                    appendIfWanted(StackFrame(visitor->wasmFunctionIndexOrName(), visitor->wasmFunctionIndex()));
+                    appendIfWanted(visitor, visitor->wasmFunctionIndexOrName(), visitor->wasmFunctionIndex());
                     break;
                 }
                 case NativeCallee::Category::InlineCache: {
@@ -1108,14 +1115,9 @@ void Interpreter::getStackTrace(JSCell* owner, Vector<StackFrame>& results, size
 #else
             } else if (!!visitor->codeBlock() && !visitor->codeBlock()->unlinkedCodeBlock()->isBuiltinFunction())
 #endif
-                appendIfWanted(StackFrame(vm, owner, visitor->callee().asCell(), visitor->codeBlock(), visitor->bytecodeIndex()));
+                appendIfWanted(visitor, vm, owner, visitor->callee().asCell(), visitor->codeBlock(), visitor->bytecodeIndex());
             else
-                appendIfWanted(StackFrame(vm, owner, visitor->callee().asCell()));
-
-#if USE(BUN_JSC_ADDITIONS)
-            if (Options::useReceiverInStackTrace() && results.size() > previousSize && !visitor->isNativeCalleeFrame()) [[unlikely]]
-                results.last().setThisValue(vm, owner, receiverOfFrame(visitor));
-#endif
+                appendIfWanted(visitor, vm, owner, visitor->callee().asCell());
 
             previousEntryFrame = currentEntryFrame;
             previousEntryFrameStackTraceInsertPos = results.size();

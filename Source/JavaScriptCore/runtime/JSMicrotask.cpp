@@ -533,6 +533,16 @@ void asyncFromSyncIteratorContinueOrDone(JSGlobalObject* globalObject, VM& vm, J
     }
 }
 
+// Out of line, so that the job has no registers to save around the hook.
+static NEVER_INLINE void settleRaceWithHooks(JSGlobalObject* globalObject, VM& vm, JSPromise* promise, JSValue resolution, JSPromise::Status status)
+{
+    promise->willBeSettledByScript(vm);
+    if (status == JSPromise::Status::Fulfilled)
+        promise->resolve(globalObject, vm, resolution);
+    else
+        promise->reject(vm, resolution);
+}
+
 static void runPromiseRaceResolveJob(JSGlobalObject*, VM& vm, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue, JSValue, MicrotaskCallCache*)
 {
     auto* promise = uncheckedDowncast<JSPromise>(argument0);
@@ -543,7 +553,9 @@ static void runPromiseRaceResolveJob(JSGlobalObject*, VM& vm, InternalMicrotask,
     if (promise->status() != JSPromise::Status::Pending)
         return;
 
-    promise->willBeSettledByScript(vm);
+    if (vm.hasPromiseHooks()) [[unlikely]]
+        return settleRaceWithHooks(globalObject, vm, promise, resolution, status);
+
     switch (status) {
     case JSPromise::Status::Pending: {
         RELEASE_ASSERT_NOT_REACHED();

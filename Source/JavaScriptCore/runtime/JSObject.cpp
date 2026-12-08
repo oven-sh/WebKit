@@ -2209,6 +2209,9 @@ void JSObject::setPrototypeDirect(VM& vm, JSValue prototype)
     } else
         putDirectOffset(vm, knownPolyProtoOffset, prototype);
 
+    if (!mayBePrototype() && !hasIndexedProperties(indexingType()))
+        return;
+
     if (!anyObjectInChainMayInterceptIndexedAccesses())
         return;
 
