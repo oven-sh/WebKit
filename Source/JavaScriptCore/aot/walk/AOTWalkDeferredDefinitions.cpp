@@ -75,7 +75,10 @@ static std::optional<uint32_t> orderWordThatObjectKeepsForLife(Walker& walker, R
         return std::nullopt;
     const PlannedLayout& planned = walker.plan().layout(layout);
     for (FieldIndex field = 0; field < planned.numberOfFields(); ++field) {
-        if (planned.slots[field].hasStorage() && !std::ranges::contains(allocation.fields(), field))
+        const PlacedSlot& slot = planned.slots[field];
+        if (!slot.hasStorage())
+            continue;
+        if (!std::ranges::contains(allocation.fields(), field) || !fieldStaysInSlot(walker.program(), slot))
             return std::nullopt;
     }
     return walker.plan().keyOrders().findOrderWord(layout, allocation.fields());

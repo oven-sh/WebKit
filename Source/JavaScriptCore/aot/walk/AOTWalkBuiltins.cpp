@@ -528,6 +528,8 @@ bool readOffObjectAsMadeCallsGetter(Walker& walker, const BodyValue& read, TypeI
 
 static bool firstReadIsSeenInWalkBuiltins(const Walker& walker, BuiltinID location, PropertyKeyID key)
 {
+    if (walker.facts().linked().callsByNameHaveNoCallee(walker.currentFunction(), key))
+        return false;
     const BuiltinTable& table = walker.program().builtins();
     if (isMadeWithCodeOfLibrary(table, location))
         return true;
