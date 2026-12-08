@@ -464,6 +464,27 @@ static AbstractHeapSet heapsWrittenThroughTarget(const Program& program, TypeAre
     return isTypedView(typedArrayTypeOf(BuiltinTypeContext { program, types }, target)) ? AbstractHeapSet { AbstractHeap::TypedArrayElements } : allHeaps;
 }
 
+static bool isCallWithoutCallee(const WalkInputs& inputs, const Code& code, const Operation& operation)
+{
+    if (operation.opcode != Opcode::CallBuiltin)
+        return false;
+    Origin origin = operation.origin();
+    FunctionID function = origin.inlineFrame ? code.inlineFrames()[origin.inlineFrame].callee : code.unit().function;
+    const BodyIndex* body = inputs.facts.bodies().find(function);
+    bool hasNoCallee = false;
+    for (uint32_t block = 0; body && block < body->numberOfBlocks(); ++block) {
+        for (BodyValue call : body->block(BlockID(block)).values()) {
+            if (call.opcode() != Opcode::Call || call.position() != origin.position)
+                continue;
+            ValueID callee = body->stripCasts(call.calleeOperand());
+            if (!callee || body->isParameter(callee) || body->opcodeOf(callee) != Opcode::PropGet || !inputs.facts.linked().callsByNameHaveNoCallee(function, body->value(callee).key()))
+                return false;
+            hasNoCallee = true;
+        }
+    }
+    return hasNoCallee;
+}
+
 static String findOperationThatLinkHasNotCounted(const WalkInputs& inputs, TypeArena& types, const Code& code)
 {
     CodeUnit unit = code.unit();
@@ -491,7 +512,7 @@ static String findOperationThatLinkHasNotCounted(const WalkInputs& inputs, TypeA
         const Operation& operation = code.at(ValueID(index));
         if (!operation.block() || operation.traits().mayCallUnknownCode() || (code.isEntryThatWalksBody() && operation.opcode == Opcode::CreateRest))
             continue;
-        if (operation.opcode == Opcode::CheckIterationRestart || operation.opcode == Opcode::CheckInlineeFallback || operation.opcode == Opcode::CheckReloadBypass || operation.opcode == Opcode::InitializeBuiltin)
+        if (operation.opcode == Opcode::CheckIterationRestart || operation.opcode == Opcode::CheckInlineeFallback || operation.opcode == Opcode::CheckReloadBypass)
             continue;
         AbstractHeapSet written = heapsWrittenThroughTarget(inputs.program, types, code, parameters, operation);
         String part = findPartThatLinkHasNotCounted(code, operation, counted, written);
@@ -500,7 +521,7 @@ static String findOperationThatLinkHasNotCounted(const WalkInputs& inputs, TypeA
             part = findPartThatLinkHasNotCounted(code, operation, countedGivenArguments, written);
             summary = "Link's effects of the function given its arguments"_s;
         }
-        if (part.isNull() || isBehindTypeThatNeverArrives(types, code, inputs.program.at(unit.function), parameters, operation))
+        if (part.isNull() || isBehindTypeThatNeverArrives(types, code, inputs.program.at(unit.function), parameters, operation) || isCallWithoutCallee(inputs, code, operation))
             continue;
         return makeString('f', unit.function.index(), " v"_s, index, " ("_s, nameOf(operation.opcode), ") "_s, part, ", and "_s, summary, " say that it does not"_s);
     }

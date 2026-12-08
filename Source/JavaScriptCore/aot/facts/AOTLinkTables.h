@@ -399,6 +399,13 @@ struct LinkedContentsAtOperation {
     TypeID value;
 };
 
+struct LinkedNameWithoutCallees {
+    FunctionID function;
+    PropertyKeyID name;
+
+    friend constexpr auto operator<=>(const LinkedNameWithoutCallees&, const LinkedNameWithoutCallees&) = default;
+};
+
 struct LinkedReceiverAsMade {
     FunctionID function;
     ValueID site;
@@ -690,6 +697,7 @@ struct LinkTables : LinkedFirstStores {
     Vector<LinkedNativeCallResult> nativeCallResults;
     BitVector nativeFunctionCallers;
     Vector<LinkedContentsAtOperation> contentsAtOperations;
+    Vector<LinkedNameWithoutCallees> namesWithoutCallees;
     Vector<LinkedReceiverAsMade> receiversThatStayAsMade;
     Vector<LinkedReceiverAsMade> receiversThatNobodyChanges;
     Vector<LinkedReceiverAsMade> iterablesThatStayAsMade;
@@ -1103,6 +1111,7 @@ struct LinkTables : LinkedFirstStores {
             return placeOfSite(contents.function, contents.site);
         });
     }
+    bool callsByNameHaveNoCallee(FunctionID function, PropertyKeyID name) const { return std::ranges::binary_search(namesWithoutCallees, LinkedNameWithoutCallees { function, name }); }
     bool receiverStaysAsMadeAt(FunctionID function, ValueID site) const
     {
         auto placeOf = [](const LinkedReceiverAsMade& listed) {
