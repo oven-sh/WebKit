@@ -360,7 +360,7 @@ void hidePathsOfModules(Typed::Program& program, const Typed::Facts& facts, cons
     forEachModuleWithForms(program, read);
     constexpr OptionSet<ModuleFlags> isKnownByPath {
         ModuleFlags::IsLibrary, ModuleFlags::IsBundlerHelper, ModuleFlags::ReachesModuleObjects, ModuleFlags::HasInstalledPositions, ModuleFlags::IsFoundByName,
-        ModuleFlags::MayBeMocked, ModuleFlags::MayBeEvicted, ModuleFlags::IsListedInCache, ModuleFlags::MayBeReevaluated, ModuleFlags::IsChangedOnDiskByRun,
+        ModuleFlags::MayBeMocked, ModuleFlags::MayBeEvicted, ModuleFlags::IsListedInCache, ModuleFlags::IsChangedOnDiskByRun,
         ModuleFlags::IsExposedByRequireCache, ModuleFlags::IsExposedByTestRunner, ModuleFlags::IsImportedWithoutExtension, ModuleFlags::IsImportedWithOtherExtension, ModuleFlags::IsImportedAsDirectory,
     };
     for (uint32_t index = 0; index < program.modules.size(); ++index) {
