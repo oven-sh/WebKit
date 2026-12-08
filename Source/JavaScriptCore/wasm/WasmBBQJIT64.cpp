@@ -5388,7 +5388,8 @@ void BBQJIT::emitLoadStructure(GPRReg cell, GPRReg dest)
         return;
     }
     GPRReg base = m_jit.scratchRegister();
-    ASSERT(noOverlap(base, cell, dest));
+    // A constant that is cast is in the register that the structure goes to.
+    ASSERT(noOverlap(base, cell) && noOverlap(base, dest));
     m_jit.load32(Address(cell, JSCell::structureIDOffset()), dest);
     loadImagePointer(m_jit, GPRInfo::wasmContextInstancePointer, ImagePointerTable::structureIDBase, base);
     m_jit.or64(base, dest);
