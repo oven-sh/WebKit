@@ -491,7 +491,7 @@ static String findOperationThatLinkHasNotCounted(const WalkInputs& inputs, TypeA
         const Operation& operation = code.at(ValueID(index));
         if (!operation.block() || operation.traits().mayCallUnknownCode() || (code.isEntryThatWalksBody() && operation.opcode == Opcode::CreateRest))
             continue;
-        if (operation.opcode == Opcode::CheckIterationRestart || operation.opcode == Opcode::CheckInlineeFallback || operation.opcode == Opcode::CheckReloadBypass)
+        if (operation.opcode == Opcode::CheckIterationRestart || operation.opcode == Opcode::CheckInlineeFallback || operation.opcode == Opcode::CheckReloadBypass || operation.opcode == Opcode::InitializeBuiltin)
             continue;
         AbstractHeapSet written = heapsWrittenThroughTarget(inputs.program, types, code, parameters, operation);
         String part = findPartThatLinkHasNotCounted(code, operation, counted, written);
