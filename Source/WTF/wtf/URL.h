@@ -226,11 +226,26 @@ public:
     WTF_EXPORT_PRIVATE void removeQueryAndFragmentIdentifier();
 
     // The functions above crash for a URL that does not fit in a String (String::MaxLength characters), or that there
-    // is no memory for. Those below report such a URL.
+    // is no memory for: the constructors, the setters and fileURLWithFileSystemPath(). Those below report such a URL.
     //
     // tryParse() is the constructor with a base. It needs a default-constructed `result`. False for such a URL, and
     // `result` is then the null URL. True with a `result` that is not valid for a URL that does not parse.
     [[nodiscard]] WTF_EXPORT_PRIVATE static bool tryParse(URL& result, String&&, const URL& base = { });
+    // std::nullopt for such a URL.
+    WTF_EXPORT_PRIVATE static std::optional<URL> tryFileURLWithFileSystemPath(StringView);
+    // A try setter is the setter of its name, with one more result. For such a URL it is TooLong and the URL is as it
+    // was. Done is what the setter does when it returns true or nothing, and Refused what it does when it returns
+    // false or sets nothing. After setHost() returns false the URL can be not valid, and so it is here.
+    enum class SetterResult : uint8_t { Refused, Done, TooLong };
+    [[nodiscard]] WTF_EXPORT_PRIVATE SetterResult trySetProtocol(StringView);
+    [[nodiscard]] WTF_EXPORT_PRIVATE SetterResult trySetHost(StringView);
+    [[nodiscard]] WTF_EXPORT_PRIVATE SetterResult trySetPort(std::optional<uint16_t>);
+    [[nodiscard]] WTF_EXPORT_PRIVATE SetterResult trySetHostAndPort(StringView);
+    [[nodiscard]] WTF_EXPORT_PRIVATE SetterResult trySetUser(StringView);
+    [[nodiscard]] WTF_EXPORT_PRIVATE SetterResult trySetPassword(StringView);
+    [[nodiscard]] WTF_EXPORT_PRIVATE SetterResult trySetPath(StringView);
+    [[nodiscard]] WTF_EXPORT_PRIVATE SetterResult trySetQuery(StringView);
+    [[nodiscard]] WTF_EXPORT_PRIVATE SetterResult trySetFragmentIdentifier(StringView);
 
     WTF_EXPORT_PRIVATE static bool hostIsIPAddress(StringView);
     NODELETE WTF_EXPORT_PRIVATE static bool isIPv6Address(StringView);
@@ -275,6 +290,7 @@ private:
     void remove(unsigned start, unsigned length);
     void parse(String&&);
     void parseAllowingC0AtEnd(String&&);
+    SetterResult tryRemove(unsigned start, unsigned length);
 
     friend WTF_EXPORT_PRIVATE bool protocolHostAndPortAreEqual(const URL&, const URL&);
 
