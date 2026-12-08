@@ -29,6 +29,7 @@
 #include "AOTAsyncResumption.h"
 #include "AOTPropertyWalk.h"
 
+#include "BuiltinExecutables.h"
 #include "BuiltinNames.h"
 #include "DeferredWorkTimer.h"
 #include "ErrorInstance.h"
@@ -36,6 +37,7 @@
 #include "GlobalObjectMethodTable.h"
 #include "JSCInlines.h"
 #include "JSFunctionWithFields.h"
+#include "JSLexicalEnvironment.h"
 #include "JSMicrotask.h"
 #if ENABLE(AOT)
 #include "AOTReactionChain.h"
@@ -363,6 +365,102 @@ JSValue JSPromise::asyncStackTraceContext() const
         return { };
     }
     return { };
+}
+
+// The resolve function that `new Promise(executor)` gives to its executor is no host function. It is the arrow function
+// `(resolution) => ...` of the builtin (PromiseConstructor.js), a closure over one variable, the promise. The code of
+// the builtin can be collected and linked again, so the function is known by its source and not by its executable.
+static JSPromise* promiseOfPromiseConstructorResolveFunction(JSFunction* function)
+{
+    FunctionExecutable* executable = function->jsExecutable();
+    if (!executable->isBuiltinFunction() || !executable->isArrowFunction())
+        return nullptr;
+    const SourceCode& source = executable->source();
+    SourceCode constructorSource = function->vm().builtinExecutables()->promiseConstructorPromiseConstructorCodeSource();
+    if (source.provider() != constructorSource.provider() || source.startOffset() < constructorSource.startOffset() || source.endOffset() > constructorSource.endOffset())
+        return nullptr;
+    if (!source.view().startsWith("(resolution)"_s))
+        return nullptr;
+    auto* environment = dynamicDowncast<JSLexicalEnvironment>(function->scope());
+    if (!environment || environment->symbolTable()->scopeSize() != 1)
+        return nullptr;
+    JSValue captured = environment->variableAt(ScopeOffset(0)).get();
+    return captured ? dynamicDowncast<JSPromise>(captured) : nullptr;
+}
+
+// What a resolve function of JSC settles, while nothing has called it or the reject function made with it.
+// A function of script, and a reject function, settle nothing that a stack trace follows (as in V8).
+static JSCell* settlementTargetOfResolveFunction(JSValue handler)
+{
+    auto* function = handler ? dynamicDowncast<JSFunction>(handler) : nullptr;
+    if (!function)
+        return nullptr;
+
+    if (!function->isHostFunction()) {
+        auto* promise = promiseOfPromiseConstructorResolveFunction(function);
+        if (!promise || (promise->flags() & JSPromise::isFirstResolvingFunctionCalledFlag))
+            return nullptr;
+        return promise;
+    }
+
+    auto* resolveFunction = dynamicDowncast<JSFunctionWithFields>(function);
+    if (!resolveFunction)
+        return nullptr;
+    TaggedNativeFunction nativeFunction = resolveFunction->nativeFunction();
+
+    // Promise.withResolvers, and every other NewPromiseCapability of %Promise%.
+    if (nativeFunction == TaggedNativeFunction(promiseFirstResolvingFunctionResolve)) {
+        auto* promise = uncheckedDowncast<JSPromise>(resolveFunction->getField(JSFunctionWithFields::Field::FirstResolvingPromise));
+        if (promise->flags() & JSPromise::isFirstResolvingFunctionCalledFlag)
+            return nullptr;
+        return promise;
+    }
+
+    // The job that adopts a thenable (resolve(thenable)) calls `then` with these. They clear this field when one is called.
+    if (nativeFunction == TaggedNativeFunction(promiseResolvingFunctionResolve)) {
+        if (!resolveFunction->getField(JSFunctionWithFields::Field::ResolvingOther).isCell())
+            return nullptr;
+        return uncheckedDowncast<JSPromise>(resolveFunction->getField(JSFunctionWithFields::Field::ResolvingPromise));
+    }
+
+    // The same job for a thenable that an internal reaction waits for, as in `await thenable`: there is no promise
+    // between the two, and the record holds the task and its context.
+    if (nativeFunction == TaggedNativeFunction(promiseResolvingFunctionResolveWithInternalMicrotask)) {
+        if (!resolveFunction->getField(JSFunctionWithFields::Field::ResolvingWithInternalMicrotaskOther).isCell())
+            return nullptr;
+        auto* record = uncheckedDowncast<JSSlimPromiseReaction>(resolveFunction->getField(JSFunctionWithFields::Field::ResolvingWithInternalMicrotaskContext));
+        if (promiseReactionPacksGlobalContextAndIndex(record->internalMicrotask()))
+            return nullptr;
+        JSValue context = record->handlerOrContext();
+        return context && context.isCell() ? context.asCell() : nullptr;
+    }
+
+    return nullptr;
+}
+
+JSCell* JSPromise::asyncStackTraceSettlementTarget() const
+{
+    if (status() != Status::Pending)
+        return nullptr;
+    switch (inlineReactionKind()) {
+    case InlineReactionKind::None: {
+        auto* reaction = uncheckedDowncast<JSPromiseReaction>(payloadCell());
+        if (!reaction || reaction->next())
+            return nullptr;
+        if (auto* slim = dynamicDowncast<JSSlimPromiseReaction>(reaction)) {
+            if (slim->internalMicrotask() != InternalMicrotask::None || !slim->isFulfillHandler())
+                return nullptr;
+            return settlementTargetOfResolveFunction(slim->handlerOrContext());
+        }
+        return settlementTargetOfResolveFunction(uncheckedDowncast<JSFullPromiseReaction>(reaction)->onFulfilled());
+    }
+    case InlineReactionKind::FulfillHandler:
+        return settlementTargetOfResolveFunction(inlineHandlerHandler());
+    case InlineReactionKind::InternalMicrotask:
+    case InlineReactionKind::RejectHandler:
+        return nullptr;
+    }
+    return nullptr;
 }
 
 #if USE(BUN_JSC_ADDITIONS)
