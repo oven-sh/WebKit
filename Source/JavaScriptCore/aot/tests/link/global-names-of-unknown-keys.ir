@@ -1,4 +1,4 @@
-# A key that nobody knows may lay any name on the global object.
+# A key that nobody knows may lay any name on the global object. The key is the text that Date() answers: the flow tells that it is a text, and not which
 # OPTIONS: exclude=CodeOutsideImage,UnlistedGlobals
 # RUN: link functions mechanisms=all
 # CHECK-NOT: function f1 callers-known
@@ -10,8 +10,8 @@ function f0 name="main" module=m0 kind=Module results=[{type=anything}] {
     v0 = NewClosure function=f1
     v1 = Builtin builtin=GlobalThis
     v2 = PropGet v1 key="key" [isFreeName]
-    v3 = PropGet v1 key="print" [isFreeName]
-    v4 = Call v3, - calleeName="print"
+    v3 = PropGet v1 key="Date" [isFreeName]
+    v4 = Call v3, - calleeName="Date"
     ElemSet v1, v4, v4 mode=Strict
     v6 = PropGet v1 key="define" [isFreeName]
     v7 = Call v6, -, v0 calleeName="define"

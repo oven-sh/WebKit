@@ -563,6 +563,7 @@ struct LookupsPastProgramObjects {
     bool readsUnderKeysNobodyKnows { false };
     bool readsUnderNamesThatLoopsGave { false };
     HashSet<uint64_t> readsOfProgramUnderKeysNobodyKnows;
+    HashSet<uint64_t> readsOffBuiltinsUnderKeysThatMayNameMembers;
     bool wereRuntimeNamesDeferred { false };
     BitVector staticallyUsedBuiltins;
     BitVector staticallyInstantiatedClasses;
