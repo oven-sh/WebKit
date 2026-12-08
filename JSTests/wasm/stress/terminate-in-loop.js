@@ -1,7 +1,7 @@
-//@ runDefault("--watchdog=100", "--watchdog-exception-ok")
-//@ runDefault("--watchdog=100", "--watchdog-exception-ok", "--useBBQJIT=0", "--useOMGJIT=0")
-//@ runDefault("--watchdog=100", "--watchdog-exception-ok", "--useOMGJIT=0")
-//@ runDefault("--watchdog=100", "--watchdog-exception-ok", "--useConcurrentJIT=0", "--thresholdForOMGOptimizeAfterWarmUp=0")
+//@ runDefault("--useWasmLoopPolling=1", "--watchdog=100", "--watchdog-exception-ok")
+//@ runDefault("--useWasmLoopPolling=1", "--watchdog=100", "--watchdog-exception-ok", "--useBBQJIT=0", "--useOMGJIT=0")
+//@ runDefault("--useWasmLoopPolling=1", "--watchdog=100", "--watchdog-exception-ok", "--useOMGJIT=0")
+//@ runDefault("--useWasmLoopPolling=1", "--watchdog=100", "--watchdog-exception-ok", "--useConcurrentJIT=0", "--thresholdForOMGOptimizeAfterWarmUp=0")
 
 // (func (export "spin") (loop (loop (br 0))))
 const bytes = new Uint8Array([

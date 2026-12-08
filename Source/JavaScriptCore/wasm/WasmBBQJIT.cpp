@@ -3746,7 +3746,7 @@ void BBQJIT::emitLoopTierUpCheckAndOSREntryData(const ControlData& data, std::sp
     emitLoopTierUpCheckAndOSREntryData(result, enclosingWithoutArgs, loopIndex);
 
     // Code for an image has no poll: a probe holds addresses of this process.
-    if (m_codeForImage)
+    if (m_codeForImage || !(Options::useWasmLoopPolling() || m_info.m_hasGCObjectTypes))
         return { };
 
     // VMTraps poll: requestStop() (e.g. VM::notifyNeedTermination) poisons

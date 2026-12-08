@@ -1,5 +1,5 @@
 //@ skip if !$isWasmPlatform
-//@ runDefault("--useWasmIPInt=0", "--useDFGJIT=0", "--watchdog=300000", "--watchdog-exception-ok")
+//@ runDefault("--useWasmLoopPolling=1", "--useWasmIPInt=0", "--useDFGJIT=0", "--watchdog=300000", "--watchdog-exception-ok")
 const MB = 1024 * 1024;
 // (func (export "count") (param i32) (loop (br_if 0 (local.tee 0 (i32.sub (local.get 0) (i32.const 1))))))
 const { count } = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array([

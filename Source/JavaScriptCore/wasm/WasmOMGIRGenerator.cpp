@@ -5756,7 +5756,7 @@ auto OMGIRGenerator::addLoop(BlockSignature&& signature, std::span<TypedExpressi
     // and confine the probe patchpoint to a Rare block. fp stands in for sp (B3 has no SP value);
     // fp > sp so fp < limit only under the poisoned-limit, which is the branch we want.
     // Code for an image has no poll: a probe holds addresses of this process.
-    if (!m_context.codeForImage) {
+    if (!m_context.codeForImage && (Options::useWasmLoopPolling() || m_info.m_hasGCObjectTypes)) {
         BasicBlock* slowPath = m_proc.addBlock();
         BasicBlock* continuation = m_proc.addBlock();
 
