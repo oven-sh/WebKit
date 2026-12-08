@@ -24,6 +24,7 @@
 #include <optional>
 #include <span>
 #include <wtf/Noncopyable.h>
+#include <wtf/StdLibExtras.h>
 
 namespace JSC { namespace AOT { namespace Typed {
 
@@ -119,11 +120,11 @@ struct TrapRecords {
 
 class InlinedStrings {
 public:
-    bool areRecorded() const { return m_areRecorded; }
-    void beginRecording() { m_areRecorded = true; }
-
     void append(std::span<const uint8_t> programString)
     {
+        if (programString.empty() || equalSpans(m_bytes.subspan(m_startOfLastString), programString))
+            return;
+        m_startOfLastString = static_cast<uint32_t>(m_bytes.size());
         m_bytes.append(programString);
         m_ends.append(static_cast<uint32_t>(m_bytes.size()));
     }
@@ -137,7 +138,7 @@ public:
 private:
     Vector<uint8_t> m_bytes;
     Vector<uint32_t> m_ends;
-    bool m_areRecorded { false };
+    uint32_t m_startOfLastString { 0 };
 };
 
 struct CodeRecords {
