@@ -7,7 +7,7 @@
 # WITH-NEXT: null {"a":{"status":"fulfilled","value":1},"b":{"status":"rejected","reason":2}}
 # WITH-NEXT: awaited
 # WITH-NEXT: exited with 0
-# RUN(WITHOUT): run-in-shell globalThis.register = (keyed, settled, has, first) => { const types = has(); print("in compiled code: " + types[0] + " " + types[1]); const attempt = call => { try { call({ a: 1 }); } catch (error) { print("threw " + error); } }; attempt(keyed); attempt(settled); first({ first: 1 }).then(print, error => print("rejected " + error)); };
+# RUN(WITHOUT): run-in-shell --useAwaitDictionary=0 globalThis.register = (keyed, settled, has, first) => { const types = has(); print("in compiled code: " + types[0] + " " + types[1]); const attempt = call => { try { call({ a: 1 }); } catch (error) { print("threw " + error); } }; attempt(keyed); attempt(settled); first({ first: 1 }).then(print, error => print("rejected " + error)); };
 # WITHOUT: in compiled code: undefined undefined
 # WITHOUT-NEXT: threw TypeError: Promise.allKeyed is not a function
 # WITHOUT-NEXT: threw TypeError: Promise.allSettledKeyed is not a function
