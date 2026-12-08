@@ -192,6 +192,21 @@ TEST_F(WTF_URL, URLSetFragmentIdentifier)
     EXPECT_EQ(urlWithQuery.string(), urlWithQuery3.string());
 }
 
+TEST_F(WTF_URL, URLHostTooLongForIDNA)
+{
+    // IDNA takes a host of at most 2048 characters, so a longer host with a character that is not ASCII is not a valid
+    // host. This one does not fit in the buffers that the parser makes for IDNA.
+    std::span<Latin1Character> characters;
+    String input = String::createUninitialized((1u << 30) + 8, characters);
+    memcpySpan(characters, "http://"_span8);
+    memsetSpan(characters.subspan(7), 0xE9);
+    characters.back() = '/';
+
+    URL url { WTF::move(input) };
+    EXPECT_FALSE(url.isValid());
+    EXPECT_FALSE(url.isNull());
+}
+
 TEST_F(WTF_URL, URLRemoveQueryAndFragmentIdentifier)
 {
     URL url = createURL("http://www.webkit.org/"_s);
