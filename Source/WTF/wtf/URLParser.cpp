@@ -793,16 +793,24 @@ ALWAYS_INLINE size_t URLParser::OutputBuffer::limit() const
     return m_policy == OverflowPolicy::RecordOverflow ? maximumOutputLength.load(std::memory_order_relaxed) : static_cast<size_t>(String::MaxLength);
 }
 
-// The Vector does not grow by itself: it asks for nextCapacity(), which can be more than a Vector holds. An allocation
-// that failed is not tried again.
+// A buffer of this many characters asks for the limit at once. The part of the limit that the parser does not write to
+// takes no memory, and the buffers of the steps between would: each is copied to the next one.
+static constexpr size_t outputLengthThatGrowsToTheLimit = 64 * MB;
+
+// The Vector does not grow by itself: it asks for nextCapacity(), which can be more than a Vector holds.
 NEVER_INLINE bool URLParser::OutputBuffer::reserveWhenFull(size_t length)
 {
     if (m_hasOverflowed)
         return false;
     size_t newSize = m_characters.size() + length;
     size_t maximum = limit();
-    if (newSize <= maximum && m_characters.tryReserveCapacity(std::min(std::max(newSize, VectorBufferMalloc::nextCapacity(m_characters.capacity())), maximum)))
-        return true;
+    if (newSize <= maximum) {
+        size_t capacity = m_characters.capacity();
+        if (capacity >= outputLengthThatGrowsToTheLimit && m_characters.tryReserveCapacity(maximum))
+            return true;
+        if (m_characters.tryReserveCapacity(std::min(std::max(newSize, VectorBufferMalloc::nextCapacity(capacity)), maximum)))
+            return true;
+    }
     didOverflow();
     return false;
 }

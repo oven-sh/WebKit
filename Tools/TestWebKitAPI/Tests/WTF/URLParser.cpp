@@ -1260,6 +1260,36 @@ TEST_F(WTF_URLParser, OutputThatGrows)
     }
 }
 
+TEST_F(WTF_URLParser, OutputThatGrowsToTheLimit)
+{
+    // From 64 MiB the output buffer asks for its limit at once. These 12 million U+4E2D are nine characters each in a
+    // path, and the buffer holds 91 million characters when it asks.
+    constexpr unsigned count = 12'000'000;
+    std::span<char16_t> characters;
+    String input = String::createUninitialized(9 + count, characters);
+    StringImpl::copyCharacters(characters, "http://h/"_span8);
+    std::ranges::fill(characters.subspan(9), 0x4E2D);
+
+    URL url { input };
+    EXPECT_TRUE(url.isValid());
+    EXPECT_EQ(url.string().length(), 9 + 9 * count);
+    EXPECT_TRUE(url.string().startsWith("http://h/%E4%B8%AD%E4%B8%AD"_s));
+    EXPECT_TRUE(url.string().endsWith("%E4%B8%AD%E4%B8%AD"_s));
+    auto tried = tryParse(input);
+    EXPECT_TRUE(tried && tried->string() == url.string());
+
+    {
+        // The limit of a test is what the buffer asks for. The URL fits in this one and not in the next one.
+        OutputLimitScope scope { 9 + 9 * count };
+        auto atTheLimit = tryParse(input);
+        EXPECT_TRUE(atTheLimit && atTheLimit->string() == url.string());
+    }
+    {
+        OutputLimitScope scope { 9 + 9 * count - 1 };
+        EXPECT_TRUE(isTooLong(input));
+    }
+}
+
 TEST_F(WTF_URLParser, OutputLimit)
 {
     // URL::tryParse() reports a URL that the parser writes to more than String::MaxLength characters. The tests lower
