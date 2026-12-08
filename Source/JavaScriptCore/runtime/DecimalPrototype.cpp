@@ -675,6 +675,7 @@ NEVER_INLINE Decimal128 DecimalLiteralCache::add(Set& set, uint64_t characters, 
 // Not in the proposal. The table of built-ins says that it takes any String and does not throw.
 JSC_DEFINE_HOST_FUNCTION(decimalLiteral, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    JSC_REMOVABLE_DEFINITION(Decimal, decimalLiteral);
     Decimal128 value = globalObject->vm().decimalLiteralCache().get(asString(callFrame->uncheckedArgument(0))->tryGetView());
     return newDecimal(globalObject, value);
 }
