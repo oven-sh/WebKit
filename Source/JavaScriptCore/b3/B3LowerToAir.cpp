@@ -7266,9 +7266,17 @@ private:
             case Double:
                 append(MoveDouble, cCallResult(m_code, cCall, 0), resultDst0);
                 break;
-            case Int32:
-                append(Move32, cCallResult(m_code, cCall, 0), resultDst0);
+            case Int32: {
+                Tmp result = cCallResult(m_code, cCall, 0);
+                // RegisterPolicy::zeroExtended does not speak of C functions, which leave anything in the upper half.
+                if (m_procedure.policy().air.registers.zeroExtended.contains(result.reg(), IgnoreVectors)) {
+                    Tmp wide = m_code.newTmp(GP);
+                    append(Move, result, wide);
+                    result = wide;
+                }
+                append(Move32, result, resultDst0);
                 break;
+            }
             case Int64:
                 append(Move, cCallResult(m_code, cCall, 0), resultDst0);
                 break;
