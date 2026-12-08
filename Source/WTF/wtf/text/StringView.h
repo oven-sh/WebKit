@@ -1625,8 +1625,12 @@ inline std::expected<std::invoke_result_t<Func, std::span<const char8_t>>, UTF8C
 
     size_t prefixLength = firstNonASCII - characters.data();
     auto bufferSize = checkedSum<size_t>(prefixLength, checkedProduct<size_t>(characters.size() - prefixLength, 2));
-    if (bufferSize.hasOverflowed() || !isValidCapacityForVector<char8_t>(bufferSize.value())) [[unlikely]]
-        return makeUnexpected(UTF8ConversionError::OutOfMemory);
+    if (bufferSize.hasOverflowed() || !isValidCapacityForVector<char8_t>(bufferSize.value())) [[unlikely]] {
+        // Two bytes for each character is a bound. The exact length can fit in a Vector where the bound does not.
+        bufferSize = checkedSum<size_t>(prefixLength, Unicode::lengthUTF8(characters.subspan(prefixLength)));
+        if (bufferSize.hasOverflowed() || !isValidCapacityForVector<char8_t>(bufferSize.value()))
+            return makeUnexpected(UTF8ConversionError::OutOfMemory);
+    }
 
     Vector<char8_t, 1024> buffer(bufferSize.value());
     memcpySpan(buffer.mutableSpan(), characters.first(prefixLength));

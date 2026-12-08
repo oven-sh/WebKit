@@ -25,6 +25,7 @@
 
 #include "config.h"
 
+#include <wtf/OSAllocator.h>
 #include <wtf/text/StringBuilder.h>
 #include <wtf/text/StringView.h>
 
@@ -1231,6 +1232,26 @@ TEST(WTF, StringViewUTF8Length)
             EXPECT_EQ(makeUTF8CString(view).length(), utf8Length(view));
         }
     }
+}
+
+TEST(WTF, StringViewTryGetUTF8OfLongLatin1)
+{
+    // Two bytes for each Latin-1 character is a bound for the UTF-8 form. For this string the bound is more than a
+    // Vector holds, and the UTF-8 form is one byte longer than the string. The pages of the string are not written, so
+    // they take no memory.
+    size_t length = (static_cast<size_t>(1) << 30) + 1;
+    auto* characters = static_cast<Latin1Character*>(OSAllocator::tryReserveAndCommit(length));
+    ASSERT_TRUE(characters);
+    characters[0] = 0xE9;
+
+    auto utf8Length = tryGetUTF8([](std::span<const char8_t> utf8) {
+        return utf8.size();
+    }, std::span<const Latin1Character> { characters, length });
+    EXPECT_TRUE(utf8Length.has_value());
+    if (utf8Length)
+        EXPECT_EQ(*utf8Length, length + 1);
+
+    OSAllocator::decommitAndRelease(characters, length);
 }
 
 } // namespace TestWebKitAPI
