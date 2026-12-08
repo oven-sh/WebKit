@@ -11,6 +11,7 @@
 #include "AOTHeapCacheRegistry.h"
 #include "AOTInstance.h"
 #include "AOTOperationScope.h"
+#include "AOTRemovableFeature.h"
 #include "AOTState.h"
 #include "AOTWatchpoints.h"
 #include "DecimalConstructor.h"
@@ -28,8 +29,9 @@ static void forgetDecimalClass(DecimalWords& words)
     std::ranges::fill(words.methods, DecimalWords::noValue);
 }
 
-void prepareDecimalWords(Instance& instance)
+NEVER_INLINE void prepareDecimalWords(Instance& instance)
 {
+    JSC_REMOVABLE_DEFINITION(Decimal, prepareDecimalWords);
     RELEASE_ASSERT(Decimal128::hasLayoutOfGeneratedCode());
     VM& vm = *instance.vm;
     JSGlobalObject* realm = instance.globalObject;

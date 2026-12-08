@@ -6,6 +6,7 @@
 #include "config.h"
 #include "Decimal128.h"
 
+#include "AOTRemovableFeature.h"
 #include <wtf/ASCIICType.h>
 #include <wtf/FastFloat.h>
 #include <wtf/UnalignedAccess.h>
@@ -1453,8 +1454,9 @@ Decimal128 Decimal128::divideAndRound(Decimal128 x, Decimal128 y, int32_t number
     return round(divide(x, y), numberOfFractionalDigits, mode);
 }
 
-std::optional<Decimal128> Decimal128::exactReciprocal() const
+NEVER_INLINE std::optional<Decimal128> Decimal128::exactReciprocal() const
 {
+    JSC_REMOVABLE_DEFINITION(Decimal, &Decimal128::exactReciprocal);
     if (m_high || !m_low)
         return std::nullopt;
     Decimal128 result = divide(one(), *this);
@@ -1737,8 +1739,9 @@ static String nonFiniteString(const Decimal128& value)
 }
 
 // https://tc39.es/proposal-decimal/#sec-decimal.prototype.tostring
-String Decimal128::toString() const
+NEVER_INLINE String Decimal128::toString() const
 {
+    JSC_REMOVABLE_DEFINITION(Decimal, &Decimal128::toString);
     if (!isFinite() || isZero()) [[unlikely]]
         return toDecimalString();
     auto digits = coefficientDigits();
@@ -1773,8 +1776,9 @@ String Decimal128::toDecimalString() const
 
 // https://tc39.es/proposal-decimal/#sec-decimaltoexponentialstring
 // With 1 <= argument * 10^-e < 10 in place of 10^e.
-String Decimal128::toExponentialString() const
+NEVER_INLINE String Decimal128::toExponentialString() const
 {
+    JSC_REMOVABLE_DEFINITION(Decimal, &Decimal128::toExponentialString);
     if (!isFinite())
         return nonFiniteString(*this);
     if (isZero())

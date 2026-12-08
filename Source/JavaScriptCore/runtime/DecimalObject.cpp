@@ -6,6 +6,7 @@
 #include "config.h"
 #include "DecimalObject.h"
 
+#include "AOTRemovableFeature.h"
 #include "JSBigInt.h"
 #include "JSCInlines.h"
 
@@ -19,14 +20,16 @@ Structure* DecimalObject::createStructure(VM& vm, JSGlobalObject* globalObject, 
 }
 
 // https://tc39.es/proposal-decimal/#sec-number-constructor-number-value
-double DecimalObject::toNumberValue() const
+NEVER_INLINE double DecimalObject::toNumberValue() const
 {
+    JSC_REMOVABLE_DEFINITION(Decimal, &DecimalObject::toNumberValue);
     return m_value.toDouble();
 }
 
 // https://tc39.es/proposal-decimal/#sec-numbertobigint
-JSValue DecimalObject::toBigIntValue(JSGlobalObject* globalObject) const
+NEVER_INLINE JSValue DecimalObject::toBigIntValue(JSGlobalObject* globalObject) const
 {
+    JSC_REMOVABLE_DEFINITION(Decimal, &DecimalObject::toBigIntValue);
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 

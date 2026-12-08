@@ -1861,13 +1861,15 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
     IntlObject* intl = IntlObject::create(vm, this, IntlObject::createStructure(vm, this, m_objectPrototype.get()));
     putDirectWithoutTransition(vm, vm.propertyNames->Intl, intl, static_cast<unsigned>(PropertyAttribute::DontEnum));
 
-    // Without the option too: a program that was compiled with it asks for the structure.
+    // Without the option too: a program that was compiled with it asks for the structure. Nothing else may, the code can be removed then.
     m_decimalStructure.initLater(
         [] (LazyClassStructure::Initializer& init) {
+            JSC_BEGIN_REMOVABLE_ENTRY_POINT(Decimal, Abort, void)
             auto* prototype = DecimalPrototype::create(init.vm, DecimalPrototype::createStructure(init.vm, init.global, init.global->objectPrototype()));
             init.setPrototype(prototype);
             init.setStructure(DecimalObject::createStructure(init.vm, init.global, prototype));
             init.setConstructor(DecimalConstructor::create(init.vm, DecimalConstructor::createStructure(init.vm, init.global, init.global->functionPrototype()), prototype));
+            JSC_END_REMOVABLE_ENTRY_POINT
         });
     if (Options::useDecimal())
         putDirectWithoutTransition(vm, Identifier::fromString(vm, "Decimal"_s), m_decimalStructure.constructor(this), static_cast<unsigned>(PropertyAttribute::DontEnum));

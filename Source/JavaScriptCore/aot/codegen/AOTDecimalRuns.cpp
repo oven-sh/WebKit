@@ -12,6 +12,7 @@
 #include "AOTFacts.h"
 #include "AOTLinkTables.h"
 #include "AOTPlan.h"
+#include "AOTRemovableFeature.h"
 #include "AOTReusedDecimals.h"
 
 namespace JSC { namespace AOT { namespace Typed {
@@ -232,17 +233,30 @@ std::optional<DecimalOperation> DecimalRuns::testOfOrderAt(ValueID value) const
     return passes(0) ? DecimalOperation::GreaterThanOrEqual : DecimalOperation::GreaterThan;
 }
 
+// What reads a number goes with the run time of Decimal, which a process that compiles for Decimals has.
+static NEVER_INLINE Decimal128 decimalConstantOfNumber(double number)
+{
+    JSC_REMOVABLE_DEFINITION(Decimal, decimalConstantOfNumber);
+    return Decimal128::fromDouble(number);
+}
+
+static NEVER_INLINE std::optional<Decimal128> decimalConstantOfText(StringView text)
+{
+    JSC_REMOVABLE_DEFINITION(Decimal, decimalConstantOfText);
+    return Decimal128::parse(text);
+}
+
 std::optional<Decimal128> DecimalRuns::constantAt(ValueID value) const
 {
     const Operation& constant = m_code.at(originOf(m_code.at(value).argumentsOperands()[0]));
     if (constant.opcode == Opcode::Integer)
-        return Decimal128::fromDouble(static_cast<double>(constant.integer()));
+        return decimalConstantOfNumber(static_cast<double>(constant.integer()));
     if (constant.opcode == Opcode::Double)
-        return Decimal128::fromDouble(constant.number());
+        return decimalConstantOfNumber(constant.number());
     if (constant.opcode != Opcode::String)
         return std::nullopt;
     Vector<char16_t> buffer;
-    return Decimal128::parse(m_types.viewOf(constant.string(), buffer));
+    return decimalConstantOfText(m_types.viewOf(constant.string(), buffer));
 }
 
 ValueID DecimalRuns::callOfMethodReadAt(ValueID value) const
