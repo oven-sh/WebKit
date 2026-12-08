@@ -1135,6 +1135,8 @@ BuiltImage buildImage(ImageInputs&& inputs, BuildContext& context)
             StepTimes steps(context, nameOfLaneSteps);
             sections[ImageSection::FaultSites] = encodeFaultSites(functions, result.layout.bodyStarts.span(), context);
             steps.didFinish("encode fault sites"_s);
+            sections[ImageSection::InlinedStrings] = encodeInlinedStrings(findInlinedStrings(program, functions, numbers).span(), context.parallelLoops());
+            steps.didFinish("encode inlined strings"_s);
         },
     });
     times.didFinish("lanes behind the layout of code"_s);

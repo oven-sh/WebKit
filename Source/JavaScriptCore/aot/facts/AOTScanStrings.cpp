@@ -45,8 +45,6 @@ void notePathsOfModulesReadInScan(const BodyValue& value, SummaryBeingMade& summ
         return;
     if (opcode == Opcode::ImportModule && !value.as<Opcode::ImportModule>().optionsOperand())
         return;
-    if (raisesOf(opcode) == ProgramEvent::LoadsModule || opcode == Opcode::ResolveDynamic)
-        summary.mayReadPathOfAnyModule = true;
     ModulesNamedInScanStrings named { summary.modulesWhosePathIsRead };
     value.forEachReference(named);
 }

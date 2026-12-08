@@ -38,7 +38,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 namespace JSC { namespace AOT {
 
 static constexpr uint64_t imageMagic = 0x3130544f414e5542ULL;
-static constexpr uint32_t imageFormatVersion = 5;
+static constexpr uint32_t imageFormatVersion = 6;
 static constexpr size_t imagePageSize = std::max<size_t>(CeilingOnPageSize, 16 * KB);
 static constexpr size_t imageFunctionAlignment = isX86() ? 2 : sizeof(uint32_t);
 static constexpr size_t imageStubsAlignment = 16;
@@ -146,14 +146,15 @@ struct ModuleOfRuntimeFunctions {
     macro(StubAddresses, StubAddressInImage) \
     macro(StubReturnSites, StubReturnSite) \
     macro(MethodTable, uint32_t) \
-    macro(SlotHandlers, uint32_t)
+    macro(SlotHandlers, uint32_t) \
+    macro(InlinedStrings, uint8_t)
 
 enum class ImageSection : uint8_t {
 #define AOT_NAME_OF_SECTION(name, Element) name,
     FOR_EACH_AOT_IMAGE_SECTION(AOT_NAME_OF_SECTION)
 #undef AOT_NAME_OF_SECTION
 };
-static constexpr unsigned numberOfImageSections = static_cast<unsigned>(ImageSection::SlotHandlers) + 1;
+static constexpr unsigned numberOfImageSections = static_cast<unsigned>(ImageSection::InlinedStrings) + 1;
 
 struct ImageSectionRange {
     uint32_t offset;
@@ -244,7 +245,7 @@ static_assert(static_cast<unsigned>(ImageSection::ProgramTables) == 22, "Bun's t
 static_assert(offsetof(ImageHeader, address) == 56, "Bun's writers of executables list this member for the loader");
 static_assert(offsetof(ImageHeader, executableSize) == 64, "Bun's writer of ELF executables reads this member by offset");
 static_assert(offsetof(ImageHeader, formatVersion) == 72 && offsetof(ImageHeader, options) == 80, "whoever reads an image without this header finds the members in front of `options` by offset: they stay where they are");
-static_assert(offsetof(ImageHeader, sections) == 112 && numberOfImageSections == 27 && offsetof(ImageHeader, code) + offsetof(ImageCodeRanges, ffiCodeSize) == 360 && offsetof(ImageHeader, code) + offsetof(ImageCodeRanges, constantsOffset) == 368 && offsetof(ImageHeader, code) + offsetof(ImageCodeRanges, constantsSize) == 372 && offsetof(ImageHeader, flags) == 376, "Bun's test/aot/cli/compiled-image.ts reads these members by offset");
+static_assert(offsetof(ImageHeader, sections) == 112 && numberOfImageSections == 28 && offsetof(ImageHeader, code) + offsetof(ImageCodeRanges, ffiCodeSize) == 368 && offsetof(ImageHeader, code) + offsetof(ImageCodeRanges, constantsOffset) == 376 && offsetof(ImageHeader, code) + offsetof(ImageCodeRanges, constantsSize) == 380 && offsetof(ImageHeader, flags) == 384, "Bun's test/aot/cli/compiled-image.ts reads these members by offset");
 
 JS_EXPORT_PRIVATE uint64_t imageStamp(CPUFeatureSet, const std::array<uint8_t, 16>& identity, Wire::ImageForm = imageFormOfThisRuntime());
 

@@ -266,6 +266,7 @@ private:
 public:
     void summarizeKnownEffects();
     void writeKnownEffects();
+    void writeNamesWithoutCallees();
 
 private:
     struct EffectsOfComponentInKnownEffects {
@@ -1743,12 +1744,58 @@ void rankReferrersFirst(LinkTables& tables)
     }
 }
 
+void CalleeSummarizerForLinkEffects::writeNamesWithoutCallees()
+{
+    Vector<LinkedNameWithoutCallees> found;
+    for (uint32_t index = 0; index < m_numberOfFunctions; ++index) {
+        if (!isSummarized(index))
+            continue;
+        FunctionID id(index);
+        const ThinSummary& summary = m_flow.summaries.at(id);
+        auto hasNoCallee = [&](uint32_t call) {
+            const auto& callees = m_flow.calleesOfCalls[m_flow.firstCallOfFunction[index] + call];
+            return callees.listed().isEmpty() && callees.builtins().isEmpty() && callees.shared().isEmpty() && !callees.mayEnterLost && !callees.mayEnterUnseen;
+        };
+        Vector<PropertyKeyID, 8> names;
+        for (uint32_t call = 0; call < summary.calls.size(); ++call) {
+            const SummaryCall& summarized = summary.calls[call];
+            if (summarized.callee == SummaryCall::Callee::Name && !summarized.isMadeByProtocol && summarized.key && hasNoCallee(call))
+                names.append(summarized.key);
+        }
+        if (names.isEmpty())
+            continue;
+        std::ranges::sort(names);
+        auto repeats = std::ranges::unique(names);
+        names.shrink(repeats.begin() - names.begin());
+        BitVector mayBeFound(names.size());
+        auto note = [&](PropertyKeyID key) {
+            auto name = std::ranges::lower_bound(names, key);
+            if (name != names.end() && *name == key)
+                mayBeFound.set(name - names.begin());
+        };
+        for (uint32_t call = 0; call < summary.calls.size(); ++call) {
+            if (!hasNoCallee(call))
+                note(summary.calls[call].key);
+        }
+        for (const SummaryAccess& access : summary.accesses) {
+            if (!access.answerIsOnlyCalled)
+                note(access.key);
+        }
+        for (size_t place = 0; place < names.size(); ++place) {
+            if (!mayBeFound.get(place))
+                found.append(LinkedNameWithoutCallees { id, names[place] });
+        }
+    }
+    m_tables.namesWithoutCallees = WTF::move(found);
+}
+
 void summarizeCallees(const LinkFlow& flow, LinkTables& tables)
 {
     CalleeSummarizerForLinkEffects summarizer(flow, tables);
     summarizer.findComponentsOfCallees();
     summarizer.summarizeKnownEffects();
     summarizer.writeKnownEffects();
+    summarizer.writeNamesWithoutCallees();
 }
 
 void writePrototypeObjectsThatAreSettled(const LinkFlow& flow, LinkTables& tables)
