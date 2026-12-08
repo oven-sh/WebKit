@@ -297,7 +297,17 @@ private:
                     escape(edge, source);
                     break;
                 }
-            
+
+                // transform() removes the CheckArray of an eliminated allocation, so the mode has to accept
+                // the structure that the allocation has. A cloned arguments object is not a JSArray and a
+                // rest parameter is one, and the array profile of a shared access can say either.
+                JSGlobalObject* globalObject = m_graph.globalObjectFor(edge->origin.semantic);
+                Structure* structure = edge->op() == CreateRest ? globalObject->restParameterStructure() : globalObject->clonedArgumentsStructure();
+                if (!mode.structureWouldPassArrayModeFiltering(structure)) {
+                    escape(edge, source);
+                    break;
+                }
+
                 // Everything is fine if we're doing an in-bounds access.
                 if (mode.isInBounds())
                     break;
@@ -507,7 +517,11 @@ private:
                         break;
                     case NewArrayWithSpread:
                         ASSERT(m_graph.isWatchingHavingABadTimeWatchpoint(target));
-                        structure = globalObject->originalArrayStructureForIndexingType(ArrayWithContiguous);
+                        // The array of a single spread shares the copy-on-write butterfly of the Spread.
+                        if (target->numChildren() == 1 && target->bitVector()->get(0))
+                            structure = globalObject->originalArrayStructureForIndexingType(CopyOnWriteArrayWithContiguous);
+                        else
+                            structure = globalObject->originalArrayStructureForIndexingType(ArrayWithContiguous);
                         break;
                     case NewArrayBuffer: {
                         ASSERT(m_graph.isWatchingHavingABadTimeWatchpoint(target));
