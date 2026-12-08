@@ -169,8 +169,6 @@ FunctionCodeGenerator::FunctionCodeGenerator(const CodeGenerationWorker& worker,
     , m_records(inputs.stubCatalog, m_relocations, totals, &worker.arena.objectKeptAcrossResets<RememberedStubKeys>())
     , m_procedure(worker.arena, inputs.heaps.tree(), machineTraitsOf(worker.build, inputs, code))
 {
-    if (hasFlag(worker.build.options().reports, ReportSet::InlinedStrings))
-        m_records.inlinedStrings.beginRecording();
 }
 
 GenerationResult FunctionCodeGenerator::appendOperations(bool mayLeaveBarriersToLaterOnes)
