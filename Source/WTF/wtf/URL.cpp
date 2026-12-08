@@ -57,6 +57,12 @@ URL::URL(String&& absoluteURL, const URLTextEncoding* encoding)
     URLParser(*this, WTF::move(absoluteURL), URL(), encoding);
 }
 
+bool URL::tryParse(URL& result, String&& input, const URL& base)
+{
+    ASSERT(result.isNull());
+    return URLParser::tryParse(result, WTF::move(input), base);
+}
+
 NODELETE static bool shouldTrimFromURL(char16_t character)
 {
     // Ignore leading/trailing whitespace and control characters.

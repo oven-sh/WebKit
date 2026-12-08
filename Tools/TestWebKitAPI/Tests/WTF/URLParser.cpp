@@ -1184,35 +1184,42 @@ TEST_F(WTF_URLParser, DotSegmentsInLongPaths)
             "http://host/aaaaaaaaaaaaaaaa/cccccccccccccccc"_s });
 }
 
-// The output buffer of the parser holds 256 characters without an allocation. From there each step of its growth is
-// more than the capacity and not more than a Vector holds, and the last step is the longest String.
-static constexpr bool outputBufferGrowsToTheLongestString()
-{
-    size_t capacity = 256;
-    while (capacity < String::MaxLength) {
-        size_t next = WTF::URLParser::OutputBufferMalloc::nextCapacity(capacity);
-        if (next <= capacity || !WTF::isValidCapacityForVector<Latin1Character>(next))
-            return false;
-        capacity = next;
-    }
-    return capacity == String::MaxLength;
-}
-static_assert(outputBufferGrowsToTheLongestString());
-// The longest String is also the most that a Vector of characters holds, and the step of VectorBufferMalloc from
-// 1,431,655,766 characters is more than that: a Vector that is asked for it crashes.
-static_assert(WTF::isValidCapacityForVector<Latin1Character>(String::MaxLength));
-static_assert(!WTF::isValidCapacityForVector<Latin1Character>(static_cast<size_t>(String::MaxLength) + 1));
-static_assert(WTF::isValidCapacityForVector<Latin1Character>(WTF::VectorBufferMalloc::nextCapacity(1431655765)));
-static_assert(!WTF::isValidCapacityForVector<Latin1Character>(WTF::VectorBufferMalloc::nextCapacity(1431655766)));
-static_assert(WTF::URLParser::OutputBufferMalloc::nextCapacity(1431655766) == String::MaxLength);
-static_assert(WTF::URLParser::OutputBufferMalloc::nextCapacity(String::MaxLength) == String::MaxLength);
-
 static String repeated(StringView string, unsigned count)
 {
     StringBuilder builder;
     for (unsigned i = 0; i < count; ++i)
         builder.append(string);
     return builder.toString();
+}
+
+static String sixteenBit(const String& string)
+{
+    std::span<char16_t> characters;
+    auto result = String::createUninitialized(string.length(), characters);
+    for (unsigned i = 0; i < string.length(); ++i)
+        characters[i] = string[i];
+    return result;
+}
+
+struct OutputLimitScope {
+    OutputLimitScope(size_t limit) { WTF::URLParser::setMaximumOutputLengthForTesting(limit); }
+    ~OutputLimitScope() { WTF::URLParser::setMaximumOutputLengthForTesting(String::MaxLength); }
+};
+
+// The URL that URL::tryParse() gives, or std::nullopt for a URL that it reports as too long.
+static std::optional<URL> tryParse(const String& input, const URL& base = { })
+{
+    URL url;
+    if (!URL::tryParse(url, String { input }, base)) {
+        EXPECT_TRUE(url.isNull());
+        return std::nullopt;
+    }
+    return url;
+}
+
+static bool isTooLong(const String& input, const URL& base = { })
+{
+    return !tryParse(input, base);
 }
 
 TEST_F(WTF_URLParser, OutputThatGrows)
@@ -1250,6 +1257,190 @@ TEST_F(WTF_URLParser, OutputThatGrows)
         URL withPath { "http://h/?q#f"_s };
         withPath.setPath(repeated(" "_s, count));
         EXPECT_EQ(withPath.string(), makeString("http://h/"_s, repeated("%20"_s, count), "?q#f"_s)) << count;
+    }
+}
+
+TEST_F(WTF_URLParser, OutputLimit)
+{
+    // URL::tryParse() reports a URL that the parser writes to more than String::MaxLength characters. The tests lower
+    // the limit, because the real one needs gigabytes. The limit is for what the parser writes: it holds 256
+    // characters without an allocation, so the limit here is more than that. The constructors do not read the limit.
+    String eAcute = String::fromLatin1("\xE9");
+    String han = String::fromUTF8("\xE4\xB8\xAD");
+    EXPECT_TRUE(eAcute.is8Bit());
+    EXPECT_FALSE(han.is8Bit());
+
+    // "http://h/" and six characters for each U+00E9.
+    constexpr unsigned limit = 9 + 6 * 100;
+    OutputLimitScope scope { limit };
+
+    auto atTheLimit = tryParse(makeString("http://h/"_s, repeated(eAcute, 100)));
+    ASSERT_TRUE(atTheLimit);
+    EXPECT_TRUE(atTheLimit->isValid());
+    EXPECT_EQ(atTheLimit->string(), makeString("http://h/"_s, repeated("%C3%A9"_s, 100)));
+    String oneMore = makeString("http://h/"_s, repeated(eAcute, 100), "a"_s);
+    EXPECT_TRUE(isTooLong(oneMore));
+    URL oneMoreFromTheConstructor { oneMore };
+    EXPECT_EQ(oneMoreFromTheConstructor.string(), makeString("http://h/"_s, repeated("%C3%A9"_s, 100), "a"_s));
+
+    // Each part of a URL that the parser can make longer, with both kinds of input string.
+    for (auto& tooLong : { repeated(eAcute, 150), repeated(han, 100) }) {
+        for (auto& [before, after] : std::initializer_list<std::pair<ASCIILiteral, ASCIILiteral>> {
+            { "http://"_s, "@h/"_s },
+            { "http://u:"_s, "@h/"_s },
+            { "http://h/"_s, ""_s },
+            { "http://h/?"_s, ""_s },
+            { "http://h/#"_s, ""_s },
+            { "a:"_s, ""_s },
+            { "a://"_s, "/"_s },
+            { "file://localhost/"_s, ""_s },
+            { "file:///c|/"_s, ""_s },
+            { "http://h/a/"_s, "/../b"_s },
+            { "http://h:80/"_s, ""_s },
+        }) {
+            String input = makeString(before, tooLong, after);
+            EXPECT_TRUE(isTooLong(input)) << before.characters() << " ... " << after.characters();
+            EXPECT_TRUE(URL(input).isValid()) << before.characters() << " ... " << after.characters();
+        }
+
+        URL base { "http://h/p?q#f"_s };
+        EXPECT_TRUE(isTooLong(makeString("?"_s, tooLong), base));
+        EXPECT_TRUE(isTooLong(makeString("#"_s, tooLong), base));
+        EXPECT_TRUE(isTooLong(makeString("x/"_s, tooLong), base));
+        EXPECT_TRUE(URL(base, makeString("x/"_s, tooLong)).isValid());
+    }
+
+    // A base that does not fit when the parser copies it.
+    URL longBase { makeString("http://h/"_s, repeated("a"_s, 1000), "/b"_s) };
+    EXPECT_TRUE(longBase.isValid());
+    EXPECT_TRUE(isTooLong("c"_s, longBase));
+    EXPECT_EQ(URL(longBase, "c"_s).string(), makeString("http://h/"_s, repeated("a"_s, 1000), "/c"_s));
+
+    // The buffer cannot hold the part of the input before the first change, and the rest is a port, a path and a query.
+    EXPECT_TRUE(isTooLong(makeString("http://"_s, repeated("a"_s, 1000), ":\t80/b c?d e"_s)));
+    EXPECT_TRUE(isTooLong(makeString("http://"_s, repeated("a"_s, 1000), ":\t/"_s)));
+
+    // A URL that the parser does not have to change is not written, so it has no limit here.
+    auto unchanged = tryParse(makeString("http://h/"_s, repeated("a"_s, 1000)));
+    ASSERT_TRUE(unchanged);
+    EXPECT_TRUE(unchanged->isValid());
+    EXPECT_EQ(unchanged->string().length(), 1009u);
+
+    // A URL that is also not valid for what follows the part that does not fit is too long.
+    EXPECT_TRUE(isTooLong(makeString("http://"_s, repeated(eAcute, 150), "@exa mple/"_s)));
+
+    // The host is read back from the buffer to see if it ends in a number. After the user name did not fit, the
+    // buffer does not hold the host, and the end of the user name must not be taken for it.
+    EXPECT_TRUE(isTooLong(makeString("http://"_s, repeated(eAcute, 150), "@9s\t/"_s)));
+    EXPECT_TRUE(isTooLong(makeString("http://"_s, repeated(eAcute, 150), "%39@h.x\t/"_s)));
+
+    // "/.y/" and 700 "a" do not fit, so the parser has no position in the buffer for the last "/" of the path, and
+    // ".." has nothing to go back to. The search for a "/" from that position took 2^32 steps.
+    EXPECT_TRUE(isTooLong(makeString("http://h/"_s, repeated(eAcute, 50), "/.y/"_s, repeated("a"_s, 700), "\t.."_s)));
+    EXPECT_TRUE(isTooLong(makeString("http://h/"_s, repeated(han, 30), "/.y/"_s, repeated("a"_s, 700), "\t../b"_s)));
+
+    // Only a run of characters that the parser does not change is too long, in a 16-bit string.
+    EXPECT_TRUE(isTooLong(makeString("http://h/"_s, han, repeated("a"_s, 1000))));
+    EXPECT_TRUE(isTooLong(makeString("http://h/"_s, repeated(han, 66), "/"_s, repeated("c"_s, 10))));
+    auto runThatFits = tryParse(makeString("http://h/"_s, repeated(han, 65), "/"_s, repeated("c"_s, 10)));
+    ASSERT_TRUE(runThatFits);
+    EXPECT_EQ(runThatFits->string(), makeString("http://h/"_s, repeated("%E4%B8%AD"_s, 65), "/"_s, repeated("c"_s, 10)));
+
+    // The part of a 16-bit string before the first change is too long.
+    EXPECT_TRUE(isTooLong(sixteenBit(makeString("http://h/"_s, repeated("a"_s, 1000), "/.."_s))));
+
+    // A host and a scheme that the parser lowercases.
+    String upperCaseHost = makeString("http://h"_s, repeated("A"_s, 700), "/"_s);
+    EXPECT_TRUE(isTooLong(upperCaseHost));
+    EXPECT_TRUE(isTooLong(sixteenBit(upperCaseHost)));
+    EXPECT_TRUE(isTooLong(makeString("a"_s, repeated("B"_s, 700), ":x"_s)));
+
+    // The buffer holds only "http" of this scheme, which is not the scheme of the URL.
+    EXPECT_TRUE(isTooLong(makeString("http"_s, repeated("A"_s, 700), "://"_s)));
+    EXPECT_TRUE(isTooLong(makeString("file"_s, repeated("A"_s, 700), "://u:p@h/"_s)));
+}
+
+TEST_F(WTF_URLParser, OutputLimitAfterARun)
+{
+    // A run that the buffer has to grow for, then each sequence of up to three of the tokens. Without a limit
+    // URL::tryParse() gives the URL of the constructor. With the limit one character under and two over what the run
+    // needs, it reports the URL or gives the URL of the constructor, which does not read the limit.
+    static constexpr std::array heads { "http://h/"_s, "HTTP://h/"_s, "http://u@h/x/"_s, "file:///"_s, "foo://h/"_s, "http://"_s, "a"_s };
+    static constexpr std::array tokens { "/"_s, "."_s, ".."_s, "\t"_s, "?"_s, "#"_s, "@"_s, ":"_s, "9"_s, "%2e"_s, "\\"_s };
+    const std::array runs { repeated("a"_s, 300), repeated("A"_s, 300), repeated("%41"_s, 100), repeated(" "_s, 100), repeated(String::fromLatin1("\xE9"), 50) };
+
+    unsigned valid = 0;
+    unsigned tooLong = 0;
+    unsigned notValid = 0;
+    auto check = [&](const String& input, size_t limit) {
+        URL fromTheConstructor { input };
+        auto withoutLimit = tryParse(input);
+        EXPECT_TRUE(withoutLimit && WTF::URLParser::allValuesEqual(*withoutLimit, fromTheConstructor)) << input;
+
+        OutputLimitScope scope { limit };
+        EXPECT_TRUE(WTF::URLParser::allValuesEqual(URL { input }, fromTheConstructor)) << input << " with the limit " << limit;
+        auto withLimit = tryParse(input);
+        if (!withLimit) {
+            ++tooLong;
+            // The parser did not write a URL that is its own input.
+            EXPECT_FALSE(fromTheConstructor.isValid() && fromTheConstructor.string() == input) << input << " with the limit " << limit;
+            return;
+        }
+        EXPECT_TRUE(WTF::URLParser::allValuesEqual(*withLimit, fromTheConstructor)) << input << " with the limit " << limit;
+        if (withLimit->isValid())
+            ++valid;
+        else
+            ++notValid;
+    };
+
+    for (auto head : heads) {
+        for (auto& run : runs) {
+            String start = makeString(head, run);
+            URL startURL { start };
+            size_t needed = startURL.isValid() ? startURL.string().length() : start.length();
+            auto checkTail = [&](const String& tail, bool alsoSixteenBit) {
+                String input = makeString(start, tail);
+                for (size_t limit : { needed - 1, needed + 2 }) {
+                    check(input, limit);
+                    if (alsoSixteenBit)
+                        check(sixteenBit(input), limit);
+                }
+            };
+            checkTail(emptyString(), true);
+            for (auto first : tokens) {
+                checkTail(first, true);
+                for (auto second : tokens) {
+                    checkTail(makeString(first, second), true);
+                    for (auto third : tokens)
+                        checkTail(makeString(first, second, third), false);
+                }
+            }
+        }
+    }
+    // Each kind of result is there.
+    EXPECT_GT(valid, 1000u);
+    EXPECT_GT(tooLong, 1000u);
+    EXPECT_GT(notValid, 1000u);
+}
+
+TEST_F(WTF_URLParser, TryParseWithABase)
+{
+    // URL::tryParse() is the constructor with a base, for each kind of base and of relative URL.
+    static constexpr std::array bases { ""_s, "http://a/b/c?d#e"_s, "file:///C:/x/y"_s, "foo://h/p/q?r"_s, "foo:opaque"_s, "http://u:p@h:81/"_s, "foo:/.//p"_s, "not a url"_s };
+    static constexpr std::array inputs { ""_s, "x"_s, "../y z"_s, "//h2/p"_s, "/abs"_s, "?q"_s, "#f"_s, "http://other/\t"_s, "..\\w"_s, "c|/d"_s, " "_s, "%2e%2e/%41"_s, "http://exa mple/"_s, "\xE9"_s };
+    for (auto baseLiteral : bases) {
+        URL base = baseLiteral.isEmpty() ? URL() : URL(String { baseLiteral });
+        for (auto inputLiteral : inputs) {
+            for (bool is8Bit : { true, false }) {
+                String input = String::fromLatin1(inputLiteral.characters());
+                if (!is8Bit)
+                    input = sixteenBit(input);
+                auto tried = tryParse(input, base);
+                EXPECT_TRUE(tried && WTF::URLParser::allValuesEqual(*tried, URL(base, input))) << baseLiteral.characters() << " and " << inputLiteral.characters();
+            }
+        }
+        auto fromNull = tryParse(String(), base);
+        EXPECT_TRUE(fromNull && WTF::URLParser::allValuesEqual(*fromNull, URL(base, String())));
     }
 }
 

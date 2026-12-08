@@ -27,6 +27,7 @@
 
 #include <unicode/uidna.h>
 #include <wtf/Forward.h>
+#include <wtf/OverflowPolicy.h>
 #include <wtf/URL.h>
 
 namespace WTF {
@@ -48,16 +49,6 @@ public:
     // For host names bigger than this, we won't do IDN encoding, which is almost certainly OK.
     constexpr static size_t hostnameBufferLength = 2048;
 
-    // How the output buffer of the parser grows. A Vector crashes when it is asked for more than it can hold, and the
-    // step of VectorBufferMalloc asks for that from a buffer of 1,431,655,766 characters. This step stops at the
-    // longest String, so the buffer holds every output that fits in a String.
-    struct OutputBufferMalloc : VectorBufferMalloc {
-        static constexpr ALWAYS_INLINE size_t nextCapacity(size_t capacity)
-        {
-            return std::min<size_t>(VectorBufferMalloc::nextCapacity(capacity), String::MaxLength);
-        }
-    };
-
 #define URLTextEncodingSentinelAllowingC0AtEnd reinterpret_cast<const URLTextEncoding*>(-1)
 
     WTF_EXPORT_PRIVATE static bool allValuesEqual(const URL&, const URL&);
@@ -67,6 +58,11 @@ public:
     WTF_EXPORT_PRIVATE static URLEncodedForm parseURLEncodedForm(StringView);
     WTF_EXPORT_PRIVATE static std::optional<KeyValuePair<String, String>> parseQueryNameAndValue(StringView);
     WTF_EXPORT_PRIVATE static String serialize(const URLEncodedForm&);
+
+    // The most characters that the parser writes for URL::tryParse(), and that a try setter of URL gives the parser.
+    // String::MaxLength, unless a test lowers it. The functions of URL that crash for a URL that does not fit in a
+    // String do not read it.
+    WTF_EXPORT_PRIVATE static void setMaximumOutputLengthForTesting(size_t);
 
     NODELETE WTF_EXPORT_PRIVATE static bool isSpecialScheme(StringView);
     WTF_EXPORT_PRIVATE static std::optional<String> maybeCanonicalizeScheme(StringView scheme);
@@ -79,13 +75,76 @@ public:
     WTF_EXPORT_PRIVATE static std::optional<String> formURLDecode(StringView input);
 
 private:
-    // Parses into `result`, which must be a default-constructed URL.
+    // Parses into `result`, which must be a default-constructed URL. Crashes for a URL that does not fit in a String,
+    // or that there is no memory for.
     URLParser(URL& result, String&&, const URL& base = { }, const URLTextEncoding* = nullptr);
+    // The same for a caller that asked. False for such a URL, and `result` is then the null URL.
+    [[nodiscard]] static bool tryParse(URL& result, String&&, const URL& base = { }, const URLTextEncoding* = nullptr);
+    // For the try functions of URL that make a string: parses it and gives `url` the result. False, and `url` as it
+    // was, for a null string, which is parts that are too long together, and for a URL that tryParse() reports.
+    [[nodiscard]] static bool tryReparse(URL&, String&&, const URLTextEncoding* = nullptr);
+    URLParser(OverflowPolicy, URL& result, String&&, const URL& base, const URLTextEncoding*);
 
     friend class URL;
 
+    // The URL as the parser writes it after its first syntax violation. It holds at most as many characters as a
+    // String. With OverflowPolicy::CrashOnOverflow it crashes when a character does not fit or there is no memory for
+    // it, as a Vector does. With RecordOverflow it drops that character and every later one, and tryParse() reports
+    // the parse. After a character is dropped, a position that the parser worked out from what it wrote can be past
+    // the end, so the reads take any position then. They have the names that Vector has for them.
+    class OutputBuffer {
+    public:
+        explicit OutputBuffer(OverflowPolicy policy)
+            : m_policy(policy)
+        {
+        }
+
+        size_t size() const { return m_characters.size(); }
+        bool isEmpty() const { return m_characters.isEmpty(); }
+        bool hasOverflowed() const { return m_hasOverflowed; }
+
+        void reserveCapacity(size_t);
+        void append(Latin1Character);
+        void append(Latin1Character, Latin1Character, Latin1Character);
+        void append(std::span<const Latin1Character>);
+        void append(std::span<const char16_t>);
+        // For the caller to write to. Empty if that many characters do not fit.
+        std::span<Latin1Character> appendUninitialized(size_t);
+
+        Latin1Character operator[](size_t position) const
+        {
+            if (position < m_characters.size()) [[likely]]
+                return m_characters[position];
+            RELEASE_ASSERT(m_hasOverflowed);
+            return 0;
+        }
+        Latin1Character last() const { return m_characters.last(); }
+        // Empty if not all of it is in the buffer.
+        std::span<const Latin1Character> subspan(size_t start, size_t length) const;
+        void shrink(size_t);
+        void removeAt(size_t position, size_t length);
+        // The null string if there is no memory for the String. The caller then calls didOverflow().
+        String takeString();
+        // The output does not fit, or there is no memory for it.
+        void didOverflow();
+        // The most characters of a URL: String::MaxLength, or less in a test of tryParse().
+        size_t limit() const;
+
+    private:
+        bool hasRoomFor(size_t length) const { return m_characters.size() + length <= m_characters.capacity(); }
+        bool reserveWhenFull(size_t);
+        void reserveCapacitySlow(size_t);
+        void appendWhenFull(Latin1Character);
+        void appendWhenFull(Latin1Character, Latin1Character, Latin1Character);
+        void appendWhenFull(std::span<const Latin1Character>);
+
+        Vector<Latin1Character, 256> m_characters;
+        bool m_hasOverflowed { false };
+        const OverflowPolicy m_policy;
+    };
+
     URL& m_url;
-    Vector<Latin1Character, 256, CrashOnOverflow, 16, OutputBufferMalloc> m_asciiBuffer;
+    OutputBuffer m_asciiBuffer;
     bool m_urlIsSpecial { false };
     bool m_urlIsFile { false };
     bool m_hostHasPercentOrNonASCII { false };

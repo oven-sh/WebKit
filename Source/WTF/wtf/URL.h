@@ -225,6 +225,13 @@ public:
     WTF_EXPORT_PRIVATE String consumeFragmentDirective();
     WTF_EXPORT_PRIVATE void removeQueryAndFragmentIdentifier();
 
+    // The functions above crash for a URL that does not fit in a String (String::MaxLength characters), or that there
+    // is no memory for. Those below report such a URL.
+    //
+    // tryParse() is the constructor with a base. It needs a default-constructed `result`. False for such a URL, and
+    // `result` is then the null URL. True with a `result` that is not valid for a URL that does not parse.
+    [[nodiscard]] WTF_EXPORT_PRIVATE static bool tryParse(URL& result, String&&, const URL& base = { });
+
     WTF_EXPORT_PRIVATE static bool hostIsIPAddress(StringView);
     NODELETE WTF_EXPORT_PRIVATE static bool isIPv6Address(StringView);
 
