@@ -127,4 +127,26 @@ TEST(WTF_URLLimits, ParserBufferGrowsFromALongCapacity)
 }
 #endif
 
+TEST(WTF_URLLimits, PercentEncodeALongLatin1String)
+{
+    if (ramSize() < 8 * GB)
+        GTEST_SKIP() << "needs 4 GB";
+
+    // setUser(), setPassword(), setPath() and fileURLWithFileSystemPath() percent-encode the UTF-8 form of a string.
+    // tryGetUTF8() takes two bytes for each Latin-1 character from the first one that is not ASCII as the size of its
+    // buffer. For this string that is more than a Vector holds, and the encoded form is ten characters longer than it.
+    size_t length = (static_cast<size_t>(1) << 30) + 16;
+    std::span<Latin1Character> characters;
+    String input = String::createUninitialized(length, characters);
+    memsetSpan(characters, 'a');
+    characters[3] = 0xE9;
+    characters[length - 2] = 0xFF;
+
+    String encoded = encodeWithURLEscapeSequences(input);
+    input = { };
+    EXPECT_EQ(encoded.length(), length + 10);
+    EXPECT_TRUE(encoded.startsWith("aaa%C3%A9aa"_s));
+    EXPECT_TRUE(encoded.endsWith("aa%C3%BFa"_s));
+}
+
 } // namespace TestWebKitAPI
