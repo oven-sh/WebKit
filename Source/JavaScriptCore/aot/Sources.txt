@@ -85,7 +85,6 @@ aot/codegen/AOTOperatorEmitterConversions.cpp
 aot/codegen/AOTOperatorEmitterEquality.cpp
 aot/codegen/AOTPrimitiveEmitter.cpp
 aot/codegen/AOTPrivateAccessEmitter.cpp
-aot/codegen/AOTRegExpMatchLiteral.cpp
 aot/codegen/AOTRepresentationEmitter.cpp
 aot/codegen/AOTRuntimeCallEmitter.cpp
 aot/codegen/AOTSavedFrameEmitter.cpp
@@ -120,7 +119,6 @@ aot/facts/AOTEnforcedFields.cpp
 aot/facts/AOTFacts.cpp
 aot/facts/AOTFactsEnforcedFields.cpp
 aot/facts/AOTFactsOfProgram.cpp
-aot/facts/AOTFactsRegExpTexts.cpp
 aot/facts/AOTFactsStrings.cpp
 aot/facts/AOTFamilies.cpp
 aot/facts/AOTLink.cpp
@@ -323,7 +321,6 @@ aot/plan/AOTEnvironmentsHandedBack.cpp
 aot/plan/AOTFieldsSlotForms.cpp
 aot/plan/AOTFieldsStorage.cpp
 aot/plan/AOTFunctionKinds.cpp
-aot/plan/AOTHeldRegExps.cpp
 aot/plan/AOTKeyOrders.cpp
 aot/plan/AOTModuleEvaluationPlan.cpp
 aot/plan/AOTNamePlan.cpp
