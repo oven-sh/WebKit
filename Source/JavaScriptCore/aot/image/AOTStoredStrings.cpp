@@ -114,7 +114,7 @@ private:
     void beginSection(const StringSection&);
     void appendString(StringSection&, RangeOfBytes characters, ASCIILiteral encoding, StringView);
     void appendUTF8String(StringSection&, RangeOfBytes characters, std::span<const uint8_t> utf8);
-    void appendCodedStrings(ASCIILiteral sectionName, std::span<const uint8_t> bytes, uint32_t count);
+    bool appendCodedStrings(ASCIILiteral sectionName, std::span<const uint8_t> bytes, uint32_t count);
     void appendUncoveredRuns(const StringSection&);
     VerdictOnStoredStrings reportSection(StringSection&, std::span<const uint8_t> text);
 
@@ -196,11 +196,14 @@ void ReaderOfImage::appendUTF8String(StringSection& section, RangeOfBytes charac
     m_result.strings.append(0);
 }
 
-void ReaderOfImage::appendCodedStrings(ASCIILiteral sectionName, std::span<const uint8_t> bytes, uint32_t count)
+bool ReaderOfImage::appendCodedStrings(ASCIILiteral sectionName, std::span<const uint8_t> bytes, uint32_t count)
 {
+    size_t maxNumberOfGroups = bytes.size() / sizeof(uint32_t);
+    if (count > maxNumberOfGroups * CodedTexts::textsInGroup)
+        return false;
     CodedTexts texts(bytes, count);
     if (!texts.count())
-        return;
+        return true;
     uint64_t offsetInFile = m_offsetInFile + static_cast<uint64_t>(bytes.data() - m_image.data());
     StringSection section { sectionName, { offsetInFile, offsetInFile + bytes.size() } };
     beginSection(section);
@@ -213,6 +216,8 @@ void ReaderOfImage::appendCodedStrings(ASCIILiteral sectionName, std::span<const
         }
         auto text = texts.at(number);
         for (size_t at = text.find(encodedNullCharacter[0]); at != notFound; at = text.find(encodedNullCharacter[0])) {
+            if (at + 1 == text.size() || text[at + 1] != encodedNullCharacter[1])
+                return false;
             text[at] = 0;
             text.removeAt(at + 1);
         }
@@ -220,6 +225,7 @@ void ReaderOfImage::appendCodedStrings(ASCIILiteral sectionName, std::span<const
         appendString(section, group, "coded"_s, Typed::viewOfProgramString(text.span(), bufferForNonASCII));
     }
     appendUncoveredRuns(section);
+    return true;
 }
 
 static void forEachUncoveredRun(Vector<RangeOfBytes>& covered, uint64_t size, NOESCAPE const Invocable<void(RangeOfBytes)> auto& functor)
@@ -355,9 +361,10 @@ VerdictOnStoredStrings ReaderOfImage::read()
         } else
             appendString(sectionOfText, characters, "latin1"_s, StringView(byteCast<Latin1Character>(bytes)));
     }
-    appendCodedStrings("coded text"_s, bytesOfCodedTexts, m_header.numbers.numberOfCodedTexts);
-    if (RecordsInFile<uint32_t> inlinedStringWords(*bytesOfInlinedStrings); inlinedStringWords.size())
-        appendCodedStrings("inlined text"_s, bytesOfInlinedStrings->subspan(sizeof(uint32_t)), inlinedStringWords[0]);
+    if (!appendCodedStrings("coded text"_s, bytesOfCodedTexts, m_header.numbers.numberOfCodedTexts))
+        return refuse("the coded text is malformed");
+    if (RecordsInFile<uint32_t> inlinedStringWords(*bytesOfInlinedStrings); inlinedStringWords.size() && !appendCodedStrings("inlined text"_s, bytesOfInlinedStrings->subspan(sizeof(uint32_t)), inlinedStringWords[0]))
+        return refuse("the inlined text is malformed");
     VerdictOnStoredStrings verdictOnText = reportSection(sectionOfText, *text);
     return std::max(verdictOnText, readTextsOfProgramTables());
 }
