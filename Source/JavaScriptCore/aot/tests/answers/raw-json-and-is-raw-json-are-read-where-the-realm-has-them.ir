@@ -1,0 +1,85 @@
+# useJSONSourceTextAccess=0 takes JSON.rawJSON and JSON.isRawJSON away, and the row of each says that a realm may lack it:
+# compiled code reads the function where the realm has it, and reads undefined where it has not, as the source does under the option.
+# -- source: main.js
+# try { print("rawJSON", typeof JSON.rawJSON, JSON.stringify({ exact: JSON.rawJSON("1e1000") })); } catch (error) { print("rawJSON", error.constructor.name); }
+# try { print("isRawJSON", typeof JSON.isRawJSON, JSON.isRawJSON({})); } catch (error) { print("isRawJSON", error.constructor.name); }
+# -- end of source
+# RUN(WITH): run-in-shell
+# WITH: rawJSON function {"exact":1e1000}
+# WITH-NEXT: isRawJSON function false
+# WITH-NEXT: exited with 0
+# WITH-NEXT: the source prints the same
+# RUN(WITHOUT): run-in-shell --useJSONSourceTextAccess=0
+# WITHOUT: rawJSON TypeError
+# WITHOUT-NEXT: isRawJSON TypeError
+# WITHOUT-NEXT: exited with 0
+# WITHOUT-NEXT: the source prints the same
+
+module m0 path="main.js" displayPath="main.js" body=f0 namespaceLayout=L(m0)
+entry module=m0
+layout L0 module=m0 position=221 place=221
+layout L1 module=m0 position=59 fields=[{key="exact" declared={type=anything} flags=[IsRequired]}] place=59 ownFieldCount=1
+data d0 root=Object{layout=L0} module=m0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    Jump -> next b1() @0
+  b1() handler=b2():
+    v0 = Builtin builtin=GlobalThis @6
+    v1 = PropGet v0 key="print" [isFreeName] @6
+    v2 = String string="rawJSON" @12
+    v3 = Builtin builtin=JSON @30
+    v4 = PropGet v3 key="rawJSON" @30
+    v5 = Convert v4 declared={type=builtin(JSONRawJSON) flags=[IsExpected]} @30
+    v6 = TypeOf v5 @23
+    v7 = Builtin builtin=JSON @44
+    v8 = PropGet v7 key="stringify" @44
+    v9 = Convert v8 declared={type=builtin(JSONStringify) flags=[IsExpected]} @44
+    v10 = Builtin builtin=JSON @68
+    v11 = PropGet v10 key="rawJSON" @68
+    v12 = Convert v11 declared={type=builtin(JSONRawJSON) flags=[IsExpected]} @68
+    v13 = String string="1e1000" @81
+    v14 = Call v12, v10, v13 calleeKey="rawJSON" calleeName="JSON.rawJSON" @73
+    v15 = NewObject -, v14 layout=L1 fields=[0] @59
+    v16 = FinishObject v15 @59
+    v17 = Call v9, v7, v16 calleeKey="stringify" calleeName="JSON.stringify" @49
+    v18 = Call v1, -, v2, v6, v17 calleeName="print" @6
+    Jump -> next b3() @6
+  b2() role=CatchHandler:
+    v19 = CatchValue @112
+    v20 = Builtin builtin=GlobalThis @114
+    v21 = PropGet v20 key="print" [isFreeName] @114
+    v22 = String string="rawJSON" @120
+    v23 = PropGet v19 key="constructor" @131
+    v24 = PropGet v23 key="name" @137
+    v25 = Call v21, -, v22, v24 calleeName="print" @114
+    Jump -> next b3() @114
+  b3():
+    Jump -> next b4() @158
+  b4() handler=b5():
+    v26 = Builtin builtin=GlobalThis @164
+    v27 = PropGet v26 key="print" [isFreeName] @164
+    v28 = String string="isRawJSON" @170
+    v29 = Builtin builtin=JSON @190
+    v30 = PropGet v29 key="isRawJSON" @190
+    v31 = Convert v30 declared={type=builtin(JSONIsRawJSON) flags=[IsExpected]} @190
+    v32 = TypeOf v31 @183
+    v33 = Builtin builtin=JSON @206
+    v34 = PropGet v33 key="isRawJSON" @206
+    v35 = Convert v34 declared={type=builtin(JSONIsRawJSON) flags=[IsExpected]} @206
+    v36 = Data data=d0 @221
+    v37 = Call v35, v33, v36 calleeKey="isRawJSON" calleeName="JSON.isRawJSON" @211
+    v38 = Call v27, -, v28, v32, v37 calleeName="print" @164
+    Jump -> next b6() @164
+  b5() role=CatchHandler:
+    v39 = CatchValue @243
+    v40 = Builtin builtin=GlobalThis @245
+    v41 = PropGet v40 key="print" [isFreeName] @245
+    v42 = String string="isRawJSON" @251
+    v43 = PropGet v39 key="constructor" @264
+    v44 = PropGet v43 key="name" @270
+    v45 = Call v41, -, v42, v44 calleeName="print" @245
+    Jump -> next b6() @245
+  b6():
+    v46 = Undefined @245
+    Return v46 @245
+}

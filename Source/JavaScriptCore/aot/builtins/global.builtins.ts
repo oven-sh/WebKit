@@ -103,6 +103,8 @@ export default b.declarations(
     "Iterator.prototype.includes",
     "Iterator.prototype.join",
     "Iterator.prototype.windows",
+    "JSON.isRawJSON",
+    "JSON.rawJSON",
     "WebAssembly.promising",
     "WebAssembly.Suspending",
     "WebAssembly.SuspendError",
