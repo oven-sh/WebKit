@@ -452,7 +452,12 @@ static NEVER_INLINE JSString* tryJoinFewPrimitives(JSGlobalObject* globalObject,
                 return *kept;
         }
     }
-    JSString* joined = jsNontrivialString(vm, String { text });
+    std::span<Latin1Character> copy;
+    RefPtr<StringImpl> impl = StringImpl::tryCreateUninitialized(text.size(), copy);
+    if (!impl) [[unlikely]]
+        return nullptr;
+    memcpySpan(copy, text);
+    JSString* joined = jsNontrivialString(vm, String { impl.releaseNonNull() });
     if (kept)
         *kept = joined;
     return joined;
