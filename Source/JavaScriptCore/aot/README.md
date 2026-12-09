@@ -19,7 +19,7 @@ A value's type is proven by its origin in the function, by a check that dominate
 
 JavaScript does not go through B3 or Air: `machine/` is the back end. Only WebAssembly modules do (`image/AOTWasmModules.cpp`).
 
-The compiler takes no profile, runs none of the program's code during the build (macros are refused), keeps no cache between builds and adds no syntax.
+The compiler takes no profile but those of `--aot-order`, runs none of the program's code during the build (macros are refused), keeps no cache between builds and adds no syntax.
 
 ## Other folders
 

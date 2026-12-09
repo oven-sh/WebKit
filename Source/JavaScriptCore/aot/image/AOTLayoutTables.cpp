@@ -186,6 +186,8 @@ static void nameWhatObjectLayoutRecordNames(const TableInputs& inputs, LayoutID 
             continue;
         Typed::FieldReference reference { id, index };
         nameKey(describeFieldOfLayoutRecord(inputs, reference, inputs.facts.field(reference)).key);
+        if (const Typed::PlacedEmbeddedValue* embedded = inputs.plan.slots().findEmbeddedValue(reference))
+            nameKey(embedded->description);
         names.types.append(typeRecordedForSlot(slot));
     }
     if (layout.kind != LayoutKind::Instance)
@@ -361,7 +363,11 @@ static FieldsOfLayoutRecord collectFieldsOfLayoutRecord(const TableEncoder& enco
         uint16_t openToUnseenCode = fieldIsNeverDeleted | fieldIsNeverRedefined | (data.flags & fieldIsPrivate ? 0 : fieldIsNeverStoredWithOtherType);
         if (reachesUnseenCode && (data.flags & openToUnseenCode || (slot.hasStorage() && !data.canLeaveSlot())))
             encoder.fail("RecordRulesOutWhatUnseenCodeMayDo"_s, id);
-        if (slot.representation == SlotRepresentation::DeferredClosure) {
+        if (const Typed::PlacedEmbeddedValue* embedded = encoder.plan.slots().findEmbeddedValue(reference)) {
+            operands.append(static_cast<uint32_t>(fields.size()));
+            operands.append(encoder.identifierNumber(embedded->description, "an embedded value in the record of"_s, id) | FieldOperandsData::isEmbeddedValue);
+            operands.append(embedded->offsetOfLeaves);
+        } else if (slot.representation == SlotRepresentation::DeferredClosure) {
             operands.append(static_cast<uint32_t>(fields.size()));
             operands.append(closureNumberForLayoutRecord(encoder, slot.deferredFunction, id));
             uint32_t environmentSlotOfOperands = 0;

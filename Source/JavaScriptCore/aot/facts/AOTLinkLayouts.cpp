@@ -9136,7 +9136,7 @@ bool WriterOfLinkLayouts::isSingletonRecord(LayoutID layout)
 void WriterOfLinkLayouts::appendFields()
 {
     if (m_asksWhatMakersGive)
-        m_tables.observed = readObservedLayouts(m_program, m_flow.build.orderFile(), m_flow.build.fingerprintOfLayouts());
+        m_tables.observed = readObservedLayouts(m_program, bodiesLookedAt(m_flow.looks), m_flow.build.orderFile(), m_flow.build.fingerprintOfLayouts());
     for (ObservedLayout& observed : m_tables.observed.layouts) {
         if (!canHoldAppendedFields(observed.layout) || standsBelowComputedAccessors(observed.layout))
             continue;

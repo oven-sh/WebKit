@@ -12,10 +12,12 @@
 #include "AOTClassTable.h"
 #include "AOTClosure.h"
 #include "AOTEffectsNet.h"
+#include "AOTEmbeddedValue.h"
 #include "AOTHeapCacheRegistry.h"
 #include "AOTInstance.h"
 #include "AOTObject.h"
 #include "AOTObjectModel.h"
+#include "AOTRuntimeReporter.h"
 #include "AOTSlimClosure.h"
 #include "AOTState.h"
 #include "AbstractSlotVisitorInlines.h"
@@ -394,6 +396,14 @@ JSValue Object::materializeDeferredClosure(VM& vm, const FieldData& field)
         return JSValue::decode(word);
     }
 
+    if (auto embedded = ReaderOfEmbeddedValue::tryCreate(*this, field)) {
+        JSObject* object = asObject(embedded->createValue());
+        countEvent(vm, RuntimeCounterID::EmbeddedValuesMadeObjects);
+        vm.mutatorFence();
+        at<uint32_t>(field.slot.offset) = MarkedBlockCage::encode(cageBase, object);
+        vm.writeBarrier(this, object);
+        return object;
+    }
     JSObject* closure = state.objects->closures.createClosureOver(vm, FunctionID(state.tables.closureFunctionWithNumber(layout().deferredClosureNumberOf(field))), valueCapturedByClosureOf(*this, field, cageBase));
     JSCell* held = closure;
     if (field.isAccessor()) [[unlikely]]

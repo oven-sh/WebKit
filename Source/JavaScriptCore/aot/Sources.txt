@@ -28,6 +28,7 @@ aot/builtins/AOTMathBuiltinEmitter.cpp
 aot/builtins/AOTMathBuiltinOperations.cpp
 aot/builtins/AOTObjectBuiltinOperations.cpp
 aot/builtins/AOTRegExpBuiltinEmitter.cpp
+aot/builtins/AOTRuntimeIntrinsicEmitterEmbeddedValues.cpp
 aot/builtins/AOTRuntimeIntrinsicOperations.cpp
 aot/builtins/AOTURLBuiltinOperations.cpp
 aot/codegen/AOTAccessEmitter.cpp
@@ -304,6 +305,7 @@ aot/object/AOTClassGuards.cpp
 aot/object/AOTClassTable.cpp
 aot/object/AOTClosure.cpp
 aot/object/AOTClosureTable.cpp
+aot/object/AOTEmbeddedValue.cpp
 aot/object/AOTFieldMoves.cpp
 aot/object/AOTFunctionTables.cpp
 aot/object/AOTKeyOrderTable.cpp

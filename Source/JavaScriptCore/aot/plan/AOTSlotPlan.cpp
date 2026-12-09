@@ -12,6 +12,7 @@
 #include "AOTBuildContext.h"
 #include "AOTCellFormat.h"
 #include "AOTClosuresOfLiterals.h"
+#include "AOTEmbeddedValue.h"
 #include "AOTEnvironmentsHandedBack.h"
 #include "AOTEnforcedFields.h"
 #include "AOTFacts.h"
@@ -1479,6 +1480,14 @@ static void chooseFormsOfPlacesForSlotPlan(Program& program, const Facts& facts,
                 uniteTypesHeldInSlotPlan(facts, types, held.mutableSpan());
         }
     }
+
+    // An exact layout keeps its types, whatever the others at its places hold.
+    for (const ObservedLayout& declared : facts.held().observed.layouts) {
+        for (uint32_t field = 0; link.advice.isExact(declared.layout) && field < program.at(declared.layout).fields.size(); ++field) {
+            if (TypeID type = typeHeldOfFieldForSlotPlan(program, facts, types, { declared.layout, field }))
+                places.typesHeld[places.rowOf({ declared.layout, field })] = type;
+        }
+    }
 }
 
 bool fieldStaysInSlot(const Program& program, const PlacedSlot& slot)
@@ -1820,6 +1829,66 @@ static void dropObservedTypesLeftBoxedInSlotPlan(Program& program, const LayoutA
     }
 }
 
+static void embedValuesInSlotPlan(Program& program, const Facts& facts, BuildContext& build, SlotPlanParts& parts)
+{
+    if (build.recordedOptions().useWideReferences() || !hasTypedSlotsInSlotPlan(facts))
+        return;
+    TypeArena types(program.types, ArenaKeeps::InProgram);
+    Vector<char16_t> buffer;
+    for (const ObservedLayout& declared : facts.held().observed.layouts) {
+        LayoutID id = declared.layout;
+        PlannedLayout& planned = parts.layouts[id.index()];
+        if (!declared.isExact || !planned.holdsCompiledObjects() || parts.layoutsNeverAllocated.get(id.index()))
+            continue;
+        uint32_t end = offsetOfFirstField;
+        for (const PlacedSlot& slot : planned.slots)
+            end = std::max<uint32_t>(end, slot.storage == SlotStorage::Inline ? WTF::roundUpToMultipleOf<sizeof(uint32_t)>(slot.end()) : 0);
+
+        bool isPacked = facts.linked().advice.packs(id);
+        bool keepsAll = isPacked;
+        for (const ObservedLayout::Name& name : declared.names) {
+            std::optional<uint32_t> field = program.at(id).findField(name.key);
+            if (size_t appended = planned.findAppendedKey(name.key); appended != notFound)
+                field = program.at(id).fields.size() + appended;
+            if (!isPacked || !name.embeddedAs || !field || !planned.slots[*field].hasStorage())
+                continue;
+            PlacedSlot& slot = planned.slots[*field];
+            uint32_t size = sizeOfEmbeddedValue(program.strings.viewOf(program.at(name.embeddedAs).text, buffer));
+            bool holdsReferences = slot.storage == SlotStorage::Inline && traitsOf(slot.representation).holdsCell && slot.indexInLayoutRecord && !slot.mayExistWithoutStorage;
+            if (!holdsReferences || !isPlainSlotOfField(planned, *field) || !isPlainFieldByRecords(program, facts, { id, *field }) || end + size > maxSizeOfCellWithEmbeddedValues) {
+                keepsAll = false;
+                continue;
+            }
+            // Link has shown that nothing is stored that it does not know, so no value is ever embedded.
+            if (TypeID proven = facts.linked().provenOfField({ id, *field }); proven && !types.at(proven).hasUnboundedUnknown())
+                continue;
+            if (!planned.hasExtraPropertiesWord() || planned.environmentOfDeferredClosures || !build.keysOfEmbeddedValues().get(name.key.index())) {
+                keepsAll = false;
+                continue;
+            }
+            RELEASE_ASSERT(!(slot.offset % sizeof(uint32_t)));
+            slot.representation = SlotRepresentation::DeferredClosure;
+            slot.type = LayoutAdvice::typeOfSlotFor(types, ObservedValue::Reference);
+            planned.hasEmbeddedValues = true;
+            build.statistics().count(StatisticID::FieldsWithEmbeddedValues);
+            parts.keysOfSlotsThatHoldMarks.set(name.key.index());
+            parts.embeddedValues.append({ { id, *field }, name.key, name.embeddedAs, end });
+            end += size;
+        }
+        planned.size = std::max<uint32_t>(planned.size, WTF::roundUpToMultipleOf<MarkedSpace::sizeStep>(end));
+        if (keepsAll || !declared.function || program.at(id).isDerived())
+            continue;
+        const BodyIndex& body = facts.bodies().at(declared.function);
+        build.diagnostics().add(UserDiagnostic {
+            .kind = UserDiagnosticKind::ExactLayoutNotKept,
+            .function = declared.function,
+            .block = body.blockOf(declared.site),
+            .value = declared.site,
+            .location = program.at(declared.function).locationOf(body.value(declared.site)),
+        });
+    }
+}
+
 void holdDoorsToProofsInSlotPlan(Program&, const Facts&, const ParallelLoops&, SlotPlanParts&);
 void holdDoorsToProofsInSlotPlan(Program& program, const Facts& facts, const ParallelLoops& loops, SlotPlanParts& parts)
 {
@@ -1840,7 +1909,7 @@ void holdDoorsToProofsInSlotPlan(Program& program, const Facts& facts, const Par
                     PlacedSlot& slot = planned.slots[field];
                     FieldReference reference { LayoutID(index), field };
                     if (const LinkedCell* cell = mayBeStable ? facts.linked().findCellOfField(reference) : nullptr)
-                        slot.isStable = cell->everyWriterIsKnown && !cell->isWrittenAfterConstruction && cell->isFilledAtEveryRead;
+                        slot.isStable = !(planned.hasEmbeddedValues && slot.representation == SlotRepresentation::DeferredClosure) && cell->everyWriterIsKnown && !cell->isWrittenAfterConstruction && cell->isFilledAtEveryRead;
                     TypeID proven = facts.linked().provenOfField(reference);
                     slot.isStable &= proven || !slot.type;
                     if (!proven)
@@ -1848,7 +1917,7 @@ void holdDoorsToProofsInSlotPlan(Program& program, const Facts& facts, const Par
                     slot.everyStoreFits = !slot.type || types.isSubset(proven, slot.type);
                     slot.isStable &= slot.everyStoreFits;
                     slot.isStableWithoutNullish = slot.isStable && !(types.at(proven).primitives & (Primitive::UndefinedOrNull | Primitive::Absent));
-                    if (!slot.everyStoreFits || !hasDoors || !slot.indexInLayoutRecord || !slot.hasStorage() || slot.holdsAccessor || slot.deferredFunction)
+                    if (!slot.everyStoreFits || !hasDoors || !slot.indexInLayoutRecord || !slot.hasStorage() || slot.holdsAccessor || slot.representation == SlotRepresentation::DeferredClosure)
                         continue;
                     fieldsWithDoorsInRanges[range].append(reference);
                 }
@@ -2049,6 +2118,7 @@ SlotPlanParts computeSlotPlanParts(Program& program, const Facts& facts, BuildCo
         },
         [&] { planKeys(program, mentioned, build, parts); },
     });
+    embedValuesInSlotPlan(program, facts, build, parts);
     return parts;
 }
 

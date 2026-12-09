@@ -115,6 +115,15 @@ struct PlacedSlot {
     TypeID typeOfRawValue;
 };
 
+// object/AOTEmbeddedValue.h
+struct PlacedEmbeddedValue {
+    FieldReference field;
+    PropertyKeyID key;
+    PropertyKeyID description;
+    uint32_t offsetOfLeaves;
+};
+inline constexpr uint32_t maxSizeOfCellWithEmbeddedValues = 1008;
+
 struct PlannedLayout {
     bool hasSlots() const { return storage == LayoutStorage::CompiledObject || storage == LayoutStorage::Environment; }
     bool holdsCompiledObjects() const { return storage == LayoutStorage::CompiledObject && !isRecordAlone; }
@@ -124,12 +133,14 @@ struct PlannedLayout {
     bool hasExtension() const { return !slots.isEmpty() && slots[extensionWordIndex()].hasStorage(); }
     bool hasExtraPropertiesWord() const { return !slots.isEmpty() && slots[extraPropertiesWordIndex()].hasStorage(); }
     bool holdsRawValueFromBirth(FieldIndex field) const { return fieldsThatHoldRawValuesFromBirth.get(field); }
+    bool hasSlotsThatReadsFill() const { return environmentOfDeferredClosures || hasEmbeddedValues; }
 
     LayoutStorage storage { LayoutStorage::None };
     bool isRecordAlone { false };
     bool marksFrozenObjects { false };
     bool marksOtherPrototypes { false };
     bool cellsAreHandedBack { false };
+    bool hasEmbeddedValues { false };
     uint16_t numberOfRecordFields { 0 };
     uint32_t size { 0 };
     uint32_t extensionSize { 0 };
@@ -372,6 +383,7 @@ struct SlotPlanParts {
     BitVector layoutsWithoutDirectInstances;
     BitVector keysWithColumn;
     BitVector keysOfSlotsThatHoldMarks;
+    Vector<PlacedEmbeddedValue> embeddedValues; // By layout.
     BitVector keysOfAccessors;
 };
 
@@ -478,6 +490,13 @@ public:
     const ClassCreationPlan& classCreation(LayoutID id) const { return id.index() < m_parts.classCreation.size() ? m_parts.classCreation[id.index()] : m_unplannedClass; }
 
     bool someSlotUnderKeyHoldsMark(PropertyKeyID key) const { return m_parts.keysOfSlotsThatHoldMarks.get(key.index()); }
+    std::span<const PlacedEmbeddedValue> embeddedValues() const LIFETIME_BOUND { return m_parts.embeddedValues.span(); }
+    const PlacedEmbeddedValue* findEmbeddedValue(FieldReference field) const LIFETIME_BOUND
+    {
+        auto ofLayout = std::ranges::equal_range(m_parts.embeddedValues, field.layout, { }, [](const PlacedEmbeddedValue& placed) { return placed.field.layout; });
+        auto found = std::ranges::find(ofLayout, field, &PlacedEmbeddedValue::field);
+        return found == ofLayout.end() ? nullptr : &*found;
+    }
     bool someLayoutHasAccessor(PropertyKeyID key) const { return m_parts.keysOfAccessors.get(key.index()); }
     const BitVector& keysWithColumn() const { return m_parts.keysWithColumn; }
     void setModulesThatWriteFields(ModulesThatWriteFields&& modules) { m_modulesThatWriteFields = WTF::move(modules); }

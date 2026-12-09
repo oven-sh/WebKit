@@ -365,6 +365,8 @@ void CalleeSummarizerForLinkEffects::addEffectsOfOperatorsLeftApart(FunctionID i
 
 bool CalleeSummarizerForLinkEffects::readMayMakeClosureOfField(const LinkType& subject, PropertyKeyID key) const
 {
+    if (m_flow.build.keysOfEmbeddedValues().get(key.index()))
+        return true;
     if (!m_keysOfFieldsThatHoldOneClosure.quickGet(key.index()))
         return false;
     auto holdsClosures = [&](LayoutID layout) {

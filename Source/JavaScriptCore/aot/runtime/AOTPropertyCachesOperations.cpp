@@ -13,6 +13,7 @@
 #include "AOTClassPrototype.h"
 #include "AOTClosure.h"
 #include "AOTClosureTable.h"
+#include "AOTEmbeddedValue.h"
 #include "AOTErrorMessages.h"
 #include "AOTObject.h"
 #include "AOTObjectInternal.h"
@@ -1429,6 +1430,11 @@ static bool hasStarsThatWait(JSObject* object)
 
 static bool hasAndCache(Instance* instance, JSObject* object, const CachedName& name, bool isIn)
 {
+    // The lookup below reads the property.
+    if (auto* compiled = dynamicDowncast<Object>(object); compiled && compiled->layout().numberOfFieldOperands) [[unlikely]] {
+        if (const FieldData* field = compiled->fieldNamed(compiled->state(), name.uid); field && ReaderOfEmbeddedValue::tryCreate(*compiled, *field))
+            return true;
+    }
     VM& vm = *instance->vm;
     JSGlobalObject* globalObject = instance->globalObject;
     auto scope = DECLARE_THROW_SCOPE(vm);

@@ -601,7 +601,7 @@ EnforcedField enforcedTypeOfField(const Program& program, const LinkTables& link
     if (TypeID proven = linked.provenOfField(reference); type && proven && !types.isSubset(type, proven) && !types.isSubset(proven, types.withPrimitives(type, Primitive::UndefinedOrNull | Primitive::Absent)))
         return answer;
     bool isGuess = !linked.advice.sawValuesOf(reference.layout, key);
-    if (answer.type && (isGuess || !observed.contains(ObservedValue::OutsideItsSlot))) {
+    if (answer.type && !(type && linked.advice.isExact(reference.layout)) && (isGuess || !observed.contains(ObservedValue::OutsideItsSlot))) {
         if (!type || observed == ObservedValue::UndefinedOrNull || types.isSubset(answer.type, types.withPrimitives(type, Primitive::UndefinedOrNull)))
             return answer;
         // A guess contradicts the program only for what the library makes: the `id` of a `module` would keep that of its whole group wide.

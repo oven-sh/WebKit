@@ -17,6 +17,7 @@
 #include "AOTEnforcedFields.h"
 #include "AOTFactFaults.h"
 #include "AOTIRProgram.h"
+#include "AOTLayoutData.h"
 #include "AOTLinkCoroutines.h"
 #include "AOTLinkFlow.h"
 #include "AOTLinkStrings.h"
@@ -1570,6 +1571,7 @@ std::unique_ptr<Facts> computeFacts(Program& program, BuildContext& build, const
     if (hasFailed())
         return nullptr;
 
+    build.setKeysOfEmbeddedValues(readObservedLayouts(program, *parts.bodies, build.orderFile(), build.fingerprintOfLayouts()).keysOfEmbeddedValues());
     PhaseTimes times(build, "scan and Link"_s);
     runLanes(loops, {
         [&] {

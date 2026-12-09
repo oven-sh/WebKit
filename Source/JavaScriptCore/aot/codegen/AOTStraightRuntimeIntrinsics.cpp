@@ -17,7 +17,8 @@ namespace JSC { namespace AOT { namespace Typed {
 
 OpcodeSet StraightEmitter::opcodesOfRuntimeIntrinsics()
 {
-    return { Opcode::RequireBuiltinModule, Opcode::NativeBinding, Opcode::LinkTimeConstant, Opcode::HasJSType, Opcode::FindsDeclaredMember, Opcode::FindsNoMember, Opcode::IsPlainInstanceOf, Opcode::IsPlainHeirOf, Opcode::IsAsBorn, Opcode::IsAsBornExceptForAddedNames, Opcode::IsPrototypeChainPlain, Opcode::GetInternalField, Opcode::PutInternalField };
+    return { Opcode::DeclareExactLayout, Opcode::FindEmbeddedValue, Opcode::ClaimEmbeddedValue, Opcode::GetEmbeddedInt32, Opcode::GetEmbeddedNumber, Opcode::PutEmbeddedInt32, Opcode::PutEmbeddedNumber, Opcode::ForgetOrigin,
+        Opcode::RequireBuiltinModule, Opcode::NativeBinding, Opcode::LinkTimeConstant, Opcode::HasJSType, Opcode::FindsDeclaredMember, Opcode::FindsNoMember, Opcode::IsPlainInstanceOf, Opcode::IsPlainHeirOf, Opcode::IsAsBorn, Opcode::IsAsBornExceptForAddedNames, Opcode::IsPrototypeChainPlain, Opcode::GetInternalField, Opcode::PutInternalField };
 }
 
 static CCallHelpers::Address internalFieldInStraightForm(GPRReg object, const BodyValue& value)
@@ -84,6 +85,25 @@ void StraightEmitter::generateRuntimeIntrinsic(const BodyValue& value)
     case Opcode::IsPrototypeChainPlain:
         jit().move(CCallHelpers::TrustedImm32(JSValue::ValueFalse), takeResultRegister());
         define(value);
+        return;
+    case Opcode::FindEmbeddedValue:
+    case Opcode::ClaimEmbeddedValue:
+    case Opcode::GetEmbeddedInt32:
+    case Opcode::GetEmbeddedNumber:
+        // This finds and embeds nothing, which only the body that resumes a generator settles for: it has no other form.
+        if (unit().role != CodeRole::SlowBody || !plan().conventions().hasResumeBody(unit().function)) {
+            fail(value);
+            return;
+        }
+        jit().move(CCallHelpers::TrustedImm64(JSValue::encode(jsNumber(0))), takeResultRegister());
+        define(value);
+        return;
+    case Opcode::DeclareExactLayout:
+    case Opcode::PutEmbeddedInt32:
+    case Opcode::PutEmbeddedNumber:
+        return;
+    case Opcode::ForgetOrigin:
+        define(value, loadIntoResultRegister(value.valueOperand()));
         return;
     case Opcode::GetInternalField: {
         GPRReg result = loadIntoResultRegister(value.objectOperand());

@@ -147,9 +147,10 @@ struct EffectsOfEveryOperation {
     size_t numberOfRows { 0 };
 };
 
-constexpr auto effectsOfEveryOperationWithRoomForAll = [] {
-    EffectsOfEveryOperation<numberOfOpcodes> result;
-    for (Opcode opcode : allMembersOf<Opcode>) {
+constexpr auto withEffectsOfEveryOperationIn(EffectsOfEveryOperation<numberOfOpcodes> result, size_t first, size_t end)
+{
+    for (size_t index = first; index < end; ++index) {
+        auto opcode = static_cast<Opcode>(index);
         BuilderOfEffectsOfEveryOperation builder;
         forEachDeclaredEffect(opcode, builder);
         if (builder.hangsOnOperation())
@@ -171,7 +172,11 @@ constexpr auto effectsOfEveryOperationWithRoomForAll = [] {
             result.opcodesNamingOnlyEntireHeaps.add(opcode);
     }
     return result;
-}();
+}
+
+// In one constant expression, a build with assertions runs into clang's limit of steps.
+constexpr auto effectsOfEveryOperationOfFirstHalf = withEffectsOfEveryOperationIn({ }, 0, numberOfOpcodes / 2);
+constexpr auto effectsOfEveryOperationWithRoomForAll = withEffectsOfEveryOperationIn(effectsOfEveryOperationOfFirstHalf, numberOfOpcodes / 2, numberOfOpcodes);
 static_assert(effectsOfEveryOperationWithRoomForAll.numberOfRows && effectsOfEveryOperationWithRoomForAll.numberOfRows <= 256);
 
 constexpr auto effectsOfEveryOperation = [] {

@@ -663,6 +663,27 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTDidCreateField, void, (Instance* i
     object->didCreateField(*instance->state, field, !(field.flags & fieldMayExistWithoutStorage));
 }
 
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTTryCreateEmbeddedValue, size_t, (Instance* instance, JSCell* cell, uint32_t key))
+{
+    constexpr Entry entry = Entry::operationAOTTryCreateEmbeddedValue;
+    AOT_OPERATION_BEGIN_WITHOUT_COLLECTION(instance, entry);
+    auto* object = cellArgument<Object>(cell, entry);
+    const FieldData& field = namedField(instance, object, key);
+    if (field.slot.representation() != SlotRepresentation::DeferredClosure || object->isInSlot(field)) [[unlikely]]
+        crashOnWrongOperand(entry);
+    UniquedStringImpl* name = identifierAt(instance, key).impl();
+    JSObject* prototype = instance->globalObject->objectPrototype();
+    if (object->hasFlagsInOrderWord() || object->getPrototypeDirect() != prototype)
+        return false;
+    // Whatever the prototype has under the name may be a setter, or read-only.
+    if (isValidOffset(prototype->structure()->getConcurrently(name)))
+        return false;
+    object->at<uint32_t>(field.slot.offset) = uncreatedDeferredClosure;
+    didChangeOwnProperties(vm, *object, VM::StructureChainIntegrityEvent::Add, name);
+    object->didCreateField(*instance->state, field);
+    return true;
+}
+
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTTryFinishBirth, void, (Instance* instance, JSCell* cell))
 {
     AOT_OPERATION_BEGIN_WITHOUT_COLLECTION(instance, Entry::operationAOTTryFinishBirth);

@@ -54,6 +54,7 @@
 #include <wtf/text/StringImplMallocWithBackgroundPrefault.h>
 
 #if ENABLE(AOT)
+#include "AOTEmbeddedValue.h"
 #include "AOTJSONHooks.h"
 #include "AOTJSONTextWriter.h"
 #include "AOTJSONHooks.h"
@@ -560,6 +561,22 @@ inline Stringifier::Holder::Holder(RootHolderTag, JSObject* object)
 {
 }
 
+#if ENABLE(AOT)
+// No code runs while this is written, so it needs no object that the holder keeps.
+static ALWAYS_INLINE std::optional<AOT::ReaderOfEmbeddedValue> findEmbeddedValueWithoutToJSON(VM& vm, JSObject& holder, const AOT::FieldAsProperty& field)
+{
+    if (field.representationForJSON != AOT::SlotRepresentation::DeferredClosure) [[likely]]
+        return std::nullopt;
+    auto embedded = AOT::ReaderOfEmbeddedValue::tryCreate(holder, *field.field);
+    if (!embedded)
+        return std::nullopt;
+    JSGlobalObject* realm = embedded->realm();
+    if (!realm->arrayPrototypeChainIsSane() || realm->objectPrototype()->getDirect(vm, vm.propertyNames->toJSON) || realm->arrayPrototype()->getDirect(vm, vm.propertyNames->toJSON))
+        return std::nullopt;
+    return embedded;
+}
+#endif
+
 bool Stringifier::Holder::appendNextProperty(Stringifier& stringifier, StringBuilder& builder)
 {
     ASSERT(m_index <= m_size);
@@ -659,8 +676,11 @@ bool Stringifier::Holder::appendNextProperty(Stringifier& stringifier, StringBui
             keyAsWritten = field.jsonKey.subspan(1);
             // Code that ran for an earlier member may have changed the object.
             auto currentFields = AOT::PropertyWalk::fieldsInKeyOrder(m_object);
-            if (currentFields && currentFields->data() == m_initialFields.data()) [[likely]]
-                value = AOT::PropertyWalk::readListedField(m_object, field);
+            if (currentFields && currentFields->data() == m_initialFields.data()) [[likely]] {
+                bool hasReplacer = stringifier.isCallableReplacer() || stringifier.m_usingArrayReplacer;
+                auto embedded = hasReplacer ? std::nullopt : findEmbeddedValueWithoutToJSON(vm, *m_object, field);
+                value = embedded ? embedded->createValue() : AOT::PropertyWalk::readListedField(m_object, field);
+            }
             if (!value) [[unlikely]] {
                 value = m_object->get(globalObject, propertyName);
                 RETURN_IF_EXCEPTION(scope, false);
@@ -880,6 +900,7 @@ private:
     bool reserve(Cursor&, size_t);
     static std::optional<unsigned> reservationFor(std::span<const AOT::FieldAsProperty>);
     template<HasGap hasGap> bool writeListedFields(Cursor&, JSObject&, std::span<const AOT::FieldAsProperty>, unsigned reservation);
+    template<HasGap hasGap> void appendEmbeddedValue(AOT::ReaderOfEmbeddedValue&);
     template<HasGap hasGap> void appendListedFields(JSObject&, std::span<const AOT::FieldAsProperty>);
     bool isMemberWrittenByItsFields(JSObject&);
     bool writeListedFieldsOfMember(Cursor&, JSObject&, std::span<const AOT::FieldAsProperty>, unsigned reservation);
@@ -3462,6 +3483,18 @@ ALWAYS_INLINE bool FastStringifier<CharType, bufferMode>::writeListedFields(Curs
                 *cursor.next++ = ' ';
         };
 
+        if (auto embedded = findEmbeddedValueWithoutToJSON(m_vm, object, field)) [[unlikely]] {
+            appendKey();
+            publishLength(cursor);
+            appendEmbeddedValue<hasGap>(*embedded);
+            if (haveFailure()) [[unlikely]]
+                return false;
+            cursor = cursorAtEnd();
+            if (!reserve(cursor, reservation)) [[unlikely]]
+                return false;
+            continue;
+        }
+
         JSValue value;
         if constexpr (writesLatin1) {
             AOT::PropertyWalk::readListedFieldUnboxed(&object, field, [&](auto unboxed) ALWAYS_INLINE_LAMBDA {
@@ -3583,6 +3616,54 @@ ALWAYS_INLINE bool FastStringifier<CharType, bufferMode>::writeListedFields(Curs
     *brace = '{';
     *cursor.next++ = '}';
     return true;
+}
+
+// A temporary object would not do: its Structure could die while the tables of this stringifier remember it.
+template<typename CharType, BufferMode bufferMode>
+template<HasGap hasGap>
+NEVER_INLINE void FastStringifier<CharType, bufferMode>::appendEmbeddedValue(AOT::ReaderOfEmbeddedValue& reader)
+{
+    if (JSValue leaf = reader.tryReadLeaf()) {
+        append<hasGap>(leaf);
+        return;
+    }
+    auto hasRoomForLineOf = [&](unsigned size) {
+        if constexpr (hasGap == HasGap::Yes)
+            size += newLineAndIndentSize();
+        if (hasRemainingCapacity(size)) [[likely]]
+            return true;
+        recordBufferFull();
+        return false;
+    };
+    bool isTuple = reader.enter() == AOT::ReaderOfEmbeddedValue::Kind::Tuple;
+    if (!enterHolder<hasGap>()) [[unlikely]]
+        return;
+    for (char separator = isTuple ? '[' : '{'; !reader.tryLeave(); separator = ',') {
+        StringView name = reader.readName();
+        if (!hasRoomForLineOf(name.length() + ",\"\": "_s.length())) [[unlikely]]
+            return;
+        buffer()[m_length++] = separator;
+        if constexpr (hasGap == HasGap::Yes)
+            appendNewLineAndIndentUnchecked();
+        if (!isTuple) {
+            buffer()[m_length++] = '"';
+            for (char16_t character : name.codeUnits())
+                buffer()[m_length++] = static_cast<CharType>(character);
+            buffer()[m_length++] = '"';
+            buffer()[m_length++] = ':';
+            if constexpr (hasGap == HasGap::Yes)
+                buffer()[m_length++] = ' ';
+        }
+        appendEmbeddedValue<hasGap>(reader);
+        if (haveFailure()) [[unlikely]]
+            return;
+    }
+    leaveHolder<hasGap>();
+    if (!hasRoomForLineOf(1)) [[unlikely]]
+        return;
+    if constexpr (hasGap == HasGap::Yes)
+        appendNewLineAndIndentUnchecked();
+    buffer()[m_length++] = isTuple ? ']' : '}';
 }
 
 // Writes an array of strings, numbers, booleans, null and undefined. Writes nothing if there are other elements, or strings that cannot be copied verbatim.

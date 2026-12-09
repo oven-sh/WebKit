@@ -357,7 +357,7 @@ void chooseFormsOfSlots(Program& program, const Facts& facts, BuildContext& buil
             EndsOfSlots ends = endsOfSlots(id, [&](uint32_t unit, FieldIndex) -> WidthsOfSlot {
                 return { wideWidthOf(unit), narrowWidthOf(id, unit) };
             });
-            if (sizes.cellSizeFor(ends.narrow) < sizes.cellSizeFor(ends.wide))
+            if (sizes.cellSizeFor(ends.narrow) < sizes.cellSizeFor(ends.wide) || linked.advice.isExact(id))
                 layoutsThatGainFromNarrowForms.quickSet(index);
         }
     });

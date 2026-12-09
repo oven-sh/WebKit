@@ -42,7 +42,7 @@ enum StatisticID (stage: StatisticStage) {
     [Passes]
     FieldTypesEnforced FieldTypesOfFamily
     [Plan]
-    ModulesWithoutState RequireSitesBound RequiresRecorded NonSuspendingAsyncFunctions FieldsOutOfLine NumbersOrUndefinedReturnedRaw EnvironmentsPromotedToVariables
+    ModulesWithoutState RequireSitesBound RequiresRecorded NonSuspendingAsyncFunctions FieldsOutOfLine FieldsWithEmbeddedValues NumbersOrUndefinedReturnedRaw EnvironmentsPromotedToVariables
     PermanentClassCapturesPromoted
     [Compile]
     UnitsCompiled StraightUnitsCompiled StraightUnboxedSlotReads StraightNumberTagChecks StraightSiteCachedReads GenericEntryThunksEmitted GenericEntriesProvenUnreachable
@@ -290,7 +290,7 @@ enum RuntimeCounterID {
     RopesJoinedWithIntegers
     ObjectsGivenIntegrityLevel ObjectPrototypesChanged ClassGuardBitsInvalidated MethodTablePagesMadeWritable ClassesVisitedForGuardInvalidation UnobservedMembersDefined ClassDefinitionsRepeated
     FieldMovePlansCreated AssignmentPlansCreated PropertyListsCreated CopiesCollectedByName CopiesByOrdinaryLookups CopiesNotRepeated SlowPropertyAdditionsReplayed AbsenceFiltersFilled AccessorDefinitionsReplayed AccessorsShared
-    CompiledStructuresCreated InstanceTemplatesCached DynamicSubclassInstances StructuresPassingStores CreateThisSlowPaths
+    CompiledStructuresCreated InstanceTemplatesCached DynamicSubclassInstances EmbeddedValuesMadeObjects StructuresPassingStores CreateThisSlowPaths
     StarsRecorded StarsCarriedOutLate
     InheritedValuesDefined
     FieldsDescribed

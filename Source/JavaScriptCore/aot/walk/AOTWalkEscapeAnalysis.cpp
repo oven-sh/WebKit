@@ -437,7 +437,7 @@ Reference allocateFilledObject(Walker& walker, Reference returned, Origin origin
     LayoutID layout = made.layout();
     const PlannedLayout& planned = plan.layout(layout);
     LayoutKind kind = program.at(layout).kind;
-    if ((kind != LayoutKind::Instance && kind != LayoutKind::Record) || !planned.holdsCompiledObjects() || planned.environmentOfDeferredClosures || planned.cellsAreHandedBack)
+    if ((kind != LayoutKind::Instance && kind != LayoutKind::Record) || !planned.holdsCompiledObjects() || planned.hasSlotsThatReadsFill() || planned.cellsAreHandedBack)
         return returned;
     ValueID prototype = made.prototypeOperand();
     if (!state.isFresh(object) || (prototype && program.prototypeMaySelectOtherClass(layout)) || made.storage() != AllocationStorage::Heap || !walker.fillersOfAllocation(object).empty())
@@ -596,7 +596,7 @@ std::optional<MergeableObject> findMergeableObject(Walker& walker, const WalkSta
     if (!found.layout || !isAllocatedAlikeEverywhere(walker, found.layout))
         return std::nullopt;
     const PlannedLayout& planned = plan.layout(found.layout);
-    if (!planned.holdsCompiledObjects() || planned.environmentOfDeferredClosures || planned.cellsAreHandedBack)
+    if (!planned.holdsCompiledObjects() || planned.hasSlotsThatReadsFill() || planned.cellsAreHandedBack)
         return std::nullopt;
     std::optional<uint32_t> orderWord = state.orderWordOf(object);
     if (!orderWord || !state.cellFacts(object).containsAll(factsOfMergeableObject))

@@ -92,6 +92,9 @@ struct FieldData {
 static_assert(sizeof(FieldData) == 12 && isImageRecord<FieldData> && FieldData::nameBits + 8 == 32);
 
 struct FieldOperandsData {
+    // With this bit, deferredClosure has the number of the name that describes an embedded value, and environmentSlot the offset of its leaves.
+    static constexpr uint32_t isEmbeddedValue = 1u << 31;
+
     uint32_t field;
     uint32_t deferredClosure;
     uint32_t environmentSlot;

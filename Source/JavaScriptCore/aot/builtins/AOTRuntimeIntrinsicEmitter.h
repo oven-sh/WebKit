@@ -28,10 +28,21 @@ public:
     void generateFindsNoMember(const ValueContext&);
     void generateGetInternalField(const ValueContext&);
     void generatePutInternalField(const ValueContext&);
+    void generateDeclareExactLayout(const ValueContext&) { }
+    void generateFindEmbeddedValue(const ValueContext& value) { locateEmbeddedValue(value, false); }
+    void generateClaimEmbeddedValue(const ValueContext& value) { locateEmbeddedValue(value, true); }
+    void generateGetEmbeddedInt32(const ValueContext&);
+    void generateGetEmbeddedNumber(const ValueContext&);
+    void generatePutEmbeddedInt32(const ValueContext&);
+    void generatePutEmbeddedNumber(const ValueContext&);
+    void generateForgetOrigin(const ValueContext&);
 
 private:
     Condition hasJSType(const Operation&, CellPointer);
     TypedPointer internalField(const Operation&);
+    void locateEmbeddedValue(const ValueContext&, bool claims);
+    TypedPointer addressInEmbeddedValue(PropertyKeyID, CellPointer, LValue distance, uint32_t offset);
+    TypedPointer addressOfEmbeddedLeaf(const ValueContext&);
 };
 
 } } } // namespace JSC::AOT::Typed

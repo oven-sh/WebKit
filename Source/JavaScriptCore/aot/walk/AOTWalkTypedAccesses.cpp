@@ -5872,6 +5872,9 @@ Reference readSlotFoundFilled(Walker& walker, const BodyValue& access, Reference
     if (!receivers)
         return { };
     PropertyKeyID key = keyOfAccessToSlot(walker.program(), access);
+    // This runs ahead of the access, which may be no read or not be reached, and would make an object of an embedded value.
+    if (slotHoldsMarkForTypedAccess(walker, *receivers, key) && std::ranges::any_of(receivers->members, [&](LayoutID member) { return walker.plan().layout(member).hasEmbeddedValues; }))
+        return { };
     Draft read(readOfFilledSlotForTypedAccess(walker, *receivers, key), walker.originOf(access));
     fillSlotOperationForTypedAccess(read, object, *receivers, key);
     read.setHoldsDeclaredType(access.opcode() == Opcode::PropGet && lookAsksForValueOfWrittenType(walker, *receivers, key));

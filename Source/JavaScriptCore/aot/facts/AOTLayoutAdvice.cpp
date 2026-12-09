@@ -37,6 +37,7 @@ static Vector<ObservedLayout> makeUpObservedLayouts(const Program& program, cons
         if (!mayBeObservedForLayoutAdvice(layout) || !random.getUint32(16))
             continue;
         ObservedLayout observed { LayoutID(index), random.getUint32(8) ? UINT32_MAX : 0, { } };
+        observed.isExact = layout.kind == LayoutKind::Record && !layout.isDerived() && observed.mostSurvivors && random.getUint32(2);
         for (size_t number : keysWithNames) {
             PropertyKeyID key(static_cast<uint32_t>(number));
             if (!layout.findField(key) && random.getUint32(numberOfKeys) >= numberOfOtherNames)
@@ -45,6 +46,8 @@ static Vector<ObservedLayout> makeUpObservedLayouts(const Program& program, cons
             uint32_t choice = random.getUint32(8) ? WTF::pairIntHash(seed, key.bits()) : random.getUint32();
             uint32_t share = random.getUint32(3) ? wholeObservedShare : 1;
             observed.names.append({ key, values[choice % values.size()], share, share });
+            if (observed.isExact && observed.names.last().values == ObservedValue::Reference)
+                observed.names.last().embeddedAs = key;
         }
         result.append(WTF::move(observed));
     }
@@ -71,6 +74,11 @@ uint32_t fingerprintOfLayouts(const Program& program)
 
 static void addToObservedLayout(ObservedLayout& sum, const ObservedLayout& more)
 {
+    // What the program declares outranks a profile.
+    if (sum.isExact && !more.isExact)
+        return;
+    if (more.isExact && !sum.isExact)
+        sum = { more.layout, 0, { }, true, more.function, more.site };
     sum.layout = more.layout;
     sum.mostSurvivors = std::max(sum.mostSurvivors, more.mostSurvivors);
     for (const ObservedLayout::Name& name : more.names) {
@@ -80,12 +88,13 @@ static void addToObservedLayout(ObservedLayout& sum, const ObservedLayout& more)
             continue;
         }
         found->values.add(name.values);
+        found->embeddedAs = found->embeddedAs ? found->embeddedAs : name.embeddedAs;
         found->shareWithName = std::max(found->shareWithName, name.shareWithName);
         found->shareWithValue = std::max(found->shareWithValue, name.shareWithValue);
     }
 }
 
-ObservedLayouts readObservedLayouts(const Program& program, std::span<const uint8_t> orderFiles, uint32_t fingerprint)
+static ObservedLayouts readLayoutProfiles(const Program& program, std::span<const uint8_t> orderFiles, uint32_t fingerprint)
 {
     if (!hasLayoutProfile(orderFiles))
         return { };
@@ -102,7 +111,7 @@ ObservedLayouts readObservedLayouts(const Program& program, std::span<const uint
     }
 
     ObservedLayouts result;
-    Vector<ObservedLayout> listed;
+    Vector<ObservedLayout>& listed = result.layouts;
     bool isInProfile = false;
     bool isInLayout = false;
     for (StringView line : StringView(byteCast<Latin1Character>(orderFiles)).split('\n')) {
@@ -130,14 +139,72 @@ ObservedLayouts readObservedLayouts(const Program& program, std::span<const uint
         } else if (isLine("H"_s, 3) && words[1] == "random"_s)
             listed.appendVector(makeUpObservedLayouts(program, keysWithNames, numberAt(2)));
     }
+    return result;
+}
+
+// The description has a letter for each key: r(eference), i(nt32), b(oolean), v(alue), or x for anything. Behind those keys comes
+// the one that describes each value.
+static ObservedLayout readDeclarationOfExactLayout(const Program& program, FunctionID function, const BodyValue& value)
+{
+    auto declaration = value.as<Opcode::DeclareExactLayout>();
+    ObservedLayout result { declaration.layout(), UINT32_MAX, { }, true, function, value.id() };
+    Vector<char16_t> buffer;
+    StringView letters = program.strings.viewOf(declaration.description(), buffer);
+    auto keys = declaration.declaredKeys();
+    size_t nextValue = letters.length();
+    for (size_t index = 0; index < keys.size() && index < letters.length(); ++index) {
+        char16_t letter = letters[index];
+        ObservedValue held = letter == 'r' || letter == 'v' ? ObservedValue::Reference : letter == 'i' ? ObservedValue::Int32 : letter == 'b' ? ObservedValue::Boolean : ObservedValue::Other;
+        result.names.append({ keys[index], held, wholeObservedShare, wholeObservedShare });
+        if (letter == 'v' && nextValue < keys.size())
+            result.names.last().embeddedAs = keys[nextValue++];
+    }
+    return result;
+}
+
+ObservedLayouts readObservedLayouts(const Program& program, const BodyIndexTable& bodies, std::span<const uint8_t> orderFiles, uint32_t fingerprint)
+{
+    ObservedLayouts result = readLayoutProfiles(program, orderFiles, fingerprint);
+    Vector<ObservedLayout> listed = std::exchange(result.layouts, { });
+    for (uint32_t index = 0; index < program.functions.size(); ++index) {
+        const BodyIndex* body = bodies.find(FunctionID(index));
+        if (!body || !body->opcodes().contains(Opcode::DeclareExactLayout))
+            continue;
+        body->body().forEachBlock([&](BodyBlock block) {
+            for (BodyValue value : block.values()) {
+                if (value.opcode() == Opcode::DeclareExactLayout && program.at(value.as<Opcode::DeclareExactLayout>().layout()).kind == LayoutKind::Record)
+                    listed.append(readDeclarationOfExactLayout(program, FunctionID(index), value));
+            }
+        });
+    }
+    if (listed.isEmpty())
+        return result;
 
     result.layouts.grow(program.layouts.size());
     for (const ObservedLayout& observed : listed)
         addToObservedLayout(result.layouts[observed.layout.index()], observed);
+    for (uint32_t index = 0; index < program.layouts.size(); ++index) {
+        if (LayoutID declared = declaredLayoutOf(program, LayoutID(index)); declared.index() != index && result.layouts[declared.index()].isExact) {
+            result.layouts[index] = result.layouts[declared.index()];
+            result.layouts[index].layout = LayoutID(index);
+        }
+    }
     result.layouts.removeAllMatching([&](const ObservedLayout& observed) {
         return !observed.layout || !mayBeObservedForLayoutAdvice(program.at(observed.layout));
     });
     return result;
+}
+
+WTF::BitVector ObservedLayouts::keysOfEmbeddedValues() const
+{
+    WTF::BitVector keys;
+    for (const ObservedLayout& observed : layouts) {
+        for (const ObservedLayout::Name& name : observed.names) {
+            if (name.embeddedAs)
+                keys.set(name.key.index());
+        }
+    }
+    return keys;
 }
 
 static constexpr OptionSet<ObservedValue> valuesOfEveryFormInLayoutAdvice { ObservedValue::UndefinedOrNull, ObservedValue::OutsideItsSlot };
@@ -228,14 +295,16 @@ LayoutAdvice::LayoutAdvice(const Program& program, const BodyIndexTable& bodies,
     for (const ObservedLayout& observed : held.observed.layouts) {
         uint32_t index = observed.layout.index();
         layoutsObserved.set(index);
-        if (observed.mostSurvivors >= fewestSurvivorsOfPackedLayout && linked.layout(observed.layout).isAllocated && !layoutsWithoutAdvice.get(index))
+        if (observed.mostSurvivors >= fewestSurvivorsOfPackedLayout && (observed.isExact || linked.layout(observed.layout).isAllocated) && !layoutsWithoutAdvice.get(index)) {
             m_packedLayouts.set(index);
+            m_exactLayouts.set(index, observed.isExact);
+        }
         for (const ObservedLayout::Name& name : observed.names) {
             // The class that declares a field gives it its type in all below.
             for (LayoutID holder = observed.layout; holder && name.values - valuesOfEveryFormInLayoutAdvice; holder = writtenBaseOf(program.at(holder)))
                 m_valuesByLayout.add(pairOf(holder.index(), name.key), name.values).iterator->value.add(name.values);
             valuesByName.add(name.key.bits(), OptionSet<ObservedValue> { }).iterator->value.add(name.values - ObservedValue::NotPlain - ObservedValue::OutsideItsSlot);
-            if (!packs(observed.layout))
+            if (!packs(observed.layout) || observed.isExact)
                 continue;
             m_keysOfPackedLayouts.set(name.key.index());
             m_valuesByGroup.add(pairOf(m_groupOfLayout[index], name.key), ObservedValue::UndefinedOrNull).iterator->value.add(name.values);
@@ -251,7 +320,7 @@ LayoutAdvice::LayoutAdvice(const Program& program, const BodyIndexTable& bodies,
         if (!packs(observed.layout))
             continue;
         place(program, linked, held, observed, layoutsInHierarchies.get(observed.layout.index()));
-        for (uint32_t index = 0; index < numberOfLayouts; ++index) {
+        for (uint32_t index = 0; index < numberOfLayouts && !observed.isExact; ++index) {
             if (m_groupOfLayout[index] == m_groupOfLayout[observed.layout.index()] && !layoutsObserved.get(index))
                 placeLikeTwin(program, LayoutID(index), observed.layout);
         }
@@ -297,7 +366,7 @@ void LayoutAdvice::place(const Program& program, const LinkTables& linked, const
         uint32_t width = widthOfSlotForLayoutAdvice(valuesOf(observed.layout, name.key));
         if (isListed)
             end -= sizeof(uint64_t);
-        if (isListed && listedFieldsStayInCell) {
+        if (isListed && listedFieldsStayInCell && !observed.isExact) {
             end += width;
             continue;
         }
@@ -321,7 +390,7 @@ void LayoutAdvice::place(const Program& program, const LinkTables& linked, const
         bool needsExtensionWord = count < candidates.size();
         uint64_t cost = WTF::roundUpToMultipleOf<sizeStep>(end + needsExtensionWord * sizeof(uint32_t)) * wholeObservedShare
             + std::min<uint64_t>(shareOutside, wholeObservedShare) * costOfExtension + shareOutside * costOfValueInExtension;
-        if (cost <= leastCost) {
+        if (cost <= leastCost || observed.isExact) {
             leastCost = cost;
             numberInCell = count;
         }
@@ -354,8 +423,16 @@ LayoutAdvice::Place LayoutAdvice::placeOf(LayoutID layout, PropertyKeyID key) co
     return found == m_places.end() ? Place::Unadvised : found->value;
 }
 
+size_t LayoutAdvice::kindOfUnit(LayoutID layout, PropertyKeyID key) const
+{
+    OptionSet<ObservedValue> values = isExact(layout) ? valuesOf(layout, key) : OptionSet<ObservedValue> { };
+    return !values ? 0 : values == ObservedValue::Reference ? 1 : values == ObservedValue::Int32 ? 2 : values == ObservedValue::Boolean ? 3 : 4;
+}
+
 OptionSet<ObservedValue> LayoutAdvice::valuesOf(LayoutID layout, PropertyKeyID key) const
 {
+    if (isExact(layout))
+        return m_valuesByLayout.getOptional(pairOf(layout.index(), key)).value_or(OptionSet<ObservedValue> { });
     auto found = layout.index() < m_groupOfLayout.size() ? m_valuesByGroup.find(pairOf(m_groupOfLayout[layout.index()], key)) : m_valuesByGroup.end();
     if (found == m_valuesByGroup.end())
         return { };

@@ -54,6 +54,7 @@ runtime CallSetterOfSlot : void (EncodedJSValue base, JSCell* getterSetter, Enco
 runtime AddPropertyBySlot : void (JSCell* object, uint64_t header, uint64_t payload, EncodedJSValue value, uint32_t reason) ; reads(all) writes(ShapeWords, OrderWords, NamedProperties, ObjectFields, Elements, ArrayStorage, AllocatorState, RuntimeState) collects
 
 runtime DidCreateField : void (JSCell* object, uint32_t key) ; RuntimeCreatesField writes(ShapeWords, MemberGuards)
+runtime TryCreateEmbeddedValue : size_t (JSCell* object, uint32_t key) ; RuntimeCreatesField writes(ShapeWords, MemberGuards)
 runtime DidCreateFieldAt : void (JSCell* object, uint32_t offset) ; RuntimeCreatesField writes(ShapeWords, MemberGuards)
 runtime EnsureExtensionGranules : void (JSCell* object, uint64_t granuleBits) ; RuntimeCreatesField
 runtime EnsureExtensionGranulesWithoutCollecting : void (JSCell* object, uint64_t granuleBits) ; reads(all) writes(ObjectFields, AllocatorState, RuntimeState)

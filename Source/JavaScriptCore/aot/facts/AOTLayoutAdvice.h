@@ -7,6 +7,7 @@
 
 #if ENABLE(AOT)
 
+#include "AOTBitVector.h"
 #include "AOTLayout.h"
 #include "AOTObservedValue.h"
 #include <wtf/BitVector.h>
@@ -21,8 +22,8 @@ class Families;
 class TypeArena;
 struct LinkTables;
 
-// What a run saw in the objects of a layout (runtime/AOTLayoutRecorder.h). Like a written type it is a speculation: a value that does
-// not fit its slot, and a name that has none, go among the extra properties of that one object.
+// What a run saw in the objects of a layout (runtime/AOTLayoutRecorder.h), or what DeclareExactLayout says of them. Like a written type it
+// is a speculation: a value that does not fit its slot, and a name that has none, go among the extra properties of that one object.
 struct ObservedLayout {
     struct Name {
         PropertyKeyID key;
@@ -31,21 +32,28 @@ struct ObservedLayout {
         uint32_t shareWithName { 0 };
         uint32_t shareWithValue { 0 };
         bool mayBeAppended { false };
+        PropertyKeyID embeddedAs { };
     };
 
     LayoutID layout;
     uint32_t mostSurvivors { 0 };
     Vector<Name> names;
+    bool isExact { false };
+    // Of the first declaration.
+    FunctionID function { };
+    ValueID site { };
 };
 
 struct ObservedLayouts {
+    WTF::BitVector keysOfEmbeddedValues() const;
+
     Vector<ObservedLayout> layouts;
     bool leftOutProfileOfOtherProgram { false };
 };
 
 // A profile knows a layout by its number, which a change to the program shifts.
 uint32_t fingerprintOfLayouts(const Program&);
-ObservedLayouts readObservedLayouts(const Program&, std::span<const uint8_t> orderFiles, uint32_t fingerprint);
+ObservedLayouts readObservedLayouts(const Program&, const BodyIndexTable&, std::span<const uint8_t> orderFiles, uint32_t fingerprint);
 
 class LayoutAdvice {
 public:
@@ -64,6 +72,10 @@ public:
     // Otherwise valuesOf() is a guess from other layouts.
     bool sawValuesOf(LayoutID layout, PropertyKeyID key) const { return m_valuesByLayout.contains(pairOf(layout.index(), key)); }
     bool isKeyOfPackedLayout(PropertyKeyID key) const { return key && m_keysOfPackedLayouts.get(key.index()); }
+    // A field of an exact layout takes its form with the fields that are declared like it, whatever else its group holds under the name.
+    static constexpr size_t numberOfKindsOfUnits = 5;
+    size_t kindOfUnit(LayoutID, PropertyKeyID) const;
+    bool isExact(LayoutID layout) const { return m_exactLayouts.get(layout.index()); }
 
     // Null for values that no narrow slot holds.
     static TypeID typeOfSlotFor(TypeArena&, OptionSet<ObservedValue>);
@@ -76,6 +88,7 @@ private:
     void placeLikeTwin(const Program&, LayoutID, LayoutID packed);
 
     BitVector m_packedLayouts;
+    BitVector m_exactLayouts;
     BitVector m_keysOfPackedLayouts;
     Vector<uint32_t> m_groupOfLayout;
     Map<OptionSet<ObservedValue>> m_valuesByLayout;

@@ -291,7 +291,7 @@ bool buildLookupUnderAnyKeyOnPlainRecords(Walker& walker, const BodyValue& acces
         const LinkedLayout* known = isRecordBelowObjectPrototypeInStringKeys(walker.program(), layout) ? layoutThatStaysInSightInStringKeys(walker, layout) : nullptr;
         if (!known || known->possibleChanges.containsAny({ LayoutChange::GetsAccessor, LayoutChange::ChangesPrototype }))
             return false;
-        if (!walker.plan().layout(layout).environmentOfDeferredClosures)
+        if (!walker.plan().layout(layout).hasSlotsThatReadsFill())
             continue;
         if (access.opcode() == Opcode::ElemGet)
             mayMakeClosureOfField = true;

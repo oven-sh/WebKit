@@ -429,7 +429,7 @@ void GuessedAccessEmitter::generateSlotStore(const ValueContext& value)
         if (coldPlace != Place::Anywhere)
             m_out.noteForm(Form::Closed, slotState, coldPlace);
     }
-    bool overwritesFilledSlot = mayCreate && isWrittenInLine && !value->isExpectedToCreate() && !slot.isOutOfLine() && slotAccesses.mayCreateListedField(access);
+    bool overwritesFilledSlot = mayCreate && isWrittenInLine && !defersClosure && !value->isExpectedToCreate() && !slot.isOutOfLine() && slotAccesses.mayCreateListedField(access);
     bool overwritesLateField = mayCreate && isWrittenInLine && !defersClosure && slotAccesses.storesIntoLateField(value, access) && needsStorageFor(slot, types().at(tested ? types().intersectionOf(storedTypeID, tested) : storedTypeID));
     auto checkCreationConditions = [&] {
         branchUnless(hasNoBits(loadByte(cell, m_heaps.JSCell_typeInfoFlags), JSC::IsPristine), failure);

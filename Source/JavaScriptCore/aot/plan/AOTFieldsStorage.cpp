@@ -96,13 +96,13 @@ UnitsOfFields collectUnitsOfFields(const Program& program, const LinkTables& lin
 
     uint32_t numberOfKeys = program.types.numberOfPropertyKeys();
     Vector<uint32_t> lastUnitUnderKey;
-    lastUnitUnderKey.fill(UnitsOfFields::noUnit, numberOfKeys);
+    lastUnitUnderKey.fill(UnitsOfFields::noUnit, numberOfKeys * (linked.advice.isEmpty() ? 1 : LayoutAdvice::numberOfKindsOfUnits));
     uint32_t groupAtHand = GroupsOfLayoutsForFields::noGroup;
     uint32_t firstUnitOfGroup = 0;
     auto noteRow = [&](FieldReference row, PropertyKeyID key) {
         if (!key || key.index() >= numberOfKeys)
             return;
-        uint32_t& unit = lastUnitUnderKey[key.index()];
+        uint32_t& unit = lastUnitUnderKey[linked.advice.kindOfUnit(row.layout, key) * numberOfKeys + key.index()];
         if (unit == UnitsOfFields::noUnit || unit < firstUnitOfGroup) {
             unit = static_cast<uint32_t>(result.units.size());
             result.units.append(UnitsOfFields::Unit { groupAtHand, 0, 0 });
