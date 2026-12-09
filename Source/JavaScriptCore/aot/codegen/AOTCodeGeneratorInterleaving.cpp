@@ -833,6 +833,8 @@ void CodeGenerator::layOutInterleaved(const CountedLoop& loop, Interleaving& nes
         for (ValueID parameter : code().at(block).parameters())
             phisOfWrittenTurn.append({ parameter, m_values[parameter.index()] });
     }
+    if (m_followsNumbersOutOfBytes)
+        m_blocksBegun.quickSet(head.index());
     m_headOfTurnsLaidOut = head;
     m_turnLaidOut = turn;
     m_valuesLeftOutOfTurnsLaidOut.append(loop.poll);
@@ -1506,6 +1508,8 @@ void CodeGenerator::distributeLoop(const LoopDistribution& loop)
     Vector<LBasicBlock, 4> blocksOfWrittenTurn;
     for (BlockID block : loop.turn)
         blocksOfWrittenTurn.append(m_blocks[block.index()]);
+    if (m_followsNumbersOutOfBytes)
+        m_blocksBegun.quickSet(head.index());
 
     m_out.appendTo(blockFor(head));
     m_out.setOrigin(Machine::Origin());
