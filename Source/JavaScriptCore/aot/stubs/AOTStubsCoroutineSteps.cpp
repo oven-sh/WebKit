@@ -89,7 +89,12 @@ void generateStepAsyncGenerator(StubAssembler& jit)
     if (consumerKind == StepConsumer::AsyncGenerator)
         jit.or32(TrustedImm32(consumerIsAsyncGenerator), consumer);
     emitBranchUnlessFrameMayContinue(jit, { InvalidGPRReg, InvalidGPRReg, word, other }, mayNotContinue);
-    jit.or32(TrustedImm32(bodyMayContinue | consumerMayContinue), consumer);
+    jit.or32(TrustedImm32(consumerMayContinue), consumer);
+    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), word);
+    jit.loadPtr(Address(word, VM::topEntryFrameOffset()), word);
+    jit.subPtr(fp, word);
+    mayNotContinue.append(jit.branch64(CCallHelpers::Above, word, TrustedImm32(maxBytesOfAwaitingFrames)));
+    jit.or32(TrustedImm32(bodyMayContinue), consumer);
     mayNotContinue.link(&jit);
 
     JumpList stepsInEngine;
