@@ -72,8 +72,6 @@ static constexpr ASCIILiteral rowsThatOptionTakesAwayWithoutMark[] = {
     "Iterator.prototype.join"_s,
     // useJSONSourceTextAccess
     "JSON.isRawJSON"_s, "JSON.rawJSON"_s,
-    // useTemporal
-    "Date.prototype.toTemporalInstant"_s,
     // useWasmMemoryToBufferAPIs
     "WebAssembly.Memory.prototype.toFixedLengthBuffer"_s, "WebAssembly.Memory.prototype.toResizableBuffer"_s,
 };

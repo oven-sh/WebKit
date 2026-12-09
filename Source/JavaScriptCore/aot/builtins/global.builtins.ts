@@ -83,6 +83,9 @@ export default b.declarations(
     },
   ]),
 
+  // What a realm can lack. The engine makes most of these only under an option: tests/unit/BuiltinValidationTests.cpp flips every Bool option
+  // and fails for a row that its realm lacks and that is not here. A member of an object that locks its members is also open to a store
+  // that the build sees (b.replacedByPackages in its file): whoever reads a locked name takes what the table says for what is there.
   [
     "AsyncDisposableStack",
     "DisposableStack",
@@ -92,6 +95,7 @@ export default b.declarations(
     "WebAssembly",
   ].flatMap(path => b.extend(path, { marks: ["MayBeAbsent"] })),
   [
+    "Date.prototype.toTemporalInstant",
     "Iterator.concat",
     "Iterator.zip",
     "Iterator.zipKeyed",

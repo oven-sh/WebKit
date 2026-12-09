@@ -1,0 +1,120 @@
+# useTemporal=0 takes Date.prototype.toTemporalInstant away, and its row says that a realm may lack it: compiled code reads the method where the realm
+# has it, and reads undefined where it has not, as the source does under the option. A member that may be absent is open to a store that the build sees,
+# so a package lays its own method in either realm.
+# -- source: main.js
+# const date = new Date(5);
+# try { print(typeof date.toTemporalInstant, String(date.toTemporalInstant())); } catch (error) { print(error.constructor.name); }
+# Object.defineProperties(Date.prototype, { toTemporalInstant: { value() { return "laid by the program: " + this.getTime(); }, writable: true, configurable: true } });
+# print(date.toTemporalInstant());
+# delete Date.prototype.toTemporalInstant;
+# try { print(typeof date.toTemporalInstant, String(date.toTemporalInstant())); } catch (error) { print(error.constructor.name); }
+# -- end of source
+# RUN(WITH): run-in-shell
+# WITH: function 1970-01-01T00:00:00.005Z
+# WITH-NEXT: laid by the program: 5
+# WITH-NEXT: TypeError
+# WITH-NEXT: exited with 0
+# WITH-NEXT: the source prints the same
+# RUN(WITHOUT): run-in-shell --useTemporal=0
+# WITHOUT: TypeError
+# WITHOUT-NEXT: laid by the program: 5
+# WITHOUT-NEXT: TypeError
+# WITHOUT-NEXT: exited with 0
+# WITHOUT-NEXT: the source prints the same
+
+module m0 path="main.js" displayPath="main.js" body=f0 namespaceLayout=L(m0)
+entry module=m0
+layout L0 fields=[{key="configurable" declared={type=undefined|boolean flags=[IsExpected]}}, {key="enumerable" declared={type=undefined|boolean flags=[IsExpected]}}, {key="get" declared={type=undefined|null|function flags=[IsExpected]} flags=[IsMethod]}, {key="set" declared={type=undefined|null|function flags=[IsExpected]} flags=[IsMethod]}, {key="value" declared={type=anything}}, {key="writable" declared={type=undefined|boolean flags=[IsExpected]}}] declaredOrder=[0, 1, 4, 5, 2, 3] ownFieldCount=6
+layout L1 module=m0 flags=[IsNeverAllocated] place=0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Builtin builtin=GlobalThis @17
+    v1 = PropGet v0 key="Date" [isFreeName] @17
+    v2 = Convert v1 declared={type=builtin(Date) flags=[IsExpected]} @17
+    v3 = Integer integer=5 @22
+    v4 = Construct v2, -, v3 calleeName="Date" @17 @13
+    Jump -> next b1() @26
+  b1() handler=b2():
+    v5 = Builtin builtin=GlobalThis @32
+    v6 = PropGet v5 key="print" [isFreeName] @32
+    v7 = PropGet v4 key="toTemporalInstant" @45
+    v8 = TypeOf v7 @38
+    v9 = Builtin builtin=String @69
+    v10 = PropGet v4 key="toTemporalInstant" @76
+    v11 = Call v10, v4 calleeKey="toTemporalInstant" calleeName="date.toTemporalInstant" @81
+    v12 = Call v9, -, v11 calleeName="String" @69
+    v13 = Call v6, -, v8, v12 calleeName="print" @32
+    Jump -> next b3() @32
+  b2() role=CatchHandler:
+    v14 = CatchValue @120
+    v15 = Builtin builtin=GlobalThis @122
+    v16 = PropGet v15 key="print" [isFreeName] @122
+    v17 = PropGet v14 key="constructor" @128
+    v18 = PropGet v17 key="name" @134
+    v19 = Call v16, -, v18 calleeName="print" @122
+    Jump -> next b3() @122
+  b3():
+    v20 = Builtin builtin=Object @155
+    v21 = Builtin builtin=ObjectDefineProperties @155
+    v22 = Builtin builtin=GlobalThis @179
+    v23 = PropGet v22 key="Date" [isFreeName] @179
+    v24 = Convert v23 declared={type=builtin(Date) flags=[IsExpected]} @179
+    v25 = PropGet v24 key="prototype" @179
+    v26 = Convert v25 declared={type=builtin(DatePrototype) flags=[IsExpected]} @179
+    v27 = NewDictionary @195
+    v28 = NewClosure function=f1 @218
+    v29 = Boolean boolean=true @290
+    v30 = Convert v29 declared={type=undefined|boolean flags=[IsExpected]} @290
+    v31 = Boolean boolean=true @310
+    v32 = Convert v31 declared={type=undefined|boolean flags=[IsExpected]} @310
+    v33 = NewObject -, v28 layout=L0 fields=[4] @216
+    PropDefine v33, v30 key="writable" @280
+    PropDefine v33, v32 key="configurable" @296
+    v36 = FinishObject v33 @216
+    PropDefine v27, v36 key="toTemporalInstant" @197
+    v38 = Call v21, v20, v26, v27 calleeName="Object.defineProperties" @162
+    v39 = Builtin builtin=GlobalThis @321
+    v40 = PropGet v39 key="print" [isFreeName] @321
+    v41 = PropGet v4 key="toTemporalInstant" @327
+    v42 = Call v41, v4 calleeKey="toTemporalInstant" calleeName="date.toTemporalInstant" @332
+    v43 = Call v40, -, v42 calleeName="print" @321
+    v44 = Builtin builtin=GlobalThis @361
+    v45 = PropGet v44 key="Date" [isFreeName] @361
+    v46 = Convert v45 declared={type=builtin(Date) flags=[IsExpected]} @361
+    v47 = PropGet v46 key="prototype" @361
+    v48 = Convert v47 declared={type=builtin(DatePrototype) flags=[IsExpected]} @361
+    v49 = PropDelete v48 key="toTemporalInstant" @376
+    Jump -> next b4() @395
+  b4() handler=b5():
+    v50 = Builtin builtin=GlobalThis @401
+    v51 = PropGet v50 key="print" [isFreeName] @401
+    v52 = PropGet v4 key="toTemporalInstant" @414
+    v53 = TypeOf v52 @407
+    v54 = Builtin builtin=String @438
+    v55 = PropGet v4 key="toTemporalInstant" @445
+    v56 = Call v55, v4 calleeKey="toTemporalInstant" calleeName="date.toTemporalInstant" @450
+    v57 = Call v54, -, v56 calleeName="String" @438
+    v58 = Call v51, -, v53, v57 calleeName="print" @401
+    Jump -> next b6() @401
+  b5() role=CatchHandler:
+    v59 = CatchValue @489
+    v60 = Builtin builtin=GlobalThis @491
+    v61 = PropGet v60 key="print" [isFreeName] @491
+    v62 = PropGet v59 key="constructor" @497
+    v63 = PropGet v62 key="name" @503
+    v64 = Call v61, -, v63 calleeName="print" @491
+    Jump -> next b6() @491
+  b6():
+    v65 = Undefined @491
+    Return v65 @491
+}
+function f1 name="value" module=m0 position=218 kind=Method flags=[HasThis, HasExplicitName] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: anything):
+    v1 = String string="laid by the program: " @235
+    v2 = PropGet v0 key="getTime" @261
+    v3 = Call v2, v0 calleeKey="getTime" calleeName="this.getTime" @266
+    v4 = Add v1, v3 @235
+    Return v4 @235
+}
+function f2 module=m0 role=Signature thisType={type=anything} results=[{type=anything}]
+function f3 module=m0 role=Signature thisType={type=anything} results=[{type=anything}]
