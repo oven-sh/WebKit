@@ -4694,6 +4694,8 @@ std::optional<CodeGenerator::CountedLoop> CodeGenerator::findCountedLoopAt(size_
         auto last = std::ranges::find_if(loop.turn, [&](BlockID block) { return findBackEdgeBlock(block) == loop.turn.last(); });
         if (last == loop.turn.end() || loop.turn.contains(code().at(code().at(*last).terminator.notTaken()).to))
             return std::nullopt;
+        if (std::ranges::any_of(loop.turn, [&](BlockID block) { return block != *last && endsInTest(code().at(block)); }))
+            return std::nullopt;
         test = code().at(*last).terminator.conditionOperand();
         readTest();
         ValueID tested = integerHandedOnBy(code().at(test).operand(0));
