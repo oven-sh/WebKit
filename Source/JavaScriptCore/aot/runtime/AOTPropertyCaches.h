@@ -682,6 +682,7 @@ private:
     FieldReturn& placeOfReturn(StructureID structureID, uint32_t name) { return m_fieldReturns[((structureID.bits() >> structureIDPlaceShift) + name) % FieldReturn::numberOfPlaces]; }
     std::array<FieldReturn, FieldReturn::numberOfPlaces> m_fieldReturns { };
     std::array<ProxyHandlerTraps, ProxyHandlerTraps::numberOfPlaces> m_proxyHandlerTraps { };
+    std::span<PrototypeChainFilter, PrototypeChainFilter::numberOfFilters> m_prototypeChainFilters;
     std::span<StringSwitchTarget, StringSwitchTarget::numberOfTargets> m_switchTargets;
     std::span<FunctionAllocationEntry, FunctionAllocationEntry::numberOfBirths> m_functionAllocationEntries;
     std::span<ClosureAddition, ClosureAddition::numberOfPlaces> m_closureAdditions;

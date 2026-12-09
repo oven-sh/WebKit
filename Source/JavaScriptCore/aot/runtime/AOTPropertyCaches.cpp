@@ -1721,6 +1721,7 @@ PropertyCaches::PropertyCaches(State& state)
     , m_structuresBelowBuiltinClasses(state)
     , m_errorsWithMessage(state)
     , m_missCounters(state.tableArena.allocate<uint8_t>(numberOfMissCounters), numberOfMissCounters)
+    , m_prototypeChainFilters(state.tableArena.allocate<PrototypeChainFilter>(PrototypeChainFilter::numberOfFilters), PrototypeChainFilter::numberOfFilters)
     , m_switchTargets(state.tableArena.allocate<StringSwitchTarget>(StringSwitchTarget::numberOfTargets), StringSwitchTarget::numberOfTargets)
     , m_functionAllocationEntries(state.tableArena.allocate<FunctionAllocationEntry>(FunctionAllocationEntry::numberOfBirths), FunctionAllocationEntry::numberOfBirths)
     , m_closureAdditions(state.tableArena.allocate<ClosureAddition>(ClosureAddition::numberOfPlaces), ClosureAddition::numberOfPlaces)
@@ -1730,7 +1731,7 @@ PropertyCaches::PropertyCaches(State& state)
     state.caches->addClearedEachCollection("exits of fields"_s, asMutableByteSpan(std::span { m_fieldExits }));
     state.caches->addClearedEachCollection("returns of fields"_s, asMutableByteSpan(std::span { m_fieldReturns }));
     state.caches->addClearedEachCollection("traps of proxy handlers"_s, asMutableByteSpan(std::span { m_proxyHandlerTraps }));
-    state.caches->addClearedEachCollection("filters of prototype chains"_s, asMutableByteSpan(std::span { state.instance.propertyCaches.prototypeChainFilters }), &state.instance.propertyCaches.prototypeChainFiltersMayBeFilled);
+    state.caches->addClearedEachCollection("filters of prototype chains"_s, asMutableByteSpan(std::span { m_prototypeChainFilters }), &state.instance.propertyCaches.prototypeChainFiltersMayBeFilled);
     state.caches->addClearedEachCollection("targets of switches"_s, asMutableByteSpan(std::span { m_switchTargets }), &m_switchTargetsMayBeFilled);
     state.caches->addClearedEachCollection("births of functions"_s, asMutableByteSpan(std::span { m_functionAllocationEntries }), &m_functionAllocationsMayBeFilled);
     state.caches->addClearedEachCollection("additions to closures"_s, asMutableByteSpan(std::span { m_closureAdditions }), &m_closureAdditionsMayBeFilled);
@@ -1740,6 +1741,7 @@ PropertyCaches::PropertyCaches(State& state)
     state.caches->add(CacheKind::ClearedEachCollection, "extra properties added beside their table"_s, m_addedExtraPropertiesBesideTable);
     state.instance.propertyCaches.fieldExits = m_fieldExits.data();
     state.instance.propertyCaches.fieldReturns = m_fieldReturns.data();
+    state.instance.propertyCaches.prototypeChainFilters = m_prototypeChainFilters.data();
     state.instance.propertyCaches.switchTargets = m_switchTargets.data();
     state.instance.propertyCaches.functionAllocationEntries = m_functionAllocationEntries.data();
     state.instance.propertyCaches.closureAdditions = m_closureAdditions.data();

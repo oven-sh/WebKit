@@ -296,7 +296,7 @@ struct MissesOfPairs {
 };
 
 struct PlaceOfOrdinaryConstructor {
-    static constexpr unsigned numberOfPlacesLog2 = 8;
+    static constexpr unsigned numberOfPlacesLog2 = 6;
     static constexpr unsigned numberOfPlaces = 1u << numberOfPlacesLog2;
     static constexpr unsigned placeThatIsNeverRead = numberOfPlaces;
     static constexpr int32_t asksFilter = 1;
@@ -308,12 +308,8 @@ struct PrototypeChainFilter {
     static constexpr unsigned numberOfFiltersLog2 = 8;
     static constexpr unsigned numberOfFilters = 1u << numberOfFiltersLog2;
     static constexpr unsigned numberOfBitsLog2 = 6;
-    static constexpr unsigned unitOfObjectLog2 = 3;
-    static constexpr int32_t objectIsNotOnChain = 1;
 
     uint32_t structureID;
-    // Bits of the address, in words, of the object that was last looked for along the chain. They tell it where all cells lie in 32 GB.
-    uint32_t objectLookedFor;
     uint64_t objects;
 };
 
@@ -571,7 +567,7 @@ struct PropertyCacheWords {
     static constexpr unsigned numberOfErrorsWithMessage = 64;
     uint32_t errorsWithMessage[numberOfErrorsWithMessage];
 
-    PrototypeChainFilter prototypeChainFilters[PrototypeChainFilter::numberOfFilters];
+    PrototypeChainFilter* prototypeChainFilters;
     uint8_t prototypeChainFiltersMayBeFilled;
 
     const StringSwitchTarget* switchTargets;
@@ -587,7 +583,7 @@ struct PropertyCacheWords {
     {
         if (!std::exchange(prototypeChainFiltersMayBeFilled, 0))
             return;
-        zeroSpan(std::span { prototypeChainFilters });
+        zeroSpan(unsafeMakeSpan(prototypeChainFilters, PrototypeChainFilter::numberOfFilters));
     }
     void forgetReplacedMembers()
     {
