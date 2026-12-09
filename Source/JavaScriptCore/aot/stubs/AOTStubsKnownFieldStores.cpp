@@ -330,22 +330,12 @@ void generatePutKnownField(StubAssembler& jit)
     fieldWithRawValue.holdsRawValueFromBirth = 1;
     goesByName.append(jit.branchTest32(CCallHelpers::NonZero, Address(record), TrustedImm32(static_cast<int32_t>(std::bit_cast<WordsOfField>(fieldWithRawValue)[0]))));
     branchUnlessTypeAccepts(jit, { value, registers.type, registers.field.representation, registers.scratch, registers.secondScratch, object }, goesByName, goesByName);
-    leaveUnlessFieldIsCreatedHere(goesByName);
     const GPRReg orderAfter = structure;
-    const TrustedImm32 isNotRemembered(0);
-    jit.move(isNotRemembered, orderAfter);
-    stored.append(jit.jump());
-
     auto loadSlotKeyInCell = [&](GPRReg slotKey) {
         jit.load32(Address(record, OBJECT_OFFSETOF(FieldData, slot)), slotKey);
         jit.and32(TrustedImm32(SlotData::maxOffset), slotKey);
     };
-    JumpList mayComeBack;
-    JumpList hasOrderAfter;
-    exits.wasAbsent.link(&jit);
-    Label createsField = jit.label();
-    if (mode != PutMode::Define) {
-        JumpList asksChain;
+    auto loadOrderIfRemembered = [&](JumpList& isNotRemembered) {
         const KeyOrderRegisters creation { .object = object, .slotKey = T10, .entry = registers.secondScratch, .words = registers.type, .scratch = orderAfter };
         RELEASE_ASSERT(noOverlap(creation.slotKey, creation.entry, creation.words, creation.scratch, record, value, registers.field.address, registers.field.representation));
         loadSlotKeyInCell(creation.slotKey);
@@ -353,7 +343,29 @@ void generatePutKnownField(StubAssembler& jit)
         goesByName.append(jit.branchTest32(CCallHelpers::NonZero, Address(record, offsetOfFlagsWord), TrustedImm32(fieldAttributeFlags)));
         jit.or32(TrustedImm32(outOfLineSlotKey), creation.slotKey);
         isInCell.link(&jit);
-        loadOrderAfterRememberedCreation(jit, creation, asksChain);
+        loadOrderAfterRememberedCreation(jit, creation, isNotRemembered);
+    };
+    if (mode != PutMode::Define) {
+        JumpList asksChain;
+        loadOrderIfRemembered(asksChain);
+        jit.store32(orderAfter, orderWord);
+        jit.returnToCaller();
+
+        asksChain.link(&jit);
+        loadStructure(jit, object, structure);
+    }
+    leaveUnlessFieldIsCreatedHere(goesByName);
+    const TrustedImm32 isNotRemembered(0);
+    jit.move(isNotRemembered, orderAfter);
+    stored.append(jit.jump());
+
+    JumpList mayComeBack;
+    JumpList hasOrderAfter;
+    exits.wasAbsent.link(&jit);
+    Label createsField = jit.label();
+    if (mode != PutMode::Define) {
+        JumpList asksChain;
+        loadOrderIfRemembered(asksChain);
         hasOrderAfter.append(jit.jump());
         asksChain.link(&jit);
         loadStructure(jit, object, structure);
