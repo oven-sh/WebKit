@@ -2514,12 +2514,26 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 
+// A variable access has the global object as its receiver. An accessor or a Proxy trap that it reaches gets globalThis,
+// as for an access through globalThis. The inline caches do the same (InlineCacheCompiler.cpp).
+template<typename Slot>
+static ALWAYS_INLINE void useGlobalThisAsReceiver(JSGlobalObject* globalObject, Slot& slot)
+{
+    if (slot.thisValue() != JSValue(globalObject))
+        return;
+    // init() runs before there is a globalThis.
+    if (JSObject* globalThis = globalObject->globalThis()) [[likely]]
+        slot.setThisValue(globalThis);
+}
+
 bool JSGlobalObject::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSGlobalObject* thisObject = uncheckedDowncast<JSGlobalObject>(cell);
     ASSERT(!Heap::heap(value) || Heap::heap(value) == Heap::heap(thisObject));
+
+    useGlobalThisAsReceiver(thisObject, slot);
 
     if (isThisValueAltered(slot, thisObject)) [[unlikely]] {
         SymbolTableEntry::Fast entry = thisObject->symbolTable()->get(propertyName.uid());
@@ -3605,6 +3619,7 @@ void JSGlobalObject::addStaticGlobals(std::span<GlobalPropertyInfo> globals)
 
 bool JSGlobalObject::getOwnPropertySlot(JSObject* object, JSGlobalObject* globalObject, PropertyName propertyName, PropertySlot& slot)
 {
+    useGlobalThisAsReceiver(uncheckedDowncast<JSGlobalObject>(object), slot);
     if (Base::getOwnPropertySlot(object, globalObject, propertyName, slot))
         return true;
     return symbolTableGet(uncheckedDowncast<JSGlobalObject>(object), propertyName, slot);
