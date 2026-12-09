@@ -161,10 +161,13 @@ void generateInstanceOf(StubAssembler& jit)
         if (mayAcceptBinaryData)
             slowCases.append(jit.branchIfType(value, JSTypeRange { ArrayBufferType, static_cast<JSType>(LastTypedArrayTypeExcludingDataView) }));
         notInstance.link(&jit);
+        Label isNoInstance = jit.label();
         returnBoolean(false);
         isInstance.link(&jit);
         returnBoolean(true);
         slowCases.link(&jit);
+        if (operand == InstanceOfOperand::Constructor)
+            jit.branchIfNotObject(value).linkTo(isNoInstance, &jit);
         if (givesWayAtTraps) {
             jit.move(TrustedImm32(answerOfChainWalkAtTrap), jit.result());
             jit.returnToCaller();
@@ -241,7 +244,8 @@ void generateInstanceOf(StubAssembler& jit)
     jit.mul32(TrustedImm32(static_cast<int32_t>(HashedSlot::structureMultiplier)), probe.structureID, place);
     jit.urshift32(TrustedImm32(32 - PlaceOfOrdinaryConstructor::numberOfPlacesLog2), place);
     jit.load64(headerAtPlace, probe.header);
-    Jump asksNoFilter = jit.branch32(CCallHelpers::NotEqual, probe.header, probe.structureID);
+    const GPRReg difference = probe.structureID;
+    Jump asksNoFilter = jit.branchSub32(CCallHelpers::NonZero, probe.header, difference);
     JumpList walksChain;
     {
         JumpList notInstance;
@@ -347,10 +351,8 @@ void generateInstanceOf(StubAssembler& jit)
     }
 
     asksNoFilter.link(&jit);
-    jit.xor32(TrustedImm32(PlaceOfOrdinaryConstructor::walksChainFirst), probe.structureID);
-    Jump isNotRemembered = jit.branch32(CCallHelpers::NotEqual, probe.header, probe.structureID);
+    Jump isNotRemembered = jit.branch32(CCallHelpers::NotEqual, difference, TrustedImm32(-PlaceOfOrdinaryConstructor::walksChainFirst));
     notInstance.append(jit.branchIfNotCell(value));
-    notInstance.append(jit.branchIfNotObject(value));
     loadOwnValueBySlot(jit, valueSlot, constructor, probe.structureID, probe.header, prototype);
     Label hasReadPrototype = jit.label();
     slowCases.append(jit.branchIfNotCell(prototype));
