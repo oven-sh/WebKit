@@ -9529,7 +9529,8 @@ void Walker::askObjectAgainWhereStateHasAnswered(const BodyValue& read, Property
     const Operation* made = &m_code.at(answered.id());
     while (made->opcode == Opcode::Narrowed || made->opcode == Opcode::Box || made->opcode == Opcode::Unbox)
         made = &m_code.at(made->valueOperand());
-    if (made->opcode == Opcode::NewClosure && (made->capturesOperands().size() != program().at(made->function()).captures.size() || made->closureForm() == ClosureForm::Deferred)) {
+    bool onlyFunctionIsKnown = made->opcode == Opcode::NewClosure && (made->capturesOperands().size() != program().at(made->function()).captures.size() || made->closureForm() == ClosureForm::Deferred || (made->isHeldByClosureTable() && readsMethodOffPrototypeForCallAlone(*this, read)));
+    if (onlyFunctionIsKnown) {
         if (facts().linked().mayBeMentionedBy(unit(), made->function()))
             askObjectAgainForFunctionThatNameFinds(object, key, made->function(), m_origin, { }, false);
         return;

@@ -4518,6 +4518,12 @@ bool findsMethodReadOffPrototypeOfClass(Walker& walker, const BodyValue& readOfP
     return true;
 }
 
+bool readsMethodOffPrototypeForCallAlone(Walker& walker, const BodyValue& readOfMethod)
+{
+    std::optional<MethodReadOffPrototypeOfClass> found = findMethodReadOffPrototypeOfClass(walker, readOfMethod);
+    return found && found->readOfMethod == readOfMethod.id() && found->conditions.isEmpty();
+}
+
 static TypedForm buildReadsOfMethodOffPrototypeOfClassForTypedAccess(Walker& walker, const BodyValue& value, const OperandsOfTypedAccess& operands)
 {
     if (value.opcode() != Opcode::PropGet || walker.isUnreachable())

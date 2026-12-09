@@ -5653,6 +5653,7 @@ Reference buildStoreIntoFieldOfHeir(Walker&, Reference name, Reference stored, L
 void nameFieldInEffectsOfAccessToHeir(const Program&, Opcode, PropertyKeyID, Effects&);
 TypeID numbersExpectedOfFieldOfHeir(Walker&, LayoutID heir, uint32_t field);
 bool readOffConstructorFunctionAwaitsGuard(Walker&, const BodyValue& read, TypeID typeOfObject);
+bool readsMethodOffPrototypeForCallAlone(Walker&, const BodyValue& readOfMethod);
 bool findsMethodReadOffPrototypeOfClass(Walker&, const BodyValue& readOfPrototype, TypeID typeOfFunctionObject, bool& guardsHold, bool& needsNoGuards);
 bool canGuardMethodOffPrototype(Walker&, const BodyValue& readOfPrototype);
 bool findParentNamedByClassRecordForTypedAccess(const Walker&, LayoutID classLayout, LayoutID& parent);

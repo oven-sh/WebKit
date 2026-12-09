@@ -788,7 +788,7 @@ ALWAYS_INLINE_INTO_OTHER_FILES void Sweep::visitOperationsOf(BlockID id)
         uint8_t& marks = arrays.marks[value.index()];
         marks |= passedByMarkOfSweep;
         bool isNeeded = marks & neededMarkOfSweep;
-        if (opcode == Opcode::PutSlot && isOverwrittenUnread(value, operation, slotStores)) {
+        if (opcode == Opcode::PutSlot && !m_inputs->keepsOverwrittenSlotStores && isOverwrittenUnread(value, operation, slotStores)) {
             ++m_totals.overwrittenSlotStoresDropped;
             continue;
         }
