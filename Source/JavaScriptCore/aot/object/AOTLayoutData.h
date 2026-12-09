@@ -406,7 +406,9 @@ struct LayoutData {
     uint32_t deferredClosureNumberOf(const FieldData& field) const
     {
         ASSERT(field.slot.representation() == SlotRepresentation::DeferredClosure);
-        return operandsOf(field).deferredClosure;
+        uint32_t number = operandsOf(field).deferredClosure;
+        RELEASE_ASSERT(!(number & FieldOperandsData::isEmbeddedValue));
+        return number;
     }
     SlotData closureEnvironmentSlotOf(const FieldData& field) const
     {

@@ -397,7 +397,8 @@ JSValue Object::materializeDeferredClosure(VM& vm, const FieldData& field)
     }
 
     if (auto embedded = ReaderOfEmbeddedValue::tryCreate(*this, field)) {
-        JSObject* object = asObject(embedded->createValue());
+        JSObject* object = embedded->createValue().getObject();
+        RELEASE_ASSERT(object);
         countEvent(vm, RuntimeCounterID::EmbeddedValuesMadeObjects);
         vm.mutatorFence();
         at<uint32_t>(field.slot.offset) = MarkedBlockCage::encode(cageBase, object);
