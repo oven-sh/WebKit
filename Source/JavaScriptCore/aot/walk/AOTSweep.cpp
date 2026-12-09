@@ -643,7 +643,7 @@ static bool mayObserveSlots(const Operation& operation)
 {
     static constexpr OpcodeSet readsNoSlot { Opcode::NewObject, Opcode::NewArray, Opcode::NewClosure, Opcode::ShapeTest, Opcode::TypeTest, Opcode::GetModuleVariable };
     EffectTraits traits = operation.traits();
-    return traits.mayExitSideways() || (traits.mayTouchMemory() && !readsNoSlot.contains(operation.opcode));
+    return traits.mayExitSideways() || traits.mayCollect() || (traits.mayTouchMemory() && !readsNoSlot.contains(operation.opcode));
 }
 
 class SlotStoresOfBlock {
@@ -677,7 +677,7 @@ public:
     {
         for (; m_next != store; m_next = code.at(m_next).previous) {
             const Operation& operation = code.at(m_next);
-            bool mayExit = operation.traits().mayExitSideways();
+            bool mayExit = operation.traits().mayExitSideways() || operation.traits().mayCollect();
             if (operation.opcode == Opcode::PutSlot && !mayExit) {
                 ++m_numberPassed;
                 continue;
@@ -866,7 +866,7 @@ bool Sweep::isOverwrittenUnread(ValueID store, const Operation& operation, SlotS
 {
     if (m_sweepsAgainBehindMovedBirths)
         return std::ranges::binary_search(m_overwrittenStores, store.index(), { }, &ValueID::index);
-    if (operation.traits().mayExitSideways())
+    if (operation.traits().mayExitSideways() || operation.traits().mayCollect())
         return false;
     const Code& code = *m_code;
     uint32_t laterStore = stores.noteStore(store, underlyingCellOf(code, operation.objectOperand()), operation.key());
