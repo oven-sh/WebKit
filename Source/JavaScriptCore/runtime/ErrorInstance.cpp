@@ -211,17 +211,15 @@ size_t ErrorInstance::estimatedSize(JSCell* cell, VM& vm)
     size_t size = sizeof(ErrorInstance);
     ErrorInstance* errorInstance = uncheckedDowncast<ErrorInstance>(cell);
 
-    {
-        Locker locker { errorInstance->cellLock() };
-        if (errorInstance->m_stackTrace)
-            size += errorInstance->m_stackTrace->sizeInBytes();
+    // No cell lock: the mutator is the caller or waits for it, and a heap analyzer calls this under locks that come after cell locks.
+    if (errorInstance->m_stackTrace)
+        size += errorInstance->m_stackTrace->sizeInBytes();
 #if ENABLE(AOT)
-        if (errorInstance->m_returnAddresses)
-            size += errorInstance->m_returnAddresses->sizeInBytes();
+    if (errorInstance->m_returnAddresses)
+        size += errorInstance->m_returnAddresses->sizeInBytes();
 #endif
-        if (!errorInstance->m_stackString.isEmpty())
-            size += errorInstance->m_stackString.impl()->costDuringGC();
-    }
+    if (!errorInstance->m_stackString.isEmpty())
+        size += errorInstance->m_stackString.impl()->costDuringGC();
 
     return Base::estimatedSize(cell, vm) + size;
 }

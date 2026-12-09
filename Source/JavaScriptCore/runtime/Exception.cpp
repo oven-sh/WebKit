@@ -88,7 +88,7 @@ void Exception::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 size_t Exception::estimatedSize(JSCell* cell, VM& vm)
 {
     Exception* thisObject = uncheckedDowncast<Exception>(cell);
-    Locker locker { thisObject->cellLock() };
+    // No cell lock, as in ErrorInstance::estimatedSize().
     size_t size = thisObject->m_stack.sizeInBytes();
 #if ENABLE(AOT)
     if (auto* returnAddresses = thisObject->returnAddresses())
