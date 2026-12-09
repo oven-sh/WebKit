@@ -1,0 +1,73 @@
+# A realm that was started without the global SharedArrayBuffer makes the class when a shared memory of WebAssembly hands out its buffer.
+# So the lock does not take the class for one that the realm lacks: what lies below it has cells, and they are filled from the class that the realm made.
+# -- source: main.ts
+# declare function print(...values: unknown[]): void;
+# function firstBytes(buffer: SharedArrayBuffer): number { let n = 0; for (let i = 0; i < 3; i++) n += buffer.slice(0, 4).byteLength; return n; }
+# const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
+# print(firstBytes(memory.buffer as unknown as SharedArrayBuffer), typeof SharedArrayBuffer);
+# -- end of source
+# RUN(WITH): run-in-shell
+# WITH: 12 function
+# WITH-NEXT: exited with 0
+# RUN(WITHOUT): run-in-shell --alwaysUseSharedArrayBuffer=0
+# WITHOUT: 12 undefined
+# WITHOUT-NEXT: exited with 0
+
+module m0 path="main.ts" displayPath="main.ts" body=f0 namespaceLayout=L(m0)
+entry module=m0
+layout L0 fields=[{key="initial" declared={type=number} flags=[IsRequired]}, {key="maximum" declared={type=undefined|number}}, {key="shared" declared={type=undefined|boolean}}] ownFieldCount=3
+data d0 root=Object{layout=L0 members=[{key="initial" value=Number{value=1}}, {key="maximum" value=Number{value=1}}, {key="shared" value=Boolean{value=true}}]} module=m0
+function f0 module=m0 kind=Module flags=[IsChecked] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = NewClosure function=f1 @0
+    v1 = Convert v0 declared={type=f1 flags=[IsFromCompiler]} @0
+    v2 = Builtin builtin=GlobalThis @215
+    v3 = PropGet v2 key="WebAssembly" [isFreeName] @215
+    v4 = Convert v3 declared={type=builtin(WebAssembly) flags=[IsExpected]} @215
+    v5 = PropGet v4 key="Memory" @215
+    v6 = Convert v5 declared={type=builtin(WebAssemblyMemory) flags=[IsExpected]} @215
+    v7 = Data data=d0 @234
+    v8 = Construct v6, -, v7 calleeName="WebAssembly.Memory" @227 @211
+    v9 = Convert v8 declared={type=anything flags=[IsExpected]} @211
+    v10 = Builtin builtin=GlobalThis @277
+    v11 = PropGet v10 key="print" [isFreeName] @277
+    v12 = PropGet v9 key="buffer" @294
+    v13 = Convert v12 declared={type=undefined|null|SharedArrayBuffer flags=[OmitsNull, OmitsUndefined]} illTypedCause=Assertion @294
+    v14 = Call v1, -, v13 calleeName="firstBytes" @283
+    v15 = Builtin builtin=GlobalThis @349
+    v16 = PropGet v15 key="SharedArrayBuffer" [isFreeName, isForTypeOf] @349
+    v17 = Convert v16 declared={type=builtin(SharedArrayBuffer) flags=[IsExpected]} @349
+    v18 = TypeOf v17 @342
+    v19 = Call v11, -, v14, v18 calleeName="print" @277
+    v20 = Undefined @277
+    Return v20 @277
+}
+function f1 name="firstBytes" module=m0 position=52 flags=[IsChecked, HasExplicitName] length=1 thisType={type=anything} parameters=[{type=undefined|null|SharedArrayBuffer flags=[OmitsNull, OmitsUndefined]}] results=[{type=number}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|SharedArrayBuffer):
+    v1 = Integer @117
+    v2 = Convert v1 declared={type=number} @117
+    v3 = Integer @133
+    v4 = Convert v3 declared={type=number} @133
+    Jump -> next b1(v2, v4) @129
+  b1(v5: number, v6: number):
+    LoopHint @129
+    v8 = Integer integer=3 @140
+    v9 = Less v6, v8 @136
+    Branch v9 -> taken b2(), notTaken b3() @136
+  b2():
+    v10 = PropGet v0 key="slice" @153
+    v11 = Integer @166
+    v12 = Integer integer=4 @169
+    v13 = Call v10, v0, v11, v12 calleeKey="slice" calleeName="buffer.slice" @160
+    v14 = Convert v13 declared={type=undefined|null|SharedArrayBuffer flags=[OmitsNull, OmitsUndefined]} illTypedCause=DeclarationWithoutBody @153
+    v15 = PropGet v14 key="byteLength" @170
+    v16 = Add v5, v15 @153
+    v17 = Convert v16 declared={type=number} @148
+    v18 = Increment v6 @143
+    v19 = Convert v18 declared={type=number} @143
+    Jump -> next b1(v17, v19) @143
+  b3():
+    v20 = Convert v5 declared={type=number} @191
+    Return v20 @191
+}
+function f2 module=m0 role=Signature thisType={type=anything} results=[{type=anything}]

@@ -1,0 +1,180 @@
+# The table says that the realm may lack Temporal. What lies below it has cells of its own in the program, which a realm without Temporal cannot fill:
+# the lookup of such a cell finds nothing and stops no process, and the read of the name throws as it does anywhere.
+# The module asks for the cell of Temporal.Now and of Temporal.Instant ahead of its loops, also ahead of the loop that never runs.
+# -- source: main.js
+# let errors = 0;
+# for (let turn = 0; turn < 3; turn++) {
+#     try {
+#         Temporal.Now.instant();
+#     } catch (error) {
+#         if (error instanceof ReferenceError)
+#             errors++;
+#     }
+# }
+# print(errors);
+# const count = JSON.parse("[]").length;
+# let sum = 0;
+# for (let turn = 0; turn < count; turn++)
+#     sum += Temporal.Now.instant().epochMilliseconds;
+# print(sum);
+# let epochs = 0;
+# for (let turn = 0; turn < 3; turn++) {
+#     try {
+#         epochs += Temporal.Instant.from("1970-01-01T00:00Z").epochMilliseconds + 1;
+#     } catch (error) {
+#         if (error instanceof ReferenceError)
+#             errors++;
+#     }
+# }
+# print(epochs, errors);
+# -- end of source
+# RUN(WITH): run-in-shell
+# WITH: 0
+# WITH-NEXT: 0
+# WITH-NEXT: 3 0
+# WITH-NEXT: exited with 0
+# WITH-NEXT: the source prints the same
+# RUN(WITHOUT): run-in-shell --useTemporal=0
+# WITHOUT: 3
+# WITHOUT-NEXT: 0
+# WITHOUT-NEXT: 0 6
+# WITHOUT-NEXT: exited with 0
+# WITHOUT-NEXT: the source prints the same
+
+module m0 path="main.js" displayPath="main.js" body=f0 namespaceLayout=L(m0)
+entry module=m0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Integer @13
+    v1 = Convert v0 declared={type=number flags=[IsExpected]} @13
+    v2 = Integer @32
+    v3 = Convert v2 declared={type=number flags=[IsExpected]} @32
+    Jump -> next b1(v1, v3) @25
+  b1(v4, v5):
+    LoopHint @25
+    v7 = Integer integer=3 @42
+    v8 = Less v5, v7 @35
+    Branch v8 -> taken b2(), notTaken b8() @35
+  b2():
+    Jump -> next b3() @59
+  b3() handler=b4():
+    v9 = Builtin builtin=GlobalThis @73
+    v10 = PropGet v9 key="Temporal" [isFreeName] @73
+    v11 = Convert v10 declared={type=builtin(Temporal) flags=[IsExpected]} @73
+    v12 = PropGet v11 key="Now" @73
+    v13 = Convert v12 declared={type=builtin(TemporalNow) flags=[IsExpected]} @73
+    v14 = PropGet v13 key="instant" @82
+    v15 = Convert v14 declared={type=builtin(TemporalNowInstant) flags=[IsExpected]} @73
+    v16 = Call v15, v13 calleeKey="instant" calleeName="Temporal.Now.instant" @86
+    Jump -> next b7(v4) @73
+  b4() role=CatchHandler:
+    v17 = CatchValue @117
+    v18 = Builtin builtin=GlobalThis @148
+    v19 = PropGet v18 key="ReferenceError" [isFreeName] @148
+    v20 = Convert v19 declared={type=builtin(ReferenceError) flags=[IsExpected]} @148
+    v21 = InstanceOf v17, v20 @148
+    v22 = ToBoolean v21 @131
+    Branch v22 -> taken b5(| 0), notTaken b6(v4) @131
+  b5(v23):
+    v24 = Increment v4 @176
+    v25 = Convert v24 declared={type=number flags=[IsExpected]} @176
+    Jump -> next b6(v25) @176
+  b6(v26):
+    Jump -> next b7(v26) @176
+  b7(v27):
+    v28 = Increment v5 @45
+    v29 = Convert v28 declared={type=number flags=[IsExpected]} @45
+    Jump -> next b1(v27, v29) @45
+  b8():
+    v30 = Builtin builtin=GlobalThis @194
+    v31 = PropGet v30 key="print" [isFreeName] @194
+    v32 = Call v31, -, v4 calleeName="print" @194
+    v33 = Builtin builtin=JSON @223
+    v34 = PropGet v33 key="parse" @223
+    v35 = Convert v34 declared={type=builtin(JSONParse) flags=[IsExpected]} @223
+    v36 = String string="[]" @234
+    v37 = Call v35, v33, v36 calleeKey="parse" calleeName="JSON.parse" @228
+    v38 = PropGet v37 key="length" @238
+    v39 = Integer @258
+    v40 = Convert v39 declared={type=number flags=[IsExpected]} @258
+    v41 = Integer @277
+    v42 = Convert v41 declared={type=number flags=[IsExpected]} @277
+    Jump -> next b9(v40, v42) @270
+  b9(v43, v44):
+    LoopHint @270
+    v46 = Less v44, v38 @280
+    Branch v46 -> taken b10(), notTaken b11() @280
+  b10():
+    v47 = Builtin builtin=GlobalThis @313
+    v48 = PropGet v47 key="Temporal" [isFreeName] @313
+    v49 = Convert v48 declared={type=builtin(Temporal) flags=[IsExpected]} @313
+    v50 = PropGet v49 key="Now" @313
+    v51 = Convert v50 declared={type=builtin(TemporalNow) flags=[IsExpected]} @313
+    v52 = PropGet v51 key="instant" @322
+    v53 = Convert v52 declared={type=builtin(TemporalNowInstant) flags=[IsExpected]} @313
+    v54 = Call v53, v51 calleeKey="instant" calleeName="Temporal.Now.instant" @326
+    v55 = PropGet v54 key="epochMilliseconds" @334
+    v56 = Add v43, v55 @313
+    v57 = Convert v56 declared={type=number flags=[IsExpected]} @306
+    v58 = Increment v44 @294
+    v59 = Convert v58 declared={type=number flags=[IsExpected]} @294
+    Jump -> next b9(v57, v59) @294
+  b11():
+    v60 = Builtin builtin=GlobalThis @355
+    v61 = PropGet v60 key="print" [isFreeName] @355
+    v62 = Call v61, -, v43 calleeName="print" @355
+    v63 = Integer @380
+    v64 = Convert v63 declared={type=number flags=[IsExpected]} @380
+    v65 = Integer @399
+    v66 = Convert v65 declared={type=number flags=[IsExpected]} @399
+    Jump -> next b12(v4, v64, v66) @392
+  b12(v67, v68, v69):
+    LoopHint @392
+    v71 = Integer integer=3 @409
+    v72 = Less v69, v71 @402
+    Branch v72 -> taken b13(), notTaken b20() @402
+  b13():
+    Jump -> next b14() @426
+  b14() handler=b16(v68):
+    v73 = Builtin builtin=GlobalThis @450
+    v74 = PropGet v73 key="Temporal" [isFreeName] @450
+    v75 = Convert v74 declared={type=builtin(Temporal) flags=[IsExpected]} @450
+    v76 = PropGet v75 key="Instant" @450
+    v77 = Convert v76 declared={type=builtin(TemporalInstant) flags=[IsExpected]} @450
+    v78 = PropGet v77 key="from" @459
+    v79 = Convert v78 declared={type=builtin(TemporalInstantFrom) flags=[IsExpected]} @450
+    v80 = String string="1970-01-01T00:00Z" @472
+    v81 = Call v79, v77, v80 calleeKey="from" calleeName="Temporal.Instant.from" @467
+    v82 = PropGet v81 key="epochMilliseconds" @491
+    v83 = Integer integer=1 @513
+    v84 = Add v82, v83 @450
+    v85 = Add v68, v84 @450
+    v86 = Convert v85 declared={type=number flags=[IsExpected]} @440
+    Jump -> next b15() @440
+  b15() handler=b16(v86):
+    Jump -> next b19(v67, v86) @440
+  b16(v87) role=CatchHandler:
+    v88 = CatchValue @536
+    v89 = Builtin builtin=GlobalThis @567
+    v90 = PropGet v89 key="ReferenceError" [isFreeName] @567
+    v91 = Convert v90 declared={type=builtin(ReferenceError) flags=[IsExpected]} @567
+    v92 = InstanceOf v88, v91 @567
+    v93 = ToBoolean v92 @550
+    Branch v93 -> taken b17(| 0), notTaken b18(v67) @550
+  b17(v94):
+    v95 = Increment v67 @595
+    v96 = Convert v95 declared={type=number flags=[IsExpected]} @595
+    Jump -> next b18(v96) @595
+  b18(v97):
+    Jump -> next b19(v97, v87) @595
+  b19(v98, v99):
+    v100 = Increment v69 @412
+    v101 = Convert v100 declared={type=number flags=[IsExpected]} @412
+    Jump -> next b12(v98, v99, v101) @412
+  b20():
+    v102 = Builtin builtin=GlobalThis @613
+    v103 = PropGet v102 key="print" [isFreeName] @613
+    v104 = Call v103, -, v68, v67 calleeName="print" @613
+    v105 = Undefined @613
+    Return v105 @613
+}

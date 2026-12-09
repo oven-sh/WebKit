@@ -1,0 +1,20 @@
+# A test run admits stores that replace built-ins, and so it locks other objects than an executable does. Its lock asks for each class that may be absent
+# as the lock of an executable does: a realm without the class has no cell for its prototype.
+# OPTIONS: admit=ReplacedBuiltins
+# PROGRAM-OF: what-lies-below-a-class-that-the-realm-lacks-has-no-cell-though-the-program-locks-nothing-below.ir
+# RUN(WITH): run-in-shell
+# WITH: function 0 function 0
+# WITH-NEXT: function 0 function 0
+# WITH-NEXT: exited with 0
+# RUN(STACKS): run-in-shell --useExplicitResourceManagement=0
+# STACKS: undefined 0 undefined 0
+# STACKS-NEXT: function 0 function 0
+# STACKS-NEXT: exited with 0
+# RUN(SUSPENDING): run-in-shell --useJSPI=0
+# SUSPENDING: function 0 function 0
+# SUSPENDING-NEXT: undefined 0 undefined 0
+# SUSPENDING-NEXT: exited with 0
+# RUN(WEBASSEMBLY): run-in-shell --useWasm=0
+# WEBASSEMBLY: function 0 function 0
+# WEBASSEMBLY-NEXT: undefined 0 undefined 0
+# WEBASSEMBLY-NEXT: exited with 0
