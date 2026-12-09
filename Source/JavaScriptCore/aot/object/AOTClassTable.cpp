@@ -731,6 +731,10 @@ bool ClassTable::tryHoldClassObjectWhileReached(const LayoutData& constructed, F
 template<typename Visitor>
 void ClassTable::visitRoots(Visitor& visitor)
 {
+    for (const AssignedMemberData& member : m_tables.assignedMembers()) {
+        if (member.holdsValue)
+            visitor.appendUnbarriered(JSValue::decode(m_state.statics->at<EncodedJSValue>(byteOffsetOfClassGuardBit(member.guardBit))));
+    }
     auto visitPrototypeOf = [&](const EvaluationHeldWhileReached& evaluation) {
         if (!evaluation.classObject || evaluation.classObject == m_markOfEvaluationThatDied)
             return;
