@@ -6460,7 +6460,7 @@ void Walker::closeEdgesInto(BlockID block, BlockID inputBlock, std::span<const u
                     narrowingsInArms.append(id);
                     continue;
                 }
-                if (operatorsInArms.size() == maxOperatorsInArms || !bitOperators.contains(m_code.at(id).opcode) || m_code.at(id).representation != Representation::Int32)
+                if (operatorsInArms.size() == maxOperatorsInArms || !bitOperators.contains(m_code.at(id).opcode) || m_code.at(id).representation != Representation::Int32 || m_code.at(id).form() == OperatorForm::Generic)
                     return { };
                 operatorsInArms.append(id);
             }
