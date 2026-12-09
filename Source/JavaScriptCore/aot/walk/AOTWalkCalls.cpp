@@ -2485,7 +2485,7 @@ static bool callAccessorBehindTestInWalkCalls(Walker& walker, const BodyValue& a
     if (closure && !callAccessor(walker, access, accessor, object, stored, closure))
         walker.walkClosedArm(walker.currentBlock(), stretch, arms);
     else {
-        if (end > place + 1 && !walker.isUnreachable() && !walker.hasFailed())
+        if (end > place + 1 && !walker.hasFailed())
             walker.walkStretch(block.id(), place + 1, end);
         walker.listArm(stretch, arms);
     }
