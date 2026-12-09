@@ -1201,22 +1201,19 @@ static bool isParentAsDeclared(VM& vm, State& state, const LayoutData& classLayo
     return true;
 }
 
-static bool keepsGuardsOfNames(VM& vm, State& state, const LayoutData& classLayout, ClassSide side, JSObject* holder)
+static bool overridesGuardedMemberOfBase(VM& vm, State& state, const LayoutData& classLayout, JSObject* prototype)
 {
+    const ClassTable& classes = state.objects->classes;
     NamesThatDifferOnClassHolders namesThatDiffer;
-    if (stateOfClassHolder(vm, state, classLayout, side, holder, namesThatDiffer) != StateOfClassHolder::AsDeclared || namesThatDiffer.someHasNoNumber)
-        return false;
-    auto isGuarded = [&](uint32_t name) {
-        return !guardsOfNameInClassRecord(state.tables, classLayout, side, name).empty();
-    };
-    auto isGuardedMemberOfBase = [&](uint32_t name) {
-        for (const LayoutData* base = state.objects->classes.assumedBaseOf(classLayout); base; base = state.objects->classes.assumedBaseOf(*base)) {
-            if (declaresMember(*base, side, name))
-                return isGuarded(name);
-        }
-        return false;
-    };
-    return std::ranges::none_of(namesThatDiffer.numbers, isGuarded) && std::ranges::none_of(namesThatDiffer.numbersOfPlainValues, isGuardedMemberOfBase);
+    stateOfClassHolder(vm, state, classLayout, ClassSide::Prototype, prototype, namesThatDiffer);
+    return std::ranges::any_of(namesThatDiffer.numbersOfPlainValues, [&](uint32_t name) {
+        if (guardsOfNameInClassRecord(state.tables, classLayout, ClassSide::Prototype, name).empty())
+            return false;
+        const LayoutData* base = classes.assumedBaseOf(classLayout);
+        while (base && !declaresMember(*base, ClassSide::Prototype, name))
+            base = classes.assumedBaseOf(*base);
+        return !!base;
+    });
 }
 
 void ClassTable::defineLinkedSubclasses(VM& vm, const LayoutData& classLayout)
@@ -1239,9 +1236,8 @@ void ClassTable::defineLinkedSubclasses(VM& vm, const LayoutData& classLayout)
         if (parent && !isDefinedByClass(*current) && !isClassOfCreatedObjects(*current) && !classPrototypeIfExists(*current)) {
             auto* function = dynamicDowncast<Closure>(m_state.objects->closures.closureIfCreated(FunctionID(current->classData().classConstructor)));
             JSValue prototype = function ? function->getDirect(vm, vm.propertyNames->prototype) : JSValue();
-            ClassSide sideOfParent;
-            bool isLinked = prototype && prototype.isObject() && asObject(prototype)->getPrototypeDirect() == JSValue(parent) && classHeldBy(parent, sideOfParent) == base;
-            if (isLinked && keepsGuardsOfNames(vm, m_state, *current, ClassSide::Prototype, asObject(prototype)) && keepsGuardsOfNames(vm, m_state, *current, ClassSide::Static, function))
+            bool isLinked = prototype && prototype.isObject() && asObject(prototype)->getPrototypeDirect() == JSValue(parent);
+            if (isLinked && !overridesGuardedMemberOfBase(vm, m_state, *current, asObject(prototype)))
                 defineClassOfConstructorFunction(vm, *current);
         }
         classesToAsk.append(subclassesInClassRecord(m_tables, *current));
