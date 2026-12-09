@@ -48,6 +48,7 @@ public:
         , m_isStrictMode(isStrictMode)
         , m_isInitialization(isInitialization)
         , m_isTaintedByOpaqueObject(false)
+        , m_cameThroughGlobalProxy(false)
         , m_type(Uncachable)
         , m_context(context)
         , m_cacheability(CachingAllowed)
@@ -124,6 +125,9 @@ public:
     bool isInitialization() const { return m_isInitialization; }
     bool isTaintedByOpaqueObject() const { return m_isTaintedByOpaqueObject; }
     void setIsTaintedByOpaqueObject() { m_isTaintedByOpaqueObject = true; }
+    // Bun: the store came to a JSGlobalObject through its JSGlobalProxy. See useGlobalThisAsReceiver() in JSGlobalObject.cpp.
+    bool cameThroughGlobalProxy() const { return m_cameThroughGlobalProxy; }
+    void setCameThroughGlobalProxy() { m_cameThroughGlobalProxy = true; }
 
     PropertyOffset cachedOffset() const
     {
@@ -144,6 +148,7 @@ private:
     bool m_isStrictMode : 1;
     bool m_isInitialization : 1;
     bool m_isTaintedByOpaqueObject : 1;
+    bool m_cameThroughGlobalProxy : 1;
     Type m_type;
     Context m_context;
     CacheabilityType m_cacheability;
