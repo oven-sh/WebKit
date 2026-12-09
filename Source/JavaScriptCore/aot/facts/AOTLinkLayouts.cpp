@@ -721,6 +721,19 @@ static bool defineDescriptorAccessorInLinkLayouts(LinkFlow& flow, const Observed
     return areLaid && (change.subject.objects != LinkType::Objects::Layout || !allocationInBodyFillsFieldInLinkLayouts(flow, change));
 }
 
+static PropertyKeyID keyOfTextPassedToDefinitionInLinkLayouts(const LinkFlow& flow, const ObservedChangeInLinkLayouts& change)
+{
+    const BodyIndex* index = bodiesLookedAt(flow.looks).find(change.function);
+    ValueID site = flow.summaries.at(change.function).changes[change.record].site;
+    if (!index || index->isParameter(site) || index->opcodeOf(site) != Opcode::Call)
+        return { };
+    std::span<const ValueID> arguments = index->value(site).as<Opcode::Call>().argumentsOperands();
+    ValueID passed = arguments.size() > 1 && arguments[1] ? index->stripCasts(arguments[1]) : ValueID();
+    if (!passed || index->isParameter(passed) || index->opcodeOf(passed) != Opcode::String)
+        return { };
+    return flow.program.types.find(PropertyKey { .kind = PropertyKeyKind::Text, .text = index->value(passed).as<Opcode::String>().string() }).value_or(PropertyKeyID());
+}
+
 static void observeDefinitionInLinkLayouts(LinkFlow& flow, const ObservedChangeInLinkLayouts& change)
 {
     LinkType whatCanBeDefinedOn = change.subject;
@@ -770,7 +783,9 @@ static void observeDefinitionInLinkLayouts(LinkFlow& flow, const ObservedChangeI
     }
     if (change.getterEscapesOnlyThroughLink && !accessorIsKnown)
         handToUnseenCodeInLinkLayouts(flow, change.getterInSight, flow.typeAt(change.getterInSight));
-    if (change.descriptorIsInSight && namesObjectsOfLayoutsAlone && handObjectToHalvesInSightInLinkLayouts(flow, change)) {
+    bool isUnderTextWithoutStableKey = change.keyIsWritten && !change.key;
+    PropertyKeyID keyOfText = isUnderTextWithoutStableKey ? keyOfTextPassedToDefinitionInLinkLayouts(flow, change) : PropertyKeyID();
+    if (change.descriptorIsInSight && namesObjectsOfLayoutsAlone && (!isUnderTextWithoutStableKey || keyOfText) && handObjectToHalvesInSightInLinkLayouts(flow, change)) {
         forEachLayoutInType(flow, change.subject, [&](LayoutID layout) {
             if (std::optional<FieldReference> field = change.descriptorLaysNoAccessor || !change.key ? std::nullopt : findField(flow.program, layout, change.key)) {
                 flow.noteFieldGivenAccessorByDescriptorInSight(*field);
@@ -784,6 +799,13 @@ static void observeDefinitionInLinkLayouts(LinkFlow& flow, const ObservedChangeI
                 flow.note(LinkFlow::Note::LayoutDefinedOnUnderKeyThatIsNotWritten, layout.index());
             if (!change.key) {
                 flow.addEdge(flow.unseen(), flow.extraPropertyStoreNode(layout));
+                if (keyOfText)
+                    flow.addEdge(flow.unseen(), flow.appendedField(layout, keyOfText));
+                if (!change.setterInSight)
+                    return;
+                flow.addEdge(flow.extraPropertyStoreNode(layout), flow.unseen());
+                if (keyOfText)
+                    flow.addEdge(flow.appendedField(layout, keyOfText), flow.unseen());
                 return;
             }
             if (change.setterInSight && !accessorIsKnown) {
