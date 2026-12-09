@@ -169,6 +169,7 @@ inline CapabilityLevel canCompile(DFG::Node* node)
     case StringLocaleCompare:
     case CheckIsConstant:
     case CheckBadValue:
+    case CheckFitsInt32Shape:
     case CheckNotEmpty:
     case AssertNotEmpty:
     case CheckIdent:

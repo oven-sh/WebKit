@@ -356,7 +356,7 @@ ALWAYS_INLINE JSString* fastArrayJoin(JSGlobalObject* globalObject, JSObject* th
         RETURN_IF_EXCEPTION(scope, { });
         bool holesKnownToBeOK = false;
         for (; i < length; ++i) {
-            JSValue value = data[i].get();
+            JSValue value = asInt32Slots(data)[i].get();
             if (value) [[likely]]
                 joiner.appendNumber(vm, value.asInt32());
             else {

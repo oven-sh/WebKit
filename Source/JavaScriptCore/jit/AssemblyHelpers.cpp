@@ -407,12 +407,164 @@ void AssemblyHelpers::emitStoreStructureWithTypeInfo(AssemblyHelpers& jit, Trust
     }
 }
 
+#if ENABLE(COMPRESSED_HEAP)
+void AssemblyHelpers::decompressSlot(GPRReg gpr, SlotType type, TagRegistersMode mode)
+{
+    constexpr TrustedImm32 startOfSmis(CompressedHeap::startOfSmis);
+    auto decompressSmi = [=, this] {
+        unboxSmiSlotBits(gpr);
+        if (mode == HaveTagRegisters)
+            or64(GPRInfo::numberTagRegister, gpr);
+        else
+            or64(TrustedImm64(JSValue::NumberTag), gpr);
+    };
+
+    switch (type) {
+    case SlotType::KnownNotNumber:
+        return;
+    case SlotType::NotNumber: {
+        Jump isNumber = branchTest32(Signed, gpr);
+        addOutOfLinePath([=, this, done = label()] {
+            Label isBox = label();
+            load64(Address(gpr), gpr);
+            jump(done);
+            isNumber.link(this);
+            branch32(Below, gpr, startOfSmis).linkTo(isBox, this);
+            decompressSmi();
+            jump(done);
+        });
+        return;
+    }
+    case SlotType::Int32:
+    case SlotType::KnownInt32: {
+        Jump isNotSmi = branch32(Below, gpr, startOfSmis);
+        decompressSmi();
+        addOutOfLinePath([=, this, done = label()] {
+            isNotSmi.link(this);
+            branchTest32(PositiveOrZero, gpr).linkTo(done, this);
+            load64(Address(gpr), gpr);
+            jump(done);
+        });
+        return;
+    }
+    case SlotType::Double:
+    case SlotType::KnownDouble: {
+        Jump isNotBox = branch32(GreaterThanOrEqual, gpr, startOfSmis);
+        load64(Address(gpr), gpr);
+        addOutOfLinePath([=, this, done = label()] {
+            isNotBox.link(this);
+            branchTest32(PositiveOrZero, gpr).linkTo(done, this);
+            decompressSmi();
+            jump(done);
+        });
+        return;
+    }
+    }
+}
+
+void AssemblyHelpers::emitAllocateNumberBox(GPRReg value, GPRReg owner, GPRReg result)
+{
+    push(value);
+    if (owner == InvalidGPRReg)
+        push(TrustedImm32(0));
+    else
+        push(owner);
+    move(TrustedImmPtr(std::bit_cast<void*>(&jscAllocateNumberBoxThunk)), result);
+    m_assembler.call(result);
+    pop(result);
+}
+
+template<typename AddressType>
+void AssemblyHelpers::compressAndStoreSlot(GPRReg value, AddressType address, GPRReg owner, GPRReg scratch, SlotType type, SlotStore kind)
+{
+    constexpr TrustedImm32 startOfSmis(CompressedHeap::startOfSmis);
+    constexpr TrustedImm32 smiBias(CompressedHeap::smiBias);
+    bool reusesBox = kind == SlotStore::ReuseBox;
+
+    JumpList isNumber;
+    JumpList isAnything;
+    switch (type) {
+    case SlotType::KnownNotNumber:
+        store32(value, address);
+        return;
+    case SlotType::KnownDouble:
+        if (!reusesBox) {
+            emitAllocateNumberBox(value, owner, scratch);
+            store32(scratch, address);
+            return;
+        }
+        [[fallthrough]];
+    case SlotType::Double:
+        if (reusesBox) {
+            if (type == SlotType::Double)
+                isAnything.append(branchIfNotNumber(value));
+            load32(address, scratch);
+            isNumber.append(branch32(GreaterThanOrEqual, scratch, startOfSmis));
+            store64(value, Address(scratch));
+            reusesBox = false;
+            break;
+        }
+        [[fallthrough]];
+    case SlotType::NotNumber:
+        isNumber.append(branchIfNumber(value));
+        store32(value, address);
+        break;
+    case SlotType::Int32:
+        isAnything.append(branchIfNotInt32(value));
+        [[fallthrough]];
+    case SlotType::KnownInt32:
+        // A slot that has a box keeps it for any number: else one that alternates would allocate every other time.
+        if (reusesBox)
+            isNumber.append(branch32(LessThan, address, startOfSmis));
+        add32(smiBias, value, scratch);
+        isNumber.append(branch32(Below, scratch, startOfSmis));
+        store32(scratch, address);
+        break;
+    }
+
+    addOutOfLinePath([=, this, done = label()] mutable {
+        if (!isAnything.empty()) {
+            isAnything.link(this);
+            isNumber.append(branchIfNumber(value));
+            store32(value, address);
+            jump(done);
+        }
+        isNumber.link(this);
+        Jump hasBox;
+        if (reusesBox) {
+            load32(address, scratch);
+            hasBox = branch32(LessThan, scratch, startOfSmis);
+        }
+        Jump isSmi;
+        if (type == SlotType::NotNumber || type == SlotType::Double) {
+            Jump isDouble = branchIfNotInt32(value);
+            add32(smiBias, value, scratch);
+            isSmi = branch32(AboveOrEqual, scratch, startOfSmis);
+            isDouble.link(this);
+        }
+        emitAllocateNumberBox(value, owner, scratch);
+        if (isSmi.isSet())
+            isSmi.link(this);
+        store32(scratch, address);
+        jump(done);
+        if (reusesBox) {
+            hasBox.link(this);
+            store64(value, Address(scratch));
+            jump(done);
+        }
+    });
+}
+
+template void AssemblyHelpers::compressAndStoreSlot(GPRReg, Address, GPRReg, GPRReg, SlotType, SlotStore);
+template void AssemblyHelpers::compressAndStoreSlot(GPRReg, BaseIndex, GPRReg, GPRReg, SlotType, SlotStore);
+#endif // ENABLE(COMPRESSED_HEAP)
+
 void AssemblyHelpers::loadProperty(GPRReg object, GPRReg offset, GPRReg result)
 {
     ASSERT(noOverlap(offset, result));
     Jump isInline = branch32(LessThan, offset, TrustedImm32(firstOutOfLineOffset));
 
-    loadPtr(Address(object, JSObject::butterflyOffset()), result);
+    loadHeapPtr(Address(object, JSObject::butterflyOffset()), result);
     neg32(offset);
     signExtend32ToPtr(offset, offset);
     Jump ready = jump();
@@ -421,14 +573,14 @@ void AssemblyHelpers::loadProperty(GPRReg object, GPRReg offset, GPRReg result)
     addPtr(
         TrustedImm32(
             static_cast<int32_t>(JSObject::offsetOfInlineStorage()) -
-            (static_cast<int32_t>(firstOutOfLineOffset) - 2) * static_cast<int32_t>(sizeof(EncodedJSValue))),
+            outOfLineIndexBias * static_cast<int32_t>(sizeof(HeapSlot))),
         object, result);
 
     ready.link(this);
 
-    loadValue(
+    loadSlot(
         BaseIndex(
-            result, offset, TimesEight, (firstOutOfLineOffset - 2) * sizeof(EncodedJSValue)),
+            result, offset, ScaleSlot, outOfLineIndexBias * sizeof(HeapSlot)),
         result);
 }
 
@@ -439,7 +591,7 @@ void AssemblyHelpers::storeProperty(GPRReg value, GPRReg object, GPRReg offset, 
     ASSERT(noOverlap(value, scratch));
     Jump isInline = branch32(LessThan, offset, TrustedImm32(firstOutOfLineOffset));
 
-    loadPtr(Address(object, JSObject::butterflyOffset()), scratch);
+    loadHeapPtr(Address(object, JSObject::butterflyOffset()), scratch);
     neg32(offset);
     signExtend32ToPtr(offset, offset);
     Jump ready = jump();
@@ -448,12 +600,12 @@ void AssemblyHelpers::storeProperty(GPRReg value, GPRReg object, GPRReg offset, 
     addPtr(
         TrustedImm32(
             static_cast<int32_t>(JSObject::offsetOfInlineStorage()) -
-            (static_cast<int32_t>(firstOutOfLineOffset) - 2) * static_cast<int32_t>(sizeof(EncodedJSValue))),
+            outOfLineIndexBias * static_cast<int32_t>(sizeof(HeapSlot))),
         object, scratch);
 
     ready.link(this);
 
-    storeValue(value, BaseIndex(scratch, offset, TimesEight, (firstOutOfLineOffset - 2) * sizeof(EncodedJSValue)));
+    replaceSlot(value, BaseIndex(scratch, offset, ScaleSlot, outOfLineIndexBias * sizeof(HeapSlot)), scratch == object ? InvalidGPRReg : object);
 }
 
 template<uint32_t primaryMask, ptrdiff_t primaryEntriesOffset, uint32_t secondaryMask, ptrdiff_t secondaryEntriesOffset>
@@ -818,7 +970,11 @@ void AssemblyHelpers::emitNonNullDecodeZeroExtendedStructureID(RegisterID source
 {
 #if CPU(ADDRESS64)
     // This could use BFI on arm64 but that only helps if the start of structure heap is encodable as a mov and not as an immediate in the add so it's probably not super important.
+#if ENABLE(COMPRESSED_HEAP)
+    zeroExtend32ToWord(source, dest);
+#else
     or64(TrustedImm64(structureIDBase()), source, dest);
+#endif
 #else // not CPU(ADDRESS64)
     move(source, dest);
 #endif
@@ -853,7 +1009,7 @@ void AssemblyHelpers::emitLoadPrototype(VM& vm, GPRReg objectGPR, GPRReg resultG
     emitLoadStructure(vm, objectGPR, resultGPR);
     loadValue(MacroAssembler::Address(resultGPR, Structure::prototypeOffset()), resultGPR);
     auto hasMonoProto = branchIfNotEmpty(resultGPR);
-    loadValue(MacroAssembler::Address(objectGPR, offsetRelativeToBase(knownPolyProtoOffset)), resultGPR);
+    loadSlotBits(MacroAssembler::Address(objectGPR, offsetRelativeToBase(knownPolyProtoOffset)), resultGPR);
     hasMonoProto.link(this);
 }
 
@@ -1958,7 +2114,7 @@ AssemblyHelpers::JumpList AssemblyHelpers::loadTypedArrayBufferWrapper(GPRReg ba
     JumpList slowCases;
 
     slowCases.append(branchTest8(Zero, Address(baseGPR, JSArrayBufferView::offsetOfMode()), TrustedImm32(isWastefulTypedArrayMode)));
-    loadPtr(Address(baseGPR, JSObject::butterflyOffset()), resultGPR);
+    loadHeapPtr(Address(baseGPR, JSObject::butterflyOffset()), resultGPR);
     loadPtr(Address(resultGPR, Butterfly::offsetOfArrayBuffer()), resultGPR);
     loadPtr(Address(resultGPR, ArrayBuffer::offsetOfWrapper()), resultGPR);
     slowCases.append(branchTestPtr(Zero, resultGPR));
@@ -1986,7 +2142,7 @@ AssemblyHelpers::JumpList AssemblyHelpers::branchIfResizableOrGrowableSharedType
     //     ResizableNonSharedWastefulTypedArray
     //     ResizableNonSharedAutoLengthWastefulTypedArray
 
-    loadPtr(Address(baseGPR, JSObject::butterflyOffset()), scratch2GPR);
+    loadHeapPtr(Address(baseGPR, JSObject::butterflyOffset()), scratch2GPR);
     loadPtr(Address(scratch2GPR, Butterfly::offsetOfArrayBuffer()), scratch2GPR);
 
     auto isGrowableShared = branchTest32(NonZero, scratchGPR, TrustedImm32(isGrowableSharedMode));
@@ -2060,7 +2216,7 @@ std::tuple<AssemblyHelpers::Jump, AssemblyHelpers::JumpList> AssemblyHelpers::lo
     if (typedArrayType && typedArrayType.value() == TypeDataView)
         loadPtr(Address(baseGPR, JSDataView::offsetOfBuffer()), scratch2GPR);
     else {
-        loadPtr(Address(baseGPR, JSObject::butterflyOffset()), scratch2GPR);
+        loadHeapPtr(Address(baseGPR, JSObject::butterflyOffset()), scratch2GPR);
         loadPtr(Address(scratch2GPR, Butterfly::offsetOfArrayBuffer()), scratch2GPR);
     }
 

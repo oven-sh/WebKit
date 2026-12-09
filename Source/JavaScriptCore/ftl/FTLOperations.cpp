@@ -310,7 +310,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationMaterializeObjectInOSR, HeapCell*, (J
         IndexingHeader header;
         header.setPublicLength(size);
         header.setVectorLength(size);
-        Butterfly* result = Butterfly::tryCreate(vm, globalObject, preCapacity, propertyCapacity, true, header, size * sizeof(JSValue));
+        Butterfly* result = Butterfly::tryCreate(vm, globalObject, preCapacity, propertyCapacity, true, header, size * elementSizeFor(materialization->indexingType()));
         if (!result) [[unlikely]] {
             throwOutOfMemoryError(globalObject, scope);
             OPERATION_RETURN(scope, nullptr);
@@ -365,7 +365,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationMaterializeObjectInOSR, HeapCell*, (J
             if (hasDouble(materialization->indexingType()))
                 butterfly->contiguousDouble().atUnsafe(index) = static_cast<double>(sentinel);
             else
-                butterfly->contiguous().atUnsafe(index).setStartingValue(jsNumber(sentinel));
+                setElementWithoutWriteBarrier(materialization->indexingType(), butterfly->contiguous().atUnsafe(index), jsNumber(sentinel));
         }
 
         if (globalObject->isHavingABadTime()) [[unlikely]] {

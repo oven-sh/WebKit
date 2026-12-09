@@ -557,8 +557,85 @@ macro cagedPrimitiveMayBeNull(ptr, scratch)
     end
 end
 
+macro loadHeapPtr(source, dest)
+    if COMPRESSED_HEAP
+        loadi source, dest
+    else
+        loadp source, dest
+    end
+end
+
+macro loadSlotBits(source, dest)
+    if COMPRESSED_HEAP
+        loadi source, dest
+    else
+        loadq source, dest
+    end
+end
+
+macro decompressSlot(value)
+    if COMPRESSED_HEAP
+        bigteq value, 0, .done
+        bib value, constexpr (int32_t(CompressedHeap::startOfSmis)), .isBox
+        subi constexpr (int32_t(CompressedHeap::smiBias)), value
+        orq numberTag, value
+        jmp .done
+    .isBox:
+        loadq [value], value
+    .done:
+    end
+end
+
+macro loadSlot(source, dest)
+    loadSlotBits(source, dest)
+    decompressSlot(dest)
+end
+
+macro decompressInt32OrContiguousElement(array, value)
+    if COMPRESSED_HEAP
+        btbnz JSCell::m_indexingTypeAndMisc[array], ContiguousShape, .isContiguous
+        xori constexpr CompressedHeap::int32Hole, value
+        orq numberTag, value
+        jmp .done
+    .isContiguous:
+        decompressSlot(value)
+    .done:
+    end
+end
+
+# Turns value into what storeSlotBits() takes.
+macro compressSlot(value, owner)
+    if COMPRESSED_HEAP
+        btqz value, numberTag, .done
+        bqb value, numberTag, .needsBox
+        addi constexpr (int32_t(CompressedHeap::smiBias)), value
+        biaeq value, constexpr (int32_t(CompressedHeap::startOfSmis)), .done
+        subi constexpr (int32_t(CompressedHeap::smiBias)), value
+        orq numberTag, value
+    .needsBox:
+        push value, owner
+        call _jscAllocateNumberBoxThunk
+        pop value
+    .done:
+    end
+end
+
+macro storeSlotBits(value, dest)
+    if COMPRESSED_HEAP
+        storei value, dest
+    else
+        storeq value, dest
+    end
+end
+
+# Clobbers value.
+macro storeSlot(value, dest, owner)
+    compressSlot(value, owner)
+    storeSlotBits(value, dest)
+end
+
 macro loadCagedJSValue(source, dest, scratchOrLength)
-    loadp source, dest
+    loadHeapPtr(source, dest)
 end
 
 macro loadVariable(get, fieldName, valueReg)
@@ -1640,34 +1717,35 @@ end)
 
 
 macro loadInlineOffset(propertyOffsetAsInt, objectAndStorage, value)
-    addp sizeof JSObjectWithButterfly - (firstOutOfLineOffset - 2) * 8, objectAndStorage
-    loadq (firstOutOfLineOffset - 2) * 8[objectAndStorage, propertyOffsetAsInt, 8], value
+    addp sizeof JSObjectWithButterfly - outOfLineIndexBias * HeapSlotSize, objectAndStorage
+    loadSlot(outOfLineIndexBias * HeapSlotSize[objectAndStorage, propertyOffsetAsInt, HeapSlotSize], value)
 end
 
 
 macro loadPropertyAtVariableOffset(propertyOffsetAsInt, objectAndStorage, value)
     bilt propertyOffsetAsInt, firstOutOfLineOffset, .isInline
-    loadp JSObjectWithButterfly::m_butterfly[objectAndStorage], objectAndStorage
+    loadHeapPtr(JSObjectWithButterfly::m_butterfly[objectAndStorage], objectAndStorage)
     negi propertyOffsetAsInt
     sxi2q propertyOffsetAsInt, propertyOffsetAsInt
     jmp .ready
 .isInline:
-    addp sizeof JSObjectWithButterfly - (firstOutOfLineOffset - 2) * 8, objectAndStorage
+    addp sizeof JSObjectWithButterfly - outOfLineIndexBias * HeapSlotSize, objectAndStorage
 .ready:
-    loadq (firstOutOfLineOffset - 2) * 8[objectAndStorage, propertyOffsetAsInt, 8], value
+    loadSlot(outOfLineIndexBias * HeapSlotSize[objectAndStorage, propertyOffsetAsInt, HeapSlotSize], value)
 end
 
 
 macro storePropertyAtVariableOffset(propertyOffsetAsInt, objectAndStorage, value)
+    compressSlot(value, objectAndStorage)
     bilt propertyOffsetAsInt, firstOutOfLineOffset, .isInline
-    loadp JSObjectWithButterfly::m_butterfly[objectAndStorage], objectAndStorage
+    loadHeapPtr(JSObjectWithButterfly::m_butterfly[objectAndStorage], objectAndStorage)
     negi propertyOffsetAsInt
     sxi2q propertyOffsetAsInt, propertyOffsetAsInt
     jmp .ready
 .isInline:
-    addp sizeof JSObjectWithButterfly - (firstOutOfLineOffset - 2) * 8, objectAndStorage
+    addp sizeof JSObjectWithButterfly - outOfLineIndexBias * HeapSlotSize, objectAndStorage
 .ready:
-    storeq value, (firstOutOfLineOffset - 2) * 8[objectAndStorage, propertyOffsetAsInt, 8]
+    storeSlotBits(value, outOfLineIndexBias * HeapSlotSize[objectAndStorage, propertyOffsetAsInt, HeapSlotSize])
 end
 
 
@@ -1920,9 +1998,10 @@ macro getByVal(size, get, dispatch, metadata, return, slowPath)
 
 .opGetByValIsContiguous:
     biaeq t1, -sizeof IndexingHeader + IndexingHeader::u.lengths.publicLength[t3], .opGetByValSlow
-    get(m_dst, t0)
-    loadq [t3, t1, 8], t2
+    loadSlotBits([t3, t1, HeapSlotSize], t2)
     btqz t2, .opGetByValSlow
+    decompressInt32OrContiguousElement(t0, t2)
+    get(m_dst, t0)
     jmp .opGetByValDone
 
 .opGetByValNotContiguous:
@@ -1940,7 +2019,7 @@ macro getByVal(size, get, dispatch, metadata, return, slowPath)
     bia t2, SlowPutArrayStorageShape - ArrayStorageShape, .opGetByValNotIndexedStorage
     biaeq t1, -sizeof IndexingHeader + IndexingHeader::u.lengths.vectorLength[t3], .opGetByValSlow
     get(m_dst, t0)
-    loadq ArrayStorage::m_vector[t3, t1, 8], t2
+    loadSlot(ArrayStorage::m_vector[t3, t1, HeapSlotSize], t2)
     btqz t2, .opGetByValSlow
 
 .opGetByValDone:
@@ -2082,7 +2161,7 @@ macro putByValOp(opcodeName, opcodeStruct, osrExitPoint, typedArrayPutByVal)
             biaeq t3, -sizeof IndexingHeader + IndexingHeader::u.lengths.publicLength[t0], .outOfBounds
         .storeResult:
             get(m_value, t2)
-            storeCallback(t2, t1, [t0, t3, 8])
+            storeCallback(t2, t1, [t0, t3, HeapSlotSize])
             dispatch()
 
         .outOfBounds:
@@ -2119,7 +2198,11 @@ macro putByValOp(opcodeName, opcodeStruct, osrExitPoint, typedArrayPutByVal)
             macro (operand, scratch, address)
                 loadConstantOrVariable(size, operand, scratch)
                 bqb scratch, numberTag, .opPutByValSlow
-                storeq scratch, address
+                if COMPRESSED_HEAP
+                    xori constexpr CompressedHeap::int32Hole, scratch
+                    btiz scratch, .opPutByValSlow
+                end
+                storeSlotBits(scratch, address)
                 writeBarrierOnOperands(size, get, m_base, m_value)
             end)
 
@@ -2136,7 +2219,7 @@ macro putByValOp(opcodeName, opcodeStruct, osrExitPoint, typedArrayPutByVal)
                 fq2d scratch, ft0
                 bdnequn ft0, ft0, .opPutByValSlow
             .ready:
-                stored ft0, address
+                stored ft0, [t0, t3, 8]
                 writeBarrierOnOperands(size, get, m_base, m_value)
             end)
 
@@ -2144,19 +2227,20 @@ macro putByValOp(opcodeName, opcodeStruct, osrExitPoint, typedArrayPutByVal)
         bineq t2, ContiguousShape, .opPutByValNotContiguous
         contiguousPutByVal(
             macro (operand, scratch, address)
-                loadConstantOrVariable(size, operand, scratch)
-                storeq scratch, address
+                loadConstantOrVariable(size, operand, t5)
+                storeSlot(t5, address, t1)
                 writeBarrierOnOperands(size, get, m_base, m_value)
             end)
 
     .opPutByValNotContiguous:
         bineq t2, ArrayStorageShape, .opPutByValNotArrayStorage
         biaeq t3, -sizeof IndexingHeader + IndexingHeader::u.lengths.vectorLength[t0], .opPutByValOutOfBounds
-        btqz ArrayStorage::m_vector[t0, t3, 8], .opPutByValArrayStorageEmpty
+        loadSlotBits(ArrayStorage::m_vector[t0, t3, HeapSlotSize], t2)
+        btqz t2, .opPutByValArrayStorageEmpty
     .opPutByValArrayStorageStoreResult:
         get(m_value, t2)
-        loadConstantOrVariable(size, t2, t1)
-        storeq t1, ArrayStorage::m_vector[t0, t3, 8]
+        loadConstantOrVariable(size, t2, t5)
+        storeSlot(t5, ArrayStorage::m_vector[t0, t3, HeapSlotSize], t1)
         writeBarrierOnOperands(size, get, m_base, m_value)
         dispatch()
 
@@ -2166,8 +2250,8 @@ macro putByValOp(opcodeName, opcodeStruct, osrExitPoint, typedArrayPutByVal)
         storei t2, %opcodeStruct%::Metadata::m_arrayProfile.m_arrayProfileFlags[t5]
         addi 1, ArrayStorage::m_numValuesInVector[t0]
         bib t3, -sizeof IndexingHeader + IndexingHeader::u.lengths.publicLength[t0], .opPutByValArrayStorageStoreResult
-        addi 1, t3, t1
-        storei t1, -sizeof IndexingHeader + IndexingHeader::u.lengths.publicLength[t0]
+        addi 1, t3, t2
+        storei t2, -sizeof IndexingHeader + IndexingHeader::u.lengths.publicLength[t0]
         jmp .opPutByValArrayStorageStoreResult
 
     .opPutByValNotArrayStorage:
@@ -2988,7 +3072,7 @@ llintOpWithMetadata(op_resolve_scope, OpResolveScope, macro (size, get, dispatch
         btiz t2, .walkLocalScopeDepthEnd
 
     .walkLocalScopeDepthLoop:
-        loadp JSScope::m_next[t0], t0
+        loadHeapPtr(JSScope::m_next[t0], t0)
         subi 1, t2
         btinz t2, .walkLocalScopeDepthLoop
 
@@ -3026,7 +3110,7 @@ llintOpWithMetadata(op_resolve_scope, OpResolveScope, macro (size, get, dispatch
     # register) holds the exporting environment in an import slot; empty until filled.
     walkLocalScopeDepth()
     loadi OpResolveScope::Metadata::m_moduleImportSlot[t5], t1
-    loadq JSLexicalEnvironment_variables[t0, t1, 8], t0
+    loadHeapPtr(JSLexicalEnvironment_variables[t0, t1, HeapSlotSize], t0)
     btqz t0, .rDynamic
     return(t0)
 
@@ -3085,7 +3169,7 @@ llintOpWithMetadata(op_get_from_scope, OpGetFromScope, macro (size, get, dispatc
 
     macro getClosureVar()
         loadp OpGetFromScope::Metadata::m_operand[t5], t1
-        loadq JSLexicalEnvironment_variables[t0, t1, 8], t0
+        loadSlot(JSLexicalEnvironment_variables[t0, t1, HeapSlotSize], t0)
         valueProfile(size, OpGetFromScope, m_valueProfile, t0, t5)
         return(t0)
     end
@@ -3120,7 +3204,7 @@ llintOpWithMetadata(op_get_from_scope, OpGetFromScope, macro (size, get, dispatc
     bineq t0, LazyClosureVar, .gGlobalPropertyWithVarInjectionChecks
     loadVariable(get, m_scope, t0)
     loadp OpGetFromScope::Metadata::m_operand[t5], t1
-    loadq JSLexicalEnvironment_variables[t0, t1, 8], t0
+    loadSlot(JSLexicalEnvironment_variables[t0, t1, HeapSlotSize], t0)
     bqeq t0, ValueEmpty, .gDynamic
     valueProfile(size, OpGetFromScope, m_valueProfile, t0, t5)
     return(t0)
@@ -3178,7 +3262,7 @@ llintOpWithMetadata(op_put_to_scope, OpPutToScope, macro (size, get, dispatch, m
         get(m_value, t1)
         loadConstantOrVariable(size, t1, t2)
         loadp OpPutToScope::Metadata::m_operand[t5], t1
-        storeq t2, JSLexicalEnvironment_variables[t0, t1, 8]
+        storeSlot(t2, JSLexicalEnvironment_variables[t0, t1, HeapSlotSize], t0)
     end
 
     macro putResolvedClosureVar()
@@ -3189,7 +3273,7 @@ llintOpWithMetadata(op_put_to_scope, OpPutToScope, macro (size, get, dispatch, m
         notifyWrite(t3, t1, .pDynamic)
     .noVariableWatchpointSet:
         loadp OpPutToScope::Metadata::m_operand[t5], t1
-        storeq t2, JSLexicalEnvironment_variables[t0, t1, 8]
+        storeSlot(t2, JSLexicalEnvironment_variables[t0, t1, HeapSlotSize], t0)
     end
 
     macro checkTDZInGlobalPutToScopeIfNecessary()
@@ -3307,7 +3391,7 @@ end)
 
 llintOpWithReturn(op_get_parent_scope, OpGetParentScope, macro (size, get, dispatch, return)
     loadVariable(get, m_scope, t0)
-    loadp JSScope::m_next[t0], t0
+    loadHeapPtr(JSScope::m_next[t0], t0)
     return(t0)
 end)
 
@@ -3560,11 +3644,12 @@ llintOpWithMetadata(op_iterator_next, OpIteratorNext, macro (size, get, dispatch
     bineq t0, ArrayWithContiguous, .iteratorNextFastArraySlow
 
 .iteratorNextFastArrayIsContiguous:
-    loadp JSObjectWithButterfly::m_butterfly[t2], t0
+    loadHeapPtr(JSObjectWithButterfly::m_butterfly[t2], t0)
     biaeq t3, -sizeof IndexingHeader + IndexingHeader::u.lengths.publicLength[t0], .iteratorNextFastArraySlow
     zxi2q t3, t3
-    loadq [t0, t3, 8], t1
+    loadSlotBits([t0, t3, HeapSlotSize], t1)
     btqz t1, .iteratorNextFastArraySlow
+    decompressInt32OrContiguousElement(t2, t1)
 
     metadata(t5, t0)
     arrayProfile(OpIteratorNext::Metadata::m_iterableProfile, t2, t5, t0)
@@ -3895,15 +3980,15 @@ macro enumeratorGetByVal(size, get, dispatch, metadata, return, slowPath)
     biaeq t2, t1, .outOfLine
 
     zxi2q t2, t2
-    loadq sizeof JSObjectWithButterfly[t0, t2, 8], t2
+    loadSlot(sizeof JSObjectWithButterfly[t0, t2, HeapSlotSize], t2)
     jmp .done
 
 .outOfLine:
-    loadp JSObjectWithButterfly::m_butterfly[t0], t0
+    loadHeapPtr(JSObjectWithButterfly::m_butterfly[t0], t0)
     subi t1, t2
     negi t2
     sxi2q t2, t2
-    loadq constexpr ((offsetInButterfly(firstOutOfLineOffset)) * sizeof(EncodedJSValue))[t0, t2, 8], t2
+    loadSlot(constexpr ((offsetInButterfly(firstOutOfLineOffset)) * sizeof(HeapSlot))[t0, t2, HeapSlotSize], t2)
 
 .done:
     valueProfile(size, OpEnumeratorGetByVal, m_valueProfile, t2, t5)
@@ -3954,15 +4039,15 @@ llintOpWithMetadata(op_enumerator_put_by_val, OpEnumeratorPutByVal, macro (size,
     biaeq t2, t1, .outOfLine
 
     zxi2q t2, t2
-    storeq t3, sizeof JSObjectWithButterfly[t0, t2, 8]
+    storeSlot(t3, sizeof JSObjectWithButterfly[t0, t2, HeapSlotSize], t0)
     jmp .done
 
 .outOfLine:
     subi t1, t2
-    loadp JSObjectWithButterfly::m_butterfly[t0], t1
+    loadHeapPtr(JSObjectWithButterfly::m_butterfly[t0], t1)
     negi t2
     sxi2q t2, t2
-    storeq t3, constexpr ((offsetInButterfly(firstOutOfLineOffset)) * sizeof(EncodedJSValue))[t1, t2, 8]
+    storeSlot(t3, constexpr ((offsetInButterfly(firstOutOfLineOffset)) * sizeof(HeapSlot))[t1, t2, HeapSlotSize], t0)
 
 .done:
     writeBarrierOnCellAndValueWithReload(t0, t3, macro() end)

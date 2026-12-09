@@ -25,11 +25,11 @@
 
 #pragma once
 
-#include "WriteBarrier.h"
+#include "HeapSlot.h"
 
 namespace JSC {
 
-typedef WriteBarrierBase<Unknown>* PropertyStorage;
-typedef const WriteBarrierBase<Unknown>* ConstPropertyStorage;
+typedef HeapSlotBase* PropertyStorage;
+typedef const HeapSlotBase* ConstPropertyStorage;
 
 } // namespace JSC

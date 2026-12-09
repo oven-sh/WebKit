@@ -3318,7 +3318,7 @@ JSC_DEFINE_HOST_FUNCTION(functionUnusedInlineStorageIsEmpty, (JSGlobalObject*, C
         return encodedJSUndefined();
 
     Structure* structure = object->structure();
-    auto* slots = std::bit_cast<const EncodedJSValue*>(object->inlineStorage());
+    auto* slots = object->inlineStorage();
     for (unsigned i = structure->inlineSize(); i < structure->inlineCapacity(); ++i) {
         if (slots[i])
             return JSValue::encode(jsBoolean(false));

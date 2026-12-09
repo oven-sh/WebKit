@@ -913,10 +913,10 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTNewArrayOfList, JSCell*, (Instance
     }
     if (!hasInt32(kindOfList) && !hasContiguous(kindOfList))
         OPERATION_RETURN(scope, nullptr);
-    std::span<const WriteBarrier<Unknown>> elements { list->butterfly()->contiguous().data(), list->butterfly()->publicLength() };
+    std::span<const HeapSlot> elements { list->butterfly()->contiguous().data(), list->butterfly()->publicLength() };
     if (capacity < elements.size() || capacity > maxHoleArrayCapacity)
         OPERATION_RETURN(scope, nullptr);
-    bool isContiguous = capacityAndKind & 1 || std::ranges::any_of(elements, [](const WriteBarrier<Unknown>& element) {
+    bool isContiguous = capacityAndKind & 1 || std::ranges::any_of(elements, [](const HeapSlot& element) {
         return !element || !element.get().isInt32();
     });
     Structure* structure = globalObject->arrayStructureForIndexingTypeDuringAllocation(isContiguous ? ArrayWithContiguous : ArrayWithInt32);
@@ -1047,10 +1047,10 @@ static bool growFullVector(VM& vm, JSArray* array, unsigned length)
     GCDeferralContext deferralContext(vm);
     AssertNoGC assertNoGC;
     Butterfly* butterfly = array->butterfly();
-    unsigned newVectorLength = isStorageInOwnCell(array, butterfly->base(0, 0)) ? length : Butterfly::availableContiguousVectorLength(static_cast<size_t>(0), length);
+    unsigned newVectorLength = isStorageInOwnCell(array, butterfly->base(0, 0)) ? length : Butterfly::availableContiguousVectorLength(ContiguousShape, static_cast<size_t>(0), length);
     bool hasRoomBehindVector = newVectorLength > length;
     if (!hasRoomBehindVector) {
-        newVectorLength = Butterfly::optimalContiguousVectorLength(static_cast<size_t>(0), static_cast<unsigned>(nextLength(length + 1)));
+        newVectorLength = Butterfly::optimalContiguousVectorLength(ContiguousShape, static_cast<size_t>(0), static_cast<unsigned>(nextLength(length + 1)));
         butterfly = butterfly->reallocArrayRightIfPossible(vm, deferralContext, array, structure, 0, true, length * sizeof(EncodedJSValue), newVectorLength * sizeof(EncodedJSValue));
         if (!butterfly) [[unlikely]]
             return false;

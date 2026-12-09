@@ -163,9 +163,9 @@ public:
     static const uint64_t* growthPlansOfWideKeys();
     using GrowthPlans = std::array<uint64_t, 3 * growthPlansPerValueWidth>;
     static GrowthPlans makeGrowthPlans(Width key);
-    static JSSet* tryCreateSetOfStrings(JSGlobalObject*, std::span<const WriteBarrier<Unknown>> values);
+    static JSSet* tryCreateSetOfStrings(JSGlobalObject*, std::span<const HeapSlot> values);
     static JSSet* tryCreateSetOfNumbers(JSGlobalObject*, JSArray*);
-    static JSSet* tryCreateSetOfIdentities(JSGlobalObject*, std::span<const WriteBarrier<Unknown>> values);
+    static JSSet* tryCreateSetOfIdentities(JSGlobalObject*, std::span<const HeapSlot> values);
     static JSMap* tryCreateMapOfStringKeys(JSGlobalObject*, JSArray* pairs);
     static CompactTable* tableOf(JSObject* owner);
     static bool tryClearInPlace(JSObject* owner);
@@ -645,10 +645,10 @@ private:
     void fillIndex(uint32_t count);
     template<SlotKind kind> void fillLargeTableIndex(uint8_t* index, unsigned indexBits, uint32_t count);
     uint32_t copyAliveEntriesTo(CompactTable&) const;
-    template<SlotKind> uint32_t fillWithHashedStrings(uintptr_t cageBase, std::span<const WriteBarrier<Unknown>>);
-    template<SlotKind> uint32_t fillWithPairsOfHashedStrings(uintptr_t cageBase, std::span<const WriteBarrier<Unknown>>);
+    template<SlotKind> uint32_t fillWithHashedStrings(uintptr_t cageBase, std::span<const HeapSlot>);
+    template<SlotKind> uint32_t fillWithPairsOfHashedStrings(uintptr_t cageBase, std::span<const HeapSlot>);
     template<SlotKind> uint32_t fillWithNumbers(std::span<const EncodedJSValue>);
-    template<SlotKind> uint32_t fillWithIdentities(uintptr_t cageBase, std::span<const WriteBarrier<Unknown>>);
+    template<SlotKind> uint32_t fillWithIdentities(uintptr_t cageBase, std::span<const HeapSlot>);
     void append(VM&, JSValue key, unsigned hash, JSValue value);
     void resolveSubstringKey(JSRopeString*) const;
     template<SlotKind> ALWAYS_INLINE bool addNumber(VM&, JSValue normalizedNumber, JSValue);

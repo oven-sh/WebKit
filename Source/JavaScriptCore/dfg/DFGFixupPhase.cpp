@@ -171,10 +171,56 @@ private:
         for (m_indexInBlock = 0; m_indexInBlock < block->size(); ++m_indexInBlock) {
             m_currentNode = block->at(m_indexInBlock);
             fixupNode(m_currentNode);
+            if (isHeapCompressed)
+                checkValuesStoredToInt32Shape(m_currentNode);
         }
         m_insertionSet.execute(block);
     }
     
+    // A node of its own, because later phases turn these stores into ones that cannot exit.
+    void checkValuesStoredToInt32Shape(Node* node)
+    {
+        unsigned begin = 2;
+        unsigned end = 3;
+        switch (node->op()) {
+        case ArrayPush:
+        case ArrayUnshift:
+            end = node->numChildren();
+            [[fallthrough]];
+        case PutByVal:
+        case PutByValDirect:
+        case PutByValDirectResolved:
+            if (node->arrayMode().type() != Array::Int32)
+                return;
+            break;
+        case MultiPutByVal:
+            if (!(node->arrayModes() & asArrayModesIgnoringTypedArrays(ArrayWithInt32)))
+                return;
+            break;
+        case NewArray:
+            if (!hasInt32(node->indexingType()))
+                return;
+            begin = 0;
+            end = node->numChildren();
+            break;
+        default:
+            return;
+        }
+
+        if (node->op() == NewArray && !node->origin.exitOK) {
+            node->setIndexingType(ArrayWithContiguous);
+            for (unsigned i = begin; i < end; ++i)
+                m_graph.varArgChild(node, i).setUseKind(UntypedUse);
+            return;
+        }
+
+        for (unsigned i = begin; i < end; ++i) {
+            Node* value = m_graph.varArgChild(node, i).node();
+            if (!value->isInt32Constant() || !fitsInt32Shape(value->asJSValue()))
+                m_insertionSet.insertNode(m_indexInBlock, SpecNone, CheckFitsInt32Shape, node->origin, Edge(value, Int32Use));
+        }
+    }
+
     void fixupNode(Node* node)
     {
         NodeType op = node->op();
@@ -3860,6 +3906,7 @@ private:
         case SuperSamplerEnd:
         case ForceOSRExit:
         case CheckBadValue:
+        case CheckFitsInt32Shape:
         case CheckNotEmpty:
         case AssertNotEmpty:
         case CheckTraps:

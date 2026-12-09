@@ -154,6 +154,13 @@ ALWAYS_INLINE void SlotVisitor::appendValues(const WriteBarrierBase<Unknown>* ba
         append(barriers[i]);
 }
 
+#if ENABLE(COMPRESSED_HEAP)
+ALWAYS_INLINE void SlotVisitor::appendValuesHidden(const HeapSlot* slots, size_t count)
+{
+    HeapSlot::visit(slots, count, [&](JSCell* cell) ALWAYS_INLINE_LAMBDA { appendHiddenUnbarriered(cell); });
+}
+#endif
+
 ALWAYS_INLINE void SlotVisitor::appendValuesHidden(const WriteBarrierBase<Unknown>* barriers, size_t count)
 {
     for (size_t i = 0; i < count; ++i)

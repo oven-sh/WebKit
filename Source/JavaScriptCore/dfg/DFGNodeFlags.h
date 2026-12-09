@@ -75,6 +75,12 @@ namespace JSC { namespace DFG {
 #define NodeMiscFlag1                   0x200000
 #define NodeMiscFlag2                   0x400000
 
+// Computed by SlotSpeculationPhase.
+#define NodeSlotSpeculationMask        0x1800000
+#define NodeSpeculatesInt32Slot        0x0800000
+#define NodeSpeculatesCellSlot         0x1000000
+#define NodeSpeculatesBooleanSlot      0x1800000
+
 typedef uint32_t NodeFlags;
 
 static inline bool bytecodeUsesAsNumber(NodeFlags flags)

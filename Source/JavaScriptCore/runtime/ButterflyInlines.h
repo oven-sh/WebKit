@@ -61,7 +61,7 @@ inline size_t Butterfly::indexingPayloadSizeInBytes(Structure* structure)
     case ALL_INT32_INDEXING_TYPES:
     case ALL_DOUBLE_INDEXING_TYPES:
     case ALL_CONTIGUOUS_INDEXING_TYPES:
-        return IndexingHeader::from(this)->vectorLength() * sizeof(EncodedJSValue);
+        return IndexingHeader::from(this)->vectorLength() * elementSizeFor(structure->indexingType());
 
     case ALL_ARRAY_STORAGE_INDEXING_TYPES:
         return ArrayStorage::sizeFor(IndexingHeader::from(this)->arrayStorage()->vectorLength());
@@ -72,32 +72,32 @@ inline size_t Butterfly::indexingPayloadSizeInBytes(Structure* structure)
     }
 }
 
-ALWAYS_INLINE unsigned Butterfly::availableContiguousVectorLength(size_t propertyCapacity, unsigned vectorLength)
+ALWAYS_INLINE unsigned Butterfly::availableContiguousVectorLength(IndexingType indexingType, size_t propertyCapacity, unsigned vectorLength)
 {
-    size_t cellSize = totalSize(0, propertyCapacity, true, sizeof(EncodedJSValue) * vectorLength);
+    size_t cellSize = totalSize(0, propertyCapacity, true, elementSizeFor(indexingType) * vectorLength);
     cellSize = MarkedSpace::optimalSizeFor(cellSize);
-    vectorLength = (cellSize - totalSize(0, propertyCapacity, true, 0)) / sizeof(EncodedJSValue);
+    vectorLength = (cellSize - totalSize(0, propertyCapacity, true, 0)) >> logOfElementSizeFor(indexingType);
     return vectorLength;
 }
 
 ALWAYS_INLINE unsigned Butterfly::availableContiguousVectorLength(Structure* structure, unsigned vectorLength)
 {
-    return availableContiguousVectorLength(structure ? structure->outOfLineCapacity() : 0, vectorLength);
+    return availableContiguousVectorLength(structure->indexingType(), structure->outOfLineCapacity(), vectorLength);
 }
 
-ALWAYS_INLINE unsigned Butterfly::optimalContiguousVectorLength(size_t propertyCapacity, unsigned vectorLength)
+ALWAYS_INLINE unsigned Butterfly::optimalContiguousVectorLength(IndexingType indexingType, size_t propertyCapacity, unsigned vectorLength)
 {
     // Keep in sync with JIT side implementation (SpeculativeJIT::emitAllocateButterfly and LowerDFGToB3::allocateJSArray).
     if (!vectorLength)
         vectorLength = BASE_CONTIGUOUS_VECTOR_LEN_EMPTY;
     else
         vectorLength = std::max(BASE_CONTIGUOUS_VECTOR_LEN, vectorLength);
-    return availableContiguousVectorLength(propertyCapacity, vectorLength);
+    return availableContiguousVectorLength(indexingType, propertyCapacity, vectorLength);
 }
 
 ALWAYS_INLINE unsigned Butterfly::optimalContiguousVectorLength(Structure* structure, unsigned vectorLength)
 {
-    return optimalContiguousVectorLength(structure ? structure->outOfLineCapacity() : 0, vectorLength);
+    return optimalContiguousVectorLength(structure->indexingType(), structure->outOfLineCapacity(), vectorLength);
 }
 
 inline Butterfly* Butterfly::tryCreateUninitialized(VM& vm, JSObject*, size_t preCapacity, size_t propertyCapacity, bool hasIndexingHeader, size_t indexingPayloadSizeInBytes, GCDeferralContext* deferralContext)
@@ -131,7 +131,7 @@ inline Butterfly* Butterfly::tryCreate(VM& vm, JSObject*, size_t preCapacity, si
     if (hasIndexingHeader)
         *result->indexingHeader() = indexingHeader;
     // Use memcpy since this butterfly is not tied to any object yet.
-    memset(result->propertyStorage() - propertyCapacity, 0, propertyCapacity * sizeof(EncodedJSValue));
+    memset(result->propertyStorage() - propertyCapacity, 0, propertyCapacity * sizeof(HeapSlot));
     return result;
 }
 
@@ -140,7 +140,7 @@ inline Butterfly* Butterfly::create(VM& vm, JSObject* intendedOwner, size_t preC
     Butterfly* result = createUninitialized(vm, intendedOwner, preCapacity, propertyCapacity, hasIndexingHeader, indexingPayloadSizeInBytes);
     if (hasIndexingHeader)
         *result->indexingHeader() = indexingHeader;
-    memset(result->propertyStorage() - propertyCapacity, 0, propertyCapacity * sizeof(EncodedJSValue));
+    memset(result->propertyStorage() - propertyCapacity, 0, propertyCapacity * sizeof(HeapSlot));
     return result;
 }
 
@@ -172,7 +172,7 @@ inline Butterfly* Butterfly::createOrGrowPropertyStorage(
         result->propertyStorage() - oldPropertyCapacity,
         oldButterfly->propertyStorage() - oldPropertyCapacity,
         totalSize(0, oldPropertyCapacity, hasIndexingHeader, indexingPayloadSizeInBytes));
-    memset(result->propertyStorage() - newPropertyCapacity, 0, (newPropertyCapacity - oldPropertyCapacity) * sizeof(EncodedJSValue));
+    memset(result->propertyStorage() - newPropertyCapacity, 0, (newPropertyCapacity - oldPropertyCapacity) * sizeof(HeapSlot));
     if (structure->hasElementsStartOffset()) [[unlikely]]
         result->indexingHeader()->elementsStartOffset(newPropertyCapacity) = preCapacity;
     return result;
@@ -245,6 +245,9 @@ inline Butterfly* Butterfly::reallocArrayRightIfPossible(
     // This is because during deallocation concurrent collector can access butterfly and DFG concurrent compilers accesses properties.
     // Objects with no properties are common in arrays, and we are focusing on very large array crafted by repeating Array#push, so... that's fine!
     bool canRealloc = !propertyCapacity && !vm.heap.mutatorShouldBeFenced() && std::bit_cast<HeapCell*>(theBase)->isPreciseAllocation();
+    // Elements that were doubles fill half of their allocation.
+    if (isHeapCompressed && canRealloc)
+        canRealloc = newSize > std::bit_cast<HeapCell*>(theBase)->preciseAllocation().cellSize();
     if (canRealloc) {
         void* newBase = vm.auxiliarySpace().reallocatePreciseAllocationNonVirtual(vm, std::bit_cast<HeapCell*>(theBase), newSize, &deferralContext, AllocationFailureMode::ReturnNull);
         if (!newBase)
@@ -304,7 +307,7 @@ inline Butterfly* Butterfly::unshift(Structure* structure, size_t numberOfSlots)
     gcSafeMemmove(
         propertyStorage() - numberOfSlots - propertyCapacity,
         propertyStorage() - propertyCapacity,
-        sizeof(EncodedJSValue) * propertyCapacity + sizeof(IndexingHeader) + ArrayStorage::sizeFor(0));
+        sizeof(HeapSlot) * propertyCapacity + sizeof(IndexingHeader) + ArrayStorage::sizeFor(0));
     return IndexingHeader::fromEndOf(propertyStorage() - numberOfSlots)->butterfly();
 }
 
@@ -316,7 +319,7 @@ inline Butterfly* Butterfly::shift(Structure* structure, size_t numberOfSlots)
     gcSafeMemmove(
         propertyStorage() - propertyCapacity + numberOfSlots,
         propertyStorage() - propertyCapacity,
-        sizeof(EncodedJSValue) * propertyCapacity + sizeof(IndexingHeader) + ArrayStorage::sizeFor(0));
+        sizeof(HeapSlot) * propertyCapacity + sizeof(IndexingHeader) + ArrayStorage::sizeFor(0));
     return IndexingHeader::fromEndOf(propertyStorage() + numberOfSlots)->butterfly();
 }
 
@@ -328,7 +331,16 @@ ALWAYS_INLINE void Butterfly::clearRange(IndexingType indexingType, Butterfly* b
     if (!remaining)
         return;
 
-    EncodedJSValue* dst = std::bit_cast<EncodedJSValue*>(butterfly->contiguous().data() + start);
+#if ENABLE(COMPRESSED_HEAP)
+    if (!hasDouble(indexingType)) {
+        butterfly->indexingPayload<HeapSlot>()[end - 1].clear();
+        remaining /= heapSlotsPerWord;
+        if (!remaining)
+            return;
+    }
+#endif
+
+    EncodedJSValue* dst = std::bit_cast<EncodedJSValue*>(butterfly->pointer() + start * elementSizeFor(indexingType));
     EncodedJSValue pattern = hasDouble(indexingType) ? std::bit_cast<EncodedJSValue>(PNaN) : 0;
     if (remaining == 1) {
         dst[0] = pattern;

@@ -103,7 +103,6 @@ extern JS_EXPORT_PRIVATE const ASCIILiteral SymbolCoercionError;
 extern JS_EXPORT_PRIVATE std::atomic<unsigned> activeJSGlobalObjectSignpostIntervalCount;
 
 class JSValue {
-    friend struct JSOrderedHashTableTraits;
     friend struct EncodedJSValueHashTraits;
     friend struct EncodedJSValueWithRepresentationHashTraits;
     friend class AssemblyHelpers;
@@ -439,23 +438,6 @@ private:
     JS_EXPORT_PRIVATE JSValue toThisSloppySlowCase(JSGlobalObject*) const;
 
     EncodedValueDescriptor u;
-};
-
-struct JSOrderedHashTableTraits {
-    ALWAYS_INLINE static void set(JSValue* value, uint32_t number)
-    {
-        value->u.asInt64 = JSValue::NumberTag | number;
-    }
-    ALWAYS_INLINE static void increment(JSValue* value)
-    {
-        ASSERT(value->isInt32());
-        value->u.asInt64++;
-    }
-    ALWAYS_INLINE static void decrement(JSValue* value)
-    {
-        ASSERT(value->isInt32());
-        value->u.asInt64--;
-    }
 };
 
 typedef IntHash<EncodedJSValue> EncodedJSValueHash;

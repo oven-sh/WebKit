@@ -484,14 +484,9 @@ static RegisterID* emitNewArrayBufferWithConstants(BytecodeGenerator& generator,
     resolveStrings();
 
     if (hasInt32(array->indexingType()) || hasContiguous(array->indexingType())) {
-        auto elements = unsafeMakeSpan(std::bit_cast<EncodedJSValue*>(array->toButterfly()->contiguous().data()), constants.size());
-        auto encodedConstants = spanReinterpretCast<const EncodedJSValue>(constants);
-        if (hasInt32(array->indexingType()))
-            memcpySpan(elements, encodedConstants);
-        else {
-            gcSafeMemcpySpan(elements, encodedConstants);
+        copyValuesToElements(vm, array, array->toButterfly()->contiguous().data(), spanReinterpretCast<const EncodedJSValue>(constants));
+        if (hasContiguous(array->indexingType()))
             vm.writeBarrier(array);
-        }
     } else {
         for (unsigned index = 0; index < constants.size(); ++index)
             array->setIndex(vm, index, constants[index]);

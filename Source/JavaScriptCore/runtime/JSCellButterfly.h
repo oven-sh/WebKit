@@ -65,7 +65,7 @@ public:
             return nullptr;
 
         // Because of the above maximumLength requirement, allocationSize can never overflow.
-        void* buffer = tryAllocateCell<JSCellButterfly>(vm, allocationSize(length));
+        void* buffer = tryAllocateCell<JSCellButterfly>(vm, allocationSize(length, structure->indexingType()));
         if (!buffer) [[unlikely]]
             return nullptr;
         JSCellButterfly* result = new (NotNull, buffer) JSCellButterfly(vm, structure, length);
@@ -82,7 +82,7 @@ public:
     {
 #if USE(BUN_JSC_ADDITIONS)
         RELEASE_ASSERT_RESOURCE_AVAILABLE(length <= IndexingHeader::maximumLength, MemoryExhaustion, "Crash intentionally because memory is exhausted.");
-        auto* array = new (NotNull, allocateCell<JSCellButterfly>(vm, allocationSize(length))) JSCellButterfly(vm, vm.cellButterflyStructure(indexingType), length);
+        auto* array = new (NotNull, allocateCell<JSCellButterfly>(vm, allocationSize(length, indexingType))) JSCellButterfly(vm, vm.cellButterflyStructure(indexingType), length);
         array->finishCreation(vm);
 #else
         auto* array = tryCreate(vm, indexingType, length);
@@ -212,6 +212,8 @@ public:
     {
         if (hasDouble(indexingType()))
             toButterfly()->contiguousDouble().atUnsafe(index) = value.asNumber();
+        else if (isHeapCompressed && hasInt32(indexingType()))
+            toButterfly()->int32Slots()[index].set(vm, this, value);
         else
             toButterfly()->contiguous().atUnsafe(index).set(vm, this, value);
     }
@@ -231,9 +233,9 @@ public:
         return OBJECT_OFFSETOF(JSCellButterfly, m_header) + IndexingHeader::offsetOfVectorLength();
     }
 
-    static Checked<size_t> allocationSize(Checked<size_t> numItems)
+    static Checked<size_t> allocationSize(Checked<size_t> numItems, IndexingType indexingType = ContiguousShape)
     {
-        return offsetOfData() + numItems * sizeof(WriteBarrier<Unknown>);
+        return offsetOfData() + numItems * elementSizeFor(indexingType);
     }
 
 private:

@@ -134,12 +134,10 @@ public:
     JSOrderedHashTableHelper() = delete;
 
     ALWAYS_INLINE static TableSize toNumber(JSValue number) { return static_cast<TableSize>(number.asInt32()); }
-    ALWAYS_INLINE static constexpr TableSize asNumber(Storage& storage, TableIndex index) { return toNumber(get(storage, index)); }
+    ALWAYS_INLINE static constexpr TableSize asNumber(Storage& storage, TableIndex index) { return *bits(storage, index) - integerBias; }
     ALWAYS_INLINE static JSValue toJSValue(Entry entry)
     {
-        JSValue value = JSValue();
-        JSOrderedHashTableTraits::set(&value, entry);
-        return value;
+        return jsNumber(static_cast<int32_t>(entry));
     }
 
     ALWAYS_INLINE static bool isDeleted(VM& vm, JSValue value) { return value.isCell() && value.asCell() == vm.orderedHashTableDeletedValue(); }
@@ -147,10 +145,17 @@ public:
     ALWAYS_INLINE static JSValue invalidTableIndex() { return toJSValue(InvalidTableIndex); }
 
     ALWAYS_INLINE static JSValue get(Storage& storage, TableIndex index) { return storage.toButterfly()->contiguous().atUnsafe(index).get(); }
-    ALWAYS_INLINE static JSValue* slot(Storage& storage, TableIndex index) { return storage.toButterfly()->contiguous().atUnsafe(index).slot(); }
+    ALWAYS_INLINE static HeapSlot* slot(Storage& storage, TableIndex index) { return &storage.toButterfly()->contiguous().atUnsafe(index); }
+    ALWAYS_INLINE static HeapSlotBits* bits(Storage& storage, TableIndex index) { return std::bit_cast<HeapSlotBits*>(slot(storage, index)); }
+#if ENABLE(COMPRESSED_HEAP)
+    static_assert(CompressedHeap::isSmi(CompressedHeap::smiBias + IndexingHeader::maximumLength));
+    static constexpr HeapSlotBits integerBias = CompressedHeap::smiBias;
+#else
+    static constexpr HeapSlotBits integerBias = JSValue::NumberTag;
+#endif
 
     ALWAYS_INLINE static void set(Storage& storage, TableIndex index, JSValue value) { return storage.toButterfly()->contiguous().atUnsafe(index).setWithoutWriteBarrier(value); }
-    ALWAYS_INLINE static void set(Storage& storage, TableIndex index, TableSize number) { JSOrderedHashTableTraits::set(slot(storage, index), number); }
+    ALWAYS_INLINE static void set(Storage& storage, TableIndex index, TableSize number) { *bits(storage, index) = integerBias + number; }
     ALWAYS_INLINE static void setWithWriteBarrier(VM& vm, Storage& storage, TableIndex index, JSValue value) { storage.toButterfly()->contiguous().atUnsafe(index).set(vm, &storage, value); }
 
     /* -------------------------------- AliveEntryCount, DeletedEntryCount, Capacity, and IterationEntry -------------------------------- */
@@ -159,7 +164,7 @@ public:
     ALWAYS_INLINE static constexpr TableIndex capacityIndex() { return deletedEntryCountIndex() + 1; }
     ALWAYS_INLINE static constexpr TableIndex iterationEntryIndex() { return capacityIndex() + 1; }
 
-    ALWAYS_INLINE static constexpr size_t offsetInStorageForIndex(TableIndex index) { return JSCellButterfly::offsetOfData() + index * sizeof(uint64_t); }
+    ALWAYS_INLINE static constexpr size_t offsetInStorageForIndex(TableIndex index) { return JSCellButterfly::offsetOfData() + index * sizeof(HeapSlot); }
     ALWAYS_INLINE static constexpr size_t offsetOfAliveEntryCount() { return offsetInStorageForIndex(aliveEntryCountIndex()); }
 
     ALWAYS_INLINE static constexpr TableSize aliveEntryCount(Storage& storage) { return asNumber(storage, aliveEntryCountIndex()); }
@@ -168,9 +173,9 @@ public:
     ALWAYS_INLINE static constexpr TableSize capacity(Storage& storage) { return asNumber(storage, capacityIndex()); }
     ALWAYS_INLINE static constexpr TableSize iterationEntry(Storage& storage) { return asNumber(storage, iterationEntryIndex()); }
 
-    ALWAYS_INLINE static constexpr void incrementAliveEntryCount(Storage& storage) { JSOrderedHashTableTraits::increment(slot(storage, aliveEntryCountIndex())); }
-    ALWAYS_INLINE static constexpr void decrementAliveEntryCount(Storage& storage) { JSOrderedHashTableTraits::decrement(slot(storage, aliveEntryCountIndex())); }
-    ALWAYS_INLINE static constexpr void incrementDeletedEntryCount(Storage& storage) { JSOrderedHashTableTraits::increment(slot(storage, deletedEntryCountIndex())); }
+    ALWAYS_INLINE static constexpr void incrementAliveEntryCount(Storage& storage) { ++*bits(storage, aliveEntryCountIndex()); }
+    ALWAYS_INLINE static constexpr void decrementAliveEntryCount(Storage& storage) { --*bits(storage, aliveEntryCountIndex()); }
+    ALWAYS_INLINE static constexpr void incrementDeletedEntryCount(Storage& storage) { ++*bits(storage, deletedEntryCountIndex()); }
 
     /* -------------------------------- Hash table -------------------------------- */
     ALWAYS_INLINE static constexpr TableSize bucketCount(TableSize capacity) { return capacity; }
@@ -231,10 +236,10 @@ public:
     ALWAYS_INLINE static constexpr bool isObsolete(Storage& storage) { return !!nextTable(storage); }
     ALWAYS_INLINE static constexpr Storage* nextTable(Storage& storage)
     {
-        JSValue* value = slot(storage, aliveEntryCountIndex());
-        if (!value->isInt32()) {
-            ASSERT(is<Storage>(*value));
-            return uncheckedDowncast<Storage>(*value);
+        JSValue value = get(storage, aliveEntryCountIndex());
+        if (!value.isInt32()) {
+            ASSERT(is<Storage>(value));
+            return uncheckedDowncast<Storage>(value);
         }
         return nullptr;
     }
@@ -345,7 +350,7 @@ public:
             Storage* result = tryCreate(globalObject, 0, 0, capacity);
             RETURN_IF_EXCEPTION(scope, nullptr);
             TableSize usedLength = dataTableStartIndex(capacity) + aliveEntryCount(base) * EntrySize;
-            gcSafeMemcpy(slot(*result, 0), slot(base, 0), usedLength * sizeof(JSValue));
+            gcSafeMemcpy(slot(*result, 0), slot(base, 0), usedLength * sizeof(HeapSlot));
             vm.writeBarrier(result);
             return result;
         }
@@ -378,7 +383,7 @@ public:
         TableIndex entryKeyIndex;
         // The keyIndex and keySlot may be redundant here. Let's leave it for now
         // since the following OpenTable patch can get rid of most of index related info for us.
-        JSValue* entryKeySlot;
+        HeapSlot* entryKeySlot;
     };
     ALWAYS_INLINE static FindResult find(JSGlobalObject* globalObject, Storage& storage, JSValue key)
     {
@@ -403,9 +408,9 @@ public:
         JSValue keyIndexValue = get(storage, bucketIndex);
         while (!keyIndexValue.isEmpty()) {
             TableIndex entryKeyIndex = toNumber(keyIndexValue);
-            JSValue* entryKeySlot = slot(storage, entryKeyIndex);
+            HeapSlot* entryKeySlot = slot(storage, entryKeyIndex);
             // Fixme: Maybe we can compress the searching path by updating the chain with non-deleted entry.
-            if (!isDeleted(vm, *entryKeySlot) && areKeysEqual(globalObject, normalizedKey, *entryKeySlot))
+            if (!isDeleted(vm, entryKeySlot->get()) && areKeysEqual(globalObject, normalizedKey, entryKeySlot->get()))
                 return { normalizedKey, hash, bucketIndex, entryKeyIndex, entryKeySlot };
             keyIndexValue = get(storage, entryKeyIndex + ChainOffset);
         }

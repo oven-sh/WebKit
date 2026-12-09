@@ -51,6 +51,7 @@ namespace JSC {
 // thread acquired it to begin with.
 
 class CallFrame;
+class NumberBoxSpace;
 class VM;
 class JSGlobalObject;
 class JSLock;
@@ -168,6 +169,9 @@ private:
     uint32_t m_lastOwnerThread { 0 };
     VM* m_vm;
     AtomStringTable* m_entryAtomStringTable; 
+#if ENABLE(COMPRESSED_HEAP)
+    NumberBoxSpace* m_entryNumberBoxSpace { nullptr };
+#endif
 };
 
 } // namespace

@@ -39,6 +39,7 @@
 #include "JSCConfig.h"
 #include "JSCPtrTag.h"
 #include "LLIntData.h"
+#include "CompressedHeap.h"
 #include "MarkedBlockCage.h"
 #include "NativeCalleeRegistry.h"
 #include "Options.h"
@@ -115,6 +116,9 @@ void initializeWithOptionsCustomization(NOESCAPE const ScopedLambda<void()>& opt
                 g_jscConfig.arm64eHashPins.initializeAtStartup();
 #endif
             }
+#if ENABLE(COMPRESSED_HEAP)
+            CompressedHeap::initialize();
+#endif
             StructureAlignedMemoryAllocator::initializeStructureAddressSpace();
             static_cast<void>(MarkedBlockCage::initialize());
         }

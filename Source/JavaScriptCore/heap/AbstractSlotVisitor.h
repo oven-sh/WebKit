@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include <JavaScriptCore/HeapSlot.h>
 #include "CollectionScope.h"
 #include "JSCJSValue.h"
 #include "MarkStack.h"
@@ -157,6 +158,9 @@ public:
     ALWAYS_INLINE void appendValues(std::span<const WriteBarrier<Unknown, RawValueTraits<Unknown>>>);
     ALWAYS_INLINE void appendValues(const WriteBarrierBase<Unknown, RawValueTraits<Unknown>>*, size_t count);
     ALWAYS_INLINE void appendValuesHidden(const WriteBarrierBase<Unknown, RawValueTraits<Unknown>>*, size_t count);
+#if ENABLE(COMPRESSED_HEAP)
+    ALWAYS_INLINE void appendValuesHidden(const HeapSlot*, size_t count);
+#endif
 
     // These don't require you to prove that you have a WriteBarrier<>. That makes sense
     // for:

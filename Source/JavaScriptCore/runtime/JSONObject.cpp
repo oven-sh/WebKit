@@ -883,7 +883,7 @@ private:
     template<HasGap hasGap> void appendListedFields(JSObject&, std::span<const AOT::FieldAsProperty>);
     bool isMemberWrittenByItsFields(JSObject&);
     bool writeListedFieldsOfMember(Cursor&, JSObject&, std::span<const AOT::FieldAsProperty>, unsigned reservation);
-    void appendElementsInCompiledProgram(std::span<const WriteBarrier<Unknown>> elements);
+    void appendElementsInCompiledProgram(std::span<const HeapSlot> elements);
     enum class ArrayResult : uint8_t { No, Yes, Failed };
     ArrayResult writePrimitiveArray(Cursor&, JSArray&);
     bool isCompiledStructureKnown(const JSObject& object) const { return (m_compiledStructuresKnown & knowsCompiledStructure) && object.structureID().bits() == m_compiledStructureWithoutToJSON; }
@@ -891,9 +891,9 @@ private:
     template<HasGap hasGap> bool appendPreparedObjectKey(const PreparedProperty&, bool& wroteProperty, unsigned newLineAndIndent, unsigned valueCapacity, CharType*& out, unsigned& length, unsigned& capacity);
     template<HasGap hasGap, bool inlineNestedObjects> bool appendPreparedObjectImpl(JSObject&, unsigned structureSlot, CharType*& out, unsigned& length, unsigned& capacity);
     template<HasGap hasGap> void appendPreparedObject(JSObject&, unsigned structureSlot);
-    template<HasGap hasGap> void appendContiguousArray(std::span<const WriteBarrier<Unknown>> elements);
+    template<HasGap hasGap> void appendContiguousArray(std::span<const HeapSlot> elements);
 #if USE(BUN_JSC_ADDITIONS)
-    template<HasGap hasGap> void appendContiguousArrayThatStartsWithPrimitive(std::span<const WriteBarrier<Unknown>> elements);
+    template<HasGap hasGap> void appendContiguousArrayThatStartsWithPrimitive(std::span<const HeapSlot> elements);
 #endif
     template<HasGap hasGap> void appendUnpreparedObject(JSObject&, StructureID);
     String result();
@@ -1822,8 +1822,8 @@ ALWAYS_INLINE bool FastStringifier<CharType, bufferMode>::appendPreparedObjectIm
         return false;
 
     const unsigned newLineAndIndent = hasGap == HasGap::Yes ? newLineAndIndentSize() : 0;
-    const auto* objectStorage = std::bit_cast<const WriteBarrierBase<Unknown>*>(&object);
-    const auto* butterflyStorage = *std::bit_cast<const WriteBarrierBase<Unknown>* const*>(std::bit_cast<const char*>(&object) + JSObject::butterflyOffset());
+    const auto* objectStorage = std::bit_cast<const HeapSlotBase*>(&object);
+    const HeapSlotBase* butterflyStorage = *std::bit_cast<const HeapPtr<HeapSlotBase>*>(std::bit_cast<const char*>(&object) + JSObject::butterflyOffset());
     std::span<PreparedProperty> properties = std::span(m_preparedProperties).subspan(range.firstPropertyIndex, range.propertyCount);
 
     unsigned objectStart = length;
@@ -2022,7 +2022,7 @@ NEVER_INLINE void FastStringifier<CharType, bufferMode>::appendPreparedObject(JS
 // wrote it: by appendPreparedObject(), which neither takes m_isElementOfList nor reports the object to m_watchedLevels.
 template<typename CharType, BufferMode bufferMode>
 template<HasGap hasGap>
-NEVER_INLINE void FastStringifier<CharType, bufferMode>::appendContiguousArrayThatStartsWithPrimitive(std::span<const WriteBarrier<Unknown>> elements)
+NEVER_INLINE void FastStringifier<CharType, bufferMode>::appendContiguousArrayThatStartsWithPrimitive(std::span<const HeapSlot> elements)
 {
     ASSERT(!elements.empty());
     if (!hasRemainingCapacity()) [[unlikely]] {
@@ -2081,7 +2081,7 @@ NEVER_INLINE void FastStringifier<CharType, bufferMode>::appendContiguousArrayTh
 
 template<typename CharType, BufferMode bufferMode>
 template<HasGap hasGap>
-NEVER_INLINE void FastStringifier<CharType, bufferMode>::appendContiguousArray(std::span<const WriteBarrier<Unknown>> elements)
+NEVER_INLINE void FastStringifier<CharType, bufferMode>::appendContiguousArray(std::span<const HeapSlot> elements)
 {
     if (isStackExhausted()) [[unlikely]] {
 #if ENABLE(AOT)
@@ -3325,7 +3325,7 @@ struct ElementsWrittenBySlot {
 
 // Writes the elements after the first one, each preceded by a comma, as long as they have the same fields and key order as the known object. Nothing is written for the element at which it stops.
 template<bool fieldsArePlain>
-static NEVER_INLINE ElementsWrittenBySlot writeElementsBySlot(Latin1Character* next, const Latin1Character* limit, const WriteBarrier<Unknown>* elements, unsigned index, unsigned length, const JSObject& known, std::span<const AOT::FieldAsProperty> fields, size_t reservation)
+static NEVER_INLINE ElementsWrittenBySlot writeElementsBySlot(Latin1Character* next, const Latin1Character* limit, const HeapSlot* elements, unsigned index, unsigned length, const JSObject& known, std::span<const AOT::FieldAsProperty> fields, size_t reservation)
 {
     const AOT::FieldAsProperty* const first = fields.data();
     const AOT::FieldAsProperty* const end = first + fields.size();
@@ -3708,7 +3708,7 @@ NEVER_INLINE void FastStringifier<CharType, bufferMode>::appendListedFields(JSOb
 
 // An array's elements are mostly objects with the same Structure and key order, so what is known about one element holds for the next.
 template<typename CharType, BufferMode bufferMode>
-NEVER_INLINE void FastStringifier<CharType, bufferMode>::appendElementsInCompiledProgram(std::span<const WriteBarrier<Unknown>> elements)
+NEVER_INLINE void FastStringifier<CharType, bufferMode>::appendElementsInCompiledProgram(std::span<const HeapSlot> elements)
 {
     unsigned length = elements.size();
     if constexpr (growsBuffer) {

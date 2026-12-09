@@ -57,7 +57,7 @@ static ALWAYS_INLINE bool tryGrowAndShiftButterflyRight(JSObject* object, VM& vm
     unsigned oldVectorLength = butterfly->vectorLength();
 
     void* theBase = butterfly->base(0, propertyCapacity);
-    unsigned availableOldLength = isStorageInOwnCell(object, theBase) ? oldVectorLength : Butterfly::availableContiguousVectorLength(propertyCapacity, oldVectorLength);
+    unsigned availableOldLength = isStorageInOwnCell(object, theBase) ? oldVectorLength : Butterfly::availableContiguousVectorLength(structure->indexingType(), propertyCapacity, oldVectorLength);
     if (availableOldLength >= newLength)
         return false;
 
@@ -65,7 +65,7 @@ static ALWAYS_INLINE bool tryGrowAndShiftButterflyRight(JSObject* object, VM& vm
     if (canReallocInPlace)
         return false;
 
-    unsigned newVectorLength = Butterfly::optimalContiguousVectorLength(propertyCapacity, std::min<size_t>(nextLength(newLength), MAX_STORAGE_VECTOR_LENGTH));
+    unsigned newVectorLength = Butterfly::optimalContiguousVectorLength(structure->indexingType(), propertyCapacity, std::min<size_t>(nextLength(newLength), MAX_STORAGE_VECTOR_LENGTH));
 
     size_t newPayloadSize = newVectorLength * sizeof(ElementType);
 
@@ -77,7 +77,7 @@ static ALWAYS_INLINE bool tryGrowAndShiftButterflyRight(JSObject* object, VM& vm
         return false;
 
     // Copy property storage + indexing header (the "prefix" that lives before the array data).
-    size_t prefixSize = propertyCapacity * sizeof(EncodedJSValue) + sizeof(IndexingHeader);
+    size_t prefixSize = propertyCapacity * sizeof(HeapSlot) + sizeof(IndexingHeader);
     memcpy(newButterfly->base(0, propertyCapacity), theBase, prefixSize);
 
     ElementType* oldData = butterfly->indexingPayload<ElementType>();
@@ -120,10 +120,10 @@ Butterfly* JSArray::tryCreateUninitializedRestrictedButterfly(VM& vm, GCDeferral
             || hasDouble(indexingType)
             || hasContiguous(indexingType));
 
-        unsigned vectorLength = Butterfly::optimalContiguousVectorLength(outOfLineStorage, initialLength);
+        unsigned vectorLength = Butterfly::optimalContiguousVectorLength(indexingType, outOfLineStorage, initialLength);
         void* temp = vm.auxiliarySpace().allocate(
             vm,
-            Butterfly::totalSize(0, outOfLineStorage, true, vectorLength * sizeof(EncodedJSValue)),
+            Butterfly::totalSize(0, outOfLineStorage, true, vectorLength * elementSizeFor(indexingType)),
             deferralContext, AllocationFailureMode::ReturnNull);
         if (!temp) [[unlikely]]
             return nullptr;
@@ -479,11 +479,11 @@ bool JSArray::unshiftCountSlowCase(const AbstractLocker&, VM& vm, DeferGC&, bool
         ConcurrentJSLocker structureLock(allocatedNewStorage ? nullptr : &structure->lock());
         if (addToFront) {
             ASSERT(count + usedVectorLength <= newVectorLength);
-            gcSafeMemmove(newButterfly->arrayStorage()->m_vector + count, storage->m_vector, sizeof(JSValue) * usedVectorLength);
-            gcSafeMemmove(newButterfly->propertyStorage() - propertySize, butterfly->propertyStorage() - propertySize, sizeof(JSValue) * propertySize + sizeof(IndexingHeader) + ArrayStorage::sizeFor(0));
+            gcSafeMemmove(newButterfly->arrayStorage()->m_vector + count, storage->m_vector, sizeof(HeapSlot) * usedVectorLength);
+            gcSafeMemmove(newButterfly->propertyStorage() - propertySize, butterfly->propertyStorage() - propertySize, sizeof(HeapSlot) * propertySize + sizeof(IndexingHeader) + ArrayStorage::sizeFor(0));
 
             // We don't need to zero the pre-capacity for the concurrent GC because it is not available to use as property storage.
-            gcSafeZeroMemory(static_cast<JSValue*>(newButterfly->base(0, propertyCapacity)), (propertyCapacity - propertySize) * sizeof(JSValue));
+            gcSafeZeroMemory(static_cast<HeapSlot*>(newButterfly->base(0, propertyCapacity)), (propertyCapacity - propertySize) * sizeof(HeapSlot));
 
             if (allocatedNewStorage) {
                 // We will set the vectorLength to newVectorLength. We populated requiredVectorLength
@@ -492,8 +492,8 @@ bool JSArray::unshiftCountSlowCase(const AbstractLocker&, VM& vm, DeferGC&, bool
                     newButterfly->arrayStorage()->m_vector[i].clear();
             }
         } else if ((newAllocBase != butterfly->base(structure)) || (preCapacity != storage->m_indexBias)) {
-            gcSafeMemmove(newButterfly->propertyStorage() - propertyCapacity, butterfly->propertyStorage() - propertyCapacity, sizeof(JSValue) * propertyCapacity + sizeof(IndexingHeader) + ArrayStorage::sizeFor(0));
-            gcSafeMemmove(newButterfly->arrayStorage()->m_vector, storage->m_vector, sizeof(JSValue) * usedVectorLength);
+            gcSafeMemmove(newButterfly->propertyStorage() - propertyCapacity, butterfly->propertyStorage() - propertyCapacity, sizeof(HeapSlot) * propertyCapacity + sizeof(IndexingHeader) + ArrayStorage::sizeFor(0));
+            gcSafeMemmove(newButterfly->arrayStorage()->m_vector, storage->m_vector, sizeof(HeapSlot) * usedVectorLength);
             
             for (unsigned i = requiredVectorLength; i < newVectorLength; i++)
                 newButterfly->arrayStorage()->m_vector[i].clear();
@@ -562,7 +562,7 @@ bool JSArray::setLengthWithArrayStorage(JSGlobalObject* globalObject, unsigned n
         // Delete properties from the vector.
         unsigned usedVectorLength = std::min(length, storage->vectorLength());
         for (unsigned i = newLength; i < usedVectorLength; ++i) {
-            WriteBarrier<Unknown>& valueSlot = storage->m_vector[i];
+            HeapSlot& valueSlot = storage->m_vector[i];
             bool hadValue = !!valueSlot;
             valueSlot.clear();
             storage->m_numValuesInVector -= hadValue;
@@ -604,19 +604,22 @@ bool JSArray::fastFill(VM& vm, unsigned startIndex, unsigned endIndex, JSValue v
         std::fill(data + startIndex, data + endIndex, pattern);
 #endif
     } else if (nextType == ArrayWithInt32) {
-        auto* data = butterfly()->contiguous().data();
-        auto pattern = std::bit_cast<const WriteBarrier<Unknown>>(JSValue::encode(value));
+        auto* data = butterfly()->int32Slots();
+        Int32Slot pattern;
+        pattern.setWithoutWriteBarrier(value);
 #if OS(DARWIN)
-        memset_pattern8(data + startIndex, &pattern, sizeof(JSValue) * (endIndex - startIndex));
+        memset_pattern8(data + startIndex, &pattern, sizeof(HeapSlot) * (endIndex - startIndex));
 #else
         std::fill(data + startIndex, data + endIndex, pattern);
 #endif
         vm.writeBarrier(this);
     } else {
         // FIXME: https://bugs.webkit.org/show_bug.cgi?id=283786
+        HeapSlot pattern;
+        pattern.setWithoutWriteBarrier(value);
         auto contiguousStorage = butterfly()->contiguous();
         for (unsigned i = startIndex; i < endIndex; ++i)
-            contiguousStorage.at(this, i).setWithoutWriteBarrier(value);
+            contiguousStorage.at(this, i) = pattern;
         vm.writeBarrier(this);
     }
 
@@ -659,7 +662,7 @@ JSArray* JSArray::fastToReversed(JSGlobalObject* globalObject, uint64_t length)
         auto vectorLength = Butterfly::optimalContiguousVectorLength(resultStructure, length);
         void* memory = vm.auxiliarySpace().allocate(
             vm,
-            Butterfly::totalSize(0, 0, true, vectorLength * sizeof(EncodedJSValue)),
+            Butterfly::totalSize(0, 0, true, vectorLength * elementSizeFor(resultStructure->indexingType())),
             nullptr, AllocationFailureMode::ReturnNull);
         if (!memory) [[unlikely]]
             return nullptr;
@@ -676,7 +679,7 @@ JSArray* JSArray::fastToReversed(JSGlobalObject* globalObject, uint64_t length)
         } else if (hasInt32(indexingType)) {
             ASSERT(!containsHole(this->butterfly()->contiguous().data(), length));
             auto* sourceBuffer = this->butterfly()->contiguous().data();
-            auto* resultBuffer = butterfly->contiguous().data();
+            auto* resultBuffer = butterfly->int32Slots();
             copyArrayElements<ArrayFillMode::Empty, NeedsGCSafeOps::No>(resultBuffer, 0, sourceBuffer, 0, length, sourceType);
             std::reverse(resultBuffer, resultBuffer + length);
         } else {
@@ -711,7 +714,7 @@ JSArray* JSArray::fastToReversed(JSGlobalObject* globalObject, uint64_t length)
         JSArray* resultArray = JSArray::tryCreateUninitializedRestricted(scope, resultStructure, length);
         if (!resultArray) [[unlikely]]
             return nullptr;
-        gcSafeMemcpy(resultArray->butterfly()->contiguous().data(), this->butterfly()->arrayStorage()->m_vector, sizeof(JSValue) * static_cast<uint32_t>(length));
+        gcSafeMemcpy(resultArray->butterfly()->contiguous().data(), this->butterfly()->arrayStorage()->m_vector, sizeof(HeapSlot) * static_cast<uint32_t>(length));
         ASSERT(resultArray->butterfly()->publicLength() == length);
 
         auto data = resultArray->butterfly()->contiguous().data();
@@ -761,7 +764,7 @@ JSArray* JSArray::fastWith(JSGlobalObject* globalObject, uint32_t index, JSValue
         auto vectorLength = Butterfly::optimalContiguousVectorLength(resultStructure, length);
         void* memory = vm.auxiliarySpace().allocate(
             vm,
-            Butterfly::totalSize(0, 0, true, vectorLength * sizeof(EncodedJSValue)),
+            Butterfly::totalSize(0, 0, true, vectorLength * elementSizeFor(resultStructure->indexingType())),
             nullptr, AllocationFailureMode::ReturnNull);
         if (!memory) [[unlikely]]
             return nullptr;
@@ -783,7 +786,7 @@ JSArray* JSArray::fastWith(JSGlobalObject* globalObject, uint32_t index, JSValue
         } else if (hasInt32(indexingType)) {
             ASSERT(sourceType == ArrayWithInt32);
             auto* sourceBuffer = this->butterfly()->contiguous().data();
-            auto* resultBuffer = butterfly->contiguous().data();
+            auto* resultBuffer = butterfly->int32Slots();
             copyArrayElements<ArrayFillMode::Empty, NeedsGCSafeOps::No>(resultBuffer, 0, sourceBuffer, 0, length, sourceType);
             resultBuffer[index].setWithoutWriteBarrier(value);
         } else {
@@ -819,7 +822,7 @@ JSArray* JSArray::fastWith(JSGlobalObject* globalObject, uint32_t index, JSValue
         JSArray* resultArray = JSArray::tryCreateUninitializedRestricted(scope, resultStructure, length);
         if (!resultArray) [[unlikely]]
             return nullptr;
-        gcSafeMemcpy(resultArray->butterfly()->contiguous().data(), this->butterfly()->arrayStorage()->m_vector, sizeof(JSValue) * static_cast<uint32_t>(length));
+        gcSafeMemcpy(resultArray->butterfly()->contiguous().data(), this->butterfly()->arrayStorage()->m_vector, sizeof(HeapSlot) * static_cast<uint32_t>(length));
         ASSERT(resultArray->butterfly()->publicLength() == length);
 
         resultArray->butterfly()->contiguous().at(resultArray, index).setWithoutWriteBarrier(value);
@@ -860,7 +863,7 @@ std::optional<bool> JSArray::fastIncludes(JSGlobalObject* globalObject, JSValue 
             return false;
 
         EncodedJSValue encodedSearchElement = JSValue::encode(jsNumber(int32Value));
-        auto* result = WTF::find64(std::bit_cast<const uint64_t*>(data + index), encodedSearchElement, length - index);
+        auto* result = findElement(data + index, encodedSearchElement, length - index);
         return static_cast<bool>(result);
     }
     case ArrayWithContiguous: {
@@ -868,7 +871,7 @@ std::optional<bool> JSArray::fastIncludes(JSGlobalObject* globalObject, JSValue 
         auto data = butterfly.contiguous().data();
 
         if (searchElement.isObject()) {
-            auto* result = std::bit_cast<const WriteBarrier<Unknown>*>(WTF::find64(std::bit_cast<const uint64_t*>(data + index), JSValue::encode(searchElement), length - index));
+            auto* result = findElement(data + index, JSValue::encode(searchElement), length - index);
             if (result)
                 return true;
             return false;
@@ -938,14 +941,14 @@ bool JSArray::fastCopyWithin(JSGlobalObject* globalObject, uint64_t from64, uint
         RELEASE_ASSERT(butterfly->vectorLength() >= length);
 
         auto data = butterfly->contiguousInt32().data();
-        std::span<WriteBarrier<Unknown>> destination { data + to, count };
-        std::span<const WriteBarrier<Unknown>> source { data + from, count };
+        std::span<HeapSlot> destination { data + to, count };
+        std::span<const HeapSlot> source { data + from, count };
 
         if (type == ArrayWithInt32)
             memmoveSpan(destination, source);
         else {
             ASSERT(type == ArrayWithContiguous);
-            gcSafeMemmove(destination.data(), source.data(), count * sizeof(JSValue));
+            gcSafeMemmove(destination.data(), source.data(), count * sizeof(HeapSlot));
             vm.writeBarrier(this);
         }
         return true;
@@ -973,7 +976,7 @@ bool JSArray::fastCopyWithin(JSGlobalObject* globalObject, uint64_t from64, uint
         ASSERT(!globalObject->isHavingABadTime());
 
         auto vector = this->butterfly()->arrayStorage()->m_vector;
-        gcSafeMemmove(vector + to, vector + from, count * sizeof(JSValue));
+        gcSafeMemmove(vector + to, vector + from, count * sizeof(HeapSlot));
         vm.writeBarrier(this);
 
         return true;
@@ -1021,7 +1024,7 @@ JSArray* JSArray::fastToSpliced(JSGlobalObject* globalObject, CallFrame* callFra
         auto vectorLength = Butterfly::optimalContiguousVectorLength(resultStructure, newLength);
         void* memory = vm.auxiliarySpace().allocate(
             vm,
-            Butterfly::totalSize(0, 0, true, vectorLength * sizeof(EncodedJSValue)),
+            Butterfly::totalSize(0, 0, true, vectorLength * elementSizeFor(resultStructure->indexingType())),
             nullptr, AllocationFailureMode::ReturnNull);
         if (!memory) [[unlikely]]
             return nullptr;
@@ -1053,6 +1056,12 @@ JSArray* JSArray::fastToSpliced(JSGlobalObject* globalObject, CallFrame* callFra
                 copyArraySuffixElements(resultBuffer, sourceButterfly->contiguousDouble().data());
             else
                 copyArraySuffixElements(resultBuffer, sourceButterfly->contiguous().data());
+        } else if (isHeapCompressed && hasInt32(resultIndexingType)) {
+            auto* resultBuffer = resultButterfly->int32Slots();
+            copyArrayPrefixElements(resultBuffer, sourceButterfly->int32Slots());
+            for (uint64_t i = 0; i < insertCount; ++i)
+                resultBuffer[start + i].setWithoutWriteBarrier(callFrame->uncheckedArgument(i + 2));
+            copyArraySuffixElements(resultBuffer, sourceButterfly->int32Slots());
         } else if (hasInt32(resultIndexingType) || hasContiguous(resultIndexingType)) {
             auto* resultBuffer = resultButterfly->contiguous().data();
             if (sourceType == ArrayWithDouble)
@@ -1103,7 +1112,7 @@ bool JSArray::fastSplice(JSGlobalObject* globalObject, uint64_t length, uint64_t
 
     if (type == ArrayWithInt32) {
         for (EncodedJSValue item : items) {
-            if (!JSValue::decode(item).isInt32())
+            if (!fitsInt32Shape(JSValue::decode(item)))
                 return false;
         }
     } else if (type == ArrayWithDouble) {
@@ -1142,9 +1151,9 @@ bool JSArray::fastSplice(JSGlobalObject* globalObject, uint64_t length, uint64_t
         for (EncodedJSValue item : items)
             *data++ = JSValue::decode(item).asNumber();
     } else if (type == ArrayWithInt32)
-        memcpy(butterfly->contiguous().data() + start, std::bit_cast<const WriteBarrier<Unknown>*>(items.data()), sizeof(JSValue) * items.size());
+        copyValuesToElements(vm, this, butterfly->contiguous().data() + start, items);
     else {
-        gcSafeMemcpy(butterfly->contiguous().data() + start, std::bit_cast<const WriteBarrier<Unknown>*>(items.data()), sizeof(JSValue) * items.size());
+        copyValuesToElements(vm, this, butterfly->contiguous().data() + start, items);
         vm.writeBarrier(this);
     }
     return true;
@@ -1232,6 +1241,7 @@ bool JSArray::appendMemcpy(JSGlobalObject* globalObject, VM& vm, unsigned startI
             ASSERT(copyType == ArrayWithUndecided);
             return true;
         }
+        type = copyType;
     } else if (type != copyType)
         return false;
 
@@ -1271,9 +1281,9 @@ bool JSArray::appendMemcpy(JSGlobalObject* globalObject, VM& vm, unsigned startI
         for (EncodedJSValue encodedDouble : values)
             data[index++] = JSValue::decode(encodedDouble).asNumber();
     } else if (type == ArrayWithInt32)
-        memcpy(butterfly()->contiguous().data() + startIndex, std::bit_cast<const WriteBarrier<Unknown>*>(values.data()), sizeof(JSValue) * values.size());
+        copyValuesToElements(vm, this, butterfly()->contiguous().data() + startIndex, values);
     else {
-        gcSafeMemcpy(butterfly()->contiguous().data() + startIndex, std::bit_cast<const WriteBarrier<Unknown>*>(values.data()), sizeof(JSValue) * values.size());
+        copyValuesToElements(vm, this, butterfly()->contiguous().data() + startIndex, values);
         vm.writeBarrier(this);
     }
 
@@ -1351,6 +1361,7 @@ bool JSArray::appendMemcpy(JSGlobalObject* globalObject, VM& vm, unsigned startI
             ASSERT(copyType == ArrayWithUndecided);
             return true;
         }
+        type = copyType;
     } else if (type != copyType)
         return false;
 
@@ -1386,9 +1397,11 @@ bool JSArray::appendMemcpy(JSGlobalObject* globalObject, VM& vm, unsigned startI
         // Double array storage do not need to be safe against GC since they are not scanned.
         memcpy(butterfly()->contiguousDouble().data() + startIndex, otherArray->butterfly()->contiguousDouble().data(), sizeof(double) * otherLength);
     } else if (type == ArrayWithInt32)
-        memcpy(butterfly()->contiguous().data() + startIndex, otherArray->butterfly()->contiguous().data(), sizeof(JSValue) * otherLength);
+        memcpy(butterfly()->contiguous().data() + startIndex, otherArray->butterfly()->contiguous().data(), sizeof(HeapSlot) * otherLength);
+    else if (isHeapCompressed && otherType == ArrayWithInt32)
+        copyArrayElements<ArrayFillMode::Empty, NeedsGCSafeOps::Yes>(butterfly()->contiguous().data(), startIndex, otherArray->butterfly()->int32Slots(), 0, otherLength, otherType);
     else {
-        gcSafeMemcpy(butterfly()->contiguous().data() + startIndex, otherArray->butterfly()->contiguous().data(), sizeof(JSValue) * otherLength);
+        gcSafeMemcpy(butterfly()->contiguous().data() + startIndex, otherArray->butterfly()->contiguous().data(), sizeof(HeapSlot) * otherLength);
         vm.writeBarrier(this);
     }
 
@@ -1461,7 +1474,7 @@ bool JSArray::setLength(JSGlobalObject* globalObject, unsigned newLength, bool t
             for (unsigned i = butterfly->publicLength(); i-- > newLength;)
                 butterfly->contiguousDouble().at(this, i) = PNaN;
         } else if (indexingType() == ArrayWithContiguous)
-            gcSafeZeroMemory(butterfly->contiguous().data() + newLength, lengthToClear * sizeof(JSValue));
+            gcSafeZeroMemory(butterfly->contiguous().data() + newLength, lengthToClear * sizeof(HeapSlot));
         else {
             for (unsigned i = butterfly->publicLength(); i-- > newLength;)
                 butterfly->contiguous().at(this, i).clear();
@@ -1555,7 +1568,7 @@ JSValue JSArray::pop(JSGlobalObject* globalObject)
 
         unsigned index = length - 1;
         if (index < storage->vectorLength()) {
-            WriteBarrier<Unknown>& valueSlot = storage->m_vector[index];
+            HeapSlot& valueSlot = storage->m_vector[index];
             if (valueSlot) {
                 --storage->m_numValuesInVector;
                 JSValue element = valueSlot.get();
@@ -1628,9 +1641,9 @@ JSValue JSArray::fastShift(VM& vm)
             if (holesMustForwardToPrototype()) [[unlikely]]
                 return { };
             if (indexingType == ArrayWithInt32)
-                memmove(butterfly->contiguous().data(), butterfly->contiguous().data() + 1, sizeof(JSValue) * moveCount);
+                memmove(butterfly->contiguous().data(), butterfly->contiguous().data() + 1, sizeof(HeapSlot) * moveCount);
             else
-                gcSafeMemmove(butterfly->contiguous().data(), butterfly->contiguous().data() + 1, sizeof(JSValue) * moveCount);
+                gcSafeMemmove(butterfly->contiguous().data(), butterfly->contiguous().data() + 1, sizeof(HeapSlot) * moveCount);
         }
         butterfly->contiguous().at(this, moveCount).clear();
         butterfly->setPublicLength(moveCount);
@@ -1694,19 +1707,19 @@ JSValue JSArray::fastUnshift(VM& vm, JSValue value)
         if (length > shiftThreshold && vm.arrayStoragePolicy() == ArrayStoragePolicy::KeepsDenseArraysDense) [[unlikely]]
             return { };
 
-        if (indexingType == ArrayWithInt32 && !value.isInt32()) [[unlikely]]
+        if (indexingType == ArrayWithInt32 && !fitsInt32Shape(value)) [[unlikely]]
             return { };
 
         if (length) {
             if (holesMustForwardToPrototype()) [[unlikely]]
                 return { };
             auto data = butterfly->contiguous().data();
-            std::span<WriteBarrier<Unknown>> destination { data + 1, length };
-            std::span<const WriteBarrier<Unknown>> source { data, length };
+            std::span<HeapSlot> destination { data + 1, length };
+            std::span<const HeapSlot> source { data, length };
             if (indexingType == ArrayWithInt32)
                 memmoveSpan(destination, source);
             else
-                gcSafeMemmove(destination.data(), source.data(), sizeof(JSValue) * length);
+                gcSafeMemmove(destination.data(), source.data(), sizeof(HeapSlot) * length);
         }
         butterfly->contiguous().at(this, 0).setWithoutWriteBarrier(value);
         butterfly->setPublicLength(length + 1);
@@ -1804,7 +1817,7 @@ JSArray* JSArray::fastSlice(JSGlobalObject* globalObject, JSObject* source, uint
         ASSERT(!resultStructure->outOfLineCapacity()); // JSArray's initial Structure should not have any properties.
         uint32_t initialLength = static_cast<uint32_t>(count);
         unsigned vectorLength = Butterfly::optimalContiguousVectorLength(resultStructure, initialLength);
-        void* memory = vm.auxiliarySpace().allocate(vm, Butterfly::totalSize(0, 0, true, vectorLength * sizeof(EncodedJSValue)), nullptr, AllocationFailureMode::ReturnNull);
+        void* memory = vm.auxiliarySpace().allocate(vm, Butterfly::totalSize(0, 0, true, vectorLength * elementSizeFor(resultStructure->indexingType())), nullptr, AllocationFailureMode::ReturnNull);
         if (!memory) [[unlikely]]
             return nullptr;
 
@@ -1812,7 +1825,8 @@ JSArray* JSArray::fastSlice(JSGlobalObject* globalObject, JSObject* source, uint
         butterfly->setVectorLength(vectorLength);
         butterfly->setPublicLength(initialLength);
         // We initialize Butterfly first before setting it to JSArray. In that case, butterfly is not scannoed so that we can safely use memcpy here.
-        memcpy(butterfly->contiguous().data(), source->butterfly()->contiguous().data() + startIndex, sizeof(JSValue) * initialLength);
+        size_t elementSize = elementSizeFor(resultStructure->indexingType());
+        memcpy(butterfly->pointer(), source->butterfly()->pointer() + startIndex * elementSize, elementSize * initialLength);
 
         Butterfly::clearRange(indexingType, butterfly, initialLength, vectorLength);
         return createWithButterfly(vm, nullptr, resultStructure, butterfly);
@@ -1833,7 +1847,7 @@ JSArray* JSArray::fastSlice(JSGlobalObject* globalObject, JSObject* source, uint
         JSArray* resultArray = JSArray::tryCreateUninitializedRestricted(scope, resultStructure, static_cast<uint32_t>(count));
         if (!resultArray) [[unlikely]]
             return nullptr;
-        gcSafeMemcpy(resultArray->butterfly()->contiguous().data(), source->butterfly()->arrayStorage()->m_vector + startIndex, sizeof(JSValue) * static_cast<uint32_t>(count));
+        gcSafeMemcpy(resultArray->butterfly()->contiguous().data(), source->butterfly()->arrayStorage()->m_vector + startIndex, sizeof(HeapSlot) * static_cast<uint32_t>(count));
         ASSERT(resultArray->butterfly()->publicLength() == count);
         return resultArray;
     }
@@ -1897,7 +1911,7 @@ bool JSArray::shiftCountWithArrayStorage(VM& vm, unsigned startIndex, unsigned c
             RELEASE_ASSERT(count + startIndex <= vectorLength);
             gcSafeMemmove(storage->m_vector + count,
                 storage->m_vector,
-                sizeof(JSValue) * startIndex);
+                sizeof(HeapSlot) * startIndex);
         }
         {
             // When moving Butterfly's head to adjust property-storage, we must take a structure lock.
@@ -1921,7 +1935,7 @@ bool JSArray::shiftCountWithArrayStorage(VM& vm, unsigned startIndex, unsigned c
         // of elements after the shift region, so we move the elements after the shift region to the left.
         gcSafeMemmove(storage->m_vector + startIndex,
             storage->m_vector + firstIndexAfterShiftRegion,
-            sizeof(JSValue) * numElementsAfterShiftRegion);
+            sizeof(HeapSlot) * numElementsAfterShiftRegion);
 
         // Clear the slots of the elements we just moved.
         unsigned startOfEmptyVectorTail = usedVectorLength - count;
@@ -1953,12 +1967,12 @@ bool JSArray::shiftCountWithAnyIndexingType(JSGlobalObject* globalObject, unsign
         RELEASE_ASSERT(count <= oldLength && startIndex <= oldLength - count);
         unsigned behind = oldLength - (startIndex + count);
         if (behind >= MIN_SPARSE_ARRAY_INDEX && startIndex < behind && !holesMustForwardToPrototype()) {
-            WriteBarrier<Unknown>* elements = butterfly->contiguous().data();
+            HeapSlot* elements = butterfly->contiguous().data();
             if (indexingType == ArrayWithContiguous) {
-                gcSafeMemmove(elements + count, elements, sizeof(JSValue) * startIndex);
+                gcSafeMemmove(elements + count, elements, sizeof(HeapSlot) * startIndex);
                 vm.writeBarrier(this);
             } else
-                memmove(static_cast<void*>(elements + count), static_cast<const void*>(elements), sizeof(JSValue) * startIndex);
+                memmove(static_cast<void*>(elements + count * heapSlotsPerElement(indexingType)), static_cast<const void*>(elements), elementSizeFor(indexingType) * startIndex);
             startIndex = 0;
         }
     }
@@ -1996,15 +2010,15 @@ bool JSArray::shiftCountWithAnyIndexingType(JSGlobalObject* globalObject, unsign
             if (holesMustForwardToPrototype() && containsHole(butterfly->contiguous().data() + startIndex + count, moveCount)) [[unlikely]]
                 return false;
             if (indexingType == ArrayWithContiguous)
-                gcSafeMemmove(butterfly->contiguous().data() + startIndex, butterfly->contiguous().data() + startIndex + count, sizeof(JSValue) * moveCount);
+                gcSafeMemmove(butterfly->contiguous().data() + startIndex, butterfly->contiguous().data() + startIndex + count, sizeof(HeapSlot) * moveCount);
             else
-                memmove(butterfly->contiguous().data() + startIndex, butterfly->contiguous().data() + startIndex + count, sizeof(JSValue) * moveCount);
+                memmove(butterfly->contiguous().data() + startIndex, butterfly->contiguous().data() + startIndex + count, sizeof(HeapSlot) * moveCount);
         }
 
         if (indexingType == ArrayWithContiguous)
-            gcSafeZeroMemory(butterfly->contiguous().data() + end, count * sizeof(JSValue));
+            gcSafeZeroMemory(butterfly->contiguous().data() + end, count * sizeof(HeapSlot));
         else
-            memset(static_cast<void*>(butterfly->contiguous().data() + end), 0, count * sizeof(JSValue));
+            memset(static_cast<void*>(butterfly->contiguous().data() + end), 0, count * sizeof(HeapSlot));
 
         butterfly->setPublicLength(oldLength - count);
 
@@ -2105,13 +2119,13 @@ bool JSArray::unshiftCountWithArrayStorage(JSGlobalObject* globalObject, unsigne
         return true;
     }
 
-    WriteBarrier<Unknown>* vector = storage->m_vector;
+    HeapSlot* vector = storage->m_vector;
 
     if (startIndex) {
         if (moveFront)
-            gcSafeMemmove(vector, vector + count, startIndex * sizeof(JSValue));
+            gcSafeMemmove(vector, vector + count, startIndex * sizeof(HeapSlot));
         else if (length - startIndex)
-            gcSafeMemmove(vector + startIndex + count, vector + startIndex, (length - startIndex) * sizeof(JSValue));
+            gcSafeMemmove(vector + startIndex + count, vector + startIndex, (length - startIndex) * sizeof(HeapSlot));
     }
 
     for (unsigned i = 0; i < count; i++)
@@ -2139,12 +2153,12 @@ bool JSArray::unshiftCountWithAnyIndexingType(JSGlobalObject* globalObject, unsi
         RELEASE_ASSERT(startIndex <= oldLength);
         unsigned behind = oldLength - startIndex;
         if (behind >= MIN_SPARSE_ARRAY_INDEX && startIndex < behind && count <= MAX_STORAGE_VECTOR_LENGTH - oldLength && !holesMustForwardToPrototype() && tryMoveElementsStartBackward(vm, count)) {
-            WriteBarrier<Unknown>* elements = this->butterfly()->contiguous().data();
+            HeapSlot* elements = this->butterfly()->contiguous().data();
             if (type == ArrayWithContiguous) {
-                gcSafeMemmove(elements, elements + count, sizeof(JSValue) * startIndex);
+                gcSafeMemmove(elements, elements + count, sizeof(HeapSlot) * startIndex);
                 vm.writeBarrier(this);
             } else
-                memmove(static_cast<void*>(elements), static_cast<const void*>(elements + count), sizeof(JSValue) * startIndex);
+                memmove(static_cast<void*>(elements), static_cast<const void*>(elements + count * heapSlotsPerElement(type)), elementSizeFor(type) * startIndex);
             return true;
         }
     }
@@ -2190,7 +2204,7 @@ bool JSArray::unshiftCountWithAnyIndexingType(JSGlobalObject* globalObject, unsi
             return false;
 
         if (newLength > butterfly->vectorLength()) {
-            if (tryGrowAndShiftButterflyRight<WriteBarrier<Unknown>>(this, vm, butterfly, oldLength, newLength, startIndex, count))
+            if (tryGrowAndShiftButterflyRight<HeapSlot>(this, vm, butterfly, oldLength, newLength, startIndex, count))
                 return true;
         }
 
@@ -2201,7 +2215,7 @@ bool JSArray::unshiftCountWithAnyIndexingType(JSGlobalObject* globalObject, unsi
         butterfly = this->butterfly();
 
         if (moveCount)
-            gcSafeMemmove(butterfly->contiguous().data() + startIndex + count, butterfly->contiguous().data() + startIndex, moveCount * sizeof(EncodedJSValue));
+            gcSafeMemmove(butterfly->contiguous().data() + startIndex + count, butterfly->contiguous().data() + startIndex, moveCount * sizeof(HeapSlot));
 
         // Our memmoving of values around in the array could have concealed some of them from
         // the collector. Let's make sure that the collector scans this object again.
@@ -2287,7 +2301,7 @@ void JSArray::fillArgList(JSGlobalObject* globalObject, MarkedArgumentBuffer& ar
 
     unsigned i = 0;
     unsigned vectorEnd;
-    WriteBarrier<Unknown>* vector;
+    HeapSlot* vector;
 
     Butterfly* butterfly = this->butterfly();
 
@@ -2338,10 +2352,10 @@ void JSArray::fillArgList(JSGlobalObject* globalObject, MarkedArgumentBuffer& ar
     }
 
     for (; i < vectorEnd; ++i) {
-        WriteBarrier<Unknown>& v = vector[i];
+        HeapSlot& v = vector[i];
         if (!v)
             break;
-        args.append(v.get());
+        args.append(getElement(indexingType(), v));
     }
 
     // FIXME: What prevents this from being called with a RuntimeArray? The length function will always return 0 in that case.
@@ -2376,7 +2390,7 @@ void JSArray::copyToArguments(JSGlobalObject* globalObject, JSValue* firstElemen
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     unsigned i = offset;
-    WriteBarrier<Unknown>* vector;
+    HeapSlot* vector;
     unsigned vectorEnd;
     length += offset; // We like to think of the length as being our length, rather than the output length.
 
@@ -2431,10 +2445,10 @@ void JSArray::copyToArguments(JSGlobalObject* globalObject, JSValue* firstElemen
     }
     
     for (; i < vectorEnd; ++i) {
-        WriteBarrier<Unknown>& v = vector[i];
+        HeapSlot& v = vector[i];
         if (!v)
             break;
-        firstElementDest[i - offset] = v.get();
+        firstElementDest[i - offset] = getElement(indexingType(), v);
     }
     
     if (i < length && canDoFastIndexedAccess())
@@ -2640,7 +2654,7 @@ JSArray* tryCloneArrayFromFast(JSGlobalObject* globalObject, JSValue arrayValue)
         return { };
 
     ASSERT(!resultStructure->outOfLineCapacity());
-    void* memory = vm.auxiliarySpace().allocate(vm, Butterfly::totalSize(0, 0, true, vectorLength * sizeof(EncodedJSValue)), nullptr, AllocationFailureMode::ReturnNull);
+    void* memory = vm.auxiliarySpace().allocate(vm, Butterfly::totalSize(0, 0, true, vectorLength * elementSizeFor(resultStructure->indexingType())), nullptr, AllocationFailureMode::ReturnNull);
     if (!memory) [[unlikely]] {
         throwOutOfMemoryError(globalObject, scope);
         return { };
@@ -2666,7 +2680,7 @@ JSArray* tryCloneArrayFromFast(JSGlobalObject* globalObject, JSValue arrayValue)
     }
     case ArrayWithInt32: {
         ASSERT(sourceType == ArrayWithInt32);
-        auto* buffer = resultButterfly->contiguous().data();
+        auto* buffer = resultButterfly->int32Slots();
         copyArrayElements<ArrayFillMode::Empty, NeedsGCSafeOps::No>(buffer, 0, butterfly->contiguous().data(), 0, resultSize, ArrayWithInt32);
         break;
     }
@@ -2707,7 +2721,7 @@ static uint64_t calculateFlattenedLength(JSGlobalObject* globalObject, JSArray* 
     IndexingType sourceType = sourceArray->indexingType();
     switch (sourceType) {
     case ArrayWithInt32: {
-        auto* sourceBuffer = sourceArray->butterfly()->contiguous().data();
+        auto* sourceBuffer = sourceArray->butterfly()->int32Slots();
         for (uint64_t i = 0; i < sourceLength; ++i) {
             JSValue element = sourceBuffer[i].get();
             if (!element) [[unlikely]]
@@ -2798,7 +2812,7 @@ ALWAYS_INLINE JSArray* JSArray::fastFlatForNoHoles(JSGlobalObject* globalObject,
 
     void* memory = vm.auxiliarySpace().allocate(
         vm,
-        Butterfly::totalSize(0, 0, true, vectorLength * sizeof(EncodedJSValue)),
+        Butterfly::totalSize(0, 0, true, vectorLength * elementSizeFor(resultStructure->indexingType())),
         nullptr, AllocationFailureMode::ReturnNull);
     if (!memory) [[unlikely]]
         return nullptr;
@@ -2812,7 +2826,7 @@ ALWAYS_INLINE JSArray* JSArray::fastFlatForNoHoles(JSGlobalObject* globalObject,
         auto* sourceBuffer = this->butterfly()->contiguousDouble().data();
         copyArrayElements<ArrayFillMode::Empty, NeedsGCSafeOps::No>(resultBuffer, 0, sourceBuffer, 0, length, sourceType);
     } else {
-        auto* resultBuffer = butterfly->contiguousInt32().data();
+        auto* resultBuffer = butterfly->int32Slots();
         auto* sourceBuffer = this->butterfly()->contiguousInt32().data();
         copyArrayElements<ArrayFillMode::Empty, NeedsGCSafeOps::No>(resultBuffer, 0, sourceBuffer, 0, length, sourceType);
     }
@@ -2837,7 +2851,7 @@ static uint64_t fastFlatIntoBuffer(JSGlobalObject* globalObject, T* resultBuffer
     uint64_t resultIndex = startIndex;
     switch (sourceType) {
     case ArrayWithInt32: {
-        auto* sourceBuffer = sourceArray->butterfly()->contiguous().data();
+        auto* sourceBuffer = sourceArray->butterfly()->int32Slots();
         for (uint64_t i = 0; i < sourceLength; ++i) {
             if (resultIndex >= vectorLength) [[unlikely]]
                 return std::numeric_limits<uint64_t>::max();
@@ -2954,7 +2968,7 @@ JSArray* JSArray::fastFlat(JSGlobalObject* globalObject, uint64_t depth, uint64_
 
         void* memory = vm.auxiliarySpace().allocate(
             vm,
-            Butterfly::totalSize(0, 0, true, vectorLength * sizeof(EncodedJSValue)),
+            Butterfly::totalSize(0, 0, true, vectorLength * elementSizeFor(resultStructure->indexingType())),
             nullptr, AllocationFailureMode::ReturnNull);
         if (!memory) [[unlikely]]
             return nullptr;
@@ -2966,6 +2980,9 @@ JSArray* JSArray::fastFlat(JSGlobalObject* globalObject, uint64_t depth, uint64_
         uint64_t resultIndex = 0;
         if (indexingType == ArrayWithDouble) {
             auto* resultBuffer = butterfly->contiguousDouble().data();
+            resultIndex = fastFlatIntoBuffer(globalObject, resultBuffer, 0, this, length, depth, vectorLength);
+        } else if (isHeapCompressed && hasInt32(resultStructure->indexingType())) {
+            auto* resultBuffer = butterfly->int32Slots();
             resultIndex = fastFlatIntoBuffer(globalObject, resultBuffer, 0, this, length, depth, vectorLength);
         } else {
             auto* resultBuffer = butterfly->contiguous().data();

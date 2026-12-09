@@ -86,7 +86,7 @@ private:
                 auto smallIndex = jit->branch32(MacroAssembler::Below, m_propertyGPR, MacroAssembler::TrustedImm32(MIN_SPARSE_ARRAY_INDEX));
                 jit->load8(MacroAssembler::Address(m_baseGPR, JSCell::indexingTypeAndMiscOffset()), m_tempGPR);
                 sparseIndex.append(jit->branchTest32(MacroAssembler::Zero, m_tempGPR, MacroAssembler::TrustedImm32(IndexingShapeMask)));
-                jit->loadPtr(MacroAssembler::Address(m_baseGPR, JSObject::butterflyOffset()), m_tempGPR);
+                jit->loadHeapPtr(MacroAssembler::Address(m_baseGPR, JSObject::butterflyOffset()), m_tempGPR);
                 sparseIndex.append(jit->branch32(MacroAssembler::AboveOrEqual, m_propertyGPR, MacroAssembler::Address(m_tempGPR, Butterfly::offsetOfVectorLength())));
                 smallIndex.link(jit);
                 m_badPropertyJump.fill(jit, sparseIndex);

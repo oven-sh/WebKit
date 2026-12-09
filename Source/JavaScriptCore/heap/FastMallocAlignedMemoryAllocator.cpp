@@ -27,6 +27,7 @@
 #include "FastMallocAlignedMemoryAllocator.h"
 
 #include "AOTRuntimeHooks.h"
+#include "CompressedHeap.h"
 #include "MarkedBlock.h"
 #include "Options.h"
 #include "VM.h"
@@ -110,7 +111,11 @@ void* tryAllocateBlock()
 {
     if (s_allocationFailsForTesting.load(std::memory_order_relaxed)) [[unlikely]]
         return nullptr;
+#if ENABLE(COMPRESSED_HEAP)
+    return CompressedHeap::tryAllocate(MarkedBlock::blockSize, MarkedBlock::blockSize);
+#else
     return tryFastCompactAlignedMalloc(MarkedBlock::blockSize, MarkedBlock::blockSize);
+#endif
 }
 
 // The first store into a freshly allocated MarkedBlock takes a write fault, and a heap that is
@@ -223,7 +228,11 @@ private:
             // fastFree does not reach back into this lock, so it is safe to call with it held.
             m_provider.m_phase = Phase::Stopped;
             for (void* block : std::exchange(m_provider.m_blocks, { }))
+#if ENABLE(COMPRESSED_HEAP)
+                CompressedHeap::free(block);
+#else
                 fastFree(block);
+#endif
         }
 
     private:
@@ -375,7 +384,11 @@ void* FastMallocAlignedMemoryAllocator::tryAllocateAlignedMemory(size_t alignmen
             return block;
     }
 
+#if ENABLE(COMPRESSED_HEAP)
+    return CompressedHeap::tryAllocate(alignment, size);
+#else
     return tryFastCompactAlignedMalloc(alignment, size);
+#endif
 #endif
 }
 
@@ -390,7 +403,11 @@ void FastMallocAlignedMemoryAllocator::freeAlignedMemory(void* basePtr)
         return;
     }
 #endif
+#if ENABLE(COMPRESSED_HEAP)
+    CompressedHeap::free(basePtr);
+#else
     fastFree(basePtr);
+#endif
 #endif
 }
 
@@ -404,7 +421,11 @@ void* FastMallocAlignedMemoryAllocator::tryAllocateMemory(size_t size)
 #if ENABLE(MALLOC_HEAP_BREAKDOWN)
     return m_heap.malloc(size);
 #else
+#if ENABLE(COMPRESSED_HEAP)
+    return CompressedHeap::tryAllocate(sizeof(uint64_t), size);
+#else
     return FastCompactMalloc::tryMalloc(size);
+#endif
 #endif
 }
 
@@ -413,7 +434,11 @@ void FastMallocAlignedMemoryAllocator::freeMemory(void* pointer)
 #if ENABLE(MALLOC_HEAP_BREAKDOWN)
     return m_heap.free(pointer);
 #else
+#if ENABLE(COMPRESSED_HEAP)
+    CompressedHeap::free(pointer);
+#else
     FastCompactMalloc::free(pointer);
+#endif
 #endif
 }
 
@@ -422,7 +447,11 @@ void* FastMallocAlignedMemoryAllocator::tryReallocateMemory(void* pointer, size_
 #if ENABLE(MALLOC_HEAP_BREAKDOWN)
     return m_heap.realloc(pointer, size);
 #else
+#if ENABLE(COMPRESSED_HEAP)
+    return CompressedHeap::tryReallocateLargeButterfly(pointer, size);
+#else
     return FastCompactMalloc::tryRealloc(pointer, size);
+#endif
 #endif
 }
 

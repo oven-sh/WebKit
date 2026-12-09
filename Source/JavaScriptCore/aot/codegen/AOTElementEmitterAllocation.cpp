@@ -520,7 +520,7 @@ CellPointer ArrayAllocationEmitter::newLiteralAtSite(const ValueContext& value, 
 
 CellPointer ArrayAllocationEmitter::allocateArrayCell(Integer header, Pointer butterfly, LBasicBlock slowPath)
 {
-    static_assert(sizeof(JSArray) <= MarkedSpace::preciseCutoff && !(sizeof(JSArray) % MarkedSpace::sizeStep));
+    STATIC_ASSERT_UNCOMPRESSED_LAYOUT(sizeof(JSArray) <= MarkedSpace::preciseCutoff && !(sizeof(JSArray) % MarkedSpace::sizeStep));
     CellAllocationEmitter& cells = emitter<CellAllocationEmitter>();
     CellPointer array = cells.allocateHeapCell(loadImmutablePointer(AOT_INSTANCE_PREFIX_OFFSET(arrayAllocator)), sizeof(JSArray), slowPath);
     {

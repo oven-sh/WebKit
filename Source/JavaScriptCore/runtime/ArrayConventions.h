@@ -77,9 +77,9 @@ static_assert(MAX_STORAGE_VECTOR_INDEX <= MAX_ARRAY_INDEX, "MAX_STORAGE_VECTOR_I
 
 // The value BASE_XXX_VECTOR_LEN is the minimum number of vector elements we'll allocate
 // for an array that was created with a specified length (e.g. a = new Array(123))
-#define BASE_CONTIGUOUS_VECTOR_LEN 3U
+#define BASE_CONTIGUOUS_VECTOR_LEN (JSC::isHeapCompressed ? 2U : 3U)
 #define BASE_CONTIGUOUS_VECTOR_LEN_EMPTY 5U
-#define BASE_CONTIGUOUS_VECTOR_LEN_MIN 3U
+#define BASE_CONTIGUOUS_VECTOR_LEN_MIN (JSC::isHeapCompressed ? 2U : 3U)
 #define BASE_CONTIGUOUS_VECTOR_LEN_MAX 25U
 #define BASE_ARRAY_STORAGE_VECTOR_LEN 4U
 
@@ -149,10 +149,10 @@ inline IndexingHeader baseIndexingHeaderForArrayStorage(unsigned length)
     return indexingHeaderForArrayStorage(length, BASE_ARRAY_STORAGE_VECTOR_LEN);
 }
 
-JS_EXPORT_PRIVATE void clearArrayMemset(WriteBarrier<Unknown>* base, unsigned count);
+JS_EXPORT_PRIVATE void clearArrayMemset(HeapSlot* base, unsigned count);
 JS_EXPORT_PRIVATE void clearArrayMemset(double* base, unsigned count);
 
-ALWAYS_INLINE void clearArray(WriteBarrier<Unknown>* base, unsigned count)
+ALWAYS_INLINE void clearArray(HeapSlot* base, unsigned count)
 {
     const unsigned minCountForMemset = 100;
     if (count >= minCountForMemset) {

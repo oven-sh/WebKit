@@ -1990,7 +1990,7 @@ JSArray* LiteralParser<CharType, reviverMode>::materializeArray(VM& vm, unsigned
     // putDirectIndex would have discovered this while growing the butterfly one element at a time.
     IndexingType indexingType = ArrayWithInt32;
     for (JSValue value : values) {
-        if (value.isInt32())
+        if (fitsInt32Shape(value))
             continue;
         if (value.isDouble()) {
             indexingType = ArrayWithDouble;
@@ -2004,10 +2004,10 @@ JSArray* LiteralParser<CharType, reviverMode>::materializeArray(VM& vm, unsigned
     IndexingType actualIndexingType = structure->indexingType();
     if (!hasAnyArrayStorage(actualIndexingType) && length <= MAX_STORAGE_VECTOR_LENGTH) [[likely]] {
         ASSERT(!structure->outOfLineCapacity());
-        unsigned vectorLength = Butterfly::optimalContiguousVectorLength(static_cast<size_t>(0), length);
+        unsigned vectorLength = Butterfly::optimalContiguousVectorLength(actualIndexingType, 0, length);
         void* memory = vm.auxiliarySpace().allocate(
             vm,
-            Butterfly::totalSize(0, 0, true, vectorLength * sizeof(EncodedJSValue)),
+            Butterfly::totalSize(0, 0, true, vectorLength * elementSizeFor(actualIndexingType)),
             nullptr, AllocationFailureMode::ReturnNull);
         if (memory) [[likely]] {
             Butterfly* butterfly = Butterfly::fromBase(memory, 0, 0);
@@ -2019,6 +2019,10 @@ JSArray* LiteralParser<CharType, reviverMode>::materializeArray(VM& vm, unsigned
                 for (unsigned i = 0; i < length; ++i)
                     data[i] = values[i].asNumber();
             } else {
+#if ENABLE(COMPRESSED_HEAP)
+                for (unsigned i = 0; i < length; ++i)
+                    setElementWithoutWriteBarrier(actualIndexingType, butterfly->contiguous().atUnsafe(i), values[i]);
+#else
                 auto dst = unsafeMakeSpan(std::bit_cast<JSValue*>(butterfly->contiguous().data()), length);
                 if (length == 1)
                     dst[0] = values[0];
@@ -2029,6 +2033,7 @@ JSArray* LiteralParser<CharType, reviverMode>::materializeArray(VM& vm, unsigned
                     dst[length - 1] = values[length - 1];
                 } else
                     memcpySpan(dst, values);
+#endif
             }
             Butterfly::clearRange(actualIndexingType, butterfly, length, vectorLength);
             return JSArray::createWithButterfly(vm, nullptr, structure, butterfly);

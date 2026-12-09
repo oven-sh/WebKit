@@ -156,7 +156,7 @@ static ALWAYS_INLINE CharacterType* appendString(CharacterType* destination, con
 }
 
 template<typename CharacterType>
-static RefPtr<StringImpl> joinStrings(const WriteBarrier<Unknown>* elements, unsigned count, StringView between, unsigned joinedLength)
+static RefPtr<StringImpl> joinStrings(const HeapSlot* elements, unsigned count, StringView between, unsigned joinedLength)
 {
     std::span<CharacterType> buffer;
     RefPtr<StringImpl> joined = StringImpl::tryCreateUninitialized(joinedLength, buffer);
@@ -316,7 +316,7 @@ static bool holdsOnlyHoles(JSArray* array)
     unsigned length = butterfly.publicLength();
     if (hasDouble(array->indexingType()))
         return std::ranges::all_of(std::span { butterfly.contiguousDouble().data(), length }, [](double element) { return isHole(element); });
-    return std::ranges::all_of(std::span { butterfly.contiguous().data(), length }, [](const WriteBarrier<Unknown>& element) { return !element; });
+    return std::ranges::all_of(std::span { butterfly.contiguous().data(), length }, [](const HeapSlot& element) { return !element; });
 }
 
 static ALWAYS_INLINE bool canJoinNestedList(JSArray* outer, JSValue element)
@@ -616,7 +616,7 @@ static NEVER_INLINE JSString* tryJoinSharedElements(JSGlobalObject* globalObject
         return known->value;
     JSString* joined = tryJoin(globalObject, array, vm.smallStrings.singleCharacterString(','));
     RETURN_IF_EXCEPTION(scope, nullptr);
-    bool runsNoCode = joined && (hasContiguous(array->indexingType()) || hasInt32(array->indexingType())) && std::ranges::all_of(std::span { array->butterfly()->contiguous().data(), array->butterfly()->publicLength() }, [](const WriteBarrier<Unknown>& element) {
+    bool runsNoCode = joined && (hasContiguous(array->indexingType()) || hasInt32(array->indexingType())) && std::ranges::all_of(std::span { array->butterfly()->contiguous().data(), array->butterfly()->publicLength() }, [](const HeapSlot& element) {
         return element && element.get().isPrimitive();
     });
     if (runsNoCode)
@@ -642,14 +642,14 @@ static ALWAYS_INLINE JSString* tryJoinAtOnce(JSGlobalObject* globalObject, JSArr
     return tryJoinElements(globalObject, array, separatorOrNull);
 }
 
-static ALWAYS_INLINE std::span<const WriteBarrier<Unknown>> boxedElementsOf(JSArray* array)
+static ALWAYS_INLINE std::span<const HeapSlot> boxedElementsOf(JSArray* array)
 {
     return { array->butterfly()->contiguous().data(), array->butterfly()->publicLength() };
 }
 
 static NEVER_INLINE bool elementConversionsRunNoCode(JSArray* array)
 {
-    return std::ranges::all_of(boxedElementsOf(array), [&](const WriteBarrier<Unknown>& element) {
+    return std::ranges::all_of(boxedElementsOf(array), [&](const HeapSlot& element) {
         JSValue value = element.get();
         return value && (!value.isCell() || value.isString() || (isJSArray(value) && value != array && asArray(value)->isToPrimitiveFastAndNonObservable()));
     });
@@ -766,7 +766,7 @@ static bool holdsCompiledObjects(JSArray* array)
     if (!hasContiguous(array->indexingType()))
         return false;
     bool holdsSome = false;
-    for (const WriteBarrier<Unknown>& element : boxedElementsOf(array)) {
+    for (const HeapSlot& element : boxedElementsOf(array)) {
         JSValue value = element.get();
         if (!value)
             return false;
@@ -992,7 +992,7 @@ static bool trySortStrings(JSGlobalObject* globalObject, State& state, JSArray* 
         }
     }
 
-    const WriteBarrier<Unknown>* elements = butterfly.contiguous().data();
+    const HeapSlot* elements = butterfly.contiguous().data();
     std::array<SortedString, maxLengthOfInsertionSortedArray> sorted;
     unsigned sharedFlags = StringImpl::flagIs8Bit();
     for (unsigned i = 0; i < length; ++i) {
@@ -1126,7 +1126,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArrayIndexOfString, size_t, (Instance* inst
     EnsureStillAliveScope arrayScope(array);
     JSString* searchString = cellArgument<JSString>(searched, Entry::operationAOTArrayIndexOfString);
     constexpr size_t notFound = static_cast<size_t>(-1);
-    const WriteBarrier<Unknown>* elements = hasContiguous(array->indexingType()) ? array->butterfly()->contiguous().data() : nullptr;
+    const HeapSlot* elements = hasContiguous(array->indexingType()) ? array->butterfly()->contiguous().data() : nullptr;
     if (!elements && !hasAnyArrayStorage(array->indexingType()))
         OPERATION_RETURN(scope, notFound);
     if (elements && isCopyOnWrite(array->indexingMode()) && JSCellButterfly::isOnlyAtomStringsStructure(vm, array->butterfly())) {
@@ -1170,7 +1170,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArraySearchOfAnyValue, EncodedJSValue, (Ins
         JSString* text = asString(searched);
         unsigned textLength = text->length();
         unsigned length = array->butterfly()->publicLength();
-        const WriteBarrier<Unknown>* elements = array->butterfly()->contiguous().data();
+        const HeapSlot* elements = array->butterfly()->contiguous().data();
         bool hasMetHole = false;
         std::optional<unsigned> found;
         for (unsigned index = fromIndex.isUndefined() ? 0 : fromIndex.asInt32(); index < length; ++index) {
@@ -1212,7 +1212,7 @@ static bool tryUnshiftItemFast(VM& vm, JSArray* array, JSValue item)
     if (length > JSArray::shiftThreshold || length >= butterfly->vectorLength())
         return false;
     butterfly->setPublicLength(length + 1);
-    WriteBarrier<Unknown>* elements = butterfly->contiguous().data();
+    HeapSlot* elements = butterfly->contiguous().data();
     if (mode == ArrayWithContiguous && vm.heap.mutatorShouldBeFenced())
         gcSafeMemmove(elements + 1, elements, length * sizeof(JSValue));
     else
@@ -1946,7 +1946,7 @@ static JSArray* trySpliceInPlace(JSGlobalObject* globalObject, JSArray* array, J
             return nullptr;
         }
     }
-    WriteBarrier<Unknown>* elements = butterfly->contiguous().data();
+    HeapSlot* elements = butterfly->contiguous().data();
     if (numberOfRemoved && removedElements == RemovedElements::MakeArray) {
         std::copy_n(butterfly->indexingPayload<uint64_t>() + from, numberOfRemoved, removed->butterfly()->indexingPayload<uint64_t>());
         vm.mutatorFence();
@@ -1954,8 +1954,8 @@ static JSArray* trySpliceInPlace(JSGlobalObject* globalObject, JSArray* array, J
     unsigned numberOfMoved = length - from - numberOfRemoved;
     unsigned numberOfItems = static_cast<unsigned>(items.size());
     if (numberOfMoved && numberOfItems != numberOfRemoved) {
-        WriteBarrier<Unknown>* target = elements + from + numberOfItems;
-        WriteBarrier<Unknown>* source = elements + from + numberOfRemoved;
+        HeapSlot* target = elements + from + numberOfItems;
+        HeapSlot* source = elements + from + numberOfRemoved;
         if (mode == ArrayWithContiguous)
             gcSafeMemmove(target, source, numberOfMoved * sizeof(JSValue));
         else

@@ -850,7 +850,7 @@ static ALWAYS_INLINE std::tuple<uint64_t, IndexingType, std::span<EncodedJSValue
         case ALL_INT32_INDEXING_TYPES: {
             auto& butterfly = *thisObject->butterfly();
             unsigned butterflyLength = butterfly.publicLength();
-            auto data = butterfly.contiguous().data();
+            auto data = butterfly.int32Slots();
             unsigned count = 0;
             compactedRoot.fill(vm, butterflyLength, [&](JSValue* buffer) {
                 for (unsigned i = 0; i < butterflyLength; ++i) {
@@ -1349,12 +1349,12 @@ ALWAYS_INLINE JSValue fastIndexOf(JSGlobalObject* globalObject, VM& vm, JSArray*
 
         if constexpr (direction == IndexOfDirection::Forward) {
             EncodedJSValue encodedSearchElement = JSValue::encode(searchInt32);
-            auto* result = std::bit_cast<const WriteBarrier<Unknown>*>(WTF::find64(std::bit_cast<const uint64_t*>(data + index), encodedSearchElement, length - index));
+            auto* result = findElement(data + index, encodedSearchElement, length - index);
             if (result)
                 return jsNumber(result - data);
         } else {
             EncodedJSValue encodedSearchElement = JSValue::encode(searchInt32);
-            auto* result = std::bit_cast<const WriteBarrier<Unknown>*>(WTF::reverseFind64(std::bit_cast<const uint64_t*>(data), encodedSearchElement, static_cast<uint64_t>(index) + 1));
+            auto* result = findElement</* isReverse */ true>(data, encodedSearchElement, static_cast<uint64_t>(index) + 1);
             if (result)
                 return jsNumber(result - data);
         }
@@ -1366,7 +1366,7 @@ ALWAYS_INLINE JSValue fastIndexOf(JSGlobalObject* globalObject, VM& vm, JSArray*
 
         if constexpr (direction == IndexOfDirection::Forward) {
             if (searchElement.isObject()) {
-                auto* result = std::bit_cast<const WriteBarrier<Unknown>*>(WTF::find64(std::bit_cast<const uint64_t*>(data + index), JSValue::encode(searchElement), length - index));
+                auto* result = findElement(data + index, JSValue::encode(searchElement), length - index);
                 if (result)
                     return jsNumber(result - data);
                 return jsNumber(-1);
@@ -1422,7 +1422,7 @@ ALWAYS_INLINE JSValue fastIndexOf(JSGlobalObject* globalObject, VM& vm, JSArray*
             }
         } else {
             if (searchElement.isObject()) {
-                auto* result = std::bit_cast<const WriteBarrier<Unknown>*>(WTF::reverseFind64(std::bit_cast<const uint64_t*>(data), JSValue::encode(searchElement), static_cast<uint64_t>(index) + 1));
+                auto* result = findElement</* isReverse */ true>(data, JSValue::encode(searchElement), static_cast<uint64_t>(index) + 1);
                 if (result)
                     return jsNumber(result - data);
                 return jsNumber(-1);
@@ -1610,10 +1610,12 @@ static IndexingType indexingTypeOfConcatenation(VM& vm, IndexingType type, Index
     return joinsDoublesAndValues ? ArrayWithContiguous : NonArray;
 }
 
-static void copyIntoContiguous(WriteBarrier<Unknown>* buffer, unsigned offset, Butterfly* source, unsigned sourceSize, IndexingType sourceType)
+static void copyIntoContiguous(IndexingType type, HeapSlot* buffer, unsigned offset, Butterfly* source, unsigned sourceSize, IndexingType sourceType)
 {
     if (sourceType == ArrayWithDouble)
         copyArrayElements<ArrayFillMode::Empty, NeedsGCSafeOps::No>(buffer, offset, source->contiguousDouble().data(), 0, sourceSize, sourceType);
+    else if (isHeapCompressed && hasInt32(type))
+        copyArrayElements<ArrayFillMode::Empty, NeedsGCSafeOps::No>(asInt32Slots(buffer), offset, source->int32Slots(), 0, sourceSize, sourceType);
     else
         copyArrayElements<ArrayFillMode::Empty, NeedsGCSafeOps::No>(buffer, offset, source->contiguous().data(), 0, sourceSize, sourceType);
 }
@@ -1713,7 +1715,7 @@ JSArray* tryConcatAppendArrayFastWithWatchpoints(JSGlobalObject* globalObject, V
         return nullptr;
 
     ASSERT(!resultStructure->outOfLineCapacity());
-    void* memory = vm.auxiliarySpace().allocate(vm, Butterfly::totalSize(0, 0, true, vectorLength * sizeof(EncodedJSValue)), nullptr, AllocationFailureMode::ReturnNull);
+    void* memory = vm.auxiliarySpace().allocate(vm, Butterfly::totalSize(0, 0, true, vectorLength * elementSizeFor(resultStructure->indexingType())), nullptr, AllocationFailureMode::ReturnNull);
     if (!memory) [[unlikely]] {
         throwOutOfMemoryError(globalObject, scope);
         return nullptr;
@@ -1734,9 +1736,9 @@ JSArray* tryConcatAppendArrayFastWithWatchpoints(JSGlobalObject* globalObject, V
         else
             copyArrayElements<ArrayFillMode::Empty, NeedsGCSafeOps::No>(buffer, firstArraySize, secondButterfly->contiguous().data(), 0, secondArraySize, secondType);
     } else if (type != ArrayWithUndecided) {
-        WriteBarrier<Unknown>* buffer = butterfly->contiguous().data();
-        copyIntoContiguous(buffer, 0, firstButterfly, firstArraySize, firstType);
-        copyIntoContiguous(buffer, firstArraySize, secondButterfly, secondArraySize, secondType);
+        HeapSlot* buffer = butterfly->contiguous().data();
+        copyIntoContiguous(type, buffer, 0, firstButterfly, firstArraySize, firstType);
+        copyIntoContiguous(type, buffer, firstArraySize, secondButterfly, secondArraySize, secondType);
     }
 
     Butterfly::clearRange(type, butterfly, resultSize, vectorLength);
@@ -1828,7 +1830,7 @@ static JSArray* tryConcatMultipleArraysFast(JSGlobalObject* globalObject, VM& vm
         return nullptr;
 
     ASSERT(!resultStructure->outOfLineCapacity());
-    void* memory = vm.auxiliarySpace().allocate(vm, Butterfly::totalSize(0, 0, true, vectorLength * sizeof(EncodedJSValue)), nullptr, AllocationFailureMode::ReturnNull);
+    void* memory = vm.auxiliarySpace().allocate(vm, Butterfly::totalSize(0, 0, true, vectorLength * elementSizeFor(resultStructure->indexingType())), nullptr, AllocationFailureMode::ReturnNull);
     if (!memory) [[unlikely]] {
         throwOutOfMemoryError(globalObject, scope);
         return nullptr;
@@ -1849,7 +1851,7 @@ static JSArray* tryConcatMultipleArraysFast(JSGlobalObject* globalObject, VM& vm
             else
                 copyArrayElements<ArrayFillMode::Empty, NeedsGCSafeOps::No>(buffer, offset, sourceButterfly->contiguous().data(), 0, sourceSize, sourceType);
         } else if (type != ArrayWithUndecided) {
-            copyIntoContiguous(butterfly->contiguous().data(), offset, sourceButterfly, sourceSize, sourceType);
+            copyIntoContiguous(type, butterfly->contiguous().data(), offset, sourceButterfly, sourceSize, sourceType);
         }
         offset += sourceSize;
     };
@@ -1863,7 +1865,7 @@ static JSArray* tryConcatMultipleArraysFast(JSGlobalObject* globalObject, VM& vm
         if (type == ArrayWithDouble)
             butterfly->contiguousDouble().data()[offset] = argumentValue.asNumber();
         else
-            butterfly->contiguous().data()[offset].setWithoutWriteBarrier(argumentValue);
+            setElementWithoutWriteBarrier(type, butterfly->contiguous().data()[offset], argumentValue);
         ++offset;
     }
     ASSERT(offset == resultSize);

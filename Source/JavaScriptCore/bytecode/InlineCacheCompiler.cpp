@@ -1897,7 +1897,7 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
                         // Transitions must do this because they need to verify there isn't a setter in the chain.
                         // Miss/InMiss need to do this to ensure there isn't a new item at the end of the chain that
                         // has the property.
-                        jit.load64(MacroAssembler::Address(baseForAccessGPR, offsetRelativeToBase(knownPolyProtoOffset)), baseForAccessGPR);
+                        jit.loadSlotBits(MacroAssembler::Address(baseForAccessGPR, offsetRelativeToBase(knownPolyProtoOffset)), baseForAccessGPR);
                         fallThrough.append(jit.branch64(CCallHelpers::NotEqual, baseForAccessGPR, CCallHelpers::TrustedImm64(JSValue::ValueNull)));
                     }
                 } else {
@@ -1926,7 +1926,7 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
                         }
                     } else {
                         RELEASE_ASSERT(structure->isObject()); // Primitives must have a stored prototype. We use prototypeForLookup for them.
-                        jit.load64(MacroAssembler::Address(baseForAccessGPR, offsetRelativeToBase(knownPolyProtoOffset)), baseForAccessGPR);
+                        jit.loadSlotBits(MacroAssembler::Address(baseForAccessGPR, offsetRelativeToBase(knownPolyProtoOffset)), baseForAccessGPR);
                         fallThrough.append(jit.branch64(CCallHelpers::Equal, baseForAccessGPR, CCallHelpers::TrustedImm64(JSValue::ValueNull)));
                     }
                 }
@@ -2042,13 +2042,19 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
 
         CCallHelpers::JumpList failAndIgnore;
 
-        jit.loadPtr(CCallHelpers::Address(baseGPR, JSObject::butterflyOffset()), scratch2GPR);
+        jit.loadHeapPtr(CCallHelpers::Address(baseGPR, JSObject::butterflyOffset()), scratch2GPR);
         jit.load32(CCallHelpers::Address(scratch2GPR, Butterfly::offsetOfPublicLength()), scratch3GPR);
         failAndIgnore.append(jit.branch32(CCallHelpers::Above, valueGPR, scratch3GPR));
 
         auto loopStart = jit.label();
         auto loopDone = jit.branch32(CCallHelpers::BelowOrEqual, scratch3GPR, valueGPR);
         jit.sub32(CCallHelpers::TrustedImm32(1), scratch3GPR);
+#if ENABLE(COMPRESSED_HEAP)
+        auto isDouble = jit.branchTest64(CCallHelpers::NonZero, scratchGPR);
+        jit.storeSlotBits(scratchGPR, CCallHelpers::BaseIndex(scratch2GPR, scratch3GPR, CCallHelpers::ScaleSlot));
+        jit.jump().linkTo(loopStart, &jit);
+        isDouble.link(&jit);
+#endif
         jit.store64(scratchGPR, CCallHelpers::BaseIndex(scratch2GPR, scratch3GPR, CCallHelpers::TimesEight));
         jit.jump().linkTo(loopStart, &jit);
         loopDone.link(&jit);
@@ -2130,7 +2136,7 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
         if (forInBy(accessCase.m_type))
             jit.moveTrustedValue(jsBoolean(true), valueGPR);
         else
-            jit.loadValue(CCallHelpers::BaseIndex(scratch2GPR, scratchGPR, CCallHelpers::TimesEight, JSLexicalEnvironment::offsetOfVariables()), valueGPR);
+            jit.loadSlot(CCallHelpers::BaseIndex(scratch2GPR, scratchGPR, CCallHelpers::ScaleSlot, JSLexicalEnvironment::offsetOfVariables()), valueGPR);
         auto done = jit.jump();
 
         overflowCase.link(&jit);
@@ -2474,11 +2480,11 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
 
             preserveReusedRegisters();
 
-            jit.loadPtr(CCallHelpers::Address(baseGPR, JSObject::butterflyOffset()), scratchGPR);
+            jit.loadHeapPtr(CCallHelpers::Address(baseGPR, JSObject::butterflyOffset()), scratchGPR);
             failAndIgnore.append(jit.branch32(CCallHelpers::AboveOrEqual, propertyGPR, CCallHelpers::Address(scratchGPR, ArrayStorage::vectorLengthOffset())));
 
             jit.zeroExtend32ToWord(propertyGPR, scratch2GPR);
-            jit.loadValue(CCallHelpers::BaseIndex(scratchGPR, scratch2GPR, CCallHelpers::TimesEight, ArrayStorage::vectorOffset()), scratchGPR);
+            jit.loadSlot(CCallHelpers::BaseIndex(scratchGPR, scratch2GPR, CCallHelpers::ScaleSlot, ArrayStorage::vectorOffset()), scratchGPR);
             failAndIgnore.append(jit.branchIfEmpty(scratchGPR));
             if (forInBy(accessCase.m_type))
                 jit.moveTrustedValue(jsBoolean(true), valueGPR);
@@ -2509,7 +2515,7 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
 
             preserveReusedRegisters();
 
-            jit.loadPtr(CCallHelpers::Address(baseGPR, JSObject::butterflyOffset()), scratchGPR);
+            jit.loadHeapPtr(CCallHelpers::Address(baseGPR, JSObject::butterflyOffset()), scratchGPR);
             failAndIgnore.append(jit.branch32(CCallHelpers::AboveOrEqual, propertyGPR, CCallHelpers::Address(scratchGPR, Butterfly::offsetOfPublicLength())));
             jit.zeroExtend32ToWord(propertyGPR, scratch2GPR);
             if (accessCase.m_type == AccessCase::IndexedDoubleLoad || accessCase.m_type == AccessCase::IndexedDoubleInHit) {
@@ -2521,8 +2527,10 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
                 else
                     jit.boxDouble(m_scratchFPR, valueGPR);
             } else {
-                jit.loadValue(CCallHelpers::BaseIndex(scratchGPR, scratch2GPR, CCallHelpers::TimesEight), scratchGPR);
+                jit.loadSlotBits(CCallHelpers::BaseIndex(scratchGPR, scratch2GPR, CCallHelpers::ScaleSlot), scratchGPR);
                 failAndIgnore.append(jit.branchIfEmpty(scratchGPR));
+                if (!forInBy(accessCase.m_type))
+                    jit.decompressElement(expectedShape == Int32Shape, scratchGPR);
                 if (forInBy(accessCase.m_type))
                     jit.moveTrustedValue(jsBoolean(true), valueGPR);
                 else
@@ -2580,10 +2588,13 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
         GPRReg scratch2GPR = allocator.allocateScratchGPR();
         auto preservedState = allocator.preserveReusedRegistersByPushing(jit, ScratchRegisterAllocator::ExtraStackSpace::NoExtraSpace);
 
-        jit.loadPtr(CCallHelpers::Address(baseGPR, JSObject::butterflyOffset()), scratchGPR);
+        jit.loadHeapPtr(CCallHelpers::Address(baseGPR, JSObject::butterflyOffset()), scratchGPR);
         auto isOutOfBounds = jit.branch32(CCallHelpers::AboveOrEqual, propertyGPR, CCallHelpers::Address(scratchGPR, Butterfly::offsetOfVectorLength()));
         jit.zeroExtend32ToWord(propertyGPR, scratch2GPR);
-        jit.store64(CCallHelpers::TrustedImm64(hole), CCallHelpers::BaseIndex(scratchGPR, scratch2GPR, CCallHelpers::TimesEight));
+        if (hasDouble(expectedShape))
+            jit.store64(CCallHelpers::TrustedImm64(hole), CCallHelpers::BaseIndex(scratchGPR, scratch2GPR, CCallHelpers::TimesEight));
+        else
+            jit.storeSlotBits(JSValue(), CCallHelpers::BaseIndex(scratchGPR, scratch2GPR, CCallHelpers::ScaleSlot));
 
         auto deleted = jit.label();
         jit.move(CCallHelpers::TrustedImm32(true), valueGPR);
@@ -2627,15 +2638,15 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
 
             preserveReusedRegisters();
 
-            jit.loadPtr(CCallHelpers::Address(baseGPR, JSObject::butterflyOffset()), scratchGPR);
+            jit.loadHeapPtr(CCallHelpers::Address(baseGPR, JSObject::butterflyOffset()), scratchGPR);
             failAndIgnore.append(jit.branch32(CCallHelpers::AboveOrEqual, propertyGPR, CCallHelpers::Address(scratchGPR, ArrayStorage::vectorLengthOffset())));
 
             jit.zeroExtend32ToWord(propertyGPR, scratch2GPR);
 
-            isOutOfBounds.append(jit.branchTest64(CCallHelpers::Zero, CCallHelpers::BaseIndex(scratchGPR, scratch2GPR, CCallHelpers::TimesEight, ArrayStorage::vectorOffset())));
+            isOutOfBounds.append(jit.branchTestSlot(CCallHelpers::Zero, CCallHelpers::BaseIndex(scratchGPR, scratch2GPR, CCallHelpers::ScaleSlot, ArrayStorage::vectorOffset())));
 
             storeResult = jit.label();
-            jit.storeValue(valueGPR, CCallHelpers::BaseIndex(scratchGPR, scratch2GPR, CCallHelpers::TimesEight, ArrayStorage::vectorOffset()));
+            jit.storeSlot(valueGPR, CCallHelpers::BaseIndex(scratchGPR, scratch2GPR, CCallHelpers::ScaleSlot, ArrayStorage::vectorOffset()), baseGPR);
         } else {
             IndexingType expectedShape;
             switch (accessCase.m_type) {
@@ -2658,7 +2669,7 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
 
             preserveReusedRegisters();
 
-            jit.loadPtr(CCallHelpers::Address(baseGPR, JSObject::butterflyOffset()), scratchGPR);
+            jit.loadHeapPtr(CCallHelpers::Address(baseGPR, JSObject::butterflyOffset()), scratchGPR);
             isOutOfBounds.append(jit.branch32(CCallHelpers::AboveOrEqual, propertyGPR, CCallHelpers::Address(scratchGPR, Butterfly::offsetOfPublicLength())));
             storeResult = jit.label();
             switch (accessCase.m_type) {
@@ -2679,11 +2690,14 @@ void InlineCacheCompiler::generateWithGuard(unsigned index, AccessCase& accessCa
             case AccessCase::IndexedInt32Store:
                 jit.zeroExtend32ToWord(propertyGPR, scratch2GPR);
                 failAndRepatch.append(jit.branchIfNotInt32(valueGPR));
-                jit.storeValue(valueGPR, CCallHelpers::BaseIndex(scratchGPR, scratch2GPR, CCallHelpers::TimesEight));
+#if ENABLE(COMPRESSED_HEAP)
+                failAndRepatch.append(jit.branch32(CCallHelpers::Equal, valueGPR, CCallHelpers::TrustedImm32(CompressedHeap::int32Hole)));
+#endif
+                jit.storeElement(/* isInt32Shape */ true, valueGPR, CCallHelpers::BaseIndex(scratchGPR, scratch2GPR, CCallHelpers::ScaleSlot), baseGPR);
                 break;
             case AccessCase::IndexedContiguousStore:
                 jit.zeroExtend32ToWord(propertyGPR, scratch2GPR);
-                jit.storeValue(valueGPR, CCallHelpers::BaseIndex(scratchGPR, scratch2GPR, CCallHelpers::TimesEight));
+                jit.storeSlot(valueGPR, CCallHelpers::BaseIndex(scratchGPR, scratch2GPR, CCallHelpers::ScaleSlot), baseGPR);
                 // WriteBarrier must be emitted in the embedder side.
                 break;
             default:
@@ -3342,11 +3356,11 @@ void InlineCacheCompiler::generateAccessCase(unsigned index, AccessCase& accessC
 
         GPRReg storageGPR = propertyOwnerGPR;
         if (!isInlineOffset(accessCase.m_offset)) {
-            jit.loadPtr(CCallHelpers::Address(propertyOwnerGPR, JSObject::butterflyOffset()), scratchGPR);
+            jit.loadHeapPtr(CCallHelpers::Address(propertyOwnerGPR, JSObject::butterflyOffset()), scratchGPR);
             storageGPR = scratchGPR;
         }
 
-        jit.loadValue(CCallHelpers::Address(storageGPR, offsetRelativeToBase(accessCase.m_offset)), valueGPR);
+        jit.loadSlot(CCallHelpers::Address(storageGPR, offsetRelativeToBase(accessCase.m_offset)), valueGPR);
         succeed();
         return;
     }
@@ -3547,11 +3561,11 @@ void InlineCacheCompiler::generateAccessCase(unsigned index, AccessCase& accessC
 
                 GPRReg storageGPR = propertyOwnerGPR;
                 if (!isInlineOffset(accessCase.m_offset)) {
-                    jit.loadPtr(CCallHelpers::Address(propertyOwnerGPR, JSObject::butterflyOffset()), scratchGPR);
+                    jit.loadHeapPtr(CCallHelpers::Address(propertyOwnerGPR, JSObject::butterflyOffset()), scratchGPR);
                     storageGPR = scratchGPR;
                 }
 
-                jit.load64(CCallHelpers::Address(storageGPR, offsetRelativeToBase(accessCase.m_offset)), scratchGPR);
+                jit.loadSlotBits(CCallHelpers::Address(storageGPR, offsetRelativeToBase(accessCase.m_offset)), scratchGPR);
             }
         }
 
@@ -3695,24 +3709,25 @@ void InlineCacheCompiler::generateAccessCase(unsigned index, AccessCase& accessC
         }
 
         if (isInlineOffset(accessCase.m_offset)) {
-            jit.storeValue(
+            jit.replaceSlot(
                 valueGPR,
                 CCallHelpers::Address(
                     base,
                     JSObject::offsetOfInlineStorage() +
-                    offsetInInlineStorage(accessCase.m_offset) * sizeof(JSValue)));
+                    offsetInInlineStorage(accessCase.m_offset) * sizeof(HeapSlot)), base);
         } else {
-            jit.loadPtr(CCallHelpers::Address(base, JSObject::butterflyOffset()), scratchGPR);
-            jit.storeValue(
+            jit.loadHeapPtr(CCallHelpers::Address(base, JSObject::butterflyOffset()), scratchGPR);
+            jit.replaceSlot(
                 valueGPR,
                 CCallHelpers::Address(
-                    scratchGPR, offsetInButterfly(accessCase.m_offset) * sizeof(JSValue)));
+                    scratchGPR, offsetInButterfly(accessCase.m_offset) * sizeof(HeapSlot)), base == scratchGPR ? InvalidGPRReg : base);
         }
 
         if (accessCase.viaGlobalProxy()) {
             ASSERT(canBeViaGlobalProxy(accessCase.m_type));
             CCallHelpers::JumpList skipBarrier;
-            skipBarrier.append(jit.branchIfNotCell(valueGPR));
+            if (!isHeapCompressed)
+                skipBarrier.append(jit.branchIfNotCell(valueGPR));
             if (!isInlineOffset(accessCase.m_offset))
                 jit.loadPtr(CCallHelpers::Address(baseGPR, JSGlobalProxy::targetOffset()), scratchGPR);
             skipBarrier.append(jit.barrierBranch(vm, scratchGPR, scratchGPR));
@@ -3769,19 +3784,21 @@ void InlineCacheCompiler::generateAccessCase(unsigned index, AccessCase& accessC
         ASSERT(accessCase.structure()->transitionWatchpointSetHasBeenInvalidated());
 
         if (allocating) {
-            size_t newSize = accessCase.newStructure()->outOfLineCapacity() * sizeof(JSValue);
+            size_t newSize = accessCase.newStructure()->outOfLineCapacity() * sizeof(HeapSlot);
 
             if (allocatingInline) {
                 if (hasIndexedProperties(accessCase.structure()->indexingType())) {
-                    jit.loadPtr(CCallHelpers::Address(baseGPR, JSObject::butterflyOffset()), scratchGPR2);
+                    jit.loadHeapPtr(CCallHelpers::Address(baseGPR, JSObject::butterflyOffset()), scratchGPR2);
                     jit.load32(CCallHelpers::Address(scratchGPR2, Butterfly::offsetOfVectorLength()), scratchGPR2);
+                    jit.convertElementCountToWords(accessCase.structure()->indexingType(), scratchGPR2);
                     jit.lshift64(CCallHelpers::TrustedImm32(3), scratchGPR2);
                     jit.add64(CCallHelpers::TrustedImm32(newSize + sizeof(IndexingHeader)), scratchGPR2);
                     jit.emitAllocateVariableSized(scratchGPR, vm.auxiliarySpace(), scratchGPR2, scratchGPR2, scratchGPR3, slowPath);
                     jit.addPtr(CCallHelpers::TrustedImm32(newSize + sizeof(IndexingHeader)), scratchGPR);
 
-                    jit.loadPtr(CCallHelpers::Address(baseGPR, JSObject::butterflyOffset()), scratchGPR3);
+                    jit.loadHeapPtr(CCallHelpers::Address(baseGPR, JSObject::butterflyOffset()), scratchGPR3);
                     jit.load32(CCallHelpers::Address(scratchGPR3, Butterfly::offsetOfVectorLength()), scratchGPR2);
+                    jit.convertElementCountToWords(accessCase.structure()->indexingType(), scratchGPR2);
                     auto loop = jit.label();
                     jit.transfer64(CCallHelpers::BaseIndex(scratchGPR3, scratchGPR2, CCallHelpers::TimesEight, -static_cast<ptrdiff_t>(sizeof(IndexingHeader))), CCallHelpers::BaseIndex(scratchGPR, scratchGPR2, CCallHelpers::TimesEight, -static_cast<ptrdiff_t>(sizeof(IndexingHeader))));
                     jit.branchSub32(CCallHelpers::PositiveOrZero, CCallHelpers::TrustedImm32(1), scratchGPR2).linkTo(loop, &jit);
@@ -3792,14 +3809,14 @@ void InlineCacheCompiler::generateAccessCase(unsigned index, AccessCase& accessC
                     jit.addPtr(CCallHelpers::TrustedImm32(newSize + sizeof(IndexingHeader)), scratchGPR);
                 }
 
-                size_t oldSize = accessCase.structure()->outOfLineCapacity() * sizeof(JSValue);
+                size_t oldSize = accessCase.structure()->outOfLineCapacity() * sizeof(HeapSlot);
                 ASSERT(newSize > oldSize);
 
                 if (reallocating) {
                     // Handle the case where we are reallocating (i.e. the old structure/butterfly
                     // already had out-of-line property storage).
 
-                    jit.loadPtr(CCallHelpers::Address(baseGPR, JSObject::butterflyOffset()), scratchGPR3);
+                    jit.loadHeapPtr(CCallHelpers::Address(baseGPR, JSObject::butterflyOffset()), scratchGPR3);
 
                     // We have scratchGPR = new storage, scratchGPR3 = old storage,
                     // scratchGPR2 = available
@@ -3818,7 +3835,7 @@ void InlineCacheCompiler::generateAccessCase(unsigned index, AccessCase& accessC
                     }
                 }
 
-                jit.emitFillStorageWithJSEmpty(scratchGPR, -static_cast<ptrdiff_t>(newSize + sizeof(IndexingHeader)), (newSize - oldSize) / sizeof(JSValue), scratchGPR2);
+                jit.emitFillStorageWithJSEmpty(scratchGPR, -static_cast<ptrdiff_t>(newSize + sizeof(IndexingHeader)), (newSize - oldSize) / sizeof(HeapSlot), scratchGPR2);
             } else {
                 // Handle the case where we are allocating out-of-line using an operation.
                 RegisterSet extraRegistersToPreserve;
@@ -3843,7 +3860,7 @@ void InlineCacheCompiler::generateAccessCase(unsigned index, AccessCase& accessC
                 } else {
                     // Handle the case where we are reallocating (i.e. the old structure/butterfly
                     // already had out-of-line property storage).
-                    jit.setupArguments<decltype(operationReallocateButterflyToGrowPropertyStorage)>(CCallHelpers::TrustedImmPtr(&vm), baseGPR, CCallHelpers::TrustedImm32(newSize / sizeof(JSValue)));
+                    jit.setupArguments<decltype(operationReallocateButterflyToGrowPropertyStorage)>(CCallHelpers::TrustedImmPtr(&vm), baseGPR, CCallHelpers::TrustedImm32(newSize / sizeof(HeapSlot)));
                     jit.prepareCallOperation(vm);
                     jit.callOperation<OperationPtrTag>(operationReallocateButterflyToGrowPropertyStorage);
                 }
@@ -3866,18 +3883,18 @@ void InlineCacheCompiler::generateAccessCase(unsigned index, AccessCase& accessC
         }
 
         if (isInlineOffset(accessCase.m_offset)) {
-            jit.storeValue(
+            jit.storeSlot(
                 valueGPR,
                 CCallHelpers::Address(
                     baseGPR,
                     JSObject::offsetOfInlineStorage() +
-                    offsetInInlineStorage(accessCase.m_offset) * sizeof(JSValue)));
+                    offsetInInlineStorage(accessCase.m_offset) * sizeof(HeapSlot)), baseGPR);
         } else {
             if (!allocating)
-                jit.loadPtr(CCallHelpers::Address(baseGPR, JSObject::butterflyOffset()), scratchGPR);
-            jit.storeValue(
+                jit.loadHeapPtr(CCallHelpers::Address(baseGPR, JSObject::butterflyOffset()), scratchGPR);
+            jit.storeSlot(
                 valueGPR,
-                CCallHelpers::Address(scratchGPR, offsetInButterfly(accessCase.m_offset) * sizeof(JSValue)));
+                CCallHelpers::Address(scratchGPR, offsetInButterfly(accessCase.m_offset) * sizeof(HeapSlot)), baseGPR);
         }
 
         if (allocatingInline) {
@@ -3914,10 +3931,10 @@ void InlineCacheCompiler::generateAccessCase(unsigned index, AccessCase& accessC
         ASSERT(baseGPR != scratchGPR);
 
         if (isInlineOffset(accessCase.m_offset))
-            jit.storeTrustedValue(JSValue(), CCallHelpers::Address(baseGPR, JSObject::offsetOfInlineStorage() + offsetInInlineStorage(accessCase.m_offset) * sizeof(JSValue)));
+            jit.storeSlotBits(JSValue(), CCallHelpers::Address(baseGPR, JSObject::offsetOfInlineStorage() + offsetInInlineStorage(accessCase.m_offset) * sizeof(HeapSlot)));
         else {
-            jit.loadPtr(CCallHelpers::Address(baseGPR, JSObject::butterflyOffset()), scratchGPR);
-            jit.storeTrustedValue(JSValue(), CCallHelpers::Address(scratchGPR, offsetInButterfly(accessCase.m_offset) * sizeof(JSValue)));
+            jit.loadHeapPtr(CCallHelpers::Address(baseGPR, JSObject::butterflyOffset()), scratchGPR);
+            jit.storeSlotBits(JSValue(), CCallHelpers::Address(scratchGPR, offsetInButterfly(accessCase.m_offset) * sizeof(HeapSlot)));
         }
 
         uint32_t structureBits = std::bit_cast<uint32_t>(accessCase.newStructure()->id());
@@ -3957,7 +3974,7 @@ void InlineCacheCompiler::generateAccessCase(unsigned index, AccessCase& accessC
     }
 
     case AccessCase::ArrayLength: {
-        jit.loadPtr(CCallHelpers::Address(baseGPR, JSObject::butterflyOffset()), scratchGPR);
+        jit.loadHeapPtr(CCallHelpers::Address(baseGPR, JSObject::butterflyOffset()), scratchGPR);
         jit.load32(CCallHelpers::Address(scratchGPR, ArrayStorage::lengthOffset()), scratchGPR);
         m_failAndIgnore.append(
             jit.branch32(CCallHelpers::LessThan, scratchGPR, CCallHelpers::TrustedImm32(0)));
@@ -4234,7 +4251,7 @@ void InlineCacheCompiler::emitModuleNamespaceLoad(ModuleNamespaceAccessCase& acc
             baseGPR,
             CCallHelpers::TrustedImmPtr(accessCase.moduleNamespaceObject())));
 
-    jit.loadValue(&accessCase.moduleEnvironment()->variableAt(accessCase.scopeOffset()), scratchGPR);
+    jit.loadSlot(&accessCase.moduleEnvironment()->variableAt(accessCase.scopeOffset()), scratchGPR);
     m_failAndIgnore.append(jit.branchIfEmpty(scratchGPR));
     jit.move(scratchGPR, valueGPR);
     succeed();
@@ -4657,7 +4674,7 @@ void InlineCacheCompiler::emitIntrinsicGetter(IntrinsicGetterAccessCase& accessC
 
     case UnderscoreProtoIntrinsic: {
         if (accessCase.structure()->hasPolyProto())
-            jit.loadValue(CCallHelpers::Address(baseGPR, offsetRelativeToBase(knownPolyProtoOffset)), valueGPR);
+            jit.loadSlotBits(CCallHelpers::Address(baseGPR, offsetRelativeToBase(knownPolyProtoOffset)), valueGPR);
         else
             jit.moveValue(accessCase.structure()->storedPrototype(), valueGPR);
         succeed();
@@ -4687,7 +4704,7 @@ void InlineCacheCompiler::emitIntrinsicGetter(IntrinsicGetterAccessCase& accessC
         jit.move(CCallHelpers::TrustedImm32(0), valueGPR);
         auto nullCase = jit.branchTestPtr(CCallHelpers::Zero, scratchGPR);
         // offsetOfAliveEntryCount() is the same for both JSSet::Helper and JSMap::Helper.
-        jit.load32(CCallHelpers::Address(scratchGPR, JSSet::Helper::offsetOfAliveEntryCount()), valueGPR);
+        jit.loadSmiSlotAsInt32(CCallHelpers::Address(scratchGPR, JSSet::Helper::offsetOfAliveEntryCount()), valueGPR);
         nullCase.link(&jit);
         jit.boxInt32(valueGPR, valueGPR);
         succeed();
@@ -5765,7 +5782,7 @@ MacroAssemblerCodeRef<JITThunkPtrTag> getByIdModuleNamespaceLoadHandler()
     fallThrough.append(jit.branchPtr(CCallHelpers::NotEqual, baseGPR, CCallHelpers::Address(GPRInfo::handlerGPR, InlineCacheHandler::offsetOfModuleNamespaceObject())));
 
     jit.loadPtr(CCallHelpers::Address(GPRInfo::handlerGPR, InlineCacheHandler::offsetOfModuleVariableSlot()), scratch1GPR);
-    jit.loadValue(CCallHelpers::Address(scratch1GPR), scratch1GPR);
+    jit.loadSlot(CCallHelpers::Address(scratch1GPR), scratch1GPR);
     failAndIgnore.append(jit.branchIfEmpty(scratch1GPR));
     jit.move(scratch1GPR, resultGPR);
     InlineCacheCompiler::emitDataICEpilogue(jit);
@@ -5841,7 +5858,7 @@ static void transitionHandlerImpl(VM& vm, CCallHelpers& jit, CCallHelpers::JumpL
                 empty.link(&jit);
             }
 
-            jit.loadPtr(CCallHelpers::Address(baseGPR, JSObject::butterflyOffset()), scratch1GPR);
+            jit.loadHeapPtr(CCallHelpers::Address(baseGPR, JSObject::butterflyOffset()), scratch1GPR);
             jit.subPtr(scratch1GPR, scratch3GPR, scratch1GPR);
 
             {

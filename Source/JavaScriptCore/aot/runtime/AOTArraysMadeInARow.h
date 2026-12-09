@@ -27,7 +27,7 @@ public:
     {
         RELEASE_ASSERT(length <= vectorLength && vectorLength && sizeOfArrayWithStorage(vectorLength) <= MarkedSpace::largeCutoff && m_allocator);
         RELEASE_ASSERT(hasContiguous(structure->indexingType()) && !structure->outOfLineCapacity() && !structure->hasElementsStartOffset() && structure->classInfoForCells() == JSArray::info());
-        static_assert(sizeOfArrayWithStorage(0) == sizeof(JSArray) + sizeof(IndexingHeader));
+        STATIC_ASSERT_UNCOMPRESSED_LAYOUT(sizeOfArrayWithStorage(0) == sizeof(JSArray) + sizeof(IndexingHeader));
     }
 
     template<typename Functor>

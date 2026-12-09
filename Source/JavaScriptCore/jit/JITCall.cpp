@@ -578,11 +578,12 @@ void JIT::emit_op_iterator_next(const JSInstruction* instruction)
     Jump isInt32 = branch32(Equal, scratch1GPR, TrustedImm32(ArrayWithInt32));
     slowCases.append(branch32(NotEqual, scratch1GPR, TrustedImm32(ArrayWithContiguous)));
     isInt32.link(this);
-    loadPtr(Address(arrayGPR, JSObject::butterflyOffset()), scratch1GPR);
+    loadHeapPtr(Address(arrayGPR, JSObject::butterflyOffset()), scratch1GPR);
     slowCases.append(branch32(AboveOrEqual, indexGPR, Address(scratch1GPR, Butterfly::offsetOfPublicLength())));
     zeroExtend32ToWord(indexGPR, indexGPR);
-    load64(BaseIndex(scratch1GPR, indexGPR, TimesEight), valueGPR);
+    loadSlotBits(BaseIndex(scratch1GPR, indexGPR, ScaleSlot), valueGPR);
     slowCases.append(branchIfEmpty(valueGPR));
+    decompressInt32OrContiguousElement(arrayGPR, valueGPR);
 
     emitArrayProfilingSiteWithCell(bytecode, OpIteratorNext::Metadata::offsetOfIterableProfile() + ArrayProfile::offsetOfLastSeenStructureID(), arrayGPR, scratch1GPR);
     load16FromMetadata(bytecode, OpIteratorNext::Metadata::offsetOfIterationMetadata() + IterationModeMetadata::offsetOfSeenModes(), scratch1GPR);

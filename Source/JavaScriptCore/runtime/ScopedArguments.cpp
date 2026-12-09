@@ -235,7 +235,7 @@ JSArray* ScopedArguments::fastSlice(JSGlobalObject* globalObject, ScopedArgument
     unsigned vectorLength = Butterfly::optimalContiguousVectorLength(resultStructure, resultLength);
     void* memory = vm.auxiliarySpace().allocate(
         vm,
-        Butterfly::totalSize(0, 0, true, vectorLength * sizeof(EncodedJSValue)),
+        Butterfly::totalSize(0, 0, true, vectorLength * elementSizeFor(resultIndexingType)),
         nullptr, AllocationFailureMode::ReturnNull);
     if (!memory) [[unlikely]]
         return nullptr;
@@ -253,7 +253,7 @@ JSArray* ScopedArguments::fastSlice(JSGlobalObject* globalObject, ScopedArgument
     } else if (hasInt32(resultIndexingType) || hasContiguous(resultIndexingType)) {
         for (uint32_t i = 0; i < resultLength; ++i) {
             JSValue value = arguments->getIndexQuickly(startIndex + i);
-            resultButterfly->contiguous().atUnsafe(i).setWithoutWriteBarrier(value);
+            setElementWithoutWriteBarrier(resultIndexingType, resultButterfly->contiguous().atUnsafe(i), value);
         }
     } else
         RELEASE_ASSERT_NOT_REACHED();

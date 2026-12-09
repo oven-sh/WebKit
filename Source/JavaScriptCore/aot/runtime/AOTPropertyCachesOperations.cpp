@@ -899,7 +899,7 @@ static bool tryStoreFirstElement(Instance* instance, JSObject* object, uint32_t 
     const IndexingType shape = value.isInt32() ? Int32Shape : isDouble ? DoubleShape : ContiguousShape;
     if ((isDouble && value.asDouble() != value.asDouble()) || index > FirstElementTransition::maxIndex || object->butterfly() || !tables.structureWithFirstElement(before, shape) || mayObjectPrototypeInterceptElements(instance->globalObject))
         return false;
-    unsigned vectorLength = Butterfly::optimalContiguousVectorLength(size_t { 0 }, index + 1);
+    unsigned vectorLength = Butterfly::optimalContiguousVectorLength(ContiguousShape, size_t { 0 }, index + 1);
     Butterfly* butterfly = Butterfly::tryCreateUninitialized(vm, object, 0, 0, true, vectorLength * sizeof(EncodedJSValue));
     Structure* after = tables.structureWithFirstElement(before, shape);
     if (!butterfly || !after) [[unlikely]]

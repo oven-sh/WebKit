@@ -229,12 +229,12 @@ public:
     }
 
     template<IndexingType indexingShape>
-    JSString* tryJoin(JSGlobalObject* globalObject, const WriteBarrier<Unknown>* data, unsigned length)
+    JSString* tryJoin(JSGlobalObject* globalObject, const HeapSlot* data, unsigned length)
     {
         static_assert(indexingShape == Int32Shape || indexingShape == ContiguousShape);
 
         if (length == 1) {
-            JSValue value = data[0].get();
+            JSValue value = getElement(indexingShape, data[0]);
             if (!value)
                 return nullptr;
             if constexpr (indexingShape == ContiguousShape) {
@@ -259,7 +259,7 @@ public:
         uint64_t accumulatedStringsLength = 0;
         bool isAll8Bit = m_isAll8Bit;
         for (size_t i = 0; i < length; ++i) {
-            JSValue value = data[i].get();
+            JSValue value = getElement(indexingShape, data[i]);
             if (!value)
                 return nullptr;
 
@@ -309,7 +309,7 @@ public:
 
 private:
     template<IndexingType indexingShape>
-    JSString* joinImpl(JSGlobalObject*, const WriteBarrier<Unknown>*, unsigned);
+    JSString* joinImpl(JSGlobalObject*, const HeapSlot*, unsigned);
 #if ENABLE(AOT)
     JSString* joinImpl(JSGlobalObject*, const double*, unsigned);
 #endif

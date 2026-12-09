@@ -38,6 +38,7 @@
 #include "IsoInlinedHeapCellType.h"
 #include "IsoSubspace.h"
 #include "JSDestructibleObjectHeapCellType.h"
+#include "CompressedHeap.h"
 #include "MarkedBlock.h"
 #include "MarkedSpace.h"
 #include "MutatorState.h"
@@ -397,6 +398,9 @@ public:
     VM& vm() const;
 
     MarkedSpace& objectSpace() LIFETIME_BOUND { return m_objectSpace; }
+#if ENABLE(COMPRESSED_HEAP)
+    NumberBoxSpace& numberBoxSpace() LIFETIME_BOUND { return m_numberBoxSpace; }
+#endif
     JS_EXPORT_PRIVATE MarkedBlockCage& cage();
     JS_EXPORT_PRIVATE AlignedMemoryAllocator* cellAllocator();
     // The allocator that found no memory, or null for a table of the VM.
@@ -780,6 +784,7 @@ private:
     friend class HeapUtil;
     friend class MarkStackMergingConstraint;
     friend class MarkedSpace;
+    friend class NumberBoxSpace;
     friend class RunningScope;
     friend class SlotVisitor;
     friend class SweepingScope;
@@ -1004,6 +1009,9 @@ private:
 #endif
 
     MarkedSpace m_objectSpace;
+#if ENABLE(COMPRESSED_HEAP)
+    NumberBoxSpace m_numberBoxSpace { *this };
+#endif
     GCIncomingRefCountedSet<ArrayBuffer> m_arrayBuffers;
     size_t m_extraMemorySize { 0 };
     size_t m_deprecatedExtraMemorySize { 0 };

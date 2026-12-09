@@ -1531,7 +1531,7 @@ static JSArray* getPropertyKeys(JSGlobalObject* globalObject, JSObject* object, 
 
     size_t numProperties = properties.size();
     if (numProperties < MIN_SPARSE_ARRAY_INDEX && !globalObject->isHavingABadTime())  [[likely]] {
-        auto copyPropertiesToBuffer = [&](WriteBarrier<Unknown>* buffer, JSCell* owner) {
+        auto copyPropertiesToBuffer = [&](HeapSlot* buffer, JSCell* owner) {
             for (size_t i = 0; i < numProperties; i++) {
                 const auto& identifier = properties[i];
                 if (propertyNameMode != PropertyNameMode::Strings && identifier.isSymbol()) {

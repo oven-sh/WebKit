@@ -3554,7 +3554,7 @@ void ArrayAllocationLoopEmitter::emit(LValue first, LBasicBlock written, LValue 
     leaveUnless(m_out.notZero32(number));
     leaveUnless(m_out.notZero64(loadInstanceWord(Instance::offsetOfNewArrayHeader(ArrayWithContiguous))));
     LValue capacity = m_out.zeroExt(m_out.bitOr(given, 1), Machine::Int64);
-    static_assert(sizeof(JSArray) == MarkedSpace::sizeStep);
+    STATIC_ASSERT_UNCOMPRESSED_LAYOUT(sizeof(JSArray) == MarkedSpace::sizeStep);
     constexpr ptrdiff_t offsetOfAllocators = CompleteSubspace::offsetOfAllocatorForSizeStep() + sizeof(Allocator);
     LValue sizeStep = m_out.lShr(m_out.add(capacity, 1), 1);
     const Machine::AbstractHeap& allocators = m_generator.heaps().entire(AbstractHeap::AllocatorState);

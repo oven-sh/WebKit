@@ -718,7 +718,7 @@ void generateFinishRegExpExec(StubAssembler& jit)
 {
     static_assert(operationArgumentGPR(1) == gprOf(StubRegister::A1) && operationArgumentGPR(2) == gprOf(StubRegister::A2));
     static_assert(operationArgumentGPR(3) == gprOf(StubRegister::A3) && operationArgumentGPR(4) == gprOf(StubRegister::A4));
-    static_assert(JSObject::butterflyOffset() == sizeof(JSCell) && sizeof(JSArray) == sizeof(JSCell) + sizeof(void*));
+    STATIC_ASSERT_UNCOMPRESSED_LAYOUT(JSObject::butterflyOffset() == sizeof(JSCell) && sizeof(JSArray) == sizeof(JSCell) + sizeof(void*));
     constexpr unsigned kind = static_cast<unsigned>(InlineAllocation::RegExpMatchesArray);
     const auto form = static_cast<FinishRegExpExecForm>(jit.key().form());
     const bool hasObject = finishesWithObject(form);

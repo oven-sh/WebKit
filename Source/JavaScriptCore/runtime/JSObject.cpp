@@ -236,7 +236,7 @@ void JSObject::analyzeHeap(JSCell* cell, HeapAnalyzer& analyzer)
 
     Butterfly* butterfly = thisObject->butterfly();
     if (butterfly) {
-        WriteBarrier<Unknown>* data = nullptr;
+        HeapSlot* data = nullptr;
         uint32_t count = 0;
 
         switch (thisObject->indexingType()) {
@@ -1006,7 +1006,7 @@ bool JSObject::putByIndex(JSCell* cell, JSGlobalObject* globalObject, unsigned p
     }
         
     case ALL_INT32_INDEXING_TYPES: {
-        if (!value.isInt32()) {
+        if (!fitsInt32Shape(value)) {
             thisObject->convertInt32ForValue(vm, value);
             return putByIndex(cell, globalObject, propertyName, value, shouldThrow);
         }
@@ -1053,7 +1053,7 @@ bool JSObject::putByIndex(JSCell* cell, JSGlobalObject* globalObject, unsigned p
         if (propertyName >= storage->vectorLength())
             break;
         
-        WriteBarrier<Unknown>& valueSlot = storage->m_vector[propertyName];
+        HeapSlot& valueSlot = storage->m_vector[propertyName];
         unsigned length = storage->length();
         
         // Update length & m_numValuesInVector as necessary.
@@ -1075,7 +1075,7 @@ bool JSObject::putByIndex(JSCell* cell, JSGlobalObject* globalObject, unsigned p
         if (propertyName >= storage->vectorLength())
             break;
         
-        WriteBarrier<Unknown>& valueSlot = storage->m_vector[propertyName];
+        HeapSlot& valueSlot = storage->m_vector[propertyName];
         unsigned length = storage->length();
 
         auto scope = DECLARE_THROW_SCOPE(vm);
@@ -1206,7 +1206,7 @@ void JSObject::notifyPresenceOfIndexedAccessors(VM& vm)
     globalObject->haveABadTime(vm, this);
 }
 
-Butterfly* JSObject::createInitialIndexedStorage(VM& vm, unsigned length)
+Butterfly* JSObject::createInitialIndexedStorage(VM& vm, unsigned length, IndexingType shape)
 {
     ASSERT(length <= MAX_STORAGE_VECTOR_LENGTH);
     IndexingType oldType = indexingType();
@@ -1215,10 +1215,10 @@ Butterfly* JSObject::createInitialIndexedStorage(VM& vm, unsigned length)
     ASSERT(!indexingShouldBeSparse());
     Structure* structure = this->structure();
     unsigned propertyCapacity = structure->outOfLineCapacity();
-    unsigned vectorLength = Butterfly::optimalContiguousVectorLength(propertyCapacity, length);
+    unsigned vectorLength = Butterfly::optimalContiguousVectorLength(shape, propertyCapacity, length);
     Butterfly* newButterfly = Butterfly::createOrGrowArrayRight(
         this->butterfly(), vm, this, structure, propertyCapacity, false, 0,
-        sizeof(EncodedJSValue) * vectorLength);
+        elementSizeFor(shape) * vectorLength);
     newButterfly->setPublicLength(length);
     newButterfly->setVectorLength(vectorLength);
     return newButterfly;
@@ -1234,14 +1234,14 @@ Butterfly* JSObject::createInitialUndecided(VM& vm, unsigned length)
         DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
         Structure* newStructure = Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AllocateUndecided, &deferred);
         DeferGC deferGC(vm);
-        Butterfly* newButterfly = createInitialIndexedStorage(vm, length);
+        Butterfly* newButterfly = createInitialIndexedStorage(vm, length, UndecidedShape);
         nukeStructureAndSetButterfly(vm, oldStructureID, newButterfly);
         setStructure(vm, newStructure);
         return newButterfly;
     }
 #endif
     DeferGC deferGC(vm);
-    Butterfly* newButterfly = createInitialIndexedStorage(vm, length);
+    Butterfly* newButterfly = createInitialIndexedStorage(vm, length, UndecidedShape);
     StructureID oldStructureID = this->structureID();
     Structure* oldStructure = oldStructureID.decode();
     {
@@ -1262,7 +1262,7 @@ ContiguousJSValues JSObject::createInitialInt32(VM& vm, unsigned length)
         DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
         Structure* newStructure = Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AllocateInt32, &deferred);
         DeferGC deferGC(vm);
-        Butterfly* newButterfly = createInitialIndexedStorage(vm, length);
+        Butterfly* newButterfly = createInitialIndexedStorage(vm, length, Int32Shape);
         for (unsigned i = newButterfly->vectorLength(); i--;)
             newButterfly->contiguous().at(this, i).setWithoutWriteBarrier(JSValue());
         nukeStructureAndSetButterfly(vm, oldStructureID, newButterfly);
@@ -1271,7 +1271,7 @@ ContiguousJSValues JSObject::createInitialInt32(VM& vm, unsigned length)
     }
 #endif
     DeferGC deferGC(vm);
-    Butterfly* newButterfly = createInitialIndexedStorage(vm, length);
+    Butterfly* newButterfly = createInitialIndexedStorage(vm, length, Int32Shape);
     for (unsigned i = newButterfly->vectorLength(); i--;)
         newButterfly->contiguous().at(this, i).setWithoutWriteBarrier(JSValue());
     StructureID oldStructureID = this->structureID();
@@ -1294,7 +1294,7 @@ ContiguousDoubles JSObject::createInitialDouble(VM& vm, unsigned length)
         DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
         Structure* newStructure = Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AllocateDouble, &deferred);
         DeferGC deferGC(vm);
-        Butterfly* newButterfly = createInitialIndexedStorage(vm, length);
+        Butterfly* newButterfly = createInitialIndexedStorage(vm, length, DoubleShape);
         for (unsigned i = newButterfly->vectorLength(); i--;)
             newButterfly->contiguousDouble().at(this, i) = PNaN;
         nukeStructureAndSetButterfly(vm, oldStructureID, newButterfly);
@@ -1303,7 +1303,7 @@ ContiguousDoubles JSObject::createInitialDouble(VM& vm, unsigned length)
     }
 #endif
     DeferGC deferGC(vm);
-    Butterfly* newButterfly = createInitialIndexedStorage(vm, length);
+    Butterfly* newButterfly = createInitialIndexedStorage(vm, length, DoubleShape);
     for (unsigned i = newButterfly->vectorLength(); i--;)
         newButterfly->contiguousDouble().at(this, i) = PNaN;
     StructureID oldStructureID = this->structureID();
@@ -1326,7 +1326,7 @@ ContiguousJSValues JSObject::createInitialContiguous(VM& vm, unsigned length)
         DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
         Structure* newStructure = Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AllocateContiguous, &deferred);
         DeferGC deferGC(vm);
-        Butterfly* newButterfly = createInitialIndexedStorage(vm, length);
+        Butterfly* newButterfly = createInitialIndexedStorage(vm, length, ContiguousShape);
         for (unsigned i = newButterfly->vectorLength(); i--;)
             newButterfly->contiguous().at(this, i).setWithoutWriteBarrier(JSValue());
         nukeStructureAndSetButterfly(vm, oldStructureID, newButterfly);
@@ -1335,7 +1335,7 @@ ContiguousJSValues JSObject::createInitialContiguous(VM& vm, unsigned length)
     }
 #endif
     DeferGC deferGC(vm);
-    Butterfly* newButterfly = createInitialIndexedStorage(vm, length);
+    Butterfly* newButterfly = createInitialIndexedStorage(vm, length, ContiguousShape);
     for (unsigned i = newButterfly->vectorLength(); i--;)
         newButterfly->contiguous().at(this, i).setWithoutWriteBarrier(JSValue());
     StructureID oldStructureID = this->structureID();
@@ -1423,11 +1423,49 @@ ContiguousJSValues JSObject::convertUndecidedToInt32(VM& vm)
     return this->butterfly()->contiguousInt32();
 }
 
+#if ENABLE(COMPRESSED_HEAP)
+void JSObject::reallocateAsDoubleShape(VM& vm)
+{
+    StructureID oldStructureID = structureID();
+    Structure* oldStructure = oldStructureID.decode();
+    DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
+    Structure* newStructure = Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AllocateDouble, &deferred);
+
+    Butterfly* oldButterfly = butterfly();
+    unsigned vectorLength = oldButterfly->vectorLength();
+    size_t propertyCapacity = oldStructure->outOfLineCapacity();
+    size_t preCapacity = newStructure->hasElementsStartOffset() ? heapSlotsPerWord : 0;
+
+    // initializeIndex() comes here with an array that the collector must not see yet.
+    GCDeferralContext deferralContext(vm);
+    Butterfly* newButterfly = Butterfly::tryCreateUninitialized(vm, this, preCapacity, propertyCapacity, true, vectorLength * sizeof(double), &deferralContext);
+    deferralContext.leaveCollectionToNextAllocation();
+    RELEASE_ASSERT_RESOURCE_AVAILABLE(newButterfly, MemoryExhaustion, "Crash intentionally because memory is exhausted.");
+
+    memcpy(newButterfly->base(0, propertyCapacity), oldButterfly->base(0, propertyCapacity), Butterfly::totalSize(0, propertyCapacity, true, 0));
+    if (preCapacity)
+        newButterfly->indexingHeader()->elementsStartOffset(propertyCapacity) = preCapacity;
+    if (hasInt32(oldStructure->indexingType())) {
+        for (unsigned i = 0; i < vectorLength; ++i) {
+            JSValue value = oldButterfly->int32Slots()[i].get();
+            newButterfly->indexingPayload<double>()[i] = value ? value.asInt32() : PNaN;
+        }
+    } else
+        Butterfly::clearRange(DoubleShape, newButterfly, 0, vectorLength);
+
+    nukeStructureAndSetButterfly(vm, oldStructureID, newButterfly);
+    setStructure(vm, newStructure);
+}
+#endif
+
 ContiguousDoubles JSObject::convertUndecidedToDouble(VM& vm)
 {
     ASSERT(Options::allowDoubleShape());
     ASSERT(hasUndecided(indexingType()));
 
+#if ENABLE(COMPRESSED_HEAP)
+    reallocateAsDoubleShape(vm);
+#else
     auto* butterfly = this->butterfly();
     for (unsigned i = butterfly->vectorLength(); i--;)
         butterfly->contiguousDouble().at(this, i) = PNaN;
@@ -1437,6 +1475,7 @@ ContiguousDoubles JSObject::convertUndecidedToDouble(VM& vm)
         DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
         setStructure(vm, Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AllocateDouble, &deferred));
     }
+#endif
     return this->butterfly()->contiguousDouble();
 }
 
@@ -1469,7 +1508,7 @@ ArrayStorage* JSObject::constructConvertedArrayStorageWithoutCopyingElements(VM&
     memcpy(
         static_cast<JSValue*>(newButterfly->base(0, propertyCapacity)),
         static_cast<JSValue*>(this->butterfly()->base(0, propertyCapacity)),
-        propertyCapacity * sizeof(EncodedJSValue));
+        propertyCapacity * sizeof(HeapSlot));
 
     ArrayStorage* newStorage = newButterfly->arrayStorage();
     newStorage->setVectorLength(neededLength);
@@ -1513,6 +1552,9 @@ ContiguousDoubles JSObject::convertInt32ToDouble(VM& vm)
     ASSERT(hasInt32(indexingType()));
     ASSERT(!isCopyOnWrite(indexingMode()));
 
+#if ENABLE(COMPRESSED_HEAP)
+    reallocateAsDoubleShape(vm);
+#else
     auto* butterfly = this->butterfly();
     for (unsigned i = butterfly->vectorLength(); i--;) {
         WriteBarrier<Unknown>* current = &butterfly->contiguous().atUnsafe(i);
@@ -1532,6 +1574,7 @@ ContiguousDoubles JSObject::convertInt32ToDouble(VM& vm)
         DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
         setStructure(vm, Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AllocateDouble, &deferred));
     }
+#endif
     return this->butterfly()->contiguousDouble();
 }
 
@@ -1540,12 +1583,26 @@ ContiguousJSValues JSObject::convertInt32ToContiguous(VM& vm)
     ASSERT(hasInt32(indexingType()));
     
     // Elements first, then the structure.
+#if ENABLE(COMPRESSED_HEAP)
+    {
+        Structure* oldStructure = structure();
+        DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
+        // First, because it may collect, and the boxes are not visited until the shape says so.
+        Structure* newStructure = Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AllocateContiguous, &deferred);
+        auto* butterfly = this->butterfly();
+        for (unsigned i = butterfly->vectorLength(); i--;)
+            butterfly->contiguous().atUnsafe(i).set(vm, this, butterfly->int32Slots()[i].get());
+        WTF::storeStoreFence();
+        setStructure(vm, newStructure);
+    }
+#else
     WTF::storeStoreFence();
     {
         Structure* oldStructure = structure();
         DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
         setStructure(vm, Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AllocateContiguous, &deferred));
     }
+#endif
     return this->butterfly()->contiguous();
 }
 
@@ -1585,6 +1642,22 @@ ContiguousJSValues JSObject::convertDoubleToContiguous(VM& vm)
     ASSERT(hasDouble(indexingType()));
     ASSERT(!isCopyOnWrite(indexingMode()));
 
+#if ENABLE(COMPRESSED_HEAP)
+    {
+        Structure* oldStructure = structure();
+        DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
+        // First, because it may collect, and the boxes are not visited until the shape says so.
+        Structure* newStructure = Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AllocateContiguous, &deferred);
+        auto* butterfly = this->butterfly();
+        unsigned vectorLength = butterfly->vectorLength();
+        for (unsigned i = 0; i < vectorLength; ++i) {
+            double value = WTF::unalignedLoad<double>(butterfly->indexingPayload<double>() + i);
+            butterfly->contiguous().atUnsafe(i).set(vm, this, value == value ? jsNumber(value) : JSValue());
+        }
+        WTF::storeStoreFence();
+        setStructure(vm, newStructure);
+    }
+#else
     auto* butterfly = this->butterfly();
     for (unsigned i = butterfly->vectorLength(); i--;) {
         double* current = &butterfly->contiguousDouble().atUnsafe(i);
@@ -1604,6 +1677,7 @@ ContiguousJSValues JSObject::convertDoubleToContiguous(VM& vm)
         DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
         setStructure(vm, Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AllocateContiguous, &deferred));
     }
+#endif
     return this->butterfly()->contiguous();
 }
 
@@ -1806,7 +1880,7 @@ void JSObject::convertUndecidedForValue(VM& vm, JSValue value)
 
 void JSObject::createInitialForValueAndSet(VM& vm, unsigned index, JSValue value)
 {
-    if (value.isInt32()) {
+    if (fitsInt32Shape(value)) {
         createInitialInt32(vm, index + 1).at(this, index).set(vm, this, value);
         return;
     }
@@ -1824,7 +1898,7 @@ void JSObject::createInitialForValueAndSet(VM& vm, unsigned index, JSValue value
 
 void JSObject::convertInt32ForValue(VM& vm, JSValue value)
 {
-    ASSERT(!value.isInt32());
+    ASSERT(!fitsInt32Shape(value));
     
     if (value.isDouble() && !std::isnan(value.asDouble()) && Options::allowDoubleShape()) {
         convertInt32ToDouble(vm);
@@ -1847,13 +1921,13 @@ void JSObject::convertFromCopyOnWrite(VM& vm, unsigned additionalLength)
     ASSERT(oldButterfly->publicLength() == oldButterfly->vectorLength());
     size_t propertyCapacity = 0;
     unsigned oldVectorLength = oldButterfly->vectorLength();
-    unsigned newVectorLength = Butterfly::optimalContiguousVectorLength(propertyCapacity, oldVectorLength);
+    unsigned newVectorLength = Butterfly::optimalContiguousVectorLength(indexingType(), propertyCapacity, oldVectorLength);
     if (newVectorLength < oldVectorLength + additionalLength)
-        newVectorLength = Butterfly::optimalContiguousVectorLength(propertyCapacity, std::min<size_t>(nextLength(oldVectorLength + additionalLength), MAX_STORAGE_VECTOR_LENGTH));
-    Butterfly* newButterfly = Butterfly::createUninitialized(vm, this, 0, propertyCapacity, hasIndexingHeader, newVectorLength * sizeof(JSValue));
+        newVectorLength = Butterfly::optimalContiguousVectorLength(indexingType(), propertyCapacity, std::min<size_t>(nextLength(oldVectorLength + additionalLength), MAX_STORAGE_VECTOR_LENGTH));
+    Butterfly* newButterfly = Butterfly::createUninitialized(vm, this, 0, propertyCapacity, hasIndexingHeader, newVectorLength * elementSizeFor(indexingType()));
 
     // memcpy is fine since newButterfly is not tied to any object yet.
-    memcpy(newButterfly->propertyStorage(), oldButterfly->propertyStorage(), oldButterfly->vectorLength() * sizeof(JSValue) + sizeof(IndexingHeader));
+    memcpy(newButterfly->propertyStorage(), oldButterfly->propertyStorage(), oldButterfly->vectorLength() * elementSizeFor(indexingType()) + sizeof(IndexingHeader));
     if (additionalLength) {
         Butterfly::clearRange(indexingType(), newButterfly, oldVectorLength, newVectorLength);
         newButterfly->setVectorLength(newVectorLength);
@@ -1893,7 +1967,7 @@ void JSObject::setIndexQuicklyToUndecided(VM& vm, unsigned index, JSValue value)
 
 void JSObject::convertInt32ToDoubleOrContiguousWhilePerformingSetIndex(VM& vm, unsigned index, JSValue value)
 {
-    ASSERT(!value.isInt32());
+    ASSERT(!fitsInt32Shape(value));
     convertInt32ForValue(vm, value);
     setIndexQuickly(vm, index, value);
 }
@@ -2671,7 +2745,7 @@ bool JSObject::deletePropertyByIndex(JSCell* cell, JSGlobalObject* globalObject,
         ArrayStorage* storage = thisObject->butterfly()->arrayStorage();
         
         if (i < storage->vectorLength()) {
-            WriteBarrier<Unknown>& valueSlot = storage->m_vector[i];
+            HeapSlot& valueSlot = storage->m_vector[i];
             if (valueSlot) {
                 valueSlot.clear();
                 --storage->m_numValuesInVector;
@@ -3893,14 +3967,14 @@ bool JSObject::putByIndexBeyondVectorLengthWithArrayStorage(JSGlobalObject* glob
     storage->m_numValuesInVector = numValuesInArray;
 
     // Copy all values from the map into the vector, and delete the map.
-    WriteBarrier<Unknown>* vector = storage->m_vector;
+    HeapSlot* vector = storage->m_vector;
     SparseArrayValueMap::const_iterator end = map->end();
     for (SparseArrayValueMap::const_iterator it = map->begin(); it != end; ++it)
         vector[it->index()].set(vm, this, it->getNonSparseMode());
     deallocateSparseIndexMap();
 
     // Store the new property into the vector.
-    WriteBarrier<Unknown>& valueSlot = vector[i];
+    HeapSlot& valueSlot = vector[i];
     if (!valueSlot)
         ++storage->m_numValuesInVector;
     valueSlot.set(vm, this, value);
@@ -3925,13 +3999,13 @@ bool JSObject::tryConvertArrayStorageToContiguous(VM& vm)
         return false;
 
     DeferGC deferGC(vm);
-    unsigned vectorLength = Butterfly::optimalContiguousVectorLength(static_cast<size_t>(0), length);
-    Butterfly* newButterfly = Butterfly::tryCreateUninitialized(vm, this, 0, 0, true, vectorLength * sizeof(EncodedJSValue));
+    unsigned vectorLength = Butterfly::optimalContiguousVectorLength(ContiguousShape, 0, length);
+    Butterfly* newButterfly = Butterfly::tryCreateUninitialized(vm, this, 0, 0, true, vectorLength * sizeof(HeapSlot));
     if (!newButterfly)
         return false;
     newButterfly->setVectorLength(vectorLength);
     newButterfly->setPublicLength(length);
-    WriteBarrier<Unknown>* elements = newButterfly->contiguous().data();
+    HeapSlot* elements = newButterfly->contiguous().data();
     unsigned numberInVector = std::min(storage->vectorLength(), length);
     for (unsigned i = 0; i < numberInVector; ++i)
         elements[i].setWithoutWriteBarrier(storage->m_vector[i].get());
@@ -4095,14 +4169,14 @@ bool JSObject::putDirectIndexBeyondVectorLengthWithArrayStorage(JSGlobalObject* 
     storage->m_numValuesInVector = numValuesInArray;
 
     // Copy all values from the map into the vector, and delete the map.
-    WriteBarrier<Unknown>* vector = storage->m_vector;
+    HeapSlot* vector = storage->m_vector;
     SparseArrayValueMap::const_iterator end = map->end();
     for (SparseArrayValueMap::const_iterator it = map->begin(); it != end; ++it)
         vector[it->index()].set(vm, this, it->getNonSparseMode());
     deallocateSparseIndexMap();
 
     // Store the new property into the vector.
-    WriteBarrier<Unknown>& valueSlot = vector[i];
+    HeapSlot& valueSlot = vector[i];
     if (!valueSlot)
         ++storage->m_numValuesInVector;
     valueSlot.set(vm, this, value);
@@ -4161,7 +4235,7 @@ bool JSObject::putDirectIndexSlowOrBeyondVectorLength(JSGlobalObject* globalObje
         ASSERT(!indexingShouldBeSparse());
         if (attributes)
             return putDirectIndexBeyondVectorLengthWithArrayStorage(globalObject, i, value, attributes, mode, ensureArrayStorageExistsAndEnterDictionaryIndexingMode(vm));
-        if (!value.isInt32()) {
+        if (!fitsInt32Shape(value)) {
             convertInt32ForValue(vm, value);
             return putDirectIndexSlowOrBeyondVectorLength(globalObject, i, value, attributes, mode);
         }
@@ -4427,7 +4501,7 @@ bool JSObject::ensureLengthSlow(VM& vm, unsigned length)
     }
 
     if (structure()->hasElementsStartOffset()) [[unlikely]] {
-        unsigned vectorLength = Butterfly::optimalContiguousVectorLength(structure()->outOfLineCapacity() + 1, std::min<size_t>(nextLength(length), MAX_STORAGE_VECTOR_LENGTH));
+        unsigned vectorLength = Butterfly::optimalContiguousVectorLength(indexingType(), structure()->outOfLineCapacity() + 1, std::min<size_t>(nextLength(length), MAX_STORAGE_VECTOR_LENGTH));
         return tryReallocateWithElementsStartOffset(vm, vectorLength, 1);
     }
 
@@ -4447,7 +4521,7 @@ bool JSObject::ensureLengthSlow(VM& vm, unsigned length)
     AssertNoGC assertNoGC;
     unsigned availableOldLength = isStorageInOwnCell(this, butterfly->base(0, propertyCapacity))
         ? oldVectorLength
-        : Butterfly::availableContiguousVectorLength(propertyCapacity, oldVectorLength);
+        : Butterfly::availableContiguousVectorLength(indexingType(), propertyCapacity, oldVectorLength);
     Butterfly* newButterfly = nullptr;
     if (availableOldLength >= length) {
         // This is the case where someone else selected a vector length that caused internal
@@ -4456,11 +4530,11 @@ bool JSObject::ensureLengthSlow(VM& vm, unsigned length)
         newVectorLength = availableOldLength;
     } else {
         newVectorLength = Butterfly::optimalContiguousVectorLength(
-            propertyCapacity, std::min<size_t>(nextLength(length), MAX_STORAGE_VECTOR_LENGTH));
+            indexingType(), propertyCapacity, std::min<size_t>(nextLength(length), MAX_STORAGE_VECTOR_LENGTH));
         butterfly = butterfly->reallocArrayRightIfPossible(
             vm, deferralContext, this, structure, propertyCapacity, true,
-            oldVectorLength * sizeof(EncodedJSValue),
-            newVectorLength * sizeof(EncodedJSValue));
+            oldVectorLength * elementSizeFor(indexingType()),
+            newVectorLength * elementSizeFor(indexingType()));
         if (!butterfly)
             return false;
         newButterfly = butterfly;
@@ -4471,7 +4545,7 @@ bool JSObject::ensureLengthSlow(VM& vm, unsigned length)
             butterfly->indexingPayload<double>()[i] = PNaN;
     } else {
         for (unsigned i = oldVectorLength; i < newVectorLength; ++i)
-            butterfly->indexingPayload<WriteBarrier<Unknown>>()[i].clear();
+            butterfly->indexingPayload<HeapSlot>()[i].clear();
     }
 
     if (newButterfly) {
@@ -4501,7 +4575,7 @@ void JSObject::reallocateAndShrinkButterfly(VM& vm, unsigned length)
     ASSERT(!this->butterfly()->preCapacity(structure()));
 
     DeferGC deferGC(vm);
-    Butterfly* newButterfly = this->butterfly()->resizeArray(vm, this, structure(), 0, ArrayStorage::sizeFor(length));
+    Butterfly* newButterfly = this->butterfly()->resizeArray(vm, this, structure(), 0, ArrayStorage::sizeFor(length * heapSlotsPerElement(indexingType())));
     newButterfly->setVectorLength(length);
     newButterfly->setPublicLength(length);
     WTF::storeStoreFence();

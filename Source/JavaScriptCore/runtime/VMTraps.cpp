@@ -512,6 +512,13 @@ bool VMTraps::handleTraps(VMTraps::BitField mask)
                 vm.throwTerminationException();
             return true;
 
+#if ENABLE(COMPRESSED_HEAP)
+        case NeedNumberBoxCollection:
+            vm.heap.numberBoxSpace().collectIfOverdue();
+            didHandleTrap = true;
+            break;
+#endif
+
         case NeedStopTheWorld:
             VMManager::singleton().notifyVMStop(vm, StopTheWorldEvent::VMStopped);
             didHandleTrap = true;

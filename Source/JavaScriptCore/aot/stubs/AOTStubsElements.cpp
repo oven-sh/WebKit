@@ -1087,7 +1087,7 @@ void generateStoreElementOfCompiledObject(StubAssembler& jit)
     static_assert(areDistinctOnEveryISA(StubRegister::R0, StubRegister::A1, StubRegister::A2, StubRegister::T9, StubRegister::T11, StubRegister::T12, StubRegister::T13, StubRegister::A3, StubRegister::A4));
     static_assert(sizeof(PrototypeTransition) == 16 && hasOneBitSet(numberOfPrototypeTransitions) && MarkedSpace::sizeStep == 2 * sizeof(Allocator) && sizeof(IndexingHeader) == sizeof(EncodedJSValue));
     constexpr size_t sizeOfExtraProperties = JSObject::offsetOfInlineStorage() + extraPropertiesInlineCapacity * sizeof(EncodedJSValue);
-    static_assert(!(sizeOfExtraProperties % MarkedSpace::sizeStep));
+    STATIC_ASSERT_UNCOMPRESSED_LAYOUT(!(sizeOfExtraProperties % MarkedSpace::sizeStep));
     const PutMode mode = static_cast<PutMode>(jit.key().form());
     const GPRReg base = jit.clobberOperand(0);
     const GPRReg key = jit.clobberOperand(1);

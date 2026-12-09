@@ -101,7 +101,7 @@ ALWAYS_INLINE void ObjectAllocationProfileBase<Derived>::initializeProfile(VM& v
 
     // Take advantage of extra inline capacity available in the size class.
     if (allocator) {
-        size_t slop = (allocator.cellSize() - allocationSize) / sizeof(WriteBarrier<Unknown>);
+        size_t slop = (allocator.cellSize() - allocationSize) / sizeof(HeapSlot);
         inlineCapacity += slop;
         if (inlineCapacity > JSFinalObject::maxInlineCapacity)
             inlineCapacity = JSFinalObject::maxInlineCapacity;

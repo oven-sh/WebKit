@@ -32,9 +32,9 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC {
 
-void clearArrayMemset(WriteBarrier<Unknown>* base, unsigned count)
+void clearArrayMemset(HeapSlot* base, unsigned count)
 {
-    gcSafeZeroMemory(base, count * sizeof(WriteBarrier<Unknown>));
+    gcSafeZeroMemory(base, count * sizeof(HeapSlot));
 }
 
 void clearArrayMemset(double* base, unsigned count)

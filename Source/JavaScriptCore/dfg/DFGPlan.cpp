@@ -63,6 +63,7 @@
 #include "DFGSSAConversionPhase.h"
 #include "DFGSSALoweringPhase.h"
 #include "DFGSpeculativeJIT.h"
+#include "DFGSlotSpeculationPhase.h"
 #include "DFGStackLayoutPhase.h"
 #include "DFGStaticExecutionCountEstimationPhase.h"
 #include "DFGStoreBarrierClusteringPhase.h"
@@ -443,6 +444,8 @@ Plan::CompilationPath Plan::compileInThreadImpl()
 
         RUN_PHASE(performGraphPackingAndLivenessAnalysis);
         RUN_PHASE(performCFA);
+        if (isHeapCompressed)
+            RUN_PHASE(performSlotSpeculation);
         RUN_PHASE(performGlobalStoreBarrierInsertion);
         RUN_PHASE(performStoreBarrierClustering);
 

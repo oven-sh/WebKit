@@ -515,7 +515,7 @@ static ALWAYS_INLINE JSObject* createEmptyExtraProperties(VM& vm, Structure* aft
         butterfly->propertyStorage()[-static_cast<ptrdiff_t>(index) - 1].clear();
         WTF::compilerFence();
     }
-    std::array<WriteBarrierBase<Unknown>, extraPropertiesInlineCapacity> emptyInlineStorage;
+    std::array<HeapSlotBase, extraPropertiesInlineCapacity> emptyInlineStorage;
     for (auto& slot : emptyInlineStorage)
         slot.clear();
     RELEASE_ASSERT(after->inlineCapacity() == extraPropertiesInlineCapacity);
@@ -1509,7 +1509,7 @@ static ALWAYS_INLINE bool tryCopyFollowingPlan(Instance& instance, const MappedC
             *reinterpret_cast<uint64_t*>(storage + offset) = 0;
             WTF::compilerFence();
         }
-        static_assert(extraPropertiesInlineCapacity == 2 && JSObject::offsetOfInlineStorage() == 2 * sizeof(uint64_t) && JSObject::butterflyOffset() == sizeof(uint64_t));
+        STATIC_ASSERT_UNCOMPRESSED_LAYOUT(extraPropertiesInlineCapacity == 2 && JSObject::offsetOfInlineStorage() == 2 * sizeof(uint64_t) && JSObject::butterflyOffset() == sizeof(uint64_t));
         uint64_t* words = reinterpret_cast<uint64_t*>(secondObject);
         words[0] = followed.headerOfNewSecondObject;
         words[1] = storage ? std::bit_cast<uint64_t>(storage + followed.bytesOfNewStorage + sizeof(IndexingHeader)) : 0;

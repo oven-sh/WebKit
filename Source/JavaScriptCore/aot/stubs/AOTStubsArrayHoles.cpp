@@ -48,7 +48,7 @@ static void emitLoadAllocatorForCapacity(StubAssembler& jit, GPRReg capacity, GP
 {
     jit.add32(TrustedImm32(1), capacity, scratch);
     jit.urshift32(TrustedImm32(1), scratch);
-    static_assert(sizeof(JSArray) == MarkedSpace::sizeStep);
+    STATIC_ASSERT_UNCOMPRESSED_LAYOUT(sizeof(JSArray) == MarkedSpace::sizeStep);
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(allocation.cellSpace)), allocator);
     jit.loadPtr(BaseIndex(allocator, scratch, CCallHelpers::TimesEight, CompleteSubspace::offsetOfAllocatorForSizeStep() + sizeof(Allocator)), allocator);
 }

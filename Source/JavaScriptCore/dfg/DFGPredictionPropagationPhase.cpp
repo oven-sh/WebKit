@@ -1850,6 +1850,7 @@ private:
         case EnqueueAsyncGeneratorDriver:
         case CheckStructure:
         case CheckIsConstant:
+        case CheckFitsInt32Shape:
         case CheckNotEmpty:
         case AssertNotEmpty:
         case CheckIdent:

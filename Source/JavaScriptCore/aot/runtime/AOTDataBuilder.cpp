@@ -84,7 +84,7 @@ static ArrayNode arrayNodeAt(std::span<const uint64_t> data, uint32_t first)
 
 ALWAYS_INLINE static JSArray* createArrayCell(Builder& builder, uint64_t header, Butterfly* butterfly)
 {
-    static_assert(sizeof(JSArray) == 2 * sizeof(uint64_t) && JSObject::butterflyOffset() == sizeof(uint64_t));
+    STATIC_ASSERT_UNCOMPRESSED_LAYOUT(sizeof(JSArray) == 2 * sizeof(uint64_t) && JSObject::butterflyOffset() == sizeof(uint64_t));
     ASSERT(header);
     auto* allocator = static_cast<LocalAllocator*>(builder.state.instance.prefix().arrayAllocator);
     auto* words = static_cast<uint64_t*>(allocator->allocate(builder.vm.heap, sizeof(JSArray), nullptr, AllocationFailureMode::Assert));

@@ -27,6 +27,7 @@
 
 #if ENABLE(DFG_JIT)
 
+#include "DFGFrozenValue.h"
 #include "DFGRegisteredStructureSet.h"
 #include "DumpContext.h"
 #include "StructureSet.h"
@@ -145,6 +146,13 @@ private:
 };
 
 struct MultiGetByOffsetData {
+    bool hasNumberConstant() const
+    {
+        return std::ranges::any_of(cases, [](auto& getCase) {
+            return getCase.method().kind() == GetByOffsetMethod::Constant && getCase.method().constant()->value().isNumber();
+        });
+    }
+
     unsigned identifierNumber;
     Vector<MultiGetByOffsetCase, 2> cases;
 };

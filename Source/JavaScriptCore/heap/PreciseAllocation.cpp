@@ -87,7 +87,11 @@ PreciseAllocation* PreciseAllocation::tryCreate(JSC::Heap& heap, size_t size, Su
     static_assert(halfAlignment == 8, "We assume that memory returned by malloc has alignment >= 8.");
     
     // We must use tryAllocateMemory instead of tryAllocateAlignedMemory since we want to use "realloc" feature.
+#if ENABLE(COMPRESSED_HEAP)
+    void* space = subspace == &heap.auxiliarySpace ? CompressedHeap::tryAllocateLargeButterfly(adjustedAlignmentAllocationSize) : subspace->alignedMemoryAllocator()->tryAllocateMemory(adjustedAlignmentAllocationSize);
+#else
     void* space = subspace->alignedMemoryAllocator()->tryAllocateMemory(adjustedAlignmentAllocationSize);
+#endif
     if (!space)
         return nullptr;
 

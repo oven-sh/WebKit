@@ -164,7 +164,7 @@ protected:
         } s1;
         struct {
             JSObject* m_moduleNamespaceObject;
-            WriteBarrierBase<Unknown>* m_moduleVariableSlot;
+            HeapSlotBase* m_moduleVariableSlot;
         } s3;
     } u;
     const RefPtr<PolymorphicAccessJITStubRoutine> m_stubRoutine;

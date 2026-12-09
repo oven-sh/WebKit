@@ -38,6 +38,9 @@ public:
     template<typename T, typename Traits> void append(const WriteBarrierBase<T, Traits>&);
     void appendValues(const WriteBarrierBase<Unknown>*, size_t count);
     void appendValuesHidden(const WriteBarrierBase<Unknown>*, size_t count);
+#if ENABLE(COMPRESSED_HEAP)
+    void appendValuesHidden(const HeapSlot*, size_t count);
+#endif
     void appendUnbarriered(JSCell*);
     void appendUnbarriered(JSValue);
     void markAuxiliary(const void* base);
@@ -280,6 +283,13 @@ ALWAYS_INLINE void FastMarkAppender::appendValuesHidden(const WriteBarrierBase<U
     for (size_t i = 0; i < count; ++i)
         append(barriers[i]);
 }
+
+#if ENABLE(COMPRESSED_HEAP)
+ALWAYS_INLINE void FastMarkAppender::appendValuesHidden(const HeapSlot* slots, size_t count)
+{
+    HeapSlot::visit(slots, count, [&](JSCell* cell) ALWAYS_INLINE_LAMBDA { appendUnbarriered(cell); });
+}
+#endif
 
 ALWAYS_INLINE void FastMarkAppender::appendStructure(Structure* structure)
 {

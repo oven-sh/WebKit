@@ -815,6 +815,14 @@
 #endif
 #endif
 
+/* Slots of 4 bytes in the JavaScript heap. See JavaScriptCore/heap/CompressedHeap.md. */
+#if !defined(ENABLE_COMPRESSED_HEAP)
+#define ENABLE_COMPRESSED_HEAP 0
+#endif
+#if ENABLE(COMPRESSED_HEAP) && !(OS(LINUX) && CPU(X86_64))
+#error "ENABLE_COMPRESSED_HEAP needs Linux on x86-64"
+#endif
+
 #if !defined(ENABLE_AOT)
 #if ENABLE(FTL_JIT) && (CPU(ARM64) || CPU(X86_64)) && (OS(DARWIN) || OS(LINUX) || OS(FREEBSD) || OS(WINDOWS))
 #define ENABLE_AOT 1

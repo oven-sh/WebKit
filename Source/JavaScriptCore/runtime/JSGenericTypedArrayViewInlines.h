@@ -385,6 +385,15 @@ void JSGenericTypedArrayView<Adaptor>::copyFromInt32ShapeArray(size_t offset, JS
     // If the destination is uint32_t or int32_t, we can use copyElements.
     // 1. int32_t -> uint32_t conversion does not change any bit representation. So we can simply copy them.
     // 2. Hole is represented as JSEmpty in Int32Shape, which lower 32bits is zero. And we expect 0 for undefined, thus this copying simply works.
+#if ENABLE(COMPRESSED_HEAP)
+    if constexpr (Adaptor::isInteger && Adaptor::typeValue != TypeUint8Clamped && sizeof(typename Adaptor::Type) <= sizeof(int32_t)) {
+        auto* source = array->butterfly()->indexingPayload<uint32_t>() + objectOffset;
+        auto* destination = typedSpan().subspan(offset, length).data();
+        for (size_t i = 0; i < length; ++i)
+            destination[i] = source[i] ? source[i] ^ CompressedHeap::int32Hole : 0;
+        return;
+    }
+#else
     if constexpr (Adaptor::typeValue == TypeUint8 || Adaptor::typeValue == TypeInt8) {
         WTF::copyElements(byteCast<uint8_t>(typedSpan().subspan(offset)), std::span { std::bit_cast<const uint64_t*>(array->butterfly()->contiguous().data() + objectOffset), length });
         return;
@@ -397,6 +406,7 @@ void JSGenericTypedArrayView<Adaptor>::copyFromInt32ShapeArray(size_t offset, JS
         WTF::copyElements(spanReinterpretCast<uint32_t>(typedSpan().subspan(offset)), std::span { std::bit_cast<const uint64_t*>(array->butterfly()->contiguous().data() + objectOffset), length });
         return;
     }
+#endif
     for (size_t i = 0; i < length; ++i) {
         JSValue value = array->butterfly()->contiguous().at(array, static_cast<unsigned>(i + objectOffset)).get();
         if (!!value) [[likely]]

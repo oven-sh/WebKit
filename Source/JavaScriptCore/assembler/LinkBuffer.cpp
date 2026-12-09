@@ -542,6 +542,9 @@ void LinkBuffer::copyCompactAndLinkCode(MacroAssembler& macroAssembler, JITCompi
 
 void LinkBuffer::linkCode(MacroAssembler& macroAssembler, JITCompilationEffort effort)
 {
+#if ENABLE(COMPRESSED_HEAP)
+    macroAssembler.emitOutOfLinePaths();
+#endif
     m_policy = macroAssembler.policy();
     if (m_policy.needsLinkRecords()) [[unlikely]] {
 #if CPU(X86_64) || CPU(ARM64)

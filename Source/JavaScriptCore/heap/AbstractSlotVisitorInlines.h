@@ -190,6 +190,13 @@ ALWAYS_INLINE void AbstractSlotVisitor::appendValues(const WriteBarrierBase<Unkn
         append(barriers[i]);
 }
 
+#if ENABLE(COMPRESSED_HEAP)
+ALWAYS_INLINE void AbstractSlotVisitor::appendValuesHidden(const HeapSlot* slots, size_t count)
+{
+    HeapSlot::visit(slots, count, [&](JSCell* cell) { appendHiddenUnbarriered(cell); });
+}
+#endif
+
 ALWAYS_INLINE void AbstractSlotVisitor::appendValuesHidden(const WriteBarrierBase<Unknown>* barriers, size_t count)
 {
     for (size_t i = 0; i < count; ++i)

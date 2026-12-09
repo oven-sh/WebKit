@@ -1897,13 +1897,13 @@ Structure* Structure::flattenDictionaryStructure(VM& vm, JSObject* object)
         // stale pointer when we add properties in the future.
         gcSafeZeroMemory(
             object->inlineStorageUnsafe() + inlineSize(),
-            (inlineCapacity() - inlineSize()) * sizeof(EncodedJSValue));
+            (inlineCapacity() - inlineSize()) * sizeof(HeapSlot));
 
         if (Butterfly* butterfly = object->butterfly()) {
             size_t preCapacity = butterfly->preCapacity(this);
             void* base = butterfly->base(preCapacity, beforeOutOfLineCapacity);
-            void* startOfPropertyStorageSlots = reinterpret_cast<EncodedJSValue*>(base) + preCapacity;
-            gcSafeZeroMemory(static_cast<JSValue*>(startOfPropertyStorageSlots), (beforeOutOfLineCapacity - outOfLineSize()) * sizeof(EncodedJSValue));
+            void* startOfPropertyStorageSlots = reinterpret_cast<HeapSlot*>(base) + preCapacity;
+            gcSafeZeroMemory(static_cast<HeapSlot*>(startOfPropertyStorageSlots), (beforeOutOfLineCapacity - outOfLineSize()) * sizeof(HeapSlot));
         }
         checkOffsetConsistency();
     }

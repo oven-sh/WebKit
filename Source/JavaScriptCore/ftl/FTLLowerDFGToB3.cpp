@@ -978,6 +978,11 @@ private:
         case CheckIsConstant:
             compileCheckIsConstant();
             break;
+        case CheckFitsInt32Shape:
+#if ENABLE(COMPRESSED_HEAP)
+            speculate(BadIndexingType, noValue(), nullptr, m_out.equal(lowInt32(m_node->child1()), m_out.constInt32(CompressedHeap::int32Hole)));
+#endif
+            break;
         case CheckNotEmpty:
             compileCheckNotEmpty();
             break;
@@ -4343,7 +4348,7 @@ private:
                 speculate(
                     SparseIndex, noValue(), nullptr,
                     m_out.testIsZero32(indexingType, m_out.constInt32(IndexingShapeMask)));
-                LValue butterfly = m_out.loadPtr(cell, m_heaps.JSObject_butterfly);
+                LValue butterfly = loadHeapPtr(cell, m_heaps.JSObject_butterfly);
                 speculate(
                     SparseIndex, noValue(), nullptr,
                     m_out.aboveOrEqual(property, m_out.load32NonNegative(butterfly, m_heaps.Butterfly_vectorLength)));
@@ -5846,7 +5851,7 @@ private:
 
     void compileGetButterfly()
     {
-        LValue butterfly = m_out.loadPtr(lowCell(m_node->child1()), m_heaps.JSObject_butterfly);
+        LValue butterfly = loadHeapPtr(lowCell(m_node->child1()), m_heaps.JSObject_butterfly);
         setStorage(butterfly);
     }
 
@@ -6062,7 +6067,7 @@ IGNORE_CLANG_WARNINGS_END
                 }
 
                 if (hasPolyProto && !hasMonoProto) {
-                    setJSValue(m_out.load64(m_out.baseIndex(m_heaps.properties.atAnyNumber(), object, m_out.constInt64(knownPolyProtoOffset), ScaleEight, JSObject::offsetOfInlineStorage())));
+                    setJSValue(loadSlotBits(m_out.baseIndex(m_heaps.properties.atAnyNumber(), object, m_out.constInt64(knownPolyProtoOffset), ScaleSlot, JSObject::offsetOfInlineStorage())));
                     return;
                 }
             }
@@ -6128,7 +6133,7 @@ IGNORE_CLANG_WARNINGS_END
 
         m_out.appendTo(loadPolyProto, continuation);
         ValueFromBlock polyProto = m_out.anchor(
-            m_out.load64(m_out.baseIndex(m_heaps.properties.atAnyNumber(), object, m_out.constInt64(knownPolyProtoOffset), ScaleEight, JSObject::offsetOfInlineStorage())));
+            loadSlotBits(m_out.baseIndex(m_heaps.properties.atAnyNumber(), object, m_out.constInt64(knownPolyProtoOffset), ScaleSlot, JSObject::offsetOfInlineStorage())));
         m_out.jump(continuation);
 
         m_out.appendTo(continuation, lastNext);
@@ -6150,7 +6155,7 @@ IGNORE_CLANG_WARNINGS_END
         m_out.branch(m_out.testNonZero32(mode, m_out.constInt32(isWastefulTypedArrayMode)), usually(hasBufferCase), rarely(slowCase));
 
         LBasicBlock lastNext = m_out.appendTo(hasBufferCase, hasWrapperCase);
-        LValue butterfly = m_out.loadPtr(base, m_heaps.JSObject_butterfly);
+        LValue butterfly = loadHeapPtr(base, m_heaps.JSObject_butterfly);
         LValue buffer = m_out.loadPtr(butterfly, m_heaps.Butterfly_arrayBuffer);
         LValue weakImpl = m_out.loadPtr(buffer, m_heaps.ArrayBuffer_wrapper);
         m_out.branch(m_out.notNull(weakImpl), usually(hasWrapperCase), rarely(slowCase));
@@ -6441,7 +6446,7 @@ IGNORE_CLANG_WARNINGS_END
             LValue base = lowCell(m_graph.varArgChild(m_node, 0));
 
             if (arrayMode.isInBounds()) {
-                LValue result = m_out.load64(baseIndexWithProvenValue(heap, storage, index, m_graph.varArgChild(m_node, 1)));
+                LValue result = loadSlotBits(baseIndexWithProvenValue(heap, storage, index, m_graph.varArgChild(m_node, 1)));
                 LValue isHole = m_out.isZero64(result);
                 if (arrayMode.isInBoundsSaneChain()) {
                     DFG_ASSERT(
@@ -6450,6 +6455,7 @@ IGNORE_CLANG_WARNINGS_END
                         isHole, m_out.constInt64(JSValue::encode(jsUndefined())), result);
                 } else
                     speculate(LoadFromHole, noValue(), nullptr, isHole);
+                    result = decompressElement(heap, result, slotTypeOfResult());
                 // We have to keep base alive to keep content in storage alive.
                 if (arrayMode.type() == Array::Contiguous)
                     ensureStillAliveHere(base);
@@ -6467,8 +6473,8 @@ IGNORE_CLANG_WARNINGS_END
 
             LBasicBlock lastNext = m_out.appendTo(fastCase, slowCase);
 
-            LValue fastResultValue = m_out.load64(baseIndexWithProvenValue(heap, storage, index, m_graph.varArgChild(m_node, 1)));
-            ValueFromBlock fastResult = m_out.anchor(fastResultValue);
+            LValue fastResultValue = loadSlotBits(baseIndexWithProvenValue(heap, storage, index, m_graph.varArgChild(m_node, 1)));
+            ValueFromBlock fastResult = m_out.anchor(decompressElement(heap, fastResultValue, slotTypeOfResult()));
             m_out.branch(
                 m_out.isZero64(fastResultValue), rarely(slowCase), usually(continuation));
 
@@ -6636,7 +6642,7 @@ IGNORE_CLANG_WARNINGS_END
 
             address = m_out.baseIndex(
                 m_heaps.JSLexicalEnvironment_variables, scope, m_out.zeroExtPtr(scopeOffset));
-            ValueFromBlock namedResult = m_out.anchor(m_out.load64(address));
+            ValueFromBlock namedResult = m_out.anchor(loadSlot(address));
             m_out.jump(continuation);
 
             m_out.appendTo(overflowCase, continuation);
@@ -6787,7 +6793,7 @@ IGNORE_CLANG_WARNINGS_END
             IndexedAbstractHeap& heap = m_heaps.ArrayStorage_vector;
 
             if (arrayMode.isInBounds()) {
-                LValue result = m_out.load64(baseIndexWithProvenValue(heap, storage, index, m_graph.varArgChild(m_node, 1)));
+                LValue result = loadSlot(baseIndexWithProvenValue(heap, storage, index, m_graph.varArgChild(m_node, 1)));
                 speculate(LoadFromHole, noValue(), nullptr, m_out.isZero64(result));
                 // We have to keep base alive to keep content in storage alive.
                 ensureStillAliveHere(base);
@@ -6803,7 +6809,7 @@ IGNORE_CLANG_WARNINGS_END
                 rarely(slowCase), usually(inBounds));
 
             LBasicBlock lastNext = m_out.appendTo(inBounds, slowCase);
-            LValue result = m_out.load64(baseIndexWithProvenValue(heap, storage, index, m_graph.varArgChild(m_node, 1)));
+            LValue result = loadSlot(baseIndexWithProvenValue(heap, storage, index, m_graph.varArgChild(m_node, 1)));
             ValueFromBlock fastResult = m_out.anchor(result);
             m_out.branch(
                 m_out.isZero64(result),
@@ -6978,7 +6984,7 @@ IGNORE_CLANG_WARNINGS_END
             LValue maskedIndexingType = m_out.bitAnd(indexingMode, m_out.constInt32(IndexingTypeMask));
 
             auto tryLoadJSArray = [&](IndexingType expectedType, LBasicBlock continuation) {
-                LValue butterfly = m_out.loadPtr(base, m_heaps.JSObject_butterfly);
+                LValue butterfly = loadHeapPtr(base, m_heaps.JSObject_butterfly);
                 LValue length = m_out.load32(butterfly, m_heaps.Butterfly_publicLength);
                 auto& heap = ([&] -> IndexedAbstractHeap& {
                     switch (expectedType) {
@@ -7003,8 +7009,9 @@ IGNORE_CLANG_WARNINGS_END
                         result = m_out.loadDouble(baseIndexWithProvenValue(heap, butterfly, index, indexEdge));
                         isHole = m_out.doubleNotEqualOrUnordered(result, result);
                     } else {
-                        result = m_out.load64(baseIndexWithProvenValue(heap, butterfly, index, indexEdge));
+                        result = loadSlotBits(baseIndexWithProvenValue(heap, butterfly, index, indexEdge));
                         isHole = m_out.isZero64(result);
+                        result = decompressElement(heap, result, slotTypeOfResult());
                     }
 
                     LValue finalResult = nullptr;
@@ -7064,8 +7071,8 @@ IGNORE_CLANG_WARNINGS_END
                     results.append(m_out.anchor(result));
                     m_out.branch(m_out.doubleNotEqualOrUnordered(doubleValue, doubleValue), rarely(slowCase), usually(continuation));
                 } else {
-                    LValue result = m_out.load64(baseIndexWithProvenValue(heap, butterfly, index, indexEdge));
-                    results.append(m_out.anchor(result));
+                    LValue result = loadSlotBits(baseIndexWithProvenValue(heap, butterfly, index, indexEdge));
+                    results.append(m_out.anchor(decompressElement(heap, result, slotTypeOfResult())));
                     m_out.branch(m_out.isZero64(result), rarely(slowCase), usually(continuation));
                 }
 
@@ -7531,7 +7538,7 @@ IGNORE_CLANG_WARNINGS_END
                 TypedPointer elementPointer = baseIndexWithProvenValue(heap, storage, index, child2);
 
                 if (m_node->op() == PutByValDirectResolved) {
-                    m_out.store64(value, elementPointer);
+                    storeElement(heap, value, elementPointer, base, slotTypeOf(child3));
                     break;
                 }
 
@@ -7541,7 +7548,7 @@ IGNORE_CLANG_WARNINGS_END
                         : (m_node->op() == PutByValDirect ? operationPutByValDirectBeyondArrayBoundsSloppy : operationPutByValBeyondArrayBoundsSloppy),
                     base, storage, index, value, continuation);
 
-                m_out.store64(value, elementPointer);
+                storeElement(heap, value, elementPointer, base, slotTypeOf(child3));
                 break;
             }
 
@@ -7585,13 +7592,13 @@ IGNORE_CLANG_WARNINGS_END
             TypedPointer elementPointer = baseIndexWithProvenValue(m_heaps.ArrayStorage_vector, storage, index, child2);
 
             if (m_node->op() == PutByValDirectResolved) {
-                m_out.store64(value, elementPointer);
+                storeSlot(value, elementPointer, base);
                 return;
             }
 
             if (arrayMode.isInBounds()) {
-                speculate(StoreToHole, noValue(), nullptr, m_out.isZero64(m_out.load64(elementPointer)));
-                m_out.store64(value, elementPointer);
+                speculate(StoreToHole, noValue(), nullptr, m_out.isZero64(loadSlotBits(elementPointer)));
+                storeSlot(value, elementPointer, base);
                 return;
             }
 
@@ -7624,10 +7631,10 @@ IGNORE_CLANG_WARNINGS_END
 
             if (arrayMode.isSlowPut()) {
                 m_out.appendTo(inBoundCase, doStoreCase);
-                m_out.branch(m_out.isZero64(m_out.load64(elementPointer)), rarely(slowCase), usually(doStoreCase));
+                m_out.branch(m_out.isZero64(loadSlotBits(elementPointer)), rarely(slowCase), usually(doStoreCase));
             } else {
                 m_out.appendTo(inBoundCase, holeCase);
-                m_out.branch(m_out.isZero64(m_out.load64(elementPointer)), rarely(holeCase), usually(doStoreCase));
+                m_out.branch(m_out.isZero64(loadSlotBits(elementPointer)), rarely(holeCase), usually(doStoreCase));
 
                 m_out.appendTo(holeCase, lengthUpdateCase);
                 m_out.store32(
@@ -7646,7 +7653,7 @@ IGNORE_CLANG_WARNINGS_END
             }
 
             m_out.appendTo(doStoreCase, continuation);
-            m_out.store64(value, elementPointer);
+            storeSlot(value, elementPointer, base);
             m_out.jump(continuation);
 
             m_out.appendTo(continuation, lastNext);
@@ -7816,7 +7823,7 @@ IGNORE_CLANG_WARNINGS_END
             LValue maskedIndexingMode = m_out.bitAnd(indexingMode, m_out.constInt32(IndexingModeMask));
 
             auto tryStoreJSArray = [&](IndexingType expectedMode, LBasicBlock continuation) {
-                LValue butterfly = m_out.loadPtr(base, m_heaps.JSObject_butterfly);
+                LValue butterfly = loadHeapPtr(base, m_heaps.JSObject_butterfly);
                 LValue length = m_out.load32(butterfly, m_heaps.Butterfly_publicLength);
                 auto& heap = ([&] -> IndexedAbstractHeap& {
                     switch (expectedMode) {
@@ -7847,7 +7854,7 @@ IGNORE_CLANG_WARNINGS_END
                 if (expectedMode == ArrayWithDouble || expectedMode == CopyOnWriteArrayWithDouble)
                     m_out.storeDouble(m_out.intToDouble(m_out.castToInt32(value)), baseIndexWithProvenValue(heap, butterfly, index, indexEdge));
                 else
-                    m_out.store64(value, baseIndexWithProvenValue(heap, butterfly, index, indexEdge));
+                    storeElement(heap, value, baseIndexWithProvenValue(heap, butterfly, index, indexEdge), base, SlotType::KnownInt32);
 
                 m_out.jump(continuation);
             };
@@ -8267,17 +8274,13 @@ IGNORE_CLANG_WARNINGS_END
 
             if (elementCount == 1) {
                 LValue value;
-                Output::StoreType storeType;
 
                 Edge& element = m_graph.varArgChild(m_node, elementOffset);
                 speculate(element);
-                if (m_node->arrayMode().type() != Array::Double) {
+                if (m_node->arrayMode().type() != Array::Double)
                     value = lowJSValue(element, ManualOperandSpeculation);
-                    storeType = Output::Store64;
-                } else {
+                else
                     value = lowDouble(element);
-                    storeType = Output::StoreDouble;
-                }
 
                 LValue prevLength = m_out.load32(storage, m_heaps.Butterfly_publicLength);
 
@@ -8291,8 +8294,7 @@ IGNORE_CLANG_WARNINGS_END
                     rarely(slowPath), usually(fastPath));
 
                 LBasicBlock lastNext = m_out.appendTo(fastPath, slowPath);
-                m_out.store(
-                    value, m_out.baseIndex(heap, storage, m_out.zeroExtPtr(prevLength)), storeType);
+                storeElement(heap, value, m_out.baseIndex(heap, storage, m_out.zeroExtPtr(prevLength)), base, slotTypeOf(element));
                 LValue newLength = m_out.add(prevLength, m_out.int32One);
                 m_out.store32(newLength, storage, m_heaps.Butterfly_publicLength);
 
@@ -8333,7 +8335,7 @@ IGNORE_CLANG_WARNINGS_END
 
             LBasicBlock lastNext = m_out.appendTo(fastPath, slowPath);
             m_out.store32(newLength, storage, m_heaps.Butterfly_publicLength);
-            ValueFromBlock fastBufferResult = m_out.anchor(m_out.baseIndex(storage, m_out.zeroExtPtr(prevLength), ScaleEight));
+            ValueFromBlock fastBufferResult = m_out.anchor(m_out.baseIndex(storage, m_out.zeroExtPtr(prevLength), m_node->arrayMode().type() == Array::Double ? ScaleEight : ScaleSlot));
             m_out.jump(setup);
 
             m_out.appendTo(slowPath, setup);
@@ -8359,7 +8361,10 @@ IGNORE_CLANG_WARNINGS_END
                     storeType = Output::StoreDouble;
                 }
 
-                m_out.store(value, m_out.baseIndex(heap, buffer, m_out.constInt32(elementIndex), jsNumber(elementIndex)), storeType);
+                if (isHeapCompressed && storeType == Output::Store64)
+                    storeToPushBuffer(heap, element, value, buffer, elementIndex, beyondVectorLength, base);
+                else
+                    m_out.store(value, m_out.baseIndex(heap, buffer, m_out.constInt32(elementIndex), jsNumber(elementIndex)), storeType);
             }
             ValueFromBlock fastResult = m_out.anchor(boxInt32(newLength));
 
@@ -8401,8 +8406,8 @@ IGNORE_CLANG_WARNINGS_END
                     rarely(slowPath), usually(fastPath));
 
                 LBasicBlock lastNext = m_out.appendTo(fastPath, slowPath);
-                m_out.store64(
-                    value, m_out.baseIndex(m_heaps.ArrayStorage_vector, storage, m_out.zeroExtPtr(prevLength)));
+                storeSlot(
+                    value, m_out.baseIndex(m_heaps.ArrayStorage_vector, storage, m_out.zeroExtPtr(prevLength)), base);
                 LValue newLength = m_out.add(prevLength, m_out.int32One);
                 m_out.store32(newLength, storage, m_heaps.ArrayStorage_publicLength);
                 m_out.store32(
@@ -8439,7 +8444,7 @@ IGNORE_CLANG_WARNINGS_END
             m_out.store32(
                 m_out.add(m_out.load32(storage, m_heaps.ArrayStorage_numValuesInVector), m_out.constInt32(elementCount)),
                 storage, m_heaps.ArrayStorage_numValuesInVector);
-            ValueFromBlock fastBufferResult = m_out.anchor(m_out.baseIndex(storage, m_out.zeroExtPtr(prevLength), ScaleEight, ArrayStorage::vectorOffset()));
+            ValueFromBlock fastBufferResult = m_out.anchor(m_out.baseIndex(storage, m_out.zeroExtPtr(prevLength), ScaleSlot, ArrayStorage::vectorOffset()));
             m_out.jump(setup);
 
             m_out.appendTo(slowPath, setup);
@@ -8455,7 +8460,10 @@ IGNORE_CLANG_WARNINGS_END
                 Edge& element = m_graph.varArgChild(m_node, elementIndex + elementOffset);
 
                 LValue value = lowJSValue(element);
-                m_out.store64(value, m_out.baseIndex(m_heaps.ArrayStorage_vector.atAnyIndex(), buffer, m_out.constIntPtr(elementIndex), ScaleEight));
+                if (isHeapCompressed)
+                    storeToPushBuffer(m_heaps.ArrayStorage_vector, element, value, buffer, elementIndex, beyondVectorLength, base);
+                else
+                    m_out.store64(value, m_out.baseIndex(m_heaps.ArrayStorage_vector.atAnyIndex(), buffer, m_out.constIntPtr(elementIndex), ScaleEight));
             }
             ValueFromBlock fastResult = m_out.anchor(boxInt32(newLength));
 
@@ -8579,6 +8587,12 @@ IGNORE_CLANG_WARNINGS_END
         LBasicBlock loop = m_out.newBlock();
         LBasicBlock continuation = m_out.newBlock();
 
+        if (isHeapCompressed) {
+            // The loop copies slots, of which a double takes two.
+            LValue shift = isDoubleShape(m_out.load8ZeroExt32(arrayResult.array, m_heaps.JSCell_indexingTypeAndMisc));
+            resultLength = m_out.shl(resultLength, shift);
+            startIndex = m_out.shl(startIndex, shift);
+        }
         resultLength = m_out.zeroExtPtr(resultLength);
         ValueFromBlock startLoadIndex = m_out.anchor(m_out.zeroExtPtr(startIndex));
         ValueFromBlock startStoreIndex = m_out.anchor(m_out.constIntPtr(0));
@@ -8589,8 +8603,8 @@ IGNORE_CLANG_WARNINGS_END
         LBasicBlock lastNext = m_out.appendTo(loop, continuation);
         LValue storeIndex = m_out.phi(pointerType(), startStoreIndex);
         LValue loadIndex = m_out.phi(pointerType(), startLoadIndex);
-        LValue value = m_out.load64(m_out.baseIndex(m_heaps.root, sourceStorage, loadIndex, ScaleEight));
-        m_out.store64(value, m_out.baseIndex(m_heaps.root, arrayResult.butterfly, storeIndex, ScaleEight));
+        LValue value = loadSlotBits(m_out.baseIndex(m_heaps.root, sourceStorage, loadIndex, ScaleSlot));
+        storeSlotBits(value, m_out.baseIndex(m_heaps.root, arrayResult.butterfly, storeIndex, ScaleSlot));
         LValue nextStoreIndex = m_out.add(storeIndex, m_out.constIntPtr(1));
         m_out.addIncomingToPhi(storeIndex, m_out.anchor(nextStoreIndex));
         m_out.addIncomingToPhi(loadIndex, m_out.anchor(m_out.add(loadIndex, m_out.constIntPtr(1))));
@@ -8749,8 +8763,9 @@ IGNORE_CLANG_WARNINGS_END
             switch (searchElementEdge.useKind()) {
             case Int32Use: {
                 // Empty value is ignored because of JSValue::NumberTag.
-                LValue value = m_out.load64(m_out.baseIndex(m_heaps.indexedInt32Properties, storage, index));
-                m_out.branch(m_out.equal(value, searchElement), rarely(continuation), usually(loopNext));
+                LValue value = loadSlotBits(m_out.baseIndex(m_heaps.indexedInt32Properties, storage, index));
+                LValue isEqual = m_out.equal(decompressElement(m_heaps.indexedInt32Properties, value), searchElement);
+                m_out.branch(isHeapCompressed ? m_out.bitAnd(isEqual, m_out.notZero64(value)) : isEqual, rarely(continuation), usually(loopNext));
                 break;
             }
             case DoubleRepUse: {
@@ -8889,7 +8904,7 @@ IGNORE_CLANG_WARNINGS_END
             m_out.branch(m_out.notEqual(definitelyAtomIndex, length), usually(definitelyAtomCheckEmpty), rarely(definitelyAtomNotFound));
 
             m_out.appendTo(definitelyAtomCheckEmpty, definitelyAtomCheckCell);
-            LValue definitelyAtomElement = m_out.load64(m_out.baseIndex(m_heaps.indexedContiguousProperties, storage, definitelyAtomIndex));
+            LValue definitelyAtomElement = loadSlotBits(m_out.baseIndex(m_heaps.indexedContiguousProperties, storage, definitelyAtomIndex));
             m_out.branch(m_out.isZero64(definitelyAtomElement), rarely(definitelyAtomLoopNext), usually(definitelyAtomCheckCell));
 
             m_out.appendTo(definitelyAtomCheckCell, definitelyAtomCheckString);
@@ -8928,7 +8943,7 @@ IGNORE_CLANG_WARNINGS_END
             m_out.branch(m_out.notEqual(index, length), usually(fastCheckElementEmpty), rarely(notFound));
 
             m_out.appendTo(fastCheckElementEmpty, fastCheckElementCell);
-            LValue element = m_out.load64(m_out.baseIndex(m_heaps.indexedContiguousProperties, storage, index));
+            LValue element = loadSlot(m_out.baseIndex(m_heaps.indexedContiguousProperties, storage, index));
             m_out.branch(m_out.isZero64(element), rarely(loopNext), usually(fastCheckElementCell));
 
             m_out.appendTo(fastCheckElementCell, fastCheckElementString);
@@ -9044,7 +9059,7 @@ IGNORE_CLANG_WARNINGS_END
 
                 m_out.appendTo(atomLoopBody, atomLoopNext);
                 ValueFromBlock atomFoundResult = isArrayIncludes ? m_out.anchor(m_out.constBool(true)) : m_out.anchor(atomIndex);
-                LValue atomElement = m_out.load64(m_out.baseIndex(m_heaps.indexedContiguousProperties, storage, atomIndex));
+                LValue atomElement = loadSlot(m_out.baseIndex(m_heaps.indexedContiguousProperties, storage, atomIndex));
                 LValue atomElementImpl = m_out.loadPtr(atomElement, m_heaps.JSString_value);
                 m_out.branch(m_out.equal(atomElementImpl, searchElementImpl), rarely(continuation), usually(atomLoopNext));
 
@@ -9161,12 +9176,12 @@ IGNORE_CLANG_WARNINGS_END
             m_out.store32(newLength, storage, m_heaps.Butterfly_publicLength);
             TypedPointer pointer = m_out.baseIndex(heap, storage, m_out.zeroExtPtr(newLength));
             if (m_node->arrayMode().type() != Array::Double) {
-                LValue result = m_out.load64(pointer);
+                LValue result = loadSlotBits(pointer);
                 // We have to keep base alive to keep content in storage alive.
                 if (m_node->arrayMode().type() == Array::Contiguous)
                     ensureStillAliveHere(base);
-                m_out.store64(m_out.int64Zero, pointer);
-                results.append(m_out.anchor(result));
+                storeSlotBits(m_out.int64Zero, pointer);
+                results.append(m_out.anchor(decompressElement(heap, result, slotTypeOfResult())));
                 m_out.branch(
                     m_out.notZero64(result), usually(continuation), rarely(slowCase));
             } else {
@@ -9208,14 +9223,14 @@ IGNORE_CLANG_WARNINGS_END
 
             m_out.appendTo(popCheckCase, fastCase);
             TypedPointer pointer = m_out.baseIndex(m_heaps.ArrayStorage_vector, storage, m_out.zeroExtPtr(newLength));
-            LValue result = m_out.load64(pointer);
+            LValue result = loadSlot(pointer);
             // We have to keep base alive to keep content in storage alive.
             ensureStillAliveHere(base);
             m_out.branch(m_out.notZero64(result), usually(fastCase), rarely(slowCase));
 
             m_out.appendTo(fastCase, slowCase);
             m_out.store32(newLength, storage, m_heaps.ArrayStorage_publicLength);
-            m_out.store64(m_out.int64Zero, pointer);
+            storeSlotBits(m_out.int64Zero, pointer);
             m_out.store32(
                 m_out.sub(m_out.load32(storage, m_heaps.ArrayStorage_numValuesInVector), m_out.int32One),
                 storage, m_heaps.ArrayStorage_numValuesInVector);
@@ -9298,14 +9313,17 @@ IGNORE_CLANG_WARNINGS_END
             // length == 1. This moves no elements, so it needs no prototype chain guarantee.
             m_out.appendTo(loadCase, fastDone);
             TypedPointer pointer = m_out.baseIndex(heap, storage, m_out.intPtrZero);
-            LValue loadedValue = isDouble ? m_out.loadDouble(pointer) : m_out.load64(pointer);
+            LValue loadedValue = isDouble ? m_out.loadDouble(pointer) : loadSlotBits(pointer);
             LValue isUsable = isDouble ? m_out.doubleEqual(loadedValue, loadedValue) : m_out.notZero64(loadedValue);
             m_out.branch(isUsable, usually(fastDone), rarely(slowCase));
 
             m_out.appendTo(fastDone, slowCase);
-            m_out.store64(m_out.constInt64(isDouble ? std::bit_cast<int64_t>(PNaN) : static_cast<int64_t>(JSValue::encode(JSValue()))), pointer);
+            if (isDouble)
+                m_out.store64(m_out.constInt64(std::bit_cast<int64_t>(PNaN)), pointer);
+            else
+                storeSlotBits(m_out.int64Zero, pointer);
             m_out.store32(m_out.int32Zero, storage, m_heaps.Butterfly_publicLength);
-            results.append(m_out.anchor(isDouble ? boxDouble(loadedValue) : loadedValue));
+            results.append(m_out.anchor(isDouble ? boxDouble(loadedValue) : decompressElement(heap, loadedValue, slotTypeOfResult())));
             m_out.jump(continuation);
 
             m_out.appendTo(slowCase, continuation);
@@ -9346,15 +9364,7 @@ IGNORE_CLANG_WARNINGS_END
             Edge valueEdge = m_graph.varArgChild(m_node, elementOffset);
             speculate(valueEdge);
 
-            LValue value;
-            Output::StoreType storeType;
-            if (isDouble) {
-                value = lowDouble(valueEdge);
-                storeType = Output::StoreDouble;
-            } else {
-                value = lowJSValue(valueEdge, ManualOperandSpeculation);
-                storeType = Output::Store64;
-            }
+            LValue value = isDouble ? lowDouble(valueEdge) : lowJSValue(valueEdge, ManualOperandSpeculation);
 
             LBasicBlock checkLengthZero = m_out.newBlock();
             LBasicBlock checkLengthOneCapacity = m_out.newBlock();
@@ -9381,21 +9391,24 @@ IGNORE_CLANG_WARNINGS_END
             m_out.branch(m_out.below(vectorLength, m_out.constInt32(2)), rarely(slowCase), usually(loadAndCheckEmpty));
 
             m_out.appendTo(loadAndCheckEmpty, storeShifted);
-            LValue existing = isDouble ? m_out.loadDouble(ptr0) : m_out.load64(ptr0);
+            LValue existing = isDouble ? m_out.loadDouble(ptr0) : loadSlotBits(ptr0);
             if (isDouble)
                 m_out.branch(m_out.doubleEqual(existing, existing), usually(storeShifted), rarely(slowCase));
             else
                 m_out.branch(m_out.isZero64(existing), rarely(slowCase), usually(storeShifted));
 
             m_out.appendTo(storeShifted, checkEmptyCapacity);
-            m_out.store(existing, ptr1, storeType);
+            if (isDouble)
+                m_out.storeDouble(existing, ptr1);
+            else
+                storeSlotBits(existing, ptr1);
             m_out.jump(writeFront);
 
             m_out.appendTo(checkEmptyCapacity, writeFront);
             m_out.branch(m_out.isZero32(vectorLength), rarely(slowCase), usually(writeFront));
 
             m_out.appendTo(writeFront, slowCase);
-            m_out.store(value, ptr0, storeType);
+            storeElement(heap, value, ptr0, base, slotTypeOf(valueEdge));
             LValue newLength = m_out.add(prevLength, m_out.int32One);
             m_out.store32(newLength, storage, m_heaps.Butterfly_publicLength);
             results.append(m_out.anchor(boxInt32(newLength)));
@@ -9437,7 +9450,7 @@ IGNORE_CLANG_WARNINGS_END
                 storeType = Output::Store64;
             }
 
-            m_out.store(value, m_out.baseIndex(heap, buffer, m_out.constInt32(elementIndex), jsNumber(elementIndex)), storeType);
+            m_out.store(value, TypedPointer(heap.atAnyIndex(), m_out.addPtr(buffer, elementIndex * sizeof(EncodedJSValue))), storeType);
         }
 
         LValue result = nullptr;
@@ -9491,13 +9504,13 @@ IGNORE_CLANG_WARNINGS_END
 
         // We don't need memory barriers since we just fast-created the activation, so the
         // activation must be young.
-        m_out.storePtr(scope, fastObject, m_heaps.JSScope_next);
-        m_out.storePtr(weakPointer(table), fastObject, m_heaps.JSSymbolTableObject_symbolTable);
+        storeHeapPtr(scope, fastObject, m_heaps.JSScope_next);
+        storeHeapPtr(weakPointer(table), fastObject, m_heaps.JSSymbolTableObject_symbolTable);
 
         for (unsigned i = 0; i < table->scopeSize(); ++i) {
-            m_out.store64(
+            storeSlotBits(
                 m_out.constInt64(JSValue::encode(initializationValue)),
-                fastObject, m_heaps.JSLexicalEnvironment_variables[i]);
+                m_out.address(fastObject, m_heaps.JSLexicalEnvironment_variables[i]));
         }
 
         mutatorFence();
@@ -9807,17 +9820,17 @@ IGNORE_CLANG_WARNINGS_END
             LBasicBlock lastNext = m_out.appendTo(allocateButterfly, loopStart);
             LValue byteSize = nullptr;
             if (argumentsLength.isKnown)
-                byteSize = m_out.constIntPtr(sizeof(IndexingHeader) + outOfLineCapacity * sizeof(JSValue) + argumentsLength.known * sizeof(JSValue));
+                byteSize = m_out.constIntPtr(sizeof(IndexingHeader) + outOfLineCapacity * sizeof(HeapSlot) + argumentsLength.known * sizeof(HeapSlot));
             else
-                byteSize = m_out.add(m_out.constIntPtr(sizeof(IndexingHeader) + outOfLineCapacity * sizeof(JSValue)), m_out.shl(m_out.zeroExtPtr(length), m_out.constInt32(3)));
+                byteSize = m_out.add(m_out.constIntPtr(sizeof(IndexingHeader) + outOfLineCapacity * sizeof(HeapSlot)), m_out.shl(m_out.zeroExtPtr(length), m_out.constInt32(logOfHeapSlotSize)));
             LValue allocator = allocatorForSize(vm().auxiliarySpace(), byteSize, slowCase);
             LValue storage = allocateHeapCell(allocator, slowCase);
             for (unsigned i = 0; i < outOfLineCapacity; ++i)
-                m_out.store64(m_out.int64Zero, m_out.address(m_heaps.properties.atAnyNumber(), storage, i * sizeof(JSValue)));
-            LValue butterfly = m_out.add(m_out.constIntPtr(sizeof(IndexingHeader) + outOfLineCapacity * sizeof(JSValue)), storage);
+                storeSlotBits(m_out.int64Zero, m_out.address(m_heaps.properties.atAnyNumber(), storage, i * sizeof(HeapSlot)));
+            LValue butterfly = m_out.add(m_out.constIntPtr(sizeof(IndexingHeader) + outOfLineCapacity * sizeof(HeapSlot)), storage);
             m_out.store32(length, butterfly, m_heaps.Butterfly_publicLength);
             m_out.store32(length, butterfly, m_heaps.Butterfly_vectorLength);
-            m_out.store64(boxInt32(length), m_out.address(m_heaps.properties.atAnyNumber(), butterfly, offsetRelativeToBase(clonedArgumentsLengthPropertyOffset)));
+            storeSlot(boxInt32(length), m_out.address(m_heaps.properties.atAnyNumber(), butterfly, offsetRelativeToBase(clonedArgumentsLengthPropertyOffset)), nullptr);
             ValueFromBlock fastButterfly = m_out.anchor(butterfly);
             LValue arguments = allocateObject<ClonedArguments>(m_graph.registerStructure(globalObject->clonedArgumentsStructure()), butterfly, slowCase);
             m_out.store64(callee, arguments, m_heaps.ClonedArguments_callee);
@@ -9830,7 +9843,7 @@ IGNORE_CLANG_WARNINGS_END
             m_out.addIncomingToPhi(phiOffset, m_out.anchor(currentOffset));
             LValue loadedValue = m_out.load64(m_out.baseIndex(m_heaps.variables, argumentRegion, currentOffset));
             IndexedAbstractHeap& heap = m_heaps.indexedContiguousProperties;
-            m_out.store64(loadedValue, m_out.baseIndex(heap, butterfly, currentOffset));
+            storeSlot(loadedValue, m_out.baseIndex(heap, butterfly, currentOffset), nullptr);
             m_out.branch(m_out.isZero64(currentOffset), unsure(finish), unsure(loopStart));
 
             m_out.appendTo(finish, slowCase);
@@ -9886,7 +9899,7 @@ IGNORE_CLANG_WARNINGS_END
             m_out.addIncomingToPhi(phiOffset, m_out.anchor(currentOffset));
             LValue loadedValue = m_out.load64(m_out.baseIndex(m_heaps.variables, argumentRegion, m_out.zeroExtPtr(currentOffset)));
             IndexedAbstractHeap& heap = m_heaps.indexedContiguousProperties;
-            m_out.store64(loadedValue, m_out.baseIndex(heap, butterfly, m_out.zeroExtPtr(currentOffset)));
+            storeSlot(loadedValue, m_out.baseIndex(heap, butterfly, m_out.zeroExtPtr(currentOffset)), nullptr);
             m_out.branch(m_out.equal(currentOffset, m_out.constInt32(0)), unsure(continuation), unsure(loopStart));
 
             m_out.appendTo(continuation, lastNext);
@@ -10309,10 +10322,7 @@ IGNORE_CLANG_WARNINGS_END
 
                 case ALL_INT32_INDEXING_TYPES:
                 case ALL_CONTIGUOUS_INDEXING_TYPES:
-                    m_out.store64(
-                        lowJSValue(edge, ManualOperandSpeculation),
-                        arrayValues.butterfly,
-                        m_heaps.forIndexingType(m_node->indexingType())->at(operandIndex));
+                    storeElement(*m_heaps.forIndexingType(m_node->indexingType()), lowJSValue(edge, ManualOperandSpeculation), m_out.address(arrayValues.butterfly, m_heaps.forIndexingType(m_node->indexingType())->at(operandIndex)), nullptr, slotTypeOf(edge));
                     break;
 
                 default:
@@ -10465,7 +10475,7 @@ IGNORE_CLANG_WARNINGS_END
                                 // Because resulted array from NewArrayWithSpread is always contiguous, we should not generate value
                                 // in Double form even if PhantomNewArrayBuffer's indexingType is ArrayWithDouble.
                                 int64_t value = JSValue::encode(array->get(i));
-                                m_out.store64(m_out.constInt64(value), m_out.baseIndex(heap, storage, index, JSValue(), Checked<int32_t>(sizeof(JSValue)) * i));
+                                storeSlot(m_out.constInt64(value), m_out.baseIndex(heap, storage, index, JSValue(), Checked<int32_t>(sizeof(HeapSlot)) * i), nullptr);
                             }
                             index = m_out.add(index, m_out.constIntPtr(array->length()));
                         } else {
@@ -10493,7 +10503,7 @@ IGNORE_CLANG_WARNINGS_END
                             LValue loadIndex = m_out.phi(pointerType(), loadIndexStart);
 
                             LValue item = m_out.load64(m_out.baseIndex(m_heaps.variables, sourceStart, loadIndex));
-                            m_out.store64(item, m_out.baseIndex(m_heaps.indexedContiguousProperties, storage, arrayIndex));
+                            storeSlot(item, m_out.baseIndex(m_heaps.indexedContiguousProperties, storage, arrayIndex), nullptr);
 
                             LValue nextArrayIndex = m_out.add(arrayIndex, m_out.constIntPtr(1));
                             LValue nextLoadIndex = m_out.add(loadIndex, m_out.constIntPtr(1));
@@ -10531,8 +10541,8 @@ IGNORE_CLANG_WARNINGS_END
                         LValue arrayIndex = m_out.phi(pointerType(), arrayIndexStart);
                         LValue immutableButterflyIndex = m_out.phi(pointerType(), immutableButterflyIndexStart);
 
-                        LValue item = m_out.load64(m_out.baseIndex(m_heaps.indexedContiguousProperties, immutableButterflyStorage, immutableButterflyIndex));
-                        m_out.store64(item, m_out.baseIndex(m_heaps.indexedContiguousProperties, storage, arrayIndex));
+                        LValue item = loadSlotBits(m_out.baseIndex(m_heaps.indexedContiguousProperties, immutableButterflyStorage, immutableButterflyIndex));
+                        storeSlotBits(item, m_out.baseIndex(m_heaps.indexedContiguousProperties, storage, arrayIndex));
 
                         LValue nextArrayIndex = m_out.add(arrayIndex, m_out.constIntPtr(1));
                         LValue nextImmutableButterflyIndex = m_out.add(immutableButterflyIndex, m_out.constIntPtr(1));
@@ -10551,7 +10561,7 @@ IGNORE_CLANG_WARNINGS_END
                 } else {
                     IndexedAbstractHeap& heap = m_heaps.indexedContiguousProperties;
                     LValue item = lowJSValue(use);
-                    m_out.store64(item, m_out.baseIndex(heap, storage, index));
+                    storeSlot(item, m_out.baseIndex(heap, storage, index), nullptr);
                     index = m_out.add(index, m_out.constIntPtr(1));
                 }
             }
@@ -10609,7 +10619,7 @@ IGNORE_CLANG_WARNINGS_END
 
         m_out.appendTo(polyProtoCase, slowPath);
         LValue prototype = m_out.loadPtr(rareData, m_heaps.FunctionRareData_prototype);
-        m_out.store64(prototype, m_out.address(m_heaps.properties.atAnyNumber(), fastObject, offsetRelativeToBase(knownPolyProtoOffset)));
+        storeSlotBits(prototype, m_out.address(m_heaps.properties.atAnyNumber(), fastObject, offsetRelativeToBase(knownPolyProtoOffset)));
         ValueFromBlock polyProtoResult = m_out.anchor(fastObject);
         m_out.jump(continuation);
 
@@ -10776,9 +10786,9 @@ IGNORE_CLANG_WARNINGS_END
             // Because forwarded values are drained as JSValue, we should not generate value
             // in Double form even if PhantomNewArrayBuffer's indexingType is ArrayWithDouble.
             int64_t value = JSValue::encode(immutableButterfly->get(i));
-            m_out.store64(
+            storeSlot(
                 m_out.constInt64(value),
-                m_out.baseIndex(m_heaps.indexedContiguousProperties, immutableButterflyStorage, m_out.constIntPtr(i), jsNumber(i)));
+                m_out.baseIndex(m_heaps.indexedContiguousProperties, immutableButterflyStorage, m_out.constIntPtr(i), jsNumber(i)), nullptr);
         }
         mutatorFence();
         return immutableButterflyValue;
@@ -10797,9 +10807,8 @@ IGNORE_CLANG_WARNINGS_END
         unsigned numberOfArgumentsToSkip = restNode->numberOfArgumentsToSkip();
         LValue sourceStart = getArgumentsStart(inlineCallFrame, numberOfArgumentsToSkip);
         LValue length = getSpreadLengthFromInlineCallFrame(inlineCallFrame, numberOfArgumentsToSkip);
-        static_assert(sizeof(JSValue) == 8 && 1 << 3 == 8, "Assumed in the code below.");
         LValue size = m_out.add(
-            m_out.shl(m_out.zeroExtPtr(length), m_out.constInt32(3)),
+            m_out.shl(m_out.zeroExtPtr(length), m_out.constInt32(logOfHeapSlotSize)),
             m_out.constIntPtr(JSCellButterfly::offsetOfData()));
         m_out.branch(m_out.above(length, m_out.constInt32(MAX_STORAGE_VECTOR_LENGTH)), rarely(slowAllocation), usually(fastAllocation));
 
@@ -10824,7 +10833,7 @@ IGNORE_CLANG_WARNINGS_END
         m_out.appendTo(loopBody, continuation);
         LValue index = m_out.phi(pointerType(), startIndex);
         LValue value = m_out.load64(m_out.baseIndex(m_heaps.variables, sourceStart, index));
-        m_out.store64(value, m_out.baseIndex(m_heaps.indexedContiguousProperties, immutableButterflyStorage, index));
+        storeSlot(value, m_out.baseIndex(m_heaps.indexedContiguousProperties, immutableButterflyStorage, index), nullptr);
         LValue nextIndex = m_out.add(m_out.constIntPtr(1), index);
         m_out.addIncomingToPhi(index, m_out.anchor(nextIndex));
         m_out.branch(m_out.below(nextIndex, m_out.zeroExtPtr(length)), unsure(loopBody), unsure(continuation));
@@ -10924,7 +10933,7 @@ IGNORE_CLANG_WARNINGS_END
                 lastNext = m_out.appendTo(copyOnWriteContiguousCheck, copyOnWritePropagation);
             else
                 m_out.appendTo(copyOnWriteContiguousCheck, copyOnWritePropagation);
-            LValue butterfly = m_out.loadPtr(argument, m_heaps.JSObject_butterfly);
+            LValue butterfly = loadHeapPtr(argument, m_heaps.JSObject_butterfly);
             m_out.branch(m_out.equal(m_out.bitAnd(indexingMode, m_out.constInt32(IndexingModeMask)), m_out.constInt32(CopyOnWriteArrayWithContiguous)), unsure(copyOnWritePropagation), unsure(preLoop));
 
             m_out.appendTo(copyOnWritePropagation, preLoop);
@@ -10933,9 +10942,8 @@ IGNORE_CLANG_WARNINGS_END
 
             m_out.appendTo(preLoop, fastPath);
             LValue length = m_out.load32NonNegative(butterfly, m_heaps.Butterfly_publicLength);
-            static_assert(sizeof(JSValue) == 8 && 1 << 3 == 8, "Assumed in the code below.");
             LValue size = m_out.add(
-                m_out.shl(m_out.zeroExtPtr(length), m_out.constInt32(3)),
+                m_out.shl(m_out.zeroExtPtr(length), m_out.constInt32(logOfHeapSlotSize)),
                 m_out.constIntPtr(JSCellButterfly::offsetOfData()));
             m_out.branch(m_out.above(length, m_out.constInt32(MAX_STORAGE_VECTOR_LENGTH)), rarely(slowPath), usually(fastPath));
 
@@ -10959,10 +10967,16 @@ IGNORE_CLANG_WARNINGS_END
                 m_out.appendTo(contiguousLoopStart, doubleLoopStart);
                 LValue index = m_out.phi(pointerType(), startIndexForContiguous);
 
-                TypedPointer loadSite = m_out.baseIndex(m_heaps.root, butterfly, index, ScaleEight); // We read TOP here since we can be reading either int32 or contiguous properties.
-                LValue value = m_out.load64(loadSite);
+                TypedPointer loadSite = m_out.baseIndex(m_heaps.root, butterfly, index, ScaleSlot); // We read TOP here since we can be reading either int32 or contiguous properties.
+                LValue value = loadSlotBits(loadSite);
+#if ENABLE(COMPRESSED_HEAP)
+                LValue isInt32Element = m_out.bitAnd(m_out.equal(indexingShape, m_out.constInt32(Int32Shape)), m_out.notZero64(value));
+                // Bits that are copied as they are pass for a value that is no number.
+                value = m_out.select(isInt32Element, decompressElement(m_heaps.indexedInt32Properties, value), m_out.select(m_out.isZero64(value), m_out.constInt64(JSValue::encode(jsUndefined())), value));
+#else
                 value = m_out.select(m_out.isZero64(value), m_out.constInt64(JSValue::encode(jsUndefined())), value);
-                m_out.store64(value, m_out.baseIndex(m_heaps.indexedContiguousProperties, fastStorage, index));
+#endif
+                storeSlot(value, m_out.baseIndex(m_heaps.indexedContiguousProperties, fastStorage, index), nullptr);
 
                 LValue nextIndex = m_out.add(index, m_out.constIntPtr(1));
                 m_out.addIncomingToPhi(index, m_out.anchor(nextIndex));
@@ -10980,7 +10994,7 @@ IGNORE_CLANG_WARNINGS_END
                 LValue holeResult = m_out.constInt64(JSValue::encode(jsUndefined()));
                 LValue normalResult = boxDouble(value);
                 value = m_out.select(isNaN, holeResult, normalResult);
-                m_out.store64(value, m_out.baseIndex(m_heaps.indexedContiguousProperties, fastStorage, index));
+                storeSlot(value, m_out.baseIndex(m_heaps.indexedContiguousProperties, fastStorage, index), nullptr);
 
                 LValue nextIndex = m_out.add(index, m_out.constIntPtr(1));
                 m_out.addIncomingToPhi(index, m_out.anchor(nextIndex));
@@ -11039,13 +11053,13 @@ IGNORE_CLANG_WARNINGS_END
             // Check storage is not obsolete (slot 0 must be Int32).
             m_out.appendTo(obsoleteCheck, deletedCheck);
             LValue storageButterfly = toButterfly(storage);
-            LValue aliveEntryCountValue = m_out.load64(m_out.baseIndex(m_heaps.indexedContiguousProperties, storageButterfly, m_out.constIntPtr(Helper::aliveEntryCountIndex())));
+            LValue aliveEntryCountValue = loadSlot(m_out.baseIndex(m_heaps.indexedContiguousProperties, storageButterfly, m_out.constIntPtr(Helper::aliveEntryCountIndex())));
             m_out.branch(isNotInt32(aliveEntryCountValue), rarely(slowPath), usually(deletedCheck));
 
             // Check deletedEntryCount == 0.
             m_out.appendTo(deletedCheck, sizeCheck);
             LValue length = unboxInt32(aliveEntryCountValue);
-            LValue deletedCount = m_out.load32(m_out.baseIndex(m_heaps.indexedContiguousProperties, storageButterfly, m_out.constIntPtr(Helper::deletedEntryCountIndex())));
+            LValue deletedCount = loadSmiSlotAsInt32(m_out.baseIndex(m_heaps.indexedContiguousProperties, storageButterfly, m_out.constIntPtr(Helper::deletedEntryCountIndex())));
             m_out.branch(m_out.isZero32(deletedCount), usually(sizeCheck), rarely(slowPath));
 
             // Check length <= MAX_STORAGE_VECTOR_LENGTH.
@@ -11054,9 +11068,8 @@ IGNORE_CLANG_WARNINGS_END
 
             // Allocate JSCellButterfly.
             m_out.appendTo(allocBlock, loopStart);
-            static_assert(sizeof(JSValue) == 8 && 1 << 3 == 8, "Assumed in the code below.");
             LValue size = m_out.add(
-                m_out.shl(m_out.zeroExtPtr(length), m_out.constInt32(3)),
+                m_out.shl(m_out.zeroExtPtr(length), m_out.constInt32(logOfHeapSlotSize)),
                 m_out.constIntPtr(JSCellButterfly::offsetOfData()));
             LValue fastAllocation = allocateVariableSizedCell<JSCellButterfly>(size, m_graph.m_vm.cellButterflyStructure(CopyOnWriteArrayWithContiguous), slowPath);
             LValue fastStorage = toButterfly(fastAllocation);
@@ -11065,7 +11078,7 @@ IGNORE_CLANG_WARNINGS_END
             ValueFromBlock fastResult = m_out.anchor(fastAllocation);
 
             // Compute dataTableStartIndex = hashTableStartIndex + capacity.
-            LValue capacity = m_out.load32(m_out.baseIndex(m_heaps.indexedContiguousProperties, storageButterfly, m_out.constIntPtr(Helper::capacityIndex())));
+            LValue capacity = loadSmiSlotAsInt32(m_out.baseIndex(m_heaps.indexedContiguousProperties, storageButterfly, m_out.constIntPtr(Helper::capacityIndex())));
             LValue dataTableStart = m_out.add(m_out.constInt32(Helper::hashTableStartIndex()), capacity);
 
             ValueFromBlock startIndex = m_out.anchor(m_out.constIntPtr(0));
@@ -11076,8 +11089,8 @@ IGNORE_CLANG_WARNINGS_END
             static_assert(Helper::EntrySize == 2, "Set entries have stride 2 (key + chain).");
             LValue index = m_out.phi(pointerType(), startIndex);
             LValue srcIndex = m_out.add(m_out.zeroExtPtr(dataTableStart), m_out.shl(index, m_out.constInt32(1)));
-            LValue key = m_out.load64(m_out.baseIndex(m_heaps.indexedContiguousProperties, storageButterfly, srcIndex));
-            m_out.store64(key, m_out.baseIndex(m_heaps.indexedContiguousProperties, fastStorage, index));
+            LValue key = loadSlotBits(m_out.baseIndex(m_heaps.indexedContiguousProperties, storageButterfly, srcIndex));
+            storeSlotBits(key, m_out.baseIndex(m_heaps.indexedContiguousProperties, fastStorage, index));
 
             LValue nextIndex = m_out.add(index, m_out.constIntPtr(1));
             m_out.addIncomingToPhi(index, m_out.anchor(nextIndex));
@@ -11175,7 +11188,7 @@ IGNORE_CLANG_WARNINGS_END
     {
         LValue scratch = lowCell(m_node->child1());
         LValue index = lowInt32(m_node->child2());
-        setJSValue(m_out.load64(m_out.baseIndex(m_heaps.indexedContiguousProperties, scratch, m_out.zeroExt(index, pointerType()), JSValue(), JSCellButterfly::offsetOfData())));
+        setJSValue(loadSlot(m_out.baseIndex(m_heaps.indexedContiguousProperties, scratch, m_out.zeroExt(index, pointerType()), JSValue(), JSCellButterfly::offsetOfData())));
     }
 
     void compilePutCellButterflySlot()
@@ -11183,7 +11196,7 @@ IGNORE_CLANG_WARNINGS_END
         LValue scratch = lowCell(m_node->child1());
         LValue index = lowInt32(m_node->child2());
         LValue value = lowJSValue(m_node->child3());
-        m_out.store64(value, m_out.baseIndex(m_heaps.indexedContiguousProperties, scratch, m_out.zeroExt(index, pointerType()), JSValue(), JSCellButterfly::offsetOfData()));
+        storeSlot(value, m_out.baseIndex(m_heaps.indexedContiguousProperties, scratch, m_out.zeroExt(index, pointerType()), JSValue(), JSCellButterfly::offsetOfData()), scratch);
     }
 
     void compileArraySortCompact()
@@ -11212,7 +11225,7 @@ IGNORE_CLANG_WARNINGS_END
 
         m_out.appendTo(acquired, loopHeader);
         LValue scratch = m_out.phi(pointerType(), fastResult, slowResult);
-        LValue butterfly = m_out.loadPtr(array, m_heaps.JSObject_butterfly);
+        LValue butterfly = loadHeapPtr(array, m_heaps.JSObject_butterfly);
         ValueFromBlock startIndex = m_out.anchor(m_out.intPtrZero);
         m_out.jump(loopHeader);
 
@@ -11222,14 +11235,14 @@ IGNORE_CLANG_WARNINGS_END
         m_out.branch(m_out.aboveOrEqual(index, length), unsure(continuation), unsure(loopBody));
 
         m_out.appendTo(loopBody, storeSlot);
-        LValue value = m_out.load64(m_out.baseIndex(sourceHeap, butterfly, index));
+        LValue value = loadSlotBits(m_out.baseIndex(sourceHeap, butterfly, index));
         LValue isHole = m_out.isZero64(value);
         if (m_node->arrayMode().type() == Array::Contiguous)
             isHole = m_out.bitOr(isHole, m_out.equal(value, m_out.constInt64(JSValue::encode(jsUndefined()))));
         m_out.branch(isHole, rarely(releaseScratch), usually(storeSlot));
 
         m_out.appendTo(storeSlot, releaseScratch);
-        m_out.store64(value, m_out.baseIndex(m_heaps.indexedContiguousProperties, scratch, index, JSValue(), JSCellButterfly::offsetOfData()));
+        this->storeSlot(decompressElement(sourceHeap, value), m_out.baseIndex(m_heaps.indexedContiguousProperties, scratch, index, JSValue(), JSCellButterfly::offsetOfData()), scratch);
         LValue nextIndex = m_out.add(index, m_out.intPtrOne);
         m_out.addIncomingToPhi(index, m_out.anchor(nextIndex));
         m_out.jump(loopHeader);
@@ -11237,7 +11250,7 @@ IGNORE_CLANG_WARNINGS_END
         // The scratch won't be barriered, so need to undo the writes.
         // Without this, we could have an unremembered old/black cell referencing new/white cells.
         m_out.appendTo(releaseScratch, continuation);
-        splatWords(m_out.add(scratch, m_out.constIntPtr(JSCellButterfly::offsetOfData())), m_out.int32Zero, m_out.constInt32(sortScratchSlotCount), m_out.int64Zero, m_heaps.indexedContiguousProperties.atAnyIndex());
+        clearSlots(m_out.add(scratch, m_out.constIntPtr(JSCellButterfly::offsetOfData())), m_out.int32Zero, m_out.constInt32(sortScratchSlotCount), m_heaps.indexedContiguousProperties.atAnyIndex());
         m_out.storePtr(scratch, m_out.absolute(&vm().m_cachedSortScratch));
         ValueFromBlock holeResult = m_out.anchor(m_out.constIntPtr(std::bit_cast<void*>(vm().m_sortScratchSentinel.get())));
         m_out.jump(continuation);
@@ -11258,7 +11271,7 @@ IGNORE_CLANG_WARNINGS_END
         LBasicBlock commitBody = m_out.newBlock();
         LBasicBlock continuation = m_out.newBlock();
 
-        LValue butterfly = m_out.loadPtr(array, m_heaps.JSObject_butterfly);
+        LValue butterfly = loadHeapPtr(array, m_heaps.JSObject_butterfly);
         LValue currentLength = m_out.zeroExt(m_out.load32NonNegative(butterfly, m_heaps.Butterfly_publicLength), pointerType());
         speculate(BadIndexingType, noValue(), nullptr, m_out.notEqual(currentLength, length));
 
@@ -11271,9 +11284,9 @@ IGNORE_CLANG_WARNINGS_END
 
         m_out.appendTo(commitBody, continuation);
         TypedPointer scratchSlot = m_out.baseIndex(m_heaps.indexedContiguousProperties, scratch, index, JSValue(), JSCellButterfly::offsetOfData());
-        LValue value = m_out.load64(scratchSlot);
-        m_out.store64(value, m_out.baseIndex(targetHeap, butterfly, index));
-        m_out.store64(m_out.int64Zero, scratchSlot);
+        LValue value = loadSlot(scratchSlot);
+        storeElement(targetHeap, value, m_out.baseIndex(targetHeap, butterfly, index), array);
+        storeSlotBits(m_out.int64Zero, scratchSlot);
         LValue nextIndex = m_out.add(index, m_out.intPtrOne);
         m_out.addIncomingToPhi(index, m_out.anchor(nextIndex));
         m_out.jump(commitHeader);
@@ -13010,6 +13023,8 @@ IGNORE_CLANG_WARNINGS_END
         LValue base = lowCell(m_node->child1());
 
         MultiGetByOffsetData& data = m_node->multiGetByOffsetData();
+        // Any other constant is its own compressed form.
+        bool decompressesOnce = isHeapCompressed && !data.hasNumberConstant();
 
         Vector<LBasicBlock, 2> blocks(data.cases.size());
         for (unsigned i = data.cases.size(); i--;)
@@ -13032,7 +13047,7 @@ IGNORE_CLANG_WARNINGS_END
         bool everyCaseLoadsFromBaseButterfly = data.cases.size() >= 2 && std::ranges::all_of(data.cases, [](const MultiGetByOffsetCase& getCase) {
             return getCase.method().kind() == GetByOffsetMethod::Load && !isInlineOffset(getCase.method().offset());
         });
-        LValue baseButterfly = everyCaseLoadsFromBaseButterfly ? m_out.loadPtr(base, m_heaps.JSObject_butterfly) : nullptr;
+        LValue baseButterfly = everyCaseLoadsFromBaseButterfly ? loadHeapPtr(base, m_heaps.JSObject_butterfly) : nullptr;
 
         emitSwitchForMultiByOffset(base, structuresChecked, cases, exit);
 
@@ -13069,12 +13084,12 @@ IGNORE_CLANG_WARNINGS_END
                 if (baseButterfly)
                     propertyBase = baseButterfly;
                 else if (!isInlineOffset(method.offset()))
-                    propertyBase = m_out.loadPtr(propertyBase, m_heaps.JSObject_butterfly);
+                    propertyBase = loadHeapPtr(propertyBase, m_heaps.JSObject_butterfly);
 
                 if (m_node->hasDoubleResult())
                     result = loadDoubleProperty(propertyBase, data.identifierNumber, method.offset());
                 else
-                    result = loadProperty(propertyBase, data.identifierNumber, method.offset());
+                    result = decompressesOnce ? loadSlotBits(addressOfProperty(propertyBase, data.identifierNumber, method.offset())) : loadProperty(propertyBase, data.identifierNumber, method.offset());
                 break;
             } }
 
@@ -13093,6 +13108,8 @@ IGNORE_CLANG_WARNINGS_END
 
         if (m_node->hasDoubleResult())
             setDouble(unboxNumberAsDouble(m_out.phi(Double, results), m_node));
+        else if (decompressesOnce)
+            setJSValue(decompressSlot(&m_heaps.properties[data.identifierNumber], m_out.phi(Int64, results), slotTypeOfResult()));
         else
             setJSValue(m_out.phi(Int64, results));
     }
@@ -13101,15 +13118,24 @@ IGNORE_CLANG_WARNINGS_END
     {
         StorageAccessData& data = m_node->storageAccessData();
         LValue storage = lowStorage(m_node->child1());
+        TypedPointer slot = addressOfProperty(storage, data.identifierNumber, data.offset);
+        bool isNewSlot = isHeapCompressed && Graph::putAddsProperty(abstractValue(m_node->child2()), data.offset);
         if (m_node->child3().useKind() == DoubleRepUse) {
             LValue value = lowDouble(m_node->child3());
             if (abstractValue(m_node->child3()).couldBeType(SpecDoubleImpureNaN))
                 value = m_out.purifyNaN(value);
-            storeDoubleProperty(boxDoubleAsDouble(value), storage, data.identifierNumber, data.offset);
+            if (isNewSlot)
+                storeSlot(boxDouble(value), slot, nullptr, SlotType::KnownDouble);
+            else
+                replaceSlotWithDouble(value, slot, lowCell(m_node->child2()));
             return;
         }
 
-        storeProperty(lowJSValue(m_node->child3()), storage, data.identifierNumber, data.offset);
+        LValue value = lowJSValue(m_node->child3());
+        if (isNewSlot)
+            storeSlot(value, slot, nullptr, slotTypeOf(m_node->child3()));
+        else
+            replaceSlot(value, slot, lowCell(m_node->child2()), slotTypeOf(m_node->child3()));
     }
 
     void compileMultiPutByOffset()
@@ -13121,7 +13147,6 @@ IGNORE_CLANG_WARNINGS_END
             value = lowDouble(m_node->child2());
             if (abstractValue(m_node->child2()).couldBeType(SpecDoubleImpureNaN))
                 value = m_out.purifyNaN(value);
-            value = boxDoubleAsDouble(value);
         } else
             value = lowJSValue(m_node->child2());
 
@@ -13148,7 +13173,7 @@ IGNORE_CLANG_WARNINGS_END
         bool everyVariantReplacesInBaseButterfly = data.variants.size() >= 2 && std::ranges::all_of(data.variants, [](const PutByVariant& variant) {
             return variant.kind() == PutByVariant::Replace && !isInlineOffset(variant.offset());
         });
-        LValue baseButterfly = everyVariantReplacesInBaseButterfly ? m_out.loadPtr(base, m_heaps.JSObject_butterfly) : nullptr;
+        LValue baseButterfly = everyVariantReplacesInBaseButterfly ? loadHeapPtr(base, m_heaps.JSObject_butterfly) : nullptr;
 
         emitSwitchForMultiByOffset(base, structuresChecked, cases, exit);
 
@@ -13166,7 +13191,7 @@ IGNORE_CLANG_WARNINGS_END
                 else if (isInlineOffset(variant.offset()))
                     storage = base;
                 else
-                    storage = m_out.loadPtr(base, m_heaps.JSObject_butterfly);
+                    storage = loadHeapPtr(base, m_heaps.JSObject_butterfly);
             } else {
                 DFG_ASSERT(m_graph, m_node, variant.kind() == PutByVariant::Transition, variant.kind());
                 m_graph.m_plan.transitions().addLazily(
@@ -13179,9 +13204,9 @@ IGNORE_CLANG_WARNINGS_END
             }
 
             if (m_node->child2().useKind() == DoubleRepUse)
-                storeDoubleProperty(value, storage, data.identifierNumber, variant.offset());
+                replaceSlotWithDouble(value, addressOfProperty(storage, data.identifierNumber, variant.offset()), base);
             else
-                storeProperty(value, storage, data.identifierNumber, variant.offset());
+                replaceSlot(value, addressOfProperty(storage, data.identifierNumber, variant.offset()), base, slotTypeOf(m_node->child2()));
 
             if (variant.kind() == PutByVariant::Transition) {
                 ASSERT(variant.oldStructureForTransition()->indexingType() == variant.newStructure()->indexingType());
@@ -13264,9 +13289,9 @@ IGNORE_CLANG_WARNINGS_END
             if (isInlineOffset(variant.offset()))
                 storage = base;
             else
-                storage = m_out.loadPtr(base, m_heaps.JSObject_butterfly);
+                storage = loadHeapPtr(base, m_heaps.JSObject_butterfly);
 
-            storeProperty(m_out.int64Zero, storage, data.identifierNumber, variant.offset());
+            storeSlotBits(m_out.int64Zero, addressOfProperty(storage, data.identifierNumber, variant.offset()));
 
             ASSERT(variant.oldStructure()->indexingType() == variant.newStructure()->indexingType());
             ASSERT(variant.oldStructure()->typeInfo().inlineTypeFlags() == variant.newStructure()->typeInfo().inlineTypeFlags());
@@ -13474,7 +13499,7 @@ IGNORE_CLANG_WARNINGS_END
 
     void compileSkipScope()
     {
-        setJSValue(m_out.loadPtr(lowCell(m_node->child1()), m_heaps.JSScope_next));
+        setJSValue(loadHeapPtr(lowCell(m_node->child1()), m_heaps.JSScope_next));
     }
 
     void compileGetGlobalObject()
@@ -13498,7 +13523,7 @@ IGNORE_CLANG_WARNINGS_END
     void compileGetLazyClosureVar()
     {
         LValue base = lowCell(m_node->child1());
-        LValue value = m_out.load64(base, m_heaps.JSLexicalEnvironment_variables[m_node->scopeOffset().offset()]);
+        LValue value = loadSlot(m_out.address(base, m_heaps.JSLexicalEnvironment_variables[m_node->scopeOffset().offset()]), slotTypeOfResult());
 
         LBasicBlock slowCase = m_out.newBlock();
         LBasicBlock continuation = m_out.newBlock();
@@ -13518,28 +13543,27 @@ IGNORE_CLANG_WARNINGS_END
     {
         LValue base = lowCell(m_node->child1());
         if (m_node->hasDoubleResult()) {
-            LValue boxed = m_out.loadDouble(base, m_heaps.JSLexicalEnvironment_variables[m_node->scopeOffset().offset()]);
+            LValue boxed = loadSlotAsBoxedDouble(m_out.address(base, m_heaps.JSLexicalEnvironment_variables[m_node->scopeOffset().offset()]));
             setDouble(unboxNumberAsDouble(boxed, m_node));
             return;
         }
 
-        setJSValue(m_out.load64(base, m_heaps.JSLexicalEnvironment_variables[m_node->scopeOffset().offset()]));
+        setJSValue(loadSlot(m_out.address(base, m_heaps.JSLexicalEnvironment_variables[m_node->scopeOffset().offset()]), slotTypeOfResult()));
     }
 
     void compilePutClosureVar()
     {
+        LValue scope = lowCell(m_node->child1());
+        TypedPointer slot = m_out.address(scope, m_heaps.JSLexicalEnvironment_variables[m_node->scopeOffset().offset()]);
         if (m_node->child2().useKind() == DoubleRepUse) {
             LValue value = lowDouble(m_node->child2());
             if (abstractValue(m_node->child2()).couldBeType(SpecDoubleImpureNaN))
                 value = m_out.purifyNaN(value);
-            m_out.storeDouble(boxDoubleAsDouble(value), lowCell(m_node->child1()), m_heaps.JSLexicalEnvironment_variables[m_node->scopeOffset().offset()]);
+            replaceSlotWithDouble(value, slot, scope);
             return;
         }
 
-        m_out.store64(
-            lowJSValue(m_node->child2()),
-            lowCell(m_node->child1()),
-            m_heaps.JSLexicalEnvironment_variables[m_node->scopeOffset().offset()]);
+        replaceSlot(lowJSValue(m_node->child2()), slot, scope, slotTypeOf(m_node->child2()));
     }
 
     void compileGetInternalField()
@@ -16355,8 +16379,8 @@ IGNORE_CLANG_WARNINGS_END
         m_out.appendTo(mainLoop, continuation);
         previousIndex = m_out.phi(pointerType(), loopBound);
         currentIndex = m_out.sub(previousIndex, m_out.intPtrOne);
-        LValue value = m_out.load64(
-            m_out.baseIndex(sourceHeap, sourceStart, currentIndex));
+        TypedPointer source = m_out.baseIndex(sourceHeap, sourceStart, currentIndex);
+        LValue value = &sourceHeap == &m_heaps.indexedContiguousProperties ? loadSlot(source) : m_out.load64(source);
         m_out.store64(value, m_out.baseIndex(m_heaps.variables, targetStart, currentIndex));
         nextIndex = m_out.anchor(currentIndex);
         m_out.addIncomingToPhi(previousIndex, nextIndex);
@@ -16463,8 +16487,8 @@ IGNORE_CLANG_WARNINGS_END
         LBasicBlock lastNext = m_out.appendTo(loop, continuation);
         LValue loopStoreIndex = m_out.phi(Int64, startStoreIndex);
         LValue loadIndex = m_out.phi(Int64, startLoadIndex);
-        LValue value = m_out.load64(
-            m_out.baseIndex(sourceHeap, sourceStart, loadIndex));
+        TypedPointer source = m_out.baseIndex(sourceHeap, sourceStart, loadIndex);
+        LValue value = &sourceHeap == &m_heaps.indexedContiguousProperties ? loadSlot(source) : m_out.load64(source);
         m_out.store64(value, m_out.baseIndex(m_heaps.variables, targetStart, loopStoreIndex));
         LValue nextLoadIndex = m_out.add(m_out.constIntPtr(1), loadIndex);
         m_out.addIncomingToPhi(loadIndex, m_out.anchor(nextLoadIndex));
@@ -17430,11 +17454,11 @@ IGNORE_CLANG_WARNINGS_END
         // Compute the bucketCount = Capacity and bucketIndex = hashTableStartIndex + (hash & bucketCount - 1).
         LBasicBlock lastNext = m_out.appendTo(indexSetUp, loopStart);
         LValue mapStorageData = toButterfly(mapStorage);
-        LValue bucketCount = m_out.load32(m_out.baseIndex(m_heaps.indexedContiguousProperties, mapStorageData, m_out.constIntPtr(MapOrSet::Helper::capacityIndex())));
+        LValue bucketCount = loadSmiSlotAsInt32(m_out.baseIndex(m_heaps.indexedContiguousProperties, mapStorageData, m_out.constIntPtr(MapOrSet::Helper::capacityIndex())));
         LValue bucketIndex = m_out.add(m_out.constInt32(MapOrSet::Helper::hashTableStartIndex()), m_out.bitAnd(hash, m_out.sub(bucketCount, m_out.int32One)));
 
         // Get the entryKeyIndex JSValue.
-        ValueFromBlock entryKeyIndexStart = m_out.anchor(m_out.load64(m_out.baseIndex(m_heaps.indexedContiguousProperties, mapStorageData, m_out.zeroExt(bucketIndex, Int64))));
+        ValueFromBlock entryKeyIndexStart = m_out.anchor(loadSlotBits(m_out.baseIndex(m_heaps.indexedContiguousProperties, mapStorageData, m_out.zeroExt(bucketIndex, Int64))));
         m_out.jump(loopStart);
 
         // Try to find the matched entryKey in the chain located in the bucketIndex.
@@ -17444,9 +17468,9 @@ IGNORE_CLANG_WARNINGS_END
 
         // Get the entryKey JSValue.
         m_out.appendTo(notEmptyEntry, loopAround);
-        LValue entryKeyIndex = m_out.castToInt32(entryKeyIndexValue);
+        LValue entryKeyIndex = unboxSmiSlotBits(entryKeyIndexValue);
         TypedPointer entryKeySlot = m_out.baseIndex(m_heaps.indexedContiguousProperties, mapStorageData, m_out.zeroExt(entryKeyIndex, Int64));
-        LValue entryKey = m_out.load64(entryKeySlot);
+        LValue entryKey = loadSlot(entryKeySlot);
 
         // Two resolved strings are equal if they share a StringImpl, and two distinct atoms are never equal.
         auto compareStrings = [&](LValue keyString, LValue entryString) {
@@ -17572,7 +17596,7 @@ IGNORE_CLANG_WARNINGS_END
 
         // The current entryKey doesn't match the target key. Then, get the next entry in the chain and continue.
         m_out.appendTo(loopAround, presentInTable);
-        LValue nextEntry = m_out.load64(m_out.address(m_heaps.OrderedHashTableData, entryKeySlot.value(), MapOrSet::Helper::ChainOffset * sizeof(EncodedJSValue)));
+        LValue nextEntry = loadSlotBits(m_out.address(m_heaps.OrderedHashTableData, entryKeySlot.value(), MapOrSet::Helper::ChainOffset * sizeof(HeapSlot)));
         m_out.addIncomingToPhi(entryKeyIndexValue, m_out.anchor(nextEntry));
         m_out.jump(loopStart);
 
@@ -17621,7 +17645,7 @@ IGNORE_CLANG_WARNINGS_END
         m_out.jump(done);
 
         m_out.appendTo(presentInTable, done);
-        ValueFromBlock presentResult = m_out.anchor(m_out.load64(m_out.address(m_heaps.OrderedHashTableData, mapKeySlot, sizeof(EncodedJSValue))));
+        ValueFromBlock presentResult = m_out.anchor(loadSlot(m_out.address(m_heaps.OrderedHashTableData, mapKeySlot, sizeof(HeapSlot))));
         m_out.jump(done);
 
         m_out.appendTo(done, lastNext);
@@ -17655,11 +17679,11 @@ IGNORE_CLANG_WARNINGS_END
 
         LBasicBlock lastNext = m_out.appendTo(checkObsolete, fastPath);
         LValue butterfly = toButterfly(storage);
-        LValue aliveEntryCount = m_out.load64(m_out.baseIndex(m_heaps.indexedContiguousProperties, butterfly, m_out.constIntPtr(isMap ? JSMap::Helper::aliveEntryCountIndex() : JSSet::Helper::aliveEntryCountIndex())));
+        LValue aliveEntryCount = loadSlot(m_out.baseIndex(m_heaps.indexedContiguousProperties, butterfly, m_out.constIntPtr(isMap ? JSMap::Helper::aliveEntryCountIndex() : JSSet::Helper::aliveEntryCountIndex())));
         m_out.branch(isNotInt32(aliveEntryCount), rarely(slowPath), usually(fastPath));
 
         m_out.appendTo(fastPath, loop);
-        LValue bucketCount = m_out.load32(m_out.baseIndex(m_heaps.indexedContiguousProperties, butterfly, m_out.constIntPtr(isMap ? JSMap::Helper::capacityIndex() : JSSet::Helper::capacityIndex())));
+        LValue bucketCount = loadSmiSlotAsInt32(m_out.baseIndex(m_heaps.indexedContiguousProperties, butterfly, m_out.constIntPtr(isMap ? JSMap::Helper::capacityIndex() : JSSet::Helper::capacityIndex())));
         LValue dataTableStartIndex = m_out.add(m_out.constInt32(isMap ? JSMap::Helper::hashTableStartIndex() : JSSet::Helper::hashTableStartIndex()), bucketCount);
         LValue entrySize = m_out.constIntPtr(isMap ? JSMap::Helper::EntrySize : JSSet::Helper::EntrySize);
 
@@ -17678,7 +17702,7 @@ IGNORE_CLANG_WARNINGS_END
         m_out.appendTo(loop, checkIfDeleted);
         LValue entry = m_out.phi(Int32, initialEntry);
         LValue entryIndex = m_out.phi(pointerType(), initialEntryIndex);
-        LValue key = m_out.load64(m_out.baseIndex(m_heaps.indexedContiguousProperties, butterfly, entryIndex));
+        LValue key = loadSlotBits(m_out.baseIndex(m_heaps.indexedContiguousProperties, butterfly, entryIndex));
         m_out.branch(m_out.isZero64(key), rarely(exhausted), usually(checkIfDeleted));
 
         m_out.appendTo(checkIfDeleted, foundEntry);
@@ -17687,7 +17711,7 @@ IGNORE_CLANG_WARNINGS_END
         m_out.branch(m_out.equal(key, deletedValue), rarely(loop), usually(foundEntry));
 
         m_out.appendTo(foundEntry, exhausted);
-        m_out.store64(boxInt32(entry), m_out.baseIndex(m_heaps.indexedContiguousProperties, butterfly, m_out.constIntPtr(isMap ? JSMap::Helper::iterationEntryIndex() : JSSet::Helper::iterationEntryIndex())));
+        storeSlot(boxInt32(entry), m_out.baseIndex(m_heaps.indexedContiguousProperties, butterfly, m_out.constIntPtr(isMap ? JSMap::Helper::iterationEntryIndex() : JSSet::Helper::iterationEntryIndex())), nullptr, SlotType::KnownInt32);
         ValueFromBlock foundResult = m_out.anchor(storage);
         m_out.jump(continuation);
 
@@ -17707,13 +17731,13 @@ IGNORE_CLANG_WARNINGS_END
     {
         bool isMap = m_node->bucketOwnerType() == BucketOwnerType::Map;
         LValue butterfly = toButterfly(lowCell(m_node->child1()));
-        setJSValue(m_out.load64(m_out.baseIndex(m_heaps.indexedContiguousProperties, butterfly, m_out.constIntPtr(isMap ? JSMap::Helper::iterationEntryIndex() : JSSet::Helper::iterationEntryIndex()))));
+        setJSValue(loadSlot(m_out.baseIndex(m_heaps.indexedContiguousProperties, butterfly, m_out.constIntPtr(isMap ? JSMap::Helper::iterationEntryIndex() : JSSet::Helper::iterationEntryIndex()))));
     }
 
     LValue loadMapEntryData(LValue butterfly, LValue entry, int32_t indexAdjust)
     {
         bool isMap = m_node->bucketOwnerType() == BucketOwnerType::Map;
-        LValue bucketCount = m_out.load32(m_out.baseIndex(m_heaps.indexedContiguousProperties, butterfly, m_out.constIntPtr(isMap ? JSMap::Helper::capacityIndex() : JSSet::Helper::capacityIndex())));
+        LValue bucketCount = loadSmiSlotAsInt32(m_out.baseIndex(m_heaps.indexedContiguousProperties, butterfly, m_out.constIntPtr(isMap ? JSMap::Helper::capacityIndex() : JSSet::Helper::capacityIndex())));
 
         LValue multiplied;
         int32_t hashTableStartIndex;
@@ -17727,14 +17751,14 @@ IGNORE_CLANG_WARNINGS_END
             multiplied = m_out.add(entry, entry);
         }
         LValue entryInButterfly = m_out.add(m_out.constInt32(hashTableStartIndex + indexAdjust), m_out.add(bucketCount, multiplied));
-        return m_out.load64(m_out.baseIndex(m_heaps.indexedContiguousProperties, butterfly, m_out.zeroExtPtr(entryInButterfly)));
+        return loadSlot(m_out.baseIndex(m_heaps.indexedContiguousProperties, butterfly, m_out.zeroExtPtr(entryInButterfly)));
     }
 
     LValue loadMapIterationEntryData(int32_t dataOffset)
     {
         bool isMap = m_node->bucketOwnerType() == BucketOwnerType::Map;
         LValue butterfly = toButterfly(lowCell(m_node->child1()));
-        LValue entry = m_out.load32(m_out.baseIndex(m_heaps.indexedContiguousProperties, butterfly, m_out.constIntPtr(isMap ? JSMap::Helper::iterationEntryIndex() : JSSet::Helper::iterationEntryIndex())));
+        LValue entry = loadSmiSlotAsInt32(m_out.baseIndex(m_heaps.indexedContiguousProperties, butterfly, m_out.constIntPtr(isMap ? JSMap::Helper::iterationEntryIndex() : JSSet::Helper::iterationEntryIndex())));
         return loadMapEntryData(butterfly, entry, dataOffset);
     }
 
@@ -17840,12 +17864,12 @@ IGNORE_CLANG_WARNINGS_END
         // Check if storage is obsolete (first field is a Cell pointer, not an Int32 JSValue)
         m_out.appendTo(checkObsolete, fastPath);
         LValue butterfly = toButterfly(storage);
-        LValue aliveEntryCount = m_out.load64(m_out.baseIndex(m_heaps.indexedContiguousProperties, butterfly, m_out.constIntPtr(isMapIterator ? JSMap::Helper::aliveEntryCountIndex() : JSSet::Helper::aliveEntryCountIndex())));
+        LValue aliveEntryCount = loadSlot(m_out.baseIndex(m_heaps.indexedContiguousProperties, butterfly, m_out.constIntPtr(isMapIterator ? JSMap::Helper::aliveEntryCountIndex() : JSSet::Helper::aliveEntryCountIndex())));
         m_out.branch(isNotInt32(aliveEntryCount), rarely(slowPath), usually(fastPath));
 
         // Fast path: iterate through entries to find next non-deleted entry
         m_out.appendTo(fastPath, loop);
-        LValue bucketCount = m_out.load32(m_out.baseIndex(m_heaps.indexedContiguousProperties, butterfly, m_out.constIntPtr(isMapIterator ? JSMap::Helper::capacityIndex() : JSSet::Helper::capacityIndex())));
+        LValue bucketCount = loadSmiSlotAsInt32(m_out.baseIndex(m_heaps.indexedContiguousProperties, butterfly, m_out.constIntPtr(isMapIterator ? JSMap::Helper::capacityIndex() : JSSet::Helper::capacityIndex())));
         LValue dataTableStartIndex = m_out.add(m_out.constInt32(isMapIterator ? JSMap::Helper::hashTableStartIndex() : JSSet::Helper::hashTableStartIndex()), bucketCount);
         LValue entrySize = m_out.constIntPtr(isMapIterator ? JSMap::Helper::EntrySize : JSSet::Helper::EntrySize);
 
@@ -17865,7 +17889,7 @@ IGNORE_CLANG_WARNINGS_END
         m_out.appendTo(loop, checkIfDeleted);
         LValue entry = m_out.phi(Int32, initialEntry);
         LValue entryIndex = m_out.phi(pointerType(), initialEntryIndex);
-        LValue key = m_out.load64(m_out.baseIndex(m_heaps.indexedContiguousProperties, butterfly, entryIndex));
+        LValue key = loadSlotBits(m_out.baseIndex(m_heaps.indexedContiguousProperties, butterfly, entryIndex));
         m_out.branch(m_out.isZero64(key), rarely(setEmptySentinel), usually(checkIfDeleted));
 
         // Check if key is deleted
@@ -17942,7 +17966,7 @@ IGNORE_CLANG_WARNINGS_END
         LBasicBlock lastNext = m_out.appendTo(hasStorage, continuation);
         LValue butterfly = toButterfly(storage);
         // aliveEntryCountIndex() is the same for both JSSet::Helper and JSMap::Helper.
-        LValue size = m_out.load32(m_out.baseIndex(m_heaps.indexedContiguousProperties, butterfly,
+        LValue size = loadSmiSlotAsInt32(m_out.baseIndex(m_heaps.indexedContiguousProperties, butterfly,
             m_out.constIntPtr(JSSet::Helper::aliveEntryCountIndex())));
         ValueFromBlock hasStorageResult = m_out.anchor(size);
         m_out.jump(continuation);
@@ -18965,7 +18989,7 @@ IGNORE_CLANG_WARNINGS_END
 
         m_out.appendTo(loadPolyProto, checkPrototype);
         ValueFromBlock polyProto = m_out.anchor(
-            m_out.load64(m_out.baseIndex(m_heaps.properties.atAnyNumber(), object, m_out.constInt64(knownPolyProtoOffset), ScaleEight, JSObject::offsetOfInlineStorage())));
+            loadSlotBits(m_out.baseIndex(m_heaps.properties.atAnyNumber(), object, m_out.constInt64(knownPolyProtoOffset), ScaleSlot, JSObject::offsetOfInlineStorage())));
         m_out.jump(checkPrototype);
 
         m_out.appendTo(checkPrototype, checkNull);
@@ -19053,7 +19077,7 @@ IGNORE_CLANG_WARNINGS_END
                 lastNext = m_out.insertNewBlocksBefore(slowCase);
 
             LValue isHole =
-                m_out.isZero64(m_out.load64(baseIndexWithProvenValue(heap, storage, index, m_graph.varArgChild(m_node, 1))));
+                m_out.isZero64(loadSlotBits(baseIndexWithProvenValue(heap, storage, index, m_graph.varArgChild(m_node, 1))));
             ValueFromBlock checkHoleResult = m_out.anchor(m_out.logicalNot(isHole));
             if (mode.isInBoundsSaneChain())
                 m_out.jump(continuation);
@@ -19126,7 +19150,7 @@ IGNORE_CLANG_WARNINGS_END
                 lastNext = m_out.insertNewBlocksBefore(slowCase);
 
             LValue isHole =
-                m_out.isZero64(m_out.load64(baseIndexWithProvenValue(m_heaps.ArrayStorage_vector, storage, index, m_graph.varArgChild(m_node, 1))));
+                m_out.isZero64(loadSlotBits(baseIndexWithProvenValue(m_heaps.ArrayStorage_vector, storage, index, m_graph.varArgChild(m_node, 1))));
             ValueFromBlock checkHoleResult = m_out.anchor(m_out.logicalNot(isHole));
             if (mode.isInBoundsSaneChain())
                 m_out.jump(continuation);
@@ -19624,19 +19648,19 @@ IGNORE_CLANG_WARNINGS_END
 
         m_out.appendTo(inlineLoadBlock);
         results.append(m_out.anchor(
-            m_out.load64(m_out.baseIndex(m_heaps.properties.atAnyNumber(),
-                base, m_out.zeroExt(index, Int64), ScaleEight, JSObject::offsetOfInlineStorage()))));
+            loadSlot(m_out.baseIndex(m_heaps.properties.atAnyNumber(),
+                base, m_out.zeroExt(index, Int64), ScaleSlot, JSObject::offsetOfInlineStorage()))));
         m_out.jump(continuation);
 
         m_out.appendTo(outOfLineLoadBlock);
         if (!storage)
-            storage = m_out.loadPtr(base, m_heaps.JSObject_butterfly);
+            storage = loadHeapPtr(base, m_heaps.JSObject_butterfly);
 
         LValue realIndex = m_out.signExt32To64(
             m_out.neg(m_out.sub(index, inlineCapacity)));
-        constexpr intptr_t offsetOfFirstProperty = offsetInButterfly(firstOutOfLineOffset) * static_cast<intptr_t>(sizeof(EncodedJSValue));
+        constexpr intptr_t offsetOfFirstProperty = offsetInButterfly(firstOutOfLineOffset) * static_cast<intptr_t>(sizeof(HeapSlot));
         results.append(m_out.anchor(
-            m_out.load64(m_out.baseIndex(m_heaps.properties.atAnyNumber(), storage, realIndex, ScaleEight, offsetOfFirstProperty))));
+            loadSlot(m_out.baseIndex(m_heaps.properties.atAnyNumber(), storage, realIndex, ScaleSlot, offsetOfFirstProperty))));
         m_out.jump(continuation);
 
         m_out.appendTo(genericICBlock);
@@ -19787,16 +19811,16 @@ IGNORE_CLANG_WARNINGS_END
         m_out.branch(isInline, unsure(inlineLoadBlock), unsure(outOfLineLoadBlock));
 
         m_out.appendTo(inlineLoadBlock);
-        m_out.store64(value, m_out.baseIndex(m_heaps.properties.atAnyNumber(), base, m_out.zeroExt(index, Int64), ScaleEight, JSObject::offsetOfInlineStorage()));
+        storeSlot(value, m_out.baseIndex(m_heaps.properties.atAnyNumber(), base, m_out.zeroExt(index, Int64), ScaleSlot, JSObject::offsetOfInlineStorage()), base);
         m_out.jump(continuation);
 
         m_out.appendTo(outOfLineLoadBlock);
-        LValue storage = m_out.loadPtr(base, m_heaps.JSObject_butterfly);
+        LValue storage = loadHeapPtr(base, m_heaps.JSObject_butterfly);
 
         LValue realIndex = m_out.signExt32To64(
             m_out.neg(m_out.sub(index, inlineCapacity)));
-        constexpr intptr_t offsetOfFirstProperty = offsetInButterfly(firstOutOfLineOffset) * static_cast<intptr_t>(sizeof(EncodedJSValue));
-        m_out.store64(value, m_out.baseIndex(m_heaps.properties.atAnyNumber(), storage, realIndex, ScaleEight, offsetOfFirstProperty));
+        constexpr intptr_t offsetOfFirstProperty = offsetInButterfly(firstOutOfLineOffset) * static_cast<intptr_t>(sizeof(HeapSlot));
+        storeSlot(value, m_out.baseIndex(m_heaps.properties.atAnyNumber(), storage, realIndex, ScaleSlot, offsetOfFirstProperty), base);
         m_out.jump(continuation);
 
         m_out.appendTo(genericICBlock);
@@ -19922,6 +19946,9 @@ IGNORE_CLANG_WARNINGS_END
 
         ObjectMaterializationData& data = m_node->objectMaterializationData();
 
+        // Only its owner keeps a box alive, so the array comes before the stores. The butterfly is full of holes until then.
+        LValue array = isHeapCompressed ? allocateJSArray(indexingType, publicLength, butterfly) : nullptr;
+
         // Contiguous element values may be GC cell pointers; keep them live across allocateJSArray
         // since the butterfly is unowned at allocateCell and the GC won't trace its contents.
         Vector<LValue> contiguousElementValues;
@@ -19935,12 +19962,17 @@ IGNORE_CLANG_WARNINGS_END
                 break;
             case ALL_INT32_INDEXING_TYPES: {
                 LValue value = lowJSValue(edge, ManualOperandSpeculation); // We already speculated it so it is fine.
+#if ENABLE(COMPRESSED_HEAP)
+                // Allocation sinking gives an element that was not stored on every path the empty value.
+                m_out.store32(m_out.select(m_out.isZero64(value), m_out.int32Zero, m_out.bitXor(unboxInt32(value), m_out.constInt32(CompressedHeap::int32Hole))), butterfly, m_heaps.indexedInt32Properties[index]);
+#else
                 m_out.store64(value, butterfly, m_heaps.forIndexingType(indexingType)->at(index));
+#endif
                 break;
             }
             case ALL_CONTIGUOUS_INDEXING_TYPES: {
                 LValue value = lowJSValue(edge, ManualOperandSpeculation); // We already speculated it so it is fine.
-                m_out.store64(value, butterfly, m_heaps.forIndexingType(indexingType)->at(index));
+                storeSlot(value, m_out.address(butterfly, m_heaps.indexedContiguousProperties[index]), nullptr, slotTypeOf(edge));
                 contiguousElementValues.append(value);
                 break;
             }
@@ -19950,7 +19982,8 @@ IGNORE_CLANG_WARNINGS_END
             }
         }
 
-        LValue array = allocateJSArray(indexingType, publicLength, butterfly);
+        if (!array)
+            array = allocateJSArray(indexingType, publicLength, butterfly);
         // Keep contiguous element values live across the GC point in allocateJSArray's slow path.
         ensureStillAliveHere(contiguousElementValues);
         setJSValue(array);
@@ -20031,12 +20064,12 @@ IGNORE_CLANG_WARNINGS_END
                         }
                     }
                     indexingPayloadSizeInBytes =
-                        m_out.mul(m_out.zeroExtPtr(vectorLength), m_out.intPtrEight);
+                        m_out.mul(m_out.zeroExtPtr(vectorLength), m_out.constIntPtr(elementSizeFor(structure->indexingType())));
                 }
 
                 LValue butterflySize = m_out.add(
                     m_out.constIntPtr(
-                        structure->outOfLineCapacity() * sizeof(JSValue) + indexingHeaderSize),
+                        structure->outOfLineCapacity() * sizeof(HeapSlot) + indexingHeaderSize),
                     indexingPayloadSizeInBytes);
 
                 LBasicBlock slowPath = m_out.newBlock();
@@ -20053,13 +20086,13 @@ IGNORE_CLANG_WARNINGS_END
                 LValue fastButterflyValue = m_out.add(
                     startOfStorage,
                     m_out.constIntPtr(
-                        structure->outOfLineCapacity() * sizeof(JSValue) + sizeof(IndexingHeader)));
+                        structure->outOfLineCapacity() * sizeof(HeapSlot) + sizeof(IndexingHeader)));
 
                 ValueFromBlock haveButterfly = m_out.anchor(fastButterflyValue);
 
                 splatWords(
                     fastButterflyValue,
-                    m_out.constInt32(-structure->outOfLineCapacity() - 1),
+                    m_out.constInt32(-(structure->outOfLineCapacity() / heapSlotsPerWord) - 1),
                     m_out.constInt32(-1),
                     m_out.int64Zero, m_heaps.properties.atAnyNumber());
 
@@ -20099,7 +20132,7 @@ IGNORE_CLANG_WARNINGS_END
                 }
                 ValueFromBlock slowObject = m_out.anchor(slowObjectValue);
                 ValueFromBlock slowButterfly = m_out.anchor(
-                    m_out.loadPtr(slowObjectValue, m_heaps.JSObject_butterfly));
+                    loadHeapPtr(slowObjectValue, m_heaps.JSObject_butterfly));
 
                 m_out.jump(continuation);
 
@@ -20154,14 +20187,12 @@ IGNORE_CLANG_WARNINGS_END
                         // sinking works, it's actually not a bad thing. We are virtually guaranteed
                         // that these type checks will not fail, since the type checks that guarded
                         // the original stores to the array are still somewhere above this point.
-                        Output::StoreType storeType;
                         IndexedAbstractHeap* heap;
                         switch (structure->indexingType()) {
                         case ALL_INT32_INDEXING_TYPES:
                             // FIXME: This could use the proven type if we had the Edge for the
                             // value. https://bugs.webkit.org/show_bug.cgi?id=155311
                             speculate(BadType, noValue(), nullptr, isNotInt32(value));
-                            storeType = Output::Store64;
                             heap = &m_heaps.indexedInt32Properties;
                             break;
 
@@ -20190,13 +20221,11 @@ IGNORE_CLANG_WARNINGS_END
 
                             m_out.appendTo(continuation, lastNext);
                             value = m_out.phi(Double, intResult, doubleResult);
-                            storeType = Output::StoreDouble;
                             heap = &m_heaps.indexedDoubleProperties;
                             break;
                         }
 
                         case ALL_CONTIGUOUS_INDEXING_TYPES:
-                            storeType = Output::Store64;
                             heap = &m_heaps.indexedContiguousProperties;
                             break;
 
@@ -20205,7 +20234,7 @@ IGNORE_CLANG_WARNINGS_END
                             break;
                         }
 
-                        m_out.store(value, m_out.address(butterfly, heap->at(index)), storeType);
+                        storeElement(*heap, value, m_out.address(butterfly, heap->at(index)), nullptr);
 
                         m_out.jump(blocksWithChecks[i]);
                         m_out.appendTo(
@@ -20234,13 +20263,13 @@ IGNORE_CLANG_WARNINGS_END
                         base = object;
                     } else
                         base = butterfly;
-                    storeProperty(values[i], base, descriptor.info(), entry.offset());
+                    storeSlot(values[i], addressOfProperty(base, descriptor.info(), entry.offset()), nullptr, slotTypeOf(m_graph.varArgChild(m_node, 1 + i)));
                     break;
                 }
             }
             for (unsigned i = structure->inlineCapacity(); i--;) {
                 if (!setInlineOffsets.get(i))
-                    m_out.store64(m_out.int64Zero, m_out.address(m_heaps.properties.atAnyNumber(), object, offsetRelativeToBase(i)));
+                    storeSlotBits(m_out.int64Zero, m_out.address(m_heaps.properties.atAnyNumber(), object, offsetRelativeToBase(i)));
             }
 
             results.append(m_out.anchor(object));
@@ -20275,8 +20304,8 @@ IGNORE_CLANG_WARNINGS_END
         LValue fastObject = allocateObject<JSLexicalEnvironment>(
             JSLexicalEnvironment::allocationSize(table), structure, m_out.intPtrZero, slowPath);
 
-        m_out.storePtr(scope, fastObject, m_heaps.JSScope_next);
-        m_out.storePtr(weakPointer(table), fastObject, m_heaps.JSSymbolTableObject_symbolTable);
+        storeHeapPtr(scope, fastObject, m_heaps.JSScope_next);
+        storeHeapPtr(weakPointer(table), fastObject, m_heaps.JSSymbolTableObject_symbolTable);
 
 
         ValueFromBlock fastResult = m_out.anchor(fastObject);
@@ -20306,9 +20335,7 @@ IGNORE_CLANG_WARNINGS_END
         for (unsigned i = 0; i < data.m_properties.size(); ++i) {
             PromotedLocationDescriptor descriptor = data.m_properties[i];
             ASSERT(descriptor.kind() == ClosureVarPLoc);
-            m_out.store64(
-                values[i], activation,
-                m_heaps.JSLexicalEnvironment_variables[descriptor.info()]);
+            storeSlot(values[i], m_out.address(activation, m_heaps.JSLexicalEnvironment_variables[descriptor.info()]), nullptr, slotTypeOf(m_graph.varArgChild(m_node, 2 + i)));
         }
 
         if (validationEnabled()) {
@@ -21108,8 +21135,8 @@ IGNORE_CLANG_WARNINGS_END
         LValue done = m_out.phi(Int64, matchDone, finishedDone);
 
         LValue resultObject = allocateObject(structure);
-        m_out.store64(value, m_out.baseIndex(m_heaps.properties.atAnyNumber(), resultObject, m_out.constInt64(iteratorResultObjectValuePropertyOffset), ScaleEight, JSObject::offsetOfInlineStorage()));
-        m_out.store64(done, m_out.baseIndex(m_heaps.properties.atAnyNumber(), resultObject, m_out.constInt64(iteratorResultObjectDonePropertyOffset), ScaleEight, JSObject::offsetOfInlineStorage()));
+        storeSlotBits(value, m_out.baseIndex(m_heaps.properties.atAnyNumber(), resultObject, m_out.constInt64(iteratorResultObjectValuePropertyOffset), ScaleSlot, JSObject::offsetOfInlineStorage()));
+        storeSlotBits(done, m_out.baseIndex(m_heaps.properties.atAnyNumber(), resultObject, m_out.constInt64(iteratorResultObjectDonePropertyOffset), ScaleSlot, JSObject::offsetOfInlineStorage()));
         mutatorFence();
         setJSValue(resultObject);
     }
@@ -21603,22 +21630,317 @@ IGNORE_CLANG_WARNINGS_END
 
     LValue loadProperty(LValue storage, unsigned identifierNumber, PropertyOffset offset)
     {
-        return m_out.load64(addressOfProperty(storage, identifierNumber, offset));
+        return loadSlot(addressOfProperty(storage, identifierNumber, offset), slotTypeOfResult());
     }
 
     LValue loadDoubleProperty(LValue storage, unsigned identifierNumber, PropertyOffset offset)
     {
-        return m_out.loadDouble(addressOfProperty(storage, identifierNumber, offset));
+        return loadSlotAsBoxedDouble(addressOfProperty(storage, identifierNumber, offset));
     }
 
-    void storeProperty(LValue value, LValue storage, unsigned identifierNumber, PropertyOffset offset)
+    // See the functions of the same names in AssemblyHelpers. Slot bits are an Int64 here.
+    using SlotType = AssemblyHelpers::SlotType;
+    using SlotStore = AssemblyHelpers::SlotStore;
+    static constexpr Scale ScaleSlot = isHeapCompressed ? ScaleFour : ScaleEight;
+
+    SlotType slotTypeOf(Edge edge) { return AssemblyHelpers::slotTypeFor(edge->prediction(), provenType(edge)); }
+    SlotType slotTypeOfResult() { return AssemblyHelpers::slotTypeFor(m_node->prediction()); }
+
+    LValue loadHeapPtr(LValue base, const AbstractHeap& field) { return loadSlotBits(m_out.address(base, field)); }
+    void storeHeapPtr(LValue pointer, LValue base, const AbstractHeap& field) { storeSlotBits(pointer, m_out.address(base, field)); }
+    void replaceSlot(LValue value, TypedPointer slot, LValue owner, SlotType type) { storeSlot(value, slot, owner, type, SlotStore::ReuseBox); }
+
+#if ENABLE(COMPRESSED_HEAP)
+    LValue loadSlotBits(TypedPointer slot) { return m_out.zeroExtPtr(m_out.load32(slot)); }
+    void storeSlotBits(LValue bits, TypedPointer slot) { m_out.store32(m_out.castToInt32(bits), slot); }
+    LValue unboxSmiSlotBits(LValue bits) { return m_out.sub(m_out.castToInt32(bits), m_out.constInt32(CompressedHeap::smiBias)); }
+    LValue loadSmiSlotAsInt32(TypedPointer slot) { return unboxSmiSlotBits(loadSlotBits(slot)); }
+    LValue isSmiSlot(LValue bits) { return m_out.aboveOrEqual(bits, m_out.constInt32(CompressedHeap::startOfSmis)); }
+    LValue isBoxSlot(LValue bits) { return m_out.lessThan(bits, m_out.constInt32(CompressedHeap::startOfSmis)); }
+
+    // The cases give null, or values of one type.
+    LValue fastOrSlow(std::initializer_list<LValue> conditions, const auto& fastCase, const auto& slowCase)
     {
-        m_out.store64(value, addressOfProperty(storage, identifierNumber, offset));
+        LBasicBlock slowPath = m_out.newBlock();
+        LBasicBlock continuation = m_out.newBlock();
+        LBasicBlock lastNext = m_out.insertNewBlocksBefore(slowPath);
+        for (LValue condition : conditions) {
+            LBasicBlock next = m_out.newBlock();
+            m_out.branch(condition, usually(next), rarely(slowPath));
+            m_out.appendTo(next);
+        }
+
+        Vector<ValueFromBlock, 2> results;
+        LValue fastResult = fastCase();
+        if (fastResult)
+            results.append(m_out.anchor(fastResult));
+        m_out.jump(continuation);
+
+        m_out.appendTo(slowPath, continuation);
+        if (LValue slowResult = slowCase())
+            results.append(m_out.anchor(slowResult));
+        m_out.jump(continuation);
+
+        m_out.appendTo(continuation, lastNext);
+        return fastResult ? m_out.phi(fastResult->type(), results) : nullptr;
     }
 
-    void storeDoubleProperty(LValue value, LValue storage, unsigned identifierNumber, PropertyOffset offset)
+    static std::pair<LValue, int32_t> baseAndOffsetOf(TypedPointer slot)
     {
-        m_out.storeDouble(value, addressOfProperty(storage, identifierNumber, offset));
+        LValue pointer = slot.value();
+        if (pointer->opcode() == B3::Add && pointer->child(1)->hasInt64() && pointer->child(1)->isRepresentableAs<int32_t>())
+            return { pointer->child(0), pointer->child(1)->asInt64() };
+        return { pointer, 0 };
+    }
+
+    // A box belongs to the abstract heap of its slot.
+    PatchpointValue* decompressionPatchpoint(const AbstractHeap* heap, LValue input)
+    {
+        PatchpointValue* patchpoint = m_out.patchpoint(Int64);
+        patchpoint->appendSomeRegister(input);
+        patchpoint->append(m_numberTag, ValueRep::lateReg(GPRInfo::numberTagRegister));
+        patchpoint->effects = Effects::none();
+        patchpoint->effects.controlDependent = true;
+        m_heaps.decoratePatchpointRead(heap, patchpoint);
+        return patchpoint;
+    }
+
+    LValue loadSlot(TypedPointer slot, SlotType type = SlotType::NotNumber)
+    {
+        if (m_node->flags() & NodeSlotSpeculationMask)
+            return decompressSlot(slot.heap(), loadSlotBits(slot), type);
+        auto [base, offset] = baseAndOffsetOf(slot);
+        PatchpointValue* patchpoint = decompressionPatchpoint(slot.heap(), base);
+        patchpoint->setGenerator([=](CCallHelpers& jit, const StackmapGenerationParams& params) {
+            jit.loadSlot(CCallHelpers::Address(params[1].gpr(), offset), params[0].gpr(), type);
+        });
+        return patchpoint;
+    }
+
+    // If SlotSpeculationPhase has marked the node, the bits have to be those of its result.
+    LValue decompressSlot(const AbstractHeap* heap, LValue bits, SlotType type)
+    {
+        auto decompressAnything = [&] {
+            PatchpointValue* patchpoint = decompressionPatchpoint(heap, bits);
+            patchpoint->setGenerator([=](CCallHelpers& jit, const StackmapGenerationParams& params) {
+                jit.move(params[1].gpr(), params[0].gpr());
+                jit.decompressSlot(params[0].gpr(), type);
+            });
+            return patchpoint;
+        };
+
+        LValue bits32 = m_out.castToInt32(bits);
+        switch (m_node->flags() & NodeSlotSpeculationMask) {
+        case NodeSpeculatesCellSlot:
+            speculate(BadType, noValue(), nullptr, m_out.testNonZero32(bits32, m_out.constInt32(CompressedHeap::startOfBoxes | JSValue::OtherTag)));
+            m_valuesCheckedToBeCells.add(bits);
+            return bits;
+        case NodeSpeculatesBooleanSlot: {
+            LValue result = m_out.sub(bits32, m_out.constInt32(JSValue::ValueFalse));
+            speculate(BadType, noValue(), nullptr, m_out.above(result, m_out.int32One));
+            setBoolean(result);
+            return bits;
+        }
+        case NodeSpeculatesInt32Slot: {
+            LValue result = fastOrSlow({ isSmiSlot(bits32) }, [&] { return unboxSmiSlotBits(bits); }, [&] {
+                LValue value = decompressAnything();
+                speculate(BadType, noValue(), nullptr, isNotInt32(value));
+                return unboxInt32(value);
+            });
+            setInt32(result);
+            return boxInt32(result);
+        }
+        default:
+            return decompressAnything();
+        }
+    }
+
+    LValue loadSlotAsBoxedDouble(TypedPointer slot)
+    {
+        LValue bits = loadSlotBits(slot);
+        return fastOrSlow({ isBoxSlot(m_out.castToInt32(bits)) },
+            [&] { return m_out.loadDouble(TypedPointer(*slot.heap(), bits)); },
+            [&] { return m_out.bitCast(decompressSlot(slot.heap(), bits, SlotType::Int32), Double); });
+    }
+
+    void replaceSlotWithDouble(LValue value, TypedPointer slot, LValue owner)
+    {
+        LValue bits = loadSlotBits(slot);
+        fastOrSlow({ isBoxSlot(m_out.castToInt32(bits)) }, [&] {
+            m_out.storeDouble(boxDoubleAsDouble(value), TypedPointer(*slot.heap(), bits));
+            return nullptr;
+        }, [&] {
+            storeSlot(boxDouble(value), slot, owner, SlotType::KnownDouble);
+            return nullptr;
+        });
+    }
+
+    // Only for an owner that needs no barrier.
+    void storeNewBox(LValue value, TypedPointer slot)
+    {
+        LValue addressOfFreeList = m_out.constIntPtr(vm().heap.numberBoxSpace().addressOfFreeList());
+        PatchpointValue* patchpoint = m_out.patchpoint(Int32);
+        patchpoint->appendSomeRegister(value);
+        patchpoint->appendSomeRegister(addressOfFreeList);
+        patchpoint->resultConstraints = { ValueRep::SomeEarlyRegister };
+        patchpoint->numGPScratchRegisters = 1;
+        patchpoint->effects = Effects::none();
+        patchpoint->effects.controlDependent = true;
+        m_heaps.decoratePatchpointWrite(slot.heap(), patchpoint);
+        patchpoint->setGenerator([=](CCallHelpers& jit, const StackmapGenerationParams& params) {
+            GPRReg boxGPR = params[0].gpr();
+            GPRReg valueGPR = params[1].gpr();
+            CCallHelpers::Address freeList(params[2].gpr());
+            jit.load32(freeList, boxGPR);
+            auto isEmpty = jit.branchTest32(CCallHelpers::Zero, boxGPR);
+            jit.load32(CCallHelpers::Address(boxGPR), params.gpScratch(0));
+            jit.store32(params.gpScratch(0), freeList);
+            jit.store64(valueGPR, CCallHelpers::Address(boxGPR));
+            params.addLatePath([=, done = jit.label()](CCallHelpers& jit) {
+                isEmpty.link(&jit);
+                jit.emitAllocateNumberBox(valueGPR, InvalidGPRReg, boxGPR);
+                jit.jump(done);
+            });
+        });
+        m_out.store32(patchpoint, slot);
+    }
+
+    void storeSlot(LValue value, TypedPointer slot, LValue owner, SlotType type = SlotType::NotNumber, SlotStore kind = SlotStore::NewBox)
+    {
+        if (type == SlotType::KnownNotNumber)
+            return storeSlotBits(value, slot);
+
+        if (type == SlotType::KnownInt32 || (value->hasInt64() && JSValue::decode(value->asInt64()).isInt32())) {
+            LValue smi = m_out.add(unboxInt32(value), m_out.constInt32(CompressedHeap::smiBias));
+            LValue hasNoBox = kind == SlotStore::ReuseBox ? m_out.logicalNot(isBoxSlot(m_out.load32(slot))) : m_out.booleanTrue;
+            fastOrSlow({ hasNoBox, isSmiSlot(smi) }, [&] {
+                m_out.store32(smi, slot);
+                return nullptr;
+            }, [&] {
+                storeSlotWithPatchpoint(boxInt32(unboxInt32(value)), slot, owner, SlotType::KnownDouble, kind);
+                return nullptr;
+            });
+            return;
+        }
+
+        if (kind == SlotStore::NewBox && !owner) {
+            if (type == SlotType::KnownDouble)
+                return storeNewBox(value, slot);
+            if (type == SlotType::Double) {
+                fastOrSlow({ isNumber(value), isNotInt32(value) }, [&] {
+                    storeNewBox(value, slot);
+                    return nullptr;
+                }, [&] {
+                    storeSlotWithPatchpoint(value, slot, owner, SlotType::Int32, kind);
+                    return nullptr;
+                });
+                return;
+            }
+        }
+        storeSlotWithPatchpoint(value, slot, owner, type, kind);
+    }
+
+    void storeSlotWithPatchpoint(LValue value, TypedPointer slot, LValue owner, SlotType type, SlotStore kind)
+    {
+        auto [base, offset] = baseAndOffsetOf(slot);
+        PatchpointValue* patchpoint = m_out.patchpoint(Void);
+        patchpoint->appendSomeRegister(value);
+        patchpoint->appendSomeRegister(base);
+        patchpoint->append(m_numberTag, ValueRep::reg(GPRInfo::numberTagRegister));
+        bool hasOwner = owner;
+        if (hasOwner)
+            patchpoint->appendSomeRegister(owner);
+        patchpoint->numGPScratchRegisters = 1;
+        patchpoint->effects = Effects::none();
+        patchpoint->effects.controlDependent = true;
+        m_heaps.decoratePatchpointRead(slot.heap(), patchpoint);
+        m_heaps.decoratePatchpointWrite(slot.heap(), patchpoint);
+        patchpoint->setGenerator([=](CCallHelpers& jit, const StackmapGenerationParams& params) {
+            jit.compressAndStoreSlot(params[0].gpr(), CCallHelpers::Address(params[1].gpr(), offset), hasOwner ? params[3].gpr() : InvalidGPRReg, params.gpScratch(0), type, kind);
+        });
+    }
+#else
+    LValue loadSlotBits(TypedPointer slot) { return m_out.load64(slot); }
+    void storeSlotBits(LValue bits, TypedPointer slot) { m_out.store64(bits, slot); }
+    LValue unboxSmiSlotBits(LValue bits) { return m_out.castToInt32(bits); }
+    LValue loadSmiSlotAsInt32(TypedPointer slot) { return m_out.load32(slot); }
+    LValue loadSlotAsBoxedDouble(TypedPointer slot) { return m_out.loadDouble(slot); }
+    void replaceSlotWithDouble(LValue value, TypedPointer slot, LValue) { m_out.storeDouble(boxDoubleAsDouble(value), slot); }
+    LValue loadSlot(TypedPointer slot, SlotType = SlotType::NotNumber) { return m_out.load64(slot); }
+    LValue decompressSlot(const AbstractHeap*, LValue bits, SlotType) { return bits; }
+    void storeSlot(LValue value, TypedPointer slot, LValue, SlotType = SlotType::NotNumber, SlotStore = SlotStore::NewBox) { m_out.store64(value, slot); }
+#endif
+
+    // The result for a hole of Int32Shape is not the empty value.
+    LValue decompressElement(IndexedAbstractHeap& heap, LValue bits, SlotType type = SlotType::NotNumber)
+    {
+#if ENABLE(COMPRESSED_HEAP)
+        if (&heap == &m_heaps.indexedInt32Properties)
+            return boxInt32(m_out.bitXor(m_out.castToInt32(bits), m_out.constInt32(CompressedHeap::int32Hole)));
+#endif
+        return decompressSlot(&heap.atAnyIndex(), bits, type);
+    }
+
+    void storeElement(IndexedAbstractHeap& heap, LValue value, TypedPointer slot, LValue owner, SlotType type = SlotType::NotNumber)
+    {
+        if (&heap == &m_heaps.indexedDoubleProperties)
+            m_out.storeDouble(value, slot);
+#if ENABLE(COMPRESSED_HEAP)
+        else if (&heap == &m_heaps.indexedInt32Properties)
+            m_out.store32(m_out.bitXor(unboxInt32(value), m_out.constInt32(CompressedHeap::int32Hole)), slot);
+#endif
+        else
+            storeSlot(value, slot, owner, type);
+    }
+
+    LValue isDoubleShape(LValue indexingType)
+    {
+        return m_out.equal(m_out.bitAnd(indexingType, m_out.constInt32(IndexingShapeMask)), m_out.constInt32(DoubleShape));
+    }
+
+    LValue logOfElementSize(LValue indexingType)
+    {
+        LValue result = m_out.constInt32(logOfHeapSlotSize);
+        return isHeapCompressed ? m_out.add(result, isDoubleShape(indexingType)) : result;
+    }
+
+    // May clear the slot at end as well, if that is the second half of a word.
+    void clearSlots(LValue base, LValue begin, LValue end, const AbstractHeap& heap)
+    {
+        if (isHeapCompressed) {
+            if (!begin->hasInt32()) {
+                LBasicBlock oddSlot = m_out.newBlock();
+                LBasicBlock continuation = m_out.newBlock();
+                m_out.branch(m_out.testNonZero32(begin, m_out.int32One), unsure(oddSlot), unsure(continuation));
+                LBasicBlock lastNext = m_out.appendTo(oddSlot, continuation);
+                storeSlotBits(m_out.int64Zero, m_out.baseIndex(heap, base, m_out.zeroExtPtr(begin), ScaleSlot));
+                m_out.jump(continuation);
+                m_out.appendTo(continuation, lastNext);
+            } else if (begin->asInt32() % 2 && !end->isInt32(begin->asInt32()))
+                storeSlotBits(m_out.int64Zero, TypedPointer(heap, m_out.addPtr(base, begin->asInt32() * sizeof(HeapSlot))));
+            for (LValue* index : { &begin, &end })
+                *index = (*index)->hasInt32() ? m_out.constInt32(((*index)->asInt32() + 1) / 2) : m_out.lShr(m_out.add(*index, m_out.int32One), m_out.int32One);
+        }
+        splatWords(base, begin, end, m_out.int64Zero, heap);
+    }
+
+    // The buffer is either the storage of the array or a scratch buffer of JSValues.
+    void storeToPushBuffer(IndexedAbstractHeap& heap, Edge element, LValue value, LValue buffer, unsigned index, LValue isScratchBuffer, LValue array)
+    {
+        LBasicBlock storageCase = m_out.newBlock();
+        LBasicBlock scratchCase = m_out.newBlock();
+        LBasicBlock continuation = m_out.newBlock();
+        m_out.branch(isScratchBuffer, rarely(scratchCase), usually(storageCase));
+
+        LBasicBlock lastNext = m_out.appendTo(storageCase, scratchCase);
+        storeElement(heap, value, TypedPointer(heap.atAnyIndex(), m_out.addPtr(buffer, index * sizeof(HeapSlot))), array, slotTypeOf(element));
+        m_out.jump(continuation);
+
+        m_out.appendTo(scratchCase, continuation);
+        m_out.store64(value, TypedPointer(heap.atAnyIndex(), m_out.addPtr(buffer, index * sizeof(EncodedJSValue))));
+        m_out.jump(continuation);
+
+        m_out.appendTo(continuation, lastNext);
     }
 
     TypedPointer addressOfProperty(
@@ -21636,14 +21958,14 @@ IGNORE_CLANG_WARNINGS_END
             return object;
 
         if (previousStructure->outOfLineCapacity() == nextStructure->outOfLineCapacity())
-            return m_out.loadPtr(object, m_heaps.JSObject_butterfly);
+            return loadHeapPtr(object, m_heaps.JSObject_butterfly);
 
         LValue result;
         if (!previousStructure->outOfLineCapacity())
             result = allocatePropertyStorage(object, previousStructure);
         else {
             result = reallocatePropertyStorage(
-                object, m_out.loadPtr(object, m_heaps.JSObject_butterfly),
+                object, loadHeapPtr(object, m_heaps.JSObject_butterfly),
                 previousStructure, nextStructure);
         }
 
@@ -21664,13 +21986,25 @@ IGNORE_CLANG_WARNINGS_END
             IndexedAbstractHeap* heap = m_heaps.forIndexingType(rawIndexingType);
             DFG_ASSERT(m_graph, m_node, heap);
 
-            LValue hole;
             if (hasDouble(rawIndexingType))
-                hole = m_out.constInt64(std::bit_cast<int64_t>(PNaN));
+                splatWords(butterfly, begin, end, m_out.constInt64(std::bit_cast<int64_t>(PNaN)), heap->atAnyIndex());
             else
-                hole = m_out.constInt64(JSValue::encode(JSValue()));
+                clearSlots(butterfly, begin, end, heap->atAnyIndex());
+        } else if (isHeapCompressed) {
+            LBasicBlock doubleCase = m_out.newBlock();
+            LBasicBlock slotCase = m_out.newBlock();
+            LBasicBlock continuation = m_out.newBlock();
+            m_out.branch(isDoubleShape(indexingType), unsure(doubleCase), unsure(slotCase));
 
-            splatWords(butterfly, begin, end, hole, heap->atAnyIndex());
+            LBasicBlock lastNext = m_out.appendTo(doubleCase, slotCase);
+            splatWords(butterfly, begin, end, m_out.constInt64(std::bit_cast<int64_t>(PNaN)), m_heaps.root);
+            m_out.jump(continuation);
+
+            m_out.appendTo(slotCase, continuation);
+            clearSlots(butterfly, begin, end, m_heaps.root);
+            m_out.jump(continuation);
+
+            m_out.appendTo(continuation, lastNext);
         } else {
             LValue hole = m_out.select(
                 m_out.equal(m_out.bitAnd(indexingType, m_out.constInt32(IndexingShapeMask)), m_out.constInt32(DoubleShape)),
@@ -21751,7 +22085,7 @@ IGNORE_CLANG_WARNINGS_END
 
         splatWords(
             result,
-            m_out.constInt32(-initialOutOfLineCapacity - 1), m_out.constInt32(-1),
+            m_out.constInt32(-(initialOutOfLineCapacity / heapSlotsPerWord) - 1), m_out.constInt32(-1),
             m_out.int64Zero, m_heaps.properties.atAnyNumber());
 
         return result;
@@ -21776,7 +22110,7 @@ IGNORE_CLANG_WARNINGS_END
         LValue result = allocatePropertyStorageWithSizeImpl(newSize);
 
         ptrdiff_t headerSize = -sizeof(IndexingHeader) - sizeof(void*);
-        ptrdiff_t endStorage = headerSize - static_cast<ptrdiff_t>(oldSize * sizeof(JSValue));
+        ptrdiff_t endStorage = headerSize - static_cast<ptrdiff_t>(oldSize * sizeof(HeapSlot));
 
         for (ptrdiff_t offset = headerSize; offset > endStorage; offset -= sizeof(void*)) {
             LValue loaded =
@@ -21786,7 +22120,7 @@ IGNORE_CLANG_WARNINGS_END
 
         splatWords(
             result,
-            m_out.constInt32(-newSize - 1), m_out.constInt32(-oldSize - 1),
+            m_out.constInt32(-(newSize / heapSlotsPerWord) - 1), m_out.constInt32(-(oldSize / heapSlotsPerWord) - 1),
             m_out.int64Zero, m_heaps.properties.atAnyNumber());
 
         return result;
@@ -21803,21 +22137,24 @@ IGNORE_CLANG_WARNINGS_END
 
         LBasicBlock lastNext = m_out.insertNewBlocksBefore(copyLoop);
 
-        LValue oldButterfly = m_out.loadPtr(object, m_heaps.JSObject_butterfly);
+        LValue oldButterfly = loadHeapPtr(object, m_heaps.JSObject_butterfly);
         LValue vectorLength = m_out.zeroExtPtr(m_out.load32NonNegative(oldButterfly, m_heaps.Butterfly_vectorLength));
-        size_t sizeBeforeVector = newSize * sizeof(JSValue) + sizeof(IndexingHeader);
-        LValue allocationSize = m_out.add(m_out.shl(vectorLength, m_out.constInt32(3)), m_out.constIntPtr(sizeBeforeVector));
+        LValue vectorWords = vectorLength;
+        if (isHeapCompressed && !hasDouble(previousStructure->indexingType()))
+            vectorWords = m_out.lShr(m_out.add(vectorLength, m_out.intPtrOne), m_out.int32One);
+        size_t sizeBeforeVector = newSize * sizeof(HeapSlot) + sizeof(IndexingHeader);
+        LValue allocationSize = m_out.add(m_out.shl(vectorWords, m_out.constInt32(3)), m_out.constIntPtr(sizeBeforeVector));
 
         LValue startOfStorage = allocateHeapCell(allocatorForSize(vm().auxiliarySpace(), allocationSize, slowPath), slowPath);
         LValue fastButterfly = m_out.add(startOfStorage, m_out.constIntPtr(sizeBeforeVector));
 
         splatWords(
             fastButterfly,
-            m_out.constInt32(-newSize - 1), m_out.constInt32(-oldSize - 1),
+            m_out.constInt32(-(newSize / heapSlotsPerWord) - 1), m_out.constInt32(-(oldSize / heapSlotsPerWord) - 1),
             m_out.int64Zero, m_heaps.properties.atAnyNumber());
 
         ptrdiff_t headerSize = -sizeof(IndexingHeader) - sizeof(void*);
-        ptrdiff_t endStorage = headerSize - static_cast<ptrdiff_t>(oldSize * sizeof(JSValue));
+        ptrdiff_t endStorage = headerSize - static_cast<ptrdiff_t>(oldSize * sizeof(HeapSlot));
         for (ptrdiff_t offset = headerSize; offset > endStorage; offset -= sizeof(void*)) {
             LValue loaded = m_out.loadPtr(m_out.address(m_heaps.properties.atAnyNumber(), oldButterfly, offset));
             m_out.storePtr(loaded, m_out.address(m_heaps.properties.atAnyNumber(), fastButterfly, offset));
@@ -21832,7 +22169,7 @@ IGNORE_CLANG_WARNINGS_END
         m_out.store64(value, m_out.baseIndex(m_heaps.root, fastButterfly, index, ScaleEight));
         LValue nextIndex = m_out.add(index, m_out.intPtrOne);
         m_out.addIncomingToPhi(index, m_out.anchor(nextIndex));
-        m_out.branch(m_out.notEqual(nextIndex, vectorLength), unsure(copyLoop), unsure(copyDone));
+        m_out.branch(m_out.notEqual(nextIndex, vectorWords), unsure(copyLoop), unsure(copyDone));
 
         m_out.appendTo(copyDone, slowPath);
         ValueFromBlock fastResult = m_out.anchor(fastButterfly);
@@ -21853,7 +22190,7 @@ IGNORE_CLANG_WARNINGS_END
 
         LBasicBlock lastNext = m_out.insertNewBlocksBefore(slowPath);
 
-        size_t sizeInBytes = sizeInValues * sizeof(JSValue);
+        size_t sizeInBytes = sizeInValues * sizeof(HeapSlot);
         Allocator allocator = vm().auxiliarySpace().allocatorFor(sizeInBytes, AllocatorForMode::AllocatorIfExists);
         LValue startOfStorage = allocateHeapCell(
             m_out.constIntPtr(allocator.localAllocator()), slowPath);
@@ -24889,25 +25226,23 @@ IGNORE_CLANG_WARNINGS_END
     {
         LValue result = allocateCell(allocator, structure, slowPath);
         if (structure->hasIntPtr()) {
-            splatWords(
+            clearSlots(
                 result,
-                m_out.constInt32(JSFinalObject::offsetOfInlineStorage() / 8),
-                m_out.constInt32(JSFinalObject::offsetOfInlineStorage() / 8 + std::bit_cast<Structure*>(structure->asIntPtr())->inlineCapacity()),
-                m_out.int64Zero,
+                m_out.constInt32(JSFinalObject::offsetOfInlineStorage() / sizeof(HeapSlot)),
+                m_out.constInt32(JSFinalObject::offsetOfInlineStorage() / sizeof(HeapSlot) + std::bit_cast<Structure*>(structure->asIntPtr())->inlineCapacity()),
                 m_heaps.properties.atAnyNumber());
         } else {
             LValue end = m_out.add(
-                m_out.constInt32(JSFinalObject::offsetOfInlineStorage() / 8),
+                m_out.constInt32(JSFinalObject::offsetOfInlineStorage() / sizeof(HeapSlot)),
                 m_out.load8ZeroExt32(structure, m_heaps.Structure_inlineCapacity));
-            splatWords(
+            clearSlots(
                 result,
-                m_out.constInt32(JSFinalObject::offsetOfInlineStorage() / 8),
+                m_out.constInt32(JSFinalObject::offsetOfInlineStorage() / sizeof(HeapSlot)),
                 end,
-                m_out.int64Zero,
                 m_heaps.properties.atAnyNumber());
         }
 
-        m_out.storePtr(butterfly, result, m_heaps.JSObject_butterfly);
+        storeHeapPtr(butterfly, result, m_heaps.JSObject_butterfly);
         return result;
     }
 
@@ -25057,7 +25392,7 @@ IGNORE_CLANG_WARNINGS_END
             unsigned vectorLengthConst = static_cast<unsigned>(vectorLength->asInt32());
             if (vectorLengthConst <= MAX_STORAGE_VECTOR_LENGTH) {
                 vectorLengthConst = Butterfly::optimalContiguousVectorLength(
-                    preCapacity->asInt32(), vectorLengthConst);
+                    indexingType->asInt32(), preCapacity->asInt32(), vectorLengthConst);
                 vectorLength = m_out.constInt32(vectorLengthConst);
             }
         } else {
@@ -25066,14 +25401,13 @@ IGNORE_CLANG_WARNINGS_END
         }
 
         static_assert(MarkedSpace::largeCutoff < MIN_ARRAY_STORAGE_CONSTRUCTION_LENGTH * sizeof(JSValue), "This assumes any butterfly allocation that would be force to change indexing type would hit the slow path anyway.");
-        static_assert(1 << 3 == sizeof(JSValue));
 
         LValue payloadSizeInBytes =
             m_out.shl(
                 m_out.zeroExt(
                     m_out.add(vectorLength, preCapacity),
                     pointerType()),
-                m_out.constIntPtr(3));
+                logOfElementSize(indexingType));
 
         LValue allocationSizeInBytes = m_out.add(
             payloadSizeInBytes, m_out.constIntPtr(sizeof(IndexingHeader)));
@@ -25101,7 +25435,7 @@ IGNORE_CLANG_WARNINGS_END
         LValue butterfly = m_out.add(
             butterflyBase,
             m_out.add(
-                m_out.shl(m_out.zeroExt(preCapacity, pointerType()), m_out.constIntPtr(3)),
+                m_out.shl(m_out.zeroExt(preCapacity, pointerType()), m_out.constIntPtr(logOfHeapSlotSize)),
                 m_out.constIntPtr(sizeof(IndexingHeader))));
 
 
@@ -25166,7 +25500,7 @@ IGNORE_CLANG_WARNINGS_END
                 unsigned publicLengthConst = static_cast<unsigned>(publicLength->asInt32());
                 if (publicLengthConst <= MAX_STORAGE_VECTOR_LENGTH) {
                     publicLengthConst = Butterfly::optimalContiguousVectorLength(
-                        std::bit_cast<Structure*>(structure->asIntPtr())->outOfLineCapacity(), publicLengthConst);
+                        std::bit_cast<Structure*>(structure->asIntPtr()), publicLengthConst);
                     staticVectorLengthFromPublicLength = publicLengthConst;
                 }
 
@@ -25175,7 +25509,7 @@ IGNORE_CLANG_WARNINGS_END
                 unsigned vectorLengthConst = static_cast<unsigned>(vectorLength->asInt32());
                 if (vectorLengthConst <= MAX_STORAGE_VECTOR_LENGTH) {
                     vectorLengthConst = Butterfly::optimalContiguousVectorLength(
-                        std::bit_cast<Structure*>(structure->asIntPtr())->outOfLineCapacity(), vectorLengthConst);
+                        std::bit_cast<Structure*>(structure->asIntPtr()), vectorLengthConst);
                     vectorLength = m_out.constInt32(vectorLengthConst);
                     staticVectorLength = vectorLengthConst;
                 }
@@ -25206,7 +25540,7 @@ IGNORE_CLANG_WARNINGS_END
         m_out.appendTo(fastCase, largeCase);
 
         LValue payloadSize =
-            m_out.shl(m_out.zeroExt(vectorLength, pointerType()), m_out.constIntPtr(3));
+            m_out.shl(m_out.zeroExt(vectorLength, pointerType()), logOfElementSize(indexingType));
 
         LValue butterflySize = m_out.add(
             payloadSize, m_out.constIntPtr(sizeof(IndexingHeader)));
@@ -25267,7 +25601,7 @@ IGNORE_CLANG_WARNINGS_END
 
         ValueFromBlock slowResult = m_out.anchor(slowResultValue);
         ValueFromBlock slowButterfly = m_out.anchor(
-            m_out.loadPtr(slowResultValue, m_heaps.JSObject_butterfly));
+            loadHeapPtr(slowResultValue, m_heaps.JSObject_butterfly));
         m_out.jump(continuation);
 
         m_out.appendTo(continuation, lastNext);
@@ -27359,6 +27693,8 @@ IGNORE_CLANG_WARNINGS_END
 
     LValue isNotCell(LValue jsValue, SpeculatedType type = SpecFullTop)
     {
+        if (isHeapCompressed && m_valuesCheckedToBeCells.contains(jsValue))
+            type = SpecCellCheck;
         if (LValue proven = isProvenValue(type, ~SpecCellCheck))
             return proven;
         return m_out.testNonZero64(jsValue, m_notCellMask);
@@ -27366,6 +27702,8 @@ IGNORE_CLANG_WARNINGS_END
 
     LValue isCell(LValue jsValue, SpeculatedType type = SpecFullTop)
     {
+        if (isHeapCompressed && m_valuesCheckedToBeCells.contains(jsValue))
+            type = SpecCellCheck;
         if (LValue proven = isProvenValue(type, SpecCellCheck))
             return proven;
         return m_out.testIsZero64(jsValue, m_notCellMask);
@@ -28597,7 +28935,7 @@ IGNORE_CLANG_WARNINGS_END
                     m_out.constInt32(StructureID::nukedStructureIDBit)),
                 object, m_heaps.JSCell_structureID);
             m_out.fence(&m_heaps.root, nullptr);
-            m_out.storePtr(butterfly, object, m_heaps.JSObject_butterfly);
+            storeHeapPtr(butterfly, object, m_heaps.JSObject_butterfly);
             m_out.fence(&m_heaps.root, nullptr);
             return;
         }
@@ -28614,7 +28952,7 @@ IGNORE_CLANG_WARNINGS_END
 
         m_out.appendTo(fastPath, slowPath);
 
-        m_out.storePtr(butterfly, object, m_heaps.JSObject_butterfly);
+        storeHeapPtr(butterfly, object, m_heaps.JSObject_butterfly);
         m_out.jump(continuation);
 
         m_out.appendTo(slowPath, continuation);
@@ -28625,7 +28963,7 @@ IGNORE_CLANG_WARNINGS_END
                 m_out.constInt32(StructureID::nukedStructureIDBit)),
             object, m_heaps.JSCell_structureID);
         m_out.fence(&m_heaps.root, nullptr);
-        m_out.storePtr(butterfly, object, m_heaps.JSObject_butterfly);
+        storeHeapPtr(butterfly, object, m_heaps.JSObject_butterfly);
         m_out.fence(&m_heaps.root, nullptr);
         m_out.jump(continuation);
 
@@ -29490,6 +29828,7 @@ IGNORE_CLANG_WARNINGS_END
     HashMap<Node*, LoweredNodeValue> m_jsValueValues;
     HashMap<Node*, LoweredNodeValue> m_booleanValues;
     HashMap<Node*, LoweredNodeValue> m_storageValues;
+    HashSet<LValue> m_valuesCheckedToBeCells;
     HashMap<Node*, LoweredNodeValue> m_doubleValues;
 
     Vector<LoweredNodeValue> m_tupleValues;

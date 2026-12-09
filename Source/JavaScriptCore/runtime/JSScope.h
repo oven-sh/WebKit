@@ -90,7 +90,7 @@ protected:
     static JSObject* resolve(JSGlobalObject*, JSScope*, const Identifier&, ReturnPredicateFunctor, SkipPredicateFunctor);
 
 private:
-    WriteBarrier<JSScope> m_next;
+    WriteBarrier<JSScope, HeapPtrTraits<JSScope>> m_next;
 };
 
 inline JSScope::JSScope(VM& vm, Structure* structure, JSScope* next)

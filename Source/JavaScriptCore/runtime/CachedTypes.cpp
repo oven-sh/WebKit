@@ -3042,8 +3042,17 @@ public:
         m_indexingType = immutableButterfly.indexingMode(); // not indexingTypeAndMisc(): the rest of that byte is cell-lock state
         if (hasDouble(m_indexingType))
             m_cachedDoubles.encode(encoder, immutableButterfly.toButterfly()->contiguousDouble().data(), m_length);
+#if ENABLE(COMPRESSED_HEAP)
+        else {
+            Vector<WriteBarrier<Unknown>> values(m_length, [&](size_t i) {
+                return WriteBarrier<Unknown>(immutableButterfly.get(i), WriteBarrierEarlyInit);
+            });
+            m_cachedValues.encode(encoder, values.span());
+        }
+#else
         else
             m_cachedValues.encode(encoder, std::span<const WriteBarrier<Unknown>> { immutableButterfly.toButterfly()->contiguous().data(), m_length });
+#endif
     }
 
     JSCellButterfly* decode(Decoder& decoder) const
@@ -3051,8 +3060,18 @@ public:
         JSCellButterfly* immutableButterfly = JSCellButterfly::create(decoder.vm(), m_indexingType, m_length);
         if (hasDouble(m_indexingType))
             m_cachedDoubles.decode(decoder, immutableButterfly->toButterfly()->contiguousDouble().data(), m_length, immutableButterfly);
+#if ENABLE(COMPRESSED_HEAP)
+        else {
+            DeferGC deferGC(decoder.vm());
+            Vector<WriteBarrier<Unknown>> values(m_length);
+            m_cachedValues.decode(decoder, values.mutableSpan().data(), m_length, immutableButterfly);
+            for (unsigned i = 0; i < m_length; ++i)
+                immutableButterfly->setIndex(decoder.vm(), i, values[i].get());
+        }
+#else
         else
             m_cachedValues.decode(decoder, immutableButterfly->toButterfly()->contiguous().data(), m_length, immutableButterfly);
+#endif
         return immutableButterfly;
     }
 

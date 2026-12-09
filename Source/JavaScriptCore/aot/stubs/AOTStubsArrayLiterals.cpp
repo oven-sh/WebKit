@@ -204,7 +204,7 @@ void generateNewCopyOnWriteArray(StubAssembler& jit)
     const GPRReg firstElement = jit.clobberOperand(1);
     const GPRReg allocator = jit.allocateScratch(scratchBesideShortStubImmediate);
     const GPRReg scratch = jit.allocateScratch(StubRegister::T13);
-    static_assert(sizeof(JSArray) <= MarkedSpace::preciseCutoff && !(sizeof(JSArray) % MarkedSpace::sizeStep));
+    STATIC_ASSERT_UNCOMPRESSED_LAYOUT(sizeof(JSArray) <= MarkedSpace::preciseCutoff && !(sizeof(JSArray) % MarkedSpace::sizeStep));
 
     JumpList slowPath;
     switch (elements) {

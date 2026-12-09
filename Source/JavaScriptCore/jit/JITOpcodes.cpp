@@ -1105,7 +1105,7 @@ void JIT::emit_op_get_parent_scope(const JSInstruction* currentInstruction)
     auto bytecode = currentInstruction->as<OpGetParentScope>();
     VirtualRegister currentScope = bytecode.m_scope;
     emitGetVirtualRegister(currentScope, regT0);
-    loadPtr(Address(regT0, JSScope::offsetOfNext()), regT0);
+    loadHeapPtr(Address(regT0, JSScope::offsetOfNext()), regT0);
     emitPutVirtualRegister(bytecode.m_dst, regT0);
 }
 
@@ -1536,7 +1536,7 @@ void JIT::emit_op_create_this(const JSInstruction* currentInstruction)
     emitGetVirtualRegister(callee, scratchReg);
     loadPtr(Address(scratchReg, JSFunction::offsetOfExecutableOrRareData()), scratchReg);
     loadPtr(Address(scratchReg, FunctionRareData::offsetOfObjectAllocationProfile() + ObjectAllocationProfileWithPrototype::offsetOfPrototype() - JSFunction::rareDataTag), scratchReg);
-    store64(scratchReg, Address(resultReg, offsetRelativeToBase(knownPolyProtoOffset)));
+    storeSlotBits(scratchReg, Address(resultReg, offsetRelativeToBase(knownPolyProtoOffset)));
     hasMonoProto.link(this);
     mutatorFence(*m_vm);
     addSlowCase(slowCases);
@@ -1927,10 +1927,10 @@ void JIT::emit_op_save_generator_locals(const JSInstruction* currentInstruction)
     emitGetVirtualRegister(bytecode.m_scope, scopeGPR);
     forEachLiveGeneratorLocal(m_unlinkedCodeBlock, bytecode, [&](VirtualRegister local, ScopeOffset offset) {
         emitGetVirtualRegister(local, valueGPR);
-        storeValue(valueGPR, Address(scopeGPR, JSLexicalEnvironment::offsetOfVariable(offset)));
+        replaceSlot(valueGPR, Address(scopeGPR, JSLexicalEnvironment::offsetOfVariable(offset)), InvalidGPRReg);
     });
     forEachClearedGeneratorSlot(m_unlinkedCodeBlock, bytecode, [&](ScopeOffset offset) {
-        storeTrustedValue(jsUndefined(), Address(scopeGPR, JSLexicalEnvironment::offsetOfVariable(offset)));
+        storeSlotBits(jsUndefined(), Address(scopeGPR, JSLexicalEnvironment::offsetOfVariable(offset)));
     });
     emitWriteBarrier(scopeGPR);
 }
@@ -1945,7 +1945,7 @@ void JIT::emit_op_restore_generator_locals(const JSInstruction* currentInstructi
     emitGetVirtualRegister(bytecode.m_scope, scopeGPR);
     unsigned valueProfile = bytecode.m_valueProfile;
     forEachLiveGeneratorLocal(m_unlinkedCodeBlock, bytecode, [&](VirtualRegister local, ScopeOffset offset) {
-        loadValue(Address(scopeGPR, JSLexicalEnvironment::offsetOfVariable(offset)), valueGPR);
+        loadSlot(Address(scopeGPR, JSLexicalEnvironment::offsetOfVariable(offset)), valueGPR);
         emitPutVirtualRegister(local, valueGPR);
         emitValueProfilingSite(valueProfile++, valueGPR);
     });

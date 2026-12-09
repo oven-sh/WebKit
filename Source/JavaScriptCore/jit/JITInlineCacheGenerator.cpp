@@ -153,25 +153,34 @@ static void loadPropertyWithEncodedOffset(CCallHelpers& jit, GPRReg objectGPR, G
 {
     ASSERT(noOverlap(encodedOffsetGPR, resultGPR));
     auto isOutOfLine = jit.branch64(CCallHelpers::LessThan, encodedOffsetGPR, CCallHelpers::TrustedImm32(0));
-    jit.loadValue(CCallHelpers::BaseIndex(objectGPR, encodedOffsetGPR, CCallHelpers::TimesOne), resultGPR);
+    jit.loadSlotBits(CCallHelpers::BaseIndex(objectGPR, encodedOffsetGPR, CCallHelpers::TimesOne), resultGPR);
     auto done = jit.jump();
     isOutOfLine.link(&jit);
-    jit.loadPtr(CCallHelpers::Address(objectGPR, JSObject::butterflyOffset()), resultGPR);
-    jit.loadValue(CCallHelpers::BaseIndex(resultGPR, encodedOffsetGPR, CCallHelpers::TimesOne), resultGPR);
+    jit.loadHeapPtr(CCallHelpers::Address(objectGPR, JSObject::butterflyOffset()), resultGPR);
+    jit.loadSlotBits(CCallHelpers::BaseIndex(resultGPR, encodedOffsetGPR, CCallHelpers::TimesOne), resultGPR);
     done.link(&jit);
+    jit.decompressSlot(resultGPR, CCallHelpers::SlotType::NotNumber);
 }
 
 static void storePropertyWithEncodedOffset(CCallHelpers& jit, GPRReg valueGPR, GPRReg objectGPR, GPRReg encodedOffsetGPR, GPRReg scratchGPR)
 {
     ASSERT(noOverlap(encodedOffsetGPR, scratchGPR));
     ASSERT(noOverlap(valueGPR, scratchGPR));
+#if ENABLE(COMPRESSED_HEAP)
+    jit.move(objectGPR, scratchGPR);
+    auto isInline = jit.branchTest32(CCallHelpers::PositiveOrZero, encodedOffsetGPR);
+    jit.loadHeapPtr(CCallHelpers::Address(objectGPR, JSObject::butterflyOffset()), scratchGPR);
+    isInline.link(&jit);
+    jit.replaceSlot(valueGPR, CCallHelpers::BaseIndex(scratchGPR, encodedOffsetGPR, CCallHelpers::TimesOne), InvalidGPRReg);
+#else
     auto isOutOfLine = jit.branch64(CCallHelpers::LessThan, encodedOffsetGPR, CCallHelpers::TrustedImm32(0));
     jit.storeValue(valueGPR, CCallHelpers::BaseIndex(objectGPR, encodedOffsetGPR, CCallHelpers::TimesOne));
     auto done = jit.jump();
     isOutOfLine.link(&jit);
-    jit.loadPtr(CCallHelpers::Address(objectGPR, JSObject::butterflyOffset()), scratchGPR);
+    jit.loadHeapPtr(CCallHelpers::Address(objectGPR, JSObject::butterflyOffset()), scratchGPR);
     jit.storeValue(valueGPR, CCallHelpers::BaseIndex(scratchGPR, encodedOffsetGPR, CCallHelpers::TimesOne));
     done.link(&jit);
+#endif
 }
 
 static void generateGetByIdInlineAccessBaselineDataIC(CCallHelpers& jit, GPRReg propertyCacheGPR, GPRReg baseGPR, GPRReg scratch1GPR, GPRReg resultGPR, CacheType cacheType, CCallHelpers::JumpList& outSlowCases)
@@ -196,7 +205,7 @@ static void generateGetByIdInlineAccessBaselineDataIC(CCallHelpers& jit, GPRReg 
         jit.load8(CCallHelpers::Address(baseGPR, JSCell::indexingTypeAndMiscOffset()), scratch1GPR);
         outSlowCases.append(jit.branchTest32(CCallHelpers::Zero, scratch1GPR, CCallHelpers::TrustedImm32(IsArray)));
         outSlowCases.append(jit.branchTest32(CCallHelpers::Zero, scratch1GPR, CCallHelpers::TrustedImm32(IndexingShapeMask)));
-        jit.loadPtr(CCallHelpers::Address(baseGPR, JSObject::butterflyOffset()), scratch1GPR);
+        jit.loadHeapPtr(CCallHelpers::Address(baseGPR, JSObject::butterflyOffset()), scratch1GPR);
         jit.load32(CCallHelpers::Address(scratch1GPR, ArrayStorage::lengthOffset()), scratch1GPR);
         outSlowCases.append(jit.branch32(CCallHelpers::LessThan, scratch1GPR, CCallHelpers::TrustedImm32(0)));
         jit.boxInt32(scratch1GPR, resultGPR);

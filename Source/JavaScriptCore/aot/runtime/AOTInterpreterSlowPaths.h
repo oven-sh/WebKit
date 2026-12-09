@@ -80,7 +80,7 @@ static_assert(JSRopeString::is8BitInPointer == StringImpl::flagIs8Bit() && JSStr
 
 inline constexpr unsigned maxFastPathArrayLiteralLength = (MarkedSpace::preciseCutoff - sizeof(IndexingHeader)) / sizeof(EncodedJSValue);
 static_assert(MarkedSpace::sizeStep == 2 * sizeof(EncodedJSValue) && sizeof(IndexingHeader) == sizeof(EncodedJSValue) && sizeof(Allocator) == sizeof(void*));
-static_assert(maxFastPathArrayLiteralLength % 2 == 1 && BASE_CONTIGUOUS_VECTOR_LEN % 2 == 1 && BASE_CONTIGUOUS_VECTOR_LEN_EMPTY % 2 == 1 && BASE_CONTIGUOUS_VECTOR_LEN_EMPTY <= maxFastPathArrayLiteralLength);
+STATIC_ASSERT_UNCOMPRESSED_LAYOUT(maxFastPathArrayLiteralLength % 2 == 1 && BASE_CONTIGUOUS_VECTOR_LEN % 2 == 1 && BASE_CONTIGUOUS_VECTOR_LEN_EMPTY % 2 == 1 && BASE_CONTIGUOUS_VECTOR_LEN_EMPTY <= maxFastPathArrayLiteralLength);
 static_assert(MarkedSpace::sizeClassToIndex(MarkedSpace::preciseCutoff) * MarkedSpace::sizeStep == MarkedSpace::preciseCutoff);
 static_assert(!IndexingHeader::offsetOfPublicLength() && IndexingHeader::offsetOfVectorLength() == 4);
 static_assert(BASE_CONTIGUOUS_VECTOR_LEN_EMPTY == 5);

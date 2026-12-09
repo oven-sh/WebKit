@@ -888,9 +888,9 @@ std::optional<Identifier> nameOfShortArray(Instance* instance, JSValue key)
         return std::nullopt;
     static constexpr unsigned bitsOfElement = 16;
     static_assert(ShortArrayName::mostElements * bitsOfElement == 64);
-    std::span<const WriteBarrier<Unknown>> elements { array->butterfly()->contiguousInt32().data(), length };
+    std::span<const HeapSlot> elements { array->butterfly()->contiguousInt32().data(), length };
     uint64_t packed = 0;
-    for (const WriteBarrier<Unknown>& element : elements) {
+    for (const HeapSlot& element : elements) {
         uint64_t number = JSValue::encode(element.get()) - JSValue::NumberTag;
         if (number >= (1u << bitsOfElement) - 1)
             return std::nullopt;
@@ -899,7 +899,7 @@ std::optional<Identifier> nameOfShortArray(Instance* instance, JSValue key)
     ShortArrayName& place = instance->state->propertyCaches->placeOfShortArray(packed);
     if (place.elements != packed) {
         StringBuilder string;
-        for (const WriteBarrier<Unknown>& element : elements)
+        for (const HeapSlot& element : elements)
             string.append(string.isEmpty() ? ""_s : ","_s, element.get().asInt32());
         place.name = string.toAtomString().impl();
         place.elements = packed;

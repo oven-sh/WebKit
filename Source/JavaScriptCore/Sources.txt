@@ -498,6 +498,7 @@ dfg/DFGPutStackSinkingPhase.cpp
 dfg/DFGRegisteredStructureSet.cpp
 dfg/DFGSSAConversionPhase.cpp
 dfg/DFGSSALoweringPhase.cpp
+dfg/DFGSlotSpeculationPhase.cpp @no-unify
 dfg/DFGSnippetParams.cpp
 dfg/DFGSpeculativeJIT.cpp @no-unify-when(bundle<=8) @cost:9
 dfg/DFGSpeculativeJIT64.cpp @no-unify-when(bundle<=8) @cost:4
@@ -588,6 +589,7 @@ heap/CollectionScope.cpp
 heap/Collector.cpp
 heap/CollectorPhase.cpp
 heap/CompleteSubspace.cpp
+heap/CompressedHeap.cpp @no-unify
 heap/ConservativeRoots.cpp
 heap/DeferGC.cpp
 heap/DestructionMode.cpp

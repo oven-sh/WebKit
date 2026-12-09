@@ -578,6 +578,10 @@ void clobberize(Graph& graph, Node* node, NOESCAPE const ReadFunctor& read, NOES
         def(PureValue(CheckIsConstant, AdjacencyList(AdjacencyList::Fixed, node->child1()), node->constant()));
         return;
 
+    case CheckFitsInt32Shape:
+        def(PureValue(node));
+        return;
+
     case CheckNotEmpty:
         def(PureValue(CheckNotEmpty, AdjacencyList(AdjacencyList::Fixed, node->child1())));
         return;

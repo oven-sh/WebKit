@@ -59,15 +59,15 @@ RepatchingPropertyInlineCache::~RepatchingPropertyInlineCache() = default;
 int32_t PropertyInlineCache::encodeByIdSelfOffset(PropertyOffset offset)
 {
     if (isInlineOffset(offset))
-        return static_cast<int32_t>(JSObject::offsetOfInlineStorage() + offset * sizeof(EncodedJSValue));
-    return (static_cast<int32_t>(firstOutOfLineOffset) - 2 - offset) * static_cast<int32_t>(sizeof(EncodedJSValue));
+        return static_cast<int32_t>(JSObject::offsetOfInlineStorage() + offset * sizeof(HeapSlot));
+    return (outOfLineIndexBias - offset) * static_cast<int32_t>(sizeof(HeapSlot));
 }
 
 PropertyOffset PropertyInlineCache::decodeByIdSelfOffset(int32_t encodedOffset)
 {
     if (encodedOffset >= 0)
-        return (encodedOffset - static_cast<int32_t>(JSObject::offsetOfInlineStorage())) / static_cast<int32_t>(sizeof(EncodedJSValue));
-    return static_cast<int32_t>(firstOutOfLineOffset) - 2 - encodedOffset / static_cast<int32_t>(sizeof(EncodedJSValue));
+        return (encodedOffset - static_cast<int32_t>(JSObject::offsetOfInlineStorage())) / static_cast<int32_t>(sizeof(HeapSlot));
+    return outOfLineIndexBias - encodedOffset / static_cast<int32_t>(sizeof(HeapSlot));
 }
 
 void PropertyInlineCache::initGetByIdSelf(const ConcurrentJSLockerBase& locker, CodeBlock* codeBlock, Structure* inlineAccessBaseStructure, PropertyOffset offset)

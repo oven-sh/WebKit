@@ -1392,7 +1392,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationArrayShiftElementsInt32, EncodedJSVal
 
     unsigned moveCount = length - 1;
     // Int32 elements are not cells, so this needs neither gcSafeMemmove nor a write barrier.
-    memmove(butterfly->contiguous().data(), butterfly->contiguous().data() + 1, sizeof(JSValue) * moveCount);
+    memmove(butterfly->contiguous().data(), butterfly->contiguous().data() + 1, sizeof(HeapSlot) * moveCount);
     butterfly->contiguous().at(array, moveCount).clear();
     butterfly->setPublicLength(moveCount);
     return JSValue::encode(result);
@@ -1414,7 +1414,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationArrayShiftElementsContiguous, Encoded
         return JSValue::encode(JSValue());
 
     unsigned moveCount = length - 1;
-    gcSafeMemmove(butterfly->contiguous().data(), butterfly->contiguous().data() + 1, sizeof(JSValue) * moveCount);
+    gcSafeMemmove(butterfly->contiguous().data(), butterfly->contiguous().data() + 1, sizeof(HeapSlot) * moveCount);
     butterfly->contiguous().at(array, moveCount).clear();
     butterfly->setPublicLength(moveCount);
     vm.writeBarrier(array);
@@ -5416,7 +5416,7 @@ JSC_DEFINE_JIT_OPERATION(operationArrayIncludesValueInt32OrContiguous, UCPUStric
         OPERATION_RETURN(scope, toUCPUStrictInt32(0));
 
     if (searchElement.isObject()) {
-        auto* result = std::bit_cast<const WriteBarrier<Unknown>*>(WTF::find64(std::bit_cast<const uint64_t*>(data + index), encodedValue, length - index));
+        auto* result = findElement(data + index, encodedValue, length - index);
         if (result)
             OPERATION_RETURN(scope, toUCPUStrictInt32(1));
         OPERATION_RETURN(scope, toUCPUStrictInt32(0));
@@ -5474,7 +5474,7 @@ JSC_DEFINE_JIT_OPERATION(operationArrayIncludesValueInt32, UCPUStrictInt32, (JSG
         OPERATION_RETURN(scope, toUCPUStrictInt32(0));
 
     EncodedJSValue encodedSearchElement = JSValue::encode(jsNumber(int32Value));
-    auto* result = std::bit_cast<const WriteBarrier<Unknown>*>(WTF::find64(std::bit_cast<const uint64_t*>(data + index), encodedSearchElement, length - index));
+    auto* result = findElement(data + index, encodedSearchElement, length - index);
     if (result)
         OPERATION_RETURN(scope, toUCPUStrictInt32(1));
     OPERATION_RETURN(scope, toUCPUStrictInt32(0));
@@ -5529,7 +5529,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationArrayIncludesNonStringIdentityValueCo
     if (index >= length)
         return toUCPUStrictInt32(0);
 
-    auto* result = std::bit_cast<const WriteBarrier<Unknown>*>(WTF::find64(std::bit_cast<const uint64_t*>(data + index), searchElement, length - index));
+    auto* result = findElement(data + index, searchElement, length - index);
     if (result)
         return toUCPUStrictInt32(1);
 
@@ -5603,7 +5603,7 @@ JSC_DEFINE_JIT_OPERATION(operationArrayIndexOfValueInt32OrContiguous, UCPUStrict
         OPERATION_RETURN(scope, toUCPUStrictInt32(-1));
 
     if (searchElement.isObject()) {
-        auto* result = std::bit_cast<const WriteBarrier<Unknown>*>(WTF::find64(std::bit_cast<const uint64_t*>(data + index), encodedValue, length - index));
+        auto* result = findElement(data + index, encodedValue, length - index);
         if (result)
             OPERATION_RETURN(scope, toUCPUStrictInt32(result - data));
         OPERATION_RETURN(scope, toUCPUStrictInt32(-1));
@@ -5654,7 +5654,7 @@ JSC_DEFINE_JIT_OPERATION(operationArrayIndexOfValueInt32, UCPUStrictInt32, (JSGl
         OPERATION_RETURN(scope, toUCPUStrictInt32(-1));
 
     EncodedJSValue encodedSearchElement = JSValue::encode(jsNumber(int32Value));
-    auto* result = std::bit_cast<const WriteBarrier<Unknown>*>(WTF::find64(std::bit_cast<const uint64_t*>(data + index), encodedSearchElement, length - index));
+    auto* result = findElement(data + index, encodedSearchElement, length - index);
     if (result)
         OPERATION_RETURN(scope, toUCPUStrictInt32(result - data));
     OPERATION_RETURN(scope, toUCPUStrictInt32(-1));
@@ -5685,7 +5685,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationArrayIndexOfNonStringIdentityValueCon
     if (index >= length)
         return toUCPUStrictInt32(-1);
 
-    auto* result = std::bit_cast<const WriteBarrier<Unknown>*>(WTF::find64(std::bit_cast<const uint64_t*>(data + index), searchElement, length - index));
+    auto* result = findElement(data + index, searchElement, length - index);
     if (result)
         return toUCPUStrictInt32(result - data);
     return toUCPUStrictInt32(-1);
@@ -5874,7 +5874,7 @@ JSC_DEFINE_JIT_OPERATION(operationNewRawObject, char*, (VM* vmPointer, Structure
         butterfly = Butterfly::create(
             vm, nullptr, 0, structure->outOfLineCapacity(),
             hasIndexedProperties(structure->indexingType()), header,
-            length * sizeof(EncodedJSValue));
+            length * elementSizeFor(structure->indexingType()));
     }
 
     if (structure->typeInfo().type() == JSType::ArrayType)
@@ -5914,7 +5914,7 @@ JSC_DEFINE_JIT_OPERATION(operationNewObjectWithButterflyWithIndexingHeaderAndVec
     else {
         butterfly = Butterfly::create(
             vm, nullptr, 0, structure->outOfLineCapacity(), true, header,
-            sizeof(EncodedJSValue) * length);
+            elementSizeFor(structure->indexingType()) * length);
     }
     
     if (structure->typeInfo().type() == JSType::ArrayType)
@@ -6268,24 +6268,24 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationMapHashHeapBigInt, UCPUStrictInt32, (
     OPERATION_RETURN(scope, toUCPUStrictInt32(jsMapHash(input)));
 }
 
-JSC_DEFINE_JIT_OPERATION(operationMapGet, JSValue*, (JSGlobalObject* globalObject, JSCell* cell, EncodedJSValue key, int32_t hash))
+JSC_DEFINE_JIT_OPERATION(operationMapGet, HeapSlot*, (JSGlobalObject* globalObject, JSCell* cell, EncodedJSValue key, int32_t hash))
 {
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSMap* map = uncheckedDowncast<JSMap>(cell);
-    JSValue* keySlot = map->getKeySlot(globalObject, JSValue::decode(key), hash);
+    HeapSlot* keySlot = map->getKeySlot(globalObject, JSValue::decode(key), hash);
     OPERATION_RETURN(scope, keySlot);
 }
-JSC_DEFINE_JIT_OPERATION(operationSetGet, JSValue*, (JSGlobalObject* globalObject, JSCell* cell, EncodedJSValue key, int32_t hash))
+JSC_DEFINE_JIT_OPERATION(operationSetGet, HeapSlot*, (JSGlobalObject* globalObject, JSCell* cell, EncodedJSValue key, int32_t hash))
 {
     VM& vm = globalObject->vm();
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSSet* set = uncheckedDowncast<JSSet>(cell);
-    JSValue* keySlot = set->getKeySlot(globalObject, JSValue::decode(key), hash);
+    HeapSlot* keySlot = set->getKeySlot(globalObject, JSValue::decode(key), hash);
     OPERATION_RETURN(scope, keySlot);
 }
 

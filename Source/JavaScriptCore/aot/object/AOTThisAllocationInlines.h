@@ -29,7 +29,7 @@ namespace Interpreter {
 
 inline constexpr uint8_t trivialConstructorHighBits = trivialConstructorIsNewTarget >> 16;
 inline constexpr size_t defaultFinalObjectSize = sizeof(JSObjectWithButterfly) + JSFinalObject::defaultInlineCapacity * sizeof(EncodedJSValue);
-static_assert(JSFinalObject::defaultInlineCapacity == 6, "llint_aot_op_construct clears them one by one");
+STATIC_ASSERT_UNCOMPRESSED_LAYOUT(JSFinalObject::defaultInlineCapacity == 6, "llint_aot_op_construct clears them one by one");
 inline constexpr ptrdiff_t offsetOfDefaultFinalObjectAllocator = OBJECT_OFFSETOF(VM, heap) + OBJECT_OFFSETOF(Heap, cellSpace) + CompleteSubspace::offsetOfAllocatorForSizeStep() + MarkedSpace::sizeClassToIndex(defaultFinalObjectSize) * sizeof(Allocator);
 
 } // namespace Interpreter
@@ -65,7 +65,7 @@ ALWAYS_INLINE uint8_t* tryAllocateCellInline(VM& vm, size_t size)
 
 ALWAYS_INLINE JSObject* tryCreateFinalObjectInline(VM& vm, Structure* structure)
 {
-    static_assert(JSObject::offsetOfInlineStorage() == cellChunkSize);
+    STATIC_ASSERT_UNCOMPRESSED_LAYOUT(JSObject::offsetOfInlineStorage() == cellChunkSize);
     unsigned inlineCapacity = structure->inlineCapacity();
     size_t size = JSFinalObject::allocationSize(inlineCapacity);
     uint8_t* cell = tryAllocateCellInline(vm, size);

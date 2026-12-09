@@ -40,7 +40,7 @@ namespace JSC {
 // struct by pointing to m_vector. To access the contained ArrayStorage struct, use the getStorage() and 
 // setStorage() methods. It is important to note that there may be space before the ArrayStorage that 
 // is used to quick unshift / shift operation. The actual allocated pointer is available by using:
-//     getStorage() - m_indexBias * sizeof(JSValue)
+//     getStorage() - m_indexBias * sizeof(HeapSlot)
 // All slots in ArrayStorage (slots from 0 to vectorLength) are expected to be initialized to a JSValue or,
 // for hole slots, JSValue().
 struct ArrayStorage {
@@ -90,7 +90,7 @@ public:
 
     static size_t sizeFor(unsigned vectorLength)
     {
-        return ArrayStorage::vectorOffset() + vectorLength * sizeof(WriteBarrier<Unknown>);
+        return ArrayStorage::vectorOffset() + vectorLength * sizeof(HeapSlot);
     }
 
     static size_t totalSizeFor(unsigned indexBias, size_t propertyCapacity, unsigned vectorLength)
@@ -109,7 +109,7 @@ public:
     {
         size_t cellSize = MarkedSpace::optimalSizeFor(totalSizeFor(indexBias, propertyCapacity, vectorLength));
 
-        vectorLength = (cellSize - totalSizeFor(indexBias, propertyCapacity, 0)) / sizeof(WriteBarrier<Unknown>);
+        vectorLength = (cellSize - totalSizeFor(indexBias, propertyCapacity, 0)) / sizeof(HeapSlot);
 
         return vectorLength;
     }
@@ -133,10 +133,10 @@ public:
     unsigned m_numValuesInVector;
 #if !CPU(ADDRESS64)
     // Keep the JSValue vector 8-byte aligned relative to the butterfly base so the
-    // m_indexBias unshift math (getStorage() - m_indexBias * sizeof(JSValue)) stays aligned.
+    // m_indexBias unshift math (getStorage() - m_indexBias * sizeof(HeapSlot)) stays aligned.
     uintptr_t m_padding;
 #endif
-    WriteBarrier<Unknown> m_vector[1];
+    HeapSlot m_vector[1];
 };
 
 } // namespace JSC

@@ -153,6 +153,7 @@ public:
     v(NeedWatchdogCheck) \
     v(NeedDebuggerBreak) \
     v(NeedStopTheWorld) \
+    v(NeedNumberBoxCollection) \
     v(NeedExceptionHandling)
 
 #define DECLARE_VMTRAPS_EVENT_BIT_SHIFT(event__)  event__##BitShift,
@@ -181,8 +182,9 @@ public:
     static_assert(NumberOfEvents <= bitsInBitField);
     static constexpr BitField AllEvents = (1ull << NumberOfEvents) - 1;
     static constexpr BitField AsyncEvents = AllEvents & ~NeedExceptionHandling;
-    static constexpr BitField NonDebuggerEvents = AllEvents & ~NeedDebuggerBreak;
-    static constexpr BitField NonDebuggerAsyncEvents = AsyncEvents & ~NeedDebuggerBreak;
+    // Like a debugger break, a collection cannot be had at every exception check.
+    static constexpr BitField NonDebuggerEvents = AllEvents & ~(NeedDebuggerBreak | NeedNumberBoxCollection);
+    static constexpr BitField NonDebuggerAsyncEvents = AsyncEvents & ~(NeedDebuggerBreak | NeedNumberBoxCollection);
 
     static constexpr bool isAsyncEvent(BitField event)
     {

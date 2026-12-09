@@ -4973,8 +4973,8 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationReallocateButterflyAndTransition, voi
     CallFrame* callFrame = DECLARE_CALL_FRAME(vm);
     JITOperationPrologueCallFrameTracer tracer(vm, callFrame);
 
-    size_t newSize = handler->newSize() / sizeof(JSValue);
-    size_t oldSize = handler->oldSize() / sizeof(JSValue);
+    size_t newSize = handler->newSize() / sizeof(HeapSlot);
+    size_t oldSize = handler->oldSize() / sizeof(HeapSlot);
     PropertyOffset offset = handler->offset();
     Structure* oldStructure = WTF::opaque(handler->structureID().decode());
     Structure* newStructure = WTF::opaque(handler->newStructureID().decode());

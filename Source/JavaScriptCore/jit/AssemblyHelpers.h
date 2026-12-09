@@ -187,6 +187,112 @@ public:
     }
     
     // Note that these clobber offset.
+    // Which path of an access to a HeapSlot is the straight one. The Known ones are promises, the others are hints.
+    enum class SlotType : uint8_t { KnownNotNumber, NotNumber, Int32, KnownInt32, Double, KnownDouble };
+    enum class SlotStore : bool { NewBox, ReuseBox };
+
+    static SlotType slotTypeFor(SpeculatedType prediction, SpeculatedType proven = SpecFullTop)
+    {
+        if (!(proven & SpecFullNumber))
+            return SlotType::KnownNotNumber;
+        if (isInt32Speculation(proven))
+            return SlotType::KnownInt32;
+        if (isDoubleSpeculation(proven))
+            return SlotType::KnownDouble;
+        if (isInt32Speculation(prediction))
+            return SlotType::Int32;
+        return isFullNumberSpeculation(prediction) ? SlotType::Double : SlotType::NotNumber;
+    }
+
+    static Scale elementScaleFor(IndexingType type) { return hasDouble(type) ? TimesEight : ScaleSlot; }
+
+    // The "SlotBits" accesses neither compress nor decompress: they copy elements, or take a value that is known not to be a number.
+    // The owner of a store is InvalidGPRReg where a cell would need no barrier, or where one follows whatever the value is.
+#if ENABLE(COMPRESSED_HEAP)
+    void decompressSlot(GPRReg, SlotType, TagRegistersMode = HaveTagRegisters);
+    template<typename AddressType> void compressAndStoreSlot(GPRReg value, AddressType, GPRReg owner, GPRReg scratch, SlotType, SlotStore);
+    void emitAllocateNumberBox(GPRReg value, GPRReg owner, GPRReg result);
+
+    void loadHeapPtr(auto address, GPRReg result) { load32(address, result); }
+    void storeHeapPtr(GPRReg pointer, auto address) { store32(pointer, address); }
+    void storeHeapPtr(TrustedImmPtr pointer, auto address) { store32(TrustedImm32(static_cast<int32_t>(pointer.asIntptr())), address); }
+    void loadSlotBits(auto address, GPRReg result) { load32(address, result); }
+    void storeSlotBits(GPRReg bits, auto address) { store32(bits, address); }
+    void storeSlotBits(JSValue value, auto address) { store32(TrustedImm32(HeapSlot::tryCompress(value).value()), address); }
+    Jump branchTestSlot(ResultCondition condition, auto address) { return branchTest32(condition, address); }
+
+    void loadSlot(auto address, GPRReg result, SlotType type = SlotType::NotNumber, TagRegistersMode mode = HaveTagRegisters)
+    {
+        load32(address, result);
+        decompressSlot(result, type, mode);
+    }
+
+    void loadSmiSlotAsInt32(auto address, GPRReg result)
+    {
+        load32(address, result);
+        unboxSmiSlotBits(result);
+    }
+
+    void unboxSmiSlotBits(GPRReg gpr) { sub32(TrustedImm32(CompressedHeap::smiBias), gpr); }
+    void storeSlot(GPRReg value, auto address, GPRReg owner, SlotType type = SlotType::NotNumber) { compressAndStoreSlot(value, address, owner, scratchRegister(), type, SlotStore::NewBox); }
+    // For a property or a closure variable that is initialized.
+    void replaceSlot(GPRReg value, auto address, GPRReg owner, SlotType type = SlotType::NotNumber) { compressAndStoreSlot(value, address, owner, scratchRegister(), type, SlotStore::ReuseBox); }
+
+    // From the bits of an element that is no hole.
+    void decompressElement(bool isInt32Shape, GPRReg gpr, SlotType type = SlotType::NotNumber)
+    {
+        if (!isInt32Shape)
+            return decompressSlot(gpr, type);
+        xor32(TrustedImm32(CompressedHeap::int32Hole), gpr);
+        or64(GPRInfo::numberTagRegister, gpr);
+    }
+
+    void decompressInt32OrContiguousElement(GPRReg array, GPRReg gpr)
+    {
+        static_assert(!(Int32Shape & ContiguousShape));
+        Jump isInt32 = branchTest8(Zero, Address(array, JSCell::indexingTypeAndMiscOffset()), TrustedImm32(ContiguousShape));
+        decompressElement(false, gpr);
+        addOutOfLinePath([=, this, done = label()] {
+            isInt32.link(this);
+            decompressElement(true, gpr);
+            jump().linkTo(done, this);
+        });
+    }
+
+    void storeElement(bool isInt32Shape, GPRReg value, auto address, GPRReg owner, SlotType type = SlotType::NotNumber)
+    {
+        if (!isInt32Shape)
+            return storeSlot(value, address, owner, type);
+        xor32(TrustedImm32(CompressedHeap::int32Hole), value, scratchRegister());
+        store32(scratchRegister(), address);
+    }
+#else
+    void loadHeapPtr(auto address, GPRReg result) { loadPtr(address, result); }
+    void storeHeapPtr(auto pointer, auto address) { storePtr(pointer, address); }
+    void loadSlotBits(auto address, GPRReg result) { load64(address, result); }
+    void storeSlotBits(GPRReg bits, auto address) { store64(bits, address); }
+    void storeSlotBits(JSValue value, auto address) { storeTrustedValue(value, address); }
+    Jump branchTestSlot(ResultCondition condition, auto address) { return branchTest64(condition, address); }
+    void decompressSlot(GPRReg, SlotType) { }
+    void loadSlot(auto address, GPRReg result, SlotType = SlotType::NotNumber, TagRegistersMode = HaveTagRegisters) { load64(address, result); }
+    void loadSmiSlotAsInt32(auto address, GPRReg result) { load32(address, result); }
+    void unboxSmiSlotBits(GPRReg gpr) { zeroExtend32ToWord(gpr, gpr); }
+    void storeSlot(GPRReg value, auto address, GPRReg, SlotType = SlotType::NotNumber) { store64(value, address); }
+    void replaceSlot(GPRReg value, auto address, GPRReg, SlotType = SlotType::NotNumber) { store64(value, address); }
+    void decompressElement(bool, GPRReg, SlotType = SlotType::NotNumber) { }
+    void decompressInt32OrContiguousElement(GPRReg, GPRReg) { }
+    void storeElement(bool, GPRReg value, auto address, GPRReg, SlotType = SlotType::NotNumber) { store64(value, address); }
+#endif
+
+    // Rounds up, which stays inside the allocation.
+    void convertElementCountToWords(IndexingType type, GPRReg gpr)
+    {
+        if (elementScaleFor(type) == TimesEight)
+            return;
+        add32(TrustedImm32(1), gpr);
+        urshift32(TrustedImm32(1), gpr);
+    }
+
     void loadProperty(GPRReg objectGPR, GPRReg offsetGPR, GPRReg resultGPR);
     void storeProperty(GPRReg valueGPR, GPRReg objectGPR, GPRReg offsetGPR, GPRReg scratchGPR);
 
@@ -1394,18 +1500,18 @@ public:
     {
         if (isX86()) {
             or32(TrustedImm32(std::bit_cast<int32_t>(StructureID::nukedStructureIDBit)), Address(object, JSCell::structureIDOffset()));
-            storePtr(butterfly, Address(object, JSObject::butterflyOffset()));
+            storeHeapPtr(butterfly, Address(object, JSObject::butterflyOffset()));
             return;
         }
 
         Jump ok = jumpIfMutatorFenceNotNeeded(vm);
         or32(TrustedImm32(std::bit_cast<int32_t>(StructureID::nukedStructureIDBit)), Address(object, JSCell::structureIDOffset()));
         storeFence();
-        storePtr(butterfly, Address(object, JSObject::butterflyOffset()));
+        storeHeapPtr(butterfly, Address(object, JSObject::butterflyOffset()));
         storeFence();
         Jump done = jump();
         ok.link(this);
-        storePtr(butterfly, Address(object, JSObject::butterflyOffset()));
+        storeHeapPtr(butterfly, Address(object, JSObject::butterflyOffset()));
         done.link(this);
     }
     
@@ -1546,7 +1652,7 @@ public:
     void emitAllocateJSObject(GPRReg resultGPR, const JITAllocator& allocator, GPRReg allocatorGPR, StructureType structure, StorageType storage, GPRReg scratchGPR, JumpList& slowPath, SlowAllocationResult slowAllocationResult = SlowAllocationResult::ClearToNull)
     {
         emitAllocateJSCell(resultGPR, allocator, allocatorGPR, structure, scratchGPR, slowPath, slowAllocationResult);
-        storePtr(storage, Address(resultGPR, JSObject::butterflyOffset()));
+        storeHeapPtr(storage, Address(resultGPR, JSObject::butterflyOffset()));
     }
     
     template<typename ClassType, typename StructureType, typename StorageType>
@@ -1582,7 +1688,7 @@ public:
     void emitAllocateVariableSizedJSObject(VM& vm, GPRReg resultGPR, StructureType structure, GPRReg allocationSize, GPRReg scratchGPR1, GPRReg scratchGPR2, JumpList& slowPath, SlowAllocationResult slowAllocationResult = SlowAllocationResult::ClearToNull)
     {
         emitAllocateVariableSizedCell<ClassType>(vm, resultGPR, structure, allocationSize, scratchGPR1, scratchGPR2, slowPath, slowAllocationResult);
-        storePtr(TrustedImmPtr(nullptr), Address(resultGPR, JSObject::butterflyOffset()));
+        storeHeapPtr(TrustedImmPtr(nullptr), Address(resultGPR, JSObject::butterflyOffset()));
     }
 
     template<typename StructureType>
@@ -1641,14 +1747,14 @@ public:
         Jump empty = branchTest32(Zero, inlineCapacity);
         Label loop = label();
         sub32(TrustedImm32(1), inlineCapacity);
-        storeTrustedValue(JSValue(), BaseIndex(baseGPR, inlineCapacity, TimesEight, JSObject::offsetOfInlineStorage()));
+        storeSlotBits(JSValue(), BaseIndex(baseGPR, inlineCapacity, ScaleSlot, JSObject::offsetOfInlineStorage()));
         branchTest32(NonZero, inlineCapacity).linkTo(loop, this);
         empty.link(this);
     }
 
     void emitInitializeOutOfLineStorage(GPRReg butterflyGPR, unsigned outOfLineCapacity, GPRReg scratchGPR)
     {
-        ptrdiff_t initialOffset = -sizeof(IndexingHeader) - outOfLineCapacity * sizeof(EncodedJSValue);
+        ptrdiff_t initialOffset = -sizeof(IndexingHeader) - outOfLineCapacity * sizeof(HeapSlot);
         emitFillStorageWithJSEmpty(butterflyGPR, initialOffset, outOfLineCapacity, scratchGPR);
     }
 
@@ -1659,6 +1765,15 @@ public:
 #endif
 
     void emitFillStorageWithJSEmpty(GPRReg baseGPR, ptrdiff_t initialOffset, unsigned count, GPRReg scratchGPR)
+    {
+        if (count % heapSlotsPerWord) {
+            storeSlotBits(JSValue(), Address(baseGPR, initialOffset));
+            initialOffset += sizeof(HeapSlot);
+        }
+        emitFillWordsWithZero(baseGPR, initialOffset, count / heapSlotsPerWord, scratchGPR);
+    }
+
+    void emitFillWordsWithZero(GPRReg baseGPR, ptrdiff_t initialOffset, unsigned count, GPRReg scratchGPR)
     {
         if (!count)
             return;

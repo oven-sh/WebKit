@@ -1033,7 +1033,7 @@ static ALWAYS_INLINE JSObject* createObjectOfStructure(VM& vm, Structure* struct
     unsigned inlineCapacity = structure->inlineCapacity();
     for (unsigned i = count; i < inlineCapacity; ++i)
         values[i] = JSValue::encode(JSValue());
-    auto* inlineValues = reinterpret_cast<const WriteBarrierBase<Unknown>*>(values);
+    auto* inlineValues = reinterpret_cast<const HeapSlotBase*>(values);
     unsigned outOfLineCapacity = structure->outOfLineCapacity();
     if (!outOfLineCapacity)
         return JSFinalObject::createWithButterflyCopyingInlineStorage(vm, structure, nullptr, inlineValues);
@@ -1096,7 +1096,7 @@ JSObject* JSONValueParser::copyOfOrdinaryObject(JSFinalObject* source)
         values[index] = JSValue::encode(value);
     }
     ++m_numberOfOrdinaryObjectsMade;
-    return JSFinalObject::createWithButterflyCopyingInlineStorage(m_vm, structure, nullptr, reinterpret_cast<const WriteBarrierBase<Unknown>*>(values.data()));
+    return JSFinalObject::createWithButterflyCopyingInlineStorage(m_vm, structure, nullptr, reinterpret_cast<const HeapSlotBase*>(values.data()));
 }
 
 JSObject* JSONValueParser::copyOfArray(JSArray* source)
@@ -1580,7 +1580,7 @@ JSArray* JSONValueParser::createArray(const JSValue* values, unsigned length)
     if (hasAnyArrayStorage(structure->indexingType()) || length > MAX_STORAGE_VECTOR_LENGTH) [[unlikely]]
         return createArraySlow(values, length, structure);
 
-    unsigned vectorLength = Butterfly::optimalContiguousVectorLength(static_cast<size_t>(0), length);
+    unsigned vectorLength = Butterfly::optimalContiguousVectorLength(ContiguousShape, static_cast<size_t>(0), length);
     void* storage = m_vm.auxiliarySpace().allocate(m_vm, Butterfly::totalSize(0, 0, true, vectorLength * sizeof(EncodedJSValue)), nullptr, AllocationFailureMode::ReturnNull);
     if (!storage) [[unlikely]]
         return nullptr;

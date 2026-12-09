@@ -339,8 +339,8 @@ ALWAYS_INLINE JSArray* tryConstructArrayPair(JSGlobalObject* globalObject, GCDef
     if (hasContiguous(structure->indexingType())) [[likely]] {
         constexpr size_t propertyCapacity = 0;
         ASSERT(structure->outOfLineCapacity() == propertyCapacity);
-        unsigned vectorLength = Butterfly::optimalContiguousVectorLength(propertyCapacity, 2);
-        Butterfly* butterfly = Butterfly::tryCreateUninitialized(vm, nullptr, 0, propertyCapacity, true, vectorLength * sizeof(EncodedJSValue), &deferralContext);
+        unsigned vectorLength = Butterfly::optimalContiguousVectorLength(ContiguousShape, propertyCapacity, 2);
+        Butterfly* butterfly = Butterfly::tryCreateUninitialized(vm, nullptr, 0, propertyCapacity, true, vectorLength * sizeof(HeapSlot), &deferralContext);
         if (!butterfly) [[unlikely]]
             return nullptr;
         butterfly->setVectorLength(vectorLength);
@@ -376,7 +376,7 @@ ALWAYS_INLINE JSArray* tryCreateContiguousArrayWithPattern(JSGlobalObject* globa
     unsigned vectorLength = Butterfly::optimalContiguousVectorLength(structure, initialLength);
     void* temp = vm.auxiliarySpace().allocate(
         vm,
-        Butterfly::totalSize(0, 0, true, vectorLength * sizeof(EncodedJSValue)),
+        Butterfly::totalSize(0, 0, true, vectorLength * sizeof(HeapSlot)),
         nullptr, AllocationFailureMode::ReturnNull);
     if (!temp) [[unlikely]]
         return nullptr;

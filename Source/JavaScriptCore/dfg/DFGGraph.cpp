@@ -1441,6 +1441,17 @@ AbstractValue Graph::inferredValueForProperty(const AbstractValue& base, const R
     return AbstractValue::heapTop();
 }
 
+bool Graph::putAddsProperty(const AbstractValue& base, PropertyOffset offset)
+{
+    if (!base.m_structure.isFinite())
+        return false;
+    bool result = true;
+    base.m_structure.forEach([&](RegisteredStructure structure) {
+        result &= !structure->isDictionary() && offset > structure->maxOffset();
+    });
+    return result;
+}
+
 JSValue Graph::tryGetConstantClosureVar(JSValue base, ScopeOffset offset)
 {
     // This has an awesome concurrency story. See comment for GetGlobalVar in ByteCodeParser.

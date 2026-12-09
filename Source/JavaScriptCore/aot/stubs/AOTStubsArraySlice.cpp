@@ -205,7 +205,7 @@ void generateArraySlice(StubAssembler& jit)
     static_assert(Int32Shape + 2 == DoubleShape && DoubleShape + 2 == ContiguousShape);
     static_assert(AOT_INSTANCE_PREFIX_OFFSET(newArrayWithDoubleHeader) == AOT_INSTANCE_PREFIX_OFFSET(newArrayWithInt32Header) + 8);
     static_assert(AOT_INSTANCE_PREFIX_OFFSET(newArrayWithContiguousHeader) == AOT_INSTANCE_PREFIX_OFFSET(newArrayWithInt32Header) + 16);
-    static_assert(sizeOfArrayWithStorage(maxLengthForElementwiseCopy | 1, propertyRoomOfArray) <= MarkedSpace::largeCutoff && sizeof(JSArray) == MarkedSpace::sizeStep && !(propertyRoomOfArray % MarkedSpace::sizeStep));
+    STATIC_ASSERT_UNCOMPRESSED_LAYOUT(sizeOfArrayWithStorage(maxLengthForElementwiseCopy | 1, propertyRoomOfArray) <= MarkedSpace::largeCutoff && sizeof(JSArray) == MarkedSpace::sizeStep && !(propertyRoomOfArray % MarkedSpace::sizeStep));
 
     JumpList slowPath;
     loadPristineArrayKind(jit, array, relativeShape, IndexingShapeMask);
@@ -355,7 +355,7 @@ void generateCreateArguments(StubAssembler& jit)
     constexpr unsigned wordsInFrontOfElements = initialOutOfLineCapacity + sizeof(IndexingHeader) / sizeof(EncodedJSValue);
     constexpr unsigned maxCount = MarkedSpace::largeCutoff / sizeof(EncodedJSValue) - wordsInFrontOfElements;
     static_assert(std::is_same_v<decltype(&operationAOTCreateUnmappedArguments), OperationReturnType<JSCell*> (JIT_OPERATION_ATTRIBUTES *)(Instance*, uint32_t, JSCell*, const EncodedJSValue*)>);
-    static_assert(clonedArgumentsLengthPropertyOffset == firstOutOfLineOffset && ClonedArguments::offsetOfCallee() == sizeof(JSNonFinalObject) && sizeof(ClonedArguments) == sizeof(JSNonFinalObject) + sizeof(void*));
+    STATIC_ASSERT_UNCOMPRESSED_LAYOUT(clonedArgumentsLengthPropertyOffset == firstOutOfLineOffset && ClonedArguments::offsetOfCallee() == sizeof(JSNonFinalObject) && sizeof(ClonedArguments) == sizeof(JSNonFinalObject) + sizeof(void*));
     const GPRReg count = jit.operand(0);
     const GPRReg rest = jit.operand(1);
     const GPRReg parameters = jit.operand(2);

@@ -127,7 +127,7 @@ void emitSetupVarargsFrameFastCase(VM& vm, CCallHelpers& jit, GPRReg numUsedSlot
 void emitInlineVarargsFrameForContiguousArray(VM& vm, CCallHelpers& jit, GPRReg arrayGPR, GPRReg numUsedSlotsGPR, GPRReg resultFrameGPR, GPRReg scratchGPR1, GPRReg scratchGPR2, GPRReg scratchGPR3, CCallHelpers::JumpList& slowCase, unsigned numPrefix)
 {
     constexpr unsigned maxInlineLength = 8;
-    constexpr int elementSize = static_cast<int>(sizeof(EncodedJSValue));
+    constexpr int elementSize = static_cast<int>(sizeof(HeapSlot));
 
     slowCase.append(jit.branchIfNotCell(arrayGPR));
     jit.load8(CCallHelpers::Address(arrayGPR, JSCell::typeInfoTypeOffset()), scratchGPR1);
@@ -136,9 +136,13 @@ void emitInlineVarargsFrameForContiguousArray(VM& vm, CCallHelpers& jit, GPRReg 
     jit.load8(CCallHelpers::Address(arrayGPR, JSCell::indexingTypeAndMiscOffset()), scratchGPR1);
     jit.and32(CCallHelpers::TrustedImm32(IndexingTypeMask), scratchGPR1);
     CCallHelpers::Jump shapeOK = jit.branch32(CCallHelpers::Equal, scratchGPR1, CCallHelpers::TrustedImm32(ArrayWithContiguous));
+#if ENABLE(COMPRESSED_HEAP)
+    slowCase.append(jit.jump());
+#else
     slowCase.append(jit.branch32(CCallHelpers::NotEqual, scratchGPR1, CCallHelpers::TrustedImm32(ArrayWithInt32)));
+#endif
     shapeOK.link(&jit);
-    jit.loadPtr(CCallHelpers::Address(arrayGPR, JSObject::butterflyOffset()), arrayGPR);
+    jit.loadHeapPtr(CCallHelpers::Address(arrayGPR, JSObject::butterflyOffset()), arrayGPR);
     jit.load32(CCallHelpers::Address(arrayGPR, Butterfly::offsetOfPublicLength()), scratchGPR1);
     slowCase.append(jit.branch32(CCallHelpers::Above, scratchGPR1, CCallHelpers::TrustedImm32(maxInlineLength)));
 
@@ -146,7 +150,7 @@ void emitInlineVarargsFrameForContiguousArray(VM& vm, CCallHelpers& jit, GPRReg 
     CCallHelpers::Jump scanDone = jit.branchTest32(CCallHelpers::Zero, scratchGPR1);
     jit.move(scratchGPR1, scratchGPR2);
     CCallHelpers::Label scanLoop = jit.label();
-    jit.load64(CCallHelpers::BaseIndex(arrayGPR, scratchGPR2, CCallHelpers::TimesEight, -elementSize), scratchGPR3);
+    jit.loadSlotBits(CCallHelpers::BaseIndex(arrayGPR, scratchGPR2, CCallHelpers::ScaleSlot, -elementSize), scratchGPR3);
     slowCase.append(jit.branchTest64(CCallHelpers::Zero, scratchGPR3));
     jit.branchSubPtr(CCallHelpers::NonZero, CCallHelpers::TrustedImm32(1), scratchGPR2).linkTo(scanLoop, &jit);
     scanDone.link(&jit);
@@ -156,7 +160,11 @@ void emitInlineVarargsFrameForContiguousArray(VM& vm, CCallHelpers& jit, GPRReg 
     isSpreadButterfly.link(&jit);
     jit.load8(CCallHelpers::Address(arrayGPR, JSCell::indexingTypeAndMiscOffset()), scratchGPR1);
     jit.and32(CCallHelpers::TrustedImm32(IndexingShapeMask), scratchGPR1);
+#if ENABLE(COMPRESSED_HEAP)
+    slowCase.append(jit.branch32(CCallHelpers::NotEqual, scratchGPR1, CCallHelpers::TrustedImm32(ContiguousShape)));
+#else
     slowCase.append(jit.branch32(CCallHelpers::Equal, scratchGPR1, CCallHelpers::TrustedImm32(DoubleShape)));
+#endif
     jit.load32(CCallHelpers::Address(arrayGPR, JSCellButterfly::offsetOfPublicLength()), scratchGPR1);
     slowCase.append(jit.branch32(CCallHelpers::Above, scratchGPR1, CCallHelpers::TrustedImm32(maxInlineLength)));
     jit.addPtr(CCallHelpers::TrustedImm32(JSCellButterfly::offsetOfData()), arrayGPR);
@@ -172,7 +180,7 @@ void emitInlineVarargsFrameForContiguousArray(VM& vm, CCallHelpers& jit, GPRReg 
     int copyBaseOffset = static_cast<int>((CallFrame::thisArgumentOffset() + static_cast<int>(numPrefix)) * static_cast<int>(sizeof(Register)));
     CCallHelpers::Jump copyDone = jit.branchTest32(CCallHelpers::Zero, scratchGPR1);
     CCallHelpers::Label copyLoop = jit.label();
-    jit.load64(CCallHelpers::BaseIndex(arrayGPR, scratchGPR1, CCallHelpers::TimesEight, -elementSize), scratchGPR3);
+    jit.loadSlot(CCallHelpers::BaseIndex(arrayGPR, scratchGPR1, CCallHelpers::ScaleSlot, -elementSize), scratchGPR3);
     jit.store64(scratchGPR3, CCallHelpers::BaseIndex(resultFrameGPR, scratchGPR1, CCallHelpers::TimesEight, copyBaseOffset));
     jit.branchSubPtr(CCallHelpers::NonZero, CCallHelpers::TrustedImm32(1), scratchGPR1).linkTo(copyLoop, &jit);
     copyDone.link(&jit);
@@ -181,7 +189,7 @@ void emitInlineVarargsFrameForContiguousArray(VM& vm, CCallHelpers& jit, GPRReg 
 void emitInlineVarargsFrameForSpreadButterfly(VM& vm, CCallHelpers& jit, GPRReg spreadButterflyGPR, GPRReg numUsedSlotsGPR, GPRReg resultFrameGPR, GPRReg scratchGPR1, GPRReg scratchGPR2, CCallHelpers::JumpList& slowCase, unsigned numPrefix)
 {
     constexpr unsigned maxInlineLength = 8;
-    constexpr int elementSize = static_cast<int>(sizeof(EncodedJSValue));
+    constexpr int elementSize = static_cast<int>(sizeof(HeapSlot));
 
     if (ASSERT_ENABLED) {
         // The copy below moves butterfly slots into JSValue-typed argument slots verbatim, so the operand
@@ -214,7 +222,7 @@ void emitInlineVarargsFrameForSpreadButterfly(VM& vm, CCallHelpers& jit, GPRReg 
     int loadBaseOffset = static_cast<int>(JSCellButterfly::offsetOfData()) - elementSize;
     CCallHelpers::Jump copyDone = jit.branchTest32(CCallHelpers::Zero, scratchGPR1);
     CCallHelpers::Label copyLoop = jit.label();
-    jit.load64(CCallHelpers::BaseIndex(spreadButterflyGPR, scratchGPR1, CCallHelpers::TimesEight, loadBaseOffset), scratchGPR2);
+    jit.loadSlot(CCallHelpers::BaseIndex(spreadButterflyGPR, scratchGPR1, CCallHelpers::ScaleSlot, loadBaseOffset), scratchGPR2);
     jit.store64(scratchGPR2, CCallHelpers::BaseIndex(resultFrameGPR, scratchGPR1, CCallHelpers::TimesEight, copyBaseOffset));
     jit.branchSubPtr(CCallHelpers::NonZero, CCallHelpers::TrustedImm32(1), scratchGPR1).linkTo(copyLoop, &jit);
     copyDone.link(&jit);

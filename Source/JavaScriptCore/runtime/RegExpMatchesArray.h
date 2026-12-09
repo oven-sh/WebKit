@@ -65,7 +65,7 @@ ALWAYS_INLINE JSArray* tryCreateUninitializedRegExpMatchesArray(ObjectInitializa
 
     const bool hasIndexingHeader = true;
     unsigned outOfLineCapacity = Structure::outOfLineCapacity(firstOutOfLineOffset + outOfLineProperties.size() - 1);
-    Butterfly* butterfly = Butterfly::tryCreateUninitialized(vm, nullptr, 0, outOfLineCapacity, hasIndexingHeader, vectorLength * sizeof(EncodedJSValue), deferralContext);
+    Butterfly* butterfly = Butterfly::tryCreateUninitialized(vm, nullptr, 0, outOfLineCapacity, hasIndexingHeader, vectorLength * sizeof(HeapSlot), deferralContext);
     if (!butterfly) [[unlikely]]
         return nullptr;
 

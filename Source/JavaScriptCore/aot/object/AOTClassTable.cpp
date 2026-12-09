@@ -195,7 +195,7 @@ JSArray* ClassTable::tryCreateArrayOfHeir(VM& vm, JSCell* newTarget, Structure* 
     last.newestArray = array;
     if (isOfTemplate && last.isOfClass) {
         constexpr uint32_t allocationsBetweenReviews = 64;
-        static_assert(!(propertyRoomOfArray % MarkedSpace::sizeStep) && sizeof(JSArray) == MarkedSpace::sizeStep);
+        STATIC_ASSERT_UNCOMPRESSED_LAYOUT(!(propertyRoomOfArray % MarkedSpace::sizeStep) && sizeof(JSArray) == MarkedSpace::sizeStep);
         uint64_t hole = last.learnedShape == DoubleShape ? std::bit_cast<uint64_t>(PNaN) : JSValue::encode(JSValue());
         const uint8_t* allocators = std::bit_cast<const uint8_t*>(&vm.cellSpace()) + CompleteSubspace::offsetOfAllocatorForSizeStep() + (2 + propertyRoom / MarkedSpace::sizeStep) * sizeof(Allocator);
         m_heirTemplates[subclassTemplateIndex(newTarget)] = { newTarget, last.parent, allocators, propertyRoom, allocationsBetweenReviews, last.withoutBrand->id().bits(), 0, { { cellHeaderFor(last.ofNewArrays), hole } } };
@@ -906,7 +906,7 @@ std::optional<ClassTable::LazyPrototypeLookupResult> ClassTable::findFromLazyPro
 
 std::optional<ClassTable::DeclaredMemberLocation> ClassTable::declaredMemberLocation(VM& vm, FunctionID key, const DeclaredMember* accessorOrNull, MemberCreation creation)
 {
-    static_assert(declaredMembersPerHolder <= JSFinalObject::maxInlineCapacity);
+    STATIC_ASSERT_UNCOMPRESSED_LAYOUT(declaredMembersPerHolder <= JSFinalObject::maxInlineCapacity);
     std::optional<uint32_t> known = m_declaredMemberLocations.getOptional(key.index());
     if (!known && creation == MemberCreation::Forbidden)
         return std::nullopt;

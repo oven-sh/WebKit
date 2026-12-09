@@ -199,7 +199,7 @@ ALWAYS_INLINE JSArray* fastArrayOf(JSGlobalObject* globalObject, CallFrame* call
     auto vectorLength = Butterfly::optimalContiguousVectorLength(resultStructure, length);
     void* memory = vm.auxiliarySpace().allocate(
         vm,
-        Butterfly::totalSize(0, 0, true, vectorLength * sizeof(EncodedJSValue)),
+        Butterfly::totalSize(0, 0, true, vectorLength * elementSizeFor(resultStructure->indexingType())),
         nullptr, AllocationFailureMode::ReturnNull);
     if (!memory) [[unlikely]]
         return nullptr;
@@ -216,7 +216,7 @@ ALWAYS_INLINE JSArray* fastArrayOf(JSGlobalObject* globalObject, CallFrame* call
     } else if (hasInt32(resultIndexingType) || hasContiguous(resultIndexingType)) {
         for (size_t i = 0; i < length; ++i) {
             JSValue value = callFrame->uncheckedArgument(i);
-            resultButterfly->contiguous().atUnsafe(i).setWithoutWriteBarrier(value);
+            setElementWithoutWriteBarrier(resultStructure->indexingType(), resultButterfly->contiguous().atUnsafe(i), value);
         }
     } else
         RELEASE_ASSERT_NOT_REACHED();
@@ -331,7 +331,7 @@ static ALWAYS_INLINE JSArray* tryCreateArrayFromArguments(JSGlobalObject* global
     auto vectorLength = Butterfly::optimalContiguousVectorLength(resultStructure, length);
     void* memory = vm.auxiliarySpace().allocate(
         vm,
-        Butterfly::totalSize(0, 0, true, vectorLength * sizeof(EncodedJSValue)),
+        Butterfly::totalSize(0, 0, true, vectorLength * elementSizeFor(resultStructure->indexingType())),
         nullptr, AllocationFailureMode::ReturnNull);
     if (!memory) [[unlikely]]
         return nullptr;
@@ -347,7 +347,7 @@ static ALWAYS_INLINE JSArray* tryCreateArrayFromArguments(JSGlobalObject* global
         RETURN_IF_EXCEPTION(scope, nullptr);
     } else if (hasInt32(resultIndexingType) || hasContiguous(resultIndexingType)) {
         forEachArgumentsElement(globalObject, arguments, length, [&](JSValue value, unsigned i) {
-            resultButterfly->contiguous().atUnsafe(i).setWithoutWriteBarrier(value);
+            setElementWithoutWriteBarrier(resultStructure->indexingType(), resultButterfly->contiguous().atUnsafe(i), value);
         });
         RETURN_IF_EXCEPTION(scope, nullptr);
     } else
@@ -404,7 +404,7 @@ static NEVER_INLINE JSArray* tryCreateArrayFromCompactStorage(JSGlobalObject* gl
     auto vectorLength = Butterfly::optimalContiguousVectorLength(resultStructure, length);
     void* memory = vm.auxiliarySpace().allocate(
         vm,
-        Butterfly::totalSize(0, 0, true, vectorLength * sizeof(EncodedJSValue)),
+        Butterfly::totalSize(0, 0, true, vectorLength * elementSizeFor(resultStructure->indexingType())),
         nullptr, AllocationFailureMode::ReturnNull);
     if (!memory) [[unlikely]]
         return nullptr;
@@ -422,7 +422,7 @@ static NEVER_INLINE JSArray* tryCreateArrayFromCompactStorage(JSGlobalObject* gl
         });
     } else if (hasInt32(resultIndexingType) || hasContiguous(resultIndexingType)) {
         forEachElement([&](JSValue element) {
-            resultButterfly->contiguous().atUnsafe(i).setWithoutWriteBarrier(element);
+            setElementWithoutWriteBarrier(resultStructure->indexingType(), resultButterfly->contiguous().atUnsafe(i), element);
             ++i;
         });
     } else
@@ -482,7 +482,7 @@ static JSArray* tryCreateArrayFromSet(JSGlobalObject* globalObject, JSSet* set)
     auto vectorLength = Butterfly::optimalContiguousVectorLength(resultStructure, length);
     void* memory = vm.auxiliarySpace().allocate(
         vm,
-        Butterfly::totalSize(0, 0, true, vectorLength * sizeof(EncodedJSValue)),
+        Butterfly::totalSize(0, 0, true, vectorLength * elementSizeFor(resultStructure->indexingType())),
         nullptr, AllocationFailureMode::ReturnNull);
     if (!memory) [[unlikely]]
         return nullptr;
@@ -524,7 +524,7 @@ static JSArray* tryCreateArrayFromSet(JSGlobalObject* globalObject, JSSet* set)
             entry = JSSet::Helper::iterationEntry(*currentStorage) + 1;
             JSValue value = JSSet::Helper::getIterationEntryKey(*currentStorage);
 
-            resultButterfly->contiguous().atUnsafe(i).setWithoutWriteBarrier(value);
+            setElementWithoutWriteBarrier(resultStructure->indexingType(), resultButterfly->contiguous().atUnsafe(i), value);
             ++i;
             storage = currentStorage;
         }
@@ -607,7 +607,7 @@ static JSArray* tryCreateArrayFromMapIterator(JSGlobalObject* globalObject, JSMa
     auto vectorLength = Butterfly::optimalContiguousVectorLength(resultStructure, length);
     void* memory = vm.auxiliarySpace().allocate(
         vm,
-        Butterfly::totalSize(0, 0, true, vectorLength * sizeof(EncodedJSValue)),
+        Butterfly::totalSize(0, 0, true, vectorLength * elementSizeFor(resultStructure->indexingType())),
         nullptr, AllocationFailureMode::ReturnNull);
     if (!memory) [[unlikely]]
         return nullptr;
@@ -657,7 +657,7 @@ static JSArray* tryCreateArrayFromMapIterator(JSGlobalObject* globalObject, JSMa
             else
                 value = JSMap::Helper::getIterationEntryValue(*currentStorage);
 
-            resultButterfly->contiguous().atUnsafe(i).setWithoutWriteBarrier(value);
+            setElementWithoutWriteBarrier(resultStructure->indexingType(), resultButterfly->contiguous().atUnsafe(i), value);
             ++i;
             storage = currentStorage;
         }
@@ -737,7 +737,7 @@ static JSArray* tryCreateArrayFromSetIterator(JSGlobalObject* globalObject, JSSe
     auto vectorLength = Butterfly::optimalContiguousVectorLength(resultStructure, length);
     void* memory = vm.auxiliarySpace().allocate(
         vm,
-        Butterfly::totalSize(0, 0, true, vectorLength * sizeof(EncodedJSValue)),
+        Butterfly::totalSize(0, 0, true, vectorLength * elementSizeFor(resultStructure->indexingType())),
         nullptr, AllocationFailureMode::ReturnNull);
     if (!memory) [[unlikely]]
         return nullptr;
@@ -777,7 +777,7 @@ static JSArray* tryCreateArrayFromSetIterator(JSGlobalObject* globalObject, JSSe
             entry = JSSet::Helper::iterationEntry(*currentStorage) + 1;
             JSValue value = JSSet::Helper::getIterationEntryKey(*currentStorage);
 
-            resultButterfly->contiguous().atUnsafe(i).setWithoutWriteBarrier(value);
+            setElementWithoutWriteBarrier(resultStructure->indexingType(), resultButterfly->contiguous().atUnsafe(i), value);
             ++i;
             storage = currentStorage;
         }

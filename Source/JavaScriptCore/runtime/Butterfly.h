@@ -27,6 +27,7 @@
 
 #include "IndexingHeader.h"
 #include "IndexingType.h"
+#include "PropertyOffset.h"
 #include "PropertyStorage.h"
 #include <wtf/FastMalloc.h>
 #include <wtf/Noncopyable.h>
@@ -39,6 +40,19 @@ class VM;
 class CopyVisitor;
 class GCDeferralContext;
 struct ArrayStorage;
+
+ALWAYS_INLINE unsigned logOfElementSizeFor(IndexingType type) { return hasDouble(type) ? 3 : logOfHeapSlotSize; }
+ALWAYS_INLINE size_t elementSizeFor(IndexingType type) { return static_cast<size_t>(1) << logOfElementSizeFor(type); }
+ALWAYS_INLINE unsigned heapSlotsPerElement(IndexingType type) { return hasDouble(type) ? heapSlotsPerWord : 1; }
+
+// For code that takes Int32Shape and ContiguousShape alike.
+ALWAYS_INLINE JSValue getElement(IndexingType type, const HeapSlot& slot) { return isHeapCompressed && hasInt32(type) ? asInt32Slots(&slot)->get() : slot.get(); }
+ALWAYS_INLINE void setElementWithoutWriteBarrier(IndexingType type, HeapSlot& slot, JSValue value)
+{
+    if (isHeapCompressed && hasInt32(type))
+        return asInt32Slots(&slot)->setWithoutWriteBarrier(value);
+    slot.setWithoutWriteBarrier(value);
+}
 
 template <typename T>
 struct ContiguousData {
@@ -55,6 +69,7 @@ struct ContiguousData {
     struct Data {
         Data(T& location, IndexingType indexingMode)
             : m_data(location)
+            , m_isInt32Slot(isHeapCompressed && hasInt32(indexingMode))
 #if ASSERT_ENABLED
             , m_isWritable(!isCopyOnWrite(indexingMode))
 #endif
@@ -62,7 +77,7 @@ struct ContiguousData {
             UNUSED_PARAM(indexingMode);
         }
 
-        explicit operator bool() const { return !!m_data.get(); }
+        explicit operator bool() const { return !!m_data; }
 
         const T& operator=(const T& value)
         {
@@ -75,20 +90,26 @@ struct ContiguousData {
 
         // WriteBarrier forwarded methods.
 
-        void set(VM& vm, const JSCell* owner, const JSValue& value)
+        ALWAYS_INLINE void set(VM& vm, const JSCell* owner, const JSValue& value)
         {
             ASSERT(m_isWritable);
+            if (m_isInt32Slot)
+                return asInt32Slots(&m_data)->set(vm, owner, value);
             m_data.set(vm, owner, value);
         }
 
-        void setWithoutWriteBarrier(const JSValue& value)
+        ALWAYS_INLINE void setWithoutWriteBarrier(const JSValue& value)
         {
             ASSERT(m_isWritable);
+            if (m_isInt32Slot)
+                return asInt32Slots(&m_data)->setWithoutWriteBarrier(value);
             m_data.setWithoutWriteBarrier(value);
         }
 
         void setStartingValue(JSValue value)
         {
+            if (m_isInt32Slot)
+                return asInt32Slots(&m_data)->setStartingValue(value);
             m_data.setStartingValue(value);
         }
 
@@ -98,13 +119,14 @@ struct ContiguousData {
             m_data.clear();
         }
 
-        JSValue get() const
+        ALWAYS_INLINE JSValue get() const
         {
-            return m_data.get();
+            return m_isInt32Slot ? asInt32Slots(&m_data)->get() : m_data.get();
         }
 
 
         T& m_data;
+        bool m_isInt32Slot;
 #if ASSERT_ENABLED
         bool m_isWritable;
 #endif
@@ -128,9 +150,9 @@ private:
 };
 
 using ContiguousDoubles = ContiguousData<double>;
-using ContiguousJSValues = ContiguousData<WriteBarrier<Unknown>>;
+using ContiguousJSValues = ContiguousData<HeapSlot>;
 using ConstContiguousDoubles = ContiguousData<const double>;
-using ConstContiguousJSValues = ContiguousData<const WriteBarrier<Unknown>>;
+using ConstContiguousJSValues = ContiguousData<const HeapSlot>;
 
 class Butterfly {
     WTF_MAKE_NONCOPYABLE(Butterfly);
@@ -142,18 +164,18 @@ public:
     {
         ASSERT(!indexingPayloadSizeInBytes || hasIndexingHeader);
         ASSERT(sizeof(EncodedJSValue) == sizeof(IndexingHeader));
-        return (preCapacity + propertyCapacity) * sizeof(EncodedJSValue) + (hasIndexingHeader ? sizeof(IndexingHeader) : 0) + indexingPayloadSizeInBytes;
+        return (preCapacity + propertyCapacity) * sizeof(HeapSlot) + (hasIndexingHeader ? sizeof(IndexingHeader) : 0) + indexingPayloadSizeInBytes;
     }
 
     static Butterfly* fromBase(void* base, size_t preCapacity, size_t propertyCapacity)
     {
-        return reinterpret_cast<Butterfly*>(static_cast<EncodedJSValue*>(base) + preCapacity + propertyCapacity + 1);
+        return reinterpret_cast<Butterfly*>(static_cast<HeapSlotBits*>(base) + preCapacity + propertyCapacity - indexOfPropertyStorage());
     }
     
-    ALWAYS_INLINE static unsigned availableContiguousVectorLength(size_t propertyCapacity, unsigned vectorLength);
+    ALWAYS_INLINE static unsigned availableContiguousVectorLength(IndexingType, size_t propertyCapacity, unsigned vectorLength);
     static unsigned availableContiguousVectorLength(Structure*, unsigned vectorLength);
     
-    ALWAYS_INLINE static unsigned optimalContiguousVectorLength(size_t propertyCapacity, unsigned vectorLength);
+    ALWAYS_INLINE static unsigned optimalContiguousVectorLength(IndexingType, size_t propertyCapacity, unsigned vectorLength);
     static unsigned optimalContiguousVectorLength(Structure*, unsigned vectorLength);
     
     // This method is here not just because it's handy, but to remind you that
@@ -198,18 +220,19 @@ public:
     template<typename T>
     T* indexingPayload() { return reinterpret_cast_ptr<T*>(this); }
     ArrayStorage* arrayStorage() { return indexingPayload<ArrayStorage>(); }
-    ContiguousJSValues contiguousInt32() { return ContiguousJSValues(indexingPayload<WriteBarrier<Unknown>>(), vectorLength()); }
+    ContiguousJSValues contiguousInt32() { return ContiguousJSValues(indexingPayload<HeapSlot>(), vectorLength()); }
+    Int32Slot* int32Slots() { return indexingPayload<Int32Slot>(); }
     ContiguousDoubles contiguousDouble() { return ContiguousDoubles(indexingPayload<double>(), vectorLength()); }
-    ContiguousJSValues contiguous() { return ContiguousJSValues(indexingPayload<WriteBarrier<Unknown>>(), vectorLength()); }
+    ContiguousJSValues contiguous() { return ContiguousJSValues(indexingPayload<HeapSlot>(), vectorLength()); }
 
     template<typename T>
     const T* indexingPayload() const { return reinterpret_cast_ptr<const T*>(this); }
     const ArrayStorage* arrayStorage() const { return indexingPayload<ArrayStorage>(); }
-    ConstContiguousJSValues contiguousInt32() const { return ConstContiguousJSValues(indexingPayload<WriteBarrier<Unknown>>(), vectorLength()); }
+    ConstContiguousJSValues contiguousInt32() const { return ConstContiguousJSValues(indexingPayload<HeapSlot>(), vectorLength()); }
     ConstContiguousDoubles contiguousDouble() const { return ConstContiguousDoubles(indexingPayload<double>(), vectorLength()); }
-    ConstContiguousJSValues contiguous() const { return ConstContiguousJSValues(indexingPayload<WriteBarrier<Unknown>>(), vectorLength()); }
+    ConstContiguousJSValues contiguous() const { return ConstContiguousJSValues(indexingPayload<HeapSlot>(), vectorLength()); }
     
-    static Butterfly* fromContiguous(WriteBarrier<Unknown>* contiguous)
+    static Butterfly* fromContiguous(HeapSlot* contiguous)
     {
         return reinterpret_cast<Butterfly*>(contiguous);
     }
@@ -222,8 +245,7 @@ public:
     constexpr static int indexOfPropertyStorage()
     {
         static_assert(sizeof(IndexingHeader) == sizeof(EncodedJSValue));
-        static_assert(sizeof(WriteBarrierBase<Unknown>) == sizeof(IndexingHeader));
-        return -1;
+        return -static_cast<int>(heapSlotsPerWord);
     }
 
     void* base(size_t preCapacity, size_t propertyCapacity) { return propertyStorage() - propertyCapacity - preCapacity; }
@@ -257,6 +279,9 @@ public:
     // FIXME: This should either not be static or take a span.
     ALWAYS_INLINE static void clearRange(IndexingType, Butterfly*, unsigned start, unsigned end);
 };
+
+// The out-of-line property at an offset is this many slots behind the butterfly, less that offset.
+static constexpr int outOfLineIndexBias = firstOutOfLineOffset + Butterfly::indexOfPropertyStorage() - 1;
 
 } // namespace JSC
 

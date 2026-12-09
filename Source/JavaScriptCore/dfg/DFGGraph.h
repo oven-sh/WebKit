@@ -1390,6 +1390,9 @@ public:
     JSValue tryGetConstantProperty(JSValue base, const StructureAbstractValue&, PropertyOffset);
     JSValue tryGetConstantProperty(const AbstractValue&, PropertyOffset);
     
+    // Then the slot is empty, and the PutStructure that follows has a barrier if the base needs one.
+    static bool putAddsProperty(const AbstractValue& base, PropertyOffset);
+
     JSValue tryGetConstantClosureVar(JSValue base, ScopeOffset);
     JSValue tryGetConstantClosureVar(const AbstractValue&, ScopeOffset);
     JSValue tryGetConstantClosureVar(Node*, ScopeOffset);

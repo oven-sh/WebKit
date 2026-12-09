@@ -56,9 +56,11 @@ public:
 
     inline static Structure* createStructure(VM&, JSGlobalObject*);
 
+    using ImportSlot = WriteBarrierBase<JSModuleEnvironment, HeapPtrTraits<JSModuleEnvironment>>;
+
     static size_t offsetOfModuleRecord(SymbolTable* symbolTable)
     {
-        size_t offset = Base::allocationSize(symbolTable);
+        size_t offset = roundUpToMultipleOf<sizeof(void*)>(Base::allocationSize(symbolTable));
         ASSERT(WTF::roundUpToMultipleOf<sizeof(WriteBarrier<AbstractModuleRecord>)>(offset) == offset);
         return offset;
     }
@@ -70,15 +72,15 @@ public:
 
     static size_t offsetOfImportSlot(SymbolTable* symbolTable, unsigned index)
     {
-        return offsetOfImportSlotCount(symbolTable) + sizeof(uintptr_t) + sizeof(WriteBarrier<JSModuleEnvironment>) * index;
+        return offsetOfImportSlotCount(symbolTable) + sizeof(uintptr_t) + sizeof(ImportSlot) * index;
     }
 
     // An import slot addressed like a variable of this environment, past the symbol table's own.
     static ScopeOffset importSlotScopeOffset(SymbolTable* symbolTable, unsigned index)
     {
         size_t byteOffset = offsetOfImportSlot(symbolTable, index) - offsetOfVariables();
-        ASSERT(!(byteOffset % sizeof(WriteBarrier<Unknown>)));
-        return ScopeOffset(byteOffset / sizeof(WriteBarrier<Unknown>));
+        ASSERT(!(byteOffset % sizeof(HeapSlot)));
+        return ScopeOffset(byteOffset / sizeof(HeapSlot));
     }
 
     static size_t allocationSize(SymbolTable* symbolTable, unsigned importSlotCount)
@@ -103,10 +105,10 @@ public:
     // binding lives in, as resolved for this record (op_resolve_scope ModuleVar
     // reads it instead of a linked constant, so linked code can be shared).
     unsigned importSlotCount() { return static_cast<unsigned>(importSlotCountSlot()); }
-    WriteBarrierBase<JSModuleEnvironment>& importSlot(unsigned index)
+    ImportSlot& importSlot(unsigned index)
     {
         ASSERT(index < importSlotCount());
-        return *std::bit_cast<WriteBarrierBase<JSModuleEnvironment>*>(std::bit_cast<char*>(this) + offsetOfImportSlot(symbolTable(), index));
+        return *std::bit_cast<ImportSlot*>(std::bit_cast<char*>(this) + offsetOfImportSlot(symbolTable(), index));
     }
     // op_resolve_scope ModuleVar with an empty slot (module code running before the module
     // is evaluated, in an import cycle): `depth` scopes up from `scope` is the importing

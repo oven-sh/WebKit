@@ -87,7 +87,7 @@ static void generateFrontEndOfObjectCopy(StubAssembler& jit, ObjectIsCopiedBy co
 
     constexpr int32_t wordSize = sizeof(uint64_t);
     constexpr int32_t chunkSize = 2 * wordSize;
-    static_assert(offsetOfFirstField == chunkSize && JSFinalObject::offsetOfInlineStorage() == chunkSize && MarkedSpace::sizeStep == chunkSize);
+    STATIC_ASSERT_UNCOMPRESSED_LAYOUT(offsetOfFirstField == chunkSize && JSFinalObject::offsetOfInlineStorage() == chunkSize && MarkedSpace::sizeStep == chunkSize);
     static_assert(JSCell::cellStateOffset() == wordSize - 1 && !JSCell::structureIDOffset() && std::endian::native == std::endian::little);
 
     auto allocateAndCopy = [&](bool isRecord, const Invocable<void()> auto& finish) {
@@ -1012,7 +1012,7 @@ void generateCopyObjectAndDefineFrontEnd(StubAssembler& jit)
     constexpr int32_t wordSize = sizeof(uint64_t);
     constexpr int32_t chunkSize = 2 * wordSize;
     constexpr int32_t offsetOfNames = sizeof(CopyWithNames);
-    static_assert(JSFinalObject::offsetOfInlineStorage() == chunkSize && MarkedSpace::sizeStep == chunkSize && !JSCell::structureIDOffset() && std::endian::native == std::endian::little);
+    STATIC_ASSERT_UNCOMPRESSED_LAYOUT(JSFinalObject::offsetOfInlineStorage() == chunkSize && MarkedSpace::sizeStep == chunkSize && !JSCell::structureIDOffset() && std::endian::native == std::endian::little);
     static_assert(sizeof(NameInCopy) == sizeof(EncodedJSValue) && MarkedSpace::sizeStep == 2 * sizeof(Allocator) && sizeof(IndexingHeader) == sizeof(EncodedJSValue));
     static_assert(hasOneBitSet(numberOfPlacesOfCopiesWithNames));
 

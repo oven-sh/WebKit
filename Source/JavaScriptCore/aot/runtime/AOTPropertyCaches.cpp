@@ -3419,7 +3419,7 @@ void PropertyCaches::fillReadGroupPlace(JSCell* base, uint32_t identifierNumber,
     }
     if (!offset || !isValidOffset(*offset) || (attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue))
         return;
-    static_assert(!(JSObject::offsetOfInlineStorage() % sizeof(EncodedJSValue)));
+    STATIC_ASSERT_UNCOMPRESSED_LAYOUT(!(JSObject::offsetOfInlineStorage() % sizeof(EncodedJSValue)));
     ptrdiff_t wordIndex = isInlineOffset(*offset) ? static_cast<ptrdiff_t>(JSObject::offsetOfInlineStorage() / sizeof(EncodedJSValue) + offsetInInlineStorage(*offset)) : static_cast<ptrdiff_t>(offsetInButterfly(*offset));
     if (wordIndex > INT16_MIN && wordIndex <= INT16_MAX && (wordIndex > 0) == isInlineOffset(*offset) && wordIndex)
         place = static_cast<int16_t>(wordIndex);

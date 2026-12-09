@@ -198,6 +198,11 @@ public:
         TimesEight,
         ScalePtr = isAddress64Bit() ? TimesEight : TimesFour,
         ScaleRegWord = TimesEight,
+#if ENABLE(COMPRESSED_HEAP)
+        ScaleSlot = TimesFour,
+#else
+        ScaleSlot = TimesEight,
+#endif
     };
 
     enum class Extend : uint8_t {
@@ -1163,6 +1168,21 @@ public:
         m_linkTasks.append(createSharedTask<void(LinkBuffer&)>(functor));
     }
 
+#if ENABLE(COMPRESSED_HEAP)
+    // Emitted behind all other code, so that must not fall off its end.
+    void addOutOfLinePath(Function<void()>&& generator) { m_outOfLinePaths.append(WTF::move(generator)); }
+
+    void emitOutOfLinePaths()
+    {
+#if ENABLE(DFG_REGISTER_ALLOCATION_VALIDATION)
+        clearRegisterAllocationOffsets();
+#endif
+        for (auto& generator : std::exchange(m_outOfLinePaths, { }))
+            generator();
+        RELEASE_ASSERT(m_outOfLinePaths.isEmpty());
+    }
+#endif
+
     template<typename Functor>
     void addLateLinkTask(const Functor& functor) // Run after all link tasks
     {
@@ -1332,6 +1352,9 @@ protected:
 
     Vector<Ref<SharedTask<void(LinkBuffer&)>>> m_linkTasks;
     Vector<Ref<SharedTask<void(LinkBuffer&)>>> m_lateLinkTasks;
+#if ENABLE(COMPRESSED_HEAP)
+    Vector<Function<void()>> m_outOfLinePaths;
+#endif
 
     friend class LinkBuffer;
 }; // class AbstractMacroAssembler

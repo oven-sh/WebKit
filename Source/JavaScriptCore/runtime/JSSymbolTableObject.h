@@ -63,7 +63,7 @@ protected:
     void setSymbolTable(VM&, SymbolTable*);
 
 private:
-    WriteBarrier<SymbolTable> m_symbolTable;
+    WriteBarrier<SymbolTable, HeapPtrTraits<SymbolTable>> m_symbolTable;
 };
 
 template<typename SymbolTableObjectType>
@@ -109,7 +109,7 @@ inline bool symbolTableGet(
 }
 
 template<typename SymbolTableObjectType>
-ALWAYS_INLINE void symbolTablePutTouchWatchpointSet(VM& vm, SymbolTableObjectType* object, PropertyName propertyName, JSValue value, WriteBarrierBase<Unknown>* reg, InlineWatchpointSet* set)
+ALWAYS_INLINE void symbolTablePutTouchWatchpointSet(VM& vm, SymbolTableObjectType* object, PropertyName propertyName, JSValue value, auto* reg, InlineWatchpointSet* set)
 {
     reg->set(vm, object, value);
     if (set)
@@ -117,7 +117,7 @@ ALWAYS_INLINE void symbolTablePutTouchWatchpointSet(VM& vm, SymbolTableObjectTyp
 }
 
 template<typename SymbolTableObjectType>
-ALWAYS_INLINE void symbolTablePutInvalidateWatchpointSet(VM& vm, SymbolTableObjectType* object, PropertyName propertyName, JSValue value, WriteBarrierBase<Unknown>* reg, InlineWatchpointSet* set)
+ALWAYS_INLINE void symbolTablePutInvalidateWatchpointSet(VM& vm, SymbolTableObjectType* object, PropertyName propertyName, JSValue value, auto* reg, InlineWatchpointSet* set)
 {
     reg->set(vm, object, value);
     if (set)
@@ -136,7 +136,7 @@ inline bool symbolTablePut(SymbolTableObjectType* object, JSGlobalObject* global
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     InlineWatchpointSet* set = nullptr;
-    WriteBarrierBase<Unknown>* reg;
+    decltype(&object->variableAt(ScopeOffset())) reg;
     {
         SymbolTable& symbolTable = *object->symbolTable();
         // FIXME: This is very suspicious. We shouldn't need a GC-safe lock here.

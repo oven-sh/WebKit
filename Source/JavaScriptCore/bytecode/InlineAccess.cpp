@@ -74,7 +74,7 @@ void InlineAccess::dumpCacheSizesAndCrash()
         jit.and32(CCallHelpers::TrustedImm32(IsArray | IndexingShapeMask), valueGPR);
         jit.patchableBranch32(
             CCallHelpers::NotEqual, valueGPR, CCallHelpers::TrustedImm32(IsArray | ContiguousShape));
-        jit.loadPtr(CCallHelpers::Address(baseGPR, JSObject::butterflyOffset()), valueGPR);
+        jit.loadHeapPtr(CCallHelpers::Address(baseGPR, JSObject::butterflyOffset()), valueGPR);
         jit.load32(CCallHelpers::Address(valueGPR, ArrayStorage::lengthOffset()), valueGPR);
         jit.boxInt32(scratchGPR, resultGPR);
 
@@ -133,7 +133,7 @@ void InlineAccess::dumpCacheSizesAndCrash()
             MacroAssembler::Address(baseGPR, JSCell::structureIDOffset()),
             MacroAssembler::TrustedImm32(0x000ab21ca));
 
-        jit.loadPtr(MacroAssembler::Address(baseGPR, JSObject::butterflyOffset()), valueGPR);
+        jit.loadHeapPtr(MacroAssembler::Address(baseGPR, JSObject::butterflyOffset()), valueGPR);
         jit.storeValue(
             resultGPR,
             MacroAssembler::Address(baseGPR, 120342));
@@ -174,6 +174,9 @@ bool InlineAccess::generateSelfPropertyAccess(PropertyInlineCache& propertyCache
     if (!hasConstantIdentifier(propertyCache.accessType))
         return false;
 
+    if (isHeapCompressed)
+        return false;
+
     auto* repatchingIC = dynamicDowncast<RepatchingPropertyInlineCache>(propertyCache);
     if (!repatchingIC)
         return false;
@@ -191,7 +194,7 @@ bool InlineAccess::generateSelfPropertyAccess(PropertyInlineCache& propertyCache
     if (isInlineOffset(offset))
         storage = base;
     else {
-        jit.loadPtr(CCallHelpers::Address(base, JSObject::butterflyOffset()), value);
+        jit.loadHeapPtr(CCallHelpers::Address(base, JSObject::butterflyOffset()), value);
         storage = value;
     }
 
@@ -227,6 +230,9 @@ bool InlineAccess::canGenerateSelfPropertyReplace(PropertyInlineCache& propertyC
     if (!hasConstantIdentifier(propertyCache.accessType))
         return false;
 
+    if (isHeapCompressed)
+        return false;
+
     if (propertyCache.isHandlerIC())
         return false;
 
@@ -239,6 +245,9 @@ bool InlineAccess::canGenerateSelfPropertyReplace(PropertyInlineCache& propertyC
 bool InlineAccess::generateSelfPropertyReplace(PropertyInlineCache& propertyCache, Structure* structure, PropertyOffset offset)
 {
     if (!hasConstantIdentifier(propertyCache.accessType))
+        return false;
+
+    if (isHeapCompressed)
         return false;
 
     auto* repatchingIC = dynamicDowncast<RepatchingPropertyInlineCache>(propertyCache);
@@ -263,7 +272,7 @@ bool InlineAccess::generateSelfPropertyReplace(PropertyInlineCache& propertyCach
     else {
         storage = getScratchRegister(propertyCache);
         ASSERT(storage != InvalidGPRReg);
-        jit.loadPtr(CCallHelpers::Address(base, JSObject::butterflyOffset()), storage);
+        jit.loadHeapPtr(CCallHelpers::Address(base, JSObject::butterflyOffset()), storage);
     }
 
     jit.storeValue(
@@ -309,7 +318,7 @@ bool InlineAccess::generateArrayLength(PropertyInlineCache& propertyCache, JSArr
     jit.and32(CCallHelpers::TrustedImm32(IndexingTypeMask), scratch);
     jit.patchableBranch32(
         CCallHelpers::NotEqual, scratch, CCallHelpers::TrustedImm32(array->indexingType())).linkThunk(repatchingIC->slowPathStartLocation, &jit);
-    jit.loadPtr(CCallHelpers::Address(base, JSObject::butterflyOffset()), value);
+    jit.loadHeapPtr(CCallHelpers::Address(base, JSObject::butterflyOffset()), value);
     jit.load32(CCallHelpers::Address(value, ArrayStorage::lengthOffset()), value);
     jit.boxInt32(value, value);
 

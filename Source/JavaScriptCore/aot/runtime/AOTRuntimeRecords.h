@@ -910,8 +910,8 @@ static_assert((static_cast<unsigned>(Slot::Kind::Field) | 1) == static_cast<unsi
 static_assert(numberOfSlotKinds <= 1u << PackedSlot::kindBits);
 static_assert(std::is_aggregate_v<Slot> && std::is_trivially_copyable_v<Slot>);
 static_assert(Slot::offsetFor(Slot::wordIndexFor(0)) == 0);
-static_assert(Slot::offsetFor(Slot::wordIndexFor(firstOutOfLineOffset)) == firstOutOfLineOffset);
-static_assert(Slot::wordIndexFor(firstOutOfLineOffset) == -2);
+STATIC_ASSERT_UNCOMPRESSED_LAYOUT(Slot::offsetFor(Slot::wordIndexFor(firstOutOfLineOffset)) == firstOutOfLineOffset);
+STATIC_ASSERT_UNCOMPRESSED_LAYOUT(Slot::wordIndexFor(firstOutOfLineOffset) == -2);
 static_assert(Slot::storageCapacityAfterAdding(Slot::wordIndexFor(firstOutOfLineOffset)) == initialOutOfLineCapacity);
 static_assert(Slot::storageCapacityAfterAdding(Slot::wordIndexFor(firstOutOfLineOffset + 4)) == 8);
 

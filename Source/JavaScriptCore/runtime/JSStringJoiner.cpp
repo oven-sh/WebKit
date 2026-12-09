@@ -234,7 +234,7 @@ static inline String joinStrings(const JSStringJoiner::Entries& strings, std::sp
 }
 
 template<IndexingType indexingShape, typename OutputCharacterType, typename SeparatorCharacterType>
-static inline String joinStrings(JSGlobalObject* globalObject, const WriteBarrier<Unknown>* strings, unsigned size, std::span<const SeparatorCharacterType> separator, unsigned joinedLength)
+static inline String joinStrings(JSGlobalObject* globalObject, const HeapSlot* strings, unsigned size, std::span<const SeparatorCharacterType> separator, unsigned joinedLength)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -276,14 +276,14 @@ static inline String joinStrings(JSGlobalObject* globalObject, const WriteBarrie
     switch (separator.size()) {
     case 0: {
         for (unsigned i = 0; i < size; ++i)
-            appendValue(strings[i].get());
+            appendValue(getElement(indexingShape, strings[i]));
         break;
     }
     default: {
-        appendValue(strings[0].get());
+        appendValue(getElement(indexingShape, strings[0]));
         for (unsigned i = 1; i < size; ++i) {
             appendStringToData(data, separator);
-            appendValue(strings[i].get());
+            appendValue(getElement(indexingShape, strings[i]));
         }
         break;
     }
@@ -347,7 +347,7 @@ JSString* JSStringJoiner::joinImpl(JSGlobalObject* globalObject)
 }
 
 template<IndexingType indexingShape>
-JSString* JSExactLengthJoiner::joinImpl(JSGlobalObject* globalObject, const WriteBarrier<Unknown>* data, unsigned length)
+JSString* JSExactLengthJoiner::joinImpl(JSGlobalObject* globalObject, const HeapSlot* data, unsigned length)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -422,8 +422,8 @@ JSString* JSExactLengthJoiner::joinImpl(JSGlobalObject* globalObject, const doub
 }
 #endif
 
-template JSString* JSExactLengthJoiner::joinImpl<Int32Shape>(JSGlobalObject*, const WriteBarrier<Unknown>*, unsigned);
-template JSString* JSExactLengthJoiner::joinImpl<ContiguousShape>(JSGlobalObject*, const WriteBarrier<Unknown>*, unsigned);
+template JSString* JSExactLengthJoiner::joinImpl<Int32Shape>(JSGlobalObject*, const HeapSlot*, unsigned);
+template JSString* JSExactLengthJoiner::joinImpl<ContiguousShape>(JSGlobalObject*, const HeapSlot*, unsigned);
 
 template<std::integral ElementType>
 JSString* joinIntegerTypedArray(JSGlobalObject* globalObject, std::span<const ElementType> elements, size_t length, StringView separator)

@@ -358,6 +358,18 @@ void ConservativeRoots::genericAddSpan(void* begin, void* end, MarkHook& markHoo
 
     HeapVersion markingVersion = m_heap.objectSpace().markingVersion();
     HeapVersion newlyAllocatedVersion = m_heap.objectSpace().newlyAllocatedVersion();
+#if ENABLE(COMPRESSED_HEAP)
+    // A compiler may spill a compressed pointer as 4 bytes, next to anything. A word whose upper half is zero is seen below.
+    for (uint64_t* it = static_cast<uint64_t*>(begin); it != static_cast<uint64_t*>(end); ++it) {
+        uint64_t word = *it;
+        if (!(word >> 32))
+            continue;
+        for (uintptr_t half : { word >> 32, word & 0xffffffff }) {
+            if (!(half % sizeof(HeapSlot)))
+                genericAddPointer<false>(std::bit_cast<char*>(half), markingVersion, newlyAllocatedVersion, jsGCFilter, boxedWasmCalleeFilter, markHook);
+        }
+    }
+#endif
 #if ENABLE(WEBASSEMBLY)
     if (boxedWasmCalleeFilter.bits()) {
         constexpr bool lookForWasmCallees = true;

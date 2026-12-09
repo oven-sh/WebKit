@@ -253,6 +253,7 @@ bool safeToExecute(AbstractStateType& state, Graph& graph, Node* node, bool igno
     case GetGlobalVar:
     case GetGlobalLexicalVariable:
     case CheckIsConstant:
+    case CheckFitsInt32Shape:
     case CheckNotEmpty:
     case AssertNotEmpty:
     case CheckIdent:

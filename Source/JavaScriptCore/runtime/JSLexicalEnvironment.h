@@ -53,9 +53,9 @@ public:
     using Base = JSSymbolTableObject;
     static constexpr unsigned StructureFlags = Base::StructureFlags | OverridesGetOwnPropertySlot | OverridesGetOwnSpecialPropertyNames | OverridesPut;
 
-    WriteBarrierBase<Unknown>* variables()
+    HeapSlotBase* variables()
     {
-        return std::bit_cast<WriteBarrierBase<Unknown>*>(std::bit_cast<char*>(this) + offsetOfVariables());
+        return std::bit_cast<HeapSlotBase*>(std::bit_cast<char*>(this) + offsetOfVariables());
     }
 
     bool isValidScopeOffset(ScopeOffset offset)
@@ -63,7 +63,7 @@ public:
         return !!offset && offset.offset() < symbolTable()->scopeSize();
     }
 
-    WriteBarrierBase<Unknown>& variableAt(ScopeOffset offset)
+    HeapSlotBase& variableAt(ScopeOffset offset)
     {
         ASSERT(isValidScopeOffset(offset));
         return variables()[offset.offset()];
@@ -71,18 +71,18 @@ public:
 
     static size_t offsetOfVariables()
     {
-        return WTF::roundUpToMultipleOf<sizeof(WriteBarrier<Unknown>)>(sizeof(JSLexicalEnvironment));
+        return WTF::roundUpToMultipleOf<sizeof(HeapSlot)>(sizeof(JSLexicalEnvironment));
     }
 
     static size_t offsetOfVariable(ScopeOffset offset)
     {
         Checked<size_t> scopeOffset = offset.offset();
-        return offsetOfVariables() + scopeOffset * sizeof(WriteBarrier<Unknown>);
+        return offsetOfVariables() + scopeOffset * sizeof(HeapSlot);
     }
 
     static size_t allocationSizeForScopeSize(Checked<size_t> scopeSize)
     {
-        return offsetOfVariables() + scopeSize * sizeof(WriteBarrier<Unknown>);
+        return offsetOfVariables() + scopeSize * sizeof(HeapSlot);
     }
 
     static size_t allocationSize(SymbolTable* symbolTable)

@@ -933,6 +933,9 @@ void Heap::beginMarking()
         m_mutatorMarkStack->clear();
     m_jitStubRoutines->clearMarks();
     m_objectSpace.beginMarking();
+#if ENABLE(COMPRESSED_HEAP)
+    m_numberBoxSpace.beginMarking(*m_collectionScope == CollectionScope::Full);
+#endif
     vm().beginMarking();
     setMutatorShouldBeFenced(true);
 
@@ -1027,7 +1030,11 @@ void Heap::endMarking()
     ASSERT(isInPhase(CollectorPhase::End));
     ASSERT(m_objectSpace.isMarking());
 
-    updateOldGenerationCellBytes(m_bytesMarkedThisCycle.exchange<MemoryOrder::Relaxed>(0));
+    size_t bytesMarked = m_bytesMarkedThisCycle.exchange<MemoryOrder::Relaxed>(0);
+#if ENABLE(COMPRESSED_HEAP)
+    bytesMarked += m_numberBoxSpace.endMarking(*m_collectionScope == CollectionScope::Full);
+#endif
+    updateOldGenerationCellBytes(bytesMarked);
 
     m_objectSpace.endMarking();
     trimPooledWeakBlocksAfterMarking();
@@ -3009,6 +3016,10 @@ bool Heap::isOutsideCage(AlignedMemoryAllocator* allocator) const
 
 bool Heap::tryCollectForExhaustedCage(GCDeferralContext* deferralContext, AlignedMemoryAllocator* exhaustedAllocator)
 {
+    if (isHeapCompressed && exhaustedAllocator != primitiveGigacageAllocator.get() && !deferralContext && !isDeferred()) {
+        collectForExhaustedCage();
+        return true;
+    }
     if (!MarkedBlockCage::isRequired())
         return false;
     // A collection takes its own memory from malloc. Where malloc has none for storage, the caller throws.

@@ -224,7 +224,7 @@ JSArray* DirectArguments::fastSlice(JSGlobalObject* globalObject, DirectArgument
         return nullptr;
 
     auto& resultButterfly = *resultArray->butterfly();
-    gcSafeMemcpy(resultButterfly.contiguous().data(), arguments->storage() + startIndex, sizeof(JSValue) * static_cast<uint32_t>(count));
+    copyValuesToElements(globalObject->vm(), resultArray, resultButterfly.contiguous().data(), { std::bit_cast<const EncodedJSValue*>(arguments->storage() + startIndex), static_cast<size_t>(count) });
 
     ASSERT(resultButterfly.publicLength() == count);
     return resultArray;

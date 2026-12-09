@@ -92,7 +92,11 @@ void JSModuleEnvironment::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     JSModuleEnvironment* thisObject = uncheckedDowncast<JSModuleEnvironment>(cell);
     ASSERT_GC_OBJECT_INHERITS(thisObject, info());
     Base::visitChildren(thisObject, visitor);
+#if ENABLE(COMPRESSED_HEAP)
+    HeapSlot::visit(thisObject->variables(), thisObject->symbolTable()->scopeSize(), [&](JSCell* value) { visitor.appendUnbarriered(value); });
+#else
     visitor.appendValues(thisObject->variables(), thisObject->symbolTable()->scopeSize());
+#endif
     visitor.append(thisObject->moduleRecordSlot());
     for (unsigned i = 0; i < thisObject->importSlotCount(); ++i)
         visitor.append(thisObject->importSlot(i));

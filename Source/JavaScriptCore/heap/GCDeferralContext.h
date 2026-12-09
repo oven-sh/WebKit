@@ -43,6 +43,8 @@ public:
     inline GCDeferralContext(VM&);
     inline ~GCDeferralContext();
 
+    void leaveCollectionToNextAllocation() { m_shouldGC = false; }
+
 private:
     VM& m_vm;
     bool m_shouldGC { false };

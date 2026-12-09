@@ -993,6 +993,9 @@ void Options::notifyOptionsChanged()
     }
 
     // TODO
+#if ENABLE(COMPRESSED_HEAP)
+    Options::useLOLJIT() = false;
+#endif
     if (Options::useLOLJIT())
         Options::forceOSRExitToLLInt() = true;
 

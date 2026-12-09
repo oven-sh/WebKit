@@ -123,7 +123,7 @@ static ClonedArguments* tryCreateArgumentsFast(Instance* instance, const Argumen
     for (uint32_t i = 0; i < source.numberInFrame; ++i)
         elements.atUnsafe(i).setWithoutWriteBarrier(JSValue::decode(source.parameters[i]));
     if (uint32_t restLength = source.count - source.numberInFrame) {
-        const WriteBarrier<Unknown>* rest = source.rest->butterfly()->contiguous().data();
+        const HeapSlot* rest = source.rest->butterfly()->contiguous().data();
         for (uint32_t i = 0; i < restLength; ++i)
             elements.atUnsafe(source.numberInFrame + i).setWithoutWriteBarrier(rest[i].get());
     }
@@ -482,7 +482,7 @@ static JSArray* tryCopyUnmappedArguments(Instance* instance, JSValue arrayLike)
     if (!length.isUInt32() || length.asUInt32() > arguments->butterfly()->publicLength())
         return nullptr;
     uint32_t count = length.asUInt32();
-    const WriteBarrier<Unknown>* elements = arguments->butterfly()->contiguous().data();
+    const HeapSlot* elements = arguments->butterfly()->contiguous().data();
     if (containsHole(elements, count))
         return nullptr;
     ObjectInitializationScope initializationScope(vm);

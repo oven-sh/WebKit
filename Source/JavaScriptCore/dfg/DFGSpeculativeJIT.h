@@ -650,8 +650,12 @@ public:
 
     void emitCall(Node*);
 
-    void emitAllocateButterfly(GPRReg storageGPR, GPRReg vectorLengthResultGPR, GPRReg sizeGPR, GPRReg scratch1, GPRReg scratch2, JumpList& slowCases);
-    void emitInitializeButterfly(GPRReg storageGPR, GPRReg vectorLengthGPR, GPRReg emptyValueGPR, GPRReg scratchGPR);
+    void emitAllocateButterfly(IndexingType, GPRReg storageGPR, GPRReg vectorLengthResultGPR, GPRReg sizeGPR, GPRReg scratch1, GPRReg scratch2, JumpList& slowCases);
+    void emitInitializeButterfly(IndexingType, GPRReg storageGPR, GPRReg vectorLengthGPR, GPRReg emptyValueGPR, GPRReg scratchGPR);
+    SlotType slotTypeOf(Edge edge) { return slotTypeFor(edge->prediction(), m_state.forNode(edge).m_type); }
+    SlotType slotTypeOfResult(Node* node) { return slotTypeFor(node->prediction()); }
+    void loadSlotAsBoxedDouble(Address, FPRReg result, GPRReg scratch);
+    void replaceSlotWithDouble(FPRReg value, Address, Edge owner, FPRReg scratch);
     void compileAllocateNewArrayWithSize(Node*, GPRReg resultGPR, GPRReg sizeGPR, RegisteredStructure, bool shouldConvertLargeSizeToArrayStorage = true);
     void compileAllocateNewArrayWithSize(Node*, GPRReg resultGPR, GPRReg sizeGPR, IndexingType, bool shouldConvertLargeSizeToArrayStorage = true);
     
@@ -1542,9 +1546,10 @@ public:
     void compileNewBoundFunction(Node*);
     void compileNewRegExp(Node*);
     void compileForwardVarargs(Node*);
-    void emitLoadVarargsFromContiguousStorage(LoadVarargsData*, Address sourceStart, GPRReg lengthGPR, GPRReg tempGPR);
+    enum class VarargsSource : bool { Stack, Elements };
+    void emitLoadVarargsFromContiguousStorage(LoadVarargsData*, VarargsSource, Address sourceStart, GPRReg lengthGPR, GPRReg tempGPR);
     void emitFillMissingVarargsWithUndefined(LoadVarargsData*, GPRReg lengthGPR, GPRReg tempGPR);
-    void emitCopyVarargs(Address sourceStart, Address targetStart, GPRReg lengthGPR, GPRReg tempGPR);
+    void emitCopyVarargs(VarargsSource, Address sourceStart, Address targetStart, GPRReg lengthGPR, GPRReg tempGPR);
     void compileVarargsLength(Node*);
     void compileLoadVarargs(Node*);
     void compileVarargsLengthWithSpread(Node*);

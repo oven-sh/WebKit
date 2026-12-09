@@ -305,6 +305,13 @@ void clearElement(double& element);
 template<ArrayFillMode fillMode, NeedsGCSafeOps needsGCSafeOps, typename T, typename U>
 ALWAYS_INLINE void copyArrayElements(T* buffer, unsigned offset, U* source, unsigned sourceOffset, unsigned sourceSize, IndexingType sourceType)
 {
+#if ENABLE(COMPRESSED_HEAP)
+    if constexpr (std::is_same_v<U, HeapSlot>) {
+        if (hasInt32(sourceType))
+            return copyArrayElements<fillMode, needsGCSafeOps>(buffer, offset, asInt32Slots(source), sourceOffset, sourceSize, sourceType);
+    }
+#endif
+
     if (sourceType == ArrayWithUndecided) {
         if constexpr (fillMode == ArrayFillMode::Empty) {
             for (unsigned i = 0; i < sourceSize; ++i)
@@ -323,14 +330,14 @@ ALWAYS_INLINE void copyArrayElements(T* buffer, unsigned offset, U* source, unsi
             else if constexpr (std::is_same_v<T, double>)
                 memcpy(buffer + offset, source + sourceOffset, sizeof(double) * sourceSize);
             else
-                gcSafeMemcpy(buffer + offset, source + sourceOffset, sizeof(JSValue) * sourceSize);
+                gcSafeMemcpy(buffer + offset, source + sourceOffset, sizeof(T) * sourceSize);
             return;
         } else {
             for (unsigned i = 0; i < sourceSize; ++i) {
-                JSValue value = source[i + sourceOffset].get();
-                if (!value)
-                    value = jsUndefined();
-                buffer[i + offset].setWithoutWriteBarrier(value);
+                T element = source[i + sourceOffset];
+                if (!element)
+                    element.setWithoutWriteBarrier(jsUndefined());
+                buffer[i + offset] = element;
             }
         }
     } else if constexpr (std::is_same_v<T, double>) {
@@ -343,8 +350,12 @@ ALWAYS_INLINE void copyArrayElements(T* buffer, unsigned offset, U* source, unsi
             else
                 buffer[i + offset] = PNaN;
         }
+    } else if constexpr (!std::is_same_v<U, double>) {
+        for (unsigned i = 0; i < sourceSize; ++i) {
+            JSValue value = source[i + sourceOffset].get();
+            buffer[i + offset].setWithoutWriteBarrier(fillMode == ArrayFillMode::Undefined && !value ? jsUndefined() : value);
+        }
     } else {
-        static_assert(std::is_same_v<U, double>);
         for (unsigned i = 0; i < sourceSize; ++i) {
             double value = source[i + sourceOffset];
             if (value == value)
@@ -357,6 +368,47 @@ ALWAYS_INLINE void copyArrayElements(T* buffer, unsigned offset, U* source, unsi
             }
         }
     }
+}
+
+// The caller runs the write barrier for cells.
+ALWAYS_INLINE void copyValuesToElements(VM& vm, const JSCell* owner, HeapSlot* elements, std::span<const EncodedJSValue> values)
+{
+#if ENABLE(COMPRESSED_HEAP)
+    if (hasInt32(owner->indexingType())) {
+        for (size_t i = 0; i < values.size(); ++i)
+            asInt32Slots(elements)[i].setWithoutWriteBarrier(JSValue::decode(values[i]));
+        return;
+    }
+    for (size_t i = 0; i < values.size(); ++i) {
+        auto bits = HeapSlot::tryCompress(JSValue::decode(values[i]));
+        elements[i] = std::bit_cast<HeapSlot>(bits ? *bits : vm.heap.numberBoxSpace().allocate(values[i], owner));
+    }
+#else
+    UNUSED_PARAM(vm);
+    if (hasInt32(owner->indexingType()))
+        memcpy(elements, std::bit_cast<const HeapSlot*>(values.data()), values.size_bytes());
+    else
+        gcSafeMemcpy(elements, std::bit_cast<const HeapSlot*>(values.data()), values.size_bytes());
+#endif
+}
+
+// Compares bits: the value is an int32 if the elements are of Int32Shape, and no number otherwise.
+template<bool isReverse = false>
+ALWAYS_INLINE const HeapSlot* findElement(const HeapSlot* elements, EncodedJSValue value, size_t length)
+{
+#if ENABLE(COMPRESSED_HEAP)
+    uint32_t bits = static_cast<uint32_t>(value);
+    if (JSValue::decode(value).isNumber()) {
+        if (!fitsInt32Shape(JSValue::decode(value)))
+            return nullptr;
+        bits ^= CompressedHeap::int32Hole;
+    }
+    auto* data = std::bit_cast<const uint32_t*>(elements);
+    return std::bit_cast<const HeapSlot*>(isReverse ? WTF::reverseFind32(data, bits, length) : WTF::find32(data, bits, length));
+#else
+    auto* data = std::bit_cast<const uint64_t*>(elements);
+    return std::bit_cast<const HeapSlot*>(isReverse ? WTF::reverseFind64(data, value, length) : WTF::find64(data, value, length));
+#endif
 }
 
 JSArray* asArray(JSValue);
@@ -391,7 +443,7 @@ template<ArrayFillMode fillMode>
 JSArray* tryCloneArrayFromFast(JSGlobalObject*, JSValue arrayValue);
 
 ALWAYS_INLINE bool isHole(double value);
-ALWAYS_INLINE bool isHole(const WriteBarrier<Unknown>& value);
+ALWAYS_INLINE bool isHole(const HeapSlot& value);
 template<typename T>
 ALWAYS_INLINE bool containsHole(const T* data, unsigned length);
 

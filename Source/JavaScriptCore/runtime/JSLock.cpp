@@ -124,6 +124,9 @@ void JSLock::didAcquireLock()
     auto& thread = Thread::currentSingleton();
     ASSERT(!m_entryAtomStringTable);
     m_entryAtomStringTable = thread.setCurrentAtomStringTable(m_vm->atomStringTable());
+#if ENABLE(COMPRESSED_HEAP)
+    m_entryNumberBoxSpace = NumberBoxSpace::setCurrent(&m_vm->heap.numberBoxSpace());
+#endif
     ASSERT(m_entryAtomStringTable);
 
     m_vm->setLastStackTop(thread);
@@ -327,6 +330,9 @@ void JSLock::willReleaseLock()
 
     if (m_entryAtomStringTable) {
         Thread::currentSingleton().setCurrentAtomStringTable(m_entryAtomStringTable);
+#if ENABLE(COMPRESSED_HEAP)
+        NumberBoxSpace::setCurrent(m_entryNumberBoxSpace);
+#endif
         m_entryAtomStringTable = nullptr;
     }
 }

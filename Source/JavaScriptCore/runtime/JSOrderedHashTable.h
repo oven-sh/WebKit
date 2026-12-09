@@ -84,7 +84,7 @@ public:
         return storage && Helper::isCompact(*storage);
     }
 
-    ALWAYS_INLINE JSValue* getKeySlot(JSGlobalObject* globalObject, JSValue key, uint32_t hash)
+    ALWAYS_INLINE HeapSlot* getKeySlot(JSGlobalObject* globalObject, JSValue key, uint32_t hash)
     {
         if (m_storage)
             return Helper::find(globalObject, storageRef(), key, hash).entryKeySlot;

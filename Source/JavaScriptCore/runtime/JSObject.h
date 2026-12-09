@@ -468,7 +468,7 @@ public:
         // Access m_butterfly field of JSObjectWithButterfly regardless of whether this object is a derived class of JSObjectWithButterfly.
         // This is safe as atom of GC heap allocation is 16 bytes, thus the butterfly field, offset from 8 byte, is always accessible.
         // We intentionally load it regardless to make this function branchless. This is critical to keep this fast while we have butterfly-less objects.
-        auto* b = *std::bit_cast<Butterfly**>(std::bit_cast<char*>(this) + butterflyOffset());
+        Butterfly* b = *std::bit_cast<HeapPtr<Butterfly>*>(std::bit_cast<char*>(this) + butterflyOffset());
         if (objectTypesWithoutButterfly.contains(type())) [[unlikely]]
             b = nullptr;
         return b;
@@ -477,14 +477,14 @@ public:
     ConstPropertyStorage outOfLineStorage() const { return butterfly()->propertyStorage(); }
     PropertyStorage outOfLineStorage() { return butterfly()->propertyStorage(); }
 
-    ALWAYS_INLINE const WriteBarrierBase<Unknown>* locationForOffset(PropertyOffset offset) const
+    ALWAYS_INLINE const HeapSlotBase* locationForOffset(PropertyOffset offset) const
     {
         if (isInlineOffset(offset))
             return &inlineStorage()[offsetInInlineStorage(offset)];
         return &outOfLineStorage()[offsetInOutOfLineStorage(offset)];
     }
 
-    ALWAYS_INLINE WriteBarrierBase<Unknown>* locationForOffset(PropertyOffset offset)
+    ALWAYS_INLINE HeapSlotBase* locationForOffset(PropertyOffset offset)
     {
         if (isInlineOffset(offset))
             return &inlineStorage()[offsetInInlineStorage(offset)];
@@ -729,10 +729,10 @@ protected:
 
     // Returns reference to butterfly field storage. Only valid for objects that have butterfly storage
     // (JSObjectWithButterfly subclasses). Used by JSObject methods that manipulate butterfly storage.
-    ALWAYS_INLINE AuxiliaryBarrier<Butterfly*>& butterflyRef()
+    ALWAYS_INLINE AuxiliaryBarrier<HeapPtr<Butterfly>>& butterflyRef()
     {
         ASSERT(!objectTypesWithoutButterfly.contains(type()));
-        return *std::bit_cast<AuxiliaryBarrier<Butterfly*>*>(std::bit_cast<char*>(this) + butterflyOffset());
+        return *std::bit_cast<AuxiliaryBarrier<HeapPtr<Butterfly>>*>(std::bit_cast<char*>(this) + butterflyOffset());
     }
 
     JSObject(CreatingWellDefinedBuiltinCellTag, StructureID structureID, int32_t blob)
@@ -849,7 +849,10 @@ private:
     void isObject();
     void isString();
         
-    Butterfly* createInitialIndexedStorage(VM&, unsigned length);
+    Butterfly* createInitialIndexedStorage(VM&, unsigned length, IndexingType shape);
+#if ENABLE(COMPRESSED_HEAP)
+    void reallocateAsDoubleShape(VM&);
+#endif
         
     ArrayStorage* enterDictionaryIndexingModeWhenArrayStorageAlreadyExists(VM&, ArrayStorage*);
         
@@ -916,7 +919,14 @@ public:
     Butterfly* butterfly() LIFETIME_BOUND { return m_butterfly.get(); }
     Dependency fencedButterfly(Butterfly*& butterfly)
     {
+#if ENABLE(COMPRESSED_HEAP)
+        HeapPtr<Butterfly> compressed;
+        Dependency dependency = Dependency::loadAndFence(static_cast<uint32_t*>(butterflyAddress()), *std::bit_cast<uint32_t*>(&compressed));
+        butterfly = compressed;
+        return dependency;
+#else
         return Dependency::loadAndFence(static_cast<Butterfly**>(butterflyAddress()), butterfly);
+#endif
     }
 
     ConstPropertyStorage outOfLineStorage() const { return m_butterfly->propertyStorage(); }
@@ -946,7 +956,7 @@ protected:
     }
 
 private:
-    AuxiliaryBarrier<Butterfly*> m_butterfly;
+    AuxiliaryBarrier<HeapPtr<Butterfly>> m_butterfly;
 #if CPU(ADDRESS32)
     unsigned m_32BitPadding;
 #endif
@@ -997,7 +1007,7 @@ public:
 
     static size_t allocationSize(Checked<size_t> inlineCapacity)
     {
-        return sizeof(JSObjectWithButterfly) + inlineCapacity * sizeof(WriteBarrierBase<Unknown>);
+        return sizeof(JSObjectWithButterfly) + inlineCapacity * sizeof(HeapSlotBase);
     }
 
     static inline constexpr TypeInfo typeInfo() { return TypeInfo(FinalObjectType, StructureFlags); }
@@ -1007,17 +1017,17 @@ public:
         return TypeInfoBlob::typeInfoBlob(defaultIndexingType, typeInfo().type(), typeInfo().inlineTypeFlags());
     }
 
-    static constexpr unsigned defaultSizeInBytes = 64;
-    static constexpr unsigned defaultInlineCapacity = (defaultSizeInBytes - sizeof(JSObjectWithButterfly)) / sizeof(WriteBarrier<Unknown>);
+    static constexpr unsigned defaultSizeInBytes = isHeapCompressed ? 48 : 64;
+    static constexpr unsigned defaultInlineCapacity = (defaultSizeInBytes - sizeof(JSObjectWithButterfly)) / sizeof(HeapSlot);
     static_assert(defaultInlineCapacity < firstOutOfLineOffset);
 
-    static constexpr unsigned maxSizeInBytes = 512;
-    static constexpr unsigned maxInlineCapacity = (maxSizeInBytes - sizeof(JSObjectWithButterfly)) / sizeof(WriteBarrier<Unknown>);
+    static constexpr unsigned maxSizeInBytes = isHeapCompressed ? 256 : 512;
+    static constexpr unsigned maxInlineCapacity = (maxSizeInBytes - sizeof(JSObjectWithButterfly)) / sizeof(HeapSlot);
     static_assert(maxInlineCapacity < firstOutOfLineOffset);
 
     static JSFinalObject* create(VM&, Structure*);
     static JSFinalObject* createWithButterfly(VM&, Structure*, Butterfly*);
-    static JSFinalObject* createWithButterflyCopyingInlineStorage(VM&, Structure*, Butterfly*, const WriteBarrierBase<Unknown>* inlineStorageSource);
+    static JSFinalObject* createWithButterflyCopyingInlineStorage(VM&, Structure*, Butterfly*, const HeapSlotBase* inlineStorageSource);
     inline static Structure* createStructure(VM&, JSGlobalObject*, JSValue, unsigned);
 
     static JSFinalObject* createDefaultEmptyObject(JSGlobalObject*);
@@ -1034,24 +1044,25 @@ private:
         : JSObjectWithButterfly(vm, structure, butterfly)
     {
         // We do not need to use gcSafeMemcpy since this object is not exposed yet.
-        memset(inlineStorageUnsafe(), 0, inlineCapacity * sizeof(EncodedJSValue));
+        memset(inlineStorageUnsafe(), 0, inlineCapacity * sizeof(HeapSlot));
     }
 
     // Initializes the inline storage by copying from |inlineStorageSource| instead of zero-filling.
-    explicit JSFinalObject(VM& vm, Structure* structure, Butterfly* butterfly, size_t inlineCapacity, const WriteBarrierBase<Unknown>* inlineStorageSource)
+    explicit JSFinalObject(VM& vm, Structure* structure, Butterfly* butterfly, size_t inlineCapacity, const HeapSlotBase* inlineStorageSource)
         : JSObjectWithButterfly(vm, structure, butterfly)
     {
-        auto* destination = reinterpret_cast<EncodedJSValue*>(inlineStorageUnsafe());
-        auto* source = reinterpret_cast<const EncodedJSValue*>(inlineStorageSource);
+        auto* destination = reinterpret_cast<HeapSlotBits*>(inlineStorageUnsafe());
+        auto* source = reinterpret_cast<const HeapSlotBits*>(inlineStorageSource);
         for (size_t i = 0; i < inlineCapacity; ++i)
             destination[i] = source[i];
+        unshareBoxes(vm, this, inlineStorageUnsafe(), inlineCapacity);
     }
 
     explicit JSFinalObject(CreatingWellDefinedBuiltinCellTag, StructureID structureID)
         : JSObjectWithButterfly(CreatingWellDefinedBuiltinCell, structureID, defaultTypeInfoBlob())
     {
         // We do not need to use gcSafeMemcpy since this object is not exposed yet.
-        memset(inlineStorageUnsafe(), 0, defaultInlineCapacity * sizeof(EncodedJSValue));
+        memset(inlineStorageUnsafe(), 0, defaultInlineCapacity * sizeof(HeapSlot));
      }
 
 #if ASSERT_ENABLED
@@ -1077,7 +1088,7 @@ inline JSFinalObject* JSFinalObject::createWithButterfly(VM& vm, Structure* stru
     return finalObject;
 }
 
-inline JSFinalObject* JSFinalObject::createWithButterflyCopyingInlineStorage(VM& vm, Structure* structure, Butterfly* butterfly, const WriteBarrierBase<Unknown>* inlineStorageSource)
+inline JSFinalObject* JSFinalObject::createWithButterflyCopyingInlineStorage(VM& vm, Structure* structure, Butterfly* butterfly, const HeapSlotBase* inlineStorageSource)
 {
     size_t inlineCapacity = structure->inlineCapacity();
     JSFinalObject* finalObject = new (NotNull, allocateCell<JSFinalObject>(vm, allocationSize(inlineCapacity))) JSFinalObject(vm, structure, butterfly, inlineCapacity, inlineStorageSource);
@@ -1358,15 +1369,15 @@ inline int indexRelativeToBase(PropertyOffset offset)
 {
     if (isOutOfLineOffset(offset))
         return offsetInOutOfLineStorage(offset) + Butterfly::indexOfPropertyStorage();
-    static_assert(!(JSObject::offsetOfInlineStorage() % sizeof(EncodedJSValue)));
-    return JSObject::offsetOfInlineStorage() / sizeof(EncodedJSValue) + offsetInInlineStorage(offset);
+    static_assert(!(JSObject::offsetOfInlineStorage() % sizeof(HeapSlot)));
+    return JSObject::offsetOfInlineStorage() / sizeof(HeapSlot) + offsetInInlineStorage(offset);
 }
 
 inline int offsetRelativeToBase(PropertyOffset offset)
 {
     if (isOutOfLineOffset(offset))
-        return offsetInOutOfLineStorage(offset) * sizeof(EncodedJSValue) + Butterfly::offsetOfPropertyStorage();
-    return JSObject::offsetOfInlineStorage() + offsetInInlineStorage(offset) * sizeof(EncodedJSValue);
+        return offsetInOutOfLineStorage(offset) * sizeof(HeapSlot) + Butterfly::offsetOfPropertyStorage();
+    return JSObject::offsetOfInlineStorage() + offsetInInlineStorage(offset) * sizeof(HeapSlot);
 }
 
 // Returns the maximum offset (away from zero) a load instruction will encode.
@@ -1376,7 +1387,7 @@ inline size_t maxOffsetRelativeToBase(PropertyOffset offset)
     return static_cast<size_t>(addressOffset);
 }
 
-static_assert(!(sizeof(JSObjectWithButterfly) % sizeof(WriteBarrierBase<Unknown>)), "JSObject inline storage has correct alignment");
+static_assert(!(sizeof(JSObjectWithButterfly) % sizeof(HeapSlotBase)), "JSObject inline storage has correct alignment");
 static_assert(sizeof(JSObject) == sizeof(JSCell), "JSObject should be the same size as JSCell (no butterfly)");
 static_assert(JSObject::butterflyOffset() == sizeof(JSObject), "butterfly offset must be right after JSObject");
 

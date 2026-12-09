@@ -87,11 +87,12 @@ void JIT::emit_op_get_by_val(const JSInstruction* currentInstruction)
         sub32(TrustedImm32(Int32Shape), scratch1GPR);
         static_assert(ContiguousShape - Int32Shape == 4);
         notInlineAccess.append(branchTest32(NonZero, scratch1GPR, TrustedImm32(~4)));
-        loadPtr(Address(baseGPR, JSObject::butterflyOffset()), scratch1GPR);
+        loadHeapPtr(Address(baseGPR, JSObject::butterflyOffset()), scratch1GPR);
         zeroExtend32ToWord(propertyGPR, scratch2GPR);
         notInlineAccess.append(branch32(AboveOrEqual, scratch2GPR, Address(scratch1GPR, Butterfly::offsetOfPublicLength())));
-        load64(BaseIndex(scratch1GPR, scratch2GPR, TimesEight), scratch2GPR);
+        loadSlotBits(BaseIndex(scratch1GPR, scratch2GPR, ScaleSlot), scratch2GPR);
         notInlineAccess.append(branchIfEmpty(scratch2GPR));
+        decompressInt32OrContiguousElement(baseGPR, scratch2GPR);
         move(scratch2GPR, resultGPR);
         inlineAccessDone = jump();
         notInlineAccess.link(this);
@@ -907,18 +908,18 @@ void JIT::emit_op_resolve_scope(const JSInstruction* currentInstruction)
         unsigned localScopeDepth = bytecode.metadata(m_profiledCodeBlock).m_localScopeDepth;
         if (localScopeDepth < 8) {
             for (unsigned index = 0; index < localScopeDepth; ++index)
-                loadPtr(Address(returnValueGPR, JSScope::offsetOfNext()), returnValueGPR);
+                loadHeapPtr(Address(returnValueGPR, JSScope::offsetOfNext()), returnValueGPR);
         } else {
             ASSERT(localScopeDepth >= 8);
             load32FromMetadata(bytecode, Metadata::offsetOfLocalScopeDepth(), scratch1GPR);
             auto loop = label();
-            loadPtr(Address(returnValueGPR, JSScope::offsetOfNext()), returnValueGPR);
+            loadHeapPtr(Address(returnValueGPR, JSScope::offsetOfNext()), returnValueGPR);
             branchSub32(NonZero, scratch1GPR, TrustedImm32(1), scratch1GPR).linkTo(loop, this);
         }
         if (profiledResolveType == ModuleVar) {
             // That is the importing module environment; its import slot holds the exporting one (empty until filled: the slow case fills it).
             unsigned moduleImportSlot = bytecode.metadata(m_profiledCodeBlock).m_moduleImportSlot;
-            loadPtr(Address(returnValueGPR, JSLexicalEnvironment::offsetOfVariables() + moduleImportSlot * sizeof(WriteBarrier<Unknown>)), returnValueGPR);
+            loadHeapPtr(Address(returnValueGPR, JSLexicalEnvironment::offsetOfVariables() + moduleImportSlot * sizeof(HeapSlot)), returnValueGPR);
             addSlowCase(branchIfEmpty(returnValueGPR));
         }
     } else {
@@ -1066,7 +1067,7 @@ MacroAssemblerCodeRef<JITThunkPtrTag> JIT::generateOpResolveScopeThunk(VM& vm)
 
         Label loop = jit.label();
         Jump done = jit.branchTest32(Zero, scratch1GPR);
-        jit.loadPtr(Address(returnValueGPR, JSScope::offsetOfNext()), returnValueGPR);
+        jit.loadHeapPtr(Address(returnValueGPR, JSScope::offsetOfNext()), returnValueGPR);
         jit.sub32(TrustedImm32(1), scratch1GPR);
         jit.jump().linkTo(loop, &jit);
         done.link(&jit);
@@ -1221,13 +1222,13 @@ void JIT::emit_op_get_from_scope(const JSInstruction* currentInstruction)
     if (profiledResolveType == ClosureVar) {
         emitGetVirtualRegister(scope, scopeGPR);
         loadPtrFromMetadata(bytecode, Metadata::offsetOfOperand(), scratch1GPR);
-        loadValue(BaseIndex(scopeGPR, scratch1GPR, TimesEight, JSLexicalEnvironment::offsetOfVariables()), returnValueGPR);
+        loadSlot(BaseIndex(scopeGPR, scratch1GPR, ScaleSlot, JSLexicalEnvironment::offsetOfVariables()), returnValueGPR);
     } else if (profiledResolveType == LazyClosureVar) {
         // No resolve type check, as for ClosureVar: the other CodeBlocks of this UnlinkedCodeBlock link this
         // instruction as LazyClosureVar or ClosureVar (see CodeBlock::finishCreation), and this is right for both.
         emitGetVirtualRegister(scope, scopeGPR);
         loadPtrFromMetadata(bytecode, Metadata::offsetOfOperand(), scratch1GPR);
-        loadValue(BaseIndex(scopeGPR, scratch1GPR, TimesEight, JSLexicalEnvironment::offsetOfVariables()), returnValueGPR);
+        loadSlot(BaseIndex(scopeGPR, scratch1GPR, ScaleSlot, JSLexicalEnvironment::offsetOfVariables()), returnValueGPR);
         addSlowCase(branchIfEmpty(returnValueGPR));
     } else {
         if (profiledResolveType != GlobalVar && profiledResolveType != GlobalLexicalVar)
@@ -1256,9 +1257,9 @@ void JIT::emit_op_get_from_scope(const JSInstruction* currentInstruction)
             load32(structureIDAddress, scratch1GPR);
             addSlowCase(branch32(NotEqual, Address(scopeGPR, JSCell::structureIDOffset()), scratch1GPR));
             loadPtr(operandAddress, scratch1GPR);
-            loadPtr(Address(scopeGPR, JSObject::butterflyOffset()), scopeGPR);
+            loadHeapPtr(Address(scopeGPR, JSObject::butterflyOffset()), scopeGPR);
             negPtr(scratch1GPR);
-            loadValue(BaseIndex(scopeGPR, scratch1GPR, TimesEight, (firstOutOfLineOffset - 2) * sizeof(EncodedJSValue)), returnValueGPR);
+            loadSlot(BaseIndex(scopeGPR, scratch1GPR, ScaleSlot, outOfLineIndexBias * sizeof(HeapSlot)), returnValueGPR);
             break;
         }
         case GlobalVar: {
@@ -1396,9 +1397,9 @@ MacroAssemblerCodeRef<JITThunkPtrTag> JIT::generateOpGetFromScopeThunk(VM& vm)
                 isOutOfLine.link(&jit);
             }
 
-            jit.loadPtr(Address(scopeGPR, JSObject::butterflyOffset()), scopeGPR);
+            jit.loadHeapPtr(Address(scopeGPR, JSObject::butterflyOffset()), scopeGPR);
             jit.negPtr(scratch1GPR);
-            jit.loadValue(BaseIndex(scopeGPR, scratch1GPR, TimesEight, (firstOutOfLineOffset - 2) * sizeof(EncodedJSValue)), returnValueGPR);
+            jit.loadSlot(BaseIndex(scopeGPR, scratch1GPR, ScaleSlot, outOfLineIndexBias * sizeof(HeapSlot)), returnValueGPR);
             break;
         }
         case GlobalVar:
@@ -1415,7 +1416,7 @@ MacroAssemblerCodeRef<JITThunkPtrTag> JIT::generateOpGetFromScopeThunk(VM& vm)
         case ClosureVarWithVarInjectionChecks:
             doVarInjectionCheck(needsVarInjectionChecks(resolveType));
             jit.loadPtr(Address(metadataGPR,  Metadata::offsetOfOperand()), scratch1GPR);
-            jit.loadValue(BaseIndex(scopeGPR, scratch1GPR, TimesEight, JSLexicalEnvironment::offsetOfVariables()), returnValueGPR);
+            jit.loadSlot(BaseIndex(scopeGPR, scratch1GPR, ScaleSlot, JSLexicalEnvironment::offsetOfVariables()), returnValueGPR);
             break;
         case Dynamic:
         case LazyClosureVar:
@@ -1569,10 +1570,10 @@ void JIT::emit_op_put_to_scope(const JSInstruction* currentInstruction)
                 return branchPtr(Equal, scopeGPR, scratch2GPR);
             });
 
-            loadPtr(Address(scopeGPR, JSObject::butterflyOffset()), scratch2GPR);
+            loadHeapPtr(Address(scopeGPR, JSObject::butterflyOffset()), scratch2GPR);
             loadPtr(operandAddress, scratch1GPR);
             negPtr(scratch1GPR);
-            storeValue(valueGPR, BaseIndex(scratch2GPR, scratch1GPR, TimesEight, (firstOutOfLineOffset - 2) * sizeof(EncodedJSValue)));
+            replaceSlot(valueGPR, BaseIndex(scratch2GPR, scratch1GPR, ScaleSlot, outOfLineIndexBias * sizeof(HeapSlot)), scopeGPR);
             emitWriteBarrier(scope, value, ShouldFilterValue);
             break;
         }
@@ -1614,7 +1615,7 @@ void JIT::emit_op_put_to_scope(const JSInstruction* currentInstruction)
 
             loadPairPtr(watchpointSetAddress, regT3, regT2);
             emitNotifyWriteWatchpoint(regT3);
-            storeValue(regT0, BaseIndex(regT1, regT2, TimesEight, JSLexicalEnvironment::offsetOfVariables()));
+            replaceSlot(regT0, BaseIndex(regT1, regT2, ScaleSlot, JSLexicalEnvironment::offsetOfVariables()), regT1);
 
             emitWriteBarrier(scope, value, ShouldFilterValue);
             break;
@@ -2032,7 +2033,7 @@ void JIT::emit_op_enumerator_get_by_val(const JSInstruction* currentInstruction)
     // If index is less than the enumerator's cached inline storage, then it's an inline access
     Jump outOfLineAccess = branch32(AboveOrEqual, scratch2GPR, Address(scratch1GPR, JSPropertyNameEnumerator::cachedInlineCapacityOffset()));
     signExtend32ToPtr(scratch2GPR, scratch2GPR);
-    load64(BaseIndex(baseGPR, scratch2GPR, TimesEight, JSObject::offsetOfInlineStorage()), resultGPR);
+    loadSlot(BaseIndex(baseGPR, scratch2GPR, ScaleSlot, JSObject::offsetOfInlineStorage()), resultGPR);
     doneCases.append(jump());
 
     // Otherwise it's out of line
@@ -2040,9 +2041,9 @@ void JIT::emit_op_enumerator_get_by_val(const JSInstruction* currentInstruction)
     sub32(Address(scratch1GPR, JSPropertyNameEnumerator::cachedInlineCapacityOffset()), scratch2GPR);
     neg32(scratch2GPR);
     signExtend32ToPtr(scratch2GPR, scratch2GPR);
-    loadPtr(Address(baseGPR, JSObject::butterflyOffset()), scratch1GPR);
-    constexpr intptr_t offsetOfFirstProperty = offsetInButterfly(firstOutOfLineOffset) * static_cast<intptr_t>(sizeof(EncodedJSValue));
-    load64(BaseIndex(scratch1GPR, scratch2GPR, TimesEight, offsetOfFirstProperty), resultGPR);
+    loadHeapPtr(Address(baseGPR, JSObject::butterflyOffset()), scratch1GPR);
+    constexpr intptr_t offsetOfFirstProperty = offsetInButterfly(firstOutOfLineOffset) * static_cast<intptr_t>(sizeof(HeapSlot));
+    loadSlot(BaseIndex(scratch1GPR, scratch2GPR, ScaleSlot, offsetOfFirstProperty), resultGPR);
     doneCases.append(jump());
 
     structureMismatch.link(this);
@@ -2127,7 +2128,7 @@ void JIT::emit_op_enumerator_put_by_val(const JSInstruction* currentInstruction)
     // If index is less than the enumerator's cached inline storage, then it's an inline access
     Jump outOfLineAccess = branch32(AboveOrEqual, scratch2GPR, Address(scratch1GPR, JSPropertyNameEnumerator::cachedInlineCapacityOffset()));
     signExtend32ToPtr(scratch2GPR, scratch2GPR);
-    store64(valueGPR, BaseIndex(baseGPR, scratch2GPR, TimesEight, JSObject::offsetOfInlineStorage()));
+    replaceSlot(valueGPR, BaseIndex(baseGPR, scratch2GPR, ScaleSlot, JSObject::offsetOfInlineStorage()), baseGPR);
     doneCases.append(jump());
 
     // Otherwise it's out of line
@@ -2135,9 +2136,9 @@ void JIT::emit_op_enumerator_put_by_val(const JSInstruction* currentInstruction)
     sub32(Address(scratch1GPR, JSPropertyNameEnumerator::cachedInlineCapacityOffset()), scratch2GPR);
     neg32(scratch2GPR);
     signExtend32ToPtr(scratch2GPR, scratch2GPR);
-    constexpr intptr_t offsetOfFirstProperty = offsetInButterfly(firstOutOfLineOffset) * static_cast<intptr_t>(sizeof(EncodedJSValue));
-    loadPtr(Address(baseGPR, JSObject::butterflyOffset()), scratch1GPR);
-    store64(valueGPR, BaseIndex(scratch1GPR, scratch2GPR, TimesEight, offsetOfFirstProperty));
+    constexpr intptr_t offsetOfFirstProperty = offsetInButterfly(firstOutOfLineOffset) * static_cast<intptr_t>(sizeof(HeapSlot));
+    loadHeapPtr(Address(baseGPR, JSObject::butterflyOffset()), scratch1GPR);
+    replaceSlot(valueGPR, BaseIndex(scratch1GPR, scratch2GPR, ScaleSlot, offsetOfFirstProperty), baseGPR);
     doneCases.append(jump());
 
     structureMismatch.link(this);

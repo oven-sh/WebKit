@@ -326,7 +326,7 @@ static bool isKnownToLackName(JSCellButterfly* token, uint32_t field, JSObject* 
     JSValue places = token->get(ClassToken::structuresWithoutNamesSlot);
     if (!places)
         return false;
-    const WriteBarrier<Unknown>* place = uncheckedDowncast<JSCellButterfly>(places.asCell())->toButterfly()->contiguous().data() + placeOfStructureWithoutName(object->structureID(), field);
+    const HeapSlot* place = uncheckedDowncast<JSCellButterfly>(places.asCell())->toButterfly()->contiguous().data() + placeOfStructureWithoutName(object->structureID(), field);
     return place[0].get() == JSValue(object->structure()) && place[1].get() == jsNumber(field);
 }
 

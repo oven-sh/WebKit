@@ -900,6 +900,7 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     heap/CollectorPhase.h
     heap/CompleteSubspace.h
     heap/CompleteSubspaceInlines.h
+    heap/CompressedHeap.h
     heap/ConservativeRoots.h
     heap/ConstraintConcurrency.h
     heap/ConstraintParallelism.h
@@ -1398,6 +1399,7 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     runtime/HasOwnPropertyCacheInlines.h
     runtime/HashMapHelper.h
     runtime/ISO8601.h
+    runtime/HeapSlot.h
     runtime/Identifier.h
     runtime/IdentifierInlines.h
     runtime/ImplementationVisibility.h

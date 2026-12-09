@@ -53,10 +53,10 @@ inline JSArray* JSArray::tryCreate(VM& vm, Structure* structure, unsigned initia
         if (vectorLengthHint > MAX_STORAGE_VECTOR_LENGTH) [[unlikely]]
             return nullptr;
 
-        unsigned vectorLength = Butterfly::optimalContiguousVectorLength(outOfLineStorage, vectorLengthHint);
+        unsigned vectorLength = Butterfly::optimalContiguousVectorLength(indexingType, outOfLineStorage, vectorLengthHint);
         void* temp = vm.auxiliarySpace().allocate(
             vm,
-            Butterfly::totalSize(0, outOfLineStorage, true, vectorLength * sizeof(EncodedJSValue)),
+            Butterfly::totalSize(0, outOfLineStorage, true, vectorLength * elementSizeFor(indexingType)),
             nullptr, AllocationFailureMode::ReturnNull);
         if (!temp)
             return nullptr;
@@ -265,7 +265,7 @@ ALWAYS_INLINE void JSArray::pushInline(JSGlobalObject* globalObject, JSValue val
     }
 
     case ArrayWithInt32: {
-        if (!value.isInt32()) {
+        if (!fitsInt32Shape(value)) {
             convertInt32ForValue(vm, value);
             scope.release();
             push(globalObject, value);
@@ -422,7 +422,7 @@ ALWAYS_INLINE bool containsHole(const T* data, unsigned length)
     if constexpr (std::is_same_v<T, double>)
         return WTF::findNaN(data, length);
     else
-        return WTF::find64(std::bit_cast<const uint64_t*>(data), JSValue::encode(JSValue()), length);
+        return findElement(std::bit_cast<const HeapSlot*>(data), JSValue::encode(JSValue()), length);
 }
 
 } // namespace JSC

@@ -28,7 +28,7 @@ static_assert(widthOf(hiddenReferenceRepresentation(false)) == sizeof(uint32_t) 
 static_assert(representsAbsentAsZero(hiddenReferenceRepresentation(false)) && representsAbsentAsZero(hiddenReferenceRepresentation(true)));
 static_assert(sizeof(StructureID) == sizeof(uint32_t) && sizeof(WriteBarrierStructureID) == sizeof(StructureID));
 static_assert(std::is_same_v<decltype(std::declval<const CompiledStructure&>().extraPropertiesCellSize()), uint16_t>);
-static_assert(-Slot::wordIndexFor(firstOutOfLineOffset) - 2 == 0 && -Slot::wordIndexFor(firstOutOfLineOffset + 4) - 2 == 4);
+STATIC_ASSERT_UNCOMPRESSED_LAYOUT(-Slot::wordIndexFor(firstOutOfLineOffset) - 2 == 0 && -Slot::wordIndexFor(firstOutOfLineOffset + 4) - 2 == 4);
 
 static constexpr int32_t maxCapacityDoubledWithoutCall = 32;
 static_assert(2 * maxCapacityDoubledWithoutCall * sizeof(EncodedJSValue) <= MarkedSpace::largeCutoff);

@@ -153,7 +153,12 @@ const SeenMultipleCalleeObjects = 1
 # 32-bit, two on 64-bit), so derive it from C++ rather than the value representation.
 const CallFrameHeaderSlots = constexpr (CallFrame::headerSizeInRegisters)
 
-const JSLexicalEnvironment_variables = (sizeof JSLexicalEnvironment + SlotSize - 1) & ~(SlotSize - 1)
+if COMPRESSED_HEAP
+    const HeapSlotSize = 4
+else
+    const HeapSlotSize = 8
+end
+const JSLexicalEnvironment_variables = (sizeof JSLexicalEnvironment + HeapSlotSize - 1) & ~(HeapSlotSize - 1)
 const DirectArguments_storage = (sizeof DirectArguments + SlotSize - 1) & ~(SlotSize - 1)
 const JSInternalFieldObjectImpl_internalFields = JSInternalFieldObjectImpl::m_internalFields
 
@@ -673,6 +678,7 @@ const HashFlags8BitBuffer = constexpr StringImpl::s_hashFlag8BitBuffer
 
 # Copied from PropertyOffset.h
 const firstOutOfLineOffset = constexpr firstOutOfLineOffset
+const outOfLineIndexBias = constexpr outOfLineIndexBias
 const knownPolyProtoOffset = constexpr knownPolyProtoOffset
 
 # ResolveType

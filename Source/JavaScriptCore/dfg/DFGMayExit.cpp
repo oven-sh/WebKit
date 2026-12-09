@@ -40,6 +40,9 @@ namespace {
 template<typename StateType>
 ExitMode mayExitImpl(Graph& graph, Node* node, StateType& state)
 {
+    if (isHeapCompressed && (node->flags() & NodeSlotSpeculationMask))
+        return Exits;
+
     ExitMode result = DoesNotExit;
     
     switch (node->op()) {

@@ -251,7 +251,7 @@ static NEVER_INLINE void copyKeysFromCompactStorage(VM& vm, JSCell& storage, JSC
 {
     unsigned length = result->length();
     unsigned index = 0;
-    WriteBarrier<Unknown>* copies = result->toButterfly()->contiguous().data();
+    HeapSlot* copies = result->toButterfly()->contiguous().data();
     AOT::CompactTable::forEachInColumn(vm, &storage, 0, true, [&](JSValue key) ALWAYS_INLINE_LAMBDA {
         RELEASE_ASSERT(index < length);
         copies[index++].setWithoutWriteBarrier(key);
@@ -351,7 +351,7 @@ JSCellButterfly* JSCellButterfly::tryCreateFromArgList(VM& vm, ArgList argList)
     JSCellButterfly* result = JSCellButterfly::tryCreate(vm, vm.cellButterflyStructure(CopyOnWriteArrayWithContiguous), argList.size());
     if (!result) [[unlikely]]
         return nullptr;
-    gcSafeMemcpy(std::bit_cast<EncodedJSValue*>(result->toButterfly()->contiguous().data()), argList.data(), argList.size() * sizeof(EncodedJSValue));
+    copyValuesToElements(vm, result, result->toButterfly()->contiguous().data(), { argList.data(), argList.size() });
     vm.writeBarrier(result);
     return result;
 }

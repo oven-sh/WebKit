@@ -90,7 +90,7 @@ private:
     bool m_leavesAtOnce { false };
 };
 static_assert(sizeof(Generator) == 32);
-static_assert(Generator::offsetOfSavedFrame() == sizeof(JSObjectWithButterfly) && Generator::offsetOfState() == Generator::offsetOfSavedFrame() + 8);
+STATIC_ASSERT_UNCOMPRESSED_LAYOUT(Generator::offsetOfSavedFrame() == sizeof(JSObjectWithButterfly) && Generator::offsetOfState() == Generator::offsetOfSavedFrame() + 8);
 static_assert(Generator::offsetOfHasOtherPrototype() == Generator::offsetOfState() + 4 && Generator::offsetOfState() + 8 == sizeof(Generator));
 static_assert(!static_cast<int32_t>(Generator::State::SuspendedAtStart));
 

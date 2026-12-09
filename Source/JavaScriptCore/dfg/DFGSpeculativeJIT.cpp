@@ -407,8 +407,8 @@ void SpeculativeJIT::emitAllocateRawObject(GPRReg resultGPR, RegisteredStructure
 
     size_t size = 0;
     if (hasIndexingHeader)
-        size += vectorLength * sizeof(JSValue) + sizeof(IndexingHeader);
-    size += outOfLineCapacity * sizeof(JSValue);
+        size += vectorLength * elementSizeFor(indexingType) + sizeof(IndexingHeader);
+    size += outOfLineCapacity * sizeof(HeapSlot);
 
     move(TrustedImmPtr(nullptr), storageGPR);
 
@@ -418,7 +418,7 @@ void SpeculativeJIT::emitAllocateRawObject(GPRReg resultGPR, RegisteredStructure
             emitAllocate(storageGPR, JITAllocator::constant(allocator), scratchGPR, scratch2GPR, slowCases);
             
             addPtr(
-                TrustedImm32(outOfLineCapacity * sizeof(JSValue) + sizeof(IndexingHeader)),
+                TrustedImm32(outOfLineCapacity * sizeof(HeapSlot) + sizeof(IndexingHeader)),
                 storageGPR);
             
             if (hasIndexingHeader)
@@ -449,7 +449,7 @@ void SpeculativeJIT::emitAllocateRawObject(GPRReg resultGPR, RegisteredStructure
         if (hasDouble(structure->indexingType()))
             emitFillStorageWithDoubleEmpty(storageGPR, sizeof(double) * numElements, vectorLength - numElements, scratchGPR);
         else
-            emitFillStorageWithJSEmpty(storageGPR, sizeof(EncodedJSValue) * numElements, vectorLength - numElements, scratchGPR);
+            emitFillStorageWithJSEmpty(storageGPR, sizeof(HeapSlot) * numElements, vectorLength - numElements, scratchGPR);
     }
     
     if (hasIndexingHeader)
@@ -2406,7 +2406,7 @@ void SpeculativeJIT::compileContiguousPutByVal(Node* node)
 #endif
         // Store the value to the array.
         GPRReg propertyReg = property.gpr();
-        storeValue(valueGPR, BaseIndex(storageReg, propertyReg, TimesEight));
+        storeElement(arrayMode.type() == Array::Int32, valueGPR, BaseIndex(storageReg, propertyReg, ScaleSlot), baseReg, slotTypeOf(m_graph.varArgChild(node, 2)));
         noResult(node);
         return;
     }
@@ -2434,7 +2434,7 @@ void SpeculativeJIT::compileContiguousPutByVal(Node* node)
         inBounds.link(this);
     }
 
-    storeValue(valueGPR, BaseIndex(storageReg, propertyReg, TimesEight));
+    storeElement(arrayMode.type() == Array::Int32, valueGPR, BaseIndex(storageReg, propertyReg, ScaleSlot), baseReg, slotTypeOf(m_graph.varArgChild(node, 2)));
 
     base.use();
     property.use();
@@ -7893,9 +7893,9 @@ void SpeculativeJIT::compileGetByValOnScopedArguments(Node* node, NOESCAPE const
         branch32(
             Equal, scratchReg, TrustedImm32(ScopeOffset::invalidOffset)));
     
-    loadValue(
+    loadSlot(
         BaseIndex(
-            scratch2Reg, propertyReg, TimesEight,
+            scratch2Reg, propertyReg, ScaleSlot,
             JSLexicalEnvironment::offsetOfVariables()),
         resultGPR);
     
@@ -7928,7 +7928,7 @@ void SpeculativeJIT::compileSkipScope(Node* node)
 {
     SpeculateCellOperand scope(this, node->child1());
     GPRTemporary result(this, Reuse, scope);
-    loadPtr(Address(scope.gpr(), JSScope::offsetOfNext()), result.gpr());
+    loadHeapPtr(Address(scope.gpr(), JSScope::offsetOfNext()), result.gpr());
     cellResult(result.gpr(), node);
 }
 
@@ -8427,7 +8427,7 @@ void SpeculativeJIT::compileLoadVarargs(Node* node)
 
         store32(argumentCountIncludingThis, lowWordFor(data->machineCount));
         sub32(argumentCountIncludingThis, TrustedImm32(1), lengthGPR);
-        emitLoadVarargsFromContiguousStorage(data, Address(argumentsGPR, JSCellButterfly::offsetOfData()), lengthGPR, tempGPR);
+        emitLoadVarargsFromContiguousStorage(data, VarargsSource::Elements, Address(argumentsGPR, JSCellButterfly::offsetOfData()), lengthGPR, tempGPR);
         noResult(node);
         return;
     }
@@ -8566,7 +8566,7 @@ void SpeculativeJIT::compileLoadVarargsWithSpread(Node* node)
         SpeculateCellOperand spread(this, use);
         GPRReg spreadGPR = spread.gpr();
         load32(Address(spreadGPR, JSCellButterfly::offsetOfPublicLength()), lengthGPR);
-        emitCopyVarargs(Address(spreadGPR, JSCellButterfly::offsetOfData()), targetAddress, lengthGPR, tempGPR);
+        emitCopyVarargs(VarargsSource::Elements, Address(spreadGPR, JSCellButterfly::offsetOfData()), targetAddress, lengthGPR, tempGPR);
         if (e + 1 < numArgs) {
             load32(Address(spreadGPR, JSCellButterfly::offsetOfPublicLength()), lengthGPR);
             getEffectiveAddress(BaseIndex(targetAddress.base, lengthGPR, TimesEight, targetAddress.offset), targetGPR);
@@ -8607,18 +8607,18 @@ void SpeculativeJIT::compileForwardVarargs(Node* node)
     VirtualRegister sourceStart = argumentsStart(inlineCallFrame) + data->offset;
 
     sub32(TrustedImm32(1), lengthGPR);
-    emitLoadVarargsFromContiguousStorage(data, addressFor(sourceStart), lengthGPR, tempGPR);
+    emitLoadVarargsFromContiguousStorage(data, VarargsSource::Stack, addressFor(sourceStart), lengthGPR, tempGPR);
 
     noResult(node);
 }
 
-void SpeculativeJIT::emitLoadVarargsFromContiguousStorage(LoadVarargsData* data, Address sourceStart, GPRReg lengthGPR, GPRReg tempGPR)
+void SpeculativeJIT::emitLoadVarargsFromContiguousStorage(LoadVarargsData* data, VarargsSource source, Address sourceStart, GPRReg lengthGPR, GPRReg tempGPR)
 {
     // First have a loop that fills in the undefined slots in case of an arity check failure.
     emitFillMissingVarargsWithUndefined(data, lengthGPR, tempGPR);
 
     // And then fill in the actual argument values.
-    emitCopyVarargs(sourceStart, addressFor(data->machineStart), lengthGPR, tempGPR);
+    emitCopyVarargs(source, sourceStart, addressFor(data->machineStart), lengthGPR, tempGPR);
 }
 
 void SpeculativeJIT::emitFillMissingVarargsWithUndefined(LoadVarargsData* data, GPRReg lengthGPR, GPRReg tempGPR)
@@ -8636,13 +8636,16 @@ void SpeculativeJIT::emitFillMissingVarargsWithUndefined(LoadVarargsData* data, 
 }
 
 // Clobbers lengthGPR.
-void SpeculativeJIT::emitCopyVarargs(Address sourceStart, Address targetStart, GPRReg lengthGPR, GPRReg tempGPR)
+void SpeculativeJIT::emitCopyVarargs(VarargsSource source, Address sourceStart, Address targetStart, GPRReg lengthGPR, GPRReg tempGPR)
 {
     Jump done = branchTest32(Zero, lengthGPR);
 
     Label loop = label();
     sub32(TrustedImm32(1), lengthGPR);
-    loadValue(BaseIndex(sourceStart.base, lengthGPR, TimesEight, sourceStart.offset), tempGPR);
+    if (source == VarargsSource::Elements)
+        loadSlot(BaseIndex(sourceStart.base, lengthGPR, ScaleSlot, sourceStart.offset), tempGPR);
+    else
+        loadValue(BaseIndex(sourceStart.base, lengthGPR, TimesEight, sourceStart.offset), tempGPR);
     storeValue(tempGPR, BaseIndex(targetStart.base, lengthGPR, TimesEight, targetStart.offset));
     branchTest32(NonZero, lengthGPR).linkTo(loop, this);
 
@@ -8687,12 +8690,17 @@ void SpeculativeJIT::compileCreateActivation(Node* node)
         
     // Don't need a memory barriers since we just fast-created the activation, so the
     // activation must be young.
-    storePtr(scopeGPR, Address(resultGPR, JSScope::offsetOfNext()));
+    storeHeapPtr(scopeGPR, Address(resultGPR, JSScope::offsetOfNext()));
+#if ENABLE(COMPRESSED_HEAP)
+    loadLinkableConstant(LinkableConstant(*this, node->cellOperand()->cell()), scratch1GPR);
+    storeHeapPtr(scratch1GPR, Address(resultGPR, JSLexicalEnvironment::offsetOfSymbolTable()));
+#else
     storeLinkableConstant(LinkableConstant(*this, node->cellOperand()->cell()), Address(resultGPR, JSLexicalEnvironment::offsetOfSymbolTable()));
+#endif
 
     // Must initialize all members to undefined or the TDZ empty value.
     for (unsigned i = 0; i < table->scopeSize(); ++i) {
-        storeTrustedValue(
+        storeSlotBits(
             initializationValue,
             Address(
                 resultGPR, JSLexicalEnvironment::offsetOfVariable(ScopeOffset(i))));
@@ -8990,9 +8998,13 @@ void SpeculativeJIT::compileCreateRest(Node* node)
 
         GPRReg argumentsStartGPR = argumentsStart.gpr();
         GPRReg butterflyGPR = butterfly.gpr();
+#if ENABLE(COMPRESSED_HEAP)
+        GPRTemporary value(this);
+        GPRReg valueGPR = value.gpr();
+#endif
 
         emitGetArgumentStart(node->origin.semantic, argumentsStartGPR);
-        loadPtr(Address(arrayResultGPR, JSObject::butterflyOffset()), butterflyGPR);
+        loadHeapPtr(Address(arrayResultGPR, JSObject::butterflyOffset()), butterflyGPR);
 
         // The allocation slow path above could have clobbered our arrayLengthGPR temporary.
         if (staticRestLength)
@@ -9007,7 +9019,12 @@ void SpeculativeJIT::compileCreateRest(Node* node)
         JIT_COMMENT(*this, "Start copy loop");
         auto loop = label();
         sub32(TrustedImm32(1), arrayLengthGPR);
+#if ENABLE(COMPRESSED_HEAP)
+        load64(BaseIndex(argumentsStartGPR, arrayLengthGPR, TimesEight), valueGPR);
+        storeSlot(valueGPR, BaseIndex(butterflyGPR, arrayLengthGPR, ScaleSlot), InvalidGPRReg);
+#else
         transfer64(BaseIndex(argumentsStartGPR, arrayLengthGPR, TimesEight), BaseIndex(butterflyGPR, arrayLengthGPR, TimesEight));
+#endif
         branch32(NotEqual, arrayLengthGPR, TrustedImm32(0)).linkTo(loop, this);
 
         skipLoop.link(this);
@@ -9085,7 +9102,7 @@ void SpeculativeJIT::compileSpread(Node* node)
         load8(Address(argument, JSCell::indexingTypeAndMiscOffset()), scratch1GPR);
         and32(TrustedImm32(IndexingModeMask), scratch1GPR);
         auto notShareCase = branch32(NotEqual, scratch1GPR, TrustedImm32(CopyOnWriteArrayWithContiguous));
-        loadPtr(Address(argument, JSObject::butterflyOffset()), resultGPR);
+        loadHeapPtr(Address(argument, JSObject::butterflyOffset()), resultGPR);
         addPtr(TrustedImm32(-static_cast<ptrdiff_t>(JSCellButterfly::offsetOfData())), resultGPR);
         done.append(jump());
 
@@ -9095,18 +9112,17 @@ void SpeculativeJIT::compileSpread(Node* node)
 
         slowPath.append(branch32(Above, scratch1GPR, TrustedImm32(ContiguousShape - Int32Shape)));
 
-        loadPtr(Address(argument, JSObject::butterflyOffset()), lengthGPR);
+        loadHeapPtr(Address(argument, JSObject::butterflyOffset()), lengthGPR);
         load32(Address(lengthGPR, Butterfly::offsetOfPublicLength()), lengthGPR);
         slowPath.append(branch32(Above, lengthGPR, TrustedImm32(MAX_STORAGE_VECTOR_LENGTH)));
-        static_assert(sizeof(JSValue) == 8 && 1 << 3 == 8, "This is strongly assumed in the code below.");
-        lshift32(lengthGPR, TrustedImm32(3), scratch1GPR);
+        lshift32(lengthGPR, TrustedImm32(logOfHeapSlotSize), scratch1GPR);
         add32(TrustedImm32(JSCellButterfly::offsetOfData()), scratch1GPR);
 
         emitAllocateVariableSizedCell<JSCellButterfly>(vm(), resultGPR, TrustedImmPtr(m_graph.registerStructure(vm().cellButterflyStructure(CopyOnWriteArrayWithContiguous))), scratch1GPR, scratch1GPR, scratch2GPR, slowPath, SlowAllocationResult::UndefinedBehavior);
         static_assert(JSCellButterfly::offsetOfPublicLength() + static_cast<ptrdiff_t>(sizeof(uint32_t)) == JSCellButterfly::offsetOfVectorLength());
         storePair32(lengthGPR, lengthGPR, resultGPR, TrustedImm32(JSCellButterfly::offsetOfPublicLength()));
 
-        loadPtr(Address(argument, JSObject::butterflyOffset()), scratch1GPR);
+        loadHeapPtr(Address(argument, JSObject::butterflyOffset()), scratch1GPR);
 
         load8(Address(argument, JSCell::indexingTypeAndMiscOffset()), scratch2GPR);
         and32(TrustedImm32(IndexingShapeMask), scratch2GPR);
@@ -9116,11 +9132,18 @@ void SpeculativeJIT::compileSpread(Node* node)
             done.append(branchTest32(Zero, lengthGPR));
             auto loopStart = label();
             sub32(TrustedImm32(1), lengthGPR);
-            load64(BaseIndex(scratch1GPR, lengthGPR, TimesEight), scratch2GPR);
+            loadSlotBits(BaseIndex(scratch1GPR, lengthGPR, ScaleSlot), scratch2GPR);
             auto notEmpty = branchIfNotEmpty(scratch2GPR);
             move(TrustedImm64(JSValue::encode(jsUndefined())), scratch2GPR);
+#if ENABLE(COMPRESSED_HEAP)
+            auto doStore = jump();
             notEmpty.link(this);
-            store64(scratch2GPR, BaseIndex(resultGPR, lengthGPR, TimesEight, JSCellButterfly::offsetOfData()));
+            decompressInt32OrContiguousElement(argument, scratch2GPR);
+            doStore.link(this);
+#else
+            notEmpty.link(this);
+#endif
+            storeSlot(scratch2GPR, BaseIndex(resultGPR, lengthGPR, ScaleSlot, JSCellButterfly::offsetOfData()), InvalidGPRReg);
             branchTest32(NonZero, lengthGPR).linkTo(loopStart, this);
             done.append(jump());
         }
@@ -9137,7 +9160,7 @@ void SpeculativeJIT::compileSpread(Node* node)
             notEmpty.link(this);
             boxDouble(doubleFPR, scratch2GPR);
             doStore.link(this);
-            store64(scratch2GPR, BaseIndex(resultGPR, lengthGPR, TimesEight, JSCellButterfly::offsetOfData()));
+            storeSlot(scratch2GPR, BaseIndex(resultGPR, lengthGPR, ScaleSlot, JSCellButterfly::offsetOfData()), InvalidGPRReg);
             branchTest32(NonZero, lengthGPR).linkTo(loopStart, this);
             done.append(jump());
         }
@@ -9194,20 +9217,19 @@ void SpeculativeJIT::compileSpread(Node* node)
         addPtr(TrustedImm32(JSCellButterfly::offsetOfData()), scratch1GPR);
 
         // Load aliveEntryCount and check storage is not obsolete (slot 0 must be Int32).
-        load64(Address(scratch1GPR, Helper::aliveEntryCountIndex() * sizeof(EncodedJSValue)), lengthGPR);
+        loadSlot(Address(scratch1GPR, Helper::aliveEntryCountIndex() * sizeof(HeapSlot)), lengthGPR);
         slowPath.append(branchIfNotInt32(lengthGPR));
         zeroExtend32ToWord(lengthGPR, lengthGPR);
 
         // Load deletedEntryCount and check it's 0.
-        load32(Address(scratch1GPR, Helper::deletedEntryCountIndex() * sizeof(EncodedJSValue)), scratch2GPR);
+        loadSmiSlotAsInt32(Address(scratch1GPR, Helper::deletedEntryCountIndex() * sizeof(HeapSlot)), scratch2GPR);
         slowPath.append(branchTest32(NonZero, scratch2GPR));
 
         // Guard aliveEntryCount <= MAX_STORAGE_VECTOR_LENGTH.
         slowPath.append(branch32(Above, lengthGPR, TrustedImm32(MAX_STORAGE_VECTOR_LENGTH)));
 
         // Compute allocation size = aliveEntryCount * 8 + offsetOfData().
-        static_assert(sizeof(EncodedJSValue) == 8 && 1 << 3 == 8, "This is strongly assumed in the code below.");
-        lshift32(lengthGPR, TrustedImm32(3), scratch1GPR);
+        lshift32(lengthGPR, TrustedImm32(logOfHeapSlotSize), scratch1GPR);
         add32(TrustedImm32(JSCellButterfly::offsetOfData()), scratch1GPR);
 
         // Inline allocate a JSCellButterfly (clobbers scratch1GPR and scratch2GPR).
@@ -9220,10 +9242,10 @@ void SpeculativeJIT::compileSpread(Node* node)
         // Reload storage and recompute source base pointer (scratches were clobbered by allocation).
         loadPtr(Address(argument, JSSet::offsetOfStorage()), scratch1GPR);
         addPtr(TrustedImm32(JSCellButterfly::offsetOfData()), scratch1GPR);
-        load32(Address(scratch1GPR, Helper::capacityIndex() * sizeof(EncodedJSValue)), scratch2GPR);
+        loadSmiSlotAsInt32(Address(scratch1GPR, Helper::capacityIndex() * sizeof(HeapSlot)), scratch2GPR);
         add32(TrustedImm32(Helper::hashTableStartIndex()), scratch2GPR);
         // scratch1GPR += dataTableStartIndex * sizeof(EncodedJSValue)
-        lshiftPtr(TrustedImm32(3), scratch2GPR);
+        lshiftPtr(TrustedImm32(logOfHeapSlotSize), scratch2GPR);
         addPtr(scratch2GPR, scratch1GPR);
         // Now scratch1GPR points to the first key in the data table.
 
@@ -9234,8 +9256,8 @@ void SpeculativeJIT::compileSpread(Node* node)
         sub32(TrustedImm32(1), lengthGPR);
         // Compute source index: lengthGPR * 2 (stride-2 access for Set entries).
         add32(lengthGPR, lengthGPR, scratch2GPR);
-        load64(BaseIndex(scratch1GPR, scratch2GPR, TimesEight), scratch2GPR);
-        store64(scratch2GPR, BaseIndex(resultGPR, lengthGPR, TimesEight, JSCellButterfly::offsetOfData()));
+        loadSlotBits(BaseIndex(scratch1GPR, scratch2GPR, ScaleSlot), scratch2GPR);
+        storeSlotBits(scratch2GPR, BaseIndex(resultGPR, lengthGPR, ScaleSlot, JSCellButterfly::offsetOfData()));
         branchTest32(NonZero, lengthGPR).linkTo(loopStart, this);
 
         addSlowPathGenerator(slowPathCall(slowPath, this, operationSpreadSet, resultGPR, LinkableConstant::globalObject(*this, node), argument));
@@ -9297,7 +9319,7 @@ void SpeculativeJIT::compileNewArray(Node* node)
             case ALL_CONTIGUOUS_INDEXING_TYPES: {
                 JSValueOperand operand(this, use, ManualOperandSpeculation);
                 GPRReg operandGPR = operand.gpr();
-                storeValue(operandGPR, Address(storageGPR, sizeof(JSValue) * operandIndex));
+                storeElement(hasInt32(node->indexingType()), operandGPR, Address(storageGPR, sizeof(HeapSlot) * operandIndex), InvalidGPRReg, slotTypeOf(use));
                 break;
             }
             default:
@@ -9473,7 +9495,7 @@ void SpeculativeJIT::compileNewArrayWithSpread(Node* node)
         GPRReg storageGPR = storage.gpr();
 
         move(TrustedImm32(0), indexGPR);
-        loadPtr(Address(resultGPR, JSObject::butterflyOffset()), storageGPR);
+        loadHeapPtr(Address(resultGPR, JSObject::butterflyOffset()), storageGPR);
 
         for (unsigned i = 0; i < node->numChildren(); ++i) {
             Edge use = m_graph.varArgChild(node, i);
@@ -9494,11 +9516,11 @@ void SpeculativeJIT::compileNewArrayWithSpread(Node* node)
                 move(TrustedImm32(0), immutableButterflyIndexGPR);
                 auto done = branchPtr(AboveOrEqual, immutableButterflyIndexGPR, immutableButterflyLengthGPR);
                 auto loopStart = label();
-                load64(
-                    BaseIndex(immutableButterflyGPR, immutableButterflyIndexGPR, TimesEight, JSCellButterfly::offsetOfData()),
+                loadSlotBits(
+                    BaseIndex(immutableButterflyGPR, immutableButterflyIndexGPR, ScaleSlot, JSCellButterfly::offsetOfData()),
                     itemGPR);
 
-                store64(itemGPR, BaseIndex(storageGPR, indexGPR, TimesEight));
+                storeSlotBits(itemGPR, BaseIndex(storageGPR, indexGPR, ScaleSlot));
                 addPtr(TrustedImm32(1), immutableButterflyIndexGPR);
                 addPtr(TrustedImm32(1), indexGPR);
                 branchPtr(Below, immutableButterflyIndexGPR, immutableButterflyLengthGPR).linkTo(loopStart, this);
@@ -9507,7 +9529,7 @@ void SpeculativeJIT::compileNewArrayWithSpread(Node* node)
             } else {
                 JSValueOperand item(this, use);
                 GPRReg itemGPR = item.gpr();
-                store64(itemGPR, BaseIndex(storageGPR, indexGPR, TimesEight));
+                storeSlot(itemGPR, BaseIndex(storageGPR, indexGPR, ScaleSlot), InvalidGPRReg);
                 addPtr(TrustedImm32(1), indexGPR);
             }
         }
@@ -9710,8 +9732,19 @@ void SpeculativeJIT::compileArraySlice(Node* node)
         GPRReg scratchGPR = scratch.gpr();
         GPRReg scratch2GPR = scratch2.gpr();
 
-        emitAllocateButterfly(storageResultGPR, scratchGPR, sizeGPR, scratch2GPR, resultGPR, slowCases);
-        emitInitializeButterfly(storageResultGPR, scratchGPR, emptyValueGPR, scratchGPR);
+        auto allocateButterfly = [&](IndexingType shape) {
+            emitAllocateButterfly(shape, storageResultGPR, scratchGPR, sizeGPR, scratch2GPR, resultGPR, slowCases);
+            emitInitializeButterfly(shape, storageResultGPR, scratchGPR, emptyValueGPR, scratchGPR);
+        };
+        JumpList allocated;
+        if (isHeapCompressed) {
+            auto isNotDouble = branchTest64(Zero, emptyValueGPR);
+            allocateButterfly(DoubleShape);
+            allocated.append(jump());
+            isNotDouble.link(this);
+        }
+        allocateButterfly(ContiguousShape);
+        allocated.link(this);
         emitAllocateJSObject<JSArray>(resultGPR, tempValue, storageResultGPR, scratchGPR, scratch2GPR, slowCases, SlowAllocationResult::UndefinedBehavior);
 
         addSlowPathGenerator(makeUniqueWithoutFastMallocCheck<CallArrayAllocatorWithVariableStructureVariableSizeSlowPathGenerator>(
@@ -9740,10 +9773,24 @@ void SpeculativeJIT::compileArraySlice(Node* node)
     GPRTemporary temp2(this);
     GPRReg resultButterfly = temp2.gpr();
 
-    loadPtr(Address(resultGPR, JSObject::butterflyOffset()), resultButterfly);
+    loadHeapPtr(Address(resultGPR, JSObject::butterflyOffset()), resultButterfly);
     zeroExtend32ToWord(tempGPR, tempGPR);
     zeroExtend32ToWord(loadIndex, loadIndex);
-    auto done = branchPtr(AboveOrEqual, loadIndex, tempGPR);
+    JumpList done = branchPtr(AboveOrEqual, loadIndex, tempGPR);
+
+    if (isHeapCompressed) {
+        load8(Address(resultGPR, JSCell::indexingTypeAndMiscOffset()), tempValue);
+        and32(TrustedImm32(IndexingShapeMask), tempValue);
+        auto isDouble = branch32(Equal, tempValue, TrustedImm32(DoubleShape));
+        auto loop = label();
+        loadSlotBits(BaseIndex(storageGPR, loadIndex, ScaleSlot), tempValue);
+        storeSlotBits(tempValue, BaseIndex(resultButterfly, storeIndex, ScaleSlot));
+        addPtr(TrustedImm32(1), loadIndex);
+        addPtr(TrustedImm32(1), storeIndex);
+        branchPtr(Below, loadIndex, tempGPR).linkTo(loop, this);
+        done.append(jump());
+        isDouble.link(this);
+    }
 
     auto loop = label();
     load64(
@@ -9939,7 +9986,16 @@ void SpeculativeJIT::compileArrayIndexOfOrArrayIncludes(Node* node)
         GPRReg scratchGPR = scratch.gpr();
         speculateInt32(searchElementEdge, searchElementGPR);
         emitLoop(searchElementGPR, scratchGPR, [&] {
+#if ENABLE(COMPRESSED_HEAP)
+            load32(BaseIndex(storageGPR, indexGPR, ScaleSlot), scratchRegister());
+            auto isHole = branchTest32(Zero, scratchRegister());
+            xor32(TrustedImm32(CompressedHeap::int32Hole), scratchRegister());
+            auto found = branch32(Equal, scratchRegister(), searchElementGPR);
+            isHole.link(this);
+            return found;
+#else
             return branch64(Equal, BaseIndex(storageGPR, indexGPR, TimesEight), searchElementGPR);
+#endif
         }, isArrayIncludes ? operationArrayIncludesNonStringIdentityValueContiguous : operationArrayIndexOfNonStringIdentityValueContiguous);
         return;
     }
@@ -10011,7 +10067,7 @@ void SpeculativeJIT::compileArrayIndexOfOrArrayIncludes(Node* node)
             JumpList atomFound;
             Label atomLoop = label();
             Jump atomNotFound = branch32(Equal, indexGPR, lengthGPR);
-            loadPtr(BaseIndex(storageGPR, indexGPR, TimesEight), leftStringGPR);
+            loadSlotBits(BaseIndex(storageGPR, indexGPR, ScaleSlot), leftStringGPR);
             loadPtr(Address(leftStringGPR, JSString::offsetOfValue()), leftStringGPR);
             atomFound.append(branchPtr(Equal, leftStringGPR, rightStringGPR));
             add32(TrustedImm32(1), indexGPR);
@@ -10033,7 +10089,7 @@ void SpeculativeJIT::compileArrayIndexOfOrArrayIncludes(Node* node)
             JumpList atomFound;
             JumpList atomNext;
             Label atomLoop = label();
-            load64(BaseIndex(storageGPR, indexGPR, TimesEight), leftStringGPR);
+            loadSlot(BaseIndex(storageGPR, indexGPR, ScaleSlot), leftStringGPR);
             atomNext.append(branchIfEmpty(leftStringGPR));
             atomNext.append(branchIfNotCell(leftStringGPR));
             atomNext.append(branchIfNotString(leftStringGPR));
@@ -10073,7 +10129,7 @@ void SpeculativeJIT::compileArrayIndexOfOrArrayIncludes(Node* node)
             JumpList trueCase;
             JumpList falseCase;
 
-            loadPtr(BaseIndex(storageGPR, indexGPR, TimesEight), leftStringGPR);
+            loadSlot(BaseIndex(storageGPR, indexGPR, ScaleSlot), leftStringGPR);
 
             falseCase.append(branchIfEmpty(leftStringGPR));
             falseCase.append(branchIfNotCell(leftStringGPR));
@@ -10242,8 +10298,20 @@ void SpeculativeJIT::compileArrayPush(Node* node)
     GPRReg resultGPR { storageLengthGPR };
 
     auto getStorageBufferAddress = [&] (GPRReg storageGPR, GPRReg indexGPR, int32_t offset, GPRReg bufferGPR) {
-        static_assert(sizeof(JSValue) == 8 && 1 << 3 == 8, "This is strongly assumed in the code below.");
-        getEffectiveAddress(BaseIndex(storageGPR, indexGPR, TimesEight, offset), bufferGPR);
+        getEffectiveAddress(BaseIndex(storageGPR, indexGPR, node->arrayMode().type() == Array::Double ? TimesEight : ScaleSlot, offset), bufferGPR);
+    };
+
+    // The buffer is either the storage of the array or the scratch buffer.
+    auto storeToBuffer = [&](Edge element, GPRReg valueGPR, GPRReg bufferGPR, ScratchBuffer* scratchBuffer, unsigned index) {
+        JumpList done;
+        if (isHeapCompressed) {
+            Jump isScratch = branchPtr(Equal, bufferGPR, TrustedImmPtr(scratchBuffer->dataBuffer()));
+            storeElement(node->arrayMode().type() == Array::Int32, valueGPR, Address(bufferGPR, sizeof(HeapSlot) * index), baseGPR, slotTypeOf(element));
+            done.append(jump());
+            isScratch.link(this);
+        }
+        storeValue(valueGPR, Address(bufferGPR, sizeof(EncodedJSValue) * index));
+        done.link(this);
     };
 
     switch (node->arrayMode().type()) {
@@ -10260,7 +10328,7 @@ void SpeculativeJIT::compileArrayPush(Node* node)
 
             load32(Address(storageGPR, Butterfly::offsetOfPublicLength()), storageLengthGPR);
             Jump slowPath = branch32(AboveOrEqual, storageLengthGPR, Address(storageGPR, Butterfly::offsetOfVectorLength()));
-            storeValue(valueGPR, BaseIndex(storageGPR, storageLengthGPR, TimesEight));
+            storeElement(node->arrayMode().type() == Array::Int32, valueGPR, BaseIndex(storageGPR, storageLengthGPR, ScaleSlot), baseGPR, slotTypeOf(element));
             add32(TrustedImm32(1), storageLengthGPR);
             store32(storageLengthGPR, Address(storageGPR, Butterfly::offsetOfPublicLength()));
             boxInt32(storageLengthGPR, resultGPR);
@@ -10306,7 +10374,7 @@ void SpeculativeJIT::compileArrayPush(Node* node)
             JSValueOperand value(this, element, ManualOperandSpeculation); // We did type checks above.
             GPRReg valueGPR = value.gpr();
 
-            storeValue(valueGPR, Address(bufferGPR, sizeof(EncodedJSValue) * elementIndex));
+            storeToBuffer(element, valueGPR, bufferGPR, scratchBuffer, elementIndex);
             value.use();
         }
 
@@ -10406,7 +10474,7 @@ void SpeculativeJIT::compileArrayPush(Node* node)
 
             Jump slowPath = branch32(AboveOrEqual, storageLengthGPR, Address(storageGPR, ArrayStorage::vectorLengthOffset()));
 
-            storeValue(valueGPR, BaseIndex(storageGPR, storageLengthGPR, TimesEight, ArrayStorage::vectorOffset()));
+            storeSlot(valueGPR, BaseIndex(storageGPR, storageLengthGPR, ScaleSlot, ArrayStorage::vectorOffset()), baseGPR);
 
             add32(TrustedImm32(1), storageLengthGPR);
             store32(storageLengthGPR, Address(storageGPR, ArrayStorage::lengthOffset()));
@@ -10451,7 +10519,7 @@ void SpeculativeJIT::compileArrayPush(Node* node)
             JSValueOperand value(this, element);
             GPRReg valueGPR = value.gpr();
 
-            storeValue(valueGPR, Address(bufferGPR, sizeof(EncodedJSValue) * elementIndex));
+            storeToBuffer(element, valueGPR, bufferGPR, scratchBuffer, elementIndex);
             value.use();
         }
 
@@ -10759,8 +10827,8 @@ void SpeculativeJIT::compileCheckStructure(Node* node)
 
 void SpeculativeJIT::compileAllocatePropertyStorageWithIndexingHeader(Node* node)
 {
-    size_t oldSize = node->transition()->previous->outOfLineCapacity() * sizeof(JSValue);
-    size_t newSize = node->transition()->next->outOfLineCapacity() * sizeof(JSValue);
+    size_t oldSize = node->transition()->previous->outOfLineCapacity() * sizeof(HeapSlot);
+    size_t newSize = node->transition()->next->outOfLineCapacity() * sizeof(HeapSlot);
 
     SpeculateCellOperand base(this, node->child1());
     GPRTemporary result(this);
@@ -10772,8 +10840,9 @@ void SpeculativeJIT::compileAllocatePropertyStorageWithIndexingHeader(Node* node
     GPRReg scratchGPR1 = scratch1.gpr();
     GPRReg scratchGPR2 = scratch2.gpr();
 
-    loadPtr(Address(baseGPR, JSObject::butterflyOffset()), scratchGPR1);
+    loadHeapPtr(Address(baseGPR, JSObject::butterflyOffset()), scratchGPR1);
     load32(Address(scratchGPR1, Butterfly::offsetOfVectorLength()), scratchGPR1);
+    convertElementCountToWords(node->transition()->previous->indexingType(), scratchGPR1);
     lshift64(TrustedImm32(3), scratchGPR1);
     add64(TrustedImm32(newSize + sizeof(IndexingHeader)), scratchGPR1);
 
@@ -10781,19 +10850,20 @@ void SpeculativeJIT::compileAllocatePropertyStorageWithIndexingHeader(Node* node
     emitAllocateVariableSized(resultGPR, vm().auxiliarySpace(), scratchGPR1, scratchGPR1, scratchGPR2, slowPath, SlowAllocationResult::UndefinedBehavior);
     addPtr(TrustedImm32(newSize + sizeof(IndexingHeader)), resultGPR);
 
-    emitFillStorageWithJSEmpty(resultGPR, -static_cast<ptrdiff_t>(newSize + sizeof(IndexingHeader)), (newSize - oldSize) / sizeof(JSValue), scratchGPR1);
+    emitFillStorageWithJSEmpty(resultGPR, -static_cast<ptrdiff_t>(newSize + sizeof(IndexingHeader)), (newSize - oldSize) / sizeof(HeapSlot), scratchGPR1);
 
-    loadPtr(Address(baseGPR, JSObject::butterflyOffset()), scratchGPR1);
+    loadHeapPtr(Address(baseGPR, JSObject::butterflyOffset()), scratchGPR1);
     for (ptrdiff_t offset = 0; offset < static_cast<ptrdiff_t>(oldSize); offset += sizeof(void*))
         transferPtr(Address(scratchGPR1, -(offset + sizeof(JSValue) + sizeof(void*))), Address(resultGPR, -(offset + sizeof(JSValue) + sizeof(void*))));
 
     load32(Address(scratchGPR1, Butterfly::offsetOfVectorLength()), scratchGPR2);
+    convertElementCountToWords(node->transition()->previous->indexingType(), scratchGPR2);
     Label loop = label();
     transfer64(BaseIndex(scratchGPR1, scratchGPR2, TimesEight, -static_cast<ptrdiff_t>(sizeof(IndexingHeader))), BaseIndex(resultGPR, scratchGPR2, TimesEight, -static_cast<ptrdiff_t>(sizeof(IndexingHeader))));
     branchSub32(PositiveOrZero, TrustedImm32(1), scratchGPR2).linkTo(loop, this);
 
     addSlowPathGenerator(
-        slowPathCall(slowPath, this, operationAllocateComplexPropertyStorage, resultGPR, TrustedImmPtr(&vm()), baseGPR, newSize / sizeof(JSValue)));
+        slowPathCall(slowPath, this, operationAllocateComplexPropertyStorage, resultGPR, TrustedImmPtr(&vm()), baseGPR, newSize / sizeof(HeapSlot)));
 
     storageResult(resultGPR, node);
 }
@@ -10808,7 +10878,7 @@ void SpeculativeJIT::compileAllocatePropertyStorage(Node* node)
         return;
     }
 
-    size_t size = initialOutOfLineCapacity * sizeof(JSValue);
+    size_t size = initialOutOfLineCapacity * sizeof(HeapSlot);
 
     Allocator allocator = vm().auxiliarySpace().allocatorFor(size, AllocatorForMode::AllocatorIfExists);
 
@@ -10849,9 +10919,9 @@ void SpeculativeJIT::compileAllocatePropertyStorage(Node* node)
 
 void SpeculativeJIT::compileReallocatePropertyStorage(Node* node)
 {
-    size_t oldSize = node->transition()->previous->outOfLineCapacity() * sizeof(JSValue);
+    size_t oldSize = node->transition()->previous->outOfLineCapacity() * sizeof(HeapSlot);
     size_t newSize = oldSize * outOfLineGrowthFactor;
-    ASSERT(newSize == node->transition()->next->outOfLineCapacity() * sizeof(JSValue));
+    ASSERT(newSize == node->transition()->next->outOfLineCapacity() * sizeof(HeapSlot));
     
     if (node->transition()->previous->couldHaveIndexingHeader() && node->transition()->previous->canAllocatePropertyStorageInJIT()) {
         compileAllocatePropertyStorageWithIndexingHeader(node);
@@ -10868,7 +10938,7 @@ void SpeculativeJIT::compileReallocatePropertyStorage(Node* node)
         flushRegisters();
 
         GPRFlushedCallResult result(this);
-        callOperation(operationAllocateComplexPropertyStorage, result.gpr(), TrustedImmPtr(&vm()), baseGPR, newSize / sizeof(JSValue));
+        callOperation(operationAllocateComplexPropertyStorage, result.gpr(), TrustedImmPtr(&vm()), baseGPR, newSize / sizeof(HeapSlot));
 
         storageResult(result.gpr(), node);
         return;
@@ -10890,7 +10960,7 @@ void SpeculativeJIT::compileReallocatePropertyStorage(Node* node)
     addPtr(TrustedImm32(newSize + sizeof(IndexingHeader)), scratchGPR1);
 
     addSlowPathGenerator(
-        slowPathCall(slowPath, this, operationAllocateSimplePropertyStorage, scratchGPR1, TrustedImmPtr(&vm()), newSize / sizeof(JSValue)));
+        slowPathCall(slowPath, this, operationAllocateSimplePropertyStorage, scratchGPR1, TrustedImmPtr(&vm()), newSize / sizeof(HeapSlot)));
 
     for (ptrdiff_t offset = oldSize; offset < static_cast<ptrdiff_t>(newSize); offset += sizeof(void*))
         storePtr(TrustedImmPtr(nullptr), Address(scratchGPR1, -(offset + sizeof(JSValue) + sizeof(void*))));
@@ -10925,7 +10995,7 @@ void SpeculativeJIT::compileGetButterfly(Node* node)
     GPRReg baseGPR = base.gpr();
     GPRReg resultGPR = result.gpr();
     
-    loadPtr(Address(baseGPR, JSObject::butterflyOffset()), resultGPR);
+    loadHeapPtr(Address(baseGPR, JSObject::butterflyOffset()), resultGPR);
 
     storageResult(resultGPR, node);
 }
@@ -11828,7 +11898,7 @@ void SpeculativeJIT::emitNewTypedArrayWithSizeInRegister(Node* node, TypedArrayT
     
     constexpr unsigned zeroFillUnrollWordLimit = 16;
     if (constantByteSize && *constantByteSize / sizeof(UCPURegister) <= zeroFillUnrollWordLimit)
-        emitFillStorageWithJSEmpty(storageGPR, 0, *constantByteSize / sizeof(UCPURegister), scratchGPR);
+        emitFillWordsWithZero(storageGPR, 0, *constantByteSize / sizeof(UCPURegister), scratchGPR);
     else {
         Jump done = branchTest32(Zero, sizeGPR);
         move(sizeGPR, scratchGPR);
@@ -13432,7 +13502,7 @@ void SpeculativeJIT::compileGetLazyClosureVar(Node* node)
     GPRReg baseGPR = base.gpr();
     GPRReg resultGPR = result.gpr();
 
-    loadValue(Address(baseGPR, JSLexicalEnvironment::offsetOfVariable(node->scopeOffset())), resultGPR);
+    loadSlot(Address(baseGPR, JSLexicalEnvironment::offsetOfVariable(node->scopeOffset())), resultGPR, slotTypeOfResult(node));
     addSlowPathGenerator(slowPathCall(branchIfEmpty(resultGPR), this, operationGetLazyClosureVar, resultGPR, TrustedImmPtr(&vm()), baseGPR, TrustedImm32(node->scopeOffset().offset())));
     jsValueResult(resultGPR, node);
 }
@@ -13450,7 +13520,7 @@ void SpeculativeJIT::compileGetClosureVar(Node* node)
         GPRReg scratch2GPR = scratch2.gpr();
         FPRReg resultFPR = result.fpr();
 
-        loadDouble(Address(baseGPR, JSLexicalEnvironment::offsetOfVariable(node->scopeOffset())), scratch1FPR);
+        loadSlotAsBoxedDouble(Address(baseGPR, JSLexicalEnvironment::offsetOfVariable(node->scopeOffset())), scratch1FPR, scratch2GPR);
         unboxNumberAsDouble(node, scratch1FPR, resultFPR, scratch2GPR);
         doubleResult(resultFPR, node);
         return;
@@ -13462,8 +13532,31 @@ void SpeculativeJIT::compileGetClosureVar(Node* node)
     GPRReg baseGPR = base.gpr();
     GPRReg resultGPR = result.gpr();
 
-    loadValue(Address(baseGPR, JSLexicalEnvironment::offsetOfVariable(node->scopeOffset())), resultGPR);
+    loadSlot(Address(baseGPR, JSLexicalEnvironment::offsetOfVariable(node->scopeOffset())), resultGPR, slotTypeOfResult(node));
     jsValueResult(resultGPR, node);
+}
+
+void SpeculativeJIT::loadSlotAsBoxedDouble(Address address, FPRReg resultFPR, GPRReg scratchGPR)
+{
+    if (!isHeapCompressed)
+        return loadDouble(address, resultFPR);
+    loadSlot(address, scratchGPR, SlotType::Double);
+    move64ToDouble(scratchGPR, resultFPR);
+}
+
+void SpeculativeJIT::replaceSlotWithDouble(FPRReg valueFPR, Address address, Edge ownerEdge, FPRReg scratchFPR)
+{
+    if (!isHeapCompressed) {
+        boxDoubleAsDouble(valueFPR, scratchFPR);
+        storeDouble(scratchFPR, address);
+        return;
+    }
+    SpeculateCellOperand owner(this, ownerEdge);
+    GPRTemporary boxed(this);
+    GPRReg ownerGPR = owner.gpr();
+    GPRReg boxedGPR = boxed.gpr();
+    boxDouble(valueFPR, boxedGPR);
+    replaceSlot(boxedGPR, address, ownerGPR, SlotType::KnownDouble);
 }
 
 void SpeculativeJIT::compilePutClosureVar(Node* node)
@@ -13484,8 +13577,7 @@ void SpeculativeJIT::compilePutClosureVar(Node* node)
         else
             moveDouble(valueFPR, scratch1FPR);
 
-        boxDoubleAsDouble(scratch1FPR, resultFPR);
-        storeDouble(resultFPR, Address(baseGPR, JSLexicalEnvironment::offsetOfVariable(node->scopeOffset())));
+        replaceSlotWithDouble(scratch1FPR, Address(baseGPR, JSLexicalEnvironment::offsetOfVariable(node->scopeOffset())), node->child1(), resultFPR);
         noResult(node);
         return;
     }
@@ -13496,7 +13588,7 @@ void SpeculativeJIT::compilePutClosureVar(Node* node)
     GPRReg baseGPR = base.gpr();
     GPRReg valueGPR = value.gpr();
 
-    storeValue(valueGPR, Address(baseGPR, JSLexicalEnvironment::offsetOfVariable(node->scopeOffset())));
+    replaceSlot(valueGPR, Address(baseGPR, JSLexicalEnvironment::offsetOfVariable(node->scopeOffset())), baseGPR, slotTypeOf(node->child2()));
     noResult(node);
 }
 
@@ -14229,9 +14321,9 @@ void SpeculativeJIT::compileMaterializeNewObject(Node* node)
         switch (descriptor.kind()) {
         case IndexedPropertyPLoc: {
             JSValueOperand value(this, edge);
-            storeValue(
+            storeSlot(
                 value.gpr(),
-                Address(storageGPR, sizeof(EncodedJSValue) * descriptor.info()));
+                Address(storageGPR, sizeof(HeapSlot) * descriptor.info()), InvalidGPRReg, slotTypeOf(edge));
             break;
         }
 
@@ -14243,9 +14335,9 @@ void SpeculativeJIT::compileMaterializeNewObject(Node* node)
 
                 JSValueOperand value(this, edge);
                 GPRReg baseGPR = isInlineOffset(entry.offset()) ? resultGPR : storageGPR;
-                storeValue(
+                storeSlot(
                     value.gpr(),
-                    Address(baseGPR, offsetRelativeToBase(entry.offset())));
+                    Address(baseGPR, offsetRelativeToBase(entry.offset())), InvalidGPRReg, slotTypeOf(edge));
             }
             break;
         }
@@ -14662,7 +14754,7 @@ void SpeculativeJIT::compileObjectDefinePropertyFromFields(Node* node)
     noResult(node, UseChildrenCalledExplicitly);
 }
 
-void SpeculativeJIT::emitAllocateButterfly(GPRReg storageResultGPR, GPRReg vectorLengthResultGPR, GPRReg sizeGPR, GPRReg scratch1, GPRReg scratch2, JumpList& slowCases)
+void SpeculativeJIT::emitAllocateButterfly(IndexingType indexingType, GPRReg storageResultGPR, GPRReg vectorLengthResultGPR, GPRReg sizeGPR, GPRReg scratch1, GPRReg scratch2, JumpList& slowCases)
 {
     RELEASE_ASSERT(RegisterSet(storageResultGPR, vectorLengthResultGPR, sizeGPR, scratch1, scratch2).numberOfSetGPRs() == 5);
     GPRReg vectorLengthGPR = vectorLengthResultGPR;
@@ -14680,8 +14772,13 @@ void SpeculativeJIT::emitAllocateButterfly(GPRReg storageResultGPR, GPRReg vecto
     static_assert(sizeof(Allocator) == sizeof(void*));
     constexpr unsigned largestSizeStepIndex = MarkedSpace::largeCutoff / MarkedSpace::sizeStep;
     static_assert(largestSizeStepIndex < MarkedSpace::numSizeClasses);
-    slowCases.append(branch32(AboveOrEqual, sizeGPR, TrustedImm32(2 * largestSizeStepIndex)));
-    urshift32(vectorLengthGPR, TrustedImm32(1), allocatorGPR);
+    unsigned elementsPerWord = sizeof(uint64_t) / elementSizeFor(indexingType);
+    slowCases.append(branch32(Above, sizeGPR, TrustedImm32((2 * largestSizeStepIndex - 1) * elementsPerWord)));
+    if (elementsPerWord > 1) {
+        add32(TrustedImm32(1), vectorLengthGPR);
+        and32(TrustedImm32(~1), vectorLengthGPR);
+    }
+    urshift32(vectorLengthGPR, TrustedImm32(getLSBSet(2 * elementsPerWord)), allocatorGPR);
     move(TrustedImmPtr(&vm().auxiliarySpace().allocatorsForSizeSteps()[1]), scratch2);
     loadPtr(BaseIndex(scratch2, allocatorGPR, ScalePtr), allocatorGPR);
     emitAllocate(storageResultGPR, JITAllocator::variable(), allocatorGPR, scratch2, slowCases);
@@ -14747,7 +14844,7 @@ void SpeculativeJIT::compileLoadMapValue(Node* node)
     GPRReg resultGPR = result.gpr();
 
     Jump notPresentInTable = branchIfEmpty(keySlotGPR);
-    loadValue(Address(keySlotGPR, sizeof(EncodedJSValue)), resultGPR);
+    loadSlot(Address(keySlotGPR, sizeof(HeapSlot)), resultGPR, slotTypeOfResult(node));
     Jump done = jump();
 
     notPresentInTable.link(this);
@@ -14800,18 +14897,18 @@ void SpeculativeJIT::loadMapEntryData(bool isMap, GPRReg storageGPR, GPRReg entr
         static_assert(JSMap::Helper::EntrySize == 3);
         lshift32(entryGPR, TrustedImm32(1), scratchGPR);
         add32(entryGPR, scratchGPR);
-        load32(Address(storageGPR, JSCellButterfly::offsetOfData() + JSMap::Helper::capacityIndex() * sizeof(uint64_t)), resultGPR);
+        loadSmiSlotAsInt32(Address(storageGPR, JSCellButterfly::offsetOfData() + JSMap::Helper::capacityIndex() * sizeof(HeapSlot)), resultGPR);
         add32(resultGPR, scratchGPR);
         add32(TrustedImm32(JSMap::Helper::hashTableStartIndex() + indexAdjust), scratchGPR);
     } else {
         static_assert(JSSet::Helper::EntrySize == 2);
         add32(entryGPR, entryGPR, scratchGPR);
-        load32(Address(storageGPR, JSCellButterfly::offsetOfData() + JSSet::Helper::capacityIndex() * sizeof(uint64_t)), resultGPR);
+        loadSmiSlotAsInt32(Address(storageGPR, JSCellButterfly::offsetOfData() + JSSet::Helper::capacityIndex() * sizeof(HeapSlot)), resultGPR);
         add32(resultGPR, scratchGPR);
         add32(TrustedImm32(JSSet::Helper::hashTableStartIndex() + indexAdjust), scratchGPR);
     }
 
-    loadValue(BaseIndex(storageGPR, scratchGPR, TimesEight, JSCellButterfly::offsetOfData()), resultGPR);
+    loadSlot(BaseIndex(storageGPR, scratchGPR, ScaleSlot, JSCellButterfly::offsetOfData()), resultGPR);
 }
 
 void SpeculativeJIT::compileMapIteratorKey(Node* node)
@@ -14880,11 +14977,11 @@ void SpeculativeJIT::compileMapIterationNext(Node* node)
 
     exhaustedCases.append(branchLinkableConstant(JITCompiler::Equal, storageGPR, LinkableConstant(*this, vm().orderedHashTableSentinel())));
 
-    load64(Address(storageGPR, JSCellButterfly::offsetOfData() + aliveEntryCountIndex * sizeof(uint64_t)), scratchGPR2);
+    loadSlot(Address(storageGPR, JSCellButterfly::offsetOfData() + aliveEntryCountIndex * sizeof(HeapSlot)), scratchGPR2);
     slowCases.append(branchIfNotInt32(scratchGPR2));
 
     move(currentEntryGPR, entryGPR);
-    load32(Address(storageGPR, JSCellButterfly::offsetOfData() + capacityIndex * sizeof(uint64_t)), scratchGPR1);
+    loadSmiSlotAsInt32(Address(storageGPR, JSCellButterfly::offsetOfData() + capacityIndex * sizeof(HeapSlot)), scratchGPR1);
     add32(TrustedImm32(hashTableStartIndex), scratchGPR1);
     if (isMap) {
         static_assert(JSMap::Helper::EntrySize == 3);
@@ -14898,7 +14995,7 @@ void SpeculativeJIT::compileMapIterationNext(Node* node)
     loadLinkableConstant(LinkableConstant(*this, vm().orderedHashTableDeletedValue()), resultGPR);
 
     auto loopStart = label();
-    load64(BaseIndex(storageGPR, scratchGPR1, TimesEight, JSCellButterfly::offsetOfData()), scratchGPR2);
+    loadSlotBits(BaseIndex(storageGPR, scratchGPR1, ScaleSlot, JSCellButterfly::offsetOfData()), scratchGPR2);
     exhaustedCases.append(branchTest64(JITCompiler::Zero, scratchGPR2));
     auto foundEntry = branch64(JITCompiler::NotEqual, scratchGPR2, resultGPR);
     add32(TrustedImm32(1), entryGPR);
@@ -14907,7 +15004,7 @@ void SpeculativeJIT::compileMapIterationNext(Node* node)
 
     foundEntry.link(this);
     boxInt32(entryGPR, scratchGPR2);
-    store64(scratchGPR2, Address(storageGPR, JSCellButterfly::offsetOfData() + iterationEntryIndex * sizeof(uint64_t)));
+    storeSlot(scratchGPR2, Address(storageGPR, JSCellButterfly::offsetOfData() + iterationEntryIndex * sizeof(HeapSlot)), storageGPR, SlotType::KnownInt32);
     move(storageGPR, resultGPR);
     auto done = jump();
 
@@ -14930,7 +15027,7 @@ void SpeculativeJIT::compileMapIterationEntry(Node* node)
 
     speculateCellButterfly(node->child1(), storageGPR);
 
-    loadValue(Address(storageGPR, JSCellButterfly::offsetOfData() + (isMap ? JSMap::Helper::iterationEntryIndex() : JSSet::Helper::iterationEntryIndex()) * sizeof(uint64_t)), resultGPR);
+    loadSlot(Address(storageGPR, JSCellButterfly::offsetOfData() + (isMap ? JSMap::Helper::iterationEntryIndex() : JSSet::Helper::iterationEntryIndex()) * sizeof(HeapSlot)), resultGPR);
     jsValueResult(resultGPR, node);
 }
 
@@ -14948,7 +15045,7 @@ void SpeculativeJIT::compileMapIterationEntryData(Node* node, unsigned dataOffse
 
     speculateCellButterfly(node->child1(), storageGPR);
 
-    load32(Address(storageGPR, JSCellButterfly::offsetOfData() + (isMap ? JSMap::Helper::iterationEntryIndex() : JSSet::Helper::iterationEntryIndex()) * sizeof(uint64_t)), scratchGPR1);
+    loadSmiSlotAsInt32(Address(storageGPR, JSCellButterfly::offsetOfData() + (isMap ? JSMap::Helper::iterationEntryIndex() : JSSet::Helper::iterationEntryIndex()) * sizeof(HeapSlot)), scratchGPR1);
     loadMapEntryData(isMap, storageGPR, scratchGPR1, scratchGPR2, resultGPR, dataOffset);
     jsValueResult(resultGPR, node);
 }
@@ -15278,7 +15375,7 @@ void SpeculativeJIT::compileGetByOffset(Node* node)
         GPRReg scratch2GPR = scratch2.gpr();
         FPRReg resultFPR = result.fpr();
 
-        loadDouble(Address(storageGPR, offsetRelativeToBase(storageAccessData.offset)), scratch1FPR);
+        loadSlotAsBoxedDouble(Address(storageGPR, offsetRelativeToBase(storageAccessData.offset)), scratch1FPR, scratch2GPR);
         unboxNumberAsDouble(node, scratch1FPR, resultFPR, scratch2GPR);
         doubleResult(resultFPR, node);
         return;
@@ -15290,7 +15387,7 @@ void SpeculativeJIT::compileGetByOffset(Node* node)
     GPRReg storageGPR = storage.gpr();
     GPRReg resultGPR = result.gpr();
 
-    loadValue(Address(storageGPR, offsetRelativeToBase(storageAccessData.offset)), resultGPR);
+    loadSlot(Address(storageGPR, offsetRelativeToBase(storageAccessData.offset)), resultGPR, slotTypeOfResult(node));
     jsValueResult(resultGPR, node);
 }
 
@@ -15316,8 +15413,7 @@ void SpeculativeJIT::compilePutByOffset(Node* node)
         else
             moveDouble(valueFPR, scratch1FPR);
 
-        boxDoubleAsDouble(scratch1FPR, resultFPR);
-        storeDouble(resultFPR, Address(storageGPR, offsetRelativeToBase(storageAccessData.offset)));
+        replaceSlotWithDouble(scratch1FPR, Address(storageGPR, offsetRelativeToBase(storageAccessData.offset)), node->child2(), resultFPR);
         noResult(node);
         return;
     }
@@ -15329,7 +15425,16 @@ void SpeculativeJIT::compilePutByOffset(Node* node)
     GPRReg valueGPR = value.gpr();
 
     speculate(node, node->child2());
-    storeValue(valueGPR, Address(storageGPR, offsetRelativeToBase(storageAccessData.offset)));
+    SlotType slotType = slotTypeOf(node->child3());
+    if (isHeapCompressed && Graph::putAddsProperty(m_state.forNode(node->child2()), storageAccessData.offset)) {
+        storeSlot(valueGPR, Address(storageGPR, offsetRelativeToBase(storageAccessData.offset)), InvalidGPRReg, slotType);
+        noResult(node);
+        return;
+    }
+    std::optional<SpeculateCellOperand> owner;
+    if (isHeapCompressed && slotType != SlotType::KnownNotNumber)
+        owner.emplace(this, node->child2());
+    replaceSlot(valueGPR, Address(storageGPR, offsetRelativeToBase(storageAccessData.offset)), owner ? owner->gpr() : InvalidGPRReg, slotType);
     noResult(node);
 }
 
@@ -15628,7 +15733,7 @@ void SpeculativeJIT::compileNewButterflyWithSize(Node* node)
     ASSERT(vectorLength < MIN_ARRAY_STORAGE_CONSTRUCTION_LENGTH);
 
     constexpr bool hasIndexingHeader = true;
-    size_t allocationSize = Butterfly::totalSize(0, 0, hasIndexingHeader, vectorLength * sizeof(JSValue));
+    size_t allocationSize = Butterfly::totalSize(0, 0, hasIndexingHeader, vectorLength * elementSizeFor(indexingMode));
 
     JumpList slowCases;
     emitAllocate(storageGPR, JITAllocator::constant(vm().auxiliarySpace().allocatorForNonInline(allocationSize, AllocatorForMode::EnsureAllocator)), scratchGPR, scratch2GPR, slowCases, SlowAllocationResult::UndefinedBehavior);
@@ -15657,7 +15762,7 @@ void SpeculativeJIT::compileNewButterflyWithSize(Node* node)
         else
             moveTrustedValue(JSValue(), scratchGPR);
 
-        emitInitializeButterfly(storageGPR, sizeGPR, scratchGPR, sizeGPR);
+        emitInitializeButterfly(indexingMode, storageGPR, sizeGPR, scratchGPR, sizeGPR);
     }
     storageResult(storageGPR, node);
 }
@@ -15672,7 +15777,7 @@ void SpeculativeJIT::compileGetCellButterflySlot(Node* node)
     GPRReg indexGPR = index.gpr();
     GPRReg resultGPR = result.gpr();
 
-    load64(BaseIndex(scratchGPR, indexGPR, TimesEight, JSCellButterfly::offsetOfData()), resultGPR);
+    loadSlot(BaseIndex(scratchGPR, indexGPR, ScaleSlot, JSCellButterfly::offsetOfData()), resultGPR);
     jsValueResult(resultGPR, node);
 }
 
@@ -15686,7 +15791,7 @@ void SpeculativeJIT::compilePutCellButterflySlot(Node* node)
     GPRReg indexGPR = index.gpr();
     GPRReg valueGPR = value.gpr();
 
-    store64(valueGPR, BaseIndex(scratchGPR, indexGPR, TimesEight, JSCellButterfly::offsetOfData()));
+    storeSlot(valueGPR, BaseIndex(scratchGPR, indexGPR, ScaleSlot, JSCellButterfly::offsetOfData()), scratchGPR);
     noResult(node);
 }
 
@@ -15716,17 +15821,18 @@ void SpeculativeJIT::compileArraySortCompact(Node* node)
     slowCases.append(branchTestPtr(Zero, scratchGPR));
     addSlowPathGenerator(slowPathCall(slowCases, this, operationAcquireSortScratch, scratchGPR, TrustedImmPtr(&vm())));
 
-    loadPtr(Address(arrayGPR, JSObject::butterflyOffset()), butterflyGPR);
+    loadHeapPtr(Address(arrayGPR, JSObject::butterflyOffset()), butterflyGPR);
 
     move(lengthGPR, counterGPR);
     auto loop = label();
     auto done = branchSub32(Signed, counterGPR, TrustedImm32(1), counterGPR);
-    load64(BaseIndex(butterflyGPR, counterGPR, TimesEight, 0), valueGPR);
+    loadSlotBits(BaseIndex(butterflyGPR, counterGPR, ScaleSlot, 0), valueGPR);
     JumpList holes;
     holes.append(branchTest64(Zero, valueGPR));
     if (node->arrayMode().type() == Array::Contiguous)
         holes.append(branch64(Equal, valueGPR, TrustedImm64(JSValue::encode(jsUndefined()))));
-    store64(valueGPR, BaseIndex(scratchGPR, counterGPR, TimesEight, JSCellButterfly::offsetOfData()));
+    decompressElement(node->arrayMode().type() == Array::Int32, valueGPR);
+    storeSlot(valueGPR, BaseIndex(scratchGPR, counterGPR, ScaleSlot, JSCellButterfly::offsetOfData()), scratchGPR);
     jump().linkTo(loop, this);
 
     holes.link(this);
@@ -15745,6 +15851,10 @@ void SpeculativeJIT::compileArraySortCommit(Node* node)
     SpeculateCellOperand array(this, node->child1());
     SpeculateCellOperand storage(this, node->child2());
     SpeculateInt32Operand length(this, node->child3());
+#if ENABLE(COMPRESSED_HEAP)
+    GPRTemporary value(this);
+    GPRReg valueGPR = value.gpr();
+#endif
 
     GPRReg arrayGPR = array.gpr();
     GPRReg storageGPR = storage.gpr();
@@ -15757,14 +15867,19 @@ void SpeculativeJIT::compileArraySortCommit(Node* node)
     GPRReg butterflyGPR = butterfly.gpr();
 
     // If array.length gets modified during sorting, let's reject commit and do OSR exit.
-    loadPtr(Address(arrayGPR, JSObject::butterflyOffset()), butterflyGPR);
+    loadHeapPtr(Address(arrayGPR, JSObject::butterflyOffset()), butterflyGPR);
     speculationCheck(BadIndexingType, JSValueSource(), node, branch32(NotEqual, Address(butterflyGPR, Butterfly::offsetOfPublicLength()), lengthGPR));
 
     move(lengthGPR, counterGPR);
     auto loop = label();
     auto done = branchSub32(Signed, counterGPR, TrustedImm32(1), counterGPR);
+#if ENABLE(COMPRESSED_HEAP)
+    loadSlot(BaseIndex(storageGPR, counterGPR, ScaleSlot, JSCellButterfly::offsetOfData()), valueGPR);
+    storeElement(node->arrayMode().type() == Array::Int32, valueGPR, BaseIndex(butterflyGPR, counterGPR, ScaleSlot), arrayGPR);
+#else
     transfer64(BaseIndex(storageGPR, counterGPR, TimesEight, JSCellButterfly::offsetOfData()), BaseIndex(butterflyGPR, counterGPR, TimesEight, 0));
-    storeTrustedValue(JSValue(), BaseIndex(storageGPR, counterGPR, TimesEight, JSCellButterfly::offsetOfData()));
+#endif
+    storeSlotBits(JSValue(), BaseIndex(storageGPR, counterGPR, ScaleSlot, JSCellButterfly::offsetOfData()));
     jump().linkTo(loop, this);
 
     done.link(this);
@@ -16265,7 +16380,7 @@ void SpeculativeJIT::compileCreateThis(Node* node)
     Jump hasMonoProto = branchTest64(NonZero, Address(structureGPR, Structure::prototypeOffset()));
     loadPtr(Address(calleeGPR, JSFunction::offsetOfExecutableOrRareData()), scratchGPR);
     loadPtr(Address(scratchGPR, FunctionRareData::offsetOfObjectAllocationProfile() + ObjectAllocationProfileWithPrototype::offsetOfPrototype() - JSFunction::rareDataTag), scratchGPR);
-    store64(scratchGPR, Address(resultGPR, offsetRelativeToBase(knownPolyProtoOffset)));
+    storeSlotBits(scratchGPR, Address(resultGPR, offsetRelativeToBase(knownPolyProtoOffset)));
     hasMonoProto.link(this);
     mutatorFence(vm());
 
@@ -16609,7 +16724,7 @@ void SpeculativeJIT::compileMapOrSetSize(Node* node)
     move(TrustedImm32(0), resultGPR);
     auto nullCase = branchTestPtr(Zero, storageGPR);
     // offsetOfAliveEntryCount() is the same for both JSSet::Helper and JSMap::Helper.
-    load32(Address(storageGPR, JSSet::Helper::offsetOfAliveEntryCount()), resultGPR);
+    loadSmiSlotAsInt32(Address(storageGPR, JSSet::Helper::offsetOfAliveEntryCount()), resultGPR);
 
     nullCase.link(this);
     strictInt32Result(resultGPR, node);
@@ -16876,7 +16991,7 @@ void SpeculativeJIT::compileGetPrototypeOf(Node* node)
             }
 
             if (hasPolyProto && !hasMonoProto) {
-                loadValue(Address(objectGPR, offsetRelativeToBase(knownPolyProtoOffset)), resultGPR);
+                loadSlotBits(Address(objectGPR, offsetRelativeToBase(knownPolyProtoOffset)), resultGPR);
                 jsValueResult(resultGPR, node);
                 return;
             }
@@ -16884,7 +16999,7 @@ void SpeculativeJIT::compileGetPrototypeOf(Node* node)
 
         loadValue(Address(tempGPR, Structure::prototypeOffset()), resultGPR);
         auto hasMonoProto = branchIfNotEmpty(resultGPR);
-        loadValue(Address(objectGPR, offsetRelativeToBase(knownPolyProtoOffset)), resultGPR);
+        loadSlotBits(Address(objectGPR, offsetRelativeToBase(knownPolyProtoOffset)), resultGPR);
         hasMonoProto.link(this);
         jsValueResult(resultGPR, node);
         return;
@@ -17023,10 +17138,11 @@ void SpeculativeJIT::compileBitwiseStrictEq(Node* node)
     unblessedBooleanResult(result.gpr(), node);
 }
 
-void SpeculativeJIT::emitInitializeButterfly(GPRReg storageGPR, GPRReg vectorLengthGPR, GPRReg emptyValueGPR, GPRReg scratchGPR)
+void SpeculativeJIT::emitInitializeButterfly(IndexingType indexingType, GPRReg storageGPR, GPRReg vectorLengthGPR, GPRReg emptyValueGPR, GPRReg scratchGPR)
 {
     // No zero extension is needed: sub32 clears the upper bits before the index is first used as 64-bit.
     move(vectorLengthGPR, scratchGPR);
+    convertElementCountToWords(indexingType, scratchGPR);
     Jump done = branchTest32(Zero, scratchGPR);
     Label loop = label();
     sub32(TrustedImm32(1), scratchGPR);
@@ -17063,14 +17179,14 @@ void SpeculativeJIT::compileAllocateNewArrayWithSize(Node* node, GPRReg resultGP
 #endif // ASSERT_ENABLED
 
     // We can use resultGPR as a scratch right now.
-    emitAllocateButterfly(storageGPR, resultGPR, sizeGPR, scratchGPR, scratch2GPR, slowCases);
+    emitAllocateButterfly(structure->indexingType(), storageGPR, resultGPR, sizeGPR, scratchGPR, scratch2GPR, slowCases);
 
     GPRReg emptyValueGPR(scratchGPR);
     if (hasDouble(structure->indexingType()))
         moveTrustedValue(jsNaN(), emptyValueGPR);
     else
         moveTrustedValue(JSValue(), emptyValueGPR);
-    emitInitializeButterfly(storageGPR, resultGPR, emptyValueGPR, resultGPR);
+    emitInitializeButterfly(structure->indexingType(), storageGPR, resultGPR, emptyValueGPR, resultGPR);
 
     emitAllocateJSObject<JSArray>(resultGPR, TrustedImmPtr(structure), storageGPR, scratchGPR, scratch2GPR, slowCases, SlowAllocationResult::UndefinedBehavior);
 
@@ -17121,7 +17237,7 @@ void SpeculativeJIT::compileHasIndexedProperty(Node* node, S_JITOperation_GCZ sl
         else
             slowCases.append(outOfBounds);
 
-        load64(BaseIndex(storageGPR, indexGPR, TimesEight), scratchGPR);
+        loadSlotBits(BaseIndex(storageGPR, indexGPR, ScaleSlot), scratchGPR);
 
         if (mode.isInBoundsSaneChain()) {
             isNotEmpty(scratchGPR, resultGPR);
@@ -17183,7 +17299,7 @@ void SpeculativeJIT::compileHasIndexedProperty(Node* node, S_JITOperation_GCZ sl
         else
             slowCases.append(outOfBounds);
 
-        load64(BaseIndex(storageGPR, indexGPR, TimesEight, ArrayStorage::vectorOffset()), scratchGPR);
+        loadSlotBits(BaseIndex(storageGPR, indexGPR, ScaleSlot, ArrayStorage::vectorOffset()), scratchGPR);
 
         if (mode.isInBoundsSaneChain()) {
             isNotEmpty(scratchGPR, resultGPR);
@@ -17922,7 +18038,7 @@ void SpeculativeJIT::compileEnumeratorGetByVal(Node* node)
                 Jump outOfLineAccess = branch32(AboveOrEqual,
                     indexGPR, Address(enumeratorGPR, JSPropertyNameEnumerator::cachedInlineCapacityOffset()));
 
-                loadValue(BaseIndex(baseGPR, indexGPR, TimesEight, JSObject::offsetOfInlineStorage()), resultGPR);
+                loadSlot(BaseIndex(baseGPR, indexGPR, ScaleSlot, JSObject::offsetOfInlineStorage()), resultGPR);
 
                 doneCases.append(jump());
 
@@ -17933,9 +18049,9 @@ void SpeculativeJIT::compileEnumeratorGetByVal(Node* node)
                 neg32(scratchGPR);
                 signExtend32ToPtr(scratchGPR, scratchGPR);
                 if (!storageEdge)
-                    loadPtr(Address(baseGPR, JSObject::butterflyOffset()), storageGPR);
-                constexpr intptr_t offsetOfFirstProperty = offsetInButterfly(firstOutOfLineOffset) * static_cast<intptr_t>(sizeof(EncodedJSValue));
-                loadValue(BaseIndex(storageGPR, scratchGPR, TimesEight, offsetOfFirstProperty), resultGPR);
+                    loadHeapPtr(Address(baseGPR, JSObject::butterflyOffset()), storageGPR);
+                constexpr intptr_t offsetOfFirstProperty = offsetInButterfly(firstOutOfLineOffset) * static_cast<intptr_t>(sizeof(HeapSlot));
+                loadSlot(BaseIndex(storageGPR, scratchGPR, ScaleSlot, offsetOfFirstProperty), resultGPR);
                 doneCases.append(jump());
             }
 

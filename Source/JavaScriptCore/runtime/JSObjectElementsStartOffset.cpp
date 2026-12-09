@@ -32,6 +32,7 @@ static bool canHaveElementsStartOffset(JSObject* object, Structure* structure)
 bool JSObject::tryReallocateWithElementsStartOffset(VM& vm, unsigned vectorLength, unsigned numberOfFreeSlots)
 {
     ASSERT(numberOfFreeSlots);
+    numberOfFreeSlots *= heapSlotsPerElement(indexingType());
     StructureID oldStructureID = this->structureID();
     Structure* oldStructure = oldStructureID.decode();
     size_t propertyCapacity = oldStructure->outOfLineCapacity();
@@ -48,11 +49,11 @@ bool JSObject::tryReallocateWithElementsStartOffset(VM& vm, unsigned vectorLengt
 
     Butterfly* oldButterfly = this->butterfly();
     unsigned numberOfCopiedElements = std::min(oldButterfly->vectorLength(), vectorLength);
-    Butterfly* newButterfly = Butterfly::tryCreateUninitialized(vm, this, numberOfFreeSlots, propertyCapacity, true, vectorLength * sizeof(EncodedJSValue));
+    Butterfly* newButterfly = Butterfly::tryCreateUninitialized(vm, this, numberOfFreeSlots, propertyCapacity, true, vectorLength * elementSizeFor(indexingType()));
     if (!newButterfly)
         return false;
 
-    memcpy(newButterfly->base(0, propertyCapacity), oldButterfly->base(0, propertyCapacity), Butterfly::totalSize(0, propertyCapacity, true, numberOfCopiedElements * sizeof(EncodedJSValue)));
+    memcpy(newButterfly->base(0, propertyCapacity), oldButterfly->base(0, propertyCapacity), Butterfly::totalSize(0, propertyCapacity, true, numberOfCopiedElements * elementSizeFor(indexingType())));
     newButterfly->setVectorLength(vectorLength);
     Butterfly::clearRange(oldStructure->indexingType(), newButterfly, numberOfCopiedElements, vectorLength);
     newButterfly->setPublicLength(std::min(oldButterfly->publicLength(), vectorLength));
@@ -85,16 +86,17 @@ bool JSObject::tryMoveElementsStartForward(VM& vm, unsigned count)
     Butterfly* oldButterfly = this->butterfly();
     unsigned publicLength = oldButterfly->publicLength();
     unsigned vectorLength = oldButterfly->vectorLength();
-    uint64_t numberOfFreeSlots = oldButterfly->indexingHeader()->elementsStartOffset(propertyCapacity);
+    size_t numberOfFreeSlots = oldButterfly->indexingHeader()->elementsStartOffset(propertyCapacity);
     RELEASE_ASSERT(count <= publicLength && publicLength <= vectorLength);
 
     Locker locker { cellLock() };
-    auto* oldBase = static_cast<EncodedJSValue*>(oldButterfly->base(0, propertyCapacity));
-    memmove(oldBase + count, oldBase, propertyCapacity * sizeof(EncodedJSValue));
-    Butterfly* newButterfly = Butterfly::fromBase(oldBase + count, 0, propertyCapacity);
+    unsigned distance = count * heapSlotsPerElement(indexingType());
+    auto* oldBase = static_cast<HeapSlotBits*>(oldButterfly->base(0, propertyCapacity));
+    memmove(oldBase + distance, oldBase, propertyCapacity * sizeof(HeapSlotBits));
+    Butterfly* newButterfly = Butterfly::fromBase(oldBase + distance, 0, propertyCapacity);
     newButterfly->setPublicLength(publicLength - count);
     newButterfly->setVectorLength(vectorLength - count);
-    newButterfly->indexingHeader()->elementsStartOffset(propertyCapacity) = numberOfFreeSlots + count;
+    newButterfly->indexingHeader()->elementsStartOffset(propertyCapacity) = numberOfFreeSlots + distance;
     WTF::storeStoreFence();
     butterflyRef().set(vm, this, newButterfly);
     return true;
@@ -115,7 +117,7 @@ bool JSObject::tryMoveElementsStartBackward(VM& vm, unsigned count)
     if (propertyCapacity >= publicLength)
         return false;
 
-    bool hasRoom = structure->hasElementsStartOffset() && butterfly()->indexingHeader()->elementsStartOffset(propertyCapacity) > count;
+    bool hasRoom = structure->hasElementsStartOffset() && butterfly()->indexingHeader()->elementsStartOffset(propertyCapacity) > count * heapSlotsPerElement(indexingType());
     if (!hasRoom) {
         const unsigned slack = std::max<unsigned>(publicLength / 2, 16);
         size_t numberOfFreeSlots = static_cast<size_t>(count) + slack + 1;
@@ -127,14 +129,15 @@ bool JSObject::tryMoveElementsStartBackward(VM& vm, unsigned count)
     }
 
     Butterfly* oldButterfly = this->butterfly();
-    uint64_t numberOfFreeSlots = oldButterfly->indexingHeader()->elementsStartOffset(propertyCapacity);
-    RELEASE_ASSERT(numberOfFreeSlots > count);
+    size_t numberOfFreeSlots = oldButterfly->indexingHeader()->elementsStartOffset(propertyCapacity);
+    RELEASE_ASSERT(numberOfFreeSlots > count * heapSlotsPerElement(indexingType()));
 
     Locker locker { cellLock() };
-    auto* oldBase = static_cast<EncodedJSValue*>(oldButterfly->base(0, propertyCapacity));
-    memmove(oldBase - count, oldBase, propertyCapacity * sizeof(EncodedJSValue));
-    Butterfly* newButterfly = Butterfly::fromBase(oldBase - count, 0, propertyCapacity);
-    newButterfly->indexingHeader()->elementsStartOffset(propertyCapacity) = numberOfFreeSlots - count;
+    unsigned distance = count * heapSlotsPerElement(indexingType());
+    auto* oldBase = static_cast<HeapSlotBits*>(oldButterfly->base(0, propertyCapacity));
+    memmove(oldBase - distance, oldBase, propertyCapacity * sizeof(HeapSlotBits));
+    Butterfly* newButterfly = Butterfly::fromBase(oldBase - distance, 0, propertyCapacity);
+    newButterfly->indexingHeader()->elementsStartOffset(propertyCapacity) = numberOfFreeSlots - distance;
     newButterfly->setPublicLength(publicLength + count);
     newButterfly->setVectorLength(vectorLength + count);
     Butterfly::clearRange(indexingType(), newButterfly, 0, count);

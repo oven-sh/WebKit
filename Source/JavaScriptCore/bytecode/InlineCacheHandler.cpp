@@ -151,8 +151,8 @@ Ref<InlineCacheHandler> InlineCacheHandler::createPreCompiled(Ref<InlineCacheHan
     case AccessCase::IndexedTrueKeyTransition:
     case AccessCase::IndexedFalseKeyTransition: {
         result->u.s2.m_newStructureID = accessCase.newStructureID();
-        result->u.s2.m_newSize = accessCase.newStructure()->outOfLineCapacity() * sizeof(JSValue);
-        result->u.s2.m_oldSize = accessCase.structure()->outOfLineCapacity() * sizeof(JSValue);
+        result->u.s2.m_newSize = accessCase.newStructure()->outOfLineCapacity() * sizeof(HeapSlot);
+        result->u.s2.m_oldSize = accessCase.structure()->outOfLineCapacity() * sizeof(HeapSlot);
         break;
     }
     case AccessCase::CustomAccessorGetter:

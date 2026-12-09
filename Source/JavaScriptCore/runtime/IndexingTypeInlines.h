@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include <JavaScriptCore/HeapSlot.h>
 #include <JavaScriptCore/IndexingType.h>
 #include <JavaScriptCore/JSCJSValue.h>
 #include <JavaScriptCore/Options.h>
@@ -33,7 +34,7 @@ namespace JSC {
 
 inline IndexingType indexingTypeForValue(JSValue value)
 {
-    if (value.isInt32())
+    if (fitsInt32Shape(value))
         return Int32Shape;
 
     if (value.isNumber() && value.asNumber() == value.asNumber() && Options::allowDoubleShape())

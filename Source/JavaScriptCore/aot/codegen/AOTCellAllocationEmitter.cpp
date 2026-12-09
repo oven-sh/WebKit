@@ -32,7 +32,7 @@
 
 namespace JSC { namespace AOT { namespace Typed {
 
-static_assert(sizeof(JSArray) <= MarkedSpace::preciseCutoff && !(sizeof(JSArray) % MarkedSpace::sizeStep));
+STATIC_ASSERT_UNCOMPRESSED_LAYOUT(sizeof(JSArray) <= MarkedSpace::preciseCutoff && !(sizeof(JSArray) % MarkedSpace::sizeStep));
 static_assert(sizeof(JSRopeString) <= MarkedSpace::preciseCutoff && !(sizeof(JSRopeString) % MarkedSpace::sizeStep));
 
 static constexpr std::optional<size_t> knownCellSizeFor(size_t bytes)

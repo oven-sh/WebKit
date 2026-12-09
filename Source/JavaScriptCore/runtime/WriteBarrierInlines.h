@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include "HeapSlot.h"
 #include "JSCJSValueStructure.h"
 #include "VM.h"
 #include "WriteBarrier.h"
@@ -61,6 +62,28 @@ inline void WriteBarrierBase<Unknown, RawValueTraits<Unknown>>::set(VM& vm, cons
     updateEncodedJSValueConcurrent(m_value, JSValue::encode(value));
     vm.writeBarrier(owner, value);
 }
+
+#if ENABLE(COMPRESSED_HEAP)
+ALWAYS_INLINE void HeapSlot::set(VM& vm, const JSCell* owner, JSValue value)
+{
+    ASSERT(!Options::useConcurrentJIT() || !isCompilationThread());
+    if (auto bits = tryCompress(value)) [[likely]] {
+        m_bits = *bits;
+        vm.writeBarrier(owner, value);
+    } else
+        m_bits = vm.heap.numberBoxSpace().allocate(JSValue::encode(value), owner);
+}
+
+inline void unshareBoxes(VM& vm, const JSCell* owner, HeapSlot* slots, size_t count)
+{
+    for (auto& slot : unsafeMakeSpan(slots, count)) {
+        if (slot.isBox()) [[unlikely]]
+            slot.set(vm, owner, slot.get());
+    }
+}
+#else
+inline void unshareBoxes(VM&, const JSCell*, HeapSlotBase*, size_t) { }
+#endif
 
 inline void WriteBarrierStructureID::set(VM& vm, const JSCell* owner, Structure* value)
 {
