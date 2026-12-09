@@ -16,6 +16,7 @@
 #include "AOTEffectsDeclared.h"
 #include "AOTEffectsOfOperations.h"
 #include "AOTIRProgram.h"
+#include "AOTLayoutProfile.h"
 #include "AOTLinkTypesOnAllThreads.h"
 #include "AOTLinkTypesTurnedOnce.h"
 #include "AOTLinkUnions.h"
@@ -4360,6 +4361,7 @@ private:
     void listCallsThatEnter();
     bool runsAtMostOnce(FunctionID);
     bool isSingletonRecord(LayoutID);
+    void noteNamesOfLayoutProfile();
     void appendFields();
     void noteStoreOfMaker(const ThinSummary&, const SummaryAccess&, PropertyKeyID);
     void noteLateFieldsFilledByAccess(FunctionID, const ThinSummary&, const SummaryAccess&, PropertyKeyID, const LinkType& subject);
@@ -9132,6 +9134,23 @@ bool WriterOfLinkLayouts::isSingletonRecord(LayoutID layout)
     return true;
 }
 
+// Only in the reading that makes guesses: nothing in sight stores these names.
+void WriterOfLinkLayouts::noteNamesOfLayoutProfile()
+{
+    if (!m_program.layoutProfile || m_flow.reading() == WhatUnseenCodeDoes::Anything)
+        return;
+    for (uint32_t index = 0; index < m_program.layouts.size(); ++index) {
+        LayoutID layout(index);
+        const LayoutProfile::Entry* packed = findPackedLayout(m_program, layout);
+        if (!packed)
+            continue;
+        for (const LayoutProfile::Property& property : packed->properties) {
+            if (property.isField && property.key && property.values.contains(RecordedValue::IsExtra) && !findField(m_program, layout, property.key) && !comesToAccessorAbove(layout, property.key))
+                noteNameNotListed(layout, property.key);
+        }
+    }
+}
+
 void WriterOfLinkLayouts::appendFields()
 {
     m_pairsNotListed.clear();
@@ -9143,7 +9162,9 @@ void WriterOfLinkLayouts::appendFields()
         bool isCountedAlone = !name.isStoredUnderWrittenName && m_namesCountedInLoops.contains(static_cast<uint64_t>(name.layout.index()) << 32 | name.key.bits()) && m_program.at(name.layout).kind == LayoutKind::Record && m_program.at(name.layout).fields.isEmpty();
         if (isCountedAlone)
             countingLiterals.set(name.layout.index());
-        if (!isCountedAlone && !bringsFormToObjectsFilledUnderComputedKeys && mayHideMethod && !mayStoreToAccessor && canNameAppendedField(name.layout, name.key))
+        const LayoutProfile::Entry* packed = findPackedLayout(m_program, name.layout);
+        bool leavesRoomForRecordedNames = packed && packed->hadExtraProperties && !packed->wantsField(name.key) && m_changes[name.layout.index()].contains(LayoutChange::GainsProperty);
+        if (!leavesRoomForRecordedNames && !isCountedAlone && !bringsFormToObjectsFilledUnderComputedKeys && mayHideMethod && !mayStoreToAccessor && canNameAppendedField(name.layout, name.key))
             return false;
         m_changes[name.layout.index()].add(LayoutChange::GainsProperty);
         m_layoutsExtendedAlone.quickSet(name.layout.index());
@@ -9207,8 +9228,10 @@ void WriterOfLinkLayouts::appendFields()
         placesByWorth.shrink(0);
         for (uint32_t place = 0; place < names.size(); ++place)
             placesByWorth.append(place);
+        const LayoutProfile::Entry* packed = findPackedLayout(m_program, LayoutID(index));
         AOT::stableSort(placesByWorth, std::ranges::greater { }, [&](uint32_t place) {
-            return names[place].isRequiredByTypeOfThis();
+            const LayoutProfile::Property* recorded = packed ? packed->find(names[place].key) : nullptr;
+            return std::pair { names[place].isRequiredByTypeOfThis(), recorded ? recorded->numberPresent : 0 };
         });
         placesKept.shrink(0);
         numberOutOfLine = 0;
@@ -10571,6 +10594,7 @@ void WriterOfLinkLayouts::writeWhatMakesNoType(BitVector&& functionsWhoseCallers
 {
     m_functionsWhoseCallersAreAllKnown = WTF::move(functionsWhoseCallersAreAllKnown);
     m_lateFills = lateFills;
+    noteNamesOfLayoutProfile();
     noteNamesThatMakersGive();
     runLanes(m_flow.loopsOfReading(), {
         [&] {

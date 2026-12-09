@@ -860,6 +860,18 @@ JSC_DEFINE_JIT_OPERATION(operationAOTAppendHole, JSCell*, (Instance* instance, J
     OPERATION_RETURN(scope, array);
 }
 
+Butterfly* sharedEmptyButterfly()
+{
+    RELEASE_ASSERT(!sharedEmptyStorage.header && !sharedEmptyStorage.padding);
+    return Butterfly::fromBase(&sharedEmptyStorage, 0, 0);
+}
+
+JSArray* createArrayWithoutStorage(VM& vm, Structure* structure)
+{
+    ASSERT(!hasAnyArrayStorage(structure->indexingType()) && !structure->outOfLineCapacity() && !structure->hasElementsStartOffset());
+    return JSArray::createWithButterfly(vm, nullptr, structure, sharedEmptyButterfly());
+}
+
 JSArray* tryCreateArrayWithStorage(VM& vm, Structure* structure, unsigned publicLength, unsigned vectorLength, unsigned propertyRoom, NewElements elements)
 {
     IndexingType indexingType = structure->indexingType();
@@ -1008,6 +1020,8 @@ static JSArray* newArrayOfHoles(Instance* instance, JSGlobalObject* globalObject
         }
         structure = globalObject->originalArrayStructureForIndexingType(indexingType);
     }
+    if (!capacity)
+        return createArrayWithoutStorage(vm, structure);
     if (JSArray* array = tryCreateArrayWithStorage(vm, structure, length, capacity)) {
         instance->findMissingShortArrayAllocator(capacity);
         return array;
@@ -1047,7 +1061,7 @@ static bool growFullVector(VM& vm, JSArray* array, unsigned length)
     GCDeferralContext deferralContext(vm);
     AssertNoGC assertNoGC;
     Butterfly* butterfly = array->butterfly();
-    unsigned newVectorLength = isStorageInOwnCell(array, butterfly->base(0, 0)) ? length : Butterfly::availableContiguousVectorLength(static_cast<size_t>(0), length);
+    unsigned newVectorLength = isStorageWithoutAllocation(array, butterfly->base(0, 0)) ? length : Butterfly::availableContiguousVectorLength(static_cast<size_t>(0), length);
     bool hasRoomBehindVector = newVectorLength > length;
     if (!hasRoomBehindVector) {
         newVectorLength = Butterfly::optimalContiguousVectorLength(static_cast<size_t>(0), static_cast<unsigned>(nextLength(length + 1)));
@@ -1214,6 +1228,37 @@ void reviewArrayAllocationProfile(ArrayAllocationProfile& profile, JSArray* last
     startWindow(profile);
 }
 
+// A site whose arrays stay empty gives them no storage, until half of those in a window have asked for some.
+static void reviewSiteOfEmptyLiteral(ArrayAllocationProfile& profile, JSArray* last)
+{
+    IndexingType shape = last ? last->indexingType() & IndexingShapeMask : NoIndexingShape;
+    if (shape != Int32Shape && shape != DoubleShape && shape != ContiguousShape)
+        return reviewArrayAllocationProfile(profile, last);
+
+    bool endsWindow = profile.reviews + 1 == ArrayAllocationProfile::reviewsInWindow;
+    if (profile.capacity() != ArrayAllocationProfile::withoutStorage) {
+        bool stayEmpty = endsWindow && !last->length() && !profile.largestLengths[1] && !profile.arraysAreEmptiedAgain;
+        reviewArrayAllocationProfile(profile, last);
+        if (stayEmpty)
+            profile.set(ArrayAllocationProfile::withoutStorage, profile.shape());
+        return;
+    }
+
+    uint8_t& numberWithStorage = profile.largestLengths[0];
+    bool wantStorage = last->butterfly()->vectorLength() && ++numberWithStorage == ArrayAllocationProfile::reviewsInWindow / 2;
+    profile.set(wantStorage ? 0 : profile.capacity(), std::max(profile.shape(), shape));
+    if (wantStorage) {
+        // A stack or a queue, which would look unused again.
+        profile.arraysAreEmptiedAgain = !last->length();
+        profile.intervalDoublings = 0;
+    } else if (!endsWindow) {
+        ++profile.reviews;
+        return;
+    } else if (profile.intervalDoublings < ArrayAllocationProfile::maxIntervalDoublings)
+        ++profile.intervalDoublings;
+    startWindow(profile);
+}
+
 JSC_DEFINE_JIT_OPERATION(operationAOTNewArrayAtReviewedSite, JSCell*, (Instance* instance, void* profileAddress, uint32_t seedIndexingType))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTNewArrayAtReviewedSite);
@@ -1227,11 +1272,16 @@ JSC_DEFINE_JIT_OPERATION(operationAOTNewArrayAtReviewedSite, JSCell*, (Instance*
     auto& lastArray = *reinterpret_cast<JSArray**>(address + distanceToLastArray);
     ASSERT(profile.isDueForReview());
 
-    reviewArrayAllocationProfile(profile, lastArray);
+    if (std::span layout = instance->tables().staticsLayout(); !layout.empty() && layout[0].emptyLiteralsMayLackStorage)
+        reviewSiteOfEmptyLiteral(profile, lastArray);
+    else
+        reviewArrayAllocationProfile(profile, lastArray);
     profile.startInterval();
 
     IndexingType shape = std::max<IndexingType>(profile.shape(), seedIndexingType & IndexingShapeMask);
-    JSArray* array = JSArray::tryCreate(vm, globalObject->arrayStructureForIndexingTypeDuringAllocation(IsArray | shape), 0, capacityInUse(profile));
+    Structure* structure = globalObject->arrayStructureForIndexingTypeDuringAllocation(IsArray | shape);
+    bool isWithoutStorage = profile.capacity() == ArrayAllocationProfile::withoutStorage && !hasAnyArrayStorage(structure->indexingType());
+    JSArray* array = isWithoutStorage ? createArrayWithoutStorage(vm, structure) : JSArray::tryCreate(vm, structure, 0, capacityInUse(profile));
     if (!array) {
         throwOutOfMemoryError(globalObject, scope);
         OPERATION_RETURN(scope, nullptr);

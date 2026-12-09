@@ -35,14 +35,23 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC {
 
+// The storage of arrays that have never had an element: a length and a vector length of zero, and a word that a copy by pairs may read.
+// Nothing but a length of zero is ever written to it. It has the alignment of a cell in a block, or it would be taken for a PreciseAllocation.
+struct alignas(MarkedBlock::atomSize) SharedEmptyStorage {
+    uint64_t header;
+    uint64_t padding;
+};
+extern JS_EXPORT_PRIVATE SharedEmptyStorage sharedEmptyStorage;
+
 // Compiled code makes an array and its first storage as one cell: the storage lies behind the cell of the array. Such storage is no allocation of its own:
 // nobody marks it, and behind its vector there is no room that a size class left over.
 // Storage with an allocation of its own comes from another space than its owner, so the two never share a block.
-ALWAYS_INLINE bool isStorageInOwnCell(const JSObject* owner, const void* baseOfButterfly)
+// The same goes for sharedEmptyStorage.
+ALWAYS_INLINE bool isStorageWithoutAllocation(const JSObject* owner, const void* baseOfButterfly)
 {
     uintptr_t cell = std::bit_cast<uintptr_t>(owner);
     uintptr_t base = std::bit_cast<uintptr_t>(baseOfButterfly);
-    if (base == cell + sizeof(JSObjectWithButterfly))
+    if (base == cell + sizeof(JSObjectWithButterfly) || baseOfButterfly == &sharedEmptyStorage)
         return true;
     return !((cell ^ base) & MarkedBlock::blockMask) && !owner->isPreciseAllocation();
 }
@@ -72,7 +81,7 @@ ALWAYS_INLINE void JSObjectWithButterfly::markAuxiliaryAndVisitOutOfLineProperti
     HeapCell* base = std::bit_cast<HeapCell*>(
         butterfly->base(preCapacity, Structure::outOfLineCapacity(maxOffset)));
     
-    if (!isStorageInOwnCell(this, base)) [[likely]]
+    if (!isStorageWithoutAllocation(this, base)) [[likely]]
         visitor.markAuxiliary(base);
     
     unsigned outOfLineSize = Structure::outOfLineSize(maxOffset);

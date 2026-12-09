@@ -390,6 +390,7 @@ void JSONRuntime::abandon()
 void JSONRuntime::clear()
 {
     ++m_numberOfCollections;
+    m_fittedStructures.clear();
     if (m_learnedNames)
         m_learnedNames->clear();
     if (m_learnedStrings)
@@ -1065,7 +1066,7 @@ ALWAYS_INLINE JSObject* JSONValueParser::createRecord(Members& members, unsigned
 
 ALWAYS_INLINE JSObject* JSONValueParser::createObject(Members& members, unsigned count, uint8_t kindsOfAll, Structure* structure, LearnedName& name)
 {
-    return name.completesOrdinaryObject ? createOrdinaryObject(members, count, structure) : createObjectSlow(members, count, kindsOfAll, structure, name);
+    return name.completesOrdinaryObject ? createOrdinaryObject(members, count, name.recordStructure) : createObjectSlow(members, count, kindsOfAll, structure, name);
 }
 
 ALWAYS_INLINE JSObject* JSONValueParser::copyOf(JSObject* source)
@@ -1384,6 +1385,45 @@ auto JSONValueParser::findOrAddMember(Structure* from, unsigned index, Cursor qu
     return { to, parsed.afterColon, isMadeNow };
 }
 
+// The same names in a cell that has room for just these. The parser starts from the default capacity because it cannot count ahead.
+static Structure* structureWithRoomForMembersAlone(VM& vm, JSGlobalObject* globalObject, Structure* parsed, unsigned count)
+{
+    unsigned capacity = roundUpToMultipleOf<2>(count);
+    size_t sizeAsParsed = JSFinalObject::allocationSize(parsed->inlineCapacity()) + parsed->outOfLineCapacity() * sizeof(EncodedJSValue);
+    if (MarkedSpace::optimalSizeFor(JSFinalObject::allocationSize(capacity)) >= sizeAsParsed)
+        return parsed;
+
+    Vector<UniquedStringImpl*, 16> names;
+    for (Structure* step = parsed; names.size() < count; step = step->previousID()) {
+        if (!step || step->transitionKind() != TransitionKind::PropertyAddition || !step->transitionPropertyName())
+            return parsed;
+        names.append(step->transitionPropertyName());
+    }
+    DeferGCForAWhile deferGC(vm);
+    Structure* structure = globalObject->structureCache().emptyObjectStructureForPrototype(globalObject, globalObject->objectPrototype(), capacity);
+    for (unsigned index = 0; index < count; ++index) {
+        PropertyOffset offset;
+        structure = Structure::addPropertyTransition(vm, structure, names[count - 1 - index], 0, offset);
+        if (structure->isDictionary() || offset != offsetForPropertyNumber(index, capacity))
+            return parsed;
+    }
+    return structure;
+}
+
+Structure* JSONRuntime::fittedStructureFor(VM& vm, JSGlobalObject* globalObject, Structure* parsed, unsigned count)
+{
+    // Each member costs a second Structure, which the few objects of a large shape do not pay back.
+    constexpr unsigned maxMembers = 8;
+    static_assert(maxMembers <= JSFinalObject::maxInlineCapacity);
+    if (count > maxMembers)
+        return parsed;
+    if (Structure* fitted = m_fittedStructures.get(parsed))
+        return fitted;
+    Structure* fitted = structureWithRoomForMembersAlone(vm, globalObject, parsed, count);
+    m_fittedStructures.add(parsed, fitted);
+    return fitted;
+}
+
 NEVER_INLINE JSObject* JSONValueParser::createObjectSlow(Members& members, unsigned count, uint8_t kindsOfAll, Structure* structure, LearnedName& name)
 {
     JSONRuntime& runtime = *m_words.runtime;
@@ -1448,8 +1488,13 @@ NEVER_INLINE JSObject* JSONValueParser::createObjectSlow(Members& members, unsig
                 *stillCached = { };
         }
     }
-    if (isLearned)
-        name.completesOrdinaryObject = true;
+    if (isLearned) {
+        structure = runtime.fittedStructureFor(m_vm, m_globalObject, structure, count);
+        if (m_learnedNames.epoch() == epoch) [[likely]] {
+            name.recordStructure = structure;
+            name.completesOrdinaryObject = true;
+        }
+    }
     return createOrdinaryObject(members, count, structure);
 }
 
@@ -1579,6 +1624,8 @@ JSArray* JSONValueParser::createArray(const JSValue* values, unsigned length)
     Structure* structure = m_globalObject->arrayStructureForIndexingTypeDuringAllocation(indexingType);
     if (hasAnyArrayStorage(structure->indexingType()) || length > MAX_STORAGE_VECTOR_LENGTH) [[unlikely]]
         return createArraySlow(values, length, structure);
+    if (!length)
+        return createArrayWithoutStorage(m_vm, structure);
 
     unsigned vectorLength = Butterfly::optimalContiguousVectorLength(static_cast<size_t>(0), length);
     void* storage = m_vm.auxiliarySpace().allocate(m_vm, Butterfly::totalSize(0, 0, true, vectorLength * sizeof(EncodedJSValue)), nullptr, AllocationFailureMode::ReturnNull);

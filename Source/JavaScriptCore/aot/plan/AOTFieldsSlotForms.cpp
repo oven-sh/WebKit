@@ -12,6 +12,7 @@
 #include "AOTBuildContext.h"
 #include "AOTCellFormat.h"
 #include "AOTIRProgram.h"
+#include "AOTLayoutProfile.h"
 #include "AOTLinkTables.h"
 #include "AOTTypeArena.h"
 #include <algorithm>
@@ -454,6 +455,17 @@ void chooseFormsOfSlots(Program& program, const Facts& facts, BuildContext& buil
         for (const NarrowUnit& chosen : narrowUnits)
             unitsNarrowByThemselves.quickSet(chosen.unit);
     }
+    for (uint32_t index : groups.layouts) {
+        LayoutID id(index);
+        if (!findPackedLayout(program, id) || !hasCellsForFields(parts, id))
+            continue;
+        for (FieldIndex field = 0; field < parts.layouts[index].numberOfFields(); ++field) {
+            FieldReference row = isInherited(id, field) && unitOfChangingForm(id, field) == UnitsOfFields::noUnit ? declarationOf(program, { id, field }) : FieldReference { id, field };
+            if (uint32_t unit = unitOfChangingForm(row.layout, row.field); unit != UnitsOfFields::noUnit && parts.layouts[index].slots[field].storage == SlotStorage::Inline)
+                unitsNarrowByThemselves.quickSet(unit);
+        }
+    }
+
     auto isNarrowByItself = [&](size_t unit) {
         return unitsNarrowByThemselves.quickGet(unit);
     };

@@ -698,7 +698,8 @@ Vector<FinalJump> orderCodeByFiles(const Typed::Program& program, const Typed::P
     for (std::span<const uint8_t> rest = context.orderFile(); file.takeNext(rest);)
         ListedUnitFinder(file, program, plan, numbers, functions).findInto(listed, isListed);
     if (listed.isEmpty()) {
-        context.diagnostics().add(UserDiagnostic { .kind = UserDiagnosticKind::UnmatchedOrderFiles });
+        if (!program.layoutProfile || StringView(byteCast<Latin1Character>(context.orderFile())).contains("\nF "_s))
+            context.diagnostics().add(UserDiagnostic { .kind = UserDiagnosticKind::UnmatchedOrderFiles });
         return { };
     }
     context.setStartRanks(rankFunctionsByListedUnits(listed.span(), functions, program.functions.size()));

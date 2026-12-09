@@ -295,6 +295,12 @@ static GeneratorFunctionDescribed describeGeneratorFunction(const Walker& walker
             ++described.numberOfYields;
         }
     }
+    // Narrow slots can cost a generator its resume body, without which Generator::resume() stops the program.
+    if (walker.program().layoutProfile && walker.plan().conventions().hasResumeBody(id)) {
+        described.isResumable = walker.canEmitResumeBody(id);
+        if (!*described.isResumable)
+            return described;
+    }
     described.bodyMayBeWalkedInConsumer = true;
     described.hasOneWay = body->numberOfLoops() <= 1 && (!body->hasLoops() || (loopHoldsYield(*body, LoopID(0u)) && walker.facts().summaries().at(id).numberOfOperations * maxStepsInRow <= mostOperationsOfUnrolledSteps));
     for (uint32_t number = 0; number < body->numberOfBlocks(); ++number) {
@@ -1860,6 +1866,11 @@ bool Walker::findReadsAfterRegion(std::span<const BlockID> region, ValueID first
 static bool isStorableInGeneratorFrame(const Type& type)
 {
     return type.isJavaScriptValue() || (type.environment && !type.primitives);
+}
+
+bool Walker::canEmitResumeBody(FunctionID generatorFunction) const
+{
+    return m_inputs.worker && m_inputs.worker->canEmitResumeBody(generatorFunction);
 }
 
 bool Walker::isResumableGenerator(FunctionID generatorFunction)

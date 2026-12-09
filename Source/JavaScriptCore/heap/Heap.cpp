@@ -74,6 +74,7 @@
 #include "JSModuleLoader.h"
 #include "JSObjectInlines.h"
 #include "JSONCache.h"
+#include "JSObjectVisitInlines.h"
 #include "JSPromiseCombinatorsContext.h"
 #include "JSPromiseCombinatorsGlobalContext.h"
 #include "JSPromiseReaction.h"
@@ -147,6 +148,7 @@
 
 #if ENABLE(AOT)
 #include "AOTHeapHooks.h"
+#include "AOTLayoutRecorder.h"
 #endif
 
 #if USE(FOUNDATION)
@@ -1598,14 +1600,14 @@ static size_t liveCellCountOfSettledBlock(MarkedBlock::Handle& handle)
 
 // Where the out-of-line storage of an object begins, if Heap::evacuateSparseAuxiliaryBlocks may move it: it is a cell of a
 // MarkedBlock of the Auxiliary subspace. Null for an object without storage, for copy-on-write storage (a JSCellButterfly,
-// possibly shared) and for storage that is a precise allocation.
+// possibly shared) and for storage that is a precise allocation or no allocation.
 static void* baseOfMovableStorage(JSObject* object)
 {
     Butterfly* butterfly = object->butterfly();
     if (!butterfly || isCopyOnWrite(object->indexingMode()))
         return nullptr;
     void* base = butterfly->base(object->structure());
-    if (PreciseAllocation::isPreciseAllocation(static_cast<HeapCell*>(base)))
+    if (isStorageWithoutAllocation(object, base) || PreciseAllocation::isPreciseAllocation(static_cast<HeapCell*>(base)))
         return nullptr;
     return base;
 }
@@ -1978,6 +1980,11 @@ void Heap::collect(Synchronousness synchronousness, GCRequest request)
     RELEASE_ASSERT(vm().atomStringTable() == Thread::currentSingleton().atomStringTable());
 
     stopIfNecessary();
+
+#if ENABLE(AOT)
+    if (Options::aotLayoutProfilePath() && !m_collectionScope && !isDeferred() && vm().hasCompiledCode()) [[unlikely]]
+        AOT::recordLayouts(vm());
+#endif
 
     GCRequest::Ticket ticket = m_collector->requestCollection(*this, request);
     if (synchronousness == Sync)

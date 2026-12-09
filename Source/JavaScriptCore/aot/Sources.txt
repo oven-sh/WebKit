@@ -123,6 +123,7 @@ aot/facts/AOTFactsOfProgram.cpp
 aot/facts/AOTFactsRegExpTexts.cpp
 aot/facts/AOTFactsStrings.cpp
 aot/facts/AOTFamilies.cpp
+aot/facts/AOTLayoutProfile.cpp
 aot/facts/AOTLink.cpp
 aot/facts/AOTLinkAccesses.cpp
 aot/facts/AOTLinkCallbacks.cpp
@@ -364,6 +365,7 @@ aot/runtime/AOTJSONParseOperations.cpp
 aot/runtime/AOTJSONWriteOperations.cpp
 aot/runtime/AOTJobs.cpp
 aot/runtime/AOTKeyedLookup.cpp
+aot/runtime/AOTLayoutRecorder.cpp
 aot/runtime/AOTMembersLeftOut.cpp
 aot/runtime/AOTModuleEvaluation.cpp
 aot/runtime/AOTModuleGraph.cpp

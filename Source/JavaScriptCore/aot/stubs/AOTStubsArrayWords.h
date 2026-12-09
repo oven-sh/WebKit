@@ -23,6 +23,7 @@ struct ArrayWords {
     static constexpr uint32_t numberOfStructuresWithoutNames = 4;
 
     uint64_t distanceFromProfileToLastArray;
+    void* sharedEmptyButterfly;
     void* releasedArray;
     void* releasedCopy;
     void* sortKeys;
@@ -32,7 +33,7 @@ struct ArrayWords {
     MapLookup lastMapLookup;
 };
 
-static_assert(sizeof(ArrayWords) == 40 + 12 * ArrayWords::numberOfStructuresWithoutNames + sizeof(MapLookup));
+static_assert(sizeof(ArrayWords) == 48 + 12 * ArrayWords::numberOfStructuresWithoutNames + sizeof(MapLookup));
 static_assert(std::is_trivially_default_constructible_v<ArrayWords> && std::is_standard_layout_v<ArrayWords>);
 
 } } // namespace JSC::AOT

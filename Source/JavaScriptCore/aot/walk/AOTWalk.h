@@ -888,6 +888,7 @@ public:
     const Program& program() const { return m_inputs.program; }
     const Facts& facts() const { return m_inputs.facts; }
     const Plan& plan() const { return m_inputs.plan; }
+    bool canEmitResumeBody(FunctionID) const;
     TypeArena& types() const { return m_types; }
     const Arrivals& arrivals() const { return m_arrivals; }
     static constexpr uint32_t maxNestingDepth = 1024;

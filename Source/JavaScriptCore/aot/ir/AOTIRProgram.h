@@ -42,6 +42,8 @@ namespace Typed {
 
 enum class SchemaHashCheck : uint8_t { Required, Skipped };
 
+class LayoutProfile;
+
 class Program final {
     WTF_MAKE_TZONE_ALLOCATED(Program);
     WTF_MAKE_NONCOPYABLE(Program);
@@ -85,6 +87,7 @@ public:
     Vector<ExpectedResult> expectedResults;
     Vector<Layout> layouts;
     bool someClassExtendsMixin { false };
+    std::shared_ptr<const LayoutProfile> layoutProfile;
     bool someClassExtendsArray { false };
     bool someClassExtendsIterable { false };
     bool someClassExtendsView { false };

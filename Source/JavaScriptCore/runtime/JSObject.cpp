@@ -4445,7 +4445,7 @@ bool JSObject::ensureLengthSlow(VM& vm, unsigned length)
     
     GCDeferralContext deferralContext(vm);
     AssertNoGC assertNoGC;
-    unsigned availableOldLength = isStorageInOwnCell(this, butterfly->base(0, propertyCapacity))
+    unsigned availableOldLength = isStorageWithoutAllocation(this, butterfly->base(0, propertyCapacity))
         ? oldVectorLength
         : Butterfly::availableContiguousVectorLength(propertyCapacity, oldVectorLength);
     Butterfly* newButterfly = nullptr;

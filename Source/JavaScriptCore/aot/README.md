@@ -19,7 +19,7 @@ A value's type is proven by its origin in the function, by a check that dominate
 
 JavaScript does not go through B3 or Air: `machine/` is the back end. Only WebAssembly modules do (`image/AOTWasmModules.cpp`).
 
-The compiler takes no profile, runs none of the program's code during the build (macros are refused), keeps no cache between builds and adds no syntax.
+The compiler needs no profile (see "Layout profiles" for the one it can take), runs none of the program's code during the build (macros are refused), keeps no cache between builds and adds no syntax.
 
 ## Other folders
 
@@ -60,6 +60,10 @@ Whole programs need the front end, so they are in oven-sh/bun, under `test/aot`.
 `Tools/Scripts/aot/check-includes.py` needs no whole build.
 
 No lane is built with `-DENABLE_AOT=0`, and Bun does not build against it. For a build that is, what the rest of JavaScriptCore calls outside `ENABLE(AOT)` has to be in `JavaScriptCore_AOT_SOURCES_WITHOUT_AOT` (`AOT.cmake`).
+
+## Layout profiles
+
+`runtime/AOTLayoutRecorder` writes what the objects of each layout hold, and `facts/AOTLayoutProfile` reads that from an order file. It adds late names as fields, holds slots to types that fit four bytes or one, and moves rare fields into the extension. It proves nothing. An order file with the line `R <seed>` makes up a wrong profile for every layout: in Bun, run `test/aot/run-parallel.ts --more-flags=--aot-order=<that file>`.
 
 ## Signed return addresses
 

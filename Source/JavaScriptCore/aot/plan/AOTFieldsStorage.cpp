@@ -13,6 +13,7 @@
 #include "AOTCellFormat.h"
 #include "AOTFamilies.h"
 #include "AOTIRProgram.h"
+#include "AOTLayoutProfile.h"
 #include "AOTLinkTables.h"
 #include "AOTMechanisms.h"
 #include "AOTPlan.h"
@@ -191,8 +192,10 @@ bool isPlainFieldByRecords(const Program& program, const Facts& facts, FieldRefe
         size_t place = reference.field - layout.fields.size();
         if (place < appendedKeys.size())
             key = appendedKeys[place];
+        else if (auto guessed = facts.linked().keysAppendedByHeldAloneOf(reference.layout); program.layoutProfile && place - appendedKeys.size() < guessed.size())
+            key = guessed[place - appendedKeys.size()];
     }
-    if (!key || program.at(key).kind != PropertyKeyKind::Text)
+    if (!key || (program.at(key).kind != PropertyKeyKind::Text && !(program.layoutProfile && program.at(key).kind == PropertyKeyKind::CreatedSymbol)))
         return false;
     FieldFacts fieldFacts = facts.field(reference);
     return fieldFacts.formOfValue.isEmpty() && !fieldFacts.facts.contains(FieldFact::IsAccessor);

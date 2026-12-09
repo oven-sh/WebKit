@@ -707,9 +707,39 @@ static void emitReleasedArrayReuse(StubAssembler& jit, ArrayElementKind kind, GP
     });
 }
 
+static void emitArrayWithoutStorageIfAsked(StubAssembler& jit, ArrayElementKind kind, GPRReg capacity, GPRReg butterfly)
+{
+    const GPRReg array = jit.result();
+    const GPRReg scratch = jit.reuseScratch(StubRegister::T13);
+    Jump isAsked = jit.branch32(CCallHelpers::Equal, capacity, TrustedImm32(ArrayAllocationProfile::withoutStorage));
+    jit.addOutOfLinePart([=](StubAssembler& jit) {
+        const GPRReg allocator = capacity;
+        JumpList slowPath;
+        isAsked.link(&jit);
+        slowPath.append(branchIfHavingABadTime(jit));
+        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_PREFIX_OFFSET(arrayAllocator)), allocator);
+        AssemblyHelpers::FreeListRefill refill = allocateCellWithLateRefill(jit, array, allocator, scratch, slowPath, sizeof(JSArray));
+        jit.load64(Address(instanceGPR, Instance::offsetOfNewArrayHeader(indexingTypeOf(kind))), scratch);
+        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(arrays.sharedEmptyButterfly)), butterfly);
+        storeHeaderAndButterfly(jit, scratch, butterfly, array);
+        fenceAfterAllocation(jit);
+        jit.returnToCaller();
+
+        emitLateRefill(jit, refill, slowPath);
+        slowPath.link(&jit);
+        const GPRReg lengthAndCapacity = jit.reuseScratch(arrayStorageRegister);
+        const StubSignature slow = signatureOfNewArrayOfHolesSlow(newArrayOfHolesSlow());
+        RELEASE_ASSERT(slow.operands[0] == Reg(lengthAndCapacity) && slow.operands[1] == Reg(scratch));
+        jit.move(TrustedImm32(0), lengthAndCapacity);
+        jit.move(TrustedImm32(indexingTypeOf(kind)), scratch);
+        jit.jumpToStub(newArrayOfHolesSlow());
+    });
+}
+
 static void emitJumpToEmptyContiguousArrayStub(StubAssembler& jit, bool kindIsWritten, GPRReg capacity, GPRReg scratch)
 {
     emitReleasedArrayReuse(jit, ArrayElementKind::Contiguous, capacity, scratch);
+    emitArrayWithoutStorageIfAsked(jit, ArrayElementKind::Contiguous, capacity, scratch);
     if (!kindIsWritten) {
         jit.linkToStub(jit.branchTest32(CCallHelpers::Zero, capacity), arrayLiteral(0));
         jit.linkToStub(jit.branch32(CCallHelpers::BelowOrEqual, capacity, TrustedImm32(3)), newEmptyArrayWithCapacity());
@@ -731,6 +761,7 @@ static void emitJumpToEmptyArrayStub(StubAssembler& jit, ArrayElementKind kind, 
         jit.linkToStub(branchIfHavingABadTime(jit), arrayLiteral(0));
     jit.zeroExtend8To32(shapeAndCapacity, capacity);
     emitReleasedArrayReuse(jit, kind, capacity, shapeAndCapacity);
+    emitArrayWithoutStorageIfAsked(jit, kind, capacity, shapeAndCapacity);
     Jump hasDefaultCapacity = jit.branchTest32(CCallHelpers::Zero, capacity);
     switch (kind) {
     case ArrayElementKind::Int32:

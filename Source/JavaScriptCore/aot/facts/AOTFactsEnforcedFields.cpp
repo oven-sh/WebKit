@@ -9,7 +9,9 @@
 #if ENABLE(AOT)
 
 #include "AOTFacts.h"
+#include "AOTFieldsStorage.h"
 #include "AOTIRProgram.h"
+#include "AOTLayoutProfile.h"
 
 namespace JSC { namespace AOT { namespace Typed {
 
@@ -46,6 +48,78 @@ static void writeForFactsOfEnforcedFields(FieldFacts& facts, TypeID slotType, bo
     facts.facts.set(FieldFact::IsEnforced, !!slotType);
     facts.facts.set(FieldFact::SlotHoldsUndefinedAndNull, holdsUndefinedAndNull);
 }
+
+namespace {
+
+// A field has one form in a class and in all below it, so it has to hold what was recorded of any of them. One of which nothing was
+// recorded follows the packed layouts of its group, with which it may have to agree.
+class RecordedValuesOfFields {
+public:
+    RecordedValuesOfFields(const Program& program, const Families& families)
+        : m_program(program)
+    {
+        if (!program.layoutProfile)
+            return;
+        m_groupOf = groupLayoutsForFields(program, families).groupOf;
+        auto entries = program.layoutProfile->entries();
+        for (uint32_t index = 0; index < entries.size(); ++index) {
+            for (const LayoutProfile::Property& property : entries[index].properties) {
+                if (!property.key || m_groupOf[index] == GroupsOfLayoutsForFields::noGroup)
+                    continue;
+                for (LayoutID layout(index); layout; layout = writtenBaseOf(program.at(layout)))
+                    m_inAndBelowLayouts.add(placeOf(layout.index(), property.key), Values { }).iterator->value.add(property.values);
+                if (entries[index].isPacked)
+                    m_packedInGroups.add(placeOf(m_groupOf[index], property.key), Values { }).iterator->value.add(property.values - RecordedValue::IsExtra);
+            }
+        }
+    }
+
+    void apply(const LinkTables& linked, TypeArena& types, FieldReference field, const FieldFacts& facts, EnforcedField& enforced) const
+    {
+        if (m_packedInGroups.isEmpty() || m_program.layoutProfile->leavesAlone(field) || !facts.formOfValue.isEmpty() || facts.facts.contains(FieldFact::IsAccessor))
+            return;
+        if (const LinkedCell* cell = linked.findCellOfField(field); cell && cell->isFilledByAccessorsAlone)
+            return;
+        const Vector<Field>& declared = m_program.at(field.layout).fields;
+        PropertyKeyID key;
+        if (field.field >= declared.size())
+            key = linked.appendedKeysOfPlan(field.layout)[field.field - declared.size()];
+        else if (const Field& record = declared[field.field]; record.form.isEmpty() && !record.flags.containsAny({ FieldFlags::IsPrivate, FieldFlags::IsBrand, FieldFlags::IsBrandOfMethods, FieldFlags::IsHidden, FieldFlags::IsMethod }))
+            key = record.key;
+        std::optional<Values> ofGroup = key && m_program.at(key).kind != PropertyKeyKind::PrivateName ? m_packedInGroups.getOptional(placeOf(m_groupOf[field.layout.index()], key)) : std::nullopt;
+        if (!ofGroup)
+            return;
+
+        Values own = m_inAndBelowLayouts.getOptional(placeOf(field.layout.index(), key)).value_or(Values { });
+        bool hasOwnValues = !(own - RecordedValue::IsExtra).isEmpty();
+        TypeID recorded = LayoutProfile::typeOfNarrowSlot(types, hasOwnValues ? own : *ofGroup);
+        // A type from the source stays unless values were seen to leave the slot, or it is too wide for what they were.
+        bool keepsType = enforced.type && !own.contains(RecordedValue::IsExtra) && (!recorded || types.isSubset(enforced.type, recorded));
+        FunctionID constructor = m_program.at(field.layout).constructor;
+        bool isOfLibrary = isLibraryLayout(m_program, field.layout) || (constructor && isLibraryCode(m_program, m_program.at(constructor)));
+        // What the program wrote beats what is only guessed, from null or from other layouts.
+        if (recorded && !hasOwnValues && field.field < declared.size() && declared[field.field].declared.isGuarded() && !isOfLibrary) {
+            TypeID written = declared[field.field].declared.written();
+            keepsType |= written && !types.overlap(types.withoutPrimitives(recorded, Primitive::UndefinedOrNull), written);
+        }
+        if (keepsType)
+            return;
+        enforced.type = recorded;
+        enforced.holdsUndefinedAndNull = recorded && !types.at(recorded).hasObjects();
+    }
+
+private:
+    using Values = OptionSet<RecordedValue>;
+
+    static uint64_t placeOf(uint32_t layout, PropertyKeyID key) { return (static_cast<uint64_t>(layout) + 1) << 32 | key.index(); }
+
+    const Program& m_program;
+    Vector<uint32_t> m_groupOf;
+    HashMap<uint64_t, Values> m_inAndBelowLayouts;
+    HashMap<uint64_t, Values> m_packedInGroups;
+};
+
+} // anonymous namespace
 
 EnforcedFieldCounts fillEnforcedFieldsForFacts(Program& program, const LinkTables& linked, const LinkTables& held, const Families& families, Mechanisms mechanisms, FactTables& tables)
 {
@@ -89,6 +163,7 @@ EnforcedFieldCounts fillEnforcedFieldsForFacts(Program& program, const LinkTable
 
     TypeArena types(program.types, ArenaKeeps::InProgram);
     WrittenTypesOfFamilies writtenInFamilies(program, families, types);
+    RecordedValuesOfFields recordedValues(program, families);
     EnforcedFieldCounts counts;
     auto isMadeByLibrary = [&](LayoutID id) {
         FunctionID constructor = program.at(id).constructor;
@@ -102,6 +177,7 @@ EnforcedFieldCounts fillEnforcedFieldsForFacts(Program& program, const LinkTable
         EnforcedField answer = enforcedTypeOfField(program, linked, held, families, familiesOfInstances, writtenInFamilies, types, field);
         counts.seen += answer.type && answer.source == SourceOfSlotType::Seen && !isMadeByLibrary(field.layout);
         counts.ofFamily += answer.type && answer.source == SourceOfSlotType::WrittenInFamily && !isLibraryLayout(program, field.layout);
+        recordedValues.apply(linked, types, field, rowOf(field), answer);
         writeForFactsOfEnforcedFields(rowOf(field), answer.type, answer.holdsUndefinedAndNull);
     });
     forEachFieldWithSlot([&](LayoutID id) {

@@ -44,6 +44,8 @@ namespace JSC {
 
 STATIC_ASSERT_IS_TRIVIALLY_DESTRUCTIBLE(JSArray);
 
+SharedEmptyStorage sharedEmptyStorage;
+
 template<typename ElementType>
 static ALWAYS_INLINE bool tryGrowAndShiftButterflyRight(JSObject* object, VM& vm, Butterfly* butterfly, unsigned oldLength, unsigned newLength, unsigned startIndex, unsigned count)
 {
@@ -57,7 +59,7 @@ static ALWAYS_INLINE bool tryGrowAndShiftButterflyRight(JSObject* object, VM& vm
     unsigned oldVectorLength = butterfly->vectorLength();
 
     void* theBase = butterfly->base(0, propertyCapacity);
-    unsigned availableOldLength = isStorageInOwnCell(object, theBase) ? oldVectorLength : Butterfly::availableContiguousVectorLength(propertyCapacity, oldVectorLength);
+    unsigned availableOldLength = isStorageWithoutAllocation(object, theBase) ? oldVectorLength : Butterfly::availableContiguousVectorLength(propertyCapacity, oldVectorLength);
     if (availableOldLength >= newLength)
         return false;
 

@@ -17,6 +17,7 @@
 #include "AOTEnforcedFields.h"
 #include "AOTFactFaults.h"
 #include "AOTIRProgram.h"
+#include "AOTLayoutProfile.h"
 #include "AOTLinkCoroutines.h"
 #include "AOTLinkFlow.h"
 #include "AOTLinkStrings.h"
@@ -1558,6 +1559,8 @@ std::unique_ptr<Facts> computeFacts(Program& program, BuildContext& build, const
     steps.didFinish("keys of texts beside mocks and indexes of bodies"_s);
     if (hasFailed())
         return nullptr;
+
+    program.layoutProfile = LayoutProfile::tryCreate(program, build.orderFile());
 
     PhaseTimes times(build, "scan and Link"_s);
     runLanes(loops, {

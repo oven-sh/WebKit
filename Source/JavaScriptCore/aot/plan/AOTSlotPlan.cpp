@@ -20,6 +20,7 @@
 #include "AOTIRProgram.h"
 #include "AOTKeyOrders.h"
 #include "AOTLayoutData.h"
+#include "AOTLayoutProfile.h"
 #include "AOTLinkTables.h"
 #include "AOTMechanisms.h"
 #include "AOTPhaseTimes.h"
@@ -495,7 +496,9 @@ static std::optional<FieldReference> findFieldAboveForSlotPlan(const Program& pr
 
 static bool mayLieOutOfLineThoughListedInSlotPlan(const Program& program, const LinkTables& held, const BitVector& layoutsWithLayoutsBelow, FieldReference reference, bool hasManyUndefinedAtBirth)
 {
-    if (!held.field(reference).isLeftUndefinedByMakers && !held.field(reference).isGivenByNoMaker)
+    const LayoutProfile::Entry* packed = findPackedLayout(program, reference.layout);
+    const LayoutProfile::Property* recorded = packed && !program.layoutProfile->leavesAlone(reference) ? packed->find(fieldAt(program, reference).key) : nullptr;
+    if (recorded ? recorded->liesInCell : !held.field(reference).isLeftUndefinedByMakers && !held.field(reference).isGivenByNoMaker)
         return false;
     const Layout& layout = program.at(reference.layout);
     if ((layout.kind != LayoutKind::Instance && layout.kind != LayoutKind::Record) || !isFoundByShapeTest(layout))
@@ -519,7 +522,7 @@ static bool mayLieOutOfLineThoughListedInSlotPlan(const Program& program, const 
             return false;
         isWritten = true;
     }
-    return isWritten || !field.flags.contains(FieldFlags::IsRequired) || (hasManyUndefinedAtBirth && held.field(reference).isLeftUndefinedByMakers);
+    return recorded || isWritten || !field.flags.contains(FieldFlags::IsRequired) || (hasManyUndefinedAtBirth && held.field(reference).isLeftUndefinedByMakers);
 }
 
 // No type says which fields of JavaScript are optional. A constructor that sets many to undefined does so to give all objects one shape.
@@ -979,6 +982,10 @@ static void placeAppendedFieldsForSlotPlan(const Program& program, const LinkTab
             bool isRequired = link.isAppendedFieldRequiredByTypeOfThis({ LayoutID(index), numberListed + place });
             bool isOfComputedLiteral = link.computedLiterals.get(index) && numberListed + keys.size() <= maxComputedLiteralNames;
             bool isOfSingleton = link.singletonRecords.get(index);
+            if (const LayoutProfile::Entry* packed = findPackedLayout(program, LayoutID(index))) {
+                isRequired = packed->wantsInCell(keys[place]);
+                isOfComputedLiteral = false;
+            }
             result.cellFieldNumbersFromBase[index] += isInBaseCell && !isRequired;
             result.granulesOfAppendedFields[index].append(isInBaseCell || isRequired || isOfComputedLiteral || isOfSingleton ? PlacesOfFieldsInSlotPlan::inCell : noGranule);
         }
@@ -1379,12 +1386,14 @@ static BitVector lookAtFieldsAheadOfPlacesForSlotPlan(Program& program, const Fa
     return layoutsWithSlotsThatStoresMayEmpty;
 }
 
-static void uniteTypesHeldInSlotPlan(const Facts& facts, TypeArena& types, std::span<TypeID*> held)
+static void uniteTypesHeldInSlotPlan(const Program& program, const Facts& facts, TypeArena& types, std::span<TypeID*> held)
 {
     TypeID united = *held[0];
     for (TypeID* type : held.subspan(1))
         united = united && *type ? joinOf(types, facts.families(), united, *type) : TypeID();
-    united = typeInWordsOfTestsForSlotPlan(facts, types, united);
+    TypeID anyReference = program.layoutProfile ? LayoutProfile::typeOfNarrowSlot(types, RecordedValue::Cell) : TypeID();
+    bool isAnyReference = united && anyReference && types.isSubset(united, anyReference) && std::ranges::any_of(held, [&](TypeID* type) { return *type == anyReference; });
+    united = isAnyReference ? anyReference : typeInWordsOfTestsForSlotPlan(facts, types, united);
     for (TypeID* type : held)
         *type = united;
 }
@@ -1450,7 +1459,7 @@ static void chooseFormsOfPlacesForSlotPlan(Program& program, const Facts& facts,
         for (; end < rowsByPlace.size() && places.places[rowsByPlace[end]] == places.places[rowsByPlace[first]]; ++end)
             held.append(&places.typesHeld[rowsByPlace[end]]);
         if (held.size() > 1)
-            uniteTypesHeldInSlotPlan(facts, types, held.mutableSpan());
+            uniteTypesHeldInSlotPlan(program, facts, types, held.mutableSpan());
         first = end;
     }
 
@@ -1470,7 +1479,7 @@ static void chooseFormsOfPlacesForSlotPlan(Program& program, const Facts& facts,
                 held.append(&places.typesHeldOfAppendedFields[member.index()][place]);
             }
             if (held.size() == members.size() && *granule != PlacesOfFieldsInSlotPlan::inCell)
-                uniteTypesHeldInSlotPlan(facts, types, held.mutableSpan());
+                uniteTypesHeldInSlotPlan(program, facts, types, held.mutableSpan());
         }
     }
 }
@@ -1694,7 +1703,7 @@ static PlannedLayout planLayoutForSlotPlan(const Program& program, const Facts& 
     uint64_t endOfSlotsInCell = end;
     for (FieldIndex field = numberOfDeclaredFields; field < numberOfFields; ++field)
         endOfSlotsInCell += places.granulesOfAppendedFields[id.index()][field - numberOfDeclaredFields] == PlacesOfFieldsInSlotPlan::inCell ? bytesPerSlotInSlotPlan : 0;
-    const bool canPlaceLateNamesInCell = isCompiledObject && !build.recordedOptions().useWideReferences() && !places.layoutsWithListedFieldsOutOfLine.quickGet(id.index());
+    const bool canPlaceLateNamesInCell = isCompiledObject && !build.recordedOptions().useWideReferences() && !places.layoutsWithListedFieldsOutOfLine.quickGet(id.index()) && !findPackedLayout(program, id);
     const bool lateNamesLieInCell = canPlaceLateNamesInCell && lateNamesFitInCell(places, cellSizes, id, endOfSlotsInCell, facts.linked().layoutsFillingLateFieldsTogether.get(id.index()), facts.linked().inlineCapacityOf(id));
     BitVector lateNamesInCell;
     if (canPlaceLateNamesInCell && !lateNamesLieInCell) {
@@ -1710,7 +1719,7 @@ static PlannedLayout planLayoutForSlotPlan(const Program& program, const Facts& 
         slot.indexInLayoutRecord = planned.numberOfRecordFields++;
         slot.holdsAccessor = facts.field({ id, field }).facts.contains(FieldFact::IsAccessor);
         slot.type = hasTypedSlots ? places.typesHeldOfAppendedFields[id.index()][field - numberOfDeclaredFields] : TypeID();
-        bool isFirstLateName = !build.recordedOptions().useWideReferences() && facts.linked().takesWordLeftInCell({ id, field }) && !places.appendedFieldsThatShareGranule[id.index()].get(field - numberOfDeclaredFields);
+        bool isFirstLateName = !findPackedLayout(program, id) && !build.recordedOptions().useWideReferences() && facts.linked().takesWordLeftInCell({ id, field }) && !places.appendedFieldsThatShareGranule[id.index()].get(field - numberOfDeclaredFields);
         if ((hasWordLeftOver && isFirstLateName) || ((lateNamesLieInCell || lateNamesInCell.get(field - numberOfDeclaredFields)) && granule < maxExtensionGranules))
             granule = PlacesOfFieldsInSlotPlan::inCell;
         if (granule == PlacesOfFieldsInSlotPlan::inCell) {

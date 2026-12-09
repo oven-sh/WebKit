@@ -24,8 +24,9 @@ namespace JSC { namespace AOT {
 
 struct StaticsLayout {
     uint32_t distanceFromArrayProfileToLastArray;
+    uint32_t emptyLiteralsMayLackStorage;
 };
-static_assert(sizeof(StaticsLayout) == 4 && isImageRecord<StaticsLayout>);
+static_assert(sizeof(StaticsLayout) == 8 && isImageRecord<StaticsLayout>);
 
 struct StaticsRun {
     uint32_t firstWord;

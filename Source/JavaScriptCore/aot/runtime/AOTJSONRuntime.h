@@ -60,6 +60,7 @@ public:
         Structure* structure { nullptr };
     };
     bool hasParsedRecords() const { return m_hasParsedRecords; }
+    Structure* fittedStructureFor(VM&, JSGlobalObject*, Structure* parsed, unsigned count);
     ALWAYS_INLINE RecordPlan recordPlanFor(VM& vm, Structure* ordinaryStructure)
     {
         uint32_t id = ordinaryStructure->id().bits();
@@ -123,6 +124,8 @@ private:
 
     Instance& m_instance;
     bool m_hasParsedRecords { false };
+    // Holds neither side, so every collection empties it.
+    HashMap<Structure*, Structure*> m_fittedStructures;
     MadeInArena<RecordPlanCache> m_recordPlanCache;
     MadeInArena<JSONValueParser::LearnedNames> m_learnedNames;
     MadeInArena<JSONValueParser::LearnedStrings> m_learnedStrings;

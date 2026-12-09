@@ -358,6 +358,8 @@ void encodeStaticsTables(TableEncoder& encoder)
     const PlacedStatics& statics = encoder.numbers.statics();
     StaticsLayout layout { };
     layout.distanceFromArrayProfileToLastArray = statics.distanceFromArrayProfileToLastArray;
+    // Only where memory was asked for: an array that is filled long after it was made looks unused, and is allocated twice.
+    layout.emptyLiteralsMayLackStorage = !!encoder.program.layoutProfile;
     encoder.part.setTable(ProgramTableIndex::staticsLayout, Vector<StaticsLayout, 1> { layout });
     StaticsWordTables(encoder).encode();
     encodeNamesOfVariables(encoder);

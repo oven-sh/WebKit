@@ -16,6 +16,7 @@
 
 namespace JSC {
 
+class Butterfly;
 class JSArray;
 class Structure;
 class VM;
@@ -33,6 +34,8 @@ struct ArrayAllocationProfile {
     static constexpr uint8_t maxIntervalDoublings = 4;
     static constexpr uint8_t reviewsInWindow = 6;
     static constexpr unsigned lengthsKept = 3;
+    // In place of a capacity, which is odd: the arrays of the site start with sharedEmptyStorage.
+    static constexpr unsigned withoutStorage = 2;
     static constexpr unsigned sizeOfLastArrayWord = 8;
 
     unsigned capacity() const { return word & capacityMask; }
@@ -47,13 +50,14 @@ struct ArrayAllocationProfile {
     }
 
     uint32_t word;
-    uint8_t reviews : 4;
+    uint8_t reviews : 3;
+    uint8_t arraysAreEmptiedAgain : 1;
     uint8_t intervalDoublings : 4;
     uint8_t largestLengths[lengthsKept];
 };
 
 static_assert(sizeof(ArrayAllocationProfile) == 8 && !OBJECT_OFFSETOF(ArrayAllocationProfile, word));
-static_assert(ArrayAllocationProfile::reviewsInWindow < 16 && ArrayAllocationProfile::maxIntervalDoublings < 16 && ArrayAllocationProfile::shortestInterval << ArrayAllocationProfile::maxIntervalDoublings <= 1u << 16);
+static_assert(ArrayAllocationProfile::reviewsInWindow < 8 && ArrayAllocationProfile::maxIntervalDoublings < 16 && ArrayAllocationProfile::shortestInterval << ArrayAllocationProfile::maxIntervalDoublings <= 1u << 16);
 static_assert(std::is_trivially_default_constructible_v<ArrayAllocationProfile>);
 static_assert(BASE_CONTIGUOUS_VECTOR_LEN_MAX <= ArrayAllocationProfile::capacityMask);
 static_assert(Int32Shape < DoubleShape && DoubleShape < ContiguousShape);
@@ -62,6 +66,9 @@ void reviewArrayAllocationProfile(ArrayAllocationProfile&, JSArray* lastArrayOrN
 
 inline constexpr unsigned propertyRoomOfArray = 4 * sizeof(uint64_t);
 constexpr size_t sizeOfArrayWithStorage(unsigned capacity, unsigned propertyRoom = 0) { return (3 + capacity) * sizeof(uint64_t) + propertyRoom; }
+
+Butterfly* sharedEmptyButterfly();
+JSArray* createArrayWithoutStorage(VM&, Structure*);
 
 enum class NewElements : bool { AreHoles, WrittenByCaller };
 JSArray* tryCreateArrayWithStorage(VM&, Structure*, unsigned publicLength, unsigned vectorLength, unsigned propertyRoom = 0, NewElements = NewElements::AreHoles);
