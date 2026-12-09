@@ -168,7 +168,7 @@ static std::span<uint8_t> planBlocksOfFramedPart(Procedure& proc)
         if (!block->last()->isUnconditionalJump())
             return { };
         if (runsInFrame) {
-            if (addressInFrameMayLiveOn && allocation.isInFramedPart(block))
+            if (addressInFrameMayLiveOn)
                 return { };
             frameAt[block->index()] |= Frame::isTornDownAtEnd;
             continue;
@@ -191,7 +191,7 @@ static FrameCoverage chooseCoverageOfPlannedFrame(const Procedure& proc, bool ha
     const uint32_t numberOfRareRegions = static_cast<uint32_t>(proc.order().rareRegions().size());
     for (uint32_t region = 0; region < numberOfRareRegions; ++region) {
         if (allocation.needsFrameIn(region))
-            return FrameCoverage::RareRegions;
+            return proc.stackSlots().empty() ? FrameCoverage::RareRegions : FrameCoverage::WholeFunction;
     }
     return FrameCoverage::None;
 }
