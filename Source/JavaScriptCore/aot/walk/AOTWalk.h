@@ -4131,6 +4131,8 @@ private:
     HashMap<LoopSummaryKey, std::shared_ptr<const LoopSummary>, DefaultHash<LoopSummaryKey>, PairHashTraits<WTF::UnsignedWithZeroKeyHashTraits<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>>> m_readerLoopSummaries;
     std::pair<uint32_t, BlockID> m_loopRestartingOuterIteration { };
     bool m_innerLoopHasEffects { false };
+    std::pair<uint32_t, BlockID> m_loopBuiltInFirstCopyAlone { };
+    bool isBuiltInFirstCopyAlone(BlockID inputHead) const { return m_loopBuiltInFirstCopyAlone.second && m_loopBuiltInFirstCopyAlone == std::pair { static_cast<uint32_t>(m_frames.size() - 1), inputHead }; }
     bool restartsOuterIteration(BlockID inputHead) const { return m_loopRestartingOuterIteration.second && m_loopRestartingOuterIteration == std::pair { static_cast<uint32_t>(m_frames.size() - 1), inputHead }; }
     bool mayRestartOuterIteration(BlockID inputHead);
     LoopSummaryKey loopKeyAcrossCopies(size_t frameIndex, BlockID inputHead);
@@ -4469,6 +4471,7 @@ private:
     bool m_genericVersionWouldSpeculate { false };
     struct ReportOfTypedBuild {
         Effects effects { Effects::none() };
+        Effects effectsOfFirstCopy { Effects::none() };
         bool genericVersionSpeculates { false };
         bool startOfOtherCopyIsRare { true };
     };

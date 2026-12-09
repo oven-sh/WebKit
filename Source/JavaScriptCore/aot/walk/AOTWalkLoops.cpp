@@ -806,7 +806,7 @@ bool Walker::hasOpenTrialVisit(size_t frameIndex, BlockID inputHead) const
     macro(m_numberOfFormsHeardAsArms) macro(m_operationsThatRanOtherCodeOfRow) macro(m_guardsOfStoresAskedOfRow) macro(m_previewOutOfRow) macro(m_listsAreStruckInRow) macro(m_isInt32VersionRejected) macro(m_hasInt32Version) macro(m_otherCodeStaysInTypedBuildOfRow) macro(m_otherCodeIsKeptOutOfFirstCopyInVainOfRow) macro(m_otherCodeStayedInVainOfRow) macro(m_readsAskSitesThoughCallStaysOfRow) macro(m_sumsAreNotAskedInRow) macro(m_keysAreReadOffLookInRow) macro(m_keyWasTakenForCounterAskedInFront) macro(m_walksCopyThatAsksCountersAlone) macro(m_hoistsConditionalArrays) macro(m_headOfTypedBuildOverListsTestedInFront) \
     macro(m_frameOfTypedBuildOverListsTestedInFront) macro(m_listsMadeHereOfTypedBuildOverListsTestedInFront) macro(m_distinctAllocations) macro(m_inheritedSummaryHeader) macro(m_inheritedSummaryFrame) macro(m_inheritedEntryTypes) macro(m_inheritedParameterTypes) \
     macro(m_inheritedWideningRungs) macro(m_inheritedRarelyWidenedParameters) macro(m_inheritedOverreadWidenedParameters) macro(m_firstOtherCodeRanInCopyOfRow) macro(m_summaryHasUninlinedCall) macro(m_turnsOfRowAskLengthsOfViewsFromInFrontForWrittenPlaces) macro(m_turnsOfRowTakeApartListsFromInFront) macro(m_rowHasNameGuess) macro(m_versionIterationsCheckStaticFields) macro(m_handlersRunOtherCode) macro(m_rowSaysTurnsAreQuietOutsideArms) macro(m_effectsOutsideArmsOfRow) \
-    macro(m_testsSeenOfRow) macro(m_missingTestFinder) macro(m_isVersioningDryRun) macro(m_unswitchCandidates) macro(m_otherClassBelowMixin) macro(m_unswitchCollectors) macro(m_operatorsMadeInFrontOfLoops) macro(m_hoistedRows) macro(m_fieldArrayReads) macro(m_ordinalOfCopyOfLoop) macro(m_loopRestartingOuterIteration) macro(m_walksCopyWithoutSomeIterationGuesses) macro(m_walksCopyWithoutQuestionsOfEveryTurn) macro(m_ignoresNameGuesses) macro(m_keepsNameGuesses) macro(m_ignoredNameGuessesInVain) macro(m_walksCopyForAnotherKindOfStorage) macro(m_walksLoopOverBoxedNumbers) macro(m_walksNumericListCopy) macro(m_loopOfOtherKind) macro(m_frontsSharedWithTypedBuilds) macro(m_restartablePreviewHeader) \
+    macro(m_testsSeenOfRow) macro(m_missingTestFinder) macro(m_isVersioningDryRun) macro(m_unswitchCandidates) macro(m_otherClassBelowMixin) macro(m_unswitchCollectors) macro(m_operatorsMadeInFrontOfLoops) macro(m_hoistedRows) macro(m_fieldArrayReads) macro(m_ordinalOfCopyOfLoop) macro(m_loopRestartingOuterIteration) macro(m_loopBuiltInFirstCopyAlone) macro(m_walksCopyWithoutSomeIterationGuesses) macro(m_walksCopyWithoutQuestionsOfEveryTurn) macro(m_ignoresNameGuesses) macro(m_keepsNameGuesses) macro(m_ignoredNameGuessesInVain) macro(m_walksCopyForAnotherKindOfStorage) macro(m_walksLoopOverBoxedNumbers) macro(m_walksNumericListCopy) macro(m_loopOfOtherKind) macro(m_frontsSharedWithTypedBuilds) macro(m_restartablePreviewHeader) \
     macro(m_numberOfStretchesBehindBytesOfMembers) macro(m_numbersOfFramesOfFunctions) macro(m_resultOfReadBeingTyped) macro(m_resultOfReadIsRemembered) macro(m_contentsBeingTyped) macro(m_handlerMadeOverCopies) \
     macro(m_numberOfFramesBelowHandlerMade) macro(m_isBuildingInPlace) macro(m_answerThatStateGave) macro(m_rowOfCopyFoundUnderKey) macro(m_hasHoistedFields) macro(m_readArm) macro(m_inBoundsPath) macro(m_blockCheckedForArithmetic) macro(m_loopCheckedForStores) macro(m_numberOfLoopsAroundEdgeBeingLed) macro(m_readWhoseGuessIsOpen) macro(m_guardedReadArray) macro(m_isInArrayArms) macro(m_frameOfFusedChain) macro(m_fusesNoChain) macro(m_exitsChainAtGenericLoop) macro(m_storageOfFusedChain) macro(m_fusedChainCopiesFields) macro(m_fusesUncopiedMethod) macro(m_currentMethodChain) macro(m_weighsWhatIsWritten) macro(m_makesLetterOfStep)
 
@@ -3563,12 +3563,24 @@ bool Walker::runTrialVisits(BlockID inputHead, std::span<const Reference> enteri
         m_frontsSharedWithTypedBuilds.append(FrontSharedWithTypedBuild { frameIndex, inputHead, front.builtInFront });
         standBesidePlainWalk();
         m_reportOfTypedBuildMadeLast = std::nullopt;
-        bool isBuilt = makeBuilds(learned, trialVisit.entered, trialVisit.numberOfEdgesThatCameRound, [&] {
+        auto standInFrontAgain = [&] {
             undoTypedBuild();
             standBesidePlainWalk();
             m_reportOfTypedBuildMadeLast = std::nullopt;
-        });
+        };
+        auto fitsPlainWalk = [&](const Effects& ofTypedTurns) {
+            return trialVisit.assumed.mayRunOtherCode()
+                ? !ofTypedTurns.maySuspend || trialVisit.assumed.maySuspend
+                : !ofTypedTurns.mayRunOtherCode() && ofTypedTurns.writes.without(heapsNotHeldAgainstRowsOfLoops).isSubsetOf(trialVisit.assumed.writes);
+        };
+        bool isBuilt = makeBuilds(learned, trialVisit.entered, trialVisit.numberOfEdgesThatCameRound, standInFrontAgain);
         std::optional<ReportOfTypedBuild> report = std::exchange(m_reportOfTypedBuildMadeLast, std::nullopt);
+        if (isBuilt && report && !m_hasFailed && !m_numberOfTryWhoseWalkIsCutShort && !fitsPlainWalk(report->effects) && fitsPlainWalk(report->effectsOfFirstCopy)) {
+            standInFrontAgain();
+            SetForScope builtInFirstCopyAlone(m_loopBuiltInFirstCopyAlone, std::pair { static_cast<uint32_t>(frameIndex), inputHead });
+            isBuilt = makeBuilds(learned, trialVisit.entered, trialVisit.numberOfEdgesThatCameRound, standInFrontAgain);
+            report = std::exchange(m_reportOfTypedBuildMadeLast, std::nullopt);
+        }
         hasTypedVersion = !!report;
         m_buildsTestsBesidePlainWalk = false;
         m_headsOfClosedLoops.add(front.head.index());
@@ -3579,9 +3591,7 @@ bool Walker::runTrialVisits(BlockID inputHead, std::span<const Reference> enteri
             isBuilt = false;
         if (isBuilt && !m_hasFailed) {
             const Effects& ofTypedTurns = report->effects;
-            isBuilt = trialVisit.assumed.mayRunOtherCode()
-                ? !ofTypedTurns.maySuspend || trialVisit.assumed.maySuspend
-                : !ofTypedTurns.mayRunOtherCode() && ofTypedTurns.writes.without(heapsNotHeldAgainstRowsOfLoops).isSubsetOf(trialVisit.assumed.writes);
+            isBuilt = fitsPlainWalk(ofTypedTurns);
             typedTurnsWriteMore = !isBuilt && !trialVisit.assumed.mayRunOtherCode() && !ofTypedTurns.mayRunOtherCode();
         }
         if (!isBuilt) {
