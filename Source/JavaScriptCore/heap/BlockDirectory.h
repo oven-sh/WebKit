@@ -84,7 +84,8 @@ public:
     NODELETE void snapshotUnsweptForEdenCollection();
     NODELETE void snapshotUnsweptForFullCollection();
     void sweepAll();
-    void shrink();
+    // Returns how many empty blocks it kept.
+    size_t shrink(size_t emptyBlocksToKeep = 0);
     void assertNoUnswept();
     size_t cellSize() const { return m_cellSize; }
     CellAttributes attributes() const { return m_attributes; }

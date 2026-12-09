@@ -436,13 +436,19 @@ void BlockDirectory::sweepAll()
     }
 }
 
-void BlockDirectory::shrink()
+size_t BlockDirectory::shrink(size_t emptyBlocksToKeep)
 {
+    size_t kept = 0;
     Locker locker { m_bitvectorLock.mutate() };
     for (size_t index = 0; index < m_blocks.size(); ++index) {
         index = (stealableBits() & ~inUseBitsView()).findBit(index, true);
         if (index >= m_blocks.size())
             break;
+
+        if (kept < emptyBlocksToKeep) {
+            ++kept;
+            continue;
+        }
 
         if (!claimInUse(index))
             continue;
@@ -457,8 +463,11 @@ void BlockDirectory::shrink()
 
         DropLockForScope drop(locker);
         // removeBlock() clears every bit for the index on its way out, so there is no inUse to clear after.
+        // If it is unswept, it may still own WeakBlocks.
+        block->sweep(nullptr);
         markedSpace().freeBlock(block);
     }
+    return kept;
 }
 
 // FIXME: rdar://139998916

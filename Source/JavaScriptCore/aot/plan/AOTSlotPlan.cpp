@@ -35,6 +35,7 @@
 #include "AOTUnitedFamilies.h"
 #include "JSCell.h"
 #include "MarkedSpace.h"
+#include "Options.h"
 #include <algorithm>
 #include <atomic>
 #include <functional>
@@ -519,7 +520,7 @@ static bool mayLieOutOfLineThoughListedInSlotPlan(const Program& program, const 
             return false;
         isWritten = true;
     }
-    return isWritten || !field.flags.contains(FieldFlags::IsRequired);
+    return isWritten || !field.flags.contains(FieldFlags::IsRequired) || (Options::useAOTSparseInstanceFields() && layout.kind == LayoutKind::Instance);
 }
 
 enum class HiddenWordUse : uint8_t { Never, Unseen, Seen };

@@ -85,6 +85,7 @@ class GCActivityCallback;
 class GCAwareJITStubRoutine;
 class GigacageAlignedMemoryAllocator;
 class Heap;
+class HeapPacer;
 class HeapProfiler;
 class HeapVerifier;
 class IncrementalSweeper;
@@ -1066,6 +1067,7 @@ private:
     RefPtr<GCActivityCallback> m_fullActivityCallback;
     RefPtr<GCActivityCallback> m_edenActivityCallback;
     const Ref<IncrementalSweeper> m_sweeper;
+    std::unique_ptr<HeapPacer> m_pacer;
     const Ref<StopIfNecessaryTimer> m_stopIfNecessaryTimer;
 
     Vector<HeapObserver*> m_observers;

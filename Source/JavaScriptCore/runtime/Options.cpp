@@ -824,6 +824,12 @@ static void applyCompiledCodeDefaults()
     // A heap that stays small gains nothing from blocks that a helper thread keeps resident, and pays for them.
     if (!OptionsHelper::wasOverridden(Options::warmUpMarkedBlockStartAfterBlocksID))
         Options::warmUpMarkedBlockStartAfterBlocks() = 4096;
+    // To a pacer these are only upper bounds. Whoever sets one means the size.
+    for (auto id : { Options::smallHeapSizeID, Options::mediumHeapSizeID, Options::largeHeapSizeID, Options::heapGrowthMaxIncreaseID, Options::heapGrowthSteepnessFactorID,
+        Options::smallHeapGrowthFactorID, Options::mediumHeapGrowthFactorID, Options::largeHeapGrowthFactorID, Options::minEdenToOldGenerationRatioID }) {
+        if (OptionsHelper::wasOverridden(id) && !OptionsHelper::wasOverridden(Options::heapPacerTimeWeightID))
+            Options::heapPacerTimeWeight() = 0;
+    }
 }
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN

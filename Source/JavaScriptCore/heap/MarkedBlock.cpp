@@ -27,6 +27,7 @@
 #include "MarkedBlock.h"
 
 #include "AlignedMemoryAllocator.h"
+#include "BlockCompressor.h"
 #include "FreeListInlines.h"
 #include "JSCJSValueInlines.h"
 #include "MarkedBlockInlines.h"
@@ -90,6 +91,8 @@ MarkedBlock::Handle::~Handle()
         if (!(balance % 10))
             dataLog("MarkedBlock Balance: ", balance, "\n");
     }
+    if (Options::blockCompressionDelayMS()) [[unlikely]]
+        BlockCompressor::willRemoveFromDirectory(*this);
     m_directory->removeBlock(this, BlockDirectory::WillDeleteBlock::Yes);
     recommitPages();
 #if ASAN_ENABLED
@@ -565,6 +568,9 @@ void MarkedBlock::Handle::didAddToDirectory(BlockDirectory* directory, unsigned 
     
     // This means we haven't marked anything yet.
     blockHeader().m_biasedMarkCount = blockHeader().m_markCountBias = static_cast<int16_t>(markCountBias);
+
+    if (Options::blockCompressionDelayMS()) [[unlikely]]
+        BlockCompressor::didAddToDirectory(*this);
 }
 
 void MarkedBlock::Handle::didRemoveFromDirectory()
@@ -572,6 +578,9 @@ void MarkedBlock::Handle::didRemoveFromDirectory()
     ASSERT(m_index != std::numeric_limits<unsigned>::max());
     ASSERT(m_directory);
     
+    if (Options::blockCompressionDelayMS()) [[unlikely]]
+        BlockCompressor::willRemoveFromDirectory(*this);
+
     m_index = std::numeric_limits<unsigned>::max();
     m_directory = nullptr;
     blockHeader().m_subspace = nullptr;

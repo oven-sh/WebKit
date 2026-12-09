@@ -26,6 +26,7 @@
 #include "AOTTypedArrayKinds.h"
 #include "AOTUnionTaggedMakers.h"
 #include "JSObject.h"
+#include "Options.h"
 #include <algorithm>
 #include <array>
 #include <optional>
@@ -10155,7 +10156,8 @@ void WriterOfLinkLayouts::writeFields()
             cell.isFilledAtEveryRead = cell.isFilled && !m_fieldsReadInFrontOfDefinition.quickGet(cellOf(reference))
                 && !(isLost && m_keysReadInFrontOfDefinitionThroughLost.contains(record.key.bits()));
             cell.isFilled &= !m_flow.fieldsFilledAfterConstructions.get(cellOf(reference));
-            cell.isLeftUndefinedByMakers = isGivenUndefinedByMakers && m_fieldsGivenUndefinedByMakers.quickGet(declaration) && !m_fieldsFilledByConstructors.quickGet(declaration);
+            bool isLateFieldOfInstance = Options::useAOTSparseInstanceFields() && m_program.layouts[index].kind == LayoutKind::Instance && !record.flags.contains(FieldFlags::IsRequired);
+            cell.isLeftUndefinedByMakers = isGivenUndefinedByMakers && (m_fieldsGivenUndefinedByMakers.quickGet(declaration) || isLateFieldOfInstance) && !m_fieldsFilledByConstructors.quickGet(declaration);
             cell.isGivenUndefinedOrNullInSight = m_fieldsGivenUndefinedOrNullLate.quickGet(declaration) || (m_fieldsGivenUndefinedOrNullByMakers.quickGet(declaration) && !m_fieldsGivenValuesByMakers.quickGet(declaration));
             cell.isGivenByNoMaker = isRecordThatIsMade && !m_fieldsGivenUndefinedByMakers.quickGet(declaration) && !m_fieldsFilledByConstructors.quickGet(declaration)
                 && !hasKnownAccessor.quickGet(cellOf(reference)) && !hasKnownAccessor.quickGet(declaration);

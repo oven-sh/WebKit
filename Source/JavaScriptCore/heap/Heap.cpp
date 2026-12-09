@@ -51,6 +51,7 @@
 #include "GigacageAlignedMemoryAllocator.h"
 #include "HasOwnPropertyCache.h"
 #include "HeapIterationScope.h"
+#include "HeapPacer.h"
 #include "HeapProfiler.h"
 #include "HeapSnapshot.h"
 #include "JSCJSValueInlines.h"
@@ -408,6 +409,9 @@ Heap::Heap(VM& vm, HeapType heapType)
     }
 
     m_worldState.store(0);
+
+    if (Options::heapPacerTimeWeight() > 0)
+        m_pacer = makeUnique<HeapPacer>(Options::heapPacerTimeWeight() / (m_heapType == HeapType::Small ? 8 : 1));
 
     if (Options::verifyHeap())
         m_verifier = makeUnique<HeapVerifier>(this, Options::numberOfGCCyclesToRecordForVerification());
@@ -2468,6 +2472,8 @@ void Heap::runCollectionEpilogue()
     
     if (shouldSweepSynchronously())
         sweepSynchronously();
+    else if (m_pacer && m_heapType == HeapType::Small && m_lastCollectionScope == CollectionScope::Full)
+        m_pacer->releaseUnneededMemory(m_objectSpace);
 
     if (Options::logGC()) [[unlikely]] {
         MonotonicTime after = MonotonicTime::now();
@@ -2538,6 +2544,8 @@ void Heap::willStartCollection(CollectionScope scope)
 
     if (m_edenActivityCallback)
         m_edenActivityCallback->willCollect();
+    if (m_pacer)
+        m_pacer->willCollect();
 
     for (auto* observer : m_observers)
         observer->willGarbageCollect();
@@ -2674,6 +2682,17 @@ void Heap::updateAllocationLimits()
             ASSERT(currentHeapSize >= m_sizeAfterLastFullCollect);
             m_fullActivityCallback->didAllocate(*this, currentHeapSize - m_sizeAfterLastFullCollect);
         }
+    }
+
+    if (m_pacer) {
+        size_t limit = memoryLimitForGrowth();
+        size_t maxRoom = std::max(minHeapSize(m_heapType, limit), proportionalHeapSize(m_sizeAfterLastFullCollect, limit)) - m_sizeAfterLastFullCollect;
+        // One large buffer is not a rate.
+        size_t bytesAllocated = totalBytesAllocatedThisCycle() - m_lastOversizedAllocationThisCycle;
+        m_pacer->didCollect({ *m_collectionScope, bytesAllocated, currentHeapSize, maxRoom });
+        m_maxEdenSize = m_pacer->edenSize();
+        m_maxHeapSize = currentHeapSize + m_maxEdenSize;
+        m_shouldDoFullCollection = m_pacer->wantsFullCollection();
     }
 
     m_sizeAfterLastCollect = currentHeapSize;
@@ -3178,7 +3197,13 @@ void Heap::collectIfNecessaryOrDefer(GCDeferralContext* deferralContext)
         //  that object is still live and doesn't give us much indication about how much memory we could actually reclaim. That said,
         // if the system is cricital or we have a small heap we want to be very agressive about reclaiming memory to reduce overall
         // pressure on the system.
-        if (!isCritical && m_heapType == HeapType::Large) {
+        if (!isCritical && m_pacer) {
+            // A paced heap overlooks that one allocation, as its pacer does, and not twice as much garbage with it.
+            // A small one collects for an allocation that takes longer to fill than eden takes to collect.
+            bool overlooks = m_heapType == HeapType::Large || m_lastOversizedAllocationThisCycle <= 16 * MB;
+            if (overlooks && bytesAllocatedThisCycle - m_lastOversizedAllocationThisCycle <= bytesAllowedThisCycle)
+                return false;
+        } else if (!isCritical && m_heapType == HeapType::Large) {
             if (static_cast<double>(m_lastOversizedAllocationThisCycle) / bytesAllocatedThisCycle > 1.0 / 3.0)
                 return false;
         }
