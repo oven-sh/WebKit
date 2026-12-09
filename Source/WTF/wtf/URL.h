@@ -92,6 +92,7 @@ public:
         , m_queryEnd(other.m_queryEnd)
     {
         other.m_isValid = false;
+        other.m_schemeEnd = 0;
     }
 
     URL& operator=(URL&& other)
@@ -103,6 +104,7 @@ public:
         m_hasOpaquePath = other.m_hasOpaquePath;
         m_portLength = other.m_portLength;
         m_schemeEnd = other.m_schemeEnd;
+        other.m_schemeEnd = 0;
         m_userStart = other.m_userStart;
         m_userEnd = other.m_userEnd;
         m_passwordEnd = other.m_passwordEnd;
@@ -136,6 +138,13 @@ public:
     bool isNull() const;
     bool isEmpty() const;
     bool isValid() const;
+
+    // True for a URL that is not valid because it does not fit in a String, which holds String::MaxLength characters:
+    // the parser would write more. A caller that does not ask reads it as a URL that does not parse. string() is the
+    // input of the parse.
+    // A text that also does not parse for another reason has no mark, with one exception: the parser reads from what it
+    // wrote whether a host ends in a number, so it does not find that failure in a host that did not fit.
+    bool isTooLong() const;
 
     // Since we overload operator NSURL * we have this to prevent accidentally using that operator
     // when placing a URL in an if statement.
@@ -263,6 +272,7 @@ private:
     friend class URLParser;
 
     void invalidate();
+    void invalidateAsTooLong();
     NODELETE unsigned hostStart() const;
     NODELETE unsigned credentialsEnd() const;
     void remove(unsigned start, unsigned length);
@@ -392,6 +402,19 @@ inline bool URL::isEmpty() const
 inline bool URL::isValid() const
 {
     return m_isValid;
+}
+
+// The mark is a scheme end without a user start, which no other URL has: invalidate() sets both to zero, a URL that is
+// valid has a user start after its scheme end, and a move takes the scheme end away.
+inline bool URL::isTooLong() const
+{
+    return !m_isValid && m_schemeEnd && !m_userStart;
+}
+
+inline void URL::invalidateAsTooLong()
+{
+    invalidate();
+    m_schemeEnd = 1;
 }
 
 inline bool URL::hasPath() const
