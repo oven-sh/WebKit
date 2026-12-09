@@ -1,0 +1,143 @@
+# useExplicitResourceManagement=0 takes %AsyncIteratorPrototype%[Symbol.asyncDispose] away, and its row says that a realm may lack it:
+# compiled code reads the method where the realm has it, and reads undefined where it has not, as the source does under the option.
+# -- source: main.js
+# const asyncIteratorPrototype = Object.getPrototypeOf(Object.getPrototypeOf(async function* () { }).prototype);
+# let closed = 0;
+# const iterator = { __proto__: asyncIteratorPrototype, next() { return { done: true }; }, return() { closed++; return { }; } };
+# try { print(typeof iterator[Symbol.asyncDispose], typeof iterator[Symbol.asyncDispose]().then); } catch (error) { print(error.constructor.name); }
+# print(closed);
+# -- end of source
+# RUN(WITH): run-in-shell
+# WITH: function function
+# WITH-NEXT: 1
+# WITH-NEXT: exited with 0
+# WITH-NEXT: the source prints the same
+# RUN(WITHOUT): run-in-shell --useExplicitResourceManagement=0
+# WITHOUT: TypeError
+# WITHOUT-NEXT: 0
+# WITHOUT-NEXT: exited with 0
+# WITHOUT-NEXT: the source prints the same
+
+module m0 path="main.js" displayPath="main.js" body=f0 namespaceLayout=L(m0)
+module m1 path="/$bun/js/engine/AsyncIteratorPrototype.ts" displayPath="/$bun/js/engine/AsyncIteratorPrototype.ts" flags=[IsLibrary] namespaceLayout=L(m1)
+entry module=m0
+layout L0 module=m0 position=244 place=244
+layout L1 module=m0 position=197 fields=[{key="done" declared={type=anything} flags=[IsRequired]}] place=197 ownFieldCount=1
+layout L2 module=m0 position=144 fields=[{key="next" declared={type=anything} flags=[IsRequired, IsMethod]}, {key="return" declared={type=anything} flags=[IsRequired, IsMethod]}] place=144 ownFieldCount=2
+data d0 root=Object{layout=L1 members=[{key="done" value=Boolean{value=true}}]} module=m0
+data d1 root=Object{layout=L0} module=m0
+variable g0 name="closed" module=m0 declared={type=number|absent flags=[IsExpected]} place=2
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Builtin builtin=Object @31
+    v1 = Builtin builtin=ObjectGetPrototypeOf @31
+    v2 = Builtin builtin=Object @53
+    v3 = Builtin builtin=ObjectGetPrototypeOf @53
+    v4 = NewClosure function=f1 @75
+    v5 = Call v3, v2, v4 calleeName="Object.getPrototypeOf" @60
+    v6 = PropGet v5 key="prototype" @97
+    v7 = Call v1, v0, v6 calleeName="Object.getPrototypeOf" @38
+    v8 = Integer @124
+    v9 = Convert v8 declared={type=number flags=[IsExpected]} @124
+    PutModuleVariable v9 variable=g0 @115
+    v11 = NewClosure function=f2 @181
+    v12 = NewClosure function=f3 @216
+    v13 = NewObject -, v11, v12 layout=L2 fields=[0, 1] @144
+    SetLiteralPrototype v13, v7 @144
+    v15 = FinishObject v13 @144
+    Jump -> next b1() @254
+  b1() handler=b2():
+    v16 = Builtin builtin=GlobalThis @260
+    v17 = PropGet v16 key="print" [isFreeName] @260
+    v18 = PropGet v15 key=@@asyncDispose @273
+    v19 = TypeOf v18 @266
+    v20 = PropGet v15 key=@@asyncDispose @311
+    v21 = Call v20, v15 calleeKey=@@asyncDispose @327
+    v22 = PropGet v21 key="then" @341
+    v23 = TypeOf v22 @304
+    v24 = Call v17, -, v19, v23 calleeName="print" @260
+    Jump -> next b3() @260
+  b2() role=CatchHandler:
+    v25 = CatchValue @366
+    v26 = Builtin builtin=GlobalThis @368
+    v27 = PropGet v26 key="print" [isFreeName] @368
+    v28 = PropGet v25 key="constructor" @374
+    v29 = PropGet v28 key="name" @380
+    v30 = Call v27, -, v29 calleeName="print" @368
+    Jump -> next b3() @368
+  b3():
+    v31 = Builtin builtin=GlobalThis @401
+    v32 = PropGet v31 key="print" [isFreeName] @401
+    v33 = GetModuleVariable variable=g0 @407
+    v34 = CheckInitialized v33 name="closed" @407
+    v35 = Call v32, -, v34 calleeName="print" @401
+    v36 = Undefined @401
+    Return v36 @401
+}
+function f1 module=m0 position=75 flags=[IsAsync, IsGenerator, HasThis, TakesCallee] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, IsNeverCalledByHost] {
+  b0(v0: anything, v1: function):
+    InitialYield v0 @75
+    v3 = Undefined @75
+    Return v3 @75
+}
+function f2 name="next" module=m0 position=181 kind=Method flags=[HasExplicitName] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Data data=d0 @197
+    Return v0 @197
+}
+function f3 name="return" module=m0 position=216 kind=Method flags=[HasExplicitName] thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = GetModuleVariable variable=g0 @227
+    v1 = CheckInitialized v0 name="closed" @227
+    v2 = Increment v1 @227
+    v3 = Convert v2 declared={type=number flags=[IsExpected]} @227
+    v4 = GetModuleVariable variable=g0 @227
+    v5 = CheckInitialized v4 name="closed" @227
+    PutModuleVariable v3 variable=g0 @227
+    v7 = Data data=d1 @244
+    Return v7 @244
+}
+function f4 name="[Symbol.asyncDispose]" module=m1 position=1481 kind=Method role=Library flags=[HasThis, IsChecked, HasExplicitName] enclosingRuntimeFunction=AsyncIteratorPrototypeAsyncDispose thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame] {
+  b0(v0: anything):
+    v1 = Undefined @1481
+    Jump -> next b1() @1537
+  b1() handler=b8():
+    v2 = PropGet v0 key="return" @1570
+    v3 = TypeTest v2 testedType=undefined|null @1595
+    Branch v3 -> taken b2(| 0), notTaken b3(| 0) @1595
+  b2(v4) handler=b8():
+    v5 = Builtin builtin=LinkTimeConstantNewResolvedPromise [isNotReadFromHolder] @1648
+    v6 = Undefined @1668
+    v7 = Call v5, -, v6 @1648
+    Return v7 @1648
+  b3(v8) handler=b8():
+    v9 = NarrowByTest v2, v8 @1595
+    v10 = Call v9, v0 @1703
+    v11 = HasJSType v10 first=9 last=9 @1768
+    v12 = ToBoolean v11 @1768
+    Branch v12 -> taken b4(| 0), notTaken b5(| 0) @1768
+  b4(v13) handler=b8():
+    v14 = PropGet v10 key="constructor" @1790
+    v15 = Builtin builtin=Promise [isNotReadFromHolder] @1813
+    v16 = StrictEq v14, v15 @1790
+    Branch v16 -> taken b7(v10), notTaken b6() @1790
+  b5(v17) handler=b8():
+    Jump -> next b6() @1768
+  b6() handler=b8():
+    v18 = Builtin builtin=LinkTimeConstantNewResolvedPromise [isNotReadFromHolder] @1900
+    v19 = Call v18, -, v10 @1900
+    Jump -> next b7(v19) @1884
+  b7(v20) handler=b8():
+    v21 = NewPromise @1951
+    v22 = LinkTimeConstant @1974
+    v23 = LinkTimeConstant constant=1 @2009
+    v24 = Undefined @2045
+    v25 = Call v22, -, v20, v23, v24, v21 @1974
+    Return v21 @2082
+  b8() role=CatchHandler:
+    v26 = CatchValue @2107
+    v27 = Builtin builtin=LinkTimeConstantNewRejectedPromise [isNotReadFromHolder] @2124
+    v28 = Call v27, -, v26 @2124
+    ReturnCall v28 @2124
+}
+runtimefunction id=AsyncIteratorPrototypeAsyncDispose function=f4

@@ -75,6 +75,7 @@ constexpr ASCIILiteral replaceableSetMethods[] = {
 
 constexpr ASCIILiteral replaceableMapMethods[] = { "getOrInsert"_s, "getOrInsertComputed"_s };
 constexpr ASCIILiteral replaceableIteratorMethods[] = { "@@dispose"_s, "chunks"_s, "includes"_s, "join"_s, "windows"_s };
+constexpr ASCIILiteral replaceableAsyncIteratorMethods[] = { "@@asyncDispose"_s };
 constexpr ASCIILiteral replaceableUint8ArrayFunctions[] = { "fromBase64"_s, "fromHex"_s };
 constexpr ASCIILiteral replaceableUint8ArrayMethods[] = { "toBase64"_s, "toHex"_s };
 constexpr ASCIILiteral replaceablePromiseFunctions[] = { "allKeyed"_s, "allSettledKeyed"_s, "try"_s };
@@ -137,7 +138,7 @@ constexpr ObjectWithLockedMembers objectsWithLockedMembers[] = {
     { "Object.getPrototypeOf(/a/[Symbol.matchAll]('a'))"_s, ClosedProtocolNames::OfObjects },
     { "Object.getPrototypeOf([].values().map(x => x))"_s, ClosedProtocolNames::OfObjects },
     { "Object.getPrototypeOf(Iterator.from({ next() { } }))"_s, ClosedProtocolNames::OfObjects },
-    { "Object.getPrototypeOf(Object.getPrototypeOf(async function* () { }).prototype)"_s, ClosedProtocolNames::OfObjects },
+    { "Object.getPrototypeOf(Object.getPrototypeOf(async function* () { }).prototype)"_s, ClosedProtocolNames::OfObjects, replaceableAsyncIteratorMethods },
     { "String.prototype"_s, ClosedProtocolNames::None, replaceableStringMethods },
     { "Number.prototype"_s, ClosedProtocolNames::None },
     { "Boolean.prototype"_s, ClosedProtocolNames::None },

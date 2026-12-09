@@ -95,6 +95,7 @@ export default b.declarations(
     "WebAssembly",
   ].flatMap(path => b.extend(path, { marks: ["MayBeAbsent"] })),
   [
+    "%AsyncIterator%.prototype.@@asyncDispose",
     "Date.prototype.toTemporalInstant",
     "Iterator.concat",
     "Iterator.zip",

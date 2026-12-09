@@ -578,6 +578,7 @@ export default b.declarations(
       },
     },
   }),
+  b.replacedByPackages("%AsyncIterator%.prototype.@@asyncDispose"),
   b.class("%AsyncFromSyncIterator%", {
     ...lockedIteratorColumns,
     jsType: "JSAsyncFromSyncIteratorType",

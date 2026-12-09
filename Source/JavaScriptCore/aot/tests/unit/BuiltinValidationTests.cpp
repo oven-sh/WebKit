@@ -60,14 +60,6 @@ static constexpr ASCIILiteral membersThatOptionAddsWithoutRow[] = {
     "WebAssembly.Global.prototype.type"_s, "WebAssembly.Memory.prototype.type"_s, "WebAssembly.Table.prototype.type"_s, "WebAssembly.Tag.prototype.type"_s,
 };
 
-// An option takes each of these away, and its row does not say that it may be absent: in a realm without one, compiled code that reads it
-// stops the process or answers as if the member were there. No row joins this list. A row leaves it when it takes the mark,
-// or when a process that runs compiled code no longer takes its option.
-static constexpr ASCIILiteral rowsThatOptionTakesAwayWithoutMark[] = {
-    // useExplicitResourceManagement
-    "%AsyncIterator%.prototype[Symbol.asyncDispose]"_s,
-};
-
 // A realm that agrees with the table prints nothing, and so does a process that took no option or compared no realm.
 // The process of each of these options names its row among what its realm lacks.
 static constexpr RowThatOptionTakesAway rowsThatRealmOfOptionLacks[] = {
@@ -270,18 +262,8 @@ static void testRowThatRealmLacksSaysThatItMayBeAbsent()
 {
     const BuiltinTable& table = BuiltinTable::singleton();
     Vector<String> rowsThatMayBeAbsent;
-    for (ASCIILiteral row : rowsThatOptionTakesAwayWithoutMark)
-        rowsThatMayBeAbsent.append(String(row));
-    for (unsigned index = 0; index < table.builtinCount(); ++index) {
-        if (!table.has(BuiltinMark::MayBeAbsent, BuiltinID(index)))
-            continue;
-        String row = table.textOf(BuiltinID(index));
-        if (rowsThatMayBeAbsent.contains(row)) {
-            dataLogLn(row, " says that it may be absent: its line in rowsThatOptionTakesAwayWithoutMark goes");
-            failNativeTest(__FILE__, __LINE__, "no row of rowsThatOptionTakesAwayWithoutMark has the mark");
-        }
-        rowsThatMayBeAbsent.append(WTF::move(row));
-    }
+    for (const BuiltinMarkedEntry& marked : table.marked(BuiltinMark::MayBeAbsent))
+        rowsThatMayBeAbsent.append(table.textOf(marked.builtin));
     auto rowThatIsAbsent = [&](const String& mismatch) -> String {
         for (const String& row : rowsThatMayBeAbsent) {
             if (mismatch == makeString(row, ": is missing"_s) || mismatch == makeString(row, ": is not an object"_s))
@@ -423,7 +405,6 @@ static void testNoOptionTakesAwayRowThatMustBeThere()
     unsigned numberOfRealmsCompared = 0;
     bool everyRealmAgrees = true;
     bool everySwitchOfFeatureCompared = true;
-    BitVector rowsWithoutMarkThatRealmLacked;
     BitVector rowsThatRealmOfOptionLacked;
     BitVector membersWithoutRowThatRealmHad;
     for (const BoolOptionOfEngine& option : options) {
@@ -441,10 +422,6 @@ static void testNoOptionTakesAwayRowThatMustBeThere()
             continue;
         }
         ++numberOfRealmsCompared;
-        for (unsigned index = 0; index < std::size(rowsThatOptionTakesAwayWithoutMark); ++index) {
-            if (says(result.output, headOfLineAboutAbsentRow, rowsThatOptionTakesAwayWithoutMark[index]))
-                rowsWithoutMarkThatRealmLacked.set(index);
-        }
         for (unsigned index = 0; index < std::size(rowsThatRealmOfOptionLacks); ++index) {
             if (rowsThatRealmOfOptionLacks[index].option == option.name && says(result.output, headOfLineAboutAbsentRow, rowsThatRealmOfOptionLacks[index].row))
                 rowsThatRealmOfOptionLacked.set(index);
@@ -477,12 +454,6 @@ static void testNoOptionTakesAwayRowThatMustBeThere()
             continue;
         dataLogLn("No process in which ", rowsThatRealmOfOptionLacks[index].option, " is the other way round says that its realm lacks ", rowsThatRealmOfOptionLacks[index].row);
         failNativeTest(__FILE__, __LINE__, "every row of rowsThatRealmOfOptionLacks is absent under its option");
-    }
-    for (unsigned index = 0; index < std::size(rowsThatOptionTakesAwayWithoutMark); ++index) {
-        if (rowsWithoutMarkThatRealmLacked.get(index))
-            continue;
-        dataLogLn("No option takes ", rowsThatOptionTakesAwayWithoutMark[index], " away: its line in rowsThatOptionTakesAwayWithoutMark goes");
-        failNativeTest(__FILE__, __LINE__, "every row of rowsThatOptionTakesAwayWithoutMark is absent under an option");
     }
     for (unsigned index = 0; index < std::size(membersThatOptionAddsWithoutRow); ++index) {
         if (membersWithoutRowThatRealmHad.get(index))
