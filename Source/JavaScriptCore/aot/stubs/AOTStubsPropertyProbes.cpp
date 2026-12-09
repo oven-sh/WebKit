@@ -2012,7 +2012,7 @@ static void loadValueOfHolderBySlot(StubAssembler& jit, const CachedSlot& slot, 
 void loadOwnValueBySlot(StubAssembler& jit, const CachedSlot& slot, GPRReg receiver, GPRReg storage, GPRReg wordIndex, GPRReg result)
 {
     RELEASE_ASSERT(slot.form() == SlotForm::Slot && Slot::payloadOf(slot.kind()) == SlotPayload::Holder);
-    RELEASE_ASSERT(noOverlap(receiver, storage, wordIndex) && noOverlap(slot.header(), storage));
+    RELEASE_ASSERT(noOverlap(receiver, wordIndex) && noOverlap(storage, wordIndex) && noOverlap(slot.header(), storage));
     jit.move(receiver, storage);
     loadValueOfHolderBySlot(jit, slot, storage, wordIndex, result);
 }

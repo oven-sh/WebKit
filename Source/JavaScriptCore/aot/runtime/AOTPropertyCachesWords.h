@@ -299,7 +299,7 @@ struct PlaceOfOrdinaryConstructor {
     static constexpr unsigned numberOfPlacesLog2 = 8;
     static constexpr unsigned numberOfPlaces = 1u << numberOfPlacesLog2;
     static constexpr unsigned placeThatIsNeverRead = numberOfPlaces;
-    static constexpr int32_t asksFilter = 1;
+    static constexpr int32_t walksChainFirst = 1;
 
     static constexpr unsigned indexFor(uint32_t structureIDBits) { return structureIDBits * HashedSlot::structureMultiplier >> (32 - numberOfPlacesLog2); }
 };

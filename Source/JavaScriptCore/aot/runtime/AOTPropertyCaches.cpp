@@ -1721,7 +1721,7 @@ PropertyCaches::PropertyCaches(State& state)
     , m_structuresBelowBuiltinClasses(state)
     , m_errorsWithMessage(state)
     , m_missCounters(state.tableArena.allocate<uint8_t>(numberOfMissCounters), numberOfMissCounters)
-    , m_prototypeChainFilters(state.tableArena.allocate<PrototypeChainFilter>(PrototypeChainFilter::numberOfFilters), PrototypeChainFilter::numberOfFilters)
+    , m_prototypeChainFilters(state.instance.prototypeChainFilters())
     , m_switchTargets(state.tableArena.allocate<StringSwitchTarget>(StringSwitchTarget::numberOfTargets), StringSwitchTarget::numberOfTargets)
     , m_functionAllocationEntries(state.tableArena.allocate<FunctionAllocationEntry>(FunctionAllocationEntry::numberOfBirths), FunctionAllocationEntry::numberOfBirths)
     , m_closureAdditions(state.tableArena.allocate<ClosureAddition>(ClosureAddition::numberOfPlaces), ClosureAddition::numberOfPlaces)
@@ -1742,6 +1742,7 @@ PropertyCaches::PropertyCaches(State& state)
     state.instance.propertyCaches.fieldExits = m_fieldExits.data();
     state.instance.propertyCaches.fieldReturns = m_fieldReturns.data();
     state.instance.propertyCaches.prototypeChainFilters = m_prototypeChainFilters.data();
+    state.instance.propertyCaches.forgetPrototypeChainFilters();
     state.instance.propertyCaches.switchTargets = m_switchTargets.data();
     state.instance.propertyCaches.functionAllocationEntries = m_functionAllocationEntries.data();
     state.instance.propertyCaches.closureAdditions = m_closureAdditions.data();
