@@ -191,6 +191,8 @@ bool isPlainFieldByRecords(const Program& program, const Facts& facts, FieldRefe
         size_t place = reference.field - layout.fields.size();
         if (place < appendedKeys.size())
             key = appendedKeys[place];
+        else if (std::span<const PropertyKeyID> guessed = facts.linked().keysAppendedByHeldAloneOf(reference.layout); place - appendedKeys.size() < guessed.size() && facts.linked().advice.valuesOf(reference.layout, guessed[place - appendedKeys.size()]))
+            key = guessed[place - appendedKeys.size()];
     }
     if (!key || program.at(key).kind != PropertyKeyKind::Text)
         return false;

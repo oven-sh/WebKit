@@ -496,7 +496,10 @@ static std::optional<FieldReference> findFieldAboveForSlotPlan(const Program& pr
 
 static bool mayLieOutOfLineThoughListedInSlotPlan(const Program& program, const LinkTables& held, const BitVector& layoutsWithLayoutsBelow, FieldReference reference)
 {
-    if (!held.field(reference).isLeftUndefinedByMakers && !held.field(reference).isGivenByNoMaker)
+    LayoutAdvice::Place advised = held.advice.placeOf(reference.layout, fieldAt(program, reference).key);
+    if (advised == LayoutAdvice::Place::InCell)
+        return false;
+    if (advised == LayoutAdvice::Place::Unadvised && !held.field(reference).isLeftUndefinedByMakers && !held.field(reference).isGivenByNoMaker)
         return false;
     const Layout& layout = program.at(reference.layout);
     if ((layout.kind != LayoutKind::Instance && layout.kind != LayoutKind::Record) || !isFoundByShapeTest(layout))
@@ -520,7 +523,7 @@ static bool mayLieOutOfLineThoughListedInSlotPlan(const Program& program, const 
             return false;
         isWritten = true;
     }
-    return isWritten || !field.flags.contains(FieldFlags::IsRequired) || (Options::useAOTSparseInstanceFields() && layout.kind == LayoutKind::Instance);
+    return isWritten || !field.flags.contains(FieldFlags::IsRequired) || advised == LayoutAdvice::Place::OutOfLine || (Options::useAOTSparseInstanceFields() && layout.kind == LayoutKind::Instance);
 }
 
 enum class HiddenWordUse : uint8_t { Never, Unseen, Seen };
@@ -969,7 +972,8 @@ static void placeAppendedFieldsForSlotPlan(const Program& program, const LinkTab
             bool isOfComputedLiteral = link.computedLiterals.get(index) && numberListed + keys.size() <= maxComputedLiteralNames;
             bool isOfSingleton = link.singletonRecords.get(index);
             result.cellFieldNumbersFromBase[index] += isInBaseCell && !isRequired;
-            result.granulesOfAppendedFields[index].append(isInBaseCell || isRequired || isOfComputedLiteral || isOfSingleton ? PlacesOfFieldsInSlotPlan::inCell : noGranule);
+            bool isAdvisedInCell = link.advice.placeOf(LayoutID(index), keys[place]) == LayoutAdvice::Place::InCell;
+            result.granulesOfAppendedFields[index].append(isInBaseCell || isRequired || isOfComputedLiteral || isOfSingleton || isAdvisedInCell ? PlacesOfFieldsInSlotPlan::inCell : noGranule);
         }
     };
     for (uint32_t index = 0; index < numberOfLayouts; ++index)
@@ -1078,6 +1082,14 @@ static void placeAppendedFieldsForSlotPlan(const Program& program, const LinkTab
                 result.places[row] = addPlaceOutOfLine();
             } else
                 granule = PlacesOfFieldsInSlotPlan::inCell;
+        }
+        if (link.advice.packs(LayoutID(index))) {
+            Vector<PropertyKeyID, 16> keys = link.appendedKeysOfPlan(LayoutID(index));
+            for (size_t place = 0; place < result.granulesOfAppendedFields[index].size() && numbersOfGranulesTaken[index] < maxExtensionGranules; ++place) {
+                uint8_t& granule = result.granulesOfAppendedFields[index][place];
+                if (granule == noGranule && link.advice.placeOf(LayoutID(index), keys[place]) == LayoutAdvice::Place::OutOfLine)
+                    granule = numbersOfGranulesTaken[index]++;
+            }
         }
         for (uint8_t& granule : result.granulesOfAppendedFields[index]) {
             if (granule != noGranule)
@@ -1374,6 +1386,11 @@ static void uniteTypesHeldInSlotPlan(const Facts& facts, TypeArena& types, std::
     for (TypeID* type : held.subspan(1))
         united = united && *type ? joinOf(types, facts.families(), united, *type) : TypeID();
     united = typeInWordsOfTestsForSlotPlan(facts, types, united);
+    if (!united && !facts.linked().advice.isEmpty()) {
+        TypeID anyReference = LayoutAdvice::typeOfSlotFor(types, ObservedValue::Reference);
+        if (std::ranges::any_of(held, [&](TypeID* type) { return *type == anyReference; }) && std::ranges::all_of(held, [&](TypeID* type) { return *type && types.isSubset(*type, anyReference); }))
+            united = anyReference;
+    }
     for (TypeID* type : held)
         *type = united;
 }
@@ -1683,7 +1700,8 @@ static PlannedLayout planLayoutForSlotPlan(const Program& program, const Facts& 
     uint64_t endOfSlotsInCell = end;
     for (FieldIndex field = numberOfDeclaredFields; field < numberOfFields; ++field)
         endOfSlotsInCell += places.granulesOfAppendedFields[id.index()][field - numberOfDeclaredFields] == PlacesOfFieldsInSlotPlan::inCell ? bytesPerSlotInSlotPlan : 0;
-    const bool canPlaceLateNamesInCell = isCompiledObject && !build.recordedOptions().useWideReferences() && !places.layoutsWithListedFieldsOutOfLine.quickGet(id.index());
+    const bool isPacked = facts.linked().advice.packs(id);
+    const bool canPlaceLateNamesInCell = isCompiledObject && !isPacked && !build.recordedOptions().useWideReferences() && !places.layoutsWithListedFieldsOutOfLine.quickGet(id.index());
     const bool lateNamesLieInCell = canPlaceLateNamesInCell && lateNamesFitInCell(places, cellSizes, id, endOfSlotsInCell, facts.linked().layoutsFillingLateFieldsTogether.get(id.index()), facts.linked().inlineCapacityOf(id));
     BitVector lateNamesInCell;
     if (canPlaceLateNamesInCell && !lateNamesLieInCell) {
@@ -1699,7 +1717,7 @@ static PlannedLayout planLayoutForSlotPlan(const Program& program, const Facts& 
         slot.indexInLayoutRecord = planned.numberOfRecordFields++;
         slot.holdsAccessor = facts.field({ id, field }).facts.contains(FieldFact::IsAccessor);
         slot.type = hasTypedSlots ? places.typesHeldOfAppendedFields[id.index()][field - numberOfDeclaredFields] : TypeID();
-        bool isFirstLateName = !build.recordedOptions().useWideReferences() && facts.linked().takesWordLeftInCell({ id, field }) && !places.appendedFieldsThatShareGranule[id.index()].get(field - numberOfDeclaredFields);
+        bool isFirstLateName = !isPacked && !build.recordedOptions().useWideReferences() && facts.linked().takesWordLeftInCell({ id, field }) && !places.appendedFieldsThatShareGranule[id.index()].get(field - numberOfDeclaredFields);
         if ((hasWordLeftOver && isFirstLateName) || ((lateNamesLieInCell || lateNamesInCell.get(field - numberOfDeclaredFields)) && granule < maxExtensionGranules))
             granule = PlacesOfFieldsInSlotPlan::inCell;
         if (granule == PlacesOfFieldsInSlotPlan::inCell) {
@@ -1778,6 +1796,28 @@ static void dropTypesOfFractionsLeftBoxedInSlotPlan(const Program& program, Buil
         numberOfFieldsOutOfLine.fetch_add(numberOutOfLineInRange, std::memory_order_relaxed);
     });
     build.statistics().count(StatisticID::FieldsOutOfLine, numberOfFieldsOutOfLine.load(std::memory_order_relaxed));
+}
+
+// The type of a run's observation is there to make a slot narrow. In one that stayed wide it would only cost each store a test.
+// This goes by the key and the type alone: layouts that share a slot have to keep one type.
+static void dropObservedTypesLeftBoxedInSlotPlan(Program& program, const LayoutAdvice& advice, SlotPlanParts& parts)
+{
+    if (advice.isEmpty())
+        return;
+    TypeArena types(program.types, ArenaKeeps::InProgram);
+    Vector<TypeID, 3> observedTypes;
+    for (ObservedValue value : { ObservedValue::Boolean, ObservedValue::Int32, ObservedValue::Reference })
+        observedTypes.append(types.withPrimitives(LayoutAdvice::typeOfSlotFor(types, value), Primitive::UndefinedOrNull));
+    for (uint32_t index = 0; index < parts.layouts.size(); ++index) {
+        PlannedLayout& planned = parts.layouts[index];
+        const Vector<Field>& listed = program.layouts[index].fields;
+        for (FieldIndex field = 0; field < planned.numberOfFields() && field < listed.size() + planned.appendedKeys.size(); ++field) {
+            PlacedSlot& slot = planned.slots[field];
+            PropertyKeyID key = field < listed.size() ? listed[field].key : planned.appendedKeys[field - listed.size()];
+            if (slot.representation == SlotRepresentation::JSValue && observedTypes.contains(slot.type) && advice.isKeyOfPackedLayout(key))
+                slot.type = { };
+        }
+    }
 }
 
 void holdDoorsToProofsInSlotPlan(Program&, const Facts&, const ParallelLoops&, SlotPlanParts&);
@@ -1999,6 +2039,7 @@ SlotPlanParts computeSlotPlanParts(Program& program, const Facts& facts, BuildCo
             layEnvironmentsHandedBack(build, environmentsHandedBack.all.span(), parts);
             chooseStorageOfFields(program, facts, build, parts, layoutsBelowTheirBases, WTF::move(groupsForFields), WTF::move(unitsOfFields), fewLayoutsWithoutFamily.span());
             dropTypesOfFractionsLeftBoxedInSlotPlan(program, build, parts);
+            dropObservedTypesLeftBoxedInSlotPlan(program, facts.linked().advice, parts);
             times.didFinish("plan: lane of storage of fields"_s);
         },
         [&] {

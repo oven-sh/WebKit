@@ -630,8 +630,10 @@ static void writeHeader(ImageHeader& header, const ImageWriterInputs& parts, con
     OptionSet<ImageFlag> flags = flagsForUnseenCode(parts.facts, context.options());
     if (context.options().obfuscates())
         flags.add(ImageFlag::IsObfuscated);
-    if (context.options().recordsOrder())
+    if (context.options().recordsOrder()) {
         flags.add(ImageFlag::RecordsOrder);
+        header.fingerprintOfLayouts = context.fingerprintOfLayouts();
+    }
     header.numbers = {
         .lastShape = parts.plan.shapes().numberOfShapes(),
         .endOfClosureNumbers = functionNumbers.endOfClosureFunctions().index() - functionNumbers.firstClosureFunction().index(),

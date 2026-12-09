@@ -312,7 +312,7 @@ void chooseFormsOfSlots(Program& program, const Facts& facts, BuildContext& buil
     auto narrowWidthOf = [&](LayoutID id, uint32_t unit) {
         SlotRepresentation narrow = narrowFormOf(unit);
         bool isReference = narrow == SlotRepresentation::Cell32 || narrow == SlotRepresentation::OptionalCell32;
-        return isReference && isLargeClassOfUntypedCode(program, id) ? wideWidthOf(unit) : widthOf(narrow);
+        return isReference && isLargeClassOfUntypedCode(program, id) && !linked.advice.packs(id) ? wideWidthOf(unit) : widthOf(narrow);
     };
     auto unitOfChangingForm = [&](LayoutID id, FieldIndex field) {
         if (parts.layouts[id.index()].environmentOfDeferredClosures == field)
@@ -446,6 +446,13 @@ void chooseFormsOfSlots(Program& program, const Facts& facts, BuildContext& buil
     std::ranges::sort(layoutsByDepth);
     for (auto [depth, index] : layoutsByDepth) {
         LayoutID id(index);
+        if (linked.advice.packs(id)) {
+            endsOfSlots(id, [&](uint32_t unit, FieldIndex) -> WidthsOfSlot {
+                unitsNarrowByThemselves.quickSet(unit);
+                return { };
+            });
+            continue;
+        }
         if (!chooseNarrowUnitsOf(id, false) && !chooseNarrowUnitsOf(id, true))
             continue;
         bool needsDecoding = std::ranges::any_of(narrowUnits, [](const NarrowUnit& chosen) { return chosen.cost != CostOfNarrowForm::None; });

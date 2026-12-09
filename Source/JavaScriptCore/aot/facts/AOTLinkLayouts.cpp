@@ -9135,6 +9135,15 @@ bool WriterOfLinkLayouts::isSingletonRecord(LayoutID layout)
 
 void WriterOfLinkLayouts::appendFields()
 {
+    if (m_asksWhatMakersGive)
+        m_tables.observed = readObservedLayouts(m_program, m_flow.build.orderFile(), m_flow.build.fingerprintOfLayouts());
+    for (ObservedLayout& observed : m_tables.observed.layouts) {
+        if (!canHoldAppendedFields(observed.layout) || standsBelowComputedAccessors(observed.layout))
+            continue;
+        for (ObservedLayout::Name& name : observed.names)
+            name.mayBeAppended = !m_flow.findMembers(observed.layout, ClassSide::Prototype, name.key).mayAnswer() && canNameAppendedField(observed.layout, name.key);
+    }
+
     m_pairsNotListed.clear();
     BitVector countingLiterals;
     m_namesNotListed.removeAllMatching([&](const NameNotListed& name) {

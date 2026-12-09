@@ -8,6 +8,7 @@
 
 #if ENABLE(AOT)
 
+#include "AOTEnforcedFields.h"
 #include "AOTWalk.h"
 
 namespace JSC { namespace AOT { namespace Typed {
@@ -20,7 +21,15 @@ std::optional<Draft> fillerThatFitsSlot(Walker& walker, FieldReference field)
     if (!canLeaveSlot(slot.representation))
         return std::nullopt;
 
-    Type held = walker.types().at(slot.type);
+    // Advice may hold a slot that layouts share to a wider type than this field has, and valueFitsSlot() asks for both.
+    TypeID type = slot.type;
+    if (!walker.facts().linked().advice.isEmpty()) {
+        FieldFacts facts = walker.facts().field(field);
+        for (TypeID other : { slot.provenType, contentsOfEnforcedSlot(walker.types(), facts.slotType, facts.facts.contains(FieldFact::SlotHoldsUndefinedAndNull)) })
+            type = other ? walker.types().intersectionOf(type, other) : type;
+    }
+
+    Type held = walker.types().at(type);
     if ((held.primitives & Primitive::Integer) && !held.integers.isEmpty()) {
         Draft integer(Opcode::Integer);
         integer.setInteger(std::clamp<int64_t>(0, held.integers.minimum, held.integers.maximum));

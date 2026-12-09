@@ -38,7 +38,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 namespace JSC { namespace AOT {
 
 static constexpr uint64_t imageMagic = 0x3130544f414e5542ULL;
-static constexpr uint32_t imageFormatVersion = 6;
+static constexpr uint32_t imageFormatVersion = 7;
 static constexpr size_t imagePageSize = std::max<size_t>(CeilingOnPageSize, 16 * KB);
 static constexpr size_t imageFunctionAlignment = isX86() ? 2 : sizeof(uint32_t);
 static constexpr size_t imageStubsAlignment = 16;
@@ -236,6 +236,7 @@ struct ImageHeader {
     uint32_t singleReturnSites[numberOfStubFrameKinds];
     uint32_t numberOfStubsFoundByKey;
     ImageNumberRanges numbers;
+    uint64_t fingerprintOfLayouts; // With RecordsOrder.
 };
 static_assert(std::is_trivially_copyable_v<ImageHeader> && std::is_standard_layout_v<ImageHeader>);
 static_assert(!(offsetof(ImageHeader, sections) % 4));

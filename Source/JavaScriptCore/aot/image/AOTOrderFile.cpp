@@ -11,6 +11,7 @@
 #include "AOTBuildContext.h"
 #include "AOTIRProgram.h"
 #include "AOTNumbering.h"
+#include "AOTObservedValue.h"
 #include "AOTOrderRecorder.h"
 #include "AOTPlan.h"
 #include "AOTStartOrder.h"
@@ -695,10 +696,14 @@ Vector<FinalJump> orderCodeByFiles(const Typed::Program& program, const Typed::P
     Vector<uint32_t> listed;
     BitVector isListed(functions.size());
     OrderFile file;
-    for (std::span<const uint8_t> rest = context.orderFile(); file.takeNext(rest);)
+    bool listsFunctions = false;
+    for (std::span<const uint8_t> rest = context.orderFile(); file.takeNext(rest);) {
+        listsFunctions |= !file.units.isEmpty();
         ListedUnitFinder(file, program, plan, numbers, functions).findInto(listed, isListed);
+    }
     if (listed.isEmpty()) {
-        context.diagnostics().add(UserDiagnostic { .kind = UserDiagnosticKind::UnmatchedOrderFiles });
+        if (listsFunctions || !hasLayoutProfile(context.orderFile()))
+            context.diagnostics().add(UserDiagnostic { .kind = UserDiagnosticKind::UnmatchedOrderFiles });
         return { };
     }
     context.setStartRanks(rankFunctionsByListedUnits(listed.span(), functions, program.functions.size()));

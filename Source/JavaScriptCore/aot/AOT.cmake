@@ -128,6 +128,7 @@ set(JavaScriptCore_AOT_EXPORTED_HEADERS
     aot/runtime/AOTInstanceLayout.h
     aot/runtime/AOTJSONWords.h
     aot/runtime/AOTKeyedLookup.h
+    aot/runtime/AOTLayoutRecorder.h
     aot/runtime/AOTMembersLeftOut.h
     aot/runtime/AOTModuleData.h
     aot/runtime/AOTModuleHost.h

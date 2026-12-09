@@ -13,6 +13,7 @@
 #include "AOTEffects.h"
 #include "AOTFamilies.h"
 #include "AOTLargeList.h"
+#include "AOTLayoutAdvice.h"
 #include "AOTLinkCoroutineTables.h"
 #include "AOTLinkKnownEffects.h"
 #include "AOTMechanisms.h"
@@ -796,6 +797,8 @@ struct LinkTables : LinkedFirstStores {
     Vector<PropertyKeyID> appendedKeys;
     Vector<uint32_t> firstKeyAppendedByHeldAloneOfLayout;
     Vector<PropertyKeyID> keysAppendedByHeldAlone;
+    ObservedLayouts observed;
+    LayoutAdvice advice;
     BitVector keysAppendedByHeldAloneThatLieInCell;
     Vector<LinkedCell> appendedFields;
     uint32_t numberOfCellsExpectedByNamesAsked { 0 };

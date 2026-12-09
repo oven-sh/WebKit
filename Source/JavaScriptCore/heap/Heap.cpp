@@ -147,6 +147,7 @@
 
 #if ENABLE(AOT)
 #include "AOTHeapHooks.h"
+#include "AOTLayoutRecorder.h"
 #endif
 
 #if USE(FOUNDATION)
@@ -1981,6 +1982,10 @@ void Heap::collect(Synchronousness synchronousness, GCRequest request)
 
     stopIfNecessary();
 
+#if ENABLE(AOT)
+    if (AOT::recordLayoutsBeforeCollection) [[unlikely]]
+        AOT::recordLayoutsBeforeCollection(vm());
+#endif
     GCRequest::Ticket ticket = m_collector->requestCollection(*this, request);
     if (synchronousness == Sync)
         waitForCollection(ticket);

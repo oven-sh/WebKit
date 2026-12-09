@@ -70,6 +70,8 @@ public:
 
     std::span<const uint8_t> orderFile() const { return m_orderFile; }
     void setOrderFile(std::span<const uint8_t> bytes) { m_orderFile = bytes; }
+    uint32_t fingerprintOfLayouts() const { return m_fingerprintOfLayouts; }
+    void setFingerprintOfLayouts(uint32_t fingerprint) { m_fingerprintOfLayouts = fingerprint; }
     std::span<const uint32_t> startRanks() const { return m_startRanks.span(); }
     void setStartRanks(Vector<uint32_t>&& ranks) { m_startRanks = WTF::move(ranks); }
     uint32_t numberOfUnitsOfStart() const { return m_numberOfUnitsOfStart; }
@@ -91,6 +93,7 @@ private:
     Vector<uint32_t> m_startRanks;
     uint32_t m_numberOfUnitsOfStart { 0 };
     std::span<const uint8_t> m_orderFile;
+    uint32_t m_fingerprintOfLayouts { 0 };
     Function<void(const Typed::LinkFlow&)> m_askedOfFlowAtRest;
     std::unique_ptr<RegExpSummaries> m_regExpSummaries;
     std::unique_ptr<Typed::FormatPatternPlans> m_formatPatternPlans;

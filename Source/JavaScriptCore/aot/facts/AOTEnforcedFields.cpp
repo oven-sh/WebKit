@@ -467,7 +467,7 @@ static bool holdsPositions(const Program& program, const LinkTables& linked, con
     return isPosition || linked.fieldsReadAsIntegers.names(program, declaration.layout, key) || linked.fieldsStoredCounts.names(program, declaration.layout, key);
 }
 
-EnforcedField enforcedTypeOfField(const Program& program, const LinkTables& linked, const LinkTables& held, const Families& families, const FamiliesOfInstances& familiesOfInstances, WrittenTypesOfFamilies& writtenInFamilies, TypeArena& types, FieldReference reference)
+static EnforcedField enforcedTypeOfFieldByProgram(const Program& program, const LinkTables& linked, const LinkTables& held, const Families& families, const FamiliesOfInstances& familiesOfInstances, WrittenTypesOfFamilies& writtenInFamilies, TypeArena& types, FieldReference reference)
 {
     if (!slotsOfLayoutMayBeHeldToTypes(program, familiesOfInstances, reference.layout))
         return { };
@@ -576,6 +576,43 @@ EnforcedField enforcedTypeOfField(const Program& program, const LinkTables& link
         type = types.withPrimitives(type, Primitive::UndefinedOrNull);
     answer.type = type;
     answer.source = source;
+    return answer;
+}
+
+EnforcedField enforcedTypeOfField(const Program& program, const LinkTables& linked, const LinkTables& held, const Families& families, const FamiliesOfInstances& familiesOfInstances, WrittenTypesOfFamilies& writtenInFamilies, TypeArena& types, FieldReference reference)
+{
+    EnforcedField answer = enforcedTypeOfFieldByProgram(program, linked, held, families, familiesOfInstances, writtenInFamilies, types, reference);
+    const Layout& layout = program.at(reference.layout);
+    bool isAppended = reference.field >= layout.fields.size();
+    PropertyKeyID key = isAppended ? keyOfAppendedFieldInEnforcedFields(linked, reference.layout, reference.field - layout.fields.size()) : layout.fields[reference.field].key;
+    OptionSet<ObservedValue> observed = linked.advice.valuesOf(reference.layout, key);
+    if (!observed || observed.contains(ObservedValue::NotPlain) || !slotsOfLayoutMayBeHeldToTypes(program, familiesOfInstances, reference.layout))
+        return answer;
+    if (const LinkedCell* cell = linked.findCellOfField(reference); cell && cell->isFilledByAccessorsAlone)
+        return answer;
+    if (!isAppended) {
+        const Field& declaration = fieldAt(program, declarationOf(program, reference));
+        if (!holdsPlainValueInEnforcedFields(program, declaration) || !declaration.form.isEmpty())
+            return answer;
+    }
+
+    TypeID type = LayoutAdvice::typeOfSlotFor(types, observed);
+    // A proof outranks what a run saw.
+    if (TypeID proven = linked.provenOfField(reference); type && proven && !types.isSubset(type, proven) && !types.isSubset(proven, types.withPrimitives(type, Primitive::UndefinedOrNull | Primitive::Absent)))
+        return answer;
+    bool isGuess = !linked.advice.sawValuesOf(reference.layout, key);
+    if (answer.type && (isGuess || !observed.contains(ObservedValue::OutsideItsSlot))) {
+        if (!type || observed == ObservedValue::UndefinedOrNull || types.isSubset(answer.type, types.withPrimitives(type, Primitive::UndefinedOrNull)))
+            return answer;
+        // A guess contradicts the program only for what the library makes: the `id` of a `module` would keep that of its whole group wide.
+        FunctionID maker = held.layout(reference.layout).onlyFunctionThatMakesObjects;
+        bool isMadeByLibrary = maker && program.at(maker).role == FunctionRole::Library;
+        if (isGuess && !isMadeByLibrary && types.at(types.intersectionOf(type, answer.type)).hasOnlyPrimitives(Primitive::UndefinedOrNull))
+            return answer;
+    }
+    answer = { };
+    answer.type = type;
+    answer.holdsUndefinedAndNull = type && types.at(type).hasOnlyPrimitives(rawValuesInEnforcedFields);
     return answer;
 }
 

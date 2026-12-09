@@ -29,6 +29,7 @@ enum UserDiagnosticKind (severity: DiagnosticSeverity, stage: Stage, code: UInt3
     WasmFunctionNotCompiled(Error, BuildImage, 100058, "the compiler can't compile function {count} of the WebAssembly module")
     WasmDisabledInBuild(Warning, BuildImage, 100058, "the WebAssembly module can't run: this build of Bun has no WebAssembly")
     UnmatchedOrderFiles(Warning, BuildImage, 100058, "--aot-order: the program has none of the functions that the order files list. Nothing is placed by them")
+    StaleLayoutProfile(Warning, AnalyzeFlow, 100058, "--aot-order: a layout profile was recorded from another program, or before this one changed. It has no effect")
 }
 
 enum InternalErrorKind (stage: Stage, message: Text) {

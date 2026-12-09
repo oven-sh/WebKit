@@ -260,7 +260,7 @@ static void fillFunctionTablesForFacts(const Program& program, const ThinSummari
 
 static void layKeysThatHeldAloneAppendsOver(const Program& program, LinkTables& linked, const LinkTables& held, size_t numberOfLayouts)
 {
-    if (held.appendedKeys.isEmpty())
+    if (held.appendedKeys.isEmpty() && linked.advice.isEmpty())
         return;
     linked.layoutsFillingLateFieldsTogether.merge(held.layoutsFillingLateFieldsTogether);
     if (linked.inlineCapacities.isEmpty())
@@ -302,6 +302,11 @@ static void layKeysThatHeldAloneAppendsOver(const Program& program, LinkTables& 
                 linked.keysAppendedByHeldAloneThatFollowersOfMakersStore.set(linked.keysAppendedByHeldAlone.size());
             linked.keysAppendedByHeldAlone.append(key);
             --room;
+        }
+        size_t numberOfFields = numberListed + proven.size() + keysOfHeld.size();
+        for (PropertyKeyID key : linked.advice.keysToAppendTo(id)) {
+            if (numberOfFields++ < maxFieldsInOrder)
+                linked.keysAppendedByHeldAlone.append(key);
         }
     }
     linked.firstKeyAppendedByHeldAloneOfLayout.append(static_cast<uint32_t>(linked.keysAppendedByHeldAlone.size()));
@@ -1252,6 +1257,10 @@ static void fillTablesOfFieldsForFacts(Program& program, const OwnedLooksAtBodie
     LinkTables& linked = parts.linked;
     LinkTables& held = parts.held;
     ThinSummaries& summaries = *parts.summaries;
+    if (held.observed.leftOutProfileOfOtherProgram)
+        build.diagnostics().add(UserDiagnostic { .kind = UserDiagnosticKind::StaleLayoutProfile });
+    if (parts.mechanisms.contains(Mechanism::Guesses) && !build.recordedOptions().useWideReferences())
+        linked.advice = held.advice = LayoutAdvice(program, *parts.bodies, *parts.families, linked, held);
     runLanes(build.parallelLoops(), {
         [&] {
             if (parts.mechanisms.contains(Mechanism::Guesses))
@@ -1535,6 +1544,8 @@ std::unique_ptr<Facts> computeFacts(Program& program, BuildContext& build, const
     };
 
     StepTimes steps(build, "facts"_s);
+    if (build.options().recordsOrder() || hasLayoutProfile(build.orderFile()))
+        build.setFingerprintOfLayouts(fingerprintOfLayouts(program));
     Facts::Parts parts;
     parts.mechanisms = withoutMechanismsMissingDependencies(request.mechanisms);
     runLanes(loops, {
