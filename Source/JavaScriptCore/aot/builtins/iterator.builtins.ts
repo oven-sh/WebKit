@@ -326,6 +326,7 @@ export default b.declarations(
   b.same("DisposableStack.prototype.@@dispose", "DisposableStack.prototype.dispose"),
 
   b.replacedByPackages(
+    "Iterator.prototype.@@dispose",
     "Iterator.prototype.chunks",
     "Iterator.prototype.includes",
     "Iterator.prototype.join",

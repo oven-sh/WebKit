@@ -99,6 +99,7 @@ export default b.declarations(
     "Iterator.concat",
     "Iterator.zip",
     "Iterator.zipKeyed",
+    "Iterator.prototype.@@dispose",
     "Iterator.prototype.chunks",
     "Iterator.prototype.includes",
     "Iterator.prototype.join",

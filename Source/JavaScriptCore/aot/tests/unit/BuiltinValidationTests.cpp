@@ -65,7 +65,7 @@ static constexpr ASCIILiteral membersThatOptionAddsWithoutRow[] = {
 // or when a process that runs compiled code no longer takes its option.
 static constexpr ASCIILiteral rowsThatOptionTakesAwayWithoutMark[] = {
     // useExplicitResourceManagement
-    "%AsyncIterator%.prototype[Symbol.asyncDispose]"_s, "Iterator.prototype[Symbol.dispose]"_s,
+    "%AsyncIterator%.prototype[Symbol.asyncDispose]"_s,
 };
 
 // A realm that agrees with the table prints nothing, and so does a process that took no option or compared no realm.

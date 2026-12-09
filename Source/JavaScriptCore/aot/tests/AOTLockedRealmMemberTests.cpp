@@ -74,7 +74,7 @@ constexpr ASCIILiteral replaceableSetMethods[] = {
 };
 
 constexpr ASCIILiteral replaceableMapMethods[] = { "getOrInsert"_s, "getOrInsertComputed"_s };
-constexpr ASCIILiteral replaceableIteratorMethods[] = { "chunks"_s, "includes"_s, "join"_s, "windows"_s };
+constexpr ASCIILiteral replaceableIteratorMethods[] = { "@@dispose"_s, "chunks"_s, "includes"_s, "join"_s, "windows"_s };
 constexpr ASCIILiteral replaceableUint8ArrayFunctions[] = { "fromBase64"_s, "fromHex"_s };
 constexpr ASCIILiteral replaceableUint8ArrayMethods[] = { "toBase64"_s, "toHex"_s };
 constexpr ASCIILiteral replaceablePromiseFunctions[] = { "allKeyed"_s, "allSettledKeyed"_s, "try"_s };
@@ -661,18 +661,27 @@ bool isFixedMember(VM& vm, JSObject* object, const Identifier& key)
     return object->structure()->isImmutableProperty(key.impl()) || isFixedByLanguage(vm, object, key);
 }
 
-bool isListed(std::span<const ASCIILiteral> names, const Identifier& key)
+// A well-known symbol is listed as the table writes it: @@dispose.
+bool isListed(VM& vm, std::span<const ASCIILiteral> names, const Identifier& key)
 {
-    return !key.isSymbol() && std::ranges::any_of(names, [&](ASCIILiteral name) {
-        return key.string() == name;
-    });
+    if (!key.isSymbol()) {
+        return std::ranges::any_of(names, [&](ASCIILiteral name) {
+            return key.string() == name;
+        });
+    }
+#define AOT_IS_LISTED_WELL_KNOWN_SYMBOL(name) \
+    if (key == vm.propertyNames->name##Symbol) \
+        return std::ranges::contains(names, "@@" #name ""_s);
+    JSC_COMMON_PRIVATE_IDENTIFIERS_EACH_WELL_KNOWN_SYMBOL(AOT_IS_LISTED_WELL_KNOWN_SYMBOL)
+#undef AOT_IS_LISTED_WELL_KNOWN_SYMBOL
+    return false;
 }
 
 void checkMembers(VM& vm, JSObject* object, ASCIILiteral source, std::span<const ASCIILiteral> replaceableMembers)
 {
     unsigned numberOfReplaceableMembers = 0;
     forEachOwnKey(vm, object, [&](const Identifier& key) {
-        bool isReplaceable = isListed(replaceableMembers, key);
+        bool isReplaceable = isListed(vm, replaceableMembers, key);
         numberOfReplaceableMembers += isReplaceable;
         checkKey(isFixedMember(vm, object, key) != isReplaceable, source, key, isReplaceable ? "cannot change"_s : "can change"_s);
     });
@@ -687,11 +696,11 @@ void checkNames(VM& vm, Structure* structure, ASCIILiteral source, std::span<con
     }
 }
 
-void checkSymbols(Realms& realms, JSObject* object, ASCIILiteral source)
+void checkSymbols(Realms& realms, JSObject* object, ASCIILiteral source, std::span<const ASCIILiteral> replaceableMembers)
 {
     VM& vm = realms.vm();
 #define AOT_CHECK_WELL_KNOWN_SYMBOL(name) \
-    checkKey(isFixedMember(vm, object, vm.propertyNames->name##Symbol), source, vm.propertyNames->name##Symbol, "is a well-known symbol and open"_s);
+    checkKey(isFixedMember(vm, object, vm.propertyNames->name##Symbol) || isListed(vm, replaceableMembers, vm.propertyNames->name##Symbol), source, vm.propertyNames->name##Symbol, "is a well-known symbol and open"_s);
     JSC_COMMON_PRIVATE_IDENTIFIERS_EACH_WELL_KNOWN_SYMBOL(AOT_CHECK_WELL_KNOWN_SYMBOL)
 #undef AOT_CHECK_WELL_KNOWN_SYMBOL
 
@@ -717,10 +726,10 @@ void checkInheritedKeys(VM& vm, JSObject* object, ASCIILiteral source, std::span
     for (JSObject* ancestor = object->getPrototypeDirect().getObject(); ancestor; ancestor = ancestor->getPrototypeDirect().getObject()) {
         AOT_TEST_CHECK_FOR_SOURCE(ancestor->structure()->hasImmutablePrototype() && ancestor->structure()->hasImmutableIndexedProperties() != isConstructor(ancestor), source);
         forEachOwnKey(vm, ancestor, [&](const Identifier& key) {
-            if (isListed(openInheritedNames, key))
+            if (isListed(vm, openInheritedNames, key))
                 checkKey(!isFixedMember(vm, object, key), source, key, "is closed"_s);
             else
-                checkKey(isFixedMember(vm, object, key) || isListed(replaceableMembers, key), source, key, "is inherited and open"_s);
+                checkKey(isFixedMember(vm, object, key) || isListed(vm, replaceableMembers, key), source, key, "is inherited and open"_s);
         });
     }
 }
@@ -734,7 +743,7 @@ void checkObjectsWithLockedMembers(Realms& realms)
         checkInheritedKeys(vm, object, expected.source, expected.replaceableMembers, expected.openInheritedNames);
 
         Structure* structure = object->structure();
-        checkSymbols(realms, object, expected.source);
+        checkSymbols(realms, object, expected.source, expected.replaceableMembers);
         bool isPrototypeObject = !takesNumericKeys(object, expected.source);
         checkNames(vm, structure, expected.source, numericKeys, isPrototypeObject);
         checkNames(vm, structure, expected.source, ordinaryKeys, false);
@@ -756,7 +765,7 @@ void checkObjectClosedToOtherNames(Realms& realms, ASCIILiteral source, std::spa
     checkInheritedKeys(vm, prototype, source, replaceableMembers);
 
     Structure* structure = prototype->structure();
-    checkSymbols(realms, prototype, source);
+    checkSymbols(realms, prototype, source, replaceableMembers);
     checkNames(vm, structure, source, numericKeys, true);
     bool takesOtherTexts = !!Options::aotImagePath();
     checkNames(vm, structure, source, ordinaryKeys, !takesOtherTexts);
