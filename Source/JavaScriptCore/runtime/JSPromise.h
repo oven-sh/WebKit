@@ -35,6 +35,7 @@
 
 namespace JSC {
 
+class JSPromiseCombinatorsContext;
 class JSPromiseConstructor;
 class JSPromiseReaction;
 
@@ -142,6 +143,9 @@ public:
     HookState hookState() const { return static_cast<HookState>(flags() & hookStateMask); }
     void runHook(VM&, VM::PromiseHook, JSPromise* parent = nullptr);
     void willRunJobWithHooks(VM&);
+    // The job of an await and its async context, out of the context of its PromiseHookAwaitJob, which becomes that of the job.
+    static std::pair<InternalMicrotask, JSValue> unwrapHookedAwait(JSValue& context);
+    static JSValue promiseOfCombinator(const JSPromiseCombinatorsContext*);
 #endif
     ALWAYS_INLINE void willBeSettledByScript(VM& vm)
     {

@@ -28,10 +28,9 @@
 
 #if ENABLE(WEBASSEMBLY)
 
-#include "V8ErrorMessages.h"
-
 #include "ErrorInstanceInlines.h"
 #include "JSCJSValueInlines.h"
+#include "V8ErrorMessages.h"
 
 namespace JSC {
 

@@ -3749,10 +3749,6 @@ void BBQJIT::emitLoopTierUpCheckAndOSREntryData(const ControlData& data, std::sp
     if (m_codeForImage || !(Options::useWasmLoopPolling() || m_info.m_hasGCObjectTypes))
         return { };
 
-    // VMTraps poll: requestStop() (e.g. VM::notifyNeedTermination) poisons
-    // m_trapAwareSoftStackLimit so a pure-Wasm loop observes termination/watchdog requests at
-    // each back-edge instead of never. The slow path runs under jit.probe so all live state is
-    // preserved for the resume case (non-termination async traps like NeedStopTheWorld).
     JIT_COMMENT(m_jit, "Loop VMTraps poll");
     static_assert(GPRInfo::nonPreservedNonArgumentGPR0 == wasmScratchGPR);
     // sp as the left comparand: matches the offsetOfSoftStackLimit() checks above and avoids

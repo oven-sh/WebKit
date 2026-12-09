@@ -796,7 +796,6 @@ AbstractModuleRecord* JSModuleLoader::getImportedModule(AbstractModuleRecord* re
     return iter->value.m_module.get();
 }
 
-#if USE(BUN_JSC_ADDITIONS)
 JSValue JSModuleLoader::asyncContextOfLoad(JSCell* payload)
 {
     ASSERT(isModuleLoaderHostDefinedPayload(payload));
@@ -805,6 +804,7 @@ JSValue JSModuleLoader::asyncContextOfLoad(JSCell* payload)
     return uncheckedDowncast<ModuleLoaderPayload>(payload)->asyncContext();
 }
 
+#if USE(BUN_JSC_ADDITIONS)
 void ModuleLoaderAsyncContextScope::enterOutsideSynchronousDrain(VM& vm, JSGlobalObject* globalObject, JSValue asyncContext)
 {
     if (!vm.synchronousModuleQueue())
@@ -1191,11 +1191,7 @@ JSPromise* JSModuleLoader::hostLoadImportedModule(JSGlobalObject* globalObject, 
 #endif
         mapEntry->ensureFetchPromise(globalObject)->pipeFrom(vm, promise);
     }
-#if USE(BUN_JSC_ADDITIONS)
     JSPromise* modulePromise = mapEntry->ensureModulePromise(globalObject, asyncContextOfLoad(payload));
-#else
-    JSPromise* modulePromise = mapEntry->ensureModulePromise(globalObject);
-#endif
     RETURN_IF_EXCEPTION(scope, nullptr);
 
     auto* context = ModuleLoadingContext::create(vm, this, ModuleLoadingContext::Step::Main, referrer, moduleRequest, payload, mapEntry, scriptFetcher);
@@ -1228,11 +1224,7 @@ JSPromise* JSModuleLoader::loadModule(JSGlobalObject* globalObject, const Module
     JSPromise* promise = hostLoadImportedModule(globalObject, referrer, moduleRequest, payload, scriptFetcher, flags.contains(ModuleLoadFlag::UseImportMap));
     RETURN_IF_EXCEPTION(scope, nullptr);
 
-#if USE(BUN_JSC_ADDITIONS)
     auto* context = ModuleLoadingContext::create(vm, this, moduleRequest, WTF::move(scriptFetcher), flags, -1, asyncContextOfLoad(payload));
-#else
-    auto* context = ModuleLoadingContext::create(vm, this, moduleRequest, WTF::move(scriptFetcher), flags);
-#endif
     JSPromise* resultPromise = JSPromise::create(vm, globalObject->promiseStructure());
     resultPromise->markAsHandled();
 
@@ -1562,11 +1554,7 @@ void JSModuleLoader::continueDynamicImport(JSGlobalObject* globalObject, ModuleL
     // 2. Let module be moduleCompletion.[[Value]].
     auto* module = std::get<AbstractModuleRecord*>(completion);
     // 3. Let loadPromise be module.LoadRequestedModules().
-#if USE(BUN_JSC_ADDITIONS)
     JSPromise* loadPromise = loadRequestedModules(globalObject, module, WTF::move(scriptFetcher), nullptr, payload->asyncContext());
-#else
-    JSPromise* loadPromise = loadRequestedModules(globalObject, module, WTF::move(scriptFetcher));
-#endif
     RETURN_IF_EXCEPTION(scope, void());
     // 4-8. Link and evaluate using microtask dispatch instead of closures.
     loadPromise->performPromiseThenWithInternalMicrotask(vm, payload->deferred() ? InternalMicrotask::DynamicImportDeferLoadSettled : InternalMicrotask::DynamicImportLoadSettled, module, payload);

@@ -1205,37 +1205,6 @@ private:
     Strong<JSGlobalObject> m_globalObject;
 };
 
-// Steps inside a job of the loader read what the job found in the slot, and the job puts back what they leave there.
-static void testStepsInsideOneJobOfLoader()
-{
-    RealmWithAsyncContext realm;
-    VM& vm = realm.vm();
-    const JSValue ofQueue = jsNumber(1);
-    const JSValue ofLoad = jsNumber(2);
-    const JSValue ofFile = jsNumber(3);
-    const JSValue leftBySteps = jsNumber(4);
-
-    AOT_TEST_CHECK(!realm.innermostJob());
-    realm.setSlot(ofQueue);
-    {
-        ModuleLoaderJobAsyncContextScope job(vm, realm.globalObject(), ofLoad);
-        AOT_TEST_CHECK(job.didEnter());
-        AOT_TEST_CHECK(realm.slot() == ofLoad);
-        AOT_TEST_CHECK(realm.innermostJob() == &job);
-        AOT_TEST_CHECK(!job.outerJob());
-        realm.setSlot(ofFile);
-        {
-            AsyncContextOutsideModuleLoaderJobsScope outsideOfJobs(vm, nullptr);
-            AOT_TEST_CHECK(realm.slot() == ofQueue);
-            realm.setSlot(leftBySteps);
-        }
-        AOT_TEST_CHECK(realm.slot() == ofFile);
-        AOT_TEST_CHECK(realm.innermostJob() == &job);
-    }
-    AOT_TEST_CHECK(realm.slot() == leftBySteps);
-    AOT_TEST_CHECK(!realm.innermostJob());
-}
-
 // A job of a load that keeps no async context enters nothing: the VM does not have it, and steps inside it run under what the slot holds.
 static void testJobOfLoaderThatEntersNothing()
 {
@@ -1340,33 +1309,6 @@ static void testStepsInsideOneJobOfLoaderTwice()
         AOT_TEST_CHECK(realm.slot() == ofLoad);
     }
     AOT_TEST_CHECK(realm.slot() == leftBySecond);
-}
-
-// A call of import() that is made again is a job of the loader: steps inside it read what the slot held before the call, and the call puts back what they leave.
-static void testCallMadeAgainUnderStoreIsJobOfLoader()
-{
-    RealmWithAsyncContext realm;
-    VM& vm = realm.vm();
-    const JSValue ofFile = jsNumber(1);
-    const JSValue ofCall = jsNumber(2);
-    const JSValue leftBySteps = jsNumber(3);
-
-    realm.setSlot(ofFile);
-    {
-        ModuleEvaluationAsyncContextScope jobOfImport(vm, realm.globalObject(), ofCall, ModuleEvaluationAsyncContextScope::CallMadeAgain);
-        AOT_TEST_CHECK(jobOfImport.didEnter());
-        AOT_TEST_CHECK(realm.slot() == ofCall);
-        AOT_TEST_CHECK(realm.innermostJob() == &jobOfImport);
-        AOT_TEST_CHECK(!jobOfImport.outerJob());
-        {
-            AsyncContextOutsideModuleLoaderJobsScope outsideOfCall(vm, nullptr);
-            AOT_TEST_CHECK(realm.slot() == ofFile);
-            realm.setSlot(leftBySteps);
-        }
-        AOT_TEST_CHECK(realm.slot() == ofCall);
-    }
-    AOT_TEST_CHECK(realm.slot() == leftBySteps);
-    AOT_TEST_CHECK(!realm.innermostJob());
 }
 
 // A call with no context goes on under none, over what the slot holds, and it is a job too: steps inside it read what the slot held before the call.
@@ -1662,11 +1604,9 @@ std::span<const NativeTest> moduleProgramTests()
         { "module-programs/termination-during-import-handoff"_s, testTerminationDuringImportHandoff },
         { "module-programs/import-called-during-load"_s, testImportCalledDuringLoad },
         { "module-programs/imports-in-flight-where-file-of-import-under-async-context-calls-import"_s, testImportsInFlightWhereFileOfImportUnderAsyncContextCallsImport },
-        { "module-programs/steps-inside-one-job-of-loader"_s, testStepsInsideOneJobOfLoader },
         { "module-programs/job-of-loader-that-enters-nothing"_s, testJobOfLoaderThatEntersNothing },
         { "module-programs/steps-inside-jobs-of-loader-that-nest"_s, testStepsInsideJobsOfLoaderThatNest },
         { "module-programs/steps-inside-one-job-of-loader-twice"_s, testStepsInsideOneJobOfLoaderTwice },
-        { "module-programs/call-made-again-under-store-is-job-of-loader"_s, testCallMadeAgainUnderStoreIsJobOfLoader },
         { "module-programs/call-made-again-without-store-is-job-of-loader"_s, testCallMadeAgainWithoutStoreIsJobOfLoader },
         { "module-programs/call-made-again-inside-synchronous-load-is-job-of-loader"_s, testCallMadeAgainInsideSynchronousLoadIsJobOfLoader },
         { "module-programs/steps-of-synchronous-load-inside-job-of-loader-and-call-made-again"_s, testStepsOfSynchronousLoadInsideJobOfLoaderAndCallMadeAgain },

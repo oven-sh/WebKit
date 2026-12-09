@@ -637,17 +637,19 @@ void Heap::reportExtraMemoryAllocatedPossiblyFromAlreadyMarkedCell(const JSCell*
 }
 
 #if USE(BUN_JSC_ADDITIONS)
-static size_t bytesAllowedBySizeLimit(size_t limit, size_t bytesUnderLimit, size_t maxEdenSize)
+size_t Heap::bytesAllowedBySizeLimit() const
 {
-    size_t remaining = limit - std::min(limit, bytesUnderLimit);
-    return std::max<size_t>(std::min(remaining / 2, maxEdenSize), 128 * KB);
+    size_t remaining = m_sizeLimit - std::min(m_sizeLimit, bytesUnderSizeLimit());
+    return std::max<size_t>(std::min(remaining / 2, m_maxEdenSizeUnderSizeLimit), 128 * KB);
 }
 
-// What the limit does not count is added to the allowance when it is allocated.
-#define BYTES_ALLOWED_BEYOND_SIZE_LIMIT() \
-    (m_bytesAllowedBySizeLimit - bytesAllowedBySizeLimit(m_sizeLimit, bytesUnderSizeLimit(), m_maxEdenSizeUnderSizeLimit))
-#define MAY_BE_NEAR_SIZE_LIMIT() \
-    (bytesUnderSizeLimit() + totalBytesAllocatedThisCycle() - std::min(totalBytesAllocatedThisCycle(), BYTES_ALLOWED_BEYOND_SIZE_LIMIT()) > m_sizeLimit - m_sizeLimit / 32)
+bool Heap::mayBeNearSizeLimit()
+{
+    // What the limit does not count was added to the allowance when it was allocated.
+    size_t bytesNotCounted = m_bytesAllowedBySizeLimit - bytesAllowedBySizeLimit();
+    size_t bytesAllocated = totalBytesAllocatedThisCycle();
+    return isNearSizeLimit(bytesUnderSizeLimit() + bytesAllocated - std::min(bytesAllocated, bytesNotCounted));
+}
 #endif
 
 void Heap::reportExtraMemoryAllocatedSlowCase(GCDeferralContext* deferralContext, const JSCell* cell, size_t size)
@@ -2761,7 +2763,7 @@ void Heap::applySizeLimit()
     }
 
     bool didUseAllowance = totalBytesAllocatedThisCycle() > m_bytesAllowedBySizeLimit;
-    m_bytesAllowedBySizeLimit = bytesAllowedBySizeLimit(m_sizeLimit, bytesUnderSizeLimit(), m_maxEdenSizeUnderSizeLimit);
+    m_bytesAllowedBySizeLimit = bytesAllowedBySizeLimit();
     bool wasExact = std::exchange(m_sizeUnderLimitIsExact, didCollectFully && isNearSizeLimit());
     bool trapIsPending = vm().traps().needHandling(VMTraps::NeedHeapSizeLimitHandling);
     bool wasLeftPending = didCollectFully && wasExact && trapIsPending;
@@ -2781,7 +2783,7 @@ void Heap::applySizeLimit()
 void Heap::handleSizeLimit()
 {
     m_sizeLimitTrapWasLeftPending = false;
-    if (!m_sizeLimit || !(isNearSizeLimit() || MAY_BE_NEAR_SIZE_LIMIT()))
+    if (!mayBeNearSizeLimit())
         return;
     if (!m_sizeUnderLimitIsExact) {
         // Compiled code has trap checks at which nothing may collect. The next collection comes back here.
@@ -2880,7 +2882,7 @@ void Heap::didAllocate(size_t bytes)
         m_lastOversizedAllocationThisCycle = bytes;
 #if USE(BUN_JSC_ADDITIONS)
         // The cell cannot be collected yet, and no allocation may follow it.
-        if (m_sizeLimit && bytesUnderSizeLimit() + bytes > m_sizeLimit && MAY_BE_NEAR_SIZE_LIMIT()) [[unlikely]]
+        if (m_sizeLimit && bytesUnderSizeLimit() + bytes > m_sizeLimit && mayBeNearSizeLimit()) [[unlikely]]
             vm().traps().fireTrap(VMTraps::NeedHeapSizeLimitHandling);
 #endif
     } else
@@ -3304,7 +3306,7 @@ void Heap::collectIfNecessaryOrDefer(GCDeferralContext* deferralContext)
         m_didDeferGCWork = true;
 #if USE(BUN_JSC_ADDITIONS)
     // A concurrent collection may only end at a later allocation, and its end is what finds the heap above the limit.
-    else if (m_sizeLimit && (isNearSizeLimit() || MAY_BE_NEAR_SIZE_LIMIT())) [[unlikely]] {
+    else if (mayBeNearSizeLimit()) [[unlikely]] {
         collectAsync();
         GCRequest::Ticket ticket;
         {

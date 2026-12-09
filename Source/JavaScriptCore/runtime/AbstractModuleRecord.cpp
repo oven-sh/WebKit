@@ -45,7 +45,6 @@
 #include "JSPromise.h"
 #if USE(BUN_JSC_ADDITIONS)
 #include "InternalFieldTuple.h"
-#include "AsyncContextSwapScope.h"
 #include "JSAsyncFromSyncIterator.h"
 #include "JSAsyncFunctionGenerator.h"
 #include "JSFunctionWithFields.h"
@@ -2064,19 +2063,15 @@ bool AbstractModuleRecord::importPromiseGatesAsyncDependency(JSPromise* importPr
 
     auto visitReaction = [&](InternalMicrotask task, JSValue cell, JSValue context) -> bool {
         // While promise hooks are set, the engine makes the promises and the functions that it otherwise leaves out.
-        if (task == InternalMicrotask::PromiseHookAwaitJob) {
-            JSValue taskAndAsyncContext = AsyncContextSwapScope::unwrapContextTuple(context);
-            AsyncContextSwapScope::unwrapContextTuple(taskAndAsyncContext);
-            task = static_cast<InternalMicrotask>(taskAndAsyncContext.asInt32());
-        } else if (auto* handler = task == InternalMicrotask::None && cellOf(context) ? dynamicDowncast<JSFunctionWithFields>(context) : nullptr) {
+        if (task == InternalMicrotask::PromiseHookAwaitJob)
+            task = JSPromise::unwrapHookedAwait(context).first;
+        else if (auto* handler = task == InternalMicrotask::None && cellOf(context) ? dynamicDowncast<JSFunctionWithFields>(context) : nullptr) {
             JSCell* field = cellOf(handler->getField(JSFunctionWithFields::Field::ResolvingPromise));
             if (handler->nativeFunction() == toTagged(promiseResolvingFunctionResolve))
                 follow(field);
-            else if (auto* element = field ? dynamicDowncast<JSPromiseCombinatorsContext>(field) : nullptr) {
-                JSValue promise = element->globalContext()->promise();
-                auto* resolve = dynamicDowncast<JSFunctionWithFields>(promise);
-                follow(resolve ? resolve->getField(JSFunctionWithFields::Field::FirstResolvingPromise) : promise);
-            } else if (auto* reaction = field ? dynamicDowncast<JSSlimPromiseReaction>(field) : nullptr) {
+            else if (auto* element = field ? dynamicDowncast<JSPromiseCombinatorsContext>(field) : nullptr)
+                follow(JSPromise::promiseOfCombinator(element));
+            else if (auto* reaction = field ? dynamicDowncast<JSSlimPromiseReaction>(field) : nullptr) {
                 follow(std::exchange(cell, jsUndefined()));
                 task = reaction->internalMicrotask();
                 context = reaction->handlerOrContext();

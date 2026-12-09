@@ -50,13 +50,8 @@ ModuleLoadingContext::ModuleLoadingContext(VM& vm, Structure* structure, JSModul
     , m_entry(entry, WriteBarrierEarlyInit)
     , m_referrer(referrer.toJSValue(), WriteBarrierEarlyInit)
     , m_loader(loader, WriteBarrierEarlyInit)
-#if USE(BUN_JSC_ADDITIONS)
     , m_asyncContext(asyncContext, WriteBarrierEarlyInit)
-#endif
 {
-#if !USE(BUN_JSC_ADDITIONS)
-    UNUSED_PARAM(asyncContext);
-#endif
 }
 
 void ModuleLoadingContext::destroy(JSCell* cell)
@@ -69,12 +64,7 @@ ModuleLoadingContext* ModuleLoadingContext::create(VM& vm, JSModuleLoader* loade
 {
     ASSERT(isModuleLoaderHostDefinedPayload(payload));
     AbstractModuleRecord::ModuleRequest requestCopy { moduleRequest };
-#if USE(BUN_JSC_ADDITIONS)
-    JSValue asyncContext = JSModuleLoader::asyncContextOfLoad(payload);
-#else
-    JSValue asyncContext;
-#endif
-    auto* context = new (NotNull, allocateCell<ModuleLoadingContext>(vm)) ModuleLoadingContext(vm, vm.moduleLoadingContextStructure.get(), loader, step, referrer, WTF::move(requestCopy), payload, entry, WTF::move(scriptFetcher), asyncContext);
+    auto* context = new (NotNull, allocateCell<ModuleLoadingContext>(vm)) ModuleLoadingContext(vm, vm.moduleLoadingContextStructure.get(), loader, step, referrer, WTF::move(requestCopy), payload, entry, WTF::move(scriptFetcher), JSModuleLoader::asyncContextOfLoad(payload));
     context->finishCreation(vm);
     return context;
 }
@@ -84,15 +74,14 @@ ModuleLoadingContext::ModuleLoadingContext(VM& vm, Structure* structure, JSModul
     , m_moduleRequest(WTF::move(moduleRequest))
     , m_scriptFetcher(WTF::move(scriptFetcher))
     , m_loader(loader, WriteBarrierEarlyInit)
-#if USE(BUN_JSC_ADDITIONS)
     , m_asyncContext(asyncContext, WriteBarrierEarlyInit)
+#if USE(BUN_JSC_ADDITIONS)
     , m_referrerAsyncOrder(referrerAsyncOrder)
 #endif
     , m_flags(flags)
 {
 #if !USE(BUN_JSC_ADDITIONS)
     UNUSED_PARAM(referrerAsyncOrder);
-    UNUSED_PARAM(asyncContext);
 #endif
 }
 
@@ -125,9 +114,7 @@ void ModuleLoadingContext::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     visitor.append(thisObject->m_entry);
     visitor.append(thisObject->m_referrer);
     visitor.append(thisObject->m_module);
-#if USE(BUN_JSC_ADDITIONS)
     visitor.append(thisObject->m_asyncContext);
-#endif
 }
 
 DEFINE_VISIT_CHILDREN(ModuleLoadingContext);

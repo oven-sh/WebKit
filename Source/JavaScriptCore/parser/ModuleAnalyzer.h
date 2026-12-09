@@ -55,8 +55,7 @@ public:
     Identifier nameOfRequest(ModuleNameNode&, ImportAttributesListNode*, RefPtr<ScriptFetchParameters>&);
 
 #if USE(BUN_JSC_ADDITIONS)
-    // Requests that differ in any attribute stay apart: the name of a request goes on with "\0key\0value" for each attribute, in the order of the keys,
-    // and its parameters hold the attributes.
+    // Requests that differ in any attribute stay apart: the name of a request has its attributes behind the specifier, and its parameters hold them.
     void nameRequestsWithAttributes() { m_namesRequestsWithAttributes = true; }
     // What was written in the source, of a request that was named so.
     JS_EXPORT_PRIVATE static String specifierOfRequest(const Identifier& name);

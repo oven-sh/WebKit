@@ -76,13 +76,11 @@ public:
     AbstractModuleRecord* module() const { return m_module.get(); }
     void module(VM& vm, AbstractModuleRecord* mod) { m_module.set(vm, this, mod); }
     JSModuleLoader* loader() const { return m_loader.get(); }
-#if USE(BUN_JSC_ADDITIONS)
     // The async context of the load that this request belongs to: what was current where import() was called. The jobs
     // that this context goes to (ModuleLoadStep, ModuleLoadTopSettled, ModuleLoadLinkEvaluateSettled) run under it where
     // it is a store, but not in the drain of a synchronous load: ModuleLoaderAsyncContextScope. Empty for a synchronous
     // load, which keeps none.
     JSValue asyncContext() const { return m_asyncContext.get(); }
-#endif
 
     bool evaluate() const { return m_flags.contains(ModuleLoadFlag::Evaluate); }
     bool dynamic() const { return m_flags.contains(ModuleLoadFlag::Dynamic); }
@@ -104,8 +102,8 @@ private:
     WriteBarrier<Unknown> m_referrer;
     WriteBarrier<AbstractModuleRecord> m_module;
     WriteBarrier<JSModuleLoader> m_loader;
-#if USE(BUN_JSC_ADDITIONS)
     WriteBarrier<Unknown> m_asyncContext;
+#if USE(BUN_JSC_ADDITIONS)
     int64_t m_referrerAsyncOrder { -1 };
 #endif
     OptionSet<ModuleLoadFlag> m_flags;

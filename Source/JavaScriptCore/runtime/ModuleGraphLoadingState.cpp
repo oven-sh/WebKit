@@ -37,14 +37,9 @@ const ClassInfo ModuleGraphLoadingState::s_info = { "ModuleGraphLoadingState"_s,
 ModuleGraphLoadingState::ModuleGraphLoadingState(VM& vm, Structure* structure, JSPromise* promise, RefPtr<ScriptFetcher> scriptFetcher, JSValue asyncContext)
     : Base(vm, structure)
     , m_promise(promise, WriteBarrierEarlyInit)
-#if USE(BUN_JSC_ADDITIONS)
     , m_asyncContext(asyncContext, WriteBarrierEarlyInit)
-#endif
     , m_scriptFetcher(WTF::move(scriptFetcher))
 {
-#if !USE(BUN_JSC_ADDITIONS)
-    UNUSED_PARAM(asyncContext);
-#endif
 }
 
 void ModuleGraphLoadingState::destroy(JSCell* cell)
@@ -67,9 +62,7 @@ void ModuleGraphLoadingState::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     Base::visitChildren(thisObject, visitor);
     visitor.append(thisObject->m_promise);
     visitor.append(thisObject->m_fulfillment);
-#if USE(BUN_JSC_ADDITIONS)
     visitor.append(thisObject->m_asyncContext);
-#endif
 #if ENABLE(AOT)
     visitor.append(thisObject->m_rootState);
 #endif

@@ -33,8 +33,8 @@
 #include "SymbolTable.h"
 #include "ThrowScope.h"
 #include "V8ErrorMessages.h"
-#include <wtf/text/MakeString.h>
 #include "VariableWriteFireDetail.h"
+#include <wtf/text/MakeString.h>
 
 namespace JSC {
 

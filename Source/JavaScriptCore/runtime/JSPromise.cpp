@@ -66,11 +66,8 @@ static ALWAYS_INLINE bool runsInSynchronousModuleQueue(VM& vm, InternalMicrotask
 {
     if (!vm.synchronousModuleQueue()) [[likely]]
         return false;
-    if (task == InternalMicrotask::PromiseHookAwaitJob) [[unlikely]] {
-        JSValue taskAndAsyncContext = AsyncContextSwapScope::unwrapContextTuple(context);
-        AsyncContextSwapScope::unwrapContextTuple(taskAndAsyncContext);
-        task = static_cast<InternalMicrotask>(taskAndAsyncContext.asInt32());
-    }
+    if (task == InternalMicrotask::PromiseHookAwaitJob) [[unlikely]]
+        task = JSPromise::unwrapHookedAwait(context).first;
 #if ENABLE(AOT)
     if (task == InternalMicrotask::CompiledAsyncFunctionResume)
         return AOT::isSuspendedModuleBody(vm, context);
@@ -188,6 +185,20 @@ NEVER_INLINE void JSPromise::settleWithHooks(VM& vm, Status newStatus, JSValue a
     else
         rejectPromise(vm, argument);
     setHookState(state);
+}
+
+std::pair<InternalMicrotask, JSValue> JSPromise::unwrapHookedAwait(JSValue& context)
+{
+    JSValue task = AsyncContextSwapScope::unwrapContextTuple(context);
+    JSValue asyncContext = AsyncContextSwapScope::unwrapContextTuple(task);
+    return { static_cast<InternalMicrotask>(task.asInt32()), asyncContext };
+}
+
+JSValue JSPromise::promiseOfCombinator(const JSPromiseCombinatorsContext* element)
+{
+    JSValue promise = element->globalContext()->promise();
+    auto* resolve = dynamicDowncast<JSFunctionWithFields>(promise);
+    return resolve ? resolve->getField(JSFunctionWithFields::Field::FirstResolvingPromise) : promise;
 }
 
 static JSPromise* promiseOfWhatAwaits(JSValue context)
@@ -515,11 +526,8 @@ JSValue JSPromise::asyncStackTraceContext() const
                 if (!function)
                     break;
                 JSValue field = function->getField(JSFunctionWithFields::Field::FirstResolvingPromise);
-                if (auto* element = field ? dynamicDowncast<JSPromiseCombinatorsContext>(field) : nullptr) {
-                    JSValue promise = element->globalContext()->promise();
-                    auto* resolve = dynamicDowncast<JSFunctionWithFields>(promise);
-                    return resolve ? resolve->getField(JSFunctionWithFields::Field::FirstResolvingPromise) : promise;
-                }
+                if (auto* element = field ? dynamicDowncast<JSPromiseCombinatorsContext>(field) : nullptr)
+                    return promiseOfCombinator(element);
                 if (function->nativeFunction() == toTagged(promiseFirstResolvingFunctionResolve))
                     return field;
             }

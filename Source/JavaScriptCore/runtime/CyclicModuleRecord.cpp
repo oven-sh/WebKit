@@ -106,6 +106,11 @@ static bool validatePrelinkedResolution(JSGlobalObject* globalObject, PrelinkedM
     }
     return false;
 }
+
+static JSObject* createMissingExportErrorOfV8(JSGlobalObject* globalObject, const Identifier& moduleRequest, const Identifier& exportName)
+{
+    return createErrorWithV8Message(globalObject, ErrorType::SyntaxError, tryMakeString("The requested module '"_s, ModuleAnalyzer::specifierOfRequest(moduleRequest), "' does not provide an export named '"_s, exportName.string(), '\''));
+}
 #endif
 
 void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, RefPtr<ScriptFetcher> scriptFetcher)
@@ -198,7 +203,7 @@ void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, Ref
                 return;
 #endif
             if (usesV8ErrorMessages())
-                throwException(globalObject, scope, createErrorWithV8Message(globalObject, ErrorType::SyntaxError, tryMakeString("The requested module '"_s, ModuleAnalyzer::specifierOfRequest(e.moduleName), "' does not provide an export named '"_s, e.importName.string(), '\'')));
+                throwException(globalObject, scope, createMissingExportErrorOfV8(globalObject, e.moduleName, e.importName));
             else
                 throwSyntaxError(globalObject, scope, makeString("export '"_s, StringView(e.exportName.impl()), "' not found in '"_s, StringView(e.moduleName.impl()), "'"_s));
 #else
@@ -295,7 +300,7 @@ void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, Ref
                     return;
 #endif
                 if (usesV8ErrorMessages()) {
-                    throwException(globalObject, scope, createErrorWithV8Message(globalObject, ErrorType::SyntaxError, tryMakeString("The requested module '"_s, ModuleAnalyzer::specifierOfRequest(in.moduleRequest), "' does not provide an export named '"_s, in.importName.string(), "'"_s)));
+                    throwException(globalObject, scope, createMissingExportErrorOfV8(globalObject, in.moduleRequest, in.importName));
                     return;
                 }
                 if (!(in.localName.isNull() || in.localName.isPrivateName() || in.localName.isSymbol())) {
@@ -323,7 +328,7 @@ void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, Ref
             case Resolution::Type::Error:
 #if USE(BUN_JSC_ADDITIONS)
                 if (usesV8ErrorMessages()) {
-                    throwException(globalObject, scope, createErrorWithV8Message(globalObject, ErrorType::SyntaxError, tryMakeString("The requested module '"_s, ModuleAnalyzer::specifierOfRequest(in.moduleRequest), "' does not provide an export named 'default'"_s)));
+                    throwException(globalObject, scope, createMissingExportErrorOfV8(globalObject, in.moduleRequest, vm.propertyNames->defaultKeyword));
                     return;
                 }
                 if (!(in.localName.isNull() || in.localName.isPrivateName() || in.localName.isSymbol())) {

@@ -1013,7 +1013,10 @@ private:
     bool m_shouldDoFullCollection { false };
 #if USE(BUN_JSC_ADDITIONS)
     void applySizeLimit();
-    bool isNearSizeLimit() const { return m_sizeLimit && bytesUnderSizeLimit() > m_sizeLimit - m_sizeLimit / 32; }
+    size_t bytesAllowedBySizeLimit() const;
+    bool isNearSizeLimit(size_t bytes) const { return m_sizeLimit && bytes > m_sizeLimit - m_sizeLimit / 32; }
+    bool isNearSizeLimit() const { return isNearSizeLimit(bytesUnderSizeLimit()); }
+    bool mayBeNearSizeLimit();
     bool m_sizeUnderLimitIsExact { false };
     bool m_sizeLimitTrapWasLeftPending { false };
     size_t m_sizeLimit { 0 };

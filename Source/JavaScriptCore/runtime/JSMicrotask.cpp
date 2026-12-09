@@ -1458,11 +1458,7 @@ static void runModuleLoadStep(JSGlobalObject* globalObject, VM& vm, InternalMicr
                 compiled->willBeLoadedByImport();
 #endif
             ModuleGraphLoadingState* parentState = vm.hasCompiledCode() && context->referrer().getModule() ? dynamicDowncast<ModuleGraphLoadingState>(context->payload()) : nullptr;
-#if USE(BUN_JSC_ADDITIONS)
             JSPromise* requestedPromise = context->loader()->loadRequestedModules(globalObject, module, context->scriptFetcher(), parentState, context->asyncContext());
-#else
-            JSPromise* requestedPromise = context->loader()->loadRequestedModules(globalObject, module, context->scriptFetcher(), parentState);
-#endif
             if (scope.exception()) {
                 loadPromise->rejectWithCaughtException(vm, scope);
                 return;
@@ -1585,11 +1581,7 @@ static void runModuleLoadTopSettled(JSGlobalObject* globalObject, VM& vm, Intern
         if (!moduleData.inherits<AbstractModuleRecord>()) {
 #endif
 #endif
-#if USE(BUN_JSC_ADDITIONS)
         context->loader()->provideFetch(globalObject, specifier, type, moduleData, context->asyncContext());
-#else
-        context->loader()->provideFetch(globalObject, specifier, type, moduleData);
-#endif
         if (scope.exception()) {
             intermediatePromise->rejectWithCaughtException(vm, scope);
             return;
@@ -1617,11 +1609,7 @@ static void runModuleLoadTopSettled(JSGlobalObject* globalObject, VM& vm, Intern
 #endif
             loadPromise = context->loader()->loadModule(globalObject, globalObject, request, combinedCell, scriptFetcher, innerLoadFlags);
         } else {
-#if USE(BUN_JSC_ADDITIONS)
             combinedCell = ModuleGraphLoadingState::create(vm, statePromise, scriptFetcher, context->asyncContext());
-#else
-            combinedCell = ModuleGraphLoadingState::create(vm, statePromise, scriptFetcher);
-#endif
             if (context->evaluate())
                 innerLoadFlags.add(ModuleLoadFlag::Evaluate);
             loadPromise = context->loader()->loadModule(globalObject, globalObject, request, combinedCell, scriptFetcher, innerLoadFlags);
@@ -2843,14 +2831,13 @@ static void runPromiseHookAwaitJob(JSGlobalObject* globalObject, VM& vm, Interna
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
     auto* promise = uncheckedDowncast<JSPromise>(argument0);
     JSValue context = argument2;
-    JSValue task = AsyncContextSwapScope::unwrapContextTuple(context);
-    JSValue asyncContext = AsyncContextSwapScope::unwrapContextTuple(task);
+    auto [task, asyncContext] = JSPromise::unwrapHookedAwait(context);
 
     AsyncContextSwapScope asyncContextScope(vm, globalObject, asyncContext);
     PromiseJobHooksScope hooksScope(vm, promise);
     if (scope.exception()) [[unlikely]]
         return;
-    runInternalMicrotask(globalObject, vm, static_cast<InternalMicrotask>(task.asInt32()), payload, jsUndefined(), argument1, context, asyncContext);
+    runInternalMicrotask(globalObject, vm, task, payload, jsUndefined(), argument1, context, asyncContext);
     if (!scope.exception()) [[likely]]
         promise->fulfill(vm, jsUndefined());
 }

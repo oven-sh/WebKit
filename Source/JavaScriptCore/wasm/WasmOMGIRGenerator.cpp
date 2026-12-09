@@ -5749,12 +5749,7 @@ auto OMGIRGenerator::addLoop(BlockSignature&& signature, std::span<TypedExpressi
 
     m_currentBlock = body;
 
-    // VMTraps poll: requestStop() (e.g. VM::notifyNeedTermination) poisons
-    // m_trapAwareSoftStackLimit to UINTPTR_MAX so a pure-Wasm loop observes termination /
-    // watchdog requests at each back-edge instead of never. Match FTL compileCheckTraps: lower
-    // the poll as plain B3 IR (Load + Above + Branch) so the hot path carries no clobber set,
-    // and confine the probe patchpoint to a Rare block. fp stands in for sp (B3 has no SP value);
-    // fp > sp so fp < limit only under the poisoned-limit, which is the branch we want.
+    // As compileCheckTraps() of the FTL: only the rare block has a patchpoint, so that the loop has no clobbers. fp stands in for sp, which B3 has no value for.
     // Code for an image has no poll: a probe holds addresses of this process.
     if (!m_context.codeForImage && (Options::useWasmLoopPolling() || m_info.m_hasGCObjectTypes)) {
         BasicBlock* slowPath = m_proc.addBlock();
@@ -5768,8 +5763,6 @@ auto OMGIRGenerator::addLoop(BlockSignature&& signature, std::span<TypedExpressi
         continuation->addPredecessor(m_currentBlock);
 
         m_currentBlock = slowPath;
-        // The probe preserves all live state for the resume case (non-termination async traps
-        // like NeedStopTheWorld); clobbers apply only to this rare block.
         B3::PatchpointValue* handle = m_currentBlock->appendNew<B3::PatchpointValue>(m_proc, B3::Void, origin());
         Effects effects = Effects::none();
         effects.reads = B3::HeapRange::top();

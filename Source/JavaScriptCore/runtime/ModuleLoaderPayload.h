@@ -59,10 +59,10 @@ public:
     bool deferred() const { return m_deferred; }
 #if USE(BUN_JSC_ADDITIONS)
     int64_t referrerAsyncOrder() const { return m_referrerAsyncOrder; }
+#endif
     // The async context of the import(), which DynamicImportLoadSettled and DynamicImportDeferLoadSettled run under
     // where it is a store.
     JSValue asyncContext() const { return m_asyncContext.get(); }
-#endif
 
     bool decrementRemaining()
     {
@@ -77,8 +77,8 @@ private:
 
     WriteBarrier<JSPromise> m_promise;
     WriteBarrier<Unknown> m_fulfillment;
-#if USE(BUN_JSC_ADDITIONS)
     WriteBarrier<Unknown> m_asyncContext;
+#if USE(BUN_JSC_ADDITIONS)
     int64_t m_referrerAsyncOrder { -1 };
 #endif
     uint8_t m_remainingFulfillments { 2 };

@@ -316,9 +316,7 @@ private:
     String m_sourceURLStripped;
     String m_preRedirectURL;
     String m_sourceURLDirective;
-#if USE(BUN_JSC_ADDITIONS)
     String m_evalOrigin;
-#endif
     String m_sourceMappingURLDirective;
     TextPosition m_startPosition;
     SourceID m_id { 0 };
