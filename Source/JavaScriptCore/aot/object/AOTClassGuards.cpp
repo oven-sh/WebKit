@@ -1209,7 +1209,14 @@ static bool keepsGuardsOfNames(VM& vm, State& state, const LayoutData& classLayo
     auto isGuarded = [&](uint32_t name) {
         return !guardsOfNameInClassRecord(state.tables, classLayout, side, name).empty();
     };
-    return std::ranges::none_of(namesThatDiffer.numbers, isGuarded) && std::ranges::none_of(namesThatDiffer.numbersOfPlainValues, isGuarded);
+    auto isGuardedMemberOfBase = [&](uint32_t name) {
+        for (const LayoutData* base = state.objects->classes.assumedBaseOf(classLayout); base; base = state.objects->classes.assumedBaseOf(*base)) {
+            if (declaresMember(*base, side, name))
+                return isGuarded(name);
+        }
+        return false;
+    };
+    return std::ranges::none_of(namesThatDiffer.numbers, isGuarded) && std::ranges::none_of(namesThatDiffer.numbersOfPlainValues, isGuardedMemberOfBase);
 }
 
 void ClassTable::defineLinkedSubclasses(VM& vm, const LayoutData& classLayout)
