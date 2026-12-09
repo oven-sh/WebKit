@@ -957,14 +957,10 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTDigestForEffectsNet, uint64_t, (En
             mixWords(stringStorage, reinterpret_cast<const uint8_t*>(cell) + sizeof(JSCell), sizeof(JSRopeString) - sizeof(JSCell));
     } else if (Object* compiled = compiledObjectOrNull(cell)) {
         mix(shapeWords, compiled->shapeWord());
-        uint32_t orderWord = compiled->orderWord();
-        bool isOrderOfProgram = orderOf(orderWord) < compiled->layout().numberOfOrders;
-        mix(orderWords, isOrderOfProgram ? orderWord : orderWord & ~orderAndCountMask);
-        if (!isOrderOfProgram) {
-            for (uint16_t entry : compiled->keyOrder(compiled->state())) {
-                if (entry < compiled->layout().numberOfFields)
-                    mix(orderWords, entry);
-            }
+        mix(orderWords, compiled->orderWord() & ~orderAndCountMask);
+        for (uint16_t entry : compiled->keyOrder(compiled->state())) {
+            if (entry < compiled->layout().numberOfFields)
+                mix(orderWords, entry);
         }
         mixWords(objectFields, reinterpret_cast<const uint8_t*>(cell) + offsetOfFirstField, compiled->layout().size - offsetOfFirstField);
     } else if (cell->isObject()) {
