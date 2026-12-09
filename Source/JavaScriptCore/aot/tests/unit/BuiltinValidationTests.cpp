@@ -406,7 +406,7 @@ static ASCIILiteral nameOfValidationTest(void (*run)())
     RELEASE_ASSERT_NOT_REACHED();
 }
 
-static bool says(const String& output, ASCIILiteral head, ASCIILiteral name)
+static bool processSays(const String& output, ASCIILiteral head, ASCIILiteral name)
 {
     return output.contains(makeString(head, name, '\n'));
 }
@@ -452,15 +452,15 @@ static void testNoOptionTakesAwayRowThatMustBeThere()
         }
         ++numberOfRealmsCompared;
         for (unsigned index = 0; index < std::size(rowsThatOptionTakesAwayWithoutMark); ++index) {
-            if (says(result.output, headOfLineAboutAbsentRow, rowsThatOptionTakesAwayWithoutMark[index]))
+            if (processSays(result.output, headOfLineAboutAbsentRow, rowsThatOptionTakesAwayWithoutMark[index]))
                 rowsWithoutMarkThatRealmLacked.set(index);
         }
         for (unsigned index = 0; index < std::size(rowsThatRealmOfOptionLacks); ++index) {
-            if (rowsThatRealmOfOptionLacks[index].option == option.name && says(result.output, headOfLineAboutAbsentRow, rowsThatRealmOfOptionLacks[index].row))
+            if (rowsThatRealmOfOptionLacks[index].option == option.name && processSays(result.output, headOfLineAboutAbsentRow, rowsThatRealmOfOptionLacks[index].row))
                 rowsThatRealmOfOptionLacked.set(index);
         }
         for (unsigned index = 0; index < std::size(membersThatOptionAddsWithoutRow); ++index) {
-            if (says(result.output, headOfLineAboutMemberWithoutRow, membersThatOptionAddsWithoutRow[index]))
+            if (processSays(result.output, headOfLineAboutMemberWithoutRow, membersThatOptionAddsWithoutRow[index]))
                 membersWithoutRowThatRealmHad.set(index);
         }
         if (!agrees) {
