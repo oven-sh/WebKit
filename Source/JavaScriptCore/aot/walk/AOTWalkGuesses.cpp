@@ -18650,6 +18650,7 @@ static bool holdsConstantsAlone(const BodyIndex& index, BlockID block)
 
 static ValueID parameterWhereValueMeetsWrittenNumberForGuesses(Walker& walker, const BodyIndex& index, ValueID value, BodyUser user, ValueID* number)
 {
+    BlockID blockThatAsks;
     if (user.kind == BodyUseKind::Operand) {
         Opcode opcode = index.opcodeOf(user.value);
         bool asksWhetherValueIsThere = opcode == Opcode::ToBoolean || (opcode == Opcode::TypeTest && walker.types().isSubset(index.value(user.value).as<Opcode::TypeTest>().testedType(), TypeTable::nullish));
@@ -18669,6 +18670,7 @@ static ValueID parameterWhereValueMeetsWrittenNumberForGuesses(Walker& walker, c
             return { };
         value = named;
         user = *userOfName;
+        blockThatAsks = asker->block;
     }
     if (user.kind != BodyUseKind::EdgeArgument || !index.hasOneUse(value) || (index.terminator(user.block).kind() != TerminatorKind::Jump && !index.terminator(user.block).isConditionalBranch()))
         return { };
@@ -18682,6 +18684,8 @@ static ValueID parameterWhereValueMeetsWrittenNumberForGuesses(Walker& walker, c
     BlockID join = handsOn.block();
     size_t position = std::ranges::find(handsOn.arguments(), value) - handsOn.arguments().begin();
     if (index.numberOfIncomingEdges(join) != 2 || index.isLoopHead(join) || index.isEnteredByHandlerEdge(join) || position >= index.block(join).numberOfParameters())
+        return { };
+    if (number && (index.immediateDominator(join) != blockThatAsks || index.terminator(user.block).kind() != TerminatorKind::Jump))
         return { };
     BodyTerminator fork = index.terminator(index.immediateDominator(join));
     if (!fork.isConditionalBranch())
