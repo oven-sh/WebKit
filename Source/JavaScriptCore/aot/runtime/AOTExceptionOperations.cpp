@@ -666,6 +666,16 @@ static bool isKnownToSayLessOfSecondDigest(uint32_t operationAndCalleeRows, uint
     return false;
 }
 
+static bool isKnownToSayLessOfDigest(Typed::Opcode opcode, uint32_t part, uint64_t differs)
+{
+    if ((part & 0xff) != static_cast<uint32_t>(Typed::PartOfEffects::Writes) || part >> 16 == Typed::noOperandInEffectsNet || part & (Typed::speaksOfSecondDigestInEffectsNet | Typed::speaksOfValueOfVariableInEffectsNet))
+        return false;
+    constexpr unsigned lane = 2;
+    static_assert(Typed::heapsOfDigestInEffectsNet[lane] == Typed::AbstractHeap::ObjectFields);
+    bool mayFillSlotWithClosure = opcode == Typed::Opcode::GetDeferredClosureSlot || opcode == Typed::Opcode::GetDeferredClosureSlotOrUndefined;
+    return mayFillSlotWithClosure && !(differs & ~(0xffull << lane * 8));
+}
+
 static void printWhoseWordsInEffectsNet(PrintStream& out, uint32_t operand)
 {
     if (operand & Typed::variableInEffectsNet)
@@ -680,6 +690,8 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTStopAtFalseEffects, void, (Instanc
     static const bool goesOn = !!getenv("BUN_AOT_EFFECTS_NET_GOES_ON");
     StringPrintStream said;
     Typed::Opcode opcode = static_cast<Typed::Opcode>(rows & UINT16_MAX);
+    if (!goesOn && isKnownToSayLessOfDigest(opcode, part, differs))
+        return;
     bool isOfTurn = opcode == Typed::Opcode::CheckIterationRestart || opcode == Typed::Opcode::CheckInlineeFallback || opcode == Typed::Opcode::CheckReloadBypass;
     said.print(!isOfTurn ? "the declared effects of " : opcode == Typed::Opcode::CheckIterationRestart ? "a loop iteration restarts in the generic version, so the compiler's state" : opcode == Typed::Opcode::CheckInlineeFallback ? "an inlined call falls back to the real call, so the compiler's state" : "a loop iteration skips the loads that were hoisted for iterations without side effects, so the compiler's state");
     if (!isOfTurn) {
