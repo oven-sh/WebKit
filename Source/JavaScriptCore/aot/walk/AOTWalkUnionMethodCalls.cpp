@@ -34,6 +34,10 @@ static ValueID findCallOfMethodReadInUnionMethodCalls(const BodyIndex& index, co
     }
     if (!call || !index.isInBlock(call, index.blockOf(read.id())))
         return { };
+    for (uint32_t between = read.id().index() + 1; between < call.index(); ++between) {
+        if (!mayBeInStretchOfArms(index, index.value(ValueID(between))))
+            return { };
+    }
     if (index.opcodeOf(call) == Opcode::Construct) {
         auto written = index.value(call).as<Opcode::Construct>();
         return written.calleeOperand() == callee && !written.newTargetOperand() ? call : ValueID();

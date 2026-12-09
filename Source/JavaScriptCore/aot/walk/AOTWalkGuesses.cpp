@@ -10556,6 +10556,10 @@ static ALWAYS_INLINE bool takeApartCallThatFindsBuiltinForGuesses(Walker& walker
     uint32_t limit = limitOfStretchOfGuess(walker, block);
     if (!block.holds(call) || call.index() - block.firstValue().index() >= limit)
         return false;
+    for (uint32_t between = begin + 1; block.firstValue().index() + between < call.index(); ++between) {
+        if (standsInNoStretchOfGuess(index, walker.asWalked(index.value(ValueID(block.firstValue().index() + between)))))
+            return false;
+    }
     TypedForm form = typedFormOf(walker, read, [&](ValueID input) {
         return provenTypeOfInputForGuesses(walker, input);
     });
@@ -13112,6 +13116,10 @@ bool accessArrayByKind(Walker& walker, const BodyValue& access)
         if (!call || index.opcodeOf(call) != Opcode::Call || !block.holds(call) || standsInNoStretchOfGuess(index, index.value(call)))
             return false;
         leastEnd = call.index() - block.firstValue().index() + 1;
+        for (uint32_t between = place + 1; between + 1 < leastEnd; ++between) {
+            if (standsInNoStretchOfGuess(index, walker.asWalked(index.value(ValueID(block.firstValue().index() + between)))))
+                return false;
+        }
     }
     if (leastEnd > limit || standsInNoStretchOfGuess(index, access))
         return false;

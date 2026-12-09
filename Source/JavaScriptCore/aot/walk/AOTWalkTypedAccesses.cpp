@@ -4608,7 +4608,9 @@ bool callThroughSuperBehindGuards(Walker& walker, const BodyValue& superBase)
     if (end > walker.endOfStretchBeingWalked() || !home)
         return false;
     bool paysBytesForTime = walker.isInLoop() || walker.isCurrentFrameRecursive();
-    bool armsHoldCall = paysBytesForTime || end - begin == 3;
+    bool armsHoldCall = (paysBytesForTime || end - begin == 3) && index.value(call).as<Opcode::Call>().thisValueOperand();
+    for (uint32_t between = placeOfRead + 1; armsHoldCall && between + 1 < end; ++between)
+        armsHoldCall = mayBeInStretchOfArms(index, index.value(ValueID(first + between)));
     if (!armsHoldCall)
         end = placeOfRead + 1;
 
