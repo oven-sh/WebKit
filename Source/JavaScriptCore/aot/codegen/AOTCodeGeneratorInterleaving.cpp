@@ -74,6 +74,7 @@ private:
     std::optional<size_t> streamReadBeforeRow(ValueID) const;
     bool findStreams();
     bool findStream(ValueID access, ValueID list, ValueID storage, ValueID position, bool isStore);
+    bool liesOnEveryPath(BlockID) const;
     bool carriesChain() const;
     bool onlyIndexesElements(ValueID parameter) const;
     std::optional<RowIndex> rowIndexOf(ValueID, unsigned depth = 0) const;
@@ -270,6 +271,19 @@ bool InterleavingFinder::findStream(ValueID access, ValueID list, ValueID storag
     return true;
 }
 
+bool InterleavingFinder::liesOnEveryPath(BlockID block) const
+{
+    size_t place = m_loop.turn.find(block);
+    bool isPassedBy = false;
+    for (size_t earlier = 0; earlier < place; ++earlier) {
+        m_code.forEachEdgeOf(m_loop.turn[earlier], [&](EdgeID, const Edge& edge) {
+            size_t target = m_loop.turn.find(edge.to);
+            isPassedBy |= target != notFound && target > place;
+        });
+    }
+    return !isPassedBy;
+}
+
 bool InterleavingFinder::findStreams()
 {
     for (BlockID block : m_loop.turn) {
@@ -282,7 +296,7 @@ bool InterleavingFinder::findStreams()
                     return false;
                 break;
             case Opcode::PutDoubleIndex:
-                if (m_found.store || !findStream(value, operation.arrayOperand(), operation.storageOperand(), operation.positionOperand(), true))
+                if (m_found.store || !liesOnEveryPath(block) || !findStream(value, operation.arrayOperand(), operation.storageOperand(), operation.positionOperand(), true))
                     return false;
                 m_found.store = value;
                 break;
