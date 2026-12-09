@@ -13,6 +13,7 @@
 #include "AOTConversionEmitter.h"
 #include "AOTElementAccessEmitter.h"
 #include "AOTVectorOutput.h"
+#include <wtf/CheckedArithmetic.h>
 
 namespace JSC { namespace AOT { namespace Typed {
 
@@ -1506,7 +1507,7 @@ std::optional<CodeGenerator::WideLoop> WideLoopFinder::find()
     }
     for (auto& [relation, step] : m_found.relationsHeldBeforeLoop) {
         std::optional<int64_t> stepOfPosition = stepOf(at(relation).leftOperand());
-        if (!stepOfPosition || *stepOfPosition < 0)
+        if (!stepOfPosition || *stepOfPosition < 0 || (CheckedInt64(m_loop.mostTurns) * *stepOfPosition + m_generator.typeOf(at(relation).leftOperand()).integers.maximum).hasOverflowed())
             return std::nullopt;
         step = *stepOfPosition;
     }

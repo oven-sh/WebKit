@@ -46,6 +46,7 @@
 #include <bit>
 #include <ranges>
 #include <type_traits>
+#include <wtf/CheckedArithmetic.h>
 #include <wtf/Scope.h>
 #include <wtf/SetForScope.h>
 #include <wtf/text/MakeString.h>
@@ -4790,6 +4791,8 @@ std::optional<CodeGenerator::CountedLoop> CodeGenerator::findCountedLoopAt(size_
                 holdAgainstBound(length);
             }
             if (std::abs(held.step) > largestStepOfIndex || std::abs(held.offset) > largestOffsetOfIndex)
+                return false;
+            if (held.step > 0 && (CheckedInt64(loop.mostTurns) * held.step + (typeOf(carried).integers.maximum + held.offset)).hasOverflowed())
                 return false;
             for (SteppedIndex& other : loop.steppedIndexes) {
                 if (other.indexOfParameter == held.indexOfParameter && other.step == held.step && other.length == length) {
