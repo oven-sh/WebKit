@@ -858,9 +858,12 @@ JSValue ClassTable::findAssignedMember(const AssignedMemberData& member) const
         JSObject* holder = prototypeHolderIfMade(vm, m_state, *current);
         if (current->evaluation() == EvaluationState::SeenTwice || (below && below->getPrototypeDirect() != (holder ? JSValue(holder) : JSValue())))
             return jsUndefined();
-        if (holder) {
-            if (isCompiledObject(holder))
+        if (Object* compiled = holder ? compiledObjectOrNull(holder) : nullptr) {
+            // `F.prototype = Object.assign(new Base, ..)`: the member may lie above it.
+            unsigned attributes = 0;
+            if (!compiled->mayBePrototype() || m_state.objects->layouts.field(vm, compiled->layout(), uid) || compiled->getDirectFromNativeCode(vm, uid, &attributes))
                 return jsUndefined();
+        } else if (holder) {
             unsigned attributes = 0;
             if (JSValue value = holder->getDirect(vm, uid, attributes))
                 return !holdsAssignedMember(m_state, value, attributes, member) ? jsUndefined() : FunctionID(member.getter) ? JSValue(uncheckedDowncast<GetterSetter>(value.asCell())->getter()) : value;

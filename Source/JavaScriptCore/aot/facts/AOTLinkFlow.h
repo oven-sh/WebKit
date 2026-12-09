@@ -1541,6 +1541,7 @@ public:
     void noteKeysBecomeTextsAmongSet(const LinkType&);
     void noteKeysBecomeTextsAmongMany(const LinkType&);
     void noteKeysOfLostLayoutsBecomeTexts();
+    void noteNamespaceKeysAreListed(const LinkType&);
     void noteNameBecomesText(FunctionID function)
     {
         if (m_nameOfFunctionIsTold.at(function.index()) != nothingIsLeftToTell) [[unlikely]]
