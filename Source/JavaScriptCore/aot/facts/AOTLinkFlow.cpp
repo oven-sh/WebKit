@@ -10134,45 +10134,63 @@ void LinkFlow::noteNameAskedOfLostFunctions(FunctionID member, PropertyKeyID key
 
 bool LinkFlow::tieNamesAskedOfLostFunctions()
 {
+    if (m_namesAskedOfLostFunctions.isEmpty())
+        return false;
     auto holdsMoreThanUndefined = [&](FlowNodeID node) {
         LinkType held = typeAt(node);
         held.primitives &= ~Primitive::Undefined;
         return !held.isNever();
     };
-    if (m_namesAskedOfLostFunctions.isEmpty())
-        return false;
     decltype(m_namesAskedOfLostFunctions) askedOfFamilies;
     for (uint64_t asked : m_namesAskedOfLostFunctions)
         askedOfFamilies.add(static_cast<uint64_t>(unitedFunctions.representativeOf(static_cast<uint32_t>(asked >> 32))) << 32 | static_cast<uint32_t>(asked));
+    m_namesAskedOfLostFunctions = WTF::move(askedOfFamilies);
+    Vector<uint32_t> familiesAsked;
+    for (uint64_t asked : m_namesAskedOfLostFunctions)
+        familiesAsked.append(static_cast<uint32_t>(asked >> 32));
+    std::ranges::sort(familiesAsked);
+    removeRepeatedElements(familiesAsked, std::equal_to<uint32_t> { });
+
     decltype(m_namesAskedOfLostFunctions) rowsGoneUp;
     bool hasTied = false;
-    for (size_t index : BitVector(lostFunctions)) {
-        FunctionID member(index);
-        uint32_t family = unitedFunctions.representativeOf(index);
+    Vector<FunctionID> holders;
+    for (uint32_t family : familiesAsked) {
         uint32_t pool = m_poolOfFamilyOfFunctions[family];
         if (pool == UINT32_MAX || m_poolsOfLostFunctions[pool].laidOnClosures == UINT32_MAX)
             continue;
         FlowNodeID laid(m_poolsOfLostFunctions[pool].laidOnClosures);
         if (holdsMoreThanUndefined(laid))
             continue;
+        auto findsMoreThanUndefinedOn = [&](FunctionID member) {
+            uint32_t found = m_nodesFoundOnClosures.isEmpty() ? noNodeInLinkFlow : m_nodesFoundOnClosures[member.index()];
+            return found != noNodeInLinkFlow && holdsMoreThanUndefined(FlowNodeID(found));
+        };
         auto holdsNameAsked = [&](FunctionID holder) {
             for (uint32_t name = m_newestNameOnClosuresOf.isEmpty() ? UINT32_MAX : m_newestNameOnClosuresOf[holder.index()]; name != UINT32_MAX; name = m_namesOnClosures[name].next) {
-                if (askedOfFamilies.contains(static_cast<uint64_t>(family) << 32 | m_namesOnClosures[name].key.bits()) && holdsMoreThanUndefined(m_namesOnClosures[name].laid))
+                if (m_namesAskedOfLostFunctions.contains(static_cast<uint64_t>(family) << 32 | m_namesOnClosures[name].key.bits()) && holdsMoreThanUndefined(m_namesOnClosures[name].laid))
                     return true;
             }
             return false;
         };
-        FunctionID holder = holdsMoreThanUndefined(foundOnClosuresOf(member)) || escapedFunctions.get(index) || holdsNameAsked(member) ? member : FunctionID();
-        for (RowOfBasesInLinkFlow row(program, closuresInheritFunctionPrototype(member) ? LayoutID() : layoutOfConstructorFunction(member)); !holder && row.current(); row.advance()) {
-            if (!rowsGoneUp.add(static_cast<uint64_t>(family) << 32 | row.current().index()).isNewEntry)
-                break;
-            if (FunctionID above = program.at(row.current()).constructor; above && holdsNameAsked(above))
-                holder = above;
-        }
-        if (!holder)
-            continue;
-        tieWhatIsLaidOnClosuresOf(holder, laid);
-        hasTied = true;
+        holders.shrink(0);
+        unitedFunctions.forEachMemberOfFamilyOf(family, [&](uint32_t index) {
+            if (!lostFunctions.get(index))
+                return;
+            FunctionID member(index);
+            FunctionID holder = escapedFunctions.get(index) || findsMoreThanUndefinedOn(member) || holdsNameAsked(member) ? member : FunctionID();
+            for (RowOfBasesInLinkFlow row(program, closuresInheritFunctionPrototype(member) ? LayoutID() : layoutOfConstructorFunction(member)); !holder && row.current(); row.advance()) {
+                if (!rowsGoneUp.add(static_cast<uint64_t>(family) << 32 | row.current().index()).isNewEntry)
+                    break;
+                if (FunctionID above = program.at(row.current()).constructor; above && holdsNameAsked(above))
+                    holder = above;
+            }
+            if (holder)
+                holders.append(holder);
+        });
+        std::ranges::sort(holders, { }, &FunctionID::index);
+        for (FunctionID holder : holders)
+            tieWhatIsLaidOnClosuresOf(holder, laid);
+        hasTied |= !holders.isEmpty();
     }
     return hasTied;
 }
