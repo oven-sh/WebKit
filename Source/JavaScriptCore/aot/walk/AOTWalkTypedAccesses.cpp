@@ -5158,6 +5158,43 @@ static bool isGivenBySuperCall(const Walker& walker, ValueID object)
     return isConstructedRepeatedly && index.value(root).as<Opcode::NewObject>().prototypeOperand();
 }
 
+static bool isThisOfConstructorFunction(const Walker& walker, ValueID object)
+{
+    const BodyIndex& index = walker.currentBodyIndex();
+    ValueID root = valueBehindOtherNamesForTypedAccess(index, object, walker.facts().summaries().at(walker.currentFunction()).otherNamesOfObjectsBeingMade.span());
+    if (!root || !index.isParameter(root) || index.blockOf(root) != entryBlock || !classOfConstructorFunction(walker.program(), walker.currentFunction()))
+        return false;
+    std::optional<unsigned> thisParameter = walker.program().at(walker.currentFunction()).thisParameterIndex();
+    return thisParameter && root == index.block(entryBlock).parameter(*thisParameter);
+}
+
+static bool isOneOfSeveralStoresOnThis(const Walker& walker, const BodyValue& store)
+{
+    if (walker.depthOfCopies() && !walker.isInRepeatedCode())
+        return false;
+    const BodyIndex& index = walker.currentBodyIndex();
+    if (store.id().index() >= index.numberOfValues() || !isThisOfConstructorFunction(walker, store.objectOperand()))
+        return false;
+    BodyBlock block = index.block(index.blockOf(store.id()));
+    const uint32_t first = block.firstValue().index();
+    const uint32_t end = first + block.numberOfValues();
+    auto isStoreOnThis = [&](ValueID id) {
+        return storesByNameIntoSlots.contains(index.opcodeOf(id)) && isThisOfConstructorFunction(walker, index.value(id).objectOperand());
+    };
+    auto isConstant = [&](uint32_t place) {
+        return primitiveConstants.contains(index.opcodeOf(ValueID(place)));
+    };
+    uint32_t before = store.id().index();
+    while (before > first && isConstant(before - 1))
+        --before;
+    if (before > first && isStoreOnThis(ValueID(before - 1)))
+        return true;
+    uint32_t after = store.id().index() + 1;
+    while (after < end && isConstant(after))
+        ++after;
+    return after < end && isStoreOnThis(ValueID(after));
+}
+
 static TypedStoreAskedAhead askAheadAboutTypedStore(const Walker& walker, const BodyValue& value, const ReceiversOfTypedAccess& receivers, const FieldOfTypedAccess& field, PropertyKeyID key, bool isDefinition)
 {
     OptionSet<CellFact> toOverwrite = factsRequiredToOverwrite(receivers, isDefinition);
@@ -5167,7 +5204,7 @@ static TypedStoreAskedAhead askAheadAboutTypedStore(const Walker& walker, const 
     std::optional<OptionSet<CellFact>> toCreate = smallestSufficientCellFacts([&](OptionSet<CellFact> facts) {
         return mayCreateInTypedStore(walker, receivers, field, key, isDefinition, facts, nullptr);
     });
-    bool asksWhatIsAboveObject = !toCreate && !isDefinition && isGivenBySuperCall(walker, value.objectOperand());
+    bool asksWhatIsAboveObject = !toCreate && !isDefinition && (isGivenBySuperCall(walker, value.objectOperand()) || isOneOfSeveralStoresOnThis(walker, value));
     if (asksWhatIsAboveObject) {
         toCreate = smallestSufficientCellFacts([&](OptionSet<CellFact> facts) {
             return mayCreateInTypedStore(walker, receivers, field, key, false, facts, nullptr, LookupAbove::OfStore, true);
