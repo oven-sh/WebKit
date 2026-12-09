@@ -52,6 +52,7 @@
 #include "TopExceptionScope.h"
 #include <wtf/ForbidHeapAllocation.h>
 #include <wtf/Scope.h>
+#include <wtf/SetForScope.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
@@ -647,6 +648,8 @@ JSObject* ClassTable::defineClassOfConstructorFunction(VM& vm, const LayoutData&
         return nullptr;
     }
 
+    const bool isOutermost = !m_isDefiningClassOfConstructorFunction;
+    SetForScope isDefiningClassOfConstructorFunction(m_isDefiningClassOfConstructorFunction, true);
     registerClassPrototype(classLayout, prototype);
     prototype->structure()->dropTransitionChain(vm);
     if (const LayoutData* base = assumedBaseOf(classLayout))
@@ -655,7 +658,7 @@ JSObject* ClassTable::defineClassOfConstructorFunction(VM& vm, const LayoutData&
     armMemberGuards(vm, classLayout, ClassSide::Static, classObject);
     checkParentOfPrototypeObject(classLayout, prototype);
     updateAssignedMembersOfHeirs(classLayout);
-    if (!m_isDefiningLinkedSubclasses)
+    if (isOutermost)
         defineLinkedSubclasses(vm, classLayout);
     return prototype;
 }

@@ -580,7 +580,7 @@ private:
     std::optional<uint32_t> m_numberOfWordOnWhatSeesAccesses;
     const LayoutData* m_classDefinedFromRecord { nullptr };
     HashSet<uint32_t, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_constructorFunctionsWithoutClass;
-    bool m_isDefiningLinkedSubclasses { false };
+    bool m_isDefiningClassOfConstructorFunction { false };
     uint32_t m_numberOfSubclassWalks { 0 };
     void rememberClassConstructedBy(FunctionID, const LayoutData&) const;
     void endEvaluationsThatDied(VM&, CollectionScope);
