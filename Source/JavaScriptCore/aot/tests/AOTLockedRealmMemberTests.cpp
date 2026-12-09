@@ -74,17 +74,17 @@ constexpr ASCIILiteral replaceableSetMethods[] = {
 };
 
 constexpr ASCIILiteral replaceableMapMethods[] = { "getOrInsert"_s, "getOrInsertComputed"_s };
-constexpr ASCIILiteral replaceableIteratorMethods[] = { "chunks"_s, "windows"_s };
+constexpr ASCIILiteral replaceableIteratorMethods[] = { "chunks"_s, "includes"_s, "join"_s, "windows"_s };
 constexpr ASCIILiteral replaceableUint8ArrayFunctions[] = { "fromBase64"_s, "fromHex"_s };
 constexpr ASCIILiteral replaceableUint8ArrayMethods[] = { "toBase64"_s, "toHex"_s };
 constexpr ASCIILiteral replaceablePromiseFunctions[] = { "allKeyed"_s, "allSettledKeyed"_s, "try"_s };
 constexpr ASCIILiteral replaceableNumberFunctions[] = { "parseFloat"_s, "parseInt"_s };
 constexpr ASCIILiteral replaceableMapFunctions[] = { "groupBy"_s };
 constexpr ASCIILiteral replaceableDateFunctions[] = { "now"_s, "parse"_s };
-constexpr ASCIILiteral replaceableDateMethods[] = { "toString"_s, "toLocaleString"_s, "toLocaleDateString"_s, "toLocaleTimeString"_s };
+constexpr ASCIILiteral replaceableDateMethods[] = { "toString"_s, "toLocaleString"_s, "toLocaleDateString"_s, "toLocaleTimeString"_s, "toTemporalInstant"_s };
 constexpr ASCIILiteral openProtocolNamesOfDatePrototype[] = { "next"_s };
 constexpr ASCIILiteral replaceableMathFunctions[] = { "random"_s, "sign"_s, "sinh"_s, "sumPrecise"_s };
-constexpr ASCIILiteral replaceableJSONFunctions[] = { "parse"_s, "stringify"_s };
+constexpr ASCIILiteral replaceableJSONFunctions[] = { "isRawJSON"_s, "parse"_s, "rawJSON"_s, "stringify"_s };
 
 constexpr ASCIILiteral replaceableRegExpMembers[] = {
     "escape"_s, "input"_s, "$_"_s, "multiline"_s, "$*"_s, "lastMatch"_s, "$&"_s, "lastParen"_s, "$+"_s, "leftContext"_s, "$`"_s, "rightContext"_s, "$'"_s,

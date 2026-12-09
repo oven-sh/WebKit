@@ -328,5 +328,6 @@ export default b.declarations(
     "Date.prototype.toLocaleString",
     "Date.prototype.toLocaleDateString",
     "Date.prototype.toLocaleTimeString",
+    "Date.prototype.toTemporalInstant",
   ),
 );

@@ -325,5 +325,10 @@ export default b.declarations(
   }),
   b.same("DisposableStack.prototype.@@dispose", "DisposableStack.prototype.dispose"),
 
-  b.replacedByPackages("Iterator.prototype.chunks", "Iterator.prototype.windows"),
+  b.replacedByPackages(
+    "Iterator.prototype.chunks",
+    "Iterator.prototype.includes",
+    "Iterator.prototype.join",
+    "Iterator.prototype.windows",
+  ),
 );

@@ -1,0 +1,78 @@
+# useWasmMemoryToBufferAPIs=0 takes two methods of WebAssembly.Memory.prototype away, and the row of each says that a realm may lack it:
+# compiled code reads the method where the realm has it, and reads undefined where it has not, as the source does under the option.
+# -- source: main.js
+# const memory = new WebAssembly.Memory({ initial: 1, maximum: 2 });
+# try { print("toFixedLengthBuffer", typeof memory.toFixedLengthBuffer, memory.toFixedLengthBuffer().byteLength); } catch (error) { print("toFixedLengthBuffer", error.constructor.name); }
+# try { print("toResizableBuffer", typeof memory.toResizableBuffer, memory.toResizableBuffer().resizable); } catch (error) { print("toResizableBuffer", error.constructor.name); }
+# -- end of source
+# RUN(WITH): run-in-shell
+# WITH: toFixedLengthBuffer function 65536
+# WITH-NEXT: toResizableBuffer function true
+# WITH-NEXT: exited with 0
+# WITH-NEXT: the source prints the same
+# RUN(WITHOUT): run-in-shell --useWasmMemoryToBufferAPIs=0
+# WITHOUT: toFixedLengthBuffer TypeError
+# WITHOUT-NEXT: toResizableBuffer TypeError
+# WITHOUT-NEXT: exited with 0
+# WITHOUT-NEXT: the source prints the same
+
+module m0 path="main.js" displayPath="main.js" body=f0 namespaceLayout=L(m0)
+entry module=m0
+layout L0 fields=[{key="initial" declared={type=number flags=[IsExpected]} flags=[IsRequired]}, {key="maximum" declared={type=undefined|number flags=[IsExpected]}}, {key="shared" declared={type=undefined|boolean flags=[IsExpected]} flags=[IsNeverWritten]}] ownFieldCount=3
+data d0 root=Object{layout=L0 members=[{key="initial" value=Number{value=1}}, {key="maximum" value=Number{value=2}}]} module=m0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Builtin builtin=GlobalThis @19
+    v1 = PropGet v0 key="WebAssembly" [isFreeName] @19
+    v2 = Convert v1 declared={type=builtin(WebAssembly) flags=[IsExpected]} @19
+    v3 = PropGet v2 key="Memory" @19
+    v4 = Convert v3 declared={type=builtin(WebAssemblyMemory) flags=[IsExpected]} @19
+    v5 = Data data=d0 @38
+    v6 = Construct v4, -, v5 calleeName="WebAssembly.Memory" @31 @15
+    Jump -> next b1() @67
+  b1() handler=b2():
+    v7 = Builtin builtin=GlobalThis @73
+    v8 = PropGet v7 key="print" [isFreeName] @73
+    v9 = String string="toFixedLengthBuffer" @79
+    v10 = PropGet v6 key="toFixedLengthBuffer" @109
+    v11 = TypeOf v10 @102
+    v12 = PropGet v6 key="toFixedLengthBuffer" @137
+    v13 = Call v12, v6 calleeKey="toFixedLengthBuffer" calleeName="memory.toFixedLengthBuffer" @144
+    v14 = PropGet v13 key="byteLength" @164
+    v15 = Call v8, -, v9, v11, v14 calleeName="print" @73
+    Jump -> next b3() @73
+  b2() role=CatchHandler:
+    v16 = CatchValue @195
+    v17 = Builtin builtin=GlobalThis @197
+    v18 = PropGet v17 key="print" [isFreeName] @197
+    v19 = String string="toFixedLengthBuffer" @203
+    v20 = PropGet v16 key="constructor" @226
+    v21 = PropGet v20 key="name" @232
+    v22 = Call v18, -, v19, v21 calleeName="print" @197
+    Jump -> next b3() @197
+  b3():
+    Jump -> next b4() @253
+  b4() handler=b5():
+    v23 = Builtin builtin=GlobalThis @259
+    v24 = PropGet v23 key="print" [isFreeName] @259
+    v25 = String string="toResizableBuffer" @265
+    v26 = PropGet v6 key="toResizableBuffer" @293
+    v27 = TypeOf v26 @286
+    v28 = PropGet v6 key="toResizableBuffer" @319
+    v29 = Call v28, v6 calleeKey="toResizableBuffer" calleeName="memory.toResizableBuffer" @326
+    v30 = PropGet v29 key="resizable" @344
+    v31 = Call v24, -, v25, v27, v30 calleeName="print" @259
+    Jump -> next b6() @259
+  b5() role=CatchHandler:
+    v32 = CatchValue @374
+    v33 = Builtin builtin=GlobalThis @376
+    v34 = PropGet v33 key="print" [isFreeName] @376
+    v35 = String string="toResizableBuffer" @382
+    v36 = PropGet v32 key="constructor" @403
+    v37 = PropGet v36 key="name" @409
+    v38 = Call v34, -, v35, v37 calleeName="print" @376
+    Jump -> next b6() @376
+  b6():
+    v39 = Undefined @376
+    Return v39 @376
+}

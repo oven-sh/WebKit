@@ -63,19 +63,13 @@ static constexpr ASCIILiteral membersThatOptionAddsWithoutRow[] = {
 // An option takes each of these away, and its row does not say that it may be absent: in a realm without one, compiled code that reads it
 // stops the process or answers as if the member were there. No row joins this list. A row leaves it when it takes the mark,
 // or when a process that runs compiled code no longer takes its option.
+//
+// The two that are left have a price that the others have not. The end of a block with `using` calls Iterator.prototype[Symbol.dispose]
+// directly where the iterator is one of the engine. A row with the mark is read from the realm, and that block then takes two to four times
+// the instructions in every program, whatever its options.
 static constexpr ASCIILiteral rowsThatOptionTakesAwayWithoutMark[] = {
     // useExplicitResourceManagement
     "%AsyncIterator%.prototype[Symbol.asyncDispose]"_s, "Iterator.prototype[Symbol.dispose]"_s,
-    // useIteratorIncludes
-    "Iterator.prototype.includes"_s,
-    // useIteratorJoin
-    "Iterator.prototype.join"_s,
-    // useJSONSourceTextAccess
-    "JSON.isRawJSON"_s, "JSON.rawJSON"_s,
-    // useTemporal
-    "Date.prototype.toTemporalInstant"_s,
-    // useWasmMemoryToBufferAPIs
-    "WebAssembly.Memory.prototype.toFixedLengthBuffer"_s, "WebAssembly.Memory.prototype.toResizableBuffer"_s,
 };
 
 // A realm that agrees with the table prints nothing, and so does a process that took no option or compared no realm.
