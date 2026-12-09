@@ -911,6 +911,7 @@ public:
             FlowNodeID stored;
             uint32_t call { 0 };
             bool resultIsUsed { false };
+            bool isByDescriptor { false };
         };
         enum class Result : uint8_t { IsOther, IsParameter, IsUnknown };
 
@@ -929,6 +930,7 @@ public:
         FunctionID value;
         bool objectIsPrototype { false };
         bool valueIsPrototype { false };
+        bool isByDescriptor { false };
         PropertyKeyID key;
         FlowNodeID stored;
     };

@@ -2153,7 +2153,7 @@ bool LinkFlow::PrototypeHelperReader::readDefinition(const SummaryChange& change
     if (nameClass == NameClass::Proto || mayBeElementKey(nameClass) || isPrivateNameInLink(m_program, change.key))
         return false;
     if (change.valueInSight == noSummaryNode)
-        return change.descriptorSetsFlagsAlone;
+        return change.descriptorSetsFlagsAlone && isPrototypeProperty && subject.kind == Operand::Kind::Parameter;
     if (isPrototypeProperty)
         return false;
     Step step;
@@ -2161,6 +2161,7 @@ bool LinkFlow::PrototypeHelperReader::readDefinition(const SummaryChange& change
     step.object = subject;
     step.value = value;
     step.key = change.key;
+    step.isByDescriptor = true;
     if (value.isOther())
         step.stored = m_flow.nodeOf(m_id, change.valueInSight);
     add(step);
@@ -2413,6 +2414,7 @@ LinkFlow::HelperProgress LinkFlow::visitPrototypeHelper(const HelperEntered& hel
             taken.value = functionOf(step.value);
             taken.valueIsPrototype = step.value.kind == Operand::Kind::PrototypeOfParameter;
             taken.key = step.key;
+            taken.isByDescriptor = step.isByDescriptor;
             taken.stored = step.value.kind == Operand::Kind::Parameter ? helperEntered.arguments[step.value.parameter] : step.stored;
             if (step.kind == PrototypeHelper::Step::Kind::AsksOwnName && step.stored)
                 watch(step.stored);
@@ -2594,6 +2596,8 @@ bool LinkFlow::takePrototypeHelperStep(const PrototypeHelperStep& step)
     case PrototypeHelper::Step::Kind::StoresName: {
         if (step.valueIsPrototype && !classOfValue)
             return false;
+        if (step.isByDescriptor && step.objectIsPrototype && nameClassOf(step.key) != NameClass::Constructor)
+            storedOnPrototypeOf(child, step.key, false, true, true);
         uint64_t place = static_cast<uint64_t>(child.index()) << 32 | step.key.bits();
         uint64_t stored = static_cast<uint64_t>(step.valueIsPrototype) << 33 | static_cast<uint64_t>(step.objectIsPrototype) << 32 | (step.valueIsPrototype ? classOfValue.index() : step.stored.index());
         if (!m_namesStoredByHelpers.add({ place, stored }).isNewEntry)
