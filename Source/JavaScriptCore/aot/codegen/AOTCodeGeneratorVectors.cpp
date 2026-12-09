@@ -524,7 +524,7 @@ std::optional<CodeGenerator::BytesOfWord> CodeGenerator::findBytesOfWord(ValueID
 
 LValue CodeGenerator::numberForLane(ValueID id)
 {
-    Operand number = holdsAnyNaN(id) ? getWithAnyNaN(id) : get(id);
+    Operand number = holdsAnyNaN(id) && !m_followsMarkers ? getWithAnyNaN(id) : get(id);
     return number.as<Number>().value();
 }
 
@@ -808,8 +808,9 @@ void CodeGenerator::layOutLanes(const CountedLoop& loop, LanePlan& plan)
     m_headOfTurnsLaidOut = head;
     m_turnLaidOut = turn;
     m_valuesLeftOutOfTurnsLaidOut.append(loop.poll);
-    if (m_followsNumbersOutOfBytes && !m_followsMarkers) {
+    if (m_followsNumbersOutOfBytes)
         m_blocksBegun.quickSet(head.index());
+    if (m_followsNumbersOutOfBytes && !m_followsMarkers) {
         for (const LanePair& pair : plan.pairs) {
             if (pair.source != LaneSource::Parameter)
                 continue;
