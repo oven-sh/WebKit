@@ -326,8 +326,8 @@ Not upstream's: a sync neither brings nor changes them. Most are named `stress/b
 | `stress/bun-dead-receiver-in-stack-trace.js` | with `--useReceiverInStackTrace=1` a collection does not format a stack because the receiver of a frame died. It still does for a receiver that nothing can stand in for: a function, a Proxy, a generator, a global object, an object with a null or dead prototype, with an own `constructor` or `Symbol.toStringTag`, with an own property that holds the callee, or with 256 own properties |
 | `stress/bun-heap-size-limit-without-eden-size.js` | `Heap::setSizeLimit()` takes a `maxEdenSize` of zero for none |
 | `stress/bun-heap-size-limit-in-native-code.js` | a call of native code that allocates above the limit of `Heap::setSizeLimit()` takes few collections, and the embedder is called when it has returned |
-| `stress/bun-heap-size-limit-in-wasm-loop.js` | the embedder is called from a loop of compiled WebAssembly, which cannot collect |
-| `stress/bun-heap-size-limit-around-wasm-calls.js` | compiled WebAssembly leaves the call of the embedder to script that runs between its calls, and makes it where none runs |
+| `wasm/stress/bun-heap-size-limit-in-wasm-loop.js` | the embedder is called from a loop of compiled WebAssembly, which cannot collect |
+| `wasm/stress/bun-heap-size-limit-around-wasm-calls.js` | compiled WebAssembly leaves the call of the embedder to script that runs between its calls, and makes it where none runs |
 | `stress/bun-heap-size-limit-without-later-allocation.js` | the limit of `Heap::setSizeLimit()` is noticed by script that no longer allocates; the contents of buffers cause no full collections |
 | `stress/bun-promise-hooks-terminated.js` | no script runs behind a promise hook that was terminated |
 | `stress/bun-heap-size-limit.js` | `Heap::setSizeLimit()` calls the embedder soon after the heap passes the limit, also from an optimized loop |
