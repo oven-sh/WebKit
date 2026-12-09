@@ -92,6 +92,7 @@ public:
         , m_queryEnd(other.m_queryEnd)
     {
         other.m_isValid = false;
+        other.m_schemeEnd = 0;
     }
 
     URL& operator=(URL&& other)
@@ -103,6 +104,7 @@ public:
         m_hasOpaquePath = other.m_hasOpaquePath;
         m_portLength = other.m_portLength;
         m_schemeEnd = other.m_schemeEnd;
+        other.m_schemeEnd = 0;
         m_userStart = other.m_userStart;
         m_userEnd = other.m_userEnd;
         m_passwordEnd = other.m_passwordEnd;
@@ -136,6 +138,14 @@ public:
     bool isNull() const;
     bool isEmpty() const;
     bool isValid() const;
+
+    // True for a URL that is not valid because it does not fit in a String, which holds String::MaxLength characters:
+    // the URL of a parse that writes more, and the file URL of a path that is longer when it is escaped. A caller that
+    // does not ask reads it as a URL that does not parse. string() is the input of the parse, or null for a file URL
+    // that had no string to parse.
+    // A text that also does not parse for another reason has no mark, with one exception: the parser reads from what it
+    // wrote whether a host ends in a number, so it does not find that failure in a host that did not fit.
+    bool isTooLong() const;
 
     // Since we overload operator NSURL * we have this to prevent accidentally using that operator
     // when placing a URL in an if statement.
@@ -199,28 +209,39 @@ public:
 
     NODELETE WTF_EXPORT_PRIVATE bool isMatchingDomain(StringView) const;
 
-    WTF_EXPORT_PRIVATE bool setProtocol(StringView);
-    WTF_EXPORT_PRIVATE bool setHost(StringView);
+    // A setter makes the string of the URL with its value and parses it. If that URL does not fit in a String, the
+    // setter says so and the URL stays as it was: false from the setters that return bool, and TooLong from the three
+    // that return a SetterResult. Every other call returns true, or Done.
+    enum class SetterResult : uint8_t {
+        // The setter did not take the value. setProtocol(): it is no scheme. setHost() and setHostAndPort(): the URL
+        // can have no host, or the value is no host. The URL is as it was, but for a host that only the parser
+        // refuses: the URL is then not valid, as it was when these two returned false or nothing for it.
+        Refused,
+        Done,
+        TooLong,
+    };
+    [[nodiscard]] WTF_EXPORT_PRIVATE SetterResult setProtocol(StringView);
+    [[nodiscard]] WTF_EXPORT_PRIVATE SetterResult setHost(StringView);
 
-    WTF_EXPORT_PRIVATE void setPort(std::optional<uint16_t>);
+    [[nodiscard]] WTF_EXPORT_PRIVATE bool setPort(std::optional<uint16_t>);
 
     // Input is like "foo.com" or "foo.com:8000".
-    WTF_EXPORT_PRIVATE void setHostAndPort(StringView);
+    [[nodiscard]] WTF_EXPORT_PRIVATE SetterResult setHostAndPort(StringView);
     WTF_EXPORT_PRIVATE void removeHostAndPort();
 
-    WTF_EXPORT_PRIVATE void setUser(StringView);
-    WTF_EXPORT_PRIVATE void setPassword(StringView);
+    [[nodiscard]] WTF_EXPORT_PRIVATE bool setUser(StringView);
+    [[nodiscard]] WTF_EXPORT_PRIVATE bool setPassword(StringView);
     WTF_EXPORT_PRIVATE void removeCredentials();
 
     // If you pass an empty path for HTTP or HTTPS URLs, the resulting path will be "/".
-    WTF_EXPORT_PRIVATE void setPath(StringView);
+    [[nodiscard]] WTF_EXPORT_PRIVATE bool setPath(StringView);
 
     // The query may begin with a question mark, or, if not, one will be added
     // for you. Setting the query to the empty string will leave a "?" in the
     // URL (with nothing after it). To clear the query, pass a null string.
-    WTF_EXPORT_PRIVATE void setQuery(StringView);
+    [[nodiscard]] WTF_EXPORT_PRIVATE bool setQuery(StringView);
 
-    WTF_EXPORT_PRIVATE void setFragmentIdentifier(StringView);
+    [[nodiscard]] WTF_EXPORT_PRIVATE bool setFragmentIdentifier(StringView);
     WTF_EXPORT_PRIVATE void removeFragmentIdentifier();
     WTF_EXPORT_PRIVATE String consumeFragmentDirective();
     WTF_EXPORT_PRIVATE void removeQueryAndFragmentIdentifier();
@@ -263,11 +284,13 @@ private:
     friend class URLParser;
 
     void invalidate();
+    void invalidateAsTooLong();
     NODELETE unsigned hostStart() const;
     NODELETE unsigned credentialsEnd() const;
-    void remove(unsigned start, unsigned length);
-    void parse(String&&);
-    void parseAllowingC0AtEnd(String&&);
+    [[nodiscard]] bool remove(unsigned start, unsigned length);
+    void removeShortening(unsigned start, unsigned length);
+    [[nodiscard]] bool parse(String&&, const URLTextEncoding* = nullptr);
+    [[nodiscard]] bool parseAllowingC0AtEnd(String&&);
 
     friend WTF_EXPORT_PRIVATE bool protocolHostAndPortAreEqual(const URL&, const URL&);
 
@@ -392,6 +415,19 @@ inline bool URL::isEmpty() const
 inline bool URL::isValid() const
 {
     return m_isValid;
+}
+
+// The mark is a scheme end without a user start, which no other URL has: invalidate() sets both to zero, a URL that is
+// valid has a user start after its scheme end, and a move takes the scheme end away.
+inline bool URL::isTooLong() const
+{
+    return !m_isValid && m_schemeEnd && !m_userStart;
+}
+
+inline void URL::invalidateAsTooLong()
+{
+    invalidate();
+    m_schemeEnd = 1;
 }
 
 inline bool URL::hasPath() const

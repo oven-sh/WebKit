@@ -58,6 +58,10 @@ public:
     WTF_EXPORT_PRIVATE static std::optional<KeyValuePair<String, String>> parseQueryNameAndValue(StringView);
     WTF_EXPORT_PRIVATE static String serialize(const URLEncodedForm&);
 
+    // The most characters of a URL that the parser writes: String::MaxLength, unless a test lowers it. The parser reads
+    // it only when its output buffer is full. A URL that the parser does not have to change is its input, of any length.
+    WTF_EXPORT_PRIVATE static void setMaximumOutputLengthForTesting(size_t);
+
     NODELETE WTF_EXPORT_PRIVATE static bool isSpecialScheme(StringView);
     WTF_EXPORT_PRIVATE static std::optional<String> maybeCanonicalizeScheme(StringView scheme);
 
@@ -69,7 +73,8 @@ public:
     WTF_EXPORT_PRIVATE static std::optional<String> formURLDecode(StringView input);
 
 private:
-    // Parses into `result`, which must be a default-constructed URL.
+    // Parses into `result`, which must be a default-constructed URL. A URL that does not fit in a String is not valid,
+    // and URL::isTooLong() is true for it.
     URLParser(URL& result, String&&, const URL& base = { }, const URLTextEncoding* = nullptr);
 
     friend class URL;
@@ -77,8 +82,7 @@ private:
     // How the output buffer of the parser and the buffer of serialize() grow. A Vector crashes when it is asked for
     // more than it can hold, which is the length of the longest String, and the step of VectorBufferMalloc asks for
     // that from a capacity that is still under it (from 1,431,655,766 characters with the step of FastMalloc). This
-    // step stops at the longest String. A buffer still crashes when its text is longer than that at any moment,
-    // whatever the length of the result is: the parser writes a path before ".." takes a part of it away.
+    // step stops at the longest String.
     struct OutputBufferMalloc : VectorBufferMalloc {
         static constexpr ALWAYS_INLINE size_t nextCapacity(size_t capacity)
         {
@@ -86,8 +90,53 @@ private:
         }
     };
 
+    // The URL as the parser writes it after its first syntax violation. It holds at most as many characters as a
+    // String. A write that does not fit is dropped, and the buffer has overflowed from then on: the parser reports the
+    // URL as too long at its end. The buffer is too long at any moment that its text is: the parser writes a path
+    // before ".." takes a part of it away. A buffer that has overflowed does not have all that the parser wrote, and
+    // a position that the parser worked out from what it wrote can be past the end. So subspan() is empty then, and
+    // the parser decides nothing from it, popPath() does not read it, and shrink() takes any size. The functions have
+    // the names that Vector has for them.
+    class OutputBuffer {
+    public:
+        size_t size() const { return m_characters.size(); }
+        bool isEmpty() const { return m_characters.isEmpty(); }
+        bool hasOverflowed() const { return m_hasOverflowed; }
+
+        void reserveCapacity(size_t);
+        void append(Latin1Character);
+        void append(Latin1Character, Latin1Character, Latin1Character);
+        void append(std::span<const Latin1Character>);
+        void append(std::span<const char16_t>);
+        // For the caller to write to. Empty if that many characters do not fit.
+        std::span<Latin1Character> appendUninitialized(size_t);
+
+        Latin1Character operator[](size_t position) const { return m_characters[position]; }
+        Latin1Character last() const { return m_characters.last(); }
+        std::span<const Latin1Character> span() const LIFETIME_BOUND { return m_characters.span(); }
+        // Empty after an overflow.
+        std::span<const Latin1Character> subspan(size_t start, size_t length) const LIFETIME_BOUND;
+        // To a size that is not more than the buffer has.
+        void shrink(size_t newSize) { m_characters.shrink(std::min(newSize, size())); }
+        void removeAt(size_t position, size_t length) { m_characters.removeAt(position, length); }
+        String takeString() { return String::adopt(WTF::move(m_characters)); }
+
+    private:
+        bool hasRoomFor(size_t length) const { return m_characters.size() + length <= m_characters.capacity(); }
+        bool reserveWhenFull(size_t);
+        void reserveCapacitySlow(size_t);
+        void appendWhenFull(Latin1Character);
+        void appendWhenFull(Latin1Character, Latin1Character, Latin1Character);
+        void appendWhenFull(std::span<const Latin1Character>);
+
+        Vector<Latin1Character, 256, CrashOnOverflow, 16, OutputBufferMalloc> m_characters;
+        // Four bytes, and the four flags of the parser come after them (NO_UNIQUE_ADDRESS), so that the constructor of
+        // the parser writes all of them with one store, as it wrote the four flags.
+        uint32_t m_hasOverflowed { false };
+    };
+
     URL& m_url;
-    Vector<Latin1Character, 256, CrashOnOverflow, 16, OutputBufferMalloc> m_asciiBuffer;
+    NO_UNIQUE_ADDRESS OutputBuffer m_asciiBuffer;
     bool m_urlIsSpecial { false };
     bool m_urlIsFile { false };
     bool m_hostHasPercentOrNonASCII { false };
@@ -105,6 +154,7 @@ private:
     template<typename CharacterType> bool parsePort(CodePointIterator<CharacterType>&);
 
     void failure();
+    void tooLong();
     enum class ReportSyntaxViolation : bool { No, Yes };
     template<typename CharacterType, ReportSyntaxViolation reportSyntaxViolation = ReportSyntaxViolation::Yes>
     void advance(CodePointIterator<CharacterType>& iterator) { advance<CharacterType, reportSyntaxViolation>(iterator, iterator); }

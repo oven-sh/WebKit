@@ -139,10 +139,10 @@ TEST_F(WTF_URL, URLSetQuery)
     URL url3 = createURL("http://www.webkit.org/?test"_s);
     URL url4 = createURL("http://www.webkit.org/?test1"_s);
 
-    url1.setQuery("test"_s);
-    url2.setQuery("test"_s);
-    url3.setQuery("test"_s);
-    url4.setQuery("test"_s);
+    EXPECT_TRUE(url1.setQuery("test"_s));
+    EXPECT_TRUE(url2.setQuery("test"_s));
+    EXPECT_TRUE(url3.setQuery("test"_s));
+    EXPECT_TRUE(url4.setQuery("test"_s));
 
     EXPECT_EQ(url.string(), url1.string());
     EXPECT_EQ(url.string(), url2.string());
@@ -154,9 +154,9 @@ TEST_F(WTF_URL, URLSetQuery)
     URL urlWithFragmentIdentifier2 = createURL("http://www.webkit.org/?#newFragment"_s);
     URL urlWithFragmentIdentifier3 = createURL("http://www.webkit.org/?test1#newFragment"_s);
 
-    urlWithFragmentIdentifier1.setQuery(StringView::fromLatin1("test\xc3\xa5"));
-    urlWithFragmentIdentifier2.setQuery(StringView::fromLatin1("test\xc3\xa5"));
-    urlWithFragmentIdentifier3.setQuery(StringView::fromLatin1("test\xc3\xa5"));
+    EXPECT_TRUE(urlWithFragmentIdentifier1.setQuery(StringView::fromLatin1("test\xc3\xa5")));
+    EXPECT_TRUE(urlWithFragmentIdentifier2.setQuery(StringView::fromLatin1("test\xc3\xa5")));
+    EXPECT_TRUE(urlWithFragmentIdentifier3.setQuery(StringView::fromLatin1("test\xc3\xa5")));
 
     EXPECT_EQ(urlWithFragmentIdentifier.string(), urlWithFragmentIdentifier1.string());
     EXPECT_EQ(urlWithFragmentIdentifier.string(), urlWithFragmentIdentifier2.string());
@@ -170,9 +170,9 @@ TEST_F(WTF_URL, URLSetFragmentIdentifier)
     URL url2 = createURL("http://www.webkit.org/#test2"_s);
     URL url3 = createURL("http://www.webkit.org/#"_s);
 
-    url1.setFragmentIdentifier(StringView::fromLatin1("newFragment\xc3\xa5"));
-    url2.setFragmentIdentifier(StringView::fromLatin1("newFragment\xc3\xa5"));
-    url3.setFragmentIdentifier(StringView::fromLatin1("newFragment\xc3\xa5"));
+    EXPECT_TRUE(url1.setFragmentIdentifier(StringView::fromLatin1("newFragment\xc3\xa5")));
+    EXPECT_TRUE(url2.setFragmentIdentifier(StringView::fromLatin1("newFragment\xc3\xa5")));
+    EXPECT_TRUE(url3.setFragmentIdentifier(StringView::fromLatin1("newFragment\xc3\xa5")));
 
     EXPECT_EQ(url.string(), url1.string());
     EXPECT_EQ(url.string(), url2.string());
@@ -183,9 +183,9 @@ TEST_F(WTF_URL, URLSetFragmentIdentifier)
     URL urlWithQuery2 = createURL("http://www.webkit.org/?test1#"_s);
     URL urlWithQuery3 = createURL("http://www.webkit.org/?test1#test2"_s);
 
-    urlWithQuery1.setFragmentIdentifier("newFragment"_s);
-    urlWithQuery2.setFragmentIdentifier("newFragment"_s);
-    urlWithQuery3.setFragmentIdentifier("newFragment"_s);
+    EXPECT_TRUE(urlWithQuery1.setFragmentIdentifier("newFragment"_s));
+    EXPECT_TRUE(urlWithQuery2.setFragmentIdentifier("newFragment"_s));
+    EXPECT_TRUE(urlWithQuery3.setFragmentIdentifier("newFragment"_s));
 
     EXPECT_EQ(urlWithQuery.string(), urlWithQuery1.string());
     EXPECT_EQ(urlWithQuery.string(), urlWithQuery2.string());
