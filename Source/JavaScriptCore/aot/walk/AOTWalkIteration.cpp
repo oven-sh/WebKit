@@ -4368,6 +4368,8 @@ static bool isEntryPairOnlyDestructured(const BodyIndex& index, ValueID open)
     ValueID pattern = pair ? onlyTakerBehindCasts(index, pair) : ValueID();
     if (!pattern || index.opcodeOf(pattern) != Opcode::IteratorOpen || !isOpenThatMayGoByIndex(index.value(pattern)))
         return false;
+    if (LoopID loop = index.loopOf(block.id()); loop && !index.isInLoop(index.blockOf(pattern), loop))
+        return false;
     return index.value(pattern).as<Opcode::IteratorOpen>().elementCount() == 2 && stepsOfPatternStandInRow(index, index.value(pattern));
 }
 
