@@ -4375,6 +4375,7 @@ private:
     bool findFirstArrivalConditionsOf(uint32_t innerLoop, uint32_t loopIndex, const HoistPoint&, Vector<ArrivalCondition, 4>&) const;
     void makeThrowingArmUnlikely();
     bool fillsEmptyPlaceOfLoop(BlockID inputBlock) const;
+    bool isEnteredWhereValueIsNotEmbedded(BlockID inputBlock) const;
     bool isOnMainPath(uint32_t loopIndex, const HoistPoint&) const;
     bool isAfterFewBranches(uint32_t loopIndex, const HoistPoint&) const;
     HoistPoint hoistPointInFrontOf(uint32_t loopIndex) const;

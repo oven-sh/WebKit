@@ -72,6 +72,7 @@ struct FieldOfTypedAccess {
     bool isFilledByEveryConstruction { true };
     bool isFilledAtEveryRead { true };
     bool mayBeListedWithoutStorage { false };
+    bool mayHoldEmbeddedValue { false };
     bool isAppended { false };
     bool isAppendedByConstructors { true };
     bool isLaidLate { false };
@@ -620,6 +621,7 @@ static FieldOfTypedAccess describeFieldAnewForTypedAccess(Walker& walker, const 
         field.isFilledByEveryConstruction &= cell.isFilled;
         field.isFilledAtEveryRead &= cell.isFilledAtEveryRead;
         field.markAnswersForSlot &= slot.isFilledAtBirth;
+        field.mayHoldEmbeddedValue |= slot.representation == SlotRepresentation::DeferredClosure && walker.plan().layout(member).hasEmbeddedValues;
         field.markAnswersForValue &= walker.plan().layout(member).holdsRawValueFromBirth(*index);
         field.isOfBirth &= cell.isOfBirth || (recordOrNull && recordOrNull->flags.contains(FieldFlags::IsInherited) && cellOfFieldForTypedAccess(link, declarationOf(program, reference)).isOfBirth);
         if (stored)
@@ -945,7 +947,8 @@ static bool changesForbidObjectPrototypeRead(const ReceiversOfTypedAccess& recei
 
 static bool paysToLookAtSlotForTypedAccess(const Walker& walker, const FieldOfTypedAccess& field, PropertyKeyID key, bool isRead = false, bool isLastResort = false)
 {
-    if (field.mayBeListedWithoutStorage)
+    // A look reads the slot ahead of the access, which may be no read or not be reached. That would make an object of an embedded value.
+    if (field.mayBeListedWithoutStorage || field.mayHoldEmbeddedValue)
         return false;
     bool isHeldFromBirth = field.isOfBirth && field.markAnswersForSlot && !field.isAppended;
     if (isHeldFromBirth && !field.isRequired)
@@ -5181,7 +5184,7 @@ static TypedStoreAskedAhead askAheadAboutTypedStore(const Walker& walker, const 
     bool isLateNumber = !slotIsLikelyFilled && (field.isAppended || !field.isOfBirth) && field.holdsNumbersStoredLate && paysToLookAtSlotForTypedAccess(walker, field, key, true) && updatesSlotForTypedAccess(walker, value, key)
         && !isBeingMadeByBodyBeingReadInTypedAccess(walker, value.objectOperand());
     auto isFilledBeforeLoop = [&] {
-        if (!toCreate || isDefinition || field.mayBeListedWithoutStorage || !walker.canRestartIteration() || !walker.isInCopyOfAccessor() || possibleChangesForbid(receivers.possibleChanges, TypedAccess::ReadsFilledSlot))
+        if (!toCreate || isDefinition || field.mayBeListedWithoutStorage || field.mayHoldEmbeddedValue || !walker.canRestartIteration() || !walker.isInCopyOfAccessor() || possibleChangesForbid(receivers.possibleChanges, TypedAccess::ReadsFilledSlot))
             return false;
         Reference object = walker.referenceOf(value.objectOperand());
         return object && object.isValue() && !walker.state().isFresh(object) && walker.isInvariantObjectInSpecializedVersion(object, Walker::IterationPurity::KnownEffectsOnly);
@@ -5872,9 +5875,6 @@ Reference readSlotFoundFilled(Walker& walker, const BodyValue& access, Reference
     if (!receivers)
         return { };
     PropertyKeyID key = keyOfAccessToSlot(walker.program(), access);
-    // This runs ahead of the access, which may be no read or not be reached, and would make an object of an embedded value.
-    if (slotHoldsMarkForTypedAccess(walker, *receivers, key) && std::ranges::any_of(receivers->members, [&](LayoutID member) { return walker.plan().layout(member).hasEmbeddedValues; }))
-        return { };
     Draft read(readOfFilledSlotForTypedAccess(walker, *receivers, key), walker.originOf(access));
     fillSlotOperationForTypedAccess(read, object, *receivers, key);
     read.setHoldsDeclaredType(access.opcode() == Opcode::PropGet && lookAsksForValueOfWrittenType(walker, *receivers, key));

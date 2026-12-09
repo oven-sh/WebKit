@@ -8976,6 +8976,11 @@ void Walker::walkBlock(BlockID inputBlock, bool isWalkedOnPaths)
         readElementsAhead(inputBlock);
 
     BodyTerminator terminator = block.terminator();
+    if (index.opcodes().contains(Opcode::FindEmbeddedValue) && canRestartIteration() && canBuildIterationGuard() && isEnteredWhereValueIsNotEmbedded(inputBlock)) [[unlikely]] {
+        m_frames[frameIndex].firstOperationToWalk = 0;
+        restartIteration();
+        return;
+    }
     if (terminator.kind() == TerminatorKind::Throw && !block.hasHandler() && canRestartAtThrow()) {
         m_frames[frameIndex].firstOperationToWalk = 0;
         restartIterationAtThrow();
@@ -10127,6 +10132,25 @@ static ALWAYS_INLINE bool mayBeTrueOrFalseInWalk(const Walker& walker, Reference
         return false;
     TypeID type = walker.typeOf(condition);
     return type && isBooleanType(type) && primitivesInID(type) == Primitive::Boolean;
+}
+
+bool Walker::isEnteredWhereValueIsNotEmbedded(BlockID inputBlock) const
+{
+    const BodyIndex& index = currentBodyIndex();
+    BlockID above = index.immediateDominator(inputBlock);
+    if (!above || index.numberOfIncomingEdges(inputBlock) != 1 || !index.terminator(above).isConditionalBranch())
+        return false;
+    BodyTerminator branch = index.terminator(above);
+    ValueID condition = branch.as<TerminatorKind::Branch>().conditionOperand();
+    if (index.isParameter(condition) || index.opcodeOf(condition) != Opcode::ToBoolean || branch.taken().block() == inputBlock)
+        return false;
+    ValueID place = index.value(condition).operand(0);
+    if (index.isParameter(place) || index.opcodeOf(place) != Opcode::FindEmbeddedValue)
+        return false;
+    auto find = index.value(place).as<Opcode::FindEmbeddedValue>();
+    return find.rarelyFindsNone() && std::ranges::any_of(plan().slots().embeddedValues(), [&](const PlacedEmbeddedValue& placed) {
+        return placed.key == find.key() && placed.description == find.embeddedAs();
+    });
 }
 
 bool Walker::fillsEmptyPlaceOfLoop(BlockID inputBlock) const

@@ -45,7 +45,6 @@ public:
     static std::optional<ReaderOfEmbeddedValue> tryCreate(JSObject& holder, const FieldData&);
 
     JSGlobalObject* realm() const { return m_realm; }
-    // Whoever lets code see this has to leave it in the slot.
     JSValue createValue();
 
     // Empty if an object or a tuple comes next. Those have at least one member.

@@ -76,6 +76,8 @@ public:
     static constexpr size_t numberOfKindsOfUnits = 5;
     size_t kindOfUnit(LayoutID, PropertyKeyID) const;
     bool isExact(LayoutID layout) const { return m_exactLayouts.get(layout.index()); }
+    // An exact layout that a generator makes. The straight form fills narrow slots behind the allocation.
+    bool mayBeBornEmpty(LayoutID layout) const { return m_layoutsThatMayBeBornEmpty.get(layout.index()); }
 
     // Null for values that no narrow slot holds.
     static TypeID typeOfSlotFor(TypeArena&, OptionSet<ObservedValue>);
@@ -89,6 +91,7 @@ private:
 
     BitVector m_packedLayouts;
     BitVector m_exactLayouts;
+    BitVector m_layoutsThatMayBeBornEmpty;
     BitVector m_keysOfPackedLayouts;
     Vector<uint32_t> m_groupOfLayout;
     Map<OptionSet<ObservedValue>> m_valuesByLayout;

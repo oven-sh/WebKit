@@ -35,6 +35,7 @@ public:
     void generateGetEmbeddedNumber(const ValueContext&);
     void generatePutEmbeddedInt32(const ValueContext&);
     void generatePutEmbeddedNumber(const ValueContext&);
+    void generateHasOnlyNames(const ValueContext&);
     void generateForgetOrigin(const ValueContext&);
 
 private:

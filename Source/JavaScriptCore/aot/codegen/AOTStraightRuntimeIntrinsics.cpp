@@ -17,7 +17,7 @@ namespace JSC { namespace AOT { namespace Typed {
 
 OpcodeSet StraightEmitter::opcodesOfRuntimeIntrinsics()
 {
-    return { Opcode::DeclareExactLayout, Opcode::FindEmbeddedValue, Opcode::ClaimEmbeddedValue, Opcode::GetEmbeddedInt32, Opcode::GetEmbeddedNumber, Opcode::PutEmbeddedInt32, Opcode::PutEmbeddedNumber, Opcode::ForgetOrigin,
+    return { Opcode::DeclareExactLayout, Opcode::FindEmbeddedValue, Opcode::ClaimEmbeddedValue, Opcode::GetEmbeddedInt32, Opcode::GetEmbeddedNumber, Opcode::PutEmbeddedInt32, Opcode::PutEmbeddedNumber, Opcode::HasOnlyNames, Opcode::ForgetOrigin,
         Opcode::RequireBuiltinModule, Opcode::NativeBinding, Opcode::LinkTimeConstant, Opcode::HasJSType, Opcode::FindsDeclaredMember, Opcode::FindsNoMember, Opcode::IsPlainInstanceOf, Opcode::IsPlainHeirOf, Opcode::IsAsBorn, Opcode::IsAsBornExceptForAddedNames, Opcode::IsPrototypeChainPlain, Opcode::GetInternalField, Opcode::PutInternalField };
 }
 
@@ -83,6 +83,7 @@ void StraightEmitter::generateRuntimeIntrinsic(const BodyValue& value)
     case Opcode::IsAsBorn:
     case Opcode::IsAsBornExceptForAddedNames:
     case Opcode::IsPrototypeChainPlain:
+    case Opcode::HasOnlyNames:
         jit().move(CCallHelpers::TrustedImm32(JSValue::ValueFalse), takeResultRegister());
         define(value);
         return;

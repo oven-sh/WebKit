@@ -319,7 +319,7 @@ void BodyVerifier::verifyRuleOfOpcode(const BodyBlock& block, uint32_t indexInBl
     case Opcode::IsPristineArray: case Opcode::ArrayStorageKind: case Opcode::HasContiguousIndex: case Opcode::GetContiguousIndex: case Opcode::GetDoubleIndex:
     case Opcode::PutContiguousIndex: case Opcode::PutDoubleIndex: case Opcode::GetOwnContiguousIndex: case Opcode::GetOwnDoubleIndex: case Opcode::GetOwnInt32Index:
     case Opcode::PutOwnContiguousIndex: case Opcode::PutOwnDoubleIndex: case Opcode::PutOwnInt32Index:
-    case Opcode::DeclareExactLayout: case Opcode::FindEmbeddedValue: case Opcode::ClaimEmbeddedValue: case Opcode::ForgetOrigin:
+    case Opcode::DeclareExactLayout: case Opcode::FindEmbeddedValue: case Opcode::ClaimEmbeddedValue: case Opcode::HasOnlyNames: case Opcode::ForgetOrigin:
     case Opcode::GetEmbeddedInt32: case Opcode::GetEmbeddedNumber: case Opcode::PutEmbeddedInt32: case Opcode::PutEmbeddedNumber:
     case Opcode::NewContiguousArray: case Opcode::SortKeyArray: case Opcode::NewArrayLike:
     case Opcode::TryPutByValDirect: case Opcode::TryPutIndex: case Opcode::TryCopyFilledElements: case Opcode::TryPutElements: case Opcode::SortNumbers: case Opcode::SortByKeys: case Opcode::TryFillNewArray:

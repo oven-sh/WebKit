@@ -30,7 +30,7 @@ enum UserDiagnosticKind (severity: DiagnosticSeverity, stage: Stage, code: UInt3
     WasmDisabledInBuild(Warning, BuildImage, 100058, "the WebAssembly module can't run: this build of Bun has no WebAssembly")
     UnmatchedOrderFiles(Warning, BuildImage, 100058, "--aot-order: the program has none of the functions that the order files list. Nothing is placed by them")
     StaleLayoutProfile(Warning, AnalyzeFlow, 100058, "--aot-order: a layout profile was recorded from another program, or before this one changed. It has no effect")
-    ExactLayoutNotKept(Warning, PlanSlots, 100058, "objects of this Exact type are stored like any others, or keep a Value as an object of its own. That happens if a generator function creates them, or if one would take more than 1008 bytes")
+    ExactLayoutNotKept(Warning, PlanSlots, 100058, "objects of this Exact type are stored like any others, or keep a Value as an object of its own. That happens, for example, if one would take more than 1008 bytes")
 }
 
 enum InternalErrorKind (stage: Stage, message: Text) {

@@ -164,6 +164,9 @@ private:
 
     enum StringifyResult { StringifyFailed, StringifySucceeded, StringifyFailedDueToUndefinedOrSymbolValue };
     StringifyResult appendStringifiedValue(StringBuilder&, JSValue, const Holder&, const PropertyNameForFunctionCall&);
+#if ENABLE(AOT)
+    void appendEmbeddedValue(StringBuilder&, AOT::ReaderOfEmbeddedValue&);
+#endif
 
     bool willIndent() const;
     void indent();
@@ -575,6 +578,33 @@ static ALWAYS_INLINE std::optional<AOT::ReaderOfEmbeddedValue> findEmbeddedValue
         return std::nullopt;
     return embedded;
 }
+
+void Stringifier::appendEmbeddedValue(StringBuilder& builder, AOT::ReaderOfEmbeddedValue& reader)
+{
+    if (JSValue leaf = reader.tryReadLeaf()) {
+        if (leaf.isInt32())
+            builder.append(leaf.asInt32());
+        else if (leaf.isBoolean())
+            builder.append(leaf.isTrue() ? "true"_s : "false"_s);
+        else if (std::isfinite(leaf.asDouble()))
+            builder.append(leaf.asDouble());
+        else
+            builder.append("null"_s);
+        return;
+    }
+    bool isTuple = reader.enter() == AOT::ReaderOfEmbeddedValue::Kind::Tuple;
+    indent();
+    for (char separator = isTuple ? '[' : '{'; !reader.tryLeave(); separator = ',') {
+        builder.append(separator);
+        startNewLine(builder);
+        if (!isTuple)
+            builder.append('"', reader.readName(), willIndent() ? "\": "_s : "\":"_s);
+        appendEmbeddedValue(builder, reader);
+    }
+    unindent();
+    startNewLine(builder);
+    builder.append(isTuple ? ']' : '}');
+}
 #endif
 
 bool Stringifier::Holder::appendNextProperty(Stringifier& stringifier, StringBuilder& builder)
@@ -678,8 +708,17 @@ bool Stringifier::Holder::appendNextProperty(Stringifier& stringifier, StringBui
             auto currentFields = AOT::PropertyWalk::fieldsInKeyOrder(m_object);
             if (currentFields && currentFields->data() == m_initialFields.data()) [[likely]] {
                 bool hasReplacer = stringifier.isCallableReplacer() || stringifier.m_usingArrayReplacer;
-                auto embedded = hasReplacer ? std::nullopt : findEmbeddedValueWithoutToJSON(vm, *m_object, field);
-                value = embedded ? embedded->createValue() : AOT::PropertyWalk::readListedField(m_object, field);
+                if (auto embedded = hasReplacer ? std::nullopt : findEmbeddedValueWithoutToJSON(vm, *m_object, field)) [[unlikely]] {
+                    if (builder[builder.length() - 1] != '{')
+                        builder.append(',');
+                    stringifier.startNewLine(builder);
+                    builder.append(keyAsWritten);
+                    if (stringifier.willIndent())
+                        builder.append(' ');
+                    stringifier.appendEmbeddedValue(builder, *embedded);
+                    return true;
+                }
+                value = AOT::PropertyWalk::readListedField(m_object, field);
             }
             if (!value) [[unlikely]] {
                 value = m_object->get(globalObject, propertyName);

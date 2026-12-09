@@ -24,6 +24,7 @@
 #include "AOTPendingStars.h"
 #include "AOTProgramStatics.h"
 #include "AOTPropertyCachesKeys.h"
+#include "AOTPropertyWalk.h"
 #include "AOTRuntimeFunctions.h"
 #include "AOTRuntimeHooks.h"
 #include "AOTSchemaEnums.h"
@@ -682,6 +683,35 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTTryCreateEmbeddedValue, size_t, (I
     didChangeOwnProperties(vm, *object, VM::StructureChainIntegrityEvent::Add, name);
     object->didCreateField(*instance->state, field);
     return true;
+}
+
+// Whether a copy that a spread has just made has these keys, in this order, and no others. The names have commas between them.
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTHasOnlyNames, size_t, (Instance* instance, JSCell* cell, uint32_t key))
+{
+    constexpr Entry entry = Entry::operationAOTHasOnlyNames;
+    AOT_OPERATION_BEGIN(instance, entry);
+    auto* object = cellArgument<JSObject>(cell, entry);
+    auto names = StringView(*identifierAt(instance, key).impl()).split(',');
+    auto next = names.begin();
+    bool matches = true;
+    auto take = [&](UniquedStringImpl* name) {
+        matches = next != names.end() && !name->isSymbol() && *next == StringView(*name);
+        if (matches)
+            ++next;
+        return matches;
+    };
+    if (PropertyWalk::isCompiledObject(object)) {
+        auto result = PropertyWalk::forEachOwnProperty(vm, object, PropertyWalk::Filter::StringsAndSymbols, scopedLambda<IterationStatus(const PropertyWalk::OwnProperty&)>([&](const PropertyWalk::OwnProperty& property) {
+            return take(property.name) ? IterationStatus::Continue : IterationStatus::Done;
+        }));
+        return result == PropertyWalk::Result::Completed && next == names.end();
+    }
+    if (object->type() != FinalObjectType || hasIndexedProperties(object->indexingType()))
+        return false;
+    object->structure()->forEachProperty(vm, [&](const PropertyTableEntry& property) {
+        return take(property.key());
+    });
+    return matches && next == names.end();
 }
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTTryFinishBirth, void, (Instance* instance, JSCell* cell))

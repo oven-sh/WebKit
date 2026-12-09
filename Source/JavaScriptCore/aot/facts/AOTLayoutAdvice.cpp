@@ -235,14 +235,9 @@ TypeID LayoutAdvice::typeOfSlotFor(TypeArena& types, OptionSet<ObservedValue> va
     return { };
 }
 
-// The body that resumes a generator has only the straight form, which cannot make every layout (codegen/AOTStraightAllocations.cpp).
-static BitVector findLayoutsLeftWithoutAdvice(const Program& program, const BodyIndexTable& bodies)
+static BitVector findLayoutsMadeByGeneratorsForAdvice(const Program& program, const BodyIndexTable& bodies)
 {
     BitVector result;
-    for (uint32_t index = 0; index < program.layouts.size(); ++index) {
-        if (program.layouts[index].builtinLayout)
-            result.set(index);
-    }
     for (uint32_t index = 0; index < program.functions.size(); ++index) {
         const Function& function = program.at(FunctionID(index));
         const BodyIndex* body = function.has(FunctionFlags::IsGenerator) && !function.has(FunctionFlags::IsAsync) ? bodies.find(FunctionID(index)) : nullptr;
@@ -285,7 +280,18 @@ LayoutAdvice::LayoutAdvice(const Program& program, const BodyIndexTable& bodies,
             groups.unite(first.index(), member.index());
         });
     }
-    BitVector layoutsWithoutAdvice = findLayoutsLeftWithoutAdvice(program, bodies);
+    // The body that resumes a generator has only the straight form, which cannot make every layout (codegen/AOTStraightAllocations.cpp).
+    BitVector layoutsWithoutAdvice = findLayoutsMadeByGeneratorsForAdvice(program, bodies);
+    for (const ObservedLayout& observed : held.observed.layouts) {
+        if (!observed.isExact || !layoutsWithoutAdvice.get(observed.layout.index()))
+            continue;
+        layoutsWithoutAdvice.clear(observed.layout.index());
+        m_layoutsThatMayBeBornEmpty.set(observed.layout.index());
+    }
+    for (uint32_t index = 0; index < numberOfLayouts; ++index) {
+        if (program.layouts[index].builtinLayout)
+            layoutsWithoutAdvice.set(index);
+    }
     m_groupOfLayout = Vector<uint32_t>(numberOfLayouts, [&](size_t index) {
         return layoutsWithoutAdvice.get(index) ? numberOfLayouts : groups.representativeOf(static_cast<uint32_t>(index));
     });
