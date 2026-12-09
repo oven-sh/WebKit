@@ -1548,6 +1548,15 @@ private:
     Operand* m_definitionTaken { nullptr };
     EmittersMade m_emitters;
     unsigned m_initializationDepth { 0 };
+    struct DeclaredAccesses {
+        LocationMasks reads;
+        LocationMasks writes;
+        bool mayCollect;
+        bool mayConvertCells;
+        Machine::HeapSet heapsRead;
+        Machine::HeapSet heapsWritten;
+    };
+    Vector<DeclaredAccesses> m_declaredAccesses;
     bool m_owesFenceBehindStores { false };
     bool m_isPassingHandlerArguments { false };
     bool m_isAheadOfWhatMayThrow { false };

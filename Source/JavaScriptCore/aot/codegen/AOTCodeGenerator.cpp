@@ -6975,7 +6975,15 @@ void CodeGenerator::declareAccessesSlow(const OperationContext& context)
         return;
     }
 
-    Effects effects = effectsOf(context);
+    const Effects& effects = effectsOf(context);
+    bool mayConvertCells = AOTHeaps::mayConvertCells(effects);
+    for (const DeclaredAccesses& known : m_declaredAccesses) {
+        if (known.reads == effects.reads && known.writes == effects.writes && known.mayCollect == effects.mayCollect && known.mayConvertCells == mayConvertCells) {
+            m_out.setDeclaredAccesses(known.heapsRead, known.heapsWritten);
+            return;
+        }
+    }
+
     HeapList reads;
     HeapList writes;
     heaps().appendHeaps(effects.reads, reads);
@@ -6983,9 +6991,13 @@ void CodeGenerator::declareAccessesSlow(const OperationContext& context)
     heaps().appendHeapsOfConvertedCells(reads);
     if (effects.mayCollect)
         heaps().appendHeapsWrittenByCollection(writes);
-    if (AOTHeaps::mayConvertCells(effects))
+    if (mayConvertCells)
         heaps().appendHeapsOfConvertedCells(writes);
-    m_out.setDeclaredAccesses(m_proc.heapSet(reads.span()), m_proc.heapSet(writes.span()));
+    static constexpr size_t maxDeclaredAccesses = 32;
+    if (m_declaredAccesses.size() == maxDeclaredAccesses)
+        m_declaredAccesses.shrink(0);
+    m_declaredAccesses.append({ effects.reads, effects.writes, effects.mayCollect, mayConvertCells, m_proc.heapSet(reads.span()), m_proc.heapSet(writes.span()) });
+    m_out.setDeclaredAccesses(m_declaredAccesses.last().heapsRead, m_declaredAccesses.last().heapsWritten);
 }
 
 LBasicBlock CodeGenerator::blockFor(BlockID id) const
