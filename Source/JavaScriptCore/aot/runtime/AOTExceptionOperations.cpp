@@ -636,6 +636,9 @@ static bool isKnownToSayLessOfSecondDigest(uint32_t operationAndCalleeRows, uint
         std::initializer_list<Lane> lanes;
     };
     static const Row rows[] = {
+        { "stub:AllocateCell"_s, { Lane::Structure } },
+        { "stub:AllocateInstance"_s, { Lane::Structure } },
+        { "runtime:operationAOTSetConstructPrototype"_s, { Lane::Structure } },
         { "runtime:operationAOTObjectCreate"_s, { Lane::NamedProperties } },
         { "built-in:Object.create"_s, { Lane::NamedProperties } },
         { "stub:BuiltinCell"_s, { Lane::Structure, Lane::NamedProperties } },
