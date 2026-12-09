@@ -1142,7 +1142,10 @@ void Interpreter::getStackTrace(JSCell* owner, Vector<StackFrame>& results, size
 #if USE(BUN_JSC_ADDITIONS)
         // CaptureAsyncStackTrace of V8.
         constexpr unsigned maxPromisesToFollow = 256;
-        auto appendCombinator = [&](JSPromise* result, InternalMicrotask task, double index) {
+        auto appendCombinator = [&](JSPromise* result, InternalMicrotask task, JSPromiseCombinatorsGlobalContext* globalContext, double index) {
+            // A keyed combinator has a key in front of each value.
+            if (globalContext->mode() == PromiseCombinatorMode::Keyed)
+                index = (index - 1) / 2;
             unsigned combinator = static_cast<unsigned>(task) - static_cast<unsigned>(InternalMicrotask::PromiseAllResolveJob);
             results.append(StackFrame(vm, owner, result));
             results.last().setThisValue(vm, owner, jsNumber(index * 4 + combinator));
@@ -1166,7 +1169,7 @@ void Interpreter::getStackTrace(JSCell* owner, Vector<StackFrame>& results, size
                     auto* globalContext = dynamicDowncast<JSPromiseCombinatorsGlobalContext>(cell);
                     next = globalContext ? promiseSettledBy(vm, globalContext->promise()) : nullptr;
                     if (next && context.isNumber())
-                        appendCombinator(next, task, context.asNumber());
+                        appendCombinator(next, task, globalContext, context.asNumber());
                 } else if (auto* finallyContext = context ? dynamicDowncast<JSSlimPromiseReaction>(context) : nullptr)
                     next = promiseSettledBy(vm, finallyContext->promise());
                 else if (auto* handler = context ? dynamicDowncast<JSFunctionWithFields>(context) : nullptr) {
@@ -1176,7 +1179,7 @@ void Interpreter::getStackTrace(JSCell* owner, Vector<StackFrame>& results, size
                         auto function = handler->nativeFunction();
                         bool isAll = function == toTagged(promiseAllFulfillFunction) || function == toTagged(promiseAllSlowFulfillFunction);
                         if (next)
-                            appendCombinator(next, isAll ? InternalMicrotask::PromiseAllResolveJob : InternalMicrotask::PromiseAllSettledResolveJob, element->index());
+                            appendCombinator(next, isAll ? InternalMicrotask::PromiseAllResolveJob : InternalMicrotask::PromiseAllSettledResolveJob, element->globalContext(), element->index());
                     } else
                         next = promiseSettledBy(vm, handler);
                 } else {
