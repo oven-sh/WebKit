@@ -1085,6 +1085,7 @@ bool Walker::walkLastWalksOfLoopsAlone(Walker& first)
     m_summariesRevisitedForCheck = WTF::move(first.m_summariesRevisitedForCheck);
     m_summariesAtLastBuildVisit = WTF::move(first.m_summariesAtLastBuildVisit);
     m_unguardedSumLoops = WTF::move(first.m_unguardedSumLoops);
+    m_readerLoopSummaries = WTF::move(first.m_readerLoopSummaries);
     m_rowsWhoseKeysAreReadOffLook = WTF::move(first.m_rowsWhoseKeysAreReadOffLook);
     m_loopsIgnoringNameGuesses = WTF::move(first.m_loopsIgnoringNameGuesses);
     m_loopsKeepingNameGuesses = WTF::move(first.m_loopsKeepingNameGuesses);
