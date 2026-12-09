@@ -4632,6 +4632,8 @@ bool callDelegate(Walker& walker, const BodyValue& call)
     Reference callee = walker.referenceOf(written.calleeOperand());
     if (opened.iteratorKind() != IteratorKind::Sync || !opened.isDelegating() || index.blockOf(open) != index.blockOf(call.id()) || !callee || !callee.isValue() || !engineAnswersForGenerators(walker))
         return false;
+    if (open.index() != call.id().index() + 1)
+        return false;
     if (open.index() - index.block(index.blockOf(open)).firstValue().index() >= walker.endOfStretchBeingWalked())
         return false;
     WayOfIteration way = findWayOfIteration(index, open);
