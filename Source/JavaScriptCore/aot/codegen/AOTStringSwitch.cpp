@@ -306,10 +306,8 @@ private:
         if (!table)
             return false;
         Vector<SwitchTarget, 8> targets;
-        for (const SwitchCase* switchCase : cases) {
-            m_strings.recordInlined(switchCase->string);
+        for (const SwitchCase* switchCase : cases)
             targets.append(SwitchTarget { static_cast<int64_t>(targets.size()), switchCase->target });
-        }
         bool isString = m_comparesNamesFirst || (!(type.primitives & ~Primitive::AnyString) && !type.hasObjects());
         LValue operand = subject.value();
         if (m_comparesNamesFirst) {
@@ -429,8 +427,6 @@ private:
         auto wordOf = [&](const SwitchCase& switchCase) -> uint64_t {
             return littleEndianWordAt(bytesOf(switchCase.text, is8Bit).span(), word->offset, word->width);
         };
-        for (const SwitchCase* switchCase : group)
-            m_strings.recordInlined(switchCase->string);
         Integer loaded = zeroExtended(loadWord(view, *word));
         ensureStillAliveHere(view.owner);
 

@@ -154,7 +154,6 @@ void StringBuilderEmitter::generateStackStringBuilderEqualsLiteral(const ValueCo
         fail(value, InternalErrorKind::OperandTypeMismatch);
         return;
     }
-    strings.recordInlined(value->literal());
     Vector<Latin1Character, StackStringBuilder::capacity> latin1Characters;
     for (unsigned position = 0; position < text.length(); ++position)
         latin1Characters.append(static_cast<Latin1Character>(text[position]));

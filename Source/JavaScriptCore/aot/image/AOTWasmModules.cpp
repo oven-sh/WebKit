@@ -704,8 +704,7 @@ static std::expected<std::unique_ptr<PendingWasmModule>, Wasm::ImageDeclineReaso
     if (source.size() > Wasm::maxModuleSize)
         return makeUnexpected(Wasm::ImageDeclineReason::InvalidModule);
     Ref<Wasm::IPIntPlan> plan = adoptRef(*new Wasm::IPIntPlan(vm, Vector<uint8_t>(source), Wasm::CompilerMode::Validation, Wasm::Plan::dontFinalize(), Wasm::IPIntPlan::UsesCodeInImage::No));
-    Wasm::ensureWorklist().enqueue(plan.get());
-    plan->waitForCompletion();
+    Wasm::Module::completeSync(plan.get());
     if (plan->failed())
         return makeUnexpected(Wasm::ImageDeclineReason::InvalidModule);
     Ref<Wasm::Module> validated = Wasm::Module::create(plan.get());
