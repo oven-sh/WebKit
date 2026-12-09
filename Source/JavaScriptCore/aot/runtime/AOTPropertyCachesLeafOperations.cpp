@@ -335,8 +335,11 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTReadRunningNoCode, EncodedJSValue,
     }
     StructuralRead read = readGeneric(object, uid);
     PropertyCaches& caches = *instance->state->propertyCaches;
-    if (read.value && read.presence == LeafPresence::Own && object->type() == FinalObjectType && caches.shouldFile(object->structureID(), uid, SlotAccess::Read))
+    if (read.value && read.presence == LeafPresence::Own && object->type() == FinalObjectType && caches.shouldFile(object->structureID(), uid, SlotAccess::Read)) {
+        if (Structure* structure = object->structure(); structure->isDictionary() && !structure->isUncacheableDictionary())
+            flattenOnce(vm, object);
         caches.fileOwnPlainValueUnlessFiled(object, key);
+    }
     return JSValue::encode(read.value);
 }
 
