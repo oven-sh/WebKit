@@ -1,0 +1,102 @@
+# useIteratorIncludes=0 and useIteratorJoin=0 each take a method of Iterator.prototype away, and the row of each says that a realm may lack it:
+# compiled code reads the method where the realm has it, and reads undefined where it has not, as the source does under the option.
+# -- source: main.js
+# const first = [1, 2, 3].values();
+# try { print("includes", typeof first.includes, first.includes(2)); } catch (error) { print("includes", error.constructor.name); }
+# const second = [1, 2, 3].values();
+# try { print("join", typeof second.join, second.join("-")); } catch (error) { print("join", error.constructor.name); }
+# -- end of source
+# RUN(WITH): run-in-shell
+# WITH: includes function true
+# WITH-NEXT: join function 1-2-3
+# WITH-NEXT: exited with 0
+# WITH-NEXT: the source prints the same
+# RUN(INCLUDES): run-in-shell --useIteratorIncludes=0
+# INCLUDES: includes TypeError
+# INCLUDES-NEXT: join function 1-2-3
+# INCLUDES-NEXT: exited with 0
+# INCLUDES-NEXT: the source prints the same
+# RUN(JOIN): run-in-shell --useIteratorJoin=0
+# JOIN: includes function true
+# JOIN-NEXT: join TypeError
+# JOIN-NEXT: exited with 0
+# JOIN-NEXT: the source prints the same
+
+module m0 path="main.js" displayPath="main.js" body=f0 namespaceLayout=L(m0)
+module m1 path="/$bun/js/engine/ArrayIteratorPrototype.ts" displayPath="/$bun/js/engine/ArrayIteratorPrototype.ts" flags=[IsLibrary] namespaceLayout=L(m1)
+entry module=m0
+data d0 root=Array{contents=anything elements=[Number{value=1}, Number{value=2}, Number{value=3}]} module=m0
+data d1 root=Array{contents=anything elements=[Number{value=1}, Number{value=2}, Number{value=3}]} module=m0
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = Data data=d0 @14
+    v1 = PropGet v0 key="values" @14
+    v2 = Call v1, v0 calleeKey="values" calleeName="values" @24
+    Jump -> next b1() @34
+  b1() handler=b2():
+    v3 = Builtin builtin=GlobalThis @40
+    v4 = PropGet v3 key="print" [isFreeName] @40
+    v5 = String string="includes" @46
+    v6 = PropGet v2 key="includes" @65
+    v7 = TypeOf v6 @58
+    v8 = PropGet v2 key="includes" @81
+    v9 = Integer integer=2 @96
+    v10 = Call v8, v2, v9 calleeKey="includes" calleeName="first.includes" @87
+    v11 = Call v4, -, v5, v7, v10 calleeName="print" @40
+    Jump -> next b3() @40
+  b2() role=CatchHandler:
+    v12 = CatchValue @117
+    v13 = Builtin builtin=GlobalThis @119
+    v14 = PropGet v13 key="print" [isFreeName] @119
+    v15 = String string="includes" @125
+    v16 = PropGet v12 key="constructor" @137
+    v17 = PropGet v16 key="name" @143
+    v18 = Call v14, -, v15, v17 calleeName="print" @119
+    Jump -> next b3() @119
+  b3():
+    v19 = Data data=d1 @179
+    v20 = PropGet v19 key="values" @179
+    v21 = Call v20, v19 calleeKey="values" calleeName="values" @189
+    Jump -> next b4() @199
+  b4() handler=b5():
+    v22 = Builtin builtin=GlobalThis @205
+    v23 = PropGet v22 key="print" [isFreeName] @205
+    v24 = String string="join" @211
+    v25 = PropGet v21 key="join" @226
+    v26 = TypeOf v25 @219
+    v27 = PropGet v21 key="join" @239
+    v28 = String string="-" @251
+    v29 = Call v27, v21, v28 calleeKey="join" calleeName="second.join" @246
+    v30 = Call v23, -, v24, v26, v29 calleeName="print" @205
+    Jump -> next b6() @205
+  b5() role=CatchHandler:
+    v31 = CatchValue @274
+    v32 = Builtin builtin=GlobalThis @276
+    v33 = PropGet v32 key="print" [isFreeName] @276
+    v34 = String string="join" @282
+    v35 = PropGet v31 key="constructor" @290
+    v36 = PropGet v35 key="name" @296
+    v37 = Call v33, -, v34, v36 calleeName="print" @276
+    Jump -> next b6() @276
+  b6():
+    v38 = Undefined @276
+    Return v38 @276
+}
+function f1 name="next" module=m1 position=25 kind=Method role=Library flags=[HasThis, IsChecked, IsHiddenInStackTraces, HasExplicitName] enclosingRuntimeFunction=ArrayIteratorPrototypeNext thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame] {
+  b0(v0: anything):
+    v1 = HasJSType v0 first=5 last=5 @78
+    v2 = ToBoolean v1 @78
+    Branch v2 -> taken b1(| 0), notTaken b2(| 0) @78
+  b1(v3):
+    v4 = Convert v0 declared={type=object flags=[IsFromCompiler, IsClaim]} @229
+    v5 = StepArrayIterator v4 @229
+    v6 = ResultAt v5 index=1 @286
+    v7 = ResultAt v5 @334
+    v8 = Convert v7 declared={type=boolean flags=[IsFromCompiler, IsClaim]} @266
+    v9 = CreateIteratorResult v6, v8 @266
+    Return v9 @266
+  b2(v10):
+    v11 = ThrowNewError errorKind=TypeError message="%ArrayIteratorPrototype%.next requires that |this| be an Array Iterator instance" @110
+    Unreachable @110
+}
+runtimefunction id=ArrayIteratorPrototypeNext function=f1 visibility=Private

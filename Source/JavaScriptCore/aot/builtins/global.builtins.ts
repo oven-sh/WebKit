@@ -100,6 +100,8 @@ export default b.declarations(
     "Iterator.zip",
     "Iterator.zipKeyed",
     "Iterator.prototype.chunks",
+    "Iterator.prototype.includes",
+    "Iterator.prototype.join",
     "Iterator.prototype.windows",
     "WebAssembly.promising",
     "WebAssembly.Suspending",
