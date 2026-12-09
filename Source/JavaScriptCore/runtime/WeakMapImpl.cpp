@@ -56,7 +56,8 @@ void WeakMapImpl<WeakMapBucket>::visitChildrenImpl(JSCell* cell, Visitor& visito
     // table: it is new, or the collection is a full one, which counts from zero.
     if constexpr (std::is_same_v<Visitor, SlotVisitor>) {
         if (visitor.isFirstVisit())
-            thisObject->m_capacityCountedByHeap = 0;
+            thisObject->m_logOfCapacityCountedByHeap = 0;
+        thisObject->m_wasVisitedInThisCollection = true;
     }
 }
 
@@ -91,6 +92,10 @@ ALWAYS_INLINE void WeakMapImpl<BucketType>::visitOutputConstraints(JSCell* cell,
     static_assert(std::is_same<BucketType, WeakMapBucket<WeakMapBucketDataKeyValue>>::value);
 
     auto* thisObject = uncheckedDowncast<WeakMapImpl>(cell);
+    if constexpr (std::is_same_v<Visitor, SlotVisitor>) {
+        if (!thisObject->m_wasVisitedInThisCollection)
+            return;
+    }
     auto* buffer = thisObject->buffer();
     for (uint32_t index = 0; index < thisObject->m_capacity; ++index) {
         auto* bucket = buffer + index;

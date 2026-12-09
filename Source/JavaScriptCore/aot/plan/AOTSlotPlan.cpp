@@ -493,7 +493,7 @@ static std::optional<FieldReference> findFieldAboveForSlotPlan(const Program& pr
     return above;
 }
 
-static bool mayLieOutOfLineThoughListedInSlotPlan(const Program& program, const LinkTables& held, const BitVector& layoutsWithLayoutsBelow, FieldReference reference)
+static bool mayLieOutOfLineThoughListedInSlotPlan(const Program& program, const LinkTables& held, const BitVector& layoutsWithLayoutsBelow, FieldReference reference, bool hasManyUndefinedAtBirth)
 {
     if (!held.field(reference).isLeftUndefinedByMakers && !held.field(reference).isGivenByNoMaker)
         return false;
@@ -519,7 +519,17 @@ static bool mayLieOutOfLineThoughListedInSlotPlan(const Program& program, const 
             return false;
         isWritten = true;
     }
-    return isWritten || !field.flags.contains(FieldFlags::IsRequired);
+    return isWritten || !field.flags.contains(FieldFlags::IsRequired) || (hasManyUndefinedAtBirth && held.field(reference).isLeftUndefinedByMakers);
+}
+
+// No type says which fields of JavaScript are optional. A constructor that sets many to undefined does so to give all objects one shape.
+static bool hasManyUndefinedAtBirthInSlotPlan(const Program& program, const LinkTables& held, const BitVector& layoutsWithLayoutsBelow, LayoutID id)
+{
+    constexpr size_t minUndefinedFields = 6;
+    size_t count = 0;
+    for (uint32_t field = 0; field < program.at(id).fields.size(); ++field)
+        count += held.field({ id, field }).isLeftUndefinedByMakers && mayLieOutOfLineThoughListedInSlotPlan(program, held, layoutsWithLayoutsBelow, { id, field }, true);
+    return count >= minUndefinedFields;
 }
 
 enum class HiddenWordUse : uint8_t { Never, Unseen, Seen };
@@ -581,8 +591,9 @@ static BitVector findLayoutsWithHiddenWordsForSlotPlan(const Program& program, c
     BitVector layoutsWithoutSublayouts(numberOfLayouts);
     auto isSmallerWithoutHiddenWord = [&](uint32_t index) {
         uint64_t numberOfFields = program.layouts[index].fields.size();
+        bool hasManyUndefinedAtBirth = hasManyUndefinedAtBirthInSlotPlan(program, held, layoutsWithoutSublayouts, LayoutID(index));
         for (uint32_t field = 0; field < numberOfFields; ++field) {
-            if (mayLieOutOfLineThoughListedInSlotPlan(program, held, layoutsWithoutSublayouts, { LayoutID(index), field }))
+            if (mayLieOutOfLineThoughListedInSlotPlan(program, held, layoutsWithoutSublayouts, { LayoutID(index), field }, hasManyUndefinedAtBirth))
                 return false;
         }
         return numberOfFields && cellSizes.cellSizeFor(offsetOfFirstField + numberOfFields * bytesPerSlotInSlotPlan) < cellSizes.cellSizeFor(offsetOfFirstField + (numberOfFields + 1) * bytesPerSlotInSlotPlan);
@@ -713,8 +724,9 @@ static void chooseListedFieldsOutOfLineForSlotPlan(const Program& program, const
             continue;
         if (FunctionID maker = held.layouts[index].onlyFunctionThatMakesObjects; maker && program.at(maker).isModuleBody())
             continue;
+        bool hasManyUndefinedAtBirth = hasManyUndefinedAtBirthInSlotPlan(program, held, layoutsWithLayoutsBelow, LayoutID(index));
         for (uint32_t field = 0; field < program.layouts[index].fields.size(); ++field) {
-            if (!mayLieOutOfLineThoughListedInSlotPlan(program, held, layoutsWithLayoutsBelow, { LayoutID(index), field }))
+            if (!mayLieOutOfLineThoughListedInSlotPlan(program, held, layoutsWithLayoutsBelow, { LayoutID(index), field }, hasManyUndefinedAtBirth))
                 continue;
             result.granulesOfListedFields[result.rowOf({ LayoutID(index), field })] = PlacesOfFieldsInSlotPlan::granuleNotChosen;
             if (held.field({ LayoutID(index), field }).isGivenByNoMaker)

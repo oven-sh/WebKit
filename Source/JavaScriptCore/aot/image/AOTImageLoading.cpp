@@ -12,6 +12,7 @@
 #include "AOTLoadedObject.h"
 #include "AOTRuntimeReporter.h"
 #include "Options.h"
+#include "ResidentPages.h"
 #include "WasmCodeInImage.h"
 #include <wtf/AccessibleAddress.h>
 #include <wtf/CryptographicallyRandomNumber.h>
@@ -721,6 +722,7 @@ Wire::ImageVerdict useImage(std::span<const uint8_t> bytes, std::optional<ImageF
     const void* code = mapCodeOfImage(bytes, file, positionInFile, header, refusal);
     if (!code)
         return refusal;
+    ResidentPages::setCodeOfProgram(unsafeMakeSpan(static_cast<const uint8_t*>(code), header.executableSize));
     std::unique_ptr<Image> image = Image::create(bytes, static_cast<const uint8_t*>(code));
 #if OS(LINUX) || OS(FREEBSD)
     if (file)

@@ -480,7 +480,7 @@ private:
         ASSERT(!(capacity & (capacity - 1)));
 
         if (m_buffer == emptyBuffer())
-            m_capacityCountedByHeap = 0;
+            m_logOfCapacityCountedByHeap = 0;
         if (capacity == initialCapacity) {
             ASSERT(m_buffer != inlineBuffer());
             WeakMapBufferType* buffer = inlineBuffer();
@@ -509,7 +509,10 @@ private:
     uint32_t m_keyCount { 0 };
     uint32_t m_deleteCount { 0 };
     // The capacity of the buffer outside the cell that the heap's count of extra memory holds. JIT-inlined allocation leaves it uninitialized: the first buffer sets it.
-    uint32_t m_capacityCountedByHeap { 0 };
+    uint8_t m_logOfCapacityCountedByHeap { 0 }; // Zero for none.
+    // Every store of a cell has a write barrier, so a table that an eden collection does not visit holds only old keys and values.
+    // JIT-inlined allocation leaves it uninitialized: a new table is visited if it is live.
+    uint8_t m_wasVisitedInThisCollection { false };
     // Left uninitialized: JIT-inlined allocation does not run the constructor, and the storage is
     // only read once makeAndSetNewBuffer() has cleared it and pointed m_buffer at it.
     alignas(WeakMapBucketType) std::byte m_inlineStorage[initialCapacity * sizeof(WeakMapBucketType)];

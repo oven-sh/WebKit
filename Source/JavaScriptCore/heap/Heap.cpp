@@ -41,6 +41,7 @@
 #include "EvalExecutable.h"
 #include "Exception.h"
 #include "FastMallocAlignedMemoryAllocator.h"
+#include "FootprintController.h"
 #include "FullGCActivityCallback.h"
 #include "FunctionExecutableInlines.h"
 #include "GCActivityCallback.h"
@@ -321,6 +322,7 @@ Heap::Heap(VM& vm, HeapType heapType)
     , m_fullActivityCallback(FullGCActivityCallback::tryCreate(*this))
     , m_edenActivityCallback(EdenGCActivityCallback::tryCreate(*this))
     , m_sweeper(adoptRef(*new IncrementalSweeper(this)))
+    , m_footprintController(Options::useFootprintController() ? RefPtr { FootprintController::create(*this) } : nullptr)
     , m_stopIfNecessaryTimer(adoptRef(*new StopIfNecessaryTimer(vm)))
 
     // HeapCellTypes
@@ -2020,6 +2022,10 @@ void Heap::collectNow(Synchronousness synchronousness, GCRequest request)
 
 void Heap::collectAsync(GCRequest request)
 {
+#if USE(BUN_JSC_ADDITIONS)
+    if (request.isIdle && m_footprintController && m_footprintController->shouldPutOffFullCollection())
+        request.scope = CollectionScope::Eden;
+#endif
     collect(Async, request);
 }
 
@@ -2058,6 +2064,9 @@ void Heap::stopThePeriphery()
 
     m_worldIsStopped = true;
 
+    if (m_footprintController)
+        m_footprintController->didStopWorld();
+
     if (auto* shadowChicken = vm().shadowChicken())
         shadowChicken->update(vm(), vm().topCallFrame);
 
@@ -2074,6 +2083,9 @@ void Heap::resumeThePeriphery()
     m_objectSpace.resumeAllocating();
 
     m_barriersExecuted = 0;
+
+    if (m_footprintController)
+        m_footprintController->willResumeWorld();
 
     RELEASE_ASSERT(m_worldIsStopped);
     m_worldIsStopped = false;
@@ -2469,6 +2481,9 @@ void Heap::runCollectionEpilogue()
     if (shouldSweepSynchronously())
         sweepSynchronously();
 
+    if (m_footprintController)
+        m_footprintController->didRunEpilogue();
+
     if (Options::logGC()) [[unlikely]] {
         MonotonicTime after = MonotonicTime::now();
         dataLog((after - before).milliseconds(), "ms]\n");
@@ -2520,6 +2535,9 @@ void Heap::willStartCollection(CollectionScope scope)
     if (scope == CollectionScope::Full) {
         m_shouldDoFullCollection = false;
         dataLogIf(Options::logGC(), "FullCollection, ");
+        // The mutator scheduler lets this cycle allocate concurrentGCMaxHeadroom times m_maxEdenSize.
+        if (m_footprintController)
+            m_maxEdenSize = std::max<size_t>(m_maxEdenSize, (totalBytesAllocatedThisCycle() + m_footprintController->headroomOfFullCollection()) / std::max(1.0, Options::concurrentGCMaxHeadroom()));
         m_sizeBeforeLastFullCollect = m_sizeAfterLastCollect + totalBytesAllocatedThisCycle();
         m_extraMemorySize = 0;
         m_deprecatedExtraMemorySize = 0;
@@ -2674,6 +2692,15 @@ void Heap::updateAllocationLimits()
             ASSERT(currentHeapSize >= m_sizeAfterLastFullCollect);
             m_fullActivityCallback->didAllocate(*this, currentHeapSize - m_sizeAfterLastFullCollect);
         }
+    }
+
+    if (m_footprintController) {
+        size_t limit = memoryLimitForGrowth();
+        size_t proportionalGrowth = std::max(minHeapSize(HeapType::Large, limit), proportionalHeapSize(m_sizeAfterLastFullCollect, limit)) - m_sizeAfterLastFullCollect;
+        auto limits = m_footprintController->didCollect(*m_collectionScope, currentHeapSize, proportionalGrowth);
+        m_maxEdenSize = limits.bytesUntilNextCollection;
+        m_maxHeapSize = currentHeapSize + m_maxEdenSize;
+        m_shouldDoFullCollection = limits.nextCollectionIsFull;
     }
 
     m_sizeAfterLastCollect = currentHeapSize;
@@ -3194,6 +3221,8 @@ void Heap::collectIfNecessaryOrDefer(GCDeferralContext* deferralContext)
     else if (isDeferred())
         m_didDeferGCWork = true;
     else {
+        if (m_footprintController && !m_collector->hasPendingGCRequest())
+            m_footprintController->didUseUpEden();
         collectAsync();
         stopIfNecessary(); // This will immediately start the collection if we have the conn.
     }

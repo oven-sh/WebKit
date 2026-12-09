@@ -80,6 +80,7 @@ class ConservativeRoots;
 class GCDeferralContext;
 class EdenGCActivityCallback;
 class FastMallocAlignedMemoryAllocator;
+class FootprintController;
 class FullGCActivityCallback;
 class GCActivityCallback;
 class GCAwareJITStubRoutine;
@@ -424,6 +425,7 @@ public:
     JS_EXPORT_PRIVATE void scheduleOpportunisticFullCollection();
 
     IncrementalSweeper& sweeper() { return m_sweeper.get(); }
+    FootprintController* footprintController() const { return m_footprintController.get(); }
 
     void addObserver(HeapObserver* observer) { m_observers.append(observer); }
     void removeObserver(HeapObserver* observer) { m_observers.removeFirst(observer); }
@@ -777,6 +779,7 @@ private:
     friend class Collector;
     friend class DeferGC;
     friend class DeferGCForAWhile;
+    friend class FootprintController;
     friend class HeapUtil;
     friend class MarkStackMergingConstraint;
     friend class MarkedSpace;
@@ -1066,6 +1069,7 @@ private:
     RefPtr<GCActivityCallback> m_fullActivityCallback;
     RefPtr<GCActivityCallback> m_edenActivityCallback;
     const Ref<IncrementalSweeper> m_sweeper;
+    const RefPtr<FootprintController> m_footprintController;
     const Ref<StopIfNecessaryTimer> m_stopIfNecessaryTimer;
 
     Vector<HeapObserver*> m_observers;

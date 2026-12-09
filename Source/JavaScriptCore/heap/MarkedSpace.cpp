@@ -22,6 +22,7 @@
 #include "MarkedSpace.h"
 
 #include "BlockDirectoryInlines.h"
+#include "FootprintController.h"
 #include "HeapInlines.h"
 #include "IncrementalSweeper.h"
 #include "MarkedBlockInlines.h"
@@ -531,12 +532,18 @@ void MarkedSpace::didFinishIterating()
     m_isIterating = false;
 }
 
+static size_t markCountOf(JSC::Heap& heap, MarkedBlock::Handle& handle)
+{
+    auto* controller = heap.footprintController();
+    return controller ? controller->markCount(handle.block()) : handle.markCount();
+}
+
 size_t MarkedSpace::objectCount()
 {
     size_t result = 0;
     forEachBlock(
         [&] (MarkedBlock::Handle* block) {
-            result += block->markCount();
+            result += markCountOf(heap(), *block);
         });
     for (PreciseAllocation* allocation : m_preciseAllocations) {
         if (allocation->isMarked())
@@ -550,7 +557,7 @@ size_t MarkedSpace::size()
     size_t result = 0;
     forEachBlock(
         [&] (MarkedBlock::Handle* block) {
-            result += block->markCount() * block->cellSize();
+            result += markCountOf(heap(), *block) * block->cellSize();
         });
     for (PreciseAllocation* allocation : m_preciseAllocations) {
         if (allocation->isMarked())

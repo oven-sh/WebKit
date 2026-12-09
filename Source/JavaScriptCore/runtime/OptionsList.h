@@ -310,6 +310,13 @@ bool hasCapacityToUseLargeGigacage();
     v(Unsigned, warmUpMarkedBlockCount, 32, Normal, "how many MarkedBlocks the helper thread keeps ready with their pages already resident; 0 turns it off"_s) \
     v(Unsigned, warmUpMarkedBlockStartAfterBlocks, 64, Normal, "how many MarkedBlocks the process allocates before the helper thread starts; a program that stops before that never creates it"_s) \
     v(Double, warmUpMarkedBlockIdleTimeout, 10, Normal, "seconds without a MarkedBlock request before the helper thread releases its blocks; it shuts down once that time also passes without a buffer prefault request"_s) \
+    v(Bool, useFootprintController, false, Normal, "size eden and the old generation by what collecting them costs. On by default in a compiled program"_s) \
+    v(Double, footprintPrice, 0.2, Normal, "how many percent of its time a program spends to make its footprint one percent smaller"_s) \
+    v(Double, footprintPriceOfSmallHeap, 1, Normal, "footprintPrice for HeapType::Small"_s) \
+    v(Double, heapHibernationDelay, 3, Normal, "seconds of quiet after which a HeapType::Small heap of the main thread gives back all that it can; 0 turns it off"_s) \
+    v(Bool, useHeapCompression, true, Normal, "a hibernating heap compresses its blocks until they are touched (Linux, needs userfaultfd)"_s) \
+    v(Bool, compressHeapAfterEveryCollection, false, Normal, "for testing"_s) \
+    v(Bool, unmapUnusedExecutablePages, true, Normal, "with a HeapType::Small heap on the main thread, keep only the pages of the executable mapped that are in use (Linux)"_s) \
     v(Bool, scribbleFreeCells, false, Normal, nullptr) \
     v(Bool, decommitUnusedMarkedBlockPages, true, Normal, "after sweeping a MarkedBlock, return its interior OS pages that hold no live cell to the OS (only where OS pages are smaller than a MarkedBlock)") \
     v(Bool, evacuateAuxiliaryBlocksAfterEveryFullCollection, false, Normal, "testing: evacuate every Auxiliary block after each full collection, wherever the mutator happens to be, and scribble the old copies"_s) \

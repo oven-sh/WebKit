@@ -27,6 +27,7 @@
 #include "FullGCActivityCallback.h"
 #include <wtf/MemoryPressureHandler.h>
 
+#include "FootprintController.h"
 #include "VM.h"
 
 namespace JSC {
@@ -42,6 +43,11 @@ void FullGCActivityCallback::doCollection(VM& vm)
 {
     JSC::Heap& heap = vm.heap;
     setDidGCRecently(false);
+
+    if (auto* controller = heap.footprintController(); controller && controller->shouldPutOffFullCollection()) {
+        cancel();
+        return;
+    }
 
     heap.collect(m_synchronousness, CollectionScope::Full);
 }

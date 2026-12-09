@@ -824,6 +824,15 @@ static void applyCompiledCodeDefaults()
     // A heap that stays small gains nothing from blocks that a helper thread keeps resident, and pays for them.
     if (!OptionsHelper::wasOverridden(Options::warmUpMarkedBlockStartAfterBlocksID))
         Options::warmUpMarkedBlockStartAfterBlocks() = 4096;
+    // Whoever sizes the heap by hand gets that size.
+    if (!OptionsHelper::wasOverridden(Options::useFootprintControllerID)) {
+        constexpr Options::ID sizes[] = {
+            Options::largeHeapSizeID, Options::mediumHeapSizeID, Options::smallHeapSizeID,
+            Options::largeHeapGrowthFactorID, Options::mediumHeapGrowthFactorID, Options::smallHeapGrowthFactorID,
+            Options::heapGrowthMaxIncreaseID, Options::heapGrowthSteepnessFactorID, Options::minEdenToOldGenerationRatioID,
+        };
+        Options::useFootprintController() = std::ranges::none_of(sizes, OptionsHelper::wasOverridden);
+    }
 }
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN

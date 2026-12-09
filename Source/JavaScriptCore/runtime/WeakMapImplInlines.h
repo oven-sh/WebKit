@@ -108,6 +108,16 @@ ALWAYS_INLINE void WeakMapImpl<WeakMapBucket>::addBucket(VM& vm, JSCell* key, JS
 template<typename WeakMapBucket>
 void WeakMapImpl<WeakMapBucket>::reconcileWeakReferencesAtGCEnd(VM& vm, CollectionScope)
 {
+    if (!std::exchange(m_wasVisitedInThisCollection, false)) {
+        if (ASSERT_ENABLED || Options::verifyGC()) [[unlikely]] {
+            forEach([&](JSCell* key, JSValue value) {
+                RELEASE_ASSERT(vm.heap.isMarked(key) && (!value || !value.isCell() || vm.heap.isMarked(value.asCell())));
+                return IterationState::Continue;
+            });
+        }
+        return;
+    }
+
     auto* buffer = this->buffer();
     for (uint32_t index = 0; index < m_capacity; ++index) {
         auto* bucket = buffer + index;
@@ -126,16 +136,17 @@ void WeakMapImpl<WeakMapBucket>::reconcileWeakReferencesAtGCEnd(VM& vm, Collecti
     if (shouldShrink())
         rehash(RehashMode::RemoveBatching);
 
-    // The heap counts the buffer as it is now that the dead keys went, also of an old table, which no visit came by.
+    // The heap counts the buffer as it is now that the dead keys went, also of an old table.
     // Its count only ever goes up. An eden collection only collects what was allocated since the last collection, and the
     // heap expects its size not to go below what that one left (see Heap::updateAllocationLimits()). So the buffer of an old
     // table that has shrunk since stays counted as it was until the next full collection.
     if (m_buffer == emptyBuffer())
         return;
     uint32_t capacity = hasOutOfLineBuffer() ? m_capacity : 0;
-    if (capacity > m_capacityCountedByHeap) {
-        heap()->reportExtraMemoryVisited(static_cast<size_t>(capacity - m_capacityCountedByHeap) * sizeof(WeakMapBucket));
-        m_capacityCountedByHeap = capacity;
+    uint32_t capacityCountedByHeap = m_logOfCapacityCountedByHeap ? 1u << m_logOfCapacityCountedByHeap : 0;
+    if (capacity > capacityCountedByHeap) {
+        heap()->reportExtraMemoryVisited(static_cast<size_t>(capacity - capacityCountedByHeap) * sizeof(WeakMapBucket));
+        m_logOfCapacityCountedByHeap = std::countr_zero(capacity);
     }
 }
 

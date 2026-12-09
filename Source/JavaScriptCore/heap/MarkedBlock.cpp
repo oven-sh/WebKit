@@ -27,6 +27,7 @@
 #include "MarkedBlock.h"
 
 #include "AlignedMemoryAllocator.h"
+#include "FootprintController.h"
 #include "FreeListInlines.h"
 #include "JSCJSValueInlines.h"
 #include "MarkedBlockInlines.h"
@@ -90,6 +91,8 @@ MarkedBlock::Handle::~Handle()
         if (!(balance % 10))
             dataLog("MarkedBlock Balance: ", balance, "\n");
     }
+    if (auto* controller = heap.footprintController())
+        controller->willFreeBlock(*m_block);
     m_directory->removeBlock(this, BlockDirectory::WillDeleteBlock::Yes);
     recommitPages();
 #if ASAN_ENABLED

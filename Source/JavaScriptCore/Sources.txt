@@ -588,11 +588,13 @@ heap/CollectionScope.cpp
 heap/Collector.cpp
 heap/CollectorPhase.cpp
 heap/CompleteSubspace.cpp
+heap/CompressedBlocks.cpp @no-unify
 heap/ConservativeRoots.cpp
 heap/DeferGC.cpp
 heap/DestructionMode.cpp
 heap/EdenGCActivityCallback.cpp
 heap/FastMallocAlignedMemoryAllocator.cpp
+heap/FootprintController.cpp @no-unify
 heap/FullGCActivityCallback.cpp
 heap/FreeList.cpp
 heap/GCActivityCallback.cpp
@@ -631,6 +633,7 @@ heap/MutatorState.cpp
 heap/PreciseSubspace.cpp
 heap/RememberedSlotSet.cpp @no-unify
 heap/ReservedRangeHeap.cpp @no-unify
+heap/ResidentPages.cpp @no-unify
 heap/RootMarkReason.cpp
 heap/SimpleMarkingConstraint.cpp
 heap/SlotVisitor.cpp
