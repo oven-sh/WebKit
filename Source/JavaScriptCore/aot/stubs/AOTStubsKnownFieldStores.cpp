@@ -423,7 +423,7 @@ void generatePutKnownField(StubAssembler& jit)
         jit.load32(orderWord, scratch);
         goesByName.append(jit.branch32(CCallHelpers::NotEqual, member(OBJECT_OFFSETOF(FieldReturn, orderWord)), scratch));
         goesByName.append(branchIfBarrierIsNeeded(jit, object, scratch));
-        goesByName.append(jit.branch32(CCallHelpers::Equal, scratch, TrustedImm32(frameCellState)));
+        goesByName.append(branchIfOwnerIsInFrame(jit, scratch));
         jit.load16(member(OBJECT_OFFSETOF(FieldReturn, offsetOfExtraPropertiesWord)), extra);
         loadExtraProperties(jit, object, extra, extra, goesByName);
         jit.load32(member(OBJECT_OFFSETOF(FieldReturn, extraPropertiesBefore)), scratch);

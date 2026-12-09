@@ -1186,7 +1186,7 @@ void generatePutValueThatSlotRefuses(StubAssembler& jit)
     jit.load32(orderWord, scratch);
     cannot.append(jit.branch32(CCallHelpers::NotEqual, memberOfExit(OBJECT_OFFSETOF(FieldExit, orderWordBefore)), scratch));
     cannot.append(branchIfBarrierIsNeeded(jit, object, scratch));
-    cannot.append(jit.branch32(CCallHelpers::Equal, scratch, TrustedImm32(frameCellState)));
+    cannot.append(branchIfOwnerIsInFrame(jit, scratch));
     cannot.append(jit.branchTest8(CCallHelpers::Zero, memberOfExit(OBJECT_OFFSETOF(FieldExit, widthOfSlot))));
     cannot.append(jit.branchIfOther(value, scratch));
     jit.load32(memberOfExit(OBJECT_OFFSETOF(FieldExit, offsetOfSlot)), offsetOfSlot);
@@ -1304,7 +1304,7 @@ void repeatFieldExitFoundBySlotAndReturn(StubAssembler& jit, const FieldExitBySl
     jit.load32(orderWord, scratch);
     cannot.append(jit.branch32(CCallHelpers::NotEqual, memberOfExit(OBJECT_OFFSETOF(FieldExit, orderWordBefore)), scratch));
     cannot.append(branchIfBarrierIsNeeded(jit, object, scratch));
-    cannot.append(jit.branch32(CCallHelpers::Equal, scratch, TrustedImm32(frameCellState)));
+    cannot.append(branchIfOwnerIsInFrame(jit, scratch));
     cannot.append(jit.branchIfOther(r.value, scratch));
     jit.load32(memberOfExit(OBJECT_OFFSETOF(FieldExit, extraPropertiesBefore)), scratch);
     cannot.append(jit.branchTest32(CCallHelpers::Zero, scratch));
