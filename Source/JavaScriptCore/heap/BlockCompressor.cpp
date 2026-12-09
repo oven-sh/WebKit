@@ -6,7 +6,7 @@
 #include "config.h"
 #include "BlockCompressor.h"
 
-#if OS(LINUX) && !OS(ANDROID) && !ASAN_ENABLED && __has_include(<linux/userfaultfd.h>)
+#if OS(LINUX) && !OS(ANDROID) && !ASAN_ENABLED && !defined(BUN_HARDENED) && __has_include(<linux/userfaultfd.h>)
 
 #include "JSCInlines.h"
 #include "MarkedBlockInlines.h"
