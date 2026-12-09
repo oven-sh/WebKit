@@ -397,7 +397,10 @@ static ALWAYS_INLINE void settleDriverWithIteratorResult(JSGlobalObject* globalO
     if (realm->promiseThenWatchpointSet().isStillValid()) [[likely]] {
 #if ENABLE(AOT)
         if (vm.hasCompiledCode()) {
-            if (AOT::tryFinishCurrentStep(target, value, done))
+            bool hasLaterRequests = false;
+            if constexpr (std::is_same_v<Producer, JSAsyncGenerator>)
+                hasLaterRequests = !producer->isQueueEmpty();
+            if (!hasLaterRequests && AOT::tryFinishCurrentStep(target, value, done))
                 return;
             if (AOT::acceptsBareSteps(target)) {
                 realm->queueMicrotask(vm, InternalMicrotask::AsyncGeneratorDriverResume, static_cast<uint8_t>(JSPromise::Status::Fulfilled), jsBoolean(done), value, target BUN_ASYNC_CONTEXT);
