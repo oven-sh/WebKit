@@ -47,6 +47,16 @@ static ChainWalk walkAboveGlobalObject(JSGlobalObject* globalObject, UniquedStri
     return walkChain({ globalObject, globalObject->structure(), globalObject, mode }, uid);
 }
 
+static bool hasProxyInPrototypeChain(JSGlobalObject* globalObject)
+{
+    JSObject* objectPrototype = globalObject->objectPrototype();
+    for (JSValue prototype = globalObject->getPrototypeDirect(); prototype.isObject() && prototype != objectPrototype; prototype = asObject(prototype)->getPrototypeDirect()) {
+        if (asObject(prototype)->type() == ProxyObjectType)
+            return true;
+    }
+    return false;
+}
+
 static ALWAYS_INLINE void putGlobalName(JSGlobalObject* globalObject, const Identifier& identifier, JSValue value, PutPropertySlot& slot)
 {
     VM& vm = globalObject->vm();
@@ -134,15 +144,6 @@ ChainWalk walkChainThroughGlobalProxy(JSGlobalObject* globalObject, const Slot& 
     return walk;
 }
 
-static bool hasProxyInPrototypeChain(JSObject* object)
-{
-    for (JSValue prototype = object->getPrototypeDirect(); prototype.isObject(); prototype = asObject(prototype)->getPrototypeDirect()) {
-        if (asObject(prototype)->type() == ProxyObjectType)
-            return true;
-    }
-    return false;
-}
-
 static bool findGlobalName(JSGlobalObject* globalObject, PropertyName name, PropertySlot& slot)
 {
     VM& vm = globalObject->vm();
@@ -210,7 +211,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTGetFreeNameForTypeOf, EncodedJSValue, (Inst
 static ALWAYS_INLINE void setFreeName(Instance* instance, uint32_t key, JSValue value, bool isStrict)
 {
     JSGlobalObject* globalObject = instance->globalObject;
-    PutPropertySlot slot(globalObject, isStrict);
+    PutPropertySlot slot(globalObject, isStrict, isStrict ? PutPropertySlot::UnknownContext : PutPropertySlot::SloppyGlobalName);
     putGlobalName(globalObject, identifierAt(instance, key), value, slot);
 }
 
@@ -474,7 +475,7 @@ static ALWAYS_INLINE void setGlobalBinding(Instance* instance, uint32_t number, 
     ASSERT(access.bindings.seesScriptBindings(number));
     if (!access.globalObject->globalLexicalEnvironment()->symbolTable()->contains(access.uid()) && tryReplaceAndFileLocation(access, value))
         return;
-    PutPropertySlot slot(access.globalObject, isStrict);
+    PutPropertySlot slot(access.globalObject, isStrict, isStrict ? PutPropertySlot::UnknownContext : PutPropertySlot::SloppyGlobalName);
     putGlobalName(access.globalObject, access.name, value, slot);
 }
 
