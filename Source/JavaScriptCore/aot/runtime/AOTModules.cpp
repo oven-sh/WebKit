@@ -6624,6 +6624,7 @@ void Modules::settleInLine(JSArray* line, JSPromise* promise, JSPromise* loaded,
     VM& vm = *m_instance.vm;
     JSGlobalObject* realm = m_instance.globalObject;
     auto scope = DECLARE_THROW_SCOPE(vm);
+    DeferTerminationForAWhile deferTermination(vm);
     MarkedArgumentBuffer parts;
     parts.append(promise);
     parts.append(loaded);
