@@ -7061,6 +7061,11 @@ void Walker::findObjectsThatMeetAt(BlockID block, BlockID inputBlock, std::span<
         bool everyObjectIsHandedOverOnce = true;
         for (size_t way = 0; way < arguments.size(); ++way)
             everyObjectIsHandedOverOnce &= isHandedOverOnce(way, arguments[way]);
+        for (size_t way = 0; way < arguments.size() && everyObjectIsHandedOverOnce; ++way) {
+            uint32_t cell = cellOf(arguments[way]);
+            if (cell >= firstRecordBehindParting && cell < parting.numberOfRecordsBehindEnd)
+                everyObjectIsHandedOverOnce = canMergeOlderOnWay(way, ValueID(cell));
+        }
         if (!everyObjectIsHandedOverOnce)
             continue;
         ObjectsMetAtJoin met { placeAmongParameters, static_cast<uint32_t>(parameters.size()), 0, WTF::move(*objects) };
