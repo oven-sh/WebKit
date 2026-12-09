@@ -842,7 +842,7 @@ NEVER_INLINE void HashedSlotTable::forgetPlacesCopiedFromSlotForStores(const Slo
 NEVER_INLINE void HashedSlotTable::forgetOrdinaryConstructorsWith(StructureID structureID)
 {
     for (Instance* instance : m_vm.aotState().instances)
-        instance->propertyCaches.headersOfPrototypeSlotsOfOrdinaryConstructors[PlaceOfOrdinaryConstructor::indexFor(structureID.bits())] = 0;
+        instance->headersOfPrototypeSlotsOfOrdinaryConstructors()[PlaceOfOrdinaryConstructor::indexFor(structureID.bits())] = 0;
 }
 
 ALWAYS_INLINE_INTO_OTHER_FILES void HashedSlotTable::forgetPlacesCopiedFrom(const HashedSlot& filed)
@@ -1736,7 +1736,7 @@ PropertyCaches::PropertyCaches(State& state)
     state.caches->addClearedEachCollection("births of functions"_s, asMutableByteSpan(std::span { m_functionAllocationEntries }), &m_functionAllocationsMayBeFilled);
     state.caches->addClearedEachCollection("additions to closures"_s, asMutableByteSpan(std::span { m_closureAdditions }), &m_closureAdditionsMayBeFilled);
     state.caches->addClearedEachCollection("extra properties added"_s, asMutableByteSpan(std::span { m_addedExtraProperties }));
-    state.caches->addClearedEachCollection("ordinary constructors"_s, asMutableByteSpan(std::span { state.instance.propertyCaches.headersOfPrototypeSlotsOfOrdinaryConstructors }));
+    state.caches->addClearedEachCollection("ordinary constructors"_s, asMutableByteSpan(state.instance.headersOfPrototypeSlotsOfOrdinaryConstructors()));
     state.caches->add(CacheKind::ClearedEachCollection, "exits of fields beside their table"_s, m_fieldExitsBesideTable);
     state.caches->add(CacheKind::ClearedEachCollection, "extra properties added beside their table"_s, m_addedExtraPropertiesBesideTable);
     state.instance.propertyCaches.fieldExits = m_fieldExits.data();

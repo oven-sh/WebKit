@@ -201,7 +201,7 @@ void generateInstanceOf(StubAssembler& jit)
     const GPRReg place = jit.allocateScratch(StubRegister::A2);
     const HashedProbeRegisters probe { current, method, jit.allocateScratch(StubRegister::T14), next, payload, payload };
     const CachedSlot valueSlot(SlotForm::Slot, Slot::Kind::Value, probe.header, probe.payload);
-    const BaseIndex headerAtPlace(instanceGPR, place, CCallHelpers::TimesEight, AOT_INSTANCE_OFFSET(propertyCaches.headersOfPrototypeSlotsOfOrdinaryConstructors));
+    const BaseIndex headerAtPlace(instanceGPR, place, CCallHelpers::TimesEight, static_cast<int32_t>(Instance::offsetOfHeadersOfPrototypeSlotsOfOrdinaryConstructors));
     JumpList miss;
 
     struct SlotRead {
@@ -310,15 +310,54 @@ void generateInstanceOf(StubAssembler& jit)
         jit.loadPtr(filters, bit);
         loadPlaceOfFilter();
         jit.store32(current, Address(filterPlace, OBJECT_OFFSETOF(PrototypeChainFilter, structureID)));
+        jit.store32(TrustedImm32(0), Address(filterPlace, OBJECT_OFFSETOF(PrototypeChainFilter, objectLookedFor)));
         jit.store64(objects, Address(filterPlace, OBJECT_OFFSETOF(PrototypeChainFilter, objects)));
         jit.store8(TrustedImm32(1), Address(instanceGPR, AOT_INSTANCE_OFFSET(propertyCaches.prototypeChainFiltersMayBeFilled)));
 
         hasNoFilters.link(&jit);
         notInstance.append(jit.branchIfNotObject(value));
         hasNone.link(&jit);
-        isOnChainPerhaps.link(&jit);
+        const bool remembersObjectLookedFor = !jit.options().useWideReferences;
+        if (!remembersObjectLookedFor)
+            isOnChainPerhaps.link(&jit);
+        Label goesOnInGeneral = jit.label();
         jit.move(TrustedImm32(PlaceOfOrdinaryConstructor::placeThatIsNeverRead), place);
         jit.jump().linkTo(hasCheckedPrototype, &jit);
+
+        if (remembersObjectLookedFor) {
+            // Half an atom up stands an object with an allocation of its own.
+            static_assert(MarkedBlock::atomSize == 2 << PrototypeChainFilter::unitOfObjectLog2 && PrototypeChainFilter::objectIsNotOnChain == 1);
+            const Address objectLookedFor(filterPlace, OBJECT_OFFSETOF(PrototypeChainFilter, objectLookedFor));
+            const GPRReg wanted = next;
+            const GPRReg difference = bit;
+            isOnChainPerhaps.link(&jit);
+            jit.branchTest32(CCallHelpers::NonZero, prototype, TrustedImm32(1 << PrototypeChainFilter::unitOfObjectLog2)).linkTo(goesOnInGeneral, &jit);
+            jit.move(prototype, wanted);
+            jit.urshift64(TrustedImm32(PrototypeChainFilter::unitOfObjectLog2), wanted);
+            jit.load32(objectLookedFor, difference);
+            jit.xor32(wanted, difference);
+            Jump isAnotherObject = jit.branch32(CCallHelpers::Above, difference, TrustedImm32(PrototypeChainFilter::objectIsNotOnChain));
+            jit.xor32(TrustedImm32(PrototypeChainFilter::objectIsNotOnChain), difference);
+            jit.move(difference, jit.result());
+            jit.returnToCaller();
+
+            isAnotherObject.link(&jit);
+            jit.move(value, current);
+            Label nextLink = jit.label();
+            jit.branchTest8(CCallHelpers::NonZero, Address(current, JSObject::typeInfoFlagsOffset()), TrustedImm32(OverridesGetPrototype)).linkTo(goesOnInGeneral, &jit);
+            loadStructure(jit, current, bit);
+            jit.load64(Address(bit, Structure::prototypeOffset()), current);
+            jit.branchTest64(CCallHelpers::Zero, current).linkTo(goesOnInGeneral, &jit);
+            Jump isFound = jit.branch64(CCallHelpers::Equal, current, prototype);
+            jit.branchIfCell(current).linkTo(nextLink, &jit);
+            jit.or32(TrustedImm32(PrototypeChainFilter::objectIsNotOnChain), wanted);
+            jit.store32(wanted, objectLookedFor);
+            returnBoolean(false);
+
+            isFound.link(&jit);
+            jit.store32(wanted, objectLookedFor);
+            returnBoolean(true);
+        }
 
         prototypeIsNoCell.link(&jit);
         prototypeIsNoObject.link(&jit);
