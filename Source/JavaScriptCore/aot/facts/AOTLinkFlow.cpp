@@ -3248,6 +3248,7 @@ void LinkFlow::tell(const FlowObserver& observer, const LinkType& now, const Lin
         recordBuiltinUse(now);
         noteLossOfLightFormAmong(now);
         noteKeysBecomeTextsAmong(now);
+        noteNamespaceKeysAreListed(now);
         break;
     case FlowObserver::Kind::OperandOfOperator:
         operatorObserved(observer, now);
@@ -3319,6 +3320,23 @@ void LinkFlow::noteKeysBecomeTextsAmongMany(const LinkType& type)
     if (type.layout)
         m_lostLayoutsWhoseKeysBecomeTexts.set(type.layout.index(), 1);
     m_keysOfLostLayoutsBecomeTexts.set(type.layout ? ofSomeFamilies : ofEveryFamily, 1);
+}
+
+void LinkFlow::noteNamespaceKeysAreListed(const LinkType& type)
+{
+    if (type.objects != LinkType::Objects::Layout && type.objects != LinkType::Objects::Set)
+        return;
+    forEachLayoutOf(type, [&](LayoutID layout) {
+        ModuleID id = program.at(layout).kind == LayoutKind::ModuleNamespace ? program.at(layout).namespaceOf : ModuleID();
+        if (!id)
+            return;
+        const Module& module = program.at(id);
+        bool mayRunCode = module.kind != ModuleKind::SourceText || std::ranges::any_of(module.requests, &ModuleRequest::isDynamicStarExport);
+        for (uint32_t index = 0; !mayRunCode && index < module.exports.size(); ++index)
+            mayRunCode = !program.findCompiledExport(id, index);
+        if (mayRunCode)
+            deferEscape(layout);
+    });
 }
 
 void LinkFlow::noteKeysOfLostLayoutsBecomeTexts()
