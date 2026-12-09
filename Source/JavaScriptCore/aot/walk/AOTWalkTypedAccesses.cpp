@@ -4707,7 +4707,9 @@ bool callThroughSuperBehindGuards(Walker& walker, const BodyValue& superBase)
         for (ValueID argument : callAsWritten.argumentsOperands())
             arguments.append(walker.referenceOf(argument));
         bindMethod();
-        if (!callFunctionDirectly(walker, index.value(call), method, walker.referenceOf(callAsWritten.thisValueOperand()), arguments.span(), paysBytesForTime ? MayCopyFunctionCalledDirectly::Yes : MayCopyFunctionCalledDirectly::No))
+        // `const f = super.m; f()` has none.
+        ValueID thisValue = callAsWritten.thisValueOperand();
+        if (!callFunctionDirectly(walker, index.value(call), method, thisValue ? walker.referenceOf(thisValue) : Reference(), arguments.span(), paysBytesForTime ? MayCopyFunctionCalledDirectly::Yes : MayCopyFunctionCalledDirectly::No))
             walker.walkStretch(inputBlock, end - 1, end);
     }
     if (walker.hasFailed())
