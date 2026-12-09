@@ -5896,7 +5896,12 @@ bool Walker::joinArms(std::span<const JoinArm> arms, BlockID meeting, std::span<
     pendingMeeting = nullptr;
     Vector<size_t, 1> freshListPositions;
     for (size_t position : positionsOfParameters) {
-        if (m_hasMadeReleasableArrays && armsBringFreshList(arms, position))
+        if (!m_hasMadeReleasableArrays || !armsBringFreshList(arms, position))
+            continue;
+        bool everyListIsMadeInItsArm = std::ranges::all_of(arms, [&](const JoinArm& arm) {
+            return underlyingCellOf(m_code, arm.values[position].id()).index() >= firstRecordOfArms;
+        });
+        if (everyListIsMadeInItsArm)
             freshListPositions.append(position);
     }
     auto statesOfArms = [&] {
@@ -6005,7 +6010,7 @@ bool Walker::armsBringFreshList(std::span<const JoinArm> arms, size_t position)
         if (arm.last != m_block && (!left || !left->hasState))
             return false;
         const WalkState& state = left ? left->state : m_state;
-        return state.isFresh(Reference::value(list)) && std::ranges::count_if(arm.values, [&](Reference other) { return listOf(other) == list; }) == 1;
+        return state.isFresh(Reference::value(list)) && state.shapeOf(Reference::value(list)) && std::ranges::count_if(arm.values, [&](Reference other) { return listOf(other) == list; }) == 1;
     });
 }
 
