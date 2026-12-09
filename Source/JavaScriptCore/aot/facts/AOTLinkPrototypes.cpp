@@ -1632,12 +1632,8 @@ FunctionID LinkFlow::PrototypeHelperReader::findFunctionKeptIn(VariableID id) co
     if (variable.owner || !variable.flags.contains(VariableFlags::IsImmutable) || !module.body || module.kind == ModuleKind::RuntimeSource
         || variable.flags.containsAny({ VariableFlags::IsReplaceable, VariableFlags::HoldsMock, VariableFlags::OriginalMayRun, VariableFlags::HoldsInstance }))
         return { };
-    if (std::ranges::contains(module.exports, id, &ModuleExport::variable) || std::ranges::contains(module.syntheticExports, id, &SyntheticExport::variable))
+    if (m_flow.isExportedVariable(id))
         return { };
-    for (const EvalScope& scope : m_program.evalScopes) {
-        if (std::ranges::contains(scope.bindings, id, &EvalBinding::variable))
-            return { };
-    }
     if (variable.initialization == VariableInitialization::Function)
         return variable.function;
     FunctionID kept;
@@ -1683,9 +1679,17 @@ bool LinkFlow::PrototypeHelperReader::isUsedElsewhere(FunctionID surrogate)
     ModuleID module = m_program.at(surrogate).module;
     for (uint32_t other = 0; other < m_program.functions.size(); ++other) {
         FunctionID user(other);
-        if (m_program.at(user).module != module || user == m_id || !m_program.at(user).hasBody())
+        if (user == m_id || !m_program.at(user).hasBody())
             continue;
         const ThinSummary& summary = m_flow.summaries.at(user);
+        if (m_program.at(user).module != module) {
+            bool importsSurrogate = summary.holdsNodesOf(SummaryNode::Kind::Variable) && std::ranges::any_of(summary.nodes, [&](const SummaryNode& node) {
+                return node.kind == SummaryNode::Kind::Variable && node.first < m_program.variables.size() && m_program.variables[node.first].module == module && functionKeptIn(VariableID(node.first)) == surrogate;
+            });
+            if (importsSurrogate)
+                return true;
+            continue;
+        }
         for (uint32_t index = 0; index < summary.nodes.size(); ++index) {
             if (functionNamedBy(user, index) != surrogate)
                 continue;

@@ -1769,12 +1769,15 @@ bool LinkFlow::isExportedVariable(VariableID id) const
 {
     std::call_once(m_exportedVariablesAreListed, [&] {
         m_exportedVariables.ensureSize(program.variables.size());
-        for (size_t number = 0; number < program.modules.size(); ++number) {
-            const Module& module = program.modules[number];
-            auto note = [&](VariableID exported) {
-                if (exported && program.at(exported).module == ModuleID(static_cast<uint32_t>(number)))
-                    m_exportedVariables.quickSet(exported.index());
-            };
+        auto note = [&](VariableID exported) {
+            if (exported)
+                m_exportedVariables.quickSet(exported.index());
+        };
+        for (const EvalScope& scope : program.evalScopes) {
+            for (const EvalBinding& binding : scope.bindings)
+                note(binding.variable);
+        }
+        for (const Module& module : program.modules) {
             note(module.exportsVariable);
             for (const ModuleExport& exported : module.exports)
                 note(exported.variable);
@@ -2196,12 +2199,7 @@ bool LinkFlow::isListVariableOnlyRead(VariableID id) const
 {
     const Variable& variable = program.at(id);
     ModuleID moduleID = variable.module;
-    bool isOnlyRead = variable.flags.contains(VariableFlags::IsImmutable) && moduleID;
-    if (isOnlyRead) {
-        const Module& module = program.at(moduleID);
-        isOnlyRead = module.exportsVariable != id && std::ranges::none_of(module.exports, [&](const ModuleExport& exported) { return exported.variable == id; }) && std::ranges::none_of(module.syntheticExports, [&](const SyntheticExport& exported) { return exported.variable == id; });
-    }
-    if (!isOnlyRead)
+    if (!variable.flags.contains(VariableFlags::IsImmutable) || !moduleID || isExportedVariable(id))
         return false;
     if (m_modulesWithDirectEval.at(moduleID.index()))
         return false;
@@ -2231,7 +2229,7 @@ void LinkFlow::listNamersOfVariables()
             if (node.kind != SummaryNode::Kind::Variable || node.first >= program.variables.size())
                 continue;
             const Variable& variable = program.variables[node.first];
-            if (variable.module == function.module && variable.flags.contains(VariableFlags::IsImmutable))
+            if (variable.module && variable.flags.contains(VariableFlags::IsImmutable))
                 namings.append({ node.first, FunctionID(index) });
         }
     });
