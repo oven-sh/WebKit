@@ -26,13 +26,13 @@ load("./resources/coverage-counters.js", "caller relative");
 
 // A counter that does not fit a narrow or a 16 bit operand.
 for (const counter of [127, 128, 255, 256, 32768, 65536]) {
-    const counted = $vm.evaluateWithCoverage(`(function () { })`, new Uint32Array([13, counter]), counter + 1);
+    const counted = $vm.evaluateWithCoverage(`(function () { })`, new Uint32Array([15, counter]), counter + 1);
     counted();
     shouldBe($vm.coverageCounts(counted).indexOf(1), counter, "wide");
 }
 
 // The completion value of a program.
-for (const marked of [`@1 1; @1 ;`, `@1 1; @1 if (false) @0 @!1 2;`, `@1 1; @1 do @1 { @1 2; @1 break; } while (true);`]) {
+for (const marked of [`@1 1; @1 ; @1 `, `@1 1; @1 { @1 }`, `@1 1; @1 @!1 if (false) @0 2;`, `@1 1; @1 do @1 { @1 2; @1 if (true) @1 break; } while (true);`]) {
     const { source, places, expected } = parse(marked);
     shouldBe($vm.evaluateWithCoverage(source, places, expected.length), (0, eval)(source), marked);
 }
@@ -71,7 +71,7 @@ for (const marked of [`@1 1; @1 ;`, `@1 1; @1 if (false) @0 @!1 2;`, `@1 1; @1 d
     const key = Symbol();
     const modules = [];
     for (const arms of [`@1 1 : @0 2`, `@1 1 : @0 2`, `1 : @0 2`]) {
-        const { source, places, expected } = parse(`@1 export const a = 1; export function f() @1 { return a ? ${arms}; }`);
+        const { source, places, expected } = parse(`@1 export const a = 1; export function f() { @1 return a ? ${arms}; }`);
         $vm.evaluateWithCoverage(source, places, expected.length, key).then(({ f }) => modules.push({ f, expected }));
         drainMicrotasks();
     }
@@ -97,7 +97,7 @@ for (const marked of [`@1 1; @1 ;`, `@1 1; @1 if (false) @0 @!1 2;`, `@1 1; @1 d
 
 // A loop that is entered in one tier and left in another.
 {
-    const { source, places, expected } = parse(`(function (n) { let sum = 0; for (let i = 0; i < n; i++) @0 { if (i & 1) @0 @!0 do @0 sum++; while (false); } return sum; })`);
+    const { source, places, expected } = parse(`(function (n) { let sum = 0; for (let i = 0; i < n; i++) @0 { @!0 if (i & 1) @0 do @0 sum++; while (false); } return sum; })`);
     const counted = $vm.evaluateWithCoverage(source, places, expected.length);
     const half = testLoopCount * 5;
     counted(2 * half);

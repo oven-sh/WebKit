@@ -824,12 +824,8 @@ RegisterID* PropertyListNode::emitBytecode(BytecodeGenerator& generator, Registe
         using Kind = UnlinkedFunctionExecutable::ClassElementDefinition::Kind;
 
         std::optional<JSTextPosition> initializerPosition;
-        if (ExpressionNode* initializer = p->m_node->m_assign) {
+        if (ExpressionNode* initializer = p->m_node->m_assign)
             initializerPosition = initializer->position();
-            // It is parsed again from here, and its position is inside of its parentheses.
-            if (initializer->hasCoveragePlaces()) [[unlikely]]
-                initializerPosition->offset = generator.coveragePlacesOf(initializer).front().offset;
-        }
 
         Kind kind = Kind::FieldWithLiteralPropertyKey;
         if (p->m_node->isStaticClassBlock())
@@ -2443,11 +2439,9 @@ RefPtr<RegisterID> FunctionCallDotNode::emitBytecode(BytecodeGenerator& generato
         generator.move(callArguments.thisRegister(), generator.ensureThis());
     else if (shouldGetArgumentsDotLengthFast)
         generator.emitLoad(callArguments.thisRegister(), jsUndefined());
-    else if (m_base->isRegExpNode()) {
+    else if (m_base->isRegExpNode())
         static_cast<RegExpNode*>(m_base)->emitBytecodeAsReceiverOfCallTo(generator, callArguments.thisRegister(), m_ident);
-        if (m_base->isOptionalChainBase())
-            generator.emitCountReachedAt(m_base->endOffset());
-    } else {
+    else {
         generator.emitNode(callArguments.thisRegister(), m_base);
         if (m_base->isOptionalChainBase())
             generator.emitOptionalCheck(callArguments.thisRegister(), m_base->endOffset());
@@ -2821,6 +2815,12 @@ RefPtr<RegisterID> ReflectConstructFunctionCallDotNode::emitBytecode(BytecodeGen
 
 // ------------------------------ PostfixNode ----------------------------------
 
+static bool isNumberOrString(ExpressionNode* node)
+{
+    node = node->withoutCounters();
+    return node->isNumber() || node->isString();
+}
+
 static RegisterID* emitIncOrDec(BytecodeGenerator& generator, RegisterID* srcDst, Operator oper)
 {
     return (oper == Operator::PlusPlus) ? generator.emitInc(srcDst) : generator.emitDec(srcDst);
@@ -2891,7 +2891,7 @@ RefPtr<RegisterID> PostfixNode::emitBracket(BytecodeGenerator& generator, Regist
 
     RefPtr<RegisterID> base = generator.emitNodeForLeftHandSide(baseNode, bracketAccessor->subscriptHasAssignments(), subscript->isPure(generator));
     RefPtr<RegisterID> property = generator.emitNodeForProperty(subscript);
-    if (!subscript->isNumber() && !subscript->isString()) {
+    if (!isNumberOrString(subscript)) {
         // Never double-evaluate the subscript expression;
         // don't even evaluate it once if the base isn't subscriptable.
         generator.emitRequireObjectCoercible(base.get(), "Cannot access property of undefined or null"_s);
@@ -3187,7 +3187,7 @@ RefPtr<RegisterID> PrefixNode::emitBracket(BytecodeGenerator& generator, Registe
 
     RefPtr<RegisterID> base = generator.emitNodeForLeftHandSide(baseNode, bracketAccessor->subscriptHasAssignments(), subscript->isPure(generator));
     RefPtr<RegisterID> property = generator.emitNodeForProperty(subscript);
-    if (!subscript->isNumber() && !subscript->isString()) {
+    if (!isNumberOrString(subscript)) {
         // Never double-evaluate the subscript expression;
         // don't even evaluate it once if the base isn't subscriptable.
         generator.emitRequireObjectCoercible(base.get(), "Cannot access property of undefined or null"_s);
@@ -4391,7 +4391,7 @@ RefPtr<RegisterID> ReadModifyBracketNode::emitBytecode(BytecodeGenerator& genera
 {
     RefPtr<RegisterID> base = generator.emitNodeForLeftHandSide(m_base, m_subscriptHasAssignments || m_rightHasAssignments, m_subscript->isPure(generator) && m_right->isPure(generator));
     RefPtr<RegisterID> property = generator.emitNodeForLeftHandSideForProperty(m_subscript, m_rightHasAssignments, m_right->isPure(generator));
-    if (!m_subscript->isNumber() && !m_subscript->isString()) {
+    if (!isNumberOrString(m_subscript)) {
         // Never double-evaluate the subscript expression;
         // don't even evaluate it once if the base isn't subscriptable.
         generator.emitRequireObjectCoercible(base.get(), "Cannot access property of undefined or null"_s);
@@ -4424,7 +4424,7 @@ RefPtr<RegisterID> ShortCircuitReadModifyBracketNode::emitBytecode(BytecodeGener
 {
     RefPtr<RegisterID> base = generator.emitNodeForLeftHandSide(m_base, m_subscriptHasAssignments || m_rightHasAssignments, m_subscript->isPure(generator) && m_right->isPure(generator));
     RefPtr<RegisterID> property = generator.emitNodeForLeftHandSideForProperty(m_subscript, m_rightHasAssignments, m_right->isPure(generator));
-    if (!m_subscript->isNumber() && !m_subscript->isString()) {
+    if (!isNumberOrString(m_subscript)) {
         // Never double-evaluate the subscript expression;
         // don't even evaluate it once if the base isn't subscriptable.
         generator.emitRequireObjectCoercible(base.get(), "Cannot access property of undefined or null"_s);
@@ -4475,6 +4475,31 @@ void CommaNode::emitBytecodeInConditionContext(BytecodeGenerator& generator, Lab
     for (; node->next(); node = node->next())
         generator.emitNodeInIgnoreResultPosition(node->m_expr);
     generator.emitNodeInConditionContext(node->m_expr, trueTarget, falseTarget, fallThroughMode);
+}
+
+// ------------------------------ CountedExpressionNode ------------------------
+
+RefPtr<RegisterID> CountedExpressionNode::emitBytecode(BytecodeGenerator& generator, RegisterID* dst)
+{
+    generator.emitCountCoverage(m_places);
+    return generator.emitNodeInTailPosition(dst, m_expr);
+}
+
+void CountedExpressionNode::emitBytecodeInConditionContext(BytecodeGenerator& generator, Label& trueTarget, Label& falseTarget, FallThroughMode fallThroughMode)
+{
+    if (needsDebugHook()) [[unlikely]]
+        generator.emitDebugHook(this);
+    generator.emitCountCoverage(m_places);
+    generator.emitNodeInConditionContext(m_expr, trueTarget, falseTarget, fallThroughMode);
+}
+
+// ------------------------------ CountedStatementNode -------------------------
+
+void CountedStatementNode::emitBytecode(BytecodeGenerator& generator, RegisterID* dst)
+{
+    generator.emitCountCoverage(m_places);
+    if (m_statement)
+        generator.emitNodeInTailPosition(dst, m_statement);
 }
 
 // ------------------------------ SourceElements -------------------------------
@@ -4610,7 +4635,7 @@ bool IfElseNode::tryFoldBreakAndContinue(BytecodeGenerator& generator, Statement
     Label*& trueTarget, FallThroughMode& fallThroughMode)
 {
     StatementNode* singleStatement = JSC::singleStatement(ifBlock);
-    if (!singleStatement || ifBlock->hasCoveragePlaces() || singleStatement->hasCoveragePlaces())
+    if (!singleStatement)
         return false;
 
     if (singleStatement->isBreak()) {
@@ -4658,17 +4683,15 @@ void IfElseNode::emitBytecode(BytecodeGenerator& generator, RegisterID* dst)
 
     if (!didFoldIfBlock) {
         generator.emitNodeInTailPosition(dst, m_ifBlock);
-        if (m_elseBlock || m_ifBlock->hasCoveragePlaces())
+        if (m_elseBlock)
             generator.emitJump(afterElse.get());
     }
 
     generator.emitLabel(beforeElse.get());
 
-    if (m_ifBlock->hasCoveragePlaces()) [[unlikely]]
-        generator.emitCountCoverage(m_ifBlock, CoverageCounters::Event::Skipped);
-
     if (m_elseBlock) {
-        generator.emitProfileControlFlow(m_ifBlock->endOffset(), m_elseBlock->endOffset());
+        if (generator.shouldEmitControlFlowProfilerHooks() && m_elseBlock->hasText())
+            generator.emitProfileControlFlow(m_ifBlock->endOffset(), m_elseBlock->endOffset());
         generator.emitNodeInTailPosition(dst, m_elseBlock);
     }
 
@@ -5139,7 +5162,6 @@ void WithNode::emitBytecode(BytecodeGenerator& generator, RegisterID* dst)
 
 inline void CaseClauseNode::emitBytecode(BytecodeGenerator& generator, RegisterID* dst)
 {
-    generator.emitCountReachedAt(m_startOffset);
     generator.emitProfileControlFlow(m_startOffset, m_endOffset);
     if (!m_statements)
         return;
@@ -6230,9 +6252,10 @@ void ArrayPatternNode::bindValue(BytecodeGenerator& generator, RegisterID* rhs) 
             return true;
 
         if (target.defaultValue) {
-            if (target.defaultValue->isConstant())
+            auto* defaultValue = target.defaultValue->withoutCounters();
+            if (defaultValue->isConstant())
                 return false;
-            if (target.defaultValue->isResolveNode() && !static_cast<ResolveNode*>(target.defaultValue)->getFromScopeCanThrow(generator))
+            if (defaultValue->isResolveNode() && !static_cast<ResolveNode*>(defaultValue)->getFromScopeCanThrow(generator))
                 return false;
             return true;
         }
@@ -6458,7 +6481,7 @@ void ObjectPatternNode::bindValue(BytecodeGenerator& generator, RegisterID* rhs)
                     // We give up fast path if default value includes non constant.
                     // For example,
                     //     ({ data = data } = object);
-                    if (target.defaultValue && !target.defaultValue->isConstant())
+                    if (target.defaultValue && !target.defaultValue->withoutCounters()->isConstant())
                         return nullptr;
                     return target.pattern->writableDirectBindingIfPossible(generator);
                 };

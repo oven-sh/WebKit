@@ -387,11 +387,7 @@ public:
 
     ExpressionNode* createAssignResolve(const JSTokenLocation& location, UniquedStringImpl* uid, ExpressionNode* rhs, const JSTextPosition& start, const JSTextPosition& divot, const JSTextPosition& end, AssignmentContext assignmentContext)
     {
-        if (rhs->isBaseFuncExprNode()) {
-            auto metadata = static_cast<BaseFuncExprNode*>(rhs)->metadata();
-            metadata->setEcmaName(uid);
-        } else if (rhs->isClassExprNode())
-            static_cast<ClassExprNode*>(rhs)->setEcmaName(uid);
+        tryInferNameInPatternWithIdentifier(uid, rhs);
         if (assignmentContext == AssignmentContext::AwaitUsingDeclarationStatement)
             usesAwait();
         AssignResolveNode* node = new (m_parserArena) AssignResolveNode(location, uid, rhs, assignmentContext);
@@ -422,12 +418,8 @@ public:
 
     DefineFieldNode* createDefineField(const JSTokenLocation& location, UniquedStringImpl* uid, ExpressionNode* initializer, DefineFieldNode::Type type)
     {
-        if (initializer && type != DefineFieldNode::Type::ComputedName) {
-            if (initializer->isBaseFuncExprNode())
-                static_cast<BaseFuncExprNode*>(initializer)->metadata()->setEcmaName(uid);
-            else if (initializer->isClassExprNode())
-                static_cast<ClassExprNode*>(initializer)->setEcmaName(uid);
-        }
+        if (initializer && type != DefineFieldNode::Type::ComputedName)
+            tryInferNameInPatternWithIdentifier(uid, initializer);
         return new (m_parserArena) DefineFieldNode(location, uid, initializer, type);
     }
 
@@ -547,13 +539,8 @@ public:
     }
     PropertyNode* createProperty(UniquedStringImpl* propertyName, ExpressionNode* node, PropertyNode::Type type, SuperBinding superBinding, InferName inferName, ClassElementTag tag)
     {
-        if (inferName == InferName::Allowed) {
-            if (node->isBaseFuncExprNode()) {
-                auto metadata = static_cast<BaseFuncExprNode*>(node)->metadata();
-                metadata->setEcmaName(propertyName);
-            } else if (node->isClassExprNode())
-                static_cast<ClassExprNode*>(node)->setEcmaName(propertyName);
-        }
+        if (inferName == InferName::Allowed)
+            tryInferNameInPatternWithIdentifier(propertyName, node);
         return new (m_parserArena) PropertyNode(propertyName, node, type, superBinding, tag);
     }
     PropertyNode* createProperty(ExpressionNode* node, PropertyNode::Type type, SuperBinding superBinding, ClassElementTag tag)
@@ -627,14 +614,27 @@ public:
         return result;
     }
 
+    bool countsCoverage() const { return m_coverageCounters; }
     bool hasFreeCoveragePlacesAt(unsigned offset) const { return m_coverageCounters && hasFreeCoveragePlacesAtSlow(offset); }
     // While a node is parsed, what it starts with does not get its places.
     unsigned& offsetOfTakenCoveragePlaces() LIFETIME_BOUND { return m_offsetOfTakenCoveragePlaces; }
-    void findCoveragePlaces(StatementNode* node) { findCoveragePlaces(node, node->startOffset()); }
-    void findCoveragePlaces(Node* node, unsigned offset)
+
+    ExpressionNode* countReached(ExpressionNode* node, unsigned offset) { return m_coverageCounters ? count<CountedExpressionNode>(node, offset, CoverageCounters::Event::Reached) : node; }
+    StatementNode* countReached(StatementNode* node, unsigned offset) { return m_coverageCounters ? count<CountedStatementNode>(node, offset, CoverageCounters::Event::Reached) : node; }
+    // A counter would make a value of it, as a comma does.
+    ExpressionNode* keepReference(ExpressionNode* node)
     {
-        if (m_coverageCounters) [[unlikely]]
-            findCoveragePlacesSlow(node, offset);
+        if (!m_coverageCounters) [[likely]]
+            return node;
+        auto* counted = node->withoutCounters();
+        return counted->isLocation() || counted->isOptionalChain() || counted->isFunctionCall() ? counted : node;
+    }
+    StatementNode* createElseForCoverage(unsigned offset) { return m_coverageCounters ? count<CountedStatementNode, StatementNode>(nullptr, offset, CoverageCounters::Event::Skipped) : nullptr; }
+    NEVER_INLINE void appendCoverageCounters(JSC::SourceElements* elements, unsigned offset)
+    {
+        m_offsetOfTakenCoveragePlaces = offset;
+        if (auto* counters = count<CountedStatementNode, StatementNode>(nullptr, offset, CoverageCounters::Event::Reached))
+            elements->append(counters);
     }
 
     StatementNode* createIfStatement(const JSTokenLocation& location, ExpressionNode* condition, StatementNode* trueBlock, StatementNode* falseBlock)
@@ -1220,6 +1220,8 @@ private:
 
     void tryInferNameInPatternWithIdentifier(UniquedStringImpl* uid, ExpressionNode* defaultValue)
     {
+        if (m_coverageCounters) [[unlikely]]
+            defaultValue = defaultValue->withoutCounters();
         if (defaultValue->isBaseFuncExprNode()) {
             auto metadata = static_cast<BaseFuncExprNode*>(defaultValue)->metadata();
             metadata->setEcmaName(uid);
@@ -1229,19 +1231,19 @@ private:
 
     NEVER_INLINE bool hasFreeCoveragePlacesAtSlow(unsigned offset) const
     {
-        return offset != m_offsetOfTakenCoveragePlaces && !m_coverageCounters->placesAt(offset).empty();
+        return offset != m_offsetOfTakenCoveragePlaces && !m_coverageCounters->placesAt(offset, CoverageCounters::Event::Reached).empty();
     }
 
-    NEVER_INLINE void findCoveragePlacesSlow(Node* node, unsigned offset)
+    template<typename Counted, typename NodeType> NEVER_INLINE NodeType* count(NodeType* node, unsigned offset, CoverageCounters::Event event)
     {
-        auto places = m_coverageCounters->placesAt(offset);
+        auto places = m_coverageCounters->placesAt(offset, event);
         if (places.empty())
-            return;
-        node->setHasCoveragePlaces();
-        auto result = m_parserArena.coveragePlaces().add(node, places);
-        // An expression starts once more at each parenthesis around it.
-        if (!result.isNewEntry)
-            result.iterator->value = m_coverageCounters->placesIn(offset, result.iterator->value.back().offset);
+            return node;
+        JSTokenLocation location;
+        location.startOffset = offset;
+        auto* result = new (m_parserArena) Counted(location, places, node);
+        result->setEndOffset(node ? node->endOffset() : offset);
+        return result;
     }
 
     VM& m_vm;
@@ -1551,16 +1553,13 @@ ExpressionNode* ASTBuilder::makeBinaryNode(const JSTokenLocation& location, int 
 
     switch (token) {
     case COALESCE:
-        findCoveragePlaces(rhs.first, rhs.second.start.offset);
-        return makeCoalesceNode(location, lhs.first, rhs.first);
+        return makeCoalesceNode(location, lhs.first, countReached(rhs.first, rhs.second.start.offset));
 
     case OR:
-        findCoveragePlaces(rhs.first, rhs.second.start.offset);
-        return new (m_parserArena) LogicalOpNode(location, lhs.first, rhs.first, LogicalOperator::Or);
+        return new (m_parserArena) LogicalOpNode(location, lhs.first, countReached(rhs.first, rhs.second.start.offset), LogicalOperator::Or);
 
     case AND:
-        findCoveragePlaces(rhs.first, rhs.second.start.offset);
-        return new (m_parserArena) LogicalOpNode(location, lhs.first, rhs.first, LogicalOperator::And);
+        return new (m_parserArena) LogicalOpNode(location, lhs.first, countReached(rhs.first, rhs.second.start.offset), LogicalOperator::And);
 
     case BITOR:
         return makeBitOrNode(location, lhs.first, rhs.first, rhs.second.hasAssignment);
@@ -1649,26 +1648,16 @@ ExpressionNode* ASTBuilder::makeAssignNode(const JSTokenLocation& location, Expr
         ResolveNode* resolve = static_cast<ResolveNode*>(loc);
 
         if (op == Operator::Equal) {
-            if (!resolve->isParenthesized()) {
-                if (expr->isBaseFuncExprNode()) {
-                    auto metadata = static_cast<BaseFuncExprNode*>(expr)->metadata();
-                    SUPPRESS_UNCOUNTED_ARG metadata->setEcmaName(resolve->ident());
-                } else if (expr->isClassExprNode())
-                    SUPPRESS_UNCOUNTED_ARG static_cast<ClassExprNode*>(expr)->setEcmaName(resolve->ident());
-            }
+            if (!resolve->isParenthesized())
+                SUPPRESS_UNCOUNTED_ARG tryInferNameInPatternWithIdentifier(resolve->ident(), expr);
             AssignResolveNode* node = new (m_parserArena) AssignResolveNode(location, resolve->ident(), expr, AssignmentContext::AssignmentExpression);
             setExceptionLocation(node, start, divot, end);
             return node;
         }
 
         if (op == Operator::CoalesceEq || op == Operator::OrEq || op == Operator::AndEq) {
-            if (!resolve->isParenthesized()) {
-                if (expr->isBaseFuncExprNode()) {
-                    auto metadata = static_cast<BaseFuncExprNode*>(expr)->metadata();
-                    SUPPRESS_UNCOUNTED_ARG metadata->setEcmaName(resolve->ident());
-                } else if (expr->isClassExprNode())
-                    SUPPRESS_UNCOUNTED_ARG static_cast<ClassExprNode*>(expr)->setEcmaName(resolve->ident());
-            }
+            if (!resolve->isParenthesized())
+                SUPPRESS_UNCOUNTED_ARG tryInferNameInPatternWithIdentifier(resolve->ident(), expr);
             return new (m_parserArena) ShortCircuitReadModifyResolveNode(location, resolve->ident(), op, expr, exprHasAssignments, divot, start, end);
         }
 

@@ -863,6 +863,20 @@ namespace JSC {
     {
     }
 
+    inline CountedExpressionNode::CountedExpressionNode(const JSTokenLocation& location, CoverageCounters::Places places, ExpressionNode* expr)
+        : ExpressionNode(location, expr->resultDescriptor())
+        , m_places(places)
+        , m_expr(expr)
+    {
+    }
+
+    inline CountedStatementNode::CountedStatementNode(const JSTokenLocation& location, CoverageCounters::Places places, StatementNode* statement)
+        : StatementNode(location)
+        , m_places(places)
+        , m_statement(statement)
+    {
+    }
+
     inline SourceElements::SourceElements()
     {
     }

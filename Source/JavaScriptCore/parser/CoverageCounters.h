@@ -32,15 +32,13 @@
 namespace JSC {
 
 // What the embedder wants counted in the text of a SourceProvider, and where the counts go. The text is not changed, and
-// neither is what it does: a place at which nothing starts that can be counted is left alone.
+// neither is what it does. A place is read like a token without width.
 struct CoverageCounters {
     enum class Event : uint8_t {
-        // Control gets to what starts at the offset: a statement, an AssignmentExpression, the right operand of && || ??, the
-        // block of a function, a `catch` or a `finally`, or a clause of a switch. Of several that start there, the outermost.
-        // At a ?. the chain goes on. Not what can become a part of the code around it: a literal as an element, a key, an
-        // argument or the test of a clause, the right side of +=, or an operand in parentheses other than a && || ?? or ?:.
+        // Control gets there. Before a statement, an AssignmentExpression, the right operand of && || ??, or the token that
+        // ends a list of statements. Not before a reference or a call that is alone in parentheses or the target of a loop.
         Reached,
-        // At the statement that an `if` runs: the condition is false.
+        // At an `if` without `else`: the condition is false.
         Skipped,
     };
 
@@ -57,19 +55,19 @@ struct CoverageCounters {
     };
     using Places = std::span<const Place>;
 
-    Places placesIn(unsigned firstOffset, unsigned lastOffset) const
+    Places placesAt(unsigned offset, Event event) const
     {
-        auto rest = places.subspan(std::ranges::lower_bound(places, firstOffset, { }, &Place::offset) - places.begin());
-        return rest.first(std::ranges::find_if(rest, [&](auto& place) { return place.offset > lastOffset; }) - rest.begin());
+        auto rest = places.subspan(std::ranges::lower_bound(places, offset, { }, &Place::offset) - places.begin());
+        rest = rest.subspan(std::ranges::find_if(rest, [&](auto& place) { return place.offset != offset || place.event() == event; }) - rest.begin());
+        return rest.first(std::ranges::find_if(rest, [&](auto& place) { return place.offset != offset || place.event() != event; }) - rest.begin());
     }
-    Places placesAt(unsigned offset) const { return placesIn(offset, offset); }
 
     static bool canShareLinkedCode(const CoverageCounters* a, const CoverageCounters* b)
     {
         return a == b || (a && b && a->counts.data() == b->counts.data() && std::ranges::equal(a->places, b->places));
     }
 
-    Places places; // Sorted by offset.
+    Places places; // Sorted by offset and event.
     std::span<uint64_t> counts; // Added to without synchronization, so code of one thread only.
 };
 

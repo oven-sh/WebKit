@@ -26,6 +26,7 @@
 #pragma once
 
 #include "BytecodeIntrinsicRegistry.h"
+#include "CoverageCounters.h"
 #include "ImplementationVisibility.h"
 #include "JITCode.h"
 #include "Label.h"
@@ -40,7 +41,6 @@
 #include "VariableEnvironment.h"
 #include <wtf/FixedVector.h>
 #include <wtf/MathExtras.h>
-#include <wtf/OptionSet.h>
 #include <wtf/SmallSet.h>
 
 namespace JSC {
@@ -164,23 +164,13 @@ namespace JSC {
         void setEndOffset(int offset) { m_endOffset = offset; }
         void setStartOffset(int offset) { m_position.offset = offset; }
 
-        bool needsHooks() const { return !m_hooks.isEmpty(); }
-
-        bool needsDebugHook() const { return m_hooks.contains(Hook::Debug); }
-        void setNeedsDebugHook() { m_hooks.add(Hook::Debug); }
-
-        bool hasCoveragePlaces() const { return m_hooks.contains(Hook::Coverage); }
-        void setHasCoveragePlaces() { m_hooks.add(Hook::Coverage); }
+        bool needsDebugHook() const { return m_needsDebugHook; }
+        void setNeedsDebugHook() { m_needsDebugHook = true; }
 
     protected:
-        enum class Hook : uint8_t {
-            Debug = 1 << 0,
-            Coverage = 1 << 1,
-        };
-
         JSTextPosition m_position;
         int m_endOffset { -1 };
-        OptionSet<Hook> m_hooks;
+        bool m_needsDebugHook { false };
     };
 
     class ExpressionNode : public Node {
@@ -233,6 +223,9 @@ namespace JSC {
         virtual bool isArgumentsLengthAccess(VM&) const { return false; }
         virtual bool isArguments(VM&) const { return false; }
 
+        // To look at, not to emit in the place of this.
+        virtual ExpressionNode* withoutCounters() { return this; }
+
         virtual void emitBytecodeInConditionContext(BytecodeGenerator&, Label&, Label&, FallThroughMode);
 
         ResultType resultDescriptor() const { return m_resultType; }
@@ -264,6 +257,7 @@ namespace JSC {
 
         virtual bool hasCompletionValue() const { return true; }
         virtual bool hasEarlyBreakOrContinue() const { return false; }
+        virtual bool hasText() const { return true; }
 
         virtual bool isEmptyStatement() const { return false; }
         virtual bool isDebuggerStatement() const { return false; }
@@ -1689,6 +1683,35 @@ namespace JSC {
         CommaNode* m_next { nullptr };
     };
     
+    class CountedExpressionNode final : public ExpressionNode {
+    public:
+        CountedExpressionNode(const JSTokenLocation&, CoverageCounters::Places, ExpressionNode*);
+
+    private:
+        ExpressionNode* withoutCounters() final { return m_expr->withoutCounters(); }
+        bool isPure(BytecodeGenerator& generator) const final { return m_expr->isPure(generator); }
+        RefPtr<RegisterID> emitBytecode(BytecodeGenerator&, RegisterID* = nullptr) final;
+        void emitBytecodeInConditionContext(BytecodeGenerator&, Label& trueTarget, Label& falseTarget, FallThroughMode) final;
+
+        CoverageCounters::Places m_places;
+        ExpressionNode* m_expr;
+    };
+
+    class CountedStatementNode final : public StatementNode {
+    public:
+        CountedStatementNode(const JSTokenLocation&, CoverageCounters::Places, StatementNode*);
+
+    private:
+        void emitBytecode(BytecodeGenerator&, RegisterID* = nullptr) final;
+
+        bool hasCompletionValue() const final { return m_statement && m_statement->hasCompletionValue(); }
+        bool hasEarlyBreakOrContinue() const final { return m_statement && m_statement->hasEarlyBreakOrContinue(); }
+        bool hasText() const final { return m_statement; }
+
+        CoverageCounters::Places m_places;
+        StatementNode* m_statement;
+    };
+
     class SourceElements final : public ParserArenaFreeable {
     public:
         SourceElements();
