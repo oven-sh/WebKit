@@ -1898,7 +1898,6 @@ static TypedForm buildReadForTypedAccess(Walker& walker, const BodyValue& value,
         walker.checkFactsRememberedOfCell(object, walker.originOf(value), CellFact::BearsNoMark);
     if (holdsMark && readsFilledSlotForCallAlone()) {
         Effects effects = Effects::ofReadByNameThatRunsNoCode();
-        effects.writes.add(walker.program(), MemoryLocation::objectField(key));
         Reference read = walker.build(draftOfSlotOperationForTypedAccess(walker, value, opcodeOfRead, object, *receivers, key), &effects);
         readScopeBesideSlotForTypedAccess(walker, walker.originOf(value), read);
         walker.bind(value.id(), read);
@@ -2284,7 +2283,6 @@ Reference readMethodForCallOnly(Walker& walker, Reference object, PropertyKeyID 
     walker.chooseConservativeFields(draft);
     fillSlotOperationForTypedAccess(draft, object, *receivers, key);
     Effects effects = Effects::ofReadByNameThatRunsNoCode();
-    effects.writes.add(walker.program(), MemoryLocation::objectField(key));
     Reference read = walker.build(WTF::move(draft), &effects);
     readScopeBesideSlotForTypedAccess(walker, origin, read);
     return read;
