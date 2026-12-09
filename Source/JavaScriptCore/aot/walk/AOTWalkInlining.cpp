@@ -4609,7 +4609,7 @@ bool Walker::walkInline(const BodyValue& call, FunctionID callee, std::span<cons
         m_calleeAccountedFor = callee;
         return true;
     };
-    if (isConstructionOfCopy && function.takesThisFromConstruction())
+    if (isCalledByProtocol || (isConstructionOfCopy && function.takesThisFromConstruction()))
         return goOnBehindReturnsOfCopy(call, function, linked, originOfCall, returns, numberOfValuesBuiltBefore);
     if (std::optional<uint32_t> loopRestartPoint = returns.size() > 1 ? turnWhoseQuietWaysGoToHeadAround(m_frames.last().block) : std::nullopt) {
         Vector<ReturnOfCopy*, 4> quiet;
