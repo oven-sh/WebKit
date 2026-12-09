@@ -1580,6 +1580,14 @@ std::optional<LinkFlow::ListedObject> LinkFlow::findListedObject(FunctionID id, 
         made = list ? bodiesLookedAt(looks).find(maker) : nullptr;
         if (!made || made->isParameter(list))
             return std::nullopt;
+        if (pair) {
+            ValueID closure;
+            ValueID site = findCallWithCallback(id, maker, *made, closure);
+            ValueID receiver = made->value(site).as<Opcode::Call>().thisValueOperand();
+            bool callsMethodOfList = receiver && made->stripCasts(receiver) == list;
+            if (callsMethodOfList && (made->useCount(receiver) != 2 || made->hasIrreducibleFlow() || made->loopOf(made->blockOf(site)) != made->loopOf(made->blockOf(list))))
+                return std::nullopt;
+        }
     }
 
     BuiltinID lister = program.builtins().canonicalID(pair ? BuiltinID(Builtins::ObjectEntries) : BuiltinID(Builtins::ObjectKeys));
