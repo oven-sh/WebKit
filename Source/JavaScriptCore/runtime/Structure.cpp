@@ -1105,6 +1105,7 @@ Structure* Structure::changePrototypeTransition(VM& vm, Structure* structure, JS
     transition->m_prototype.set(vm, transition, prototype);
     transition->setTransitionKind(TransitionKind::ChangePrototype);
     transition->setMaxOffset(vm, structure->maxOffset());
+    WTF::storeStoreFence();
     checkOffset(transition->transitionOffset(), transition->inlineCapacity());
     if (shouldChain) {
         GCSafeConcurrentJSLocker locker(structure->m_lock, vm);
@@ -1126,6 +1127,7 @@ Structure* Structure::changeGlobalProxyTargetTransition(VM& vm, Structure* struc
     PropertyTable* table = structure->copyPropertyTableForPinning(vm);
     transition->pin(Locker { transition->m_lock }, vm, table);
     transition->setMaxOffset(vm, structure->maxOffset());
+    WTF::storeStoreFence();
 
     transition->checkOffsetConsistency();
     return transition;
@@ -1234,6 +1236,7 @@ Structure* Structure::toDictionaryTransition(VM& vm, Structure* structure, Dicti
     transition->setMaxOffset(vm, structure->maxOffset());
     transition->setDictionaryKind(kind);
     transition->setHasBeenDictionary(true);
+    WTF::storeStoreFence();
     
     transition->checkOffsetConsistency();
     return transition;
@@ -1409,6 +1412,7 @@ Structure* Structure::nonPropertyTransitionSlow(VM& vm, Structure* structure, Tr
         PropertyTable* table = transition->ensurePropertyTable(vm);
         transition->pin(Locker { transition->m_lock }, vm, table);
     }
+    WTF::storeStoreFence();
     if (!structure->isDictionary()) {
         Locker locker { structure->m_lock };
         structure->m_transitionTable.add(vm, structure, transition);
@@ -1440,6 +1444,7 @@ Structure* Structure::makeListedPropertiesImmutableTransition(VM& vm, Structure*
         PropertyTable* table = transition->ensurePropertyTable(vm);
         transition->pin(Locker { transition->m_lock }, vm, table);
     }
+    WTF::storeStoreFence();
 
     transition->checkOffsetConsistency();
     return transition;
@@ -1554,6 +1559,7 @@ Structure* Structure::addPropertyRunTransition(VM& vm, Structure* structure, con
     for (auto& name : run.names())
         offset = transition->add(vm, name.get(), 0);
     transition->setTransitionOffset(vm, offset);
+    WTF::storeStoreFence();
 
     checkOffset(transition->transitionOffset(), transition->inlineCapacity());
     {
@@ -1702,6 +1708,7 @@ Structure* Structure::createWithPropertyAdditions(VM& vm, Structure* base, const
     structure->setTransitionPropertyAttributes(additions.attributesAt(names.size() - 1));
     structure->setTransitionKind(TransitionKind::PropertyAddition);
     structure->setTransitionOffset(vm, offset);
+    WTF::storeStoreFence();
 
     checkOffset(structure->transitionOffset(), structure->inlineCapacity());
     structure->checkOffsetConsistency();
@@ -1747,6 +1754,7 @@ Structure* Structure::createForOneObject(VM& vm, Structure* base, std::span<Uniq
         checkOffset(structure->transitionOffset(), structure->inlineCapacity());
         vm.setMayHaveUncacheableTransitions();
     }
+    WTF::storeStoreFence();
 
     structure->checkOffsetConsistency();
     return structure;
@@ -2533,6 +2541,7 @@ Structure* Structure::setBrandTransition(VM& vm, Structure* structure, Symbol* b
     transition->setTransitionPropertyAttributes(0);
     transition->setPropertyTable(vm, structure->takePropertyTableOrCloneIfPinned(vm));
     transition->setMaxOffset(vm, structure->maxOffset());
+    WTF::storeStoreFence();
     checkOffset(transition->maxOffset(), transition->inlineCapacity());
 
     if (structure->isDictionary()) {
