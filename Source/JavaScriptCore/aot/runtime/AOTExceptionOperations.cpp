@@ -820,29 +820,15 @@ static uint64_t secondDigestForEffectsNet(JSCell* cell, uint64_t lanes)
     };
     auto mixNamedProperties = [&](JSObject* object) {
         Structure* structure = object->structure();
-        constexpr PropertyOffset most = 128;
-        PropertyOffset last = structure->maxOffset();
-        if (structure->hasBeenFlattenedBefore() ? !structure->isUncacheableDictionary() : structure->isDictionary()) {
-            uint64_t sum = 0;
-            for (PropertyOffset offset = 0; offset <= last; ++offset) {
-                if (offset == static_cast<PropertyOffset>(structure->inlineCapacity()) && offset < firstOutOfLineOffset)
-                    offset = firstOutOfLineOffset;
-                if (JSValue property = offset <= last ? object->getDirect(offset) : JSValue()) {
-                    uint64_t word = JSValue::encode(property) * 0x9e3779b97f4a7c15ull;
-                    sum += (word ^ word >> 29) * 0xbf58476d1ce4e5b9ull;
-                }
-            }
-            mix(Lane::NamedProperties, sum);
+        if (structure->maxOffset() == invalidOffset)
             return;
-        }
-        for (PropertyOffset offset = 0; offset <= last; ++offset) {
-            if (offset == static_cast<PropertyOffset>(structure->inlineCapacity()) && offset < firstOutOfLineOffset)
-                offset = firstOutOfLineOffset;
-            if (offset == firstOutOfLineOffset + most && last - most > offset)
-                offset = last - most;
-            if (offset <= last)
-                mix(Lane::NamedProperties, JSValue::encode(object->getDirect(offset)));
-        }
+        uint64_t sum = 0;
+        structure->forEachPropertyConcurrently([&](const PropertyTableEntry& entry) {
+            uint64_t word = (JSValue::encode(object->getDirect(entry.offset())) ^ std::bit_cast<uintptr_t>(entry.key()) * 0xbf58476d1ce4e5b9ull) * 0x9e3779b97f4a7c15ull;
+            sum += (word ^ word >> 29) * 0xbf58476d1ce4e5b9ull;
+            return true;
+        });
+        mix(Lane::NamedProperties, sum);
     };
     auto mixEnvironment = [&](const JSCell* environment) {
         mixBytes(Lane::Environment, reinterpret_cast<const uint8_t*>(environment) + offsetOfFirstEnvironmentVariable, uncheckedDowncast<Environment>(environment)->layout().size - offsetOfFirstEnvironmentVariable);
