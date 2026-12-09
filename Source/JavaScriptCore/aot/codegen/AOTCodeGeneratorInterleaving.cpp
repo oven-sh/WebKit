@@ -308,18 +308,33 @@ bool InterleavingFinder::onlyIndexesElements(ValueID parameter) const
             });
             if (!readsIndex)
                 continue;
-            if (steps.contains(operation.opcode)) {
+            if (steps.contains(operation.opcode) || m_loop.relationsOfCounterBelowBound.contains(value)) {
                 indexes.append(value);
                 continue;
             }
+            if (operation.opcode == Opcode::PutDoubleIndex && indexes.contains(operation.valueOperand()))
+                return false;
             if (m_loop.accessesUnderCounterBelowBound.contains(value) || operation.opcode == Opcode::PutDoubleIndex)
                 continue;
             if (operation.opcode == Opcode::GetArrayElement && (operation.isPresent() || operation.isInBounds()))
                 continue;
-            if (m_loop.relationsOfCounterBelowBound.contains(value))
-                continue;
             return false;
         }
+        const Terminator& end = m_code.at(block).terminator;
+        if (end.kind == TerminatorKind::Switch && indexes.contains(end.subjectOperand()))
+            return false;
+        if (end.kind == TerminatorKind::Branch && indexes.contains(end.conditionOperand()) && !m_loop.relationsOfCounterBelowBound.contains(end.conditionOperand()))
+            return false;
+        bool isHandedOn = false;
+        m_code.forEachEdgeOf(block, [&](EdgeID, const Edge& edge) {
+            if (edge.to != m_head && !m_loop.turn.contains(edge.to))
+                return;
+            std::span<const ValueID> takers = m_code.at(edge.to).parameters();
+            for (size_t index = 0; index < edge.arguments().size(); ++index)
+                isHandedOn |= takers[index] != parameter && (edge.to != m_head || m_generator.m_values[takers[index].index()]) && indexes.contains(edge.arguments()[index]);
+        });
+        if (isHandedOn)
+            return false;
     }
     return true;
 }
