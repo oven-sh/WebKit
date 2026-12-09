@@ -1516,6 +1516,8 @@ bool LinkFlow::followsCopySpelledByLoop(const LinkType& target, const LinkType& 
         });
         return areInstances;
     };
+    if (source.primitives & LinkType::closed(Primitive::All) & ~Primitive::UndefinedOrNull)
+        return false;
     if (!source.isNever() && !((hasOnlyRecords(source) || hasOnlyInstances(source)) && listSameNames(source)))
         return false;
     if (hasOnlyRecords(target))

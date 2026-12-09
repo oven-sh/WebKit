@@ -1652,7 +1652,7 @@ bool AccessInLinkAccesses::storesCopiedNamesOnPrototype(const LinkType& subject,
 {
     if (m_access.kind != Kind::Store || subject.objects != LinkType::Objects::Prototype || !(subject == prototypeForLinkAccesses(subject.layout)) || !m_flow.followsNamesOnPrototypeOf(subject.layout))
         return false;
-    if (m_program.admitsReplacedBuiltins || (!source.isNever() && !m_flow.holdsOnlyPlainRecords(source)))
+    if (m_program.admitsReplacedBuiltins || (source.primitives & LinkType::closed(Primitive::All) & ~Primitive::UndefinedOrNull) || (!source.isNever() && !m_flow.holdsOnlyPlainRecords(source)))
         return false;
     Vector<LinkFlow::OwnValue, 16> stored;
     bool namesAreListed = true;
