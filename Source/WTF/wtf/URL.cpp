@@ -312,8 +312,11 @@ String URL::consumeFragmentDirective()
     auto remainingFragment = fragment.left(fragmentDirectiveStart);
     if (remainingFragment.isEmpty())
         removeFragmentIdentifier();
-    else
-        setFragmentIdentifier(remainingFragment);
+    else {
+        // The URL gets shorter, so it fits.
+        bool didSet = setFragmentIdentifier(remainingFragment);
+        ASSERT_UNUSED(didSet, didSet);
+    }
     
     return fragmentDirective;
 }
@@ -464,29 +467,26 @@ StringView URL::path() const LIFETIME_BOUND
     return StringView(m_string).substring(pathStart, m_pathEnd - pathStart);
 }
 
-bool URL::setProtocol(StringView newProtocol)
+auto URL::setProtocol(StringView newProtocol) -> SetterResult
 {
     auto newProtocolPrefix = newProtocol.left(newProtocol.find(':'));
     auto newProtocolCanonicalized = URLParser::maybeCanonicalizeScheme(newProtocolPrefix);
     if (!newProtocolCanonicalized)
-        return false;
+        return SetterResult::Refused;
 
-    if (!m_isValid) {
-        parse(makeString(*newProtocolCanonicalized, ':', m_string));
-        return true;
-    }
+    if (!m_isValid)
+        return parse(tryMakeString(*newProtocolCanonicalized, ':', m_string)) ? SetterResult::Done : SetterResult::TooLong;
 
     if (URLParser::isSpecialScheme(this->protocol()) != URLParser::isSpecialScheme(*newProtocolCanonicalized))
-        return true;
+        return SetterResult::Done;
 
     if ((m_passwordEnd != m_userStart || port()) && *newProtocolCanonicalized == "file"_s)
-        return true;
+        return SetterResult::Done;
 
     if (protocolIsFile() && host().isEmpty())
-        return true;
+        return SetterResult::Done;
 
-    parse(makeString(*newProtocolCanonicalized, StringView(m_string).substring(m_schemeEnd)));
-    return true;
+    return parse(tryMakeString(*newProtocolCanonicalized, StringView(m_string).substring(m_schemeEnd))) ? SetterResult::Done : SetterResult::TooLong;
 }
 
 // Appends the punycoded hostname identified by the given string and length to
@@ -540,46 +540,45 @@ NODELETE static bool slashHashOrQuestionMark(char16_t c)
     return forwardSlashHashOrQuestionMark(c) || c == '\\';
 }
 
-bool URL::setHost(StringView newHost)
+auto URL::setHost(StringView newHost) -> SetterResult
 {
     if (!m_isValid || hasOpaquePath())
-        return false;
+        return SetterResult::Refused;
 
     if (auto index = newHost.find(hasSpecialScheme() ? slashHashOrQuestionMark : forwardSlashHashOrQuestionMark); index != notFound)
         newHost = newHost.left(index);
 
     if (newHost.contains('@'))
-        return false;
+        return SetterResult::Refused;
 
     if (newHost.contains(':') && !newHost.startsWith('['))
-        return false;
+        return SetterResult::Refused;
 
     Vector<char16_t, 512> encodedHostName;
     if (hasSpecialScheme() && !appendEncodedHostname(encodedHostName, newHost))
-        return false;
+        return SetterResult::Refused;
 
     bool slashSlashNeeded = m_userStart == m_schemeEnd + 1U;
-    parse(makeString(
+    if (!parse(tryMakeString(
         StringView(m_string).left(hostStart()),
         slashSlashNeeded ? "//"_s : ""_s,
         hasSpecialScheme() ? StringView(encodedHostName.span()) : newHost,
         StringView(m_string).substring(m_hostEnd)
-    ));
+    )))
+        return SetterResult::TooLong;
 
-    return m_isValid;
+    return m_isValid ? SetterResult::Done : SetterResult::Refused;
 }
 
-void URL::setPort(std::optional<uint16_t> port)
+bool URL::setPort(std::optional<uint16_t> port)
 {
     if (!m_isValid)
-        return;
+        return true;
 
-    if (!port) {
-        remove(m_hostEnd, m_portLength);
-        return;
-    }
+    if (!port)
+        return remove(m_hostEnd, m_portLength);
 
-    parse(makeString(
+    return parse(tryMakeString(
         StringView(m_string).left(m_hostEnd),
         ':',
         static_cast<unsigned>(*port),
@@ -597,62 +596,62 @@ NODELETE static unsigned countASCIIDigits(StringView string)
     return length;
 }
 
-void URL::setHostAndPort(StringView hostAndPort)
+auto URL::setHostAndPort(StringView hostAndPort) -> SetterResult
 {
     if (!m_isValid || hasOpaquePath())
-        return;
+        return SetterResult::Refused;
 
     if (auto index = hostAndPort.find(hasSpecialScheme() ? slashHashOrQuestionMark : forwardSlashHashOrQuestionMark); index != notFound)
         hostAndPort = hostAndPort.left(index);
 
     auto colonIndex = hostAndPort.reverseFind(':');
     if (!colonIndex)
-        return;
+        return SetterResult::Refused;
 
     auto ipv6Separator = hostAndPort.reverseFind(']');
-    if (colonIndex == notFound || (ipv6Separator != notFound && ipv6Separator > colonIndex)) {
-        setHost(hostAndPort);
-        return;
-    }
+    if (colonIndex == notFound || (ipv6Separator != notFound && ipv6Separator > colonIndex))
+        return setHost(hostAndPort);
 
     auto portString = hostAndPort.substring(colonIndex + 1);
     auto hostName = hostAndPort.left(colonIndex);
     if (hostName.contains('@'))
-        return;
+        return SetterResult::Refused;
     // Multiple colons are acceptable only in case of IPv6.
     if (hostName.contains(':') && ipv6Separator == notFound)
-        return;
+        return SetterResult::Refused;
 
     unsigned portLength = countASCIIDigits(portString);
-    if (!portLength) {
-        setHost(hostName);
-        return;
-    }
+    if (!portLength)
+        return setHost(hostName);
     portString = portString.left(portLength);
     if (!parseInteger<uint16_t>(portString))
         portString = { };
 
     Vector<char16_t, 512> encodedHostName;
     if (hasSpecialScheme() && !appendEncodedHostname(encodedHostName, hostName))
-        return;
+        return SetterResult::Refused;
 
     bool slashSlashNeeded = m_userStart == m_schemeEnd + 1U;
-    parse(makeString(
+    if (!parse(tryMakeString(
         StringView(m_string).left(hostStart()),
         slashSlashNeeded ? "//"_s : ""_s,
         hasSpecialScheme() ? StringView(encodedHostName.span()) : hostName,
         portString.isEmpty() ? ""_s : ":"_s,
         portString,
         StringView(m_string).substring(pathStart())
-    ));
+    )))
+        return SetterResult::TooLong;
+
+    return m_isValid ? SetterResult::Done : SetterResult::Refused;
 }
 
 void URL::removeHostAndPort()
 {
     if (m_isValid)
-        remove(hostStart(), pathStart() - hostStart());
+        removeShortening(hostStart(), pathStart() - hostStart());
 }
 
+// The null string if the result does not fit in a String. An input that is not empty never gives it otherwise.
 template<typename StringType>
 static String percentEncodeCharacters(const StringType& input, bool(*shouldEncode)(char16_t))
 {
@@ -672,8 +671,8 @@ static String percentEncodeCharacters(const StringType& input, bool(*shouldEncod
         if (!result && input.is8Bit()) [[unlikely]] {
             // tryGetUTF8() takes two bytes for each Latin-1 character as the size of its buffer, and reports no memory
             // when that is more than a Vector holds. The UTF-8 form of a Latin-1 character is that character or two
-            // bytes, so this encodes from the characters. The builder crashes if the result does not fit in a String.
-            StringBuilder builder;
+            // bytes, so this encodes from the characters.
+            StringBuilder builder(OverflowPolicy::RecordOverflow);
             auto append = [&](char c) {
                 if (shouldEncode(c))
                     builder.append('%', upperNibbleToASCIIHexDigit(c), lowerNibbleToASCIIHexDigit(c));
@@ -687,10 +686,14 @@ static String percentEncodeCharacters(const StringType& input, bool(*shouldEncod
                     append(0xC0 | (character >> 6));
                     append(0x80 | (character & 0x3F));
                 }
+                if (builder.hasOverflowed())
+                    return String();
             }
             return builder.toString();
         }
-        RELEASE_ASSERT(result);
+        // The UTF-8 form alone is too long for a String.
+        if (!result) [[unlikely]]
+            return String();
         return result.value();
     };
 
@@ -704,73 +707,95 @@ static String percentEncodeCharacters(const StringType& input, bool(*shouldEncod
         return input;
 }
 
-void URL::parse(String&& string)
+// The setters come here with the string of the new URL. It is null if its parts are too long together. False, with this
+// URL as it was, if the new URL does not fit in a String.
+bool URL::parse(String&& string, const URLTextEncoding* encoding)
 {
+    if (string.isNull()) [[unlikely]]
+        return false;
     URL result;
-    URLParser(result, WTF::move(string));
+    URLParser(result, WTF::move(string), { }, encoding);
+    if (!result.m_isValid && result.isTooLong()) [[unlikely]]
+        return false;
     *this = WTF::move(result);
+    return true;
 }
 
-void URL::parseAllowingC0AtEnd(String&& string)
+bool URL::parseAllowingC0AtEnd(String&& string)
 {
-    URL result;
-    URLParser(result, WTF::move(string), { }, URLTextEncodingSentinelAllowingC0AtEnd);
-    *this = WTF::move(result);
+    return parse(WTF::move(string), URLTextEncodingSentinelAllowingC0AtEnd);
 }
 
-void URL::remove(unsigned start, unsigned length)
+bool URL::remove(unsigned start, unsigned length)
 {
     if (!length)
-        return;
+        return true;
     ASSERT(start < m_string.length());
     ASSERT(length <= m_string.length() - start);
 
-    auto stringAfterRemoval = makeStringByRemoving(std::exchange(m_string, { }), start, length);
-    parse(WTF::move(stringAfterRemoval));
+    return parse(makeStringByRemoving(m_string, start, length));
 }
 
-void URL::setUser(StringView newUser)
+// For the functions that take a part away and return nothing. The shorter URL fits: the parser of a URL that it made
+// writes the same URL, or one more "/".
+void URL::removeShortening(unsigned start, unsigned length)
+{
+    bool didRemove = remove(start, length);
+    ASSERT_UNUSED(didRemove, didRemove);
+}
+
+// True for an encoded part that percentEncodeCharacters() could not make.
+static bool isTooLongWhenEncoded(const String& encoded, StringView part)
+{
+    return encoded.isNull() && !part.isEmpty();
+}
+
+bool URL::setUser(StringView newUser)
 {
     if (!m_isValid)
-        return;
+        return true;
 
     unsigned end = m_userEnd;
     if (!newUser.isEmpty()) {
         bool slashSlashNeeded = m_userStart == m_schemeEnd + 1U;
         bool needSeparator = end == m_hostEnd || (end == m_passwordEnd && m_string[end] != '@');
-        parse(makeString(
+        auto encodedUser = percentEncodeCharacters(newUser, URLParser::isInUserInfoEncodeSet);
+        if (isTooLongWhenEncoded(encodedUser, newUser)) [[unlikely]]
+            return false;
+        return parse(tryMakeString(
             StringView(m_string).left(m_userStart),
             slashSlashNeeded ? "//"_s : ""_s,
-            percentEncodeCharacters(newUser, URLParser::isInUserInfoEncodeSet),
+            encodedUser,
             needSeparator ? "@"_s : ""_s,
             StringView(m_string).substring(end)
         ));
-    } else {
-        // Remove '@' if we now have neither user nor password.
-        if (m_userEnd == m_passwordEnd && end != m_hostEnd && m_string[end] == '@')
-            end += 1;
-        remove(m_userStart, end - m_userStart);
     }
+    // Remove '@' if we now have neither user nor password.
+    if (m_userEnd == m_passwordEnd && end != m_hostEnd && m_string[end] == '@')
+        end += 1;
+    return remove(m_userStart, end - m_userStart);
 }
 
-void URL::setPassword(StringView newPassword)
+bool URL::setPassword(StringView newPassword)
 {
     if (!m_isValid)
-        return;
+        return true;
 
     if (!newPassword.isEmpty()) {
         bool needLeadingSlashes = m_userEnd == m_schemeEnd + 1U;
-        parse(makeString(
+        auto encodedPassword = percentEncodeCharacters(newPassword, URLParser::isInUserInfoEncodeSet);
+        if (isTooLongWhenEncoded(encodedPassword, newPassword)) [[unlikely]]
+            return false;
+        return parse(tryMakeString(
             StringView(m_string).left(m_userEnd),
             needLeadingSlashes ? "//:"_s : ":"_s,
-            percentEncodeCharacters(newPassword, URLParser::isInUserInfoEncodeSet),
+            encodedPassword,
             '@',
             StringView(m_string).substring(credentialsEnd())
         ));
-    } else {
-        unsigned end = m_userStart == m_userEnd ? credentialsEnd() : m_passwordEnd;
-        remove(m_userEnd, end - m_userEnd);
     }
+    unsigned end = m_userStart == m_userEnd ? credentialsEnd() : m_passwordEnd;
+    return remove(m_userEnd, end - m_userEnd);
 }
 
 void URL::removeCredentials()
@@ -778,15 +803,15 @@ void URL::removeCredentials()
     if (!m_isValid)
         return;
 
-    remove(m_userStart, credentialsEnd() - m_userStart);
+    removeShortening(m_userStart, credentialsEnd() - m_userStart);
 }
 
-void URL::setFragmentIdentifier(StringView identifier)
+bool URL::setFragmentIdentifier(StringView identifier)
 {
     if (!m_isValid)
-        return;
+        return true;
 
-    parseAllowingC0AtEnd(makeString(StringView(m_string).left(m_queryEnd), '#', identifier));
+    return parseAllowingC0AtEnd(tryMakeString(StringView(m_string).left(m_queryEnd), '#', identifier));
 }
 
 void URL::removeFragmentIdentifier()
@@ -806,15 +831,15 @@ void URL::removeQueryAndFragmentIdentifier()
     m_queryEnd = m_pathEnd;
 }
 
-void URL::setQuery(StringView newQuery)
+bool URL::setQuery(StringView newQuery)
 {
     // FIXME: Consider renaming this function to setEncodedQuery and/or calling percentEncodeCharacters the way setPath does.
     // https://webkit.org/b/161176
 
     if (!m_isValid)
-        return;
+        return true;
 
-    parseAllowingC0AtEnd(makeString(
+    return parseAllowingC0AtEnd(tryMakeString(
         StringView(m_string).left(m_pathEnd),
         (!newQuery.startsWith('?') && !newQuery.isNull()) ? "?"_s : ""_s,
         newQuery,
@@ -856,16 +881,19 @@ static String escapeFilePathWithoutCopying(StringView path)
     return percentEncodeCharacters(path, isEscapeCharacter);
 }
 
-void URL::setPath(StringView path)
+bool URL::setPath(StringView path)
 {
     if (!m_isValid)
-        return;
+        return true;
 
-    parseAllowingC0AtEnd(makeString(
+    auto escapedPath = escapePathWithoutCopying(path);
+    if (isTooLongWhenEncoded(escapedPath, path)) [[unlikely]]
+        return false;
+    return parseAllowingC0AtEnd(tryMakeString(
         StringView(m_string).left(pathStart()),
         path.startsWith('/') || (path.startsWith('\\') && hasSpecialScheme()) || (!hasSpecialScheme() && path.isEmpty() && m_schemeEnd + 1U < pathStart()) ? ""_s : "/"_s,
         !hasSpecialScheme() && host().isEmpty() && path.startsWith("//"_s) && path.length() > 2 ? "/."_s : ""_s,
-        escapePathWithoutCopying(path),
+        escapedPath,
         StringView(m_string).substring(m_pathEnd)
     ));
 }
@@ -1241,19 +1269,32 @@ ALWAYS_INLINE bool isUNCLikePath(StringView path)
 }
 #endif // OS(WINDOWS)
 
+// "file://", the separator and the escaped path. The null string if that does not fit in a String.
+static String fileURLStringWithEscapedPath(ASCIILiteral separator, StringView path)
+{
+    auto escapedPath = escapeFilePathWithoutCopying(path);
+    if (isTooLongWhenEncoded(escapedPath, path)) [[unlikely]]
+        return { };
+    return tryMakeString("file://"_s, separator, escapedPath);
+}
+
+// A URL that is not valid, with isTooLong(), for a path whose URL does not fit in a String.
 URL URL::fileURLWithFileSystemPath(StringView path)
 {
+    String string;
 #if OS(WINDOWS)
     // Handle UNC paths on Windows. should result in file://server/share
-    if (isUNCLikePath(path)) {
-        return URL(makeString("file://"_s, escapeFilePathWithoutCopying(path.substring(2))));
-    }
+    if (isUNCLikePath(path))
+        string = fileURLStringWithEscapedPath(""_s, path.substring(2));
+    else
 #endif
-    return URL(makeString(
-        "file://"_s,
-        path.startsWith('/') ? ""_s : "/"_s,
-        escapeFilePathWithoutCopying(path)
-    ));
+        string = fileURLStringWithEscapedPath(path.startsWith('/') ? ""_s : "/"_s, path);
+    if (string.isNull()) [[unlikely]] {
+        URL tooLong;
+        tooLong.invalidateAsTooLong();
+        return tooLong;
+    }
+    return URL(WTF::move(string));
 }
 
 StringView URL::queryWithLeadingQuestionMark() const LIFETIME_BOUND
@@ -1482,8 +1523,11 @@ Vector<String> removeQueryParameters(URL& url, NOESCAPE const Function<bool(cons
         queryWithoutRemovalKeys.append(queryWithoutRemovalKeys.isEmpty() ? ""_s : "&"_s, bytes);
     }
 
-    if (!removedParameters.isEmpty())
-        url.setQuery(queryWithoutRemovalKeys);
+    if (!removedParameters.isEmpty()) {
+        // The URL gets shorter, so it fits.
+        bool didSet = url.setQuery(queryWithoutRemovalKeys);
+        ASSERT_UNUSED(didSet, didSet);
+    }
 
     return removedParameters;
 }

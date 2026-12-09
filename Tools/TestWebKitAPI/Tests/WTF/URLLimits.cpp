@@ -284,6 +284,63 @@ TEST(WTF_URLLimits, MarkOfAURLThatDoesNotFit)
     URL relative { tooLong, "x"_s };
     EXPECT_FALSE(relative.isValid());
     EXPECT_FALSE(relative.isTooLong());
+
+    // A setter does nothing to it, as to every URL that is not valid.
+    EXPECT_TRUE(tooLong.setQuery("q"_s));
+    EXPECT_TRUE(tooLong.setUser("u"_s));
+    EXPECT_EQ(tooLong.setHost("g"_s), URL::SetterResult::Refused);
+    expectTooLong(tooLong, input);
+}
+
+TEST(WTF_URLLimits, SetterKeepsAURLThatDoesNotFitWithItsValue)
+{
+    OutputLimit limit { 1000 };
+    String eAcute = String::fromLatin1("\xE9");
+    const URL before { "http://u:p@h:8/p?q#f"_s };
+
+    // The parser writes a value that it has to change to its buffer: three characters for a '{' in a path, a lower
+    // case letter for a letter of a host.
+    struct { ASCIILiteral name; Function<bool(URL&)> set; Function<bool(URL&)> setShort; } setters[] = {
+        { "setQuery"_s, [&](URL& url) { return url.setQuery(repeated(eAcute, 200)); }, [](URL& url) { return url.setQuery("r"_s); } },
+        { "setFragmentIdentifier"_s, [&](URL& url) { return url.setFragmentIdentifier(repeated(eAcute, 200)); }, [](URL& url) { return url.setFragmentIdentifier("g"_s); } },
+        { "setPath"_s, [&](URL& url) { return url.setPath(repeated("{"_s, 400)); }, [](URL& url) { return url.setPath("/r"_s); } },
+        { "setHost"_s, [&](URL& url) { return url.setHost(repeated("A"_s, 1200)) != URL::SetterResult::TooLong; }, [](URL& url) { return url.setHost("g"_s) == URL::SetterResult::Done; } },
+        { "setHostAndPort"_s, [&](URL& url) { return url.setHostAndPort(makeString(repeated("A"_s, 1200), ":9"_s)) != URL::SetterResult::TooLong; }, [](URL& url) { return url.setHostAndPort("g:9"_s) == URL::SetterResult::Done; } },
+    };
+    for (auto& setter : setters) {
+        SCOPED_TRACE(setter.name.characters());
+        URL url { before };
+        EXPECT_FALSE(setter.set(url));
+        EXPECT_TRUE(url.isValid());
+        EXPECT_TRUE(WTF::URLParser::allValuesEqual(url, before));
+        // The next setter works.
+        EXPECT_TRUE(setter.setShort(url));
+        EXPECT_TRUE(url.isValid());
+        EXPECT_FALSE(WTF::URLParser::allValuesEqual(url, before));
+    }
+
+    // A value that fits gives what it gave.
+    URL url { before };
+    EXPECT_TRUE(url.setQuery(repeated(eAcute, 100)));
+    EXPECT_EQ(url.string(), makeString("http://u:p@h:8/p?"_s, repeated("%C3%A9"_s, 100), "#f"_s));
+    EXPECT_EQ(url.setProtocol("https"_s), URL::SetterResult::Done);
+    EXPECT_EQ(url.setProtocol("1"_s), URL::SetterResult::Refused);
+    EXPECT_EQ(url.setHost("a b"_s), URL::SetterResult::Refused);
+    EXPECT_FALSE(url.isValid());
+    EXPECT_FALSE(url.isTooLong());
+}
+
+TEST(WTF_URLLimits, FileURLOfAPathThatDoesNotFit)
+{
+    OutputLimit limit { 1000 };
+    // The parser writes three characters for a '{' of a file path.
+    expectValid(URL::fileURLWithFileSystemPath(makeString("/"_s, repeated("{"_s, 330))), 998);
+    auto path = makeString("/"_s, repeated("{"_s, 400));
+    URL tooLong = URL::fileURLWithFileSystemPath(path);
+    EXPECT_FALSE(tooLong.isValid());
+    EXPECT_TRUE(tooLong.isTooLong());
+    EXPECT_NE(tooLong.string(), "file:///"_s);
+    EXPECT_TRUE(tooLong.fileSystemPath().isNull());
 }
 
 // A string of NUL characters on pages that are not written, so that it takes no memory. A URL function writes "%00"
@@ -342,6 +399,78 @@ TEST(WTF_URLLimits, SlashAfterAHostAsLongAsAString)
     EXPECT_FALSE(url.isValid());
     EXPECT_TRUE(url.isTooLong());
     EXPECT_EQ(url.string().impl(), input.impl());
+}
+
+TEST(WTF_URLLimits, PartWithAUTF8FormThatDoesNotFit)
+{
+    if (ramSize() < 8 * GB)
+        GTEST_SKIP() << "needs 2 GB";
+
+    // setUser(), setPassword(), setPath() and fileURLWithFileSystemPath() escape a part before the parser has it, from
+    // its UTF-8 form. Three bytes for each character of this part are more than a String holds.
+    std::span<char16_t> characters;
+    String part = String::createUninitialized(String::MaxLength / 3 + 1, characters);
+    std::ranges::fill(characters, static_cast<char16_t>(0x4E2D));
+
+    const URL before { "http://u:p@h/p"_s };
+    URL url { before };
+    EXPECT_FALSE(url.setUser(part));
+    EXPECT_FALSE(url.setPassword(part));
+    EXPECT_FALSE(url.setPath(part));
+    EXPECT_TRUE(WTF::URLParser::allValuesEqual(url, before));
+    EXPECT_EQ(url.string(), "http://u:p@h/p"_s);
+
+    // This was "file:///".
+    URL fileURL = URL::fileURLWithFileSystemPath(part);
+    EXPECT_FALSE(fileURL.isValid());
+    EXPECT_TRUE(fileURL.isTooLong());
+    EXPECT_TRUE(fileURL.string().isNull());
+}
+
+TEST(WTF_URLLimits, PartThatDoesNotFitWhenItIsEscaped)
+{
+    if (ramSize() < 8 * GB)
+        GTEST_SKIP() << "needs 4 GB";
+
+    // "%00" for each of these characters is more than a String holds. The part has more Latin-1 characters after its
+    // first one that is not ASCII than tryGetUTF8() takes, so its characters are escaped one by one.
+    UnwrittenString<Latin1Character> pages { (static_cast<size_t>(1) << 30) + 16 };
+    ASSERT_TRUE(pages);
+    pages.characters().front() = 0xE9;
+    URL url { "http://u:p@h/p"_s };
+    EXPECT_FALSE(url.setUser(pages.string()));
+    EXPECT_EQ(url.string(), "http://u:p@h/p"_s);
+}
+
+TEST(WTF_URLLimits, SetterOfAURLAsLongAsAString)
+{
+    if (ramSize() < 8 * GB)
+        GTEST_SKIP() << "needs 3 GB";
+
+    // A URL that is two characters under the longest String. Each setter would make it longer than that, and has no
+    // string for the URL that it would make.
+    size_t length = String::MaxLength - 2;
+    std::span<Latin1Character> characters;
+    String longest = String::createUninitialized(length, characters);
+    memsetSpan(characters, 'a');
+    memcpySpan(characters, "ws://u:p@h:8/p?q#"_span8);
+    const URL before { String { longest } };
+    ASSERT_TRUE(before.isValid());
+    ASSERT_EQ(before.string().impl(), longest.impl());
+    URL url { before };
+    EXPECT_FALSE(url.setUser("user"_s));
+    EXPECT_FALSE(url.setPassword("password"_s));
+    EXPECT_FALSE(url.setPath("/path"_s));
+    EXPECT_FALSE(url.setQuery("query"_s));
+    EXPECT_FALSE(url.setPort(65535));
+    EXPECT_EQ(url.setHost("host"_s), URL::SetterResult::TooLong);
+    EXPECT_EQ(url.setHostAndPort("host:65535"_s), URL::SetterResult::TooLong);
+    EXPECT_EQ(url.setProtocol("https"_s), URL::SetterResult::TooLong);
+    EXPECT_EQ(url.string().impl(), longest.impl());
+    EXPECT_TRUE(WTF::URLParser::allValuesEqual(url, before));
+    // Nearly all of this URL is its fragment, so a short one fits.
+    EXPECT_TRUE(url.setFragmentIdentifier("f"_s));
+    EXPECT_EQ(url.string(), "ws://u:p@h:8/p?q#f"_s);
 }
 
 } // namespace TestWebKitAPI
