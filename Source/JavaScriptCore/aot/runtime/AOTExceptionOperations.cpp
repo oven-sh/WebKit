@@ -638,9 +638,6 @@ static bool isKnownToSayLessOfSecondDigest(uint32_t operationAndCalleeRows, uint
     static const Row rows[] = {
         { "runtime:operationAOTObjectCreate"_s, { Lane::NamedProperties } },
         { "built-in:Object.create"_s, { Lane::NamedProperties } },
-        { "built-in:Object.getOwnPropertyNames"_s, { Lane::NamedProperties } },
-        { "built-in:Object.keys"_s, { Lane::NamedProperties } },
-        { "built-in:Reflect.ownKeys"_s, { Lane::NamedProperties } },
         { "stub:BuiltinCell"_s, { Lane::Structure, Lane::NamedProperties } },
         { "stub:DidCreateFieldOfSlot"_s, { Lane::Structure } },
         { "stub:PutSlotOrAdd"_s, { Lane::Structure } },
@@ -822,6 +819,19 @@ static uint64_t secondDigestForEffectsNet(JSCell* cell, uint64_t lanes)
         Structure* structure = object->structure();
         constexpr PropertyOffset most = 128;
         PropertyOffset last = structure->maxOffset();
+        if (structure->hasBeenFlattenedBefore() ? !structure->isUncacheableDictionary() : structure->isDictionary()) {
+            uint64_t sum = 0;
+            for (PropertyOffset offset = 0; offset <= last; ++offset) {
+                if (offset == static_cast<PropertyOffset>(structure->inlineCapacity()) && offset < firstOutOfLineOffset)
+                    offset = firstOutOfLineOffset;
+                if (JSValue property = offset <= last ? object->getDirect(offset) : JSValue()) {
+                    uint64_t word = JSValue::encode(property) * 0x9e3779b97f4a7c15ull;
+                    sum += (word ^ word >> 29) * 0xbf58476d1ce4e5b9ull;
+                }
+            }
+            mix(Lane::NamedProperties, sum);
+            return;
+        }
         for (PropertyOffset offset = 0; offset <= last; ++offset) {
             if (offset == static_cast<PropertyOffset>(structure->inlineCapacity()) && offset < firstOutOfLineOffset)
                 offset = firstOutOfLineOffset;
@@ -847,7 +857,7 @@ static uint64_t secondDigestForEffectsNet(JSCell* cell, uint64_t lanes)
         if (withExtraProperties) {
             const CompiledStructure& structure = withExtraProperties->compiledStructure();
             mix(Lane::Structure, reinterpret_cast<uintptr_t>(&structure.layout()));
-            mix(Lane::Structure, structure.flags().toRaw());
+            mix(Lane::Structure, (structure.flags() - CompiledStructure::Flag::HasOutOfLineKeyOrder).toRaw());
         } else
             mix(Lane::Structure, cell->structureID().bits());
         mix(Lane::Prototype, JSValue::encode(object->getPrototypeDirect()));
@@ -944,7 +954,15 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTDigestForEffectsNet, uint64_t, (En
             mixWords(stringStorage, reinterpret_cast<const uint8_t*>(cell) + sizeof(JSCell), sizeof(JSRopeString) - sizeof(JSCell));
     } else if (Object* compiled = compiledObjectOrNull(cell)) {
         mix(shapeWords, compiled->shapeWord());
-        mix(orderWords, compiled->orderWord());
+        uint32_t orderWord = compiled->orderWord();
+        bool isOrderOfProgram = orderOf(orderWord) < compiled->layout().numberOfOrders;
+        mix(orderWords, isOrderOfProgram ? orderWord : orderWord & ~orderAndCountMask);
+        if (!isOrderOfProgram) {
+            for (uint16_t entry : compiled->keyOrder(compiled->state())) {
+                if (entry < compiled->layout().numberOfFields)
+                    mix(orderWords, entry);
+            }
+        }
         mixWords(objectFields, reinterpret_cast<const uint8_t*>(cell) + offsetOfFirstField, compiled->layout().size - offsetOfFirstField);
     } else if (cell->isObject()) {
         JSObject* object = asObject(cell);
