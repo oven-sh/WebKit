@@ -638,6 +638,9 @@ static bool isKnownToSayLessOfSecondDigest(uint32_t operationAndCalleeRows, uint
     static const Row rows[] = {
         { "runtime:operationAOTObjectCreate"_s, { Lane::NamedProperties } },
         { "built-in:Object.create"_s, { Lane::NamedProperties } },
+        { "built-in:Object.getOwnPropertyNames"_s, { Lane::NamedProperties } },
+        { "built-in:Object.keys"_s, { Lane::NamedProperties } },
+        { "built-in:Reflect.ownKeys"_s, { Lane::NamedProperties } },
         { "stub:BuiltinCell"_s, { Lane::Structure, Lane::NamedProperties } },
         { "stub:DidCreateFieldOfSlot"_s, { Lane::Structure } },
         { "stub:PutSlotOrAdd"_s, { Lane::Structure } },
