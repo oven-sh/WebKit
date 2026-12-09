@@ -1746,6 +1746,7 @@ static bool isConcatenatedAsElement(VM& vm, JSGlobalObject* globalObject, JSObje
 {
     if (object->type() == ArrayType || object->type() == DerivedArrayType || object->type() == ProxyObjectType)
         return false;
+    DeferTerminationForAWhile deferTermination(vm);
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
     PropertySlot slot(object, PropertySlot::InternalMethodType::VMInquiry, &vm);
     bool isFound = object->getPropertySlot(globalObject, vm.propertyNames->isConcatSpreadableSymbol, slot);
