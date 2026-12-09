@@ -10701,7 +10701,7 @@ void Walker::returnFromUnit(Reference returned)
         return;
     if (!returned)
         returned = constant(Draft(Opcode::Undefined, m_origin));
-    if (unit().role == CodeRole::Body && walksOwnBodyOfUnit() && program().at(unit().function).isCoroutine()) {
+    if (unit().role == CodeRole::Body && program().at(unit().function).isCoroutine()) {
         Draft give(Opcode::GiveDelegatedResult, m_origin);
         give.setValueOperand(returned);
         Reference given = build(WTF::move(give));
