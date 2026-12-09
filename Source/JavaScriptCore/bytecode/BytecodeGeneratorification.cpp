@@ -181,51 +181,62 @@ void BytecodeGeneratorification::run()
     }
 
     {
-        Vector<unsigned> slotsInUseAtHead;
-        slotsInUseAtHead.fill(0, m_graph.size());
+        Vector<YieldData*> yieldsBySlots;
+        for (YieldData& data : m_yields) {
+            if (!data.found)
+                continue;
+            data.numberOfSlots = data.liveness.bitCount();
+            if (data.numberOfSlots)
+                yieldsBySlots.append(&data);
+        }
+        std::ranges::stable_sort(yieldsBySlots, [](const YieldData* a, const YieldData* b) {
+            return a->numberOfSlots > b->numberOfSlots;
+        });
 
-        Vector<unsigned> worklist;
-        FastBitVector inWorklist(m_graph.size());
-        auto enqueue = [&](unsigned blockIndex) {
-            if (inWorklist[blockIndex])
-                return;
-            inWorklist[blockIndex] = true;
-            worklist.append(blockIndex);
-        };
-        auto merge = [&](unsigned blockIndex, unsigned slotsInUse) {
-            if (slotsInUseAtHead[blockIndex] >= slotsInUse)
-                return;
-            slotsInUseAtHead[blockIndex] = slotsInUse;
-            enqueue(blockIndex);
-        };
-
-        // Only a yield puts slots in use, so nothing changes until we propagate from the blocks that have one.
-        for (const YieldData& data : m_yields) {
-            if (data.found)
-                enqueue(m_graph.findBasicBlockForBytecodeOffset(data.point)->index());
+        Vector<UnlinkedHandlerInfo*> handlers;
+        if (!yieldsBySlots.isEmpty() && m_codeBlock->numberOfExceptionHandlers()) {
+            handlers.fill(nullptr, m_instructions.size());
+            for (size_t i = m_codeBlock->numberOfExceptionHandlers(); i--;) {
+                UnlinkedHandlerInfo& handler = m_codeBlock->exceptionHandler(i);
+                for (unsigned offset = handler.start; offset < handler.end; offset += m_instructions.at(offset)->size())
+                    handlers[offset] = &handler;
+            }
         }
 
-        while (!worklist.isEmpty()) {
-            unsigned blockIndex = worklist.takeLast();
-            inWorklist[blockIndex] = false;
-
-            JSBytecodeBasicBlock& block = m_graph[blockIndex];
-            unsigned slotsInUse = slotsInUseAtHead[blockIndex];
-            unsigned cursor = 0;
-            for (uint8_t delta : block.delta()) {
-                auto instruction = m_instructions.at(block.leaderOffset() + cursor);
-                cursor += delta;
-                if (auto* handler = m_codeBlock->handlerForBytecodeIndex(BytecodeIndex(instruction.offset())))
-                    merge(m_graph.findBasicBlockWithLeaderOffset(handler->target)->index(), slotsInUse);
+        Vector<unsigned> worklist;
+        FastBitVector visited(m_graph.size());
+        auto visit = [&](unsigned blockIndex) {
+            if (visited[blockIndex])
+                return;
+            visited[blockIndex] = true;
+            worklist.append(blockIndex);
+        };
+        auto scan = [&](JSBytecodeBasicBlock& block, unsigned offset, unsigned slotsInUse) {
+            unsigned end = block.leaderOffset() + block.totalLength();
+            while (offset < end) {
+                auto instruction = m_instructions.at(offset);
+                if (!handlers.isEmpty()) {
+                    if (auto* handler = handlers[offset])
+                        visit(m_graph.findBasicBlockWithLeaderOffset(handler->target)->index());
+                }
                 if (instruction->is<OpYield>()) {
                     YieldData& data = m_yields[instruction->as<OpYield>().m_yieldPoint];
-                    unsigned liveLocals = data.liveness.bitCount();
-                    data.numberOfSlots = std::max(slotsInUse, liveLocals);
-                    slotsInUse = liveLocals;
+                    data.numberOfSlots = std::max(data.numberOfSlots, slotsInUse);
+                    return;
                 }
+                offset += instruction->size();
             }
             for (unsigned successor : block.successors())
-                merge(successor, slotsInUse);
+                visit(successor);
+        };
+
+        for (YieldData* data : yieldsBySlots) {
+            unsigned liveLocals = data->liveness.bitCount();
+            scan(*m_graph.findBasicBlockForBytecodeOffset(data->point), data->point + m_instructions.at(data->point)->size(), liveLocals);
+            while (!worklist.isEmpty()) {
+                JSBytecodeBasicBlock& block = m_graph[worklist.takeLast()];
+                scan(block, block.leaderOffset(), liveLocals);
+            }
         }
     }
 
