@@ -20923,6 +20923,10 @@ bool copyElementsBeforeLoop(Walker& walker, BlockID inputHead, Vector<Reference,
         }
         for (VariableID variable : copy->variables) {
             Draft lookup = draftOfVariableInFrontForGuesses(walker, variable, origin);
+            if (ValueID written = lookup.isKnownInitialized() ? ValueID() : findReadBeforeStores(index, inputHead, variable)) {
+                lookup.setOrigin(walker.originOf(index.value(written)));
+                lookup.inputValueGiven = written;
+            }
             Reference counter = toInteger(walker.build(WTF::move(lookup)), Wanted::Int32);
             if (!counter || isStuck())
                 return std::nullopt;

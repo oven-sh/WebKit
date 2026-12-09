@@ -526,7 +526,7 @@ void Walker::markIterationRestartPoint(BlockID inputHead, const Effects& ofTurns
         saveModuleVariablesAtHeader(inputHead);
 }
 
-static ValueID findReadBeforeStores(const BodyIndex& index, BlockID inputHead, VariableID variable)
+ValueID findReadBeforeStores(const BodyIndex& index, BlockID inputHead, VariableID variable)
 {
     LoopID loop = index.loopOf(inputHead);
     BackEdgeDominators executed(index, loop);

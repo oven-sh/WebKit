@@ -5731,6 +5731,7 @@ Reference buildReadThatTestsShapeAndSlot(Walker&, const BodyValue& read, Referen
 Reference buildReadThatTestsShapeAndCell(Walker&, const BodyValue& read, Reference object, TypeID guessed);
 bool markOfCellAnswersForRead(Walker&, const BodyValue& read, TypeID typeOfObject);
 ValueID findFirstFill(TypeArena&, const BodyIndex&, BlockID);
+ValueID findReadBeforeStores(const BodyIndex&, BlockID inputHead, VariableID);
 bool isConstantOfFile(const Program&, const Plan&, const Code&, ValueID object);
 struct FilledSlot {
     FieldReference place;
