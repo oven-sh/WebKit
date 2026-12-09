@@ -1282,6 +1282,13 @@ export function checkMutability(model: Pick<TableModel, "builtins">, problems: P
         `${builtin.text} may be absent and is AlwaysLocked: whoever reads a locked name takes what the table says for what is there`,
       );
     }
+    const isAddedByOptionAlone = builtin.marks.includes("IsAddedByOption") && !builtin.marks.includes("MayBeAbsent");
+    if (isAddedByOptionAlone && builtin.mutability !== "ChangesOnItsOwn") {
+      problems.add(
+        null,
+        `${builtin.text} is added by an option and does not say that it may be absent: a realm without the option has no such member, and only what changes on its own is read from the realm without the mark`,
+      );
+    }
     if (builtin.mutability !== "AlwaysLocked" || holder === null) continue;
     const isLockedByDefault = defaultMutabilityOf(builtin) === "AlwaysLocked";
     if (isLockedByDefault || holder.scope === "Realm") continue;
