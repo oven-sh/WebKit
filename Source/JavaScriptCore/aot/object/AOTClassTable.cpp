@@ -655,6 +655,8 @@ JSObject* ClassTable::defineClassOfConstructorFunction(VM& vm, const LayoutData&
     armMemberGuards(vm, classLayout, ClassSide::Static, classObject);
     checkParentOfPrototypeObject(classLayout, prototype);
     updateAssignedMembersOfHeirs(classLayout);
+    if (!m_isDefiningLinkedSubclasses)
+        defineLinkedSubclasses(vm, classLayout);
     return prototype;
 }
 
