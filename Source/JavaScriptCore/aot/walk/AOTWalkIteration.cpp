@@ -4370,6 +4370,8 @@ static bool isEntryPairOnlyDestructured(const BodyIndex& index, ValueID open)
         return false;
     if (LoopID loop = index.loopOf(block.id()); loop && !index.isInLoop(index.blockOf(pattern), loop))
         return false;
+    if (index.stripCasts(index.value(pattern).as<Opcode::IteratorOpen>().iterableOperand()) != pair)
+        return false;
     return index.value(pattern).as<Opcode::IteratorOpen>().elementCount() == 2 && stepsOfPatternStandInRow(index, index.value(pattern));
 }
 
