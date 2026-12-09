@@ -995,6 +995,30 @@ NODELETE static bool isMegamorphic(AccessCase::AccessType type)
     return false;
 }
 
+// Bun: a JSGlobalObject is the base of a variable access, and no function can take it as its this value. The receiver
+// of an access with that base is globalThis, which JSGlobalObject::getOwnPropertySlot() and put() pass on the slow path
+// (useGlobalThisAsReceiver()). Upstream's change for bug 225397 gives the DFG's cache globalThis as its base instead.
+static bool callsAccessorOfGlobalObjectBase(const AccessCase& accessCase)
+{
+    switch (accessCase.m_type) {
+    case AccessCase::Getter:
+    case AccessCase::Setter:
+    case AccessCase::CustomAccessorGetter:
+    case AccessCase::CustomAccessorSetter:
+        break;
+    default:
+        return false;
+    }
+    if (accessCase.viaGlobalProxy())
+        return false;
+    Structure* structure = accessCase.structure();
+    if (!structure || structure->typeInfo().type() != GlobalObjectType)
+        return false;
+    // The Structure of a global object is its own, and has it as the realm.
+    JSGlobalObject* globalObject = structure->realm();
+    return isProxyOfGlobalObject(globalObject->globalThis(), globalObject);
+}
+
 bool canBeViaGlobalProxy(AccessCase::AccessType type)
 {
     switch (type) {
@@ -3284,6 +3308,7 @@ void InlineCacheCompiler::generateAccessCase(unsigned index, AccessCase& accessC
     GPRReg baseGPR = m_propertyCache.baseGPR();
     GPRReg thisGPR = m_propertyCache.thisValueIsInExtraGPR() ? m_propertyCache.thisGPR() : baseGPR;
     GPRReg scratchGPR = m_scratchGPR;
+    bool receiverIsGlobalThisOfBase = thisGPR == baseGPR && callsAccessorOfGlobalObjectBase(accessCase);
 
     switch (accessCase.m_type) {
     case AccessCase::InHit:
@@ -3385,7 +3410,8 @@ void InlineCacheCompiler::generateAccessCase(unsigned index, AccessCase& accessC
             // We do not need to emit CheckDOM operation since structure check ensures
             // that the structure of the given base value is accessCase.structure()! So all we should
             // do is performing the CheckDOM thingy in IC compiling time here.
-            if (!accessCase.structure()->classInfoForCells()->isSubClassOf(access.domAttribute()->classInfo)) {
+            // globalThis is not of the class, so the slow path throws the TypeError.
+            if (receiverIsGlobalThisOfBase || !accessCase.structure()->classInfoForCells()->isSubClassOf(access.domAttribute()->classInfo)) {
                 m_failAndIgnore.append(jit.jump());
                 return;
             }
@@ -3421,6 +3447,11 @@ void InlineCacheCompiler::generateAccessCase(unsigned index, AccessCase& accessC
         jit.makeSpaceOnStackForCCall();
 
         jit.storePtr(GPRInfo::callFrameRegister, &vm.topCallFrame);
+
+        if (receiverIsGlobalThisOfBase) {
+            jit.loadPtr(CCallHelpers::Address(baseGPR, JSGlobalObject::offsetOfGlobalThis()), scratchGPR);
+            baseForCustom = scratchGPR;
+        }
 
         // getter: EncodedJSValue (*GetValueFunc)(JSGlobalObject*, EncodedJSValue thisValue, PropertyName);
         // setter: bool (*PutValueFunc)(JSGlobalObject*, EncodedJSValue thisObject, EncodedJSValue value, PropertyName);
@@ -3620,6 +3651,23 @@ void InlineCacheCompiler::generateAccessCase(unsigned index, AccessCase& accessC
 
         unsigned alignedNumberOfBytesForCall = WTF::roundUpToMultipleOf<stackAlignmentBytes()>(numberOfBytesForCall);
 
+        // scratchGPR has the callee, so globalThis takes a register that the call does not leave as it is: the base
+        // register where it is caller-saved, as a handler's is, or the register of a getter's value. Else it takes the
+        // register of a setter's value once that is in the frame. It is loaded in front of the stores to the frame
+        // where it can be: behind them the load waits for them.
+        GPRReg receiverGPR = thisGPR;
+        bool receiverTakesValueOfSetter = false;
+        if (receiverIsGlobalThisOfBase) {
+            if (m_propertyCache.isHandlerIC() || !calleeSaveRegisters().contains(baseGPR, IgnoreVectors))
+                receiverGPR = baseGPR;
+            else {
+                receiverGPR = valueGPR;
+                receiverTakesValueOfSetter = !isGetter;
+            }
+            if (!receiverTakesValueOfSetter)
+                jit.loadPtr(CCallHelpers::Address(baseGPR, JSGlobalObject::offsetOfGlobalThis()), receiverGPR);
+        }
+
         jit.subPtr(CCallHelpers::TrustedImm32(alignedNumberOfBytesForCall), CCallHelpers::stackPointerRegister);
 
         CCallHelpers::Address calleeFrame = CCallHelpers::Address(CCallHelpers::stackPointerRegister, -static_cast<ptrdiff_t>(sizeof(CallerFrameAndPC)));
@@ -3628,10 +3676,14 @@ void InlineCacheCompiler::generateAccessCase(unsigned index, AccessCase& accessC
 
         jit.storeValue(scratchGPR, calleeFrame.withOffset(CallFrameSlot::callee * sizeof(Register)));
 
-        jit.storeValue(thisGPR, calleeFrame.withOffset(virtualRegisterForArgumentIncludingThis(0).offset() * sizeof(Register)));
-
         if (!isGetter)
             jit.storeValue(valueGPR, calleeFrame.withOffset(virtualRegisterForArgumentIncludingThis(1).offset() * sizeof(Register)));
+
+        if (receiverTakesValueOfSetter)
+            jit.loadPtr(CCallHelpers::Address(baseGPR, JSGlobalObject::offsetOfGlobalThis()), receiverGPR);
+        jit.storeValue(receiverGPR, calleeFrame.withOffset(virtualRegisterForArgumentIncludingThis(0).offset() * sizeof(Register)));
+        if (receiverTakesValueOfSetter)
+            jit.loadValue(calleeFrame.withOffset(virtualRegisterForArgumentIncludingThis(1).offset() * sizeof(Register)), valueGPR);
 
         if (useHandlerIC()) {
             ASSERT(scratchGPR != GPRInfo::handlerGPR);
@@ -7392,7 +7444,8 @@ AccessGenerationResult InlineCacheCompiler::compileOneAccessCaseHandler(const Ve
             return finishPreCompiledCodeGeneration(stub.releaseNonNull());
         }
     } else {
-        if (!accessCase.usesPolyProto()) {
+        // The precompiled handlers call an accessor with the base as the receiver.
+        if (!accessCase.usesPolyProto() && !callsAccessorOfGlobalObjectBase(accessCase)) {
             Vector<ObjectPropertyCondition, 64> watchedConditions;
             Vector<ObjectPropertyCondition, 64> checkingConditions;
             switch (m_propertyCache.accessType) {
