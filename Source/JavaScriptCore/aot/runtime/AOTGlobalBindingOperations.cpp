@@ -134,6 +134,38 @@ ChainWalk walkChainThroughGlobalProxy(JSGlobalObject* globalObject, const Slot& 
     return walk;
 }
 
+static bool hasProxyInPrototypeChain(JSObject* object)
+{
+    for (JSValue prototype = object->getPrototypeDirect(); prototype.isObject(); prototype = asObject(prototype)->getPrototypeDirect()) {
+        if (asObject(prototype)->type() == ProxyObjectType)
+            return true;
+    }
+    return false;
+}
+
+static bool findGlobalName(JSGlobalObject* globalObject, PropertyName name, PropertySlot& slot)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    bool isOwn = globalObject->methodTable()->getOwnPropertySlot(globalObject, globalObject, name, slot);
+    RETURN_IF_EXCEPTION(scope, false);
+    if (isOwn)
+        return true;
+    if (hasProxyInPrototypeChain(globalObject)) [[unlikely]] {
+        globalObject->hasProperty(globalObject, name);
+        RETURN_IF_EXCEPTION(scope, false);
+        bool exists = globalObject->hasProperty(globalObject, name);
+        RETURN_IF_EXCEPTION(scope, false);
+        if (!exists)
+            return false;
+        RELEASE_AND_RETURN(scope, globalObject->getPropertySlot(globalObject, name, slot));
+    }
+    JSValue prototype = globalObject->getPrototypeDirect();
+    if (!prototype.isObject())
+        return false;
+    RELEASE_AND_RETURN(scope, asObject(prototype)->getPropertySlot(globalObject, name, slot));
+}
+
 static JSValue getFreeName(Instance* instance, uint32_t key, bool isForTypeOf)
 {
     JSGlobalObject* globalObject = instance->globalObject;
@@ -150,7 +182,7 @@ static JSValue getFreeName(Instance* instance, uint32_t key, bool isForTypeOf)
     }
 
     PropertySlot slot(globalObject, PropertySlot::InternalMethodType::Get);
-    bool found = globalObject->getPropertySlot(globalObject, identifier, slot);
+    bool found = findGlobalName(globalObject, identifier, slot);
     RETURN_IF_EXCEPTION(scope, { });
     if (!found) {
         if (!isForTypeOf) {
@@ -383,7 +415,7 @@ static ALWAYS_INLINE JSValue getGlobalBinding(Instance* instance, uint32_t numbe
     }
 
     PropertySlot slot(receiver, PropertySlot::InternalMethodType::Get);
-    bool found = globalObject->getPropertySlot(globalObject, identifier, slot);
+    bool found = seesScriptBindings ? findGlobalName(globalObject, identifier, slot) : globalObject->getPropertySlot(globalObject, identifier, slot);
     RETURN_IF_EXCEPTION(scope, { });
     if (!found) {
         if (access.bindings.answersUndefinedWhereAbsent(number)) {
