@@ -361,6 +361,7 @@ public:
         return makeInWantedForm(id, operation, wanted);
     }
     bool holdsAnyNaN(ValueID id) const { return m_followsNumbersOutOfBytes && m_valuesHoldingAnyNaN.quickGet(id.index()); }
+    bool mayComeToHoldAnyNaN(ValueID id) const { return m_followsNumbersOutOfBytes && !m_valuesReadForBitsOfNaN.quickGet(id.index()); }
     bool takesUndefinedForNaN(ValueID) const;
     bool takesAnyNaNIntoBytes(const Operation& store, uint32_t operandIndex) const { return !m_followsMarkers && takesAnyNaN(store, operandIndex); }
     Operand getWithAnyNaN(ValueID);
