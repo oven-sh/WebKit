@@ -4539,7 +4539,7 @@ bool Walker::walkInline(const BodyValue& call, FunctionID callee, std::span<cons
         continueIn(whereHeadEnds);
         Reference answer;
         {
-            ClosedArm closedArm(*this);
+            ClosedArm closedArm(*this, !inlinedHeadBlocks);
             holdThatNothingWasDoneInCopy();
             answer = callWithClosuresMadeAgain(true);
         }
