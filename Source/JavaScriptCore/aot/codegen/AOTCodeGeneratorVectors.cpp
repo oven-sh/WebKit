@@ -12,6 +12,7 @@
 #include "AOTControlEmitter.h"
 #include "AOTConversionEmitter.h"
 #include "AOTElementAccessEmitter.h"
+#include "AOTTypedArrayKinds.h"
 #include "AOTVectorOutput.h"
 #include <wtf/CheckedArithmetic.h>
 
@@ -402,9 +403,15 @@ bool LaneFinder::canCoexistWithVectors(ValueID value) const
     static constexpr OpcodeSet truncations { Opcode::ToInt32, Opcode::BitAnd, Opcode::BitOr, Opcode::BitXor, Opcode::BitNot, Opcode::LShift, Opcode::RShift, Opcode::URShift };
     const Operation& operation = at(value);
     bool readsNumber = false;
+    bool readsOnlyRawValues = true;
     operation.forEachChild([&](ValueID operand) {
-        readsNumber |= representationOf(operand) == Representation::Double || representationOf(operand) == Representation::OptionalDouble;
+        Representation read = representationOf(operand);
+        readsOnlyRawValues &= read == Representation::Int32 || read == Representation::Int64 || read == Representation::Double || read == Representation::OptionalDouble || read == Representation::Boolean;
+        readsNumber |= read == Representation::Double || read == Representation::OptionalDouble;
     });
+    bool accessesView = operation.opcode == Opcode::GetTypedArrayElement || operation.opcode == Opcode::PutTypedArrayElement;
+    if (isARM64() && (accessesView ? !hasInlineElementAccess(operation.typedArrayType()) : !readsOnlyRawValues))
+        return false;
     if (operation.opcode == Opcode::GetTypedArrayElement)
         return operation.isInsideView();
     if (operation.opcode == Opcode::PutTypedArrayElement) {
