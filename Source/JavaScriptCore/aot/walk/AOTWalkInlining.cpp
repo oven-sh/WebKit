@@ -2823,6 +2823,28 @@ uint32_t PredicateEvaluator::kindsPassing(TypeID tested, uint32_t& kinds)
     return passing;
 }
 
+static bool calleeOperandHoldsOnly(Walker& walker, const BodyIndex& body, const BodyValue& call, FunctionID callee)
+{
+    if (walker.facts().functionThatCallEntersByBinding(body, call) == callee)
+        return true;
+    ValueID operand = call.calleeOperand();
+    if (!body.isParameter(operand) && body.opcodeOf(operand) == Opcode::CheckInitialized)
+        operand = body.value(operand).operand(0);
+    if (body.isParameter(operand))
+        return false;
+    BodyValue read = body.value(operand);
+    TypeID held;
+    if (read.opcode() == Opcode::GetModuleVariable)
+        held = walker.positions().variable(TypeLevel::Proven, read.variable());
+    else if (read.opcode() == Opcode::GetEnvironmentField)
+        held = walker.positions().environmentField(TypeLevel::Proven, read.as<Opcode::GetEnvironmentField>().layout(), read.as<Opcode::GetEnvironmentField>().field());
+    if (!held)
+        return false;
+    TypeArena& types = walker.types();
+    Type type = types.at(types.withoutPrimitives(held, Primitive::Absent));
+    return type.isObject() && type.isJavaScriptValue() && singleFunctionOf(types, type) == callee;
+}
+
 bool PredicateEvaluator::evaluateOperation(FunctionID function, const BodyIndex& body, const BodyValue& operation, uint32_t& kinds, Values& values)
 {
     TypeArena& types = m_walker.types();
@@ -2876,7 +2898,7 @@ bool PredicateEvaluator::evaluateOperation(FunctionID function, const BodyIndex&
     }
     case Opcode::Call: {
         FunctionID callee = m_walker.facts().linked().calleeAt(function, operation.id());
-        if (!callee)
+        if (!callee || !calleeOperandHoldsOnly(m_walker, body, operation, callee))
             return false;
         const Function& called = m_walker.program().at(callee);
         for (uint32_t entryParameter = 0; entryParameter < called.numberOfEntryParameters(); ++entryParameter) {
