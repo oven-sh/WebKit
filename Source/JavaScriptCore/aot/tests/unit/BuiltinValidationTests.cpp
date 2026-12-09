@@ -66,10 +66,6 @@ static constexpr ASCIILiteral membersThatOptionAddsWithoutRow[] = {
 static constexpr ASCIILiteral rowsThatOptionTakesAwayWithoutMark[] = {
     // useExplicitResourceManagement
     "%AsyncIterator%.prototype[Symbol.asyncDispose]"_s, "Iterator.prototype[Symbol.dispose]"_s,
-    // useIteratorIncludes
-    "Iterator.prototype.includes"_s,
-    // useIteratorJoin
-    "Iterator.prototype.join"_s,
     // useJSONSourceTextAccess
     "JSON.isRawJSON"_s, "JSON.rawJSON"_s,
     // useWasmMemoryToBufferAPIs

@@ -74,7 +74,7 @@ constexpr ASCIILiteral replaceableSetMethods[] = {
 };
 
 constexpr ASCIILiteral replaceableMapMethods[] = { "getOrInsert"_s, "getOrInsertComputed"_s };
-constexpr ASCIILiteral replaceableIteratorMethods[] = { "chunks"_s, "windows"_s };
+constexpr ASCIILiteral replaceableIteratorMethods[] = { "chunks"_s, "includes"_s, "join"_s, "windows"_s };
 constexpr ASCIILiteral replaceableUint8ArrayFunctions[] = { "fromBase64"_s, "fromHex"_s };
 constexpr ASCIILiteral replaceableUint8ArrayMethods[] = { "toBase64"_s, "toHex"_s };
 constexpr ASCIILiteral replaceablePromiseFunctions[] = { "allKeyed"_s, "allSettledKeyed"_s, "try"_s };
