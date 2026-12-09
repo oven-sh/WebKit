@@ -108,6 +108,8 @@ export default b.declarations(
     "WebAssembly.promising",
     "WebAssembly.Suspending",
     "WebAssembly.SuspendError",
+    "WebAssembly.Memory.prototype.toFixedLengthBuffer",
+    "WebAssembly.Memory.prototype.toResizableBuffer",
   ].flatMap(path => b.extend(path, { marks: ["MayBeAbsent"] })),
   ["WebAssembly.compileStreaming", "WebAssembly.instantiateStreaming"].flatMap(path =>
     b.extend(path, { marks: ["MayBeAbsent"] }),

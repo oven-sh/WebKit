@@ -66,8 +66,6 @@ static constexpr ASCIILiteral membersThatOptionAddsWithoutRow[] = {
 static constexpr ASCIILiteral rowsThatOptionTakesAwayWithoutMark[] = {
     // useExplicitResourceManagement
     "%AsyncIterator%.prototype[Symbol.asyncDispose]"_s, "Iterator.prototype[Symbol.dispose]"_s,
-    // useWasmMemoryToBufferAPIs
-    "WebAssembly.Memory.prototype.toFixedLengthBuffer"_s, "WebAssembly.Memory.prototype.toResizableBuffer"_s,
 };
 
 // A realm that agrees with the table prints nothing, and so does a process that took no option or compared no realm.
