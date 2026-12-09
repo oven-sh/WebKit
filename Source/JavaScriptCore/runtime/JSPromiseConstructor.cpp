@@ -819,11 +819,18 @@ static JSPromise* promiseAllOfElementsFast(JSGlobalObject* globalObject, VM& vm,
         promise->reject(vm, exception);
     };
 
-    JSArray* values = JSArray::tryCreate(vm, globalObject->arrayStructureForIndexingTypeDuringAllocation(ArrayWithContiguous), 0, static_cast<unsigned>(elements.size()));
+    const unsigned numberOfElements = static_cast<unsigned>(elements.size());
+    JSArray* values = JSArray::tryCreate(vm, globalObject->arrayStructureForIndexingTypeDuringAllocation(ArrayWithContiguous), numberOfElements, numberOfElements);
     if (!values) [[unlikely]] {
         throwOutOfMemoryError(globalObject, scope);
         callReject();
         return promise;
+    }
+    const bool hasContiguousValues = hasContiguous(values->indexingType());
+    if (hasContiguousValues) [[likely]] {
+        auto slots = values->butterfly()->contiguous();
+        for (unsigned index = 0; index < numberOfElements; ++index)
+            slots.at(values, index).setWithoutWriteBarrier(jsUndefined());
     }
 
     JSPromiseCombinatorsGlobalContext* globalContext = JSPromiseCombinatorsGlobalContext::create(vm, promise, values, 1);
@@ -833,8 +840,17 @@ static JSPromise* promiseAllOfElementsFast(JSGlobalObject* globalObject, VM& vm,
     auto addElement = [&](uint64_t index, JSValue value) {
         auto scope = DECLARE_THROW_SCOPE(vm);
 
-        values->putDirectIndex(globalObject, index, jsUndefined());
-        RETURN_IF_EXCEPTION(scope, void());
+        if (!hasContiguousValues) [[unlikely]] {
+            values->putDirectIndex(globalObject, index, jsUndefined());
+            RETURN_IF_EXCEPTION(scope, void());
+        }
+
+        if (auto* plainPromise = dynamicCastToPlainPromise(globalObject, value)) [[likely]] {
+            globalContext->setRemainingElementsCount(globalContext->remainingElementsCount() + 1);
+            scope.release();
+            plainPromise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::PromiseAllResolveJob, globalContext, jsNumber(index));
+            return;
+        }
 
         if (isDirectCall(directCalls, index)) {
             if (tryAddDirectCallWithoutPromise(globalObject, vm, globalContext, static_cast<uint32_t>(index), value))
