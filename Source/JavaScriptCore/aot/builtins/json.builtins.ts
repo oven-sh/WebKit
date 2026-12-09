@@ -99,5 +99,5 @@ export default b.declarations(
     },
     { locksMembers: true, mutability: "AlwaysLocked", table: b.staticTable("runtime/JSONObject.cpp", "jsonTable") },
   ),
-  b.replacedByPackages("JSON.parse", "JSON.stringify"),
+  b.replacedByPackages("JSON.isRawJSON", "JSON.parse", "JSON.rawJSON", "JSON.stringify"),
 );

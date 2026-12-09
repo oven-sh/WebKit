@@ -84,7 +84,7 @@ constexpr ASCIILiteral replaceableDateFunctions[] = { "now"_s, "parse"_s };
 constexpr ASCIILiteral replaceableDateMethods[] = { "toString"_s, "toLocaleString"_s, "toLocaleDateString"_s, "toLocaleTimeString"_s, "toTemporalInstant"_s };
 constexpr ASCIILiteral openProtocolNamesOfDatePrototype[] = { "next"_s };
 constexpr ASCIILiteral replaceableMathFunctions[] = { "random"_s, "sign"_s, "sinh"_s, "sumPrecise"_s };
-constexpr ASCIILiteral replaceableJSONFunctions[] = { "parse"_s, "stringify"_s };
+constexpr ASCIILiteral replaceableJSONFunctions[] = { "isRawJSON"_s, "parse"_s, "rawJSON"_s, "stringify"_s };
 
 constexpr ASCIILiteral replaceableRegExpMembers[] = {
     "escape"_s, "input"_s, "$_"_s, "multiline"_s, "$*"_s, "lastMatch"_s, "$&"_s, "lastParen"_s, "$+"_s, "leftContext"_s, "$`"_s, "rightContext"_s, "$'"_s,
