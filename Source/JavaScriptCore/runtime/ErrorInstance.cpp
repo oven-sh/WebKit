@@ -464,7 +464,6 @@ String ErrorInstance::sanitizedNameString(JSGlobalObject* globalObject)
 
     JSValue nameValue;
     auto namePropertName = vm.propertyNames->name;
-    PropertySlot nameSlot(this, PropertySlot::InternalMethodType::VMInquiry, &vm);
 
     JSValue currentObj = this;
     unsigned prototypeDepth = 0;
@@ -474,6 +473,7 @@ String ErrorInstance::sanitizedNameString(JSGlobalObject* globalObject)
     // a name property for the type of error e.g. "SyntaxError".
     while (currentObj.isCell() && prototypeDepth++ < 2) {
         JSObject* obj = uncheckedDowncast<JSObject>(currentObj);
+        PropertySlot nameSlot(this, PropertySlot::InternalMethodType::VMInquiry, &vm);
         bool isFound = obj == this ? JSObject::getOwnPropertySlot(obj, globalObject, namePropertName, nameSlot) : obj->ordinaryGetOwnPropertySlot(globalObject, namePropertName, nameSlot);
         if (isFound && nameSlot.isValue()) {
             nameValue = nameSlot.getValue(globalObject, namePropertName);
