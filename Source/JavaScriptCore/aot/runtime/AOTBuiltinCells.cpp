@@ -46,6 +46,7 @@
 #include <span>
 #include <utility>
 #include <wtf/DataLog.h>
+#include <wtf/FastBitVector.h>
 #include <wtf/HashMap.h>
 #include <wtf/Lock.h>
 #include <wtf/NeverDestroyed.h>
@@ -1443,17 +1444,17 @@ private:
     // Of the rows that may be absent, those with rows below them are few, and so are their holders.
     static bool holdsObjectThatMayBeAbsent(BuiltinID holder)
     {
-        static NeverDestroyed<BitVector> holders = [] {
+        static NeverDestroyed<FastBitVector> holders = [] {
             const BuiltinTable& table = BuiltinTable::singleton();
-            BitVector holders(table.builtinCount());
+            FastBitVector holders(table.builtinCount());
             for (const BuiltinMarkedEntry& marked : table.marked(BuiltinMark::MayBeAbsent)) {
                 const Builtin& row = table.at(marked.builtin);
                 if (row.memberCount && row.holder)
-                    holders.quickSet(table.canonicalID(row.holder).index());
+                    holders[table.canonicalID(row.holder).index()] = true;
             }
             return holders;
         }();
-        return holders->quickGet(holder.index());
+        return holders->at(holder.index());
     }
 
     void noteObjectsThatRealmLacks(const BuiltinTable& table, BuiltinID holder, JSObject* object)
