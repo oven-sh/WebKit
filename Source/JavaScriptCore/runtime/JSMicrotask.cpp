@@ -755,6 +755,9 @@ static void asyncGeneratorBodyCall(JSGlobalObject* globalObject, JSAsyncGenerato
         generator = AOT::didReturnFromAsyncGeneratorBody(compiledEntry, generator, value, error, isTerminated);
         if (!generator)
             return;
+        // Code of this task runs further out, so a body that is called from here may not leave its work to the job loop.
+        if (compiledEntry.instance)
+            microtaskCallCache = &vm.syncResumeCallCache();
     }
 #endif
     if (isTerminated) [[unlikely]]
