@@ -7616,6 +7616,17 @@ bool mayBeInStretchOfArms(const BodyIndex& index, const BodyValue& operation)
     return !standsInNoStretchOfGuess(index, operation) && !isReturnedAtOnceForGuesses(index, operation.id());
 }
 
+bool mayAllBeInStretchOfArms(Walker& walker, uint32_t begin, uint32_t end)
+{
+    const BodyIndex& index = walker.currentBodyIndex();
+    Walker::StretchOfArmsAsked& asked = walker.stretchOfArmsAskedLast();
+    if (begin < asked.begin || begin > asked.end)
+        asked = { begin, begin };
+    while (asked.end < end && mayBeInStretchOfArms(index, index.value(ValueID(asked.end))))
+        ++asked.end;
+    return asked.end >= end;
+}
+
 static TypeID typeThatGuessWouldProveForGuesses(Walker& walker, ValueID input)
 {
     Reference built = walker.referenceOf(input);
@@ -13116,6 +13127,8 @@ bool accessArrayByKind(Walker& walker, const BodyValue& access)
         if (!call || index.opcodeOf(call) != Opcode::Call || !block.holds(call) || standsInNoStretchOfGuess(index, index.value(call)))
             return false;
         leastEnd = call.index() - block.firstValue().index() + 1;
+        if (leastEnd > limit)
+            return false;
         for (uint32_t between = place + 1; between + 1 < leastEnd; ++between) {
             if (standsInNoStretchOfGuess(index, walker.asWalked(index.value(ValueID(block.firstValue().index() + between)))))
                 return false;

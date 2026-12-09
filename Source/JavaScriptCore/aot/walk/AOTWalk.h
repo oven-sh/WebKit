@@ -1781,6 +1781,11 @@ public:
         uint32_t place { 0 };
     };
     PlaceTakenByEndOfBlock& placeTakenByEndOfBlockAskedLast() { return m_frames.last().placeTakenByEndOfBlockAskedLast; }
+    struct StretchOfArmsAsked {
+        uint32_t begin { 0 };
+        uint32_t end { 0 };
+    };
+    StretchOfArmsAsked& stretchOfArmsAskedLast() { return m_frames.last().stretchOfArmsAskedLast; }
     void recordSpeculation() { ++m_speculationCount; }
     bool isInTrialVisit() const { return !m_trialVisits.isEmpty(); }
     bool isInTrialVisitOfCurrentFrame() const { return !m_trialVisits.isEmpty() && m_trialVisits.last().frameIndex == m_frames.size() - 1; }
@@ -3001,6 +3006,7 @@ private:
         uint32_t numberOfStretchesBeingWalked { 0 };
         uint32_t currentBlockEndCount { 0 };
         PlaceTakenByEndOfBlock placeTakenByEndOfBlockAskedLast;
+        StretchOfArmsAsked stretchOfArmsAskedLast;
         bool hasHandler { false };
         bool handlerOnlyClosesIterations { false };
         BlockID handlerOfCodeBelow;
@@ -5873,6 +5879,7 @@ bool shouldOpenGuess(const Walker&, Reference value, TypeID expected, bool isDec
 void openGuess(Walker&, Reference value, TypeID expected, BlockID inputBlock, uint32_t begin, uint32_t end, TypeID expectedNext = { });
 uint32_t limitOfStretchOfArms(Walker&, const BodyBlock&);
 bool mayBeInStretchOfArms(const BodyIndex&, const BodyValue&);
+bool mayAllBeInStretchOfArms(Walker&, uint32_t begin, uint32_t end);
 bool isSmallLeaf(const Walker&, FunctionID callee, size_t numberOfArguments);
 uint32_t findArmStretchEnd(Walker&, const BodyValue& call, uint32_t begin, uint32_t limit, Reference told, const ScopedLambda<bool(const BodyValue&)>& mayTake);
 

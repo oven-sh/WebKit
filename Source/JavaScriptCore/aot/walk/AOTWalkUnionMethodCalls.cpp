@@ -24,8 +24,9 @@ static constexpr size_t maxNonLeafArms = 4;
 
 constinit const OpcodeSet opcodesThatCallMethodsBehindTestsOfShapeTakes { Opcode::PropGet };
 
-static ValueID findCallOfMethodReadInUnionMethodCalls(const BodyIndex& index, const BodyValue& read)
+static ValueID findCallOfMethodReadInUnionMethodCalls(Walker& walker, const BodyValue& read)
 {
+    const BodyIndex& index = walker.currentBodyIndex();
     ValueID call = index.onlyUsingValue(read.id());
     ValueID callee = read.id();
     while (call && inputPassThroughOpcodes.contains(index.opcodeOf(call))) {
@@ -34,18 +35,18 @@ static ValueID findCallOfMethodReadInUnionMethodCalls(const BodyIndex& index, co
     }
     if (!call || !index.isInBlock(call, index.blockOf(read.id())))
         return { };
-    for (uint32_t between = read.id().index() + 1; between < call.index(); ++between) {
-        if (!mayBeInStretchOfArms(index, index.value(ValueID(between))))
-            return { };
-    }
     if (index.opcodeOf(call) == Opcode::Construct) {
         auto written = index.value(call).as<Opcode::Construct>();
-        return written.calleeOperand() == callee && !written.newTargetOperand() ? call : ValueID();
+        if (written.calleeOperand() != callee || written.newTargetOperand())
+            return { };
+    } else {
+        if (index.opcodeOf(call) != Opcode::Call || callee != read.id())
+            return { };
+        auto written = index.value(call).as<Opcode::Call>();
+        if (written.calleeOperand() != read.id() || written.thisValueOperand() != read.as<Opcode::PropGet>().objectOperand())
+            return { };
     }
-    if (index.opcodeOf(call) != Opcode::Call || callee != read.id())
-        return { };
-    auto written = index.value(call).as<Opcode::Call>();
-    return written.calleeOperand() == read.id() && written.thisValueOperand() == read.as<Opcode::PropGet>().objectOperand() ? call : ValueID();
+    return mayAllBeInStretchOfArms(walker, read.id().index() + 1, call.index()) ? call : ValueID();
 }
 
 static bool walkBehindTestsOfShapeInUnionMethodCalls(Walker& walker, const BodyValue& read, ValueID call, bool takesWhatIsOnlyExpected = false, bool standsForGuess = false)
@@ -167,7 +168,7 @@ static bool walkBehindTestsOfShapeInUnionMethodCalls(Walker& walker, const BodyV
         return false;
     auto mayTake = [&](const BodyValue& operation) {
         if (operation.opcode() == Opcode::PropGet && walker.referenceOf(operation.as<Opcode::PropGet>().objectOperand()) == receiver) {
-            ValueID called = findCallOfMethodReadInUnionMethodCalls(index, operation);
+            ValueID called = findCallOfMethodReadInUnionMethodCalls(walker, operation);
             return !called || callsSmallLeaves(operation.as<Opcode::PropGet>().key(), called);
         }
         return operation.opcode() != Opcode::Call || std::ranges::none_of(operation.argumentsOperands(), [&](ValueID handed) {
@@ -449,7 +450,7 @@ GuessOpened testNameAfterShapeTests(Walker& walker, const BodyValue& question)
 
 bool callMethodsBehindTestsOfShapeOfItsOpcodes(Walker& walker, const BodyValue& read)
 {
-    ValueID call = findCallOfMethodReadInUnionMethodCalls(walker.currentBodyIndex(), read);
+    ValueID call = findCallOfMethodReadInUnionMethodCalls(walker, read);
     return call && walkBehindTestsOfShapeInUnionMethodCalls(walker, read, call);
 }
 
@@ -463,7 +464,7 @@ bool callMethodsOfExpectedReceiversBehindTestsOfShape(Walker& walker, const Body
     bool isReceivedByLoop = !walker.code().at(walker.code().blockOf(receiver.id())).isInLoop;
     if (isReceivedByLoop && !walker.facts().layoutsByNames().isInheritedByInstances(read.as<Opcode::PropGet>().key()))
         return false;
-    ValueID call = findCallOfMethodReadInUnionMethodCalls(walker.currentBodyIndex(), read);
+    ValueID call = findCallOfMethodReadInUnionMethodCalls(walker, read);
     return call && walkBehindTestsOfShapeInUnionMethodCalls(walker, read, call, true);
 }
 
@@ -475,7 +476,7 @@ static bool readAfterShapeTests(Walker& walker, const BodyValue& read, bool stan
         return false;
     if (walker.isNestedTooDeeply() || (!walker.isInLoop() && walker.program().at(walker.unit().function).isModuleBody()))
         return false;
-    return !findCallOfMethodReadInUnionMethodCalls(walker.currentBodyIndex(), read) && walkBehindTestsOfShapeInUnionMethodCalls(walker, read, { }, false, standsForGuess);
+    return !findCallOfMethodReadInUnionMethodCalls(walker, read) && walkBehindTestsOfShapeInUnionMethodCalls(walker, read, { }, false, standsForGuess);
 }
 
 bool readBehindTestsOfShapeOfItsOpcodes(Walker& walker, const BodyValue& read)
