@@ -164,6 +164,14 @@ public:
     IndexingType indexingMode() const { return indexingTypeAndMisc() & AllArrayTypes; }
     IndexingType indexingType() const { return indexingTypeAndMisc() & AllWritableArrayTypes; }
     StructureID structureID() const { return m_structureID; }
+    Dependency fencedStructureID(StructureID& structureID) const
+    {
+        uint32_t bits;
+        Dependency dependency = Dependency::loadAndFence(std::bit_cast<const uint32_t*>(&m_structureID), bits);
+        structureID = std::bit_cast<StructureID>(bits);
+        return dependency;
+    }
+    StructureID structureIDAfter(Dependency& dependency) const { return std::bit_cast<StructureID>(dependency.consumeLoadAndFence(std::bit_cast<const uint32_t*>(&m_structureID))); }
     Structure* structure() const { return m_structureID.decode(); }
     void setStructure(VM&, Structure*);
     void setStructureIDDirectly(StructureID id) { m_structureID = id; }
