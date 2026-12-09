@@ -396,7 +396,7 @@ Reference buildWideProduct(Walker& walker, const BodyValue& sum)
             shiftOfLow = term;
         }
     }
-    if (digitBits < fewestDigitBitsOfWideProduct)
+    if (digitBits < fewestDigitBitsOfWideProduct || std::ranges::count(terms, shiftOfLow) != 1)
         return { };
 
     ValueID low = index.stripCasts(index.value(shiftOfLow).operand(0));
