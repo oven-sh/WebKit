@@ -17,11 +17,11 @@ function increment(array, index)
 noInline(increment);
 
 const resizable = new Int32Array(new ArrayBuffer(32, { maxByteLength: 64 }));
-for (let i = 0; i < 10000; ++i)
+for (let i = 0; i < testLoopCount; ++i)
     store(resizable, i & 7, i);
 
 const fixed = new Int32Array(8);
-for (let i = 0; i < 10000; ++i) {
+for (let i = 0; i < testLoopCount; ++i) {
     let value = increment(fixed, i & 7);
     if (value !== i >> 3)
         throw new Error("bad value: " + value + " at " + i);
