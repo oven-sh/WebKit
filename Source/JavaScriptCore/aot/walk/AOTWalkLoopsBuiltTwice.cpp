@@ -7416,6 +7416,12 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
     WalkState stateOfCopyBeside;
     if (startOfCopyBeside)
         stateOfCopyBeside = stateWhereTestsPassed;
+    auto noteEffectsOfCopy = [&](bool isFirst) {
+        if (!restartsOuterIteration(inputHead))
+            return;
+        bool hasEffects = !m_walkOfLoopWasKept || m_headOfLoopKeptLast != inputHead || m_frameOfLoopKeptLast != frameIndex || !m_effectsOfLoopKeptLast.mayBeRunAgainUnseen();
+        (isFirst ? m_innerLoopHasEffects : m_otherCopyOfInnerLoopHasEffects) |= hasEffects;
+    };
     bool otherCodeCameRoundByRow = turnsThatRunOtherCodeComeRound;
     bool copyBesideIsEntered = false;
     bool copyBesideIsBoughtByItself = false;
@@ -7460,7 +7466,9 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
             bool firstPurchaseIsListed = !m_loopsInFinalBuild.isEmpty() && m_loopsInFinalBuild.last() == boughtFirst;
             if (firstPurchaseIsListed)
                 m_loopsInFinalBuild.removeLast();
+            m_walkOfLoopWasKept = false;
             walkCopyOfLoop(inputHead, entering);
+            noteEffectsOfCopy(false);
             if (firstPurchaseIsListed)
                 m_loopsInFinalBuild.append(boughtFirst);
             popVersionedLoop();
@@ -7633,8 +7641,7 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
             SetForScope listsOverLists(m_listsMadeHereOfTypedBuildOverListsTestedInFront, WTF::move(listsMadeHere));
             walkCopyOfLoop(inputHead, specializedEntryValues.span());
         }
-        if (restartsOuterIteration(inputHead))
-            m_innerLoopHasEffects |= !m_walkOfLoopWasKept || m_headOfLoopKeptLast != inputHead || m_frameOfLoopKeptLast != frameIndex || !m_effectsOfLoopKeptLast.mayBeRunAgainUnseen();
+        noteEffectsOfCopy(!isCopyBeside && !walksOtherKindOf(inputHead));
         m_typedBuildTestsNothing = (!hasTestInFront || (isGuardedByCalleeAlone && !counters.containsIf(isCheckedOnBackEdge))) && hasNoCheckedBinding && m_speculationCount == guessesOpenedInFront;
         m_typedBuildAskedNoListThatItWasBoughtFor = (turnsAreQuietBehindListsFoundFromInFrontAlone || isBoughtForListsFoundFromInFront) && !hasTestInFront && hasNoCheckedBinding && !holdsCounterBelowRoom && !guardsSecondCounters && m_hoistedArrayGuardCount == listsAskedInFront;
         m_walkOfLoopWasKept &= m_headOfLoopKeptLast == inputHead && m_frameOfLoopKeptLast == frameIndex;
@@ -7847,7 +7854,9 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
                 bool firstPurchaseIsListed = !m_loopsInFinalBuild.isEmpty() && m_loopsInFinalBuild.last() == boughtFirst;
                 if (firstPurchaseIsListed)
                     m_loopsInFinalBuild.removeLast();
+                m_walkOfLoopWasKept = false;
                 walkCopyOfLoop(inputHead, entering);
+                noteEffectsOfCopy(false);
                 if (firstPurchaseIsListed)
                     m_loopsInFinalBuild.append(boughtFirst);
                 popVersionedLoop();

@@ -4131,6 +4131,7 @@ private:
     HashMap<LoopSummaryKey, std::shared_ptr<const LoopSummary>, DefaultHash<LoopSummaryKey>, PairHashTraits<WTF::UnsignedWithZeroKeyHashTraits<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>>> m_readerLoopSummaries;
     std::pair<uint32_t, BlockID> m_loopRestartingOuterIteration { };
     bool m_innerLoopHasEffects { false };
+    bool m_otherCopyOfInnerLoopHasEffects { false };
     std::pair<uint32_t, BlockID> m_loopBuiltInFirstCopyAlone { };
     bool isBuiltInFirstCopyAlone(BlockID inputHead) const { return m_loopBuiltInFirstCopyAlone.second && m_loopBuiltInFirstCopyAlone == std::pair { static_cast<uint32_t>(m_frames.size() - 1), inputHead }; }
     bool restartsOuterIteration(BlockID inputHead) const { return m_loopRestartingOuterIteration.second && m_loopRestartingOuterIteration == std::pair { static_cast<uint32_t>(m_frames.size() - 1), inputHead }; }

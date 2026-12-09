@@ -847,7 +847,7 @@ bool Walker::hasOpenTrialVisit(size_t frameIndex, BlockID inputHead) const
     macro(m_typedBuildEndedListsTestedInFront) macro(m_effectsOfLoopKeptLast) macro(m_guardsOfStoresAskedInLoopKeptLast) macro(m_typedBuildAsksGuardsThatItWasBoughtFor) macro(m_inheritedEscapingUses) macro(m_inheritedScopeStores) macro(m_everyTurnOfTypedBuildLeaves) macro(m_readWasKeptFromItsSiteBecauseCallStays) \
     macro(m_turnOfTypedBuildLeavesWithoutTest) macro(m_innerLoopExitsOnLikelyPath) macro(m_typedBuildTestsNothing) macro(m_typedVersionChecksFieldBound) macro(m_skipsFieldBoundsInVersion) macro(m_skipsFieldBounds) macro(m_loopsWithoutFieldBounds) macro(m_typedBuildIsLeftAtOtherCodeOnUsualWay) macro(m_sumOfTypedBuildComesRoundUnproven) macro(m_unguardedSumLoops) macro(m_rowsWhoseKeysAreReadOffLook) macro(m_loopsIgnoringNameGuesses) macro(m_loopsKeepingNameGuesses) macro(m_effectsSeededForNextRow) macro(m_loopsWhoseTextsStayOutOfBuilders) macro(m_walkOfLoopBeganTexts) \
     macro(m_frontOfLoopLeftOpen) macro(m_leavesFrontOfLoopOpenBehindWalk) macro(m_genericVersionWouldSpeculate) macro(m_reportOfTypedBuildMadeLast) macro(m_walkOfLoopWasKept) \
-    macro(m_headOfLoopKeptLast) macro(m_frameOfLoopKeptLast) macro(m_rejectedUnswitchLoops) macro(m_readerLoopSummaries) macro(m_innerLoopHasEffects) macro(m_unswitchFallbackStart) macro(m_isUnswitchedVersionQuiet) macro(m_hasUnswitchFailed) macro(m_typedBuildAskedNoListThatItWasBoughtFor)
+    macro(m_headOfLoopKeptLast) macro(m_frameOfLoopKeptLast) macro(m_rejectedUnswitchLoops) macro(m_readerLoopSummaries) macro(m_innerLoopHasEffects) macro(m_otherCopyOfInnerLoopHasEffects) macro(m_unswitchFallbackStart) macro(m_isUnswitchedVersionQuiet) macro(m_hasUnswitchFailed) macro(m_typedBuildAskedNoListThatItWasBoughtFor)
 
 #define FOR_EACH_FIELD_OF_WALKER_THAT_ONLY_REPORTS(macro) \
     macro(m_loopVisitCount) macro(m_undoneLoopVisitCount) macro(m_abortedLoopVisitCount) macro(m_predictedLoopEffectsCount) macro(m_refutedLoopEffectsCount) macro(m_failedLoopVersioningCount) macro(m_numberOfValuesWalked) macro(m_functionOfFailure) \
@@ -3829,35 +3829,46 @@ bool Walker::runTrialVisits(BlockID inputHead, std::span<const Reference> enteri
         std::shared_ptr<const BuildsBought> bought = learnedOutside ? learnedOutside->bought : nullptr;
         if (bought && bought->entered.size() == enteringKept.size()) {
             LoopSummary summaryBefore = m_loopSummaries[place];
-            m_loopSummaries[place] = *learnedOutside;
-            m_loopSummaries[place].bought = nullptr;
-            m_loopSummaries[place].summaryAtLastVisit = nullptr;
-            m_loopSummaries[place].types = bought->typesOfParameters;
-            m_rowSaysTurnsAreQuietOutsideArms = bought->isQuietOutsideArms;
-            m_effectsOutsideArmsOfRow = bought->effectsOfQuietDrafts;
-            m_testsSeenOfRow = bought->tests;
-            m_firstOtherCodeRanInCopyOfRow = bought->firstOtherCodeRanInCopy;
-            m_summaryHasUninlinedCall = bought->hasUninlinedCall;
-            m_turnsOfRowAskLengthsOfViewsFromInFrontForWrittenPlaces = bought->asksLengthsOfViewsFromInFrontForWrittenPlaces;
-            m_rowHasNameGuess = bought->hasNameGuess;
-            m_turnsOfRowTakeApartListsFromInFront = bought->takesApartListsFromInFront;
-            m_versionIterationsCheckStaticFields = bought->looksAtStaticField;
-            m_handlersRunOtherCode = bought->handlersRunOtherCode;
-            m_operationsThatRanOtherCodeOfRow = bought->operationsThatRanOtherCode;
-            m_guardsOfStoresAskedOfRow = bought->guardsOfStoresAsked;
-            auto ownerOfLearned = makeUniqueWithoutFastMallocCheck<LoopPreview>();
-            LoopPreview& learned = *ownerOfLearned;
-            learned.effects = bought->effects;
-            learned.typesOfParameters = bought->typesOfParameters;
-            learned.typesOfValues = bought->typesOfValues;
-            learned.firstValue = bought->firstValue;
-            learned.hasLetMentionsLeave = true;
-            learned.slots = m_loopSummaries[place].storesIntoScopes.slots;
+            auto buildRestartingOuterIteration = [&] {
+                m_loopSummaries[place] = *learnedOutside;
+                m_loopSummaries[place].bought = nullptr;
+                m_loopSummaries[place].summaryAtLastVisit = nullptr;
+                m_loopSummaries[place].types = bought->typesOfParameters;
+                m_rowSaysTurnsAreQuietOutsideArms = bought->isQuietOutsideArms;
+                m_effectsOutsideArmsOfRow = bought->effectsOfQuietDrafts;
+                m_testsSeenOfRow = bought->tests;
+                m_firstOtherCodeRanInCopyOfRow = bought->firstOtherCodeRanInCopy;
+                m_summaryHasUninlinedCall = bought->hasUninlinedCall;
+                m_turnsOfRowAskLengthsOfViewsFromInFrontForWrittenPlaces = bought->asksLengthsOfViewsFromInFrontForWrittenPlaces;
+                m_rowHasNameGuess = bought->hasNameGuess;
+                m_turnsOfRowTakeApartListsFromInFront = bought->takesApartListsFromInFront;
+                m_versionIterationsCheckStaticFields = bought->looksAtStaticField;
+                m_handlersRunOtherCode = bought->handlersRunOtherCode;
+                m_operationsThatRanOtherCodeOfRow = bought->operationsThatRanOtherCode;
+                m_guardsOfStoresAskedOfRow = bought->guardsOfStoresAsked;
+                auto ownerOfLearned = makeUniqueWithoutFastMallocCheck<LoopPreview>();
+                LoopPreview& learned = *ownerOfLearned;
+                learned.effects = bought->effects;
+                learned.typesOfParameters = bought->typesOfParameters;
+                learned.typesOfValues = bought->typesOfValues;
+                learned.firstValue = bought->firstValue;
+                learned.hasLetMentionsLeave = true;
+                learned.slots = m_loopSummaries[place].storesIntoScopes.slots;
+                return makeBuilds(learned, bought->entered, bought->numberOfEdgesThatCameRound, undoPlainWalk);
+            };
             bool isBuilt;
             {
                 SetForScope restartsOuterIteration(m_loopRestartingOuterIteration, std::pair { static_cast<uint32_t>(frameIndex), inputHead });
-                m_innerLoopHasEffects = false;
-                isBuilt = makeBuilds(learned, bought->entered, bought->numberOfEdgesThatCameRound, undoPlainWalk) && !m_innerLoopHasEffects;
+                SetForScope innerLoopHasEffects(m_innerLoopHasEffects, false);
+                SetForScope otherCopyHasEffects(m_otherCopyOfInnerLoopHasEffects, false);
+                isBuilt = buildRestartingOuterIteration() && !m_innerLoopHasEffects;
+                if (isBuilt && m_otherCopyOfInnerLoopHasEffects && !m_hasFailed && !m_numberOfTryWhoseWalkIsCutShort) {
+                    undoPlainWalk();
+                    m_otherCopyOfInnerLoopHasEffects = false;
+                    SetForScope builtInFirstCopyAlone(m_loopBuiltInFirstCopyAlone, std::pair { static_cast<uint32_t>(frameIndex), inputHead });
+                    isBuilt = buildRestartingOuterIteration() && !m_innerLoopHasEffects;
+                }
+                isBuilt &= !m_otherCopyOfInnerLoopHasEffects;
             }
             if (m_numberOfTryWhoseWalkIsCutShort)
                 return true;
