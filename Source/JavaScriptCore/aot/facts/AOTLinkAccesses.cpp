@@ -1931,6 +1931,8 @@ std::unique_ptr<LinkFlow::CallsInSight> LinkFlow::listCallsInSight(FunctionID ca
         sites = only.span();
     }
     const ThinSummary& summary = summaries.at(caller);
+    if (std::ranges::any_of(summary.calls, [&](const SummaryCall& call) { return call.callee == SummaryCall::Callee::Binding && call.function == callee && !std::ranges::contains(sites, call.site); }))
+        return found;
     for (ValueID site : sites) {
         auto call = std::ranges::find(summary.calls, site, &SummaryCall::site);
         if (call == summary.calls.end() || call->isConstruction || call->passesList || call->isMadeByProtocol || (call->callee != SummaryCall::Callee::Value && call->callee != SummaryCall::Callee::Binding)) {
@@ -2063,7 +2065,7 @@ bool LinkFlow::appendArrayParameterStrings(FunctionID id, const BodyIndex& index
     }
     for (std::optional<BodyUser> user = closure ? made->onlyUser(closure) : std::nullopt; user && user->kind == BodyUseKind::Operand && opcodesThatStateTypes.contains(made->opcodeOf(user->value)); user = made->onlyUser(closure))
         closure = user->value;
-    uint32_t numberOfCalls = 0;
+    Vector<ValueID, 8> sites;
     for (uint32_t number = 0; closure && number < made->numberOfBlocks(); ++number) {
         for (BodyValue value : made->block(BlockID(number)).values()) {
             if (value.opcode() != Opcode::Call || value.as<Opcode::Call>().calleeOperand() != closure)
@@ -2074,10 +2076,12 @@ bool LinkFlow::appendArrayParameterStrings(FunctionID id, const BodyIndex& index
                 passed = made->value(passed).operand(0);
             if (!passed || made->isParameter(passed) || !made->hasOneUse(passed) || !appendTextsOfWrittenListForLinkAccesses(program, *made, passed, texts))
                 return false;
-            ++numberOfCalls;
+            sites.append(value.id());
         }
     }
-    return numberOfCalls && numberOfCalls < BodyIndex::maxCountedUses && numberOfCalls == made->useCount(closure);
+    if (std::ranges::any_of(summaries.at(maker).calls, [&](const SummaryCall& call) { return call.callee == SummaryCall::Callee::Binding && call.function == id && !sites.contains(call.site); }))
+        return false;
+    return !sites.isEmpty() && sites.size() < BodyIndex::maxCountedUses && sites.size() == made->useCount(closure);
 }
 
 bool LinkFlow::readsUnderIndex(FunctionID id, BodyValue element) const
