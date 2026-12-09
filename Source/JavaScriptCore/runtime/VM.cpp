@@ -2477,8 +2477,8 @@ bool VM::setPromiseHooks(JSObject* init, JSObject* before, JSObject* after, JSOb
     m_promiseHooks[static_cast<unsigned>(PromiseHook::Before)].setWithoutWriteBarrier(before);
     m_promiseHooks[static_cast<unsigned>(PromiseHook::After)].setWithoutWriteBarrier(after);
     m_promiseHooks[static_cast<unsigned>(PromiseHook::Settled)].setWithoutWriteBarrier(settled);
-    m_hasPromiseHooks = init || before || after || settled;
-    if (m_hasPromiseHooks != (m_noPromiseHooksWatchpointSetIndex & 1) && m_noPromiseHooksWatchpointSetIndex + 1u < m_noPromiseHooksWatchpointSets.size()) {
+    m_jobObservers = (m_jobObservers & ~CallsPromiseHooks) | (init || before || after || settled ? CallsPromiseHooks : 0);
+    if (hasPromiseHooks() != (m_noPromiseHooksWatchpointSetIndex & 1) && m_noPromiseHooksWatchpointSetIndex + 1u < m_noPromiseHooksWatchpointSets.size()) {
         noPromiseHooksWatchpointSet().invalidate(*this, StringFireDetail("Promise hooks were set or removed"));
         WTF::storeStoreFence();
         ++m_noPromiseHooksWatchpointSetIndex;

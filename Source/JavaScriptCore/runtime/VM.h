@@ -585,10 +585,10 @@ public:
     VMType vmType;
     bool m_mightBeExecutingTaintedCode { false };
     bool m_mightHavePrevalentDomainTaintedCode { false };
-#if USE(BUN_JSC_ADDITIONS)
-    bool m_asyncContextTrackingEnabled { false };
-#endif
-    bool m_hasPromiseHooks { false };
+    // What has a part in every job. One byte, so that a job has one test for both.
+    static constexpr uint8_t TracksAsyncContext = 1 << 0;
+    static constexpr uint8_t CallsPromiseHooks = 1 << 1;
+    uint8_t m_jobObservers { 0 };
     uint8_t m_noPromiseHooksWatchpointSetIndex { 0 };
     ClientData* clientData { nullptr };
 #if ENABLE(WEBASSEMBLY)
@@ -726,8 +726,8 @@ public:
     // Set once the embedder starts using JSGlobalObject::m_asyncContextData (its
     // first AsyncLocalStorage); never cleared. Until then no async context can have
     // been captured anywhere in this VM, so the capture/restore paths are skipped.
-    bool isAsyncContextTrackingEnabled() const { return m_asyncContextTrackingEnabled; }
-    void setAsyncContextTrackingEnabled() { m_asyncContextTrackingEnabled = true; }
+    bool isAsyncContextTrackingEnabled() const { return m_jobObservers & TracksAsyncContext; }
+    void setAsyncContextTrackingEnabled() { m_jobObservers |= TracksAsyncContext; }
 
     // v8::Context::SetPromiseHooks(), for every realm of the VM. A null function is no hook.
     // Refused where code was compiled ahead of time: that code rests on having seen all that reaches its promises.
@@ -736,8 +736,9 @@ public:
     JSObject* promiseHook(PromiseHook hook) const { return m_promiseHooks[static_cast<unsigned>(hook)].get(); }
     std::array<WriteBarrier<JSObject>, 4> m_promiseHooks;
 #endif
-    bool hasPromiseHooks() const { return m_hasPromiseHooks; }
-    bool* addressOfHasPromiseHooks() LIFETIME_BOUND { return &m_hasPromiseHooks; }
+    bool hasJobObservers() const { return m_jobObservers; }
+    bool hasPromiseHooks() const { return m_jobObservers & CallsPromiseHooks; }
+    uint8_t* addressOfJobObservers() LIFETIME_BOUND { return &m_jobObservers; }
     InlineWatchpointSet& noPromiseHooksWatchpointSet() LIFETIME_BOUND { return m_noPromiseHooksWatchpointSets[m_noPromiseHooksWatchpointSetIndex]; }
     bool* addressOfMightBeExecutingTaintedCode() LIFETIME_BOUND { return &m_mightBeExecutingTaintedCode; }
     void setMightBeExecutingTaintedCode(bool value = true) { m_mightBeExecutingTaintedCode = value; }

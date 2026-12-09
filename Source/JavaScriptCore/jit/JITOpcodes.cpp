@@ -1805,7 +1805,7 @@ void JIT::emit_op_new_promise(const JSInstruction* currentInstruction)
     Jump done;
     if (bytecode.m_onlyForHooks) {
         storeTrustedValue(jsUndefined(), addressFor(bytecode.m_dst));
-        done = branchTest8(Zero, AbsoluteAddress(vm().addressOfHasPromiseHooks()));
+        done = branchTest8(Zero, AbsoluteAddress(vm().addressOfJobObservers()), TrustedImm32(VM::CallsPromiseHooks));
     }
     JITSlowPathCall slowPathCall(this, slow_path_new_promise);
     slowPathCall.call();

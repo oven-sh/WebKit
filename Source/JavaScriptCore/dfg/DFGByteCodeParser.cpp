@@ -6115,8 +6115,7 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
                 return CallOptimizationResult::DidNothing;
 
             insertChecks();
-            if (argumentCountIncludingThis > 2)
-                addToGraph(Check, Edge(get(virtualRegisterForArgumentIncludingThis(2, registerOffset)), OtherUse));
+            addToGraph(Check, Edge(get(virtualRegisterForArgumentIncludingThis(0, registerOffset)), OtherUse));
             Node* argument = get(virtualRegisterForArgumentIncludingThis(1, registerOffset));
             setResult(addToGraph(NewResolvedPromise, Edge(argument)));
             return CallOptimizationResult::Inlined;
@@ -6130,8 +6129,7 @@ auto ByteCodeParser::handleIntrinsicCall(Node* callee, Operand resultOperand, Ca
                 return CallOptimizationResult::DidNothing;
 
             insertChecks();
-            if (argumentCountIncludingThis > 2)
-                addToGraph(Check, Edge(get(virtualRegisterForArgumentIncludingThis(2, registerOffset)), OtherUse));
+            addToGraph(Check, Edge(get(virtualRegisterForArgumentIncludingThis(0, registerOffset)), OtherUse));
             Node* argument = get(virtualRegisterForArgumentIncludingThis(1, registerOffset));
             setResult(addToGraph(NewRejectedPromise, Edge(argument)));
             return CallOptimizationResult::Inlined;

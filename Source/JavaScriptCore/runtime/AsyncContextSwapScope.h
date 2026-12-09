@@ -149,17 +149,12 @@ public:
     // Whether this scope puts back, at its end, what it found in the slot.
     bool didEnter() const { return m_asyncContextData; }
 
-protected:
-    // For a scope that decides by itself whether it enters: ModuleLoaderAsyncContextScope.
+    // For whoever decides whether the scope enters.
     enum DoNotEnterTag { DoNotEnter };
     ALWAYS_INLINE AsyncContextSwapScope(VM& vm, DoNotEnterTag)
         : m_vm(vm)
     {
     }
-
-#if ENABLE(AOT)
-    VM& vm() const { return m_vm; }
-#endif
 
     // The previous value is put back on exit even when nothing had to be
     // installed, so whatever the job itself leaves in the slot (enterWith())
@@ -175,6 +170,11 @@ protected:
         if (m_restoreAsyncContext != asyncContext)
             m_asyncContextData->putInternalField(m_vm, 0, asyncContext);
     }
+
+#if ENABLE(AOT)
+protected:
+    VM& vm() const { return m_vm; }
+#endif
 
 private:
 #if ENABLE(AOT)

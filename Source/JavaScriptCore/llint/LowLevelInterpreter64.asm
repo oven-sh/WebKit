@@ -912,7 +912,7 @@ llintOpWithReturn(op_new_promise, OpNewPromise, macro (size, get, dispatch, retu
     btiz t0, .opNewPromiseSlow
     loadp CodeBlock[cfr], t0
     loadp CodeBlock::m_vm[t0], t0
-    btbnz VM::m_hasPromiseHooks[t0], .opNewPromiseSlow
+    btbnz VM::m_jobObservers[t0], constexpr VM::CallsPromiseHooks, .opNewPromiseSlow
     move ValueUndefined, t0
     return(t0)
 .opNewPromiseSlow:

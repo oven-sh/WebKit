@@ -298,7 +298,11 @@ std::tuple<JSObject*, JSObject*, JSObject*> JSPromise::newPromiseCapability(JSGl
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     if (constructor == globalObject->promiseConstructor()) {
-        auto* promise = JSPromise::createForScript(vm, globalObject->promiseStructure());
+        auto* promise = create(vm, globalObject->promiseStructure(), [&]([[maybe_unused]] JSPromise* promise) {
+#if USE(BUN_JSC_ADDITIONS)
+            promise->showToHooks(vm, HookState::SettledInJob);
+#endif
+        });
         RETURN_IF_EXCEPTION(scope, { });
         auto [resolve, reject] = promise->createFirstResolvingFunctions(vm, globalObject);
         return { promise, resolve, reject };
@@ -1166,8 +1170,10 @@ JSC_DEFINE_HOST_FUNCTION(promiseFirstResolvingFunctionResolve, (JSGlobalObject* 
     auto* promise = uncheckedDowncast<JSPromise>(callee->getField(JSFunctionWithFields::Field::FirstResolvingPromise));
     JSValue argument = callFrame->argument(0);
 
-    promise->willBeSettledByScript(globalObject->vm());
-    promise->resolve(globalObject, globalObject->vm(), argument);
+    if (globalObject->vm().hasPromiseHooks()) [[unlikely]]
+        settleFirstWithHooks(globalObject, globalObject->vm(), promise, argument, JSPromise::Status::Fulfilled);
+    else
+        promise->resolve(globalObject, globalObject->vm(), argument);
     return JSValue::encode(jsUndefined());
 }
 
@@ -1177,8 +1183,10 @@ JSC_DEFINE_HOST_FUNCTION(promiseFirstResolvingFunctionReject, (JSGlobalObject* g
     auto* promise = uncheckedDowncast<JSPromise>(callee->getField(JSFunctionWithFields::Field::FirstResolvingPromise));
     JSValue argument = callFrame->argument(0);
 
-    promise->willBeSettledByScript(globalObject->vm());
-    promise->reject(globalObject->vm(), argument);
+    if (globalObject->vm().hasPromiseHooks()) [[unlikely]]
+        settleFirstWithHooks(globalObject, globalObject->vm(), promise, argument, JSPromise::Status::Rejected);
+    else
+        promise->reject(globalObject->vm(), argument);
     return JSValue::encode(jsUndefined());
 }
 

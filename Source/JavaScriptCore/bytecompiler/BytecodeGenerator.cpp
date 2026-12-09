@@ -322,10 +322,9 @@ ParserError BytecodeGenerator::generate(unsigned& size)
         } else {
             // If we are not creating a promise yet, we can just do `return @newRejectedPromise(thrownValue)`.
             RefPtr<RegisterID> newRejectedPromise = moveLinkTimeConstant(nullptr, LinkTimeConstant::newRejectedPromise);
-            CallArguments args(*this, nullptr, 2);
-            emitLoad(args.thisRegister(), jsUndefined());
+            CallArguments args(*this, nullptr, 1);
+            move(args.thisRegister(), promiseRegister());
             move(args.argumentRegister(0), info.thrownValue.get());
-            move(args.argumentRegister(1), promiseRegister());
             RefPtr<RegisterID> result = newTemporary();
             emitCall(result.get(), newRejectedPromise.get(), NoExpectedFunction, args, divot, divot, divot, DebuggableCall::No);
             emitReturn(result.get());

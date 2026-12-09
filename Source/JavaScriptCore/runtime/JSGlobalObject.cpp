@@ -881,7 +881,7 @@ JSC_DEFINE_HOST_FUNCTION(newResolvedPromise, (JSGlobalObject* globalObject, Call
 {
     VM& vm = globalObject->vm();
     JSValue argument = callFrame->uncheckedArgument(0);
-    auto* promise = dynamicDowncast<JSPromise>(callFrame->argument(1));
+    auto* promise = dynamicDowncast<JSPromise>(callFrame->thisValue());
     if (promise) [[unlikely]]
         promise->willBeSettledByScript(vm);
     else
@@ -893,7 +893,7 @@ JSC_DEFINE_HOST_FUNCTION(newResolvedPromise, (JSGlobalObject* globalObject, Call
 JSC_DEFINE_HOST_FUNCTION(newRejectedPromise, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     JSValue argument = callFrame->uncheckedArgument(0);
-    if (auto* promise = dynamicDowncast<JSPromise>(callFrame->argument(1))) [[unlikely]] {
+    if (auto* promise = dynamicDowncast<JSPromise>(callFrame->thisValue())) [[unlikely]] {
         promise->willBeSettledByScript(globalObject->vm());
         promise->reject(globalObject->vm(), argument);
         return JSValue::encode(promise);
