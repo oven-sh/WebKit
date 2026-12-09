@@ -4382,6 +4382,25 @@ std::optional<CodeGenerator::CountedLoop> CodeGenerator::findCountedLoopAt(size_
             number = code().onlyUserOf(number);
         return number && (opcodeOf(number) == Opcode::Add || opcodeOf(number) == Opcode::Sub) && code().at(number).form() == OperatorForm::Integers;
     };
+    auto isAtEndOfIteration = [&](BlockID id, ValueID value) {
+        static constexpr OpcodeSet operationsBehind { Opcode::Narrowed, Opcode::Box, Opcode::Unbox, Opcode::IntegerToNumber, Opcode::NumberToInteger, Opcode::WidenInteger, Opcode::NarrowInteger, Opcode::Add, Opcode::Sub, Opcode::Mul, Opcode::Div, Opcode::Mod, Opcode::Increment, Opcode::Decrement, Opcode::Negate, Opcode::LoopHint };
+        static constexpr unsigned mostJumps = 6;
+        std::span<const ValueID> values = code().valuesOf(id);
+        auto behind = std::ranges::find(values, value);
+        for (unsigned jumps = 0; jumps <= mostJumps; ++jumps) {
+            if (!std::all_of(behind, values.end(), [&](ValueID operation) { return operationsBehind.contains(opcodeOf(operation)); }))
+                return false;
+            const Block& block = code().at(id);
+            if (leadsBack(block))
+                return true;
+            if (block.terminator.kind != TerminatorKind::Jump)
+                return false;
+            id = code().at(block.terminator.next()).to;
+            values = code().valuesOf(id);
+            behind = values.begin();
+        }
+        return false;
+    };
     auto mayBelongToTurn = [&](BlockID id) {
         const Block& block = code().at(id);
         if (!block.isInLoop || block.isLoopHead || code().handlerOf(id) || block.subject || block.isEntry || block.isHandlerBlock() || block.frequency != blockOfHead.frequency)
@@ -4400,6 +4419,8 @@ std::optional<CodeGenerator::CountedLoop> CodeGenerator::findCountedLoopAt(size_
             }
             EffectTraits traits = operation.traits();
             if (traits.mayRunOtherCode() || traits.mayBeTerminated() || isNeverType(operation.type))
+                return false;
+            if (BigIntValues::isArithmetic(operation) && typeOf(value).primitives & Primitive::BigInt && !isAtEndOfIteration(id, value))
                 return false;
             if ((operation.opcode == Opcode::GetTypedArrayElement || operation.opcode == Opcode::PutTypedArrayElement) && operation.typedArrayType() == NotTypedArray && !operation.isInsideView())
                 return false;
