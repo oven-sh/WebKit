@@ -1580,6 +1580,14 @@ std::optional<CodeGenerator::ElementMoves> CodeGenerator::findElementMoves(std::
         if (uses != code().useCountOf(value))
             return std::nullopt;
     }
+    Vector<ValueID, 16> readByStores;
+    for (ValueID value : written | std::views::reverse) {
+        const Operation& operation = code().at(value);
+        if (std::ranges::contains(found.stores, value, &ElementMoves::Store::value) || readByStores.contains(value))
+            readByStores.append(operation.operands());
+        else if (sums.contains(operation.opcode) || operation.opcode == Opcode::ToNumeric || operation.opcode == Opcode::RequireObjectCoercible)
+            return std::nullopt;
+    }
     return found;
 }
 
