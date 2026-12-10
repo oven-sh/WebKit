@@ -476,7 +476,10 @@ void ResolvedCallEmitter::recordMatch(const OperationContext& context, const Reg
     constexpr ptrdiff_t result = cachedResult + RegExpCachedResult::offsetOfResult();
     const Machine::AbstractHeap& state = m_heaps.entire(AbstractHeap::RegExpState);
     CellPointer globalObject(loadImmutablePointer(AOT_INSTANCE_OFFSET(globalObject)).value());
-    auto field = [&](ptrdiff_t offset) { return m_out.address(state, globalObject.value(), offset); };
+    LValue dataOfThread = m_program.usesThreads ? m_out.loadPtr(mutableInstanceField(AOT_INSTANCE_OFFSET(thread.regExpGlobalData))) : nullptr;
+    auto field = [&](ptrdiff_t offset) {
+        return dataOfThread ? m_out.address(state, dataOfThread, offset - JSGlobalObject::regExpGlobalDataOffset()) : m_out.address(state, globalObject.value(), offset);
+    };
     LValue regExp = m_out.bitAnd(m_out.load64(m_out.address(state, match.regExpObject.value(), RegExpObject::offsetOfRegExpAndFlags())), static_cast<int64_t>(RegExpObject::regExpMask));
     m_out.store64(regExp, field(cachedResult + RegExpCachedResult::offsetOfLastRegExp()));
     m_out.store64(part ? part->owner.value() : match.string.value(), field(cachedResult + RegExpCachedResult::offsetOfLastInput()));

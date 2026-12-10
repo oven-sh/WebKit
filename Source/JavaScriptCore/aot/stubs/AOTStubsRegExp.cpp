@@ -224,6 +224,9 @@ void rejectMatchInsidePair(StubAssembler& jit, const WideMatchRegisters& registe
     isRope.link(&jit);
     loadSubstringCharacters(jit, string, impl, characters, length, slowCases);
     hasCharacters.link(&jit);
+    // Another thread can have resolved a substring of a wide string to a narrow one.
+    if (jit.options().usesThreads)
+        jit.branchTest32(CCallHelpers::NonZero, Address(impl, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIs8Bit())).linkTo(isSearched, &jit);
     jit.branch32(CCallHelpers::AboveOrEqual, answer, length).linkTo(isSearched, &jit);
     jit.load16(BaseIndex(characters, answer, CCallHelpers::TimesTwo), unit);
     jit.and32(TrustedImm32(0xfc00), unit);
@@ -519,10 +522,23 @@ struct RecordedBoundsRegisters {
     GPRReg end;
 };
 
+// What offsetOfCachedResult is added to.
+static void loadOwnerOfCachedResult(StubAssembler& jit, GPRReg owner)
+{
+    if (!jit.options().usesThreads) {
+        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(globalObject)), owner);
+        return;
+    }
+    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(thread.regExpGlobalData)), owner);
+    jit.subPtr(TrustedImm32(JSGlobalObject::regExpGlobalDataOffset()), owner);
+}
+
 static void finishRecordOfMatch(StubAssembler& jit, GPRReg globalObject, GPRReg scratch)
 {
     jit.store8(TrustedImm32(0), Address(globalObject, offsetOfCachedResult + RegExpCachedResult::offsetOfReified()));
     jit.store8(TrustedImm32(0), Address(globalObject, offsetOfCachedResult + RegExpCachedResult::offsetOfOneCharacterMatch()));
+    if (jit.options().usesThreads)
+        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(globalObject)), globalObject);
 
     Jump needsBarrier = branchIfBarrierIsNeeded(jit, globalObject, scratch);
     Label isRecorded = jit.label();
@@ -540,7 +556,7 @@ void recordMatch(StubAssembler& jit, const MatchRecordRegisters& registers)
 {
     const auto [regExp, string, offsets, globalObject, scratch] = registers;
     RELEASE_ASSERT(noOverlap(regExp, string, offsets, globalObject, scratch, instanceGPR));
-    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(globalObject)), globalObject);
+    loadOwnerOfCachedResult(jit, globalObject);
     jit.storePtr(regExp, Address(globalObject, offsetOfCachedResult + RegExpCachedResult::offsetOfLastRegExp()));
     jit.storePtr(string, Address(globalObject, offsetOfCachedResult + RegExpCachedResult::offsetOfLastInput()));
     jit.load32(matchOutputEntry(offsets, 0), scratch);
@@ -554,7 +570,7 @@ static void recordBoundsOfMatch(StubAssembler& jit, const RecordedBoundsRegister
 {
     const auto [regExp, string, globalObject, start, end] = registers;
     RELEASE_ASSERT(noOverlap(regExp, string, globalObject, start, end, instanceGPR));
-    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(globalObject)), globalObject);
+    loadOwnerOfCachedResult(jit, globalObject);
     jit.storePtr(regExp, Address(globalObject, offsetOfCachedResult + RegExpCachedResult::offsetOfLastRegExp()));
     jit.storePtr(string, Address(globalObject, offsetOfCachedResult + RegExpCachedResult::offsetOfLastInput()));
     jit.store64(start, Address(globalObject, offsetOfRecordedBounds + OBJECT_OFFSETOF(MatchResult, start)));

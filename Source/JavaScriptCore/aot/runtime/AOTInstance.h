@@ -334,6 +334,7 @@ struct NumberWords {
 struct ThreadWords {
     InternalFieldTuple* asyncContextData;
     RegExpGlobalData* regExpGlobalData;
+    uint32_t indexInGroup;
 };
 
 struct Instance : InstanceHeader {
