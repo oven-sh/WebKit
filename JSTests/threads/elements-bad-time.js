@@ -59,3 +59,21 @@ for (let round = 0; round < 5; ++round) {
     });
     shouldBe(flag.stores, 3);
 }
+
+// A thread that sees the new chain finds its arrays converted.
+for (let round = 0; round < 10; ++round) {
+    const realm = createGlobalObject();
+    const proxy = new Proxy({ }, { set: () => true });
+    const state = { ready: 0 };
+    inParallel(3, id => {
+        const array = new realm.Array(4);
+        Atomics.add(state, "ready", 1);
+        if (!id) {
+            while (Atomics.load(state, "ready") < 3) { }
+            Object.setPrototypeOf(realm.Array.prototype, proxy);
+        }
+        while (Object.getPrototypeOf(realm.Array.prototype) !== proxy) { }
+        array[2] = 1;
+        assert(!Object.hasOwn(array, 2));
+    });
+}

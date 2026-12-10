@@ -784,4 +784,17 @@ private:
     std::unique_ptr<LocalToEntryVec> m_localToEntry;
 };
 
+// For looking a name up. With threads, several can hold it at once.
+class SymbolTableReadLocker : public ConcurrentJSLocker {
+public:
+    explicit SymbolTableReadLocker(const SymbolTable& table)
+        : ConcurrentJSLocker(threadsEnabled() ? nullptr : &table.m_lock)
+        , m_threadLocker(table.m_lock.forThreads())
+    {
+    }
+
+private:
+    SharedStateReadLocker m_threadLocker;
+};
+
 } // namespace JSC
