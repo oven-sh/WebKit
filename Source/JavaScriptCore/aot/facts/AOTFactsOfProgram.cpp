@@ -777,6 +777,8 @@ private:
     void lookAtLoad(const BodyValue&);
     void noteObjectOfModule(RuntimeModuleID, const BodyValue& load);
     void accessMember(const BodyValue&, BuiltinID holder);
+    bool mayReadItsReceiver(ValueID function) const;
+    bool laysMethodThatMayReadItsHolder(const BodyValue& store, BuiltinID holder, BuiltinID member) const;
     PropertyKeyID provenSymbolOf(ValueID) const;
     PropertyKeyID symbolKeyOfAccess(const BodyValue&) const;
     bool followPartOfClass(const BodyValue&, BuiltinID holder, BuiltinID member);
@@ -1165,6 +1167,24 @@ ALWAYS_INLINE PropertyKeyID BodyLookOfProgramFacts::symbolKeyOfAccess(const Body
     return computedAccessesInProgramFacts.contains(value.opcode()) ? provenSymbolOf(value.operand(1)) : PropertyKeyID();
 }
 
+bool BodyLookOfProgramFacts::mayReadItsReceiver(ValueID function) const
+{
+    ValueID written = m_index.stripCasts(function);
+    if (m_index.isParameter(written))
+        return true;
+    if (m_index.opcodeOf(written) == Opcode::NewClosure)
+        return m_program.at(m_index.value(written).as<Opcode::NewClosure>().function()).hasAny({ FunctionFlags::HasThis });
+    return !primitiveConstants.contains(m_index.opcodeOf(written));
+}
+
+bool BodyLookOfProgramFacts::laysMethodThatMayReadItsHolder(const BodyValue& store, BuiltinID holder, BuiltinID member) const
+{
+    if (store.opcode() != Opcode::PropSet || m_builtins.at(m_builtins.rootOf(m_builtins.canonicalID(holder))).scope != BuiltinScope::Module)
+        return false;
+    BuiltinKind kind = m_builtins.at(m_builtins.canonicalID(member)).kind;
+    return (kind == BuiltinKind::Function || kind == BuiltinKind::Method) && mayReadItsReceiver(store.as<Opcode::PropSet>().valueOperand());
+}
+
 void BodyLookOfProgramFacts::accessMember(const BodyValue& value, BuiltinID holder)
 {
     Opcode opcode = value.opcode();
@@ -1215,6 +1235,8 @@ void BodyLookOfProgramFacts::accessMember(const BodyValue& value, BuiltinID hold
         return;
     }
     noteUse(member, use, value);
+    if (laysMethodThatMayReadItsHolder(value, holder, member))
+        noteUse(holder, BuiltinUse::Escaped, value);
     if (!isRead)
         return;
     if (!standsForObjectInProgramFacts(m_builtins, m_builtins.canonicalID(member)) && !m_rows.haveLightForms.quickGet(m_builtins.canonicalID(member).index()) && !m_builtins.nameOfSymbol(m_builtins.canonicalID(member))) {
