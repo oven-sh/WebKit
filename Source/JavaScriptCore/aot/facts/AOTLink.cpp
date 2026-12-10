@@ -4046,6 +4046,8 @@ FunctionID WriterOfLink::onlyForwardedCallee(FunctionID caller, const SummaryCal
     closuresOfCallee.function = callee;
     if (m_flow.typeAt(m_flow.nodeOf(caller, call.receiver)) != closuresOfCallee)
         return { };
+    if (m_flow.mayBeOnClosuresOf(callee, call.key))
+        return { };
     size_t index = callee.index();
     bool isNamedOnce = m_functionsSharingCalls.get(index) && !m_functionsSharingSeveralCalls.get(index) && !numberOfCallsThatEnter[index];
     return isNamedOnce && everyCallerIsKnownOf(index) && !m_functionsThatTextsOfLibraryName.get(index) && isEnteredByCallsAloneForLink(m_program.at(callee).kind) ? callee : FunctionID();
