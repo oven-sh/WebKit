@@ -15,6 +15,7 @@ namespace JSC { namespace AOT {
 enum class ElementStoreMode : uint8_t { Strict, Sloppy };
 
 constexpr StubKey getByVal(bool indexIsInteger) { return StubKey(indexIsInteger ? StubFamily::GetByValAtIndex : StubFamily::GetByVal); }
+constexpr StubKey getByValAskingViewsFirst() { return StubKey(StubFamily::GetByValAskingViewsFirst); }
 constexpr StubKey getByValKeepingRegisters() { return StubKey(StubFamily::GetByValKeepingRegisters); }
 constexpr StubKey getByValAtConstantIndex() { return StubKey(StubFamily::GetByValAtConstantIndex); }
 constexpr StubKey putByVal(bool indexIsInteger, ECMAMode mode) { return StubKey(indexIsInteger ? StubFamily::PutByValAtIndex : StubFamily::PutByVal).withForm(static_cast<uint8_t>(mode.isStrict() ? ElementStoreMode::Strict : ElementStoreMode::Sloppy)); }
@@ -38,7 +39,7 @@ constexpr StubKey moveFewBytes() { return StubKey(StubFamily::MoveFewBytes); }
 constexpr StubKey shiftArrayStart() { return StubKey(StubFamily::ShiftArrayStart); }
 constexpr StubKey shiftFewElements(bool holdsDoubles) { return StubKey(StubFamily::ShiftFewElements).withForm(holdsDoubles); }
 
-static_assert(exists(getByVal(false)) && exists(getByVal(true)) && exists(getByValAtConstantIndex()) && exists(moveFewBytes()) && exists(shiftArrayStart()));
+static_assert(exists(getByVal(false)) && exists(getByVal(true)) && exists(getByValAskingViewsFirst()) && exists(getByValAtConstantIndex()) && exists(moveFewBytes()) && exists(shiftArrayStart()));
 static_assert(exists(getByValAtKnownIndex(0)) && exists(getByValAtKnownIndex(StubKey::maxCount)) && exists(StubKey(StubFamily::PutByValAtKnownIndex).withForm(static_cast<uint8_t>(ElementStoreMode::Sloppy)).withCount(StubKey::maxCount)));
 static_assert(exists(getByValExpecting(true, ExpectedElements::Characters)) && !exists(StubKey(StubFamily::GetByValExpecting).withForm(numberOfExpectedElements + 1)));
 static_assert(exists(StubKey(StubFamily::PutByValAtIndexExpecting).withForm(2 * numberOfExpectedElements - 1)) && !exists(StubKey(StubFamily::PutByValExpecting).withForm(2 * numberOfExpectedElements)));

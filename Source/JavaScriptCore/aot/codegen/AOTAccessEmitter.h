@@ -221,6 +221,7 @@ private:
     };
     std::optional<ElementKey> elementKeyOf(const ValueContext&);
     bool readsElementsRepeatedly(const ValueContext&, ValueID object);
+    bool mayBeTypedArray(ValueID object) const;
     Boxed presentElementOrElse(const ValueContext&, ValueID objectOperand, const ElementKey&, LBasicBlock outOfLine);
     void overwriteElementOrElse(const ValueContext&, StubKey, Boxed object, const ElementKey&, Boxed stored);
     void storeAtKeyedPlaceOrElse(const ValueContext&, StubKey, Boxed object, Boxed key, Boxed stored);

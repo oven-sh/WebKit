@@ -201,6 +201,7 @@ struct ElementRegisters {
 
 StubSignature signatureOfGetByVal(StubKey) { return StubSignature::withGPRResult({ gprOf(StubRegister::R0), gprOf(StubRegister::A1) }); }
 StubSignature signatureOfGetByValAtIndex(StubKey key) { return signatureOfGetByVal(key); }
+StubSignature signatureOfGetByValAskingViewsFirst(StubKey key) { return signatureOfGetByVal(key); }
 StubSignature signatureOfGetByValKeepingRegisters(StubKey key) { return signatureOfGetByVal(key); }
 StubSignature signatureOfGetByValAtConstantIndex(StubKey key) { return signatureOfGetByVal(key); }
 StubSignature signatureOfGetByValExpecting(StubKey key) { return signatureOfGetByVal(key); }
@@ -708,16 +709,25 @@ static void generateGetByVal(StubAssembler& jit, RegistersOfCaller registersOfCa
 
     JumpList isNeitherStringNorCompiledObject;
     JumpList isInsideView;
+    JumpList notInt32;
+    JumpList isOutsideView;
+    JumpList isNoTypedArray;
     Jump isConstantIndex;
-    if (registersOfCaller == RegistersOfCaller::AreLost)
+    if (registersOfCaller == RegistersOfCaller::AreLost) {
+        jit.bindEntry(getByValAskingViewsFirst());
+        notInt32.append(jit.branch64(CCallHelpers::Below, key, numberTag));
+        slow.append(jit.branchIfNotCell(base));
+        checkTypedArrayAccess(jit, registers, slow, &isOutsideView, &isNoTypedArray);
+        isInsideView.append(jit.jump());
         emitGetByValAtIndexEntry(jit, registers, numberScratch, isNeitherStringNorCompiledObject, isInsideView);
-    else
+    } else
         isConstantIndex = emitGetByValAtConstantIndexEntry(jit, registers, numberScratch);
     jit.bindEntry(jit.key());
-    Jump notInt32 = jit.branch64(CCallHelpers::Below, key, numberTag);
+    notInt32.append(jit.branch64(CCallHelpers::Below, key, numberTag));
     Label indexReady = jit.label();
     if (isConstantIndex.isSet())
         isConstantIndex.linkTo(indexReady, &jit);
+    isNoTypedArray.linkTo(indexReady, &jit);
     slow.append(jit.branchIfNotCell(base));
     static_assert(JSObject::butterflyOffset() + sizeof(void*) <= MarkedBlock::atomSize);
     jit.loadPtr(Address(base, JSObject::butterflyOffset()), storage);
@@ -747,6 +757,7 @@ static void generateGetByVal(StubAssembler& jit, RegistersOfCaller registersOfCa
     absent.link(&jit);
     JumpList isNoArray;
     Label isAbsent = emitAbsentElement(jit, registers, slow, isNoArray);
+    isOutsideView.linkTo(isAbsent, &jit);
 
     noButterfly.link(&jit);
     Jump notString = jit.branchIfNotString(base);
