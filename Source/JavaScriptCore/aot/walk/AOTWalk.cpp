@@ -1085,6 +1085,7 @@ bool Walker::walkLastWalksOfLoopsAlone(Walker& first)
     m_summariesRevisitedForCheck = WTF::move(first.m_summariesRevisitedForCheck);
     m_summariesAtLastBuildVisit = WTF::move(first.m_summariesAtLastBuildVisit);
     m_unguardedSumLoops = WTF::move(first.m_unguardedSumLoops);
+    m_readerLoopSummaries = WTF::move(first.m_readerLoopSummaries);
     m_rowsWhoseKeysAreReadOffLook = WTF::move(first.m_rowsWhoseKeysAreReadOffLook);
     m_loopsIgnoringNameGuesses = WTF::move(first.m_loopsIgnoringNameGuesses);
     m_loopsKeepingNameGuesses = WTF::move(first.m_loopsKeepingNameGuesses);
@@ -5896,7 +5897,12 @@ bool Walker::joinArms(std::span<const JoinArm> arms, BlockID meeting, std::span<
     pendingMeeting = nullptr;
     Vector<size_t, 1> freshListPositions;
     for (size_t position : positionsOfParameters) {
-        if (m_hasMadeReleasableArrays && armsBringFreshList(arms, position))
+        if (!m_hasMadeReleasableArrays || !armsBringFreshList(arms, position))
+            continue;
+        bool everyListIsMadeInItsArm = std::ranges::all_of(arms, [&](const JoinArm& arm) {
+            return underlyingCellOf(m_code, arm.values[position].id()).index() >= firstRecordOfArms;
+        });
+        if (everyListIsMadeInItsArm)
             freshListPositions.append(position);
     }
     auto statesOfArms = [&] {
@@ -6005,7 +6011,7 @@ bool Walker::armsBringFreshList(std::span<const JoinArm> arms, size_t position)
         if (arm.last != m_block && (!left || !left->hasState))
             return false;
         const WalkState& state = left ? left->state : m_state;
-        return state.isFresh(Reference::value(list)) && std::ranges::count_if(arm.values, [&](Reference other) { return listOf(other) == list; }) == 1;
+        return state.isFresh(Reference::value(list)) && state.shapeOf(Reference::value(list)) && std::ranges::count_if(arm.values, [&](Reference other) { return listOf(other) == list; }) == 1;
     });
 }
 
@@ -6454,7 +6460,7 @@ void Walker::closeEdgesInto(BlockID block, BlockID inputBlock, std::span<const u
                     narrowingsInArms.append(id);
                     continue;
                 }
-                if (operatorsInArms.size() == maxOperatorsInArms || !bitOperators.contains(m_code.at(id).opcode) || m_code.at(id).representation != Representation::Int32)
+                if (operatorsInArms.size() == maxOperatorsInArms || !bitOperators.contains(m_code.at(id).opcode) || m_code.at(id).representation != Representation::Int32 || m_code.at(id).form() == OperatorForm::Generic)
                     return { };
                 operatorsInArms.append(id);
             }
@@ -7055,6 +7061,11 @@ void Walker::findObjectsThatMeetAt(BlockID block, BlockID inputBlock, std::span<
         bool everyObjectIsHandedOverOnce = true;
         for (size_t way = 0; way < arguments.size(); ++way)
             everyObjectIsHandedOverOnce &= isHandedOverOnce(way, arguments[way]);
+        for (size_t way = 0; way < arguments.size() && everyObjectIsHandedOverOnce; ++way) {
+            uint32_t cell = cellOf(arguments[way]);
+            if (cell >= firstRecordBehindParting && cell < parting.numberOfRecordsBehindEnd)
+                everyObjectIsHandedOverOnce = canMergeOlderOnWay(way, ValueID(cell));
+        }
         if (!everyObjectIsHandedOverOnce)
             continue;
         ObjectsMetAtJoin met { placeAmongParameters, static_cast<uint32_t>(parameters.size()), 0, WTF::move(*objects) };
@@ -9303,6 +9314,7 @@ template<Opcode known> bool Walker::walkThroughChainOf(const BodyValue& walked)
         || (hasURLsThatAreNeverMade() && answerFromURLThatIsNeverMade(*this, value))
         || (m_loopsOverGenerators.hasStepsWrittenByHand && answerFromStepWrittenByHand(*this, value))
         || buildDeferredDefinition(*this, value)
+        || (known == Opcode::CheckInitialized && has(Mechanism::Guesses) && m_opensGuesses && isInLoop() && leaveCheckToStep(*this, value))
         || (has(Mechanism::Folding) && foldOperation(*this, value))
         || (has(Mechanism::Folding) && foldOperationOnKnownTexts(*this, value))
         || (has(Mechanism::BuiltinCalls) && buildDefinitionByWrittenDescriptor(*this, value))
@@ -9523,7 +9535,8 @@ void Walker::askObjectAgainWhereStateHasAnswered(const BodyValue& read, Property
     const Operation* made = &m_code.at(answered.id());
     while (made->opcode == Opcode::Narrowed || made->opcode == Opcode::Box || made->opcode == Opcode::Unbox)
         made = &m_code.at(made->valueOperand());
-    if (made->opcode == Opcode::NewClosure && (made->capturesOperands().size() != program().at(made->function()).captures.size() || made->closureForm() == ClosureForm::Deferred)) {
+    bool onlyFunctionIsKnown = made->opcode == Opcode::NewClosure && (made->capturesOperands().size() != program().at(made->function()).captures.size() || made->closureForm() == ClosureForm::Deferred || (made->isHeldByClosureTable() && readsMethodOffPrototypeForCallAlone(*this, read)));
+    if (onlyFunctionIsKnown) {
         if (facts().linked().mayBeMentionedBy(unit(), made->function()))
             askObjectAgainForFunctionThatNameFinds(object, key, made->function(), m_origin, { }, false);
         return;
@@ -10689,7 +10702,7 @@ void Walker::returnFromUnit(Reference returned)
         return;
     if (!returned)
         returned = constant(Draft(Opcode::Undefined, m_origin));
-    if (unit().role == CodeRole::Body && walksOwnBodyOfUnit() && program().at(unit().function).isCoroutine()) {
+    if (unit().role == CodeRole::Body && program().at(unit().function).isCoroutine()) {
         Draft give(Opcode::GiveDelegatedResult, m_origin);
         give.setValueOperand(returned);
         Reference given = build(WTF::move(give));

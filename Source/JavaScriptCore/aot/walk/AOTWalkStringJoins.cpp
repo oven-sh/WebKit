@@ -16,8 +16,10 @@
 #include "AOTIRProgram.h"
 #include "AOTLinkTables.h"
 #include "AOTOpcodeSets.h"
+#include "AOTPlan.h"
 #include "AOTTypeArena.h"
 #include "AOTTypeTable.h"
+#include <algorithm>
 #include <array>
 #include <optional>
 
@@ -53,9 +55,10 @@ static ValueID findCallThatAloneTakesJoinForStringJoins(const Walker& walker, co
     }
     if (!user || user.index() >= block.firstValue().index() + walker.endOfStretchBeingWalked() || index.opcodeOf(user) != Opcode::Call)
         return { };
+    if (std::ranges::contains(walker.plan().promotedEnvironments().storesIn(walker.unit().function), user, &StoreOfCapturedValue::value))
+        return { };
     for (uint32_t between = join.index() + 1; between < user.index(); ++between) {
-        Opcode opcode = index.opcodeOf(ValueID(between));
-        if (!opcodesThatStateTypes.contains(opcode) && !declaredBoundInTable(opcode).isUnobservable())
+        if (!opcodesThatStateTypes.contains(index.opcodeOf(ValueID(between))))
             return { };
     }
     return user;
@@ -197,8 +200,10 @@ bool buildTestAgainstJoinOfTextsOfItsOpcodes(Walker& walker, const BodyValue& jo
     };
     Vector<Reference, 8> met(stretch.mentionedBehind.size());
     bool isBuilt = buildArmsForStrings(walker, fitsWithUnit, BlockFrequency::Rare, [&](std::span<Reference> results) {
-        walker.bind(join.id(), part);
-        walker.walkStretch(inputBlock, placeOfJoin + 1, afterCall);
+        {
+            Walker::StandIn partInPlaceOfJoin(walker, join.id(), part);
+            walker.walkStretch(inputBlock, placeOfJoin + 1, afterCall);
+        }
         Reference holdsOfPart = walker.isUnreachable() ? Reference() : walker.referenceOf(test->call);
         walker.bind(test->call, buildTestOfCodeUnitBesidePartOfJoin(walker, test->string, lengthOfPart, holdsOfPart, test->unitBeside, test->testsStart, origin));
         bringWhatIsReadBehind(results);

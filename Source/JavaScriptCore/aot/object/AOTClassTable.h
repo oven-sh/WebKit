@@ -378,6 +378,7 @@ private:
     static JSFinalObject* createOrdinaryInstance(JSGlobalObject*, unsigned numberOfProperties, JSObject* prototype);
     const LayoutData* classWithPrototype(JSObject* prototype) const;
     JSObject* defineClassOfConstructorFunction(VM&, const LayoutData&);
+    void defineLinkedSubclasses(VM&, const LayoutData&);
     void beginGuards(const LayoutData& classLayout)
     {
         if (!guardsHaveBegun(classLayout)) [[unlikely]]
@@ -579,6 +580,8 @@ private:
     std::optional<uint32_t> m_numberOfWordOnWhatSeesAccesses;
     const LayoutData* m_classDefinedFromRecord { nullptr };
     HashSet<uint32_t, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_constructorFunctionsWithoutClass;
+    bool m_isDefiningClassOfConstructorFunction { false };
+    uint32_t m_numberOfSubclassWalks { 0 };
     void rememberClassConstructedBy(FunctionID, const LayoutData&) const;
     void endEvaluationsThatDied(VM&, CollectionScope);
     struct EvaluationHeldWhileReached {

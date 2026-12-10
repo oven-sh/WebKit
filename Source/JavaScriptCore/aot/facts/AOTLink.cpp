@@ -598,6 +598,23 @@ FunctionID LinkTables::findWrittenMethod(const Program& program, LayoutID layout
     return { };
 }
 
+FunctionID LinkTables::findMethodAssignedToPrototype(const Program& program, LayoutID layout, PropertyKeyID key) const
+{
+    size_t stepsLeft = key ? program.layouts.size() : 0;
+    for (LayoutID current = layout; current && stepsLeft; current = program.at(current).base, --stepsLeft) {
+        auto laid = std::ranges::equal_range(namesOnPrototypes, std::pair { current, key }, { }, [](const LinkedNameOnPrototype& name) {
+            return std::pair { name.layout, name.key };
+        });
+        if (laid.empty())
+            continue;
+        const LinkedNameOnPrototype& name = laid.front();
+        if (std::ranges::distance(laid) > 1 || name.mayHoldAccessor)
+            return { };
+        return name.function ? name.function : name.expected;
+    }
+    return { };
+}
+
 MemberFound LinkTables::findMethodStoredFirst(const Program& program, LayoutID layout, PropertyKeyID key) const
 {
     auto isSettled = [&](const LinkedLayout& linked) { return linked.prototypeObjectIsSettledAheadOfEveryObject || linked.prototypeLiteralIsSettled; };

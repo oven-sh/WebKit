@@ -90,10 +90,13 @@ static void generateStackCheckAtFrameSetup(void* context, CCallHelpers& jit, con
     }
     AllowMacroScratchRegisterUsage allowScratch(jit);
     PendingStackCheck check { .isAtEntry = frame.coverage() == Machine::FrameCoverage::WholeFunction };
-    if (site.isAllocated)
-        emitSmallFrameCheck(jit, check);
-    else
-        emitLargeFrameCheck(jit, check, site.bytesBelowFrameRecord);
+    if (!site.isAllocated) {
+        PendingStackCheck room { .isAtEntry = check.isAtEntry };
+        emitLargeFrameCheck(jit, room, site.bytesBelowFrameRecord);
+        room.resume = jit.label();
+        state.pending.append(WTF::move(room));
+    }
+    emitSmallFrameCheck(jit, check);
     check.resume = jit.label();
     state.pending.append(WTF::move(check));
 }

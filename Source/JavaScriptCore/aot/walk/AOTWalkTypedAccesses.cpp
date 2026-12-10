@@ -4518,6 +4518,12 @@ bool findsMethodReadOffPrototypeOfClass(Walker& walker, const BodyValue& readOfP
     return true;
 }
 
+bool readsMethodOffPrototypeForCallAlone(Walker& walker, const BodyValue& readOfMethod)
+{
+    std::optional<MethodReadOffPrototypeOfClass> found = findMethodReadOffPrototypeOfClass(walker, readOfMethod);
+    return found && found->readOfMethod == readOfMethod.id() && found->conditions.isEmpty();
+}
+
 static TypedForm buildReadsOfMethodOffPrototypeOfClassForTypedAccess(Walker& walker, const BodyValue& value, const OperandsOfTypedAccess& operands)
 {
     if (value.opcode() != Opcode::PropGet || walker.isUnreachable())
@@ -4600,7 +4606,8 @@ bool callThroughSuperBehindGuards(Walker& walker, const BodyValue& superBase)
     if (end > walker.endOfStretchBeingWalked() || !home)
         return false;
     bool paysBytesForTime = walker.isInLoop() || walker.isCurrentFrameRecursive();
-    bool armsHoldCall = paysBytesForTime || end - begin == 3;
+    bool armsHoldCall = (paysBytesForTime || end - begin == 3) && index.value(call).as<Opcode::Call>().thisValueOperand();
+    armsHoldCall = armsHoldCall && mayAllBeInStretchOfArms(walker, read.index() + 1, call.index());
     if (!armsHoldCall)
         end = placeOfRead + 1;
 
@@ -5158,6 +5165,55 @@ static bool isGivenBySuperCall(const Walker& walker, ValueID object)
     return isConstructedRepeatedly && index.value(root).as<Opcode::NewObject>().prototypeOperand();
 }
 
+static bool isThisOfConstructorFunction(const Walker& walker, ValueID object)
+{
+    const BodyIndex& index = walker.currentBodyIndex();
+    ValueID root = valueBehindOtherNamesForTypedAccess(index, object, walker.facts().summaries().at(walker.currentFunction()).otherNamesOfObjectsBeingMade.span());
+    if (!root || !index.isParameter(root) || index.blockOf(root) != entryBlock || !classOfConstructorFunction(walker.program(), walker.currentFunction()))
+        return false;
+    std::optional<unsigned> thisParameter = walker.program().at(walker.currentFunction()).thisParameterIndex();
+    return thisParameter && root == index.block(entryBlock).parameter(*thisParameter);
+}
+
+static bool isOneOfSeveralStoresOnThis(const Walker& walker, const BodyValue& store)
+{
+    if (walker.depthOfCopies() && !walker.isInRepeatedCode())
+        return false;
+    const BodyIndex& index = walker.currentBodyIndex();
+    if (store.id().index() >= index.numberOfValues() || !isThisOfConstructorFunction(walker, store.objectOperand()))
+        return false;
+    BodyBlock block = index.block(index.blockOf(store.id()));
+    const uint32_t first = block.firstValue().index();
+    const uint32_t end = first + block.numberOfValues();
+    auto isStoreOnThis = [&](ValueID id) {
+        return storesByNameIntoSlots.contains(index.opcodeOf(id)) && isThisOfConstructorFunction(walker, index.value(id).objectOperand());
+    };
+    auto isConstant = [&](uint32_t place) {
+        return primitiveConstants.contains(index.opcodeOf(ValueID(place)));
+    };
+    uint32_t before = store.id().index();
+    while (before > first && isConstant(before - 1))
+        --before;
+    if (before > first && isStoreOnThis(ValueID(before - 1)))
+        return true;
+    uint32_t after = store.id().index() + 1;
+    while (after < end && isConstant(after))
+        ++after;
+    return after < end && isStoreOnThis(ValueID(after));
+}
+
+static std::optional<FieldInKnownOrder> findFieldInKnownOrderOfEveryReceiver(const Walker&, std::span<const LayoutID> receivers, PropertyKeyID, uint32_t orderWord);
+
+static bool isMissingInKnownOrder(const Walker& walker, ValueID written, const ReceiversOfTypedAccess& receivers, PropertyKeyID key)
+{
+    Reference object = walker.referenceOf(written);
+    std::optional<uint32_t> orderWord = object && object.isValue() ? walker.state().orderWordOf(object) : std::nullopt;
+    if (!orderWord)
+        return false;
+    std::optional<FieldInKnownOrder> found = findFieldInKnownOrderOfEveryReceiver(walker, receivers.members.span(), key, *orderWord);
+    return found && !found->isListed;
+}
+
 static TypedStoreAskedAhead askAheadAboutTypedStore(const Walker& walker, const BodyValue& value, const ReceiversOfTypedAccess& receivers, const FieldOfTypedAccess& field, PropertyKeyID key, bool isDefinition)
 {
     OptionSet<CellFact> toOverwrite = factsRequiredToOverwrite(receivers, isDefinition);
@@ -5167,7 +5223,7 @@ static TypedStoreAskedAhead askAheadAboutTypedStore(const Walker& walker, const 
     std::optional<OptionSet<CellFact>> toCreate = smallestSufficientCellFacts([&](OptionSet<CellFact> facts) {
         return mayCreateInTypedStore(walker, receivers, field, key, isDefinition, facts, nullptr);
     });
-    bool asksWhatIsAboveObject = !toCreate && !isDefinition && isGivenBySuperCall(walker, value.objectOperand());
+    bool asksWhatIsAboveObject = !toCreate && !isDefinition && (isGivenBySuperCall(walker, value.objectOperand()) || isOneOfSeveralStoresOnThis(walker, value));
     if (asksWhatIsAboveObject) {
         toCreate = smallestSufficientCellFacts([&](OptionSet<CellFact> facts) {
             return mayCreateInTypedStore(walker, receivers, field, key, false, facts, nullptr, LookupAbove::OfStore, true);
@@ -5179,7 +5235,7 @@ static TypedStoreAskedAhead askAheadAboutTypedStore(const Walker& walker, const 
         return { TypedForm::Built, { }, true };
 
     bool isStoredByInitializer = walker.facts().linked().initializerMethods.get(walker.currentFunction().index());
-    bool slotIsLikelyFilled = paysToLookAtSlotForTypedAccess(walker, field, key) && !field.isAppended && (field.isOfBirth || (field.isFilledByInitializer && !isStoredByInitializer)) && !isBeingMadeByBodyBeingReadInTypedAccess(walker, value.objectOperand());
+    bool slotIsLikelyFilled = paysToLookAtSlotForTypedAccess(walker, field, key) && !field.isAppended && (field.isOfBirth || (field.isFilledByInitializer && !isStoredByInitializer)) && !isBeingMadeByBodyBeingReadInTypedAccess(walker, value.objectOperand()) && !isMissingInKnownOrder(walker, value.objectOperand(), receivers, key);
     bool isLateNumber = !slotIsLikelyFilled && (field.isAppended || !field.isOfBirth) && field.holdsNumbersStoredLate && paysToLookAtSlotForTypedAccess(walker, field, key, true) && updatesSlotForTypedAccess(walker, value, key)
         && !isBeingMadeByBodyBeingReadInTypedAccess(walker, value.objectOperand());
     auto isFilledBeforeLoop = [&] {
@@ -6969,7 +7025,10 @@ static FunctionID findMethodCalledOnThis(const Walker& walker, LayoutID layout, 
     ValueID callee = valueBehindOtherNamesForTypedAccess(body, body.value(site).as<Opcode::Call>().calleeOperand());
     if (!callee || body.isParameter(callee) || body.opcodeOf(callee) != Opcode::PropGet)
         return { };
-    return link.findWrittenMethod(walker.program(), layout, body.value(callee).key());
+    PropertyKeyID key = body.value(callee).key();
+    if (FunctionID written = link.findWrittenMethod(walker.program(), layout, key))
+        return written;
+    return link.findMethodAssignedToPrototype(walker.program(), layout, key);
 }
 
 static void appendKeysStoredOnThis(const Walker& walker, LayoutID layout, FunctionID method, Vector<PropertyKeyID, 32>& keys, unsigned remainingDepth)
@@ -6997,6 +7056,37 @@ static void appendKeysStoredOnThis(const Walker& walker, LayoutID layout, Functi
                 keys.append(store.key());
         }
     }
+}
+
+static void appendKeysStoredByMethodsCalledInConstructor(const Walker& walker, LayoutID layout, FunctionID constructor, Vector<PropertyKeyID, 32>& keys)
+{
+    std::optional<unsigned> thisParameter = walker.program().at(constructor).thisParameterIndex();
+    const BodyIndex* body = walker.facts().bodies().find(constructor);
+    if (!thisParameter || !body || !body->opcodes().contains(Opcode::Call))
+        return;
+    Vector<PropertyKeyID, 32> storedByMethods;
+    for (uint32_t place = 0; place < body->numberOfValues(); ++place) {
+        ValueID id(place);
+        if (body->isParameter(id) || body->opcodeOf(id) != Opcode::Call)
+            continue;
+        ValueID receiver = body->value(id).as<Opcode::Call>().thisValueOperand();
+        receiver = receiver ? valueBehindOtherNamesForTypedAccess(*body, receiver) : ValueID();
+        if (!receiver || !body->isParameter(receiver) || body->blockOf(receiver) != entryBlock || receiver.index() != *thisParameter)
+            continue;
+        if (FunctionID method = findMethodCalledOnThis(walker, layout, constructor, *body, id))
+            appendKeysStoredOnThis(walker, layout, method, storedByMethods, 1);
+    }
+    if (storedByMethods.isEmpty())
+        return;
+    Vector<FieldIndex, 32> fields;
+    for (const Vector<PropertyKeyID, 32>* listed : { &keys, &storedByMethods }) {
+        for (PropertyKeyID key : *listed) {
+            if (std::optional<FieldIndex> field = walker.plan().slots().findField(walker.program(), layout, key); field && walker.plan().keyOrders().firstContinuationCreating(layout, singleElementSpan(*field)))
+                fields.append(*field);
+        }
+    }
+    if (walker.plan().keyOrders().findOrderWordOfShortestBeginningThatLists(layout, fields.span()))
+        keys.appendVector(storedByMethods);
 }
 
 std::optional<uint32_t> findLikelyOrderWordInFrontOfStores(Walker& walker, ValueID firstOfStretch, std::span<const ValueID> stores, Reference object, TypeID typeOfObject)
@@ -7041,6 +7131,7 @@ std::optional<uint32_t> findLikelyOrderWordInFrontOfStores(Walker& walker, Value
         } else if (FunctionID constructor = isAnswerOfCallOfBody ? walker.program().at(layout).constructor : FunctionID()) {
             walker.count(StatisticID::OrdersBehindConstructions);
             appendKeysFilledByConstruction(walker.facts().summaries().at(constructor), keysFoundForThisRow);
+            appendKeysStoredByMethodsCalledInConstructor(walker, layout, constructor, keysFoundForThisRow);
         } else if (written && !index.isParameter(written) && OpcodeSet { Opcode::SuperConstruct, Opcode::SuperConstructList }.contains(index.opcodeOf(written)))
             appendKeysFilledByBases(walker, keysFoundForThisRow);
     }

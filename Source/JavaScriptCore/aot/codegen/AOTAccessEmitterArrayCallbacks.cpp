@@ -549,9 +549,25 @@ LValue AccessEmitter::distanceOfCallbackSite(FunctionID callback, const BodyInde
     return zeroExtended(numberOf(*site)).value();
 }
 
+static bool isMadeInStretchOf(const Code& code, const Operation& closure, const ValueContext& call)
+{
+    unsigned numberFound = 0;
+    for (ValueID id : code.valuesOf(call.block())) {
+        const Operation& operation = code.at(id);
+        numberFound += id == call.id() || &operation == &closure;
+        if (numberFound == 2)
+            return true;
+        if (numberFound && operation.traits().maySuspend())
+            return false;
+    }
+    return false;
+}
+
 LValue AccessEmitter::valueUsedByCallback(const ValueContext& call, const Operation& closure, const Function& callback, const BodyIndex& index, ValueID compared)
 {
     if (index.isParameter(compared)) {
+        if (m_generator.keepsValuesInHeapFrame() && !isMadeInStretchOf(m_code, closure, call))
+            return nullptr;
         std::span<const ValueID> captures = closure.capturesOperands();
         BodyBlock entry = index.block(entryBlock);
         uint32_t firstCapture = callback.numberOfEntryParametersBefore(EntryParameter::Capture);

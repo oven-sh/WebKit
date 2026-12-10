@@ -915,6 +915,7 @@ LValue MoveLoopEmitter::limitOf(LValue first)
         return next(integerOf(m_loop.bound));
     static constexpr double most = std::numeric_limits<int32_t>::max() - 1;
     LValue bound = valueOf(m_loop.bound);
+    leaveUnless(m_out.belowOrEqual(m_out.add(first, m_out.constInt64(static_cast<int64_t>(most))), m_out.constInt64(2 * static_cast<int64_t>(most))));
     leaveUnless(goesUp() ? m_out.doubleLessThanOrEqual(m_out.intToDouble(first), bound) : m_out.doubleLessThanOrEqual(bound, m_out.intToDouble(first)));
     LValue clamped = m_out.select(m_out.doubleLessThan(bound, m_out.constDouble(most)), bound, m_out.constDouble(most));
     clamped = m_out.select(m_out.doubleLessThan(m_out.constDouble(-most), clamped), clamped, m_out.constDouble(-most));
@@ -1577,6 +1578,14 @@ std::optional<CodeGenerator::ElementMoves> CodeGenerator::findElementMoves(std::
         for (ValueID user : written)
             uses += std::ranges::count(code().at(user).operands(), value);
         if (uses != code().useCountOf(value))
+            return std::nullopt;
+    }
+    Vector<ValueID, 16> readByStores;
+    for (ValueID value : written | std::views::reverse) {
+        const Operation& operation = code().at(value);
+        if (std::ranges::contains(found.stores, value, &ElementMoves::Store::value) || readByStores.contains(value))
+            readByStores.append(operation.operands());
+        else if (sums.contains(operation.opcode) || operation.opcode == Opcode::ToNumeric || operation.opcode == Opcode::RequireObjectCoercible)
             return std::nullopt;
     }
     return found;

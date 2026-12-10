@@ -17,6 +17,7 @@
 #include "JSCInlines.h"
 #include "JSGenericTypedArrayViewInlines.h"
 #include "JSTypedArrays.h"
+#include <wtf/SIMDUTF.h>
 #include <wtf/text/StringCommon.h>
 
 namespace JSC { namespace AOT {
@@ -70,6 +71,25 @@ JSC_DEFINE_JIT_OPERATION(operationAOTByteLengthOfAnyValue, EncodedJSValue, (Inst
     OPERATION_RETURN(scope, encodedJSValue());
 }
 
+template<typename CharacterType>
+static String tryCopyText(std::span<const CharacterType> characters)
+{
+    std::span<CharacterType> copy;
+    String text = String::tryCreateUninitialized(characters.size(), copy);
+    if (!text.isNull()) [[likely]]
+        memcpySpan(copy, characters);
+    return text;
+}
+
+static String tryDecodeText(std::span<const char8_t> bytes)
+{
+    Vector<char16_t, 1024> codeUnits;
+    if (!codeUnits.tryGrow(bytes.size())) [[unlikely]]
+        return { };
+    size_t length = simdutf::convert_utf8_to_utf16(bytes, codeUnits.mutableSpan());
+    return length ? tryCopyText(codeUnits.span().first(length)) : String();
+}
+
 JSC_DEFINE_JIT_OPERATION(operationAOTTextOfBytes, EncodedJSValue, (Instance* instance, EncodedJSValue encodedReceiver, EncodedJSValue encodedEncoding, EncodedJSValue encodedStart, EncodedJSValue encodedEnd))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTTextOfBytes);
@@ -89,10 +109,10 @@ JSC_DEFINE_JIT_OPERATION(operationAOTTextOfBytes, EncodedJSValue, (Instance* ins
             if (*way == BytesAreRead::AsLatin1 || charactersAreAllASCII(bytes)) [[likely]] {
                 if (bytes.size() == 1)
                     OPERATION_RETURN(scope, JSValue::encode(jsSingleCharacterString(vm, bytes[0])));
-                if (bytes.size() <= String::MaxLength) [[likely]]
-                    OPERATION_RETURN(scope, JSValue::encode(jsNontrivialString(vm, String(bytes))));
+                if (String text = tryCopyText(bytes); !text.isNull()) [[likely]]
+                    OPERATION_RETURN(scope, JSValue::encode(jsNontrivialString(vm, WTF::move(text))));
             } else if (*way == BytesAreRead::AsUTF8 && WTF::isValidCapacityForVector<char16_t>(bytes.size())) {
-                if (String text = String::fromUTF8(byteCast<char8_t>(bytes)); !text.isNull())
+                if (String text = tryDecodeText(byteCast<char8_t>(bytes)); !text.isNull())
                     OPERATION_RETURN(scope, JSValue::encode(jsString(vm, WTF::move(text))));
             }
         }

@@ -765,8 +765,11 @@ void Interpreter::getAsyncStackTrace(JSCell* owner, Vector<StackFrame>& results,
     };
 
     SmallSet<JSCell*> visitedCombinators;
+    SmallSet<JSCell*> visitedPromises;
     auto getParentGenerator = [&](JSCell* gen) -> JSCell* {
         JSPromise* awaitedPromise = asyncFunctionPromise(gen);
+        if (!awaitedPromise || !visitedPromises.add(awaitedPromise).isNewEntry)
+            return nullptr;
         JSValue promiseContext = getContextValueFromPromise(awaitedPromise);
 
         if (!promiseContext)

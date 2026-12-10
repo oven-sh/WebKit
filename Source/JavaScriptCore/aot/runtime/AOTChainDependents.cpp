@@ -349,6 +349,8 @@ static void didChangeClassHolder(VM& vm, State& state, JSObject* changed, Unique
         return;
     }
     classes.holdLinkToProof(vm, *layout, side, changed);
+    if (change == ChangeOfChainObject::SetsPrototype && side == ClassSide::Prototype)
+        classes.forgetStructuresOfHeirs();
     if (changed->isFrozen(vm)) {
         classes.didLayWhatSeesAccesses(vm, *layout, side);
         classes.didFreezeHolder(vm, *layout, side, changed);

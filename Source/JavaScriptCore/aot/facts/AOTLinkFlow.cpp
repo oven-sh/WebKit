@@ -7046,6 +7046,8 @@ bool LinkFlow::appendListedNames(const LinkType& objects, PrototypeNames prototy
 {
     if (objects.hasUnknownObjects || objects.holdsLostBuiltins || objects.builtin || objects.functions != LinkType::Functions::None || objects.classes != LinkType::Classes::None || objects.primitives & LinkType::closed(Primitive::AnyString))
         return false;
+    if (prototypeNames == PrototypeNames::Included && (objects.primitives & LinkType::closed(Primitive::All) & ~Primitive::UndefinedOrNull))
+        return false;
     if (objects.objects != LinkType::Objects::None && objects.objects != LinkType::Objects::Layout && objects.objects != LinkType::Objects::Set)
         return false;
     LockerOfWhatIsShared lockerOfWhatIsShared(*this);

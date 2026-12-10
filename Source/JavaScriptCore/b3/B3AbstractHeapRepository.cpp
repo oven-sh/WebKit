@@ -132,6 +132,7 @@ AbstractHeapRepository::AbstractHeapRepository()
     JSRopeString_length.changeParent(&JSRopeString_fiber1);
 
     VM_heap_barrierThreshold.changeParent(&VM_heapState);
+    VM_heap_concurrentReaderCount.changeParent(&VM_heapState);
     VM_heap_mutatorShouldBeFenced.changeParent(&VM_heapState);
 
     RELEASE_ASSERT(!JSCell_freeListNext.offset());

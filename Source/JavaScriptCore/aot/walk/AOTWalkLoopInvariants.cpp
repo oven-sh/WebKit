@@ -1017,6 +1017,23 @@ std::optional<Walker::LoopEntryCondition> Walker::findLoopEntryCondition(uint32_
     return LoopEntryCondition { asked, left, right };
 }
 
+static bool takesNoParameterOfLoop(const BodyIndex& index, LoopID loop, ValueID value, unsigned operatorsLeft = 6)
+{
+    if (!value || !index.isInLoop(index.blockOf(value), loop))
+        return true;
+    if (!operatorsLeft)
+        return false;
+    if (index.isParameter(value)) {
+        ValueID narrowed = index.valueNarrowedInto(value);
+        return narrowed && takesNoParameterOfLoop(index, loop, narrowed, operatorsLeft - 1);
+    }
+    bool takesNone = true;
+    index.value(value).forEachOperand([&](ValueID operand, uint32_t) {
+        takesNone = takesNone && takesNoParameterOfLoop(index, loop, operand ? index.stripCasts(operand) : operand, operatorsLeft - 1);
+    });
+    return takesNone;
+}
+
 std::optional<Walker::LoopEntryCondition> Walker::findConditionOnEntry(uint32_t indexOfLoop, ValueID asked) const
 {
     const OpenLoop& open = m_openLoops[indexOfLoop];
@@ -1031,7 +1048,7 @@ std::optional<Walker::LoopEntryCondition> Walker::findConditionOnEntry(uint32_t 
             uint32_t position = value.index() - head.firstParameter().index();
             if (position < entering.size() && entering[position])
                 reference = m_code.isConstant(entering[position]) ? Reference::constant(entering[position]) : Reference::value(entering[position]);
-        } else
+        } else if (takesNoParameterOfLoop(index, open.loop, value))
             reference = referenceBoundIn(frame, written);
         bool isNumberInFront = reference && reference.isRecord() && isInvariantInLoop(indexOfLoop, reference) && typeOf(reference) == ownTypeOf(reference) && m_types.at(ownTypeOf(reference)).isNumber();
         return isNumberInFront ? reference : Reference();

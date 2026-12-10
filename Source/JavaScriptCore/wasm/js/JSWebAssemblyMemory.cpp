@@ -29,6 +29,7 @@
 #if ENABLE(WEBASSEMBLY)
 
 #include "ArrayBuffer.h"
+#include "DeferTermination.h"
 #include "JSArrayBuffer.h"
 #include "JSCInlines.h"
 #include "JSWebAssemblyHelpers.h"
@@ -81,6 +82,7 @@ void JSWebAssemblyMemory::associateArrayBuffer(JSGlobalObject* globalObject, boo
     ASSERT(!m_buffer);
     ASSERT(!m_bufferWrapper);
     VM& vm = globalObject->vm();
+    DeferTerminationForAWhile deferTermination(vm);
     auto throwScope = DECLARE_THROW_SCOPE(vm);
 
     if (m_memory->sharingMode() == MemorySharingMode::Shared && m_memory->shared())

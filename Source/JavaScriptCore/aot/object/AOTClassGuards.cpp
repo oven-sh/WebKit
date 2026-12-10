@@ -1201,6 +1201,49 @@ static bool isParentAsDeclared(VM& vm, State& state, const LayoutData& classLayo
     return true;
 }
 
+static bool overridesGuardedMemberOfBase(VM& vm, State& state, const LayoutData& classLayout, JSObject* prototype)
+{
+    const ClassTable& classes = state.objects->classes;
+    NamesThatDifferOnClassHolders namesThatDiffer;
+    stateOfClassHolder(vm, state, classLayout, ClassSide::Prototype, prototype, namesThatDiffer);
+    return std::ranges::any_of(namesThatDiffer.numbersOfPlainValues, [&](uint32_t name) {
+        if (guardsOfNameInClassRecord(state.tables, classLayout, ClassSide::Prototype, name).empty())
+            return false;
+        const LayoutData* base = classes.assumedBaseOf(classLayout);
+        while (base && !declaresMember(*base, ClassSide::Prototype, name))
+            base = classes.assumedBaseOf(*base);
+        return !!base;
+    });
+}
+
+void ClassTable::defineLinkedSubclasses(VM& vm, const LayoutData& classLayout)
+{
+    static constexpr uint32_t unconditionalSubclassWalks = 64;
+    if (++m_numberOfSubclassWalks > unconditionalSubclassWalks && !isPowerOfTwo(m_numberOfSubclassWalks))
+        return;
+    const LayoutData* topmost = &classLayout;
+    while (const LayoutData* above = assumedBaseOf(*topmost))
+        topmost = above;
+    Vector<uint32_t, 32> classesToAsk;
+    classesToAsk.append(subclassesInClassRecord(m_tables, *topmost));
+    while (!classesToAsk.isEmpty()) {
+        const LayoutData* current = classWithIndex(classesToAsk.takeLast());
+        RELEASE_ASSERT(current);
+        if (hasNoGuardLeft(*current, ClassSide::Prototype))
+            continue;
+        const LayoutData* base = assumedBaseOf(*current);
+        JSObject* parent = base ? classPrototypeIfExists(*base) : nullptr;
+        if (parent && !isDefinedByClass(*current) && !isClassOfCreatedObjects(*current) && !classPrototypeIfExists(*current)) {
+            auto* function = dynamicDowncast<Closure>(m_state.objects->closures.closureIfCreated(FunctionID(current->classData().classConstructor)));
+            JSValue prototype = function ? function->getDirect(vm, vm.propertyNames->prototype) : JSValue();
+            bool isLinked = prototype && prototype.isObject() && asObject(prototype)->getPrototypeDirect() == JSValue(parent);
+            if (isLinked && !overridesGuardedMemberOfBase(vm, m_state, *current, asObject(prototype)))
+                defineClassOfConstructorFunction(vm, *current);
+        }
+        classesToAsk.append(subclassesInClassRecord(m_tables, *current));
+    }
+}
+
 static bool holdsClassObjectUnderConstructor(VM& vm, State& state, const LayoutData& classLayout, JSObject* prototype)
 {
     if (isLazyClassHolder(prototype, ClassSide::Prototype))

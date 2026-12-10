@@ -152,7 +152,6 @@ void emitBranchUnlessFrameMayContinue(StubAssembler& jit, const AwaitRegisters& 
 }
 
 static constexpr Address resumableFrameAddress(instanceGPR, AOT_INSTANCE_OFFSET(coroutines.resumableFrame));
-static constexpr int32_t maxBytesOfAwaitingFrames = 128 * KB;
 
 static void emitBranchUnlessCallIsAwaited(StubAssembler& jit, ReturnAddressToLookAt returnAddress, GPRReg awaitStub, GPRReg scratch, JumpList& otherwise, unsigned sizeOfHeadOfAwaitStub = 0)
 {
