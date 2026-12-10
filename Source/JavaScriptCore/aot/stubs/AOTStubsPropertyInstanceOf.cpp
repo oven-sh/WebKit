@@ -290,6 +290,9 @@ void generateInstanceOf(StubAssembler& jit)
         hasNoFilter.link(&jit);
         JumpList hasNone;
         notInstance.append(jit.branchIfNotObject(value));
+        // Nothing would tell this thread that another has changed a link of the chain.
+        if (jit.options().usesThreads)
+            hasNone.append(jit.jump());
         hasNone.append(jit.branchIfType(value, JSTypeRange { ArrayBufferType, static_cast<JSType>(LastTypedArrayTypeExcludingDataView) }));
         jit.move(value, current);
         jit.move(TrustedImm32(0), objects);

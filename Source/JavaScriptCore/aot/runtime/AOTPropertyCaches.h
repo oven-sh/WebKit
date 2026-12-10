@@ -238,6 +238,7 @@ public:
     void fillAboveFieldLeftOut(uint32_t place, StructureID, WhatStandsAbove, UniquedStringImpl*, std::span<JSObject* const> changeableObjects);
 
     void dropChainDependent(VM&, uint32_t place, UniquedStringImpl* uidOrNull) final;
+    void didLoseChainObject(VM& vm, uint32_t place) final { dropChainDependent(vm, place, nullptr); }
     bool hasChainDependent(VM&, uint32_t place, UniquedStringImpl* uidOrNull) const final;
 
     size_t removeDeadEntries(VM&, CollectionScope);

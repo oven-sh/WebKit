@@ -922,8 +922,13 @@ Presence hasOwnProperty(JSObject* object, UniquedStringImpl* name)
     return Presence::Unknown;
 }
 
-Presence hasPropertyOnChain(Structure* structure, UniquedStringImpl* name)
+Presence hasPropertyOnChain(Structure* structure, UniquedStringImpl* name, std::optional<SharedStateLocker>& locker)
 {
+    if (threadsEnabled()) [[unlikely]] {
+        if (!structureMayTellPresence(structure, name))
+            return Presence::Unknown;
+        locker.emplace(structure->vm().rootVM().aotState().tablesLock);
+    }
     return presenceForStructure(structure->vm(), structure, name);
 }
 

@@ -14,6 +14,7 @@
 #include "AOTOperationScope.h"
 #include "AOTProgramIdentifiers.h"
 #include "AOTPropertyCaches.h"
+#include "AOTSharedTables.h"
 #include "AOTState.h"
 #include "ExceptionHelpers.h"
 #include "JSCInlines.h"
@@ -113,6 +114,11 @@ static PropertyAnswer classifyInheritedRead(JSGlobalObject* globalObject, Unique
 PropertyAnswer classifyGlobalProxyRead(const ReadQuery& query)
 {
     JSGlobalObject* globalObject = query.globalObject;
+    if (threadsEnabled()) [[unlikely]] {
+        willRelyOnChainObjectSlow(globalObject->vm(), globalObject);
+        globalObject->didBecomePrototype(globalObject->vm());
+    }
+    SharedCellLocker threadLocker { globalObject };
     auto classify = [&] {
         if (!canCachePropertiesOf(globalObject) || query.slot.isTaintedByOpaqueObject())
             return PropertyAnswer::uncacheable(SlotAccess::Read);
@@ -120,6 +126,8 @@ PropertyAnswer classifyGlobalProxyRead(const ReadQuery& query)
         PropertyOffset offset = globalObject->structure()->get(globalObject->vm(), query.uid, attributes);
         if (isValidOffset(offset))
             return attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue ? PropertyAnswer::uncacheable(SlotAccess::Read) : answerInStorage(PropertyAnswerKind::Value, SlotAccess::Read, globalObject, offset);
+        if (threadsEnabled() && globalObject->symbolTable()->contains(query.uid)) [[unlikely]]
+            return PropertyAnswer::uncacheable(SlotAccess::Read);
         if (query.slot.isUnset())
             return classifyAbsentRead(globalObject, query.uid);
         if (query.slot.slotBase() == globalObject || query.slot.isAccessor())
@@ -325,6 +333,7 @@ static EncodedJSValue* filedLocationOrNull(Instance* instance, uint32_t number, 
     JSGlobalObject* globalObject = instance->globalObject;
     if (record.structureID != globalObject->structureID().bits() || (seesScriptBindings && record.lexicalBindingEpoch != globalObject->globalLexicalBindingEpoch()))
         return nullptr;
+    subscriptionFence();
     int64_t base = record.location < 0 ? std::bit_cast<int64_t>(globalObject->butterfly()) : 0;
     return std::bit_cast<EncodedJSValue*>(base + record.location);
 }
@@ -339,10 +348,33 @@ static bool tryStoreAtFiledLocation(Instance* instance, uint32_t number, bool se
     return true;
 }
 
+static bool isHiddenByScriptBinding(const BindingAccess& access)
+{
+    return access.bindings.seesScriptBindings(access.number) && access.globalObject->globalLexicalEnvironment()->symbolTable()->contains(access.uid());
+}
+
+// The slot was filled before the global object was locked.
+static bool isStillAsRead(const BindingAccess& access, const PropertySlot& slot, JSValue value)
+{
+    if (isHiddenByScriptBinding(access))
+        return false;
+    if (!slot.isCacheableValue())
+        return true;
+    unsigned attributes = 0;
+    PropertyOffset offset = access.globalObject->getDirectOffset(access.vm, access.name, attributes);
+    return offset == slot.cachedOffset() && attributes == slot.attributes() && access.globalObject->getDirect(offset) == value;
+}
+
 static bool tryFileRead(const BindingAccess& access, const PropertySlot& slot, JSValue value)
 {
     JSGlobalObject* globalObject = access.globalObject;
     if (!canCachePropertiesOf(globalObject) || slot.isTaintedByOpaqueObject() || slot.slotBase() != globalObject || !value || !slot.isValue())
+        return false;
+    if (threadsEnabled() && slot.isCacheableValue() && !globalObject->structure()->propertyAccessesAreCacheable() && globalObject->structure()->hasBeenFlattenedBefore() && !isFixed(slot, access.name) && !globalObject->structure()->isImmutablePropertyForReader(access.uid())) [[unlikely]]
+        return false;
+    CellLocker threadLocker { globalObject };
+    TablesLocker tablesLocker { access.vm };
+    if (threadsEnabled() && !isStillAsRead(access, slot, value)) [[unlikely]]
         return false;
     int64_t location;
     const bool filesConstants = !access.bindings.filesLocationAlone(access.number);
@@ -368,6 +400,10 @@ static bool tryFileRead(const BindingAccess& access, const PropertySlot& slot, J
 
 static bool tryFileAbsence(const BindingAccess& access)
 {
+    CellLocker threadLocker { access.globalObject };
+    TablesLocker tablesLocker { access.vm };
+    if (threadsEnabled() && (isValidOffset(access.globalObject->getDirectOffset(access.vm, access.name)) || access.globalObject->symbolTable()->contains(access.uid()) || isHiddenByScriptBinding(access))) [[unlikely]]
+        return false;
     if (!canCachePropertiesOf(access.globalObject))
         return false;
     ChainWalk walk = walkAboveGlobalObject(access.globalObject, access.uid());
@@ -449,6 +485,9 @@ JSC_DEFINE_JIT_OPERATION(operationAOTGetGlobalObjectBinding, EncodedJSValue, (In
 
 static bool tryReplaceAndFileLocation(const BindingAccess& access, JSValue value)
 {
+    // A store without the global object's lock is lost if another thread is moving its properties to more storage.
+    if (threadsEnabled()) [[unlikely]]
+        return false;
     VM& vm = access.vm;
     JSGlobalObject* globalObject = access.globalObject;
     if (globalObject->methodTable()->put != JSGlobalObject::info()->methodTable.put || !canCachePropertiesOf(globalObject))
@@ -527,7 +566,7 @@ GlobalBindings::GlobalBindings(State& state)
     : m_state(state)
     , m_records(unsafeMakeSpan(state.instance.runtime.bindings.globalBindings, state.tables.globalBindings().size()))
     , m_names(state.tables.globalBindings())
-    , m_chainDependentOwner(state.chainDependents->addOwner(*this))
+    , m_chainDependentOwner(ChainDependents::ofAllThreads(state).addOwner(*this))
 {
     RELEASE_ASSERT(m_records.data() == state.instance.tableAt<GlobalBinding>(InstanceLayout::offsetOfGlobalBindings(state.tables.instanceSizes)));
     RELEASE_ASSERT(m_records.size() == state.tables.instanceSizes.numberOfGlobalBindings);
@@ -542,6 +581,8 @@ Identifier GlobalBindings::nameOf(uint32_t number) const
 
 bool GlobalBindings::fileConstant(VM& vm, uint32_t number, JSObject* holderToWatch, JSValue value)
 {
+    TablesLocker tablesLocker { m_state };
+    EngineLocker watchpointsLocker { EngineLock::Watchpoints };
     RELEASE_ASSERT(value);
     RELEASE_ASSERT_WITH_MESSAGE(!m_isStoredThrough.get(number), "A store through a global binding has a record of its own.");
     if (!holderToWatch)
@@ -566,6 +607,7 @@ bool GlobalBindings::fileConstant(VM& vm, uint32_t number, JSObject* holderToWat
 void GlobalBindings::setConstant(uint32_t number, JSValue value, bool isAbsence)
 {
     m_isFiledAsAbsent.set(number, isAbsence);
+    publicationFence();
     at(number).constant = JSValue::encode(value);
     if (!m_isListedAsConstant.set(number))
         m_filedConstants.append(number);
@@ -583,7 +625,7 @@ void GlobalBindings::fileAbsence(VM& vm, uint32_t number, std::span<JSObject* co
         DeferGCForAWhile deferGC(vm);
         object->didBecomePrototype(vm);
     }
-    m_state.chainDependents->add(objects.span(), { nameOf(number).impl(), number, m_chainDependentOwner });
+    ChainDependents::ofAllThreads(m_state).add(objects.span(), { nameOf(number).impl(), number, m_chainDependentOwner });
     m_watches.remove(number);
     setConstant(number, jsUndefined(), true);
     if (filesLocationAlone(number))
@@ -598,13 +640,15 @@ void GlobalBindings::dropChainDependent(VM&, uint32_t number, UniquedStringImpl*
 
 void GlobalBindings::fileLocation(uint32_t number, Structure* structure, int64_t location)
 {
+    TablesLocker tablesLocker { m_state };
     RELEASE_ASSERT(location);
     GlobalBinding& record = at(number);
     if (!record.structureID)
         m_filedLocations.append(number);
+    record.location = location;
+    publicationFence();
     record.structureID = structure->id().bits();
     record.lexicalBindingEpoch = m_state.instance.globalObject->globalLexicalBindingEpoch();
-    record.location = location;
     m_writtenSinceCollection.recordAll();
 }
 
@@ -617,6 +661,7 @@ void GlobalBindings::didFileStore(uint32_t number)
 
 void GlobalBindings::dropConstants()
 {
+    TablesLocker tablesLocker { m_state };
     for (uint32_t number : m_filedConstants) {
         at(number).constant = 0;
         m_isListedAsConstant.quickClear(number);
@@ -629,11 +674,14 @@ static void forgetLocation(GlobalBinding& record)
 {
     record.structureID = 0;
     record.lexicalBindingEpoch = 0;
-    record.location = 0;
+    // Another thread may be between its test of the structure and its use of the location.
+    if (!threadsEnabled())
+        record.location = 0;
 }
 
 void GlobalBindings::dropLocations()
 {
+    TablesLocker tablesLocker { m_state };
     for (uint32_t number : m_filedLocations)
         forgetLocation(at(number));
     m_filedLocations.shrink(0);

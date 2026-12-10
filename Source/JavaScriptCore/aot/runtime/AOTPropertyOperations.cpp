@@ -114,6 +114,7 @@ static bool tryReplaceValueThatIsNoCellOnObjectOfSomeChain(VM& vm, JSValue base,
     if (value.isCell() || !base.isObject())
         return false;
     JSObject* object = asObject(base);
+    CellLocker threadLocker { object };
     Structure* structure = object->structure();
     if (!structure->mayBePrototype() || structure->isCompiledStructure())
         return false;
@@ -678,7 +679,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTAreHeldFieldsFilled, size_t, (Inst
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTAreStoresPassedAbove, size_t, (Instance* instance, JSCell* cell))
 {
     AOT_OPERATION_BEGIN_WITHOUT_COLLECTION(instance, Entry::operationAOTAreStoresPassedAbove);
-    return instance->state->chainDependents->areStoresPassedAbove(*cellArgument<Object>(cell, Entry::operationAOTAreStoresPassedAbove));
+    return ChainDependents::ofAllThreads(*instance->state).areStoresPassedAbove(*cellArgument<Object>(cell, Entry::operationAOTAreStoresPassedAbove));
 }
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTDidCreateFieldAt, void, (Instance* instance, JSCell* cell, uint32_t offset))

@@ -8,6 +8,7 @@
 
 #if ENABLE(AOT)
 
+#include "AOTChainReliance.h"
 #include "AOTClassPrototype.h"
 #include "AOTClassTable.h"
 #include "AOTClosure.h"
@@ -24,6 +25,7 @@
 #include "AOTPropertyCachesAnswers.h"
 #include "AOTRuntimeHooks.h"
 #include "AOTRuntimeReporter.h"
+#include "AOTSharedTables.h"
 #include "AOTState.h"
 #include "ArrayPrototype.h"
 #include "InlineCacheCompiler.h"
@@ -37,13 +39,23 @@ namespace JSC { namespace AOT {
 
 WTF_MAKE_TZONE_ALLOCATED_IMPL(ChainDependents);
 
-ChainDependents::ChainDependents(State& state)
+ChainDependents::ChainDependents(State& state, Audience audience)
     : m_state(state)
+    , m_audience(audience)
 {
     ChainDependentOwnerID self = addOwner(*this);
     RELEASE_ASSERT(self == ChainDependentOwnerID { });
     m_idOfStructuresThatPassStores = addOwner(m_structuresThatPassStores);
     state.caches->add(CacheKind::WeakByKey, "ChainDependents"_s, *this);
+    if (threadsEnabled() && audience == Audience::OwnThread && !state.isView()) [[unlikely]]
+        m_ofAllThreads = makeUnique<ChainDependents>(state, Audience::AllThreads);
+}
+
+ChainDependents& ChainDependents::ofAllThreads(State& state)
+{
+    if (threadsEnabled()) [[unlikely]]
+        return *state.home.chainDependents->m_ofAllThreads;
+    return *state.chainDependents;
 }
 
 void ChainDependents::dropChainDependent(VM&, uint32_t structureIDBits, UniquedStringImpl*)
@@ -108,7 +120,9 @@ bool ChainDependents::areStoresPassedAbove(Object& object)
     }
     if (structure.has(Flag::MayNotPassStoresAbove))
         return false;
-    VM& vm = *m_state.instance.vm;
+    ASSERT(this == &ofAllThreads(m_state));
+    TablesLocker tablesLocker { m_state };
+    VM& vm = runningVM(m_state);
     bool everyStorePasses = structure.realm() == realm() && !structure.mayBePrototype() && !structure.hasExtraProperties();
     for (const FieldData& field : object.layout().fields()) {
         if (!everyStorePasses)
@@ -172,12 +186,14 @@ void startReportingReplacements(VM& vm, JSObject* object)
     Object* compiled = compiledObjectOrNull(object);
     if (!compiled || compiled->compiledStructure().reportsReplacements())
         return;
+    CellLocker threadLocker { compiled };
     compiled->setVariantOfStructure(vm, compiled->state().objects->structures.withReportedReplacements(vm, compiled->compiledStructure()));
 }
 
 static bool holdsExtraProperty(VM& vm, JSObject* object, UniquedStringImpl* uidOrNull)
 {
     Object* compiled = compiledObjectOrNull(object);
+    SharedCellLocker threadLocker { compiled };
     JSObject* extra = compiled ? extraPropertiesIfCreated(*compiled) : nullptr;
     return extra && (!uidOrNull || isValidOffset(extra->structure()->get(vm, uidOrNull)));
 }
@@ -186,11 +202,14 @@ void ChainDependents::add(std::span<JSObject* const> chainObjects, const ChainDe
 {
     if (chainObjects.empty())
         return;
-    VM& vm = *m_state.instance.vm;
+    VM& vm = runningVM(m_state);
     const bool readsValuesInPlace = ownerOf(dependent).readsValuesInPlace();
     for (JSObject* object : chainObjects) {
         ASSERT(object->mayBePrototype());
-        if (!readsValuesInPlace)
+        if (threadsEnabled()) [[unlikely]] {
+            if (m_audience == Audience::OwnThread)
+                vm.aotState().chainReliance->didRead(object);
+        } else if (!readsValuesInPlace)
             m_state.instance.propertyCaches.forgetReplacedMembersOf(object);
         if (holdsExtraProperty(vm, object, dependent.uidOrNull))
             startReportingReplacements(vm, object);
@@ -226,7 +245,7 @@ void ChainDependents::dropDependentsOn(JSObject* changed, UniquedStringImpl* uid
     if (iterator == m_dependentsByObject.end())
         return;
 
-    VM& vm = *m_state.instance.vm;
+    VM& vm = runningVM(m_state);
     auto drop = [&](const ChainDependent& dependent) {
         ownerOf(dependent).dropChainDependent(vm, dependent.subject, dependent.uidOrNull);
     };
@@ -255,7 +274,7 @@ void ChainDependents::didCreateMembers(const CreatedMembers& created)
     auto iterator = m_dependentsByObject.find(created.prototype);
     if (iterator == m_dependentsByObject.end())
         return;
-    VM& vm = *m_state.instance.vm;
+    VM& vm = runningVM(m_state);
     DeferGC deferGC(vm);
     ObjectDependents& all = iterator->value;
     Vector<ChainDependent, 8> dropped;
@@ -269,6 +288,12 @@ void ChainDependents::didCreateMembers(const CreatedMembers& created)
         m_dependentsByObject.remove(iterator);
     for (const ChainDependent& dependent : dropped)
         ownerOf(dependent).dropChainDependent(vm, dependent.subject, dependent.uidOrNull);
+}
+
+bool ChainDependents::hasDependents(JSObject* object, UniquedStringImpl* uidOrNull) const
+{
+    auto iterator = m_dependentsByObject.find(object);
+    return iterator != m_dependentsByObject.end() && (!uidOrNull || !iterator->value.onAnyName.isEmpty() || iterator->value.byName.contains(uidOrNull));
 }
 
 size_t ChainDependents::numberOfDependents(JSObject* object) const
@@ -289,6 +314,11 @@ size_t ChainDependents::removeDeadEntries(VM& vm, CollectionScope scope)
         m_dependentsByObject.removeIf([&](auto& entry) {
             if (!vm.heap.isMarked(entry.key)) {
                 numberOfDependentsOfDeadObjects += entry.value.size();
+                if (threadsEnabled() && m_state.instance.vm->aotState().hasPostedChainChanges) [[unlikely]] {
+                    entry.value.forEach([&](const ChainDependent& dependent) {
+                        ownerOf(dependent).didLoseChainObject(vm, dependent.subject);
+                    });
+                }
                 return true;
             }
             if (!dropsEvictedDependents)
@@ -330,7 +360,8 @@ static bool seesAccessesUnderName(VM& vm, const ClassTable& classes, const Layou
     return ClassTable::isAccessorOfProgram(layout, held) || !classes.holdsMemberOfRecordUnder(vm, layout, side, holder, uid);
 }
 
-enum class ChangeOfChainObject : uint8_t { IsOfAnyKind, ReplacesValue, SetsPrototype };
+// ReplacesValue: neither the old nor the new value is a cell.
+enum class ChangeOfChainObject : uint8_t { IsOfAnyKind, ReplacesValue, ReplacesMember, SetsPrototype };
 
 static void didChangeClassHolder(VM& vm, State& state, JSObject* changed, UniquedStringImpl* uidOrNull, ChangeOfChainObject change)
 {
@@ -361,7 +392,7 @@ static void didChangeClassHolder(VM& vm, State& state, JSObject* changed, Unique
     classes.didChangePrototypeLink(*layout, side);
 }
 
-static void tellOfChangeOfChainObject(VM& vm, JSObject* changed, UniquedStringImpl* uidOrNull, ChangeOfChainObject change)
+static void tellOwnThreadOfChangeOfChainObject(VM& vm, JSObject* changed, UniquedStringImpl* uidOrNull, ChangeOfChainObject change)
 {
     if (VMPropertyCaches* caches = vm.aotState().propertyCaches.get()) {
         if (change == ChangeOfChainObject::ReplacesValue)
@@ -381,9 +412,67 @@ static void tellOfChangeOfChainObject(VM& vm, JSObject* changed, UniquedStringIm
             instance->propertyCaches.forgetPrototypeChainFilters();
         if (state->chainDependents)
             state->chainDependents->didChange(changed, uidOrNull);
-        if (state->objects)
+        if (state->objects && !threadsEnabled())
             didChangeClassHolder(vm, *state, changed, uidOrNull, change);
     }
+}
+
+static NEVER_INLINE void tellAllThreadsOfChangeOfChainObject(VM& vm, JSObject* changed, UniquedStringImpl* uidOrNull, ChangeOfChainObject change)
+{
+    SharedCellLocker threadLocker { changed };
+    tellOwnThreadOfChangeOfChainObject(vm, changed, uidOrNull, change);
+
+    // Caches read values in place, but for a few functions that the language looks up by itself.
+    bool keepsPlace = change == ChangeOfChainObject::ReplacesValue
+        || (change == ChangeOfChainObject::ReplacesMember && !uidOrNull->isSymbol() && uidOrNull != vm.propertyNames->constructor.impl() && uidOrNull != vm.propertyNames->prototype.impl());
+    if (ChainReliance* reliance = vm.aotState().chainReliance.get(); reliance && !keepsPlace)
+        reliance->postToOthers(changed, uidOrNull);
+
+    Vector<State*, 1> homesThatHear;
+    {
+        TablesReadLocker tablesLocker { vm };
+        for (Instance* instance : vm.rootVM().aotState().instances) {
+            State* state = instance->state;
+            if (!state || !state->objects)
+                continue;
+            ClassSide side;
+            const LayoutData* layout = classWhoseHolderChanged(state->objects->classes, changed, side);
+            if (layout && keepsPlace && side == ClassSide::Static && state->objects->classes.nobodyHearsOfValueUnder(*layout, side, uidOrNull))
+                layout = nullptr;
+            if (layout || ChainDependents::ofAllThreads(*state).hasDependents(changed, uidOrNull))
+                homesThatHear.append(state);
+        }
+    }
+    for (State* state : homesThatHear) {
+        TablesLocker tablesLocker { vm };
+        ChainDependents::ofAllThreads(*state).didChange(changed, uidOrNull);
+        didChangeClassHolder(vm, *state, changed, uidOrNull, change);
+    }
+}
+
+static ALWAYS_INLINE void tellOfChangeOfChainObject(VM& vm, JSObject* changed, UniquedStringImpl* uidOrNull, ChangeOfChainObject change)
+{
+    if (threadsEnabled()) [[unlikely]]
+        return tellAllThreadsOfChangeOfChainObject(vm, changed, uidOrNull, change);
+    tellOwnThreadOfChangeOfChainObject(vm, changed, uidOrNull, change);
+}
+
+void didChangeChainObjectOnOtherThread(VM& vm, JSObject* changed, UniquedStringImpl* uidOrNull)
+{
+    SharedCellLocker threadLocker { changed };
+    tellOwnThreadOfChangeOfChainObject(vm, changed, uidOrNull, ChangeOfChainObject::IsOfAnyKind);
+    if (uidOrNull)
+        return;
+    for (Instance* instance : vm.aotState().instances) {
+        if (State* state = instance->state; state && state->objects)
+            state->objects->classes.forgetStructuresOfHeirs();
+    }
+}
+
+void RuntimeHooks::didReplaceMemberOfPrototype(VM& vm, JSObject* changed, UniquedStringImpl* uid)
+{
+    if (changed != vm.aotState().unobservedClassHolder)
+        tellOfChangeOfChainObject(vm, changed, uid, ChangeOfChainObject::ReplacesMember);
 }
 
 void didChangeChainObject(VM& vm, JSObject* changed, UniquedStringImpl* uidOrNull)
@@ -439,6 +528,9 @@ static State* stateOrNull(Structure* structure)
 
 bool RuntimeHooks::shouldUseDictionaryForAddition(VM& vm, JSObject* object, Structure* structure, UniquedStringImpl* uid)
 {
+    // The object is changed again when it is finished, and by then it may belong to another thread.
+    if (threadsEnabled()) [[unlikely]]
+        return false;
     JSType type = structure->typeInfo().type();
     if (type != FinalObjectType && type != CompiledClosureType && type != SlimClosureWithPropertiesType)
         return false;
@@ -516,6 +608,13 @@ static bool lazyPrototypeDeclaresMember(Structure* structure, UniquedStringImpl*
     return false;
 }
 
+bool structureMayTellPresence(Structure* structure, UniquedStringImpl* uid)
+{
+    if (PropertyWalk::Presence own = ownPresenceForStructure(structure, uid); own != PropertyWalk::Presence::Absent)
+        return own == PropertyWalk::Presence::Present;
+    return stateOrNull(structure) && walkChain({ structure->realm(), structure, nullptr, ChainWalkMode::AllocatesNothing }, uid).result != ChainWalkResult::Unknown;
+}
+
 PropertyWalk::Presence presenceForStructure(VM&, Structure* structure, UniquedStringImpl* uid)
 {
     using Presence = PropertyWalk::Presence;
@@ -529,7 +628,7 @@ PropertyWalk::Presence presenceForStructure(VM&, Structure* structure, UniquedSt
     ChainWalk walk = walkChain({ structure->realm(), structure, nullptr, ChainWalkMode::AllocatesNothing }, uid);
     if (walk.result == ChainWalkResult::Unknown)
         return lazyPrototypeDeclaresMember(structure, uid) ? Presence::Present : Presence::Unknown;
-    state->chainDependents->addStateOfStructure(walk.changeableObjects.span(), structure, uid);
+    ChainDependents::ofAllThreads(*state).addStateOfStructure(walk.changeableObjects.span(), structure, uid);
     return walk.result == ChainWalkResult::Found ? Presence::Present : Presence::Absent;
 }
 
@@ -555,6 +654,7 @@ static bool findsNothingAbove(JSGlobalObject* globalObject, Structure* receiverS
         JSObject* object = below->prototypeForLookup(globalObject).getObject();
         if (!object)
             return true;
+        SharedCellLocker threadLocker { object };
         Structure* structure = object->structure();
         if (object->classInfo() == ClassPrototype::info()) {
             if (object->butterfly() || (mayBeDeclared && ClassPrototype::hasMember(object, uid)))
@@ -786,6 +886,22 @@ static StepResult lookUpInObject(const ChainWalkStart& start, UniquedStringImpl*
     return StepResult::Continue;
 }
 
+static NEVER_INLINE StepResult lookUpInObjectOfAnyThread(const ChainWalkStart& start, UniquedStringImpl* uid, JSObject* object, ChainWalk& walk)
+{
+    VM& vm = start.globalObject->vm();
+    if (Object* compiled = compiledObjectOrNull(object); compiled && compiled->isInFrame())
+        return lookUpInObject(start, uid, object, walk);
+    willRelyOnChainObjectSlow(vm, object);
+    if (!object->mayBePrototype()) {
+        if (start.mode == ChainWalkMode::AllocatesNothing)
+            return stopAt(object, walk);
+        DeferGCForAWhile deferGC(vm);
+        object->didBecomePrototype(vm);
+    }
+    SharedCellLocker threadLocker { object };
+    return lookUpInObject(start, uid, object, walk);
+}
+
 ChainWalk walkChain(const ChainWalkStart& start, UniquedStringImpl* uid)
 {
     ChainWalk walk;
@@ -801,7 +917,7 @@ ChainWalk walkChain(const ChainWalkStart& start, UniquedStringImpl* uid)
             walk.result = ChainWalkResult::Absent;
             break;
         }
-        if (lookUpInObject(start, uid, object, walk) == StepResult::Stop)
+        if ((threadsEnabled() ? lookUpInObjectOfAnyThread(start, uid, object, walk) : lookUpInObject(start, uid, object, walk)) == StepResult::Stop)
             break;
         below = object->structure();
     }

@@ -17,6 +17,7 @@
 #include "JSObject.h"
 #include "PropertyOffset.h"
 #include "RememberedSlot.h"
+#include "ThreadLocks.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -89,7 +90,11 @@ public:
         FunctionID constructor(classLayout.classData().classConstructor);
         return constructor && (classLayout.isPredictedOnceAndNeverNamedByNumber() || m_tables.isConstructorOrHasCaptures(constructor.index()));
     }
-    JSCell* classObjectHeldWhileReached(FunctionID constructor) const { return constructor && !m_evaluationsHeldWhileReached.isEmpty() ? m_evaluationsHeldWhileReached.get(constructor.index()).classObject : nullptr; }
+    JSCell* classObjectHeldWhileReached(FunctionID constructor) const
+    {
+        SharedStateReadLocker locker { m_tablesLock };
+        return constructor && !m_evaluationsHeldWhileReached.isEmpty() ? m_evaluationsHeldWhileReached.get(constructor.index()).classObject : nullptr;
+    }
     bool tryHoldClassObjectWhileReached(FunctionID, JSCell* classObject);
     bool tryHoldClassObjectWhileReached(const LayoutData& constructed, FunctionID, JSCell* classObject);
     bool isMarkOfEvaluationThatDied(const JSCell* cell) const { return cell && cell == m_markOfEvaluationThatDied; }
@@ -116,7 +121,11 @@ public:
     void keepStaticFieldsInVariables(const LayoutData&);
     bool hasStaticFieldsLeft(const LayoutData&) const;
     bool leavesSomeStaticFields() const { return m_leavesSomeStaticFields; }
-    bool isEvaluatedAnew(const LayoutData& classLayout) const { return m_reevaluatedClasses.get(m_tables.rankOfClass(classLayout.index)); }
+    bool isEvaluatedAnew(const LayoutData& classLayout) const
+    {
+        SharedStateReadLocker locker { m_tablesLock };
+        return m_reevaluatedClasses.get(m_tables.rankOfClass(classLayout.index));
+    }
 
     Structure* structureWithBrandOfHeirs(VM&, JSCell* parent, JSCell* newTarget, Structure*);
     JSArray* tryCreateArrayOfHeir(VM&, JSCell* newTarget, Structure*, unsigned length);
@@ -127,6 +136,7 @@ public:
     void didCreatePrototypePropertyOf(Closure*);
     bool definesNoClassOf(FunctionID constructor) const
     {
+        SharedStateReadLocker locker { m_tablesLock };
         const LayoutData* classLayout = classConstructedBy(constructor);
         return !classLayout || m_constructorFunctionsWithoutClass.contains(classLayout->index);
     }
@@ -178,7 +188,11 @@ public:
         m_lastEvaluation.nothingHasAskedBelowPrototype = false;
         return true;
     }
-    bool guardHasEnded(const LayoutData& classLayout, ClassSide side) const { return m_endedGuards.get(indexOfGuard(classLayout, side)); }
+    bool guardHasEnded(const LayoutData& classLayout, ClassSide side) const
+    {
+        SharedStateReadLocker locker { m_tablesLock };
+        return m_endedGuards.get(indexOfGuard(classLayout, side));
+    }
     bool hasOtherParent(const LayoutData& classLayout, ClassSide side) const { return m_sidesWithOtherParent.get(indexOfGuard(classLayout, side)); }
     bool standsBelowOtherParent(const LayoutData&, ClassSide) const;
     struct CheckedHolder {
@@ -194,7 +208,11 @@ public:
     void removeCheckedHolder(const LayoutData&, ClassSide);
     bool hasNoGuardLeft(const LayoutData& classLayout, ClassSide side) const { return !classLayout.classData().hasGuardsHereOrBelow(side) || guardHasEnded(classLayout, side); }
     bool hasInstanceBelowOtherPrototype(const LayoutData& classLayout) const { return !m_classesWithInstanceBelowOtherPrototype.isEmpty() && m_classesWithInstanceBelowOtherPrototype.contains(classLayout.index); }
-    bool guardsHaveBegun(const LayoutData& classLayout) const { return m_classesWhoseGuardsHaveBegun.get(m_tables.rankOfClass(classLayout.index)); }
+    bool guardsHaveBegun(const LayoutData& classLayout) const
+    {
+        SharedStateReadLocker locker { m_tablesLock };
+        return m_classesWhoseGuardsHaveBegun.get(m_tables.rankOfClass(classLayout.index));
+    }
     bool countsGuardsOfNamesBehindArming(const LayoutData& classLayout) const { return m_classesThatCountGuardsOfNamesBehindArming.get(m_tables.rankOfClass(classLayout.index)); }
     static bool leavesDefinitionToRecord(const LayoutData& classLayout) { return classLayout.createsMembersLazily && classLayout.createsClassObjectOnMutation && classLayout.classData().guardsHoldWhileClear; }
     void disarmMemberGuards(const LayoutData&);
@@ -285,7 +303,11 @@ public:
         if (!creationEndsNoGuard(field)) [[unlikely]]
             didShadowMemberSlowCase(instanceLayout, field);
     }
-    bool creationEndsNoGuard(const FieldData& field) const { return m_fieldsWhoseCreationEndsNoGuard.contains(numberOfFieldRecord(field)); }
+    bool creationEndsNoGuard(const FieldData& field) const
+    {
+        SharedStateReadLocker locker { m_tablesLock };
+        return m_fieldsWhoseCreationEndsNoGuard.contains(numberOfFieldRecord(field));
+    }
     bool mayNameMemberByIndex(const LayoutData& instanceLayout);
     uint64_t numberOfWalksOverPrototypeHolders() const { return m_numberOfWalksOverPrototypeHolders; }
     void didChangeInstancePrototype(VM&, const LayoutData& instanceLayout, JSValue prototype);
@@ -398,7 +420,12 @@ private:
     bool inheritsFromAbove(const LayoutData&, const LayoutData& relinkedClass, ClassSide, uint32_t name) const;
     bool endGuardsOfShadowedMember(const LayoutData& instanceLayout, UniquedStringImpl*);
     void didShadowMemberSlowCase(const LayoutData& instanceLayout, const FieldData&);
-    void forgetWhatCreatedFieldsHide() { m_fieldsWhoseCreationEndsNoGuard.clear(); }
+    void forgetWhatCreatedFieldsHide()
+    {
+        m_fieldsWhoseCreationEndsNoGuard.clear();
+        if (threadsEnabled()) [[unlikely]]
+            m_membersThatObjectsHide.clear();
+    }
     static uint64_t lateMemberKey(const LayoutData& layout, uint32_t key) { return static_cast<uint64_t>(layout.index) << 32 | key; }
     bool isLateMember(VM&, const LayoutData&, ClassSide, JSObject* holder, uint32_t key) const;
     void addLateMembers(const LayoutData&, std::span<const uint32_t> names);
@@ -532,6 +559,9 @@ private:
     std::unique_ptr<ChainDependentOwner> m_ownerOfGuardsThatHangOnChains;
     ChainDependentOwnerID m_numberOfOwnerOfGuardsThatHangOnChains { };
     PagedNumberSet m_fieldsWhoseCreationEndsNoGuard;
+    HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_membersThatObjectsHide;
+    static SharedStateLock& tablesLockOf(State&);
+    SharedStateLock& m_tablesLock { tablesLockOf(m_state) };
     PagedNumberSet m_classesWithoutIndexedMembers;
     Vector<uint32_t> m_createdStaticFieldsEnds;
     BitVector m_classesWithKeptStaticFields;

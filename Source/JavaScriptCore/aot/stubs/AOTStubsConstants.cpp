@@ -630,6 +630,8 @@ void loadValueAtLocationOfGlobalBinding(StubAssembler& jit, bool seesScriptBindi
         jit.load32(Address(global, JSGlobalObject::globalLexicalBindingEpochOffset()), result);
         cannot.append(jit.branch32(CCallHelpers::NotEqual, result, Address(record, OBJECT_OFFSETOF(GlobalBinding, lexicalBindingEpoch))));
     }
+    if (jit.options().usesThreads)
+        jit.loadFence();
     jit.load64(Address(record, OBJECT_OFFSETOF(GlobalBinding, location)), record);
     Jump isAddress = jit.branch64(CCallHelpers::GreaterThanOrEqual, record, TrustedImm32(0));
     jit.loadPtr(Address(global, JSObject::butterflyOffset()), global);

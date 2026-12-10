@@ -719,6 +719,11 @@ void AccessEmitter::generateGetGlobalBinding(const ValueContext& value)
 
 void AccessEmitter::generateGetGlobalPropertyAddress(const ValueContext& value)
 {
+    // Another thread can empty the place, or move it, before it is used.
+    if (m_program.usesThreads) {
+        define(value, pointerConstant(0));
+        return;
+    }
     PropertyKeyID key = value->key();
     OptionSet<GlobalBindingFlags> flags;
     if (value->precedesStore())
