@@ -106,7 +106,8 @@ private:
     bool m_hasRunSinceLastCollection { true };
     bool m_needsEpilogue { false };
     bool m_shouldShrink { false };
-    uint8_t m_collectionsWithSpareBlocks { 0 };
+    MonotonicTime m_lastSeenAllocating;
+    MonotonicTime m_timeToFreeSpareBlocks { MonotonicTime::infinity() };
     size_t m_bytesReported { 0 };
     size_t m_bytesNotPaced { 0 };
     size_t m_sizeAfterLastCollection { 0 };
@@ -162,13 +163,14 @@ public:
     // For Heap.
     void acquireAccess(VM&);
     void releaseAccess(VM&);
+    bool canWaitForCollector(const VM&) const;
     void waitForCollector(VM&, const ScopedLambda<bool()>& isDone);
     bool reportAllocation(VM&);
     void stopForCollectionIfNecessary(VM&);
-    void forEachStoppedStack(const ScopedLambda<void(void* begin, void* end)>&);
+    void forEachStackOfStoppedThread(VM&, const ScopedLambda<void(void* begin, void* end)>&);
     size_t sumOverHeaps(size_t (*)(Heap&));
     bool hasRunSinceLastCollection(const VM&) const;
-    void updateBytesAllowedPerCycle(size_t allocatingThreads = 0);
+    void updateBytesAllowedPerCycle();
     // Until resumeOtherThreads(), nothing is collected unless the caller asks for it. The two nest.
     void stopOtherThreadsWhereCollectionIsPossible(VM& vm) { stopOtherThreads(vm, wantedForBoth); }
     JS_EXPORT_PRIVATE void resumeOtherThreads();
@@ -176,9 +178,13 @@ public:
     // For Collector, on its thread.
     void stopForPause();
     void resumeAfterPause(bool endsCollection);
+    size_t numberOfAllocatingThreads() const;
     size_t bytesAllowedPerCycle() const { return m_bytesAllowed.load(std::memory_order_relaxed); }
     size_t bytesAllocatedThisCycle() const { return m_bytesAllocated.load(std::memory_order_relaxed); }
-    bool collectorWaitsForStragglers() const { return m_collectorWaitsForStragglers.load(std::memory_order_relaxed); }
+    bool collectorWaitsForStragglers() const { return m_collectorWaitsForStragglers.load(); }
+
+    // A function keeps its code, so that has the debugger's hooks from the moment a debugger could attach.
+    std::atomic<bool> generatesCodeForDebugger { false };
 
     // For LazyProperty. Under EngineLock::Code.
     struct LazyInitialization {
@@ -245,6 +251,7 @@ private:
     void didEndStopOfAll();
     JS_EXPORT_PRIVATE void stopOtherThreads(VM&, uint8_t wanted);
     void didFinishCollection(Members& withNewGarbage);
+    void updateBytesForThreads();
 
     VM& m_rootVM;
     const std::unique_ptr<ThreadScheduler> m_scheduler;
@@ -257,6 +264,12 @@ private:
     std::atomic<bool> m_collectorWaitsForStragglers { false };
     Atomic<unsigned> m_numberOfCollections { 0 };
     std::atomic<size_t> m_bytesAllowed { 0 };
+    // By then the collector should have stopped the threads.
+    std::atomic<size_t> m_bytesWhenPauseIsOverdue { 0 };
+    size_t m_bytesForThreads { 0 };
+    MonotonicTime m_endOfLastCollection { MonotonicTime::now() };
+    MonotonicTime m_startOfPause;
+    std::optional<Seconds> m_lengthOfEarlierPauses;
     Members m_stoppedByCollector;
 
     Lock m_lock;

@@ -160,6 +160,66 @@ macro loadElementWithThreads(slow)
     checkIndexingType(t0, t2, t5, slow)
 end
 
+# A butterfly whose header moves is read under the lock. The cell is in t0, and t1 is kept. `read` gets the butterfly in t3 and
+# the shape less Int32Shape in t5. It leaves a value in t3, or goes to the label.
+macro readMovingButterfly(slow, read)
+    move t0, t6
+    loadb JSCell::m_indexingTypeAndMisc[t6], t0
+    move t0, t5
+    andi IndexingShapeMask | CellIsLocked, t5
+    subi Int32Shape, t5
+    bia t5, SlowPutArrayStorageShape - Int32Shape, slow
+    bia t5, ContiguousShape - Int32Shape, .moves
+    btbz JSCell::m_flags[t6], constexpr TypeInfoPerCellBit, slow
+.moves:
+    btinz t0, CellIsLockedOrShared, .shared
+    tryLockCell(t6, t2, slow)
+    jmp .isHeld
+
+.noValue:
+    move 0, t3
+    jmp .leave
+
+.leaveSlot:
+    storep 0, [t7]
+    jmp .done
+
+.shared:
+    loadCurrentVM(t7)
+    loadp (constexpr (VM::offsetOfSlotOfMachineCode()))[t7], t7
+    leap JSCell::m_indexingTypeAndMisc[t6], t2
+    storep t2, [t7]
+    fence
+    checkIndexingType(t6, t0, t2, .noValue)
+    dependOn(t2, t6)
+.isHeld:
+    loadp JSObjectWithButterfly::m_butterfly[t6], t3
+    read(.noValue)
+.leave:
+    threadsLoadFence()
+    btinz t0, CellIsLockedOrShared, .leaveSlot
+    unlockCell(t6)
+.done:
+    btqz t3, slow
+end
+
+# Like loadElementWithThreads().
+macro loadMovingElement(slow)
+    readMovingButterfly(slow, macro (noValue)
+        biaeq t1, -sizeof IndexingHeader + IndexingHeader::u.lengths.publicLength[t3], noValue
+        bibeq t5, ContiguousShape - Int32Shape, .haveVector
+        biaeq t1, -sizeof IndexingHeader + IndexingHeader::u.lengths.vectorLength[t3], noValue
+        addp ArrayStorage::m_vector, t3
+    .haveVector:
+        loadq [t3, t1, 8], t3
+        bineq t5, DoubleShape - Int32Shape, .boxed
+        fq2d t3, ft0
+        bdnequn ft0, ft0, noValue
+        subq numberTag, t3
+    .boxed:
+    end)
+end
+
 # Calls a function that neither throws nor allocates.
 macro callLeaf(function)
     push PB, PC
@@ -504,11 +564,19 @@ threadsOp(op_get_length, OpGetLength, macro (size, get, dispatch, metadata, retu
     loadOperandInRegister(size, t1, t0, .slow)
     btqnz t0, notCellMask, .slow
     bbneq JSCell::m_type[t0], ArrayType, .notArray
-    loadButterflyWithThreads(constexpr UndecidedShape, .slow)
+    loadButterflyWithThreads(constexpr UndecidedShape, .mayMove)
     loadi -sizeof IndexingHeader + IndexingHeader::u.lengths.publicLength[t3], t2
 .haveLength:
     orq numberTag, t2
     return(t2)
+
+.mayMove:
+    readMovingButterfly(.slow, macro (noValue)
+        loadi -sizeof IndexingHeader + IndexingHeader::u.lengths.publicLength[t3], t3
+        bilt t3, 0, noValue
+        orq numberTag, t3
+    end)
+    return(t3)
 
 .notArray:
     bbneq JSCell::m_type[t0], StringType, .notString
@@ -678,7 +746,13 @@ threadsOp(op_get_by_val, OpGetByVal, macro (size, get, dispatch, metadata, retur
         return(result)
     end, macro (result, scratch1, scratch2, unused)
         returnDouble(result, return)
-    end, macro (scratch) end, .slow)
+    end, macro (scratch) end, .mayMove)
+
+.mayMove:
+    get(m_base, t2)
+    loadConstantOrVariable(size, t2, t0)
+    loadMovingElement(.slow)
+    return(t3)
 
 .string:
     loadp JSString::m_fiber[t0], t2
@@ -899,7 +973,8 @@ threadsOp(op_iterator_next, OpIteratorNext, macro (size, get, dispatch, metadata
     btqnz t0, notCellMask, .slow
     btbz JSCell::m_indexingTypeAndMisc[t0], IsArray, .slow
     zxi2q t1, t1
-    loadElementWithThreads(.slow)
+    loadElementWithThreads(.mayMove)
+.haveElement:
     storeVariable(get, m_value, t3, t0)
     move ValueFalse, t3
     storeVariable(get, m_done, t3, t0)
@@ -907,6 +982,10 @@ threadsOp(op_iterator_next, OpIteratorNext, macro (size, get, dispatch, metadata
     orq numberTag, t1
     storeVariable(get, m_next, t1, t0)
     dispatch()
+
+.mayMove:
+    loadMovingElement(.slow)
+    jmp .haveElement
 
 .slow:
     size(macro () callSlowPath(_iterator_next_fast_array_narrow) end, macro () callSlowPath(_iterator_next_fast_array_wide16) end, macro () callSlowPath(_iterator_next_fast_array_wide32) end, macro (callOp) callOp() end)
