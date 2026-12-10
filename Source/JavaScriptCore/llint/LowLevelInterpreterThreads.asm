@@ -410,8 +410,10 @@ end)
 macro createObjectWithThreads(return, slow)
     loadb (constexpr (Structure::inlineCapacityOffset()))[t2], t5
     # MarkedSpace::sizeClassToIndex()
-    addi (constexpr (sizeof(JSObjectWithButterfly) / sizeof(EncodedJSValue))) + 1, t5, t3
-    urshifti 1, t3
+    move t5, t3
+    lshifti 3, t3
+    addi sizeof JSObjectWithButterfly + 15, t3
+    urshifti 4, t3
     loadCurrentVM(t1)
     loadp VMCellSpace + (constexpr (CompleteSubspace::offsetOfAllocatorForSizeStep()))[t1, t3, PtrSize], t1
     btpz t1, slow
