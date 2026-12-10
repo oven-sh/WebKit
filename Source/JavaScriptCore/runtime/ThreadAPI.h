@@ -27,7 +27,16 @@ struct ThreadRealmState {
     void reset(JSGlobalObject*);
     DECLARE_VISIT_AGGREGATE;
 
-    RegExpGlobalData regExpGlobalData;
+    RegExpGlobalData& regExpGlobalDataIn(JSGlobalObject* realm)
+    {
+        if (realm != realmOfLastRegExpGlobalData) [[unlikely]]
+            findRegExpGlobalData(realm);
+        return *lastRegExpGlobalData;
+    }
+    void findRegExpGlobalData(JSGlobalObject*);
+
+    JSGlobalObject* realmOfLastRegExpGlobalData { nullptr };
+    RegExpGlobalData* lastRegExpGlobalData { nullptr };
     WeakRandom weakRandom;
     InternalFieldTuple* asyncContextData { nullptr };
 };

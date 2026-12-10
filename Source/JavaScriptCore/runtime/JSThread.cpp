@@ -7,7 +7,7 @@
 #include "JSThread.h"
 
 #include "AsyncContextSwapScope.h"
-#include "FunctionPrototype.h"
+#include "GlobalObjectMethodTable.h"
 #include "JSCInlines.h"
 #include "JSCellButterfly.h"
 #include "JSNativeStdFunction.h"
@@ -90,15 +90,12 @@ JSThread* JSThread::create(VM& vm, Structure* structure, const ArgList& function
     return thread;
 }
 
-JSThread* JSThread::current(JSGlobalObject* globalObject)
+JSThread* JSThread::createStandIn(JSGlobalObject* globalObject)
 {
     VM& vm = globalObject->vm();
-    JSThread*& thread = vm.groupMember()->thread;
-    if (!thread) {
-        auto* mainThread = new (NotNull, allocateCell<JSThread>(vm)) JSThread(vm, globalObject->threadClassStructure(ThreadClass::Thread), 0);
-        mainThread->finishCreation(vm);
-        thread = mainThread;
-    }
+    auto* thread = new (NotNull, allocateCell<JSThread>(vm)) JSThread(vm, globalObject->threadClassStructure(ThreadClass::Thread), currentID(vm));
+    thread->m_isStandIn = true;
+    thread->finishCreation(vm);
     return thread;
 }
 
@@ -123,13 +120,31 @@ void JSThread::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 
 DEFINE_VISIT_CHILDREN(JSThread);
 
-JSWeakMap* JSThread::locals(JSGlobalObject* globalObject)
+JSWeakMap* JSThread::locals(VM& vm)
 {
-    if (!m_locals) {
-        VM& vm = globalObject->vm();
-        m_locals.set(vm, this, JSWeakMap::create(vm, globalObject->weakMapStructure()));
-    }
+    if (!m_locals)
+        m_locals.set(vm, this, JSWeakMap::create(vm, realm()->weakMapStructure()));
     return m_locals.get();
+}
+
+// Nobody can handle the rejection of a thread's promise before join() has returned it, so it is not reported until then.
+static void keepPromiseForJoiner(JSPromise* promise)
+{
+    CellLocker locker { promise };
+    if (!promise->isHandled())
+        promise->setFlags(promise->flags() | JSPromise::isKeptForJoinerFlag);
+}
+
+static void givePromiseToJoiner(JSPromise* promise)
+{
+    CellLocker locker { promise };
+    if (!(promise->flags() & JSPromise::isKeptForJoinerFlag))
+        return;
+    promise->setFlags(promise->flags() & ~JSPromise::isKeptForJoinerFlag);
+    if (promise->status() == JSPromise::Status::Rejected && !promise->isHandled()) {
+        JSGlobalObject* realm = promise->realm();
+        realm->globalObjectMethodTable()->promiseRejectionTracker(realm, promise, JSPromiseRejectionOperation::Reject);
+    }
 }
 
 void JSThread::callFunction(VM& vm)
@@ -155,16 +170,14 @@ void JSThread::callFunction(VM& vm)
             return;
         m_didThrow = true;
         result = exception->value();
-    } else if (auto* promise = dynamicDowncast<JSPromise>(result)) {
-        // Like an exception, a rejection is for whoever joins, who cannot get at it before this thread has ended.
-        promise->performPromiseThen(vm, globalObject, jsUndefined(), globalObject->functionPrototype(), JSPromise::create(vm, globalObject->promiseStructure()));
-    }
+    } else if (auto* promise = dynamicDowncast<JSPromise>(result))
+        keepPromiseForJoiner(promise);
     m_result.set(vm, this, result);
 }
 
-void JSThread::didFinish(bool wasTerminated)
+void JSThread::didFinish(Ending ending)
 {
-    m_wasTerminated = wasTerminated || !m_result;
+    m_ending = ending == Ending::Completed && !m_result ? Ending::Terminated : ending;
     m_locals.clear();
     m_promiseOfStarter.clear();
     Locker locker { m_lock };
@@ -172,23 +185,27 @@ void JSThread::didFinish(bool wasTerminated)
     m_joiners.wake();
 }
 
-JSValue JSThread::outcome(JSGlobalObject* globalObject)
+JSValue JSThread::thrownValue(JSGlobalObject* globalObject)
 {
     globalObject->vm().didSynchronizeWithOtherThreads();
-    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
-    if (!m_wasTerminated && !m_didThrow)
-        return m_result.get();
-    throwException(globalObject, scope, m_wasTerminated ? createError(globalObject, "Thread was terminated"_s) : m_result.get());
-    return { };
+    switch (m_ending) {
+    case Ending::Completed:
+        return m_didThrow ? m_result.get() : JSValue();
+    case Ending::Terminated:
+        return createError(globalObject, "Thread was terminated"_s);
+    case Ending::NeverStarted:
+        return createRangeError(globalObject, "Thread could not be started"_s);
+    }
+    RELEASE_ASSERT_NOT_REACHED();
 }
 
 // A join that could never end is an error.
-static JSObject* errorOfJoining(JSGlobalObject* globalObject, JSThread* thread)
+JSObject* JSThread::errorOfJoining(JSGlobalObject* globalObject)
 {
-    if (thread == globalObject->vm().groupMember()->thread)
+    if (m_id == currentID(globalObject->vm()))
         return createError(globalObject, "A thread cannot join itself"_s);
-    if (!thread->id())
-        return createError(globalObject, "The main thread cannot be joined"_s);
+    if (m_isStandIn)
+        return createError(globalObject, m_id ? "A thread cannot be joined through the Thread.current of another realm"_s : "The main thread cannot be joined"_s);
     return nullptr;
 }
 
@@ -196,7 +213,7 @@ JSValue JSThread::join(JSGlobalObject* globalObject)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
-    if (JSObject* error = errorOfJoining(globalObject, this)) {
+    if (JSObject* error = errorOfJoining(globalObject)) {
         throwException(globalObject, scope, error);
         return { };
     }
@@ -210,7 +227,14 @@ JSValue JSThread::join(JSGlobalObject* globalObject)
         waiter->sleep();
         RETURN_IF_EXCEPTION(scope, { });
     }
-    RELEASE_AND_RETURN(scope, outcome(globalObject));
+    if (JSValue thrown = thrownValue(globalObject)) {
+        throwException(globalObject, scope, thrown);
+        return { };
+    }
+    scope.release();
+    if (auto* promise = dynamicDowncast<JSPromise>(m_result.get()); promise && !m_hasAsyncJoiner.load())
+        givePromiseToJoiner(promise);
+    return m_result.get();
 }
 
 void JSThread::addJoiner(Ref<ThreadWaiter>&& waiter)
@@ -226,21 +250,22 @@ JSPromise* JSThread::asyncJoin(JSGlobalObject* globalObject)
 {
     VM& vm = globalObject->vm();
     JSPromise* promise = JSPromise::create(vm, globalObject->promiseStructure());
-    if (JSObject* error = errorOfJoining(globalObject, this)) {
+    if (JSObject* error = errorOfJoining(globalObject)) {
         promise->reject(vm, error);
         return promise;
     }
 
-    Ref waiter = ThreadWaiter::createAsync(vm, promise, { this }, [this](JSGlobalObject* globalObject, JSPromise* promise) {
-        VM& vm = globalObject->vm();
-        if (m_wasTerminated)
-            promise->reject(vm, createError(globalObject, "Thread was terminated"_s));
-        else if (m_didThrow)
-            promise->reject(vm, m_result.get());
+    auto settle = [this](JSGlobalObject* globalObject, JSPromise* promise) {
+        if (JSValue thrown = thrownValue(globalObject))
+            promise->reject(globalObject->vm(), thrown);
         else
             resolveOnCurrentThread(globalObject, promise, m_result.get(), this);
-    });
-    addJoiner(WTF::move(waiter));
+    };
+    m_hasAsyncJoiner.store(true);
+    if (m_isFinished.load())
+        settle(globalObject, promise);
+    else
+        addJoiner(ThreadWaiter::createAsync(vm, promise, { this }, WTF::move(settle)));
     return promise;
 }
 

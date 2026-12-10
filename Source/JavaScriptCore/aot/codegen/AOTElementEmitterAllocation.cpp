@@ -401,7 +401,7 @@ bool ArrayAllocationEmitter::isLeftToListCall(BlockID block, ValueID literal, co
         else if (operationAt(user).opcode == Opcode::CallList)
             call = user;
     }
-    if (!append || !call || operationAt(append).arrayOperand() != literal || operationAt(append).operand(1) == literal)
+    if (!append || !call || operationAt(append).isShared() || operationAt(call).isShared() || operationAt(append).arrayOperand() != literal || operationAt(append).operand(1) == literal)
         return false;
     const Operation& listCall = operationAt(call);
     if (listCall.listOperand() != literal || listCall.calleeOperand() == literal || listCall.thisValueOperand() == literal || isCallThatReturns(block, call))

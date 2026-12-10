@@ -22,8 +22,7 @@ for (const make of makers) {
         args => { check(collect.apply(null, args)); check(Array.prototype.slice.call(args)); check([...args]); check(collect(...args)); check(args); },
     ];
     for (const [args] of raceOnEach(400, () => make(0, 1, 2, 3, 4, 5), (args, thread) => changes[thread](args))) {
-        shouldBe(Object.keys(args).join(), "1,2,3,5,40");
-        shouldBe(Object.values(args).join(), "stored,stored,3,5,40");
+        shouldBe(Object.entries(args).sort(([a], [b]) => a - b).join(" "), "1,stored 2,stored 3,3 5,5 40,40");
     }
 }
 
@@ -33,6 +32,27 @@ for (const make of makers) {
     new Thread(() => { args[0] = "through arguments"; b = "through the name"; }).join();
     shouldBe(a, "through arguments");
     shouldBe(args[1], "through the name");
+})(1, 2);
+
+// A copy has room for whatever is assigned to a parameter while it is made.
+(function (a, b) {
+    const control = { done: false };
+    const values = [1, 0.5, {}];
+    const writer = new Thread(() => {
+        for (let i = 0; !control.done; ++i)
+            a = values[i % 3];
+    });
+    try {
+        for (let i = 0; i < 5000; ++i) {
+            for (const copy of [Array.prototype.slice.call(arguments), Array.from(arguments)]) {
+                assert(values.includes(copy[0]));
+                assert(copy.includes(copy[0]));
+            }
+        }
+    } finally {
+        control.done = true;
+    }
+    writer.join();
 })(1, 2);
 
 // These describe the calling thread's stack.

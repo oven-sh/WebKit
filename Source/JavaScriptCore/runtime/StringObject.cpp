@@ -146,6 +146,7 @@ bool StringObject::deletePropertyByIndex(JSCell* cell, JSGlobalObject* globalObj
 
 void StringObject::getOwnPropertyNames(JSObject* object, JSGlobalObject* globalObject, PropertyNameArrayBuilder& propertyNames, DontEnumPropertiesMode mode)
 {
+    SharedCellLocker threadLocker { object };
     VM& vm = globalObject->vm();
     StringObject* thisObject = uncheckedDowncast<StringObject>(object);
     if (propertyNames.includeStringProperties()) {

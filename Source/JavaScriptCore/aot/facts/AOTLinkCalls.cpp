@@ -5019,7 +5019,7 @@ void CallInLinkCalls::applyRow(RowCall& call)
         m_flow.note(LinkFlow::Note::BuiltinCalled, call.builtin.index(), LinkFlow::byRowThatMayRunCode);
     if (row.effects.capability == BuiltinCapability::JS && !row.flags.contains(BuiltinOverloadFlag::RunsOnlyOperandCode))
         throwAnything();
-    else if (row.throws())
+    else if (row.throws() || (m_program.usesThreads && m_builtins.hostGuardsReceiverOf(row)))
         throwError();
 
     if (row.receiver)

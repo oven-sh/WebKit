@@ -988,7 +988,8 @@ static void emitFindStringKey(StubAssembler& jit, const HashTableRegisters& regi
     isRope.link(&jit);
     branchToAbsentIfNoStorage();
 #if CPU(ADDRESS64)
-    if (lookup.findsHashedSubstrings && !lookup.findsInsertionPoint && !lookup.keepsSlot) {
+    // This goes on to read and write the word of the substring, which another thread can replace by resolving it.
+    if (lookup.findsHashedSubstrings && !lookup.findsInsertionPoint && !lookup.keepsSlot && !jit.options().usesThreads) {
         exits.unknown.append(jit.branchTestPtr(CCallHelpers::Zero, impl, TrustedImm32(JSRopeString::isSubstringInPointer)));
         exits.unknown.append(jit.branchTestPtr(CCallHelpers::Zero, impl, TrustedImm32(JSRopeString::is8BitInPointer)));
         jit.urshift64(impl, TrustedImm32(JSRopeString::substringHashShift), hash);

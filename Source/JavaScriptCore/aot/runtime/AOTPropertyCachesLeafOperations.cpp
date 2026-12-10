@@ -56,7 +56,7 @@ static ALWAYS_INLINE StructuralRead lookUpGeneric(JSObject* object, UniquedStrin
     if (object->type() == GlobalProxyType && uid->isSymbol() && object->classInfo() == JSGlobalProxy::info())
         object = uncheckedDowncast<JSGlobalProxy>(object)->target();
     for (JSObject* receiver = object;;) {
-        SharedCellLocker threadLocker { object };
+        SharedCellLocker locker { object->type() == CompiledObjectType ? nullptr : object };
         Structure* structure = object->structure();
         TypeInfo info = structure->typeInfo();
         bool hasSymbolsOnlyInStructure = uid->isSymbol() && object->type() == GlobalObjectType && object->methodTable()->getOwnPropertySlot == JSGlobalObject::getOwnPropertySlot;
@@ -127,6 +127,7 @@ static StructuralRead readAboveCompiledObject(Instance*, Object&, UniquedStringI
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTReadBeforeLoop, EncodedJSValue, (Instance* instance, JSCell* base, uint32_t key))
 {
+    SharedCellLocker locker { cellToLock(base) };
     if (Structure* structure = base->structure(); structure->isDictionary() && !instance->state->propertyCaches->mayReadDictionary(structure))
         return JSValue::encode(JSValue());
     return operationAOTReadRunningNoCode(instance, base, key);
@@ -179,11 +180,13 @@ template<bool isSetter> static ALWAYS_INLINE EncodedJSValue accessorHalfBeforeLo
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTGetterBeforeLoop, EncodedJSValue, (Instance* instance, JSCell* base, uint32_t key))
 {
+    SharedCellLocker locker { cellToLock(base) };
     return accessorHalfBeforeLoop<false>(instance, base, key);
 }
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTSetterBeforeLoop, EncodedJSValue, (Instance* instance, JSCell* base, uint32_t key))
 {
+    SharedCellLocker locker { cellToLock(base) };
     return accessorHalfBeforeLoop<true>(instance, base, key);
 }
 
@@ -306,6 +309,7 @@ static bool isFunctionThatListsNames(Instance* instance, JSObject* object, Uniqu
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTReadRunningNoCode, EncodedJSValue, (Instance* instance, JSCell* base, uint32_t key))
 {
+    SharedCellLocker locker { cellToLock(base) };
     if (!base->isObject())
         return JSValue::encode(JSValue());
     VM& vm = *instance->vm;
@@ -530,6 +534,7 @@ static LeafPresence findPresenceWithoutValue(Instance* instance, JSObject* base,
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTHasBeforeLoop, EncodedJSValue, (Instance* instance, JSCell* base, uint32_t key))
 {
+    SharedCellLocker locker { cellToLock(base) };
     if (!base->isObject())
         return JSValue::encode(JSValue());
     LeafOperationScope leaf(*instance->vm);
@@ -599,12 +604,14 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTGetByValGeneric, EncodedJSValue, (
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTGetNamedByValGeneric, EncodedJSValue, (Instance* instance, JSCell* base, JSCell* key))
 {
+    SharedCellLocker locker { cellToLock(base) };
     LeafOperationScope leaf(*instance->vm);
     return JSValue::encode(readByKey(instance, base, key, LeafQuestion::NamedValue).value);
 }
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTInByValGeneric, size_t, (Instance* instance, JSCell* base, JSCell* key))
 {
+    SharedCellLocker locker { cellToLock(base) };
     LeafOperationScope leaf(*instance->vm);
     return static_cast<size_t>(readByKey(instance, base, key, LeafQuestion::Presence).presence);
 }
@@ -765,6 +772,7 @@ static LeafAnswer putToGlobalObjectThroughItsProxy(Instance* instance, JSObject*
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTPutByValGeneric, size_t, (Instance* instance, JSCell* base, JSCell* key, EncodedJSValue encodedValue))
 {
+    CellLocker locker { cellToLock(base) };
     LeafOperationScope leaf(*instance->vm);
     JSValue value = JSValue::decode(encodedValue);
     LeafAnswer answer = LeafAnswer::TakeSlowPath;
@@ -889,6 +897,7 @@ std::optional<Identifier> nameOfShortArray(Instance* instance, JSValue key)
     if (!key.isCell() || key.asCell()->type() != ArrayType)
         return std::nullopt;
     JSArray* array = uncheckedDowncast<JSArray>(key.asCell());
+    CellLocker locker { array };
     unsigned length = array->length();
     if (!hasInt32(array->indexingType()) || length < 2 || length > ShortArrayName::mostElements || !array->isToPrimitiveFastAndNonObservable())
         return std::nullopt;
@@ -995,7 +1004,7 @@ std::optional<UniquedStringImpl*> findNameEqualToLongString(JSValue base, JSValu
     UniquedStringImpl* nameWithSameLength = nullptr;
     std::optional<RefPtr<AtomStringImpl>> atom;
     for (JSObject* object = asObject(base); object; object = checksPrototypes ? object->getPrototypeDirect().getObject() : nullptr) {
-        SharedCellLocker threadLocker { object };
+        SharedCellLocker locker { cellToLock(object) };
         JSObject* holder = object;
         if (Object* compiled = compiledObjectOrNull(object)) {
             if (mayHaveFieldWithNameOfLength(*compiled, length) || hasPendingStars(*compiled))

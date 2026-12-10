@@ -45,6 +45,12 @@ class RegExpSubstringGlobalAtomCache {
 public:
     JSValue collectMatches(JSGlobalObject*, JSRopeString* substring, RegExp*);
 
+    void clear()
+    {
+        m_lastSubstringBase.clear();
+        m_lastRegExp.clear();
+    }
+
     DECLARE_VISIT_AGGREGATE;
 
 private:

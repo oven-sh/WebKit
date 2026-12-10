@@ -393,7 +393,7 @@ EncodedJSValue atomicStore(JSGlobalObject* globalObject, VM& vm, JSValue base, J
 
 static ALWAYS_INLINE bool isOnProperty(CallFrame* callFrame)
 {
-    return threadsEnabled() && callFrame->argument(0).isObject() && !callFrame->argument(0).inherits<JSArrayBufferView>();
+    return threadsEnabled() && callFrame->argument(0).isObject() && !isTypedArrayType(callFrame->argument(0).asCell()->type());
 }
 
 JSC_DEFINE_HOST_FUNCTION(atomicsFuncAdd, (JSGlobalObject* globalObject, CallFrame* callFrame))

@@ -86,4 +86,8 @@ private:
 
 STATIC_ASSERT_IS_TRIVIALLY_DESTRUCTIBLE(JSDisposableStack);
 
+// With useJSThreads, the only ways in which the builtins change a pending JSDisposableStack or JSAsyncDisposableStack.
+JSC_DECLARE_HOST_FUNCTION(disposableStackPrivateFuncAppend);
+JSC_DECLARE_HOST_FUNCTION(disposableStackPrivateFuncTryClaim);
+
 } // namespace JSC

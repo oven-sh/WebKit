@@ -186,14 +186,14 @@ void startReportingReplacements(VM& vm, JSObject* object)
     Object* compiled = compiledObjectOrNull(object);
     if (!compiled || compiled->compiledStructure().reportsReplacements())
         return;
-    CellLocker threadLocker { compiled };
+    CellLocker threadLocker { compiled ? compiled->cellToLock() : nullptr };
     compiled->setVariantOfStructure(vm, compiled->state().objects->structures.withReportedReplacements(vm, compiled->compiledStructure()));
 }
 
 static bool holdsExtraProperty(VM& vm, JSObject* object, UniquedStringImpl* uidOrNull)
 {
     Object* compiled = compiledObjectOrNull(object);
-    SharedCellLocker threadLocker { compiled };
+    SharedCellLocker threadLocker { compiled ? compiled->cellToLock() : nullptr };
     JSObject* extra = compiled ? extraPropertiesIfCreated(*compiled) : nullptr;
     return extra && (!uidOrNull || isValidOffset(extra->structure()->get(vm, uidOrNull)));
 }
@@ -421,7 +421,7 @@ static void tellOwnThreadOfChangeOfChainObject(VM& vm, JSObject* changed, Unique
 
 static NEVER_INLINE void tellAllThreadsOfChangeOfChainObject(VM& vm, JSObject* changed, UniquedStringImpl* uidOrNull, ChangeOfChainObject change)
 {
-    SharedCellLocker threadLocker { changed };
+    SharedCellLocker threadLocker { cellToLock(changed) };
     tellOwnThreadOfChangeOfChainObject(vm, changed, uidOrNull, change);
 
     // Caches read values in place, but for a few functions that the language looks up by itself.
@@ -461,7 +461,7 @@ static ALWAYS_INLINE void tellOfChangeOfChainObject(VM& vm, JSObject* changed, U
 
 void didChangeChainObjectOnOtherThread(VM& vm, JSObject* changed, UniquedStringImpl* uidOrNull)
 {
-    SharedCellLocker threadLocker { changed };
+    SharedCellLocker threadLocker { cellToLock(changed) };
     tellOwnThreadOfChangeOfChainObject(vm, changed, uidOrNull, ChangeOfChainObject::IsOfAnyKind);
     if (uidOrNull)
         return;
@@ -656,7 +656,7 @@ static bool findsNothingAbove(JSGlobalObject* globalObject, Structure* receiverS
         JSObject* object = below->prototypeForLookup(globalObject).getObject();
         if (!object)
             return true;
-        SharedCellLocker threadLocker { object };
+        SharedCellLocker threadLocker { cellToLock(object) };
         Structure* structure = object->structure();
         if (object->classInfo() == ClassPrototype::info()) {
             if (object->butterfly() || (mayBeDeclared && ClassPrototype::hasMember(object, uid)))
@@ -900,7 +900,7 @@ static NEVER_INLINE StepResult lookUpInObjectOfAnyThread(const ChainWalkStart& s
         DeferGCForAWhile deferGC(vm);
         object->didBecomePrototype(vm);
     }
-    SharedCellLocker threadLocker { object };
+    SharedCellLocker threadLocker { cellToLock(object) };
     return lookUpInObject(start, uid, object, walk);
 }
 

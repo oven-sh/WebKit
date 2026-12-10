@@ -544,6 +544,7 @@ public:
 
     bool isInitializingCell() const { return m_initializationDepth; }
     bool& owesFenceBehindStores() { return m_owesFenceBehindStores; }
+    const bool& mayPublishNewCells() const LIFETIME_BOUND { return m_mayPublishNewCells; }
 
 private:
     struct EmittersMade {
@@ -818,11 +819,25 @@ private:
     }
     void declareAccessesSlow(const OperationContext&);
     static const OperationDispatchers& operationDispatchers();
-    void dispatch(const ValueContext& value) { m_operationDispatchers[static_cast<size_t>(value.opcode())](*this, value); }
+    void dispatch(const ValueContext& value)
+    {
+        if (value->isShared()) [[unlikely]]
+            forgetLoadsAtSharedOperation();
+        m_operationDispatchers[static_cast<size_t>(value.opcode())](*this, value);
+    }
+    void forgetLoadsAtSharedOperation();
+    void findSharedOperations();
+    // Such a loop is laid out as the walk has left it.
+    bool loopHoldsSharedOperation(BlockID head) const { return m_headsOfLoopsWithSharedOperations.get(head.index()); }
     void dispatchWatched(const ValueContext&);
     template<Opcode> void dispatchOperation(const ValueContext&);
     static const TerminatorDispatchers& terminatorDispatchers();
-    void dispatch(const TerminatorContext& terminator) { m_terminatorDispatchers[static_cast<size_t>(terminator.kind())](*this, terminator); }
+    void dispatch(const TerminatorContext& terminator)
+    {
+        if (terminator->isShared()) [[unlikely]]
+            forgetLoadsAtSharedOperation();
+        m_terminatorDispatchers[static_cast<size_t>(terminator.kind())](*this, terminator);
+    }
     template<TerminatorKind> void dispatchTerminator(const TerminatorContext&);
 
     ALWAYS_INLINE const Edge* handlerOf(BlockID block) const
@@ -1452,6 +1467,8 @@ private:
     const bool m_checksEffects;
     const uint32_t m_understatedEffects;
     bool m_watchesOperations { false };
+    bool m_fencesPublication { false };
+    bool m_mayPublishNewCells { false };
     bool m_notesForms { false };
     bool m_keepsValuesInHeapFrame { false };
     ValueID m_conversionLeftToConcatenation;
@@ -1462,6 +1479,8 @@ private:
     Vector<std::pair<ValueID, LValue>> m_bigIntsInFrame;
     BitVector m_switchesTakenIntoSwitchInFront;
     BitVector m_blocksWithOtherJumps;
+    BitVector m_blocksWithSharedOperations;
+    BitVector m_headsOfLoopsWithSharedOperations;
     std::unique_ptr<CheckedRows> m_rows;
     RowGuard* m_guardChecked { nullptr };
     Machine::StackSlot* m_slotOfTiles { nullptr };

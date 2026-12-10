@@ -304,10 +304,10 @@ public:
     void* reserveSideTable(unsigned shift)
     {
         Locker locker(m_sideTableLock);
-        RELEASE_ASSERT(!m_sideTable && !((sideTableStep >> shift) % pageSize()));
+        RELEASE_ASSERT((m_sideTables.isEmpty() || shift == m_sideTableShift) && !((sideTableStep >> shift) % pageSize()));
         void* table = OSAllocator::reserveUncommitted(g_jscConfig.sizeOfStructureHeap >> shift, OSAllocator::FastMallocPages);
         OSAllocator::protect(table, m_endOfBlocks.load(std::memory_order_relaxed) >> shift, true, true);
-        m_sideTable = std::bit_cast<uintptr_t>(table);
+        m_sideTables.append(std::bit_cast<uintptr_t>(table));
         m_sideTableShift = shift;
         return table;
     }
@@ -322,8 +322,10 @@ public:
         if (end <= oldEnd)
             return true;
         end = std::min<size_t>(roundUpToMultipleOf<sideTableStep>(end), g_jscConfig.sizeOfStructureHeap);
-        if (m_sideTable && !OSAllocator::tryProtect(std::bit_cast<void*>(m_sideTable + (oldEnd >> m_sideTableShift)), (end - oldEnd) >> m_sideTableShift, true, true))
-            return false;
+        for (uintptr_t table : m_sideTables) {
+            if (!OSAllocator::tryProtect(std::bit_cast<void*>(table + (oldEnd >> m_sideTableShift)), (end - oldEnd) >> m_sideTableShift, true, true))
+                return false;
+        }
         m_endOfBlocks.store(end, std::memory_order_release);
         return true;
     }
@@ -430,7 +432,7 @@ private:
     static constexpr size_t sideTableStep = MB;
     Lock m_sideTableLock;
     std::atomic<size_t> m_endOfBlocks { 0 };
-    uintptr_t m_sideTable WTF_GUARDED_BY_LOCK(m_sideTableLock) { 0 };
+    Vector<uintptr_t, 1> m_sideTables WTF_GUARDED_BY_LOCK(m_sideTableLock);
     unsigned m_sideTableShift WTF_GUARDED_BY_LOCK(m_sideTableLock) { 0 };
 #endif
 };

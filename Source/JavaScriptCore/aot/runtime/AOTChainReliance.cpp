@@ -14,6 +14,7 @@
 #include "AOTRuntimeHooks.h"
 #include "JSCInlines.h"
 #include "VMGroup.h"
+#include <wtf/SetForScope.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace JSC { namespace AOT {
@@ -107,8 +108,9 @@ void ChainReliance::postToOthers(JSObject* changed, UniquedStringImpl* nameOrNul
         didPost = true;
     });
     if (didPost && m_vm.group()->currentThreadHasStoppedOthers()) {
-        m_vm.group()->actAsEachVM([](VM& each) {
-            each.didSynchronizeWithOtherThreads();
+        m_vm.group()->actAsEachVM([&](VM& each) {
+            if (ChainReliance* reliance = each.aotState().chainReliance.get(); reliance && reliance != this)
+                reliance->takePostedChanges();
         });
     }
 }
@@ -167,10 +169,17 @@ bool RuntimeHooks::isReadInPlaceByOtherThreads(VM& vm, JSObject* object)
     return object->mayBePrototype() && reliance->othersRelyOn(object);
 }
 
-void VMState::takePostedChainChanges()
+bool VMState::tryTakePostedChainChanges()
 {
-    if (chainReliance)
-        chainReliance->takePostedChanges();
+    if (!chainReliance)
+        return true;
+    // The caller may be filling a cache.
+    if (ThreadLocks::holdsAny() || chainReliance->vm().heap.mutatorState() != MutatorState::Running)
+        return false;
+    // The caller may have blocked in a system call.
+    SetForScope keepErrno { errno, errno };
+    chainReliance->takePostedChanges();
+    return true;
 }
 
 } } // namespace JSC::AOT

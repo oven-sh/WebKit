@@ -11,7 +11,9 @@
 #include "JSNativeStdFunction.h"
 #include "JSPromise.h"
 #include "JSThread.h"
+#include "JSWeakMapInlines.h"
 #include "TopExceptionScope.h"
+#include "WeakMapImplInlines.h"
 
 namespace JSC {
 
@@ -387,6 +389,32 @@ JSThreadLocal* JSThreadLocal::create(VM& vm, Structure* structure)
     auto* object = new (NotNull, allocateCell<JSThreadLocal>(vm)) JSThreadLocal(vm, structure);
     object->finishCreation(vm);
     return object;
+}
+
+template<typename Visitor>
+void JSThreadLocal::visitChildrenImpl(JSCell* cell, Visitor& visitor)
+{
+    auto* local = uncheckedDowncast<JSThreadLocal>(cell);
+    ASSERT_GC_OBJECT_INHERITS(local, info());
+    Base::visitChildren(local, visitor);
+    visitor.append(local->m_valueOfMainThread);
+}
+
+DEFINE_VISIT_CHILDREN(JSThreadLocal);
+
+JSValue JSThreadLocal::value(VM& vm)
+{
+    if (JSThread* thread = vm.groupMember()->thread)
+        return thread->locals(vm)->get(this);
+    return m_valueOfMainThread.get();
+}
+
+void JSThreadLocal::setValue(VM& vm, JSValue value)
+{
+    if (JSThread* thread = vm.groupMember()->thread)
+        thread->locals(vm)->set(vm, this, value);
+    else
+        m_valueOfMainThread.set(vm, this, value);
 }
 
 } // namespace JSC

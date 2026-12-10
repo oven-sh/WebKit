@@ -19,9 +19,6 @@ static bool canHaveElementsStartOffset(JSObject* object, Structure* structure)
         return false;
     if (structure->hijacksIndexingHeader() || structure->hasImmutableProperties())
         return false;
-    // Threads read named properties without the lock, so those have to stay where they are.
-    if (threadsEnabled() && structure->outOfLineCapacity()) [[unlikely]]
-        return false;
     switch (structure->indexingMode()) {
     case ArrayWithInt32:
     case ArrayWithDouble:
@@ -81,7 +78,7 @@ bool JSObject::tryMoveElementsStartForward(VM& vm, unsigned count)
         return false;
     // The out-of-line properties lie in front of the elements and move with their start.
     size_t propertyCapacity = structure()->outOfLineCapacity();
-    if (propertyCapacity >= butterfly()->publicLength() - count)
+    if (propertyCapacity >= butterfly()->publicLength() - count || !tryPrepareToMoveHeader(vm))
         return false;
     if (!structure()->hasElementsStartOffset() && !tryReallocateWithElementsStartOffset(vm, butterfly()->vectorLength(), 1))
         return false;
@@ -116,7 +113,7 @@ bool JSObject::tryMoveElementsStartBackward(VM& vm, unsigned count)
     if (count > MAX_STORAGE_VECTOR_LENGTH - vectorLength)
         return false;
     size_t propertyCapacity = structure->outOfLineCapacity();
-    if (propertyCapacity >= publicLength)
+    if (propertyCapacity >= publicLength || !tryPrepareToMoveHeader(vm))
         return false;
 
     bool hasRoom = structure->hasElementsStartOffset() && butterfly()->indexingHeader()->elementsStartOffset(propertyCapacity) > count;

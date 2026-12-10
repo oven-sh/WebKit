@@ -40,6 +40,7 @@
 #include "AOTResolvedCallEmitter.h"
 #include "AOTRuntimeIntrinsicEmitter.h"
 #include "AOTSavedFrameEmitter.h"
+#include "AOTSharedElementEmitter.h"
 #include "AOTSlotAccessEmitter.h"
 #include "AOTStringBuilderEmitter.h"
 #include "AOTStringBuilderPartEmitter.h"
@@ -52,6 +53,10 @@ namespace JSC { namespace AOT { namespace Typed {
 template<Opcode opcode>
 void CodeGenerator::dispatchOperation(const ValueContext& value)
 {
+    if constexpr (SharedElementEmitter::opcodes.contains(opcode)) {
+        if (value->isShared()) [[unlikely]]
+            return SharedElementEmitter(*this).generate(value);
+    }
     switch (opcode) {
 #include "AOTSchemaOperationDispatch.inc"
     }

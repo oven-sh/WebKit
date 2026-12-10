@@ -1,0 +1,53 @@
+/*
+ * Copyright (C) 2026 Oven, Inc. All rights reserved.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#pragma once
+
+#if ENABLE(AOT)
+
+#include "AOTWalk.h"
+
+namespace JSC { namespace AOT { namespace Typed {
+
+// The walk of a program with threads. An input operation that meets other threads (Sharing::Shared) is walked as if it stood
+// between two calls that write what it touches: it finds nothing known of that, leaves nothing known, and the loops around
+// it count it as written. Every other operation is left alone.
+//
+// That does not reach what looks ahead in the input. So the walk also keeps a ledger, and a unit in which a shared access has
+// turned out not to stand alone is walked again, more plainly at the place that was at fault.
+class SharedAccesses {
+public:
+    static void beginUnit(Walker&);
+    static bool walkThroughChain(Walker&, const BodyValue&);
+    static void enterLoopHead(Walker&, BlockID inputHead);
+
+    // What didPass() takes to tell an operation that was walked from one that was settled along with another.
+    static uint32_t beginStretch(Walker&);
+    static void didPass(Walker&, ValueID input, uint32_t stretch);
+
+    static void willBuild(Walker&, Draft&, const Effects&);
+    static void willBuild(Walker&, TerminatorDraft&, const Effects&);
+    static void didBuild(Walker&, const Draft&, const Effects&, ValueID);
+
+    static bool mayTryLoop(Walker&, BlockID inputHead);
+    static bool mayBuildLoopSeveralTimes(Walker&, BlockID inputHead);
+
+    // Null if the walk stands. Otherwise the next walker of the unit is given the result.
+    static std::shared_ptr<SharingLedger> ledgerForNextWalk(Walker&, WalkMode&);
+};
+
+// For what looks ahead in the input, and acts before the operations that it has found are walked.
+bool isSharedOperation(const Walker&, ValueID input);
+bool isSharedOperation(const Walker&, FunctionID, const BodyIndex&, ValueID input);
+bool isSharedValue(const Walker&, ValueID input);
+bool isSharedVariable(const Walker&, VariableID);
+bool isSharedField(const Walker&, FieldReference);
+bool callAccessesSharedState(const Walker&, FunctionID callee);
+bool blockAccessesSharedElements(const Walker&, BlockID input);
+bool loopAccessesSharedElements(const Walker&, BlockID inputHead);
+
+} } } // namespace JSC::AOT::Typed
+
+#endif // ENABLE(AOT)

@@ -1128,7 +1128,7 @@ void ClassStructureCache::add(uint32_t classIndex, JSObject* classObjectParentOr
     if (threadsEnabled()) [[unlikely]] {
         for (Structure* structure : { structures.classObjectStructure, structures.prototypeStructure, structures.prototypeStructureOfHolderLeftOut }) {
             if (structure)
-                structure->didTransitionFromThisStructure(nullptr);
+                structure->fireStructureTransitionWatchpoint(nullptr);
         }
     }
     ASSERT(structures.classObjectStructure && structures.prototypeStructure);

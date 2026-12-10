@@ -40,6 +40,8 @@ public:
     explicit ChainReliance(VM&);
     ~ChainReliance();
 
+    VM& vm() const { return m_vm; }
+
     void willRead(JSObject* object) { add(object); }
     // For a reader that did not say so beforehand.
     void didRead(JSObject*);

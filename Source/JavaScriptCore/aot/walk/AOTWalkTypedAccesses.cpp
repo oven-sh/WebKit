@@ -82,6 +82,8 @@ struct FieldOfTypedAccess {
     bool isFilledByInitializer { true };
     bool markAnswersForSlot { true };
     bool markAnswersForValue { true };
+    // What a look at the slot has found says nothing about the next load.
+    bool isOverwrittenByOtherThreads { false };
     bool liesInFormWithMarks { true };
     bool liesInFormOfNumbersOrBooleans { true };
     bool liesInOptionalBoolean { true };
@@ -631,6 +633,7 @@ static FieldOfTypedAccess describeFieldAnewForTypedAccess(Walker& walker, const 
         field.isFilledAtEveryRead &= cell.isFilledAtEveryRead;
         field.markAnswersForSlot &= slot.isFilledAtBirth;
         field.markAnswersForValue &= walker.plan().layout(member).holdsRawValueFromBirth(*index);
+        field.isOverwrittenByOtherThreads |= walker.facts().sharing().ofField({ member, *index }) == Sharing::Shared;
         field.isOfBirth &= cell.isOfBirth || (recordOrNull && recordOrNull->flags.contains(FieldFlags::IsInherited) && cellOfFieldForTypedAccess(link, declarationOf(program, reference)).isOfBirth);
         field.isFilledByConstructors = field.isFilledByConstructors && field.isOfBirth && (cell.isOfBirth || constructorMayCallBaseConstructor(walker, member));
         if (stored)
@@ -1470,7 +1473,7 @@ static bool lookAsksForValueOfWrittenTypeInTypedAccess(const FieldOfTypedAccess&
         return false;
     if (field.markAnswersForValue && field.markAnswersForSlot)
         return true;
-    if (!field.isRequired)
+    if (!field.isRequired || field.isOverwrittenByOtherThreads)
         return false;
     return field.isWrittenWithoutUndefinedAndNull || (field.liesInFormOfNumbersOrBooleans && !field.liesInOptionalBoolean);
 }
@@ -6419,7 +6422,7 @@ bool buildGuardedStringEquality(Walker& walker, const BodyValue& equality)
     if (!asked || !asked->containsOnly({ CellFact::NoFieldOutsideSlot, CellFact::HasLayoutPrototype }) || slotHoldsMarkForTypedAccess(walker, *receivers, read.key()))
         return false;
     FieldAccess access = walker.plan().fieldAccess(walker.program(), read.key(), receivers->set, receivers->members.span(), false);
-    if (!access.hasLocation || !access.slot.isOutOfLine())
+    if (!access.hasLocation || !access.slot.isOutOfLine() || field.isOverwrittenByOtherThreads)
         return false;
 
     Origin origin = walker.originOf(equality);

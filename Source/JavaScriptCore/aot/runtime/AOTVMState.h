@@ -182,7 +182,7 @@ public:
     // Only with useJSThreads.
     std::unique_ptr<ChainReliance> chainReliance;
     std::atomic<bool> hasPostedChainChanges { false };
-    JS_EXPORT_PRIVATE void takePostedChainChanges();
+    JS_EXPORT_PRIVATE bool tryTakePostedChainChanges();
     SharedStateLock tablesLock;
 
     JSGlobalObject* realmWhoseDatesAreWrittenInPlace { nullptr };
@@ -242,6 +242,11 @@ public:
     PolledInstances polledInstances;
     uint32_t momentOfLoads { 0 };
     uint32_t momentOfTestFile { 0 };
+    struct SharedStep {
+        JSCell* collection { nullptr };
+        JSCell* table { nullptr };
+    };
+    SharedStep lastSharedStep;
 };
 
 static_assert(sizeof(UniqueArray<int>) == sizeof(void*));

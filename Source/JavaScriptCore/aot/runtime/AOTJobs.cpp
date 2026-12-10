@@ -139,7 +139,7 @@ static void reportErrorOfFunctionOfJob(Instance& instance, JSValue exceptionOrVa
 {
     VM& vm = *instance.vm;
     if (vm.isAsyncContextTrackingEnabled())
-        instance.globalObject->m_asyncContextData->putInternalField(vm, 0, jsUndefined());
+        instance.globalObject->asyncContextData()->putInternalField(vm, 0, jsUndefined());
     reportErrorOfMicrotask(instance.globalObject, exceptionOrValue);
 }
 
@@ -173,9 +173,11 @@ static void resumeWhenCallSettles(Instance& instance, JSValue awaited, SavedFram
     }
     if (isSavedFrameOf(instance, awaited)) {
         auto* callee = uncheckedDowncast<SavedFrame>(awaited);
-        if (JSPromise* promise = callee->promise())
+        CellLocker locker { callee };
+        if (JSPromise* promise = callee->promise()) {
+            locker.unlockEarly();
             promise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::CompiledAsyncFunctionResume, nullptr, waiter, asyncContext);
-        else
+        } else
             callee->setWaiter(vm, waiter, asyncContext);
         return;
     }
@@ -237,6 +239,7 @@ static void resumeWhenResolutionSettles(Instance& instance, VM& vm, ThrowScope& 
         uncheckedDowncast<JSPromise>(resolution)->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::PromiseResolveWithoutHandlerJob, promise, jsUndefined());
     else
         globalObject->queueMicrotask(vm, InternalMicrotask::PromiseResolveThenableJobFast, 0, resolution, promise, asyncContext);
+    CellLocker locker { promise };
     if (promise->status() == JSPromise::Status::Pending && !vm.isAsyncContextTrackingEnabled()) [[likely]]
         setResumeReaction(vm, promise, waiter);
     else
@@ -256,6 +259,7 @@ static bool tryScheduleImmediateResume(Instance& instance, const uint64_t* frame
         return false;
     if (resolution.isObject() && !isDefinitelyNonThenable(asObject(resolution), instance.globalObject))
         return false;
+    CellLocker locker { promise };
     if ((promise->flags() & reactionMask) != resumeReaction)
         return false;
     JSValue waiter = promise->inlineReactionContext();
@@ -495,7 +499,8 @@ static AsyncGeneratorStep stepAsyncIterator(Instance& instance, const uint64_t* 
         auto* generator = dynamicDowncast<JSAsyncGenerator>(iterator);
         JSValue promise = generator ? asyncGeneratorNext(globalObject, generator, sent ? sent : jsUndefined(), callCache) : asyncFromSyncIteratorNext(globalObject, uncheckedDowncast<JSAsyncFromSyncIterator>(iterator), sent);
         RETURN_IF_EXCEPTION(scope, (AsyncGeneratorStep { JSValue(), AsyncGeneratorStepStatus::Result }));
-        return awaitPromiseOfStep(instance, promise, coroutine ? driverOf(instance, coroutine, frame) : nullptr);
+        // The frame is not saved yet, and another thread may settle the promise.
+        return awaitPromiseOfStep(instance, promise, coroutine && !threadsEnabled() ? driverOf(instance, coroutine, frame) : nullptr);
     }
 
     JSObject* driver = driverOf(instance, coroutine, frame);
