@@ -59,6 +59,7 @@
 #include "TopExceptionScope.h"
 #include "TypeError.h"
 #include "VMEntryScopeInlines.h"
+#include "VMGroup.h"
 #include "VMInlines.h"
 #include "VMTrapsInlines.h"
 #include <wtf/Assertions.h>
@@ -364,7 +365,6 @@ String JSObject::calculatedClassName(JSObject* object)
 
 bool JSObject::getOwnPropertySlotByIndex(JSObject* thisObject, JSGlobalObject* globalObject, unsigned i, PropertySlot& slot)
 {
-    SharedCellLocker threadLocker { thisObject };
     VM& vm = globalObject->vm();
 
     // NB. The fact that we're directly consulting our indexed storage implies that it is not
@@ -373,6 +373,15 @@ bool JSObject::getOwnPropertySlotByIndex(JSObject* thisObject, JSGlobalObject* g
     
     if (i > MAX_ARRAY_INDEX)
         return thisObject->methodTable()->getOwnPropertySlot(thisObject, globalObject, Identifier::from(vm, i), slot);
+
+    if (threadsEnabled() && !thisObject->hasFrozenElementsInPlace()) [[unlikely]] {
+        if (auto element = thisObject->tryGetElementWithoutLock(i)) {
+            if (*element)
+                slot.setValue(thisObject, static_cast<unsigned>(PropertyAttribute::None), *element);
+            return !!*element;
+        }
+    }
+    SharedCellLocker threadLocker { thisObject };
     
     switch (thisObject->indexingType()) {
     case ALL_BLANK_INDEXING_TYPES:
@@ -1197,6 +1206,14 @@ void JSObject::notifyPresenceOfIndexedAccessors(VM& vm)
     if (!globalObject)
         return;
 
+    // A thread that sees the new structure takes it that the objects which inherit from this one have been converted.
+    if (threadsEnabled() && mayBePrototype() && !globalObject->isHavingABadTime() && !vm.group()->currentThreadHasStoppedOthers()) [[unlikely]] {
+        vm.group()->runWithOtherThreadsStopped(vm, [&] {
+            notifyPresenceOfIndexedAccessors(vm);
+        });
+        return;
+    }
+
     {
         Structure* oldStructure = structure();
         DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
@@ -1521,6 +1538,11 @@ ContiguousDoubles JSObject::convertInt32ToDouble(VM& vm)
     ASSERT(hasInt32(indexingType()));
     ASSERT(!isCopyOnWrite(indexingMode()));
 
+    // First, because another thread can read the elements while this one waits for a lock of the engine.
+    Structure* oldStructure = structure();
+    DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
+    Structure* newStructure = Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AllocateDouble, &deferred);
+
     auto* butterfly = this->butterfly();
     for (unsigned i = butterfly->vectorLength(); i--;) {
         WriteBarrier<Unknown>* current = &butterfly->contiguous().atUnsafe(i);
@@ -1535,11 +1557,7 @@ ContiguousDoubles JSObject::convertInt32ToDouble(VM& vm)
         *currentAsDouble = v.asInt32();
     }
     
-    {
-        Structure* oldStructure = structure();
-        DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
-        setStructure(vm, Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AllocateDouble, &deferred));
-    }
+    setStructure(vm, newStructure);
     return this->butterfly()->contiguousDouble();
 }
 
@@ -1593,6 +1611,11 @@ ContiguousJSValues JSObject::convertDoubleToContiguous(VM& vm)
     ASSERT(hasDouble(indexingType()));
     ASSERT(!isCopyOnWrite(indexingMode()));
 
+    // First, because another thread can read the elements while this one waits for a lock of the engine.
+    Structure* oldStructure = structure();
+    DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
+    Structure* newStructure = Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AllocateContiguous, &deferred);
+
     auto* butterfly = this->butterfly();
     for (unsigned i = butterfly->vectorLength(); i--;) {
         double* current = &butterfly->contiguousDouble().atUnsafe(i);
@@ -1607,11 +1630,7 @@ ContiguousJSValues JSObject::convertDoubleToContiguous(VM& vm)
     }
     
     WTF::storeStoreFence();
-    {
-        Structure* oldStructure = structure();
-        DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
-        setStructure(vm, Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AllocateContiguous, &deferred));
-    }
+    setStructure(vm, newStructure);
     return this->butterfly()->contiguous();
 }
 
@@ -3154,11 +3173,12 @@ void JSObject::freeze(VM& vm)
     materializeLazyOwnProperties(vm);
     if (ArrayStorage* storage = enterDictionaryIndexingMode(vm)) {
         SparseArrayValueMap* map = storage->m_sparseMap.get();
+        // First, because it can let other threads at this object.
+        if (!map->isEmpty())
+            notifyPresenceOfIndexedAccessors(vm);
         map->freeze();
         if (indexingType() & IsArray)
             map->setLengthIsReadOnly();
-        if (!map->isEmpty())
-            notifyPresenceOfIndexedAccessors(vm);
     }
     {
         Structure* oldStructure = structure();
@@ -3747,6 +3767,7 @@ bool JSObject::attemptToInterceptPutByIndexOnHoleForPrototype(JSGlobalObject* gl
         // we're after rather than intercepting it via an override of JSObject::put(), and
         // (b) that property is declared as ReadOnly or Accessor.
         
+        SharedCellLocker threadLocker { current };
         ArrayStorage* storage = current->arrayStorageOrNull();
 #if ENABLE(AOT)
         if (AOT::PropertyWalk::isCompiledObject(current)) [[unlikely]] {
@@ -3985,6 +4006,7 @@ bool JSObject::tryConvertArrayStorageToContiguous(VM& vm)
         return false;
     {
         Locker locker { cellLock() };
+        willMoveElements();
         nukeStructureAndSetButterfly(vm, structure->id(), newButterfly);
         setStructure(vm, newStructure);
     }

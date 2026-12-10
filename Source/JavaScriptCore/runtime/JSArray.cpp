@@ -61,7 +61,7 @@ static ALWAYS_INLINE bool tryGrowAndShiftButterflyRight(JSObject* object, VM& vm
     if (availableOldLength >= newLength)
         return false;
 
-    bool canReallocInPlace = !propertyCapacity && !vm.heap.mutatorShouldBeFenced() && std::bit_cast<HeapCell*>(theBase)->isPreciseAllocation();
+    bool canReallocInPlace = !propertyCapacity && !vm.heap.mutatorShouldBeFenced() && std::bit_cast<HeapCell*>(theBase)->isPreciseAllocation() && !threadsEnabled();
     if (canReallocInPlace)
         return false;
 
@@ -221,6 +221,7 @@ void JSArray::setLengthWritable(JSGlobalObject* globalObject, bool writable)
 // https://tc39.es/ecma262/#sec-array-exotic-objects-defineownproperty-p-desc
 bool JSArray::defineOwnProperty(JSObject* object, JSGlobalObject* globalObject, PropertyName propertyName, const PropertyDescriptor& descriptor, bool throwException)
 {
+    CellLocker threadLocker { object };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -315,6 +316,7 @@ bool JSArray::getOwnPropertySlot(JSObject* object, JSGlobalObject* globalObject,
     VM& vm = globalObject->vm();
     JSArray* thisObject = uncheckedDowncast<JSArray>(object);
     if (propertyName == vm.propertyNames->length) {
+        SharedCellLocker threadLocker { thisObject };
         unsigned attributes = thisObject->isLengthWritable() ? PropertyAttribute::DontDelete | PropertyAttribute::DontEnum : PropertyAttribute::DontDelete | PropertyAttribute::DontEnum | PropertyAttribute::ReadOnly;
         slot.setValue(thisObject, attributes, jsNumber(thisObject->length()));
         return true;
@@ -326,6 +328,7 @@ bool JSArray::getOwnPropertySlot(JSObject* object, JSGlobalObject* globalObject,
 // https://tc39.es/ecma262/#sec-array-exotic-objects-defineownproperty-p-desc
 bool JSArray::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
 {
+    CellLocker threadLocker { cell };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -388,6 +391,18 @@ void JSArray::getOwnSpecialPropertyNames(JSObject*, JSGlobalObject* globalObject
         propertyNames.add(vm.propertyNames->length);
 }
 
+// Threads read named properties without the lock, so those have to stay where they are.
+static bool canMoveButterflyInsideAllocation(Structure* structure)
+{
+    return !threadsEnabled() || !structure->outOfLineCapacity();
+}
+
+// With threads no compiler reads properties, and arrays that have nothing to do with each other would take turns.
+static ConcurrentJSLock* lockForMovingButterfly(Structure* structure)
+{
+    return threadsEnabled() ? nullptr : &structure->lock();
+}
+
 // This method makes room in the vector, but leaves the new space for count slots uncleared.
 bool JSArray::unshiftCountSlowCase(const AbstractLocker&, VM& vm, DeferGC&, bool addToFront, unsigned count)
 {
@@ -434,7 +449,7 @@ bool JSArray::unshiftCountSlowCase(const AbstractLocker&, VM& vm, DeferGC&, bool
     unsigned newStorageCapacity;
     bool allocatedNewStorage;
     // If the current storage array is sufficiently large (but not too large!) then just keep using it.
-    if (currentCapacity > desiredCapacity && isDenseEnoughForVector(currentCapacity, requiredVectorLength)) {
+    if (currentCapacity > desiredCapacity && isDenseEnoughForVector(currentCapacity, requiredVectorLength) && canMoveButterflyInsideAllocation(structure)) {
         newAllocBase = butterfly->base(structure);
         newStorageCapacity = currentCapacity;
         allocatedNewStorage = false;
@@ -476,7 +491,7 @@ bool JSArray::unshiftCountSlowCase(const AbstractLocker&, VM& vm, DeferGC&, bool
         // When moving Butterfly's head to adjust property-storage, we must take a structure lock.
         // Otherwise, concurrent JIT compiler accesses to a property storage which is half-baked due to move for shift / unshift.
         // If the butterfly is newly allocated one, we do not need to take a lock since this is not changing the old butterfly.
-        ConcurrentJSLocker structureLock(allocatedNewStorage ? nullptr : &structure->lock());
+        ConcurrentJSLocker structureLock(allocatedNewStorage ? nullptr : lockForMovingButterfly(structure));
         if (addToFront) {
             ASSERT(count + usedVectorLength <= newVectorLength);
             gcSafeMemmove(newButterfly->arrayStorage()->m_vector + count, storage->m_vector, sizeof(JSValue) * usedVectorLength);
@@ -1411,6 +1426,7 @@ bool JSArray::appendMemcpy(JSGlobalObject* globalObject, VM& vm, unsigned startI
 
 bool JSArray::setLength(JSGlobalObject* globalObject, unsigned newLength, bool throwException)
 {
+    CellLocker threadLocker { this };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -1498,6 +1514,7 @@ bool JSArray::setLength(JSGlobalObject* globalObject, unsigned newLength, bool t
 
 JSValue JSArray::pop(JSGlobalObject* globalObject)
 {
+    CellLocker threadLocker { this };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -1608,6 +1625,7 @@ JSValue JSArray::pop(JSGlobalObject* globalObject)
 
 JSValue JSArray::fastShift(VM& vm)
 {
+    CellLocker threadLocker { this };
     if (!tryMakeWritable(vm)) [[unlikely]]
         return { };
 
@@ -1689,6 +1707,7 @@ JSValue JSArray::fastShift(VM& vm)
 
 JSValue JSArray::fastUnshift(VM& vm, JSValue value)
 {
+    CellLocker threadLocker { this };
     // (Empty: the caller's generic path, whose puts are refused.)
     if (!tryMakeWritable(vm)) [[unlikely]]
         return { };
@@ -1905,7 +1924,7 @@ bool JSArray::shiftCountWithArrayStorage(VM& vm, unsigned startIndex, unsigned c
 
     // The point of this comparison seems to be to minimize the amount of elements that have to 
     // be moved during a shift operation.
-    if (numElementsBeforeShiftRegion < numElementsAfterShiftRegion) {
+    if (numElementsBeforeShiftRegion < numElementsAfterShiftRegion && canMoveButterflyInsideAllocation(structure())) {
         // The number of elements before the shift region is less than the number of elements
         // after the shift region, so we move the elements before to the right.
         if (numElementsBeforeShiftRegion) {
@@ -1918,7 +1937,7 @@ bool JSArray::shiftCountWithArrayStorage(VM& vm, unsigned startIndex, unsigned c
             // When moving Butterfly's head to adjust property-storage, we must take a structure lock.
             // Otherwise, concurrent JIT compiler accesses to a property storage which is half-baked due to move for shift / unshift.
             Structure* structure = this->structure();
-            ConcurrentJSLocker structureLock(structure->lock());
+            ConcurrentJSLocker structureLock(lockForMovingButterfly(structure));
             // Adjust the Butterfly and the index bias. We only need to do this here because we're changing
             // the start of the Butterfly, which needs to point at the first indexed property in the used
             // portion of the vector.
@@ -1953,6 +1972,7 @@ bool JSArray::shiftCountWithArrayStorage(VM& vm, unsigned startIndex, unsigned c
 
 bool JSArray::shiftCountWithAnyIndexingType(JSGlobalObject* globalObject, unsigned startIndex, unsigned count, unsigned shiftArrayStorageThreshold)
 {
+    CellLockValidation::willWrite(this);
     VM& vm = globalObject->vm();
     RELEASE_ASSERT(count > 0);
 
@@ -2091,7 +2111,7 @@ bool JSArray::unshiftCountWithArrayStorage(JSGlobalObject* globalObject, unsigne
     if (storage->hasHoles() || length > storage->vectorLength() || storage->inSparseMode() || shouldUseSlowPut(indexingType()))
         return false;
 
-    bool moveFront = !startIndex || startIndex < length / 2;
+    bool moveFront = (!startIndex || startIndex < length / 2) && canMoveButterflyInsideAllocation(structure());
 
     unsigned vectorLength = storage->vectorLength();
 
@@ -2104,7 +2124,7 @@ bool JSArray::unshiftCountWithArrayStorage(JSGlobalObject* globalObject, unsigne
         // When moving Butterfly's head to adjust property-storage, we must take a structure lock.
         // Otherwise, concurrent JIT compiler accesses to a property storage which is half-baked due to move for shift / unshift.
         Structure* structure = this->structure();
-        ConcurrentJSLocker structureLock(structure->lock());
+        ConcurrentJSLocker structureLock(lockForMovingButterfly(structure));
         Butterfly* newButterfly = storage->butterfly()->unshift(structure, count);
 
         storage = newButterfly->arrayStorage();
@@ -2122,7 +2142,7 @@ bool JSArray::unshiftCountWithArrayStorage(JSGlobalObject* globalObject, unsigne
 
     WriteBarrier<Unknown>* vector = storage->m_vector;
 
-    if (startIndex) {
+    if (startIndex || !moveFront) {
         if (moveFront)
             gcSafeMemmove(vector, vector + count, startIndex * sizeof(JSValue));
         else if (length - startIndex)
@@ -2138,6 +2158,7 @@ bool JSArray::unshiftCountWithArrayStorage(JSGlobalObject* globalObject, unsigne
 
 bool JSArray::unshiftCountWithAnyIndexingType(JSGlobalObject* globalObject, unsigned startIndex, unsigned count)
 {
+    CellLockValidation::willWrite(this);
     static_assert(shiftThreshold < MIN_SPARSE_ARRAY_INDEX);
 
     VM& vm = globalObject->vm();
