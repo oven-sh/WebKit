@@ -848,6 +848,7 @@ runtime/CachedTypes.cpp
 runtime/CellLockValidation.cpp
 runtime/ImmutablePropertyNames.cpp @no-unify
 runtime/JSObjectElementsStartOffset.cpp @no-unify
+runtime/JSObjectElementsWithThreads.cpp @no-unify
 runtime/JSObjectFrozenElements.cpp @no-unify
 runtime/PropertyRun.cpp @no-unify
 runtime/TerminationDeadline.cpp
@@ -1135,6 +1136,7 @@ runtime/RegExpPrototype.cpp
 runtime/RegExpStringIteratorPrototype.cpp
 runtime/RegExpSubstringGlobalAtomCache.cpp
 runtime/ResourceExhaustion.cpp
+runtime/RetainedStrings.cpp
 runtime/RuntimeTZoneImpls.cpp
 runtime/RuntimeType.cpp
 runtime/SamplingCounter.cpp

@@ -1177,14 +1177,23 @@ public:
 #if ENABLE(AOT)
     // Compiled code runs some jobs without queueing them: true if the queue would run one right away.
     bool canFastQueueMicrotask() const { return m_canFastQueueMicrotask && m_microtaskRunnability == QueuedTaskResult::Executed; }
-    AOT::Instance* aotInstance() const { return m_aotInstance; }
+    AOT::Instance* aotInstance() const { return aotInstanceOfCurrentThread(m_aotInstance); }
+    // With useJSThreads, the instance that the other threads have views of.
+    AOT::Instance* aotHomeInstance() const { return m_aotInstance; }
+    ALWAYS_INLINE static AOT::Instance* aotInstanceOfCurrentThread(AOT::Instance* instance)
+    {
+        if (threadsEnabled()) [[unlikely]]
+            return aotInstanceOfCurrentThreadSlow(instance);
+        return instance;
+    }
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL PURE_FUNCTION static AOT::Instance* aotInstanceOfCurrentThreadSlow(AOT::Instance*);
     void setAOTInstance(AOT::Instance* instance)
     {
         m_aotInstance = instance;
         m_aotTableInstance = instance;
     }
     // The instance whose tables the interpreter reads. The VM owns the tables, so a realm without its own instance has another realm's.
-    AOT::Instance* aotTableInstance() const { return m_aotTableInstance; }
+    AOT::Instance* aotTableInstance() const { return aotInstanceOfCurrentThread(m_aotTableInstance); }
     void setAOTTableInstance(AOT::Instance* instance) { m_aotTableInstance = instance; }
     JSObject* contextifiedObject() const { return m_contextifiedObject; }
     void setContextifiedObject(JSObject* object) { m_contextifiedObject = object; }

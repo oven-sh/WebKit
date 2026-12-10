@@ -46,6 +46,8 @@ public:
 
     JSCell* deref(VM& vm)
     {
+        if (threadsEnabled() && keepTargetIfOnOtherThread(vm)) [[unlikely]]
+            return m_value.get();
         if (m_value && vm.currentWeakRefVersion() != m_lastAccessVersion) {
             m_lastAccessVersion = vm.currentWeakRefVersion();
             // Perform a GC barrier here so we rescan this object and keep the object alive if we wouldn't otherwise.
@@ -71,8 +73,9 @@ private:
     }
 
     JS_EXPORT_PRIVATE void finishCreation(VM&, JSCell* value);
+    JS_EXPORT_PRIVATE bool keepTargetIfOnOtherThread(VM&);
 
-    uintptr_t m_lastAccessVersion;
+    uintptr_t m_lastAccessVersion; // Of owningVM().
     WriteBarrier<JSCell> m_value;
 };
 

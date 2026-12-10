@@ -35,6 +35,23 @@ is not locked. Replaced storage stays valid until the next collection, which can
 Things that are done once (compiling a function, initializing a lazy property, firing a watchpoint) are done under the group's
 `EngineLocker`, which follows the same rules. It is never held while JavaScript runs.
 
+## Elements
+
+Whatever changes an object's shape, butterfly, length or sparse map holds `CellLocker`. Overwriting one element below the
+length with a value that fits the shape needs `SharedCellLocker` only, so threads that fill one array do not take turns.
+
+A read without the lock loads the indexing byte and the flags three times: before it loads the butterfly, before it uses the
+butterfly, and before it uses the element. They have to be the same each time, unlocked, and of an Int32, Double or Contiguous
+shape. That is enough because of these rules:
+
+- Shapes only go forward, so the same shape before and after means that no conversion came in between.
+- `shift()` and `unshift()` move the butterfly's header inside its allocation, for `ArrayStorage` and for arrays with a start
+  offset. A stale pointer to those has garbage for its lengths, so they are only read under the lock. `elementsMayMove()`, one of
+  the flags, is set for good on an array that gets a start offset or that goes back from `ArrayStorage` to Contiguous.
+- An array with named properties never moves its header. It moves its elements instead.
+- Every slot of any other published butterfly is a hole or a value of its shape at all times, and the butterfly is not freed or
+  reallocated in place before the next collection.
+
 ## Stopping threads
 
 For each pause of a collection, the collector thread stops every thread at its next poll or allocation. A thread that is blocked counts as stopped. The few changes

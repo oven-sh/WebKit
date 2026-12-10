@@ -16,6 +16,7 @@
 #include "CPUFeatureSet.h"
 #include "MarkedBlockCage.h"
 #include "Options.h"
+#include "ThreadsEnabled.h"
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -49,6 +50,8 @@ static constexpr bool hasOnlyKnownFeatures(uint64_t features)
 bool RecordedOptions::isCompatibleWithProcess() const
 {
     if (architecture != static_cast<uint8_t>(hostArchitecture()) || form() != imageFormOfThisRuntime())
+        return false;
+    if (usesThreads() != threadsEnabled())
         return false;
     if (!hasOnlyKnownFeatures(targetFeatures))
         return false;

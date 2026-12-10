@@ -29,6 +29,7 @@
 
 namespace JSC {
 
+// With useJSThreads, the lock of this object guards its storage, and the obsolete ones that iterators still point to.
 template<typename Traits>
 class JSOrderedHashTable : public JSNonFinalObject {
     using Base = JSNonFinalObject;
@@ -63,6 +64,7 @@ public:
         auto scope = DECLARE_THROW_SCOPE(vm);
         Base::finishCreation(vm);
 
+        SharedCellLocker threadLocker { base };
         if (base->m_storage) {
 #if ENABLE(AOT)
             if (Helper::isCompact(*base->m_storage.get())) [[unlikely]] {
@@ -93,6 +95,7 @@ public:
 
     ALWAYS_INLINE bool has(JSGlobalObject* globalObject, JSValue key)
     {
+        SharedCellLocker threadLocker { this };
         if (m_storage) {
 #if ENABLE(AOT)
             if (Helper::isCompact(*m_storage.get())) [[unlikely]]
@@ -106,6 +109,7 @@ public:
 
     ALWAYS_INLINE void add(JSGlobalObject* globalObject, JSValue key, JSValue value = { })
     {
+        CellLocker threadLocker { this };
         VM& vm = getVM(globalObject);
         auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -139,6 +143,7 @@ public:
 
     ALWAYS_INLINE bool remove(JSGlobalObject* globalObject, JSValue key)
     {
+        CellLocker threadLocker { this };
         if (m_storage) {
 #if ENABLE(AOT)
             if (Helper::isCompact(*m_storage.get())) [[unlikely]]
@@ -157,6 +162,7 @@ public:
 
     ALWAYS_INLINE uint32_t size()
     {
+        SharedCellLocker threadLocker { this };
         if (m_storage) {
 #if ENABLE(AOT)
             if (Helper::isCompact(*m_storage.get())) [[unlikely]]
@@ -169,6 +175,7 @@ public:
 
     ALWAYS_INLINE void clear(JSGlobalObject* globalObject)
     {
+        CellLocker threadLocker { this };
         if (m_storage) {
 #if ENABLE(AOT)
             if (Helper::isCompact(*m_storage.get())) [[unlikely]] {
@@ -186,6 +193,10 @@ public:
         auto scope = DECLARE_THROW_SCOPE(vm);
 
         if (m_storage)
+            return;
+
+        CellLocker threadLocker { this };
+        if (threadsEnabled() && m_storage) [[unlikely]]
             return;
 
 #if ENABLE(AOT)
@@ -220,9 +231,18 @@ public:
         return vm.orderedHashTableSentinel();
     }
 
+    // One step of an iteration, from a storage that this table has or has had.
+    template<typename StorageType>
+    ALWAYS_INLINE auto transitAndNext(VM& vm, StorageType& storage, typename Helper::Entry from)
+    {
+        SharedCellLocker threadLocker { this };
+        return Helper::transitAndNext(vm, storage, from);
+    }
+
     ALWAYS_INLINE Storage& storageRef()
     {
         ASSERT(m_storage && !hasCompactStorage());
+        ASSERT(!threadsEnabled() || ThreadLocks::holds(ThreadLocks::wordOf(this)));
         return *uncheckedDowncast<Storage>(m_storage.get());
     }
 
@@ -258,17 +278,20 @@ public:
         }
         return { };
     }
-    ALWAYS_INLINE JSValue get(JSGlobalObject* globalObject, JSValue key)
+    ALWAYS_INLINE JSValue getOrEmpty(JSGlobalObject* globalObject, JSValue key)
     {
+        SharedCellLocker threadLocker { this };
 #if ENABLE(AOT)
-        if (hasCompactStorage()) [[unlikely]] {
-            JSValue result = AOT::CompactStorage::find(globalObject, m_storage.get(), key);
-            return result.isEmpty() ? jsUndefined() : result;
-        }
+        if (hasCompactStorage()) [[unlikely]]
+            return AOT::CompactStorage::find(globalObject, m_storage.get(), key);
 #endif
-        JSValue result = getImpl(globalObject, [&](Storage& storage) ALWAYS_INLINE_LAMBDA {
+        return getImpl(globalObject, [&](Storage& storage) ALWAYS_INLINE_LAMBDA {
             return Helper::find(globalObject, storage, key);
         });
+    }
+    ALWAYS_INLINE JSValue get(JSGlobalObject* globalObject, JSValue key)
+    {
+        JSValue result = getOrEmpty(globalObject, key);
         return result.isEmpty() ? jsUndefined() : result;
     }
     ALWAYS_INLINE JSValue get(JSGlobalObject* globalObject, JSValue key, uint32_t hash)
@@ -290,6 +313,15 @@ public:
         VM& vm = getVM(globalObject);
         auto scope = DECLARE_THROW_SCOPE(vm);
 
+        // Threads that find their keys do not take turns.
+        if (threadsEnabled()) [[unlikely]] {
+            JSValue value = getOrEmpty(globalObject, key);
+            RETURN_IF_EXCEPTION(scope, { });
+            if (value)
+                return value;
+        }
+
+        CellLocker threadLocker { this };
         materializeIfNeeded(globalObject);
         RETURN_IF_EXCEPTION(scope, { });
 

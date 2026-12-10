@@ -159,6 +159,7 @@ class DeferredWorkTimer;
 class PinballCompletion;
 class RegExp;
 class RegExpCache;
+class RetainedStrings;
 class Register;
 #if ENABLE(SAMPLING_PROFILER)
 class SamplingProfiler;
@@ -748,6 +749,8 @@ public:
     void setMightHavePrevalentDomainTaintedCode() { m_mightHavePrevalentDomainTaintedCode = true; }
 
     AtomStringTable* atomStringTable() const { return m_atomStringTable; }
+    // With useJSThreads only.
+    RetainedStrings& retainedStrings() { return *m_retainedStrings; }
     WTF::SymbolRegistry& symbolRegistry() { return m_rootVM->m_symbolRegistry.get(); }
     WTF::SymbolRegistry& privateSymbolRegistry() { return m_rootVM->m_privateSymbolRegistry.get(); }
 
@@ -1534,6 +1537,7 @@ private:
     std::unique_ptr<std::array<AtomStringImpl*, cachedBytecodeTwoCharacterAtomsSize>> m_cachedBytecodeTwoCharacterAtoms;
     std::unique_ptr<std::array<AtomStringImpl*, 1u << cachedBytecodeThreeCharacterAtomsLog2Size>> m_cachedBytecodeThreeCharacterAtoms;
     std::unique_ptr<IntlCache> m_intlCache;
+    std::unique_ptr<RetainedStrings> m_retainedStrings;
     std::unique_ptr<BuiltinExecutables> m_builtinExecutables;
     HashMap<RefPtr<UniquedStringImpl>, RefPtr<WatchpointSet>> m_impurePropertyWatchpointSets;
     std::unique_ptr<TypeProfiler> m_typeProfiler;
