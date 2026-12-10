@@ -33,11 +33,16 @@ ThreadRealmState::ThreadRealmState(JSGlobalObject* globalObject)
     reset(globalObject);
 }
 
+void ThreadRealmState::findRegExpGlobalData(JSGlobalObject* realm)
+{
+    lastRegExpGlobalData = &realm->m_regExpGlobalDataOfThreads.ensure(realm->vm(), realm);
+    realmOfLastRegExpGlobalData = realm;
+}
+
 void ThreadRealmState::reset(JSGlobalObject* globalObject)
 {
     VM& vm = globalObject->vm();
-    regExpGlobalData.cachedResult().record(vm, globalObject, nullptr, jsEmptyString(vm), MatchResult(0, 0), false);
-    regExpGlobalData.setMultiline(false);
+    regExpGlobalDataIn(globalObject).reset(vm, globalObject);
 #if USE(BUN_JSC_ADDITIONS)
     asyncContextData->putInternalField(vm, 0, jsUndefined());
     asyncContextData->putInternalField(vm, 1, jsUndefined());
@@ -47,7 +52,7 @@ void ThreadRealmState::reset(JSGlobalObject* globalObject)
 template<typename Visitor>
 void ThreadRealmState::visitAggregateImpl(Visitor& visitor)
 {
-    regExpGlobalData.visitAggregate(visitor);
+    visitor.appendUnbarriered(realmOfLastRegExpGlobalData);
 #if USE(BUN_JSC_ADDITIONS)
     visitor.appendUnbarriered(asyncContextData);
 #endif
