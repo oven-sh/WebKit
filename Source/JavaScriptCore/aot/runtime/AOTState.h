@@ -290,6 +290,8 @@ struct State {
     // With useJSThreads, each thread but the realm's own runs on a view of the instance. See AOTInstanceViews.h.
     State& home;
     std::atomic<State*> nextView { nullptr };
+    // In the home, under the tables lock. PropertyCaches has them without threads.
+    HashMap<UniquedStringImpl*, JSObject*> preparationsBeforeLookups;
     bool isView() const { return &home != this; }
     ALWAYS_INLINE State& ofCurrentThread()
     {

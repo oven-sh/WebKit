@@ -862,7 +862,7 @@ LLINT_SLOW_PATH_DECL(slow_path_create_lexical_environment)
     ASSERT(initialValue == jsUndefined() || initialValue == jsTDZValue());
     JSScope* newScope = JSLexicalEnvironment::create(vm, globalObject, currentScope, symbolTable, initialValue);
 #if ENABLE(AOT)
-    if (Options::runsCompiledImage())
+    if (Options::runsCompiledImage() && !threadsEnabled())
         AOT::Interpreter::checkSymbolTableOffsets(*symbolTable);
 #endif
     LLINT_RETURN(newScope);
@@ -987,6 +987,8 @@ LLINT_SLOW_PATH_DECL(slow_path_get_by_id_with_this)
     const Identifier& ident = codeBlock->identifier(bytecode.m_property);
     JSValue baseValue = getOperand(callFrame, bytecode.m_base);
     JSValue thisVal = getOperand(callFrame, bytecode.m_thisValue);
+    if (threadsEnabled()) [[unlikely]]
+        LLINT_RETURN(PropertyCacheOfThread::of(vm).get(globalObject, baseValue, thisVal, ident));
     PropertySlot slot(thisVal, PropertySlot::PropertySlot::InternalMethodType::Get);
     JSValue result = baseValue.get(globalObject, ident, slot);
     LLINT_RETURN_PROFILED(result);
@@ -1198,7 +1200,7 @@ static NEVER_INLINE JSValue performLLIntGetByIDWithCompiledCode(BytecodeIndex by
 static JSValue performLLIntGetByID(BytecodeIndex bytecodeIndex, CodeBlock* codeBlock, JSGlobalObject* globalObject, JSValue baseValue, const Identifier& ident, GetByIdModeMetadata& metadata)
 {
     if (threadsEnabled()) [[unlikely]]
-        return PropertyCacheOfThread::of(codeBlock->vmThatRunsIt()).get(globalObject, baseValue, ident, metadata);
+        return PropertyCacheOfThread::of(codeBlock->vmThatRunsIt()).get(globalObject, baseValue, baseValue, ident, &metadata);
 #if ENABLE(AOT)
     if (globalObject->vm().hasCompiledCode()) [[unlikely]]
         return performLLIntGetByIDWithCompiledCode(bytecodeIndex, codeBlock, globalObject, baseValue, ident, metadata);
@@ -1687,6 +1689,8 @@ static ALWAYS_INLINE JSValue getByVal(VM& vm, JSGlobalObject* globalObject, Code
 
     baseValue.requireObjectCoercible(globalObject);
     RETURN_IF_EXCEPTION(scope, JSValue());
+    if (threadsEnabled() && subscript.isSymbol()) [[unlikely]]
+        RELEASE_AND_RETURN(scope, PropertyCacheOfThread::of(vm).get(globalObject, baseValue, baseValue, &asSymbol(subscript)->uid()));
     auto property = subscript.toPropertyKey(globalObject);
     RETURN_IF_EXCEPTION(scope, JSValue());
     scope.release();
@@ -2048,6 +2052,8 @@ LLINT_SLOW_PATH_DECL(slow_path_in_by_id)
     if (!baseValue.isObject())
         LLINT_THROW(createInvalidInParameterError(globalObject, baseValue));
 
+    if (threadsEnabled()) [[unlikely]]
+        LLINT_RETURN(jsBoolean(PropertyCacheOfThread::of(vm).has(globalObject, asObject(baseValue), codeBlock->identifier(bytecode.m_property))));
     LLINT_RETURN(jsBoolean(asObject(baseValue)->hasProperty(globalObject, codeBlock->identifier(bytecode.m_property))));
 }
 

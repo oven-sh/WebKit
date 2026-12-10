@@ -11,6 +11,7 @@
 #include <JavaScriptCore/JSCJSValue.h>
 #include <JavaScriptCore/JSCell.h>
 #include <JavaScriptCore/PropertyName.h>
+#include <JavaScriptCore/ThreadLocks.h>
 #include <array>
 #include <span>
 #include <wtf/IterationStatus.h>
@@ -79,7 +80,8 @@ JSCellButterfly* tryGetCachedOwnKeys(VM&, JSObject*, Filter);
 bool keepsSymbolsInExtraProperties(JSObject*, JSObject*& extraProperties);
 Presence hasOwnProperty(JSObject*, UniquedStringImpl*);
 const CachedPropertyList* tryGetOwnPropertyList(VM&, JSObject* compiledObject, JSObject*& extraProperties);
-Presence hasPropertyOnChain(Structure*, UniquedStringImpl*);
+// What the caller notes on the structure while it keeps the locker is taken back when the chain changes.
+Presence hasPropertyOnChain(Structure*, UniquedStringImpl*, std::optional<SharedStateLocker>&);
 bool ensureExtraPropertiesStructure(VM&, JSObject*);
 JS_EXPORT_PRIVATE bool structureGuaranteesAbsence(Structure*, UniquedStringImpl*);
 JS_EXPORT_PRIVATE bool appendDifferingValues(JSObject*, JSObject*, IdenticalValues, MarkedArgumentBuffer&);

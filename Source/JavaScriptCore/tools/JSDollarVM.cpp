@@ -3528,6 +3528,7 @@ JSC_DEFINE_HOST_FUNCTION(functionTryMarkPristine, (JSGlobalObject* globalObject,
     DollarVMAssertScope assertScope;
     VM& vm = globalObject->vm();
     JSObject* object = callFrame->argument(0).getObject();
+    CellLocker threadLocker { object };
     if (!object || !object->structure()->tryMarkPristine(vm))
         return JSValue::encode(jsBoolean(false));
     object->setStructure(vm, object->structure());

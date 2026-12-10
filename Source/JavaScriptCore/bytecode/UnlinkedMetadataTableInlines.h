@@ -27,6 +27,7 @@
 
 #include "MetadataTable.h"
 #include "Options.h"
+#include "ThreadLocks.h"
 #include "ThreadsEnabled.h"
 #include "UnlinkedMetadataTable.h"
 #include <algorithm>
@@ -208,6 +209,11 @@ ALWAYS_INLINE RefPtr<MetadataTable> UnlinkedMetadataTable::link()
 
     if (!m_hasMetadata)
         return nullptr;
+
+    // The first link replaces the buffer. Others only read it, and it is unlinked only while all threads are stopped.
+    EngineLocker codeLocker { EngineLock::Code };
+    if (m_isLinked)
+        codeLocker.unlockEarly();
 
     unsigned valueProfileSize = m_numValueProfiles * sizeof(EncodedJSValue);
     unsigned totalSize;

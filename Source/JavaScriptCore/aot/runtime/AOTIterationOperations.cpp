@@ -955,6 +955,8 @@ static bool isSteppedByOwnNext(Instance& instance, JSGlobalObject* globalObject,
     JSObject* prototypeAbove = prototype->structure()->storedPrototypeObject();
     if (!prototypeAbove)
         return false;
+    SharedCellLocker prototypeLocker { prototype };
+    SharedCellLocker aboveLocker { prototypeAbove };
     IterationWords& words = instance.iteration;
     if (words.structureOfMatchIteratorPrototype == prototype->structure() && words.structureOfPrototypeAbove == prototypeAbove->structure()) [[likely]]
         return prototype->getDirect(words.placeOfNext) == JSValue(words.nextOfMatchIterator) && prototypeAbove->getDirect(words.placeOfIterator) == JSValue(words.iteratorOfPrototypeAbove);

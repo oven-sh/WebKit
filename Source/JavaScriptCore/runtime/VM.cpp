@@ -1180,6 +1180,41 @@ NativeExecutable* VM::getHostFunction(NativeFunction function, ImplementationVis
 // The entry point that a call from bytecode uses instead of llint_native_call_trampoline in a process without a JIT. See llint/LowLevelInterpreterAOT.asm.
 static void (*thunkBesideCompiledCode(Intrinsic intrinsic))()
 {
+#if !CPU(ARM64E)
+    if (threadsEnabled()) {
+        switch (intrinsic) {
+        case ArrayPushIntrinsic:
+            return LLInt::llint_threads_array_push_thunk;
+        case BoundFunctionCallIntrinsic:
+            return LLInt::llint_threads_bound_function_call_thunk;
+        // The thunks that use nothing which another thread can change.
+        case AbsIntrinsic:
+        case ArrayIsArrayIntrinsic:
+        case CeilIntrinsic:
+        case CharAtIntrinsic:
+        case CharCodeAtIntrinsic:
+        case Clz32Intrinsic:
+        case FloorIntrinsic:
+        case FromCharCodeIntrinsic:
+        case GlobalIsFiniteIntrinsic:
+        case GlobalIsNaNIntrinsic:
+        case IMulIntrinsic:
+        case MaxIntrinsic:
+        case MinIntrinsic:
+        case NumberIsFiniteIntrinsic:
+        case NumberIsIntegerIntrinsic:
+        case NumberIsNaNIntrinsic:
+        case NumberIsSafeIntegerIntrinsic:
+        case RoundIntrinsic:
+        case SqrtIntrinsic:
+        case StringPrototypeIndexOfIntrinsic:
+        case TruncIntrinsic:
+            break;
+        default:
+            return nullptr;
+        }
+    }
+#endif
     switch (intrinsic) {
     case CharCodeAtIntrinsic:
         return llint_aot_char_code_at_thunk;
@@ -1249,7 +1284,7 @@ static void (*thunkBesideCompiledCode(Intrinsic intrinsic))()
 static Ref<NativeJITCode> jitCodeForCallTrampoline(Intrinsic intrinsic)
 {
 #if ENABLE(AOT) && !ENABLE(C_LOOP)
-    if (auto* thunk = Options::runsCompiledImage() && !threadsEnabled() ? thunkBesideCompiledCode(intrinsic) : nullptr)
+    if (auto* thunk = bytecodeStaysInInterpreter() ? thunkBesideCompiledCode(intrinsic) : nullptr)
         return adoptRef(*new NativeJITCode(MacroAssemblerCodeRef<JSEntryPtrTag>::createSelfManagedCodeRef(CodePtr<JSEntryPtrTag>::fromUntaggedPtr(reinterpret_cast<void*>(thunk))), JITType::HostCallThunk, NoIntrinsic));
 #endif
     switch (intrinsic) {
@@ -2097,6 +2132,7 @@ void VM::promiseRejected(JSPromise* promise)
 
 void VM::drainMicrotasks()
 {
+    didSynchronizeWithOtherThreads();
     if (m_drainMicrotaskDelayScopeCount) [[unlikely]]
         return;
 
@@ -2831,6 +2867,8 @@ void VM::invalidateStructureChainIntegrity(StructureChainIntegrityEvent event, J
     if (hasCompiledCode()) {
         if (event == StructureChainIntegrityEvent::Prototype)
             AOT::RuntimeHooks::didSetPrototypeOfPrototype(*this, changed);
+        else if (threadsEnabled() && event == StructureChainIntegrityEvent::Replace) [[unlikely]]
+            AOT::RuntimeHooks::didReplaceMemberOfPrototype(*this, changed, uid);
         else
             AOT::RuntimeHooks::didChangePrototypeChain(*this, changed, uid);
     }

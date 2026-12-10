@@ -32,6 +32,7 @@
 #include "AOTRuntimeRecords.h"
 #include "AOTRuntimeReporter.h"
 #include "AOTSchemaRuntimeOperations.h"
+#include "AOTSharedTables.h"
 #include "AOTSiteAnswersOfGetters.h"
 #include "AOTStaleAnswers.h"
 #include "AOTState.h"
@@ -1153,6 +1154,8 @@ void VMPropertyCaches::didCreateInstance(Instance& instance)
     m_hasInstance = true;
     instance.propertyCaches.hasRunSinceClear = true;
     if (instance.globalObject) {
+        willRelyOnChainObject(m_vm, instance.globalObject->objectPrototype());
+        SharedCellLocker threadLocker { instance.globalObject->objectPrototype() };
         m_filteredObjects.add(instance.globalObject->objectPrototype());
         didChangeObjectPrototype(instance.globalObject->objectPrototype(), nullptr);
     }
@@ -1385,6 +1388,7 @@ void VMPropertyCaches::fileAbsenceFilterForStores(JSGlobalObject* globalObject, 
     if (!identifiers || structure->realm() != globalObject)
         return;
     for (JSObject* holder = object->getPrototypeDirect().getObject(); holder; holder = holder->getPrototypeDirect().getObject()) {
+        SharedCellLocker threadLocker { holder };
         if (!listsOwnNames(globalObject, holder))
             return;
     }
@@ -1393,6 +1397,10 @@ void VMPropertyCaches::fileAbsenceFilterForStores(JSGlobalObject* globalObject, 
     AbsenceFilter filled { structure->id().bits(), m_absenceFilterGenerationForStores, { }, m_changesUnderNamesOnChains, 0 };
     unsigned numberOfObjects = 0;
     for (JSObject* holder = object->getPrototypeDirect().getObject(); holder; holder = holder->getPrototypeDirect().getObject()) {
+        willRelyOnChainObject(m_vm, holder);
+        SharedCellLocker threadLocker { holder };
+        if (threadsEnabled() && (object->structure() != structure || !listsOwnNames(globalObject, holder))) [[unlikely]]
+            return;
         if (++numberOfObjects > maxObjectsAbove || !addOwnNamesThatStopStores(m_vm, *identifiers, holder, listsNamesAbove, filled))
             return;
         m_filteredObjects.add(holder);
@@ -1782,8 +1790,20 @@ JSCell* PropertyCaches::keyForTraps(UniquedStringImpl* uid)
     return key;
 }
 
+JSObject* PropertyCaches::preparationOfAllThreadsUnder(UniquedStringImpl* uid) const
+{
+    TablesReadLocker tablesLocker { m_state };
+    return m_state.home.preparationsBeforeLookups.get(uid);
+}
+
 void PropertyCaches::prepareHoldersBeforeLookupsUnder(Symbol* symbol, JSObject* function)
 {
+    if (threadsEnabled()) [[unlikely]] {
+        m_state.immortalCells->add(symbol);
+        m_state.immortalCells->add(function);
+        TablesLocker tablesLocker { m_state };
+        m_state.home.preparationsBeforeLookups.set(&symbol->uid(), function);
+    }
     Locker locker { m_state.caches->lock() };
     m_preparationsBeforeLookups.set(&symbol->uid(), PreparationBeforeLookups { symbol, function });
     symbol->setPerCellBit(true);
@@ -3238,7 +3258,7 @@ void PropertyCaches::keepIfBelowBuiltinClass(Structure* structure)
     JSGlobalObject* globalObject = m_state.instance.globalObject;
     const BuiltinTable& table = BuiltinTable::singleton();
     BuiltinID prototype = table.at(builtinClass).prototype;
-    JSObject* prototypeOfClass = m_state.builtinCells ? m_state.builtinCells->lockedObjects().get(prototype.index()) : nullptr;
+    JSObject* prototypeOfClass = m_state.builtinCells ? m_state.builtinCells->lockedObject(prototype) : nullptr;
     if (structure->realm() != globalObject || !prototypeOfClass)
         return;
     ChainObjects changeableObjects;
