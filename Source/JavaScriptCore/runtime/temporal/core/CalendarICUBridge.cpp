@@ -29,6 +29,7 @@
 #include "DateConstructor.h"
 #include "ISOArithmetic.h"
 #include "IntlObject.h"
+#include "ThreadsEnabled.h"
 #include <unicode/ucal.h>
 #include <wtf/CheckedArithmetic.h>
 #include <wtf/DateMath.h>
@@ -37,6 +38,7 @@
 #include <wtf/NeverDestroyed.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/ThreadSafeRefCounted.h>
+#include <wtf/ThreadSpecific.h>
 #include <wtf/TinyLRUCache.h>
 #include <wtf/text/MakeString.h>
 #include <wtf/text/icu/UnicodeExtras.h>
@@ -157,12 +159,19 @@ struct CalendarLRUCachePolicy {
 
 static RefPtr<CalendarCacheEntry> calendarCacheEntry(CalendarID calendarId)
 {
+    using Cache = TinyLRUCache<CalendarID, RefPtr<CalendarCacheEntry>, 8, CalendarLRUCachePolicy>;
     static Lock cacheLock;
-    static LazyNeverDestroyed<TinyLRUCache<CalendarID, RefPtr<CalendarCacheEntry>, 8, CalendarLRUCachePolicy>> cache;
+    static LazyNeverDestroyed<Cache> cache;
+    // An entry is used under its lock, so threads that share one take turns.
+    static LazyNeverDestroyed<ThreadSpecific<Cache>> cacheOfThread;
     static std::once_flag onceFlag;
     std::call_once(onceFlag, [] {
         cache.construct();
+        if (threadsEnabled())
+            cacheOfThread.construct();
     });
+    if (threadsEnabled()) [[unlikely]]
+        return cacheOfThread.get()->get(calendarId);
     Locker locker { cacheLock };
     return cache.get().get(calendarId);
 }

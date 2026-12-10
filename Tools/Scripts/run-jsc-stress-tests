@@ -1710,6 +1710,21 @@ def defaultQuickRun
     defaultQuickRunConfig({})
 end
 
+# useJSThreads turns off the JIT tiers, which are what most of the other modes vary.
+def defaultRunThreads
+    if $cloop or not ["x86_64", "arm64"].include?($architecture)
+        skip
+        return
+    end
+
+    run("default")
+    return if $mode == "quick"
+
+    run("no-jit-destroy-vm", "--useJIT=false", "--destroy-vm")
+    run("small-heap", "--gcMaxHeapSize=2000000", "--scribbleFreeCells=true")
+    run("collect-continuously", *COLLECT_CONTINUOUSLY_OPTIONS)
+end
+
 def defaultSpotCheckNoMaximalFlush
     defaultQuickRun
 
