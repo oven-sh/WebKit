@@ -4225,7 +4225,7 @@ private:
     const JSONRanges* m_sourceRanges;
 };
 
-enum WalkerState { StateUnknown, ArrayStartState, ArrayStartVisitMember, ArrayEndVisitMember, 
+enum JSONWalkerState { StateUnknown, ArrayStartState, ArrayStartVisitMember, ArrayEndVisitMember, 
                                  ObjectStartState, ObjectStartVisitMember, ObjectEndVisitMember };
 NEVER_INLINE JSValue Walker::walk(JSValue unfiltered)
 {
@@ -4238,8 +4238,8 @@ NEVER_INLINE JSValue Walker::walk(JSValue unfiltered)
     Vector<const JSONRanges::Entry*, 16> entryStack;
     Vector<unsigned, 16, UnsafeVectorOverflow> arrayLengthStack;
     
-    Vector<WalkerState, 16, UnsafeVectorOverflow> stateStack;
-    WalkerState state = StateUnknown;
+    Vector<JSONWalkerState, 16, UnsafeVectorOverflow> stateStack;
+    JSONWalkerState state = StateUnknown;
     JSValue inValue = unfiltered;
     const JSONRanges::Entry* inValueRange = m_sourceRanges ? &m_sourceRanges->root() : nullptr;
     const JSONRanges::Entry* outValueRange = m_sourceRanges ? &m_sourceRanges->root() : nullptr;
