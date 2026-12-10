@@ -507,7 +507,6 @@ public:
     bool hasUnevaluatedLinkedImporter(ModuleID, std::optional<ModuleID> askingAsHostNamesIt, bool onlyOfProject = false) const;
     bool isRequestedBesideCommonJSModule(ModuleID);
     bool isUnevaluatedESModule(ModuleID);
-    BitVector modulesLoadedWithRunningCommonJSModule();
     Vector<String, 2> importersLoadedWithRunningCommonJSModule(ModuleID);
     bool keepsStatusOfRunBeforeLoadThatRuns(ModuleID) const;
     BitVector modulesThatWerePassedWithoutStatus() const;
@@ -2832,6 +2831,11 @@ private:
     std::optional<ModuleID> evaluatingModuleOrFacade(const EagerLoad&) const;
     bool isBegunForStatement(ModuleID moduleOrFacade) const;
     bool wasRequestedByLoad(EagerLoad&, ModuleID file);
+    struct RequestOfLoad {
+        ModuleID importer;
+        ModuleID file;
+    };
+    Vector<RequestOfLoad> requestsBeforeRunningCommonJSModule(const EagerLoad&);
     void collectOuterRequests(EagerLoad&);
     bool hasSynchronousLoadFetched(ModuleID file);
     bool tryDiscardFailureDuringFetch(ModuleID file);
@@ -3706,6 +3710,7 @@ private:
     BitVector m_modulesOwedToImportersThatRan;
     bool m_isDueModuleBlocked { false };
     std::optional<ModuleID> m_moduleWhoseBodyMockCallRan;
+    std::optional<ModuleID> m_moduleThatRanBeforeMockCall;
     std::optional<ModuleID> m_moduleWithSettledFactory;
     BitVector m_modulesWithNothingOwedBelow;
     Vector<ModuleID, 4> m_mockedModulesPassedOverByWalks;

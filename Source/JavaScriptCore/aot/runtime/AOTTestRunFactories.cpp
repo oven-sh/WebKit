@@ -678,6 +678,7 @@ bool Modules::evaluateLinkedModuleBeforeMock(ModuleID module, bool keepsOriginal
         ModuleStatus current = status(each);
         return current == ModuleStatus::Unlinked || current == ModuleStatus::Linked;
     };
+    m_moduleThatRanBeforeMockCall = isUnevaluated(module) ? std::nullopt : std::optional(module);
     if (data(module).kind == ModuleKind::Data && !data(module).isOfLibrary() && isUnevaluated(module) && !isMocked(module) && !m_modulesWithPendingMock.get(module.index()) && (isFetchedByRunningTestFile(module) || isImportedByGraphUnderEvaluation(module, keepsOriginalIntact) || !importersInLoadsThatWaitForFactories(module).isEmpty())) {
         scope.release();
         evaluateSynchronously(module, SynchronousEvaluationReason::Require);
@@ -685,7 +686,7 @@ bool Modules::evaluateLinkedModuleBeforeMock(ModuleID module, bool keepsOriginal
     }
     if (data(module).kind == ModuleKind::CommonJs && !data(module).isOfLibrary() && isUnevaluated(module) && !isMocked(module) && !m_modulesWithPendingMock.get(module.index())) {
         ModuleID exporting = moduleWithExportsOf(module);
-        if (exporting != module && isUnevaluated(exporting) && modulesLoadedWithRunningCommonJSModule().get(exporting.index())) {
+        if (exporting != module && isUnevaluated(exporting) && isRequestedBesideCommonJSModule(module)) {
             evaluateSynchronously(exporting, SynchronousEvaluationReason::Require);
             // The load throws it.
             if (scope.exception()) [[unlikely]]
@@ -2492,8 +2493,11 @@ bool Modules::isOriginalLoadedBySweep(ModuleID mocked)
 // The loader of `bun test` runs a CommonJS module once it is fetched. What the load has requested by then is loaded as the original.
 bool Modules::isRequestedBesideCommonJSModule(ModuleID module)
 {
+    if (m_moduleThatRanBeforeMockCall == module)
+        return false;
+    ModuleID file = fileOf(module);
     for (EagerLoad* load = m_innermostEagerLoad; load; load = load->outer) {
-        if (isUnevaluatedESModule(load->root) && wasRequestedByLoad(*load, fileOf(module)))
+        if (requestsBeforeRunningCommonJSModule(*load).containsIf([&](const RequestOfLoad& request) { return request.file == file; }))
             return true;
     }
     return false;
@@ -2504,27 +2508,42 @@ bool Modules::isUnevaluatedESModule(ModuleID module)
     return data(module).isESModuleOfProgram() && status(module) < ModuleStatus::Evaluating;
 }
 
-BitVector Modules::modulesLoadedWithRunningCommonJSModule()
+// In the order in which the loader makes them.
+auto Modules::requestsBeforeRunningCommonJSModule(const EagerLoad& load) -> Vector<RequestOfLoad>
 {
-    BitVector modules;
-    for (EagerLoad* load = m_innermostEagerLoad; load; load = load->outer) {
-        if (!isUnevaluatedESModule(load->root) || !evaluatingModuleOrFacade(*load))
+    std::optional<ModuleID> running = evaluatingModuleOrFacade(load);
+    if (!running || !isUnevaluatedESModule(load.root))
+        return { };
+    ModuleID runningFile = fileOf(*running);
+    BitVector seen(m_table.size());
+    seen.quickSet(fileOf(load.root).index());
+    Vector<ModuleID, 16> fetched { load.root };
+    Vector<RequestOfLoad> made;
+    for (size_t index = 0; index < fetched.size() && fetched[index] != runningFile; ++index) {
+        ModuleID importer = fetched[index];
+        if (index && (!isLoadedWithRequests(importer) || (m_mocks && m_mocks->modules.quickGet(importer.index()))))
             continue;
-        modules.merge(staticImportClosure(load->root, MockTraversal::Stop));
-        modules.set(load->root.index());
+        for (const ModuleRequestData& request : m_table.requests(importer)) {
+            if (request.isHoisted || request.isRequire)
+                continue;
+            ModuleID file = fileOf(request.targetModule());
+            made.append({ importer, file });
+            if (!seen.quickSet(file.index()))
+                fetched.append(file);
+        }
     }
-    return modules;
+    return made;
 }
 
 Vector<String, 2> Modules::importersLoadedWithRunningCommonJSModule(ModuleID module)
 {
-    BitVector loaded = modulesLoadedWithRunningCommonJSModule();
-    listImportersAndRequirers();
+    ModuleID file = fileOf(module);
     Vector<String, 2> paths;
-    for (ModuleID each : { module, moduleWithExportsOf(module) }) {
-        for (uint32_t importer : m_importersByStatement[each.index()]) {
-            String path = m_table.hasFilePath(ModuleID(importer)) ? m_table.fullPath(ModuleID(importer)) : String();
-            if (!path.isEmpty() && loaded.get(importer) && status(ModuleID(importer)) < ModuleStatus::Evaluating && !paths.contains(path))
+    for (EagerLoad* load = m_innermostEagerLoad; load; load = load->outer) {
+        for (const RequestOfLoad& request : requestsBeforeRunningCommonJSModule(*load)) {
+            if (request.file != file || !m_table.hasFilePath(request.importer) || status(request.importer) >= ModuleStatus::Evaluating)
+                continue;
+            if (String path = m_table.fullPath(request.importer); !path.isEmpty() && !paths.contains(path))
                 paths.append(path);
         }
     }
