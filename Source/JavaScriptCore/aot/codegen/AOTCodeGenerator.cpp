@@ -3678,7 +3678,11 @@ ALWAYS_INLINE_INTO_OTHER_FILES void CodeGenerator::generateTerminator(BlockID id
         askLimitOfWrittenLoop(context);
     else if (m_rotatingIteration) [[unlikely]]
         generateTerminatorOfRotatingIteration(context);
-    else
+    else if (m_fencesPublication && terminator.isShared() && !effectsOf(context).mayBeRunAgainUnseen()) [[unlikely]] {
+        SetForScope mayPublish(m_mayPublishNewCells, true);
+        m_out.fence();
+        dispatch(context);
+    } else
         dispatch(context);
     if (std::exchange(m_owesFenceBehindStores, false)) [[unlikely]]
         fail(context, InternalErrorKind::MissingFenceAfterLateStores);

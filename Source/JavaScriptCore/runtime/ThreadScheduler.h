@@ -83,6 +83,8 @@ public:
         virtual void didFinishThread(VM&) { }
         // On any thread, for the VM of another. runThread() has to notice even if it is waiting for events.
         JS_EXPORT_PRIVATE virtual void didRequestTermination(VM&);
+        // For a client that calls resumeThread().
+        virtual JSGlobalObject* realmToResumeIn(VM&) { return nullptr; }
     };
 
     explicit ThreadScheduler(VMGroup&);
@@ -93,6 +95,9 @@ public:
 
     uint64_t takeThreadID() { return ++m_lastThreadID; }
     bool tryStart(VM&, JSThread*);
+    // From any thread, for a VM that has been given a task after its JSThread ended. It gets one whose function does nothing.
+    // Each call is followed by one of Client::didFinishThread(), unless the threads are shut down first.
+    JS_EXPORT_PRIVATE void resumeThread(VM&);
 
     // From any thread. The running threads end as soon as they can, and no other starts until they have.
     JS_EXPORT_PRIVATE void terminateThreads();
@@ -119,6 +124,7 @@ public:
 private:
     struct Runner;
     void run(Runner&);
+    void resume(Runner&, VM&);
     void runJob(Runner&, VM&, JSThread*);
     void didFailToRun(Runner&);
     void retire(Runner&);
