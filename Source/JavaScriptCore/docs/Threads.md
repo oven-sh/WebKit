@@ -32,7 +32,7 @@ Every cell has a lock in its header, taken with `CellLocker`.
 Reads of named properties and of elements take no lock. They load the value and then check that the header has not changed and
 is not locked. Replaced storage stays valid until the next collection, which cannot happen in between.
 
-Things that are done once (compiling a function, initializing a lazy property, firing a watchpoint) are done under the group's
+Things that are done once (installing a function's code, initializing a lazy property, firing a watchpoint) are done under the group's
 `EngineLocker`, which follows the same rules. It is never held while JavaScript runs.
 
 ## Elements
@@ -106,6 +106,20 @@ the array is an atomic step. One that reads it sees no such step half done, but 
 end where JavaScript could run: at a callback, an accessor, or the conversion of an object. The functions that take a callback,
 `for`-`of`, and any function on an object that is not an array are the sequences of property accesses that the specification gives.
 Threads that share an array iterator get each index once.
+
+## Code
+
+A function's bytecode is generated once, by the first thread that calls it, under the lock of its `UnlinkedFunctionExecutable`.
+Different functions and scripts are parsed and generated at the same time, and threads link their copies of a function at the
+same time. `EngineLock::Code` is held for the rest: linking and installing the first `CodeBlock`, generating built-ins and direct
+evals, decoding cached bytecode, and any use of the TDZ environments and `Decoder`s, whose references are not counted atomically.
+A function keeps its code for as long as it lives, so no call is ever unlinked.
+
+Variables are read and written without a lock, also those that an `arguments` object is mapped to. A script's or an eval's global
+declarations are checked and made under the global object's lock, as one step.
+
+An error's `stack` is made by the first thread that uses it. If that runs JavaScript (`Error.prepareStackTrace`), other threads that
+use `stack`, `line`, `column` or `sourceURL` wait for it as they do for a module that is being evaluated.
 
 ## Stopping threads
 
