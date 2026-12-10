@@ -911,6 +911,7 @@ public:
             FlowNodeID stored;
             uint32_t call { 0 };
             bool resultIsUsed { false };
+            bool isByDescriptor { false };
         };
         enum class Result : uint8_t { IsOther, IsParameter, IsUnknown };
 
@@ -929,6 +930,7 @@ public:
         FunctionID value;
         bool objectIsPrototype { false };
         bool valueIsPrototype { false };
+        bool isByDescriptor { false };
         PropertyKeyID key;
         FlowNodeID stored;
     };
@@ -1541,6 +1543,7 @@ public:
     void noteKeysBecomeTextsAmongSet(const LinkType&);
     void noteKeysBecomeTextsAmongMany(const LinkType&);
     void noteKeysOfLostLayoutsBecomeTexts();
+    void noteNamespaceKeysAreListed(const LinkType&);
     void noteNameBecomesText(FunctionID function)
     {
         if (m_nameOfFunctionIsTold.at(function.index()) != nothingIsLeftToTell) [[unlikely]]

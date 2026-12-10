@@ -1076,7 +1076,7 @@ bool CompileWorker::walkAndSweep(CodeUnit unit, WalkMode way)
     }
 
     work.setStep("sweep"_s);
-    SweepTotals swept = Sweep(*m_roomsOfSweep).run(SweepInputs { inputs.program, inputs.facts, inputs.plan, m_types, inputs.options.shouldMisfoldBranchInSweep, inputs.options.shouldDropEdgeInSweep }, code);
+    SweepTotals swept = Sweep(*m_roomsOfSweep).run(SweepInputs { inputs.program, inputs.facts, inputs.plan, m_types, inputs.options.shouldMisfoldBranchInSweep, inputs.options.shouldDropEdgeInSweep, inputs.options.checksEffects }, code);
 
     if (inputs.options.verifiesCode) {
         work.setStep("verify"_s);

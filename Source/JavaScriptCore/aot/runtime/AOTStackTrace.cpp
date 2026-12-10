@@ -1578,6 +1578,9 @@ JSCell* appendDirectAsyncCallers(VM& vm, JSCell*, WTF::Vector<StackFrame>& resul
         } else {
             if (!current.promise)
                 return nullptr;
+            // The elements of a combinator share its promise. The caller keeps the list of the promises it has followed.
+            if (current.coroutine->continuation() == SavedFrame::Continuation::CombinatorElement)
+                return current.coroutine;
             uint16_t flags = current.promise->flags();
             bool isAwaitedByCompiledCode = (flags & mask) == isAwaitedWith(InternalMicrotask::CompiledAsyncFunctionResume) || (flags & mask) == isAwaitedWith(InternalMicrotask::CompiledModuleBodyResume);
             if (!isAwaitedByCompiledCode || results.size() >= maxStackSize) {

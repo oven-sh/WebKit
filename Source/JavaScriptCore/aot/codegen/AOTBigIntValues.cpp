@@ -355,6 +355,8 @@ void BigIntValues::findQuotients()
         quotients.clear();
         for (ValueID value : m_code.valuesOf(block)) {
             const Operation& operation = m_code.at(value);
+            if (operation.traits().maySuspend())
+                quotients.clear();
             if ((operation.opcode != Opcode::Div && operation.opcode != Opcode::Mod) || !isArithmetic(operation) || !isLikely(value))
                 continue;
             uint64_t operands = static_cast<uint64_t>(operation.leftOperand().index()) << 32 | operation.rightOperand().index();

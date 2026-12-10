@@ -452,7 +452,12 @@ static NEVER_INLINE JSString* tryJoinFewPrimitives(JSGlobalObject* globalObject,
                 return *kept;
         }
     }
-    JSString* joined = jsNontrivialString(vm, String { text });
+    std::span<Latin1Character> copy;
+    RefPtr<StringImpl> impl = StringImpl::tryCreateUninitialized(text.size(), copy);
+    if (!impl) [[unlikely]]
+        return nullptr;
+    memcpySpan(copy, text);
+    JSString* joined = jsNontrivialString(vm, String { impl.releaseNonNull() });
     if (kept)
         *kept = joined;
     return joined;
@@ -1746,11 +1751,11 @@ static bool isConcatenatedAsElement(VM& vm, JSGlobalObject* globalObject, JSObje
 {
     if (object->type() == ArrayType || object->type() == DerivedArrayType || object->type() == ProxyObjectType)
         return false;
+    DeferTerminationForAWhile deferTermination(vm);
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
     PropertySlot slot(object, PropertySlot::InternalMethodType::VMInquiry, &vm);
     bool isFound = object->getPropertySlot(globalObject, vm.propertyNames->isConcatSpreadableSymbol, slot);
-    scope.assertNoException();
-    return !isFound && !slot.isTaintedByOpaqueObject();
+    return !scope.exception() && !isFound && !slot.isTaintedByOpaqueObject();
 }
 
 static JSArray* tryConcatFast(VM& vm, JSGlobalObject* globalObject, JSArray* first, JSValue argument)
@@ -1830,6 +1835,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArrayConcatGeneric, EncodedJSValue, (Instan
     JSArray* array = cellArgument<JSArray>(cell, Entry::operationAOTArrayConcatGeneric);
     if (JSArray* result = tryConcatFast(vm, globalObject, array, JSValue::decode(argument))) [[likely]]
         OPERATION_RETURN(scope, JSValue::encode(result));
+    OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
     OPERATION_RETURN(scope, JSValue::encode(callMethodInEngine(instance, Builtins::ArrayPrototypeConcat, array, JSValue::decode(argument))));
 }
 

@@ -361,6 +361,7 @@ public:
         return makeInWantedForm(id, operation, wanted);
     }
     bool holdsAnyNaN(ValueID id) const { return m_followsNumbersOutOfBytes && m_valuesHoldingAnyNaN.quickGet(id.index()); }
+    bool mayComeToHoldAnyNaN(ValueID id) const { return m_followsNumbersOutOfBytes && !m_valuesReadForBitsOfNaN.quickGet(id.index()); }
     bool takesUndefinedForNaN(ValueID) const;
     bool takesAnyNaNIntoBytes(const Operation& store, uint32_t operandIndex) const { return !m_followsMarkers && takesAnyNaN(store, operandIndex); }
     Operand getWithAnyNaN(ValueID);
@@ -1548,6 +1549,15 @@ private:
     Operand* m_definitionTaken { nullptr };
     EmittersMade m_emitters;
     unsigned m_initializationDepth { 0 };
+    struct DeclaredAccesses {
+        LocationMasks reads;
+        LocationMasks writes;
+        bool mayCollect;
+        bool mayConvertCells;
+        Machine::HeapSet heapsRead;
+        Machine::HeapSet heapsWritten;
+    };
+    Vector<DeclaredAccesses> m_declaredAccesses;
     bool m_owesFenceBehindStores { false };
     bool m_isPassingHandlerArguments { false };
     bool m_isAheadOfWhatMayThrow { false };

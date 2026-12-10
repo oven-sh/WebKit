@@ -1632,12 +1632,8 @@ FunctionID LinkFlow::PrototypeHelperReader::findFunctionKeptIn(VariableID id) co
     if (variable.owner || !variable.flags.contains(VariableFlags::IsImmutable) || !module.body || module.kind == ModuleKind::RuntimeSource
         || variable.flags.containsAny({ VariableFlags::IsReplaceable, VariableFlags::HoldsMock, VariableFlags::OriginalMayRun, VariableFlags::HoldsInstance }))
         return { };
-    if (std::ranges::contains(module.exports, id, &ModuleExport::variable) || std::ranges::contains(module.syntheticExports, id, &SyntheticExport::variable))
+    if (m_flow.isExportedVariable(id))
         return { };
-    for (const EvalScope& scope : m_program.evalScopes) {
-        if (std::ranges::contains(scope.bindings, id, &EvalBinding::variable))
-            return { };
-    }
     if (variable.initialization == VariableInitialization::Function)
         return variable.function;
     FunctionID kept;
@@ -1683,9 +1679,17 @@ bool LinkFlow::PrototypeHelperReader::isUsedElsewhere(FunctionID surrogate)
     ModuleID module = m_program.at(surrogate).module;
     for (uint32_t other = 0; other < m_program.functions.size(); ++other) {
         FunctionID user(other);
-        if (m_program.at(user).module != module || user == m_id || !m_program.at(user).hasBody())
+        if (user == m_id || !m_program.at(user).hasBody())
             continue;
         const ThinSummary& summary = m_flow.summaries.at(user);
+        if (m_program.at(user).module != module) {
+            bool importsSurrogate = summary.holdsNodesOf(SummaryNode::Kind::Variable) && std::ranges::any_of(summary.nodes, [&](const SummaryNode& node) {
+                return node.kind == SummaryNode::Kind::Variable && node.first < m_program.variables.size() && m_program.variables[node.first].module == module && functionKeptIn(VariableID(node.first)) == surrogate;
+            });
+            if (importsSurrogate)
+                return true;
+            continue;
+        }
         for (uint32_t index = 0; index < summary.nodes.size(); ++index) {
             if (functionNamedBy(user, index) != surrogate)
                 continue;
@@ -2153,7 +2157,7 @@ bool LinkFlow::PrototypeHelperReader::readDefinition(const SummaryChange& change
     if (nameClass == NameClass::Proto || mayBeElementKey(nameClass) || isPrivateNameInLink(m_program, change.key))
         return false;
     if (change.valueInSight == noSummaryNode)
-        return change.descriptorSetsFlagsAlone;
+        return change.descriptorSetsFlagsAlone && isPrototypeProperty && subject.kind == Operand::Kind::Parameter;
     if (isPrototypeProperty)
         return false;
     Step step;
@@ -2161,6 +2165,7 @@ bool LinkFlow::PrototypeHelperReader::readDefinition(const SummaryChange& change
     step.object = subject;
     step.value = value;
     step.key = change.key;
+    step.isByDescriptor = true;
     if (value.isOther())
         step.stored = m_flow.nodeOf(m_id, change.valueInSight);
     add(step);
@@ -2413,6 +2418,7 @@ LinkFlow::HelperProgress LinkFlow::visitPrototypeHelper(const HelperEntered& hel
             taken.value = functionOf(step.value);
             taken.valueIsPrototype = step.value.kind == Operand::Kind::PrototypeOfParameter;
             taken.key = step.key;
+            taken.isByDescriptor = step.isByDescriptor;
             taken.stored = step.value.kind == Operand::Kind::Parameter ? helperEntered.arguments[step.value.parameter] : step.stored;
             if (step.kind == PrototypeHelper::Step::Kind::AsksOwnName && step.stored)
                 watch(step.stored);
@@ -2594,6 +2600,8 @@ bool LinkFlow::takePrototypeHelperStep(const PrototypeHelperStep& step)
     case PrototypeHelper::Step::Kind::StoresName: {
         if (step.valueIsPrototype && !classOfValue)
             return false;
+        if (step.isByDescriptor && step.objectIsPrototype && nameClassOf(step.key) != NameClass::Constructor)
+            storedOnPrototypeOf(child, step.key, false, true, true);
         uint64_t place = static_cast<uint64_t>(child.index()) << 32 | step.key.bits();
         uint64_t stored = static_cast<uint64_t>(step.valueIsPrototype) << 33 | static_cast<uint64_t>(step.objectIsPrototype) << 32 | (step.valueIsPrototype ? classOfValue.index() : step.stored.index());
         if (!m_namesStoredByHelpers.add({ place, stored }).isNewEntry)

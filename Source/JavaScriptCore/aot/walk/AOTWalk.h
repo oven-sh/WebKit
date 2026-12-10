@@ -1781,6 +1781,11 @@ public:
         uint32_t place { 0 };
     };
     PlaceTakenByEndOfBlock& placeTakenByEndOfBlockAskedLast() { return m_frames.last().placeTakenByEndOfBlockAskedLast; }
+    struct StretchOfArmsAsked {
+        uint32_t begin { 0 };
+        uint32_t end { 0 };
+    };
+    StretchOfArmsAsked& stretchOfArmsAskedLast() { return m_frames.last().stretchOfArmsAskedLast; }
     void recordSpeculation() { ++m_speculationCount; }
     bool isInTrialVisit() const { return !m_trialVisits.isEmpty(); }
     bool isInTrialVisitOfCurrentFrame() const { return !m_trialVisits.isEmpty() && m_trialVisits.last().frameIndex == m_frames.size() - 1; }
@@ -3001,6 +3006,7 @@ private:
         uint32_t numberOfStretchesBeingWalked { 0 };
         uint32_t currentBlockEndCount { 0 };
         PlaceTakenByEndOfBlock placeTakenByEndOfBlockAskedLast;
+        StretchOfArmsAsked stretchOfArmsAskedLast;
         bool hasHandler { false };
         bool handlerOnlyClosesIterations { false };
         BlockID handlerOfCodeBelow;
@@ -4131,6 +4137,9 @@ private:
     HashMap<LoopSummaryKey, std::shared_ptr<const LoopSummary>, DefaultHash<LoopSummaryKey>, PairHashTraits<WTF::UnsignedWithZeroKeyHashTraits<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>>> m_readerLoopSummaries;
     std::pair<uint32_t, BlockID> m_loopRestartingOuterIteration { };
     bool m_innerLoopHasEffects { false };
+    bool m_otherCopyOfInnerLoopHasEffects { false };
+    std::pair<uint32_t, BlockID> m_loopBuiltInFirstCopyAlone { };
+    bool isBuiltInFirstCopyAlone(BlockID inputHead) const { return m_loopBuiltInFirstCopyAlone.second && m_loopBuiltInFirstCopyAlone == std::pair { static_cast<uint32_t>(m_frames.size() - 1), inputHead }; }
     bool restartsOuterIteration(BlockID inputHead) const { return m_loopRestartingOuterIteration.second && m_loopRestartingOuterIteration == std::pair { static_cast<uint32_t>(m_frames.size() - 1), inputHead }; }
     bool mayRestartOuterIteration(BlockID inputHead);
     LoopSummaryKey loopKeyAcrossCopies(size_t frameIndex, BlockID inputHead);
@@ -4469,6 +4478,7 @@ private:
     bool m_genericVersionWouldSpeculate { false };
     struct ReportOfTypedBuild {
         Effects effects { Effects::none() };
+        Effects effectsOfFirstCopy { Effects::none() };
         bool genericVersionSpeculates { false };
         bool startOfOtherCopyIsRare { true };
     };
@@ -5653,6 +5663,7 @@ Reference buildStoreIntoFieldOfHeir(Walker&, Reference name, Reference stored, L
 void nameFieldInEffectsOfAccessToHeir(const Program&, Opcode, PropertyKeyID, Effects&);
 TypeID numbersExpectedOfFieldOfHeir(Walker&, LayoutID heir, uint32_t field);
 bool readOffConstructorFunctionAwaitsGuard(Walker&, const BodyValue& read, TypeID typeOfObject);
+bool readsMethodOffPrototypeForCallAlone(Walker&, const BodyValue& readOfMethod);
 bool findsMethodReadOffPrototypeOfClass(Walker&, const BodyValue& readOfPrototype, TypeID typeOfFunctionObject, bool& guardsHold, bool& needsNoGuards);
 bool canGuardMethodOffPrototype(Walker&, const BodyValue& readOfPrototype);
 bool findParentNamedByClassRecordForTypedAccess(const Walker&, LayoutID classLayout, LayoutID& parent);
@@ -5720,6 +5731,7 @@ Reference buildReadThatTestsShapeAndSlot(Walker&, const BodyValue& read, Referen
 Reference buildReadThatTestsShapeAndCell(Walker&, const BodyValue& read, Reference object, TypeID guessed);
 bool markOfCellAnswersForRead(Walker&, const BodyValue& read, TypeID typeOfObject);
 ValueID findFirstFill(TypeArena&, const BodyIndex&, BlockID);
+ValueID findReadBeforeStores(const BodyIndex&, BlockID inputHead, VariableID);
 bool isConstantOfFile(const Program&, const Plan&, const Code&, ValueID object);
 struct FilledSlot {
     FieldReference place;
@@ -5868,6 +5880,7 @@ bool shouldOpenGuess(const Walker&, Reference value, TypeID expected, bool isDec
 void openGuess(Walker&, Reference value, TypeID expected, BlockID inputBlock, uint32_t begin, uint32_t end, TypeID expectedNext = { });
 uint32_t limitOfStretchOfArms(Walker&, const BodyBlock&);
 bool mayBeInStretchOfArms(const BodyIndex&, const BodyValue&);
+bool mayAllBeInStretchOfArms(Walker&, uint32_t begin, uint32_t end);
 bool isSmallLeaf(const Walker&, FunctionID callee, size_t numberOfArguments);
 uint32_t findArmStretchEnd(Walker&, const BodyValue& call, uint32_t begin, uint32_t limit, Reference told, const ScopedLambda<bool(const BodyValue&)>& mayTake);
 
