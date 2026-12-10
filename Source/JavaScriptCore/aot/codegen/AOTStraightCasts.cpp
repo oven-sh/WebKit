@@ -115,7 +115,9 @@ void StraightEmitter::generateCast(const BodyValue& value)
     }
     if (value.opcode() == Opcode::Convert) {
         DeclaredType declared = value.as<Opcode::Convert>().declared();
-        if (declared.has(PositionFlags::IsInt32Promise) || (declared.has(PositionFlags::IsClaim) && !m_index.isUnused(value.id()))) {
+        // Only a walk judges a promise, which needs no code. The body that resumes a generator is one more copy of a body that is walked.
+        bool needsJudgment = declared.has(PositionFlags::IsInt32Promise) && !isResumeBody(m_inputs, m_unit);
+        if (needsJudgment || (declared.has(PositionFlags::IsClaim) && !m_index.isUnused(value.id()))) {
             fail(value);
             return;
         }
