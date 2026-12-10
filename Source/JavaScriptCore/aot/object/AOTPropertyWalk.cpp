@@ -957,7 +957,7 @@ JSValue getDirect(VM& vm, const JSObject* object, PropertyName name, unsigned* a
         return { };
     Object& typed = *uncheckedDowncast<Object>(const_cast<JSObject*>(object));
     JSValue value = typed.getDirectFromNativeCode(vm, name, attributesOrNull);
-    if (value || !vm.aotState().someTextKnowsPrivateNames || !name.isPrivateName()) [[likely]]
+    if (value || !vm.rootVM().aotState().someTextKnowsPrivateNames || !name.isPrivateName()) [[likely]]
         return value;
     UniquedStringImpl* declaredName = ClassToken::declaredNameUnder(vm, typed, name.uid());
     return declaredName ? typed.getDirectFromNativeCode(vm, declaredName, attributesOrNull) : JSValue();
@@ -1063,7 +1063,7 @@ void putDirect(VM& vm, JSObject* object, PropertyName name, JSValue value, unsig
     ASSERT(isCompiledObject(object));
     Object& typed = *uncheckedDowncast<Object>(object);
     UniquedStringImpl* uid = name.uid();
-    if (vm.aotState().someTextKnowsPrivateNames && name.isPrivateName() && !typed.getDirectFromNativeCode(vm, name, nullptr)) [[unlikely]] {
+    if (vm.rootVM().aotState().someTextKnowsPrivateNames && name.isPrivateName() && !typed.getDirectFromNativeCode(vm, name, nullptr)) [[unlikely]] {
         if (UniquedStringImpl* declaredName = ClassToken::declaredNameUnder(vm, typed, uid))
             uid = declaredName;
     }

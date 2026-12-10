@@ -1796,7 +1796,14 @@ JSValue ProgramStatics::readVariable(Instance& instance, SlotData slot)
         JSCell* closure = closures.closure(vm, *function);
         // Another thread may have stored into the variable since.
         if (!threadsEnabled()) [[likely]]
-            write(instance, slot, closure);
+            if (threadsEnabled()) [[unlikely]] {
+            // The program may be assigning to the variable.
+            RELEASE_ASSERT(slot.representation() == SlotRepresentation::JSValue);
+            WTF::atomicCompareExchangeStrong(&statics.at<EncodedJSValue>(offset), JSValue::encode(JSValue()), JSValue::encode(closure));
+            statics.didStoreRootInStatics(offset);
+            return closure;
+        }
+        write(instance, slot, closure);
         return closure;
     }
     return { };

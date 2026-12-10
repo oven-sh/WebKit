@@ -21,9 +21,11 @@
 #include "AOTOperationArguments.h"
 #include "AOTOperationData.h"
 #include "AOTOperationScope.h"
+#include "AOTProgramStatics.h"
 #include "AOTProgramStrings.h"
 #include "AOTProgramTables.h"
 #include "AOTRuntimeTable.h"
+#include "AOTSharedTables.h"
 #include "AOTSlimClosure.h"
 #include "AOTState.h"
 #include "AOTUnwinding.h"
@@ -329,6 +331,14 @@ JSC_DEFINE_JIT_OPERATION(operationAOTNewTemplateObject, JSCell*, (Instance* inst
     cooked->putDirect(vm, vm.propertyNames->raw, raw, PropertyAttribute::ReadOnly | PropertyAttribute::DontEnum | PropertyAttribute::DontDelete);
     objectConstructorFreeze(globalObject, cooked);
     RELEASE_ASSERT(cooked->getDirect(firstOutOfLineOffset) == raw);
+    TablesLocker tablesLocker { vm };
+    if (threadsEnabled()) [[unlikely]] {
+        ProgramStatics& statics = *instance->state->statics;
+        if (JSCell* madeByOtherThread = statics.at<JSCell*>(offsetOfCell))
+            OPERATION_RETURN(scope, madeByOtherThread);
+        publicationFence();
+        statics.setCell(offsetOfCell, cooked);
+    }
     instance->state->modules->didMakeTemplateObject(ModuleID(module), offsetOfCell);
     OPERATION_RETURN(scope, cooked);
 }
