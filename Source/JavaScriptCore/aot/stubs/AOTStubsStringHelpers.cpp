@@ -205,6 +205,8 @@ void searchForAtom(StubAssembler& jit, const AtomSearch& search, JumpList& isFou
     jit.load16(Address(element, JSCell::typeInfoTypeOffset()), typeAndFlags);
     jit.or32(TrustedImm32(flagInTypeAndFlags), typeAndFlags);
     Jump cellDoesNotSay = jit.branch32(CCallHelpers::NotEqual, typeAndFlags, TrustedImm32(typeAndFlagsOfAtom));
+    if (jit.options().usesThreads)
+        jit.loadFence();
     isFound.append(jit.branchPtr(CCallHelpers::Equal, Address(element, JSString::offsetOfValue()), search.atom));
     isNoCell.link(&jit);
     Label passOver = jit.label();

@@ -132,8 +132,8 @@ static ALWAYS_INLINE CharacterType* appendFlatString(CharacterType* destination,
 template<typename CharacterType>
 static NEVER_INLINE CharacterType* appendRope(CharacterType* destination, const CharacterType* endOfRoom, JSString* rope)
 {
-    if (JSString* second = rope->isNonSubstringRope() && !thirdPartOf(rope) ? secondPartOf(rope) : nullptr) {
-        const StringImpl* firstImpl = firstPartOf(rope)->tryGetValueImpl();
+    if (auto [first, second, third] = rope->isNonSubstringRope() ? partsOf(rope) : JSRopeString::Fibers { }; second && !third) {
+        const StringImpl* firstImpl = first->tryGetValueImpl();
         const StringImpl* secondImpl = second->tryGetValueImpl();
         constexpr bool takes16Bit = !std::is_same_v<CharacterType, Latin1Character>;
         if (firstImpl && secondImpl && (takes16Bit || (firstImpl->is8Bit() && secondImpl->is8Bit())))
@@ -356,8 +356,8 @@ static NEVER_INLINE JSString* tryJoinFewPrimitives(JSGlobalObject* globalObject,
         unsigned ropeLength = rope->length();
         if (!rope->is8Bit() || end > limit || ropeLength > static_cast<size_t>(limit - end))
             return false;
-        if (JSString* second = rope->isNonSubstringRope() && !thirdPartOf(rope) ? secondPartOf(rope) : nullptr) {
-            const StringImpl* firstImpl = firstPartOf(rope)->tryGetValueImpl();
+        if (auto [first, second, third] = rope->isNonSubstringRope() ? partsOf(rope) : JSRopeString::Fibers { }; second && !third) {
+            const StringImpl* firstImpl = first->tryGetValueImpl();
             const StringImpl* secondImpl = second->tryGetValueImpl();
             if (firstImpl && secondImpl && firstImpl->is8Bit() && secondImpl->is8Bit()) {
                 hasRopePairs = true;

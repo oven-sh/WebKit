@@ -67,3 +67,12 @@ inParallel(threads, thread => {
 const long = "ab".repeat(1 << 18) + "!" + "cd".repeat(1 << 18);
 for (const index of inParallel(threads, () => long.indexOf("!c")))
     shouldBe(index, 1 << 19);
+
+// Threads that share an iterator get each character once.
+{
+    const characters = Array.from({ length: 20000 }, (_, i) => String.fromCodePoint(i & 1 ? 0x100 + i : 0x10000 + i));
+    const iterator = characters.reduce((text, character) => text + character)[Symbol.iterator]();
+    const seen = inParallel(threads, () => [...iterator]).flat();
+    shouldBe(seen.length, characters.length);
+    shouldBe(new Set(seen).size, characters.length);
+}

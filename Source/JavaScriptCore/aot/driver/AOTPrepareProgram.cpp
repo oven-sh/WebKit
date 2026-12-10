@@ -142,6 +142,9 @@ static bool planPreparedProgram(PreparedProgram& prepared, BuildContext& build)
         [&] {
             StubOptions options = StubOptions::from(build.recordedOptions(), program, facts.hasOneInstance(), facts.matchesRegExps(), facts.mayReadLegacyRegExpStatics(), AOT::hasFlag(build.options().testing, Wire::TestingSwitch::CheckProofsAtRunTime), AOT::hasFlag(build.options().testing, Wire::TestingSwitch::CheckWalkAtRunTime));
             leaveOutCallsOfBuiltinsThatProgramCannotHold(options, program, facts);
+            options.sharesPromises = facts.sharing().ofKind(Typed::SharedKind::Promise) != Typed::Sharing::Confined;
+            options.sharesAsyncGenerators = facts.sharing().ofKind(Typed::SharedKind::AsyncGenerator) != Typed::Sharing::Confined;
+            options.sharesGenerators = facts.sharing().ofKind(Typed::SharedKind::Generator) != Typed::Sharing::Confined;
             options.sharesArrays = facts.sharing().ofKind(Typed::SharedKind::Array) == Typed::Sharing::Shared;
             options.sharesCollections = facts.sharing().ofKind(Typed::SharedKind::Collection) == Typed::Sharing::Shared;
             options.sharesObjects = facts.sharing().hasThreads();

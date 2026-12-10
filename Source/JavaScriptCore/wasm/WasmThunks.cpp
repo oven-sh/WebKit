@@ -241,7 +241,8 @@ MacroAssemblerCodeRef<JITThunkPtrTag> callPolymorphicCalleeGenerator(const Abstr
 }
 #endif
 
-void emitPollSlowPath(CCallHelpers& jit)
+// Returns, or else falls through as if a thunk that throws the termination had been called.
+static void emitHandleTraps(CCallHelpers& jit)
 {
     RegisterSet registers = RegisterSet::allRegisters();
     registers.exclude(RegisterSet::stackRegisters());
@@ -283,16 +284,23 @@ void emitPollSlowPath(CCallHelpers& jit)
     jit.ret();
 
     isTerminated.link(&jit);
-    jit.loadPtr(CCallHelpers::Address(GPRInfo::callFrameRegister, CallFrame::callerFrameOffset()), GPRInfo::callFrameRegister);
+    jit.emitFunctionEpilogue();
     jit.move(CCallHelpers::TrustedImm32(static_cast<uint32_t>(ExceptionType::Termination)), GPRInfo::argumentGPR1);
+}
+
+void emitPollSlowPath(CCallHelpers& jit)
+{
+    emitHandleTraps(jit);
+    jit.preserveReturnAddressAfterCall(GPRInfo::argumentGPR2);
     emitThrowExceptionFromWasm(jit);
 }
 
-MacroAssemblerCodeRef<JITThunkPtrTag> pollThunkGenerator(const AbstractLocker&)
+MacroAssemblerCodeRef<JITThunkPtrTag> pollThunkGenerator(const AbstractLocker& locker)
 {
     CCallHelpers jit;
     JIT_COMMENT(jit, "pollThunkGenerator");
-    emitPollSlowPath(jit);
+    emitHandleTraps(jit);
+    jit.jumpThunk(CodeLocationLabel<JITThunkPtrTag> { Thunks::singleton().stub(locker, throwExceptionFromOMGThunkGenerator).code() });
     LinkBuffer linkBuffer(jit, GLOBAL_THUNK_ID, LinkBuffer::Profile::WasmThunk);
     return FINALIZE_WASM_CODE(linkBuffer, JITThunkPtrTag, "poll"_s, "Poll from Wasm");
 }

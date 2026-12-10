@@ -964,6 +964,8 @@ inline bool Operation::isUnconditionalJump() const
 
 struct ProcedureTraits {
     bool savesFrameOnSuspend { false };
+    // Then it finds another Instance in its register, and nothing that came of the old one may be used.
+    bool mayResumeOnOtherThread { false };
     bool hasHandlers { false };
     bool rejectsOnThrow { false };
     bool savesRegistersOfCallers { false };
