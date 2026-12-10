@@ -23,6 +23,7 @@
 #include "Heap.h"
 
 #include "JSCJSValueInlines.h"
+#include "RetainedStrings.h"
 #include "VMGroup.h"
 
 #include "AOTRemovableFeature.h"
@@ -2557,6 +2558,7 @@ void Heap::runCollectionEpilogueOfOwnThread()
     {
         SweepingScope sweepingScope(*this);
         sweepEagerlyInEpilogue();
+        vm().retainedStrings().releaseUnused();
     }
     if (m_lastCollectionScope)
         m_sweeper->startSweeping(*this);
@@ -3443,6 +3445,10 @@ Vector<std::unique_ptr<MarkingConstraint>> Heap::createCoreConstraints()
 
                 SetRootMarkReasonScope rootScope(visitor, RootMarkReason::ConservativeScan);
                 visitor.append(conservativeRoots);
+                if (threadsEnabled()) [[unlikely]] {
+                    for (const JSString* string : m_stringsFoundOnStack)
+                        visitor.appendUnbarriered(RetainedStrings::formerSubstringBase(*this, string));
+                }
                 if (auto* verifierVisitor = m_collector->m_verifierSlotVisitor.get()) [[unlikely]] {
                     Locker locker { verifierLock };
                     SetRootMarkReasonScope rootScope(*verifierVisitor, RootMarkReason::ConservativeScan);
