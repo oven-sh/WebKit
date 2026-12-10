@@ -523,6 +523,7 @@ aot/walk/AOTWalkResolvedCalls.cpp
 aot/walk/AOTWalkResultsInParts.cpp
 aot/walk/AOTWalkScalarReplacement.cpp
 aot/walk/AOTWalkScalarizedResults.cpp
+aot/walk/AOTWalkSharing.cpp
 aot/walk/AOTWalkSlicesInSight.cpp
 aot/walk/AOTWalkSortKeys.cpp
 aot/walk/AOTWalkStableBindings.cpp

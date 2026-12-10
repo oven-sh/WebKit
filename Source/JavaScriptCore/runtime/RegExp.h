@@ -359,6 +359,8 @@ private:
         ThreadSafeLazyUniquePtr<const WTF::BitSet<256>> firstCharacterBitmap;
         // By VMGroupMember::index(). Changed under the cell lock.
         WriteBarrier<JSCellButterfly> copiesOfThreads;
+        // Keeps this off the cache line of the first copy's ovector, which is allocated just before.
+        [[maybe_unused]] std::array<uint8_t, 48> padding;
     };
     ConcurrentData& ensureConcurrentData();
 

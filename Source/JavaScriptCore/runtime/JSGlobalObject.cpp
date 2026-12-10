@@ -3555,6 +3555,7 @@ void JSGlobalObject::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     thisObject->m_typedArrayProto.visit(visitor);
     thisObject->m_typedArraySuperConstructor.visit(visitor);
     thisObject->m_regExpGlobalData.visitAggregate(visitor);
+    thisObject->m_regExpGlobalDataOfThreads.visitAggregate(visitor);
     for (auto& structure : thisObject->m_threadClassStructures)
         visitor.append(structure);
 
@@ -4414,6 +4415,12 @@ void JSGlobalObject::setWrapperMap(std::unique_ptr<WrapperMap>&& map)
     m_wrapperMap = WTF::move(map);
 }
 #endif
+
+RegExpGlobalData& JSGlobalObject::regExpGlobalDataOfCurrentThread()
+{
+    ThreadRealmState* state = threadRealmStateSlow();
+    return state ? state->regExpGlobalDataIn(this) : m_regExpGlobalData;
+}
 
 ThreadRealmState* JSGlobalObject::threadRealmStateSlow() const
 {

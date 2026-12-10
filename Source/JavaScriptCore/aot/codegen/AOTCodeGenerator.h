@@ -544,6 +544,7 @@ public:
 
     bool isInitializingCell() const { return m_initializationDepth; }
     bool& owesFenceBehindStores() { return m_owesFenceBehindStores; }
+    const bool& mayPublishNewCells() const LIFETIME_BOUND { return m_mayPublishNewCells; }
 
 private:
     struct EmittersMade {
@@ -1452,6 +1453,8 @@ private:
     const bool m_checksEffects;
     const uint32_t m_understatedEffects;
     bool m_watchesOperations { false };
+    bool m_fencesPublication { false };
+    bool m_mayPublishNewCells { false };
     bool m_notesForms { false };
     bool m_keepsValuesInHeapFrame { false };
     ValueID m_conversionLeftToConcatenation;
