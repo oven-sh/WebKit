@@ -174,8 +174,13 @@ String ImageText::createStringOfCodedText(ImageStringWord word) const
 {
     DecodedTexts& decoded = *m_decodedTexts;
     Locker locker { decoded.lock };
-    if (decoded.recentTexts.isEmpty())
+    if (decoded.recentTexts.isEmpty()) {
+        if (!decoded.recentTexts.tryReserveCapacity(DecodedTexts::numberOfRecentTexts)) [[unlikely]] {
+            Vector<uint8_t, 64> text = CodedTexts(m_codedTexts, m_numberOfCodedTexts).at(word.number());
+            return String(byteCast<Latin1Character>(text.span()));
+        }
         decoded.recentTexts.fill(DecodedTexts::RecentText { }, DecodedTexts::numberOfRecentTexts);
+    }
     DecodedTexts::RecentText& recent = decoded.recentTexts[word.number() % DecodedTexts::numberOfRecentTexts];
     if (recent.numberPlusOne != word.number() + 1) {
         Vector<uint8_t, 64> text = CodedTexts(m_codedTexts, m_numberOfCodedTexts).at(word.number());
