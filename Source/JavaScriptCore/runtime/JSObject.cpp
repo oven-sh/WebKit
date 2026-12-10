@@ -950,7 +950,7 @@ bool JSObject::definePropertyOnReceiver(JSGlobalObject* globalObject, PropertyNa
     scope.release();
 
     if (slot.isTaintedByOpaqueObject() || receiver->methodTable()->defineOwnProperty != JSObject::defineOwnProperty) {
-        if (mightBeSpecialProperty(vm, receiver->type(), propertyName.uid()))
+        if (mightBeSpecialProperty(vm, receiver->type(), propertyName.uid()) || isRestrictedToThread(receiver))
             return definePropertyOnReceiverSlow(globalObject, propertyName, value, originalReceiver, receiver, slot.isStrictMode());
     }
 

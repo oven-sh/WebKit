@@ -4,9 +4,9 @@ load("./resources/harness.js", "caller relative");
 // Arguments and results are the same objects on both sides.
 {
     const a = {}, b = [];
-    const result = new Thread(function (...args) {
+    const result = new Thread(function () {
         "use strict";
-        return { self: this, args };
+        return { self: this, args: [...arguments] };
     }, a, b, undefined).join();
     shouldBe(result.self, undefined);
     shouldBe(result.args.length, 3);

@@ -28,6 +28,7 @@
 #include "JSGlobalObject.h"
 #include "JSSet.h"
 #include "SetPrototype.h"
+#include "ThreadRestriction.h"
 
 namespace JSC {
 
@@ -44,6 +45,9 @@ ALWAYS_INLINE bool setPrimordialWatchpointIsValid(VM& vm, JSSet* object)
 
     if (!object->hasCustomProperties())
         return true;
+
+    if (isRestrictedToThread(object))
+        return false;
 
     return object->getDirectOffset(vm, vm.propertyNames->has) == invalidOffset && object->getDirectOffset(vm, vm.propertyNames->keys) == invalidOffset;
 }

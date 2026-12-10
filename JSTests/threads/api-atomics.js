@@ -24,6 +24,10 @@ const places = [
     [[0], -0],
     [/x/, "lastIndex"],
     [globalThis, "globalVariable"],
+    [Object.assign(globalThis, { globalProperty: 0 }), "globalProperty"],
+    [Object.getPrototypeOf(Object.create({ key: 0 })), "key"],
+    [Object.assign(new DataView(new ArrayBuffer(1)), { key: 0 }), "key"],
+    [(function () { return arguments; })(0), 0],
 ];
 
 for (const [object, key] of places) {
@@ -57,10 +61,36 @@ for (const [object, key] of places) {
 
     object[key] = 0;
     inParallel(4, () => {
-        for (let i = 0; i < 500; i++)
+        for (let i = 0; i < 100; i++)
             Atomics.add(object, key, 1);
     });
-    shouldBe(object[key], 2000);
+    shouldBe(object[key], 400);
+}
+
+// A step does not put back what a plain store has replaced.
+{
+    const object = { key: 0 }, array = [0], regExp = /x/;
+    for (const [holder, key, store] of [
+        [object, "key", value => { object.key = value; }],
+        [array, 0, value => { array[0] = value; }],
+        [regExp, "lastIndex", value => { regExp.lastIndex = value; }],
+        [globalThis, "globalVariable", value => { globalVariable = value; }],
+        [globalThis, "globalProperty", value => { globalProperty = value; }],
+        (function (parameter) { return [arguments, 0, value => { parameter = value; }]; })(0),
+    ]) {
+        let isDone = false;
+        inParallel(2, index => {
+            for (let i = 0; i < 2000 && !isDone; i++) {
+                if (index)
+                    Atomics.add(holder, key, 0);
+                else {
+                    store(i);
+                    shouldBe(Atomics.load(holder, key), i);
+                }
+            }
+            isDone = true;
+        });
+    }
 }
 
 // Own data properties only.

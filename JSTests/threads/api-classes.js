@@ -59,6 +59,18 @@ for (const error of [new ConcurrentAccessError("m", { cause: 1 }), ConcurrentAcc
     const other = createGlobalObject();
     assert(other.Thread !== Thread);
     const lock = new other.Lock;
-    const thread = new other.Thread(() => Lock.prototype.hold.call(lock, () => Thread.current));
+    const thread = new other.Thread(() => Lock.prototype.hold.call(lock, () => other.Thread.current));
     shouldBe(Thread.prototype.join.call(thread), thread);
+
+    // Its Thread.current is never an object of this realm.
+    const currentInOther = () => {
+        const { current } = other.Thread;
+        fullGC();
+        shouldBe(other.Thread.current, current);
+        assert(current instanceof other.Thread && Thread.current instanceof Thread);
+        shouldBe(current.id, Thread.current.id);
+        return current;
+    };
+    for (const current of [currentInOther(), new Thread(currentInOther).join(), new Thread(currentInOther).join()])
+        shouldThrow(() => current.join(), other.Error);
 }

@@ -1330,7 +1330,7 @@ JSObject* objectConstructorSeal(JSGlobalObject* globalObject, JSObject* object)
     AOT::ClassPrototype::ensureMembers(object);
 #endif
 
-    if ((is<JSFinalObject>(*object) || isJSArray(object)) && !object->structure()->hasImmutableProperties()) {
+    if ((is<JSFinalObject>(*object) || isJSArray(object)) && !object->structure()->hasImmutableProperties() && !isRestrictedToThread(object)) {
         object->seal(vm);
         return object;
     }
@@ -1381,7 +1381,7 @@ JSObject* objectConstructorFreeze(JSGlobalObject* globalObject, JSObject* object
 #endif
 
     // Where dense arrays stay dense, an array is frozen in place below (tryFreezeArrayInPlace()), or by the generic steps.
-    if ((is<JSFinalObject>(*object) || (isJSArray(object) && vm.arrayStoragePolicy() != ArrayStoragePolicy::KeepsDenseArraysDense)) && !object->structure()->hasImmutableProperties()) {
+    if ((is<JSFinalObject>(*object) || (isJSArray(object) && vm.arrayStoragePolicy() != ArrayStoragePolicy::KeepsDenseArraysDense)) && !object->structure()->hasImmutableProperties() && !isRestrictedToThread(object)) {
         object->freeze(vm);
         return object;
     }
@@ -1454,7 +1454,7 @@ JSC_DEFINE_HOST_FUNCTION(objectConstructorIsSealed, (JSGlobalObject* globalObjec
     SharedCellLocker threadLocker { object };
 
     // Quick check for final objects and arrays.
-    if ((is<JSFinalObject>(*object) || isJSArray(object)) && !object->structure()->hasImmutableProperties())
+    if ((is<JSFinalObject>(*object) || isJSArray(object)) && !object->structure()->hasImmutableProperties() && !isRestrictedToThread(object))
         return JSValue::encode(jsBoolean(object->isSealed(vm)));
     // It has only elements and a length, and all of them are frozen.
     if (object->hasFrozenElementsInPlace())
@@ -1483,7 +1483,7 @@ JSC_DEFINE_HOST_FUNCTION(objectConstructorIsFrozen, (JSGlobalObject* globalObjec
     SharedCellLocker threadLocker { object };
 
     // Quick check for final objects and arrays.
-    if ((is<JSFinalObject>(*object) || isJSArray(object)) && !object->structure()->hasImmutableProperties())
+    if ((is<JSFinalObject>(*object) || isJSArray(object)) && !object->structure()->hasImmutableProperties() && !isRestrictedToThread(object))
         return JSValue::encode(jsBoolean(object->isFrozen(vm)));
     // It has only elements and a length, and all of them are frozen.
     if (object->hasFrozenElementsInPlace())

@@ -104,6 +104,22 @@ asyncTest(async () => {
     new Thread(() => { Promise.reject(error); }).join();
     shouldBe(unhandled, 1);
 
+    // Once join() has returned the promise, it is like that of any other call.
+    const nextTask = () => new Promise(resolve => setTimeout(resolve));
+    for (const fail of [async () => { throw error; }, async () => { await nextTask(); throw error; }, () => Promise.reject(error)]) {
+        for (const [expected, use] of [
+            [1, thread => { thread.join(); thread.join(); }],
+            [0, thread => shouldReject(thread.join(), RangeError)],
+            [0, thread => { thread.join(); return shouldReject(thread.asyncJoin(), RangeError); }],
+            [0, thread => { const promise = thread.asyncJoin(); thread.join(); return shouldReject(promise, RangeError); }],
+        ]) {
+            unhandled = 0;
+            await use(new Thread(fail));
+            await nextTask();
+            shouldBe(unhandled, expected);
+        }
+    }
+
     // The function's promise outlives its thread and is settled by a third one.
     const deferred = Promise.withResolvers();
     const migrant = new Thread(async () => { await deferred.promise; return Thread.current; });

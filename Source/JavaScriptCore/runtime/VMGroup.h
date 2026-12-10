@@ -35,7 +35,7 @@ public:
     // Dense. The root VM has zero.
     unsigned index() const { return m_index; }
 
-    // Thread.current. The root VM makes its own at the first use.
+    // Null in the root VM, and between two threads.
     JSThread* thread { nullptr };
     // Null in the root VM.
     std::unique_ptr<ThreadRealmState> realmState;
