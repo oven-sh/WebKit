@@ -325,6 +325,8 @@ public:
     // dequeue claims it separately.
     void bindToCurrentThread();
     static Worker& current();
+    // What `new Thread` starts is no Worker.
+    static bool currentIsMain() { return *currentWorker() && current().isMain(); }
 
 private:
     static ThreadSpecific<Worker*>& currentWorker();
@@ -1574,7 +1576,7 @@ private:
         // is possible the main thread terminates the process while a worker is writing its
         // bytecode cache, which results in intermittent test failures. As $.agent.start is only
         // a rarely used testing facility, we simply do not cache bytecode on these threads.
-        , m_cacheEnabled(Worker::current().isMain() && !!Options::diskCachePath())
+        , m_cacheEnabled(Worker::currentIsMain() && !!Options::diskCachePath())
     {
     }
 
