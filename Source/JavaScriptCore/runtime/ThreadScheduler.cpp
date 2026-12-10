@@ -103,8 +103,10 @@ void ThreadScheduler::Client::runThread(VM& vm, JSGlobalObject*, const ScopedLam
     }
 
     // Its watchdog has fired, which stands for that of the whole VM.
-    if ((vm.hasPendingTermination() || vm.executionForbidden()) && !vm.groupMember()->isTerminated.load())
+    if ((vm.hasPendingTermination() || vm.executionForbidden()) && !vm.groupMember()->isTerminated.load()) {
         vm.rootVM().notifyNeedTermination();
+        didRequestTermination(vm.rootVM());
+    }
 }
 
 void ThreadScheduler::Client::didRequestTermination(VM& vm)
@@ -149,9 +151,13 @@ bool ThreadScheduler::tryStart(VM& vm, JSThread* thread)
                 return false;
             auto runner = makeUnique<Runner>();
             auto entry = [this, runner = runner.get()] {
+                bool didRun = false;
                 m_client->runNativeThread([&] {
+                    didRun = true;
                     run(*runner);
                 });
+                if (!didRun)
+                    didFailToRun(*runner);
             };
             size_t stackSize = roundUpToMultipleOf<64 * KB>(Options::maxPerThreadStackUsage() + 1 * MB);
             runner->nativeThread = Thread::tryCreate("JS Thread"_s, WTF::move(entry), ThreadType::JavaScript, Thread::defaultQOS, Thread::defaultSchedulingPolicy, StackAllocationSpecification::RequestSize(stackSize));
@@ -249,19 +255,43 @@ NEVER_INLINE void ThreadScheduler::runJob(Runner& runner, VM& vm, JSThread* thre
     {
         Locker locker { m_lock };
         wasTerminated = isTerminating();
-        runner.job = nullptr;
         if (wasTerminated) {
             member.isTerminated.store(true);
             vm.setExecutionForbidden();
-            ++m_numberOfRetiredRunners;
-            m_isTerminating.store(m_isShuttingDown || hasRunnerWithJob());
-        } else
+            retire(runner);
+        } else {
+            runner.job = nullptr;
             m_idleRunners.append(&runner);
+        }
     }
-    thread->didFinish(wasTerminated);
+    thread->didFinish(wasTerminated ? JSThread::Ending::Terminated : JSThread::Ending::Completed);
     member.thread = nullptr;
-    m_client->didFinishThread(vm);
+    didFinishJob(vm);
+}
 
+void ThreadScheduler::didFailToRun(Runner& runner)
+{
+    {
+        Locker locker { m_lock };
+        // First, because nothing but being the job keeps it alive.
+        runner.job->didFinish(JSThread::Ending::NeverStarted);
+        retire(runner);
+        ++m_numberOfRunnersReadyForDestruction;
+    }
+    didFinishJob(m_group.rootVM());
+}
+
+void ThreadScheduler::retire(Runner& runner)
+{
+    runner.job = nullptr;
+    ++m_numberOfRetiredRunners;
+    if (!m_isShuttingDown && !hasRunnerWithJob())
+        m_isTerminating.store(false);
+}
+
+void ThreadScheduler::didFinishJob(VM& vm)
+{
+    m_client->didFinishThread(vm);
     Locker locker { m_lock };
     if (!--m_numberOfRunningThreads) {
         m_waitersForAllThreads.wake();

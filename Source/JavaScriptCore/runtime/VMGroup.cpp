@@ -94,6 +94,7 @@ void VMGroup::willStartFirstThread()
 {
     ASSERT(s_currentVM == &m_rootVM);
     m_rootVM.createCellsThatThreadsShare();
+    m_sharedAtomStringTable->willBeUsedInParallel();
     m_hasThreads = true;
 }
 

@@ -242,6 +242,8 @@ public:
     Identifier toIdentifier(JSGlobalObject*) const;
     GCOwnedDataScope<AtomStringImpl*> toAtomString(JSGlobalObject*) const;
     GCOwnedDataScope<AtomStringImpl*> toExistingAtomString(JSGlobalObject*) const;
+    // Without useJSThreads it is always this one.
+    inline JSString* toStringThatHoldsAtom(JSGlobalObject*);
 
     GCOwnedDataScope<StringView> view(JSGlobalObject*) const;
     GCOwnedDataScope<StringView> tryGetView() const;
@@ -1126,6 +1128,17 @@ inline JSString* jsString(VM& vm, StringImpl& s)
             return vm.smallStrings.singleCharacterString(c);
     }
     return JSString::create(vm, Ref { s });
+}
+
+inline JSString* JSString::toStringThatHoldsAtom(JSGlobalObject* globalObject)
+{
+    VM& vm = getVM(globalObject);
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    auto atom = toAtomString(globalObject);
+    RETURN_IF_EXCEPTION(scope, nullptr);
+    if (threadsEnabled() && getValueImpl() != atom.data) [[unlikely]]
+        return jsString(vm, *atom.data);
+    return this;
 }
 
 inline JSString* jsString(VM& vm, const String& s)
