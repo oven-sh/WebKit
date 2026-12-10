@@ -91,6 +91,12 @@ void generateShiftArrayStart(StubAssembler& jit)
     jit.load32(Address(array, JSCell::structureIDOffset()), word);
     isLeftToOperation.append(jit.branch32(CCallHelpers::NotEqual, word, Address(instanceGPR, offsetOfStructures)));
     isLeftToOperation.append(branchIfBarrierIsNeeded(jit, array, word));
+    // JSObject::willMoveElements(), as other threads may get to see the array later.
+    if (jit.options().usesThreads) {
+        jit.load8(Address(array, JSCell::typeInfoFlagsOffset()), word);
+        jit.or32(TrustedImm32(TypeInfoPerCellBit), word);
+        jit.store8(word, Address(array, JSCell::typeInfoFlagsOffset()));
+    }
     jit.load32(Address(instanceGPR, offsetOfStructures + sizeof(uint32_t)), word);
     jit.store32(word, Address(array, JSCell::structureIDOffset()));
     jit.loadPtr(Address(array, JSObject::butterflyOffset()), butterfly);

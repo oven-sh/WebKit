@@ -354,8 +354,6 @@ static void generateFindLength(StubAssembler& jit)
     JumpList failed;
     failed.append(jit.branchIfNotCell(base));
     Jump isNoArray = jit.branchIfNotType(base, JSTypeRange { ArrayType, DerivedArrayType });
-    // An array has the flag if it is restricted to a thread.
-    failed.append(jit.branchTest8(CCallHelpers::NonZero, Address(base, JSCell::typeInfoFlagsOffset()), TrustedImm32(OverridesGetPrototype)));
     loadLength(jit, base, returnLength, failed);
 
     isNoArray.link(&jit);
@@ -416,9 +414,12 @@ bool needsUnsharedOperand(StubKey key, const StubOptions& options)
     };
     static constexpr std::array ofCollections {
         AppendMembers, AppendValuesOfMap, MapGet, FindKeyInMap, FindCharactersInMap, MapHas, MapSet, SetAdd, MapDelete, SetDelete, WeakMapSet,
-        WeakSetAdd, WeakMapGet, WeakMapHas, WeakSetHas, MapNextFrontEnd, SetNextFrontEnd, NextSetElement,
+        WeakSetAdd, WeakMapGet, WeakMapHas, WeakSetHas, MapNextFrontEnd, SetNextFrontEnd, NextSetElement, GetSizeOfTable, ReadSizeOfTableAtSite,
     };
+    static constexpr std::array ofBoxedCalls { CallMethodOfBuiltinClass, TryCallMethodOfBuiltinClass, CallMethodOfBuiltinClassByValue, CallMethodThatMayBeUnread };
     StubFamily family = key.family();
+    if (std::ranges::contains(ofBoxedCalls, family) && receiverMayBeShared(static_cast<BoxedCallForm>(key.form()), options))
+        return true;
     if ((family == CallWithArray || family == ConstructWithArray) && (key.form() & formBitOfSharedList))
         return false;
     bool iteratesCollection = family == NewIterator && key != newIterator(IteratedClass::Array);
