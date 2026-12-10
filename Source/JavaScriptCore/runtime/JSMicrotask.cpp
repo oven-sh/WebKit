@@ -1162,6 +1162,7 @@ static void runPromiseFinallyReactionJob(JSGlobalObject* jobGlobalObject, VM& vm
 
 static void runAsyncModuleExecutionDone(JSGlobalObject*, VM&, InternalMicrotask, uint8_t payload, JSValue, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache*)
 {
+    ModuleLocker moduleLocker;
     auto* module = uncheckedDowncast<CyclicModuleRecord>(argument2);
     JSGlobalObject* globalObject = nullptr;
 #if ENABLE(AOT)
@@ -1173,6 +1174,8 @@ static void runAsyncModuleExecutionDone(JSGlobalObject*, VM&, InternalMicrotask,
     JSValue value = argument1;
     auto status = static_cast<JSPromise::Status>(payload);
 
+    if (threadsEnabled() && tryPostponeEndOfAsyncEvaluation(globalObject->vm(), module, payload, value)) [[unlikely]]
+        return;
     if (status == JSPromise::Status::Fulfilled) {
         module->asyncExecutionFulfilled(globalObject);
         return;
@@ -1204,6 +1207,9 @@ void asyncModuleResolveEvaluation(JSGlobalObject* globalObject, VM& vm, ThrowSco
 
 static void asyncModuleExecutionResume(JSGlobalObject* globalObject, VM& vm, JSModuleRecord* module, JSValue resolution, JSPromise::Status status)
 {
+    ModuleLocker moduleLocker;
+    ModuleClaim claim;
+    claim.take(vm, module);
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     JSValue resumeMode = jsNumber(status == JSPromise::Status::Fulfilled
@@ -1216,6 +1222,7 @@ static void asyncModuleExecutionResume(JSGlobalObject* globalObject, VM& vm, JSM
 
 static void runModuleRegistryFetchSettled(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache*)
 {
+    ModuleLocker moduleLocker;
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     // argument0 = pre-created modulePromise
@@ -1272,6 +1279,7 @@ static void runModuleRegistryFetchSettled(JSGlobalObject* globalObject, VM& vm, 
 
 static void runModuleRegistryModuleSettled(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache*)
 {
+    ModuleLocker moduleLocker;
     // argument0 = pre-created modulePromise
     // argument1 = resolution (AbstractModuleRecord*) or rejection (error)
     // argument2 = ModuleRegistryEntry*
@@ -1302,7 +1310,7 @@ static void runModuleRegistryModuleSettled(JSGlobalObject* globalObject, VM& vm,
     }
 #endif
     if (status == JSPromise::Status::Fulfilled) {
-        auto* moduleRecord = downcast<AbstractModuleRecord>(argument1);
+        auto* moduleRecord = entry->recordOfOtherThreadOr(downcast<AbstractModuleRecord>(argument1));
         entry->fetchComplete(globalObject, moduleRecord);
         modulePromise->fulfill(vm, moduleRecord);
     } else {
@@ -1314,6 +1322,7 @@ static void runModuleRegistryModuleSettled(JSGlobalObject* globalObject, VM& vm,
 
 static void runModuleGraphLoadingError(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache*)
 {
+    ModuleLocker moduleLocker;
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     // argument0 = unused (jsUndefined)
@@ -1339,6 +1348,7 @@ static void runModuleGraphLoadingError(JSGlobalObject* globalObject, VM& vm, Int
 
 static void runModuleLoadStep(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache*)
 {
+    ModuleLocker moduleLocker;
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     // argument0 = pre-created loadPromise
@@ -1435,7 +1445,7 @@ static void runModuleLoadStep(JSGlobalObject* globalObject, VM& vm, InternalMicr
             // setEntryRecord logic
             auto* entry = context->entry();
             if (auto* cyclic = dynamicDowncast<CyclicModuleRecord>(module); cyclic && cyclic->status() != CyclicModuleRecord::Status::Unlinked && !(cyclic->status() == CyclicModuleRecord::Status::New && vm.hasCompiledCode())) {
-                ASSERT(cyclic->status() != CyclicModuleRecord::Status::Linking);
+                ASSERT(cyclic->status() != CyclicModuleRecord::Status::Linking || threadsEnabled());
                 loadPromise->fulfill(vm, entry->record());
             } else {
                 entry->setRecord(vm, module);
@@ -1476,6 +1486,7 @@ static void runModuleLoadStep(JSGlobalObject* globalObject, VM& vm, InternalMicr
 
 static void runModuleLoadTopSettled(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache*)
 {
+    ModuleLocker moduleLocker;
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     // loadModule first overload: fetch promise settled
@@ -1580,6 +1591,7 @@ static void runModuleLoadTopSettled(JSGlobalObject* globalObject, VM& vm, Intern
 
 static void runModuleLoadTopRejected(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache*)
 {
+    ModuleLocker moduleLocker;
     // loadModule first overload: onLoadRejected
     // argument0 = pre-created resultPromise
     // argument1 = resolution or error
@@ -1621,6 +1633,7 @@ static void runModuleLoadSpecifierTransform(JSGlobalObject*, VM& vm, InternalMic
 
 static void runModuleLoadCombinedLoadSettled(JSGlobalObject*, VM& vm, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache*)
 {
+    ModuleLocker moduleLocker;
     // Combined promise: load side settled
     // argument0 = combinedPromise
     // argument1 = resolution or error
@@ -1657,6 +1670,7 @@ static void runModuleLoadCombinedLoadSettled(JSGlobalObject*, VM& vm, InternalMi
 
 static void runModuleLoadCombinedStateSettled(JSGlobalObject*, VM& vm, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache*)
 {
+    ModuleLocker moduleLocker;
     // Combined promise: state side settled
     // argument0 = combinedPromise
     // argument1 = resolution or error
@@ -1691,6 +1705,7 @@ static void runModuleLoadCombinedStateSettled(JSGlobalObject*, VM& vm, InternalM
 
 static void runModuleLoadLinkEvaluateSettled(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache*)
 {
+    ModuleLocker moduleLocker;
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     // loadModule second overload: onFulfilled
@@ -1748,6 +1763,7 @@ static void runModuleLoadReturnRecord(JSGlobalObject*, VM& vm, InternalMicrotask
 
 static void runModuleLoadStoreError(JSGlobalObject* globalObject, VM&, InternalMicrotask, uint8_t payload, JSValue, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache*)
 {
+    ModuleLocker moduleLocker;
     // loadModule second overload: fire-and-forget error categorization
     // argument0 = unused
     // argument1 = resolution or error
@@ -1793,6 +1809,7 @@ static void resolveDeferredImportNamespace(JSGlobalObject* globalObject, VM& vm,
 
 static void dynamicImportLoadSettled(JSGlobalObject* globalObject, VM& vm, JSValue argument0, JSValue argument1, JSValue argument2, uint8_t payload, bool deferred)
 {
+    ModuleLocker moduleLocker;
     // https://tc39.es/ecma262/#sec-ContinueDynamicImport
     // https://tc39.es/proposal-defer-import-eval/#sec-ContinueDynamicImport (deferred)
     // Step-4 rejectedClosure or Step-6 linkAndEvaluateClosure
@@ -1901,6 +1918,7 @@ static void dynamicImportLoadSettled(JSGlobalObject* globalObject, VM& vm, JSVal
 
 static void runDynamicImportDeferDependencySettled(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache*)
 {
+    ModuleLocker moduleLocker;
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     // SafePerformPromiseAll AND-join for the deferred-phase ContinueDynamicImport.
@@ -1927,6 +1945,7 @@ static void runDynamicImportDeferDependencySettled(JSGlobalObject* globalObject,
 
 static void runDynamicImportEvaluateSettled(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue, MicrotaskCallCache*)
 {
+    ModuleLocker moduleLocker;
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     // https://tc39.es/ecma262/#sec-ContinueDynamicImport

@@ -32,6 +32,7 @@ bool checkThreadMayBlock(JSGlobalObject* globalObject, ASCIILiteral functionName
 JSThread::JSThread(VM& vm, Structure* structure, uint64_t id)
     : Base(vm, structure)
     , m_id(id)
+    , m_moduleClaim(id ? ModuleClaim::innermost(vm) : nullptr)
 {
 }
 
@@ -163,6 +164,7 @@ JSValue JSThread::join(JSGlobalObject* globalObject)
     if (waiter) {
         checkThreadMayBlock(globalObject, "Thread.prototype.join"_s);
         RETURN_IF_EXCEPTION(scope, { });
+        ModuleClaim::JoinScope joinScope { vm, *this };
         waiter->sleep();
         RETURN_IF_EXCEPTION(scope, { });
     }

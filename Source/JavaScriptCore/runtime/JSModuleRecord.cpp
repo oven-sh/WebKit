@@ -161,6 +161,9 @@ JSValue JSModuleRecord::readFunctionDeclarationSlot(VM& vm, JSModuleEnvironment*
     JSValue value = environment->variableAt(offset).get();
     if (value) [[likely]]
         return value;
+    EngineLocker codeLocker { EngineLock::Code };
+    if (threadsEnabled() && environment->variableAt(offset).get()) [[unlikely]]
+        return environment->variableAt(offset).get();
     auto* uninstantiated = m_uninstantiatedFunctionDeclarations.get();
     if (!uninstantiated)
         return { };
@@ -210,6 +213,7 @@ JSValue JSModuleRecord::readFunctionDeclarationSlot(VM& vm, JSModuleEnvironment*
             watchpointSet = iter->value.watchpointSet();
         }
     }
+    publicationFence();
     symbolTablePutTouchWatchpointSet(vm, environment, unlinkedExecutable->name(), function, &environment->variableAt(offset), watchpointSet);
 
     // An empty slot is one that was never stored to, so each declaration gets here at most once.
@@ -230,6 +234,7 @@ bool JSModuleRecord::isTopLevelExecutionFinished() const
 
 void JSModuleRecord::didFinishWithExecutable(VM& vm)
 {
+    EngineLocker codeLocker { EngineLock::Code };
     ModuleProgramExecutable* executable = m_moduleProgramExecutable.get();
     if (!executable)
         return;
@@ -352,6 +357,7 @@ void JSModuleRecord::execute(JSGlobalObject* globalObject, JSPromise* capability
 
 const Vector<Identifier>& JSModuleRecord::importSlotNames()
 {
+    EngineLocker codeLocker { EngineLock::Code };
 #if USE(BUN_JSC_ADDITIONS)
     ASSERT(!isPrelinked());
 #endif
@@ -370,6 +376,7 @@ const Vector<Identifier>& JSModuleRecord::importSlotNames()
 
 unsigned JSModuleRecord::importSlotCount()
 {
+    EngineLocker codeLocker { EngineLock::Code };
 #if USE(BUN_JSC_ADDITIONS)
     if (isPrelinked())
         return prelinkedModule().importCount;
@@ -408,6 +415,7 @@ void JSModuleRecord::forEachImportSlot(const Functor& functor)
 
 unsigned JSModuleRecord::importSlotIndex(UniquedStringImpl* localName)
 {
+    EngineLocker codeLocker { EngineLock::Code };
 #if USE(BUN_JSC_ADDITIONS)
     if (isPrelinked()) {
         auto imports = prelinkedGraph()->imports(prelinkedModule());
@@ -424,6 +432,7 @@ unsigned JSModuleRecord::importSlotIndex(UniquedStringImpl* localName)
 
 auto JSModuleRecord::resolveImportWithSlot(JSGlobalObject* globalObject, const Identifier& localName, unsigned& importSlot) -> Resolution
 {
+    EngineLocker codeLocker { EngineLock::Code };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -450,6 +459,7 @@ auto JSModuleRecord::resolveImportWithSlot(JSGlobalObject* globalObject, const I
 
 JSModuleEnvironment* JSModuleRecord::fillImportSlot(JSGlobalObject* globalObject, unsigned index)
 {
+    EngineLocker codeLocker { EngineLock::Code };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -589,6 +599,7 @@ static bool hasSameObservableSource(const SourceCode& a, const SourceCode& b)
 
 ModuleProgramExecutable* JSModuleRecord::getOrMakeExecutable(JSGlobalObject* globalObject)
 {
+    EngineLocker codeLocker { EngineLock::Code };
     ModuleProgramExecutable* executable = m_moduleProgramExecutable.get();
     if (executable)
         return executable;

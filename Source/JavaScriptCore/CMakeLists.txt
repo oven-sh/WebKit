@@ -1673,6 +1673,7 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     runtime/ModuleProgramExecutable.h
     runtime/ModuleProgramExecutableInlines.h
     runtime/ModuleRegistryEntry.h
+    runtime/ModuleThreads.h
     runtime/NarrowingNumberPredictionFuzzerAgent.h
     runtime/NativeCallee.h
     runtime/NativeCalleeRegistry.h

@@ -108,6 +108,7 @@ static bool validatePrelinkedResolution(JSGlobalObject* globalObject, PrelinkedM
 
 void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, RefPtr<ScriptFetcher> scriptFetcher)
 {
+    EngineLocker codeLocker { EngineLock::Code };
     // InitializeEnvironment
     // https://tc39.es/ecma262/#sec-source-text-module-record-initialize-environment
 
@@ -579,11 +580,19 @@ void CyclicModuleRecord::setEvaluationError(VM& vm, JSValue error)
 
 void CyclicModuleRecord::link(JSGlobalObject* globalObject, RefPtr<ScriptFetcher> scriptFetcher)
 {
+    ModuleLocker moduleLocker;
     // Link()
     // https://tc39.es/ecma262/#sec-moduledeclarationlinking
 
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
+
+    // Linking can call getters, and a second walk must not meet records that are half linked.
+    std::optional<ModuleClaim> claim;
+    if (threadsEnabled() && (status() == Status::Unlinked || status() == Status::Linking)) [[unlikely]] {
+        claim.emplace(vm, vm.group());
+        RETURN_IF_EXCEPTION(scope, void());
+    }
 
     // 1. Assert: module.[[Status]] is one of UNLINKED, LINKED, EVALUATING-ASYNC, or EVALUATED.
 #if USE(BUN_JSC_ADDITIONS)
@@ -636,6 +645,18 @@ JSPromise* CyclicModuleRecord::evaluate(JSGlobalObject* globalObject)
 
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
+
+    ModuleLocker moduleLocker;
+    if (threadsEnabled()) [[unlikely]] {
+        waitForEvaluationByOtherThreads(vm, this);
+        RETURN_IF_EXCEPTION(scope, nullptr);
+        if (isCyclicAcrossThreads(vm, m_cycleRoot ? m_cycleRoot.get() : this))
+            RELEASE_AND_RETURN(scope, JSPromise::resolvedPromise(globalObject, jsUndefined()));
+    }
+    auto didEvaluate = makeScopeExit([&] {
+        if (threadsEnabled()) [[unlikely]]
+            resumePostponedEndsOfAsyncEvaluation(vm);
+    });
 
     // 1. Assert: This call to Evaluate is not happening at the same time as another call to Evaluate within the surrounding agent.
     // FIXME: is this needed?
@@ -980,8 +1001,16 @@ void CyclicModuleRecord::asyncExecutionFulfilled(JSGlobalObject* globalObject)
     noteGatheredParents();
 #endif
     // 12. For each Cyclic Module Record m of sortedExecList, do
+    // Their importers have been gathered, so another thread must not become one, and waits instead.
+    FixedVector<ModuleClaim> claims(threadsEnabled() ? execList.size() : 0);
+    for (size_t index = claims.size(); index--;)
+        claims[index].take(vm, execList[index]);
     for (size_t index = 0; index < execList.size(); ++index) {
         CyclicModuleRecord* m = execList[index];
+        auto releaseClaim = makeScopeExit([&] {
+            if (index < claims.size())
+                claims[index].release();
+        });
         // 12.a. If m.[[Status]] is EVALUATED, then
         if (m->status() == CyclicModuleRecord::Status::Evaluated) {
             // 12.a.i. Assert: m.[[EvaluationError]] is not EMPTY.
