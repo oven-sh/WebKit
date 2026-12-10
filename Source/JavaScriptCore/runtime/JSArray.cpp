@@ -1185,6 +1185,8 @@ bool JSArray::fastSplice(JSGlobalObject* globalObject, uint64_t length, uint64_t
 
 JSString* JSArray::fastToString(JSGlobalObject* globalObject)
 {
+    // As in the call of toString() that this stands for. Otherwise each call to JavaScript takes the locks of all outer arrays again.
+    SuspendLocksScope suspendLocks;
     SharedCellLocker threadLocker { this };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);

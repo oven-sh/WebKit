@@ -694,6 +694,8 @@ void VMGroup::resumeAfterPause(bool endsCollection)
     Members withNewGarbage;
     if (endsCollection)
         didFinishCollection(withNewGarbage);
+    // Null while the root VM is being made.
+    AtomStringTable* sharedAtomStringTable = m_sharedAtomStringTable;
     s_stoppedGroup = nullptr;
     resumeThreads(m_stoppedByCollector, wantedForCollection, endsCollection ? GiveTurn::Yes : GiveTurn::No);
     if (!endsCollection)
@@ -706,11 +708,12 @@ void VMGroup::resumeAfterPause(bool endsCollection)
     }
     if (!withNewGarbage.isEmpty())
         m_scheduler->didLeaveGarbage();
+    if (sharedAtomStringTable)
+        sharedAtomStringTable->removeUnusedSharedAtoms(m_rootVM.heap.lastCollectionScope() == CollectionScope::Full);
 }
 
 void VMGroup::didFinishCollection(Members& withNewGarbage)
 {
-    bool wasFull = m_rootVM.heap.lastCollectionScope() == CollectionScope::Full;
     AtomStringTable* ownAtomStringTable = Thread::currentSingleton().setCurrentAtomStringTable(m_rootVM.atomStringTable());
     size_t allocatingThreads = 0;
     for (VMGroupMember* member : m_members) {
@@ -747,7 +750,6 @@ void VMGroup::didFinishCollection(Members& withNewGarbage)
             withNewGarbage.append(member);
     }
     m_rootVM.heap.m_stringsFoundOnStack.clear();
-    m_rootVM.atomStringTable()->removeUnusedSharedAtoms(wasFull);
     Thread::currentSingleton().setCurrentAtomStringTable(ownAtomStringTable);
 
     updateBytesAllowedPerCycle(allocatingThreads);

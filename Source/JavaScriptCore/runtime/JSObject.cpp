@@ -3541,6 +3541,8 @@ bool JSObject::preventExtensions(JSObject* object, JSGlobalObject* globalObject)
 
 bool JSObject::isExtensible(JSObject* obj, JSGlobalObject*)
 {
+    // moveFrozenElementsToSparseMap() goes by way of an extensible structure.
+    SharedCellLocker threadLocker { obj };
     return obj->isStructureExtensible();
 }
 
