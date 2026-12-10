@@ -12,7 +12,7 @@ export function adopt(value, onAsyncDispose)
         $throwTypeError("AsyncDisposableStack.prototype.adopt requires that onAsyncDispose argument be a callable");
 
     var closure = () => onAsyncDispose.$call(undefined, value);
-    $addDisposableResource(USES_THREADS ? this : $getAsyncDisposableStackInternalField(this, $asyncDisposableStackFieldCapability), undefined, /* isAsync */ true, closure);
+    $addDisposableResource($getAsyncDisposableStackInternalField(this, $asyncDisposableStackFieldCapability), undefined, /* isAsync */ true, closure);
 
     return value;
 }
@@ -31,7 +31,7 @@ export function deferMethod(onAsyncDispose)
     if (!$isCallable(onAsyncDispose))
         $throwTypeError("AsyncDisposableStack.prototype.defer requires that onAsyncDispose argument be a callable");
 
-    $addDisposableResource(USES_THREADS ? this : $getAsyncDisposableStackInternalField(this, $asyncDisposableStackFieldCapability), undefined, /* isAsync */ true, onAsyncDispose);
+    $addDisposableResource($getAsyncDisposableStackInternalField(this, $asyncDisposableStackFieldCapability), undefined, /* isAsync */ true, onAsyncDispose);
 
     return undefined;
 }
@@ -47,7 +47,7 @@ export function disposeAsync()
         return promise;
     }
 
-    if (USES_THREADS ? !$tryClaimDisposableStack(this) : $getAsyncDisposableStackInternalField(this, $asyncDisposableStackFieldState) === $AsyncDisposableStackStateDisposed) {
+    if ($getAsyncDisposableStackInternalField(this, $asyncDisposableStackFieldState) === $AsyncDisposableStackStateDisposed) {
         $resolvePromiseWithFirstResolvingFunctionCallCheck(promise, undefined);
         return promise;
     }
@@ -123,7 +123,7 @@ export function move()
     if (!$isAsyncDisposableStack(this))
         $throwTypeError("AsyncDisposableStack.prototype.move requires that |this| be a AsyncDisposableStack object");
 
-    if (USES_THREADS ? !$tryClaimDisposableStack(this) : $getAsyncDisposableStackInternalField(this, $asyncDisposableStackFieldState) === $AsyncDisposableStackStateDisposed)
+    if ($getAsyncDisposableStackInternalField(this, $asyncDisposableStackFieldState) === $AsyncDisposableStackStateDisposed)
         throw new $ReferenceError("AsyncDisposableStack.prototype.move requires that |this| be a pending AsyncDisposableStack object");
 
     var newAsyncDisposableStack = new $AsyncDisposableStack();
@@ -145,7 +145,7 @@ export function use(value)
     if ($getAsyncDisposableStackInternalField(this, $asyncDisposableStackFieldState) === $AsyncDisposableStackStateDisposed)
         throw new $ReferenceError("AsyncDisposableStack.prototype.use requires that |this| be a pending AsyncDisposableStack object");
 
-    $addDisposableResource(USES_THREADS ? this : $getAsyncDisposableStackInternalField(this, $asyncDisposableStackFieldCapability), value, /* isAsync */ true);
+    $addDisposableResource($getAsyncDisposableStackInternalField(this, $asyncDisposableStackFieldCapability), value, /* isAsync */ true);
 
     return value;
 }
