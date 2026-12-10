@@ -303,12 +303,17 @@ static void objectAssignGeneric(JSGlobalObject* globalObject, VM& vm, JSObject* 
             source->reifyAllStaticProperties(globalObject);
             RETURN_IF_EXCEPTION(scope, void());
         }
-        bool didAssign = AOT::PropertyWalk::tryAssign(vm, target, source, goesOnKeyByKey);
+        CellLocker targetLocker { target };
+        SharedCellLocker sourceLocker { source };
+        bool isStillCompiled = !threadsEnabled() || target->structure()->isCompiledStructure();
+        bool didAssign = isStillCompiled && AOT::PropertyWalk::tryAssign(vm, target, source, goesOnKeyByKey);
         RETURN_IF_EXCEPTION(scope, void());
         if (didAssign)
             return;
     }
     if (vm.hasCompiledCode() && !target->structure()->isCompiledStructure()) {
+        CellLocker targetLocker { target };
+        SharedCellLocker sourceLocker { source };
         bool didAssign = AOT::PropertyWalk::tryAssignThroughCaches(globalObject, target, source);
         RETURN_IF_EXCEPTION(scope, void());
         if (didAssign)
@@ -357,6 +362,17 @@ void objectAssignGeneric(JSGlobalObject* globalObject, VM& vm, JSObject* target,
     objectAssignGeneric(globalObject, vm, target, source, goesOnKeyByKey);
 }
 
+static ALWAYS_INLINE bool canAssignToWithFastPut([[maybe_unused]] VM& vm, JSFinalObject* target)
+{
+    if (target->canPerformFastPutInlineExcludingProto() && target->isStructureExtensible())
+        return true;
+#if ENABLE(AOT)
+    if (vm.hasCompiledCode())
+        return AOT::PropertyWalk::wouldPerformFastPut(vm, target);
+#endif
+    return false;
+}
+
 JSC_DEFINE_HOST_FUNCTION(objectConstructorAssign, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     VM& vm = globalObject->vm();
@@ -371,16 +387,16 @@ JSC_DEFINE_HOST_FUNCTION(objectConstructorAssign, (JSGlobalObject* globalObject,
     // FIXME: Extend this for non JSFinalObject. For example, we would like to use this fast path for function objects too.
     // https://bugs.webkit.org/show_bug.cgi?id=185358
     JSFinalObject* targetObject = dynamicDowncast<JSFinalObject>(target);
-    bool targetCanPerformFastPut = targetObject && targetObject->canPerformFastPutInlineExcludingProto() && targetObject->isStructureExtensible();
-#if ENABLE(AOT)
-    if (targetObject && !targetCanPerformFastPut && vm.hasCompiledCode())
-        targetCanPerformFastPut = AOT::PropertyWalk::wouldPerformFastPut(vm, targetObject);
-#endif
+    CellLocker targetLocker { targetObject };
+    bool targetCanPerformFastPut = targetObject && canAssignToWithFastPut(vm, targetObject);
     unsigned argsCount = callFrame->argumentCount();
 
     // argsCount == 2 case does not need to use arguments' batching.
     // We limit argsCount < 5 not to increase properties / values vector super large.
     if (argsCount > 2 && argsCount < 5 && targetCanPerformFastPut) {
+        SharedCellLocker firstSourceLocker { objectToLock(callFrame->argument(1)) };
+        SharedCellLocker secondSourceLocker { objectToLock(callFrame->argument(2)) };
+        SharedCellLocker thirdSourceLocker { objectToLock(callFrame->argument(3)) };
         bool willBatch = true;
         for (unsigned i = 1; i < argsCount; ++i) {
             JSValue sourceValue = callFrame->uncheckedArgument(i);
@@ -445,13 +461,17 @@ JSC_DEFINE_HOST_FUNCTION(objectConstructorAssign, (JSGlobalObject* globalObject,
                 RETURN_IF_EXCEPTION(scope, { });
             }
 
-            bool objectAssignFastSucceeded = objectAssignFast(globalObject, targetObject, source, properties, values);
+            // Other threads may have had the target while the source was being reified.
+            SharedCellLocker sourceLocker { source };
+            bool targetIsStillFast = !threadsEnabled() || canAssignToWithFastPut(vm, targetObject);
+            bool objectAssignFastSucceeded = targetIsStillFast && objectAssignFast(globalObject, targetObject, source, properties, values);
             RETURN_IF_EXCEPTION(scope, { });
             if (objectAssignFastSucceeded)
                 continue;
         }
 
         targetCanPerformFastPut = false;
+        targetLocker.unlockEarly();
         objectAssignGeneric(globalObject, vm, target, source, goesOnKeyByKey);
         RETURN_IF_EXCEPTION(scope, { });
     }
@@ -471,6 +491,7 @@ JSValue objectEntries(VM& vm, JSGlobalObject* globalObject, JSValue targetValue)
     }
 
     {
+        SharedCellLocker threadLocker { target };
         Vector<unsigned, 8> indices;
         Vector<RefPtr<UniquedStringImpl>, 8> properties;
         MarkedArgumentBuffer values;
@@ -637,6 +658,28 @@ JSC_DEFINE_HOST_FUNCTION(objectConstructorEntries, (JSGlobalObject* globalObject
     RELEASE_AND_RETURN(scope, JSValue::encode(objectEntries(vm, globalObject, targetValue)));
 }
 
+// A SharedCellLocker lets other threads fill holes, so the elements cannot be counted first.
+static NEVER_INLINE JSArray* objectValuesInOnePass(VM& vm, JSGlobalObject* globalObject, JSObject* target)
+{
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    MarkedArgumentBuffer values;
+    target->forEachOwnIndexedProperty<JSObject::SortMode::Ascending>([&](unsigned, JSValue value) {
+        values.append(value);
+        return IterationStatus::Continue;
+    });
+    target->structure()->forEachProperty(vm, [&](const PropertyTableEntry& entry) -> bool {
+        if (!(entry.attributes() & PropertyAttribute::DontEnum) && !entry.key()->isSymbol())
+            values.append(target->getDirect(entry.offset()));
+        return true;
+    });
+    if (values.hasOverflowed()) [[unlikely]] {
+        throwOutOfMemoryError(globalObject, scope);
+        return nullptr;
+    }
+    RELEASE_AND_RETURN(scope, constructArray(globalObject, globalObject->arrayStructureForIndexingTypeDuringAllocation(ArrayWithContiguous), values));
+}
+
 JSValue objectValues(VM& vm, JSGlobalObject* globalObject, JSValue targetValue)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -650,6 +693,7 @@ JSValue objectValues(VM& vm, JSGlobalObject* globalObject, JSValue targetValue)
     }
 
     {
+        SharedCellLocker threadLocker { target };
         bool canUseFastPath = false;
         unsigned namedPropertyCount = 0;
         if (!target->canHaveExistingOwnIndexedGetterSetterProperties() && !target->hasNonReifiedStaticProperties() && !globalObject->isHavingABadTime()) {
@@ -693,6 +737,8 @@ JSValue objectValues(VM& vm, JSGlobalObject* globalObject, JSValue targetValue)
         if (canUseFastPath) {
             unsigned indexedPropertyCount = 0;
             if (target->canHaveExistingOwnIndexedProperties()) {
+                if (threadsEnabled()) [[unlikely]]
+                    RELEASE_AND_RETURN(scope, objectValuesInOnePass(vm, globalObject, target));
                 target->forEachOwnIndexedProperty<JSObject::SortMode::Ascending>([&](unsigned, JSValue) {
                     ++indexedPropertyCount;
                     return IterationStatus::Continue;
@@ -800,6 +846,7 @@ inline bool toPropertyDescriptor(JSGlobalObject* globalObject, JSValue in, Prope
         globalObject->tryInstallPropertyDescriptorFastPathWatchpoint();
 
 
+    SharedCellLocker threadLocker { description };
     bool canUseFastPath = false;
     if (globalObject->propertyDescriptorFastPathWatchpointSet().isStillValid() && globalObject->objectPrototypeChainIsSane() && description->getPrototypeDirect() == globalObject->objectPrototype() && !description->hasNonReifiedStaticProperties()) {
         Structure* descriptionStructure = description->structure();
@@ -1027,7 +1074,7 @@ static JSValue defineProperties(JSGlobalObject* globalObject, JSObject* object, 
     Vector<RefPtr<UniquedStringImpl>, 8> propertyNames;
     MarkedArgumentBuffer values;
     bool canUseFastPath = false;
-    if (!hasIndexedProperties(properties->indexingType())) {
+    if (SharedCellLocker threadLocker { properties }; !hasIndexedProperties(properties->indexingType())) {
         Structure* propertiesStructure = properties->structure();
         if (!properties->hasNonReifiedStaticProperties() && propertiesStructure->canPerformFastPropertyEnumerationCommon()) {
             bool hasSymbol = false;
@@ -1274,6 +1321,7 @@ bool testIntegrityLevel(JSGlobalObject* globalObject, VM& vm, JSObject* object)
 
 JSObject* objectConstructorSeal(JSGlobalObject* globalObject, JSObject* object)
 {
+    CellLocker threadLocker { object };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -1320,6 +1368,7 @@ JSC_DEFINE_HOST_FUNCTION(objectConstructorSeal, (JSGlobalObject* globalObject, C
 
 JSObject* objectConstructorFreeze(JSGlobalObject* globalObject, JSObject* object)
 {
+    CellLocker threadLocker { object };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -1402,6 +1451,7 @@ JSC_DEFINE_HOST_FUNCTION(objectConstructorIsSealed, (JSGlobalObject* globalObjec
     if (!obj.isObject())
         return JSValue::encode(jsBoolean(true));
     JSObject* object = asObject(obj);
+    SharedCellLocker threadLocker { object };
 
     // Quick check for final objects and arrays.
     if ((is<JSFinalObject>(*object) || isJSArray(object)) && !object->structure()->hasImmutableProperties())
@@ -1430,6 +1480,7 @@ JSC_DEFINE_HOST_FUNCTION(objectConstructorIsFrozen, (JSGlobalObject* globalObjec
     if (!obj.isObject())
         return JSValue::encode(jsBoolean(true));
     JSObject* object = asObject(obj);
+    SharedCellLocker threadLocker { object };
 
     // Quick check for final objects and arrays.
     if ((is<JSFinalObject>(*object) || isJSArray(object)) && !object->structure()->hasImmutableProperties())
@@ -1501,6 +1552,8 @@ static JSArray* getPropertyKeys(JSGlobalObject* globalObject, JSObject* object, 
     if (vm.aotState().hasObjectsBeingFilled && propertyNameMode != PropertyNameMode::Symbols && object->type() == FinalObjectType && object->structure()->isDictionary()) [[unlikely]]
         AOT::flattenOnce(vm, object);
 #endif
+
+    SharedCellLocker threadLocker { object };
 
     // We attempt to look up own property keys cache in Object.keys / Object.getOwnPropertyNames cases.
     if (!globalObject->isHavingABadTime()) [[likely]] {

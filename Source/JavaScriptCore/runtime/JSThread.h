@@ -42,6 +42,7 @@ public:
 private:
     JSThread(VM&, Structure*, uint64_t id);
 
+    void addJoiner(Ref<ThreadWaiter>&&);
     JSValue outcome(JSGlobalObject*);
 
     const uint64_t m_id;
@@ -51,12 +52,16 @@ private:
     WriteBarrier<JSWeakMap> m_locals;
     bool m_didThrow { false };
     bool m_wasTerminated { false };
+    std::atomic<bool> m_isFinished { false };
     Lock m_lock;
-    bool m_isFinished WTF_GUARDED_BY_LOCK(m_lock) { false };
     ThreadWaiterQueue m_joiners WTF_GUARDED_BY_LOCK(m_lock);
 };
 
 // Throws if the embedder does not let this thread block.
 bool checkThreadMayBlock(JSGlobalObject*, ASCIILiteral functionName);
+
+// Resolves the promise so that it settles on this thread, even if the value is a promise that another thread settles.
+// didSettle is called first, as soon as the value has settled and on whichever thread that happens. The cell lives until then.
+void resolveOnCurrentThread(JSGlobalObject*, JSPromise*, JSValue, JSCell*, Function<void()>&& didSettle = nullptr);
 
 } // namespace JSC

@@ -43,6 +43,7 @@ class JSPromiseReaction;
 //       Lower 48 bits: payload cell pointer (may be null)
 //       Upper 16 bits: flags (see Flags layout below)
 //   m_slot: JSValue (as WriteBarrier<Unknown>)
+// With useJSThreads they change under the cell's lock. Only the status and the value of a settled promise are read without it.
 class JSPromise : public JSNonFinalObject {
 public:
     using Base = JSNonFinalObject;
@@ -110,13 +111,14 @@ public:
     inline JSValue settlementValue() const
     {
         ASSERT(status() != Status::Pending);
+        subscriptionFence();
         return m_slot.get();
     }
     inline JSValue result() const
     {
         if (status() == Status::Pending)
             return jsUndefined();
-        return m_slot.get();
+        return settlementValue();
     }
 
     JSValue asyncStackTraceContext() const;
@@ -149,7 +151,13 @@ public:
     JS_EXPORT_PRIVATE JSPromise* rejectWithCaughtException(VM&, ThrowScope&);
 
     // https://webidl.spec.whatwg.org/#mark-a-promise-as-handled
-    void markAsHandled() { m_packed.setType(flags() | isHandledFlag); }
+    void markAsHandled()
+    {
+        if (threadsEnabled()) [[unlikely]]
+            trySetFlagUnderLock(isHandledFlag);
+        else
+            m_packed.setType(flags() | isHandledFlag);
+    }
 
     struct DeferredData {
         WTF_FORBID_HEAP_ALLOCATION;
@@ -224,6 +232,8 @@ protected:
 
 private:
     inline bool isFirstResolvingFunctionCalled() const { return flags() & isFirstResolvingFunctionCalledFlag; }
+    bool trySetFirstResolvingFunctionCalled();
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL bool trySetFlagUnderLock(uint16_t);
 
 #if USE(BUN_JSC_ADDITIONS)
     // Embedder bindings (JSC__JSPromise__*) construct already-settled promises,
@@ -267,6 +277,7 @@ public:
     void setFlags(uint16_t newFlags) { m_packed.setType(newFlags); }
     void setPackedCell(VM& vm, uint16_t newFlags, JSCell* cell)
     {
+        publicationFence();
         m_packed = CompactPointerTuple<JSCell*, uint16_t> { cell, newFlags };
         if (cell)
             vm.writeBarrier(this, cell);
@@ -293,6 +304,11 @@ private:
     void settleInlineHandler(VM&, JSGlobalObject*, Status, JSValue argument, uint16_t flags);
     void fulfillPromiseImpl(VM&, JSValue);
     void fulfillPromiseWithCell(VM&, JSCell*);
+    void fulfillPromiseUnderLock(VM&, JSValue);
+    void performPromiseThenImpl(VM&, JSGlobalObject*, JSValue onFulfilled, JSValue onRejected, JSValue);
+#if USE(BUN_JSC_ADDITIONS)
+    void performPromiseThenWithInternalMicrotaskImpl(VM&, InternalMicrotask, JSCell*, JSValue context, JSValue asyncContext);
+#endif
     static void triggerPromiseReactions(VM&, JSGlobalObject*, JSPromise::Status, JSPromiseReaction* head, JSValue argument);
 
     InternalMicrotask inlineReactionMicrotask() const

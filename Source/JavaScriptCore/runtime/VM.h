@@ -561,7 +561,7 @@ public:
     static constexpr bool mayHaveUncacheableTransitions() { return false; }
 #endif
     void setMayHaveUncacheableTransitions() { m_mayHaveUncacheableTransitions = true; }
-    bool m_mayHaveUncacheableTransitions { false };
+    bool m_mayHaveUncacheableTransitions { threadsEnabled() }; // Any other VM of the group may have made one.
     
     ALWAYS_INLINE CompleteSubspace& primitiveGigacageAuxiliarySpace() { return heap.primitiveGigacageAuxiliarySpace; }
     ALWAYS_INLINE CompleteSubspace& auxiliarySpace() { return heap.auxiliarySpace; }
