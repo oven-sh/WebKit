@@ -2082,7 +2082,7 @@ bool LinkFlow::PrototypeHelperReader::takeObjectLaid(Operand child, uint32_t pla
         if (!isLinkedFirst || !takeStoresOfSurrogate(prototypeOfChild, surrogate))
             return false;
         bool isMadeHere = m_summary.nodes[call.subject].kind == SummaryNode::Kind::Closure;
-        if (!isMadeHere && (!nothingRunsBetween(found->value.site, call.site) || isUsedElsewhere(surrogate)))
+        if (!isMadeHere && (m_flow.program.usesThreads || !nothingRunsBetween(found->value.site, call.site) || isUsedElsewhere(surrogate)))
             return false;
         parent = found->value.parent;
         m_constructionsLaid.append(place);

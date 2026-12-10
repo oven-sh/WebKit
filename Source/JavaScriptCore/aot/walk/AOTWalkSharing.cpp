@@ -319,6 +319,7 @@ private:
     bool m_isShared { false };
     bool m_hasStored { false };
     bool m_wasWalkedInArms { false };
+    bool m_hasEnteredCallee { false };
 };
 
 bool SharedAccessScope::isInBuiltinCalledForOneThread(const Walker& walker)
@@ -375,6 +376,8 @@ bool SharedAccessScope::walk(const BodyValue& value)
     m_value = &value;
     if (m_outer && m_outer->m_site == m_site && m_outer->m_numberOfFrames == m_numberOfFrames)
         m_outer->m_wasWalkedInArms = true;
+    else if (m_outer && m_outer->m_numberOfFrames < m_numberOfFrames)
+        m_outer->m_hasEnteredCallee = true;
 
     bool isTakenAsShared = m_restraint >= SharingRestraint::TakenAsShared;
     m_isShared = isTakenAsShared || isSharedOperation(walker, value.id());
@@ -414,7 +417,7 @@ bool SharedAccessScope::walk(const BodyValue& value)
     return hasWalkedArms;
 }
 
-void SharedAccessScope::finish(uint32_t)
+void SharedAccessScope::finish(uint32_t firstRecord)
 {
     Walker& walker = m_walker;
     const BodyValue& value = *m_value;
@@ -425,18 +428,18 @@ void SharedAccessScope::finish(uint32_t)
         interference.writes = interferenceAtSharedAccess(walker, value);
         walker.recordTrialEffects(interference);
         m_touched.merge(interference.writes);
+
+        Reference answer = cellOfSharedAccess(walker, walker.referenceOf(value.id()));
+        if (answer && answer.isValue() && answer.id().index() < firstRecord && !walker.code().isConstant(answer.id()) && !m_hasEnteredCallee && !interference.writes.without(heapsOfSharedViews(walker)).isEmpty())
+            note(walker, { .kind = Entry::Kind::Fault, .opcode = value.opcode(), .site = m_site, .restraint = m_restraint });
     }
     if (!m_touched.isEmpty()) {
         noteSharedInput(walker, value, m_touched);
         forget(m_touched);
     }
 
-    // Another thread may have seen the store, so it cannot be taken back for the iteration to run again.
-    if (m_hasStored) {
-        Effects seen = Effects::none();
-        seen.writes.add(AbstractHeap::ExternalState);
-        walker.state().invalidate(seen);
-    }
+    if (m_hasStored)
+        walker.state().forbidRestart();
 }
 
 void SharedAccessScope::forget(const LocationMasks& locations)
@@ -462,8 +465,6 @@ bool SharedAccessScope::touch(const Effects& effects, AbstractHeapSet heaps)
     Effects interference = Effects::none();
     interference.writes = effects.reads.restrictedTo(heaps);
     interference.writes.merge(effects.writes.restrictedTo(heaps));
-    if (m_isShared && effects.writes.contains(AbstractHeap::TypedArrayElements))
-        m_hasStored = true;
     if (interference.writes.isEmpty())
         return false;
     if (effects.mayRunOtherCode())
@@ -484,16 +485,18 @@ void SharedAccessScope::willBuild(Draft& draft, const Effects& effects)
     // A getter that only reads a field or a variable may be replaced by that read, with no frame of its own.
     const BodyValue& input = *m_value;
     bool mayStandForAccessor = accessesOfSharedNames.contains(input.opcode());
+    // What is read of a constant binding stays true, but the store that initializes it can hand an object to another thread.
+    bool mayPublish = m_isShared && accessesOfSharedVariables.contains(input.opcode()) && effects.writes.containsAny(heapsOfSharedVariables);
     switch (draft.opcode) {
     case Opcode::GetModuleVariable:
     case Opcode::PutModuleVariable:
-        heaps = (!!heaps || mayStandForAccessor) && isSharedVariable(walker, draft.variable()) ? heapsOfSharedVariables : AbstractHeapSet { };
+        heaps = mayPublish || ((!!heaps || mayStandForAccessor) && isSharedVariable(walker, draft.variable())) ? heapsOfSharedVariables : AbstractHeapSet { };
         break;
     case Opcode::GetEnvironmentField:
     case Opcode::PutEnvironmentField:
         if (isUnpublishedForSharedAccess(walker, draft.environmentOperand()))
             return;
-        heaps = (!!heaps || mayStandForAccessor) && isSharedField(walker, { draft.layout(), draft.field() }) ? heapsOfSharedVariables : AbstractHeapSet { };
+        heaps = mayPublish || ((!!heaps || mayStandForAccessor) && isSharedField(walker, { draft.layout(), draft.field() })) ? heapsOfSharedVariables : AbstractHeapSet { };
         break;
     case Opcode::GetStaticFieldOrAbsent:
     case Opcode::PutStaticField:
@@ -537,6 +540,9 @@ void SharedAccessScope::didBuild(Walker& walker, const Draft& draft, const Effec
     SharedAccessScope* scope = current(walker);
     Entry entry { .kind = Entry::Kind::Fault, .opcode = draft.opcode };
     if (draft.isShared) {
+        // Another thread may have seen the store, so it cannot be taken back for the iteration to run again.
+        if (scope->m_hasStored)
+            walker.state().forbidRestart();
         if (hasSafeFormForSharedAccess(draft) && (walker.m_openLoops.isEmpty() || !walker.isBuildingInPreheader()))
             return;
     } else {
