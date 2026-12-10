@@ -24,7 +24,9 @@
 
 #include <atomic>
 #include <wtf/CompactPtr.h>
+#include <wtf/FixedVector.h>
 #include <wtf/HashSet.h>
+#include <wtf/Lock.h>
 #include <wtf/Packed.h>
 #include <wtf/Vector.h>
 #include <wtf/text/StringHash.h>
@@ -46,8 +48,20 @@ public:
 
     WTF_EXPORT_PRIVATE ~AtomStringTable();
 
+    // Empty while the table is shared.
     StringTableImpl& table() LIFETIME_BOUND { return m_table; }
-    void holdAtomOfStaticString(StringImpl& atom) { m_atomsOfStaticStrings.append(atom); }
+
+    // Between these calls the table can be the current one of several threads. It then holds a reference to each atom, so that
+    // no thread can find one that another is destroying.
+    WTF_EXPORT_PRIVATE void startSharing();
+    WTF_EXPORT_PRIVATE void stopSharing();
+    // No other thread may be using an atom that it holds no reference to.
+    WTF_EXPORT_PRIVATE void removeUnusedSharedAtoms(bool evenIfFewWereAdded);
+    void holdAtomOfStaticString(StringImpl& atom)
+    {
+        Locker locker { m_atomsOfStaticStringsLock };
+        m_atomsOfStaticStrings.append(atom);
+    }
 
 #if USE(BUN_JSC_ADDITIONS)
     // Static atoms in read-only memory are in no table, and every thread has the same ones. A table that has no atom with the characters
@@ -63,7 +77,22 @@ private:
     WTF_EXPORT_PRIVATE static std::atomic<ReadOnlyAtomLookup> s_readOnlyAtomLookup;
 #endif
 
+    friend class AtomStringTableLocker;
+
+    struct Shard {
+        StringTableImpl table;
+        unsigned sizeAfterLastRemoval { 0 };
+        Lock lock;
+        std::array<uint8_t, 48> padding;
+    };
+    static constexpr unsigned numberOfShards = 256;
+    // A string's hash has 24 bits, and a table uses the low ones.
+    Shard& shardFor(unsigned hash) { return m_shards[(hash >> 16) % numberOfShards]; }
+
     StringTableImpl m_table;
+    FixedVector<Shard> m_shards;
+    unsigned m_numberOfSharers { 0 };
+    Lock m_atomsOfStaticStringsLock;
     Vector<Ref<StringImpl>> m_atomsOfStaticStrings;
 };
 

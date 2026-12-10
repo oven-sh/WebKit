@@ -35,6 +35,7 @@
 #include "SlotVisitor.h"
 #include "SlotVisitorMacros.h"
 #include "SubspaceAccess.h"
+#include "ThreadLocks.h"
 #include "TypedArrayType.h"
 #include "WriteBarrier.h"
 

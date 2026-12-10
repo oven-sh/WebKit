@@ -439,6 +439,11 @@ public:
     bool hasOneRef() const { return m_refCount.load(std::memory_order_acquire) == s_refCountIncrement; }
     bool hasAtLeastOneRef() const { return m_refCount.load(std::memory_order_relaxed); } // For assertions.
 
+    // Whether several threads can use a string through one reference, as they do through a JSString that they share.
+    static bool threadsShareReferences() { return s_threadsShareReferences.load(std::memory_order_relaxed); }
+    static void willShareReferencesBetweenThreads() { s_threadsShareReferences.store(true); }
+    WTF_EXPORT_PRIVATE static std::atomic<bool> s_threadsShareReferences;
+
     void ref();
     void deref();
 
@@ -1220,7 +1225,7 @@ ALWAYS_INLINE unsigned StringImpl::setMutableFlags(unsigned bits) const
     //
     // hasOneRef() is an acquire load, so a thread that wrote the flags and then dropped its reference has its
     // write visible to us before we read the flags. Otherwise our store could erase it.
-    if (hasOneRef()) {
+    if (hasOneRef() && !threadsShareReferences()) {
         unsigned oldFlags = mutableFlags();
         atomicStore<MemoryOrder::Relaxed>(&m_hashAndFlags, oldFlags | bits);
         return oldFlags;

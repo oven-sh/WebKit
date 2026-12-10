@@ -388,23 +388,36 @@ EncodedJSValue atomicStore(JSGlobalObject* globalObject, VM& vm, JSValue base, J
 
 } // anonymous namespace
 
+static ALWAYS_INLINE bool isOnProperty(CallFrame* callFrame)
+{
+    return threadsEnabled() && callFrame->argument(0).isObject() && !callFrame->argument(0).inherits<JSArrayBufferView>();
+}
+
 JSC_DEFINE_HOST_FUNCTION(atomicsFuncAdd, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    if (isOnProperty(callFrame)) [[unlikely]]
+        return performPropertyAtomic(globalObject, callFrame, PropertyAtomic::Add);
     return atomicReadModifyWrite(globalObject, callFrame, AddFunc());
 }
 
 JSC_DEFINE_HOST_FUNCTION(atomicsFuncAnd, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    if (isOnProperty(callFrame)) [[unlikely]]
+        return performPropertyAtomic(globalObject, callFrame, PropertyAtomic::And);
     return atomicReadModifyWrite(globalObject, callFrame, AndFunc());
 }
 
 JSC_DEFINE_HOST_FUNCTION(atomicsFuncCompareExchange, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    if (isOnProperty(callFrame)) [[unlikely]]
+        return performPropertyAtomic(globalObject, callFrame, PropertyAtomic::CompareExchange);
     return atomicReadModifyWrite(globalObject, callFrame, CompareExchangeFunc());
 }
 
 JSC_DEFINE_HOST_FUNCTION(atomicsFuncExchange, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    if (isOnProperty(callFrame)) [[unlikely]]
+        return performPropertyAtomic(globalObject, callFrame, PropertyAtomic::Exchange);
     return atomicReadModifyWrite(globalObject, callFrame, ExchangeFunc());
 }
 
@@ -415,21 +428,29 @@ JSC_DEFINE_HOST_FUNCTION(atomicsFuncIsLockFree, (JSGlobalObject* globalObject, C
 
 JSC_DEFINE_HOST_FUNCTION(atomicsFuncLoad, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    if (isOnProperty(callFrame)) [[unlikely]]
+        return performPropertyAtomic(globalObject, callFrame, PropertyAtomic::Load);
     return atomicReadModifyWrite(globalObject, callFrame, LoadFunc());
 }
 
 JSC_DEFINE_HOST_FUNCTION(atomicsFuncOr, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    if (isOnProperty(callFrame)) [[unlikely]]
+        return performPropertyAtomic(globalObject, callFrame, PropertyAtomic::Or);
     return atomicReadModifyWrite(globalObject, callFrame, OrFunc());
 }
 
 JSC_DEFINE_HOST_FUNCTION(atomicsFuncStore, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    if (isOnProperty(callFrame)) [[unlikely]]
+        return performPropertyAtomic(globalObject, callFrame, PropertyAtomic::Store);
     return atomicStore(globalObject, globalObject->vm(), callFrame->argument(0), callFrame->argument(1), callFrame->argument(2));
 }
 
 JSC_DEFINE_HOST_FUNCTION(atomicsFuncSub, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    if (isOnProperty(callFrame)) [[unlikely]]
+        return performPropertyAtomic(globalObject, callFrame, PropertyAtomic::Sub);
     return atomicReadModifyWrite(globalObject, callFrame, SubFunc());
 }
 
@@ -474,6 +495,8 @@ JSValue atomicsWaitImpl(JSGlobalObject* globalObject, JSArrayType* typedArray, u
 
 JSC_DEFINE_HOST_FUNCTION(atomicsFuncWait, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    if (isOnProperty(callFrame)) [[unlikely]]
+        return performPropertyAtomic(globalObject, callFrame, PropertyAtomic::Wait);
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -506,6 +529,8 @@ JSC_DEFINE_HOST_FUNCTION(atomicsFuncWait, (JSGlobalObject* globalObject, CallFra
 
 JSC_DEFINE_HOST_FUNCTION(atomicsFuncWaitAsync, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    if (isOnProperty(callFrame)) [[unlikely]]
+        return performPropertyAtomic(globalObject, callFrame, PropertyAtomic::WaitAsync);
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -588,6 +613,8 @@ EncodedJSValue getWaiterListSize(JSGlobalObject* globalObject, CallFrame* callFr
 
 JSC_DEFINE_HOST_FUNCTION(atomicsFuncNotify, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    if (isOnProperty(callFrame)) [[unlikely]]
+        return performPropertyAtomic(globalObject, callFrame, PropertyAtomic::Notify);
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -628,6 +655,8 @@ JSC_DEFINE_HOST_FUNCTION(atomicsFuncNotify, (JSGlobalObject* globalObject, CallF
 
 JSC_DEFINE_HOST_FUNCTION(atomicsFuncXor, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    if (isOnProperty(callFrame)) [[unlikely]]
+        return performPropertyAtomic(globalObject, callFrame, PropertyAtomic::Xor);
     return atomicReadModifyWrite(globalObject, callFrame, XorFunc());
 }
 

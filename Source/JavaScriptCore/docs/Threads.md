@@ -15,7 +15,7 @@ buffer in `VM` are per thread, including the ones that are added tomorrow. What 
 symbols, sentinels, the atom table) is the group's.
 
 Each VM allocates from its own `Heap`, without locks, and sweeps it. Cells point to each other across heaps freely. One
-`Collector` marks all of them, in parallel, with the threads stopped. A VM whose thread has ended is reused by the next thread.
+`Collector` marks all of them, concurrently with the threads, with the same phases and barriers as without threads. A VM whose thread has ended is reused by the next thread.
 
 Each thread runs its own copy of a `CodeBlock`, linked from the shared bytecode. Inline caches and profiles have one writer.
 
@@ -37,6 +37,6 @@ Things that are done once (compiling a function, initializing a lazy property, f
 
 ## Stopping threads
 
-A collection stops each thread at its next poll or allocation. A thread that is blocked counts as stopped. The few changes
+For each pause of a collection, the collector thread stops every thread at its next poll or allocation. A thread that is blocked counts as stopped. The few changes
 that cannot be made under one cell's lock (detaching an `ArrayBuffer`, `haveABadTime()`) stop the other threads at polls only,
 where none of them is in the middle of an operation.

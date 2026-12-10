@@ -37,6 +37,7 @@
 #include "LLIntSlowPaths.h"
 #include "LLIntThunks.h"
 #include "Opcode.h"
+#include "ThreadsEnabled.h"
 
 #if PLATFORM(COCOA)
 #include <wtf/ResourceUsage.h>
@@ -68,6 +69,10 @@ static_assert(sizeof(OpcodeConfig) <= OpcodeConfigSizeToProtect);
 #if !ENABLE(C_LOOP)
 extern "C" void SYSV_ABI llint_entry(void*, void*, void*);
 extern "C" void SYSV_ABI llint_bytecode_entry(void*, void*, void*);
+#if CPU(X86_64) || (CPU(ARM64) && !CPU(ARM64E))
+extern "C" void SYSV_ABI llint_threads_entry(void*, void*, void*);
+extern "C" void SYSV_ABI llint_threads_trampolines_entry(void*, void*, void*);
+#endif
 #if ENABLE(AOT)
 extern "C" void SYSV_ABI llint_aot_entry(void*, void*, void*);
 extern "C" {
@@ -81,8 +86,12 @@ static NEVER_INLINE void installBytecodeInterpreter(JSC::Opcode* opcodeMap, JSC:
 {
     llint_bytecode_entry(opcodeMap, opcodeMapWide16, opcodeMapWide32);
 #if ENABLE(AOT)
-    if (Options::runsCompiledImage())
+    if (Options::runsCompiledImage() && !threadsEnabled())
         llint_aot_entry(opcodeMap, opcodeMapWide16, opcodeMapWide32);
+#endif
+#if CPU(X86_64) || (CPU(ARM64) && !CPU(ARM64E))
+    if (threadsEnabled())
+        llint_threads_entry(opcodeMap, opcodeMapWide16, opcodeMapWide32);
 #endif
     g_opcodeConfig.bytecodePCRangeStart = untagCodePtr<uintptr_t, CFunctionPtrTag>(llintBytecodePCRangeStart);
     g_opcodeConfig.bytecodePCRangeEnd = untagCodePtr<uintptr_t, CFunctionPtrTag>(llintBytecodePCRangeEnd);
@@ -207,6 +216,10 @@ void initialize()
 
     // Step 1: fill in opcodeMaps.
     llint_entry(opcodeMap, opcodeMapWide16, opcodeMapWide32);
+#if CPU(X86_64) || (CPU(ARM64) && !CPU(ARM64E))
+    if (threadsEnabled())
+        llint_threads_trampolines_entry(opcodeMap, opcodeMapWide16, opcodeMapWide32);
+#endif
     if (Bun__removableFeatureState.isTrimmed) [[unlikely]]
         installInterpretersOfTrimmedExecutable(opcodeMap, opcodeMapWide16, opcodeMapWide32);
     else {

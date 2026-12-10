@@ -121,6 +121,10 @@ inline void JSObject::setButterfly(VM& vm, Butterfly* butterfly)
 
 inline void JSObject::nukeStructureAndSetButterfly(VM& vm, StructureID oldStructureID, Butterfly* butterfly)
 {
+    // The collector takes a held lock for a nuked ID, so that other threads never see one.
+    if (threadsEnabled() && ThreadLocks::holds(ThreadLocks::wordOf(this))) [[unlikely]]
+        return setButterfly(vm, butterfly);
+
     if (isX86() || vm.heap.hasConcurrentReaders()) {
         setStructureIDDirectly(oldStructureID.nuke());
         WTF::storeStoreFence();
@@ -343,6 +347,7 @@ inline bool JSObject::ordinaryGetOwnPropertySlot(JSGlobalObject* globalObject, P
 
 inline bool JSObject::hasDirectProperty(JSGlobalObject* globalObject, PropertyName propertyName)
 {
+    SharedCellLocker threadLocker { this };
     VM& vm = getVM(globalObject);
     Structure* structure = this->structure();
     if (isValidOffset(structure->get(vm, propertyName)))
@@ -407,6 +412,7 @@ inline bool JSObject::mayInterceptIndexedAccesses()
 
 inline void JSObject::putDirectWithoutTransition(VM& vm, PropertyName propertyName, JSValue value, unsigned attributes)
 {
+    CellLocker threadLocker { this };
     ASSERT(!value.isGetterSetter() && !(attributes & PropertyAttribute::Accessor));
     ASSERT(!value.isCustomGetterSetter());
     StructureID structureID = this->structureID();
@@ -449,6 +455,7 @@ ALWAYS_INLINE PropertyOffset JSObject::prepareToPutDirectWithoutTransition(VM& v
 // https://tc39.es/ecma262/#sec-ordinaryset
 ALWAYS_INLINE bool JSObject::putInlineForJSObject(JSCell* cell, JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
 {
+    CellLocker threadLocker { cell };
     VM& vm = getVM(globalObject);
 
     JSObject* thisObject = uncheckedDowncast<JSObject>(cell);
@@ -562,6 +569,7 @@ ALWAYS_INLINE void JSObject::didAddPropertyWithTransition(VM& vm, PropertyName p
 
 ALWAYS_INLINE bool JSObject::tryPutDirectByExistingTransition(VM& vm, PropertyName propertyName, JSValue value, unsigned attributes)
 {
+    CellLocker threadLocker { this };
     Structure* structure = this->structure();
     if (structure->isDictionary() || structure->mayHaveImmutableProperties() || structure->isCompiledStructure())
         return false;
@@ -589,6 +597,7 @@ ALWAYS_INLINE bool JSObject::tryPutDirectByExistingTransition(VM& vm, PropertyNa
 template<JSObject::PutMode mode>
 ALWAYS_INLINE ASCIILiteral JSObject::putDirectInternal(VM& vm, PropertyName propertyName, JSValue value, unsigned newAttributes, PutPropertySlot& slot)
 {
+    CellLocker threadLocker { this };
     RELEASE_ASSERT(value);
     ASSERT(value.isGetterSetter() == !!(newAttributes & PropertyAttribute::Accessor));
     ASSERT(value.isCustomGetterSetter() == !!(newAttributes & PropertyAttribute::CustomAccessorOrValue));
@@ -1006,6 +1015,7 @@ JSObject* createPrivateMethodAccessError(JSGlobalObject*);
 
 ALWAYS_INLINE bool JSObject::getPrivateFieldSlot(JSObject* object, JSGlobalObject* globalObject, PropertyName propertyName, PropertySlot& slot)
 {
+    SharedCellLocker threadLocker { object };
     ASSERT(propertyName.isPrivateName());
     VM& vm = getVM(globalObject);
     Structure* structure = object->structure();
@@ -1071,6 +1081,7 @@ inline bool JSObject::getPrivateField(JSGlobalObject* globalObject, PropertyName
 
 inline void JSObject::setPrivateField(JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& putSlot)
 {
+    CellLocker threadLocker { this };
     VM& vm = getVM(globalObject);
     auto scope = DECLARE_THROW_SCOPE(vm);
     PropertySlot slot(this, PropertySlot::InternalMethodType::HasProperty);
@@ -1106,6 +1117,7 @@ inline bool JSObject::isExtensible(JSGlobalObject* globalObject)
 
 inline void JSObject::definePrivateField(JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& putSlot, unsigned attributes)
 {
+    CellLocker threadLocker { this };
     VM& vm = getVM(globalObject);
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -1207,6 +1219,7 @@ inline void JSObject::checkPrivateBrand(JSGlobalObject* globalObject, JSValue br
 
 inline void JSObject::setPrivateBrand(JSGlobalObject* globalObject, JSValue brand)
 {
+    CellLocker threadLocker { this };
     ASSERT(brand.isSymbol() && asSymbol(brand)->uid().isPrivate());
     VM& vm = getVM(globalObject);
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -1627,6 +1640,7 @@ inline JSValue JSObject::getIndexQuickly(unsigned i) const
 
 inline JSValue JSObject::tryGetIndexQuickly(unsigned i, ArrayProfile* arrayProfile) const
 {
+    SharedCellLocker threadLocker { this };
     const Butterfly* butterfly = this->butterfly();
     switch (indexingType()) {
     case ALL_BLANK_INDEXING_TYPES:
@@ -1667,6 +1681,7 @@ inline JSValue JSObject::tryGetIndexQuickly(unsigned i, ArrayProfile* arrayProfi
 
 inline JSValue JSObject::tryGetIndexQuickly(uint64_t i) const
 {
+    SharedCellLocker threadLocker { this };
     ASSERT(i <= maxSafeInteger());
     if (i <= MAX_ARRAY_INDEX) [[likely]]
         return tryGetIndexQuickly(static_cast<uint32_t>(i));
@@ -1692,6 +1707,7 @@ inline JSValue JSObject::getIndex(JSGlobalObject* globalObject, uint64_t i) cons
 
 inline bool JSObject::trySetIndexQuickly(VM& vm, unsigned i, JSValue v, ArrayProfile* arrayProfile)
 {
+    CellLocker threadLocker { this };
     Butterfly* butterfly = this->butterfly();
     switch (indexingMode()) {
     case ALL_BLANK_INDEXING_TYPES:
@@ -1836,6 +1852,7 @@ ALWAYS_INLINE bool JSObject::putByIndexInline(JSGlobalObject* globalObject, uint
 
 inline bool JSObject::putDirectIndex(JSGlobalObject* globalObject, unsigned propertyName, JSValue value, unsigned attributes, PutDirectIndexMode mode)
 {
+    CellLocker threadLocker { this };
     ASSERT(!value.isCustomGetterSetterSlow());
     auto canSetIndexQuicklyForPutDirect = [&] () -> bool {
         switch (indexingMode()) {
@@ -1864,11 +1881,13 @@ inline bool JSObject::putDirectIndex(JSGlobalObject* globalObject, unsigned prop
 
 inline bool JSObject::putDirectIndex(JSGlobalObject* globalObject, unsigned propertyName, JSValue value)
 {
+    CellLocker threadLocker { this };
     return putDirectIndex(globalObject, propertyName, value, 0, PutDirectIndexLikePutDirect);
 }
 
 ALWAYS_INLINE bool JSObject::putDirectIndex(JSGlobalObject* globalObject, uint64_t propertyName, JSValue value, unsigned attributes, PutDirectIndexMode mode)
 {
+    CellLocker threadLocker { this };
     if (propertyName <= MAX_ARRAY_INDEX) [[likely]]
         return putDirectIndex(globalObject, static_cast<uint32_t>(propertyName), value, attributes, mode);
     return putDirect(getVM(globalObject), Identifier::from(getVM(globalObject), propertyName), value, attributes);

@@ -37,6 +37,7 @@
 #include "MachineContext.h"
 #include "MacroAssemblerCodeRef.h"
 #include "VMEntryScopeInlines.h"
+#include "VMGroup.h"
 #include "VMInlines.h"
 #include "VMManager.h"
 #include "VMTrapsInlines.h"
@@ -417,6 +418,10 @@ CONCURRENT_SAFE void VMTraps::requestThreadStopIfNeeded(Locker<Lock>& locker)
 
 CONCURRENT_SAFE void VMTraps::notifySyncWaiterOfTermination()
 {
+    if (VMGroupMember* member = vm().groupMember()) {
+        Locker locker { member->parkingLock };
+        member->parkingCondition.notifyAll();
+    }
     vm().syncWaiter()->notifyOfTerminationRequest();
 }
 
@@ -453,7 +458,7 @@ bool VMTraps::handleTraps(VMTraps::BitField mask)
     if (isDeferringTermination())
         mask &= ~NeedTermination;
 
-    {
+    if (!threadsEnabled()) {
         Locker codeBlockSetLocker { vm.heap.codeBlockSet().getLock() };
         vm.heap.forEachCodeBlockIgnoringJITPlans(codeBlockSetLocker, [&] (CodeBlock* codeBlock) {
             // We want to jettison all code blocks that have vm traps breakpoints, otherwise we could hit them later.
@@ -508,6 +513,13 @@ bool VMTraps::handleTraps(VMTraps::BitField mask)
             if (!isDeferringTermination())
                 vm.throwTerminationException();
             return true;
+
+        case NeedSafepoint:
+            mask &= ~NeedSafepoint;
+            if (!vm.group()->stopAtPoll(vm))
+                m_trapBits.exchangeOr(NeedSafepoint);
+            didHandleTrap = true;
+            break;
 
         case NeedStopTheWorld:
             VMManager::singleton().notifyVMStop(vm, StopTheWorldEvent::VMStopped);

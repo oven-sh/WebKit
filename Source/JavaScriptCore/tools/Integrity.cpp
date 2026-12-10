@@ -230,7 +230,7 @@ bool Analyzer::analyzeCell(VM& vm, JSCell* cell, Analyzer::Action action)
     size_t allocatorCellSize = 0;
     if (cell->isPreciseAllocation()) {
         PreciseAllocation& preciseAllocation = cell->preciseAllocation();
-        AUDIT_VERIFY(&preciseAllocation.vm() == &vm,
+        AUDIT_VERIFY(&preciseAllocation.vm().rootVM() == &vm.rootVM(),
             "cell %p cell.type %d preciseAllocation.vm %p vm %p", cell, cell->type(), &preciseAllocation.vm(), &vm);
 
         bool isValidPreciseAllocation = false;
@@ -246,7 +246,7 @@ bool Analyzer::analyzeCell(VM& vm, JSCell* cell, Analyzer::Action action)
     } else {
         MarkedBlock& block = cell->markedBlock();
         MarkedBlock::Handle& blockHandle = block.handle();
-        AUDIT_VERIFY(&block.vm() == &vm,
+        AUDIT_VERIFY(&block.vm().rootVM() == &vm.rootVM(),
             "cell %p cell.type %d markedBlock.vm %p vm %p", cell, cell->type(), &block.vm(), &vm);
 
         uintptr_t blockStartAddress = reinterpret_cast<uintptr_t>(blockHandle.start());

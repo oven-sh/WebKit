@@ -284,6 +284,7 @@ set(LLINT_ASM
     llint/LowLevelInterpreter.asm
     llint/LowLevelInterpreter64.asm
     llint/LowLevelInterpreterAOT.asm
+    llint/LowLevelInterpreterThreads.asm
 )
 
 set(OFFLINE_ASM
@@ -1614,6 +1615,7 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     runtime/JSSymbolTableObjectInlines.h
     runtime/JSTemplateObjectDescriptor.h
     runtime/JSTemplateObjectDescriptorInlines.h
+    runtime/JSThread.h
     runtime/JSType.h
     runtime/JSTypeInfo.h
     runtime/JSTypedArrayConstructors.h
@@ -1861,6 +1863,11 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     runtime/TemporalZonedDateTimeConstructor.h
     runtime/TemporalZonedDateTimePrototype.h
     runtime/TestRunnerUtils.h
+    runtime/ThreadAPI.h
+    runtime/ThreadLocks.h
+    runtime/ThreadScheduler.h
+    runtime/ThreadSynchronization.h
+    runtime/ThreadsEnabled.h
     runtime/ThrowScope.h
     runtime/ToNativeFromValue.h
     runtime/TypeError.h
@@ -1885,6 +1892,7 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     runtime/VM.h
     runtime/VMEntryScope.h
     runtime/VMEntryScopeInlines.h
+    runtime/VMGroup.h
     runtime/VMInlines.h
     runtime/VMManager.h
     runtime/VMThreadContext.h

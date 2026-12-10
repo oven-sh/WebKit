@@ -120,6 +120,8 @@ DEFINE_COMPACT_ALLOCATOR_WITH_HEAP_IDENTIFIER(StringImpl);
 
 StringImpl::StaticStringImpl StringImpl::s_emptyAtomString("", StringImpl::StringAtom);
 
+constinit std::atomic<bool> StringImpl::s_threadsShareReferences { false };
+
 StringImpl::~StringImpl()
 {
     ASSERT_WITH_SECURITY_IMPLICATION(!isStatic());

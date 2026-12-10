@@ -34,6 +34,7 @@ namespace JSC {
 template<typename Derived>
 ALWAYS_INLINE void ObjectAllocationProfileBase<Derived>::initializeProfile(VM& vm, JSGlobalObject* globalObject, JSCell* owner, JSObject* prototype, unsigned inferredInlineCapacity, JSFunction* constructor, FunctionRareData* functionRareData)
 {
+    EngineLocker watchpointsLocker { EngineLock::Watchpoints };
     ASSERT(!m_allocator);
     ASSERT(!m_structure);
 

@@ -34,8 +34,10 @@ namespace JSC {
 
 WeakSet::~WeakSet()
 {
-    if (isOnList())
+    if (isOnList()) {
+        Locker locker { weakBlockLock() };
         remove();
+    }
 
     // Sweeping a container hands back every block in its WeakSet, and a container is always swept
     // before it is freed - at VM teardown through lastChanceToFinalize as much as in a collection.
@@ -200,6 +202,33 @@ void WeakSet::shrink()
 
     if (m_blocks.isEmpty() && isOnList())
         remove();
+}
+
+WeakImpl* WeakSet::allocateOnAnyThread(JSValue value, WeakHandleOwner* owner, void* context) WTF_IGNORES_THREAD_SAFETY_ANALYSIS
+{
+    CellContainer container = value.asCell()->cellContainer();
+    WeakSet& set = container.weakSet();
+    JSC::Heap& heap = *set.heap();
+    value.asCell()->vm().heap.didAllocate(sizeof(WeakImpl));
+
+    Locker locker { heap.weakBlockLock() };
+    while (!set.m_currentBlock || !set.m_currentBlock->hasFreeCell()) {
+        if (set.m_nextAllocator) {
+            set.m_currentBlock = std::exchange(set.m_nextAllocator, set.m_nextAllocator->next());
+            continue;
+        }
+        if (!set.isOnList())
+            heap.objectSpace().addActiveWeakSet(&set);
+        set.m_currentBlock = heap.takeWeakBlockFromPool();
+        if (set.m_currentBlock)
+            set.m_currentBlock->reattach(locker, container);
+        else
+            set.m_currentBlock = WeakBlock::create(heap, container);
+        set.m_blocks.append(set.m_currentBlock);
+    }
+    WeakImpl* weakImpl = set.m_currentBlock->takeFreeCell();
+    weakImpl->initialize(value, owner, context);
+    return weakImpl;
 }
 
 WeakBlock* WeakSet::findAllocator(CellContainer container)

@@ -85,6 +85,8 @@ public:
     }
 
 private:
+    JS_EXPORT_PRIVATE static WeakImpl* allocateOnAnyThread(JSValue, WeakHandleOwner*, void* context);
+
     JS_EXPORT_PRIVATE WeakBlock* findAllocator(CellContainer);
     NODELETE WeakBlock* tryFindAllocator();
     WeakBlock* addAllocator(CellContainer);

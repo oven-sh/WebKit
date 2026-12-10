@@ -197,19 +197,19 @@ static NEVER_INLINE JSValue callMicrotaskGeneric(JSGlobalObject* globalObject, J
             auto* entry = functionExecutable->generatedJITCodeAddressForCall();
             auto* callee = asObject(functionObject.asCell());
             if constexpr (!sizeof...(args))
-                return JSValue::decode(vmEntryToJavaScriptWith0Arguments(entry, &vm, newCodeBlock, callee, thisValue, context));
+                return JSValue::decode(enterVM<vmEntryToJavaScriptWith0Arguments>(entry, &vm, newCodeBlock, callee, thisValue, context));
             else if constexpr (sizeof...(args) == 1)
-                return JSValue::decode(vmEntryToJavaScriptWith1Arguments(entry, &vm, newCodeBlock, callee, thisValue, context, args...));
+                return JSValue::decode(enterVM<vmEntryToJavaScriptWith1Arguments>(entry, &vm, newCodeBlock, callee, thisValue, context, args...));
             else if constexpr (sizeof...(args) == 2)
-                return JSValue::decode(vmEntryToJavaScriptWith2Arguments(entry, &vm, newCodeBlock, callee, thisValue, context, args...));
+                return JSValue::decode(enterVM<vmEntryToJavaScriptWith2Arguments>(entry, &vm, newCodeBlock, callee, thisValue, context, args...));
             else if constexpr (sizeof...(args) == 3)
-                return JSValue::decode(vmEntryToJavaScriptWith3Arguments(entry, &vm, newCodeBlock, callee, thisValue, context, args...));
+                return JSValue::decode(enterVM<vmEntryToJavaScriptWith3Arguments>(entry, &vm, newCodeBlock, callee, thisValue, context, args...));
             else if constexpr (sizeof...(args) == 4)
-                return JSValue::decode(vmEntryToJavaScriptWith4Arguments(entry, &vm, newCodeBlock, callee, thisValue, context, args...));
+                return JSValue::decode(enterVM<vmEntryToJavaScriptWith4Arguments>(entry, &vm, newCodeBlock, callee, thisValue, context, args...));
             else if constexpr (sizeof...(args) == 5)
-                return JSValue::decode(vmEntryToJavaScriptWith5Arguments(entry, &vm, newCodeBlock, callee, thisValue, context, args...));
+                return JSValue::decode(enterVM<vmEntryToJavaScriptWith5Arguments>(entry, &vm, newCodeBlock, callee, thisValue, context, args...));
             else if constexpr (sizeof...(args) == 6)
-                return JSValue::decode(vmEntryToJavaScriptWith6Arguments(entry, &vm, newCodeBlock, callee, thisValue, context, args...));
+                return JSValue::decode(enterVM<vmEntryToJavaScriptWith6Arguments>(entry, &vm, newCodeBlock, callee, thisValue, context, args...));
             else
                 return { };
         }
@@ -236,7 +236,7 @@ static NEVER_INLINE JSValue callMicrotaskGeneric(JSGlobalObject* globalObject, J
 
     if (isJSCall) {
         ASSERT(jitCode == functionExecutable->generatedJITCodeForCall().ptr());
-        return JSValue::decode(vmEntryToJavaScript(jitCode->addressForCall(), &vm, &protoCallFrame));
+        return JSValue::decode(enterVM<vmEntryToJavaScript>(jitCode->addressForCall(), &vm, &protoCallFrame));
     }
 
 #if ENABLE(WEBASSEMBLY)
@@ -244,7 +244,7 @@ static NEVER_INLINE JSValue callMicrotaskGeneric(JSGlobalObject* globalObject, J
         return JSValue::decode(vmEntryToWasm(uncheckedDowncast<WebAssemblyFunction>(functionObject)->jsToWasm(ArityCheckMode::MustCheckArity).taggedPtr(), &vm, &protoCallFrame));
 #endif
 
-    return JSValue::decode(vmEntryToNative(nativeFunction.taggedPtr(), &vm, &protoCallFrame));
+    return JSValue::decode(enterVM<vmEntryToNative>(nativeFunction.taggedPtr(), &vm, &protoCallFrame));
 }
 
 // runInternalMicrotask dispatches with a tail call per job, which requires every job to share its

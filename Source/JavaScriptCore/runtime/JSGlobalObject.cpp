@@ -36,6 +36,7 @@
 #include "AggregateError.h"
 #include "SuppressedError.h"
 #include "InternalFieldTuple.h"
+#include "VMGroup.h"
 #if USE(BUN_JSC_ADDITIONS)
 #include "FFIContext.h"
 #include "JSFFICallback.h"
@@ -2495,6 +2496,9 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
 #endif
 
     // Unfortunately, the prototype objects of the builtin objects can be touched from concurrent compilers. So eagerly initialize them only if we use JIT.
+    if (threadsEnabled()) [[unlikely]]
+        installThreadAPI(vm, this);
+
     if (Options::useJIT()) {
         this->booleanPrototype();
         this->numberPrototype();
@@ -3505,6 +3509,8 @@ void JSGlobalObject::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     thisObject->m_typedArrayProto.visit(visitor);
     thisObject->m_typedArraySuperConstructor.visit(visitor);
     thisObject->m_regExpGlobalData.visitAggregate(visitor);
+    for (auto& structure : thisObject->m_threadClassStructures)
+        visitor.append(structure);
 
     {
         if (thisObject->m_weakTickets) {
@@ -3618,6 +3624,7 @@ void JSGlobalObject::clearRareData(JSCell* cell)
 template<typename SpeciesWatchpoint>
 void JSGlobalObject::tryInstallSpeciesWatchpoint(JSObject* prototype, JSObject* constructor, std::unique_ptr<ObjectPropertyChangeAdaptiveWatchpoint<InlineWatchpointSet>>& constructorWatchpoint, std::unique_ptr<SpeciesWatchpoint>& speciesWatchpoint, InlineWatchpointSet& speciesWatchpointSet, HasSpeciesProperty hasSpeciesProperty, GetterSetter* speciesGetterSetter)
 {
+    EngineLocker watchpointsLocker { EngineLock::Watchpoints };
     RELEASE_ASSERT(!constructorWatchpoint);
     RELEASE_ASSERT(!speciesWatchpoint);
 
@@ -3722,6 +3729,7 @@ void JSGlobalObject::tryInstallSpeciesWatchpoint(JSObject* prototype, JSObject* 
 
 void JSGlobalObject::installSaneChainWatchpoints()
 {
+    EngineLocker watchpointsLocker { EngineLock::Watchpoints };
     ASSERT(!arrayPrototype()->structure()->mayInterceptIndexedAccesses());
     ASSERT(!arrayPrototype()->structure()->typeInfo().interceptsGetOwnPropertySlotByIndexEvenWhenLengthIsNotZero());
     ASSERT(!arrayPrototype()->structure()->hasPolyProto());
@@ -3774,6 +3782,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 void JSGlobalObject::tryInstallArrayBufferSpeciesWatchpoint(ArrayBufferSharingMode sharingMode)
 {
+    EngineLocker watchpointsLocker { EngineLock::Watchpoints };
     static_assert(static_cast<unsigned>(ArrayBufferSharingMode::Default) == 0);
     static_assert(static_cast<unsigned>(ArrayBufferSharingMode::Shared) == 1);
     unsigned index = static_cast<unsigned>(sharingMode);
@@ -3826,6 +3835,7 @@ inline std::unique_ptr<ObjectPropertyChangeAdaptiveWatchpoint<InlineWatchpointSe
 
 void JSGlobalObject::tryInstallTypedArraySpeciesWatchpoint(TypedArrayType type)
 {
+    EngineLocker watchpointsLocker { EngineLock::Watchpoints };
     VM& vm = this->vm();
     auto* prototype = typedArrayPrototype(type);
     auto* constructor = typedArrayConstructor(type);
@@ -3840,6 +3850,7 @@ void JSGlobalObject::tryInstallTypedArraySpeciesWatchpoint(TypedArrayType type)
 
 void JSGlobalObject::installTypedArrayConstructorSpeciesWatchpoint(JSTypedArrayViewConstructor* constructor)
 {
+    EngineLocker watchpointsLocker { EngineLock::Watchpoints };
     VM& vm = this->vm();
     PropertySlot slot(constructor, PropertySlot::InternalMethodType::VMInquiry, &vm);
     constructor->getOwnPropertySlot(constructor, this, vm.propertyNames->speciesSymbol.impl(), slot);
@@ -3851,6 +3862,7 @@ void JSGlobalObject::installTypedArrayConstructorSpeciesWatchpoint(JSTypedArrayV
 
 void JSGlobalObject::installTypedArrayIteratorProtocolWatchpoint(JSObject* base, TypedArrayType typedArrayType)
 {
+    EngineLocker watchpointsLocker { EngineLock::Watchpoints };
     VM& vm = this->vm();
 
     DeferTerminationForAWhile deferScope(vm);
@@ -3882,6 +3894,7 @@ void JSGlobalObject::installTypedArrayIteratorProtocolWatchpoint(JSObject* base,
 
 void JSGlobalObject::installTypedArrayPrototypeIteratorProtocolWatchpoint(JSTypedArrayViewPrototype* prototype)
 {
+    EngineLocker watchpointsLocker { EngineLock::Watchpoints };
     VM& vm = this->vm();
     ObjectPropertyCondition condition = setupAdaptiveWatchpoint(this, prototype, vm.propertyNames->iteratorSymbol);
     m_typedArrayPrototypeSymbolIteratorWatchpoint = makeUnique<ObjectPropertyChangeAdaptiveWatchpoint<InlineWatchpointSet>>(this, condition, m_typedArrayPrototypeIteratorProtocolWatchpointSet);
@@ -3890,6 +3903,7 @@ void JSGlobalObject::installTypedArrayPrototypeIteratorProtocolWatchpoint(JSType
 
 void JSGlobalObject::installNumberPrototypeWatchpoint(NumberPrototype* numberPrototype)
 {
+    EngineLocker watchpointsLocker { EngineLock::Watchpoints };
     VM& vm = this->vm();
     ASSERT(m_numberToStringWatchpointSet.isStillValid());
     installObjectPropertyChangeAdaptiveWatchpoint(setupAdaptiveWatchpoint(this, numberPrototype, vm.propertyNames->toString), m_numberToStringWatchpointSet);
@@ -3897,6 +3911,7 @@ void JSGlobalObject::installNumberPrototypeWatchpoint(NumberPrototype* numberPro
 
 void JSGlobalObject::installMapPrototypeWatchpoint(MapPrototype* mapPrototype)
 {
+    EngineLocker watchpointsLocker { EngineLock::Watchpoints };
     VM& vm = this->vm();
     if (m_mapIteratorProtocolWatchpointSet.isStillValid())
         installObjectPropertyChangeAdaptiveWatchpoint(setupAdaptiveWatchpoint(this, mapPrototype, vm.propertyNames->iteratorSymbol), m_mapIteratorProtocolWatchpointSet);
@@ -3906,6 +3921,7 @@ void JSGlobalObject::installMapPrototypeWatchpoint(MapPrototype* mapPrototype)
 
 void JSGlobalObject::installSetPrototypeWatchpoint(SetPrototype* setPrototype)
 {
+    EngineLocker watchpointsLocker { EngineLock::Watchpoints };
     VM& vm = this->vm();
     if (m_setIteratorProtocolWatchpointSet.isStillValid())
         installObjectPropertyChangeAdaptiveWatchpoint(setupAdaptiveWatchpoint(this, setPrototype, vm.propertyNames->iteratorSymbol), m_setIteratorProtocolWatchpointSet);
@@ -3918,35 +3934,39 @@ void JSGlobalObject::installSetPrototypeWatchpoint(SetPrototype* setPrototype)
 
 void JSGlobalObject::installObjectAdaptiveStructureWatchpoint(const ObjectPropertyCondition& key, InlineWatchpointSet& watchpointSet)
 {
+    EngineLocker watchpointsLocker { EngineLock::Watchpoints };
 #if ENABLE(AOT)
     if (m_vm->hasCompiledCode() && AOT::RuntimeHooks::deferWatchpoint(this, key, watchpointSet, AOT::RuntimeHooks::DeferredWatchpointKind::Structure))
         return;
 #endif
     auto watchpoint = makeUniqueRef<ObjectAdaptiveStructureWatchpoint>(this, key, watchpointSet);
-    watchpoint->install(*m_vm);
+    watchpoint->install(vm());
     m_installedObjectAdaptiveStructureWatchpoints.append(WTF::move(watchpoint));
 }
 
 void JSGlobalObject::installObjectPropertyChangeAdaptiveWatchpoint(const ObjectPropertyCondition& key, InlineWatchpointSet& watchpointSet)
 {
+    EngineLocker watchpointsLocker { EngineLock::Watchpoints };
 #if ENABLE(AOT)
     if (m_vm->hasCompiledCode() && AOT::RuntimeHooks::deferWatchpoint(this, key, watchpointSet, AOT::RuntimeHooks::DeferredWatchpointKind::PropertyChange))
         return;
 #endif
     auto watchpoint = makeUniqueRef<ObjectPropertyChangeAdaptiveWatchpoint<InlineWatchpointSet>>(this, key, watchpointSet);
-    watchpoint->install(*m_vm);
+    watchpoint->install(vm());
     m_installedObjectPropertyChangeAdaptiveWatchpoints.append(WTF::move(watchpoint));
 }
 
 void JSGlobalObject::installChainedWatchpoint(InlineWatchpointSet& from, InlineWatchpointSet& to)
 {
+    EngineLocker watchpointsLocker { EngineLock::Watchpoints };
     auto watchpoint = makeUniqueRef<ChainedWatchpoint>(this, to);
-    watchpoint->install(from, *m_vm);
+    watchpoint->install(from, vm());
     m_installedChainedWatchpoints.append(WTF::move(watchpoint));
 }
 
 void JSGlobalObject::tryInstallPropertyDescriptorFastPathWatchpoint()
 {
+    EngineLocker watchpointsLocker { EngineLock::Watchpoints };
     VM& vm = this->vm();
 
     DeferTerminationForAWhile deferScope(vm);
@@ -4309,8 +4329,14 @@ void JSGlobalObject::setWrapperMap(std::unique_ptr<WrapperMap>&& map)
 }
 #endif
 
+ThreadRealmState* JSGlobalObject::threadRealmStateSlow() const
+{
+    return vm().groupMember()->realmState.get();
+}
+
 void JSGlobalObject::addWeakTicket(DeferredWorkTimer::Ticket& ticket)
 {
+    CellLocker threadLocker { this };
     Locker locker { cellLock() };
     if (!m_weakTickets) {
         auto weakTickets = makeUnique<ThreadSafeWeakHashSet<DeferredWorkTimer::Ticket>>();

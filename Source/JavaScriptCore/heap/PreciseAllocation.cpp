@@ -304,7 +304,7 @@ void PreciseAllocation::dump(PrintStream& out) const
 #if ASSERT_ENABLED
 void PreciseAllocation::assertValidCell(VM& vm, HeapCell* cell) const
 {
-    ASSERT(&vm == &this->vm());
+    ASSERT(&vm.rootVM() == &this->vm().rootVM());
     ASSERT(cell == this->cell());
     ASSERT(m_hasValidCell);
 }

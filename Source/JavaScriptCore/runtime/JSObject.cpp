@@ -364,6 +364,7 @@ String JSObject::calculatedClassName(JSObject* object)
 
 bool JSObject::getOwnPropertySlotByIndex(JSObject* thisObject, JSGlobalObject* globalObject, unsigned i, PropertySlot& slot)
 {
+    SharedCellLocker threadLocker { thisObject };
     VM& vm = globalObject->vm();
 
     // NB. The fact that we're directly consulting our indexed storage implies that it is not
@@ -727,6 +728,7 @@ static StoreToLockedProto classifyStoreToLockedProto(VM& vm, JSObject* object, P
 
 bool JSObject::putInlineSlow(JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
 {
+    CellLocker threadLocker { this };
     ASSERT(!parseIndex(propertyName));
 
     VM& vm = globalObject->vm();
@@ -978,6 +980,7 @@ bool JSObject::putInlineFastReplacingStaticPropertyIfNeeded(JSGlobalObject* glob
 
 bool JSObject::putByIndex(JSCell* cell, JSGlobalObject* globalObject, unsigned propertyName, JSValue value, bool shouldThrow)
 {
+    CellLocker threadLocker { cell };
     VM& vm = globalObject->vm();
     JSObject* thisObject = uncheckedDowncast<JSObject>(cell);
 
@@ -1147,6 +1150,7 @@ ArrayStorage* JSObject::enterDictionaryIndexingModeWhenArrayStorageAlreadyExists
 
 ArrayStorage* JSObject::enterDictionaryIndexingMode(VM& vm)
 {
+    CellLocker threadLocker { this };
     switch (indexingType()) {
     case NonArray:
         // No indexed properties to convert. Once the caller makes the structure
@@ -1180,6 +1184,7 @@ ArrayStorage* JSObject::enterDictionaryIndexingMode(VM& vm)
 
 void JSObject::notifyPresenceOfIndexedAccessors(VM& vm)
 {
+    CellLocker threadLocker { this };
     if (isGlobalObject()) [[unlikely]] {
         uncheckedDowncast<JSGlobalObject>(this)->globalThis()->notifyPresenceOfIndexedAccessors(vm);
         return;
@@ -1732,6 +1737,7 @@ ArrayStorage* JSObject::convertContiguousToArrayStorage(VM& vm)
 
 void JSObject::convertToIndexingTypeIfNeeded(VM& vm, IndexingType nextType)
 {
+    CellLocker threadLocker { this };
     IndexingType currentType = indexingType();
     if (currentType == nextType)
         return;
@@ -2050,6 +2056,7 @@ static bool storeIntoHoleNeedsSlowPutIndexing(const JSObject* object)
 
 ArrayStorage* JSObject::ensureArrayStorageSlow(VM& vm)
 {
+    CellLocker threadLocker { this };
     // Compiled code asks for this before it stores elements in place. An object with immutable properties keeps the storage it has:
     // none (Object.prototype or Array.prototype with storage would make every array pay for it), or copy-on-write storage.
     if (structure()->hasImmutableIndexedProperties()) [[unlikely]]
@@ -2130,6 +2137,7 @@ ArrayStorage* JSObject::ensureArrayStorageExistsAndEnterDictionaryIndexingMode(V
 
 void JSObject::switchToSlowPutArrayStorage(VM& vm)
 {
+    CellLocker threadLocker { this };
     // Slow-put storage makes a store into a hole consult the prototype chain. Nothing is stored into an array with immutable
     // properties, and its copy-on-write elements stay readable in place.
     if (!tryMakeWritable(vm)) [[unlikely]]
@@ -2183,6 +2191,7 @@ void JSObject::switchToSlowPutArrayStorage(VM& vm)
 
 void JSObject::setPrototypeDirect(VM& vm, JSValue prototype)
 {
+    CellLocker threadLocker { this };
     ASSERT(prototype.isObject() || prototype.isNull());
     if (structure()->isCompiledStructure() || type() == SlimClosureType) [[unlikely]] {
         if (getPrototypeDirect() != prototype)
@@ -2229,6 +2238,7 @@ void JSObject::setPrototypeDirect(VM& vm, JSValue prototype)
 
 bool JSObject::setPrototypeWithCycleCheck(VM& vm, JSGlobalObject* globalObject, JSValue prototype, bool shouldThrowIfCantSet)
 {
+    CellLocker threadLocker { this };
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     if (this->structure()->isImmutablePrototypeExoticObject()) {
@@ -2361,6 +2371,7 @@ bool JSObject::putDirectAccessor(JSGlobalObject* globalObject, PropertyName prop
 // https://bugs.webkit.org/show_bug.cgi?id=192576
 bool JSObject::putDirectCustomAccessor(VM& vm, PropertyName propertyName, JSValue value, unsigned attributes)
 {
+    CellLocker threadLocker { this };
     ASSERT(!parseIndex(propertyName));
     ASSERT(value.isCustomGetterSetter());
     if (!(attributes & PropertyAttribute::CustomAccessor))
@@ -2436,6 +2447,7 @@ ASCIILiteral JSObject::putDirectToCompiledClosure(VM& vm, PropertyName propertyN
 
 void JSObject::putDirectCustomGetterSetterWithoutTransition(VM& vm, PropertyName propertyName, JSValue value, unsigned attributes)
 {
+    CellLocker threadLocker { this };
     ASSERT(!parseIndex(propertyName));
     ASSERT(value.isCustomGetterSetter());
     ASSERT(attributes & PropertyAttribute::CustomAccessorOrValue);
@@ -2455,6 +2467,7 @@ void JSObject::putDirectCustomGetterSetterWithoutTransition(VM& vm, PropertyName
 
 bool JSObject::putDirectNonIndexAccessor(VM& vm, PropertyName propertyName, GetterSetter* accessor, unsigned attributes)
 {
+    CellLocker threadLocker { this };
     ASSERT(attributes & PropertyAttribute::Accessor);
     PutPropertySlot slot(this);
     bool result = putDirectInternal<PutModeDefineOwnProperty>(vm, propertyName, accessor, attributes, slot).isNull();
@@ -2474,6 +2487,7 @@ bool JSObject::putDirectNonIndexAccessor(VM& vm, PropertyName propertyName, Gett
 
 void JSObject::putDirectNonIndexAccessorWithoutTransition(VM& vm, PropertyName propertyName, GetterSetter* accessor, unsigned attributes)
 {
+    CellLocker threadLocker { this };
     ASSERT(attributes & PropertyAttribute::Accessor);
     // (As above.)
     if (structure()->isImmutableProperty(propertyName.uid()) && !vm.allowLazyMaterializationOfImmutablePropertiesCount) [[unlikely]]
@@ -2536,6 +2550,7 @@ bool JSObject::hasEnumerableProperty(JSGlobalObject* globalObject, unsigned prop
 // ECMA 8.6.2.5
 bool JSObject::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, PropertyName propertyName, DeletePropertySlot& slot)
 {
+    CellLocker threadLocker { cell };
     ASSERT(!cell->structure()->isCompiledStructure());
     JSObject* thisObject = uncheckedDowncast<JSObject>(cell);
     VM& vm = globalObject->vm();
@@ -2622,6 +2637,7 @@ static_assert(JSArray::deletePropertyByIndex == JSObject::deletePropertyByIndex)
 
 bool JSObject::deletePropertyByIndex(JSCell* cell, JSGlobalObject* globalObject, unsigned i)
 {
+    CellLocker threadLocker { cell };
     VM& vm = globalObject->vm();
     JSObject* thisObject = uncheckedDowncast<JSObject>(cell);
 
@@ -2962,6 +2978,7 @@ void JSObject::getPropertyNames(JSGlobalObject* globalObject, PropertyNameArrayB
 
 void JSObject::getOwnPropertyNames(JSObject* object, JSGlobalObject* globalObject, PropertyNameArrayBuilder& propertyNames, DontEnumPropertiesMode mode)
 {
+    SharedCellLocker threadLocker { object };
     ASSERT(!object->structure()->isCompiledStructure());
     object->getOwnIndexedPropertyNames(globalObject, propertyNames, mode);
     object->getOwnNonIndexPropertyNames(globalObject, propertyNames, mode);
@@ -2974,6 +2991,7 @@ void JSObject::getOwnSpecialPropertyNames(JSObject*, JSGlobalObject*, PropertyNa
 
 void JSObject::getOwnIndexedPropertyNames(JSGlobalObject*, PropertyNameArrayBuilder& propertyNames, DontEnumPropertiesMode mode)
 {
+    SharedCellLocker threadLocker { this };
     JSObject* object = this;
 
     if (propertyNames.includeStringProperties()) {
@@ -3041,6 +3059,7 @@ void JSObject::getOwnIndexedPropertyNames(JSGlobalObject*, PropertyNameArrayBuil
 
 void JSObject::getOwnNonIndexPropertyNames(JSGlobalObject* globalObject, PropertyNameArrayBuilder& propertyNames, DontEnumPropertiesMode mode)
 {
+    SharedCellLocker threadLocker { this };
     ASSERT(!structure()->isCompiledStructure());
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -3088,6 +3107,7 @@ JSString* JSObject::toString(JSGlobalObject* globalObject) const
 
 void JSObject::seal(VM& vm)
 {
+    CellLocker threadLocker { this };
     // The attributes do not change. Object.seal() does not come here for such an object: it takes the generic path, which reports the refusal.
     if (structure()->hasImmutableProperties()) [[unlikely]]
         return;
@@ -3111,8 +3131,13 @@ void JSObject::seal(VM& vm)
     }
 }
 
+void JSObject::restrictToCurrentThread(JSGlobalObject*)
+{
+}
+
 void JSObject::freeze(VM& vm)
 {
+    CellLocker threadLocker { this };
     // The attributes do not change. Object.freeze() does not come here for such an object: it takes the generic path, which reports the refusal.
     if (structure()->hasImmutableProperties()) [[unlikely]]
         return;
@@ -3146,11 +3171,13 @@ void JSObject::freeze(VM& vm)
 
 bool JSObject::isSealedWithArrayStorage(VM& vm)
 {
+    SharedCellLocker threadLocker { this };
     return structure()->isSealed(vm) && arrayStorage()->m_sparseMap->isSealed();
 }
 
 bool JSObject::isFrozenWithArrayStorage(VM& vm)
 {
+    SharedCellLocker threadLocker { this };
     if (!structure()->isFrozen(vm))
         return false;
     SparseArrayValueMap* map = arrayStorage()->m_sparseMap.get();
@@ -3161,6 +3188,7 @@ bool JSObject::isFrozenWithArrayStorage(VM& vm)
 
 void JSObject::materializeLazyOwnProperties(VM& vm)
 {
+    CellLocker threadLocker { this };
     if (!structure()->typeInfo().overridesGetOwnSpecialPropertyNames() || isJSArray(this))
         return;
 
@@ -3251,6 +3279,7 @@ JSCellButterfly* JSObject::tryCreateCopyOnWriteButterfly(VM& vm, JSObject* objec
 
 bool JSObject::makePropertiesImmutable(VM& vm)
 {
+    CellLocker threadLocker { this };
     if (structure()->hasImmutableProperties())
         return true;
     // `globalThis` may be the proxy in front of the global object: act on the object behind it.
@@ -3318,6 +3347,7 @@ bool JSObject::makePropertiesImmutable(VM& vm)
 
 bool JSObject::makePropertiesImmutable(VM& vm, ImmutablePropertyNames& requestedNames)
 {
+    CellLocker threadLocker { this };
     Structure* oldStructure = structure();
     if (oldStructure->hasImmutableProperties())
         return true;
@@ -3376,6 +3406,7 @@ static void putAddedPropertiesAndSetStructure(VM& vm, JSObject* object, Structur
 
 bool JSObject::tryPutDirectPropertyRun(VM& vm, const PropertyRun& run, std::span<const EncodedJSValue> values)
 {
+    CellLocker threadLocker { this };
     ASSERT(values.size() == run.size());
     if (objectTypesWithoutButterfly.contains(type())) [[unlikely]]
         return false;
@@ -3402,6 +3433,7 @@ bool JSObject::tryPutDirectPropertyRun(VM& vm, const PropertyRun& run, std::span
 
 bool JSObject::preventExtensions(JSObject* object, JSGlobalObject* globalObject)
 {
+    CellLocker threadLocker { object };
     ASSERT(!object->structure()->isCompiledStructure());
     VM& vm = globalObject->vm();
     if (!object->isStructureExtensible()) {
@@ -3427,6 +3459,7 @@ bool JSObject::isExtensible(JSObject* obj, JSGlobalObject*)
 
 void JSObject::reifyAllStaticProperties(JSGlobalObject* globalObject)
 {
+    CellLocker threadLocker { this };
     VM& vm = globalObject->vm();
     ASSERT(!staticPropertiesReified());
 
@@ -3546,6 +3579,7 @@ ALWAYS_INLINE static bool canDoFastPutDirectIndex(JSObject* object)
 // https://tc39.es/ecma262/#sec-ordinarydefineownproperty
 bool JSObject::defineOwnIndexedProperty(JSGlobalObject* globalObject, unsigned index, const PropertyDescriptor& descriptor, bool throwException)
 {
+    CellLocker threadLocker { this };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -4777,6 +4811,7 @@ bool validateAndApplyPropertyDescriptor(JSGlobalObject* globalObject, JSObject* 
 
 bool JSObject::defineOwnNonIndexProperty(JSGlobalObject* globalObject, PropertyName propertyName, const PropertyDescriptor& descriptor, bool throwException)
 {
+    CellLocker threadLocker { this };
     VM& vm  = globalObject->vm();
     auto throwScope = DECLARE_THROW_SCOPE(vm);
 
@@ -4790,6 +4825,7 @@ bool JSObject::defineOwnNonIndexProperty(JSGlobalObject* globalObject, PropertyN
 
 bool JSObject::defineOwnProperty(JSObject* object, JSGlobalObject* globalObject, PropertyName propertyName, const PropertyDescriptor& descriptor, bool throwException)
 {
+    CellLocker threadLocker { object };
     ASSERT(!object->structure()->isCompiledStructure());
     // If it's an array index, then use the indexed property storage.
     if (std::optional<uint32_t> index = parseIndex(propertyName)) {
@@ -4807,6 +4843,7 @@ bool JSObject::defineOwnProperty(JSObject* object, JSGlobalObject* globalObject,
 
 void JSObject::convertToDictionary(VM& vm)
 {
+    CellLocker threadLocker { this };
     Structure* oldStructure = structure();
     DeferredStructureTransitionWatchpointFire deferredWatchpointFire(vm, oldStructure);
     setStructure(vm, Structure::toCacheableDictionaryTransition(vm, oldStructure, &deferredWatchpointFire));
@@ -4814,6 +4851,7 @@ void JSObject::convertToDictionary(VM& vm)
 
 void JSObject::convertToUncacheableDictionary(VM& vm)
 {
+    CellLocker threadLocker { this };
     Structure* oldStructure = structure();
     if (oldStructure->isUncacheableDictionary())
         return;
@@ -4858,6 +4896,7 @@ void JSObject::shiftButterflyAfterFlattening(const ConcurrentJSLocker&, VM& vm, 
 
 uint32_t JSObject::getEnumerableLength()
 {
+    SharedCellLocker threadLocker { this };
     JSObject* object = this;
 
     switch (object->indexingType()) {
@@ -4990,6 +5029,7 @@ TransitionKind JSObject::suggestedArrayStorageTransition() const
 
 void JSObject::putOwnDataPropertyBatching(VM& vm, UniquedStringImpl** properties, const EncodedJSValue* values, unsigned size)
 {
+    CellLocker threadLocker { this };
 #if USE(BUN_JSC_ADDITIONS)
     // Bun: a copy has the limit of a keyed store, as before 328206@main gave it that of put_by_id: it is batched up to 128
     // transitions, and its target is a dictionary from the 130th name on. The run time of compiled programs holds that

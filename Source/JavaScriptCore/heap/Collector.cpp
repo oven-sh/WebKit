@@ -45,6 +45,7 @@
 #include "SubspaceInlines.h"
 #include "SynchronousStopTheWorldMutatorScheduler.h"
 #include "TypeProfiler.h"
+#include "VMGroup.h"
 #include "VerifierSlotVisitorInlines.h"
 #include <wtf/ListDump.h>
 #include <wtf/ParkingLot.h>
@@ -107,7 +108,7 @@ private:
     {
         m_collector.assertIsCollectorThread();
 #if ENABLE(AOT)
-        AOT::HeapHooks::willWorkOnThisThread(m_collector.heap().vm());
+        AOT::HeapHooks::willWorkOnThisThread(m_collector.m_group ? m_collector.m_group->rootVM() : m_collector.heap().vm());
 #endif
         m_collector.collectInCollectorThread();
         return WorkResult::Continue;
@@ -319,7 +320,7 @@ GCRequest::Ticket Collector::requestCollection(Heap& requester, GCRequest reques
     requester.assertIsAccessHolder();
     ASSERT(!(requester.m_worldState.load() & Heap::stoppedBit));
     // It's okay for a heap to request a GC while its membership is pending, but it can't be the conductor yet.
-    if ((m_lastServedTicket == m_lastGrantedTicket) && !m_threadIsWorking && hasHeap(requester)) {
+    if ((m_lastServedTicket == m_lastGrantedTicket) && !m_threadIsWorking && !m_group && hasHeap(requester)) {
         dataLogLnIf(CollectorInternal::verbose, "Taking the conn.");
         requester.m_worldState.exchangeOr(Heap::mutatorHasConnBit);
     }
@@ -357,6 +358,8 @@ CollectionScope Collector::decideCollectionScope()
         return *m_currentRequest.scope;
     // FIXME: This policy probably needs rethinking for global collections, and overCriticalMemoryThreshold()
     // should be process-wide, not per heap, but Heap::collectNow depends on the Heap cache given a consistent result.
+    if (m_group)
+        return m_group->needsFullCollection() ? CollectionScope::Full : CollectionScope::Eden;
     bool anyHeapNeedsFullCollection = false;
     forEachHeap([&](Heap& heap) {
         if (heap.m_shouldDoFullCollection || heap.overCriticalMemoryThreshold())
@@ -709,7 +712,7 @@ bool Collector::runParallelMarkingHelper()
     {
         GCThreadTypeScope gcThreadTypeScope(GCThreadType::Helper);
 #if ENABLE(AOT)
-        AOT::HeapHooks::willWorkOnThisThread(heap().vm());
+        AOT::HeapHooks::willWorkOnThisThread(m_heaps.first()->vm());
 #endif
         ParallelModeEnabler parallelModeEnabler(*visitor);
         result = visitor->drainFromShared(SlotVisitor::HelperDrain);
@@ -833,7 +836,7 @@ NEVER_INLINE bool Collector::runConcurrentPhase(GCConductor conn)
         return false;
     }
     case GCConductor::Collector: {
-        unsigned worldState = heap().m_worldState.load();
+        unsigned worldState = m_group ? 0 : heap().m_worldState.load();
         // FIXME: Heap access is only a proxy for whether the mutator's thread wants a core: a JSC API client drops
         // access with the JSLock and may then run native code. And the choice below holds until this drain returns,
         // even if the mutator takes or releases access meanwhile.
@@ -961,6 +964,12 @@ void Collector::endCollectionInEachHeap(GCConductor conn)
 
     forEachHeap([&](Heap& heap) {
         assertIsConductorWithWorldStopped(conn);
+        if (m_group)
+            VMGroup::exchangeCurrentVM(&heap.vm());
+        auto clearCurrentVM = makeScopeExit([&] {
+            if (m_group)
+                VMGroup::exchangeCurrentVM(nullptr);
+        });
         heap.verifyHeapAfterMarking();
         heap.pruneDeadReferences();
         heap.prepareForAllocation();
@@ -994,7 +1003,26 @@ NEVER_INLINE bool Collector::finishChangingPhase(GCConductor conn)
     bool suspendedBefore = worldShouldBeSuspended(m_currentPhase);
     bool suspendedAfter = worldShouldBeSuspended(m_nextPhase);
 
-    if (suspendedBefore != suspendedAfter) {
+    if (suspendedBefore != suspendedAfter && m_group) {
+        RELEASE_ASSERT(conn == GCConductor::Collector);
+        if (suspendedBefore) {
+            resumeThePeriphery(conn);
+            m_currentPhase.store(m_nextPhase, std::memory_order_relaxed);
+            // The epilogues are code of mutators.
+            GCThreadTypeScope gcThreadTypeScope(GCThreadType::None);
+            m_group->resumeAfterPause(m_nextPhase == CollectorPhase::NotRunning);
+        } else {
+            bool begins = m_nextPhase == CollectorPhase::Begin;
+            m_group->stopForPause(begins);
+            if (begins) {
+                // A VM can have been made since the NotRunning phase.
+                Vector<Heap*, 8> changedHeaps;
+                Locker locker { *m_threadLock };
+                applyAllMembershipChangesWithLock(changedHeaps);
+            }
+            stopThePeriphery(conn);
+        }
+    } else if (suspendedBefore != suspendedAfter) {
         if (suspendedBefore) {
             RELEASE_ASSERT(!suspendedAfter);
             // End sets the epilogue bit just before resuming into NotRunning, and nothing else sets it during a collection.
@@ -1151,6 +1179,8 @@ void Collector::applyMembershipChangeWithLock(MembershipChange& change)
         for (auto& constraint : heap.createCoreConstraints())
             m_constraintSet->add(heap, WTF::move(constraint));
         m_heaps.append(&heap);
+        if (!m_group)
+            m_group = heap.vm().group();
         break;
     case MembershipChange::Kind::Leave: {
         m_constraintSet->remove(heap);
@@ -1247,6 +1277,8 @@ SUPPRESS_NODELETE size_t Collector::totalBytesAllocatedThisCycle()
 
 SUPPRESS_NODELETE size_t Collector::totalMaxEdenSize()
 {
+    if (m_group)
+        return m_group->bytesAllowedPerCycle();
     size_t result = 0;
     forEachHeap([&](Heap& heap) {
         result += heap.effectiveMaxEdenSize();

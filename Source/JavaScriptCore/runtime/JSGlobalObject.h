@@ -31,6 +31,7 @@
 #include <JavaScriptCore/RuntimeFlags.h>
 #include <JavaScriptCore/SourceTaintedness.h>
 #include <JavaScriptCore/StructureCache.h>
+#include <JavaScriptCore/ThreadAPI.h>
 #include <JavaScriptCore/Watchpoint.h>
 #include <JavaScriptCore/WeakGCMap.h>
 #include <JavaScriptCore/WeakGCSet.h>
@@ -1163,7 +1164,12 @@ public:
 
     NODELETE void setIsITML();
 
-    RegExpGlobalData& regExpGlobalData() LIFETIME_BOUND { return m_regExpGlobalData; }
+    RegExpGlobalData& regExpGlobalData() LIFETIME_BOUND
+    {
+        if (auto* state = threadRealmState()) [[unlikely]]
+            return state->regExpGlobalData;
+        return m_regExpGlobalData;
+    }
     static constexpr ptrdiff_t regExpGlobalDataOffset() { return OBJECT_OFFSETOF(JSGlobalObject, m_regExpGlobalData); }
 
     static constexpr ptrdiff_t offsetOfGlobalThis() { return OBJECT_OFFSETOF(JSGlobalObject, m_globalThis); }
@@ -1380,7 +1386,21 @@ public:
 
     void resetPrototype(VM&, JSValue prototype);
 
-    VM& vm() const { return *m_vm; }
+    VM& vm() const { return vmOfCurrentThread(*m_vm); }
+
+    // Null but on a thread that `new Thread` started, which has the parts of a realm that belong to a thread to itself.
+    ALWAYS_INLINE ThreadRealmState* threadRealmState() const { return threadsEnabled() ? threadRealmStateSlow() : nullptr; }
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL ThreadRealmState* threadRealmStateSlow() const;
+#if USE(BUN_JSC_ADDITIONS)
+    InternalFieldTuple* asyncContextData() const
+    {
+        if (auto* state = threadRealmState()) [[unlikely]]
+            return state->asyncContextData;
+        return m_asyncContextData.get();
+    }
+#endif
+    Structure* threadClassStructure(ThreadClass which) const { return m_threadClassStructures[static_cast<unsigned>(which)].get(); }
+    std::array<WriteBarrierStructureID, numberOfThreadClasses> m_threadClassStructures;
     JSObject* globalThis() const;
     WriteBarrier<JSObject>* addressOfGlobalThis() LIFETIME_BOUND { return &m_globalThis; }
     OptionSet<CodeGenerationMode> defaultCodeGenerationMode() const;
@@ -1394,9 +1414,14 @@ public:
     inline std::unique_ptr<OpaqueJSClassContextData>& contextData(OpaqueJSClass*);
 
     static constexpr ptrdiff_t weakRandomOffset() { return OBJECT_OFFSETOF(JSGlobalObject, m_weakRandom); }
-    double weakRandomNumber() { return m_weakRandom.get(); }
-    unsigned weakRandomInteger() { return m_weakRandom.getUint32(); }
-    WeakRandom& weakRandom() { return m_weakRandom; }
+    double weakRandomNumber() { return weakRandom().get(); }
+    unsigned weakRandomInteger() { return weakRandom().getUint32(); }
+    WeakRandom& weakRandom()
+    {
+        if (auto* state = threadRealmState()) [[unlikely]]
+            return state->weakRandom;
+        return m_weakRandom;
+    }
 
     bool needsSiteSpecificQuirks() const { return m_needsSiteSpecificQuirks; }
     JS_EXPORT_PRIVATE void exposeDollarVM(VM&);

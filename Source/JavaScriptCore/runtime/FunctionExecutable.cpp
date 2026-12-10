@@ -119,7 +119,7 @@ void FunctionExecutable::visitChildrenImpl(JSCell* cell, Visitor& visitor)
         visitCodeBlockEdge(visitor, codeBlockForConstruct);
 
     if (shouldKeepInConstraintSet(visitor, codeBlockForCall, codeBlockForConstruct))
-        thisObject->vm().heap.functionExecutableSpaceAndSet.outputConstraintsSet.add(thisObject);
+        thisObject->heap()->functionExecutableSpaceAndSet.outputConstraintsSet.add(thisObject);
 }
 
 DEFINE_VISIT_CHILDREN(FunctionExecutable);
@@ -140,7 +140,7 @@ void FunctionExecutable::visitOutputConstraintsImpl(JSCell* cell, Visitor& visit
     }
 
     if (!shouldKeepInConstraintSet(visitor, codeBlockForCall, codeBlockForConstruct))
-        executable->vm().heap.functionExecutableSpaceAndSet.outputConstraintsSet.remove(executable);
+        executable->heap()->functionExecutableSpaceAndSet.outputConstraintsSet.remove(executable);
 }
 
 DEFINE_VISIT_OUTPUT_CONSTRAINTS(FunctionExecutable);

@@ -48,6 +48,7 @@
 #include "WeakHandleOwner.h"
 #include <JavaScriptCore/AOTHeapCellClasses.h>
 #include <JavaScriptCore/SubspaceAccess.h>
+#include <JavaScriptCore/ThreadLocks.h>
 #include <wtf/ApproximateTime.h>
 #include <wtf/AutomaticThread.h>
 #include <wtf/Box.h>
@@ -678,7 +679,7 @@ public:
     const bool* addressOfMutatorShouldBeFenced() const LIFETIME_BOUND { return &m_mutatorShouldBeFenced; }
 
     // True while the collector or an optimizing compiler may follow pointers that the mutator stores.
-    bool hasConcurrentReaders() const { return m_concurrentReaderCount.loadRelaxed(); }
+    bool hasConcurrentReaders() const { return m_concurrentReaderCount.loadRelaxed() || threadsEnabled(); }
     const void* addressOfConcurrentReaderCount() const LIFETIME_BOUND { return &m_concurrentReaderCount; }
 
     // Must be created by the mutator, before it hands work to the reader. Any thread can destroy it.
@@ -748,6 +749,10 @@ public:
     
     bool mayNeedToStop() { return m_worldState.loadRelaxed() != hasAccessBit; }
 
+    bool isSafeToCollect() const { return m_isSafeToCollect; }
+    // Whether a cell of that heap can be reached from this one.
+    bool isCollectedWith(const Heap* other) const { return other->m_collector == m_collector; }
+
     void performIncrement(size_t bytes);
     
     // This is a much stronger kind of stopping of the collector, and it may require waiting for a
@@ -804,6 +809,7 @@ private:
     friend class SlotVisitor;
     friend class SweepingScope;
     friend class VM;
+    friend class VMGroup;
     friend class WeakBlock;
     friend class WeakSet;
 
@@ -829,6 +835,15 @@ private:
     size_t totalBytesAllocatedThisCycle() { return m_nonOversizedBytesAllocatedThisCycle + m_oversizedBytesAllocatedThisCycle; }
     bool isEdenCollectionWithEmptyEden() const { return !m_hasAllocatedSinceLastCollection && m_collectionScope && m_collectionScope.value() == CollectionScope::Eden; }
     bool canSkipMarking() const;
+
+    // In a VMGroup the collector thread conducts every phase, and the group stops and resumes the mutators for it.
+    JS_EXPORT_PRIVATE void acquireAccessInGroup();
+    JS_EXPORT_PRIVATE void releaseAccessInGroup();
+    void setHasAccessInGroup(bool);
+    void setIsStoppedInGroup(bool);
+    void runCollectionEpilogueWithThreadsStopped();
+    void runCollectionEpilogueOfOwnThread();
+    size_t proportionalSizeOfGroup(size_t);
 
     void checkConn(GCConductor);
 
@@ -1068,7 +1083,9 @@ private:
     DoublyLinkedList<WeakBlock> m_detachedWeakBlocks WTF_GUARDED_BY_LOCK(m_weakBlockLock);
     DoublyLinkedList<WeakBlock> m_pooledWeakBlocks WTF_GUARDED_BY_LOCK(m_weakBlockLock);
     unsigned m_pooledWeakBlockCount WTF_GUARDED_BY_LOCK(m_weakBlockLock) { 0 };
-    unsigned m_weakBlockCount { 0 };
+    std::atomic<unsigned> m_weakBlockCount { 0 };
+    // For what the other threads of a VMGroup change: protected values and the lists of weak tables.
+    SharedStateLock m_threadLock;
 
 #if ASSERT_ENABLED
     // JS_EXPORT_PRIVATE matches GCOwnedDataScope.h. Heap.h does not include it, so

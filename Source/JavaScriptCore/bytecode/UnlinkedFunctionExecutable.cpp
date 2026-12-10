@@ -303,7 +303,7 @@ UnlinkedFunctionCodeBlock* UnlinkedFunctionExecutable::unlinkedCodeBlockFor(
         break;
     }
     // FIXME GlobalGC: Need syncrhonization here for accessing the Heap server.
-    vm.heap.unlinkedFunctionExecutableSpaceAndSet.set.add(this);
+    heap()->unlinkedFunctionExecutableSpaceAndSet.set.add(this);
     return result;
 }
 
@@ -383,7 +383,7 @@ bool UnlinkedFunctionExecutable::returnCodeToCache(VM& vm, const HashSet<Unlinke
     }
 
     // FIXME GlobalGC: Need syncrhonization here for accessing the Heap server.
-    vm.heap.unlinkedFunctionExecutableSpaceAndSet.set.remove(this);
+    heap()->unlinkedFunctionExecutableSpaceAndSet.set.remove(this);
     // No collection is running and none can start (Heap::deleteAllUnlinkedCodeBlocks). All the same, in the order that a
     // visitor which looks at m_isCached first can live with: empty slots, then the flag, then what the slots become.
     RELEASE_ASSERT(!vm.heap.collectionScope());
@@ -423,7 +423,7 @@ void UnlinkedFunctionExecutable::reconcileWeakReferencesAtGCEnd(VM& vm, Collecti
         clearIfDead(m_unlinkedCodeBlockForConstruct);
         if (isCleared && !isStillValid) {
             // FIXME GlobalGC: Need syncrhonization here for accessing the Heap server.
-            vm.heap.unlinkedFunctionExecutableSpaceAndSet.set.remove(this);
+            heap()->unlinkedFunctionExecutableSpaceAndSet.set.remove(this);
         }
     }
 }

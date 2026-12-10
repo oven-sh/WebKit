@@ -193,6 +193,7 @@ void ScriptExecutable::installCode(VM& vm, CodeBlock* genericCodeBlock, CodeType
     }
     }
 
+    publicationFence();
     switch (kind) {
     case CodeSpecializationKind::CodeForCall:
         m_jitCodeForCall = genericCodeBlock ? genericCodeBlock->jitCode() : nullptr;
@@ -406,6 +407,13 @@ void ScriptExecutable::prepareForExecutionImpl(VM& vm, JSFunction* function, JSS
 {
     auto throwScope = DECLARE_THROW_SCOPE(vm);
     DeferGCForAWhile deferGC(vm);
+
+    EngineLocker locker { EngineLock::Code };
+    if (threadsEnabled() && hasJITCodeFor(kind)) [[unlikely]] {
+        auto* functionExecutable = dynamicDowncast<FunctionExecutable>(this);
+        resultCodeBlock = functionExecutable ? functionExecutable->codeBlockFor(kind) : uncheckedDowncast<GlobalExecutable>(this)->codeBlock();
+        return;
+    }
 
     if (vm.getAndClearFailNextNewCodeBlock()) [[unlikely]] {
         JSGlobalObject* globalObject = scope->realm();

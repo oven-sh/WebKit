@@ -60,7 +60,7 @@ DEFINE_VISIT_CHILDREN(JSScope);
 #if USE(BUN_JSC_ADDITIONS)
 static bool requiresPutOfSubclass(JSGlobalObject* globalObject, GetOrPut getOrPut)
 {
-    if (Options::useJIT())
+    if (usesJITForJavaScript())
         return false;
     const MethodTable* methodTable = globalObject->methodTable();
     return getOrPut == Put && methodTable->put != JSGlobalObject::put;

@@ -912,6 +912,24 @@ void Options::notifyOptionsChanged()
     if (isX86_64() && !isX86_64_AVX())
         Options::useWasmSIMD() = false;
 
+    #if !(CPU(X86_64) || CPU(ARM64)) || CPU(ARM64E) || ENABLE(C_LOOP)
+    Options::useJSThreads() = false;
+#endif
+    if (Options::useJSThreads()) {
+        Options::useLLInt() = true;
+        Options::useBaselineJIT() = false;
+        Options::useDFGJIT() = false;
+        Options::useFTLJIT() = false;
+        Options::usePollingTraps() = true;
+        Options::useGlobalGC() = false;
+        // A function keeps the code that it is first given, so no thread's call has to be unlinked by another.
+        Options::forceCodeBlockLiveness() = true;
+        Options::useUnlinkedCodeBlockJettisoning() = false;
+#if USE(BUN_JSC_ADDITIONS)
+        Options::useFFIICStub() = false;
+#endif
+    }
+
     // At initialization time, we may decide that useJIT should be false for any
     // number of reasons (including failing to allocate JIT memory), and therefore,
     // will / should not be able to enable any JIT related services.

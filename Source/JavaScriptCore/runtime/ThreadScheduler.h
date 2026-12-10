@@ -1,0 +1,142 @@
+/*
+ * Copyright (C) 2026 Oven, Inc. All rights reserved.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#pragma once
+
+#include <JavaScriptCore/DeferredWorkTimer.h>
+#include <JavaScriptCore/SlotVisitorMacros.h>
+#include <JavaScriptCore/VMGroup.h>
+#include <wtf/Deque.h>
+#include <wtf/HashMap.h>
+#include <wtf/Threading.h>
+
+namespace JSC {
+
+class JSPromise;
+
+// A thread's wait for something that another thread does. Either the thread sleeps, or it has a promise that keeps its event
+// loop alive. Whoever takes a waiter out of its queue wakes it.
+class ThreadWaiter final : public ThreadSafeRefCounted<ThreadWaiter> {
+    WTF_MAKE_TZONE_ALLOCATED(ThreadWaiter);
+public:
+    static Ref<ThreadWaiter> createSync(VM& vm) { return adoptRef(*new ThreadWaiter(vm)); }
+
+    // The continuation runs as a task of this thread. The promise and the cells stay alive until then.
+    using Continuation = Function<void(JSGlobalObject*, JSPromise*)>;
+    static Ref<ThreadWaiter> createAsync(VM&, JSPromise*, Vector<JSCell*>&&, Continuation&&);
+
+    VM& vm() const { return m_vm; }
+    void wake();
+
+    enum class Result : uint8_t { Woken, TimedOut, Terminated };
+    // With Terminated, the termination exception has been thrown.
+    Result sleep(MonotonicTime deadline = MonotonicTime::infinity());
+
+private:
+    explicit ThreadWaiter(VM& vm)
+        : m_vm(vm)
+    {
+    }
+
+    VM& m_vm;
+    std::atomic<bool> m_isWoken { false };
+    DeferredWorkTimer::WeakTicket m_ticket;
+    Continuation m_continuation;
+};
+
+class ThreadWaiterQueue {
+public:
+    bool isEmpty() const { return m_waiters.isEmpty(); }
+    void append(Ref<ThreadWaiter>&& waiter) { m_waiters.append(WTF::move(waiter)); }
+    bool remove(ThreadWaiter&);
+    unsigned wake(unsigned count = UINT_MAX);
+
+private:
+    Deque<Ref<ThreadWaiter>> m_waiters;
+};
+
+// Runs the JSThreads of a VMGroup. A native thread keeps its VM for good, because the VM's heap has cells that outlive the
+// JSThread and that have to be destroyed on that thread. Between two JSThreads it sleeps, and sweeps after full collections.
+class ThreadScheduler {
+    WTF_MAKE_NONCOPYABLE(ThreadScheduler);
+    WTF_MAKE_TZONE_ALLOCATED(ThreadScheduler);
+public:
+    // What an embedder with an event loop of its own provides. The VM is the calling thread's, and its API lock is held.
+    class Client {
+        WTF_DEPRECATED_MAKE_FAST_ALLOCATED(Client);
+    public:
+        virtual ~Client() = default;
+
+        // All of a native thread's life happens inside this call. It has no VM yet.
+        virtual void runNativeThread(const ScopedLambda<void()>& body) { body(); }
+        virtual void didCreateVM(VM&, JSGlobalObject*) { }
+        virtual void willDestroyVM(VM&) { }
+
+        // On the thread that calls `new Thread`. Each call is followed by one of didFinishThread().
+        virtual void willStartThread(VM&, JSGlobalObject*) { }
+        // Calls the thread's function, and returns when nothing keeps the thread alive or it has been terminated.
+        JS_EXPORT_PRIVATE virtual void runThread(VM&, JSGlobalObject*, const ScopedLambda<void()>& callFunction);
+        virtual void didFinishThread(VM&) { }
+        // On any thread, for the VM of another. runThread() has to notice even if it is waiting for events.
+        JS_EXPORT_PRIVATE virtual void didRequestTermination(VM&);
+    };
+
+    explicit ThreadScheduler(VMGroup&);
+    ~ThreadScheduler();
+
+    // Before the first thread starts.
+    void setClient(std::unique_ptr<Client>&& client) { m_client = WTF::move(client); }
+
+    uint64_t takeThreadID() { return ++m_lastThreadID; }
+    bool tryStart(VM&, JSThread*);
+
+    // From any thread. The running threads end as soon as they can, and no other starts.
+    JS_EXPORT_PRIVATE void terminateThreads();
+    bool isTerminating() const { return m_isTerminating.load(); }
+    // On the root VM's thread. False if that VM has been asked to terminate.
+    JS_EXPORT_PRIVATE bool waitUntilNoThreadRuns();
+
+    // On the root VM's thread. Terminates the threads and returns when each has been through Client::willDestroyVM().
+    // The root VM's destructor does it too.
+    JS_EXPORT_PRIVATE void shutDownThreads();
+
+    void didFinishFullCollection();
+    void destroyThreads();
+    void waitForDestroyedThreads();
+
+    // Atomics.wait on a property.
+    using PropertyKey = std::pair<JSCell*, RefPtr<UniquedStringImpl>>;
+    void addPropertyWaiter(const PropertyKey&, Ref<ThreadWaiter>&&);
+    bool removePropertyWaiter(const PropertyKey&, ThreadWaiter&);
+    unsigned wakePropertyWaiters(const PropertyKey&, unsigned count);
+
+    DECLARE_VISIT_AGGREGATE;
+
+private:
+    struct Runner;
+    void run(Runner&);
+    void runJob(Runner&, VM&, JSThread*);
+
+    VMGroup& m_group;
+    std::unique_ptr<Client> m_client;
+    std::atomic<uint64_t> m_lastThreadID { 0 };
+    std::atomic<bool> m_isTerminating { false };
+
+    // Never held by a thread that is stopped for a collection.
+    Lock m_lock;
+    Condition m_runnerDidChangeState;
+    Vector<std::unique_ptr<Runner>> m_runners;
+    Vector<Runner*> m_idleRunners;
+    unsigned m_numberOfRunningThreads { 0 };
+    enum class Teardown : uint8_t { None, Clients, VMs };
+    Teardown m_teardown { Teardown::None };
+    unsigned m_numberOfRunnersReadyForDestruction { 0 };
+    ThreadWaiterQueue m_waitersForAllThreads;
+
+    Lock m_propertyWaitersLock;
+    HashMap<PropertyKey, ThreadWaiterQueue> m_propertyWaiters WTF_GUARDED_BY_LOCK(m_propertyWaitersLock);
+};
+
+} // namespace JSC

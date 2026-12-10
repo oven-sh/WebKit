@@ -134,16 +134,16 @@ public:
         if (value.isInt32())
             return;
         if (value.isNumber()) {
-            m_bits |= ObservedResults::Int32Overflow | ObservedResults::NonNegZeroDouble | ObservedResults::NegZeroDouble;
+            setBit(ObservedResults::Int32Overflow | ObservedResults::NonNegZeroDouble | ObservedResults::NegZeroDouble);
             if (ObservedResults::isInt52Overflow(value.asNumber()))
-                m_bits |= ObservedResults::Int52Overflow;
+                setBit(ObservedResults::Int52Overflow);
             return;
         }
         if (value && value.isHeapBigInt()) {
-            m_bits |= ObservedResults::HeapBigInt;
+            setBit(ObservedResults::HeapBigInt);
             return;
         }
-        m_bits |= ObservedResults::NonNumeric;
+        setBit(ObservedResults::NonNumeric);
     }
 
     const void* addressOfBits() const LIFETIME_BOUND { return &m_bits; }
@@ -175,7 +175,13 @@ protected:
     ArithProfile() = default;
 
     bool hasBits(int mask) const { return m_bits & mask; }
-    void setBit(int mask) { m_bits |= mask; }
+    void setBit(int mask) { setBits(m_bits | mask); }
+    // Threads share the profile, so it is written only when it changes.
+    void setBits(BitfieldType bits)
+    {
+        if (m_bits != bits)
+            m_bits = bits;
+    }
 
     BitfieldType m_bits { 0 }; // We take care to update m_bits only in a single operation. We don't ever store an inconsistent bit representation to it.
 };
@@ -250,7 +256,7 @@ public:
         } else
             newProfile.argSawNonNumber();
 
-        m_bits = newProfile.bits();
+        setBits(newProfile.bits());
     }
 
     bool isObservedTypeEmpty()
@@ -359,7 +365,7 @@ public:
         } else
             newProfile.lhsSawNonNumber();
 
-        m_bits = newProfile.bits();
+        setBits(newProfile.bits());
     }
 
     void observeLHSAndRHS(JSValue lhs, JSValue rhs)
@@ -375,7 +381,7 @@ public:
         } else
             newProfile.rhsSawNonNumber();
 
-        m_bits = newProfile.bits();
+        setBits(newProfile.bits());
     }
 
     bool isObservedTypeEmpty()

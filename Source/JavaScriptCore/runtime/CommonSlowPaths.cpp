@@ -73,7 +73,7 @@ namespace JSC {
 #define BEGIN_NO_SET_PC() \
     CodeBlock* codeBlock = callFrame->codeBlock(); \
     JSGlobalObject* globalObject = codeBlock->globalObject(); \
-    VM& vm = codeBlock->vm(); \
+    VM& vm = codeBlock->vmThatRunsIt(); \
     SlowPathFrameTracer tracer(vm, callFrame); \
     auto throwScope = DECLARE_THROW_SCOPE(vm); \
     UNUSED_PARAM(throwScope)

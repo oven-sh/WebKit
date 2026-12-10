@@ -54,6 +54,7 @@ class MarkingConstraint;
 class MarkingConstraintSet;
 class MutatorScheduler;
 class SlotVisitor;
+class VMGroup;
 class VerifierSlotVisitor;
 
 // Being a Collector's own thread. Exists only for thread-safety analysis.
@@ -145,6 +146,7 @@ private:
     class CollectorThread;
     class ParallelMarkingClient;
     friend class Heap;
+    friend class VMGroup;
     friend class MarkStackMergingConstraint;
     friend class SlotVisitor;
     friend class VerifierSlotVisitor;
@@ -292,6 +294,8 @@ private:
 
     // The heaps this Collector's collections cover.
     Vector<Heap*, 1> m_heaps;
+    // With useJSThreads, the group whose heaps they are.
+    VMGroup* m_group { nullptr };
 
     // Mutated by the marking threads, grouped so that marking dirties as few cache lines as possible and
     // so that fields the mutator reads are not on those lines.

@@ -84,6 +84,7 @@
 #include "StructuredCloneTags.h"
 #include "SuperSampler.h"
 #include "TestRunnerUtils.h"
+#include "ThreadScheduler.h"
 #include "TopExceptionScope.h"
 #include "TypedArrayInlines.h"
 #include "VMInlines.h"
@@ -5208,9 +5209,17 @@ int runJSC(const CommandLine& options, bool isWorker, UniqueRef<Worker>&& worker
             {
                 JSLockHolder locker(vm);
 
+                if (VMGroup* group = vm.group(); group && !vm.hasPendingTermination())
+                    group->scheduler().waitUntilNoThreadRuns();
+
                 if (!options.m_reprl && options.m_interactive && success)
                     runInteractive(globalObject);
             }
+        }
+
+        if (VMGroup* group = vm.group(); group && group->hasThreads()) {
+            JSLockHolder locker(vm);
+            group->scheduler().shutDownThreads();
         }
 
         result = success && (asyncTestExpectedPasses == asyncTestPasses) ? 0 : 3;

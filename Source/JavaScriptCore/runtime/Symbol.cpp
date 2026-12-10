@@ -68,7 +68,7 @@ void Symbol::finishCreation(VM& vm)
 
     if (MarkedBlockCage::isRequired()) [[unlikely]]
         MarkedBlockCage::willAddSymbol(vm);
-    vm.symbolImplToSymbolMap.set(&m_privateName.uid(), this);
+    vm.rootVM().symbolImplToSymbolMap.set(&m_privateName.uid(), this);
 }
 
 JSValue Symbol::toPrimitive(JSGlobalObject*, PreferredPrimitiveType) const
@@ -168,7 +168,9 @@ Symbol* Symbol::createWithDescription(VM& vm, const String& description, JSStrin
 
 Symbol* Symbol::create(VM& vm, SymbolImpl& uid)
 {
-    if (Symbol* symbol = vm.symbolImplToSymbolMap.get(&uid))
+    auto& symbols = vm.rootVM().symbolImplToSymbolMap;
+    SharedStateLocker locker { symbols.threadLock() };
+    if (Symbol* symbol = symbols.get(&uid))
         return symbol;
 
     Symbol* symbol = new (NotNull, allocateCell<Symbol>(vm)) Symbol(vm, uid);

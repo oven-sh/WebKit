@@ -176,12 +176,15 @@ inline StructureChain* Structure::prototypeChain(VM& vm, JSGlobalObject* globalO
 {
     ASSERT(base->structure() == this);
     // We cache our prototype chain so our clients can share it.
-    if (!isValid(globalObject, m_cachedPrototypeChain.get(), base)) {
+    StructureChain* chain = m_cachedPrototypeChain.get();
+    if (!isValid(globalObject, chain, base)) {
+        EngineLocker locker { EngineLock::Watchpoints };
         JSValue prototype = prototypeForLookup(globalObject, base);
         const_cast<Structure*>(this)->clearCachedPrototypeChain();
-        m_cachedPrototypeChain.set(vm, this, StructureChain::create(vm, prototype.isNull() ? nullptr : asObject(prototype)));
+        chain = StructureChain::create(vm, prototype.isNull() ? nullptr : asObject(prototype));
+        m_cachedPrototypeChain.set(vm, this, chain);
     }
-    return m_cachedPrototypeChain.get();
+    return chain;
 }
 
 inline bool Structure::isValid(JSGlobalObject* globalObject, StructureChain* cachedPrototypeChain, JSObject* base) const

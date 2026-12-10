@@ -1051,6 +1051,7 @@ runtime/JSStringIterator.cpp
 runtime/JSStringJoiner.cpp
 runtime/JSSymbolTableObject.cpp
 runtime/JSTemplateObjectDescriptor.cpp
+runtime/JSThread.cpp
 runtime/JSType.cpp
 runtime/JSTypedArrayConstructors.cpp
 runtime/JSTypedArrayPrototypes.cpp
@@ -1202,6 +1203,10 @@ runtime/TemporalZonedDateTime.cpp
 runtime/TemporalZonedDateTimeConstructor.cpp
 runtime/TemporalZonedDateTimePrototype.cpp
 runtime/TestRunnerUtils.cpp
+runtime/ThreadAPI.cpp
+runtime/ThreadLocks.cpp
+runtime/ThreadScheduler.cpp
+runtime/ThreadSynchronization.cpp
 runtime/ThrowScope.cpp
 runtime/TypeLocationCache.cpp
 runtime/TypeProfiler.cpp
@@ -1212,6 +1217,7 @@ runtime/TypedArrayType.cpp
 runtime/TypeofType.cpp
 runtime/VM.cpp
 runtime/VMEntryScope.cpp
+runtime/VMGroup.cpp
 runtime/VMManager.cpp
 runtime/VMTraps.cpp
 runtime/VarOffset.cpp

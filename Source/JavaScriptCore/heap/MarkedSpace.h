@@ -151,6 +151,7 @@ public:
     void clearNewlyAllocated();
     void sweepBlocks();
     void sweepPreciseAllocations();
+    void postponeSweepOfPreciseAllocations();
     void assertNoUnswept();
     size_t objectCount();
     size_t size();
@@ -217,6 +218,7 @@ private:
     unsigned m_preciseAllocationsNurseryOffset { 0 };
     unsigned m_preciseAllocationsOffsetForThisCollection { 0 };
     unsigned m_preciseAllocationsNurseryOffsetForSweep { 0 };
+    unsigned m_preciseAllocationsOffsetOfPostponedSweep { UINT_MAX };
     unsigned m_preciseAllocationsForThisCollectionSize { 0 };
     PreciseAllocation** m_preciseAllocationsForThisCollectionBegin { nullptr };
     PreciseAllocation** m_preciseAllocationsForThisCollectionEnd { nullptr };

@@ -59,6 +59,55 @@ void AtomStringTable::setReadOnlyAtomLookup(ReadOnlyAtomLookup lookup)
 }
 #endif
 
+void AtomStringTable::startSharing()
+{
+    if (m_numberOfSharers++)
+        return;
+    StringImpl::willShareReferencesBetweenThreads();
+    m_shards = FixedVector<Shard>(numberOfShards);
+    for (auto& string : std::exchange(m_table, { })) {
+        string->ref();
+        shardFor(string->existingHash()).table.add(string);
+    }
+}
+
+void AtomStringTable::stopSharing()
+{
+    if (--m_numberOfSharers)
+        return;
+    Vector<Ref<StringImpl>> references;
+    for (auto& shard : std::exchange(m_shards, { })) {
+        for (auto& string : shard.table) {
+            m_table.add(string);
+            references.append(adoptRef(*string.get()));
+        }
+    }
+    AtomStringTable* previous = Thread::currentSingleton().setCurrentAtomStringTable(this);
+    references.clear();
+    Thread::currentSingleton().setCurrentAtomStringTable(previous);
+}
+
+void AtomStringTable::removeUnusedSharedAtoms(bool evenIfFewWereAdded)
+{
+    // The threads of another sharer are running.
+    if (m_numberOfSharers != 1)
+        return;
+    for (auto& shard : m_shards) {
+        Vector<Ref<StringImpl>> unused;
+        Locker locker { shard.lock };
+        if (!evenIfFewWereAdded && shard.table.size() < 2 * shard.sizeAfterLastRemoval + 64)
+            continue;
+        shard.table.removeIf([&](const StringEntry& string) {
+            if (!string->hasOneRef())
+                return false;
+            string->setIsAtom(false);
+            unused.append(adoptRef(*string.get()));
+            return true;
+        });
+        shard.sizeAfterLastRemoval = shard.table.size();
+    }
+}
+
 AtomStringTable::~AtomStringTable()
 {
     for (const auto& string : m_table) {

@@ -186,6 +186,9 @@ JSFunction::JSFunction(VM& vm, NativeExecutable* executable, JSGlobalObject* glo
 
 FunctionRareData* JSFunction::allocateRareData(VM& vm)
 {
+    CellLocker threadLocker { this };
+    if (threadsEnabled() && rareData()) [[unlikely]]
+        return rareData();
     uintptr_t executableOrRareData = m_executableOrRareData;
     ASSERT(!(executableOrRareData & rareDataTag));
     FunctionRareData* rareData = FunctionRareData::create(vm, std::bit_cast<ExecutableBase*>(executableOrRareData));
@@ -227,6 +230,11 @@ JSObject* JSFunction::prototypeForConstruction(VM& vm, JSGlobalObject* globalObj
 
 FunctionRareData* JSFunction::allocateAndInitializeRareData(JSGlobalObject* globalObject, size_t inlineCapacity)
 {
+    CellLocker threadLocker { this };
+    if (threadsEnabled()) [[unlikely]] {
+        ensureRareData(globalObject->vm());
+        return initializeRareData(globalObject, inlineCapacity);
+    }
     uintptr_t executableOrRareData = m_executableOrRareData;
     ASSERT(!(executableOrRareData & rareDataTag));
     ASSERT(canUseAllocationProfiles());
@@ -248,6 +256,9 @@ FunctionRareData* JSFunction::allocateAndInitializeRareData(JSGlobalObject* glob
 
 FunctionRareData* JSFunction::initializeRareData(JSGlobalObject* globalObject, size_t inlineCapacity)
 {
+    CellLocker threadLocker { this };
+    if (threadsEnabled() && rareData()->isObjectAllocationProfileInitialized()) [[unlikely]]
+        return rareData();
     uintptr_t executableOrRareData = m_executableOrRareData;
     ASSERT(executableOrRareData & rareDataTag);
     ASSERT(canUseAllocationProfiles());
@@ -404,6 +415,7 @@ static inline JSObject* constructPrototypeObject(JSGlobalObject* globalObject, J
 
 bool JSFunction::getOwnPropertySlot(JSObject* object, JSGlobalObject* globalObject, PropertyName propertyName, PropertySlot& slot)
 {
+    CellLocker threadLocker { object };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -481,6 +493,7 @@ static NEVER_INLINE bool rejectsNewProperty(VM& vm, JSFunction* function, Proper
 
 bool JSFunction::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
 {
+    CellLocker threadLocker { cell };
     if (!isThisValueAltered(slot, asObject(cell)) && cell->structure()->isImmutableProperty(propertyName.uid())) [[unlikely]]
         return JSObject::put(cell, globalObject, propertyName, value, slot);
     VM& vm = globalObject->vm();
@@ -522,6 +535,7 @@ bool JSFunction::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName pr
 
 bool JSFunction::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, PropertyName propertyName, DeletePropertySlot& slot)
 {
+    CellLocker threadLocker { cell };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSFunction* thisObject = uncheckedDowncast<JSFunction>(cell);
@@ -535,6 +549,7 @@ bool JSFunction::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, Prop
 
 bool JSFunction::defineOwnProperty(JSObject* object, JSGlobalObject* globalObject, PropertyName propertyName, const PropertyDescriptor& descriptor, bool throwException)
 {
+    CellLocker threadLocker { object };
     if (object->structure()->isImmutableProperty(propertyName.uid())) [[unlikely]]
         return JSObject::defineOwnProperty(object, globalObject, propertyName, descriptor, throwException);
     VM& vm = globalObject->vm();

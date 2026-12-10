@@ -52,6 +52,7 @@ inline void JSObject::setStructure(VM& vm, Structure* structure)
 
 inline void JSObject::didBecomePrototype(VM& vm)
 {
+    CellLocker threadLocker { threadsEnabled() && !structure()->mayBePrototype() ? this : nullptr };
     Structure* oldStructure = structure();
 #if ENABLE(AOT)
     if (oldStructure->isCompiledStructure()) [[unlikely]] {

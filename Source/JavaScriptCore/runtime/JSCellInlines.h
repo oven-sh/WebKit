@@ -330,6 +330,8 @@ inline TriState JSCell::pureToBoolean() const
 
 inline void JSCellLock::lock()
 {
+    if (threadsEnabled()) [[unlikely]]
+        return ThreadLocks::lock(ThreadLocks::wordOf(this), ThreadLocks::Kind::CellForCollector);
     Atomic<IndexingType>* lock = std::bit_cast<Atomic<IndexingType>*>(&m_indexingTypeAndMisc);
     if (!IndexingTypeLockAlgorithm::lockFast(*lock)) [[unlikely]]
         lockSlow();
@@ -337,12 +339,16 @@ inline void JSCellLock::lock()
 
 inline bool JSCellLock::tryLock()
 {
+    if (threadsEnabled()) [[unlikely]]
+        return ThreadLocks::tryLock(ThreadLocks::wordOf(this), ThreadLocks::Kind::CellForCollector);
     Atomic<IndexingType>* lock = std::bit_cast<Atomic<IndexingType>*>(&m_indexingTypeAndMisc);
     return IndexingTypeLockAlgorithm::tryLock(*lock);
 }
 
 inline void JSCellLock::unlock()
 {
+    if (threadsEnabled()) [[unlikely]]
+        return ThreadLocks::unlock(ThreadLocks::wordOf(this));
     Atomic<IndexingType>* lock = std::bit_cast<Atomic<IndexingType>*>(&m_indexingTypeAndMisc);
     if (!IndexingTypeLockAlgorithm::unlockFast(*lock)) [[unlikely]]
         unlockSlow();

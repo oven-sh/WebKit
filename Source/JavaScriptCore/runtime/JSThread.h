@@ -1,0 +1,62 @@
+/*
+ * Copyright (C) 2026 Oven, Inc. All rights reserved.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#pragma once
+
+#include <JavaScriptCore/JSDestructibleObject.h>
+#include <JavaScriptCore/ThreadScheduler.h>
+
+namespace JSC {
+
+class JSCellButterfly;
+class JSWeakMap;
+
+class JSThread final : public JSDestructibleObject {
+public:
+    using Base = JSDestructibleObject;
+
+    template<typename CellType, SubspaceAccess>
+    static CompleteSubspace* subspaceFor(VM& vm) { return &vm.destructibleObjectSpace(); }
+
+    DECLARE_EXPORT_INFO;
+    DECLARE_VISIT_CHILDREN;
+    static void destroy(JSCell*);
+
+    // The first value is the function.
+    static JSThread* create(VM&, Structure*, const ArgList& functionAndArguments);
+    JS_EXPORT_PRIVATE static JSThread* current(JSGlobalObject*);
+    JS_EXPORT_PRIVATE static uint64_t currentID(VM&);
+
+    uint64_t id() const { return m_id; }
+
+    JSValue join(JSGlobalObject*);
+    JSPromise* asyncJoin(JSGlobalObject*);
+
+    // On its own thread.
+    JSWeakMap* locals(JSGlobalObject*);
+    void callFunction(VM&);
+    void didFinish(bool wasTerminated);
+
+private:
+    JSThread(VM&, Structure*, uint64_t id);
+
+    JSValue outcome(JSGlobalObject*);
+
+    const uint64_t m_id;
+    WriteBarrier<JSCellButterfly> m_functionAndArguments;
+    WriteBarrier<Unknown> m_asyncContext;
+    WriteBarrier<Unknown> m_result;
+    WriteBarrier<JSWeakMap> m_locals;
+    bool m_didThrow { false };
+    bool m_wasTerminated { false };
+    Lock m_lock;
+    bool m_isFinished WTF_GUARDED_BY_LOCK(m_lock) { false };
+    ThreadWaiterQueue m_joiners WTF_GUARDED_BY_LOCK(m_lock);
+};
+
+// Throws if the embedder does not let this thread block.
+bool checkThreadMayBlock(JSGlobalObject*, ASCIILiteral functionName);
+
+} // namespace JSC

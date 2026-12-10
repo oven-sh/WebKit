@@ -699,6 +699,9 @@ const MarkedBlockHeaderOffset = constexpr MarkedBlock::offsetOfHeader
 const PreciseAllocationHeaderSize = constexpr (PreciseAllocation::headerSize())
 const PreciseAllocationVMOffset = (PreciseAllocation::m_weakSet + WeakSet::m_vm - PreciseAllocationHeaderSize)
 
+const CellIsLocked = constexpr ThreadLocks::heldBit
+const CellIsLockedOrShared = constexpr (ThreadLocks::heldBit | ThreadLocks::sharedBit)
+
 const BlackThreshold = constexpr blackThreshold
 
 const VectorBufferOffset = Vector::m_buffer
@@ -1482,7 +1485,23 @@ macro convertJSCalleeToVM(callee)
 .done:
 end
 
+# Keeps no temporary register but PC.
 macro getVMFromCallFrame(vm, scratch)
+    if X86_64 or ARM64
+        loadBoolJSCOption(useJSThreads, scratch)
+        btiz scratch, .fromCallee
+        push PB, PC
+        call _llint_current_vm
+        pop PC, PB
+        move r0, vm
+        jmp .done
+    end
+.fromCallee:
+    getVMFromCallee(vm, scratch)
+.done:
+end
+
+macro getVMFromCallee(vm, scratch)
 if WEBASSEMBLY or AOT
         loadq Callee[cfr], vm
         move vm, scratch
@@ -1552,6 +1571,11 @@ macro prologue(osrSlowPath, traceSlowPath)
     .continue:
     end
 
+    prologueWithCodeBlock()
+end
+
+# The CodeBlock is in t1, and stays there.
+macro prologueWithCodeBlock()
     preserveCalleeSavesUsedByLLInt()
 
     # Set up the PC.
@@ -2328,6 +2352,10 @@ if AOT
     endSigningLinkRegister
 end
 
+if X86_64 or ARM64
+    include LowLevelInterpreterThreads
+end
+
 
 
 # Value-representation-agnostic code.
@@ -2812,6 +2840,10 @@ end
 # t0 is callee
 # t2 is CallLinkInfo*
 macro virtualThunkFor(offsetOfJITCodeWithArityCheck, offsetOfCodeBlock, internalFunctionTrampoline, slowCase)
+    orderedVirtualThunkFor(offsetOfJITCodeWithArityCheck, offsetOfCodeBlock, internalFunctionTrampoline, slowCase, macro () end)
+end
+
+macro orderedVirtualThunkFor(offsetOfJITCodeWithArityCheck, offsetOfCodeBlock, internalFunctionTrampoline, slowCase, beforeLoadOfCodeBlock)
     btqnz t0, NotCellMask, slowCase
     bbneq JSCell::m_type[t0], JSFunctionType, .notJSFunction
     loadp JSFunction::m_executableOrRareData[t0], t5
@@ -2823,6 +2855,7 @@ macro virtualThunkFor(offsetOfJITCodeWithArityCheck, offsetOfCodeBlock, internal
     move t4, t1
     move 0, t0
     bbneq JSCell::m_type[t5], FunctionExecutableType, .callCode
+    beforeLoadOfCodeBlock()
     loadp offsetOfCodeBlock[t5], t0
 .callCode:
     storep t0, CodeBlock - PrologueStackPointerDelta[sp]
@@ -3062,12 +3095,22 @@ macro notSupported()
 end
 
 
+# Threads share the profile, so it is written only when it changes.
+macro setArithProfileBits(bits, profile, scratch)
+    loadh [profile], scratch
+    andi bits, scratch
+    bieq scratch, bits, .done
+    orh bits, [profile]
+.done:
+end
+
 macro updateUnaryArithProfile(size, opcodeStruct, type, scratch1, scratch2)
     getu(size, opcodeStruct, m_profileIndex, scratch1)
     loadp CodeBlock[cfr], scratch2
     loadp CodeBlock::m_unlinkedCode[scratch2], scratch2
     loadp UnlinkedCodeBlock::m_unaryArithProfiles + UnaryArithProfileFixedVector::m_storage[scratch2], scratch2
-    orh type, (constexpr (UnaryArithProfileFixedVector::Storage::offsetOfData())) + UnaryArithProfile::m_bits[scratch2, scratch1, 2]
+    leap (constexpr (UnaryArithProfileFixedVector::Storage::offsetOfData())) + UnaryArithProfile::m_bits[scratch2, scratch1, 2], scratch2
+    setArithProfileBits(type, scratch2, scratch1)
 end
 
 macro updateBinaryArithProfile(size, opcodeStruct, type, scratch1, scratch2)
@@ -3075,7 +3118,8 @@ macro updateBinaryArithProfile(size, opcodeStruct, type, scratch1, scratch2)
     loadp CodeBlock[cfr], scratch2
     loadp CodeBlock::m_unlinkedCode[scratch2], scratch2
     loadp UnlinkedCodeBlock::m_binaryArithProfiles + BinaryArithProfileFixedVector::m_storage[scratch2], scratch2
-    orh type, (constexpr (BinaryArithProfileFixedVector::Storage::offsetOfData())) + BinaryArithProfile::m_bits[scratch2, scratch1, 2]
+    leap (constexpr (BinaryArithProfileFixedVector::Storage::offsetOfData())) + BinaryArithProfile::m_bits[scratch2, scratch1, 2], scratch2
+    setArithProfileBits(type, scratch2, scratch1)
 end
 
 endSectionPart()

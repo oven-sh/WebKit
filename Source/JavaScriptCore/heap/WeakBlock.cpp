@@ -155,7 +155,7 @@ void WeakBlock::didBecomeEmpty(Locker<Lock>& locker, IsConcurrent isConcurrent)
 void WeakImpl::clearConcurrently()
 {
     WeakBlock* block = WeakBlock::blockFor(this);
-    ASSERT(!block->heap().worldIsStopped());
+    ASSERT(!block->heap().worldIsStopped() || threadsEnabled());
     // Held across the free so that the mutator cannot release the block once this empties it.
     Locker locker { block->weakBlockLock() };
     if (block->addFreeCell(this, setDeallocated()))

@@ -1740,6 +1740,19 @@ macro performGetByIDHelper(opcodeStruct, modeMetadataName, valueProfileName, slo
 
 end
 
+# For the opcodes that LowLevelInterpreterThreads.asm does not replace.
+macro performGetByIDInAnyMode(opcodeStruct, modeMetadataName, valueProfileName, slowLabel, size, return)
+    if X86_64 or ARM64
+        loadBoolJSCOption(useJSThreads, t1)
+        btinz t1, .withThreads
+    end
+    performGetByIDHelper(opcodeStruct, modeMetadataName, valueProfileName, slowLabel, size, return)
+.withThreads:
+    if X86_64 or ARM64
+        performGetByIDWithThreads(opcodeStruct, modeMetadataName, slowLabel, return)
+    end
+end
+
 llintOpWithMetadata(op_get_by_id, OpGetById, macro (size, get, dispatch, metadata, return)
     get(m_base, t0)
     loadConstantOrVariableCell(size, t0, t3, .opGetByIdSlow)
@@ -3408,7 +3421,7 @@ llintOpWithMetadata(op_instanceof, OpInstanceof, macro (size, get, dispatch, met
     macro getByID(fieldName, modeMetadata, valueProfile, slowPath, return)
         getAndLoadConstantOrVariable(fieldName, t0, t3)
         metadata(t2, t0)
-        performGetByIDHelper(OpInstanceof, modeMetadata, valueProfile, .getSlow, size, return)
+        performGetByIDInAnyMode(OpInstanceof, modeMetadata, valueProfile, .getSlow, size, return)
     
     .getSlow:
         callSlowPath(slowPath)
@@ -3503,7 +3516,7 @@ macro iteratorOpenGenericImpl(size, get, dispatch, metadata, opcodeStruct, opcod
     loadVariable(get, m_iterator, t3)
     btqnz t3, notCellMask, .iteratorOpenGenericGetNextSlow
     metadata(t2, t1)
-    performGetByIDHelper(opcodeStruct, m_modeMetadata, m_nextValueProfile, .iteratorOpenGenericGetNextSlow, size, storeNextAndDispatch)
+    performGetByIDInAnyMode(opcodeStruct, m_modeMetadata, m_nextValueProfile, .iteratorOpenGenericGetNextSlow, size, storeNextAndDispatch)
 
 .iteratorOpenGenericGetNextSlow:
     callSlowPath(getNextSlowPath)
@@ -3674,7 +3687,7 @@ llintOpWithMetadata(op_iterator_next, OpIteratorNext, macro (size, get, dispatch
     loadVariable(get, m_value, t3)
     btqnz t3, notCellMask, .getDoneSlow
     metadata(t2, t1)
-    performGetByIDHelper(OpIteratorNext, m_doneModeMetadata, m_doneValueProfile, .getDoneSlow, size, storeDoneAndJmpToGetValue)
+    performGetByIDInAnyMode(OpIteratorNext, m_doneModeMetadata, m_doneValueProfile, .getDoneSlow, size, storeDoneAndJmpToGetValue)
 
 .getDoneSlow:
     callSlowPath(_llint_slow_path_iterator_next_get_done)
@@ -3700,7 +3713,7 @@ llintOpWithMetadata(op_iterator_next, OpIteratorNext, macro (size, get, dispatch
     loadVariable(get, m_value, t3)
     # We don't need to check if the iterator result is a cell here since we will have thrown an error before.
     metadata(t2, t1)
-    performGetByIDHelper(OpIteratorNext, m_valueModeMetadata, m_valueValueProfile, .getValueSlow, size, storeValueAndDispatch)
+    performGetByIDInAnyMode(OpIteratorNext, m_valueModeMetadata, m_valueValueProfile, .getValueSlow, size, storeValueAndDispatch)
 
 .getValueSlow:
     callSlowPath(_llint_slow_path_iterator_next_get_value)

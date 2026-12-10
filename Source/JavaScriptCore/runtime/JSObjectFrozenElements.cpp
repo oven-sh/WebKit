@@ -65,6 +65,7 @@ void JSObject::moveFrozenElementsToSparseMap(VM& vm)
 
 bool JSObject::tryFreezeArrayInPlace(VM& vm)
 {
+    CellLocker threadLocker { this };
     if (hasFrozenElementsInPlace())
         return true;
     JSGlobalObject* globalObject = realm();

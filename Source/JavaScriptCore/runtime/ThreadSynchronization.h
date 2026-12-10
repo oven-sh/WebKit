@@ -1,0 +1,125 @@
+/*
+ * Copyright (C) 2026 Oven, Inc. All rights reserved.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#pragma once
+
+#include <JavaScriptCore/JSDestructibleObject.h>
+#include <JavaScriptCore/ThreadScheduler.h>
+
+namespace JSC {
+
+// The lock is never handed over. A waiter is woken and competes for it, so that one whose thread is busy keeps nobody waiting.
+class JSThreadLock final : public JSDestructibleObject {
+public:
+    using Base = JSDestructibleObject;
+
+    template<typename CellType, SubspaceAccess>
+    static CompleteSubspace* subspaceFor(VM& vm) { return &vm.destructibleObjectSpace(); }
+
+    DECLARE_EXPORT_INFO;
+    DECLARE_VISIT_CHILDREN;
+    static void destroy(JSCell*);
+    static JSThreadLock* create(VM&, Structure*);
+
+    JSValue hold(JSGlobalObject*, JSValue function, const CallData&);
+    // The function may be undefined.
+    JSPromise* asyncHold(JSGlobalObject*, JSValue function);
+    bool isLocked() const { return m_holder.load(); }
+
+private:
+    friend class JSThreadCondition;
+
+    // Even for hold(), where it names the thread. Odd for asyncHold(), where it names the call.
+    using Holder = uint64_t;
+    static Holder holderFor(VM& vm) { return (vm.groupMember()->index() + 1) * 2; }
+    static bool isAsync(Holder holder) { return holder & 1; }
+    Holder newAsyncHolder() { return m_lastAsyncHolder += 2; }
+
+    struct AsyncRequest {
+        Holder holder;
+        JSPromise* promise;
+        JSValue function;
+        JSValue asyncContext;
+    };
+    // The requests of one thread, in order. The waiter is null from when it is woken until its task has run.
+    struct AsyncQueue {
+        VM* vm;
+        Deque<AsyncRequest> requests;
+        RefPtr<ThreadWaiter> waiter;
+    };
+
+    JSThreadLock(VM& vm, Structure* structure)
+        : Base(vm, structure)
+    {
+    }
+
+    bool tryAcquire(Holder);
+    void acquire(JSGlobalObject*, Holder);
+    bool release(Holder);
+    void wakeWaiters() WTF_REQUIRES_LOCK(m_queueLock);
+    size_t indexOfQueue(VM&) WTF_REQUIRES_LOCK(m_queueLock);
+    void enqueue(VM&, const AsyncRequest&);
+    void awaitTurn(VM&, JSPromise*);
+    void takeTurn(JSGlobalObject*);
+    void didAcquireAsync(JSGlobalObject*, const AsyncRequest&);
+
+    std::atomic<Holder> m_holder { 0 };
+    std::atomic<Holder> m_lastAsyncHolder { 1 };
+    // The thread that is inside the function given to asyncHold().
+    std::atomic<VM*> m_vmInAsyncHold { nullptr };
+    std::atomic<bool> m_mayHaveWaiters { false };
+    Lock m_queueLock;
+    ThreadWaiterQueue m_sleepers WTF_GUARDED_BY_LOCK(m_queueLock);
+    Vector<AsyncQueue> m_asyncQueues WTF_GUARDED_BY_LOCK(m_queueLock);
+};
+
+class JSThreadCondition final : public JSDestructibleObject {
+public:
+    using Base = JSDestructibleObject;
+
+    template<typename CellType, SubspaceAccess>
+    static CompleteSubspace* subspaceFor(VM& vm) { return &vm.destructibleObjectSpace(); }
+
+    DECLARE_EXPORT_INFO;
+    static void destroy(JSCell*);
+    static JSThreadCondition* create(VM&, Structure*);
+
+    void wait(JSGlobalObject*, JSThreadLock*);
+    JSPromise* asyncWait(JSGlobalObject*, JSThreadLock*);
+    unsigned notify(unsigned count);
+
+private:
+    JSThreadCondition(VM& vm, Structure* structure)
+        : Base(vm, structure)
+    {
+    }
+
+    Lock m_lock;
+    ThreadWaiterQueue m_waiters WTF_GUARDED_BY_LOCK(m_lock);
+};
+
+// The key of a value in each JSThread::locals().
+class JSThreadLocal final : public JSNonFinalObject {
+public:
+    using Base = JSNonFinalObject;
+
+    template<typename CellType, SubspaceAccess>
+    static GCClient::IsoSubspace* subspaceFor(VM& vm)
+    {
+        STATIC_ASSERT_ISO_SUBSPACE_SHARABLE(JSThreadLocal, Base);
+        return &vm.plainObjectSpace();
+    }
+
+    DECLARE_EXPORT_INFO;
+    static JSThreadLocal* create(VM&, Structure*);
+
+private:
+    JSThreadLocal(VM& vm, Structure* structure)
+        : Base(vm, structure)
+    {
+    }
+};
+
+} // namespace JSC

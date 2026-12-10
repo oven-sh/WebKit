@@ -580,7 +580,7 @@ void MarkedBlock::Handle::didRemoveFromDirectory()
 #if ASSERT_ENABLED
 void MarkedBlock::assertValidCell(VM& vm, HeapCell* cell) const
 {
-    RELEASE_ASSERT(&vm == &this->vm());
+    RELEASE_ASSERT(&vm.rootVM() == &this->vm().rootVM());
     RELEASE_ASSERT(const_cast<MarkedBlock*>(this)->handle().cellAlign(cell) == cell);
 }
 #endif // ASSERT_ENABLED

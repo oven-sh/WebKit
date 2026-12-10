@@ -26,10 +26,16 @@
 #pragma once
 
 #include "Heap.h"
+#include "ThreadLocks.h"
+#include <wtf/Atomics.h>
 
 namespace JSC {
 
 class JSCell;
+
+// With useJSThreads. One thread runs the initializer, and the others see its value only when the initializer has returned.
+JS_EXPORT_PRIVATE uintptr_t initializeLazyPropertyOnce(VM&, const JSCell* owner, uintptr_t& property, void (*initializer)(const void*), const void* argument);
+JS_EXPORT_PRIVATE void setLazyPropertyWithThreads(VM&, uintptr_t& property, uintptr_t value);
 
 // Note that if all you're doing is calling LazyProperty::get(), it's completely safe to bitcast
 // this LazyProperty<JSCell, JSCell>.
@@ -92,12 +98,13 @@ public:
 
     ElementType* getInitializedOnMainThread(const OwnerType* owner) const
     {
-        if (m_pointer & lazyTag) [[unlikely]] {
+        uintptr_t pointer = WTF::atomicLoad<MemoryOrder::Relaxed>(const_cast<uintptr_t*>(&m_pointer));
+        if (pointer & lazyTag) [[unlikely]] {
             ASSERT(!isCompilationThread());
-            FuncType func = *std::bit_cast<FuncType*>(m_pointer & ~(lazyTag | initializingTag));
+            FuncType func = *std::bit_cast<FuncType*>(pointer & ~(lazyTag | initializingTag));
             return func(Initializer(const_cast<OwnerType*>(owner), *const_cast<LazyProperty*>(this)));
         }
-        return std::bit_cast<ElementType*>(m_pointer);
+        return std::bit_cast<ElementType*>(pointer);
     }
     
     void setMayBeNull(VM&, const OwnerType* owner, ElementType*);

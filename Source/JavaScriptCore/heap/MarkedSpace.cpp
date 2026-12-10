@@ -287,10 +287,17 @@ bool MarkedSpace::tryMakeRoomForPreciseAllocation()
 }
 #endif
 
+void MarkedSpace::postponeSweepOfPreciseAllocations()
+{
+    m_preciseAllocationsOffsetOfPostponedSweep = std::min(m_preciseAllocationsOffsetOfPostponedSweep, m_preciseAllocationsNurseryOffsetForSweep);
+    for (PreciseAllocation* allocation : m_preciseAllocations.subspan(m_preciseAllocationsNurseryOffsetForSweep))
+        allocation->postponeSweep();
+}
+
 void MarkedSpace::sweepPreciseAllocations()
 {
     RELEASE_ASSERT(m_preciseAllocationsNurseryOffset == m_preciseAllocations.size());
-    unsigned srcIndex = m_preciseAllocationsNurseryOffsetForSweep;
+    unsigned srcIndex = std::min(m_preciseAllocationsNurseryOffsetForSweep, std::exchange(m_preciseAllocationsOffsetOfPostponedSweep, UINT_MAX));
     unsigned dstIndex = srcIndex;
     while (srcIndex < m_preciseAllocations.size()) {
         PreciseAllocation* allocation = m_preciseAllocations[srcIndex++];
@@ -584,6 +591,9 @@ void MarkedSpace::didAddBlock(MarkedBlock::Handle* block)
 
 void MarkedSpace::didAllocateInBlock(MarkedBlock::Handle* block)
 {
+    std::optional<Locker<Lock>> locker;
+    if (threadsEnabled()) [[unlikely]]
+        locker.emplace(heap().weakBlockLock());
     if (block->weakSet().isOnList()) {
         block->weakSet().remove();
         m_newActiveWeakSets.append(&block->weakSet());

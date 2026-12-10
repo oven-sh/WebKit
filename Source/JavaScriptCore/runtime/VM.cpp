@@ -98,6 +98,7 @@
 #include "JSSet.h"
 #include "JSSourceCodeInlines.h"
 #include "JSTemplateObjectDescriptorInlines.h"
+#include "JSThread.h"
 #include "JSToWasm.h"
 #include "LLIntData.h"
 #include "LLIntExceptions.h"
@@ -144,6 +145,7 @@
 #include "SymbolTableInlines.h"
 #include "TerminationDeadline.h"
 #include "TestRunnerUtils.h"
+#include "ThreadScheduler.h"
 #include "ThunkGenerators.h"
 #include "TypeProfiler.h"
 #include "TypeProfilerLog.h"
@@ -153,6 +155,7 @@
 #include "UnlinkedModuleProgramCodeBlockInlines.h"
 #include "UnlinkedProgramCodeBlockInlines.h"
 #include "VMEntryScopeInlines.h"
+#include "VMGroup.h"
 #include "VMInlines.h"
 #include "VMManager.h"
 #include "VMTrapsInlines.h"
@@ -213,7 +216,13 @@ DEFINE_ALLOCATOR_WITH_HEAP_IDENTIFIER(VM);
 
 MicrotaskQueue& VM::defaultMicrotaskQueue() { return m_defaultMicrotaskQueue.get(); }
 
-bool VM::currentThreadIsHoldingAPILock() const { return m_apiLock->currentThreadIsHoldingLock(); }
+bool VM::currentThreadIsHoldingAPILock() const
+{
+    if (m_apiLock->currentThreadIsHoldingLock())
+        return true;
+    return m_group && VMGroup::currentVM() && VMGroup::currentVM()->m_group == m_group;
+}
+
 JSLock& VM::apiLock() { return m_apiLock.get(); }
 
 // Note: Platform.h will enforce that ENABLE(ASSEMBLER) is true if either
@@ -314,7 +323,7 @@ private:
 
 static bool vmCreationShouldCrash = false;
 
-VM::VM(VMType vmType, HeapType heapType, WTF::RunLoop* runLoop, bool* success)
+VM::VM(VMType vmType, HeapType heapType, WTF::RunLoop* runLoop, bool* success, VMGroup* groupToJoin)
     : topCallFrame(CallFrame::noCaller())
     , m_identifier(VMIdentifier::generate())
     , m_apiLock(adoptRef(*new JSLock(this)))
@@ -322,6 +331,9 @@ VM::VM(VMType vmType, HeapType heapType, WTF::RunLoop* runLoop, bool* success)
     , m_random(Options::seedOfVMRandomForFuzzer() ? Options::seedOfVMRandomForFuzzer() : cryptographicallyRandomNumber<uint32_t>())
     , m_heapRandom(Options::seedOfVMRandomForFuzzer() ? Options::seedOfVMRandomForFuzzer() : cryptographicallyRandomNumber<uint32_t>())
     , m_integrityRandom(*this)
+    , m_rootVM(groupToJoin ? &groupToJoin->rootVM() : this)
+    , m_groupMember(threadsEnabled() ? makeUnique<VMGroupMember>(*this, groupToJoin ? Ref { *groupToJoin } : VMGroup::create(*this)) : nullptr)
+    , m_group(m_groupMember ? &m_groupMember->group() : nullptr)
     , heap(*this, heapType)
     , clientHeap(heap)
     , vmType(vmType)
@@ -401,7 +413,7 @@ VM::VM(VMType vmType, HeapType heapType, WTF::RunLoop* runLoop, bool* success)
     // BuiltinNames, SmallStrings, and whatever the embedder adds on top. On a fresh thread the table
     // starts empty and rehashes its way up to that size, so size it once up front instead. Only when
     // it is still empty, so a thread that already has atoms keeps whatever it has grown to.
-    if (m_atomStringTable->table().isEmpty()) {
+    if (!isThreadVM() && m_atomStringTable->table().isEmpty()) {
         m_atomStringTable->table().clear();
 #if USE(BUN_JSC_ADDITIONS)
         // Bun's VM holds about 1250 atoms when it has started. HashTable sizes a reservation for
@@ -415,100 +427,13 @@ VM::VM(VMType vmType, HeapType heapType, WTF::RunLoop* runLoop, bool* success)
     }
 
     AtomStringTable* existingEntryAtomStringTable = Thread::currentSingleton().setCurrentAtomStringTable(m_atomStringTable);
-    structureStructure.setWithoutWriteBarrier(Structure::createStructure(*this));
-#if ENABLE(AOT)
-    if (AOT::Image::current())
-        m_aotState.attachImage(*this);
-    else if (AOT::Image::isDisabledOnThisThread() && Options::aotCountsPath()) [[unlikely]]
-        m_aotState.countWithoutImage(*this);
-    if (AOT::areBuiltinsLockedWithoutImage()) [[unlikely]]
-        m_aotState.mayLockBuiltins = true;
-#endif
-    structureRareDataStructure.setWithoutWriteBarrier(StructureRareData::createStructure(*this, nullptr, jsNull()));
-    stringStructure.setWithoutWriteBarrier(JSString::createStructure(*this, nullptr, jsNull()));
-
-    smallStrings.initializeCommonStrings(*this);
-    numericStrings.initializeSmallIntCache(*this);
-
-    propertyNames = new CommonIdentifiers(*this);
-    propertyNameEnumeratorStructure.setWithoutWriteBarrier(JSPropertyNameEnumerator::createStructure(*this, nullptr, jsNull()));
-    getterSetterStructure.setWithoutWriteBarrier(GetterSetter::createStructure(*this, nullptr, jsNull()));
-    customGetterSetterStructure.setWithoutWriteBarrier(CustomGetterSetter::createStructure(*this, nullptr, jsNull()));
-    domAttributeGetterSetterStructure.setWithoutWriteBarrier(DOMAttributeGetterSetter::createStructure(*this, nullptr, jsNull()));
-    scopedArgumentsTableStructure.setWithoutWriteBarrier(ScopedArgumentsTable::createStructure(*this, nullptr, jsNull()));
-    apiWrapperStructure.setWithoutWriteBarrier(JSAPIValueWrapper::createStructure(*this, nullptr, jsNull()));
-    nativeExecutableStructure.setWithoutWriteBarrier(NativeExecutable::createStructure(*this, nullptr, jsNull()));
-    evalExecutableStructure.setWithoutWriteBarrier(EvalExecutable::createStructure(*this, nullptr, jsNull()));
-    programExecutableStructure.setWithoutWriteBarrier(ProgramExecutable::createStructure(*this, nullptr, jsNull()));
-    functionExecutableStructure.setWithoutWriteBarrier(FunctionExecutable::createStructure(*this, nullptr, jsNull()));
-#if ENABLE(WEBASSEMBLY)
-    pinballCompletionStructure.setWithoutWriteBarrier(PinballCompletion::createStructure(*this, nullptr, jsNull()));
-    webAssemblyStreamingContextStructure.setWithoutWriteBarrier(JSWebAssemblyStreamingContext::createStructure(*this, nullptr, jsNull()));
-#endif
-    moduleProgramExecutableStructure.setWithoutWriteBarrier(ModuleProgramExecutable::createStructure(*this, nullptr, jsNull()));
-    slimPromiseReactionStructure.setWithoutWriteBarrier(JSSlimPromiseReaction::createStructure(*this, nullptr, jsNull()));
-    fullPromiseReactionStructure.setWithoutWriteBarrier(JSFullPromiseReaction::createStructure(*this, nullptr, jsNull()));
-    jsMicrotaskDispatcherStructure.setWithoutWriteBarrier(JSMicrotaskDispatcher::createStructure(*this, nullptr, jsNull()));
-    moduleLoaderStructure.setWithoutWriteBarrier(JSModuleLoader::createStructure(*this, nullptr, jsNull()));
-    moduleRegistryEntryStructure.setWithoutWriteBarrier(ModuleRegistryEntry::createStructure(*this, nullptr, jsNull()));
-    moduleLoadingContextStructure.setWithoutWriteBarrier(ModuleLoadingContext::createStructure(*this, nullptr, jsNull()));
-    moduleLoaderPayloadStructure.setWithoutWriteBarrier(ModuleLoaderPayload::createStructure(*this, nullptr, jsNull()));
-    moduleGraphLoadingStateStructure.setWithoutWriteBarrier(ModuleGraphLoadingState::createStructure(*this, nullptr, jsNull()));
-    promiseCombinatorsContextStructure.setWithoutWriteBarrier(JSPromiseCombinatorsContext::createStructure(*this, nullptr, jsNull()));
-    promiseCombinatorsGlobalContextStructure.setWithoutWriteBarrier(JSPromiseCombinatorsGlobalContext::createStructure(*this, nullptr, jsNull()));
-    regExpStructure.setWithoutWriteBarrier(RegExp::createStructure(*this, nullptr, jsNull()));
-    symbolStructure.setWithoutWriteBarrier(Symbol::createStructure(*this, nullptr, jsNull()));
-    symbolTableStructure.setWithoutWriteBarrier(SymbolTable::createStructure(*this, nullptr, jsNull()));
-
-WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
-    rawImmutableButterflyStructure(CopyOnWriteArrayWithInt32).setWithoutWriteBarrier(JSCellButterfly::createStructure(*this, nullptr, jsNull(), CopyOnWriteArrayWithInt32));
-    Structure* copyOnWriteArrayWithContiguousStructure = JSCellButterfly::createStructure(*this, nullptr, jsNull(), CopyOnWriteArrayWithContiguous);
-    rawImmutableButterflyStructure(CopyOnWriteArrayWithDouble).setWithoutWriteBarrier(Options::allowDoubleShape() ? JSCellButterfly::createStructure(*this, nullptr, jsNull(), CopyOnWriteArrayWithDouble) : copyOnWriteArrayWithContiguousStructure);
-    rawImmutableButterflyStructure(CopyOnWriteArrayWithContiguous).setWithoutWriteBarrier(copyOnWriteArrayWithContiguousStructure);
-WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
-
-    // This is only for JSCellButterfly filled with atom strings.
-    cellButterflyOnlyAtomStringsStructure.setWithoutWriteBarrier(JSCellButterfly::createStructure(*this, nullptr, jsNull(), CopyOnWriteArrayWithContiguous));
-
-    sourceCodeStructure.setWithoutWriteBarrier(JSSourceCode::createStructure(*this, nullptr, jsNull()));
-    structureChainStructure.setWithoutWriteBarrier(StructureChain::createStructure(*this, nullptr, jsNull()));
-    sparseArrayValueMapStructure.setWithoutWriteBarrier(SparseArrayValueMap::createStructure(*this, nullptr, jsNull()));
-    templateObjectDescriptorStructure.setWithoutWriteBarrier(JSTemplateObjectDescriptor::createStructure(*this, nullptr, jsNull()));
-    unlinkedFunctionExecutableStructure.setWithoutWriteBarrier(UnlinkedFunctionExecutable::createStructure(*this, nullptr, jsNull()));
-    unlinkedProgramCodeBlockStructure.setWithoutWriteBarrier(UnlinkedProgramCodeBlock::createStructure(*this, nullptr, jsNull()));
-    unlinkedEvalCodeBlockStructure.setWithoutWriteBarrier(UnlinkedEvalCodeBlock::createStructure(*this, nullptr, jsNull()));
-    unlinkedFunctionCodeBlockStructure.setWithoutWriteBarrier(UnlinkedFunctionCodeBlock::createStructure(*this, nullptr, jsNull()));
-    unlinkedModuleProgramCodeBlockStructure.setWithoutWriteBarrier(UnlinkedModuleProgramCodeBlock::createStructure(*this, nullptr, jsNull()));
-    propertyTableStructure.setWithoutWriteBarrier(PropertyTable::createStructure(*this, nullptr, jsNull()));
-    functionRareDataStructure.setWithoutWriteBarrier(FunctionRareData::createStructure(*this, nullptr, jsNull()));
-    exceptionStructure.setWithoutWriteBarrier(Exception::createStructure(*this, nullptr, jsNull()));
-    programCodeBlockStructure.setWithoutWriteBarrier(ProgramCodeBlock::createStructure(*this, nullptr, jsNull()));
-    moduleProgramCodeBlockStructure.setWithoutWriteBarrier(ModuleProgramCodeBlock::createStructure(*this, nullptr, jsNull()));
-    evalCodeBlockStructure.setWithoutWriteBarrier(EvalCodeBlock::createStructure(*this, nullptr, jsNull()));
-    functionCodeBlockStructure.setWithoutWriteBarrier(FunctionCodeBlock::createStructure(*this, nullptr, jsNull()));
-    bigIntStructure.setWithoutWriteBarrier(JSBigInt::createStructure(*this, nullptr, jsNull()));
-    m_orderedHashTableDeletedValue.setWithoutWriteBarrier(JSOrderedHashMap::createDeletedValue(*this));
-    m_orderedHashTableSentinel.setWithoutWriteBarrier(JSOrderedHashMap::createSentinel(*this));
-    m_sortScratchSentinel.setWithoutWriteBarrier(JSCellButterfly::create(*this, CopyOnWriteArrayWithContiguous, 0));
-
-    {
-        Structure* sentinelStructure = JSSentinel::createStructure(*this, nullptr, jsNull());
-        m_sentinelStructure.setWithoutWriteBarrier(sentinelStructure);
-        m_fastArrayValuesSentinel.setWithoutWriteBarrier(JSSentinel::create(*this, sentinelStructure));
-        m_fastArrayKeysSentinel.setWithoutWriteBarrier(JSSentinel::create(*this, sentinelStructure));
-        m_fastArrayEntriesSentinel.setWithoutWriteBarrier(JSSentinel::create(*this, sentinelStructure));
-        m_fastArraySentinel.setWithoutWriteBarrier(JSSentinel::create(*this, sentinelStructure));
-        m_fastMapKeysSentinel.setWithoutWriteBarrier(JSSentinel::create(*this, sentinelStructure));
-        m_fastMapValuesSentinel.setWithoutWriteBarrier(JSSentinel::create(*this, sentinelStructure));
-        m_fastMapEntriesSentinel.setWithoutWriteBarrier(JSSentinel::create(*this, sentinelStructure));
-        m_fastSetValuesSentinel.setWithoutWriteBarrier(JSSentinel::create(*this, sentinelStructure));
-        m_fastSetEntriesSentinel.setWithoutWriteBarrier(JSSentinel::create(*this, sentinelStructure));
-        m_fastStringSentinel.setWithoutWriteBarrier(JSSentinel::create(*this, sentinelStructure));
-        m_fastAsyncGeneratorSentinel.setWithoutWriteBarrier(JSSentinel::create(*this, sentinelStructure));
-    }
+    if (isThreadVM())
+        takeInitialCellsOfRootVM();
+    else
+        createInitialCells();
 
     // Eagerly initialize constant cells since the concurrent compiler can access them.
-    if (Options::useJIT()) {
+    if (usesJITForJavaScript()) {
         emptyPropertyNameEnumerator();
         ensureMegamorphicCache();
     }
@@ -584,7 +509,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
     // won't use this.
     m_typedArrayController = adoptRef(new SimpleTypedArrayController());
 
-    if (!hasCompiledCode())
+    if (!hasCompiledCode() && !isThreadVM())
         createBytecodeIntrinsicRegistry();
 
     if (Options::useTypeProfiler())
@@ -678,6 +603,151 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
     // Register after all VM state is initialized so that a stop-the-world triggered
     // immediately on registration sees a fully constructed VM.
     VMManager::singleton().notifyVMConstruction(*this);
+
+    if (m_group)
+        m_group->didConstruct(*this);
+}
+
+void VM::createInitialCells()
+{
+    structureStructure.setWithoutWriteBarrier(Structure::createStructure(*this));
+#if ENABLE(AOT)
+    if (AOT::Image::current())
+        m_aotState.attachImage(*this);
+    else if (AOT::Image::isDisabledOnThisThread() && Options::aotCountsPath()) [[unlikely]]
+        m_aotState.countWithoutImage(*this);
+    if (AOT::areBuiltinsLockedWithoutImage()) [[unlikely]]
+        m_aotState.mayLockBuiltins = true;
+#endif
+    structureRareDataStructure.setWithoutWriteBarrier(StructureRareData::createStructure(*this, nullptr, jsNull()));
+    stringStructure.setWithoutWriteBarrier(JSString::createStructure(*this, nullptr, jsNull()));
+
+    smallStrings.initializeCommonStrings(*this);
+    numericStrings.initializeSmallIntCache(*this);
+
+    propertyNames = new CommonIdentifiers(*this);
+    propertyNameEnumeratorStructure.setWithoutWriteBarrier(JSPropertyNameEnumerator::createStructure(*this, nullptr, jsNull()));
+    getterSetterStructure.setWithoutWriteBarrier(GetterSetter::createStructure(*this, nullptr, jsNull()));
+    customGetterSetterStructure.setWithoutWriteBarrier(CustomGetterSetter::createStructure(*this, nullptr, jsNull()));
+    domAttributeGetterSetterStructure.setWithoutWriteBarrier(DOMAttributeGetterSetter::createStructure(*this, nullptr, jsNull()));
+    scopedArgumentsTableStructure.setWithoutWriteBarrier(ScopedArgumentsTable::createStructure(*this, nullptr, jsNull()));
+    apiWrapperStructure.setWithoutWriteBarrier(JSAPIValueWrapper::createStructure(*this, nullptr, jsNull()));
+    nativeExecutableStructure.setWithoutWriteBarrier(NativeExecutable::createStructure(*this, nullptr, jsNull()));
+    evalExecutableStructure.setWithoutWriteBarrier(EvalExecutable::createStructure(*this, nullptr, jsNull()));
+    programExecutableStructure.setWithoutWriteBarrier(ProgramExecutable::createStructure(*this, nullptr, jsNull()));
+    functionExecutableStructure.setWithoutWriteBarrier(FunctionExecutable::createStructure(*this, nullptr, jsNull()));
+#if ENABLE(WEBASSEMBLY)
+    pinballCompletionStructure.setWithoutWriteBarrier(PinballCompletion::createStructure(*this, nullptr, jsNull()));
+    webAssemblyStreamingContextStructure.setWithoutWriteBarrier(JSWebAssemblyStreamingContext::createStructure(*this, nullptr, jsNull()));
+#endif
+    moduleProgramExecutableStructure.setWithoutWriteBarrier(ModuleProgramExecutable::createStructure(*this, nullptr, jsNull()));
+    slimPromiseReactionStructure.setWithoutWriteBarrier(JSSlimPromiseReaction::createStructure(*this, nullptr, jsNull()));
+    fullPromiseReactionStructure.setWithoutWriteBarrier(JSFullPromiseReaction::createStructure(*this, nullptr, jsNull()));
+    jsMicrotaskDispatcherStructure.setWithoutWriteBarrier(JSMicrotaskDispatcher::createStructure(*this, nullptr, jsNull()));
+    moduleLoaderStructure.setWithoutWriteBarrier(JSModuleLoader::createStructure(*this, nullptr, jsNull()));
+    moduleRegistryEntryStructure.setWithoutWriteBarrier(ModuleRegistryEntry::createStructure(*this, nullptr, jsNull()));
+    moduleLoadingContextStructure.setWithoutWriteBarrier(ModuleLoadingContext::createStructure(*this, nullptr, jsNull()));
+    moduleLoaderPayloadStructure.setWithoutWriteBarrier(ModuleLoaderPayload::createStructure(*this, nullptr, jsNull()));
+    moduleGraphLoadingStateStructure.setWithoutWriteBarrier(ModuleGraphLoadingState::createStructure(*this, nullptr, jsNull()));
+    promiseCombinatorsContextStructure.setWithoutWriteBarrier(JSPromiseCombinatorsContext::createStructure(*this, nullptr, jsNull()));
+    promiseCombinatorsGlobalContextStructure.setWithoutWriteBarrier(JSPromiseCombinatorsGlobalContext::createStructure(*this, nullptr, jsNull()));
+    regExpStructure.setWithoutWriteBarrier(RegExp::createStructure(*this, nullptr, jsNull()));
+    symbolStructure.setWithoutWriteBarrier(Symbol::createStructure(*this, nullptr, jsNull()));
+    symbolTableStructure.setWithoutWriteBarrier(SymbolTable::createStructure(*this, nullptr, jsNull()));
+
+WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
+    rawImmutableButterflyStructure(CopyOnWriteArrayWithInt32).setWithoutWriteBarrier(JSCellButterfly::createStructure(*this, nullptr, jsNull(), CopyOnWriteArrayWithInt32));
+    Structure* copyOnWriteArrayWithContiguousStructure = JSCellButterfly::createStructure(*this, nullptr, jsNull(), CopyOnWriteArrayWithContiguous);
+    rawImmutableButterflyStructure(CopyOnWriteArrayWithDouble).setWithoutWriteBarrier(Options::allowDoubleShape() ? JSCellButterfly::createStructure(*this, nullptr, jsNull(), CopyOnWriteArrayWithDouble) : copyOnWriteArrayWithContiguousStructure);
+    rawImmutableButterflyStructure(CopyOnWriteArrayWithContiguous).setWithoutWriteBarrier(copyOnWriteArrayWithContiguousStructure);
+WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
+
+    // This is only for JSCellButterfly filled with atom strings.
+    cellButterflyOnlyAtomStringsStructure.setWithoutWriteBarrier(JSCellButterfly::createStructure(*this, nullptr, jsNull(), CopyOnWriteArrayWithContiguous));
+
+    sourceCodeStructure.setWithoutWriteBarrier(JSSourceCode::createStructure(*this, nullptr, jsNull()));
+    structureChainStructure.setWithoutWriteBarrier(StructureChain::createStructure(*this, nullptr, jsNull()));
+    sparseArrayValueMapStructure.setWithoutWriteBarrier(SparseArrayValueMap::createStructure(*this, nullptr, jsNull()));
+    templateObjectDescriptorStructure.setWithoutWriteBarrier(JSTemplateObjectDescriptor::createStructure(*this, nullptr, jsNull()));
+    unlinkedFunctionExecutableStructure.setWithoutWriteBarrier(UnlinkedFunctionExecutable::createStructure(*this, nullptr, jsNull()));
+    unlinkedProgramCodeBlockStructure.setWithoutWriteBarrier(UnlinkedProgramCodeBlock::createStructure(*this, nullptr, jsNull()));
+    unlinkedEvalCodeBlockStructure.setWithoutWriteBarrier(UnlinkedEvalCodeBlock::createStructure(*this, nullptr, jsNull()));
+    unlinkedFunctionCodeBlockStructure.setWithoutWriteBarrier(UnlinkedFunctionCodeBlock::createStructure(*this, nullptr, jsNull()));
+    unlinkedModuleProgramCodeBlockStructure.setWithoutWriteBarrier(UnlinkedModuleProgramCodeBlock::createStructure(*this, nullptr, jsNull()));
+    propertyTableStructure.setWithoutWriteBarrier(PropertyTable::createStructure(*this, nullptr, jsNull()));
+    functionRareDataStructure.setWithoutWriteBarrier(FunctionRareData::createStructure(*this, nullptr, jsNull()));
+    exceptionStructure.setWithoutWriteBarrier(Exception::createStructure(*this, nullptr, jsNull()));
+    programCodeBlockStructure.setWithoutWriteBarrier(ProgramCodeBlock::createStructure(*this, nullptr, jsNull()));
+    moduleProgramCodeBlockStructure.setWithoutWriteBarrier(ModuleProgramCodeBlock::createStructure(*this, nullptr, jsNull()));
+    evalCodeBlockStructure.setWithoutWriteBarrier(EvalCodeBlock::createStructure(*this, nullptr, jsNull()));
+    functionCodeBlockStructure.setWithoutWriteBarrier(FunctionCodeBlock::createStructure(*this, nullptr, jsNull()));
+    bigIntStructure.setWithoutWriteBarrier(JSBigInt::createStructure(*this, nullptr, jsNull()));
+    m_orderedHashTableDeletedValue.setWithoutWriteBarrier(JSOrderedHashMap::createDeletedValue(*this));
+    m_orderedHashTableSentinel.setWithoutWriteBarrier(JSOrderedHashMap::createSentinel(*this));
+    m_sortScratchSentinel.setWithoutWriteBarrier(JSCellButterfly::create(*this, CopyOnWriteArrayWithContiguous, 0));
+
+    {
+        Structure* sentinelStructure = JSSentinel::createStructure(*this, nullptr, jsNull());
+        m_sentinelStructure.setWithoutWriteBarrier(sentinelStructure);
+        m_fastArrayValuesSentinel.setWithoutWriteBarrier(JSSentinel::create(*this, sentinelStructure));
+        m_fastArrayKeysSentinel.setWithoutWriteBarrier(JSSentinel::create(*this, sentinelStructure));
+        m_fastArrayEntriesSentinel.setWithoutWriteBarrier(JSSentinel::create(*this, sentinelStructure));
+        m_fastArraySentinel.setWithoutWriteBarrier(JSSentinel::create(*this, sentinelStructure));
+        m_fastMapKeysSentinel.setWithoutWriteBarrier(JSSentinel::create(*this, sentinelStructure));
+        m_fastMapValuesSentinel.setWithoutWriteBarrier(JSSentinel::create(*this, sentinelStructure));
+        m_fastMapEntriesSentinel.setWithoutWriteBarrier(JSSentinel::create(*this, sentinelStructure));
+        m_fastSetValuesSentinel.setWithoutWriteBarrier(JSSentinel::create(*this, sentinelStructure));
+        m_fastSetEntriesSentinel.setWithoutWriteBarrier(JSSentinel::create(*this, sentinelStructure));
+        m_fastStringSentinel.setWithoutWriteBarrier(JSSentinel::create(*this, sentinelStructure));
+        m_fastAsyncGeneratorSentinel.setWithoutWriteBarrier(JSSentinel::create(*this, sentinelStructure));
+    }
+}
+
+// The ones that are otherwise made at their first use, and that code recognizes by their address.
+void VM::createCellsThatThreadsShare()
+{
+    emptyPropertyNameEnumerator();
+    promiseResolvingFunctionResolveExecutable();
+    promiseResolvingFunctionRejectExecutable();
+    promiseFirstResolvingFunctionResolveExecutable();
+    promiseFirstResolvingFunctionRejectExecutable();
+    promiseResolvingFunctionResolveWithInternalMicrotaskExecutable();
+    promiseResolvingFunctionRejectWithInternalMicrotaskExecutable();
+    promiseCapabilityExecutorExecutable();
+    promiseAllFulfillFunctionExecutable();
+    promiseAllSlowFulfillFunctionExecutable();
+    promiseAllSettledFulfillFunctionExecutable();
+    promiseAllSettledRejectFunctionExecutable();
+    promiseAllSettledSlowFulfillFunctionExecutable();
+    promiseAllSettledSlowRejectFunctionExecutable();
+    promiseAnyRejectFunctionExecutable();
+    promiseAnySlowRejectFunctionExecutable();
+    proxyRevokeExecutable();
+    getBoundFunction(true, SourceTaintedOrigin::Untainted);
+    getBoundFunction(false, SourceTaintedOrigin::Untainted);
+}
+
+void VM::takeInitialCellsOfRootVM()
+{
+    // Every member in this range is a WriteBarrier that the root VM has set for good.
+    constexpr size_t begin = OBJECT_OFFSETOF(VM, structureStructure);
+    constexpr size_t size = OBJECT_OFFSETOF(VM, m_cachedSortScratch) - begin;
+    VM& root = rootVM();
+    memcpySpan(asMutableByteSpan(*this).subspan(begin, size), asByteSpan(root).subspan(begin, size));
+    m_sortScratchSentinel.copyFrom(root.m_sortScratchSentinel);
+    m_fastArraySentinel.copyFrom(root.m_fastArraySentinel);
+    m_fastStringSentinel.copyFrom(root.m_fastStringSentinel);
+    m_fastCanConstructBoundExecutable.copyFrom(root.m_fastCanConstructBoundExecutable);
+    m_slowCanConstructBoundExecutable.copyFrom(root.m_slowCanConstructBoundExecutable);
+    memcpySpan(asMutableByteSpan(smallStrings), asByteSpan(root.smallStrings));
+    numericStrings.initializeSmallIntCache(*this);
+    propertyNames = root.propertyNames;
+}
+
+Ref<VM> VM::createForThread(VMGroup& group)
+{
+    ASSERT(Thread::currentSingleton().atomStringTable() == group.rootVM().atomStringTable());
+    return adoptRef(*new VM(VMType::Default, HeapType::Large, nullptr, nullptr, &group));
 }
 
 static ReadWriteLock s_destructionLock;
@@ -740,6 +810,12 @@ void VM::queueMicrotask(QueuedTask&& task)
 
 VM::~VM()
 {
+    if (m_group) {
+        if (!isThreadVM())
+            m_group->scheduler().destroyThreads();
+        m_group->beginDestruction();
+    }
+
     // Remove from VMManager before marking as no longer in service or cancelling traps,
     // so requestStopAllInternal() never iterates a VM with m_isShuttingDown set.
     VMManager::singleton().notifyVMDestruction(*this);
@@ -822,7 +898,14 @@ VM::~VM()
         m_cachedBytecodeThreeCharacterAtoms = nullptr;
     }
 
-    delete propertyNames;
+    if (m_group) {
+        m_group->waitForOtherVMsToGetHere();
+        if (!isThreadVM() && vmType != VMType::Default)
+            m_group->keepAtomStringTable(std::unique_ptr<AtomStringTable>(std::exchange(m_atomStringTable, nullptr)));
+    }
+
+    if (!isThreadVM())
+        delete propertyNames;
     if (vmType != VMType::Default)
         delete m_atomStringTable;
 
@@ -1196,7 +1279,7 @@ NativeExecutable* VM::getHostFunction(NativeFunction function, ImplementationVis
     function = functionUnlessRemoved(function);
     constructor = functionUnlessRemoved(constructor);
 #if ENABLE(JIT)
-    if (Options::useJIT())
+    if (usesJITForJavaScript())
         return hostFunctionStubWithThunk(*this, function, implementationVisibility, intrinsic, constructor, signature, length, name);
 #endif // ENABLE(JIT)
     UNUSED_PARAM(signature);
@@ -1266,7 +1349,7 @@ NativeExecutable* VM::getRemoteFunction(bool isJSFunction)
 CodePtr<JSEntryPtrTag> VM::getCTIInternalFunctionTrampolineFor(CodeSpecializationKind kind)
 {
 #if ENABLE(JIT)
-    if (Options::useJIT()) {
+    if (usesJITForJavaScript()) {
         if (kind == CodeSpecializationKind::CodeForCall)
             return jitStubs->ctiInternalFunctionCall(*this).retagged<JSEntryPtrTag>();
         return jitStubs->ctiInternalFunctionConstruct(*this).retagged<JSEntryPtrTag>();
@@ -1280,7 +1363,7 @@ CodePtr<JSEntryPtrTag> VM::getCTIInternalFunctionTrampolineFor(CodeSpecializatio
 MacroAssemblerCodeRef<JSEntryPtrTag> VM::getCTIThrowExceptionFromCallSlowPath()
 {
 #if ENABLE(JIT)
-    if (Options::useJIT())
+    if (usesJITForJavaScript())
         return getCTIStub(CommonJITThunkID::ThrowExceptionFromCallSlowPath).template retagged<JSEntryPtrTag>();
 #endif
     return LLInt::callToThrow(*this).template retagged<JSEntryPtrTag>();
@@ -1289,7 +1372,7 @@ MacroAssemblerCodeRef<JSEntryPtrTag> VM::getCTIThrowExceptionFromCallSlowPath()
 MacroAssemblerCodeRef<JITStubRoutinePtrTag> VM::getCTIVirtualCall(CallMode callMode)
 {
 #if ENABLE(JIT)
-    if (Options::useJIT()) {
+    if (usesJITForJavaScript()) {
         switch (callMode) {
         case CallMode::Regular:
             return getCTIStub(CommonJITThunkID::VirtualThunkForRegularCall).template retagged<JITStubRoutinePtrTag>();
@@ -1331,6 +1414,8 @@ void VM::whenIdle(Function<void()>&& callback)
 
 void VM::deleteAllLinkedCode(DeleteAllCodeEffort effort)
 {
+    if (threadsEnabled())
+        return;
     whenIdle([=, this] () {
         heap.deleteAllCodeBlocks(effort);
     });
@@ -1338,6 +1423,8 @@ void VM::deleteAllLinkedCode(DeleteAllCodeEffort effort)
 
 void VM::deleteAllRegExpCode()
 {
+    if (threadsEnabled())
+        return;
     m_regExpCache->deleteAllCode();
     // The RegExp interpreter's backtracking pools past its first page are only a cache
     // between matches (see Yarr::Interpreter); nothing is matching while idle here, and
@@ -1348,6 +1435,8 @@ void VM::deleteAllRegExpCode()
 
 void VM::deleteAllCode(DeleteAllCodeEffort effort)
 {
+    if (threadsEnabled())
+        return;
     whenIdle([=, this] () {
         if (keepsUnlinkedCode())
             m_codeCache->write(); // what clear() does first
@@ -1372,6 +1461,8 @@ void VM::deleteAllCodeToGenerateItAgain(DeleteAllCodeEffort effort)
 
 bool VM::shrinkFootprintNow(OptionSet<ShrinkFootprint> mode)
 {
+    if (threadsEnabled())
+        return false;
     // Not under JS, and not from inside the collector (a finalizer, a heap observer): deleting code waits for a
     // collection that is under way to finish.
     if (entryScope || heap.currentThreadIsDoingGCWork())
@@ -2459,6 +2550,16 @@ void VM::clearMicrotaskCallCaches()
 template<typename Visitor>
 void VM::visitAggregateImpl(Visitor& visitor)
 {
+    if (m_group) {
+        visitor.appendUnbarriered(m_groupMember->thread);
+        if (auto* state = m_groupMember->realmState.get())
+            state->visitAggregate(visitor);
+        if (!isThreadVM()) {
+            m_group->scheduler().visitAggregate(visitor);
+            for (auto* initialization : m_group->lazyInitializations)
+                visitor.appendUnbarriered(std::bit_cast<JSCell*>(initialization->value));
+        }
+    }
     m_microtaskQueues.forEach([&](MicrotaskQueue* microtaskQueue) {
         microtaskQueue->visitAggregate(visitor);
     });

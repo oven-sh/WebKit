@@ -136,6 +136,7 @@ inline void StructureRareData::giveUpOnSpecialPropertyCache(CachedSpecialPropert
 
 void StructureRareData::cacheSpecialPropertySlow(JSGlobalObject* globalObject, VM& vm, Structure* ownStructure, JSValue value, CachedSpecialPropertyKey key, const PropertySlot& slot)
 {
+    EngineLocker watchpointsLocker { EngineLock::Watchpoints };
     UniquedStringImpl* uid = nullptr;
     switch (key) {
     case CachedSpecialPropertyKey::ToStringTag:

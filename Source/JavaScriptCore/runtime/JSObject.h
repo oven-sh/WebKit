@@ -543,6 +543,8 @@ public:
 
     JS_EXPORT_PRIVATE void seal(VM&);
     JS_EXPORT_PRIVATE void freeze(VM&);
+    // Thread.restrict()
+    void restrictToCurrentThread(JSGlobalObject*);
     // Makes this object non-extensible and stops its own properties and its prototype from changing: from now on a put with it
     // as the receiver, a define or a delete that would change one of its own properties, and a change of its prototype all fail.
     // Unlike freeze(), property attributes are left as they are, so an inherited property still reads as writable and assignment
@@ -1127,6 +1129,12 @@ inline bool JSObject::isWithScope() const
     return type() == WithScopeType;
 }
 
+// For a CellLocker.
+ALWAYS_INLINE JSCell* objectToLock(JSValue value)
+{
+    return threadsEnabled() && value.isCell() && value.asCell()->isObject() ? value.asCell() : nullptr;
+}
+
 inline JSObject* asObject(JSCell* cell)
 {
     ASSERT(cell);
@@ -1177,6 +1185,9 @@ inline JSValue JSObject::getDirectConcurrently(Locker<JSCellLock>&, Structure* e
 template<bool debugLLIntGetById>
 ALWAYS_INLINE bool JSObject::getOwnNonIndexPropertySlot(VM& vm, Structure* structure, PropertyName propertyName, PropertySlot& slot, const PrototypeChainDebugData* debugData)
 {
+    SharedCellLocker threadLocker { this };
+    if (threadsEnabled()) [[unlikely]]
+        structure = this->structure();
     unsigned attributes;
     PropertyOffset offset = structure->get(vm, propertyName, attributes);
     if (!isValidOffset(offset)) {

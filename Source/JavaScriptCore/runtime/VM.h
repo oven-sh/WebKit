@@ -32,6 +32,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 #if ENABLE(AOT)
 #include <JavaScriptCore/AOTVMState.h>
+#include <JavaScriptCore/ThreadLocks.h>
 #endif
 #include <JavaScriptCore/ArrayConventions.h>
 #include <JavaScriptCore/ConcurrentJSLock.h>
@@ -173,6 +174,8 @@ class Structure;
 class Symbol;
 class TypedArrayController;
 class VMEntryScope;
+class VMGroup;
+class VMGroupMember;
 class TypeProfiler;
 class TypeProfilerLog;
 class TerminationDeadline;
@@ -289,7 +292,16 @@ public:
     JS_EXPORT_PRIVATE static Ref<VM> create(HeapType = HeapType::Small, WTF::RunLoop* = nullptr);
     JS_EXPORT_PRIVATE static RefPtr<VM> tryCreate(HeapType = HeapType::Small, WTF::RunLoop* = nullptr);
     static Ref<VM> createContextGroup(HeapType = HeapType::Small);
+    static Ref<VM> createForThread(VMGroup&);
     JS_EXPORT_PRIVATE ~VM();
+
+    // Null without useJSThreads.
+    VMGroup* group() const { return m_group; }
+    VMGroupMember* groupMember() const { return m_groupMember.get(); }
+    // This VM, unless it is that of a thread that `new Thread` started.
+    VM& rootVM() const { return *m_rootVM; }
+    bool isThreadVM() const { return m_rootVM != this; }
+    void createCellsThatThreadsShare();
 
     Watchdog* watchdog() { return m_watchdog.getIfExists(); }
     Watchdog& ensureWatchdog() { return m_watchdog.get(*this); }
@@ -483,6 +495,10 @@ private:
     WeakRandom m_heapRandom;
     Integrity::Random m_integrityRandom;
 
+    VM* const m_rootVM;
+    const std::unique_ptr<VMGroupMember> m_groupMember;
+    VMGroup* const m_group;
+
     bool hasEntryScopeServiceRequest(EntryScopeService service)
     {
         return entryScopeServices().contains(service);
@@ -584,7 +600,7 @@ public:
     bool m_mightBeExecutingTaintedCode { false };
     bool m_mightHavePrevalentDomainTaintedCode { false };
 #if USE(BUN_JSC_ADDITIONS)
-    bool m_asyncContextTrackingEnabled { false };
+    bool m_asyncContextTrackingEnabled { threadsEnabled() };
 #endif
     ClientData* clientData { nullptr };
 #if ENABLE(WEBASSEMBLY)
@@ -732,8 +748,8 @@ public:
     void setMightHavePrevalentDomainTaintedCode() { m_mightHavePrevalentDomainTaintedCode = true; }
 
     AtomStringTable* atomStringTable() const { return m_atomStringTable; }
-    WTF::SymbolRegistry& symbolRegistry() { return m_symbolRegistry.get(); }
-    WTF::SymbolRegistry& privateSymbolRegistry() { return m_privateSymbolRegistry.get(); }
+    WTF::SymbolRegistry& symbolRegistry() { return m_rootVM->m_symbolRegistry.get(); }
+    WTF::SymbolRegistry& privateSymbolRegistry() { return m_rootVM->m_privateSymbolRegistry.get(); }
 
     WriteBarrier<JSBigInt> heapBigIntConstantOne;
     WriteBarrier<JSBigInt> heapBigIntConstantZero;
@@ -832,7 +848,7 @@ public:
     static bool isInMiniMode()
     {
 #if ENABLE(JIT) || !ENABLE(AOT)
-        return (!Options::useJIT() && !Options::runsCompiledImage()) || Options::forceMiniVMMode();
+        return (!Options::useJIT() && !Options::runsCompiledImage() && !threadsEnabled()) || Options::forceMiniVMMode();
 #else
         return Options::forceMiniVMMode();
 #endif
@@ -840,7 +856,7 @@ public:
 
     static bool useUnlinkedCodeBlockJettisoning()
     {
-        return Options::useUnlinkedCodeBlockJettisoning() || isInMiniMode();
+        return Options::useUnlinkedCodeBlockJettisoning() || (isInMiniMode() && !threadsEnabled());
     }
 
     static void computeCanUseJIT();
@@ -1408,7 +1424,9 @@ public:
 #endif
 
 private:
-    VM(VMType, HeapType, WTF::RunLoop* = nullptr, bool* success = nullptr);
+    VM(VMType, HeapType, WTF::RunLoop* = nullptr, bool* success = nullptr, VMGroup* = nullptr);
+    void createInitialCells();
+    void takeInitialCellsOfRootVM();
     static VM*& sharedInstanceInternal();
     void createNativeThunk();
 

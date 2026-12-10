@@ -124,6 +124,7 @@ bool StructureTransitionTable::contains(PointerKey rep, unsigned attributes, Tra
 
 void StructureTransitionTable::add(VM& vm, JSCell* owner, Structure* structure)
 {
+    publicationFence();
     if (isUsingSingleSlot()) {
         Structure* existingTransition = trySingleTransition();
 
@@ -581,8 +582,15 @@ PropertyTable* Structure::materializePropertyTable(VM& vm, bool setPropertyTable
     // property map. We don't want getConcurrently() to see the property map in a half-baked
     // state.
     GCSafeConcurrentJSLocker locker(m_lock, vm);
-    if (setPropertyTable)
-        this->setPropertyTable(vm, table);
+    if (setPropertyTable && threadsEnabled() && propertyTableOrNull()) [[unlikely]]
+        return propertyTableOrNull();
+    // Other threads read the table without the lock.
+    auto publishTable = makeScopeExit([&] {
+        if (setPropertyTable) {
+            publicationFence();
+            this->setPropertyTable(vm, table);
+        }
+    });
 
     for (size_t i = structures.size(); i--;) {
         structure = structures[i];
@@ -876,6 +884,11 @@ Structure* Structure::addNewPropertyTransition(VM& vm, Structure* structure, Pro
 {
     ASSERT(!structure->isDictionary());
     ASSERT(structure->isObject());
+    SharedStateLocker threadLocker { structure->m_lock.forThreads() };
+    if (threadsEnabled()) [[unlikely]] {
+        if (Structure* existing = addPropertyTransitionToExistingStructure(structure, propertyName, attributes, offset))
+            return existing;
+    }
     ASSERT(!Structure::addPropertyTransitionToExistingStructure(structure, propertyName, attributes, offset));
     PristineBits bits;
     if (vm.mayHaveUncacheableTransitions()) [[unlikely]]
@@ -1031,7 +1044,7 @@ Structure* Structure::removeNewPropertyTransition(VM& vm, Structure* structure, 
     ASSERT(!isCompilationThread());
     ASSERT(!structure->isUncacheableDictionary());
     ASSERT(structure->isObject());
-    ASSERT(!Structure::removePropertyTransitionFromExistingStructure(structure, propertyName, offset));
+    ASSERT(threadsEnabled() || !Structure::removePropertyTransitionFromExistingStructure(structure, propertyName, offset));
     ASSERT(structure->getConcurrently(propertyName.uid()) != invalidOffset);
 
     if (structure->shouldDoCacheableDictionaryTransitionForRemoveAndAttributeChange()) {
@@ -1288,7 +1301,7 @@ PropertyTable* Structure::takePropertyTableOrCloneIfPinned(VM& vm)
     // This must always return a property table. It can't return null.
     PropertyTable* result = propertyTableOrNull();
     if (result) {
-        if (isPinnedPropertyTable())
+        if (isPinnedPropertyTable() || threadsEnabled())
             return result->copy(vm, result->size() + 1);
         ConcurrentJSLocker locker(m_lock);
         setPropertyTable(vm, nullptr);
@@ -1845,6 +1858,10 @@ bool Structure::isFrozen(VM& vm)
 
 Structure* Structure::flattenDictionaryStructure(VM& vm, JSObject* object)
 {
+    CellLocker threadLocker { object };
+    if (threadsEnabled() && (object->structure() != this || !isDictionary())) [[unlikely]]
+        return object->structure();
+
     ASSERT(!isCompilationThread());
     checkOffsetConsistency();
     ASSERT(isDictionary());
@@ -1868,7 +1885,8 @@ Structure* Structure::flattenDictionaryStructure(VM& vm, JSObject* object)
     size_t beforeOutOfLineCapacity = this->outOfLineCapacity();
     size_t afterOutOfLineCapacity = beforeOutOfLineCapacity;
     // Whoever has found an immutable property keeps its offset.
-    bool renumbersOffsets = isUncacheableDictionary() && !mayHaveImmutableProperties();
+    // A thread that reads without the lock relies on the storage never getting smaller.
+    bool renumbersOffsets = isUncacheableDictionary() && !mayHaveImmutableProperties() && !threadsEnabled();
     if (renumbersOffsets) {
         table = propertyTableOrNull();
         ASSERT(table);
@@ -1884,7 +1902,8 @@ Structure* Structure::flattenDictionaryStructure(VM& vm, JSObject* object)
 
     ConcurrentJSLocker locker(m_lock);
 
-    object->setStructureIDDirectly(id().nuke());
+    if (!threadsEnabled())
+        object->setStructureIDDirectly(id().nuke());
     WTF::storeStoreFence();
 
     if (renumbersOffsets) {
@@ -1957,8 +1976,18 @@ void Structure::pinForCaching(const AbstractLocker&, VM& vm, PropertyTable* tabl
     m_transitionPropertyName = nullptr;
 }
 
+void Structure::setBitsAtomically(uint32_t mask, uint32_t bits)
+{
+    auto& field = *std::bit_cast<std::atomic<uint32_t>*>(&m_bitField);
+    uint32_t old = field.load(std::memory_order_relaxed);
+    while ((old & mask) != bits && !field.compare_exchange_weak(old, (old & ~mask) | bits)) { }
+}
+
 void Structure::allocateRareData(VM& vm)
 {
+    SharedStateLocker threadLocker { m_lock.forThreads() };
+    if (threadsEnabled() && hasRareData()) [[unlikely]]
+        return;
     ASSERT(!hasRareData());
     StructureRareData* rareData = StructureRareData::create(vm, previousID());
     WTF::storeStoreFence();
@@ -1998,6 +2027,10 @@ WatchpointSet* Structure::firePropertyReplacementWatchpointSet(VM& vm, PropertyO
     auto* structure = this;
     auto* watchpointSet = structure->ensurePropertyReplacementWatchpointSet(vm, offset);
     if (watchpointSet && watchpointSet->state() == IsWatched) {
+        EngineLocker engineLocker { EngineLock::Watchpoints };
+        SharedStateLocker threadLocker { m_lock.forThreads() };
+        if (watchpointSet->state() != IsWatched)
+            return watchpointSet;
         StructureRareData* rareData = structure->rareData();
         watchpointSet->fireAll(vm, reason);
         if (!rareData->decrementActiveReplacementWatchpointSet())

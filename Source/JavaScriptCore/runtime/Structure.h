@@ -946,6 +946,8 @@ public:
         Uncacheable = 3, // Prototype chain isn't covered by the watchpoint; always recompute.
     };
 
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL void setBitsAtomically(uint32_t mask, uint32_t bits);
+
 #define DEFINE_BITFIELD(type, lowerName, upperName, width, offset) \
     static constexpr uint32_t s_##lowerName##Shift = offset;\
     static constexpr uint32_t s_##lowerName##Mask = ((1 << (width - 1)) | ((1 << (width - 1)) - 1));\
@@ -954,6 +956,8 @@ public:
     type lowerName() const { return static_cast<type>((m_bitField >> offset) & s_##lowerName##Mask); }\
     void set##upperName(type newValue) \
     {\
+        if (threadsEnabled()) [[unlikely]]\
+            return setBitsAtomically(s_##lowerName##Bits, (static_cast<uint32_t>(newValue) & s_##lowerName##Mask) << offset);\
         m_bitField &= ~(s_##lowerName##Mask << offset);\
         m_bitField |= (static_cast<uint32_t>(newValue) & s_##lowerName##Mask) << offset;\
     }

@@ -32,9 +32,13 @@
 
 #include "AOTInterpreterSlowPaths.h"
 #include "AOTRemovableFeature.h"
+#include "DeferTermination.h"
 #include "ModuleProgramExecutable.h"
 #include "Printer.h"
 #include "ProgramExecutable.h"
+#include "TopExceptionScope.h"
+#include "VMGroup.h"
+#include "VMTrapsInlines.h"
 
 #include "ArithProfile.h"
 #include "BaselineJITCode.h"
@@ -418,6 +422,8 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
     Base::finishCreation(vm);
 
     ASSERT(vm.heap.isDeferred());
+    if (threadsEnabled()) [[unlikely]]
+        createRareDataIfNecessary();
 
     auto throwScope = DECLARE_THROW_SCOPE(vm);
 
@@ -949,14 +955,70 @@ FunctionExecutable* CodeBlock::linkFunctionExpr(unsigned index, UnlinkedFunction
     return unlinkedExecutable->link(vm(), ownerExecutable->topLevelExecutable(), ownerExecutable->source(), std::nullopt, NoIntrinsic, ownerExecutable->isInsideOrdinaryFunction());
 }
 
+// Called by the prologue, where nothing can be thrown. Whatever linking can fail at was done for the original.
+CodeBlock* CodeBlock::createCopyForThread(VM& vm, JSScope* scope)
+{
+    ASSERT(!originalOfCopy());
+    DeferGCForAWhile deferGC(vm);
+    DeferTraps deferTraps(vm);
+    auto exceptionScope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+    EngineLocker locker { EngineLock::Code };
+
+    CodeBlock* copy = nullptr;
+    switch (codeType()) {
+    case GlobalCode:
+        copy = ProgramCodeBlock::create(vm, uncheckedDowncast<ProgramExecutable>(ownerExecutable()), uncheckedDowncast<UnlinkedProgramCodeBlock>(unlinkedCodeBlock()), scope);
+        break;
+    case EvalCode:
+        copy = EvalCodeBlock::create(vm, uncheckedDowncast<EvalExecutable>(ownerExecutable()), uncheckedDowncast<UnlinkedEvalCodeBlock>(unlinkedCodeBlock()), scope);
+        break;
+    case FunctionCode:
+        copy = FunctionCodeBlock::create(vm, uncheckedDowncast<FunctionExecutable>(ownerExecutable()), uncheckedDowncast<UnlinkedFunctionCodeBlock>(unlinkedCodeBlock()), scope);
+        break;
+    case ModuleCode:
+        copy = ModuleProgramCodeBlock::create(vm, uncheckedDowncast<ModuleProgramExecutable>(ownerExecutable()), uncheckedDowncast<UnlinkedModuleProgramCodeBlock>(unlinkedCodeBlock()), scope);
+        break;
+    }
+    exceptionScope.releaseAssertNoException();
+    LLInt::setEntrypoint(copy);
+    copy->m_rareData->m_originalOfCopy.set(vm, copy, this);
+
+    unsigned index = vm.groupMember()->index();
+    JSCellButterfly* copies = m_rareData->m_copiesOfThreads.get();
+    if (!copies || index >= copies->length()) {
+        auto* larger = JSCellButterfly::create(vm, CopyOnWriteArrayWithContiguous, roundUpToPowerOfTwo(index + 4));
+        for (unsigned i = 0; i < larger->length(); ++i)
+            larger->toButterfly()->contiguous().atUnsafe(i).setWithoutWriteBarrier(copies && i < copies->length() ? copies->get(i) : JSValue());
+        publicationFence();
+        m_rareData->m_copiesOfThreads.set(vm, this, larger);
+        copies = larger;
+    }
+    copies->setIndex(vm, index, copy);
+    return copy;
+}
+
 FunctionExecutable* CodeBlock::materializeFunctionDeclSlow(unsigned index)
 {
+    EngineLocker locker { EngineLock::Code };
+    if (threadsEnabled()) [[unlikely]] {
+        if (CodeBlock* original = originalOfCopy())
+            m_functionDecls[index].set(vm(), this, original->functionDecl(index));
+        if (m_functionDecls[index])
+            return m_functionDecls[index].get();
+    }
     ASSERT(index >= firstLazilyMaterializedFunctionDecl());
     return materializeFunctionExecutable(m_functionDecls[index], m_unlinkedCode->functionDecl(index));
 }
 
 FunctionExecutable* CodeBlock::materializeFunctionExprSlow(unsigned index)
 {
+    EngineLocker locker { EngineLock::Code };
+    if (threadsEnabled()) [[unlikely]] {
+        if (CodeBlock* original = originalOfCopy())
+            m_functionExprs[index].set(vm(), this, original->functionExpr(index));
+        if (m_functionExprs[index])
+            return m_functionExprs[index].get();
+    }
     if (codeType() == ModuleCode && Options::useSharedModuleFunctionExpressionExecutables()) {
         ASSERT(!m_functionExprs[index] && m_numberOfUnmaterializedFunctionExecutables);
         RELEASE_ASSERT(!isCompilationThread());
@@ -1519,6 +1581,11 @@ void CodeBlock::visitChildren(Visitor& visitor)
         if (m_jitCode && !m_jitCode->isShared())
             extraMemory += m_jitCode->size();
         visitor.reportExtraMemoryVisited(extraMemory);
+
+        if (m_rareData) {
+            visitor.append(m_rareData->m_copiesOfThreads);
+            visitor.append(m_rareData->m_originalOfCopy);
+        }
 
         stronglyVisitStrongReferences(locker, visitor);
         stronglyVisitWeakReferences(locker, visitor);
@@ -2645,6 +2712,9 @@ void CodeBlock::shrinkToFit(const ConcurrentJSLocker&, ShrinkMode shrinkMode)
 
 void CodeBlock::linkIncomingCall(JSCell* caller, CallLinkInfoBase* incoming)
 {
+    // With threads a function never gets other code.
+    if (threadsEnabled()) [[unlikely]]
+        return;
     if (caller)
         noticeIncomingCall(caller);
     m_incomingCalls.push(incoming);

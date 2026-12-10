@@ -70,6 +70,8 @@ void MarkStackMergingConstraint::executeImplImpl(Visitor& visitor)
         return;
 
     m_heap.m_mutatorMarkStack->transferTo(visitor.mutatorMarkStack());
+    // Every heap of the collection has this constraint.
+    Locker locker { m_heap.collector().m_raceMarkStackLock };
     m_heap.collector().m_raceMarkStack->transferTo(visitor.mutatorMarkStack());
 }
 
