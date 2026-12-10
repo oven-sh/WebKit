@@ -8,6 +8,7 @@
 
 #if ENABLE(AOT)
 
+#include "AOTBuiltinModules.h"
 #include "AOTHeapCacheRegistry.h"
 #include "AOTObjectModel.h"
 #include "AOTVMState.h"
