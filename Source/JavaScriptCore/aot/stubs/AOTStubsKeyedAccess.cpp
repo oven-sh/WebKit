@@ -1069,6 +1069,8 @@ static void loadNameOfKeyCell(StubAssembler& jit, const KeyedProbeRegisters& reg
 
     isRope.link(&jit);
     Jump isSubstring = jit.branchTestPtr(CCallHelpers::NonZero, uid, TrustedImm32(JSRopeString::isSubstringInPointer));
+    // A rope that has outlived a collection is likely to be a key again: the runtime puts the name in its place.
+    hasNoName.append(jit.branch8(CCallHelpers::NotEqual, Address(key, JSCell::cellStateOffset()), TrustedImm32(static_cast<int32_t>(CellState::DefinitelyWhite))));
     loadWordsOfRope(jit, registers, hasNoName);
     findNameOfWords(jit, characters, length, registers.header, registers.payload, uid, hasNoName);
     Jump hasNameOfRope = jit.jump();
