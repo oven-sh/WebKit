@@ -52,7 +52,9 @@ enum class LeafPresence : size_t { TakeSlowPath, Absent, Inherited, Own };
     v(NonConstructorHostFunction) \
     v(AsyncGeneratorClassInfo) \
     v(GeneratorClassInfo) \
-    v(WebAssemblyFunctionClassInfo)
+    v(WebAssemblyFunctionClassInfo) \
+    v(VMOfCurrentThread) \
+    v(InstanceToEnter)
 
 enum class Entry : uint16_t {
 #define AOT_DEFINE_SCHEMA_ENTRY(name) operationAOT##name,
@@ -542,6 +544,7 @@ public:
     ~RuntimeTable();
 
     void** entries() { return m_entries; }
+    static constexpr ptrdiff_t offsetOfEntries() { return OBJECT_OFFSETOF(RuntimeTable, m_entries); }
 
     void finishInitialization(VM&);
 

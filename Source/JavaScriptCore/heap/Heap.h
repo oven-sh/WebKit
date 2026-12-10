@@ -641,6 +641,10 @@ public:
     // buffer adopted storage that reportExtraMemoryAllocated() had reported. The first reference counts only the rest
     // as allocated. The size of the heap (extraMemorySize()) gets the whole buffer either way.
     void addReference(JSCell*, ArrayBuffer*, size_t bytesAlreadyReported = 0);
+    // Keeps the auxiliary cell that is the buffer's data alive for as long as the buffer is.
+    void addArrayBufferWithDataInHeap(Ref<ArrayBuffer>&&);
+    // Completes the incoming references of the buffers that this heap's cells refer to. The other threads must be stopped.
+    void flushReferencesToArrayBuffers();
     JS_EXPORT_PRIVATE bool tryReserveCapacityForNewArrayBuffer();
     bool tryGrowListOfArrayBuffersEarly();
     
@@ -911,6 +915,8 @@ private:
     void reapWeakHandles() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
     void reconcileWeakGCHashTables() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
     void sweepArrayBuffers() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
+    bool addReferenceWithThreads(JSCell*, ArrayBuffer*);
+    size_t firstArrayBufferWithDataToMark() const { return m_collectionScope == CollectionScope::Eden ? m_numberOfOldArrayBuffersWithDataInHeap : 0; }
     void snapshotUnswept() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
     void pruneUnusedSourceProviderCaches() WTF_REQUIRES_SHARED_CAPABILITY(m_accessHolderRole);
 
@@ -1040,6 +1046,9 @@ private:
 
     MarkedSpace m_objectSpace;
     GCIncomingRefCountedSet<ArrayBuffer> m_arrayBuffers;
+    Vector<std::pair<JSCell*, ArrayBuffer*>> m_pendingReferencesToArrayBuffers;
+    Vector<Ref<ArrayBuffer>> m_arrayBuffersWithDataInHeap;
+    size_t m_numberOfOldArrayBuffersWithDataInHeap { 0 };
     size_t m_extraMemorySize { 0 };
     size_t m_deprecatedExtraMemorySize { 0 };
     size_t m_extraMemoryBytesSinceLastCollectionCheck { 0 };

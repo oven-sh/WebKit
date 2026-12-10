@@ -112,6 +112,7 @@
 #include "JSWebAssemblyInstance.h"
 #include "WasmCodeInImage.h"
 #include "WasmContext.h"
+#include "WasmThreads.h"
 #include "WebAssemblyFunction.h"
 #endif
 
@@ -2029,7 +2030,7 @@ ALWAYS_INLINE JSValue Interpreter::executeCallImpl(VM& vm, JSObject* function, c
     }
 
 #if ENABLE(WEBASSEMBLY)
-    if (callData.native.isWasm)
+    if (callData.native.isWasm && !Wasm::belongsToAnotherThread(vm, function))
         return JSValue::decode(vmEntryToWasm(uncheckedDowncast<WebAssemblyFunction>(function)->jsToWasm(ArityCheckMode::MustCheckArity).taggedPtr(), &vm, &protoCallFrame));
 #endif
 
@@ -2213,6 +2214,7 @@ NEVER_INLINE JSValue Interpreter::executeEval(EvalExecutable* eval, JSValue this
                     }
                 }
             }
+            CellLocker threadLocker { variableObject };
             if (variableObject->structure()->isUncacheableDictionary())
                 variableObject->flattenDictionaryObject(vm);
         }
@@ -2227,6 +2229,7 @@ NEVER_INLINE JSValue Interpreter::executeEval(EvalExecutable* eval, JSValue this
         }
 
         auto functionDecls = codeBlock->functionDecls();
+        CellLocker threadLocker { variableObject };
         BatchedTransitionOptimizer optimizer(vm, variableObject);
         if (variableObject->next() && !eval->isInStrictContext())
             variableObject->realm()->varInjectionWatchpointSet().fireAll(vm, "Executed eval, fired VarInjection watchpoint");

@@ -457,7 +457,7 @@ static bool hasEveryFieldOfLayout(const Object& object)
 static bool canGetPendingStars(const Object& target)
 {
     const LayoutData& layout = target.layout();
-    if (!hasKeyOrderThatStaysKnown(target) || target.structure()->mayBePrototype())
+    if (target.mayBeShared() || !hasKeyOrderThatStaysKnown(target) || target.structure()->mayBePrototype())
         return false;
     if (layout.isClass() || !layout.extraPropertiesSlot() || layout.impossibleMutations().contains(ObjectMutation::AddProperty))
         return false;
@@ -545,7 +545,7 @@ static bool tryBindFieldsThatTargetLacks(VM& vm, Object& target, Star star)
 
 static bool canBeSourceOfPendingStar(VM& vm, JSGlobalObject* realm, const Object& source)
 {
-    if (!hasKeyOrderThatStaysKnown(source) || (source.hasExtraProperties() && !pendingStarsOf(source)))
+    if (source.mayBeShared() || !hasKeyOrderThatStaysKnown(source) || (source.hasExtraProperties() && !pendingStarsOf(source)))
         return false;
     for (const FieldData& field : source.layout().fields()) {
         if (field.flags & fieldAttributeFlags && !(field.flags & fieldIsNotEnumerable) && source.isInSlot(field))
@@ -814,6 +814,7 @@ JSObject* extraPropertiesIfCreated(const Object& object)
 
 JSObject* Object::extraPropertiesSlow() const
 {
+    subscriptionFence();
     JSObject* cell = cellInPlaceOfExtraProperties(*this);
     if (cell->type() == InternalFieldTupleType) [[unlikely]]
         return makePendingStars(const_cast<Object&>(*this), uncheckedDowncast<InternalFieldTuple>(cell));
@@ -845,6 +846,7 @@ void Object::setExtraProperties(VM& vm, JSObject* extra, CompiledStructure* with
     vm.mutatorFence();
     writeExtraPropertiesWord(*this, extra);
     vm.mutatorFence();
+    publicationFence();
     at<uint32_t>(offsetOfOrderWord) |= orderWordHasExtraProperties;
     vm.mutatorFence();
     setVariantOfStructure(vm, withExtraProperties);
@@ -894,6 +896,7 @@ void Object::didChangeExtraProperties(VM& vm)
 
 void Object::ensureStructureForExtraProperties(VM& vm)
 {
+    CellLocker locker { cellToLock() };
     JSObject* extra = extraProperties();
     if (!extra)
         return;
@@ -926,7 +929,7 @@ static bool isFilledAsTable(Structure* structure)
 void Object::finishFillingExtraProperties(VM& vm)
 {
     JSObject* extra = extraProperties();
-    if (!extra || extra->type() != FinalObjectType || !isFilledAsTable(extra->structure())) [[likely]]
+    if (!extra || extra->type() != FinalObjectType || !isFilledAsTable(extra->structure()) || isOpenToRunningThreads(vm)) [[likely]]
         return;
     Structure* structure = extra->structure();
     if (structure->isUncacheableDictionary() || structure->mayBePrototype() || structure->inlineSize() + structure->outOfLineSize() > static_cast<unsigned>(Structure::s_maxTransitionLength))
@@ -953,6 +956,7 @@ void Object::finishFillingExtraProperties(VM& vm)
 
 bool Object::tryNameHeldStructure(VM& vm)
 {
+    CellLocker locker { cellToLock() };
     const CompiledStructure& current = compiledStructure();
     JSObject* held = current.heldExtraProperties();
     if (!held || held->type() != FinalObjectType)
@@ -977,6 +981,9 @@ bool Object::ensureStructureForExtraPropertiesIfNeeded(VM& vm, JSCell* cell)
 
 Object::ExtraPropertyStoreResult Object::tryStoreExtraProperty(VM& vm, PropertyName name, JSValue value, OptionSet<ExtraPropertyStoreFlag> flags)
 {
+    CellLocker locker { cellToLock() };
+    if (isRestricted()) [[unlikely]]
+        return { };
     bool isDefinition = flags.contains(ExtraPropertyStoreFlag::IsDefinition);
     bool namesStructure = flags.contains(ExtraPropertyStoreFlag::NamesExtraPropertiesStructure);
     bool isMadeAtRunTime = flags.contains(ExtraPropertyStoreFlag::IsMadeAtRunTime);
