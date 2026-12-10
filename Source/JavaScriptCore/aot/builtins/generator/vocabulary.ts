@@ -721,6 +721,7 @@ export type IntrinsicSpec =
         | "Argument"
         | "PrivateGlobal"
         | "ReplaceablePrivateGlobal"
+        | "UsesThreads"
         | "PrivateName"
         | "ModulePrivateName"
         | "Erased"

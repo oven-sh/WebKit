@@ -225,6 +225,24 @@ the base to the holder, and they are compared at each use. That relies on an obj
 Behind the cache of each site is a table of the thread (`LLInt::PropertyCacheOfThread`), so that a site which sees many
 structures takes no lock either.
 
+## Tables and caches of compiled code
+
+What compiled code makes at first use, and all threads must agree on, is made under one lock (`aot/runtime/AOTSharedTables.h`):
+classes and their guards, the one closure of a function, string constants, template objects, built-in cells and global bindings.
+Compiled code reads single words of these tables without the lock. No stub fills them.
+
+- Classes stay lazy until the first thread starts. Then those that have been evaluated get all their members, and a later one gets
+  them before it is entered in the tables.
+- Static fields stay in variables. They move to properties with the other threads stopped, so each store tests its variable.
+
+Property caches belong to one thread, and test nothing above the receiver (`aot/runtime/AOTChainReliance.h`).
+
+- A new value in a prototype is seen at once, because caches load it from its place.
+- Any other change of a prototype is posted to the threads that have looked at it. They drop what depends on it at their next poll,
+  and in `VM::didSynchronizeWithOtherThreads()`, which follows locks, atomics, joins and waits. Until then they see it as it was.
+- If another thread has looked at a prototype, deleting its property or turning it into or from an accessor stops the other threads.
+  So it does on the global object.
+
 ## Stopping threads
 
 For each pause of a collection, the collector thread stops every thread at its next poll or allocation. A thread that is blocked counts as stopped. The few changes
