@@ -51,7 +51,6 @@
 #include "PropertyDescriptor.h"
 #include "PropertyNameArray.h"
 #include "StructureCreateInlines.h"
-#include "VMGroup.h"
 #include <wtf/Scope.h>
 #include <wtf/SetForScope.h>
 #include <wtf/StdLibExtras.h>
@@ -1159,7 +1158,6 @@ Structure* SlimClosure::fillInitialProperties(VM& vm, std::span<JSValue, numberO
 
 ReifiedSlimClosure* SlimClosure::becomeReified(VM& vm, Structure* structure, std::span<const JSValue> values)
 {
-    ASSERT(!threadsEnabled() || !Object::otherThreadsMayRun(vm));
     static_assert(offsetOfWord() == butterflyOffset());
     RELEASE_ASSERT(structure->outOfLineCapacity() == values.size() && getPrototypeDirect() == structure->storedPrototype());
     Butterfly* butterfly = Butterfly::createUninitialized(vm, this, 0, values.size(), false, 0);
@@ -1176,14 +1174,6 @@ ReifiedSlimClosure* SlimClosure::becomeReified(VM& vm, Structure* structure, std
 
 ReifiedSlimClosure* SlimClosure::reify(VM& vm, PrototypeObject prototypeObject)
 {
-    // A caller tests the type and then loads the word, which is about to be the butterfly.
-    if (threadsEnabled() && Object::otherThreadsMayRun(vm)) [[unlikely]] {
-        vm.group()->runWithOtherThreadsStopped(vm, scopedLambda<void()>([&] {
-            if (type() == SlimClosureType)
-                reify(vm, prototypeObject);
-        }));
-        return uncheckedDowncast<ReifiedSlimClosure>(static_cast<JSObject*>(this));
-    }
     JSValue values[numberOfInitialProperties];
     static_assert(numberOfInitialProperties == initialOutOfLineCapacity);
     Structure* withProperties = fillInitialProperties(vm, values);

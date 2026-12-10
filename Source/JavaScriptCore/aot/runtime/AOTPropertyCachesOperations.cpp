@@ -373,8 +373,6 @@ void putAndCache(const NamedAccess& access, JSCell* cell, JSValue value, PutMode
     VM& vm = *access.instance->vm;
     JSGlobalObject* globalObject = access.instance->globalObject;
     auto scope = DECLARE_THROW_SCOPE(vm);
-    if (cell->type() == SlimClosureType && threadsEnabled() && Object::otherThreadsMayRun(vm)) [[unlikely]]
-        uncheckedDowncast<SlimClosure>(cell)->reify(vm);
     if (cell->type() == SlimClosureType && mode != PutMode::Define)
         RELEASE_AND_RETURN(scope, putToSlimClosureAndCache(access, *uncheckedDowncast<SlimClosure>(cell), value, mode));
     const Identifier& ident = access.ident;
