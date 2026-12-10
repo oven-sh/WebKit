@@ -106,19 +106,15 @@ static AbstractHeapSet heapsOfSharedViews(const Walker& walker)
     return walker.facts().sharing().mayChangeStorageOfSharedViews() ? AbstractHeapSet { AbstractHeap::TypedArrayStorage } : AbstractHeapSet { };
 }
 
-bool isSharedField(const Walker& walker, FieldReference field)
+static bool isSharedField(const Walker& walker, FieldReference field)
 {
-    if (!walker.hasThreads())
-        return false;
     if (walker.program().at(field.layout).kind == LayoutKind::Environment && fieldAt(walker.program(), field).flags.contains(FieldFlags::IsImmutable))
         return false;
     return walker.facts().sharing().ofField(field) == Sharing::Shared;
 }
 
-bool isSharedVariable(const Walker& walker, VariableID variable)
+static bool isSharedVariable(const Walker& walker, VariableID variable)
 {
-    if (!walker.hasThreads())
-        return false;
     if (const PromotedVariable* promoted = walker.plan().promotedEnvironments().find(variable))
         return promoted->layout && isSharedField(walker, { promoted->layout, promoted->field });
     if (variable.index() >= walker.program().variables.size() || walker.program().at(variable).owner)
@@ -870,6 +866,15 @@ bool wasAccessedAsSharedList(Walker& walker, Reference list)
 bool isSharedOperation(const Walker& walker, ValueID input)
 {
     return walker.hasThreads() && walker.facts().sharing().ofOperation(walker.currentFunction(), walker.currentBodyIndex(), input) == Sharing::Shared && !SharedAccessScope::isInBuiltinCalledForOneThread(walker);
+}
+
+bool readsSharedVariable(Walker& walker, const BodyValue& read)
+{
+    if (!isSharedOperation(walker, read.id()))
+        return false;
+    if (read.opcode() == Opcode::GetEnvironmentField)
+        return isSharedField(walker, { read.layout(), read.field() });
+    return read.opcode() == Opcode::GetModuleVariable && isSharedVariable(walker, read.variable());
 }
 
 bool isSharedValue(const Walker& walker, ValueID input)

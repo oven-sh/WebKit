@@ -60,8 +60,7 @@ bool isSharedOperation(const Walker&, ValueID input);
 bool isSharedValue(const Walker&, ValueID input);
 // Whether another thread may change the list, collection or iterator under the operation that is being walked.
 bool accessesSharedContentsOf(Walker&, Reference);
-bool isSharedVariable(const Walker&, VariableID);
-bool isSharedField(const Walker&, FieldReference);
+bool readsSharedVariable(Walker&, const BodyValue&);
 bool callAccessesSharedState(const Walker&, FunctionID callee);
 // Whether the function being walked, or one that it calls, may meet other threads at the field.
 bool mayMeetThreadsAtSlot(Walker&, std::span<const LayoutID> receivers, PropertyKeyID);
