@@ -231,6 +231,23 @@ For each pause of a collection, the collector thread stops every thread at its n
 that cannot be made under one cell's lock (detaching an `ArrayBuffer`, `haveABadTime()`) stop the other threads at polls only,
 where none of them is in the middle of an operation.
 
+## The instance of compiled code
+
+Compiled code addresses everything relative to an `AOT::Instance`. Each thread has its own, a *view* of the realm's *home*
+(`AOTInstanceViews.h`), so the instructions that allocate, poll, or read a variable or a cache are the same as without threads.
+
+| Part | With threads |
+| --- | --- |
+| Module variables and their cards, class guards, the cells of constants and built-ins, global bindings, the method table | The same pages, mapped into every view. Only the home visits them |
+| `struct Instance`, allocation sites, array profiles, property caches, the poll page, `VMState` | One for each thread, empty at first |
+| The parts of `State` that make strings, structures, classes, closures and modules | The home's, under a lock. Their `m_state` is the home's too, so they reach the VM and the caches through `ofCurrentThread()` |
+
+`JSGlobalObject::aotInstance()` is the calling thread's. A cell only leads to the VM that allocated it, so the stubs that enter
+compiled code or catch an exception call C++ to find the thread's.
+
+In a program that uses threads, compiled code does not start modules by itself. `AOT::Modules` does, under `ModuleLocker` and with a
+`ModuleClaim` for each module. A member of it that describes a call on the stack belongs in `Modules::OfThread`.
+
 ## Without threads
 
 Code that runs finds out about the option through `threadsEnabled()`, or through a locker, and in no other way.

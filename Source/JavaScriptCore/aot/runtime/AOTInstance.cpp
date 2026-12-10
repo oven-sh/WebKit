@@ -631,6 +631,7 @@ Instance* Instance::createView(VM& vm, Instance& home)
 {
     takeFaultsOfThisThreadOnAnotherStack();
     DeferGCForAWhile deferGC(vm);
+    destroyDeadInstances(vm);
     Instance* view = reserveInstanceOrView(vm, home.globalObject, identifiersOf(home), &home);
     ViewCreationScope creation { *view };
     captureHeadersAndAllocators(*view);
