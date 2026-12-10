@@ -18,6 +18,15 @@ inParallel(4, thread => {
     shouldThrow(recursive.callBack, RangeError);
 });
 
+// What throws was allocated by another thread than what catches.
+for (const callback of [() => { throw 1; }, Map.prototype.get]) {
+    inParallel(2, () => {
+        const { catches } = new WebAssembly.Instance(new WebAssembly.Module(wasmBytes.catcher), { env: { callback } }).exports;
+        for (let i = 0; i < 2000; ++i)
+            shouldBe(catches(), 1);
+    });
+}
+
 const main = instantiate();
 const callAnswer = () => main.answer();
 for (let i = 0; i < 1000; ++i)

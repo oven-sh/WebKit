@@ -2883,6 +2883,12 @@ op(llint_throw_from_slow_path_trampoline, macro ()
     # the throw target is not necessarily interpreted code, we come to here.
     # This essentially emulates the JIT's throwing protocol.
     getVMFromCallFrame(t1, t2)
+    if WEBASSEMBLY
+        # Wasm::emitCatchInWasm() finds the VM through the frame, and this frame's callee can be in another thread's heap.
+        btpz VM::targetMachinePCAfterCatch[t1], .notCaughtByCompiledWasm
+        loadp VM::callFrameForCatch[t1], cfr
+    .notCaughtByCompiledWasm:
+    end
     if ARM64E
         loadp VM::targetMachinePCForThrow[t1], a0
         leap _g_config, a1

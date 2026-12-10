@@ -12,6 +12,11 @@ var wasmBytes = {
     //   (func (export "tailCallRef") (param (ref $f)) (result i32) (return_call_ref $f (local.get 0)))
     //   (func (export "grow") (result i32) (memory.grow (i32.const 1))))
     own: Uint8Array.fromBase64("AGFzbQEAAAABkICAgAADYAABf2ABfwF/YAFkAAF/ApCAgIAAAQNlbnYIY2FsbGJhY2sAAQOIgICAAAcAAQAAAgIABISAgIAAAXAAAQWEgICAAAEBAUAH54CAgAAJBm1lbW9yeQIABXRhYmxlAQAGYW5zd2VyAAEIY2FsbEJhY2sAAgxjYWxsSW5kaXJlY3QAAxB0YWlsQ2FsbEluZGlyZWN0AAQHY2FsbFJlZgAFC3RhaWxDYWxsUmVmAAYEZ3JvdwAHCs6AgIAAB4SAgIAAAEEqC4aAgIAAACAAEAALh4CAgAAAQQARAAALh4CAgAAAQQATAAALhoCAgAAAIAAUAAuGgICAAAAgABUAC4aAgIAAAEEBQAAL"),
+    // (module
+    //   (import "env" "callback" (func $callback))
+    //   (func (export "catches") (result i32)
+    //     (try (result i32) (do (call $callback) (i32.const 0)) (catch_all (i32.const 1)))))
+    catcher: Uint8Array.fromBase64("AGFzbQEAAAABCAJgAABgAAF/AhABA2VudghjYWxsYmFjawAAAwIBAQcLAQdjYXRjaGVzAAEKDgEMAAZ/EABBABlBAQsL"),
     // (module (import "env" "table" (table 1 funcref)) (import "env" "memory" (memory 1)))
     importer: Uint8Array.fromBase64("AGFzbQEAAAACnYCAgAACA2VudgV0YWJsZQFwAAEDZW52Bm1lbW9yeQIAAQ=="),
     // (module

@@ -4,7 +4,7 @@ load("./resources/harness.js", "caller relative");
 // Sorting stays in bounds while another thread changes the elements.
 for (const [Type, length] of [[Uint8Array, 300], [Int16Array, 100], [Int16Array, 300], [Float32Array, 600], [Float64Array, 300]]) {
     const whole = new Type(length + 64).fill(127);
-    const array = whole.subarray(32, 32 + length);
+    const array = whole.subarray(32, 32 + length).fill(0);
     const state = { done: false };
     inParallel(2, thread => {
         for (let i = 0; thread ? !Atomics.load(state, "done") : i < 300; ++i) {
