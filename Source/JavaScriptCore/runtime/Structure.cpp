@@ -40,6 +40,7 @@
 #include <wtf/CommaPrinter.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/RefPtr.h>
+#include <wtf/Scope.h>
 
 #include "AOTCompiledStructure.h"
 #include "AOTPropertyWalk.h"
@@ -142,6 +143,18 @@ void StructureTransitionTable::add(VM& vm, JSCell* owner, Structure* structure)
 
     // Add the structure to the map.
     map()->set(StructureTransitionTable::Hash::createKeyFromStructure(structure), structure);
+}
+
+Structure* StructureTransitionTable::addUnlessPresent(VM& vm, JSCell* owner, Structure* structure)
+{
+    if (threadsEnabled()) [[unlikely]] {
+        auto key = Hash::createKeyFromStructure(structure);
+        Structure* existing = isUsingSingleSlot() ? trySingleTransition() : map()->get(key);
+        if (existing && Hash::createKeyFromStructure(existing) == key)
+            return existing;
+    }
+    add(vm, owner, structure);
+    return structure;
 }
 
 void StructureTransitionTable::addAlias(VM& vm, JSCell* owner, PointerKey key, unsigned attributes, TransitionKind transitionKind, Structure* structure)
@@ -884,12 +897,7 @@ Structure* Structure::addNewPropertyTransition(VM& vm, Structure* structure, Pro
 {
     ASSERT(!structure->isDictionary());
     ASSERT(structure->isObject());
-    SharedStateLocker threadLocker { structure->m_lock.forThreads() };
-    if (threadsEnabled()) [[unlikely]] {
-        if (Structure* existing = addPropertyTransitionToExistingStructure(structure, propertyName, attributes, offset))
-            return existing;
-    }
-    ASSERT(!Structure::addPropertyTransitionToExistingStructure(structure, propertyName, attributes, offset));
+    ASSERT(threadsEnabled() || !Structure::addPropertyTransitionToExistingStructure(structure, propertyName, attributes, offset));
     PristineBits bits;
     if (vm.mayHaveUncacheableTransitions()) [[unlikely]]
         bits = pristineBitsAfterAddition(vm, structure, structure->pristineBits(), propertyName.uid());
@@ -904,12 +912,12 @@ Structure* Structure::addNewPropertyTransition(VM& vm, Structure* structure, Pro
 
     if (vm.mayHaveUncacheableTransitions() && !structure->hasBeenDictionary()) [[unlikely]] {
         if (Structure* target = attributes ? nullptr : findPropertyRunStructure(vm, structure, propertyName.uid())) {
+            structure->didTransitionFromThisStructure(deferred);
             {
                 GCSafeConcurrentJSLocker locker(structure->m_lock, vm);
                 structure->m_transitionTable.addAlias(vm, structure, propertyName.uid(), 0, TransitionKind::PropertyAddition, target);
             }
             offset = target->transitionOffset();
-            structure->didTransitionFromThisStructure(deferred);
             return target;
         }
         if (Structure* target = findCachedPropertyAddition(vm, structure, propertyName.uid(), attributes); target && target->pristineBits() == bits) {
@@ -917,12 +925,12 @@ Structure* Structure::addNewPropertyTransition(VM& vm, Structure* structure, Pro
                 GCSafeConcurrentJSLocker locker(target->m_lock, vm);
                 target->setPreviousID(vm, structure);
             }
+            structure->didTransitionFromThisStructure(deferred);
             {
                 GCSafeConcurrentJSLocker locker(structure->m_lock, vm);
                 structure->m_transitionTable.add(vm, structure, target);
             }
             offset = target->transitionOffset();
-            structure->didTransitionFromThisStructure(deferred);
             return target;
         }
     }
@@ -972,6 +980,9 @@ Structure* Structure::addNewPropertyTransition(VM& vm, Structure* structure, Pro
 
     offset = transition->add(vm, propertyName, attributes);
     transition->setTransitionOffset(vm, offset);
+    // Other threads can take the transition before the caller has set these flags.
+    if (threadsEnabled()) [[unlikely]]
+        transition->didAddPropertyWithAttributes(vm, propertyName, attributes);
 
     // Now that everything is fine with the new structure's bookkeeping, the GC is free to blow the
     // table away if it wants. We can now rebuild it fine.
@@ -981,7 +992,7 @@ Structure* Structure::addNewPropertyTransition(VM& vm, Structure* structure, Pro
     checkOffset(transition->transitionOffset(), transition->inlineCapacity());
     if (!structure->hasBeenDictionary()) {
         GCSafeConcurrentJSLocker locker(structure->m_lock, vm);
-        structure->m_transitionTable.add(vm, structure, transition);
+        transition = structure->m_transitionTable.addUnlessPresent(vm, structure, transition);
     }
     transition->checkOffsetConsistency();
     structure->checkOffsetConsistency();
@@ -1025,7 +1036,7 @@ Structure* Structure::removePropertyTransitionFromExistingStructure(Structure* s
 {
     ASSERT(!isCompilationThread());
     unsigned attributes = 0;
-    if (structure->getConcurrently(propertyName.uid(), attributes) == invalidOffset)
+    if (structure->get(structure->vm(), threadsEnabled() ? Concurrency::MainThread : Concurrency::ConcurrentThread, propertyName.uid(), attributes) == invalidOffset)
         return nullptr;
     return removePropertyTransitionFromExistingStructureImpl(structure, propertyName, attributes, offset);
 }
@@ -1083,7 +1094,7 @@ Structure* Structure::removeNewPropertyTransition(VM& vm, Structure* structure, 
     checkOffset(transition->transitionOffset(), transition->inlineCapacity());
     if (!structure->hasBeenDictionary()) {
         GCSafeConcurrentJSLocker locker(structure->m_lock, vm);
-        structure->m_transitionTable.add(vm, structure, transition);
+        transition = structure->m_transitionTable.addUnlessPresent(vm, structure, transition);
     }
     transition->checkOffsetConsistency();
     structure->checkOffsetConsistency();
@@ -1122,7 +1133,7 @@ Structure* Structure::changePrototypeTransition(VM& vm, Structure* structure, JS
     checkOffset(transition->transitionOffset(), transition->inlineCapacity());
     if (shouldChain) {
         GCSafeConcurrentJSLocker locker(structure->m_lock, vm);
-        structure->m_transitionTable.add(vm, structure, transition);
+        transition = structure->m_transitionTable.addUnlessPresent(vm, structure, transition);
     }
 
     transition->checkOffsetConsistency();
@@ -1231,7 +1242,7 @@ Structure* Structure::attributeChangeTransition(VM& vm, Structure* structure, Pr
     checkOffset(transition->transitionOffset(), transition->inlineCapacity());
     if (!structure->hasBeenDictionary()) {
         GCSafeConcurrentJSLocker locker(structure->m_lock, vm);
-        structure->m_transitionTable.add(vm, structure, transition);
+        transition = structure->m_transitionTable.addUnlessPresent(vm, structure, transition);
     }
     transition->checkOffsetConsistency();
     structure->checkOffsetConsistency();
@@ -1426,9 +1437,11 @@ Structure* Structure::nonPropertyTransitionSlow(VM& vm, Structure* structure, Tr
         transition->pin(Locker { transition->m_lock }, vm, table);
     }
     WTF::storeStoreFence();
-    if (!structure->isDictionary()) {
+    // With threads no two prototypes have one structure. Its watchpoints then fire under the lock of the object that they are about, and
+    // no other thread gets to change that object between the invalidation of a set and the firing of what was in it.
+    if (!structure->isDictionary() && !(threadsEnabled() && transitionKind == TransitionKind::BecomePrototype)) {
         Locker locker { structure->m_lock };
-        structure->m_transitionTable.add(vm, structure, transition);
+        transition = structure->m_transitionTable.addUnlessPresent(vm, structure, transition);
     }
 
     transition->checkOffsetConsistency();
@@ -1577,7 +1590,7 @@ Structure* Structure::addPropertyRunTransition(VM& vm, Structure* structure, con
     checkOffset(transition->transitionOffset(), transition->inlineCapacity());
     {
         GCSafeConcurrentJSLocker locker(structure->m_lock, vm);
-        structure->m_transitionTable.add(vm, structure, transition);
+        transition = structure->m_transitionTable.addUnlessPresent(vm, structure, transition);
     }
     transition->checkOffsetConsistency();
     return transition;
@@ -1793,8 +1806,7 @@ bool Structure::restoreTransitionChain(Structure* previous)
 
 bool Structure::canDropTransitionChain()
 {
-    return Options::runsCompiledImage()
-        && variant() == StructureVariant::Normal
+    return Options::runsCompiledImage() && !threadsEnabled() && variant() == StructureVariant::Normal
         && !hasBeenDictionary()
         && !protectPropertyTableWhileTransitioning()
         && isUnpinnedPropertyAddition(this)
@@ -1841,6 +1853,7 @@ bool Structure::isSealed(VM& vm)
     PropertyTable* table = ensurePropertyTableIfNotEmpty(vm);
     if (!table)
         return true;
+    SharedStateReadLocker threadLocker { m_lock.forThreads() };
     return table->isSealed();
 }
 
@@ -1853,6 +1866,7 @@ bool Structure::isFrozen(VM& vm)
     PropertyTable* table = ensurePropertyTableIfNotEmpty(vm);
     if (!table)
         return true;
+    SharedStateReadLocker threadLocker { m_lock.forThreads() };
     return table->isFrozen();
 }
 
@@ -2005,6 +2019,11 @@ WatchpointSet* Structure::ensurePropertyReplacementWatchpointSet(VM& vm, Propert
     
     if (!hasRareData())
         allocateRareData(vm);
+    if (threadsEnabled()) [[unlikely]] {
+        SharedStateReadLocker threadLocker { m_lock.forThreads() };
+        if (WatchpointSet* set = rareData()->m_replacementWatchpointSets.get(offset))
+            return set;
+    }
     ConcurrentJSLocker locker(m_lock);
     Structure* structure = this;
     StructureRareData* rareData = structure->rareData();
@@ -2028,11 +2047,11 @@ WatchpointSet* Structure::firePropertyReplacementWatchpointSet(VM& vm, PropertyO
     auto* watchpointSet = structure->ensurePropertyReplacementWatchpointSet(vm, offset);
     if (watchpointSet && watchpointSet->state() == IsWatched) {
         EngineLocker engineLocker { EngineLock::Watchpoints };
-        SharedStateLocker threadLocker { m_lock.forThreads() };
         if (watchpointSet->state() != IsWatched)
             return watchpointSet;
         StructureRareData* rareData = structure->rareData();
         watchpointSet->fireAll(vm, reason);
+        SharedStateLocker threadLocker { m_lock.forThreads() };
         if (!rareData->decrementActiveReplacementWatchpointSet())
             structure->setIsWatchingReplacement(false);
     }
@@ -2101,6 +2120,12 @@ PropertyTable* Structure::copyPropertyTableForPinning(VM& vm)
     return materializePropertyTable(vm, setPropertyTable);
 }
 
+std::tuple<PropertyOffset, unsigned> Structure::getFromDictionaryWithLock(UniquedStringImpl* uid) const
+{
+    SharedStateReadLocker threadLocker { m_lock.forThreads() };
+    return propertyTableOrNull()->get(uid);
+}
+
 PropertyOffset Structure::getConcurrently(UniquedStringImpl* uid, unsigned& attributes)
 {
     for (Structure* structure = this; structure;) {
@@ -2139,6 +2164,11 @@ std::optional<PropertyOffset> Structure::getWithoutMaterializing(UniquedStringIm
         return std::nullopt;
     if (m_seenProperties.ruleOut(CompactPtr<UniquedStringImpl>::encode(uid)))
         return invalidOffset;
+    if (tableMayChangeConcurrently()) [[unlikely]] {
+        PropertyOffset offset;
+        std::tie(offset, attributes) = getFromDictionaryWithLock(uid);
+        return offset;
+    }
     for (const Structure* current = this;;) {
         if (PropertyTable* table = current->propertyTableOrNull()) {
             PropertyOffset offset;
@@ -2558,7 +2588,7 @@ Structure* Structure::setBrandTransitionFromExistingStructureImpl(Structure* str
 
 Structure* Structure::setBrandTransitionFromExistingStructureConcurrently(Structure* structure, UniquedStringImpl* brandID)
 {
-    ConcurrentJSLocker locker(structure->m_lock);
+    ConcurrentJSLocker locker(threadsEnabled() ? nullptr : &structure->m_lock);
     return setBrandTransitionFromExistingStructureImpl(structure, brandID);
 }
 
@@ -2586,7 +2616,7 @@ Structure* Structure::setBrandTransition(VM& vm, Structure* structure, Symbol* b
         transition->pin(Locker { transition->m_lock }, vm, table);
     } else {
         Locker locker { structure->m_lock };
-        structure->m_transitionTable.add(vm, structure, transition);
+        transition = structure->m_transitionTable.addUnlessPresent(vm, structure, transition);
     }
 
     transition->checkOffsetConsistency();
