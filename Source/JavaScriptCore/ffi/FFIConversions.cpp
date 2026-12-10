@@ -275,7 +275,8 @@ static bool writeCStringSlot(JSGlobalObject* globalObject, FFIContext& context, 
         }
     }
 
-    const UTF8CString* utf8 = context.cachedUTF8(*impl);
+    UTF8CString uncached;
+    const UTF8CString* utf8 = threadsEnabled() ? nullptr : context.cachedUTF8(*impl);
     if (!utf8) {
         auto result = tryMakeUTF8CString(*impl);
         if (!result) [[unlikely]] {
@@ -285,7 +286,11 @@ static bool writeCStringSlot(JSGlobalObject* globalObject, FFIContext& context, 
                 throwTypeError(globalObject, scope, "bun:ffi could not encode the string argument as UTF-8"_s);
             return false;
         }
-        utf8 = &context.cacheUTF8(*impl, WTF::move(result.value()));
+        if (threadsEnabled()) [[unlikely]] {
+            uncached = WTF::move(result.value());
+            utf8 = &uncached;
+        } else
+            utf8 = &context.cacheUTF8(*impl, WTF::move(result.value()));
     }
 
     auto bytes = utf8->span();

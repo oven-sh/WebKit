@@ -1206,6 +1206,13 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationWasmMaterializePolymorphicCallee, Was
 }
 #endif
 
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationWasmPoll, UCPUStrictInt32, (JSWebAssemblyInstance* instance, CallFrame* callFrame, void* returnAddress))
+{
+    VM& vm = instance->vm();
+    WasmOperationPrologueCallFrameTracer tracer(vm, callFrame, returnAddress);
+    return toUCPUStrictInt32(vm.traps().handleTrapsIfNeeded() && vm.hasPendingTerminationException());
+}
+
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationWasmUnwind, void*, (JSWebAssemblyInstance* instance))
 {
     ASSERT(instance->type() == WebAssemblyInstanceType);

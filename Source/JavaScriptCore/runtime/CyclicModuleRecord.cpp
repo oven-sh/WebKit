@@ -108,6 +108,7 @@ static bool validatePrelinkedResolution(JSGlobalObject* globalObject, PrelinkedM
 
 void CyclicModuleRecord::initializeEnvironment(JSGlobalObject* globalObject, RefPtr<ScriptFetcher> scriptFetcher)
 {
+    EngineLocker codeLocker { EngineLock::Code };
     // InitializeEnvironment
     // https://tc39.es/ecma262/#sec-source-text-module-record-initialize-environment
 
@@ -579,11 +580,19 @@ void CyclicModuleRecord::setEvaluationError(VM& vm, JSValue error)
 
 void CyclicModuleRecord::link(JSGlobalObject* globalObject, RefPtr<ScriptFetcher> scriptFetcher)
 {
+    ModuleLocker moduleLocker;
     // Link()
     // https://tc39.es/ecma262/#sec-moduledeclarationlinking
 
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
+
+    // Linking can call getters, and a second walk must not meet records that are half linked.
+    std::optional<ModuleClaim> claim;
+    if (threadsEnabled() && (status() == Status::Unlinked || status() == Status::Linking)) [[unlikely]] {
+        claim.emplace(vm, vm.group());
+        RETURN_IF_EXCEPTION(scope, void());
+    }
 
     // 1. Assert: module.[[Status]] is one of UNLINKED, LINKED, EVALUATING-ASYNC, or EVALUATED.
 #if USE(BUN_JSC_ADDITIONS)
@@ -636,6 +645,18 @@ JSPromise* CyclicModuleRecord::evaluate(JSGlobalObject* globalObject)
 
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
+
+    ModuleLocker moduleLocker;
+    if (threadsEnabled()) [[unlikely]] {
+        waitForEvaluationByOtherThreads(globalObject, this);
+        RETURN_IF_EXCEPTION(scope, nullptr);
+        if (isCyclicAcrossThreads(vm, m_cycleRoot ? m_cycleRoot.get() : this))
+            RELEASE_AND_RETURN(scope, JSPromise::resolvedPromise(globalObject, jsUndefined()));
+    }
+    auto didEvaluate = makeScopeExit([&] {
+        if (threadsEnabled()) [[unlikely]]
+            resumePostponedEndsOfAsyncEvaluation(globalObject);
+    });
 
     // 1. Assert: This call to Evaluate is not happening at the same time as another call to Evaluate within the surrounding agent.
     // FIXME: is this needed?
@@ -693,10 +714,10 @@ JSPromise* CyclicModuleRecord::evaluate(JSGlobalObject* globalObject)
             // 9.a.i. Assert: m.[[Status]] is EVALUATING.
             auto* cyclic = uncheckedDowncast<CyclicModuleRecord>(abstractRecord);
             ASSERT(cyclic->status() == Status::Evaluating);
-            // 9.a.ii. Set m.[[Status]] to EVALUATED.
-            cyclic->setStatus(Status::Evaluated);
             // 9.a.iii. Set m.[[EvaluationError]] to result.
             cyclic->setEvaluationError(vm, exception->value());
+            // 9.a.ii. Set m.[[Status]] to EVALUATED. Last, for the threads that read it without the lock.
+            cyclic->setStatus(Status::Evaluated);
 #if ENABLE(AOT)
             if (auto* compiled = vm.hasCompiledCode() ? dynamicDowncast<AOT::ModuleRecord>(cyclic) : nullptr)
                 compiled->didChangeStatus();
@@ -874,6 +895,8 @@ void CyclicModuleRecord::asyncExecutionRejected(JSGlobalObject* globalObject, JS
     stack.append(this);
     while (!stack.isEmpty()) {
         CyclicModuleRecord* module = stack.takeLast();
+        if (threadsEnabled() && tryPostponeEndOfAsyncEvaluation(vm, module, std::to_underlying(JSPromise::Status::Rejected), error)) [[unlikely]]
+            continue;
         // 1. If module.[[Status]] is EVALUATED, then
         if (module->status() == CyclicModuleRecord::Status::Evaluated) {
             // 1.a. Assert: module.[[EvaluationError]] is not EMPTY.
@@ -949,6 +972,8 @@ void CyclicModuleRecord::asyncExecutionFulfilled(JSGlobalObject* globalObject)
         // 7.b. Perform ! Call(module.[[TopLevelCapability]].[[Resolve]], undefined, « undefined »).
         capability->fulfill(vm, jsUndefined());
     }
+    if (threadsEnabled()) [[unlikely]]
+        RELEASE_AND_RETURN(scope, executeImportersWithThreads(globalObject, this));
     // 8. Let execList be a new empty List.
     // (Note: it's safe to use a Vector instead of a MarkedArgumentsBuffer here because all the contents are accessed through WriteBarriers starting at `this`.)
     Vector<CyclicModuleRecord*, 8> execList;

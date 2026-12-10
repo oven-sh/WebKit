@@ -31,6 +31,7 @@
 #include "JSLock.h"
 #include "JSObjectInlines.h"
 #include "ObjectConstructor.h"
+#include "VMGroup.h"
 #include "VMManager.h"
 #include "VMTrapsInlines.h"
 #include <wtf/DataLog.h>
@@ -55,10 +56,16 @@ Waiter::Waiter(VM* vm)
 {
 }
 
+// A thread that `new Thread` started does not end while it waits.
+static DeferredWorkTimer::WorkType workTypeOfAsyncWaiter(VM& vm)
+{
+    return vm.isThreadVM() ? DeferredWorkTimer::WorkType::ImminentlyScheduled : DeferredWorkTimer::WorkType::AtSomePoint;
+}
+
 Waiter::Waiter(JSPromise* promise)
     : m_vm(&promise->vm())
     , m_globalObject(promise->realm())
-    , m_ticket(m_vm->deferredWorkTimer->addPendingWork(DeferredWorkTimer::WorkType::AtSomePoint, *m_vm, promise, { }))
+    , m_ticket(m_vm->deferredWorkTimer->addPendingWork(workTypeOfAsyncWaiter(*m_vm), *m_vm, promise, { }))
     , m_isAsync(true)
 {
 }
@@ -117,12 +124,16 @@ WaiterListManager::WaitSyncResult WaiterListManager::waitSyncImpl(VM& vm, ValueT
 {
     dataLogLnIf(WaiterListsManagerInternal::verbose, "<WaiterListManager> <Thread:", Thread::currentSingleton(), "> waitSyncImpl starts totalWaiterCount=", totalWaiterCount());
 
+    if (threadsEnabled() && WTF::atomicLoad(ptr) != expectedValue)
+        return WaitSyncResult::NotEqual;
+
     Ref<Waiter> syncWaiter = vm.syncWaiter();
     Ref<WaiterList> list = findOrCreateList(ptr);
     MonotonicTime time = MonotonicTime::timePointFromNow(timeout);
 
     {
         VMBlockingScope waitScope(vm, StopTheWorldEvent::AtomicsWaitBlocked);
+        BlockingScope blocking;
 
         Locker listLocker { list->lock };
         if (WTF::atomicLoad(ptr) != expectedValue)
@@ -194,16 +205,21 @@ JSValue WaiterListManager::waitAsyncImpl(JSGlobalObject* globalObject, VM& vm, V
     Ref<WaiterList> list = findOrCreateList(ptr);
     JSPromise* promise = JSPromise::create(vm, globalObject->promiseStructure());
 
+    // Making a ticket takes one of the ThreadLocks, whose holder may be in a destructor that takes the lock of the list.
+    RefPtr<Waiter> preparedWaiter = threadsEnabled() && timeout ? adoptRef(new Waiter(promise)) : nullptr;
+
     {
         Locker listLocker { list->lock };
-        if (WTF::atomicLoad(ptr) != expectedValue)
+        if (WTF::atomicLoad(ptr) != expectedValue) {
             value = vm.smallStrings.notEqualString();
-        else if (!timeout)
+            if (preparedWaiter)
+                preparedWaiter->scheduleWorkAndClear(listLocker, [](DeferredWorkTimer::Ticket&) { });
+        } else if (!timeout)
             value = vm.smallStrings.timedOutString();
         else {
             isAsync = true;
 
-            Ref<Waiter> waiter = adoptRef(*new Waiter(promise));
+            Ref<Waiter> waiter = preparedWaiter ? preparedWaiter.releaseNonNull() : adoptRef(*new Waiter(promise));
             list->addLast(listLocker, waiter);
 
             if (timeout != Seconds::infinity()) {
@@ -408,7 +424,12 @@ void WaiterListManager::unregister(uint8_t* arrayPtr, size_t size)
                 // case, we have to remove it since all lists associating to the SAB (about destructing)
                 // must be removed. This is because there may be a new SAB with a waiter at the same address.
                 // Therefore, we will let `clearWeakTickets` to handle this special case.
-                if (!waiter->hasTimer(listLocker))
+                if (waiter->hasTimer(listLocker))
+                    return true;
+                // The waiter's own thread gives up the ticket, and finds out that it has nothing to wait for.
+                if (threadsEnabled())
+                    waiter->scheduleWorkAndClear(listLocker, [](DeferredWorkTimer::Ticket&) { });
+                else
                     waiter->cancelAndClear(listLocker);
                 return true;
             });

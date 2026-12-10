@@ -485,7 +485,8 @@ static void acquireShared(Entry& entry, const JSCell* cell)
             // The period varies, so that a loop over a few cells gets to each of them.
             static constinit thread_local uint8_t jitter;
             s_current.sharedLocksUntilSample = 128 + 8 * s_numberOfRecords.load(std::memory_order_relaxed) + (++jitter % 23);
-            bool isOwnCell = cell && &cell->owningVM() == VMGroup::currentVM();
+            // Compiled code has cells in its frames.
+            bool isOwnCell = cell && (Thread::currentSingleton().stack().contains(const_cast<JSCell*>(cell)) || &cell->owningVM() == VMGroup::currentVM());
             if ((failures || !isOwnCell) && word.compare_exchange_strong(bits, bits | sharedBit))
                 bits |= sharedBit;
         }

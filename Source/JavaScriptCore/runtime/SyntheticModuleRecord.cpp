@@ -267,6 +267,7 @@ void SyntheticModuleRecord::materializeLazyExport(JSGlobalObject* globalObject, 
 
     JSValue value = source->get(globalObject, localName);
     RETURN_IF_EXCEPTION(scope, void());
+    CellLocker threadLocker { this };
 
     // The getter may have re-entered and filled this binding itself. Whatever got there first is what any binding
     // created in the meantime has observed, so keep it.

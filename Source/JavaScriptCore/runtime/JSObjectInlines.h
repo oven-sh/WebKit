@@ -1895,7 +1895,13 @@ ALWAYS_INLINE bool JSObject::putByIndexInline(JSGlobalObject* globalObject, uint
 
 inline bool JSObject::putDirectIndex(JSGlobalObject* globalObject, unsigned propertyName, JSValue value, unsigned attributes, PutDirectIndexMode mode)
 {
-    CellLocker threadLocker { this };
+    if (threadsEnabled()) [[unlikely]]
+        return putDirectIndexWithThreads(globalObject, propertyName, value, attributes, mode);
+    return putDirectIndexImpl(globalObject, propertyName, value, attributes, mode);
+}
+
+ALWAYS_INLINE bool JSObject::putDirectIndexImpl(JSGlobalObject* globalObject, unsigned propertyName, JSValue value, unsigned attributes, PutDirectIndexMode mode)
+{
     ASSERT(!value.isCustomGetterSetterSlow());
     auto canSetIndexQuicklyForPutDirect = [&] () -> bool {
         switch (indexingMode()) {

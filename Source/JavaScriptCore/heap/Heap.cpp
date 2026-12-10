@@ -529,6 +529,8 @@ void Heap::shutDown()
 // Run all pending finalizers now because we won't get another chance.
 void Heap::lastChanceToFinalize()
 {
+    m_pendingReferencesToArrayBuffers.clear();
+    m_arrayBuffersWithDataInHeap.clear();
     m_arrayBuffers.lastChanceToFinalize();
     m_objectSpace.lastChanceToFinalize();
     releaseDelayedReleasedObjects();
@@ -773,12 +775,48 @@ void Heap::addGCAwareJITStubRoutine(GCAwareJITStubRoutine* routine)
     m_jitStubRoutines->add(routine);
 }
 
+void Heap::addArrayBufferWithDataInHeap(Ref<ArrayBuffer>&& buffer)
+{
+    m_arrayBuffersWithDataInHeap.append(WTF::move(buffer));
+}
+
+static bool dataOfArrayBufferIsReachable(ArrayBuffer& buffer, auto& marks)
+{
+    if (buffer.isDetached())
+        return false;
+    // One reference is that of m_arrayBuffersWithDataInHeap.
+    if (!buffer.hasOneRef())
+        return true;
+    for (size_t i = 0; i < buffer.numberOfIncomingReferences(); ++i) {
+        if (marks.isMarked(buffer.incomingReferenceAt(i)))
+            return true;
+    }
+    return false;
+}
+
+NEVER_INLINE bool Heap::addReferenceWithThreads(JSCell* cell, ArrayBuffer* buffer)
+{
+    // Threads that make views of one buffer do not write to it. It has a reference already, so it lives until marking ends.
+    if (buffer->isDeferred() && !buffer->dataIsInHeap()) {
+        m_pendingReferencesToArrayBuffers.append({ cell, buffer });
+        return false;
+    }
+    SharedStateLocker locker { buffer->threadLock() };
+    return m_arrayBuffers.addReference(cell, buffer);
+}
+
+void Heap::flushReferencesToArrayBuffers()
+{
+    for (auto [cell, buffer] : std::exchange(m_pendingReferencesToArrayBuffers, { }))
+        m_arrayBuffers.addReference(cell, buffer);
+}
+
 void Heap::addReference(JSCell* cell, ArrayBuffer* buffer, size_t bytesAlreadyReported)
 {
     ASSERT(isCollectedWith(cell->heap()));
     if (MarkedBlockCage::isRequired()) [[unlikely]]
         cage().willAddArrayBuffer(vm());
-    if (m_arrayBuffers.addReference(cell, buffer)) {
+    if (threadsEnabled() ? addReferenceWithThreads(cell, buffer) : m_arrayBuffers.addReference(cell, buffer)) {
         size_t size = buffer->gcSizeEstimateInBytes();
         ASSERT(bytesAlreadyReported <= size);
         reportExtraMemoryAllocatedSlowCase(nullptr, nullptr, size - std::min(size, bytesAlreadyReported));
@@ -1057,6 +1095,12 @@ void Heap::endMarking()
     m_objectSpace.endMarking();
     trimPooledWeakBlocksAfterMarking();
     setMutatorShouldBeFenced(Options::forceFencedBarrier());
+
+    // Before any heap sweeps its array buffers.
+    for (auto [cell, buffer] : std::exchange(m_pendingReferencesToArrayBuffers, { })) {
+        if (isMarked(cell))
+            m_arrayBuffers.addReference(cell, buffer);
+    }
 #if USE(BUN_JSC_ADDITIONS)
     if (vm().clientData) {
         if (auto* table = vm().clientData->decoderStringTable())
@@ -2717,6 +2761,11 @@ void Heap::reconcileWeakGCHashTables()
 
 void Heap::sweepArrayBuffers()
 {
+    m_arrayBuffersWithDataInHeap.removeAllMatching([&](auto& buffer) {
+        return !dataOfArrayBufferIsReachable(buffer.get(), *this);
+    }, firstArrayBufferWithDataToMark());
+    m_numberOfOldArrayBuffersWithDataInHeap = m_arrayBuffersWithDataInHeap.size();
+
     m_arrayBuffers.sweep(vm(), collectionScope().value_or(CollectionScope::Full));
 }
 
@@ -3609,6 +3658,13 @@ Vector<std::unique_ptr<MarkingConstraint>> Heap::createCoreConstraints()
             if (m_weakMapSpace) {
                 SetRootMarkReasonScope rootScope(visitor, RootMarkReason::WeakMapSpace);
                 add(*m_weakMapSpace);
+            }
+            if (!m_arrayBuffersWithDataInHeap.isEmpty()) {
+                SetRootMarkReasonScope rootScope(visitor, RootMarkReason::Output);
+                for (auto& buffer : m_arrayBuffersWithDataInHeap.subspan(firstArrayBufferWithDataToMark())) {
+                    if (dataOfArrayBufferIsReachable(buffer.get(), visitor))
+                        visitor.markAuxiliary(buffer->data());
+                }
             }
         })),
         ConstraintVolatility::GreyedByMarking,
