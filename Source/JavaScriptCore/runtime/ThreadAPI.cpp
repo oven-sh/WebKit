@@ -551,7 +551,7 @@ static JSValue waitOnProperty(JSGlobalObject* globalObject, AtomicProperty& prop
         }
         promise->resolve(globalObject, vm, state->didFire ? vm.smallStrings.timedOutString() : vm.smallStrings.okString());
     });
-    // The ticket has taken the lock of the realm, for which this thread may have let go of the object.
+    // The first ticket takes the lock of the realm, for which this thread may have let go of the object.
     isExpected = hasExpectedValue();
     if (scope.exception() || !isExpected) [[unlikely]] {
         waiter->wake();

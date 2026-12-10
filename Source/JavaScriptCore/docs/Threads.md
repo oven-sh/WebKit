@@ -140,6 +140,15 @@ finds one that another is destroying, and it drops those that have no other refe
 A bounded number of short atoms and symbols become immortal: their references are not counted, and the atoms are found without a
 lock, so threads that use the same names write to no common memory.
 
+## Collections
+
+The lock of a `Map`, `Set`, `WeakMap` or `WeakSet` guards its table, and the obsolete tables that iterators still point to. An
+iterator is locked before its collection. Each step of an iteration shares the lock and writes nothing to the table, so another
+thread's changes look like those of the loop's body. `get()` and `has()` of an ordinary `Map` or `Set` take no lock.
+
+A `WeakRef` has room for the job of one thread, the one that made it. Any other thread keeps the targets it has read in a set of its
+own until its job ends. A `FinalizationRegistry` calls back on the thread that made it, and on the main thread once that has ended.
+
 ## Promises and generators
 
 A promise changes under its lock. Whoever settles it, or adds a reaction when it is settled, puts the jobs into its own
@@ -151,6 +160,12 @@ queued before that, so with threads the loop awaits a promise instead.
 The state of a generator does not say who may resume it, because a `yield` stores it before it saves the frame. A generator is
 resumed by the thread that exchanges its body for null, and is "executing" to the others. An async generator is resumed by the
 thread that puts a request into its empty queue, and the others only add to the queue until it is idle again.
+
+Compiled code changes promises in stubs. These take the lock only in a program in which some promise can be shared, and go to C++
+when it is not free. A compiled async function has no promise until one is needed. Another thread can resume and end it before its
+caller has awaited it, so what comes after it is set under the lock of its `SavedFrame`. The frame is copied to the stack of the thread
+that resumes it, and keeps nothing that it has loaded from the `Instance`. A step of a generator that can be shared claims it, and a
+step of such an async generator is answered with a promise. The other steps are what they are without threads.
 
 ## Modules
 

@@ -46,7 +46,7 @@ DEFINE_VISIT_CHILDREN_WITH_MODIFIER(template<typename Traits>, JSOrderedHashTabl
 // Readers of a table that is written now and then would take turns at its lock, so they do without. An entry that is in a
 // chain stays there, also in an obsolete storage, and changes only by single stores of a value or of the deleted mark.
 template<typename Traits>
-JSValue JSOrderedHashTable<Traits>::findWithThreads(JSGlobalObject* globalObject, JSValue key)
+NEVER_INLINE JSValue JSOrderedHashTable<Traits>::findWithThreads(JSGlobalObject* globalObject, JSValue key)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -105,6 +105,20 @@ JSValue JSOrderedHashTable<Traits>::findWithThreads(JSGlobalObject* globalObject
         link = Helper::get(storage, index + Helper::ChainOffset);
     }
     return { };
+}
+
+template<typename Traits>
+NEVER_INLINE void JSOrderedHashTable<Traits>::addWithThreads(JSGlobalObject* globalObject, JSValue key, JSValue value)
+{
+    CellLocker threadLocker { this };
+    addWithoutLocking(globalObject, key, value);
+}
+
+template<typename Traits>
+NEVER_INLINE bool JSOrderedHashTable<Traits>::removeWithThreads(JSGlobalObject* globalObject, JSValue key)
+{
+    CellLocker threadLocker { this };
+    return removeWithoutLocking(globalObject, key);
 }
 
 template class JSOrderedHashTable<MapTraits>;

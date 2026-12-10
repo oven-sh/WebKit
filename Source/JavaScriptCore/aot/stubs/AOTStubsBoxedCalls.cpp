@@ -263,6 +263,10 @@ static void emitObjectHasOwnProperty(StubAssembler& jit, GPRReg scratch, JumpLis
 
 static void emitObjectIntegrityTest(StubAssembler& jit, GPRReg scratch, JumpList& callsHostFunction)
 {
+    if (jit.options().sharesObjects) {
+        callsHostFunction.append(jit.jump());
+        return;
+    }
     const bool testsExtensibility = static_cast<BoxedCallForm>(jit.key().form()) == BoxedCallForm::ObjectIsExtensible;
     constexpr GPRReg object = argumentGPR(0);
     JumpList isNoObject;
