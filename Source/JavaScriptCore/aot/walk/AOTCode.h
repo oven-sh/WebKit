@@ -664,8 +664,8 @@ private:
 
 struct Terminator : Instruction {
     TerminatorKind kind { TerminatorKind::Unreachable };
-    bool isSet : 1 { false };
-    bool sharedBit : 1 { false };
+    bool isSet { false };
+    bool sharedBit { false };
     EdgeID firstEdge;
     uint32_t numberOfEdges { 0 };
 
