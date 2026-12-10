@@ -220,8 +220,9 @@ private:
         size_t names;
         size_t converted;
         size_t stepsAtEnd;
+        ValueID store;
     };
-    Place place() const { return { m_path.size(), m_aliases.size(), m_found.stepsBefore.size(), m_found.stepsAfter.size(), m_namesOfRows.size(), m_converted.size(), m_found.stepsAtEnd.size() }; }
+    Place place() const { return { m_path.size(), m_aliases.size(), m_found.stepsBefore.size(), m_found.stepsAfter.size(), m_namesOfRows.size(), m_converted.size(), m_found.stepsAtEnd.size(), m_found.store }; }
     void restorePlace(const Place&, bool hadInnerLoop);
 
     static constexpr unsigned mostBlocks = 64;
@@ -294,6 +295,7 @@ void RowLoopFinder::restorePlace(const Place& place, bool hadInnerLoop)
     m_namesOfRows.shrink(place.names);
     m_converted.shrink(place.converted);
     m_found.stepsAtEnd.shrink(place.stepsAtEnd);
+    m_found.store = place.store;
     if (hadInnerLoop)
         return;
     m_found.innerHead = { };
@@ -303,7 +305,6 @@ void RowLoopFinder::restorePlace(const Place& place, bool hadInnerLoop)
     m_found.sum = { };
     m_found.nextSum = { };
     m_found.firstSum = { };
-    m_found.store = { };
     m_found.nested = nullptr;
     m_nestedBlocks.shrink(0);
 }
