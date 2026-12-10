@@ -3150,10 +3150,6 @@ void JSObject::seal(VM& vm)
     }
 }
 
-void JSObject::restrictToCurrentThread(JSGlobalObject*)
-{
-}
-
 void JSObject::freeze(VM& vm)
 {
     CellLocker threadLocker { this };
