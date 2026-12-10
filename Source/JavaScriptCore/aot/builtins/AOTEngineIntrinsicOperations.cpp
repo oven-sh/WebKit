@@ -74,6 +74,8 @@ JSC_DEFINE_JIT_OPERATION(operationAOTGetByValWithThis, EncodedJSValue, (Instance
 
 static JSValue resumeBytecodeGenerator(JSGlobalObject* globalObject, VM& vm, JSGenerator* generator, JSGenerator::ResumeMode mode, JSValue value)
 {
+    if (threadsEnabled()) [[unlikely]]
+        return resumeGeneratorWithThreads(globalObject, generator, mode, value);
     auto scope = DECLARE_THROW_SCOPE(vm);
     auto field = [&](JSGenerator::Field which) -> WriteBarrier<Unknown>& {
         return generator->internalField(which);
