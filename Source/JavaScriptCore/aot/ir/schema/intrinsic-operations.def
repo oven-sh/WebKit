@@ -16,7 +16,7 @@ operation ToLength (value: Any/Converted) -> natural(number) ; ResolvesRopes by 
 operation ThrowNewError (errorKind: ErrorKind, message: String, engine throwPosition?: UInt32) -> natural(never) ; Allocates UsesRuntime throws ; runtime = ThrowAtSite ; replaces = CallBuiltin, Throw ; flow = TableProves ; form = Closed
 operation ResumeGenerator (generator: Any/inspects+calls, resumeMode: ResumeMode, value: Any/retains) -> unknown ; unknownCode ; runtime = ResumeGenerator ; flow = Copies ; flowRule = Generator ; form = Runtime
 operation StepGenerator (generator: Any/inspects+calls, resumeMode: ResumeMode, value: Any/retains, check: GeneratorStepCheck) -> results(StepGeneratorResult: unknown, natural(GeneratorStepStatus)) ; unknownCode ; flow = Copies ; flowRule = Generator ; form = Closed
-operation IsGeneratorSuspendedAtStart (generator: Any/inspects) -> natural(boolean) ; reads(InternalFields) ; runtime = IsGeneratorSuspendedAtStart ; flow = TableProves ; form = Runtime
+operation IsGeneratorSuspendedAtStart (generator: Any/inspects) -> natural(boolean) ; reads(InternalFields) writes(InternalFields) ; runtime = IsGeneratorSuspendedAtStart ; flow = TableProves ; form = Runtime
 operation IsUnmodifiedGenerator (value: Any/inspects) -> natural(boolean) ; reads(NamedProperties, PrototypeLinks) ; proves = UnmodifiedGenerator ; branches = May ; flow = TableProves ; form = Open
 operation CreateIteratorResult (value: Any/retains(result), done: Boolean/inspects) -> allocation(IteratorResult) ; AllocatesCells ; AsRead..AsRead ; flow = Allocates ; flowRule = Heap
 operation StepMatchIterator (iterator: Object/inspects+readsContents+writesContents) -> unknown ; unknownCode ; runtime = StepMatchIterator ; flow = Copies ; flowRule = StepOfLibrary ; form = Runtime

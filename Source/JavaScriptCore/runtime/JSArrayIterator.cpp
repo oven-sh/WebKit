@@ -81,7 +81,7 @@ bool JSArrayIterator::nextOfArrayLike(JSGlobalObject* globalObject, JSValue& val
 
     JSObject* iterated = iteratedObject();
     uint64_t length = 0;
-    if (isJSArray(iterated))
+    if (isJSArray(iterated) && !isRestrictedToThread(iterated))
         length = asArray(iterated)->length();
     else if (isTypedView(iterated->type())) {
         JSArrayBufferView* view = validateTypedArray(globalObject, uncheckedDowncast<JSArrayBufferView>(iterated));

@@ -44,6 +44,10 @@ for (const value of [0x7ffffff0, 1e300, { }]) {
                 shouldBe(array[1], value);
                 shouldBe(array[0x7000000], undefined);
                 assert(2 in array);
+                for (const element of array) {
+                    shouldBe(element, value);
+                    break;
+                }
                 if (hasNames) {
                     shouldBe(array.first, "first");
                     shouldBe(array.second, "second");
@@ -66,6 +70,29 @@ for (const kind of kinds) {
     for (let i = 0; i < array.length; ++i)
         shouldBe(array[i], i - 2000);
     shouldBe(array.second, kind.hasNames ? "second" : undefined);
+}
+
+// Holes, the ends and the largest lengths of such arrays.
+for (const kind of kinds) {
+    for (const offset of [0, 0.5, ""]) {
+        const array = makeArray(kind.length, i => i - 1 + offset, kind);
+        array.shift();
+        delete array[5];
+        const expected = i => i < 0 || i === 5 || i >= kind.length - 1 ? undefined : i + offset;
+        inParallel(2, () => {
+            for (let i = -2; i < kind.length + 10; ++i)
+                shouldBe(array[i], expected(i));
+            let count = 0;
+            for (const element of array)
+                shouldBe(element, expected(count++));
+            shouldBe(count, kind.length - 1);
+        });
+        for (const length of [2 ** 31 - 1, 2 ** 31, 2 ** 32 - 1]) {
+            array.length = length;
+            shouldBe(array.length, length);
+            shouldBe(array[2 ** 30], undefined);
+        }
+    }
 }
 
 // As a queue, every item is taken once.

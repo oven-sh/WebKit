@@ -12,6 +12,7 @@
 #include "ErrorPrototype.h"
 #include "GetterSetter.h"
 #include "InternalFieldTuple.h"
+#include "InternalFunctionInlines.h"
 #include "JSCInlines.h"
 #include "JSPromise.h"
 #include "JSThread.h"
@@ -273,15 +274,36 @@ DEFINE_THREAD_FUNCTION(constructConcurrentAccessError)
 #undef BEGIN_THREAD_METHOD
 #undef DEFINE_THREAD_FUNCTION
 
+namespace {
+
+// Not a JSFunction like the others, because with compiled code the prototype of a host function is locked.
+class ConcurrentAccessErrorConstructor final : public InternalFunction {
+public:
+    static InternalFunction* create(VM& vm, JSGlobalObject* globalObject, ASCIILiteral name)
+    {
+        Structure* structure = createStructure(vm, globalObject, globalObject->m_errorStructure.constructor(globalObject));
+        auto* constructor = new (NotNull, allocateCell<InternalFunction>(vm)) ConcurrentAccessErrorConstructor(vm, structure);
+        constructor->finishCreation(vm, 1, name);
+        return constructor;
+    }
+
+private:
+    ConcurrentAccessErrorConstructor(VM& vm, Structure* structure)
+        : InternalFunction(vm, structure, callConcurrentAccessError, constructConcurrentAccessError)
+    {
+    }
+};
+
+} // anonymous namespace
+
 void installThreadAPI(VM& vm, JSGlobalObject* globalObject)
 {
     constexpr unsigned dontEnum = static_cast<unsigned>(PropertyAttribute::DontEnum);
     JSObject* prototype;
-    JSFunction* constructor;
+    JSObject* constructor;
 
-    auto install = [&](ThreadClass which, Structure* structure, ASCIILiteral name, unsigned length, NativeFunction call, NativeFunction construct) {
+    auto install = [&](ThreadClass which, Structure* structure, ASCIILiteral name) {
         globalObject->m_threadClassStructures[static_cast<unsigned>(which)].set(vm, globalObject, structure);
-        constructor = JSFunction::create(vm, globalObject, length, name, call, ImplementationVisibility::Public, NoIntrinsic, construct);
         constructor->putDirect(vm, vm.propertyNames->prototype, prototype, dontEnum | PropertyAttribute::DontDelete | PropertyAttribute::ReadOnly);
         prototype->putDirect(vm, vm.propertyNames->constructor, constructor, dontEnum);
         globalObject->putDirect(vm, Identifier::fromString(vm, name), constructor, dontEnum);
@@ -289,7 +311,8 @@ void installThreadAPI(VM& vm, JSGlobalObject* globalObject)
     auto beginClass = [&](ThreadClass which, const ClassInfo* info, unsigned length, NativeFunction construct) {
         prototype = constructEmptyObject(globalObject);
         prototype->putDirect(vm, vm.propertyNames->toStringTagSymbol, jsNontrivialString(vm, info->className), dontEnum | PropertyAttribute::ReadOnly);
-        install(which, Structure::create(vm, globalObject, prototype, TypeInfo(ObjectType, JSNonFinalObject::StructureFlags), info), info->className, length, callThreadClassWithoutNew, construct);
+        constructor = JSFunction::create(vm, globalObject, length, info->className, callThreadClassWithoutNew, ImplementationVisibility::Public, NoIntrinsic, construct);
+        install(which, Structure::create(vm, globalObject, prototype, TypeInfo(ObjectType, JSNonFinalObject::StructureFlags), info), info->className);
     };
     auto method = [&](JSObject* holder, ASCIILiteral name, unsigned length, NativeFunction function) {
         holder->putDirectNativeFunction(vm, globalObject, Identifier::fromString(vm, name), length, function, ImplementationVisibility::Public, NoIntrinsic, dontEnum);
@@ -321,11 +344,12 @@ void installThreadAPI(VM& vm, JSGlobalObject* globalObject)
     accessor(prototype, "value"_s, threadLocalProtoGetterValue, threadLocalProtoSetterValue);
     threadPrototypeOf(globalObject)->putDirect(vm, threadStandInsName(), JSThreadLocal::create(vm, globalObject->threadClassStructure(ThreadClass::ThreadLocal)), dontEnum);
 
+    constexpr auto errorName = "ConcurrentAccessError"_s;
     prototype = constructEmptyObject(globalObject, globalObject->errorPrototype());
-    prototype->putDirect(vm, vm.propertyNames->name, jsNontrivialString(vm, "ConcurrentAccessError"_s), dontEnum);
+    prototype->putDirect(vm, vm.propertyNames->name, jsNontrivialString(vm, errorName), dontEnum);
     prototype->putDirect(vm, vm.propertyNames->message, jsEmptyString(vm), dontEnum);
-    install(ThreadClass::ConcurrentAccessError, ErrorInstance::createStructure(vm, globalObject, prototype), "ConcurrentAccessError"_s, 1, callConcurrentAccessError, constructConcurrentAccessError);
-    constructor->setPrototypeDirect(vm, globalObject->m_errorStructure.constructor(globalObject));
+    constructor = ConcurrentAccessErrorConstructor::create(vm, globalObject, errorName);
+    install(ThreadClass::ConcurrentAccessError, ErrorInstance::createStructure(vm, globalObject, prototype), errorName);
 }
 
 namespace {
@@ -551,7 +575,7 @@ static JSValue waitOnProperty(JSGlobalObject* globalObject, AtomicProperty& prop
         }
         promise->resolve(globalObject, vm, state->didFire ? vm.smallStrings.timedOutString() : vm.smallStrings.okString());
     });
-    // The ticket has taken the lock of the realm, for which this thread may have let go of the object.
+    // The first ticket takes the lock of the realm, for which this thread may have let go of the object.
     isExpected = hasExpectedValue();
     if (scope.exception() || !isExpected) [[unlikely]] {
         waiter->wake();

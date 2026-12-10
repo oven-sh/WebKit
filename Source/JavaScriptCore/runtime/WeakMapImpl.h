@@ -417,6 +417,9 @@ private:
         return !bucket->isDeleted() && key == bucket->key();
     }
 
+    void addWithThreads(VM&, JSCell* key, JSValue, uint32_t hash);
+    ALWAYS_INLINE void addWithoutLocking(VM&, JSCell* key, JSValue, uint32_t hash);
+
     ALWAYS_INLINE void addInternal(VM& vm, JSCell* key, JSValue value, uint32_t hash)
     {
         ASSERT(m_buffer != emptyBuffer());

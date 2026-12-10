@@ -58,7 +58,7 @@ void JSMapIterator::finishCreation(VM& vm)
         Base::internalField(index).set(vm, this, values[index]);
 }
 
-auto JSMapIterator::nextWithAdvanceWithThreads(VM& vm) -> NextResult
+NEVER_INLINE auto JSMapIterator::nextWithAdvanceWithThreads(VM& vm) -> NextResult
 {
     CellLocker threadLocker { this };
     SharedCellLocker collectionLocker { iteratedObject() };

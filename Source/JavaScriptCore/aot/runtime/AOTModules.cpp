@@ -5511,7 +5511,7 @@ JSPromise* Modules::importWithoutLoader(ModuleID module)
 
 JSPromise* Modules::queueImportWithoutLoader(ModuleID module)
 {
-    JSPromise* promise = JSPromise::create(*m_instance.vm, m_instance.globalObject->promiseStructure());
+    JSPromise* promise = JSPromise::create(*m_instance.vm, WTF::opaque(m_instance.globalObject->promiseStructure()));
     noteRunWithoutLoader(module);
     queueImportJob(m_instance.globalObject, promise, module, std::nullopt);
     return promise;

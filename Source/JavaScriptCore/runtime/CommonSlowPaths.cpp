@@ -499,7 +499,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_to_number)
     JSValue result = jsNumber(argument.toNumber(globalObject));
     CHECK_EXCEPTION();
     RETURN_WITH_PROFILING(result, {
-        profile.argSawNonNumber();
+        profile.observeArg(argument);
         profile.observeResult(result);
     });
 }
@@ -513,7 +513,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_to_numeric)
     JSValue result = argument.toNumeric(globalObject);
     CHECK_EXCEPTION();
     RETURN_WITH_PROFILING(result, {
-        profile.argSawNonNumber();
+        profile.observeArg(argument);
         profile.observeResult(result);
     });
 }
@@ -680,10 +680,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_bitnot)
     auto result = jsBitwiseNot(globalObject, operand);
     CHECK_EXCEPTION();
     RETURN_WITH_PROFILING(result, {
-        if (operand.isNumber())
-            profile.argSawNumber();
-        else
-            profile.argSawNonNumber();
+        profile.observeArg(operand);
         profile.observeResult(result);
     });
 }
@@ -1689,6 +1686,13 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_new_array_with_spread)
         if (bitVector.get(i)) {
             // We are spreading.
             JSCellButterfly* array = uncheckedDowncast<JSCellButterfly>(value);
+            // putDirectIndex() would lock the result, which no other thread has, for each element.
+            if (threadsEnabled() && hasContiguous(result->indexingType())) [[unlikely]] {
+                array->copyToArguments(globalObject, std::bit_cast<JSValue*>(result->butterfly()->contiguous().data() + index), 0, array->publicLength());
+                vm.writeBarrier(result);
+                index += array->publicLength();
+                continue;
+            }
             for (unsigned i = 0; i < array->publicLength(); i++) {
                 RELEASE_ASSERT(array->get(i));
                 result->putDirectIndex(globalObject, index, array->get(i));

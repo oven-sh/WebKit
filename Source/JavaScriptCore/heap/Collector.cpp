@@ -114,6 +114,9 @@ private:
         return WorkResult::Continue;
     }
 
+    // A group cannot collect without this thread, and the program may use up all that the system allows.
+    bool shouldSleep(const AbstractLocker&) final { return !m_collector.m_group; }
+
     void threadDidStart() final
     {
         Thread::registerGCThread(GCThreadType::Main);
@@ -547,6 +550,9 @@ NEVER_INLINE bool Collector::runBeginPhase(GCConductor conn)
                 });
             }
             std::get<ParallelHelperClient>(m_helperClient).pool().ensureThreads(std::clamp<size_t>(bytesToVisit / bytesPerHelper, 1, maxHelpers));
+            // They have the cores of the stopped threads, and the roots of each to visit.
+            if (m_group && (m_group->numberOfAllocatingThreads() >= 4 || m_heaps.size() >= 32))
+                startHelpers();
         }
     } else
         startHelpers();
