@@ -768,7 +768,7 @@ void readListsOfStableBindingsInFrontOfLoop(Walker& walker, BlockID inputHead)
                 lists.append(receiver);
             for (ValueID list : lists) {
             ValueID source = readOfVariableInLoopInListReadsInLoops(program, index, list, firstValueOfLoop);
-            if (!source)
+            if (!source || readsSharedVariable(walker, index.value(source)))
                 continue;
             bool isHolder = list == holderThatNamesLeadFrom;
             BodyValue read = index.value(source);

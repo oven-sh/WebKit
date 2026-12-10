@@ -2883,11 +2883,20 @@ op(llint_throw_from_slow_path_trampoline, macro ()
     # the throw target is not necessarily interpreted code, we come to here.
     # This essentially emulates the JIT's throwing protocol.
     getVMFromCallFrame(t1, t2)
-    if WEBASSEMBLY
-        # Wasm::emitCatchInWasm() finds the VM through the frame, and this frame's callee can be in another thread's heap.
-        btpz VM::targetMachinePCAfterCatch[t1], .notCaughtByCompiledWasm
-        loadp VM::callFrameForCatch[t1], cfr
-    .notCaughtByCompiledWasm:
+    if WEBASSEMBLY and (X86_64 or ARM64)
+        # Compiled handlers find the VM through the frame, and this frame's callee can be in another thread's heap. As in
+        # AOT::jumpToGenericUnwindTarget(), they get the frame of a native callee whose instance has nothing but the VM.
+        loadBoolJSCOption(useJSThreads, t2)
+        btiz t2, .jumpToHandler
+        btpz VM::targetMachinePCAfterCatch[t1], .jumpToHandler
+        subp 4 * SlotSize, sp
+        move sp, cfr
+        storep t1, [cfr]
+        leap -JSWebAssemblyInstance::m_vm[cfr], t2
+        storep t2, CodeBlock[cfr]
+        move (constexpr JSValue::NativeCalleeTag), t2
+        storeq t2, Callee[cfr]
+    .jumpToHandler:
     end
     if ARM64E
         loadp VM::targetMachinePCForThrow[t1], a0
