@@ -1756,30 +1756,36 @@ void CalleeSummarizerForLinkEffects::writeNamesWithoutCallees()
             const auto& callees = m_flow.calleesOfCalls[m_flow.firstCallOfFunction[index] + call];
             return callees.listed().isEmpty() && callees.builtins().isEmpty() && callees.shared().isEmpty() && !callees.mayEnterLost && !callees.mayEnterUnseen;
         };
-        Vector<PropertyKeyID> namesWithCallees;
-        Vector<PropertyKeyID> namesWithout;
+        Vector<PropertyKeyID, 8> names;
         for (uint32_t call = 0; call < summary.calls.size(); ++call) {
             const SummaryCall& summarized = summary.calls[call];
-            if (!hasNoCallee(call))
-                namesWithCallees.append(summarized.key);
-            else if (summarized.callee == SummaryCall::Callee::Name)
-                namesWithout.append(summarized.key);
+            if (summarized.callee == SummaryCall::Callee::Name && !summarized.isMadeByProtocol && summarized.key && hasNoCallee(call))
+                names.append(summarized.key);
         }
-        if (namesWithout.isEmpty())
+        if (names.isEmpty())
             continue;
+        std::ranges::sort(names);
+        auto repeats = std::ranges::unique(names);
+        names.shrink(repeats.begin() - names.begin());
+        BitVector mayBeFound(names.size());
+        auto note = [&](PropertyKeyID key) {
+            auto name = std::ranges::lower_bound(names, key);
+            if (name != names.end() && *name == key)
+                mayBeFound.set(name - names.begin());
+        };
+        for (uint32_t call = 0; call < summary.calls.size(); ++call) {
+            if (!hasNoCallee(call))
+                note(summary.calls[call].key);
+        }
         for (const SummaryAccess& access : summary.accesses) {
             if (!access.answerIsOnlyCalled)
-                namesWithCallees.append(access.key);
+                note(access.key);
         }
-        std::ranges::sort(namesWithCallees);
-        for (PropertyKeyID name : namesWithout) {
-            if (name && !std::ranges::binary_search(namesWithCallees, name))
-                found.append(LinkedNameWithoutCallees { id, name });
+        for (size_t place = 0; place < names.size(); ++place) {
+            if (!mayBeFound.get(place))
+                found.append(LinkedNameWithoutCallees { id, names[place] });
         }
     }
-    std::ranges::sort(found);
-    auto repeats = std::ranges::unique(found);
-    found.shrink(repeats.begin() - found.begin());
     m_tables.namesWithoutCallees = WTF::move(found);
 }
 

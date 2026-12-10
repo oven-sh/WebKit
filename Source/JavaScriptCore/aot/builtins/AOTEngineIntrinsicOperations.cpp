@@ -232,8 +232,10 @@ void installGeneratorMethodsForCompiledGenerators(JSGlobalObject* realm)
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTIsGeneratorSuspendedAtStart, size_t, (Instance*, JSCell* cell))
 {
-    auto* generator = dynamicDowncast<Generator>(cell);
-    return generator && generator->isSuspendedAtStart();
+    if (auto* compiled = dynamicDowncast<Generator>(cell))
+        return compiled->isSuspendedAtStart();
+    auto* bytecodeGenerator = dynamicDowncast<JSGenerator>(cell);
+    return bytecodeGenerator && bytecodeGenerator->internalField(JSGenerator::Field::State).get().asInt32() == static_cast<int32_t>(JSGenerator::State::Init);
 }
 
 } } // namespace JSC::AOT

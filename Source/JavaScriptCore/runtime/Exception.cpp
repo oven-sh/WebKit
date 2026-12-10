@@ -88,7 +88,7 @@ void Exception::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 size_t Exception::estimatedSize(JSCell* cell, VM& vm)
 {
     Exception* thisObject = uncheckedDowncast<Exception>(cell);
-    Locker locker { thisObject->cellLock() };
+    // No cell lock, as in ErrorInstance::estimatedSize().
     size_t size = thisObject->m_stack.sizeInBytes();
 #if ENABLE(AOT)
     if (auto* returnAddresses = thisObject->returnAddresses())
@@ -180,7 +180,13 @@ void Exception::finishCreation(VM& vm, StackCaptureAction action)
     if (action != StackCaptureAction::DoNotCaptureStack)
         vm.interpreter.getStackTrace(this, stackTrace, 0, Options::exceptionStackTraceLimit());
 
-    m_stack = WTF::move(stackTrace);
+    if (vm.heap.mutatorShouldBeFenced()) [[unlikely]] {
+        // tryRetainReturnAddresses() may have allocated, so a marker may know this cell.
+        Locker locker { cellLock() };
+        m_stack = WTF::move(stackTrace);
+    } else
+        m_stack = WTF::move(stackTrace);
+    vm.writeBarrier(this);
     vm.heap.reportExtraMemoryAllocated(this, m_stack.sizeInBytes());
 }
 

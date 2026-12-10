@@ -333,10 +333,16 @@ private:
     bool m_isOutOfReach { false };
 };
 
+// Such a memory is never a signaling one, so each function has the code that checks and no other.
+static bool hasOnlyCheckingCode(const Wasm::ModuleInformation& info)
+{
+    return info.memoryCount() && info.memory(0).isMemory64();
+}
+
 static std::optional<uint32_t> findGlobalToPass(const Wasm::ModuleInformation& info)
 {
     bool mayUseBaselineTier = info.m_usesTailCalls.loadRelaxed() || info.m_usesLegacyExceptions.loadRelaxed() || info.m_usesModernExceptions.loadRelaxed();
-    if (!info.memoryCount() || mayUseBaselineTier)
+    if (!info.memoryCount() || hasOnlyCheckingCode(info) || mayUseBaselineTier)
         return std::nullopt;
     for (uint32_t index = 0; index < info.globals.size(); ++index) {
         const Wasm::GlobalInformation& global = info.globals[index];
@@ -510,6 +516,11 @@ struct WasmModuleCompiler {
 
     WasmFunctionFailure compileFunction(Wasm::FunctionCodeIndex functionIndex, Wasm::ImageCodeFlavor flavor, BuildContext& buildContext, WasmFunctionCode& result) const
     {
+        if (flavor == Wasm::ImageCodeFlavor::Trapping && hasOnlyCheckingCode(info)) {
+            WasmFunctionFailure failure = compileFunction(functionIndex, Wasm::ImageCodeFlavor::Checking, buildContext, result);
+            result.dependsOnFlavor = false;
+            return failure;
+        }
         bool usesOptimizingTier = flavor == Wasm::ImageCodeFlavor::Trapping || !info.memoryCount();
         if (usesOptimizingTier && !usesGCTypes && !info.usesSIMD(functionIndex)) {
             WasmFunctionCode optimized;
@@ -743,7 +754,8 @@ static void compileFunctions(std::span<const std::unique_ptr<PendingWasmModule>>
             auto& body = module->compiler.info.functions[Wasm::FunctionCodeIndex(function)];
             uint32_t bodySize = safeCast<uint32_t>(body.end - body.start);
             tasks.append(WasmFunctionTask { module.get(), function, bodySize, Wasm::ImageCodeFlavor::Trapping });
-            tasks.append(WasmFunctionTask { module.get(), function, bodySize, Wasm::ImageCodeFlavor::Checking });
+            if (!hasOnlyCheckingCode(module->compiler.info))
+                tasks.append(WasmFunctionTask { module.get(), function, bodySize, Wasm::ImageCodeFlavor::Checking });
         }
     }
     std::ranges::stable_sort(tasks, std::ranges::greater { }, &WasmFunctionTask::bodySize);

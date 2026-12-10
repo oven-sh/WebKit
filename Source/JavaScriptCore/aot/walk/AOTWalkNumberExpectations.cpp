@@ -483,7 +483,7 @@ bool isOnlyCalculatedWith(Walker& walker, ValueID input)
     return isCalculatedWith;
 }
 
-static bool isNeverNegativeZero(Walker& walker, const BodyIndex& index, ValueID value, std::span<const ValueID> sums = { })
+static bool isNeverNegativeZero(Walker& walker, const BodyIndex& index, ValueID value, bool isConverted, std::span<const ValueID> sums = { })
 {
     static constexpr OpcodeSet neverNegativeZero = allBitwiseOperators | OpcodeSet { Opcode::Integer, Opcode::Increment, Opcode::Decrement };
     static constexpr size_t mostTermsSearched = 8;
@@ -500,25 +500,30 @@ static bool isNeverNegativeZero(Walker& walker, const BodyIndex& index, ValueID 
         auto edges = walker.incomingEdgesOf(index, block);
         return !edges.empty() && std::ranges::all_of(edges, [&](const BodyIncomingEdge& edge) {
             std::span<const ValueID> arguments = edge.target.arguments();
-            return place < arguments.size() && isNeverNegativeZero(walker, index, arguments[place], followed.span());
+            return place < arguments.size() && isNeverNegativeZero(walker, index, arguments[place], isConverted, followed.span());
         });
     };
     Vector<ValueID, mostTermsSearched> terms { index.stripCasts(value) };
+    bool isShown = false;
     for (size_t place = 0; place < terms.size(); ++place) {
         ValueID term = terms[place];
-        if (term && index.isParameter(term) && isParameterNeverNegativeZero(term))
-            return true;
-        if (!term || index.isParameter(term))
+        bool isOperation = term && !index.isParameter(term);
+        if (isOperation ? neverNegativeZero.contains(index.opcodeOf(term)) : term && isParameterNeverNegativeZero(term)) {
+            if (!isConverted)
+                return true;
+            isShown = true;
             continue;
-        if (neverNegativeZero.contains(index.opcodeOf(term)))
-            return true;
-        if (index.opcodeOf(term) != Opcode::Add || terms.size() + 2 > mostTermsSearched)
+        }
+        if (!isOperation || index.opcodeOf(term) != Opcode::Add || terms.size() + 2 > mostTermsSearched) {
+            if (isConverted && !(isOperation && numberProducingOperators.contains(index.opcodeOf(term))))
+                return false;
             continue;
+        }
         BodyValue sum = index.value(term);
         terms.append(index.stripCasts(sum.operand(0)));
         terms.append(index.stripCasts(sum.operand(1)));
     }
-    return false;
+    return isShown;
 }
 
 bool isSignOfZeroIgnored(Walker& walker, ValueID input)
@@ -536,7 +541,7 @@ bool isSignOfZeroIgnored(Walker& walker, ValueID input)
                 return;
             bool isPassedOn = mention.user && (operatorsPassingSignOfZero.contains(user.opcode()) || (opcodesThatStateTypes.contains(user.opcode()) && !mention.operandIndex));
             bool isRightOfDifference = isPassedOn && user.opcode() == Opcode::Sub && mention.operandIndex;
-            if (isPassedOn && (user.opcode() == Opcode::Add || isRightOfDifference) && isNeverNegativeZero(walker, index, user.operand(1 - mention.operandIndex)))
+            if (isPassedOn && (user.opcode() == Opcode::Add || isRightOfDifference) && isNeverNegativeZero(walker, index, user.operand(1 - mention.operandIndex), isRightOfDifference))
                 return;
             if (!isPassedOn || names.size() == mostNamesFollowedInNumberExpectations) {
                 isIgnored = false;
@@ -603,7 +608,7 @@ static ZeroSignUse findZeroSignUse(Walker& walker, const BodyIndex& index, Value
                 if (operatorsIgnoringSignOfZero.contains(user.opcode()) || (user.opcode() == Opcode::Mod && mention.operandIndex))
                     return;
                 bool isRightOfDifference = user.opcode() == Opcode::Sub && mention.operandIndex;
-                if ((user.opcode() == Opcode::Add || isRightOfDifference) && isNeverNegativeZero(walker, index, user.operand(1 - mention.operandIndex)))
+                if ((user.opcode() == Opcode::Add || isRightOfDifference) && isNeverNegativeZero(walker, index, user.operand(1 - mention.operandIndex), isRightOfDifference))
                     return;
                 bool isPassedOn = operatorsPassingSignOfZero.contains(user.opcode()) || (opcodesThatStateTypes.contains(user.opcode()) && !mention.operandIndex);
                 follow(isPassedOn ? mention.user : ValueID());

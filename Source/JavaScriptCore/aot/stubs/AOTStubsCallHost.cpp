@@ -253,6 +253,8 @@ void generateCallHostGetter(StubAssembler& jit)
     jit.linkToStub(jit.branchPtr(CCallHelpers::NotEqual, registers.word, registers.scratch), callHostFunctionWithoutBoxedCall(0));
 
     jit.emitFunctionPrologue();
+    static_assert(stackAlignmentBytes() == 2 * sizeof(CPURegister));
+    jit.pushPair(calleeGPR, thisGPR);
     const GPRReg function = registers.word;
     const GPRReg realmArgument = jit.reuseScratch(StubRegister::A0);
     const GPRReg receiverArgument = jit.reuseScratch(StubRegister::A1);

@@ -324,6 +324,84 @@ bool isOnlyReadStep(Walker& walker, ValueID step)
 
 static Reference continueIfHasType(Walker&, Reference value, TypeID tested, BlockID otherwise, bool& someWayTurnsAway, Origin);
 
+static Reference continueIfNotAbsent(Walker& walker, Reference value, BlockID otherwise, Origin origin)
+{
+    TypeID present = walker.types().withoutPrimitives(walker.typeOf(value), Primitive::Absent);
+    if (walker.isUnreachable() || present == walker.typeOf(value))
+        return value;
+    Draft test = draftOfCoroutineCalls(walker, Opcode::TypeTest, origin);
+    test.setValueOperand(value);
+    test.setTestedType(TypeArena::fromPrimitives(Primitive::Absent));
+    Reference isAbsent = walker.build(WTF::move(test));
+    if (!isAbsent)
+        return { };
+    BlockID isPresent = walker.addBlock();
+    walker.branch(isAbsent, otherwise, isPresent);
+    walker.continueIn(isPresent);
+    Draft proof(Opcode::Narrowed, origin);
+    proof.setValueOperand(value);
+    proof.setTestOperand(isAbsent);
+    proof.setOperandIndex(OperandIndex::TypeTest::value);
+    proof.setIsOnTakenEdge(false);
+    return buildInStepsByHand(walker, WTF::move(proof));
+}
+
+struct VariableReadAgainInStepsByHand {
+    ValueID variable;
+    ValueID check;
+};
+
+static VariableReadAgainInStepsByHand variableReadAgainAfterNextInStepsByHand(Walker& walker, ValueID read, const BodyValue& call)
+{
+    static constexpr OpcodeSet variables { Opcode::GetModuleVariable, Opcode::GetEnvironmentField };
+    const BodyIndex& index = walker.currentBodyIndex();
+    if (call.argumentsOperands().empty())
+        return { };
+    auto followsRead = [&](ValueID value) {
+        return !index.isParameter(value) && index.blockOf(value) == index.blockOf(read) && value.index() > read.index();
+    };
+    ValueID user = call.id();
+    ValueID value = call.argumentsOperands()[0];
+    ValueID check;
+    while (value && followsRead(value) && index.onlyUsingValue(value) == user && !variables.contains(index.opcodeOf(value))) {
+        Opcode opcode = index.opcodeOf(value);
+        if (opcode == Opcode::CheckInitialized && !check)
+            check = value;
+        else if (!opcodesThatStateTypes.contains(opcode))
+            return { };
+        user = value;
+        value = index.value(value).operand(0);
+    }
+    if (!value || !followsRead(value) || index.onlyUsingValue(value) != user || !variables.contains(index.opcodeOf(value)))
+        return { };
+    bool isReadFromValues = true;
+    index.value(value).forEachOperand([&](ValueID operand, uint32_t) {
+        Reference holder = followsRead(operand) ? Reference() : walker.referenceOf(operand);
+        isReadFromValues = isReadFromValues && holder && holder.isRecord();
+    });
+    return isReadFromValues ? VariableReadAgainInStepsByHand { value, check } : VariableReadAgainInStepsByHand { };
+}
+
+static Reference buildVariableReadAgainInStepsByHand(Walker& walker, const VariableReadAgainInStepsByHand& again)
+{
+    const BodyIndex& index = walker.currentBodyIndex();
+    auto build = [&](ValueID value) {
+        Draft draft = walker.draftOf(index.value(value));
+        draft.inputValueGiven = { };
+        walker.chooseConservativeFields(draft);
+        return buildInStepsByHand(walker, WTF::move(draft));
+    };
+    Reference readAfter = build(again.variable);
+    if (!readAfter || !again.check || walker.isUnreachable())
+        return readAfter;
+    ValueID checked = index.value(again.check).operand(0);
+    Reference checkedBefore = walker.referenceOf(checked);
+    walker.bind(checked, readAfter);
+    Reference passed = build(again.check);
+    walker.bind(checked, checkedBefore);
+    return passed;
+}
+
 static Reference buildFirstReadOfNextInStepsByHand(Walker& walker, Reference generator, BlockID byCall, Origin origin)
 {
     bool someWayTurnsAway = false;
@@ -350,10 +428,30 @@ static bool buildStepInStepsByHand(Walker& walker, const BodyValue& call, Refere
         walker.bind(call.calleeOperand(), Reference());
     Origin origin = written.origin();
     origin.isTailCall = false;
+    const Reference receiver = generator;
     BlockID byCall;
     if (readsNextAfterStep && mustReadGeneratorNext(walker)) {
         byCall = walker.addBlock(BlockFrequency::Rare);
         generator = buildFirstReadOfNextInStepsByHand(walker, generator, byCall, origin);
+    }
+    if (!readsNextAfterStep) {
+        Reference callee = walker.referenceOf(call.calleeOperand());
+        TypeID next = walker.types().forBuiltin(walker.program().builtins().canonicalID(Builtins::GeneratorPrototypeNext));
+        if (!walker.types().isSubset(walker.typeOf(callee), next)) {
+            bool someWayTurnsAway = false;
+            byCall = walker.addBlock(BlockFrequency::Rare);
+            continueIfHasType(walker, callee, next, byCall, someWayTurnsAway, origin);
+        }
+    }
+    if (readsNextAfterStep && !walker.isUnreachable()) {
+        VariableReadAgainInStepsByHand again = variableReadAgainAfterNextInStepsByHand(walker, call.calleeOperand(), call);
+        if (again.check && again.variable) {
+            if (!byCall)
+                byCall = walker.addBlock(BlockFrequency::Rare);
+            sent = continueIfNotAbsent(walker, sent, byCall, origin);
+            if (!sent)
+                return true;
+        }
     }
     Reference stepped = walker.isUnreachable() ? Reference() : buildStepOfGenerator(walker, generator, ResumeMode::Next, sent, checkLeftToStepOf(walker, generator), origin);
     Reference value = buildResultAtInStepsByHand(walker, stepped, StepGeneratorResult::Value, origin);
@@ -381,15 +479,29 @@ static bool buildStepInStepsByHand(Walker& walker, const BodyValue& call, Refere
         walker.branch(isNotStepped, byCall, isStepped);
 
     walker.continueIn(byCall);
-    written.setOrigin(origin);
-    written.resultIsReturnedAtOnce = false;
-    written.inputValueGiven = { };
+    Reference nextReadByCall;
     if (readsNextAfterStep) {
         Draft read = walker.draftOf(walker.currentBodyIndex().value(call.calleeOperand()));
         read.inputValueGiven = { };
         walker.chooseConservativeFields(read);
-        written.setCalleeOperand(buildInStepsByHand(walker, WTF::move(read)));
+        nextReadByCall = buildInStepsByHand(walker, WTF::move(read));
+        VariableReadAgainInStepsByHand again = walker.isUnreachable() ? VariableReadAgainInStepsByHand() : variableReadAgainAfterNextInStepsByHand(walker, call.calleeOperand(), call);
+        Reference readAfter = again.variable ? buildVariableReadAgainInStepsByHand(walker, again) : Reference();
+        if (readAfter && !walker.isUnreachable()) {
+            ValueID argument = call.argumentsOperands()[0];
+            Reference readBefore = walker.referenceOf(argument);
+            walker.bind(argument, readAfter);
+            walker.bind(call.calleeOperand(), receiver);
+            written = walker.draftOf(call);
+            walker.bind(call.calleeOperand(), Reference());
+            walker.bind(argument, readBefore);
+        }
     }
+    written.setOrigin(origin);
+    written.resultIsReturnedAtOnce = false;
+    written.inputValueGiven = { };
+    if (readsNextAfterStep)
+        written.setCalleeOperand(nextReadByCall);
     Reference answer;
     if (!walker.isUnreachable()) {
         walker.chooseConservativeFields(written);
@@ -663,7 +775,37 @@ bool leaveNextToStepOfItsOpcodes(Walker& walker, const BodyValue& read)
         return false;
     if (!callStepsGenerator(walker, call))
         return false;
+    static constexpr OpcodeSet operators = opcodesOfFamily(OperationFamily::Operator);
+    const VariableReadAgainInStepsByHand again = variableReadAgainAfterNextInStepsByHand(walker, read.id(), call);
+    for (uint32_t between = read.id().index() + 1; between < taker.index(); ++between) {
+        if (again.variable && (!again.check || index.onlyUsingValue(again.check) == taker) && (between == again.variable.index() || (again.check && between == again.check.index())))
+            continue;
+        Opcode opcode = index.opcodeOf(ValueID(between));
+        const Effects& bound = declaredBoundInTable(opcode);
+        bool isQuietOperator = operators.contains(opcode) && opcode != Opcode::InstanceOf && opcode != Opcode::ToObject;
+        if (!isQuietOperator && !opcodesThatStateTypes.contains(opcode) && !(bound.isUnobservable() && bound.reads.containsOnly(bookkeepingHeaps)))
+            return false;
+    }
     walker.bind(read.id(), Reference());
+    return true;
+}
+
+bool leaveCheckToStepOfItsOpcodes(Walker& walker, const BodyValue& check)
+{
+    const BodyIndex& index = walker.currentBodyIndex();
+    ValueID taker = index.onlyUsingValue(check.id());
+    if (!taker || index.opcodeOf(taker) != Opcode::Call || index.blockOf(taker) != index.blockOf(check.id()))
+        return false;
+    BodyValue call = index.value(taker);
+    ValueID read = call.calleeOperand();
+    if (!read || index.isParameter(read) || index.opcodeOf(read) != Opcode::PropGet || index.blockOf(read) != index.blockOf(taker) || walker.referenceOf(read))
+        return false;
+    if (variableReadAgainAfterNextInStepsByHand(walker, read, call).check != check.id())
+        return false;
+    Reference checked = walker.referenceOf(check.operand(0));
+    if (!checked || walker.types().withoutPrimitives(walker.typeOf(checked), Primitive::Absent) == walker.typeOf(checked))
+        return false;
+    walker.bind(check.id(), checked);
     return true;
 }
 

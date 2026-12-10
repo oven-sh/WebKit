@@ -567,6 +567,10 @@ bool Walker::endBlockWithConditionNumber(const BodyTerminator& terminator)
     }
     if (sides[0] == sides[1] || numbers[0] == numbers[1])
         return false;
+    auto endsAtJoin = [&](ValueID argument) { return index.hasOneUse(argument) && index.loopOf(index.blockOf(argument)) == index.loopOf(head.id()); };
+    size_t side = endsAtJoin(arguments[0]) ? 0 : 1;
+    if (!endsAtJoin(arguments[side]))
+        return false;
     static constexpr OpcodeSet arithmetic { Opcode::Add, Opcode::Sub, Opcode::Mul, Opcode::BitOr, Opcode::BitXor, Opcode::LShift };
     ValueID joined = index.block(join).numberOfParameters() == 1 ? index.block(join).parameter(0) : ValueID();
     ValueID user = joined ? index.onlyUsingValue(joined) : ValueID();
@@ -592,11 +596,11 @@ bool Walker::endBlockWithConditionNumber(const BodyTerminator& terminator)
     }
     if (!number || isUnreachable() || m_hasFailed)
         return true;
-    Reference constant = referenceBoundTo(arguments[0]);
-    bind(arguments[0], number);
-    EdgeToTargetOfBody jumpOfBody { sides[0], 0 };
+    Reference constant = referenceBoundTo(arguments[side]);
+    bind(arguments[side], number);
+    EdgeToTargetOfBody jumpOfBody { sides[side], 0 };
     endBlockLeadingTo(TerminatorDraft(TerminatorKind::Jump, m_origin), singleElementSpan(jumpOfBody));
-    bind(arguments[0], constant);
+    bind(arguments[side], constant);
     m_block = { };
     m_state.clear();
     return true;

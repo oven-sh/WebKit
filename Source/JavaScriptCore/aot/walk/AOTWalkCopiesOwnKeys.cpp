@@ -91,6 +91,8 @@ bool staysOwnKeyAfterCalls(const Walker& walker, LayoutID layout, FieldIndex fie
     OptionSet<FieldStability> stability = walker.facts().field({ layout, field }).stability;
     if (!stability.contains(FieldStability::IsNeverDeleted))
         return false;
+    if (const PlacedSlot& slot = walker.plan().slot(layout, field); !slot.holdsAccessor && !fieldStaysInSlot(walker.program(), slot))
+        return false;
     const LinkedAccessorsOfField* laid = walker.facts().linked().findAccessorsExpectedIn({ layout, field });
     return stability.contains(FieldStability::IsNeverRedefined) || (laid && laid->getterIsProven && !laid->getterMayNotBeLaidYet);
 }
