@@ -372,10 +372,15 @@ std::expected<PageCount, GrowFailReason> Memory::grow(VM& vm, PageCount delta)
         m_growSuccessCallback(GrowSuccessTag, oldPageCount, newPageCount);
     };
     auto success = [&](const auto& change) {
-        ArrayBuffer::whileNoThreadAccessesData(vm, [&] {
+        auto commit = [&] {
             change();
             didGrow();
-        });
+        };
+        // Other threads get at the memory through an ArrayBuffer only, which has a reference to the handle.
+        if (m_handle->hasOneRef())
+            commit();
+        else
+            ArrayBuffer::whileNoThreadAccessesData(vm, commit);
         return oldPageCount;
     };
 

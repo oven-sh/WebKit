@@ -70,6 +70,22 @@ JSWebAssemblyMemory::JSWebAssemblyMemory(VM& vm, Structure* structure)
 }
 
 // A wrapper reports only the bytes that nothing has reported yet.
+static bool mayUseMemoryOnThisThread(JSGlobalObject* globalObject, ThrowScope& scope, JSWebAssemblyMemory* memory)
+{
+    if (!Wasm::belongsToAnotherThread(scope.vm(), memory) || memory->memory().sharingMode() == MemorySharingMode::Shared) [[likely]]
+        return true;
+    Wasm::throwBelongsToAnotherThread(globalObject, scope);
+    return false;
+}
+
+static CellLocker lockToReplaceBuffer(JSGlobalObject* globalObject, JSWebAssemblyMemory* memory)
+{
+    // Initializing the structure can let go of the lock.
+    if (threadsEnabled()) [[unlikely]]
+        globalObject->arrayBufferStructure(ArrayBufferSharingMode::Shared);
+    return CellLocker { memory };
+}
+
 JSArrayBuffer* JSWebAssemblyMemory::createBufferWrapper(VM& vm, JSGlobalObject* globalObject)
 {
     size_t size = m_buffer->byteLength();
@@ -118,6 +134,7 @@ void JSWebAssemblyMemory::associateArrayBuffer(JSGlobalObject* globalObject, boo
         RETURN_IF_EXCEPTION(throwScope, void());
     }
 
+    publicationFence();
     m_bufferWrapper.set(vm, this, arrayBuffer);
     RELEASE_ASSERT(m_bufferWrapper);
 }
@@ -136,9 +153,16 @@ void JSWebAssemblyMemory::disassociateArrayBuffer(VM& vm)
 // https://webassembly.github.io/threads/js-api/index.html#dom-memory-buffer
 JSArrayBuffer* JSWebAssemblyMemory::buffer(JSGlobalObject* globalObject)
 {
-    CellLocker threadLocker { this };
     VM& vm = globalObject->vm();
     auto throwScope = DECLARE_THROW_SCOPE(vm);
+
+    if (!mayUseMemoryOnThisThread(globalObject, throwScope, this)) [[unlikely]]
+        return { };
+    if (threadsEnabled()) [[unlikely]] {
+        if (auto* wrapper = m_bufferWrapper.get(); wrapper && wrapper->impl()->byteLength() == memory().size())
+            return wrapper;
+    }
+    CellLocker threadLocker = lockToReplaceBuffer(globalObject, this);
 
     if (Options::useWasmMemoryToBufferAPIs()) {
         if (auto* wrapper = m_bufferWrapper.get()) {
@@ -187,6 +211,7 @@ JSArrayBuffer* JSWebAssemblyMemory::buffer(JSGlobalObject* globalObject)
         RETURN_IF_EXCEPTION(throwScope, { });
     }
 
+    publicationFence();
     m_bufferWrapper.set(vm, this, arrayBuffer);
     RELEASE_ASSERT(m_bufferWrapper);
     return m_bufferWrapper.get();
@@ -196,14 +221,13 @@ JSArrayBuffer* JSWebAssemblyMemory::buffer(JSGlobalObject* globalObject)
 // https://webassembly.github.io/threads/js-api/index.html#dom-memory-tofixedlengthbuffer
 JSArrayBuffer* JSWebAssemblyMemory::toFixedLengthBuffer(JSGlobalObject* globalObject)
 {
-    CellLocker threadLocker { this };
     ASSERT(Options::useWasmMemoryToBufferAPIs());
     VM& vm = globalObject->vm();
     auto throwScope = DECLARE_THROW_SCOPE(vm);
-    if (memory().sharingMode() != MemorySharingMode::Shared && Wasm::belongsToAnotherThread(vm, this)) [[unlikely]] {
-        Wasm::throwBelongsToAnotherThread(globalObject, throwScope);
+
+    if (!mayUseMemoryOnThisThread(globalObject, throwScope, this)) [[unlikely]]
         return { };
-    }
+    CellLocker threadLocker = lockToReplaceBuffer(globalObject, this);
 
     if (!m_buffer) {
         associateArrayBuffer(globalObject, true);
@@ -221,14 +245,13 @@ JSArrayBuffer* JSWebAssemblyMemory::toFixedLengthBuffer(JSGlobalObject* globalOb
 // https://webassembly.github.io/threads/js-api/index.html#dom-memory-toresizablebuffer
 JSArrayBuffer* JSWebAssemblyMemory::toResizableBuffer(JSGlobalObject* globalObject)
 {
-    CellLocker threadLocker { this };
     ASSERT(Options::useWasmMemoryToBufferAPIs());
     VM& vm = globalObject->vm();
     auto throwScope = DECLARE_THROW_SCOPE(vm);
-    if (memory().sharingMode() != MemorySharingMode::Shared && Wasm::belongsToAnotherThread(vm, this)) [[unlikely]] {
-        Wasm::throwBelongsToAnotherThread(globalObject, throwScope);
+
+    if (!mayUseMemoryOnThisThread(globalObject, throwScope, this)) [[unlikely]]
         return { };
-    }
+    CellLocker threadLocker = lockToReplaceBuffer(globalObject, this);
 
     if (!m_memory->maximum()) [[unlikely]] {
         throwTypeError(globalObject, throwScope, "WebAssembly.Memory.prototype.toResizableBuffer requires a memory with a maximum"_s);
@@ -251,10 +274,9 @@ JSArrayBuffer* JSWebAssemblyMemory::toResizableBuffer(JSGlobalObject* globalObje
 PageCount JSWebAssemblyMemory::grow(VM& vm, JSGlobalObject* globalObject, uint64_t delta)
 {
     auto throwScope = DECLARE_THROW_SCOPE(vm);
-    if (memory().sharingMode() != MemorySharingMode::Shared && Wasm::belongsToAnotherThread(vm, this)) [[unlikely]] {
-        Wasm::throwBelongsToAnotherThread(globalObject, throwScope);
+
+    if (!mayUseMemoryOnThisThread(globalObject, throwScope, this)) [[unlikely]]
         return { };
-    }
 
     auto grown = memory().grow(vm, PageCount(delta)); // calls growSuccessCallback() after growing
     if (!grown) {
@@ -309,8 +331,9 @@ JSObject* JSWebAssemblyMemory::type(JSGlobalObject* globalObject)
 }
 
 
-void JSWebAssemblyMemory::growSuccessCallback(VM& vm, PageCount oldPageCount, PageCount newPageCount)
+void JSWebAssemblyMemory::growSuccessCallback(VM& vmOfCreator, PageCount oldPageCount, PageCount newPageCount)
 {
+    VM& vm = vmOfCurrentThread(vmOfCreator);
     CellLocker threadLocker { this };
     if (m_buffer) {
         if (Options::useWasmMemoryToBufferAPIs()) {

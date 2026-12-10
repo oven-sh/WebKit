@@ -1677,6 +1677,7 @@ void BBQJIT::pushArrayNewFromSegment(ArraySegmentOperation operation, TypeSignat
 
 [[nodiscard]] PartialResult BBQJIT::addArrayCopy(TypeSignatureIndex dstTypeIndex, TypedExpression typedDst, ExpressionType dstOffset, TypeSignatureIndex srcTypeIndex, TypedExpression typedSrc, ExpressionType srcOffset, ExpressionType size)
 {
+    emitPublicationFence(getArrayElementType(dstTypeIndex));
     auto dst = typedDst.value();
     auto src = typedSrc.value();
     if (dst.isConst() || src.isConst()) {
@@ -3681,6 +3682,12 @@ void BBQJIT::emitPoll()
             jit.nearCallThunk(CodeLocationLabel<JITThunkPtrTag>(Thunks::singleton().stub(pollThunkGenerator).code()));
         jit.jump().linkTo(resume, &jit);
     });
+}
+
+void BBQJIT::emitPublicationFence(StorageType type)
+{
+    if (usesThreads() && isRefType(type))
+        m_jit.storeFence();
 }
 
 void BBQJIT::emitCheckThreadOfCallee(GPRReg importableFunction)

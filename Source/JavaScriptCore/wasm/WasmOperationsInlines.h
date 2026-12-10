@@ -312,6 +312,7 @@ inline void arrayGet(JSWebAssemblyInstance* instance, uint32_t typeIndex, Encode
 
 inline void arraySet(JSWebAssemblyInstance* instance, uint32_t typeIndex, EncodedJSValue arrayValue, uint32_t index, IPInt::IPIntStackEntry* value)
 {
+    publicationFence();
     ASSERT_UNUSED(instance, typeIndex < instance->module().moduleInformation().typeCount());
     const Wasm::RTT& arrayRTT = instance->module().moduleInformation().rtt(Wasm::TypeSignatureIndex(typeIndex));
     ASSERT(arrayRTT.kind() == Wasm::RTTKind::Array);
@@ -329,6 +330,7 @@ inline void arraySet(JSWebAssemblyInstance* instance, uint32_t typeIndex, Encode
 
 inline bool doArrayFill(VM& vm, EncodedJSValue arrayValue, uint32_t offset, Variant<uint64_t, v128_t> value, uint32_t size)
 {
+    publicationFence();
     JSValue arrayRef = JSValue::decode(arrayValue);
     ASSERT(arrayRef.isObject());
     JSWebAssemblyArray* arrayObject = uncheckedDowncast<JSWebAssemblyArray>(arrayRef.getObject());
@@ -366,6 +368,7 @@ inline bool arrayFill(VM& vm, EncodedJSValue arrayValue, uint32_t offset, v128_t
 // are not necessary for operation and hits a limitation of BBQ JIT calls.
 inline bool arrayCopy(JSWebAssemblyInstance* instance, EncodedJSValue dst, uint32_t dstOffset, EncodedJSValue src, uint32_t srcOffset, uint32_t size)
 {
+    publicationFence();
     JSValue dstRef = JSValue::decode(dst);
     JSValue srcRef = JSValue::decode(src);
     ASSERT(dstRef.isObject());
@@ -512,6 +515,7 @@ inline void structGet(EncodedJSValue encodedStructReference, uint32_t fieldIndex
 
 inline void structSet(EncodedJSValue encodedStructReference, uint32_t fieldIndex, IPInt::IPIntStackEntry* argument)
 {
+    publicationFence();
     auto structReference = JSValue::decode(encodedStructReference);
     ASSERT(structReference.isObject());
     JSObject* structureAsObject = uncheckedDowncast<JSObject>(structReference);

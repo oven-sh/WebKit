@@ -976,6 +976,7 @@ private:
     void emitCallToThrowStub(CCallHelpers&);
     bool usesThreads() const { return m_context.codeForImage ? m_context.codeForImage->usesThreads : threadsEnabled(); }
     void emitPoll();
+    void emitPublicationFence(StorageType);
     void emitCheckThreadOfCallee(Value* calleeInstance);
 
     void emitExceptionCheck(CCallHelpers&, Origin, ExceptionType);
@@ -2073,6 +2074,12 @@ void OMGIRGenerator::emitPoll()
             jit.jump().linkTo(resume, &jit);
         });
     });
+}
+
+void OMGIRGenerator::emitPublicationFence(StorageType type)
+{
+    if (!isX86() && usesThreads() && isRefType(type))
+        m_currentBlock->appendNew<FenceValue>(m_proc, origin(), HeapRange::top(), HeapRange());
 }
 
 void OMGIRGenerator::emitCheckThreadOfCallee(Value* calleeInstance)
@@ -3300,6 +3307,7 @@ auto OMGIRGenerator::getGlobal(uint32_t index, ExpressionType& result) -> Partia
 
 auto OMGIRGenerator::setGlobal(uint32_t index, ExpressionType value) -> PartialResult
 {
+    emitPublicationFence(StorageType(m_info.globals[index].type));
     const Wasm::GlobalInformation& global = m_info.globals[index];
     ASSERT(toB3Type(global.type) == value.type());
     TRACE_VALUE(global.type, get(value), "set_global ", index);
@@ -4841,6 +4849,7 @@ void OMGIRGenerator::emitArraySetUnchecked(TypeSignatureIndex typeIndex, Value* 
 
 auto OMGIRGenerator::addArraySet(TypeSignatureIndex typeIndex, TypedExpression arrayref, ExpressionType index, ExpressionType value) -> PartialResult
 {
+    emitPublicationFence(getArrayRTT(typeIndex)->elementType().type);
 #if ASSERT_ENABLED
     const RTT* arrayType = getArrayRTT(typeIndex);
     UNUSED_VARIABLE(arrayType);
@@ -4893,6 +4902,7 @@ void OMGIRGenerator::emitArrayFillRange(StorageType elementType, Value* array, V
 
 auto OMGIRGenerator::addArrayFill(TypeSignatureIndex typeIndex, TypedExpression arrayref, ExpressionType offset, ExpressionType value, ExpressionType size) -> PartialResult
 {
+    emitPublicationFence(getArrayRTT(typeIndex)->elementType().type);
     StorageType elementType;
     getArrayElementType(typeIndex, elementType);
 
@@ -4922,6 +4932,7 @@ auto OMGIRGenerator::addArrayFill(TypeSignatureIndex typeIndex, TypedExpression 
 
 auto OMGIRGenerator::addArrayCopy(TypeSignatureIndex dstTypeIndex, TypedExpression dst, ExpressionType dstOffset, TypeSignatureIndex srcTypeIndex, TypedExpression src, ExpressionType srcOffset, ExpressionType size) -> PartialResult
 {
+    emitPublicationFence(getArrayRTT(dstTypeIndex)->elementType().type);
     StorageType elementType;
     getArrayElementType(dstTypeIndex, elementType);
     size_t elementSize = elementType.elementSize();
@@ -5116,6 +5127,7 @@ auto OMGIRGenerator::addStructGet(ExtGCOpType structGetKind, TypedExpression str
 
 auto OMGIRGenerator::addStructSet(TypedExpression structReference, const RTT& rtt, uint32_t fieldIndex, ExpressionType value) -> PartialResult
 {
+    emitPublicationFence(rtt.field(fieldIndex).type);
     Value* structValue = get(structReference);
     Value* valueValue = get(value);
 
