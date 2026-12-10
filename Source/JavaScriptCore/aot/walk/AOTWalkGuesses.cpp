@@ -7616,6 +7616,17 @@ bool mayBeInStretchOfArms(const BodyIndex& index, const BodyValue& operation)
     return !standsInNoStretchOfGuess(index, operation) && !isReturnedAtOnceForGuesses(index, operation.id());
 }
 
+bool mayAllBeInStretchOfArms(Walker& walker, uint32_t begin, uint32_t end)
+{
+    const BodyIndex& index = walker.currentBodyIndex();
+    Walker::StretchOfArmsAsked& asked = walker.stretchOfArmsAskedLast();
+    if (begin < asked.begin || begin > asked.end)
+        asked = { begin, begin };
+    while (asked.end < end && mayBeInStretchOfArms(index, index.value(ValueID(asked.end))))
+        ++asked.end;
+    return asked.end >= end;
+}
+
 static TypeID typeThatGuessWouldProveForGuesses(Walker& walker, ValueID input)
 {
     Reference built = walker.referenceOf(input);
@@ -10556,6 +10567,10 @@ static ALWAYS_INLINE bool takeApartCallThatFindsBuiltinForGuesses(Walker& walker
     uint32_t limit = limitOfStretchOfGuess(walker, block);
     if (!block.holds(call) || call.index() - block.firstValue().index() >= limit)
         return false;
+    for (uint32_t between = begin + 1; block.firstValue().index() + between < call.index(); ++between) {
+        if (standsInNoStretchOfGuess(index, walker.asWalked(index.value(ValueID(block.firstValue().index() + between)))))
+            return false;
+    }
     TypedForm form = typedFormOf(walker, read, [&](ValueID input) {
         return provenTypeOfInputForGuesses(walker, input);
     });
@@ -13112,6 +13127,12 @@ bool accessArrayByKind(Walker& walker, const BodyValue& access)
         if (!call || index.opcodeOf(call) != Opcode::Call || !block.holds(call) || standsInNoStretchOfGuess(index, index.value(call)))
             return false;
         leastEnd = call.index() - block.firstValue().index() + 1;
+        if (leastEnd > limit)
+            return false;
+        for (uint32_t between = place + 1; between + 1 < leastEnd; ++between) {
+            if (standsInNoStretchOfGuess(index, walker.asWalked(index.value(ValueID(block.firstValue().index() + between)))))
+                return false;
+        }
     }
     if (leastEnd > limit || standsInNoStretchOfGuess(index, access))
         return false;
@@ -18650,6 +18671,7 @@ static bool holdsConstantsAlone(const BodyIndex& index, BlockID block)
 
 static ValueID parameterWhereValueMeetsWrittenNumberForGuesses(Walker& walker, const BodyIndex& index, ValueID value, BodyUser user, ValueID* number)
 {
+    BlockID blockThatAsks;
     if (user.kind == BodyUseKind::Operand) {
         Opcode opcode = index.opcodeOf(user.value);
         bool asksWhetherValueIsThere = opcode == Opcode::ToBoolean || (opcode == Opcode::TypeTest && walker.types().isSubset(index.value(user.value).as<Opcode::TypeTest>().testedType(), TypeTable::nullish));
@@ -18669,6 +18691,7 @@ static ValueID parameterWhereValueMeetsWrittenNumberForGuesses(Walker& walker, c
             return { };
         value = named;
         user = *userOfName;
+        blockThatAsks = asker->block;
     }
     if (user.kind != BodyUseKind::EdgeArgument || !index.hasOneUse(value) || (index.terminator(user.block).kind() != TerminatorKind::Jump && !index.terminator(user.block).isConditionalBranch()))
         return { };
@@ -18682,6 +18705,8 @@ static ValueID parameterWhereValueMeetsWrittenNumberForGuesses(Walker& walker, c
     BlockID join = handsOn.block();
     size_t position = std::ranges::find(handsOn.arguments(), value) - handsOn.arguments().begin();
     if (index.numberOfIncomingEdges(join) != 2 || index.isLoopHead(join) || index.isEnteredByHandlerEdge(join) || position >= index.block(join).numberOfParameters())
+        return { };
+    if (number && (index.immediateDominator(join) != blockThatAsks || index.terminator(user.block).kind() != TerminatorKind::Jump))
         return { };
     BodyTerminator fork = index.terminator(index.immediateDominator(join));
     if (!fork.isConditionalBranch())
@@ -20898,6 +20923,10 @@ bool copyElementsBeforeLoop(Walker& walker, BlockID inputHead, Vector<Reference,
         }
         for (VariableID variable : copy->variables) {
             Draft lookup = draftOfVariableInFrontForGuesses(walker, variable, origin);
+            if (ValueID written = lookup.isKnownInitialized() ? ValueID() : findReadBeforeStores(index, inputHead, variable)) {
+                lookup.setOrigin(walker.originOf(index.value(written)));
+                lookup.inputValueGiven = written;
+            }
             Reference counter = toInteger(walker.build(WTF::move(lookup)), Wanted::Int32);
             if (!counter || isStuck())
                 return std::nullopt;

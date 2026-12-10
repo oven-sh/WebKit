@@ -8,6 +8,7 @@
 
 #if ENABLE(AOT)
 
+#include "AOTCellFormat.h"
 #include "AOTConvention.h"
 #include "AOTHeapHooks.h"
 #include "AOTInstance.h"
@@ -31,6 +32,16 @@ Jump branchIfBarrierIsNeeded(StubAssembler& jit, GPRReg owner, GPRReg scratch)
     }
     jit.load8(Address(owner, JSCell::cellStateOffset()), scratch);
     return jit.branch32(CCallHelpers::BelowOrEqual, scratch, Address(instanceGPR, AOT_INSTANCE_OFFSET(barrierThreshold)));
+}
+
+Jump branchIfOwnerIsInFrame(StubAssembler& jit, GPRReg scratch)
+{
+    if (isARM64()) {
+        constexpr uint8_t bitInState = 1 << 2;
+        static_assert(hasOneBitSet(static_cast<unsigned>(bitInState)) && (frameCellState & bitInState) && static_cast<uint8_t>(CellState::PossiblyGrey) < bitInState);
+        return jit.branchTest64(CCallHelpers::NonZero, scratch, TrustedImm64(static_cast<int64_t>(bitInState) << 8 * JSCell::cellStateOffset()));
+    }
+    return jit.branch32(CCallHelpers::Equal, scratch, TrustedImm32(frameCellState));
 }
 
 // Does what Heap::addToRememberedSet() does for a black owner while no collector runs concurrently. Falls through when the segment is full, which the operation handles.

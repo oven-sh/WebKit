@@ -79,7 +79,7 @@ With `ENABLE(AOT_CROSS_COMPILATION)` the compiler makes images for every platfor
 
 What this asks of new code:
 
-- Code that makes an image has no `#if CPU()`, `#if OS()`, `isDarwin()` or `pageSize()`. It asks `targetRuntime()`.
+- Code that makes an image has no `#if CPU()`, `#if OS()`, `isDarwin()` or `pageSize()`. It asks `targetRuntime()`. `image/generator/runtime-facts.ts` looks for the usual spellings, `pageSize()` not among them, in the folders of the compiler and the headers of `runtime/` and `support/`, and fails on a line that it has not counted. It does not find everything.
 - A size or an offset that generated code holds is among the facts. `image/generator/runtime-facts.ts` collects what the sources name, and fails on what it cannot evaluate. If a fact differs between platforms, no build for another platform succeeds: move it to `RuntimeLayout`.
 - The run time takes `onThisCPU()` of a `PerCPU<T>`. Without it the constant reads a variable of the thread, and outside a `TargetScope` that fails an assertion.
 - Where a build has the engine work for it (a `VM`, a realm, a `Wasm::Plan`), it does so in `TargetScope(thisRuntimeAsTarget)`. The engine generates code for this process on the way.

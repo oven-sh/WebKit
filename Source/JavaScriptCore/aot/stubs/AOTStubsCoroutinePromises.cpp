@@ -499,6 +499,7 @@ void emitRunPromiseAllResolveJob(StubAssembler& jit, const HeadJobRegisters& hea
     const auto [queue, slot, word] = head;
     const auto [context, values, value, index] = registers;
     const GPRReg butterfly = word;
+    static_assert(sizeof(std::declval<JSPromiseCombinatorsGlobalContext>().remainingElementsCount()) == sizeof(uint32_t) && sizeof(PromiseCombinatorMode) == sizeof(uint8_t));
     RELEASE_ASSERT(noOverlap(queue, slot, word, context, values, value, index, scratch, instanceGPR));
 
     auto loadOperands = [&](JumpList* otherwise) {
@@ -520,7 +521,9 @@ void emitRunPromiseAllResolveJob(StubAssembler& jit, const HeadJobRegisters& hea
     Jump needsNoBarrier = jit.branchIfNotCell(value);
     isLeftToJobLoop.append(branchIfBarrierIsNeeded(jit, values, scratch));
     needsNoBarrier.link(&jit);
-    Jump isNotLast = jit.branch64(CCallHelpers::NotEqual, Address(context, JSPromiseCombinatorsGlobalContext::offsetOfRemainingElementsCount()), TrustedImm32(1));
+    Jump isNotLast = jit.branch32(CCallHelpers::NotEqual, Address(context, JSPromiseCombinatorsGlobalContext::offsetOfRemainingElementsCount()), TrustedImm32(1));
+    // A keyed combinator resolves its promise with an object that is made of `values`: resolvePromiseCombinator().
+    isLeftToJobLoop.append(jit.branch8(CCallHelpers::NotEqual, Address(context, JSPromiseCombinatorsGlobalContext::offsetOfMode()), TrustedImm32(static_cast<int32_t>(PromiseCombinatorMode::Iterable))));
 
     const GPRReg promise = context;
     jit.load64(Address(context, JSPromiseCombinatorsGlobalContext::offsetOfPromise()), promise);
@@ -531,7 +534,7 @@ void emitRunPromiseAllResolveJob(StubAssembler& jit, const HeadJobRegisters& hea
 
     isNotLast.link(&jit);
     jit.store64(value, BaseIndex(butterfly, index, CCallHelpers::TimesEight));
-    jit.add64(TrustedImm32(-1), Address(context, JSPromiseCombinatorsGlobalContext::offsetOfRemainingElementsCount()));
+    jit.add32(TrustedImm32(-1), Address(context, JSPromiseCombinatorsGlobalContext::offsetOfRemainingElementsCount()));
     emitDequeueHeadJob(jit, queue, word);
     Jump isDone = jit.jump();
     cannotHappen.link(&jit);

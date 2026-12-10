@@ -53,6 +53,8 @@ struct InstanceLayout {
     static constexpr ptrdiff_t offsetOfSiteAnswers = offsetOfKeyedValuePlaces - static_cast<ptrdiff_t>(bytesReservedForSiteAnswers);
     static constexpr size_t bytesReservedForMissesOfPlaces = size_t { 1 } << 16;
     static constexpr ptrdiff_t offsetOfMissesOfPlaces = offsetOfSiteAnswers - static_cast<ptrdiff_t>(bytesReservedForMissesOfPlaces);
+    static constexpr size_t bytesReservedForPrototypeChainFilters = 16 * KB;
+    static constexpr ptrdiff_t offsetOfPrototypeChainFilters = offsetOfMissesOfPlaces - static_cast<ptrdiff_t>(bytesReservedForPrototypeChainFilters);
     static constexpr ptrdiff_t offsetOfCopiesWithoutFrame = -static_cast<ptrdiff_t>(48 * KB);
     static constexpr size_t bytesReservedForCopiesWithoutFrame = 16 * KB;
 
@@ -137,7 +139,7 @@ static_assert(-static_cast<ptrdiff_t>(instancePagesOfThisRuntime.bytesReservedFo
 static_assert(-static_cast<ptrdiff_t>(instancePagesOfThisRuntime.bytesReservedForPrefixAndPollPage() - instancePagesOfThisRuntime.bytesReservedForLoopPollPage()) <= InstanceLayout::offsetOfKeyedValuePlaces);
 static_assert(InstanceLayout::offsetOfKeyedValuePlaces + static_cast<ptrdiff_t>(InstanceLayout::bytesReservedForKeyedValuePlaces) <= InstanceLayout::offsetOfCopiesWithoutFrame);
 static_assert(-static_cast<ptrdiff_t>(instancePagesOfThisRuntime.bytesReservedForPrefixAndPollPage() - instancePagesOfThisRuntime.bytesReservedForLoopPollPage()) <= InstanceLayout::offsetOfSiteAnswers && !(InstanceLayout::offsetOfSiteAnswers % static_cast<ptrdiff_t>(InstanceLayout::sizeOfSiteAnswers)));
-static_assert(-static_cast<ptrdiff_t>(instancePagesOfThisRuntime.bytesReservedForPrefixAndPollPage() - instancePagesOfThisRuntime.bytesReservedForLoopPollPage()) <= InstanceLayout::offsetOfMissesOfPlaces);
+static_assert(-static_cast<ptrdiff_t>(instancePagesOfThisRuntime.bytesReservedForPrefixAndPollPage() - instancePagesOfThisRuntime.bytesReservedForLoopPollPage()) <= InstanceLayout::offsetOfPrototypeChainFilters);
 static_assert(InstanceLayout::offsetOfCopiesWithoutFrame + static_cast<ptrdiff_t>(InstanceLayout::bytesReservedForCopiesWithoutFrame) <= -static_cast<ptrdiff_t>(32 * KB));
 static_assert(!(instancePagesOfThisRuntime.offsetOfLoopPollPage() % static_cast<ptrdiff_t>(InstanceLayout::granuleAboveInstance)) && !(instancePagesOfThisRuntime.bytesReservedForLoopPollPage() % InstanceLayout::granuleAboveInstance));
 static_assert(instancePagesOfThisRuntime.offsetOfLoopPollPage() < 0 || instancePagesOfThisRuntime.offsetOfLoopPollPage() + instancePagesOfThisRuntime.bytesReservedForLoopPollPage() <= instancePagesOfThisRuntime.offsetOfTablesAboveInstance());

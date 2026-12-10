@@ -22,10 +22,6 @@ namespace JSC { namespace AOT { namespace Machine {
 
 namespace {
 
-#if COMPILER(CLANG)
-#pragma clang attribute push(__attribute__((minsize)), apply_to = function)
-#endif
-
 class MachineValidator {
     WTF_MAKE_NONCOPYABLE(MachineValidator);
 public:
@@ -53,15 +49,17 @@ private:
     bool failAtEndOf(const Block*, PlaceOfCheck = PlaceOfCheck::here());
 
     ALWAYS_INLINE bool isInProcedure(const Operation*) const;
-    bool isInProcedure(const Block*) const;
-    static std::span<Operation* const> listHolding(const Block*, Opcode);
+    ALWAYS_INLINE bool isInProcedure(const Block*) const;
+    static ALWAYS_INLINE std::span<Operation* const> listHolding(const Block*, Opcode);
     bool listsItsOwnOperations(const Block*, std::span<Operation* const>);
+    bool reportInconsistentLists();
+    bool reportUndercountedUses(std::span<const int32_t> remainingUses);
 
-    bool findWhatIsLeft();
-    bool isLeft(const Block* block) const { return !m_isBehindBlockPasses || m_blockIsLeft.get(block->index()); }
-    ALWAYS_INLINE bool isLeft(const Operation* operation) const { return !m_isBehindBlockPasses || !operation->owner() || m_operationIsLeft.get(operation->index()); }
+    bool isReached(const Block* block) const { return m_placeOf[block->index()] != notReached; }
+    bool isLeft(const Block* block) const { return !m_isBehindBlockPasses || isReached(block); }
 
-    bool checkMembership();
+    bool checkBlocks();
+    bool findReachedBlocks();
     bool checkEdges();
     bool checkTerminators();
     bool checkOperations();
@@ -69,29 +67,27 @@ private:
     bool checkDominance();
 
     static bool terminatorHasExpectedSuccessorCount(const Block*);
-    bool hasLegalChildren(const Operation*, std::span<Operation* const> children) const;
-    bool hasLegalPosition(const Operation*) const;
-    bool hasLegalTypes(const Operation*) const;
+    static ALWAYS_INLINE bool hasLegalNumberOfChildren(Opcode, size_t numberOfChildren);
+    ALWAYS_INLINE bool hasLegalPosition(const Operation*) const;
+    ALWAYS_INLINE bool hasLegalTypes(const Operation*, std::span<Operation* const> children) const;
     bool hasLegalAddress(const Operation*) const;
     bool hasLegalTupleIndex(Type) const;
     bool isLegalPatch(const PatchOperation*) const;
     static bool isLegalConstraint(const ValueRep&, Type, Side);
-    static bool hasLegalFlags(const Operation*);
-    static bool hasInstructionOnTarget(const Operation*);
+    static ALWAYS_INLINE bool hasLegalFlags(const Operation*);
+    static ALWAYS_INLINE bool hasInstructionOnTarget(const Operation*, std::span<Operation* const> children);
 
     void computeDominators();
-    bool dominates(const Block* dominator, const Block*) const;
+    ALWAYS_INLINE bool dominates(const Block* dominator, const Block*) const;
 
     Procedure& m_proc;
     Arena& m_arena;
     const bool m_isBehindBlockPasses;
 
-    BitSpan m_blockIsLeft;
-    BitSpan m_operationIsLeft;
-
     ArenaVector<uint32_t> m_numberOfIncomingEdges;
     BitSpan m_isEntrypoint;
     ArenaVector<uint32_t> m_placeOf;
+    ArenaVector<const Block*> m_postorder;
 
     ArenaVector<uint32_t> m_preorder;
     ArenaVector<uint32_t> m_sizeOfSubtree;
@@ -99,41 +95,54 @@ private:
 
 bool MachineValidator::run()
 {
-    return (!m_isBehindBlockPasses || findWhatIsLeft()) && checkMembership() && checkEdges() && checkTerminators() && checkOperations() && checkUpsilons() && checkDominance();
+    if (!checkBlocks() || !findReachedBlocks() || !checkEdges())
+        return false;
+    computeDominators();
+    return checkOperations() && checkTerminators() && checkUpsilons();
 }
 
-bool MachineValidator::findWhatIsLeft()
+bool MachineValidator::checkBlocks()
 {
-    m_blockIsLeft = BitSpan::create(m_arena, m_proc.numberOfBlocks());
-    m_operationIsLeft = BitSpan::create(m_arena, m_proc.numberOfOperations());
-    ArenaVector<const Block*> reached;
-    auto reach = [&](const Block* block) {
-        if (!isInProcedure(block))
-            return false;
-        if (!m_blockIsLeft.get(block->index())) {
-            m_blockIsLeft.set(block->index());
-            reached.append(m_arena, block);
-        }
-        return true;
-    };
-    for (const Entrypoint& entrypoint : m_proc.entrypoints()) {
-        if (!reach(entrypoint.block))
+    for (uint32_t index = 0; index < m_proc.numberOfBlocks(); ++index) {
+        const Block* block = m_proc.blockAt(index);
+        if (!block || block->index() != index)
             return fail();
     }
-    while (!reached.isEmpty()) {
-        const Block* block = reached.takeLast();
-        for (std::span<Operation* const> list : { block->phis(), block->operations(), block->upsilons() }) {
-            for (const Operation* operation : list) {
-                if (!isInProcedure(operation))
-                    return fail();
-                m_operationIsLeft.set(operation->index());
+    return true;
+}
+
+bool MachineValidator::findReachedBlocks()
+{
+    m_placeOf.fill(m_arena, m_proc.numberOfBlocks(), notReached);
+
+    ArenaVector<Visit> path;
+    auto enter = [&](const Block* block) {
+        m_placeOf[block->index()] = 0;
+        path.append(m_arena, Visit { block, 0 });
+    };
+    for (const Entrypoint& entrypoint : m_proc.entrypoints()) {
+        if (!isInProcedure(entrypoint.block))
+            return fail();
+        if (isReached(entrypoint.block))
+            continue;
+        enter(entrypoint.block);
+        while (!path.isEmpty()) {
+            Visit& visit = path.last();
+            if (visit.nextSuccessor == visit.block->numSuccessors()) {
+                m_postorder.append(m_arena, path.takeLast().block);
+                continue;
             }
-        }
-        for (const Edge& edge : block->successors()) {
-            if (!reach(edge.block()))
-                return fail();
+            const Block* successor = visit.block->successor(visit.nextSuccessor++).block();
+            if (!isInProcedure(successor))
+                return failAtEndOf(visit.block);
+            if (!isReached(successor))
+                enter(successor);
         }
     }
+
+    uint32_t numberReached = m_postorder.size();
+    for (uint32_t place = 1; place <= numberReached; ++place)
+        m_placeOf[m_postorder[numberReached - place]->index()] = place;
     return true;
 }
 
@@ -179,34 +188,24 @@ bool MachineValidator::listsItsOwnOperations(const Block* block, std::span<Opera
     return true;
 }
 
-bool MachineValidator::checkMembership()
+bool MachineValidator::reportInconsistentLists()
 {
-    for (uint32_t index = 0; index < m_proc.numberOfOperations(); ++index) {
-        const Operation* operation = m_proc.operationAt(index);
-        if (!operation || operation->index() != index)
-            return fail();
-        if (static_cast<unsigned>(operation->opcode()) >= numberOfOpcodes)
-            return fail(operation);
-        const Block* owner = operation->owner();
-        if (!owner)
-            continue;
-        if (!isInProcedure(owner))
-            return fail(operation);
-        std::span<Operation* const> list = listHolding(owner, operation->opcode());
-        if (isLeft(operation) && (operation->indexInBlock() >= list.size() || list[operation->indexInBlock()] != operation))
-            return fail(operation);
-    }
-
-    for (uint32_t index = 0; index < m_proc.numberOfBlocks(); ++index) {
-        const Block* block = m_proc.blockAt(index);
-        if (!block || block->index() != index)
-            return fail();
+    for (const Block* block : m_proc.blocks()) {
         if (!isLeft(block))
             continue;
         if (!listsItsOwnOperations(block, block->phis()) || !listsItsOwnOperations(block, block->operations()) || !listsItsOwnOperations(block, block->upsilons()))
             return false;
     }
-    return true;
+    return fail();
+}
+
+bool MachineValidator::reportUndercountedUses(std::span<const int32_t> remainingUses)
+{
+    for (uint32_t index = 0; index < remainingUses.size(); ++index) {
+        if (remainingUses[index] < 0)
+            return fail(m_proc.operationAt(index));
+    }
+    return fail();
 }
 
 bool MachineValidator::checkEdges()
@@ -272,11 +271,6 @@ bool MachineValidator::checkTerminators()
     for (const Block* block : m_proc.blocks()) {
         if (!isLeft(block))
             continue;
-        std::span<Operation* const> operations = block->operations();
-        for (size_t index = 0; index + 1 < operations.size(); ++index) {
-            if (operations[index]->endsBlock())
-                return fail(operations[index]);
-        }
         if (!block->isTerminated()) {
             if (m_numberOfIncomingEdges[block->index()] || m_isEntrypoint.get(block->index()))
                 return failAtEndOf(block);
@@ -288,21 +282,10 @@ bool MachineValidator::checkTerminators()
     return true;
 }
 
-bool MachineValidator::hasLegalChildren(const Operation* operation, std::span<Operation* const> children) const
+bool MachineValidator::hasLegalNumberOfChildren(Opcode opcode, size_t numberOfChildren)
 {
-    Opcode opcode = operation->opcode();
-    unsigned numberOfChildren = children.size();
     uint8_t numberWanted = descriptionOf(opcode).numberOfChildren;
-    if (numberWanted != variableChildren ? numberOfChildren != numberWanted : opcode == Return && numberOfChildren > 1)
-        return false;
-
-    for (const Operation* child : children) {
-        if (!isInProcedure(child))
-            return false;
-        if (opcode == Extract ? !child->type().isTuple() : !child->type().isNumeric())
-            return false;
-    }
-    return true;
+    return numberWanted != variableChildren ? numberOfChildren == numberWanted : opcode != Return || numberOfChildren <= 1;
 }
 
 bool MachineValidator::hasLegalPosition(const Operation* operation) const
@@ -402,11 +385,11 @@ bool MachineValidator::isLegalPatch(const PatchOperation* patch) const
     return true;
 }
 
-bool MachineValidator::hasLegalTypes(const Operation* operation) const
+bool MachineValidator::hasLegalTypes(const Operation* operation, std::span<Operation* const> children) const
 {
     Type type = operation->type();
     auto typeOfChild = [&](unsigned index) {
-        return operation->child(index)->type();
+        return children[index]->type();
     };
 
     switch (operation->opcode()) {
@@ -562,7 +545,7 @@ bool MachineValidator::hasLegalFlags(const Operation* operation)
     return !operation->has(OperationFlag::IsInnerPointer) || operation->numChildren();
 }
 
-bool MachineValidator::hasInstructionOnTarget(const Operation* operation)
+bool MachineValidator::hasInstructionOnTarget(const Operation* operation, std::span<Operation* const> children)
 {
     Opcode opcode = operation->opcode();
     if (!operation->type().isInt())
@@ -570,41 +553,105 @@ bool MachineValidator::hasInstructionOnTarget(const Operation* operation)
     if (isARM64())
         return opcode != Mod && opcode != UMod;
     if (opcode == Shl || opcode == SShr || opcode == ZShr || opcode == RotR)
-        return operation->child(1)->hasInt32();
+        return children[1]->hasInt32();
     return opcode != Div && opcode != UDiv && opcode != Mod && opcode != UMod && opcode != MulHigh && opcode != UMulHigh;
 }
 
 bool MachineValidator::checkOperations()
 {
-    uint32_t numberOfOperations = m_proc.numberOfOperations();
-    ArenaVector<uint32_t> numberOfUses;
-    numberOfUses.fill(m_arena, numberOfOperations, 0);
+    static constexpr int32_t saturatedUseCount = 1 << 30;
 
+    uint32_t numberOfOperations = m_proc.numberOfOperations();
+    ArenaVector<int32_t> remainingUses;
+    remainingUses.fill(m_arena, numberOfOperations, 0);
+    size_t numberOfListedOperations = 0;
+
+    const Block* block = nullptr;
+    bool blockIsLeft = false;
+    bool blockIsReached = false;
+    const Block* dominator = nullptr;
     for (uint32_t index = 0; index < numberOfOperations; ++index) {
         const Operation* operation = m_proc.operationAt(index);
-        if (!isLeft(operation))
-            continue;
-        std::span<Operation* const> children = operation->children();
-        if (!hasLegalChildren(operation, children) || !hasLegalPosition(operation) || !hasLegalTypes(operation) || !hasLegalFlags(operation) || !hasInstructionOnTarget(operation))
+        if (!operation || operation->index() != index)
+            return fail();
+        Opcode opcode = operation->opcode();
+        if (static_cast<unsigned>(opcode) >= numberOfOpcodes)
             return fail(operation);
-        if (countsChildrenAtFirstUse(operation->opcode()) && !operation->useCount())
-            continue;
-        for (unsigned childIndex = 0; childIndex < children.size(); ++childIndex) {
-            const Operation* child = children[childIndex];
-            ++numberOfUses[child->index()];
-            if (operation->opcode() != Trunc && !child->has(OperationFlag::UpperHalfIsRead))
-                return fail(operation);
-            if (!readsZeroExtendedWord(operation->opcode(), childIndex) && !child->has(OperationFlag::HasOpaqueReader))
+        uint32_t useCount = operation->useCount();
+        remainingUses[index] += useCount == std::numeric_limits<uint16_t>::max() ? saturatedUseCount : static_cast<int32_t>(useCount);
+
+        const Block* owner = operation->owner();
+        if (owner) {
+            if (owner != block) {
+                if (!isInProcedure(owner))
+                    return fail(operation);
+                block = owner;
+                blockIsReached = isReached(owner);
+                blockIsLeft = !m_isBehindBlockPasses || blockIsReached;
+                dominator = nullptr;
+            }
+            if (!blockIsLeft)
+                continue;
+            std::span<Operation* const> list = listHolding(owner, opcode);
+            size_t place = operation->indexInBlock();
+            if (place >= list.size() || list[place] != operation) {
+                if (!m_isBehindBlockPasses)
+                    return fail(operation);
+                continue;
+            }
+            ++numberOfListedOperations;
+            if (operation->endsBlock() && place + 1 != list.size())
                 return fail(operation);
         }
-    }
 
-    for (uint32_t index = 0; index < numberOfOperations; ++index) {
-        const Operation* operation = m_proc.operationAt(index);
-        if (operation->useCount() < std::min<uint32_t>(numberOfUses[index], std::numeric_limits<uint16_t>::max()))
+        std::span<Operation* const> children = operation->children();
+        if (!hasLegalNumberOfChildren(opcode, children.size()))
+            return fail(operation);
+        bool countsChildren = useCount || !countsChildrenAtFirstUse(opcode);
+        bool checksDominance = owner && (countsChildren || !m_isBehindBlockPasses);
+        for (unsigned childIndex = 0; childIndex < children.size(); ++childIndex) {
+            const Operation* child = children[childIndex];
+            if (!isInProcedure(child))
+                return fail(operation);
+            if (opcode == Extract ? !child->type().isTuple() : !child->type().isNumeric())
+                return fail(operation);
+            if (countsChildren) {
+                --remainingUses[child->index()];
+                if (opcode != Trunc && !child->has(OperationFlag::UpperHalfIsRead))
+                    return fail(operation);
+                if (!readsZeroExtendedWord(opcode, childIndex) && !child->has(OperationFlag::HasOpaqueReader))
+                    return fail(operation);
+            }
+            const Block* home = child->owner();
+            if (!checksDominance || !home)
+                continue;
+            if (home == owner) {
+                if (child->opcode() != Phi && opcode != Upsilon && child->indexInBlock() >= operation->indexInBlock())
+                    return fail(operation);
+                continue;
+            }
+            if (home == dominator)
+                continue;
+            if (!isInProcedure(home) || (blockIsReached && !dominates(home, owner)))
+                return fail(operation);
+            dominator = home;
+        }
+        if (!hasLegalPosition(operation) || !hasLegalTypes(operation, children) || !hasLegalFlags(operation) || !hasInstructionOnTarget(operation, children))
             return fail(operation);
     }
-    return true;
+
+    size_t sizeOfLists = 0;
+    for (const Block* other : m_proc.blocks()) {
+        if (isLeft(other))
+            sizeOfLists += other->phis().size() + other->operations().size() + other->upsilons().size();
+    }
+    if (sizeOfLists != numberOfListedOperations)
+        return reportInconsistentLists();
+
+    int32_t signs = 0;
+    for (int32_t remaining : remainingUses.span())
+        signs |= remaining;
+    return signs >= 0 || reportUndercountedUses(remainingUses.span());
 }
 
 bool MachineValidator::checkUpsilons()
@@ -642,42 +689,12 @@ bool MachineValidator::checkUpsilons()
     return true;
 }
 
-#if COMPILER(CLANG)
-#pragma clang attribute pop
-#endif
-
 void MachineValidator::computeDominators()
 {
-    m_placeOf.fill(m_arena, m_proc.numberOfBlocks(), notReached);
-
-    ArenaVector<const Block*> postorder;
-    ArenaVector<Visit> path;
-    auto enter = [&](const Block* block) {
-        m_placeOf[block->index()] = 0;
-        path.append(m_arena, Visit { block, 0 });
-    };
-    for (const Entrypoint& entrypoint : m_proc.entrypoints()) {
-        if (m_placeOf[entrypoint.block->index()] != notReached)
-            continue;
-        enter(entrypoint.block);
-        while (!path.isEmpty()) {
-            Visit& visit = path.last();
-            if (visit.nextSuccessor == visit.block->numSuccessors()) {
-                postorder.append(m_arena, path.takeLast().block);
-                continue;
-            }
-            const Block* successor = visit.block->successor(visit.nextSuccessor++).block();
-            if (m_placeOf[successor->index()] == notReached)
-                enter(successor);
-        }
-    }
-
-    uint32_t numberReached = postorder.size();
+    uint32_t numberReached = m_postorder.size();
     auto blockAt = [&](uint32_t place) {
-        return postorder[numberReached - place];
+        return m_postorder[numberReached - place];
     };
-    for (uint32_t place = 1; place <= numberReached; ++place)
-        m_placeOf[blockAt(place)->index()] = place;
 
     ArenaVector<uint32_t> dominator;
     dominator.fill(m_arena, numberReached + 1, notReached);
@@ -731,6 +748,27 @@ void MachineValidator::computeDominators()
             predecessors[nextFree[m_placeOf[edge.block()->index()]]++] = place;
     }
 
+    auto numberDominatorTree = [&] {
+        m_sizeOfSubtree.fill(m_arena, numberReached + 1, 1);
+        for (uint32_t place = numberReached; place; --place)
+            m_sizeOfSubtree[dominator[place]] += m_sizeOfSubtree[place];
+
+        m_preorder.fill(m_arena, numberReached + 1, 0);
+        ArenaVector<uint32_t> nextNumberBelow;
+        nextNumberBelow.fill(m_arena, numberReached + 1, 1);
+        for (uint32_t place = 1; place <= numberReached; ++place) {
+            uint32_t& next = nextNumberBelow[dominator[place]];
+            m_preorder[place] = next;
+            next += m_sizeOfSubtree[place];
+            nextNumberBelow[place] = m_preorder[place] + 1;
+        }
+    };
+
+    struct BackEdge {
+        uint32_t to;
+        uint32_t from;
+    };
+    ArenaVector<BackEdge> backEdges;
     bool changed = true;
     for (bool isFirstRound = true; changed; isFirstRound = false) {
         changed = false;
@@ -739,8 +777,10 @@ void MachineValidator::computeDominators()
             ++merge;
             for (uint32_t index = firstPredecessorOf[place + 1]; index-- > firstPredecessorOf[place];) {
                 uint32_t from = predecessors[index];
-                if (dominator[from] == notReached)
+                if (dominator[from] == notReached) {
+                    backEdges.append(m_arena, BackEdge { place, from });
                     continue;
+                }
                 next = next == notReached ? from : intersect(next, from);
             }
             if (next != dominator[place]) {
@@ -752,21 +792,17 @@ void MachineValidator::computeDominators()
             if (isFirstRound)
                 jumps.set(place, next);
         }
+        if (isFirstRound) {
+            numberDominatorTree();
+            bool isReducible = std::ranges::all_of(backEdges.span(), [&](const BackEdge& edge) {
+                return m_preorder[edge.from] - m_preorder[edge.to] < m_sizeOfSubtree[edge.to];
+            });
+            if (isReducible)
+                return;
+        }
     }
 
-    m_sizeOfSubtree.fill(m_arena, numberReached + 1, 1);
-    for (uint32_t place = numberReached; place; --place)
-        m_sizeOfSubtree[dominator[place]] += m_sizeOfSubtree[place];
-
-    m_preorder.fill(m_arena, numberReached + 1, 0);
-    ArenaVector<uint32_t> nextNumberBelow;
-    nextNumberBelow.fill(m_arena, numberReached + 1, 1);
-    for (uint32_t place = 1; place <= numberReached; ++place) {
-        uint32_t& next = nextNumberBelow[dominator[place]];
-        m_preorder[place] = next;
-        next += m_sizeOfSubtree[place];
-        nextNumberBelow[place] = m_preorder[place] + 1;
-    }
+    numberDominatorTree();
 }
 
 bool MachineValidator::dominates(const Block* dominator, const Block* block) const
@@ -780,6 +816,8 @@ bool MachineValidator::dominates(const Block* dominator, const Block* block) con
 
 bool MachineValidator::checkDominance()
 {
+    if (!findReachedBlocks())
+        return false;
     computeDominators();
 
     const Block* lastUserBlock = nullptr;
@@ -787,11 +825,9 @@ bool MachineValidator::checkDominance()
     for (uint32_t index = 0; index < m_proc.numberOfOperations(); ++index) {
         const Operation* user = m_proc.operationAt(index);
         const Block* block = user->owner();
-        if (!block || !isLeft(user))
+        if (!block)
             continue;
-        if (m_isBehindBlockPasses && countsChildrenAtFirstUse(user->opcode()) && !user->useCount())
-            continue;
-        bool isReached = m_placeOf[block->index()] != notReached;
+        bool blockIsReached = isReached(block);
         for (const Operation* child : user->children()) {
             const Block* home = child->owner();
             if (!home)
@@ -803,7 +839,7 @@ bool MachineValidator::checkDominance()
             }
             if (home == lastDominator && block == lastUserBlock)
                 continue;
-            if (isReached && !dominates(home, block))
+            if (blockIsReached && !dominates(home, block))
                 return fail(user);
             lastUserBlock = block;
             lastDominator = home;
@@ -827,11 +863,7 @@ bool validateBehindBlockPasses(Procedure& procedure)
 bool checkVectorsAcrossCalls(Procedure& procedure)
 {
     uint32_t numberOfBlocks = procedure.numberOfBlocks();
-    RegisterMask numberRegisters = 0;
-    for (unsigned index = 0; index <= Reg::maxIndex(); ++index) {
-        if (Reg reg = Reg::fromIndex(index); reg.isFPR())
-            numberRegisters |= maskOf(reg);
-    }
+    RegisterMask numberRegisters = maskOf(TargetRegisters::allFPRs());
     auto endsVectors = [&](const Operation* operation) {
         const PatchOperation* patch = operation->as<PatchOperation>();
         if (!patch || operation->opcode() == Check)

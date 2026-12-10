@@ -77,7 +77,7 @@ constexpr ASCIILiteral replaceableMapMethods[] = { "getOrInsert"_s, "getOrInsert
 constexpr ASCIILiteral replaceableIteratorMethods[] = { "chunks"_s, "windows"_s };
 constexpr ASCIILiteral replaceableUint8ArrayFunctions[] = { "fromBase64"_s, "fromHex"_s };
 constexpr ASCIILiteral replaceableUint8ArrayMethods[] = { "toBase64"_s, "toHex"_s };
-constexpr ASCIILiteral replaceablePromiseFunctions[] = { "try"_s };
+constexpr ASCIILiteral replaceablePromiseFunctions[] = { "allKeyed"_s, "allSettledKeyed"_s, "try"_s };
 constexpr ASCIILiteral replaceableNumberFunctions[] = { "parseFloat"_s, "parseInt"_s };
 constexpr ASCIILiteral replaceableMapFunctions[] = { "groupBy"_s };
 constexpr ASCIILiteral replaceableDateFunctions[] = { "now"_s, "parse"_s };
@@ -1005,7 +1005,8 @@ ASCIILiteral nameOfTest(void (*run)())
 void runInProcessWithSharedArrayBuffer(ASCIILiteral testName, std::span<const String> otherOptions)
 {
     ChildProcessLauncher launcher(String(programPath()), { });
-    Vector<String> arguments { String(nativeSubcommandName), String(singleProcessFlag), String(testName), "--alwaysUseSharedArrayBuffer=1"_s };
+    // Bun turns on useAwaitDictionary, and the option gives Promise the keyed combinators of replaceablePromiseFunctions.
+    Vector<String> arguments { String(nativeSubcommandName), String(singleProcessFlag), String(testName), "--alwaysUseSharedArrayBuffer=1"_s, "--useAwaitDictionary=1"_s };
     arguments.append(otherOptions);
     ChildProcessResult result = launcher.run(arguments.span());
     if (result.exitedWith(0))

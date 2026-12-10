@@ -74,6 +74,20 @@ void addLinkTaskTo(RealAssembler& assembler, Ref<SharedTask<void(Front&)>>&& tas
     });
 }
 
+#if ASSERT_ENABLED && JSC_COMPILES_FOR_THIS_CPU
+template<typename... Operands>
+bool targetTakesOperands(const Operands&... operands)
+{
+    [[maybe_unused]] auto extendsIndex = []<typename Operand>(const Operand& operand) {
+        if constexpr (std::is_same_v<Operand, JSC::MacroAssemblerOperands::BaseIndex>)
+            return operand.extend != JSC::MacroAssemblerOperands::Extend::None;
+        else
+            return false;
+    };
+    return isARM64() || !(extendsIndex(operands) || ...);
+}
+#endif
+
 } // anonymous namespace
 
 #define AOT_DEFAULT(...)
@@ -102,6 +116,7 @@ IGNORE_WARNINGS_BEGIN("unused-parameter")
 #define AOT_DEFINE_OPERATION(attributeOfFunction, attributeOfCall, cpus, Result, name, parameters, arguments) \
     attributeOfFunction auto TargetAssembler::name parameters -> Result \
     { \
+        ASSERT(targetTakesOperands arguments); \
         AOT_ON_##cpus( \
             AOT_HAND_ON_FROM_##cpus(OperationsOfOtherCPU::name arguments); attributeOfCall return as<RealAssembler>().name arguments, \
             AOT_HAND_ON_TO_OTHER_CPU(OperationsOfOtherCPU::name arguments)); \

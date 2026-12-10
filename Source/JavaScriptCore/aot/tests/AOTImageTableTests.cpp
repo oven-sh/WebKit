@@ -585,6 +585,8 @@ static void testRuntimeFactsNameWhatEmittedCodeTakes()
         "sizeof(StackStringBuilder)"_s,
         "OBJECT_OFFSETOF(StackStringBuilder, limit)"_s,
         "MutatorMarkStackLayout::offsetOfTop()"_s,
+        "MutatorMarkStackLayout::segmentCapacity"_s,
+        "Instance::offsetOfAcceptedKindsOfValues"_s,
         "OBJECT_OFFSETOF(ProgramSymbols, entries)"_s,
         "Yarr::MatchingContextHolder::offsetOfStackLimit()"_s,
     })

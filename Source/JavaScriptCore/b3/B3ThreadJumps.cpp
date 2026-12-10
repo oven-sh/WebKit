@@ -113,6 +113,8 @@ private:
         std::array<Vector<Step, 2>, 2> stepsAfterUndecidedTest;
         // On this path each of these loads gives what a load in front of the path has given.
         Vector<WordReadAgain, 2> wordsReadAgain;
+        // What holds behind one outcome of the undecided test need not hold behind the other.
+        std::array<Vector<WordReadAgain, 2>, 2> wordsReadAgainAfterUndecidedTest;
     };
 
     struct CopyCost {
@@ -451,9 +453,11 @@ private:
     void keepEarlierLoadsInVariables()
     {
         for (const Path& path : m_paths) {
-            for (const WordReadAgain& word : path.wordsReadAgain) {
-                if (m_cloner.contains(word.earlierLoad->owner))
-                    m_variableOfEarlierLoad.add(word.earlierLoad, nullptr);
+            for (auto* words : { &path.wordsReadAgain, &path.wordsReadAgainAfterUndecidedTest[0], &path.wordsReadAgainAfterUndecidedTest[1] }) {
+                for (const WordReadAgain& word : *words) {
+                    if (m_cloner.contains(word.earlierLoad->owner))
+                        m_variableOfEarlierLoad.add(word.earlierLoad, nullptr);
+                }
             }
         }
         if (m_variableOfEarlierLoad.isEmpty())
@@ -474,11 +478,9 @@ private:
         }
     }
 
-    Value* appendEarlierLoad(BasicBlock* block, const Path* path, Value* load)
+    Value* appendEarlierLoad(BasicBlock* block, std::span<const WordReadAgain> wordsReadAgain, Value* load)
     {
-        if (!path)
-            return nullptr;
-        for (const WordReadAgain& word : path->wordsReadAgain) {
+        for (const WordReadAgain& word : wordsReadAgain) {
             if (word.load != load)
                 continue;
             if (Variable* variable = m_variableOfEarlierLoad.get(word.earlierLoad))
@@ -499,7 +501,7 @@ private:
             for (Step step : path->steps) {
                 if (!m_cloner.contains(step.block) || step.block == block)
                     break;
-                appendTailCopy(block, step.block, step.outcome, path);
+                appendTailCopy(block, step.block, step.outcome, path->wordsReadAgain.span());
                 endsWithUndecidedTest = step.outcome == Outcome::Undecided;
             }
             if (!endsWithUndecidedTest)
@@ -515,7 +517,7 @@ private:
                 for (Step step : path->stepsAfterUndecidedTest[arm]) {
                     if (!m_cloner.contains(step.block))
                         break;
-                    appendTailCopy(edgeBlock, step.block, step.outcome, path);
+                    appendTailCopy(edgeBlock, step.block, step.outcome, path->wordsReadAgainAfterUndecidedTest[arm].span());
                 }
             }
         }
@@ -551,7 +553,7 @@ private:
         }
     }
 
-    void appendTailCopy(BasicBlock* block, BasicBlock* tail, Outcome outcome, const Path* path = nullptr)
+    void appendTailCopy(BasicBlock* block, BasicBlock* tail, Outcome outcome, std::span<const WordReadAgain> wordsReadAgain = { })
     {
         m_cloner.removeBlock(block);
         block->removeLast(m_proc);
@@ -569,7 +571,7 @@ private:
                 continue;
             if (value->opcode() == Phi)
                 continue;
-            if (Value* earlierLoad = appendEarlierLoad(block, path, value)) {
+            if (Value* earlierLoad = appendEarlierLoad(block, wordsReadAgain, value)) {
                 m_cloner.substituteOnOnePath(map, value, earlierLoad);
                 continue;
             }
@@ -740,6 +742,7 @@ private:
             return;
         countLeaves(stripped->value);
         PathLength length = pathLength();
+        size_t numberOfWordsReadAgain = m_wordsReadAgain.size();
         for (unsigned arm = 0; arm < 2; ++arm) {
             DominatingConditions::Chain armChain = m_conditions->extend(chain, { stripped->value, arm ? !stripped->isNonZero : stripped->isNonZero });
             auto& steps = path.stepsAfterUndecidedTest[arm];
@@ -748,6 +751,8 @@ private:
             followDecidedTests(predecessor, undecided->successorBlock(arm), armChain, armCost, steps, stepsToLastTest);
             steps.shrink(stepsToLastTest);
             shrinkPath(length);
+            path.wordsReadAgainAfterUndecidedTest[arm] = m_wordsReadAgain;
+            m_wordsReadAgain.shrink(numberOfWordsReadAgain);
         }
     }
 

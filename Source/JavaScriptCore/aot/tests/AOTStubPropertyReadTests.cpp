@@ -2174,7 +2174,7 @@ static void testInstanceOfRemembersOrdinaryConstructors()
     constructor.setHeader(PropertyReads::structureID, JSFunctionType);
     constructor.at<uint8_t>(JSCell::typeInfoFlagsOffset()) = ImplementsDefaultHasInstance;
 
-    auto forgetPlaces = [&] { zeroSpan(std::span { words.headersOfPrototypeSlotsOfOrdinaryConstructors }); };
+    auto forgetPlaces = [&] { zeroSpan(instance.headersOfPrototypeSlotsOfOrdinaryConstructors()); };
     auto fileMethodIn = [&](FakeHolder& holder) {
         reads.fileBesideOthers(Slot::createInStorage(id, Slot::Kind::Value, Slot::dependsOnChain, cellAt(holder.address()), FakeHolder::inlineOffset), words.hasInstanceUID);
     };
@@ -2222,7 +2222,7 @@ static void testInstanceOfRemembersOrdinaryConstructors()
     }
 
     {
-        std::array<PrototypeChainFilter, PrototypeChainFilter::numberOfFilters> filters { };
+        std::span filters = instance.prototypeChainFilters();
         struct {
             FakeObject<sizeof(Structure)> ofValues;
             FakeObject<sizeof(Structure)> ofPrototypes;
@@ -2231,6 +2231,7 @@ static void testInstanceOfRemembersOrdinaryConstructors()
         } structures;
         FakeObject<16> end;
         FakeObject<64> polyProto;
+        FakeObject<32> roomForObjectHalfAnAtomUp;
         std::array<FakeObject<16>, 16> others;
         uint64_t base = std::exchange(instance.prefix().structureIDBase, structures.ofValues.address() - structureIDOfValues);
         auto idOf = [&](auto& structure) { return static_cast<uint32_t>(structure.address() - instance.prefix().structureIDBase); };
@@ -2252,25 +2253,48 @@ static void testInstanceOfRemembersOrdinaryConstructors()
             AOT_TEST_CHECK(!run.calledOperation);
             return run.result;
         };
-        uint64_t& header = words.headersOfPrototypeSlotsOfOrdinaryConstructors[PlaceOfOrdinaryConstructor::indexFor(PropertyReads::structureID)];
-        auto asksFilter = [&] { return static_cast<uint32_t>(header) == (PropertyReads::structureID ^ PlaceOfOrdinaryConstructor::asksFilter); };
+        uint64_t& header = instance.headersOfPrototypeSlotsOfOrdinaryConstructors()[PlaceOfOrdinaryConstructor::indexFor(PropertyReads::structureID)];
+        auto walksChainFirst = [&] { return static_cast<uint32_t>(header) == (PropertyReads::structureID | PlaceOfOrdinaryConstructor::walksChainFirst); };
+        auto asksFilter = [&] { return static_cast<uint32_t>(header) == PropertyReads::structureID; };
         auto numberOfFilters = [&] { return std::ranges::count_if(filters, [](const PrototypeChainFilter& filter) { return filter.structureID; }); };
+        auto unitsOf = [](uint64_t object) { return static_cast<uint32_t>(object >> PrototypeChainFilter::unitOfObjectLog2); };
         auto bitOf = [](uint64_t object) { return static_cast<uint32_t>(object) * HashedSlot::structureMultiplier >> (32 - PrototypeChainFilter::numberOfBitsLog2); };
 
         forgetPlaces();
         reads.clear();
         fileMethodIn(functionPrototype);
         reads.fileBesideOthers(Slot::createInStorage(id, Slot::Kind::Value, Slot::isOwn, nullptr, FakeHolder::inlineOffset), words.prototypeUID);
-        AOT_TEST_CHECK(askBelow(value.address(), otherPrototypeObject.address()) == 1 && askBelow(value.address(), end.address()) == 1 && !asksFilter());
+        AOT_TEST_CHECK(askBelow(value.address(), otherPrototypeObject.address()) == 1 && askBelow(value.address(), end.address()) == 1 && walksChainFirst());
         AOT_TEST_CHECK(!askBelow(value.address(), others[0].address()) && asksFilter());
+        AOT_TEST_CHECK(!numberOfFilters() && !words.prototypeChainFiltersMayBeFilled);
         reads.clear();
-        AOT_TEST_CHECK(askBelow(value.address(), end.address()) == 1 && !askBelow(value.address(), others[0].address()) && !words.prototypeChainFiltersMayBeFilled);
-
-        words.prototypeChainFilters = filters.data();
         AOT_TEST_CHECK(askBelow(value.address(), end.address()) == 1 && numberOfFilters() == 1 && words.prototypeChainFiltersMayBeFilled);
-        uint64_t objects = std::ranges::find_if(filters, [](const PrototypeChainFilter& filter) { return filter.structureID; })->objects;
+        PrototypeChainFilter& filter = *std::ranges::find_if(filters, [](const PrototypeChainFilter& filter) { return filter.structureID; });
+        const uint64_t objects = filter.objects;
+        AOT_TEST_CHECK(filter.structureID == structureIDOfValues && !filter.objectLookedFor);
         AOT_TEST_CHECK(objects == (1ull << bitOf(end.address()) | 1ull << bitOf(otherPrototypeObject.address())));
-        AOT_TEST_CHECK(askBelow(value.address(), otherPrototypeObject.address()) == 1);
+        for (uint64_t object : { otherPrototypeObject.address(), otherPrototypeObject.address(), end.address(), end.address() })
+            AOT_TEST_CHECK(askBelow(value.address(), object) == 1 && filter.objectLookedFor == unitsOf(object));
+
+        constexpr uint64_t everyObject = std::numeric_limits<uint64_t>::max();
+        filter.objects = everyObject;
+        for (unsigned i = 0; i < 2; ++i)
+            AOT_TEST_CHECK(!askBelow(value.address(), others[0].address()) && filter.objectLookedFor == (unitsOf(others[0].address()) | PrototypeChainFilter::objectIsNotOnChain));
+        setPrototypeIn(structures.ofValues, others[0].address());
+        AOT_TEST_CHECK(!askBelow(value.address(), others[0].address()));
+        words.forgetPrototypeChainFilters();
+        AOT_TEST_CHECK(!numberOfFilters() && askBelow(value.address(), others[0].address()) == 1);
+        setPrototypeIn(structures.ofValues, otherPrototypeObject.address());
+        words.forgetPrototypeChainFilters();
+
+        constexpr ptrdiff_t halfAnAtom = ptrdiff_t { 1 } << PrototypeChainFilter::unitOfObjectLog2;
+        roomForObjectHalfAnAtomUp.at<uint32_t>(halfAnAtom + JSCell::structureIDOffset()) = idOf(structures.ofEnd);
+        roomForObjectHalfAnAtomUp.at<uint8_t>(halfAnAtom + JSCell::typeInfoTypeOffset()) = FinalObjectType;
+        AOT_TEST_CHECK(askBelow(value.address(), end.address()) == 1 && numberOfFilters() == 1);
+        filter.objects = everyObject;
+        AOT_TEST_CHECK(!askBelow(value.address(), roomForObjectHalfAnAtomUp.address() + halfAnAtom) && !filter.objectLookedFor);
+        words.forgetPrototypeChainFilters();
+
         for (auto& other : others) {
             AOT_TEST_CHECK(!askBelow(value.address(), other.address()));
             if (objects >> bitOf(other.address()) & 1)
@@ -2295,8 +2319,7 @@ static void testInstanceOfRemembersOrdinaryConstructors()
         runner.countCallsOf(Entry::operationAOTDefaultHasInstance);
         AOT_TEST_CHECK(trapped.numberOfRecordedCalls == 1 && withoutPrototypeObject.numberOfRecordedCalls == 1 && !numberOfFilters() && asksFilter());
 
-        words.prototypeChainFilters = nullptr;
-        words.prototypeChainFiltersMayBeFilled = 0;
+        words.forgetPrototypeChainFilters();
         instance.prefix().structureIDBase = base;
         otherPrototypeObject.setHeader(0, FinalObjectType);
         constructor.property(FakeHolder::inlineOffset) = prototypeObject.address();

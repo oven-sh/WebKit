@@ -1376,7 +1376,7 @@ std::optional<bool> UsesOfPassedGenerator::findReturnedTruth() const
     std::optional<bool> returned;
     for (size_t number : m_isReached) {
         BodyTerminator end = m_body->terminator(BlockID(static_cast<uint32_t>(number)));
-        if (end.kind() != TerminatorKind::Return)
+        if (end.kind() != TerminatorKind::Return && end.kind() != TerminatorKind::ReturnCall)
             continue;
         std::optional<bool> truth = end.operand(0) ? truthOf(end.operand(0)) : std::nullopt;
         if (!truth || (returned && *returned != *truth))

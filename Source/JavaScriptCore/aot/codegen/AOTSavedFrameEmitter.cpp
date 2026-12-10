@@ -381,7 +381,7 @@ static constexpr ptrdiff_t offsetOfWordInHeapFrame(uint32_t index)
 
 struct InstructionOfLeafStep {
     enum class Kind : uint8_t {
-        LoadDouble, LoadInt64, LoadInt32, LoadBoxedInt32, LoadBoxedNumber, StoreDouble, StoreInt64, StoreInt32, Double, Int64,
+        LoadDouble, LoadDoubleUnlessNaN, LoadInt64, LoadInt32, LoadBoxedInt32, LoadBoxedNumber, StoreDouble, StoreInt64, StoreInt32, Double, Int64,
         MoveDouble, MoveInt64, AddDouble, SubDouble, MulDouble, DivDouble, AddInt64, SubInt64, AddInt64ToDouble, SubInt64ToDouble,
         Int64ToDouble, DoubleToInt64, Int32ToInt64, BranchDouble, BranchInt64, Jump, Label, GiveWay, BoxDouble, BoxInt64, Return,
         LoadNumber, LoadSentNumber, AddNumbers, SubNumbers, MulNumbers, ReturnNumber
@@ -508,6 +508,10 @@ static void emitLeafStep(CCallHelpers& jit, StubCalls& stubCalls, const LeafStep
     for (const InstructionOfLeafStep& instruction : step.instructions) {
         switch (instruction.kind) {
         case Kind::LoadDouble: jit.loadDouble(frameWord(instruction), leafFPR(instruction.result)); break;
+        case Kind::LoadDoubleUnlessNaN:
+            jit.loadDouble(frameWord(instruction), leafFPR(instruction.result));
+            givesWay.append(jit.branchDouble(MacroAssembler::DoubleNotEqualOrUnordered, leafFPR(instruction.result), leafFPR(instruction.result)));
+            break;
         case Kind::LoadInt64: jit.load64(frameWord(instruction), leafGPRs[instruction.result]); break;
         case Kind::LoadInt32:
             jit.load32(frameWord(instruction), leafGPRs[instruction.result]);
@@ -959,7 +963,7 @@ private:
             m_fails = true;
             return place;
         }
-        Kind kind = isDouble ? Kind::LoadDouble : representation == Representation::Int64 ? Kind::LoadInt64 : Kind::LoadInt32;
+        Kind kind = isDouble ? (m_emitter.generator().mayComeToHoldAnyNaN(id) ? Kind::LoadDoubleUnlessNaN : Kind::LoadDouble) : representation == Representation::Int64 ? Kind::LoadInt64 : Kind::LoadInt32;
         m_loads.append({ .kind = kind, .result = place.number, .bits = offsetOfWordInHeapFrame(m_emitter.m_wordsOfKeptValues[id.index()] - 1) });
         return place;
     }

@@ -1537,6 +1537,17 @@ static ALWAYS_INLINE uint64_t upconvertEightBytesAndLoad(const Latin1Character* 
 
 static constexpr size_t narrowStride = sizeof(uint64_t);
 
+#if ENABLE(AOT)
+static ALWAYS_INLINE void upconvertEightBytes(const Latin1Character* source, char16_t* destination)
+{
+#if JSON_STRING_COPY_HAS_SIMD
+    simde_vst1q_u16(std::bit_cast<uint16_t*>(destination), simde_vmovl_u8(simde_vld1_u8(std::bit_cast<const uint8_t*>(source))));
+#else
+    upconvertEightBytesAndLoad(source, destination);
+#endif
+}
+#endif
+
 template<typename CharType, bool useShortCopyTier = false>
 static ALWAYS_INLINE bool stringCopySameType(std::span<const CharType> span, CharType* cursor)
 {
@@ -3394,7 +3405,19 @@ ALWAYS_INLINE bool FastStringifier<CharType, bufferMode>::writeListedFields(Curs
     constexpr bool writesLatin1 = std::same_as<CharType, Latin1Character>;
     constexpr size_t blockSize = AOT::FieldAsProperty::jsonKeyBlockSize;
 
+    // Of the newline and the indent before the first member. What follows them copies them.
+    std::optional<size_t> positionOfIndent;
     auto appendNewLineAndIndent = [&]() ALWAYS_INLINE_LAMBDA {
+        const size_t position = cursor.next - buffer();
+        if (positionOfIndent) [[likely]] {
+            const unsigned size = newLineAndIndentSize();
+            // It still stands there if the first member is written again.
+            if (position != *positionOfIndent) [[likely]]
+                copyEarlierText(buffer(), static_cast<unsigned>(position), static_cast<unsigned>(*positionOfIndent), size);
+            cursor.next += size;
+            return;
+        }
+        positionOfIndent = position;
         *cursor.next++ = '\n';
         for (unsigned level = 0; level < m_depth; ++level) {
             // All of the gap's array is copied, and the next copy starts where the gap ends.
@@ -3407,7 +3430,7 @@ ALWAYS_INLINE bool FastStringifier<CharType, bufferMode>::writeListedFields(Curs
         return false;
     if constexpr (hasGap == HasGap::Yes) {
         // A newline and the indent before each member, a space after its colon, and a newline before the closing brace.
-        size_t size = reservation + (fields.size() + 1) * static_cast<size_t>(newLineAndIndentSize() + 1) + maxGapLength;
+        size_t size = reservation + (fields.size() + 1) * static_cast<size_t>(newLineAndIndentSize() + 1) + std::max<size_t>(maxGapLength, earlierTextCopyGranularity<CharType>);
         if (size > std::numeric_limits<unsigned>::max()) [[unlikely]] {
             recordBufferFull();
             return false;
@@ -3455,7 +3478,7 @@ ALWAYS_INLINE bool FastStringifier<CharType, bufferMode>::writeListedFields(Curs
             } else {
                 static_assert(narrowStride <= blockSize);
                 for (size_t offset = 0; offset < key.size(); offset += narrowStride)
-                    upconvertEightBytesAndLoad(key.data() + offset, cursor.next + offset);
+                    upconvertEightBytes(key.data() + offset, cursor.next + offset);
             }
             cursor.next += key.size();
             if constexpr (hasGap == HasGap::Yes)
@@ -3489,23 +3512,31 @@ ALWAYS_INLINE bool FastStringifier<CharType, bufferMode>::writeListedFields(Curs
             JSCell& cell = *value.asCell();
             JSType type = cell.type();
             if (type == StringType) {
-                if constexpr (writesLatin1) {
-                    // A rope is left to the generic path.
-                    const StringImpl* string = asString(&cell)->tryGetValueImpl();
-                    if (string && string->is8Bit()) [[likely]] {
-                        appendKey();
-                        size_t length = string->length();
-                        if (!reserve(cursor, 1 + length + 1 + reservation)) [[unlikely]]
-                            return false;
-                        *cursor.next = '"';
-                        if (!stringCopySameType<CharType, true>(string->span8(), cursor.next + 1)) [[likely]] {
-                            cursor.next[1 + length] = '"';
-                            cursor.next += 1 + length + 1;
-                            continue;
-                        }
-                        cursor.next = buffer() + positionOfMember;
-                        key = field.jsonKey;
+                // A rope is left to the generic path.
+                const StringImpl* string = asString(&cell)->tryGetValueImpl();
+                if (string && (!writesLatin1 || string->is8Bit())) [[likely]] {
+                    appendKey();
+                    size_t length = string->length();
+                    if (!reserve(cursor, 1 + length + 1 + reservation)) [[unlikely]]
+                        return false;
+                    *cursor.next = '"';
+                    bool needsEscapes;
+                    if constexpr (writesLatin1)
+                        needsEscapes = stringCopySameType<CharType, true>(string->span8(), cursor.next + 1);
+                    else if (string->is8Bit())
+                        needsEscapes = stringCopyUpconvert(string->span8(), cursor.next + 1);
+                    else {
+                        if (!m_hasSeenWideString)
+                            m_hasSeenWideString = !WTF::charactersAreAllLatin1(string->span16());
+                        needsEscapes = stringCopySameType<CharType>(string->span16(), cursor.next + 1);
                     }
+                    if (!needsEscapes) [[likely]] {
+                        cursor.next[1 + length] = '"';
+                        cursor.next += 1 + length + 1;
+                        continue;
+                    }
+                    cursor.next = buffer() + positionOfMember;
+                    key = field.jsonKey;
                 }
             } else if (type == SymbolType)
                 continue;
@@ -3546,19 +3577,28 @@ ALWAYS_INLINE bool FastStringifier<CharType, bufferMode>::writeListedFields(Curs
                     }
                 }
             }
-        } else if constexpr (writesLatin1) {
+        } else {
             appendKey();
-            if (value.isInt32())
-                cursor.next = AOT::appendJSONInteger(cursor.next, value.asInt32());
-            else if (value.isTrue())
-                cursor.next = AOT::appendJSONLiteral(cursor.next, "true"_s);
-            else if (value.isFalse())
-                cursor.next = AOT::appendJSONLiteral(cursor.next, "false"_s);
-            else if (value.isNull())
-                cursor.next = AOT::appendJSONLiteral(cursor.next, "null"_s);
-            else {
+            auto writeShortValue = [&](Latin1Character* next) ALWAYS_INLINE_LAMBDA {
+                if (value.isInt32())
+                    return AOT::appendJSONInteger(next, value.asInt32());
+                if (value.isTrue())
+                    return AOT::appendJSONLiteral(next, "true"_s);
+                if (value.isFalse())
+                    return AOT::appendJSONLiteral(next, "false"_s);
+                if (value.isNull())
+                    return AOT::appendJSONLiteral(next, "null"_s);
                 ASSERT(value.isDouble());
-                cursor.next = AOT::appendJSONNumber(cursor.next, value.asDouble());
+                return AOT::appendJSONNumber(next, value.asDouble());
+            };
+            if constexpr (writesLatin1)
+                cursor.next = writeShortValue(cursor.next);
+            else {
+                std::array<Latin1Character, AOT::jsonNumberBytes + AOT::jsonIntegerBytes + narrowStride> text;
+                size_t length = writeShortValue(text.data()) - text.data();
+                for (size_t offset = 0; offset < length; offset += narrowStride)
+                    upconvertEightBytes(text.data() + offset, cursor.next + offset);
+                cursor.next += length;
             }
             continue;
         }

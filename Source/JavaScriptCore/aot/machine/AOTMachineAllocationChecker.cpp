@@ -179,6 +179,7 @@ private:
 
     ArenaVector<Head> m_heads;
     ArenaVector<ValueID> m_state;
+    RegisterMask m_occupiedRegisters { 0 };
     ArenaVector<ValueID> m_onEdge;
     BitSpan m_isTouched;
     ArenaVector<Place> m_touched;
@@ -260,6 +261,8 @@ void AllocationChecker::numberValues()
     for (uint32_t index = 0; index < numberOfOperations; ++index) {
         const Operation* operation = m_proc.operationAt(index);
         Type type = operation->type();
+        if (type == Void && operation->opcode() != Patch)
+            continue;
         Position definition = definitionOf(operation);
         m_values[index + 1].definition = definition;
         const Operation* base = operation->opcode() == Add && operation->hasNoPosition() ? operation->child(0) : operation;
@@ -369,6 +372,11 @@ void AllocationChecker::set(Place place, ValueID value)
         return;
     }
     m_state[place] = value;
+    if (place < numberOfRegisters) {
+        RegisterMask bit = RegisterMask { 1 } << place;
+        m_occupiedRegisters = value ? m_occupiedRegisters | bit : m_occupiedRegisters & ~bit;
+        return;
+    }
     if (!value || m_isTouched.get(place))
         return;
     m_isTouched.set(place);
@@ -576,15 +584,16 @@ void AllocationChecker::forEachMappedSpill(const SpillMap* map, unsigned level, 
 
 void AllocationChecker::killRegisters(RegisterMask mask)
 {
-    forEachRegister(mask, [&](Reg reg) {
+    forEachRegister(mask & m_occupiedRegisters, [&](Reg reg) {
         m_state[reg.index()] = nothing;
     });
+    m_occupiedRegisters &= ~mask;
 }
 
 void AllocationChecker::killSecondScratchGPR()
 {
     if (secondScratchGPR != InvalidGPRReg)
-        m_state[Reg(secondScratchGPR).index()] = nothing;
+        killRegisters(maskOf(Reg(secondScratchGPR)));
 }
 
 void AllocationChecker::killOutgoingWords()
@@ -620,6 +629,7 @@ bool AllocationChecker::forgetWhatSuspensionLoses(const PatchOperation* suspensi
 
 void AllocationChecker::clearState()
 {
+    killRegisters(~RegisterMask { 0 });
     for (Place place : m_touched) {
         m_state[place] = nothing;
         m_isTouched.clear(place);
@@ -1311,29 +1321,36 @@ void AllocationChecker::flowAlong(Block* from, unsigned successorIndex)
     if (exitsFramedPart)
         killed |= m_file.calleeSaved;
 
-    for (Place place : m_touched) {
-        ValueID value = m_state[place];
-        if (!value)
-            continue;
+    auto isAvailableOnEdge = [&](ValueID value) {
         Position definition = m_values[value & ~isPointerOfReference].definition;
-        if (definition >= head || definition == definitionOfLostResults)
-            continue;
-        if (exitsFramedPart && place >= numberOfRegisters)
-            continue;
-        if (place < numberOfRegisters) {
-            if (killed >> place & 1)
-                continue;
-        } else if (target->isLandingPad())
-            continue;
-        m_onEdge[place] = value;
+        return definition < head && definition != definitionOfLostResults;
+    };
+    RegisterMask occupiedOnEdge = 0;
+    forEachRegister(m_occupiedRegisters & ~killed, [&](Reg reg) {
+        ValueID value = m_state[reg.index()];
+        if (!isAvailableOnEdge(value))
+            return;
+        m_onEdge[reg.index()] = value;
+        occupiedOnEdge |= maskOf(reg);
+    });
+    if (!exitsFramedPart && !target->isLandingPad()) {
+        for (Place place : m_touched) {
+            if (ValueID value = m_state[place]; value && isAvailableOnEdge(value))
+                m_onEdge[place] = value;
+        }
     }
+    auto setRegisterOnEdge = [&](Place place, ValueID value) {
+        RegisterMask bit = RegisterMask { 1 } << place;
+        m_onEdge[place] = value;
+        occupiedOnEdge = value ? occupiedOnEdge | bit : occupiedOnEdge & ~bit;
+    };
     commitChangedSpills();
     const SpillMap* incomingSpillMap = exitsFramedPart ? nullptr : filterSpillMap({ head, definitionOfLostResults }, m_spillMap, m_spillMapHeight, 0);
 
     if (from->last()->opcode() == Branch && m_liveness.usesOverflowFlag(from->last())) {
         const Operation* operandTakenBack = m_allocation.step(m_allocation.stepsOf(from).terminator).other;
         if (operandTakenBack && successorIndex != overflowCheckedSumOf(m_liveness, from->last()).passingSuccessor)
-            m_onEdge[m_flagSettingStep->destination.reg().index()] = idOf(operandTakenBack);
+            setRegisterOnEdge(m_flagSettingStep->destination.reg().index(), idOf(operandTakenBack));
     }
     RegisterMask widenedOnEdge = 0;
     forEachRegister(m_markedRegisters, [&](Reg reg) {
@@ -1357,7 +1374,7 @@ void AllocationChecker::flowAlong(Block* from, unsigned successorIndex)
         Place place = binding.reg.index();
         ValueID incoming = m_incoming[binding.value->index()];
         if (incoming && m_state[place] == incoming && !(killed >> place & 1))
-            m_onEdge[place] = idOf(binding.value);
+            setRegisterOnEdge(place, idOf(binding.value));
     }
     for (Operation* phi : target->phis()) {
         SpillIndex spill = m_allocation.spillOf(phi);
@@ -1374,11 +1391,14 @@ void AllocationChecker::flowAlong(Block* from, unsigned successorIndex)
     Head& headOfTarget = m_heads[target->index()];
     bool hasChanged = false;
     if (!headOfTarget.isSet) {
-        size_t count = 0;
+        size_t count = std::popcount(occupiedOnEdge);
         for (Place place : m_touched)
             count += !!m_onEdge[place];
         headOfTarget.entries = m_arena.createSpan<Entry>(count);
         size_t next = 0;
+        forEachRegister(occupiedOnEdge, [&](Reg reg) {
+            headOfTarget.entries[next++] = { reg.index(), m_onEdge[reg.index()] };
+        });
         for (Place place : m_touched) {
             if (m_onEdge[place])
                 headOfTarget.entries[next++] = { place, m_onEdge[place] };
@@ -1399,6 +1419,9 @@ void AllocationChecker::flowAlong(Block* from, unsigned successorIndex)
         headOfTarget.entries = headOfTarget.entries.first(kept);
         headOfTarget.spills = mergedSpillMap;
     }
+    forEachRegister(occupiedOnEdge, [&](Reg reg) {
+        m_onEdge[reg.index()] = nothing;
+    });
     for (Place place : m_touched)
         m_onEdge[place] = nothing;
 

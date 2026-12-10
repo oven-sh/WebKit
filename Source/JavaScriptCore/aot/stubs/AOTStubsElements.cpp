@@ -1170,7 +1170,7 @@ void generateStoreElementOfCompiledObject(StubAssembler& jit)
     slow.append(jit.branch64(CCallHelpers::NotEqual, Address(transition, OBJECT_OFFSETOF(PrototypeTransition, prototype)), scratch));
     slow.append(jit.branch32(CCallHelpers::NotEqual, Address(transition, OBJECT_OFFSETOF(PrototypeTransition, before)), structureID));
     slow.append(branchIfBarrierIsNeeded(jit, base, scratch));
-    slow.append(jit.branch32(CCallHelpers::Equal, scratch, TrustedImm32(frameCellState)));
+    slow.append(branchIfOwnerIsInFrame(jit, scratch));
 
     jit.add32(TrustedImm32(1), index, sizeStep);
     jit.urshift32(sizeStep, TrustedImm32(1), scratch);

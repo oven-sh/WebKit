@@ -124,7 +124,16 @@ void generateStepAsyncGenerator(StubAssembler& jit)
     jit.load32(fieldOf(iterator, AsyncGeneratorField::State), word);
     Jump isSuspendedAtStart = jit.branchTest32(CCallHelpers::Zero, word);
     stepsInEngine.append(jit.branch32(CCallHelpers::NotEqual, word, TrustedImm32(suspendedAtYield)));
-    isSuspendedAtStart.link(&jit);
+    Label entersBody = jit.label();
+    jit.addOutOfLinePart([isSuspendedAtStart, entersBody, consumer, word](StubAssembler& jit) {
+        isSuspendedAtStart.link(&jit);
+        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)), word);
+        jit.loadPtr(Address(word, VM::topEntryFrameOffset()), word);
+        jit.subPtr(fp, word);
+        jit.branch64(CCallHelpers::BelowOrEqual, word, TrustedImm32(maxBytesOfAwaitingFrames)).linkTo(entersBody, &jit);
+        jit.and32(TrustedImm32(~bodyMayContinue), consumer);
+        jit.jump().linkTo(entersBody, &jit);
+    });
     stepsInEngine.append(jit.branch32(CCallHelpers::NotEqual, fieldOf(iterator, AsyncGeneratorField::ResumeMode), TrustedImm32(static_cast<int32_t>(ResumeModeOfRequest::Empty))));
     jit.load64(fieldOf(iterator, AsyncGeneratorField::Frame), saved);
     stepsInEngine.append(jit.branchIfNotCell(saved));

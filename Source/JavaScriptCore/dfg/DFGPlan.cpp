@@ -141,6 +141,7 @@ Plan::Plan(CodeBlock* passedCodeBlock, CodeBlock* profiledDFGCodeBlock,
         , m_inlineCallFrames(adoptRef(new InlineCallFrameSet()))
         , m_identifiers(m_codeBlock)
         , m_transitions(m_codeBlock)
+        , m_heapReaderScope(std::in_place, m_vm->heap)
 {
     RELEASE_ASSERT(m_codeBlock->alternative()->jitCode());
     m_inlineCallFrames->disableThreadingChecks();
@@ -164,12 +165,14 @@ void Plan::reconcileWeakReferencesAtGCEnd()
 
 void Plan::notifyReady()
 {
+    m_heapReaderScope.reset();
     Base::notifyReady();
     m_callback->compilationDidBecomeReadyAsynchronously(m_codeBlock, m_profiledDFGCodeBlock);
 }
 
 void Plan::cancel()
 {
+    m_heapReaderScope.reset();
     Base::cancel();
     m_profiledDFGCodeBlock = nullptr;
     m_mustHandleValues.clear();
@@ -476,6 +479,9 @@ Plan::CompilationPath Plan::compileInThreadImpl()
         dfg.nextPhase();
         FTL::State state(dfg);
         FTL::lowerDFGToB3(state);
+
+        // Nothing after lowering loads properties or variables.
+        m_heapReaderScope.reset();
 
         if (computeCompileTimes()) [[unlikely]]
             m_timeBeforeFTL = MonotonicTime::now();

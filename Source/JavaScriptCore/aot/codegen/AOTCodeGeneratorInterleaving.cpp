@@ -74,6 +74,7 @@ private:
     std::optional<size_t> streamReadBeforeRow(ValueID) const;
     bool findStreams();
     bool findStream(ValueID access, ValueID list, ValueID storage, ValueID position, bool isStore);
+    bool liesOnEveryPath(BlockID) const;
     bool carriesChain() const;
     bool onlyIndexesElements(ValueID parameter) const;
     std::optional<RowIndex> rowIndexOf(ValueID, unsigned depth = 0) const;
@@ -270,6 +271,19 @@ bool InterleavingFinder::findStream(ValueID access, ValueID list, ValueID storag
     return true;
 }
 
+bool InterleavingFinder::liesOnEveryPath(BlockID block) const
+{
+    size_t place = m_loop.turn.find(block);
+    bool isPassedBy = false;
+    for (size_t earlier = 0; earlier < place; ++earlier) {
+        m_code.forEachEdgeOf(m_loop.turn[earlier], [&](EdgeID, const Edge& edge) {
+            size_t target = m_loop.turn.find(edge.to);
+            isPassedBy |= target != notFound && target > place;
+        });
+    }
+    return !isPassedBy;
+}
+
 bool InterleavingFinder::findStreams()
 {
     for (BlockID block : m_loop.turn) {
@@ -282,7 +296,7 @@ bool InterleavingFinder::findStreams()
                     return false;
                 break;
             case Opcode::PutDoubleIndex:
-                if (m_found.store || !findStream(value, operation.arrayOperand(), operation.storageOperand(), operation.positionOperand(), true))
+                if (m_found.store || !liesOnEveryPath(block) || !findStream(value, operation.arrayOperand(), operation.storageOperand(), operation.positionOperand(), true))
                     return false;
                 m_found.store = value;
                 break;
@@ -308,18 +322,33 @@ bool InterleavingFinder::onlyIndexesElements(ValueID parameter) const
             });
             if (!readsIndex)
                 continue;
-            if (steps.contains(operation.opcode)) {
+            if (steps.contains(operation.opcode) || m_loop.relationsOfCounterBelowBound.contains(value)) {
                 indexes.append(value);
                 continue;
             }
+            if (operation.opcode == Opcode::PutDoubleIndex && indexes.contains(operation.valueOperand()))
+                return false;
             if (m_loop.accessesUnderCounterBelowBound.contains(value) || operation.opcode == Opcode::PutDoubleIndex)
                 continue;
             if (operation.opcode == Opcode::GetArrayElement && (operation.isPresent() || operation.isInBounds()))
                 continue;
-            if (m_loop.relationsOfCounterBelowBound.contains(value))
-                continue;
             return false;
         }
+        const Terminator& end = m_code.at(block).terminator;
+        if (end.kind == TerminatorKind::Switch && indexes.contains(end.subjectOperand()))
+            return false;
+        if (end.kind == TerminatorKind::Branch && indexes.contains(end.conditionOperand()) && !m_loop.relationsOfCounterBelowBound.contains(end.conditionOperand()))
+            return false;
+        bool isHandedOn = false;
+        m_code.forEachEdgeOf(block, [&](EdgeID, const Edge& edge) {
+            if (edge.to != m_head && !m_loop.turn.contains(edge.to))
+                return;
+            std::span<const ValueID> takers = m_code.at(edge.to).parameters();
+            for (size_t index = 0; index < edge.arguments().size(); ++index)
+                isHandedOn |= takers[index] != parameter && (edge.to != m_head || m_generator.m_values[takers[index].index()]) && indexes.contains(edge.arguments()[index]);
+        });
+        if (isHandedOn)
+            return false;
     }
     return true;
 }
@@ -818,6 +847,8 @@ void CodeGenerator::layOutInterleaved(const CountedLoop& loop, Interleaving& nes
         for (ValueID parameter : code().at(block).parameters())
             phisOfWrittenTurn.append({ parameter, m_values[parameter.index()] });
     }
+    if (m_followsNumbersOutOfBytes)
+        m_blocksBegun.quickSet(head.index());
     m_headOfTurnsLaidOut = head;
     m_turnLaidOut = turn;
     m_valuesLeftOutOfTurnsLaidOut.append(loop.poll);
@@ -1491,6 +1522,8 @@ void CodeGenerator::distributeLoop(const LoopDistribution& loop)
     Vector<LBasicBlock, 4> blocksOfWrittenTurn;
     for (BlockID block : loop.turn)
         blocksOfWrittenTurn.append(m_blocks[block.index()]);
+    if (m_followsNumbersOutOfBytes)
+        m_blocksBegun.quickSet(head.index());
 
     m_out.appendTo(blockFor(head));
     m_out.setOrigin(Machine::Origin());

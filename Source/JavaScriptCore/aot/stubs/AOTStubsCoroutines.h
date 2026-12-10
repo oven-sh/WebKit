@@ -134,6 +134,7 @@ void emitMoveRegistersSavedInFrame(StubAssembler&, GPRReg word, unsigned shift, 
 void emitSiteContinuationNote(StubAssembler&);
 
 void emitBranchUnlessHolds(StubAssembler&, const AwaitCondition&, const AwaitRegisters&, JumpList& doesNotHold);
+inline constexpr int32_t maxBytesOfAwaitingFrames = 128 * KB;
 void emitBranchUnlessFrameMayContinue(StubAssembler&, const AwaitRegisters&, JumpList& mustSuspend);
 struct AwaitedResultRegisters { GPRReg returnAddress, awaitStub, scratch; };
 void emitBranchUnlessResultIsAwaited(StubAssembler&, Address returnAddress, const AwaitedResultRegisters&, JumpList& otherwise);

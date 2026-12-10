@@ -14,6 +14,46 @@ const compilerDirectories = [
   "stubs",
   "walk",
 ];
+// How many lines of a source are rightly about the process that runs them. No limit for what only the run time has.
+const linesAboutThisProcess = new Map([
+  ["builtins/AOTBuiltinArrayOperations.cpp", Infinity],
+  ["builtins/AOTBuiltinTable.cpp", 1],
+  ["builtins/AOTBuiltinTable.h", 6],
+  ["builtins/AOTBuiltinTableValidation.cpp", 1],
+  ["builtins/AOTIntlBuiltinOperations.cpp", Infinity],
+  ["image/AOTCodeSites.h", 4],
+  ["image/AOTFaultTable.cpp", 20],
+  ["image/AOTImage.cpp", 1],
+  ["image/AOTImageLoading.cpp", Infinity],
+  ["image/AOTImageLoading.h", Infinity],
+  ["image/AOTImageText.cpp", Infinity],
+  ["image/AOTLoadedObject.h", Infinity],
+  ["image/AOTRegExpInProcessLoader.cpp", Infinity],
+  ["ir/AOTEffects.h", 1],
+  ["machine/AOTMachine.h", 3],
+  ["machine/AOTMachineFrameChecker.cpp", 2],
+  ["object/AOTCellFormat.cpp", 1],
+  ["object/AOTCellFormat.h", 1],
+  ["object/AOTClosureWord.h", 7],
+  ["runtime/AOTBigIntArithmetic.h", 1],
+  ["runtime/AOTEmptyPages.h", 1],
+  ["runtime/AOTInstanceLayout.h", 3],
+  ["runtime/AOTOperationScope.h", 1],
+  ["runtime/AOTRemovableFeature.h", Infinity],
+  ["stubs/AOTStubLeafConvention.h", 3],
+  ["support/AOTTarget.h", 5],
+  ["walk/AOTWalkStringFoldsByEngine.cpp", 1],
+]);
+const testOfBuildMachine = new RegExp(
+  [
+    String.raw`\b(?:OS|PLATFORM)\(\w+\)`,
+    String.raw`\b(?:TARGET_)?CPU\((?:X86|ARM)\w*\)`,
+    String.raw`\b(?:__APPLE__|__aarch64__|__linux__|__x86_64__|_WIN32|_WIN64|AOT_LEAVES_PRESERVE_MOST|AOT_LOOP_POLLS_FAULT)\b`,
+    String.raw`\b(?:hostArchitecture|isDarwin|isIOS|isLinuxOrFreeBSD|isWindows|targetOfThisBuild)\(\)`,
+    String.raw`\b(?:CPUFeatureSet::(?:buildTarget|host)|Reg::(?:first|last|maxIndex)|RegisterSet::all\w+)\(\)`,
+  ].join("|"),
+  "g",
+);
 const runtimeHeadersWithNamedOffsets = ["runtime/AOTAsyncAwaitConditions.h"];
 const instanceLayoutHeader = "runtime/AOTInstanceLayout.h";
 const layoutToldByRuntimeHeader = "jit/RuntimeLayout.h";
@@ -55,9 +95,15 @@ const patterns: {
     expression: match => `${match[1]}::${match[2]}`,
     owner: match => match[1]!,
   },
+  {
+    pattern: /\b(Instance|MutatorMarkStackLayout)::(offsetOf\w*|segmentCapacity)\b(?!\s*[(<])/g,
+    expression: match => `${match[1]}::${match[2]}`,
+    owner: match => match[1]!,
+  },
 ];
 
 const commentOrLiteral = /\/\/.*|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)'/g;
+const anyCommentOrLiteral = /\/\*[^]*?\*\/|\/\/.*|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)'/g;
 const withoutComment = (line: string): string =>
   line.replace(commentOrLiteral, found => (found.startsWith("//") ? "" : found));
 
@@ -128,6 +174,32 @@ function forEachLineWithGuard(text: string, visit: (line: string, guard: string)
   }
 }
 
+function findTestsOfBuildMachine(aot: string): string[] {
+  const errors: string[] = [];
+  const sources = [
+    ...[...compilerDirectories, "ir"].flatMap(directory => filesUnder(join(aot, directory), isCompilerSource)),
+    ...["runtime", "support"].flatMap(directory => filesUnder(join(aot, directory), path => path.endsWith(".h"))),
+  ];
+  for (const file of sources) {
+    const text = readFileSync(file, "utf8");
+    const code = text.replace(anyCommentOrLiteral, found => found.replace(/./g, "")).split("\n");
+    const hasPartCompiledTwice = text.includes('#include "TargetCPUBegin.h"');
+    let isCompiledTwice = false;
+    const found = text.split("\n").flatMap((line, index) => {
+      const included = /^#include "TargetCPU(Begin|End)\.h"/.exec(line);
+      if (included) isCompiledTwice = included[1] === "Begin";
+      const test = code[index]!.match(testOfBuildMachine)?.find(
+        name => !(isCompiledTwice && name.startsWith("CPU(")) && !(hasPartCompiledTwice && name.startsWith("TARGET_CPU(")),
+      );
+      return test ? [`${file}:${index + 1}: ${test} is about the machine that builds. Ask isARM64(), isX86_64(), targetRuntime() or TargetRegisters.`] : [];
+    });
+    const expected = linesAboutThisProcess.get(relative(aot, file).replaceAll(sep, "/")) ?? 0;
+    if (found.length === expected || expected === Infinity) continue;
+    errors.push(...found, `${file}: linesAboutThisProcess of runtime-facts.ts expects ${expected} such lines, not ${found.length}.`);
+  }
+  return errors;
+}
+
 function collectRuntimeFacts(javaScriptCore: string, generatorsSharedWithJITs: string[]): RuntimeFacts {
   const leftOutPath = join(javaScriptCore, leftOutFile);
   const leftOut = new Set(
@@ -145,7 +217,7 @@ function collectRuntimeFacts(javaScriptCore: string, generatorsSharedWithJITs: s
       if (match?.[0] === value!.replace(/^Wasm::/, "") || match?.[0] === value) told.set(expression(match).replace(/^Wasm::/, ""), name!);
     }
   }
-  const errors = new Set<string>();
+  const errors = new Set(findTestsOfBuildMachine(join(javaScriptCore, "aot")));
   const owners = new Map<string, string>();
   const namespaces = new Map<string, string>();
   const guards = new Map<string, Set<string>>();

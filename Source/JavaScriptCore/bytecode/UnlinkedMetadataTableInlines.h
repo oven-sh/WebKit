@@ -30,6 +30,8 @@
 #include "UnlinkedMetadataTable.h"
 #include <algorithm>
 #include <array>
+#include <limits>
+#include <wtf/CheckedArithmetic.h>
 #include <wtf/FastMalloc.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -154,7 +156,9 @@ ALWAYS_INLINE unsigned UnlinkedMetadataTable::addValueProfiles(unsigned count)
     }
     // The first value profile's offset is 1, since it's negative indexed.
     unsigned first = m_numValueProfiles + 1;
-    m_numValueProfiles += count;
+    CheckedUint32 checkedNumValueProfiles = m_numValueProfiles;
+    checkedNumValueProfiles += count;
+    m_numValueProfiles = checkedNumValueProfiles.hasOverflowed() ? std::numeric_limits<unsigned>::max() : checkedNumValueProfiles.value();
     return first;
 }
 

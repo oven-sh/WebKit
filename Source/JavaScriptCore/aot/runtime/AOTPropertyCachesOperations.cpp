@@ -664,13 +664,13 @@ static bool isOrdinaryObjectForReflectSet(Structure* structure)
 static bool forwardsDefinitionsToTarget(JSGlobalObject* globalObject, JSValue handler)
 {
     VM& vm = globalObject->vm();
-    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+    auto scope = DECLARE_THROW_SCOPE(vm);
     if (!handler.isObject())
         return false;
     for (const Identifier* name : { &vm.propertyNames->getOwnPropertyDescriptor, &vm.propertyNames->defineProperty }) {
         PropertySlot slot(handler, PropertySlot::InternalMethodType::VMInquiry, &vm);
         bool isFound = asObject(handler)->getPropertySlot(globalObject, *name, slot);
-        scope.assertNoException();
+        RETURN_IF_EXCEPTION(scope, false);
         if (isFound || slot.isTaintedByOpaqueObject())
             return false;
     }
@@ -680,14 +680,14 @@ static bool forwardsDefinitionsToTarget(JSGlobalObject* globalObject, JSValue ha
 static bool isOrdinaryReflectSet(JSGlobalObject* globalObject, JSObject* target, JSValue receiver, const Identifier& name)
 {
     VM& vm = globalObject->vm();
-    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+    auto scope = DECLARE_THROW_SCOPE(vm);
     if (parseIndex(name) || !isOrdinaryObjectForReflectSet(target->structure()))
         return false;
     if (Object* compiled = compiledObjectOrNull(target); compiled && (hasPendingStars(*compiled) || compiled->isFrozen()))
         return false;
     PropertySlot slot(target, PropertySlot::InternalMethodType::VMInquiry, &vm);
     bool isFound = target->methodTable()->getOwnPropertySlot(target, globalObject, name, slot);
-    scope.assertNoException();
+    RETURN_IF_EXCEPTION(scope, false);
     if (!isFound || slot.isTaintedByOpaqueObject() || !slot.isValue() || (slot.attributes() & PropertyAttribute::ReadOnly) || target->structure()->isImmutableProperty(name.impl()))
         return false;
     if (receiver == JSValue(target))
@@ -695,21 +695,21 @@ static bool isOrdinaryReflectSet(JSGlobalObject* globalObject, JSObject* target,
     if (!receiver.isCell() || receiver.asCell()->type() != ProxyObjectType)
         return false;
     auto* proxy = uncheckedDowncast<ProxyObject>(receiver.asCell());
-    return !proxy->isRevoked() && proxy->target() == target && forwardsDefinitionsToTarget(globalObject, proxy->handler());
+    RELEASE_AND_RETURN(scope, !proxy->isRevoked() && proxy->target() == target && forwardsDefinitionsToTarget(globalObject, proxy->handler()));
 }
 
 static void cacheForwardingHandler(Instance* instance, JSObject* handler)
 {
     static_assert(JSObject::butterflyOffset() == sizeof(uint64_t) && offsetOfOrderWord == sizeof(uint64_t));
     VM& vm = *instance->vm;
-    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+    auto scope = DECLARE_THROW_SCOPE(vm);
     Structure* structure = handler->structure();
     Object* compiled = compiledObjectOrNull(handler);
     if (structure->isDictionary() || (compiled ? compiled->hasFlagsInOrderWord() : handler->type() != FinalObjectType))
         return;
     for (const Identifier* name : { &vm.propertyNames->getOwnPropertyDescriptor, &vm.propertyNames->defineProperty }) {
         getUnderKeyForReceiver(instance, handler, *name, handler);
-        scope.assertNoException();
+        RETURN_IF_EXCEPTION(scope, void());
         const Slot* slot = instance->state->propertyCaches->findByKey(structure, name->impl(), SlotAccess::Read);
         if (!slot || handler->structure() != structure)
             return;
@@ -737,9 +737,13 @@ JSC_DEFINE_JIT_OPERATION(operationAOTReflectSet, size_t, (Instance* instance, En
     auto name = toPropertyKey(instance, property);
     OPERATION_RETURN_IF_EXCEPTION(scope, resultOf(ReflectSetResult::Refused));
     bool convertsWithoutOtherCode = property.isString() || property.isSymbol();
-    if (convertsWithoutOtherCode && isOrdinaryReflectSet(globalObject, target, receiver, name)) {
-        if (receiver != value)
+    bool isOrdinaryStore = convertsWithoutOtherCode && isOrdinaryReflectSet(globalObject, target, receiver, name);
+    OPERATION_RETURN_IF_EXCEPTION(scope, resultOf(ReflectSetResult::Refused));
+    if (isOrdinaryStore) {
+        if (receiver != value) {
             cacheForwardingHandler(instance, asObject(uncheckedDowncast<ProxyObject>(receiver.asCell())->handler()));
+            OPERATION_RETURN_IF_EXCEPTION(scope, resultOf(ReflectSetResult::Refused));
+        }
         OPERATION_RETURN(scope, resultOf(ReflectSetResult::IsOrdinaryStore));
     }
     if (receiver == value && parseIndex(name) && target->structure()->hasImmutableIndexedProperties()) [[unlikely]]
