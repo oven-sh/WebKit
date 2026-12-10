@@ -480,6 +480,7 @@ CompiledStructure* EnvironmentShapes::structureFor(VM& vm, Instance& instance, u
         structuresByPage.append(nullptr);
     if (!structuresByPage[page]) {
         CompiledStructure* created = Environment::createStructure(vm, instance, *this, page);
+        publicationFence();
         structuresByPage[page] = created;
         instance.state->immortalCells->add(created);
     }

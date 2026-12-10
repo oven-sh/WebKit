@@ -33,6 +33,7 @@
 #include "AOTHeapHooks.h"
 #include "AOTImage.h"
 #include "AOTImageLoading.h"
+#include "AOTInstanceViews.h"
 #include "AOTMembersLeftOut.h"
 #include "AOTModuleHost.h"
 #include "AOTModuleRecord.h"
@@ -154,10 +155,12 @@ static AccessTable& accessTableOf(Instance& instance, const Image& image)
     return *std::bit_cast<AccessTable*>(roundUpToMultipleOf<AccessTable::alignment>(end));
 }
 
-static Instance* reserveMemory(PagesOfVM& pages, const Image& image)
+static Instance* reserveMemory(PagesOfVM& pages, const Image& image, Instance* home)
 {
     RELEASE_ASSERT(!(InstanceLayout::largestPageSize % WTF::pageSize()));
     auto [below, above] = reservationSizes(image);
+    if (threadsEnabled()) [[unlikely]]
+        return mapInstanceWithSharedRegions(image.programTables(), below, above, home);
     auto* instance = reinterpret_cast<Instance*>(static_cast<char*>(pages.allocate(below + above)) + below);
     return instance;
 }
@@ -166,6 +169,10 @@ static void releaseMemory(Instance* instance)
 {
     VMState& vmState = instance->vm->aotState();
     auto [below, above] = reservationSizes(*instance->program);
+    if (threadsEnabled()) [[unlikely]] {
+        unmapInstanceWithSharedRegions(instance, below, above);
+        return;
+    }
     if (std::span<uint32_t> methodTable = instance->methodTable(); !methodTable.empty())
         OSAllocator::protect(methodTable.data(), InstanceLayout::bytesReservedForMethodTable(instance->tables().instanceSizes), true, true);
     vmState.pages->release(reinterpret_cast<char*>(instance) - below, below + above);
@@ -178,7 +185,7 @@ static void fillMethodTable(Instance& instance, const Image& image)
         return;
 #if OS(DARWIN) || OS(LINUX)
     std::span<const uint8_t> pagesOfImage { reinterpret_cast<const uint8_t*>(image.methodTable().data()), roundUpToMultipleOf(pageSize(), methodTable.size_bytes()) };
-    if (mapPrivateCloneOfImagePages(image, pagesOfImage, methodTable.data()))
+    if (!threadsEnabled() && mapPrivateCloneOfImagePages(image, pagesOfImage, methodTable.data()))
         return;
 #endif
     volatile uint32_t* to = methodTable.data();
@@ -282,7 +289,6 @@ static void fillImageWords(Instance& instance, VM& vm, const Image& image, Progr
     words.listedStrings = image.section<uint32_t>(ImageSection::LongStrings).data();
     words.text = image.section<uint8_t>(ImageSection::Text).data();
     words.programSymbols = &identifiers.symbols();
-    identifiers.didGainInstance();
     fillStubReturnAddresses(instance, image);
 }
 
@@ -336,7 +342,7 @@ static void fillArrayHeaders(Instance& instance, JSGlobalObject* realm)
     prefix.newCopyOnWriteArrayWithContiguousHeader = cellHeaderFor(realm->arrayStructureForIndexingTypeDuringAllocation(CopyOnWriteArrayWithContiguous));
 }
 
-static void fillRealmWords(Instance& instance, VM& vm, JSGlobalObject* realm)
+static void fillRealmWords(Instance& instance, VM& vm, JSGlobalObject* realm, Instance* home)
 {
     if (Structure* structure = realm->mapStructureConcurrently())
         instance.receiverStructureID(Receiver::Map) = structure->id().bits();
@@ -352,9 +358,9 @@ static void fillRealmWords(Instance& instance, VM& vm, JSGlobalObject* realm)
     words.hostFunctionStructureID = realm->hostFunctionStructure()->id().bits();
     words.atomListStructureID = realm->vm().cellButterflyOnlyAtomStringsStructure->id().bits();
     constexpr bool targetIsJSFunction = false;
-    words.boundFunctionExecutable = vm.getBoundFunction(targetIsJSFunction, SourceTaintedOrigin::Untainted);
-    words.emptyExtraPropertiesStructure = JSFinalObject::createStructure(vm, realm, jsNull(), extraPropertiesInlineCapacity);
-    words.extraPropertiesWithElementsStructure = Structure::nonPropertyTransition(vm, words.emptyExtraPropertiesStructure, TransitionKind::AllocateContiguous, nullptr);
+    words.boundFunctionExecutable = home ? home->realm.boundFunctionExecutable : vm.getBoundFunction(targetIsJSFunction, SourceTaintedOrigin::Untainted);
+    words.emptyExtraPropertiesStructure = home ? home->realm.emptyExtraPropertiesStructure : JSFinalObject::createStructure(vm, realm, jsNull(), extraPropertiesInlineCapacity);
+    words.extraPropertiesWithElementsStructure = home ? home->realm.extraPropertiesWithElementsStructure : Structure::nonPropertyTransition(vm, words.emptyExtraPropertiesStructure, TransitionKind::AllocateContiguous, nullptr);
     words.headerOfExtraPropertiesWithElements = cellHeaderFor(words.extraPropertiesWithElementsStructure);
     words.boundFunctionClassInfo = JSBoundFunction::info();
     words.objectPrototype = realm->objectPrototype();
@@ -421,7 +427,8 @@ static void initializeRuntimeWords(Instance& instance)
     RuntimeWords& words = instance.runtime;
     if (state.tables.instanceSizes.numberOfGlobalBindings) {
         words.bindings.globalBindings = instance.tableAt<GlobalBinding>(InstanceLayout::offsetOfGlobalBindings(state.tables.instanceSizes));
-        state.globalBindings = makeUnique<GlobalBindings>(state);
+        if (!state.isView())
+            state.globalBindings = makeUnique<GlobalBindings>(state);
     }
 }
 
@@ -432,9 +439,31 @@ size_t numberOfRunningInstances(const VMState& state)
     });
 }
 
+static Instance* reserveInstanceOrView(VM& vm, JSGlobalObject* realm, ProgramIdentifiers& identifiers, Instance* home)
+{
+    VMState& vmState = vm.aotState();
+    const Image& image = *vmState.image;
+    vmState.runtimeTable->finishInitialization(vm);
+
+    Instance* instance = reserveMemory(*vmState.pages, image, home);
+    instance->program = &image;
+    fillHeaderAndPrefix(*instance, vm, realm);
+    fillImageWords(*instance, vm, image, identifiers);
+    if (!home)
+        fillMethodTable(*instance, image);
+    instance->siteAnswers()[0] = SiteAnswers::forPlacesWithout();
+    instance->propertyCaches.firstWordOfWideAnswers = InstanceLayout::bytesReservedForSiteAnswers / sizeof(uint64_t);
+    fillNumberWords(*instance);
+    fillAllocationSpaces(*instance, vm);
+    vmState.propertyCaches->publishWords(*instance);
+    instance->propertyCaches.accessTable.publish(accessTableOf(*instance, image));
+    return instance;
+}
+
 Instance* reserveInstance(JSGlobalObject* realm)
 {
     VM& vm = realm->vm();
+    EngineLocker engineLocker { EngineLock::Code };
     RELEASE_ASSERT(vm.hasCompiledCode() && !realm->aotInstance());
 #if ENABLE(WEBASSEMBLY)
     RELEASE_ASSERT(static_cast<ptrdiff_t>(AOT_INSTANCE_OFFSET(vm)) == JSWebAssemblyInstance::offsetOfVM());
@@ -450,19 +479,8 @@ Instance* reserveInstance(JSGlobalObject* realm)
     ProgramIdentifiers* identifiers = vmState.identifiers.get();
     if (mayRunInMultipleInstances)
         identifiers = new ProgramIdentifiers(vm, image, identifiers);
-    vmState.runtimeTable->finishInitialization(vm);
-
-    Instance* instance = reserveMemory(*vmState.pages, image);
-    instance->program = &image;
-    fillHeaderAndPrefix(*instance, vm, realm);
-    fillImageWords(*instance, vm, image, *identifiers);
-    fillMethodTable(*instance, image);
-    instance->siteAnswers()[0] = SiteAnswers::forPlacesWithout();
-    instance->propertyCaches.firstWordOfWideAnswers = InstanceLayout::bytesReservedForSiteAnswers / sizeof(uint64_t);
-    fillNumberWords(*instance);
-    fillAllocationSpaces(*instance, vm);
-    vmState.propertyCaches->publishWords(*instance);
-    instance->propertyCaches.accessTable.publish(accessTableOf(*instance, image));
+    identifiers->didGainInstance();
+    Instance* instance = reserveInstanceOrView(vm, realm, *identifiers, nullptr);
     realm->setAOTInstance(instance);
     return instance;
 }
@@ -478,6 +496,12 @@ void Instance::didCreateInstanceStructure(BuiltinClassID builtinClass, Structure
         uint32_t& word = receiverStructureID(receiver);
         ASSERT(!word || word == structure->id().bits());
         word = structure->id().bits();
+        if (threadsEnabled() && state) [[unlikely]] {
+            EngineLocker engineLocker { EngineLock::Code };
+            forEachThreadState(*state, [&](State& each) {
+                each.instance.receiverStructureID(receiver) = word;
+            });
+        }
     };
     if (builtinClass == BuiltinClasses::Map)
         fill(Receiver::Map);
@@ -502,33 +526,26 @@ void Instance::findShortArrayAllocators()
     }
 }
 
+static void captureHeadersAndAllocators(Instance& instance)
+{
+    fillArrayHeaders(instance, instance.globalObject);
+    instance.findShortArrayAllocators();
+    for (auto& inlineAllocation : instance.allocation.inlineAllocations)
+        inlineAllocation = { };
+    for (auto& typedArrayAllocation : instance.allocation.typedArrayAllocations)
+        typedArrayAllocation = { };
+    prepareInlineAllocation<JSPromise>(&instance, InlineAllocation::Promise, instance.globalObject->promiseStructure());
+}
+
 void Instance::captureCellHeaders()
 {
-    fillArrayHeaders(*this, globalObject);
-    findShortArrayAllocators();
-    for (auto& inlineAllocation : allocation.inlineAllocations)
-        inlineAllocation = { };
-    for (auto& typedArrayAllocation : allocation.typedArrayAllocations)
-        typedArrayAllocation = { };
-    prepareInlineAllocation<JSPromise>(this, InlineAllocation::Promise, globalObject->promiseStructure());
+    captureHeadersAndAllocators(*this);
     realm.emptyArgumentList = JSArray::create(*vm, globalObject->arrayStructureForIndexingTypeDuringAllocation(ArrayWithContiguous));
 }
 
-Instance* Instance::create(JSGlobalObject* realm)
+static void finishInstanceOrView(VM& vm, Instance* instance, Instance* home)
 {
-    VM& vm = realm->vm();
-    RELEASE_ASSERT(vm.hasCompiledCode());
-    takeFaultsOfThisThreadOnAnotherStack();
-    DeferGCForAWhile deferGC(vm);
-    destroyDeadInstances(vm);
-
-    if (!realm->aotInstance())
-        RELEASE_ASSERT(reserveInstance(realm));
-    Instance* instance = Instance::of(realm);
-    RELEASE_ASSERT(!instance->state);
-
-    instance->captureCellHeaders();
-    fillRealmWords(*instance, vm, realm);
+    fillRealmWords(*instance, vm, instance->globalObject, home);
     if (std::span staticsLayout = instance->tables().staticsLayout(); !staticsLayout.empty())
         instance->arrays.distanceFromProfileToLastArray = staticsLayout[0].distanceFromArrayProfileToLastArray;
     initializeCollectorWords(vm, *instance);
@@ -538,7 +555,10 @@ Instance* Instance::create(JSGlobalObject* realm)
     if (vm.aotState().image->header().entriesUsed[entryOfEffectsNet / 32] >> entryOfEffectsNet % 32 & 1) [[unlikely]]
         instance->effectsNet.exercised = makeEffectsNetExercised().data();
 
-    State::create(*instance);
+    if (home)
+        State::createView(*instance, *home->state);
+    else
+        State::create(*instance);
     instance->state->caches->addClearedEachCollection("loops that prefetch"_s, asMutableByteSpan(instance->state->prefetchingLoops));
     instance->state->caches->addClearedEachCollection("growing flat text"_s, asMutableByteSpan(instance->state->growingFlatText));
     instance->state->caches->addClearedEachCollection("wide character strings"_s, asMutableByteSpan(instance->state->wideCharacterStrings));
@@ -580,8 +600,38 @@ Instance* Instance::create(JSGlobalObject* realm)
     if constexpr (InstanceLayout::offsetOfBoxedCalls < 0)
         OSAllocator::protect(instance->boxedCalls().data(), InstanceLayout::bytesReservedForBoxedCalls, true, false);
 #endif
+}
+
+Instance* Instance::create(JSGlobalObject* realm)
+{
+    VM& vm = realm->vm();
+    EngineLocker engineLocker { EngineLock::Code };
+    RELEASE_ASSERT(vm.hasCompiledCode());
+    takeFaultsOfThisThreadOnAnotherStack();
+    DeferGCForAWhile deferGC(vm);
+    destroyDeadInstances(vm);
+
+    if (!realm->aotInstance())
+        RELEASE_ASSERT(reserveInstance(realm));
+    Instance* instance = Instance::of(realm);
+    RELEASE_ASSERT(!instance->state);
+
+    instance->captureCellHeaders();
+    finishInstanceOrView(vm, instance, nullptr);
     releaseUnusedPagesOfThread();
     return instance;
+}
+
+Instance* Instance::createView(VM& vm, Instance& home)
+{
+    takeFaultsOfThisThreadOnAnotherStack();
+    DeferGCForAWhile deferGC(vm);
+    Instance* view = reserveInstanceOrView(vm, home.globalObject, identifiersOf(home), &home);
+    ViewCreationScope creation { *view };
+    captureHeadersAndAllocators(*view);
+    view->realm.emptyArgumentList = home.realm.emptyArgumentList;
+    finishInstanceOrView(vm, view, &home);
+    return view;
 }
 
 void VMState::didChangeInstances()
@@ -619,14 +669,15 @@ void Instance::destroy(Instance* instance)
         vmState.didChangeInstances();
         vmState.instancesToDestroy.removeFirst(instance);
     }
+    bool isView = instance->state && instance->state->isView();
     if (instance->state) {
-        if (instance->state->modules)
+        if (instance->state->modules && !isView)
             instance->state->modules->noteTextsThatHostKeeps();
         delete instance->state;
         unregisterStackMirror(instance, vm);
     }
     ProgramIdentifiers& identifiers = identifiersOf(*instance);
-    if (identifiers.didLoseLastInstance() && identifiers.isOfOneRealm())
+    if (!isView && identifiers.didLoseLastInstance() && identifiers.isOfOneRealm())
         delete &identifiers;
     releaseMemory(instance);
 }
@@ -756,7 +807,51 @@ State::State(Instance& instance)
     caches->add(CacheKind::StrongRoots, "realm cells"_s, instance);
 }
 
-State::~State() = default;
+// A view points to these parts of its home, and does not own them.
+#define FOR_EACH_AOT_SHARED_PART_OF_STATE(v) v(strings) v(statics) v(builtinCells) v(modules) v(builtinModules) v(globalBindings)
+
+State::State(Instance& instance, State& home)
+    : instance(instance)
+    , tables(instance.tables())
+    , pages(*instance.vm->aotState().pages)
+    , tableArena(pages, tables)
+    , objectThatHoldsUndefined(home.objectThatHoldsUndefined)
+    , propertyCaches(*this)
+    , stringKeys(*this)
+    , home(home)
+{
+    instance.state = this;
+#define AOT_BORROW_PART(part) part.reset(home.part.get());
+    FOR_EACH_AOT_SHARED_PART_OF_STATE(AOT_BORROW_PART)
+#undef AOT_BORROW_PART
+    caches = makeUnique<CacheRegistry>();
+    immortalCells = makeUnique<ImmortalCells>(*this);
+    attachThreadToSharedParts(*this);
+    chainDependents = makeUnique<ChainDependents>(*this);
+    initializePropertyCacheWords(instance);
+    objects.make(*this);
+    coroutines = makeUnique<CoroutineTable>(*this);
+    builtinFamilies = makeUnique<BuiltinFamilyState>(*this);
+    caches->add(CacheKind::StrongRoots, "realm cells"_s, instance);
+}
+
+State::~State()
+{
+    if (threadsEnabled()) [[unlikely]]
+        removeFromListOfViews(*this);
+    if (!isView())
+        return;
+#define AOT_GIVE_PART_BACK(part) std::ignore = part.release();
+    FOR_EACH_AOT_SHARED_PART_OF_STATE(AOT_GIVE_PART_BACK)
+#undef AOT_GIVE_PART_BACK
+}
+
+#undef FOR_EACH_AOT_SHARED_PART_OF_STATE
+
+State* State::createView(Instance& instance, State& home)
+{
+    return new State(instance, home);
+}
 
 State* State::create(Instance& instance)
 {
@@ -906,6 +1001,10 @@ static void fillThunkAndPointers(void** entries, const Image& image)
     RELEASE_ASSERT(handleExceptionStub);
     set(Entry::HandleException, tagCodePtr<JITThunkPtrTag>(const_cast<void*>(handleExceptionStub)));
     set(Entry::VirtualCallTrampoline, LLInt::getCodePtr<JSEntryPtrTag>(llint_virtual_call_trampoline).taggedPtr());
+    if (threadsEnabled()) [[unlikely]] {
+        set(Entry::VMOfCurrentThread, tagCFunctionPtr<void*, OperationPtrTag>(findVMOfCurrentThread));
+        set(Entry::InstanceToEnter, tagCFunctionPtr<void*, OperationPtrTag>(findInstanceToEnter));
+    }
     set(Entry::NonConstructorHostFunction, std::bit_cast<void*>(&callHostFunctionAsConstructor));
     set(Entry::ErrorConstructorClassInfo, const_cast<ClassInfo*>(ErrorConstructor::info()));
     set(Entry::ArrayConstructorClassInfo, const_cast<ClassInfo*>(ArrayConstructor::info()));
@@ -993,6 +1092,12 @@ RuntimeTable::RuntimeTable(VM& vm)
     installOperationFrontEnds(m_entries, image);
     trapUnusedEntries(m_entries, image);
 
+    if (vm.isThreadVM()) {
+        RuntimeTable& ofRoot = *vm.rootVM().aotState().runtimeTable;
+        m_compactTableStructure = ofRoot.m_compactTableStructure;
+        m_textBufferStructure = ofRoot.m_textBufferStructure;
+        return;
+    }
     m_compactTableStructure = CompactTable::createStructure(vm);
     vm.aotState().caches->addStrongRoots("compact table structure"_s, { reinterpret_cast<JSCell* const*>(&m_compactTableStructure), 1 });
     m_textBufferStructure = JSString::createStructure(vm, nullptr, jsNull());
@@ -1075,14 +1180,15 @@ static void didMapPropertyCachesOfThread();
 void VMState::attachImage(VM& vm)
 {
     RELEASE_ASSERT(!hasCompiledCode && !image);
-    image = Image::current();
+    VMState* root = vm.isThreadVM() ? &vm.rootVM().aotState() : nullptr;
+    image = root ? root->image : Image::current();
     RELEASE_ASSERT(image);
     Image::setCurrentOfThread(image);
     verifiesFastPathAnswers = image->header().options.verifiesFastPathAnswers;
     size_t sizeOfPages = sizeOfPagesAtStart(*image);
     size_t sizeOfRegExpMatchOutput = 2 * (maxGroupsInRegExpMatchOutput + 1);
     sizeOfRegExpMatchOutput = std::max<size_t>(sizeOfRegExpMatchOutput, image->header().counts.maxRegExpOutputSize);
-    RELEASE_ASSERT(vm.structureStructure && !vm.structureRareDataStructure);
+    RELEASE_ASSERT(vm.structureStructure && (root || !vm.structureRareDataStructure));
 
     structureIDBase = JSC::structureIDBase();
     vm.updateSoftReservedZoneSize(Options::softReservedZoneSize() + BuiltinCells::stackKeptFromProgram);
@@ -1096,7 +1202,10 @@ void VMState::attachImage(VM& vm)
 
     vm.heap.setValidatesCellVisits(Options::verifyGC());
 
-    identifiers = makeUnique<ProgramIdentifiers>(vm, *image);
+    if (root)
+        identifiers.reset(root->identifiers.get());
+    else
+        identifiers = makeUnique<ProgramIdentifiers>(vm, *image);
     if (Options::aotCountsPath()) [[unlikely]]
         counts = makeUnique<RuntimeCounts>(vm);
     runtimeTable = makeUnique<RuntimeTable>(vm);
@@ -1110,8 +1219,8 @@ void VMState::attachImage(VM& vm)
     regExpMatchOutput = makeUniqueArray<int>(sizeOfRegExpMatchOutput);
     this->sizeOfRegExpMatchOutput = sizeOfRegExpMatchOutput;
 
-    moduleRecordStructure.setWithoutWriteBarrier(ModuleRecord::createStructure(vm, nullptr, jsNull()));
-    stringBuilderStorageStructure.setWithoutWriteBarrier(StringBuilderStorage::createStructure(vm, nullptr, jsNull()));
+    moduleRecordStructure.setWithoutWriteBarrier(root ? root->moduleRecordStructure.get() : ModuleRecord::createStructure(vm, nullptr, jsNull()));
+    stringBuilderStorageStructure.setWithoutWriteBarrier(root ? root->stringBuilderStorageStructure.get() : StringBuilderStorage::createStructure(vm, nullptr, jsNull()));
 }
 
 void VMState::willShutDownHeap()
@@ -1153,6 +1262,8 @@ void VMState::releaseImage(VM& vm)
     reexportedNames = nullptr;
     callSiteCache = nullptr;
     runtimeTable = nullptr;
+    if (vm.isThreadVM())
+        std::ignore = identifiers.release();
     identifiers = nullptr;
     countedFiles = { };
     poisonedCellSites = nullptr;

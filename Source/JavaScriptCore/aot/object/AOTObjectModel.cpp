@@ -42,6 +42,7 @@
 #include "PropertyName.h"
 #include "SlotVisitorInlines.h"
 #include "Symbol.h"
+#include "VMGroup.h"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -54,6 +55,14 @@
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC { namespace AOT {
+
+// The shared tables reach the home's, whichever thread they run on.
+#define AOT_FORWARD_TO_TABLE_OF_CURRENT_THREAD(table, call) do { \
+        if (threadsEnabled()) [[unlikely]] { \
+            if (State& stateOfThread = m_state.ofCurrentThread(); &stateOfThread != &m_state) \
+                return stateOfThread.objects->table.call; \
+        } \
+    } while (false)
 
 struct ObjectModel::SharedTables {
     WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(SharedTables);
@@ -80,6 +89,7 @@ ObjectModel::ObjectModel(State& state)
     , closures(state.isView() ? state.home.objects->closures : storageOfSharedTables->closures)
     , classes(state.isView() ? state.home.objects->classes : storageOfSharedTables->classes)
     , caches(makeUnique<ObjectModelCaches>(state))
+    , classCachesOfView(state.isView() ? makeUnique<ClassTable::Caches>(state) : nullptr)
 {
 }
 
@@ -230,6 +240,7 @@ const FieldData* RuntimeLayoutTable::field(VM& vm, const LayoutData& layout, Uni
 {
     if (name->isSymbol() && !layout.hasFieldsWithSymbolKeys && !static_cast<SymbolImpl*>(name)->isPrivate())
         return nullptr;
+    AOT_FORWARD_TO_TABLE_OF_CURRENT_THREAD(layouts, field(vm, layout, name));
     CachedField& cached = placeOfCachedField(layout.shape, name);
     if (cached.shape == layout.shape && cached.name == name) [[likely]]
         return cached.field;
@@ -303,6 +314,7 @@ Vector<uint32_t> RuntimeLayoutTable::indexByName(std::span<const Record> records
 template<typename Record>
 const Record* RuntimeLayoutTable::findInIndex(std::span<const Record> records, uint32_t indexKey, uint32_t identifierNumber)
 {
+    AOT_FORWARD_TO_TABLE_OF_CURRENT_THREAD(layouts, findInIndex(records, indexKey, identifierNumber));
     auto found = m_recordsByName.find(indexKey);
     if (found == m_recordsByName.end())
         found = m_recordsByName.add(indexKey, indexByName(records)).iterator;
@@ -677,12 +689,14 @@ static std::span<const uint8_t> allocateAllocationSiteRecords(State& state)
 StructureTable::StructureTable(State& state)
     : m_state(state)
     , m_tables(state.tables)
-    , m_structures(state.tableArena.allocate<uint32_t>(state.tables.firstEnvironmentShape))
+    , m_structures(state.isView() ? home().m_structures : state.tableArena.allocate<uint32_t>(state.tables.firstEnvironmentShape))
     , m_variants(makeUnique<VariantMaps>())
-    , m_writtenStructures(asBytes(usualStructureIDs()), structuresRegionShift)
+    , m_writtenStructures(asBytes(usualStructureIDs().first(state.isView() ? 0 : state.tables.firstEnvironmentShape)), structuresRegionShift)
     , m_writtenRecords(allocateAllocationSiteRecords(state), recordsRegionShift)
 {
     m_environmentShapes.tables = &m_tables;
+    if (threadsEnabled() && !state.isView()) [[unlikely]]
+        m_environmentShapes.structuresByPage.fill(nullptr, ((m_tables.firstEnvironmentShape + m_tables.environments().size()) >> environmentShapesPerPageShift) + 1);
     m_shapesThatLiveWhilePrototypesLive.ensureSize(m_tables.firstEnvironmentShape);
     m_weakShapes.ensureSize(m_tables.firstEnvironmentShape);
     m_allocationsThatMadeObjects.ensureSize(m_tables.allocations().size());
@@ -701,6 +715,13 @@ StructureTable::StructureTable(State& state)
 }
 
 StructureTable::~StructureTable() = default;
+
+ALWAYS_INLINE StructureTable& StructureTable::home() const
+{
+    if (threadsEnabled()) [[unlikely]]
+        return m_state.home.objects->structures;
+    return const_cast<StructureTable&>(*this);
+}
 
 std::span<AllocationSiteRecord> StructureTable::allocationSiteRecords() const
 {
@@ -860,6 +881,12 @@ Structure* StructureTable::structure(VM& vm, uint32_t shape)
     case AllocatedCellKind::Closure:
         return m_state.objects->closures.closureStructure(vm, 0);
     case AllocatedCellKind::Environment:
+        if (threadsEnabled()) [[unlikely]] {
+            if (Structure* known = home().m_environmentShapes.structuresByPage[shape >> environmentShapesPerPageShift])
+                return known;
+            SharedStateLocker locker { home().m_lock };
+            return home().m_environmentShapes.structureFor(vm, instanceOfCurrentThread(m_state.instance), shape);
+        }
         return m_environmentShapes.structureFor(vm, m_state.instance, shape);
     }
     RELEASE_ASSERT_NOT_REACHED();
@@ -902,7 +929,7 @@ ALWAYS_INLINE_INTO_OTHER_FILES CompiledStructure* StructureTable::create(VM& vm,
     CompiledStructure*& templateStructure = m_templateStructures[variant.hasOtherPrototype];
     if (!templateStructure) {
         templateStructure = Object::createStructure(vm, { .realm = realm, .prototype = jsNull(), .layout = &layout, .hasOtherPrototype = variant.hasOtherPrototype });
-        m_state.immortalCells->add(templateStructure);
+        m_state.ofCurrentThread().immortalCells->add(templateStructure);
     }
     if (JSObject* object = variant.prototype.getObject(); object && !object->structure()->mayBePrototype())
         object->didBecomePrototype(vm);
@@ -934,6 +961,7 @@ ALWAYS_INLINE_INTO_OTHER_FILES CompiledStructure* StructureTable::createUsual(VM
         m_variants->filedSinceCollection.append({ 0, created->id() });
         m_variants->usualOfLivingPrototypes.append(created->id());
     }
+    publicationFence();
     known = created->id().bits();
     m_writtenStructures.record(&known);
     if (!m_shapeHasStructure.set(layout.shape))
@@ -950,8 +978,13 @@ ALWAYS_INLINE_INTO_OTHER_FILES CompiledStructure* StructureTable::usualStructure
         return known;
     RELEASE_ASSERT(m_tables.hasLayoutForShape(shape));
     const LayoutData& layout = m_tables.layoutForShape(shape);
+    SharedStateLocker locker { home().m_lock };
     Variant usual = usualVariantOf(vm, layout);
-    return createUsual(vm, layout, usual);
+    if (threadsEnabled()) [[unlikely]] {
+        if (CompiledStructure* known = usualStructureIfExists(shape))
+            return known;
+    }
+    return home().createUsual(vm, layout, usual);
 }
 
 void StructureTable::holdUsualStructure(uint32_t shape)
@@ -1020,7 +1053,8 @@ CompiledStructure* StructureTable::find(const Variant& variant) const
         return nullptr;
     if (CompiledStructure* usual = usualStructureIfExists(variant.layout->shape); usual && VariantMaps::describes(variant, *usual))
         return usual;
-    CompiledStructure* found = m_variants->find(variant, VariantMaps::hashOf(variant));
+    SharedStateReadLocker locker { home().m_lock };
+    CompiledStructure* found = home().m_variants->find(variant, VariantMaps::hashOf(variant));
     if (!found)
         return nullptr;
     if (variant.outOfLineKeyOrder)
@@ -1028,7 +1062,36 @@ CompiledStructure* StructureTable::find(const Variant& variant) const
     return found;
 }
 
-CompiledStructure* StructureTable::findOrCreate(VM& vm, Variant& variant)
+// What findOrCreateInHome() finds, for several threads at a time.
+CompiledStructure* StructureTable::findWithoutChanges(const Variant& variant) const
+{
+    CompiledStructure* usual = usualStructureIfExists(variant.layout->shape);
+    if (!usual || !isListed(variant))
+        return nullptr;
+    if (variant.hasOtherPrototype || usual->hasOtherPrototype() || usual->storedPrototype() == variant.prototype) {
+        Variant wanted = variant;
+        wanted.hasOtherPrototype |= usual->hasOtherPrototype();
+        return find(wanted);
+    }
+    SharedStateReadLocker locker { home().m_lock };
+    CompiledStructure* found = home().m_variants->findPreferringPristine(variant, VariantMaps::hashOf(variant));
+    if (found && variant.outOfLineKeyOrder)
+        found->didFindKeyOrderAgain();
+    return found;
+}
+
+ALWAYS_INLINE CompiledStructure* StructureTable::findOrCreate(VM& vm, Variant& variant)
+{
+    if (threadsEnabled()) [[unlikely]] {
+        if (CompiledStructure* found = findWithoutChanges(variant))
+            return found;
+        SharedStateLocker locker { home().m_lock };
+        return home().findOrCreateInHome(vm, variant);
+    }
+    return findOrCreateInHome(vm, variant);
+}
+
+CompiledStructure* StructureTable::findOrCreateInHome(VM& vm, Variant& variant)
 {
     // outOfLineKeyOrder may point into a Structure that nothing else keeps alive.
     // A collection that is put off runs at the next poll or allocation, not when this returns: this frame and the caller's hold Variants,
@@ -1084,6 +1147,7 @@ CompiledStructure* StructureTable::findOrCreate(VM& vm, Variant& variant)
 
 CompiledStructure* StructureTable::withPrototype(VM& vm, const CompiledStructure& current, JSValue prototype)
 {
+    AOT_FORWARD_TO_TABLE_OF_CURRENT_THREAD(structures, withPrototype(vm, current, prototype));
     EncodedJSValue encodedPrototype = JSValue::encode(prototype);
     uint32_t before = current.id().bits();
     std::span transitions { m_state.instance.objects.prototypeTransitions, 2 * numberOfPrototypeTransitions };
@@ -1124,6 +1188,7 @@ CompiledStructure* StructureTable::withReportedReplacements(VM& vm, const Compil
 
 CompiledStructure* StructureTable::withExtraProperties(VM& vm, const CompiledStructure& current, Structure* extraPropertiesStructureOrNull)
 {
+    AOT_FORWARD_TO_TABLE_OF_CURRENT_THREAD(structures, withExtraProperties(vm, current, extraPropertiesStructureOrNull));
     Variant variant = variantWithKeyOrderOf(current);
     Structure* named = extraPropertiesStructureOrNull;
     if (!named || !named->propertyAccessesAreCacheable() || !current.extraPropertiesSlot()) {
@@ -1151,6 +1216,7 @@ CompiledStructure* StructureTable::withExtraProperties(VM& vm, const CompiledStr
 
 CompiledStructure* StructureTable::existingWithExtraProperties(const CompiledStructure& current, Structure& extraPropertiesStructure)
 {
+    AOT_FORWARD_TO_TABLE_OF_CURRENT_THREAD(structures, existingWithExtraProperties(current, extraPropertiesStructure));
     if (!current.extraPropertiesSlot() || !m_variants->requestedExtraPropertiesStructures.get(VariantMaps::requestedIndex(extraPropertiesStructure)))
         return nullptr;
     Variant variant = variantWithKeyOrderOf(current);
@@ -1187,6 +1253,7 @@ static uint32_t sizeWithSpareWord(const LayoutData& layout)
 
 void StructureTable::growFutureCells(const LayoutData& layout)
 {
+    AOT_FORWARD_TO_TABLE_OF_CURRENT_THREAD(structures, growFutureCells(layout));
     if (layout.kind() != LayoutKind::Instance || m_shapesWithGrownCells.quickSet(layout.shape))
         return;
     for (AllocationSiteRecord& record : std::span { m_state.instance.objects.emptyAllocationSite() - m_numberOfAllocationSiteRecords, m_numberOfAllocationSiteRecords }) {
@@ -1253,6 +1320,7 @@ CompiledStructure* StructureTable::withNumberedKeyOrder(VM& vm, const CompiledSt
 
 const StructureTable::StepOfKeyOrder* StructureTable::findStepOfKeyOrder(StructureID before, uint32_t orderAndCountBefore, uint16_t field, KindOfStep kind) const
 {
+    AOT_FORWARD_TO_TABLE_OF_CURRENT_THREAD(structures, findStepOfKeyOrder(before, orderAndCountBefore, field, kind));
     if (!m_stepsOfKeyOrders)
         return nullptr;
     uint32_t fieldAndKind = field << 2 | static_cast<uint32_t>(kind);
@@ -1267,6 +1335,7 @@ const StructureTable::StepOfKeyOrder* StructureTable::findStepOfKeyOrder(Structu
 
 void StructureTable::rememberStepOfKeyOrder(StructureID before, uint32_t orderAndCountBefore, uint16_t field, KindOfStep kind, StructureID after, uint32_t orderAndCountAfter)
 {
+    AOT_FORWARD_TO_TABLE_OF_CURRENT_THREAD(structures, rememberStepOfKeyOrder(before, orderAndCountBefore, field, kind, after, orderAndCountAfter));
     if (!m_stepsOfKeyOrders) {
         m_stepsOfKeyOrders = static_cast<StepOfKeyOrder*>(m_state.pages.allocate(sizeof(StepOfKeyOrder) << logMaxSteps));
         m_state.caches->addClearedEachCollection("steps of key orders"_s, asWritableBytes(std::span { m_stepsOfKeyOrders, size_t { 1 } << logMaxSteps }));
@@ -1299,6 +1368,7 @@ NEVER_INLINE void StructureTable::growKeyOrderSteps()
 
 JSCellButterfly* StructureTable::findKeysOfOrderWithoutNumber(StructureID structure, uint32_t count, KeyListKind kind) const
 {
+    AOT_FORWARD_TO_TABLE_OF_CURRENT_THREAD(structures, findKeysOfOrderWithoutNumber(structure, count, kind));
     if (!m_keysOfOrdersWithoutNumber)
         return nullptr;
     uint32_t countAndKind = count << 2 | static_cast<uint32_t>(kind);
@@ -1308,6 +1378,7 @@ JSCellButterfly* StructureTable::findKeysOfOrderWithoutNumber(StructureID struct
 
 void StructureTable::rememberKeysOfOrderWithoutNumber(StructureID structure, uint32_t count, KeyListKind kind, JSCellButterfly* list)
 {
+    AOT_FORWARD_TO_TABLE_OF_CURRENT_THREAD(structures, rememberKeysOfOrderWithoutNumber(structure, count, kind, list));
     if (!m_keysOfOrdersWithoutNumber) {
         m_keysOfOrdersWithoutNumber = static_cast<KeysOfOrderWithoutNumber*>(m_state.pages.allocate(numberOfKeyListsRemembered * sizeof(KeysOfOrderWithoutNumber)));
         m_state.caches->addClearedEachCollection("keys of orders without a number"_s, asWritableBytes(std::span { m_keysOfOrdersWithoutNumber, numberOfKeyListsRemembered }));
@@ -1376,7 +1447,13 @@ AllocationSiteRecord& StructureTable::ensureRecord(uint32_t number)
 
 AllocationSiteRecord& StructureTable::fillAllocationSite(VM& vm, uint32_t number)
 {
+    AOT_FORWARD_TO_TABLE_OF_CURRENT_THREAD(structures, fillAllocationSite(vm, number));
     const AllocationData allocation = m_tables.allocations().checkedAt(number);
+    if (threadsEnabled()) [[unlikely]] {
+        if (AllocationSiteRecord* filled = m_state.instance.objects.allocationSite(number); filled && filled->header)
+            return *filled;
+    }
+    SharedStateLocker locker { home().m_lock };
     AllocationSiteRecord& record = ensureRecord(number, allocation.shape);
     if (record.header)
         return record;
@@ -1417,8 +1494,9 @@ AllocationSiteRecord& StructureTable::fillAllocationSite(VM& vm, uint32_t number
     return record;
 }
 
-void StructureTable::predictStructure(VM&, uint32_t number, CompiledStructure* structure)
+void StructureTable::predictStructure(VM& vm, uint32_t number, CompiledStructure* structure)
 {
+    AOT_FORWARD_TO_TABLE_OF_CURRENT_THREAD(structures, predictStructure(vm, number, structure));
     const AllocationData allocation = m_tables.allocations()[number];
     if (!allocation.isConstructed || structure->layout().shape != allocation.shape || structure->layout().evaluation() == EvaluationState::ProvenOnce || structure->hasSpareWord())
         return;
@@ -1438,6 +1516,7 @@ void StructureTable::predictStructure(VM&, uint32_t number, CompiledStructure* s
 
 std::optional<StructureID> StructureTable::structureIDOf(uint32_t number) const
 {
+    AOT_FORWARD_TO_TABLE_OF_CURRENT_THREAD(structures, structureIDOf(number));
     const AllocationSiteRecord* record = m_state.instance.objects.allocationSite(number);
     if (!record || !record->header)
         return std::nullopt;
@@ -1446,20 +1525,45 @@ std::optional<StructureID> StructureTable::structureIDOf(uint32_t number) const
 
 void StructureTable::forgetStructuresOf(const LayoutData& classLayout)
 {
-    m_state.objects->classes.forgetInstancesBelowPrototypes();
+    SharedStateLocker locker { home().m_lock };
     const ClassTable& classes = m_state.objects->classes;
     auto belongsToClass = [&](uint32_t shape) {
         return m_tables.hasLayoutForShape(shape) && classes.classOfInstances(m_tables.layoutForShape(shape)).index == classLayout.index;
     };
-    for (uint32_t shape : m_shapesWithStructure) {
+    for (uint32_t shape : home().m_shapesWithStructure) {
         if (m_structures[shape] && belongsToClass(shape))
             m_structures[shape] = 0;
     }
 
-    for (AllocationSiteRecord& record : std::span { m_state.instance.objects.emptyAllocationSite() - m_numberOfAllocationSiteRecords, m_numberOfAllocationSiteRecords }) {
+    auto recordsOf = [](State& state) {
+        uint32_t count = state.objects->structures.m_numberOfAllocationSiteRecords;
+        return std::span { state.instance.objects.emptyAllocationSite() - count, count };
+    };
+    auto isOfClass = [&](const AllocationSiteRecord& record) {
         uint32_t shape = shapeOf(shapeWordWithoutMark(static_cast<uint32_t>(record.orderAndShapeWords >> 32)));
-        if (record.header && shape < m_tables.firstEnvironmentShape && belongsToClass(shape))
-            record = emptyAllocationSiteRecord();
+        return record.header && shape < m_tables.firstEnvironmentShape && belongsToClass(shape);
+    };
+    auto forgetIn = [&](State& state) {
+        classes.cachesOf(state).forgetInstancesBelowPrototypes();
+        for (AllocationSiteRecord& record : recordsOf(state)) {
+            if (isOfClass(record))
+                record = state.objects->structures.emptyAllocationSiteRecord();
+        }
+    };
+    State& own = m_state.ofCurrentThread();
+    forgetIn(own);
+    if (!threadsEnabled()) [[likely]]
+        return;
+
+    // Compiled code reads a record word by word.
+    bool otherThreadsRemember = false;
+    forEachThreadState(own, [&](State& state) {
+        otherThreadsRemember |= classes.cachesOf(state).numberOfInstancesBelowPrototypes || std::ranges::any_of(recordsOf(state), isOfClass);
+    });
+    if (otherThreadsRemember) {
+        runWithOtherThreadsStopped(*own.instance.vm, [&] {
+            forEachThreadState(own, forgetIn);
+        });
     }
 }
 
@@ -1473,7 +1577,8 @@ bool StructureTable::takeFirstObjectOf(uint32_t number)
     const AllocationData allocation = m_tables.allocations().checkedAt(number);
     if (allocation.isConstructed || allocatedCellKindOf(m_tables, allocation.shape) != AllocatedCellKind::Object || m_tables.layoutForShape(allocation.shape).kind() != LayoutKind::Record)
         return false;
-    return !m_allocationsThatMadeObjects.quickSet(number);
+    // Which structures are weak is not something that threads share.
+    return !threadsEnabled() && !m_allocationsThatMadeObjects.quickSet(number);
 }
 
 ALWAYS_INLINE_INTO_OTHER_FILES AllocationSiteRecord StructureTable::recordForObject(VM& vm, uint32_t number)
@@ -1493,6 +1598,7 @@ ALWAYS_INLINE_INTO_OTHER_FILES AllocationSiteRecord StructureTable::recordForObj
 
 JSCell* StructureTable::allocate(VM& vm, uint32_t number)
 {
+    AOT_FORWARD_TO_TABLE_OF_CURRENT_THREAD(structures, allocate(vm, number));
     Structure* structure = structureOf(recordForObject(vm, number));
     const AllocationData allocation = m_tables.allocations()[number];
     switch (allocatedCellKindOf(m_tables, allocation.shape)) {
@@ -1512,6 +1618,7 @@ JSCell* StructureTable::allocate(VM& vm, uint32_t number)
 
 JSCell* StructureTable::allocateAsCompiledCodeDoes(VM& vm, uint32_t number)
 {
+    AOT_FORWARD_TO_TABLE_OF_CURRENT_THREAD(structures, allocateAsCompiledCodeDoes(vm, number));
     static_assert(offsetOfOrderWord == sizeof(JSCell) && offsetOfShapeWord == offsetOfOrderWord + sizeof(uint32_t) && sizeof(JSCell) == sizeof(uint64_t));
     const AllocationData allocation = m_tables.allocations()[number];
     if (allocation.shape >= m_tables.firstEnvironmentShape)
@@ -1715,6 +1822,8 @@ void CompiledStructure::visitAdditionalChildren(JSCell* cell, Visitor& visitor)
 
 template void CompiledStructure::visitAdditionalChildren(JSCell*, AbstractSlotVisitor&);
 template void CompiledStructure::visitAdditionalChildren(JSCell*, SlotVisitor&);
+
+#undef AOT_FORWARD_TO_TABLE_OF_CURRENT_THREAD
 
 } } // namespace JSC::AOT
 

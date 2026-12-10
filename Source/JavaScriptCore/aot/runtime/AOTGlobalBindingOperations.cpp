@@ -232,7 +232,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTSetFreeNameSloppy, void, (Instance* instanc
 JSC_DEFINE_JIT_OPERATION(operationAOTCheckEvaluation, void, (Instance* instance))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTCheckEvaluation);
-    if (instance->state->disallowsEvaluation) [[unlikely]]
+    if (instance->state->home.disallowsEvaluation) [[unlikely]]
         throwException(globalObject, scope, createEvalError(globalObject, globalObject->evalDisabledErrorMessage()));
     OPERATION_RETURN(scope);
 }
