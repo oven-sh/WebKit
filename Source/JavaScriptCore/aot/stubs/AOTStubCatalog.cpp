@@ -348,7 +348,12 @@ NEVER_INLINE void StubCatalog::generateAndClose(unsigned first) const
         if (m_nodes[index])
             continue;
         m_nodes[index] = makeUniqueWithoutFastMallocCheck<Node>(jit.generate(m_bodies[index]));
-        m_nodes[index]->needsUnsharedOperand = needsUnsharedOperand(m_bodies[index], m_options);
+        if (m_options.usesThreads) [[unlikely]] {
+            Node& node = *m_nodes[index];
+            node.needsUnsharedOperand = needsUnsharedOperand(m_bodies[index], m_options);
+            for (size_t entry : node.recording.operationsCalled)
+                node.needsUnsharedOperand |= needsUnsharedOperand(static_cast<Entry>(entry), m_options);
+        }
         added.append(index);
         addedNodes.append(m_nodes[index].get());
         for (const StubReference& reference : m_nodes[index]->recording.references)

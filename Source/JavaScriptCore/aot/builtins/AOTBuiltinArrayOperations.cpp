@@ -63,7 +63,6 @@ static JSArray* trySpliceFast(JSGlobalObject*, VM&, JSArray*, JSValue start, JSV
 JSC_DEFINE_JIT_OPERATION(operationAOTArraySplice, EncodedJSValue, (Instance* instance, JSCell* cell, int32_t start, int32_t deleteCount, uint32_t count, const EncodedJSValue* items))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTArraySplice);
-    CellLocker locker { cell };
     JSArray* array = cellArgument<JSArray>(cell, Entry::operationAOTArraySplice);
     if (!arraySpeciesWatchpointIsValid(vm, array)) [[unlikely]]
         OPERATION_RETURN(scope, encodedJSValue());
@@ -84,7 +83,6 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArraySplice, EncodedJSValue, (Instance* ins
 JSC_DEFINE_JIT_OPERATION(operationAOTArraySpliceDiscarding, size_t, (Instance* instance, JSCell* cell, int32_t start, int32_t deleteCount, uint32_t count, const EncodedJSValue* items))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTArraySpliceDiscarding);
-    CellLocker locker { cell };
     JSArray* array = cellArgument<JSArray>(cell, Entry::operationAOTArraySpliceDiscarding);
     if (!arraySpeciesWatchpointIsValid(vm, array)) [[unlikely]]
         OPERATION_RETURN(scope, false);
@@ -772,7 +770,7 @@ static ALWAYS_INLINE JSString* tryJoin(JSGlobalObject* globalObject, JSArray* ar
 
 static bool holdsCompiledObjects(JSArray* array)
 {
-    CellLocker locker { array };
+    SharedCellLocker locker { array };
     if (!hasContiguous(array->indexingType()))
         return false;
     bool holdsSome = false;
@@ -984,7 +982,6 @@ SortedStorage& SortedStorage::ensure(State& state)
 
 static bool trySortStrings(JSGlobalObject* globalObject, State& state, JSArray* array)
 {
-    CellLocker locker { array };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     if (!hasContiguous(array->indexingType()) || array->structure()->hasImmutableProperties())
@@ -1225,7 +1222,7 @@ static bool tryUnshiftItemFast(VM& vm, JSArray* array, JSValue item)
         return false;
     butterfly->setPublicLength(length + 1);
     WriteBarrier<Unknown>* elements = butterfly->contiguous().data();
-    if ((mode == ArrayWithContiguous && vm.heap.mutatorShouldBeFenced()) || threadsEnabled())
+    if (mode == ArrayWithContiguous && vm.heap.mutatorShouldBeFenced())
         gcSafeMemmove(elements + 1, elements, length * sizeof(JSValue));
     else
         memmove(static_cast<void*>(elements + 1), static_cast<const void*>(elements), length * sizeof(JSValue));
@@ -1323,7 +1320,6 @@ static JSValue unshiftItems(JSGlobalObject* globalObject, VM& vm, JSArray* array
 
 static EncodedJSValue unshiftSeveral(Instance* instance, JSArray* array, std::span<const EncodedJSValue> items)
 {
-    CellLocker locker { array };
     JSGlobalObject* globalObject = instance->globalObject;
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -1399,7 +1395,6 @@ static NEVER_INLINE EncodedJSValue unshiftOne(JSGlobalObject* globalObject, VM& 
 JSC_DEFINE_JIT_OPERATION(operationAOTArrayUnshift, EncodedJSValue, (Instance* instance, JSCell* cell, EncodedJSValue item))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTArrayUnshift);
-    CellLocker locker { cell };
     JSArray* array = cellArgument<JSArray>(cell, Entry::operationAOTArrayUnshift);
     if (!movesElementsWithoutCode(array)) [[unlikely]]
         OPERATION_RETURN(scope, encodedJSValue());
@@ -1435,7 +1430,6 @@ static bool tryMoveStartForward(VM& vm, JSArray* array)
 JSC_DEFINE_JIT_OPERATION(operationAOTShiftArrayStart, void, (Instance* instance, JSCell* cell))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTShiftArrayStart);
-    CellLocker locker { cell };
     JSArray* array = cellArgument<JSArray>(cell, Entry::operationAOTShiftArrayStart);
     StructureID before = array->structureID();
     if (tryMoveStartForward(vm, array)) {
@@ -1779,8 +1773,6 @@ static JSArray* tryConcatFast(VM& vm, JSGlobalObject* globalObject, JSArray* fir
         return array->isPristine() && array->structure()->realm() == globalObject;
     };
     JSArray* second = argument.isCell() && argument.asCell()->type() == ArrayType ? asArray(argument) : nullptr;
-    CellLocker firstLocker { first };
-    CellLocker secondLocker { second };
     if (!isPlain(first) || (second && !isPlain(second)) || globalObject->isHavingABadTime() || globalObject->arrayIsConcatSpreadableWatchpointSet().state() != IsWatched)
         return nullptr;
     if (!second && argument.isObject() && !isConcatenatedAsElement(vm, globalObject, asObject(argument)))
@@ -1868,7 +1860,6 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArrayShiftGeneric, EncodedJSValue, (Instanc
 JSC_DEFINE_JIT_OPERATION(operationAOTArrayUnshiftGeneric, EncodedJSValue, (Instance* instance, JSCell* cell, EncodedJSValue item))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTArrayUnshiftGeneric);
-    CellLocker locker { cell };
     JSArray* array = cellArgument<JSArray>(cell, Entry::operationAOTArrayUnshiftGeneric);
     if (movesElementsWithoutCode(array) && tryUnshiftItemFast(vm, array, JSValue::decode(item))) [[likely]]
         OPERATION_RETURN(scope, JSValue::encode(jsNumber(array->length())));
@@ -2020,7 +2011,6 @@ static EncodedJSValue spliceInEngine(Instance* instance, JSArray* array, Encoded
 JSC_DEFINE_JIT_OPERATION(operationAOTArraySpliceGeneric, EncodedJSValue, (Instance* instance, JSCell* cell, EncodedJSValue start, EncodedJSValue deleteCount))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTArraySpliceGeneric);
-    CellLocker locker { cell };
     JSArray* array = cellArgument<JSArray>(cell, Entry::operationAOTArraySpliceGeneric);
     if (JSArray* removed = trySpliceInPlace(globalObject, array, JSValue::decode(start), JSValue::decode(deleteCount), { })) [[likely]]
         OPERATION_RETURN(scope, JSValue::encode(removed));
@@ -2034,7 +2024,6 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArraySpliceGeneric, EncodedJSValue, (Instan
 JSC_DEFINE_JIT_OPERATION(operationAOTArraySpliceItemGeneric, EncodedJSValue, (Instance* instance, JSCell* cell, EncodedJSValue start, EncodedJSValue deleteCount, EncodedJSValue item))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTArraySpliceItemGeneric);
-    CellLocker locker { cell };
     JSArray* array = cellArgument<JSArray>(cell, Entry::operationAOTArraySpliceItemGeneric);
     if (JSArray* removed = trySpliceInPlace(globalObject, array, JSValue::decode(start), JSValue::decode(deleteCount), singleElementSpan(item))) [[likely]]
         OPERATION_RETURN(scope, JSValue::encode(removed));
@@ -2048,7 +2037,6 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArraySpliceItemGeneric, EncodedJSValue, (In
 JSC_DEFINE_JIT_OPERATION(operationAOTArraySpliceTwoItemsGeneric, EncodedJSValue, (Instance* instance, JSCell* cell, EncodedJSValue start, EncodedJSValue deleteCount, EncodedJSValue first, EncodedJSValue second))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTArraySpliceTwoItemsGeneric);
-    CellLocker locker { cell };
     JSArray* array = cellArgument<JSArray>(cell, Entry::operationAOTArraySpliceTwoItemsGeneric);
     std::array items { first, second };
     if (JSArray* removed = trySpliceInPlace(globalObject, array, JSValue::decode(start), JSValue::decode(deleteCount), items)) [[likely]]

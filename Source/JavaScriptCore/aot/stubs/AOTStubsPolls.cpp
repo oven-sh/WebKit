@@ -31,7 +31,7 @@ static void callPollBeforeEntering(StubAssembler& jit, unsigned bytesAboveSavedR
 {
     bool entersFunctionObject = static_cast<PollBeforeEnteringForm>(jit.key().form()) == PollBeforeEnteringForm::FunctionObject;
     jit.preservingRegistersClobberedBy(StubCallee::Operation, false, entersFunctionObject ? RegisterSet::allFPRs() : RegisterSet(), [&](unsigned bytes) {
-        jit.addPtr(TrustedImm32(bytes + bytesAboveSavedRegisters), sp, A1);
+        jit.addPtr(TrustedImm32(bytes + bytesAboveSavedRegisters + (entersFunctionObject && jit.options().usesThreads ? pollBeforeEnteringIsSafepoint : 0)), sp, A1);
         jit.move(instanceGPR, A0);
         jit.callOperation(Entry::operationAOTPollBeforeEntering, T11);
     });

@@ -425,6 +425,23 @@ bool needsUnsharedOperand(StubKey key, const StubOptions& options)
         || (options.sharesCollections && (iteratesCollection || std::ranges::contains(ofCollections, family)));
 }
 
+bool needsUnsharedOperand(Entry entry, const StubOptions& options)
+{
+    using enum RuntimeOperation;
+    static constexpr std::array ofArrays {
+        ArraySplice, ArraySpliceDiscarding, ArraySpliceGeneric, ArraySpliceItemGeneric, ArraySpliceTwoItemsGeneric, ArrayUnshift, ArrayUnshiftGeneric,
+        ArrayUnshiftTwo, ArrayUnshiftThree, ArrayUnshiftFour, ArrayPushTwo, ArrayPushThree, ArrayPushFour, ArrayConcatGeneric, ArraySortInDefaultOrder,
+        ArrayIndexOfDouble, ArrayIndexOfInt32, ArrayIndexOfString, ArraySlice, ArrayCopy, ArrayPutAtIndex, ArrayPutAtIndexInSloppyCode,
+        ArrayPutNumberAtIndex, ArrayPutAtNumber, ShiftArrayStart, SortNumbers, SortByKeys, NewArrayOfList, ReserveArrayCapacity, GrowFilledArray,
+        ConvertToDoubleStorage, CopyElements, CopyElementsDown, CountCopyableElements, CopyCountedElements, FillElements, PrefetchElements,
+    };
+    static constexpr std::array ofCollections {
+        MapGet, MapHas, MapNext, SetNext, FindCharacters8InMap, FindCharacters16InMap, ReserveTableCapacity,
+    };
+    auto isEntry = [&](RuntimeOperation operation) { return entryOf(operation) == entry; };
+    return (options.sharesArrays && std::ranges::any_of(ofArrays, isEntry)) || (options.sharesCollections && std::ranges::any_of(ofCollections, isEntry));
+}
+
 } } // namespace JSC::AOT
 
 #endif // ENABLE(AOT)

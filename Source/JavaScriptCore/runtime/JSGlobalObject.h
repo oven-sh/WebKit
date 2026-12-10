@@ -561,6 +561,9 @@ public:
     struct RareData;
     std::unique_ptr<RareData> m_rareData;
 
+    RegExpGlobalDataOfThreads m_regExpGlobalDataOfThreads;
+    // The main thread writes the next two all the time, so they share no cache line with the sets that every thread reads.
+    [[maybe_unused]] std::array<uint8_t, 24> m_paddingBeforeStateOfMainThread;
     WeakRandom m_weakRandom;
     RegExpGlobalData m_regExpGlobalData;
 
@@ -1166,10 +1169,11 @@ public:
 
     RegExpGlobalData& regExpGlobalData() LIFETIME_BOUND
     {
-        if (auto* state = threadRealmState()) [[unlikely]]
-            return state->regExpGlobalData;
+        if (threadsEnabled()) [[unlikely]]
+            return regExpGlobalDataOfCurrentThread();
         return m_regExpGlobalData;
     }
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL RegExpGlobalData& regExpGlobalDataOfCurrentThread() LIFETIME_BOUND;
     static constexpr ptrdiff_t regExpGlobalDataOffset() { return OBJECT_OFFSETOF(JSGlobalObject, m_regExpGlobalData); }
 
     static constexpr ptrdiff_t offsetOfGlobalThis() { return OBJECT_OFFSETOF(JSGlobalObject, m_globalThis); }

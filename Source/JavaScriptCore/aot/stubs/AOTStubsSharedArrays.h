@@ -11,6 +11,7 @@
 
 namespace JSC { namespace AOT {
 
+enum class Entry : uint16_t;
 enum class TableMethod : uint8_t;
 struct StubOptions;
 
@@ -28,8 +29,9 @@ constexpr StubKey pushToSharedArray() { return StubKey(StubFamily::PushToSharedA
 constexpr StubKey getSharedArrayLength() { return StubKey(StubFamily::GetSharedArrayLength); }
 constexpr StubKey methodOfSharedTable(TableMethod method) { return StubKey(StubFamily::MethodOfSharedTable).withForm(static_cast<uint8_t>(method)); }
 
-// Whether the stub's own code counts on no other thread changing one of its operands.
+// Whether its own code counts on no other thread changing one of its operands.
 bool needsUnsharedOperand(StubKey, const StubOptions&);
+bool needsUnsharedOperand(Entry, const StubOptions&);
 
 // The first operand is a cell and the second an int32. They are as they were where these give up. fpRegT0, and for a read fpRegT1, are the caller's to allocate.
 void emitReturnElementOfViewOrString(StubAssembler&, CCallHelpers::JumpList& slowPath);

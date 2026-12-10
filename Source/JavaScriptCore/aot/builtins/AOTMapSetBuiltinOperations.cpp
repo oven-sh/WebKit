@@ -444,10 +444,8 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTReserveTableCapacity, void, (Insta
     JSValue source = JSValue::decode(encodedSource);
     if ((table->type() != JSMapType && table->type() != JSSetType) || !isJSArray(source))
         return;
-    if (unsigned length = asArray(source)->length(); length > CompactTable::initialCapacity) {
-        CellLocker locker { table };
+    if (unsigned length = asArray(source)->length(); length > CompactTable::initialCapacity)
         CompactTable::reserveForAdditions(globalObject, asObject(table), length, 0, 0);
-    }
 }
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTNextSetElement, EncodedJSValue, (Instance* instance, EncodedJSValue encodedIterator))

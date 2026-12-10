@@ -40,6 +40,7 @@ static Address hostCallFrameArgument(unsigned index)
 
 static void emitFrameHeader(StubAssembler& jit, const HostCallFrame& frame, GPRReg scratch)
 {
+    fenceBeforeLeavingCompiledCode(jit);
     jit.storePtr(fp, Address(sp, CallFrame::callerFrameOffset()));
     Label returnPC = jit.bindReturnLabel(StubFrameKind::HostCall);
     jit.loadLabelAddress(returnPC, scratch);
