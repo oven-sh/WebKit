@@ -18,6 +18,7 @@
 #include "AOTHintEmitter.h"
 #include "AOTInliningAcrossFiles.h"
 #include "AOTMachineFrame.h"
+#include "AOTSharedElementEmitter.h"
 #include "AOTStackCheckEmitter.h"
 #include "AOTStubsBoxedCalls.h"
 #include "AOTStubsCallFrames.h"
@@ -276,6 +277,8 @@ void CallEmitter::callFromArgumentListFrame(const CallTarget& target, const Plac
 
 void CallEmitter::tailCallByConvention(const OperationContext& context, const ConventionCall& call)
 {
+    if (context.isShared()) [[unlikely]]
+        SharedElementEmitter(generator()).checkCall(context, call.stub);
     emitTailCall(context, CallTarget::stub(call.stub.withForm(static_cast<uint8_t>(CallPosition::Tail)), std::nullopt), placeConventionArguments(call));
 }
 

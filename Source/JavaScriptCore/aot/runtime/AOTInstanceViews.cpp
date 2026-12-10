@@ -219,6 +219,9 @@ ViewCreationScope::~ViewCreationScope()
 {
     t_viewBeingCreated = nullptr;
     State& view = *m_view.state;
+    // From here on, whoever sets these sets them in the view too.
+    m_view.builtins.someClassOfViewsWasWrittenAbove = view.home.instance.builtins.someClassOfViewsWasWrittenAbove;
+    m_view.regExpsAreRecompiled = view.home.instance.regExpsAreRecompiled;
     Locker locker { s_listsOfViewsLock };
     view.nextView.store(view.home.nextView.load());
     view.home.nextView.store(&view);
@@ -329,10 +332,8 @@ static void attachThreadToBuiltinCells(Instance& view, Instance& home)
     view.builtins.classesWrittenAbove = home.builtins.classesWrittenAbove;
     view.builtins.membersWritten = home.builtins.membersWritten;
     view.builtins.namesOnHolders = home.builtins.namesOnHolders;
-    view.builtins.someClassOfViewsWasWrittenAbove = home.builtins.someClassOfViewsWasWrittenAbove;
     view.builtins.hostValues = home.builtins.hostValues;
     view.builtinBindings = home.builtinBindings;
-    view.regExpsAreRecompiled = home.regExpsAreRecompiled;
 }
 
 static void attachThreadToClosures(Instance& view, const Instance& home)

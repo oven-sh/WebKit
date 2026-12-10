@@ -62,6 +62,20 @@ void addExemptions(int count)
     stateOfThread().exemptions += count;
 }
 
+// WTFGetBacktrace() finds nothing in a build without unwind tables.
+static NEVER_INLINE SUPPRESS_ASAN std::array<const void*, 7> returnAddresses()
+{
+    std::array<const void*, 7> addresses { };
+    auto* frame = static_cast<CallerFrameAndPC*>(__builtin_frame_address(0));
+    for (auto& address : addresses) {
+        if (!Thread::currentSingleton().stack().contains(frame))
+            break;
+        address = frame->returnPC;
+        frame = std::bit_cast<CallerFrameAndPC*>(frame->callerFrame);
+    }
+    return addresses;
+}
+
 NEVER_INLINE void willAccessSlow(const JSCell* cell, Access access)
 {
     VM* vm = validatedVM();
@@ -74,18 +88,16 @@ NEVER_INLINE void willAccessSlow(const JSCell* cell, Access access)
     if (state.exemptions || state.operationThatCreated.get(cell) == currentOperation(*vm))
         return;
 
-    std::array<void*, 7> frames { };
-    int size = frames.size();
-    WTFGetBacktrace(frames.data(), &size);
+    auto frames = returnAddresses();
     Hasher site;
-    for (void* frame : frames)
+    for (const void* frame : frames)
         add(site, std::bit_cast<uintptr_t>(frame));
     if (!state.reportedSites.add(AlreadyHashed::avoidDeletedValue(site.hash())).isNewEntry)
         return;
 
     StringPrintStream line;
     line.print(access == Access::Write ? "UNLOCKED write " : "UNLOCKED read ", cell->type());
-    for (void* frame : frames)
+    for (const void* frame : frames)
         line.print(" ", RawPointer(frame));
     dataLogLn(line.toString());
     RELEASE_ASSERT(Options::validateCellLocks() < 2);

@@ -296,7 +296,7 @@ CellPointer ArrayAllocationEmitter::newLiteral(const ValueContext& value)
         generator().fail(value, InternalErrorKind::OpcodeWithoutCode, "the frame has no form for an array literal"_s);
         return CellPointer(m_out.int64Zero);
     }
-    if (ValueID append = findAppendOfRestList(value)) {
+    if (ValueID append = findAppendOfRestList(value); append && !operationAt(append).isShared()) {
         generator().m_appendOfRestList = append;
         return useRestListAsLiteral(value, restListUsedOnce(operationAt(append).sourceOperand()));
     }
@@ -368,7 +368,7 @@ bool ArrayAllocationEmitter::isLeftToSpreadRightBehind(BlockID block, ValueID li
     const Operation& spread = operationAt(behind.front());
     if (spread.opcode != Opcode::AppendElements && (spread.opcode != Opcode::AppendIterable || !spread.readsListsByIndex()))
         return false;
-    if (spread.arrayOperand() != literal)
+    if (spread.arrayOperand() != literal || spread.isShared())
         return false;
     ArrayStorage kind = storageThatLiteralNames(literal, operation);
     if (hasArrayStorageForm(kind) && kind != ArrayStorage::Contiguous)

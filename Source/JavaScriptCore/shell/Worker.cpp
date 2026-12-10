@@ -243,6 +243,8 @@ JSC_DEFINE_HOST_FUNCTION(functionWorkerScopePostMessage, (JSGlobalObject* global
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
+    if (vm.isThreadVM())
+        return JSValue::encode(throwConcurrentAccessError(globalObject, scope, "postMessage can only be called on the Worker's own thread"_s));
 
     JSValue transfer = transferListFromPostMessageArgument(globalObject, callFrame->argument(1));
     RETURN_IF_EXCEPTION(scope, { });
@@ -253,8 +255,13 @@ JSC_DEFINE_HOST_FUNCTION(functionWorkerScopePostMessage, (JSGlobalObject* global
     return JSValue::encode(jsUndefined());
 }
 
-JSC_DEFINE_HOST_FUNCTION(functionWorkerScopeClose, (JSGlobalObject*, CallFrame*))
+JSC_DEFINE_HOST_FUNCTION(functionWorkerScopeClose, (JSGlobalObject* globalObject, CallFrame*))
 {
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    if (vm.isThreadVM())
+        return JSValue::encode(throwConcurrentAccessError(globalObject, scope, "close can only be called on the Worker's own thread"_s));
+
     protect(WorkerChannel::currentWorkerSide())->close(WorkerChannel::Side::Worker);
     return JSValue::encode(jsUndefined());
 }

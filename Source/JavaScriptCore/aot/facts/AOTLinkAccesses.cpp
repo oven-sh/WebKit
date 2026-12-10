@@ -5764,7 +5764,7 @@ LinkType AccessInLinkAccesses::typeAnsweredByReadsOf(BuiltinID member)
     for (const BuiltinOverload& overload : m_table.overloadsOf(member)) {
         if (overload.mode != BuiltinCallMode::Get)
             continue;
-        if (overload.throws() || (m_program.usesThreads && m_table.hostGuardsReceiverOf(overload)))
+        if (overload.throws() || (m_program.usesThreads && m_table.hostGuardsOperandsOf(overload)))
             mayThrow();
         if (overload.isUndeclared() || overload.resultIsDeclaredOnly())
             return anythingInPlaceOf(canonical);
