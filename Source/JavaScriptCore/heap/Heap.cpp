@@ -25,6 +25,7 @@
 #include "JSCJSValueInlines.h"
 #include "RetainedStrings.h"
 #include "VMGroup.h"
+#include <wtf/OSAllocator.h>
 
 #include "AOTRemovableFeature.h"
 #include "BaselineJITCode.h"
@@ -905,7 +906,8 @@ void Heap::reconcileWeakReferencesAtGCEnd()
         reconcileWeakReferencesInMarkedCells<JSWebAssemblyInstance>(*m_webAssemblyInstanceSpace, collectionScope);
 #endif
 
-    vm().reconcileWeakReferencesAtGCEnd();
+    if (!threadHasSleptThroughEden())
+        vm().reconcileWeakReferencesAtGCEnd();
 
     if (auto* clientData = vm().clientData)
         clientData->reconcileWeakReferencesAtGCEnd(vm(), collectionScope);
@@ -923,7 +925,7 @@ void Heap::didFinishIterating()
 
 void Heap::completeAllJITPlans()
 {
-    if (!Options::useJIT())
+    if (!usesJITForJavaScript())
         return;
 #if ENABLE(JIT)
     JITWorklist::ensureGlobalWorklist().completeAllPlansForVM(vm());
@@ -935,7 +937,7 @@ void Heap::iterateExecutingAndCompilingCodeBlocks(Visitor& visitor, NOESCAPE con
 {
     m_codeBlocks->iterateCurrentlyExecuting(func);
 #if ENABLE(JIT)
-    if (Options::useJIT())
+    if (usesJITForJavaScript())
         JITWorklist::ensureGlobalWorklist().iterateCodeBlocksForGC(visitor, vm(), func);
 #else
     UNUSED_PARAM(visitor);
@@ -982,7 +984,7 @@ void Heap::gatherVMRoots(ConservativeRoots& roots)
 {
     VM& vm = this->vm();
 #if ENABLE(DFG_JIT)
-    if (Options::useJIT()) {
+    if (usesJITForJavaScript()) {
         vm.gatherScratchBufferRoots(roots);
         vm.scanSideState(roots);
     }
@@ -1013,7 +1015,7 @@ void Heap::beginMarking()
 
 void Heap::removeDeadCompilerWorklistEntries()
 {
-    if (!Options::useJIT())
+    if (!usesJITForJavaScript())
         return;
 #if ENABLE(JIT)
     ASSERT_IMPLIES(vm().numberOfActiveJITPlans(), m_collector->m_isCompilerThreadsSuspended);
@@ -1042,11 +1044,8 @@ struct GatherExtraHeapData : MarkedBlock::CountFunctor {
 void Heap::gatherExtraHeapData(HeapProfiler& heapProfiler)
 {
     if (auto* analyzer = heapProfiler.activeHeapAnalyzer()) {
-        forEachHeapOfGroup([&](Heap& heap) {
-            HeapIterationScope heapIterationScope(heap);
-            GatherExtraHeapData functor(*analyzer);
-            heap.m_objectSpace.forEachLiveCell(heapIterationScope, functor);
-        });
+        GatherExtraHeapData functor(*analyzer);
+        forEachLiveCellOfGroup(functor);
     }
 }
 
@@ -1160,7 +1159,8 @@ void Heap::pruneDeadReferences()
         vm().typeProfiler()->invalidateTypeSetCache(vm());
 
     cancelDeferredWorkIfNeeded();
-    reapWeakHandles();
+    if (!vm().group())
+        reapWeakHandles();
     reconcileWeakGCHashTables();
     sweepArrayBuffers();
     if (!isEdenCollectionWithEmptyEden())
@@ -1271,19 +1271,15 @@ size_t Heap::protectedGlobalObjectCount()
 size_t Heap::globalObjectCount()
 {
     size_t result = 0;
-    forEachHeapOfGroup([&](Heap& heap) {
-        HeapIterationScope iterationScope(heap);
-        heap.m_objectSpace.forEachLiveCell(
-            iterationScope,
-            [&] (HeapCell* heapCell, HeapCell::Kind kind) -> IterationStatus {
-                if (!isJSCellKind(kind))
-                    return IterationStatus::Continue;
-                JSCell* cell = static_cast<JSCell*>(heapCell);
-                if (cell->isObject() && asObject(cell)->isGlobalObject())
-                    result++;
+    forEachLiveCellOfGroup(
+        [&] (HeapCell* heapCell, HeapCell::Kind kind) -> IterationStatus {
+            if (!isJSCellKind(kind))
                 return IterationStatus::Continue;
-            });
-    });
+            JSCell* cell = static_cast<JSCell*>(heapCell);
+            if (cell->isObject() && asObject(cell)->isGlobalObject())
+                result++;
+            return IterationStatus::Continue;
+        });
     return result;
 }
 
@@ -1314,16 +1310,12 @@ TypeCountSet Heap::protectedObjectTypeCounts()
 TypeCountSet Heap::objectTypeCounts()
 {
     TypeCountSet result;
-    forEachHeapOfGroup([&](Heap& heap) {
-        HeapIterationScope iterationScope(heap);
-        heap.m_objectSpace.forEachLiveCell(
-            iterationScope,
-            [&] (HeapCell* cell, HeapCell::Kind kind) -> IterationStatus {
-                if (isJSCellKind(kind))
-                    recordType(result, static_cast<JSCell*>(cell));
-                return IterationStatus::Continue;
-            });
-    });
+    forEachLiveCellOfGroup(
+        [&] (HeapCell* cell, HeapCell::Kind kind) -> IterationStatus {
+            if (isJSCellKind(kind))
+                recordType(result, static_cast<JSCell*>(cell));
+            return IterationStatus::Continue;
+        });
     return result;
 }
 
@@ -2533,6 +2525,30 @@ void Heap::clearMutatorWaiting()
     }
 }
 
+static bool bytesAreAllZero(std::span<const uint8_t> bytes)
+{
+    return !bytes[0] && equalSpans(bytes.first(bytes.size() - 1), bytes.subspan(1));
+}
+
+// Most threads never use these. A page of zeros takes no memory until it is written to.
+void Heap::releaseUnusedPagesOfCaches()
+{
+    auto release = [](std::span<uint8_t> bytes) {
+        uintptr_t address = std::bit_cast<uintptr_t>(bytes.data());
+        size_t begin = roundUpToMultipleOf(pageSize(), address) - address;
+        while (begin + pageSize() <= bytes.size()) {
+            size_t end = begin;
+            while (end + pageSize() <= bytes.size() && bytesAreAllZero(bytes.subspan(end, pageSize())))
+                end += pageSize();
+            if (end > begin)
+                OSAllocator::hintMemoryNotNeededSoon(&bytes[begin], end - begin);
+            begin = end + pageSize();
+        }
+    };
+    release(asMutableByteSpan(vm().numericStrings));
+    release(asMutableByteSpan(vm().jsonCache()));
+}
+
 void Heap::sweepAndClearCachesInEpilogue()
 {
     {
@@ -2550,8 +2566,10 @@ void Heap::sweepAndClearCachesInEpilogue()
     if (auto* cache = vm().megamorphicCache())
         cache->age(m_lastCollectionScope && m_lastCollectionScope.value() == CollectionScope::Full ? CollectionScope::Full : CollectionScope::Eden);
 
+    bool usesJSONCache = !vm().isThreadVM() || !bytesAreAllZero(asByteSpan(vm().jsonCache()));
     if (m_lastCollectionScope && m_lastCollectionScope.value() == CollectionScope::Full) {
-        vm().jsonCache().clearStrings();
+        if (usesJSONCache)
+            vm().jsonCache().clearStrings();
         // Compiled code reads these tables itself. They have a fixed size, so what they keep is bounded.
         if (!Options::runsCompiledImage())
             vm().numericStrings.clearOnGarbageCollection();
@@ -2561,7 +2579,8 @@ void Heap::sweepAndClearCachesInEpilogue()
     vm().nonLatin1SingleCharacterStringCache.clear();
     if (auto* cache = vm().stringSplitCache())
         cache->clear();
-    vm().jsonCache().clearJSStrings();
+    if (usesJSONCache)
+        vm().jsonCache().clearJSStrings();
 
     // Drop the old buffers of strings no stack refers to. No GCOwnedDataScope can be reading them, and a
     // compiler thread that read one has since stopped at a safepoint, so it no longer holds it.
@@ -2669,6 +2688,15 @@ void Heap::releaseMemoryOfIdleThread()
         DeferGCForAWhile deferGC(vm());
         sweepSynchronously();
     }
+    if (vm().isThreadVM()) {
+        releaseUnusedPagesOfCaches();
+        sanitizeStackForVM(vm());
+        constexpr size_t marginOfStack = 8 * KB;
+        uintptr_t begin = roundUpToMultipleOf(pageSize(), std::bit_cast<uintptr_t>(vm().stackLimit()));
+        uintptr_t end = (std::bit_cast<uintptr_t>(currentStackPointer()) - marginOfStack) & ~(pageSize() - 1);
+        if (begin < end)
+            OSAllocator::hintMemoryNotNeededSoon(std::bit_cast<void*>(begin), end - begin);
+    }
 #if USE(MIMALLOC)
     bmalloc::api::scavengeThisThread(/* force */ false);
 #endif
@@ -2681,7 +2709,7 @@ size_t Heap::bytesAllowedPerCycleOfGroup(size_t bytesForThreads)
         result = std::min(result, m_maxEdenSizeWhenCritical);
     if (Options::gcMaxHeapSize())
         result = std::min<size_t>(result, Options::gcMaxHeapSize());
-    return result;
+    return std::max<size_t>(result, 1);
 }
 
 Heap& Heap::rootHeapSlow() const
@@ -2689,7 +2717,6 @@ Heap& Heap::rootHeapSlow() const
     return vm().rootVM().heap;
 }
 
-// This heap alone if it is in no group.
 void Heap::forEachHeapOfGroup(const ScopedLambda<void(Heap&)>& function)
 {
     VMGroup* group = vm().group();
@@ -2699,9 +2726,28 @@ void Heap::forEachHeapOfGroup(const ScopedLambda<void(Heap&)>& function)
         return m_collector->forEachHeap(function);
     group->runWithOtherThreadsStopped(vm(), [&] {
         group->actAsEachVM([&](VM& each) {
+            VMGroup::exchangeCurrentVM(&vm());
             function(each.heap);
         });
     });
+}
+
+void Heap::forEachLiveCellOfGroup(const ScopedLambda<IterationStatus(HeapCell*, HeapCell::Kind)>& function)
+{
+    IterationStatus status = IterationStatus::Continue;
+    forEachHeapOfGroup([&](Heap& heap) {
+        if (status == IterationStatus::Done)
+            return;
+        HeapIterationScope iterationScope(heap);
+        heap.m_objectSpace.forEachLiveCell(iterationScope, [&](HeapCell* cell, HeapCell::Kind kind) {
+            return status = function(cell, kind);
+        });
+    });
+}
+
+bool Heap::threadHasSleptThroughEden() const
+{
+    return vm().isThreadVM() && m_collectionScope == CollectionScope::Eden && !vm().group()->hasRunSinceLastCollection(vm());
 }
 
 // If a collection is under way, this heap takes part in it from now on, as if all its cells had been allocated since it began.
@@ -3715,7 +3761,8 @@ Vector<std::unique_ptr<MarkingConstraint>> Heap::createCoreConstraints()
             m_collector->assertIsMarkerWithWorldStopped();
             SetRootMarkReasonScope rootScope(visitor, RootMarkReason::StrongHandles);
             m_strongSet.visitAggregate(visitor);
-            vm().visitAggregate(visitor);
+            if (!threadHasSleptThroughEden() || visitor.collector().isMarkingForGCVerifier())
+                vm().visitAggregate(visitor);
         })),
         ConstraintVolatility::GreyedByExecution,
         ConstraintConcurrency::Concurrent,
@@ -3828,7 +3875,7 @@ Vector<std::unique_ptr<MarkingConstraint>> Heap::createCoreConstraints()
 #endif
 
 #if ENABLE(JIT)
-    if (Options::useJIT()) {
+    if (usesJITForJavaScript()) {
         constraints.append(makeUnique<SimpleMarkingConstraint>(
             "Jw"_s, "JIT Worklist"_s,
             MAKE_MARKING_CONSTRAINT_EXECUTOR_PAIR(([this] (auto& visitor) {
@@ -3909,8 +3956,6 @@ void Heap::notifyIsSafeToCollect()
     }
     
     // Applying the join also adds this heap's core constraints.
-    if (vm().isThreadVM())
-        adoptStateOfRootHeap();
     m_collector->requestMembershipChange({ Collector::MembershipChange::Kind::Join, this, nullptr });
     
     m_isSafeToCollect = true;

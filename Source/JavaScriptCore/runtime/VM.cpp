@@ -440,7 +440,7 @@ VM::VM(VMType vmType, HeapType heapType, WTF::RunLoop* runLoop, bool* success, V
         emptyPropertyNameEnumerator();
         ensureMegamorphicCache();
     }
-    {
+    if (!isThreadVM()) {
         auto* bigInt = JSBigInt::tryCreateFrom(*this, 1);
         if (bigInt)
             heapBigIntConstantOne.setWithoutWriteBarrier(bigInt);
@@ -451,7 +451,7 @@ VM::VM(VMType vmType, HeapType heapType, WTF::RunLoop* runLoop, bool* success, V
                 RELEASE_ASSERT_RESOURCE_AVAILABLE(bigInt, MemoryExhaustion, "Crash intentionally because memory is exhausted.");
         }
     }
-    {
+    if (!isThreadVM()) {
         auto* bigInt = JSBigInt::tryCreateWithLength(*this, 0);
         if (bigInt)
             heapBigIntConstantZero.setWithoutWriteBarrier(bigInt);
@@ -732,11 +732,16 @@ void VM::createCellsThatThreadsShare()
 
 void VM::takeInitialCellsOfRootVM()
 {
+    heap.adoptStateOfRootHeap();
+    heap.releaseUnusedPagesOfCaches();
+
     // Every member in this range is a WriteBarrier that the root VM has set for good.
     constexpr size_t begin = OBJECT_OFFSETOF(VM, structureStructure);
     constexpr size_t size = OBJECT_OFFSETOF(VM, m_cachedSortScratch) - begin;
     VM& root = rootVM();
     memcpySpan(asMutableByteSpan(*this).subspan(begin, size), asByteSpan(root).subspan(begin, size));
+    heapBigIntConstantOne.copyFrom(root.heapBigIntConstantOne);
+    heapBigIntConstantZero.copyFrom(root.heapBigIntConstantZero);
     m_sortScratchSentinel.copyFrom(root.m_sortScratchSentinel);
     m_fastArraySentinel.copyFrom(root.m_fastArraySentinel);
     m_fastStringSentinel.copyFrom(root.m_fastStringSentinel);
@@ -1473,8 +1478,6 @@ void VM::deleteAllCodeToGenerateItAgain(DeleteAllCodeEffort effort)
 
 bool VM::shrinkFootprintNow(OptionSet<ShrinkFootprint> mode)
 {
-    if (threadsEnabled())
-        return false;
     // Not under JS, and not from inside the collector (a finalizer, a heap observer): deleting code waits for a
     // collection that is under way to finish.
     if (entryScope || heap.currentThreadIsDoingGCWork())
@@ -1491,7 +1494,9 @@ bool VM::shrinkFootprintNow(OptionSet<ShrinkFootprint> mode)
     // that is about to be dropped and would then exist twice). No JS is running, so nobody is looking at it.
     clearLastException();
     bool keepCodeInUse = mode.contains(ShrinkFootprint::KeepCodeInUse);
-    if (keepCodeInUse || mode.contains(ShrinkFootprint::KeepCodeThatNeedsParsing)) {
+    if (threadsEnabled())
+        heap.reportAbandonedObjectGraph();
+    else if (keepCodeInUse || mode.contains(ShrinkFootprint::KeepCodeThatNeedsParsing)) {
         // Linked code first: that finishes the compiler threads' plans, and optimized code may call RegExp code directly.
         if (!keepCodeInUse)
             heap.deleteAllCodeBlocks(PreventCollectionAndDeleteAllCode, true);

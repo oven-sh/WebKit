@@ -28,6 +28,7 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(VMGroup);
 WTF_MAKE_TZONE_ALLOCATED_IMPL(VMGroupMember);
 
 static constinit thread_local VM* s_currentVM;
+static constinit thread_local void* s_originOfStack;
 
 // The group whose other threads this one has stopped.
 static constinit thread_local const VMGroup* s_stoppedGroup;
@@ -41,6 +42,11 @@ VM* VMGroup::currentVM()
 VM* VMGroup::exchangeCurrentVM(VM* vm)
 {
     return std::exchange(s_currentVM, vm);
+}
+
+void VMGroup::setOriginOfCurrentStack(void* origin)
+{
+    s_originOfStack = origin;
 }
 
 VM& vmOfCurrentThreadSlow(VM& vm)
@@ -220,6 +226,8 @@ void VMGroup::whileStopped(VM& vm, uint8_t stopped, const ScopedLambda<void()>& 
 {
     VMGroupMember& member = *vm.groupMember();
     callWithCurrentThreadState([&](CurrentThreadState& state) {
+        if (s_originOfStack)
+            state.stackOrigin = s_originOfStack;
         member.m_threadState = &state;
         didStop(member, stopped);
         function();
@@ -233,7 +241,7 @@ static NEVER_INLINE SUPPRESS_ASAN SUPPRESS_TSAN void copyRegistersAndStack(Vecto
     auto* registers = std::bit_cast<const uintptr_t*>(state.registerState);
     constexpr size_t numberOfRegisters = sizeof(RegisterState) / sizeof(uintptr_t);
     auto* stack = static_cast<const uintptr_t*>(state.stackTop);
-    size_t stackSize = static_cast<const uintptr_t*>(state.stackOrigin) - stack;
+    size_t stackSize = static_cast<const uintptr_t*>(s_originOfStack ? s_originOfStack : state.stackOrigin) - stack;
     if (copy.capacity() > 8 * (numberOfRegisters + stackSize) + 4 * KB)
         copy.clear();
     copy.resize(numberOfRegisters + stackSize);

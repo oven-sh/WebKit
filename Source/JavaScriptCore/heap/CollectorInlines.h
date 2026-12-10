@@ -38,7 +38,7 @@ void Collector::forEachSlotVisitor(NOESCAPE const Func& func)
     for (Heap* heap : m_heaps) {
         ASSERT(&heap->m_mutatorSlotVisitor->collector() == this);
         func(*heap->m_mutatorSlotVisitor);
-        // Of a group, only the root VM's thread helps to mark.
+        // The threads of a group do not help to mark.
         if (m_group)
             break;
     }

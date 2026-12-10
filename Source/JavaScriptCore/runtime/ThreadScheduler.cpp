@@ -183,6 +183,7 @@ bool ThreadScheduler::tryStart(VM& vm, JSThread* thread)
 
 void ThreadScheduler::run(Runner& runner)
 {
+    VMGroup::setOriginOfCurrentStack(__builtin_frame_address(0));
     AtomStringTable* ownAtomStringTable = Thread::currentSingleton().setCurrentAtomStringTable(m_group.rootVM().atomStringTable());
     RefPtr<VM> protectedVM = VM::createForThread(m_group);
     VM& vm = *protectedVM;

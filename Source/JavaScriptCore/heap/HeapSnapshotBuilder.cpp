@@ -373,8 +373,8 @@ NEVER_INLINE void HeapSnapshotBuilder::dumpToStream(PrintStream& out, KeepEdges 
     ASSERT(!m_hasConsumedEdges);
 
     VM& vm = m_profiler.vm();
-    DeferGCForAWhile deferGC(vm);
     StopOtherThreadsScope stopOtherThreads { vm };
+    DeferGCForAWhile deferGC(vm);
 
     m_hasOverflowed = false;
 

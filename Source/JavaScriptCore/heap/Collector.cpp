@@ -108,7 +108,7 @@ private:
     {
         m_collector.assertIsCollectorThread();
 #if ENABLE(AOT)
-        AOT::HeapHooks::willWorkOnThisThread(m_collector.m_group ? m_collector.m_group->rootVM() : m_collector.heap().vm());
+        AOT::HeapHooks::willWorkOnThisThread(m_collector.heap().vm());
 #endif
         m_collector.collectInCollectorThread();
         return WorkResult::Continue;
@@ -718,7 +718,7 @@ bool Collector::runParallelMarkingHelper()
     {
         GCThreadTypeScope gcThreadTypeScope(GCThreadType::Helper);
 #if ENABLE(AOT)
-        AOT::HeapHooks::willWorkOnThisThread(m_heaps.first()->vm());
+        AOT::HeapHooks::willWorkOnThisThread(heap().vm());
 #endif
         ParallelModeEnabler parallelModeEnabler(*visitor);
         result = visitor->drainFromShared(SlotVisitor::HelperDrain);
@@ -779,7 +779,7 @@ NEVER_INLINE bool Collector::runFixpointPhase(GCConductor conn)
 
     {
         ParallelModeEnabler enabler(visitor);
-        visitor.drainInParallel(m_scheduler->timeToResume());
+        visitor.drainInParallel(std::max(m_scheduler->timeToResume(), m_earliestEndOfPause));
     }
 
     m_scheduler->synchronousDrainingDidStall();
@@ -980,14 +980,22 @@ void Collector::endCollectionInEachHeap(GCConductor conn)
 
     // Each step can look at what the one before has done to any heap.
     auto actAsEachHeap = [&](NOESCAPE const auto& step) {
+        if (!m_group)
+            return forEachHeap(step);
+        AtomStringTable* ownAtomStringTable = Thread::currentSingleton().setCurrentAtomStringTable(m_group->rootVM().atomStringTable());
         forEachHeap([&](Heap& heap) {
-            if (m_group)
-                VMGroup::exchangeCurrentVM(&heap.vm());
+            VMGroup::exchangeCurrentVM(&heap.vm());
             step(heap);
         });
-        if (m_group)
-            VMGroup::exchangeCurrentVM(nullptr);
+        VMGroup::exchangeCurrentVM(nullptr);
+        Thread::currentSingleton().setCurrentAtomStringTable(ownAtomStringTable);
     };
+    if (m_group) {
+        forEachHeap([&](Heap& heap) {
+            assertIsConductorWithWorldStopped(conn);
+            heap.reapWeakHandles();
+        });
+    }
     actAsEachHeap([&](Heap& heap) {
         assertIsConductorWithWorldStopped(conn);
         heap.verifyHeapAfterMarking();
@@ -1038,6 +1046,7 @@ NEVER_INLINE bool Collector::finishChangingPhase(GCConductor conn)
             GCThreadTypeScope gcThreadTypeScope(GCThreadType::None);
             m_group->resumeAfterPause(m_nextPhase == CollectorPhase::NotRunning);
         } else {
+            MonotonicTime before = MonotonicTime::now();
             m_group->stopForPause();
             {
                 Vector<Heap*, 8> changedHeaps;
@@ -1045,6 +1054,8 @@ NEVER_INLINE bool Collector::finishChangingPhase(GCConductor conn)
                 applyAllMembershipChangesWithLock(changedHeaps);
             }
             stopThePeriphery(conn);
+            // Marking that takes less time than it would to stop the threads again is done now.
+            m_earliestEndOfPause = m_stopTime + std::min(m_stopTime - before, 10_ms);
         }
     } else if (suspendedBefore != suspendedAfter) {
         if (suspendedBefore) {
@@ -1203,8 +1214,10 @@ void Collector::applyMembershipChangeWithLock(MembershipChange& change)
         for (auto& constraint : heap.createCoreConstraints())
             m_constraintSet->add(heap, WTF::move(constraint));
         m_heaps.append(&heap);
-        if (!m_group)
+        if (!m_group && heap.vm().group()) {
             m_group = heap.vm().group();
+            m_rootHeapOfGroup = &heap;
+        }
         break;
     case MembershipChange::Kind::Leave: {
         m_constraintSet->remove(heap);
@@ -1344,7 +1357,7 @@ UTF8CString Collector::bytesMarkedPerVisitorDump()
 size_t Collector::capacity()
 {
     if (m_group)
-        return m_heaps.first()->capacity();
+        return heap().capacity();
     size_t result = 0;
     forEachHeap([&](Heap& heap) {
         result += heap.capacity();

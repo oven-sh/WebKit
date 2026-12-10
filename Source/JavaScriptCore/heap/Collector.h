@@ -74,6 +74,8 @@ public:
     // FIXME: remove all uses of this. This exists only so multi-heap support can be added incrementally.
     Heap& heap()
     {
+        if (m_rootHeapOfGroup)
+            return *m_rootHeapOfGroup;
         ASSERT(m_heaps.size() == 1);
         return *m_heaps.first();
     }
@@ -298,6 +300,8 @@ private:
     Vector<Heap*, 1> m_heaps;
     // With useJSThreads, the group whose heaps they are.
     VMGroup* m_group { nullptr };
+    Heap* m_rootHeapOfGroup { nullptr };
+    MonotonicTime m_earliestEndOfPause;
 
     // Mutated by the marking threads, grouped so that marking dirties as few cache lines as possible and
     // so that fields the mutator reads are not on those lines.

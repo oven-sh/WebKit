@@ -754,6 +754,10 @@ public:
     
     bool mayNeedToStop() { return m_worldState.loadRelaxed() != hasAccessBit; }
 
+    // This heap, or with useJSThreads those of all threads, which are stopped meanwhile.
+    JS_EXPORT_PRIVATE void forEachHeapOfGroup(const ScopedLambda<void(Heap&)>&);
+    JS_EXPORT_PRIVATE void forEachLiveCellOfGroup(const ScopedLambda<IterationStatus(HeapCell*, HeapCell::Kind)>&);
+
     bool isSafeToCollect() const { return m_isSafeToCollect; }
     // Whether a cell of that heap can be reached from this one.
     bool isCollectedWith(const Heap* other) const { return other->m_collector == m_collector; }
@@ -850,12 +854,14 @@ private:
     void runCollectionEpilogueWithThreadsStopped(bool mayHaveGarbage);
     void runCollectionEpilogueOfOwnThread(bool shouldShrink);
     void releaseMemoryOfIdleThread();
+    void releaseUnusedPagesOfCaches();
     size_t bytesAllowedPerCycleOfGroup(size_t bytesForThreads);
     size_t ownExtraMemorySize();
     // The root VM's heap decides for the group when to collect, and keeps the statistics of all.
     JS_EXPORT_PRIVATE Heap& rootHeapSlow() const;
     Heap& rootHeap() const { return threadsEnabled() ? rootHeapSlow() : const_cast<Heap&>(*this); }
-    void forEachHeapOfGroup(const ScopedLambda<void(Heap&)>&);
+    // Then whatever only its own thread changes is as the last collection left it, and refers to no young cell.
+    bool threadHasSleptThroughEden() const;
 
     void checkConn(GCConductor);
 

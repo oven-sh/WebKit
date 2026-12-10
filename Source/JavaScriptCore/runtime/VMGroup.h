@@ -130,6 +130,8 @@ public:
     // The VM whose API lock this thread took last. Null without useJSThreads.
     JS_EXPORT_PRIVATE static VM* currentVM();
     static VM* exchangeCurrentVM(VM*);
+    // No cell will be on this thread's stack beyond the address. With glibc, all its thread-local variables are there.
+    static void setOriginOfCurrentStack(void*);
 
     VM& rootVM() const { return m_rootVM; }
     ThreadScheduler& scheduler() const { return *m_scheduler; }
