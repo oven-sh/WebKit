@@ -39,6 +39,8 @@ Things that are done once (compiling a function, initializing a lazy property, f
 
 Whatever changes an object's shape, butterfly, length or sparse map holds `CellLocker`. Overwriting one element below the
 length with a value that fits the shape needs `SharedCellLocker` only, so threads that fill one array do not take turns.
+They do at the holes of an `ArrayStorage`, which counts its values. So dense arrays stay dense, as they do for compiled code, and
+an empty array that is given a `length` gets the storage of `new Array(length)`.
 
 A read without the lock loads the indexing byte and the flags three times: before it loads the butterfly, before it uses the
 butterfly, and before it uses the element. They have to be the same each time, unlocked, and of an Int32, Double or Contiguous
@@ -48,7 +50,8 @@ shape. That is enough because of these rules:
 - `shift()` and `unshift()` move the butterfly's header inside its allocation, for `ArrayStorage` and for arrays with a start
   offset. A stale pointer to those has garbage for its lengths, so they are only read under the lock. `elementsMayMove()`, one of
   the flags, is set for good on an array that gets a start offset or that goes back from `ArrayStorage` to Contiguous.
-- An array with named properties never moves its header. It moves its elements instead.
+- Named properties move with the header, and inline caches read them without the lock. So a short array that has any moves its
+  elements instead, and a long one first becomes an uncacheable dictionary.
 - Every slot of any other published butterfly is a hole or a value of its shape at all times, and the butterfly is not freed or
   reallocated in place before the next collection.
 

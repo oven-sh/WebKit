@@ -7,6 +7,7 @@
 #include "JSObject.h"
 
 #include "JSCInlines.h"
+#include "PropertyNameArray.h"
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
@@ -94,6 +95,20 @@ void JSObject::willMoveElements()
         setPerCellBit(true);
 }
 
+// Threads read named properties without the lock, at offsets that they have cached, so only those of an uncacheable dictionary can move.
+bool JSObject::tryPrepareToMoveHeaderWithThreads(VM& vm)
+{
+    Structure* structure = this->structure();
+    if (!structure->outOfLineCapacity() || structure->isUncacheableDictionary())
+        return true;
+
+    constexpr unsigned lengthAtWhichLookupsCostLessThanMovingElements = 1024;
+    if (butterfly()->publicLength() < lengthAtWhichLookupsCostLessThanMovingElements || structure->mayBePrototype() || structure->isCompiledStructure())
+        return false;
+    convertToUncacheableDictionary(vm);
+    return true;
+}
+
 unsigned JSObject::getArrayLengthWithThreads() const
 {
     ElementsHeader header(this);
@@ -125,6 +140,9 @@ bool JSObject::tryOverwriteElement(VM& vm, unsigned index, JSValue value)
     SharedCellLocker locker { this };
     IndexingType mode = indexingMode();
     if (!hasIndexedProperties(mode) || isCopyOnWrite(mode))
+        return false;
+    // The lender may have copied the elements already.
+    if (cellLock().isLocked() && ThreadLocks::isBorrowedForReading(ThreadLocks::wordOf(this))) [[unlikely]]
         return false;
     Butterfly* butterfly = this->butterfly();
     if (index >= butterfly->publicLength())
@@ -171,6 +189,32 @@ bool JSObject::trySetIndexQuicklyWithThreads(VM& vm, unsigned index, JSValue val
         return true;
     CellLocker locker { this };
     return trySetIndexQuicklyImpl(vm, index, value, arrayProfile);
+}
+
+bool JSObject::putDirectIndexWithThreads(JSGlobalObject* globalObject, unsigned index, JSValue value, unsigned attributes, PutDirectIndexMode mode)
+{
+    CellLocker locker { this };
+    return putDirectIndexImpl(globalObject, index, value, attributes, mode);
+}
+
+// Under the caller's SharedCellLocker other threads fill holes, but make none. So if a second pass finds no more elements than the
+// first, there was an instant at which the object had exactly those.
+void JSObject::getDenseIndicesWithThreads(JSGlobalObject* globalObject, PropertyNameArrayBuilder& names, DontEnumPropertiesMode mode)
+{
+    unsigned length = butterfly()->publicLength();
+    Vector<unsigned, 32> indices;
+    for (unsigned i = 0; i < length; ++i) {
+        if (tryGetIndexQuicklyImpl(i, nullptr))
+            indices.append(i);
+    }
+    WTF::loadLoadFence();
+    if (indices.size() != length && indices.size() != countElements()) [[unlikely]] {
+        CellLocker locker { this };
+        getOwnIndexedPropertyNames(globalObject, names, mode);
+        return;
+    }
+    for (unsigned index : indices)
+        names.add(index);
 }
 
 } // namespace JSC
