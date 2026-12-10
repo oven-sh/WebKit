@@ -334,6 +334,7 @@ struct NumberWords {
 struct ThreadWords {
     InternalFieldTuple* asyncContextData;
     RegExpGlobalData* regExpGlobalData;
+    WeakRandom* weakRandom;
     uint32_t indexInGroup;
 };
 
