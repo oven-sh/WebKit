@@ -2627,6 +2627,30 @@ void Heap::setIsStoppedInGroup(bool isStopped)
     m_mutatorHadAccessSinceLastStop = true;
 }
 
+// A thread that finds the cage full cannot wait for the others to sweep, which may be blocked for good. What has a weak
+// finalizer, or a destructor other than that of a string, is still left to them.
+static void freeEmptyBlocksForOtherThreads(Heap& heap)
+{
+    SweepingScope sweepingScope(heap);
+    for (BlockDirectory* directory = heap.objectSpace().firstDirectory(); directory; directory = directory->nextDirectory()) {
+        if (directory->destruction() != DoesNotNeedDestruction && directory->subspace() != &heap.stringSpace && directory->subspace() != &heap.ropeStringSpace) {
+            // Of such a directory this frees the blocks that have been swept.
+            if (directory->destruction() == NeedsDestruction)
+                directory->shrink();
+            continue;
+        }
+        for (unsigned cursor = 0; MarkedBlock::Handle* block = directory->findBlockToSweep(cursor); ++cursor) {
+            bool maySweep = block->isEmpty() && block->weakSet().isEmpty();
+            if (maySweep)
+                block->sweep(nullptr);
+            if (maySweep && block->isEmpty())
+                heap.objectSpace().freeBlock(block);
+            else
+                directory->didFinishUsingBlock(block);
+        }
+    }
+}
+
 // The heap's own thread may sleep through any number of collections.
 void Heap::runCollectionEpilogueWithThreadsStopped(bool mayHaveGarbage)
 {
@@ -2664,6 +2688,8 @@ void Heap::runCollectionEpilogueWithThreadsStopped(bool mayHaveGarbage)
     // Otherwise the caches have nothing young in them.
     if (wasFull || !vm().isThreadVM() || vm().group()->hasRunSinceLastCollection(vm())) {
         sweepAndClearCachesInEpilogue();
+        if (wasFull && MarkedBlockCage::isRequired() && cage().someThreadCollectsForRoom())
+            freeEmptyBlocksForOtherThreads(*this);
         return;
     }
     m_stringsFoundOnStack.clear();
