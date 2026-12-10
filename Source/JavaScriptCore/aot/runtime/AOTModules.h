@@ -1034,6 +1034,9 @@ public:
     void noteLibraryModuleLoaded(ModuleID);
     void separateReloadedNamespace(ModuleID);
     void showStoresToReloadedImporters(ModuleID);
+    void loadImportersFromDisk(ModuleID);
+    void showStoreInVariable(ModuleID, const Identifier& name, JSValue);
+    void hideStoresFromReloadedImporters(ModuleID);
     bool hasSeparateNamespace(ModuleID) const;
     void restoreLibraryOriginal(ModuleID, LibraryMock);
     bool doesMockReplaceLibraryModule(ModuleID module) const { return m_libraryModulesThatMockReplaces.get(module.index()); }
@@ -2995,6 +2998,7 @@ private:
     BitVector m_libraryModulesThatMockReplaces;
     BitVector m_displacedLibraryModules;
     BitVector m_libraryModulesWithStoresShown;
+    HashMap<ModuleID, Vector<Identifier, 1>> m_storesShownInVariables;
     HashMap<ModuleID, uint32_t> m_resetsWhoseStoresWereShown;
     HashMap<ModuleID, uint32_t> m_momentsMocksInPlaceOfLibraryModulesEnded;
     HashMap<ModuleID, uint32_t> m_lastLinksOfReleasedImporters;

@@ -2213,9 +2213,63 @@ void Modules::showStoresToReloadedImporters(ModuleID module)
         RETURN_IF_EXCEPTION(scope, void());
         tryReplaceExport(module, changed[index].impl(), values.at(index));
         RETURN_IF_EXCEPTION(scope, void());
+        showStoreInVariable(module, changed[index], values.at(index));
     }
+    loadImportersFromDisk(module);
     setNamespace(module, ModulePhase::Evaluation, nullptr);
     showPatchToReloadedImporters(module);
+}
+
+// Compiled code reads the exports of a built-in module that nothing mocks where they were before the reset.
+void Modules::loadImportersFromDisk(ModuleID module)
+{
+    listImportersAndRequirers();
+    for (uint32_t index : m_importersByStatement[module.index()]) {
+        ModuleID importer(index);
+        if (!hasInstances(importer) && !data(importer).isOfLibrary() && !momentLinked(importer) && status(importer) < ModuleStatus::Evaluating && mayBeEvicted(importer))
+            delegateToHostUnlessEvaluated(importer, DelegatedBy::RequireCache);
+    }
+}
+
+// What is loaded for the first time after the reset reads the variable, as what was loaded before it does.
+void Modules::showStoreInVariable(ModuleID module, const Identifier& name, JSValue value)
+{
+    listImportersAndRequirers();
+    bool isReadByEarlierImporter = std::ranges::any_of(m_importersByStatement[module.index()], [&](uint32_t index) {
+        ModuleID importer(index);
+        uint32_t moment = momentLinked(importer);
+        if (!moment || moment >= m_momentOfModuleReset)
+            return false;
+        // The names that such an importer reads aren't listed.
+        if (!hasInstances(importer))
+            return true;
+        return std::ranges::any_of(m_table.requiredNames(importer), [&](const RequiredNameData& requiredName) {
+            return requiredName.exporterModule() == module && identifier(requiredName.name) == name;
+        });
+    });
+    if (isReadByEarlierImporter)
+        return;
+    for (const SyntheticExportData& syntheticExport : m_table.syntheticExports(module)) {
+        if (!syntheticExport.hasVariable || !syntheticExport.isReplaceable || identifier(syntheticExport.name) != name)
+            continue;
+        m_storesShownInVariables.add(module, Vector<Identifier, 1>()).iterator->value.append(name);
+        ProgramStatics::writeVariable(m_instance, syntheticExport.variable, value);
+    }
+}
+
+void Modules::hideStoresFromReloadedImporters(ModuleID module)
+{
+    m_libraryModulesWithStoresShown.clear(module.index());
+    Vector<Identifier, 1> names = m_storesShownInVariables.take(module);
+    if (!isLibraryOriginalDisplaced(module))
+        return;
+    restoreLibraryOriginal(module, LibraryMock::Patches);
+    for (const SyntheticExportData& syntheticExport : m_table.syntheticExports(module)) {
+        if (!syntheticExport.hasVariable || !names.contains(identifier(syntheticExport.name)))
+            continue;
+        if (JSValue original = capturedValueIfInitialized(module, identifier(syntheticExport.name), jsUndefined()))
+            ProgramStatics::writeVariable(m_instance, syntheticExport.variable, original);
+    }
 }
 
 bool Modules::hasSeparateNamespace(ModuleID module) const
@@ -8824,9 +8878,10 @@ void Modules::resetModulesAfterEvaluation(const WTF::Function<bool(const String&
 {
     m_momentOfModuleReset = ++m_instance.vm->aotState().momentOfLoads;
     for (size_t index : std::exchange(m_libraryModulesWithStoresShown, BitVector())) {
-        if (ModuleID module(index); isLibraryOriginalDisplaced(module) && !isMocked(module) && !activeMock(module))
-            restoreLibraryOriginal(module, LibraryMock::Patches);
+        if (ModuleID module(index); !isMocked(module) && !activeMock(module))
+            hideStoresFromReloadedImporters(module);
     }
+    m_storesShownInVariables.clear();
     for (size_t index : m_filesWithCompiledOriginal) {
         ModuleID file(index);
         ModuleRegistryEntry* entry = data(file).hasTopLevelAwait() ? loader()->registryEntry(actualKey(file)) : nullptr;
