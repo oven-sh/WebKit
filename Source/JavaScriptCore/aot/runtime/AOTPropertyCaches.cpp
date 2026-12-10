@@ -846,10 +846,6 @@ NEVER_INLINE void HashedSlotTable::forgetOrdinaryConstructorsWith(StructureID st
         auto headers = instance->headersOfPrototypeSlotsOfOrdinaryConstructors();
         headers[place] = 0;
         headers[PlaceOfOrdinaryConstructor::otherWayOf(place)] = 0;
-        for (RememberedConstructor& remembered : instance->rememberedConstructors()) {
-            if (remembered.structureID == structureID.bits())
-                remembered = { };
-        }
     }
 }
 
@@ -1739,7 +1735,7 @@ PropertyCaches::PropertyCaches(State& state)
     state.caches->addClearedEachCollection("exits of fields"_s, asMutableByteSpan(std::span { m_fieldExits }));
     state.caches->addClearedEachCollection("returns of fields"_s, asMutableByteSpan(std::span { m_fieldReturns }));
     state.caches->addClearedEachCollection("traps of proxy handlers"_s, asMutableByteSpan(std::span { m_proxyHandlerTraps }));
-    state.caches->addClearedEachCollection("filters of prototype chains"_s, std::span<uint8_t> { state.instance.prototypeChainFiltersAndConstructors() }, &state.instance.propertyCaches.prototypeChainFiltersMayBeFilled);
+    state.caches->addClearedEachCollection("filters of prototype chains"_s, asMutableByteSpan(std::span { m_prototypeChainFilters }), &state.instance.propertyCaches.prototypeChainFiltersMayBeFilled);
     state.caches->addClearedEachCollection("targets of switches"_s, asMutableByteSpan(std::span { m_switchTargets }), &m_switchTargetsMayBeFilled);
     state.caches->addClearedEachCollection("births of functions"_s, asMutableByteSpan(std::span { m_functionAllocationEntries }), &m_functionAllocationsMayBeFilled);
     state.caches->addClearedEachCollection("additions to closures"_s, asMutableByteSpan(std::span { m_closureAdditions }), &m_closureAdditionsMayBeFilled);

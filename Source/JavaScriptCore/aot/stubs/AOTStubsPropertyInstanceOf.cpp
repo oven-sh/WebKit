@@ -202,7 +202,6 @@ void generateInstanceOf(StubAssembler& jit)
     const GPRReg method = jit.allocateScratch(StubRegister::T10);
     const GPRReg payload = jit.allocateScratch(slotPayloadRegister);
     const GPRReg place = jit.allocateScratch(StubRegister::A2);
-    const GPRReg remembered = payload;
     const HashedProbeRegisters probe { current, method, jit.allocateScratch(StubRegister::T14), next, payload, payload };
     const CachedSlot valueSlot(SlotForm::Slot, Slot::Kind::Value, probe.header, probe.payload);
     const BaseIndex headerAtPlace(instanceGPR, place, CCallHelpers::TimesEight, static_cast<int32_t>(Instance::offsetOfHeadersOfPrototypeSlotsOfOrdinaryConstructors));
@@ -210,15 +209,6 @@ void generateInstanceOf(StubAssembler& jit)
     auto goToOtherWay = [&] {
         static_assert(PlaceOfOrdinaryConstructor::otherWayOf(0) == 1 && PlaceOfOrdinaryConstructor::otherWayOf(1) == 0);
         jit.xor32(TrustedImm32(1), place);
-    };
-
-    auto loadPlaceOfFilter = [&] {
-        static_assert(sizeof(PrototypeChainFilter) == 2 * sizeof(uint64_t));
-        jit.load32(Address(value, JSCell::structureIDOffset()), current);
-        jit.mul32(TrustedImm32(static_cast<int32_t>(HashedSlot::structureMultiplier)), current, place);
-        jit.urshift32(TrustedImm32(32 - PrototypeChainFilter::numberOfFiltersLog2), place);
-        jit.lshift32(TrustedImm32(1), place);
-        jit.getEffectiveAddress(BaseIndex(instanceGPR, place, CCallHelpers::TimesEight, static_cast<int32_t>(InstanceLayout::offsetOfPrototypeChainFilters)), place);
     };
 
     struct SlotRead {
@@ -261,36 +251,6 @@ void generateInstanceOf(StubAssembler& jit)
     };
 
     miss.append(jit.branchIfNotCell(constructor));
-
-    static_assert(sizeof(RememberedConstructor) == 2 * MarkedBlock::atomSize && hasOneBitSet(RememberedConstructor::numberOfConstructors));
-    auto inRememberedConstructor = [&](ptrdiff_t offset) {
-        return Address(remembered, offset);
-    };
-    JumpList isNotRememberedByAddress;
-    JumpList isInstancePerhapsOfRemembered;
-    jit.and32(TrustedImm32(static_cast<int32_t>((RememberedConstructor::numberOfConstructors - 1) * sizeof(RememberedConstructor))), constructor, remembered);
-    jit.getEffectiveAddress(BaseIndex(instanceGPR, remembered, CCallHelpers::TimesOne, static_cast<int32_t>(Instance::offsetOfRememberedConstructors)), remembered);
-    jit.load32(Address(constructor, JSCell::structureIDOffset()), current);
-    isNotRememberedByAddress.append(jit.branch32(CCallHelpers::NotEqual, current, inRememberedConstructor(OBJECT_OFFSETOF(RememberedConstructor, structureID))));
-    notInstance.append(jit.branchIfNotCell(value));
-    jit.loadPtr(Address(constructor, JSObject::butterflyOffset()), method);
-    jit.load64(inRememberedConstructor(OBJECT_OFFSETOF(RememberedConstructor, wordOfPrototypeInButterfly)), next);
-    jit.load64(BaseIndex(method, next, CCallHelpers::TimesEight), method);
-    isNotRememberedByAddress.append(jit.branch64(CCallHelpers::NotEqual, method, inRememberedConstructor(OBJECT_OFFSETOF(RememberedConstructor, prototype))));
-    loadPlaceOfFilter();
-    isNotRememberedByAddress.append(jit.branch32(CCallHelpers::NotEqual, current, Address(place, OBJECT_OFFSETOF(PrototypeChainFilter, structureID))));
-    jit.load64(inRememberedConstructor(OBJECT_OFFSETOF(RememberedConstructor, bitInFilters)), next);
-    isInstancePerhapsOfRemembered.append(jit.branchTest64(CCallHelpers::NonZero, Address(place, OBJECT_OFFSETOF(PrototypeChainFilter, objects)), next));
-    returnBoolean(false);
-
-    isInstancePerhapsOfRemembered.link(&jit);
-    Jump isInstanceOfRemembered = jit.branch32(CCallHelpers::Equal, current, inRememberedConstructor(OBJECT_OFFSETOF(RememberedConstructor, structureIDOfInstance)));
-    jit.move(method, prototype);
-    Jump isOnChainOfRememberedPerhaps = jit.jump();
-    isInstanceOfRemembered.link(&jit);
-    returnBoolean(true);
-
-    isNotRememberedByAddress.link(&jit);
     jit.load32(Address(constructor, JSCell::structureIDOffset()), probe.structureID);
     jit.mul32(TrustedImm32(static_cast<int32_t>(HashedSlot::structureMultiplier)), probe.structureID, place);
     jit.urshift32(TrustedImm32(32 - PlaceOfOrdinaryConstructor::numberOfPlacesLog2), place);
@@ -304,27 +264,22 @@ void generateInstanceOf(StubAssembler& jit)
         const GPRReg filterPlace = place;
         const GPRReg bit = probe.entry;
         const GPRReg objects = method;
+        auto loadPlaceOfFilter = [&] {
+            static_assert(sizeof(PrototypeChainFilter) == 2 * sizeof(uint64_t));
+            jit.load32(Address(value, JSCell::structureIDOffset()), current);
+            jit.mul32(TrustedImm32(static_cast<int32_t>(HashedSlot::structureMultiplier)), current, filterPlace);
+            jit.urshift32(TrustedImm32(32 - PrototypeChainFilter::numberOfFiltersLog2), filterPlace);
+            jit.lshift32(TrustedImm32(1), filterPlace);
+            jit.getEffectiveAddress(BaseIndex(instanceGPR, filterPlace, CCallHelpers::TimesEight, static_cast<int32_t>(InstanceLayout::offsetOfPrototypeChainFilters)), filterPlace);
+        };
         auto loadBitOf = [&](GPRReg object) {
             jit.mul32(TrustedImm32(static_cast<int32_t>(HashedSlot::structureMultiplier)), object, bit);
             jit.urshift32(TrustedImm32(32 - PrototypeChainFilter::numberOfBitsLog2), bit);
         };
         notInstance.append(jit.branchIfNotCell(value));
-        const CachedSlot slotOfPrototype(SlotForm::Slot, Slot::Kind::Value, method, probe.payload);
-        jit.move(probe.header, slotOfPrototype.header());
         loadOwnValueBySlot(jit, valueSlot, constructor, constructor, probe.header, prototype);
         Jump prototypeIsNoCell = jit.branchIfNotCell(prototype);
         Jump prototypeIsNoObject = jit.branchIfNotObject(prototype);
-        Jump isInline = slotOfPrototype.branchUnlessFlag(jit, Slot::isOutOfLine);
-        jit.store32(slotOfPrototype.header(), inRememberedConstructor(OBJECT_OFFSETOF(RememberedConstructor, structureID)));
-        jit.store32(TrustedImm32(0), inRememberedConstructor(OBJECT_OFFSETOF(RememberedConstructor, structureIDOfInstance)));
-        jit.store64(probe.header, inRememberedConstructor(OBJECT_OFFSETOF(RememberedConstructor, wordOfPrototypeInButterfly)));
-        jit.store64(prototype, inRememberedConstructor(OBJECT_OFFSETOF(RememberedConstructor, prototype)));
-        loadBitOf(prototype);
-        jit.move(TrustedImm32(1), filterPlace);
-        jit.lshift64(bit, filterPlace);
-        jit.store64(filterPlace, inRememberedConstructor(OBJECT_OFFSETOF(RememberedConstructor, bitInFilters)));
-        jit.store8(TrustedImm32(1), Address(instanceGPR, AOT_INSTANCE_OFFSET(propertyCaches.prototypeChainFiltersMayBeFilled)));
-        isInline.link(&jit);
         loadPlaceOfFilter();
         Jump hasNoFilter = jit.branch32(CCallHelpers::NotEqual, current, Address(filterPlace, OBJECT_OFFSETOF(PrototypeChainFilter, structureID)));
         jit.load64(Address(filterPlace, OBJECT_OFFSETOF(PrototypeChainFilter, objects)), objects);
@@ -360,8 +315,6 @@ void generateInstanceOf(StubAssembler& jit)
         const bool remembersObjectLookedFor = !jit.options().useWideReferences;
         if (!remembersObjectLookedFor)
             isOnChainPerhaps.link(&jit);
-        if (!remembersObjectLookedFor)
-            isOnChainOfRememberedPerhaps.link(&jit);
         Label goesOnInGeneral = jit.label();
         jit.move(TrustedImm32(PlaceOfOrdinaryConstructor::placeThatIsNeverRead), place);
         walksChain.append(jit.jump());
@@ -373,7 +326,6 @@ void generateInstanceOf(StubAssembler& jit)
             const GPRReg wanted = next;
             const GPRReg difference = bit;
             isOnChainPerhaps.link(&jit);
-            isOnChainOfRememberedPerhaps.link(&jit);
             jit.branchTest32(CCallHelpers::NonZero, prototype, TrustedImm32(1 << PrototypeChainFilter::unitOfObjectLog2)).linkTo(goesOnInGeneral, &jit);
             jit.move(prototype, wanted);
             jit.urshift64(TrustedImm32(PrototypeChainFilter::unitOfObjectLog2), wanted);
@@ -398,13 +350,7 @@ void generateInstanceOf(StubAssembler& jit)
             returnBoolean(false);
 
             isFound.link(&jit);
-            Jump constructorIsRemembered = jit.branch64(CCallHelpers::Equal, prototype, inRememberedConstructor(OBJECT_OFFSETOF(RememberedConstructor, prototype)));
             jit.store32(wanted, objectLookedFor);
-            returnBoolean(true);
-
-            constructorIsRemembered.link(&jit);
-            jit.load32(Address(value, JSCell::structureIDOffset()), current);
-            jit.store32(current, inRememberedConstructor(OBJECT_OFFSETOF(RememberedConstructor, structureIDOfInstance)));
             returnBoolean(true);
         }
 
