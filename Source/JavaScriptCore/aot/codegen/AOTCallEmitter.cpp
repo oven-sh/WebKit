@@ -162,6 +162,8 @@ static void emitDelegatedCallMark(CCallHelpers& jit)
 
 Machine::PatchOperation* CallEmitter::emitCall(const OperationContext& context, const CallTarget& target, const PlacedArguments& placed, std::span<const ArgumentLocation> results, const CallOptions& options, const AnswersOfCalledStub* answersOfCalledStub)
 {
+    if (context.isShared() && target.kind == TargetKind::Stub) [[unlikely]]
+        SharedElementEmitter(generator()).checkCall(context, target.calledStub);
     RuntimeCallEmitter& calls = emitter<RuntimeCallEmitter>();
     static const RegisterSet registersClobberedByCalls = calls.registersClobberedByCalls();
     CallPatchpointRequest request {
@@ -311,8 +313,6 @@ void CallEmitter::defineResultsOfCall(const ValueContext& value, std::span<const
 
 Boxed CallEmitter::callByConvention(const OperationContext& context, const ConventionCall& call, const CallOptions& options)
 {
-    if (context.isShared()) [[unlikely]]
-        SharedElementEmitter(generator()).checkCall(context, call.stub);
     RELEASE_ASSERT(!options.pureFunction);
     const ArgumentLocation boxedResult { ArgumentLocation::Kind::GPR, GPRInfo::returnValueGPR, 0, Representation::JSValue };
     AnswersOfCalledStub answers;
