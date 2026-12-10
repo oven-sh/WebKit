@@ -153,6 +153,7 @@ void emitRestoreAdapterCallerRegisters(StubAssembler& jit, GPRReg adapterFrame)
 
 void emitAdapterEpilogue(StubAssembler& jit)
 {
+    fenceBeforeLeavingCompiledCode(jit);
     emitRestoreAdapterCallerRegisters(jit, fp);
     jit.emitFunctionEpilogue();
     jit.returnToCaller();
