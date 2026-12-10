@@ -669,12 +669,13 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTDidCreateField, void, (Instance* i
 }
 
 // Compiled code has found that the store overwrites or creates the field in its slot. Since then another thread may have created the field.
-JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTStoreSharedField, void, (Instance* instance, JSCell* cell, uint32_t key, EncodedJSValue value))
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTStoreSharedField, void, (Instance* instance, JSCell* cell, uint32_t slotKey, uint32_t key, EncodedJSValue value))
 {
     AOT_OPERATION_BEGIN_WITHOUT_COLLECTION(instance, Entry::operationAOTStoreSharedField);
     auto* object = cellArgument<Object>(cell, Entry::operationAOTStoreSharedField);
     CellLocker locker { object->cellToLock() };
-    const FieldData& field = namedField(instance, object, key);
+    State& state = *instance->state;
+    const FieldData& field = slotKey == noSlotKey ? namedField(instance, object, key) : *state.objects->keyOrders.fieldAt(object->layout(), slotKey);
     FieldProperty current = findFieldProperty(vm, *object, field);
     // Then this store came first, and the other thread has replaced its value.
     if (current && !current.isInSlot)
@@ -682,8 +683,9 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTStoreSharedField, void, (Instance*
     RELEASE_ASSERT(object->store(vm, field, AcceptedValue::provenAtBuildTime(JSValue::decode(value))));
     if (current)
         return;
-    object->didCreateField(*instance->state, field, false);
-    didChangeOwnProperties(vm, *object, VM::StructureChainIntegrityEvent::Add, identifierAt(instance, key).impl());
+    object->didCreateField(state, field, false);
+    if (object->structure()->mayBePrototype())
+        didChangeOwnProperties(vm, *object, VM::StructureChainIntegrityEvent::Add, state.objects->layouts.nameOf(vm, field));
 }
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTTryFinishBirth, void, (Instance* instance, JSCell* cell))

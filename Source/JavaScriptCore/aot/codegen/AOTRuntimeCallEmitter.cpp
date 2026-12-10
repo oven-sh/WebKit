@@ -24,6 +24,7 @@
 #include "AOTStubsCallHost.h"
 #include "AOTStubsOperations.h"
 #include "AOTStubsPropertyKeys.h"
+#include "AOTStubsSharedProperties.h"
 #include "AOTSweep.h"
 #include "AOTThrowEmitter.h"
 #include "AllowMacroScratchRegisterUsage.h"
@@ -1597,6 +1598,8 @@ StubCallResult RuntimeCallEmitter::resultOfCall(StubResult result, LValue call)
 
 StubCallResult RuntimeCallEmitter::callStub(const OperationContext& context, StubKey key, std::span<const LValue> operands, const CallOptions& options)
 {
+    if (context.instruction().isShared()) [[unlikely]]
+        key = stubForSharedReceiver(key);
     CallRequest request;
     fillRequest(request, key, operands, options);
     return emitCall(&context, request);

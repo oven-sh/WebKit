@@ -106,6 +106,8 @@ void ObjectBuiltinEmitter::generateGetPrototypeOf(const InlineCall& call)
 
 void ObjectBuiltinEmitter::generateSetPrototypeOf(const InlineCall& call)
 {
+    if (call.context().instruction().isShared())
+        missUnless(call, boolean(false));
     ValueID argument = call.argument(0);
     CellPointer object = objectOrMiss(call, argument);
     Boxed prototype = boxedOperand(call.context(), call.argument(1));

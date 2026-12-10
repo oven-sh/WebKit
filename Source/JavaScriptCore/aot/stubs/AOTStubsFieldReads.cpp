@@ -656,6 +656,8 @@ static void loadHolderOfNamesWithoutField(StubAssembler& jit, GPRReg object, GPR
 
 PreludeExit emitPrivateSetPrelude(StubAssembler& jit)
 {
+    if (jit.options().sharesObjects)
+        return PreludeExit::CallsOperation;
     if (!canHavePreludeWithScratches(jit))
         return PreludeExit::CallsOperation;
 
@@ -809,6 +811,8 @@ PreludeExit emitPrivateHasPrelude(StubAssembler& jit)
 
 PreludeExit emitPrivateDefinePrelude(StubAssembler& jit)
 {
+    if (jit.options().sharesObjects)
+        return PreludeExit::CallsOperation;
     if (!canHavePreludeWithScratches(jit))
         return PreludeExit::CallsOperation;
 

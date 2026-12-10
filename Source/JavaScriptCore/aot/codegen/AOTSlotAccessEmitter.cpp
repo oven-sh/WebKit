@@ -27,6 +27,7 @@
 #include "AOTSlotEmitter.h"
 #include "AOTStaleAnswers.h"
 #include "AOTStubsPropertyKeys.h"
+#include "AOTStubsSharedProperties.h"
 #include "AOTThrowEmitter.h"
 #include "AOTTypeArena.h"
 #include "GetterSetter.h"
@@ -526,6 +527,8 @@ Operand SlotAccessEmitter::readSlot(const ValueContext& value, CellPointer cell,
 
 ALWAYS_INLINE_INTO_OTHER_FILES void SlotAccessEmitter::askObjectAgainWhatReadAnswered(const ValueContext& value, CellPointer object, Operand read, bool readsEmptySlotAsUndefined)
 {
+    if (value->isShared())
+        return;
     PropertyKeyID key = value->key();
     bool isInCheckedUnrolledLoop = AOT::hasFlag(build().options().testing, Wire::TestingSwitch::CheckBoundsInEmittersOnly) && generator().isLayingOutTurns();
     if ((!emitter<AccessEmitter>().verifiesFastPathAnswers(key) && !isInCheckedUnrolledLoop) || value.representation() == Representation::Void || m_program.at(key).kind == PropertyKeyKind::PrivateName)
@@ -539,6 +542,8 @@ ALWAYS_INLINE_INTO_OTHER_FILES void SlotAccessEmitter::askObjectAgainWhatReadAns
 
 void SlotAccessEmitter::askObjectWhatStandsInWayOfStore(const ValueContext& value, CellPointer object)
 {
+    if (value->isShared())
+        return;
     PropertyKeyID key = value->key();
     if (value->isDefinition() || !emitter<AccessEmitter>().verifiesFastPathAnswers(key) || m_program.at(key).kind == PropertyKeyKind::PrivateName)
         return;
@@ -863,6 +868,10 @@ void SlotAccessEmitter::generatePutSlot(const ValueContext& value)
     ValueID stored = value->valueOperand();
     askObjectWhatStandsInWayOfStore(value, cell);
     markCellIfMarkerReplacesRawValue(cell, access, stored);
+    if (storeMayNeedLock(value, access)) {
+        storeInSharedObject(value, cell, access, get(stored), typeOf(stored));
+        return;
+    }
     if (access.slot.isOutOfLine() && access.mayBeFilledWithoutStorage) {
         SlotEmitter& slots = emitter<SlotEmitter>();
         if (!needsStorageFor(access.slot, typeOf(stored))) {
@@ -914,6 +923,57 @@ bool SlotAccessEmitter::tryPutSlotOrAddByStub(const ValueContext& value, CellPoi
     callStub(value, AOT::putSlotOrAdd(place, representation), { cell.value(), operand.value }, { .immediate = slotKey, .accessesCollectorState = true });
     m_generator.noteThatOwnerIsRememberedBehind(value.id());
     return true;
+}
+
+bool SlotAccessEmitter::storeMayNeedLock(const ValueContext& value, const FieldAccess& access) const
+{
+    if (!m_program.usesThreads || isDeferredClosure(value->valueOperand()) || access.slot.representation == SlotRepresentation::DeferredClosure)
+        return false;
+    if (value->isShared())
+        return access.slot.isOutOfLine() || (value.opcode() == Opcode::PutSlotOrAdd && mayCreateListedField(access));
+    // Another thread that stores under another name may be copying the extension.
+    return access.slot.isOutOfLine() && value.opcode() == Opcode::PutSlot && std::ranges::any_of(membersOf(types(), value->receivers()), [&](LayoutID member) {
+        return m_facts.sharing().ofLayout(member) == Sharing::Shared;
+    });
+}
+
+void SlotAccessEmitter::storeInSharedObject(const ValueContext& value, CellPointer cell, const FieldAccess& access, Operand stored, const Type& storedType)
+{
+    SlotEmitter& slots = emitter<SlotEmitter>();
+    const PlacedSlot& slot = access.slot;
+    LBasicBlock isStored = newBlock();
+    LValue slotKey = nullptr;
+    if (uint32_t lowestKey = slotKeyFor(slot.offset, slot.isOutOfLine()); lowestKey != noSlotKey && !access.findsOffsetByShape)
+        slotKey = m_out.constInt64(lowestKey);
+    else if (lowestKey != noSlotKey && !slot.isOutOfLine() && everyMemberKeepsFieldAtSlotKey(m_program, m_plan, access))
+        slotKey = m_out.add(m_out.constInt64(lowestKey), zeroExtended(distanceBehindLowestOffset(cell, access)).value());
+
+    if (!slot.isOutOfLine()) {
+        LBasicBlock overwrites = newBlock();
+        LBasicBlock creates = newBlock();
+        CellPointer base = baseOfSlot(cell, access);
+        branch(slots.holdsAbsent(slots.addressOf(base, slot, locationOfSlotAccess(access)), slot.representation), { edgeToCreation(creates, value->isExpectedToCreate()), normalEdge(overwrites) });
+        m_out.appendTo(overwrites);
+        slots.storeSlot(base, slot, locationOfSlotAccess(access), stored, nullptr, storedType);
+        m_out.jump(isStored);
+        m_out.appendTo(creates);
+    }
+
+    bool hasStub = slotKey && mayBeCreatedByStore(slot.representation) && stored.representation == Typed::representationOf(slot.representation);
+    if (hasStub && (!slot.isOutOfLine() || representsAbsentAsZero(slot.representation))) {
+        LValue bits = slot.representation == SlotRepresentation::Int32 ? m_out.zeroExtPtr(stored.value) : stored.value;
+        StubKey stub = tryPutSharedSlotOrAdd(slot.isOutOfLine() ? PlaceOfCreatedSlot::OutOfLine : PlaceOfCreatedSlot::InCell, slot.representation);
+        LBasicBlock asksRunTime = newBlock();
+        branch(Condition(m_out.notZero64(callStub(value, stub, { cell.value(), bits, slotKey }).first)), { normalEdge(isStored), rareEdge(asksRunTime) });
+        m_out.appendTo(asksRunTime);
+    }
+    Word32 slotKeyOrNone = slotKey ? Word32(m_out.castToInt32(slotKey)) : word32(noSlotKey);
+    Boxed boxed = emitter<ConversionEmitter>().box(value, stored, storedType);
+    callVoidOperation(value, RuntimeOperation::StoreSharedField, { cell, slotKeyOrNone, slotKey ? word32(0) : identifierNumber(access.key), boxed }, { .isOnRarePath = true });
+    m_out.jump(isStored);
+
+    m_out.appendTo(isStored);
+    barrierAfterStore(value, cell, storedType);
 }
 
 bool SlotAccessEmitter::storesIntoLateField(const ValueContext& value, const FieldAccess& access) const
@@ -985,6 +1045,10 @@ void SlotAccessEmitter::generatePutSlotOrAdd(const ValueContext& value)
     bool needsStorage = !access.slot.isOutOfLine() || !access.slot.mayExistWithoutStorage || needsStorageFor(access.slot, typeOf(stored));
     askObjectWhatStandsInWayOfStore(value, cell);
     markCellIfMarkerReplacesRawValue(cell, access, stored);
+    if (storeMayNeedLock(value, access)) {
+        storeInSharedObject(value, cell, access, get(stored), typeOf(stored));
+        return;
+    }
     BlockFrequency frequency = generator().code().at(value.block()).frequency;
     Place coldPlace = frequency == BlockFrequency::Rare ? Place::RareBlock : frequency == BlockFrequency::Unlikely ? Place::UnlikelyBlock : Place::Anywhere;
     StateOfKnowledge slotState = access.slot.isOutOfLine() ? StateOfKnowledge::FieldInExtension : StateOfKnowledge::Always;
@@ -1045,6 +1109,8 @@ void SlotAccessEmitter::generatePutSlotOrAdd(const ValueContext& value)
 
 std::optional<FieldAccess> SlotAccessEmitter::fieldCreatedByDefinition(const Operation& definition) const
 {
+    if (definition.isShared())
+        return std::nullopt;
     auto typeOfPart = [&](ValueID part) {
         return part ? typeIDOf(part) : TypeID();
     };
