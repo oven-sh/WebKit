@@ -755,7 +755,7 @@ void generateTryPutSharedSlotOrAdd(StubAssembler& jit)
 
     // The value has to be there before the order word lists it, and cannot be taken back. So the step is made on a copy of the object's first words.
     isAbsent.link(&jit);
-    failedWithLock.append(jit.branchTest32(CCallHelpers::NonZero, orderWord, TrustedImm32(orderWordIntegrityBits | orderWordHasFieldOutsideSlot)));
+    failedWithLock.append(jit.branchTest32(CCallHelpers::NonZero, orderWord, TrustedImm32(~orderAndCountMask)));
     static_assert(!(offsetOfFirstField % stackAlignmentBytes()));
     jit.subPtr(TrustedImm32(offsetOfFirstField), stackPointer);
     jit.move(stackPointer, copy);
@@ -764,7 +764,7 @@ void generateTryPutSharedSlotOrAdd(StubAssembler& jit)
         jit.store64(words, Address(copy, offset));
     }
     JumpList hasNoTransition;
-    appendFieldToKeyOrder(jit, { copy, slotKey, entry, words, scratch }, hasNoTransition);
+    listCreatedField(jit, { copy, slotKey, entry, words, scratch }, hasNoTransition);
     jit.load32(Address(copy, offsetOfOrderWord), words);
     jit.addPtr(TrustedImm32(offsetOfFirstField), stackPointer);
     storeInSlotOfCreatedField(jit, representation, Address(address), entry);

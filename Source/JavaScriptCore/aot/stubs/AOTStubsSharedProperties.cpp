@@ -147,7 +147,7 @@ private:
 
     void jumpToStubForElements(StubKey stub, unsigned numberOfOperands)
     {
-        const StubSignature signature = jit.signatureOf(stub);
+        const StubSignature signature = signatureOf(stub);
         for (unsigned index = numberOfOperands; index--;) {
             GPRReg target = signature.operands[index].gpr();
             for (unsigned unmoved = 0; unmoved < index; ++unmoved)
@@ -244,7 +244,7 @@ void Access::read(RunsCode runsCode)
             loadGetterSetterInField(jit, field.address, field.representation, T10, slowPath);
             callsGetter.link(&jit);
             branchUnlessAccessorPair(jit, T10, slowPath);
-            jit.checkStubOperands(callGetterOfAnswer(CallerFrame::HasFrame), { receiver, T10 });
+            checkStubOperands(callGetterOfAnswer(CallerFrame::HasFrame), { receiver, T10 });
             jit.jumpToStub(callGetterOfAnswer(CallerFrame::HasFrame));
         });
     }
@@ -333,7 +333,7 @@ void Access::store(PutMode mode)
         jit.storeFence();
         jit.store32(payload, Address(receiver, JSCell::structureIDOffset()));
         unlock();
-        jit.checkStubOperands(writeBarrier(), { receiver });
+        checkStubOperands(writeBarrier(), { receiver });
         jit.jumpToStub(writeBarrier());
     });
     armFor({ Slot::Kind::ExtraProperty }, [&](const CachedSlot& slot) {
