@@ -54,7 +54,8 @@ JSString* RetainedStrings::formerSubstringBase(JSC::Heap& heap, const JSString* 
     JSC::Heap& owner = block->vm().heap;
     Subspace* subspace = block->handle().subspace();
     bool isLiveString = (subspace == &owner.stringSpace || subspace == &owner.ropeStringSpace) && block->handle().isLiveCell(candidate);
-    return isLiveString ? candidate : nullptr;
+    // A shorter one was the second part of a concatenation.
+    return isLiveString && candidate->length() >= string->length() ? candidate : nullptr;
 }
 
 } // namespace JSC
