@@ -210,7 +210,7 @@ JSObject* IntlRelativeTimeFormat::resolvedOptions(JSGlobalObject* globalObject) 
     options->putDirect(vm, vm.propertyNames->style, jsNontrivialString(vm, styleString(m_style)));
     options->putDirect(vm, vm.propertyNames->numeric, jsNontrivialString(vm, m_numeric ? "always"_s : "auto"_s));
     if (m_numberingSystem.isNull())
-        m_numberingSystem = defaultNumberingSystemForLocale(m_dataLocale);
+        setLazyIntlMember(m_numberingSystem, defaultNumberingSystemForLocale(m_dataLocale));
     options->putDirect(vm, vm.propertyNames->numberingSystem, jsNontrivialString(vm, m_numberingSystem));
     return options;
 }
@@ -291,6 +291,7 @@ JSValue IntlRelativeTimeFormat::format(JSGlobalObject* globalObject, double valu
 // https://tc39.es/ecma402/#sec-FormatRelativeTimeToParts
 JSValue IntlRelativeTimeFormat::formatToParts(JSGlobalObject* globalObject, double value, StringView unit) const
 {
+    CellLocker threadLocker { this };
     ASSERT(m_relativeDateTimeFormatter);
     ASSERT(m_formattedResult);
     ASSERT(m_cfpos);
