@@ -221,10 +221,36 @@ static void branchUnlessTextMayHaveName(StubAssembler& jit, GPRReg length, GPRRe
     hasNoName.append(jit.branch32(CCallHelpers::Above, scratch, TrustedImm32(NameOfText::maxLength - NameOfText::minLength)));
 }
 
+static void findNameOfWords(StubAssembler& jit, GPRReg scratch, GPRReg length, GPRReg first, GPRReg last, GPRReg uid, JumpList& isNotFound)
+{
+    RELEASE_ASSERT(noOverlap(scratch, length, first, last, uid, instanceGPR));
+    const GPRReg entry = uid;
+    jit.getEffectiveAddress(BaseIndex(first, last, CCallHelpers::TimesTwo), entry);
+    jit.add64(length, entry);
+    jit.move(TrustedImm64(static_cast<int64_t>(NameOfText::multiplier)), scratch);
+    jit.mul64(scratch, entry);
+    jit.urshift64(TrustedImm32(NameOfText::pairShift), entry);
+    jit.lshift64(TrustedImm32(NameOfText::sizeShift + 1), entry);
+    jit.addPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(propertyCaches.namesOfTexts)), entry);
+    auto branchUnlessEntryHasText = [&](int32_t offsetOfEntry, JumpList& hasOtherText) {
+        hasOtherText.append(jit.branch64(CCallHelpers::NotEqual, Address(entry, offsetOfEntry + OBJECT_OFFSETOF(NameOfText, first)), first));
+        hasOtherText.append(jit.branch64(CCallHelpers::NotEqual, Address(entry, offsetOfEntry + OBJECT_OFFSETOF(NameOfText, last)), last));
+        hasOtherText.append(jit.branch64(CCallHelpers::NotEqual, Address(entry, offsetOfEntry + OBJECT_OFFSETOF(NameOfText, length)), length));
+    };
+    JumpList isNotInFront;
+    branchUnlessEntryHasText(0, isNotInFront);
+    jit.loadPtr(Address(entry, OBJECT_OFFSETOF(NameOfText, uid)), uid);
+    Jump isFound = jit.jump();
+
+    isNotInFront.link(&jit);
+    branchUnlessEntryHasText(sizeof(NameOfText), isNotFound);
+    jit.loadPtr(Address(entry, sizeof(NameOfText) + OBJECT_OFFSETOF(NameOfText, uid)), uid);
+    isFound.link(&jit);
+}
+
 static Label findNameOfTextWithLength(StubAssembler& jit, GPRReg characters, GPRReg length, GPRReg first, GPRReg last, GPRReg uid, JumpList& isNotFound)
 {
     RELEASE_ASSERT(noOverlap(characters, length, first, last, uid, instanceGPR));
-    const GPRReg entry = uid;
     static_assert(NameOfText::widthOfWordFor(NameOfText::maxLength) == 8 && NameOfText::maxLength == 16 && NameOfText::widthOfWordFor(7) == 4 && NameOfText::widthOfWordFor(3) == 2 && NameOfText::minLength == 2);
     Jump isBelowEight = jit.branch32(CCallHelpers::Below, length, TrustedImm32(8));
     jit.load64(Address(characters), first);
@@ -244,27 +270,7 @@ static Label findNameOfTextWithLength(StubAssembler& jit, GPRReg characters, GPR
     hasWordsOfEight.link(&jit);
     hasWordsOfFour.link(&jit);
     Label hasWords = jit.label();
-    jit.getEffectiveAddress(BaseIndex(first, last, CCallHelpers::TimesTwo), entry);
-    jit.add64(length, entry);
-    jit.move(TrustedImm64(static_cast<int64_t>(NameOfText::multiplier)), characters);
-    jit.mul64(characters, entry);
-    jit.urshift64(TrustedImm32(NameOfText::pairShift), entry);
-    jit.lshift64(TrustedImm32(NameOfText::sizeShift + 1), entry);
-    jit.addPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(propertyCaches.namesOfTexts)), entry);
-    auto branchUnlessEntryHasText = [&](int32_t offsetOfEntry, JumpList& hasOtherText) {
-        hasOtherText.append(jit.branch64(CCallHelpers::NotEqual, Address(entry, offsetOfEntry + OBJECT_OFFSETOF(NameOfText, first)), first));
-        hasOtherText.append(jit.branch64(CCallHelpers::NotEqual, Address(entry, offsetOfEntry + OBJECT_OFFSETOF(NameOfText, last)), last));
-        hasOtherText.append(jit.branch64(CCallHelpers::NotEqual, Address(entry, offsetOfEntry + OBJECT_OFFSETOF(NameOfText, length)), length));
-    };
-    JumpList isNotInFront;
-    branchUnlessEntryHasText(0, isNotInFront);
-    jit.loadPtr(Address(entry, OBJECT_OFFSETOF(NameOfText, uid)), uid);
-    Jump isFound = jit.jump();
-
-    isNotInFront.link(&jit);
-    branchUnlessEntryHasText(sizeof(NameOfText), isNotFound);
-    jit.loadPtr(Address(entry, sizeof(NameOfText) + OBJECT_OFFSETOF(NameOfText, uid)), uid);
-    isFound.link(&jit);
+    findNameOfWords(jit, characters, length, first, last, uid, isNotFound);
     return hasWords;
 }
 
@@ -932,6 +938,119 @@ static void storeAtPlaceInGlobalObjectAndReturn(StubAssembler& jit, const KeyedP
 
 enum class StructureIDOfBase : bool { IsNotLoaded, IsLoaded };
 
+
+static void putNameInPlaceOfRope(StubAssembler& jit, GPRReg rope, GPRReg uid, [[maybe_unused]] GPRReg first, [[maybe_unused]] GPRReg second)
+{
+    const Address countOfReferences(uid, StringImpl::refCountMemoryOffset());
+    Jump isStatic = jit.branchTest32(CCallHelpers::NonZero, countOfReferences, TrustedImm32(StringImpl::refCountOfStaticString()));
+#if CPU(ARM64)
+    Label again = jit.label();
+    jit.loadLink32(countOfReferences, first);
+    jit.add32(TrustedImm32(StringImpl::refCountOfOneReference()), first);
+    jit.storeCond32(first, countOfReferences, second);
+    jit.branchTest32(CCallHelpers::NonZero, second).linkTo(again, &jit);
+#else
+    jit.atomicAdd32(TrustedImm32(StringImpl::refCountOfOneReference()), countOfReferences);
+#endif
+    isStatic.link(&jit);
+    jit.storeFence();
+    jit.storePtr(uid, Address(rope, JSString::offsetOfValue()));
+}
+
+static void loadWordsOfRope(StubAssembler& jit, const KeyedProbeRegisters& registers, JumpList& hasNoName)
+{
+    const GPRReg rope = registers.key;
+    const GPRReg source = registers.uid;
+    const GPRReg target = registers.entry;
+    const GPRReg length = registers.structureID;
+    const GPRReg first = registers.header;
+    const GPRReg last = registers.payload;
+    RELEASE_ASSERT(noOverlap(rope, source, target, length, first, last, instanceGPR));
+    constexpr GPRReg stackPointer = CCallHelpers::stackPointerRegister;
+    constexpr int32_t sizeOfText = 16;
+    static_assert(NameOfText::maxLength == sizeOfText && !(sizeOfText % stackAlignmentBytes()));
+
+    hasNoName.append(jit.branchTestPtr(CCallHelpers::Zero, source, TrustedImm32(JSRopeString::is8BitInPointer)));
+    jit.load32(Address(rope, JSRopeString::offsetOfLength()), length);
+    branchUnlessTextMayHaveName(jit, length, first, hasNoName);
+
+    jit.subPtr(TrustedImm32(sizeOfText), stackPointer);
+    jit.move(stackPointer, target);
+    JumpList pieceIsRope;
+    auto copyPiece = [&] {
+        jit.loadPtr(Address(source, JSString::offsetOfValue()), source);
+        pieceIsRope.append(jit.branchIfRopeStringImpl(source));
+        jit.load32(Address(source, StringImpl::lengthMemoryOffset()), length);
+        jit.loadPtr(Address(source, StringImpl::dataOffset()), source);
+        JumpList isCopied;
+        for (unsigned width : { 8u, 4u, 2u }) {
+            const BaseIndex lastOfSource(source, length, CCallHelpers::TimesOne, -static_cast<int32_t>(width));
+            const BaseIndex lastOfTarget(target, length, CCallHelpers::TimesOne, -static_cast<int32_t>(width));
+            Jump isShorter = jit.branch32(CCallHelpers::Below, length, TrustedImm32(width));
+            switch (width) {
+            case 8:
+                jit.load64(Address(source), first);
+                jit.load64(lastOfSource, last);
+                jit.store64(first, Address(target));
+                jit.store64(last, lastOfTarget);
+                break;
+            case 4:
+                jit.load32(Address(source), first);
+                jit.load32(lastOfSource, last);
+                jit.store32(first, Address(target));
+                jit.store32(last, lastOfTarget);
+                break;
+            case 2:
+                jit.load16Unaligned(Address(source), first);
+                jit.load16Unaligned(lastOfSource, last);
+                jit.store16(first, Address(target));
+                jit.store16(last, lastOfTarget);
+                break;
+            }
+            isCopied.append(jit.jump());
+            isShorter.link(&jit);
+        }
+        isCopied.append(jit.branchTest32(CCallHelpers::Zero, length));
+        jit.load8(Address(source), first);
+        jit.store8(first, Address(target));
+        isCopied.link(&jit);
+        jit.add64(length, target);
+    };
+    jit.and64(TrustedImm32(static_cast<int32_t>(JSRopeString::stringMask)), source);
+    copyPiece();
+    loadSubstringBaseAndOffset(jit, rope, source, length);
+    copyPiece();
+    jit.load64(Address(rope, JSRopeString::offsetOfFiber2()), source);
+    jit.urshift64(TrustedImm32(JSRopeString::CompactFibers::shiftOfFiber2InUpperWord), source);
+    Jump hasTwoPieces = jit.branchTestPtr(CCallHelpers::Zero, source);
+    copyPiece();
+    hasTwoPieces.link(&jit);
+
+    jit.load32(Address(rope, JSRopeString::offsetOfLength()), length);
+    Jump isBelowEight = jit.branch32(CCallHelpers::Below, length, TrustedImm32(8));
+    jit.load64(Address(stackPointer), first);
+    jit.load64(Address(target, -8), last);
+    Jump hasWordsOfEight = jit.jump();
+    isBelowEight.link(&jit);
+    Jump isBelowFour = jit.branch32(CCallHelpers::Below, length, TrustedImm32(4));
+    jit.load32(Address(stackPointer), first);
+    jit.load32(Address(target, -4), last);
+    Jump hasWordsOfFour = jit.jump();
+    isBelowFour.link(&jit);
+    jit.load16Unaligned(Address(stackPointer), first);
+    jit.load16Unaligned(Address(target, -2), last);
+    Jump hasWordsOfTwo = jit.jump();
+
+    pieceIsRope.link(&jit);
+    jit.addPtr(TrustedImm32(sizeOfText), stackPointer);
+    hasNoName.append(jit.jump());
+
+    hasWordsOfEight.link(&jit);
+    hasWordsOfFour.link(&jit);
+    hasWordsOfTwo.link(&jit);
+    jit.addPtr(TrustedImm32(sizeOfText), stackPointer);
+}
+
 static void loadNameOfKeyCell(StubAssembler& jit, const KeyedProbeRegisters& registers, StructureIDOfBase structureIDOfBase, JumpList& hasNoName)
 {
     const GPRReg key = registers.key;
@@ -967,7 +1086,13 @@ static void loadNameOfKeyCell(StubAssembler& jit, const KeyedProbeRegisters& reg
     Jump hasWideWords = jit.jump();
 
     isRope.link(&jit);
-    hasNoName.append(jit.branchTestPtr(CCallHelpers::Zero, uid, TrustedImm32(JSRopeString::isSubstringInPointer)));
+    Jump isSubstring = jit.branchTestPtr(CCallHelpers::NonZero, uid, TrustedImm32(JSRopeString::isSubstringInPointer));
+    loadWordsOfRope(jit, registers, hasNoName);
+    findNameOfWords(jit, characters, length, registers.header, registers.payload, uid, hasNoName);
+    putNameInPlaceOfRope(jit, key, uid, registers.header, registers.payload);
+    Jump hasNameOfRope = jit.jump();
+
+    isSubstring.link(&jit);
     using Uses = UsesOfSubstringAsKey;
     static_assert(!(~JSRopeString::stringMask & (Uses::one | Uses::two)) && (~JSRopeString::stringMask | Uses::one | Uses::two) <= UINT8_MAX);
     hasNoName.append(jit.branchTestPtr(CCallHelpers::NonZero, uid, TrustedImm32(Uses::two)));
@@ -983,6 +1108,7 @@ static void loadNameOfKeyCell(StubAssembler& jit, const KeyedProbeRegisters& reg
     branchUnlessTextMayHaveName(jit, length, uid, hasNoName);
     Label hasWords = findNameOfTextWithLength(jit, characters, length, registers.header, registers.payload, uid, hasNoName);
     hasWideWords.linkTo(hasWords, &jit);
+    hasNameOfRope.link(&jit);
     if (structureIDOfBase == StructureIDOfBase::IsLoaded)
         jit.load32(Address(registers.base, JSCell::structureIDOffset()), registers.structureID);
     isKnownAtom.link(&jit);

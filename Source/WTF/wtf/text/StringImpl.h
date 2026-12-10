@@ -357,6 +357,7 @@ public:
 
     unsigned length() const { return m_length; }
     static constexpr ptrdiff_t lengthMemoryOffset() { return OBJECT_OFFSETOF(StringImpl, m_length); }
+    static constexpr ptrdiff_t refCountMemoryOffset() { return OBJECT_OFFSETOF(StringImpl, m_refCount); }
     bool isEmpty() const { return !m_length; }
 
     bool is8Bit() const { return immutableFlags() & s_hashFlag8BitBuffer; }
@@ -390,6 +391,7 @@ public:
 
     // What the constructors of StaticStringImpl put into m_refCount and m_hashAndFlags, for a compiler that writes static strings into a file.
     static constexpr uint32_t refCountOfStaticString() { return s_refCountFlagIsStaticString; }
+    static constexpr uint32_t refCountOfOneReference() { return s_refCountIncrement; }
     static constexpr unsigned hashAndFlagsOfStaticString(unsigned hash, bool is8Bit, StringKind stringKind)
     {
         return (is8Bit ? s_hashFlag8BitBuffer : s_hashZeroValue) | s_hashFlagDidReportCost | s_hashFlagIsInImage | stringKind | BufferInternal | (hash << s_flagCount);
