@@ -591,7 +591,7 @@ static JSObject* promiseAllSlow(JSGlobalObject* globalObject, JSValue thisValue,
         }
         ASSERT(nextPromise);
 
-        globalContext->setRemainingElementsCount(globalContext->remainingElementsCount() + 1);
+        globalContext->incrementRemainingElementsCount();
 
         JSPromiseCombinatorsContext* context = JSPromiseCombinatorsContext::create(vm, globalContext, index);
 
@@ -620,8 +620,7 @@ static JSObject* promiseAllSlow(JSGlobalObject* globalObject, JSValue thisValue,
         return promise;
     }
 
-    uint32_t count = globalContext->remainingElementsCount() - 1;
-    globalContext->setRemainingElementsCount(count);
+    uint32_t count = globalContext->decrementRemainingElementsCount();
     if (!count) {
         resolvePromiseCombinatorSlow(globalObject, globalContext, resolve);
         if (scope.exception()) [[unlikely]] {
@@ -682,14 +681,14 @@ static ALWAYS_INLINE EncodedJSValue promiseAll(JSGlobalObject* globalObject, Cal
         auto scope = DECLARE_THROW_SCOPE(vm);
 
         if (auto* plainPromise = dynamicCastToPlainPromise(globalObject, value)) [[likely]] {
-            globalContext->setRemainingElementsCount(globalContext->remainingElementsCount() + 1);
+            globalContext->incrementRemainingElementsCount();
             scope.release();
             plainPromise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::PromiseAllResolveJob, globalContext, jsNumber(index));
             return;
         }
 
         if (canSkipIntermediatePromise(globalObject, value)) {
-            globalContext->setRemainingElementsCount(globalContext->remainingElementsCount() + 1);
+            globalContext->incrementRemainingElementsCount();
             scope.release();
             globalObject->queueMicrotask(vm, InternalMicrotask::PromiseAllResolveJob, static_cast<uint8_t>(JSPromise::Status::Fulfilled), globalContext, value, jsNumber(index));
             return;
@@ -698,7 +697,7 @@ static ALWAYS_INLINE EncodedJSValue promiseAll(JSGlobalObject* globalObject, Cal
         JSPromise* nextPromise = JSPromise::resolvedPromise(globalObject, value);
         RETURN_IF_EXCEPTION(scope, void());
 
-        globalContext->setRemainingElementsCount(globalContext->remainingElementsCount() + 1);
+        globalContext->incrementRemainingElementsCount();
 
         if (nextPromise->isThenFastAndNonObservable()) [[likely]] {
             auto* constructor = promiseSpeciesConstructor(globalObject, nextPromise);
@@ -737,8 +736,7 @@ static ALWAYS_INLINE EncodedJSValue promiseAll(JSGlobalObject* globalObject, Cal
         return JSValue::encode(promise);
     }
 
-    uint32_t count = globalContext->remainingElementsCount() - 1;
-    globalContext->setRemainingElementsCount(count);
+    uint32_t count = globalContext->decrementRemainingElementsCount();
     if (!count) {
         resolvePromiseCombinator(globalObject, globalContext);
         if (scope.exception()) [[unlikely]] {
@@ -795,13 +793,13 @@ static bool tryAddDirectCallWithoutPromise(JSGlobalObject* globalObject, VM& vm,
             CellLocker threadLocker { savedFrame };
             if (savedFrame->promise())
                 return false;
-            globalContext->setRemainingElementsCount(globalContext->remainingElementsCount() + 1);
+            globalContext->incrementRemainingElementsCount();
             savedFrame->setCombinatorElement(vm, globalContext, index);
             return true;
         }
     }
 
-    globalContext->setRemainingElementsCount(globalContext->remainingElementsCount() + 1);
+    globalContext->incrementRemainingElementsCount();
     globalObject->queueMicrotask(vm, InternalMicrotask::PromiseAllResolveJob, static_cast<uint8_t>(JSPromise::Status::Fulfilled), globalContext, result, jsNumber(index));
     return true;
 }
@@ -847,7 +845,7 @@ static JSPromise* promiseAllOfElementsFast(JSGlobalObject* globalObject, VM& vm,
         }
 
         if (auto* plainPromise = dynamicCastToPlainPromise(globalObject, value)) [[likely]] {
-            globalContext->setRemainingElementsCount(globalContext->remainingElementsCount() + 1);
+            globalContext->incrementRemainingElementsCount();
             scope.release();
             plainPromise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::PromiseAllResolveJob, globalContext, jsNumber(index));
             return;
@@ -858,7 +856,7 @@ static JSPromise* promiseAllOfElementsFast(JSGlobalObject* globalObject, VM& vm,
                 return;
             value = promiseOfDirectCall(globalObject, vm, value);
         } else if (canSkipIntermediatePromise(globalObject, value)) {
-            globalContext->setRemainingElementsCount(globalContext->remainingElementsCount() + 1);
+            globalContext->incrementRemainingElementsCount();
             scope.release();
             globalObject->queueMicrotask(vm, InternalMicrotask::PromiseAllResolveJob, static_cast<uint8_t>(JSPromise::Status::Fulfilled), globalContext, value, jsNumber(index));
             return;
@@ -867,7 +865,7 @@ static JSPromise* promiseAllOfElementsFast(JSGlobalObject* globalObject, VM& vm,
         JSPromise* nextPromise = JSPromise::resolvedPromise(globalObject, value);
         RETURN_IF_EXCEPTION(scope, void());
 
-        globalContext->setRemainingElementsCount(globalContext->remainingElementsCount() + 1);
+        globalContext->incrementRemainingElementsCount();
 
         if (nextPromise->isThenFastAndNonObservable()) [[likely]] {
             auto* constructor = promiseSpeciesConstructor(globalObject, nextPromise);
@@ -909,8 +907,7 @@ static JSPromise* promiseAllOfElementsFast(JSGlobalObject* globalObject, VM& vm,
         }
     }
 
-    uint32_t count = globalContext->remainingElementsCount() - 1;
-    globalContext->setRemainingElementsCount(count);
+    uint32_t count = globalContext->decrementRemainingElementsCount();
     if (!count) {
         scope.release();
         promise->resolve(globalObject, vm, values);
@@ -954,7 +951,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseAllFulfillFunction, (JSGlobalObject* globalObjec
 
     auto* callee = uncheckedDowncast<JSFunctionWithFields>(callFrame->jsCallee());
     auto* context = dynamicDowncast<JSPromiseCombinatorsContext>(callee->getField(JSFunctionWithFields::Field::PromiseAllContext));
-    if (!context) [[unlikely]]
+    if (!context || !context->tryClaim()) [[unlikely]]
         return JSValue::encode(jsUndefined());
 
     callee->setField(vm, JSFunctionWithFields::Field::PromiseAllContext, jsNull());
@@ -968,8 +965,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseAllFulfillFunction, (JSGlobalObject* globalObjec
     values->putDirectIndex(globalObject, index, value);
     RETURN_IF_EXCEPTION(scope, { });
 
-    uint32_t count = globalContext->remainingElementsCount() - 1;
-    globalContext->setRemainingElementsCount(count);
+    uint32_t count = globalContext->decrementRemainingElementsCount();
     if (!count) {
         scope.release();
         resolvePromiseCombinator(globalObject, globalContext);
@@ -985,7 +981,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseAllSlowFulfillFunction, (JSGlobalObject* globalO
 
     auto* callee = uncheckedDowncast<JSFunctionWithFields>(callFrame->jsCallee());
     auto* context = dynamicDowncast<JSPromiseCombinatorsContext>(callee->getField(JSFunctionWithFields::Field::PromiseAllContext));
-    if (!context) [[unlikely]]
+    if (!context || !context->tryClaim()) [[unlikely]]
         return JSValue::encode(jsUndefined());
 
     JSValue resolve = callee->getField(JSFunctionWithFields::Field::PromiseAllResolve);
@@ -1002,8 +998,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseAllSlowFulfillFunction, (JSGlobalObject* globalO
     values->putDirectIndex(globalObject, index, value);
     RETURN_IF_EXCEPTION(scope, { });
 
-    uint32_t count = globalContext->remainingElementsCount() - 1;
-    globalContext->setRemainingElementsCount(count);
+    uint32_t count = globalContext->decrementRemainingElementsCount();
     if (!count) {
         scope.release();
         resolvePromiseCombinatorSlow(globalObject, globalContext, resolve);
@@ -1081,7 +1076,7 @@ static JSObject* promiseAllSettledSlow(JSGlobalObject* globalObject, CallFrame* 
         }
         ASSERT(nextPromise);
 
-        globalContext->setRemainingElementsCount(globalContext->remainingElementsCount() + 1);
+        globalContext->incrementRemainingElementsCount();
 
         JSPromiseCombinatorsContext* context = JSPromiseCombinatorsContext::create(vm, globalContext, index);
 
@@ -1115,8 +1110,7 @@ static JSObject* promiseAllSettledSlow(JSGlobalObject* globalObject, CallFrame* 
         return promise;
     }
 
-    uint32_t count = globalContext->remainingElementsCount() - 1;
-    globalContext->setRemainingElementsCount(count);
+    uint32_t count = globalContext->decrementRemainingElementsCount();
     if (!count) {
         resolvePromiseCombinatorSlow(globalObject, globalContext, resolve);
         if (scope.exception()) [[unlikely]] {
@@ -1166,14 +1160,14 @@ static ALWAYS_INLINE EncodedJSValue promiseAllSettled(JSGlobalObject* globalObje
         auto scope = DECLARE_THROW_SCOPE(vm);
 
         if (auto* plainPromise = dynamicCastToPlainPromise(globalObject, value)) [[likely]] {
-            globalContext->setRemainingElementsCount(globalContext->remainingElementsCount() + 1);
+            globalContext->incrementRemainingElementsCount();
             scope.release();
             plainPromise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::PromiseAllSettledResolveJob, globalContext, jsNumber(index));
             return;
         }
 
         if (canSkipIntermediatePromise(globalObject, value)) {
-            globalContext->setRemainingElementsCount(globalContext->remainingElementsCount() + 1);
+            globalContext->incrementRemainingElementsCount();
             scope.release();
             globalObject->queueMicrotask(vm, InternalMicrotask::PromiseAllSettledResolveJob, static_cast<uint8_t>(JSPromise::Status::Fulfilled), globalContext, value, jsNumber(index));
             return;
@@ -1182,7 +1176,7 @@ static ALWAYS_INLINE EncodedJSValue promiseAllSettled(JSGlobalObject* globalObje
         JSPromise* nextPromise = JSPromise::resolvedPromise(globalObject, value);
         RETURN_IF_EXCEPTION(scope, void());
 
-        globalContext->setRemainingElementsCount(globalContext->remainingElementsCount() + 1);
+        globalContext->incrementRemainingElementsCount();
 
         if (nextPromise->isThenFastAndNonObservable()) [[likely]] {
             auto* constructor = promiseSpeciesConstructor(globalObject, nextPromise);
@@ -1225,8 +1219,7 @@ static ALWAYS_INLINE EncodedJSValue promiseAllSettled(JSGlobalObject* globalObje
         return JSValue::encode(promise);
     }
 
-    uint32_t count = globalContext->remainingElementsCount() - 1;
-    globalContext->setRemainingElementsCount(count);
+    uint32_t count = globalContext->decrementRemainingElementsCount();
     if (!count) {
         resolvePromiseCombinator(globalObject, globalContext);
         if (scope.exception()) [[unlikely]] {
@@ -1255,7 +1248,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseAllSettledFulfillFunction, (JSGlobalObject* glob
 
     auto* callee = uncheckedDowncast<JSFunctionWithFields>(callFrame->jsCallee());
     auto* context = dynamicDowncast<JSPromiseCombinatorsContext>(callee->getField(JSFunctionWithFields::Field::PromiseAllSettledContext));
-    if (!context) [[unlikely]]
+    if (!context || !context->tryClaim()) [[unlikely]]
         return JSValue::encode(jsUndefined());
 
     auto* other = dynamicDowncast<JSFunctionWithFields>(callee->getField(JSFunctionWithFields::Field::PromiseAllSettledOther));
@@ -1278,8 +1271,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseAllSettledFulfillFunction, (JSGlobalObject* glob
     values->putDirectIndex(globalObject, index, resultObject);
     RETURN_IF_EXCEPTION(scope, { });
 
-    uint32_t count = globalContext->remainingElementsCount() - 1;
-    globalContext->setRemainingElementsCount(count);
+    uint32_t count = globalContext->decrementRemainingElementsCount();
     if (!count) {
         scope.release();
         resolvePromiseCombinator(globalObject, globalContext);
@@ -1295,7 +1287,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseAllSettledRejectFunction, (JSGlobalObject* globa
 
     auto* callee = uncheckedDowncast<JSFunctionWithFields>(callFrame->jsCallee());
     auto* context = dynamicDowncast<JSPromiseCombinatorsContext>(callee->getField(JSFunctionWithFields::Field::PromiseAllSettledContext));
-    if (!context) [[unlikely]]
+    if (!context || !context->tryClaim()) [[unlikely]]
         return JSValue::encode(jsUndefined());
 
     auto* other = dynamicDowncast<JSFunctionWithFields>(callee->getField(JSFunctionWithFields::Field::PromiseAllSettledOther));
@@ -1318,8 +1310,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseAllSettledRejectFunction, (JSGlobalObject* globa
     values->putDirectIndex(globalObject, index, resultObject);
     RETURN_IF_EXCEPTION(scope, { });
 
-    uint32_t count = globalContext->remainingElementsCount() - 1;
-    globalContext->setRemainingElementsCount(count);
+    uint32_t count = globalContext->decrementRemainingElementsCount();
     if (!count) {
         scope.release();
         resolvePromiseCombinator(globalObject, globalContext);
@@ -1335,7 +1326,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseAllSettledSlowFulfillFunction, (JSGlobalObject* 
 
     auto* callee = uncheckedDowncast<JSFunctionWithFields>(callFrame->jsCallee());
     auto* context = dynamicDowncast<JSPromiseCombinatorsContext>(callee->getField(JSFunctionWithFields::Field::PromiseAllSettledContext));
-    if (!context) [[unlikely]]
+    if (!context || !context->tryClaim()) [[unlikely]]
         return JSValue::encode(jsUndefined());
 
     auto* other = dynamicDowncast<JSFunctionWithFields>(callee->getField(JSFunctionWithFields::Field::PromiseAllSettledOther));
@@ -1359,8 +1350,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseAllSettledSlowFulfillFunction, (JSGlobalObject* 
     values->putDirectIndex(globalObject, index, resultObject);
     RETURN_IF_EXCEPTION(scope, { });
 
-    uint32_t count = globalContext->remainingElementsCount() - 1;
-    globalContext->setRemainingElementsCount(count);
+    uint32_t count = globalContext->decrementRemainingElementsCount();
     if (!count) {
         scope.release();
         resolvePromiseCombinatorSlow(globalObject, globalContext, resolve);
@@ -1376,7 +1366,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseAllSettledSlowRejectFunction, (JSGlobalObject* g
 
     auto* callee = uncheckedDowncast<JSFunctionWithFields>(callFrame->jsCallee());
     auto* context = dynamicDowncast<JSPromiseCombinatorsContext>(callee->getField(JSFunctionWithFields::Field::PromiseAllSettledContext));
-    if (!context) [[unlikely]]
+    if (!context || !context->tryClaim()) [[unlikely]]
         return JSValue::encode(jsUndefined());
 
     auto* other = dynamicDowncast<JSFunctionWithFields>(callee->getField(JSFunctionWithFields::Field::PromiseAllSettledOther));
@@ -1401,8 +1391,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseAllSettledSlowRejectFunction, (JSGlobalObject* g
     values->putDirectIndex(globalObject, index, resultObject);
     RETURN_IF_EXCEPTION(scope, { });
 
-    uint32_t count = globalContext->remainingElementsCount() - 1;
-    globalContext->setRemainingElementsCount(count);
+    uint32_t count = globalContext->decrementRemainingElementsCount();
     if (!count) {
         scope.release();
         resolvePromiseCombinatorSlow(globalObject, globalContext, resolve);
@@ -1530,7 +1519,7 @@ static JSObject* promiseAnySlow(JSGlobalObject* globalObject, CallFrame* callFra
             RETURN_IF_EXCEPTION(scope, void());
         }
 
-        globalContext->setRemainingElementsCount(globalContext->remainingElementsCount() + 1);
+        globalContext->incrementRemainingElementsCount();
 
         JSPromiseCombinatorsContext* context = JSPromiseCombinatorsContext::create(vm, globalContext, index);
 
@@ -1561,8 +1550,7 @@ static JSObject* promiseAnySlow(JSGlobalObject* globalObject, CallFrame* callFra
         return promise;
     }
 
-    uint32_t count = globalContext->remainingElementsCount() - 1;
-    globalContext->setRemainingElementsCount(count);
+    uint32_t count = globalContext->decrementRemainingElementsCount();
     if (!count) {
         auto* aggregateError = createAggregateError(vm, globalObject->errorStructure(ErrorType::AggregateError), errors, String(), jsUndefined());
         callReject(aggregateError);
@@ -1618,7 +1606,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncAny, (JSGlobalObject* globalObjec
         RETURN_IF_EXCEPTION(scope, void());
 
         if (auto* plainPromise = dynamicCastToPlainPromise(globalObject, value)) [[likely]] {
-            globalContext->setRemainingElementsCount(globalContext->remainingElementsCount() + 1);
+            globalContext->incrementRemainingElementsCount();
             scope.release();
             plainPromise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::PromiseAnyResolveJob, globalContext, jsNumber(index));
             ++index;
@@ -1626,7 +1614,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncAny, (JSGlobalObject* globalObjec
         }
 
         if (canSkipIntermediatePromise(globalObject, value)) {
-            globalContext->setRemainingElementsCount(globalContext->remainingElementsCount() + 1);
+            globalContext->incrementRemainingElementsCount();
             scope.release();
             globalObject->queueMicrotask(vm, InternalMicrotask::PromiseAnyResolveJob, static_cast<uint8_t>(JSPromise::Status::Fulfilled), globalContext, value, jsNumber(index));
             ++index;
@@ -1636,7 +1624,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncAny, (JSGlobalObject* globalObjec
         JSPromise* nextPromise = JSPromise::resolvedPromise(globalObject, value);
         RETURN_IF_EXCEPTION(scope, void());
 
-        globalContext->setRemainingElementsCount(globalContext->remainingElementsCount() + 1);
+        globalContext->incrementRemainingElementsCount();
 
         if (nextPromise->isThenFastAndNonObservable()) [[likely]] {
             auto* constructor = promiseSpeciesConstructor(globalObject, nextPromise);
@@ -1679,8 +1667,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseConstructorFuncAny, (JSGlobalObject* globalObjec
         return JSValue::encode(promise);
     }
 
-    uint32_t count = globalContext->remainingElementsCount() - 1;
-    globalContext->setRemainingElementsCount(count);
+    uint32_t count = globalContext->decrementRemainingElementsCount();
     if (!count) {
         auto* aggregateError = createAggregateError(vm, globalObject->errorStructure(ErrorType::AggregateError), errors, String(), jsUndefined());
         scope.release();
@@ -1701,7 +1688,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseAnyRejectFunction, (JSGlobalObject* globalObject
 
     auto* callee = uncheckedDowncast<JSFunctionWithFields>(callFrame->jsCallee());
     auto* context = dynamicDowncast<JSPromiseCombinatorsContext>(callee->getField(JSFunctionWithFields::Field::PromiseAnyContext));
-    if (!context) [[unlikely]]
+    if (!context || !context->tryClaim()) [[unlikely]]
         return JSValue::encode(jsUndefined());
 
     callee->setField(vm, JSFunctionWithFields::Field::PromiseAnyContext, jsNull());
@@ -1716,8 +1703,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseAnyRejectFunction, (JSGlobalObject* globalObject
     errors->putDirectIndex(globalObject, index, reason);
     RETURN_IF_EXCEPTION(scope, { });
 
-    uint32_t count = globalContext->remainingElementsCount() - 1;
-    globalContext->setRemainingElementsCount(count);
+    uint32_t count = globalContext->decrementRemainingElementsCount();
     if (!count) {
         auto* aggregateError = createAggregateError(vm, globalObject->errorStructure(ErrorType::AggregateError), errors, String(), jsUndefined());
         scope.release();
@@ -1734,7 +1720,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseAnySlowRejectFunction, (JSGlobalObject* globalOb
 
     auto* callee = uncheckedDowncast<JSFunctionWithFields>(callFrame->jsCallee());
     auto* context = dynamicDowncast<JSPromiseCombinatorsContext>(callee->getField(JSFunctionWithFields::Field::PromiseAnyContext));
-    if (!context) [[unlikely]]
+    if (!context || !context->tryClaim()) [[unlikely]]
         return JSValue::encode(jsUndefined());
 
     JSValue reject = callee->getField(JSFunctionWithFields::Field::PromiseAnyReject);
@@ -1751,8 +1737,7 @@ JSC_DEFINE_HOST_FUNCTION(promiseAnySlowRejectFunction, (JSGlobalObject* globalOb
     errors->putDirectIndex(globalObject, index, reason);
     RETURN_IF_EXCEPTION(scope, { });
 
-    uint32_t count = globalContext->remainingElementsCount() - 1;
-    globalContext->setRemainingElementsCount(count);
+    uint32_t count = globalContext->decrementRemainingElementsCount();
     if (!count) {
         auto* aggregateError = createAggregateError(vm, globalObject->errorStructure(ErrorType::AggregateError), errors, String(), jsUndefined());
         auto rejectArguments = WTF::toArray<EncodedJSValue>({

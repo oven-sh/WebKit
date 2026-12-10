@@ -257,6 +257,7 @@ ALWAYS_INLINE JSCellButterfly* trySpreadFast(JSGlobalObject* globalObject, JSCel
 
 ALWAYS_INLINE JSValue getByValObject(JSGlobalObject* globalObject, VM& vm, JSObject* base, PropertyName propertyName)
 {
+    SharedCellLocker threadLocker { base };
     Structure& structure = *base->structure();
     if (JSCell::canUseFastGetOwnProperty(structure)) {
         if (JSValue result = base->fastGetOwnProperty(vm, structure, propertyName))
@@ -287,6 +288,7 @@ inline void opEnumeratorPutByVal(JSGlobalObject* globalObject, JSValue baseValue
     }
     case JSPropertyNameEnumerator::OwnStructureMode: {
         if (baseValue.isCell()) [[likely]] {
+            CellLocker threadLocker { objectToLock(baseValue) };
             auto* baseCell = baseValue.asCell();
             auto* structure = baseCell->structure();
             // Whoever gives a property of a prototype another value tells those who have looked it up from below, and a store by offset tells nobody.

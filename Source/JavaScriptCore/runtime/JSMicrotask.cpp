@@ -538,8 +538,7 @@ static void runPromiseAllResolveJob(JSGlobalObject*, VM& vm, InternalMicrotask, 
         values->putDirectIndex(globalObject, index, resolution);
         RETURN_IF_EXCEPTION(scope, void());
 
-        uint32_t count = globalContext->remainingElementsCount() - 1;
-        globalContext->setRemainingElementsCount(count);
+        uint32_t count = globalContext->decrementRemainingElementsCount();
         if (!count) {
             scope.release();
             resolvePromiseCombinator(globalObject, globalContext);
@@ -586,8 +585,7 @@ static void runPromiseAllSettledResolveJob(JSGlobalObject*, VM& vm, InternalMicr
     values->putDirectIndex(globalObject, index, resultObject);
     RETURN_IF_EXCEPTION(scope, void());
 
-    uint32_t count = globalContext->remainingElementsCount() - 1;
-    globalContext->setRemainingElementsCount(count);
+    uint32_t count = globalContext->decrementRemainingElementsCount();
     if (!count) {
         scope.release();
         resolvePromiseCombinator(globalObject, globalContext);
@@ -621,8 +619,7 @@ static void runPromiseAnyResolveJob(JSGlobalObject*, VM& vm, InternalMicrotask, 
         errors->putDirectIndex(globalObject, index, resolution);
         RETURN_IF_EXCEPTION(scope, void());
 
-        uint32_t count = globalContext->remainingElementsCount() - 1;
-        globalContext->setRemainingElementsCount(count);
+        uint32_t count = globalContext->decrementRemainingElementsCount();
         if (!count) {
             auto* promise = uncheckedDowncast<JSPromise>(globalContext->promise());
             auto* aggregateError = createAggregateError(vm, globalObject->errorStructure(ErrorType::AggregateError), errors, String(), jsUndefined());
@@ -693,7 +690,8 @@ static void asyncGeneratorDrainQueue(JSGlobalObject* globalObject, JSAsyncGenera
     ASSERT(generator->state() == static_cast<int32_t>(JSAsyncGenerator::AsyncGeneratorState::DrainingQueue));
 
     // 3. Repeat, while the queue is not empty.
-    while (!generator->isQueueEmpty()) {
+    // 3a. queue empty -> completed.
+    while (!generator->tryBecomeIdle(static_cast<int32_t>(JSAsyncGenerator::AsyncGeneratorState::Completed))) {
         int32_t resumeMode = generator->resumeMode();
 
         // 5c. return completion -> AsyncGeneratorAwaitReturn and stop.
@@ -708,9 +706,6 @@ static void asyncGeneratorDrainQueue(JSGlobalObject* globalObject, JSAsyncGenera
         asyncGeneratorCompleteStep(globalObject, generator, isThrow ? generator->resumeValue() : jsUndefined(), isThrow, /* done */ true);
         RETURN_IF_EXCEPTION(scope, void());
     }
-
-    // 3a. queue empty -> completed.
-    generator->setState(static_cast<int32_t>(JSAsyncGenerator::AsyncGeneratorState::Completed));
 }
 
 void reportErrorOfMicrotask(JSGlobalObject* globalObject, JSValue exceptionOrValue)
@@ -836,13 +831,15 @@ void enqueueAsyncGeneratorDriver(JSGlobalObject* globalObject, JSAsyncGenerator*
     resumeValue = resumeValueOrUndefined(resumeValue);
 
     // Mirror AsyncGeneratorEnqueue's completed-state fast path: settle { undefined, true } without enqueuing.
-    int32_t state = iterator->state();
+    CellLocker threadLocker { iterator };
+    int32_t state = iterator->stateForRequest();
     if (state == static_cast<int32_t>(JSAsyncGenerator::AsyncGeneratorState::Completed)) {
         settleDriverWithIteratorResult(globalObject, vm, iterator, jsUndefined(), /* done */ true, driver);
         return;
     }
 
     iterator->enqueue(vm, resumeValue, static_cast<int32_t>(JSGenerator::ResumeMode::NormalMode), driver);
+    threadLocker.unlockEarly();
 
     // https://tc39.es/ecma262/#sec-asyncgeneratorenqueue step 6: a non-busy generator resumes immediately.
     if (state == static_cast<int32_t>(JSAsyncGenerator::AsyncGeneratorState::Init) || JSAsyncGenerator::isSuspendedYieldState(state))
@@ -856,7 +853,8 @@ JSValue asyncIteratorNextWithDriver(JSGlobalObject* globalObject, JSObject* iter
     VM& vm = globalObject->vm();
     auto* generator = dynamicDowncast<JSAsyncGenerator>(iterator);
 
-    if (globalObject->promiseSpeciesWatchpointSet().state() != IsWatched) [[unlikely]] {
+    // The driver has not saved its frame yet, and another thread could finish the step and resume it.
+    if (globalObject->promiseSpeciesWatchpointSet().state() != IsWatched || threadsEnabled()) [[unlikely]] {
         if (generator)
             return asyncGeneratorNext(globalObject, generator, resumeValueOrUndefined(resumeValue), microtaskCallCache);
         return asyncFromSyncIteratorNext(globalObject, uncheckedDowncast<JSAsyncFromSyncIterator>(iterator), resumeValue);
@@ -885,18 +883,16 @@ static void asyncGeneratorYield(JSGlobalObject* globalObject, JSAsyncGenerator* 
 
     // 10. Let queue be gen.[[AsyncGeneratorQueue]].
     // 11. If queue is not empty, then
-    if (!generator->isQueueEmpty()) {
+    // 12. Else, set gen.[[AsyncGeneratorState]] to suspended-yield.
+    state = generator->state();
+    if (!generator->tryBecomeIdle((state & ~JSAsyncGenerator::reasonMask) | static_cast<int32_t>(JSAsyncGenerator::AsyncGeneratorSuspendReason::Yield))) {
         // 11.a. NOTE: Execution continues without suspending the generator.
         // 11.b. Let toYield be the first element of queue.
         // 11.c. Let resumptionValue be Completion(toYield.[[Completion]]).
         // 11.d. Return ? AsyncGeneratorUnwrapYieldResumption(resumptionValue).
         scope.release();
         asyncGeneratorUnwrapYieldResumption(globalObject, generator, generator->resumeValue(), generator->resumeMode(), microtaskCallCache);
-        return;
     }
-    // 12. Set gen.[[AsyncGeneratorState]] to suspended-yield.
-    state = generator->state();
-    generator->setState((state & ~JSAsyncGenerator::reasonMask) | static_cast<int32_t>(JSAsyncGenerator::AsyncGeneratorSuspendReason::Yield));
 }
 
 // Plain `yield`'s operand Await (AsyncGeneratorYield(? Await(value))) has settled.
@@ -1915,10 +1911,8 @@ static void runDynamicImportDeferDependencySettled(JSGlobalObject* globalObject,
         capabilityPromise->reject(vm, argument1);
         return;
     }
-    uint32_t count = joinContext->remainingElementsCount();
-    ASSERT(count > 0);
-    uint32_t remaining = count - 1;
-    joinContext->setRemainingElementsCount(remaining);
+    ASSERT(joinContext->remainingElementsCount());
+    uint32_t remaining = joinContext->decrementRemainingElementsCount();
     if (remaining)
         return;
     auto* module = uncheckedDowncast<AbstractModuleRecord>(joinContext->values());

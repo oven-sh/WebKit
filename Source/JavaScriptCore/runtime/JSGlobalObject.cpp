@@ -1626,6 +1626,8 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
     m_generatorFunctionPrototype->putDirectWithoutTransition(vm, vm.propertyNames->prototype, m_generatorPrototype.get(), PropertyAttribute::DontEnum | PropertyAttribute::ReadOnly);
     m_generatorStructure.set(vm, this, JSGenerator::createStructure(vm, this, m_generatorPrototype.get()));
     m_asyncFunctionGeneratorStructure.set(vm, this, JSAsyncFunctionGenerator::createStructure(vm, this, m_generatorPrototype.get()));
+    if (threadsEnabled()) [[unlikely]]
+        installGeneratorMethodsForThreads(vm, this);
 
     m_asyncFunctionPrototype.set(vm, this, AsyncFunctionPrototype::create(vm, AsyncFunctionPrototype::createStructure(vm, this, m_functionPrototype.get())));
     AsyncFunctionConstructor* asyncFunctionConstructor = AsyncFunctionConstructor::create(vm, AsyncFunctionConstructor::createStructure(vm, this, functionConstructor), m_asyncFunctionPrototype.get());
@@ -3583,13 +3585,21 @@ NEVER_INLINE IntlCollator* JSGlobalObject::cachedLocaleCompareCollator(JSString*
     String localeString = locale->value(this);
     RETURN_IF_EXCEPTION(scope, nullptr);
 
-    if (m_cachedLocaleCompareCollator && !vm.intlCache().hasLanguageChange() && m_cachedLocaleCompareCollatorLanguagesEpoch == vm.intlCache().languagesEpoch() && m_cachedLocaleCompareCollatorLocale == localeString)
+    auto* ofThread = threadsEnabled() && vm.isThreadVM() ? &vm.intlCache().localeCompareCollator : nullptr;
+    if (ofThread) [[unlikely]] {
+        if (ofThread->object && ofThread->locale == localeString && !vm.intlCache().hasLanguageChange())
+            return uncheckedDowncast<IntlCollator>(ofThread->object.get());
+    } else if (m_cachedLocaleCompareCollator && !vm.intlCache().hasLanguageChange() && m_cachedLocaleCompareCollatorLanguagesEpoch == vm.intlCache().languagesEpoch() && m_cachedLocaleCompareCollatorLocale == localeString)
         return m_cachedLocaleCompareCollator.get();
 
     IntlCollator* collator = IntlCollator::create(vm, collatorStructure());
     collator->initializeCollator(this, locale, jsUndefined());
     RETURN_IF_EXCEPTION(scope, nullptr);
 
+    if (ofThread) [[unlikely]] {
+        *ofThread = { Weak<JSObject>(collator), WTF::move(localeString) };
+        return collator;
+    }
     m_cachedLocaleCompareCollatorLocale = WTF::move(localeString);
     m_cachedLocaleCompareCollatorLanguagesEpoch = vm.intlCache().languagesEpoch();
     m_cachedLocaleCompareCollator.set(vm, this, collator);
@@ -3605,13 +3615,21 @@ NEVER_INLINE IntlNumberFormat* JSGlobalObject::cachedToLocaleStringNumberFormat(
     String localeString = locale->value(this);
     RETURN_IF_EXCEPTION(scope, nullptr);
 
-    if (m_cachedToLocaleStringNumberFormat && !vm.intlCache().hasLanguageChange() && m_cachedToLocaleStringNumberFormatLanguagesEpoch == vm.intlCache().languagesEpoch() && m_cachedToLocaleStringNumberFormatLocale == localeString)
+    auto* ofThread = threadsEnabled() && vm.isThreadVM() ? &vm.intlCache().toLocaleStringNumberFormat : nullptr;
+    if (ofThread) [[unlikely]] {
+        if (ofThread->object && ofThread->locale == localeString && !vm.intlCache().hasLanguageChange())
+            return uncheckedDowncast<IntlNumberFormat>(ofThread->object.get());
+    } else if (m_cachedToLocaleStringNumberFormat && !vm.intlCache().hasLanguageChange() && m_cachedToLocaleStringNumberFormatLanguagesEpoch == vm.intlCache().languagesEpoch() && m_cachedToLocaleStringNumberFormatLocale == localeString)
         return m_cachedToLocaleStringNumberFormat.get();
 
     IntlNumberFormat* numberFormat = IntlNumberFormat::create(vm, numberFormatStructure());
     numberFormat->initializeNumberFormat(this, locale, jsUndefined());
     RETURN_IF_EXCEPTION(scope, nullptr);
 
+    if (ofThread) [[unlikely]] {
+        *ofThread = { Weak<JSObject>(numberFormat), WTF::move(localeString) };
+        return numberFormat;
+    }
     m_cachedToLocaleStringNumberFormatLocale = WTF::move(localeString);
     m_cachedToLocaleStringNumberFormatLanguagesEpoch = vm.intlCache().languagesEpoch();
     m_cachedToLocaleStringNumberFormat.set(vm, this, numberFormat);
@@ -3665,7 +3683,11 @@ void JSGlobalObject::clearRareData(JSCell* cell)
 template<typename SpeciesWatchpoint>
 void JSGlobalObject::tryInstallSpeciesWatchpoint(JSObject* prototype, JSObject* constructor, std::unique_ptr<ObjectPropertyChangeAdaptiveWatchpoint<InlineWatchpointSet>>& constructorWatchpoint, std::unique_ptr<SpeciesWatchpoint>& speciesWatchpoint, InlineWatchpointSet& speciesWatchpointSet, HasSpeciesProperty hasSpeciesProperty, GetterSetter* speciesGetterSetter)
 {
+    CellLocker prototypeLocker { prototype };
+    CellLocker constructorLocker { constructor };
     EngineLocker watchpointsLocker { EngineLock::Watchpoints };
+    if (threadsEnabled() && speciesWatchpointSet.state() != ClearWatchpoint) [[unlikely]]
+        return;
     RELEASE_ASSERT(!constructorWatchpoint);
     RELEASE_ASSERT(!speciesWatchpoint);
 
@@ -3823,7 +3845,6 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 void JSGlobalObject::tryInstallArrayBufferSpeciesWatchpoint(ArrayBufferSharingMode sharingMode)
 {
-    EngineLocker watchpointsLocker { EngineLock::Watchpoints };
     static_assert(static_cast<unsigned>(ArrayBufferSharingMode::Default) == 0);
     static_assert(static_cast<unsigned>(ArrayBufferSharingMode::Shared) == 1);
     unsigned index = static_cast<unsigned>(sharingMode);
@@ -3876,10 +3897,11 @@ inline std::unique_ptr<ObjectPropertyChangeAdaptiveWatchpoint<InlineWatchpointSe
 
 void JSGlobalObject::tryInstallTypedArraySpeciesWatchpoint(TypedArrayType type)
 {
-    EngineLocker watchpointsLocker { EngineLock::Watchpoints };
     VM& vm = this->vm();
     auto* prototype = typedArrayPrototype(type);
     auto* constructor = typedArrayConstructor(type);
+    CellLocker prototypeLocker { prototype };
+    CellLocker constructorLocker { constructor };
     auto& watchpointSet = typedArraySpeciesWatchpointSet(type);
     ASSERT(m_typedArrayConstructorSpeciesWatchpoint);
     if (constructor->getPrototypeDirect() != m_typedArraySuperConstructor.get(this)) {
@@ -4007,7 +4029,10 @@ void JSGlobalObject::installChainedWatchpoint(InlineWatchpointSet& from, InlineW
 
 void JSGlobalObject::tryInstallPropertyDescriptorFastPathWatchpoint()
 {
+    SharedCellLocker prototypeLocker { objectPrototype() };
     EngineLocker watchpointsLocker { EngineLock::Watchpoints };
+    if (threadsEnabled() && m_propertyDescriptorFastPathWatchpointSet.state() != ClearWatchpoint) [[unlikely]]
+        return;
     VM& vm = this->vm();
 
     DeferTerminationForAWhile deferScope(vm);
