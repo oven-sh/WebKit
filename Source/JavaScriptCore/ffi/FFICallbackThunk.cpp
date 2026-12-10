@@ -33,6 +33,7 @@
 #include "CallData.h"
 #include "Error.h"
 #include "ExceptionHelpers.h"
+#include "FFICallHost.h"
 #include "FFICallbackEntryPool.h"
 #include "FFICallingConvention.h"
 #include "FFIContext.h"
@@ -48,6 +49,7 @@
 #include "LinkBuffer.h"
 #include "MarkedVector.h"
 #include "Options.h"
+#include "VMGroup.h"
 #include <wtf/MathExtras.h>
 
 namespace JSC {
@@ -436,6 +438,17 @@ JSC_DEFINE_JIT_OPERATION(ffiCallbackDispatchThreadsafe, EncodedJSValue, (JSFFICa
 JSC_DEFINE_JIT_OPERATION(ffiCallbackDispatch, EncodedJSValue, (JSFFICallback* callback, uint64_t* slots))
 {
     ASSERT(!callback->isThreadsafe());
+    if (threadsEnabled()) [[unlikely]] {
+        if (VM* vm = VMGroup::currentVM(); vm && !vm->group()->isRunning(*vm)) {
+            OperationReturnType<EncodedJSValue> result;
+            BlockingScope::interrupt([&] {
+                result = ffiCallbackDispatch(callback, slots);
+                FFI::keepResultOfCallbackAlive(JSValue::decode(result.value));
+            });
+            return result;
+        }
+    }
+
     JSGlobalObject* globalObject = callback->globalObject();
     VM& vm = globalObject->vm();
     JSLockHolder locker(vm);

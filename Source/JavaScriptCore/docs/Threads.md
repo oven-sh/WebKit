@@ -83,6 +83,22 @@ The state of a generator does not say who may resume it, because a `yield` store
 resumed by the thread that exchanges its body for null, and is "executing" to the others. An async generator is resumed by the
 thread that puts a request into its empty queue, and the others only add to the queue until it is idle again.
 
+## Buffers
+
+Elements of typed arrays are read and written without a lock, as those of a `SharedArrayBuffer` are. So the bytes of any
+buffer can change at any time, and code that makes two passes over them works on a copy.
+
+- A view's vector never moves. The `ArrayBuffer` of a small typed array adopts the vector where it is, in the collected heap.
+- Detaching and resizing stop the other threads at polls. A vector and a length are good until the next poll, call to
+  JavaScript or `BlockingScope`. A pinned buffer is not detached, and its pages are not taken away when it shrinks.
+- Making a view does not write to the buffer. Each heap lists its new views, and they are added to their buffers when
+  marking ends or something is detached.
+
+A WebAssembly instance runs only on the thread that made it, and tables and unshared memories belong to a thread too
+(`wasm/WasmThreads.h`). Threads that run one module each instantiate it. All tiers poll in loops and around calls.
+
+An FFI call pins its arguments and counts as blocked. A callback runs on the thread that the native code calls it on.
+
 ## Stopping threads
 
 For each pause of a collection, the collector thread stops every thread at its next poll or allocation. A thread that is blocked counts as stopped. The few changes

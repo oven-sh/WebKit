@@ -870,6 +870,22 @@ void BlockingScope::run(WhileBlocked whileBlocked, const ScopedLambda<void()>& f
         ThreadLocks::resume(suspendedLocks);
 }
 
+void BlockingScope::interrupt(const ScopedLambda<void()>& function)
+{
+    VM* vm = s_currentVM;
+    if (!vm || vm->group()->isRunning(*vm))
+        return function();
+    VMGroupMember& member = *vm->groupMember();
+    CurrentThreadState* threadState = member.m_threadState;
+    uint8_t stopped = member.m_state.load() & VMGroup::stoppedBits;
+    leave(*vm);
+    function();
+    if (!threadState)
+        return vm->group()->releaseAccess(*vm);
+    member.m_threadState = threadState;
+    vm->group()->didStop(member, stopped);
+}
+
 VM* BlockingScope::enter()
 {
     VM* vm = vmThatCanBlock();

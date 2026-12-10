@@ -89,6 +89,7 @@ public:
     uintptr_t* awaitedLazyProperty { nullptr };
 
 private:
+    friend class BlockingScope;
     friend class VMGroup;
 
     VM& m_vm;
@@ -318,6 +319,8 @@ public:
 
     // Cheaper than the scope, which has to copy the stack. Neither runs a destructor of a cell.
     JS_EXPORT_PRIVATE static void run(WhileBlocked, const ScopedLambda<void()>&);
+    // For a callback from the code that blocks. The function may use the heap.
+    JS_EXPORT_PRIVATE static void interrupt(const ScopedLambda<void()>&);
 
     JS_EXPORT_PRIVATE static VM* enter();
     JS_EXPORT_PRIVATE static void leave(VM&);
