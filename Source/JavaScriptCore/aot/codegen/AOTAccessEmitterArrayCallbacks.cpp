@@ -714,6 +714,9 @@ std::optional<StubKey> AccessEmitter::tryCallbackStub(const ValueContext& call, 
 
 std::optional<CompiledMethodOfArray> AccessEmitter::methodOfArrayNamed(PropertyKeyID key) const
 {
+    // The callback stubs test the array, not what Array.prototype holds under the key.
+    if (m_program.admitsReplacedBuiltins)
+        return std::nullopt;
     const BuiltinTable& table = m_program.builtins();
     BuiltinName name = isSymbolOfRealm(key) || liesInThread(key) ? BuiltinName() : m_program.builtinNameOf(key);
     BuiltinID member = name ? table.findOwnMember(table.canonicalID(Builtins::ArrayPrototype), name) : BuiltinID();
