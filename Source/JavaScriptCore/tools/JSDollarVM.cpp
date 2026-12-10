@@ -5458,8 +5458,10 @@ JSC_DEFINE_HOST_FUNCTION(functionEnsureArrayStorage, (JSGlobalObject* globalObje
     VM& vm = globalObject->vm();
 
     JSValue arg = callFrame->argument(0);
-    if (auto* object = dynamicDowncast<JSObjectWithButterfly>(arg))
+    if (auto* object = dynamicDowncast<JSObjectWithButterfly>(arg)) {
+        CellLocker threadLocker { object };
         object->ensureArrayStorage(vm);
+    }
     return JSValue::encode(jsUndefined());
 }
 
