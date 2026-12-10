@@ -1580,6 +1580,9 @@ void StraightEmitter::generateOperation(const BodyValue& value)
         checkEscapingScopeSlots(value.id().index(), false);
         checkStoredValueProofs(value);
     }
+    // See BarrierEmitter::fenceBeforePublication().
+    if (!isX86_64() && isShared(value))
+        m_jit->storeFence();
     switch (familyOf(value.opcode())) {
     case OperationFamily::Constant:
         generateConstant(value);
