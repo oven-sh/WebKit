@@ -2212,8 +2212,10 @@ bool LinkFlow::PrototypeHelperReader::readCall(uint32_t place)
             return false;
     }
     bool passesOperand = false;
-    for (uint32_t argument = 0; argument < call.numberOfArguments; ++argument)
-        passesOperand |= !isOther(m_summary.arguments[call.firstArgument + argument]) && !isKnownNonFunction(call, argument);
+    for (uint32_t argument = 0; argument < call.numberOfArguments; ++argument) {
+        Operand passed = operandAt(m_summary.arguments[call.firstArgument + argument]);
+        passesOperand |= !passed.isOther() && !(passed.kind == Operand::Kind::Parameter && isKnownNonFunction(call, argument));
+    }
     if (!passesOperand)
         return true;
     if (call.passesList || call.isConstruction || call.isMadeByProtocol || call.passesOnGatheredArguments)
