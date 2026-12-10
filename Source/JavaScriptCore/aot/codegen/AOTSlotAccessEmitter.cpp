@@ -1011,7 +1011,7 @@ bool SlotAccessEmitter::nextStoreWritesOrderWordAtOnce(const ValueContext& value
     if (behind.empty())
         return false;
     const Operation& next = operationAt(behind.front());
-    if (next.opcode != Opcode::PutSlotOrAdd || next.objectOperand() != value->objectOperand() || !next.orderWordAfter() || next.level() == KnowledgeLevel::Expected)
+    if (next.opcode != Opcode::PutSlotOrAdd || next.objectOperand() != value->objectOperand() || !next.orderWordAfter() || next.isShared() || next.level() == KnowledgeLevel::Expected)
         return false;
     FieldAccess access = fieldAccessFor(next.key(), next.receivers(), true);
     return slotAccessFindsSlotInEveryReceiver(access) && mayCreateListedField(access) && (!access.slot.isOutOfLine() || !needsStorageFor(access.slot, typeOf(next.valueOperand())));
@@ -1019,7 +1019,7 @@ bool SlotAccessEmitter::nextStoreWritesOrderWordAtOnce(const ValueContext& value
 
 bool SlotAccessEmitter::mayBeFirstStore(const Operation& store) const
 {
-    if (store.opcode != Opcode::PutSlotOrAdd || !store.orderWordAfter() || !store.isDefinition() || store.level() != KnowledgeLevel::Proven || m_generator.isDeferredClosure(store.valueOperand()))
+    if (store.opcode != Opcode::PutSlotOrAdd || !store.orderWordAfter() || store.isShared() || !store.isDefinition() || store.level() != KnowledgeLevel::Proven || m_generator.isDeferredClosure(store.valueOperand()))
         return false;
     FieldAccess access = fieldAccessFor(store.key(), store.receivers(), true);
     return slotAccessFindsSlotInEveryReceiver(access) && mayCreateListedField(access) && access.slot.storage == SlotStorage::Inline && !access.findsOffsetByShape && access.slot.representation != SlotRepresentation::DeferredClosure;

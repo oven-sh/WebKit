@@ -1086,6 +1086,8 @@ void AccessEmitter::generateGetGetterOfAccessorOrUndefined(const ValueContext& v
 
 std::optional<NumberedImmediate> AccessEmitter::answersOfReadOutOfRow(BlockID block, const Operation& read)
 {
+    if (read.isShared())
+        return std::nullopt;
     PropertyKeyID key = read.key();
     if (m_program.nameClassOf(key) == NameClass::Length || isSymbolOfRealm(key) || m_code.at(block).frequency == BlockFrequency::Rare || !m_generator.isInLoop(block))
         return std::nullopt;
@@ -1796,7 +1798,7 @@ bool AccessEmitter::tryCallMethodByName(const ValueContext& call)
 
 bool AccessEmitter::readsTruthAtSite(BlockID block, ValueID id) const
 {
-    if (m_code.at(read).isShared())
+    if (m_code.at(id).isShared())
         return false;
     const Operation& read = operationAt(id);
     PropertyKeyID key = read.key();
@@ -1809,7 +1811,7 @@ bool AccessEmitter::readsTruthAtSite(BlockID block, ValueID id) const
 
 std::optional<unsigned> AccessEmitter::integerThatLengthIsAskedFor(BlockID block, ValueID id, ValueID test)
 {
-    if (m_code.at(read).isShared())
+    if (m_code.at(id).isShared())
         return std::nullopt;
     const Operation& read = operationAt(id);
     const Operation& asked = operationAt(test);
