@@ -213,8 +213,17 @@ JSValue JSModuleRecord::readFunctionDeclarationSlot(VM& vm, JSModuleEnvironment*
             watchpointSet = iter->value.watchpointSet();
         }
     }
-    publicationFence();
-    symbolTablePutTouchWatchpointSet(vm, environment, unlinkedExecutable->name(), function, &environment->variableAt(offset), watchpointSet);
+    value = function;
+    if (threadsEnabled()) [[unlikely]] {
+        // Another thread can assign to the binding at any time.
+        auto* slot = std::bit_cast<EncodedJSValue*>(&environment->variableAt(offset));
+        if (JSValue assigned = JSValue::decode(WTF::atomicCompareExchangeStrong(slot, JSValue::encode(JSValue()), JSValue::encode(function))))
+            value = assigned;
+        vm.writeBarrier(environment, function);
+        if (watchpointSet)
+            VariableWriteFireDetail::touch(vm, watchpointSet, environment, unlinkedExecutable->name());
+    } else
+        symbolTablePutTouchWatchpointSet(vm, environment, unlinkedExecutable->name(), function, &environment->variableAt(offset), watchpointSet);
 
     // An empty slot is one that was never stored to, so each declaration gets here at most once.
     ASSERT(uninstantiated->remaining);
@@ -223,7 +232,7 @@ JSValue JSModuleRecord::readFunctionDeclarationSlot(VM& vm, JSModuleEnvironment*
         Locker locker { cellLock() };
         done = WTF::move(m_uninstantiatedFunctionDeclarations);
     }
-    return function;
+    return value;
 }
 
 bool JSModuleRecord::isTopLevelExecutionFinished() const
@@ -538,7 +547,7 @@ String JSModuleRecord::liveImports(JSGlobalObject* globalObject)
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    if (!vm.codeCache()->hasModuleRecordWithLiveExports()) [[likely]]
+    if (!vm.rootVM().codeCache()->hasModuleRecordWithLiveExports()) [[likely]]
         return { };
 
     StringBuilder builder;

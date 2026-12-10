@@ -6,6 +6,7 @@
 #pragma once
 
 #include <JavaScriptCore/JSCJSValue.h>
+#include <JavaScriptCore/ScriptFetchParameters.h>
 #include <JavaScriptCore/ThreadLocks.h>
 #include <wtf/ThreadSafeRefCounted.h>
 #include <wtf/text/UniquedStringImpl.h>
@@ -20,7 +21,6 @@ class Identifier;
 class JSModuleLoader;
 class JSPromise;
 class JSThread;
-class ScriptFetchParameters;
 class ScriptFetcher;
 class VMGroup;
 
@@ -42,8 +42,12 @@ public:
         VMGroup* group;
         const void* key;
         RefPtr<UniquedStringImpl> name;
-        // Null once the claim has ended.
+        // These two are null once the claim has ended.
         VM* owner;
+        CyclicModuleRecord* module { nullptr };
+        // An asynchronous evaluation outlasts its claims. These are the [[AsyncEvaluationOrder]] of the module and, once a
+        // thread has been started in the claim, those of the importers that led to it.
+        Vector<int64_t, 1> asyncOrders;
         // The claim that this one was made in, or else the one that its thread was started in.
         RefPtr<Record> outer;
         // The claims of the modules that this one saw half evaluated. To other threads it is not finished before they are.
@@ -65,7 +69,7 @@ public:
     JS_EXPORT_PRIVATE void acquire(VM&, const Identifier& path);
 
     // For a record whose status already says that its evaluation is this thread's. Does not wait.
-    ALWAYS_INLINE void take(VM& vm, AbstractModuleRecord* module)
+    ALWAYS_INLINE void take(VM& vm, CyclicModuleRecord* module)
     {
         if (threadsEnabled()) [[unlikely]]
             takeSlow(vm, module);
@@ -78,6 +82,13 @@ public:
             releaseSlow();
     }
 
+    // Releases, and waits for the rest of a cycle that other threads are evaluating. May throw termination.
+    ALWAYS_INLINE void finish(VM& vm)
+    {
+        if (m_record) [[unlikely]]
+            finishSlow(vm);
+    }
+
     // The module is being evaluated, and this thread goes on with it as a cyclic import does.
     bool isCyclic() const { return m_isCyclic; }
 
@@ -87,7 +98,8 @@ public:
     JS_EXPORT_PRIVATE static bool waitFor(VM&, const void* key);
 
     // For JSThread.
-    static RefPtr<Record> innermost(VM&);
+    static RefPtr<Record> claimForNewThread(VM&);
+    static JSPromise* promiseForNewThread(VM&);
     class JoinScope {
         WTF_MAKE_NONCOPYABLE(JoinScope);
     public:
@@ -100,8 +112,9 @@ public:
 
 private:
     JS_EXPORT_PRIVATE void acquire(VM&, const void* key, UniquedStringImpl* name);
-    JS_EXPORT_PRIVATE void takeSlow(VM&, AbstractModuleRecord*);
+    JS_EXPORT_PRIVATE void takeSlow(VM&, CyclicModuleRecord*);
     JS_EXPORT_PRIVATE void releaseSlow();
+    JS_EXPORT_PRIVATE void finishSlow(VM&);
 
     Record* m_record { nullptr };
     bool m_isCyclic { false };
@@ -113,13 +126,15 @@ private:
 void letOtherThreadsUseModules(VM&);
 
 // Returns when no other thread that can be waited for is evaluating the module or anything that it imports. May throw termination.
-JS_EXPORT_PRIVATE void waitForEvaluationByOtherThreads(VM&, AbstractModuleRecord*);
+JS_EXPORT_PRIVATE void waitForEvaluationByOtherThreads(JSGlobalObject*, AbstractModuleRecord*);
 // After that: whether the module's evaluation has begun on another thread, and may not end before this thread goes on.
 bool isCyclicAcrossThreads(VM&, CyclicModuleRecord*);
 
-// A top-level await can end on one thread while another is still in Evaluate() for an importer.
+// A top-level await can end on one thread while another is still in Evaluate() for the module or an importer.
 bool tryPostponeEndOfAsyncEvaluation(VM&, CyclicModuleRecord*, uint8_t status, JSValue result);
-void resumePostponedEndsOfAsyncEvaluation(VM&);
+void resumePostponedEndsOfAsyncEvaluation(JSGlobalObject*);
+// Steps 8 to 12 of AsyncModuleExecutionFulfilled.
+void executeImportersWithThreads(JSGlobalObject*, CyclicModuleRecord*);
 
 // A promise that follows the given one, but is settled by this thread, which stays alive for it.
 JS_EXPORT_PRIVATE JSPromise* settleOnCurrentThread(JSGlobalObject*, JSPromise*);
@@ -128,6 +143,7 @@ JS_EXPORT_PRIVATE JSPromise* settleOnCurrentThread(JSGlobalObject*, JSPromise*);
 // load without them, and share only the records.
 JS_EXPORT_PRIVATE bool loadsModulesDirectly(VM&);
 void importModuleDirectly(JSGlobalObject*, JSModuleLoader*, JSPromise* result, const Identifier& key, const String& referrer, RefPtr<ScriptFetchParameters>&&, RefPtr<ScriptFetcher>&&, bool deferred, int64_t referrerAsyncOrder);
+void provideFetchDirectly(JSGlobalObject*, JSModuleLoader*, const Identifier& key, ScriptFetchParameters::Type, JSValue moduleData);
 // Loads, links and evaluates. Null without an exception if that cannot be done synchronously.
 JS_EXPORT_PRIVATE AbstractModuleRecord* requireModuleDirectly(JSGlobalObject*, JSModuleLoader*, const Identifier& key);
 

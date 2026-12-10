@@ -65,7 +65,6 @@ void resolveOnCurrentThread(JSGlobalObject* globalObject, JSPromise* promise, JS
 JSThread::JSThread(VM& vm, Structure* structure, uint64_t id)
     : Base(vm, structure)
     , m_id(id)
-    , m_moduleClaim(id ? ModuleClaim::innermost(vm) : nullptr)
 {
 }
 
@@ -83,6 +82,8 @@ JSThread* JSThread::create(VM& vm, Structure* structure, const ArgList& function
     auto* thread = new (NotNull, allocateCell<JSThread>(vm)) JSThread(vm, structure, vm.group()->scheduler().takeThreadID());
     thread->finishCreation(vm);
     thread->m_functionAndArguments.set(vm, thread, values);
+    thread->m_moduleClaim = ModuleClaim::claimForNewThread(vm);
+    thread->m_promiseOfStarter.setMayBeNull(vm, thread, ModuleClaim::promiseForNewThread(vm));
 #if USE(BUN_JSC_ADDITIONS)
     thread->m_asyncContext.set(vm, thread, structure->realm()->asyncContextData()->getInternalField(0));
 #endif
@@ -113,6 +114,7 @@ void JSThread::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     auto* thread = uncheckedDowncast<JSThread>(cell);
     ASSERT_GC_OBJECT_INHERITS(thread, info());
     Base::visitChildren(thread, visitor);
+    visitor.append(thread->m_promiseOfStarter);
     visitor.append(thread->m_functionAndArguments);
     visitor.append(thread->m_asyncContext);
     visitor.append(thread->m_result);
@@ -163,6 +165,7 @@ void JSThread::didFinish(bool wasTerminated)
 {
     m_wasTerminated = wasTerminated || !m_result;
     m_locals.clear();
+    m_promiseOfStarter.clear();
     Locker locker { m_lock };
     m_isFinished.store(true);
     m_joiners.wake();

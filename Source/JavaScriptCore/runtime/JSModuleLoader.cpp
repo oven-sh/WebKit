@@ -358,6 +358,8 @@ JSArray* JSModuleLoader::dependencyKeysIfEvaluated(JSGlobalObject* globalObject,
 void JSModuleLoader::provideFetch(JSGlobalObject* globalObject, const Identifier& key, ScriptFetchParameters::Type type, SourceCode&& sourceCode)
 {
     ModuleLocker moduleLocker;
+    if (threadsEnabled() && loadsModulesDirectly(globalObject->vm())) [[unlikely]]
+        return provideFetchDirectly(globalObject, this, key, type, JSSourceCode::create(globalObject->vm(), WTF::move(sourceCode)));
     ModuleRegistryEntry* entry = ensureRegistered(globalObject, key, type);
     if (entry->status() == ModuleRegistryEntry::Status::New)
         entry->provideFetch(globalObject, WTF::move(sourceCode)); // can throw
@@ -366,6 +368,8 @@ void JSModuleLoader::provideFetch(JSGlobalObject* globalObject, const Identifier
 void JSModuleLoader::provideFetch(JSGlobalObject* globalObject, const Identifier& key, ScriptFetchParameters::Type type, JSValue moduleData)
 {
     ModuleLocker moduleLocker;
+    if (threadsEnabled() && loadsModulesDirectly(globalObject->vm())) [[unlikely]]
+        return provideFetchDirectly(globalObject, this, key, type, moduleData);
     ModuleRegistryEntry* entry = ensureRegistered(globalObject, key, type);
     if (entry->status() == ModuleRegistryEntry::Status::New)
         entry->provideFetch(globalObject, moduleData); // can throw
@@ -1245,12 +1249,13 @@ void JSModuleLoader::innerModuleLoading(JSGlobalObject* globalObject, ModuleGrap
                     bool needsErrorReaction = module->loadedModules().size() == loadedModulesCountBefore;
 #if ENABLE(AOT)
                     // Creating the record of a CommonJS module evaluates it, and its require() may load other requests of this module meanwhile.
-                    if (vm.hasCompiledCode() || threadsEnabled())
+                    if (vm.hasCompiledCode())
                         needsErrorReaction = !module->loadedModules().contains(ModuleMapKey { request.m_specifier.impl(), request.type() });
 #endif
                     ASSERT(vm.hasCompiledCode() || threadsEnabled() || module->loadedModules().size() <= loadedModulesCountBefore + 1);
-                    ASSERT(needsErrorReaction != module->loadedModules().contains(ModuleMapKey { request.m_specifier.impl(), request.type() }));
-                    if (needsErrorReaction)
+                    ASSERT(threadsEnabled() || needsErrorReaction != module->loadedModules().contains(ModuleMapKey { request.m_specifier.impl(), request.type() }));
+                    // With threads it can be another thread that has loaded a request.
+                    if (threadsEnabled() ? promise->status() != JSPromise::Status::Fulfilled : needsErrorReaction)
                         promise->performPromiseThenWithInternalMicrotask(vm, InternalMicrotask::ModuleGraphLoadingError, nullptr, state);
                     // 2.d.iv. If state.[[IsLoading]] is false, return UNUSED.
                     if (!state->isLoading())
@@ -1340,6 +1345,9 @@ void JSModuleLoader::finishLoadingImportedModule(JSGlobalObject* globalObject, c
         if (auto iter = loadedModules.find(ModuleMapKey { moduleRequest.m_specifier.impl(), moduleRequest.type() }); iter != loadedModules.end()) {
             // 1.a.i. Assert: record.[[Module]] and result.[[Value]] are the same Module Record.
 #if USE(BUN_JSC_ADDITIONS)
+            // Another thread has resolved the request too. What remains to be loaded is what the referrer will be linked to.
+            if (threadsEnabled() && !referrer.isRealm() && payload->inherits<ModuleGraphLoadingState>()) [[unlikely]]
+                *resultRecord = iter->value.m_module.get();
             // ModuleRegistryEntry::replaceRecord(): a CommonJS module may have a second record.
             ASSERT(iter->value.m_module.get() == *resultRecord || iter->value.m_module->moduleKey() == (*resultRecord)->moduleKey());
 #else

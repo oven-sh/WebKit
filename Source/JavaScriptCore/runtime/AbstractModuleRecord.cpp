@@ -29,7 +29,6 @@
 #if ENABLE(AOT)
 #include "AOTAsyncResumption.h"
 #include "AOTModuleRecord.h"
-#include "VMGroup.h"
 #endif
 #include "BuiltinNames.h"
 #include "CodeCache.h"
@@ -53,6 +52,7 @@
 #endif
 #include "ObjectConstructor.h"
 #include "SyntheticModuleRecord.h"
+#include "VMGroup.h"
 #include "VMTrapsInlines.h"
 #include "WebAssemblyModuleRecord.h"
 #include <wtf/text/MakeString.h>
@@ -1052,9 +1052,9 @@ auto AbstractModuleRecord::resolveExportImpl(JSGlobalObject* globalObject, const
     Resolution firstLiveRecordViaStarExport = Resolution::notFound();
     // Read once: the loop below visits every module that an `export *` leads to, for every name.
 #if ENABLE(AOT)
-    bool someRecordHasLiveExports = vm.codeCache()->hasModuleRecordWithLiveExports();
+    bool someRecordHasLiveExports = vm.rootVM().codeCache()->hasModuleRecordWithLiveExports();
 #else
-    const bool someRecordHasLiveExports = vm.codeCache()->hasModuleRecordWithLiveExports();
+    const bool someRecordHasLiveExports = vm.rootVM().codeCache()->hasModuleRecordWithLiveExports();
 #endif
 #endif
 
@@ -1195,7 +1195,7 @@ auto AbstractModuleRecord::resolveExportImpl(JSGlobalObject* globalObject, const
                 Vector<AbstractModuleRecord*, 8> starTargets;
                 AOT::ModuleRecord::Statement statement;
                 Resolution resolution = compiled->resolveOwnExport(globalObject, Identifier::fromUid(vm, query.exportName.get()), starTargets, task.reexporter, statement);
-                someRecordHasLiveExports = vm.codeCache()->hasModuleRecordWithLiveExports();
+                someRecordHasLiveExports = vm.rootVM().codeCache()->hasModuleRecordWithLiveExports();
                 RELEASE_ASSERT(!isReexporterDependent || starTargets.isEmpty());
                 RETURN_IF_EXCEPTION(scope, Resolution::error());
                 wasResolvedByRemovedMock |= resolution.isFromRemovedMock;
@@ -1716,6 +1716,7 @@ JSModuleNamespaceObject* AbstractModuleRecord::getModuleNamespace(JSGlobalObject
         constexpr bool ignoreReadOnlyErrors = true;
         symbolTablePutTouchWatchpointSet(m_moduleEnvironment.get(), globalObject, vm.propertyNames->starNamespacePrivateName, moduleNamespaceObject, shouldThrowReadOnlyError, ignoreReadOnlyErrors, putResult);
         RETURN_IF_EXCEPTION(scope, nullptr);
+        publicationFence();
     }
     m_moduleNamespaceObject.set(vm, this, moduleNamespaceObject);
 
@@ -1838,7 +1839,7 @@ void AbstractModuleRecord::evaluateSync(JSGlobalObject* globalObject)
     // 1. If ReadyForSyncExecution(module) is false, throw a TypeError exception.
     ModuleLocker moduleLocker;
     if (threadsEnabled()) [[unlikely]] {
-        waitForEvaluationByOtherThreads(vm, this);
+        waitForEvaluationByOtherThreads(globalObject, this);
         RETURN_IF_EXCEPTION(scope, void());
     }
     bool isReady = readyForSyncExecution();
@@ -2199,8 +2200,8 @@ unsigned AbstractModuleRecord::innerModuleEvaluation(JSGlobalObject* globalObjec
         // 1.b. Return index.
         return index;
     }
-    if (threadsEnabled() && !stack.isEmpty()) [[unlikely]] {
-        waitForEvaluationByOtherThreads(vm, module);
+    if (threadsEnabled() && !stack.isEmpty() && (module->status() != Status::Evaluating || !stack.contains(this))) [[unlikely]] {
+        waitForEvaluationByOtherThreads(globalObject, module);
         RETURN_IF_EXCEPTION(scope, invalid);
     }
     // 2. If module.[[Status]] is either EVALUATING-ASYNC or EVALUATED, then
@@ -2632,7 +2633,7 @@ void AbstractModuleRecord::setHasLiveExports()
 {
     RELEASE_ASSERT(!m_prelinked);
     m_hasLiveExports = true;
-    vm().codeCache()->didCreateModuleRecordWithLiveExports();
+    vm().rootVM().codeCache()->didCreateModuleRecordWithLiveExports();
 }
 
 void AbstractModuleRecord::setLiveExportsSource(VM& vm, JSObject* source)
@@ -2646,7 +2647,7 @@ void AbstractModuleRecord::setIsCompiledOriginal(VM& vm, JSObject* source)
     RELEASE_ASSERT(!m_prelinked && !m_hasLiveExports && source);
     m_isCompiledOriginal = true;
     m_liveExportsSource.set(vm, this, source);
-    vm.codeCache()->didCreateModuleRecordWithLiveExports();
+    vm.rootVM().codeCache()->didCreateModuleRecordWithLiveExports();
 }
 
 JSValue AbstractModuleRecord::getLiveExport(JSGlobalObject* globalObject, PropertyName exportName)
