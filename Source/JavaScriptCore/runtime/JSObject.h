@@ -417,7 +417,8 @@ public:
     // This get function only looks at the property map.
     JSValue getDirect(VM& vm, PropertyName propertyName) const
     {
-        SharedCellLocker threadLocker { this };
+        if (threadsEnabled()) [[unlikely]]
+            return getDirectWithThreads(vm, propertyName, nullptr);
         Structure* structure = this->structure();
 #if ENABLE(AOT)
         if (structure->isCompiledStructure()) [[unlikely]]
@@ -430,7 +431,8 @@ public:
     
     JSValue getDirect(VM& vm, PropertyName propertyName, unsigned& attributes) const
     {
-        SharedCellLocker threadLocker { this };
+        if (threadsEnabled()) [[unlikely]]
+            return getDirectWithThreads(vm, propertyName, &attributes);
         Structure* structure = this->structure();
 #if ENABLE(AOT)
         if (structure->isCompiledStructure()) [[unlikely]]
@@ -820,6 +822,11 @@ protected:
     bool tryConvertArrayStorageToContiguous(VM&);
     bool tryMoveElementsStartForward(VM&, unsigned count);
     bool tryMoveElementsStartBackward(VM&, unsigned count);
+
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL JSValue getDirectWithThreads(VM&, PropertyName, unsigned* attributesOrNull) const;
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL bool getOwnNonIndexPropertySlotWithThreads(VM&, PropertyName, PropertySlot&);
+    template<bool debugLLIntGetById>
+    bool getOwnNonIndexPropertySlotImpl(VM&, Structure*, PropertyName, PropertySlot&, const PrototypeChainDebugData*);
 
     JS_EXPORT_PRIVATE JSC_THREADS_CALL unsigned getArrayLengthWithThreads() const;
     JS_EXPORT_PRIVATE JSC_THREADS_CALL JSValue tryGetIndexQuicklyWithThreads(unsigned, ArrayProfile*) const;
@@ -1243,9 +1250,14 @@ inline JSValue JSObject::getDirectConcurrently(Locker<JSCellLock>&, Structure* e
 template<bool debugLLIntGetById>
 ALWAYS_INLINE bool JSObject::getOwnNonIndexPropertySlot(VM& vm, Structure* structure, PropertyName propertyName, PropertySlot& slot, const PrototypeChainDebugData* debugData)
 {
-    SharedCellLocker threadLocker { this };
     if (threadsEnabled()) [[unlikely]]
-        structure = this->structure();
+        return getOwnNonIndexPropertySlotWithThreads(vm, propertyName, slot);
+    return getOwnNonIndexPropertySlotImpl<debugLLIntGetById>(vm, structure, propertyName, slot, debugData);
+}
+
+template<bool debugLLIntGetById>
+ALWAYS_INLINE bool JSObject::getOwnNonIndexPropertySlotImpl(VM& vm, Structure* structure, PropertyName propertyName, PropertySlot& slot, const PrototypeChainDebugData* debugData)
+{
     unsigned attributes;
     PropertyOffset offset = structure->getForLockedObject(vm, propertyName, attributes);
     if (!isValidOffset(offset)) {

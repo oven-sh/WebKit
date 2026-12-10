@@ -366,6 +366,7 @@ bool PropertyCondition::isStillValid(Concurrency concurrency, Structure* structu
 
 bool PropertyCondition::isWatchableWhenValid(Structure* structure, WatchabilityEffort effort, Concurrency concurrency) const
 {
+    structure->prepareToWatchTransitions();
     if (structure->transitionWatchpointSetHasBeenInvalidated())
         return false;
     

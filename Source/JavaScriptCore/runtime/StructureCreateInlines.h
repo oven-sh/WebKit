@@ -52,8 +52,15 @@ inline void JSObject::setStructure(VM& vm, Structure* structure)
 
 inline void JSObject::didBecomePrototype(VM& vm)
 {
-    CellLocker threadLocker { threadsEnabled() && !structure()->mayBePrototype() ? this : nullptr };
     Structure* oldStructure = structure();
+    // With threads a prototype has a structure of its own. Arrays that are frozen in place share one.
+    bool needsLock = threadsEnabled() && (!oldStructure->mayBePrototype() || oldStructure->hasFrozenElementsInPlace());
+    CellLocker threadLocker { needsLock ? this : nullptr };
+    if (needsLock) [[unlikely]] {
+        if (hasFrozenElementsInPlace())
+            moveFrozenElementsToSparseMap(vm);
+        oldStructure = structure();
+    }
 #if ENABLE(AOT)
     if (oldStructure->isCompiledStructure()) [[unlikely]] {
         AOT::PropertyWalk::didBecomePrototype(vm, this);

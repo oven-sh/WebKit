@@ -39,6 +39,7 @@
 #include "SparseArrayValueMap.h"
 #include "StructureCreateInlines.h"
 #include "StructureInlines.h"
+#include "ThreadRestriction.h"
 #include "TypedArrayType.h"
 #include "VM.h"
 
@@ -1129,7 +1130,7 @@ inline bool JSObject::isExtensible(JSGlobalObject* globalObject)
     if (AOT::PropertyWalk::isCompiledObject(this)) [[unlikely]]
         return methodTable()->isExtensible(this, globalObject);
 #endif
-    if (isStructureExtensible()) [[likely]]
+    if (isStructureExtensible() && !isRestrictedToThread(this)) [[likely]]
         return true;
     return methodTable()->isExtensible(this, globalObject);
 }
