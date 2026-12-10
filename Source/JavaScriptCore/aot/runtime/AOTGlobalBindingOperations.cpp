@@ -25,6 +25,12 @@
 
 namespace JSC { namespace AOT {
 
+static WriteBarrier<Unknown>& globalVariableAt(JSSegmentedVariableObject* scope, const SymbolTableEntry::Fast& entry)
+{
+    SharedCellLocker locker { scope };
+    return scope->variableAt(entry.scopeOffset());
+}
+
 static bool canCachePropertiesOf(JSGlobalObject* globalObject)
 {
     TypeInfo typeInfo = globalObject->structure()->typeInfo();
@@ -63,7 +69,7 @@ static ALWAYS_INLINE void putGlobalName(JSGlobalObject* globalObject, const Iden
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSGlobalLexicalEnvironment* lexical = globalObject->globalLexicalEnvironment();
     if (SymbolTableEntry::Fast entry = lexical->symbolTable()->get(identifier.impl()); !entry.isNull()) {
-        if (!lexical->variableAt(entry.scopeOffset()).get()) {
+        if (!globalVariableAt(lexical, entry).get()) {
             throwException(globalObject, scope, createTDZError(globalObject, identifier));
             return;
         }
@@ -176,7 +182,7 @@ static JSValue getFreeName(Instance* instance, uint32_t key, bool isForTypeOf)
 
     JSGlobalLexicalEnvironment* lexical = globalObject->globalLexicalEnvironment();
     if (SymbolTableEntry::Fast entry = lexical->symbolTable()->get(identifier.impl()); !entry.isNull()) {
-        JSValue value = lexical->variableAt(entry.scopeOffset()).get();
+        JSValue value = globalVariableAt(lexical, entry).get();
         if (!value)
             throwException(globalObject, scope, createTDZError(globalObject, identifier));
         return value;
@@ -309,7 +315,7 @@ static bool structureSaysWherePropertiesAre(const BindingAccess& access)
 
 static int64_t locationOfVariable(JSSegmentedVariableObject* scope, const SymbolTableEntry::Fast& entry)
 {
-    return std::bit_cast<int64_t>(scope->variableAt(entry.scopeOffset()).slot());
+    return std::bit_cast<int64_t>(globalVariableAt(scope, entry).slot());
 }
 
 static int64_t locationOfProperty(JSGlobalObject* globalObject, PropertyOffset offset)
@@ -400,7 +406,7 @@ static ALWAYS_INLINE JSValue getGlobalBinding(Instance* instance, uint32_t numbe
     if (seesScriptBindings) {
         JSGlobalLexicalEnvironment* lexical = globalObject->globalLexicalEnvironment();
         if (SymbolTableEntry::Fast entry = lexical->symbolTable()->get(access.uid()); !entry.isNull()) {
-            JSValue value = lexical->variableAt(entry.scopeOffset()).get();
+            JSValue value = globalVariableAt(lexical, entry).get();
             if (!value)
                 throwException(globalObject, scope, createTDZError(globalObject, identifier));
             else if (entry.isReadOnly() && vm.globalConstRedeclarationShouldThrow() && !vm.allowRedeclaringSymbols() && !access.bindings.filesLocationAlone(number))
