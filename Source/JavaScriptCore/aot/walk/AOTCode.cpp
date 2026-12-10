@@ -775,6 +775,7 @@ ValueID Code::append(BlockID blockID, const Draft& draft, TypeID proven, EffectT
     operation.previous = block.m_last;
     operation.blockIndex = blockID.index();
     operation.traitBits = traits.bits();
+    operation.sharedBit = draft.isShared;
 
     ValueID id = appendRecordToCode(m_operations, operation);
     block.m_last = id;

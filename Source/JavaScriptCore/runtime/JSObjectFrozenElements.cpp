@@ -16,6 +16,9 @@ namespace JSC {
 
 void JSObject::moveFrozenElementsToSparseMap(VM& vm)
 {
+    CellLocker threadLocker { this };
+    if (threadsEnabled() && !hasFrozenElementsInPlace()) [[unlikely]]
+        return;
     RELEASE_ASSERT(hasFrozenElementsInPlace());
     DeferTerminationForAWhile deferScope(vm);
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);

@@ -851,6 +851,19 @@ struct OtherClassBelowMixin {
     Vector<ValueID, 2> names;
 };
 
+class SharedAccessScope;
+
+struct SharingOfWalk {
+    // Where the input operation being walked meets other threads.
+    AbstractHeapSet heaps;
+    SharedAccessScope* scope { nullptr };
+    bool hasThreads { false };
+    bool hasBuiltUnsafeForm { false };
+    uint8_t numberOfEarlierWalks { 0 };
+    // Function and value of the input operations that an earlier walk of the unit built in a form that is not safe.
+    Vector<uint64_t> operationsLeftAsWritten;
+};
+
 class Walker {
     WTF_MAKE_NONCOPYABLE(Walker);
     friend struct KeptBetweenUnits;
@@ -2026,6 +2039,12 @@ public:
     void noteAnswerThatStateGave(Reference answer) { m_answerThatStateGave = answer; }
     bool hasUnprovenSecondCounter();
     void refuseSecondCounters() { m_refusesSecondCounters = true; }
+
+    // AOTWalkSharing.h
+    bool accessesSharedState() const { return !!m_sharing.heaps; }
+    bool accessesShared(AbstractHeap heap) const { return m_sharing.heaps.contains(heap); }
+    bool hasThreads() const { return m_sharing.hasThreads; }
+    SharingOfWalk& sharingOfWalk() { return m_sharing; }
     bool verifiesCode() const { return m_inputs.options.verifiesCode; }
     void noteReadAnsweredByHoleReadAsNaN(ValueID read, Reference answer);
     void noteHoleForCaller(const CallOfCopy&, Reference answer);
@@ -2627,6 +2646,7 @@ private:
     friend class ProofsHoldEverywhere;
     friend class ArgumentsMadeWhereTheyLeave;
     friend class KnownThreading;
+    friend class SharedAccessScope;
 
     static constexpr uint32_t noOpenEdge = UINT32_MAX;
 
@@ -5010,6 +5030,7 @@ private:
     ValueID m_receiverOfCopyThatMakesNewList;
     size_t m_depthOfCopyThatMakesNewList { 0 };
     bool m_opensGuesses { true };
+    SharingOfWalk m_sharing;
     bool m_closedArmKeepsSites { false };
     bool m_closedArmIsBoundsExit { false };
     AssignedMemberChoice m_assignedMemberChoice { AssignedMemberChoice::WhenUnconditional };
