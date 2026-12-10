@@ -4,7 +4,7 @@
 # OPTIONS: mechanisms=all
 # RUN: run-in-shell --aotCountsPath=/dev/null const counted = () => { const lines = aotRuntimeCounters().split("\n"), kept = []; for (let i = 0; i < lines.length; i++) { const line = lines[i]; if (!line.startsWith("0") && line.includes("FieldsEvicted")) kept[kept.length] = line.split("\t").join(" "); } return kept.join(", "); }; globalThis.register = (make, read, between, inLoop, belowCalls, copyLabel, storeAgain) => { const h = make(); h.label = 5; print(aotPlaceOfProperty(h, "label"), aotMarksOfObject(h), read(h)); h.label = "back"; print(aotPlaceOfProperty(h, "label"), aotMarksOfObject(h), read(h)); h.count = 1.5; print(aotPlaceOfProperty(h, "count"), read(h)); h.count = 2147483648; print(aotPlaceOfProperty(h, "count"), read(h)); h.count = -4; print(aotPlaceOfProperty(h, "count"), read(h)); h.point = null; print(aotPlaceOfProperty(h, "point")); print(counted()); };
 # CHECK: beside its slot extraProperties fieldOutsideSlot NaN
-# CHECK-NEXT: slot extraProperties fieldOutsideSlot 7
+# CHECK-NEXT: slot extraProperties 7
 # CHECK-NEXT: slot 8.5
 # CHECK-NEXT: slot 6442450948
 # CHECK-NEXT: slot -8

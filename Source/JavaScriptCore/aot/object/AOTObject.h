@@ -210,6 +210,7 @@ public:
     bool tryRepeatAccessorDefinition(VM&, JSGlobalObject*, const FieldData*, PropertyName, const PropertyDescriptor&);
     bool tryRepeatAccessorDefinition(VM&, JSGlobalObject*, const FieldData*, PropertyName, JSObject* getterOrNull, JSObject* setterOrNull, unsigned attributes);
     bool tryMoveFieldBackToSlot(VM&, const FieldData&);
+    void didMoveEveryFieldBackToSlot();
     void deleteField(VM&, const FieldData&);
     bool hasEveryFieldOfBirth() const;
     bool lacksFieldOfBirth() const;
