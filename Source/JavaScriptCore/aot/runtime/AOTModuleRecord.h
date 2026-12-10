@@ -199,7 +199,8 @@ public:
 
 private:
     ModuleRecord(Instance&, Structure*, JSModuleLoader*, const Identifier& moduleKey, ModuleID);
-    Modules& modules() const;
+    // Locked until the end of the expression.
+    Modules& modules(const EngineLocker& = EngineLocker(EngineLock::Modules)) const;
     void appendDynamicStarTargets(StarExportTargets&);
     void appendDynamicStarTargets(const Identifier& exportName, StarExportTargets&);
     bool appendStarsThatMayProvide(const Identifier& exportName, unsigned index, StarExportTargets&);

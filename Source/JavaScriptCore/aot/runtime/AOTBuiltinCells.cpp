@@ -337,7 +337,7 @@ void BuiltinCells::loadModuleOf(BuiltinID id)
     RuntimeModuleID module = findModuleWithNamespace(table, root);
     if (!module)
         return;
-    if (JSObject* exports = requireModule(*m_state.modules, table, module))
+    if (JSObject* exports = requireModule(modulesOf(m_instance), table, module))
         didLock(root, exports);
 }
 
