@@ -2220,6 +2220,7 @@ static JSC_DECLARE_HOST_FUNCTION(functionTerminateThreads);
 static JSC_DECLARE_HOST_FUNCTION(functionNumberOfThreadVMs);
 static JSC_DECLARE_HOST_FUNCTION(functionWithOtherThreadsStopped);
 static JSC_DECLARE_HOST_FUNCTION(functionWaitWithoutStopping);
+static JSC_DECLARE_HOST_FUNCTION(functionIsMarking);
 static JSC_DECLARE_HOST_FUNCTION(functionEdenGC);
 static JSC_DECLARE_HOST_FUNCTION(functionGCSweepAsynchronously);
 static JSC_DECLARE_HOST_FUNCTION(functionDumpSubspaceHashes);
@@ -2991,6 +2992,13 @@ JSC_DEFINE_HOST_FUNCTION(functionNumberOfThreadVMs, (JSGlobalObject* globalObjec
     DollarVMAssertScope assertScope;
     VMGroup* group = globalObject->vm().group();
     return JSValue::encode(jsNumber(group ? group->vms().size() - 1 : 0));
+}
+
+// Usage: $vm.isMarking()
+JSC_DEFINE_HOST_FUNCTION(functionIsMarking, (JSGlobalObject* globalObject, CallFrame*))
+{
+    DollarVMAssertScope assertScope;
+    return JSValue::encode(jsBoolean(globalObject->vm().heap.objectSpace().isMarking()));
 }
 
 // Usage: $vm.withOtherThreadsStopped(function)
@@ -6394,6 +6402,7 @@ void JSDollarVM::finishCreation(VM& vm)
     addFunction(vm, allowIfNotFuzz, "numberOfThreadVMs"_s, functionNumberOfThreadVMs, 0);
     addFunction(vm, allowIfNotFuzz, "withOtherThreadsStopped"_s, functionWithOtherThreadsStopped, 1);
     addFunction(vm, allowIfNotFuzz, "waitWithoutStopping"_s, functionWaitWithoutStopping, 1);
+    addFunction(vm, allowIfNotFuzz, "isMarking"_s, functionIsMarking, 0);
     addFunction(vm, allowIfNotFuzz, "breakpoint"_s, functionBreakpoint, 0);
     addFunction(vm, allowIfNotFuzz, "exit"_s, functionExit, 0);
     addFunction(vm, allowIfNotFuzz, "failAssertionOnAnotherThread"_s, functionFailAssertionOnAnotherThread, 0);
