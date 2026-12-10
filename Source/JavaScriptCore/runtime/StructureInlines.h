@@ -248,6 +248,9 @@ inline unsigned Structure::dictionaryPropertyCount() const
 
 ALWAYS_INLINE void Structure::didAddProperty(VM& vm, PropertyName propertyName, unsigned attributes)
 {
+    // Other threads can see the property before the caller has set these flags.
+    if (attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue && threadsEnabled()) [[unlikely]]
+        setHasAnyKindOfGetterSetterPropertiesWithProtoCheck(propertyName == vm.propertyNames->underscoreProto);
     if (attributes & PropertyAttribute::DontEnum || propertyName.isSymbol())
         setIsQuickPropertyAccessAllowedForEnumeration(false);
     if (attributes & PropertyAttribute::ReadOnly)
@@ -374,6 +377,8 @@ inline PropertyOffset Structure::attributeChange(VM& vm, PropertyName propertyNa
     if (offset == invalidOffset)
         return offset;
 
+    if (attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue && threadsEnabled()) [[unlikely]]
+        setHasAnyKindOfGetterSetterPropertiesWithProtoCheck(propertyName == vm.propertyNames->underscoreProto);
     if (attributes & PropertyAttribute::DontEnum) {
         setHasNonEnumerableProperties(true);
         setIsQuickPropertyAccessAllowedForEnumeration(false);
