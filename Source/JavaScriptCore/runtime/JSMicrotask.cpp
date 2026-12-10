@@ -101,11 +101,10 @@ template<typename... Args> requires (std::is_convertible_v<Args, JSValue> && ...
 static NEVER_INLINE JSValue callMicrotaskGeneric(JSGlobalObject*, JSValue functionObject, JSValue thisValue, JSCell* context, ASCIILiteral message, MicrotaskCallCache*, Args...);
 
 template<typename... Args> requires (std::is_convertible_v<Args, JSValue> && ...)
-static ALWAYS_INLINE JSValue callMicrotask(JSGlobalObject* globalObject, JSValue functionObject, JSValue thisValue, JSCell* context, ASCIILiteral message, MicrotaskCallCache* microtaskCallCache, Args... args)
+static ALWAYS_INLINE JSValue callMicrotask(JSGlobalObject* globalObject, VM& vm, JSValue functionObject, JSValue thisValue, JSCell* context, ASCIILiteral message, MicrotaskCallCache* microtaskCallCache, Args... args)
 {
     NO_TAIL_CALLS();
 
-    VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     static_assert(sizeof...(args) <= MicrotaskCall::maxCallArguments);
 
@@ -346,7 +345,7 @@ static void promiseResolveThenableJob(JSGlobalObject* globalObject, JSValue prom
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
 
     {
-        callMicrotask(globalObject, then, promise, dynamicCastToCell(then), "|then| is not a function"_s, microtaskCallCache, resolve, reject);
+        callMicrotask(globalObject, vm, then, promise, dynamicCastToCell(then), "|then| is not a function"_s, microtaskCallCache, resolve, reject);
         if (!scope.exception()) [[likely]]
             return;
     }
@@ -458,7 +457,7 @@ void asyncFromSyncIteratorContinueOrDone(JSGlobalObject* globalObject, VM& vm, J
             auto catchScope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
             JSValue returnMethod = syncIterator->get(globalObject, vm.propertyNames->returnKeyword);
             if (!catchScope.exception() && returnMethod.isCallable())
-                callMicrotask(globalObject, returnMethod, syncIterator, dynamicCastToCell(returnMethod), "return is not a function"_s, microtaskCallCache);
+                callMicrotask(globalObject, vm, returnMethod, syncIterator, dynamicCastToCell(returnMethod), "return is not a function"_s, microtaskCallCache);
             if (!catchScope.clearExceptionExceptTermination()) [[unlikely]] {
                 scope.release();
                 return;
@@ -632,16 +631,14 @@ static void runPromiseAnyResolveJob(JSGlobalObject*, VM& vm, InternalMicrotask, 
     }
 }
 
-static void asyncGeneratorBodyCall(JSGlobalObject*, JSAsyncGenerator*, JSValue resumeValue, int32_t resumeMode, MicrotaskCallCache*);
-static void asyncGeneratorCompleteStep(JSGlobalObject*, JSAsyncGenerator*, JSValue, bool isThrow, bool done);
-static void asyncGeneratorDrainQueue(JSGlobalObject*, JSAsyncGenerator*);
-static void asyncGeneratorDispatchSuspend(JSGlobalObject*, JSAsyncGenerator*, JSValue value, MicrotaskCallCache*);
+static void asyncGeneratorBodyCall(JSGlobalObject*, VM&, JSAsyncGenerator*, JSValue resumeValue, int32_t resumeMode, MicrotaskCallCache*);
+static void asyncGeneratorCompleteStep(JSGlobalObject*, VM&, JSAsyncGenerator*, JSValue, bool isThrow, bool done);
+static void asyncGeneratorDrainQueue(JSGlobalObject*, VM&, JSAsyncGenerator*);
+static void asyncGeneratorDispatchSuspend(JSGlobalObject*, VM&, JSAsyncGenerator*, JSValue value, MicrotaskCallCache*);
 
 // https://tc39.es/ecma262/#sec-asyncgeneratorcompletestep
-static void asyncGeneratorCompleteStep(JSGlobalObject* globalObject, JSAsyncGenerator* generator, JSValue value, bool isThrow, bool done)
+static void asyncGeneratorCompleteStep(JSGlobalObject* globalObject, VM& vm, JSAsyncGenerator* generator, JSValue value, bool isThrow, bool done)
 {
-    VM& vm = globalObject->vm();
-
     // 1-4. Remove the first request from the queue.
     auto* target = generator->dequeue(vm);
     ASSERT(target);
@@ -683,9 +680,8 @@ void asyncGeneratorAwaitReturn(JSGlobalObject* globalObject, JSAsyncGenerator* g
 }
 
 // https://tc39.es/ecma262/#sec-asyncgeneratordrainqueue
-static void asyncGeneratorDrainQueue(JSGlobalObject* globalObject, JSAsyncGenerator* generator)
+static void asyncGeneratorDrainQueue(JSGlobalObject* globalObject, VM& vm, JSAsyncGenerator* generator)
 {
-    VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     ASSERT(generator->state() == static_cast<int32_t>(JSAsyncGenerator::AsyncGeneratorState::DrainingQueue));
@@ -704,7 +700,7 @@ static void asyncGeneratorDrainQueue(JSGlobalObject* globalObject, JSAsyncGenera
 
         // 5d. throw -> reject; normal -> resolve { undefined, true }.
         bool isThrow = resumeMode == static_cast<int32_t>(JSGenerator::ResumeMode::ThrowMode);
-        asyncGeneratorCompleteStep(globalObject, generator, isThrow ? generator->resumeValue() : jsUndefined(), isThrow, /* done */ true);
+        asyncGeneratorCompleteStep(globalObject, vm, generator, isThrow ? generator->resumeValue() : jsUndefined(), isThrow, /* done */ true);
         RETURN_IF_EXCEPTION(scope, void());
     }
 }
@@ -716,9 +712,8 @@ void reportErrorOfMicrotask(JSGlobalObject* globalObject, JSValue exceptionOrVal
 }
 
 // https://tc39.es/ecma262/#sec-asyncgeneratorresume (then AsyncGeneratorStart's completion handling).
-static void asyncGeneratorBodyCall(JSGlobalObject* globalObject, JSAsyncGenerator* generator, JSValue resumeValue, int32_t resumeMode, MicrotaskCallCache* microtaskCallCache)
+static void asyncGeneratorBodyCall(JSGlobalObject* globalObject, VM& vm, JSAsyncGenerator* generator, JSValue resumeValue, int32_t resumeMode, MicrotaskCallCache* microtaskCallCache)
 {
-    VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     int32_t state = generator->state();
@@ -739,7 +734,7 @@ static void asyncGeneratorBodyCall(JSGlobalObject* globalObject, JSAsyncGenerato
     bool isTerminated = false;
     {
         auto catchScope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
-        value = callMicrotask(globalObject, generatorFunction, generatorThis, generator, "handler is not a function"_s, microtaskCallCache,
+        value = callMicrotask(globalObject, vm, generatorFunction, generatorThis, generator, "handler is not a function"_s, microtaskCallCache,
             generator, jsNumber(state >> JSAsyncGenerator::reasonShift), resumeValue, jsNumber(resumeMode), generatorFrame);
         if (catchScope.exception()) [[unlikely]] {
             error = catchScope.exception()->value();
@@ -772,7 +767,7 @@ void finishAsyncGeneratorBodyCall(JSGlobalObject* globalObject, JSAsyncGenerator
     // The body suspended at an `await` or a `yield`/`yield*`.
     if (state > 0) {
         scope.release();
-        asyncGeneratorDispatchSuspend(globalObject, generator, value, microtaskCallCache);
+        asyncGeneratorDispatchSuspend(globalObject, vm, generator, value, microtaskCallCache);
         return;
     }
 
@@ -783,16 +778,15 @@ void finishAsyncGeneratorBodyCall(JSGlobalObject* globalObject, JSAsyncGenerator
     // 4.h. If result is a normal completion, set result to NormalCompletion(undefined).
     // 4.i. If result is a return completion, set result to NormalCompletion(result.[[Value]]).
     // 4.j. Perform AsyncGeneratorCompleteStep(acGen, result, true).
-    asyncGeneratorCompleteStep(globalObject, generator, error ? error : value, /* isThrow */ !!error, /* done */ true);
+    asyncGeneratorCompleteStep(globalObject, vm, generator, error ? error : value, /* isThrow */ !!error, /* done */ true);
     RETURN_IF_EXCEPTION(scope, void());
     // 4.k. Perform AsyncGeneratorDrainQueue(acGen).
-    RELEASE_AND_RETURN(scope, asyncGeneratorDrainQueue(globalObject, generator));
+    RELEASE_AND_RETURN(scope, asyncGeneratorDrainQueue(globalObject, vm, generator));
 }
 
 // https://tc39.es/ecma262/#sec-asyncgeneratorunwrapyieldresumption
-static void asyncGeneratorUnwrapYieldResumption(JSGlobalObject* globalObject, JSAsyncGenerator* generator, JSValue resumeValue, int32_t resumeMode, MicrotaskCallCache* microtaskCallCache)
+static void asyncGeneratorUnwrapYieldResumption(JSGlobalObject* globalObject, VM& vm, JSAsyncGenerator* generator, JSValue resumeValue, int32_t resumeMode, MicrotaskCallCache* microtaskCallCache)
 {
-    VM& vm = globalObject->vm();
     int32_t state = generator->state();
     // A suspended-start (Init, state 0) generator may be resumed here -- e.g. the for-await driver
     // starting a fresh producer -- which is always a Normal-mode resume handled by asyncGeneratorBodyCall
@@ -800,7 +794,7 @@ static void asyncGeneratorUnwrapYieldResumption(JSGlobalObject* globalObject, JS
     ASSERT(state > 0 || (state == static_cast<int32_t>(JSAsyncGenerator::AsyncGeneratorState::Init) && resumeMode != static_cast<int32_t>(JSGenerator::ResumeMode::ReturnMode)));
     // 1. If resumptionValue is not a return completion, return ? resumptionValue.
     if (resumeMode != static_cast<int32_t>(JSGenerator::ResumeMode::ReturnMode)) {
-        asyncGeneratorBodyCall(globalObject, generator, resumeValue, resumeMode, microtaskCallCache);
+        asyncGeneratorBodyCall(globalObject, vm, generator, resumeValue, resumeMode, microtaskCallCache);
         return;
     }
 
@@ -817,7 +811,7 @@ void asyncGeneratorResume(JSGlobalObject* globalObject, JSAsyncGenerator* genera
 {
     // 1. Assert: gen.[[AsyncGeneratorState]] is either suspended-start or suspended-yield.
     ASSERT(generator->state() == static_cast<int32_t>(JSAsyncGenerator::AsyncGeneratorState::Init) || JSAsyncGenerator::isSuspendedYieldState(generator->state()));
-    asyncGeneratorUnwrapYieldResumption(globalObject, generator, generator->resumeValue(), generator->resumeMode(), microtaskCallCache);
+    asyncGeneratorUnwrapYieldResumption(globalObject, globalObject->vm(), generator, generator->resumeValue(), generator->resumeMode(), microtaskCallCache);
 }
 
 static JSValue resumeValueOrUndefined(JSValue resumeValue)
@@ -867,9 +861,8 @@ JSValue asyncIteratorNextWithDriver(JSGlobalObject* globalObject, JSObject* iter
 }
 
 // https://tc39.es/ecma262/#sec-asyncgeneratoryield
-static void asyncGeneratorYield(JSGlobalObject* globalObject, JSAsyncGenerator* generator, JSValue value, MicrotaskCallCache* microtaskCallCache)
+static void asyncGeneratorYield(JSGlobalObject* globalObject, VM& vm, JSAsyncGenerator* generator, JSValue value, MicrotaskCallCache* microtaskCallCache)
 {
-    VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     // Stay executing across CompleteStep so reentrant requests only enqueue.
@@ -877,7 +870,7 @@ static void asyncGeneratorYield(JSGlobalObject* globalObject, JSAsyncGenerator* 
     generator->setState((state & ~JSAsyncGenerator::reasonMask) | static_cast<int32_t>(JSAsyncGenerator::AsyncGeneratorSuspendReason::Await));
 
     // 9. Perform AsyncGeneratorCompleteStep(gen, completion, false, previousRealm).
-    asyncGeneratorCompleteStep(globalObject, generator, value, /* isThrow */ false, /* done */ false);
+    asyncGeneratorCompleteStep(globalObject, vm, generator, value, /* isThrow */ false, /* done */ false);
     RETURN_IF_EXCEPTION(scope, void());
 
     // 10. Let queue be gen.[[AsyncGeneratorQueue]].
@@ -890,7 +883,7 @@ static void asyncGeneratorYield(JSGlobalObject* globalObject, JSAsyncGenerator* 
         // 11.c. Let resumptionValue be Completion(toYield.[[Completion]]).
         // 11.d. Return ? AsyncGeneratorUnwrapYieldResumption(resumptionValue).
         scope.release();
-        asyncGeneratorUnwrapYieldResumption(globalObject, generator, generator->resumeValue(), generator->resumeMode(), microtaskCallCache);
+        asyncGeneratorUnwrapYieldResumption(globalObject, vm, generator, generator->resumeValue(), generator->resumeMode(), microtaskCallCache);
     }
 }
 
@@ -911,10 +904,10 @@ static void runAsyncGeneratorYieldAwaited(JSGlobalObject* jobGlobalObject, VM& v
         return;
     case JSPromise::Status::Rejected:
         // `? Await(value)` threw -> resume the body with a throw at the yield.
-        asyncGeneratorBodyCall(globalObject, generator, result, static_cast<int32_t>(JSGenerator::ResumeMode::ThrowMode), microtaskCallCache);
+        asyncGeneratorBodyCall(globalObject, vm, generator, result, static_cast<int32_t>(JSGenerator::ResumeMode::ThrowMode), microtaskCallCache);
         return;
     case JSPromise::Status::Fulfilled:
-        asyncGeneratorYield(globalObject, generator, result, microtaskCallCache);
+        asyncGeneratorYield(globalObject, vm, generator, result, microtaskCallCache);
         return;
     }
 }
@@ -923,10 +916,8 @@ static void runAsyncGeneratorYieldAwaited(JSGlobalObject* jobGlobalObject, VM& v
 //   Await        `await x`   -> resume the body once x settles (AsyncGeneratorBodyCallNormal).
 //   Yield        `yield x`   -> AsyncGeneratorYield(? Await(value)): Await first (AsyncGeneratorYieldAwaited).
 //   YieldNoAwait `yield* x`  -> AsyncGeneratorYield(value): deliver directly.
-static void asyncGeneratorDispatchSuspend(JSGlobalObject* globalObject, JSAsyncGenerator* generator, JSValue value, MicrotaskCallCache* microtaskCallCache)
+static void asyncGeneratorDispatchSuspend(JSGlobalObject* globalObject, VM& vm, JSAsyncGenerator* generator, JSValue value, MicrotaskCallCache* microtaskCallCache)
 {
-    VM& vm = globalObject->vm();
-
     if (value == vm.fastAsyncGeneratorSentinel())
         return;
 
@@ -939,7 +930,7 @@ static void asyncGeneratorDispatchSuspend(JSGlobalObject* globalObject, JSAsyncG
     case JSAsyncGenerator::AsyncGeneratorSuspendReason::Yield: {
 #if ENABLE(AOT)
         if (JSValue awaited = vm.hasCompiledCode() ? AOT::tryAwaitInCurrentStep(globalObject, generator->resumePromise(), value) : JSValue()) {
-            asyncGeneratorYield(globalObject, generator, awaited, microtaskCallCache);
+            asyncGeneratorYield(globalObject, vm, generator, awaited, microtaskCallCache);
             return;
         }
 #endif
@@ -948,7 +939,7 @@ static void asyncGeneratorDispatchSuspend(JSGlobalObject* globalObject, JSAsyncG
         return;
     }
     case JSAsyncGenerator::AsyncGeneratorSuspendReason::YieldNoAwait: {
-        asyncGeneratorYield(globalObject, generator, value, microtaskCallCache);
+        asyncGeneratorYield(globalObject, vm, generator, value, microtaskCallCache);
         return;
     }
     }
@@ -977,10 +968,10 @@ static void runAsyncGeneratorBodyCallNormal(JSGlobalObject* jobGlobalObject, VM&
         RELEASE_ASSERT_NOT_REACHED();
         break;
     case JSPromise::Status::Rejected:
-        asyncGeneratorBodyCall(globalObject, generator, result, static_cast<int32_t>(JSGenerator::ResumeMode::ThrowMode), microtaskCallCache);
+        asyncGeneratorBodyCall(globalObject, vm, generator, result, static_cast<int32_t>(JSGenerator::ResumeMode::ThrowMode), microtaskCallCache);
         return;
     case JSPromise::Status::Fulfilled:
-        asyncGeneratorBodyCall(globalObject, generator, result, static_cast<int32_t>(JSGenerator::ResumeMode::NormalMode), microtaskCallCache);
+        asyncGeneratorBodyCall(globalObject, vm, generator, result, static_cast<int32_t>(JSGenerator::ResumeMode::NormalMode), microtaskCallCache);
         return;
     }
 }
@@ -1008,10 +999,10 @@ static void runAsyncGeneratorBodyCallReturn(JSGlobalObject* jobGlobalObject, VM&
         RELEASE_ASSERT_NOT_REACHED();
         break;
     case JSPromise::Status::Rejected:
-        asyncGeneratorBodyCall(globalObject, generator, result, static_cast<int32_t>(JSGenerator::ResumeMode::ThrowMode), microtaskCallCache);
+        asyncGeneratorBodyCall(globalObject, vm, generator, result, static_cast<int32_t>(JSGenerator::ResumeMode::ThrowMode), microtaskCallCache);
         return;
     case JSPromise::Status::Fulfilled:
-        asyncGeneratorBodyCall(globalObject, generator, result, static_cast<int32_t>(JSGenerator::ResumeMode::ReturnMode), microtaskCallCache);
+        asyncGeneratorBodyCall(globalObject, vm, generator, result, static_cast<int32_t>(JSGenerator::ResumeMode::ReturnMode), microtaskCallCache);
         return;
     }
 }
@@ -1037,16 +1028,16 @@ static void runAsyncGeneratorAwaitReturn(JSGlobalObject* jobGlobalObject, VM&, I
         RELEASE_ASSERT_NOT_REACHED();
         return;
     case JSPromise::Status::Fulfilled:
-        asyncGeneratorCompleteStep(globalObject, generator, result, /* isThrow */ false, /* done */ true);
+        asyncGeneratorCompleteStep(globalObject, vm, generator, result, /* isThrow */ false, /* done */ true);
         RETURN_IF_EXCEPTION(scope, void());
         break;
     case JSPromise::Status::Rejected:
-        asyncGeneratorCompleteStep(globalObject, generator, result, /* isThrow */ true, /* done */ true);
+        asyncGeneratorCompleteStep(globalObject, vm, generator, result, /* isThrow */ true, /* done */ true);
         RETURN_IF_EXCEPTION(scope, void());
         break;
     }
 
-    RELEASE_AND_RETURN(scope, asyncGeneratorDrainQueue(globalObject, generator));
+    RELEASE_AND_RETURN(scope, asyncGeneratorDrainQueue(globalObject, vm, generator));
 }
 
 static void promiseFinallyAwaitJob(JSGlobalObject* globalObject, VM& vm, JSValue settledValue, JSSlimPromiseReaction* context, JSPromise::Status status)
@@ -1086,7 +1077,7 @@ static void runPromiseFinallyReactionJob(JSGlobalObject* jobGlobalObject, VM& vm
     JSValue error;
     {
         auto catchScope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
-        result = callMicrotask(globalObject, onFinally, jsUndefined(), dynamicCastToCell(onFinally), "onFinally is not a function"_s, microtaskCallCache);
+        result = callMicrotask(globalObject, vm, onFinally, jsUndefined(), dynamicCastToCell(onFinally), "onFinally is not a function"_s, microtaskCallCache);
         if (catchScope.exception()) {
             error = catchScope.exception()->value();
             if (!catchScope.clearExceptionExceptTermination()) [[unlikely]] {
@@ -2135,7 +2126,7 @@ static void asyncFunctionGeneratorBodyCall(JSGlobalObject* generatorGlobalObject
     JSValue error;
     {
         auto catchScope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
-        value = callMicrotask(generatorGlobalObject, next, thisValue, generator, "handler is not a function"_s, microtaskCallCache,
+        value = callMicrotask(generatorGlobalObject, vm, next, thisValue, generator, "handler is not a function"_s, microtaskCallCache,
             generator, jsNumber(state), resolution, jsNumber(static_cast<int32_t>(resumeMode)), frame);
         if (catchScope.exception()) {
             error = catchScope.exception()->value();
@@ -2218,7 +2209,7 @@ static void runAsyncGeneratorDriverResume(JSGlobalObject* globalObject, VM& vm, 
     if (auto* generator = dynamicDowncast<JSAsyncGenerator>(context)) {
         if (generator->state() <= 0) [[unlikely]]
             return;
-        asyncGeneratorBodyCall(generator->realm(), generator, resolution, static_cast<int32_t>(resumeMode), microtaskCallCache);
+        asyncGeneratorBodyCall(generator->realm(), vm, generator, resolution, static_cast<int32_t>(resumeMode), microtaskCallCache);
         return;
     }
 
@@ -2406,11 +2397,11 @@ static void runPromiseReactionJob(JSGlobalObject* globalObject, VM& vm, Internal
         // When userContext is defined (not empty, undefined, or null), pass 2 arguments and use userContext as the cell context
         // When userContext is empty/undefined/null, pass 1 argument only
         if (userContext.isEmpty() || userContext.isUndefinedOrNull())
-            result = callMicrotask(globalObject, handler, jsUndefined(), dynamicCastToCell(handler), "handler is not a function"_s, microtaskCallCache, argument2);
+            result = callMicrotask(globalObject, vm, handler, jsUndefined(), dynamicCastToCell(handler), "handler is not a function"_s, microtaskCallCache, argument2);
         else
-            result = callMicrotask(globalObject, handler, jsUndefined(), dynamicCastToCell(userContext), "handler is not a function"_s, microtaskCallCache, argument2, userContext);
+            result = callMicrotask(globalObject, vm, handler, jsUndefined(), dynamicCastToCell(userContext), "handler is not a function"_s, microtaskCallCache, argument2, userContext);
 #else
-        result = callMicrotask(globalObject, handler, jsUndefined(), dynamicCastToCell(handler), "handler is not a function"_s, microtaskCallCache, argument2);
+        result = callMicrotask(globalObject, vm, handler, jsUndefined(), dynamicCastToCell(handler), "handler is not a function"_s, microtaskCallCache, argument2);
 #endif
         if (catchScope.exception()) {
             if (promiseOrCapability.isUndefinedOrNull()) {
@@ -2479,10 +2470,10 @@ static void runPromiseReactionJob(JSGlobalObject* globalObject, VM& vm, Internal
     call(globalObject, resolve, jsUndefined(), ArgList { arguments.data(), arguments.size() }, "resolve is not a function"_s);
 }
 
-static void runInvokeFunctionJob(JSGlobalObject* globalObject, VM&, InternalMicrotask, uint8_t, JSValue argument0, JSValue, JSValue, JSValue, MicrotaskCallCache* microtaskCallCache)
+static void runInvokeFunctionJob(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t, JSValue argument0, JSValue, JSValue, JSValue, MicrotaskCallCache* microtaskCallCache)
 {
     JSValue handler = argument0;
-    callMicrotask(globalObject, handler, jsUndefined(), nullptr, "handler is not a function"_s, microtaskCallCache);
+    callMicrotask(globalObject, vm, handler, jsUndefined(), nullptr, "handler is not a function"_s, microtaskCallCache);
 }
 
 static void runAsyncFunctionResume(JSGlobalObject* globalObject, VM& vm, InternalMicrotask, uint8_t payload, JSValue, JSValue argument1, JSValue argument2, JSValue argument3, MicrotaskCallCache* microtaskCallCache)
@@ -2636,11 +2627,11 @@ static void runBunPerformMicrotaskJob(JSGlobalObject* globalObject, VM& vm, Inte
         // Call job with extra arguments using optimized callMicrotask path
         auto* jobCell = dynamicCastToCell(job);
         if (!argument3.isEmpty())
-            callMicrotask(globalObject, job, jsUndefined(), jobCell, "performMicrotask is not a function"_s, microtaskCallCache, argument2, argument3);
+            callMicrotask(globalObject, vm, job, jsUndefined(), jobCell, "performMicrotask is not a function"_s, microtaskCallCache, argument2, argument3);
         else if (!argument2.isEmpty())
-            callMicrotask(globalObject, job, jsUndefined(), jobCell, "performMicrotask is not a function"_s, microtaskCallCache, argument2);
+            callMicrotask(globalObject, vm, job, jsUndefined(), jobCell, "performMicrotask is not a function"_s, microtaskCallCache, argument2);
         else
-            callMicrotask(globalObject, job, jsUndefined(), jobCell, "performMicrotask is not a function"_s, microtaskCallCache);
+            callMicrotask(globalObject, vm, job, jsUndefined(), jobCell, "performMicrotask is not a function"_s, microtaskCallCache);
 
         // Restore async context before error reporting
         asyncContextScope.restoreEarly();
