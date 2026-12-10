@@ -3110,6 +3110,7 @@ bool Modules::setActiveMock(ModuleID fileOrModule, JSObject* mock, JSValue requi
     m_originalsDueUnderMock.clear(fileOrModule.index());
     if (!mock && !stoodInPlace)
         return false;
+    bool wasGivenToLinkedImporters = !mock && m_filesWhoseMockLinkedImportersRead.clear(fileOrModule.index());
     if (!mock) {
         discardModuleObjectOfMock(fileOrModule);
         RETURN_IF_EXCEPTION(scope, false);
@@ -3174,6 +3175,8 @@ bool Modules::setActiveMock(ModuleID fileOrModule, JSObject* mock, JSValue requi
                 loaded.exportsFromOwnFactory.set(*this, commonJSExports(fileOrModule));
             markEvaluated(fileOrModule);
             setCommonJSExports(fileOrModule, requireReturnValue);
+            giveMockToLinkedImporters(fileOrModule, requireReturnValue);
+            RETURN_IF_EXCEPTION(scope, false);
         } else
             loaded.requiredValue.set(*this, requireReturnValue);
         if (!isFile && loaded.preloadMock.get() == mock && m_loadedInPreload.get(fileOrModule.index())) {
@@ -3247,6 +3250,8 @@ bool Modules::setActiveMock(ModuleID fileOrModule, JSObject* mock, JSValue requi
         loaded.requiredValue.set(*this, JSValue());
     loaded.moduleObjectFromRequire.set(*this, nullptr);
     loaded.exportsGivenToObjectMadeByRequire.set(*this, JSValue());
+    if (wasGivenToLinkedImporters)
+        releaseImportersOf(module, ReleasedImporters::All);
     return true;
 }
 

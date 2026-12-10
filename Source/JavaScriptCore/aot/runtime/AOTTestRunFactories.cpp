@@ -686,6 +686,7 @@ bool Modules::evaluateLinkedModuleBeforeMock(ModuleID module, bool keepsOriginal
     }
     if (data(module).kind == ModuleKind::CommonJs && !data(module).isOfLibrary() && isUnevaluated(module) && !isMocked(module) && !m_modulesWithPendingMock.get(module.index())) {
         ModuleID exporting = moduleWithExportsOf(module);
+        m_filesMockedWhileBeingLoaded.set(module.index(), exporting != module && isUnevaluated(exporting) && isInLoadThatRunsCommonJSModule(exporting));
         if (exporting != module && isUnevaluated(exporting) && isRequestedBesideCommonJSModule(module)) {
             evaluateSynchronously(exporting, SynchronousEvaluationReason::Require);
             // The load throws it.
@@ -2501,6 +2502,37 @@ bool Modules::isRequestedBesideCommonJSModule(ModuleID module)
             return true;
     }
     return false;
+}
+
+bool Modules::isInLoadThatRunsCommonJSModule(ModuleID module)
+{
+    for (EagerLoad* load = m_innermostEagerLoad; load; load = load->outer) {
+        if (isUnevaluatedESModule(load->root) && evaluatingModuleOrFacade(*load) && staticImportClosure(load->root, MockTraversal::Stop).get(module.index()))
+            return true;
+    }
+    return false;
+}
+
+// Importers that were linked to the file before it was mocked read the variables of its facade, which never runs.
+void Modules::giveMockToLinkedImporters(ModuleID file, JSValue exports)
+{
+    JSObject* object = exports ? exports.getObject() : nullptr;
+    if (!m_filesMockedWhileBeingLoaded.clear(file.index()) || !object)
+        return;
+    VM& vm = *m_instance.vm;
+    JSGlobalObject* realm = m_instance.globalObject;
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    m_filesWhoseMockLinkedImportersRead.set(file.index());
+    ModuleID exporting = moduleWithExportsOf(file);
+    PropertyNameArrayBuilder names(vm, PropertyNameMode::Strings, PrivateSymbolMode::Exclude);
+    object->methodTable()->getOwnPropertyNames(object, realm, names, DontEnumPropertiesMode::Exclude);
+    RETURN_IF_EXCEPTION(scope, void());
+    for (const Identifier& name : names) {
+        JSValue value = object->get(realm, name);
+        RETURN_IF_EXCEPTION(scope, void());
+        tryReplaceExport(exporting, name.impl(), value);
+        RETURN_IF_EXCEPTION(scope, void());
+    }
 }
 
 bool Modules::isUnevaluatedESModule(ModuleID module)
