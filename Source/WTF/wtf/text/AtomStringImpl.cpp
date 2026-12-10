@@ -237,7 +237,7 @@ private:
 };
 
 template<typename T, typename HashTranslator>
-static inline Ref<AtomStringImpl> addToStringTable(AtomStringTableLocker&, StringTableImpl& atomStringTable, const T& value)
+static ALWAYS_INLINE Ref<AtomStringImpl> addToStringTable(AtomStringTableLocker&, StringTableImpl& atomStringTable, const T& value)
 {
 #if USE(BUN_JSC_ADDITIONS)
     if (auto lookUp = AtomStringTable::readOnlyAtomLookup()) [[unlikely]] {
@@ -256,7 +256,7 @@ static inline Ref<AtomStringImpl> addToStringTable(AtomStringTableLocker&, Strin
 }
 
 template<typename T, typename HashTranslator>
-static inline Ref<AtomStringImpl> addToStringTable(const T& value)
+static ALWAYS_INLINE Ref<AtomStringImpl> addToStringTable(const T& value)
 {
     if (SharedAtoms::isInUse()) [[unlikely]]
         return SharedAtoms::add<HashTranslator>(value);
