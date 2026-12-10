@@ -176,8 +176,16 @@ String ImageText::createStringOfCodedText(ImageStringWord word) const
     Locker locker { decoded.lock };
     if (decoded.recentTexts.isEmpty()) {
         if (!decoded.recentTexts.tryReserveCapacity(DecodedTexts::numberOfRecentTexts)) [[unlikely]] {
-            Vector<uint8_t, 64> text = CodedTexts(m_codedTexts, m_numberOfCodedTexts).at(word.number());
-            return String(byteCast<Latin1Character>(text.span()));
+            std::array<uint8_t, 1024> room;
+            std::optional<std::span<const uint8_t>> text = CodedTexts(m_codedTexts, m_numberOfCodedTexts).tryRead(word.number(), room);
+            if (!text)
+                return { };
+            std::span<Latin1Character> characters;
+            RefPtr string = StringImpl::tryCreateUninitialized(text->size(), characters);
+            if (!string)
+                return { };
+            std::ranges::copy(byteCast<Latin1Character>(*text), characters.begin());
+            return string;
         }
         decoded.recentTexts.fill(DecodedTexts::RecentText { }, DecodedTexts::numberOfRecentTexts);
     }
