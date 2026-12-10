@@ -74,8 +74,20 @@ private:
 
     friend class URL;
 
+    // How the output buffer of the parser and the buffer of serialize() grow. A Vector crashes when it is asked for
+    // more than it can hold, which is the length of the longest String, and the step of VectorBufferMalloc asks for
+    // that from a capacity that is still under it (from 1,431,655,766 characters with the step of FastMalloc). This
+    // step stops at the longest String. A buffer still crashes when its text is longer than that at any moment,
+    // whatever the length of the result is: the parser writes a path before ".." takes a part of it away.
+    struct OutputBufferMalloc : VectorBufferMalloc {
+        static constexpr ALWAYS_INLINE size_t nextCapacity(size_t capacity)
+        {
+            return std::min<size_t>(VectorBufferMalloc::nextCapacity(capacity), String::MaxLength);
+        }
+    };
+
     URL& m_url;
-    Vector<Latin1Character, 256> m_asciiBuffer;
+    Vector<Latin1Character, 256, CrashOnOverflow, 16, OutputBufferMalloc> m_asciiBuffer;
     bool m_urlIsSpecial { false };
     bool m_urlIsFile { false };
     bool m_hostHasPercentOrNonASCII { false };
