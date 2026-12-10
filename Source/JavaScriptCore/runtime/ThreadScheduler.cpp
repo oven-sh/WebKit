@@ -6,6 +6,7 @@
 #include "config.h"
 #include "ThreadScheduler.h"
 
+#include "AOTInstanceViews.h"
 #include "JSCInlines.h"
 #include "JSPromise.h"
 #include "JSThread.h"
@@ -256,6 +257,9 @@ NEVER_INLINE void ThreadScheduler::runJob(Runner& runner, VM& vm, JSThread* thre
 {
     VMGroupMember& member = *vm.groupMember();
     member.thread = thread;
+#if ENABLE(AOT)
+    AOT::ensureViewForCurrentThread(thread->realm());
+#endif
     if (!isTerminating()) {
         m_client->runThread(vm, thread->realm(), [&] {
             thread->callFunction(vm);
