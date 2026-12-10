@@ -1620,6 +1620,11 @@ JSValue JSArray::pop(JSGlobalObject* globalObject)
     
         unsigned length = storage->length();
         if (!length) {
+            // Throws on any thread but the owner.
+            if (isRestrictedToThread(this)) [[unlikely]] {
+                get(globalObject, vm.propertyNames->length);
+                RETURN_IF_EXCEPTION(scope, { });
+            }
             if (!isLengthWritable() || structure()->isImmutableProperty(vm.propertyNames->length.impl()))
                 throwTypeError(globalObject, scope, ReadonlyPropertyWriteError);
             return jsUndefined();

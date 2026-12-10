@@ -227,11 +227,15 @@ void installGeneratorMethodsForCompiledGenerators(JSGlobalObject* realm)
     install(realm->iteratorHelperPrototype(), vm.propertyNames->returnKeyword, 0, iteratorHelperReturnOfEitherKind);
 }
 
-JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTIsGeneratorSuspendedAtStart, size_t, (Instance*, JSCell* cell))
+// Asked by the return() of an iterator helper, which goes on to end the generator and close its source. With threads the
+// generator ends here, so that one caller gets true and nobody starts it in between.
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTIsGeneratorSuspendedAtStart, size_t, (Instance* instance, JSCell* cell))
 {
     if (auto* compiled = dynamicDowncast<Generator>(cell))
-        return compiled->isSuspendedAtStart();
+        return threadsEnabled() ? compiled->tryEndAtStart() : compiled->isSuspendedAtStart();
     auto* bytecodeGenerator = dynamicDowncast<JSGenerator>(cell);
+    if (threadsEnabled()) [[unlikely]]
+        return bytecodeGenerator && tryCompleteUnstartedGenerator(*instance->vm, bytecodeGenerator);
     return bytecodeGenerator && bytecodeGenerator->internalField(JSGenerator::Field::State).get().asInt32() == static_cast<int32_t>(JSGenerator::State::Init);
 }
 
