@@ -50,28 +50,31 @@ public:
     }
 
     double internalNumber() const { return m_internalNumber; }
+    // The caller has a CellLocker, unless no other thread can reach the Date.
     void setInternalNumber(double value)
     {
         // Marked stale rather than cleared: a cleared payload means this instance has never
         // decomposed anything, which is what tells DateCache its shared memo is worth probing.
-        m_internalNumber = value;
         m_cachedGregorianDateTime = PlainGregorianDateTime::staleMarker();
         m_cachedGregorianDateTimeUTC = PlainGregorianDateTime::staleMarker();
+        // A thread that has seen the new time does not find the fields of the old one.
+        publicationFence();
+        m_internalNumber = value;
     }
 
     DECLARE_EXPORT_INFO;
 
     PlainGregorianDateTime gregorianDateTime(DateCache& cache) const
     {
-        if (m_cachedGregorianDateTime)
-            return m_cachedGregorianDateTime;
+        if (auto cached = loadOnce(m_cachedGregorianDateTime))
+            return cached;
         return calculateGregorianDateTime(cache);
     }
 
     PlainGregorianDateTime gregorianDateTimeUTC(DateCache& cache) const
     {
-        if (m_cachedGregorianDateTimeUTC)
-            return m_cachedGregorianDateTimeUTC;
+        if (auto cached = loadOnce(m_cachedGregorianDateTimeUTC))
+            return cached;
         return calculateGregorianDateTimeUTC(cache);
     }
 
@@ -94,6 +97,11 @@ private:
     JS_EXPORT_PRIVATE void finishCreation(VM&, double);
     JS_EXPORT_PRIVATE PlainGregorianDateTime calculateGregorianDateTime(DateCache&) const;
     JS_EXPORT_PRIVATE PlainGregorianDateTime calculateGregorianDateTimeUTC(DateCache&) const;
+
+    static PlainGregorianDateTime loadOnce(PlainGregorianDateTime& cached)
+    {
+        return std::bit_cast<PlainGregorianDateTime>(WTF::atomicLoad<MemoryOrder::Relaxed>(std::bit_cast<uint64_t*>(&cached)));
+    }
 
     double m_internalNumber { PNaN };
     mutable PlainGregorianDateTime m_cachedGregorianDateTime;

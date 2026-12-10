@@ -501,6 +501,7 @@ void IntlLocale::initializeLocale(JSGlobalObject* globalObject, const String& ta
 // https://tc39.es/ecma402/#sec-Intl.Locale.prototype.maximize
 const String& IntlLocale::maximal()
 {
+    CellLocker threadLocker { this };
     if (m_maximal.isNull()) {
         // Always maximize only the base name (without keywords/extensions), then
         // merge extensions back. This avoids ICU issues with long locale IDs
@@ -576,6 +577,7 @@ const String& IntlLocale::maximal()
 // https://tc39.es/ecma402/#sec-Intl.Locale.prototype.minimize
 const String& IntlLocale::minimal()
 {
+    CellLocker threadLocker { this };
     if (m_minimal.isNull()) {
         // Same approach as maximal(): minimize only the base name, then merge extensions.
         // FIXME: ICU tracking bug https://unicode-org.atlassian.net/browse/ICU-21639.
@@ -640,6 +642,7 @@ const String& IntlLocale::minimal()
 // https://tc39.es/ecma402/#sec-Intl.Locale.prototype.toString
 const String& IntlLocale::toString()
 {
+    CellLocker threadLocker { this };
     if (m_fullString.isNull()) {
         m_fullString = languageTagForLocaleID(m_localeID.data());
         if (m_fullString.isNull()) {
@@ -659,6 +662,7 @@ const String& IntlLocale::toString()
 // https://tc39.es/ecma402/#sec-Intl.Locale.prototype.baseName
 const String& IntlLocale::baseName()
 {
+    CellLocker threadLocker { this };
     if (m_baseName.isNull()) {
         UErrorCode status = U_ZERO_ERROR;
         Vector<char, 32> buffer(32);
@@ -678,6 +682,7 @@ const String& IntlLocale::baseName()
 // https://tc39.es/ecma402/#sec-Intl.Locale.prototype.language
 const String& IntlLocale::language()
 {
+    CellLocker threadLocker { this };
     if (m_language.isNull()) {
         Vector<char, 8> buffer;
         auto status = callBufferProducingFunction(uloc_getLanguage, m_localeID.data(), buffer);
@@ -693,6 +698,7 @@ const String& IntlLocale::language()
 // https://tc39.es/ecma402/#sec-Intl.Locale.prototype.script
 const String& IntlLocale::script()
 {
+    CellLocker threadLocker { this };
     if (m_script.isNull()) {
         Vector<char, 4> buffer;
         auto status = callBufferProducingFunction(uloc_getScript, m_localeID.data(), buffer);
@@ -705,6 +711,7 @@ const String& IntlLocale::script()
 // https://tc39.es/ecma402/#sec-Intl.Locale.prototype.region
 const String& IntlLocale::region()
 {
+    CellLocker threadLocker { this };
     if (m_region.isNull()) {
         Vector<char, 3> buffer;
         auto status = callBufferProducingFunction(uloc_getCountry, m_localeID.data(), buffer);
@@ -717,6 +724,7 @@ const String& IntlLocale::region()
 // https://tc39.es/ecma402/#sec-Intl.Locale.prototype.variants
 const String& IntlLocale::variants()
 {
+    CellLocker threadLocker { this };
     if (m_variants.isNull()) {
         const String& baseNameValue = baseName();
         Vector<String> variantParts;
@@ -747,6 +755,7 @@ const String& IntlLocale::variants()
 // https://tc39.es/ecma402/#sec-Intl.Locale.prototype.calendar
 const String& IntlLocale::calendar()
 {
+    CellLocker threadLocker { this };
     if (!m_calendar)
         m_calendar = keywordValue("calendar"_s);
     return m_calendar.value();
@@ -755,6 +764,7 @@ const String& IntlLocale::calendar()
 // https://tc39.es/ecma402/#sec-Intl.Locale.prototype.caseFirst
 const String& IntlLocale::caseFirst()
 {
+    CellLocker threadLocker { this };
     if (!m_caseFirst)
         m_caseFirst = keywordValue("colcasefirst"_s);
     return m_caseFirst.value();
@@ -763,6 +773,7 @@ const String& IntlLocale::caseFirst()
 // https://tc39.es/ecma402/#sec-Intl.Locale.prototype.collation
 const String& IntlLocale::collation()
 {
+    CellLocker threadLocker { this };
     if (!m_collation)
         m_collation = keywordValue("collation"_s);
     return m_collation.value();
@@ -771,6 +782,7 @@ const String& IntlLocale::collation()
 // https://tc39.es/proposal-intl-locale-info/#sec-Intl.Locale.prototype.firstDayOfWeek
 const String& IntlLocale::firstDayOfWeek()
 {
+    CellLocker threadLocker { this };
     if (!m_firstDayOfWeek)
         m_firstDayOfWeek = keywordValue("fw"_s);
     return m_firstDayOfWeek.value();
@@ -779,6 +791,7 @@ const String& IntlLocale::firstDayOfWeek()
 // https://tc39.es/ecma402/#sec-Intl.Locale.prototype.hourCycle
 const String& IntlLocale::hourCycle()
 {
+    CellLocker threadLocker { this };
     if (!m_hourCycle)
         m_hourCycle = keywordValue("hours"_s);
     return m_hourCycle.value();
@@ -787,6 +800,7 @@ const String& IntlLocale::hourCycle()
 // https://tc39.es/ecma402/#sec-Intl.Locale.prototype.numberingSystem
 const String& IntlLocale::numberingSystem()
 {
+    CellLocker threadLocker { this };
     if (!m_numberingSystem)
         m_numberingSystem = keywordValue("numbers"_s);
     return m_numberingSystem.value();
