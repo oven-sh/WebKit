@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include "ConcurrentJSLock.h"
 #include "PrototypeKey.h"
 #include "WeakGCMap.h"
 #include <wtf/Lock.h>
@@ -65,7 +66,7 @@ private:
     Structure* createEmptyStructure(JSGlobalObject*, JSObject* prototype, const TypeInfo&, const ClassInfo*, IndexingType, unsigned inlineCapacity, bool makePolyProtoStructure, FunctionExecutable*, ShouldCacheStructure);
 
     WeakGCMap<PrototypeKey, Structure> m_structures;
-    Lock m_lock;
+    ConcurrentJSLock m_lock;
 };
 
 } // namespace JSC

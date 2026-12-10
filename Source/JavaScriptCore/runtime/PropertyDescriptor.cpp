@@ -62,6 +62,7 @@ static JSCustomSetterFunction* createCustomSetterFunction(JSGlobalObject* global
     // WeakGCSet::ensureValue's functor must not invoke GC since GC can modify WeakGCSet in the middle of HashSet::ensure.
     // We use DeferGC here (1) not to invoke GC when executing WeakGCSet::ensureValue and (2) to avoid looking up HashSet twice.
     DeferGC deferGC(vm);
+    EngineLocker codeLocker { EngineLock::Code };
     return globalObject->customSetterFunctionSet().ensureValue<Translator>(std::tuple { propertyName, putValueFunc, nullptr }, [&] {
         return JSCustomSetterFunction::create(vm, globalObject, propertyName, putValueFunc);
     });
@@ -74,6 +75,7 @@ static JSCustomGetterFunction* createCustomGetterFunction(JSGlobalObject* global
     // WeakGCSet::ensureValue's functor must not invoke GC since GC can modify WeakGCSet in the middle of HashSet::ensure.
     // We use DeferGC here (1) not to invoke GC when executing WeakGCSet::ensureValue and (2) to avoid looking up HashSet twice.
     DeferGC deferGC(vm);
+    EngineLocker codeLocker { EngineLock::Code };
     const ClassInfo* classInfo = nullptr;
     if (domAttribute)
         classInfo = domAttribute->classInfo;

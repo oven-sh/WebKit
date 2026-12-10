@@ -45,7 +45,11 @@ JSC_DEFINE_CUSTOM_GETTER(errorInstanceMaterializingStackGetter, (JSGlobalObject*
 {
     VM& vm = globalObject->vm();
     auto* errorInstance = uncheckedDowncast<ErrorInstance>(JSValue::decode(thisValue));
+    CellLocker threadLocker { errorInstance };
     errorInstance->materializeErrorInfoIfNeeded(vm);
+    // Another thread may have deleted or redefined the property since the caller found this getter.
+    if (threadsEnabled()) [[unlikely]]
+        return JSValue::encode(errorInstance->get(globalObject, vm.propertyNames->stack));
     return JSValue::encode(errorInstance->getDirect(vm, vm.propertyNames->stack));
 }
 
@@ -138,6 +142,9 @@ String appendSourceToErrorMessage(CodeBlock* codeBlock, BytecodeIndex bytecodeIn
 
 void ErrorInstance::setStackFrames(VM& vm, WTF::Vector<StackFrame>&& stackFrames)
 {
+    CellLocker threadLocker { this };
+    if (m_framesAreBeingFormatted) [[unlikely]]
+        return;
     std::unique_ptr<Vector<StackFrame>> stackTrace = makeUnique<Vector<StackFrame>>(WTF::move(stackFrames));
 
     Locker locker { cellLock() };
@@ -197,6 +204,13 @@ void ErrorInstance::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     Base::visitChildren(thisObject, visitor);
     if (size_t reportedInKB = thisObject->m_reportedStackTraceMemoryInKB.load(std::memory_order_relaxed)) [[unlikely]]
         visitor.reportExtraMemoryVisited(reportedInKB * KB);
+    if (thisObject->m_framesAreBeingFormatted) [[unlikely]] {
+        Locker locker { thisObject->cellLock() };
+        if (thisObject->m_framesAreBeingFormatted) {
+            for (StackFrame& frame : *thisObject->m_stackTrace)
+                frame.visitAggregate(visitor);
+        }
+    }
     if (!thisObject->m_returnAddresses)
         return;
     Locker locker { thisObject->cellLock() };
@@ -208,6 +222,7 @@ DEFINE_VISIT_CHILDREN(ErrorInstance);
 
 size_t ErrorInstance::estimatedSize(JSCell* cell, VM& vm)
 {
+    SharedCellLocker threadLocker { cell };
     size_t size = sizeof(ErrorInstance);
     ErrorInstance* errorInstance = uncheckedDowncast<ErrorInstance>(cell);
 
@@ -226,6 +241,9 @@ size_t ErrorInstance::estimatedSize(JSCell* cell, VM& vm)
 
 void ErrorInstance::materializeStackTrace()
 {
+    CellLocker threadLocker { this };
+    if (threadsEnabled() && !m_returnAddresses) [[unlikely]]
+        return;
 #if ENABLE(AOT)
     auto stackTrace = makeUnique<Vector<StackFrame>>();
     unsigned onTop = m_returnAddresses->numberOfFramesOnTop;
@@ -261,6 +279,9 @@ NEVER_INLINE bool ErrorInstance::tryRetainReturnAddresses(VM& vm, bool useCurren
 
 void ErrorInstance::captureStackTrace(VM& vm, JSGlobalObject* globalObject, size_t framesToSkip, bool append)
 {
+    CellLocker threadLocker { this };
+    if (m_framesAreBeingFormatted) [[unlikely]]
+        return;
     size_t limit = globalObject->stackTraceLimit().value_or(0); // Can collect.
 
     if (m_returnAddresses) [[unlikely]] {
@@ -406,6 +427,7 @@ void ErrorInstance::finishCreationForEmbedderError(VM& vm)
 
 void ErrorInstance::setErrorInfoForEmbedderError(LineColumn lineColumn, String&& sourceURL, String&& stackString)
 {
+    CellLocker threadLocker { this };
     VM& vm = this->vm();
     ASSERT(!m_errorInfoMaterialized);
     ASSERT(!m_capturedStackTrace);
@@ -503,6 +525,7 @@ String ErrorInstance::sanitizedToString(JSGlobalObject* globalObject)
 
 String ErrorInstance::tryGetMessageForDebugging()
 {
+    SharedCellLocker threadLocker { this };
     VM& vm = this->vm();
 
     JSValue messageValue;
@@ -612,6 +635,13 @@ JSValue ErrorInstance::stackWithHeader(VM& vm, String&& frames)
 
 bool ErrorInstance::materializeErrorInfoIfNeeded(VM& vm)
 {
+    if (threadsEnabled()) [[unlikely]] {
+        SharedCellLocker threadLocker { this };
+        if (m_errorInfoMaterialized && !m_capturedStackTrace)
+            return false;
+    }
+
+    CellLocker threadLocker { this };
     bool materializedCapturedStackProperty = materializeCapturedStackPropertyIfSaved(vm);
     if (m_errorInfoMaterialized)
         return materializedCapturedStackProperty;
@@ -624,6 +654,11 @@ bool ErrorInstance::materializeErrorInfoIfNeeded(VM& vm)
     if (fn && m_stackTrace && !m_stackTrace->isEmpty()) {
         m_errorInfoMaterialized = true;
         DeferGCForAWhile deferGC(vm);
+        if (threadsEnabled()) [[unlikely]] {
+            // That does not keep other threads from collecting.
+            m_framesAreBeingFormatted = true;
+            vm.writeBarrier(this);
+        }
 
         JSValue stack;
         if (!m_stackPropertyProvidedByCapturedStackTrace)
@@ -631,6 +666,7 @@ bool ErrorInstance::materializeErrorInfoIfNeeded(VM& vm)
 
         {
             Locker locker { cellLock() };
+            m_framesAreBeingFormatted = false;
             m_stackTrace->clear();
             m_stackTrace = nullptr;
             m_stackString = String();
@@ -713,6 +749,7 @@ bool ErrorInstance::materializeErrorInfoIfNeeded(VM& vm, PropertyName propertyNa
 
 bool ErrorInstance::trySaveCapturedStackTraceForLazyMaterialization(VM& vm, Vector<StackFrame>& stackTrace)
 {
+    CellLocker threadLocker { this };
     bool needsPlaceholder = !m_capturedStackTrace;
     if (needsPlaceholder && (isValidOffset(getDirectOffset(vm, vm.propertyNames->stack)) || !isStructureExtensible()))
         return false;
@@ -753,6 +790,7 @@ bool ErrorInstance::materializeCapturedStackPropertyIfSaved(VM& vm)
 
 bool ErrorInstance::getOwnPropertySlot(JSObject* object, JSGlobalObject* globalObject, PropertyName propertyName, PropertySlot& slot)
 {
+    SharedCellLocker threadLocker { object };
     VM& vm = globalObject->vm();
     ErrorInstance* thisObject = uncheckedDowncast<ErrorInstance>(object);
     // Only materializing can throw; a ThrowScope on the common path would oblige every caller to check.
@@ -774,6 +812,7 @@ void ErrorInstance::getOwnSpecialPropertyNames(JSObject* object, JSGlobalObject*
 
 bool ErrorInstance::defineOwnProperty(JSObject* object, JSGlobalObject* globalObject, PropertyName propertyName, const PropertyDescriptor& descriptor, bool shouldThrow)
 {
+    CellLocker threadLocker { object };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     ErrorInstance* thisObject = uncheckedDowncast<ErrorInstance>(object);
@@ -784,6 +823,7 @@ bool ErrorInstance::defineOwnProperty(JSObject* object, JSGlobalObject* globalOb
 
 bool ErrorInstance::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
 {
+    CellLocker threadLocker { cell };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     ErrorInstance* thisObject = uncheckedDowncast<ErrorInstance>(cell);
@@ -796,6 +836,7 @@ bool ErrorInstance::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName
 
 bool ErrorInstance::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, PropertyName propertyName, DeletePropertySlot& slot)
 {
+    CellLocker threadLocker { cell };
     VM& vm = globalObject->vm();
     ErrorInstance* thisObject = uncheckedDowncast<ErrorInstance>(cell);
     bool materializedProperties = thisObject->materializeErrorInfoIfNeeded(vm, propertyName);

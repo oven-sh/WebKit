@@ -193,6 +193,7 @@ void Exception::finishCreation(VM& vm, StackCaptureAction action)
 void Exception::materializeStack()
 {
 #if ENABLE(AOT)
+    CellLocker threadLocker { this };
     VM& vm = this->vm();
     auto* returnAddresses = this->returnAddresses();
     if (!returnAddresses)
@@ -206,6 +207,7 @@ void Exception::materializeStack()
     {
         Locker locker { cellLock() };
         m_stack = WTF::move(stack);
+        publicationFence();
         setReturnAddresses(nullptr);
     }
     vm.writeBarrier(this);
@@ -215,6 +217,8 @@ void Exception::materializeStack()
 
 const Vector<StackFrame>& Exception::stackForReporting(VM& vm)
 {
+    CellLocker threadLocker { this };
+    CellLocker errorLocker { objectToLock(value()) };
     if (stack().isEmpty()) {
         if (auto* error = dynamicDowncast<ErrorInstance>(value())) {
             if (auto* stackTrace = error->stackTrace(); stackTrace && !stackTrace->isEmpty()) {

@@ -2530,6 +2530,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 
 bool JSGlobalObject::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
 {
+    CellLocker threadLocker { cell };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSGlobalObject* thisObject = uncheckedDowncast<JSGlobalObject>(cell);
@@ -2557,6 +2558,7 @@ bool JSGlobalObject::put(JSCell* cell, JSGlobalObject* globalObject, PropertyNam
 
 bool JSGlobalObject::defineOwnProperty(JSObject* object, JSGlobalObject* globalObject, PropertyName propertyName, const PropertyDescriptor& descriptor, bool shouldThrow)
 {
+    CellLocker threadLocker { object };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSGlobalObject* thisObject = uncheckedDowncast<JSGlobalObject>(object);
@@ -2652,6 +2654,7 @@ template void JSGlobalObject::createGlobalFunctionBinding<BindingCreationContext
 
 void JSGlobalObject::addSymbolTableEntry(const Identifier& ident)
 {
+    CellLocker threadLocker { this };
     ConcurrentJSLocker locker(symbolTable()->m_lock);
     ASSERT(!symbolTable()->contains(locker, ident.impl()));
 
@@ -3592,6 +3595,8 @@ NEVER_INLINE IntlNumberFormat* JSGlobalObject::cachedToLocaleStringNumberFormat(
 
 void JSGlobalObject::addStaticGlobals(std::span<GlobalPropertyInfo> globals)
 {
+    CellLocker threadLocker { this };
+    SharedStateLocker tableLocker { symbolTable()->m_lock.forThreads() };
     ScopeOffset startOffset = addVariables(globals.size(), jsUndefined());
 
     for (auto [i, global] : indexedRange(globals)) {
@@ -4107,11 +4112,17 @@ void JSGlobalObject::bumpGlobalLexicalBindingEpoch(VM& vm)
     if (++m_globalLexicalBindingEpoch == Options::thresholdForGlobalLexicalBindingEpoch()) {
         // Since the epoch overflows, we should rewrite all the CodeBlock to adjust to the newly started generation.
         m_globalLexicalBindingEpoch = 1;
-        vm.heap.codeBlockSet().iterate([&] (CodeBlock* codeBlock) {
-            if (codeBlock->globalObject() != this)
-                return;
-            codeBlock->notifyLexicalBindingUpdate();
-        });
+        auto updateCodeBlocksOf = [&](VM& vm) {
+            vm.heap.codeBlockSet().iterate([&] (CodeBlock* codeBlock) {
+                if (codeBlock->globalObject() != this)
+                    return;
+                codeBlock->notifyLexicalBindingUpdate();
+            });
+        };
+        if (VMGroup* group = vm.group()) [[unlikely]]
+            group->runWithOtherThreadsStopped(vm, [&] { group->actAsEachVM(updateCodeBlocksOf); });
+        else
+            updateCodeBlocksOf(vm);
     }
 }
 
@@ -4368,6 +4379,7 @@ void JSGlobalObject::clearWeakTickets()
 
 FunctionExecutable* JSGlobalObject::tryGetCachedFunctionExecutableForFunctionConstructor(const Identifier& name, StringView program, const SourceOrigin& sourceOrigin, SourceTaintedness sourceTaintedOrigin, const String& sourceURL, const TextPosition& startPosition, LexicallyScopedFeatures lexicallyScopedFeatures, FunctionConstructionMode functionConstructionMode)
 {
+    EngineLocker codeLocker { EngineLock::Code };
     if (!defaultCodeGenerationMode().isEmpty())
         return nullptr;
 
@@ -4412,6 +4424,7 @@ FunctionExecutable* JSGlobalObject::tryGetCachedFunctionExecutableForFunctionCon
 
 void JSGlobalObject::cachedFunctionExecutableForFunctionConstructor(FunctionExecutable* executable)
 {
+    EngineLocker codeLocker { EngineLock::Code };
     if (!defaultCodeGenerationMode().isEmpty())
         return;
     if (executable->source().provider()->couldBeTainted())

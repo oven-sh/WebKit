@@ -50,6 +50,7 @@ DEFINE_VISIT_CHILDREN_WITH_MODIFIER(template<typename Type>, GenericArgumentsImp
 template<typename Type>
 bool GenericArgumentsImpl<Type>::getOwnPropertySlot(JSObject* object, JSGlobalObject* globalObject, PropertyName ident, PropertySlot& slot)
 {
+    SharedCellLocker threadLocker { object };
     Type* thisObject = uncheckedDowncast<Type>(object);
     VM& vm = globalObject->vm();
 
@@ -77,6 +78,7 @@ bool GenericArgumentsImpl<Type>::getOwnPropertySlot(JSObject* object, JSGlobalOb
 template<typename Type>
 bool GenericArgumentsImpl<Type>::getOwnPropertySlotByIndex(JSObject* object, JSGlobalObject* globalObject, unsigned index, PropertySlot& slot)
 {
+    SharedCellLocker threadLocker { object };
     Type* thisObject = uncheckedDowncast<Type>(object);
 
     if (!thisObject->isModifiedArgumentDescriptor(index) && thisObject->isMappedArgument(index)) {
@@ -98,6 +100,7 @@ bool GenericArgumentsImpl<Type>::getOwnPropertySlotByIndex(JSObject* object, JSG
 template<typename Type>
 void GenericArgumentsImpl<Type>::getOwnPropertyNames(JSObject* object, JSGlobalObject* globalObject, PropertyNameArrayBuilder& array, DontEnumPropertiesMode mode)
 {
+    SharedCellLocker threadLocker { object };
     VM& vm = globalObject->vm();
     Type* thisObject = uncheckedDowncast<Type>(object);
 
@@ -121,6 +124,7 @@ void GenericArgumentsImpl<Type>::getOwnPropertyNames(JSObject* object, JSGlobalO
 template<typename Type>
 bool GenericArgumentsImpl<Type>::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName ident, JSValue value, PutPropertySlot& slot)
 {
+    CellLocker threadLocker { cell };
     Type* thisObject = uncheckedDowncast<Type>(cell);
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -152,6 +156,7 @@ bool GenericArgumentsImpl<Type>::put(JSCell* cell, JSGlobalObject* globalObject,
 template<typename Type>
 bool GenericArgumentsImpl<Type>::putByIndex(JSCell* cell, JSGlobalObject* globalObject, unsigned index, JSValue value, bool shouldThrow)
 {
+    CellLocker threadLocker { cell };
     Type* thisObject = uncheckedDowncast<Type>(cell);
     VM& vm = globalObject->vm();
 
@@ -166,6 +171,7 @@ bool GenericArgumentsImpl<Type>::putByIndex(JSCell* cell, JSGlobalObject* global
 template<typename Type>
 bool GenericArgumentsImpl<Type>::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, PropertyName ident, DeletePropertySlot& slot)
 {
+    CellLocker threadLocker { cell };
     Type* thisObject = uncheckedDowncast<Type>(cell);
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -187,6 +193,7 @@ bool GenericArgumentsImpl<Type>::deleteProperty(JSCell* cell, JSGlobalObject* gl
 template<typename Type>
 bool GenericArgumentsImpl<Type>::deletePropertyByIndex(JSCell* cell, JSGlobalObject* globalObject, unsigned index)
 {
+    CellLocker threadLocker { cell };
     VM& vm = globalObject->vm();
     DeferTerminationForAWhile deferTermination(vm);
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -218,6 +225,7 @@ bool GenericArgumentsImpl<Type>::deletePropertyByIndex(JSCell* cell, JSGlobalObj
 template<typename Type>
 bool GenericArgumentsImpl<Type>::defineOwnProperty(JSObject* object, JSGlobalObject* globalObject, PropertyName ident, const PropertyDescriptor& descriptor, bool shouldThrow)
 {
+    CellLocker threadLocker { object };
     Type* thisObject = uncheckedDowncast<Type>(object);
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -325,6 +333,7 @@ bool GenericArgumentsImpl<Type>::isModifiedArgumentDescriptor(unsigned index, un
 template<typename Type>
 void GenericArgumentsImpl<Type>::copyToArguments(JSGlobalObject* globalObject, JSValue* firstElementDest, unsigned offset, unsigned length)
 {
+    SharedCellLocker threadLocker { this };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 

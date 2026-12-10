@@ -213,8 +213,8 @@ public:
         return m_id;
     }
 
-    void setSourceURLDirective(const String& sourceURLDirective) { m_sourceURLDirective = sourceURLDirective; }
-    void setSourceMappingURLDirective(const String& sourceMappingURLDirective) { m_sourceMappingURLDirective = sourceMappingURLDirective; }
+    JS_EXPORT_PRIVATE void setSourceURLDirective(const String&);
+    JS_EXPORT_PRIVATE void setSourceMappingURLDirective(const String&);
     void setSourceTaintedOrigin(SourceTaintKind kind, SourceTaintedOrigin taintedness) { m_taintedness[kind] = taintedness; }
 
     SourceTaintedness taintedness() const { return m_taintedness; }
