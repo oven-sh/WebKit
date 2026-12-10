@@ -17,6 +17,7 @@
 #include "AOTWalkKnown.h"
 #include "AOTWalkListReadsInLoops.h"
 #include "AOTWalkLoopsOverGeneratorsBuilder.h"
+#include "AOTWalkSharing.h"
 #include "AOTWalkTextBuilders.h"
 #include <algorithm>
 
@@ -1159,7 +1160,7 @@ bool Walker::writeOutTurnsOfForIn(BlockID inputHead, std::span<const Reference> 
 
     BodyBlock head = index.block(inputHead);
     ValueID step = stepInFrontOfEffectsInTurnsWrittenOut(index, head);
-    ValueID open = step ? index.value(step).enumeratorOperand() : ValueID();
+    ValueID open = step && !isSharedOperation(*this, step) ? index.value(step).enumeratorOperand() : ValueID();
     if (!open || index.isParameter(open) || index.opcodeOf(open) != Opcode::ForInOpen)
         return false;
     ValueID objectInBody = index.value(step).objectOperand();

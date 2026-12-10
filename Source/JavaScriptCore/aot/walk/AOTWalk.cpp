@@ -1652,6 +1652,7 @@ void Walker::holdWhatIsFoundInPlace(Reference found, TypeID held, ProofSource so
 
 ALWAYS_INLINE_INTO_OTHER_FILES void Walker::holdVariableOfAnotherFileStoredFirst(VariableID variable)
 {
+    TestOfFirstStore testOfFirstStore(*this);
     if (!facts().linked().variables[variable.index()].isFilled || program().at(variable).module == program().at(currentFunction()).module)
         return;
     if (m_state.isPastDeadZone(variable) || plan().deferredDefinitions().findDeferred(variable))
@@ -1672,6 +1673,7 @@ ALWAYS_INLINE_INTO_OTHER_FILES void Walker::holdVariableOfAnotherFileStoredFirst
 
 void Walker::holdVariablesStoredFirstWhereFunctionsAreUsed(std::span<const LinkedVariableStoredFirst> claims, std::span<const FunctionID> used, VariableID storedByOperation)
 {
+    TestOfFirstStore testOfFirstStore(*this);
     bool isListOfUnitItself = claims.data() == m_frames.first().variablesStoredFirst.data();
     for (FunctionID function : used) {
         if (isListOfUnitItself && m_state.claimsAreAnswered(function))
@@ -1742,6 +1744,7 @@ void Walker::noteStoreIntoSlotStoredFirst(const BodyValue& store, Reference envi
 
 void Walker::holdSlotStoredFirst(Reference environment, FieldReference field, Reference found)
 {
+    TestOfFirstStore testOfFirstStore(*this);
     if (isUnreachable() || m_state.isPastDeadZone(environment, field))
         return;
     TypeID held = m_positionsOfBuild->environmentField(TypeLevel::Proven, field.layout, field.field);
@@ -5042,7 +5045,7 @@ Reference Walker::build(Draft&& draft, const Effects* foundByCaller)
     }
     ValueID id = m_code.append(m_block, draft, proven, hasNoEffects ? EffectTraits() : EffectTraits(effects));
     if (hasThreads() && !hasNoEffects) [[unlikely]]
-        SharedAccesses::didBuild(*this, draft, effects, id);
+        SharedAccesses::didBuild(*this, draft, effects);
     if (m_inputs.options.checksEffects && m_operationWritesWhatTurnHasMade && !hasNoEffects && !effects.mayBeRunAgainUnseen()) [[unlikely]]
         m_code.noteThatOperationWritesWhatTurnHasMade(id);
     if (m_inputs.options.verifiesCode) [[unlikely]]

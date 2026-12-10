@@ -152,7 +152,7 @@ ALWAYS_INLINE unsigned UnlinkedMetadataTable::addValueProfiles(unsigned count)
     m_hasMetadata = true;
     // Nothing reads value profiles when compiled code runs without a JIT, so all operations share one. An operation that
     // names a run of them (op_restore_generator_locals) stores to every profile of its run, so the table has that many.
-    if (bytecodeStaysInInterpreter()) {
+    if (Options::runsCompiledImage()) {
         m_numValueProfiles = std::max(m_numValueProfiles, count);
         return 1;
     }

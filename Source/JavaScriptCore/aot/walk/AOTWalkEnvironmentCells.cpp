@@ -22,6 +22,7 @@
 #include "AOTThinSummary.h"
 #include "AOTWalkBirths.h"
 #include "AOTWalkKnown.h"
+#include "AOTWalkSharing.h"
 #include <algorithm>
 #include <wtf/DataLog.h>
 #include <wtf/SetForScope.h>
@@ -724,6 +725,8 @@ static ValueID checkedConstantVariable(const Program& program, const Plan& plan,
 
 void Walker::noteSlotReadOnEveryIteration(Reference object, Reference read)
 {
+    if (accessesSharedState())
+        return;
     std::optional<uint32_t> place = m_trialVisits.isEmpty() || !read.isValue() || !object.isValue() || !has(Mechanism::LoopInvariants) ? std::nullopt : innermostOpenLoop();
     ValueID held = place ? underlyingCellOf(m_code, read.id()) : ValueID();
     if (held && !m_code.isConstant(held) && held.index() >= m_openLoops[*place].firstRecord && isInvariantInLoop(*place, object) && executesOnEveryIteration(*place, currentHoistPoint()))
@@ -737,6 +740,8 @@ bool isConstantOfFile(const Program& program, const Plan& plan, const Code& code
 
 void Walker::noteSlotRead(Reference object, PropertyKeyID key, Reference read)
 {
+    if (accessesSharedState())
+        return;
     noteSlotReadOnEveryIteration(object, read);
     if (ValueID holder = !m_trialVisits.isEmpty() && object.isValue() && !m_code.isConstant(object.id()) ? underlyingCellOf(m_code, object.id()) : ValueID(); holder && !m_code.isConstant(holder) && m_code.at(holder).opcode == Opcode::Parameter)
         noteSlotOfParameter(holder, key);
@@ -829,6 +834,8 @@ static Reference objectOfVariableInWalk(Walker& walker, VariableID variable)
 
 void Walker::noteSlotStore(Reference object, PropertyKeyID key, Reference before, Reference stored, bool isFirstFill)
 {
+    if (accessesSharedState())
+        return;
     TypeID type = m_trialVisits.isEmpty() || !object.isValue() || !stored.isValue() ? TypeID() : ownTypeOf(stored);
     if (!type)
         return;
@@ -877,6 +884,8 @@ void Walker::noteSlotStore(Reference object, PropertyKeyID key, Reference before
 
 void Walker::noteUnfilledSlot(Reference object, PropertyKeyID key)
 {
+    if (accessesSharedState())
+        return;
     std::pair<ValueID, PropertyKeyID> slot { underlyingCellOf(m_code, object.id()), key };
     for (TrialVisit& visit : m_trialVisits) {
         if (!visit.unfilledSlots.contains(slot))
@@ -1150,6 +1159,8 @@ static bool computesPlaceFromItself(const Code& code, const Draft& store, Refere
 
 void Walker::noteAccessByCopy(const Draft& draft)
 {
+    if (accessesSharedState())
+        return;
     bool isStore = draft.opcode == Opcode::PutModuleVariable || draft.opcode == Opcode::PutEnvironmentField;
     SlotOfLoop place;
     if (draft.opcode == Opcode::GetModuleVariable || draft.opcode == Opcode::PutModuleVariable)
@@ -1196,6 +1207,8 @@ void Walker::noteAccessByCopy(const Draft& draft)
 
 void Walker::noteVariableReadByCopy(VariableID variable, Reference held)
 {
+    if (accessesSharedState())
+        return;
     if (m_trialVisits.isEmpty() || !held.isValue() || m_code.isConstant(held.id()) || m_trialVisits.last().frameIndex + 1 >= m_frames.size() || !m_types.at(typeOf(held)).isObject())
         return;
     ValueID object = underlyingCellOf(m_code, held.id());
@@ -1567,7 +1580,7 @@ void Walker::findFieldsOfScopesFromOutsideThatQuietTurnsStore(BlockID inputHead,
     for (BlockID member : index.membersOf(loop)) {
         for (BodyValue operation : index.block(member).values()) {
             VariableID variable = operation.opcode() == Opcode::PutModuleVariable ? operation.variable() : VariableID();
-            if (operation.opcode() != Opcode::PutEnvironmentField && !variable)
+            if ((operation.opcode() != Opcode::PutEnvironmentField && !variable) || isSharedOperation(*this, operation.id()))
                 continue;
             if (variable && (isVariableFilledAtFirstRead(plan(), variable) || plan().promotedEnvironments().find(variable) || plan().deferredDefinitions().findDeferred(variable)))
                 continue;
