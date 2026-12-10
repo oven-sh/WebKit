@@ -273,9 +273,23 @@ Structure* InternalFunction::createSubclassStructure(JSGlobalObject* globalObjec
     if (structure && structure->classInfoForCells() == baseClass->classInfoForCells() && structure->realm() == baseGlobalObject) [[likely]]
         return addBrandForCompiledSuperCall(vm, targetFunction, structure);
 
+    CellLocker threadLocker { targetFunction };
     // .prototype can't be a getter if we canUseAllocationProfiles().
     JSValue prototypeValue = targetFunction->get(globalObject, vm.propertyNames->prototype);
     RETURN_IF_EXCEPTION(scope, nullptr);
+
+    if (threadsEnabled()) [[unlikely]] {
+        // Locking the prototype can let another thread change the function.
+        for (JSValue previous; prototypeValue.isObject() && prototypeValue != previous;) {
+            previous = prototypeValue;
+            asObject(prototypeValue)->didBecomePrototype(vm);
+            prototypeValue = targetFunction->get(globalObject, vm.propertyNames->prototype);
+            RETURN_IF_EXCEPTION(scope, nullptr);
+        }
+        structure = rareData->internalFunctionAllocationStructure();
+        if (structure && structure->classInfoForCells() == baseClass->classInfoForCells() && structure->realm() == baseGlobalObject)
+            return addBrandForCompiledSuperCall(vm, targetFunction, structure);
+    }
 
     if (JSObject* prototype = dynamicDowncast<JSObject>(prototypeValue))
         return addBrandForCompiledSuperCall(vm, targetFunction, rareData->createInternalFunctionAllocationStructureFromBase(vm, baseGlobalObject, prototype, baseClass));

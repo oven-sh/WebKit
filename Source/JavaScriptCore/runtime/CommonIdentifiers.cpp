@@ -23,6 +23,7 @@
 
 #include "BuiltinNames.h"
 #include "IdentifierInlines.h"
+#include "ThreadLocks.h"
 #include <wtf/TZoneMallocInlines.h>
 
 namespace JSC {
@@ -55,6 +56,7 @@ CommonIdentifiers::~CommonIdentifiers() = default;
 
 void CommonIdentifiers::appendExternalName(const Identifier& publicName, const Identifier& privateName)
 {
+    EngineLocker codeLocker { EngineLock::Code };
     m_builtinNames->appendExternalName(publicName, privateName);
 }
 

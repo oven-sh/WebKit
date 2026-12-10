@@ -169,6 +169,9 @@ FunctionExecutable* FunctionExecutable::fromGlobalCode(const Identifier& name, J
 
 FunctionExecutable::RareData& FunctionExecutable::ensureRareDataSlow()
 {
+    EngineLocker codeLocker { EngineLock::Code };
+    if (threadsEnabled() && m_rareData) [[unlikely]]
+        return *m_rareData;
     ASSERT(!m_rareData);
     auto rareData = makeUnique<RareData>();
     rareData->m_parametersStartOffset = parametersStartOffset();
@@ -182,7 +185,7 @@ FunctionExecutable::RareData& FunctionExecutable::ensureRareDataSlow()
 JSString* FunctionExecutable::toStringSlow(JSGlobalObject* globalObject)
 {
     VM& vm = getVM(globalObject);
-    ASSERT(m_rareData && !m_rareData->m_asString);
+    ASSERT(m_rareData && (threadsEnabled() || !m_rareData->m_asString));
 
     auto throwScope = DECLARE_THROW_SCOPE(vm);
 
