@@ -2032,6 +2032,13 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
         init.set(JSFunction::create(init.vm, init.owner, 2, "iteratorHelperCreate"_s, iteratorHelperPrivateFuncCreate, ImplementationVisibility::Private, IteratorHelperCreateIntrinsic));
     });
 
+    m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::appendToDisposableStack)].initLater([](const Initializer<JSCell>& init) {
+        init.set(JSFunction::create(init.vm, init.owner, 2, "appendToDisposableStack"_s, disposableStackPrivateFuncAppend, ImplementationVisibility::Private));
+    });
+    m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::tryClaimDisposableStack)].initLater([](const Initializer<JSCell>& init) {
+        init.set(JSFunction::create(init.vm, init.owner, 1, "tryClaimDisposableStack"_s, disposableStackPrivateFuncTryClaim, ImplementationVisibility::Private));
+    });
+
     // Reflect.ownKeys as a private helper, i.e. the object's [[OwnPropertyKeys]] as an Array.
     m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::ownKeys)].initLater([](const Initializer<JSCell>& init) {
         init.set(JSFunction::create(init.vm, init.owner, 1, "ownKeys"_s, reflectObjectOwnKeys, ImplementationVisibility::Private, ReflectOwnKeysIntrinsic));
