@@ -1742,14 +1742,14 @@ end
 
 # For the opcodes that LowLevelInterpreterThreads.asm does not replace.
 macro performGetByIDInAnyMode(opcodeStruct, modeMetadataName, valueProfileName, slowLabel, size, return)
-    if X86_64 or ARM64
+    if AOT and (X86_64 or ARM64)
         loadBoolJSCOption(useJSThreads, t1)
         btinz t1, .withThreads
-    end
-    performGetByIDHelper(opcodeStruct, modeMetadataName, valueProfileName, slowLabel, size, return)
-.withThreads:
-    if X86_64 or ARM64
-        performGetByIDWithThreads(opcodeStruct, modeMetadataName, slowLabel, return)
+        performGetByIDHelper(opcodeStruct, modeMetadataName, valueProfileName, slowLabel, size, return)
+    .withThreads:
+        performGetByIDWithThreads(opcodeStruct, modeMetadataName, slowLabel, slowLabel, return)
+    else
+        performGetByIDHelper(opcodeStruct, modeMetadataName, valueProfileName, slowLabel, size, return)
     end
 end
 

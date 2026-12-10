@@ -912,7 +912,7 @@ void Options::notifyOptionsChanged()
     if (isX86_64() && !isX86_64_AVX())
         Options::useWasmSIMD() = false;
 
-    #if !(CPU(X86_64) || CPU(ARM64)) || CPU(ARM64E) || ENABLE(C_LOOP)
+#if !ENABLE(AOT) || CPU(ARM64E) || ENABLE(C_LOOP)
     Options::useJSThreads() = false;
 #endif
     if (Options::useJSThreads()) {

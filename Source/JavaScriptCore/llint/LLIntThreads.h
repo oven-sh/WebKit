@@ -7,6 +7,7 @@
 
 #include "CollectionScope.h"
 #include "JSCJSValue.h"
+#include "PropertyName.h"
 #include "PropertyOffset.h"
 #include "StructureID.h"
 #include <wtf/TZoneMalloc.h>
@@ -15,7 +16,7 @@
 namespace JSC {
 
 class CodeBlock;
-class Identifier;
+class PropertySlot;
 class StructureChain;
 union GetByIdModeMetadata;
 
@@ -32,9 +33,12 @@ class PropertyCacheOfThread {
 public:
     static PropertyCacheOfThread& of(VM&);
 
-    // Empty if the cache does not know.
-    JSValue tryGet(JSGlobalObject*, JSCell* base, UniquedStringImpl*, GetByIdModeMetadata&);
-    JSValue get(JSGlobalObject*, JSValue base, const Identifier&, GetByIdModeMetadata&);
+    // The value or the GetterSetter. Empty if the cache does not know.
+    JSValue tryGet(JSCell* object, UniquedStringImpl*, GetByIdModeMetadata* site);
+
+    // The name is no index.
+    JSValue get(JSGlobalObject*, JSValue base, JSValue receiver, PropertyName, GetByIdModeMetadata* site = nullptr);
+    bool has(JSGlobalObject*, JSObject*, PropertyName);
 
     // A copy of the metadata of a put_by_id site.
     struct PutEntry {
@@ -89,13 +93,22 @@ private:
         }
 
         static constexpr size_t maxSize = 1 << (32 - 20);
-        Vector<Entry> m_entries = Vector<Entry>(64);
+        Vector<Entry> m_entries = Vector<Entry>(16);
         unsigned m_evictions { 0 };
         bool m_hasNewEntries { false };
     };
 
+    // Moves the object up its prototype chain, to the holder.
+    GetEntry* findGet(JSCell*& object, StructureID&, UniquedStringImpl*);
+    bool getPropertySlotAndRemember(JSGlobalObject*, JSCell* base, PropertyName, PropertySlot&);
+
     Table<GetEntry> m_gets;
     Table<PutEntry> m_puts;
 };
+
+#if ENABLE(AOT) && !CPU(ARM64E) && !ENABLE(C_LOOP)
+extern "C" void llint_threads_array_push_thunk();
+extern "C" void llint_threads_bound_function_call_thunk();
+#endif
 
 } } // namespace JSC::LLInt
