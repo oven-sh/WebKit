@@ -35,6 +35,7 @@
 #include "StringRecursionChecker.h"
 #include "TopExceptionScope.h"
 #include "TypeError.h"
+#include "VMGroup.h"
 #include "VMInlines.h"
 #include <wtf/Assertions.h>
 
@@ -218,9 +219,24 @@ void JSArray::setLengthWritable(JSGlobalObject* globalObject, bool writable)
         globalObject->vm().invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Change, this);
 }
 
+bool otherThreadsMayTakeForPristineArray(VM& vm, JSObject* object)
+{
+    // Its flag does not tell. A harmless change may have cleared it a moment ago.
+    return vm.hasCompiledCode() && object->type() == ArrayType && object->getPrototypeDirect() == object->realm()->arrayPrototype() && !vm.group()->currentThreadHasStoppedOthers();
+}
+
 // https://tc39.es/ecma262/#sec-array-exotic-objects-defineownproperty-p-desc
 bool JSArray::defineOwnProperty(JSObject* object, JSGlobalObject* globalObject, PropertyName propertyName, const PropertyDescriptor& descriptor, bool throwException)
 {
+    if (threadsEnabled()) [[unlikely]] {
+        VM& vm = globalObject->vm();
+        if ((descriptor.isAccessorDescriptor() || propertyName == vm.propertyNames->constructor) && otherThreadsMayTakeForPristineArray(vm, object)) {
+            bool result = false;
+            vm.group()->runWithOtherThreadsStopped(vm, [&] { result = defineOwnProperty(object, globalObject, propertyName, descriptor, throwException); });
+            return result;
+        }
+    }
+
     CellLocker threadLocker { object };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -328,6 +344,12 @@ bool JSArray::getOwnPropertySlot(JSObject* object, JSGlobalObject* globalObject,
 // https://tc39.es/ecma262/#sec-array-exotic-objects-defineownproperty-p-desc
 bool JSArray::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
 {
+    if (threadsEnabled() && slot.thisValue() == cell && propertyName == globalObject->vm().propertyNames->constructor) [[unlikely]] {
+        // That ends in defineOwnProperty().
+        if (otherThreadsMayTakeForPristineArray(globalObject->vm(), asObject(cell)))
+            return ordinarySetSlow(globalObject, asObject(cell), propertyName, value, cell, slot.isStrictMode());
+    }
+
     // Stores to all arrays come by Array.prototype, which they only read.
     if (threadsEnabled() && slot.thisValue() != cell) [[unlikely]] {
         if (propertyName != globalObject->vm().propertyNames->length)
@@ -1185,6 +1207,8 @@ bool JSArray::fastSplice(JSGlobalObject* globalObject, uint64_t length, uint64_t
 
 JSString* JSArray::fastToString(JSGlobalObject* globalObject)
 {
+    // As in the call of toString() that this stands for. Otherwise each call to JavaScript takes the locks of all outer arrays again.
+    SuspendLocksScope suspendLocks;
     SharedCellLocker threadLocker { this };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);

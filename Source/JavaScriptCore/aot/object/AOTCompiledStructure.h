@@ -173,8 +173,20 @@ public:
     bool hasKeyOrderOfOneObject() const { return m_furtherFlags.contains(FurtherFlag::HasKeyOrderOfOneObject); }
     bool reportsReplacements() const { return m_furtherFlags.contains(FurtherFlag::ReportsReplacements); }
     bool has(FurtherFlag flag) const { return m_furtherFlags.contains(flag); }
-    void set(FurtherFlag flag) { m_furtherFlags.add(flag); }
-    void clear(FurtherFlag flag) { m_furtherFlags.remove(flag); }
+    void set(FurtherFlag flag)
+    {
+        if (threadsEnabled()) [[unlikely]]
+            WTF::atomicExchangeOr(reinterpret_cast<uint8_t*>(&m_furtherFlags), static_cast<uint8_t>(flag));
+        else
+            m_furtherFlags.add(flag);
+    }
+    void clear(FurtherFlag flag)
+    {
+        if (threadsEnabled()) [[unlikely]]
+            WTF::atomicExchangeAnd(reinterpret_cast<uint8_t*>(&m_furtherFlags), static_cast<uint8_t>(~static_cast<uint8_t>(flag)));
+        else
+            m_furtherFlags.remove(flag);
+    }
     std::span<const RefPtr<UniquedStringImpl>> keysNamedByOrder() const
     {
         ASSERT(hasKeyOrderOfOneObject());

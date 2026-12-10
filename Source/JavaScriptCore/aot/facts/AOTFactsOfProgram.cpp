@@ -5295,6 +5295,8 @@ void BuilderOfProgramFacts::noteInstancesOfAnyClassMayReachFormatters()
 
 void BuilderOfProgramFacts::noteObjectsMayExist(BuiltinClassID builtinClass)
 {
+    if (BuiltinID prototype = m_builtins.at(builtinClass).prototype; prototype && m_builtins.isAbsentWithoutThreads(prototype))
+        return;
     if (!m_makesWhatLinkFollows)
         noteInstancesMayReachFormatters(builtinClass);
     BuiltinID constructor = m_builtins.at(builtinClass).constructor;
@@ -5810,7 +5812,7 @@ void BuilderOfProgramFacts::letGo(BuiltinID canonical, const Witness& witness)
 
 void BuilderOfProgramFacts::lookThrough(BuiltinID canonicalHolder)
 {
-    if (!m_isLookedThrough.quickSet(canonicalHolder.index()))
+    if (!m_builtins.isAbsentWithoutThreads(canonicalHolder) && !m_isLookedThrough.quickSet(canonicalHolder.index()))
         m_holdersToLookThrough.append(canonicalHolder);
 }
 
@@ -5826,6 +5828,8 @@ void BuilderOfProgramFacts::spreadBelow(BuiltinID canonicalHolder)
     }
     bool handsOutEvents = !m_eventsAreWithheld || standsInTextOfProgram(witness);
     for (BuiltinID member : m_builtins.membersOf(canonicalHolder)) {
+        if (m_builtins.isAbsentWithoutThreads(member))
+            continue;
         if (!handsOutEvents && m_rows.areEvents.quickGet(m_builtins.canonicalID(member).index()))
             continue;
         m_uses[member.index()].add(BuiltinUse::Escaped);
@@ -5914,7 +5918,7 @@ void BuilderOfProgramFacts::findMembersOffUnknownValues(BuiltinID canonicalHolde
     bool isOfClassThatRowsOfHostName = classOfHolder && m_classesThatRowsOfHostName.get(classOfHolder.index());
     for (BuiltinID member : m_builtins.membersOf(canonicalHolder)) {
         BuiltinName name = m_builtins.at(member).name;
-        if (!name)
+        if (!name || m_builtins.isAbsentWithoutThreads(member))
             continue;
         PropertyKeyID key = m_source.keyOf(name);
         bool isRead = key && m_namesRead.get(key.index());

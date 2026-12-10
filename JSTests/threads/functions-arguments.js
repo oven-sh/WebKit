@@ -10,8 +10,10 @@ const makers = [
 const collect = (...values) => values;
 
 function check(values) {
-    for (let i = 0; i < values.length; ++i)
-        assert(values[i] === undefined || values[i] === i || values[i] === "stored", `${values[i]} at ${i}`);
+    for (let i = 0; i < values.length; ++i) {
+        const value = values[i];
+        assert(value === undefined || value === i || value === "stored", `${value} at ${i}`);
+    }
 }
 
 for (const make of makers) {

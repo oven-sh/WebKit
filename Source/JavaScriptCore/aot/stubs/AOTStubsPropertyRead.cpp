@@ -455,6 +455,15 @@ void answerFromObjectsAndReturn(StubAssembler& jit, ObjectLookupQuestion questio
         }
     };
 
+    // Its table is changed in place, even by another thread that only reads a lazy property.
+    auto branchIfDictionaryAboveReceiver = [&](GPRReg owner, JumpList& isDictionary) {
+        if (!jit.options().usesThreads)
+            return;
+        Jump isReceiver = jit.branchPtr(CCallHelpers::Equal, owner, r.receiver);
+        isDictionary.append(jit.branchTest32(CCallHelpers::NonZero, Address(r.structure, Structure::bitFieldOffset()), TrustedImm32(Structure::s_dictionaryKindMask << Structure::s_dictionaryKindShift)));
+        jit.loadFence();
+        isReceiver.link(&jit);
+    };
     auto branchIfNameBeginsWithDigit = [&] {
         jit.loadPtr(Address(r.uid, StringImpl::dataOffset()), r.index);
         jit.load8(Address(r.index), r.index);
@@ -473,6 +482,7 @@ void answerFromObjectsAndReturn(StubAssembler& jit, ObjectLookupQuestion questio
     Jump hasElements = jit.branchTest8(CCallHelpers::NonZero, Address(r.object, JSCell::indexingTypeAndMiscOffset()), TrustedImm32(IndexingShapeMask));
     Label askPropertyTableForNameThatSpellsNoIndex = jit.label();
     loadStructure(jit, r.object, r.structure);
+    branchIfDictionaryAboveReceiver(r.object, isUnknown);
     answerByPropertyTableAndReturn(jit, question, r, isAbsentHere, isUnknown, isUnknown, [] { }, willReturnValue);
 
     isAbsentHere.link(&jit);
@@ -504,6 +514,7 @@ void answerFromObjectsAndReturn(StubAssembler& jit, ObjectLookupQuestion questio
     extraPropertiesDoNotSay.append(branchIfNameBeginsWithDigit());
     extraPropertiesHaveNoElements.link(&jit);
     loadStructure(jit, r.object, r.structure);
+    branchIfDictionaryAboveReceiver(objectWithExtraProperties, extraPropertiesDoNotSay);
     answerByPropertyTableAndReturn(jit, question, r, isAbsentFromExtraProperties, extraPropertiesDoNotSay, isUnknown, restoreName);
 
     isAbsentFromExtraProperties.link(&jit);

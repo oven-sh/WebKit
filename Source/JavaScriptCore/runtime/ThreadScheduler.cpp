@@ -7,6 +7,7 @@
 #include "ThreadScheduler.h"
 
 #include "AOTInstanceViews.h"
+#include "FunctionPrototype.h"
 #include "JSCInlines.h"
 #include "JSPromise.h"
 #include "JSThread.h"
@@ -134,6 +135,7 @@ struct ThreadScheduler::Runner {
     VM* vm { nullptr };
     JSThread* job { nullptr };
     Condition hasWork;
+    std::atomic<unsigned> requestsToResume { 0 };
 };
 
 ThreadScheduler::ThreadScheduler(VMGroup& group)
@@ -209,7 +211,7 @@ void ThreadScheduler::run(Runner& runner)
 
     auto hasWork = [&] {
         assertIsHeld(m_lock);
-        return runner.job || m_teardown != Teardown::None;
+        return runner.job || runner.requestsToResume || m_teardown != Teardown::None;
     };
     for (;;) {
         m_group.forgetStack(vm);
@@ -226,6 +228,8 @@ void ThreadScheduler::run(Runner& runner)
         JSLockHolder apiLocker(vm);
         if (hasJob)
             runJob(runner, vm, runner.job);
+        else if (runner.requestsToResume)
+            resume(runner, vm);
         else {
             m_group.sweepWhileIdle(vm, [&] {
                 Locker locker { m_lock };
@@ -251,6 +255,37 @@ void ThreadScheduler::run(Runner& runner)
         protectedVM = nullptr;
     }
     Thread::currentSingleton().setCurrentAtomStringTable(ownAtomStringTable);
+}
+
+void ThreadScheduler::resumeThread(VM& vm)
+{
+    Locker locker { m_lock };
+    for (auto& runner : m_runners) {
+        if (runner->vm == &vm) {
+            ++runner->requestsToResume;
+            runner->hasWork.notifyOne();
+            return;
+        }
+    }
+}
+
+NEVER_INLINE void ThreadScheduler::resume(Runner& runner, VM& vm)
+{
+    --runner.requestsToResume;
+    JSGlobalObject* globalObject = m_client->realmToResumeIn(vm);
+    MarkedArgumentBuffer function;
+    function.append(globalObject->functionPrototype());
+    ASSERT(!function.hasOverflowed());
+    JSThread* thread = JSThread::create(vm, globalObject->threadClassStructure(ThreadClass::Thread), function);
+    {
+        Locker locker { m_lock };
+        if (!isTerminating() && m_idleRunners.removeLast(&runner)) {
+            runner.job = thread;
+            ++m_numberOfRunningThreads;
+            return;
+        }
+    }
+    m_client->didFinishThread(vm);
 }
 
 NEVER_INLINE void ThreadScheduler::runJob(Runner& runner, VM& vm, JSThread* thread)

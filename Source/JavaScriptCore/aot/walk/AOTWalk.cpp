@@ -4625,6 +4625,10 @@ Reference Walker::build(Draft&& draft, const Effects* foundByCaller)
     if (isUnreachable())
         return { };
     RELEASE_ASSERT(!m_hasFailed);
+    if (accessesSharedState() && !foundByCaller) [[unlikely]] {
+        if (Reference answer = SharedAccesses::simplifyAccessToElements(*this, draft))
+            return answer;
+    }
     const uint32_t steps = stepsOfBuildOf(draft.opcode);
     if (steps & (Step::isTypeTest | Step::mayHaveNoEmitter | Step::storesIntoSlots)) [[unlikely]] {
         if (steps & Step::storesIntoSlots) {

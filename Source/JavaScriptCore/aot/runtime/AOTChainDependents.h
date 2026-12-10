@@ -91,6 +91,8 @@ public:
     // What is filed holds the name, and the dependent does not: behind an eviction the name may have been freed.
     virtual bool keepChainDependent(VM&, uint32_t, UniquedStringImpl*, [[maybe_unused]] unsigned hashOfUID, const CreatedMembers&) { return false; }
     virtual bool readsValuesInPlace() const { return false; }
+    // At the end of a collection: another thread took the object off the chain, and it died before this one heard of that.
+    virtual void mayHaveLostHolder(VM&, uint32_t) { }
 };
 
 enum class ChainDependentOwnerID : uint8_t { NoOwner = UINT8_MAX };
@@ -117,7 +119,13 @@ class ChainDependents final : ChainDependentOwner {
     WTF_MAKE_NONCOPYABLE(ChainDependents);
     WTF_MAKE_TZONE_ALLOCATED(ChainDependents);
 public:
-    explicit ChainDependents(State&);
+    enum class Audience : bool { OwnThread, AllThreads };
+    explicit ChainDependents(State&, Audience = Audience::OwnThread);
+
+    // For what all threads see: guards, global bindings, flags of structures. It hears of a change at once, from the thread
+    // that makes it. Hold TablesLocker from the walk until what depends on it is in place.
+    static ChainDependents& ofAllThreads(State&);
+
 
     ChainDependentOwnerID addOwner(ChainDependentOwner&);
     ChainDependentOwnerID idOfStructuresThatPassStores() const { return m_idOfStructuresThatPassStores; }
@@ -131,6 +139,7 @@ public:
     }
     void didCreateMembers(const CreatedMembers&);
     bool hasDependents(JSObject* object) const { return m_dependentsByObject.contains(object); }
+    bool hasDependents(JSObject*, UniquedStringImpl* uidOrNull) const;
     size_t numberOfDependents(JSObject*) const;
     JSGlobalObject* realm() const;
     bool areStoresPassedAbove(Object&);
@@ -191,17 +200,29 @@ private:
     size_t m_numberOfDependentsAddedSinceOwnersWereAsked { 0 };
     size_t m_numberOfDependentsLeftWhenOwnersWereAsked { 0 };
     RememberedSlotSet m_writtenSinceCollection;
+    const Audience m_audience;
+    std::unique_ptr<ChainDependents> m_ofAllThreads;
 };
 
 void didChangeChainObject(VM&, JSObject* changed, UniquedStringImpl* uidOrNull);
 void didSetPrototypeOfChainObject(VM&, JSObject* changed);
 void didReplaceValueOnChainObject(VM&, JSObject* changed, UniquedStringImpl*);
+void didChangeChainObjectOnOtherThread(VM&, JSObject* changed, UniquedStringImpl* uidOrNull);
 void startReportingReplacements(VM&, JSObject*);
+
+// Before the object is locked and read for a cache by any other way than walkChain(). See ChainReliance.
+void willRelyOnChainObjectSlow(VM&, JSObject*);
+ALWAYS_INLINE void willRelyOnChainObject(VM& vm, JSObject* object)
+{
+    if (threadsEnabled()) [[unlikely]]
+        willRelyOnChainObjectSlow(vm, object);
+}
 enum class StoredName : bool { MayBeSpelledByProgram, IsNotSpelledByProgram };
 bool storeCreatesOwnProperty(JSGlobalObject*, Structure* receiverStructure, JSObject* receiverOrNull, UniquedStringImpl*, StoredName = StoredName::MayBeSpelledByProgram);
 bool storeCreatesOwnProperty(JSGlobalObject*, Structure* receiverStructure, JSObject* receiverOrNull, UniquedStringImpl*, ChainDependents& ofOwner, const ChainDependent&);
 
 PropertyWalk::Presence presenceForStructure(VM&, Structure*, UniquedStringImpl*);
+bool structureMayTellPresence(Structure*, UniquedStringImpl*);
 
 } } // namespace JSC::AOT
 

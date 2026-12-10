@@ -822,9 +822,11 @@ private:
     void dispatch(const ValueContext& value)
     {
         if (value->isShared()) [[unlikely]]
-            forgetLoadsAtSharedOperation();
+            return dispatchShared(value);
         m_operationDispatchers[static_cast<size_t>(value.opcode())](*this, value);
     }
+    void dispatchShared(const ValueContext&);
+    void dispatchShared(const TerminatorContext&);
     void forgetLoadsAtSharedOperation();
     void findSharedOperations();
     // Such a loop is laid out as the walk has left it.
@@ -835,7 +837,7 @@ private:
     void dispatch(const TerminatorContext& terminator)
     {
         if (terminator->isShared()) [[unlikely]]
-            forgetLoadsAtSharedOperation();
+            return dispatchShared(terminator);
         m_terminatorDispatchers[static_cast<size_t>(terminator.kind())](*this, terminator);
     }
     template<TerminatorKind> void dispatchTerminator(const TerminatorContext&);

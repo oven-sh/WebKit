@@ -196,6 +196,7 @@ static bool engineHonorsTestingSwitch(Wire::TestingSwitch testingSwitch)
     case Wire::TestingSwitch::TreatLiteralFieldsAsDefined:
     case Wire::TestingSwitch::OverstateTypedArrayLength:
     case Wire::TestingSwitch::CheckDictionaryReadProofs:
+    case Wire::TestingSwitch::ShareEverything:
         return true;
     }
     RELEASE_ASSERT_NOT_REACHED();

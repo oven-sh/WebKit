@@ -69,7 +69,7 @@ bool throwMessageOfStandIn(JSGlobalObject* realm, JSCell* standIn)
     String message;
     {
         Locker locker { membersLock };
-        for (const StandIn& known : membersByVM().find(&realm->vm())->value.standIns) {
+        for (const StandIn& known : membersByVM().find(&standIn->owningVM())->value.standIns) {
             if (known.function.get() == standIn)
                 message = known.message;
         }
@@ -260,7 +260,7 @@ bool isOmittedFunctionPlaceholder(JSCell* cell)
     if (!cell->inherits<StandInForValue>())
         return false;
     Locker locker { membersLock };
-    auto found = membersByVM().find(&cell->vm());
+    auto found = membersByVM().find(&cell->owningVM());
     if (found == membersByVM().end())
         return false;
     return std::ranges::any_of(found->value.standIns, [&](const StandIn& standIn) {
@@ -271,10 +271,12 @@ bool isOmittedFunctionPlaceholder(JSCell* cell)
 void explainOmittedMemberError(JSGlobalObject* realm, JSObject* error, JSValue base)
 {
     VM& vm = realm->vm();
+    if (!base || !base.isCell() || !isPlaceholderForOmittedBuiltin(base.asCell()))
+        return;
     String sentence;
     {
         Locker locker { membersLock };
-        auto found = membersByVM().find(&vm);
+        auto found = membersByVM().find(&base.asCell()->owningVM());
         if (found == membersByVM().end())
             return;
         for (const StandIn& standIn : found->value.standIns) {

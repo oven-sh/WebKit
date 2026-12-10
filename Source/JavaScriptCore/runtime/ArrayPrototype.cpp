@@ -2461,7 +2461,8 @@ static uint64_t flatIntoArray(JSGlobalObject* globalObject, JSObject* target, JS
             if (depth == std::numeric_limits<uint64_t>::max()) [[unlikely]]
                 newDepth = depth;
             JSObject* elementObject = asObject(element);
-            SharedCellLocker threadLocker { arrayToLock(elementObject) };
+            // Not at every level: each call to JavaScript would take all of those locks again.
+            SharedCellLocker threadLocker { newDepth ? nullptr : arrayToLock(elementObject) };
             uint64_t elementLength = toLength(globalObject, elementObject);
             RETURN_IF_EXCEPTION(scope, { });
             targetIndex = flatIntoArray(globalObject, target, elementObject, elementLength, targetIndex, newDepth);

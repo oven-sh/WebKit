@@ -5449,6 +5449,8 @@ static bool isAllocatedOnOneJoinPredecessor(const Code& code, Reference object)
 
 static Reference arrayFreedByStoreInTypedAccess(Walker& walker, const BodyValue& store, Reference object, const ReceiversOfTypedAccess& receivers, const FieldOfTypedAccess& field, PropertyKeyID key)
 {
+    if (store.opcode() == Opcode::PropSet && walker.facts().sharing().ofValue(walker.currentFunction(), walker.currentBodyIndex(), store.objectOperand()) != Sharing::Confined)
+        return { };
     if (store.opcode() != Opcode::PropSet || !walker.facts().linked().storeFreesList(walker.currentFunction(), store.id()) || !walker.isDoneInIterations() || !walker.has(Mechanism::EscapeAnalysis) || !walker.has(Mechanism::CellsInFrames))
         return { };
     Reference held = valueInSlotForTypedAccess(walker, object, field);
@@ -6471,6 +6473,9 @@ bool isBeingMadeByBodyBeingRead(const Walker& walker, ValueID object)
 
 static LayoutID findClassOfAssignedValue(const Walker& walker, const ReceiversOfTypedAccess& receivers, PropertyKeyID key)
 {
+    // Another thread can take the value out of the word between the test and the read.
+    if (walker.program().usesThreads)
+        return { };
     LayoutID only;
     for (LayoutID member : receivers.members) {
         if (walker.program().at(member).kind != LayoutKind::Instance)

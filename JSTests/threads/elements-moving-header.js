@@ -1,20 +1,27 @@
 //@ requireOptions("--useJSThreads=1")
-//@ runDefault
-//@ run("dense", "--keepDenseArraysDense=1")
 load("./resources/harness.js", "caller relative");
 
-// shift() and unshift() move the butterfly's header. Readers must never take it for an element, or an element for it.
-const length = 300;
-const token = { };
+function makeArray(length, valueAt, { hasNames, usesArrayStorage }) {
+    const array = [];
+    for (let i = 0; i < length; ++i)
+        array.push(valueAt(i));
+    if (usesArrayStorage)
+        ensureArrayStorage(array);
+    return hasNames ? Object.assign(array, { first: "first", second: "second" }) : array;
+}
 
-for (const value of [0x7ffffff0, 1e300, token]) {
-    for (const hasNames of [false, true]) {
-        const arrays = Array.from({ length: 30 }, () => {
-            const array = [];
-            for (let i = 0; i < length; ++i)
-                array.push(value);
-            return hasNames ? Object.assign(array, { first: "first", second: "second" }) : array;
-        });
+// With named properties, a short array moves its elements and a long one becomes a dictionary.
+const kinds = [false, true].flatMap(usesArrayStorage => [
+    { usesArrayStorage, length: 300, hasNames: false },
+    { usesArrayStorage, length: 300, hasNames: true },
+    { usesArrayStorage, length: 1500, hasNames: true },
+]);
+
+// shift() and unshift() move the butterfly's header. Readers must never take it for an element, or an element for it.
+for (const value of [0x7ffffff0, 1e300, { }]) {
+    for (const kind of kinds) {
+        const { length, hasNames } = kind;
+        const arrays = Array.from({ length: 15 }, () => makeArray(length, () => value, kind));
         const shared = { array: arrays[0] };
         inParallel(4, id => {
             if (!id) {
@@ -46,29 +53,29 @@ for (const value of [0x7ffffff0, 1e300, token]) {
     }
 }
 
-// An array with named properties moves its elements instead.
-{
-    const array = Object.assign(Array.from({ length }, (_, i) => i), { name: "name" });
+// The order is kept, whichever of them moves.
+for (const kind of kinds) {
+    const array = makeArray(kind.length, i => i, kind);
     for (let i = 0; i < 50; ++i)
         shouldBe(array.shift(), i);
     for (let i = 49; i >= -2000; --i)
         array.unshift(i);
     array.splice(3, 2);
     array.splice(3, 0, -1997, -1996);
-    shouldBe(array.length, length + 2000);
+    shouldBe(array.length, kind.length + 2000);
     for (let i = 0; i < array.length; ++i)
         shouldBe(array[i], i - 2000);
-    shouldBe(array.name, "name");
+    shouldBe(array.second, kind.hasNames ? "second" : undefined);
 }
 
 // As a queue, every item is taken once.
-{
-    const count = 4000;
-    const queue = Array.from({ length }, (_, i) => i);
+for (const kind of kinds) {
+    const count = 1500;
+    const queue = makeArray(kind.length, i => i, kind);
     const taken = inParallel(4, id => {
         const items = [];
         for (let i = 0; i < count; ++i) {
-            const item = length + id * count + i;
+            const item = kind.length + id * count + i;
             if (i & 1)
                 queue.push(item);
             else
@@ -77,7 +84,7 @@ for (const value of [0x7ffffff0, 1e300, token]) {
         }
         return items;
     });
-    const all = taken.flat().concat(queue).sort((a, b) => a - b);
-    shouldBe(all.length, length + 4 * count);
+    const all = Int32Array.from(taken.flat().concat(queue)).sort();
+    shouldBe(all.length, kind.length + 4 * count);
     all.forEach((item, i) => shouldBe(item, i));
 }

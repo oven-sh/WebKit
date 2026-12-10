@@ -16,6 +16,7 @@
 #include "AOTInstance.h"
 #include "AOTObject.h"
 #include "AOTObjectModel.h"
+#include "AOTSharedTables.h"
 #include "AOTSlimClosure.h"
 #include "AOTState.h"
 #include "AbstractSlotVisitorInlines.h"
@@ -90,6 +91,7 @@ void ClosureTable::setAsyncBoundFunctionStructure(Structure* structure)
     if (m_asyncBoundFunctionStructure || structure->realm() != globalObject || structure->storedPrototype() != JSValue(globalObject->asyncFunctionPrototype()))
         return;
     m_state.immortalCells->add(structure);
+    publicationFence();
     m_asyncBoundFunctionStructure = structure;
 }
 
@@ -107,7 +109,7 @@ void ClosureTable::didGivePrototypePropertyTo(VM& vm, JSObject* closure)
     if (numberOfOtherProperties)
         return;
     uint32_t id = std::bit_cast<uint32_t>(structure->id());
-    for (uint32_t& known : m_state.instance.closures.structuresWithPrototypeProperty) {
+    for (uint32_t& known : instanceOfCurrentThread(m_state.instance).closures.structuresWithPrototypeProperty) {
         if (known == id)
             return;
         if (known)
@@ -148,6 +150,11 @@ Structure* ClosureTable::reifiedSlimClosureStructure(VM& vm, FunctionID function
     bool isAsync = kind.isAsync;
     bool hasPrototypeProperty = FunctionTables::hasPrototypePropertyAtCreation(kind);
     Structure*& structure = m_reifiedSlimClosureStructures[isAsync][hasPrototypeProperty];
+    if (Structure* made = structure) {
+        subscriptionFence();
+        return made;
+    }
+    TablesLocker tablesLocker { m_state };
     if (!structure) {
         if (!m_functionIndexPrivateName)
             m_functionIndexPrivateName = PrivateSymbolImpl::create(*StringImpl::create("function"_span8).ptr());
@@ -171,6 +178,7 @@ Structure* ClosureTable::reifiedSlimClosureStructure(VM& vm, FunctionID function
             m_uncreatedPrototypeProperty = CustomGetterSetter::create(vm, createPrototypeProperty, nullptr);
             m_state.immortalCells->add(m_uncreatedPrototypeProperty);
         }
+        publicationFence();
         structure = next;
         m_state.immortalCells->add(structure);
     }
@@ -213,6 +221,7 @@ JSObject* ClosureTable::createClosureForOneCall(VM& vm, FunctionID function)
 
 JSObject* ClosureTable::calleeOfModuleBodies(VM& vm, FunctionID body)
 {
+    TablesLocker tablesLocker { m_state };
     ClosureFunctionRangeData closureFunctions = m_tables.closureFunctions;
     RELEASE_ASSERT(closureFunctions.first <= body.index() && body.index() < closureFunctions.end && m_state.instance.functionTables.closureWords[m_tables.closureNumberOf(body.index())]);
     if (!m_calleeOfModuleBodies) [[unlikely]] {
@@ -247,10 +256,12 @@ bool ClosureTable::hasSingletonClosure(FunctionID function) const
 void ClosureTable::didCreateClosureFor(FunctionID function, JSCell* cell)
 {
     m_state.objects->classes.didRegisterClosure(function);
-    if (!m_tables.kindOfFunction(function.index()).isInRuntimeModule)
+    // The cards let a stub make a closure and enter it by itself, which two threads could do for one function.
+    if (!threadsEnabled() && !m_tables.kindOfFunction(function.index()).isInRuntimeModule)
         m_state.instance.closureTable.cards = m_writtenRegions.cards();
     uint32_t number = m_tables.cellOfClosureFunction(function.index());
     RELEASE_ASSERT(number);
+    publicationFence();
     if (m_state.instance.options().useWideReferences()) {
         static_cast<JSCell**>(m_state.instance.closureCells)[number] = cell;
         m_state.immortalCells->add(cell);
@@ -262,6 +273,7 @@ void ClosureTable::didCreateClosureFor(FunctionID function, JSCell* cell)
 
 void ClosureTable::registerClassObject(Closure* closure)
 {
+    TablesLocker tablesLocker { m_state };
     FunctionID function = m_state.objects->classes.functionOfOwnClosure(*closure);
     m_state.objects->classes.didRegisterClosure(function);
     if (!closureIfCreated(function) && !m_state.objects->classes.tryHoldClassObjectWhileReached(function, closure))
@@ -270,6 +282,7 @@ void ClosureTable::registerClassObject(Closure* closure)
 
 void ClosureTable::registerFirstClassObject(Closure* closure, FunctionID constructor, const LayoutData& classLayout)
 {
+    TablesLocker tablesLocker { m_state };
     ASSERT(constructor == m_state.objects->classes.functionOfOwnClosure(*closure) && !closureIfCreated(constructor));
     m_state.objects->classes.didRegisterClosure(constructor);
     if (!m_state.objects->classes.tryHoldClassObjectWhileReached(classLayout, constructor, closure))
@@ -278,6 +291,7 @@ void ClosureTable::registerFirstClassObject(Closure* closure, FunctionID constru
 
 void ClosureTable::registerClosureOfMember(FunctionID function, JSCell* closure)
 {
+    TablesLocker tablesLocker { m_state };
     m_state.objects->classes.didRegisterClosure(function);
     ASSERT(hasCellFor(function) && !closureIfCreated(function));
     if (!m_state.objects->classes.tryHoldClassObjectWhileReached(function, closure))
@@ -286,6 +300,7 @@ void ClosureTable::registerClosureOfMember(FunctionID function, JSCell* closure)
 
 void ClosureTable::forgetClosures(uint32_t firstCell, uint32_t numberOfCells)
 {
+    TablesLocker tablesLocker { m_state };
     RELEASE_ASSERT(firstCell && static_cast<uint64_t>(firstCell) + numberOfCells <= m_tables.numberOfClosureCells);
     m_state.countWriteForEffectsNet(Typed::CountInEffectsNet::WordsOfStaticsWritten);
     if (m_state.instance.options().useWideReferences()) {
@@ -308,6 +323,9 @@ JSCell* ClosureTable::closure(VM& vm, FunctionID function)
         RELEASE_ASSERT(!m_state.objects->classes.isMarkOfEvaluationThatDied(cell));
         return cell;
     }
+    TablesLocker tablesLocker { m_state };
+    if (threadsEnabled() && closureIfCreated(function)) [[unlikely]]
+        return closure(vm, function);
     ASSERT(!m_tables.captureCountsOf(function.index()).captures);
     FunctionKindData kind = m_tables.kindOfFunction(function.index());
     if (kind.isSlim) {

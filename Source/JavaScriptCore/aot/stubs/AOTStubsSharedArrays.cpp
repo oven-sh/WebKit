@@ -354,6 +354,8 @@ static void generateFindLength(StubAssembler& jit)
     JumpList failed;
     failed.append(jit.branchIfNotCell(base));
     Jump isNoArray = jit.branchIfNotType(base, JSTypeRange { ArrayType, DerivedArrayType });
+    // An array has the flag if it is restricted to a thread.
+    failed.append(jit.branchTest8(CCallHelpers::NonZero, Address(base, JSCell::typeInfoFlagsOffset()), TrustedImm32(OverridesGetPrototype)));
     loadLength(jit, base, returnLength, failed);
 
     isNoArray.link(&jit);

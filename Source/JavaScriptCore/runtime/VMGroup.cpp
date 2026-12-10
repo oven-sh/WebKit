@@ -335,7 +335,7 @@ bool VMGroup::stopAtPoll(VM& vm)
         whileStopped(vm, stopped, [] { });
     }
     stopForCollectionIfNecessary(vm);
-    return !(member.m_state.load() & wantedBits);
+    return vm.didSynchronizeWithOtherThreads() && !(member.m_state.load() & wantedBits);
 }
 
 void VMGroup::stopForCollectionIfNecessary(VM& vm)
@@ -694,6 +694,8 @@ void VMGroup::resumeAfterPause(bool endsCollection)
     Members withNewGarbage;
     if (endsCollection)
         didFinishCollection(withNewGarbage);
+    // Null while the root VM is being made.
+    AtomStringTable* sharedAtomStringTable = m_sharedAtomStringTable;
     s_stoppedGroup = nullptr;
     resumeThreads(m_stoppedByCollector, wantedForCollection, endsCollection ? GiveTurn::Yes : GiveTurn::No);
     if (!endsCollection)
@@ -706,11 +708,12 @@ void VMGroup::resumeAfterPause(bool endsCollection)
     }
     if (!withNewGarbage.isEmpty())
         m_scheduler->didLeaveGarbage();
+    if (sharedAtomStringTable)
+        sharedAtomStringTable->removeUnusedSharedAtoms(m_rootVM.heap.lastCollectionScope() == CollectionScope::Full);
 }
 
 void VMGroup::didFinishCollection(Members& withNewGarbage)
 {
-    bool wasFull = m_rootVM.heap.lastCollectionScope() == CollectionScope::Full;
     AtomStringTable* ownAtomStringTable = Thread::currentSingleton().setCurrentAtomStringTable(m_rootVM.atomStringTable());
     size_t allocatingThreads = 0;
     for (VMGroupMember* member : m_members) {
@@ -747,7 +750,6 @@ void VMGroup::didFinishCollection(Members& withNewGarbage)
             withNewGarbage.append(member);
     }
     m_rootVM.heap.m_stringsFoundOnStack.clear();
-    m_rootVM.atomStringTable()->removeUnusedSharedAtoms(wasFull);
     Thread::currentSingleton().setCurrentAtomStringTable(ownAtomStringTable);
 
     updateBytesAllowedPerCycle(allocatingThreads);
@@ -809,6 +811,17 @@ static VMGroup::LazyInitialization* findLazyInitialization(VMGroup& group, uintp
     return nullptr;
 }
 
+static thread_local VMGroup::LazyInitialization* s_innermostLazyInitialization;
+
+uintptr_t valueSetByInitializerOnCurrentThread(const uintptr_t& property)
+{
+    for (auto* initialization = s_innermostLazyInitialization; initialization; initialization = initialization->outer) {
+        if (initialization->property == &property)
+            return initialization->value;
+    }
+    return 0;
+}
+
 uintptr_t initializeLazyPropertyOnce(VM& vm, const JSCell* owner, uintptr_t& property, void (*initializer)(const void*), const void* argument)
 {
     constexpr uintptr_t lazyTag = 1;
@@ -830,7 +843,8 @@ uintptr_t initializeLazyPropertyOnce(VM& vm, const JSCell* owner, uintptr_t& pro
         return property;
 
     DeferTerminationForAWhile deferTermination { vm };
-    VMGroup::LazyInitialization initialization { &property, &vm, 0 };
+    VMGroup::LazyInitialization initialization { &property, &vm, 0, s_innermostLazyInitialization };
+    SetForScope innermost { s_innermostLazyInitialization, &initialization };
     group.lazyInitializations.append(&initialization);
     WTF::atomicStore<MemoryOrder::Relaxed>(&property, property | initializingTag);
     initializer(argument);
@@ -864,8 +878,26 @@ void BlockingScope::run(WhileBlocked whileBlocked, const ScopedLambda<void()>& f
     VMGroup& group = *vm->group();
     group.whileStopped(*vm, group.whatMayBeDoneHere(*vm, whileBlocked), function);
     group.didBlock(*vm);
+    if (whileBlocked == WhileBlocked::ChangeAnything)
+        vm->didSynchronizeWithOtherThreads();
     if (suspendedLocks)
         ThreadLocks::resume(suspendedLocks);
+}
+
+void BlockingScope::interrupt(const ScopedLambda<void()>& function)
+{
+    VM* vm = s_currentVM;
+    if (!vm || vm->group()->isRunning(*vm))
+        return function();
+    VMGroupMember& member = *vm->groupMember();
+    CurrentThreadState* threadState = member.m_threadState;
+    uint8_t stopped = member.m_state.load() & VMGroup::stoppedBits;
+    leave(*vm);
+    function();
+    if (!threadState)
+        return vm->group()->releaseAccess(*vm);
+    member.m_threadState = threadState;
+    vm->group()->didStop(member, stopped);
 }
 
 VM* BlockingScope::enter()
@@ -880,6 +912,7 @@ void BlockingScope::leave(VM& vm)
 {
     vm.group()->willRun(*vm.groupMember());
     vm.group()->didBlock(vm);
+    vm.didSynchronizeWithOtherThreads();
 }
 
 bool VMGroup::isRunning(const VM& vm) const

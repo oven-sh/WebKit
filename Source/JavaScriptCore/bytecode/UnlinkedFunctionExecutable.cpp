@@ -40,6 +40,7 @@
 #include "SourceProfiler.h"
 #include "Structure.h"
 #include "UnlinkedFunctionCodeBlock.h"
+#include "VariableEnvironmentInlines.h"
 #include <wtf/TZoneMallocInlines.h>
 
 namespace JSC {
@@ -50,6 +51,16 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(UnlinkedFunctionExecutable::RareData);
 static_assert(sizeof(UnlinkedFunctionExecutable) <= 128, "UnlinkedFunctionExecutable should fit in a 128-byte cell to keep allocated blocks count to only one after initializing JSGlobalObject.");
 
 const ClassInfo UnlinkedFunctionExecutable::s_info = { "UnlinkedFunctionExecutable"_s, nullptr, nullptr, nullptr, CREATE_METHOD_TABLE(UnlinkedFunctionExecutable) };
+
+// The generator takes references to the first link, which are not counted atomically, and inflates the environments that
+// it searches. With a first link of its own, and nothing left to inflate, it writes to nothing that other threads use.
+static RefPtr<TDZEnvironmentLink> unsharedTDZEnvironmentLink(VM& vm, RefPtr<TDZEnvironmentLink> shared)
+{
+    auto first = TDZEnvironmentLink::create(vm.m_compactVariableMap->get(TDZEnvironment { }), WTF::move(shared));
+    for (auto* link = first.get(); link; link = link->parent())
+        link->contains(vm.propertyNames->emptyIdentifier.impl());
+    return first;
+}
 
 static UnlinkedFunctionCodeBlock* generateUnlinkedFunctionCodeBlock(
     VM& vm, UnlinkedFunctionExecutable* executable, const SourceCode& source,
@@ -69,6 +80,7 @@ static UnlinkedFunctionCodeBlock* generateUnlinkedFunctionCodeBlock(
     }
 
     function->finishParsing(executable->name().impl(), executable->functionMode());
+    EngineLocker codeLocker { EngineLock::Code };
     executable->recordParse(function->features(), function->lexicallyScopedFeatures(), function->hasCapturedVariables());
 
     bool isClassContext = executable->superBinding() == SuperBinding::Needed || executable->parseMode() == SourceParseMode::ClassFieldInitializerMode;
@@ -79,8 +91,15 @@ static UnlinkedFunctionCodeBlock* generateUnlinkedFunctionCodeBlock(
     RefPtr<DeclaredNamesLink> parentDeclaredNames = executable->takeParentDeclaredNames();
     const FixedVector<Identifier>* generatorOrAsyncWrapperFunctionParameterNames = executable->generatorOrAsyncWrapperFunctionParameterNames();
     const PrivateNameEnvironment* parentPrivateNameEnvironment = executable->parentPrivateNameEnvironment();
+    if (threadsEnabled() && !parentDeclaredNames) [[unlikely]] {
+        if (parentScopeTDZVariables)
+            parentScopeTDZVariables = unsharedTDZEnvironmentLink(vm, WTF::move(parentScopeTDZVariables));
+        codeLocker.unlockEarly();
+    }
     error = BytecodeGenerator::generate(vm, function.get(), source, result, codeGenerationMode, parentScopeTDZVariables, generatorOrAsyncWrapperFunctionParameterNames, parentPrivateNameEnvironment, optimize, WTF::move(parentDeclaredNames));
 
+    EngineLocker resultLocker { EngineLock::Code };
+    parentScopeTDZVariables = nullptr;
     if (error.isValid())
         return nullptr;
     vm.codeCache()->updateCache(executable, source, kind, result);
@@ -287,6 +306,15 @@ UnlinkedFunctionCodeBlock* UnlinkedFunctionExecutable::unlinkedCodeBlockFor(
         break;
     }
 
+    // Threads compile different functions at the same time, but for built-ins, to whose private names the embedder can add.
+    if (!isBuiltinFunction())
+        codeLocker.unlockEarly();
+    CellLocker threadLocker { this };
+    if (threadsEnabled()) [[unlikely]] {
+        if (auto& existing = specializationKind == CodeSpecializationKind::CodeForCall ? m_unlinkedCodeBlockForCall : m_unlinkedCodeBlockForConstruct)
+            return existing.get();
+    }
+
     UnlinkedFunctionCodeBlock* result = generateUnlinkedFunctionCodeBlock(
         vm, this, source, specializationKind, codeGenerationMode, 
         isBuiltinFunction() ? UnlinkedBuiltinFunction : UnlinkedNormalFunction, 
@@ -295,6 +323,7 @@ UnlinkedFunctionCodeBlock* UnlinkedFunctionExecutable::unlinkedCodeBlockFor(
     if (error.isValid())
         return nullptr;
 
+    EngineLocker resultLocker { EngineLock::Code };
     switch (specializationKind) {
     case CodeSpecializationKind::CodeForCall:
         m_unlinkedCodeBlockForCall.set(vm, this, result);

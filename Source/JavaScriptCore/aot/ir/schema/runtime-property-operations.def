@@ -73,6 +73,7 @@ runtime MapClear, SetClear : void (JSCell* collection) ; reads(all) writes(Colle
 runtime NewMapIterator, NewSetIterator : JSCell* (JSCell* collection, uint32_t kind) ; reads(all) writes(CollectionStorage, AllocatorState, RuntimeState) collects
 runtime MapNext, SetNext : UGPRPair (JSCell* collection, EncodedJSValue table, uint32_t entry, EncodedJSValue* results) ; reads(all) writes(CollectionStorage, AllocatorState, RuntimeState)
 runtime StepSharedCollection : UGPRPair (JSCell* collection, EncodedJSValue table, uint32_t entry, EncodedJSValue* results) ; reads(all) writes(CollectionStorage, AllocatorState, RuntimeState)
+runtime StepSharedIterator : EncodedJSValue (EncodedJSValue iterator) ; unknownCode
 runtime TableOfSharedCollection : EncodedJSValue (JSCell* collection) ; reads(all)
 runtime LengthOfSharedArray, SizeOfSharedCollection : size_t (JSCell* owner) ; reads(all)
 runtime FindSharedElement : EncodedJSValue (EncodedJSValue base, EncodedJSValue position) ; reads(all)

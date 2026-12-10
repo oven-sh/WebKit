@@ -60,6 +60,8 @@ public:
     JSValue fillWatchedValue(JSGlobalObject*, BuiltinCellKey);
     ALWAYS_INLINE JSValue readValueInPlace(uint32_t encodedKey) const
     {
+        if (threadsEnabled()) [[unlikely]]
+            return readValueInPlaceWithThreads(encodedKey);
         for (const ValueReadInPlace& read : m_valuesReadInPlace) {
             if (read.encodedKey == encodedKey)
                 return read.holder->structureID() == read.structure ? read.holder->getDirect(read.offset) : JSValue();
@@ -85,16 +87,8 @@ public:
     bool didLock(BuiltinID, JSObject*);
     bool hasLocked(BuiltinID id) const { return m_lockedBuiltins.get(id.index()); }
     BuiltinID builtinOfLockedObject(JSObject*) const;
-    void awaitConstructor(JSObject* prototype, BuiltinID constructor) { m_awaitedConstructors.append({ prototype, constructor }); }
-    BuiltinID takeAwaitedConstructor(JSObject* prototype)
-    {
-        size_t index = m_awaitedConstructors.findIf([&](const AwaitedConstructor& awaited) { return awaited.prototype == prototype; });
-        if (index == notFound)
-            return { };
-        BuiltinID constructor = m_awaitedConstructors[index].constructor;
-        m_awaitedConstructors.removeAt(index);
-        return constructor;
-    }
+    void awaitConstructor(JSObject* prototype, BuiltinID constructor);
+    BuiltinID takeAwaitedConstructor(JSObject* prototype);
 
     const BitVector& builtinsToLock() const { return m_builtinsToLock; }
     const BitVector& holdersThatTellOfWrites() const { return m_holdersThatTellOfWrites; }
@@ -111,16 +105,20 @@ public:
     }
 
     using ObjectsByBuiltin = HashMap<uint32_t, JSObject*, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>>;
+    JSObject* lockedObject(BuiltinID) const;
     const ObjectsByBuiltin& lockedObjects() const { return m_lockedObjects; }
 
 private:
     std::optional<uint32_t> numberOf(BuiltinCellKey) const;
     void takeFunctionAsWritten(BuiltinID member);
+    JSValue readValueInPlaceWithThreads(uint32_t encodedKey) const;
     JSObject* findKnownObject(BuiltinID) const;
     std::expected<JSCell*, BuiltinLookupFailure> find(BuiltinCellKey);
+    std::expected<JSCell*, BuiltinLookupFailure> findUnlessWrittenMeanwhile(BuiltinCellKey);
     std::expected<JSCell*, BuiltinLookupFailure> findInKnownHolder(BuiltinCellKey, JSObject* holder);
-    void fillAndKeepAlive(uint32_t number, JSCell*);
+    JSCell* fillAndKeepAlive(uint32_t number, JSCell*);
     bool awaitCreation(uint32_t number);
+    bool wasStoredInPlaceOfAwaitedMember(uint32_t number);
     void loadModuleOf(BuiltinID);
 
     State& m_state;
