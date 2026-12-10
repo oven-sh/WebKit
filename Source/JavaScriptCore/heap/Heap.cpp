@@ -959,14 +959,7 @@ void Heap::iterateExecutingAndCompilingCodeBlocksWithoutHoldingLocks(Visitor& vi
 void Heap::gatherStackRoots(ConservativeRoots& roots)
 {
     if (VMGroup* group = vm().group()) {
-        // The root heap's scan finds the cells of all heaps.
-        bool isNeeded = !vm().isThreadVM();
-#if ENABLE(WEBASSEMBLY)
-        isNeeded |= m_webAssemblyInstanceSpace && m_boxedWasmCalleeFilter.bits();
-#endif
-        if (!isNeeded)
-            return;
-        group->forEachStoppedStack([&](void* begin, void* end) {
+        group->forEachStackOfStoppedThread(vm(), [&](void* begin, void* end) {
             m_collector->assertIsMarkerWithWorldStopped();
             roots.add(begin, end, *m_jitStubRoutines, *m_codeBlocks);
         });
@@ -2085,6 +2078,9 @@ void Heap::collect(Synchronousness synchronousness, GCRequest request)
     ASSERT(vm().currentThreadIsHoldingAPILock());
     assertIsAccessHolder();
 
+    if (VMGroup* group = vm().group(); group && !group->canWaitForCollector(vm()))
+        synchronousness = Async;
+
     // A synchronous request needs a collection that starts after it; an asynchronous one doesn't.
     if (synchronousness == Async && m_collector->isSubsumedByQueuedRequest(request))
         return;
@@ -2530,6 +2526,16 @@ static bool bytesAreAllZero(std::span<const uint8_t> bytes)
     return !bytes[0] && equalSpans(bytes.first(bytes.size() - 1), bytes.subspan(1));
 }
 
+// They keep their contents or become zeros.
+static void releasePagesUntilNextUse(void* begin, size_t size)
+{
+#if OS(LINUX)
+    OSAllocator::decommit(begin, size);
+#else
+    OSAllocator::hintMemoryNotNeededSoon(begin, size);
+#endif
+}
+
 // Most threads never use these. A page of zeros takes no memory until it is written to.
 void Heap::releaseUnusedPagesOfCaches()
 {
@@ -2541,7 +2547,7 @@ void Heap::releaseUnusedPagesOfCaches()
             while (end + pageSize() <= bytes.size() && bytesAreAllZero(bytes.subspan(end, pageSize())))
                 end += pageSize();
             if (end > begin)
-                OSAllocator::hintMemoryNotNeededSoon(&bytes[begin], end - begin);
+                releasePagesUntilNextUse(&bytes[begin], end - begin);
             begin = end + pageSize();
         }
     };
@@ -2585,10 +2591,9 @@ void Heap::sweepAndClearCachesInEpilogue()
     // Drop the old buffers of strings no stack refers to. No GCOwnedDataScope can be reading them, and a
     // compiler thread that read one has since stopped at a safepoint, so it no longer holds it.
     m_possiblyAccessedStringsFromConcurrentThreadsOrGCOwnedDataScope.removeAllMatching([&](const auto& iter) {
-        return !rootHeap().m_stringsFoundOnStack.contains(iter.first);
+        return !m_stringsFoundOnStack.contains(iter.first);
     });
-    if (!vm().group() || vm().isThreadVM())
-        m_stringsFoundOnStack.clear();
+    m_stringsFoundOnStack.clear();
 
     vm().immutableButterflyToStringCache.clear();
 
@@ -2721,7 +2726,7 @@ void Heap::releaseMemoryOfIdleThread()
         uintptr_t begin = roundUpToMultipleOf(pageSize(), std::bit_cast<uintptr_t>(vm().stackLimit()));
         uintptr_t end = (std::bit_cast<uintptr_t>(currentStackPointer()) - marginOfStack) & ~(pageSize() - 1);
         if (begin < end)
-            OSAllocator::hintMemoryNotNeededSoon(std::bit_cast<void*>(begin), end - begin);
+            releasePagesUntilNextUse(std::bit_cast<void*>(begin), end - begin);
     }
 #if USE(MIMALLOC)
     bmalloc::api::scavengeThisThread(/* force */ false);
@@ -2730,7 +2735,11 @@ void Heap::releaseMemoryOfIdleThread()
 
 size_t Heap::bytesAllowedPerCycleOfGroup(size_t bytesForThreads)
 {
-    size_t result = std::max(m_maxHeapSize - m_sizeAfterLastCollect, std::min(bytesForThreads, memoryLimitForGrowth() / 8));
+    bytesForThreads = std::min(bytesForThreads, memoryLimitForGrowth() / 8);
+    // Every collection promotes what each thread is working on.
+    if (m_sizeAfterLastCollect - m_sizeAfterLastFullCollect < bytesForThreads / 2)
+        m_shouldDoFullCollection = false;
+    size_t result = std::max(m_maxHeapSize - m_sizeAfterLastCollect, bytesForThreads);
     if (overCriticalMemoryThreshold())
         result = std::min(result, m_maxEdenSizeWhenCritical);
     if (Options::gcMaxHeapSize())
