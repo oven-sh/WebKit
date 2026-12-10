@@ -4192,7 +4192,7 @@ static bool isConstantUndefinedOrNullInLinkLayouts(const SummaryNode& node)
     return node.kind == SummaryNode::Kind::Constant && (TypeID::fromBits(node.first) == TypeID(TypeTable::undefined) || TypeID::fromBits(node.first) == TypeID(TypeTable::null));
 }
 
-enum class TraitOfWriteInLinkLayouts : uint8_t {
+enum class TraitOfWriteInLinkLayouts : uint16_t {
     ComesAfterConstruction = 1 << 0,
     AddsWhatIsNotListed = 1 << 1,
     MayRunSetter = 1 << 2,
@@ -4201,6 +4201,7 @@ enum class TraitOfWriteInLinkLayouts : uint8_t {
     FillsObjectBeingConstructed = 1 << 5,
     BringsUndefinedOrNull = 1 << 6,
     MayChangePrototype = 1 << 7,
+    FillsResultOfConstruction = 1 << 8,
 };
 
 class OnlyFunctionsInLinkLayouts {
@@ -4699,6 +4700,7 @@ private:
     BitVector m_keysOfTestedFields;
     BitVector m_fieldsGivenUndefinedByMakers;
     BitVector m_fieldsFilledByConstructors;
+    BitVector m_fieldsFilledInsideConstructors;
     BitVector m_fieldsGivenUndefinedOrNullLate;
     BitVector m_fieldsGivenUndefinedOrNullByMakers;
     BitVector m_fieldsGivenValuesByMakers;
@@ -4935,6 +4937,7 @@ WriterOfLinkLayouts::WriterOfLinkLayouts(const LinkFlow& flow, LinkTables& table
     m_keysOfTestedFields.ensureSize(m_program.types.numberOfPropertyKeys());
     m_fieldsGivenUndefinedByMakers.ensureSize(tables.fields.size());
     m_fieldsFilledByConstructors.ensureSize(tables.fields.size());
+    m_fieldsFilledInsideConstructors.ensureSize(tables.fields.size());
     m_fieldsGivenUndefinedOrNullLate.ensureSize(tables.fields.size());
     m_fieldsGivenUndefinedOrNullByMakers.ensureSize(tables.fields.size());
     m_fieldsGivenValuesByMakers.ensureSize(tables.fields.size());
@@ -6271,6 +6274,8 @@ ALWAYS_INLINE void WriterOfLinkLayouts::lookAtAccesses(FunctionID id, const Thin
             if (std::optional<FieldReference> found = findField(m_program, constructed, access.key)) {
                 (traits.contains(Trait::FillsObjectBeingConstructed) ? m_fieldsFilledByConstructors : m_fieldsGivenUndefinedByMakers).quickSet(cellOf(*found));
                 m_layoutsGivenUndefinedByMakers.quickSet(constructed.index());
+                if (traits.contains(Trait::FillsObjectBeingConstructed))
+                    m_fieldsFilledInsideConstructors.quickSet(cellOf(*found));
             }
         }
         NumberOperands operands;
@@ -6416,7 +6421,9 @@ WriterOfLinkLayouts::Traits WriterOfLinkLayouts::traitsOfStoreOfMaker(FunctionID
         return { };
     if (isConstantUndefinedInLinkLayouts(summary.nodes[access.value]))
         return Trait::GivesUndefinedToObjectBeingMade;
-    return isConstructing ? Traits { Trait::FillsObjectBeingConstructed } : Traits { };
+    if (!isConstructing)
+        return { };
+    return subject.kind == SummaryNode::Kind::ResultOfCall ? Traits { Trait::FillsObjectBeingConstructed, Trait::FillsResultOfConstruction } : Traits { Trait::FillsObjectBeingConstructed };
 }
 
 static ValueID stripChecksInLinkLayouts(const BodyIndex& index, ValueID value)
@@ -8802,8 +8809,11 @@ void WriterOfLinkLayouts::noteWriteInto(LayoutID layout, PropertyKeyID key, Trai
         m_fieldsGivenUndefinedByMakers.quickSet(cellOf(*found));
         m_layoutsGivenUndefinedByMakers.quickSet(layout.index());
     }
-    if (traits.contains(Trait::FillsObjectBeingConstructed))
+    if (traits.contains(Trait::FillsObjectBeingConstructed)) {
         m_fieldsFilledByConstructors.quickSet(cellOf(*found));
+        if (!traits.contains(Trait::FillsResultOfConstruction))
+            m_fieldsFilledInsideConstructors.quickSet(cellOf(*found));
+    }
     if (traits.contains(Trait::BringsUndefinedOrNull))
         (traits.contains(Trait::ComesAfterConstruction) ? m_fieldsGivenUndefinedOrNullLate : m_fieldsGivenUndefinedOrNullByMakers).quickSet(cellOf(*found));
     else if (traits.contains(Trait::FillsObjectBeingConstructed))
@@ -9089,8 +9099,10 @@ void WriterOfLinkLayouts::noteNamesThatMakersGive()
                 PropertyKeyID key = run.keys[index];
                 if (std::optional<uint32_t> place = placeOfName(layout, key))
                     m_namesNotListed[*place].isGivenBySecondConstructor |= extensionCostFactor * numbersOfMakers.get(makersWithName(first->body, key.bits() + 1)) >= numbersOfMakers.get(makersWithName(first->body, anyName));
-                else if (std::optional<FieldReference> listed = index < 64 && run.keysOnlyGivenUndefined >> index & 1 ? std::nullopt : findField(m_program, layout, key))
+                else if (std::optional<FieldReference> listed = index < 64 && run.keysOnlyGivenUndefined >> index & 1 ? std::nullopt : findField(m_program, layout, key)) {
                     m_fieldsFilledByConstructors.quickSet(cellOf(*listed));
+                    m_fieldsFilledInsideConstructors.quickSet(cellOf(*listed));
+                }
             }
         };
         if (const LayoutsOfRun& known = run.layouts.isEmpty() ? first->layouts : run.layouts; !known.isEmpty()) {
@@ -10014,7 +10026,7 @@ void WriterOfLinkLayouts::gatherAtDeclarationsOfFields()
                 m_fieldsGivenUndefinedByMakers.quickSet(declaration);
             if (cell != declaration && m_fieldsFilledByConstructors.quickGet(cell))
                 m_fieldsFilledByConstructors.quickSet(declaration);
-            for (BitVector* given : { &m_fieldsGivenUndefinedOrNullLate, &m_fieldsGivenUndefinedOrNullByMakers, &m_fieldsGivenValuesByMakers }) {
+            for (BitVector* given : { &m_fieldsFilledInsideConstructors, &m_fieldsGivenUndefinedOrNullLate, &m_fieldsGivenUndefinedOrNullByMakers, &m_fieldsGivenValuesByMakers }) {
                 if (cell != declaration && given->quickGet(cell))
                     given->quickSet(declaration);
             }
@@ -10029,7 +10041,7 @@ void WriterOfLinkLayouts::gatherAtDeclarationsOfFields()
             continue;
         size_t firstCell = m_tables.firstFieldOfLayout[index];
         if (noted.isEmpty()) {
-            for (const BitVector* set : { &std::as_const(m_fieldsWithUnseenWriters), &std::as_const(m_fieldsWrittenLate), &m_flow.fieldsWrittenAfterConstruction, &m_flow.fieldsThatUnseenCodeMayWrite, &std::as_const(m_fieldsGivenUndefinedByMakers), &std::as_const(m_fieldsFilledByConstructors), &std::as_const(m_fieldsGivenUndefinedOrNullLate), &std::as_const(m_fieldsGivenUndefinedOrNullByMakers), &std::as_const(m_fieldsGivenValuesByMakers) })
+            for (const BitVector* set : { &std::as_const(m_fieldsWithUnseenWriters), &std::as_const(m_fieldsWrittenLate), &m_flow.fieldsWrittenAfterConstruction, &m_flow.fieldsThatUnseenCodeMayWrite, &std::as_const(m_fieldsGivenUndefinedByMakers), &std::as_const(m_fieldsFilledByConstructors), &std::as_const(m_fieldsFilledInsideConstructors), &std::as_const(m_fieldsGivenUndefinedOrNullLate), &std::as_const(m_fieldsGivenUndefinedOrNullByMakers), &std::as_const(m_fieldsGivenValuesByMakers) })
                 noted.append(SetBitsInOrderForLinkLayouts(*set));
         }
         for (const SetBitsInOrderForLinkLayouts& set : noted) {
@@ -10224,6 +10236,7 @@ void WriterOfLinkLayouts::writeFields()
                 && !(isLost && m_keysReadInFrontOfDefinitionThroughLost.contains(record.key.bits()));
             cell.isFilled &= !m_flow.fieldsFilledAfterConstructions.get(cellOf(reference));
             cell.isLeftUndefinedByMakers = isGivenUndefinedByMakers && m_fieldsGivenUndefinedByMakers.quickGet(declaration) && !m_fieldsFilledByConstructors.quickGet(declaration);
+            cell.isLeftUndefinedByItsClass = isGivenUndefinedByMakers && m_program.layouts[index].kind == LayoutKind::Instance && m_fieldsGivenUndefinedByMakers.quickGet(declaration) && !m_fieldsFilledInsideConstructors.quickGet(declaration);
             cell.isGivenUndefinedOrNullInSight = m_fieldsGivenUndefinedOrNullLate.quickGet(declaration) || (m_fieldsGivenUndefinedOrNullByMakers.quickGet(declaration) && !m_fieldsGivenValuesByMakers.quickGet(declaration));
             cell.isGivenByNoMaker = isRecordThatIsMade && !m_fieldsGivenUndefinedByMakers.quickGet(declaration) && !m_fieldsFilledByConstructors.quickGet(declaration)
                 && !hasKnownAccessor.quickGet(cellOf(reference)) && !hasKnownAccessor.quickGet(declaration);
@@ -10603,6 +10616,7 @@ void WriterOfLinkLayouts::lookAtSummaries()
         m_fieldsWrittenWithoutDefinition.merge(m_fieldFactsFromEdges.fieldsGivenValues);
     m_fieldsGivenUndefinedByMakers.merge(m_fieldFactsFromEdges.fieldsGivenUndefinedByMakers);
     m_fieldsFilledByConstructors.merge(m_fieldFactsFromEdges.fieldsFilledByConstructors);
+    m_fieldsFilledInsideConstructors.merge(m_fieldFactsFromEdges.fieldsFilledByConstructors);
     m_fieldsWrittenLate.merge(m_fieldFactsFromEdges.fieldsWrittenLate);
     m_layoutsGivenUndefinedByMakers.merge(m_fieldFactsFromEdges.layoutsGivenUndefinedByMakers);
     for (size_t cell : m_fieldFactsFromEdges.fieldsGivenValues) {
