@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <bmalloc/BPlatform.h>
 #include <wtf/Platform.h>
 
 #if BUSE(MIMALLOC_DOMAINS)
