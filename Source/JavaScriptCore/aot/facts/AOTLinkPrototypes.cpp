@@ -566,6 +566,9 @@ LayoutID LinkFlow::findConstructedParent(const ConstructedPrototype& constructed
     }
     if (!isOfConstructorFunction(parent) || escapedLayouts.get(parent.index()) || escapedLayouts.get(constructed.below.index()) || lostLayouts.get(parent.index()))
         return { };
+    // A store under a computed key may come to the instance that is laid, and only names are handed on to the prototype.
+    if (possibleChanges[parent.index()].contains(LayoutChange::ChangesPrototype))
+        return { };
     LinkType prototype;
     prototype.objects = LinkType::Objects::Prototype;
     prototype.layout = parent;
