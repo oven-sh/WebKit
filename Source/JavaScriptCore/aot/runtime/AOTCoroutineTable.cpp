@@ -53,14 +53,21 @@ CoroutineTable::CoroutineTable(State& state)
 {
     VM& vm = *m_instance.vm;
     JSGlobalObject* globalObject = m_instance.globalObject;
-    m_generatorStructure = Generator::createStructure(vm, globalObject, globalObject->generatorPrototype());
-    m_state.immortalCells->add(m_generatorStructure);
-    m_savedFrameStructure = SavedFrame::createStructure(vm, globalObject);
-    m_state.immortalCells->add(m_savedFrameStructure);
+    if (state.isView()) {
+        m_generatorStructure = state.home.coroutines->m_generatorStructure;
+        m_savedFrameStructure = state.home.coroutines->m_savedFrameStructure;
+        m_instance.coroutines.emptyGeneratorPrototypeStructureID = state.home.instance.coroutines.emptyGeneratorPrototypeStructureID;
+        m_instance.coroutines.emptyAsyncGeneratorPrototypeStructureID = state.home.instance.coroutines.emptyAsyncGeneratorPrototypeStructureID;
+    } else {
+        m_generatorStructure = Generator::createStructure(vm, globalObject, globalObject->generatorPrototype());
+        m_state.immortalCells->add(m_generatorStructure);
+        m_savedFrameStructure = SavedFrame::createStructure(vm, globalObject);
+        m_state.immortalCells->add(m_savedFrameStructure);
+        m_instance.coroutines.emptyGeneratorPrototypeStructureID = createEmptyPrototypeStructure(vm, globalObject->generatorPrototype());
+        m_instance.coroutines.emptyAsyncGeneratorPrototypeStructureID = createEmptyPrototypeStructure(vm, globalObject->asyncGeneratorPrototype());
+    }
     m_instance.coroutines.savedFrameHeader = cellHeaderFor(m_savedFrameStructure);
     m_instance.coroutines.plainGeneratorHeader = cellHeaderFor(m_generatorStructure);
-    m_instance.coroutines.emptyGeneratorPrototypeStructureID = createEmptyPrototypeStructure(vm, globalObject->generatorPrototype());
-    m_instance.coroutines.emptyAsyncGeneratorPrototypeStructureID = createEmptyPrototypeStructure(vm, globalObject->asyncGeneratorPrototype());
     initializeCoroutineWords(vm);
     state.caches->add(CacheKind::StrongRoots, "coroutine resume state"_s, *this, RootVolatility::GreyedByExecution);
 }

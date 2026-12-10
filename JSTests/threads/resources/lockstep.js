@@ -9,3 +9,17 @@ function inLockstep(count, items, func)
         return func(item, thread);
     }));
 }
+
+// Makes that many items, and has four threads call func(item, thread, index) on each. Returns [item, results[thread]] for each.
+function raceOnEach(count, make, func)
+{
+    const items = Array.from({ length: count }, (_, index) => make(index));
+    const results = inLockstep(4, [...items.keys()], (index, thread) => func(items[index], thread, index));
+    return items.map((item, index) => [item, results.map(ofThread => ofThread[index])]);
+}
+
+function shouldAllBe(values, expected)
+{
+    for (const value of values)
+        shouldBe(value, expected);
+}

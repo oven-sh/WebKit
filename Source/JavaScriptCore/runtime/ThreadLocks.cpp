@@ -8,7 +8,9 @@
 
 #include "JSCInlines.h"
 #include "VMGroup.h"
+#include <thread>
 #include <wtf/Condition.h>
+#include <wtf/CryptographicallyRandomNumber.h>
 #include <wtf/DoublyLinkedList.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/ThreadSpecific.h>
@@ -655,10 +657,23 @@ static void resume()
     acquireFrom(activeEntries().data(), nullptr);
 }
 
+static ALWAYS_INLINE void sleepForTesting()
+{
+#if ASSERT_ENABLED
+    static constinit thread_local unsigned callsUntilSleep;
+    if (unsigned period = Options::sleepAroundThreadLocks(); period && !callsUntilSleep--) [[unlikely]] {
+        callsUntilSleep = cryptographicallyRandomNumber<unsigned>() % (2ull * period);
+        if (VM* vm = VMGroup::currentVM(); vm && vm->group()->hasThreads() && !Thread::mayBeGCThread())
+            std::this_thread::sleep_for(std::chrono::microseconds(1));
+    }
+#endif
+}
+
 } // namespace ThreadLocksInternal
 
 void ThreadLocks::lock(Word& word, Kind kind)
 {
+    ThreadLocksInternal::sleepForTesting();
     ThreadLocksInternal::lock(word, kind);
 }
 
@@ -669,12 +684,14 @@ bool ThreadLocks::tryLock(Word& word, Kind kind)
 
 void ThreadLocks::lockShared(Word& word, const JSCell* cell)
 {
+    ThreadLocksInternal::sleepForTesting();
     ThreadLocksInternal::lockShared(word, cell);
 }
 
 void ThreadLocks::unlock(Word& word)
 {
     ThreadLocksInternal::unlock(word);
+    ThreadLocksInternal::sleepForTesting();
 }
 
 bool ThreadLocks::holdsAny()

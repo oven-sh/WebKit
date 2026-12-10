@@ -283,6 +283,7 @@ static size_t deleteFromValue(JSGlobalObject* globalObject, JSValue base, const 
 JSC_DEFINE_JIT_OPERATION(operationAOTDeleteById, size_t, (Instance* instance, EncodedJSValue base, uint32_t name))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTDeleteById);
+    CellLocker locker { cellToLock(JSValue::decode(base)) };
     Identifier identifier = identifierAt(instance, name);
     OPERATION_RETURN(scope, deleteFromValue(globalObject, JSValue::decode(base), &identifier, { }, true));
 }
@@ -290,6 +291,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTDeleteById, size_t, (Instance* instance, En
 JSC_DEFINE_JIT_OPERATION(operationAOTDeleteByIdSloppy, size_t, (Instance* instance, EncodedJSValue base, uint32_t name))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTDeleteByIdSloppy);
+    CellLocker locker { cellToLock(JSValue::decode(base)) };
     Identifier identifier = identifierAt(instance, name);
     OPERATION_RETURN(scope, deleteFromValue(globalObject, JSValue::decode(base), &identifier, { }, false));
 }
@@ -297,12 +299,14 @@ JSC_DEFINE_JIT_OPERATION(operationAOTDeleteByIdSloppy, size_t, (Instance* instan
 JSC_DEFINE_JIT_OPERATION(operationAOTDeleteByVal, size_t, (Instance* instance, EncodedJSValue base, EncodedJSValue key))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTDeleteByVal);
+    CellLocker locker { cellToLock(JSValue::decode(base)) };
     OPERATION_RETURN(scope, deleteFromValue(globalObject, JSValue::decode(base), nullptr, JSValue::decode(key), true));
 }
 
 JSC_DEFINE_JIT_OPERATION(operationAOTDeleteByValSloppy, size_t, (Instance* instance, EncodedJSValue base, EncodedJSValue key))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTDeleteByValSloppy);
+    CellLocker locker { cellToLock(JSValue::decode(base)) };
     OPERATION_RETURN(scope, deleteFromValue(globalObject, JSValue::decode(base), nullptr, JSValue::decode(key), false));
 }
 
@@ -562,6 +566,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTReadField, EncodedJSValue, (Instan
 {
     constexpr Entry entry = Entry::operationAOTReadField;
     AOT_OPERATION_BEGIN(instance, entry);
+    SharedCellLocker locker { cellToLock(cell) };
     auto [object, field] = fieldLeftByStub(cell, header, payload, entry);
     if (field.slot.representation() == SlotRepresentation::DeferredClosure) {
         if (!object->isInSlot(field)) [[unlikely]]
@@ -716,6 +721,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTGetFieldOutsideSlot, EncodedJSValu
 {
     constexpr Entry entry = Entry::operationAOTGetFieldOutsideSlot;
     AOT_OPERATION_BEGIN_WITHOUT_COLLECTION(instance, entry);
+    SharedCellLocker locker { cellToLock(cell) };
     JSObject* extra = cellArgument<Object>(cell, entry)->extraProperties();
     JSValue value = extra ? extra->getDirect(vm, identifierAt(instance, key)) : JSValue();
     if (value && (value.isGetterSetter() || value.isCustomGetterSetter())) [[unlikely]]
@@ -727,6 +733,7 @@ static NEVER_INLINE size_t JIT_OPERATION_ATTRIBUTES hasExtraPropertyByLookup(Ins
 {
     constexpr Entry entry = Entry::operationAOTHasExtraProperty;
     AOT_OPERATION_BEGIN_WITHOUT_COLLECTION(instance, entry);
+    SharedCellLocker locker { cellToLock(cell) };
     auto* object = cellArgument<Object>(cell, entry);
     const Identifier& identifier = identifierAt(instance, key);
     const FieldData* field = object->fieldNamed(*instance->state, identifier);

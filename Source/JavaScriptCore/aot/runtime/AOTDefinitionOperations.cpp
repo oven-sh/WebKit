@@ -69,6 +69,7 @@ static bool canSkipDefineOwnProperty(VM& vm, JSObject* object, Structure* struct
 
 void defineDataProperty(Instance* instance, JSObject* object, PropertyName name, JSValue value, PutPropertySlot& slot)
 {
+    CellLocker locker { cellToLock(object) };
     VM& vm = *instance->vm;
     if (Object* compiled = compiledObjectOrNull(object)) {
         if (compiled->tryStoreExtraProperty(vm, name, value, { Object::ExtraPropertyStoreFlag::IsDefinition }).kind != Object::ExtraPropertyStore::NotHandled)
@@ -176,6 +177,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTDefineById, void, (Instance* instance, Enco
 {
     constexpr Entry entry = Entry::operationAOTDefineById;
     AOT_OPERATION_BEGIN(instance, entry);
+    CellLocker locker { cellToLock(JSValue::decode(encodedObject)) };
     JSObject* object = objectArgument(encodedObject, entry);
     const Identifier& identifier = identifierAt(instance, name);
     if (std::optional<uint32_t> index = parseIndex(identifier); index && tryDefineElementOfCompiledObject(instance, object, *index, JSValue::decode(value)))
@@ -209,6 +211,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTDefineField, void, (Instance* instance, Enc
 {
     constexpr Entry entry = Entry::operationAOTDefineField;
     AOT_OPERATION_BEGIN(instance, entry);
+    CellLocker locker { cellToLock(JSValue::decode(encodedObject)) };
     if (!JSValue::decode(encodedObject).isObject()) [[unlikely]] {
         throwException(globalObject, scope, JSC::createNotAnObjectError(globalObject, JSValue::decode(encodedObject)));
         OPERATION_RETURN(scope);
@@ -314,7 +317,7 @@ static NEVER_INLINE bool tryRedefineFieldInSlot(JSGlobalObject* globalObject, Ob
     if (!bits.hasValue || field.isPrivate() || attributes & PropertyAttribute::DontDelete)
         return false;
     Object::LeavingProperty redefined = redefinedBy(globalObject, { jsUndefined(), attributes }, value, JSValue(), bits);
-    if (redefined.attributes == attributes)
+    if (redefined.attributes == attributes || compiled.isOpenToRunningThreads(globalObject->vm()))
         return false;
     compiled.moveFieldToExtraProperties(globalObject->vm(), field, redefined, SlotExitReason::Redefinition);
     return true;
@@ -477,6 +480,7 @@ static ALWAYS_INLINE bool tryRepeatDefinition(JSGlobalObject* globalObject, JSOb
 JSC_DEFINE_JIT_OPERATION(operationAOTDefineOwnProperty, void, (Instance* instance, EncodedJSValue encodedObject, EncodedJSValue key, EncodedJSValue encodedValueOrGetter, EncodedJSValue encodedSetter, uint32_t descriptorBits))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTDefineOwnProperty);
+    CellLocker locker { cellToLock(JSValue::decode(encodedObject)) };
     JSValue object = JSValue::decode(encodedObject);
     JSValue valueOrGetter = JSValue::decode(encodedValueOrGetter);
     JSValue setter = JSValue::decode(encodedSetter);
@@ -553,6 +557,8 @@ static ALWAYS_INLINE bool tryRepeatAccessorDefinition(JSGlobalObject* globalObje
 JSC_DEFINE_JIT_OPERATION(operationAOTObjectDefineProperty, EncodedJSValue, (Instance* instance, EncodedJSValue encodedObject, EncodedJSValue encodedKey, EncodedJSValue encodedDescriptor))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTObjectDefineProperty);
+    CellLocker locker { cellToLock(JSValue::decode(encodedObject)) };
+    SharedCellLocker descriptorLocker { cellToLock(JSValue::decode(encodedDescriptor)) };
     JSValue target = JSValue::decode(encodedObject);
     JSValue key = JSValue::decode(encodedKey);
     JSValue description = JSValue::decode(encodedDescriptor);
@@ -664,6 +670,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTDefineAccessor, void, (Instance* instance, 
 {
     constexpr Entry entry = Entry::operationAOTDefineAccessor;
     AOT_OPERATION_BEGIN(instance, entry);
+    CellLocker locker { cellToLock(JSValue::decode(object)) };
     prepareAllocationOfAccessors(instance);
     defineAccessor(globalObject, objectArgument(object, entry), JSValue::decode(key), JSValue::decode(function), accessorFlags);
     OPERATION_RETURN(scope);
@@ -848,6 +855,8 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTTryDefineLiveBinding, size_t, (Ins
 {
     constexpr Entry entry = Entry::operationAOTTryDefineLiveBinding;
     AOT_OPERATION_BEGIN(instance, entry);
+    CellLocker targetLocker { cellToLock(JSValue::decode(encodedTarget)) };
+    SharedCellLocker sourceLocker { cellToLock(JSValue::decode(encodedSource)) };
     DeferTerminationForAWhile deferTermination(vm);
     JSValue target = JSValue::decode(encodedTarget);
     JSValue source = JSValue::decode(encodedSource);
@@ -935,6 +944,8 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTTryReExportFields, size_t, (Instan
 {
     constexpr Entry entry = Entry::operationAOTTryReExportFields;
     AOT_OPERATION_BEGIN(instance, entry);
+    CellLocker targetLocker { cellToLock(JSValue::decode(encodedTarget)) };
+    SharedCellLocker sourceLocker { cellToLock(JSValue::decode(encodedSource)) };
     DeferTerminationForAWhile deferTermination(vm);
     if (!programTables().hasClosureNumber(closureNumberOfGetter)) [[unlikely]]
         crashOnWrongOperand(entry);

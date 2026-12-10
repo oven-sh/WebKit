@@ -19,10 +19,21 @@ namespace JSC {
 
 class VM;
 
+#if COMPILER(CLANG)
+// A copy of the option. Only InitializeThreading.cpp sees it as a variable, so everywhere else one test stands for all the
+// later ones of a function, across calls and stores. It must not be read before JSC::initialize().
+extern JS_EXPORT_PRIVATE const bool g_threadsEnabled __asm__("g_jscThreadsEnabled");
+#endif
+
 // The one test by which code that runs finds out about useJSThreads. It is constant for the life of the process.
 ALWAYS_INLINE bool threadsEnabled()
 {
+#if COMPILER(CLANG)
+    ASSERT(g_threadsEnabled == g_jscConfig.options.useJSThreads);
+    return g_threadsEnabled;
+#else
     return Options::useJSThreads();
+#endif
 }
 
 // Whether JavaScript is entered through generated thunks. They have the address of one VM in them.

@@ -150,7 +150,7 @@ public:
         ASSERT(hasOutOfLineKeyOrder() && !hasKeyOrderOfOneObject());
         RareData* rareData = const_cast<RareData*>(this->rareData());
         KeyOrderEntries& entries = rareData->outOfLineKeyOrder;
-        if (rareData->keyOrderHasEnded || entries.size() == entries.capacity())
+        if (rareData->keyOrderHasEnded || entries.size() == entries.capacity() || threadsEnabled())
             return false;
         entries.append(entry);
         return true;
