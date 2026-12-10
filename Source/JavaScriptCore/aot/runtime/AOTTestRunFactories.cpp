@@ -2514,10 +2514,17 @@ bool Modules::isInLoadThatRunsCommonJSModule(ModuleID module)
 }
 
 // Importers that were linked to the file before it was mocked read the variables of its facade, which never runs.
-void Modules::giveMockToLinkedImporters(ModuleID file, JSValue exports)
+void Modules::giveMockToLinkedImporters(ModuleID file, JSValue exports, bool keepsEarlierMockForImporters)
 {
     JSObject* object = exports ? exports.getObject() : nullptr;
-    if (!m_filesMockedWhileBeingLoaded.clear(file.index()) || !object)
+    bool isFirstMock = m_filesMockedWhileBeingLoaded.clear(file.index());
+    if (!isFirstMock && !m_filesWhoseMockLinkedImportersRead.get(file.index()))
+        return;
+    if (isFirstMock)
+        m_filesWhoseLinkedImportersKeepMock.clear(file.index());
+    else if (keepsEarlierMockForImporters)
+        m_filesWhoseLinkedImportersKeepMock.set(file.index());
+    if (!object || m_filesWhoseLinkedImportersKeepMock.get(file.index()))
         return;
     VM& vm = *m_instance.vm;
     JSGlobalObject* realm = m_instance.globalObject;

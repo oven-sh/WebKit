@@ -3229,7 +3229,7 @@ bool Modules::setActiveMock(ModuleID fileOrModule, JSObject* mock, JSValue requi
                 loaded.exportsFromOwnFactory.set(*this, commonJSExports(fileOrModule));
             markEvaluated(fileOrModule);
             setCommonJSExports(fileOrModule, requireReturnValue);
-            giveMockToLinkedImporters(fileOrModule, requireReturnValue);
+            giveMockToLinkedImporters(fileOrModule, requireReturnValue, keepsEarlierMockForImporters);
             RETURN_IF_EXCEPTION(scope, false);
         } else
             loaded.requiredValue.set(*this, requireReturnValue);

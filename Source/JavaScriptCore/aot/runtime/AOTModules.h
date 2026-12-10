@@ -507,7 +507,7 @@ public:
     bool hasUnevaluatedLinkedImporter(ModuleID, std::optional<ModuleID> askingAsHostNamesIt, bool onlyOfProject = false) const;
     bool isRequestedBesideCommonJSModule(ModuleID);
     bool isInLoadThatRunsCommonJSModule(ModuleID);
-    void giveMockToLinkedImporters(ModuleID file, JSValue exports);
+    void giveMockToLinkedImporters(ModuleID file, JSValue exports, bool keepsEarlierMockForImporters);
     bool isUnevaluatedESModule(ModuleID);
     Vector<String, 2> importersLoadedWithRunningCommonJSModule(ModuleID);
     bool keepsStatusOfRunBeforeLoadThatRuns(ModuleID) const;
@@ -3722,6 +3722,7 @@ private:
     std::optional<ModuleID> m_moduleThatRanBeforeMockCall;
     BitVector m_filesMockedWhileBeingLoaded;
     BitVector m_filesWhoseMockLinkedImportersRead;
+    BitVector m_filesWhoseLinkedImportersKeepMock;
     std::optional<ModuleID> m_moduleWithSettledFactory;
     BitVector m_modulesWithNothingOwedBelow;
     Vector<ModuleID, 4> m_mockedModulesPassedOverByWalks;
