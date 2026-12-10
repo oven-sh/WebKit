@@ -1561,6 +1561,7 @@ private:
     using Step = PrototypeHelper::Step;
 
     Operand operandAt(uint32_t node) const { return node == noSummaryNode ? Operand() : m_operands[node]; }
+    Operand operandStoredFrom(uint32_t node) const { return m_operandsThatMayBePrimitives.get(node) ? Operand { Operand::Kind::Unknown, 0 } : operandAt(node); }
     bool isOther(uint32_t node) const { return operandAt(node).isOther(); }
     bool mayPass(const Operand&, TypeID passes) const;
     FunctionID functionKeptIn(VariableID);
@@ -1603,6 +1604,7 @@ private:
     const Function& m_function;
     const ThinSummary& m_summary;
     Vector<Operand, 32> m_operands;
+    BitVector m_operandsThatMayBePrimitives;
     PropertyKeyID m_prototypeKey;
     PrototypeHelper m_helper;
     struct ParentOfSurrogate {
@@ -1798,12 +1800,23 @@ bool LinkFlow::PrototypeHelperReader::findOperands()
                 grows |= meet(index, { Operand::Kind::PrototypeOfParameter, operandAt(access.subject).parameter });
         }
     }
+    for (bool grows = true; std::exchange(grows, false);) {
+        for (const SummaryEdge& edge : m_summary.edges) {
+            if (m_operands[edge.to].isOther() || m_summary.nodes[edge.to].kind == SummaryNode::Kind::Result)
+                continue;
+            const SummaryNode& from = m_summary.nodes[edge.from];
+            bool isPrimitive = from.kind == SummaryNode::Kind::Constant && holdsOnlyPrimitives(TypeID::fromBits(from.first));
+            if (isPrimitive || m_operandsThatMayBePrimitives.get(edge.from))
+                grows |= m_operandsThatMayBePrimitives.add(edge.to);
+            if (!isPrimitive && (isOther(edge.from) || m_operands[edge.from].kind == Operand::Kind::Unknown))
+                grows |= meet(edge.to, { Operand::Kind::Unknown, 0 });
+        }
+    }
     for (const SummaryEdge& edge : m_summary.edges) {
-        if (m_operands[edge.to].isOther() || !m_operands[edge.from].isOther() || m_summary.nodes[edge.to].kind == SummaryNode::Kind::Result)
-            continue;
-        const SummaryNode& from = m_summary.nodes[edge.from];
-        if (from.kind != SummaryNode::Kind::Constant || !holdsOnlyPrimitives(TypeID::fromBits(from.first)))
-            m_operands[edge.to] = { Operand::Kind::Unknown, 0 };
+        const SummaryNode& to = m_summary.nodes[edge.to];
+        auto captured = to.kind == SummaryNode::Kind::Capture && to.second ? m_captures.find({ to.second - 1, to.first }) : m_captures.end();
+        if (captured != m_captures.end() && captured->value != operandStoredFrom(edge.from))
+            return false;
     }
     return true;
 }
@@ -2143,7 +2156,7 @@ bool LinkFlow::PrototypeHelperReader::readAccess(const SummaryAccess& access)
         add(step);
         return !value.isOther();
     }
-    if (mayBeElementKey(nameClass) || isPrototypeProperty || isPrivateNameInLink(m_program, access.key))
+    if (mayBeElementKey(nameClass) || isPrototypeProperty || isPrivateNameInLink(m_program, access.key) || value != operandStoredFrom(access.value))
         return false;
     step.kind = Step::Kind::StoresName;
     if (value.isOther())
@@ -2155,7 +2168,7 @@ bool LinkFlow::PrototypeHelperReader::readAccess(const SummaryAccess& access)
 bool LinkFlow::PrototypeHelperReader::readDefinition(const SummaryChange& change)
 {
     Operand subject = operandAt(change.subject);
-    Operand value = operandAt(change.valueInSight);
+    Operand value = operandStoredFrom(change.valueInSight);
     if (subject.kind == Operand::Kind::Unknown || value.kind == Operand::Kind::Unknown || !isOther(change.other) || !change.key || change.keyNode != noSummaryNode || !change.descriptorIsInSight || !change.descriptorLaysNoAccessor || change.laysAccessorAsWritten)
         return false;
     NameClass nameClass = m_flow.nameClassOf(change.key);
