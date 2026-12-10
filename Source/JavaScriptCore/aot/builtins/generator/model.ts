@@ -403,6 +403,8 @@ export interface ModelDispatch {
   needsThreads?: true;
 }
 
+export const needsThreads = (builtin: ModelBuiltin | null): boolean => builtin?.marks.includes("NeedsThreads") ?? false;
+
 export const overloadsWithoutThreads = (overloads: readonly ModelOverload[]): readonly ModelOverload[] =>
   overloads.filter(({ flags }) => !flags.includes("NeedsThreads"));
 
