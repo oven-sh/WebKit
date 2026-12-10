@@ -713,6 +713,10 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 // The ones that are otherwise made at their first use, and that code recognizes by their address.
 void VM::createCellsThatThreadsShare()
 {
+#if ENABLE(AOT)
+    if (hasCompiledCode())
+        AOT::RuntimeHooks::willStartFirstThread(*this);
+#endif
     emptyPropertyNameEnumerator();
     promiseResolvingFunctionResolveExecutable();
     promiseResolvingFunctionRejectExecutable();
