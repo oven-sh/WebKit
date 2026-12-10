@@ -96,6 +96,7 @@ struct LinkedCell {
     bool keepsAccessorOnceLaid { false };
     bool isOnlyGivenUndefinedByMakers { false };
     bool isLeftUndefinedByMakers { false };
+    bool isLeftUndefinedByItsClass { false };
     bool isGivenUndefinedOrNullInSight { false };
     bool isGivenByNoMaker { false };
     bool isKeptFromComparisons { false };
