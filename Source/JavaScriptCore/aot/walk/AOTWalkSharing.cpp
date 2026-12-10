@@ -254,7 +254,7 @@ static bool hasSafeFormForSharedAccess(const Draft& draft)
         break;
     }
     static constexpr OpcodeSet partsOfAccesses {
-        Opcode::IsElementPresent, Opcode::GetArrayStorage, Opcode::GetObjectStorage, Opcode::GetArrayCapacity, Opcode::ExtendArrayLength, Opcode::ShortenArray,
+        Opcode::HasArrayStorage, Opcode::IsElementPresent, Opcode::GetArrayStorage, Opcode::GetObjectStorage, Opcode::GetArrayCapacity, Opcode::ExtendArrayLength, Opcode::ShortenArray,
         Opcode::RestoreArrayStore, Opcode::GetElementWord, Opcode::RestoreElementWord, Opcode::ReleaseArray, Opcode::ReleaseList,
         Opcode::FindKeyInMap, Opcode::FindStringRangeInMap, Opcode::GetValueAtPlaceInMap, Opcode::TryPutValueAtPlaceInMap, Opcode::CollectionColumns,
         Opcode::GetMapValueByTag, Opcode::HasKeyByTag, Opcode::GetMapValueByStringTag, Opcode::HasStringKeyByTag,
@@ -603,6 +603,66 @@ void SharedAccesses::didPass(Walker& walker, ValueID input, uint32_t stretch)
     BodyValue value = walker.currentBodyIndex().value(input);
     if (LocationMasks interference = interferenceAtSharedAccess(walker, value); !interference.isEmpty())
         SharedAccessScope::noteSharedInput(walker, value, interference);
+}
+
+bool accessesSharedContentsOf(Walker& walker, Reference holder)
+{
+    bool meetsThreads = walker.accessesShared(AbstractHeap::ArrayStorage) || walker.accessesShared(AbstractHeap::CollectionStorage);
+    return meetsThreads && SharedAccessScope::current(walker) && !isUnpublishedForSharedAccess(walker, holder);
+}
+
+Reference SharedAccesses::simplifyAccessToElements(Walker& walker, Draft& draft)
+{
+    static constexpr OpcodeSet accesses { Opcode::GetArrayElement, Opcode::PutArrayElement, Opcode::HasArrayElement };
+    static constexpr OpcodeSet testsOfLibrary { Opcode::HasContiguousIndex, Opcode::TryPutByValDirect, Opcode::TryPutIndex, Opcode::ArrayStorageKind };
+    static constexpr OpcodeSet uncheckedReads { Opcode::GetOwnContiguousIndex, Opcode::GetOwnDoubleIndex, Opcode::GetOwnInt32Index };
+    const Opcode opcode = draft.opcode;
+    if (!(accesses | testsOfLibrary).contains(opcode) || !accessesSharedContentsOf(walker, draft.arrayOperand()))
+        return { };
+
+    // The library has a plain way behind each test that guards an unchecked access. Any other test wants the truth.
+    if (opcode == Opcode::HasContiguousIndex && !walker.currentBodyIndex().opcodes().containsAny(uncheckedReads)) {
+        Draft test(Opcode::IsElementInStorage, draft.origin());
+        test.setObjectOperand(draft.arrayOperand());
+        test.setPositionOperand(draft.positionOperand());
+        draft = WTF::move(test);
+        return { };
+    }
+    if (testsOfLibrary.contains(opcode)) {
+        Draft answer(opcode == Opcode::ArrayStorageKind ? Opcode::Integer : Opcode::Boolean, draft.origin());
+        if (opcode == Opcode::ArrayStorageKind)
+            answer.setInteger(static_cast<int64_t>(ArrayStorage::Other));
+        else
+            answer.setBoolean(false);
+        return walker.constant(WTF::move(answer));
+    }
+
+    // Whoever has proven the kind or the presence counts on the type that follows from it.
+    bool isRead = opcode == Opcode::GetArrayElement;
+    if (hasSafeFormForSharedAccess(draft) || (draft.level() == KnowledgeLevel::Proven && draft.arrayStorage() != ArrayStorage::Other) || (isRead && (draft.isPresent() || draft.readsHoleAsNaN())))
+        return { };
+    Draft plain(opcode, draft.origin());
+    plain.inputValueGiven = draft.inputValueGiven;
+    plain.setArrayOperand(draft.arrayOperand());
+    plain.setPositionOperand(draft.positionOperand());
+    plain.setArrayStorage(ArrayStorage::Other);
+    plain.setLevel(draft.level());
+    plain.setKeyIsIntegral(draft.keyIsIntegral());
+    if (opcode == Opcode::PutArrayElement) {
+        plain.setValueOperand(draft.valueOperand());
+        plain.setMode(draft.mode());
+    } else
+        plain.setAsksCellWhereNothingIsFound(draft.asksCellWhereNothingIsFound());
+    if (isRead)
+        plain.setMayHaveNumberNames(draft.mayHaveNumberNames());
+    draft = WTF::move(plain);
+    return { };
+}
+
+Reference SharedAccesses::buildAccessToPrivateList(Walker& walker, Draft&& draft)
+{
+    SetForScope heaps(walker.m_sharing.heaps, AbstractHeapSet { });
+    return walker.build(WTF::move(draft));
 }
 
 void SharedAccesses::willBuild(Walker& walker, Draft& draft, const Effects& effects)

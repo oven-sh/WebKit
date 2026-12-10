@@ -103,6 +103,11 @@ void ExpandedIterationEmitter::generateReserveTableCapacity(const ValueContext& 
     callVoidOperation(value, RuntimeOperation::ReserveTableCapacity, { in<CellPointer>(value->tableOperand()), in<Boxed>(value->sourceOperand()) });
 }
 
+void ExpandedIterationEmitter::generateStepSharedIterator(const ValueContext& value)
+{
+    define(value, callOperation<Boxed>(value, RuntimeOperation::StepSharedIterator, { in<Boxed>(value->iteratorOperand()) }));
+}
+
 void ExpandedIterationEmitter::generateNextSetElement(const ValueContext& value)
 {
     define(value, Boxed(callStub(value, nextSetElement(), { in<Boxed>(value->iteratorOperand()).value() }).first));
