@@ -49,11 +49,11 @@ static void leaveFunctionAtPrologue(StubAssembler& jit, StubKey throwingStub)
     static_assert(noOverlap(returnAddress, GPRInfo::returnValueGPR, GPRInfo::returnValueGPR2, instanceGPR));
     jit.loadPtr(Address(sp), A1);
     jit.move(instanceGPR, A0);
-    jit.subPtr(TrustedImm32(sizeof(void*)), sp);
+    jit.emitFunctionPrologue();
     jit.withSavedRegisters(RegisterSet::registersToSaveForCCall(RegisterSet::allScalarRegisters()), [&] {
         jit.callOperation(Entry::operationAOTBytesAllocatedAtPrologueCheck, T11);
     });
-    jit.addPtr(TrustedImm32(sizeof(void*)), sp);
+    jit.emitFunctionEpilogueWithEmptyFrame();
     Jump hasNoFrameRecord = jit.branchTestPtr(CCallHelpers::NonZero, GPRInfo::returnValueGPR);
     jit.emitFunctionEpilogue();
     Jump isAtReturnAddress = jit.jump();

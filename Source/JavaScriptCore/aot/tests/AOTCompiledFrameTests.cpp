@@ -15,6 +15,7 @@
 #include "AOTModuleHost.h"
 #include "AOTNativeTest.h"
 #include "AOTRealmTestSupport.h"
+#include "AOTRuntimeHooks.h"
 #include "AOTShellProcess.h"
 #include "AOTShellProgramTestSupport.h"
 #include "AOTShownFrameFilter.h"
@@ -36,6 +37,7 @@
 #include "SamplingProfiler.h"
 #include "StackAlignment.h"
 #include "VMEntryRecord.h"
+#include "VMTrapsInlines.h"
 #include <algorithm>
 #include <array>
 #include <optional>
@@ -833,6 +835,10 @@ function f0 name="main" kind=Module results=[{type=anything}] {
     v58 = NewClass v57 layout=L1
     v59 = FinishClass v58 layout=L1
     PropSet v1, v59 key="Class"
+    v61 = NewClosure function=f29
+    PropSet v1, v61 key="callsItself"
+    v63 = NewClosure function=f30
+    PropSet v1, v63 key="even"
     Return
 }
 function f1 name="run" parameters=[{type=anything}] results=[{type=anything}] {
@@ -1044,6 +1050,51 @@ function f28 name="Class" kind=BaseConstructor flags=[HasNewTarget] parameters=[
     PropSet v3, v6 key="x"
     Return v3
 }
+function f29 name="callsItself" parameters=[{type=anything}] results=[{type=anything}] capabilities=[HasOrdinaryFrame] {
+  b0(v0: anything):
+    v1 = Integer integer=0
+    v2 = Less v1, v0
+    Branch v2 -> taken b1(), notTaken b2()
+  b1() handler=b3():
+    v3 = Integer integer=1
+    v4 = Sub v0, v3
+    v5 = CallDirect v4 function=f29
+    v6 = Add v5, v0
+    Return v6
+  b2():
+    Return v0
+  b3() role=CatchHandler:
+    v7 = CatchValue
+    Return v7
+}
+function f30 name="even" parameters=[{type=anything}] results=[{type=anything}] capabilities=[HasOrdinaryFrame] {
+  b0(v0: anything):
+    v1 = Integer integer=0
+    v2 = Less v1, v0
+    Branch v2 -> taken b1(), notTaken b2()
+  b1():
+    v3 = Integer integer=1
+    v4 = Sub v0, v3
+    v5 = CallDirect v4 function=f31
+    v6 = Add v5, v0
+    Return v6
+  b2():
+    Return v0
+}
+function f31 name="odd" parameters=[{type=anything}] results=[{type=anything}] capabilities=[HasOrdinaryFrame] {
+  b0(v0: anything):
+    v1 = Integer integer=0
+    v2 = Less v1, v0
+    Branch v2 -> taken b1(), notTaken b2()
+  b1():
+    v3 = Double number=0.5
+    v4 = Sub v0, v3
+    v5 = CallDirect v4 function=f30
+    v6 = Add v5, v0
+    Return v6
+  b2():
+    Return v0
+}
 )IR"_s;
 
 // Keeps track of the calls that are made, and holds what the sampling profiler would find in front of each instruction against them.
@@ -1125,6 +1176,7 @@ public:
 
     unsigned numberOfSamples() const { return m_numberOfSamples; }
     unsigned numberOfSamplesWithInterpretedFunctions() const { return m_numberOfSamplesWithInterpretedFunctions; }
+    unsigned numberOfPollsAtPrologues() const { return m_numberOfPollsAtPrologues; }
     unsigned numberOfSamplesBelowHandlers() const { return m_numberOfSamplesBelowHandlers; }
     unsigned numberOfSamplesBelowTrampolines() const { return m_numberOfSamplesBelowTrampolines; }
     bool hasFoundMistake() const
@@ -1304,6 +1356,7 @@ private:
     void didCall(const Call& call, void* destination)
     {
         m_calls.append(call);
+        m_numberOfPollsAtPrologues += !!m_image.prologueCheckAt(call.returnAddress);
         m_isBehindCallByInterpretedFunction = isMadeByInterpretedFunction(call);
 #if !OS(WINDOWS) // There the handler runs on the same stack.
         fillWithRemainsOfCalls(call);
@@ -1434,7 +1487,7 @@ private:
         Functions expected;
         appendIfFunction(expected, m_image.locate(registers.pc));
         for (const Call& call : m_calls | std::views::reverse) {
-            appendIfFunction(expected, m_image.locate(call.returnAddress));
+            appendIfFunction(expected, m_image.locate(static_cast<uint8_t*>(call.returnAddress) - 1));
             if (isMadeByInterpretedFunction(call))
                 expected.append(interpretedFunction);
         }
@@ -1469,7 +1522,11 @@ private:
 
     SUPPRESS_ASAN bool hasCodeBlock(void* frame) const { return m_codeBlocks.contains(static_cast<CallFrame*>(frame)->unsafeCodeBlock()); }
     bool isInterpreted(CallFrame* frame) const { return m_stack.contains(frame) && hasCodeBlock(frame); }
-    bool isMadeByInterpretedFunction(const Call& call) const { return LLInt::isBytecodePC(call.returnAddress) && hasCodeBlock(call.framePointerOfCaller); }
+    bool isMadeByInterpretedFunction(const Call& call) const
+    {
+        bool isCheckOfStackAtEntry = call.stackPointerOfCallee + CodeBlock::llintBaselineCalleeSaveSpaceAsVirtualRegisters() + isX86_64() == call.framePointerOfCaller;
+        return LLInt::isBytecodePC(call.returnAddress) && hasCodeBlock(call.framePointerOfCaller) && !isCheckOfStackAtEntry;
+    }
 
     SUPPRESS_ASAN void fillWithRemainsOfCalls(const Call& call)
     {
@@ -1480,6 +1537,24 @@ private:
         for (void** word = call.stackPointerOfCallee - 64; word < call.stackPointerOfCallee; ++word) {
             bool isAligned = !(std::bit_cast<uintptr_t>(word) % stackAlignmentBytes());
             *word = leftInAlignedWord && isAligned ? leftInAlignedWord : m_returnAddressesSeen[m_random.getUint32(m_returnAddressesSeen.size())];
+        }
+        if (isX86_64())
+            addRemainsOfCallWithoutFrame(call);
+    }
+
+    // They fit the frame record that the callee is about to make.
+    SUPPRESS_ASAN void addRemainsOfCallWithoutFrame(const Call& call)
+    {
+        ptrdiff_t wordsBelowRecord = static_cast<void**>(call.framePointerOfCaller) - call.stackPointerOfCallee;
+        if (std::bit_cast<uintptr_t>(call.stackPointerOfCallee) % stackAlignmentBytes()) {
+            if (m_random.getUint32(2))
+                return;
+            for (size_t index = 0; index < m_sizeOfRemains; ++index)
+                (call.stackPointerOfCallee - 1 - m_sizeOfRemains)[index] = m_remainsOfCallWithoutFrame[index];
+        } else if (m_image.locate(call.returnAddress).kind == CodeKind::Function && wordsBelowRecord > 0 && wordsBelowRecord <= std::ssize(m_remainsOfCallWithoutFrame)) {
+            m_sizeOfRemains = wordsBelowRecord;
+            for (size_t index = 0; index < m_sizeOfRemains; ++index)
+                m_remainsOfCallWithoutFrame[index] = call.stackPointerOfCallee[index];
         }
     }
 
@@ -1564,6 +1639,8 @@ private:
     void* m_returnAddressOfCallSteppedOver { nullptr };
     std::array<void*, 7> m_returnAddressesSeen { };
     unsigned m_numberOfReturnAddressesSeen { 0 };
+    std::array<void*, 32> m_remainsOfCallWithoutFrame { };
+    size_t m_sizeOfRemains { 0 };
     WeakRandom m_random { 1 };
     bool m_isBehindReturn { false };
     bool m_isBehindCallByInterpretedFunction { false };
@@ -1577,6 +1654,7 @@ private:
 #endif
     unsigned m_numberOfSamples { 0 };
     unsigned m_numberOfSamplesWithInterpretedFunctions { 0 };
+    unsigned m_numberOfPollsAtPrologues { 0 };
     unsigned m_numberOfSamplesBelowHandlers { 0 };
     unsigned m_numberOfSamplesBelowTrampolines { 0 };
     std::optional<std::pair<CodeLocation, void*>> m_firstMistake;
@@ -1614,7 +1692,7 @@ static void checkSamplesAtEveryInstruction(LoadedProgram& program)
         JSC::call(realm, function, JSC::getCallData(function), jsUndefined(), arguments);
     };
 
-    for (ASCIILiteral name : { "rest"_s, "count"_s, "restCalls"_s, "six"_s, "ping"_s, "constructs"_s, "compares"_s, "power"_s, "adds"_s, "parses"_s, "fromCharCode"_s, "interpreted"_s, "host"_s, "proxy"_s }) {
+    auto checkWithCallee = [&](ASCIILiteral name) {
         JSValue callee = registered(name);
         call(registered("setCallee"_s), callee);
         Vector<JSFunction*> interpretedFunctions;
@@ -1632,6 +1710,21 @@ static void checkSamplesAtEveryInstruction(LoadedProgram& program)
         AOT_TEST_CHECK_FOR_SOURCE(!sampler.hasFoundMistake(), name);
         AOT_TEST_CHECK_FOR_SOURCE(sampler.numberOfSamples() > 1000, name);
         AOT_TEST_CHECK_FOR_SOURCE(sampler.numberOfSamplesWithInterpretedFunctions() > 100, name);
+        AOT_TEST_CHECK_FOR_SOURCE(!!sampler.numberOfPollsAtPrologues() == vm.traps().stopsAtEveryPoll(), name);
+    };
+    for (ASCIILiteral name : { "rest"_s, "count"_s, "restCalls"_s, "six"_s, "ping"_s, "constructs"_s, "compares"_s, "power"_s, "adds"_s, "parses"_s, "fromCharCode"_s, "interpreted"_s, "host"_s, "proxy"_s })
+        checkWithCallee(name);
+    const Image& image = *vm.aotState().image;
+    for (uint32_t function = 0; function < image.header().counts.functions; ++function)
+        AOT_TEST_CHECK(!image.prologueCheckAt(image.codeOf(function) + image.sizeOfCodeOf(function)));
+    // On ARM64 a poll has no frame record, and see findTopInCompiledCode().
+    if (isX86_64()) {
+        vm.traps().requestStop();
+        // No call leads there.
+        RuntimeHooks::setLoopPollsEnabled(vm, false);
+        for (ASCIILiteral name : { "even"_s, "callsItself"_s })
+            checkWithCallee(name);
+        vm.traps().cancelStop();
     }
     samplingProfiler->shutdown();
     AOT_TEST_CHECK(!vm.hasSamplingProfiler);

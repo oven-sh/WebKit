@@ -697,8 +697,10 @@ static SUPPRESS_ASAN void testSampleInNativeCodeWithUnwindTable()
         AOT_TEST_CHECK(isTop(findBelowFault(pc, endOfCaller, recordOfCaller), pc));
     AOT_TEST_CHECK(isCaller(findBelowFault(notBehindCall, endOfNativeFrame(1), variablesOf(1))));
     stack[recordOfCaller + 1] = findReturnSiteInStubs(loaded, StubFrameKind::Adapter);
-    stack[endOfCaller - 2] = nullptr;
-    AOT_TEST_CHECK(isCaller(findBelowFault(findReturnSiteInStubs(loaded, StubFrameKind::Plain), endOfCaller - 3, recordOfCaller)));
+    // pop rax; pop rax; ret
+    auto* inStub = const_cast<uint8_t*>(loaded.code().data());
+    std::ranges::copy(std::array { 0x58, 0x58, 0xc3 }, inStub);
+    AOT_TEST_CHECK(isCaller(findBelowFault(inStub, endOfCaller - 3, recordOfCaller)));
 }
 
 static SUPPRESS_ASAN void testSampleInHostFunction()
@@ -1063,95 +1065,6 @@ static SUPPRESS_ASAN void testSampleBelowFrameOfInterpreter()
     AOT_TEST_CHECK(!isFrame(find({ &stack[frame], nativeCode, isARM64() ? notBytecode[1] : nullptr, &stack[stackPointer], nullptr, &stack[frame] }, frameAt(0)), nullptr));
 }
 
-static SUPPRESS_ASAN void testSampleInStub()
-{
-    if (!isX86_64())
-        return;
-
-    TestBuild build(5);
-    CodeSketch outer(2);
-    outer.withFrame(48);
-    outer.plain(0x1002);
-    outer.callFunction(1, outer.addSite());
-    outer.end();
-    CodeSketch caller = sketchWithSite(1, 32);
-    uint32_t afterIndirectCall = caller.callStub(callValue(1), caller.addSite()) + sizeOfNearCall;
-    caller.end();
-    auto bodyWithoutFrame = [](uint32_t function, bool spillsArgumentRegisters) {
-        CodeSketch sketch(function);
-        sketch.plain(0x1000 + function);
-        sketch.callStub(writeBarrier());
-        sketch.end();
-        sketch.code().frame.spillsArgumentRegisters = spillsArgumentRegisters;
-        return sketch.take();
-    };
-    TestImage image = build.build(bodies(caller.take(), outer.take(), bodyWithoutFrame(3, false), bodyWithoutFrame(4, true)));
-    const Image& loaded = *image.image;
-    auto addressIn = [&](uint32_t function, uint32_t offset = sizeof(uint32_t) + sizeOfNearCall) {
-        return const_cast<uint8_t*>(image.address(function, offset));
-    };
-    void* inStub = findReturnSiteInStubs(loaded, StubFrameKind::Plain);
-
-    alignas(16) std::array<void*, 48> stack { };
-    constexpr size_t recordOfCaller = 32;
-    constexpr size_t recordOfOuter = recordOfCaller + 2 + 48 / sizeof(void*);
-    constexpr size_t returnAddress = recordOfCaller - 32 / sizeof(void*) - 1;
-    stack[recordOfCaller] = &stack[recordOfOuter];
-    stack[recordOfCaller + 1] = addressIn(2);
-    auto isTop = [&](size_t framePointer, size_t stackPointer, size_t callFrame, const void* pc, bool hasFrameRecord = true) {
-        std::optional<SampledTop> top = findSampledTop(loaded, { &stack[framePointer], inStub, nullptr, &stack[stackPointer] }, nullptr, nullptr, Thread::currentSingleton().stack());
-        return top && top->callFrame == std::bit_cast<CallFrame*>(&stack[callFrame]) && top->pc == pc && !top->framelessTopCallerPC
-            && top->framePointer == (hasFrameRecord ? nullptr : std::bit_cast<CallFrame*>(&stack[framePointer]));
-    };
-
-    void* startOfStubs = const_cast<uint8_t*>(loaded.code().data());
-    AOT_TEST_CHECK(loaded.locate(startOfStubs).kind == CodeKind::Stub);
-    for (void* caller : { addressIn(1, afterIndirectCall), addressIn(1) }) {
-        stack[returnAddress] = caller;
-        for (void* pushed : { static_cast<void*>(nullptr), static_cast<void*>(&stack[recordOfCaller]), startOfStubs, findReturnSiteInStubs(loaded, StubFrameKind::AtStubEntry) }) {
-            stack[returnAddress - 2] = pushed;
-            AOT_TEST_CHECK(isTop(recordOfCaller, returnAddress, recordOfCaller, caller));
-            AOT_TEST_CHECK(isTop(recordOfCaller, returnAddress - 2, recordOfCaller, caller));
-        }
-    }
-
-    // A stub that calls a stub has a frame record.
-    stack[returnAddress - 2] = inStub;
-    AOT_TEST_CHECK(isTop(recordOfCaller, returnAddress - 2, recordOfCaller, inStub));
-
-    stack[returnAddress + 1] = addressIn(2);
-    AOT_TEST_CHECK(isTop(recordOfCaller, returnAddress, recordOfCaller, addressIn(1)));
-    stack[returnAddress + 1] = nullptr;
-    stack[returnAddress - 2] = nullptr;
-
-    // The function has returned, and the frame record is that of a stub which is called like one.
-    AOT_TEST_CHECK(isTop(recordOfCaller, returnAddress - 1, recordOfCaller, inStub));
-    AOT_TEST_CHECK(isTop(recordOfCaller, returnAddress - 3, recordOfCaller, inStub));
-
-    stack[returnAddress - 1] = &stack[recordOfCaller];
-    AOT_TEST_CHECK(isTop(returnAddress - 1, returnAddress - 3, returnAddress - 1, inStub));
-
-    // The caller has no frame.
-    stack[returnAddress] = addressIn(1, afterIndirectCall);
-    stack[returnAddress - 1] = addressIn(3);
-    AOT_TEST_CHECK(isTop(recordOfCaller, returnAddress - 1, returnAddress - 1, addressIn(3), false));
-    AOT_TEST_CHECK(isTop(recordOfCaller, returnAddress - 3, returnAddress - 1, addressIn(3), false));
-
-    // It has got a frame record.
-    stack[returnAddress - 1] = &stack[recordOfCaller];
-    stack[returnAddress - 2] = addressIn(3);
-    AOT_TEST_CHECK(isTop(returnAddress - 1, returnAddress - 2, returnAddress - 1, addressIn(3)));
-
-    // It lies below the arguments that it has spilled.
-    constexpr size_t movedReturnAddress = returnAddress - sizeOfSpilledArgumentRegisters / sizeof(void*);
-    stack.fill(nullptr);
-    stack[recordOfCaller] = &stack[recordOfOuter];
-    stack[recordOfCaller + 1] = addressIn(2);
-    stack[movedReturnAddress] = addressIn(1, afterIndirectCall);
-    stack[movedReturnAddress - 1] = addressIn(4);
-    AOT_TEST_CHECK(isTop(recordOfCaller, movedReturnAddress - 3, movedReturnAddress - 1, addressIn(4), false));
-}
-
 #if CPU(X86_64)
 namespace {
 
@@ -1176,7 +1089,7 @@ public:
             sketch.callStub(writeBarrier(), site());
             sketch.callStub(callValue(1), site());
             AOT_TEST_CHECK(sketch.pinnedBytes(sizeOfRoomForCode) == offsetOfRoomForCode);
-            if (function == WithRecord)
+            if (function == WithRecord || function == WithoutRecord)
                 sketch.code().sites.faultingAccesses.append(FaultingAccess { sketch.pinnedBytes(2 * sizeOfNearCall), site(), { 1 } });
             if (function == Outer) {
                 for (const ArgumentMoves& moves : thunksOfOuter)
@@ -1208,7 +1121,8 @@ public:
     void* returnSite(StubFrameKind kind) { return findReturnSiteInStubs(*m_image.image, kind, startOfStubs() + 2 * sizeOfRoomForCode); }
 
     uint8_t* codeIn(Function function, std::initializer_list<uint8_t> code = { }) { return write(address(function, offsetOfRoomForCode), code); }
-    uint8_t* codeInStub(std::initializer_list<uint8_t> code = { }) { return write(startOfStubs(), code); }
+    uint8_t* codeInStub(std::initializer_list<uint8_t> code) { return write(startOfStubs(), code); }
+    uint8_t* codeInStubThatLeadsNowhere() { return codeInStub({ 0x0f, 0x0b }); }
     uint8_t* afterCodeInOtherStub(std::initializer_list<uint8_t> code) { return write(startOfStubs() + sizeOfRoomForCode, code) + code.size(); }
 
     struct Top {
@@ -1268,12 +1182,13 @@ static SUPPRESS_ASAN void testSampleAtEdgeOfFrame()
 
     stack[returnAddress] = thread.afterCall(WithRecord);
     for (Code code : { Code { }, Code { 0x55, 0x48, 0x89, 0xe5 }, Code { 0xc3 } }) {
-        void* pc = thread.codeIn(OtherWithRecord, code);
-        AOT_TEST_CHECK(thread.finds({ record, pc, stack[returnAddress] }, pc, returnAddress));
+        for (SampledThread::Function callee : { WithRecord, OtherWithRecord }) {
+            void* pc = thread.codeIn(callee, code);
+            AOT_TEST_CHECK(thread.finds({ record, pc, stack[returnAddress] }, pc, returnAddress));
+        }
     }
     for (Code code : { Code { 0xc9 }, Code { 0x48, 0x89, 0xec }, Code { 0x5b }, Code { 0x41, 0x54 }, Code { 0x48, 0x83, 0xc4, 0x08 }, Code { 0x48, 0x83, 0xec, 0x08 }, Code { 0x48, 0x81, 0xec, 0x08, 0x01, 0x00, 0x00 } })
         AOT_TEST_CHECK(thread.findsOwnerOfRecord(thread.codeIn(OtherWithRecord, code), returnAddress));
-    AOT_TEST_CHECK(thread.findsOwnerOfRecord(thread.codeIn(WithRecord), returnAddress));
 
     // What only looks like a return address.
     void* pc = thread.codeIn(OtherWithRecord);
@@ -1285,8 +1200,10 @@ static SUPPRESS_ASAN void testSampleAtEdgeOfFrame()
     stack[returnAddress - 2] = thread.afterCall(WithRecord);
     AOT_TEST_CHECK(thread.findsOwnerOfRecord(pc, returnAddress - 2));
     stack[returnAddress] = thread.afterCall(WithRecord);
-    stack[returnAddress - 1] = thread.afterCallOfStub(WithoutFrame);
-    AOT_TEST_CHECK(thread.findsOwnerOfRecord(pc, returnAddress - 1));
+    for (void* inAlignedWord : { static_cast<void*>(thread.afterCallOfStub(WithoutFrame)), thread.returnSite(StubFrameKind::AtStubEntry) }) {
+        stack[returnAddress - 1] = inAlignedWord;
+        AOT_TEST_CHECK(thread.findsOwnerOfRecord(pc, returnAddress - 1));
+    }
 
     // A frame without a record that is being set up, or taken down.
     thread.reset();
@@ -1326,29 +1243,103 @@ static SUPPRESS_ASAN void testSampleAtEdgeOfFrame()
     AOT_TEST_CHECK(findsFrameAboveSpilledArguments(movedReturnAddress, { }));
     AOT_TEST_CHECK(findsFrameAboveSpilledArguments(movedReturnAddress + 1, { 0x41, 0x53 }));
     AOT_TEST_CHECK(findsFrameAboveSpilledArguments(movedReturnAddress + 1, { 0x48, 0x83, 0xc4, 0x20, 0x41, 0x53 }));
+}
 
-    thread.reset();
-    stack[returnAddress] = thread.afterCallOfStub(WithRecord);
-    AOT_TEST_CHECK(thread.finds({ record, stack[returnAddress] }, thread.codeInStub({ 0x4c, 0x89, 0x0c, 0x24, 0xc3 }), returnAddress));
-    AOT_TEST_CHECK(thread.findsOwnerOfRecord(thread.codeInStub({ 0x4c, 0x89, 0x0c, 0x24 }), returnAddress));
-    for (Code code : { Code { 0x50 }, Code { 0x58 } })
-        AOT_TEST_CHECK(thread.finds({ record, stack[returnAddress] }, thread.codeInStub(code), returnAddress - 1));
-    stack[returnAddress] = thread.behindRoomForCode(WithRecord, 1);
-    AOT_TEST_CHECK(thread.finds({ record, stack[returnAddress] }, thread.codeInStub(), returnAddress));
+static SUPPRESS_ASAN void testSampleInStub()
+{
+    using enum SampledThread::Function;
+    using Code = std::initializer_list<uint8_t>;
+    constexpr size_t record = SampledThread::record;
+    constexpr size_t returnAddress = SampledThread::returnToWithRecord;
+    const Code returns { 0xc3 };
+    const Code popsAndReturns { 0x58, 0x58, 0xc3 };
+    const Code leavesFrame { 0xc9, 0xc3 };
+    const Code throws { 0x55, 0x48, 0x89, 0xe5, 0x0f, 0x0b };
+    SampledThread thread;
+    auto& stack = thread.stack;
 
+    for (void* caller : { thread.afterCall(WithRecord), thread.afterCallOfStub(WithRecord), thread.behindRoomForCode(WithRecord, 1) }) {
+        stack[returnAddress] = caller;
+        for (Code code : { returns, throws })
+            AOT_TEST_CHECK(thread.finds({ record, caller }, thread.codeInStub(code), returnAddress));
+        AOT_TEST_CHECK(thread.finds({ record, caller }, thread.codeInStub(popsAndReturns), returnAddress - 2));
+        AOT_TEST_CHECK(thread.finds({ record, caller }, thread.codeInStubThatLeadsNowhere(), returnAddress));
+        AOT_TEST_CHECK(thread.findsOwnerOfRecord(thread.codeInStubThatLeadsNowhere(), returnAddress - 2));
+    }
+    for (void* notReturnAddress : { static_cast<void*>(thread.afterCodeInOtherStub({ })), reinterpret_cast<void*>(&testSampleInStub) }) {
+        stack[returnAddress] = notReturnAddress;
+        AOT_TEST_CHECK(thread.findsOwnerOfRecord(thread.codeInStub(returns), returnAddress));
+    }
+    for (void* resumedAt : { thread.returnSite(StubFrameKind::ArgumentList), static_cast<void*>(thread.codeIn(WithRecord)) }) {
+        stack[returnAddress] = resumedAt;
+        AOT_TEST_CHECK(thread.finds({ record, resumedAt }, thread.codeInStub(returns), returnAddress));
+    }
     stack[returnAddress] = thread.afterCall(WithRecord);
+    stack[returnAddress - 4] = thread.codeIn(WithoutRecord);
+    AOT_TEST_CHECK(thread.finds({ returnAddress - 1, stack[returnAddress - 4] }, thread.codeInStub(returns), returnAddress - 4));
+    // No instruction has to begin there.
+    uint8_t* behindFaultSite = thread.behindRoomForCode(WithoutRecord, 1);
+    *behindFaultSite = 0x5b;
+    stack[returnAddress - 4] = behindFaultSite;
+    AOT_TEST_CHECK(thread.finds({ returnAddress - 1, behindFaultSite }, thread.codeInStub(returns), returnAddress - 4));
+
+    // The caller has no frame, or has taken it down.
+    for (SampledThread::Function caller : { WithRecord, OtherWithRecord, WithoutFrame }) {
+        stack[returnAddress - 1] = thread.afterCall(caller);
+        AOT_TEST_CHECK(thread.finds({ record, stack[returnAddress - 1], stack[returnAddress] }, thread.codeInStub(returns), returnAddress - 1));
+        AOT_TEST_CHECK(thread.finds({ record, stack[returnAddress - 1], stack[returnAddress] }, thread.codeInStub(popsAndReturns), returnAddress - 3));
+    }
+    stack[returnAddress - 1] = thread.afterCall(WithoutRecord);
+    AOT_TEST_CHECK(thread.finds({ returnAddress - 1, stack[returnAddress - 1] }, thread.codeInStub(returns), returnAddress - 1));
     stack[returnAddress - 1] = thread.afterCallOfStub(WithoutFrame);
-    AOT_TEST_CHECK(thread.finds({ returnAddress - 1, stack[returnAddress - 1] }, thread.codeInStub({ 0x55, 0x48, 0x89, 0xe5 }), returnAddress - 1));
+
+    // Both have returned, and the frame record is that of a stub which is called like a function.
+    for (size_t stackPointer : { returnAddress, returnAddress - 1, returnAddress - 2, returnAddress - 3 })
+        AOT_TEST_CHECK(thread.finds({ record + 8, stack[record + 1] }, thread.codeInStub(leavesFrame), stackPointer));
+    AOT_TEST_CHECK(thread.findsOwnerOfRecord(thread.codeInStubThatLeadsNowhere(), returnAddress - 1));
+    // It takes down the frame of its caller, and drops the return address in the record.
+    AOT_TEST_CHECK(thread.finds({ record, stack[returnAddress] }, thread.codeInStub({ 0x48, 0x89, 0xec, 0x5d, 0x48, 0x83, 0xc4, 0x08, 0xff, 0xe0 }), returnAddress));
+    stack[record] = nullptr;
+    AOT_TEST_CHECK(thread.findsOwnerOfRecord(thread.codeInStub(leavesFrame), returnAddress));
+
+    // It has got a frame record.
+    thread.reset();
+    stack[returnAddress] = thread.afterCall(WithRecord);
+    stack[returnAddress - 1] = &stack[record];
+    stack[returnAddress - 2] = thread.afterCallOfStub(WithoutFrame);
+    std::optional<SampledTop> top = thread.find(thread.codeInStub(returns), returnAddress - 2, returnAddress - 1);
+    AOT_TEST_CHECK(top && top->callFrame == std::bit_cast<CallFrame*>(&stack[returnAddress - 1]) && top->pc == stack[returnAddress - 2] && !top->framePointer);
+
+    // It lies below the arguments that it has spilled.
+    constexpr size_t movedReturnAddress = returnAddress - numberOfArgumentGPRs;
+    thread.reset();
+    stack[movedReturnAddress] = thread.afterCall(WithRecord);
+    stack[movedReturnAddress - 1] = thread.afterCallOfStub(SpillsWithoutFrame);
+    AOT_TEST_CHECK(thread.finds({ record, stack[movedReturnAddress - 1], stack[movedReturnAddress] }, thread.codeInStub(popsAndReturns), movedReturnAddress - 3));
+
+    // The stub does, and the frame of its caller has no record.
+    constexpr size_t frameOfCaller = returnAddress - 1;
+    constexpr size_t returnToCaller = frameOfCaller - 16 / sizeof(void*) - 1;
+    thread.reset();
+    stack[returnAddress] = thread.afterCall(WithRecord);
+    void* caller = stack[returnToCaller - numberOfArgumentGPRs] = thread.afterCall(WithoutRecord);
+    AOT_TEST_CHECK(thread.finds({ frameOfCaller, caller }, thread.codeInStub(throws), returnToCaller - numberOfArgumentGPRs));
+    AOT_TEST_CHECK(!thread.finds({ frameOfCaller, caller }, thread.codeInStub(returns), returnToCaller - numberOfArgumentGPRs));
+    stack[returnToCaller - numberOfArgumentGPRs - 1] = &stack[record];
+    AOT_TEST_CHECK(thread.finds({ frameOfCaller, caller }, thread.codeInStubThatLeadsNowhere(), returnToCaller - numberOfArgumentGPRs - 3, returnToCaller - numberOfArgumentGPRs - 1));
 
     // A stub polls at its entry, and it has not spilled what is above its return address.
     constexpr size_t returnToLargerFrame = record - 64 / sizeof(void*) - 1;
+    thread.reset();
+    stack[returnAddress] = thread.afterCall(WithRecord);
     stack[returnToLargerFrame] = thread.afterCallOfStub(OtherWithRecord);
     stack[returnToLargerFrame - 1] = thread.returnSite(StubFrameKind::AtStubEntry);
+    AOT_TEST_CHECK(thread.finds({ returnToLargerFrame - 1, stack[returnToLargerFrame - 1] }, thread.codeInStub(returns), returnToLargerFrame - 1));
     stack[returnToLargerFrame - 2] = &stack[record];
-    AOT_TEST_CHECK(thread.finds({ returnToLargerFrame - 1, stack[returnToLargerFrame - 1] }, thread.codeInStub(), returnToLargerFrame - 2, returnToLargerFrame - 2));
+    AOT_TEST_CHECK(thread.finds({ returnToLargerFrame - 1, stack[returnToLargerFrame - 1] }, thread.codeInStubThatLeadsNowhere(), returnToLargerFrame - 2, returnToLargerFrame - 2));
     stack[returnToLargerFrame] = nullptr;
     stack[returnAddress] = thread.codeIn(WithRecord);
-    AOT_TEST_CHECK(thread.finds({ returnToLargerFrame - 1, stack[returnToLargerFrame - 1] }, thread.codeInStub(), returnToLargerFrame - 2, returnToLargerFrame - 2));
+    AOT_TEST_CHECK(thread.finds({ returnToLargerFrame - 1, stack[returnToLargerFrame - 1] }, thread.codeInStubThatLeadsNowhere(), returnToLargerFrame - 2, returnToLargerFrame - 2));
 }
 
 static SUPPRESS_ASAN void testSampleBelowFrameRecordOfOther()
@@ -1357,7 +1348,7 @@ static SUPPRESS_ASAN void testSampleBelowFrameRecordOfOther()
     constexpr size_t record = SampledThread::record;
     SampledThread thread;
     auto& stack = thread.stack;
-    void* inStub = thread.codeInStub();
+    void* inStub = thread.codeInStubThatLeadsNowhere();
     void* nativeCode = reinterpret_cast<void*>(&testSampleBelowFrameRecordOfOther);
     void* inInterpreter = LLInt::getCodePtr<JSEntryPtrTag>(op_construct_return_location).untaggedPtr();
 
@@ -1365,7 +1356,6 @@ static SUPPRESS_ASAN void testSampleBelowFrameRecordOfOther()
     thread.reset(thread.afterCallOfStub(Outer));
     stack[returnAddress] = thread.afterCallOfStub(WithRecord);
     AOT_TEST_CHECK(thread.findsOwnerOfRecord(inStub, returnAddress));
-    AOT_TEST_CHECK(thread.findsOwnerOfRecord(inStub, returnAddress - 2));
 
     auto findsFunctionCalledAt = [&](void* returnSite, void* returnAddressInRecord, void* pc, size_t bytesBelowRecord = AdapterFrame::saveAreaSize, void* codeBlock = nullptr) {
         size_t frame = record - bytesBelowRecord / sizeof(void*) - 2;
@@ -1374,7 +1364,7 @@ static SUPPRESS_ASAN void testSampleBelowFrameRecordOfOther()
         stack[record + static_cast<int>(CallFrameSlot::codeBlock)] = codeBlock;
         stack[frame + 1] = returnSite;
         stack[returnToFunction] = thread.afterCallOfStub(WithoutRecord);
-        return thread.finds({ frame, stack[returnToFunction] }, pc, returnToFunction - 2);
+        return thread.finds({ frame, stack[returnToFunction] }, pc, pc == inStub ? returnToFunction : returnToFunction - 2);
     };
     for (void* pc : { inStub, nativeCode }) {
         for (StubFrameKind kind : { StubFrameKind::Adapter, StubFrameKind::ConstructAdapter, StubFrameKind::HandlerOfJob }) {
@@ -1413,6 +1403,12 @@ static SUPPRESS_ASAN void testSampleBelowFrameRecordOfOther()
     stack[returnAddress + 1] = nullptr;
     AOT_TEST_CHECK(thread.finds({ record, stack[returnAddress] }, nativeCode, returnAddress - 3, returnAddress + 1));
 
+    // It uses the frame pointer for something else.
+    stack[returnAddress - 7] = &stack[record];
+    stack[returnAddress - 6] = thread.afterCallOfStub(OtherWithRecord);
+    AOT_TEST_CHECK(thread.finds({ record, stack[returnAddress] }, nativeCode, returnAddress - 3, returnAddress - 7));
+    AOT_TEST_CHECK(thread.finds({ record, stack[returnAddress - 6] }, inInterpreter, returnAddress - 3, returnAddress - 7));
+
     constexpr uint16_t offsetOfCode = AOT_INSTANCE_OFFSET(image.code);
     AOT_TEST_CHECK(findsFunctionCalledAt(thread.afterCodeInOtherStub({ 0x49, 0x03, 0xbd, offsetOfCode & 0xff, offsetOfCode >> 8, 0x00, 0x00, 0xff, 0xd7 }), thread.afterCallOfStub(Outer), inStub));
     AOT_TEST_CHECK(findsFunctionCalledAt(thread.afterCodeInOtherStub({ 0x4d, 0x03, 0x8d, offsetOfCode & 0xff, offsetOfCode >> 8, 0x00, 0x00, 0x41, 0xff, 0xd1 }), thread.afterCallOfStub(Outer), inStub));
@@ -1423,18 +1419,17 @@ static SUPPRESS_ASAN void testSampleBelowFrameRecordOfOther()
     thread.reset();
     stack[record - 4] = thread.returnSite(StubFrameKind::ArgumentList);
     stack[record - 8] = thread.afterCallOfStub(WithoutRecord);
-    AOT_TEST_CHECK(thread.findsOwnerOfRecord(inStub, record - 10));
+    AOT_TEST_CHECK(thread.finds({ record + 8, stack[record + 1] }, nativeCode, record - 10));
     stack[record - 1] = thread.returnSite(StubFrameKind::ArgumentList);
-    stack[record - 2] = thread.afterCallOfStub(SpillsWithoutFrame);
-    AOT_TEST_CHECK(thread.findsOwnerOfRecord(inStub, record - 2));
     stack[record - 2] = thread.afterCallOfStub(WithoutFrame);
-    AOT_TEST_CHECK(thread.finds({ record - 2, stack[record - 2] }, inStub, record - 2));
     AOT_TEST_CHECK(thread.finds({ record + 8, stack[record + 1] }, nativeCode, record - 2));
 
     thread.reset();
     stack[returnAddress] = thread.afterCallOfStub(WithRecord);
-    stack[returnAddress - 2] = thread.returnSite(StubFrameKind::ArgumentList);
-    AOT_TEST_CHECK(thread.finds({ record, stack[returnAddress] }, nativeCode, returnAddress - 4));
+    for (StubFrameKind kind : { StubFrameKind::ArgumentList, StubFrameKind::AtStubEntry }) {
+        stack[returnAddress - 2] = thread.returnSite(kind);
+        AOT_TEST_CHECK(thread.finds({ record, stack[returnAddress] }, nativeCode, returnAddress - 4));
+    }
     stack[returnAddress - 2] = thread.returnSite(StubFrameKind::PlainFunctionConstructMakesThis);
     AOT_TEST_CHECK(thread.finds({ record + 8, stack[record + 1] }, nativeCode, returnAddress - 4));
     stack[record + 1] = thread.behindRoomForCode(Outer, 1);
@@ -1469,34 +1464,32 @@ static SUPPRESS_ASAN void testSampleBelowManyFramesWithoutRecord()
         std::optional<SampledTop> top = findSampledTop(*image.image, { &stack[record], pc, nullptr, &stack[returnAddress - 2] }, nullptr, nullptr, Thread::currentSingleton().stack());
         return top && top->pc == afterCallOfStub && top->callFrame == std::bit_cast<CallFrame*>(&stack[returnAddress + wordsInFrame - 1]);
     };
-    for (void* pc : { static_cast<void*>(const_cast<uint8_t*>(image.image->code().data())), nativeCode }) {
-        AOT_TEST_CHECK(findsCaller(pc, framesChecked));
-        AOT_TEST_CHECK(!findsCaller(pc, framesChecked - 1));
-    }
+    AOT_TEST_CHECK(findsCaller(nativeCode, framesChecked));
+    AOT_TEST_CHECK(!findsCaller(nativeCode, framesChecked - 1));
 }
 
 static SUPPRESS_ASAN void testSampleFarBelowFrameRecord()
 {
     TestBuild build(3);
     CodeSketch outer = sketchWithSite(2, 48);
-    uint32_t afterCall = outer.callFunction(1, outer.addSite()) + sizeOfNearCall;
+    uint32_t afterIndirectCall = outer.callStub(callValue(1), outer.addSite()) + sizeOfNearCall;
     outer.end();
     TestImage image = build.build(bodies(plainBody(1, 32), outer.take()));
     void* afterCallOfStub = const_cast<uint8_t*>(image.address(1, sizeof(uint32_t) + sizeOfNearCall));
-    void* inStub = const_cast<uint8_t*>(image.image->code().data());
+    void* nativeCode = reinterpret_cast<void*>(&testSampleFarBelowFrameRecord);
 
     constexpr size_t wordsSearchedAtEitherEnd = 32 * KB / sizeof(void*);
     constexpr size_t firstWord = 1;
     constexpr size_t record = 3 * wordsSearchedAtEitherEnd;
     alignas(16) std::array<void*, record + 8> stack { };
     stack[record] = &stack[record + 4];
-    stack[record + 1] = const_cast<uint8_t*>(image.address(2, afterCall));
+    stack[record + 1] = const_cast<uint8_t*>(image.address(2, afterIndirectCall));
     stack[record - 32 / sizeof(void*) - 1] = afterCallOfStub;
-    // A return address in a stub puts an end to the search.
-    auto isSearched = [&](size_t word, size_t stackPointer = firstWord) {
+    // With a return address in a stub, the frame record may be that of the stub.
+    auto isSearched = [&](size_t word, size_t firstWordSearched = firstWord) {
         SetForScope returnAddress(stack[word], findReturnSiteInStubs(*image.image, StubFrameKind::ReturnsAfterOperation));
-        std::optional<SampledTop> top = findSampledTop(*image.image, { &stack[record], inStub, nullptr, &stack[stackPointer] }, nullptr, nullptr, Thread::currentSingleton().stack());
-        return top->pc != afterCallOfStub;
+        std::optional<SampledTop> top = findSampledTop(*image.image, { &stack[record], nativeCode, nullptr, &stack[firstWordSearched - 1] }, nullptr, nullptr, Thread::currentSingleton().stack());
+        return !top || top->pc != afterCallOfStub;
     };
     AOT_TEST_CHECK(isSearched(firstWord + wordsSearchedAtEitherEnd - 2));
     AOT_TEST_CHECK(!isSearched(firstWord + wordsSearchedAtEitherEnd));
@@ -1530,11 +1523,25 @@ static SUPPRESS_ASAN void testSampleBelowCallThroughThunk()
         thunk(callValue(4), { { argumentGPR(0), Constant, 0 }, { argumentGPR(1), Constant, 7 }, { argumentGPR(2), Constant, -7 }, { argumentGPR(3), Constant, JSValue::NumberTag }, { calleeGPR, Constant, 7 } }),
     };
     SampledThread thread(thunks);
-    void* inStub = thread.codeInStub();
+    void* inStub = thread.codeInStubThatLeadsNowhere();
     for (unsigned index = 0; index < std::size(thunks); ++index) {
         thread.reset(thread.behindRoomForCode(SampledThread::Outer, index + 1));
         void* returnAddress = thread.stack[SampledThread::returnToWithRecord] = thread.afterCallOfStub(SampledThread::WithRecord);
         AOT_TEST_CHECK(thread.finds({ SampledThread::record, index ? returnAddress : inStub }, inStub, SampledThread::returnToWithRecord));
+    }
+
+    auto setTarget = [](uint8_t* end, const uint8_t* target) {
+        WTF::unalignedStore<int32_t>(end - sizeof(int32_t), target - end);
+    };
+    uint8_t* afterCallOfValue = thread.afterCall(SampledThread::Outer);
+    for (uint8_t firstInstruction : { 0x90, 0xc3 }) {
+        uint8_t* afterJump = thread.afterCodeInOtherStub({ firstInstruction, 0xe9, 0, 0, 0, 0 });
+        setTarget(afterJump, afterCallOfValue + WTF::unalignedLoad<int32_t>(afterCallOfValue - sizeof(int32_t)));
+        uint8_t* afterCall = thread.codeIn(SampledThread::Outer, { 0xe8, 0, 0, 0, 0 }) + sizeOfNearCall;
+        setTarget(afterCall, afterJump - sizeOfNearCall - 1);
+        thread.reset(afterCall);
+        void* returnAddress = thread.stack[SampledThread::returnToWithRecord] = thread.afterCallOfStub(SampledThread::WithRecord);
+        AOT_TEST_CHECK(thread.finds({ SampledThread::record, firstInstruction == 0x90 ? returnAddress : inStub }, inStub, SampledThread::returnToWithRecord));
     }
 }
 #endif
@@ -2208,9 +2215,9 @@ std::span<const NativeTest> imageFunctionTableTests()
         { "image/functions/sample-in-host-function"_s, testSampleInHostFunction },
         { "image/functions/sample-below-frame-of-engine"_s, testSampleBelowFrameOfEngine },
         { "image/functions/sample-below-frame-of-interpreter"_s, testSampleBelowFrameOfInterpreter },
-        { "image/functions/sample-in-stub"_s, testSampleInStub },
 #if CPU(X86_64)
         { "image/functions/sample-at-edge-of-frame"_s, testSampleAtEdgeOfFrame },
+        { "image/functions/sample-in-stub"_s, testSampleInStub },
         { "image/functions/sample-below-frame-record-of-other"_s, testSampleBelowFrameRecordOfOther },
         { "image/functions/sample-below-many-frames-without-record"_s, testSampleBelowManyFramesWithoutRecord },
         { "image/functions/sample-far-below-frame-record"_s, testSampleFarBelowFrameRecord },

@@ -356,6 +356,7 @@ aot/runtime/AOTDefinitionOperations.cpp
 aot/runtime/AOTDirectEvalOperations.cpp
 aot/runtime/AOTErrorMessages.cpp
 aot/runtime/AOTExceptionOperations.cpp
+aot/runtime/AOTExitOfStub.cpp
 aot/runtime/AOTGlobalBindingOperations.cpp
 aot/runtime/AOTGrowingText.cpp
 aot/runtime/AOTHeapHooks.cpp
