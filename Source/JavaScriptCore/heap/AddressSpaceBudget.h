@@ -6,8 +6,10 @@
 #pragma once
 
 #include <algorithm>
+#include <charconv>
 #include <limits>
 #include <optional>
+#include <string_view>
 #include <wtf/PageBlock.h>
 #include <wtf/StdLibExtras.h>
 
@@ -174,6 +176,49 @@ inline size_t structureHeapSizeWithinBudget(size_t preferredSize)
     size_t size = preferredSize;
     while (size > budget && size > smallestStructureHeapSize)
         size /= 2;
+    return size;
+}
+
+#if OS(LINUX)
+// Allocates nothing.
+inline std::optional<size_t> numberInFile(const char* path, std::string_view label = { })
+{
+    int file = open(path, O_RDONLY | O_CLOEXEC);
+    if (file < 0)
+        return std::nullopt;
+    char buffer[4096];
+    ssize_t length = read(file, buffer, sizeof(buffer));
+    close(file);
+    std::string_view text { buffer, static_cast<size_t>(std::max<ssize_t>(length, 0)) };
+    size_t start = text.find_first_not_of(' ', std::min(text.find(label), text.size()) + label.size());
+    size_t number = 0;
+    if (start == std::string_view::npos || std::from_chars(text.data() + start, text.data() + text.size(), number).ec != std::errc())
+        return std::nullopt;
+    return number;
+}
+#endif
+
+// Where Linux never overcommits it keeps 1/32 of what a process has mapped from it, writable or not, up to a reserve.
+inline size_t structureHeapSizeWithinCommitLimit(size_t preferredSize, size_t sizeToBeMappedBeside)
+{
+    size_t size = preferredSize;
+#if OS(LINUX)
+    auto limitInKB = numberInFile("/proc/meminfo", "CommitLimit:");
+    auto committedInKB = numberInFile("/proc/meminfo", "Committed_AS:");
+    auto reserveInKB = numberInFile("/proc/sys/vm/user_reserve_kbytes");
+    auto mappedPages = numberInFile("/proc/self/statm");
+    if (!limitInKB || !committedInKB || !reserveInKB || !mappedPages)
+        return size;
+    auto keptWith = [&](size_t size) {
+        return std::min((*mappedPages * pageSize() + sizeToBeMappedBeside + size) / 32, *reserveInKB * KB);
+    };
+    size_t taken = *committedInKB * KB + keptWith(0);
+    size_t left = *limitInKB * KB - std::min(*limitInKB * KB, taken);
+    while (size > smallestStructureHeapSizeForMimalloc && keptWith(size) - keptWith(0) > left / 8)
+        size /= 2;
+#else
+    UNUSED_PARAM(sizeToBeMappedBeside);
+#endif
     return size;
 }
 

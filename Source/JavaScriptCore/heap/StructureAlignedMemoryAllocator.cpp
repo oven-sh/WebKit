@@ -116,6 +116,8 @@ public:
         uintptr_t mappedHeapSize = preferredStructureHeapSize;
         if (Options::runsCompiledImage() && !Options::structureHeapSizeInKB())
             mappedHeapSize = structureHeapSizeWithinBudget(mappedHeapSize);
+        if (m_isReadOnlyUntilUsed && !Options::structureHeapSizeInKB())
+            mappedHeapSize = structureHeapSizeWithinCommitLimit(mappedHeapSize, Options::runsCompiledImage() ? static_cast<size_t>(Options::markedBlockCageSizeInMB()) * MB : 0);
 #if OS(LINUX) && defined(BUN_HARDENED)
         bool drawsWindow = true;
 #else
