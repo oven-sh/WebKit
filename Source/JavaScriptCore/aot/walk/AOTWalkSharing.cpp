@@ -674,7 +674,7 @@ bool accessesSharedContentsOf(Walker& walker, Reference holder)
 Reference SharedAccesses::simplifyAccessToElements(Walker& walker, Draft& draft)
 {
     static constexpr OpcodeSet accesses { Opcode::GetArrayElement, Opcode::PutArrayElement, Opcode::HasArrayElement };
-    static constexpr OpcodeSet testsOfLibrary { Opcode::HasContiguousIndex, Opcode::TryPutByValDirect, Opcode::TryPutIndex, Opcode::ArrayStorageKind };
+    static constexpr OpcodeSet testsOfLibrary { Opcode::HasContiguousIndex, Opcode::ArrayStorageKind };
     static constexpr OpcodeSet uncheckedReads { Opcode::GetOwnContiguousIndex, Opcode::GetOwnDoubleIndex, Opcode::GetOwnInt32Index };
     const Opcode opcode = draft.opcode;
     if (!(accesses | testsOfLibrary).contains(opcode) || !accessesSharedContentsOf(walker, draft.arrayOperand()))
