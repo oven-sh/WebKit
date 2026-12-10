@@ -1091,6 +1091,7 @@ runtime/ModuleLoadingContext.cpp
 runtime/ModuleLoaderPayload.cpp
 runtime/ModuleProgramExecutable.cpp
 runtime/ModuleRegistryEntry.cpp
+runtime/ModuleThreads.cpp @no-unify
 runtime/NarrowingNumberPredictionFuzzerAgent.cpp
 runtime/NativeCallee.cpp
 runtime/NativeCalleeRegistry.cpp
