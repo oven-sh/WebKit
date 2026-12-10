@@ -4266,7 +4266,9 @@ bool Modules::tryReplaceCapturedExport(ModuleID module, UniquedStringImpl* name,
         uncheckedDowncast<ModuleNamespace>(namespaceObject)->replaceCapturedValue(realm, key, value);
         RETURN_IF_EXCEPTION(scope, false);
     }
-    if (isListed && found->hasVariable && !isLibraryOriginalDisplaced(module) && capturedByOriginal == capturedBesideMock)
+    // A later test file's mock of a module with stores shown is for every importer.
+    bool isForEveryImporter = m_libraryModulesWithStoresShown.get(module.index()) && m_momentOfModuleReset <= vm.aotState().momentOfTestFile;
+    if (isListed && found->hasVariable && (isForEveryImporter || !isLibraryOriginalDisplaced(module)) && capturedByOriginal == capturedBesideMock)
         ProgramStatics::writeVariable(m_instance, found->variable, value);
     return true;
 }
