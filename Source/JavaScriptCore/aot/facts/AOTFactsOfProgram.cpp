@@ -4275,7 +4275,9 @@ static bool exposesPrototypesInProgramFacts(const BuiltinTable& builtins, Builti
         if (canonical == builtins.canonicalID(handsOut))
             return true;
     }
-    return false;
+    if (builtins.isAbsentWithoutThreads(Builtins::Thread))
+        return false;
+    return canonical == Builtins::AtomicsLoad || canonical == Builtins::AtomicsExchange || canonical == Builtins::AtomicsCompareExchange;
 }
 
 void WritesOnBuiltinsInProgramFacts::take(const FindingOfProgramFacts& finding)
