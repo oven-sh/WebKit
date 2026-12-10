@@ -23,6 +23,10 @@ class VM;
 class VMGroup;
 struct ThreadRealmState;
 
+namespace LLInt {
+class PropertyCacheOfThread;
+}
+
 // What a VM has for being in a VMGroup.
 class VMGroupMember {
     WTF_MAKE_NONCOPYABLE(VMGroupMember);
@@ -39,6 +43,7 @@ public:
     JSThread* thread { nullptr };
     // Null in the root VM.
     std::unique_ptr<ThreadRealmState> realmState;
+    std::unique_ptr<LLInt::PropertyCacheOfThread> propertyCacheOfInterpreter;
 
     // What the thread sleeps on in a ThreadWaiter.
     Lock parkingLock;

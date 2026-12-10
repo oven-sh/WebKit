@@ -102,6 +102,7 @@
 #include "JSToWasm.h"
 #include "LLIntData.h"
 #include "LLIntExceptions.h"
+#include "LLIntThreads.h"
 #include "LLIntThunks.h"
 #include "MarkedBlockInlines.h"
 #include "MegamorphicCache.h"
@@ -883,6 +884,8 @@ VM::~VM()
     delete m_neverExecutedCallSiteData;
     delete m_executedOnceCallSiteData;
     delete m_notExecutedTailCallSiteData;
+    if (m_groupMember)
+        m_groupMember->propertyCacheOfInterpreter = nullptr;
     delete emptyList;
 
     if (m_cachedBytecodeTwoCharacterAtoms) {
@@ -1230,7 +1233,7 @@ static void (*thunkBesideCompiledCode(Intrinsic intrinsic))()
 static Ref<NativeJITCode> jitCodeForCallTrampoline(Intrinsic intrinsic)
 {
 #if ENABLE(AOT) && !ENABLE(C_LOOP)
-    if (auto* thunk = Options::runsCompiledImage() ? thunkBesideCompiledCode(intrinsic) : nullptr)
+    if (auto* thunk = Options::runsCompiledImage() && !threadsEnabled() ? thunkBesideCompiledCode(intrinsic) : nullptr)
         return adoptRef(*new NativeJITCode(MacroAssemblerCodeRef<JSEntryPtrTag>::createSelfManagedCodeRef(CodePtr<JSEntryPtrTag>::fromUntaggedPtr(reinterpret_cast<void*>(thunk))), JITType::HostCallThunk, NoIntrinsic));
 #endif
     switch (intrinsic) {
@@ -2542,6 +2545,8 @@ void VM::reconcileWeakReferencesAtGCEnd()
 {
     m_syncResumeCallCache->reconcileWeakReferencesAtGCEnd(*this);
     m_jsonCache->reconcileTransitionsAtGCEnd();
+    if (auto* cache = m_groupMember ? m_groupMember->propertyCacheOfInterpreter.get() : nullptr)
+        cache->reconcileWeakReferencesAtGCEnd(*this);
     if (m_retainedStrings)
         m_retainedStrings->removeDeadOwners(heap);
 }
