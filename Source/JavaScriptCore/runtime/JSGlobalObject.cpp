@@ -4161,6 +4161,7 @@ void JSGlobalObject::setName(const String& name)
 
 void JSGlobalObject::bumpGlobalLexicalBindingEpoch(VM& vm)
 {
+    publicationFence();
 #if ENABLE(AOT)
     if (vm.hasCompiledCode())
         AOT::RuntimeHooks::didChangeGlobalLexicalBindings(this);

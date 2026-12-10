@@ -57,6 +57,18 @@ void JSScope::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 
 DEFINE_VISIT_CHILDREN(JSScope);
 
+class SymbolTableReadLocker : public ConcurrentJSLocker {
+public:
+    explicit SymbolTableReadLocker(const SymbolTable& table)
+        : ConcurrentJSLocker(threadsEnabled() ? nullptr : &table.m_lock)
+        , m_threadLocker(table.m_lock.forThreads())
+    {
+    }
+
+private:
+    SharedStateReadLocker m_threadLocker;
+};
+
 #if USE(BUN_JSC_ADDITIONS)
 static bool requiresPutOfSubclass(JSGlobalObject* globalObject, GetOrPut getOrPut)
 {
@@ -78,7 +90,7 @@ static inline bool abstractAccess(JSGlobalObject* globalObject, JSScope* scope, 
 
         SymbolTable* symbolTable = lexicalEnvironment->symbolTable();
         {
-            ConcurrentJSLocker locker(symbolTable->m_lock);
+            SymbolTableReadLocker locker(*symbolTable);
             auto iter = symbolTable->find(locker, ident.impl());
             if (iter != symbolTable->end(locker)) {
                 SymbolTableEntry& entry = iter->value;
@@ -120,7 +132,7 @@ static inline bool abstractAccess(JSGlobalObject* globalObject, JSScope* scope, 
 #endif
                 JSModuleEnvironment* importedEnvironment = importedRecord->moduleEnvironment();
                 SymbolTable* symbolTable = importedEnvironment->symbolTable();
-                ConcurrentJSLocker locker(symbolTable->m_lock);
+                SymbolTableReadLocker locker(*symbolTable);
                 auto iter = symbolTable->find(locker, resolution.localName.impl());
                 ASSERT(iter != symbolTable->end(locker));
                 SymbolTableEntry& entry = iter->value;
@@ -140,7 +152,7 @@ static inline bool abstractAccess(JSGlobalObject* globalObject, JSScope* scope, 
     if (scope->isGlobalLexicalEnvironment()) {
         JSGlobalLexicalEnvironment* globalLexicalEnvironment = uncheckedDowncast<JSGlobalLexicalEnvironment>(scope);
         SymbolTable* symbolTable = globalLexicalEnvironment->symbolTable();
-        ConcurrentJSLocker locker(symbolTable->m_lock);
+        SymbolTableReadLocker locker(*symbolTable);
         auto iter = symbolTable->find(locker, ident.impl());
         if (iter != symbolTable->end(locker)) {
             SymbolTableEntry& entry = iter->value;
@@ -174,7 +186,7 @@ static inline bool abstractAccess(JSGlobalObject* globalObject, JSScope* scope, 
         SharedCellLocker threadLocker { globalObject };
         {
             SymbolTable* symbolTable = globalObject->symbolTable();
-            ConcurrentJSLocker locker(symbolTable->m_lock);
+            SymbolTableReadLocker locker(*symbolTable);
             auto iter = symbolTable->find(locker, ident.impl());
             if (iter != symbolTable->end(locker)) {
                 SymbolTableEntry& entry = iter->value;
