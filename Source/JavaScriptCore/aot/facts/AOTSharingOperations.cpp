@@ -24,7 +24,7 @@ Object Flow::objectOf(VariableID id)
     const Module& module = program.at(variable.module);
     m_cannotFollow |= !!variable.owner;
     if (variable.initialization == VariableInitialization::Function) {
-        Object function = isOfLibrary(variable.function) ? unknownObject : newClosure(variable.function, Side::Main);
+        Object function = isOfLibrary(variable.function) ? unknownObject : newClosure(variable.function, { });
         at(function).isHoisted = function != unknownObject;
         add(willStoreIn(object, Slot::Value), function);
     }
@@ -133,6 +133,15 @@ void Flow::followModules()
         return;
     }
 
+    for (uint32_t index = 0; m_limits.coarseCode == CoarseCode::FarFromThreads && index < program.functions.size(); ++index) {
+        const BodyIndex* body = facts.bodies().find(FunctionID(index));
+        for (uint32_t i = 0; body && i < body->numberOfValues(); ++i) {
+            BodyValue value = body->value(ValueID(i));
+            if (value.opcode() == Opcode::Builtin ? value.builtin() == Builtins::Thread : value.opcode() == Opcode::PropGet && value.key() == program.keyOf(BuiltinNames::Thread))
+                m_modulesThatNameThread.set(program.functions[index].module.index());
+        }
+    }
+
     Vector<ModuleID> worklist;
     for (const Entry& entry : program.entries) {
         worklist.append(entry.module);
@@ -157,7 +166,7 @@ void Flow::followModules()
         const Module& module = program.at(id);
         if (module.flags.containsAny({ ModuleFlags::MayBeMocked, ModuleFlags::MayBeReevaluated, ModuleFlags::IsReloadable }))
             m_cannotFollow = true;
-        bool isExposed = facts.unseenCodeCanRun() || module.flags.containsAny({ ModuleFlags::IsFoundByName, ModuleFlags::MayBeEvicted, ModuleFlags::LoaderReturnsNamespace, ModuleFlags::IsExposedByRequireCache, ModuleFlags::IsExposedByTestRunner });
+        bool isExposed = (facts.unseenCodeCanRun() && module.kind == ModuleKind::Data) || module.flags.containsAny({ ModuleFlags::IsFoundByName, ModuleFlags::MayBeEvicted, ModuleFlags::LoaderReturnsNamespace, ModuleFlags::IsExposedByRequireCache, ModuleFlags::IsExposedByTestRunner });
         if (isExposed || (module.exportsVariable && !areExportsFollowed(facts, id)))
             exposeModule(id);
         if (isFollowed(module) && module.kind == ModuleKind::SourceText) {
@@ -181,7 +190,7 @@ void Flow::followModules()
             mayEvaluateAtAnyTime(id);
         if (module.flags.contains(ModuleFlags::MayBeEvicted))
             modulesOfStartUp.clear(index);
-        if (!modulesOfStartUp.get(index) || m_mayListenForUncaught)
+        if (!modulesOfStartUp.get(index) || mayListenForUncaught)
             flow(at(body).thrown, m_escaped);
     }
 }
@@ -288,7 +297,7 @@ private:
     {
         Node& node = m_activation.values[id.index()];
         if (!node && !m_stepsOfValues[id.index()])
-            node = m_flow.newNode();
+            node = m_flow.newNode({ }, m_activation.isCoarse);
         return node;
     }
 
@@ -532,7 +541,7 @@ Node BodyFollower::followData(const DataNode& root)
                 worklist.append({ &element, value, Key::element() });
         } else if (auto* object = std::get_if<DataNode::Object>(&node->cases)) {
             value = made.ensure(wordOf(1, object->layout.index()), [&] {
-                Object record = flow.newObject(ObjectKind::Plain, m_activation.side);
+                Object record = flow.newObject(ObjectKind::Plain, m_id);
                 flow.at(record).layout = object->layout;
                 flow.add(flow.willStoreIn(record, Slot::Prototype), flow.objectOf(Builtins::ObjectPrototype));
                 return flow.born(m_step, record);
@@ -669,7 +678,7 @@ Node BodyFollower::followOperation(const BodyValue& value)
     case Opcode::NewClosure: {
         if (flow.isOfLibrary(value.function()))
             return followUnknownOperation(value);
-        Node closure = flow.born(step, flow.newClosure(value.function(), m_activation.side));
+        Node closure = flow.born(step, flow.newClosure(value.function(), m_id));
         uint32_t index = 0;
         for (ValueID capture : value.variadicOperands())
             flow.initialize(step, closure, { Key::Kind::Capture, index++ }, use(capture));
@@ -802,7 +811,7 @@ Node BodyFollower::followOperation(const BodyValue& value)
         return copy;
     }
     case Opcode::TryReExportFields: {
-        Node closure = flow.born(step, flow.newClosure(value.function(), m_activation.side));
+        Node closure = flow.born(step, flow.newClosure(value.function(), m_id));
         for (uint32_t i = 0; i < m_program.at(value.function()).captures.size(); ++i)
             flow.initialize(step, closure, { Key::Kind::Capture, i }, flow.m_unknown);
         flow.escape(step, closure);
@@ -1014,6 +1023,7 @@ Node BodyFollower::followOperation(const BodyValue& value)
         return followUnknownOperation(value);
 
     default:
+        if (getenv("SHDBG")) dataLogLn("DBG op ", nameOf(value.opcode())); // DBG
         return followUnknownOperation(value);
     }
 }

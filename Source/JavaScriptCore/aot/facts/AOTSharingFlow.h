@@ -139,6 +139,7 @@ struct ObjectData {
     bool isSettledByHost { false };
     bool isConstructed { false };
     bool isHoisted { false };
+    bool isCoarse { false };
     BuiltinID builtin;
     BuiltinClassID builtinClass;
     FunctionID function;
@@ -179,6 +180,7 @@ struct StepData {
 struct ActivationData {
     FunctionID function; // None for a job, and for unknown code.
     Side side { Side::Main };
+    bool isCoarse { false };
     Step creator;
     Node callee;
     Node rest;
@@ -237,10 +239,15 @@ struct Call {
     bool isOfOperation { false };
 };
 
+// Code that is followed coarsely has one activation on each side, and lets objects escape as soon as a few of them meet.
+enum class CoarseCode : uint8_t {
+    None,
+    FarFromThreads, // The main side of the modules that do not name Thread.
+    All,
+};
+
 struct Limits {
-    unsigned objectsInSet;
-    unsigned copiesOfFunction;
-    uint64_t copiedValues;
+    CoarseCode coarseCode;
     uint64_t work;
 };
 
@@ -255,6 +262,10 @@ public:
     bool spend(uint64_t work) { return (m_work += work) <= m_limits.work; }
     // What a thread made and the main thread lets escape has been joined by then, unless this is called for it.
     bool letThreadsSeeEscapeOf(Object);
+    // Threads run unknown code, or the main thread runs code of the thread side. Both return whether that is news.
+    bool letThreadsRunAnywhere();
+    // Empty unless the executable can refuse to start any other function, because unknown code has none of these.
+    Vector<FunctionID> onlyEntriesOfThreads();
 
     ObjectData& at(Object id) { return objects[id.index()]; }
     NodeData& at(Node id) { return nodes[id.index()]; }
@@ -267,6 +278,7 @@ public:
     Side sideOf(Step step) { return at(at(step).activation).side; }
     Key keyOf(PropertyKeyID) const;
     Key keyOf(BuiltinName name) const { return keyOf(program.keyOf(name)); }
+    bool hooksStackTraces() { return !objectsOf(m_hooksStackTraces).empty(); }
     bool isOfLibrary(FunctionID) const;
     bool isConstantMember(Object, Key);
     bool unknownCodeWritesToPrototypes() { return !objectsOf(storedKeysOf(m_writesToPrototypes)).empty(); }
@@ -286,7 +298,7 @@ public:
     Vector<Edge> edges;
     Vector<AccessData> accesses;
     Vector<Reaction> reactions;
-    Vector<NodeAtStep> uncaught;
+    Vector<Step> uncaught;
     Vector<NodeAtStep> changesOfHostState;
     Vector<NodeAtStep> changesOfStorage;
     Vector<Node> restricted;
@@ -298,9 +310,8 @@ public:
     Activation unknownCode;
     Step unknownStep;
     bool unknownCodeStartsThreads { false };
-    bool everyThreadRunsUnknownCode { false };
     bool importsModulesLater { false };
-    bool threadsSeeEveryEscape { false };
+    bool mayListenForUncaught { false };
 
 private:
     friend class BodyFollower;
@@ -323,6 +334,8 @@ private:
         bool isQueued { false };
         bool isConstant { false };
         bool isUnbounded { false };
+        bool isCoarse { false };
+        bool holdsUnknown { false };
     };
 
     struct LateSubscriber {
@@ -332,7 +345,8 @@ private:
     };
 
     // AOTSharingFlow.cpp: sets.
-    Node newNode(Step = { });
+    Node newNode(Step step = { }) { return newNode(step, step && isCoarse(step)); }
+    Node newNode(Step, bool isCoarse);
     Node newUnboundedNode();
     Node newConstant(std::initializer_list<Object>);
     Node alias(Node, Step);
@@ -351,7 +365,7 @@ private:
     template<typename Functor> void whenFilled(Node, Functor&&);
 
     // Objects.
-    Object newObject(ObjectKind, Side = Side::Main);
+    Object newObject(ObjectKind, Activation maker = { });
     Object objectOf(BuiltinID, ObjectKind = ObjectKind::Builtin);
     Object objectOf(VariableID);
     Object allocate(Step, ObjectKind, BuiltinID prototype = { }, uint32_t tag = 0);
@@ -362,7 +376,7 @@ private:
     Node newArray(Step, Node elements, uint32_t tag = 0);
     Node newPlainData(Step);
     Node newIteratorResult(Step, Node value);
-    Object newClosure(FunctionID, Side);
+    Object newClosure(FunctionID, Activation maker);
     Node errorOfEngine(Step step) { return m_errorsOfEngine[static_cast<size_t>(sideOf(step))]; }
     Key keyOf(StringID) const;
     Key keyNamed(ASCIILiteral) const;
@@ -382,6 +396,7 @@ private:
     void leakContents(Object, const Place&);
     void didLeakBuiltin(BuiltinID);
     void didSpell(Key);
+    bool followUnseenStartsOfThreads();
     void willReadByName(Node receiver, Key);
     void didRunUnknownCode(Step);
     void escape(Step, Node);
@@ -412,6 +427,8 @@ private:
     Node iterate(Step step, Node iterable) { return drain(step, invoke(step, iterable, BuiltinNames::iteratorSymbol)); }
 
     // Calls.
+    bool isCoarse(Step step) { return at(at(step).activation).isCoarse; }
+    bool isCoarse(FunctionID, Side) const;
     Activation newActivation(FunctionID, Side, Step creator);
     Activation activationFor(FunctionID, Step);
     Step newStep(Activation, BlockID, uint32_t position, Node thrown);
@@ -446,6 +463,7 @@ private:
 
     // AOTSharingBuiltins.cpp
     void callBuiltin(BuiltinID, BuiltinCallMode, const Call&);
+    bool callHelperOfCompiler(BuiltinID, const Call&);
     bool callListBuiltin(BuiltinID, const Call&);
     bool callCollectionBuiltin(BuiltinID, const Call&);
     bool callReflectionBuiltin(BuiltinID, BuiltinCallMode, const Call&);
@@ -459,6 +477,7 @@ private:
     Node describe(Step, Node base, Key, Depth);
     void defineByDescriptor(Step, Node base, Key, Node descriptor);
     void callUnknownUnlessPristine(const Call&, BuiltinClassID);
+    const BuiltinType& typeOf(BuiltinTypeID) const;
     void addPrimitivesOf(const BuiltinType&, Node);
     bool runsStatefulLibrary(BuiltinID);
 
@@ -467,7 +486,7 @@ private:
     uint64_t m_work { 0 };
     uint64_t m_copiedValues { 0 };
     bool m_cannotFollow { false };
-    bool m_mayListenForUncaught { false };
+    bool m_spellsThread { false };
 
     SegmentedVector<Set, 1024> m_sets;
     SegmentedVector<Handler, 1024> m_handlers;
@@ -487,6 +506,7 @@ private:
     MapOfWords<bool> m_runsStatefulLibrary;
     SetOfWords m_edges;
     Vector<uint16_t> m_positionsOfBuiltins; // In Builtins, by BuiltinID.
+    BitVector m_modulesThatNameThread;
     BitVector m_exposedModules;
     BitVector m_modulesEvaluatedAtAnyTime;
     std::array<StringID, 4> m_namesOfOddPrimitives;
@@ -498,9 +518,10 @@ private:
     Node m_unknown;
     Node m_escaped;
     Node m_exposed;
+    Node m_mainThread;
     Node m_threads;
+    Node m_entriesOfThreads;
     Node m_errors;
-    Node m_sloppyClosures;
     std::array<Node, 2> m_errorsOfEngine; // By Side.
     Object m_writesToPrototypes; // Has unknownProperty under the keys that unknown code may write on Exposed and built-in objects.
 
@@ -508,7 +529,8 @@ private:
     Node m_climbsFromUnknown;
     Node m_leaksWayToThreads;
     Node m_hooksStackTraces;
-    Node m_readsCallers;
+    Node m_mayFindThreadUnseen;
+    Node m_threadsRunAnywhere;
 };
 
 // The functor runs later, from solve(), once for each object.

@@ -131,6 +131,12 @@ void RowFollower::dispatch(BuiltinDispatchTarget target) const
     });
 }
 
+const BuiltinType& Flow::typeOf(BuiltinTypeID id) const
+{
+    static constexpr BuiltinType anything { };
+    return id ? builtins.at(id) : anything;
+}
+
 void Flow::addPrimitivesOf(const BuiltinType& type, Node node)
 {
     if (type.isAnything() || type.primitives.containsAny({ BuiltinPrimitive::Number, BuiltinPrimitive::Boolean, BuiltinPrimitive::BigInt }) || !type.integers.isEmpty())
@@ -205,8 +211,8 @@ Node RowFollower::make(BuiltinTypeID id, unsigned depth) const
             flow.add(result, flow.objectOf(part.builtin));
         else if (part.kind == BuiltinTypePartKind::Instance && isFresh )
             flow.flow(makeInstance(part, type.freshness, depth), result);
-        else if (part.kind == BuiltinTypePartKind::Slot && !flow.builtins.at(flow.builtins.at(part.slot).holds).mayBeObject())
-            flow.addPrimitivesOf(flow.builtins.at(flow.builtins.at(part.slot).holds), result);
+        else if (part.kind == BuiltinTypePartKind::Slot && !flow.typeOf(flow.builtins.at(part.slot).holds).mayBeObject())
+            flow.addPrimitivesOf(flow.typeOf(flow.builtins.at(part.slot).holds), result);
         else {
             if (part.operand)
                 flow.escape(step, operand(*part.operand));
@@ -488,6 +494,8 @@ void Flow::callBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& given)
         if (callListBuiltin(id, call) || callCollectionBuiltin(id, call) || callReflectionBuiltin(id, mode, call) || callTextBuiltin(id, call) || callPromiseBuiltin(id, call) || callThreadBuiltin(id, mode, call))
             return;
     }
+    if (entry.flags.contains(BuiltinFlag::IsCompilerHelper) && callHelperOfCompiler(id, call))
+        return;
     if (builtins.letsInUnseenCodeWhenCalled(id) && facts.unseenCodeCanRun())
         return callUnknown(call);
     RowFollower(*this, id, call).dispatch(*dispatch);
@@ -551,6 +559,28 @@ Node Flow::newListLike(Step step, Node list, bool isView, bool asksSpecies)
         call(species, { step, { }, { }, join(step, { m_number, load(step, list, Slot::Buffer, AccessKind::Hold) }), species, result });
     });
     return result;
+}
+
+// What the front end makes of Array.from() and of new Array(length).fill(). They are the host's, so they have no place in Builtins.
+bool Flow::callHelperOfCompiler(BuiltinID id, const Call& call)
+{
+    Step step = call.step;
+    Node first = call.argument(0);
+    String token = builtins.tokenOf(id);
+    if (token == "CompilerHelpersCheckedArrayLength"_s)
+        flow(first, call.result);
+    else if (token == "CompilerHelpersArrayFromList"_s)
+        callBuiltin(Builtins::ArrayFrom, BuiltinCallMode::Call, { step, { }, call.arguments, { }, { }, call.result });
+    else if (token == "CompilerHelpersArrayFromLength"_s || token == "CompilerHelpersArrayOfUndefined"_s) {
+        convert(step, first);
+        flow(newArray(step, this->call(step, call.argument(1), { }, { Node(), m_number })), call.result);
+    } else if (token == "CompilerHelpersFilledArray"_s)
+        flow(newArray(step, call.argument(1)), call.result);
+    else if (token == "CompilerHelpersMappedFilledArray"_s)
+        flow(newArray(step, this->call(step, call.argument(2), { }, { call.argument(1), m_number, newArray(step, call.argument(1), 1) })), call.result);
+    else
+        return false;
+    return true;
 }
 
 bool Flow::callListBuiltin(BuiltinID id, const Call& call)
@@ -1184,12 +1214,8 @@ bool Flow::callReflectionBuiltin(BuiltinID id, BuiltinCallMode mode, const Call&
         return answer(m_string);
     case Builtins::FunctionPrototypeArguments.position():
     case Builtins::FunctionPrototypeCaller.position():
-        watch(mode == BuiltinCallMode::Get ? self : Node(), [=, this](Object object) {
-            if (object == unknownObject || (at(object).function && program.at(at(object).function).has(FunctionFlags::IsSloppy))) {
-                add(m_readsCallers, unknownObject);
-                add(call.result, unknownObject);
-            }
-        });
+        // They are null for a compiled function.
+        answer(select(step, self, [](auto& data) { return data.kind == ObjectKind::Unknown; }));
         return true;
     case Builtins::ErrorCaptureStackTrace.position():
         store(step, first, keyOf(BuiltinNames::stack), m_string, AccessKind::Reshape);
@@ -1421,6 +1447,7 @@ bool Flow::callThreadBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& cal
         initialize(step, thread, Slot::Target, born(step, outcome));
         Step job = jobOf(step, EdgeKind::Spawn);
         flow(keepFor(job, thread), m_threads);
+        flow(first, m_entriesOfThreads);
         Call entry = newCall(job, { }, { }, keepFor(job, call.rest));
         for (size_t i = 1; i < call.arguments.size(); ++i)
             entry.arguments.append(keepFor(job, call.arguments[i]));
@@ -1430,7 +1457,7 @@ bool Flow::callThreadBuiltin(BuiltinID id, BuiltinCallMode mode, const Call& cal
         return answer(thread);
     }
     case Builtins::ThreadCurrent.position():
-        return answer(m_threads);
+        return answer(sideOf(step) == Side::Main ? join(step, { m_threads, m_mainThread }) : m_threads);
     case Builtins::ThreadRestrict.position():
         touch(step, first, AccessKind::Reshape);
         restricted.append(first);

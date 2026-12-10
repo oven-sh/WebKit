@@ -405,8 +405,8 @@ void Classifier::findWhatRunsOffMainThread()
             if (m_flow.steps[index].runsUnknownCode || m_flow.steps[index].runsLibrary)
                 threadRunsUnknownCode(Step(index));
         }
-        for (auto [step, thrown] : m_flow.uncaught) {
-            if (m_offMainThread.contains(step))
+        for (Step step : m_flow.uncaught) {
+            if (m_offMainThread.contains(step) && (m_flow.mayListenForUncaught || m_flow.hooksStackTraces()))
                 threadRunsUnknownCode(step);
         }
         // What the host keeps for such an object may be run or settled by whichever thread uses it.
@@ -414,7 +414,7 @@ void Classifier::findWhatRunsOffMainThread()
             if (std::ranges::any_of(m_flow.objectsOf(node), [&](Object object) { return m_flow.at(object).isOfHost && at(object).publishedBy && at(object).isUsedByThreads; }))
                 threadRunsUnknownCode(step);
         }
-        if (!m_callersOfUnknownCode.isEmpty() || m_flow.unknownCodeStartsThreads || m_flow.everyThreadRunsUnknownCode) {
+        if (!m_callersOfUnknownCode.isEmpty() || m_flow.unknownCodeStartsThreads) {
             include(m_offMainThread, m_flow.unknownCode);
             close(m_offMainThread);
             publish(unknownObject, eventOfUnknownCode, { });
@@ -783,11 +783,11 @@ bool Classifier::revealEscapesToThreads()
         return m_flow.sideOf(reaction.step) == Side::Thread && std::ranges::any_of(m_flow.objectsOf(reaction.promise), [&](Object promise) { return settledOnMainSide.get(promise.index()) || m_flow.at(promise).reach != Reach::Followed; });
     });
     if (threadsRunUnknownCode() || mainRunsThreadSide)
-        m_flow.threadsSeeEveryEscape = true;
+        return m_flow.letThreadsRunAnywhere();
 
     bool hasRevealed = false;
     for (uint32_t index = 0; index < m_objects.size(); ++index) {
-        if (m_flow.objects[index].reach == Reach::Escaped && (m_objects[index].publishedBy || m_flow.threadsSeeEveryEscape))
+        if (m_flow.objects[index].reach == Reach::Escaped && m_objects[index].publishedBy)
             hasRevealed |= m_flow.letThreadsSeeEscapeOf(Object(index));
     }
     return hasRevealed;
@@ -1230,8 +1230,6 @@ void Classifier::explain(SharingTables& tables)
     };
     if (m_flow.unknownCodeStartsThreads)
         remark(Kind::UnknownCodeStartsThreads, { });
-    else if (threadsRunUnknownCode() && m_callersOfUnknownCode.isEmpty())
-        remark(Kind::ThreadRunsUnknownCode, { });
     else if (m_unknown == Sharing::Shared && !threadsRunUnknownCode())
         remark(Kind::UnknownCodeSeesSharedValue, m_sharerOfUnknown);
     for (Step step : m_callersOfUnknownCode)
@@ -1270,7 +1268,7 @@ static bool analyze(const Facts& facts, const Limits& limits, bool explains, Sha
             continue;
         classifier.findRaces();
         classifier.fill(tables);
-        if (getenv("SHDBG")) { unsigned n[3] { }; for (auto& r : tables.functions) for (auto v : r.values) ++n[(int)v.operation]; dataLogLn("DBG ops ", n[0], " ", n[1], " ", n[2]); for (unsigned i = 0; i < tables.functions.size(); ++i) { auto& f = flow.program.functions[i]; if (!tables.functions[i].body && !flow.isOfLibrary(FunctionID(i)) && facts.mayBeReached(FunctionID(i)) && facts.bodies().has(FunctionID(i))) dataLogLn("DBG unfollowed f", i, " ", String::fromUTF8(flow.program.string(flow.program.at(f.module).displayPath)), ":", flow.program.lineColumnFor(f.module, f.position).line, " ", f.position, " ", f.name ? String::fromUTF8(flow.program.string(f.name)) : String()); } } // DBG
+        if (getenv("SHDBG")) { unsigned n[3] { }; for (auto& r : tables.functions) for (auto v : r.values) ++n[(int)v.operation]; dataLogLn("DBG ops ", n[0], " ", n[1], " ", n[2]); for (unsigned i = 0; i < tables.functions.size(); ++i) { auto& f = flow.program.functions[i]; if (!tables.functions[i].body && !flow.isOfLibrary(FunctionID(i)) && facts.mayBeReached(FunctionID(i)) && facts.bodies().has(FunctionID(i))) dataLogLn("DBG unfollowed ", String::fromUTF8(flow.program.string(flow.program.at(f.module).displayPath)), " ", f.sourceRange.start, " ", f.sourceRange.end, " ", nameOf(f.kind)); } MapOfWords<unsigned> m; for (auto& a : flow.activations) if (a.function) for (Step s : a.steps) if (flow.at(s).isOperation) { auto v = facts.bodies().at(a.function).value(ValueID(flow.at(s).position)); if (v.opcode() != Opcode::PropGet || !v.hasPosition()) continue; auto& k = m.add(wordOf(flow.program.at(a.function).module.index(), v.position()), 0).iterator->value; for (Object o : flow.objectsOf(a.values[v.objectOperand().index()])) { auto& d = flow.at(o); k |= o == unknownObject ? 255 : d.isPrimitive() ? 1 << o.index() : d.isFunction() ? 8 : d.is(BuiltinClasses::Array) ? 16 : d.kind == ObjectKind::Builtin ? 56 : 32; } } for (auto& e : m) if (e.value != 255) dataLogLn("DBG recv ", String::fromUTF8(flow.program.string(flow.program.modules[e.key >> 32].displayPath)), " ", (uint32_t)e.key, " ", e.value); } // DBG
         if (explains)
             classifier.explain(tables);
         return true;
@@ -1375,10 +1373,12 @@ SharingFacts analyzeSharing(const Facts& facts, BuildContext& build)
     bool explains = hasFlag(build.options().reports, Wire::ReportSet::Sharing);
     // A program that names nothing of threads has them because the build asks for them, so it finds them in some other way.
     bool namesThreads = std::ranges::any_of(facts.program().builtins().marked(BuiltinMark::NeedsThreads), [&](const BuiltinMarkedEntry& entry) { return facts.isUsedByOperation(entry.builtin); });
+    namesThreads |= !!getenv("SHDBG"); // DBG
     if (namesThreads && !hasFlag(build.options().testing, Wire::TestingSwitch::ShareEverything)) {
         static constexpr SharingAnalysis::Limits attempts[] {
-            { .objectsInSet = 512, .copiesOfFunction = 24, .copiedValues = 100'000, .work = 60'000'000 },
-            { .objectsInSet = 24, .copiesOfFunction = 0, .copiedValues = 0, .work = 400'000'000 },
+            { SharingAnalysis::CoarseCode::None, 40'000'000 },
+            { SharingAnalysis::CoarseCode::FarFromThreads, 200'000'000 },
+            { SharingAnalysis::CoarseCode::All, 400'000'000 },
         };
         for (const auto& limits : attempts) {
             if (SharingAnalysis::analyze(facts, limits, explains, *tables))

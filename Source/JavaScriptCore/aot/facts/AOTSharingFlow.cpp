@@ -30,7 +30,7 @@ Flow::Flow(const Facts& facts, const Limits& limits)
     m_string = newConstant({ stringObject });
     m_primitives = newConstant({ numberObject, stringObject, symbolObject });
     m_unknown = newConstant({ unknownObject });
-    for (Node* node : { &m_escaped, &m_exposed, &m_threads, &m_errors, &m_sloppyClosures, &m_climbsFromUnknown, &m_leaksWayToThreads, &m_hooksStackTraces, &m_readsCallers })
+    for (Node* node : { &m_escaped, &m_exposed, &m_threads, &m_errors, &m_entriesOfThreads, &m_climbsFromUnknown, &m_leaksWayToThreads, &m_hooksStackTraces, &m_mayFindThreadUnseen, &m_threadsRunAnywhere })
         *node = newUnboundedNode();
     m_writesToPrototypes = newObject(ObjectKind::Plain);
     variables.grow(program.variables.size());
@@ -57,31 +57,36 @@ Flow::Flow(const Facts& facts, const Limits& limits)
         }
         m_errorsOfEngine[static_cast<size_t>(side)] = nodeOf(error);
     }
-    Node mainThread = newInstance(unknownStep, BuiltinClasses::Thread);
-    flow(mainThread, m_threads);
+    m_mainThread = stale(newInstance(unknownStep, BuiltinClasses::Thread));
+    whenFilled(m_threadsRunAnywhere, [this] { flow(m_mainThread, m_threads); });
+    whenFilled(m_mayFindThreadUnseen, [this] {
+        flow(m_mainThread, m_escaped);
+        whenFilled(m_threadsRunAnywhere, [this] { flow(m_threads, m_escaped); });
+    });
 
     for (const BuiltinMarkedEntry& entry : builtins.marked(BuiltinMark::MayLayListenerForUncaughtExceptions)) {
         const BuiltinUseRecord* use = findFactRow(facts.builtinUses(), entry.builtin.index(), &BuiltinUseRecord::builtin);
-        m_mayListenForUncaught |= use && hasFlag(use->uses, BuiltinUse::Called);
+        mayListenForUncaught |= use && hasFlag(use->uses, BuiltinUse::Called);
     }
-    whenFilled(m_leaksWayToThreads, [this] {
-        whenFilled(m_climbsFromUnknown, [this] { add(m_escaped, objectOf(Builtins::Thread)); });
-    });
+    whenFilled(m_leaksWayToThreads, [this] { flow(m_climbsFromUnknown, m_mayFindThreadUnseen); });
     // Also filled by whatever spells the name.
     flow(select({ }, storedIn(objectOf(Builtins::Error), Key::anyText()), [](auto& data) { return data.isFunction() || data.kind == ObjectKind::Unknown; }), m_hooksStackTraces);
     whenFilled(m_hooksStackTraces, [this] {
-        everyThreadRunsUnknownCode = true;
         flow(m_errors, m_escaped);
-        add(m_readsCallers, unknownObject);
+        watch(m_errors, [this](Object error) {
+            if (at(error).isMadeByProgram())
+                letThreadsSeeEscapeOf(error);
+        });
     });
-    whenFilled(m_readsCallers, [this] { flow(m_sloppyClosures, m_escaped); });
-    if (facts.unseenScriptsCanRun() || facts.unseenCodeCanRun()) {
-        m_mayListenForUncaught = true;
+    if (facts.unseenCodeCanRun()) {
+        mayListenForUncaught = true;
         add(m_hooksStackTraces, unknownObject);
         add(m_climbsFromUnknown, unknownObject);
         add(willStoreIn(m_writesToPrototypes, Key::anyText()), unknownProperty);
         add(willStoreIn(m_writesToPrototypes, Key::anySymbol()), unknownProperty);
-        add(m_escaped, objectOf(Builtins::Thread));
+        add(m_mayFindThreadUnseen, unknownObject);
+        if (std::ranges::any_of(facts.unseenCode(), [](auto& record) { return record.cause == UnseenCodeCause::ImportsUncompiledModule || record.cause == UnseenCodeCause::OptionAdmitsCode || record.cause == UnseenCodeCause::LoadsCodeByName; }))
+            add(m_escaped, objectOf(Builtins::Thread));
     }
     followModules();
 }
@@ -112,7 +117,7 @@ bool Flow::solve()
             }
         } else if (!m_bodiesToFollow.isEmpty())
             followBody(m_bodiesToFollow.takeFirst());
-        else if (!followModulesThatNothingLoads())
+        else if (!followModulesThatNothingLoads() && !followUnseenStartsOfThreads())
             return true;
     }
     return false;
@@ -123,10 +128,11 @@ bool Flow::solve()
 // Work stands for memory as well as time.
 static constexpr unsigned workOfAllocation = 16;
 
-Node Flow::newNode(Step step)
+Node Flow::newNode(Step step, bool isCoarse)
 {
     spend(workOfAllocation);
     m_sets.append(Set { });
+    m_sets.last().isCoarse = isCoarse;
     NodeData data;
     data.set = m_sets.size() - 1;
     data.step = step;
@@ -233,8 +239,11 @@ void Flow::addToSet(uint32_t index, Object object)
     if (set.index ? set.index->get(object.index()) : set.members.contains(object))
         return;
     const ObjectData& data = at(object);
-    size_t numberOfItsSort = data.isMadeByProgram() ? set.numberMadeByProgram : set.members.size() - set.numberMadeByProgram;
-    if (numberOfItsSort >= m_limits.objectsInSet && data.kind > ObjectKind::UnknownProperty && !set.isUnbounded) {
+    constexpr size_t mostMembers = 512;
+    constexpr size_t mostMembersIfCoarse = 8;
+    set.holdsUnknown |= object == unknownObject;
+    bool isFull = set.isCoarse ? set.holdsUnknown || set.members.size() >= mostMembersIfCoarse : set.members.size() >= mostMembers;
+    if (isFull && data.kind > ObjectKind::UnknownProperty && !set.isUnbounded) {
         add(m_escaped, object);
         addToSet(index, data.isAccessor() ? unknownProperty : unknownObject);
         return;
@@ -294,11 +303,14 @@ void Flow::subscribe(Node node, uint32_t handler, Object context)
 
 // Objects.
 
-Object Flow::newObject(ObjectKind kind, Side side)
+Object Flow::newObject(ObjectKind kind, Activation maker)
 {
     ObjectData data;
     data.kind = kind;
-    data.side = side;
+    if (maker) {
+        data.side = at(maker).side;
+        data.isCoarse = at(maker).isCoarse;
+    }
     objects.append(WTF::move(data));
     return Object(objects.size() - 1);
 }
@@ -325,7 +337,7 @@ Object Flow::allocate(Step step, ObjectKind kind, BuiltinID prototype, uint32_t 
     uint64_t word = wordOf(step.index(), tag << 21 | static_cast<uint32_t>(kind) << 16 | (prototype ? prototype.index() + 1 : 0));
     if (Object known = m_allocations.get(word))
         return known;
-    Object object = newObject(kind, sideOf(step));
+    Object object = newObject(kind, at(step).activation);
     m_allocations.add(word, object);
     if (prototype)
         add(willStoreIn(object, Slot::Prototype), objectOf(prototype));
@@ -381,10 +393,10 @@ Node Flow::newIteratorResult(Step step, Node value)
     return result;
 }
 
-Object Flow::newClosure(FunctionID id, Side side)
+Object Flow::newClosure(FunctionID id, Activation maker)
 {
     const Function& function = program.at(id);
-    Object closure = newObject(ObjectKind::Closure, side);
+    Object closure = newObject(ObjectKind::Closure, maker);
     at(closure).function = id;
     BuiltinID prototype = Builtins::FunctionPrototype;
     if (function.has(FunctionFlags::IsGenerator))
@@ -392,8 +404,6 @@ Object Flow::newClosure(FunctionID id, Side side)
     else if (function.has(FunctionFlags::IsAsync))
         prototype = Builtins::AsyncFunctionPrototype;
     add(willStoreIn(closure, Slot::Prototype), objectOf(prototype));
-    if (function.has(FunctionFlags::IsSloppy))
-        add(m_sloppyClosures, closure);
     return closure;
 }
 
@@ -448,7 +458,7 @@ uint32_t Flow::placeOf(Object object, Key key)
     ObjectData& data = at(object);
     Place place;
     place.key = key;
-    place.stored = data.kind == ObjectKind::Frame ? newUnboundedNode() : newNode();
+    place.stored = data.kind == ObjectKind::Frame ? newUnboundedNode() : newNode({ }, data.isCoarse);
     places.append(place);
     data.places.append(index);
 
@@ -456,7 +466,8 @@ uint32_t Flow::placeOf(Object object, Key key)
         const Function& function = program.at(data.function);
         bool isGenerator = function.has(FunctionFlags::IsGenerator);
         if (isGenerator || (function.kind == FunctionKind::Plain && !function.has(FunctionFlags::IsAsync))) {
-            Object prototype = newObject(ObjectKind::Plain, data.side);
+            Object prototype = newObject(ObjectKind::Plain);
+            at(prototype).side = data.side;
             at(prototype).layoutOfInstances = function.constructedClass;
             BuiltinID parent = Builtins::ObjectPrototype;
             if (isGenerator)
@@ -532,7 +543,7 @@ void Flow::addBuiltinMember(BuiltinID member, Node found)
         add(found, objectOf(member));
     else if (entry.origin == BuiltinOrigin::Engine && isOwn) {
         for (const BuiltinOverload& overload : builtins.overloadsOf(member))
-            addPrimitivesOf(builtins.at(overload.result.type), found);
+            addPrimitivesOf(typeOf(overload.result.type), found);
     } else
         add(found, objectOf(member, ObjectKind::BuiltinAccessor));
 
@@ -558,7 +569,7 @@ bool Flow::findBuiltinMembers(Object object, Key key, Node found)
     if (!listsAll && !isConstantMember(object, key)) {
         add(found, unknownProperty);
         if (key == Key::anyText() && entry.flags.contains(BuiltinFlag::IsGlobalObject))
-            add(m_escaped, objectOf(Builtins::Thread));
+            add(m_mayFindThreadUnseen, unknownObject);
         return true;
     }
     if (key.isWildcard()) {
@@ -595,6 +606,10 @@ Node Flow::foundIn(Object object, Key key, Depth depth)
     Node found = newNode();
     kept = found;
 
+    if (key == keyOf(BuiltinNames::length) && (object == stringObject || data.is(BuiltinClasses::Array))) {
+        add(found, numberObject);
+        return found;
+    }
     bool isBuiltin = data.kind == ObjectKind::Builtin;
     bool isConstant = isBuiltin && isConstantMember(object, key);
     if (key.isWildcard()) {
@@ -613,7 +628,7 @@ Node Flow::foundIn(Object object, Key key, Depth depth)
         return found;
     if (isBuiltin && (depth == Depth::Own || depth == Depth::Chain) && findBuiltinMembers(object, key, found))
         return found;
-    if (depth <= Depth::Own) {
+    if (depth <= Depth::Own || (data.is(BuiltinClasses::RegExp) && key == keyOf(BuiltinNames::lastIndex))) {
         // Such as a length or a name, which the table has on the prototype.
         if (key.kind() == Key::Kind::Text && !key.isWildcard() && key != Key::element() && data.kind != ObjectKind::Plain)
             flow(m_primitives, found);
@@ -649,6 +664,44 @@ bool Flow::letThreadsSeeEscapeOf(Object object)
     return true;
 }
 
+bool Flow::letThreadsRunAnywhere()
+{
+    if (!objectsOf(m_threadsRunAnywhere).empty())
+        return false;
+    add(m_threadsRunAnywhere, unknownObject);
+    for (uint32_t index = 0; index < objects.size(); ++index) {
+        if (objects[index].reach == Reach::Escaped)
+            letThreadsSeeEscapeOf(Object(index));
+    }
+    return true;
+}
+
+Vector<FunctionID> Flow::onlyEntriesOfThreads()
+{
+    Vector<FunctionID> entries;
+    for (Object object : objectsOf(m_entriesOfThreads)) {
+        const ObjectData& data = at(object);
+        if (data.function)
+            entries.appendIfNotContains(data.function);
+        else if (data.isFunction() || data.kind == ObjectKind::Builtin || object == unknownObject)
+            return { };
+    }
+    for (const ObjectData& data : objects) {
+        if (unknownCodeStartsThreads || (data.function && data.reach != Reach::Followed && entries.contains(data.function)))
+            return { };
+    }
+    return entries;
+}
+
+// Nearly every large program has some way to Function or to the global object that it does not use for this.
+bool Flow::followUnseenStartsOfThreads()
+{
+    if (unknownCodeStartsThreads || objectsOf(m_mayFindThreadUnseen).empty() || (!m_spellsThread && !onlyEntriesOfThreads().isEmpty()))
+        return false;
+    didLeakBuiltin(Builtins::Thread);
+    return true;
+}
+
 void Flow::raiseReach(Object object, Reach reach)
 {
     ObjectData& data = at(object);
@@ -661,7 +714,7 @@ void Flow::raiseReach(Object object, Reach reach)
     bool wasFollowed = std::exchange(data.reach, reach) == Reach::Followed;
     if (reach == Reach::Escaped)
         add(changesByUnknownCode(object, Side::Main), unknownProperty);
-    if (reach == Reach::Escaped && threadsSeeEveryEscape)
+    if (reach == Reach::Escaped && !objectsOf(m_threadsRunAnywhere).empty())
         letThreadsSeeEscapeOf(object);
     for (size_t i = 0; i < data.places.size(); ++i) {
         const Place& place = places[data.places[i]];
@@ -718,7 +771,7 @@ void Flow::didLeakBuiltin(BuiltinID id)
     const Builtin& entry = builtins.at(id);
     if (id == Builtins::Thread) {
         unknownCodeStartsThreads = true;
-        flow(m_threads, m_escaped);
+        add(m_mayFindThreadUnseen, unknownObject);
         add(m_threads, unknownObject);
     }
     if (entry.flags.contains(BuiltinFlag::IsGlobalObject) || id == Builtins::ThreadPrototype)
@@ -735,6 +788,8 @@ void Flow::didSpell(Key key)
 {
     if (key == m_keyOfStackTraceHook)
         add(m_hooksStackTraces, unknownObject);
+    if (key.kind() == Key::Kind::Text && key.number() >= Key::firstName && !m_spellsThread)
+        m_spellsThread = key == keyOf(BuiltinNames::Thread) || WTF::contains(program.string(StringID(key.number() - Key::firstName)), byteCast<uint8_t>("new Thread"_span));
 }
 
 // For a read whose result the program gets.
@@ -746,7 +801,7 @@ void Flow::willReadByName(Node receiver, Key key)
     bool findsWriter = isAnyOf({ BuiltinNames::assign, BuiltinNames::defineProperty, BuiltinNames::defineProperties, BuiltinNames::setPrototypeOf, BuiltinNames::__defineGetter__, BuiltinNames::__defineSetter__, BuiltinNames::Reflect });
     BuiltinID global = name ? builtins.findGlobal(name) : BuiltinID();
     climbs |= global && builtins.at(global).origin == BuiltinOrigin::Engine && builtins.at(global).kind != BuiltinKind::Function;
-    if (!climbs && !findsWriter && name != BuiltinNames::caller)
+    if (!climbs && !findsWriter)
         return;
     watch(receiver, [=, this](Object object) {
         if (object != unknownObject)
@@ -757,8 +812,6 @@ void Flow::willReadByName(Node receiver, Key key)
             store(unknownStep, m_unknown, Slot::Prototype, { });
         if (name == BuiltinNames::Thread)
             add(m_escaped, objectOf(Builtins::Thread));
-        if (name == BuiltinNames::caller)
-            add(m_readsCallers, unknownObject);
     });
 }
 
@@ -796,10 +849,9 @@ void Flow::callUnknown(const Call& call)
 
 void Flow::reportUncaught(Step step, Node thrown)
 {
-    if (!m_mayListenForUncaught)
-        return;
-    flow(thrown, m_escaped);
-    uncaught.append({ step, thrown });
+    if (mayListenForUncaught)
+        flow(thrown, m_escaped);
+    uncaught.append(step);
 }
 
 // Properties.
@@ -822,6 +874,11 @@ void Flow::access(const AccessData& data)
 void Flow::lookUp(Step step, Node receiver, Key key, Depth depth, Node loaded, Handler&& function)
 {
     watch(receiver, [=, this, handler = addHandler(WTF::move(function))](Object object) {
+        if (key.isWildcard() && depth == Depth::Chain && isCoarse(step)) {
+            add(m_climbsFromUnknown, unknownObject);
+            add(m_escaped, object);
+            return subscribe(nodeOf(unknownProperty), handler, object);
+        }
         Node found = foundIn(object, key, depth);
         follows(found, loaded);
         subscribe(found, handler, object);
@@ -1111,6 +1168,19 @@ bool Flow::isOfLibrary(FunctionID id) const
     return function.role != FunctionRole::Source || program.at(function.module).flags.contains(ModuleFlags::IsLibrary);
 }
 
+bool Flow::isCoarse(FunctionID id, Side side) const
+{
+    switch (m_limits.coarseCode) {
+    case CoarseCode::None:
+        return false;
+    case CoarseCode::FarFromThreads:
+        return side == Side::Main && !m_modulesThatNameThread.get(program.at(id).module.index());
+    case CoarseCode::All:
+        return true;
+    }
+    RELEASE_ASSERT_NOT_REACHED();
+}
+
 Activation Flow::newActivation(FunctionID id, Side side, Step creator)
 {
     Activation activation(activations.size());
@@ -1119,18 +1189,19 @@ Activation Flow::newActivation(FunctionID id, Side side, Step creator)
     data.function = id;
     data.side = side;
     data.creator = creator;
-    data.thrown = newNode();
+    data.isCoarse = id ? isCoarse(id, side) : creator && isCoarse(creator) && side == sideOf(creator);
+    data.thrown = newNode({ }, data.isCoarse);
     at(data.thrown).isStale = true;
     flow(m_errorsOfEngine[static_cast<size_t>(side)], data.thrown);
     if (!id)
         return activation;
     const Function& function = program.at(id);
     data.callee = newUnboundedNode();
-    data.result = newNode();
+    data.result = newNode({ }, data.isCoarse);
     if (function.hasAny({ FunctionFlags::HasRestParameter, FunctionFlags::HasHiddenRest }))
-        data.rest = newNode();
+        data.rest = newNode({ }, data.isCoarse);
     for (unsigned i = function.numberOfEntryParameters(); i--;)
-        data.values.append(newNode());
+        data.values.append(newNode({ }, data.isCoarse));
     if (facts.bodies().has(id) && facts.mayBeReached(id))
         m_bodiesToFollow.append(activation);
     return activation;
@@ -1146,7 +1217,9 @@ Activation Flow::activationFor(FunctionID id, Step step)
     auto find = [&] {
         uint64_t common = wordOf(id.index(), static_cast<uint32_t>(side));
         const BodyIndex* body = facts.bodies().find(id);
-        if (body && m_copiedValues < m_limits.copiedValues) {
+        constexpr uint64_t mostCopiedValues = 100'000;
+        if (body && m_copiedValues < mostCopiedValues && !isCoarse(id, side)) {
+            constexpr unsigned mostCopies = 24;
             constexpr unsigned deepestCopy = 16;
             unsigned depth = 0;
             for (Step above = step; above && sideOf(above) == side && depth < deepestCopy; above = at(at(above).activation).creator, ++depth) {
@@ -1154,7 +1227,7 @@ Activation Flow::activationFor(FunctionID id, Step step)
                     return at(above).activation;
             }
             unsigned& copies = m_numberOfCopies.add(common, 0).iterator->value;
-            if (depth < deepestCopy && copies < m_limits.copiesOfFunction) {
+            if (depth < deepestCopy && copies < mostCopies) {
                 if (copies++)
                     m_copiedValues += body->numberOfValues();
                 return newActivation(id, side, step);
@@ -1204,7 +1277,7 @@ Step Flow::jobOf(Step step, EdgeKind kind)
 Node Flow::frameOf(Activation activation)
 {
     if (!at(activation).frame) {
-        Object frame = newObject(ObjectKind::Frame, at(activation).side);
+        Object frame = newObject(ObjectKind::Frame, activation);
         at(frame).coroutine = activation;
         at(activation).frame = nodeOf(frame);
     }
