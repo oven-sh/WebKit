@@ -607,6 +607,7 @@ static void rememberListsWithoutNames(Instance& instance, JSArray* list, JSPrope
 JSC_DEFINE_JIT_OPERATION(operationAOTGetPropertyEnumerator, JSCell*, (Instance* instance, EncodedJSValue object))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTGetPropertyEnumerator);
+    SharedCellLocker locker { cellToLock(JSValue::decode(object)) };
     JSValue value = JSValue::decode(object);
     JSArray* list = value.isCell() ? dynamicDowncast<JSArray>(value.asCell()) : nullptr;
     if (list) {
@@ -624,6 +625,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTEnumeratorNext, UGPRPair, (Instance* instan
 {
     constexpr Entry entry = Entry::operationAOTEnumeratorNext;
     AOT_OPERATION_BEGIN(instance, entry);
+    SharedCellLocker locker { cellToLock(JSValue::decode(object)) };
     EnumeratedKey found = findEnumeratedKey(globalObject, cellArgument<JSPropertyNameEnumerator>(enumerator, entry), JSValue::decode(object), position);
     OPERATION_RETURN(scope, makeUGPRPair(std::bit_cast<UCPURegister>(found.key), found.position));
 }
@@ -632,6 +634,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTEnumeratorGetByVal, EncodedJSValue, (Instan
 {
     constexpr Entry entry = Entry::operationAOTEnumeratorGetByVal;
     AOT_OPERATION_BEGIN_WITHOUT_COLLECTION(instance, entry);
+    SharedCellLocker locker { cellToLock(JSValue::decode(object)) };
     JSValue key = JSValue::decode(property);
     Identifier identifier = cellArgument<JSString>(key.isCell() ? key.asCell() : nullptr, entry)->toIdentifier(globalObject);
     OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());

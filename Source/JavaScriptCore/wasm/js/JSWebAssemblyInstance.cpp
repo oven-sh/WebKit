@@ -489,6 +489,7 @@ void JSWebAssemblyInstance::setGlobal(unsigned i, JSValue value)
         Global* global = getGlobalBinding(i);
         if (!global)
             return;
+        publicationFence();
         global->valuePointer()->m_externref.set(vm(), global->owner(), value);
         return;
     }
@@ -750,6 +751,7 @@ void JSWebAssemblyInstance::copyElementSegment(JSWebAssemblyArray* array, const 
     ASSERT((srcOffset + length) <= segment.length());
 
     auto set = [&](size_t index, uint64_t value) {
+        publicationFence();
         values[index] = value;
         if (array->elementsAreRefTypes())
             m_vm->writeBarrier(array);
