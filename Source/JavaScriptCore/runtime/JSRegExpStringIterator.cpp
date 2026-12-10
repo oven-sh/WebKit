@@ -64,6 +64,32 @@ void JSRegExpStringIterator::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 
 DEFINE_VISIT_CHILDREN(JSRegExpStringIterator);
 
+// No thread collects while this one has the iterator's lock. So a search that may take long is made on a copy, without
+// the lock, and counts if no other thread has taken the step meanwhile.
+static NEVER_INLINE JSValue execWithoutLockOfIterator(JSGlobalObject* globalObject, JSRegExpStringIterator* iterator, RegExpObject* regExp, MatchResult& result)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    for (;;) {
+        JSValue start = regExp->getLastIndex();
+        RegExpObject* copy = RegExpObject::create(vm, globalObject->regExpStructure(), regExp->storedRegExp(), start);
+        JSValue match;
+        {
+            SuspendLocksScope suspendLocks;
+            match = copy->execInline(globalObject, iterator->iteratedString(), result);
+        }
+        RETURN_IF_EXCEPTION(scope, { });
+        if (iterator->isDone())
+            return jsNull();
+        if (regExp->getLastIndex() == start) {
+            scope.release();
+            regExp->setLastIndex(globalObject, copy->getLastIndex(), true);
+            return match;
+        }
+    }
+}
+
 // https://tc39.es/ecma262/#sec-%regexpstringiteratorprototype%.next
 JSValue JSRegExpStringIterator::nextImpl(JSGlobalObject* globalObject)
 {
@@ -92,7 +118,10 @@ JSValue JSRegExpStringIterator::nextImpl(JSGlobalObject* globalObject)
     bool isEmptyMatch = false;
     if (regExpObject && regExpExecWatchpointIsValid(vm, globalObject, regExpObject)) [[likely]] {
         MatchResult result;
-        match = regExpObject->execInline(globalObject, string, result);
+        if (threadsEnabled() && string->length() >= RegExp::minLengthOfLongSearch && regExpObject->getLastIndex().isNumber() && regExpObject->lastIndexIsWritable()) [[unlikely]]
+            match = execWithoutLockOfIterator(globalObject, this, regExpObject, result);
+        else
+            match = regExpObject->execInline(globalObject, string, result);
         RETURN_IF_EXCEPTION(scope, { });
         isEmptyMatch = !match.isNull() && result.empty();
     } else {

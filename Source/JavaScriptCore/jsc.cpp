@@ -1800,6 +1800,8 @@ static EncodedJSValue printInternal(JSGlobalObject* globalObject, CallFrame* cal
         }
     }
 
+    static constinit SharedStateLock lineLock;
+    SharedStateLocker threadLocker { lineLock };
     for (unsigned i = 0; i < callFrame->argumentCount(); ++i) {
         if (i)
             if (EOF == fputc(' ', out))
@@ -2971,6 +2973,12 @@ JSC_DEFINE_HOST_FUNCTION(functionOpenFile, (JSGlobalObject* globalObject, CallFr
     RELEASE_AND_RETURN(scope, JSValue::encode(JSFileDescriptor::create(vm, globalObject, WTF::move(descriptor))));
 }
 
+static int waitForCharacter(FILE* file)
+{
+    BlockingScope blocking;
+    return getc(file);
+}
+
 JSC_DEFINE_HOST_FUNCTION(functionReadline, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     Vector<Latin1Character, 256> line;
@@ -2980,7 +2988,7 @@ JSC_DEFINE_HOST_FUNCTION(functionReadline, (JSGlobalObject* globalObject, CallFr
     if (auto* file = dynamicDowncast<JSFileDescriptor>(callFrame->argument(0)))
         descriptor = file->descriptor();
 
-    while ((c = getc(descriptor)) != EOF) {
+    while ((c = waitForCharacter(descriptor)) != EOF) {
         // FIXME: Should we also break on \r? 
         if (c == '\n')
             break;
@@ -4290,7 +4298,7 @@ static void startTimeoutTimer(Seconds duration)
     Thread::create("jsc Timeout Thread"_s, [=] () {
         sleep(duration);
         VM* foundVM = VMManager::findMatchingVM([&] (VM& vm) {
-            return &vm != s_vm;
+            return &vm != s_vm && !vm.isThreadVM();
         });
         if (foundVM)
             foundVM->notifyNeedShellTimeoutCheck();
@@ -4709,7 +4717,10 @@ static void runInteractive(GlobalObject* globalObject)
         String source;
         do {
             error = ParserError();
-            auto line = adoptSystemMalloc(readline(source.isEmpty() ? interactivePrompt : "... "));
+            auto line = [&] {
+                BlockingScope blocking;
+                return adoptSystemMalloc(readline(source.isEmpty() ? interactivePrompt : "... "));
+            }();
             shouldQuit = !line;
             if (!line)
                 break;
@@ -4732,7 +4743,7 @@ static void runInteractive(GlobalObject* globalObject)
         printf("%s", interactivePrompt);
         Vector<char, 256> line;
         int c;
-        while ((c = getchar()) != EOF) {
+        while ((c = waitForCharacter(stdin)) != EOF) {
             // FIXME: Should we also break on \r? 
             if (c == '\n')
                 break;
@@ -5230,8 +5241,8 @@ int runJSC(const CommandLine& options, bool isWorker, UniqueRef<Worker>&& worker
             {
                 JSLockHolder locker(vm);
 
-                if (VMGroup* group = vm.group(); group && (vm.hasPendingTermination() || !group->scheduler().waitUntilNoThreadRuns()))
-                    success &= options.m_treatWatchdogExceptionAsSuccess || !group->hasThreads();
+                if (VMGroup* group = vm.group(); group && group->hasThreads() && !group->scheduler().waitUntilNoThreadRuns())
+                    success &= options.m_treatWatchdogExceptionAsSuccess;
 
                 if (!options.m_reprl && options.m_interactive && success)
                     runInteractive(globalObject);

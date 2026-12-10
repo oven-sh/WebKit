@@ -93,16 +93,20 @@ const CodeGenerator::TerminatorDispatchers& CodeGenerator::terminatorDispatchers
 void CodeGenerator::dispatchShared(const ValueContext& value)
 {
     forgetLoadsAtSharedOperation();
+    unsigned first = m_proc.numberOfOperations();
     if (SharedElementEmitter::opcodes.contains(value.opcode()))
         SharedElementEmitter(*this).generate(value);
     else
         m_operationDispatchers[static_cast<size_t>(value.opcode())](*this, value);
+    SharedElementEmitter(*this).checkLoads(value, first);
 }
 
 void CodeGenerator::dispatchShared(const TerminatorContext& terminator)
 {
     forgetLoadsAtSharedOperation();
+    unsigned first = m_proc.numberOfOperations();
     m_terminatorDispatchers[static_cast<size_t>(terminator.kind())](*this, terminator);
+    SharedElementEmitter(*this).checkLoads(terminator, first);
 }
 
 } } } // namespace JSC::AOT::Typed

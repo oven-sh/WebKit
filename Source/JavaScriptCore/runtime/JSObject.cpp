@@ -308,7 +308,7 @@ String JSObject::calculatedClassName(JSObject* object)
     // Get the display name of obj.__proto__.constructor.
     // This is useful to get `Foo` for a `new Foo` object.
     if (constructorFunctionName.isNull()) {
-        if (!object->structure()->typeInfo().overridesGetPrototype()) [[likely]] {
+        if (!object->structure()->typeInfo().overridesGetPrototype() || isRestrictedToThread(object)) [[likely]] {
             JSValue protoValue = object->getPrototypeDirect();
             if (protoValue.isObject()) {
                 JSObject* protoObject = asObject(protoValue);
@@ -3547,8 +3547,6 @@ bool JSObject::preventExtensions(JSObject* object, JSGlobalObject* globalObject)
 
 bool JSObject::isExtensible(JSObject* obj, JSGlobalObject*)
 {
-    // moveFrozenElementsToSparseMap() goes by way of an extensible structure.
-    SharedCellLocker threadLocker { obj };
     return obj->isStructureExtensible();
 }
 

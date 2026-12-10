@@ -1611,8 +1611,12 @@ LLINT_SLOW_PATH_DECL(slow_path_put_by_id)
         }
     }
     
-    if (threadsEnabled() && siteHasSeenOtherStructure && metadata.m_oldStructureID) [[unlikely]]
-        PropertyCacheOfThread::of(vm).addPut({ &metadata, codeBlock, metadata.m_structureChain.get(), metadata.m_oldStructureID, metadata.m_newStructureID, static_cast<PropertyOffset>(metadata.m_offset) });
+    if (threadsEnabled()) [[unlikely]] {
+        if (slot.isCacheableSetter() && baseValue.isObject())
+            PropertyCacheOfThread::of(vm).didCallSetter(globalObject, asObject(baseValue), ident);
+        else if (siteHasSeenOtherStructure && metadata.m_oldStructureID)
+            PropertyCacheOfThread::of(vm).addPut({ &metadata, codeBlock, metadata.m_structureChain.get(), metadata.m_oldStructureID, metadata.m_newStructureID, static_cast<PropertyOffset>(metadata.m_offset) });
+    }
 
     LLINT_END();
 }
