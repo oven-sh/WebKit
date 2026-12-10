@@ -3345,6 +3345,13 @@ NEVER_INLINE void CodeGenerator::dispatchWatched(const ValueContext& context)
         siteOfUser = m_records.formsSaid.enter(context.id(), context.opcode(), context.block(), m_proc.numberOfOperations());
     declareAccessesOf(context);
 
+    // An operand whose code is left to its user is made behind the user's fence.
+    const bool userMayPublishIt = m_mayPublishNewCells;
+    if (m_fencesPublication && context->isShared()) {
+        m_mayPublishNewCells = true;
+        emitter<BarrierEmitter>().fenceBeforePublication(context);
+    }
+
     if (m_checksEffects) {
         RuntimeCallEmitter::WatchOfEffects watch;
         RuntimeCallEmitter::DeedsInFrontOfQuietCall deedsInFrontOfQuietCall = emitter<RuntimeCallEmitter>().countDeedOf(context);
@@ -3360,6 +3367,10 @@ NEVER_INLINE void CodeGenerator::dispatchWatched(const ValueContext& context)
             emitter<RuntimeCallEmitter>().abandonWatchOfOperation(watch);
     } else
         dispatch(context);
+
+    m_mayPublishNewCells = userMayPublishIt;
+    if (userMayPublishIt && !m_hasFailed && currentBlockIsOpen() && effectsOf(context).mayCollect)
+        m_out.fence();
 
     if (m_notesForms)
         m_records.formsSaid.leave(siteOfUser, m_proc.numberOfOperations());

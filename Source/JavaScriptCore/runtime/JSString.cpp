@@ -25,12 +25,12 @@
 
 #if ENABLE(AOT)
 #include "AOTPropertyCachesStringKeys.h"
-#include "RetainedStrings.h"
 #endif
 #include "JSGlobalObjectFunctions.h"
 #include "JSGlobalObjectInlines.h"
 #include "JSObjectInlines.h"
 #include "JSStringVisitInlines.h"
+#include "RetainedStrings.h"
 #include "StringObject.h"
 #include "StrongInlines.h"
 #include "StructureCreateInlines.h"
@@ -259,6 +259,10 @@ void JSRopeString::resolveRopeInternalNoSubstring(std::span<CharacterType> buffe
 // Threads that resolve one rope each do all of the work, and the first to be done wins.
 void JSRopeString::convertToNonRopeWithThreads(StringImpl* adoptedImpl) const
 {
+    // Another thread can be between is8Bit() and span8() of value().
+    if (adoptedImpl->isAtom() && !adoptedImpl->is8Bit() && is8Bit())
+        tryGetValueWithoutGC();
+
     for (uintptr_t word = fiberConcurrently(); word & isRopeInPointer;) {
         uintptr_t found = WTF::atomicCompareExchangeStrong(&m_fiber, word, std::bit_cast<uintptr_t>(adoptedImpl));
         if (std::exchange(word, found) != found)
@@ -336,6 +340,9 @@ static NEVER_INLINE Ref<StringImpl> makeCharactersOfSubstring(const JSRopeString
 #else
     UNUSED_PARAM(string);
 #endif
+    // Threads that cut up one text would all be writing to its reference count.
+    if (threadsEnabled() && length <= 64) [[unlikely]]
+        return base.is8Bit() ? StringImpl::create(base.span8().subspan(offset, length)) : StringImpl::create(base.span16().subspan(offset, length));
     return StringImpl::createSubstringSharingImpl(base, offset, length);
 }
 
@@ -441,6 +448,20 @@ static uint8_t* stackLimitOfCurrentThread(VM& vm)
     return static_cast<uint8_t*>(stack.contains(limit) ? limit : stack.recursionLimit());
 }
 
+// So that N threads do not make N copies of a long rope. No other lock is taken under this one.
+static NEVER_INLINE bool tryResolveRopeOnce(VM& vm, const JSRopeString& rope)
+{
+    {
+        CellLocker locker { &rope };
+        if (!rope.isRope())
+            return true;
+        if (rope.resolveRopeWithoutGC().isNull())
+            return false;
+    }
+    vm.heap.reportExtraMemoryAllocated(&rope, rope.getValueImpl()->sizeInBytes());
+    return true;
+}
+
 template<bool reportAllocation, typename Function>
 const String& JSRopeString::resolveRopeWithFunction(JSGlobalObject* nullOrGlobalObjectForOOM, NOESCAPE const Function& function) const
 {
@@ -463,9 +484,7 @@ const String& JSRopeString::resolveRopeWithFunction(JSGlobalObject* nullOrGlobal
             return stackLimitOfCurrentThread(vm);
     };
 
-    // So that N threads do not make N copies of a long one.
-    CellLocker threadLocker { length() >= 64 * KB ? this : nullptr };
-    if (threadsEnabled() && !isRope()) [[unlikely]]
+    if (reportAllocation && length() >= 64 * KB && threadsEnabled() && tryResolveRopeOnce(vm, *this)) [[unlikely]]
         return valueInternal();
 
     if (is8Bit()) {
@@ -479,7 +498,6 @@ const String& JSRopeString::resolveRopeWithFunction(JSGlobalObject* nullOrGlobal
         size_t sizeToReport = newImpl->cost();
         resolveRopeInternalNoSubstring(buffer, stackLimit());
         convertToNonRope(function(newImpl.releaseNonNull()));
-        threadLocker.unlockEarly();
         if constexpr (reportAllocation)
             vm.heap.reportExtraMemoryAllocated(this, sizeToReport);
         return valueInternal();
@@ -495,7 +513,6 @@ const String& JSRopeString::resolveRopeWithFunction(JSGlobalObject* nullOrGlobal
     size_t sizeToReport = newImpl->cost();
     resolveRopeInternalNoSubstring(buffer, stackLimit());
     convertToNonRope(function(newImpl.releaseNonNull()));
-    threadLocker.unlockEarly();
     if constexpr (reportAllocation)
         vm.heap.reportExtraMemoryAllocated(this, sizeToReport);
     return valueInternal();

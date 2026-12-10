@@ -36,7 +36,9 @@
 #include "PropertyNameArray.h"
 #include "PropertyRun.h"
 #include "PropertyTable.h"
+#include "VMGroup.h"
 #include "WebAssemblyGCStructure.h"
+#include <wtf/Bag.h>
 #include <wtf/CommaPrinter.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/RefPtr.h>
@@ -342,25 +344,25 @@ Structure::Structure(VM& vm, JSGlobalObject* globalObject, JSValue prototype, co
     bool hasStaticNonConfigurableProperty = m_classInfo->hasStaticPropertyWithAnyOfAttributes(static_cast<uint8_t>(PropertyAttribute::DontDelete));
     bool isArrayStorage = hasAnyArrayStorage(indexingType);
 
-    setDictionaryKind(NoneDictionaryKind);
-    setIsPinnedPropertyTable(false);
-    setHasAnyKindOfGetterSetterProperties(m_classInfo->hasStaticPropertyWithAnyOfAttributes(static_cast<uint8_t>(PropertyAttribute::AccessorOrCustomAccessorOrValue)));
-    setHasReadOnlyOrGetterSetterPropertiesExcludingProto(hasAnyKindOfGetterSetterProperties() || m_classInfo->hasStaticPropertyWithAnyOfAttributes(static_cast<uint8_t>(PropertyAttribute::ReadOnly)));
-    setHasNonEnumerableProperties(hasStaticNonEnumerableProperty || typeInfo.overridesGetOwnPropertySlot() || isArrayStorage);
-    setHasSpecialProperties(false);
-    setHasNonConfigurableProperties(hasStaticNonConfigurableProperty || typeInfo.overridesGetOwnPropertySlot() || isArrayStorage);
-    setHasNonConfigurableReadOnlyOrGetterSetterProperties(hasStaticNonConfigurableProperty || (typeInfo.overridesGetOwnPropertySlot() && typeInfo.type() != ArrayType) || isArrayStorage);
-    setHasUnderscoreProtoPropertyExcludingOriginalProto(false);
-    setIsQuickPropertyAccessAllowedForEnumeration(true);
+    initializeDictionaryKind(NoneDictionaryKind);
+    initializeIsPinnedPropertyTable(false);
+    initializeHasAnyKindOfGetterSetterProperties(m_classInfo->hasStaticPropertyWithAnyOfAttributes(static_cast<uint8_t>(PropertyAttribute::AccessorOrCustomAccessorOrValue)));
+    initializeHasReadOnlyOrGetterSetterPropertiesExcludingProto(hasAnyKindOfGetterSetterProperties() || m_classInfo->hasStaticPropertyWithAnyOfAttributes(static_cast<uint8_t>(PropertyAttribute::ReadOnly)));
+    initializeHasNonEnumerableProperties(hasStaticNonEnumerableProperty || typeInfo.overridesGetOwnPropertySlot() || isArrayStorage);
+    initializeHasSpecialProperties(false);
+    initializeHasNonConfigurableProperties(hasStaticNonConfigurableProperty || typeInfo.overridesGetOwnPropertySlot() || isArrayStorage);
+    initializeHasNonConfigurableReadOnlyOrGetterSetterProperties(hasStaticNonConfigurableProperty || (typeInfo.overridesGetOwnPropertySlot() && typeInfo.type() != ArrayType) || isArrayStorage);
+    initializeHasUnderscoreProtoPropertyExcludingOriginalProto(false);
+    initializeIsQuickPropertyAccessAllowedForEnumeration(true);
     setTransitionPropertyAttributes(0);
-    setTransitionKind(TransitionKind::Unknown);
-    setMayBePrototype(false);
-    setDidPreventExtensions(typeInfo.overridesIsExtensible());
-    setDidTransition(false);
-    setStaticPropertiesReified(false);
-    setTransitionWatchpointIsLikelyToBeFired(false);
-    setHasBeenDictionary(false);
-    setProtectPropertyTableWhileTransitioning(false);
+    initializeTransitionKind(TransitionKind::Unknown);
+    initializeMayBePrototype(false);
+    initializeDidPreventExtensions(typeInfo.overridesIsExtensible());
+    initializeDidTransition(false);
+    initializeStaticPropertiesReified(false);
+    initializeTransitionWatchpointIsLikelyToBeFired(false);
+    initializeHasBeenDictionary(false);
+    initializeProtectPropertyTableWhileTransitioning(false);
     setTransitionOffset(vm, invalidOffset);
     setMaxOffset(vm, invalidOffset);
  
@@ -435,31 +437,31 @@ Structure::Structure(VM& vm, StructureVariant variant, Structure* previous)
     , m_classInfo(previous->m_classInfo)
     , m_transitionWatchpointSet(IsWatched)
 {
-    setDictionaryKind(previous->dictionaryKind());
-    setIsPinnedPropertyTable(false);
-    setHasBeenFlattenedBefore(previous->hasBeenFlattenedBefore());
+    initializeDictionaryKind(previous->dictionaryKind());
+    initializeIsPinnedPropertyTable(false);
+    initializeHasBeenFlattenedBefore(previous->hasBeenFlattenedBefore());
     setGrewPastTransitionLimitThroughPutById(previous->grewPastTransitionLimitThroughPutById());
     m_keyedAddsPastTransitionLimit = previous->m_keyedAddsPastTransitionLimit;
     setPrototypeReflattenCount(previous->prototypeReflattenCount());
-    setHasAnyKindOfGetterSetterProperties(previous->hasAnyKindOfGetterSetterProperties());
-    setHasReadOnlyOrGetterSetterPropertiesExcludingProto(previous->hasReadOnlyOrGetterSetterPropertiesExcludingProto());
-    setHasNonEnumerableProperties(previous->hasNonEnumerableProperties());
-    setHasSpecialProperties(previous->hasSpecialProperties());
-    setHasNonConfigurableProperties(previous->hasNonConfigurableProperties());
-    setHasNonConfigurableReadOnlyOrGetterSetterProperties(previous->hasNonConfigurableReadOnlyOrGetterSetterProperties());
-    setHasUnderscoreProtoPropertyExcludingOriginalProto(previous->hasUnderscoreProtoPropertyExcludingOriginalProto());
-    setIsQuickPropertyAccessAllowedForEnumeration(previous->isQuickPropertyAccessAllowedForEnumeration());
+    initializeHasAnyKindOfGetterSetterProperties(previous->hasAnyKindOfGetterSetterProperties());
+    initializeHasReadOnlyOrGetterSetterPropertiesExcludingProto(previous->hasReadOnlyOrGetterSetterPropertiesExcludingProto());
+    initializeHasNonEnumerableProperties(previous->hasNonEnumerableProperties());
+    initializeHasSpecialProperties(previous->hasSpecialProperties());
+    initializeHasNonConfigurableProperties(previous->hasNonConfigurableProperties());
+    initializeHasNonConfigurableReadOnlyOrGetterSetterProperties(previous->hasNonConfigurableReadOnlyOrGetterSetterProperties());
+    initializeHasUnderscoreProtoPropertyExcludingOriginalProto(previous->hasUnderscoreProtoPropertyExcludingOriginalProto());
+    initializeIsQuickPropertyAccessAllowedForEnumeration(previous->isQuickPropertyAccessAllowedForEnumeration());
     setTransitionPropertyAttributes(0);
-    setTransitionKind(TransitionKind::Unknown);
-    setMayBePrototype(previous->mayBePrototype());
-    setDidPreventExtensions(previous->didPreventExtensions());
-    setHasImmutableProperties(previous->hasImmutableProperties());
-    setHasListedImmutableProperties(previous->hasListedImmutableProperties());
-    setHasElementsStartOffset(previous->hasElementsStartOffset());
-    setDidTransition(true);
-    setStaticPropertiesReified(previous->staticPropertiesReified());
-    setHasBeenDictionary(previous->hasBeenDictionary());
-    setProtectPropertyTableWhileTransitioning(false);
+    initializeTransitionKind(TransitionKind::Unknown);
+    initializeMayBePrototype(previous->mayBePrototype());
+    initializeDidPreventExtensions(previous->didPreventExtensions());
+    initializeHasImmutableProperties(previous->hasImmutableProperties());
+    initializeHasListedImmutableProperties(previous->hasListedImmutableProperties());
+    initializeHasElementsStartOffset(previous->hasElementsStartOffset());
+    initializeDidTransition(true);
+    initializeStaticPropertiesReified(previous->staticPropertiesReified());
+    initializeHasBeenDictionary(previous->hasBeenDictionary());
+    initializeProtectPropertyTableWhileTransitioning(false);
     setTransitionOffset(vm, invalidOffset);
     setMaxOffset(vm, invalidOffset);
  
@@ -477,7 +479,7 @@ Structure::Structure(VM& vm, StructureVariant variant, Structure* previous)
     previous->didTransitionFromThisStructureWithoutFiringWatchpoint();
     
     // Copy this bit now, in case previous was being watched.
-    setTransitionWatchpointIsLikelyToBeFired(previous->transitionWatchpointIsLikelyToBeFired());
+    initializeTransitionWatchpointIsLikelyToBeFired(previous->transitionWatchpointIsLikelyToBeFired());
 
     if (previous->m_realm)
         m_realm.set(vm, this, previous->m_realm.get());
@@ -803,8 +805,15 @@ bool Structure::tryMarkPristine(VM& vm)
     // An inline cache replays a transition by storing the StructureID: the flags of the cell stay as they are.
     // A cache may hold any transition that has ever been cacheable, so a bit that one of them would lose is given to none of these Structures.
     Vector<Structure*, 8> structures { this };
+    // A transition that another thread adds is either seen here, or is added after the bits have changed and is then not cached.
+    Bag<SharedStateLocker> threadLockers;
     for (size_t index = 0; index < structures.size(); ++index) {
         Structure* structure = structures[index];
+        if (threadsEnabled()) [[unlikely]] {
+            threadLockers.add(structure->m_lock.forThreads());
+            if (isPristine())
+                return true;
+        }
         structure->m_transitionTable.forEach([&](Structure* transition) {
             // The last single addition of the names of a run leads to the run's Structure by an alias, and a cache may hold that one too.
             if (!transition->isTransitionFrom(structure) && transition->transitionKind() != TransitionKind::PropertyRunAddition)
@@ -980,9 +989,6 @@ Structure* Structure::addNewPropertyTransition(VM& vm, Structure* structure, Pro
 
     offset = transition->add(vm, propertyName, attributes);
     transition->setTransitionOffset(vm, offset);
-    // Other threads can take the transition before the caller has set these flags.
-    if (threadsEnabled()) [[unlikely]]
-        transition->didAddPropertyWithAttributes(vm, propertyName, attributes);
 
     // Now that everything is fine with the new structure's bookkeeping, the GC is free to blow the
     // table away if it wants. We can now rebuild it fine.
@@ -1334,7 +1340,8 @@ PropertyTable* Structure::takePropertyTableOrCloneIfPinned(VM& vm)
     // This must always return a property table. It can't return null.
     PropertyTable* result = propertyTableOrNull();
     if (result) {
-        if (isPinnedPropertyTable() || threadsEnabled())
+        // Other threads read the table of any structure but a dictionary without a lock.
+        if (isPinnedPropertyTable() || (threadsEnabled() && !isDictionary() && vm.group()->hasThreads()))
             return result->copy(vm, result->size() + 1);
         ConcurrentJSLocker locker(m_lock);
         setPropertyTable(vm, nullptr);
@@ -1828,7 +1835,9 @@ bool Structure::restoreTransitionChain(Structure* previous)
 
 bool Structure::canDropTransitionChain()
 {
-    return Options::runsCompiledImage() && !threadsEnabled() && variant() == StructureVariant::Normal
+    return Options::runsCompiledImage()
+        && !threadsEnabled()
+        && variant() == StructureVariant::Normal
         && !hasBeenDictionary()
         && !protectPropertyTableWhileTransitioning()
         && isUnpinnedPropertyAddition(this)
@@ -1872,10 +1881,12 @@ bool Structure::isSealed(VM& vm)
     if (isStructureExtensible())
         return false;
 
+    std::optional<SharedStateLocker> threadLocker;
+    if (tableMayChangeConcurrently()) [[unlikely]]
+        threadLocker.emplace(m_lock.forThreads());
     PropertyTable* table = ensurePropertyTableIfNotEmpty(vm);
     if (!table)
         return true;
-    SharedStateReadLocker threadLocker { m_lock.forThreads() };
     return table->isSealed();
 }
 
@@ -1885,10 +1896,12 @@ bool Structure::isFrozen(VM& vm)
     if (isStructureExtensible())
         return false;
 
+    std::optional<SharedStateLocker> threadLocker;
+    if (tableMayChangeConcurrently()) [[unlikely]]
+        threadLocker.emplace(m_lock.forThreads());
     PropertyTable* table = ensurePropertyTableIfNotEmpty(vm);
     if (!table)
         return true;
-    SharedStateReadLocker threadLocker { m_lock.forThreads() };
     return table->isFrozen();
 }
 
@@ -2144,8 +2157,15 @@ PropertyTable* Structure::copyPropertyTableForPinning(VM& vm)
 
 std::tuple<PropertyOffset, unsigned> Structure::getFromDictionaryWithLock(UniquedStringImpl* uid) const
 {
-    SharedStateReadLocker threadLocker { m_lock.forThreads() };
-    return propertyTableOrNull()->get(uid);
+    {
+        SharedStateReadLocker threadLocker { m_lock.forThreads() };
+        if (PropertyTable* table = propertyTableOrNull())
+            return table->get(uid);
+    }
+    // A deletion or a change of attributes makes a dictionary whose table is not pinned.
+    unsigned attributes = 0;
+    PropertyOffset offset = const_cast<Structure*>(this)->getConcurrently(uid, attributes);
+    return { offset, attributes };
 }
 
 PropertyOffset Structure::getConcurrently(UniquedStringImpl* uid, unsigned& attributes)
@@ -2319,6 +2339,8 @@ void Structure::didTransitionFromThisStructureWithoutFiringWatchpoint() const
 
 void Structure::fireStructureTransitionWatchpoint(DeferredStructureTransitionWatchpointFire* deferred) const
 {
+    if (threadsEnabled() && m_transitionWatchpointSet.tryInvalidateWithoutLock()) [[unlikely]]
+        return;
     if (deferred) {
         ASSERT(deferred->structure() == this);
         m_transitionWatchpointSet.fireAll(vm(), deferred);

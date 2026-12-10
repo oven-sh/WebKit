@@ -100,7 +100,8 @@ CodeGenerator::CodeGenerator(const FunctionInputs& inputs, Machine::Procedure& p
         m_out.noteFormsIn(records.formsSaid);
     }
     m_notesForms = records.formsSaid.areNoted();
-    m_watchesOperations = m_notesForms || m_checksAllocation || m_checksEffects;
+    m_fencesPublication = !isX86_64() && build().options().usesThreads();
+    m_watchesOperations = m_notesForms || m_checksAllocation || m_checksEffects || m_fencesPublication;
     if (build().options().recorded.validates && !build().options().usesThreads()) [[unlikely]] {
         m_out.verifyReusedLoads({ heaps().collectorState.index(), heaps().entire(AbstractHeap::TypedArrayElements).index() }, [this](LValue readSameBits) {
             static constexpr OperationCall stop { .returns = OperationCall::Returns::Void, .saves = OperationCall::Saves::CallerSavedRegisters };

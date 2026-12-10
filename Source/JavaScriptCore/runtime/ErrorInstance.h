@@ -123,6 +123,7 @@ public:
     
     JS_EXPORT_PRIVATE String tryGetMessageForDebugging();
 
+    // Hold a CellLocker of the error while using the result, or that of sourceURL().
     Vector<StackFrame>* stackTrace() LIFETIME_BOUND
     {
         if (m_returnAddresses) [[unlikely]]
@@ -143,6 +144,7 @@ public:
 
     void setStackPropertyProvidedByCapturedStackTrace()
     {
+        CellLocker threadLocker { this };
         if (!m_errorInfoMaterialized)
             m_stackPropertyProvidedByCapturedStackTrace = true;
     }
@@ -194,6 +196,7 @@ protected:
     bool m_stackPropertyProvidedByCapturedStackTrace : 1;
     bool m_nativeGetterTypeError : 1;
     bool m_parseError : 1;
+    bool m_framesAreBeingFormatted : 1 { false }; // With threads only. The formatter can call JavaScript, which lets go of the lock.
 #if ENABLE(WEBASSEMBLY)
     bool m_catchableFromWasm : 1;
 #endif

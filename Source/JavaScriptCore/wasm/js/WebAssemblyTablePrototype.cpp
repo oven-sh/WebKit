@@ -36,6 +36,7 @@
 #include "JSWebAssemblyHelpers.h"
 #include "JSWebAssemblyTable.h"
 #include "StructureCreateInlines.h"
+#include "WasmThreads.h"
 #include "WasmTypeDefinition.h"
 #include <limits>
 
@@ -69,6 +70,10 @@ static ALWAYS_INLINE JSWebAssemblyTable* getTable(JSGlobalObject* globalObject, 
     if (!result) {
         throwException(globalObject, throwScope, 
             createTypeError(globalObject, "expected |this| value to be an instance of WebAssembly.Table"_s));
+        return nullptr;
+    }
+    if (Wasm::belongsToAnotherThread(vm, result)) [[unlikely]] {
+        Wasm::throwBelongsToAnotherThread(globalObject, throwScope);
         return nullptr;
     }
     return result;

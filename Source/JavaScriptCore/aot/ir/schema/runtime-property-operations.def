@@ -72,4 +72,10 @@ runtime MapDelete, SetDelete : EncodedJSValue (JSCell* collection, EncodedJSValu
 runtime MapClear, SetClear : void (JSCell* collection) ; reads(all) writes(CollectionStorage, CollectionEntries, AllocatorState, RuntimeState) throws collects
 runtime NewMapIterator, NewSetIterator : JSCell* (JSCell* collection, uint32_t kind) ; reads(all) writes(CollectionStorage, AllocatorState, RuntimeState) collects
 runtime MapNext, SetNext : UGPRPair (JSCell* collection, EncodedJSValue table, uint32_t entry, EncodedJSValue* results) ; reads(all) writes(CollectionStorage, AllocatorState, RuntimeState)
+runtime StepSharedCollection : UGPRPair (JSCell* collection, EncodedJSValue table, uint32_t entry, EncodedJSValue* results) ; reads(all) writes(CollectionStorage, AllocatorState, RuntimeState)
+runtime TableOfSharedCollection : EncodedJSValue (JSCell* collection) ; reads(all)
+runtime LengthOfSharedArray, SizeOfSharedCollection : size_t (JSCell* owner) ; reads(all)
+runtime FindSharedElement : EncodedJSValue (EncodedJSValue base, EncodedJSValue position) ; reads(all)
+runtime FindInSharedWeakCollection : EncodedJSValue (JSCell* collection, EncodedJSValue lookupKey) ; reads(all)
+runtime SharedMapGet, SharedMapHas : EncodedJSValue (JSCell* collection, EncodedJSValue lookupKey) ; RuntimeCreatesString
 runtime TryNewSetFromIterable, TryNewMapFromEntries : JSCell* (EncodedJSValue iterable) ; reads(all) writes(CollectionStorage, CollectionEntries, StringStorage, AllocatorState, RuntimeState) throws collects

@@ -233,7 +233,8 @@ bool Analyzer::analyzeCell(VM& vm, JSCell* cell, Analyzer::Action action)
         AUDIT_VERIFY(&preciseAllocation.vm().rootVM() == &vm.rootVM(),
             "cell %p cell.type %d preciseAllocation.vm %p vm %p", cell, cell->type(), &preciseAllocation.vm(), &vm);
 
-        bool isValidPreciseAllocation = false;
+        // Another thread's list cannot be read while that thread runs.
+        bool isValidPreciseAllocation = &preciseAllocation.vm() != &vm;
         for (auto* i : vm.heap.objectSpace().preciseAllocations()) {
             if (i == &preciseAllocation) {
                 isValidPreciseAllocation = true;

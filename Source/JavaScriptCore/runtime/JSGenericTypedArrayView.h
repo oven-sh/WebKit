@@ -94,7 +94,12 @@ public:
     static JSGenericTypedArrayView* create(JSGlobalObject*, Structure*, size_t length);
     static JSGenericTypedArrayView* createWithFastVector(JSGlobalObject*, Structure*, size_t length, void* vector);
     static JSGenericTypedArrayView* createUninitialized(JSGlobalObject*, Structure*, size_t length);
-    static JSGenericTypedArrayView* create(JSGlobalObject*, Structure*, RefPtr<ArrayBuffer>&&, size_t byteOffset, std::optional<size_t> length);
+    static JSGenericTypedArrayView* create(JSGlobalObject* globalObject, Structure* structure, RefPtr<ArrayBuffer>&& buffer, size_t byteOffset, std::optional<size_t> length)
+    {
+        return createOnLiveBuffer(globalObject, structure, buffer.get(), byteOffset, length);
+    }
+    // The caller keeps a view or the wrapper of the buffer alive. Threads would contend for the reference count.
+    static JSGenericTypedArrayView* createOnLiveBuffer(JSGlobalObject*, Structure*, ArrayBuffer*, size_t byteOffset, std::optional<size_t> length);
     static JSGenericTypedArrayView* create(VM&, Structure*, RefPtr<typename Adaptor::ViewType>&& impl);
     static JSGenericTypedArrayView* create(Structure*, JSGlobalObject*, RefPtr<typename Adaptor::ViewType>&& impl);
     static JSGenericTypedArrayView* tryCreate(JSGlobalObject*, Structure*, RefPtr<typename Adaptor::ViewType>&& impl);

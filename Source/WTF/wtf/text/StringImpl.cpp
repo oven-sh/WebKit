@@ -26,6 +26,7 @@
 
 #include <wtf/NeverDestroyed.h>
 #include "wtf/DebugHeap.h"
+#include <wtf/Lock.h>
 #include <wtf/text/StringImpl.h>
 
 #include <atomic>
@@ -121,6 +122,39 @@ DEFINE_COMPACT_ALLOCATOR_WITH_HEAP_IDENTIFIER(StringImpl);
 StringImpl::StaticStringImpl StringImpl::s_emptyAtomString("", StringImpl::StringAtom);
 
 constinit std::atomic<bool> StringImpl::s_threadsShareReferences { false };
+
+bool StringImpl::tryMakeImmortal(std::atomic<int>& budget)
+{
+    if (isImmortal())
+        return true;
+    if (budget.load(std::memory_order_relaxed) <= 0)
+        return false;
+    SUPPRESS_UNCOUNTED_LOCAL const StringImpl* holder = bufferOwnership() == BufferSubstring ? substringBuffer() : this;
+    if (holder->bufferOwnership() != BufferInternal || holder->length() > 64)
+        return false;
+
+    budget.fetch_sub(1, std::memory_order_relaxed);
+    m_refCount.fetch_or(s_refCountFlagsOfImmortalString, std::memory_order_relaxed);
+#if ASAN_ENABLED
+    // For the leak checker.
+    static constinit Lock lock;
+    Locker locker { lock };
+    static NeverDestroyed<Vector<StringImpl*>> strings;
+    strings->append(this);
+#endif
+    return true;
+}
+
+bool StringImpl::trySetMutableFlagUnless(unsigned flag, unsigned otherFlag)
+{
+    for (;;) {
+        unsigned flags = mutableFlags();
+        if (flags & otherFlag)
+            return false;
+        if (atomicCompareExchangeWeakRelaxed(&m_hashAndFlags, flags, flags | flag))
+            return true;
+    }
+}
 
 StringImpl::~StringImpl()
 {

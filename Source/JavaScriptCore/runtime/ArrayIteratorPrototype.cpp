@@ -26,6 +26,7 @@
 #include "config.h"
 #include "ArrayIteratorPrototype.h"
 
+#include "IteratorOperations.h"
 #include "JSCBuiltins.h"
 #include "JSCInlines.h"
 
@@ -33,11 +34,31 @@ namespace JSC {
 
 const ClassInfo ArrayIteratorPrototype::s_info = { "Array Iterator"_s, &Base::s_info, nullptr, nullptr, CREATE_METHOD_TABLE(ArrayIteratorPrototype) };
 
+static JSC_DECLARE_HOST_FUNCTION(arrayIteratorProtoFuncNextWithThreads);
+
+JSC_DEFINE_HOST_FUNCTION(arrayIteratorProtoFuncNextWithThreads, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+
+    auto* iterator = dynamicDowncast<JSArrayIterator>(callFrame->thisValue());
+    if (!iterator) [[unlikely]]
+        return throwVMTypeError(globalObject, scope, "%ArrayIteratorPrototype%.next requires that |this| be an Array Iterator instance"_s);
+
+    JSValue value = jsUndefined();
+    bool hasValue = iterator->nextOfArrayLike(globalObject, value);
+    RETURN_IF_EXCEPTION(scope, { });
+    return JSValue::encode(createIteratorResultObject(globalObject, value, !hasValue));
+}
+
 void ArrayIteratorPrototype::finishCreation(VM& vm, JSGlobalObject* globalObject)
 {
     Base::finishCreation(vm);
     ASSERT(inherits(info()));
-    JSC_BUILTIN_FUNCTION_WITHOUT_TRANSITION(vm.propertyNames->next, arrayIteratorPrototypeNextCodeGenerator, static_cast<unsigned>(PropertyAttribute::DontEnum));
+    // A compiled image has its own code for the built-in.
+    if (threadsEnabled() && !Options::runsCompiledImage()) [[unlikely]]
+        JSC_NATIVE_FUNCTION_WITHOUT_TRANSITION(vm.propertyNames->next, arrayIteratorProtoFuncNextWithThreads, static_cast<unsigned>(PropertyAttribute::DontEnum), 0, ImplementationVisibility::Public);
+    else
+        JSC_BUILTIN_FUNCTION_WITHOUT_TRANSITION(vm.propertyNames->next, arrayIteratorPrototypeNextCodeGenerator, static_cast<unsigned>(PropertyAttribute::DontEnum));
     JSC_TO_STRING_TAG_WITHOUT_TRANSITION();
 }
 

@@ -2032,6 +2032,13 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
         init.set(JSFunction::create(init.vm, init.owner, 2, "iteratorHelperCreate"_s, iteratorHelperPrivateFuncCreate, ImplementationVisibility::Private, IteratorHelperCreateIntrinsic));
     });
 
+    m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::appendToDisposableStack)].initLater([](const Initializer<JSCell>& init) {
+        init.set(JSFunction::create(init.vm, init.owner, 2, "appendToDisposableStack"_s, disposableStackPrivateFuncAppend, ImplementationVisibility::Private));
+    });
+    m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::tryClaimDisposableStack)].initLater([](const Initializer<JSCell>& init) {
+        init.set(JSFunction::create(init.vm, init.owner, 1, "tryClaimDisposableStack"_s, disposableStackPrivateFuncTryClaim, ImplementationVisibility::Private));
+    });
+
     // Reflect.ownKeys as a private helper, i.e. the object's [[OwnPropertyKeys]] as an Array.
     m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::ownKeys)].initLater([](const Initializer<JSCell>& init) {
         init.set(JSFunction::create(init.vm, init.owner, 1, "ownKeys"_s, reflectObjectOwnKeys, ImplementationVisibility::Private, ReflectOwnKeysIntrinsic));
@@ -2532,6 +2539,7 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 
 bool JSGlobalObject::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
 {
+    CellLocker threadLocker { receiverToLock(slot, asObject(cell)) };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSGlobalObject* thisObject = uncheckedDowncast<JSGlobalObject>(cell);
@@ -2559,6 +2567,7 @@ bool JSGlobalObject::put(JSCell* cell, JSGlobalObject* globalObject, PropertyNam
 
 bool JSGlobalObject::defineOwnProperty(JSObject* object, JSGlobalObject* globalObject, PropertyName propertyName, const PropertyDescriptor& descriptor, bool shouldThrow)
 {
+    CellLocker threadLocker { object };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSGlobalObject* thisObject = uncheckedDowncast<JSGlobalObject>(object);
@@ -2654,6 +2663,7 @@ template void JSGlobalObject::createGlobalFunctionBinding<BindingCreationContext
 
 void JSGlobalObject::addSymbolTableEntry(const Identifier& ident)
 {
+    CellLocker threadLocker { this };
     ConcurrentJSLocker locker(symbolTable()->m_lock);
     ASSERT(!symbolTable()->contains(locker, ident.impl()));
 
@@ -3552,6 +3562,7 @@ void JSGlobalObject::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     thisObject->m_typedArrayProto.visit(visitor);
     thisObject->m_typedArraySuperConstructor.visit(visitor);
     thisObject->m_regExpGlobalData.visitAggregate(visitor);
+    thisObject->m_regExpGlobalDataOfThreads.visitAggregate(visitor);
     for (auto& structure : thisObject->m_threadClassStructures)
         visitor.append(structure);
 
@@ -3641,6 +3652,8 @@ NEVER_INLINE IntlNumberFormat* JSGlobalObject::cachedToLocaleStringNumberFormat(
 
 void JSGlobalObject::addStaticGlobals(std::span<GlobalPropertyInfo> globals)
 {
+    CellLocker threadLocker { this };
+    SharedStateLocker tableLocker { symbolTable()->m_lock.forThreads() };
     ScopeOffset startOffset = addVariables(globals.size(), jsUndefined());
 
     for (auto [i, global] : indexedRange(globals)) {
@@ -4163,11 +4176,17 @@ void JSGlobalObject::bumpGlobalLexicalBindingEpoch(VM& vm)
     if (++m_globalLexicalBindingEpoch == Options::thresholdForGlobalLexicalBindingEpoch()) {
         // Since the epoch overflows, we should rewrite all the CodeBlock to adjust to the newly started generation.
         m_globalLexicalBindingEpoch = 1;
-        vm.heap.codeBlockSet().iterate([&] (CodeBlock* codeBlock) {
-            if (codeBlock->globalObject() != this)
-                return;
-            codeBlock->notifyLexicalBindingUpdate();
-        });
+        auto updateCodeBlocksOf = [&](VM& vm) {
+            vm.heap.codeBlockSet().iterate([&] (CodeBlock* codeBlock) {
+                if (codeBlock->globalObject() != this)
+                    return;
+                codeBlock->notifyLexicalBindingUpdate();
+            });
+        };
+        if (VMGroup* group = vm.group()) [[unlikely]]
+            group->runWithOtherThreadsStopped(vm, [&] { group->actAsEachVM(updateCodeBlocksOf); });
+        else
+            updateCodeBlocksOf(vm);
     }
 }
 
@@ -4245,9 +4264,18 @@ FFI::FFIContext& JSGlobalObject::ffiContext()
 {
     if (!m_ffiContext) [[unlikely]] {
         ASSERT(!isCompilationThread());
-        auto context = makeUnique<FFI::FFIContext>(vm(), *this);
-        WTF::storeStoreFence();
-        m_ffiContext = WTF::move(context);
+        auto create = [&] {
+            if (m_ffiContext)
+                return;
+            auto context = makeUnique<FFI::FFIContext>(owningVM(), *this);
+            WTF::storeStoreFence();
+            m_ffiContext = WTF::move(context);
+        };
+        // It observes the heap of the thread that made this object.
+        if (threadsEnabled())
+            vm().group()->runWithOtherThreadsStopped(vm(), create);
+        else
+            create();
     }
     return *m_ffiContext;
 }
@@ -4395,6 +4423,12 @@ void JSGlobalObject::setWrapperMap(std::unique_ptr<WrapperMap>&& map)
 }
 #endif
 
+RegExpGlobalData& JSGlobalObject::regExpGlobalDataOfCurrentThread()
+{
+    ThreadRealmState* state = threadRealmStateSlow();
+    return state ? state->regExpGlobalDataIn(this) : m_regExpGlobalData;
+}
+
 ThreadRealmState* JSGlobalObject::threadRealmStateSlow() const
 {
     return vm().groupMember()->realmState.get();
@@ -4424,6 +4458,7 @@ void JSGlobalObject::clearWeakTickets()
 
 FunctionExecutable* JSGlobalObject::tryGetCachedFunctionExecutableForFunctionConstructor(const Identifier& name, StringView program, const SourceOrigin& sourceOrigin, SourceTaintedness sourceTaintedOrigin, const String& sourceURL, const TextPosition& startPosition, LexicallyScopedFeatures lexicallyScopedFeatures, FunctionConstructionMode functionConstructionMode)
 {
+    EngineLocker codeLocker { EngineLock::Code };
     if (!defaultCodeGenerationMode().isEmpty())
         return nullptr;
 
@@ -4468,6 +4503,7 @@ FunctionExecutable* JSGlobalObject::tryGetCachedFunctionExecutableForFunctionCon
 
 void JSGlobalObject::cachedFunctionExecutableForFunctionConstructor(FunctionExecutable* executable)
 {
+    EngineLocker codeLocker { EngineLock::Code };
     if (!defaultCodeGenerationMode().isEmpty())
         return;
     if (executable->source().provider()->couldBeTainted())

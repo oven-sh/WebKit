@@ -34,6 +34,7 @@ namespace JSC {
 template<typename Derived>
 ALWAYS_INLINE void ObjectAllocationProfileBase<Derived>::initializeProfile(VM& vm, JSGlobalObject* globalObject, JSCell* owner, JSObject* prototype, unsigned inferredInlineCapacity, JSFunction* constructor, FunctionRareData* functionRareData)
 {
+    // The poly proto watchpoint clears a constructor's profile without the constructor's lock.
     EngineLocker watchpointsLocker { EngineLock::Watchpoints };
     ASSERT(!m_allocator);
     ASSERT(!m_structure);
@@ -119,7 +120,9 @@ ALWAYS_INLINE void ObjectAllocationProfileBase<Derived>::initializeProfile(VM& v
             ASSERT(constructor);
             ASSERT(functionRareData);
             InlineWatchpointSet& polyProtoWatchpointSet = executable->ensurePolyProtoWatchpoint();
-            structure->ensureRareData(vm)->setSharedPolyProtoWatchpoint(executable->sharedPolyProtoWatchpoint());
+            StructureRareData* structureRareData = structure->ensureRareData(vm);
+            if (structureRareData->sharedPolyProtoWatchpoint().get() != &polyProtoWatchpointSet)
+                structureRareData->setSharedPolyProtoWatchpoint(executable->sharedPolyProtoWatchpoint());
             if (polyProtoWatchpointSet.isStillValid() && !functionRareData->hasAllocationProfileClearingWatchpoint()) {
                 // If we happen to go poly proto in the future, we want to clear this particular
                 // object allocation profile so we can transition to allocating poly proto objects.
@@ -151,6 +154,7 @@ ALWAYS_INLINE unsigned ObjectAllocationProfileBase<Derived>::possibleDefaultProp
     if (!prototypeRealm || prototype == prototypeRealm->objectPrototype())
         return 0;
 
+    SharedCellLocker threadLocker { prototype };
     size_t count = 0;
     PropertyNameArrayBuilder propertyNameArrayBuilder(vm, PropertyNameMode::StringsAndSymbols, PrivateSymbolMode::Include);
     prototype->structure()->getPropertyNamesFromStructure(vm, propertyNameArrayBuilder, DontEnumPropertiesMode::Include);

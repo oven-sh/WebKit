@@ -71,7 +71,8 @@ inline bool symbolTableGet(
     SymbolTableObjectType* object, PropertyName propertyName, PropertySlot& slot)
 {
     SymbolTable& symbolTable = *object->symbolTable();
-    ConcurrentJSLocker locker(symbolTable.m_lock);
+    SharedStateReadLocker threadLocker { symbolTable.m_lock.forThreads() };
+    ConcurrentJSLocker locker(threadsEnabled() ? nullptr : &symbolTable.m_lock);
     SymbolTable::Map::iterator iter = symbolTable.find(locker, propertyName.uid());
     if (iter == symbolTable.end(locker))
         return false;
@@ -92,7 +93,8 @@ inline bool symbolTableGet(
     SymbolTableObjectType* object, PropertyName propertyName, SymbolTableEntry::Fast& entry, PropertyDescriptor& descriptor)
 {
     SymbolTable& symbolTable = *object->symbolTable();
-    ConcurrentJSLocker locker(symbolTable.m_lock);
+    SharedStateReadLocker threadLocker { symbolTable.m_lock.forThreads() };
+    ConcurrentJSLocker locker(threadsEnabled() ? nullptr : &symbolTable.m_lock);
     SymbolTable::Map::iterator iter = symbolTable.find(locker, propertyName.uid());
     if (iter == symbolTable.end(locker))
         return false;

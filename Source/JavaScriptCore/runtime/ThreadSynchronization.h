@@ -114,26 +114,28 @@ private:
     ThreadWaiterQueue m_waiters WTF_GUARDED_BY_LOCK(m_lock);
 };
 
-// The key of a value in each JSThread::locals().
+// The key of a value in each JSThread::locals(). It has the main thread's value itself.
 class JSThreadLocal final : public JSNonFinalObject {
 public:
     using Base = JSNonFinalObject;
 
     template<typename CellType, SubspaceAccess>
-    static GCClient::IsoSubspace* subspaceFor(VM& vm)
-    {
-        STATIC_ASSERT_ISO_SUBSPACE_SHARABLE(JSThreadLocal, Base);
-        return &vm.plainObjectSpace();
-    }
+    static CompleteSubspace* subspaceFor(VM& vm) { return &vm.cellSpace(); }
 
     DECLARE_EXPORT_INFO;
+    DECLARE_VISIT_CHILDREN;
     static JSThreadLocal* create(VM&, Structure*);
+
+    JSValue value(VM&);
+    void setValue(VM&, JSValue);
 
 private:
     JSThreadLocal(VM& vm, Structure* structure)
         : Base(vm, structure)
     {
     }
+
+    WriteBarrier<Unknown> m_valueOfMainThread { UndefinedWriteBarrierTag };
 };
 
 } // namespace JSC

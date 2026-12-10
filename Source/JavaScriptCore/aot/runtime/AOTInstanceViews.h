@@ -15,10 +15,30 @@
 
 namespace JSC { namespace AOT {
 
-// Before anything has been written to the instance.
-void makeSharedRegions(Instance& home);
-void mapSharedRegions(Instance& view, Instance& home);
-void releaseSharedRegions(Instance&);
+// Zeroed memory around the result. Without a home, the shared regions are new.
+Instance* mapInstanceWithSharedRegions(const ProgramTables&, size_t below, size_t above, Instance* home);
+void unmapInstanceWithSharedRegions(Instance*, size_t below, size_t above);
+
+// Meanwhile the view is the current thread's instance of its realm. Afterwards other threads find it too.
+class ViewCreationScope {
+    WTF_MAKE_NONCOPYABLE(ViewCreationScope);
+public:
+    explicit ViewCreationScope(Instance& view);
+    ~ViewCreationScope();
+
+private:
+    Instance& m_view;
+    EngineLocker m_locker { EngineLock::Code };
+};
+
+void removeFromListOfViews(State&);
+
+// Before a thread runs anything. What reports a change to compiled code looks only at the instances of its own VM.
+void ensureViewForCurrentThread(JSGlobalObject*);
+
+// For stubs that start out with a cell, which leads to the VM of the thread that allocated it.
+VM* JIT_OPERATION_ATTRIBUTES findVMOfCurrentThread(VM*);
+Instance* JIT_OPERATION_ATTRIBUTES findInstanceToEnter(JSCell* callee);
 
 // Fills the words of a view that the constructors of the shared parts of State filled in the home.
 void attachThreadToSharedParts(State& view);

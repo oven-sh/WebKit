@@ -245,14 +245,14 @@ private:
     Debugger* m_debugger { nullptr };
     QueuedTaskResult m_microtaskRunnability { QueuedTaskResult::Executed };
     bool m_associatedContextIsFullyActive { true };
-    bool m_canFastQueueMicrotask { true };
+    bool m_canFastQueueMicrotask { !threadsEnabled() }; // The slow path finds the queue of the calling thread.
     bool m_typedArraysInterceptIndexedStores { false };
     bool m_prototypesThatCanChangeInterceptIndexedAccesses { false };
     Ref<MicrotaskQueue> m_microtaskQueue;
 
     ALWAYS_INLINE void updateCanFastQueueMicrotask()
     {
-        m_canFastQueueMicrotask = m_associatedContextIsFullyActive && !m_debugger;
+        m_canFastQueueMicrotask = m_associatedContextIsFullyActive && !m_debugger && !threadsEnabled();
 #if ENABLE(AOT)
         if (m_vm->hasCompiledCode())
             didChangeMicrotaskQueueing();
@@ -561,6 +561,9 @@ public:
     struct RareData;
     std::unique_ptr<RareData> m_rareData;
 
+    RegExpGlobalDataOfThreads m_regExpGlobalDataOfThreads;
+    // The main thread writes the next two all the time, so they share no cache line with the sets that every thread reads.
+    [[maybe_unused]] std::array<uint8_t, 24> m_paddingBeforeStateOfMainThread;
     WeakRandom m_weakRandom;
     RegExpGlobalData m_regExpGlobalData;
 
@@ -805,7 +808,7 @@ public:
     static constexpr ptrdiff_t offsetOfAsyncContextData() { return OBJECT_OFFSETOF(JSGlobalObject, m_asyncContextData); }
 #endif
 
-    bool hasDebugger() const { return m_debugger; }
+    bool hasDebugger() const { return debugger(); }
     NODELETE bool hasInteractiveDebugger() const;
     const RuntimeFlags& runtimeFlags() const LIFETIME_BOUND { return m_runtimeFlags; }
 
@@ -1166,17 +1169,18 @@ public:
 
     RegExpGlobalData& regExpGlobalData() LIFETIME_BOUND
     {
-        if (auto* state = threadRealmState()) [[unlikely]]
-            return state->regExpGlobalData;
+        if (threadsEnabled()) [[unlikely]]
+            return regExpGlobalDataOfCurrentThread();
         return m_regExpGlobalData;
     }
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL RegExpGlobalData& regExpGlobalDataOfCurrentThread() LIFETIME_BOUND;
     static constexpr ptrdiff_t regExpGlobalDataOffset() { return OBJECT_OFFSETOF(JSGlobalObject, m_regExpGlobalData); }
 
     static constexpr ptrdiff_t offsetOfGlobalThis() { return OBJECT_OFFSETOF(JSGlobalObject, m_globalThis); }
     static constexpr ptrdiff_t offsetOfVM() { return OBJECT_OFFSETOF(JSGlobalObject, m_vm); }
 #if ENABLE(AOT)
     // Compiled code runs some jobs without queueing them: true if the queue would run one right away.
-    bool canFastQueueMicrotask() const { return m_canFastQueueMicrotask && m_microtaskRunnability == QueuedTaskResult::Executed; }
+    bool canFastQueueMicrotask() const { return m_associatedContextIsFullyActive && !m_debugger && m_microtaskRunnability == QueuedTaskResult::Executed; }
     AOT::Instance* aotInstance() const { return aotInstanceOfCurrentThread(m_aotInstance); }
     // With useJSThreads, the instance that the other threads have views of.
     AOT::Instance* aotHomeInstance() const { return m_aotInstance; }
@@ -1337,7 +1341,8 @@ public:
     inline void setProfileGroup(unsigned);
     inline unsigned profileGroup() const;
 
-    Debugger* debugger() const { return m_debugger; }
+    // A debugger sees only the thread that made the realm.
+    Debugger* debugger() const { return m_debugger && &vm() == m_vm ? m_debugger : nullptr; }
     void setDebugger(Debugger*);
 
     const GlobalObjectMethodTable* globalObjectMethodTable() const { return m_globalObjectMethodTable; }
