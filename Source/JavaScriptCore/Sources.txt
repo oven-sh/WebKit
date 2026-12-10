@@ -850,6 +850,7 @@ runtime/ImmutablePropertyNames.cpp @no-unify
 runtime/JSObjectElementsStartOffset.cpp @no-unify
 runtime/JSObjectElementsWithThreads.cpp @no-unify
 runtime/JSObjectFrozenElements.cpp @no-unify
+runtime/JSObjectPropertiesWithThreads.cpp @no-unify
 runtime/PropertyRun.cpp @no-unify
 runtime/TerminationDeadline.cpp
 runtime/TopExceptionScope.cpp
