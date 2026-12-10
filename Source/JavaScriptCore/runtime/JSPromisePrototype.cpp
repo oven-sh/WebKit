@@ -111,6 +111,7 @@ bool promiseSpeciesWatchpointIsValid(VM& vm, JSPromise* thisObject)
     if (!thisObject->hasCustomProperties())
         return true;
 
+    SharedCellLocker threadLocker { thisObject };
     return thisObject->getDirectOffset(vm, vm.propertyNames->constructor) == invalidOffset;
 }
 

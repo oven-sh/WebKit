@@ -51,8 +51,9 @@ static bool currentThreadMayAccessTickets(VM& vm)
 }
 #endif
 
-inline DeferredWorkTimer::Ticket::Ticket(WorkType type, JSObject* scriptExecutionOwner, Vector<JSCell*>&& dependencies)
-    : m_type(type)
+inline DeferredWorkTimer::Ticket::Ticket(DeferredWorkTimer& timer, WorkType type, JSObject* scriptExecutionOwner, Vector<JSCell*>&& dependencies)
+    : m_timer(timer)
+    , m_type(type)
     , m_dependencies(WTF::move(dependencies))
     , m_scriptExecutionOwner(scriptExecutionOwner)
 {
@@ -61,9 +62,9 @@ inline DeferredWorkTimer::Ticket::Ticket(WorkType type, JSObject* scriptExecutio
     target()->realm()->addWeakTicket(*this);
 }
 
-inline Ref<DeferredWorkTimer::Ticket> DeferredWorkTimer::Ticket::create(WorkType type, JSObject* scriptExecutionOwner, Vector<JSCell*>&& dependencies)
+inline Ref<DeferredWorkTimer::Ticket> DeferredWorkTimer::Ticket::create(DeferredWorkTimer& timer, WorkType type, JSObject* scriptExecutionOwner, Vector<JSCell*>&& dependencies)
 {
-    return adoptRef(*new Ticket(type, scriptExecutionOwner, WTF::move(dependencies)));
+    return adoptRef(*new Ticket(timer, type, scriptExecutionOwner, WTF::move(dependencies)));
 }
 
 inline VM& DeferredWorkTimer::Ticket::vm()
@@ -209,7 +210,7 @@ DeferredWorkTimer::WeakTicket DeferredWorkTimer::addPendingWork(WorkType type, V
     JSObject* scriptExecutionOwner = globalObject->globalObjectMethodTable()->currentScriptExecutionOwner(globalObject);
     dependencies.append(target);
 
-    auto ticket = Ticket::create(type, scriptExecutionOwner, WTF::move(dependencies));
+    auto ticket = Ticket::create(*this, type, scriptExecutionOwner, WTF::move(dependencies));
     WeakTicket weakTicket { ticket.get() };
 
     dataLogLnIf(DeferredWorkTimerInternal::verbose, "Adding new pending ticket: ", RawPointer(ticket.ptr()));
@@ -292,8 +293,9 @@ void DeferredWorkTimer::cancelPendingWorkSafe(JSGlobalObject* globalObject)
 
     dataLogLnIf(DeferredWorkTimerInternal::verbose, "Cancel pending work for globalObject ", RawPointer(globalObject));
     for (Ref<Ticket> ticket : *globalObject->m_weakTickets) {
+        // With useJSThreads a realm has tickets of every thread that has run in it.
         if (!ticket->isCancelled())
-            cancelPendingWork(ticket.get());
+            ticket->timer().cancelPendingWork(ticket.get());
     }
     if (!isScheduled() && !m_currentlyRunningTask)
         setTimeUntilFire(0_s);

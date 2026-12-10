@@ -221,6 +221,26 @@ public:
     //   - a real .next()/.throw()/.return() carries its result JSPromise; or
     //   - a for-await driver carries its own generator/async-function driver (never a
     //     JSPromise), resumed directly via an AsyncGeneratorDriverResume microtask.
+    // With useJSThreads, the thread that puts a request into the empty queue of an idle generator resumes it, and no other
+    // does until it is idle again. state() cannot tell: the body stores it before it has saved its frame.
+    // The caller holds the cell's lock from this call until it has enqueued.
+    int32_t stateForRequest() const
+    {
+        if (threadsEnabled() && !isQueueEmpty()) [[unlikely]]
+            return static_cast<int32_t>(AsyncGeneratorState::Executing);
+        return state();
+    }
+
+    // False if there is a request to serve.
+    bool tryBecomeIdle(int32_t state)
+    {
+        CellLocker threadLocker { this };
+        if (!isQueueEmpty())
+            return false;
+        setState(state);
+        return true;
+    }
+
     void enqueue(VM&, JSValue value, int32_t resumeMode, JSObject* settlementTarget);
     JSObject* dequeue(VM&);
 
