@@ -9098,7 +9098,7 @@ std::optional<Vector<ValueID, 2>> ScanOfBody::findLaterStores(uint32_t root, con
                 if (!operand || m_roots[operand.index()] != root)
                     return;
                 bool isNamedStore = value.opcode() == Opcode::PropSet && value.key() && !value.isFreeName();
-                if (isNamedStore && m_roots[value.objectOperand().index()] != root) {
+                if (isNamedStore && operand == value.valueOperand()) {
                     if (stores->isEmpty() || stores->last() != value.id())
                         stores->append(value.id());
                     return;
