@@ -152,6 +152,12 @@ The state of a generator does not say who may resume it, because a `yield` store
 resumed by the thread that exchanges its body for null, and is "executing" to the others. An async generator is resumed by the
 thread that puts a request into its empty queue, and the others only add to the queue until it is idle again.
 
+Compiled code changes promises in stubs. These take the lock only in a program in which some promise can be shared, and go to C++
+when it is not free. A compiled async function has no promise until one is needed. Another thread can resume and end it before its
+caller has awaited it, so what comes after it is set under the lock of its `SavedFrame`. The frame is copied to the stack of the thread
+that resumes it, and keeps nothing that it has loaded from the `Instance`. A step of a generator that can be shared claims it, and a
+step of such an async generator is answered with a promise. The other steps are what they are without threads.
+
 ## Modules
 
 There is one registry, and a module is evaluated by the first thread that needs it (`ModuleThreads.h`). `ModuleLocker` guards the

@@ -32,6 +32,7 @@
 #include "JSCInlines.h"
 #include "JSMicrotask.h"
 #include "JSModuleLoader.h"
+#include "JSNativeStdFunction.h"
 #include "MicrotaskQueueInlines.h"
 #include "ModuleGraphLoadingState.h"
 #include "ModuleLoadingContext.h"
@@ -3673,6 +3674,17 @@ JSPromise* Modules::evaluateMainModule(ModuleID entryPoint, JSPromise* evaluatio
         m_importOfMainModule = entryPoint;
         m_evaluationOfImportOfMainModule.set(vm, evaluation);
         m_capabilityOfMainModule.set(vm, capability);
+        // The promise is one that settles on this thread, later than the job in which the evaluation ends.
+        if (threadsEnabled()) [[unlikely]] {
+            auto* didSettle = JSNativeStdFunction::create(vm, realm, 0, emptyString(), [](JSGlobalObject* globalObject, CallFrame*) {
+                auto modules = modulesOf(globalObject);
+                if (modules && modules->mainModuleWaitsForItsImport())
+                    modules->failMainModuleThatWaited();
+                ModuleRecord::didEvaluateModulesInJob(globalObject);
+                return encodedJSUndefined();
+            });
+            evaluation->performPromiseThen(vm, realm, didSettle, didSettle, JSPromise::create(vm, realm->promiseStructure()));
+        }
         return capability;
     }
     case JSPromise::Status::Fulfilled:
