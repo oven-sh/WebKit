@@ -334,6 +334,7 @@ inline JSString* repeatSeparator(JSGlobalObject* globalObject, StringView separa
 // This is intentionally supporting non-JSArray as well.
 ALWAYS_INLINE JSString* fastArrayJoin(JSGlobalObject* globalObject, JSObject* thisObject, StringView separator, unsigned length, bool& sawHoles, bool& genericCase)
 {
+    SharedCellLocker threadLocker { thisObject };
     VM& vm = getVM(globalObject);
     auto scope = DECLARE_THROW_SCOPE(vm);
 

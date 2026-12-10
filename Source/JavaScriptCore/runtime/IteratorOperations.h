@@ -248,7 +248,8 @@ static ALWAYS_INLINE void forEachInFastArray(JSGlobalObject* globalObject, JSVal
     UNUSED_PARAM(iterable);
 
     auto& vm = getVM(globalObject);
-    ASSERT(getIterationMode(iterable) == IterationMode::FastArray);
+    // Another thread can have changed the protocol since the caller looked.
+    ASSERT(threadsEnabled() || getIterationMode(iterable) == IterationMode::FastArray);
 
     auto scope = DECLARE_THROW_SCOPE(vm);
 
