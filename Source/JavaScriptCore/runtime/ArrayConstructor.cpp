@@ -314,7 +314,8 @@ static ALWAYS_INLINE JSArray* tryCreateArrayFromArguments(JSGlobalObject* global
     if (length > MAX_STORAGE_VECTOR_LENGTH) [[unlikely]]
         return nullptr;
 
-    IndexingType indexingType = IsArray;
+    // Another thread can assign to a mapped argument between the two passes, with no lock.
+    IndexingType indexingType = threadsEnabled() ? ArrayWithContiguous : IsArray;
     forEachArgumentsElement(globalObject, arguments, length, [&](JSValue value, unsigned) {
         indexingType = leastUpperBoundOfIndexingTypeAndValue(indexingType, value);
     });
@@ -828,6 +829,7 @@ static ALWAYS_INLINE JSArray* tryCreateArrayFromIterableFastInline(JSGlobalObjec
         RETURN_IF_EXCEPTION(scope, { });
     } else if (items && items.isCell() && TypeInfo::isArgumentsType(items.asCell()->type())) {
         // For `Array.from(arguments)`
+        CellLocker threadLocker { items.asCell() };
         switch (items.asCell()->type()) {
         case DirectArgumentsType: {
             auto* arguments = uncheckedDowncast<DirectArguments>(items.asCell());

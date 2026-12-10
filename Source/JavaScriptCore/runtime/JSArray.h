@@ -130,6 +130,9 @@ public:
     using JSObject::ensureLength;
     bool appendMemcpy(JSGlobalObject*, VM&, unsigned startIndex, IndexingType, std::span<const EncodedJSValue>);
 
+    // With threads, the caller of fastFill, fastCopyWithin and fastSplice holds a CellLocker on the array, and the caller of
+    // fastToReversed, fastWith, fastIncludes, fastToSpliced and fastFlat a SharedCellLocker. The lock also holds off the collector
+    // while copied elements are in a butterfly that no array has yet.
     bool fastFill(VM&, unsigned startIndex, unsigned endIndex, JSValue);
 
     JSArray* fastToReversed(JSGlobalObject*, uint64_t length);
@@ -302,6 +305,25 @@ NODELETE void clearElement(T& element)
 template<>
 void clearElement(double& element);
 
+JS_EXPORT_PRIVATE void moveWholeElementsWithThreads(void* destination, const void* source, size_t count);
+
+// For elements that the collector does not look at. Another thread still can, and memcpy may copy less than one at a time.
+template<typename T>
+ALWAYS_INLINE void copyWholeElements(T* destination, const T* source, size_t count)
+{
+    if (threadsEnabled()) [[unlikely]]
+        return moveWholeElementsWithThreads(destination, source, count);
+    memcpy(static_cast<void*>(destination), source, count * sizeof(T));
+}
+
+template<typename T>
+ALWAYS_INLINE void moveWholeElements(T* destination, const T* source, size_t count)
+{
+    if (threadsEnabled()) [[unlikely]]
+        return moveWholeElementsWithThreads(destination, source, count);
+    memmove(static_cast<void*>(destination), source, count * sizeof(T));
+}
+
 template<ArrayFillMode fillMode, NeedsGCSafeOps needsGCSafeOps, typename T, typename U>
 ALWAYS_INLINE void copyArrayElements(T* buffer, unsigned offset, U* source, unsigned sourceOffset, unsigned sourceSize, IndexingType sourceType)
 {
@@ -319,9 +341,9 @@ ALWAYS_INLINE void copyArrayElements(T* buffer, unsigned offset, U* source, unsi
     if constexpr (std::is_same_v<T, U>) {
         if constexpr (fillMode == ArrayFillMode::Empty) {
             if constexpr (needsGCSafeOps == NeedsGCSafeOps::No && sizeof(T) == sizeof(U))
-                memcpy(buffer + offset, source + sourceOffset, sizeof(T) * sourceSize);
+                copyWholeElements(buffer + offset, source + sourceOffset, sourceSize);
             else if constexpr (std::is_same_v<T, double>)
-                memcpy(buffer + offset, source + sourceOffset, sizeof(double) * sourceSize);
+                copyWholeElements(buffer + offset, source + sourceOffset, sourceSize);
             else
                 gcSafeMemcpy(buffer + offset, source + sourceOffset, sizeof(JSValue) * sourceSize);
             return;
