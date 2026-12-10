@@ -24,7 +24,8 @@ set(JavaScriptCore_AOT_BUILTIN_TABLE_DECLARATIONS
     aot/builtins/reflect.builtins.ts
     aot/builtins/regexp.builtins.ts
     aot/builtins/string.builtins.ts
-    aot/builtins/symbol.builtins.ts
+    aot/builtins/symbol.builtins.ts    aot/builtins/thread.builtins.ts
+
     aot/builtins/typedarray.builtins.ts
 )
 

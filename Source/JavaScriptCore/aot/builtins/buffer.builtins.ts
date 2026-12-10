@@ -144,6 +144,42 @@ const atomicAccess = {
   ...meetsOtherAgents,
 } satisfies b.FunctionField;
 
+const keyOfProperty = b.keyFrom("key");
+const ownProperties = ["ObjectFields", "NamedProperties", "Elements", "ArrayStorage", "ShapeWords", "OrderWords"];
+
+/** Not `runsOnlyOperandCode`: what other threads have written is visible afterwards, as if their code had run here. */
+const atomicPropertyAccess = (operands: ParameterList, returns: b.TableType, uses: readonly b.UseSpec[]) =>
+  ({
+    needsThreads: true,
+    args: { object: b.object, key: b.propertyKey.loose, ...operands },
+    returns,
+    capability: "js",
+    throws: true,
+    readsStateBeforeConversions: true,
+    uses: {
+      object: uses,
+      ...Object.fromEntries(Object.keys(operands).flatMap(name => (operands[name] === b.any ? [[name, b.inspected]] : []))),
+    },
+    reads: [otherAgents, ...ownProperties],
+    writes: [otherAgents, "MemberGuards"],
+    implementation: b.hostCall,
+  }) satisfies b.FunctionField;
+
+const readsProperty = b.readByKey(keyOfProperty, b.nativeMemory);
+const numeric = b.union(b.f64, b.bigint);
+
+const atomicPropertyArithmetic = (result: b.TableType): b.FunctionField[] => {
+  const updates = (stored: b.TableType) => [readsProperty, b.storedByKey(keyOfProperty, stored)];
+  const ofAnyValue = atomicPropertyAccess({ value: b.any }, numeric, updates(numeric));
+  return [
+    atomicPropertyAccess({ value: b.f64 }, b.f64, updates(result)),
+    { ...ofAnyValue, uses: { ...ofAnyValue.uses, value: [b.runs("ToPrimitive")] } },
+  ];
+};
+
+const atomicPropertyExchange = (operands: ParameterList, stored: string) =>
+  atomicPropertyAccess(operands, b.any, [b.readByKey(keyOfProperty), b.storedByKey(keyOfProperty, b.operand(stored))]);
+
 function atomicOperation(
   operation: string,
   nativeSymbol: string,
@@ -183,7 +219,8 @@ function atomicWait(nativeSymbol: string, returns: b.TableType, uses: readonly b
     {
       ...wait,
       args: { typedArray: b.instance("BigInt64Array"), index: b.index.loose, value: b.bigint.loose, timeout },
-    },
+    },    atomicPropertyAccess({ value: b.any, timeout }, returns, [readsProperty]),
+
   ];
 }
 
@@ -307,13 +344,16 @@ export default b.declarations(
   b.namespace(
     "Atomics",
     {
-      add: atomicOperation("Add", "atomicsFuncAdd", ["value"]),
-      and: atomicOperation("And", "atomicsFuncAnd", ["value"]),
-      compareExchange: atomicOperation("CompareExchange", "atomicsFuncCompareExchange", [
-        "expectedValue",
-        "replacementValue",
-      ]),
-      exchange: atomicOperation("Exchange", "atomicsFuncExchange", ["value"]),
+            add: [...atomicOperation("Add", "atomicsFuncAdd", ["value"]), ...atomicPropertyArithmetic(b.f64)],
+            and: [...atomicOperation("And", "atomicsFuncAnd", ["value"]), ...atomicPropertyArithmetic(b.i32)],
+      compareExchange: [
+        ...atomicOperation("CompareExchange", "atomicsFuncCompareExchange", ["expectedValue", "replacementValue"]),
+        atomicPropertyExchange({ expectedValue: b.any, replacementValue: b.any }, "replacementValue"),
+      ],
+      exchange: [
+        ...atomicOperation("Exchange", "atomicsFuncExchange", ["value"]),
+        atomicPropertyExchange({ value: b.any }, "value"),
+      ],
       isLockFree: {
         args: { size: b.integer.loose },
         returns: b.bool,
@@ -321,16 +361,22 @@ export default b.declarations(
         nativeSymbols: ["atomicsFuncIsLockFree"],
         implementation: b.hostCall,
       },
-      load: atomicOperation("Load", "atomicsFuncLoad", []),
-      notify: {
-        ...atomicAccess,
-        args: { typedArray: waitableArray, index: b.index.loose, count: b.integer.loose.optional },
-        returns: b.u32,
-        uses: { typedArray: readsState },
-        nativeSymbols: ["atomicsFuncNotify"],
-        implementation: b.hostCall,
-      },
-      or: atomicOperation("Or", "atomicsFuncOr", ["value"]),
+      load: [
+        ...atomicOperation("Load", "atomicsFuncLoad", []),
+        atomicPropertyAccess({}, b.any, [b.readByKey(keyOfProperty)]),
+      ],
+      notify: [
+        {
+          ...atomicAccess,
+          args: { typedArray: waitableArray, index: b.index.loose, count: b.integer.loose.optional },
+          returns: b.u32,
+          uses: { typedArray: readsState },
+          nativeSymbols: ["atomicsFuncNotify"],
+          implementation: b.hostCall,
+        },
+        atomicPropertyAccess({ count: b.integer.loose.optional }, b.u32, [b.testedByKey(keyOfProperty)]),
+      ],
+            or: [...atomicOperation("Or", "atomicsFuncOr", ["value"]), ...atomicPropertyArithmetic(b.i32)],
       pause: {
         args: { iterationNumber: b.f64.optional },
         capability: "heap",
@@ -339,11 +385,17 @@ export default b.declarations(
         nativeSymbols: ["atomicsFuncPause"],
         implementation: b.hostCall,
       },
-      store: atomicOperation("Store", "atomicsFuncStore", ["value"], b.f64),
-      sub: atomicOperation("Sub", "atomicsFuncSub", ["value"]),
+      store: [
+        ...atomicOperation("Store", "atomicsFuncStore", ["value"], b.f64),
+        atomicPropertyAccess({ value: b.any }, b.operand("value"), [
+          b.testedByKey(keyOfProperty),
+          b.storedByKey(keyOfProperty, b.operand("value")),
+        ]),
+      ],
+            sub: [...atomicOperation("Sub", "atomicsFuncSub", ["value"]), ...atomicPropertyArithmetic(b.f64)],
       wait: atomicWait("atomicsFuncWait", b.string, changesState),
       waitAsync: atomicWait("atomicsFuncWaitAsync", b.object.unaliased, [...changesState, b.retained]),
-      xor: atomicOperation("Xor", "atomicsFuncXor", ["value"]),
+            xor: [...atomicOperation("Xor", "atomicsFuncXor", ["value"]), ...atomicPropertyArithmetic(b.i32)],
     },
     { locksMembers: true, mutability: "AlwaysLocked", usesFeature: "Atomics" },
   ),

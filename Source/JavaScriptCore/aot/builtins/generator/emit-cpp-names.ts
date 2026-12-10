@@ -151,7 +151,9 @@ function checkNameNumbers(namesInArrayOrder: readonly ModelName[]): void {
 
 function collectMemberClasses(classes: readonly ModelClass[]): MemberNameClasses[] {
   const classesByName = new Map<number, MemberNameClasses>();
-  for (const builtinClass of classes) {
+    // BuiltinTable::classesWithInstanceMember() cuts these off the end.
+  const needsThreads = ({ prototype }: ModelClass) => Number(prototype?.marks.includes("NeedsThreads") ?? false);
+  for (const builtinClass of classes.toSorted((a, b) => needsThreads(a) - needsThreads(b))) {
     for (const { name } of builtinClass.prototype?.members ?? []) {
       const found = classesByName.get(name.number);
       if (found === undefined) classesByName.set(name.number, { name, classes: [builtinClass] });

@@ -490,7 +490,8 @@ struct BuiltinDispatchNode {
 struct BuiltinDispatch {
     BuiltinID builtin { };
     BuiltinCallMode mode { BuiltinCallMode::Call };
-    BuiltinDispatchTarget root { };
+        bool needsThreads { false };
+BuiltinDispatchTarget root { };
 };
 
 struct Builtin {
@@ -764,7 +765,8 @@ enum class BuiltinMark : uint8_t {
     PassesOverListWhereItTakesRecordOfHandlers,
     AsksOptionsForListedNamesAlone,
     MayLayListenerForUncaughtExceptions,
-    IsReportedAsReadOnly,
+    IsReportedAsReadOnly,    NeedsThreads,
+
     AppliesMethodDecorators,
 };
 static_assert(static_cast<unsigned>(BuiltinMark::AppliesMethodDecorators) < 64);
@@ -891,6 +893,9 @@ enum class AnswerAboutBuiltinClass : uint8_t {
     HasClassBelow = 1 << 2,
 };
 
+// Whether the entries and overloads that are marked NeedsThreads exist. Only the table of a build knows.
+enum class ThreadsOfBuiltinTable : uint8_t { Unknown, Absent, Present };
+
 struct BuiltinTableData {
     std::span<const Builtin> builtins { };
     std::span<const BuiltinPackedOverload> overloads { };
@@ -904,7 +909,8 @@ struct BuiltinTableData {
     BuiltinTableTokens tokens { };
     BuiltinTableAttachments attachments { };
     BuiltinTableRuntime runtime { };
-    std::span<const OptionSet<AnswerAboutBuiltinClass>> answersAboutClasses { };
+    std::span<const OptionSet<AnswerAboutBuiltinClass>> answersAboutClasses { };    ThreadsOfBuiltinTable threads { ThreadsOfBuiltinTable::Unknown };
+
 };
 
 extern const BuiltinTableData builtinTableData;
@@ -1021,7 +1027,8 @@ public:
     bool isUnder(BuiltinID member, BuiltinID holder) const;
     BuiltinID canonicalID(BuiltinID id) const { return at(id).sameObjectAs ? at(id).sameObjectAs : id; }
     BuiltinID namespaceOf(RuntimeModuleID id) const { return at(id).namespaceObject; }
-    bool existsOn(BuiltinID id, BuiltinPlatform platform) const { return at(id).platforms.contains(platform); }
+    bool existsOn(BuiltinID id, BuiltinPlatform platform) const { return at(id).platforms.contains(platform); }    bool isAbsentWithoutThreads(BuiltinID id) const { return m_data.threads == ThreadsOfBuiltinTable::Absent && has(BuiltinMark::NeedsThreads, id); }
+
     bool isLocationOfLockedObject(BuiltinID) const;
     JS_EXPORT_PRIVATE bool canBeReplacedInTestRuns(BuiltinID) const;
     JS_EXPORT_PRIVATE bool canTakeNameInTestRuns(BuiltinID holder, BuiltinName) const;
@@ -1134,6 +1141,9 @@ public:
     void unlockForTestRun(std::span<const BuiltinID> members, std::span<const BuiltinID> membersThatStayLocked, std::span<const BuiltinID> holdersOfNewNames);
     std::span<const BuiltinID> membersWhoseLockIsLeftToProgram() const LIFETIME_BOUND { return m_membersWhoseLockIsLeftToProgram.span(); }
     bool isLockLeftToProgram(BuiltinID member) const { return m_isLockLeftToProgram.get(member.index()); }
+    // After unlock() or unlockForTestRun().
+    void setHasThreads(bool);
+
 
 private:
     void lockByNames(BuiltinID wholeObject);
