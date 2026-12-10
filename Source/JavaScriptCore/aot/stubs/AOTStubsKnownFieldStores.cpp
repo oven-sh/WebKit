@@ -422,7 +422,9 @@ void generatePutKnownField(StubAssembler& jit)
         goesByName.append(jit.branch32(CCallHelpers::NotEqual, member(OBJECT_OFFSETOF(FieldReturn, name)), nameOfField));
         jit.load32(orderWord, scratch);
         goesByName.append(jit.branch32(CCallHelpers::NotEqual, member(OBJECT_OFFSETOF(FieldReturn, orderWord)), scratch));
-        goesByName.append(jit.branchTest8(CCallHelpers::NonZero, member(OBJECT_OFFSETOF(FieldReturn, leavesNoFieldOutsideSlot))));
+        Jump leavesFieldOutsideSlot = jit.branchTest8(CCallHelpers::Zero, member(OBJECT_OFFSETOF(FieldReturn, leavesNoFieldOutsideSlot)));
+        goesByName.append(jit.branchTest8(CCallHelpers::Zero, member(OBJECT_OFFSETOF(FieldReturn, clearsMark))));
+        leavesFieldOutsideSlot.link(&jit);
         goesByName.append(branchIfBarrierIsNeeded(jit, object, scratch));
         goesByName.append(branchIfOwnerIsInFrame(jit, scratch));
         jit.load16(member(OBJECT_OFFSETOF(FieldReturn, offsetOfExtraPropertiesWord)), extra);
@@ -451,6 +453,15 @@ void generatePutKnownField(StubAssembler& jit)
         jit.store32(scratch, Address(extra, JSCell::structureIDOffset()));
         jit.load32(member(OBJECT_OFFSETOF(FieldReturn, structureAfter)), scratch);
         jit.store32(scratch, Address(object, JSCell::structureIDOffset()));
+        Jump keepsMark = jit.branchTest8(CCallHelpers::Zero, member(OBJECT_OFFSETOF(FieldReturn, clearsMark)));
+        jit.load32(orderWord, scratch);
+        jit.and32(TrustedImm32(static_cast<int32_t>(~orderWordHasFieldOutsideSlot)), scratch);
+        jit.store32(scratch, orderWord);
+        jit.load8(Address(object, JSCell::typeInfoFlagsOffset()), scratch);
+        jit.and32(TrustedImm32(static_cast<int32_t>(~static_cast<uint32_t>(TypeInfoPerCellBit))), scratch);
+        jit.store8(scratch, Address(object, JSCell::typeInfoFlagsOffset()));
+        jit.or32(TrustedImm32(static_cast<int32_t>(shapeWordIsUnmarked)), Address(object, offsetOfShapeWord));
+        keepsMark.link(&jit);
         returnAfterStoring(jit, object, value);
         hasNone.link(&jit);
         jit.breakpoint();

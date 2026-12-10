@@ -221,6 +221,11 @@ bool Object::tryMoveFieldBackToSlot(VM& vm, const FieldData& field)
         return true;
     if (!compiledStructure().extraPropertiesSlot() || orderOf(orderWord()) >= layout().numberOfOrders)
         return true;
+    back.clearsMark = back.leavesNoFieldOutsideSlot && !layout().marksOtherPrototypes && !(layout().marksFrozenObjects && isFrozen()) && !isOrderStoredOutOfLine(orderWord()) && !hasAccessorAmongExtraProperties() && std::ranges::all_of(layout().fieldsThroughLastAllocated(), [&](const FieldData& other) {
+        if (&other == &field)
+            return !other.holdsRawValueFromBirth || !(other.flags & fieldMayExistWithoutStorage);
+        return !other.holdsRawValueFromBirth && (!other.isFilledAtBirth || (!other.isPrivate() && !other.isBrand() && isInKeyOrder(state(), other)));
+    });
     back.markedCopyOfField.flags |= fieldRecordIsCopyInFieldReturn;
     back.offsetOfExtraPropertiesWord = compiledStructure().extraPropertiesSlot()->offset;
     back.structureAfter = structureID();
