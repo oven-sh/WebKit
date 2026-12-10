@@ -36,6 +36,10 @@ public:
     // False if the ordinary code of the built-in leaves the storage to an operation, or has nothing to do with any.
     bool tryGenerate(const InlineCall&);
 
+    // These fail the build unless the code of a shared operation is safe in what it does with arrays and collections.
+    void checkLoads(const OperationContext&, unsigned firstMachineOperation);
+    void checkCall(const OperationContext&, StubKey, std::optional<AOT::Entry> = std::nullopt);
+
 private:
     Boxed positionOf(const ValueContext&);
     Boxed storedValue(const OperationContext&, ValueID);

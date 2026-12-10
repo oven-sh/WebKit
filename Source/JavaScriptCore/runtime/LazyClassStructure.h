@@ -27,6 +27,7 @@
 
 #include "LazyProperty.h"
 #include "Structure.h"
+#include "ThreadLocks.h"
 #include "WriteBarrier.h"
 
 namespace JSC {
@@ -85,6 +86,7 @@ public:
     {
         ASSERT(!isCompilationThread());
         m_structure.get(global);
+        subscriptionFence();
         return m_constructor.get();
     }
     
@@ -109,6 +111,7 @@ public:
     JSObject* constructorInitializedOnMainThread(const JSGlobalObject* global) const
     {
         m_structure.getInitializedOnMainThread(global);
+        subscriptionFence();
         return m_constructor.get();
     }
     

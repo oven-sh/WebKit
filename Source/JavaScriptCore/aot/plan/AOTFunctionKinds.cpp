@@ -12,6 +12,7 @@
 #include "AOTBuiltinTable.h"
 #include "AOTCallingConventions.h"
 #include "AOTConvention.h"
+#include "AOTFacts.h"
 #include "AOTFunctionDescription.h"
 #include "AOTIRProgram.h"
 #include "AOTLinkTables.h"
@@ -175,10 +176,14 @@ static bool closuresAreExpectedToStayAsMade(const Program& program, const LinkTa
     return function.kind != FunctionKind::Plain || function.has(FunctionFlags::IsAsync) || !function.constructedClass;
 }
 
-Vector<ClosureForm> chooseClosureForms(const Program&, const LinkTables&);
-Vector<ClosureForm> chooseClosureForms(const Program& program, const LinkTables& linked)
+Vector<ClosureForm> chooseClosureForms(const Program&, const Facts&);
+Vector<ClosureForm> chooseClosureForms(const Program& program, const Facts& facts)
 {
+    const LinkTables& linked = facts.linked();
     return Vector<ClosureForm>(program.functions.size(), [&](size_t index) {
+        // The word that a caller loads becomes the butterfly when a slim closure gets a property.
+        if (facts.sharing().ofClosures(FunctionID(index)) != Sharing::Confined)
+            return ClosureForm::Full;
         return closuresOfFunctionMayBeSlim(program.functions[index]) && closuresAreExpectedToStayAsMade(program, linked, FunctionID(index)) ? ClosureForm::Slim : ClosureForm::Full;
     });
 }

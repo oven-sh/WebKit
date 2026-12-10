@@ -1482,6 +1482,9 @@ static bool chainHasNoSetEffect(StructureChain* chain, UniquedStringImpl* uid, V
         Structure* structure = id->decode();
         if (structure->isDictionary() || structure->isProxy() || structure->hasPolyProto() || structure->isCompiledStructure())
             return false;
+    }
+    for (StructureID* id = chain->head(); *id; ++id) {
+        Structure* structure = id->decode();
         unsigned attributes;
         if (isValidOffset(structure->get(vm, uid, attributes)))
             return !(attributes & PropertyAttribute::ReadOnlyOrAccessorOrCustomAccessor);

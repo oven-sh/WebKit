@@ -614,6 +614,14 @@ JSC_DEFINE_HOST_FUNCTION(arrayProtoFuncPush, (JSGlobalObject* globalObject, Call
     if (length + argCount > maxSafeIntegerAsUInt64()) [[unlikely]]
         return throwVMTypeError(globalObject, scope, "push cannot produce an array of length larger than (2 ** 53) - 1"_s);
 
+    // With threads, the loop below takes the lock again for each element.
+    if (arrayToLock(thisObj)) [[unlikely]] {
+        bool appended = asArray(thisObj)->fastSplice(globalObject, length, length, 0, { ArgList(callFrame).data(), argCount });
+        RETURN_IF_EXCEPTION(scope, { });
+        if (appended)
+            return JSValue::encode(jsNumber(length + argCount));
+    }
+
     for (unsigned n = 0; n < argCount; n++) {
         thisObj->putByIndexInline(globalObject, length + n, callFrame->uncheckedArgument(n), true);
         RETURN_IF_EXCEPTION(scope, { });

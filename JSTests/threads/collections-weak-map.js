@@ -59,3 +59,31 @@ load("./resources/harness.js", "caller relative");
     fullGC();
     assert(values.filter(value => value.deref()).length < 10);
 }
+
+// Young entries of an old table whose own thread does not run.
+{
+    const made = new Latch;
+    const done = new Latch;
+    let map;
+    const owner = new Thread(() => {
+        map = new WeakMap;
+        made.open();
+        done.wait();
+    });
+    made.wait();
+    fullGC();
+    const kept = [];
+    for (let round = 0; round < 5; ++round) {
+        for (let i = 0; i < 2000; ++i) {
+            const key = { };
+            assert(!map.has(key), "the entry of a dead key at the same address");
+            map.set(key, { index: kept.length });
+            if (!(i % 10))
+                kept.push(key);
+        }
+        edenGC();
+    }
+    done.open();
+    owner.join();
+    kept.forEach((key, index) => shouldBe(map.get(key).index, index));
+}
