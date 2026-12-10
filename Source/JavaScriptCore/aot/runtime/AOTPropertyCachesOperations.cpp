@@ -138,6 +138,7 @@ static bool hasSlotForEveryClosure(const NamedAccess& access, JSCell* base)
 
 JSValue getAndCache(const NamedAccess& access, JSValue base, JSValue receiver, StaticFieldIsRead staticFieldIsRead)
 {
+    SharedCellLocker locker { cellToLock(base) };
     VM& vm = *access.instance->vm;
     JSGlobalObject* globalObject = access.instance->globalObject;
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -222,6 +223,7 @@ JSValue getUnderKeyForReceiver(Instance* instance, JSObject* base, const Identif
 JSC_DEFINE_JIT_OPERATION(operationAOTGetByIdAndCache, EncodedJSValue, (Instance* instance, EncodedJSValue encodedBase, uint32_t key, uint32_t isInStubFrame))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTGetByIdAndCache);
+    SharedCellLocker locker { cellToLock(JSValue::decode(encodedBase)) };
     ++instance->propertyCaches.slowPathReadCount;
     NamedAccess access { instance, identifierAt(instance, key), key };
     JSValue base = JSValue::decode(encodedBase);
@@ -367,9 +369,12 @@ static void rememberOrderOfCreation(PropertyAnswer& answer, Instance& instance, 
 
 void putAndCache(const NamedAccess& access, JSCell* cell, JSValue value, PutMode mode)
 {
+    CellLocker locker { cellToLock(cell) };
     VM& vm = *access.instance->vm;
     JSGlobalObject* globalObject = access.instance->globalObject;
     auto scope = DECLARE_THROW_SCOPE(vm);
+    if (cell->type() == SlimClosureType && threadsEnabled() && Object::otherThreadsMayRun(vm)) [[unlikely]]
+        uncheckedDowncast<SlimClosure>(cell)->reify(vm);
     if (cell->type() == SlimClosureType && mode != PutMode::Define)
         RELEASE_AND_RETURN(scope, putToSlimClosureAndCache(access, *uncheckedDowncast<SlimClosure>(cell), value, mode));
     const Identifier& ident = access.ident;
@@ -568,7 +573,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTInstanceOfAndCache, size_t, (Instance* inst
 
 static bool isAcceptedBinaryData(Instance* instance, JSValue value, JSValue prototype)
 {
-    if (!instance->state->acceptsForeignBinaryData || !value.isCell() || !prototype.isObject())
+    if (!instance->state->home.acceptsForeignBinaryData || !value.isCell() || !prototype.isObject())
         return false;
     JSGlobalObject* realm = instance->globalObject;
     JSType type = value.asCell()->type();
@@ -663,6 +668,7 @@ static bool isOrdinaryObjectForReflectSet(Structure* structure)
 
 static bool forwardsDefinitionsToTarget(JSGlobalObject* globalObject, JSValue handler)
 {
+    SharedCellLocker locker { cellToLock(handler) };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     if (!handler.isObject())
@@ -725,6 +731,7 @@ static void cacheForwardingHandler(Instance* instance, JSObject* handler)
 JSC_DEFINE_JIT_OPERATION(operationAOTReflectSet, size_t, (Instance* instance, EncodedJSValue encodedTarget, EncodedJSValue encodedProperty, EncodedJSValue encodedValue, EncodedJSValue encodedReceiver))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTReflectSet);
+    CellLocker locker { cellToLock(JSValue::decode(encodedTarget)) };
     JSValue value = JSValue::decode(encodedTarget);
     JSValue property = JSValue::decode(encodedProperty);
     JSValue receiver = JSValue::decode(encodedReceiver);
@@ -740,8 +747,8 @@ JSC_DEFINE_JIT_OPERATION(operationAOTReflectSet, size_t, (Instance* instance, En
     bool isOrdinaryStore = convertsWithoutOtherCode && isOrdinaryReflectSet(globalObject, target, receiver, name);
     OPERATION_RETURN_IF_EXCEPTION(scope, resultOf(ReflectSetResult::Refused));
     if (isOrdinaryStore) {
-        if (receiver != value) {
-            cacheForwardingHandler(instance, asObject(uncheckedDowncast<ProxyObject>(receiver.asCell())->handler()));
+        if (JSObject* handler = receiver != value ? uncheckedDowncast<ProxyObject>(receiver.asCell())->handler().getObject() : nullptr) {
+            cacheForwardingHandler(instance, handler);
             OPERATION_RETURN_IF_EXCEPTION(scope, resultOf(ReflectSetResult::Refused));
         }
         OPERATION_RETURN(scope, resultOf(ReflectSetResult::IsOrdinaryStore));
@@ -773,6 +780,7 @@ struct FixedProperty {
 
 static std::optional<FixedProperty> findFixedProperty(VM& vm, JSObject* target, JSCell* key)
 {
+    SharedCellLocker locker { cellToLock(target) };
     if (!key->isString())
         return std::nullopt;
     JSObject* holder = target;
@@ -1289,6 +1297,7 @@ static JSValue getFromCellAndCache(Instance* instance, JSValue base, const Ident
 JSC_DEFINE_JIT_OPERATION(operationAOTGetByValAndCache, EncodedJSValue, (Instance* instance, EncodedJSValue encodedBase, EncodedJSValue encodedProperty))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTGetByValAndCache);
+    SharedCellLocker locker { cellToLock(JSValue::decode(encodedBase)) };
     JSValue base = JSValue::decode(encodedBase);
     JSValue property = JSValue::decode(encodedProperty);
     if (auto name = base.isCell() ? nameOfShortArray(instance, property) : std::nullopt) [[unlikely]]
@@ -1433,6 +1442,7 @@ static bool hasStarsThatWait(JSObject* object)
 
 static bool hasAndCache(Instance* instance, JSObject* object, const CachedName& name, bool isIn)
 {
+    SharedCellLocker locker { cellToLock(object) };
     VM& vm = *instance->vm;
     JSGlobalObject* globalObject = instance->globalObject;
     auto scope = DECLARE_THROW_SCOPE(vm);

@@ -113,6 +113,7 @@ private:
     HashMap<uint32_t, Vector<uint32_t>> m_recordsByName;
 };
 
+// Each thread has one, for its allocation sites and its caches. The structures are made and kept by that of the home.
 class StructureTable {
     WTF_MAKE_NONCOPYABLE(StructureTable);
 public:
@@ -187,6 +188,9 @@ private:
     CompiledStructure* create(VM&, const LayoutData&, Variant&);
     CompiledStructure* find(const Variant&) const;
     CompiledStructure* findOrCreate(VM&, Variant&);
+    CompiledStructure* findOrCreateInHome(VM&, Variant&);
+    CompiledStructure* findWithoutChanges(const Variant&) const;
+    StructureTable& home() const;
     CompiledStructure* withSpareWord(VM&, const CompiledStructure&);
     static Variant variantOf(const CompiledStructure&);
     static Variant variantWithKeyOrderOf(const CompiledStructure&);
@@ -255,6 +259,7 @@ private:
     BitVector m_recordsThatLiveWhilePrototypesLive;
     Vector<AllocationSiteRecord*> m_listOfRecordsThatLiveWhilePrototypesLive;
     Vector<AllocationSiteRecord*> m_recordsGivenStructuresSinceCollection;
+    SharedStateLock m_lock;
 };
 
 struct ObjectModel {
@@ -269,6 +274,7 @@ struct ObjectModel {
 
     const std::unique_ptr<RuntimeLayoutTable> storageOfLayouts;
     const std::unique_ptr<StructureTable> storageOfStructures;
+    const std::unique_ptr<KeyOrderTable> storageOfKeyOrders;
     const std::unique_ptr<SharedTables> storageOfSharedTables;
 
     RuntimeLayoutTable& layouts;
@@ -277,6 +283,7 @@ struct ObjectModel {
     ClosureTable& closures;
     ClassTable& classes;
     std::unique_ptr<ObjectModelCaches> caches;
+    const std::unique_ptr<ClassTable::Caches> classCachesOfView;
 };
 
 inline const FieldData* Object::fieldNamed(State& state, PropertyName name) const

@@ -155,6 +155,7 @@ bool Object::store(VM& vm, const FieldData& field, JSValue value)
     if (!slot)
         return false;
     SlotRepresentation representation = field.slot.representation();
+    publicationFence();
     if (!tryWriteSlot(instance(), representation, slot, value))
         return false;
     if (value.isUndefinedOrNull())
@@ -184,11 +185,13 @@ void Object::ensureExtensionGranules(VM& vm, uint64_t granuleBits, bool collecto
     Extension* current = extension();
     uint64_t held = current ? current->granuleBits() : 0;
     uint64_t missing = granuleBits & ~held;
-    if (!missing || (current && current->tryAppend(missing)))
+    // Other threads read an extension without the lock.
+    bool changesInPlace = current && !mayBeShared();
+    if (!missing || (changesInPlace && current->tryAppend(missing)))
         return;
     if (!current)
         missing |= layout().granulesOfFirstExtension();
-    if (current && !collectorMayVisit && current->tryInsert(missing))
+    if (changesInPlace && !collectorMayVisit && current->tryInsert(missing))
         return;
     Extension* replacement = Extension::create(vm, held | missing);
     const uint64_t* from = current ? current->granules() : nullptr;
@@ -197,6 +200,7 @@ void Object::ensureExtensionGranules(VM& vm, uint64_t granuleBits, bool collecto
         if (held & remaining & -remaining)
             *to = *from++;
     }
+    publicationFence();
     setExtension(vm, replacement);
 }
 
@@ -429,7 +433,7 @@ bool tryCreateField(VM& vm, State& state, Object& object, const FieldData& field
 {
     ASSERT(!object.isInSlot(field) && !livesInExtraProperties(vm, object, field));
     std::optional<AcceptedValue> accepted = state.objects->layouts.accept(field, value);
-    if (!accepted || !object.store(vm, field, *accepted))
+    if (!accepted || object.isRestricted() || !object.store(vm, field, *accepted))
         return false;
     object.didCreateField(state, field, false);
     if (field.isFilledAtBirth)
@@ -480,6 +484,7 @@ CompiledStructure* EnvironmentShapes::structureFor(VM& vm, Instance& instance, u
         structuresByPage.append(nullptr);
     if (!structuresByPage[page]) {
         CompiledStructure* created = Environment::createStructure(vm, instance, *this, page);
+        publicationFence();
         structuresByPage[page] = created;
         instance.state->immortalCells->add(created);
     }
