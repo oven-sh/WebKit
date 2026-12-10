@@ -299,8 +299,13 @@ inline const MethodTable* JSCell::methodTable() const
 
 ALWAYS_INLINE JSValue JSCell::fastGetOwnProperty(VM& vm, Structure& structure, PropertyName name)
 {
+    SharedCellLocker threadLocker { objectToLock(this) };
+    // The flags of a dictionary change in place.
+    if (threadsEnabled() && (this->structure() != &structure || !canUseFastGetOwnProperty(structure))) [[unlikely]]
+        return JSValue();
     ASSERT(canUseFastGetOwnProperty(structure));
-    PropertyOffset offset = structure.get(vm, name);
+    unsigned attributes;
+    PropertyOffset offset = structure.getForLockedObject(vm, name, attributes);
     if (offset != invalidOffset)
         return asObject(this)->locationForOffset(offset)->get();
     return JSValue();
