@@ -233,6 +233,15 @@ void StreamingCompiler::finalize(JSGlobalObject* globalObject)
     }
 }
 
+// What reads the stream goes on on the thread that settles the read.
+static void giveUpStreamingTicket(VM& owner, DeferredWorkTimer::Ticket& ticket)
+{
+    if (&vmOfCurrentThread(owner) == &owner) [[likely]]
+        owner.deferredWorkTimer->cancelPendingWork(ticket);
+    else
+        owner.deferredWorkTimer->scheduleWorkSoonIfActive(ticket, [](DeferredWorkTimer::Ticket&) { });
+}
+
 void StreamingCompiler::fail(JSGlobalObject*, JSValue error)
 {
     {
@@ -250,8 +259,8 @@ void StreamingCompiler::fail(JSGlobalObject*, JSValue error)
     // make sure it is reachable from the stack before we remove it from the
     // pending work list.
     WTF::compilerFence();
-    m_vm.deferredWorkTimer->cancelPendingWork(*ticket);
-    promise->reject(m_vm, error);
+    giveUpStreamingTicket(m_vm, *ticket);
+    promise->reject(vmOfCurrentThread(m_vm), error);
 }
 
 void StreamingCompiler::cancel()
@@ -266,7 +275,7 @@ void StreamingCompiler::cancel()
     auto ticket = takeTicketIfActive();
     if (!ticket)
         return;
-    m_vm.deferredWorkTimer->cancelPendingWork(*ticket);
+    giveUpStreamingTicket(m_vm, *ticket);
 }
 
 RefPtr<DeferredWorkTimer::Ticket> StreamingCompiler::takeTicketIfActive()

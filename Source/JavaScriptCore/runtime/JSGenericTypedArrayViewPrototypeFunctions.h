@@ -63,6 +63,7 @@
 #include "TypedArrayAdaptors.h"
 #include "TypedArrayController.h"
 #include "VMEntryScopeInlines.h"
+#include "VMGroup.h"
 #include <wtf/Atomics.h>
 #include <wtf/StdLibExtras.h>
 
@@ -1701,13 +1702,23 @@ inline EncodedJSValue genericTypedArrayViewProtoFuncToReversed(VM& vm, JSGlobalO
 }
 
 template<typename ViewClass>
+static NEVER_INLINE auto sortWithoutHoldingUpCollection(ViewClass* view)
+{
+    typename ViewClass::SortResult result;
+    BlockingScope::run(WhileBlocked::Collect, [&] {
+        result = view->sort();
+    });
+    return result;
+}
+
+template<typename ViewClass>
 static inline EncodedJSValue genericTypedArrayViewProtoFuncSortImpl(VM& vm, JSGlobalObject* globalObject, ViewClass* thisObject, JSValue comparatorValue)
 {
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     // https://tc39.es/ecma262/#sec-%typedarray%.prototype.sort
     if (comparatorValue.isUndefined()) {
-        auto sortResult = thisObject->sort();
+        auto sortResult = threadsEnabled() ? sortWithoutHoldingUpCollection(thisObject) : thisObject->sort();
         if (sortResult != ViewClass::SortResult::Success) [[unlikely]] {
             if (sortResult == ViewClass::SortResult::Failed)
                 return throwVMTypeError(globalObject, scope, typedArrayBufferHasBeenDetachedErrorMessage);
