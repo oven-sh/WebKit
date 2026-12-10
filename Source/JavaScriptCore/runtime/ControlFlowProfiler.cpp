@@ -27,6 +27,7 @@
 #include "config.h"
 #include "ControlFlowProfiler.h"
 
+#include "ThreadLocks.h"
 #include "VM.h"
 #include <wtf/TZoneMallocInlines.h>
 
@@ -46,6 +47,7 @@ ControlFlowProfiler::~ControlFlowProfiler()
 
 BasicBlockLocation* ControlFlowProfiler::getBasicBlockLocation(SourceID sourceID, int startOffset, int endOffset)
 {
+    EngineLocker locker { EngineLock::Code };
     auto addResult = m_sourceIDBuckets.add(sourceID, BlockLocationCache());
     BlockLocationCache& blockLocationCache = addResult.iterator->value;
     BasicBlockKey key(startOffset, endOffset);
@@ -57,6 +59,7 @@ BasicBlockLocation* ControlFlowProfiler::getBasicBlockLocation(SourceID sourceID
 
 void ControlFlowProfiler::dumpData() const
 {
+    EngineLocker locker { EngineLock::Code };
     auto iter = m_sourceIDBuckets.begin();
     auto end = m_sourceIDBuckets.end();
     for (; iter != end; ++iter) {
@@ -68,6 +71,7 @@ void ControlFlowProfiler::dumpData() const
 
 Vector<BasicBlockRange> ControlFlowProfiler::getBasicBlocksForSourceIDWithoutFunctionRange(SourceID sourceID, VM& vm, Gaps gaps) const
 {
+    EngineLocker locker { EngineLock::Code };
     Vector<BasicBlockRange> result(0);
     auto bucketFindResult = m_sourceIDBuckets.find(sourceID);
     if (bucketFindResult == m_sourceIDBuckets.end())

@@ -70,7 +70,7 @@ public:
     public:
         virtual ~Client() = default;
 
-        // All of a native thread's life happens inside this call. It has no VM yet.
+        // All of a native thread's life happens inside this call. It has no VM yet. If the body is not called, join() throws.
         virtual void runNativeThread(const ScopedLambda<void()>& body) { body(); }
         virtual void didCreateVM(VM&, JSGlobalObject*) { }
         virtual void willDestroyVM(VM&) { }
@@ -79,6 +79,7 @@ public:
         virtual void willStartThread(VM&, JSGlobalObject*) { }
         // Calls the thread's function, and returns when nothing keeps the thread alive or it has been terminated.
         JS_EXPORT_PRIVATE virtual void runThread(VM&, JSGlobalObject*, const ScopedLambda<void()>& callFunction);
+        // Gets the root VM, without its lock, for a thread whose body was not called.
         virtual void didFinishThread(VM&) { }
         // On any thread, for the VM of another. runThread() has to notice even if it is waiting for events.
         JS_EXPORT_PRIVATE virtual void didRequestTermination(VM&);
@@ -103,7 +104,7 @@ public:
     // The root VM's destructor does it too.
     JS_EXPORT_PRIVATE void shutDownThreads();
 
-    void didFinishFullCollection();
+    void didLeaveGarbage();
     void destroyThreads();
     void waitForDestroyedThreads();
 
@@ -119,6 +120,9 @@ private:
     struct Runner;
     void run(Runner&);
     void runJob(Runner&, VM&, JSThread*);
+    void didFailToRun(Runner&);
+    void retire(Runner&);
+    void didFinishJob(VM&);
     bool hasRunnerWithJob() const;
 
     VMGroup& m_group;

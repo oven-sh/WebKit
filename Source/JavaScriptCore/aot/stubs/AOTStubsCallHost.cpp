@@ -135,6 +135,8 @@ static void fetchFunctionLeftUnfetched(StubAssembler& jit, GPRReg scratch, unsig
 
 static void pushManyWithinCapacity(StubAssembler& jit, const CallRegisters& registers, std::variant<unsigned, GPRReg> count)
 {
+    if (jit.options().sharesArrays)
+        return;
     static_assert(numberOfArgumentGPRs >= 2);
     constexpr int32_t offsetOfStackWordsAtEntry = static_cast<int32_t>(offsetOfStackWordsFromFrame) - static_cast<int32_t>(prologueStackPointerDelta());
     const GPRReg* countInRegister = std::get_if<GPRReg>(&count);

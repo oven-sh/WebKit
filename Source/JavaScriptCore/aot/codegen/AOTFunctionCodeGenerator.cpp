@@ -319,6 +319,8 @@ CompiledCode FunctionCodeGenerator::emitCode()
     enterStepOfCodeGeneration("encode"_s);
     readTagsFromInstance(m_jit);
     CCallHelpers::Jump fromFusedCallEntry = emitEntryPreambles(m_jit, m_inputs, m_code.unit(), m_records);
+    if (build.options().usesThreads())
+        emitSafepointAtEntry(m_jit, m_procedure, m_records, m_stackChecks);
     CCallHelpers::Label bodyStart = m_jit.label();
     m_relocations.reserveRoomFor(allocation.numberOfOperationsAllocated());
     Machine::generate(m_procedure, m_jit, m_relocations);
@@ -342,6 +344,8 @@ CompiledCode FunctionCodeGenerator::emitCode()
     m_statistics.count(StatisticID::SwitchBitTestsEmitted, m_procedure.switchBitTestCount());
     m_statistics.count(StatisticID::NullChecksFoldedIntoAccesses, m_procedure.numberOfTrapsTakenOver());
 
+    if (m_stackChecks.testAtEntryFails.isSet())
+        emitSlowPathOfSafepointAtEntry(m_jit, m_procedure, m_stackChecks);
     if (!m_stackChecks.pending.isEmpty())
         emitStackOverflowPaths(m_jit, m_records, m_stackChecks);
     m_records.stubCalls.routeTransfersThroughEnd();

@@ -88,7 +88,9 @@ class CellLocker : public ThreadLocker {
 public:
     ALWAYS_INLINE explicit CellLocker(const JSCell* cell)
     {
-        if (threadsEnabled() && cell) [[unlikely]] {
+        if (threadsEnabled()) [[unlikely]] {
+            if (!cell)
+                return;
             m_word = &ThreadLocks::wordOf(cell);
             ThreadLocks::lock(*m_word, ThreadLocks::Kind::Cell);
         }
@@ -102,7 +104,9 @@ class SharedCellLocker : public ThreadLocker {
 public:
     ALWAYS_INLINE explicit SharedCellLocker(const JSCell* cell)
     {
-        if (threadsEnabled() && cell) [[unlikely]] {
+        if (threadsEnabled()) [[unlikely]] {
+            if (!cell)
+                return;
             m_word = &ThreadLocks::wordOf(cell);
             ThreadLocks::lockShared(*m_word, cell);
         }
@@ -144,10 +148,11 @@ public:
 
 // The locks of the current thread's VMGroup.
 enum class EngineLock : uint8_t {
+    Modules, // The registries of modules and the statuses of their records.
     Code, // Parsing, generating and linking bytecode, and initializing a LazyProperty.
     Watchpoints, // Changing the state of a set. Whoever adds a watchpoint holds it from the test of the state on.
 };
-static constexpr unsigned numberOfEngineLocks = 2;
+static constexpr unsigned numberOfEngineLocks = 3;
 
 class EngineLocker : public ThreadLocker {
 public:

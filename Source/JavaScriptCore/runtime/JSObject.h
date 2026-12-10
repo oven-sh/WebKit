@@ -234,6 +234,9 @@ public:
     bool elementsMayMove() const { return TypeInfo::perCellBit(inlineTypeFlags()); }
     JS_EXPORT_PRIVATE void willMoveElements();
 
+    // Whether shift() and unshift() may move the butterfly's header, and the named properties with it. Can change the structure.
+    bool tryPrepareToMoveHeader(VM& vm) { return !threadsEnabled() || tryPrepareToMoveHeaderWithThreads(vm); }
+
     // Stores below the length, if that changes nothing but the one slot. Threads that do this do not exclude each other.
     JS_EXPORT_PRIVATE bool tryOverwriteElement(VM&, unsigned index, JSValue);
     
@@ -414,7 +417,8 @@ public:
     // This get function only looks at the property map.
     JSValue getDirect(VM& vm, PropertyName propertyName) const
     {
-        SharedCellLocker threadLocker { this };
+        if (threadsEnabled()) [[unlikely]]
+            return getDirectWithThreads(vm, propertyName, nullptr);
         Structure* structure = this->structure();
 #if ENABLE(AOT)
         if (structure->isCompiledStructure()) [[unlikely]]
@@ -427,7 +431,8 @@ public:
     
     JSValue getDirect(VM& vm, PropertyName propertyName, unsigned& attributes) const
     {
-        SharedCellLocker threadLocker { this };
+        if (threadsEnabled()) [[unlikely]]
+            return getDirectWithThreads(vm, propertyName, &attributes);
         Structure* structure = this->structure();
 #if ENABLE(AOT)
         if (structure->isCompiledStructure()) [[unlikely]]
@@ -818,13 +823,22 @@ protected:
     bool tryMoveElementsStartForward(VM&, unsigned count);
     bool tryMoveElementsStartBackward(VM&, unsigned count);
 
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL JSValue getDirectWithThreads(VM&, PropertyName, unsigned* attributesOrNull) const;
+    JS_EXPORT_PRIVATE JSC_THREADS_CALL bool getOwnNonIndexPropertySlotWithThreads(VM&, PropertyName, PropertySlot&);
+    template<bool debugLLIntGetById>
+    bool getOwnNonIndexPropertySlotImpl(VM&, Structure*, PropertyName, PropertySlot&, const PrototypeChainDebugData*);
+
     JS_EXPORT_PRIVATE JSC_THREADS_CALL unsigned getArrayLengthWithThreads() const;
     JS_EXPORT_PRIVATE JSC_THREADS_CALL JSValue tryGetIndexQuicklyWithThreads(unsigned, ArrayProfile*) const;
     JS_EXPORT_PRIVATE JSC_THREADS_CALL bool trySetIndexQuicklyWithThreads(VM&, unsigned, JSValue, ArrayProfile*);
+    JS_EXPORT_PRIVATE bool putDirectIndexWithThreads(JSGlobalObject*, unsigned, JSValue, unsigned attributes, PutDirectIndexMode);
+    bool tryPrepareToMoveHeaderWithThreads(VM&);
+    void getDenseIndicesWithThreads(JSGlobalObject*, PropertyNameArrayBuilder&, DontEnumPropertiesMode);
     // The empty value if there is no such element. Nothing if it takes the lock to tell.
     std::optional<JSValue> tryGetElementWithoutLock(unsigned) const;
     JSValue tryGetIndexQuicklyImpl(unsigned, ArrayProfile*) const; // Defined in JSObjectInlines.h
     bool trySetIndexQuicklyImpl(VM&, unsigned, JSValue, ArrayProfile*); // Defined in JSObjectInlines.h
+    bool putDirectIndexImpl(JSGlobalObject*, unsigned, JSValue, unsigned attributes, PutDirectIndexMode); // Defined in JSObjectInlines.h
     bool tryReallocateWithElementsStartOffset(VM&, unsigned vectorLength, unsigned numberOfFreeSlots);
 
     static Butterfly* createArrayStorageButterfly(VM&, JSObject* intendedOwner, Structure*, unsigned length, unsigned vectorLength, Butterfly* oldButterfly = nullptr);
@@ -1236,9 +1250,14 @@ inline JSValue JSObject::getDirectConcurrently(Locker<JSCellLock>&, Structure* e
 template<bool debugLLIntGetById>
 ALWAYS_INLINE bool JSObject::getOwnNonIndexPropertySlot(VM& vm, Structure* structure, PropertyName propertyName, PropertySlot& slot, const PrototypeChainDebugData* debugData)
 {
-    SharedCellLocker threadLocker { this };
     if (threadsEnabled()) [[unlikely]]
-        structure = this->structure();
+        return getOwnNonIndexPropertySlotWithThreads(vm, propertyName, slot);
+    return getOwnNonIndexPropertySlotImpl<debugLLIntGetById>(vm, structure, propertyName, slot, debugData);
+}
+
+template<bool debugLLIntGetById>
+ALWAYS_INLINE bool JSObject::getOwnNonIndexPropertySlotImpl(VM& vm, Structure* structure, PropertyName propertyName, PropertySlot& slot, const PrototypeChainDebugData* debugData)
+{
     unsigned attributes;
     PropertyOffset offset = structure->getForLockedObject(vm, propertyName, attributes);
     if (!isValidOffset(offset)) {

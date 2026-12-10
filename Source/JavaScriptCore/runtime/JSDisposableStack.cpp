@@ -26,6 +26,7 @@
 #include "config.h"
 #include "JSDisposableStack.h"
 
+#include "JSAsyncDisposableStack.h"
 #include "JSCInlines.h"
 #include "JSInternalFieldObjectImplInlines.h"
 
@@ -63,5 +64,37 @@ bool JSDisposableStack::disposed()
 }
 
 DEFINE_VISIT_CHILDREN(JSDisposableStack);
+
+static EncodedJSValue withLockedDisposableStack(JSValue stack, NOESCAPE const auto& functor)
+{
+    CellLocker threadLocker { stack.asCell() };
+    if (auto* asyncStack = dynamicDowncast<JSAsyncDisposableStack>(stack))
+        return functor(*asyncStack);
+    return functor(*downcast<JSDisposableStack>(stack.asCell()));
+}
+
+JSC_DEFINE_HOST_FUNCTION(disposableStackPrivateFuncAppend, (JSGlobalObject* globalObject, CallFrame* callFrame))
+{
+    return withLockedDisposableStack(callFrame->uncheckedArgument(0), [&]<typename Stack>(Stack& stack) {
+        auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
+        JSArray* resources = asArray(stack.internalField(Stack::Field::Capability).get());
+        CellLocker resourcesLocker { resources };
+        if (stack.disposed())
+            return throwVMError(globalObject, scope, createReferenceError(globalObject, "The stack was disposed while a resource was being added to it"_s));
+        scope.release();
+        resources->putDirectIndex(globalObject, resources->length(), callFrame->uncheckedArgument(1));
+        return encodedJSUndefined();
+    });
+}
+
+// Marks the stack as disposed. Its resources go to the one caller that gets true.
+JSC_DEFINE_HOST_FUNCTION(disposableStackPrivateFuncTryClaim, (JSGlobalObject*, CallFrame* callFrame))
+{
+    return withLockedDisposableStack(callFrame->uncheckedArgument(0), []<typename Stack>(Stack& stack) {
+        bool wasPending = !stack.disposed();
+        stack.internalField(Stack::Field::State).setWithoutWriteBarrier(jsNumber(static_cast<int32_t>(Stack::State::Disposed)));
+        return JSValue::encode(jsBoolean(wasPending));
+    });
+}
 
 } // namespace JSC

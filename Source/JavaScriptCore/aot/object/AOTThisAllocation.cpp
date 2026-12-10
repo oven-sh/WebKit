@@ -242,7 +242,7 @@ JSObject* ClassTable::createThis(JSGlobalObject* globalObject, JSObject* constru
     JSObject* object = layout && layout->shape
         ? static_cast<JSObject*>(createClassInstance(vm, *layout, prototype))
         : createOrdinaryInstance(globalObject, layout ? layout->numberOfFields : 0, prototype);
-    if (JSCell*& constructedOnce = m_calleesConstructedOnce[indexOfCalleeWithThisBeside(newTarget)]; !constructedOnce && !layout && function && constructor == newTarget && mayGainLayoutAbove(vm, prototype)) {
+    if (JSCell*& constructedOnce = caches().calleesConstructedOnce[indexOfCalleeWithThisBeside(newTarget)]; !constructedOnce && !layout && function && constructor == newTarget && mayGainLayoutAbove(vm, prototype)) {
         constructedOnce = newTarget;
         return object;
     }
@@ -266,7 +266,7 @@ JSObject* ClassTable::createThis(JSGlobalObject* globalObject, JSObject* constru
 
 JSObject* ClassTable::tryCreateInstanceBelowObject(VM& vm, JSObject* objectConstructor, JSObject* newTarget)
 {
-    InstanceBelowObject& remembered = m_instancesBelowObject[indexOfInstanceBelowObject(newTarget)];
+    InstanceBelowObject& remembered = caches().instancesBelowObject[indexOfInstanceBelowObject(newTarget)];
     if (remembered.newTarget == newTarget) {
         JSObject* prototype = tryReadPrototypePropertyAtRememberedPlace(newTarget);
         if (prototype && remembered.structure->storedPrototype() == prototype) {
@@ -275,7 +275,7 @@ JSObject* ClassTable::tryCreateInstanceBelowObject(VM& vm, JSObject* objectConst
             size_t numberOfWords = instanceLayout.size / sizeof(uint64_t);
             LocalAllocator* allocator = vm.cellSpace().allocatorFor(instanceLayout.size, AllocatorForMode::AllocatorIfExists).localAllocator();
             if (remembered.newTarget == newTarget && allocator && numberOfWords <= HeirTemplate::maxWords && instanceLayout.size == numberOfWords * sizeof(uint64_t) && isDefinedByClass(instanceLayout)) {
-                HeirTemplate& made = m_heirTemplates[subclassTemplateIndex(newTarget)];
+                HeirTemplate& made = caches().heirTemplates[subclassTemplateIndex(newTarget)];
                 made = { newTarget, objectConstructor, std::bit_cast<const uint8_t*>(allocator), 0, 0, 0, static_cast<uint32_t>(numberOfWords), { } };
                 std::ranges::copy(std::span { reinterpret_cast<const uint64_t*>(instance), numberOfWords }, made.words.begin());
                 made.words[0] = cellHeaderFor(remembered.structure);
@@ -311,7 +311,7 @@ void ClassTable::rememberThisBesideCallee(VM& vm, JSObject* callee, Structure* s
     if (!isValidOffset(offset) || (attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue))
         return;
     rememberPlaceOfPrototypeProperty(structure, offset);
-    m_thisBesideCallees[indexOfCalleeWithThisBeside(callee)] = { callee, structureOfThis };
+    caches().thisBesideCallees[indexOfCalleeWithThisBeside(callee)] = { callee, structureOfThis };
 }
 
 JSFinalObject* ClassTable::createOrdinaryInstance(JSGlobalObject* realm, unsigned numberOfProperties, JSObject* prototype)
@@ -336,7 +336,7 @@ void ClassTable::rememberPlaceOfPrototypeProperty(VM& vm, Closure* function, JSO
     if (!isValidOffset(offset)) {
         const LayoutData* classLayout = classConstructedBy(functionOfOwnClosure(*function));
         if (classLayout && isDefinedByClass(*classLayout)) {
-            auto set = std::span { m_prototypesOfClassObjects }.subspan(indexOfClassObject(function)).first<2>();
+            auto set = std::span { caches().prototypesOfClassObjects }.subspan(indexOfClassObject(function)).first<2>();
             if (set[0].classObject != function)
                 set[1] = std::exchange(set[0], { function, prototype });
         }
@@ -350,7 +350,7 @@ void ClassTable::rememberPlaceOfPrototypeProperty(VM& vm, Closure* function, JSO
 void ClassTable::rememberPlaceOfPrototypeProperty(Structure* structure, PropertyOffset offset)
 {
     uint32_t structureID = structure->id().bits();
-    auto set = std::span { m_placesOfPrototypeProperties }.subspan(indexOfPlace(structureID)).first<2>();
+    auto set = std::span { caches().placesOfPrototypeProperties }.subspan(indexOfPlace(structureID)).first<2>();
     if (set[0].structureID != structureID)
         set[1] = std::exchange(set[0], { structureID, offset });
 }
@@ -375,8 +375,8 @@ JSObject* ClassTable::prototypeOfClassObject(VM& vm, Closure* classObject)
 
 const LayoutData* ClassTable::classWithPrototype(JSObject* prototype) const
 {
-    if (prototype == m_lastEvaluation.prototype)
-        return m_lastEvaluation.classLayout;
+    if (prototype == caches().lastEvaluation.prototype)
+        return caches().lastEvaluation.classLayout;
     if (auto* lazyPrototype = dynamicDowncast<ClassPrototype>(prototype))
         return classOf(*lazyPrototype);
     ClassSide side;
@@ -455,12 +455,12 @@ static void defineFieldOnInstance(VM& vm, State& state, const Object& allocated,
         instance.putDirect(vm, name, value, allocated.attributesOf(field));
 }
 
-void ClassTable::forgetInstancesBelowPrototypes()
+void ClassTable::Caches::forgetInstancesBelowPrototypes()
 {
-    m_state.instance.classes.instancesBelowPrototypes = { };
-    m_instancesBelowPrototypes.clear();
-    m_numberOfInstancesBelowPrototypes = 0;
-    m_wordsOfInstancesWithoutFields.clear();
+    instance.classes.instancesBelowPrototypes = { };
+    instancesBelowPrototypes.clear();
+    numberOfInstancesBelowPrototypes = 0;
+    wordsOfInstancesWithoutFields.clear();
 }
 
 void ClassTable::rememberInstanceBelow(VM& vm, uint32_t allocationOfSite, JSObject* prototype, const Object& instance, size_t size)
@@ -470,15 +470,15 @@ void ClassTable::rememberInstanceBelow(VM& vm, uint32_t allocationOfSite, JSObje
         return;
 
     auto placeOf = [&](const JSCell* wanted, uint64_t site) -> InstanceBelowPrototype& {
-        uint64_t mask = (m_instancesBelowPrototypes.size() - 1) << shiftOfInstanceBelowPrototype;
+        uint64_t mask = (caches().instancesBelowPrototypes.size() - 1) << shiftOfInstanceBelowPrototype;
         for (uint64_t offset = firstOffsetOfInstanceBelowPrototype(std::bit_cast<uintptr_t>(wanted), static_cast<uint32_t>(site));; offset += sizeof(InstanceBelowPrototype)) {
-            InstanceBelowPrototype& entry = m_instancesBelowPrototypes[(offset & mask) >> shiftOfInstanceBelowPrototype];
+            InstanceBelowPrototype& entry = caches().instancesBelowPrototypes[(offset & mask) >> shiftOfInstanceBelowPrototype];
             if (!entry.prototype || (entry.prototype == wanted && entry.allocationOfSite == site))
                 return entry;
         }
     };
-    if (2 * (m_numberOfInstancesBelowPrototypes + 1) > m_instancesBelowPrototypes.size()) {
-        Vector<InstanceBelowPrototype> former = std::exchange(m_instancesBelowPrototypes, Vector<InstanceBelowPrototype>(FillWith { }, std::max<size_t>(8, 2 * m_instancesBelowPrototypes.size()), InstanceBelowPrototype { }));
+    if (2 * (caches().numberOfInstancesBelowPrototypes + 1) > caches().instancesBelowPrototypes.size()) {
+        Vector<InstanceBelowPrototype> former = std::exchange(caches().instancesBelowPrototypes, Vector<InstanceBelowPrototype>(FillWith { }, std::max<size_t>(8, 2 * caches().instancesBelowPrototypes.size()), InstanceBelowPrototype { }));
         for (const InstanceBelowPrototype& entry : former) {
             if (entry.prototype)
                 placeOf(entry.prototype, entry.allocationOfSite) = entry;
@@ -488,12 +488,12 @@ void ClassTable::rememberInstanceBelow(VM& vm, uint32_t allocationOfSite, JSObje
         Vector<uint64_t> words(FillWith { }, allocator->cellSize() / sizeof(uint64_t), static_cast<uint64_t>(0));
         memcpySpan(asMutableByteSpan(words.mutableSpan()), std::span { reinterpret_cast<const uint8_t*>(&instance), size });
         words[0] = cellHeaderFor(instance.structure());
-        m_wordsOfInstancesWithoutFields.append(WTF::move(words));
-        entry = { prototype, allocationOfSite, allocator, m_wordsOfInstancesWithoutFields.last().span().data() };
-        ++m_numberOfInstancesBelowPrototypes;
+        caches().wordsOfInstancesWithoutFields.append(WTF::move(words));
+        entry = { prototype, allocationOfSite, allocator, caches().wordsOfInstancesWithoutFields.last().span().data() };
+        ++caches().numberOfInstancesBelowPrototypes;
         countEvent(vm, RuntimeCounterID::InstanceTemplatesCached);
     }
-    m_state.instance.classes.instancesBelowPrototypes = { m_instancesBelowPrototypes.span().data(), (m_instancesBelowPrototypes.size() - 1) << shiftOfInstanceBelowPrototype };
+    caches().instance.classes.instancesBelowPrototypes = { caches().instancesBelowPrototypes.span().data(), (caches().instancesBelowPrototypes.size() - 1) << shiftOfInstanceBelowPrototype };
 }
 
 const LayoutData* ClassTable::constructorFunctionBelow(VM& vm, const LayoutData& above, JSObject* prototype) const

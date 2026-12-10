@@ -948,6 +948,8 @@ public:
         return offsetOfTraps() + VMTraps::offsetOfTrapsBits();
     }
 
+    static constexpr ptrdiff_t offsetOfStackPointerAtVMEntry() { return OBJECT_OFFSETOF(VM, m_stackPointerAtVMEntry); }
+
     static constexpr ptrdiff_t offsetOfSoftStackLimit()
     {
         return offsetOfTraps() + VMTraps::offsetOfSoftStackLimit();
@@ -1224,9 +1226,9 @@ public:
     TypeProfiler* typeProfiler() LIFETIME_BOUND { return m_typeProfiler.get(); }
     JS_EXPORT_PRIVATE void dumpTypeProfilerData();
 
-    FunctionHasExecutedCache* functionHasExecutedCache() LIFETIME_BOUND { return &m_functionHasExecutedCache; }
+    FunctionHasExecutedCache* functionHasExecutedCache() LIFETIME_BOUND { return &m_rootVM->m_functionHasExecutedCache; }
 
-    ControlFlowProfiler* controlFlowProfiler() LIFETIME_BOUND { return m_controlFlowProfiler.get(); }
+    ControlFlowProfiler* controlFlowProfiler() LIFETIME_BOUND { return m_rootVM->m_controlFlowProfiler.get(); }
     bool enableControlFlowProfiler();
     bool disableControlFlowProfiler();
 
@@ -1424,7 +1426,7 @@ public:
 
     void notifyDebuggerHookInjected() { m_isDebuggerHookInjected = true; }
     bool isDebuggerHookInjected() const { return m_isDebuggerHookInjected; }
-    int64_t incrementModuleAsyncEvaluationCount() { return m_moduleAsyncEvaluationCount++; }
+    int64_t incrementModuleAsyncEvaluationCount() { return m_rootVM->m_moduleAsyncEvaluationCount++; }
 
 #if ENABLE(WEBASSEMBLY_DEBUGGER)
     Wasm::DebugState* debugStateIfExists() { return m_debugState.get(); }

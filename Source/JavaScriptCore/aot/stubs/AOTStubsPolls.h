@@ -20,6 +20,8 @@ enum class PollBeforeEnteringForm : uint8_t { Plain, FunctionObject };
 constexpr StubKey pollBeforeEntering(PollBeforeEnteringForm form) { return StubKey(StubFamily::PollBeforeEntering).withForm(static_cast<uint8_t>(form)); }
 
 constexpr int32_t pollAtPrologueMustThrow = 1;
+// Added to the stack pointer that operationAOTPollBeforeEntering is given.
+constexpr int32_t pollBeforeEnteringIsSafepoint = 1;
 
 } } // namespace JSC::AOT
 

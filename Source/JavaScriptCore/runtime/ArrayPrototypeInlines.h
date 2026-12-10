@@ -36,6 +36,7 @@
 #include "JSStringJoiner.h"
 #include "JSStringInlines.h"
 #include "ObjectPrototype.h"
+#include "ThreadRestriction.h"
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
@@ -46,6 +47,12 @@ enum class SpeciesConstructResult : uint8_t {
     Exception,
     CreatedObject
 };
+
+// For a value that has passed isJSArray(). Thread.restrict() can since have made it a derived array with sparse elements.
+ALWAYS_INLINE bool wasJSArray(JSValue value)
+{
+    return isJSArray(value) || (threadsEnabled() && value.inherits<JSArray>());
+}
 
 ALWAYS_INLINE bool arraySpeciesWatchpointIsValid(VM& vm, JSObject* thisObject)
 {
@@ -88,7 +95,7 @@ ALWAYS_INLINE bool arrayMissingIsConcatSpreadable(VM& vm, JSObject* thisObject)
     if (!thisObject->hasCustomProperties())
         return true;
 
-    return !thisObject->hasDirectProperty(globalObject, vm.propertyNames->isConcatSpreadableSymbol);
+    return !thisObject->hasDirectProperty(globalObject, vm.propertyNames->isConcatSpreadableSymbol) && !isRestrictedToThread(thisObject);
 }
 
 ALWAYS_INLINE std::pair<SpeciesConstructResult, JSObject*> speciesConstructArray(JSGlobalObject* globalObject, JSObject* thisObject, uint64_t length)

@@ -852,16 +852,14 @@ struct OtherClassBelowMixin {
 };
 
 class SharedAccessScope;
+struct SharingLedger;
 
 struct SharingOfWalk {
     // Where the input operation being walked meets other threads.
     AbstractHeapSet heaps;
     SharedAccessScope* scope { nullptr };
-    bool hasThreads { false };
-    bool hasBuiltUnsafeForm { false };
-    uint8_t numberOfEarlierWalks { 0 };
-    // Function and value of the input operations that an earlier walk of the unit built in a form that is not safe.
-    Vector<uint64_t> operationsLeftAsWritten;
+    // Null in a program without threads.
+    std::shared_ptr<SharingLedger> ledger;
 };
 
 class Walker {
@@ -2043,8 +2041,8 @@ public:
     // AOTWalkSharing.h
     bool accessesSharedState() const { return !!m_sharing.heaps; }
     bool accessesShared(AbstractHeap heap) const { return m_sharing.heaps.contains(heap); }
-    bool hasThreads() const { return m_sharing.hasThreads; }
-    SharingOfWalk& sharingOfWalk() { return m_sharing; }
+    bool hasThreads() const { return !!m_sharing.ledger; }
+    void setSharingLedger(std::shared_ptr<SharingLedger> ledger) { m_sharing.ledger = WTF::move(ledger); }
     bool verifiesCode() const { return m_inputs.options.verifiesCode; }
     void noteReadAnsweredByHoleReadAsNaN(ValueID read, Reference answer);
     void noteHoleForCaller(const CallOfCopy&, Reference answer);
@@ -2647,6 +2645,7 @@ private:
     friend class ArgumentsMadeWhereTheyLeave;
     friend class KnownThreading;
     friend class SharedAccessScope;
+    friend class SharedAccesses;
 
     static constexpr uint32_t noOpenEdge = UINT32_MAX;
 
@@ -3375,6 +3374,7 @@ private:
     bool checkWalkedOperation(const BodyValue&, const RecordCounts& before, bool isAnsweredByBuilder);
     void holdReadToRecordMadeForIt(size_t frameIndex, ValueID read);
     bool walkThroughChain(const BodyValue&);
+    bool walkThroughChainForOneThread(const BodyValue&);
     bool walkThroughChainAfterPreparing(const BodyValue&);
     using ChainOfOpcode = bool (Walker::*)(const BodyValue&);
     template<Opcode> static constexpr ChainOfOpcode chainOf();
@@ -3387,6 +3387,7 @@ private:
     void takeNarrowerNamesPast(std::span<const BlockID> blocksPassedBy);
     void enterJoin(BlockID inputBlock, InputBlock&, const BodyBlock&);
     void enterLoopHead(BlockID inputBlock);
+    void enterLoopHeadForOneThread(BlockID inputHead);
     void enterHandlerBlock(BlockID inputBlock);
 
     void takeEntryParameters();
@@ -5031,6 +5032,7 @@ private:
     size_t m_depthOfCopyThatMakesNewList { 0 };
     bool m_opensGuesses { true };
     SharingOfWalk m_sharing;
+    uint32_t m_numberOfSharingEntries { 0 };
     bool m_closedArmKeepsSites { false };
     bool m_closedArmIsBoundsExit { false };
     AssignedMemberChoice m_assignedMemberChoice { AssignedMemberChoice::WhenUnconditional };

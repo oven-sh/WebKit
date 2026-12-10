@@ -19,6 +19,7 @@
 #include "AOTStubsPropertyExtraProperties.h"
 #include "AOTStubsPropertyKeys.h"
 #include "AOTStubsPropertyProbes.h"
+#include "AOTStubsSharedArrays.h"
 #include "AOTStubsStrings.h"
 #include "AOTStubsValues.h"
 #include "Allocator.h"
@@ -1140,6 +1141,34 @@ static void storeDoubleElementAndReturn(StubAssembler& jit, const ElementRegiste
 }
 
 StubSignature signatureOfStoreElementOfCompiledObject(StubKey key) { return signatureOfPutByVal(key); }
+
+static ElementRegisters reuseElementRegisters(StubAssembler& jit)
+{
+    return { jit.clobberOperand(0), jit.clobberOperand(1), jit.reuseScratch(StubRegister::T11), jit.reuseScratch(StubRegister::T12), jit.reuseScratch(StubRegister::T13), FPRInfo::fpRegT0 };
+}
+
+void emitReturnElementOfViewOrString(StubAssembler& jit, JumpList& slowPath)
+{
+    const ElementRegisters registers = reuseElementRegisters(jit);
+    Jump isNoString = jit.branchIfNotString(registers.base);
+    Jump isString = jit.jump();
+
+    CCallHelpers::Label isAbsent = jit.label();
+    jit.move(TrustedImm64(JSValue::ValueUndefined), jit.result());
+    jit.returnToCaller();
+
+    isString.link(&jit);
+    loadStringCharacterAndReturn(jit, registers, slowPath, isAbsent);
+
+    isNoString.link(&jit);
+    JumpList isInsideView;
+    loadTypedArrayElementAndReturn(jit, registers, FPRInfo::fpRegT1, slowPath, isAbsent, slowPath, isInsideView);
+}
+
+void emitStoreElementOfViewAndReturn(StubAssembler& jit, GPRReg value, GPRReg scratch, JumpList& slowPath)
+{
+    storeTypedArrayElementAndReturn(jit, reuseElementRegisters(jit), value, scratch, slowPath, slowPath);
+}
 
 void generateStoreElementOfCompiledObject(StubAssembler& jit)
 {

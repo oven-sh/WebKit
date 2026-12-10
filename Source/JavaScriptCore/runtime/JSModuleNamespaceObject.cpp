@@ -77,7 +77,7 @@ JSModuleNamespaceObject::JSModuleNamespaceObject(VM& vm, Structure* structure, A
 
 #if USE(BUN_JSC_ADDITIONS)
     m_isDeferredOrLive = isDeferred;
-    if (vm.codeCache()->hasModuleRecordWithLiveExports()) [[unlikely]] {
+    if (vm.rootVM().codeCache()->hasModuleRecordWithLiveExports()) [[unlikely]] {
         m_isDeferredOrLive |= moduleRecord->hasLiveExports();
         for (auto& entry : m_exports.values())
             m_isDeferredOrLive |= entry.moduleRecord->hasLiveExports();
@@ -145,7 +145,9 @@ void JSModuleNamespaceObject::ensureDeferredNamespaceEvaluation(JSGlobalObject* 
     // member, status/evaluationError on the module itself may not reflect the cycle's outcome.
     if (auto* cyclic = dynamicDowncast<CyclicModuleRecord>(m_moduleRecord.get())) {
         CyclicModuleRecord* root = cyclic->cycleRoot() ? cyclic->cycleRoot() : cyclic;
-        if (root->status() == CyclicModuleRecord::Status::Evaluated && !root->evaluationError())
+        bool isEvaluated = root->status() == CyclicModuleRecord::Status::Evaluated;
+        subscriptionFence();
+        if (isEvaluated && !root->evaluationError())
             return;
     }
     //   1.a. Let m be O.[[Module]].
@@ -158,7 +160,8 @@ static JSValue getValue(JSModuleEnvironment* environment, PropertyName localName
 {
     SymbolTable* symbolTable = environment->symbolTable();
     {
-        ConcurrentJSLocker locker(symbolTable->m_lock);
+        SharedStateReadLocker threadLocker { symbolTable->m_lock.forThreads() };
+        ConcurrentJSLocker locker(threadsEnabled() && !symbolTable->hasCachedEntriesPending() ? nullptr : &symbolTable->m_lock);
         auto iter = symbolTable->find(locker, localName.uid());
         ASSERT(iter != symbolTable->end(locker));
         SymbolTableEntry& entry = iter->value;

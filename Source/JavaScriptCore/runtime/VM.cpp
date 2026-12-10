@@ -102,6 +102,7 @@
 #include "JSToWasm.h"
 #include "LLIntData.h"
 #include "LLIntExceptions.h"
+#include "LLIntThreads.h"
 #include "LLIntThunks.h"
 #include "MarkedBlockInlines.h"
 #include "MegamorphicCache.h"
@@ -439,7 +440,7 @@ VM::VM(VMType vmType, HeapType heapType, WTF::RunLoop* runLoop, bool* success, V
         emptyPropertyNameEnumerator();
         ensureMegamorphicCache();
     }
-    {
+    if (!isThreadVM()) {
         auto* bigInt = JSBigInt::tryCreateFrom(*this, 1);
         if (bigInt)
             heapBigIntConstantOne.setWithoutWriteBarrier(bigInt);
@@ -450,7 +451,7 @@ VM::VM(VMType vmType, HeapType heapType, WTF::RunLoop* runLoop, bool* success, V
                 RELEASE_ASSERT_RESOURCE_AVAILABLE(bigInt, MemoryExhaustion, "Crash intentionally because memory is exhausted.");
         }
     }
-    {
+    if (!isThreadVM()) {
         auto* bigInt = JSBigInt::tryCreateWithLength(*this, 0);
         if (bigInt)
             heapBigIntConstantZero.setWithoutWriteBarrier(bigInt);
@@ -735,11 +736,16 @@ void VM::createCellsThatThreadsShare()
 
 void VM::takeInitialCellsOfRootVM()
 {
+    heap.adoptStateOfRootHeap();
+    heap.releaseUnusedPagesOfCaches();
+
     // Every member in this range is a WriteBarrier that the root VM has set for good.
     constexpr size_t begin = OBJECT_OFFSETOF(VM, structureStructure);
     constexpr size_t size = OBJECT_OFFSETOF(VM, m_cachedSortScratch) - begin;
     VM& root = rootVM();
     memcpySpan(asMutableByteSpan(*this).subspan(begin, size), asByteSpan(root).subspan(begin, size));
+    heapBigIntConstantOne.copyFrom(root.heapBigIntConstantOne);
+    heapBigIntConstantZero.copyFrom(root.heapBigIntConstantZero);
     m_sortScratchSentinel.copyFrom(root.m_sortScratchSentinel);
     m_fastArraySentinel.copyFrom(root.m_fastArraySentinel);
     m_fastStringSentinel.copyFrom(root.m_fastStringSentinel);
@@ -748,6 +754,13 @@ void VM::takeInitialCellsOfRootVM()
     memcpySpan(asMutableByteSpan(smallStrings), asByteSpan(root.smallStrings));
     numericStrings.initializeSmallIntCache(*this);
     propertyNames = root.propertyNames;
+#if ENABLE(AOT)
+    if (root.hasCompiledCode())
+        m_aotState.attachImage(*this);
+    else if (AOT::Image::current())
+        AOT::Image::disableOnThisThread();
+    m_aotState.mayLockBuiltins = root.m_aotState.mayLockBuiltins;
+#endif
 }
 
 Ref<VM> VM::createForThread(VMGroup& group)
@@ -887,6 +900,8 @@ VM::~VM()
     delete m_neverExecutedCallSiteData;
     delete m_executedOnceCallSiteData;
     delete m_notExecutedTailCallSiteData;
+    if (m_groupMember)
+        m_groupMember->propertyCacheOfInterpreter = nullptr;
     delete emptyList;
 
     if (m_cachedBytecodeTwoCharacterAtoms) {
@@ -1234,7 +1249,7 @@ static void (*thunkBesideCompiledCode(Intrinsic intrinsic))()
 static Ref<NativeJITCode> jitCodeForCallTrampoline(Intrinsic intrinsic)
 {
 #if ENABLE(AOT) && !ENABLE(C_LOOP)
-    if (auto* thunk = Options::runsCompiledImage() ? thunkBesideCompiledCode(intrinsic) : nullptr)
+    if (auto* thunk = Options::runsCompiledImage() && !threadsEnabled() ? thunkBesideCompiledCode(intrinsic) : nullptr)
         return adoptRef(*new NativeJITCode(MacroAssemblerCodeRef<JSEntryPtrTag>::createSelfManagedCodeRef(CodePtr<JSEntryPtrTag>::fromUntaggedPtr(reinterpret_cast<void*>(thunk))), JITType::HostCallThunk, NoIntrinsic));
 #endif
     switch (intrinsic) {
@@ -1467,8 +1482,6 @@ void VM::deleteAllCodeToGenerateItAgain(DeleteAllCodeEffort effort)
 
 bool VM::shrinkFootprintNow(OptionSet<ShrinkFootprint> mode)
 {
-    if (threadsEnabled())
-        return false;
     // Not under JS, and not from inside the collector (a finalizer, a heap observer): deleting code waits for a
     // collection that is under way to finish.
     if (entryScope || heap.currentThreadIsDoingGCWork())
@@ -1485,7 +1498,9 @@ bool VM::shrinkFootprintNow(OptionSet<ShrinkFootprint> mode)
     // that is about to be dropped and would then exist twice). No JS is running, so nobody is looking at it.
     clearLastException();
     bool keepCodeInUse = mode.contains(ShrinkFootprint::KeepCodeInUse);
-    if (keepCodeInUse || mode.contains(ShrinkFootprint::KeepCodeThatNeedsParsing)) {
+    if (threadsEnabled())
+        heap.reportAbandonedObjectGraph();
+    else if (keepCodeInUse || mode.contains(ShrinkFootprint::KeepCodeThatNeedsParsing)) {
         // Linked code first: that finishes the compiler threads' plans, and optimized code may call RegExp code directly.
         if (!keepCodeInUse)
             heap.deleteAllCodeBlocks(PreventCollectionAndDeleteAllCode, true);
@@ -1988,6 +2003,9 @@ static bool disableProfilerWithRespectToCount(unsigned& counter, NOESCAPE const 
 NEVER_INLINE bool VM::enableTypeProfiler()
 {
     JSC_REMOVABLE_DEFINITION(Profilers, &VM::enableTypeProfiler);
+    // Its sets of types hang off the SymbolTables, which threads share.
+    if (threadsEnabled())
+        return false;
     auto enableTypeProfiler = [this] () {
         this->m_typeProfiler = makeUnique<TypeProfiler>();
         this->m_typeProfilerLog = makeUnique<TypeProfilerLog>(*this);
@@ -1998,6 +2016,8 @@ NEVER_INLINE bool VM::enableTypeProfiler()
 
 bool VM::disableTypeProfiler()
 {
+    if (threadsEnabled())
+        return false;
     auto disableTypeProfiler = [this] () {
         heap.completeAllJITPlans();
         this->m_typeProfiler.reset(nullptr);
@@ -2396,7 +2416,7 @@ NativeExecutable* VM::proxyRevokeExecutableSlow()
 }
 
 // A thread may never leave JavaScript, and any of them can have filled the cache of a Date in any heap.
-static void clearThreadsForTimeZoneChange(VM& vm)
+[[maybe_unused]] static void clearThreadsForTimeZoneChange(VM& vm)
 {
     vm.group()->runWithOtherThreadsStopped(vm, [&] {
         vm.group()->actAsEachVM([](VM& each) {
@@ -2444,10 +2464,15 @@ void VM::executeEntryScopeServicesOnEntry()
         clearEntryScopeService(EntryScopeService::FirePrimitiveGigacageEnabled);
     }
 
-    if (m_group && m_group->hasThreads() && rootVM().hasTimeZoneChange()) [[unlikely]]
+    bool hasTimeZoneChange = dateCache.hasTimeZoneChange();
+#if USE(TIME_ZONE_CHANGE_NOTIFICATIONS)
+    // The VM of a new thread has one even if the time zone is the same.
+    if (hasTimeZoneChange && m_group && m_group->hasThreads() && rootVM().hasTimeZoneChange()) [[unlikely]] {
         clearThreadsForTimeZoneChange(*this);
-
-    if (dateCache.hasTimeZoneChange()) [[unlikely]] {
+        hasTimeZoneChange = false;
+    }
+#endif
+    if (hasTimeZoneChange) [[unlikely]] {
         intlCache().clearForTimeZoneChange();
         dateCache.clearForTimeZoneChange();
         if (dateCache.takeMayHaveCachedLocalGregorianDateTime()) {
@@ -2580,6 +2605,8 @@ void VM::reconcileWeakReferencesAtGCEnd()
 {
     m_syncResumeCallCache->reconcileWeakReferencesAtGCEnd(*this);
     m_jsonCache->reconcileTransitionsAtGCEnd();
+    if (auto* cache = m_groupMember ? m_groupMember->propertyCacheOfInterpreter.get() : nullptr)
+        cache->reconcileWeakReferencesAtGCEnd(*this);
     if (m_retainedStrings)
         m_retainedStrings->removeDeadOwners(heap);
 }

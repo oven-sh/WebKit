@@ -922,11 +922,15 @@ void Options::notifyOptionsChanged()
         Options::useFTLJIT() = false;
         Options::usePollingTraps() = true;
         Options::useGlobalGC() = false;
+        // An ArrayStorage is only read under its lock, and threads take turns at filling its holes.
+        Options::keepDenseArraysDense() = true;
         // A function keeps the code that it is first given, so no thread's call has to be unlinked by another.
         Options::forceCodeBlockLiveness() = true;
         Options::useUnlinkedCodeBlockJettisoning() = false;
 #if USE(BUN_JSC_ADDITIONS)
         Options::useFFIICStub() = false;
+        // Linked code would read the loader's tables.
+        Options::usePrelinkedModuleInfo() = false;
 #endif
     }
 

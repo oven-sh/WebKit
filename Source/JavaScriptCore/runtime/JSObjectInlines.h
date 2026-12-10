@@ -39,6 +39,7 @@
 #include "SparseArrayValueMap.h"
 #include "StructureCreateInlines.h"
 #include "StructureInlines.h"
+#include "ThreadRestriction.h"
 #include "TypedArrayType.h"
 #include "VM.h"
 
@@ -1129,7 +1130,7 @@ inline bool JSObject::isExtensible(JSGlobalObject* globalObject)
     if (AOT::PropertyWalk::isCompiledObject(this)) [[unlikely]]
         return methodTable()->isExtensible(this, globalObject);
 #endif
-    if (isStructureExtensible()) [[likely]]
+    if (isStructureExtensible() && !isRestrictedToThread(this)) [[likely]]
         return true;
     return methodTable()->isExtensible(this, globalObject);
 }
@@ -1895,7 +1896,13 @@ ALWAYS_INLINE bool JSObject::putByIndexInline(JSGlobalObject* globalObject, uint
 
 inline bool JSObject::putDirectIndex(JSGlobalObject* globalObject, unsigned propertyName, JSValue value, unsigned attributes, PutDirectIndexMode mode)
 {
-    CellLocker threadLocker { this };
+    if (threadsEnabled()) [[unlikely]]
+        return putDirectIndexWithThreads(globalObject, propertyName, value, attributes, mode);
+    return putDirectIndexImpl(globalObject, propertyName, value, attributes, mode);
+}
+
+ALWAYS_INLINE bool JSObject::putDirectIndexImpl(JSGlobalObject* globalObject, unsigned propertyName, JSValue value, unsigned attributes, PutDirectIndexMode mode)
+{
     ASSERT(!value.isCustomGetterSetterSlow());
     auto canSetIndexQuicklyForPutDirect = [&] () -> bool {
         switch (indexingMode()) {

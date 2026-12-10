@@ -2032,6 +2032,13 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
         init.set(JSFunction::create(init.vm, init.owner, 2, "iteratorHelperCreate"_s, iteratorHelperPrivateFuncCreate, ImplementationVisibility::Private, IteratorHelperCreateIntrinsic));
     });
 
+    m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::appendToDisposableStack)].initLater([](const Initializer<JSCell>& init) {
+        init.set(JSFunction::create(init.vm, init.owner, 2, "appendToDisposableStack"_s, disposableStackPrivateFuncAppend, ImplementationVisibility::Private));
+    });
+    m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::tryClaimDisposableStack)].initLater([](const Initializer<JSCell>& init) {
+        init.set(JSFunction::create(init.vm, init.owner, 1, "tryClaimDisposableStack"_s, disposableStackPrivateFuncTryClaim, ImplementationVisibility::Private));
+    });
+
     // Reflect.ownKeys as a private helper, i.e. the object's [[OwnPropertyKeys]] as an Array.
     m_linkTimeConstants[static_cast<unsigned>(LinkTimeConstant::ownKeys)].initLater([](const Initializer<JSCell>& init) {
         init.set(JSFunction::create(init.vm, init.owner, 1, "ownKeys"_s, reflectObjectOwnKeys, ImplementationVisibility::Private, ReflectOwnKeysIntrinsic));
@@ -3555,6 +3562,7 @@ void JSGlobalObject::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     thisObject->m_typedArrayProto.visit(visitor);
     thisObject->m_typedArraySuperConstructor.visit(visitor);
     thisObject->m_regExpGlobalData.visitAggregate(visitor);
+    thisObject->m_regExpGlobalDataOfThreads.visitAggregate(visitor);
     for (auto& structure : thisObject->m_threadClassStructures)
         visitor.append(structure);
 
@@ -4256,9 +4264,18 @@ FFI::FFIContext& JSGlobalObject::ffiContext()
 {
     if (!m_ffiContext) [[unlikely]] {
         ASSERT(!isCompilationThread());
-        auto context = makeUnique<FFI::FFIContext>(vm(), *this);
-        WTF::storeStoreFence();
-        m_ffiContext = WTF::move(context);
+        auto create = [&] {
+            if (m_ffiContext)
+                return;
+            auto context = makeUnique<FFI::FFIContext>(owningVM(), *this);
+            WTF::storeStoreFence();
+            m_ffiContext = WTF::move(context);
+        };
+        // It observes the heap of the thread that made this object.
+        if (threadsEnabled())
+            vm().group()->runWithOtherThreadsStopped(vm(), create);
+        else
+            create();
     }
     return *m_ffiContext;
 }
@@ -4405,6 +4422,12 @@ void JSGlobalObject::setWrapperMap(std::unique_ptr<WrapperMap>&& map)
     m_wrapperMap = WTF::move(map);
 }
 #endif
+
+RegExpGlobalData& JSGlobalObject::regExpGlobalDataOfCurrentThread()
+{
+    ThreadRealmState* state = threadRealmStateSlow();
+    return state ? state->regExpGlobalDataIn(this) : m_regExpGlobalData;
+}
 
 ThreadRealmState* JSGlobalObject::threadRealmStateSlow() const
 {

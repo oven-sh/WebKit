@@ -8,7 +8,7 @@ late store | builtins/AOTEngineIntrinsicOperations.cpp | resumeBytecodeGenerator
 late store | builtins/AOTEngineIntrinsicOperations.cpp | resumeIteratorHelperOfEitherKind | 1 | a number
 late store | builtins/AOTMapSetBuiltinOperations.cpp | tryAppendKeysOfArray | 1 | integers into a list of integers
 late store | builtins/AOTMapSetBuiltinOperations.cpp | tryAppendMembersInPlace | 3 | an old list, not a new object; the arm for a list of any values has the list's barrier; the elements of a list of int32 or of doubles are not looked at, and what is no int32 is taken out again before the function returns
-late store | object/AOTClassTable.cpp | ClassTable::forgetStructuresOfHeirs | 1 | the numbers of six structures in a table of the instance, not an object
+late store | object/AOTClassTable.cpp | ClassTable::Caches::forgetStructuresOfHeirs | 1 | the numbers of six structures in a table of the instance, not an object
 late store | object/AOTFieldMoves.cpp | acceptInSlot | 1 | a word of the stack
 late store | object/AOTFieldMoves.cpp | applyMovesToNewObject | 1 | the returns between give the new object up, and both callers drop it; the way on ends in its barrier and a fence
 late store | object/AOTMappedCopyInlines.h | storeBitsOfWidth | 3 | the helper itself: who calls it is asked
