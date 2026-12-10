@@ -26,7 +26,7 @@
 #pragma once
 
 #include "GCIncomingRefCounted.h"
-#include "Heap.h"
+#include "HeapInlines.h"
 
 namespace JSC {
 
@@ -40,7 +40,7 @@ bool GCIncomingRefCounted<T>::addIncomingReference(JSCell* cell)
         return true;
     }
     
-    ASSERT(Heap::heap(incomingReferenceAt(0)) == Heap::heap(cell));
+    ASSERT(&Heap::heap(incomingReferenceAt(0))->vm().rootVM() == &Heap::heap(cell)->vm().rootVM());
     
     if (hasSingleton()) {
         auto* vector = new VectorOfCells();

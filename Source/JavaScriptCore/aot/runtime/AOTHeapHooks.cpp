@@ -129,7 +129,7 @@ void finalize(VM& vm, CollectionScope scope)
     state.caches->finalize(vm, scope);
     for (Instance* instance : state.instances)
         instance->state->caches->finalize(vm, scope);
-    if (!std::exchange(state.didFinishCollection, true))
+    if (!std::exchange(state.didFinishCollection, true) && !vm.isThreadVM())
         Bun__didFinishFirstCollectionOfCompiledProgram();
 }
 

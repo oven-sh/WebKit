@@ -811,10 +811,16 @@ void StubAssembler::checkStackBeforeEntering(GPRReg endOfFrame)
     });
 }
 
+// The plain form also stands in the middle of operations, where the thread cannot stop for other threads.
+static StubKey pollBeforeOrdinaryCall(const StubOptions& options)
+{
+    return pollBeforeEntering(options.usesThreads ? PollBeforeEnteringForm::FunctionObject : PollBeforeEnteringForm::Plain);
+}
+
 void StubAssembler::checkStackBeforeEnteringCallee()
 {
     if (m_callPosition == CallPosition::Ordinary) {
-        checkStackBeforeEntering();
+        pollIfBelow(trapAwareSoftStackLimitWord(), pollBeforeOrdinaryCall(options()));
         return;
     }
     pollIfBelow(limitOfTailCallsByValue(), pollBeforeEntering(PollBeforeEnteringForm::FunctionObject));
@@ -848,14 +854,14 @@ void StubAssembler::pollBeforeCall(Label returnSite)
     move(stackPointerRegister, getCachedDataTempRegisterIDAndInvalidate());
     m_pendingLabelAddresses.append({ moveSignedPCRelativeAddress(m_addressReach), returnSite });
     move(memoryTempRegister, ARM64Registers::x16);
-    emitStubCall(pollBeforeEntering(PollBeforeEnteringForm::Plain));
+    emitStubCall(pollBeforeOrdinaryCall(options()));
 #elif CPU(ARM64)
     loadLabelAddress(returnSite, ARM64Registers::x16);
-    emitStubCall(pollBeforeEntering(PollBeforeEnteringForm::Plain));
+    emitStubCall(pollBeforeOrdinaryCall(options()));
 #else
     loadLabelAddress(returnSite, s_scratchRegister);
     push(s_scratchRegister);
-    pollAtStubEntry(pollBeforeEntering(PollBeforeEnteringForm::Plain));
+    pollAtStubEntry(pollBeforeOrdinaryCall(options()));
     addPtr(TrustedImm32(sizeof(void*)), stackPointerRegister);
 #endif
 }

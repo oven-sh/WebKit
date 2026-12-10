@@ -605,7 +605,7 @@ public:
     bool m_mightBeExecutingTaintedCode { false };
     bool m_mightHavePrevalentDomainTaintedCode { false };
 #if USE(BUN_JSC_ADDITIONS)
-    bool m_asyncContextTrackingEnabled { threadsEnabled() };
+    bool m_asyncContextTrackingEnabled { false };
 #endif
     ClientData* clientData { nullptr };
 #if ENABLE(WEBASSEMBLY)
@@ -744,7 +744,8 @@ public:
     // first AsyncLocalStorage); never cleared. Until then no async context can have
     // been captured anywhere in this VM, so the capture/restore paths are skipped.
     bool isAsyncContextTrackingEnabled() const { return m_asyncContextTrackingEnabled; }
-    void setAsyncContextTrackingEnabled() { m_asyncContextTrackingEnabled = true; }
+    // For all threads of the group, which it may have to stop.
+    JS_EXPORT_PRIVATE void setAsyncContextTrackingEnabled();
 #endif
     bool* addressOfMightBeExecutingTaintedCode() LIFETIME_BOUND { return &m_mightBeExecutingTaintedCode; }
     void setMightBeExecutingTaintedCode(bool value = true) { m_mightBeExecutingTaintedCode = value; }
@@ -1098,10 +1099,21 @@ public:
         Add,
         Remove,
         Change,
+        Replace, // Only the value of a plain data property.
         Prototype,
     };
     JS_EXPORT_PRIVATE void invalidateStructureChainIntegrity(StructureChainIntegrityEvent, JSObject* changed, UniquedStringImpl* uid = nullptr);
     void invalidateStructureChainIntegrity(StructureChainIntegrityEvent, JSObject* changed, std::span<UniquedStringImpl* const> uids);
+    // After anything by which the program can tell that what another thread did came first: a lock, an atomic, a join.
+    // False if what they have posted has to wait for a poll.
+    ALWAYS_INLINE bool didSynchronizeWithOtherThreads()
+    {
+#if ENABLE(AOT)
+        if (threadsEnabled() && aotState().hasPostedChainChanges.load()) [[unlikely]]
+            return aotState().tryTakePostedChainChanges();
+#endif
+        return true;
+    }
 
 #if ENABLE(REGEXP_TRACING)
     using RTTraceList = ListHashSet<RegExp*>;
@@ -1225,9 +1237,9 @@ public:
     TypeProfiler* typeProfiler() LIFETIME_BOUND { return m_typeProfiler.get(); }
     JS_EXPORT_PRIVATE void dumpTypeProfilerData();
 
-    FunctionHasExecutedCache* functionHasExecutedCache() LIFETIME_BOUND { return &m_functionHasExecutedCache; }
+    FunctionHasExecutedCache* functionHasExecutedCache() LIFETIME_BOUND { return &m_rootVM->m_functionHasExecutedCache; }
 
-    ControlFlowProfiler* controlFlowProfiler() LIFETIME_BOUND { return m_controlFlowProfiler.get(); }
+    ControlFlowProfiler* controlFlowProfiler() LIFETIME_BOUND { return m_rootVM->m_controlFlowProfiler.get(); }
     bool enableControlFlowProfiler();
     bool disableControlFlowProfiler();
 

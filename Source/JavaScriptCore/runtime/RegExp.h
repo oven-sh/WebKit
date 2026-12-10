@@ -104,6 +104,8 @@ public:
     static constexpr uint8_t stateWithBytecode() { return ByteCode; }
     static constexpr ptrdiff_t offsetOfRegExpBytecode() { return OBJECT_OFFSETOF(RegExp, m_regExpBytecode); }
     static constexpr ptrdiff_t offsetOfImageRecordNumber() { return OBJECT_OFFSETOF(RegExp, m_imageRecordNumber); }
+    static constexpr ptrdiff_t offsetOfConcurrentData() { return OBJECT_OFFSETOF(RegExp, m_concurrentData); }
+    static constexpr ptrdiff_t offsetOfCopiesInConcurrentData() { return OBJECT_OFFSETOF(ConcurrentData, copiesOfThreads); }
 #endif
     static constexpr ptrdiff_t offsetOfNumSubpatterns() { return OBJECT_OFFSETOF(RegExp, m_numSubpatterns); }
     static constexpr ptrdiff_t offsetOfAtom() { return OBJECT_OFFSETOF(RegExp, m_atom); }

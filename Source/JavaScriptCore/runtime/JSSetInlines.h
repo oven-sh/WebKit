@@ -50,6 +50,7 @@ ALWAYS_INLINE bool JSSet::isIteratorProtocolFastAndNonObservable()
     if (getPrototypeDirect() != globalObject->jsSetPrototype() || isRestrictedToThread(this))
         return false;
 
+    SharedCellLocker threadLocker { this };
     if (getDirectOffset(vm, vm.propertyNames->iteratorSymbol) != invalidOffset)
         return false;
 

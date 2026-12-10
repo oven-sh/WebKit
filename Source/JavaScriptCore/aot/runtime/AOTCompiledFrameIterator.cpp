@@ -416,7 +416,7 @@ bool Modules::isHostRequestStale() const
                 const CompiledFrame& frame = visitor->compiledFrame();
                 if (frame.visibility != TraceVisibility::Visible)
                     return IterationStatus::Continue;
-                isCompiledCodeEnteredSince = m_currentHostRequest.wasMadeBeforeEntering(frame.callFrame);
+                isCompiledCodeEnteredSince = ofThread().currentHostRequest.wasMadeBeforeEntering(frame.callFrame);
                 return IterationStatus::Done;
             }
         }

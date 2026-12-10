@@ -86,8 +86,14 @@ public:
     template<typename StorageType = JSCell>
     ALWAYS_INLINE NextResult nextWithAdvance(VM& vm)
     {
-        CellLocker threadLocker { this };
-        SharedCellLocker collectionLocker { iteratedObject() };
+        if (threadsEnabled()) [[unlikely]]
+            return nextWithAdvanceWithThreads(vm);
+        return nextWithAdvanceWithoutLocking<StorageType>(vm);
+    }
+
+    template<typename StorageType = JSCell>
+    ALWAYS_INLINE NextResult nextWithAdvanceWithoutLocking(VM& vm)
+    {
         JSCell* sentinel = vm.orderedHashTableSentinel();
         JSCell* storage = this->tryGetStorage();
         if (storage == sentinel)
@@ -203,6 +209,8 @@ private:
         return { result.key, result.value };
     }
 #endif
+
+    JS_EXPORT_PRIVATE NextResult nextWithAdvanceWithThreads(VM&);
 
     JS_EXPORT_PRIVATE void finishCreation(VM&, JSMap*, IterationKind);
     void finishCreation(VM&);

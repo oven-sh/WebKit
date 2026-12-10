@@ -92,11 +92,20 @@ static NEVER_INLINE void throwOwedOutOfMemoryError(VM& vm, JSGlobalObject* globa
     throwOutOfMemoryErrorIfOwed(vm, globalObject, scope);
 }
 
+// A thread stops for others only in loops and where it enters a function. The compiler knows of no other poll: behind an
+// operation or at a late frame setup the code relies on tests that it has made, and holds references that no scan finds.
+static constexpr VMTraps::BitField eventsOfEveryPoll = VMTraps::AsyncEvents & ~VMTraps::NeedSafepoint;
+
 static void pollInCallStub(VM& vm, JSGlobalObject* globalObject, ThrowScope& scope, void* callerStackPointer, CallFrame* frameOfPollStub)
 {
+    if (std::bit_cast<uintptr_t>(callerStackPointer) & pollBeforeEnteringIsSafepoint) {
+        callerStackPointer = std::bit_cast<void*>(std::bit_cast<uintptr_t>(callerStackPointer) - pollBeforeEnteringIsSafepoint);
+        vm.traps().handleTrapsIfNeeded(VMTraps::NeedSafepoint);
+        RETURN_IF_EXCEPTION(scope, void());
+    }
     {
         DeferGCForAWhile deferGC(vm);
-        vm.traps().handleTraps(VMTraps::AsyncEvents);
+        vm.traps().handleTraps(eventsOfEveryPoll);
         RETURN_IF_EXCEPTION(scope, void());
         vm.throwTerminationExceptionIfNeeded();
         RETURN_IF_EXCEPTION(scope, void());
@@ -139,9 +148,11 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPollSlow, void, (Instance* instance))
 JSC_DEFINE_JIT_OPERATION(operationAOTPollAtPrologue, void*, (Instance* instance, uint8_t* returnAddress))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTPollAtPrologue);
+    vm.traps().handleTrapsIfNeeded(VMTraps::NeedSafepoint);
+    OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
     {
         DeferGCForAWhile deferGC(vm);
-        vm.traps().handleTraps(VMTraps::AsyncEvents);
+        vm.traps().handleTraps(eventsOfEveryPoll);
         OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
         vm.throwTerminationExceptionIfNeeded();
         OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
@@ -155,7 +166,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPollAtPrologue, void*, (Instance* instance,
 JSC_DEFINE_JIT_OPERATION(operationAOTPollAtPrologueWithoutCollecting, void*, (Instance* instance, uint8_t* returnAddress))
 {
     AOT_OPERATION_BEGIN_WITHOUT_COLLECTION(instance, Entry::operationAOTPollAtPrologueWithoutCollecting);
-    vm.traps().handleTraps(VMTraps::AsyncEvents);
+    vm.traps().handleTraps(eventsOfEveryPoll);
     OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);
     vm.throwTerminationExceptionIfNeeded();
     OPERATION_RETURN_IF_EXCEPTION(scope, nullptr);

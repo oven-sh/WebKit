@@ -1799,7 +1799,7 @@ void holdDoorsToProofsInSlotPlan(Program& program, const Facts& facts, const Par
                     PlacedSlot& slot = planned.slots[field];
                     FieldReference reference { LayoutID(index), field };
                     if (const LinkedCell* cell = mayBeStable ? facts.linked().findCellOfField(reference) : nullptr)
-                        slot.isStable = cell->everyWriterIsKnown && !cell->isWrittenAfterConstruction && cell->isFilledAtEveryRead;
+                        slot.isStable = cell->everyWriterIsKnown && !cell->isWrittenAfterConstruction && cell->isFilledAtEveryRead && facts.sharing().ofField(reference) != Sharing::Shared;
                     TypeID proven = facts.linked().provenOfField(reference);
                     slot.isStable &= proven || !slot.type;
                     if (!proven)

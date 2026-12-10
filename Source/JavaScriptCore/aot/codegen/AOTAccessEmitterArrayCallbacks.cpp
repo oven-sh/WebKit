@@ -21,6 +21,7 @@
 #include "AOTNameClass.h"
 #include "AOTOpcodeSets.h"
 #include "AOTStubsArrayCallbacks.h"
+#include "AOTStubsPropertyKeys.h"
 #include "AOTTypeArena.h"
 #include <algorithm>
 #include <array>
@@ -603,6 +604,8 @@ LValue AccessEmitter::valueUsedByCallback(const ValueContext& call, const Operat
 
 std::optional<StubKey> AccessEmitter::chooseCallbackStub(const ValueContext& call, const Operation& closure, CompiledMethodOfArray method, uint32_t flags, Vector<LValue, 8>& arguments)
 {
+    if (call->isShared())
+        return std::nullopt;
     bool searches = method == CompiledMethodOfArray::Some || method == CompiledMethodOfArray::Every || method == CompiledMethodOfArray::Find || method == CompiledMethodOfArray::FindIndex;
     bool folds = method == CompiledMethodOfArray::Reduce;
     bool filters = method == CompiledMethodOfArray::Filter;

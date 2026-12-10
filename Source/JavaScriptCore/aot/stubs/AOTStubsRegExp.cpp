@@ -22,6 +22,7 @@
 #include "CompleteSubspace.h"
 #include "IndexingHeader.h"
 #include "JSCJSValueInlines.h"
+#include "JSCellButterfly.h"
 #include "JSGlobalObject.h"
 #include "JSString.h"
 #include "MarkedSpace.h"
@@ -144,6 +145,39 @@ static MatchRegisters allocateMatchRegisters(StubAssembler& jit)
     return isRope;
 }
 
+// RegExp::forCurrentThread(), except that it makes no copy.
+static void loadRegExpToMatchWith(StubAssembler& jit, GPRReg regExpObject, GPRReg regExp, GPRReg scratch, JumpList& hasNoCopy)
+{
+    loadRegExp(jit, regExpObject, regExp);
+    if (!jit.options().usesThreads)
+        return;
+    Jump isPrecise = jit.branchTestPtr(CCallHelpers::NonZero, regExp, TrustedImm32(PreciseAllocation::halfAlignment));
+    jit.and64(TrustedImm32(static_cast<int32_t>(MarkedBlock::blockMask)), regExp, scratch);
+    jit.loadPtr(Address(scratch, MarkedBlock::offsetOfHeader + MarkedBlock::Header::offsetOfVM()), scratch);
+    Jump hasOwner = jit.jump();
+    isPrecise.link(&jit);
+    jit.loadPtr(Address(regExp, PreciseAllocation::offsetOfWeakSet() + WeakSet::offsetOfVM() - PreciseAllocation::headerSize()), scratch);
+    hasOwner.link(&jit);
+    Jump isOwn = jit.branchPtr(CCallHelpers::Equal, scratch, Address(instanceGPR, AOT_INSTANCE_OFFSET(vm)));
+
+    jit.loadPtr(Address(regExp, RegExp::offsetOfConcurrentData()), regExp);
+    hasNoCopy.append(jit.branchTestPtr(CCallHelpers::Zero, regExp));
+    jit.loadPtr(Address(regExp, RegExp::offsetOfCopiesInConcurrentData()), regExp);
+    hasNoCopy.append(jit.branchTestPtr(CCallHelpers::Zero, regExp));
+    jit.load32(Address(instanceGPR, AOT_INSTANCE_OFFSET(thread.indexInGroup)), scratch);
+    hasNoCopy.append(jit.branch32(CCallHelpers::AboveOrEqual, scratch, Address(regExp, JSCellButterfly::offsetOfPublicLength())));
+    jit.load64(BaseIndex(regExp, scratch, CCallHelpers::TimesEight, JSCellButterfly::offsetOfData()), regExp);
+    hasNoCopy.append(jit.branchTest64(CCallHelpers::Zero, regExp));
+    isOwn.link(&jit);
+}
+
+static void loadRegExpToMatchWithAndFlags(StubAssembler& jit, const MatchRegisters& registers, GPRReg regExpObject, JumpList& slowCases)
+{
+    const GPRReg flags = registers.length;
+    loadRegExpToMatchWith(jit, regExpObject, registers.regExp, flags, slowCases);
+    jit.load16(Address(registers.regExp, RegExp::offsetOfFlags()), flags);
+}
+
 static void loadRegExpAndFlags(StubAssembler& jit, const MatchRegisters& registers, GPRReg regExpObject)
 {
     const GPRReg flags = registers.length;
@@ -224,6 +258,9 @@ void rejectMatchInsidePair(StubAssembler& jit, const WideMatchRegisters& registe
     isRope.link(&jit);
     loadSubstringCharacters(jit, string, impl, characters, length, slowCases);
     hasCharacters.link(&jit);
+    // Another thread can have resolved a substring of a wide string to a narrow one.
+    if (jit.options().usesThreads)
+        jit.branchTest32(CCallHelpers::NonZero, Address(impl, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIs8Bit())).linkTo(isSearched, &jit);
     jit.branch32(CCallHelpers::AboveOrEqual, answer, length).linkTo(isSearched, &jit);
     jit.load16(BaseIndex(characters, answer, CCallHelpers::TimesTwo), unit);
     jit.and32(TrustedImm32(0xfc00), unit);
@@ -444,7 +481,7 @@ static void matchSubstringForArray(StubAssembler& jit, RegExpMatchResult form, c
     const FinishRegExpExecForm finish = FinishRegExpExecForm::OnSubstringWithObject;
     jit.load64(Address(operands.regExpObject, RegExpObject::offsetOfLastIndex()), scratch);
     slowCases.append(jit.branchIfNotNumber(scratch));
-    loadRegExpAndFlags(jit, registers, operands.regExpObject);
+    loadRegExpToMatchWithAndFlags(jit, registers, operands.regExpObject, slowCases);
     slowCases.append(jit.branchTest32(CCallHelpers::NonZero, flags, TrustedImm32(globalFlag | stickyFlag)));
     Jump isTooShort = jit.branch32(CCallHelpers::Below, subjectLength, Address(regExp, RegExp::offsetOfMinimumSize()));
     Jump hasNoCode = branchIfNotCompiled(jit, regExp);
@@ -494,7 +531,7 @@ static void matchAtom(StubAssembler& jit, const MatchRegisters& registers, const
     returnResult(jit, TrustedImm64(answers.miss));
 
     isFound.link(&jit);
-    loadRegExp(jit, operands.regExpObject, regExp);
+    loadRegExpToMatchWith(jit, operands.regExpObject, regExp, length, slowCases);
     jit.loadPtr(Address(regExp, RegExp::offsetOfAtom()), length);
     jit.load32(Address(length, StringImpl::lengthMemoryOffset()), length);
     jit.add32(scratch, length);
@@ -519,10 +556,23 @@ struct RecordedBoundsRegisters {
     GPRReg end;
 };
 
+// What offsetOfCachedResult is added to.
+static void loadOwnerOfCachedResult(StubAssembler& jit, GPRReg owner)
+{
+    if (!jit.options().usesThreads) {
+        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(globalObject)), owner);
+        return;
+    }
+    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(thread.regExpGlobalData)), owner);
+    jit.subPtr(TrustedImm32(JSGlobalObject::regExpGlobalDataOffset()), owner);
+}
+
 static void finishRecordOfMatch(StubAssembler& jit, GPRReg globalObject, GPRReg scratch)
 {
     jit.store8(TrustedImm32(0), Address(globalObject, offsetOfCachedResult + RegExpCachedResult::offsetOfReified()));
     jit.store8(TrustedImm32(0), Address(globalObject, offsetOfCachedResult + RegExpCachedResult::offsetOfOneCharacterMatch()));
+    if (jit.options().usesThreads)
+        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(globalObject)), globalObject);
 
     Jump needsBarrier = branchIfBarrierIsNeeded(jit, globalObject, scratch);
     Label isRecorded = jit.label();
@@ -540,7 +590,7 @@ void recordMatch(StubAssembler& jit, const MatchRecordRegisters& registers)
 {
     const auto [regExp, string, offsets, globalObject, scratch] = registers;
     RELEASE_ASSERT(noOverlap(regExp, string, offsets, globalObject, scratch, instanceGPR));
-    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(globalObject)), globalObject);
+    loadOwnerOfCachedResult(jit, globalObject);
     jit.storePtr(regExp, Address(globalObject, offsetOfCachedResult + RegExpCachedResult::offsetOfLastRegExp()));
     jit.storePtr(string, Address(globalObject, offsetOfCachedResult + RegExpCachedResult::offsetOfLastInput()));
     jit.load32(matchOutputEntry(offsets, 0), scratch);
@@ -554,7 +604,7 @@ static void recordBoundsOfMatch(StubAssembler& jit, const RecordedBoundsRegister
 {
     const auto [regExp, string, globalObject, start, end] = registers;
     RELEASE_ASSERT(noOverlap(regExp, string, globalObject, start, end, instanceGPR));
-    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(globalObject)), globalObject);
+    loadOwnerOfCachedResult(jit, globalObject);
     jit.storePtr(regExp, Address(globalObject, offsetOfCachedResult + RegExpCachedResult::offsetOfLastRegExp()));
     jit.storePtr(string, Address(globalObject, offsetOfCachedResult + RegExpCachedResult::offsetOfLastInput()));
     jit.store64(start, Address(globalObject, offsetOfRecordedBounds + OBJECT_OFFSETOF(MatchResult, start)));
@@ -884,7 +934,7 @@ void generateRegExpMatch(StubAssembler& jit)
         slowCases.append(jit.branch64(CCallHelpers::NotEqual, scratch, TrustedImm64(JSValue::encode(jsNumber(0)))));
     else
         slowCases.append(jit.branchIfNotNumber(scratch));
-    loadRegExpAndFlags(jit, registers, regExpObject);
+    loadRegExpToMatchWithAndFlags(jit, registers, regExpObject, slowCases);
     Jump usesLastIndex = jit.branchTest32(CCallHelpers::NonZero, flags, TrustedImm32(globalFlag | stickyFlag));
     JumpList misses;
     misses.append(jit.branch32(CCallHelpers::Below, subjectLength, Address(regExp, RegExp::offsetOfMinimumSize())));
@@ -1009,7 +1059,7 @@ void generateStringReplaceRegExpMayNotMatch(StubAssembler& jit)
     jit.load64(Address(regExpObject, RegExpObject::offsetOfLastIndex()), scratch);
     slowCases.append(jit.branchIfNotNumber(scratch));
 
-    loadRegExpAndFlags(jit, registers, regExpObject);
+    loadRegExpToMatchWithAndFlags(jit, registers, regExpObject, slowCases);
     slowCases.append(jit.branchTest32(CCallHelpers::NonZero, flags, TrustedImm32(stickyFlag)));
     Jump isNotGlobal = jit.branchTest32(CCallHelpers::Zero, flags, TrustedImm32(globalFlag));
     slowCases.append(branchIfReadOnlyLastIndex(jit, regExpObject));
@@ -1107,7 +1157,7 @@ void generateNewRegExpLiteral(StubAssembler& jit)
     jit.store64(TrustedImm32(0), Address(result, JSObject::butterflyOffset()));
     loadRegExp(jit, shared, scratch);
     jit.store64(scratch, Address(result, RegExpObject::offsetOfRegExpAndFlags()));
-    resetLastIndex(jit, result);
+    jit.store64(TrustedImm64(JSValue::encode(jsNumber(0))), Address(result, RegExpObject::offsetOfLastIndex()));
     fenceAfterAllocation(jit);
     jit.returnToCaller();
 

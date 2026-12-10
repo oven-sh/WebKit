@@ -143,6 +143,8 @@ void HintEmitter::generatePrefetchElements(const ValueContext& value)
 
 void HintEmitter::generateAskObjectAgain(const ValueContext& value)
 {
+    if (value->isShared())
+        return;
     if (!emitter<AccessEmitter>().verifiesFastPathAnswers(value->key()))
         return;
     ConversionEmitter& conversions = emitter<ConversionEmitter>();
