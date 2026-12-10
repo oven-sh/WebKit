@@ -36,6 +36,7 @@
 #include "AOTVMState.h"
 #include "BrandedStructure.h"
 #include "AbstractSlotVisitorInlines.h"
+#include "ArrayConstructor.h"
 #include "ArrayPrototype.h"
 #include "DeferTermination.h"
 #include "FunctionPrototype.h"
@@ -45,13 +46,16 @@
 #include "JSCInlines.h"
 #include "JSMapInlines.h"
 #include "JSSetInlines.h"
+#include "MapConstructor.h"
 #include "ObjectConstructor.h"
 #include "PropertyDescriptor.h"
 #include "PropertyNameArray.h"
+#include "SetConstructor.h"
 #include "SlotVisitorInlines.h"
 #include "TopExceptionScope.h"
 #include <wtf/ForbidHeapAllocation.h>
 #include <wtf/Scope.h>
+#include <wtf/SetForScope.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
@@ -120,6 +124,23 @@ Symbol* ClassTable::brandOfHeirsFor(VM& vm, JSCell* parent, JSCell* newTarget)
     return brand;
 }
 
+static bool constructsCellsOf(JSCell* constructor, Structure* structure)
+{
+    JSGlobalObject* realm = structure->realm();
+    JSType type = structure->typeInfo().type();
+    switch (type) {
+    case JSMapType:
+        return constructor->inherits<MapConstructor>() && constructor->structure()->realm() == realm;
+    case JSSetType:
+        return constructor->inherits<SetConstructor>() && constructor->structure()->realm() == realm;
+    case ArrayType:
+    case DerivedArrayType:
+        return constructor == realm->arrayConstructor();
+    default:
+        return isTypedArrayType(type) && constructor == realm->typedArrayConstructorConcurrently(typedArrayType(type));
+    }
+}
+
 Structure* ClassTable::structureWithBrandOfHeirs(VM& vm, JSCell* parent, JSCell* newTarget, Structure* structure)
 {
     StructureWithBrandOfHeirs& last = m_structuresWithBrandsOfHeirs[indexOfStructureWithBrandOfHeirs(newTarget)];
@@ -128,11 +149,11 @@ Structure* ClassTable::structureWithBrandOfHeirs(VM& vm, JSCell* parent, JSCell*
     Symbol* brand = brandOfHeirsFor(vm, parent, newTarget);
     bool holdsProperties = brand && m_tables.at<PropertiesOfHeirsData>(uncheckedDowncast<Closure>(newTarget)->classData()->classData().propertiesOfHeirsOffset)->numberOfNames;
     auto* classObject = dynamicDowncast<Closure>(newTarget);
-    bool isOfClass = classObject && classObject->classData() && isDefinedByClass(*classObject->classData());
+    bool isOfClass = classObject && classObject->classData() && isDefinedByClass(*classObject->classData()) && constructsCellsOf(parent, structure);
     last = { parent, newTarget, structure, brand ? Structure::setBrandTransition(vm, structure, brand) : structure, nullptr, nullptr, 0, holdsProperties, isOfClass };
     if (isOfClass && (structure->typeInfo().type() == JSMapType || structure->typeInfo().type() == JSSetType))
         cacheEmptyCollectionTemplate(vm, parent, newTarget, structure, last.withBrand);
-    if (brand && isTypedArrayType(structure->typeInfo().type()) && !isResizableOrGrowableSharedTypedArrayIncludingDataView(structure->classInfoForCells()))
+    if (brand && isTypedArrayType(structure->typeInfo().type()) && constructsCellsOf(parent, structure) && !isResizableOrGrowableSharedTypedArrayIncludingDataView(structure->classInfoForCells()))
         rememberTemplateOfViews(parent, newTarget, structure, last.withBrand);
     return last.withBrand;
 }
@@ -647,6 +668,8 @@ JSObject* ClassTable::defineClassOfConstructorFunction(VM& vm, const LayoutData&
         return nullptr;
     }
 
+    const bool isOutermost = !m_isDefiningClassOfConstructorFunction;
+    SetForScope isDefiningClassOfConstructorFunction(m_isDefiningClassOfConstructorFunction, true);
     registerClassPrototype(classLayout, prototype);
     prototype->structure()->dropTransitionChain(vm);
     if (const LayoutData* base = assumedBaseOf(classLayout))
@@ -655,6 +678,8 @@ JSObject* ClassTable::defineClassOfConstructorFunction(VM& vm, const LayoutData&
     armMemberGuards(vm, classLayout, ClassSide::Static, classObject);
     checkParentOfPrototypeObject(classLayout, prototype);
     updateAssignedMembersOfHeirs(classLayout);
+    if (isOutermost)
+        defineLinkedSubclasses(vm, classLayout);
     return prototype;
 }
 
@@ -706,6 +731,10 @@ bool ClassTable::tryHoldClassObjectWhileReached(const LayoutData& constructed, F
 template<typename Visitor>
 void ClassTable::visitRoots(Visitor& visitor)
 {
+    for (const AssignedMemberData& member : m_tables.assignedMembers()) {
+        if (member.holdsValue)
+            visitor.appendUnbarriered(JSValue::decode(m_state.statics->at<EncodedJSValue>(byteOffsetOfClassGuardBit(member.guardBit))));
+    }
     auto visitPrototypeOf = [&](const EvaluationHeldWhileReached& evaluation) {
         if (!evaluation.classObject || evaluation.classObject == m_markOfEvaluationThatDied)
             return;

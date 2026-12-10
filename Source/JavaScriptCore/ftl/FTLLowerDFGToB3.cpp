@@ -29076,7 +29076,7 @@ IGNORE_CLANG_WARNINGS_END
         LBasicBlock lastNext = m_out.insertNewBlocksBefore(fastPath);
 
         m_out.branch(
-            m_out.load8ZeroExt32(m_vmValue, m_heaps.VM_heap_mutatorShouldBeFenced),
+            m_out.load32(m_vmValue, m_heaps.VM_heap_concurrentReaderCount),
             rarely(slowPath), usually(fastPath));
 
         m_out.appendTo(fastPath, slowPath);

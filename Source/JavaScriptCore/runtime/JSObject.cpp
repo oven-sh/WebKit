@@ -165,7 +165,7 @@ static bool specRejectsStore(JSGlobalObject* globalObject, JSObject* object, Pro
     bool isFound = object->getPropertySlot(globalObject, propertyName, slot);
     slot.disallowVMEntry.reset();
     if (scope.exception()) [[unlikely]] {
-        scope.clearException();
+        scope.clearExceptionExceptTermination();
         return false;
     }
     if (!isFound)
@@ -746,7 +746,9 @@ bool JSObject::putInlineSlow(JSGlobalObject* globalObject, PropertyName property
             return true;
         if (store == StoreToLockedProto::ChangesReceiver) {
             WriteOrigin origin = slot.context() == PutPropertySlot::ReflectSet ? WriteOrigin::Reflect : WriteOrigin::Operator;
-            if (specRejectsStore(globalObject, this, propertyName))
+            bool isRejectedBySpec = specRejectsStore(globalObject, this, propertyName);
+            RETURN_IF_EXCEPTION(scope, false);
+            if (isRejectedBySpec)
                 origin = WriteOrigin::RejectedBySpec;
             return rejectWriteToLockedProperty(globalObject, scope, slot.isStrictMode(), origin, this, propertyName, ReadonlyPropertyWriteError);
         }
@@ -915,15 +917,16 @@ bool JSObject::definePropertyOnReceiver(JSGlobalObject* globalObject, PropertyNa
         receiver = defineTarget;
     RETURN_IF_EXCEPTION(scope, false);
 #endif
-    scope.release();
     // The steps as the specification has them, in which the receiver's [[DefineOwnProperty]] decides: the shortcuts below put.
     if (receiver->structure()->isImmutableProperty(propertyName.uid())) [[unlikely]] {
         // Same policy as in putInlineSlow(), where the store starts at the receiver.
         LockedPropertyPolicy policy = lockedPropertyPolicy(globalObject, receiver, propertyName.uid(), false);
         bool shouldThrow = slot.isStrictMode()
             || (!lookedThroughForwardingProxy && (slot.context() == PutPropertySlot::ReflectSet ? policy.throwsFromReflect : policy.throwsInSloppyMode) && !specRejectsStore(globalObject, receiver, propertyName));
-        return definePropertyOnReceiverSlow(globalObject, propertyName, value, originalReceiver, receiver, shouldThrow);
+        RETURN_IF_EXCEPTION(scope, false);
+        RELEASE_AND_RETURN(scope, definePropertyOnReceiverSlow(globalObject, propertyName, value, originalReceiver, receiver, shouldThrow));
     }
+    scope.release();
 
     if (slot.isTaintedByOpaqueObject() || receiver->methodTable()->defineOwnProperty != JSObject::defineOwnProperty) {
         if (mightBeSpecialProperty(vm, receiver->type(), propertyName.uid()))

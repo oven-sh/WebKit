@@ -1341,20 +1341,13 @@ JSValue Graph::tryGetConstantProperty(
     // loading - and then using - an invalid JSValue in the case that unbeknownst to us our code
     // is doomed.
     //
-    // One argument in favor of this code is that it should definitely work because the butterfly
-    // is always set before the structure. However, we don't currently have a fence between those
-    // stores. It's not clear if this matters, however. We only shrink the propertyStorage while
-    // holding the Structure's lock. So, for this to fail, you'd need an access on a constant
-    // object pointer such that the inline caches told us that the object had a structure that it
-    // did not *yet* have, and then later,the object transitioned to that structure that the inline
-    // caches had already seen. And then the processor reordered the stores. Seems unlikely and
-    // difficult to test. I believe that this is worth revisiting but it isn't worth losing sleep
-    // over. Filed:
+    // The butterfly is always set before the structure, and those stores are fenced while a plan
+    // may read the heap. We only shrink the propertyStorage while holding the Structure's lock.
     // https://bugs.webkit.org/show_bug.cgi?id=134641
     //
-    // For now, we just do the minimal thing: defend against the structure right now being
-    // incompatible with the getDirect we're trying to do. The easiest way to do that is to
-    // determine if the structure belongs to the proven set.
+    // What is left is to defend against the structure right now being incompatible with the
+    // getDirect we're trying to do. The easiest way to do that is to determine if the structure
+    // belongs to the proven set.
 
     JSValue result;
     Structure* objectStructure;

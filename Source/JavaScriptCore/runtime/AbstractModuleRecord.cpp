@@ -1472,7 +1472,7 @@ JSModuleNamespaceObject* AbstractModuleRecord::getModuleNamespace(JSGlobalObject
 
 #if ASSERT_ENABLED
     if (auto* cyclic = dynamicDowncast<CyclicModuleRecord>(this))
-        ASSERT(cyclic->status() != CyclicModuleRecord::Status::New && cyclic->status() != CyclicModuleRecord::Status::Unlinked);
+        ASSERT(cyclic->status() != CyclicModuleRecord::Status::New);
 #endif
 
     // https://tc39.es/ecma262/#sec-getmodulenamespace

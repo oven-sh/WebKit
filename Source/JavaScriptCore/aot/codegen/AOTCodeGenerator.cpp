@@ -47,6 +47,7 @@
 #include <bit>
 #include <ranges>
 #include <type_traits>
+#include <wtf/CheckedArithmetic.h>
 #include <wtf/Scope.h>
 #include <wtf/SetForScope.h>
 #include <wtf/text/MakeString.h>
@@ -4415,6 +4416,25 @@ std::optional<CodeGenerator::CountedLoop> CodeGenerator::findCountedLoopAt(size_
             number = code().onlyUserOf(number);
         return number && (opcodeOf(number) == Opcode::Add || opcodeOf(number) == Opcode::Sub) && code().at(number).form() == OperatorForm::Integers;
     };
+    auto isAtEndOfIteration = [&](BlockID id, ValueID value) {
+        static constexpr OpcodeSet operationsBehind { Opcode::Narrowed, Opcode::Box, Opcode::Unbox, Opcode::IntegerToNumber, Opcode::NumberToInteger, Opcode::WidenInteger, Opcode::NarrowInteger, Opcode::Add, Opcode::Sub, Opcode::Mul, Opcode::Div, Opcode::Mod, Opcode::Increment, Opcode::Decrement, Opcode::Negate, Opcode::LoopHint };
+        static constexpr unsigned mostJumps = 6;
+        std::span<const ValueID> values = code().valuesOf(id);
+        auto behind = std::ranges::find(values, value);
+        for (unsigned jumps = 0; jumps <= mostJumps; ++jumps) {
+            if (!std::all_of(behind, values.end(), [&](ValueID operation) { return operationsBehind.contains(opcodeOf(operation)); }))
+                return false;
+            const Block& block = code().at(id);
+            if (leadsBack(block))
+                return true;
+            if (block.terminator.kind != TerminatorKind::Jump)
+                return false;
+            id = code().at(block.terminator.next()).to;
+            values = code().valuesOf(id);
+            behind = values.begin();
+        }
+        return false;
+    };
     auto mayBelongToTurn = [&](BlockID id) {
         const Block& block = code().at(id);
         if (!block.isInLoop || block.isLoopHead || code().handlerOf(id) || block.subject || block.isEntry || block.isHandlerBlock() || block.frequency != blockOfHead.frequency)
@@ -4433,6 +4453,8 @@ std::optional<CodeGenerator::CountedLoop> CodeGenerator::findCountedLoopAt(size_
             }
             EffectTraits traits = operation.traits();
             if (traits.mayRunOtherCode() || traits.mayBeTerminated() || isNeverType(operation.type))
+                return false;
+            if (BigIntValues::isArithmetic(operation) && typeOf(value).primitives & Primitive::BigInt && !isAtEndOfIteration(id, value))
                 return false;
             if ((operation.opcode == Opcode::GetTypedArrayElement || operation.opcode == Opcode::PutTypedArrayElement) && operation.typedArrayType() == NotTypedArray && !operation.isInsideView())
                 return false;
@@ -4728,6 +4750,8 @@ std::optional<CodeGenerator::CountedLoop> CodeGenerator::findCountedLoopAt(size_
         auto last = std::ranges::find_if(loop.turn, [&](BlockID block) { return findBackEdgeBlock(block) == loop.turn.last(); });
         if (last == loop.turn.end() || loop.turn.contains(code().at(code().at(*last).terminator.notTaken()).to))
             return std::nullopt;
+        if (std::ranges::any_of(loop.turn, [&](BlockID block) { return block != *last && endsInTest(code().at(block)); }))
+            return std::nullopt;
         test = code().at(*last).terminator.conditionOperand();
         readTest();
         ValueID tested = integerHandedOnBy(code().at(test).operand(0));
@@ -4822,6 +4846,8 @@ std::optional<CodeGenerator::CountedLoop> CodeGenerator::findCountedLoopAt(size_
                 holdAgainstBound(length);
             }
             if (std::abs(held.step) > largestStepOfIndex || std::abs(held.offset) > largestOffsetOfIndex)
+                return false;
+            if (held.step > 0 && (CheckedInt64(loop.mostTurns) * held.step + (typeOf(carried).integers.maximum + held.offset)).hasOverflowed())
                 return false;
             for (SteppedIndex& other : loop.steppedIndexes) {
                 if (other.indexOfParameter == held.indexOfParameter && other.step == held.step && other.length == length) {
@@ -7009,7 +7035,15 @@ void CodeGenerator::declareAccessesSlow(const OperationContext& context)
         return;
     }
 
-    Effects effects = effectsOf(context);
+    const Effects& effects = effectsOf(context);
+    bool mayConvertCells = AOTHeaps::mayConvertCells(effects);
+    for (const DeclaredAccesses& known : m_declaredAccesses) {
+        if (known.reads == effects.reads && known.writes == effects.writes && known.mayCollect == effects.mayCollect && known.mayConvertCells == mayConvertCells) {
+            m_out.setDeclaredAccesses(known.heapsRead, known.heapsWritten);
+            return;
+        }
+    }
+
     HeapList reads;
     HeapList writes;
     heaps().appendHeaps(effects.reads, reads);
@@ -7017,9 +7051,13 @@ void CodeGenerator::declareAccessesSlow(const OperationContext& context)
     heaps().appendHeapsOfConvertedCells(reads);
     if (effects.mayCollect)
         heaps().appendHeapsWrittenByCollection(writes);
-    if (AOTHeaps::mayConvertCells(effects))
+    if (mayConvertCells)
         heaps().appendHeapsOfConvertedCells(writes);
-    m_out.setDeclaredAccesses(m_proc.heapSet(reads.span()), m_proc.heapSet(writes.span()));
+    static constexpr size_t maxDeclaredAccesses = 32;
+    if (m_declaredAccesses.size() == maxDeclaredAccesses)
+        m_declaredAccesses.shrink(0);
+    m_declaredAccesses.append({ effects.reads, effects.writes, effects.mayCollect, mayConvertCells, m_proc.heapSet(reads.span()), m_proc.heapSet(writes.span()) });
+    m_out.setDeclaredAccesses(m_declaredAccesses.last().heapsRead, m_declaredAccesses.last().heapsWritten);
 }
 
 LBasicBlock CodeGenerator::blockFor(BlockID id) const

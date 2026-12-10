@@ -34,6 +34,7 @@
 #include "DFGFinalizer.h"
 #include "DFGJITCode.h"
 #include "DeferredCompilationCallback.h"
+#include "Heap.h"
 #include "JITPlan.h"
 #include "Operands.h"
 #include "ProfilerCompilation.h"
@@ -141,6 +142,8 @@ private:
     Vector<BytecodeIndex> m_tierUpAndOSREnterBytecodes;
 
     RefPtr<DeferredCompilationCallback> m_callback;
+
+    std::optional<JSC::Heap::ConcurrentReaderScope> m_heapReaderScope;
 };
 
 #endif // ENABLE(DFG_JIT)

@@ -898,12 +898,26 @@ void ProxyObject::validatePositiveSetTrapResult(JSGlobalObject* globalObject, JS
     }
 }
 
+static NEVER_INLINE bool askHasBeforeSloppyGlobalWrite(JSGlobalObject* globalObject, ProxyObject* object, PropertyName propertyName, PutPropertySlot& slot)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    slot.setContext(PutPropertySlot::UnknownContext);
+    object->hasProperty(globalObject, propertyName);
+    RETURN_IF_EXCEPTION(scope, false);
+    return true;
+}
+
 bool ProxyObject::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
 {
     slot.disableCaching();
     slot.setIsTaintedByOpaqueObject();
 
     ProxyObject* thisObject = uncheckedDowncast<ProxyObject>(cell);
+    if (slot.context() == PutPropertySlot::SloppyGlobalName) [[unlikely]] {
+        if (!askHasBeforeSloppyGlobalWrite(globalObject, thisObject, propertyName, slot))
+            return false;
+    }
     auto performDefaultPut = [&] () {
         JSObject* target = thisObject->target();
         return target->methodTable()->put(target, globalObject, propertyName, value, slot);

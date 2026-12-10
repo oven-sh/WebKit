@@ -914,9 +914,9 @@ public:
 
     const Butterfly* butterfly() const LIFETIME_BOUND { return m_butterfly.get(); }
     Butterfly* butterfly() LIFETIME_BOUND { return m_butterfly.get(); }
-    Dependency fencedButterfly(Butterfly*& butterfly)
+    Butterfly* butterflyAfter(Dependency& dependency)
     {
-        return Dependency::loadAndFence(static_cast<Butterfly**>(butterflyAddress()), butterfly);
+        return dependency.consumeLoadAndFence(static_cast<Butterfly**>(butterflyAddress()));
     }
 
     ConstPropertyStorage outOfLineStorage() const { return m_butterfly->propertyStorage(); }

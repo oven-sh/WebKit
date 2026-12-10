@@ -296,10 +296,10 @@ struct MissesOfPairs {
 };
 
 struct PlaceOfOrdinaryConstructor {
-    static constexpr unsigned numberOfPlacesLog2 = 6;
+    static constexpr unsigned numberOfPlacesLog2 = 8;
     static constexpr unsigned numberOfPlaces = 1u << numberOfPlacesLog2;
     static constexpr unsigned placeThatIsNeverRead = numberOfPlaces;
-    static constexpr int32_t asksFilter = 1;
+    static constexpr int32_t walksChainFirst = 1;
 
     static constexpr unsigned indexFor(uint32_t structureIDBits) { return structureIDBits * HashedSlot::structureMultiplier >> (32 - numberOfPlacesLog2); }
 };
@@ -308,8 +308,12 @@ struct PrototypeChainFilter {
     static constexpr unsigned numberOfFiltersLog2 = 8;
     static constexpr unsigned numberOfFilters = 1u << numberOfFiltersLog2;
     static constexpr unsigned numberOfBitsLog2 = 6;
+    static constexpr unsigned unitOfObjectLog2 = 3;
+    static constexpr int32_t objectIsNotOnChain = 1;
 
     uint32_t structureID;
+    // Bits of the address, in words, of the object that was last looked for along the chain. They tell it where all cells lie in 32 GB.
+    uint32_t objectLookedFor;
     uint64_t objects;
 };
 
@@ -558,7 +562,6 @@ struct PropertyCacheWords {
 #if !defined(BUN_HARDENED)
     SlotHandlers handlers;
 #endif
-    uint64_t headersOfPrototypeSlotsOfOrdinaryConstructors[PlaceOfOrdinaryConstructor::numberOfPlaces + 1];
     static constexpr unsigned shiftOfPlaceOfStructureBelowBuiltinClass = structureIDPlaceShift;
     static constexpr unsigned numberOfStructuresBelowBuiltinClasses = 64;
     uint32_t structuresBelowBuiltinClasses[numberOfStructuresBelowBuiltinClasses];

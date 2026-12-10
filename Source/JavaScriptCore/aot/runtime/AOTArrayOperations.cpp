@@ -45,9 +45,13 @@ namespace JSC { namespace AOT {
 
 static NEVER_INLINE bool appendBoxedDoubles(JSGlobalObject* globalObject, VM& vm, JSArray* target, const double* numbers, unsigned length)
 {
-    Vector<EncodedJSValue, 16> boxed(length, [&](size_t i) {
-        return JSValue::encode(JSValue(JSValue::EncodeAsDouble, numbers[i]));
-    });
+    Vector<EncodedJSValue, 16> boxed;
+    if (!boxed.tryReserveInitialCapacity(length)) [[unlikely]]
+        return false;
+    boxed.grow(length);
+    EncodedJSValue* elements = boxed.mutableSpan().data();
+    for (unsigned i = 0; i < length; ++i)
+        elements[i] = JSValue::encode(JSValue(JSValue::EncodeAsDouble, numbers[i]));
     return target->appendMemcpy(globalObject, vm, target->length(), ArrayWithContiguous, boxed.span());
 }
 
@@ -157,9 +161,13 @@ static NEVER_INLINE bool tryAppendArrayWithHoles(JSGlobalObject* globalObject, V
     };
     if (tryFillEmptyTarget(vm, target, length, valueAt))
         return true;
-    Vector<EncodedJSValue, 16> values(length, [&](size_t i) {
-        return JSValue::encode(valueAt(i));
-    });
+    Vector<EncodedJSValue, 16> values;
+    if (!values.tryReserveInitialCapacity(length)) [[unlikely]]
+        return false;
+    values.grow(length);
+    EncodedJSValue* elements = values.mutableSpan().data();
+    for (unsigned i = 0; i < length; ++i)
+        elements[i] = JSValue::encode(valueAt(i));
     if (!target->tryMakeWritableContiguous(vm).data())
         return false;
     return target->appendMemcpy(globalObject, vm, target->length(), ArrayWithContiguous, values.span());

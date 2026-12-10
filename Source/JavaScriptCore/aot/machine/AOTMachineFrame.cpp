@@ -168,7 +168,7 @@ static std::span<uint8_t> planBlocksOfFramedPart(Procedure& proc)
         if (!block->last()->isUnconditionalJump())
             return { };
         if (runsInFrame) {
-            if (addressInFrameMayLiveOn && allocation.isInFramedPart(block))
+            if (addressInFrameMayLiveOn)
                 return { };
             frameAt[block->index()] |= Frame::isTornDownAtEnd;
             continue;
@@ -191,7 +191,7 @@ static FrameCoverage chooseCoverageOfPlannedFrame(const Procedure& proc, bool ha
     const uint32_t numberOfRareRegions = static_cast<uint32_t>(proc.order().rareRegions().size());
     for (uint32_t region = 0; region < numberOfRareRegions; ++region) {
         if (allocation.needsFrameIn(region))
-            return FrameCoverage::RareRegions;
+            return proc.stackSlots().empty() ? FrameCoverage::RareRegions : FrameCoverage::WholeFunction;
     }
     return FrameCoverage::None;
 }
@@ -232,6 +232,20 @@ static BarriersOnWayBack readBarriersOf(const Liveness& liveness, const Operatio
     return isStore(operation->opcode()) || liveness.worksInMemory(operation) ? BarriersOnWayBack::MayBeOwed : BarriersOnWayBack::NotSeen;
 }
 
+static BarriersOnWayBack readBarriersAtEndOf(const Liveness& liveness, const Block* block)
+{
+    BarriersOnWayBack barriers = BarriersOnWayBack::NotSeen;
+    for (size_t index = block->size(); index-- && barriers == BarriersOnWayBack::NotSeen;) {
+        if (const Operation* operation = block->operations()[index]; liveness.standsInItsBlock(operation))
+            barriers = readBarriersOf(liveness, operation);
+    }
+    for (const Operation* sunk : liveness.sunkInto(block)) {
+        if (barriers == BarriersOnWayBack::NotSeen)
+            barriers = readBarriersOf(liveness, sunk);
+    }
+    return barriers;
+}
+
 static bool mayOweBarrierAtHeadOf(Procedure& proc, const Block* head)
 {
     const Order& order = proc.order();
@@ -252,15 +266,7 @@ static bool mayOweBarrierAtHeadOf(Procedure& proc, const Block* head)
     reachPredecessorsOf(head);
     while (!blocksToVisit.isEmpty()) {
         const Block* block = blocksToVisit.takeLast();
-        BarriersOnWayBack barriers = BarriersOnWayBack::NotSeen;
-        for (size_t index = block->size(); index-- && barriers == BarriersOnWayBack::NotSeen;) {
-            if (const Operation* operation = block->operations()[index]; liveness.standsInItsBlock(operation))
-                barriers = readBarriersOf(liveness, operation);
-        }
-        for (const Operation* sunk : liveness.sunkInto(block)) {
-            if (barriers == BarriersOnWayBack::NotSeen)
-                barriers = readBarriersOf(liveness, sunk);
-        }
+        BarriersOnWayBack barriers = readBarriersAtEndOf(liveness, block);
         if (barriers == BarriersOnWayBack::MayBeOwed)
             return true;
         if (barriers == BarriersOnWayBack::AreSettled || block->isEntry())
@@ -270,6 +276,64 @@ static bool mayOweBarrierAtHeadOf(Procedure& proc, const Block* head)
         reachPredecessorsOf(block);
     }
     return false;
+}
+
+static bool headsOfFramedPartMayStay(Procedure& proc, const Frame& frame)
+{
+    if (proc.allocation().headsOfFramedPart().size() < 2)
+        return true;
+
+    const Liveness& liveness = proc.liveness();
+    std::span<Block* const> blocksInOrder = proc.order().blocksInOrder();
+    BitSpan answersForItself = BitSpan::create(proc.arena(), proc.numberOfBlocks());
+    BitSpan mayOweAtHead = BitSpan::create(proc.arena(), proc.numberOfBlocks());
+    BitSpan isReached = BitSpan::create(proc.arena(), proc.numberOfBlocks());
+    ArenaVector<const Block*> blocksToVisit;
+
+    for (const Block* block : blocksInOrder) {
+        BarriersOnWayBack barriers = readBarriersAtEndOf(liveness, block);
+        if (barriers != BarriersOnWayBack::NotSeen)
+            answersForItself.set(block->index());
+        if (block->isLandingPad())
+            mayOweAtHead.set(block->index());
+        if (block->isLandingPad() ? barriers != BarriersOnWayBack::AreSettled : barriers == BarriersOnWayBack::MayBeOwed)
+            blocksToVisit.append(proc.arena(), block);
+    }
+    while (!blocksToVisit.isEmpty()) {
+        for (const Edge& edge : blocksToVisit.takeLast()->successors()) {
+            if (mayOweAtHead.get(edge.block()->index()))
+                continue;
+            mayOweAtHead.set(edge.block()->index());
+            if (!answersForItself.get(edge.block()->index()))
+                blocksToVisit.append(proc.arena(), edge.block());
+        }
+    }
+
+    auto reach = [&](const Block* block) {
+        if (isReached.get(block->index()))
+            return;
+        isReached.set(block->index());
+        blocksToVisit.append(proc.arena(), block);
+    };
+    for (const Block* block : blocksInOrder) {
+        if (mayOweAtHead.get(block->index()) && proc.allocation().isInFramedPart(block) && frame.isSetUpAtHeadOf(block))
+            reach(block);
+    }
+    while (!blocksToVisit.isEmpty()) {
+        const Block* block = blocksToVisit.takeLast();
+        BarriersOnWayBack barriers = BarriersOnWayBack::NotSeen;
+        for (size_t index = 0; index < block->size() && barriers == BarriersOnWayBack::NotSeen; ++index) {
+            if (const Operation* operation = block->operations()[index]; operation->opcode() == Patch && liveness.standsInItsBlock(operation))
+                barriers = readBarriersOf(liveness, operation);
+        }
+        if (barriers == BarriersOnWayBack::MayBeOwed)
+            return false;
+        if (barriers == BarriersOnWayBack::AreSettled)
+            continue;
+        for (const Edge& edge : block->successors())
+            reach(edge.block());
+    }
+    return true;
 }
 
 // Decides for the head of each rare region whether its setup tests the stack.
@@ -286,6 +350,8 @@ static std::optional<BitSpan> findSetupsThatMustNotStopFunction(Procedure& proc,
     const bool setupsMayStopFunction = !proc.largestFrameSetUpWithoutStackCheck() || mostBytes > proc.largestFrameSetUpWithoutStackCheck();
     if (!setupsMayStopFunction)
         return BitSpan();
+    if (coverage == FrameCoverage::FramedPart && !headsOfFramedPartMayStay(proc, frame))
+        return std::nullopt;
 
     BitSpan result = BitSpan::create(proc.arena(), proc.numberOfBlocks());
     std::span<const Block*> lastReachedFrom = proc.arena().createSpan<const Block*>(proc.numberOfBlocks());

@@ -576,6 +576,8 @@ Vector<Reference, 8> Walker::allocateMergedObjectsIn(std::span<const Reference> 
         ValueID cell = value && value.isValue() ? underlyingCellOf(m_code, value.id()) : ValueID();
         if (!cell || m_code.isConstant(cell) || !isMergedFreshObject(cell) || !m_state.isFresh(Reference::value(cell)))
             continue;
+        if (std::ranges::count_if(written, [&](Reference other) { return other && other.isValue() && underlyingCellOf(m_code, other.id()) == cell; }) != 1)
+            continue;
         if (Reference allocated = allocateMergedObject(*this, cell, m_origin))
             value = allocated;
         if (isUnreachable())
