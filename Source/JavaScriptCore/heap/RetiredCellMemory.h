@@ -3,7 +3,7 @@
 #include <bmalloc/BPlatform.h>
 #include <wtf/Platform.h>
 
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
 
 #include <wtf/Noncopyable.h>
 #include <wtf/StdLibExtras.h>
@@ -84,4 +84,4 @@ private:
 
 } // namespace JSC
 
-#endif // BUSE(MIMALLOC_DOMAINS)
+#endif // BUSE(HARDENED_MALLOC)

@@ -32,7 +32,7 @@ namespace WTF {
 
 // For a buffer that is written from start to end and then adopted by a StringImpl. A helper thread
 // faults a large one in ahead of the writes; see pas_prefault_supply.h.
-#if ENABLE(MALLOC_HEAP_BREAKDOWN) || BUSE(MIMALLOC_DOMAINS)
+#if ENABLE(MALLOC_HEAP_BREAKDOWN) || BUSE(HARDENED_MALLOC)
 // (With domains the characters of a string have a domain of their own, which StringImplMalloc names and fastMalloc does not.)
 using StringImplMallocWithBackgroundPrefault = StringImplMalloc;
 #else

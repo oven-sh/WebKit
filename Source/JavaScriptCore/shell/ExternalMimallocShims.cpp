@@ -41,7 +41,7 @@ extern "C" void mi_on_thread_idle(void) noexcept
     mi_theap_collect(mi_theap_get_default(), /* force */ false);
 }
 
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
 // The vendored mimalloc has no domains: here all of their heaps are the main one, and no address is said to belong to one. (Not a heap each: it loses
 // count of the heaps of a thread when there are more than 16.) The windows only have the size that MimallocDomains.cpp checks.
 extern "C" mi_heap_t* mi_heap_new_in_domain(size_t) { return mi_heap_main(); }
@@ -49,6 +49,7 @@ extern "C" mi_heap_t* mi_heap_new_typed(size_t) { return mi_heap_main(); }
 extern "C" bool mi_heap_make_permanent(mi_heap_t*) { return false; }
 extern "C" int mi_domain_of(const void*) { return -1; }
 extern "C" size_t mi_usable_size_from(const void* pointer) { return mi_usable_size(pointer); }
+extern "C" size_t mi_domain_room(bool) noexcept { return SIZE_MAX; }
 extern "C" void mi_domain_windows(void** start, void** end) noexcept
 {
     *start = nullptr;

@@ -178,7 +178,7 @@ void scavengeThisThread(bool force)
     pas_thread_local_cache_shrink(pas_thread_local_cache_try_get(),
                                   pas_lock_is_not_held);
 #endif
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
     mi_collect(force); // What the thread holds of every heap.
 #elif BUSE(MIMALLOC)
     mi_theap_collect(mi_theap_get_default(), force);

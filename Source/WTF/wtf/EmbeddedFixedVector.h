@@ -136,9 +136,13 @@ public:
 private:
     static void* allocate(size_t size)
     {
-        // One of plain numbers is a table that the engine makes once and relies on, with its length in front. One of anything else may hold pointers, as an object does.
+        // One of plain numbers is a table that the engine makes once and relies on, with its length in front. One of anything else but JSValues may hold pointers, as an object does.
         if constexpr (isPlainNumbers<T>)
             return MallocForTables<Malloc>::malloc(size);
+#if BUSE(HARDENED_MALLOC)
+        else if constexpr (std::is_same_v<MallocForElements<T, Malloc>, ValuesMalloc>)
+            return FixedValuesMalloc::malloc(size);
+#endif
         else
             return WTF_MALLOC_FOR_CLASS_WITH_ALLOCATOR(EmbeddedFixedVector, Malloc, size);
     }

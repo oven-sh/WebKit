@@ -54,7 +54,7 @@ class Subspace {
 public:
     JS_EXPORT_PRIVATE virtual ~Subspace();
 
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
     RetiredLargeCells& retiredLargeCells() LIFETIME_BOUND { return m_retiredLargeCells; }
     void releaseRetiredMemory();
 #endif
@@ -120,7 +120,7 @@ protected:
     BlockDirectory* m_firstDirectory { nullptr };
     SentinelLinkedList<PreciseAllocation, BasicRawSentinelNode<PreciseAllocation>> m_preciseAllocations;
 
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
     RetiredLargeCells m_retiredLargeCells;
 #endif
 

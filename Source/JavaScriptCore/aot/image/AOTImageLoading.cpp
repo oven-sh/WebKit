@@ -141,7 +141,7 @@ static bool isAddressRandomizationDisabled()
 static void* chooseAddressForCode(size_t size)
 {
 #if OS(LINUX) && CPU(ADDRESS64)
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
     static constexpr uintptr_t lowestRandomAddress = ReservedRangeHeap::lowestRandomAddress;
 #else
     static constexpr uintptr_t lowestRandomAddress = 64 * GB;

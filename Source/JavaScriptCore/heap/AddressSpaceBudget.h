@@ -128,7 +128,7 @@ static constexpr size_t sizeOfTablesOfFirstThread = 12 * MB;
 // The stack of the first thread as it grows, and what the host maps for itself.
 static constexpr size_t sizeOfStackAndMapsOfHost = 16 * MB;
 // malloc takes this much whatever the program is, and this many times the size of the program.
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
 // Each class and size has memory of its own, and the allocator leaves some of what a limit allows to others.
 static constexpr size_t sizeOfAllocationsAtStart = 128 * MB;
 #else

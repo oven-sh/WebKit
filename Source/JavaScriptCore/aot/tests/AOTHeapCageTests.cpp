@@ -608,7 +608,7 @@ static void takeAllOfSize(size_t size, TakesFromTypedHeaps takesFromTypedHeaps, 
         void* block;
         return tryFastMalloc(size).getValue(block) ? block : nullptr;
     });
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
     for (MallocDomain domain : { MallocDomain::Storage, MallocDomain::Buffers, MallocDomain::PrimitiveBytes })
         takeAll([&] { return tryDomainMalloc(domain, size); });
     if (takesFromTypedHeaps == TakesFromTypedHeaps::No)
@@ -1452,7 +1452,7 @@ static void checkInfallibleScopeUsesReserve()
         AOT_TEST_CHECK(!cage.allocationsAreInfallible() && cage.reserveSize() < whole && traps.needsOutOfMemoryError() && cage.owesCollection());
         AOT_TEST_CHECK(!cage.tryTakeBackOutOfMemoryError(vm) && traps.needsOutOfMemoryError());
     }
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
     // The collection makes room for cells of the same kinds alone. The reserve would be for any kind.
     AOT_TEST_CHECK(!cage.tryTakeBackOutOfMemoryError(vm) && traps.needsOutOfMemoryError());
     AOT_TEST_CHECK(JSBigInt::tryCreateWithLength(vm, shortLength));

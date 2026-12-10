@@ -254,7 +254,7 @@ private:
 };
 
 class ArrayBuffer final : public GCIncomingRefCounted<ArrayBuffer> {
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
     // tryCreate asks under the name of this class (WTF_TRY_MALLOC_FOR_CLASS). With the operator new of the base, new would ask under another.
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(ArrayBuffer);
 #endif
@@ -283,12 +283,15 @@ public:
     static RefArrayBuffer createFromSpan(NOESCAPE std::span<const uint8_t> span) { return create(span); }
 #endif
     JS_EXPORT_PRIVATE static Ref<ArrayBuffer> create(ArrayBufferContents&&);
+    JS_EXPORT_PRIVATE static RefPtr<ArrayBuffer> tryCreateFromContents(ArrayBufferContents&&);
+    // The source stays as it is if there is no memory for the new object.
+    static RefPtr<ArrayBuffer> tryCreateByTransfer(VM&, ArrayBuffer& source);
     JS_EXPORT_PRIVATE static Ref<ArrayBuffer> createAdopted(std::span<const uint8_t>);
     JS_EXPORT_PRIVATE static Ref<ArrayBuffer> createFromBytes(std::span<const uint8_t> data, ArrayBufferDestructorFunction&&);
     // For bytes that other code goes on reading or writing until the destructor runs. (createFromBytes may move them, and run the destructor at once.)
     JS_EXPORT_PRIVATE static Ref<ArrayBuffer> createFromBytesInPlace(std::span<const uint8_t> data, ArrayBufferDestructorFunction&&);
     JS_EXPORT_PRIVATE static Ref<ArrayBuffer> createShared(Ref<SharedArrayBufferContents>&&, bool forceFixedLengthIfWasm = true);
-    // Given a VM (whose lock the caller holds), a buffer that can grow and finds no room collects and tries once more. Only with BUSE(MIMALLOC_DOMAINS).
+    // Given a VM (whose lock the caller holds), a buffer that can grow and finds no room collects and tries once more. Only with BUSE(HARDENED_MALLOC).
     JS_EXPORT_PRIVATE static RefPtr<ArrayBuffer> tryCreate(size_t numElements, unsigned elementByteSize, std::optional<size_t> maxByteLength = std::nullopt, ArrayBufferContents::InitializationPolicy = ArrayBufferContents::InitializationPolicy::ZeroInitialize, VM* = nullptr);
     JS_EXPORT_PRIVATE static RefPtr<ArrayBuffer> tryCreate(ArrayBuffer&);
     JS_EXPORT_PRIVATE static RefPtr<ArrayBuffer> tryCreate(std::span<const uint8_t> = { });

@@ -178,7 +178,7 @@ protected:
 // Or we could say that "const" doesn't make sense at all and use "StringImpl&" and "StringImpl*" everywhere.
 // Right now we use a mix of both, which makes code more confusing and has no benefit.
 
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
 // StringImplMalloc allocates characters by themselves: the buffer of a string that owns one. They lie among the bytes of ArrayBuffers.
 // StringImplHeaderMalloc allocates a StringImpl with its characters behind it, and nothing else, from a heap that keeps its pages: where one started, only
 // another one of its size class starts. (Up to the size that mi_heap_new_typed is for.)
@@ -203,7 +203,7 @@ concept FreeableByStringImplMalloc = requires
 
 class StringImpl : private StringImplShape, public NoVirtualDestructorBase {
     WTF_MAKE_NONCOPYABLE(StringImpl);
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
 public:
     WTF_ALLOW_COMPACT_POINTERS_IMPL;
     void* operator new(size_t, void* p) { return p; }

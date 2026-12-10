@@ -65,6 +65,12 @@ MarkedBlock::Handle* MarkedBlock::tryCreate(JSC::Heap& heap, AlignedMemoryAlloca
         if (!(balance % 10))
             dataLog("MarkedBlock Balance: ", balance, "\n");
     }
+#if BUSE(HARDENED_MALLOC)
+    // The heap of handles can be out of room where that of blocks is not.
+    std::unique_ptr<void, decltype(&fastFree)> memoryOfHandle { WTF_TRY_MALLOC_FOR_CLASS(Handle, sizeof(Handle)), fastFree };
+    if (!memoryOfHandle) [[unlikely]]
+        return nullptr;
+#endif
     // The first block of a directory is often its only one and is seldom filled.
     if (!blockSpace)
         blockSpace = isFirstInDirectory == IsFirstInDirectory::Yes ? alignedMemoryAllocator->tryAllocateAlignedMemory(blockSize, blockSize) : alignedMemoryAllocator->tryAllocateBlockToFill();
@@ -72,7 +78,11 @@ MarkedBlock::Handle* MarkedBlock::tryCreate(JSC::Heap& heap, AlignedMemoryAlloca
         return nullptr;
     if (scribbleFreeCells())
         scribble(blockSpace, blockSize);
+#if BUSE(HARDENED_MALLOC)
+    return new (NotNull, memoryOfHandle.release()) Handle(heap, alignedMemoryAllocator, blockSpace);
+#else
     return new Handle(heap, alignedMemoryAllocator, blockSpace);
+#endif
 }
 
 MarkedBlock::Handle::Handle(JSC::Heap& heap, AlignedMemoryAllocator* alignedMemoryAllocator, void* blockSpace)
@@ -92,7 +102,7 @@ MarkedBlock::Handle::~Handle()
         if (!(balance % 10))
             dataLog("MarkedBlock Balance: ", balance, "\n");
     }
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
     BlockDirectory* directory = m_alignedMemoryAllocator == heap.cagedAllocator.get() && !heap.isShuttingDown() ? m_directory : nullptr;
 #endif
     m_directory->removeBlock(this, BlockDirectory::WillDeleteBlock::Yes);
@@ -101,7 +111,7 @@ MarkedBlock::Handle::~Handle()
     unpoisonCells();
 #endif
     m_block->~MarkedBlock();
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
     if (directory)
         directory->retire(m_block);
     else

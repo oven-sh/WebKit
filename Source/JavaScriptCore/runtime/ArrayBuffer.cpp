@@ -161,7 +161,7 @@ ArrayBufferContents::ArrayBufferContents(void* data, size_t sizeInBytes, std::op
     , m_hasMaxByteLength(!!maxByteLength)
 {
     RELEASE_ASSERT(m_sizeInBytes <= MAX_ARRAY_BUFFER_SIZE);
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
     // The bytes that scripts read and write lie where only such bytes lie. For a block that was allocated elsewhere and is handed over, that is seen to here.
     if (data && m_maxByteLength && !WTF::isInDomainOfBytesOrForeign(data)) {
         // (A length that does not fit the block comes from someone who looks at memory on purpose, such as bun:ffi.)
@@ -313,6 +313,27 @@ Ref<ArrayBuffer> ArrayBuffer::create(std::span<const uint8_t> span)
     return buffer.releaseNonNull();
 }
 
+RefPtr<ArrayBuffer> ArrayBuffer::tryCreateFromContents(ArrayBufferContents&& contents)
+{
+    void* memory = WTF_TRY_MALLOC_FOR_CLASS(ArrayBuffer, sizeof(ArrayBuffer));
+    if (!memory) [[unlikely]]
+        return nullptr;
+    return adoptRef(*new (NotNull, memory) ArrayBuffer(WTF::move(contents)));
+}
+
+RefPtr<ArrayBuffer> ArrayBuffer::tryCreateByTransfer(VM& vm, ArrayBuffer& source)
+{
+    void* memory = WTF_TRY_MALLOC_FOR_CLASS(ArrayBuffer, sizeof(ArrayBuffer));
+    if (!memory) [[unlikely]]
+        return nullptr;
+    ArrayBufferContents contents;
+    if (!source.transferTo(vm, contents)) [[unlikely]] {
+        fastFree(memory);
+        return nullptr;
+    }
+    return adoptRef(*new (NotNull, memory) ArrayBuffer(WTF::move(contents)));
+}
+
 Ref<ArrayBuffer> ArrayBuffer::create(ArrayBufferContents&& contents)
 {
     return adoptRef(*new ArrayBuffer(WTF::move(contents)));
@@ -371,11 +392,8 @@ RefPtr<ArrayBuffer> ArrayBuffer::tryCreate(std::span<const uint8_t> span)
     if (!contents.m_data)
         return nullptr;
 #if USE(BUN_JSC_ADDITIONS)
-    void* memory = WTF_TRY_MALLOC_FOR_CLASS(ArrayBuffer, sizeof(ArrayBuffer));
-    if (!memory) [[unlikely]]
-        return nullptr;
-    auto buffer = adoptRef(*new (NotNull, memory) ArrayBuffer(WTF::move(contents)));
-    if (!span.empty())
+    auto buffer = tryCreateFromContents(WTF::move(contents));
+    if (buffer && !span.empty())
         memcpy(buffer->data(), span.data(), span.size());
     return buffer;
 #else
@@ -420,10 +438,7 @@ RefPtr<ArrayBuffer> ArrayBuffer::tryCreate(size_t numElements, unsigned elementB
             return nullptr;
 #if USE(BUN_JSC_ADDITIONS)
         // operator new crashes when there is no memory. A function that reports failure must not do that for the object after it has found room for the contents.
-        void* memory = WTF_TRY_MALLOC_FOR_CLASS(ArrayBuffer, sizeof(ArrayBuffer));
-        if (!memory) [[unlikely]]
-            return nullptr;
-        return adoptRef(*new (NotNull, memory) ArrayBuffer(WTF::move(contents)));
+        return tryCreateFromContents(WTF::move(contents));
 #else
         return adoptRef(*new ArrayBuffer(WTF::move(contents)));
 #endif
@@ -437,7 +452,7 @@ RefPtr<ArrayBuffer> ArrayBuffer::tryCreate(size_t numElements, unsigned elementB
     if (sizeInBytes.value() > maxByteLength.value() || maxByteLength.value() > MAX_ARRAY_BUFFER_SIZE)
         return nullptr;
 
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
     // The collector does not count the addresses that are reserved for the largest size: garbage can hold all that buffers can have while it sees no reason to run.
     auto handle = tryAllocateResizableMemory(vm, sizeInBytes.value(), maxByteLength.value());
 #else
@@ -449,7 +464,7 @@ RefPtr<ArrayBuffer> ArrayBuffer::tryCreate(size_t numElements, unsigned elementB
 
     void* memory = handle->memory();
     ArrayBufferContents contents(memory, sizeInBytes.value(), maxByteLength.value(), handle.releaseNonNull());
-    return create(WTF::move(contents));
+    return tryCreateFromContents(WTF::move(contents));
 }
 
 ArrayBuffer::ArrayBuffer(ArrayBufferContents&& contents)

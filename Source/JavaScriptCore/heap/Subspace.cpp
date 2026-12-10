@@ -54,7 +54,7 @@ void Subspace::initialize(const HeapCellType& heapCellType, AlignedMemoryAllocat
 
 Subspace::~Subspace() = default;
 
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
 void Subspace::releaseRetiredMemory()
 {
     m_retiredLargeCells.removeAll([&](void* memory) {

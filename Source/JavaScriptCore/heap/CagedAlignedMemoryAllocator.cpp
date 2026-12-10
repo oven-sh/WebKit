@@ -176,7 +176,7 @@ CagedAlignedMemoryAllocator::CagedAlignedMemoryAllocator() = default;
 
 CagedAlignedMemoryAllocator::~CagedAlignedMemoryAllocator() = default;
 
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
 void CagedAlignedMemoryAllocator::releaseRetiredMemory()
 {
     m_retiredBlocksOfIsoSubspaces.removeAll([&](void* blockSpace) {

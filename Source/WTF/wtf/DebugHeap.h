@@ -131,7 +131,7 @@ private:
 
 #else // ENABLE(MALLOC_HEAP_BREAKDOWN)
 
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
 // Who gives an allocator a name is the engine, and allocates for itself: see StorageMalloc in FastMalloc.h.
 #define DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER_AND_EXPORT(Type, Export) \
     using Type##Malloc = ::WTF::StorageMalloc
@@ -143,7 +143,7 @@ private:
 #define DEFINE_ALLOCATOR_WITH_HEAP_IDENTIFIER(Type) \
     struct MakeDebugHeapMallocedImplMacroSemicolonifier##Type { }
 
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
 #define DECLARE_COMPACT_ALLOCATOR_WITH_HEAP_IDENTIFIER_AND_EXPORT(Type, Export) \
     using Type##Malloc = ::WTF::StorageMalloc
 #else

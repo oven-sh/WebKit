@@ -14,7 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
 // The consumer's allocator has these if it is built to keep domains apart, and otherwise this does not link. The vendored mimalloc does not have them,
 // so they are declared here and not in mimalloc.h.
 extern "C" mi_heap_t* mi_heap_new_in_domain(size_t domain);
@@ -23,6 +23,7 @@ extern "C" bool mi_heap_make_permanent(mi_heap_t*);
 extern "C" int mi_domain_of(const void*);
 extern "C" size_t mi_usable_size_from(const void*);
 extern "C" void mi_domain_windows(void** start, void** end) noexcept;
+extern "C" size_t mi_domain_room(bool forSmallBlocks) noexcept;
 #endif
 
 namespace bmalloc {
@@ -39,7 +40,7 @@ enum class MimallocHeap : uint8_t {
     PrimitiveBlocks, // The MarkedBlocks of the cells that hold the bytes of small typed arrays.
     PrimitivePrecise, // The same for cells too large for a block.
     Buffers, // The storage of containers that grow, of plain numbers, and what names BufferMalloc.
-    Storage, // What the engine builds for itself, and what has no class: the storage of containers of anything but plain numbers, hash tables, fixed vectors of plain numbers, and what an allocator with a name allocates (WTF::StorageMalloc).
+    Storage, // What the engine builds for itself, and what has no class: the storage of containers of anything but plain numbers and JSValues, hash tables, fixed vectors of plain numbers, and what an allocator with a name allocates (WTF::StorageMalloc).
     Strings, // StringImpl: a header, and characters behind it.
     StringHeaders, // StringImpl without characters behind it: at most a pointer or two (the owner of a substring, how to free an external string).
     AuxiliaryBlocks, // MarkedBlocks of butterflies and other storage of cells.
@@ -53,8 +54,9 @@ enum class MimallocHeap : uint8_t {
     WasmPayloads, // JSWebAssemblyException::Payload.
     WeakKeys, // WeakMapBuffer of keys and values (that of a WeakSet has keys only, and is Storage) and JSFinalizationRegistry::Registration.
     SparseArrays, // SparseArrayEntry.
+    FixedValues, // A fixed vector of JSValues, which has its length in front.
     Unclassified, // fastMalloc called by itself. It names no kind, and lies with nothing that is sorted here.
-    FirstOfObjects, // Objects: of classes with an operator new of their own (WTF_MAKE_TZONE_ALLOCATED, WTF_DEPRECATED_MAKE_FAST_ALLOCATED), or built on memory from WTF_MALLOC_FOR_CLASS, such as a fixed vector of anything but plain numbers.
+    FirstOfObjects, // Objects: of classes with an operator new of their own (WTF_MAKE_TZONE_ALLOCATED, WTF_DEPRECATED_MAKE_FAST_ALLOCATED), or built on memory from WTF_MALLOC_FOR_CLASS, such as a fixed vector of anything but plain numbers and JSValues.
 };
 
 class MimallocDomains {
@@ -77,7 +79,7 @@ public:
         return block;
     }
 
-#if !BUSE(MIMALLOC_DOMAINS)
+#if !BUSE(HARDENED_MALLOC)
 
     // This build has one heap for everything.
     BINLINE static void* tryMalloc(MimallocHeap, size_t size) { return mi_malloc(size); }
@@ -112,6 +114,10 @@ public:
 
     BINLINE static int domainOf(const void* pointer) { return mi_domain_of(pointer); }
 
+    // How much more the allocator is willing to map under the limits of the process. It stops well before the system would.
+    BINLINE static size_t room() { return mi_domain_room(false); }
+    BINLINE static size_t roomForSmallBlocks() { return mi_domain_room(true); }
+
     // The allocator places its arenas below this address. Whoever else chooses addresses stays above it.
     BINLINE static uintptr_t endOfWindows()
     {
@@ -135,7 +141,7 @@ private:
     BEXPORT static std::atomic<mi_heap_t*> s_heaps[numberOfHeaps];
     BEXPORT static std::atomic<uint64_t> s_seed;
 
-#endif // !BUSE(MIMALLOC_DOMAINS)
+#endif // !BUSE(HARDENED_MALLOC)
 };
 
 } // namespace bmalloc

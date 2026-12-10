@@ -142,7 +142,7 @@ MarkedBlock::Handle* BlockDirectory::findBlockForAllocation(LocalAllocator& allo
     }
 }
 
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
 // The classes whose blocks have a list of their own. (An IsoSubspace has the name of its class.)
 static bool cellsHoldChosenWords(Subspace& subspace)
 {
@@ -184,11 +184,15 @@ MarkedBlock::Handle* BlockDirectory::tryAllocateBlock(JSC::Heap& heap)
     MarkedBlock::Handle* handle = nullptr;
     if (hasRoomForBlock) [[likely]] {
         void* blockSpace = nullptr;
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
         if (subspace()->alignedMemoryAllocator() == heap.cagedAllocator.get())
             blockSpace = retiredBlocks().tryTake();
 #endif
         handle = MarkedBlock::tryCreate(heap, subspace()->alignedMemoryAllocator(), hasBlocks ? MarkedBlock::IsFirstInDirectory::No : MarkedBlock::IsFirstInDirectory::Yes, blockSpace);
+#if BUSE(HARDENED_MALLOC)
+        if (!handle && blockSpace) [[unlikely]]
+            retiredBlocks().add(blockSpace);
+#endif
     }
     if (!handle) {
         if (MarkedBlockCage::isRequired()) {

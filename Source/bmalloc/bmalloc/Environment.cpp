@@ -200,7 +200,7 @@ bool Environment::computeShouldBmallocAllocateThroughSystemHeap()
         return false;
     if (isWebKitMallocForceEnabled())
         return false;
-#if !BUSE(MIMALLOC_DOMAINS)
+#if !BUSE(HARDENED_MALLOC)
     // (Not with domains: what asks for memory there must not end up outside of them because of a variable of the environment.)
     if (isMallocEnvironmentVariableImplyingSystemMallocSet())
         return true;

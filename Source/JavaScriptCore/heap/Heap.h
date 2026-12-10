@@ -1240,7 +1240,7 @@ public:
 
     // AlignedMemoryAllocators
     std::unique_ptr<FastMallocAlignedMemoryAllocator> fastMallocAllocator;
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
     std::unique_ptr<FastMallocAlignedMemoryAllocator> fastMallocCellAllocator;
 #endif
     std::unique_ptr<GigacageAlignedMemoryAllocator> primitiveGigacageAllocator;
@@ -1272,7 +1272,7 @@ public:
     
     // Whenever possible, use subspaceFor<CellType>(vm) to get one of these subspaces.
     CompleteSubspace cellSpace;
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
     CompleteSubspace arrayWithStorageCellSpace;
     CompleteSubspace bigIntCellSpace;
     CompleteSubspace savedFrameCellSpace;

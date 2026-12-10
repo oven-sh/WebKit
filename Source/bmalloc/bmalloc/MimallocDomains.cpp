@@ -1,6 +1,6 @@
 #include "MimallocDomains.h"
 
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
 
 #include "CryptoRandom.h"
 #include "Mutex.h"
@@ -53,6 +53,7 @@ constexpr Placement placementOf(unsigned which)
     case MimallocHeap::WasmPayloads:
     case MimallocHeap::WeakKeys:
     case MimallocHeap::SparseArrays:
+    case MimallocHeap::FixedValues:
         return { 6, true };
     case MimallocHeap::CellBlocks:
     case MimallocHeap::CellPrecise:
@@ -121,4 +122,4 @@ void MimallocDomains::ensureHeaps()
 
 } // namespace bmalloc
 
-#endif // BUSE(MIMALLOC_DOMAINS)
+#endif // BUSE(HARDENED_MALLOC)

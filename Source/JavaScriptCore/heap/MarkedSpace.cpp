@@ -220,12 +220,12 @@ void MarkedSpace::freeMemory()
             static_cast<IsoSubspace&>(subspace).destroyLowerTierPreciseFreeList();
         return IterationStatus::Continue;
     });
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
     releaseRetiredMemory();
 #endif
 }
 
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
 void MarkedSpace::releaseRetiredMemory()
 {
     forEachSubspace([&](Subspace& subspace) {

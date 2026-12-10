@@ -209,7 +209,7 @@ public:
 
     MarkedBlock::Handle* findEmptyBlockToSteal();
 
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
     // For the memory of a block of this directory that is gone.
     void retire(void* blockSpace);
     void releaseRetiredMemory();
@@ -234,7 +234,7 @@ public:
     void dumpBits(PrintStream& = WTF::dataFile()) WTF_REQUIRES_SHARED_LOCK(m_bitvectorLock);
 
 private:
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
     RetiredBlocks& retiredBlocks();
 #endif
     friend class AlignedMemoryAllocator;
@@ -275,7 +275,7 @@ private:
     MutateGrowLock m_bitvectorLock;
     NO_UNIQUE_ADDRESS BlockOwnership m_blockOwnership;
     Lock m_localAllocatorsLock;
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
     RetiredBlocks m_retiredBlocks;
     RetiredBlocks* m_retiredBlocksOfKind { nullptr };
 #endif

@@ -79,7 +79,7 @@ NODELETE static inline bool isCacheAlignedForPreciseAllocation(void* memory)
     return dataCacheLineSize() - cacheLineOffsetForCellStart >= PreciseAllocation::cacheLineAdjustment;
 }
 
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
 static bool memoryStaysWithCellKind(JSC::Heap& heap, Subspace& subspace)
 {
     return subspace.alignedMemoryAllocator() == heap.cagedAllocator.get();
@@ -95,7 +95,7 @@ PreciseAllocation* PreciseAllocation::tryCreate(JSC::Heap& heap, size_t size, Su
     static_assert(halfAlignment == 8, "We assume that memory returned by malloc has alignment >= 8.");
     
     void* space = nullptr;
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
     if (memoryStaysWithCellKind(heap, *subspace)) {
         adjustedAlignmentAllocationSize = RetiredLargeCells::roundUp(adjustedAlignmentAllocationSize);
         space = subspace->retiredLargeCells().tryTake(adjustedAlignmentAllocationSize);
@@ -130,7 +130,7 @@ PreciseAllocation* PreciseAllocation::tryCreate(JSC::Heap& heap, size_t size, Su
 PreciseAllocation* PreciseAllocation::tryReallocate(size_t size, Subspace* subspace)
 {
     ASSERT(!isLowerTierPrecise());
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
     // Only auxiliary cells are reallocated. The memory of the others has the size that RetiredLargeCells::roundUp() gives for the size of the cell.
     RELEASE_ASSERT(!memoryStaysWithCellKind(*heap(), *subspace));
 #endif
@@ -312,7 +312,7 @@ void PreciseAllocation::destroy()
 {
     AlignedMemoryAllocator* allocator = m_subspace->alignedMemoryAllocator();
     void* basePointer = this->basePointer();
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
     JSC::Heap& heap = *this->heap();
     Subspace* subspace = m_subspace;
     if (memoryStaysWithCellKind(heap, *subspace) && !isLowerTierPrecise() && !heap.isShuttingDown() && !MarkedBlockCage::isInSharedReserve(basePointer)) {

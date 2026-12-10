@@ -396,10 +396,10 @@
 
 /* Allocations come from heaps of several mimalloc domains (MimallocDomains). Off by default. It needs a consumer
    whose allocator has domains. The vendored mimalloc has none. */
-#if BUSE(EXTERNAL_MIMALLOC) && defined(BUN_MALLOC_DOMAINS) && BCPU(ADDRESS64)
-#define BUSE_MIMALLOC_DOMAINS 1
+#if BUSE(EXTERNAL_MIMALLOC) && defined(BUN_HARDENED_MALLOC) && BCPU(ADDRESS64)
+#define BUSE_HARDENED_MALLOC 1
 #else
-#define BUSE_MIMALLOC_DOMAINS 0
+#define BUSE_HARDENED_MALLOC 0
 #endif
 
 #if defined(USE_SYSTEM_MALLOC) && USE_SYSTEM_MALLOC

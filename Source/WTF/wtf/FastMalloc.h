@@ -284,6 +284,7 @@ enum class MallocDomain : uint8_t {
     WasmPayloads,
     WeakKeys,
     SparseArrays,
+    FixedValues,
     Unclassified,
 };
 
@@ -452,18 +453,18 @@ template<typename T, typename U> inline constexpr bool isPlainNumbers<std::pair<
 template<typename T, typename U> inline constexpr bool isPlainNumbers<KeyValuePair<T, U>> = isPlainNumbers<T> && isPlainNumbers<U>;
 template<typename T> inline constexpr bool isPlainNumbers<Range<T>> = isPlainNumbers<T>;
 
-// The allocator for containers of a class with JSValues in it, where the container takes none (Deque). It is specialized right
+// The allocator for containers of a class with JSValues in it, where the container names none. It is specialized right
 // behind the declaration of the class, before any container of it. It needs no complete type. Any other class: void.
 template<typename T> struct AllocatorOfElements {
     using Type = void;
 };
 
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
 // What the engine builds for itself, and what has no class with an operator new, lies apart from what fastMalloc returns to those who call it by themselves.
 // An allocator with a name of its own is StorageMalloc (DECLARE_ALLOCATOR_WITH_HEAP_IDENTIFIER, DebugHeap.h). Integers that are pointers have to name it, or ValuesMalloc (EncodedJSValue).
 using StorageMalloc = DomainMalloc<MallocDomain::Storage>;
-// JSValues that scripts make, in an array or a table. They lie neither with storage that holds other pointers nor with bytes. (The type of the elements
-// does not tell: whoever keeps such an array names this one.) Only for JSValues: BufferMalloc is for raw numbers.
+// JSValues that scripts make, in an array or a table. They lie neither with storage that holds other pointers nor with bytes. (Containers of JSValue and
+// of WriteBarrier<Unknown> get it from AllocatorOfElements. Any other names it.) Only for JSValues: BufferMalloc is for raw numbers.
 using ValuesMalloc = DomainMalloc<MallocDomain::Values>;
 // JSValues beside something else. Each has pages of its own (see bmalloc/MimallocDomains.h).
 using MicrotasksMalloc = DomainMalloc<MallocDomain::Microtasks>;
@@ -471,6 +472,7 @@ using SizedValuesMalloc = DomainMalloc<MallocDomain::SizedValues>;
 using WasmPayloadsMalloc = DomainMalloc<MallocDomain::WasmPayloads>;
 using WeakKeysMalloc = DomainMalloc<MallocDomain::WeakKeys>;
 using SparseArraysMalloc = DomainMalloc<MallocDomain::SparseArrays>;
+using FixedValuesMalloc = DomainMalloc<MallocDomain::FixedValues>;
 // Plain numbers, also in a fixed vector.
 using BufferMalloc = DomainMalloc<MallocDomain::Buffers>;
 
@@ -680,7 +682,7 @@ using WTF::fastCompactAlignedMalloc;
 // Objects of a class with an operator new of its own come from other memory than what fastMalloc returns to those who call it
 // by themselves (see bmalloc/MimallocDomains.h). The class that is named chooses one of several heaps, the same one wherever it is
 // named. A class that inherits its operator new is the class that declares it.
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
 #define WTF_HASH_OF_CLASS(_type) std::integral_constant<uint32_t, ::WTF::hashOfType<_type>()>::value
 #define WTF_MALLOC_FOR_CLASS(_type, size) ::WTF::fastMallocForClass(size, WTF_HASH_OF_CLASS(_type))
 #define WTF_TRY_MALLOC_FOR_CLASS(_type, size) ::WTF::tryFastMallocForClass(size, WTF_HASH_OF_CLASS(_type))

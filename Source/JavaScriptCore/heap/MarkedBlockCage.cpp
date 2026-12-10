@@ -530,7 +530,7 @@ void MarkedBlockCage::free(void* pointer)
         m_range->free(pointer);
 }
 
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
 bool MarkedBlockCage::isInSharedReserve(const void* pointer)
 {
     return s_sharedLargeCellReserve.contains(pointer);

@@ -1,7 +1,7 @@
 #include "config.h"
 #include "RetiredCellMemory.h"
 
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
 
 #include "MarkedBlock.h"
 #include <bit>
@@ -73,4 +73,4 @@ void RetiredLargeCells::add(void* memory, size_t size)
 
 } // namespace JSC
 
-#endif // BUSE(MIMALLOC_DOMAINS)
+#endif // BUSE(HARDENED_MALLOC)

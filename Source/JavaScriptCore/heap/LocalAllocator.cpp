@@ -264,7 +264,7 @@ void* LocalAllocator::tryAllocateWithoutCollecting(size_t cellSize)
     }
     
     bool mayStealBlock = Options::stealEmptyBlocksFromOtherAllocators();
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
     mayStealBlock &= m_directory->subspace()->alignedMemoryAllocator() != m_directory->markedSpace().heap().cagedAllocator.get(); // RetiredCellMemory.h
 #endif
     // A block that the list of this directory has no room for is not taken from another directory.

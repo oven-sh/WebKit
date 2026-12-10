@@ -109,7 +109,7 @@ std::atomic<bool> s_allocationFailsForTesting { false };
 
 // The supply has a queue for each domain that a FastMallocAlignedMemoryAllocator can have. Without
 // domains every block is as good as any other, and one queue serves all the allocators.
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
 constexpr std::array domainsOfWarmUpQueues { MallocDomain::AuxiliaryBlocks, MallocDomain::CellBlocks };
 size_t indexOfWarmUpQueue(MallocDomain domain) { return domain == MallocDomain::CellBlocks; }
 #else

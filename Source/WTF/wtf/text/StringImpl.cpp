@@ -116,7 +116,7 @@ void StringStats::printStats()
 }
 #endif
 
-#if !BUSE(MIMALLOC_DOMAINS)
+#if !BUSE(HARDENED_MALLOC)
 DEFINE_COMPACT_ALLOCATOR_WITH_HEAP_IDENTIFIER(StringImpl);
 #endif
 

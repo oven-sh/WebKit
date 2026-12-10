@@ -47,7 +47,7 @@ void* GigacageAlignedMemoryAllocator::tryAllocateAlignedMemory(size_t alignment,
 #if ENABLE(MALLOC_HEAP_BREAKDOWN)
     return m_heap.memalign(alignment, size, true);
 #else
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
     // A MarkedBlock starts with a header that has pointers in it. It does not lie among the bytes of ArrayBuffers.
     return tryDomainAlignedMalloc(MallocDomain::PrimitiveBlocks, alignment, size);
 #else
@@ -75,7 +75,7 @@ void* GigacageAlignedMemoryAllocator::tryAllocateMemory(size_t size)
 #if ENABLE(MALLOC_HEAP_BREAKDOWN)
     return m_heap.malloc(size);
 #else
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
     // So does a PreciseAllocation.
     return tryDomainMalloc(MallocDomain::PrimitivePrecise, size);
 #else
@@ -98,7 +98,7 @@ void* GigacageAlignedMemoryAllocator::tryReallocateMemory(void* pointer, size_t 
 #if ENABLE(MALLOC_HEAP_BREAKDOWN)
     return m_heap.realloc(pointer, size);
 #else
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
     return tryDomainRealloc(MallocDomain::PrimitivePrecise, pointer, size);
 #else
     return Gigacage::tryRealloc(m_kind, pointer, size);

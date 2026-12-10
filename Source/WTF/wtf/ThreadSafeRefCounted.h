@@ -89,7 +89,7 @@ private:
 };
 
 template<class T, DestructionThread destructionThread = DestructionThread::Any> class ThreadSafeRefCounted : public ThreadSafeRefCountedBase {
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
     // Where operator new is declared decides the heap (WTF_MALLOC_FOR_CLASS): with that of the base alone, every T would share one.
     WTF_DEPRECATED_MAKE_FAST_ALLOCATED(ThreadSafeRefCounted);
 #endif

@@ -711,7 +711,7 @@ void forceEnablePGM(uint16_t guardMallocRate)
     bmalloc::api::forceEnablePGM(guardMallocRate);
 }
 
-#if BUSE(MIMALLOC_DOMAINS)
+#if BUSE(HARDENED_MALLOC)
 
 #define ASSERT_SAME_HEAP(name) static_assert(static_cast<unsigned>(MallocDomain::name) == static_cast<unsigned>(bmalloc::MimallocHeap::name))
 ASSERT_SAME_HEAP(PrimitiveBytes);
@@ -731,6 +731,7 @@ ASSERT_SAME_HEAP(SizedValues);
 ASSERT_SAME_HEAP(WasmPayloads);
 ASSERT_SAME_HEAP(WeakKeys);
 ASSERT_SAME_HEAP(SparseArrays);
+ASSERT_SAME_HEAP(FixedValues);
 ASSERT_SAME_HEAP(Unclassified);
 #undef ASSERT_SAME_HEAP
 static_assert(static_cast<unsigned>(MallocDomain::Unclassified) + 1 == static_cast<unsigned>(bmalloc::MimallocHeap::FirstOfObjects));
