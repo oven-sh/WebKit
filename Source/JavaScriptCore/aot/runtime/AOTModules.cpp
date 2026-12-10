@@ -3691,7 +3691,7 @@ bool Modules::wasLoadedBeforeTestFile(ModuleID module)
     return loadedBy == LoadedBy::EarlierTestFile || loadedBy == LoadedBy::Preload;
 }
 
-bool Modules::tryKeepOriginalIntact(ModuleID module, bool onlyIfLoadedInPreload, std::optional<ModuleID> asking, bool evenIfEvaluationFailed)
+bool Modules::tryKeepOriginalIntact(ModuleID module, bool onlyIfLoadedInPreload, std::optional<ModuleID> asking, bool evenIfEvaluationFailed, bool isPatchedByPreload)
 {
     bool wasRunByThisMockCall = std::exchange(m_moduleWhoseBodyMockCallRan, std::nullopt) == module;
     if (auto waiting = m_mocksWithIntactOriginal.find(module); waiting != m_mocksWithIntactOriginal.end() && !waiting->value.isInPlace && wasReleasedByLoader(module))
@@ -3703,7 +3703,7 @@ bool Modules::tryKeepOriginalIntact(ModuleID module, bool onlyIfLoadedInPreload,
         return false;
     bool hasFailed = (evenIfEvaluationFailed || wasReleasedByLoader(module)) && moduleData.isESModuleOfProgram() && !moduleData.isFacade() && status(module) == ModuleStatus::Failed;
     bool isBehindAwait = moduleData.isESModuleOfProgram() && !moduleData.isFacade() && status(module) == ModuleStatus::EvaluatingAsync;
-    bool isPatched = isPatchedInPreload(module);
+    bool isPatched = isPatchedByPreload || isPatchedInPreload(module);
     if ((!hasFailed && !isBehindAwait && !hasRun(module)) || (isMocked(module) && !isPatched) || activeMock(module) || isEvicted(module) || m_momentsOfLoads.isEmpty())
         return false;
     ModuleID withExports = moduleWithExportsOf(module);
@@ -9833,10 +9833,10 @@ bool setMock(JSGlobalObject* realm, ModuleID module, JSObject* mock, JSValue req
     return modules && modules->setActiveMock(module, mock, requireReturnValue, keepsEarlierMockForImporters);
 }
 
-bool tryKeepOriginalIntact(JSGlobalObject* realm, ModuleID module, bool onlyIfLoadedInPreload, std::optional<ModuleID> asking, bool evenIfEvaluationFailed)
+bool tryKeepOriginalIntact(JSGlobalObject* realm, ModuleID module, bool onlyIfLoadedInPreload, std::optional<ModuleID> asking, bool evenIfEvaluationFailed, bool isPatchedByPreload)
 {
     Modules* modules = modulesOf(realm);
-    return modules && modules->tryKeepOriginalIntact(module, onlyIfLoadedInPreload, asking, evenIfEvaluationFailed);
+    return modules && modules->tryKeepOriginalIntact(module, onlyIfLoadedInPreload, asking, evenIfEvaluationFailed, isPatchedByPreload);
 }
 
 bool hasIntactOriginal(JSGlobalObject* realm, ModuleID module)
