@@ -88,7 +88,9 @@ class CellLocker : public ThreadLocker {
 public:
     ALWAYS_INLINE explicit CellLocker(const JSCell* cell)
     {
-        if (threadsEnabled() && cell) [[unlikely]] {
+        if (threadsEnabled()) [[unlikely]] {
+            if (!cell)
+                return;
             m_word = &ThreadLocks::wordOf(cell);
             ThreadLocks::lock(*m_word, ThreadLocks::Kind::Cell);
         }
@@ -102,7 +104,9 @@ class SharedCellLocker : public ThreadLocker {
 public:
     ALWAYS_INLINE explicit SharedCellLocker(const JSCell* cell)
     {
-        if (threadsEnabled() && cell) [[unlikely]] {
+        if (threadsEnabled()) [[unlikely]] {
+            if (!cell)
+                return;
             m_word = &ThreadLocks::wordOf(cell);
             ThreadLocks::lockShared(*m_word, cell);
         }

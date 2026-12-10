@@ -1770,6 +1770,9 @@ void loadProgramSymbol(StubAssembler& jit, GPRReg identifierNumber, GPRReg uid, 
 
     isFound.link(&jit);
     jit.loadPtr(Address(uid, OBJECT_OFFSETOF(ProgramSymbol, uid)), uid);
+    // The load can be ahead of that of the number, which another thread has just stored.
+    if (jit.options().usesThreads)
+        isNotCreated.append(jit.branchTestPtr(CCallHelpers::Zero, uid));
 }
 
 void loadIdentifier(StubAssembler& jit, GPRReg identifierNumber, GPRReg uid, JumpList& isNotCreated)

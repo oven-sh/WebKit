@@ -115,6 +115,7 @@ static JSValue readFieldGeneric(Instance* instance, Object* object, UniquedStrin
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTGetGeneric, EncodedJSValue, (Instance* instance, JSCell* base, UniquedStringImpl* uid))
 {
+    SharedCellLocker locker { cellToLock(base) };
     LeafOperationScope leaf(*instance->vm);
     if (Object* object = compiledObjectOrNull(base))
         return JSValue::encode(readFieldGeneric(instance, object, uid));
@@ -590,6 +591,7 @@ static StructuralRead readByKey(Instance* instance, JSCell* base, JSCell* key, L
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTGetByValGeneric, EncodedJSValue, (Instance* instance, JSCell* base, JSCell* key))
 {
+    SharedCellLocker locker { cellToLock(base) };
     LeafOperationScope leaf(*instance->vm);
     return JSValue::encode(readByKey(instance, base, key, LeafQuestion::Value).value);
 }

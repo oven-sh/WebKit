@@ -171,6 +171,7 @@ static inline bool abstractAccess(JSGlobalObject* globalObject, JSScope* scope, 
 
     if (scope->isGlobalObject()) {
         JSGlobalObject* globalObject = uncheckedDowncast<JSGlobalObject>(scope);
+        SharedCellLocker threadLocker { globalObject };
         {
             SymbolTable* symbolTable = globalObject->symbolTable();
             ConcurrentJSLocker locker(symbolTable->m_lock);
