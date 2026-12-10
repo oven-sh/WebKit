@@ -456,6 +456,7 @@ void Modules::restoreRetainedModules(const WTF::Function<void(const String&)>& f
         back.append(ModuleID(index));
     takeBackFromHost(back.span());
     for (ModuleID file : back) {
+        JSValue exportsBefore = data(file).kind == ModuleKind::CommonJs ? exportsGivenBackToCompiledCode(file) : JSValue();
         functor(m_table.fullPath(file));
         if (data(file).kind != ModuleKind::CommonJs) {
             discardModuleObjectOfMock(file);
@@ -466,7 +467,7 @@ void Modules::restoreRetainedModules(const WTF::Function<void(const String&)>& f
         m_filesToLoadAgain.clear(file.index());
         if (!recordIfExists(file))
             setStoredStatus(file, StoredModuleStatus::Evaluated);
-        if (wasLoadedAgain) {
+        if (wasLoadedAgain && (m_filesCapturedAfterLoadingAgain.clear(file.index()) || exportsGivenBackToCompiledCode(file) != exportsBefore)) {
             recaptureExports(file);
             RETURN_IF_EXCEPTION(scope, void());
         }
