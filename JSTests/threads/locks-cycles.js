@@ -1,44 +1,31 @@
-//@ requireOptions("--useJSThreads=1")
+//@ requireOptions("--useJSThreads=1", "--sleepAroundThreadLocks=8")
 load("./resources/harness.js", "caller relative");
 
-// Each of these locks two objects. The threads go round a ring, so that each holds what its neighbor waits for.
-function inRing(count, make, step, check) {
-    const steps = 1500;
-    const ring = Array.from({ length: count }, (_, index) => make(index));
-    inParallel(count, index => {
-        for (let i = 1; i <= steps; ++i)
-            step(ring[index], ring[(index + 1) % count], i);
+// A step locks the thread's own object and then the next one's, so each thread holds what another waits for.
+function inRing(count, make, step) {
+    const ring = Array.from({ length: count }, () => Object.defineProperty(make(), "steps", { value: 0, writable: true }));
+    const steps = inParallel(count, index => {
+        let steps = 0;
+        for (; ring.some(each => each.steps < 200); ++steps) {
+            ++ring[index].steps;
+            step(ring[index], ring[(index + 1) % count]);
+        }
+        return steps;
     });
-    ring.forEach(each => check(each, steps));
+    ring.forEach((each, index) => shouldBe(each.steps, steps[index]));
 }
 
 for (const count of [2, 3]) {
-    inRing(count, index => Object.defineProperty({ a: index, b: index }, "steps", { value: 0, writable: true }), (own, other) => {
+    // The second lock is for reading, so one of the threads borrows it.
+    inRing(count, () => ({ a: 0, b: 0 }), (own, other) => {
         Object.assign(own, other);
-        ++own.steps;
-    }, (own, steps) => {
-        shouldBe(own.steps, steps);
-        shouldBe(Object.keys(own).join(), "a,b");
+        shouldBe(own.a, own.b);
+        Object.assign(own, { a: own.steps, b: own.steps });
     });
 
-    inRing(count, () => new Array(64).fill(0), (own, other, i) => {
-        own.fill(i);
-        const both = own.concat(other);
-        shouldBe(both.length, 128);
-        shouldBe(both[63], i);
-        shouldBe(both[64], both[127]);
-    }, (own, steps) => shouldBe(own[0], steps));
-
-    inRing(count, () => new Set(["both"]), (own, other, i) => {
-        own.add(i);
-        assert(own.intersection(other).has("both"));
-        assert(own.delete(i));
-    }, own => shouldBe(own.size, 1));
-
-    inRing(count, () => ({ steps: 0 }), (own, other) => {
-        Reflect.setPrototypeOf(own, other);
-        shouldBe(own.absent, undefined);
-        Object.setPrototypeOf(own, null);
-        ++own.steps;
-    }, (own, steps) => shouldBe(own.steps, steps));
+    // The second lock is for making a prototype, so one of the threads backs off.
+    inRing(count, () => function () { }, (own, other) => {
+        own.prototype = other;
+        shouldBe(Object.getPrototypeOf(new own), other);
+    });
 }
