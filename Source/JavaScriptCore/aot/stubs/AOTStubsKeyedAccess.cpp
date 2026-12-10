@@ -1091,6 +1091,8 @@ static void loadNameOfKeyCell(StubAssembler& jit, const KeyedProbeRegisters& reg
     branchUnlessTextMayHaveName(jit, length, uid, hasNoName);
     Label hasWords = findNameOfTextWithLength(jit, characters, length, registers.header, registers.payload, uid, hasNoName);
     hasWideWords.linkTo(hasWords, &jit);
+    // So is an old flat text that has a name.
+    hasNoName.append(jit.branch8(CCallHelpers::NotEqual, Address(key, JSCell::cellStateOffset()), TrustedImm32(static_cast<int32_t>(CellState::DefinitelyWhite))));
     hasNameOfRope.link(&jit);
     if (structureIDOfBase == StructureIDOfBase::IsLoaded)
         jit.load32(Address(registers.base, JSCell::structureIDOffset()), registers.structureID);
