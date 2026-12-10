@@ -22,6 +22,7 @@ late store | object/AOTObjectBuilder.cpp | ObjectBuilder::tryStoreSlow | 1 | int
 late store | object/AOTObjectBuilder.cpp | ObjectBuilderPlan::createInitialBody | 2 | a vector of the plan, no cell
 late store | object/AOTObjectBuilderInlines.h | ObjectBuilder::tryBuild | 2 | the return between gives the cell up; the way on ends in the fence
 late store | object/AOTObjectModel.cpp | CompiledStructure::initializeForObject | 1 | the constructors call it, in front of finishCreation()
+late store | object/AOTObjectStorage.cpp | Object::tryReplaceAtomically | 1 | a word of the stack
 late store | object/AOTThisAllocation.cpp | ClassTable::keepWordsOfObjectWithoutFields | 1 | out of the new object into an array of the table, no cell
 late store | object/AOTThisAllocation.cpp | ClassTable::tryCreateInstanceBelowObject | 1 | out of the new object into an entry of the table, no cell
 late store | runtime/AOTCompactTable.cpp | CompactTable::copyWithAbsentKey | 1 | the return is a lambda's; the function ends in a fence and the new table's barrier
