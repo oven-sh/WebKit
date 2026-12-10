@@ -1660,7 +1660,7 @@ JSValue JSArray::fastShift(VM& vm)
             if (holesMustForwardToPrototype()) [[unlikely]]
                 return { };
             if (indexingType == ArrayWithInt32)
-                memmove(butterfly->contiguous().data(), butterfly->contiguous().data() + 1, sizeof(JSValue) * moveCount);
+                moveWholeElements(butterfly->contiguous().data(), butterfly->contiguous().data() + 1, moveCount);
             else
                 gcSafeMemmove(butterfly->contiguous().data(), butterfly->contiguous().data() + 1, sizeof(JSValue) * moveCount);
         }
@@ -1693,7 +1693,7 @@ JSValue JSArray::fastShift(VM& vm)
         if (moveCount) {
             if (holesMustForwardToPrototype()) [[unlikely]]
                 return { };
-            memmove(butterfly->contiguousDouble().data(), butterfly->contiguousDouble().data() + 1, sizeof(double) * moveCount);
+            moveWholeElements(butterfly->contiguousDouble().data(), butterfly->contiguousDouble().data() + 1, moveCount);
         }
         butterfly->contiguousDouble().at(this, moveCount) = PNaN;
         butterfly->setPublicLength(moveCount);
@@ -1737,7 +1737,7 @@ JSValue JSArray::fastUnshift(VM& vm, JSValue value)
             std::span<WriteBarrier<Unknown>> destination { data + 1, length };
             std::span<const WriteBarrier<Unknown>> source { data, length };
             if (indexingType == ArrayWithInt32)
-                memmoveSpan(destination, source);
+                moveWholeElements(destination.data(), source.data(), length);
             else
                 gcSafeMemmove(destination.data(), source.data(), sizeof(JSValue) * length);
         }
@@ -1771,7 +1771,7 @@ JSValue JSArray::fastUnshift(VM& vm, JSValue value)
             auto data = butterfly->contiguousDouble().data();
             std::span<double> destination { data + 1, length };
             std::span<double> source { data, length };
-            memmoveSpan(destination, source);
+            moveWholeElements(destination.data(), source.data(), length);
         }
         butterfly->contiguousDouble().at(this, 0) = valueAsDouble;
         butterfly->setPublicLength(length + 1);
@@ -1993,7 +1993,7 @@ bool JSArray::shiftCountWithAnyIndexingType(JSGlobalObject* globalObject, unsign
                 gcSafeMemmove(elements + count, elements, sizeof(JSValue) * startIndex);
                 vm.writeBarrier(this);
             } else
-                memmove(static_cast<void*>(elements + count), static_cast<const void*>(elements), sizeof(JSValue) * startIndex);
+                moveWholeElements(elements + count, elements, startIndex);
             startIndex = 0;
         }
     }
@@ -2033,10 +2033,10 @@ bool JSArray::shiftCountWithAnyIndexingType(JSGlobalObject* globalObject, unsign
             if (indexingType == ArrayWithContiguous)
                 gcSafeMemmove(butterfly->contiguous().data() + startIndex, butterfly->contiguous().data() + startIndex + count, sizeof(JSValue) * moveCount);
             else
-                memmove(butterfly->contiguous().data() + startIndex, butterfly->contiguous().data() + startIndex + count, sizeof(JSValue) * moveCount);
+                moveWholeElements(butterfly->contiguous().data() + startIndex, butterfly->contiguous().data() + startIndex + count, moveCount);
         }
 
-        if (indexingType == ArrayWithContiguous)
+        if (indexingType == ArrayWithContiguous || threadsEnabled())
             gcSafeZeroMemory(butterfly->contiguous().data() + end, count * sizeof(JSValue));
         else
             memset(static_cast<void*>(butterfly->contiguous().data() + end), 0, count * sizeof(JSValue));
@@ -2075,9 +2075,9 @@ bool JSArray::shiftCountWithAnyIndexingType(JSGlobalObject* globalObject, unsign
         if (moveCount) {
             if (holesMustForwardToPrototype() && containsHole(butterfly->contiguousDouble().data() + startIndex + count, moveCount)) [[unlikely]]
                 return false;
-            memmove(butterfly->contiguousDouble().data() + startIndex,
+            moveWholeElements(butterfly->contiguousDouble().data() + startIndex,
                 butterfly->contiguousDouble().data() + startIndex + count,
-                sizeof(double) * moveCount);
+                moveCount);
         }
         for (unsigned i = end; i < oldLength; ++i)
             butterfly->contiguousDouble().at(this, i) = PNaN;
@@ -2180,7 +2180,7 @@ bool JSArray::unshiftCountWithAnyIndexingType(JSGlobalObject* globalObject, unsi
                 gcSafeMemmove(elements, elements + count, sizeof(JSValue) * startIndex);
                 vm.writeBarrier(this);
             } else
-                memmove(static_cast<void*>(elements), static_cast<const void*>(elements + count), sizeof(JSValue) * startIndex);
+                moveWholeElements(elements, elements + count, startIndex);
             return true;
         }
     }
