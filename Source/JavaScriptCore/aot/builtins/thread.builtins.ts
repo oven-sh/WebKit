@@ -135,6 +135,7 @@ export default b.declarations(
 
   threadClass("ConcurrentAccessError", {
     extends: "Error",
+    constructorCallee: "InternalFunction",
     call: newError,
     construct: newError,
     proto: { name: b.property(b.string), message: b.property(b.string) },
