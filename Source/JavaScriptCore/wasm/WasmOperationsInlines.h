@@ -29,6 +29,7 @@
 
 #if ENABLE(WEBASSEMBLY)
 
+#include "FrameTracers.h"
 #include "JITExceptions.h"
 #include "JSCJSValueInlines.h"
 #include "JSWebAssemblyArrayInlines.h"
@@ -46,6 +47,13 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC {
 namespace Wasm {
+
+// For a slow path that does not allocate, and so has not set topCallFrame, but in which another thread can collect.
+inline void mayStopForCollection(VM& vm)
+{
+    if (threadsEnabled()) [[unlikely]]
+        WasmSlowPathWithoutCallFrameTracer { vm };
+}
 
 inline EncodedJSValue refFunc(JSWebAssemblyInstance* instance, uint32_t index)
 {
@@ -744,6 +752,7 @@ static inline int32_t waitImpl(VM& vm, ValueType* pointer, ValueType expectedVal
     Seconds timeout = Seconds::infinity();
     if (timeoutInNanoseconds >= 0)
         timeout = Seconds::fromNanoseconds(timeoutInNanoseconds);
+    mayStopForCollection(vm);
     auto result = WaiterListManager::singleton().waitSync(vm, pointer, expectedValue, timeout);
     switch (result) {
     case WaiterListManager::WaitSyncResult::OK:
