@@ -20,6 +20,7 @@
 #include "AOTStubsOperations.h"
 #include "AOTGenerator.h"
 #include "AOTSavedFrame.h"
+#include "AOTStubsSharedProperties.h"
 #include "AOTStubsValues.h"
 #include "AOTThrowEmitter.h"
 #include "AllowMacroScratchRegisterUsage.h"
@@ -982,6 +983,8 @@ bool StraightEmitter::isShared(const BodyValue& value) const
 
 void StraightEmitter::callStub(const BodyValue& value, StubKey key, std::initializer_list<StraightArgument> arguments, const StraightCallOptions& options)
 {
+    if (isShared(value)) [[unlikely]]
+        key = stubForSharedReceiver(key);
     StraightCallOptions withOpcode = options;
     callStub(options.origin.value_or(value.origin()), key, std::span<const StraightArgument>(arguments.begin(), arguments.size()), withOpcode);
 }
@@ -1577,6 +1580,9 @@ void StraightEmitter::generateOperation(const BodyValue& value)
         checkEscapingScopeSlots(value.id().index(), false);
         checkStoredValueProofs(value);
     }
+    // See BarrierEmitter::fenceBeforePublication().
+    if (!isX86_64() && isShared(value))
+        m_jit->storeFence();
     switch (familyOf(value.opcode())) {
     case OperationFamily::Constant:
         generateConstant(value);

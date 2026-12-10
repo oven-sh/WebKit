@@ -879,7 +879,7 @@ bool AccessInLinkAccesses::runsNoCodeOfProgram(const BodyIndex& index, BodyValue
 bool AccessInLinkAccesses::nothingRanSinceStepThatGaveKey(ValueID read) const
 {
     const BodyIndex* index = m_shared ? nullptr : bodiesLookedAt(m_flow.looks).find(m_function);
-    if (!index || index->isParameter(read) || index->opcodeOf(read) != Opcode::ElemGet)
+    if (!index || index->isParameter(read) || index->opcodeOf(read) != Opcode::ElemGet || m_program.usesThreads)
         return false;
     ValueID nameThatLoopGave = index->stripCasts(index->value(read).as<Opcode::ElemGet>().propertyOperand());
     if (index->isParameter(nameThatLoopGave) || index->opcodeOf(nameThatLoopGave) != Opcode::ResultAt)

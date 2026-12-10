@@ -63,6 +63,9 @@ void installDeferredWatchpoints(JSGlobalObject*);
 [[noreturn]] void stopAtHostResult(Instance&, CallerFrameAndPC* operationFrameRecord, JSValue found, JSCell* function, uint32_t kinds);
 inline void didChangePrototypeChain(VM& vm, JSObject* changed, UniquedStringImpl* nameOrNull) { didChangeChainObject(vm, changed, nameOrNull); }
 inline void didSetPrototypeOfPrototype(VM& vm, JSObject* changed) { didSetPrototypeOfChainObject(vm, changed); }
+void didReplaceMemberOfPrototype(VM&, JSObject* changed, UniquedStringImpl*);
+// Asked under the object's lock. If so, a property may be deleted, or turn into or from an accessor, only while they are stopped.
+bool isReadInPlaceByOtherThreads(VM&, JSObject*);
 void willAddElementsToPrototype(VM&);
 bool shouldUseDictionaryForAddition(VM&, JSObject*, Structure*, UniquedStringImpl*);
 void didCreateAdditionTransition(VM&, Structure* made);

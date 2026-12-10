@@ -23,6 +23,7 @@
 #include "AOTStubsAllocation.h"
 #include "AOTStubsObjectCopy.h"
 #include "AOTStubsPropertyKeys.h"
+#include "AOTStubsSharedProperties.h"
 #include "AOTTypeArena.h"
 #include "AOTVector.h"
 #include "JSTypeInfo.h"
@@ -201,7 +202,10 @@ void AccessEmitter::copyDataProperties(const ValueContext& value, CellPointer ta
     Boxed source = in<Boxed>(sourceID);
     auto copyByOperation = [&] {
         ExcludedKeys excluded = excludedKeys();
-        callVoidOperation(value, RuntimeOperation::CopyDataProperties, { target, source, excluded.run, excluded.count, excluded.keys }, { .origin = origin });
+        if (value->isShared())
+            callStub(value, callForSharedObject(OperationOnSharedObject::CopyDataProperties), { target.value(), source.value(), excluded.run.value(), excluded.count.value(), excluded.keys.value() }, { .origin = origin });
+        else
+            callVoidOperation(value, RuntimeOperation::CopyDataProperties, { target, source, excluded.run, excluded.count, excluded.keys }, { .origin = origin });
     };
     bool sourceIsAlwaysCell = !(typeOf(sourceID).primitives & ~cellPrimitives);
     if (sourceIsAlwaysCell) {
@@ -260,6 +264,8 @@ void AccessEmitter::generateCopyObjectAndDefine(const ValueContext& value)
             list.append(boxInt32(identifierNumber(key)));
         for (ValueID defined : values)
             list.append(in<Boxed>(defined));
+        if (value->isShared())
+            return CellPointer(callStub(value, callForSharedObject(OperationOnSharedObject::CopyObjectAndDefine), { source.value(), identifierNumber(keys[0]).value(), count.value(), argumentBuffer(list.span()).value() }).first);
         return callOperation<CellPointer>(value, RuntimeOperation::CopyObjectAndDefine, { source, identifierNumber(keys[0]), count, argumentBuffer(list.span()) });
     };
     Type sourceType = typeOf(value->sourceOperand());
@@ -569,6 +575,11 @@ void AccessEmitter::generateSuperGet(const ValueContext& value)
     };
     bool standsInRareBlock = m_code.at(value.block()).frequency == BlockFrequency::Rare;
     bool isRepeated = m_generator.isInLoop(value.block());
+    if (!keyIsThreadLocal && value->isShared()) {
+        Boxed found(callStub(value, findSharedById(), { base.value() }, { .numberedImmediate = NumberedImmediate { name } }).first);
+        define(value, either<Boxed>(isNotEmpty(found), [&] { return found; }, [&] { return readByOperation(true); }));
+        return;
+    }
     if (keyIsThreadLocal || (standsInRareBlock && !isRepeated)) {
         define(value, readByOperation(standsInRareBlock));
         return;

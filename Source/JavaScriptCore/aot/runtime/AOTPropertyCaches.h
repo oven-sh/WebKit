@@ -238,6 +238,7 @@ public:
     void fillAboveFieldLeftOut(uint32_t place, StructureID, WhatStandsAbove, UniquedStringImpl*, std::span<JSObject* const> changeableObjects);
 
     void dropChainDependent(VM&, uint32_t place, UniquedStringImpl* uidOrNull) final;
+    void mayHaveLostHolder(VM& vm, uint32_t place) final { dropChainDependent(vm, place, nullptr); }
     bool hasChainDependent(VM&, uint32_t place, UniquedStringImpl* uidOrNull) const final;
 
     size_t removeDeadEntries(VM&, CollectionScope);
@@ -604,8 +605,13 @@ public:
     bool structureSaysFieldIsAbsent(Structure&, const CachedName&);
     JSCell* keyForTraps(UniquedStringImpl*);
     void prepareHoldersBeforeLookupsUnder(Symbol*, JSObject* function);
-    JSObject* preparationBeforeLookupsUnder(UniquedStringImpl* uid) const { return m_preparationsBeforeLookups.isEmpty() ? nullptr : m_preparationsBeforeLookups.get(uid).function; }
-    bool hasPreparationsBeforeLookups() const { return !m_preparationsBeforeLookups.isEmpty(); }
+    JSObject* preparationBeforeLookupsUnder(UniquedStringImpl* uid) const
+    {
+        if (threadsEnabled()) [[unlikely]]
+            return preparationOfAllThreadsUnder(uid);
+        return m_preparationsBeforeLookups.isEmpty() ? nullptr : m_preparationsBeforeLookups.get(uid).function;
+    }
+    bool hasPreparationsBeforeLookups() const { return !m_preparationsBeforeLookups.isEmpty() || threadsEnabled(); }
     bool isPreparingHolder() const { return m_isPreparingHolder; }
     void setIsPreparingHolder(bool isPreparing) { m_isPreparingHolder = isPreparing; }
     bool isLookedAtByName(const JSCell* holder, const UniquedStringImpl* symbol) const { return m_holderLookedAtByName == holder && m_symbolLookedAtByName == symbol; }
@@ -641,6 +647,7 @@ private:
     uint32_t m_stateOfPeriodsOfSamples { 0 };
     Vector<Addition> m_additionsSinceCollection;
     HashMap<UniquedStringImpl*, JSCell*> m_keysForTraps;
+    JSObject* preparationOfAllThreadsUnder(UniquedStringImpl*) const;
     struct PreparationBeforeLookups {
         Symbol* symbol { nullptr };
         JSObject* function { nullptr };

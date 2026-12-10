@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: BSD-2-Clause
 
 # Handlers of bytecode in a process that runs ahead-of-time compiled code, where no JIT takes over from the interpreter.
-# LLInt::initialize() puts them into the opcode maps when Options::useAOT() is set, in place of the handlers of the same opcodes, so no
-# other process runs them.
+# LLInt::initialize() puts them into the opcode maps when Options::useAOT() is set, in place of the handlers of the same opcodes.
+# With useJSThreads only those that LowLevelInterpreterThreads.asm names are run. They use no AOT::Instance and no storage of an object.
 #
 # The Structure of a compiled object prohibits caching by offset. What its properties are is in the hashed table of
 # AOT::VMPropertyCaches, under (StructureID, name, access). The slow paths fill the table. The cache of a get_by_id holds a property
@@ -128,7 +128,11 @@ const SwitchTargetStringShift = constexpr AOT::StringSwitchTarget::stringShift
 const SwitchTargetInstructionShift = constexpr AOT::StringSwitchTarget::instructionShift
 
 macro aotOp(opcodeName, opcodeStruct, fn)
-    commonOp(llint_aot_%opcodeName%, traceExecution, macro (size)
+    aotOpAtLabel(llint_aot_%opcodeName%, opcodeName, opcodeStruct, fn)
+end
+
+macro aotOpAtLabel(handlerName, opcodeName, opcodeStruct, fn)
+    commonOp(handlerName, traceExecution, macro (size)
         macro getImpl(fieldName, dst)
             get(size, opcodeStruct, fieldName, dst)
         end
@@ -2209,8 +2213,7 @@ macro fenceAfterAllocation(scratch)
 end
 
 # JSLexicalEnvironment::create(), once SymbolTable::notifyCreation() has nothing left to say.
-aotOp(op_create_lexical_environment, OpCreateLexicalEnvironment, macro (size, get, dispatch, metadata, return)
-    loadTableInstance(t5, .slow)
+macro createLexicalEnvironment(size, get, return, loadCellSpace)
     get(m_symbolTable, t0)
     loadConstantOrVariable(size, t0, t1)
     bpneq (constexpr AOT::Interpreter::SymbolTableOffsets::offsetOfSingleton)[t1], constexpr AOT::Interpreter::SymbolTableOffsets::invalidatedSingleton, .slow
@@ -2223,7 +2226,7 @@ aotOp(op_create_lexical_environment, OpCreateLexicalEnvironment, macro (size, ge
     andi ~15, t3
     bia t3, constexpr MarkedSpace::largeCutoff, .slow
     urshifti 1, t3
-    loadp InstanceCellSpace[t5], t0
+    loadCellSpace(t0, .slow)
     loadp (constexpr (CompleteSubspace::offsetOfAllocatorForSizeStep()))[t0, t3, 1], t0
     btpz t0, .slow
     allocateCell(t0, t6, t7, .slow)
@@ -2252,6 +2255,13 @@ aotOp(op_create_lexical_environment, OpCreateLexicalEnvironment, macro (size, ge
 
 .slow:
     jumpToOrdinaryHandler(size, op_create_lexical_environment)
+end
+
+aotOp(op_create_lexical_environment, OpCreateLexicalEnvironment, macro (size, get, dispatch, metadata, return)
+    createLexicalEnvironment(size, get, return, macro (space, hasNone)
+        loadTableInstance(space, hasNone)
+        loadp InstanceCellSpace[space], space
+    end)
 end)
 
 aotOp(op_mov, OpMov, macro (size, get, dispatch, metadata, return)
@@ -4533,9 +4543,9 @@ end
 
 if X86_64 or ARM64
 # The prologue and op_enter in one. Every test stands in front of the first store into the frame, so a rare case gives the frame back and enters the ordinary prologue.
-macro aotFunctionPrologue(ordinaryPrologue, checkArity)
+macro functionPrologueAndEnter(ordinaryPrologue, checkArity, loadCodeBlock, numberOfUndefinedLocals)
     preserveCallerPCAndCFR()
-    loadp CodeBlock[cfr], t1
+    loadCodeBlock(t1)
     loadp CodeBlock::m_vm[t1], t2
     if X86_64
         loadi CodeBlock::m_numCalleeLocals[t1], t0
@@ -4564,7 +4574,7 @@ macro aotFunctionPrologue(ordinaryPrologue, checkArity)
 
     # The variables, which begin the frame, are undefined. What follows them is written before it is read.
     # Up to three words past them are written, which are the frame's or lie below it.
-    loadi CodeBlock::m_numVars[t1], t3
+    loadi numberOfUndefinedLocals[t1], t3
     if X86_64
         negp t3
         leap [cfr, t3, 8], t3
@@ -4607,6 +4617,10 @@ macro aotFunctionPrologue(ordinaryPrologue, checkArity)
 .ordinary:
     restoreCallerPCAndCFR()
     jmp ordinaryPrologue
+end
+
+macro aotFunctionPrologue(ordinaryPrologue, checkArity)
+    functionPrologueAndEnter(ordinaryPrologue, checkArity, macro (codeBlock) loadp CodeBlock[cfr], codeBlock end, CodeBlock::m_numVars)
 end
 
 macro aotArityIsNotChecked(ordinary)
@@ -4666,6 +4680,16 @@ else
     const CalleeFrameAtEntry = -CallerFrameAndPCSize
 end
 
+# For the thunks that run with useJSThreads too, which has a trampoline of its own.
+macro jumpToHostFunction()
+    if ARM64E
+        jmp _llint_native_call_trampoline
+    else
+        leap _os_script_config_storage, t1
+        jmp JSC::LLInt::OpcodeConfig::opcodeMap + PtrSize * (constexpr llint_native_call_trampoline)[t1], JSEntryPtrTag
+    end
+end
+
 global _llint_aot_char_code_at_thunk
 _llint_aot_char_code_at_thunk:
     loadi CalleeFrameAtEntry + ArgumentCountIncludingThis + LowWordOffset[sp], t0
@@ -4711,7 +4735,7 @@ _llint_aot_char_code_at_thunk:
     jmp .hasCharacters
 
 .hostFunction:
-    jmp _llint_native_call_trampoline
+    jumpToHostFunction()
 
 # The same for String.prototype.indexOf: one character of one byte looked for in a whole string of such characters, from the start or from an int32 that is not negative: text that is made at run time to
 # take a URL apart asks for this. Everything else is the host function's. t3: the characters, t0: how many, t2: the one that is looked for, t1: the place.
@@ -4789,7 +4813,7 @@ _llint_aot_string_index_of_thunk:
     subq t5, t1
     bqbeq t1, 0x7fffffff, .indexOfHasStart
 .indexOfIsHostFunctions:
-    jmp _llint_native_call_trampoline
+    jumpToHostFunction()
 
 # What a call enters in place of llint_native_call_trampoline where the callee is a bound function: VM::getBoundFunction(). No stack trace lists the frame of a bound function, so the target of one
 # that binds a receiver alone is entered in its place, in the frame that the caller has made. Everything else is the host function's.
@@ -4861,7 +4885,7 @@ _llint_aot_is_nan_thunk:
     move ValueTrue, r0
     ret
 .isNaNHostFunction:
-    jmp _llint_native_call_trampoline
+    jumpToHostFunction()
 
 # isFinite() and Number.isFinite() of a number: every bit of the exponent is set in an infinity and in NaN.
 global _llint_aot_is_finite_thunk
@@ -4881,7 +4905,7 @@ _llint_aot_is_finite_thunk:
     move ValueFalse, r0
     ret
 .isFiniteHostFunction:
-    jmp _llint_native_call_trampoline
+    jumpToHostFunction()
 
 # Number.isInteger() and Number.isSafeInteger() of an int32.
 global _llint_aot_is_integer_thunk
@@ -4892,7 +4916,7 @@ _llint_aot_is_integer_thunk:
     move ValueTrue, r0
     ret
 .isIntegerHostFunction:
-    jmp _llint_native_call_trampoline
+    jumpToHostFunction()
 
 # Array.isArray() of everything but a proxy.
 global _llint_aot_is_array_thunk
@@ -4911,7 +4935,7 @@ _llint_aot_is_array_thunk:
     move ValueTrue, r0
     ret
 .isArrayHostFunction:
-    jmp _llint_native_call_trampoline
+    jumpToHostFunction()
 
 macro loadThunkVM(vm, scratch1, scratch2)
     loadp CalleeFrameAtEntry + Callee[sp], scratch1
@@ -4939,7 +4963,7 @@ _llint_aot_char_at_thunk:
     loadp VM::smallStrings + SmallStrings::m_singleCharacterStrings[t1, t0, PtrSize], r0
     ret
 .charAtHostFunction:
-    jmp _llint_native_call_trampoline
+    jumpToHostFunction()
 
 # String.fromCharCode() of one character that takes one byte.
 global _llint_aot_from_char_code_thunk
@@ -4955,7 +4979,7 @@ _llint_aot_from_char_code_thunk:
     loadp VM::smallStrings + SmallStrings::m_singleCharacterStrings[t1, t0, PtrSize], r0
     ret
 .fromCharCodeHostFunction:
-    jmp _llint_native_call_trampoline
+    jumpToHostFunction()
 
 # Object.prototype.hasOwnProperty() of an object and an atom, by the HasOwnPropertyCache that the host function fills.
 global _llint_aot_has_own_property_thunk
@@ -5020,7 +5044,7 @@ _llint_aot_math_floor_thunk:
     move t2, r0
     ret
 .floorHostFunction:
-    jmp _llint_native_call_trampoline
+    jumpToHostFunction()
 
 macro loadThunkInt32Arguments(first, second, tag, hostFunction)
     loadi CalleeFrameAtEntry + ArgumentCountIncludingThis + LowWordOffset[sp], first
@@ -5040,7 +5064,7 @@ _llint_aot_math_imul_thunk:
     move t0, r0
     ret
 .imulHostFunction:
-    jmp _llint_native_call_trampoline
+    jumpToHostFunction()
 
 # Leaves a double, and the number in result as it is.
 macro loadThunkDouble(value, tag, scratch, result, hostFunction)
@@ -5091,13 +5115,13 @@ global _llint_aot_math_max_thunk
 _llint_aot_math_max_thunk:
     minMaxThunk(macro (first, second, keepsFirst) bigteq first, second, keepsFirst end, macro (first, second, keepsFirst) bdgt first, second, keepsFirst end, .maxHostFunction)
 .maxHostFunction:
-    jmp _llint_native_call_trampoline
+    jumpToHostFunction()
 
 global _llint_aot_math_min_thunk
 _llint_aot_math_min_thunk:
     minMaxThunk(macro (first, second, keepsFirst) bilteq first, second, keepsFirst end, macro (first, second, keepsFirst) bdlt first, second, keepsFirst end, .minHostFunction)
 .minHostFunction:
-    jmp _llint_native_call_trampoline
+    jumpToHostFunction()
 
 global _llint_aot_math_abs_thunk
 _llint_aot_math_abs_thunk:
@@ -5120,7 +5144,7 @@ _llint_aot_math_abs_thunk:
     move t0, r0
     ret
 .absHostFunction:
-    jmp _llint_native_call_trampoline
+    jumpToHostFunction()
 
 # An int32 where the root is one.
 global _llint_aot_math_sqrt_thunk
@@ -5140,7 +5164,7 @@ _llint_aot_math_sqrt_thunk:
     move t0, r0
     ret
 .sqrtHostFunction:
-    jmp _llint_native_call_trampoline
+    jumpToHostFunction()
 
 # Math.ceil(), Math.trunc() and Math.round() of an int32, and of a double whose result is an int32 other than zero.
 macro roundingThunk(correct, hostFunction)
@@ -5177,13 +5201,13 @@ _llint_aot_math_ceil_thunk:
     .isCeiling:
     end, .ceilHostFunction)
 .ceilHostFunction:
-    jmp _llint_native_call_trampoline
+    jumpToHostFunction()
 
 global _llint_aot_math_trunc_thunk
 _llint_aot_math_trunc_thunk:
     roundingThunk(macro (value, truncatedValue, result, scratch) end, .truncHostFunction)
 .truncHostFunction:
-    jmp _llint_native_call_trampoline
+    jumpToHostFunction()
 
 # The difference to the truncated value is exact.
 global _llint_aot_math_round_thunk
@@ -5203,7 +5227,7 @@ _llint_aot_math_round_thunk:
     .isNotRoundedDown:
     end, .roundHostFunction)
 .roundHostFunction:
-    jmp _llint_native_call_trampoline
+    jumpToHostFunction()
 
 global _llint_aot_math_clz32_thunk
 _llint_aot_math_clz32_thunk:
@@ -5228,7 +5252,7 @@ _llint_aot_math_clz32_thunk:
     move t2, r0
     ret
 .clz32HostFunction:
-    jmp _llint_native_call_trampoline
+    jumpToHostFunction()
 
 # A collection whose table answers for a string, a number or an object without running code.
 macro findInThunk(collectionType, helper, hostFunction)

@@ -2514,10 +2514,10 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
         AOT::RuntimeHooks::didWatchBuiltins(this);
 #endif
 
-    // Unfortunately, the prototype objects of the builtin objects can be touched from concurrent compilers. So eagerly initialize them only if we use JIT.
     if (threadsEnabled()) [[unlikely]]
-        installThreadAPI(vm, this);
+        callRemovable<RemovableFeature::Threads, RemovedFeatureStub::Abort, installThreadAPI>(vm, this);
 
+    // Unfortunately, the prototype objects of the builtin objects can be touched from concurrent compilers. So eagerly initialize them only if we use JIT.
     if (Options::useJIT()) {
         this->booleanPrototype();
         this->numberPrototype();
@@ -4169,6 +4169,7 @@ void JSGlobalObject::setName(const String& name)
 
 void JSGlobalObject::bumpGlobalLexicalBindingEpoch(VM& vm)
 {
+    publicationFence();
 #if ENABLE(AOT)
     if (vm.hasCompiledCode())
         AOT::RuntimeHooks::didChangeGlobalLexicalBindings(this);

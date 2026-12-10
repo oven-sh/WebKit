@@ -497,15 +497,14 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
     }
 
 #if ENABLE(AOT)
-    // With threads, the handlers that read these forms of metadata are not used.
-    const bool runsCompiledImage = Options::runsCompiledImage() && !threadsEnabled();
+    const bool staysInInterpreter = bytecodeStaysInInterpreter();
     Vector<const JSInstruction*, 32> variableResolutions;
 #endif
 
     auto link_objectAllocationProfile = [&](const auto& /*instruction*/, auto bytecode, auto& metadata) {
         metadata.m_objectAllocationProfile.initializeProfile(vm, m_globalObject.get(), this, m_globalObject->objectPrototype(), bytecode.m_inlineCapacity);
 #if ENABLE(AOT)
-        if (runsCompiledImage)
+        if (staysInInterpreter && !threadsEnabled())
             AOT::Interpreter::didLinkNewObject(metadata.m_objectAllocationProfile);
 #endif
     };
@@ -570,6 +569,10 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
         }
         return *entry.op;
     };
+
+    // Read first: another thread can declare a lexical binding right after its name has been resolved to a property.
+    unsigned globalLexicalBindingEpoch = m_globalObject->globalLexicalBindingEpoch();
+    subscriptionFence();
 
     const auto& instructionStream = instructions();
     unsigned bytecodeCost = 0; // m_bytecodeCost, kept in a register while every instruction is walked
@@ -670,7 +673,7 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
                 metadata.m_localScopeDepth = bytecode.m_localScopeDepth + outerHops;
                 metadata.m_symbolTable.set(vm, this, symbolTableObject->symbolTable());
 #if ENABLE(AOT)
-                if (runsCompiledImage)
+                if (staysInInterpreter)
                     variableResolutions.append(instruction.ptr());
 #endif
                 if (Options::validateBytecodeOptimizerStaticScopes()) [[unlikely]] {
@@ -687,7 +690,7 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
             metadata.m_resolveType = op.type;
             metadata.m_localScopeDepth = op.depth;
 #if ENABLE(AOT)
-            if (runsCompiledImage && (op.type == ClosureVar || op.type == GlobalVar || op.type == GlobalLexicalVar))
+            if (staysInInterpreter && (op.type == ClosureVar || op.type == GlobalVar || op.type == GlobalLexicalVar))
                 variableResolutions.append(instruction.ptr());
 #endif
             if (op.type == ModuleVar)
@@ -697,7 +700,7 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
             else if (JSScope* constantScope = JSScope::constantScopeForCodeBlock(op.type, this)) {
                 metadata.m_constantScope.set(vm, this, constantScope);
                 if (op.type == GlobalProperty || op.type == GlobalPropertyWithVarInjectionChecks)
-                    metadata.m_globalLexicalBindingEpoch = m_globalObject->globalLexicalBindingEpoch();
+                    metadata.m_globalLexicalBindingEpoch = globalLexicalBindingEpoch;
             } else
                 metadata.m_globalObject.clear();
             break;
@@ -742,7 +745,7 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
 
             if (bytecode.m_getPutInfo.resolveType() == ResolvedClosureVar) {
                 // Only do watching if the property we're putting to is not anonymous.
-                if (bytecode.m_var != UINT_MAX) {
+                if (bytecode.m_var != UINT_MAX && !threadsEnabled()) {
                     SymbolTable* symbolTable = uncheckedDowncast<SymbolTable>(getConstant(bytecode.m_symbolTableOrScopeDepth.symbolTable()));
                     const Identifier& ident = identifier(bytecode.m_var);
                     {
@@ -966,7 +969,11 @@ CodeBlock* CodeBlock::createCopyForThread(VM& vm, JSScope* scope)
     DeferGCForAWhile deferGC(vm);
     DeferTraps deferTraps(vm);
     auto exceptionScope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
-    EngineLocker locker { EngineLock::Code };
+
+    // Threads that start together link the same functions, so they do not take turns at that.
+    std::optional<EngineLocker> linkingLocker;
+    if (codeType() != FunctionCode || !m_unlinkedCode->codeGenerationMode().isEmpty())
+        linkingLocker.emplace(EngineLock::Code);
 
     CodeBlock* copy = nullptr;
     switch (codeType()) {
@@ -989,6 +996,7 @@ CodeBlock* CodeBlock::createCopyForThread(VM& vm, JSScope* scope)
     if (Debugger* debugger = globalObject()->debugger()) [[unlikely]]
         debugger->registerCodeBlock(copy);
 
+    SharedStateLocker locker { m_lock.forThreads() };
     unsigned index = vm.groupMember()->index();
     JSCellButterfly* copies = m_rareData->m_copiesOfThreads.get();
     if (!copies || index >= copies->length()) {
@@ -1407,6 +1415,7 @@ Vector<unsigned> CodeBlock::setConstantRegisters(const FixedVector<WriteBarrier<
                 if (constant.isCell()) {
                     JSCell* cell = constant.asCell();
                     if (SymbolTable* symbolTable = dynamicDowncast<SymbolTable>(cell)) {
+                        EngineLocker codeLocker { EngineLock::Code };
                         if (m_unlinkedCode->wasCompiledWithTypeProfilerOpcodes()) {
                             ConcurrentJSLocker locker(symbolTable->m_lock);
                             symbolTable->prepareForTypeProfiling(locker);

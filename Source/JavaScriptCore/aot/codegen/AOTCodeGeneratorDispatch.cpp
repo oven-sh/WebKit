@@ -53,10 +53,6 @@ namespace JSC { namespace AOT { namespace Typed {
 template<Opcode opcode>
 void CodeGenerator::dispatchOperation(const ValueContext& value)
 {
-    if constexpr (SharedElementEmitter::opcodes.contains(opcode)) {
-        if (value->isShared()) [[unlikely]]
-            return SharedElementEmitter(*this).generate(value);
-    }
     switch (opcode) {
 #include "AOTSchemaOperationDispatch.inc"
     }
@@ -92,6 +88,21 @@ const CodeGenerator::TerminatorDispatchers& CodeGenerator::terminatorDispatchers
         };
     }(std::make_index_sequence<numberOfEnumerators<TerminatorKind>>());
     return dispatchers;
+}
+
+void CodeGenerator::dispatchShared(const ValueContext& value)
+{
+    forgetLoadsAtSharedOperation();
+    if (SharedElementEmitter::opcodes.contains(value.opcode()))
+        SharedElementEmitter(*this).generate(value);
+    else
+        m_operationDispatchers[static_cast<size_t>(value.opcode())](*this, value);
+}
+
+void CodeGenerator::dispatchShared(const TerminatorContext& terminator)
+{
+    forgetLoadsAtSharedOperation();
+    m_terminatorDispatchers[static_cast<size_t>(terminator.kind())](*this, terminator);
 }
 
 } } } // namespace JSC::AOT::Typed

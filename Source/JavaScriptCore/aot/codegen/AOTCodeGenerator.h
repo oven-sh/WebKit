@@ -819,11 +819,27 @@ private:
     }
     void declareAccessesSlow(const OperationContext&);
     static const OperationDispatchers& operationDispatchers();
-    void dispatch(const ValueContext& value) { m_operationDispatchers[static_cast<size_t>(value.opcode())](*this, value); }
+    void dispatch(const ValueContext& value)
+    {
+        if (value->isShared()) [[unlikely]]
+            return dispatchShared(value);
+        m_operationDispatchers[static_cast<size_t>(value.opcode())](*this, value);
+    }
+    void dispatchShared(const ValueContext&);
+    void dispatchShared(const TerminatorContext&);
+    void forgetLoadsAtSharedOperation();
+    void findSharedOperations();
+    // Such a loop is laid out as the walk has left it.
+    bool loopHoldsSharedOperation(BlockID head) const { return m_headsOfLoopsWithSharedOperations.get(head.index()); }
     void dispatchWatched(const ValueContext&);
     template<Opcode> void dispatchOperation(const ValueContext&);
     static const TerminatorDispatchers& terminatorDispatchers();
-    void dispatch(const TerminatorContext& terminator) { m_terminatorDispatchers[static_cast<size_t>(terminator.kind())](*this, terminator); }
+    void dispatch(const TerminatorContext& terminator)
+    {
+        if (terminator->isShared()) [[unlikely]]
+            return dispatchShared(terminator);
+        m_terminatorDispatchers[static_cast<size_t>(terminator.kind())](*this, terminator);
+    }
     template<TerminatorKind> void dispatchTerminator(const TerminatorContext&);
 
     ALWAYS_INLINE const Edge* handlerOf(BlockID block) const
@@ -1465,6 +1481,8 @@ private:
     Vector<std::pair<ValueID, LValue>> m_bigIntsInFrame;
     BitVector m_switchesTakenIntoSwitchInFront;
     BitVector m_blocksWithOtherJumps;
+    BitVector m_blocksWithSharedOperations;
+    BitVector m_headsOfLoopsWithSharedOperations;
     std::unique_ptr<CheckedRows> m_rows;
     RowGuard* m_guardChecked { nullptr };
     Machine::StackSlot* m_slotOfTiles { nullptr };

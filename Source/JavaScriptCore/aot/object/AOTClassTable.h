@@ -17,6 +17,7 @@
 #include "JSObject.h"
 #include "PropertyOffset.h"
 #include "RememberedSlot.h"
+#include "ThreadLocks.h"
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -55,6 +56,8 @@ class CompiledStructure;
 class Object;
 struct State;
 
+SharedStateLock& tablesLockOf(State&);
+
 class ClassTable {
     WTF_MAKE_NONCOPYABLE(ClassTable);
 public:
@@ -89,7 +92,12 @@ public:
         FunctionID constructor(classLayout.classData().classConstructor);
         return constructor && (classLayout.isPredictedOnceAndNeverNamedByNumber() || m_tables.isConstructorOrHasCaptures(constructor.index()));
     }
-    JSCell* classObjectHeldWhileReached(FunctionID constructor) const { return constructor && !m_evaluationsHeldWhileReached.isEmpty() ? m_evaluationsHeldWhileReached.get(constructor.index()).classObject : nullptr; }
+    JSCell* classObjectHeldWhileReached(FunctionID constructor) const
+    {
+        if (threadsEnabled()) [[unlikely]]
+            return classObjectOutsideClosureTable(constructor);
+        return constructor && !m_evaluationsHeldWhileReached.isEmpty() ? m_evaluationsHeldWhileReached.get(constructor.index()).classObject : nullptr;
+    }
     bool tryHoldClassObjectWhileReached(FunctionID, JSCell* classObject);
     bool tryHoldClassObjectWhileReached(const LayoutData& constructed, FunctionID, JSCell* classObject);
     bool isMarkOfEvaluationThatDied(const JSCell* cell) const { return cell && cell == m_markOfEvaluationThatDied; }
@@ -116,7 +124,11 @@ public:
     void keepStaticFieldsInVariables(const LayoutData&);
     bool hasStaticFieldsLeft(const LayoutData&) const;
     bool leavesSomeStaticFields() const { return m_leavesSomeStaticFields; }
-    bool isEvaluatedAnew(const LayoutData& classLayout) const { return m_reevaluatedClasses.get(m_tables.rankOfClass(classLayout.index)); }
+    bool isEvaluatedAnew(const LayoutData& classLayout) const
+    {
+        SharedStateReadLocker locker { m_tablesLock };
+        return m_reevaluatedClasses.get(m_tables.rankOfClass(classLayout.index));
+    }
 
     Structure* structureWithBrandOfHeirs(VM&, JSCell* parent, JSCell* newTarget, Structure*);
     JSArray* tryCreateArrayOfHeir(VM&, JSCell* newTarget, Structure*, unsigned length);
@@ -127,6 +139,7 @@ public:
     void didCreatePrototypePropertyOf(Closure*);
     bool definesNoClassOf(FunctionID constructor) const
     {
+        SharedStateReadLocker locker { m_tablesLock };
         const LayoutData* classLayout = classConstructedBy(constructor);
         return !classLayout || m_constructorFunctionsWithoutClass.contains(classLayout->index);
     }
@@ -178,7 +191,11 @@ public:
         caches().lastEvaluation.nothingHasAskedBelowPrototype = false;
         return true;
     }
-    bool guardHasEnded(const LayoutData& classLayout, ClassSide side) const { return m_endedGuards.get(indexOfGuard(classLayout, side)); }
+    bool guardHasEnded(const LayoutData& classLayout, ClassSide side) const
+    {
+        SharedStateReadLocker locker { m_tablesLock };
+        return m_endedGuards.get(indexOfGuard(classLayout, side));
+    }
     bool hasOtherParent(const LayoutData& classLayout, ClassSide side) const { return m_sidesWithOtherParent.get(indexOfGuard(classLayout, side)); }
     bool standsBelowOtherParent(const LayoutData&, ClassSide) const;
     struct CheckedHolder {
@@ -194,7 +211,11 @@ public:
     void removeCheckedHolder(const LayoutData&, ClassSide);
     bool hasNoGuardLeft(const LayoutData& classLayout, ClassSide side) const { return !classLayout.classData().hasGuardsHereOrBelow(side) || guardHasEnded(classLayout, side); }
     bool hasInstanceBelowOtherPrototype(const LayoutData& classLayout) const { return !m_classesWithInstanceBelowOtherPrototype.isEmpty() && m_classesWithInstanceBelowOtherPrototype.contains(classLayout.index); }
-    bool guardsHaveBegun(const LayoutData& classLayout) const { return m_classesWhoseGuardsHaveBegun.get(m_tables.rankOfClass(classLayout.index)); }
+    bool guardsHaveBegun(const LayoutData& classLayout) const
+    {
+        SharedStateReadLocker locker { m_tablesLock };
+        return m_classesWhoseGuardsHaveBegun.get(m_tables.rankOfClass(classLayout.index));
+    }
     bool countsGuardsOfNamesBehindArming(const LayoutData& classLayout) const { return m_classesThatCountGuardsOfNamesBehindArming.get(m_tables.rankOfClass(classLayout.index)); }
     static bool leavesDefinitionToRecord(const LayoutData& classLayout) { return classLayout.createsMembersLazily && classLayout.createsClassObjectOnMutation && classLayout.classData().guardsHoldWhileClear; }
     void disarmMemberGuards(const LayoutData&);
@@ -216,10 +237,10 @@ public:
         MemberDefinition(ClassTable& classes, const LayoutData& classLayout, ClassSide side, UniquedStringImpl* uid)
             : m_classes(classes)
         {
-            classes.m_memberBeingDefined = { &classLayout, side, uid };
+            classes.caches().memberBeingDefined = { &classLayout, side, uid };
         }
 
-        ~MemberDefinition() { m_classes.m_memberBeingDefined = { }; }
+        ~MemberDefinition() { m_classes.caches().memberBeingDefined = { }; }
 
     private:
         ClassTable& m_classes;
@@ -229,11 +250,11 @@ public:
     public:
         DefinitionFromRecord(ClassTable& classes, const LayoutData& classLayout)
             : m_classes(classes)
-            , m_outer(std::exchange(classes.m_classDefinedFromRecord, &classLayout))
+            , m_outer(std::exchange(classes.caches().classDefinedFromRecord, &classLayout))
         {
         }
 
-        ~DefinitionFromRecord() { m_classes.m_classDefinedFromRecord = m_outer; }
+        ~DefinitionFromRecord() { m_classes.caches().classDefinedFromRecord = m_outer; }
 
     private:
         ClassTable& m_classes;
@@ -285,7 +306,11 @@ public:
         if (!creationEndsNoGuard(field)) [[unlikely]]
             didShadowMemberSlowCase(instanceLayout, field);
     }
-    bool creationEndsNoGuard(const FieldData& field) const { return m_fieldsWhoseCreationEndsNoGuard.contains(numberOfFieldRecord(field)); }
+    bool creationEndsNoGuard(const FieldData& field) const
+    {
+        SharedStateReadLocker locker { m_tablesLock };
+        return m_fieldsWhoseCreationEndsNoGuard.contains(numberOfFieldRecord(field));
+    }
     bool mayNameMemberByIndex(const LayoutData& instanceLayout);
     uint64_t numberOfWalksOverPrototypeHolders() const { return m_numberOfWalksOverPrototypeHolders; }
     void didChangeInstancePrototype(VM&, const LayoutData& instanceLayout, JSValue prototype);
@@ -317,7 +342,11 @@ public:
     enum class MemberCreation : uint8_t { Allowed, Forbidden };
     std::optional<LazyPrototypeLookupResult> findThroughLazyPrototypes(VM&, JSObject* base, UniquedStringImpl*);
     std::optional<LazyPrototypeLookupResult> findFromLazyPrototype(VM&, JSObject* prototypeOrNull, UniquedStringImpl*, MemberCreation);
-    Structure* structureOfDeclaredMemberHolders() const { return m_declaredMemberHolders.isEmpty() ? nullptr : m_declaredMemberHolders[0]->structure(); }
+    Structure* structureOfDeclaredMemberHolders() const
+    {
+        SharedStateReadLocker locker { m_tablesLock };
+        return m_declaredMemberHolders.isEmpty() ? nullptr : m_declaredMemberHolders[0]->structure();
+    }
 
     JSObject* createThis(JSGlobalObject*, JSObject* constructor, JSObject* newTarget);
     JSObject* tryCreateInstanceBelowObject(VM&, JSObject* objectConstructor, JSObject* newTarget);
@@ -335,6 +364,7 @@ public:
             const PlaceOfPrototypeProperty& place = caches().placesOfPrototypeProperties[index];
             if (place.structureID != structureID)
                 continue;
+            subscriptionFence();
             JSValue prototype = asObject(function)->getDirect(place.offset);
             return prototype.isObject() ? asObject(prototype) : nullptr;
         }
@@ -397,7 +427,12 @@ private:
     bool inheritsFromAbove(const LayoutData&, const LayoutData& relinkedClass, ClassSide, uint32_t name) const;
     bool endGuardsOfShadowedMember(const LayoutData& instanceLayout, UniquedStringImpl*);
     void didShadowMemberSlowCase(const LayoutData& instanceLayout, const FieldData&);
-    void forgetWhatCreatedFieldsHide() { m_fieldsWhoseCreationEndsNoGuard.clear(); }
+    void forgetWhatCreatedFieldsHide()
+    {
+        m_fieldsWhoseCreationEndsNoGuard.clear();
+        if (threadsEnabled()) [[unlikely]]
+            m_membersThatObjectsHide.clear();
+    }
     static uint64_t lateMemberKey(const LayoutData& layout, uint32_t key) { return static_cast<uint64_t>(layout.index) << 32 | key; }
     bool isLateMember(VM&, const LayoutData&, ClassSide, JSObject* holder, uint32_t key) const;
     void addLateMembers(const LayoutData&, std::span<const uint32_t> names);
@@ -519,6 +554,8 @@ private:
     std::unique_ptr<ChainDependentOwner> m_ownerOfGuardsThatHangOnChains;
     ChainDependentOwnerID m_numberOfOwnerOfGuardsThatHangOnChains { };
     PagedNumberSet m_fieldsWhoseCreationEndsNoGuard;
+    HashSet<uint64_t, DefaultHash<uint64_t>, WTF::UnsignedWithZeroKeyHashTraits<uint64_t>> m_membersThatObjectsHide;
+    SharedStateLock& m_tablesLock { tablesLockOf(m_state) };
     PagedNumberSet m_classesWithoutIndexedMembers;
     Vector<uint32_t> m_createdStaticFieldsEnds;
     BitVector m_classesWithKeptStaticFields;
@@ -569,6 +606,12 @@ public:
         Vector<uint32_t> offsetsOfStructuresOfHeirsInUse;
         std::array<VerdictOnStructureOfHeir, 1u << logNumberOfVerdictsOnStructuresOfHeirs> newestVerdictsOnStructuresOfHeirs { };
         HashSet<uint64_t, HashOfVerdictOnStructureOfHeir> verdictsOnStructuresOfHeirs;
+        struct MemberBeingDefined {
+            const LayoutData* classLayout { nullptr };
+            ClassSide side { ClassSide::Prototype };
+            UniquedStringImpl* uid { nullptr };
+        } memberBeingDefined;
+        const LayoutData* classDefinedFromRecord { nullptr };
         Instance& instance;
     };
     Caches& cachesOf(State&) const;
@@ -596,15 +639,9 @@ private:
     Vector<JSObject*> m_declaredMemberHolders;
     ByIndex m_declaredMemberLocations;
     uint32_t m_numberOfDeclaredMemberLocations { 0 };
-    struct {
-        const LayoutData* classLayout { nullptr };
-        ClassSide side { ClassSide::Prototype };
-        UniquedStringImpl* uid { nullptr };
-    } m_memberBeingDefined;
     const LayoutData* m_classWhoseModuleEnds { nullptr };
     std::optional<BitVector> m_classesAtOrAboveGuardOfWordOnWhatSeesAccesses;
     std::optional<uint32_t> m_numberOfWordOnWhatSeesAccesses;
-    const LayoutData* m_classDefinedFromRecord { nullptr };
     HashSet<uint32_t, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_constructorFunctionsWithoutClass;
     bool m_isDefiningClassOfConstructorFunction { false };
     uint32_t m_numberOfSubclassWalks { 0 };
@@ -617,6 +654,20 @@ private:
     HashMap<uint32_t, EvaluationHeldWhileReached, IntHash<uint32_t>, WTF::UnsignedWithZeroKeyHashTraits<uint32_t>> m_evaluationsHeldWhileReached;
     Vector<uint32_t> m_constructorsOfEvaluationsChangedSinceCollection;
     JSObject* m_markOfEvaluationThatDied { nullptr };
+
+    bool isBeingDefined(const LayoutData&, ClassSide, UniquedStringImpl*) const;
+
+    // With threads, a class goes into the tables that compiled code reads only when it has its members.
+    class DefinitionScope;
+    struct UnfinishedClass {
+        const LayoutData* classLayout;
+        JSCell* classObject;
+        JSObject* prototype;
+    };
+    UnfinishedClass* findUnfinishedClass(const LayoutData&) const;
+    JSCell* classObjectOutsideClosureTable(FunctionID constructor) const;
+    JSObject* prototypeOfUnfinishedClass(const LayoutData&) const;
+    mutable Vector<UnfinishedClass> m_unfinishedClasses;
 };
 
 } } // namespace JSC::AOT

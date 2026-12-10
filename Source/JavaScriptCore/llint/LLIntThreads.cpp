@@ -8,6 +8,8 @@
 
 #include "BytecodeStructs.h"
 #include "CodeBlock.h"
+#include "GetterSetter.h"
+#include "JSArrayBufferView.h"
 #include "JSCInlines.h"
 #include "StringPrototype.h"
 #include "VMEntryScopeInlines.h"
@@ -106,29 +108,37 @@ static ALWAYS_INLINE JSCell* firstObjectOfLookup(JSGlobalObject* globalObject, J
     return base->isString() ? globalObject->stringPrototype() : base;
 }
 
-ALWAYS_INLINE JSValue PropertyCacheOfThread::tryGet(JSGlobalObject* globalObject, JSCell* base, UniquedStringImpl* uid, GetByIdModeMetadata& site)
+ALWAYS_INLINE auto PropertyCacheOfThread::findGet(JSCell*& object, StructureID& structureID, UniquedStringImpl* uid) -> GetEntry*
 {
-    JSCell* holder = firstObjectOfLookup(globalObject, base);
-    StructureID structureID = loadStructureIDWithoutLock(holder);
+    structureID = loadStructureIDWithoutLock(object);
     GetEntry* entry = m_gets.find(structureID, uid);
     if (!entry)
-        return { };
-
+        return nullptr;
     for (StructureID expected : std::span { entry->prototypes.data(), entry->depth }) {
-        holder = loadPrototypeWithoutLock(holder, structureID);
-        if (!holder || (structureID = loadStructureIDWithoutLock(holder)) != expected)
-            return { };
+        object = loadPrototypeWithoutLock(object, structureID);
+        if (!object || (structureID = loadStructureIDWithoutLock(object)) != expected)
+            return nullptr;
     }
+    return entry;
+}
+
+ALWAYS_INLINE JSValue PropertyCacheOfThread::tryGet(JSCell* object, UniquedStringImpl* uid, GetByIdModeMetadata* site)
+{
+    StructureID structureID;
+    GetEntry* entry = findGet(object, structureID, uid);
+    if (!entry)
+        return { };
     if (!isValidOffset(entry->offset))
         return jsUndefined();
 
-    JSValue value = loadPropertyWithoutLock(holder, entry->offset);
-    if ((ThreadLocks::wordOf(holder).load(std::memory_order_acquire) & ThreadLocks::heldBit) || loadStructureIDWithoutLock(holder) != structureID)
+    JSValue value = loadPropertyWithoutLock(object, entry->offset);
+    if ((ThreadLocks::wordOf(object).load(std::memory_order_acquire) & ThreadLocks::heldBit) || loadStructureIDWithoutLock(object) != structureID)
         return { };
 
     // A CodeBlock that runs is remembered, so this needs no barrier.
-    if (entry->fitsAtSite)
-        site.defaultMode = { entry->structureID, entry->offset, entry->depth ? structureID.bits() : 0 };
+    static_assert(OBJECT_OFFSETOF(GetByIdModeMetadataDefault, padding1) == OBJECT_OFFSETOF(GetByIdModeMetadataDefault, cachedOffset) + sizeof(uint32_t));
+    if (site && entry->fitsAtSite)
+        site->defaultMode = { entry->structureID, entry->offset, entry->depth ? structureID.bits() : 0 };
     return value;
 }
 
@@ -145,20 +155,19 @@ static bool structureTellsWhatIsAbsent(Structure* structure)
         && (type < FirstScopeType || type > LastScopeType);
 }
 
-JSValue PropertyCacheOfThread::get(JSGlobalObject* globalObject, JSValue base, const Identifier& name, GetByIdModeMetadata& site)
+static bool tryFlattenForCaching(VM& vm, JSCell* object)
+{
+    Structure* structure = object->structure();
+    if (!structure->isDictionary() || !structure->canFlattenForCaching() || !structure->prototypeQueriesAreCacheable() || structure->isCompiledStructure())
+        return false;
+    structure->flattenDictionaryStructure(vm, asObject(object));
+    return true;
+}
+
+bool PropertyCacheOfThread::getPropertySlotAndRemember(JSGlobalObject* globalObject, JSCell* base, PropertyName name, PropertySlot& slot)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
-    if (!base.isCell() || !Options::useLLIntICs())
-        RELEASE_AND_RETURN(scope, base.get(globalObject, name));
-    if (name == vm.propertyNames->length) {
-        if (base.isString())
-            return jsNumber(asString(base)->length());
-        if (isJSArray(base))
-            return jsNumber(asArray(base)->length());
-    }
-    if (JSValue value = tryGet(globalObject, base.asCell(), name.impl(), site))
-        return value;
 
     // An object never gets a structure back. So if the chain is the same after the lookup, that is what the lookup went through.
     struct Link {
@@ -166,7 +175,7 @@ JSValue PropertyCacheOfThread::get(JSGlobalObject* globalObject, JSValue base, c
         Structure* structure;
     };
     Vector<Link, GetEntry::maxDepth + 1> chain;
-    JSCell* obstacle = firstObjectOfLookup(globalObject, base.asCell());
+    JSCell* obstacle = firstObjectOfLookup(globalObject, base);
     while (obstacle && chain.size() <= GetEntry::maxDepth) {
         Structure* structure = loadStructureIDWithoutLock(obstacle).decode();
         if (!structureTellsWherePropertiesAre(structure))
@@ -178,58 +187,127 @@ JSValue PropertyCacheOfThread::get(JSGlobalObject* globalObject, JSValue base, c
     }
     WTF::loadLoadFence();
 
-    PropertySlot slot(base, PropertySlot::InternalMethodType::Get);
     VMEntryObserver entryObserver(vm);
-    bool isPresent = base.getPropertySlot(globalObject, name, slot);
+    bool isPresent = JSValue(base).getPropertySlot(globalObject, name, slot);
+    RETURN_IF_EXCEPTION(scope, false);
+    if (isPresent && !slot.isCacheableValue() && !slot.isCacheableGetter())
+        return true;
+    if (slot.isTaintedByOpaqueObject() || slot.watchpointSet() || entryObserver.didEnter() || !Options::useLLIntICs())
+        return isPresent;
+
+    size_t depth = chain.findIf([&](auto& link) {
+        return isPresent ? link.object == slot.slotBase() : !obstacle && link.structure->hasMonoProto() && link.structure->storedPrototype().isNull();
+    });
+    bool lookupReachedObstacle = obstacle && (depth == notFound || chain[depth].object == obstacle);
+    bool obstacleIsUsedAsTable = obstacle == base && (!isPresent || slot.slotBase() == base);
+    if ((lookupReachedObstacle && !obstacleIsUsedAsTable && tryFlattenForCaching(vm, obstacle)) || depth == notFound)
+        return isPresent;
+
+    WTF::loadLoadFence();
+    decltype(GetEntry::prototypes) prototypes;
+    for (size_t i = 0; i <= depth; ++i) {
+        auto [object, structure] = chain[i];
+        if (loadStructureIDWithoutLock(object) != structure->id() || (i < depth && loadPrototypeWithoutLock(object, structure->id()) != chain[i + 1].object))
+            return isPresent;
+        // Objects of one structure can differ in what they have yet to reify.
+        if (!isPresent && structure->typeInfo().overridesGetOwnPropertySlot() && !(structure->indexingType() & IsArray))
+            return false;
+        if (i)
+            prototypes[i - 1] = structure->id();
+    }
+    bool fitsAtSite = isPresent && slot.isValue() && (!depth || (depth == 1 && chain[0].structure->hasMonoProto()));
+    m_gets.add({ name.uid(), chain[0].structure->id(), isPresent ? slot.cachedOffset() : invalidOffset, static_cast<uint8_t>(depth), fitsAtSite, prototypes });
+    return isPresent;
+}
+
+JSValue PropertyCacheOfThread::get(JSGlobalObject* globalObject, JSValue base, JSValue receiver, PropertyName name, GetByIdModeMetadata* site)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    PropertySlot slot(receiver, PropertySlot::InternalMethodType::Get);
+    if (!base.isCell())
+        RELEASE_AND_RETURN(scope, base.get(globalObject, name, slot));
+    if (name == vm.propertyNames->length) {
+        if (base.isString())
+            return jsNumber(asString(base)->length());
+        if (isJSArray(base))
+            return jsNumber(asArray(base)->length());
+    }
+
+    // A site whose prototype has changed comes here without a look at this cache.
+    if (site && site->defaultMode.padding1)
+        site->defaultMode = { };
+
+    if (JSValue value = tryGet(firstObjectOfLookup(globalObject, base.asCell()), name.uid(), site)) {
+        if (!value.isGetterSetter())
+            return value;
+        auto* accessor = uncheckedDowncast<GetterSetter>(value.asCell());
+        // The interpreter calls it itself once the executable has cached this.
+        if (JSObject* getter = accessor->getter(); getter->type() == JSFunctionType) {
+            if (ExecutableBase* executable = uncheckedDowncast<JSFunction>(getter)->executable(); executable->hasJITCodeForCall())
+                executable->entrypointFor(CodeSpecializationKind::CodeForCall, ArityCheckMode::MustCheckArity);
+        }
+        RELEASE_AND_RETURN(scope, accessor->callGetter(globalObject, receiver));
+    }
+
+    bool isPresent = getPropertySlotAndRemember(globalObject, base.asCell(), name, slot);
     RETURN_IF_EXCEPTION(scope, { });
-
-    auto remember = [&] {
-        if ((isPresent && !slot.isCacheableValue()) || slot.isTaintedByOpaqueObject() || slot.watchpointSet() || entryObserver.didEnter())
-            return;
-        size_t depth = chain.findIf([&](auto& link) {
-            return isPresent ? link.object == slot.slotBase() : !obstacle && link.structure->hasMonoProto() && link.structure->storedPrototype().isNull();
-        });
-        if (depth == notFound) {
-            Structure* structure = obstacle ? obstacle->structure() : nullptr;
-            bool isUsedAsTable = obstacle == base.asCell() && (!isPresent || slot.slotBase() == obstacle);
-            if (structure && structure->isDictionary() && structure->canFlattenForCaching() && structure->prototypeQueriesAreCacheable() && !structure->isCompiledStructure() && !isUsedAsTable)
-                structure->flattenDictionaryStructure(vm, asObject(obstacle));
-            return;
-        }
-
-        WTF::loadLoadFence();
-        GetEntry entry { name.impl(), chain[0].structure->id(), isPresent ? slot.cachedOffset() : invalidOffset, static_cast<uint8_t>(depth), false, { } };
-        for (size_t i = 0; i <= depth; ++i) {
-            StructureID structureID = chain[i].structure->id();
-            if (loadStructureIDWithoutLock(chain[i].object) != structureID || (i < depth && loadPrototypeWithoutLock(chain[i].object, structureID) != chain[i + 1].object))
-                return;
-            // Objects of one structure can differ in what they have yet to reify.
-            if (!isPresent && chain[i].structure->typeInfo().overridesGetOwnPropertySlot() && !(chain[i].structure->indexingType() & IsArray))
-                return;
-            if (i)
-                entry.prototypes[i - 1] = structureID;
-        }
-        entry.fitsAtSite = !depth || (depth == 1 && chain[0].structure->hasMonoProto());
-        m_gets.add(WTF::move(entry));
-    };
-    remember();
     RELEASE_AND_RETURN(scope, isPresent ? slot.getValue(globalObject, name) : jsUndefined());
 }
 
-extern "C" EncodedJSValue SYSV_ABI llint_get_by_id_from_cache_of_thread(JSCell*, unsigned, GetByIdModeMetadata*, CodeBlock*) REFERENCED_FROM_ASM WTF_INTERNAL;
-extern "C" EncodedJSValue SYSV_ABI llint_get_by_id_from_cache_of_thread(JSCell* base, unsigned identifierIndex, GetByIdModeMetadata* site, CodeBlock* codeBlock)
+bool PropertyCacheOfThread::has(JSGlobalObject* globalObject, JSObject* object, PropertyName name)
 {
-    auto* cache = codeBlock->vmThatRunsIt().groupMember()->propertyCacheOfInterpreter.get();
-    if (!cache) [[unlikely]]
-        return JSValue::encode(JSValue());
-    return JSValue::encode(cache->tryGet(codeBlock->globalObject(), base, codeBlock->unlinkedCodeBlock()->identifier(identifierIndex).impl(), *site));
+    JSCell* holder = object;
+    StructureID structureID;
+    if (GetEntry* entry = findGet(holder, structureID, name.uid()))
+        return isValidOffset(entry->offset);
+    PropertySlot slot(object, PropertySlot::InternalMethodType::HasProperty);
+    return getPropertySlotAndRemember(globalObject, object, name, slot);
 }
 
-extern "C" uintptr_t SYSV_ABI llint_refill_put_by_id_from_cache_of_thread(JSCell*, OpPutById::Metadata*, CodeBlock*) REFERENCED_FROM_ASM WTF_INTERNAL;
-extern "C" uintptr_t SYSV_ABI llint_refill_put_by_id_from_cache_of_thread(JSCell* base, OpPutById::Metadata* site, CodeBlock* codeBlock)
+static ALWAYS_INLINE JSValue tryGetFromCacheOfThread(VM& vm, JSCell* object, UniquedStringImpl* uid, GetByIdModeMetadata* site)
 {
-    auto* cache = codeBlock->vmThatRunsIt().groupMember()->propertyCacheOfInterpreter.get();
-    auto* entry = cache ? cache->findPut(base->structureID(), site) : nullptr;
+    auto* cache = vm.groupMember()->propertyCacheOfInterpreter.get();
+    return cache ? cache->tryGet(object, uid, site) : JSValue();
+}
+
+extern "C" EncodedJSValue SYSV_ABI llint_get_by_id_from_cache_of_thread(JSCell*, UniquedStringImpl*, GetByIdModeMetadata&, VM&) REFERENCED_FROM_ASM WTF_INTERNAL;
+extern "C" EncodedJSValue SYSV_ABI llint_get_by_id_from_cache_of_thread(JSCell* base, UniquedStringImpl* uid, GetByIdModeMetadata& site, VM& vm)
+{
+    return JSValue::encode(tryGetFromCacheOfThread(vm, base, uid, &site));
+}
+
+extern "C" EncodedJSValue SYSV_ABI llint_get_by_symbol_from_cache_of_thread(JSCell*, Symbol*, VM&) REFERENCED_FROM_ASM WTF_INTERNAL;
+extern "C" EncodedJSValue SYSV_ABI llint_get_by_symbol_from_cache_of_thread(JSCell* base, Symbol* symbol, VM& vm)
+{
+    return JSValue::encode(tryGetFromCacheOfThread(vm, base, &symbol->uid(), nullptr));
+}
+
+extern "C" EncodedJSValue SYSV_ABI llint_get_length_from_cache_of_thread(JSCell*, GetByIdModeMetadata&, VM&) REFERENCED_FROM_ASM WTF_INTERNAL;
+extern "C" EncodedJSValue SYSV_ABI llint_get_length_from_cache_of_thread(JSCell* base, GetByIdModeMetadata& site, VM& vm)
+{
+    JSValue value = tryGetFromCacheOfThread(vm, base, vm.propertyNames->length.impl(), &site);
+    if (!value || !value.isGetterSetter() || !isTypedArrayType(base->type()))
+        return JSValue::encode(value);
+    JSObject* getter = uncheckedDowncast<GetterSetter>(value.asCell())->getter();
+    auto* view = uncheckedDowncast<JSArrayBufferView>(base);
+    if (getter->type() == JSFunctionType && uncheckedDowncast<JSFunction>(getter)->intrinsic() == TypedArrayLengthIntrinsic && !view->isResizableOrGrowableShared())
+        return JSValue::encode(jsNumber(view->lengthRaw()));
+    return JSValue::encode(value);
+}
+
+extern "C" EncodedJSValue SYSV_ABI llint_write_barrier_of_current_thread(JSCell*, EncodedJSValue) REFERENCED_FROM_ASM WTF_INTERNAL;
+extern "C" EncodedJSValue SYSV_ABI llint_write_barrier_of_current_thread(JSCell* cell, EncodedJSValue resultOfCaller)
+{
+    VMGroup::currentVM()->writeBarrier(cell);
+    return resultOfCaller;
+}
+
+extern "C" uintptr_t SYSV_ABI llint_refill_put_by_id_from_cache_of_thread(JSCell*, OpPutById::Metadata*, VM&) REFERENCED_FROM_ASM WTF_INTERNAL;
+extern "C" uintptr_t SYSV_ABI llint_refill_put_by_id_from_cache_of_thread(JSCell* base, OpPutById::Metadata* site, VM& vm)
+{
+    auto* cache = vm.groupMember()->propertyCacheOfInterpreter.get();
+    auto* entry = cache ? cache->findPut(loadStructureIDWithoutLock(base), site) : nullptr;
     if (!entry)
         return false;
     site->m_oldStructureID = entry->structureID;

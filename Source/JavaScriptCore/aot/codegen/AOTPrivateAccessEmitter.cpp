@@ -91,6 +91,9 @@ TypedPointer PrivateAccessEmitter::slotOfNameIfEvaluationMadeObject(const SlotsO
 
 bool PrivateAccessEmitter::findsLocationInLine(const ValueContext& value)
 {
+    // On ARM64 the location can be loaded ahead of the structure that another thread has just stored beside it.
+    if (value->isShared() || (m_program.usesThreads && !isX86_64()))
+        return false;
     return m_plan.layout(value->layout()).isRecordAlone;
 }
 
@@ -202,7 +205,7 @@ void PrivateAccessEmitter::generatePrivateSet(const ValueContext& value)
 void PrivateAccessEmitter::generatePrivateDefine(const ValueContext& value)
 {
     std::optional<SlotsOfProvenReceiver> slots = findSlotsOfProvenReceiver(value, true);
-    if (!slots) {
+    if (!slots || value->isShared()) {
         storePrivateField(value, RuntimeOperation::PrivateDefine);
         return;
     }
