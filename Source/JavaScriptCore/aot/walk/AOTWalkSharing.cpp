@@ -627,7 +627,7 @@ Reference SharedAccesses::simplifyAccessToElements(Walker& walker, Draft& draft)
         return { };
 
     // The library has a plain way behind each test that guards an unchecked access. Any other test wants the truth.
-    if (opcode == Opcode::HasContiguousIndex && !walker.currentBodyIndex().opcodes().containsAny(uncheckedReads)) {
+    if (opcode == Opcode::HasContiguousIndex && !walker.currentBodyIndex().opcodes().intersects(uncheckedReads)) {
         Draft test(Opcode::IsElementInStorage, draft.origin());
         test.setObjectOperand(draft.arrayOperand());
         test.setPositionOperand(draft.positionOperand());
