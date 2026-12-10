@@ -33,6 +33,7 @@
 #include "JSCInlines.h"
 #include "JSModuleEnvironment.h"
 #include "JSModuleRecord.h"
+#include "ModuleThreads.h"
 #if USE(BUN_JSC_ADDITIONS)
 #include "SyntheticModuleRecord.h"
 #endif
@@ -657,6 +658,7 @@ void JSModuleNamespaceObject::overrideExports(JSGlobalObject* globalObject, cons
 
 bool JSModuleNamespaceObject::overrideExportValue(JSGlobalObject* globalObject, PropertyName name, JSValue value)
 {
+    ModuleLocker moduleLocker;
     auto& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSC::Identifier identifier = Identifier::fromUid(vm, name.uid());
