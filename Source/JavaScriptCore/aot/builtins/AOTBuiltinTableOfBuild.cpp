@@ -249,8 +249,8 @@ void Program::unlockReplaceableBuiltins()
     if (admitsReplacedBuiltins)
         m_tableOfBuild.unlockForTestRun(members.span(), membersThatStayLocked.span(), holdersOfNewNames.span());
     else
-        m_tableOfBuild.unlock(members.span(), holdersOfNewNames.span());    m_tableOfBuild.setHasThreads(usesThreads);
-
+        m_tableOfBuild.unlock(members.span(), holdersOfNewNames.span());
+    m_tableOfBuild.setHasThreads(usesThreads);
     m_testsReplaceBuiltins = admitsReplacedBuiltins || !openedNames.isEmpty() || !losesLockOfTable.isEmpty();
 }
 

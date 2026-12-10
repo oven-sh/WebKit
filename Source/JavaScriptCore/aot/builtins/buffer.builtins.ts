@@ -219,8 +219,8 @@ function atomicWait(nativeSymbol: string, returns: b.TableType, uses: readonly b
     {
       ...wait,
       args: { typedArray: b.instance("BigInt64Array"), index: b.index.loose, value: b.bigint.loose, timeout },
-    },    atomicPropertyAccess({ value: b.any, timeout }, returns, [readsProperty]),
-
+    },
+    atomicPropertyAccess({ value: b.any, timeout }, returns, [readsProperty]),
   ];
 }
 
@@ -344,8 +344,8 @@ export default b.declarations(
   b.namespace(
     "Atomics",
     {
-            add: [...atomicOperation("Add", "atomicsFuncAdd", ["value"]), ...atomicPropertyArithmetic(b.f64)],
-            and: [...atomicOperation("And", "atomicsFuncAnd", ["value"]), ...atomicPropertyArithmetic(b.i32)],
+      add: [...atomicOperation("Add", "atomicsFuncAdd", ["value"]), ...atomicPropertyArithmetic(b.f64)],
+      and: [...atomicOperation("And", "atomicsFuncAnd", ["value"]), ...atomicPropertyArithmetic(b.i32)],
       compareExchange: [
         ...atomicOperation("CompareExchange", "atomicsFuncCompareExchange", ["expectedValue", "replacementValue"]),
         atomicPropertyExchange({ expectedValue: b.any, replacementValue: b.any }, "replacementValue"),
@@ -376,7 +376,7 @@ export default b.declarations(
         },
         atomicPropertyAccess({ count: b.integer.loose.optional }, b.u32, [b.testedByKey(keyOfProperty)]),
       ],
-            or: [...atomicOperation("Or", "atomicsFuncOr", ["value"]), ...atomicPropertyArithmetic(b.i32)],
+      or: [...atomicOperation("Or", "atomicsFuncOr", ["value"]), ...atomicPropertyArithmetic(b.i32)],
       pause: {
         args: { iterationNumber: b.f64.optional },
         capability: "heap",
@@ -392,10 +392,10 @@ export default b.declarations(
           b.storedByKey(keyOfProperty, b.operand("value")),
         ]),
       ],
-            sub: [...atomicOperation("Sub", "atomicsFuncSub", ["value"]), ...atomicPropertyArithmetic(b.f64)],
+      sub: [...atomicOperation("Sub", "atomicsFuncSub", ["value"]), ...atomicPropertyArithmetic(b.f64)],
       wait: atomicWait("atomicsFuncWait", b.string, changesState),
       waitAsync: atomicWait("atomicsFuncWaitAsync", b.object.unaliased, [...changesState, b.retained]),
-            xor: [...atomicOperation("Xor", "atomicsFuncXor", ["value"]), ...atomicPropertyArithmetic(b.i32)],
+      xor: [...atomicOperation("Xor", "atomicsFuncXor", ["value"]), ...atomicPropertyArithmetic(b.i32)],
     },
     { locksMembers: true, mutability: "AlwaysLocked", usesFeature: "Atomics" },
   ),

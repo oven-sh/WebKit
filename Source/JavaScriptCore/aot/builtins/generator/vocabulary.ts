@@ -505,9 +505,9 @@ export interface SignatureColumns {
   refusalsPrintNoValue?: boolean;
   isSpecialCase?: boolean;
   resultIsDeclaredOnly?: boolean;
-  resultIsHeld?: boolean;  /** A program without threads is compiled as if this signature were not written. It stands behind all the others. */
+  resultIsHeld?: boolean;
+  /** A program without threads is compiled as if this signature were not written. It stands behind all the others. */
   needsThreads?: boolean;
-
   range?: { rule: RangeRule; operand?: OperandName };
   substringOf?: OperandName;
   rangeOf?: OperandName;
@@ -562,8 +562,8 @@ export const builtinMarks = [
   "PassesOverListWhereItTakesRecordOfHandlers",
   "AsksOptionsForListedNamesAlone",
   "MayLayListenerForUncaughtExceptions",
-  "IsReportedAsReadOnly",  "NeedsThreads",
-
+  "IsReportedAsReadOnly",
+  "NeedsThreads",
   "AppliesMethodDecorators",
 ] as const;
 export type BuiltinMark = (typeof builtinMarks)[number];

@@ -322,7 +322,7 @@ function formatEntry(builtin: ModelBuiltin, context: EntryContext): string {
     `origin: Origin::${builtin.origin}`,
     `scope: Scope::${builtin.scope}`,
     `mutability: Mutability::${builtin.mutability}`,
-        // The front end resolves a file before it is known whether the program has threads. It leaves these names to the engine.
+    // The front end resolves a file before it is known whether the program has threads. It leaves these names to the engine.
     `platforms: ${formatPlatforms(builtin.marks.includes("NeedsThreads") ? [] : builtin.platforms)}`,
     `flags: ${formatBits("BuiltinFlags", builtinFlags, builtin.flags)}`,
     `is_added_at_first_read: ${builtin.isAddedAtFirstRead}`,
@@ -605,13 +605,13 @@ const actionsHandingOutWhatLiesUnderKey: readonly PropertyActionKind[] = [
 
 function emitEntriesReadingUnderKeysTheyAreHanded(model: TableModel): string {
   const readsUnderSuchKey = ({ overloads }: ModelBuiltin): boolean =>
-        overloadsWithoutThreads(overloads).some(({ flow }) =>
+    overloadsWithoutThreads(overloads).some(({ flow }) =>
       flow.propertyActions.some(
         ({ action, key }) => actionsHandingOutWhatLiesUnderKey.includes(action) && key.key !== "Names" && key.key !== "Indexes",
       ),
     );
   const handsOutWhatLiesThere = ({ overloads }: ModelBuiltin): boolean =>
-        overloadsWithoutThreads(overloads).some(({ flow }) =>
+    overloadsWithoutThreads(overloads).some(({ flow }) =>
       flow.propertyActions.some(
         ({ action, key, value }) =>
           actionsHandingOutWhatLiesUnderKey.includes(action) &&

@@ -837,8 +837,8 @@ const signatureColumnKeys = [
   "refusalsPrintNoValue",
   "isSpecialCase",
   "resultIsDeclaredOnly",
-  "resultIsHeld",  "needsThreads",
-
+  "resultIsHeld",
+  "needsThreads",
   "range",
   "substringOf",
   "rangeOf",

@@ -119,9 +119,9 @@ function checkBuiltin(builtin: ModelBuiltin, problems: Problems): void {
   if (!hasConsecutiveIds(builtin.members))
     problems.add(null, `${builtin.text}: the ids of its members are not consecutive`);
   if (!hasConsecutiveIds(builtin.overloads))
-    problems.add(null, `${builtin.text}: the ids of its overloads are not consecutive`);  if (overloadsWithoutThreads(builtin.overloads).some((overload, index) => overload !== builtin.overloads[index]))
+    problems.add(null, `${builtin.text}: the ids of its overloads are not consecutive`);
+  if (overloadsWithoutThreads(builtin.overloads).some((overload, index) => overload !== builtin.overloads[index]))
     problems.add(null, `${builtin.text}: an overload that needs threads stands in front of one that does not`);
-
   if (builtin.hostNumber > maxHostNumber && builtin.hostNumber !== noHostNumber)
     problems.add(null, `${builtin.text}: hostNumber ${builtin.hostNumber} is above ${maxHostNumber}`);
 }

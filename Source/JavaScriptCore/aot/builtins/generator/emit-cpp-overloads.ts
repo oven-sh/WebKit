@@ -454,8 +454,8 @@ function formatDispatch(dispatch: ModelDispatch): string {
   return formatAggregate([
     ["builtin", formatId("BuiltinID", dispatch.builtin)],
     ["mode", formatUnlessDefault("BuiltinCallMode", dispatch.mode, "Call")],
-        ["needsThreads", dispatch.needsThreads ? "true" : null],
-["root", formatDispatchTarget(dispatch.root)],
+    ["needsThreads", dispatch.needsThreads ? "true" : null],
+    ["root", formatDispatchTarget(dispatch.root)],
   ]);
 }
 

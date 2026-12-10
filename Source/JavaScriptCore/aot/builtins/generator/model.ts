@@ -73,8 +73,8 @@ export const overloadFlags = [
   "IsSpecialCase",
   "OnlyPropagatesErrors",
   "ResultIsDeclaredOnly",
-  "ResultIsHeld",  "NeedsThreads",
-
+  "ResultIsHeld",
+  "NeedsThreads",
 ] as const;
 export type OverloadFlag = (typeof overloadFlags)[number];
 
@@ -398,14 +398,13 @@ export interface ModelDispatchNode {
 export interface ModelDispatch {
   builtin: ModelBuiltin;
   mode: CallMode;
-    root: ModelDispatchTarget;
+  root: ModelDispatchTarget;
   /** Takes the place of the dispatch in front of it in a program with threads. */
   needsThreads?: true;
 }
 
 export const overloadsWithoutThreads = (overloads: readonly ModelOverload[]): readonly ModelOverload[] =>
   overloads.filter(({ flags }) => !flags.includes("NeedsThreads"));
-
 
 export interface ModelCondition {
   operand: ModelOperand | null;
