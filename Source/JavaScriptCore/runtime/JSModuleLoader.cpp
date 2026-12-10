@@ -1086,7 +1086,13 @@ JSPromise* JSModuleLoader::hostLoadImportedModule(JSGlobalObject* globalObject, 
             promise = fetch(globalObject, identifierToJSValue(vm, resolved), moduleReferrer(referrerKey), moduleRequest.m_attributes, scriptFetcher);
         RETURN_IF_EXCEPTION(scope, nullptr);
 
-        mapEntry->setStatus(ModuleRegistryEntry::Status::Fetching);
+        // The host can let go of the lock while it fetches.
+        bool hasOtherFetch = threadsEnabled() && mapEntry->status() != ModuleRegistryEntry::Status::New;
+        if (!hasOtherFetch)
+            mapEntry->setStatus(ModuleRegistryEntry::Status::Fetching);
+        if (hasOtherFetch) [[unlikely]]
+            promise->markAsHandled();
+        else
 #if ENABLE(AOT)
         // An enclosing load already requested this module, so it is one step ahead of modules requested for the first time. AOT-compiled code may have run that enclosing load before the loader did, so the loader may have no entry that records the request.
         if (vm.hasCompiledCode() && vm.synchronousModuleQueue() && promise->status() == JSPromise::Status::Fulfilled && AOT::ModuleRecord::wasRequestedByEnclosingLoad(globalObject, resolved))
