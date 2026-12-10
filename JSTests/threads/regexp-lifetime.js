@@ -27,6 +27,27 @@ shouldBe(new Thread(() => RegExp.$1 + RegExp.input).join(), "");
 shouldBe(new Thread(() => /(thread)/.test("thread") && RegExp.$1).join(), "thread");
 shouldBe(RegExp.$1, "main");
 
+for (let i = 0; i < 10; ++i) {
+    shouldBe(new Thread(() => {
+        const left = `${RegExp.multiline}${RegExp.input}`;
+        RegExp.multiline = /left/.test("left");
+        return left;
+    }).join(), "false");
+}
+
+// It has one in each realm.
+const otherRealm = createGlobalObject();
+inParallel(3, index => {
+    for (let i = 0; i < 3; ++i) {
+        /(here\d+)/.test(`here${index}${i}`);
+        new otherRealm.RegExp("(there\\d+)").test(`there${index}${i}`);
+        (i ? edenGC : fullGC)();
+        shouldBe(RegExp.$1, `here${index}${i}`);
+        shouldBe(otherRealm.RegExp.$1, `there${index}${i}`);
+    }
+});
+shouldBe(otherRealm.RegExp.$1, "");
+
 // A thread that cannot compile a pattern for lack of stack does not spoil it, for itself or for another.
 const nested = new RegExp("(?:".repeat(200) + "(x)" + "|y)".repeat(200));
 inParallel(2, () => {

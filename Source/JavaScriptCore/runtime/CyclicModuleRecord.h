@@ -86,7 +86,15 @@ public:
         return status() == Status::Evaluated;
     }
 
-    void setStatus(Status newStatus) { m_status = newStatus; }
+    // With threads: its asynchronous dependencies have finished, and no thread has begun to execute it.
+    bool isReadyToExecute() const { return m_isReadyToExecute && m_status == Status::EvaluatingAsync; }
+    void setIsReadyToExecute(bool isReady) { m_isReadyToExecute = isReady; }
+
+    void setStatus(Status newStatus)
+    {
+        publicationFence();
+        m_status = newStatus;
+    }
     void setEvaluationError(VM&, JSValue);
     void setDFSAncestorIndex(unsigned newIndex) { m_dfsAncestorIndex = newIndex; }
 
@@ -98,6 +106,7 @@ protected:
     unsigned m_dfsAncestorIndex { 0 };
     Status m_status { Status::New };
     bool m_initialized { false };
+    bool m_isReadyToExecute { false };
 };
 
 } // namespace JSC

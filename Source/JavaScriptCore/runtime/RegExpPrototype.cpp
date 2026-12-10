@@ -154,6 +154,32 @@ JSValue regExpExec(JSGlobalObject* globalObject, JSValue thisValue, JSString* st
     return match;
 }
 
+// Runs no JavaScript. Unlike regExpExecWatchpointIsValid(), it holds for subclasses and after other changes to RegExp.prototype.
+static NEVER_INLINE bool isRegExpWithBuiltinExec(VM& vm, JSGlobalObject* globalObject, JSObject* object)
+{
+    if (!object->inherits<RegExpObject>())
+        return false;
+    if (regExpExecWatchpointIsValid(vm, globalObject, object))
+        return true;
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    PropertySlot slot(object, PropertySlot::InternalMethodType::VMInquiry, &vm);
+    bool found = object->getPropertySlot(globalObject, vm.propertyNames->exec, slot);
+    RETURN_IF_EXCEPTION(scope, false);
+    if (!found || slot.isTaintedByOpaqueObject() || !slot.isValue())
+        return false;
+    RELEASE_AND_RETURN(scope, slot.getValue(globalObject, vm.propertyNames->exec) == globalObject->regExpProtoExecFunction());
+}
+
+// The loops of @@match and @@replace take lastIndex from zero back to zero. If they run no JavaScript, they do that to a copy,
+// so that threads that share a RegExp do not move each other's position.
+static NEVER_INLINE RegExpObject* tryCopyForLoopOverMatches(VM& vm, JSGlobalObject* globalObject, JSObject* object)
+{
+    if (!isRegExpWithBuiltinExec(vm, globalObject, object))
+        return nullptr;
+    RegExp* regExp = uncheckedDowncast<RegExpObject>(object)->regExp();
+    return regExp->global() ? RegExpObject::create(vm, globalObject->regExpStructure(), regExp) : nullptr;
+}
+
 JSC_DEFINE_HOST_FUNCTION(regExpProtoFuncTest, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     VM& vm = globalObject->vm();
@@ -205,7 +231,7 @@ JSC_DEFINE_HOST_FUNCTION(regExpProtoFuncExec, (JSGlobalObject* globalObject, Cal
 
 JSValue regExpMatchFast(JSGlobalObject* globalObject, RegExpObject* regExpObject, JSString* string)
 {
-    if (!regExpObject->regExp()->global())
+    if (!regExpObject->storedRegExp()->global())
         return regExpObject->exec(globalObject, string);
     return regExpObject->matchGlobal(globalObject, string);
 }
@@ -234,6 +260,14 @@ static JSValue regExpMatchSlow(JSGlobalObject* globalObject, JSObject* thisObjec
     thisObject->methodTable()->put(thisObject, globalObject, vm.propertyNames->lastIndex, jsNumber(0), lastIndexSlot);
     RETURN_IF_EXCEPTION(scope, { });
 
+    RegExpObject* copy = nullptr;
+    if (threadsEnabled()) [[unlikely]] {
+        copy = tryCopyForLoopOverMatches(vm, globalObject, thisObject);
+        RETURN_IF_EXCEPTION(scope, { });
+        if (copy)
+            thisObject = copy;
+    }
+
     // 8. Let array be ! ArrayCreate(0).
     JSArray* resultArray = constructEmptyArray(globalObject, nullptr);
     RETURN_IF_EXCEPTION(scope, { });
@@ -248,7 +282,7 @@ static JSValue regExpMatchSlow(JSGlobalObject* globalObject, JSObject* thisObjec
     // 10. Repeat,
     while (true) {
         // 10.a. Let result be ? RegExpExec(regexp, string).
-        JSValue result = regExpExec(globalObject, thisObject, string);
+        JSValue result = copy ? copy->exec(globalObject, string) : regExpExec(globalObject, thisObject, string);
         RETURN_IF_EXCEPTION(scope, { });
 
         // 10.b. If result is null, then
@@ -422,6 +456,7 @@ static ALWAYS_INLINE bool regExpFlagsWatchpointIsValid(VM& vm, RegExpObject* reg
     if (!regExpObject->hasCustomProperties())
         return true;
 
+    SharedCellLocker threadLocker { regExpObject };
 #define JSC_CHECK_REGEXP_FLAG_PROPERTY(key, name, lowerCaseName, index) \
     if (regExpObject->getDirectOffset(vm, vm.propertyNames->lowerCaseName) != invalidOffset) \
         return false;
@@ -471,7 +506,7 @@ JSC_DEFINE_HOST_FUNCTION(regExpProtoGetterGlobal, (JSGlobalObject* globalObject,
         return throwVMTypeError(globalObject, scope, "The RegExp.prototype.global getter can only be called on a RegExp object"_s);
     }
 
-    return JSValue::encode(jsBoolean(regexp->regExp()->global()));
+    return JSValue::encode(jsBoolean(regexp->storedRegExp()->global()));
 }
 
 JSC_DEFINE_HOST_FUNCTION(regExpProtoGetterHasIndices, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -487,7 +522,7 @@ JSC_DEFINE_HOST_FUNCTION(regExpProtoGetterHasIndices, (JSGlobalObject* globalObj
         return throwVMTypeError(globalObject, scope, "The RegExp.prototype.hasIndices getter can only be called on a RegExp object"_s);
     }
 
-    return JSValue::encode(jsBoolean(regexp->regExp()->hasIndices()));
+    return JSValue::encode(jsBoolean(regexp->storedRegExp()->hasIndices()));
 }
 
 JSC_DEFINE_HOST_FUNCTION(regExpProtoGetterIgnoreCase, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -503,7 +538,7 @@ JSC_DEFINE_HOST_FUNCTION(regExpProtoGetterIgnoreCase, (JSGlobalObject* globalObj
         return throwVMTypeError(globalObject, scope, "The RegExp.prototype.ignoreCase getter can only be called on a RegExp object"_s);
     }
 
-    return JSValue::encode(jsBoolean(regexp->regExp()->ignoreCase()));
+    return JSValue::encode(jsBoolean(regexp->storedRegExp()->ignoreCase()));
 }
 
 JSC_DEFINE_HOST_FUNCTION(regExpProtoGetterMultiline, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -519,7 +554,7 @@ JSC_DEFINE_HOST_FUNCTION(regExpProtoGetterMultiline, (JSGlobalObject* globalObje
         return throwVMTypeError(globalObject, scope, "The RegExp.prototype.multiline getter can only be called on a RegExp object"_s);
     }
 
-    return JSValue::encode(jsBoolean(regexp->regExp()->multiline()));
+    return JSValue::encode(jsBoolean(regexp->storedRegExp()->multiline()));
 }
 
 JSC_DEFINE_HOST_FUNCTION(regExpProtoGetterDotAll, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -535,7 +570,7 @@ JSC_DEFINE_HOST_FUNCTION(regExpProtoGetterDotAll, (JSGlobalObject* globalObject,
         return throwVMTypeError(globalObject, scope, "The RegExp.prototype.dotAll getter can only be called on a RegExp object"_s);
     }
     
-    return JSValue::encode(jsBoolean(regexp->regExp()->dotAll()));
+    return JSValue::encode(jsBoolean(regexp->storedRegExp()->dotAll()));
 }
     
 JSC_DEFINE_HOST_FUNCTION(regExpProtoGetterSticky, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -551,7 +586,7 @@ JSC_DEFINE_HOST_FUNCTION(regExpProtoGetterSticky, (JSGlobalObject* globalObject,
         return throwVMTypeError(globalObject, scope, "The RegExp.prototype.sticky getter can only be called on a RegExp object"_s);
     }
     
-    return JSValue::encode(jsBoolean(regexp->regExp()->sticky()));
+    return JSValue::encode(jsBoolean(regexp->storedRegExp()->sticky()));
 }
 
 JSC_DEFINE_HOST_FUNCTION(regExpProtoGetterUnicode, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -567,7 +602,7 @@ JSC_DEFINE_HOST_FUNCTION(regExpProtoGetterUnicode, (JSGlobalObject* globalObject
         return throwVMTypeError(globalObject, scope, "The RegExp.prototype.unicode getter can only be called on a RegExp object"_s);
     }
     
-    return JSValue::encode(jsBoolean(regexp->regExp()->unicode()));
+    return JSValue::encode(jsBoolean(regexp->storedRegExp()->unicode()));
 }
 
 JSC_DEFINE_HOST_FUNCTION(regExpProtoGetterUnicodeSets, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -583,7 +618,7 @@ JSC_DEFINE_HOST_FUNCTION(regExpProtoGetterUnicodeSets, (JSGlobalObject* globalOb
         return throwVMTypeError(globalObject, scope, "The RegExp.prototype.unicodeSets getter can only be called on a RegExp object"_s);
     }
 
-    return JSValue::encode(jsBoolean(regexp->regExp()->unicodeSets()));
+    return JSValue::encode(jsBoolean(regexp->storedRegExp()->unicodeSets()));
 }
 
 JSC_DEFINE_HOST_FUNCTION(regExpProtoGetterFlags, (JSGlobalObject* globalObject, CallFrame* callFrame))
@@ -598,7 +633,7 @@ JSC_DEFINE_HOST_FUNCTION(regExpProtoGetterFlags, (JSGlobalObject* globalObject, 
         return throwVMTypeError(globalObject, scope, "The RegExp.prototype.flags getter can only be called on an object"_s);
 
     if (auto* regExpObject = dynamicDowncast<RegExpObject>(thisValue); regExpObject && regExpFlagsWatchpointIsValid(vm, regExpObject)) [[likely]]
-        return JSValue::encode(jsString(vm, String { Yarr::flagsString(regExpObject->regExp()->flags()).span() }));
+        return JSValue::encode(jsString(vm, String { Yarr::flagsString(regExpObject->storedRegExp()->flags()).span() }));
 
     auto flags = flagsString(globalObject, asObject(thisValue));
     RETURN_IF_EXCEPTION(scope, encodedJSValue());
@@ -619,7 +654,7 @@ JSC_DEFINE_HOST_FUNCTION(regExpProtoGetterSource, (JSGlobalObject* globalObject,
         return throwVMTypeError(globalObject, scope, "The RegExp.prototype.source getter can only be called on a RegExp object"_s);
     }
 
-    return JSValue::encode(jsString(vm, regexp->regExp()->escapedPattern()));
+    return JSValue::encode(jsString(vm, regexp->storedRegExp()->escapedPattern()));
 }
 
 JSValue regExpSearchFast(JSGlobalObject* globalObject, RegExpObject* regExpObject, JSString* string)
@@ -639,7 +674,13 @@ JSValue regExpSearchGeneric(JSGlobalObject* globalObject, JSObject* thisObject, 
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
-    if (regExpExecWatchpointIsValid(vm, globalObject, thisObject)) [[likely]] {
+    bool hasBuiltinExec = regExpExecWatchpointIsValid(vm, globalObject, thisObject);
+    if (!hasBuiltinExec && threadsEnabled()) [[unlikely]] {
+        hasBuiltinExec = isRegExpWithBuiltinExec(vm, globalObject, thisObject);
+        RETURN_IF_EXCEPTION(scope, { });
+    }
+
+    if (hasBuiltinExec) [[likely]] {
         auto* regExp = dynamicDowncast<RegExpObject>(thisObject);
         if (!regExp) [[unlikely]] {
             throwTypeError(globalObject, scope, "Builtin RegExp exec can only be called on a RegExp object"_s);
@@ -1622,6 +1663,14 @@ JSValue regExpReplaceGeneric(JSGlobalObject* globalObject, JSObject* thisObject,
         RETURN_IF_EXCEPTION(scope, { });
     }
 
+    RegExpObject* copy = nullptr;
+    if (threadsEnabled() && global) [[unlikely]] {
+        copy = tryCopyForLoopOverMatches(vm, globalObject, thisObject);
+        RETURN_IF_EXCEPTION(scope, { });
+        if (copy)
+            thisObject = copy;
+    }
+
     // 10. Let results be a new empty List.
     MarkedArgumentBuffer results;
 
@@ -1629,7 +1678,7 @@ JSValue regExpReplaceGeneric(JSGlobalObject* globalObject, JSObject* thisObject,
     // 12. Repeat, while done is false,
     while (true) {
         // a. Let result be ? RegExpExec(rx, S).
-        JSValue result = regExpExec(globalObject, thisObject, string);
+        JSValue result = copy ? copy->exec(globalObject, string) : regExpExec(globalObject, thisObject, string);
         RETURN_IF_EXCEPTION(scope, { });
 
         // b. If result is null, then

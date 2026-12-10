@@ -329,6 +329,8 @@ bool IterationInRunTime::tryDrainUnobserved(MarkedArgumentBuffer& values)
         return false;
     auto* iterator = uncheckedDowncast<JSArrayIterator>(m_iterator.asCell());
     auto* array = uncheckedDowncast<JSArray>(iterator->iteratedObject());
+    CellLocker iteratorLocker { iterator };
+    SharedCellLocker arrayLocker { array };
     IterationKind kind = iterator->kind();
     int64_t first = iterator->index();
     uint32_t end = array->length();
@@ -399,6 +401,7 @@ static ALWAYS_INLINE bool mayBeSteppedByRunTime(JSValue iterable)
 template<typename Collection>
 static bool tryTakeOutOfTable(JSGlobalObject* globalObject, Collection* collection, std::span<EncodedJSValue> elements)
 {
+    SharedCellLocker locker { collection };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     if (collection->realm() != globalObject || !collection->isIteratorProtocolFastAndNonObservable())
@@ -787,6 +790,8 @@ static std::optional<IndexingType> findIndexingTypeOfValues(JSArray* target, std
 
 static bool tryAppendElementsOfArguments(JSGlobalObject* globalObject, JSArray* target, ClonedArguments* arguments)
 {
+    CellLocker targetLocker { target };
+    CellLocker sourceLocker { arguments };
     if (!arguments->isIteratorProtocolFastAndNonObservable() || !hasContiguous(arguments->indexingType()))
         return false;
     uint32_t length = arguments->getDirect(clonedArgumentsLengthPropertyOffset).asInt32();
@@ -836,6 +841,7 @@ void copyNumbersOfView(JSArrayBufferView* view, EncodedJSValue* numbers, size_t 
 
 static bool tryAppendNumbersOfView(JSGlobalObject* globalObject, JSArray* target, JSArrayBufferView* view)
 {
+    CellLocker locker { target };
     VM& vm = globalObject->vm();
     if (view->type() < Int8ArrayType || view->type() > Float64ArrayType || view->isOutOfBounds() || !view->isIteratorProtocolFastAndNonObservable())
         return false;
@@ -949,6 +955,8 @@ static bool isSteppedByOwnNext(Instance& instance, JSGlobalObject* globalObject,
     JSObject* prototypeAbove = prototype->structure()->storedPrototypeObject();
     if (!prototypeAbove)
         return false;
+    SharedCellLocker prototypeLocker { prototype };
+    SharedCellLocker aboveLocker { prototypeAbove };
     IterationWords& words = instance.iteration;
     if (words.structureOfMatchIteratorPrototype == prototype->structure() && words.structureOfPrototypeAbove == prototypeAbove->structure()) [[likely]]
         return prototype->getDirect(words.placeOfNext) == JSValue(words.nextOfMatchIterator) && prototypeAbove->getDirect(words.placeOfIterator) == JSValue(words.iteratorOfPrototypeAbove);
@@ -1020,6 +1028,7 @@ static void appendIterable(Instance& instance, JSGlobalObject* globalObject, JSA
             }
         } else if (!isJSArray(cell)) {
             auto* iterator = cell->type() == JSArrayIteratorType ? uncheckedDowncast<JSArrayIterator>(cell) : nullptr;
+            CellLocker locker { iterator };
             if (JSArray* array = iterator ? unmodifiedIteratedArray(globalObject, iterator) : nullptr) {
                 switch (iterator->kind()) {
                 case IterationKind::Values:

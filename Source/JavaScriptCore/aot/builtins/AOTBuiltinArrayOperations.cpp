@@ -132,8 +132,8 @@ static ALWAYS_INLINE CharacterType* appendFlatString(CharacterType* destination,
 template<typename CharacterType>
 static NEVER_INLINE CharacterType* appendRope(CharacterType* destination, const CharacterType* endOfRoom, JSString* rope)
 {
-    if (JSString* second = rope->isNonSubstringRope() && !thirdPartOf(rope) ? secondPartOf(rope) : nullptr) {
-        const StringImpl* firstImpl = firstPartOf(rope)->tryGetValueImpl();
+    if (auto [first, second, third] = rope->isNonSubstringRope() ? partsOf(rope) : JSRopeString::Fibers { }; second && !third) {
+        const StringImpl* firstImpl = first->tryGetValueImpl();
         const StringImpl* secondImpl = second->tryGetValueImpl();
         constexpr bool takes16Bit = !std::is_same_v<CharacterType, Latin1Character>;
         if (firstImpl && secondImpl && (takes16Bit || (firstImpl->is8Bit() && secondImpl->is8Bit())))
@@ -321,7 +321,8 @@ static bool holdsOnlyHoles(JSArray* array)
 
 static ALWAYS_INLINE bool canJoinNestedList(JSArray* outer, JSValue element)
 {
-    if (!isJSArray(element) || element == outer)
+    // Only the outer list is locked.
+    if (!isJSArray(element) || element == outer || threadsEnabled())
         return false;
     JSArray* list = asArray(element);
     IndexingType type = list->indexingType();
@@ -355,8 +356,8 @@ static NEVER_INLINE JSString* tryJoinFewPrimitives(JSGlobalObject* globalObject,
         unsigned ropeLength = rope->length();
         if (!rope->is8Bit() || end > limit || ropeLength > static_cast<size_t>(limit - end))
             return false;
-        if (JSString* second = rope->isNonSubstringRope() && !thirdPartOf(rope) ? secondPartOf(rope) : nullptr) {
-            const StringImpl* firstImpl = firstPartOf(rope)->tryGetValueImpl();
+        if (auto [first, second, third] = rope->isNonSubstringRope() ? partsOf(rope) : JSRopeString::Fibers { }; second && !third) {
+            const StringImpl* firstImpl = first->tryGetValueImpl();
             const StringImpl* secondImpl = second->tryGetValueImpl();
             if (firstImpl && secondImpl && firstImpl->is8Bit() && secondImpl->is8Bit()) {
                 hasRopePairs = true;
@@ -656,7 +657,7 @@ static NEVER_INLINE bool elementConversionsRunNoCode(JSArray* array)
 {
     return std::ranges::all_of(boxedElementsOf(array), [&](const WriteBarrier<Unknown>& element) {
         JSValue value = element.get();
-        return value && (!value.isCell() || value.isString() || (isJSArray(value) && value != array && asArray(value)->isToPrimitiveFastAndNonObservable()));
+        return value && (!value.isCell() || value.isString() || (isJSArray(value) && value != array && !threadsEnabled() && asArray(value)->isToPrimitiveFastAndNonObservable()));
     });
 }
 
@@ -758,6 +759,7 @@ static NEVER_INLINE JSString* tryJoinOneByOne(JSGlobalObject* globalObject, JSAr
 
 static ALWAYS_INLINE JSString* tryJoin(JSGlobalObject* globalObject, JSArray* array, JSString* separatorOrNull)
 {
+    CellLocker locker { array };
     auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
     JSString* joined = tryJoinAtOnce(globalObject, array, separatorOrNull);
     RETURN_IF_EXCEPTION(scope, nullptr);
@@ -768,6 +770,7 @@ static ALWAYS_INLINE JSString* tryJoin(JSGlobalObject* globalObject, JSArray* ar
 
 static bool holdsCompiledObjects(JSArray* array)
 {
+    SharedCellLocker locker { array };
     if (!hasContiguous(array->indexingType()))
         return false;
     bool holdsSome = false;
@@ -794,10 +797,10 @@ static NEVER_INLINE JSString* joinConvertedElements(Instance* instance, JSGlobal
         RETURN_IF_EXCEPTION(scope, nullptr);
         return asString(earlyReturnValue);
     }
-    const unsigned length = array->butterfly()->publicLength();
+    const unsigned length = array->length();
     MarkedArgumentBuffer texts;
     for (unsigned index = 0; index < length; ++index) {
-        JSValue element = hasContiguous(array->indexingType()) && index < array->butterfly()->publicLength() ? boxedElementsOf(array)[index].get() : JSValue();
+        JSValue element = !threadsEnabled() && hasContiguous(array->indexingType()) && index < array->butterfly()->publicLength() ? boxedElementsOf(array)[index].get() : JSValue();
         if (!element) [[unlikely]] {
             element = array->get(globalObject, index);
             RETURN_IF_EXCEPTION(scope, nullptr);
@@ -1134,7 +1137,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArrayIndexOfString, size_t, (Instance* inst
     const WriteBarrier<Unknown>* elements = hasContiguous(array->indexingType()) ? array->butterfly()->contiguous().data() : nullptr;
     if (!elements && !hasAnyArrayStorage(array->indexingType()))
         OPERATION_RETURN(scope, notFound);
-    if (elements && isCopyOnWrite(array->indexingMode()) && JSCellButterfly::isOnlyAtomStringsStructure(vm, array->butterfly())) {
+    if (elements && isCopyOnWrite(array->indexingMode()) && !threadsEnabled() && JSCellButterfly::isOnlyAtomStringsStructure(vm, array->butterfly())) {
         auto searched = searchString->toExistingAtomString(globalObject);
         OPERATION_RETURN_IF_EXCEPTION(scope, notFound);
         AtomStringImpl* atom = searched.data;
@@ -1169,6 +1172,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArraySearchOfAnyValue, EncodedJSValue, (Ins
     JSValue receiver = JSValue::decode(encodedReceiver);
     JSValue searched = JSValue::decode(encodedSearched);
     JSValue fromIndex = JSValue::decode(encodedFromIndex);
+    SharedCellLocker locker { objectToLock(receiver) };
     bool startsInArray = fromIndex.isUndefined() || (fromIndex.isInt32() && fromIndex.asInt32() >= 0);
     if (searched.isString() && startsInArray && isJSArray(receiver) && hasContiguous(asArray(receiver)->indexingType())) {
         JSArray* array = asArray(receiver);
@@ -1335,6 +1339,7 @@ bool movesElementsWholeBeforeTermination(Instance& instance, TaggedNativeFunctio
     if (!address || (!isSplice && address != instance.stubs.arrayUnshift) || !isJSArray(receiver))
         return false;
     JSArray* array = asArray(receiver);
+    SharedCellLocker locker { array };
     if (!movesElementsWithoutCode(array) || !movesElementsInOneStep(array))
         return false;
     return !isSplice || (first.isInt32() && second.isInt32() && arraySpeciesWatchpointIsValid(instance.globalObject->vm(), array));
@@ -1358,6 +1363,7 @@ static std::span<const EncodedJSValue> argumentsOf(CallFrame* callFrame)
 JSC_DEFINE_HOST_FUNCTION(hostFunctionAOTUnshiftWhole, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     JSValue receiver = callFrame->thisValue();
+    CellLocker locker { objectToLock(receiver) };
     if (isJSArray(receiver) && callFrame->argumentCount() && movesElementsWithoutCode(asArray(receiver)) && tryInsertInPlace(globalObject, globalObject->vm(), asArray(receiver), 0, 0, argumentsOf(callFrame))) [[likely]]
         return JSValue::encode(jsNumber(asArray(receiver)->length()));
     return moveElementsWholeInHostFunction(globalObject, callFrame);
@@ -1366,6 +1372,7 @@ JSC_DEFINE_HOST_FUNCTION(hostFunctionAOTUnshiftWhole, (JSGlobalObject* globalObj
 JSC_DEFINE_HOST_FUNCTION(hostFunctionAOTSpliceWhole, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     JSValue receiver = callFrame->thisValue();
+    CellLocker locker { objectToLock(receiver) };
     if (isJSArray(receiver) && callFrame->argumentCount() >= 2 && movesElementsWithoutCode(asArray(receiver))) [[likely]] {
         std::span<const EncodedJSValue> arguments = argumentsOf(callFrame);
         JSArray* removed = trySpliceInPlace(globalObject, asArray(receiver), JSValue::decode(arguments[0]), JSValue::decode(arguments[1]), arguments.subspan(2));
@@ -1405,6 +1412,7 @@ static bool tryMoveStartForward(VM& vm, JSArray* array)
     Structure* newStructure = structure->hasElementsStartOffset() ? nullptr : Structure::nonPropertyTransition(vm, structure, TransitionKind::AllocateElementsStartOffset, &deferred);
     if (vm.heap.mutatorShouldBeFenced()) [[unlikely]]
         return false;
+    array->willMoveElements();
     Butterfly* butterfly = array->butterfly();
     unsigned publicLength = butterfly->publicLength() - 1;
     unsigned vectorLength = butterfly->vectorLength() - 1;
@@ -1737,6 +1745,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArrayAtGeneric, EncodedJSValue, (Instance* 
 JSC_DEFINE_JIT_OPERATION(operationAOTArrayPopGeneric, EncodedJSValue, (Instance* instance, JSCell* cell))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTArrayPopGeneric);
+    CellLocker locker { cell };
     JSArray* array = cellArgument<JSArray>(cell, Entry::operationAOTArrayPopGeneric);
     unsigned length = array->length();
     bool canPopDirectly = length ? array->canGetIndexQuickly(length - 1) : hasIndexedProperties(array->indexingType()) && !hasAnyArrayStorage(array->indexingType());
@@ -1962,7 +1971,7 @@ static JSArray* trySpliceInPlace(JSGlobalObject* globalObject, JSArray* array, J
     if (numberOfMoved && numberOfItems != numberOfRemoved) {
         WriteBarrier<Unknown>* target = elements + from + numberOfItems;
         WriteBarrier<Unknown>* source = elements + from + numberOfRemoved;
-        if (mode == ArrayWithContiguous)
+        if (mode == ArrayWithContiguous || threadsEnabled())
             gcSafeMemmove(target, source, numberOfMoved * sizeof(JSValue));
         else
             memmove(static_cast<void*>(target), static_cast<const void*>(source), numberOfMoved * sizeof(JSValue));

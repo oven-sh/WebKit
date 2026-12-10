@@ -379,7 +379,7 @@ static ALWAYS_INLINE bool hasBeenSettledByAnotherThread(const JSPromise* promise
 
 JSValue JSPromise::asyncStackTraceContext() const
 {
-    CellLocker threadLocker { this };
+    SharedCellLocker threadLocker { this };
     if (status() != Status::Pending)
         return { };
     switch (inlineReactionKind()) {
@@ -417,7 +417,7 @@ JSPromise* JSPromise::promiseForReactionCell(JSCell* cell)
 
 void JSPromise::forEachPendingReaction(const ScopedLambda<bool(InternalMicrotask, JSValue, JSValue)>& callback) const
 {
-    CellLocker threadLocker { this };
+    SharedCellLocker threadLocker { this };
     if (hasBeenSettledByAnotherThread(this)) [[unlikely]]
         return;
     ASSERT(status() == Status::Pending);
@@ -673,6 +673,15 @@ void JSPromise::performPromiseThenWithInternalMicrotask(VM& vm, InternalMicrotas
     }
 }
 
+// Asked ahead of the walk, during which another thread can add `then` to a dictionary and flatten it.
+static ALWAYS_INLINE bool shouldCacheNonThenableState(Structure* structure, Structure::DefinitelyNonThenableState state)
+{
+    if (state != Structure::DefinitelyNonThenableState::NotComputed || structure->isDictionary()) [[likely]]
+        return false;
+    subscriptionFence();
+    return true;
+}
+
 #if ENABLE(AOT)
 static NEVER_INLINE bool isDefinitelyNonThenableWithCompiledCode(JSObject* object, JSGlobalObject* globalObject, Structure* structure, Structure::DefinitelyNonThenableState state)
 {
@@ -682,7 +691,8 @@ static NEVER_INLINE bool isDefinitelyNonThenableWithCompiledCode(JSObject* objec
 
     UniquedStringImpl* then = globalObject->vm().propertyNames->then.impl();
     if (state == Structure::DefinitelyNonThenableState::NotComputed && structure->isCompiledStructure() && structure->realm() == globalObject) {
-        switch (AOT::PropertyWalk::hasPropertyOnChain(structure, then)) {
+        std::optional<SharedStateLocker> chainLocker;
+        switch (AOT::PropertyWalk::hasPropertyOnChain(structure, then, chainLocker)) {
         case AOT::PropertyWalk::Presence::Absent:
             structure->setDefinitelyNonThenableState(Structure::DefinitelyNonThenableState::NonThenable);
             return true;
@@ -694,6 +704,7 @@ static NEVER_INLINE bool isDefinitelyNonThenableWithCompiledCode(JSObject* objec
         }
     }
 
+    bool shouldCache = shouldCacheNonThenableState(structure, state);
     bool result = true;
     bool dependsOnObjectState = false;
     bool isChainFixed = true;
@@ -720,7 +731,7 @@ static NEVER_INLINE bool isDefinitelyNonThenableWithCompiledCode(JSObject* objec
         current = holder ? holder->structure() : nullptr;
     }
 
-    if (state == Structure::DefinitelyNonThenableState::NotComputed && !structure->isDictionary()) [[unlikely]] {
+    if (shouldCache) [[unlikely]] {
         // A `true` result is cacheable only when no object above this one can gain `then`:
         // each either has immutable properties or is Object.prototype, whose `then`
         // absence promiseThenWatchpointSet watches.
@@ -753,6 +764,7 @@ bool isDefinitelyNonThenable(JSObject* object, JSGlobalObject* globalObject)
         return isDefinitelyNonThenableWithCompiledCode(object, globalObject, structure, state);
 #endif
 
+    bool shouldCache = shouldCacheNonThenableState(structure, state);
     bool result = true;
     auto* current = structure;
     while (current) {
@@ -770,7 +782,7 @@ bool isDefinitelyNonThenable(JSObject* object, JSGlobalObject* globalObject)
     // so the cached state could become stale (e.g. caching NonThenable, then adding `then`).
     // Give up caching entirely for them; the per-call walk above remains correct because
     // `hasSpecialProperties` is updated in place even for dictionaries.
-    if (state == Structure::DefinitelyNonThenableState::NotComputed && !structure->isDictionary()) [[unlikely]] {
+    if (shouldCache) [[unlikely]] {
         if (!result) {
             // Always safe: a stale `false` only loses the optimization, never miscompiles.
             structure->setDefinitelyNonThenableState(Structure::DefinitelyNonThenableState::MaybeThenable);
@@ -907,6 +919,8 @@ NEVER_INLINE void JSPromise::fulfillPromiseWithCell(VM& vm, JSCell* argument)
 
 NEVER_INLINE void JSPromise::fulfillPromiseUnderLock(VM& vm, JSValue argument)
 {
+    // What this thread has done happens before the reactions of those that find the promise fulfilled, which take no lock.
+    WTF::loadStoreFence();
     CellLocker threadLocker { this };
     if (!hasBeenSettledByAnotherThread(this)) [[likely]]
         fulfillPromiseImpl(vm, argument);

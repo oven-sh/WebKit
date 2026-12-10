@@ -7638,7 +7638,7 @@ std::optional<unsigned> JSBigInt::concurrentHash()
 
 unsigned JSBigInt::hashSlow()
 {
-    ASSERT(!m_hash);
+    ASSERT(!m_hash || threadsEnabled());
     m_hash = computeHash(dataStorage(), length(), sign());
     return m_hash;
 }

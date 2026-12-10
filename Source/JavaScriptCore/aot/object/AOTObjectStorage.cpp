@@ -30,6 +30,7 @@
 #include "HeapCellInlines.h"
 #include "JSCInlines.h"
 #include "StackVisitor.h"
+#include "VMGroup.h"
 #include <bit>
 #include <wtf/DataLog.h>
 
@@ -162,6 +163,48 @@ bool Object::store(VM& vm, const FieldData& field, JSValue value)
         willStoreMarker(field);
     if (traitsOf(representation).holdsCell)
         vm.writeBarrier(this, value);
+    return true;
+}
+
+const FieldData* Object::writableFieldInSlot(PropertyName name) const
+{
+    const FieldData* field = fieldNamed(state(), name);
+    if (!field || field->isAccessor() || field->isOutOfLine() || !mayBeShared() || attributesOf(*field) & PropertyAttribute::ReadOnly || !isInSlot(*field))
+        return nullptr;
+    return field;
+}
+
+bool Object::tryReplaceAtomically(VM& vm, const FieldData& field, JSValue expected, JSValue value)
+{
+    State& state = this->state();
+    const SlotRepresentation representation = field.slot.representation();
+    void* slot = slotOf(field);
+    uint64_t oldBits = readSlotBits(representation, slot);
+    if (readSlot(representation, &oldBits, state.instance) != expected)
+        return false;
+
+    uint64_t newBits = 0;
+    std::optional<AcceptedValue> accepted = state.objects->layouts.accept(field, value);
+    if (!accepted || !tryWriteSlot(state.instance, representation, &newBits, accepted->value())) [[unlikely]] {
+        bool isReplaced = false;
+        vm.group()->runWithOtherThreadsStopped(vm, scopedLambda<void()>([&] {
+            CellLocker locker { this };
+            isReplaced = isInSlot(field) && !isFrozen() && read(field) == expected;
+            if (isReplaced)
+                moveFieldToExtraProperties(vm, field, { value, attributesOf(field) }, SlotExitReason::StoreOfOtherType);
+        }));
+        return isReplaced;
+    }
+
+    auto exchange = [&]<typename Word>(Word) {
+        return WTF::atomicCompareExchangeStrong(static_cast<Word*>(slot), static_cast<Word>(oldBits), static_cast<Word>(newBits)) == oldBits;
+    };
+    const unsigned width = widthOf(representation);
+    if (!(width == 8 ? exchange(uint64_t()) : width == 4 ? exchange(uint32_t()) : width == 2 ? exchange(uint16_t()) : exchange(uint8_t())))
+        return false;
+    if (value.isUndefinedOrNull())
+        willStoreMarker(field);
+    vm.writeBarrier(this, value);
     return true;
 }
 

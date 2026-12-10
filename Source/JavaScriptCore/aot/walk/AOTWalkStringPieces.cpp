@@ -554,6 +554,8 @@ static bool keyIsStoredUnderOnEveryWayBehindForStringPieces(Walker& walker, cons
 
 static bool buildLookupUnderKeyStoredBehindIt(Walker& walker, const CallByOneRow& call)
 {
+    if (walker.accessesShared(AbstractHeap::CollectionStorage))
+        return false;
     if (!walker.isInLoop() || !walker.opensGuesses() || !walker.has(Mechanism::Folding) || call.isForwarded || !call.receiver || call.arguments.size() != 1 || !call.arguments[0] || call.writtenArguments().size() != 1)
         return false;
     const BodyIndex& index = walker.currentBodyIndex();
@@ -672,6 +674,8 @@ static bool isFoundInLineByTag(Walker& walker, Reference map, Reference key)
 
 bool buildTestForKeyLookedUpBehindIt(Walker& walker, const CallByOneRow& call)
 {
+    if (walker.accessesShared(AbstractHeap::CollectionStorage))
+        return false;
     if (!walker.isInLoop() || !walker.opensGuesses() || !walker.has(Mechanism::Folding) || call.isForwarded || !call.receiver || call.arguments.size() != 1 || !call.arguments[0] || call.writtenArguments().size() != 1 || call.call.opcode() != Opcode::Call)
         return false;
     const BodyIndex& index = walker.currentBodyIndex();
@@ -704,6 +708,8 @@ static void holdPlaceKeptAgainstFreshSearchForStringPieces(Walker&, Reference ke
 
 static bool buildLookupAtPlaceThatTestFound(Walker& walker, const CallByOneRow& call)
 {
+    if (walker.accessesShared(AbstractHeap::CollectionStorage))
+        return false;
     if (!walker.opensGuesses() || call.isForwarded || !call.receiver || call.arguments.size() != 1 || !call.arguments[0] || call.writtenArguments().size() != 1)
         return false;
     std::optional<uint64_t> found = findKnown(walker, KnownNote::PlaceOfKeyInMap, call.receiver, call.arguments[0], placeStandsWhileStorageIsNotWritten);
@@ -739,6 +745,8 @@ static bool buildLookupAtPlaceThatTestFound(Walker& walker, const CallByOneRow& 
 
 bool buildLookupOfPieceInMap(Walker& walker, const CallByOneRow& call)
 {
+    if (walker.accessesShared(AbstractHeap::CollectionStorage))
+        return false;
     if (buildLookupAtPlaceThatTestFound(walker, call))
         return true;
     std::optional<PieceOfString> piece = pieceThatIsKeyForStringPieces(walker, call, 1);

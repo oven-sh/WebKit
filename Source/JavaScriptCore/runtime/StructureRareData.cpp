@@ -161,7 +161,8 @@ void StructureRareData::cacheSpecialPropertySlow(JSGlobalObject* globalObject, V
 
 #if ENABLE(AOT)
     if (ownStructure->isCompiledStructure()) [[unlikely]] {
-        if (slot.isUnset() && AOT::PropertyWalk::hasPropertyOnChain(ownStructure, uid) == AOT::PropertyWalk::Presence::Absent)
+        std::optional<SharedStateLocker> chainLocker;
+        if (slot.isUnset() && AOT::PropertyWalk::hasPropertyOnChain(ownStructure, uid, chainLocker) == AOT::PropertyWalk::Presence::Absent)
             ensureSpecialPropertyCache().m_cache[static_cast<unsigned>(key)].m_value.set(vm, this, value);
         else
             giveUpOnSpecialPropertyCache(key);
@@ -261,6 +262,7 @@ void StructureRareData::cacheSpecialPropertySlow(JSGlobalObject* globalObject, V
         } else
             cache.m_missWatchpoints.add(condition, this)->install(vm);
     }
+    publicationFence();
     cache.m_value.set(vm, this, value);
 }
 

@@ -206,7 +206,7 @@ JSCellButterfly* ClassToken::create(VM& vm, const LayoutData& classLayout)
 {
     JSCellButterfly* butterfly = JSCellButterfly::create(vm, CopyOnWriteArrayWithContiguous, firstNameSlot + classLayout.numberOfFields);
     butterfly->setIndex(vm, classIndexSlot, jsNumber(classLayout.index));
-    vm.aotState().someClassHasPrivateNames = true;
+    vm.rootVM().aotState().someClassHasPrivateNames = true;
     return butterfly;
 }
 
@@ -241,6 +241,7 @@ static std::optional<PropertyOffset> findInKnownStructure(JSCellButterfly* token
         unsigned first = ClassToken::slotOfRecord(field, record);
         if (butterfly->get(first + ClassToken::StructureNumber) != number)
             continue;
+        subscriptionFence();
         int32_t brand = butterfly->get(first + ClassToken::LocationOfBrand).asInt32();
         if (brand && object->getDirect(offsetAt(brand)) != JSValue(token))
             return std::nullopt;
@@ -251,6 +252,7 @@ static std::optional<PropertyOffset> findInKnownStructure(JSCellButterfly* token
 
 static void addKnownStructure(VM& vm, JSCellButterfly* token, uint32_t field, Structure* structure, PropertyOffset value, std::optional<PropertyOffset> brand)
 {
+    EngineLocker locker { EngineLock::Code };
     JSValue records = token->get(ClassToken::knownStructuresSlot);
     if (!records)
         return;
@@ -262,6 +264,7 @@ static void addKnownStructure(VM& vm, JSCellButterfly* token, uint32_t field, St
         butterfly->setIndex(vm, first + ClassToken::KeptStructure, structure);
         butterfly->setIndex(vm, first + ClassToken::LocationOfValue, jsNumber(locationOf(value)));
         butterfly->setIndex(vm, first + ClassToken::LocationOfBrand, jsNumber(brand ? locationOf(*brand) : 0));
+        publicationFence();
         butterfly->setIndex(vm, first + ClassToken::StructureNumber, jsNumber(static_cast<int32_t>(structure->id().bits())));
         return;
     }
@@ -269,6 +272,7 @@ static void addKnownStructure(VM& vm, JSCellButterfly* token, uint32_t field, St
 
 static void rememberDefinition(VM& vm, JSCellButterfly* token, uint32_t field, Structure* before, Structure* after, std::optional<PropertyOffset> brand)
 {
+    EngineLocker locker { EngineLock::Code };
     JSValue records = token->get(ClassToken::knownStructuresSlot);
     if (!records || after->previousID() != before || after->transitionKind() != TransitionKind::PropertyAddition)
         return;
@@ -294,6 +298,7 @@ static void rememberDefinition(VM& vm, JSCellButterfly* token, uint32_t field, S
         butterfly->setIndex(vm, first + ClassToken::KeptStructureBefore, before);
         butterfly->setIndex(vm, first + ClassToken::StructureAfter, after);
         butterfly->setIndex(vm, first + ClassToken::Places, jsNumber(static_cast<int32_t>(static_cast<uint32_t>(placeOfBrand) << 16 | static_cast<uint16_t>(placeOfValue))));
+        publicationFence();
         butterfly->setIndex(vm, first + ClassToken::NumberOfStructureBefore, number);
         return;
     }
@@ -332,10 +337,14 @@ static bool isKnownToLackName(JSCellButterfly* token, uint32_t field, JSObject* 
 
 static void rememberStructureWithoutName(VM& vm, JSCellButterfly* token, uint32_t field, Structure* structure)
 {
+    EngineLocker locker { EngineLock::Code };
     if (!token->get(ClassToken::structuresWithoutNamesSlot))
         token->setIndex(vm, ClassToken::structuresWithoutNamesSlot, JSCellButterfly::create(vm, CopyOnWriteArrayWithContiguous, ClassToken::numberOfStructuresWithoutNames * 2));
     JSCellButterfly* places = uncheckedDowncast<JSCellButterfly>(token->get(ClassToken::structuresWithoutNamesSlot).asCell());
     unsigned place = placeOfStructureWithoutName(structure->id(), field);
+    // Other threads read the two words one after the other.
+    if (threadsEnabled() && places->get(place))
+        return;
     places->setIndex(vm, place, structure);
     places->setIndex(vm, place + 1, jsNumber(field));
 }
@@ -410,6 +419,10 @@ static Symbol* privateNameOf(VM& vm, State& state, JSCellButterfly* token, uint3
     const ImageText& text = state.instance.program->text();
     String description = text.createString(text.identifier(declaringLayoutOf(state, token).fields()[field].name).text());
     Symbol* name = Symbol::create(vm, PrivateSymbolImpl::create(*description.impl()).get());
+    EngineLocker locker { EngineLock::Code };
+    if (Symbol* madeByOtherThread = privateNameIfCreated(token, field)) [[unlikely]]
+        return madeByOtherThread;
+    publicationFence();
     token->setIndex(vm, nameSlotOf(token, field), name);
     return name;
 }
@@ -772,7 +785,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPrivateDefine, void, (Instance* instance, E
             bool hadExtraProperties = compiledObject->hasExtraProperties();
             JSObject* extraBefore = extraPropertiesIfCreated(*compiledObject);
             Structure* extraStructureBefore = WTF::opaque(extraBefore ? extraBefore->structure() : instance->realm.emptyExtraPropertiesStructure);
-            vm.aotState().somePrivateNameLiesBesideFields = true;
+            vm.rootVM().aotState().somePrivateNameLiesBesideFields = true;
             compiledObject->putDirectFromNativeCode(vm, uid, defined, attributesOfNameWithoutField);
             ensureRecordsOfKnownStructures(vm, state, classToken);
             bool needsBrand = !isBrand && location.hasBrand;
@@ -785,7 +798,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPrivateDefine, void, (Instance* instance, E
         if (base->hasFrozenElementsInPlace()) [[unlikely]]
             base->moveFrozenElementsToSparseMap(vm);
         Structure* before = WTF::opaque(base->structure());
-        vm.aotState().somePrivateNameLiesBesideFields = true;
+        vm.rootVM().aotState().somePrivateNameLiesBesideFields = true;
         if (!base->tryPutDirectByExistingTransition(vm, uid, defined, attributesOfNameWithoutField)) [[unlikely]] {
             PutPropertySlot slot(base, true);
             base->definePrivateField(globalObject, uid, defined, slot, attributesOfNameWithoutField);
@@ -840,7 +853,7 @@ Symbol* ClassToken::tryNameForText(VM& vm, State& state, JSValue value, UniquedS
     for (const FieldData& field : declaringLayout.fields()) {
         if (!field.isPrivate() || state.objects->layouts.nameOf(vm, field) != declaredName)
             continue;
-        vm.aotState().someTextKnowsPrivateNames = true;
+        vm.rootVM().aotState().someTextKnowsPrivateNames = true;
         return privateNameOf(vm, state, token, declaringLayout.indexOf(field));
     }
     return nullptr;
@@ -854,7 +867,7 @@ UniquedStringImpl* ClassToken::declaredNameUnder(VM& vm, Object& holder, Uniqued
         if (field.isBrand())
             findNameAmongThoseOf(state, findFieldProperty(vm, holder, field).valueOrAccessor, nameOfEvaluation, found);
     }
-    JSObject* extra = !found.token && vm.aotState().somePrivateNameLiesBesideFields ? extraPropertiesIfCreated(holder) : nullptr;
+    JSObject* extra = !found.token && vm.rootVM().aotState().somePrivateNameLiesBesideFields ? extraPropertiesIfCreated(holder) : nullptr;
     if (extra && !extra->structure()->isQuickPropertyAccessAllowedForEnumeration()) {
         extra->structure()->forEachProperty(vm, [&](const PropertyTableEntry& entry) {
             if (PropertyName(entry.key()).isPrivateName())
@@ -871,7 +884,7 @@ UniquedStringImpl* ClassToken::declaredNameUnder(VM& vm, Object& holder, Uniqued
 UniquedStringImpl* ClassToken::nameBesideFields(VM& vm, const Object& allocated, const FieldData& field, bool holderIsCompiled)
 {
     State& state = allocated.state();
-    vm.aotState().somePrivateNameLiesBesideFields = true;
+    vm.rootVM().aotState().somePrivateNameLiesBesideFields = true;
     UniquedStringImpl* declaredName = state.objects->layouts.nameOf(vm, field);
     for (const FieldData& brand : allocated.layout().fields()) {
         JSCellButterfly* token = !holderIsCompiled && brand.isBrand() ? classTokenOrNull(state, findFieldProperty(vm, allocated, brand).valueOrAccessor) : nullptr;
@@ -938,7 +951,7 @@ static void collectClassTokens(VM& vm, State& state, const MarkedArgumentBuffer&
                     add(findFieldProperty(vm, *compiledObject, field).valueOrAccessor);
             }
         }
-        JSObject* holder = vm.aotState().somePrivateNameLiesBesideFields ? holderOfNamesWithoutField(object) : nullptr;
+        JSObject* holder = vm.rootVM().aotState().somePrivateNameLiesBesideFields ? holderOfNamesWithoutField(object) : nullptr;
         if (!holder || holder->structure()->isQuickPropertyAccessAllowedForEnumeration())
             continue;
         holder->structure()->forEachProperty(vm, [&](const PropertyTableEntry& entry) {
@@ -962,7 +975,7 @@ template<typename Functor>
 static void forEachWrittenPrivateFieldOn(JSGlobalObject* globalObject, JSObject* lowest, PropertyWalk::ObjectsOnChain& chain, const Functor& functor)
 {
     VM& vm = globalObject->vm();
-    if (!vm.aotState().someClassHasPrivateNames)
+    if (!vm.rootVM().aotState().someClassHasPrivateNames)
         return;
     auto scope = DECLARE_THROW_SCOPE(vm);
     Instance* instance = Instance::of(globalObject);

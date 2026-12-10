@@ -30,6 +30,7 @@
 #include "IntegrityInlines.h"
 #include "Interpreter.h"
 #include "JSCInlines.h"
+#include "ModuleThreads.h"
 #include "ParseInt.h"
 #include "StackFrame.h"
 #include "VM.h"
@@ -637,14 +638,17 @@ bool ErrorInstance::materializeErrorInfoIfNeeded(VM& vm)
 {
     if (threadsEnabled()) [[unlikely]] {
         SharedCellLocker threadLocker { this };
-        if (m_errorInfoMaterialized && !m_capturedStackTrace)
+        if (m_errorInfoMaterialized && !m_framesAreBeingFormatted && !m_capturedStackTrace)
             return false;
     }
 
     CellLocker threadLocker { this };
+    // The thread that formats the frames is yet to store the properties, over whatever this one would.
+    bool didWait = m_framesAreBeingFormatted && ModuleClaim::waitFor(vm, this);
+
     bool materializedCapturedStackProperty = materializeCapturedStackPropertyIfSaved(vm);
     if (m_errorInfoMaterialized)
-        return materializedCapturedStackProperty;
+        return materializedCapturedStackProperty || didWait;
     if (m_returnAddresses) [[unlikely]]
         materializeStackTrace();
 
@@ -652,6 +656,7 @@ bool ErrorInstance::materializeErrorInfoIfNeeded(VM& vm)
 
     auto& fn = vm.onComputeErrorInfoJSValue();
     if (fn && m_stackTrace && !m_stackTrace->isEmpty()) {
+        ModuleClaim claim { vm, this };
         m_errorInfoMaterialized = true;
         DeferGCForAWhile deferGC(vm);
         if (threadsEnabled()) [[unlikely]] {

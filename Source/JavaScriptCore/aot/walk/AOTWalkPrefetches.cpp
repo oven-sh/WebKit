@@ -15,6 +15,7 @@
 #include "AOTLinkTables.h"
 #include "AOTOpcodeSets.h"
 #include "AOTPrefetchStep.h"
+#include "AOTWalkSharing.h"
 #include <algorithm>
 #include <array>
 
@@ -475,6 +476,8 @@ static constexpr OpcodeSet callsThatPassParts { Opcode::Call, Opcode::CallDirect
 
 void prefetchElementsAhead(Walker& walker, const BodyValue& read)
 {
+    if (callAccessesSharedState(walker, walker.currentFunction()))
+        return;
     if (!walker.isInLoop())
         return;
     const BodyIndex& index = walker.currentBodyIndex();
@@ -497,6 +500,8 @@ void prefetchElementsAhead(Walker& walker, const BodyValue& read)
 
 void prefetchIteratedElementsAhead(Walker& walker, Reference list, Reference position)
 {
+    if (callAccessesSharedState(walker, walker.currentFunction()))
+        return;
     if (!walker.isInLoop())
         return;
     const BodyIndex& index = walker.currentBodyIndex();

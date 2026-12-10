@@ -26,6 +26,7 @@
 #include "JSCell.h"
 #include "JSObject.h"
 #include "ResourceExhaustion.h"
+#include "ThreadRestriction.h"
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
@@ -109,7 +110,7 @@ public:
     // OK to use on new arrays, but not if it might be a RegExpMatchArray or RuntimeArray.
     JS_EXPORT_PRIVATE bool setLength(JSGlobalObject*, unsigned, bool throwException = false);
 
-    void pushInline(JSGlobalObject*, JSValue);
+    void pushInline(JSGlobalObject*, JSValue); // The caller holds the CellLocker.
     JS_EXPORT_PRIVATE void push(JSGlobalObject*, JSValue);
     JS_EXPORT_PRIVATE JSValue pop(JSGlobalObject*);
     JSValue fastShift(VM&);
@@ -394,9 +395,13 @@ inline JSArray* asArray(JSValue value)
     return asArray(value.asCell());
 }
 
+// Compiled code that has found an array pristine counts, up to its next poll, on the array's methods and elements running no JavaScript.
+// While this is true, a change that lets them run some is made with the other threads stopped.
+bool otherThreadsMayTakeForPristineArray(VM&, JSObject*);
+
 inline bool isJSArray(JSCell* cell)
 {
-    ASSERT((cell->classInfo() == JSArray::info()) == (cell->type() == ArrayType));
+    ASSERT((cell->classInfo() == JSArray::info()) == (cell->type() == ArrayType) || isRestrictedToThread(cell));
     return cell->type() == ArrayType;
 }
 

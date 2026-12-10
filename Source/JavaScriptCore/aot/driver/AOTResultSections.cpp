@@ -242,6 +242,8 @@ void writeFeatureSection(const Typed::Facts& facts, const BuiltImage* image, Com
             add(RemovableFeature::RegExpUnicodeProperties);
         if (contents.numberOfWebAssemblyModules)
             add(RemovableFeature::WebAssembly);
+        if (facts.program().usesThreads)
+            add(RemovableFeature::Threads);
 
         FeatureSet featuresNamedByFacts;
         for (const Wire::FeatureUseRecord& record : records) {

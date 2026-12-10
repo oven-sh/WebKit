@@ -114,6 +114,7 @@ static bool tryReplaceValueThatIsNoCellOnObjectOfSomeChain(VM& vm, JSValue base,
     if (value.isCell() || !base.isObject())
         return false;
     JSObject* object = asObject(base);
+    CellLocker threadLocker { object };
     Structure* structure = object->structure();
     if (!structure->mayBePrototype() || structure->isCompiledStructure())
         return false;
@@ -668,6 +669,26 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTDidCreateField, void, (Instance* i
     object->didCreateField(*instance->state, field, !(field.flags & fieldMayExistWithoutStorage));
 }
 
+// Compiled code has found that the store overwrites or creates the field in its slot. Since then another thread may have created the field.
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTStoreSharedField, void, (Instance* instance, JSCell* cell, uint32_t slotKey, uint32_t key, EncodedJSValue value))
+{
+    AOT_OPERATION_BEGIN_WITHOUT_COLLECTION(instance, Entry::operationAOTStoreSharedField);
+    auto* object = cellArgument<Object>(cell, Entry::operationAOTStoreSharedField);
+    CellLocker locker { object->cellToLock() };
+    State& state = *instance->state;
+    const FieldData& field = slotKey == noSlotKey ? namedField(instance, object, key) : *state.objects->keyOrders.fieldAt(object->layout(), slotKey);
+    FieldProperty current = findFieldProperty(vm, *object, field);
+    // Then this store came first, and the other thread has replaced its value.
+    if (current && !current.isInSlot)
+        return;
+    RELEASE_ASSERT(object->store(vm, field, AcceptedValue::provenAtBuildTime(JSValue::decode(value))));
+    if (current)
+        return;
+    object->didCreateField(state, field, false);
+    if (object->structure()->mayBePrototype())
+        didChangeOwnProperties(vm, *object, VM::StructureChainIntegrityEvent::Add, state.objects->layouts.nameOf(vm, field));
+}
+
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTTryFinishBirth, void, (Instance* instance, JSCell* cell))
 {
     AOT_OPERATION_BEGIN_WITHOUT_COLLECTION(instance, Entry::operationAOTTryFinishBirth);
@@ -680,10 +701,16 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTAreHeldFieldsFilled, size_t, (Inst
     return cellArgument<Object>(cell, Entry::operationAOTAreHeldFieldsFilled)->holdsEveryFieldHeldFilled();
 }
 
+JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTTakePostedChainChanges, size_t, (Instance* instance))
+{
+    AOT_OPERATION_BEGIN_WITHOUT_COLLECTION(instance, Entry::operationAOTTakePostedChainChanges);
+    return vm.didSynchronizeWithOtherThreads();
+}
+
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTAreStoresPassedAbove, size_t, (Instance* instance, JSCell* cell))
 {
     AOT_OPERATION_BEGIN_WITHOUT_COLLECTION(instance, Entry::operationAOTAreStoresPassedAbove);
-    return instance->state->chainDependents->areStoresPassedAbove(*cellArgument<Object>(cell, Entry::operationAOTAreStoresPassedAbove));
+    return ChainDependents::ofAllThreads(*instance->state).areStoresPassedAbove(*cellArgument<Object>(cell, Entry::operationAOTAreStoresPassedAbove));
 }
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTDidCreateFieldAt, void, (Instance* instance, JSCell* cell, uint32_t offset))

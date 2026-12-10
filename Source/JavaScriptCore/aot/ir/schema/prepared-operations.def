@@ -167,6 +167,7 @@ operation RequireLengthFitsList (source: Any/inspects, length?: Integer/inspects
 operation CreateAsyncFromSyncIterator (iterator: Object/retains(result), next: Any/retains(result)) -> natural(object) ; Allocates ; runtime = CreateAsyncFromSyncIterator ; form = Runtime
 engine operation ReserveTableCapacity (table: Object/inspects+writesContents, source: Any/inspects) -> none ; AllocatesCells reads(ArrayLengths, ShapeWords, CollectionStorage, CollectionEntries) writes(CollectionStorage, CollectionEntries) ; runtime = ReserveTableCapacity ; form = Runtime
 operation NextSetElement (iterator: Any/inspects) -> unknown ; CreatesConstant reads(InternalFields, CollectionStorage, CollectionEntries) writes(InternalFields, CollectionStorage) ; runtime = NextSetElement ; replaces = IteratorResume ; form = Closed
+engine operation StepSharedIterator (iterator: Any/inspects+readsContents+writesContents) -> unknown ; unknownCode ; runtime = StepSharedIterator ; form = Runtime
 operation ThrowNotIterable (iterable: Any/inspects) [isSpread] -> natural(never) ; Allocates UsesRuntime throws ; runtime = ThrowNotIterable ; form = Runtime
 
 family StringBuilder Prepared..Placed

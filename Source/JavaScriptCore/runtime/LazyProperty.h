@@ -36,6 +36,7 @@ class JSCell;
 // With useJSThreads. One thread runs the initializer, and the others see its value only when the initializer has returned.
 JS_EXPORT_PRIVATE uintptr_t initializeLazyPropertyOnce(VM&, const JSCell* owner, uintptr_t& property, void (*initializer)(const void*), const void* argument);
 JS_EXPORT_PRIVATE void setLazyPropertyWithThreads(VM&, uintptr_t& property, uintptr_t value);
+JS_EXPORT_PRIVATE JSC_THREADS_CALL PURE_FUNCTION uintptr_t valueSetByInitializerOnCurrentThread(const uintptr_t& property);
 
 // Note that if all you're doing is calling LazyProperty::get(), it's completely safe to bitcast
 // this LazyProperty<JSCell, JSCell>.
@@ -89,8 +90,11 @@ public:
     ElementType* getConcurrently() const
     {
         uintptr_t pointer = m_pointer;
-        if (pointer & lazyTag)
+        if (pointer & lazyTag) {
+            if (pointer & initializingTag) [[unlikely]]
+                return std::bit_cast<ElementType*>(valueSetByInitializerOnCurrentThread(m_pointer));
             return nullptr;
+        }
         return std::bit_cast<ElementType*>(pointer);
     }
 

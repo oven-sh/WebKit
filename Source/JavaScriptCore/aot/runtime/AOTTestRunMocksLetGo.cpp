@@ -27,7 +27,7 @@ bool Modules::isSomeLoadUnderWay() const
 
 bool Modules::isLoaderBusy() const
 {
-    if (m_instance.vm->synchronousModuleQueue() || m_rootWhoseFilesRun || m_rootAwaitingLoader || m_moduleWithDeferredJobs || !m_queuedFetches.isEmpty())
+    if (m_instance.vm->synchronousModuleQueue() || ofThread().rootWhoseFilesRun || m_rootAwaitingLoader || ofThread().moduleWithDeferredJobs || !m_queuedFetches.isEmpty())
         return true;
     if (std::ranges::any_of(m_levelsOfLoads.values(), [&](auto& level) { return !hasGraphRun(*level); }))
         return true;
@@ -151,7 +151,7 @@ void Modules::releaseMockedCycleMember(ModuleID module)
 
 void Modules::releaseDisplacedMockImporters(ModuleID mocked)
 {
-    SetForScope isDisplacingOriginal(m_isDisplacingOriginal, true);
+    SetForScope isDisplacingOriginal(ofThread().isDisplacingOriginal, true);
     releaseImportersOf(mocked, ReleasedImporters::AllButThoseThatThisTestFileLinkedToModule);
 }
 
@@ -217,7 +217,7 @@ bool Modules::releaseImportersOf(ModuleID mocked, ReleasedImporters which, std::
             }
         }
     };
-    bool keepsPackages = isOfPackage(mocked) && !isPatchedByMock(fileOf(mocked)) && (m_isDisplacingOriginal || hasIntactOriginal(fileOf(mocked)) || wasOriginalEvaluated(fileOf(mocked)));
+    bool keepsPackages = isOfPackage(mocked) && !isPatchedByMock(fileOf(mocked)) && (ofThread().isDisplacingOriginal || hasIntactOriginal(fileOf(mocked)) || wasOriginalEvaluated(fileOf(mocked)));
     bool keepsPackageParents = isOfPackage(mocked) && !isPatchedByMock(fileOf(mocked));
     bool hasEntriesLeftBesideVariants = which != ReleasedImporters::WithInstances && !m_importersOfEntriesLeftBesideVariants.isEmpty();
     bool hasRequirersBehindMocks = !m_requirersBehindMocks.isEmpty();
@@ -238,7 +238,7 @@ bool Modules::releaseImportersOf(ModuleID mocked, ReleasedImporters which, std::
             std::optional<bool> isLinked = isLinkedToCurrentEntry(importer, ModuleID(imported));
             if (hasEntriesLeftBesideVariants && asImported.quickGet(imported) && holdsEntryLeftBesideVariant(fileOf(mocked), importer)) [[unlikely]]
                 continue;
-            if (isLinked && (!*isLinked || (keepsImporter && (m_isDisplacingOriginal || !activeMock(fileOf(mocked))))))
+            if (isLinked && (!*isLinked || (keepsImporter && (ofThread().isDisplacingOriginal || !activeMock(fileOf(mocked))))))
                 continue;
             if (!isLinked && asImported.quickGet(imported) && isLinkedToRetainedMock(m_table.moduleBehindFacade(mocked).value_or(mocked), importer))
                 continue;
@@ -402,7 +402,7 @@ bool Modules::releaseImportersOf(ModuleID mocked, ReleasedImporters which, std::
         if (ModuleID facade = moduleWithExportsOf(parent); facade != parent && !m_importersRetainedAboveMock.set(facade.index()))
             work.append(facade.index());
     }
-    if (importsReleasedImporter && keepsImportersOfTestFile && !m_isDisplacingOriginal)
+    if (importsReleasedImporter && keepsImportersOfTestFile && !ofThread().isDisplacingOriginal)
         m_patchedModuleOfCycle = mocked;
     if (which == ReleasedImporters::WithInstances)
         return importsReleasedImporter;
@@ -516,43 +516,43 @@ void Modules::didDisplaceOriginal(ModuleID module)
 
 bool ranDuringMockThatOnlyWaited(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->ranDuringMockThatOnlyWaited(module);
 }
 
 void reportIfFileWasReleased(JSGlobalObject* realm, ModuleID module)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->reportIfFileWasReleased(module);
 }
 
 void reportMockedFileKept(JSGlobalObject* realm, ModuleID module)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->reportMockedFileKept(module);
 }
 
 void reportReloadableFileKept(JSGlobalObject* realm, ModuleID module)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->reportReloadableFileKept(module);
 }
 
 void didRepeatMockOfKeptFile(JSGlobalObject* realm, ModuleID module)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->didRepeatMockOfKeptFile(module);
 }
 
 void noteKeptOriginal(JSGlobalObject* realm, ModuleID module, bool isAutomock)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->noteKeptOriginal(module, isAutomock);
 }
 
 void displaceEntryParent(JSGlobalObject* realm, ModuleID module)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->didDisplaceOriginal(module);
 }
 
@@ -907,8 +907,8 @@ void Modules::bringBackWhatLoaderLetGoBelow(ModuleID root)
     auto take = [&](BitVector& list, BitVector LinksBeforeLoad::* taken, ModuleID module) {
         if (!list.clear(module.index()))
             return false;
-        if (m_linksBeforeLoadInFlight)
-            (m_linksBeforeLoadInFlight->*taken).set(module.index());
+        if (ofThread().linksBeforeLoadInFlight)
+            (ofThread().linksBeforeLoadInFlight->*taken).set(module.index());
         return true;
     };
     bool isNotedRoot = m_loadRoots.get(root.index());
@@ -951,8 +951,8 @@ void Modules::bringBackWhatLoaderLetGoBelow(ModuleID root)
                 releaseExportsOfLoad(facade);
             isReleased = true;
         }
-        if (isReleased && m_linksBeforeLoadInFlight)
-            m_linksBeforeLoadInFlight->modulesReleasedByLoader.clear(module.index());
+        if (isReleased && ofThread().linksBeforeLoadInFlight)
+            ofThread().linksBeforeLoadInFlight->modulesReleasedByLoader.clear(module.index());
         if (wasLetGo && !isReleased && !m_mockedEvictedDataFiles.clear(module.index()))
             tellThatFileDidNotRunAgain(file.value_or(module));
         bool sawMockThatEnded = wasLetGo && take(m_importersOfMockThatEnded, &LinksBeforeLoad::importersOfMockThatEnded, module);
@@ -983,11 +983,11 @@ bool Modules::evaluateModuleOwed(ModuleID module)
             return false;
         }
         bool factoryHasNotSettled = runMocksInGraph(file, LoadRootKind::ImportStatement);
-        m_isDueModuleBlocked |= factoryHasNotSettled;
+        ofThread().isDueModuleBlocked |= factoryHasNotSettled;
         return factoryHasNotSettled;
     }
     if (ModuleID file = fileOf(module); !activeMock(file) && pendingFactoryCallID(file)) {
-        m_isDueModuleBlocked = true;
+        ofThread().isDueModuleBlocked = true;
         return true;
     }
     auto isDue = [&] {
@@ -998,7 +998,7 @@ bool Modules::evaluateModuleOwed(ModuleID module)
         bool factoryHasNotSettled = runMocksInGraph(module, LoadRootKind::ImportStatement);
         RETURN_IF_EXCEPTION(scope, false);
         if (factoryHasNotSettled) {
-            m_isDueModuleBlocked = true;
+            ofThread().isDueModuleBlocked = true;
             return true;
         }
     }
@@ -1077,7 +1077,7 @@ void Modules::passModuleThatHasRun(ModuleID root, BitVector& isPassed)
             continue;
         }
         if (m_modulesOwedToImportersThatRan.get(imported.index())) {
-            if (factoryHasNotSettled && !m_shouldContinuePastPendingFactories)
+            if (factoryHasNotSettled && !ofThread().shouldContinuePastPendingFactories)
                 continue;
             factoryHasNotSettled = evaluateModuleOwed(imported);
             RETURN_IF_EXCEPTION(scope, void());
@@ -1101,7 +1101,7 @@ void Modules::releaseRemovedMocksBelow(ModuleID root)
             if (request.isDeferred)
                 continue;
             ModuleID imported = moduleLoadedBy(request);
-            if (m_letsGoOfMocksAtLinkFromSource && ((!data(module).isFacade() && isLinkedToRetainedMock(fileOf(imported), module)) || keepsOriginalAfterRemoval(fileOf(imported), module)))
+            if (ofThread().letsGoOfMocksAtLinkFromSource && ((!data(module).isFacade() && isLinkedToRetainedMock(fileOf(imported), module)) || keepsOriginalAfterRemoval(fileOf(imported), module)))
                 continue;
             toVisit.append(imported);
             releaseRemovedMock(imported);
@@ -1113,7 +1113,7 @@ void Modules::releaseRemovedMocksBelow(ModuleID root)
 void Modules::releaseRemovedMocksFrom(ModuleID root)
 {
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
-    SetForScope letsGoOfMocksAtLinkFromSource(m_letsGoOfMocksAtLinkFromSource, true);
+    SetForScope letsGoOfMocksAtLinkFromSource(ofThread().letsGoOfMocksAtLinkFromSource, true);
     releaseRemovedMock(root);
     RETURN_IF_EXCEPTION(scope, void());
     RELEASE_AND_RETURN(scope, releaseRemovedMocksBelow(root));
@@ -1219,74 +1219,74 @@ void Modules::evaluateDueDependencies(ModuleID file)
 
 bool wasReleasedByLoader(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->wasReleasedByLoader(module);
 }
 
 void letGoUntilEndOfTestFile(JSGlobalObject* realm, ModuleID module, bool isMockSettled)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->letGoUntilEndOfTestFile(module, isMockSettled);
 }
 
 void tellIfImportersKeepPatch(JSGlobalObject* realm, ModuleID file)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->tellIfImportersKeepPatch(file);
 }
 
 bool hasRequestedPreload(JSGlobalObject* realm)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->hasRequestedPreload();
 }
 
 void tellIfFileRanAgainBehindUnmock(JSGlobalObject* realm, ModuleID file)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->tellIfFileRanAgainBehindUnmock(file);
 }
 
 void takeFromPreloadHook(JSGlobalObject* realm, ModuleID file)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->takeFromPreloadHook(file);
 }
 
 bool didTestFileAskForMockFirst(JSGlobalObject* realm, ModuleID file)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->didTestFileAskForMockFirst(file);
 }
 
 void tellIfRequirerWasKept(JSGlobalObject* realm, ModuleID file)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->tellIfRequirerWasKept(file);
 }
 
 void releaseFilesKeptForPreloadHooks(JSGlobalObject* realm, bool exceptPackages)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->releaseFilesKeptForPreloadHooks(exceptPackages);
 }
 
 // The next load gets a mock that was laid since.
 void keepFileLetGoAtUnmock(JSGlobalObject* realm, ModuleID file)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->keepFileLetGoAtUnmock(file);
 }
 
 bool willReloadAfterMockRemoval(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->willReloadAfterMockRemoval(module);
 }
 
 void releaseRemovedMocks(JSGlobalObject* realm)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->releaseRemovedMocks();
 }
 

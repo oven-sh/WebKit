@@ -46,6 +46,7 @@ Numbering::Numbering(Procedure& procedure)
     , m_arena(procedure.arena())
     , m_heapTree(procedure.heapTree())
     , m_savesFrameOnSuspend(procedure.traits().savesFrameOnSuspend)
+    , m_mayResumeOnOtherThread(procedure.traits().mayResumeOnOtherThread)
 {
     machineNumberingMakeFirstBuckets(m_arena, m_log, m_buckets);
     machineNumberingMakeFirstBuckets(m_arena, m_withoutPosition, m_bucketsWithoutPosition);
@@ -87,7 +88,7 @@ Operation* Numbering::findPurePatch(const NumberingKeyOfPurePatch& key) const
             continue;
 
         Operation* operation = entry.operation;
-        if (operation->isNarrowReference() && entry.clock <= m_timeOfLastSuspension)
+        if (entry.clock <= m_timeOfLastSuspension && isEndedBySuspension(operation))
             return nullptr;
         if (operation->opcode() == Phi)
             return entry.clock <= m_timeOfLastSuspension ? nullptr : operation;

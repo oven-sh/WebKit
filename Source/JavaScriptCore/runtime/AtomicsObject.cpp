@@ -219,7 +219,10 @@ EncodedJSValue atomicReadModifyWrite(JSGlobalObject* globalObject, CallFrame* ca
     JSValue args[2 + Func::numExtraArgs];
     for (unsigned i = 2 + Func::numExtraArgs; i--;)
         args[i] = callFrame->argument(i);
-    return atomicReadModifyWrite(globalObject, globalObject->vm(), args, func);
+    VM& vm = globalObject->vm();
+    EncodedJSValue result = atomicReadModifyWrite(globalObject, vm, args, func);
+    vm.didSynchronizeWithOtherThreads();
+    return result;
 }
 
 struct AddFunc {
@@ -390,7 +393,7 @@ EncodedJSValue atomicStore(JSGlobalObject* globalObject, VM& vm, JSValue base, J
 
 static ALWAYS_INLINE bool isOnProperty(CallFrame* callFrame)
 {
-    return threadsEnabled() && callFrame->argument(0).isObject() && !callFrame->argument(0).inherits<JSArrayBufferView>();
+    return threadsEnabled() && callFrame->argument(0).isObject() && !isTypedArrayType(callFrame->argument(0).asCell()->type());
 }
 
 JSC_DEFINE_HOST_FUNCTION(atomicsFuncAdd, (JSGlobalObject* globalObject, CallFrame* callFrame))

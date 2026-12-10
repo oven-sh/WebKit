@@ -330,6 +330,14 @@ struct NumberWords {
     v(effectsNet, EffectsNetWords)
 #define FOR_EACH_AOT_INSTANCE_PART(v) FOR_EACH_AOT_INSTANCE_PART_BY_KIND(v, v)
 
+// Read only by the code of a program that uses threads. They come last so that they move no other word.
+struct ThreadWords {
+    InternalFieldTuple* asyncContextData;
+    RegExpGlobalData* regExpGlobalData;
+    WeakRandom* weakRandom;
+    uint32_t indexInGroup;
+};
+
 struct Instance : InstanceHeader {
 #define AOT_DECLARE_INSTANCE_PART(member, Type) Type member;
 #if defined(BUN_HARDENED)
@@ -339,7 +347,8 @@ struct Instance : InstanceHeader {
     State* state;
     uintptr_t pollIsDue;
     const Image* program;
-    uint8_t unusedBelowWordsWrittenOnce[InstanceLayout::offsetOfWordsWrittenOnce - (sizeof(InstanceHeader) + sizeof(State*) + sizeof(uintptr_t) + sizeof(const Image*) FOR_EACH_AOT_INSTANCE_PART_BY_KIND(AOT_ADD_SIZE_OF_INSTANCE_PART, AOT_SKIP_INSTANCE_PART))];
+    ThreadWords thread;
+    uint8_t unusedBelowWordsWrittenOnce[InstanceLayout::offsetOfWordsWrittenOnce - (sizeof(InstanceHeader) + sizeof(State*) + sizeof(uintptr_t) + sizeof(const Image*) + sizeof(ThreadWords) FOR_EACH_AOT_INSTANCE_PART_BY_KIND(AOT_ADD_SIZE_OF_INSTANCE_PART, AOT_SKIP_INSTANCE_PART))];
     void** runtimeTable;
     SlotHandlers handlers;
     FOR_EACH_AOT_INSTANCE_PART_BY_KIND(AOT_SKIP_INSTANCE_PART, AOT_DECLARE_INSTANCE_PART)
@@ -350,6 +359,7 @@ struct Instance : InstanceHeader {
     State* state;
     uintptr_t pollIsDue;
     const Image* program;
+    ThreadWords thread;
 #endif
 #undef AOT_DECLARE_INSTANCE_PART
 

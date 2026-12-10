@@ -1,0 +1,42 @@
+/*
+ * Copyright (C) 2026 Oven, Inc. All rights reserved.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#pragma once
+
+#if ENABLE(AOT)
+
+#include "AOTStubsArrays.h"
+
+namespace JSC { namespace AOT {
+
+enum class Entry : uint16_t;
+enum class TableMethod : uint8_t;
+struct StubOptions;
+
+// Both are right for any base. The second has no code for views and strings, and keeps more registers.
+enum class SharedBase : uint8_t { AnyValue, Array };
+
+// These are safe while other threads use the array or the collection. Base and key are any boxed values.
+constexpr StubKey getSharedElement(SharedBase base = SharedBase::AnyValue) { return StubKey(StubFamily::GetSharedElement).withForm(static_cast<uint8_t>(base)); }
+constexpr StubKey putSharedElement(bool isStrict, SharedBase base = SharedBase::AnyValue) { return StubKey(StubFamily::PutSharedElement).withForm(static_cast<uint8_t>(base) + 2 * !isStrict); }
+// The empty value if the element is not in a vector of the base.
+constexpr StubKey findSharedElement() { return StubKey(StubFamily::FindSharedElement); }
+// The boxed length of an array, a string or a view. The empty value leaves it to a read of the property.
+constexpr StubKey findSharedLength() { return StubKey(StubFamily::FindSharedLength); }
+constexpr StubKey pushToSharedArray() { return StubKey(StubFamily::PushToSharedArray); }
+constexpr StubKey getSharedArrayLength() { return StubKey(StubFamily::GetSharedArrayLength); }
+constexpr StubKey methodOfSharedTable(TableMethod method) { return StubKey(StubFamily::MethodOfSharedTable).withForm(static_cast<uint8_t>(method)); }
+
+// Whether its own code counts on no other thread changing one of its operands.
+bool needsUnsharedOperand(StubKey, const StubOptions&);
+bool needsUnsharedOperand(Entry, const StubOptions&);
+
+// The first operand is a cell and the second an int32. They are as they were where these give up. fpRegT0, and for a read fpRegT1, are the caller's to allocate.
+void emitReturnElementOfViewOrString(StubAssembler&, CCallHelpers::JumpList& slowPath);
+void emitStoreElementOfViewAndReturn(StubAssembler&, GPRReg value, GPRReg scratch, CCallHelpers::JumpList& slowPath);
+
+} } // namespace JSC::AOT
+
+#endif // ENABLE(AOT)

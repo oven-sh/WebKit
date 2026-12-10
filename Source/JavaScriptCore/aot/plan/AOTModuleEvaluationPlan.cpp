@@ -671,7 +671,8 @@ void ModuleEvaluationPlanner::chooseModulesWalkedByCode()
     });
     for (uint32_t index = 0; index < numberOfModules; ++index) {
         const Module& module = modules[index];
-        if (!isEvaluatedWithImporter(index) || needsLoader.quickGet(index))
+        // Only the run time can make a thread wait for a module that another one is evaluating.
+        if (!isEvaluatedWithImporter(index) || needsLoader.quickGet(index) || program.usesThreads)
             continue;
         isWalkedByCode.quickSet(index);
         bool isRequiredBetweenLoads = module.kind != ModuleKind::SourceText || (!loadsTwoGraphsAtOnce && !module.flags.contains(ModuleFlags::IsRequiredDuringLoad) && !leadsToLoadInsideLoad.quickGet(index));

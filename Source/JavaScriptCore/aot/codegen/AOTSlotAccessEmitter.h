@@ -60,6 +60,9 @@ public:
     bool nextStoreWritesOrderWordAtOnce(const ValueContext&) const;
     bool mayBeFirstStore(const Operation&) const;
     bool tryPutSlotOrAddByStub(const ValueContext&, CellPointer, const FieldAccess&, Operand stored);
+    // The filled slots in the cell of a shared object are overwritten without its lock.
+    bool storeMayNeedLock(const ValueContext&, const FieldAccess&);
+    void storeInSharedObject(const ValueContext&, CellPointer, const FieldAccess&, Operand stored, const Type& storedType);
     bool storesIntoLateField(const ValueContext&, const FieldAccess&) const;
     void storeIntoLateField(const ValueContext&, CellPointer, const FieldAccess&, const MemoryLocation&, Operand, const Type& storedType, NOESCAPE const ScopedLambda<void()>& askBeforeCreation);
     uint64_t granuleBitsWithFieldsBehind(const FieldAccess&) const;

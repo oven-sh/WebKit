@@ -148,10 +148,11 @@ public:
 
 // The locks of the current thread's VMGroup.
 enum class EngineLock : uint8_t {
-    Code, // Parsing, generating and linking bytecode, and initializing a LazyProperty.
+    Modules, // The registries of modules and the statuses of their records.
+    Code, // Decoding, linking and installing bytecode, and initializing a LazyProperty.
     Watchpoints, // Changing the state of a set. Whoever adds a watchpoint holds it from the test of the state on.
 };
-static constexpr unsigned numberOfEngineLocks = 2;
+static constexpr unsigned numberOfEngineLocks = 3;
 
 class EngineLocker : public ThreadLocker {
 public:

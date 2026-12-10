@@ -58,6 +58,13 @@ void JSSetIterator::finishCreation(VM& vm)
         Base::internalField(index).set(vm, this, values[index]);
 }
 
+JSValue JSSetIterator::nextWithAdvanceWithThreads(VM& vm)
+{
+    CellLocker threadLocker { this };
+    SharedCellLocker collectionLocker { iteratedObject() };
+    return nextWithAdvanceWithoutLocking(vm);
+}
+
 template<typename Visitor>
 void JSSetIterator::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 {

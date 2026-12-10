@@ -97,5 +97,6 @@ export default b.declarations(
     "ImageDataOperations",
     "DirectEvalOperations",
     "OrderRecorder",
+    "Threads",
   ),
 );
