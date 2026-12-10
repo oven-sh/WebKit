@@ -1246,6 +1246,8 @@ TypeCountSet Heap::objectTypeCounts()
 
 void Heap::deleteAllCodeBlocks(DeleteAllCodeEffort effort, bool keepWhatNeedsParsing)
 {
+    if (threadsEnabled()) [[unlikely]]
+        return; // Other threads may be running them.
     if (m_collectionScope && effort == DeleteAllCodeIfNotCollecting)
         return;
 
@@ -1295,6 +1297,8 @@ void Heap::deleteAllCodeBlocks(DeleteAllCodeEffort effort, bool keepWhatNeedsPar
 
 void Heap::deleteAllUnlinkedCodeBlocks(DeleteAllCodeEffort effort, OptionSet<UnlinkedCodeToDelete> which)
 {
+    if (threadsEnabled()) [[unlikely]]
+        return; // Other threads may be running them.
     if (m_collectionScope && effort == DeleteAllCodeIfNotCollecting)
         return;
 

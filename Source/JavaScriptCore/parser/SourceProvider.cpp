@@ -26,6 +26,7 @@
 #include "config.h"
 #include "SourceProvider.h"
 
+#include "ThreadLocks.h"
 #include <wtf/FileHandle.h>
 #include <wtf/FileSystem.h>
 #include <wtf/ProcessID.h>
@@ -90,9 +91,31 @@ void SourceProvider::getID()
 {
     if (!m_id) {
         static std::atomic<SourceID> nextProviderID = nullID;
-        m_id = ++nextProviderID;
+        WTF::atomicCompareExchangeStrong(&m_id, SourceID { 0 }, ++nextProviderID);
         RELEASE_ASSERT(m_id);
     }
+}
+
+// Other threads read these strings without a lock. All that set one of them compute the same text.
+static void setSourceProviderString(String& member, const String& value)
+{
+    if (member == value)
+        return;
+    EngineLocker codeLocker { EngineLock::Code };
+    if (threadsEnabled() && member == value) [[unlikely]]
+        return;
+    publicationFence();
+    member = value;
+}
+
+void SourceProvider::setSourceURLDirective(const String& directive)
+{
+    setSourceProviderString(m_sourceURLDirective, directive);
+}
+
+void SourceProvider::setSourceMappingURLDirective(const String& directive)
+{
+    setSourceProviderString(m_sourceMappingURLDirective, directive);
 }
 
 const String& SourceProvider::sourceURLStripped()
@@ -101,7 +124,7 @@ const String& SourceProvider::sourceURLStripped()
         return m_sourceURLStripped;
     if (!m_sourceURLStripped.isNull()) [[likely]]
         return m_sourceURLStripped;
-    m_sourceURLStripped = URL(m_sourceURL).strippedForUseAsReport();
+    setSourceProviderString(m_sourceURLStripped, URL(m_sourceURL).strippedForUseAsReport());
     return m_sourceURLStripped;
 }
 
