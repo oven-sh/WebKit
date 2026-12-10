@@ -323,7 +323,7 @@ struct ListBehindParametersOfArguments {
     Reference list;
     uint32_t firstPosition { 0 };
 };
-inline constexpr uint32_t mostParametersOfArgumentsAskedOneByOne = 4;
+inline constexpr uint32_t mostParametersOfArgumentsAskedOneByOne = 8;
 bool positionsOfFreshArgumentsAreInSight(Walker&, Reference arguments, int64_t lowest);
 std::optional<ListBehindParametersOfArguments> listBehindParametersOfFreshArguments(Walker&, Reference arguments, bool forItsOwnElementsAlone = false);
 Reference listStandingForFreshArguments(Walker&, Reference arguments);
