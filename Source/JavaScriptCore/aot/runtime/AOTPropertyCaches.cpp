@@ -48,6 +48,7 @@
 #include "RegExpObject.h"
 #include "SlotVisitorInlines.h"
 #include "StructureAlignedMemoryAllocator.h"
+#include "VMGroup.h"
 #include <array>
 #include <bit>
 #include <mutex>
@@ -135,14 +136,17 @@ static uint32_t numberOfBasesAtStart(uint32_t limitOfBases)
     return pagesOfTablesCanGrow ? std::min(RowDisplacementTable::initialNumberOfBases, limitOfBases) : limitOfBases;
 }
 
+// A structure has another row on each thread that uses it. VMs that share no structures can use the same words.
 StructureRows& StructureRows::singleton()
 {
-    static StructureRows* rows;
-    static std::once_flag onceFlag;
-    std::call_once(onceFlag, [] {
-        rows = new StructureRows;
-    });
-    return *rows;
+    static Lock lock;
+    static NeverDestroyed<Vector<std::unique_ptr<StructureRows>, 1>> rowsByIndexInGroup;
+    VM* vm = VMGroup::currentVM();
+    unsigned index = vm ? vm->groupMember()->index() : 0;
+    Locker locker { lock };
+    while (rowsByIndexInGroup->size() <= index)
+        rowsByIndexInGroup->append(std::unique_ptr<StructureRows>(new StructureRows));
+    return *rowsByIndexInGroup->at(index);
 }
 
 StructureRows::StructureRows()

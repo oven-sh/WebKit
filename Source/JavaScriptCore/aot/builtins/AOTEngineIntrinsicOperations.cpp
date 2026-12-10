@@ -187,12 +187,7 @@ static EncodedJSValue resumeIteratorHelperOfEitherKind(JSGlobalObject* globalObj
     auto* compiled = dynamicDowncast<Generator>(generator);
     auto* bytecodeGenerator = compiled ? nullptr : uncheckedDowncast<JSGenerator>(generator);
     if constexpr (mode == ResumeMode::Return) {
-        WriteBarrier<Unknown>* state = compiled ? nullptr : &bytecodeGenerator->internalField(JSGenerator::Field::State);
-        if (compiled ? compiled->isSuspendedAtStart() : state->get().asInt32() == static_cast<int32_t>(JSGenerator::State::Init)) {
-            if (compiled)
-                compiled->didThrow();
-            else
-                state->setWithoutWriteBarrier(jsNumber(static_cast<int32_t>(JSGenerator::State::Completed)));
+        if (compiled ? compiled->tryEndAtStart() : tryCompleteUnstartedGenerator(vm, bytecodeGenerator)) {
             if (JSValue underlyingIterator = helper->internalField(JSIteratorHelper::Field::UnderlyingIterator).get(); !underlyingIterator.isNull()) {
                 iteratorClose(globalObject, underlyingIterator);
                 RETURN_IF_EXCEPTION(scope, { });

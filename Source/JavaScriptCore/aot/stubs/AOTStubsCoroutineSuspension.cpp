@@ -15,6 +15,7 @@
 #include "AOTSavedFrame.h"
 #include "AOTStubsBarriers.h"
 #include "CallFrame.h"
+#include "CellLockAssembler.h"
 #include "CompleteSubspace.h"
 #include "InternalFieldTuple.h"
 #include "JSAsyncGenerator.h"
@@ -103,6 +104,8 @@ void emitBranchUnlessHolds(StubAssembler& jit, const AwaitCondition& condition, 
         emitLoadWord(jit, emitAddressOf(jit, condition.word, registers), sizeInBytes, word);
         jit.move(TrustedImm64(static_cast<int64_t>(condition.bits)), other);
         doesNotHold.append(jit.branchTest64(wantsBit ? CCallHelpers::Zero : CCallHelpers::NonZero, word, other));
+        if (wantsBit && condition.word.base == AwaitConditionBase::AwaitedPromise && jit.options().sharesPromises)
+            jit.loadFence();
         return;
     }
     case AwaitConditionTest::IsZero:
@@ -124,6 +127,69 @@ void emitBranchUnlessHolds(StubAssembler& jit, const AwaitCondition& condition, 
     RELEASE_ASSERT_NOT_REACHED();
 }
 
+LockedStretch::LockedStretch(StubAssembler& jit, bool isShared, GPRReg cell, GPRReg scratch, GPRReg otherScratch, JumpList& slowCases)
+    : m_jit(jit)
+    , m_isShared(isShared)
+    , m_cell(cell)
+    , m_scratch(scratch)
+    , m_slowCases(slowCases)
+{
+    if (!isShared)
+        return;
+    RELEASE_ASSERT(noOverlap(cell, scratch, otherScratch));
+    slowCases.append(CellLockAssembler::tryLock(jit, cell, scratch, otherScratch));
+}
+
+LockedStretch::LockedStretch(StubAssembler& jit, const AwaitRegisters& registers, JumpList& takesNoInlineReaction, JumpList& slowCases)
+    : m_jit(jit)
+    , m_isShared(jit.options().sharesPromises)
+    , m_cell(registers.awaited)
+    , m_scratch(registers.word)
+    , m_slowCases(slowCases)
+{
+    emitBranchUnlessHolds(jit, awaitedTakesInlineReaction, registers, takesNoInlineReaction);
+    if (!m_isShared)
+        return;
+    RELEASE_ASSERT(noOverlap(m_cell, registers.word, registers.other));
+    slowCases.append(CellLockAssembler::tryLock(jit, m_cell, registers.word, registers.other));
+    emitBranchUnlessHolds(jit, awaitedTakesInlineReaction, registers, m_failures);
+}
+
+void LockedStretch::unlock()
+{
+    if (m_isShared)
+        CellLockAssembler::unlockWithoutBits(m_jit, m_cell, m_scratch);
+}
+
+void LockedStretch::emitFailures()
+{
+    if (m_failures.empty())
+        return;
+    std::exchange(m_failures, { }).link(&m_jit);
+    unlock();
+    m_slowCases.append(m_jit.jump());
+}
+
+void LockedStretch::end()
+{
+    unlock();
+    if (m_failures.empty())
+        return;
+    Jump isDone = m_jit.jump();
+    emitFailures();
+    isDone.link(&m_jit);
+}
+
+void emitLoadAsyncContextData(StubAssembler& jit, GPRReg tuple)
+{
+    if (jit.options().usesThreads) {
+        jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(thread.asyncContextData)), tuple);
+        return;
+    }
+    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(globalObject)), tuple);
+    jit.loadPtr(Address(tuple, JSGlobalObject::offsetOfAsyncContextData()), tuple);
+}
+
 Jump emitBranchIfTracksNoAsyncContext(StubAssembler& jit, GPRReg vm)
 {
     static_assert(tracksNoAsyncContext.word.base == AwaitConditionBase::VM && tracksNoAsyncContext.word.sizeInBytes == 1 && tracksNoAsyncContext.test == AwaitConditionTest::IsZero);
@@ -133,15 +199,13 @@ Jump emitBranchIfTracksNoAsyncContext(StubAssembler& jit, GPRReg vm)
 
 void emitLoadCurrentAsyncContext(StubAssembler& jit, GPRReg context)
 {
-    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(globalObject)), context);
-    jit.loadPtr(Address(context, JSGlobalObject::offsetOfAsyncContextData()), context);
+    emitLoadAsyncContextData(jit, context);
     jit.load64(Address(context, InternalFieldTuple::offsetOfInternalField(0)), context);
 }
 
 static void emitStoreCurrentAsyncContext(StubAssembler& jit, TrustedImm64 context, GPRReg scratch)
 {
-    jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(globalObject)), scratch);
-    jit.loadPtr(Address(scratch, JSGlobalObject::offsetOfAsyncContextData()), scratch);
+    emitLoadAsyncContextData(jit, scratch);
     jit.store64(context, Address(scratch, InternalFieldTuple::offsetOfInternalField(0)));
 }
 
@@ -255,9 +319,12 @@ static void emitLoadSettledValue(StubAssembler& jit, const AwaitRegisters& regis
     isObject.link(&jit);
     emitBranchUnlessHolds(jit, awaitedHasPromiseStructure, registers, isOtherObject);
     emitBranchUnlessHolds(jit, awaitedIsFulfilled, registers, mustSuspend);
-    jit.move(TrustedImm64(static_cast<int64_t>(promiseIsHandledBits)), other);
-    jit.or64(other, word);
-    jit.store64(word, Address(awaited, JSPromise::offsetOfPacked()));
+    // Nothing asks whether a fulfilled promise is handled.
+    if (!jit.options().sharesPromises) {
+        jit.move(TrustedImm64(static_cast<int64_t>(promiseIsHandledBits)), other);
+        jit.or64(other, word);
+        jit.store64(word, Address(awaited, JSPromise::offsetOfPacked()));
+    }
     jit.load64(Address(awaited, JSPromise::offsetOfSlot()), result);
     notCell.link(&jit);
     notObject.link(&jit);
@@ -279,10 +346,12 @@ static void emitLoadSettledResolution(StubAssembler& jit, const AwaitRegisters& 
     mustSuspend.append(branchIfWatchpointSetIsNotWatched(jit, Address(word, OBJECT_OFFSETOF(JSGlobalObject, m_promiseSpeciesWatchpointSet)), other));
     jit.load64(Address(awaited, JSPromise::offsetOfSlot()), result);
     emitBranchIfMayBeThenable(jit, result, word, other, mustSuspend);
-    jit.load64(Address(awaited, JSPromise::offsetOfPacked()), word);
-    jit.move(TrustedImm64(static_cast<int64_t>(promiseIsHandledBits)), other);
-    jit.or64(other, word);
-    jit.store64(word, Address(awaited, JSPromise::offsetOfPacked()));
+    if (!jit.options().sharesPromises) {
+        jit.load64(Address(awaited, JSPromise::offsetOfPacked()), word);
+        jit.move(TrustedImm64(static_cast<int64_t>(promiseIsHandledBits)), other);
+        jit.or64(other, word);
+        jit.store64(word, Address(awaited, JSPromise::offsetOfPacked()));
+    }
     notCell.link(&jit);
     notObject.link(&jit);
 }
@@ -703,13 +772,13 @@ static void emitBarrierPreservingOperands(StubAssembler& jit, GPRReg owner, GPRR
 static void emitResumeWhenPromiseSettles(StubAssembler& jit, const AwaitRegisters& registers, JumpList& takesNoInlineReaction, JumpList& needsOperation, uint64_t reactionBits = resumeReactionBits)
 {
     const auto [savedFrame, promise, word, other] = registers;
-    emitBranchUnlessHolds(jit, awaitedTakesInlineReaction, registers, takesNoInlineReaction);
+    LockedStretch locked(jit, registers, takesNoInlineReaction, needsOperation);
     jit.move(TrustedImm64(static_cast<int64_t>(reactionBits)), other);
     jit.or64(other, word);
     Jump capturesNothing = emitBranchIfTracksNoAsyncContext(jit, other);
     emitLoadCurrentAsyncContext(jit, other);
     Jump isCell = jit.branchIfCell(other);
-    needsOperation.append(jit.branch64(CCallHelpers::NotEqual, other, TrustedImm32(JSValue::ValueUndefined)));
+    locked.failures().append(jit.branch64(CCallHelpers::NotEqual, other, TrustedImm32(JSValue::ValueUndefined)));
     Jump isUndefined = jit.jump();
     isCell.link(&jit);
     jit.or64(other, word);
@@ -718,6 +787,7 @@ static void emitResumeWhenPromiseSettles(StubAssembler& jit, const AwaitRegister
     capturesNothing.link(&jit);
     jit.store64(savedFrame, Address(promise, JSPromise::offsetOfSlot()));
     jit.store64(word, Address(promise, JSPromise::offsetOfPacked()));
+    locked.end();
 }
 
 static void emitResumeWhenCallSettles(StubAssembler& jit, const AwaitRegisters& registers, JumpList& isResultOfCallee, JumpList& takesNoInlineReaction, JumpList& needsOperation)
@@ -731,6 +801,9 @@ static void emitResumeWhenCallSettles(StubAssembler& jit, const AwaitRegisters& 
     isResultOfCallee.append(jit.branch32(CCallHelpers::NotEqual, word, Address(instanceGPR, AOT_INSTANCE_OFFSET(coroutines.savedFrameHeader))));
     Jump hasNoContinuation = jit.branch8(CCallHelpers::Equal, continuation, TrustedImm32(static_cast<int32_t>(Continuation::None)));
     needsOperation.append(jit.branch8(CCallHelpers::NotEqual, continuation, TrustedImm32(static_cast<int32_t>(Continuation::Promise))));
+    const bool isShared = jit.options().sharesPromises;
+    if (isShared)
+        jit.loadFence();
     jit.loadPtr(Address(awaited, SavedFrame::offsetOfPromiseOrWaiter()), awaited);
 
     isPromise.link(&jit);
@@ -738,6 +811,9 @@ static void emitResumeWhenCallSettles(StubAssembler& jit, const AwaitRegisters& 
     Jump isRegistered = jit.jump();
 
     hasNoContinuation.link(&jit);
+    LockedStretch locked(jit, isShared, awaited, word, other, needsOperation);
+    if (isShared)
+        locked.failures().append(jit.branch8(CCallHelpers::NotEqual, continuation, TrustedImm32(static_cast<int32_t>(Continuation::None))));
     Jump capturesNothing = emitBranchIfTracksNoAsyncContext(jit, word);
     emitLoadCurrentAsyncContext(jit, word);
     jit.store64(word, Address(waiter, SavedFrame::offsetOfAsyncContext()));
@@ -746,7 +822,10 @@ static void emitResumeWhenCallSettles(StubAssembler& jit, const AwaitRegisters& 
     jit.store64(TrustedImm64(JSValue::ValueUndefined), Address(waiter, SavedFrame::offsetOfAsyncContext()));
     hasCaptured.link(&jit);
     jit.storePtr(waiter, Address(awaited, SavedFrame::offsetOfPromiseOrWaiter()));
+    if (isShared)
+        jit.storeFence();
     jit.store8(TrustedImm32(static_cast<int32_t>(Continuation::Waiter)), continuation);
+    locked.end();
     isRegistered.link(&jit);
 }
 
@@ -968,6 +1047,11 @@ void generateAwaitBySavingFrame(StubAssembler& jit)
         jit.jump().linkTo(isSettled, &jit);
     }
 
+    if (jit.options().sharesPromises) {
+        // operationAOTSettleAwaitedPromise changes a run of promises at once.
+        mustSuspend.append(std::exchange(queueHasJobs, { }));
+        mustSuspend.append(std::exchange(queueHasJobsUnderCallers, { }));
+    }
     if (!queueHasJobs.empty()) {
         queueHasJobs.link(&jit);
         emitBranchUnlessQueueMaySettle(jit, awaited, mustSuspend);
@@ -1089,15 +1173,18 @@ void emitRunGeneratorJobWhenSettled(StubAssembler& jit, InternalMicrotask task, 
     emitBranchUnlessHolds(jit, awaitedHasPromiseStructure, registers, isOtherObject);
     jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(globalObject)), other);
     isLeftToEngine.append(branchIfWatchpointSetIsNotWatched(jit, Address(other, OBJECT_OFFSETOF(JSGlobalObject, m_promiseSpeciesWatchpointSet)), other));
-    if (!siteWord)
-        isLeftToEngine.append(branchIfBarrierIsNeeded(jit, awaited, other));
-    JumpList takesNoInlineReaction;
-    emitResumeWhenPromiseSettles(jit, registers, takesNoInlineReaction, isLeftToEngine, inlineReactionBitsOf(task));
-    if (siteWord)
-        emitBarrierPreservingOperands(jit, awaited, awaited, *siteWord, word);
-    Jump isRegistered = jit.jump();
-
-    takesNoInlineReaction.link(&jit);
+    JumpList isRegistered;
+    // Another thread can resume the generator as soon as it waits for a promise, and the callers still use its state.
+    if (!jit.options().sharesAsyncGenerators) {
+        if (!siteWord)
+            isLeftToEngine.append(branchIfBarrierIsNeeded(jit, awaited, other));
+        JumpList takesNoInlineReaction;
+        emitResumeWhenPromiseSettles(jit, registers, takesNoInlineReaction, isLeftToEngine, inlineReactionBitsOf(task));
+        if (siteWord)
+            emitBarrierPreservingOperands(jit, awaited, awaited, *siteWord, word);
+        isRegistered.append(jit.jump());
+        takesNoInlineReaction.link(&jit);
+    }
     emitBranchUnlessHolds(jit, awaitedIsFulfilled, registers, isLeftToEngine);
     emitReserveJob(jit, job, isLeftToEngine);
     jit.load64(Address(awaited, JSPromise::offsetOfSlot()), awaited);

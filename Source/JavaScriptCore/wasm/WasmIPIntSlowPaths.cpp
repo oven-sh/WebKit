@@ -1219,7 +1219,7 @@ static ALWAYS_INLINE UGPRPair prepareCallIndirectImpl(JSWebAssemblyInstance* ins
     if (!function->rtt->isSubRTT(rtt)) [[unlikely]]
         IPINT_THROW(Wasm::ExceptionType::BadSignature);
 
-    if (threadsEnabled() && &function->targetInstance->vm() != &instance->vm()) [[unlikely]]
+    if (threadsEnabled() && &function->targetInstance->owningVM() != &instance->owningVM()) [[unlikely]]
         IPINT_THROW(Wasm::ExceptionType::FunctionOfAnotherThread);
 
     auto boxedCallee = function->boxedCallee.encodedBits();
@@ -1264,7 +1264,7 @@ static ALWAYS_INLINE UGPRPair prepareCallRefImpl(JSWebAssemblyInstance* instance
     auto* wasmFunction = uncheckedDowncast<WebAssemblyFunctionBase>(referenceAsObject);
     auto& function = wasmFunction->importableFunction();
     JSWebAssemblyInstance* calleeInstance = wasmFunction->instance();
-    if (threadsEnabled() && &calleeInstance->vm() != &instance->vm()) [[unlikely]]
+    if (threadsEnabled() && &calleeInstance->owningVM() != &instance->owningVM()) [[unlikely]]
         IPINT_THROW(Wasm::ExceptionType::FunctionOfAnotherThread);
     auto boxedCallee = function.boxedCallee.encodedBits();
     sp->ref = boxedCallee;

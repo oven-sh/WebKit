@@ -26,7 +26,7 @@
 #include "config.h"
 #include "JSOrderedHashTable.h"
 
-#include "ButterflyInlinesLight.h"
+#include "JSCInlines.h"
 
 namespace JSC {
 
@@ -42,6 +42,70 @@ void JSOrderedHashTable<Traits>::visitChildrenImpl(JSCell* cell, Visitor& visito
 }
 
 DEFINE_VISIT_CHILDREN_WITH_MODIFIER(template<typename Traits>, JSOrderedHashTable<Traits>);
+
+// Readers of a table that is written now and then would take turns at its lock, so they do without. An entry that is in a
+// chain stays there, also in an obsolete storage, and changes only by single stores of a value or of the deleted mark.
+template<typename Traits>
+JSValue JSOrderedHashTable<Traits>::findWithThreads(JSGlobalObject* globalObject, JSValue key)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    if (!m_storage)
+        return { };
+
+#if ENABLE(AOT)
+    if (hasCompactStorage()) {
+        SharedCellLocker threadLocker { this };
+        scope.release();
+        if constexpr (Traits::hasValueData)
+            return AOT::CompactStorage::find(globalObject, storage(), key);
+        return AOT::CompactStorage::has(globalObject, storage(), key) ? key : JSValue();
+    }
+#endif
+
+    key = normalizeMapKey(key);
+    uint32_t hash = jsMapHash(globalObject, vm, key);
+    RETURN_IF_EXCEPTION(scope, { });
+
+    auto load = [](Storage& storage, TableIndex index) {
+        return JSValue::decode(WTF::atomicLoad<MemoryOrder::Acquire>(std::bit_cast<EncodedJSValue*>(Helper::slot(storage, index))));
+    };
+    auto isLocked = [&] {
+        return ThreadLocks::wordOf(this).load(std::memory_order_acquire) & ThreadLocks::heldBit;
+    };
+
+    // A writer links an entry before it fills it in, and a rehash overwrites the capacity and the buckets of the old storage.
+    auto [storage, link] = [&] -> std::pair<Storage&, JSValue> {
+        for (unsigned pause = 1; pause <= 32; pause *= 2) {
+            Storage& storage = Helper::ordinary(*m_storage.get());
+            WTF::loadLoadFence();
+            if (!isLocked()) [[likely]] {
+                TableIndex bucket = Helper::bucketIndex(Helper::toNumber(load(storage, Helper::capacityIndex())), hash);
+                JSValue link = bucket < storage.length() ? load(storage, bucket) : JSValue();
+                if (!isLocked() && !Helper::isObsolete(storage)) [[likely]]
+                    return { storage, link };
+            }
+            if (ThreadLocks::holds(ThreadLocks::wordOf(this)))
+                break;
+            spinLoopPause(pause);
+        }
+        SharedCellLocker threadLocker { this };
+        Storage& storage = storageRef();
+        return { storage, Helper::get(storage, Helper::bucketIndex(Helper::capacity(storage), hash)) };
+    }();
+
+    scope.release();
+    while (link) {
+        TableIndex index = Helper::toNumber(link);
+        if (areKeysEqual(globalObject, key, load(storage, index))) {
+            JSValue found = Traits::hasValueData ? load(storage, index + 1) : key;
+            return Helper::isDeleted(vm, found) ? JSValue() : found;
+        }
+        link = Helper::get(storage, index + Helper::ChainOffset);
+    }
+    return { };
+}
 
 template class JSOrderedHashTable<MapTraits>;
 template class JSOrderedHashTable<SetTraits>;

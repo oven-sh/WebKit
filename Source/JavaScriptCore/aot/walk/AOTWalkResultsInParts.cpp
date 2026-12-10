@@ -519,7 +519,7 @@ void noteMatchStoresLastIndex(Walker& walker, const HeldRegExp& regExp, Referenc
 
 static NEVER_INLINE bool buildNotedLastIndex(Walker& walker, const BodyValue& read)
 {
-    if (read.isFreeName() || walker.isUnreachable())
+    if (read.isFreeName() || walker.isUnreachable() || walker.accessesSharedState())
         return false;
     Reference regExpObject = walker.referenceOf(read.objectOperand());
     std::optional<Reference> noted = findLastIndexOrNull(walker, regExpObject);
@@ -1546,6 +1546,8 @@ static std::optional<std::pair<Reference, Reference>> buildFrameMatchBounds(Walk
 
 bool buildMatchIntoFrame(Walker& walker, const BodyValue& call, BuiltinOverloadID overload, const HeldRegExp* regExp, Reference regExpObject, Reference string, Origin origin)
 {
+    if (walker.accessesSharedState() && walker.facts().mayRecompileRegExps())
+        return false;
     if (!hasMechanismsOfResultsInParts(walker) || walker.isUnreachable() || walker.program().at(walker.unit().function).isCoroutine())
         return false;
     if (walker.program().builtins().at(overload).code.implementation.inlineBuiltin != InlineBuiltin::RegExpExec || !regExpObject || !string || !isProvenString(walker, walker.typeOf(string)))
