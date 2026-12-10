@@ -106,6 +106,7 @@ private:
     bool m_hasRunSinceLastCollection { true };
     bool m_needsEpilogue { false };
     bool m_shouldShrink { false };
+    MonotonicTime m_lastSeenAllocating;
     MonotonicTime m_timeToFreeSpareBlocks { MonotonicTime::infinity() };
     size_t m_bytesReported { 0 };
     size_t m_bytesNotPaced { 0 };
@@ -250,7 +251,7 @@ private:
     void didEndStopOfAll();
     JS_EXPORT_PRIVATE void stopOtherThreads(VM&, uint8_t wanted);
     void didFinishCollection(Members& withNewGarbage);
-    void updateBytesForThreads(size_t allocatingThreads);
+    void updateBytesForThreads();
 
     VM& m_rootVM;
     const std::unique_ptr<ThreadScheduler> m_scheduler;

@@ -225,6 +225,10 @@ bool HeapVerifier::validateJSCell(VM* expectedVM, JSCell* cell, CellProfile* pro
     }
 
     if (expectedVM) {
+        auto listWith = [&](JSCell* other) -> CellList& {
+            return other->heap() == cell->heap() ? *list : other->heap()->verifier()->currentCycle().after;
+        };
+
         expectedVM = &expectedVM->rootVM();
         VM* cellVM = &cell->vm().rootVM();
         if (cellVM != expectedVM) {
@@ -263,7 +267,7 @@ bool HeapVerifier::validateJSCell(VM* expectedVM, JSCell* cell, CellProfile* pro
         }
 
         if (list) {
-            auto* structureProfile = list->find(structure);
+            auto* structureProfile = listWith(structure).find(structure);
             if (!structureProfile) {
                 printHeaderAndCell();
                 dataLog(" has structure ", RawPointer(structure), " NOT found in the live cell list\n");
@@ -313,7 +317,7 @@ bool HeapVerifier::validateJSCell(VM* expectedVM, JSCell* cell, CellProfile* pro
         }
         
         if (list) {
-            auto* structureStructureProfile = list->find(structureStructure);
+            auto* structureStructureProfile = listWith(structureStructure).find(structureStructure);
             if (!structureStructureProfile) {
                 printHeaderAndCell();
                 dataLog(" has structure ", RawPointer(structure), " whose structure ", RawPointer(structureStructure), " is NOT found in the live cell list\n");

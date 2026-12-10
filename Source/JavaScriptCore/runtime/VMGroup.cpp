@@ -602,22 +602,25 @@ void VMGroup::actAsEachVM(const ScopedLambda<void(VM&)>& function)
 
 // Collection.
 
+// A thread that has done little since the last collection may only have been waiting for a core.
+static constexpr Seconds longestWaitForCore = 100_ms;
+
 size_t VMGroup::numberOfAllocatingThreads() const
 {
-    return std::ranges::count_if(m_members, [](VMGroupMember* member) {
-        return member->m_bytesReported >= MB / 4;
+    return std::ranges::count_if(m_members, [&](VMGroupMember* member) {
+        return m_startOfPause - member->m_lastSeenAllocating < longestWaitForCore;
     });
 }
 
 // A pause stops every thread and has some work for every heap. The threads get to allocate as much between two collections as
 // makes the pauses a small part of the time, up to a limit for each of them.
-void VMGroup::updateBytesForThreads(size_t allocatingThreads)
+void VMGroup::updateBytesForThreads()
 {
     constexpr double runningTimePerPausedTime = 30;
     constexpr size_t limitPerHeap = 256 * KB;
     JSC::Heap& rootHeap = m_rootVM.heap;
-    size_t limitPerThread = std::min<size_t>(Options::edenSizePerJSThread(), 4 * rootHeap.m_minBytesPerCycle);
-    size_t otherCores = std::clamp<size_t>(allocatingThreads, 1, WTF::numberOfProcessorCores()) - 1;
+    size_t limitPerThread = std::min<size_t>(Options::maxEdenSizePerJSThread(), 4 * rootHeap.m_minBytesPerCycle);
+    size_t otherCores = std::clamp<size_t>(numberOfAllocatingThreads(), 1, WTF::numberOfProcessorCores()) - 1;
     double limit = otherCores * limitPerThread + (m_members.size() - 1) * limitPerHeap;
 
     MonotonicTime now = MonotonicTime::now();
@@ -722,8 +725,11 @@ void VMGroup::stopForPause()
     m_startOfPause = std::max(before, MonotonicTime::now() - patienceOfStoppedThreads);
     m_collectorWaitsForStragglers.store(false);
     s_stoppedGroup = this;
-    for (VMGroupMember* member : m_members)
+    for (VMGroupMember* member : m_members) {
         member->m_vm.heap.setIsStoppedInGroup(true);
+        if (member->m_bytesReported >= MB / 4)
+            member->m_lastSeenAllocating = m_startOfPause;
+    }
 }
 
 void VMGroup::resumeAfterPause(bool endsCollection)
@@ -759,7 +765,6 @@ void VMGroup::resumeAfterPause(bool endsCollection)
 void VMGroup::didFinishCollection(Members& withNewGarbage)
 {
     AtomStringTable* ownAtomStringTable = Thread::currentSingleton().setCurrentAtomStringTable(m_rootVM.atomStringTable());
-    size_t allocatingThreads = numberOfAllocatingThreads();
     for (VMGroupMember* member : m_members) {
         VM& vm = member->m_vm;
         JSC::Heap& heap = vm.heap;
@@ -780,7 +785,7 @@ void VMGroup::didFinishCollection(Members& withNewGarbage)
         // No other heap can use this one's blocks, and a thread that never waits runs no incremental sweeper.
         size_t allocated = std::exchange(member->m_bytesReported, 0);
         bool hasSpareBlocks = m_hasThreads && member->hasGarbage() && heap.objectSpace().capacity() > 2 * (size + allocated) + 4 * MB;
-        member->m_timeToFreeSpareBlocks = hasSpareBlocks ? std::min(member->m_timeToFreeSpareBlocks, m_startOfPause + 100_ms) : MonotonicTime::infinity();
+        member->m_timeToFreeSpareBlocks = hasSpareBlocks ? std::min(member->m_timeToFreeSpareBlocks, m_startOfPause + longestWaitForCore) : MonotonicTime::infinity();
         if (m_startOfPause >= member->m_timeToFreeSpareBlocks) {
             member->m_timeToFreeSpareBlocks = MonotonicTime::infinity();
             member->m_shouldShrink = true;
@@ -794,7 +799,7 @@ void VMGroup::didFinishCollection(Members& withNewGarbage)
     }
     Thread::currentSingleton().setCurrentAtomStringTable(ownAtomStringTable);
 
-    updateBytesForThreads(allocatingThreads);
+    updateBytesForThreads();
     updateBytesAllowedPerCycle();
     m_lengthOfEarlierPauses = std::nullopt;
     m_bytesAllocated.store(0);
