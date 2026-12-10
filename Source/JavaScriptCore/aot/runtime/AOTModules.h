@@ -4226,6 +4226,7 @@ private:
     std::unique_ptr<ModuleClaim> claimEvaluation(ModuleID);
     void waitForOtherThreads(ModuleID);
     bool canLoadWithoutLoader(ModuleID);
+    JS_EXPORT_PRIVATE void forgetThatThreadsHaveRequired(ModuleID);
 };
 
 class HostRequestScope {
@@ -4303,7 +4304,8 @@ ALWAYS_INLINE void Modules::setStoredStatus(ModuleID module, StoredModuleStatus 
     RELEASE_ASSERT(module.index() < m_storedStatuses.size());
     if (status == StoredModuleStatus::Evaluated && m_filesToLoadAgain.get(module.index())) [[unlikely]]
         return;
-    publicationFence();
+    if (threadsEnabled() && status != StoredModuleStatus::Evaluated) [[unlikely]]
+        forgetThatThreadsHaveRequired(module);
     m_storedStatuses[module.index()] = static_cast<uint8_t>(status);
     if (status == StoredModuleStatus::InRecord)
         didChangeStatusInRecord(module);

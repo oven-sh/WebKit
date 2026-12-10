@@ -357,7 +357,7 @@ void attachThreadToSharedParts(State& view)
     attachThreadToBuiltinCells(view.instance, home);
     attachThreadToClosures(view.instance, home);
     view.instance.classes.classPrototypes = home.classes.classPrototypes;
-    view.instance.modules.status = home.modules.status;
+    view.instance.modules.status = view.tableArena.allocate<uint8_t>(view.tables.modules().size());
     view.instance.modules.evaluatingMark = static_cast<uint32_t>(StoredModuleStatus::Evaluating);
 }
 

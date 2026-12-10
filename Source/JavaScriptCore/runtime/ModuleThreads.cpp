@@ -7,8 +7,8 @@
 #include "ModuleThreads.h"
 
 #if ENABLE(AOT)
+#include "AOTAsyncResumption.h"
 #include "AOTModuleRecord.h"
-#include "TopExceptionScope.h"
 #endif
 #include "CyclicModuleRecord.h"
 #include "ErrorInstance.h"
@@ -26,6 +26,7 @@
 #include "StrongInlines.h"
 #include "SyntheticModuleRecord.h"
 #include "ThreadScheduler.h"
+#include "TopExceptionScope.h"
 #include "VMEntryRecord.h"
 #include "VMInlines.h"
 #include <wtf/NeverDestroyed.h>
@@ -243,11 +244,10 @@ static CyclicModuleRecord* findUnfinished(VM& vm, CyclicModuleRecord* start, NOE
         if (module->status() == Status::Evaluating ? isClaimed(module) : wasStartedInAsyncEvaluation(vm, module))
             continue;
 
-        for (auto& request : module->requestedModules() | std::views::reverse) {
-            auto iterator = module->loadedModules().find(ModuleMapKey { request.m_specifier.impl(), request.type() });
-            auto* imported = iterator == module->loadedModules().end() ? nullptr : dynamicDowncast<CyclicModuleRecord>(iterator->value.m_module.get());
+        auto follow = [&](AbstractModuleRecord* record, bool isDeferred) {
+            auto* imported = dynamicDowncast<CyclicModuleRecord>(record);
             if (!imported)
-                continue;
+                return;
             if (imported->cycleRoot() != module->cycleRoot())
                 imported = rootOfCycle(imported);
             bool isAwaited;
@@ -259,10 +259,21 @@ static CyclicModuleRecord* findUnfinished(VM& vm, CyclicModuleRecord* start, NOE
                 // From a member of a cycle that has run to those that have not.
                 isAwaited = imported->status() == Status::Evaluating;
             } else
-                isAwaited = request.m_phase != AbstractModuleRecord::ModulePhase::Defer;
+                isAwaited = !isDeferred;
             if (isAwaited)
                 work.append(imported);
+        };
+        for (auto& request : module->requestedModules() | std::views::reverse) {
+            auto iterator = module->loadedModules().find(ModuleMapKey { request.m_specifier.impl(), request.type() });
+            if (iterator != module->loadedModules().end())
+                follow(iterator->value.m_module.get(), request.m_phase == AbstractModuleRecord::ModulePhase::Defer);
         }
+#if ENABLE(AOT)
+        if (auto* compiled = dynamicDowncast<AOT::ModuleRecord>(module)) {
+            for (auto imports = compiled->recordsOfImports(); !imports.isEmpty();)
+                follow(imports.takeLast(), false);
+        }
+#endif
     }
     return nullptr;
 }
@@ -709,6 +720,12 @@ JSPromise* ModuleClaim::promiseForNewThread(VM& vm)
         JSCell* context = vmEntryRecord(frame)->m_context;
         if (auto* generator = context ? dynamicDowncast<JSAsyncFunctionGenerator>(context) : nullptr)
             return generator->context() ? dynamicDowncast<JSPromise>(generator->context()) : nullptr;
+#if ENABLE(AOT)
+        if (context && AOT::isSuspendedAsyncFunction(context)) {
+            auto promises = AOT::promisesSettledBy(context);
+            return promises.isEmpty() ? nullptr : promises.first();
+        }
+#endif
     }
     return nullptr;
 }
