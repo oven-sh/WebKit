@@ -1,0 +1,293 @@
+# An option takes each of the four classes away. The program reads each off its holder and asks for no lock below it, so the lock of the built-ins
+# would pass each by. It asks for a member that may be absent whether or not the program locks it: a realm without the class has no cell for its prototype,
+# and the test of an instance is never made.
+# -- source: main.js
+# const stack = globalThis.DisposableStack;
+# const asyncStack = globalThis.AsyncDisposableStack;
+# const suspending = globalThis.WebAssembly?.Suspending;
+# const suspendError = globalThis.WebAssembly?.SuspendError;
+# function stacks(values) {
+#     let hits = 0;
+#     for (let i = 0; i < values.length; i++) {
+#         if (stack !== undefined && values[i] instanceof stack)
+#             hits++;
+#     }
+#     return hits;
+# }
+# function asyncStacks(values) {
+#     let hits = 0;
+#     for (let i = 0; i < values.length; i++) {
+#         if (asyncStack !== undefined && values[i] instanceof asyncStack)
+#             hits++;
+#     }
+#     return hits;
+# }
+# function suspendings(values) {
+#     let hits = 0;
+#     for (let i = 0; i < values.length; i++) {
+#         if (suspending !== undefined && values[i] instanceof suspending)
+#             hits++;
+#     }
+#     return hits;
+# }
+# function suspendErrors(values) {
+#     let hits = 0;
+#     for (let i = 0; i < values.length; i++) {
+#         if (suspendError !== undefined && values[i] instanceof suspendError)
+#             hits++;
+#     }
+#     return hits;
+# }
+# const values = [new Date(0), { }, 1, null];
+# print(typeof stack, stacks(values), typeof asyncStack, asyncStacks(values));
+# print(typeof suspending, suspendings(values), typeof suspendError, suspendErrors(values));
+# -- end of source
+# RUN(WITH): run-in-shell
+# WITH: function 0 function 0
+# WITH-NEXT: function 0 function 0
+# WITH-NEXT: exited with 0
+# WITH-NEXT: the source prints the same
+# RUN(STACKS): run-in-shell --useExplicitResourceManagement=0
+# STACKS: undefined 0 undefined 0
+# STACKS-NEXT: function 0 function 0
+# STACKS-NEXT: exited with 0
+# STACKS-NEXT: the source prints the same
+# RUN(SUSPENDING): run-in-shell --useJSPI=0
+# SUSPENDING: function 0 function 0
+# SUSPENDING-NEXT: undefined 0 undefined 0
+# SUSPENDING-NEXT: exited with 0
+# SUSPENDING-NEXT: the source prints the same
+# RUN(WEBASSEMBLY): run-in-shell --useWasm=0
+# WEBASSEMBLY: function 0 function 0
+# WEBASSEMBLY-NEXT: undefined 0 undefined 0
+# WEBASSEMBLY-NEXT: exited with 0
+# WEBASSEMBLY-NEXT: the source prints the same
+
+module m0 path="main.js" displayPath="main.js" body=f0 namespaceLayout=L(m0)
+entry module=m0
+layout L0 module=m0 position=1080 place=1080
+data d0 root=Object{layout=L0} module=m0
+variable g0 name="stack" module=m0 declared={type=absent|builtin(DisposableStack) flags=[IsExpected]} flags=[IsImmutable] place=5
+variable g1 name="asyncStack" module=m0 declared={type=absent|builtin(AsyncDisposableStack) flags=[IsExpected]} flags=[IsImmutable] place=6
+variable g2 name="suspending" module=m0 declared={type=absent|builtin(WebAssemblySuspending) flags=[IsExpected]} flags=[IsImmutable] place=7
+variable g3 name="suspendError" module=m0 declared={type=absent|builtin(WebAssemblySuspendError) flags=[IsExpected]} flags=[IsImmutable] place=8
+function f0 module=m0 kind=Module thisType={type=anything} results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0():
+    v0 = NewClosure function=f1 @0
+    v1 = Convert v0 declared={type=f1 flags=[IsFromCompiler]} @0
+    v2 = NewClosure function=f2 @0
+    v3 = Convert v2 declared={type=f2 flags=[IsFromCompiler]} @0
+    v4 = NewClosure function=f3 @0
+    v5 = Convert v4 declared={type=f3 flags=[IsFromCompiler]} @0
+    v6 = NewClosure function=f4 @0
+    v7 = Convert v6 declared={type=f4 flags=[IsFromCompiler]} @0
+    v8 = Builtin builtin=GlobalThis @14
+    v9 = PropGet v8 key="globalThis" [isFreeName] @14
+    v10 = Convert v9 declared={type=builtin(GlobalThis) flags=[IsExpected]} @14
+    v11 = PropGet v10 key="DisposableStack" @14
+    v12 = Convert v11 declared={type=builtin(DisposableStack) flags=[IsExpected]} @14
+    PutModuleVariable v12 variable=g0 @6
+    v14 = Builtin builtin=GlobalThis @61
+    v15 = PropGet v14 key="globalThis" [isFreeName] @61
+    v16 = Convert v15 declared={type=builtin(GlobalThis) flags=[IsExpected]} @61
+    v17 = PropGet v16 key="AsyncDisposableStack" @61
+    v18 = Convert v17 declared={type=builtin(AsyncDisposableStack) flags=[IsExpected]} @61
+    PutModuleVariable v18 variable=g1 @48
+    v20 = Builtin builtin=GlobalThis @113
+    v21 = PropGet v20 key="globalThis" [isFreeName] @113
+    v22 = Convert v21 declared={type=builtin(GlobalThis) flags=[IsExpected]} @113
+    v23 = PropGet v22 key="WebAssembly" @113
+    v24 = Convert v23 declared={type=builtin(WebAssembly) flags=[IsExpected]} @113
+    v25 = TypeTest v24 testedType=undefined|null @113
+    Branch v25 -> taken b1(| 0), notTaken b2(| 0) @113
+  b1(v26):
+    v27 = Undefined @113
+    Jump -> next b3(v27) @113
+  b2(v28):
+    v29 = PropGet v28 key="Suspending" @124
+    Jump -> next b3(v29) @113
+  b3(v30):
+    v31 = Convert v30 declared={type=builtin(WebAssemblySuspending) flags=[IsExpected]} @113
+    PutModuleVariable v31 variable=g2 @100
+    v33 = Builtin builtin=GlobalThis @170
+    v34 = PropGet v33 key="globalThis" [isFreeName] @170
+    v35 = Convert v34 declared={type=builtin(GlobalThis) flags=[IsExpected]} @170
+    v36 = PropGet v35 key="WebAssembly" @170
+    v37 = Convert v36 declared={type=builtin(WebAssembly) flags=[IsExpected]} @170
+    v38 = TypeTest v37 testedType=undefined|null @170
+    Branch v38 -> taken b4(| 0), notTaken b5(| 0) @170
+  b4(v39):
+    v40 = Undefined @170
+    Jump -> next b6(v40) @170
+  b5(v41):
+    v42 = PropGet v41 key="SuspendError" @181
+    Jump -> next b6(v42) @170
+  b6(v43):
+    v44 = Convert v43 declared={type=builtin(WebAssemblySuspendError) flags=[IsExpected]} @170
+    PutModuleVariable v44 variable=g3 @155
+    v46 = Builtin builtin=GlobalThis @1071
+    v47 = PropGet v46 key="Date" [isFreeName] @1071
+    v48 = Convert v47 declared={type=builtin(Date) flags=[IsExpected]} @1071
+    v49 = Integer @1076
+    v50 = Construct v48, -, v49 calleeName="Date" @1071 @1067
+    v51 = Data data=d0 @1080
+    v52 = Integer integer=1 @1085
+    v53 = Null @1088
+    v54 = NewArray v50, v51, v52, v53 contents=anything @1066
+    v55 = Builtin builtin=GlobalThis @1095
+    v56 = PropGet v55 key="print" [isFreeName] @1095
+    v57 = TypeOf v12 @1101
+    v58 = Call v1, -, v54 calleeName="stacks" @1115
+    v59 = TypeOf v18 @1131
+    v60 = Call v3, -, v54 calleeName="asyncStacks" @1150
+    v61 = Call v56, -, v57, v58, v59, v60 calleeName="print" @1095
+    v62 = Builtin builtin=GlobalThis @1172
+    v63 = PropGet v62 key="print" [isFreeName] @1172
+    v64 = TypeOf v31 @1178
+    v65 = Call v5, -, v54 calleeName="suspendings" @1197
+    v66 = TypeOf v44 @1218
+    v67 = Call v7, -, v54 calleeName="suspendErrors" @1239
+    v68 = Call v63, -, v64, v65, v66, v67 calleeName="print" @1172
+    v69 = Undefined @1172
+    Return v69 @1172
+}
+function f1 name="stacks" module=m0 position=208 flags=[HasExplicitName] length=1 thisType={type=anything} parameters=[{type=undefined|null|Array flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Array):
+    v1 = Integer @249
+    v2 = Convert v1 declared={type=number flags=[IsExpected]} @249
+    v3 = Integer @269
+    v4 = Convert v3 declared={type=i32 flags=[IsExpected]} @269
+    Jump -> next b1(v2, v4) @265
+  b1(v5, v6):
+    LoopHint @265
+    v8 = PropGet v0 key="length" @276
+    v9 = Less v6, v8 @272
+    Branch v9 -> taken b2(), notTaken b6() @272
+  b2():
+    v10 = GetModuleVariable variable=g0 @310
+    v11 = CheckInitialized v10 name="stack" @310
+    v12 = TypeTest v11 testedType=undefined @310
+    Branch v12 -> taken b5(v5), notTaken b3(| 0) @310
+  b3(v13):
+    v14 = ElemGet v0, v6 @333
+    v15 = GetModuleVariable variable=g0 @354
+    v16 = CheckInitialized v15 name="stack" @354
+    v17 = InstanceOf v14, v16 @354
+    v18 = ToBoolean v17 @333
+    Branch v18 -> taken b4(| 0), notTaken b5(v5) @333
+  b4(v19):
+    v20 = Increment v5 @373
+    v21 = Convert v20 declared={type=number flags=[IsExpected]} @373
+    Jump -> next b5(v21) @373
+  b5(v22):
+    v23 = Increment v6 @291
+    v24 = Convert v23 declared={type=i32 flags=[IsExpected]} @291
+    Jump -> next b1(v22, v24) @291
+  b6():
+    Return v5 @398
+}
+function f2 name="asyncStacks" module=m0 position=406 flags=[HasExplicitName] length=1 thisType={type=anything} parameters=[{type=undefined|null|Array flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Array):
+    v1 = Integer @452
+    v2 = Convert v1 declared={type=number flags=[IsExpected]} @452
+    v3 = Integer @472
+    v4 = Convert v3 declared={type=i32 flags=[IsExpected]} @472
+    Jump -> next b1(v2, v4) @468
+  b1(v5, v6):
+    LoopHint @468
+    v8 = PropGet v0 key="length" @479
+    v9 = Less v6, v8 @475
+    Branch v9 -> taken b2(), notTaken b6() @475
+  b2():
+    v10 = GetModuleVariable variable=g1 @513
+    v11 = CheckInitialized v10 name="asyncStack" @513
+    v12 = TypeTest v11 testedType=undefined @513
+    Branch v12 -> taken b5(v5), notTaken b3(| 0) @513
+  b3(v13):
+    v14 = ElemGet v0, v6 @541
+    v15 = GetModuleVariable variable=g1 @562
+    v16 = CheckInitialized v15 name="asyncStack" @562
+    v17 = InstanceOf v14, v16 @562
+    v18 = ToBoolean v17 @541
+    Branch v18 -> taken b4(| 0), notTaken b5(v5) @541
+  b4(v19):
+    v20 = Increment v5 @586
+    v21 = Convert v20 declared={type=number flags=[IsExpected]} @586
+    Jump -> next b5(v21) @586
+  b5(v22):
+    v23 = Increment v6 @494
+    v24 = Convert v23 declared={type=i32 flags=[IsExpected]} @494
+    Jump -> next b1(v22, v24) @494
+  b6():
+    Return v5 @611
+}
+function f3 name="suspendings" module=m0 position=619 flags=[HasExplicitName] length=1 thisType={type=anything} parameters=[{type=undefined|null|Array flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Array):
+    v1 = Integer @665
+    v2 = Convert v1 declared={type=number flags=[IsExpected]} @665
+    v3 = Integer @685
+    v4 = Convert v3 declared={type=i32 flags=[IsExpected]} @685
+    Jump -> next b1(v2, v4) @681
+  b1(v5, v6):
+    LoopHint @681
+    v8 = PropGet v0 key="length" @692
+    v9 = Less v6, v8 @688
+    Branch v9 -> taken b2(), notTaken b6() @688
+  b2():
+    v10 = GetModuleVariable variable=g2 @726
+    v11 = CheckInitialized v10 name="suspending" @726
+    v12 = TypeTest v11 testedType=undefined @726
+    Branch v12 -> taken b5(v5), notTaken b3(| 0) @726
+  b3(v13):
+    v14 = ElemGet v0, v6 @754
+    v15 = GetModuleVariable variable=g2 @775
+    v16 = CheckInitialized v15 name="suspending" @775
+    v17 = InstanceOf v14, v16 @775
+    v18 = ToBoolean v17 @754
+    Branch v18 -> taken b4(| 0), notTaken b5(v5) @754
+  b4(v19):
+    v20 = Increment v5 @799
+    v21 = Convert v20 declared={type=number flags=[IsExpected]} @799
+    Jump -> next b5(v21) @799
+  b5(v22):
+    v23 = Increment v6 @707
+    v24 = Convert v23 declared={type=i32 flags=[IsExpected]} @707
+    Jump -> next b1(v22, v24) @707
+  b6():
+    Return v5 @824
+}
+function f4 name="suspendErrors" module=m0 position=832 flags=[HasExplicitName] length=1 thisType={type=anything} parameters=[{type=undefined|null|Array flags=[IsExpected]}] results=[{type=anything}] capabilities=[MayChangeSignature, MayBeCloned, MayBeInlined, HasOrdinaryFrame, IsNeverCalledByHost] {
+  b0(v0: undefined|null|Array):
+    v1 = Integer @880
+    v2 = Convert v1 declared={type=number flags=[IsExpected]} @880
+    v3 = Integer @900
+    v4 = Convert v3 declared={type=i32 flags=[IsExpected]} @900
+    Jump -> next b1(v2, v4) @896
+  b1(v5, v6):
+    LoopHint @896
+    v8 = PropGet v0 key="length" @907
+    v9 = Less v6, v8 @903
+    Branch v9 -> taken b2(), notTaken b6() @903
+  b2():
+    v10 = GetModuleVariable variable=g3 @941
+    v11 = CheckInitialized v10 name="suspendError" @941
+    v12 = TypeTest v11 testedType=undefined @941
+    Branch v12 -> taken b5(v5), notTaken b3(| 0) @941
+  b3(v13):
+    v14 = ElemGet v0, v6 @971
+    v15 = GetModuleVariable variable=g3 @992
+    v16 = CheckInitialized v15 name="suspendError" @992
+    v17 = InstanceOf v14, v16 @992
+    v18 = ToBoolean v17 @971
+    Branch v18 -> taken b4(| 0), notTaken b5(v5) @971
+  b4(v19):
+    v20 = Increment v5 @1018
+    v21 = Convert v20 declared={type=number flags=[IsExpected]} @1018
+    Jump -> next b5(v21) @1018
+  b5(v22):
+    v23 = Increment v6 @922
+    v24 = Convert v23 declared={type=i32 flags=[IsExpected]} @922
+    Jump -> next b1(v22, v24) @922
+  b6():
+    Return v5 @1043
+}

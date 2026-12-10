@@ -39,12 +39,14 @@
 #include "JSCInlines.h"
 #include "Options.h"
 #include "TopExceptionScope.h"
+#include "WasmCapabilities.h"
 #include <algorithm>
 #include <bit>
 #include <mutex>
 #include <span>
 #include <utility>
 #include <wtf/DataLog.h>
+#include <wtf/FastBitVector.h>
 #include <wtf/HashMap.h>
 #include <wtf/Lock.h>
 #include <wtf/NeverDestroyed.h>
@@ -294,6 +296,8 @@ std::expected<JSCell*, BuiltinLookupFailure> BuiltinCells::find(BuiltinCellKey k
     BuiltinID id = key.builtin();
     if (id == Builtins::GlobalThis)
         return findInRealm(realm, key);
+    if (liesAtOrBelowWhatRealmLacks(id))
+        return makeUnexpected(BuiltinLookupFailure::HolderIsMissing);
     if (key.kind() == BuiltinCellKey::Kind::Object) {
         if (JSObject* object = findKnownObject(id))
             return static_cast<JSCell*>(object);
@@ -379,6 +383,21 @@ static JSFunction* makeFunctionOfMissingHost(JSGlobalObject* realm, const Builti
     return JSFunction::create(vm, realm, 0, table.identifierOf(vm, table.at(key.builtin()).name).string(), exitForFunctionOfMissingHost, ImplementationVisibility::Public);
 }
 
+// Where a holder is locked, the lock asks for each member of it that may be absent and has rows below it, and that is before code of the program
+// comes by the holder. What the realm lacks then, it lacks for good, and with it all that lies below: an object that the program lays under the name
+// later is its own, and no cell of the table finds it.
+bool BuiltinCells::liesAtOrBelowWhatRealmLacks(BuiltinID id) const
+{
+    if (m_rowsThatRealmLacks.isEmpty())
+        return false;
+    const BuiltinTable& table = BuiltinTable::singleton();
+    for (; id; id = table.at(id).holder) {
+        if (m_rowsThatRealmLacks.get(id.index()))
+            return true;
+    }
+    return false;
+}
+
 JSCell* BuiltinCells::cell(uint32_t number)
 {
     std::span<const uint32_t> keys = m_tables.builtinCells();
@@ -408,7 +427,7 @@ JSCell* BuiltinCells::cell(uint32_t number)
 
     bool isImmutable = isImmutableLocation(table, m_tables, key->builtin());
     if (!found) {
-        if (isImmutable && BuiltinBindings::provides(table.at(key->builtin()).origin) && !table.has(BuiltinMark::MayBeAbsent, key->builtin())) {
+        if (isImmutable && BuiltinBindings::provides(table.at(key->builtin()).origin) && !table.has(BuiltinMark::MayBeAbsent, key->builtin()) && !liesAtOrBelowWhatRealmLacks(key->builtin())) {
             RuntimeCheckFailure failure("built-in lookup failed"_s);
             failure.detail(table.textOf(key->builtin()), " is not in this realm");
             failure.report();
@@ -1323,6 +1342,13 @@ static BuiltinsToLock findBuiltinsToLock(const BuiltinTable& table, const Progra
         if (!result.holdersThatTellOfWrites.quickSet(holder.index()))
             addWithPath(holder);
     }
+    // Where a holder is locked, the lock asks for each member of it that may be absent and has rows below it. It asks in every program:
+    // a program has cells for those rows without a lock of its own on the way to them.
+    for (const BuiltinMarkedEntry& marked : table.marked(BuiltinMark::MayBeAbsent)) {
+        const Builtin& row = table.at(marked.builtin);
+        if (row.memberCount && row.holder)
+            addWithPath(row.holder);
+    }
     if (tables.eagerBuiltinCells().empty())
         return result;
     BitVector namespaces = namespacesOfBuiltinModules(table);
@@ -1338,17 +1364,22 @@ static BuiltinsToLock findBuiltinsToLock(const BuiltinTable& table, const Progra
     return result;
 }
 
-bool reportsCreationOfMember(JSObject* holder, UniquedStringImpl* key)
+static const HashTableValue* findStaticEntryNotYetReified(JSObject* holder, UniquedStringImpl* key)
 {
     if (holder->staticPropertiesReified())
-        return false;
+        return nullptr;
     for (const ClassInfo* info = holder->classInfo(); info; info = info->parentClass) {
         const HashTable* hashTable = info->staticPropHashTable;
-        const HashTableValue* entry = hashTable ? hashTable->entry(PropertyName(key)) : nullptr;
-        if (entry)
-            return entry->attributes() & PropertyAttribute::BuiltinOrFunctionOrLazyProperty && !(entry->attributes() & PropertyAttribute::Accessor);
+        if (const HashTableValue* entry = hashTable ? hashTable->entry(PropertyName(key)) : nullptr)
+            return entry;
     }
-    return false;
+    return nullptr;
+}
+
+bool reportsCreationOfMember(JSObject* holder, UniquedStringImpl* key)
+{
+    const HashTableValue* entry = findStaticEntryNotYetReified(holder, key);
+    return entry && entry->attributes() & PropertyAttribute::BuiltinOrFunctionOrLazyProperty && !(entry->attributes() & PropertyAttribute::Accessor);
 }
 
 static bool isLockedByTable(const BuiltinTable& table, BuiltinID holder)
@@ -1387,6 +1418,8 @@ public:
         if (!m_builtinsToLock.get(id.index()) || !noteLocked(id, object))
             return;
         makeImmutable(table, id, object);
+        if (m_cells && holdsObjectThatMayBeAbsent(id))
+            noteObjectsThatRealmLacks(table, id, object);
 
         const Builtin& holder = table.at(id);
         uint32_t memberIndex = holder.firstMember.index();
@@ -1408,6 +1441,49 @@ public:
     }
 
 private:
+    // Of the rows that may be absent, those with rows below them are few, and so are their holders.
+    static bool holdsObjectThatMayBeAbsent(BuiltinID holder)
+    {
+        static NeverDestroyed<FastBitVector> holders = [] {
+            const BuiltinTable& table = BuiltinTable::singleton();
+            FastBitVector holders(table.builtinCount());
+            for (const BuiltinMarkedEntry& marked : table.marked(BuiltinMark::MayBeAbsent)) {
+                const Builtin& row = table.at(marked.builtin);
+                if (row.memberCount && row.holder)
+                    holders[table.canonicalID(row.holder).index()] = true;
+            }
+            return holders;
+        }();
+        return holders->at(holder.index());
+    }
+
+    void noteObjectsThatRealmLacks(const BuiltinTable& table, BuiltinID holder, JSObject* object)
+    {
+        for (const BuiltinMarkedEntry& marked : table.marked(BuiltinMark::MayBeAbsent)) {
+            BuiltinID member = marked.builtin;
+            const Builtin& row = table.at(member);
+            if (row.memberCount && table.canonicalID(row.holder) == holder && !hasLocked(member) && realmLacksForGood(table, object, member))
+                m_cells->noteThatRealmLacks(member);
+        }
+    }
+
+    // The holder has the member, or something that makes it later, or neither. The lock asks this of every member that may be absent and has rows
+    // below it, also of one that the program has no use for, so nothing is made here to find out.
+    bool realmLacksForGood(const BuiltinTable& table, JSObject* holder, BuiltinID member)
+    {
+        // The static table of the global object names a maker of WebAssembly in every realm, and that maker makes nothing where the engine runs no WebAssembly.
+        if (member == Builtins::WebAssembly && !Wasm::isSupported())
+            return true;
+        // A class that is locked where it is made may still come: a realm without the global SharedArrayBuffer makes the class for the buffer of a shared memory.
+        if (isLockedByTable(table, member))
+            return false;
+        Identifier key = table.identifierOf(m_vm, table.at(member).name);
+        PropertyOffset offset = holder->getDirectOffset(m_vm, key);
+        if (isValidOffset(offset))
+            return !holder->getDirect(offset).isCell();
+        return !findStaticEntryNotYetReified(holder, key.impl());
+    }
+
     JSObject* findOrCreateMember(const BuiltinTable& table, JSObject* holder, BuiltinName name, BuiltinID member, bool& isLockedWhereItIsMade)
     {
         if (name == BuiltinNames::prototype)

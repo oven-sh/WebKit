@@ -26,7 +26,6 @@ struct ModuleHost;
 
 namespace JSC::AOT::Shell {
 
-void enableBuiltinTableGlobals();
 void mapImageFromOptions();
 void addShellFunctions(VM&, JSGlobalObject*);
 std::span<const ASCIILiteral> shellFunctionNames();
