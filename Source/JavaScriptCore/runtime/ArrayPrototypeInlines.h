@@ -36,6 +36,7 @@
 #include "JSStringJoiner.h"
 #include "JSStringInlines.h"
 #include "ObjectPrototype.h"
+#include "ThreadRestriction.h"
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
@@ -94,7 +95,7 @@ ALWAYS_INLINE bool arrayMissingIsConcatSpreadable(VM& vm, JSObject* thisObject)
     if (!thisObject->hasCustomProperties())
         return true;
 
-    return !thisObject->hasDirectProperty(globalObject, vm.propertyNames->isConcatSpreadableSymbol);
+    return !thisObject->hasDirectProperty(globalObject, vm.propertyNames->isConcatSpreadableSymbol) && !isRestrictedToThread(thisObject);
 }
 
 ALWAYS_INLINE std::pair<SpeciesConstructResult, JSObject*> speciesConstructArray(JSGlobalObject* globalObject, JSObject* thisObject, uint64_t length)
