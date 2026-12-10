@@ -938,25 +938,6 @@ static void storeAtPlaceInGlobalObjectAndReturn(StubAssembler& jit, const KeyedP
 
 enum class StructureIDOfBase : bool { IsNotLoaded, IsLoaded };
 
-
-static void putNameInPlaceOfRope(StubAssembler& jit, GPRReg rope, GPRReg uid, [[maybe_unused]] GPRReg first, [[maybe_unused]] GPRReg second)
-{
-    const Address countOfReferences(uid, StringImpl::refCountMemoryOffset());
-    Jump isStatic = jit.branchTest32(CCallHelpers::NonZero, countOfReferences, TrustedImm32(StringImpl::refCountOfStaticString()));
-#if CPU(ARM64)
-    Label again = jit.label();
-    jit.loadLink32(countOfReferences, first);
-    jit.add32(TrustedImm32(StringImpl::refCountOfOneReference()), first);
-    jit.storeCond32(first, countOfReferences, second);
-    jit.branchTest32(CCallHelpers::NonZero, second).linkTo(again, &jit);
-#else
-    jit.atomicAdd32(TrustedImm32(StringImpl::refCountOfOneReference()), countOfReferences);
-#endif
-    isStatic.link(&jit);
-    jit.storeFence();
-    jit.storePtr(uid, Address(rope, JSString::offsetOfValue()));
-}
-
 static void loadWordsOfRope(StubAssembler& jit, const KeyedProbeRegisters& registers, JumpList& hasNoName)
 {
     const GPRReg rope = registers.key;
@@ -976,10 +957,10 @@ static void loadWordsOfRope(StubAssembler& jit, const KeyedProbeRegisters& regis
 
     jit.subPtr(TrustedImm32(sizeOfText), stackPointer);
     jit.move(stackPointer, target);
-    JumpList pieceIsRope;
+    JumpList isNotCopied;
     auto copyPiece = [&] {
         jit.loadPtr(Address(source, JSString::offsetOfValue()), source);
-        pieceIsRope.append(jit.branchIfRopeStringImpl(source));
+        isNotCopied.append(jit.branchIfRopeStringImpl(source));
         jit.load32(Address(source, StringImpl::lengthMemoryOffset()), length);
         jit.loadPtr(Address(source, StringImpl::dataOffset()), source);
         JumpList isCopied;
@@ -1041,7 +1022,7 @@ static void loadWordsOfRope(StubAssembler& jit, const KeyedProbeRegisters& regis
     jit.load16Unaligned(Address(target, -2), last);
     Jump hasWordsOfTwo = jit.jump();
 
-    pieceIsRope.link(&jit);
+    isNotCopied.link(&jit);
     jit.addPtr(TrustedImm32(sizeOfText), stackPointer);
     hasNoName.append(jit.jump());
 
@@ -1089,7 +1070,6 @@ static void loadNameOfKeyCell(StubAssembler& jit, const KeyedProbeRegisters& reg
     Jump isSubstring = jit.branchTestPtr(CCallHelpers::NonZero, uid, TrustedImm32(JSRopeString::isSubstringInPointer));
     loadWordsOfRope(jit, registers, hasNoName);
     findNameOfWords(jit, characters, length, registers.header, registers.payload, uid, hasNoName);
-    putNameInPlaceOfRope(jit, key, uid, registers.header, registers.payload);
     Jump hasNameOfRope = jit.jump();
 
     isSubstring.link(&jit);
