@@ -686,9 +686,36 @@ bool ModuleClaim::waitFor(VM& vm, const void* key)
     return claims.waitFor(vm, key, locker, isCyclic);
 }
 
+#if ENABLE(AOT)
+static CyclicModuleRecord* findResumedCompiledModule(VM& vm)
+{
+    CyclicModuleRecord* module = nullptr;
+    for (EntryFrame* frame = vm.topEntryFrame; frame && !module; frame = vmEntryRecord(frame)->prevTopEntryFrame()) {
+        JSCell* body = vmEntryRecord(frame)->m_context;
+        JSPromise* promise = body && AOT::isSuspendedModuleBody(vm, body) ? AOT::asyncFunctionPromise(body) : nullptr;
+        if (!promise)
+            continue;
+        promise->forEachPendingReaction([&](InternalMicrotask task, JSValue, JSValue context) {
+            if (task == InternalMicrotask::AsyncModuleExecutionDone)
+                module = uncheckedDowncast<CyclicModuleRecord>(context);
+            return !module;
+        });
+    }
+    return module;
+}
+#endif
+
 auto ModuleClaim::claimForNewThread(VM& vm) -> RefPtr<Record>
 {
     using namespace ModuleThreadsInternal;
+#if ENABLE(AOT)
+    // A compiled body goes on after an await without making a claim.
+    ModuleClaim claimOfCompiledBody;
+    if (CyclicModuleRecord* module = findResumedCompiledModule(vm)) {
+        ModuleLocker moduleLocker;
+        claimOfCompiledBody.take(vm, module);
+    }
+#endif
     auto& claims = Claims::singleton();
     RefPtr<Record> innermost;
     Vector<Record*, 1> asyncClaims;
