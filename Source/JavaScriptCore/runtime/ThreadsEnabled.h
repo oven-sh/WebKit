@@ -42,6 +42,12 @@ ALWAYS_INLINE bool usesJITForJavaScript()
     return Options::useJIT() && !threadsEnabled();
 }
 
+// Whether bytecode is made and linked for the handlers of LowLevelInterpreterAOT.asm, from which no JIT takes over.
+ALWAYS_INLINE bool bytecodeStaysInInterpreter()
+{
+    return Options::runsCompiledImage() || threadsEnabled();
+}
+
 JS_EXPORT_PRIVATE JSC_THREADS_CALL PURE_FUNCTION VM& vmOfCurrentThreadSlow(VM&);
 
 // The VM of the same VMGroup that the calling thread runs, or else the given one.

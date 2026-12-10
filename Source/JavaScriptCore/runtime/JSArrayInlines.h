@@ -233,7 +233,7 @@ ALWAYS_INLINE uint64_t toLength(JSGlobalObject* globalObject, JSObject* object)
 
 ALWAYS_INLINE void JSArray::pushInline(JSGlobalObject* globalObject, JSValue value)
 {
-    CellLocker threadLocker { this };
+    CellLockValidation::willWrite(this);
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 

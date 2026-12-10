@@ -261,6 +261,7 @@ void StructureRareData::cacheSpecialPropertySlow(JSGlobalObject* globalObject, V
         } else
             cache.m_missWatchpoints.add(condition, this)->install(vm);
     }
+    publicationFence();
     cache.m_value.set(vm, this, value);
 }
 

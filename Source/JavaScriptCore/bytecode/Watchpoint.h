@@ -470,6 +470,9 @@ public:
         return inflateSlow();
     }
 
+    // For a set that is always inflated before the test that precedes add(). Fails if it has been.
+    bool tryInvalidateWithoutLock();
+
     // Safe to call from another thread. Once inflated, the WatchpointSet never changes.
     WatchpointSet* inflatedSetConcurrently() const
     {

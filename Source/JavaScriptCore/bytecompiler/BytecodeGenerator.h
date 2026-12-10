@@ -679,7 +679,7 @@ namespace JSC {
                 return false;
 #if ENABLE(AOT)
             // Reading a constant checks that it is initialized, and nothing stores to its register afterwards.
-            if (Options::runsCompiledImage() && leftHandSide->isResolveNode()) {
+            if (bytecodeStaysInInterpreter() && leftHandSide->isResolveNode()) {
                 Variable constant = variable(static_cast<ResolveNode*>(leftHandSide)->ident());
                 if (constant.local() && constant.isConst())
                     return false;

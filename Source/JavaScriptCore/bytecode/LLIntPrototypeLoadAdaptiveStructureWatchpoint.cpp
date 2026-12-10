@@ -135,11 +135,6 @@ void LLIntPrototypeLoadAdaptiveStructureWatchpoint::fireInternal(VM& vm, const F
 
 void LLIntPrototypeLoadAdaptiveStructureWatchpoint::clearLLIntGetByIdCache(GetByIdModeMetadata& metadata)
 {
-    if (threadsEnabled()) [[unlikely]] {
-        // The thread that runs the code may be between two loads from the cache. Every mode has the structure ID here.
-        metadata.defaultMode.structureID = StructureID();
-        return;
-    }
     metadata.clearToDefaultModeWithoutCache();
 }
 

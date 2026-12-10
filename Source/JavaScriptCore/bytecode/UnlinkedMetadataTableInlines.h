@@ -27,6 +27,7 @@
 
 #include "MetadataTable.h"
 #include "Options.h"
+#include "ThreadsEnabled.h"
 #include "UnlinkedMetadataTable.h"
 #include <algorithm>
 #include <array>
@@ -41,7 +42,7 @@ namespace JSC {
 // The handlers of LowLevelInterpreterAOT.asm read the 32-bit offset without a look at the 16-bit one, and do not round what they compute from it.
 ALWAYS_INLINE bool metadataTablesAlwaysHave32BitOffsets()
 {
-    return Options::runsCompiledImage();
+    return bytecodeStaysInInterpreter();
 }
 
 // Every Metadata is aligned here, so all that follow are: they lie in the order of their alignments.
@@ -150,7 +151,7 @@ ALWAYS_INLINE unsigned UnlinkedMetadataTable::addValueProfiles(unsigned count)
     m_hasMetadata = true;
     // Nothing reads value profiles when compiled code runs without a JIT, so all operations share one. An operation that
     // names a run of them (op_restore_generator_locals) stores to every profile of its run, so the table has that many.
-    if (Options::runsCompiledImage()) {
+    if (bytecodeStaysInInterpreter()) {
         m_numValueProfiles = std::max(m_numValueProfiles, count);
         return 1;
     }

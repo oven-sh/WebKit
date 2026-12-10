@@ -821,7 +821,7 @@ ALWAYS_INLINE UGPRPair iteratorOpenTryFastImpl(VM& vm, JSGlobalObject* globalObj
     case IterationMode::FastArrayEntries: {
         auto* arrayIterator = uncheckedDowncast<JSArrayIterator>(iterable.asCell());
         auto* array = downcast<JSArray>(arrayIterator->iteratedObject());
-        ASSERT_UNUSED(array, isJSArray(array));
+        ASSERT_UNUSED(array, wasJSArray(array));
         metadata.m_iterationMetadata.seenModes = metadata.m_iterationMetadata.seenModes | iterationMode;
         JSSentinel* sentinel = nullptr;
         switch (iterationMode) {
@@ -1024,7 +1024,7 @@ ALWAYS_INLINE UGPRPair iteratorNextTryFastImpl(VM& vm, JSGlobalObject* globalObj
     JSObject* iterator = uncheckedDowncast<JSObject>(GET(bytecode.m_iterator).jsValue());;
     if (auto arrayIterator = dynamicDowncast<JSArrayIterator>(iterator)) {
         auto* array = downcast<JSArray>(arrayIterator->iteratedObject());
-        ASSERT(isJSArray(array));
+        ASSERT(wasJSArray(array));
         metadata.m_iterableProfile.observeStructureID(array->structureID());
 
         IterationKind kind = arrayIterator->kind();
@@ -1157,7 +1157,7 @@ ALWAYS_INLINE UGPRPair iteratorNextFastArrayImpl(VM& vm, JSGlobalObject* globalO
     ASSERT(GET(bytecode.m_iterator).jsValue() == vm.fastArraySentinel());
 
     JSValue iterable = GET(bytecode.m_iterable).jsValue();
-    RELEASE_ASSERT(isJSArray(iterable));
+    RELEASE_ASSERT(wasJSArray(iterable));
     auto* array = asArray(iterable);
     metadata.m_iterableProfile.observeStructureID(array->structureID());
     metadata.m_iterationMetadata.seenModes = metadata.m_iterationMetadata.seenModes | IterationMode::FastArray;
@@ -1243,7 +1243,7 @@ JSC_DEFINE_COMMON_SLOW_PATH(slow_path_iterator_close_check)
     }
 
     ASSERT(GET(bytecode.m_iterator).jsValue() == vm.fastArraySentinel());
-    RELEASE_ASSERT(isJSArray(iterable));
+    RELEASE_ASSERT(wasJSArray(iterable));
     auto* iterator = JSArrayIterator::create(vm, globalObject->arrayIteratorStructure(), asArray(iterable), IterationKind::Values);
     iterator->setIndex(GET(bytecode.m_next).jsValue().asAnyInt());
     GET(bytecode.m_iterator) = iterator;
