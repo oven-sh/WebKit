@@ -240,7 +240,7 @@ void BuiltinCallEmitter::generateCallBuiltin(const ValueContext& value)
         defineAs(value, result, typeOf(value.id()));
     };
     auto callFunction = [&] {
-        std::optional<uint32_t> number = value->builtinCallForm() == BuiltinCallForm::Whole ? BuiltinBindings::directFunctionNumberOf(id, arguments.size()) : std::nullopt;
+        std::optional<uint32_t> number = value->builtinCallForm() == BuiltinCallForm::Whole ? BuiltinBindings::directFunctionNumberOf(id, arguments.size(), m_program.usesThreads) : std::nullopt;
         if (number && BuiltinBindings::directFunctionAt(*number).returnsNumber) {
             DirectOperands operands = directOperandsOf(value, BuiltinBindings::directFunctionAt(*number));
             defineAs(value, Number(emitter<RuntimeCallEmitter>().callDirectFunctionReturningNumber(value, *number, operands.words.span(), operands.keptAlive.span())), typeOf(value.id()));
