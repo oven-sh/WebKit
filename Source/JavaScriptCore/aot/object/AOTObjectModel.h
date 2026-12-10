@@ -264,11 +264,18 @@ struct ObjectModel {
     explicit ObjectModel(State&);
     ~ObjectModel();
 
-    RuntimeLayoutTable layouts;
-    StructureTable structures;
-    KeyOrderTable keyOrders;
-    ClosureTable closures;
-    ClassTable classes;
+    // A view has the home's, and none in its storage.
+    struct SharedTables;
+
+    const std::unique_ptr<RuntimeLayoutTable> storageOfLayouts;
+    const std::unique_ptr<StructureTable> storageOfStructures;
+    const std::unique_ptr<SharedTables> storageOfSharedTables;
+
+    RuntimeLayoutTable& layouts;
+    StructureTable& structures;
+    KeyOrderTable& keyOrders;
+    ClosureTable& closures;
+    ClassTable& classes;
     std::unique_ptr<ObjectModelCaches> caches;
 };
 
