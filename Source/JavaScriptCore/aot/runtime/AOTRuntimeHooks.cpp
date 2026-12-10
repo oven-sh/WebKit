@@ -152,7 +152,7 @@ bool acceptsHasInstanceOfHost(InternalFunction* constructor, PropertyName name, 
 {
     JSGlobalObject* realm = constructor->globalObject();
     Instance* instance = realm->aotInstance();
-    if (name != realm->vm().propertyNames->hasInstanceSymbol || !method || !instance || !instance->state || !instance->state->acceptsForeignBinaryData)
+    if (name != realm->vm().propertyNames->hasInstanceSymbol || !method || !instance || !instance->state || !instance->state->home.acceptsForeignBinaryData)
         return false;
     auto* function = dynamicDowncast<JSFunction>(method);
     return function && function->isBuiltinFunction() && isBinaryDataClass(realm, constructor);
@@ -283,8 +283,12 @@ void willRecompileRegExp(VM& vm)
         failure.report();
         CRASH();
     }
-    for (Instance* instance : vm.aotState().instances)
-        instance->regExpsAreRecompiled = true;
+    EngineLocker engineLocker { EngineLock::Code };
+    for (Instance* instance : vm.aotState().instances) {
+        forEachThreadState(*instance->state, [](State& state) {
+            state.instance.regExpsAreRecompiled = true;
+        });
+    }
 }
 
 void didMoveStorageOf(VM& vm, JSCell* view)

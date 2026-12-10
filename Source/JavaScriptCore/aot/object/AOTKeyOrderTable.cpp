@@ -263,7 +263,7 @@ static bool isWrittenAsItIsInJSON(std::span<const Latin1Character> name)
     });
 }
 
-struct KeyOrderTable::StorageOfOrders : public RefCounted<KeyOrderTable::StorageOfOrders> {
+struct KeyOrderTable::StorageOfOrders : public ThreadSafeRefCounted<KeyOrderTable::StorageOfOrders> {
     WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(StorageOfOrders);
     WTF_MAKE_NONCOPYABLE(StorageOfOrders);
 
@@ -274,7 +274,8 @@ struct KeyOrderTable::StorageOfOrders : public RefCounted<KeyOrderTable::Storage
 
     StorageOfOrders(PagesOfVM& pagesOfVM, const ProgramTables& tables)
         : tables(tables)
-        , pages(pagesOfVM)
+        , pagesOfAllThreads(threadsEnabled() ? makeUnique<PagesOfVM>(64 * KB) : nullptr)
+        , pages(pagesOfAllThreads ? *pagesOfAllThreads : pagesOfVM)
         , layouts(pages)
         , continuations(pages)
     {
@@ -385,7 +386,18 @@ struct KeyOrderTable::StorageOfOrders : public RefCounted<KeyOrderTable::Storage
             order->largestEntry = std::max(order->largestEntry, entry);
     }
 
+    OrdersOfLayout& ordersToRead(const LayoutData& layout)
+    {
+        if (OrdersOfLayout* known = threadsEnabled() ? layouts.find(layout.shape) : nullptr)
+            return *known;
+        SharedStateLocker locker { lock };
+        return ordersOf(layout);
+    }
+
+    // Each thread has a KeyOrderTable, and they all have this storage. Entries are never changed or freed, so spans of them outlive the lock.
+    SharedStateLock lock;
     const ProgramTables& tables;
+    const std::unique_ptr<PagesOfVM> pagesOfAllThreads;
     ZeroedPages pages;
     KeyOrderArena orderArena;
     KeyOrderArena listArena;
@@ -463,6 +475,8 @@ struct KeyOrderTable::Storage {
 
 Ref<KeyOrderTable::StorageOfOrders> KeyOrderTable::storageOfOrdersFor(State& state)
 {
+    if (state.isView())
+        return state.home.objects->keyOrders.m_orders;
     VMState& stateOfVM = state.instance.vm->aotState();
     for (Instance* other : stateOfVM.instances) {
         if (other != &state.instance && other->state && other->state->objects && &other->state->tables == &state.tables)
@@ -509,7 +523,8 @@ std::span<const uint16_t> KeyOrderTable::entriesInOrder(const LayoutData& layout
     ASSERT(order != orderStoredOutOfLine);
     if (order < layout.numberOfOrders)
         return m_tables.keyOrder(layout, order).entries();
-    return m_orders->entriesOf(layout, m_orders->ordersOf(layout), order);
+    SharedStateReadLocker locker { m_orders->lock };
+    return m_orders->entriesOf(layout, m_orders->ordersToRead(layout), order);
 }
 
 std::span<const uint16_t> KeyOrderTable::entriesListedBy(const LayoutData& layout, uint32_t orderWord)
@@ -603,7 +618,8 @@ bool KeyOrderTable::positionsExtraKeys(const LayoutData& layout, uint32_t orderW
     uint32_t order = orderOf(orderWord);
     if (order < layout.numberOfOrders)
         return !numberOfExtraKeys;
-    const AddedOrder& added = *m_orders->addedOrder(layout, m_orders->ordersOf(layout), order);
+    SharedStateReadLocker locker { m_orders->lock };
+    const AddedOrder& added = *m_orders->addedOrder(layout, m_orders->ordersToRead(layout), order);
     RELEASE_ASSERT(countOf(orderWord) <= added.length);
     ExtraKeyCounter positioned(layout.numberOfFields);
     if (countOf(orderWord) == added.length && added.largestEntry < maxKeyOrderEntry) {
@@ -616,6 +632,7 @@ bool KeyOrderTable::positionsExtraKeys(const LayoutData& layout, uint32_t orderW
 
 std::optional<uint32_t> KeyOrderTable::orderStartingWith(const LayoutData& layout, std::span<const uint16_t> entries)
 {
+    SharedStateLocker locker { m_orders->lock };
     if (entries.size() > maxFieldsInOrder)
         return std::nullopt;
     StorageOfOrders& storage = m_orders;
@@ -699,6 +716,7 @@ std::optional<uint32_t> KeyOrderTable::stepInsideOrderOfImage(const LayoutData& 
 
 std::optional<uint32_t> KeyOrderTable::orderAfterCreating(const LayoutData& layout, uint32_t orderWord, uint16_t entry, Step step)
 {
+    SharedStateLocker locker { m_orders->lock };
     ASSERT(!isOrderStoredOutOfLine(orderWord));
     RELEASE_ASSERT(entry <= maxKeyOrderEntry);
     uint32_t order = orderOf(orderWord);
@@ -733,6 +751,7 @@ std::optional<uint32_t> KeyOrderTable::orderAfterCreating(const LayoutData& layo
 
 void KeyOrderTable::didFindHeldOrder(const LayoutData& layout)
 {
+    SharedStateLocker locker { m_orders->lock };
     constexpr uint16_t numberRemembered = 1 << 12;
     OrdersOfLayout& orders = m_orders->ordersOf(layout);
     if (++orders.heldOrdersFound < numberRemembered)
@@ -743,6 +762,7 @@ void KeyOrderTable::didFindHeldOrder(const LayoutData& layout)
 
 void KeyOrderTable::didMakeHeldOrderAfterFindingOne(const LayoutData& layout)
 {
+    SharedStateLocker locker { m_orders->lock };
     OrdersOfLayout& orders = m_orders->ordersOf(layout);
     if (orders.heldOrdersMadeAfterFindingOne < orders.heldOrdersFound)
         ++orders.heldOrdersMadeAfterFindingOne;
@@ -750,6 +770,7 @@ void KeyOrderTable::didMakeHeldOrderAfterFindingOne(const LayoutData& layout)
 
 bool KeyOrderTable::shouldSearchForHeldOrder(const LayoutData& layout)
 {
+    SharedStateLocker locker { m_orders->lock };
     constexpr uint32_t numberFoundBeforeJudging = 64;
     constexpr uint32_t ordersMadeBetweenSearches = 16;
     OrdersOfLayout& orders = m_orders->ordersOf(layout);
@@ -764,6 +785,7 @@ std::optional<uint32_t> KeyOrderTable::tryAppendToAddedOrder(const LayoutData& l
     uint32_t order = orderOf(orderAndCount);
     if (order < layout.numberOfOrders)
         return std::nullopt;
+    SharedStateLocker locker { m_orders->lock };
     StorageOfOrders& storage = m_orders;
     AddedOrder*& added = storage.addedOrder(layout, storage.ordersOf(layout), order);
     uint32_t count = countOf(orderAndCount);
@@ -806,6 +828,9 @@ static bool reportsEveryChangeOfKeys(JSObject* prototype)
 
 void KeyOrderTable::publishEnumerator(const Object& object, JSPropertyNameEnumerator* enumerator)
 {
+    // willAddElementsToPrototype() does not reach the other threads.
+    if (threadsEnabled() && object.getPrototypeDirect() != JSValue(m_state.instance.globalObject->objectPrototype()))
+        return;
     bool listsNothing = enumerator == m_state.instance.vm->emptyPropertyNameEnumerator();
     if (!listsNothing && enumerator->cachedStructureIDForNames() != object.structureID())
         return;

@@ -10,6 +10,7 @@
 #include "Collector.h"
 #include "DeferTermination.h"
 #include "JSCInlines.h"
+#include "LLIntThreads.h"
 #include "MachineStackMarker.h"
 #include "ThreadScheduler.h"
 #include <wtf/NumberOfCores.h>
@@ -63,34 +64,6 @@ extern "C" CodeBlock* SYSV_ABI llint_code_block_of_current_thread(CallFrame* cal
     if (CodeBlock* copy = codeBlock->copyForThread(vm.groupMember()->index())) [[likely]]
         return copy;
     return codeBlock->createCopyForThread(vm, uncheckedDowncast<JSCallee>(callFrame->jsCallee())->scope());
-}
-
-// Threads that fill different parts of one array do not take turns.
-extern "C" uintptr_t SYSV_ABI llint_try_overwrite_element(JSCell*, uintptr_t, EncodedJSValue) REFERENCED_FROM_ASM WTF_INTERNAL;
-extern "C" uintptr_t SYSV_ABI llint_try_overwrite_element(JSCell* cell, uintptr_t index, EncodedJSValue encodedValue)
-{
-    JSValue value = JSValue::decode(encodedValue);
-    SharedCellLocker locker { cell };
-    switch (cell->indexingMode() & (IndexingShapeMask | CopyOnWrite)) {
-    case Int32Shape:
-        if (!value.isInt32())
-            return false;
-        break;
-    case DoubleShape:
-        if (!value.isNumber() || std::isnan(value.asNumber()))
-            return false;
-        encodedValue = std::bit_cast<EncodedJSValue>(value.asNumber());
-        break;
-    case ContiguousShape:
-        break;
-    default:
-        return false;
-    }
-    Butterfly* butterfly = asObject(cell)->butterfly();
-    if (index >= butterfly->publicLength())
-        return false;
-    WTF::atomicStore<MemoryOrder::Release>(butterfly->indexingPayload<EncodedJSValue>() + index, encodedValue);
-    return true;
 }
 
 VMGroupMember::VMGroupMember(VM& vm, Ref<VMGroup>&& group)

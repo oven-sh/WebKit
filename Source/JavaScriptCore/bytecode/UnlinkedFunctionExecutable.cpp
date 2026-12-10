@@ -257,6 +257,7 @@ UnlinkedFunctionCodeBlock* UnlinkedFunctionExecutable::unlinkedCodeBlockFor(
     VM& vm, const SourceCode& source, CodeSpecializationKind specializationKind, 
     OptionSet<CodeGenerationMode> codeGenerationMode, ParserError& error, SourceParseMode parseMode, OptimizeBytecode optimize)
 {
+    EngineLocker codeLocker { EngineLock::Code };
     if (m_isCached) {
 #if USE(BUN_JSC_ADDITIONS)
         // Code of a payload that outlives the program, about to be run: what a payload order file is about. (Not what
@@ -310,6 +311,7 @@ UnlinkedFunctionCodeBlock* UnlinkedFunctionExecutable::unlinkedCodeBlockFor(
 #if USE(BUN_JSC_ADDITIONS)
 std::pair<UnlinkedFunctionCodeBlock*, UnlinkedFunctionCodeBlock*> UnlinkedFunctionExecutable::codeBlocksDecodingCached(VM& vm)
 {
+    EngineLocker codeLocker { EngineLock::Code };
     if (m_isCached)
         decodeCachedCodeBlocks(vm);
     return { m_unlinkedCodeBlockForCall.get(), m_unlinkedCodeBlockForConstruct.get() };

@@ -69,6 +69,7 @@ ModuleProgramExecutable::ModuleProgramExecutable(JSGlobalObject* globalObject, c
 NEVER_INLINE UnlinkedModuleProgramCodeBlock* ModuleProgramExecutable::getUnlinkedCodeBlock(JSGlobalObject* globalObject)
 {
     JSC_REMOVABLE_DEFINITION(Interpreter, &ModuleProgramExecutable::getUnlinkedCodeBlock);
+    EngineLocker codeLocker { EngineLock::Code };
     VM& vm = globalObject->vm();
     auto throwScope = DECLARE_THROW_SCOPE(vm);
 
@@ -159,6 +160,7 @@ bool ModuleProgramExecutable::ImportedBinding::operator==(const ImportedBinding&
 
 FunctionExecutable* ModuleProgramExecutable::functionDeclaration(VM& vm, unsigned index)
 {
+    EngineLocker codeLocker { EngineLock::Code };
     if (FunctionExecutable* executable = m_functionDeclarations[index].get())
         return executable;
     return linkFunctionDeclaration(vm, index, unlinkedCodeBlock()->functionDecl(index));
@@ -189,6 +191,7 @@ ModuleProgramExecutable* ModuleProgramExecutable::tryCreate(JSGlobalObject* glob
 
 FunctionExecutable* ModuleProgramExecutable::functionExpression(VM& vm, unsigned index, unsigned numberOfFunctionExpressions, UnlinkedFunctionExecutable* unlinkedExecutable)
 {
+    EngineLocker codeLocker { EngineLock::Code };
     if (m_functionExpressions.size() != numberOfFunctionExpressions) {
         RELEASE_ASSERT(m_functionExpressions.isEmpty());
         FixedVector<WriteBarrier<FunctionExecutable>> functionExpressions(numberOfFunctionExpressions);

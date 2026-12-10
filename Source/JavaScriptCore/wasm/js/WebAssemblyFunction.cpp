@@ -51,6 +51,7 @@
 #include "WasmMemoryInformation.h"
 #include "WasmModuleInformation.h"
 #include "WasmOperations.h"
+#include "WasmThreads.h"
 #include "WasmTypeDefinitionInlines.h"
 
 namespace JSC {
@@ -63,6 +64,12 @@ JSC_DEFINE_HOST_FUNCTION(callWebAssemblyFunction, (JSGlobalObject* globalObject,
 {
     VM& vm = globalObject->vm();
     WebAssemblyFunction* wasmFunction = uncheckedDowncast<WebAssemblyFunction>(callFrame->jsCallee());
+
+    if (Wasm::belongsToAnotherThread(vm, wasmFunction->instance())) [[unlikely]] {
+        auto scope = DECLARE_THROW_SCOPE(vm);
+        Wasm::throwBelongsToAnotherThread(globalObject, scope);
+        return { };
+    }
 
     if (wasmFunction->instance()->taintedness().isTainted())
         vm.setMightBeExecutingTaintedCode();
@@ -81,7 +88,8 @@ JSC_DEFINE_HOST_FUNCTION(callWebAssemblyFunction, (JSGlobalObject* globalObject,
 
 WebAssemblyFunction* WebAssemblyFunction::create(VM& vm, JSGlobalObject* globalObject, Structure* structure, unsigned length, const String& name, JSWebAssemblyInstance* instance, Wasm::IPIntCallee& wasmCallee, CodePtr<WasmEntryPtrTag> entrypoint, Ref<const Wasm::RTT>&& rtt)
 {
-    NativeExecutable* base = vm.getHostFunction(callWebAssemblyFunction, ImplementationVisibility::Public, WasmFunctionIntrinsic, callHostFunctionAsConstructor, nullptr, 0, String());
+    // The entry for the intrinsic does not check the thread.
+    NativeExecutable* base = vm.getHostFunction(callWebAssemblyFunction, ImplementationVisibility::Public, threadsEnabled() ? NoIntrinsic : WasmFunctionIntrinsic, callHostFunctionAsConstructor, nullptr, 0, String());
     // Since ClosureCall uses this executable as an identity for Wasm CallIC thunk, we need to make it diversified.
     NativeExecutable* executable = NativeExecutable::create(vm, base->generatedJITCodeForCall(), callWebAssemblyFunction, base->generatedJITCodeForConstruct(), callHostFunctionAsConstructor, ImplementationVisibility::Public, length, name);
     if (auto* calleeGroup = instance->calleeGroup(); calleeGroup && !instance->taintedness().isTainted()) {

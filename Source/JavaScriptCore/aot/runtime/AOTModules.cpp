@@ -6148,7 +6148,7 @@ void Modules::startImportWhoseTextHasCome(JSPromise* importPromise, ModuleID mod
     bool wasHandled = importPromise->isHandled();
     JSPromise* loaded = startImport(module, referrerAsyncOrder, ImportCaller::Host, ImportSourceState::Arrived, loaderPromise);
     if (!wasHandled && loaderPromise == importPromise)
-        importPromise->setFlags(importPromise->flags() & ~JSPromise::isHandledFlag);
+        importPromise->markAsUnhandled();
     bool walkFiledLinks = !wasHeldBeforeWalk && holdsLinksOfLoadThatMayFail(module);
     if (scope.exception()) [[unlikely]] {
         importPromise->rejectWithCaughtException(vm, scope);
@@ -6172,7 +6172,7 @@ void Modules::hearWhetherImportThatLinkedAnewFails(ModuleID root, JSPromise* pro
     bool wasHandled = promise->isHandled();
     promise->performPromiseThenWithContext(vm, realm, didFulfill, didReject, jsUndefined(), jsNumber(root.index()));
     if (!wasHandled)
-        promise->setFlags(promise->flags() & ~JSPromise::isHandledFlag);
+        promise->markAsUnhandled();
 }
 
 void Modules::hearWhetherImportUnderMockFails(ModuleID root, JSPromise* promise)
@@ -6188,7 +6188,7 @@ void Modules::hearWhetherImportUnderMockFails(ModuleID root, JSPromise* promise)
     bool wasHandled = promise->isHandled();
     promise->performPromiseThenWithContext(vm, realm, didFulfill, didReject, jsUndefined(), jsNumber(root.index()));
     if (!wasHandled)
-        promise->setFlags(promise->flags() & ~JSPromise::isHandledFlag);
+        promise->markAsUnhandled();
 }
 
 void Modules::holdMockThatStandsUntilImportSettles(ModuleID root, JSPromise* promise)
@@ -6206,7 +6206,7 @@ void Modules::holdMockThatStandsUntilImportSettles(ModuleID root, JSPromise* pro
     bool wasHandled = promise->isHandled();
     promise->performPromiseThenWithContext(vm, realm, didSettle, didSettle, jsUndefined(), jsNumber(root.index()));
     if (!wasHandled)
-        promise->setFlags(promise->flags() & ~JSPromise::isHandledFlag);
+        promise->markAsUnhandled();
 }
 
 JSPromise* Modules::ensureActualKeyLoad(ModuleID file)
@@ -6363,7 +6363,7 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
             bool wasHandled = promise->isHandled();
             promise->performPromiseThenWithContext(vm, realm, didSettle, didSettle, jsUndefined(), jsNumber(module.index()));
             if (!wasHandled)
-                promise->setFlags(promise->flags() & ~JSPromise::isHandledFlag);
+                promise->markAsUnhandled();
         }
         return promise;
     }

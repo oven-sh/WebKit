@@ -30,6 +30,7 @@
 #include "JSArrayBuffer.h"
 #include "JSArrayBufferPrototypeInlines.h"
 #include "JSCInlines.h"
+#include "WasmThreads.h"
 #include <wtf/text/MakeString.h>
 
 #if ENABLE(WEBASSEMBLY)
@@ -308,6 +309,10 @@ JSC_DEFINE_HOST_FUNCTION(arrayBufferProtoFuncResize, (JSGlobalObject* globalObje
     // Further, WebAssembly-originated resizable ArrayBuffers must defer resizing to the backing
     // WebAssembly memory for correct handling of refreshing bounds-checking memories.
     if (auto* jsMemory = thisObject->associatedWasmMemoryWrapper()) {
+        if (Wasm::belongsToAnotherThread(vm, jsMemory)) [[unlikely]] {
+            Wasm::throwBelongsToAnotherThread(globalObject, scope);
+            return { };
+        }
         size_t oldByteLength = thisObject->impl()->byteLength();
         if (newByteLength < oldByteLength)
             return throwVMRangeError(globalObject, scope, "Cannot shrink WebAssembly memory"_s);
@@ -323,8 +328,12 @@ JSC_DEFINE_HOST_FUNCTION(arrayBufferProtoFuncResize, (JSGlobalObject* globalObje
     }
 #endif
 
-    if (!thisObject->impl()->resize(vm, newByteLength))
+    if (!thisObject->impl()->resize(vm, newByteLength)) {
+        // By another thread.
+        if (thisObject->impl()->isDetached())
+            return throwVMTypeError(globalObject, scope, "Receiver is detached"_s);
         return throwVMRangeError(globalObject, scope, makeString("ArrayBuffer resize failed with new byte length "_s, newByteLength));
+    }
 
     return JSValue::encode(jsUndefined());
 }
@@ -347,13 +356,20 @@ static JSArrayBuffer* arrayBufferCopyAndDetach(JSGlobalObject* globalObject, JSA
         return nullptr;
     }
 
+    auto throwTransferFailed = [&] {
+        // By another thread.
+        if (arrayBuffer->impl()->isDetached())
+            throwVMTypeError(globalObject, scope, "Receiver is detached"_s);
+        else
+            throwVMRangeError(globalObject, scope, "ArrayBuffer transfer failed"_s);
+        return nullptr;
+    };
+
     if (!isResizable && newByteLength == arrayBuffer->impl()->byteLength()) {
         // We should just transfer!
         ArrayBufferContents contents;
-        if (!arrayBuffer->impl()->transferTo(vm, contents)) [[unlikely]] {
-            throwVMRangeError(globalObject, scope, "ArrayBuffer transfer failed"_s);
-            return nullptr;
-        }
+        if (!arrayBuffer->impl()->transferTo(vm, contents)) [[unlikely]]
+            return throwTransferFailed();
         auto newBuffer = ArrayBuffer::create(WTF::move(contents));
         return JSArrayBuffer::create(vm, globalObject->arrayBufferStructure(ArrayBufferSharingMode::Default), WTF::move(newBuffer));
     }
@@ -365,10 +381,8 @@ static JSArrayBuffer* arrayBufferCopyAndDetach(JSGlobalObject* globalObject, JSA
         }
 
         ArrayBufferContents contents;
-        if (!arrayBuffer->impl()->transferTo(vm, contents)) [[unlikely]] {
-            throwVMRangeError(globalObject, scope, "ArrayBuffer transfer failed"_s);
-            return nullptr;
-        }
+        if (!arrayBuffer->impl()->transferTo(vm, contents)) [[unlikely]]
+            return throwTransferFailed();
         auto newBuffer = ArrayBuffer::create(WTF::move(contents));
         if (!newBuffer->resize(vm, newByteLength)) {
             throwVMRangeError(globalObject, scope, makeString("ArrayBuffer resize failed with new byte length "_s, newByteLength));
@@ -383,14 +397,11 @@ static JSArrayBuffer* arrayBufferCopyAndDetach(JSGlobalObject* globalObject, JSA
         throwOutOfMemoryError(globalObject, scope);
         return nullptr;
     }
-    size_t copyLength = std::min<size_t>(newByteLength, arrayBuffer->impl()->byteLength());
-    memcpy(newBuffer->data(), arrayBuffer->impl()->data(), copyLength);
-
-    ArrayBufferContents dummyContents;
-    if (!arrayBuffer->impl()->transferTo(vm, dummyContents)) [[unlikely]] {
-        throwVMRangeError(globalObject, scope, "ArrayBuffer transfer failed"_s);
-        return nullptr;
-    }
+    // Other threads can store to it until it is detached.
+    ArrayBufferContents contents;
+    if (!arrayBuffer->impl()->transferTo(vm, contents)) [[unlikely]]
+        return throwTransferFailed();
+    memcpy(newBuffer->data(), contents.data(), std::min(newByteLength, contents.sizeInBytes()));
 
     return JSArrayBuffer::create(vm, globalObject->arrayBufferStructure(ArrayBufferSharingMode::Default), WTF::move(newBuffer));
 }
