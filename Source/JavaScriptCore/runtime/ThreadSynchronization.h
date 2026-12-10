@@ -10,7 +10,8 @@
 
 namespace JSC {
 
-// The lock is never handed over. A waiter is woken and competes for it, so that one whose thread is busy keeps nobody waiting.
+// A waiter is woken and competes for the lock, which is faster than handing it over. One that has been losing for a while is
+// given the lock. If it is asynchronous its thread may be busy or blocked, so the lock is only reserved for it, briefly.
 class JSThreadLock final : public JSDestructibleObject {
 public:
     using Base = JSDestructibleObject;
@@ -26,7 +27,6 @@ public:
     JSValue hold(JSGlobalObject*, JSValue function, const CallData&);
     // The function may be undefined.
     JSPromise* asyncHold(JSGlobalObject*, JSValue function);
-    bool isLocked() const { return m_holder.load(); }
 
 private:
     friend class JSThreadCondition;
@@ -34,7 +34,9 @@ private:
     // Even for hold(), where it names the thread. Odd for asyncHold(), where it names the call.
     using Holder = uint64_t;
     static Holder holderFor(VM& vm) { return (vm.groupMember()->index() + 1) * 2; }
-    static bool isAsync(Holder holder) { return holder & 1; }
+    static constexpr Holder nobody = 0;
+    static constexpr Holder reserved = 1;
+    static bool isAsync(Holder holder) { return (holder & 1) && holder != reserved; }
     Holder newAsyncHolder() { return m_lastAsyncHolder += 2; }
 
     struct AsyncRequest {
@@ -48,6 +50,12 @@ private:
         VM* vm;
         Deque<AsyncRequest> requests;
         RefPtr<ThreadWaiter> waiter;
+        MonotonicTime since;
+    };
+    struct Sleeper {
+        Ref<ThreadWaiter> waiter;
+        Holder holder;
+        MonotonicTime since;
     };
 
     JSThreadLock(VM& vm, Structure* structure)
@@ -56,8 +64,10 @@ private:
     }
 
     bool tryAcquire(Holder);
+    bool tryAcquireEvenIfReserved(VM&, Holder) WTF_REQUIRES_LOCK(m_queueLock);
     void acquire(JSGlobalObject*, Holder);
     bool release(Holder);
+    bool releaseToWaiters(Holder) WTF_REQUIRES_LOCK(m_queueLock);
     void wakeWaiters() WTF_REQUIRES_LOCK(m_queueLock);
     size_t indexOfQueue(VM&) WTF_REQUIRES_LOCK(m_queueLock);
     void enqueue(VM&, const AsyncRequest&);
@@ -65,13 +75,17 @@ private:
     void takeTurn(JSGlobalObject*);
     void didAcquireAsync(JSGlobalObject*, const AsyncRequest&);
 
-    std::atomic<Holder> m_holder { 0 };
-    std::atomic<Holder> m_lastAsyncHolder { 1 };
+    std::atomic<Holder> m_holder { nobody };
+    std::atomic<Holder> m_lastAsyncHolder { reserved };
     // The thread that is inside the function given to asyncHold().
     std::atomic<VM*> m_vmInAsyncHold { nullptr };
     std::atomic<bool> m_mayHaveWaiters { false };
     Lock m_queueLock;
-    ThreadWaiterQueue m_sleepers WTF_GUARDED_BY_LOCK(m_queueLock);
+    VM* m_reservedFor WTF_GUARDED_BY_LOCK(m_queueLock) { nullptr };
+    // Until then the lock is not handed over again, and a reservation stands.
+    MonotonicTime m_endOfHandOver WTF_GUARDED_BY_LOCK(m_queueLock);
+    // The one that has waited longest is first.
+    Vector<Sleeper> m_sleepers WTF_GUARDED_BY_LOCK(m_queueLock);
     Vector<AsyncQueue> m_asyncQueues WTF_GUARDED_BY_LOCK(m_queueLock);
 };
 

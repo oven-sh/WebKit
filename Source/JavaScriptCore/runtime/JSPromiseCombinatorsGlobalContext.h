@@ -59,7 +59,23 @@ public:
 
     void setPromise(VM& vm, JSValue promise) { m_promise.set(vm, this, promise); }
     void setValues(VM& vm, JSValue values) { m_values.set(vm, this, values); }
-    void setRemainingElementsCount(uint32_t remainingElementsCount) { m_remainingElementsCount = remainingElementsCount; }
+
+    // Each element is counted down by the thread that settles it.
+    void incrementRemainingElementsCount()
+    {
+        if (threadsEnabled()) [[unlikely]]
+            WTF::atomicExchangeAdd(&m_remainingElementsCount, 1u);
+        else
+            ++m_remainingElementsCount;
+    }
+
+    // Returns what is left.
+    uint32_t decrementRemainingElementsCount()
+    {
+        if (threadsEnabled()) [[unlikely]]
+            return WTF::atomicExchangeSub(&m_remainingElementsCount, 1u) - 1;
+        return --m_remainingElementsCount;
+    }
 
     static constexpr ptrdiff_t offsetOfPromise() { return OBJECT_OFFSETOF(JSPromiseCombinatorsGlobalContext, m_promise); }
     static constexpr ptrdiff_t offsetOfValues() { return OBJECT_OFFSETOF(JSPromiseCombinatorsGlobalContext, m_values); }

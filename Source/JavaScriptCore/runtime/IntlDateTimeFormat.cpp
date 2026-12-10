@@ -159,6 +159,7 @@ DEFINE_VISIT_CHILDREN(IntlDateTimeFormat);
 
 void IntlDateTimeFormat::setBoundFormat(VM& vm, JSBoundFunction* format)
 {
+    publicationFence();
     m_boundFormat.set(vm, this, format);
 }
 
@@ -169,14 +170,14 @@ IntlDateTimeFormat::TimeZoneName IntlDateTimeFormat::timeZoneName() const { retu
 const String& IntlDateTimeFormat::ensureCalendar() const
 {
     if (m_impl->m_calendar.isNull())
-        m_impl->m_calendar = defaultCalendarForLocale(m_impl->m_dataLocale);
+        setLazyIntlMember(m_impl->m_calendar, defaultCalendarForLocale(m_impl->m_dataLocale));
     return m_impl->m_calendar;
 }
 
 const String& IntlDateTimeFormat::ensureNumberingSystem() const
 {
     if (m_impl->m_numberingSystem.isNull())
-        m_impl->m_numberingSystem = defaultNumberingSystemForLocale(m_impl->m_dataLocale);
+        setLazyIntlMember(m_impl->m_numberingSystem, defaultNumberingSystemForLocale(m_impl->m_dataLocale));
     return m_impl->m_numberingSystem;
 }
 
@@ -1323,9 +1324,9 @@ JSObject* IntlDateTimeFormat::resolvedOptions(JSGlobalObject* globalObject) cons
     VM& vm = globalObject->vm();
 
     if (m_impl->m_calendar.isNull())
-        m_impl->m_calendar = defaultCalendarForLocale(m_impl->m_dataLocale);
+        setLazyIntlMember(m_impl->m_calendar, defaultCalendarForLocale(m_impl->m_dataLocale));
     if (m_impl->m_numberingSystem.isNull())
-        m_impl->m_numberingSystem = defaultNumberingSystemForLocale(m_impl->m_dataLocale);
+        setLazyIntlMember(m_impl->m_numberingSystem, defaultNumberingSystemForLocale(m_impl->m_dataLocale));
 
     JSObject* options = constructEmptyObject(globalObject);
     options->putDirect(vm, vm.propertyNames->locale, jsNontrivialString(vm, m_impl->m_locale));
@@ -1764,12 +1765,13 @@ UDateIntervalFormat* IntlDateTimeFormat::createDateIntervalFormatIfNecessary(JSG
     UErrorCode status = U_ZERO_ERROR;
     String timeZoneForICU = m_impl->m_timeZone.toICUString();
     StringView timeZoneView(timeZoneForICU);
-    m_dateIntervalFormat = std::unique_ptr<UDateIntervalFormat, UDateIntervalFormatDeleter>(udtitvfmt_open(dataLocaleWithExtensions.data(), skeleton.span().data(), skeleton.size(), timeZoneView.upconvertedCharacters(), timeZoneView.length(), &status));
+    auto dateIntervalFormat = std::unique_ptr<UDateIntervalFormat, UDateIntervalFormatDeleter>(udtitvfmt_open(dataLocaleWithExtensions.data(), skeleton.span().data(), skeleton.size(), timeZoneView.upconvertedCharacters(), timeZoneView.length(), &status));
     if (U_FAILURE(status)) [[unlikely]] {
         throwTypeError(globalObject, scope, "failed to initialize DateIntervalFormat"_s);
         return nullptr;
     }
 
+    setLazyIntlMember(m_dateIntervalFormat, WTF::move(dateIntervalFormat));
     vm.heap.reportExtraMemoryAllocated(this, estimatedUDateIntervalFormatSize);
 
     return m_dateIntervalFormat.get();
@@ -2304,11 +2306,11 @@ UDateFormat* IntlDateTimeFormat::getTemporalFormatter(VM& vm, TemporalFieldKind 
     if (!m_impl->m_temporalFormatterCache) {
         auto cache = makeUnique<IntlDateTimeFormatTemporalFormatterCache>();
         WTF::storeStoreFence(); // Publish cache contents before the pointer.
-        m_impl->m_temporalFormatterCache = WTF::move(cache);
+        setLazyIntlMember(m_impl->m_temporalFormatterCache, WTF::move(cache));
     }
     auto& cached = m_impl->m_temporalFormatterCache->m_formatters[static_cast<size_t>(kind)];
     if (!cached) {
-        cached = computeTemporalFormatter(vm, kind);
+        setLazyIntlMember(cached, computeTemporalFormatter(vm, kind));
         if (cached)
             vm.heap.reportExtraMemoryAllocated(this, estimatedUDateFormatSize);
     }

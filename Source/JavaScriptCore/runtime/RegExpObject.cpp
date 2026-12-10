@@ -72,11 +72,27 @@ void RegExpObject::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     RegExpObject* thisObject = uncheckedDowncast<RegExpObject>(cell);
     ASSERT_GC_OBJECT_INHERITS(thisObject, info());
     Base::visitChildren(thisObject, visitor);
-    visitor.appendUnbarriered(thisObject->regExp());
+    visitor.appendUnbarriered(thisObject->storedRegExp());
     visitor.append(thisObject->m_lastIndex);
 }
 
 DEFINE_VISIT_CHILDREN(RegExpObject);
+
+bool RegExpObject::setLastIndexWithThreads(JSGlobalObject* globalObject, JSValue lastIndex, bool shouldThrow)
+{
+    // match() and replace() store the zero that is there. Threads that call them with one RegExp do not write to it.
+    if (lastIndexIsWritable() && getLastIndex() == lastIndex)
+        return true;
+
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    CellLocker threadLocker { this };
+    if (!lastIndexIsWritable())
+        return typeError(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError);
+    publicationFence();
+    m_lastIndex.set(vm, this, lastIndex);
+    return true;
+}
 
 bool RegExpObject::getOwnPropertySlot(JSObject* object, JSGlobalObject* globalObject, PropertyName propertyName, PropertySlot& slot)
 {
@@ -112,6 +128,7 @@ bool RegExpObject::defineOwnProperty(JSObject* object, JSGlobalObject* globalObj
 
     if (propertyName == vm.propertyNames->lastIndex) {
         RegExpObject* regExp = uncheckedDowncast<RegExpObject>(object);
+        CellLocker threadLocker { regExp };
         if (descriptor.configurablePresent() && descriptor.configurable())
             return typeError(globalObject, scope, shouldThrow, UnconfigurablePropertyChangeConfigurabilityError);
         if (descriptor.enumerablePresent() && descriptor.enumerable())
