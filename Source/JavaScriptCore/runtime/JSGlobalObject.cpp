@@ -2514,12 +2514,29 @@ capitalName ## Constructor* lowerName ## Constructor = featureFlag ? capitalName
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
 
+// Bun: a variable access has the global object as its receiver. An accessor or a Proxy trap that it reaches gets
+// globalThis, as for an access through globalThis. The inline caches do the same (callsAccessorOfGlobalObjectBase() in
+// InlineCacheCompiler.cpp). Upstream gives it the global object, which a strict function sees as undefined (bug 225397).
+// A receiver that came through the proxy is not one of a variable access: it is the this value of a function that was
+// called as a variable, which `super.x` hands on with no to_this, and it stays what it is.
+template<typename Slot>
+static ALWAYS_INLINE void useGlobalThisAsReceiver(JSGlobalObject* globalObject, Slot& slot)
+{
+    if (slot.thisValue() != JSValue(globalObject) || slot.cameThroughGlobalProxy())
+        return;
+    JSObject* globalThis = globalObject->globalThis();
+    if (isProxyOfGlobalObject(globalThis, globalObject)) [[likely]]
+        slot.setThisValue(globalThis);
+}
+
 bool JSGlobalObject::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSGlobalObject* thisObject = uncheckedDowncast<JSGlobalObject>(cell);
     ASSERT(!Heap::heap(value) || Heap::heap(value) == Heap::heap(thisObject));
+
+    useGlobalThisAsReceiver(thisObject, slot);
 
     if (isThisValueAltered(slot, thisObject)) [[unlikely]] {
         SymbolTableEntry::Fast entry = thisObject->symbolTable()->get(propertyName.uid());
@@ -2638,6 +2655,12 @@ template void JSGlobalObject::createGlobalFunctionBinding<BindingCreationContext
 
 void JSGlobalObject::addSymbolTableEntry(const Identifier& ident)
 {
+    // The entry is an own property that the Structure does not record. Inline caches and DFG code hold
+    // "this is not an own property" against a Structure only while it is not a dictionary, so leave such
+    // a Structure first. This allocates and fires watchpoints: it cannot run under the symbol table's lock.
+    if (!structure()->isDictionary())
+        convertToDictionary(vm());
+
     ConcurrentJSLocker locker(symbolTable()->m_lock);
     ASSERT(!symbolTable()->contains(locker, ident.impl()));
 
@@ -3576,6 +3599,9 @@ NEVER_INLINE IntlNumberFormat* JSGlobalObject::cachedToLocaleStringNumberFormat(
 
 void JSGlobalObject::addStaticGlobals(std::span<GlobalPropertyInfo> globals)
 {
+    // See addSymbolTableEntry(). This runs while the global object is created: init() has made it a dictionary.
+    ASSERT(structure()->isDictionary());
+
     ScopeOffset startOffset = addVariables(globals.size(), jsUndefined());
 
     for (auto [i, global] : indexedRange(globals)) {
@@ -3605,6 +3631,7 @@ void JSGlobalObject::addStaticGlobals(std::span<GlobalPropertyInfo> globals)
 
 bool JSGlobalObject::getOwnPropertySlot(JSObject* object, JSGlobalObject* globalObject, PropertyName propertyName, PropertySlot& slot)
 {
+    useGlobalThisAsReceiver(uncheckedDowncast<JSGlobalObject>(object), slot);
     if (Base::getOwnPropertySlot(object, globalObject, propertyName, slot))
         return true;
     return symbolTableGet(uncheckedDowncast<JSGlobalObject>(object), propertyName, slot);

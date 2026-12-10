@@ -157,6 +157,9 @@ public:
     bool isCacheableCustom() const { return isCacheable() && isCustom(); }
     void setIsTaintedByOpaqueObject() { m_isTaintedByOpaqueObject = true; }
     bool isTaintedByOpaqueObject() const { return m_isTaintedByOpaqueObject; }
+    // Bun: the lookup came to a JSGlobalObject through its JSGlobalProxy. See useGlobalThisAsReceiver() in JSGlobalObject.cpp.
+    void setCameThroughGlobalProxy() { m_cameThroughGlobalProxy = true; }
+    bool cameThroughGlobalProxy() const { return m_cameThroughGlobalProxy; }
 
     InternalMethodType internalMethodType() const { return m_internalMethodType; }
     bool isVMInquiry() const { return m_internalMethodType == InternalMethodType::VMInquiry; }
@@ -400,6 +403,7 @@ private:
     InternalMethodType m_internalMethodType;
     AdditionalDataType m_additionalDataType { AdditionalDataType::None };
     bool m_isTaintedByOpaqueObject { false };
+    bool m_cameThroughGlobalProxy { false };
 public:
     std::optional<DisallowVMEntry> disallowVMEntry;
 private:

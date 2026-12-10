@@ -1,10 +1,10 @@
 # Where this fork's tests differ from upstream's, and why
 
-`JSTests/`, `LayoutTests/js` and the PerformanceTests collections are upstream's tests. This fork changes 136 of them and
+`JSTests/`, `LayoutTests/js` and the PerformanceTests collections are upstream's tests. This fork changes 137 of them and
 three runner scripts. Every change is listed here by the reason for it, so that after an upstream sync a failing test can
 be sorted into one of three piles:
 
-1. **The fork behaves differently on purpose.** Update the expectation. Sections A1–A13 list every such behavior, how to
+1. **The fork behaves differently on purpose.** Update the expectation. Sections A1–A14 list every such behavior, how to
    recognize it in a failure, and the fork code that causes it. If a failure matches one of these and the fork code is
    still there, the test is the thing to change.
 2. **The test cannot pass in a mode or build we run.** Skip it in that mode only, with the reason. Section B.
@@ -192,6 +192,18 @@ Rules for an edit to an upstream test:
   it no longer holds what it was written for: upstream's synchronous compile waits for the thread that the pool promises
   the Wasm class, and here the caller compiles the module. The pool's minimums are upstream's code and have no test here.
 
+### A14. An accessor of the global object gets `globalThis` from a variable access
+
+- Fork code: `useGlobalThisAsReceiver()` (`runtime/JSGlobalObject.cpp`) and `callsAccessorOfGlobalObjectBase()`
+  (`bytecode/InlineCacheCompiler.cpp`). A variable access that reaches a getter, a setter or a Proxy trap on the global
+  object or its prototype chain gives it `globalThis` as the receiver, as ECMA-262 and V8 do. Upstream gives it the
+  `JSGlobalObject`, which a strict function and a native one see as `undefined`.
+- How to recognize it: a test reads or stores an accessor by a bare name (`__proto__`, or one that it defined on
+  `globalThis` or `Object.prototype`) and expects `undefined` as `this`, or the `TypeError` of a native accessor that got
+  no receiver.
+- File: `LayoutTests/js/script-tests/object-literal-shorthand-construction.js` and its `-expected.txt`: `__proto__ = []`
+  throws what `this.__proto__ = []` throws, and `({__proto__: __proto__})` reads the prototype of the global object.
+
 ---
 
 ## B. The test cannot pass in a mode or build we run: narrowed, not changed
@@ -264,6 +276,7 @@ Not upstream's: a sync neither brings nor changes them. Most are named `stress/b
 
 | file | what it holds the engine to |
 |---|---|
+| `stress/bun-global-variable-accessor-receiver.js` | a variable access that reaches an accessor of the global object, own or inherited, JavaScript or native, gives it `globalThis` as the receiver, for a read and for a store, in sloppy and in strict code, in every tier and in a JSONP program. A function called as a variable still gets `undefined`, and so does an accessor that its `super.x` reaches. Upstream gives the accessor the `JSGlobalObject`, which a strict function sees as `undefined`. The fork swaps the receiver in `JSGlobalObject::getOwnPropertySlot()` and `put()` (`useGlobalThisAsReceiver()`), and where an inline cache calls an accessor (`callsAccessorOfGlobalObjectBase()` in `bytecode/InlineCacheCompiler.cpp`). A receiver that came through the proxy stays what it is (`cameThroughGlobalProxy()` of the slot, set in `runtime/JSGlobalProxy.cpp`). oven-sh/WebKit#1049 does the same for a store to an index. Upstream's 284931@main (bug 225397, reverted by 284962@main; WebKit/WebKit#35527 would land it again and has not moved since 2024-10) wraps the scope at six slow paths and gives the DFG's inline cache `globalThis` as its base. **A sync that brings it makes only the `InlineCacheCompiler.cpp` part dead. The swap in `JSGlobalObject.cpp` stays: the JSONP path, the AOT operations and C++ that reads the global object get `globalThis` from it alone** |
 | `stress/bun-async-context-propagation.js` | the embedder's async-context slot is captured when a job is scheduled and current while it runs |
 | `wasm/stress/marking-helper-leaves-collection-of-sleeping-agent.js` | a marking helper with nothing to do gives its thread back to the pool of helper threads when its collection has waited `gcHelpersLeaveDelayMS` for a mutator to poll (`SlotVisitor::drainFromShared`): an agent sleeps in `Atomics.wait()` with a collection under way, once with the conn and once behind its collector thread, the pool then runs no helper and is asked for none, a collection of the main heap has helpers, and a module is compiled by more than one thread of the pool. It fails with `--gcHelpersLeaveWhenConductorIsAway=0` |
 | `stress/marking-helper-comes-back-to-its-collection.js` | a helper that left is asked for again where its collection has work (`Collector::recallHelpers`): with `--gcHelpersLeaveDelayMS=0`, a synchronous collection takes more tasks of the pool than it has helpers |
@@ -325,7 +338,7 @@ the programs that test ahead-of-time compilation are in Bun's `test/aot`.
 
 ## E. After a sync: a failing test, step by step
 
-1. Does the difference match A1–A13 exactly (same text, same shape)? Check that the fork code named there is still in the
+1. Does the difference match A1–A14 exactly (same text, same shape)? Check that the fork code named there is still in the
    tree, then update the expectation with a `// Bun:` comment and add the file to its list here.
 2. Does it fail only in one mode or only with ASan, for a reason in the test and not the engine (it counts JIT compiles,
    depends on allocation never failing, needs more than 300 s)? Narrow it as in B.
