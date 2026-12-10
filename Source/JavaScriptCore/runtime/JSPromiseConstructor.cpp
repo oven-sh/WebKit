@@ -790,6 +790,7 @@ static bool tryAddDirectCallWithoutPromise(JSGlobalObject* globalObject, VM& vm,
             return false;
         if (cell->classInfo() == AOT::SavedFrame::info()) {
             auto* savedFrame = uncheckedDowncast<AOT::SavedFrame>(cell);
+            CellLocker threadLocker { savedFrame };
             if (savedFrame->promise())
                 return false;
             globalContext->incrementRemainingElementsCount();
