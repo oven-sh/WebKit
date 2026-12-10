@@ -17,6 +17,7 @@
 #include "AOTCallSiteCache.h"
 #include "AOTCellFormat.h"
 #include "AOTChainDependents.h"
+#include "AOTChainReliance.h"
 #include "AOTCheckedSpan.h"
 #include "AOTClassGuards.h"
 #include "AOTClosure.h"
@@ -56,6 +57,7 @@
 #include "AOTRuntimeHooks.h"
 #include "AOTRuntimeReporter.h"
 #include "AOTRuntimeTable.h"
+#include "AOTSharedTables.h"
 #include "AOTSlotAccess.h"
 #include "AOTState.h"
 #include "AOTStringBuilderStorage.h"
@@ -588,6 +590,7 @@ static void finishInstanceOrView(VM& vm, Instance* instance, Instance* home)
     registerStackMirror(instance, vm);
     VMState& vmState = vm.aotState();
     {
+        TablesLocker tablesLocker { vm };
         Locker locker { vmState.instancesLock };
         vmState.instances.append(instance);
         vmState.didChangeInstances();
@@ -666,6 +669,7 @@ void Instance::destroy(Instance* instance)
     VM& vm = *instance->vm;
     VMState& vmState = vm.aotState();
     {
+        TablesLocker tablesLocker { vm };
         Locker locker { vmState.instancesLock };
         vmState.instances.removeFirst(instance);
         vmState.didChangeInstances();
@@ -1212,6 +1216,8 @@ void VMState::attachImage(VM& vm)
     runtimeTable = makeUnique<RuntimeTable>(vm);
     callSiteCache = makeUnique<CallSiteCache>();
     caches->add(CacheKind::ClearedEachCollection, "sources of module bodies"_s, callSiteCache->sourcesOfModuleBodies());
+    if (threadsEnabled()) [[unlikely]]
+        chainReliance = makeUnique<ChainReliance>(vm);
     propertyCaches = makeUnique<VMPropertyCaches>(vm);
 #if OS(LINUX) && ENABLE(AOT_GUARDED_PAGES)
     didMapPropertyCachesOfThread();
@@ -1254,6 +1260,7 @@ void VMState::releaseImage(VM& vm)
     regExpMatchOutput = nullptr;
     sizeOfRegExpMatchOutput = 0;
     propertyCaches = nullptr;
+    chainReliance = nullptr;
     functionTables = nullptr;
     cyclesOfImports = nullptr;
     importersOfModules = nullptr;
@@ -1789,7 +1796,14 @@ JSValue ProgramStatics::readVariable(Instance& instance, SlotData slot)
         JSCell* closure = closures.closure(vm, *function);
         // Another thread may have stored into the variable since.
         if (!threadsEnabled()) [[likely]]
-            write(instance, slot, closure);
+            if (threadsEnabled()) [[unlikely]] {
+            // The program may be assigning to the variable.
+            RELEASE_ASSERT(slot.representation() == SlotRepresentation::JSValue);
+            WTF::atomicCompareExchangeStrong(&statics.at<EncodedJSValue>(offset), JSValue::encode(JSValue()), JSValue::encode(closure));
+            statics.didStoreRootInStatics(offset);
+            return closure;
+        }
+        write(instance, slot, closure);
         return closure;
     }
     return { };

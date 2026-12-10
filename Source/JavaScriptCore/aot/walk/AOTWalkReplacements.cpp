@@ -1604,6 +1604,8 @@ static bool hasGlobalBinding(const Walker& walker, const BodyValue& access, Type
 
 bool mayUseGlobalBindingInIterations(const Walker& walker, const BodyValue& access, TypeID typeOfObject)
 {
+    if (walker.program().usesThreads)
+        return false;
     if (access.opcode() == Opcode::PropGet && access.isForTypeOf())
         return false;
     if (BuiltinName name = access.isFreeName() ? walker.program().builtinNameOf(access.key()) : BuiltinName(); name && walker.program().builtins().findGlobal(name))
@@ -1646,6 +1648,8 @@ GlobalAddress buildGlobalAddress(Walker& walker, const BodyValue& access, Origin
 
 bool readFiledGlobal(Walker& walker, const BodyValue& read)
 {
+    if (walker.program().usesThreads)
+        return false;
     Reference object = walker.referenceOf(read.objectOperand());
     if (read.isForTypeOf() || !object || !hasGlobalBinding(walker, read, walker.typeOf(object)))
         return false;

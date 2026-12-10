@@ -2622,6 +2622,13 @@ bool JSObject::hasEnumerableProperty(JSGlobalObject* globalObject, unsigned prop
     return !(slot.attributes() & PropertyAttribute::DontEnum) || (slot.slotBase() && slot.slotBase()->structure()->typeInfo().getOwnPropertySlotMayBeWrongAboutDontEnum());
 }
 
+#if ENABLE(AOT)
+static ALWAYS_INLINE bool isReadInPlaceByOtherThreads(VM& vm, JSObject* object)
+{
+    return threadsEnabled() && vm.hasCompiledCode() && AOT::RuntimeHooks::isReadInPlaceByOtherThreads(vm, object);
+}
+#endif
+
 // ECMA 8.6.2.5
 bool JSObject::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, PropertyName propertyName, DeletePropertySlot& slot)
 {
@@ -2681,6 +2688,17 @@ bool JSObject::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, Proper
             slot.setNonconfigurable();
             return false;
         }
+
+#if ENABLE(AOT)
+        if (isReadInPlaceByOtherThreads(vm, thisObject)) [[unlikely]] {
+            bool result = false;
+            vm.group()->runWithOtherThreadsStopped(vm, [&] {
+                result = JSObject::deleteProperty(cell, globalObject, propertyName, slot);
+            });
+            slot.disableCaching();
+            return result;
+        }
+#endif
 
         PropertyOffset offset = invalidOffset;
         if (structure->isUncacheableDictionary()) {
@@ -3537,6 +3555,19 @@ bool JSObject::isExtensible(JSObject* obj, JSGlobalObject*)
 // Other threads may read the object whenever this one waits for a lock, so none is taken while the value does not match the attributes.
 void JSObject::replaceValueAndAttributesAtomically(VM& vm, PropertyName propertyName, PropertyOffset offset, JSValue value, unsigned attributes)
 {
+#if ENABLE(AOT)
+    if (isReadInPlaceByOtherThreads(vm, this)) [[unlikely]] {
+        unsigned before = 0;
+        getDirectOffset(vm, propertyName, before);
+        if (!(before & PropertyAttribute::CustomAccessorOrValue) && (before ^ attributes) & PropertyAttribute::AccessorOrCustomAccessorOrValue) {
+            vm.group()->runWithOtherThreadsStopped(vm, [&] {
+                PutPropertySlot slot(this);
+                putDirectInternal<PutModeDefineOwnProperty>(vm, propertyName, value, attributes, slot);
+            });
+            return;
+        }
+    }
+#endif
     Structure* structure = this->structure();
     structure->didReplaceProperty(offset);
     DeferredStructureTransitionWatchpointFire deferred(vm, structure);
@@ -4918,6 +4949,16 @@ bool JSObject::defineOwnNonIndexProperty(JSGlobalObject* globalObject, PropertyN
     RETURN_IF_EXCEPTION(throwScope, false);
     bool isExtensible = this->isExtensible(globalObject);
     RETURN_IF_EXCEPTION(throwScope, false);
+#if ENABLE(AOT)
+    if (threadsEnabled() && isCurrentDefined && current.configurable() && !descriptor.isGenericDescriptor() && descriptor.isAccessorDescriptor() != current.isAccessorDescriptor() && isReadInPlaceByOtherThreads(vm, this)) [[unlikely]] {
+        bool result = false;
+        throwScope.release();
+        vm.group()->runWithOtherThreadsStopped(vm, [&] {
+            result = defineOwnNonIndexProperty(globalObject, propertyName, descriptor, throwException);
+        });
+        return result;
+    }
+#endif
     RELEASE_AND_RETURN(throwScope, validateAndApplyPropertyDescriptor(globalObject, this, propertyName, isExtensible, descriptor, isCurrentDefined, current, throwException));
 }
 

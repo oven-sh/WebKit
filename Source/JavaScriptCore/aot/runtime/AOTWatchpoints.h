@@ -22,6 +22,8 @@ public:
 
     static std::unique_ptr<PropertyValueWatchpoint> tryWatch(VM& vm, JSObject* holder, UniquedStringImpl* uid, const Invocable<bool(JSValue)> auto& accepts, Callback callback, void* owner, uint32_t number = 0)
     {
+        SharedCellLocker threadLocker { holder };
+        EngineLocker watchpointsLocker { EngineLock::Watchpoints };
         EngineLocker engineLocker { EngineLock::Watchpoints };
         ObjectPropertyCondition condition = generateConditionForSelfEquivalence(vm, nullptr, holder, uid);
         if (!condition || !accepts(condition.requiredValue()) || !condition.isWatchable(PropertyCondition::EnsureWatchability))

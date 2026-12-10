@@ -2097,6 +2097,7 @@ void VM::promiseRejected(JSPromise* promise)
 
 void VM::drainMicrotasks()
 {
+    didSynchronizeWithOtherThreads();
     if (m_drainMicrotaskDelayScopeCount) [[unlikely]]
         return;
 
@@ -2831,6 +2832,8 @@ void VM::invalidateStructureChainIntegrity(StructureChainIntegrityEvent event, J
     if (hasCompiledCode()) {
         if (event == StructureChainIntegrityEvent::Prototype)
             AOT::RuntimeHooks::didSetPrototypeOfPrototype(*this, changed);
+        else if (threadsEnabled() && event == StructureChainIntegrityEvent::Replace) [[unlikely]]
+            AOT::RuntimeHooks::didReplaceMemberOfPrototype(*this, changed, uid);
         else
             AOT::RuntimeHooks::didChangePrototypeChain(*this, changed, uid);
     }

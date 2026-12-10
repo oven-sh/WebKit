@@ -164,6 +164,9 @@ bool flattenOnce(VM& vm, JSObject* object)
         return true;
     if (structure->hasBeenFlattenedBefore() || structure->typeInfo().prohibitsPropertyCaching() || structure->isCompiledStructure())
         return false;
+    CellLocker threadLocker { object };
+    if (threadsEnabled() && object->structure() != structure) [[unlikely]]
+        return false;
     bool hasGivenNamesUp = structure->isUncacheableDictionary();
     structure->flattenDictionaryStructure(vm, object);
     if (vm.aotState().hasObjectsBeingFilled) {
@@ -181,8 +184,7 @@ bool flattenForListing(VM& vm, JSObject* object)
         return flattenOnce(vm, object);
     if (structure->typeInfo().prohibitsPropertyCaching() || structure->isCompiledStructure())
         return false;
-    structure->flattenDictionaryStructure(vm, object);
-    return true;
+    return structure->flattenDictionaryStructure(vm, object) == structure;
 }
 
 static bool hasCacheableArrayLength(VM& vm, JSCell* base, Structure* structure, UniquedStringImpl* uid)
