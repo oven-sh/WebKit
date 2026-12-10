@@ -70,28 +70,33 @@ static void zeroFill(void* base, size_t size)
         memset(base, 0, size);
 }
 
+// Every buffer has a reference to its destructor, so threads would contend for the reference count of a single one.
+static NEVER_INLINE SharedTask<void(void*)>& primitiveGigacageDestructorOfCurrentThread()
+{
+    struct Destructor final : SharedTask<void(void*)> {
+        void run(void* data) final { Gigacage::free(Gigacage::Primitive, data); }
+        [[maybe_unused]] std::array<uint8_t, 128> padding;
+    };
+    static LazyNeverDestroyed<std::array<RefPtr<Destructor>, 64>> destructors;
+    static std::once_flag onceKey;
+    std::call_once(onceKey, [] {
+        destructors.construct();
+        for (auto& destructor : destructors.get())
+            destructor = adoptRef(new Destructor);
+    });
+    return *destructors.get()[Thread::currentSingleton().uid() % destructors->size()];
+}
+
 Ref<SharedTask<void(void*)>> ArrayBuffer::primitiveGigacageDestructor()
 {
+    if (threadsEnabled()) [[unlikely]]
+        return primitiveGigacageDestructorOfCurrentThread();
+
     static LazyNeverDestroyed<Ref<SharedTask<void(void*)>>> destructor;
     static std::once_flag onceKey;
     std::call_once(onceKey, [&] {
         destructor.construct(createSharedTask<void(void*)>([] (void* p) { Gigacage::free(Gigacage::Primitive, p); }));
     });
-    if (threadsEnabled()) [[unlikely]] {
-        // Every buffer has a reference to it, so threads would fight over one reference count.
-        struct Destructor final : SharedTask<void(void*)> {
-            void run(void* data) final { Gigacage::free(Gigacage::Primitive, data); }
-            [[maybe_unused]] std::array<uint8_t, 128> padding;
-        };
-        static LazyNeverDestroyed<std::array<RefPtr<Destructor>, 64>> destructors;
-        static std::once_flag onceKey;
-        std::call_once(onceKey, [] {
-            destructors.construct();
-            for (auto& destructor : destructors.get())
-                destructor = adoptRef(new Destructor);
-        });
-        return *destructors.get()[Thread::currentSingleton().uid() % destructors->size()];
-    }
     return destructor.get().copyRef();
 }
 
