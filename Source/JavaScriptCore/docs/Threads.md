@@ -126,6 +126,19 @@ The state of a generator does not say who may resume it, because a `yield` store
 resumed by the thread that exchanges its body for null, and is "executing" to the others. An async generator is resumed by the
 thread that puts a request into its empty queue, and the others only add to the queue until it is idle again.
 
+## Modules
+
+There is one registry, and a module is evaluated by the first thread that needs it (`ModuleThreads.h`). `ModuleLocker` guards the
+registry and the statuses. It is let go while JavaScript runs, so a `ModuleClaim` says who is evaluating a module, and other threads
+sleep until the claim ends. A thread does not wait, and sees the module as a cyclic import does, if
+
+- it was started while the module or one of its imports was running, or by an async function that the module awaits, or
+- the module's thread is waiting for it, through other claims and `join()`.
+
+The loader's chains of promises advance with the event loop of the root VM, which may be in `join()`. So other threads fetch and
+parse by themselves and share only the records: the first record that is made for a key wins. `import()` settles on the thread that
+called it. The importers of a module with a top-level await run on the thread where that await ends, unless another needs them sooner.
+
 ## Buffers
 
 Elements of typed arrays are read and written without a lock, as those of a `SharedArrayBuffer` are. So the bytes of any
