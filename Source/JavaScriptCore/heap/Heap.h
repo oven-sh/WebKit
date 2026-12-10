@@ -691,6 +691,26 @@ public:
     
     bool mutatorShouldBeFenced() const { return m_mutatorShouldBeFenced; }
     const bool* addressOfMutatorShouldBeFenced() const LIFETIME_BOUND { return &m_mutatorShouldBeFenced; }
+
+    // True while the collector or an optimizing compiler may follow pointers that the mutator stores.
+    bool hasConcurrentReaders() const { return m_concurrentReaderCount.loadRelaxed(); }
+    const void* addressOfConcurrentReaderCount() const LIFETIME_BOUND { return &m_concurrentReaderCount; }
+
+    // Must be created by the mutator, before it hands work to the reader. Any thread can destroy it.
+    class ConcurrentReaderScope {
+        WTF_MAKE_NONCOPYABLE(ConcurrentReaderScope);
+    public:
+        explicit ConcurrentReaderScope(Heap& heap)
+            : m_heap(heap)
+        {
+            m_heap.m_concurrentReaderCount.exchangeAdd(1);
+        }
+
+        ~ConcurrentReaderScope() { m_heap.m_concurrentReaderCount.exchangeSub(1); }
+
+    private:
+        Heap& m_heap;
+    };
     
     unsigned barrierThreshold() const { return m_barrierThreshold; }
     const unsigned* addressOfBarrierThreshold() const LIFETIME_BOUND { return &m_barrierThreshold; }
@@ -1076,6 +1096,7 @@ private:
 #endif
 
     Lock m_weakBlockLock;
+    Atomic<uint32_t> m_concurrentReaderCount { 0 }; // Fills padding so that the allocators after it keep their alignment.
     DoublyLinkedList<WeakBlock> m_detachedWeakBlocks WTF_GUARDED_BY_LOCK(m_weakBlockLock);
     DoublyLinkedList<WeakBlock> m_pooledWeakBlocks WTF_GUARDED_BY_LOCK(m_weakBlockLock);
     unsigned m_pooledWeakBlockCount WTF_GUARDED_BY_LOCK(m_weakBlockLock) { 0 };

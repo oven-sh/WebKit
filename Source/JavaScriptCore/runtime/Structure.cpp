@@ -1152,6 +1152,7 @@ Structure* Structure::changePrototypeTransition(VM& vm, Structure* structure, JS
     transition->m_prototype.set(vm, transition, prototype);
     transition->setTransitionKind(TransitionKind::ChangePrototype);
     transition->setMaxOffset(vm, structure->maxOffset());
+    WTF::storeStoreFence();
     checkOffset(transition->transitionOffset(), transition->inlineCapacity());
 #if USE(BUN_JSC_ADDITIONS)
     if (String sourceName = computeSourceConstructorName(vm, structure); !sourceName.isEmpty())
@@ -1177,6 +1178,7 @@ Structure* Structure::changeGlobalProxyTargetTransition(VM& vm, Structure* struc
     PropertyTable* table = structure->copyPropertyTableForPinning(vm);
     transition->pin(Locker { transition->m_lock }, vm, table);
     transition->setMaxOffset(vm, structure->maxOffset());
+    WTF::storeStoreFence();
 
     transition->checkOffsetConsistency();
     return transition;
@@ -1292,6 +1294,7 @@ Structure* Structure::toDictionaryTransition(VM& vm, Structure* structure, Dicti
             transition->ensureRareData(vm)->setSourceConstructorName(WTF::move(sourceName));
     }
 #endif
+    WTF::storeStoreFence();
     
     transition->checkOffsetConsistency();
     return transition;
@@ -1467,6 +1470,7 @@ Structure* Structure::nonPropertyTransitionSlow(VM& vm, Structure* structure, Tr
         PropertyTable* table = transition->ensurePropertyTable(vm);
         transition->pin(Locker { transition->m_lock }, vm, table);
     }
+    WTF::storeStoreFence();
     if (!structure->isDictionary()) {
         Locker locker { structure->m_lock };
         structure->m_transitionTable.add(vm, structure, transition);
@@ -1498,6 +1502,7 @@ Structure* Structure::makeListedPropertiesImmutableTransition(VM& vm, Structure*
         PropertyTable* table = transition->ensurePropertyTable(vm);
         transition->pin(Locker { transition->m_lock }, vm, table);
     }
+    WTF::storeStoreFence();
 
     transition->checkOffsetConsistency();
     return transition;
@@ -1612,6 +1617,7 @@ Structure* Structure::addPropertyRunTransition(VM& vm, Structure* structure, con
     for (auto& name : run.names())
         offset = transition->add(vm, name.get(), 0);
     transition->setTransitionOffset(vm, offset);
+    WTF::storeStoreFence();
 
     checkOffset(transition->transitionOffset(), transition->inlineCapacity());
     {
@@ -1760,6 +1766,7 @@ Structure* Structure::createWithPropertyAdditions(VM& vm, Structure* base, const
     structure->setTransitionPropertyAttributes(additions.attributesAt(names.size() - 1));
     structure->setTransitionKind(TransitionKind::PropertyAddition);
     structure->setTransitionOffset(vm, offset);
+    WTF::storeStoreFence();
 
     checkOffset(structure->transitionOffset(), structure->inlineCapacity());
     structure->checkOffsetConsistency();
@@ -1805,6 +1812,7 @@ Structure* Structure::createForOneObject(VM& vm, Structure* base, std::span<Uniq
         checkOffset(structure->transitionOffset(), structure->inlineCapacity());
         vm.setMayHaveUncacheableTransitions();
     }
+    WTF::storeStoreFence();
 
     structure->checkOffsetConsistency();
     return structure;
@@ -1914,6 +1922,7 @@ Structure* Structure::flattenDictionaryStructure(VM& vm, JSObject* object)
     Locker<JSCellLock> cellLocker(NoLockingNecessary);
 
     PropertyTable* table = nullptr;
+    PropertyOffset afterMaxOffset = maxOffset();
     size_t beforeOutOfLineCapacity = this->outOfLineCapacity();
     size_t afterOutOfLineCapacity = beforeOutOfLineCapacity;
     // Whoever has found an immutable property keeps its offset.
@@ -1921,10 +1930,10 @@ Structure* Structure::flattenDictionaryStructure(VM& vm, JSObject* object)
     if (renumbersOffsets) {
         table = propertyTableOrNull();
         ASSERT(table);
-        PropertyOffset maxOffset = invalidOffset;
+        afterMaxOffset = invalidOffset;
         if (unsigned propertyCount = table->size())
-            maxOffset = offsetForPropertyNumber(propertyCount - 1, m_inlineCapacity);
-        afterOutOfLineCapacity = outOfLineCapacity(maxOffset);
+            afterMaxOffset = offsetForPropertyNumber(propertyCount - 1, m_inlineCapacity);
+        afterOutOfLineCapacity = outOfLineCapacity(afterMaxOffset);
     }
 
     // This is the only case we shrink butterfly in this function. We should take a cell lock to protect against concurrent access to the butterfly.
@@ -1944,7 +1953,7 @@ Structure* Structure::flattenDictionaryStructure(VM& vm, JSObject* object)
 
         // Copies out our values from their hashed locations, compacting property table offsets as we go.
         PropertyOffset offset = table->renumberPropertyOffsets(object, m_inlineCapacity, values);
-        setMaxOffset(vm, offset);
+        ASSERT_UNUSED(offset, offset == afterMaxOffset);
         ASSERT(transitionOffset() == invalidOffset);
         
         // Copies in our values to their compacted locations.
@@ -1953,25 +1962,18 @@ Structure* Structure::flattenDictionaryStructure(VM& vm, JSObject* object)
 
         // We need to zero our unused property space; otherwise the GC might see a
         // stale pointer when we add properties in the future.
+        size_t afterInlineSize = std::min<size_t>(propertyCount, inlineCapacity());
         gcSafeZeroMemory(
-            object->inlineStorageUnsafe() + inlineSize(),
-            (inlineCapacity() - inlineSize()) * sizeof(EncodedJSValue));
+            object->inlineStorageUnsafe() + afterInlineSize,
+            (inlineCapacity() - afterInlineSize) * sizeof(EncodedJSValue));
 
         if (Butterfly* butterfly = object->butterfly()) {
             size_t preCapacity = butterfly->preCapacity(this);
             void* base = butterfly->base(preCapacity, beforeOutOfLineCapacity);
             void* startOfPropertyStorageSlots = reinterpret_cast<EncodedJSValue*>(base) + preCapacity;
-            gcSafeZeroMemory(static_cast<JSValue*>(startOfPropertyStorageSlots), (beforeOutOfLineCapacity - outOfLineSize()) * sizeof(EncodedJSValue));
+            gcSafeZeroMemory(static_cast<JSValue*>(startOfPropertyStorageSlots), (beforeOutOfLineCapacity - outOfLineSize(afterMaxOffset)) * sizeof(EncodedJSValue));
         }
-        checkOffsetConsistency();
     }
-
-    setDictionaryKind(NoneDictionaryKind);
-    if (hasBeenFlattenedBefore())
-        setPrototypeReflattenCount(std::min<unsigned>(prototypeReflattenCount() + 1, s_prototypeReflattenCountMask));
-    setHasBeenFlattenedBefore(true);
-
-    ASSERT(this->outOfLineCapacity() == afterOutOfLineCapacity);
 
     if (object->butterfly() && beforeOutOfLineCapacity != afterOutOfLineCapacity) {
         ASSERT(beforeOutOfLineCapacity > afterOutOfLineCapacity);
@@ -1985,7 +1987,17 @@ Structure* Structure::flattenDictionaryStructure(VM& vm, JSObject* object)
         else
             object->shiftButterflyAfterFlattening(locker, vm, this, afterOutOfLineCapacity);
     }
-    
+
+    // After the butterfly, as when the capacity grows. See visitButterflyImpl().
+    setMaxOffset(vm, afterMaxOffset);
+    checkOffsetConsistency();
+
+    WTF::storeStoreFence();
+    setDictionaryKind(NoneDictionaryKind);
+    if (hasBeenFlattenedBefore())
+        setPrototypeReflattenCount(std::min<unsigned>(prototypeReflattenCount() + 1, s_prototypeReflattenCountMask));
+    setHasBeenFlattenedBefore(true);
+
     WTF::storeStoreFence();
     object->setStructureIDDirectly(id());
 
@@ -2591,6 +2603,7 @@ Structure* Structure::setBrandTransition(VM& vm, Structure* structure, Symbol* b
     transition->setTransitionPropertyAttributes(0);
     transition->setPropertyTable(vm, structure->takePropertyTableOrCloneIfPinned(vm));
     transition->setMaxOffset(vm, structure->maxOffset());
+    WTF::storeStoreFence();
     checkOffset(transition->maxOffset(), transition->inlineCapacity());
 
     if (structure->isDictionary()) {

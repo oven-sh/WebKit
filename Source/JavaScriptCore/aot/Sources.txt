@@ -242,6 +242,7 @@ aot/ir/AOTWireFamilies.cpp
 aot/ir/AOTWireFunctionFamilies.cpp
 aot/ir/AOTWireTypes.cpp
 aot/machine/AOTMachine.cpp
+aot/machine/AOTMachineAllocationChecker.cpp
 aot/machine/AOTMachineAllocator.cpp
 aot/machine/AOTMachineAllocatorCalleeSaves.cpp
 aot/machine/AOTMachineAllocatorJoins.cpp
@@ -275,6 +276,7 @@ aot/machine/AOTMachineFoldingComparisons.cpp
 aot/machine/AOTMachineFoldingIntegers.cpp
 aot/machine/AOTMachineFoldingNumbers.cpp
 aot/machine/AOTMachineFrame.cpp
+aot/machine/AOTMachineFrameChecker.cpp
 aot/machine/AOTMachineFrameEmissionARM64.cpp
 aot/machine/AOTMachineFrameEmissionX86_64.cpp
 aot/machine/AOTMachineFrameForms.cpp

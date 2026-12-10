@@ -636,6 +636,9 @@ static bool isKnownToSayLessOfSecondDigest(uint32_t operationAndCalleeRows, uint
         std::initializer_list<Lane> lanes;
     };
     static const Row rows[] = {
+        { "stub:AllocateCell"_s, { Lane::Structure } },
+        { "stub:AllocateInstance"_s, { Lane::Structure } },
+        { "runtime:operationAOTSetConstructPrototype"_s, { Lane::Structure } },
         { "runtime:operationAOTObjectCreate"_s, { Lane::NamedProperties } },
         { "built-in:Object.create"_s, { Lane::NamedProperties } },
         { "stub:BuiltinCell"_s, { Lane::Structure, Lane::NamedProperties } },
@@ -663,6 +666,16 @@ static bool isKnownToSayLessOfSecondDigest(uint32_t operationAndCalleeRows, uint
     return false;
 }
 
+static bool isKnownToSayLessOfDigest(Typed::Opcode opcode, uint32_t part, uint64_t differs)
+{
+    if ((part & 0xff) != static_cast<uint32_t>(Typed::PartOfEffects::Writes) || part >> 16 == Typed::noOperandInEffectsNet || part & (Typed::speaksOfSecondDigestInEffectsNet | Typed::speaksOfValueOfVariableInEffectsNet))
+        return false;
+    constexpr unsigned lane = 2;
+    static_assert(Typed::heapsOfDigestInEffectsNet[lane] == Typed::AbstractHeap::ObjectFields);
+    bool mayFillSlotWithClosure = opcode == Typed::Opcode::GetDeferredClosureSlot || opcode == Typed::Opcode::GetDeferredClosureSlotOrUndefined;
+    return mayFillSlotWithClosure && !(differs & ~(0xffull << lane * 8));
+}
+
 static void printWhoseWordsInEffectsNet(PrintStream& out, uint32_t operand)
 {
     if (operand & Typed::variableInEffectsNet)
@@ -677,6 +690,8 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTStopAtFalseEffects, void, (Instanc
     static const bool goesOn = !!getenv("BUN_AOT_EFFECTS_NET_GOES_ON");
     StringPrintStream said;
     Typed::Opcode opcode = static_cast<Typed::Opcode>(rows & UINT16_MAX);
+    if (!goesOn && isKnownToSayLessOfDigest(opcode, part, differs))
+        return;
     bool isOfTurn = opcode == Typed::Opcode::CheckIterationRestart || opcode == Typed::Opcode::CheckInlineeFallback || opcode == Typed::Opcode::CheckReloadBypass;
     said.print(!isOfTurn ? "the declared effects of " : opcode == Typed::Opcode::CheckIterationRestart ? "a loop iteration restarts in the generic version, so the compiler's state" : opcode == Typed::Opcode::CheckInlineeFallback ? "an inlined call falls back to the real call, so the compiler's state" : "a loop iteration skips the loads that were hoisted for iterations without side effects, so the compiler's state");
     if (!isOfTurn) {
@@ -817,16 +832,15 @@ static uint64_t secondDigestForEffectsNet(JSCell* cell, uint64_t lanes)
     };
     auto mixNamedProperties = [&](JSObject* object) {
         Structure* structure = object->structure();
-        constexpr PropertyOffset most = 128;
-        PropertyOffset last = structure->maxOffset();
-        for (PropertyOffset offset = 0; offset <= last; ++offset) {
-            if (offset == static_cast<PropertyOffset>(structure->inlineCapacity()) && offset < firstOutOfLineOffset)
-                offset = firstOutOfLineOffset;
-            if (offset == firstOutOfLineOffset + most && last - most > offset)
-                offset = last - most;
-            if (offset <= last)
-                mix(Lane::NamedProperties, JSValue::encode(object->getDirect(offset)));
-        }
+        if (structure->maxOffset() == invalidOffset)
+            return;
+        uint64_t sum = 0;
+        structure->forEachPropertyConcurrently([&](const PropertyTableEntry& entry) {
+            uint64_t word = (JSValue::encode(object->getDirect(entry.offset())) ^ std::bit_cast<uintptr_t>(entry.key()) * 0xbf58476d1ce4e5b9ull) * 0x9e3779b97f4a7c15ull;
+            sum += (word ^ word >> 29) * 0xbf58476d1ce4e5b9ull;
+            return true;
+        });
+        mix(Lane::NamedProperties, sum);
     };
     auto mixEnvironment = [&](const JSCell* environment) {
         mixBytes(Lane::Environment, reinterpret_cast<const uint8_t*>(environment) + offsetOfFirstEnvironmentVariable, uncheckedDowncast<Environment>(environment)->layout().size - offsetOfFirstEnvironmentVariable);
@@ -844,7 +858,7 @@ static uint64_t secondDigestForEffectsNet(JSCell* cell, uint64_t lanes)
         if (withExtraProperties) {
             const CompiledStructure& structure = withExtraProperties->compiledStructure();
             mix(Lane::Structure, reinterpret_cast<uintptr_t>(&structure.layout()));
-            mix(Lane::Structure, structure.flags().toRaw());
+            mix(Lane::Structure, (structure.flags() - CompiledStructure::Flag::HasOutOfLineKeyOrder).toRaw());
         } else
             mix(Lane::Structure, cell->structureID().bits());
         mix(Lane::Prototype, JSValue::encode(object->getPrototypeDirect()));
@@ -941,7 +955,11 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTDigestForEffectsNet, uint64_t, (En
             mixWords(stringStorage, reinterpret_cast<const uint8_t*>(cell) + sizeof(JSCell), sizeof(JSRopeString) - sizeof(JSCell));
     } else if (Object* compiled = compiledObjectOrNull(cell)) {
         mix(shapeWords, compiled->shapeWord());
-        mix(orderWords, compiled->orderWord());
+        mix(orderWords, compiled->orderWord() & ~orderAndCountMask);
+        for (uint16_t entry : compiled->keyOrder(compiled->state())) {
+            if (entry < compiled->layout().numberOfFields)
+                mix(orderWords, entry);
+        }
         mixWords(objectFields, reinterpret_cast<const uint8_t*>(cell) + offsetOfFirstField, compiled->layout().size - offsetOfFirstField);
     } else if (cell->isObject()) {
         JSObject* object = asObject(cell);

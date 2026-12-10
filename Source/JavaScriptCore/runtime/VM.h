@@ -924,6 +924,11 @@ public:
         return OBJECT_OFFSETOF(VM, heap) + OBJECT_OFFSETOF(Heap, m_mutatorShouldBeFenced);
     }
 
+    static constexpr ptrdiff_t offsetOfHeapConcurrentReaderCount()
+    {
+        return OBJECT_OFFSETOF(VM, heap) + OBJECT_OFFSETOF(Heap, m_concurrentReaderCount);
+    }
+
     static constexpr ptrdiff_t offsetOfTraps()
     {
         return OBJECT_OFFSETOF(VM, m_threadContext) + VMThreadContext::offsetOfTraps();

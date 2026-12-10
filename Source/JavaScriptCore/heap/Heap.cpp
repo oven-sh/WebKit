@@ -404,6 +404,7 @@ Heap::Heap(VM& vm, HeapType heapType)
 {
     if (Options::forceFencedBarrier()) {
         m_mutatorShouldBeFenced = true;
+        m_concurrentReaderCount.store(1);
         m_barrierThreshold = tautologicalThreshold;
     }
 
@@ -424,6 +425,8 @@ Heap::Heap(VM& vm, HeapType heapType)
 
 Heap::~Heap()
 {
+    ASSERT(m_concurrentReaderCount.load() == m_mutatorShouldBeFenced);
+
     // Scribble m_worldState to make it clear that the heap has already been destroyed if we crash in checkConn
     m_worldState.store(0xbadbeeffu);
 
@@ -3753,6 +3756,7 @@ void Heap::allowCollection() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
 
 void Heap::setMutatorShouldBeFenced(bool value)
 {
+    m_concurrentReaderCount.exchangeAdd(value - m_mutatorShouldBeFenced);
     m_mutatorShouldBeFenced = value;
     m_barrierThreshold = value ? tautologicalThreshold : blackThreshold;
 #if ENABLE(AOT)

@@ -456,6 +456,7 @@ void Modules::restoreRetainedModules(const WTF::Function<void(const String&)>& f
         back.append(ModuleID(index));
     takeBackFromHost(back.span());
     for (ModuleID file : back) {
+        JSValue exportsBefore = data(file).kind == ModuleKind::CommonJs ? exportsGivenBackToCompiledCode(file) : JSValue();
         functor(m_table.fullPath(file));
         if (data(file).kind != ModuleKind::CommonJs) {
             discardModuleObjectOfMock(file);
@@ -466,7 +467,7 @@ void Modules::restoreRetainedModules(const WTF::Function<void(const String&)>& f
         m_filesToLoadAgain.clear(file.index());
         if (!recordIfExists(file))
             setStoredStatus(file, StoredModuleStatus::Evaluated);
-        if (wasLoadedAgain) {
+        if (wasLoadedAgain && (m_filesCapturedAfterLoadingAgain.clear(file.index()) || exportsGivenBackToCompiledCode(file) != exportsBefore)) {
             recaptureExports(file);
             RETURN_IF_EXCEPTION(scope, void());
         }
@@ -3706,7 +3707,7 @@ bool Modules::tryKeepOriginalIntact(ModuleID module, bool onlyIfLoadedInPreload,
     if ((!hasFailed && !isBehindAwait && !hasRun(module)) || (isMocked(module) && !isPatched) || activeMock(module) || isEvicted(module) || m_momentsOfLoads.isEmpty())
         return false;
     ModuleID withExports = moduleWithExportsOf(module);
-    bool ranInPreload = isFile && m_filesThatRanInPreload.get(module.index());
+    bool ranInPreload = (isFile && m_filesThatRanInPreload.get(module.index())) || (isData && m_dataFilesThatRanInPreload.get(module.index()));
     bool wasEvaluatedUnderMock = isFile && m_filesThatRanDuringMockThatOnlyWaited.get(module.index());
     if (ModuleStatus facadeStatus = status(withExports); isFile && (!onlyIfLoadedInPreload || ranInPreload || wasEvaluatedUnderMock) && withExports != module && (facadeStatus == ModuleStatus::Unlinked || facadeStatus == ModuleStatus::Linked)) {
         auto scope = DECLARE_TOP_EXCEPTION_SCOPE(*m_instance.vm);
@@ -6639,6 +6640,7 @@ void Modules::settleInLine(JSArray* line, JSPromise* promise, JSPromise* loaded,
     VM& vm = *m_instance.vm;
     JSGlobalObject* realm = m_instance.globalObject;
     auto scope = DECLARE_THROW_SCOPE(vm);
+    DeferTerminationForAWhile deferTermination(vm);
     MarkedArgumentBuffer parts;
     parts.append(promise);
     parts.append(loaded);

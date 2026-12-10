@@ -526,7 +526,7 @@ void Walker::markIterationRestartPoint(BlockID inputHead, const Effects& ofTurns
         saveModuleVariablesAtHeader(inputHead);
 }
 
-static ValueID findReadBeforeStores(const BodyIndex& index, BlockID inputHead, VariableID variable)
+ValueID findReadBeforeStores(const BodyIndex& index, BlockID inputHead, VariableID variable)
 {
     LoopID loop = index.loopOf(inputHead);
     BackEdgeDominators executed(index, loop);
@@ -7412,13 +7412,21 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
         m_typedBuildEndedListsTestedInFront = true;
     forgetValuesOfLoop(inputHead);
 
-    BlockID startOfCopyBeside = !unswitches && specializedStart && genericVersionEntry && !lesserBound && !m_summaryHasUninlinedCall && !m_walksCopyWithoutSomeIterationGuesses && !m_hasFailed ? addBlock() : BlockID();
+    BlockID startOfCopyBeside = !unswitches && specializedStart && genericVersionEntry && !lesserBound && !m_summaryHasUninlinedCall && !m_walksCopyWithoutSomeIterationGuesses && !isBuiltInFirstCopyAlone(inputHead) && !m_hasFailed ? addBlock() : BlockID();
     WalkState stateOfCopyBeside;
     if (startOfCopyBeside)
         stateOfCopyBeside = stateWhereTestsPassed;
+    auto noteEffectsOfCopy = [&](bool isFirst) {
+        if (!restartsOuterIteration(inputHead))
+            return;
+        bool hasEffects = !m_walkOfLoopWasKept || m_headOfLoopKeptLast != inputHead || m_frameOfLoopKeptLast != frameIndex || !m_effectsOfLoopKeptLast.mayBeRunAgainUnseen();
+        (isFirst ? m_innerLoopHasEffects : m_otherCopyOfInnerLoopHasEffects) |= hasEffects;
+    };
     bool otherCodeCameRoundByRow = turnsThatRunOtherCodeComeRound;
     bool copyBesideIsEntered = false;
     bool copyBesideIsBoughtByItself = false;
+    Effects effectsOfCopies = Effects::none();
+    Effects effectsOfFirstCopy = Effects::none();
     for (bool isCopyBeside : { false, true }) {
         if (!specializedStart || m_hasFailed || (isCopyBeside && !copyBesideIsEntered))
             break;
@@ -7443,8 +7451,9 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
             SetForScope testsNothing(m_typedBuildTestsNothing, m_typedBuildTestsNothing);
             SetForScope isLeftAtOtherCode(m_typedBuildIsLeftAtOtherCodeOnUsualWay, m_typedBuildIsLeftAtOtherCodeOnUsualWay);
             SetForScope askedNoList(m_typedBuildAskedNoListThatItWasBoughtFor, m_typedBuildAskedNoListThatItWasBoughtFor);
-            SetForScope report(m_reportOfTypedBuildMadeLast, m_reportOfTypedBuildMadeLast);
-            SetForScope walkWasKept(m_walkOfLoopWasKept, m_walkOfLoopWasKept);
+            std::optional<ReportOfTypedBuild> report = std::exchange(m_reportOfTypedBuildMadeLast, std::nullopt);
+            uint32_t versionedLoopCountBefore = m_versionedLoopCount;
+            SetForScope walkWasKept(m_walkOfLoopWasKept, false);
             SetForScope leavesOutQuestions(m_walksCopyWithoutQuestionsOfEveryTurn, true);
             m_sharedGenericVersions.append(SharedGenericVersion { frameIndex, inputHead, genericStart, genericVersionEntry, true });
             m_versionedLoops.append(VersionedLoop { frameIndex, inputHead, genericVersionEntry, { }, genericStart, { }, false });
@@ -7457,11 +7466,18 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
             bool firstPurchaseIsListed = !m_loopsInFinalBuild.isEmpty() && m_loopsInFinalBuild.last() == boughtFirst;
             if (firstPurchaseIsListed)
                 m_loopsInFinalBuild.removeLast();
+            m_walkOfLoopWasKept = false;
             walkCopyOfLoop(inputHead, entering);
+            noteEffectsOfCopy(false);
             if (firstPurchaseIsListed)
                 m_loopsInFinalBuild.append(boughtFirst);
             popVersionedLoop();
             m_sharedGenericVersions.removeLast();
+            if (report) {
+                bool isWalkedOnce = m_versionedLoopCount == versionedLoopCountBefore && m_walkOfLoopWasKept && m_headOfLoopKeptLast == inputHead && m_frameOfLoopKeptLast == frameIndex;
+                report->effects.merge(isWalkedOnce ? m_effectsOfLoopKeptLast : Effects::unknownCode());
+            }
+            m_reportOfTypedBuildMadeLast = WTF::move(report);
             break;
         }
         for (const auto& [place, entered] : steppedAtHead.asTheyEntered) {
@@ -7625,8 +7641,7 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
             SetForScope listsOverLists(m_listsMadeHereOfTypedBuildOverListsTestedInFront, WTF::move(listsMadeHere));
             walkCopyOfLoop(inputHead, specializedEntryValues.span());
         }
-        if (restartsOuterIteration(inputHead))
-            m_innerLoopHasEffects |= !m_walkOfLoopWasKept || m_headOfLoopKeptLast != inputHead || m_frameOfLoopKeptLast != frameIndex || !m_effectsOfLoopKeptLast.mayBeRunAgainUnseen();
+        noteEffectsOfCopy(!isCopyBeside && !walksOtherKindOf(inputHead));
         m_typedBuildTestsNothing = (!hasTestInFront || (isGuardedByCalleeAlone && !counters.containsIf(isCheckedOnBackEdge))) && hasNoCheckedBinding && m_speculationCount == guessesOpenedInFront;
         m_typedBuildAskedNoListThatItWasBoughtFor = (turnsAreQuietBehindListsFoundFromInFrontAlone || isBoughtForListsFoundFromInFront) && !hasTestInFront && hasNoCheckedBinding && !holdsCounterBelowRoom && !guardsSecondCounters && m_hoistedArrayGuardCount == listsAskedInFront;
         m_walkOfLoopWasKept &= m_headOfLoopKeptLast == inputHead && m_frameOfLoopKeptLast == frameIndex;
@@ -7638,8 +7653,15 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
         bool failingInFrontIsNoRarity = genericVersionEntry && m_versionedLoops.last().frontAsksWhatNothingSpeaksFor;
         if (failingInFrontIsNoRarity && genericStart)
             m_code.makeBlockUnlikely(genericStart, true);
+        effectsOfCopies.merge(m_walkOfLoopWasKept ? m_effectsOfLoopKeptLast : Effects::unknownCode());
+        if (!isCopyBeside)
+            effectsOfFirstCopy = effectsOfCopies;
         if (m_walkOfLoopWasKept)
-            m_reportOfTypedBuildMadeLast = ReportOfTypedBuild { m_effectsOfLoopKeptLast, genericVersionSpeculates, !failingInFrontIsNoRarity && !hasLikelyGenericStartEdge && (hasRareGenericStartEdge || !hasGenericStartEdgeFromGuards) };
+            m_reportOfTypedBuildMadeLast = ReportOfTypedBuild { effectsOfCopies, effectsOfFirstCopy, genericVersionSpeculates, !failingInFrontIsNoRarity && !hasLikelyGenericStartEdge && (hasRareGenericStartEdge || !hasGenericStartEdgeFromGuards) };
+        else if (isCopyBeside && m_reportOfTypedBuildMadeLast)
+            m_reportOfTypedBuildMadeLast->effects.merge(Effects::unknownCode());
+        else if (sharedCopyIsPlainWalk)
+            m_reportOfTypedBuildMadeLast = std::nullopt;
         if (hasSideExits && m_effectsOfLoopKeptLast.mayRunOtherCode())
             m_loopsWithoutQuietIterations.appendIfNotContains(std::pair { static_cast<uint32_t>(frameIndex), inputHead });
         if (listsRead.areTested && !m_hasFailed && m_walkOfLoopWasKept && !preservesHoistedArrayGuards(*this, m_effectsOfLoopKeptLast, listsRead.lists.span(), inputHead))
@@ -7764,7 +7786,7 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
         bindCarriedValues(carriedInFrontOfLoop.span());
         if (knownInFrontOfTestsOfLists && !isUnreachable())
             m_state = WTF::move(*knownInFrontOfTestsOfLists);
-        if (!isUnreachable() && (!genericVersionEntry || !genericStart || !specializedStart)) {
+        if (!isUnreachable() && (!genericVersionEntry || !genericStart || !specializedStart || (isBuiltInFirstCopyAlone(inputHead) && genericStart))) {
             if (!genericStart) {
                 fail("the version for the alternate storage has no generic version to fall back to"_s);
                 return true;
@@ -7796,12 +7818,13 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
                 if (!isBuilt && !m_hasFailed && !isUnreachable())
                     jumpTo(genericStart, { });
                 std::optional<ReportOfTypedBuild> ofSecondCopy = std::exchange(m_reportOfTypedBuildMadeLast, std::nullopt);
-                if (ofFirstCopy && (ofSecondCopy || !isBuilt)) {
+                if (ofFirstCopy) {
                     if (ofSecondCopy) {
                         ofFirstCopy->effects.merge(ofSecondCopy->effects);
                         ofFirstCopy->genericVersionSpeculates &= ofSecondCopy->genericVersionSpeculates;
                         ofFirstCopy->startOfOtherCopyIsRare &= ofSecondCopy->startOfOtherCopyIsRare;
-                    }
+                    } else if (isBuilt)
+                        ofFirstCopy->effects.merge(Effects::unknownCode());
                     m_reportOfTypedBuildMadeLast = WTF::move(ofFirstCopy);
                 }
                 m_typedBuildEndedListsTestedInFront |= endedLists;
@@ -7831,7 +7854,9 @@ bool Walker::tryVersionLoop(BlockID inputHead, const LoopPreview& preview, std::
                 bool firstPurchaseIsListed = !m_loopsInFinalBuild.isEmpty() && m_loopsInFinalBuild.last() == boughtFirst;
                 if (firstPurchaseIsListed)
                     m_loopsInFinalBuild.removeLast();
+                m_walkOfLoopWasKept = false;
                 walkCopyOfLoop(inputHead, entering);
+                noteEffectsOfCopy(false);
                 if (firstPurchaseIsListed)
                     m_loopsInFinalBuild.append(boughtFirst);
                 popVersionedLoop();

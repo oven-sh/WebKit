@@ -86,8 +86,6 @@ aot/ir/AOTTaggedLayouts.cpp
 aot/ir/AOTTypeClosure.cpp
 aot/ir/AOTTypeText.cpp
 aot/ir/AOTTypeTextParser.cpp
-aot/machine/AOTMachineAllocationChecker.cpp
-aot/machine/AOTMachineFrameChecker.cpp
 aot/machine/AOTMachinePrinter.cpp
 aot/plan/AOTHeldRegExps.cpp
 aot/plan/AOTNumberMethodSelectors.cpp

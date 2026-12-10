@@ -1581,6 +1581,14 @@ std::optional<LinkFlow::ListedObject> LinkFlow::findListedObject(FunctionID id, 
         made = list ? bodiesLookedAt(looks).find(maker) : nullptr;
         if (!made || made->isParameter(list))
             return std::nullopt;
+        if (pair) {
+            ValueID closure;
+            ValueID site = findCallWithCallback(id, maker, *made, closure);
+            ValueID receiver = made->value(site).as<Opcode::Call>().thisValueOperand();
+            bool callsMethodOfList = receiver && made->stripCasts(receiver) == list;
+            if (callsMethodOfList && (made->useCount(receiver) != 2 || made->hasIrreducibleFlow() || made->loopOf(made->blockOf(site)) != made->loopOf(made->blockOf(list))))
+                return std::nullopt;
+        }
     }
 
     BuiltinID lister = program.builtins().canonicalID(pair ? BuiltinID(Builtins::ObjectEntries) : BuiltinID(Builtins::ObjectKeys));
@@ -1653,7 +1661,7 @@ bool AccessInLinkAccesses::storesCopiedNamesOnPrototype(const LinkType& subject,
 {
     if (m_access.kind != Kind::Store || subject.objects != LinkType::Objects::Prototype || !(subject == prototypeForLinkAccesses(subject.layout)) || !m_flow.followsNamesOnPrototypeOf(subject.layout))
         return false;
-    if (m_program.admitsReplacedBuiltins || (!source.isNever() && !m_flow.holdsOnlyPlainRecords(source)))
+    if (m_program.admitsReplacedBuiltins || (source.primitives & LinkType::closed(Primitive::All) & ~Primitive::UndefinedOrNull) || (!source.isNever() && !m_flow.holdsOnlyPlainRecords(source)))
         return false;
     Vector<LinkFlow::OwnValue, 16> stored;
     bool namesAreListed = true;
@@ -1762,12 +1770,15 @@ bool LinkFlow::isExportedVariable(VariableID id) const
 {
     std::call_once(m_exportedVariablesAreListed, [&] {
         m_exportedVariables.ensureSize(program.variables.size());
-        for (size_t number = 0; number < program.modules.size(); ++number) {
-            const Module& module = program.modules[number];
-            auto note = [&](VariableID exported) {
-                if (exported && program.at(exported).module == ModuleID(static_cast<uint32_t>(number)))
-                    m_exportedVariables.quickSet(exported.index());
-            };
+        auto note = [&](VariableID exported) {
+            if (exported)
+                m_exportedVariables.quickSet(exported.index());
+        };
+        for (const EvalScope& scope : program.evalScopes) {
+            for (const EvalBinding& binding : scope.bindings)
+                note(binding.variable);
+        }
+        for (const Module& module : program.modules) {
             note(module.exportsVariable);
             for (const ModuleExport& exported : module.exports)
                 note(exported.variable);
@@ -1921,6 +1932,8 @@ std::unique_ptr<LinkFlow::CallsInSight> LinkFlow::listCallsInSight(FunctionID ca
         sites = only.span();
     }
     const ThinSummary& summary = summaries.at(caller);
+    if (std::ranges::any_of(summary.calls, [&](const SummaryCall& call) { return call.callee == SummaryCall::Callee::Binding && call.function == callee && !std::ranges::contains(sites, call.site); }))
+        return found;
     for (ValueID site : sites) {
         auto call = std::ranges::find(summary.calls, site, &SummaryCall::site);
         if (call == summary.calls.end() || call->isConstruction || call->passesList || call->isMadeByProtocol || (call->callee != SummaryCall::Callee::Value && call->callee != SummaryCall::Callee::Binding)) {
@@ -2053,7 +2066,7 @@ bool LinkFlow::appendArrayParameterStrings(FunctionID id, const BodyIndex& index
     }
     for (std::optional<BodyUser> user = closure ? made->onlyUser(closure) : std::nullopt; user && user->kind == BodyUseKind::Operand && opcodesThatStateTypes.contains(made->opcodeOf(user->value)); user = made->onlyUser(closure))
         closure = user->value;
-    uint32_t numberOfCalls = 0;
+    Vector<ValueID, 8> sites;
     for (uint32_t number = 0; closure && number < made->numberOfBlocks(); ++number) {
         for (BodyValue value : made->block(BlockID(number)).values()) {
             if (value.opcode() != Opcode::Call || value.as<Opcode::Call>().calleeOperand() != closure)
@@ -2064,10 +2077,12 @@ bool LinkFlow::appendArrayParameterStrings(FunctionID id, const BodyIndex& index
                 passed = made->value(passed).operand(0);
             if (!passed || made->isParameter(passed) || !made->hasOneUse(passed) || !appendTextsOfWrittenListForLinkAccesses(program, *made, passed, texts))
                 return false;
-            ++numberOfCalls;
+            sites.append(value.id());
         }
     }
-    return numberOfCalls && numberOfCalls < BodyIndex::maxCountedUses && numberOfCalls == made->useCount(closure);
+    if (std::ranges::any_of(summaries.at(maker).calls, [&](const SummaryCall& call) { return call.callee == SummaryCall::Callee::Binding && call.function == id && !sites.contains(call.site); }))
+        return false;
+    return !sites.isEmpty() && sites.size() < BodyIndex::maxCountedUses && sites.size() == made->useCount(closure);
 }
 
 bool LinkFlow::readsUnderIndex(FunctionID id, BodyValue element) const
@@ -2189,12 +2204,7 @@ bool LinkFlow::isListVariableOnlyRead(VariableID id) const
 {
     const Variable& variable = program.at(id);
     ModuleID moduleID = variable.module;
-    bool isOnlyRead = variable.flags.contains(VariableFlags::IsImmutable) && moduleID;
-    if (isOnlyRead) {
-        const Module& module = program.at(moduleID);
-        isOnlyRead = module.exportsVariable != id && std::ranges::none_of(module.exports, [&](const ModuleExport& exported) { return exported.variable == id; }) && std::ranges::none_of(module.syntheticExports, [&](const SyntheticExport& exported) { return exported.variable == id; });
-    }
-    if (!isOnlyRead)
+    if (!variable.flags.contains(VariableFlags::IsImmutable) || !moduleID || isExportedVariable(id))
         return false;
     if (m_modulesWithDirectEval.at(moduleID.index()))
         return false;
@@ -2224,7 +2234,7 @@ void LinkFlow::listNamersOfVariables()
             if (node.kind != SummaryNode::Kind::Variable || node.first >= program.variables.size())
                 continue;
             const Variable& variable = program.variables[node.first];
-            if (variable.module == function.module && variable.flags.contains(VariableFlags::IsImmutable))
+            if (variable.module && variable.flags.contains(VariableFlags::IsImmutable))
                 namings.append({ node.first, FunctionID(index) });
         }
     });
