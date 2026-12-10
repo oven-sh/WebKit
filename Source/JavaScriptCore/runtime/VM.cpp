@@ -1178,6 +1178,8 @@ static void (*thunkBesideCompiledCode(Intrinsic intrinsic))()
             return LLInt::llint_threads_array_push_thunk;
         case BoundFunctionCallIntrinsic:
             return LLInt::llint_threads_bound_function_call_thunk;
+        case TypedArrayLengthIntrinsic:
+            return LLInt::llint_threads_typed_array_length_thunk;
         // The thunks that use nothing which another thread can change.
         case AbsIntrinsic:
         case ArrayIsArrayIntrinsic:

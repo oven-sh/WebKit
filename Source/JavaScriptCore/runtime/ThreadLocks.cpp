@@ -150,6 +150,13 @@ static bool hasExclusiveEntryOf(std::span<Entry> entries, Word& word)
     });
 }
 
+static bool areAllOfCells(std::span<Entry> entries)
+{
+    return std::ranges::none_of(entries, [](auto& entry) {
+        return entry.kind == Kind::Engine || entry.kind == Kind::Group;
+    });
+}
+
 static ALWAYS_INLINE bool trySetHeldBit(Word& word, uint8_t bits)
 {
     if (!word.compare_exchange_strong(bits, bits | heldBit))
@@ -204,11 +211,13 @@ struct Waiter : DoublyLinkedListNode<Waiter> {
 
     Word& word() const { return *entry.word; }
     bool wantsToChangeCell() const { return (kind == Kind::Cell || kind == Kind::CellForCollector) && !isCollector; }
+    bool wantsCodeLock() const { return vm && &word() == &vm->group()->engineLock(EngineLock::Code).word(); }
 
     Entry& entry;
     const Kind kind;
     const Awaited awaited;
     ThreadRecord* const thread { s_current.record };
+    VM* const vm { VMGroup::currentVM() };
     const std::span<Entry> entries { entriesBelow(s_current.top) };
     const bool isCollector { Thread::mayBeGCThread() };
     bool asksToBeWoken { false };
@@ -378,6 +387,7 @@ private:
         BackOffFromCells,
         BorrowGroupLockAtChangeOfCell,
         BorrowStateAtGroupLock,
+        BorrowCodeLock,
         BorrowGroupLock,
         BorrowState,
         BackOffFromEngine,
@@ -386,18 +396,17 @@ private:
     static WayOut wayOut(Waiter& waiter, Waiter& blocker)
     {
         // What is locked inside a lock of the engine is not up to whoever locked the cell around it.
-        auto locksOnlyCells = [](Waiter& thread) {
-            return std::ranges::none_of(thread.entries, [](auto& entry) {
-                return entry.kind == Kind::Engine || entry.kind == Kind::Group;
-            });
-        };
         if (waiter.kind == Kind::SharedCell || waiter.isCollector)
-            return locksOnlyCells(blocker) ? WayOut::ReadFromHolderOfCells : WayOut::Read;
-        if (waiter.kind == Kind::Group)
-            return blocker.wantsToChangeCell() ? WayOut::BorrowGroupLockAtChangeOfCell : WayOut::BorrowGroupLock;
+            return areAllOfCells(blocker.entries) ? WayOut::ReadFromHolderOfCells : WayOut::Read;
+        if (waiter.kind == Kind::Group) {
+            if (blocker.wantsToChangeCell())
+                return WayOut::BorrowGroupLockAtChangeOfCell;
+            // To its holder that is as if a watchpoint had initialized a LazyProperty.
+            return waiter.wantsCodeLock() ? WayOut::BorrowCodeLock : WayOut::BorrowGroupLock;
+        }
         if (waiter.kind == Kind::Engine)
             return blocker.kind == Kind::Group ? WayOut::BorrowStateAtGroupLock : WayOut::BorrowState;
-        return locksOnlyCells(waiter) ? WayOut::BackOffFromCells : WayOut::BackOffFromEngine;
+        return areAllOfCells(waiter.entries) ? WayOut::BackOffFromCells : WayOut::BackOffFromEngine;
     }
 
     // A thread that wants to change a cell backs off: it lets go of everything and starts again. Any other borrows: it goes
@@ -489,6 +498,12 @@ static void release(Entry& entry)
         WaitingRoom::singleton().repayLoans(word);
 }
 
+static bool isCellOfCurrentThread(const JSCell* cell)
+{
+    // Compiled code has cells in its frames.
+    return Thread::currentSingleton().stack().contains(const_cast<JSCell*>(cell)) || &cell->owningVM() == VMGroup::currentVM();
+}
+
 // The next writer pays for sharedBit with a look at every thread, so it is set for a sample of the readers only: sooner for
 // one that has to wait, and not for one that has its own cell to itself.
 static void acquireShared(Entry& entry, const JSCell* cell)
@@ -501,9 +516,7 @@ static void acquireShared(Entry& entry, const JSCell* cell)
             // The period varies, so that a loop over a few cells gets to each of them.
             static constinit thread_local uint8_t jitter;
             s_current.sharedLocksUntilSample = 128 + 8 * s_numberOfRecords.load(std::memory_order_relaxed) + (++jitter % 23);
-            // Compiled code has cells in its frames.
-            bool isOwnCell = cell && (Thread::currentSingleton().stack().contains(const_cast<JSCell*>(cell)) || &cell->owningVM() == VMGroup::currentVM());
-            if ((failures || !isOwnCell) && word.compare_exchange_strong(bits, bits | sharedBit))
+            if ((failures || !cell || !isCellOfCurrentThread(cell)) && word.compare_exchange_strong(bits, bits | sharedBit))
                 bits |= sharedBit;
         }
         if ((bits & lockBits) == sharedBit && tryTakeSlot(word, entry))
@@ -557,7 +570,8 @@ static void acquireFrom(Entry* entry, const JSCell* cell)
 {
     while (entry != s_current.top) {
         Word& word = *entry->word;
-        auto outerEntries = entriesBelow(entry);
+        // A recursion can have many entries, and none of them holds a word that has neither bit.
+        auto outerEntries = word.load(std::memory_order_relaxed) & lockBits ? entriesBelow(entry) : std::span<Entry> { };
         Entry* outermost = outermostEntryOf(outerEntries, word);
         if (entry->kind == Kind::SharedCell) {
             if (!outermost)
@@ -567,7 +581,7 @@ static void acquireFrom(Entry* entry, const JSCell* cell)
             releaseAll();
             tryAcquireExclusive(outermost ? *outermost : *entry, entry->kind);
             releaseAll();
-            entry = outerEntries.data();
+            entry = entriesBelow(entry).data();
             continue;
         }
         ++entry;
