@@ -808,7 +808,7 @@ public:
     static constexpr ptrdiff_t offsetOfAsyncContextData() { return OBJECT_OFFSETOF(JSGlobalObject, m_asyncContextData); }
 #endif
 
-    bool hasDebugger() const { return m_debugger; }
+    bool hasDebugger() const { return debugger(); }
     NODELETE bool hasInteractiveDebugger() const;
     const RuntimeFlags& runtimeFlags() const LIFETIME_BOUND { return m_runtimeFlags; }
 
@@ -1341,7 +1341,8 @@ public:
     inline void setProfileGroup(unsigned);
     inline unsigned profileGroup() const;
 
-    Debugger* debugger() const { return m_debugger; }
+    // A debugger sees only the thread that made the realm.
+    Debugger* debugger() const { return m_debugger && &vm() == m_vm ? m_debugger : nullptr; }
     void setDebugger(Debugger*);
 
     const GlobalObjectMethodTable* globalObjectMethodTable() const { return m_globalObjectMethodTable; }

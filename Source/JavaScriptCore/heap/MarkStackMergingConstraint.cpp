@@ -51,7 +51,7 @@ void MarkStackMergingConstraint::prepareToExecuteImpl(const AbstractLocker&, Abs
 {
     // Logging the work here ensures that the constraint solver knows that it doesn't need to produce
     // anymore work.
-    size_t size = m_heap.m_mutatorMarkStack->size() + m_heap.collector().m_raceMarkStack->size();
+    size_t size = m_heap.m_mutatorMarkStack->size() + (m_heap.vm().isThreadVM() ? 0 : m_heap.collector().m_raceMarkStack->size());
     visitor.addToVisitCount(size);
     
     dataLogIf(Options::logGC(), "(", size, ")");
@@ -70,9 +70,8 @@ void MarkStackMergingConstraint::executeImplImpl(Visitor& visitor)
         return;
 
     m_heap.m_mutatorMarkStack->transferTo(visitor.mutatorMarkStack());
-    // Every heap of the collection has this constraint.
-    Locker locker { m_heap.collector().m_raceMarkStackLock };
-    m_heap.collector().m_raceMarkStack->transferTo(visitor.mutatorMarkStack());
+    if (!m_heap.vm().isThreadVM())
+        m_heap.collector().m_raceMarkStack->transferTo(visitor.mutatorMarkStack());
 }
 
 void MarkStackMergingConstraint::executeImpl(AbstractSlotVisitor& visitor) { executeImplImpl(visitor); }

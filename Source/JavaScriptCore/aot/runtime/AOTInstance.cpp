@@ -1787,7 +1787,9 @@ JSValue ProgramStatics::readVariable(Instance& instance, SlotData slot)
         return value;
     if (std::optional<FunctionID> function = findFunctionVariable(statics.m_tables, offset)) {
         JSCell* closure = closures.closure(vm, *function);
-        write(instance, slot, closure);
+        // Another thread may have stored into the variable since.
+        if (!threadsEnabled()) [[likely]]
+            write(instance, slot, closure);
         return closure;
     }
     return { };
@@ -2106,8 +2108,9 @@ ProgramStatics::ProgramStatics(State& state)
 
 void ProgramStatics::clearCaches()
 {
+    uint8_t* statics = instanceOfCurrentThread(m_instance).statics();
     for (const StaticsRange& range : m_tables.staticsClearedEachCollection()) {
-        for (uint64_t& word : std::span { reinterpret_cast<uint64_t*>(m_instance.statics() + range.offset), range.size / sizeof(uint64_t) }) {
+        for (uint64_t& word : std::span { reinterpret_cast<uint64_t*>(statics + range.offset), range.size / sizeof(uint64_t) }) {
             if (word)
                 word = 0;
         }
