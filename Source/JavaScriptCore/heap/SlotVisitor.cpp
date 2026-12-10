@@ -715,6 +715,7 @@ NEVER_INLINE void SlotVisitor::drain(MonotonicTime timeout)
 
 size_t SlotVisitor::performIncrementOfDraining(size_t bytesRequested)
 {
+    UnlockedCellAccessScope unlockedAccess;
     RELEASE_ASSERT(m_isInParallelMode);
 
     size_t cellsRequested = bytesRequested / MarkedBlock::atomSize;

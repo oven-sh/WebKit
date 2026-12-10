@@ -178,6 +178,37 @@ private:
 extern template class CreatedAtFirstUse<PropertyCaches>;
 extern template class CreatedAtFirstUse<StringKeyCache>;
 
+// For a type that is incomplete here.
+template<typename T, size_t size>
+class MadeInPlace {
+    WTF_MAKE_NONCOPYABLE(MadeInPlace);
+public:
+    MadeInPlace() = default;
+
+    ~MadeInPlace()
+    {
+        if (std::exchange(m_isMade, false))
+            std::destroy_at(&**this);
+    }
+
+    explicit operator bool() const { return m_isMade; }
+    T& operator*() const { return *reinterpret_cast<T*>(m_bytes); }
+    T* operator->() const { return &**this; }
+
+    template<typename... Arguments>
+    void make(Arguments&&... arguments)
+    {
+        static_assert(sizeof(T) <= size && alignof(T) <= alignof(void*));
+        ASSERT(!m_isMade);
+        new (NotNull, m_bytes) T(std::forward<Arguments>(arguments)...);
+        m_isMade = true;
+    }
+
+private:
+    alignas(void*) mutable uint8_t m_bytes[size];
+    bool m_isMade { false };
+};
+
 struct FieldUnderDeclaredName {
     const LayoutData* layoutOfObject;
     const FieldData* declared;
@@ -206,6 +237,7 @@ struct State {
     WTF_MAKE_NONCOPYABLE(State);
 
     static State* create(Instance&);
+    static State* createView(Instance&, State& home);
     ~State();
 
     static State& of(JSGlobalObject* realm) { return *Instance::of(realm)->state; }
@@ -238,7 +270,7 @@ struct State {
     std::unique_ptr<FirstAdditions> firstAdditions;
     std::unique_ptr<Modules> modules;
     std::unique_ptr<BuiltinModuleTable> builtinModules;
-    std::unique_ptr<ObjectModel> objects;
+    MadeInPlace<ObjectModel, 9 * sizeof(void*)> objects;
     std::unique_ptr<CoroutineTable> coroutines;
     std::unique_ptr<BuiltinFamilyState> builtinFamilies;
     std::unique_ptr<GlobalBindings> globalBindings;
@@ -255,11 +287,36 @@ struct State {
     uint32_t slowPathReadCountAtPendingRead { 0 };
     bool acceptsForeignBinaryData { false };
     bool disallowsEvaluation { false };
+    // With useJSThreads, each thread but the realm's own runs on a view of the instance. See AOTInstanceViews.h.
+    State& home;
+    std::atomic<State*> nextView { nullptr };
+    bool isView() const { return &home != this; }
+    ALWAYS_INLINE State& ofCurrentThread()
+    {
+        if (threadsEnabled()) [[unlikely]]
+            return *JSGlobalObject::aotInstanceOfCurrentThreadSlow(&instance)->state;
+        return *this;
+    }
+
     void countWriteForEffectsNet(Typed::CountInEffectsNet count) { ++writesCountedForEffectsNet[static_cast<size_t>(count)]; }
 
 private:
     explicit State(Instance&);
+    State(Instance&, State& home);
 };
+
+ALWAYS_INLINE Instance& instanceOfCurrentThread(Instance& instance)
+{
+    return *JSGlobalObject::aotInstanceOfCurrentThread(&instance);
+}
+
+// The home first. Views are added under EngineLock::Code, and live as long as the home.
+template<typename Functor>
+void forEachThreadState(State& state, const Functor& functor)
+{
+    for (State* each = &state.home; each; each = each->nextView.load(std::memory_order_acquire))
+        functor(*each);
+}
 
 template<typename T>
 T* ZeroedTableArena::allocate(size_t count)

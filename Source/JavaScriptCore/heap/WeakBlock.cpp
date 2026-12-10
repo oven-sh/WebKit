@@ -43,7 +43,8 @@ DEFINE_ALLOCATOR_WITH_HEAP_IDENTIFIER(WeakBlock);
 WeakBlock* WeakBlock::create(JSC::Heap& heap, CellContainer container)
 {
 #if USE(BUN_JSC_ADDITIONS)
-    void* memory = MarkedBlockCage::keepsSpareWeakBlocks() ? heap.cage().allocateWeakBlock(heap.vm()) : WeakBlockMalloc::alignedMalloc(blockSize, blockSize);
+    VM& vm = vmOfCurrentThread(heap.vm());
+    void* memory = MarkedBlockCage::keepsSpareWeakBlocks() ? vm.heap.cage().allocateWeakBlock(vm) : WeakBlockMalloc::alignedMalloc(blockSize, blockSize);
 #else
     void* memory = WeakBlockMalloc::alignedMalloc(blockSize, blockSize);
 #endif

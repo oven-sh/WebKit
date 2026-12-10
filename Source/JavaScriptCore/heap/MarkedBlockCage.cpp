@@ -38,6 +38,7 @@
 #include <wtf/OSAllocator.h>
 #include <wtf/PageBlock.h>
 #include <wtf/StackPointer.h>
+#include <wtf/ThreadSafeRefCounted.h>
 #include <wtf/Threading.h>
 #include <wtf/Vector.h>
 #include <wtf/text/MakeString.h>
@@ -402,10 +403,151 @@ void MarkedBlockCage::willRunProgram()
     while (taken > most && !s_numberOfBlocksOfStartedVM.compare_exchange_weak(most, taken, std::memory_order_relaxed)) { }
 }
 
-MarkedBlockCage::MarkedBlockCage()
+static size_t sizeOfReserveOf(ReservedRangeHeap& range)
+{
+    return std::clamp(range.reservedSize() / reserveDivisor, smallestReserveSize, largestReserveSize);
+}
+
+static void returnRangeToPool(ReservedRangeHeap& range)
+{
+    range.releaseFreeMemory();
+    Locker locker { s_poolLock };
+    s_freeRanges->append(&range);
+}
+
+static bool mayCollectForRoom(VM& vm)
+{
+    return !vm.heap.isDeferred() && !ThreadLocks::holdsAny();
+}
+
+static bool tryGrowTableOfSymbolsEarly(VM& vm)
+{
+    auto& symbols = vm.rootVM().symbolImplToSymbolMap;
+    SharedStateLocker locker { symbols.threadLock() };
+    return symbols.tryGrowEarly();
+}
+
+// Any thread can fill the range, and then all of them find no room. The reserve is handed to them piece by piece. If it were freed
+// into the range, as that of a single VM is, one thread would use up what another needs to get to its poll.
+class MarkedBlockCage::Group final : public ThreadSafeRefCounted<Group> {
+    WTF_DEPRECATED_MAKE_FAST_ALLOCATED(Group);
+public:
+    Group(ReservedRangeHeap& range, bool ownsRange)
+        : m_range(range)
+        , m_ownsRange(ownsRange)
+    {
+    }
+
+    ~Group()
+    {
+        Locker locker { m_lock };
+        for (void* piece : m_chunks)
+            m_range.free(piece);
+        for (void* piece : m_largePieces)
+            m_range.free(piece);
+        if (m_ownsRange)
+            returnRangeToPool(m_range);
+    }
+
+    // Whether the reserve is whole afterwards.
+    bool tryFill(size_t maxNumberOfChunksToTake)
+    {
+        size_t goal = sizeOfReserveOf(m_range) / reserveChunkSize + numberOfCages() * smallestShare;
+        if (m_numberOfChunks.load(std::memory_order_relaxed) >= goal)
+            return true;
+        Locker locker { m_lock };
+        if (m_largePieces.size() < std::min<size_t>(numberOfCages(), maxNumberOfLargePieces) && m_chunks.size() * reserveChunkSize >= m_largePieces.size() * largeCellReserveSize) {
+            if (void* piece = m_range.tryAllocateAligned(MarkedBlock::blockSize, largeCellReserveSize))
+                m_largePieces.append(piece);
+        }
+        while (m_chunks.size() < goal && maxNumberOfChunksToTake--) {
+            void* chunk = m_range.tryAllocateAligned(MarkedBlock::blockSize, reserveChunkSize);
+            if (!chunk)
+                break;
+            m_chunks.append(chunk);
+        }
+        m_numberOfChunks.store(m_chunks.size(), std::memory_order_relaxed);
+        return m_chunks.size() >= goal;
+    }
+
+    bool tryGiveShare(Vector<void*>& chunks, bool isLast)
+    {
+        Locker locker { m_lock };
+        size_t kept = isLast ? 0 : sizeOfReserveOf(m_range) / reserveChunkSize / lastReserveDivisor;
+        if (m_chunks.size() <= kept)
+            return false;
+        size_t available = m_chunks.size() - kept;
+        for (size_t count = std::min(available, std::max(available / numberOfCages(), smallestShare)); count--;)
+            chunks.append(m_chunks.takeLast());
+        m_numberOfChunks.store(m_chunks.size(), std::memory_order_relaxed);
+        return true;
+    }
+
+    void takeBack(void* chunk)
+    {
+        Locker locker { m_lock };
+        m_chunks.append(chunk);
+        m_numberOfChunks.store(m_chunks.size(), std::memory_order_relaxed);
+    }
+
+    void* tryGiveLargePiece()
+    {
+        Locker locker { m_lock };
+        return m_largePieces.isEmpty() ? nullptr : m_largePieces.takeLast();
+    }
+
+    std::atomic<uintptr_t> lowestAllocation { std::numeric_limits<uintptr_t>::max() };
+    std::atomic<uintptr_t> endOfHighestAllocation { 0 };
+    std::atomic<uint64_t> bytesTaken { 0 };
+    std::atomic<unsigned> numberOfThreadsCollectingForRoom { 0 };
+
+private:
+    // About a block for each kind of cell that it takes to make an error and to catch it.
+    static constexpr size_t smallestShare = 16;
+    static constexpr size_t maxNumberOfLargePieces = 4;
+
+    size_t numberOfCages() const { return refCount(); }
+
+    ReservedRangeHeap& m_range;
+    const bool m_ownsRange;
+    Lock m_lock;
+    Vector<void*> m_chunks WTF_GUARDED_BY_LOCK(m_lock);
+    Vector<void*, maxNumberOfLargePieces> m_largePieces WTF_GUARDED_BY_LOCK(m_lock);
+    std::atomic<size_t> m_numberOfChunks { 0 };
+};
+
+MarkedBlockCage::CollectingForRoomScope::CollectingForRoomScope(MarkedBlockCage& cage)
+    : m_cage(cage)
+{
+    if (m_cage.m_group)
+        ++m_cage.m_group->numberOfThreadsCollectingForRoom;
+}
+
+MarkedBlockCage::CollectingForRoomScope::~CollectingForRoomScope()
+{
+    if (m_cage.m_group)
+        --m_cage.m_group->numberOfThreadsCollectingForRoom;
+}
+
+bool MarkedBlockCage::someThreadCollectsForRoom() const
+{
+    return m_group && m_group->numberOfThreadsCollectingForRoom.load();
+}
+
+MarkedBlockCage::MarkedBlockCage(MarkedBlockCage* cageOfRootVM)
 {
     if (!isEnabled())
         return;
+    if (cageOfRootVM) {
+        m_group = cageOfRootVM->m_group;
+        m_range = cageOfRootVM->m_range;
+        m_sharesRange = cageOfRootVM->m_sharesRange;
+        m_isInFirstRange = cageOfRootVM->m_isInFirstRange;
+        m_start = cageOfRootVM->m_start;
+        m_base = cageOfRootVM->m_base;
+        m_size = cageOfRootVM->m_size;
+        return;
+    }
 
     {
         Locker locker { s_poolLock };
@@ -426,6 +568,8 @@ MarkedBlockCage::MarkedBlockCage()
         m_base = m_start - distanceOfStartFromBase();
         m_size = m_range->size();
     }
+    if (threadsEnabled())
+        m_group = adoptRef(*new Group(*m_range, !m_sharesRange));
     if (m_sharesRange)
         tryKeepSharedReserve(*m_range);
 }
@@ -443,12 +587,8 @@ MarkedBlockCage::~MarkedBlockCage()
         StructureAlignedMemoryAllocator::didThrowOutOfMemoryError();
         StructureAlignedMemoryAllocator::tryFillReserve();
     }
-    if (!m_range || m_sharesRange)
-        return;
-
-    m_range->releaseFreeMemory();
-    Locker locker { s_poolLock };
-    s_freeRanges->append(m_range);
+    if (m_range && !m_sharesRange && !m_group)
+        returnRangeToPool(*m_range);
 }
 
 void* MarkedBlockCage::tryAllocateAligned(size_t alignment, size_t size)
@@ -463,8 +603,30 @@ void* MarkedBlockCage::tryAllocateAligned(size_t alignment, size_t size)
     return result;
 }
 
+bool MarkedBlockCage::tryTakeShareOfReserveOfGroup(bool isLast)
+{
+    // With a share left and the reserve released, the allocation that failed is one that no chunk is of use to.
+    if (m_reserve.isEmpty() ? !m_group->tryGiveShare(m_reserve, isLast) : m_hasReleasedReserve)
+        return false;
+    m_numberOfChunksReleased = isLast ? 0 : m_reserve.size();
+    m_hasReleasedReserve = true;
+    return true;
+}
+
+// What is left of a share after the error has been thrown is for the code that catches it.
+void* MarkedBlockCage::tryAllocateFromShareOfReserve(size_t size)
+{
+    if (size <= reserveChunkSize)
+        return m_reserve.isEmpty() ? nullptr : m_reserve.takeLast();
+    return m_hasReleasedReserve && size <= largeCellReserveSize ? m_group->tryGiveLargePiece() : nullptr;
+}
+
 void* MarkedBlockCage::tryAllocateAlignedFromSharedReserve(size_t alignment, size_t size)
 {
+    if (void* result = m_group && alignment <= MarkedBlock::blockSize ? tryAllocateFromShareOfReserve(size) : nullptr) {
+        didAllocate(result, size);
+        return result;
+    }
     if (!m_usesSharedReserve || alignment > MarkedBlock::blockSize || size > reserveChunkSize)
         return nullptr;
     void* result;
@@ -484,6 +646,8 @@ void* MarkedBlockCage::tryAllocate(size_t size)
     if (!m_range)
         return nullptr;
     void* result = m_range->tryAllocate(size);
+    if (!result && m_group)
+        result = tryAllocateFromShareOfReserve(size);
     if (!result && m_hasReleasedReserve && size <= largeCellReserveSize)
         result = std::exchange(m_largeCellReserve, nullptr);
     if (!result && m_usesSharedReserve)
@@ -545,7 +709,17 @@ void MarkedBlockCage::keepReserveOnceHalfFull()
         m_owesSharedReserve = !tryKeepSharedReserve(*m_range, 1);
     if (m_hasReleasedReserve)
         return;
-    size_t size = std::clamp(m_range->reservedSize() / reserveDivisor, smallestReserveSize, largestReserveSize);
+    if (m_group) {
+        if (m_group->endOfHighestAllocation.load(std::memory_order_relaxed) <= m_start + m_range->initialSegmentSize() / 2)
+            return;
+        // A whole reserve says that the range has room again.
+        if (m_group->tryFill(1)) {
+            for (void* chunk : std::exchange(m_reserve, { }))
+                m_range->free(chunk);
+        }
+        return;
+    }
+    size_t size = sizeOfReserveOf(*m_range);
     if (m_numberOfBlocksTaken.load(std::memory_order_relaxed) <= numberOfBlocksOfNewVM || m_endOfHighestAllocation.load(std::memory_order_relaxed) <= m_start + m_range->initialSegmentSize() / 2) {
         if (!s_isGrowable && !m_sharesRange)
             return;
@@ -563,8 +737,10 @@ bool MarkedBlockCage::releaseReserve()
 {
     if (!m_range)
         return false;
+    if (m_group)
+        return tryTakeShareOfReserveOfGroup(false);
     // A share of the whole reserve: a program that is told again and again, and lets go of nothing, does not get the last of it piece by piece.
-    size_t numberOfChunksKept = std::clamp(m_range->reservedSize() / reserveDivisor, smallestReserveSize, largestReserveSize) / reserveChunkSize / lastReserveDivisor;
+    size_t numberOfChunksKept = sizeOfReserveOf(*m_range) / reserveChunkSize / lastReserveDivisor;
     if (m_hasReleasedReserve || m_reserve.size() <= numberOfChunksKept)
         return false;
     m_numberOfChunksReleased = m_reserve.size() - numberOfChunksKept;
@@ -594,7 +770,7 @@ bool MarkedBlockCage::tryRestoreReleasedReserves(VM& vm)
         m_exhaustedHeaps.remove(ExhaustedHeap::Structures);
     }
     if (m_exhaustedHeaps.contains(ExhaustedHeap::Tables)) {
-        if (!vm.symbolImplToSymbolMap.tryGrowEarly())
+        if (!tryGrowTableOfSymbolsEarly(vm))
             return false;
         m_exhaustedHeaps.remove(ExhaustedHeap::Tables);
     }
@@ -618,6 +794,18 @@ bool MarkedBlockCage::tryRestoreOwnReserve()
 {
     if (!m_hasReleasedReserve || !m_numberOfChunksReleased)
         return false;
+    if (m_group) {
+        // Whatever room there is stays with this thread if it is not enough.
+        while (m_reserve.size() < m_numberOfChunksReleased) {
+            void* chunk = m_range->tryAllocateAligned(MarkedBlock::blockSize, reserveChunkSize);
+            if (!chunk)
+                return false;
+            m_reserve.append(chunk);
+        }
+        for (void* chunk : std::exchange(m_reserve, { }))
+            m_group->takeBack(chunk);
+        m_numberOfChunksReleased = 0;
+    }
     size_t numberOfChunksKept = m_reserve.size();
     while (m_reserve.size() < numberOfChunksKept + m_numberOfChunksReleased) {
         void* chunk = m_range->tryAllocateAligned(MarkedBlock::blockSize, reserveChunkSize);
@@ -636,7 +824,7 @@ bool MarkedBlockCage::tryRestoreOwnReserve()
 
 bool MarkedBlockCage::tryTakeBackOutOfMemoryError(VM& vm)
 {
-    if (!m_owesCollection || vm.heap.isDeferred())
+    if (!m_owesCollection || !mayCollectForRoom(vm))
         return false;
     m_owesCollection = false;
     vm.heap.collectForExhaustedCage();
@@ -813,13 +1001,13 @@ static NEVER_INLINE void logHoldersOfLongLists(VM& vm)
 
 bool MarkedBlockCage::tryTakeBackOutOfMemoryErrorAtPoll(VM& vm)
 {
-    if (endWaitsForCollection() && vm.heap.isDeferred())
+    if (endWaitsForCollection() && !mayCollectForRoom(vm))
         return true;
     m_errorWaitsForPoll = false;
     // A collection takes its own memory from malloc, and malloc has none.
     if (!m_exhaustedHeaps.isEmpty() && m_exhaustedHeaps.containsOnly({ ExhaustedHeap::ListOfArrayBuffers, ExhaustedHeap::WeakBlocks }))
         return false;
-    if (vm.heap.isDeferred() || (m_hasCollectedAtPoll && !m_owesCollection))
+    if (!mayCollectForRoom(vm) || (m_hasCollectedAtPoll && !m_owesCollection))
         return false;
     m_owesCollection = false;
     m_hasCollectedAtPoll = true;
@@ -849,7 +1037,7 @@ bool MarkedBlockCage::tryTakeBackOutOfMemoryErrorAtPoll(VM& vm)
 bool MarkedBlockCage::releaseLastReserve()
 {
     // Both at once: the chunks of this VM are no room for a cell that is larger than a block.
-    bool hasReleased = releaseOwnLastReserve();
+    bool hasReleased = m_group ? tryTakeShareOfReserveOfGroup(true) : releaseOwnLastReserve();
     return tryUseSharedReserve() || hasReleased;
 }
 
@@ -883,21 +1071,25 @@ bool MarkedBlockCage::releaseOwnLastReserve()
 
 void MarkedBlockCage::didAllocate(const void* pointer, size_t size)
 {
+    if (m_group)
+        m_group->bytesTaken.fetch_add(size, std::memory_order_relaxed);
+    auto& lowestAllocation = m_group ? m_group->lowestAllocation : m_lowestAllocation;
+    auto& endOfHighestAllocation = m_group ? m_group->endOfHighestAllocation : m_endOfHighestAllocation;
     uintptr_t begin = std::bit_cast<uintptr_t>(pointer);
     uintptr_t end = begin + size;
 
-    uintptr_t lowest = m_lowestAllocation.load(std::memory_order_relaxed);
-    while (begin < lowest && !m_lowestAllocation.compare_exchange_weak(lowest, begin, std::memory_order_relaxed)) { }
+    uintptr_t lowest = lowestAllocation.load(std::memory_order_relaxed);
+    while (begin < lowest && !lowestAllocation.compare_exchange_weak(lowest, begin, std::memory_order_relaxed)) { }
 
-    uintptr_t endOfHighest = m_endOfHighestAllocation.load(std::memory_order_relaxed);
-    while (end > endOfHighest && !m_endOfHighestAllocation.compare_exchange_weak(endOfHighest, end, std::memory_order_relaxed)) { }
+    uintptr_t endOfHighest = endOfHighestAllocation.load(std::memory_order_relaxed);
+    while (end > endOfHighest && !endOfHighestAllocation.compare_exchange_weak(endOfHighest, end, std::memory_order_relaxed)) { }
 }
 
 MarkedBlockCage::Indices MarkedBlockCage::usedIndices() const
 {
     constexpr uintptr_t bytesPerIndex = 1 << shift;
-    uintptr_t lowest = m_lowestAllocation.load(std::memory_order_relaxed);
-    uintptr_t end = m_endOfHighestAllocation.load(std::memory_order_relaxed);
+    uintptr_t lowest = (m_group ? m_group->lowestAllocation : m_lowestAllocation).load(std::memory_order_relaxed);
+    uintptr_t end = (m_group ? m_group->endOfHighestAllocation : m_endOfHighestAllocation).load(std::memory_order_relaxed);
     if (lowest >= end)
         return { };
     uint64_t count = (end - lowest + bytesPerIndex - 1) >> shift;
@@ -930,7 +1122,7 @@ static auto withLimitOfMarkedBlockCage(const auto& functor)
     bool isInGB = !(size % GB);
     if (size < std::min(static_cast<size_t>(Options::markedBlockCageSizeInMB()) * MB, static_cast<size_t>(MarkedBlockCage::maxSize) - MarkedBlockCage::distanceOfStartFromBase()))
         return functor("The limit on address space (ulimit -v) leaves the threads of this executable "_s, size / MB, " MB for JavaScript objects. Raise the limit, or build with --aot-huge-heap."_s);
-    return functor("Each thread of a compiled executable can use "_s, size / (isInGB ? GB : MB), isInGB ? " GB"_s : " MB"_s, " for JavaScript objects. Build with --aot-huge-heap to remove the limit. The executable then uses more memory and runs slower."_s);
+    return functor(threadsEnabled() ? "The threads of a compiled executable together can use "_s : "Each thread of a compiled executable can use "_s, size / (isInGB ? GB : MB), isInGB ? " GB"_s : " MB"_s, " for JavaScript objects. Build with --aot-huge-heap to remove the limit. The executable then uses more memory and runs slower."_s);
 }
 
 static auto withLimitOfStructureHeap(const auto& functor)
@@ -1005,6 +1197,11 @@ void MarkedBlockCage::didFindNoRoom(VM& vm, ExhaustedHeap exhaustedHeap)
     // The same request, trying again after its collection.
     if (!bytesAllocatedSinceLastFull)
         return;
+    // The room that the last collection made may have gone to other threads.
+    if (m_group) {
+        uint64_t bytesTaken = m_group->bytesTaken.load(std::memory_order_relaxed);
+        bytesAllocatedSinceLastFull = std::max(bytesAllocatedSinceLastFull, bytesTaken - std::exchange(m_bytesTakenByGroupWhenLastFull, bytesTaken));
+    }
     if (bytesAllocatedSinceLastFull >= vm.heap.objectSpace().capacity() / barrenCollectionDivisor) {
         m_numberOfBarrenCollections = 0;
         m_numberOfBarrenCollectionsSinceRoom = 0;
@@ -1092,12 +1289,12 @@ void MarkedBlockCage::willUseLastReserve(VM& vm)
 
 void MarkedBlockCage::willAddSymbol(VM& vm)
 {
-    if (!s_isGrowable || vm.symbolImplToSymbolMap.tryGrowEarly()) [[likely]]
+    if (!s_isGrowable || tryGrowTableOfSymbolsEarly(vm)) [[likely]]
         return;
     if (vm.traps().needsOutOfMemoryError())
         return;
     // A collection takes dead Symbols out of the table. The caller is about to allocate a cell, so it collects here if it may collect at all.
-    if (vm.heap.tryCollectForExhaustedCage(nullptr, nullptr) && vm.symbolImplToSymbolMap.tryGrowEarly())
+    if (vm.heap.tryCollectForExhaustedCage(nullptr, nullptr) && tryGrowTableOfSymbolsEarly(vm))
         return;
     vm.heap.cage().addExhaustedHeap(ExhaustedHeap::Tables);
     vm.traps().setNeedsOutOfMemoryError(true);
@@ -1113,7 +1310,7 @@ void MarkedBlockCage::willAddArrayBuffer(VM& vm)
     vm.traps().setNeedsOutOfMemoryError(true);
 #if ENABLE(AOT)
     // The heap counts the bytes of the buffer next and may collect there.
-    if (vm.hasCompiledCode() && !vm.heap.isDeferred())
+    if (vm.hasCompiledCode() && mayCollectForRoom(vm))
         AOT::HeapHooks::didFindNoRoomWhereCollectionMayRun(vm);
 #endif
 }
@@ -1155,7 +1352,7 @@ void* MarkedBlockCage::allocateWeakBlock(VM& vm)
     if (!tryFillSpareWeakBlocks() && !vm.traps().needsOutOfMemoryError()) [[unlikely]] {
         addExhaustedHeap(ExhaustedHeap::WeakBlocks);
 #if ENABLE(AOT)
-        if (vm.hasCompiledCode() && !vm.heap.isDeferred())
+        if (vm.hasCompiledCode() && mayCollectForRoom(vm))
             AOT::HeapHooks::didFindNoRoomWhereCollectionMayRun(vm);
 #endif
         vm.traps().setNeedsOutOfMemoryError(true);

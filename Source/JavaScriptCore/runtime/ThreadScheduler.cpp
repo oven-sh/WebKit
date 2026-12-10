@@ -9,6 +9,8 @@
 #include "JSCInlines.h"
 #include "JSPromise.h"
 #include "JSThread.h"
+#include "TopExceptionScope.h"
+#include "VMEntryScope.h"
 #include <wtf/RunLoop.h>
 #include <wtf/TZoneMallocInlines.h>
 
@@ -25,39 +27,51 @@ Ref<ThreadWaiter> ThreadWaiter::createAsync(VM& vm, JSPromise* promise, Vector<J
     return waiter;
 }
 
-void ThreadWaiter::wake()
+bool ThreadWaiter::wake()
 {
+    VMGroupMember& member = *m_vm.groupMember();
+    if (member.isTerminated.load())
+        return false;
     if (m_continuation) {
-        m_vm.deferredWorkTimer->scheduleWorkSoonIfActive(m_ticket, [continuation = WTF::move(m_continuation)](DeferredWorkTimer::Ticket& ticket) {
+        return m_vm.deferredWorkTimer->scheduleWorkSoonIfActive(m_ticket, [continuation = WTF::move(m_continuation)](DeferredWorkTimer::Ticket& ticket) {
             auto* promise = uncheckedDowncast<JSPromise>(ticket.target());
             continuation(promise->realm(), promise);
         });
-        return;
     }
-    VMGroupMember& member = *m_vm.groupMember();
     Locker locker { member.parkingLock };
     m_isWoken.store(true);
     member.parkingCondition.notifyOne();
+    return true;
 }
 
 auto ThreadWaiter::sleep(MonotonicTime deadline) -> Result
 {
+    auto scope = DECLARE_THROW_SCOPE(m_vm);
     VMGroupMember& member = *m_vm.groupMember();
+    bool mayTerminate = !m_vm.traps().isDeferringTermination();
     auto isInterrupted = [&] {
-        return m_vm.traps().needHandling(VMTraps::NeedWatchdogCheck) || (m_vm.traps().needHandling(VMTraps::NeedTermination) && !m_vm.traps().isDeferringTermination());
+        return m_vm.traps().needHandling(VMTraps::NeedWatchdogCheck) || (mayTerminate && m_vm.hasPendingTermination());
     };
     for (;;) {
         {
             BlockingScope blocking;
             Locker locker { member.parkingLock };
             member.parkingCondition.waitUntil(member.parkingLock, deadline, [&] {
-                return m_isWoken.load() || isInterrupted();
+                return m_isWoken.load() || isInterrupted() || member.isTerminated.load();
             });
         }
         if (m_isWoken.load())
             return Result::Woken;
-        if (m_vm.hasExceptionsAfterHandlingTraps())
+        RETURN_IF_EXCEPTION(scope, Result::Terminated);
+        if (mayTerminate) {
+            m_vm.throwTerminationExceptionIfNeeded();
+            RETURN_IF_EXCEPTION(scope, Result::Terminated);
+        } else if (member.isTerminated.load()) {
+            // Nobody is going to wake it, and the termination exception has to wait.
+            JSGlobalObject* globalObject = m_vm.entryScope->globalObject();
+            throwException(globalObject, scope, createError(globalObject, "Thread was terminated"_s));
             return Result::Terminated;
+        }
         if (MonotonicTime::now() >= deadline)
             return Result::TimedOut;
     }
@@ -73,8 +87,8 @@ bool ThreadWaiterQueue::remove(ThreadWaiter& waiter)
 unsigned ThreadWaiterQueue::wake(unsigned count)
 {
     unsigned woken = 0;
-    for (; woken < count && !m_waiters.isEmpty(); ++woken)
-        m_waiters.takeFirst()->wake();
+    while (woken < count && !m_waiters.isEmpty())
+        woken += m_waiters.takeFirst()->wake();
     return woken;
 }
 
@@ -87,6 +101,10 @@ void ThreadScheduler::Client::runThread(VM& vm, JSGlobalObject*, const ScopedLam
         JSLock::DropAllLocks dropAllLocks(vm);
         vm.deferredWorkTimer->runRunLoop();
     }
+
+    // Its watchdog has fired, which stands for that of the whole VM.
+    if ((vm.hasPendingTermination() || vm.executionForbidden()) && !vm.groupMember()->isTerminated.load())
+        vm.rootVM().notifyNeedTermination();
 }
 
 void ThreadScheduler::Client::didRequestTermination(VM& vm)
@@ -116,8 +134,10 @@ ThreadScheduler::~ThreadScheduler() = default;
 
 bool ThreadScheduler::tryStart(VM& vm, JSThread* thread)
 {
-    if (!m_group.hasThreads())
+    if (!m_group.hasThreads()) {
+        vm.ensureTerminationException();
         m_group.willStartFirstThread();
+    }
     m_client->willStartThread(vm, thread->realm());
 
     auto handOver = [&] {
@@ -125,7 +145,7 @@ bool ThreadScheduler::tryStart(VM& vm, JSThread* thread)
         if (isTerminating())
             return false;
         if (m_idleRunners.isEmpty()) {
-            if (m_runners.size() >= Options::maxJSThreads())
+            if (m_runners.size() - m_numberOfRetiredRunners >= Options::maxJSThreads())
                 return false;
             auto runner = makeUnique<Runner>();
             auto entry = [this, runner = runner.get()] {
@@ -160,7 +180,6 @@ void ThreadScheduler::run(Runner& runner)
     {
         JSLockHolder apiLocker(vm);
         vm.ensureTerminationException();
-        vm.forbidExecutionOnTermination();
         Locker locker { m_lock };
         JSGlobalObject* globalObject = runner.job->realm();
         {
@@ -220,19 +239,24 @@ NEVER_INLINE void ThreadScheduler::runJob(Runner& runner, VM& vm, JSThread* thre
             thread->callFunction(vm);
         });
     }
-    bool wasTerminated = isTerminating() || vm.hasPendingTermination() || vm.executionForbidden();
-    if (wasTerminated) {
-        vm.setExecutionForbidden();
+    if (vm.hasPendingTermination() || vm.executionForbidden())
         terminateThreads();
-    }
     member.realmState->reset(thread->realm());
     vm.finalizeSynchronousJSExecution();
 
-    // Idle before the joiners hear of it, so that a loop which starts and joins a thread uses one native thread.
+    // Before the joiners hear of it, so that they can start another thread, and get this runner for it.
+    bool wasTerminated;
     {
         Locker locker { m_lock };
+        wasTerminated = isTerminating();
         runner.job = nullptr;
-        m_idleRunners.append(&runner);
+        if (wasTerminated) {
+            member.isTerminated.store(true);
+            vm.setExecutionForbidden();
+            ++m_numberOfRetiredRunners;
+            m_isTerminating.store(m_isShuttingDown || hasRunnerWithJob());
+        } else
+            m_idleRunners.append(&runner);
     }
     thread->didFinish(wasTerminated);
     member.thread = nullptr;
@@ -245,13 +269,20 @@ NEVER_INLINE void ThreadScheduler::runJob(Runner& runner, VM& vm, JSThread* thre
     }
 }
 
+bool ThreadScheduler::hasRunnerWithJob() const
+{
+    return m_runners.size() > m_idleRunners.size() + m_numberOfRetiredRunners;
+}
+
 void ThreadScheduler::terminateThreads()
 {
     Locker locker { m_lock };
-    if (m_isTerminating.exchange(true))
+    if (isTerminating())
         return;
+    m_isTerminating.store(m_isShuttingDown || hasRunnerWithJob());
     for (auto& runner : m_runners) {
         if (runner->vm && runner->job) {
+            runner->vm->groupMember()->isTerminated.store(true);
             runner->vm->notifyNeedTermination();
             m_client->didRequestTermination(*runner->vm);
         }
@@ -267,13 +298,17 @@ bool ThreadScheduler::waitUntilNoThreadRuns()
             return true;
         m_waitersForAllThreads.append(waiter.copyRef());
     }
-    return waiter->sleep() == ThreadWaiter::Result::Woken;
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(m_group.rootVM());
+    waiter->sleep();
+    return !scope.exception();
 }
 
 void ThreadScheduler::didFinishFullCollection()
 {
     Locker locker { m_lock };
-    for (Runner* runner : m_idleRunners) {
+    for (auto& runner : m_runners) {
+        if (runner->job)
+            continue;
         runner->shouldSweep = true;
         runner->hasWork.notifyOne();
     }
@@ -281,6 +316,10 @@ void ThreadScheduler::didFinishFullCollection()
 
 void ThreadScheduler::shutDownThreads()
 {
+    {
+        Locker locker { m_lock };
+        m_isShuttingDown = true;
+    }
     terminateThreads();
     BlockingScope blocking;
     Locker locker { m_lock };
@@ -297,9 +336,9 @@ void ThreadScheduler::destroyThreads()
 {
     shutDownThreads();
     m_group.willDestroyAllVMs();
-    {
-        Locker locker { m_propertyWaitersLock };
-        m_propertyWaiters.clear();
+    for (auto& waiters : m_propertyWaiters) {
+        Locker locker { waiters.lock };
+        waiters.queues.clear();
     }
     Locker locker { m_lock };
     m_teardown = Teardown::VMs;
@@ -315,30 +354,38 @@ void ThreadScheduler::waitForDestroyedThreads()
 
 void ThreadScheduler::addPropertyWaiter(const PropertyKey& key, Ref<ThreadWaiter>&& waiter)
 {
-    Locker locker { m_propertyWaitersLock };
-    m_propertyWaiters.add(key, ThreadWaiterQueue { }).iterator->value.append(WTF::move(waiter));
+    auto& waiters = waitersFor(key);
+    Locker locker { waiters.lock };
+    waiters.queues.add(key, ThreadWaiterQueue { }).iterator->value.append(WTF::move(waiter));
+    waiters.isEmpty.store(false);
 }
 
 bool ThreadScheduler::removePropertyWaiter(const PropertyKey& key, ThreadWaiter& waiter)
 {
-    Locker locker { m_propertyWaitersLock };
-    auto iterator = m_propertyWaiters.find(key);
-    if (iterator == m_propertyWaiters.end() || !iterator->value.remove(waiter))
+    auto& waiters = waitersFor(key);
+    Locker locker { waiters.lock };
+    auto iterator = waiters.queues.find(key);
+    if (iterator == waiters.queues.end() || !iterator->value.remove(waiter))
         return false;
     if (iterator->value.isEmpty())
-        m_propertyWaiters.remove(iterator);
+        waiters.queues.remove(iterator);
+    waiters.isEmpty.store(waiters.queues.isEmpty());
     return true;
 }
 
 unsigned ThreadScheduler::wakePropertyWaiters(const PropertyKey& key, unsigned count)
 {
-    Locker locker { m_propertyWaitersLock };
-    auto iterator = m_propertyWaiters.find(key);
-    if (iterator == m_propertyWaiters.end())
+    auto& waiters = waitersFor(key);
+    if (waiters.isEmpty.load())
+        return 0;
+    Locker locker { waiters.lock };
+    auto iterator = waiters.queues.find(key);
+    if (iterator == waiters.queues.end())
         return 0;
     unsigned woken = iterator->value.wake(count);
     if (iterator->value.isEmpty())
-        m_propertyWaiters.remove(iterator);
+        waiters.queues.remove(iterator);
+    waiters.isEmpty.store(waiters.queues.isEmpty());
     return woken;
 }
 

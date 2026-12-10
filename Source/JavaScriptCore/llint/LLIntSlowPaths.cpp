@@ -607,7 +607,8 @@ UGPRPair SYSV_ABI llint_check_stack_and_vm_traps(CallFrame* callFrame, const JSI
 #endif
     }
 
-    if (vm.traps().handleTrapsIfNeeded()) {
+    // The collector looks at the frames of a stopped thread, and this one is not set up. op_enter polls next.
+    if (vm.traps().handleTrapsIfNeeded(VMTraps::AsyncEvents & ~VMTraps::NeedSafepoint)) {
         if (vm.hasPendingTerminationException()) {
             throwScope.release();
             callFrame->convertToZombieFrame(vm, codeBlock);
@@ -1477,6 +1478,22 @@ LLINT_SLOW_PATH_DECL(slow_path_instanceof)
     LLINT_RETURN(jsBoolean(result));
 }
 
+// The chain is recorded after the store. Another thread may have put a setter or a read-only property on it in between.
+static bool chainHasNoSetEffect(StructureChain* chain, UniquedStringImpl* uid, VM& vm)
+{
+    for (StructureID* id = chain->head(); *id; ++id) {
+        Structure* structure = id->decode();
+        if (structure->isDictionary() || structure->isProxy() || structure->hasPolyProto() || structure->isCompiledStructure())
+            return false;
+        unsigned attributes;
+        if (isValidOffset(structure->get(vm, uid, attributes)))
+            return !(attributes & PropertyAttribute::ReadOnlyOrAccessorOrCustomAccessor);
+        if (!PropertyCondition::absenceOfSetEffectWithoutBarrier(uid, structure->storedPrototypeObject()).isStillValid(Concurrency::MainThread, structure))
+            return false;
+    }
+    return true;
+}
+
 LLINT_SLOW_PATH_DECL(slow_path_put_by_id)
 {
     LLINT_BEGIN();
@@ -1502,6 +1519,9 @@ LLINT_SLOW_PATH_DECL(slow_path_put_by_id)
         baseValue.putInline(globalObject, ident, getOperand(callFrame, bytecode.m_value), slot);
     bool didEnterVM = std::exchange(vm.didEnterVM, true);
     LLINT_CHECK_EXCEPTION();
+    // A prototype with a put() of its own can let other threads at the base.
+    if (threadsEnabled() && slot.type() == PutPropertySlot::ExistingProperty && baseValue.isCell() && baseValue.asCell()->structure() != oldStructure) [[unlikely]]
+        slot.disableCaching();
     if (didEnterVM && slot.isCacheablePut())
         slot.disableCaching();
 #if ENABLE(AOT)
@@ -1553,6 +1573,8 @@ LLINT_SLOW_PATH_DECL(slow_path_put_by_id)
                         if (!(bytecode.m_flags.isDirect())) {
                             chain = newStructure->prototypeChain(vm, globalObject, asObject(baseCell));
                             ASSERT(chain);
+                            if (threadsEnabled() && !chainHasNoSetEffect(chain, ident.impl(), vm)) [[unlikely]]
+                                LLINT_END();
                         }
 
                         ConcurrentJSLocker locker(codeBlock->m_lock);
@@ -1640,7 +1662,7 @@ static ALWAYS_INLINE JSValue getByVal(VM& vm, JSGlobalObject* globalObject, Code
             if (JSValue result = object->tryGetIndexQuickly(i, arrayProfile))
                 return result;
 
-            if (object->indexingType() == ArrayWithContiguous && i < object->butterfly()->publicLength()) {
+            if (object->indexingType() == ArrayWithContiguous && i < object->getArrayLength() && !object->elementsMayMove()) {
                 // FIXME: expand this to ArrayStorage, Int32, and maybe Double:
                 // https://bugs.webkit.org/show_bug.cgi?id=182940
                 auto* globalObject = object->realm();

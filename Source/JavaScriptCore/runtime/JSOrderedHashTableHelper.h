@@ -640,6 +640,7 @@ public:
     }
     ALWAYS_INLINE static JSCell* nextAndUpdateIterationEntry(VM& vm, Storage& storage, Entry entry)
     {
+        ASSERT_WITH_MESSAGE(!threadsEnabled(), "Threads that iterate at the same time would share the IterationEntry");
         auto result = transitAndNext(vm, storage, entry);
         if (!result.storage)
             return vm.orderedHashTableSentinel();

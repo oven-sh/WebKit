@@ -216,18 +216,21 @@ ALWAYS_INLINE JSCellButterfly* trySpreadFast(JSGlobalObject* globalObject, JSCel
     }
     case ClonedArgumentsType: {
         auto* arguments = uncheckedDowncast<ClonedArguments>(iterable);
+        CellLocker threadLocker { arguments };
         if (arguments->isIteratorProtocolFastAndNonObservable()) [[likely]]
             return JSCellButterfly::createFromClonedArguments(globalObject, arguments);
         return nullptr;
     }
     case DirectArgumentsType: {
         auto* arguments = uncheckedDowncast<DirectArguments>(iterable);
+        CellLocker threadLocker { arguments };
         if (arguments->isIteratorProtocolFastAndNonObservable()) [[likely]]
             return JSCellButterfly::createFromDirectArguments(globalObject, arguments);
         return nullptr;
     }
     case ScopedArgumentsType: {
         auto* arguments = uncheckedDowncast<ScopedArguments>(iterable);
+        CellLocker threadLocker { arguments };
         if (arguments->isIteratorProtocolFastAndNonObservable()) [[likely]]
             return JSCellButterfly::createFromScopedArguments(globalObject, arguments);
         return nullptr;
@@ -254,6 +257,7 @@ ALWAYS_INLINE JSCellButterfly* trySpreadFast(JSGlobalObject* globalObject, JSCel
 
 ALWAYS_INLINE JSValue getByValObject(JSGlobalObject* globalObject, VM& vm, JSObject* base, PropertyName propertyName)
 {
+    SharedCellLocker threadLocker { base };
     Structure& structure = *base->structure();
     if (JSCell::canUseFastGetOwnProperty(structure)) {
         if (JSValue result = base->fastGetOwnProperty(vm, structure, propertyName))
@@ -284,6 +288,7 @@ inline void opEnumeratorPutByVal(JSGlobalObject* globalObject, JSValue baseValue
     }
     case JSPropertyNameEnumerator::OwnStructureMode: {
         if (baseValue.isCell()) [[likely]] {
+            CellLocker threadLocker { objectToLock(baseValue) };
             auto* baseCell = baseValue.asCell();
             auto* structure = baseCell->structure();
             // Whoever gives a property of a prototype another value tells those who have looked it up from below, and a store by offset tells nobody.

@@ -145,6 +145,10 @@ aot/facts/AOTLinkUnions.cpp
 aot/facts/AOTLocalesPassedAtCalls.cpp
 aot/facts/AOTScan.cpp
 aot/facts/AOTScanStrings.cpp
+aot/facts/AOTSharing.cpp
+aot/facts/AOTSharingBuiltins.cpp
+aot/facts/AOTSharingFlow.cpp
+aot/facts/AOTSharingOperations.cpp
 aot/image/AOTBodyFactsForTables.cpp
 aot/image/AOTCallSiteTable.cpp
 aot/image/AOTClassRecords.cpp
@@ -360,6 +364,7 @@ aot/runtime/AOTGlobalBindingOperations.cpp
 aot/runtime/AOTGrowingText.cpp
 aot/runtime/AOTHeapHooks.cpp
 aot/runtime/AOTInstance.cpp
+aot/runtime/AOTInstanceViews.cpp
 aot/runtime/AOTInterpreterSlowPaths.cpp
 aot/runtime/AOTIterationOperations.cpp
 aot/runtime/AOTJSONParseOperations.cpp

@@ -61,7 +61,7 @@ static ALWAYS_INLINE bool tryGrowAndShiftButterflyRight(JSObject* object, VM& vm
     if (availableOldLength >= newLength)
         return false;
 
-    bool canReallocInPlace = !propertyCapacity && !vm.heap.mutatorShouldBeFenced() && std::bit_cast<HeapCell*>(theBase)->isPreciseAllocation();
+    bool canReallocInPlace = !propertyCapacity && !vm.heap.mutatorShouldBeFenced() && std::bit_cast<HeapCell*>(theBase)->isPreciseAllocation() && !threadsEnabled();
     if (canReallocInPlace)
         return false;
 
@@ -221,6 +221,7 @@ void JSArray::setLengthWritable(JSGlobalObject* globalObject, bool writable)
 // https://tc39.es/ecma262/#sec-array-exotic-objects-defineownproperty-p-desc
 bool JSArray::defineOwnProperty(JSObject* object, JSGlobalObject* globalObject, PropertyName propertyName, const PropertyDescriptor& descriptor, bool throwException)
 {
+    CellLocker threadLocker { object };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -315,6 +316,7 @@ bool JSArray::getOwnPropertySlot(JSObject* object, JSGlobalObject* globalObject,
     VM& vm = globalObject->vm();
     JSArray* thisObject = uncheckedDowncast<JSArray>(object);
     if (propertyName == vm.propertyNames->length) {
+        SharedCellLocker threadLocker { thisObject };
         unsigned attributes = thisObject->isLengthWritable() ? PropertyAttribute::DontDelete | PropertyAttribute::DontEnum : PropertyAttribute::DontDelete | PropertyAttribute::DontEnum | PropertyAttribute::ReadOnly;
         slot.setValue(thisObject, attributes, jsNumber(thisObject->length()));
         return true;
@@ -326,6 +328,7 @@ bool JSArray::getOwnPropertySlot(JSObject* object, JSGlobalObject* globalObject,
 // https://tc39.es/ecma262/#sec-array-exotic-objects-defineownproperty-p-desc
 bool JSArray::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
 {
+    CellLocker threadLocker { cell };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -388,6 +391,18 @@ void JSArray::getOwnSpecialPropertyNames(JSObject*, JSGlobalObject* globalObject
         propertyNames.add(vm.propertyNames->length);
 }
 
+// Threads read named properties without the lock, so those have to stay where they are.
+static bool canMoveButterflyInsideAllocation(Structure* structure)
+{
+    return !threadsEnabled() || !structure->outOfLineCapacity();
+}
+
+// With threads no compiler reads properties, and arrays that have nothing to do with each other would take turns.
+static ConcurrentJSLock* lockForMovingButterfly(Structure* structure)
+{
+    return threadsEnabled() ? nullptr : &structure->lock();
+}
+
 // This method makes room in the vector, but leaves the new space for count slots uncleared.
 bool JSArray::unshiftCountSlowCase(const AbstractLocker&, VM& vm, DeferGC&, bool addToFront, unsigned count)
 {
@@ -434,7 +449,7 @@ bool JSArray::unshiftCountSlowCase(const AbstractLocker&, VM& vm, DeferGC&, bool
     unsigned newStorageCapacity;
     bool allocatedNewStorage;
     // If the current storage array is sufficiently large (but not too large!) then just keep using it.
-    if (currentCapacity > desiredCapacity && isDenseEnoughForVector(currentCapacity, requiredVectorLength)) {
+    if (currentCapacity > desiredCapacity && isDenseEnoughForVector(currentCapacity, requiredVectorLength) && canMoveButterflyInsideAllocation(structure)) {
         newAllocBase = butterfly->base(structure);
         newStorageCapacity = currentCapacity;
         allocatedNewStorage = false;
@@ -476,7 +491,7 @@ bool JSArray::unshiftCountSlowCase(const AbstractLocker&, VM& vm, DeferGC&, bool
         // When moving Butterfly's head to adjust property-storage, we must take a structure lock.
         // Otherwise, concurrent JIT compiler accesses to a property storage which is half-baked due to move for shift / unshift.
         // If the butterfly is newly allocated one, we do not need to take a lock since this is not changing the old butterfly.
-        ConcurrentJSLocker structureLock(allocatedNewStorage ? nullptr : &structure->lock());
+        ConcurrentJSLocker structureLock(allocatedNewStorage ? nullptr : lockForMovingButterfly(structure));
         if (addToFront) {
             ASSERT(count + usedVectorLength <= newVectorLength);
             gcSafeMemmove(newButterfly->arrayStorage()->m_vector + count, storage->m_vector, sizeof(JSValue) * usedVectorLength);
@@ -574,6 +589,11 @@ bool JSArray::setLengthWithArrayStorage(JSGlobalObject* globalObject, unsigned n
     if (returnsFromArrayStorageWhenDense(vm.arrayStoragePolicy()))
         tryConvertArrayStorageToContiguous(vm);
     return true;
+}
+
+void moveWholeElementsWithThreads(void* destination, const void* source, size_t count)
+{
+    gcSafeMemmove(static_cast<EncodedJSValue*>(destination), static_cast<const EncodedJSValue*>(source), count * sizeof(EncodedJSValue));
 }
 
 bool JSArray::fastFill(VM& vm, unsigned startIndex, unsigned endIndex, JSValue value)
@@ -942,7 +962,7 @@ bool JSArray::fastCopyWithin(JSGlobalObject* globalObject, uint64_t from64, uint
         std::span<const WriteBarrier<Unknown>> source { data + from, count };
 
         if (type == ArrayWithInt32)
-            memmoveSpan(destination, source);
+            moveWholeElements(destination.data(), source.data(), count);
         else {
             ASSERT(type == ArrayWithContiguous);
             gcSafeMemmove(destination.data(), source.data(), count * sizeof(JSValue));
@@ -959,7 +979,7 @@ bool JSArray::fastCopyWithin(JSGlobalObject* globalObject, uint64_t from64, uint
         std::span<double> destination { data + to, count };
         std::span<double> source { data + from, count };
 
-        memmoveSpan(destination, source);
+        moveWholeElements(destination.data(), source.data(), count);
         return true;
     }
     case ArrayWithArrayStorage: {
@@ -1123,11 +1143,16 @@ bool JSArray::fastSplice(JSGlobalObject* globalObject, uint64_t length, uint64_t
 
     if (itemCount < deleteCount) {
         bool shifted = shiftCountWithAnyIndexingType(globalObject, static_cast<unsigned>(start + itemCount), static_cast<unsigned>(deleteCount - itemCount), UINT32_MAX);
-        ASSERT_UNUSED(shifted, shifted);
+        // Another thread can have given a prototype an element since the check above.
+        if (threadsEnabled() && !shifted) [[unlikely]]
+            return false;
+        ASSERT(shifted);
     } else if (itemCount > deleteCount) {
         bool unshifted = unshiftCountWithAnyIndexingType(globalObject, static_cast<unsigned>(start + deleteCount), static_cast<unsigned>(itemCount - deleteCount));
-        ASSERT_UNUSED(unshifted, unshifted);
         RETURN_IF_EXCEPTION_WITH_TRAPS_DEFERRED(scope, false);
+        if (threadsEnabled() && !unshifted) [[unlikely]]
+            return false;
+        ASSERT(unshifted);
     } else
         ensureWritable(vm);
     ASSERT(indexingType() == type);
@@ -1142,7 +1167,7 @@ bool JSArray::fastSplice(JSGlobalObject* globalObject, uint64_t length, uint64_t
         for (EncodedJSValue item : items)
             *data++ = JSValue::decode(item).asNumber();
     } else if (type == ArrayWithInt32)
-        memcpy(butterfly->contiguous().data() + start, std::bit_cast<const WriteBarrier<Unknown>*>(items.data()), sizeof(JSValue) * items.size());
+        copyWholeElements(butterfly->contiguous().data() + start, std::bit_cast<const WriteBarrier<Unknown>*>(items.data()), items.size());
     else {
         gcSafeMemcpy(butterfly->contiguous().data() + start, std::bit_cast<const WriteBarrier<Unknown>*>(items.data()), sizeof(JSValue) * items.size());
         vm.writeBarrier(this);
@@ -1152,6 +1177,7 @@ bool JSArray::fastSplice(JSGlobalObject* globalObject, uint64_t length, uint64_t
 
 JSString* JSArray::fastToString(JSGlobalObject* globalObject)
 {
+    SharedCellLocker threadLocker { this };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -1213,6 +1239,7 @@ JSString* JSArray::fastToString(JSGlobalObject* globalObject)
 
 bool JSArray::appendMemcpy(JSGlobalObject* globalObject, VM& vm, unsigned startIndex, IndexingType otherType, std::span<const EncodedJSValue> values)
 {
+    CellLocker threadLocker { this };
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     if (!tryMakeWritable(vm)) [[unlikely]]
@@ -1271,7 +1298,7 @@ bool JSArray::appendMemcpy(JSGlobalObject* globalObject, VM& vm, unsigned startI
         for (EncodedJSValue encodedDouble : values)
             data[index++] = JSValue::decode(encodedDouble).asNumber();
     } else if (type == ArrayWithInt32)
-        memcpy(butterfly()->contiguous().data() + startIndex, std::bit_cast<const WriteBarrier<Unknown>*>(values.data()), sizeof(JSValue) * values.size());
+        copyWholeElements(butterfly()->contiguous().data() + startIndex, std::bit_cast<const WriteBarrier<Unknown>*>(values.data()), values.size());
     else {
         gcSafeMemcpy(butterfly()->contiguous().data() + startIndex, std::bit_cast<const WriteBarrier<Unknown>*>(values.data()), sizeof(JSValue) * values.size());
         vm.writeBarrier(this);
@@ -1327,6 +1354,8 @@ void JSArray::validatePristine(VM& vm) const
 
 bool JSArray::appendMemcpy(JSGlobalObject* globalObject, VM& vm, unsigned startIndex, JSC::JSArray* otherArray)
 {
+    CellLocker threadLocker { this };
+    SharedCellLocker otherLocker { otherArray };
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     if (!canFastAppend(otherArray))
@@ -1384,9 +1413,9 @@ bool JSArray::appendMemcpy(JSGlobalObject* globalObject, VM& vm, unsigned startI
         }
     } else if (type == ArrayWithDouble) {
         // Double array storage do not need to be safe against GC since they are not scanned.
-        memcpy(butterfly()->contiguousDouble().data() + startIndex, otherArray->butterfly()->contiguousDouble().data(), sizeof(double) * otherLength);
+        copyWholeElements(butterfly()->contiguousDouble().data() + startIndex, otherArray->butterfly()->contiguousDouble().data(), otherLength);
     } else if (type == ArrayWithInt32)
-        memcpy(butterfly()->contiguous().data() + startIndex, otherArray->butterfly()->contiguous().data(), sizeof(JSValue) * otherLength);
+        copyWholeElements(butterfly()->contiguous().data() + startIndex, otherArray->butterfly()->contiguous().data(), otherLength);
     else {
         gcSafeMemcpy(butterfly()->contiguous().data() + startIndex, otherArray->butterfly()->contiguous().data(), sizeof(JSValue) * otherLength);
         vm.writeBarrier(this);
@@ -1397,6 +1426,7 @@ bool JSArray::appendMemcpy(JSGlobalObject* globalObject, VM& vm, unsigned startI
 
 bool JSArray::setLength(JSGlobalObject* globalObject, unsigned newLength, bool throwException)
 {
+    CellLocker threadLocker { this };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -1484,6 +1514,7 @@ bool JSArray::setLength(JSGlobalObject* globalObject, unsigned newLength, bool t
 
 JSValue JSArray::pop(JSGlobalObject* globalObject)
 {
+    CellLocker threadLocker { this };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -1594,6 +1625,7 @@ JSValue JSArray::pop(JSGlobalObject* globalObject)
 
 JSValue JSArray::fastShift(VM& vm)
 {
+    CellLocker threadLocker { this };
     if (!tryMakeWritable(vm)) [[unlikely]]
         return { };
 
@@ -1628,7 +1660,7 @@ JSValue JSArray::fastShift(VM& vm)
             if (holesMustForwardToPrototype()) [[unlikely]]
                 return { };
             if (indexingType == ArrayWithInt32)
-                memmove(butterfly->contiguous().data(), butterfly->contiguous().data() + 1, sizeof(JSValue) * moveCount);
+                moveWholeElements(butterfly->contiguous().data(), butterfly->contiguous().data() + 1, moveCount);
             else
                 gcSafeMemmove(butterfly->contiguous().data(), butterfly->contiguous().data() + 1, sizeof(JSValue) * moveCount);
         }
@@ -1661,7 +1693,7 @@ JSValue JSArray::fastShift(VM& vm)
         if (moveCount) {
             if (holesMustForwardToPrototype()) [[unlikely]]
                 return { };
-            memmove(butterfly->contiguousDouble().data(), butterfly->contiguousDouble().data() + 1, sizeof(double) * moveCount);
+            moveWholeElements(butterfly->contiguousDouble().data(), butterfly->contiguousDouble().data() + 1, moveCount);
         }
         butterfly->contiguousDouble().at(this, moveCount) = PNaN;
         butterfly->setPublicLength(moveCount);
@@ -1675,6 +1707,7 @@ JSValue JSArray::fastShift(VM& vm)
 
 JSValue JSArray::fastUnshift(VM& vm, JSValue value)
 {
+    CellLocker threadLocker { this };
     // (Empty: the caller's generic path, whose puts are refused.)
     if (!tryMakeWritable(vm)) [[unlikely]]
         return { };
@@ -1704,7 +1737,7 @@ JSValue JSArray::fastUnshift(VM& vm, JSValue value)
             std::span<WriteBarrier<Unknown>> destination { data + 1, length };
             std::span<const WriteBarrier<Unknown>> source { data, length };
             if (indexingType == ArrayWithInt32)
-                memmoveSpan(destination, source);
+                moveWholeElements(destination.data(), source.data(), length);
             else
                 gcSafeMemmove(destination.data(), source.data(), sizeof(JSValue) * length);
         }
@@ -1738,7 +1771,7 @@ JSValue JSArray::fastUnshift(VM& vm, JSValue value)
             auto data = butterfly->contiguousDouble().data();
             std::span<double> destination { data + 1, length };
             std::span<double> source { data, length };
-            memmoveSpan(destination, source);
+            moveWholeElements(destination.data(), source.data(), length);
         }
         butterfly->contiguousDouble().at(this, 0) = valueAsDouble;
         butterfly->setPublicLength(length + 1);
@@ -1760,6 +1793,7 @@ NEVER_INLINE void JSArray::push(JSGlobalObject* globalObject, JSValue value)
 
 JSArray* JSArray::fastSlice(JSGlobalObject* globalObject, JSObject* source, uint64_t startIndex, uint64_t count)
 {
+    SharedCellLocker threadLocker { source };
     VM& vm = globalObject->vm();
 
     Structure* sourceStructure = source->structure();
@@ -1812,7 +1846,7 @@ JSArray* JSArray::fastSlice(JSGlobalObject* globalObject, JSObject* source, uint
         butterfly->setVectorLength(vectorLength);
         butterfly->setPublicLength(initialLength);
         // We initialize Butterfly first before setting it to JSArray. In that case, butterfly is not scannoed so that we can safely use memcpy here.
-        memcpy(butterfly->contiguous().data(), source->butterfly()->contiguous().data() + startIndex, sizeof(JSValue) * initialLength);
+        copyWholeElements(butterfly->contiguous().data(), source->butterfly()->contiguous().data() + startIndex, initialLength);
 
         Butterfly::clearRange(indexingType, butterfly, initialLength, vectorLength);
         return createWithButterfly(vm, nullptr, resultStructure, butterfly);
@@ -1890,7 +1924,7 @@ bool JSArray::shiftCountWithArrayStorage(VM& vm, unsigned startIndex, unsigned c
 
     // The point of this comparison seems to be to minimize the amount of elements that have to 
     // be moved during a shift operation.
-    if (numElementsBeforeShiftRegion < numElementsAfterShiftRegion) {
+    if (numElementsBeforeShiftRegion < numElementsAfterShiftRegion && canMoveButterflyInsideAllocation(structure())) {
         // The number of elements before the shift region is less than the number of elements
         // after the shift region, so we move the elements before to the right.
         if (numElementsBeforeShiftRegion) {
@@ -1903,7 +1937,7 @@ bool JSArray::shiftCountWithArrayStorage(VM& vm, unsigned startIndex, unsigned c
             // When moving Butterfly's head to adjust property-storage, we must take a structure lock.
             // Otherwise, concurrent JIT compiler accesses to a property storage which is half-baked due to move for shift / unshift.
             Structure* structure = this->structure();
-            ConcurrentJSLocker structureLock(structure->lock());
+            ConcurrentJSLocker structureLock(lockForMovingButterfly(structure));
             // Adjust the Butterfly and the index bias. We only need to do this here because we're changing
             // the start of the Butterfly, which needs to point at the first indexed property in the used
             // portion of the vector.
@@ -1938,6 +1972,7 @@ bool JSArray::shiftCountWithArrayStorage(VM& vm, unsigned startIndex, unsigned c
 
 bool JSArray::shiftCountWithAnyIndexingType(JSGlobalObject* globalObject, unsigned startIndex, unsigned count, unsigned shiftArrayStorageThreshold)
 {
+    CellLockValidation::willWrite(this);
     VM& vm = globalObject->vm();
     RELEASE_ASSERT(count > 0);
 
@@ -1958,7 +1993,7 @@ bool JSArray::shiftCountWithAnyIndexingType(JSGlobalObject* globalObject, unsign
                 gcSafeMemmove(elements + count, elements, sizeof(JSValue) * startIndex);
                 vm.writeBarrier(this);
             } else
-                memmove(static_cast<void*>(elements + count), static_cast<const void*>(elements), sizeof(JSValue) * startIndex);
+                moveWholeElements(elements + count, elements, startIndex);
             startIndex = 0;
         }
     }
@@ -1998,10 +2033,10 @@ bool JSArray::shiftCountWithAnyIndexingType(JSGlobalObject* globalObject, unsign
             if (indexingType == ArrayWithContiguous)
                 gcSafeMemmove(butterfly->contiguous().data() + startIndex, butterfly->contiguous().data() + startIndex + count, sizeof(JSValue) * moveCount);
             else
-                memmove(butterfly->contiguous().data() + startIndex, butterfly->contiguous().data() + startIndex + count, sizeof(JSValue) * moveCount);
+                moveWholeElements(butterfly->contiguous().data() + startIndex, butterfly->contiguous().data() + startIndex + count, moveCount);
         }
 
-        if (indexingType == ArrayWithContiguous)
+        if (indexingType == ArrayWithContiguous || threadsEnabled())
             gcSafeZeroMemory(butterfly->contiguous().data() + end, count * sizeof(JSValue));
         else
             memset(static_cast<void*>(butterfly->contiguous().data() + end), 0, count * sizeof(JSValue));
@@ -2040,9 +2075,9 @@ bool JSArray::shiftCountWithAnyIndexingType(JSGlobalObject* globalObject, unsign
         if (moveCount) {
             if (holesMustForwardToPrototype() && containsHole(butterfly->contiguousDouble().data() + startIndex + count, moveCount)) [[unlikely]]
                 return false;
-            memmove(butterfly->contiguousDouble().data() + startIndex,
+            moveWholeElements(butterfly->contiguousDouble().data() + startIndex,
                 butterfly->contiguousDouble().data() + startIndex + count,
-                sizeof(double) * moveCount);
+                moveCount);
         }
         for (unsigned i = end; i < oldLength; ++i)
             butterfly->contiguousDouble().at(this, i) = PNaN;
@@ -2076,7 +2111,7 @@ bool JSArray::unshiftCountWithArrayStorage(JSGlobalObject* globalObject, unsigne
     if (storage->hasHoles() || length > storage->vectorLength() || storage->inSparseMode() || shouldUseSlowPut(indexingType()))
         return false;
 
-    bool moveFront = !startIndex || startIndex < length / 2;
+    bool moveFront = (!startIndex || startIndex < length / 2) && canMoveButterflyInsideAllocation(structure());
 
     unsigned vectorLength = storage->vectorLength();
 
@@ -2089,7 +2124,7 @@ bool JSArray::unshiftCountWithArrayStorage(JSGlobalObject* globalObject, unsigne
         // When moving Butterfly's head to adjust property-storage, we must take a structure lock.
         // Otherwise, concurrent JIT compiler accesses to a property storage which is half-baked due to move for shift / unshift.
         Structure* structure = this->structure();
-        ConcurrentJSLocker structureLock(structure->lock());
+        ConcurrentJSLocker structureLock(lockForMovingButterfly(structure));
         Butterfly* newButterfly = storage->butterfly()->unshift(structure, count);
 
         storage = newButterfly->arrayStorage();
@@ -2107,7 +2142,7 @@ bool JSArray::unshiftCountWithArrayStorage(JSGlobalObject* globalObject, unsigne
 
     WriteBarrier<Unknown>* vector = storage->m_vector;
 
-    if (startIndex) {
+    if (startIndex || !moveFront) {
         if (moveFront)
             gcSafeMemmove(vector, vector + count, startIndex * sizeof(JSValue));
         else if (length - startIndex)
@@ -2123,6 +2158,7 @@ bool JSArray::unshiftCountWithArrayStorage(JSGlobalObject* globalObject, unsigne
 
 bool JSArray::unshiftCountWithAnyIndexingType(JSGlobalObject* globalObject, unsigned startIndex, unsigned count)
 {
+    CellLockValidation::willWrite(this);
     static_assert(shiftThreshold < MIN_SPARSE_ARRAY_INDEX);
 
     VM& vm = globalObject->vm();
@@ -2144,7 +2180,7 @@ bool JSArray::unshiftCountWithAnyIndexingType(JSGlobalObject* globalObject, unsi
                 gcSafeMemmove(elements, elements + count, sizeof(JSValue) * startIndex);
                 vm.writeBarrier(this);
             } else
-                memmove(static_cast<void*>(elements), static_cast<const void*>(elements + count), sizeof(JSValue) * startIndex);
+                moveWholeElements(elements, elements + count, startIndex);
             return true;
         }
     }
@@ -2282,6 +2318,7 @@ bool JSArray::unshiftCountWithAnyIndexingType(JSGlobalObject* globalObject, unsi
 
 void JSArray::fillArgList(JSGlobalObject* globalObject, MarkedArgumentBuffer& args)
 {
+    SharedCellLocker threadLocker { this };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -2372,6 +2409,7 @@ static NEVER_INLINE unsigned copyToArgumentsFillingHoles(JSArray* array, JSValue
 
 void JSArray::copyToArguments(JSGlobalObject* globalObject, JSValue* firstElementDest, unsigned offset, unsigned length)
 {
+    SharedCellLocker threadLocker { this };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -2381,7 +2419,8 @@ void JSArray::copyToArguments(JSGlobalObject* globalObject, JSValue* firstElemen
     length += offset; // We like to think of the length as being our length, rather than the output length.
 
     // FIXME: What prevents this from being called with a RuntimeArray? The length function will always return 0 in that case.
-    ASSERT(length == this->length());
+    // Another thread can have changed the length since the frame was sized.
+    ASSERT(length == this->length() || threadsEnabled());
 
     Butterfly* butterfly = this->butterfly();
     switch (indexingType()) {
@@ -2397,14 +2436,14 @@ void JSArray::copyToArguments(JSGlobalObject* globalObject, JSValue* firstElemen
     case ArrayWithInt32:
     case ArrayWithContiguous: {
         vector = butterfly->contiguous().data();
-        vectorEnd = butterfly->publicLength();
+        vectorEnd = std::min(length, butterfly->publicLength());
         break;
     }
         
     case ArrayWithDouble: {
         vector = nullptr;
         vectorEnd = 0;
-        for (; i < butterfly->publicLength(); ++i) {
+        for (unsigned end = std::min(length, butterfly->publicLength()); i < end; ++i) {
             ASSERT(i < butterfly->vectorLength());
             double v = butterfly->contiguousDouble().at(this, i);
             if (v != v)
@@ -2467,6 +2506,7 @@ bool JSArray::isIteratorProtocolFastAndNonObservable()
     if (getPrototypeDirect() != globalObject->arrayPrototype())
         return false;
 
+    SharedCellLocker threadLocker { this };
     if (getDirectOffset(vm, vm.propertyNames->iteratorSymbol) != invalidOffset)
         return false;
 
@@ -2586,6 +2626,7 @@ JSArray* tryCloneArrayFromFast(JSGlobalObject* globalObject, JSValue arrayValue)
     auto scope = DECLARE_THROW_SCOPE(vm);
 
     auto* array = uncheckedDowncast<JSArray>(arrayValue);
+    SharedCellLocker threadLocker { array };
     if (!array->isIteratorProtocolFastAndNonObservable()) [[unlikely]]
         return nullptr;
 
@@ -2728,6 +2769,7 @@ static uint64_t calculateFlattenedLength(JSGlobalObject* globalObject, JSArray* 
                 continue;
             if (depth > 0 && isJSArray(element)) {
                 JSArray* elementArray = uncheckedDowncast<JSArray>(element);
+                SharedCellLocker threadLocker { elementArray };
                 if (elementArray->holesMustForwardToPrototype()) [[unlikely]]
                     return std::numeric_limits<uint64_t>::max();
                 uint64_t newDepth = (depth == std::numeric_limits<uint64_t>::max()) ? depth : depth - 1;
@@ -2862,6 +2904,7 @@ static uint64_t fastFlatIntoBuffer(JSGlobalObject* globalObject, T* resultBuffer
                 continue;
             if (depth > 0 && isJSArray(element)) {
                 JSArray* elementArray = uncheckedDowncast<JSArray>(element);
+                SharedCellLocker threadLocker { elementArray };
                 if (elementArray->holesMustForwardToPrototype()) [[unlikely]]
                     return std::numeric_limits<uint64_t>::max();
                 uint64_t newDepth = (depth == std::numeric_limits<uint64_t>::max()) ? depth : depth - 1;
@@ -2870,6 +2913,8 @@ static uint64_t fastFlatIntoBuffer(JSGlobalObject* globalObject, T* resultBuffer
                 if (resultIndex == std::numeric_limits<uint64_t>::max())
                     return std::numeric_limits<uint64_t>::max();
             } else {
+                if (threadsEnabled() && element.isObject() && (asObject(element)->type() == ProxyObjectType || asObject(element)->type() == DerivedArrayType)) [[unlikely]]
+                    return std::numeric_limits<uint64_t>::max();
                 if constexpr (std::is_same_v<T, double>)
                     resultBuffer[resultIndex] = element.asNumber();
                 else
@@ -2896,7 +2941,8 @@ static uint64_t fastFlatIntoBuffer(JSGlobalObject* globalObject, T* resultBuffer
         break;
     }
     default: {
-        RELEASE_ASSERT_NOT_REACHED();
+        // Another thread has changed an inner array since it was measured.
+        RELEASE_ASSERT(threadsEnabled());
         return std::numeric_limits<uint64_t>::max();
     }
     }
@@ -2972,7 +3018,7 @@ JSArray* JSArray::fastFlat(JSGlobalObject* globalObject, uint64_t depth, uint64_
             resultIndex = fastFlatIntoBuffer(globalObject, resultBuffer, 0, this, length, depth, vectorLength);
         }
         RETURN_IF_EXCEPTION(scope, nullptr);
-        if (resultIndex == std::numeric_limits<uint64_t>::max())
+        if (resultIndex != flattenedLength)
             return nullptr;
 
         Butterfly::clearRange(indexingType, butterfly, resultIndex, vectorLength);

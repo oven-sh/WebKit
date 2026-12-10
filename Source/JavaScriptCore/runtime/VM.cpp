@@ -129,6 +129,7 @@
 #include "RegExpCache.h"
 #include "RegExpInlines.h"
 #include "ResourceExhaustion.h"
+#include "RetainedStrings.h"
 #include "SamplingProfiler.h"
 #include "ScopedArguments.h"
 #include "ShadowChicken.h"
@@ -354,6 +355,7 @@ VM::VM(VMType vmType, HeapType heapType, WTF::RunLoop* runLoop, bool* success, V
     , m_syncResumeCallCache(makeUniqueRef<MicrotaskCallCache>())
     , m_codeCache(makeUnique<CodeCache>())
     , m_intlCache(makeUnique<IntlCache>())
+    , m_retainedStrings(threadsEnabled() ? makeUnique<RetainedStrings>() : nullptr)
     , m_builtinExecutables(makeUnique<BuiltinExecutables>(*this))
     , m_defaultMicrotaskQueue(MicrotaskQueue::create(*this))
     , m_syncWaiter(adoptRef(*new Waiter(this)))
@@ -1577,6 +1579,8 @@ bool VM::cancelTermination()
         clearHasTerminationRequest();
         wasPending = true;
     }
+    if (m_groupMember && m_groupMember->isTerminated.load())
+        notifyNeedTermination();
     return wasPending;
 }
 
@@ -1599,7 +1603,7 @@ void VM::throwTerminationException()
     // doesGC assertion.
     setDoesGCExpectation(true, DoesGCCheck::Special::Termination);
     setException(terminationException());
-    if (m_executionForbiddenOnTermination)
+    if (m_executionForbiddenOnTermination || (m_groupMember && m_groupMember->isTerminated.load()))
         setExecutionForbidden();
 }
 
@@ -2387,6 +2391,21 @@ NativeExecutable* VM::proxyRevokeExecutableSlow()
     return executable;
 }
 
+// A thread may never leave JavaScript, and any of them can have filled the cache of a Date in any heap.
+static void clearThreadsForTimeZoneChange(VM& vm)
+{
+    vm.group()->runWithOtherThreadsStopped(vm, [&] {
+        vm.group()->actAsEachVM([](VM& each) {
+            each.intlCache().clearForTimeZoneChange();
+            each.dateCache.clearForTimeZoneChange();
+            HeapIterationScope iterationScope(each.heap);
+            each.heap.dateInstanceSpace.forEachLiveCell([](HeapCell* cell, HeapCell::Kind) {
+                SUPPRESS_MEMORY_UNSAFE_CAST static_cast<DateInstance*>(cell)->invalidateCachedLocalGregorianDateTime();
+            });
+        });
+    });
+}
+
 bool VM::hasLanguageChange()
 {
     return m_intlCache->hasLanguageChange();
@@ -2395,6 +2414,8 @@ bool VM::hasLanguageChange()
 #if USE(BUN_JSC_ADDITIONS)
 void VM::clearForTimeZoneChange()
 {
+    if (m_group && m_group->hasThreads()) [[unlikely]]
+        return clearThreadsForTimeZoneChange(*this);
     intlCache().clearForTimeZoneChange();
     dateCache.clearForTimeZoneChange();
 }
@@ -2406,6 +2427,9 @@ void VM::executeEntryScopeServicesOnEntry()
         m_primitiveGigacageEnabled.fireAll(*this, "Primitive gigacage disabled asynchronously");
         clearEntryScopeService(EntryScopeService::FirePrimitiveGigacageEnabled);
     }
+
+    if (m_group && m_group->hasThreads() && rootVM().hasTimeZoneChange()) [[unlikely]]
+        clearThreadsForTimeZoneChange(*this);
 
     if (dateCache.hasTimeZoneChange()) [[unlikely]] {
         intlCache().clearForTimeZoneChange();
@@ -2540,6 +2564,8 @@ void VM::reconcileWeakReferencesAtGCEnd()
 {
     m_syncResumeCallCache->reconcileWeakReferencesAtGCEnd(*this);
     m_jsonCache->reconcileTransitionsAtGCEnd();
+    if (m_retainedStrings)
+        m_retainedStrings->removeDeadOwners(heap);
 }
 
 void VM::clearMicrotaskCallCaches()
@@ -2552,6 +2578,8 @@ void VM::visitAggregateImpl(Visitor& visitor)
 {
     if (m_group) {
         visitor.appendUnbarriered(m_groupMember->thread);
+        for (JSCell* target : m_groupMember->keptWeakRefTargets.ofJob(m_currentWeakRefVersion))
+            visitor.appendUnbarriered(target);
         if (auto* state = m_groupMember->realmState.get())
             state->visitAggregate(visitor);
         if (!isThreadVM()) {

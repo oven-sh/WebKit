@@ -1268,6 +1268,7 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     runtime/CachedTypes.h
     runtime/CagedBarrierPtr.h
     runtime/CallData.h
+    runtime/CellLockValidation.h
     runtime/CellSize.h
     runtime/DateTimeWriter.h
     runtime/ImmutablePropertyNames.h
@@ -1865,6 +1866,7 @@ set(JavaScriptCore_PRIVATE_FRAMEWORK_HEADERS
     runtime/TestRunnerUtils.h
     runtime/ThreadAPI.h
     runtime/ThreadLocks.h
+    runtime/ThreadRestriction.h
     runtime/ThreadScheduler.h
     runtime/ThreadSynchronization.h
     runtime/ThreadsEnabled.h

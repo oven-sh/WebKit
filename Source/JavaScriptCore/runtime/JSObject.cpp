@@ -59,6 +59,7 @@
 #include "TopExceptionScope.h"
 #include "TypeError.h"
 #include "VMEntryScopeInlines.h"
+#include "VMGroup.h"
 #include "VMInlines.h"
 #include "VMTrapsInlines.h"
 #include <wtf/Assertions.h>
@@ -364,7 +365,6 @@ String JSObject::calculatedClassName(JSObject* object)
 
 bool JSObject::getOwnPropertySlotByIndex(JSObject* thisObject, JSGlobalObject* globalObject, unsigned i, PropertySlot& slot)
 {
-    SharedCellLocker threadLocker { thisObject };
     VM& vm = globalObject->vm();
 
     // NB. The fact that we're directly consulting our indexed storage implies that it is not
@@ -373,6 +373,15 @@ bool JSObject::getOwnPropertySlotByIndex(JSObject* thisObject, JSGlobalObject* g
     
     if (i > MAX_ARRAY_INDEX)
         return thisObject->methodTable()->getOwnPropertySlot(thisObject, globalObject, Identifier::from(vm, i), slot);
+
+    if (threadsEnabled() && !thisObject->hasFrozenElementsInPlace()) [[unlikely]] {
+        if (auto element = thisObject->tryGetElementWithoutLock(i)) {
+            if (*element)
+                slot.setValue(thisObject, static_cast<unsigned>(PropertyAttribute::None), *element);
+            return !!*element;
+        }
+    }
+    SharedCellLocker threadLocker { thisObject };
     
     switch (thisObject->indexingType()) {
     case ALL_BLANK_INDEXING_TYPES:
@@ -495,6 +504,7 @@ bool ordinarySetSlow(JSGlobalObject* globalObject, JSObject* object, PropertyNam
             return true;
     }
 #endif
+    CellLocker threadLocker { objectToLock(receiver) };
     PropertyDescriptor ownDescriptor;
     if (object->type() != ProxyObjectType) {
         object->getOwnPropertyDescriptor(globalObject, propertyName, ownDescriptor);
@@ -568,6 +578,7 @@ bool ordinarySetWithOwnDescriptor(JSGlobalObject* globalObject, JSObject* object
 
         // 9.1.9.1-4-c Let existingDescriptor be ? Receiver.[[GetOwnProperty]](P).
         JSObject* receiverObject = skipProxiesForwardingOwnPropertyDefinition(asObject(receiver));
+        CellLocker threadLocker { receiverObject };
         PropertyDescriptor existingDescriptor;
         bool existingDescriptorFound = receiverObject->getOwnPropertyDescriptor(globalObject, propertyName, existingDescriptor);
         RETURN_IF_EXCEPTION(scope, false);
@@ -728,7 +739,7 @@ static StoreToLockedProto classifyStoreToLockedProto(VM& vm, JSObject* object, P
 
 bool JSObject::putInlineSlow(JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
 {
-    CellLocker threadLocker { this };
+    CellLocker threadLocker { receiverToLock(slot, this) };
     ASSERT(!parseIndex(propertyName));
 
     VM& vm = globalObject->vm();
@@ -770,9 +781,14 @@ bool JSObject::putInlineSlow(JSGlobalObject* globalObject, PropertyName property
         bool hasProperty = false;
         unsigned attributes;
         PutValueFunc customSetter = nullptr;
-        PropertyOffset offset = structure->get(vm, propertyName, attributes);
+        GetterSetter* accessor = nullptr;
+        SharedCellLocker holderLocker { obj };
+        structure = obj->structure();
+        PropertyOffset offset = structure->getForLockedObject(vm, propertyName, attributes);
         if (isValidOffset(offset)) {
             hasProperty = true;
+            if (attributes & PropertyAttribute::Accessor)
+                accessor = uncheckedDowncast<GetterSetter>(obj->getDirect(offset));
             if (attributes & PropertyAttribute::CustomAccessorOrValue)
                 customSetter = uncheckedDowncast<CustomGetterSetter>(obj->getDirect(offset))->setter();
         } else if (structure->hasNonReifiedStaticProperties()) {
@@ -789,6 +805,8 @@ bool JSObject::putInlineSlow(JSGlobalObject* globalObject, PropertyName property
             }
         }
 
+        holderLocker.unlockEarly();
+
         if (hasProperty) {
             if (attributes & PropertyAttribute::ReadOnly)
                 return typeError(globalObject, scope, slot.isStrictMode(), ReadonlyPropertyWriteError);
@@ -797,7 +815,7 @@ bool JSObject::putInlineSlow(JSGlobalObject* globalObject, PropertyName property
                 // We need to make sure that we decide to cache this property before we potentially execute aribitrary JS.
                 if (!this->structure()->isUncacheableDictionary())
                     slot.setCacheableSetter(obj, offset);
-                RELEASE_AND_RETURN(scope, uncheckedDowncast<GetterSetter>(obj->getDirect(offset))->callSetter(globalObject, slot.thisValue(), value, slot.isStrictMode()));
+                RELEASE_AND_RETURN(scope, accessor->callSetter(globalObject, slot.thisValue(), value, slot.isStrictMode()));
             }
             if (attributes & PropertyAttribute::CustomAccessor) {
                 // FIXME: Remove this after WebIDL generator is fixed to set ReadOnly for [RuntimeConditionallyReadWrite] attributes.
@@ -919,6 +937,7 @@ bool JSObject::definePropertyOnReceiver(JSGlobalObject* globalObject, PropertyNa
         receiver = defineTarget;
     RETURN_IF_EXCEPTION(scope, false);
 #endif
+    CellLocker threadLocker { receiver };
     // The steps as the specification has them, in which the receiver's [[DefineOwnProperty]] decides: the shortcuts below put.
     if (receiver->structure()->isImmutableProperty(propertyName.uid())) [[unlikely]] {
         // Same policy as in putInlineSlow(), where the store starts at the receiver.
@@ -1196,6 +1215,14 @@ void JSObject::notifyPresenceOfIndexedAccessors(VM& vm)
     auto* globalObject = realmMayBeNull();
     if (!globalObject)
         return;
+
+    // A thread that sees the new structure takes it that the objects which inherit from this one have been converted.
+    if (threadsEnabled() && mayBePrototype() && !globalObject->isHavingABadTime() && !vm.group()->currentThreadHasStoppedOthers()) [[unlikely]] {
+        vm.group()->runWithOtherThreadsStopped(vm, [&] {
+            notifyPresenceOfIndexedAccessors(vm);
+        });
+        return;
+    }
 
     {
         Structure* oldStructure = structure();
@@ -1521,6 +1548,11 @@ ContiguousDoubles JSObject::convertInt32ToDouble(VM& vm)
     ASSERT(hasInt32(indexingType()));
     ASSERT(!isCopyOnWrite(indexingMode()));
 
+    // First, because another thread can read the elements while this one waits for a lock of the engine.
+    Structure* oldStructure = structure();
+    DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
+    Structure* newStructure = Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AllocateDouble, &deferred);
+
     auto* butterfly = this->butterfly();
     for (unsigned i = butterfly->vectorLength(); i--;) {
         WriteBarrier<Unknown>* current = &butterfly->contiguous().atUnsafe(i);
@@ -1535,11 +1567,7 @@ ContiguousDoubles JSObject::convertInt32ToDouble(VM& vm)
         *currentAsDouble = v.asInt32();
     }
     
-    {
-        Structure* oldStructure = structure();
-        DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
-        setStructure(vm, Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AllocateDouble, &deferred));
-    }
+    setStructure(vm, newStructure);
     return this->butterfly()->contiguousDouble();
 }
 
@@ -1593,6 +1621,11 @@ ContiguousJSValues JSObject::convertDoubleToContiguous(VM& vm)
     ASSERT(hasDouble(indexingType()));
     ASSERT(!isCopyOnWrite(indexingMode()));
 
+    // First, because another thread can read the elements while this one waits for a lock of the engine.
+    Structure* oldStructure = structure();
+    DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
+    Structure* newStructure = Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AllocateContiguous, &deferred);
+
     auto* butterfly = this->butterfly();
     for (unsigned i = butterfly->vectorLength(); i--;) {
         double* current = &butterfly->contiguousDouble().atUnsafe(i);
@@ -1607,11 +1640,7 @@ ContiguousJSValues JSObject::convertDoubleToContiguous(VM& vm)
     }
     
     WTF::storeStoreFence();
-    {
-        Structure* oldStructure = structure();
-        DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
-        setStructure(vm, Structure::nonPropertyTransition(vm, oldStructure, TransitionKind::AllocateContiguous, &deferred));
-    }
+    setStructure(vm, newStructure);
     return this->butterfly()->contiguous();
 }
 
@@ -2189,8 +2218,16 @@ void JSObject::switchToSlowPutArrayStorage(VM& vm)
     }
 }
 
+// Locking the prototype to change its structure later would let other threads change the object that gets it.
+static ALWAYS_INLINE void willBecomePrototypeOfLockedObject(VM& vm, JSValue prototype)
+{
+    if (threadsEnabled() && prototype.isObject()) [[unlikely]]
+        asObject(prototype)->didBecomePrototype(vm);
+}
+
 void JSObject::setPrototypeDirect(VM& vm, JSValue prototype)
 {
+    willBecomePrototypeOfLockedObject(vm, prototype);
     CellLocker threadLocker { this };
     ASSERT(prototype.isObject() || prototype.isNull());
     if (structure()->isCompiledStructure() || type() == SlimClosureType) [[unlikely]] {
@@ -2238,6 +2275,7 @@ void JSObject::setPrototypeDirect(VM& vm, JSValue prototype)
 
 bool JSObject::setPrototypeWithCycleCheck(VM& vm, JSGlobalObject* globalObject, JSValue prototype, bool shouldThrowIfCantSet)
 {
+    willBecomePrototypeOfLockedObject(vm, prototype);
     CellLocker threadLocker { this };
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -2287,6 +2325,11 @@ bool JSObject::setPrototypeWithCycleCheck(VM& vm, JSGlobalObject* globalObject, 
     // to document and enforce this invariant about the nature of prototype.
     if (!prototype.isObject() && !prototype.isNull()) [[unlikely]]
         return typeError(globalObject, scope, shouldThrowIfCantSet, PrototypeValueCanOnlyBeAnObjectOrNullTypeError);
+
+    // Two threads that check at once could each add half of a cycle. Only a prototype can be in one, and this object cannot become one while it is locked.
+    std::optional<EngineLocker> chainsLocker;
+    if (threadsEnabled() && mayBePrototype()) [[unlikely]]
+        chainsLocker.emplace(EngineLock::Watchpoints);
 
     JSValue nextPrototype = prototype;
     while (nextPrototype && nextPrototype.isObject()) {
@@ -3131,10 +3174,6 @@ void JSObject::seal(VM& vm)
     }
 }
 
-void JSObject::restrictToCurrentThread(JSGlobalObject*)
-{
-}
-
 void JSObject::freeze(VM& vm)
 {
     CellLocker threadLocker { this };
@@ -3154,11 +3193,12 @@ void JSObject::freeze(VM& vm)
     materializeLazyOwnProperties(vm);
     if (ArrayStorage* storage = enterDictionaryIndexingMode(vm)) {
         SparseArrayValueMap* map = storage->m_sparseMap.get();
+        // First, because it can let other threads at this object.
+        if (!map->isEmpty())
+            notifyPresenceOfIndexedAccessors(vm);
         map->freeze();
         if (indexingType() & IsArray)
             map->setLengthIsReadOnly();
-        if (!map->isEmpty())
-            notifyPresenceOfIndexedAccessors(vm);
     }
     {
         Structure* oldStructure = structure();
@@ -3457,10 +3497,27 @@ bool JSObject::isExtensible(JSObject* obj, JSGlobalObject*)
     return obj->isStructureExtensible();
 }
 
+// Other threads may read the object whenever this one waits for a lock, so none is taken while the value does not match the attributes.
+void JSObject::replaceValueAndAttributesAtomically(VM& vm, PropertyName propertyName, PropertyOffset offset, JSValue value, unsigned attributes)
+{
+    Structure* structure = this->structure();
+    structure->didReplaceProperty(offset);
+    DeferredStructureTransitionWatchpointFire deferred(vm, structure);
+    Structure* newStructure = Structure::attributeChangeTransition(vm, structure, propertyName, attributes, &deferred);
+    if (attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue)
+        newStructure->setHasAnyKindOfGetterSetterPropertiesWithProtoCheck(propertyName == vm.propertyNames->underscoreProto);
+    putDirectOffset(vm, offset, value);
+    setStructure(vm, newStructure);
+    if (mayBePrototype())
+        vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Change, this, propertyName.uid());
+}
+
 void JSObject::reifyAllStaticProperties(JSGlobalObject* globalObject)
 {
     CellLocker threadLocker { this };
     VM& vm = globalObject->vm();
+    if (threadsEnabled() && staticPropertiesReified()) [[unlikely]]
+        return;
     ASSERT(!staticPropertiesReified());
 
     // If this object's ClassInfo has no static properties, then nothing to reify!
@@ -3483,6 +3540,9 @@ void JSObject::reifyAllStaticProperties(JSGlobalObject* globalObject)
             continue;
 
         for (auto& value : *hashTable) {
+            // Another thread may have finished, and deleted this property, while a callback ran.
+            if (threadsEnabled() && staticPropertiesReified()) [[unlikely]]
+                return;
             unsigned attributes;
             auto key = Identifier::fromString(vm, value.m_key);
             PropertyOffset offset = getDirectOffset(vm, key, attributes);
@@ -3747,6 +3807,7 @@ bool JSObject::attemptToInterceptPutByIndexOnHoleForPrototype(JSGlobalObject* gl
         // we're after rather than intercepting it via an override of JSObject::put(), and
         // (b) that property is declared as ReadOnly or Accessor.
         
+        SharedCellLocker threadLocker { current };
         ArrayStorage* storage = current->arrayStorageOrNull();
 #if ENABLE(AOT)
         if (AOT::PropertyWalk::isCompiledObject(current)) [[unlikely]] {
@@ -3985,6 +4046,7 @@ bool JSObject::tryConvertArrayStorageToContiguous(VM& vm)
         return false;
     {
         Locker locker { cellLock() };
+        willMoveElements();
         nukeStructureAndSetButterfly(vm, structure->id(), newButterfly);
         setStructure(vm, newStructure);
     }
@@ -4845,6 +4907,8 @@ void JSObject::convertToDictionary(VM& vm)
 {
     CellLocker threadLocker { this };
     Structure* oldStructure = structure();
+    if (threadsEnabled() && oldStructure->isUncacheableDictionary()) [[unlikely]]
+        return;
     DeferredStructureTransitionWatchpointFire deferredWatchpointFire(vm, oldStructure);
     setStructure(vm, Structure::toCacheableDictionaryTransition(vm, oldStructure, &deferredWatchpointFire));
 }

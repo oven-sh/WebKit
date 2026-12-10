@@ -159,6 +159,7 @@ class DeferredWorkTimer;
 class PinballCompletion;
 class RegExp;
 class RegExpCache;
+class RetainedStrings;
 class Register;
 #if ENABLE(SAMPLING_PROFILER)
 class SamplingProfiler;
@@ -302,6 +303,8 @@ public:
     VM& rootVM() const { return *m_rootVM; }
     bool isThreadVM() const { return m_rootVM != this; }
     void createCellsThatThreadsShare();
+    void didMoveToCurrentThread() { m_slotOfMachineCode = ThreadLocks::slotOfMachineCode(); }
+    static constexpr ptrdiff_t offsetOfSlotOfMachineCode() { return OBJECT_OFFSETOF(VM, m_slotOfMachineCode); }
 
     Watchdog* watchdog() { return m_watchdog.getIfExists(); }
     Watchdog& ensureWatchdog() { return m_watchdog.get(*this); }
@@ -498,6 +501,8 @@ private:
     VM* const m_rootVM;
     const std::unique_ptr<VMGroupMember> m_groupMember;
     VMGroup* const m_group;
+    // That of the thread which has the API lock.
+    ThreadLocks::Slot* m_slotOfMachineCode { nullptr };
 
     bool hasEntryScopeServiceRequest(EntryScopeService service)
     {
@@ -556,7 +561,7 @@ public:
     static constexpr bool mayHaveUncacheableTransitions() { return false; }
 #endif
     void setMayHaveUncacheableTransitions() { m_mayHaveUncacheableTransitions = true; }
-    bool m_mayHaveUncacheableTransitions { false };
+    bool m_mayHaveUncacheableTransitions { threadsEnabled() }; // Any other VM of the group may have made one.
     
     ALWAYS_INLINE CompleteSubspace& primitiveGigacageAuxiliarySpace() { return heap.primitiveGigacageAuxiliarySpace; }
     ALWAYS_INLINE CompleteSubspace& auxiliarySpace() { return heap.auxiliarySpace; }
@@ -748,6 +753,8 @@ public:
     void setMightHavePrevalentDomainTaintedCode() { m_mightHavePrevalentDomainTaintedCode = true; }
 
     AtomStringTable* atomStringTable() const { return m_atomStringTable; }
+    // With useJSThreads only.
+    RetainedStrings& retainedStrings() { return *m_retainedStrings; }
     WTF::SymbolRegistry& symbolRegistry() { return m_rootVM->m_symbolRegistry.get(); }
     WTF::SymbolRegistry& privateSymbolRegistry() { return m_rootVM->m_privateSymbolRegistry.get(); }
 
@@ -1534,6 +1541,7 @@ private:
     std::unique_ptr<std::array<AtomStringImpl*, cachedBytecodeTwoCharacterAtomsSize>> m_cachedBytecodeTwoCharacterAtoms;
     std::unique_ptr<std::array<AtomStringImpl*, 1u << cachedBytecodeThreeCharacterAtomsLog2Size>> m_cachedBytecodeThreeCharacterAtoms;
     std::unique_ptr<IntlCache> m_intlCache;
+    std::unique_ptr<RetainedStrings> m_retainedStrings;
     std::unique_ptr<BuiltinExecutables> m_builtinExecutables;
     HashMap<RefPtr<UniquedStringImpl>, RefPtr<WatchpointSet>> m_impurePropertyWatchpointSets;
     std::unique_ptr<TypeProfiler> m_typeProfiler;

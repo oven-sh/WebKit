@@ -59,7 +59,7 @@ macro tryLockCell(cell, scratch, slow)
         addp JSCell::m_indexingTypeAndMisc, cell, t9
         loadlinkacqb [t9], t0
         btinz t0, CellIsLockedOrShared, slow
-        ori CellIsLocked, t0, scratch
+        ori t0, CellIsLocked, scratch
         storecondrelb t10, scratch, [t9]
         btinz t10, slow
         threadsStoreFence()

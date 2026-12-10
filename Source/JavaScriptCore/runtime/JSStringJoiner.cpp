@@ -346,6 +346,21 @@ JSString* JSStringJoiner::joinImpl(JSGlobalObject* globalObject)
     return jsString(vm, WTF::move(result));
 }
 
+// Elements can be overwritten under the caller's SharedCellLocker. That lock holds off the collector, which does not see the copy.
+template<IndexingType indexingShape>
+JSString* JSExactLengthJoiner::tryJoinCopy(JSGlobalObject* globalObject, const WriteBarrier<Unknown>* data, unsigned length)
+{
+    Vector<EncodedJSValue, 32> copy;
+    if (!copy.tryGrow(length))
+        return nullptr;
+    auto* elements = std::bit_cast<WriteBarrier<Unknown>*>(copy.mutableSpan().data());
+    copyWholeElements(elements, data, length);
+    return tryJoinUnchanging<indexingShape>(globalObject, elements, length);
+}
+
+template JSString* JSExactLengthJoiner::tryJoinCopy<Int32Shape>(JSGlobalObject*, const WriteBarrier<Unknown>*, unsigned);
+template JSString* JSExactLengthJoiner::tryJoinCopy<ContiguousShape>(JSGlobalObject*, const WriteBarrier<Unknown>*, unsigned);
+
 template<IndexingType indexingShape>
 JSString* JSExactLengthJoiner::joinImpl(JSGlobalObject* globalObject, const WriteBarrier<Unknown>* data, unsigned length)
 {

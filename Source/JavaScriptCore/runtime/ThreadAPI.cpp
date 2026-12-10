@@ -302,18 +302,84 @@ void installThreadAPI(VM& vm, JSGlobalObject* globalObject)
     constructor->setPrototypeDirect(vm, globalObject->m_errorStructure.constructor(globalObject));
 }
 
-static JSValue loadOwnDataProperty(JSGlobalObject* globalObject, JSObject* object, const Identifier& key)
-{
-    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
-    PropertySlot slot(object, PropertySlot::InternalMethodType::GetOwnProperty);
-    bool exists = object->methodTable()->getOwnPropertySlot(object, globalObject, key, slot);
-    RETURN_IF_EXCEPTION(scope, { });
-    if (!exists || !slot.isValue()) {
-        throwTypeError(globalObject, scope, "Atomics operations on an object require an own data property"_s);
-        return { };
+namespace {
+
+// Takes no reference to the name, whose count every thread that uses it would be writing to. The string or symbol has one.
+class AtomicProperty {
+public:
+    AtomicProperty(JSGlobalObject* globalObject, JSObject* object)
+        : m_globalObject(globalObject)
+        , m_object(object)
+    {
     }
-    RELEASE_AND_RETURN(scope, slot.getValue(globalObject, key));
-}
+
+    ~AtomicProperty()
+    {
+        ensureStillAliveHere(m_object);
+        ensureStillAliveHere(m_key);
+    }
+
+    void setKey(JSValue key)
+    {
+        auto scope = DECLARE_THROW_SCOPE(m_globalObject->vm());
+        m_index = key.tryGetAsUint32Index();
+        if (m_index)
+            return;
+        key = key.toPropertyKeyValue(m_globalObject);
+        RETURN_IF_EXCEPTION(scope, void());
+        m_key = key.asCell();
+        if (key.isSymbol()) {
+            m_name = &asSymbol(key)->uid();
+            return;
+        }
+        m_name = asString(key)->toAtomString(m_globalObject).data;
+        RETURN_IF_EXCEPTION(scope, void());
+        m_index = parseIndex(PropertyName(m_name));
+    }
+
+    JSObject* object() const { return m_object; }
+    Vector<JSCell*> cells() const { return { m_object, m_key ? m_key : m_object }; }
+    ThreadScheduler::PropertyKey keyForWaiters() const { return { m_object, m_index ? 2 * static_cast<uint64_t>(*m_index) + 1 : std::bit_cast<uintptr_t>(m_name) }; }
+
+    // The object is locked for these.
+    enum class Intent : bool { Read, Write };
+    JSValue load(Intent intent) const
+    {
+        auto scope = DECLARE_THROW_SCOPE(m_globalObject->vm());
+        PropertySlot slot(m_object, PropertySlot::InternalMethodType::GetOwnProperty);
+        bool exists = m_index ? m_object->methodTable()->getOwnPropertySlotByIndex(m_object, m_globalObject, *m_index, slot) : m_object->methodTable()->getOwnPropertySlot(m_object, m_globalObject, m_name, slot);
+        RETURN_IF_EXCEPTION(scope, { });
+        if (!exists || !slot.isValue()) {
+            throwTypeError(m_globalObject, scope, "Atomics operations on an object require an own data property"_s);
+            return { };
+        }
+        if (intent == Intent::Write && (slot.attributes() & PropertyAttribute::ReadOnly)) {
+            throwTypeError(m_globalObject, scope, ReadonlyPropertyWriteError);
+            return { };
+        }
+        RELEASE_AND_RETURN(scope, m_index ? slot.getValue(m_globalObject, *m_index) : slot.getValue(m_globalObject, m_name));
+    }
+
+    void store(JSValue value) const
+    {
+        constexpr bool shouldThrow = true;
+        if (m_index) {
+            m_object->methodTable()->putByIndex(m_object, m_globalObject, *m_index, value, shouldThrow);
+            return;
+        }
+        PutPropertySlot slot(m_object, shouldThrow);
+        m_object->methodTable()->put(m_object, m_globalObject, m_name, value, slot);
+    }
+
+private:
+    JSGlobalObject* m_globalObject;
+    JSObject* m_object;
+    JSCell* m_key { nullptr };
+    UniquedStringImpl* m_name { nullptr };
+    std::optional<uint32_t> m_index;
+};
+
+} // anonymous namespace
 
 static bool isSameValueZeroForAtomics(JSGlobalObject* globalObject, JSValue a, JSValue b)
 {
@@ -322,7 +388,7 @@ static bool isSameValueZeroForAtomics(JSGlobalObject* globalObject, JSValue a, J
     return JSValue::strictEqual(globalObject, a, b);
 }
 
-static JSValue waitOnProperty(JSGlobalObject* globalObject, JSObject* object, const Identifier& key, JSValue expected, JSValue timeoutValue, bool isAsync)
+static JSValue waitOnProperty(JSGlobalObject* globalObject, const AtomicProperty& property, JSValue expected, JSValue timeoutValue, bool isAsync)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -344,9 +410,9 @@ static JSValue waitOnProperty(JSGlobalObject* globalObject, JSObject* object, co
     };
 
     ThreadScheduler& scheduler = vm.group()->scheduler();
-    ThreadScheduler::PropertyKey property { object, key.impl() };
-    CellLocker locker { object };
-    JSValue current = loadOwnDataProperty(globalObject, object, key);
+    auto key = property.keyForWaiters();
+    CellLocker locker { property.object() };
+    JSValue current = property.load(AtomicProperty::Intent::Read);
     RETURN_IF_EXCEPTION(scope, { });
     bool isExpected = isSameValueZeroForAtomics(globalObject, current, expected);
     RETURN_IF_EXCEPTION(scope, { });
@@ -357,10 +423,9 @@ static JSValue waitOnProperty(JSGlobalObject* globalObject, JSObject* object, co
 
     if (!isAsync) {
         Ref waiter = ThreadWaiter::createSync(vm);
-        scheduler.addPropertyWaiter(property, waiter.copyRef());
+        scheduler.addPropertyWaiter(key, waiter.copyRef());
         locker.unlockEarly();
-        bool wasNotified = waiter->sleep(MonotonicTime::now() + timeout) == ThreadWaiter::Result::Woken || !scheduler.removePropertyWaiter(property, waiter);
-        ensureStillAliveHere(object);
+        bool wasNotified = waiter->sleep(MonotonicTime::now() + timeout) == ThreadWaiter::Result::Woken || !scheduler.removePropertyWaiter(key, waiter);
         RETURN_IF_EXCEPTION(scope, { });
         return wasNotified ? vm.smallStrings.okString() : vm.smallStrings.timedOutString();
     }
@@ -371,7 +436,7 @@ static JSValue waitOnProperty(JSGlobalObject* globalObject, JSObject* object, co
     };
     auto state = Box<Timeout>::create();
     JSPromise* promise = JSPromise::create(vm, globalObject->promiseStructure());
-    Ref waiter = ThreadWaiter::createAsync(vm, promise, { object }, [state](JSGlobalObject* globalObject, JSPromise* promise) {
+    Ref waiter = ThreadWaiter::createAsync(vm, promise, property.cells(), [state](JSGlobalObject* globalObject, JSPromise* promise) {
         VM& vm = globalObject->vm();
         if (RefPtr timer = std::exchange(state->timer, nullptr); timer && !state->didFire) {
             timer->stop();
@@ -381,14 +446,15 @@ static JSValue waitOnProperty(JSGlobalObject* globalObject, JSObject* object, co
         promise->resolve(globalObject, vm, state->didFire ? vm.smallStrings.timedOutString() : vm.smallStrings.okString());
     });
     if (!timeout.isInfinity()) {
-        state->timer = RunLoop::currentSingleton().scheduleTimer(timeout, [&scheduler, property, waiter, state] {
-            if (!scheduler.removePropertyWaiter(property, waiter))
+        state->timer = RunLoop::currentSingleton().scheduleTimer(timeout, [group = Ref { *vm.group() }, key, waiter, state] {
+            // The run loop can outlive the VM, whose waiters are then gone.
+            if (!group->scheduler().removePropertyWaiter(key, waiter))
                 return;
             state->didFire = true;
             waiter->wake();
         });
     }
-    scheduler.addPropertyWaiter(property, WTF::move(waiter));
+    scheduler.addPropertyWaiter(key, WTF::move(waiter));
     return resultFor(promise);
 }
 
@@ -401,7 +467,8 @@ EncodedJSValue performPropertyAtomic(JSGlobalObject* globalObject, CallFrame* ca
         return throwVMTypeError(globalObject, scope, "Atomics operations cannot be performed on a Proxy"_s);
     if (auto* proxy = dynamicDowncast<JSGlobalProxy>(object))
         object = proxy->target();
-    Identifier key = callFrame->argument(1).toPropertyKey(globalObject);
+    AtomicProperty property(globalObject, object);
+    property.setKey(callFrame->argument(1));
     RETURN_IF_EXCEPTION(scope, { });
     JSValue operand = callFrame->argument(2);
 
@@ -409,16 +476,21 @@ EncodedJSValue performPropertyAtomic(JSGlobalObject* globalObject, CallFrame* ca
     switch (operation) {
     case PropertyAtomic::Load: {
         SharedCellLocker locker { object };
-        RELEASE_AND_RETURN(scope, JSValue::encode(loadOwnDataProperty(globalObject, object, key)));
+        RELEASE_AND_RETURN(scope, JSValue::encode(property.load(AtomicProperty::Intent::Read)));
     }
     case PropertyAtomic::Wait:
     case PropertyAtomic::WaitAsync:
-        RELEASE_AND_RETURN(scope, JSValue::encode(waitOnProperty(globalObject, object, key, operand, callFrame->argument(3), operation == PropertyAtomic::WaitAsync)));
+        RELEASE_AND_RETURN(scope, JSValue::encode(waitOnProperty(globalObject, property, operand, callFrame->argument(3), operation == PropertyAtomic::WaitAsync)));
     case PropertyAtomic::Notify: {
         double count = operand.isUndefined() ? UINT_MAX : operand.toIntegerOrInfinity(globalObject);
         RETURN_IF_EXCEPTION(scope, { });
-        CellLocker locker { object };
-        return JSValue::encode(jsNumber(vm.group()->scheduler().wakePropertyWaiters({ object, key.impl() }, clampTo<unsigned>(count))));
+        {
+            // A waiter is in the queue before it lets go of this lock.
+            SharedCellLocker locker { object };
+            property.load(AtomicProperty::Intent::Read);
+            RETURN_IF_EXCEPTION(scope, { });
+        }
+        return JSValue::encode(jsNumber(vm.group()->scheduler().wakePropertyWaiters(property.keyForWaiters(), clampTo<unsigned>(count))));
     }
     case PropertyAtomic::Add:
     case PropertyAtomic::Sub:
@@ -436,7 +508,7 @@ EncodedJSValue performPropertyAtomic(JSGlobalObject* globalObject, CallFrame* ca
     }
 
     CellLocker locker { object };
-    JSValue current = loadOwnDataProperty(globalObject, object, key);
+    JSValue current = property.load(AtomicProperty::Intent::Write);
     RETURN_IF_EXCEPTION(scope, { });
     if (isArithmetic && !current.isNumber() && !current.isBigInt())
         return throwVMTypeError(globalObject, scope, "Atomics arithmetic requires the property to be a number or a BigInt"_s);
@@ -457,8 +529,7 @@ EncodedJSValue performPropertyAtomic(JSGlobalObject* globalObject, CallFrame* ca
     RETURN_IF_EXCEPTION(scope, { });
 
     if (next) {
-        PutPropertySlot slot(object, true);
-        object->methodTable()->put(object, globalObject, key, next, slot);
+        property.store(next);
         RETURN_IF_EXCEPTION(scope, { });
     }
     return JSValue::encode(operation == PropertyAtomic::Store ? operand : current);

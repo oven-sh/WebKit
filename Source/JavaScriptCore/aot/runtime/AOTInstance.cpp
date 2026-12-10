@@ -735,6 +735,7 @@ State::State(Instance& instance)
     , tableArena(pages, tables)
     , propertyCaches(*this)
     , stringKeys(*this)
+    , home(*this)
 {
     instance.state = this;
     caches = makeUnique<CacheRegistry>();
@@ -749,7 +750,7 @@ State::State(Instance& instance)
     initializePropertyCacheWords(instance);
     modules = makeUnique<Modules>(*this);
     builtinModules = makeUnique<BuiltinModuleTable>(*this);
-    objects = makeUnique<ObjectModel>(*this);
+    objects.make(*this);
     coroutines = makeUnique<CoroutineTable>(*this);
     builtinFamilies = makeUnique<BuiltinFamilyState>(*this);
     caches->add(CacheKind::StrongRoots, "realm cells"_s, instance);
