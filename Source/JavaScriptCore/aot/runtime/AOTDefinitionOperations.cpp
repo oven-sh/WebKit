@@ -165,11 +165,13 @@ static ALWAYS_INLINE bool tryStoreElementOfCompiledObject(Instance* instance, JS
 
 bool tryDefineElementOfCompiledObject(Instance* instance, JSObject* object, uint32_t index, JSValue value)
 {
+    CellLocker locker { cellToLock(object) };
     return tryStoreElementOfCompiledObject<ElementStore::Defines>(instance, object, index, value);
 }
 
 bool trySetElementOfCompiledObject(Instance* instance, JSObject* object, uint32_t index, JSValue value)
 {
+    CellLocker locker { cellToLock(object) };
     return tryStoreElementOfCompiledObject<ElementStore::Sets>(instance, object, index, value);
 }
 
