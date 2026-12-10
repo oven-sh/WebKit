@@ -422,8 +422,11 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
     Base::finishCreation(vm);
 
     ASSERT(vm.heap.isDeferred());
-    if (threadsEnabled()) [[unlikely]]
+    if (threadsEnabled()) [[unlikely]] {
         createRareDataIfNecessary();
+        if (unlinkedCodeBlock->wasCompiledWithDebuggingOpcodes())
+            vm.ensureShadowChicken();
+    }
 
     auto throwScope = DECLARE_THROW_SCOPE(vm);
 
@@ -494,15 +497,14 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
     }
 
 #if ENABLE(AOT)
-    // With threads, the handlers that read these forms of metadata are not used.
-    const bool runsCompiledImage = Options::runsCompiledImage() && !threadsEnabled();
+    const bool staysInInterpreter = bytecodeStaysInInterpreter();
     Vector<const JSInstruction*, 32> variableResolutions;
 #endif
 
     auto link_objectAllocationProfile = [&](const auto& /*instruction*/, auto bytecode, auto& metadata) {
         metadata.m_objectAllocationProfile.initializeProfile(vm, m_globalObject.get(), this, m_globalObject->objectPrototype(), bytecode.m_inlineCapacity);
 #if ENABLE(AOT)
-        if (runsCompiledImage)
+        if (staysInInterpreter && !threadsEnabled())
             AOT::Interpreter::didLinkNewObject(metadata.m_objectAllocationProfile);
 #endif
     };
@@ -671,7 +673,7 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
                 metadata.m_localScopeDepth = bytecode.m_localScopeDepth + outerHops;
                 metadata.m_symbolTable.set(vm, this, symbolTableObject->symbolTable());
 #if ENABLE(AOT)
-                if (runsCompiledImage)
+                if (staysInInterpreter)
                     variableResolutions.append(instruction.ptr());
 #endif
                 if (Options::validateBytecodeOptimizerStaticScopes()) [[unlikely]] {
@@ -688,7 +690,7 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
             metadata.m_resolveType = op.type;
             metadata.m_localScopeDepth = op.depth;
 #if ENABLE(AOT)
-            if (runsCompiledImage && (op.type == ClosureVar || op.type == GlobalVar || op.type == GlobalLexicalVar))
+            if (staysInInterpreter && (op.type == ClosureVar || op.type == GlobalVar || op.type == GlobalLexicalVar))
                 variableResolutions.append(instruction.ptr());
 #endif
             if (op.type == ModuleVar)
@@ -991,6 +993,8 @@ CodeBlock* CodeBlock::createCopyForThread(VM& vm, JSScope* scope)
     exceptionScope.releaseAssertNoException();
     LLInt::setEntrypoint(copy);
     copy->m_rareData->m_originalOfCopy.set(vm, copy, this);
+    if (Debugger* debugger = globalObject()->debugger()) [[unlikely]]
+        debugger->registerCodeBlock(copy);
 
     SharedStateLocker locker { m_lock.forThreads() };
     unsigned index = vm.groupMember()->index();

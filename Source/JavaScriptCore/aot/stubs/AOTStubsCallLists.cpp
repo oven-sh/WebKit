@@ -124,7 +124,7 @@ static void branchIfNotCompiledCallee(StubAssembler& jit, GPRReg scratch, JumpLi
 
 void generateConstructWithArray(StubAssembler& jit)
 {
-    const ConstructSyntax syntax = static_cast<ConstructSyntax>(jit.key().form());
+    const ConstructSyntax syntax = static_cast<ConstructSyntax>(jit.key().form() & ~formBitOfSharedList);
     const CallRegisters registers = CallRegisters::allocate(jit);
     const GPRReg newTarget = jit.operand(1);
     const GPRReg list = jit.clobberOperand(2);
@@ -139,7 +139,7 @@ void generateConstructWithArray(StubAssembler& jit)
 
     jit.move(list, preservedList);
     jit.load8(Address(list, JSCell::indexingTypeAndMiscOffset()), mode);
-    genericPath.append(branchIfNotPristine(jit, list));
+    genericPath.append(jit.key().form() & formBitOfSharedList ? jit.jump() : branchIfNotPristine(jit, list));
     jit.loadPtr(Address(list, JSObject::butterflyOffset()), storage);
     jit.load32(Address(storage, Butterfly::offsetOfPublicLength()), countGPR);
     genericPath.append(jit.branch32(CCallHelpers::AboveOrEqual, countGPR, TrustedImm32(numberOfArgumentGPRs)));
@@ -290,7 +290,7 @@ void generateCallWithList(StubAssembler& jit)
 
 void generateCallWithArray(StubAssembler& jit)
 {
-    jit.setCallPosition(static_cast<CallPosition>(jit.key().form()));
+    jit.setCallPosition(static_cast<CallPosition>(jit.key().form() & ~formBitOfSharedList));
     const CallRegisters registers = CallRegisters::allocate(jit);
     const GPRReg list = jit.clobberOperand(0);
     const GPRReg mode = jit.allocateScratch(StubRegister::A1);
@@ -318,7 +318,7 @@ void generateCallWithArray(StubAssembler& jit)
 
     jit.move(list, preservedList);
     jit.load8(Address(list, JSCell::indexingTypeAndMiscOffset()), mode);
-    isReadByOperation.append(branchIfNotPristine(jit, list));
+    isReadByOperation.append(jit.key().form() & formBitOfSharedList ? jit.jump() : branchIfNotPristine(jit, list));
     jit.loadPtr(Address(list, JSObject::butterflyOffset()), storage);
     jit.load32(Address(storage, Butterfly::offsetOfPublicLength()), countGPR);
     Jump exceedsArgumentRegisters = jit.branch32(CCallHelpers::Above, countGPR, TrustedImm32(numberOfArgumentGPRs));

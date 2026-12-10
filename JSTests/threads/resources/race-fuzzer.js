@@ -7,6 +7,7 @@
 //
 // In the texts below x is the object that the threads race on and y is the one before it. V() is some value, P() a primitive,
 // K() a key, I() an index, N(n) a number below n, and F a callback that may run another operation. $K and $I are chosen once.
+// $M calls some method of x.
 // A line that starts with + leaves alone what the threads store under their own keys and indices, which each one checks.
 
 const fuzzRaces = (() => {
@@ -18,6 +19,7 @@ const fuzzRaces = (() => {
         + x.$K = V()
         + x[K()] = V()
         + x.$K ??= V()
+        { x.other = y; y.other = x; }
         + x.$K++
         + x.$K()
         + x["p" + N(200)] = V()
@@ -104,6 +106,7 @@ const fuzzRaces = (() => {
         { for (let i = 0; i < x.length && i < 40; ++i) x[i] = V(); }
         x[I()] = V()
         + x[8 + N(1500)] = V()
+        { x[9] = y; y[9] = x; }
         + N(8) || (x[100001] = V(), x.length = 20)
         delete x[I()]
         + delete x[8 + I()]
@@ -524,9 +527,55 @@ const fuzzRaces = (() => {
                 new WebAssembly.Instance(new WebAssembly.Module(Uint8Array.fromHex("0061736d010000000105016000017f03020100070501016100000a0601040041070b"))).exports`,
             operations: ["$M", "$M", "$M", "$M", "x.$K()", "x.toLocaleString()"],
         },
+        scope: {
+            make: lines`
+                { let a = 1, b; const c = [1.5]; return { get: () => [a, b, c], set(value) { a = b = value; }, run: text => eval(text) }; }
+                (function (a, b) { var c; return { get: () => [a, b, c, ...arguments], set: value => { arguments[N(3)] = c = value; }, run: text => eval(text) }; })(1, 2)
+                (function (a) { eval("var b = 1, c = 2"); return { get: () => [a, b, c], set(value) { a = b = value; }, run: text => eval(text) }; })(1)
+                { const o = { a: 1, b: 2 }; let c; with (o) return { __proto__: o, get: () => [a, b, c], set(value) { o.a = o.c = b = value; }, run: text => eval(text) }; }
+                { const g = (function* (a) { yield { get: () => [a, b, c], set(value) { a = value; g.next(); }, run: text => eval(text) }; let b = yield; for (;;) yield eval("var c, v" + N(40)); })(1); return g.next().value; }
+                new (class extends Stamp { #a = 1; static #b; constructor(a, b) { return { get: () => this.#a, set: value => super({ value }), run: text => eval(text) }; } })
+                new Function("a", "let b = " + N(1e6) + "; function c() { return b; } return { get: () => [a, b, c], set(value) { b = c = value; }, run: text => eval(text) };")(1)`,
+            operations: lines`
+                x.get()
+                x.set(V())
+                x.run("[a, b, c]")
+                x.run("$K = " + N(4))
+                x.run("delete $K")
+                x.run("var $K = typeof v" + N(40))
+                x.run("(() => $K + " + N(50) + ")")()
+                x.run("class C { static #c = $K; static f() { return #c in C; } } C.f()")
+                x.run("Object.defineProperty(arguments, 0, { value: 3, writable: false }); delete arguments[1]")
+                x.run("new Error().stack")
+                x.run("(strings => strings)\\x60a\\x60")`,
+        },
+        synchronization: {
+            make: lines`
+                ({ lock: new Lock, asyncLock: new Lock, condition: new Condition, local: new ThreadLocal, holders: 0, asyncHolders: 0, word: 0, words: new Int32Array(new SharedArrayBuffer(4)) })`,
+            hasOnlyItsOperations: true,
+            operations: lines`
+                x.lock.hold(() => { same(++x.holders, 1); S(); --x.holders; })
+                x.lock.hold(() => { throw V(); })
+                x.lock.hold(() => { x.condition.notify(); x.condition.notifyAll(); })
+                { x.asyncLock.asyncHold(async () => { same(++x.asyncHolders, 1); await 0; --x.asyncHolders; }); }
+                { x.asyncLock.asyncHold().then(release => { same(x.asyncHolders, 0); release(); }); }
+                { const value = x.local.value = { }; F(); return x.local.value === value; }
+                N(4) || (x.thread = new Thread(value => [x.local.value = value, Thread.current.id], V()))
+                N(4) || new Thread(() => new Thread(() => { throw x; }).join()).join()
+                x.thread?.join()
+                { x.thread?.asyncJoin().then(check); }
+                Atomics.wait(x, "word", x.word, 0.1)
+                Atomics.waitAsync(x, "word", x.word, 1)
+                (Atomics.add(x, "word", 1), Atomics.notify(x, "word"))
+                Atomics.wait(x.words, 0, 0, 0.1)
+                Atomics.waitAsync(x.words, 0, 0, 1)
+                Atomics.notify(x.words, 0)
+                drainMicrotasks()`,
+        },
         // The built-in objects themselves, each made at its first use.
         realm: {
             needsRealm: true,
+            hasOnlyItsOperations: true,
             hasAnyBits: true,
             make: lines`
                 globalThis
@@ -554,6 +603,13 @@ const fuzzRaces = (() => {
         },
     };
 
+    // These stop the other threads.
+    const onEverything = lines`
+        N(40) || edenGC()
+        N(200) || fullGC()
+        N(4) || new ArrayBuffer(8).transfer()
+        N(4) || /a/.compile("b")`;
+
     const names = ["a", "b", "c", "h"];
     const globalNames = lines`Array ArrayBuffer AggregateError BigInt Boolean DataView Date Error Float64Array Int32Array Intl Iterator JSON Map Math Number Object Promise Proxy RangeError Reflect RegExp Set String Symbol Uint8Array WeakMap WeakRef WeakSet`[0].split(" ");
     const keys = [...names, ...names, "d", "e", "value", "get", "toJSON", "valueOf", "toString", "constructor", Symbol.toStringTag, Symbol.toPrimitive, Symbol.isConcatSpreadable, Symbol("key")];
@@ -575,10 +631,35 @@ const fuzzRaces = (() => {
         return realm.eval(`((x, y, { V, P, K, I, N, F, S, Stamp, check, same, globalNames }) => ${text})`);
     }
 
+    const membersOf = holder => Object.getOwnPropertyNames(holder).filter(name => /^[a-z]\w*$/i.test(name) && !/^(constructor|wait|waitAsync|compile|instantiate)$/.test(name));
+
+    const callees = [];
+    for (const path of [...globalNames, "Atomics", "Temporal", ...["Intl", "Temporal"].flatMap(name => membersOf(globalThis[name] ?? { }).map(member => `${name}.${member}`))]) {
+        const holder = path.split(".").reduce((object, name) => object?.[name], globalThis) ?? { };
+        if (typeof holder === "function")
+            callees.push(`new ${path}`);
+        if (path !== "Math")
+            callees.push(...membersOf(holder).filter(name => typeof holder[name] === "function").map(name => `${path}.${name}`));
+    }
+    for (const receiver of ["[1, 2, 3]", "[1.5, , 'a']", "'aab1'", "/a/g", "new Set([1, 2])", "new Map([[1, 2]])", "new Float64Array(300)", "(() => { })", "new Intl.ListFormat()"]) {
+        const holder = Object.getPrototypeOf(eval(receiver));
+        callees.push(...membersOf(holder.BYTES_PER_ELEMENT ? Object.getPrototypeOf(holder) : holder).map(name => `${receiver}.${name}`));
+    }
+
+    function callOfBuiltin(random)
+    {
+        const operands = Array.from({ length: 1 + random(3) }, () => ["V()", "I()", "F", "y", "x", "({ })"][random(6)]);
+        operands[random(2) ? 0 : random(operands.length)] = "x";
+        return `{ ${callees[random(callees.length)]}(${operands.join(", ")}); }`;
+    }
+
     function callOfMethod(sample, random)
     {
-        const holder = Object.getPrototypeOf(Object(sample)) ?? sample;
-        const members = Object.getOwnPropertyNames(holder).filter(name => name !== "constructor" && !name.startsWith("__"));
+        let members = [];
+        for (let holder = Object(sample); !members.length;) {
+            holder = Object.getPrototypeOf(holder) ?? Object.prototype;
+            members = membersOf(holder);
+        }
         const name = members[random(members.length)];
         const operands = Array.from({ length: random(4) }, () => ["V()", "V()", "I()", "I()", "F", "y", "S()", "({ days: 1 })"][random(8)]);
         return `{ const member = x.${name}; return typeof member === "function" ? member.call(x, ${operands}) : member; }`;
@@ -658,10 +739,14 @@ const fuzzRaces = (() => {
         const texts = Array.from({ length: 2 + random(4) }, () => {
             if (lanes)
                 return fill(pick((random(4) || lanes === "entry" ? kind.operations : onProperties).filter(text => text.startsWith("+ "))));
-            const choice = kind.needsRealm ? 9 : random(10);
+            const choice = kind.hasOnlyItsOperations ? 9 : random(11);
+            if (choice === 10 && !kind.isPrimitive && !kind.hasAnyBits)
+                return callOfBuiltin(random);
             const text = !choice ? "$M" : kind.isPrimitive || choice > 2 ? pick(kind.operations) : pick(random(4) ? onProperties : onElements);
             return text === "$M" ? callOfMethod(shared.x, random) : fill(text);
         });
+        if (!random(6))
+            texts.push(pick(onEverything));
         operations = texts.map(text => compile(realm, text));
         const lifetime = pick([2, 4, 12, 40]);
         const description = `seed ${seed}, ${kindName}${lanes ? ", lanes" : ""}${realm === globalThis ? "" : ", new realm"}: ${makerText}\n${texts.map(text => `    ${text}`).join("\n")}`;
@@ -691,7 +776,13 @@ const fuzzRaces = (() => {
 
             const deadline = Date.now() + iterations / 4;
             for (let i = 0; i < iterations && Date.now() < deadline; ++i) {
-                const { x, y } = shared;
+                let { x, y } = shared;
+                // Two objects are locked in both orders.
+                if (!N(5)) {
+                    const other = x;
+                    x = y;
+                    y = other;
+                }
                 context.refuel();
                 store(x, i & 15);
                 try {

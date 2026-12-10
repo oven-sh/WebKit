@@ -8,12 +8,15 @@
 
 #include "CodeBlock.h"
 #include "Collector.h"
+#include "ConservativeRoots.h"
 #include "DeferTermination.h"
+#include "IncrementalSweeper.h"
 #include "JSCInlines.h"
 #include "LLIntThreads.h"
 #include "MachineStackMarker.h"
 #include "ThreadScheduler.h"
 #include <wtf/NumberOfCores.h>
+#include <wtf/ParkingLot.h>
 #include <wtf/TZoneMallocInlines.h>
 #include <wtf/text/AtomStringTable.h>
 
@@ -25,11 +28,11 @@ WTF_MAKE_TZONE_ALLOCATED_IMPL(VMGroup);
 WTF_MAKE_TZONE_ALLOCATED_IMPL(VMGroupMember);
 
 static constinit thread_local VM* s_currentVM;
+static constinit thread_local void* s_originOfStack;
 
-// A thread can be out of reach for any time: in WebAssembly, or in a system call that has no BlockingScope, perhaps waiting
-// for one of the stopped threads. So a stop is given up after a while, and tried again later with more patience.
-static constexpr Seconds initialPatienceOfStop = 20_ms;
-static constexpr Seconds maximumPatienceOfStop = 2_s;
+// The group whose other threads this one has stopped.
+static constinit thread_local const VMGroup* s_stoppedGroup;
+static constinit thread_local unsigned s_depthOfStop;
 
 VM* VMGroup::currentVM()
 {
@@ -39,6 +42,11 @@ VM* VMGroup::currentVM()
 VM* VMGroup::exchangeCurrentVM(VM* vm)
 {
     return std::exchange(s_currentVM, vm);
+}
+
+void VMGroup::setOriginOfCurrentStack(void* origin)
+{
+    s_originOfStack = origin;
 }
 
 VM& vmOfCurrentThreadSlow(VM& vm)
@@ -83,8 +91,6 @@ VMGroupMember::~VMGroupMember()
 VMGroup::VMGroup(VM& root)
     : m_rootVM(root)
     , m_scheduler(makeUnique<ThreadScheduler>(*this))
-    , m_bytesAllowed(Options::gcMaxHeapSize() ? Options::gcMaxHeapSize() : Options::largeHeapSize())
-    , m_sizeThatCallsForFullCollection(Options::largeHeapSize())
 {
 }
 
@@ -98,29 +104,38 @@ void VMGroup::willStartFirstThread()
     m_hasThreads = true;
 }
 
-// The new VM counts as running until it is constructed, so no collection sees a part of it.
+// The new VM counts as running until it is constructed, so no pause sees a part of it, and no collection begins or ends.
 void VMGroup::add(VMGroupMember& member)
 {
     Locker locker { m_lock };
-    ++m_numberOfVMsToAdd;
-    while (m_stopper.load() || m_isCollecting)
-        m_stopDidEnd.wait(m_lock);
-    member.m_index = m_members.size();
-    m_members.append(&member);
-    if (!--m_numberOfVMsToAdd)
-        m_collectorMayStop.notifyOne();
+    member.m_index = m_members.size() + m_membersToAdmit.size();
+    if (!m_numberOfStopsOfAll) {
+        m_members.append(&member);
+        return;
+    }
+    m_membersToAdmit.append(&member);
+    while (member.m_index >= m_members.size())
+        m_didAdmitMembers.wait(m_lock);
+}
+
+void VMGroup::didEndStopOfAll()
+{
+    Locker locker { m_lock };
+    if (--m_numberOfStopsOfAll || m_membersToAdmit.isEmpty())
+        return;
+    m_members.appendVector(std::exchange(m_membersToAdmit, { }));
+    m_didAdmitMembers.notifyAll();
 }
 
 void VMGroup::didConstruct(VM& vm)
 {
-    // From the start, because the collector thread destroys cells.
     if (&vm == &m_rootVM) {
+        // From the start, because the collector thread destroys cells.
         m_sharedAtomStringTable = vm.atomStringTable();
         m_sharedAtomStringTable->startSharing();
+        updateBytesAllowedPerCycle();
     }
-
-    Locker locker { m_lock };
-    vm.groupMember()->m_isConstructed = true;
+    vm.groupMember()->m_isConstructed.store(true);
 }
 
 Vector<VM*, 8> VMGroup::vms()
@@ -128,235 +143,473 @@ Vector<VM*, 8> VMGroup::vms()
     Locker locker { m_lock };
     Vector<VM*, 8> result;
     for (VMGroupMember* member : m_members) {
-        if (member->m_isConstructed)
+        if (member->m_isConstructed.load())
             result.append(&member->m_vm);
     }
     return result;
 }
 
-// The thread goes on to run native code, which moves what is in its registers and in its frames around.
-static NEVER_INLINE SUPPRESS_ASAN SUPPRESS_TSAN void copyRegistersAndStack(Vector<uintptr_t>& copy, CurrentThreadState& state)
+size_t VMGroup::sumOverHeaps(size_t (*function)(JSC::Heap&))
 {
-    auto* registers = std::bit_cast<const volatile uintptr_t*>(state.registerState);
-    constexpr size_t numberOfRegisters = sizeof(RegisterState) / sizeof(uintptr_t);
-    auto* stack = static_cast<const volatile uintptr_t*>(state.stackTop);
-    size_t stackSize = static_cast<const volatile uintptr_t*>(state.stackOrigin) - stack;
-    copy.resize(numberOfRegisters + stackSize);
-    uintptr_t* out = copy.mutableSpan().data();
-    for (size_t i = 0; i < numberOfRegisters; ++i)
-        *out++ = registers[i];
-    for (size_t i = 0; i < stackSize; ++i)
-        *out++ = stack[i];
+    Locker locker { m_lock };
+    CheckedSize sum = 0;
+    for (VMGroupMember* member : m_members) {
+        if (member->m_isConstructed.load())
+            sum += function(member->m_vm.heap);
+    }
+    return sum.hasOverflowed() ? std::numeric_limits<size_t>::max() : sum.value();
 }
 
-void VMGroup::didStop(VMGroupMember& member, uint8_t stoppedFor)
+bool VMGroup::hasRunSinceLastCollection(const VM& vm) const
+{
+    return vm.groupMember()->m_hasRunSinceLastCollection;
+}
+
+bool VMGroup::currentThreadHasStoppedOthers() const
+{
+    return s_stoppedGroup == this;
+}
+
+// The side of the thread that stops.
+
+constexpr bool VMGroup::isHeld(uint8_t state)
+{
+    return ((state & wantedForCollection) && (state & stoppedForCollection))
+        || ((state & wantedForAnyChange) && (state & stoppedForAnyChange))
+        || ((state & wantedForBoth) && (state & stoppedBits) == stoppedBits);
+}
+
+uint8_t VMGroup::whatMayBeDoneHere(VM& vm, WhileBlocked whileBlocked)
+{
+    JSC::Heap& heap = vm.heap;
+    if (ThreadLocks::holdsAny() || !vm.groupMember()->m_isConstructed.load(std::memory_order_relaxed))
+        return 0;
+    // In a destructor or a walk of the heap, the heap is not fit for another thread to walk either.
+    if (heap.mutatorState() == MutatorState::Sweeping || heap.mutatorState() == MutatorState::Collecting || heap.objectSpace().isIterating())
+        return 0;
+    return (heap.isDeferred() ? 0 : stoppedForCollection) | (whileBlocked == WhileBlocked::ChangeAnything ? stoppedForAnyChange : 0);
+}
+
+void VMGroup::didStop(VMGroupMember& member, uint8_t stopped)
 {
     ASSERT(member.m_isRunning);
     member.m_isRunning = false;
-    if (stoppedFor & forCollection) {
-        member.m_hasBeenInReach.store(true, std::memory_order_relaxed);
-        callWithCurrentThreadState([&](CurrentThreadState& state) {
-            copyRegistersAndStack(member.m_conservativeRoots, state);
-        });
-    }
-    member.m_stoppedFor.store(stoppedFor);
-    if (m_stopper.load()) {
-        Locker locker { m_lock };
-        m_threadDidStop.notifyOne();
+    member.m_vm.heap.setHasAccessInGroup(false);
+    if (member.m_state.exchangeOr(stopped) & stopperIsParked) {
+        member.m_state.exchangeAnd(static_cast<uint8_t>(~stopperIsParked));
+        ParkingLot::unparkAll(&member);
     }
 }
 
 void VMGroup::willRun(VMGroupMember& member)
 {
-    if (member.m_isRunning)
-        return;
-    uint8_t stoppedFor = member.m_stoppedFor.exchange(0);
-    if (m_stopper.load() && !currentThreadHasStoppedOthers()) {
-        Locker locker { m_lock };
-        member.m_stoppedFor.store(stoppedFor);
-        m_threadDidStop.notifyOne();
-        ++m_numberOfThreadsToResume;
-        while (m_stopper.load() && (m_purposeOfStop.load() & stoppedFor))
-            m_stopDidEnd.wait(m_lock);
-        member.m_stoppedFor.store(0);
-        if (!--m_numberOfThreadsToResume)
-            m_collectorMayStop.notifyOne();
+    constexpr unsigned spinsBeforeParking = 64;
+    for (unsigned spins = 0; ; ) {
+        uint8_t state = member.m_state.load();
+        if (!isHeld(state)) {
+            if (member.m_state.compareExchangeWeak(state, state & ~(stoppedBits | waitsToRun | isParked)))
+                break;
+        } else if (!(state & waitsToRun))
+            member.m_state.compareExchangeWeak(state, state | waitsToRun);
+        else if (spins++ < spinsBeforeParking)
+            spinLoopPause(16);
+        else if (member.m_state.compareExchangeWeak(state, state | isParked))
+            ParkingLot::compareAndPark(&member.m_state, state | isParked);
     }
     member.m_isRunning = true;
+    member.m_threadState = nullptr;
+    member.m_hasRunSinceLastCollection = true;
+    member.m_vm.heap.setHasAccessInGroup(true);
+}
+
+void VMGroup::whileStopped(VM& vm, uint8_t stopped, const ScopedLambda<void()>& function)
+{
+    VMGroupMember& member = *vm.groupMember();
+    callWithCurrentThreadState([&](CurrentThreadState& state) {
+        if (s_originOfStack)
+            state.stackOrigin = s_originOfStack;
+        member.m_threadState = &state;
+        didStop(member, stopped);
+        function();
+        willRun(member);
+    });
+}
+
+// The thread goes on to run native code, which moves what is in its registers and in its frames around.
+static NEVER_INLINE SUPPRESS_ASAN SUPPRESS_TSAN void copyRegistersAndStack(Vector<uintptr_t>& copy, CurrentThreadState& state)
+{
+    auto* registers = std::bit_cast<const uintptr_t*>(state.registerState);
+    constexpr size_t numberOfRegisters = sizeof(RegisterState) / sizeof(uintptr_t);
+    auto* stack = static_cast<const uintptr_t*>(state.stackTop);
+    size_t stackSize = static_cast<const uintptr_t*>(s_originOfStack ? s_originOfStack : state.stackOrigin) - stack;
+    if (copy.capacity() > 8 * (numberOfRegisters + stackSize) + 4 * KB)
+        copy.clear();
+    copy.resize(numberOfRegisters + stackSize);
+    uintptr_t* out = copy.mutableSpan().data();
+    memcpy(out, registers, numberOfRegisters * sizeof(uintptr_t));
+#if ASAN_ENABLED || TSAN_ENABLED
+    for (size_t i = 0; i < stackSize; ++i)
+        out[numberOfRegisters + i] = isPoisonedForConservativeScan(stack + i) ? 0 : *static_cast<const volatile uintptr_t*>(stack + i);
+#else
+    memcpy(out + numberOfRegisters, stack, stackSize * sizeof(uintptr_t));
+#endif
+}
+
+void VMGroup::releaseAccess(VM& vm)
+{
+    VMGroupMember& member = *vm.groupMember();
+    uint8_t stopped = whatMayBeDoneHere(vm, WhileBlocked::ChangeAnything);
+    if (stopped & stoppedForCollection) {
+        callWithCurrentThreadState([&](CurrentThreadState& state) {
+            copyRegistersAndStack(member.m_copyOfStack, state);
+        });
+        member.m_copyOfStackIsLive.store(true, std::memory_order_relaxed);
+    }
+    didStop(member, stopped);
+}
+
+void VMGroup::acquireAccess(VM& vm)
+{
+    VMGroupMember& member = *vm.groupMember();
+    willRun(member);
+
+    Thread& thread = Thread::currentSingleton();
+    if (std::exchange(member.m_nativeThreadUID, thread.uid()) != thread.uid()) [[unlikely]] {
+        member.m_stacksOfOtherNativeThreads.append({ std::exchange(member.m_nativeThread, thread), WTF::move(member.m_copyOfStack) });
+        member.m_stacksOfOtherNativeThreads.removeAllMatching([&](auto& entry) {
+            RefPtr other = entry.first.get();
+            return !other || other == &thread;
+        });
+    }
+    runEpilogueIfPossible(vm);
+    didBlock(vm);
+}
+
+// Leaves the epilogue to the next poll or allocation.
+void VMGroup::didBlock(VM& vm)
+{
+    if (vm.groupMember()->m_needsEpilogue && !vm.traps().needHandling(VMTraps::NeedSafepoint)) [[unlikely]]
+        vm.traps().fireTrap(VMTraps::NeedSafepoint);
 }
 
 // Only for a thread that is stopped and will not return to any frame that uses a cell.
 void VMGroup::forgetStack(VM& vm)
 {
-    VMGroupMember& member = *vm.groupMember();
-    Locker locker { m_lock };
-    while (m_stopper.load())
-        m_stopDidEnd.wait(m_lock);
-    member.m_conservativeRoots.clear();
+    vm.groupMember()->m_copyOfStackIsLive.store(false, std::memory_order_relaxed);
 }
 
-void VMGroup::forEachStoppedStack(const ScopedLambda<void(std::span<uintptr_t>)>& function)
+void VMGroup::forEachStoppedStack(const ScopedLambda<void(void* begin, void* end)>& function)
 {
+    auto scanCopy = [&](Vector<uintptr_t>& copy) {
+        function(copy.mutableSpan().data(), copy.mutableSpan().data() + copy.size());
+    };
     for (VMGroupMember* member : m_members) {
-        if (!member->m_conservativeRoots.isEmpty())
-            function(member->m_conservativeRoots.mutableSpan());
+        if (CurrentThreadState* state = member->m_threadState) {
+            function(state->registerState, std::bit_cast<uintptr_t*>(state->registerState) + sizeof(RegisterState) / sizeof(uintptr_t));
+            function(state->stackTop, state->stackOrigin);
+        } else if (member->m_copyOfStackIsLive.load(std::memory_order_relaxed))
+            scanCopy(member->m_copyOfStack);
+        for (auto& entry : member->m_stacksOfOtherNativeThreads)
+            scanCopy(entry.second);
     }
 }
 
-static bool mayCollectHere(VM& vm)
+void VMGroup::runEpilogueIfPossible(VM& vm)
 {
-    return vm.heap.isSafeToCollect() && !vm.heap.isDeferred() && !ThreadLocks::holdsAny()
-        && (vm.heap.mutatorState() == MutatorState::Running || vm.heap.mutatorState() == MutatorState::Allocating);
-}
-
-void VMGroup::releaseAccess(VM& vm)
-{
-    uint8_t stoppedFor = (mayCollectHere(vm) ? forCollection : 0) | (ThreadLocks::holdsAny() ? 0 : forAnyChange);
-    vm.heap.setHasAccessInGroup(false);
-    didStop(*vm.groupMember(), stoppedFor);
-}
-
-void VMGroup::acquireAccess(VM& vm)
-{
-    willRun(*vm.groupMember());
-    vm.heap.setHasAccessInGroup(true);
-    runEpilogueIfNeeded(vm);
-}
-
-void VMGroup::runEpilogueIfNeeded(VM& vm)
-{
-    // If the next collection has begun, it has counted the precise allocations, and its epilogue does for both.
-    if (!vm.heap.objectSpace().isMarking() && std::exchange(vm.groupMember()->m_needsEpilogue, false))
-        vm.heap.runCollectionEpilogueOfOwnThread();
-}
-
-void VMGroup::stopUntilResumed(VM& vm, uint8_t stoppedFor)
-{
-    sanitizeStackForVM(vm);
-    vm.heap.setHasAccessInGroup(false);
-    didStop(*vm.groupMember(), stoppedFor);
-    for (unsigned i = 0; i < 64 && m_stopper.load(std::memory_order_relaxed); ++i)
-        spinLoopPause(16);
-    acquireAccess(vm);
+    VMGroupMember& member = *vm.groupMember();
+    if (!member.m_needsEpilogue || !whatMayBeDoneHere(vm, WhileBlocked::Collect)) [[likely]]
+        return;
+    member.m_needsEpilogue = false;
+    bool shouldShrink = std::exchange(member.m_shouldShrink, false);
+    if (shouldShrink)
+        member.m_hasGarbage.store(false);
+    vm.heap.runCollectionEpilogueOfOwnThread(shouldShrink);
 }
 
 bool VMGroup::stopAtPoll(VM& vm)
 {
-    if (currentThreadHasStoppedOthers())
-        return true;
-    if (ThreadLocks::holdsAny())
-        return false;
-    uint8_t stoppedFor = forAnyChange | (mayCollectHere(vm) ? forCollection : 0);
-    if (stoppedFor & forCollection)
-        vm.groupMember()->m_hasBeenInReach.store(true, std::memory_order_relaxed);
-    if (m_stopper.load() && (m_purposeOfStop.load() & stoppedFor))
-        stopUntilResumed(vm, stoppedFor);
-    return !m_stopper.load();
+    VMGroupMember& member = *vm.groupMember();
+    uint8_t stopped = whatMayBeDoneHere(vm, WhileBlocked::ChangeAnything);
+    if (isHeld(member.m_state.load() | stopped)) {
+        sanitizeStackForVM(vm);
+        whileStopped(vm, stopped, [] { });
+    }
+    stopForCollectionIfNecessary(vm);
+    return vm.didSynchronizeWithOtherThreads() && !(member.m_state.load() & wantedBits);
 }
 
 void VMGroup::stopForCollectionIfNecessary(VM& vm)
 {
-    if (!m_stopper.load(std::memory_order_relaxed) || m_purposeOfStop.load() != forCollection)
+    VMGroupMember& member = *vm.groupMember();
+    // Not running, this is another thread in actAsEachVM() or an embedder that has not acquired access.
+    if (!member.m_isRunning || !(member.m_needsEpilogue || member.m_bytesNotPaced || (member.m_state.loadRelaxed() & wantedForCollection)))
         return;
-    if (!currentThreadHasStoppedOthers() && isRunning(vm) && mayCollectHere(vm))
-        stopUntilResumed(vm, forCollection);
+    if (!whatMayBeDoneHere(vm, WhileBlocked::Collect)) {
+        if (!vm.traps().needHandling(VMTraps::NeedSafepoint) && !vm.heap.isDeferred())
+            vm.traps().fireTrap(VMTraps::NeedSafepoint);
+        return;
+    }
+    // Dead cells are destroyed before the next pause is joined, however quickly collections follow each other.
+    runEpilogueIfPossible(vm);
+    paceAllocation(vm);
+    if (member.m_state.load() & wantedForCollection) {
+        sanitizeStackForVM(vm);
+        whileStopped(vm, stoppedForCollection, [] { });
+    }
+    runEpilogueIfPossible(vm);
 }
 
-void VMGroup::beginStop(uint8_t purpose)
+void VMGroup::sweepWhileIdle(VM& vm, const ScopedLambda<bool()>& hasOtherWork)
 {
-    RELEASE_ASSERT(!m_stopper.load());
-    m_purposeOfStop.store(purpose);
-    m_stopper.store(&Thread::currentSingleton());
-    for (VMGroupMember* member : m_members) {
-        if (&member->m_vm != s_currentVM && member->m_isConstructed && !(member->m_stoppedFor.load() & purpose))
+    SuspendLocksScope suspendLocks;
+    VMGroupMember& member = *vm.groupMember();
+    if (!member.m_hasGarbage.exchange(false) || !whatMayBeDoneHere(vm, WhileBlocked::Collect))
+        return;
+    IncrementalSweeper& sweeper = vm.heap.sweeper();
+    sweeper.startSweeping(vm.heap);
+    do {
+        if (hasOtherWork()) {
+            member.m_hasGarbage.store(true);
+            return;
+        }
+        stopAtPoll(vm);
+    } while (sweeper.sweepAndFreeNextBlock(vm));
+    sweeper.stopSweeping();
+    vm.heap.releaseMemoryOfIdleThread();
+}
+
+// The side of whoever stops the threads.
+
+void VMGroup::ask(const Members& members, uint8_t wanted)
+{
+    for (VMGroupMember* member : members) {
+        uint8_t state = member->m_state.exchangeOr(wanted);
+        // One that is being constructed releases access at the end of that.
+        if (!(state & wanted) && !isHeld((state & stoppedBits) | wanted) && member->m_isConstructed.load())
             member->m_vm.traps().fireTrap(VMTraps::NeedSafepoint);
     }
 }
 
-VMGroupMember* VMGroup::waitForOtherThreads(Seconds patience)
+// Returns the threads that have not stopped, once none has for the given time.
+auto VMGroup::waitFor(const Members& members, uint8_t wanted, Seconds patience) -> Members
 {
-    // A thread that has been seen stopped does not run again before the stop ends, whatever its word says in between.
-    uint8_t purpose = m_purposeOfStop.load();
-    size_t index = 0;
-    auto allAreStopped = [&] {
-        while (index < m_members.size() && (&m_members[index]->m_vm == s_currentVM || (m_members[index]->m_stoppedFor.load() & purpose)))
-            ++index;
-        return index == m_members.size();
+    auto hasStopped = [&](VMGroupMember* member) {
+        return isHeld((member->m_state.load() & stoppedBits) | wanted);
     };
-    for (unsigned i = 0; i < 128; ++i) {
-        if (allAreStopped())
-            return nullptr;
+    Members late = members;
+    late.removeAllMatching(hasStopped);
+    for (unsigned spins = 0; spins < 128 && !late.isEmpty(); ++spins) {
         spinLoopPause(16);
+        while (!late.isEmpty() && hasStopped(late.last()))
+            late.removeLast();
     }
-    Locker locker { m_lock };
-    return m_threadDidStop.waitFor(m_lock, patience, allAreStopped) ? nullptr : m_members[index];
+
+    MonotonicTime deadline = MonotonicTime::now() + patience;
+    while (!late.isEmpty()) {
+        VMGroupMember* member = late.last();
+        ParkingLot::parkConditionally(member, [&] {
+            member->m_state.exchangeOr(stopperIsParked);
+            return !hasStopped(member);
+        }, [] { }, deadline);
+        MonotonicTime now = MonotonicTime::now();
+        if (late.removeAllMatching(hasStopped))
+            deadline = now + patience;
+        else if (now >= deadline)
+            break;
+    }
+    return late;
 }
 
-void VMGroup::resumeOtherThreads()
+// With a turn, the thread is running from now on, even before it gets a core, and the next stop has to wait for it. Returns
+// whether the thread was waiting.
+bool VMGroup::letGo(VMGroupMember& member, uint8_t wanted, GiveTurn giveTurn)
 {
-    {
-        Locker locker { m_lock };
-        m_stopper.store(nullptr);
+    for (;;) {
+        uint8_t state = member.m_state.load();
+        uint8_t newState = state & ~wanted;
+        bool wakes = (state & waitsToRun) && !isHeld(newState);
+        if (wakes)
+            newState &= ~(giveTurn == GiveTurn::Yes ? stoppedBits | waitsToRun | isParked : isParked);
+        if (!member.m_state.compareExchangeWeak(state, newState))
+            continue;
+        if (wakes && (state & isParked))
+            ParkingLot::unparkOne(&member.m_state);
+        return wakes;
     }
-    m_stopDidEnd.notifyAll();
-    m_collectorMayStop.notifyOne();
+}
+
+// A thread can be out of reach for any time: in a regular expression, in WebAssembly, or in a system call that has no
+// BlockingScope, perhaps waiting for one of the stopped threads. So the others do not wait for such stragglers. They are
+// gathered first, and are themselves let go if the rest of them takes too long.
+bool VMGroup::stopThreads(uint8_t wanted, VMGroupMember* self, Members& stopped)
+{
+    constexpr Seconds patienceOfAll = 5_ms;
+    constexpr Seconds maximumPatienceOfStragglers = 10_s;
+    Seconds patienceOfStragglers = 20_ms;
+    Members stragglers;
+    auto letGoOfAllBut = [&](const Members& members, const Members& kept) {
+        for (VMGroupMember* member : members) {
+            if (!kept.contains(member))
+                letGo(*member, wanted, GiveTurn::No);
+        }
+    };
+
+    for (;;) {
+        {
+            Locker locker { m_lock };
+            ++m_numberOfStopsOfAll;
+            stopped = m_members;
+        }
+        stopped.removeFirst(self);
+        ask(stopped, wanted);
+        Members late = waitFor(stopped, wanted, patienceOfAll);
+        if (late.isEmpty())
+            return true;
+        stragglers.appendVector(late);
+        letGoOfAllBut(stopped, stragglers);
+        didEndStopOfAll();
+        if (wanted == wantedForCollection && !m_collectorWaitsForStragglers.exchange(true))
+            m_rootVM.heap.collector().willWaitForStragglers();
+
+        while (!(late = waitFor(stragglers, wanted, stragglers.size() == 1 ? 250_ms : patienceOfStragglers)).isEmpty()) {
+            // The straggler may be waiting for m_stopperLock, with collections deferred.
+            if (wanted == wantedForBoth && m_numberOfWaitingStoppers.load()) {
+                letGoOfAllBut(stragglers, { });
+                return false;
+            }
+            if (late.size() == stragglers.size())
+                continue;
+            letGoOfAllBut(stragglers, late);
+            stragglers = late;
+            patienceOfStragglers = std::min(patienceOfStragglers * 2, maximumPatienceOfStragglers);
+        }
+    }
+}
+
+bool VMGroup::resumeThreads(Members& stopped, uint8_t wanted, GiveTurn giveTurn)
+{
+    didEndStopOfAll();
+    bool anyWasWaiting = false;
+    for (VMGroupMember* member : stopped)
+        anyWasWaiting |= letGo(*member, wanted, giveTurn);
+    stopped.shrink(0);
+    return anyWasWaiting;
+}
+
+// The collector can have its pauses until this returns, and afterwards only where the caller lets it.
+void VMGroup::stopOtherThreads(VM& vm, uint8_t wanted) WTF_IGNORES_THREAD_SAFETY_ANALYSIS
+{
+    if (currentThreadHasStoppedOthers()) {
+        ++s_depthOfStop;
+        return;
+    }
+    RELEASE_ASSERT(!s_stoppedGroup);
+
+    if (m_hasThreads && !m_isBeingDestroyed) {
+        RELEASE_ASSERT(&vm == s_currentVM && isRunning(vm));
+        SuspendLocksScope suspendLocks;
+        // Whatever the caller is in the middle of, it has to let those go first that are ahead of it.
+        whileStopped(vm, whatMayBeDoneHere(vm, WhileBlocked::Collect) | stoppedForAnyChange, [&]() WTF_IGNORES_THREAD_SAFETY_ANALYSIS {
+            for (;;) {
+                ++m_numberOfWaitingStoppers;
+                m_stopperLock.lock();
+                --m_numberOfWaitingStoppers;
+                while ((m_startOfStop = MonotonicTime::now()) < m_earliestNextStop)
+                    Thread::yield();
+                if (stopThreads(wanted, vm.groupMember(), m_stoppedByThread))
+                    break;
+                m_stopperLock.unlockFairly();
+            }
+        });
+        m_wantedByStopper = wanted;
+    }
+    s_stoppedGroup = this;
+}
+
+void VMGroup::resumeOtherThreads() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
+{
+    ASSERT(currentThreadHasStoppedOthers());
+    if (s_depthOfStop) {
+        --s_depthOfStop;
+        return;
+    }
+    s_stoppedGroup = nullptr;
+    uint8_t wanted = std::exchange(m_wantedByStopper, 0);
+    if (!wanted)
+        return;
+    // However often they are stopped, the others get about half of the time.
+    if (resumeThreads(m_stoppedByThread, wanted, GiveTurn::Yes)) {
+        MonotonicTime now = MonotonicTime::now();
+        m_earliestNextStop = now + std::min(now - m_startOfStop, 200_us);
+    }
+    m_stopperLock.unlock();
+}
+
+StopOtherThreadsScope::StopOtherThreadsScope(VM& vm)
+    : m_group(vm.group())
+{
+    if (m_group)
+        m_group->stopOtherThreads(vm, VMGroup::wantedForAnyChange);
+}
+
+StopOtherThreadsScope::~StopOtherThreadsScope()
+{
+    if (m_group)
+        m_group->resumeOtherThreads();
 }
 
 void VMGroup::runWithOtherThreadsStopped(VM& vm, const ScopedLambda<void()>& function)
 {
-    ASSERT(&vm == s_currentVM);
-    if (currentThreadHasStoppedOthers() || m_isBeingDestroyed) {
-        function();
-        return;
-    }
-
-    SuspendLocksScope suspendLocks;
-    for (Seconds patience = initialPatienceOfStop; ; patience = std::min(patience * 2, maximumPatienceOfStop)) {
-        {
-            BlockingScope blocking;
-            Locker locker { m_lock };
-            while (m_stopper.load() || m_collectorWaitsToStop)
-                m_stopDidEnd.wait(m_lock);
-            beginStop(forAnyChange);
-        }
-        if (!waitForOtherThreads(patience))
-            break;
-        resumeOtherThreads();
-        BlockingScope blocking;
-        sleep(patience);
-    }
-    {
-        DeferGCForAWhile deferGC(vm);
-        function();
-    }
-    resumeOtherThreads();
+    StopOtherThreadsScope stopOtherThreads { vm };
+    DeferGCForAWhile deferGC(vm);
+    function();
 }
 
 void VMGroup::actAsEachVM(const ScopedLambda<void(VM&)>& function)
 {
     RELEASE_ASSERT(currentThreadHasStoppedOthers());
     VM* self = s_currentVM;
+    if (m_isBeingDestroyed) {
+        function(*self);
+        return;
+    }
+    DeferGCForAWhile deferOwnGC(self ? *self : m_rootVM);
     for (VMGroupMember* member : m_members) {
         VM& vm = member->m_vm;
         SetForScope actAsVM { s_currentVM, &vm };
-        if (&vm != self)
+        bool hadAccess = vm.heap.hasAccess();
+        if (!hadAccess)
             vm.heap.setHasAccessInGroup(true);
         {
             DeferGCForAWhile deferGC(vm);
             function(vm);
         }
-        if (&vm != self)
+        if (!hadAccess)
             vm.heap.setHasAccessInGroup(false);
+        member->m_hasRunSinceLastCollection = true;
     }
 }
 
-// Returns whether the thread is asked to stop.
+// Collection.
+
+void VMGroup::updateBytesAllowedPerCycle(size_t allocatingThreads)
+{
+    // A pause stops every thread and has some work for every heap, so there are fewer of them the more threads there are.
+    constexpr size_t bytesPerHeap = 128 * KB;
+    size_t bytesForThreads = 0;
+    if (allocatingThreads > 1)
+        bytesForThreads = std::min<size_t>(allocatingThreads, WTF::numberOfProcessorCores()) * Options::edenSizePerJSThread();
+    Locker locker { m_lock };
+    m_bytesAllowed.store(m_rootVM.heap.bytesAllowedPerCycleOfGroup(bytesForThreads + (m_members.size() - 1) * bytesPerHeap));
+}
+
+// Returns whether stopForCollectionIfNecessary() has something to do.
 bool VMGroup::reportAllocation(VM& vm)
 {
     VMGroupMember& member = *vm.groupMember();
     size_t allowed = bytesAllowedPerCycle();
     size_t bytes = vm.heap.totalBytesAllocatedThisCycle() - member.m_bytesReported;
-    if (bytes >= std::min<size_t>(128 * KB, allowed / 8) && !m_isBeingDestroyed) {
+    if (allowed && bytes >= std::min<size_t>(64 * KB, allowed / 8) && !m_isBeingDestroyed) {
         member.m_bytesReported += bytes;
         size_t total = m_bytesAllocated.fetch_add(bytes, std::memory_order_relaxed) + bytes;
         if (total > allowed && !m_didRequestCollection.load(std::memory_order_relaxed) && !m_didRequestCollection.exchange(true)) {
@@ -364,62 +617,72 @@ bool VMGroup::reportAllocation(VM& vm)
             if (!collector.hasPendingGCRequest())
                 collector.requestCollection(vm.heap, GCRequest());
         }
-        // The collector thread may be waiting for a core.
-        if (total > 2 * allowed && !m_collectorHasResponded.load(std::memory_order_relaxed))
-            sleep(100_us);
+        if (total - bytes > 2 * allowed)
+            member.m_bytesNotPaced += bytes;
     }
-    return m_stopper.load(std::memory_order_relaxed);
+    return member.m_needsEpilogue || member.m_bytesNotPaced || (member.m_state.loadRelaxed() & wantedForCollection);
 }
 
+void VMGroup::waitForEndOfCollection(unsigned numberOfCollections, Seconds timeout)
+{
+    ParkingLot::parkConditionally(&m_numberOfCollections, [&] {
+        return m_numberOfCollections.load() == numberOfCollections;
+    }, [] { }, MonotonicTime::now() + timeout);
+}
+
+// The collector should have stopped this thread by now. Either it is waiting for a core, or for a straggler. That can take for
+// ever and can depend on this thread, which therefore goes on, the more slowly the more has been allocated in the meantime.
+void VMGroup::paceAllocation(VM& vm)
+{
+    size_t bytes = std::exchange(vm.groupMember()->m_bytesNotPaced, 0);
+    if (!bytes)
+        return;
+    Seconds delay = std::min(1_ms * (1 + bytes / MB), 50_ms);
+    if (collectorWaitsForStragglers()) {
+        double excess = static_cast<double>(m_bytesAllocatedWhileOverdue.fetch_add(bytes, std::memory_order_relaxed) + bytes) / std::max<size_t>(bytesAllowedPerCycle(), 64 * MB);
+        delay = std::min(100_us * excess * excess * excess * bytes / MB, 1_s);
+        if (delay < 50_us)
+            return;
+    } else if (vm.heap.objectSpace().isMarking() && bytes < MB)
+        return;
+    unsigned numberOfCollections = m_numberOfCollections.load();
+    whileStopped(vm, stoppedForCollection, [&] {
+        waitForEndOfCollection(numberOfCollections, delay);
+    });
+}
+
+// Can be called from an allocation, so it lets other threads do no more than one does. It returns early if the collection
+// cannot happen: the caller holds a lock, or a straggler, which may be waiting for the caller, has not turned up for a while.
 void VMGroup::waitForCollector(VM& vm, const ScopedLambda<bool()>& isDone)
 {
-    if (isDone())
+    if (!isRunning(vm) || (ThreadLocks::holdsAny() && !currentThreadHasStoppedOthers()))
         return;
-    RELEASE_ASSERT(!currentThreadHasStoppedOthers());
 
+    constexpr Seconds patience = 3_s;
     SuspendLocksScope suspendLocks;
     sanitizeStackForVM(vm);
-    vm.heap.setHasAccessInGroup(false);
-    didStop(*vm.groupMember(), forCollection | forAnyChange);
-    {
-        // A change of membership ends no stop, so nothing announces it.
-        Locker locker { m_lock };
-        while (!isDone())
-            m_stopDidEnd.waitFor(m_lock, 1_ms);
-    }
-    acquireAccess(vm);
+    whileStopped(vm, stoppedForCollection, [&] {
+        MonotonicTime deadline = MonotonicTime::now() + patience;
+        for (;;) {
+            unsigned numberOfCollections = m_numberOfCollections.load();
+            if (isDone())
+                return;
+            if (!collectorWaitsForStragglers() || (currentThreadHasStoppedOthers() && m_wantedByStopper != wantedForAnyChange) || m_isBeingDestroyed)
+                deadline = MonotonicTime::now() + patience;
+            else if (MonotonicTime::now() > deadline)
+                return;
+            // Nothing announces that the collector thread has become idle.
+            waitForEndOfCollection(numberOfCollections, m_isBeingDestroyed ? 200_us : 100_ms);
+        }
+    });
+    runEpilogueIfPossible(vm);
 }
 
-void VMGroup::stopForPause(bool beginsCollection)
+void VMGroup::stopForPause()
 {
-    m_collectorHasResponded.store(true, std::memory_order_relaxed);
-    for (Seconds patience = initialPatienceOfStop; ; patience = std::min(patience * 2, maximumPatienceOfStop)) {
-        {
-            Locker locker { m_lock };
-            m_collectorWaitsToStop = true;
-            while (m_stopper.load() || (beginsCollection && (m_numberOfVMsToAdd || m_numberOfThreadsToResume)))
-                m_collectorMayStop.wait(m_lock);
-            m_collectorWaitsToStop = false;
-            beginStop(forCollection);
-        }
-        VMGroupMember* straggler = waitForOtherThreads(patience);
-        if (!straggler)
-            break;
-
-        // The others run until it turns up. If they allocate, they are held up more and more.
-        straggler->m_hasBeenInReach.store(false);
-        size_t limit = m_bytesAllocated.load() + bytesAllowedPerCycle();
-        resumeOtherThreads();
-        MonotonicTime deadline = MonotonicTime::now() + patience * 20;
-        for (Seconds interval = 100_us; MonotonicTime::now() < deadline; interval = std::min(interval * 2, 20_ms)) {
-            if (straggler->m_hasBeenInReach.load() || (straggler->m_stoppedFor.load() & forCollection) || m_bytesAllocated.load() > limit)
-                break;
-            sleep(interval);
-        }
-    }
-
-    Locker locker { m_lock };
-    m_isCollecting = true;
+    stopThreads(wantedForCollection, nullptr, m_stoppedByCollector);
+    m_collectorWaitsForStragglers.store(false);
+    s_stoppedGroup = this;
     for (VMGroupMember* member : m_members)
         member->m_vm.heap.setIsStoppedInGroup(true);
 }
@@ -428,52 +691,72 @@ void VMGroup::resumeAfterPause(bool endsCollection)
 {
     for (VMGroupMember* member : m_members)
         member->m_vm.heap.setIsStoppedInGroup(false);
+    Members withNewGarbage;
     if (endsCollection)
-        didFinishCollection();
-    resumeOtherThreads();
+        didFinishCollection(withNewGarbage);
+    // Null while the root VM is being made.
+    AtomStringTable* sharedAtomStringTable = m_sharedAtomStringTable;
+    s_stoppedGroup = nullptr;
+    resumeThreads(m_stoppedByCollector, wantedForCollection, endsCollection ? GiveTurn::Yes : GiveTurn::No);
+    if (!endsCollection)
+        return;
+
+    ParkingLot::unparkAll(&m_numberOfCollections);
+    for (VMGroupMember* member : withNewGarbage) {
+        Locker locker { member->parkingLock };
+        member->parkingCondition.notifyAll();
+    }
+    if (!withNewGarbage.isEmpty())
+        m_scheduler->didLeaveGarbage();
+    if (sharedAtomStringTable)
+        sharedAtomStringTable->removeUnusedSharedAtoms(m_rootVM.heap.lastCollectionScope() == CollectionScope::Full);
 }
 
-bool VMGroup::needsFullCollection()
+void VMGroup::didFinishCollection(Members& withNewGarbage)
 {
-    return m_sizeAfterLastCollection > m_sizeThatCallsForFullCollection || m_rootVM.heap.overCriticalMemoryThreshold();
-}
-
-void VMGroup::didFinishCollection()
-{
-    JSC::Heap& rootHeap = m_rootVM.heap;
-    bool wasFull = rootHeap.lastCollectionScope() == CollectionScope::Full;
-
     AtomStringTable* ownAtomStringTable = Thread::currentSingleton().setCurrentAtomStringTable(m_rootVM.atomStringTable());
-    actAsEachVM([&](VM& vm) {
-        vm.heap.runCollectionEpilogueWithThreadsStopped();
-    });
-    m_rootVM.atomStringTable()->removeUnusedSharedAtoms(wasFull);
-    Thread::currentSingleton().setCurrentAtomStringTable(ownAtomStringTable);
-
-    size_t size = 0;
     size_t allocatingThreads = 0;
     for (VMGroupMember* member : m_members) {
-        size += member->m_vm.heap.m_sizeAfterLastCollect;
-        allocatingThreads += !!std::exchange(member->m_bytesReported, 0);
-        member->m_vm.heap.m_stringsFoundOnStack.clear();
+        VM& vm = member->m_vm;
+        JSC::Heap& heap = vm.heap;
+        size_t size = heap.m_oldGenerationCellBytes;
+        bool mayHaveGarbage = heap.m_hadAllocatedBeforeLastCollection || size < member->m_sizeAfterLastCollection;
+        member->m_sizeAfterLastCollection = size;
+
+        {
+            SetForScope actAsVM { s_currentVM, &vm };
+            heap.setHasAccessInGroup(true);
+            {
+                DeferGCForAWhile deferGC(vm);
+                heap.runCollectionEpilogueWithThreadsStopped(mayHaveGarbage);
+            }
+            heap.setHasAccessInGroup(false);
+        }
+
+        // No other heap can use this one's blocks, and a thread that never waits runs no incremental sweeper.
+        size_t allocated = std::exchange(member->m_bytesReported, 0);
+        bool hasSpareBlocks = m_hasThreads && member->hasGarbage() && heap.objectSpace().capacity() > 2 * (size + allocated) + 4 * MB;
+        member->m_collectionsWithSpareBlocks = hasSpareBlocks ? member->m_collectionsWithSpareBlocks + 1 : 0;
+        if (member->m_collectionsWithSpareBlocks == 2) {
+            member->m_collectionsWithSpareBlocks = 0;
+            member->m_shouldShrink = true;
+        }
+
+        allocatingThreads += allocated >= MB / 4;
+        member->m_bytesNotPaced = 0;
         member->m_needsEpilogue = true;
+        member->m_hasRunSinceLastCollection = false;
+        if (mayHaveGarbage && !member->m_hasGarbage.exchange(true))
+            withNewGarbage.append(member);
     }
+    m_rootVM.heap.m_stringsFoundOnStack.clear();
+    Thread::currentSingleton().setCurrentAtomStringTable(ownAtomStringTable);
 
-    m_sizeAfterLastCollection = size;
-    if (wasFull) {
-        m_sizeThatCallsForFullCollection = std::max<size_t>(size + Options::largeHeapSize(), rootHeap.proportionalSizeOfGroup(size));
-        m_scheduler->didFinishFullCollection();
-    }
-    if (!Options::gcMaxHeapSize()) {
-        size_t bytesForThreads = std::min<size_t>(allocatingThreads, WTF::numberOfProcessorCores()) * Options::edenSizePerJSThread();
-        m_bytesAllowed.store(std::max<size_t>({ Options::largeHeapSize(), bytesForThreads, size / 2 }));
-    }
+    updateBytesAllowedPerCycle(allocatingThreads);
     m_bytesAllocated.store(0);
+    m_bytesAllocatedWhileOverdue.store(0);
     m_didRequestCollection.store(false);
-    m_collectorHasResponded.store(false);
-
-    Locker locker { m_lock };
-    m_isCollecting = false;
+    m_numberOfCollections.exchangeAdd(1);
 }
 
 void VMGroup::willDestroyAllVMs()
@@ -485,6 +768,9 @@ void VMGroup::willDestroyAllVMs()
         Locker locker { *collector.m_threadLock };
         return collector.isIdleWithLock();
     });
+
+    Locker locker { m_lock };
+    m_numberOfVMsToDestroy = std::exchange(m_members, { }).size();
 }
 
 void VMGroup::beginDestruction() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
@@ -494,7 +780,7 @@ void VMGroup::beginDestruction() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
 
 void VMGroup::waitForOtherVMsToGetHere() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
 {
-    unsigned count = m_members.size();
+    unsigned count = m_numberOfVMsToDestroy;
     unsigned goal = (m_arrivalsDuringDestruction++ / count + 1) * count;
     if (m_arrivalsDuringDestruction == goal)
         m_destructionCondition.notifyAll();
@@ -525,6 +811,17 @@ static VMGroup::LazyInitialization* findLazyInitialization(VMGroup& group, uintp
     return nullptr;
 }
 
+static thread_local VMGroup::LazyInitialization* s_innermostLazyInitialization;
+
+uintptr_t valueSetByInitializerOnCurrentThread(const uintptr_t& property)
+{
+    for (auto* initialization = s_innermostLazyInitialization; initialization; initialization = initialization->outer) {
+        if (initialization->property == &property)
+            return initialization->value;
+    }
+    return 0;
+}
+
 uintptr_t initializeLazyPropertyOnce(VM& vm, const JSCell* owner, uintptr_t& property, void (*initializer)(const void*), const void* argument)
 {
     constexpr uintptr_t lazyTag = 1;
@@ -546,7 +843,8 @@ uintptr_t initializeLazyPropertyOnce(VM& vm, const JSCell* owner, uintptr_t& pro
         return property;
 
     DeferTerminationForAWhile deferTermination { vm };
-    VMGroup::LazyInitialization initialization { &property, &vm, 0 };
+    VMGroup::LazyInitialization initialization { &property, &vm, 0, s_innermostLazyInitialization };
+    SetForScope innermost { s_innermostLazyInitialization, &initialization };
     group.lazyInitializations.append(&initialization);
     WTF::atomicStore<MemoryOrder::Relaxed>(&property, property | initializingTag);
     initializer(argument);
@@ -565,18 +863,40 @@ void setLazyPropertyWithThreads(VM& vm, uintptr_t& property, uintptr_t value)
         WTF::atomicStore<MemoryOrder::Release>(&property, value);
 }
 
-VM* BlockingScope::enter()
+static VM* vmThatCanBlock()
 {
     VM* vm = s_currentVM;
-    if (!vm || !vm->group()->isRunning(*vm) || vm->group()->currentThreadHasStoppedOthers())
-        return nullptr;
-    vm->heap.releaseAccess();
+    return vm && !s_stoppedGroup && vm->group()->isRunning(*vm) ? vm : nullptr;
+}
+
+void BlockingScope::run(WhileBlocked whileBlocked, const ScopedLambda<void()>& function)
+{
+    VM* vm = vmThatCanBlock();
+    if (!vm)
+        return function();
+    unsigned suspendedLocks = whileBlocked == WhileBlocked::ChangeAnything ? ThreadLocks::suspend() : 0;
+    VMGroup& group = *vm->group();
+    group.whileStopped(*vm, group.whatMayBeDoneHere(*vm, whileBlocked), function);
+    group.didBlock(*vm);
+    if (whileBlocked == WhileBlocked::ChangeAnything)
+        vm->didSynchronizeWithOtherThreads();
+    if (suspendedLocks)
+        ThreadLocks::resume(suspendedLocks);
+}
+
+VM* BlockingScope::enter()
+{
+    VM* vm = vmThatCanBlock();
+    if (vm)
+        vm->group()->releaseAccess(*vm);
     return vm;
 }
 
 void BlockingScope::leave(VM& vm)
 {
-    vm.heap.acquireAccess();
+    vm.group()->willRun(*vm.groupMember());
+    vm.group()->didBlock(vm);
+    vm.didSynchronizeWithOtherThreads();
 }
 
 bool VMGroup::isRunning(const VM& vm) const

@@ -1228,6 +1228,7 @@ static void emitEngineCallFrame(StubAssembler& jit, GPRReg count, GPRReg frame, 
     doesNotFitOnStack.append(jit.branchPtr(CCallHelpers::Above, softStackLimit(), frame));
     doesNotFitOnStack.append(jit.branchPtr(CCallHelpers::Above, frame, fp));
     jit.move(frame, sp);
+    fenceBeforeLeavingCompiledCode(jit);
     jit.store64(calleeGPR, outgoingFrameSlot(CallFrameSlot::callee));
     jit.add32(TrustedImm32(1), count, frame);
 #if CPU(ARM64)

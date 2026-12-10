@@ -22,6 +22,7 @@
 #include "MarkedSpace.h"
 
 #include "BlockDirectoryInlines.h"
+#include "Collector.h"
 #include "HeapInlines.h"
 #include "IncrementalSweeper.h"
 #include "MarkedBlockInlines.h"
@@ -199,6 +200,8 @@ MarkedSpace::MarkedSpace(JSC::Heap* heap)
     , m_edenVersion(startingHeapVersion())
 {
     ASSERT_UNUSED(heap, heap == &this->heap());
+    if (threadsEnabled() && !heap->vm().isThreadVM())
+        m_group = makeUnique<Group>();
     initializeSizeClassForStepSize();
 }
 
@@ -296,7 +299,9 @@ void MarkedSpace::postponeSweepOfPreciseAllocations()
 
 void MarkedSpace::sweepPreciseAllocations()
 {
-    RELEASE_ASSERT(m_preciseAllocationsNurseryOffset == m_preciseAllocations.size());
+    // In a VMGroup the thread may have allocated since the collection, and the next one may have begun.
+    unsigned nurserySize = m_preciseAllocations.size() - m_preciseAllocationsNurseryOffset;
+    RELEASE_ASSERT(!nurserySize || threadsEnabled());
     unsigned srcIndex = std::min(m_preciseAllocationsNurseryOffsetForSweep, std::exchange(m_preciseAllocationsOffsetOfPostponedSweep, UINT_MAX));
     unsigned dstIndex = srcIndex;
     while (srcIndex < m_preciseAllocations.size()) {
@@ -317,7 +322,8 @@ void MarkedSpace::sweepPreciseAllocations()
         m_preciseAllocations[dstIndex++] = allocation;
     }
     m_preciseAllocations.shrinkCapacity(dstIndex);
-    m_preciseAllocationsNurseryOffset = m_preciseAllocations.size();
+    m_preciseAllocationsNurseryOffset = m_preciseAllocations.size() - nurserySize;
+    m_preciseAllocationsOffsetForThisCollection = std::min(m_preciseAllocationsOffsetForThisCollection, m_preciseAllocationsNurseryOffset);
 }
 
 void MarkedSpace::prepareForAllocation()
@@ -371,6 +377,9 @@ void MarkedSpace::stopAllocating()
 
 void MarkedSpace::prepareForConservativeScan()
 {
+    if (threadsEnabled()) [[unlikely]]
+        return spaceForConservativeScan().prepareForConservativeScanOfGroup();
+
     if (m_conservativeScanIsPrepared)
         return;
     m_conservativeScanIsPrepared = true;
@@ -391,6 +400,39 @@ void MarkedSpace::prepareForConservativeScan()
         ASSERT(m_preciseAllocations[index] == *start);
         ASSERT(m_preciseAllocations[index]->indexInSpace() == index);
     }
+}
+
+MarkedSpace& MarkedSpace::spaceForConservativeScan()
+{
+    return heap().vm().rootVM().heap.objectSpace();
+}
+
+void MarkedSpace::prepareForConservativeScanOfGroup()
+{
+    Locker locker { m_group->lock };
+    if (std::exchange(m_conservativeScanIsPrepared, true))
+        return;
+
+    auto& allocations = m_group->preciseAllocations;
+    allocations.shrink(0);
+    heap().collector().forEachHeap([&](JSC::Heap& each) {
+        MarkedSpace& space = each.objectSpace();
+        ASSERT(space.m_markingVersion == m_markingVersion && space.m_newlyAllocatedVersion == m_newlyAllocatedVersion);
+        allocations.append(space.m_preciseAllocations.subspan(space.m_preciseAllocationsOffsetForThisCollection));
+    });
+    std::ranges::sort(allocations);
+    m_preciseAllocationsForThisCollectionBegin = allocations.begin();
+    m_preciseAllocationsForThisCollectionEnd = allocations.end();
+    m_preciseAllocationsForThisCollectionSize = allocations.size();
+}
+
+// No block of this space has been marked or has stopped allocating yet, so none has a version.
+void MarkedSpace::adoptStateOf(const MarkedSpace& other)
+{
+    m_markingVersion = other.m_markingVersion;
+    m_newlyAllocatedVersion = other.m_newlyAllocatedVersion;
+    m_edenVersion = other.m_edenVersion;
+    m_isMarking = other.m_isMarking;
 }
 
 void MarkedSpace::resumeAllocating()
@@ -426,6 +468,11 @@ void MarkedSpace::freeBlock(MarkedBlock::Handle* block)
     heap().assertIsExclusiveAccessHolder();
     m_capacity -= MarkedBlock::blockSize;
     m_blocks.remove(&block->block());
+    if (threadsEnabled()) [[unlikely]] {
+        Group& group = *spaceForConservativeScan().m_group;
+        Locker locker { group.lock };
+        group.blocks.remove(&block->block());
+    }
     delete block;
 }
 
@@ -587,6 +634,11 @@ void MarkedSpace::didAddBlock(MarkedBlock::Handle* block)
     // needsDestruction().
     m_capacity += MarkedBlock::blockSize;
     m_blocks.add(&block->block());
+    if (threadsEnabled()) [[unlikely]] {
+        Group& group = *spaceForConservativeScan().m_group;
+        Locker locker { group.lock };
+        group.blocks.add(&block->block());
+    }
 }
 
 void MarkedSpace::didAllocateInBlock(MarkedBlock::Handle* block)

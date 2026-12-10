@@ -902,6 +902,7 @@ void Code::end(BlockID blockID, const TerminatorDraft& draft, uint32_t numberOfE
     Terminator terminator;
     fill(terminator, draft);
     terminator.kind = draft.kind;
+    terminator.sharedBit = draft.isShared;
     m_mayHoldReturnedCalls |= draft.kind == TerminatorKind::ReturnCall;
     terminator.isSet = true;
     terminator.numberOfEdges = numberOfEdges;

@@ -24,6 +24,7 @@
 #include "AOTWalkNumberForms.h"
 #include "AOTWalkBlocksThatEveryTurnPasses.h"
 #include "AOTWalkNumberGuesses.h"
+#include "AOTWalkSharing.h"
 #include "AOTWalkStrings.h"
 #include "TypedArrayType.h"
 
@@ -2090,9 +2091,37 @@ static std::optional<HoistedArrayGuard> findHoistedGuardOfArray(const AccessOfTy
     return tested && hasKind(walker.types(), walker.typeOf(tested->name), OperandKind::Array) ? tested : std::nullopt;
 }
 
+static bool isSharedAccessOfTypedElements(const AccessOfTypedElements& access)
+{
+    return access.isOnlyAskedAbout ? isSharedOperation(access.walker, access.value.id()) : accessesSharedContentsOf(access.walker, access.base);
+}
+
+static bool buildSharedArrayReadOfTypedElements(const AccessOfTypedElements& access)
+{
+    Walker& walker = access.walker;
+    auto [level, restsOnLinksWordAlone] = levelOfArrayReadOfTypedElements(access);
+    bool mayHaveNumberNames = !access.isOnlyAskedAbout && level != KnowledgeLevel::Proven && readsPlainListByLink(walker, access.value);
+    if (level != KnowledgeLevel::Proven && !mayHaveNumberNames)
+        return buildArrayReadUnderAnyKeyOfTypedElements(access);
+    if (access.isOnlyAskedAbout)
+        return answerAheadOfTypedElements(access, Opcode::GetArrayElement, level);
+    Draft read = draftOfTypedElements(walker, access.value, Opcode::GetArrayElement);
+    read.setArrayOperand(access.base);
+    read.setPositionOperand(access.key);
+    read.setArrayStorage(ArrayStorage::Other);
+    read.setLevel(KnowledgeLevel::Proven);
+    read.setAsksCellWhereNothingIsFound(restsOnLinksWordAlone || mayHaveNumberNames);
+    read.setMayHaveNumberNames(mayHaveNumberNames);
+    read.setKeyIsIntegral(access.typeOfKey.isNumberWithoutFraction());
+    walker.bind(access.value.id(), walker.build(WTF::move(read)));
+    return true;
+}
+
 static bool buildArrayReadOfTypedElements(const AccessOfTypedElements& access)
 {
     Walker& walker = access.walker;
+    if (walker.hasThreads() && isSharedAccessOfTypedElements(access)) [[unlikely]]
+        return buildSharedArrayReadOfTypedElements(access);
     if (Reference ahead = access.isOnlyAskedAbout ? Reference() : walker.elementReadAhead(access.value.id())) {
         walker.bind(access.value.id(), ahead);
         return true;
@@ -4144,6 +4173,8 @@ static bool storesUnderKnownIndexIntoFreshListInTypedElements(const AccessOfType
 static bool buildArrayStoreOfTypedElements(const AccessOfTypedElements& access)
 {
     Walker& walker = access.walker;
+    if (walker.hasThreads() && isSharedAccessOfTypedElements(access)) [[unlikely]]
+        return buildArrayStoreUnderAnyKeyOfTypedElements(access);
     if (access.typeOfKey.isNumberWithoutFraction() && !access.typeOfKey.isInteger()) {
         bool walkStoodInFront = !walker.isUnreachable() && !walker.hasFailed();
         if (std::optional<AccessOfTypedElements> held = tryGuardIntegerKey(access))
@@ -7026,6 +7057,8 @@ bool hearRaiseWherePushIsBuiltAsWrittenOfItsOpcodes(Walker& walker, const BodyVa
 
 static bool buildPushAtLength(Walker& walker, const BodyValue& call, Reference list)
 {
+    if (accessesSharedContentsOf(walker, list))
+        return false;
     Reference pushed = walker.referenceOf(call.as<Opcode::Call>().argumentsOperands()[0]);
     std::optional<HoistedArrayGuard> tested = pushed && walker.typeOf(pushed) && walker.typeOf(list) ? findListTestedForStoresInFrontOfLoop(walker, list) : std::nullopt;
     if (!tested || !callsArrayPush(walker, call, list))
@@ -7064,6 +7097,8 @@ static bool buildPushAtLength(Walker& walker, const BodyValue& call, Reference l
 
 static bool buildPopFromList(Walker& walker, const BodyValue& call, Reference list)
 {
+    if (accessesSharedContentsOf(walker, list))
+        return false;
     std::optional<HoistedArrayGuard> tested = list && list.isValue() ? findListTestedForStoresInFrontOfLoop(walker, list) : std::nullopt;
     if (!tested || !tested->isWritable || !isNumericStorage(tested->storage) || tested->admitsInt32Storage || !walker.canRestartIteration() || !callsArrayMethod(walker, call, list, BuiltinNames::pop, Builtins::ArrayPrototypePop))
         return false;
@@ -7357,6 +7392,8 @@ static std::optional<ConstantIndexRun> findConstantIndexRun(Walker& walker, cons
 
 static bool buildConstantIndexRun(Walker& walker, const BodyValue& firstRead)
 {
+    if (walker.accessesShared(AbstractHeap::Elements))
+        return false;
     if (firstRead.opcode() != Opcode::ElemGet || walker.isInLoop() || walker.isUnreachable() || walker.readStandsUnderHandler() || !walker.opensGuesses() || !walker.has(Mechanism::Guesses) || !walker.has(Mechanism::TypedOperations) || !walker.has(Mechanism::UnboxedNumbers))
         return false;
     const BodyIndex& index = walker.currentBodyIndex();

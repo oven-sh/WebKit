@@ -142,7 +142,7 @@ bool Modules::reexportsFromMock(ModuleID exporter)
 std::optional<StarExportResolution::Type> Modules::tryResolveRequiredNameInTables(const RequiredNameData& requiredName)
 {
     ModuleID exporter = requiredName.exporterModule();
-    if (!findsNamesThroughRecords(data(exporter)) || !m_originalsBeingAsked.isEmpty() || identifier(requiredName.name) == m_instance.vm->propertyNames->defaultKeyword)
+    if (!findsNamesThroughRecords(data(exporter)) || !ofThread().originalsBeingAsked.isEmpty() || identifier(requiredName.name) == m_instance.vm->propertyNames->defaultKeyword)
         return std::nullopt;
     if (reexportsFromMock(exporter))
         return std::nullopt;
@@ -804,7 +804,7 @@ void Modules::link(ModuleID root)
 void Modules::link(const ModuleLinkWalk& walk)
 {
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
-    if (m_moduleWhoseOwnNamespaceIsMade != walk.root()) [[likely]] {
+    if (ofThread().moduleWhoseOwnNamespaceIsMade != walk.root()) [[likely]] {
         runMocksInGraph(walk.root());
         RETURN_IF_EXCEPTION(scope, void());
     }
@@ -834,7 +834,7 @@ void Modules::captureSyntheticExports(ModuleID root, VisitedModuleRecords& visit
     std::unique_ptr<ModuleLinkWalk> walk = takeKeptLinkWalk(root);
     if (!walk) {
         countEvent(*m_instance.vm, RuntimeCounterID::ModuleLinkWalksCreated);
-        RefPtr earlier = m_walksOfLink && m_walksOfLink->visited == &visited && !m_walksOfLink->roots.isEmpty() ? m_walksOfLink : nullptr;
+        RefPtr earlier = ofThread().walksOfLink && ofThread().walksOfLink->visited == &visited && !ofThread().walksOfLink->roots.isEmpty() ? ofThread().walksOfLink : nullptr;
         bool skipsEarlierWalks = !!earlier;
         walk = makeUnique<ModuleLinkWalk>(*this, root, WTF::move(earlier));
         if (skipsEarlierWalks && hasFileCapturedAfterEvaluation(*walk) && !resolvesNamesOutsideLibrary(*walk, scope))
@@ -896,12 +896,12 @@ void Modules::captureSyntheticExports(const ModuleLinkWalk& walk, VisitedModuleR
     bool resolvesNames = hasFileCapturedAfterEvaluation(walk) && resolvesNamesOutsideLibrary(walk, scope);
     MocksInGraph mocks = mocksInGraph(walk.root());
     bool needsPath = data(walk.root()).reachesUncompiledCode();
-    RefPtr<LinkWalks> walks = m_walksOfLink;
+    RefPtr<LinkWalks> walks = ofThread().walksOfLink;
     if (walks && walks->visited != &visited)
         walks = nullptr;
     if (!walks && needsPath)
         walks = adoptRef(*new LinkWalks(visited));
-    SetForScope walksOfLink(m_walksOfLink, walks);
+    SetForScope walksOfLink(ofThread().walksOfLink, walks);
     Vector<ModuleID, 16> path;
     size_t visitedPathLength = 0;
     std::optional<BitVector> belowOriginals;
@@ -992,7 +992,7 @@ void Modules::captureSyntheticExports(const ModuleLinkWalk& walk, VisitedModuleR
 
 void Modules::finishLinkForLoader(ModuleID root, LinkContext& context)
 {
-    SetForScope rootLinkedByLoader(m_rootLinkedByLoader, isReplacedByMock(root) ? std::nullopt : std::optional(root));
+    SetForScope rootLinkedByLoader(ofThread().rootLinkedByLoader, isReplacedByMock(root) ? std::nullopt : std::optional(root));
     finishLink(root, context);
 }
 
@@ -1041,7 +1041,7 @@ void Modules::finishLink(const ModuleLinkWalk& walk, LinkContext& context)
     });
     RETURN_IF_EXCEPTION(scope, void());
     if (!didEnterRoot) {
-        if (m_rootLinkedByLoader == walk.root()) {
+        if (ofThread().rootLinkedByLoader == walk.root()) {
             m_instancesLinkedByLoader.appendVector(linkInstances(walk.root()));
             RETURN_IF_EXCEPTION(scope, void());
         }
@@ -1070,7 +1070,7 @@ void Modules::finishLink(const ModuleLinkWalk& walk, LinkContext& context)
         fillDeferredExports(module);
         RETURN_IF_EXCEPTION(scope, void());
     }
-    if (m_rootLinkedByLoader == walk.root()) {
+    if (ofThread().rootLinkedByLoader == walk.root()) {
         m_instancesLinkedByLoader.appendVector(linkInstances(walk.root()));
         RETURN_IF_EXCEPTION(scope, void());
     }
@@ -1168,14 +1168,18 @@ JSValue Modules::executeForLoader(ModuleID module)
 JSValue Modules::evaluateForCapture(ModuleID module)
 {
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
-    SetForScope<CollectionOfNamesBehindStars*> nobodyCollectsNamesBehindStars(m_collectionOfNamesBehindStars, nullptr);
+    SetForScope<CollectionOfNamesBehindStars*> nobodyCollectsNamesBehindStars(ofThread().collectionOfNamesBehindStars, nullptr);
     if (!data(module).hasExportTable())
         RELEASE_AND_RETURN(scope, data(module).kind == ModuleKind::RuntimeSource ? executeForLoader(module) : execute(module));
 
     std::optional<ModuleID> file = m_table.moduleBehindFacade(module);
     RELEASE_ASSERT(file);
+    if (threadsEnabled()) [[unlikely]] {
+        waitForOtherThreads(module);
+        RETURN_IF_EXCEPTION(scope, { });
+    }
     bool isModuleEvaluatingBeforeFacade = status(*file) == ModuleStatus::Evaluating && (status(module) == ModuleStatus::Unlinked || status(module) == ModuleStatus::Linked);
-    bool isReadPastMockThatWaits = m_moduleWhoseOwnNamespaceIsMade == module && status(*file) == ModuleStatus::Evaluated && m_modulesWithPendingMock.get(file->index());
+    bool isReadPastMockThatWaits = ofThread().moduleWhoseOwnNamespaceIsMade == module && status(*file) == ModuleStatus::Evaluated && m_modulesWithPendingMock.get(file->index());
     bool areEvaluated = data(*file).isReloadable() && status(*file) == ModuleStatus::Evaluated && status(module) == ModuleStatus::Evaluated;
     if (!isModuleEvaluatingBeforeFacade && !isReadPastMockThatWaits && !areEvaluated) {
         evaluateSynchronously(module, SynchronousEvaluationReason::Require);
@@ -1239,7 +1243,7 @@ void Modules::captureExports(ModuleID module)
         if (hasCapturedFields)
             RELEASE_AND_RETURN(scope, fillCapturedExports(module));
 
-        JSObject* standIn = m_copiesThatGettersGave && m_facadeReusingGetterValues == module ? standInWhoseGettersAreTheirCopies(value, m_copiesThatGettersGave) : nullptr;
+        JSObject* standIn = ofThread().copiesThatGettersGave && ofThread().facadeReusingGetterValues == module ? standInWhoseGettersAreTheirCopies(value, ofThread().copiesThatGettersGave) : nullptr;
         RETURN_IF_EXCEPTION(scope, void());
         if (standIn) {
             MarkedArgumentBuffer read;
@@ -1304,8 +1308,8 @@ void Modules::captureExportsAgainKeepingWhatGettersGave(ModuleID facade)
 {
     JSObject* copies = ensureLoaded(facade).capturedExports.get();
     EnsureStillAliveScope keepsCopies(copies);
-    SetForScope copiesThatGettersGave(m_copiesThatGettersGave, copies);
-    SetForScope facadeReusingGetterValues(m_facadeReusingGetterValues, std::optional(facade));
+    SetForScope copiesThatGettersGave(ofThread().copiesThatGettersGave, copies);
+    SetForScope facadeReusingGetterValues(ofThread().facadeReusingGetterValues, std::optional(facade));
     recaptureExports(facade);
 }
 
@@ -1829,7 +1833,7 @@ JSValue Modules::exportsBeforeMock(ModuleID file, bool evenIfEvaluationFailed, O
             case ModuleExportKind::Namespace: {
                 if (!isLaidOver || !loaded->namespacesReplacedByMock.contains(moduleExport.targetModule()))
                     return { };
-                SetForScope readsBeforeItsPatch(m_moduleReadBeforeItsPatch, std::optional(file));
+                SetForScope readsBeforeItsPatch(ofThread().moduleReadBeforeItsPatch, std::optional(file));
                 RELEASE_AND_RETURN(scope, readExport(module, *index, MockMode::Use, instance));
             }
             case ModuleExportKind::Indirect: {
@@ -2199,7 +2203,7 @@ auto Modules::collectDynamicExports(ModuleID module) -> Vector<DynamicExport>
         });
         RETURN_IF_EXCEPTION(scope, { });
     } else {
-        if (LoadedModule* loaded = loadedIfExists(module); loaded && loaded->exportsAddedByMock && !m_moduleWhoseOwnNamespaceIsMade) {
+        if (LoadedModule* loaded = loadedIfExists(module); loaded && loaded->exportsAddedByMock && !ofThread().moduleWhoseOwnNamespaceIsMade) {
             JSObject* added = loaded->exportsAddedByMock;
             PropertyNameArrayBuilder names(vm, PropertyNameMode::Strings, PrivateSymbolMode::Exclude);
             JSObject::getOwnPropertyNames(added, realm, names, DontEnumPropertiesMode::Include);
@@ -2207,7 +2211,7 @@ auto Modules::collectDynamicExports(ModuleID module) -> Vector<DynamicExport>
             for (const Identifier& name : names)
                 result.append({ name, storedValue(realm, added, name) });
         }
-        bool isOfModuleItself = m_moduleWhoseOwnNamespaceIsMade == module;
+        bool isOfModuleItself = ofThread().moduleWhoseOwnNamespaceIsMade == module;
         if (!moduleData.hasDynamicStarExport() || (standsForWholeModule(module) && !isOfModuleItself)) {
             sortByName(result);
             return result;
@@ -2218,7 +2222,7 @@ auto Modules::collectDynamicExports(ModuleID module) -> Vector<DynamicExport>
         }
 
         CollectionOfNamesBehindStars collection;
-        SetForScope collectsNamesBehindStars(m_collectionOfNamesBehindStars, &collection);
+        SetForScope collectsNamesBehindStars(ofThread().collectionOfNamesBehindStars, &collection);
         AbstractModuleRecord* record = isOfModuleItself && activeMock(module) ? ensureDisplacedRecord(module) : recordForResolution(module);
         IdentifierSet listedNames;
         BitVector entriesThatYieldToStars;
@@ -2238,7 +2242,7 @@ auto Modules::collectDynamicExports(ModuleID module) -> Vector<DynamicExport>
             if (isHeldByTable && mockMaySettleNames && source && data(*source).capturesExports() && m_table.exports(module)[*own].isFromStarExport && !listedNames.contains(name.impl())) [[unlikely]] {
                 uint32_t landsOn = whereHeldNamesLand.ensure(name.impl(), [&]() -> uint32_t {
                     bool nothingIsKept = false;
-                    SetForScope asksAnew(m_answersKept ? m_answersKept->isPassedBy : nothingIsKept, true);
+                    SetForScope asksAnew(ofThread().answersKept ? ofThread().answersKept->isPassedBy : nothingIsKept, true);
                     StarExportResolution resolution = record->resolveExport(realm, name);
                     auto* provider = resolution.type == StarExportResolution::Type::Resolved && resolution.localName == name ? dynamicDowncast<ModuleRecord>(resolution.moduleRecord) : nullptr;
                     return provider ? provider->module().index() + 1 : 0;
@@ -2282,8 +2286,8 @@ auto Modules::collectDynamicExports(ModuleID module) -> Vector<DynamicExport>
                 if (!isExported)
                     continue;
                 if (!namespaceObject) {
-                    auto beingMade = std::ranges::find(m_namespacesBeingMade, source, &std::pair<ModuleID, JSObject*>::first);
-                    namespaceObject = beingMade != m_namespacesBeingMade.end() ? beingMade->second : moduleNamespace(source, ModulePhase::Evaluation);
+                    auto beingMade = std::ranges::find(ofThread().namespacesBeingMade, source, &std::pair<ModuleID, JSObject*>::first);
+                    namespaceObject = beingMade != ofThread().namespacesBeingMade.end() ? beingMade->second : moduleNamespace(source, ModulePhase::Evaluation);
                     RETURN_IF_EXCEPTION(scope, void());
                 }
                 result.append({ name, JSValue(), namespaceObject });
@@ -2351,7 +2355,7 @@ auto Modules::collectDynamicExports(ModuleID module) -> Vector<DynamicExport>
                 appendAsker(recordForResolution(onPath.first));
                 RETURN_IF_EXCEPTION(scope, askers);
             }
-            for (auto& beingMade : m_namespacesBeingMade)
+            for (auto& beingMade : ofThread().namespacesBeingMade)
                 appendAsker(m_records.get(beingMade.first));
             return askers;
         };
@@ -2420,8 +2424,8 @@ auto Modules::collectDynamicExports(ModuleID module) -> Vector<DynamicExport>
                     RETURN_IF_EXCEPTION(scope, { });
                     appendLiveExports(source, names, namespaceSeenBy(source, importer));
                 } else if (activeMock(source) ? !seesMockOf(source, importer) : isMocked(fileOf(source)) && importsOriginalDespiteMock(source, importer)) [[unlikely]] {
-                    auto beingMade = std::ranges::find(m_namespacesBeingMade, source, &std::pair<ModuleID, JSObject*>::first);
-                    if (beingMade == m_namespacesBeingMade.end() && sourceData.capturesExports() && isCommonJSModuleOrFacade(source)) {
+                    auto beingMade = std::ranges::find(ofThread().namespacesBeingMade, source, &std::pair<ModuleID, JSObject*>::first);
+                    if (beingMade == ofThread().namespacesBeingMade.end() && sourceData.capturesExports() && isCommonJSModuleOrFacade(source)) {
                         evaluatePastPendingMock(source);
                         RETURN_IF_EXCEPTION(scope, { });
                         captureExports(source);
@@ -2429,10 +2433,10 @@ auto Modules::collectDynamicExports(ModuleID module) -> Vector<DynamicExport>
                         runOriginalsOwedTo(importer);
                         RETURN_IF_EXCEPTION(scope, { });
                     }
-                    JSObject* own = beingMade != m_namespacesBeingMade.end() ? beingMade->second : originalNamespace(source);
+                    JSObject* own = beingMade != ofThread().namespacesBeingMade.end() ? beingMade->second : originalNamespace(source);
                     RETURN_IF_EXCEPTION(scope, { });
-                    if (beingMade != m_namespacesBeingMade.end())
-                        m_outermostNamespaceReadWhileBeingMade = std::min<size_t>(m_outermostNamespaceReadWhileBeingMade, beingMade - m_namespacesBeingMade.begin());
+                    if (beingMade != ofThread().namespacesBeingMade.end())
+                        m_outermostNamespaceReadWhileBeingMade = std::min<size_t>(m_outermostNamespaceReadWhileBeingMade, beingMade - ofThread().namespacesBeingMade.begin());
                     else if (auto lacking = std::ranges::find(m_namespacesThatLackNames, own, &NamespaceThatLacksNames::object); lacking != m_namespacesThatLackNames.end())
                         m_outermostNamespaceReadWhileBeingMade = std::min(m_outermostNamespaceReadWhileBeingMade, lacking->outermostRead);
                     std::span<const Identifier> names = namesAskedOf(own, DontEnumPropertiesMode::Include);

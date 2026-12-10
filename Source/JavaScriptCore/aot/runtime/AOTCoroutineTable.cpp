@@ -38,6 +38,7 @@
 #include "MicrotaskQueueInlines.h"
 #include "ObjectConstructor.h"
 #include "SlotVisitorInlines.h"
+#include "VMGroup.h"
 #include "VMInlines.h"
 #include <wtf/CompactPointerTuple.h>
 
@@ -120,6 +121,12 @@ void CoroutineTable::initializeCoroutineWords(VM& vm)
     words.resolveWithoutHandlerJobWord = jobWord(m_instance.globalObject, InternalMicrotask::PromiseResolveWithoutHandlerJob, JSPromise::Status::Fulfilled);
     words.asyncGeneratorAllocator = subspaceFor<JSAsyncGenerator>(vm)->allocatorFor(sizeof(JSAsyncGenerator), AllocatorForMode::EnsureAllocator).localAllocator();
     words.asyncGeneratorSentinel = vm.fastAsyncGeneratorSentinel();
+    if (threadsEnabled()) [[unlikely]] {
+        m_instance.thread.asyncContextData = m_instance.globalObject->asyncContextData();
+        m_instance.thread.regExpGlobalData = &m_instance.globalObject->regExpGlobalData();
+        m_instance.thread.indexInGroup = vm.groupMember()->index();
+        RELEASE_ASSERT(m_instance.thread.asyncContextData);
+    }
 }
 
 template<typename Visitor>
@@ -278,6 +285,7 @@ void SavedFrame::setWaiter(VM& vm, SavedFrame* waiter, JSValue asyncContext)
     waiter->m_asyncContext = JSValue::encode(asyncContext ? asyncContext : jsUndefined());
     vm.writeBarrier(waiter);
     m_promiseOrWaiter = waiter;
+    publicationFence();
     m_continuation = Continuation::Waiter;
     vm.writeBarrier(this);
 }
@@ -287,6 +295,7 @@ void SavedFrame::setCombinatorElement(VM& vm, JSCell* globalContext, uint32_t in
     RELEASE_ASSERT(m_continuation == Continuation::None && index < maxCombinatorElements);
     ASSERT(m_promiseOrWaiter == this && globalContext->inherits<JSPromiseCombinatorsGlobalContext>());
     m_promiseOrWaiter = globalContext;
+    publicationFence();
     m_continuation = static_cast<Continuation>(static_cast<uint32_t>(Continuation::CombinatorElement) + index);
     vm.writeBarrier(this);
 }
@@ -303,6 +312,7 @@ void SavedFrame::queueResumeJob(JSGlobalObject* globalObject, VM& vm, JSValue re
 
 void SavedFrame::settle(JSGlobalObject* globalObject, VM& vm, JSValue value, bool isRejected)
 {
+    CellLocker locker { this };
     auto status = static_cast<uint8_t>(isRejected ? JSPromise::Status::Rejected : JSPromise::Status::Fulfilled);
     switch (continuation()) {
     case Continuation::Waiter: {
@@ -315,10 +325,12 @@ void SavedFrame::settle(JSGlobalObject* globalObject, VM& vm, JSValue value, boo
         return;
     case Continuation::None:
     case Continuation::Promise:
+        JSPromise* promise = ensurePromise(globalObject, vm);
+        locker.unlockEarly();
         if (isRejected)
-            ensurePromise(globalObject, vm)->reject(vm, value);
+            promise->reject(vm, value);
         else
-            ensurePromise(globalObject, vm)->fulfill(vm, value);
+            promise->fulfill(vm, value);
         return;
     }
     RELEASE_ASSERT_NOT_REACHED();
@@ -326,6 +338,7 @@ void SavedFrame::settle(JSGlobalObject* globalObject, VM& vm, JSValue value, boo
 
 JSPromise* SavedFrame::ensurePromise(JSGlobalObject* globalObject, VM& vm)
 {
+    CellLocker locker { this };
     if (JSPromise* promise = this->promise())
         return promise;
     ASSERT(m_continuation != Continuation::None || m_promiseOrWaiter == this);
@@ -344,7 +357,9 @@ JSPromise* SavedFrame::ensurePromise(JSGlobalObject* globalObject, VM& vm)
     case Continuation::Promise:
         RELEASE_ASSERT_NOT_REACHED();
     }
+    publicationFence();
     m_promiseOrWaiter = promise;
+    publicationFence();
     m_continuation = Continuation::Promise;
     vm.writeBarrier(this);
     return promise;
@@ -366,6 +381,7 @@ Generator* Generator::create(VM& vm, Structure* structure)
 
 bool Generator::setPrototype(JSObject* object, JSGlobalObject* globalObject, JSValue prototype, bool shouldThrowIfCantSet)
 {
+    CellLocker locker { object };
     auto* generator = uncheckedDowncast<Generator>(object);
     bool isSet = Base::setPrototype(object, globalObject, prototype, shouldThrowIfCantSet);
     generator->m_hasOtherPrototype = !object->structure()->storedPrototype().isObject();
@@ -388,13 +404,33 @@ void Generator::setSavedFrame(VM& vm, SavedFrame* saved)
     vm.writeBarrier(this);
 }
 
+bool Generator::tryClaim()
+{
+    if (!threadsEnabled()) [[likely]]
+        return true;
+    CellLocker locker { this };
+    if (WTF::atomicLoad<MemoryOrder::Acquire>(&m_isClaimed) || m_state < State::SuspendedAtStart)
+        return false;
+    m_isClaimed = true;
+    return true;
+}
+
+bool Generator::tryEndAtStart()
+{
+    CellLocker locker { this };
+    if (WTF::atomicLoad<MemoryOrder::Acquire>(&m_isClaimed) || !isSuspendedAtStart())
+        return false;
+    didEnd();
+    return true;
+}
+
 JSValue Generator::resume(JSGlobalObject* globalObject, ResumeMode mode, JSValue value)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     switch (m_state) {
     case State::Running:
-        if (!m_savedFrame) [[unlikely]] {
+        if (CellLocker locker { this }; !m_isClaimed && !m_savedFrame) [[unlikely]] {
             if (m_leavesAtOnce && mode != ResumeMode::Next) {
                 didEnd();
                 RELEASE_AND_RETURN(scope, resume(globalObject, mode, value));
@@ -426,6 +462,12 @@ JSValue Generator::resume(JSGlobalObject* globalObject, ResumeMode mode, JSValue
         throwStackOverflowError(globalObject, scope);
         return { };
     }
+    if (!tryClaim()) [[unlikely]] {
+        if (m_state == State::Completed)
+            RELEASE_AND_RETURN(scope, resume(globalObject, mode, value));
+        throwException(globalObject, scope, createGeneratorIsExecutingError(globalObject));
+        return { };
+    }
     m_state = State::Running;
     JSValue result = enterSavedFrame(vm, *Instance::owning(m_savedFrame), m_savedFrame, mode, value);
     if (Exception* exception = scope.exception()) [[unlikely]] {
@@ -436,6 +478,8 @@ JSValue Generator::resume(JSGlobalObject* globalObject, ResumeMode mode, JSValue
     bool isDone = m_state == State::Running;
     if (isDone)
         didEnd();
+    else if (threadsEnabled()) [[unlikely]]
+        WTF::atomicStore<MemoryOrder::Release>(&m_isClaimed, false);
     return createIteratorResultObject(globalObject, result, isDone);
 }
 
@@ -470,6 +514,7 @@ static bool isGeneratorFunctionOfLibraryAsMade(const Instance& instance, JSObjec
 
 static Structure* structureOfFirstGenerator(VM& vm, const Instance& instance, JSObject* generatorFunction, Structure* base, bool isAsync)
 {
+    CellLocker locker { generatorFunction };
     auto* closure = dynamicDowncast<Closure>(generatorFunction);
     if (!closure || base->realm() != instance.globalObject || closure->structureID().bits() != static_cast<uint32_t>(instance.closures.closureHeaders[closureStructureOfGeneratorFunctions(isAsync)]))
         return nullptr;

@@ -69,34 +69,47 @@ struct CurrentThread {
 };
 
 static constinit Entry s_noEntries[1] { };
-static constinit thread_local CurrentThread s_current { s_noEntries + 1, s_noEntries + 1, nullptr, 0 };
+static constexpr CurrentThread noCurrentThread { s_noEntries + 1, s_noEntries + 1, nullptr, 0 };
+static constinit thread_local CurrentThread s_current = noCurrentThread;
 static constinit std::atomic<ThreadRecord*> s_firstRecord;
 static constinit std::atomic<unsigned> s_numberOfRecords;
+
+static ThreadRecord& takeRecord()
+{
+    for (ThreadRecord* record = s_firstRecord.load(); record; record = record->next) {
+        if (!record->isInUse.load() && !record->isInUse.exchange(true))
+            return *record;
+    }
+    auto* record = new (NotNull, fastAlignedMalloc(alignof(ThreadRecord), sizeof(ThreadRecord))) ThreadRecord;
+    record->entries.fill({ }, 32);
+    ++s_numberOfRecords;
+    while (!s_firstRecord.compare_exchange_weak(record->next, record)) { }
+    return *record;
+}
 
 static ThreadRecord& currentRecord()
 {
     if (s_current.record) [[likely]]
         return *s_current.record;
 
+    // Darwin has freed the thread's thread_local variables by the time this is destroyed, and makes new ones.
     struct Returner {
-        ~Returner() { std::exchange(s_current, { s_noEntries + 1, s_noEntries + 1, nullptr, 0 }).record->isInUse.store(false); }
+        ~Returner()
+        {
+            s_current = noCurrentThread;
+            record->isInUse.store(false);
+        }
+
+        ThreadRecord* record { nullptr };
     };
     static LazyNeverDestroyed<ThreadSpecific<Returner, WTF::CanBeGCThread::True>> returner;
     static std::once_flag once;
     std::call_once(once, [] {
         returner.construct();
     });
-    static_cast<void>(*returner.get());
-
-    ThreadRecord* record = s_firstRecord.load();
-    while (record && (record->isInUse.load() || record->isInUse.exchange(true)))
-        record = record->next;
-    if (!record) {
-        record = new (NotNull, fastAlignedMalloc(alignof(ThreadRecord), sizeof(ThreadRecord))) ThreadRecord;
-        record->entries.fill({ }, 32);
-        ++s_numberOfRecords;
-        while (!s_firstRecord.compare_exchange_weak(record->next, record)) { }
-    }
+    ThreadRecord*& record = returner.get()->record;
+    if (!record)
+        record = &takeRecord();
     s_current = { record->entries.begin() + 1, record->entries.end(), record, 0 };
     return *record;
 }
@@ -213,7 +226,7 @@ struct Loan {
 };
 
 // Whoever unlocks looks here with no fence, and machine code does not look at all. So waiters also wake up by themselves.
-static constinit std::array<std::atomic<uint16_t>, 128> s_requestsToBeWoken { };
+alignas(128) static constinit std::array<std::atomic<uint16_t>, 128> s_requestsToBeWoken { };
 
 static ALWAYS_INLINE std::atomic<uint16_t>& requestsToBeWoken(Word& word)
 {
@@ -241,6 +254,7 @@ public:
 
         Locker locker { m_lock };
         m_waiters.append(&waiter);
+        ++m_numberOfWaiters;
         for (;;) {
             if (!waiter.numberOfBorrowers) {
                 if ((waiter.awaited == Awaited::HeldBit && waiter.entry.hold == Hold::Bit) || attempt())
@@ -251,7 +265,7 @@ public:
             if (waiter.awaited == Awaited::HeldBit) {
                 if (firstWaiterFor(waiter.word()) != &waiter) {
                     setAsksToBeWoken(waiter, false);
-                    waiter.condition.waitFor(m_lock, 5_ms);
+                    waiter.condition.waitFor(m_lock, 5_ms + 200_us * m_numberOfWaiters);
                     continue;
                 }
                 MonotonicTime now = MonotonicTime::now();
@@ -264,6 +278,7 @@ public:
         }
         setAsksToBeWoken(waiter, false);
         m_waiters.remove(&waiter);
+        --m_numberOfWaiters;
         if (Waiter* next = firstWaiterFor(waiter.word()))
             next->condition.notifyOne();
         return outcomeOfDeadlock.value_or(Outcome::Acquired);
@@ -443,6 +458,7 @@ private:
 
     Lock m_lock;
     DoublyLinkedList<Waiter> m_waiters;
+    unsigned m_numberOfWaiters { 0 };
     Vector<Loan> m_loans;
 };
 

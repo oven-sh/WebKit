@@ -1940,7 +1940,7 @@ bool CallInWalkBuiltins::planOperands()
 
 bool CallInWalkBuiltins::hasNativeEntry() const
 {
-    if (BuiltinBindings::directFunctionNumberOf(m_overloadID, m_arguments.size()))
+    if (BuiltinBindings::directFunctionNumberOf(m_overloadID, m_arguments.size(), m_program.usesThreads))
         return true;
     if (m_table.at(m_overload->builtin).flags.contains(BuiltinFlag::IsCompilerHelper))
         return !BuiltinBindings::hasHost() && m_overload->code.implementation.kind == BuiltinImplementationKind::HostCall;
@@ -2017,7 +2017,8 @@ bool CallInWalkBuiltins::chooseForm()
             m_inlineForm = InlineForm::Call;
         bool stubDoesSameWork = !m_walker.isInLoop() && implementation.inlineBuiltin == InlineBuiltin::ArrayAt;
         bool pushesSeveralOnce = implementation.inlineBuiltin == InlineBuiltin::ArrayPush && m_arguments.size() > 1 && !m_walker.isInRepeatedCode();
-        if (stubDoesSameWork || pushesSeveralOnce || (m_inlineForm != InlineForm::TwoWay && hostReadsMembersFirstIn(m_table, *m_overload)))
+        bool needsLockOfDate = implementation.inlineBuiltin == InlineBuiltin::DateSetTime && m_walker.accessesSharedState();
+        if (stubDoesSameWork || pushesSeveralOnce || needsLockOfDate || (m_inlineForm != InlineForm::TwoWay && hostReadsMembersFirstIn(m_table, *m_overload)))
             m_inlineForm = InlineForm::Call;
     }
     if (m_inlineForm != InlineForm::Whole && !hasNativeEntry())
@@ -2430,7 +2431,8 @@ Effects CallInWalkBuiltins::effectsOfRow(std::optional<InlineBuiltin> codeInLine
             return Effects::unknownCode();
         effects.reads.add(row.effects.reads);
         effects.writes.add(row.effects.writes);
-        switch (row.effects.capability) {
+        bool isGuarded = m_program.usesThreads && m_table.hostGuardsReceiverOf(row);
+        switch (isGuarded ? BuiltinCapability::Heap : row.effects.capability) {
         case BuiltinCapability::None:
             break;
         case BuiltinCapability::Heap:
@@ -2443,8 +2445,8 @@ Effects CallInWalkBuiltins::effectsOfRow(std::optional<InlineBuiltin> codeInLine
             break;
         }
         }
-        if (row.throws())
-            effects.mayThrow |= row.onlyPropagatesErrors() ? ThrowEffect::onlyForLackOfMemory() : ThrowEffect(true);
+        if (row.throws() || isGuarded)
+            effects.mayThrow |= row.onlyPropagatesErrors() && !isGuarded ? ThrowEffect::onlyForLackOfMemory() : ThrowEffect(true);
     }
     if (m_table.has(BuiltinMark::MayTerminateProcess, row.builtin))
         effects.mayBeTerminated = true;
@@ -3376,6 +3378,8 @@ Reference CallInWalkBuiltins::buildComparisonByContents(std::span<const Referenc
 
 Reference CallInWalkBuiltins::buildSearchInModuleArray(std::span<const Reference> arguments, AnswerOfSearch answer, Origin origin)
 {
+    if (m_walker.accessesShared(AbstractHeap::Elements))
+        return { };
     Reference list = m_receiver->value;
     if (!m_walker.isInRepeatedCode() || m_call.opcode() != Opcode::Call || !list || !list.isValue() || !m_types.isSubset(m_walker.typeOf(list), m_types.builtinClass(BuiltinClasses::Array)))
         return { };
@@ -3416,6 +3420,8 @@ Reference CallInWalkBuiltins::buildSearchInModuleArray(std::span<const Reference
 
 Reference CallInWalkBuiltins::buildLookupByTag(Reference key)
 {
+    if (m_walker.accessesShared(AbstractHeap::CollectionStorage))
+        return { };
     Reference collection = m_receiver->value;
     if (!m_walker.isInLoop() || m_walker.code().at(m_walker.currentBlock()).frequency != BlockFrequency::Normal || !key || !key.isValue() || !collection || !collection.isValue() || m_walker.isInvariantInInnermostLoop(key))
         return { };

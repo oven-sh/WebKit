@@ -112,7 +112,7 @@ NEVER_INLINE JSArray* RegExpCachedResult::lastResult(JSGlobalObject* globalObjec
                 makeResultPrecise(input);
 
             MatchResult ignoreMatched;
-            result = createRegExpMatchesArray(vm, globalObject, string, input, m_lastRegExp.get(), m_result.start, ignoreMatched);
+            result = createRegExpMatchesArray(vm, globalObject, string, input, m_lastRegExp->forCurrentThread(), m_result.start, ignoreMatched);
             RETURN_IF_EXCEPTION(scope, nullptr);
             if (!result) [[unlikely]] {
                 throwOutOfMemoryError(globalObject, scope);

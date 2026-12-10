@@ -20,6 +20,7 @@
 #include "AOTStubsOperations.h"
 #include "AOTGenerator.h"
 #include "AOTSavedFrame.h"
+#include "AOTStubsSharedProperties.h"
 #include "AOTStubsValues.h"
 #include "AOTThrowEmitter.h"
 #include "AllowMacroScratchRegisterUsage.h"
@@ -975,8 +976,15 @@ void StraightEmitter::emitCallInstruction(StubKey key, const StubSignature& sign
         emitUnreachable(*m_jit);
 }
 
+bool StraightEmitter::isShared(const BodyValue& value) const
+{
+    return facts().sharing().ofOperation(function(), index(), value.id()) == Sharing::Shared;
+}
+
 void StraightEmitter::callStub(const BodyValue& value, StubKey key, std::initializer_list<StraightArgument> arguments, const StraightCallOptions& options)
 {
+    if (isShared(value)) [[unlikely]]
+        key = stubForSharedReceiver(key);
     StraightCallOptions withOpcode = options;
     callStub(options.origin.value_or(value.origin()), key, std::span<const StraightArgument>(arguments.begin(), arguments.size()), withOpcode);
 }
