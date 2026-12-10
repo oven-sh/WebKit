@@ -294,8 +294,8 @@ namespace {
     exitProcess(status);
 }
 
-static unsigned asyncTestPasses { 0 };
-static unsigned asyncTestExpectedPasses { 0 };
+static std::atomic<unsigned> asyncTestPasses { 0 };
+static std::atomic<unsigned> asyncTestExpectedPasses { 0 };
 static bool didCheckUncaughtException { false };
 
 }
@@ -334,6 +334,19 @@ private:
     Workers& m_workers;
     Deque<RefPtr<Message>> m_messages;
     const bool m_isMain;
+};
+
+// The threads that an agent starts are part of that agent.
+class AgentThreadClient final : public ThreadScheduler::Client {
+public:
+    void runNativeThread(const ScopedLambda<void()>& body) final
+    {
+        m_worker.bindToCurrentThread();
+        body();
+    }
+
+private:
+    Worker& m_worker { Worker::current() };
 };
 
 class Workers {
@@ -2253,6 +2266,7 @@ JSC_DEFINE_HOST_FUNCTION(functionSleepSeconds, (JSGlobalObject* globalObject, Ca
     if (callFrame->argumentCount() >= 1) {
         Seconds seconds = Seconds(callFrame->argument(0).toNumber(globalObject));
         RETURN_IF_EXCEPTION(scope, encodedJSValue());
+        BlockingScope blocking;
         sleep(seconds);
     }
     
@@ -3459,6 +3473,7 @@ JSC_DEFINE_HOST_FUNCTION(functionDollarAgentSleep, (JSGlobalObject* globalObject
     if (callFrame->argumentCount() >= 1) {
         Seconds seconds = Seconds::fromMilliseconds(callFrame->argument(0).toNumber(globalObject));
         RETURN_IF_EXCEPTION(scope, encodedJSValue());
+        BlockingScope blocking;
         sleep(seconds);
     }
     return JSValue::encode(jsUndefined());
@@ -5158,6 +5173,8 @@ int runJSC(const CommandLine& options, bool isWorker, UniqueRef<Worker>&& worker
     VM& vm = VM::create(HeapType::Large).leakRef();
     if (!isWorker && options.m_canBlockIsFalse)
         vm.m_typedArrayController = adoptRef(new JSC::SimpleTypedArrayController(false));
+    if (VMGroup* group = vm.group())
+        group->scheduler().setClient(makeUnique<AgentThreadClient>());
 
     int result;
     bool success;
@@ -5211,8 +5228,8 @@ int runJSC(const CommandLine& options, bool isWorker, UniqueRef<Worker>&& worker
             {
                 JSLockHolder locker(vm);
 
-                if (VMGroup* group = vm.group(); group && !vm.hasPendingTermination())
-                    group->scheduler().waitUntilNoThreadRuns();
+                if (VMGroup* group = vm.group(); group && (vm.hasPendingTermination() || !group->scheduler().waitUntilNoThreadRuns()))
+                    success &= options.m_treatWatchdogExceptionAsSuccess || !group->hasThreads();
 
                 if (!options.m_reprl && options.m_interactive && success)
                     runInteractive(globalObject);
@@ -5229,7 +5246,7 @@ int runJSC(const CommandLine& options, bool isWorker, UniqueRef<Worker>&& worker
         if (options.m_exitCode) {
             printf("jsc exiting %d", result);
             if (asyncTestExpectedPasses != asyncTestPasses)
-                printf(" because expected: %d async test passes but got: %d async test passes", asyncTestExpectedPasses, asyncTestPasses);
+                printf(" because expected: %d async test passes but got: %d async test passes", asyncTestExpectedPasses.load(), asyncTestPasses.load());
             printf("\n");
         }
 

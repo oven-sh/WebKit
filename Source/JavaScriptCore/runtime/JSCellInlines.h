@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include "ThreadRestriction.h"
 #include <wtf/Compiler.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -263,9 +264,9 @@ ALWAYS_INLINE void JSCell::setStructure(VM& vm, Structure* structure)
     publicationFence();
     ASSERT(m_type != CompiledEnvironmentType);
 #if ENABLE(AOT)
-    ASSERT(structure->classInfoForCells() == this->structure()->classInfoForCells() || AOT::PropertyWalk::convertsToOrdinaryObject(this->structure()->classInfoForCells(), structure->classInfoForCells()));
+    ASSERT(structure->classInfoForCells() == this->structure()->classInfoForCells() || isClassOfRestrictedObjects(structure->classInfoForCells()) || AOT::PropertyWalk::convertsToOrdinaryObject(this->structure()->classInfoForCells(), structure->classInfoForCells()));
 #else
-    ASSERT(structure->classInfoForCells() == this->structure()->classInfoForCells());
+    ASSERT(structure->classInfoForCells() == this->structure()->classInfoForCells() || isClassOfRestrictedObjects(structure->classInfoForCells()));
 #endif
     ASSERT(!this->structure()
         || this->structure()->transitionWatchpointSetHasBeenInvalidated()
@@ -298,8 +299,13 @@ inline const MethodTable* JSCell::methodTable() const
 
 ALWAYS_INLINE JSValue JSCell::fastGetOwnProperty(VM& vm, Structure& structure, PropertyName name)
 {
+    SharedCellLocker threadLocker { objectToLock(this) };
+    // The flags of a dictionary change in place.
+    if (threadsEnabled() && (this->structure() != &structure || !canUseFastGetOwnProperty(structure))) [[unlikely]]
+        return JSValue();
     ASSERT(canUseFastGetOwnProperty(structure));
-    PropertyOffset offset = structure.get(vm, name);
+    unsigned attributes;
+    PropertyOffset offset = structure.getForLockedObject(vm, name, attributes);
     if (offset != invalidOffset)
         return asObject(this)->locationForOffset(offset)->get();
     return JSValue();

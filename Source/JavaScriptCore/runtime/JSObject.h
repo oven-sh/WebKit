@@ -642,6 +642,7 @@ public:
 
     void flattenDictionaryObject(VM& vm)
     {
+        CellLocker threadLocker { this };
         structure()->flattenDictionaryStructure(vm, this);
     }
     void shiftButterflyAfterFlattening(const ConcurrentJSLocker&, VM&, Structure*, size_t outOfLineCapacityAfter);
@@ -910,6 +911,7 @@ private:
 #endif
 
     JS_EXPORT_PRIVATE NEVER_INLINE ASCIILiteral putDirectToDictionaryWithoutExtensibility(VM&, PropertyName, JSValue, PutPropertySlot&);
+    JS_EXPORT_PRIVATE void replaceValueAndAttributesAtomically(VM&, PropertyName, PropertyOffset, JSValue, unsigned attributes);
     JS_EXPORT_PRIVATE void fillGetterPropertySlot(VM&, PropertySlot&, JSCell*, unsigned, PropertyOffset);
     void fillCustomGetterPropertySlot(PropertySlot&, CustomGetterSetter*, unsigned, PropertyOffset);
 
@@ -1238,7 +1240,7 @@ ALWAYS_INLINE bool JSObject::getOwnNonIndexPropertySlot(VM& vm, Structure* struc
     if (threadsEnabled()) [[unlikely]]
         structure = this->structure();
     unsigned attributes;
-    PropertyOffset offset = structure->get(vm, propertyName, attributes);
+    PropertyOffset offset = structure->getForLockedObject(vm, propertyName, attributes);
     if (!isValidOffset(offset)) {
         if (!TypeInfo::hasStaticPropertyTable(inlineTypeFlags()))
             return false;

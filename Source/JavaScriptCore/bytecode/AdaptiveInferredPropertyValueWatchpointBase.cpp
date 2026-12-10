@@ -73,6 +73,7 @@ void AdaptiveInferredPropertyValueWatchpointBase::fire(VM& vm, const FireDetail&
     if (!isValid())
         return;
 
+    SharedCellLocker threadLocker { m_key.object() };
     if (m_key.isWatchable(PropertyCondition::EnsureWatchability)) {
         install(vm);
         return;

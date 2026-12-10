@@ -40,6 +40,7 @@
 #include "RegExpObjectInlines.h"
 #include "RegExpPrototypeInlines.h"
 #include "StringSplitCacheInlines.h"
+#include "VMGroup.h"
 #include "YarrCharacterSetBits.h"
 #include "YarrFlags.h"
 #include <wtf/text/StringBuilder.h>
@@ -359,11 +360,28 @@ JSC_DEFINE_HOST_FUNCTION(regExpProtoFuncCompile, (JSGlobalObject* globalObject, 
         return throwVMError(globalObject, scope, regExp->errorToThrow(globalObject));
 
     globalObject->regExpRecompiledWatchpointSet().fireAll(vm, "RegExp is recompiled");
+    auto willRecompile = []([[maybe_unused]] VM& vm) {
 #if ENABLE(AOT)
-    AOT::RuntimeHooks::willRecompileRegExp(vm);
+        AOT::RuntimeHooks::willRecompileRegExp(vm);
 #endif
+    };
 
-    thisRegExp->setRegExp(vm, regExp);
+    if (VMGroup* group = vm.group(); group && group->hasThreads()) [[unlikely]] {
+        // Code that uses a RegExpObject expects its pattern and flags to change in calls to JavaScript only.
+        bool isImmutable = false;
+        group->runWithOtherThreadsStopped(vm, [&] {
+            isImmutable = thisRegExp->structure()->hasImmutableProperties();
+            if (isImmutable)
+                return;
+            group->actAsEachVM(willRecompile);
+            thisRegExp->setRegExp(vm, regExp);
+        });
+        if (isImmutable)
+            return throwVMTypeError(globalObject, scope, "Cannot compile RegExp object with immutable properties"_s);
+    } else {
+        willRecompile(vm);
+        thisRegExp->setRegExp(vm, regExp);
+    }
     scope.release();
     thisRegExp->setLastIndex(globalObject, 0);
     return JSValue::encode(thisRegExp);
