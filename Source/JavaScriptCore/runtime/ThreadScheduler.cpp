@@ -6,6 +6,7 @@
 #include "config.h"
 #include "ThreadScheduler.h"
 
+#include "FunctionPrototype.h"
 #include "JSCInlines.h"
 #include "JSPromise.h"
 #include "JSThread.h"
@@ -124,6 +125,7 @@ struct ThreadScheduler::Runner {
     JSThread* job { nullptr };
     bool shouldSweep { false };
     Condition hasWork;
+    std::atomic<unsigned> requestsToResume { 0 };
 };
 
 ThreadScheduler::ThreadScheduler(VMGroup& group)
@@ -201,7 +203,7 @@ void ThreadScheduler::run(Runner& runner)
         bool hasJob;
         {
             Locker locker { m_lock };
-            while (!runner.job && !runner.shouldSweep && m_teardown == Teardown::None)
+            while (!runner.job && !runner.requestsToResume && !runner.shouldSweep && m_teardown == Teardown::None)
                 runner.hasWork.wait(m_lock);
             if (m_teardown != Teardown::None)
                 break;
@@ -211,6 +213,8 @@ void ThreadScheduler::run(Runner& runner)
         JSLockHolder apiLocker(vm);
         if (hasJob)
             runJob(runner, vm, runner.job);
+        else if (runner.requestsToResume)
+            resume(runner, vm);
         else if (!vm.heap.objectSpace().isMarking()) {
             DeferGCForAWhile deferGC(vm);
             vm.heap.sweepSynchronously();
@@ -234,6 +238,37 @@ void ThreadScheduler::run(Runner& runner)
         protectedVM = nullptr;
     }
     Thread::currentSingleton().setCurrentAtomStringTable(ownAtomStringTable);
+}
+
+void ThreadScheduler::resumeThread(VM& vm)
+{
+    Locker locker { m_lock };
+    for (auto& runner : m_runners) {
+        if (runner->vm == &vm) {
+            ++runner->requestsToResume;
+            runner->hasWork.notifyOne();
+            return;
+        }
+    }
+}
+
+NEVER_INLINE void ThreadScheduler::resume(Runner& runner, VM& vm)
+{
+    --runner.requestsToResume;
+    JSGlobalObject* globalObject = m_client->realmToResumeIn(vm);
+    MarkedArgumentBuffer function;
+    function.append(globalObject->functionPrototype());
+    ASSERT(!function.hasOverflowed());
+    JSThread* thread = JSThread::create(vm, globalObject->threadClassStructure(ThreadClass::Thread), function);
+    {
+        Locker locker { m_lock };
+        if (!isTerminating() && m_idleRunners.removeLast(&runner)) {
+            runner.job = thread;
+            ++m_numberOfRunningThreads;
+            return;
+        }
+    }
+    m_client->didFinishThread(vm);
 }
 
 NEVER_INLINE void ThreadScheduler::runJob(Runner& runner, VM& vm, JSThread* thread)
