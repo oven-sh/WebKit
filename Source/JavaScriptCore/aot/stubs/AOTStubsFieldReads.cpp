@@ -485,6 +485,8 @@ void generatePrivateGet(StubAssembler& jit)
         isNotKnown.append(jit.branch32(CCallHelpers::NotEqual, storage, slotOfButterfly(records, ClassToken::slotsPerRecord + ClassToken::StructureNumber)));
         jit.addPtr(TrustedImm32(bytesOfRecord), records);
         isFirst.link(&jit);
+        if (jit.options().usesThreads)
+            jit.loadFence();
 
         jit.load32(slotOfButterfly(records, ClassToken::LocationOfBrand), location);
         Jump needsNoBrand = jit.branchTest32(CCallHelpers::Zero, location);
@@ -689,6 +691,8 @@ PreludeExit emitPrivateSetPrelude(StubAssembler& jit)
         callsOperation.append(jit.branch32(CCallHelpers::NotEqual, storage, slotOfButterfly(records, ClassToken::slotsPerRecord + ClassToken::StructureNumber)));
         jit.addPtr(TrustedImm32(bytesOfRecord), records);
         isFirst.link(&jit);
+        if (jit.options().usesThreads)
+            jit.loadFence();
 
         jit.load32(slotOfButterfly(records, ClassToken::LocationOfBrand), location);
         Jump needsNoBrand = jit.branchTest32(CCallHelpers::Zero, location);

@@ -14,6 +14,7 @@
 #include "AOTStubRegisters.h"
 #include "AOTStubsBarriers.h"
 #include "AOTStubsField.h"
+#include "AOTStubsKeyed.h"
 #include "AOTStubsPropertyAccessors.h"
 #include "AOTStubsPropertyExtraProperties.h"
 #include "AOTStubsPropertyProbes.h"
@@ -217,10 +218,6 @@ void Access::read(RunsCode runsCode)
     armFor({ Slot::Kind::Constant }, [&](const CachedSlot&) {
         returnWord(payload);
     });
-    armFor({ Slot::fieldOfGetter }, [&](const CachedSlot& slot) {
-        returnFieldUnlessAbsent(slot);
-        slowPath.append(jit.jump());
-    });
     armFor({ Slot::Kind::FieldOrInherited }, [&](const CachedSlot& slot) {
         returnFieldUnlessAbsent(slot);
         slowPath.append(slot.branchIfFlag(jit, Slot::inheritsGetter));
@@ -230,6 +227,10 @@ void Access::read(RunsCode runsCode)
     });
 
     if (runsCode == RunsCode::Yes) {
+        armFor({ Slot::fieldOfGetter }, [&](const CachedSlot& slot) {
+            returnFieldUnlessAbsent(slot);
+            slowPath.append(jit.jump());
+        });
         JumpList callsGetter;
         armFor({ Slot::Kind::Getter }, [&](const CachedSlot& slot) {
             loadPropertyIntoT10(slot);
