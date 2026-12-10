@@ -131,6 +131,11 @@ NEVER_INLINE void initializeWithOptionsCustomization(NOESCAPE const ScopedLambda
             static_cast<void>(MarkedBlockCage::initialize());
         }
         Options::finalize();
+#if ENABLE(AOT)
+        // A program can start threads until the system refuses one, and catch the error.
+        if (g_jscConfig.options.useJSThreads)
+            Thread::setSurvivesFailedCreation();
+#endif
         configurePrefaultSupply();
 
 #if BUSE(LIBPAS)
