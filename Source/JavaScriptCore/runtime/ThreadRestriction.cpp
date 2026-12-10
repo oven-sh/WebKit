@@ -180,8 +180,8 @@ void JSObject::restrictToCurrentThread(JSGlobalObject* globalObject)
         return;
     }
 
-    // Elements in a vector are read by the indexing type alone. With the new flags, later ones go into the sparse map too.
-    enterDictionaryIndexingMode(vm);
+    // Elements in a vector, and that there are none, are told by the indexing type alone.
+    ensureArrayStorageExistsAndEnterDictionaryIndexingMode(vm);
     putDirect(vm, ThreadRestriction::ownerName(), jsNumber(JSThread::currentID(vm)), PropertyAttribute::ReadOnly | PropertyAttribute::DontEnum | PropertyAttribute::DontDelete);
 
     Structure* oldStructure = structure();

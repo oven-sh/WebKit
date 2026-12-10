@@ -213,7 +213,8 @@ ALWAYS_INLINE uint64_t toLength(JSGlobalObject* globalObject, JSObject* object)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
-    if (isJSArray(object)) [[likely]]
+    // With compiled code, a restricted array keeps its type.
+    if (isJSArray(object) && !isRestrictedToThread(object)) [[likely]]
         return uncheckedDowncast<JSArray>(object)->length();
 
     switch (object->type()) {
@@ -394,7 +395,10 @@ ALWAYS_INLINE void JSArray::pushInline(JSGlobalObject* globalObject, JSValue val
 
         // Handled the same as putIndex.
         scope.release();
-        putByIndexBeyondVectorLengthWithArrayStorage(globalObject, storage->length(), value, true, storage);
+        if (isRestrictedToThread(this)) [[unlikely]]
+            methodTable()->putByIndex(this, globalObject, length, value, true);
+        else
+            putByIndexBeyondVectorLengthWithArrayStorage(globalObject, storage->length(), value, true, storage);
         return;
     }
 

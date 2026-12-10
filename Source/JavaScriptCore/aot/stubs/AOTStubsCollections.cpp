@@ -23,6 +23,7 @@
 #include "AOTStubsSharedArrays.h"
 #include "AOTTrailingZeros.h"
 #include "AOTVector.h"
+#include "CellLockAssembler.h"
 #include "CompleteSubspace.h"
 #include "JSArrayIterator.h"
 #include "JSMap.h"
@@ -260,14 +261,14 @@ static void emitReturnValueOfLastLookup(StubAssembler& jit, const HashTableRegis
     isOther.link(&jit);
 }
 
-static void emitLoadValueOfCompactTable(StubAssembler& jit, const HashTableRegisters& registers, HashTableExits& exits, JumpList& valueIsWide)
+static void emitLoadValueOfCompactTable(StubAssembler& jit, const HashTableRegisters& registers, HashTableExits& exits, JumpList& valueIsWide, const ScopedLambda<void()>& returnResult)
 {
     const GPRReg result = jit.result();
     const Address valueWidth(registers.table, CompactTable::offsetOfValueWidth());
     constexpr int32_t wide = static_cast<int32_t>(CompactTable::Width::Wide);
     auto returnWideValue = [&] {
         jit.load64(BaseIndex(registers.keys, registers.entry, CCallHelpers::TimesEight), result);
-        jit.returnToCaller();
+        returnResult();
     };
     JumpList keysAreWide = std::exchange(exits.foundAmongWideKeys, { });
     JumpList keysAreNarrow = std::exchange(exits.foundAmongNarrowKeys, { });
@@ -300,7 +301,7 @@ static void emitLoadValueOfCompactTable(StubAssembler& jit, const HashTableRegis
     Jump isNotCell = jit.branch32(CCallHelpers::Below, result, TrustedImm32(minCell32));
     decodeCell32(jit, result, result);
     isNotCell.link(&jit);
-    jit.returnToCaller();
+    returnResult();
 
     if (!mayHaveWideKeys) {
         isWide.link(&jit);
@@ -562,10 +563,63 @@ StubSignature signatureOfMethodOfSharedTable(StubKey key)
     return key == methodOfSharedTable(TableMethod::MapSet) ? signatureOfMapSet(key) : StubSignature::withGPRResult({ ownerOfHashTableGPR, argumentGPR(0) });
 }
 
+// Falls through, without the lock, where an entry comes or goes and where the lock or the answer cannot be had at once.
+static void emitFindInSharedTable(StubAssembler& jit, TableMethod method)
+{
+    const HashTableRegisters registers = HashTableRegisters::take(jit);
+    auto unlock = [&] { emitUnlockAfterReading(jit, registers.owner, registers.candidate); };
+    auto unlockAndReturn = [&](JSValue answer) {
+        unlock();
+        returnConstant(jit, answer);
+    };
+
+    JumpList isHeld;
+    if (method == TableMethod::MapSet)
+        isHeld = CellLockAssembler::tryLock(jit, registers.owner, registers.hash, registers.candidate);
+    else
+        emitLockForReading(jit, registers.owner, registers.hash, registers.candidate, isHeld);
+
+    HashTableExits exits;
+    emitFindInHashTable(jit, registers, { .comparison = KeyComparison::AnyValue }, exits);
+    RELEASE_ASSERT(exits.foundInImage.empty() && exits.hasNoStorage.empty());
+    if (method == TableMethod::MapGet && hasFoundExit(exits)) {
+        JumpList valueIsWide;
+        emitLoadValueOfCompactTable(jit, registers, exits, valueIsWide, [&] {
+            unlock();
+            jit.returnToCaller();
+        });
+    } else if (hasFoundExit(exits)) {
+        exits.foundInCompactTable.link(&jit);
+        exits.foundAmongNarrowKeys.link(&jit);
+        exits.foundAmongWideKeys.link(&jit);
+        if (method == TableMethod::MapSet) {
+            emitStoreValueOfCompactTable(jit, registers, jit.operand(2), &exits.unknown);
+            unlock();
+            emitBarrierAndReturnOwner(jit, registers, registers.table);
+        } else if (method == TableMethod::SetAdd) {
+            unlock();
+            returnOwner(jit, registers);
+        } else
+            unlockAndReturn(jsBoolean(true));
+    }
+
+    exits.absent.link(&jit);
+    if (method != TableMethod::MapSet && method != TableMethod::SetAdd)
+        unlockAndReturn(method == TableMethod::MapGet ? jsUndefined() : jsBoolean(false));
+    exits.unknown.link(&jit);
+    unlock();
+    isHeld.link(&jit);
+}
+
 void generateMethodOfSharedTable(StubAssembler& jit)
 {
-    auto call = [&](Entry entry, std::optional<GPRReg> value = std::nullopt) { emitCallTableOperation(jit, jit.operand(0), jit.operand(1), entry, value); };
-    switch (static_cast<TableMethod>(jit.key().form())) {
+    const auto method = static_cast<TableMethod>(jit.key().form());
+    const GPRReg owner = jit.operand(0);
+    const GPRReg key = jit.operand(1);
+    if (method != TableMethod::MapDelete && method != TableMethod::SetDelete)
+        emitFindInSharedTable(jit, method);
+    auto call = [&](Entry entry, std::optional<GPRReg> value = std::nullopt) { emitCallTableOperation(jit, owner, key, entry, value); };
+    switch (method) {
     case TableMethod::MapDelete:
         return call(Entry::operationAOTMapDelete);
     case TableMethod::MapGet:
@@ -628,7 +682,7 @@ static void emitGet(StubAssembler& jit, const HashTableRegisters& registers)
     emitFindInHashTable(jit, registers, { .comparison = keyComparisonOf(jit), .searchesTablesInImage = true, .findsHashedSubstrings = true }, exits);
     RELEASE_ASSERT(hasFoundExit(exits) || valueIsWide.empty());
     if (hasFoundExit(exits))
-        emitLoadValueOfCompactTable(jit, registers, exits, valueIsWide);
+        emitLoadValueOfCompactTable(jit, registers, exits, valueIsWide, [&] { jit.returnToCaller(); });
     emitAtExit(jit, exits.foundInImage, [&] {
         emitLoadValueInImage(jit, registers, exits.unknown);
     });
