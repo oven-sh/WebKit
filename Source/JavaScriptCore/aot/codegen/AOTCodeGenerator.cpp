@@ -125,6 +125,8 @@ GenerationResult CodeGenerator::run()
     m_hasKeysAskedTwice = false;
     orderBlocks();
     createBlocks();
+    if (build().options().usesThreads()) [[unlikely]]
+        findSharedOperations();
     followNumbersOutOfBytes();
     lookForCarriedSums();
     createPhis();
@@ -171,7 +173,7 @@ GenerationResult CodeGenerator::run()
         if (!m_loopExits.isEmpty()) [[unlikely]]
             enterScopeOfLoopExit(id);
         const Block& block = code().at(id);
-        if (block.isLoopHead && !carriesBesideParameters(id) && (!m_carriesSums || !carriesSum(id)) && (!m_keepsValuesInHeapFrame || emitter<SavedFrameEmitter>().liesInLoopInsideStretch(id))) {
+        if (block.isLoopHead && !loopHoldsSharedOperation(id) && !carriesBesideParameters(id) && (!m_carriesSums || !carriesSum(id)) && (!m_keepsValuesInHeapFrame || emitter<SavedFrameEmitter>().liesInLoopInsideStretch(id))) {
             if (std::optional<LoopDistribution> distribution = code().opcodesOfValues().contains(Opcode::PutTypedArrayElement) ? findLoopDistribution(position) : std::nullopt) [[unlikely]] {
                 distributeLoop(*distribution);
                 if (m_hasFailed)
@@ -805,6 +807,54 @@ ALWAYS_INLINE_INTO_OTHER_FILES bool CodeGenerator::dominates(BlockID home, Block
     }
     const SubtreeOfDominators& subtreeOfHome = m_subtreesByPlace[placeOfHome];
     return m_subtreesByPlace[placeOfUser].first - subtreeOfHome.first < subtreeOfHome.size;
+}
+
+void CodeGenerator::findSharedOperations()
+{
+    m_blocksWithSharedOperations.clearAll();
+    m_headsOfLoopsWithSharedOperations.clearAll();
+    for (BlockID id : m_order) {
+        const Block& block = code().at(id);
+        if (block.terminator.isShared()) {
+            m_proc.noteThatLoadsMayRace();
+            m_blocksWithSharedOperations.set(id.index());
+        }
+        for (ValueID value : code().valuesOf(block)) {
+            const Operation& operation = code().at(value);
+            if (!operation.isShared())
+                continue;
+            m_proc.noteThatLoadsMayRace();
+            // Nothing is moved or kept across a rare call in any program.
+            if (block.frequency != BlockFrequency::Rare || !operation.traits().mayRunOtherCode())
+                m_blocksWithSharedOperations.set(id.index());
+        }
+    }
+    if (m_blocksWithSharedOperations.isEmpty())
+        return;
+
+    for (BlockID head : m_order) {
+        if (!code().at(head).isLoopHead)
+            continue;
+        BitVector seen;
+        seen.set(head.index());
+        Vector<BlockID, 16> pending { head };
+        while (!pending.isEmpty()) {
+            BlockID block = pending.takeLast();
+            if (m_blocksWithSharedOperations.get(block.index())) {
+                m_headsOfLoopsWithSharedOperations.set(head.index());
+                break;
+            }
+            code().forEachIncomingEdgeUnsealed(block, [&](const Edge& edge) {
+                if (edge.to == block && code().isReached(edge.from) && !seen.set(edge.from.index()) && dominates(head, edge.from))
+                    pending.append(edge.from);
+            });
+        }
+    }
+}
+
+void CodeGenerator::forgetLoadsAtSharedOperation()
+{
+    m_out.forgetLoadsFrom(heaps().root);
 }
 
 std::optional<CodeGenerator::PushesInLoop> CodeGenerator::findPushesInLoop(BlockID block, ValueID array)
@@ -2147,7 +2197,7 @@ static constexpr OpcodeSet stepsOverTables { Opcode::MapNext, Opcode::SetNext };
 
 static std::optional<ValueID> listWhoseEndMoves(const Terminator& terminator)
 {
-    if (terminator.kind != TerminatorKind::TryCallInline)
+    if (terminator.kind != TerminatorKind::TryCallInline || terminator.isShared())
         return std::nullopt;
     if (terminator.inlineBuiltin() != InlineBuiltin::ArrayPop && (terminator.inlineBuiltin() != InlineBuiltin::ArrayPush || terminator.argumentsOperands().size() != 1))
         return std::nullopt;
@@ -2229,7 +2279,7 @@ void CodeGenerator::carryListStorageFrom(uint32_t storage, BlockID start, HashSe
     for (unsigned steps = 0; steps < mostBlocks; ++steps) {
         bool isChanged = false;
         for (ValueID id : code().valuesOf(block)) {
-            if (code().at(id).opcode == Opcode::GetArrayLength && code().at(id).arrayOperand() == list) {
+            if (code().at(id).opcode == Opcode::GetArrayLength && code().at(id).arrayOperand() == list && !code().at(id).isShared()) {
                 m_lengthsOfListStorages.append({ id, storage });
                 noteRead();
             }
@@ -3639,7 +3689,7 @@ void CodeGenerator::generateBranchCondition(const TerminatorContext& terminator,
 
 NEVER_INLINE ValueID CodeGenerator::readLeftToBranchOnItsTruthSlow(BlockID id, std::span<const ValueID> values, ValueID test)
 {
-    if (code().handlerOf(id))
+    if (code().handlerOf(id) || code().at(values[values.size() - 2]).isShared())
         return { };
     const Operation& asked = code().at(test);
     ValueID read = values[values.size() - 2];
@@ -4243,7 +4293,7 @@ std::optional<CodeGenerator::CountedLoop> CodeGenerator::findCountedLoopAt(size_
 {
     BlockID head = m_order[positionOfHead];
     const Block& blockOfHead = code().at(head);
-    if (blockOfHead.frequency != BlockFrequency::Normal || code().handlerOf(head) || blockOfHead.subject || blockOfHead.isEntry || blockOfHead.isHandlerBlock())
+    if (blockOfHead.frequency != BlockFrequency::Normal || code().handlerOf(head) || blockOfHead.subject || blockOfHead.isEntry || blockOfHead.isHandlerBlock() || loopHoldsSharedOperation(head))
         return std::nullopt;
 
     CountedLoop loop { .positionOfHead = positionOfHead };

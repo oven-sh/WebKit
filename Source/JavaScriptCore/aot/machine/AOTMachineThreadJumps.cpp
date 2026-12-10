@@ -1487,7 +1487,7 @@ bool JumpThreader::isReadAgainWhereNothingWasWritten(const Operation* read, cons
 {
     if (!isLoad(read->opcode()) || readAgain->opcode() != read->opcode() || readAgain->type() != read->type() || read->owner() != first || readAgain->owner() != second)
         return false;
-    if (readAgain->child(0) != read->child(0) || readAgain->offset() != read->offset() || readAgain->heap() != read->heap() || read->has(OperationFlag::ReadsElementOfView))
+    if (readAgain->child(0) != read->child(0) || readAgain->offset() != read->offset() || readAgain->heap() != read->heap() || read->has(OperationFlag::ReadsElementOfView) || m_proc.loadsMayRace())
         return false;
     for (unsigned index = read->indexInBlock() + 1, size = first->size(); index < size; ++index) {
         const Operation* operation = first->at(index);

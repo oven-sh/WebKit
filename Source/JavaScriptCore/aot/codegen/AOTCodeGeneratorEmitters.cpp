@@ -101,7 +101,7 @@ CodeGenerator::CodeGenerator(const FunctionInputs& inputs, Machine::Procedure& p
     }
     m_notesForms = records.formsSaid.areNoted();
     m_watchesOperations = m_notesForms || m_checksAllocation || m_checksEffects;
-    if (build().options().recorded.validates) [[unlikely]] {
+    if (build().options().recorded.validates && !build().options().usesThreads()) [[unlikely]] {
         m_out.verifyReusedLoads({ heaps().collectorState.index(), heaps().entire(AbstractHeap::TypedArrayElements).index() }, [this](LValue readSameBits) {
             static constexpr OperationCall stop { .returns = OperationCall::Returns::Void, .saves = OperationCall::Saves::CallerSavedRegisters };
             Origin origin = m_operation ? m_operation->origin() : Origin();
