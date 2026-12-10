@@ -2431,7 +2431,7 @@ Effects CallInWalkBuiltins::effectsOfRow(std::optional<InlineBuiltin> codeInLine
             return Effects::unknownCode();
         effects.reads.add(row.effects.reads);
         effects.writes.add(row.effects.writes);
-        bool isGuarded = m_program.usesThreads && m_table.hostGuardsReceiverOf(row);
+        bool isGuarded = m_program.usesThreads && m_table.hostGuardsOperandsOf(row);
         switch (isGuarded ? BuiltinCapability::Heap : row.effects.capability) {
         case BuiltinCapability::None:
             break;
