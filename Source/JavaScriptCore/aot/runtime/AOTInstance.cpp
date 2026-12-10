@@ -1788,7 +1788,7 @@ bool HeapHooks::representsModuleInHeapSnapshot(JSCell* cell)
 bool HeapHooks::isBufferOfGrowingText(JSCell* cell)
 {
     const RuntimeTable* runtimeTable = cell->vm().aotState().runtimeTable.get();
-    return runtimeTable && cell->structure() == runtimeTable->textBufferStructure();
+    return runtimeTable && cell->isString() && cell->structure() != cell->vm().stringStructure.get();
 }
 
 std::span<const VariableData> ProgramStatics::namedVariablesOfModule(uint32_t module) const

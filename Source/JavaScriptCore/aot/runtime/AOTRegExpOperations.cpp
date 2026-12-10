@@ -595,7 +595,7 @@ static std::optional<RegExpRecordID> findRegExpRecordID(VM& vm, StringView patte
 
 static RegExpLiterals::RopeWords ropeWordsOf(const JSString& rope)
 {
-    ASSERT(rope.isRope());
+    ASSERT(rope.wasRope());
     static_assert(sizeof(JSRopeString) == JSString::offsetOfValue() + sizeof(RegExpLiterals::RopeWords));
     return WTF::unalignedLoad<RegExpLiterals::RopeWords>(std::bit_cast<const uint8_t*>(&rope) + JSString::offsetOfValue());
 }
