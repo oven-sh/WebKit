@@ -319,6 +319,21 @@ struct PrototypeChainFilter {
     uint64_t objects;
 };
 
+// An ordinary constructor, found by its address. What is said of it holds as long as it has this structure and this prototype.
+struct RememberedConstructor {
+    static constexpr unsigned numberOfConstructors = 256;
+
+    uint32_t structureID;
+    // The structure of a value that was found to be an instance.
+    uint32_t structureIDOfInstance;
+    int64_t wordOfPrototypeInButterfly;
+    uint64_t prototype;
+    uint64_t bitInFilters;
+};
+static_assert(!(sizeof(RememberedConstructor) % 16));
+
+inline constexpr size_t sizeOfPrototypeChainFiltersAndConstructors = PrototypeChainFilter::numberOfFilters * sizeof(PrototypeChainFilter) + RememberedConstructor::numberOfConstructors * sizeof(RememberedConstructor);
+
 enum class TrapOfProxy : uint8_t { Get, Has, Set };
 inline constexpr unsigned numberOfTrapsOfProxies = 3;
 
@@ -588,7 +603,7 @@ struct PropertyCacheWords {
     {
         if (!std::exchange(prototypeChainFiltersMayBeFilled, 0))
             return;
-        zeroSpan(unsafeMakeSpan(prototypeChainFilters, PrototypeChainFilter::numberOfFilters));
+        zeroSpan(unsafeMakeSpan(reinterpret_cast<uint8_t*>(prototypeChainFilters), sizeOfPrototypeChainFiltersAndConstructors));
     }
     void forgetReplacedMembers()
     {

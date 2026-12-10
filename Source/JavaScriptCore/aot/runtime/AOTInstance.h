@@ -438,6 +438,9 @@ struct Instance : InstanceHeader {
     static constexpr ptrdiff_t offsetOfHeadersOfPrototypeSlotsOfOrdinaryConstructors = offsetOfAcceptedKindsOfValues + static_cast<ptrdiff_t>(AcceptedKindOfValue::numberOfEntries * sizeof(AcceptedKindOfValue));
     std::span<uint64_t, PlaceOfOrdinaryConstructor::numberOfPlaces + PlaceOfOrdinaryConstructor::numberOfWays> headersOfPrototypeSlotsOfOrdinaryConstructors() { return std::span<uint64_t, PlaceOfOrdinaryConstructor::numberOfPlaces + PlaceOfOrdinaryConstructor::numberOfWays> { reinterpret_cast<uint64_t*>(reinterpret_cast<uint8_t*>(this) + offsetOfHeadersOfPrototypeSlotsOfOrdinaryConstructors), PlaceOfOrdinaryConstructor::numberOfPlaces + PlaceOfOrdinaryConstructor::numberOfWays }; }
     std::span<PrototypeChainFilter, PrototypeChainFilter::numberOfFilters> prototypeChainFilters() { return std::span<PrototypeChainFilter, PrototypeChainFilter::numberOfFilters> { reinterpret_cast<PrototypeChainFilter*>(reinterpret_cast<uint8_t*>(this) + InstanceLayout::offsetOfPrototypeChainFilters), PrototypeChainFilter::numberOfFilters }; }
+    static constexpr ptrdiff_t offsetOfRememberedConstructors = InstanceLayout::offsetOfPrototypeChainFilters + static_cast<ptrdiff_t>(PrototypeChainFilter::numberOfFilters * sizeof(PrototypeChainFilter));
+    std::span<RememberedConstructor, RememberedConstructor::numberOfConstructors> rememberedConstructors() { return std::span<RememberedConstructor, RememberedConstructor::numberOfConstructors> { reinterpret_cast<RememberedConstructor*>(reinterpret_cast<uint8_t*>(this) + offsetOfRememberedConstructors), RememberedConstructor::numberOfConstructors }; }
+    std::span<uint8_t, sizeOfPrototypeChainFiltersAndConstructors> prototypeChainFiltersAndConstructors() { return std::span<uint8_t, sizeOfPrototypeChainFiltersAndConstructors> { reinterpret_cast<uint8_t*>(this) + InstanceLayout::offsetOfPrototypeChainFilters, sizeOfPrototypeChainFiltersAndConstructors }; }
 
     template<typename Visitor>
     void visitRoots(Visitor& visitor)
@@ -520,7 +523,7 @@ static_assert(sizeof(InstancePrefix) + InstanceLayout::bytesReservedForLoopPollP
 static_assert(sizeof(InstancePrefix) <= 32 * KB);
 static_assert(sizeof(RememberedSlot<uint32_t>) == InstanceLayout::sizeOfStringCell);
 static_assert(Instance::offsetOfHeadersOfPrototypeSlotsOfOrdinaryConstructors + static_cast<ptrdiff_t>((PlaceOfOrdinaryConstructor::numberOfPlaces + PlaceOfOrdinaryConstructor::numberOfWays) * sizeof(uint64_t)) <= InstanceLayout::offsetOfKeyedValuePlaces + static_cast<ptrdiff_t>(InstanceLayout::bytesReservedForKeyedValuePlaces));
-static_assert(PrototypeChainFilter::numberOfFilters * sizeof(PrototypeChainFilter) <= InstanceLayout::bytesReservedForPrototypeChainFilters);
+static_assert(sizeOfPrototypeChainFiltersAndConstructors <= InstanceLayout::bytesReservedForPrototypeChainFilters);
 static_assert(sizeof(GlobalBinding) == InstanceLayout::sizeOfGlobalBinding);
 static_assert(sizeof(TypedArrayAllocation) == 32);
 static_assert(sizeof(UniquedStringImpl) == 24, "The image holds a header of this size per identifier, and a stub scales an identifier number by it.");
