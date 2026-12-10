@@ -2060,6 +2060,7 @@ void OMGIRGenerator::emitPoll()
     PatchpointValue* poll = m_currentBlock->appendNew<PatchpointValue>(m_proc, B3::Void, origin());
     poll->effects = Effects::forCheck();
     poll->effects.readsPinned = true;
+    m_heaps.decoratePatchpointWrite(std::array<const AbstractHeap*, 2> { &m_heaps.VM_heapState, &m_heaps.JSCell_cellState }, poll);
     if (isARM64())
         poll->clobber(RegisterSet::macroClobberedGPRs());
     poll->setGenerator([this](CCallHelpers& jit, const B3::StackmapGenerationParams& params) {

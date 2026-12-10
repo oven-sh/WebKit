@@ -348,7 +348,7 @@ void BodyVerifier::verifyRuleOfOpcode(const BodyBlock& block, uint32_t indexInBl
     case Opcode::NewFormatterWithPattern: case Opcode::SetUpFormatterWithOptions: case Opcode::FormatDateWithPattern: case Opcode::FormatNumberWithPattern: case Opcode::NewArgumentList: case Opcode::NewArrayOfGiven:
     case Opcode::SharedRegExpLiteral: case Opcode::GetBuiltinValue: case Opcode::GetWatchedBuiltinValue: case Opcode::GetWatchedBuiltinValueOrAbsent: case Opcode::InitializeBuiltin:
     case Opcode::DestructureIterable: case Opcode::AppendIterable: case Opcode::EnumeratorGetByVal: case Opcode::RequireAttachedTypedArray: case Opcode::RequireLengthFitsList: case Opcode::CreateAsyncFromSyncIterator:
-    case Opcode::NextSetElement: case Opcode::ReserveTableCapacity: case Opcode::GetTemplateObjectRaw: case Opcode::FinishAccessThroughProxy: case Opcode::ThrowNotIterable:
+    case Opcode::NextSetElement: case Opcode::StepSharedIterator: case Opcode::ReserveTableCapacity: case Opcode::GetTemplateObjectRaw: case Opcode::FinishAccessThroughProxy: case Opcode::ThrowNotIterable:
     case Opcode::NewGenerator: case Opcode::NewGeneratorOfLibrary: case Opcode::NewAsyncGenerator: case Opcode::TakeGeneratorPrototype: case Opcode::GetGeneratorPrototype: case Opcode::TakeGeneratorLeftInPlace:
     case Opcode::IsCallDelegated: case Opcode::GiveDelegatedResult: case Opcode::CallDelegate:
     case Opcode::StepAsyncGenerator: case Opcode::AwaitMayContinue: case Opcode::AwaitBySavingFrame:

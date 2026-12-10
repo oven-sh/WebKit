@@ -30,6 +30,7 @@ public:
     void deferFenceToLastFirstStore();
     void fenceAfterFirstStores(ValueID allocation);
     void fenceAfterLateStores();
+    void fenceBeforePublication(const ValueContext&);
     bool someWayStopsInFrontOfLaterBarrier() const;
 
 private:

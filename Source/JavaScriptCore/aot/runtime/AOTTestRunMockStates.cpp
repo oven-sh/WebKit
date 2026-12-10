@@ -133,7 +133,7 @@ void countMockCall(JSGlobalObject* realm, std::optional<ModuleID> module, ASCIIL
         countMockTransitionInTestRunMockStates(realm->vm(), makeString("no compiled module ("_s, otherwise, ") x "_s, call, ", "_s, factory));
         return;
     }
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         countMockTransitionInTestRunMockStates(realm->vm(), makeString(modules->describeMockState(*module), " x "_s, call, ", "_s, factory));
 }
 

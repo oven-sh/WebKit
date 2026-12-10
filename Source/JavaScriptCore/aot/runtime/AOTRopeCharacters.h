@@ -46,16 +46,6 @@ ALWAYS_INLINE void copyShortString(std::span<const Latin1Character> characters, 
     }
 }
 
-ALWAYS_INLINE std::array<const JSString*, JSRopeString::s_maxInternalRopeLength> fibersOf(const JSRopeString* rope)
-{
-    using CompactFibers = JSRopeString::CompactFibers;
-    static_assert(CompactFibers::widthOfFiber1LowerInLengthWord == 32 && CompactFibers::shiftOfFiber2InUpperWord == 16);
-    auto* bytes = reinterpret_cast<const uint8_t*>(rope);
-    uint64_t upperWord = WTF::unalignedLoad<uint64_t>(bytes + JSRopeString::offsetOfFiber2());
-    uint64_t second = WTF::unalignedLoad<uint32_t>(bytes + JSRopeString::offsetOfFiber1Lower()) | (upperWord & 0xffff) << 32;
-    return { std::bit_cast<const JSString*>(WTF::unalignedLoad<uint64_t>(bytes + JSRopeString::offsetOfFiber0()) & JSRopeString::stringMask), std::bit_cast<const JSString*>(second), std::bit_cast<const JSString*>(upperWord >> 16) };
-}
-
 ALWAYS_INLINE const Latin1Character* latin1CharactersInPlace(const JSString* string, unsigned& length)
 {
     if (const StringImpl* impl = string->tryGetValueImpl()) [[likely]] {

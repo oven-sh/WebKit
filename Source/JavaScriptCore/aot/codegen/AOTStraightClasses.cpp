@@ -159,7 +159,7 @@ void StraightEmitter::generateClass(const BodyValue& value)
         generateSuperConstruct(*this, value);
         return;
     case Opcode::SuperConstructList:
-        callStub(value, AOT::superConstructWithArray(), { value.parentOperand(), value.newTargetOperand(), value.listOperand() }, { .constructs = true });
+        callStub(value, AOT::constructWithArray(ConstructSyntax::SuperCall, isShared(value)), { value.parentOperand(), value.newTargetOperand(), value.listOperand() }, { .constructs = true });
         define(value);
         return;
     default:

@@ -238,6 +238,8 @@ namespace JSC {
     macro(DisposableStack) \
     macro(AsyncDisposableStack) \
     macro(enqueueJob) \
+    macro(appendToDisposableStack) \
+    macro(tryClaimDisposableStack) \
 
 
 namespace Symbols {

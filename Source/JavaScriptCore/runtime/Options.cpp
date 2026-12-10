@@ -915,6 +915,10 @@ void Options::notifyOptionsChanged()
 #if !ENABLE(AOT) || CPU(ARM64E) || ENABLE(C_LOOP)
     Options::useJSThreads() = false;
 #endif
+#if USE(BUN_JSC_ADDITIONS)
+    if (isFeatureRemoved(RemovableFeature::Threads))
+        Options::useJSThreads() = false;
+#endif
     if (Options::useJSThreads()) {
         Options::useLLInt() = true;
         Options::useBaselineJIT() = false;

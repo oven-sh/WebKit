@@ -1280,7 +1280,8 @@ bool CalleeSummarizerForLinkEffects::addEffectsOfRow(const BuiltinOverload& row,
 
     effects.reads.add(row.effects.reads);
     effects.writes.add(row.effects.writes);
-    switch (row.effects.capability) {
+    bool isGuarded = m_program.usesThreads && m_builtins.hostGuardsReceiverOf(row);
+    switch (isGuarded ? BuiltinCapability::Heap : row.effects.capability) {
     case BuiltinCapability::None:
         break;
     case BuiltinCapability::Heap:
@@ -1293,7 +1294,7 @@ bool CalleeSummarizerForLinkEffects::addEffectsOfRow(const BuiltinOverload& row,
         break;
     }
     }
-    if (row.throws()) {
+    if (row.throws() || isGuarded) {
         effects.mayThrow = ThrowEffect(true);
         effects.merge(declaredBoundOf(NamedEffectSet::Allocates));
     }

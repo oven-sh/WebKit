@@ -595,6 +595,25 @@ static bool defineFieldProperty(Object* object, JSGlobalObject* globalObject, co
     return true;
 }
 
+// The caches of other threads load the extra properties of a prototype without a test. See ChainReliance.
+static bool changeOfExtraPropertyStopsOtherThreads(VM& vm, Object& object, PropertyName name, std::optional<unsigned> newAttributesUnlessDeleted)
+{
+    JSObject* extra = object.mayBePrototype() ? extraPropertiesIfCreated(object) : nullptr;
+    unsigned attributes = 0;
+    if (!extra || !isValidOffset(extra->getDirectOffset(vm, name, attributes)))
+        return false;
+    if (newAttributesUnlessDeleted && !((attributes ^ *newAttributesUnlessDeleted) & PropertyAttribute::AccessorOrCustomAccessorOrValue))
+        return false;
+    return RuntimeHooks::isReadInPlaceByOtherThreads(vm, &object);
+}
+
+static bool changeWithOtherThreadsStopped(VM& vm, const Invocable<bool()> auto& change)
+{
+    bool result = false;
+    vm.group()->runWithOtherThreadsStopped(vm, scopedLambda<void()>([&] { result = change(); }));
+    return result;
+}
+
 bool Object::defineOwnProperty(JSObject* cell, JSGlobalObject* globalObject, PropertyName name, const PropertyDescriptor& descriptor, bool shouldThrow)
 {
     CellLocker locker { uncheckedDowncast<Object>(cell)->cellToLock() };
@@ -611,6 +630,8 @@ bool Object::defineOwnProperty(JSObject* cell, JSGlobalObject* globalObject, Pro
         prepareForLookup(globalObject, object, name.uid());
         RETURN_IF_EXCEPTION(scope, false);
     }
+    if (threadsEnabled() && !descriptor.isGenericDescriptor() && changeOfExtraPropertyStopsOtherThreads(vm, *object, name, descriptor.isAccessorDescriptor() ? static_cast<unsigned>(PropertyAttribute::Accessor) : 0)) [[unlikely]]
+        RELEASE_AND_RETURN(scope, changeWithOtherThreadsStopped(vm, [&] { return defineOwnProperty(cell, globalObject, name, descriptor, shouldThrow); }));
     if (descriptor.isAccessorDescriptor() && object->tryRepeatAccessorDefinition(vm, globalObject, field, name, descriptor))
         return true;
     if (field)
@@ -675,6 +696,8 @@ static bool putOwnProperty(VM& vm, Object& object, PropertyName name, Object::Le
 bool Object::putDirectFromNativeCode(VM& vm, PropertyName name, JSValue value, unsigned attributes)
 {
     CellLocker locker { cellToLock() };
+    if (threadsEnabled() && changeOfExtraPropertyStopsOtherThreads(vm, *this, name, attributes)) [[unlikely]]
+        return changeWithOtherThreadsStopped(vm, [&] { return putDirectFromNativeCode(vm, name, value, attributes); });
     return putOwnProperty(vm, *this, name, { value, attributes }, CurrentAttributes::AreReplaced);
 }
 
@@ -1001,7 +1024,8 @@ void Object::setIntegrity(JSGlobalObject* globalObject, Integrity integrity)
         bits |= orderWordIsFrozen;
     if (testIntegrity(vm, integrity))
         return;
-    if (integrity == Integrity::Frozen && isOpenToRunningThreads(vm) && layout().hasSharedStoresInCode) [[unlikely]] {
+    // Compiled code tests these bits and stores in two steps.
+    if (isOpenToRunningThreads(vm) && layout().hasSharedStoresInCode) [[unlikely]] {
         vm.group()->runWithOtherThreadsStopped(vm, scopedLambda<void()>([&] { setIntegrity(globalObject, integrity); }));
         return;
     }
@@ -1573,6 +1597,8 @@ bool Object::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, Property
     JSObject* extra = object->extraProperties();
     if (!extra)
         return true;
+    if (threadsEnabled() && changeOfExtraPropertyStopsOtherThreads(vm, *object, name, std::nullopt)) [[unlikely]]
+        RELEASE_AND_RETURN(scope, changeWithOtherThreadsStopped(vm, [&] { return deleteProperty(cell, globalObject, name, slot); }));
     PlaceOfExtraKey place;
     if (!field)
         place = object->placeOfExtraKey(name);

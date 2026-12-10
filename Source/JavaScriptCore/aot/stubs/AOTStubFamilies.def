@@ -19,6 +19,7 @@
 #include "AOTStubsArrayFamilies.def"
 #include "AOTStubsStringFamilies.def"
 #include "AOTStubsCoroutineFamilies.def"
+#include "AOTStubsSharedFamilies.def"
 
 #if defined(AOT_STUB_FAMILIES_DEFINED_ROW_MACRO)
 #undef v

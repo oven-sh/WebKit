@@ -10,6 +10,7 @@
 #include "AOTNarrowCopy.h"
 #include "AOTVector.h"
 #include <JavaScriptCore/CollectionScope.h>
+#include <JavaScriptCore/ThreadLocks.h>
 #include <JavaScriptCore/Weak.h>
 #include <JavaScriptCore/WriteBarrier.h>
 #include <memory>
@@ -35,6 +36,7 @@ namespace AOT {
 
 class CacheRegistry;
 class CallSiteCache;
+class ChainReliance;
 class Image;
 class Modules;
 class PagesOfVM;
@@ -176,6 +178,13 @@ public:
     bool someTextKnowsPrivateNames { false };
     JSObject* classPrototypeBeingDefined { nullptr };
     JSObject* unobservedClassHolder { nullptr };
+
+    // Only with useJSThreads.
+    std::unique_ptr<ChainReliance> chainReliance;
+    std::atomic<bool> hasPostedChainChanges { false };
+    JS_EXPORT_PRIVATE bool tryTakePostedChainChanges();
+    SharedStateLock tablesLock;
+
     JSGlobalObject* realmWhoseDatesAreWrittenInPlace { nullptr };
     Modules* modulesWithEagerLoads { nullptr };
     uintptr_t structureIDBase { 0 };
@@ -233,6 +242,11 @@ public:
     PolledInstances polledInstances;
     uint32_t momentOfLoads { 0 };
     uint32_t momentOfTestFile { 0 };
+    struct SharedStep {
+        JSCell* collection { nullptr };
+        JSCell* table { nullptr };
+    };
+    SharedStep lastSharedStep;
 };
 
 static_assert(sizeof(UniqueArray<int>) == sizeof(void*));

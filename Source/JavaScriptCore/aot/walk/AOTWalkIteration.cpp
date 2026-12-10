@@ -26,6 +26,7 @@
 #include "AOTWalkListReadsInLoops.h"
 #include "AOTWalkNumberGuesses.h"
 #include "AOTWalkResultsInParts.h"
+#include "AOTWalkSharing.h"
 #include "AOTWalkStrings.h"
 #include "AOTWalkTextBuilders.h"
 #include <array>
@@ -2025,6 +2026,7 @@ public:
         next.setTableOperand(entered.table);
         next.setEntryOperand(entered.position);
         Reference found = build(WTF::move(next));
+        Reference tableOfStep = tableBehindSharedStep(entered.list);
         BlockID giving = addBlock();
         branch(resultAt(found, MapNextResult::HasEntry), giving, finished);
 
@@ -2047,7 +2049,7 @@ public:
             given = build(WTF::move(pair));
         }
         m_walker.indexedIteration(state).position = operatorOnNumbers(Opcode::Increment, resultAt(found, MapNextResult::Entry));
-        m_walker.indexedIteration(state).table = tableOf(entered.list);
+        m_walker.indexedIteration(state).table = tableOfStep ? tableOfStep : tableOf(entered.list);
         if (m_walker.isUnreachable())
             return true;
         m_walker.bind(resume.id(), resultsOf(boolean(false), given));
@@ -2795,6 +2797,12 @@ private:
 
     static bool stepsThroughTable(ContentsStepped contents) { return contents == ContentsStepped::Map || contents == ContentsStepped::Set; }
 
+    // The run time remembers the table that such a step ended in until the next collection.
+    Reference tableBehindSharedStep(Reference collection)
+    {
+        return m_walker.accessesSharedState() ? tableOf(collection) : Reference();
+    }
+
     Reference tableOf(Reference collection)
     {
         Draft table = draft(Opcode::CollectionTable);
@@ -2914,6 +2922,13 @@ private:
         if (!isEffectFree)
             m_walker.letLeave(list);
         TypeID before = m_walker.exchangeResultOfReadBeingTyped(provenByLink);
+        if (accessesSharedContentsOf(m_walker, list)) {
+            Draft read = readOfElementAt(list, position, isEffectFree, std::nullopt);
+            read.setAsksCellWhereNothingIsFound(restsOnLinksWord);
+            Reference element = m_walker.build(WTF::move(read));
+            m_walker.exchangeResultOfReadBeingTyped(before);
+            return element;
+        }
         Reference built;
         std::optional<HoistedArrayGuard> tested = findHoistedArrayGuard(m_walker, list);
         if (!tested && m_takesListApart && m_site)
@@ -3015,6 +3030,7 @@ private:
         next.setTableOperand(iteration.table);
         next.setEntryOperand(iteration.position);
         Reference found = build(WTF::move(next));
+        Reference tableOfStep = tableBehindSharedStep(collection);
         BlockID giving = addBlock();
         BlockID ending = addBlock();
         branch(resultAt(found, MapNextResult::HasEntry), giving, ending);
@@ -3037,7 +3053,7 @@ private:
         }
         Reference behind = operatorOnNumbers(Opcode::Increment, resultAt(found, MapNextResult::Entry));
         Reference goesOn = boolean(false);
-        endStepThroughTable(iteration, after, goesOn, given, behind, tableOf(collection), key, value);
+        endStepThroughTable(iteration, after, goesOn, given, behind, tableOfStep ? tableOfStep : tableOf(collection), key, value);
     }
 
     Reference codeUnitAt(Reference text, Reference position)
@@ -3550,7 +3566,7 @@ private:
                 read.setIsInBounds(*inside);
                 read.setIsPresent(*inside);
             }
-            return buildAsItIs(WTF::move(read));
+            return SharedAccesses::buildAccessToPrivateList(m_walker, WTF::move(read));
         }
         Draft load = draft(Opcode::GetHeapFrameWord);
         load.setFrameOperand(m_state);
@@ -3574,7 +3590,7 @@ private:
             if (std::optional<PassedTest> inside = findWhatHoldsWordInsideListOfState(word))
                 put.setIsInBounds(*inside);
             put.setStorageIsWritable(true);
-            buildAsItIs(WTF::move(put));
+            SharedAccesses::buildAccessToPrivateList(m_walker, WTF::move(put));
             return;
         }
         Draft store = draft(Opcode::PutHeapFrameWord);

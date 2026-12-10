@@ -23,6 +23,7 @@
 #include "AOTWalkListReadsInLoops.h"
 #include "AOTWalkLoopsOverGenerators.h"
 #include "AOTWalkNumberGuesses.h"
+#include "AOTWalkSharing.h"
 #include "AOTWalkStrings.h"
 #include "AOTWalkTextBuilders.h"
 #include <algorithm>
@@ -3875,7 +3876,7 @@ bool Walker::mayBuildLoopSeveralTimes(BlockID inputHead)
     const BodyIndex& index = *m_frames[frameIndex].index;
     if (!has(Mechanism::Guesses) || !m_opensGuesses || !index.isLoopHead(inputHead) || index.hasIrreducibleFlow() || index.isEnteredByHandlerEdge(inputHead))
         return false;
-    if (movesElementsBeforeLoop(*this, inputHead))
+    if (movesElementsBeforeLoop(*this, inputHead) || (hasThreads() && !SharedAccesses::mayBuildLoopSeveralTimes(*this, inputHead)))
         return false;
     if (isInCopyCallingParameters(inputHead) && !hasDirectElementStore(index, index.loopOf(inputHead))) {
         if (!isBinarySearch(*this, inputHead))

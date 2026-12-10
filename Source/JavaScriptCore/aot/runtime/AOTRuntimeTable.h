@@ -259,6 +259,7 @@ constexpr ArgumentBufferAccess argumentBufferAccessOf(Entry entry)
     v(PromiseOperations, RejectPromise) \
     v(PromiseOperations, ResolvePromise) \
     v(PromiseOperations, ResolvePromiseOrReturnResult) \
+    v(MapAndSetOperations, FindInSharedWeakCollection) \
     v(MapAndSetOperations, MapClear) \
     v(MapAndSetOperations, MapNext) \
     v(MapAndSetOperations, NewMap) \
@@ -273,6 +274,10 @@ constexpr ArgumentBufferAccess argumentBufferAccessOf(Entry entry)
     v(MapAndSetOperations, ReserveTableCapacity) \
     v(MapAndSetOperations, SetClear) \
     v(MapAndSetOperations, SetNext) \
+    v(MapAndSetOperations, SizeOfSharedCollection) \
+    v(MapAndSetOperations, StepSharedCollection) \
+    v(MapAndSetOperations, StepSharedIterator) \
+    v(MapAndSetOperations, TableOfSharedCollection) \
     v(MapAndSetOperations, TryNewMapFromEntries) \
     v(MapAndSetOperations, TryNewSetFromIterable) \
     v(ObjectCopyOperations, AssignToNewObject) \
