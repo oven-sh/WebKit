@@ -82,6 +82,8 @@ public:
     template<typename StorageType = JSCell>
     ALWAYS_INLINE JSValue nextWithAdvance(VM& vm)
     {
+        CellLocker threadLocker { this };
+        SharedCellLocker collectionLocker { iteratedObject() };
         JSCell* sentinel = vm.orderedHashTableSentinel();
         JSCell* storage = this->tryGetStorage();
         if (storage == sentinel)
@@ -156,6 +158,7 @@ public:
 
     void close(VM& vm)
     {
+        CellLocker threadLocker { this };
         markClosed(vm.orderedHashTableSentinel());
     }
 
