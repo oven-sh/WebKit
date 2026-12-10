@@ -733,6 +733,7 @@ static NEVER_INLINE size_t JIT_OPERATION_ATTRIBUTES hasExtraPropertyByLookup(Ins
 {
     constexpr Entry entry = Entry::operationAOTHasExtraProperty;
     AOT_OPERATION_BEGIN_WITHOUT_COLLECTION(instance, entry);
+    SharedCellLocker locker { cellToLock(cell) };
     auto* object = cellArgument<Object>(cell, entry);
     const Identifier& identifier = identifierAt(instance, key);
     const FieldData* field = object->fieldNamed(*instance->state, identifier);
@@ -754,7 +755,6 @@ static NEVER_INLINE size_t JIT_OPERATION_ATTRIBUTES hasExtraPropertyByLookup(Ins
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTHasExtraProperty, size_t, (Instance* instance, JSCell* cell, uint32_t key))
 {
-    SharedCellLocker locker { cellToLock(cell) };
     auto* object = cellArgument<Object>(cell, Entry::operationAOTHasExtraProperty);
     uint32_t orderWord = object->orderWord();
     if (!(orderWord & orderWordHasFieldOutsideSlot) && !object->bearsMark()) [[likely]] {

@@ -732,10 +732,10 @@ static uint32_t appendObjectLayoutRecord(TableEncoder& encoder, LayoutID id, con
     record.marksFrozenObjects = encoder.plan.layout(id).marksFrozenObjects;
     record.marksOtherPrototypes = encoder.plan.layout(id).marksOtherPrototypes;
     record.isSaidNeverToReachUnseenCode = AOT::hasFlag(encoder.build.options().testing, Wire::TestingSwitch::CheckProofsAtRunTime) && !encoder.facts.linked().layout(id).reachesUnseenCode;
-    record.mayBeShared = encoder.facts.sharing().ofLayout(id) != Sharing::Confined;
+    record.mayBeShared = encoder.facts.sharing().ofLayout(id) != Typed::Sharing::Confined;
     for (FieldIndex field = 0; record.mayBeShared && field < encoder.program.at(id).fields.size(); ++field) {
         const auto& known = encoder.facts.linked().field({ id, field });
-        record.hasSharedStoresInCode |= known.isStoredInto && known.isWrittenAfterConstruction && encoder.facts.sharing().ofField({ id, field }) == Sharing::Shared;
+        record.hasSharedStoresInCode |= known.isStoredInto && known.isWrittenAfterConstruction && encoder.facts.sharing().ofField({ id, field }) == Typed::Sharing::Shared;
     }
     record.shape = shapeNumber;
     record.numberOfOrders = parts.numberOfKeyOrders;
