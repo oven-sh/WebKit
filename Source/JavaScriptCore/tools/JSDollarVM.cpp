@@ -4646,6 +4646,7 @@ JSC_DEFINE_HOST_FUNCTION(functionCreateCustomTestGetterSetterWithSharedStructure
 // state while it transitions sibling, which shares proto's Structure, to fire the watchpoint.
 JSC_DEFINE_HOST_FUNCTION(functionInstallPropertyInlineCacheClearingWatchpointWithDeadOwner, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
+    EngineLocker watchpointsLocker { EngineLock::Watchpoints };
 #if ENABLE(JIT)
     DollarVMAssertScope assertScope;
     VM& vm = globalObject->vm();

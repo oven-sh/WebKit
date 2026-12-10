@@ -42,11 +42,15 @@ inline Structure* JSPropertyNameEnumerator::createStructure(VM& vm, JSGlobalObje
     return Structure::create(vm, globalObject, prototype, TypeInfo(CellType, StructureFlags), info());
 }
 
+// Null if the names of the base or of one of its prototypes can change while its structure stays the same.
+JS_EXPORT_PRIVATE StructureChain* prototypeChainThatDeterminesPropertyNames(VM&, JSGlobalObject*, JSObject* base);
+
 inline JSPropertyNameEnumerator* propertyNameEnumerator(JSGlobalObject* globalObject, JSObject* base)
 {
     VM& vm = getVM(globalObject);
     auto scope = DECLARE_THROW_SCOPE(vm);
 
+    SharedCellLocker threadLocker { base };
     uint32_t indexedLength = base->getEnumerableLength();
 
     Structure* structure = base->structure();
@@ -55,9 +59,14 @@ inline JSPropertyNameEnumerator* propertyNameEnumerator(JSGlobalObject* globalOb
         if (enumeratorAndFlag) {
             if (!(enumeratorAndFlag & StructureRareData::cachedPropertyNameEnumeratorIsValidatedViaTraversingFlag))
                 return std::bit_cast<JSPropertyNameEnumerator*>(enumeratorAndFlag);
-            structure->prototypeChain(vm, globalObject, base); // Refresh cached structure chain.
-            if (auto* enumerator = structure->cachedPropertyNameEnumerator())
-                return enumerator;
+            StructureChain* chain = structure->prototypeChain(vm, globalObject, base); // Refresh cached structure chain.
+            subscriptionFence();
+            if (auto* enumerator = structure->cachedPropertyNameEnumerator()) {
+                // Another thread may have replaced both in between.
+                subscriptionFence();
+                if (!threadsEnabled() || structure->prototypeChain(vm, globalObject, base) == chain)
+                    return enumerator;
+            }
         }
     }
 
@@ -65,6 +74,11 @@ inline JSPropertyNameEnumerator* propertyNameEnumerator(JSGlobalObject* globalOb
     if (AOT::Object* compiledObject = AOT::compiledObjectOrNull(base))
         RELEASE_AND_RETURN(scope, compiledObject->propertyNameEnumerator(globalObject));
 #endif
+
+    // Only the base is locked. Names are cached if its prototypes have the same structures before and after they are listed.
+    StructureChain* chainBeforeGettingPropertyNames = nullptr;
+    if (threadsEnabled()) [[unlikely]]
+        chainBeforeGettingPropertyNames = prototypeChainThatDeterminesPropertyNames(vm, globalObject, base);
 
     uint32_t numberStructureProperties = 0;
     uint32_t numberOwnProperties = 0;
@@ -95,7 +109,13 @@ inline JSPropertyNameEnumerator* propertyNameEnumerator(JSGlobalObject* globalOb
         }
     }
     if (!indexedLength && successfullyNormalizedChain && structureAfterGettingPropertyNames == structure) {
+        if (threadsEnabled() && !chainBeforeGettingPropertyNames) [[unlikely]]
+            return enumerator;
+        EngineLocker watchpointsLocker { EngineLock::Watchpoints };
         StructureChain* chain = structure->prototypeChain(vm, globalObject, base);
+        if (threadsEnabled() && chain != chainBeforeGettingPropertyNames) [[unlikely]]
+            return enumerator;
+        publicationFence();
         if (structure->canCachePropertyNameEnumerator(vm))
             structure->setCachedPropertyNameEnumerator(vm, enumerator, chain);
     }

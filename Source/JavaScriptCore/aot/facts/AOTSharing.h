@@ -35,6 +35,7 @@ enum class Sharing : uint8_t {
 enum class SharedKind : uint8_t {
     Promise, // Also a resolving function or an async generator.
     Generator,
+    AsyncGenerator,
     Array,
     Collection,
 };
@@ -59,6 +60,12 @@ public:
     // The most that ofOperation() says of any operation of the function.
     Sharing ofFunction(FunctionID function) const { return m_tables ? lookUpFunction(function) : Sharing::Confined; }
 
+    // The same, with everything that the function can call.
+    Sharing ofCall(FunctionID function) const { return m_tables ? lookUpCall(function) : Sharing::Confined; }
+    // A function of the library that is the code of a built-in, or a part of it. What is said of its operations holds for all of
+    // its callers together. Where it is inlined, what is said of the operation that it is inlined for holds too.
+    bool standsForBuiltin(FunctionID function) const { return m_tables && lookUpStandsForBuiltin(function); }
+
     Sharing ofVariable(VariableID variable) const { return m_tables ? lookUpVariable(variable) : Sharing::Confined; }
     // In every object or environment of the layout, and of the layouts that extend it.
     Sharing ofField(FieldReference field) const { return m_tables ? lookUpField(field) : Sharing::Confined; }
@@ -66,6 +73,9 @@ public:
 
     // The most that holds for any object of the kind, for what an image has one of.
     Sharing ofKind(SharedKind kind) const { return m_tables ? lookUpKind(kind) : Sharing::Confined; }
+
+    // Whether a buffer can be detached or resized while another thread uses it.
+    bool mayChangeStorageOfSharedViews() const { return m_tables && lookUpMayChangeStorageOfSharedViews(); }
 
     // Also if only the part behind an await or a yield may.
     bool mayRunOffMainThread(FunctionID function) const { return m_tables && lookUpMayRunOffMainThread(function); }
@@ -76,6 +86,9 @@ private:
     Sharing lookUpValue(FunctionID, const BodyIndex&, ValueID) const;
     Sharing lookUpOperation(FunctionID, const BodyIndex&, ValueID) const;
     Sharing lookUpFunction(FunctionID) const;
+    Sharing lookUpCall(FunctionID) const;
+    bool lookUpStandsForBuiltin(FunctionID) const;
+    bool lookUpMayChangeStorageOfSharedViews() const;
     Sharing lookUpVariable(VariableID) const;
     Sharing lookUpField(FieldReference) const;
     Sharing lookUpLayout(LayoutID) const;
