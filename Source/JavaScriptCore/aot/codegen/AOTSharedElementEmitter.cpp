@@ -135,6 +135,8 @@ void SharedElementEmitter::generate(const ValueContext& value)
         generateRead(value);
     else if (opcode == Opcode::PutArrayElement)
         callStub(value, putSharedElement(value->mode() != ECMAMode::Sloppy, sharedBaseOf(value)), { boxedOperand(value, value->arrayOperand()).value(), positionOf(value).value(), storedValue(value, value->valueOperand()).value() });
+    else if (opcode == Opcode::TryPutByValDirect || opcode == Opcode::TryPutIndex)
+        defineAnswer(value, Condition(m_out.notZero64(callStub(value, tryPutSharedElement(), { array().value(), positionOf(value).value(), storedValue(value, value->valueOperand()).value() }).first)));
     else if (opcode == Opcode::HasArrayElement) {
         defineAnswer(value, either<Condition>(isNotEmpty(findElement(value, value->arrayOperand())), [&] { return boolean(true); }, [&] {
             return callOperation<Condition>(value, RuntimeOperation::InByValAndCache, { boxedOperand(value, value->arrayOperand()), positionOf(value) }, { .isOnRarePath = true });
@@ -201,7 +203,11 @@ bool SharedElementEmitter::tryGenerate(const InlineCall& call)
     auto callWithKey = [&](TableMethod method) { return Boxed(callStub(context, methodOfSharedTable(method), { receiver().value(), argument(0).value() }).first); };
     auto findWeakly = [&] { return callOperation<Boxed>(context, RuntimeOperation::FindInSharedWeakCollection, { receiver(), argument(0) }); };
 
-    if (isOneOf(ArrayAt, ArrayIndexOf, ArrayIncludes, ArrayConcat, ArrayShift, ArrayPop, ArraySlice, ArraySplice, ArrayUnshift, ArrayWith, ArrayToReversed, ArrayToSpliced))
+    if (builtin == ArrayPop && call.canMiss()) {
+        Boxed popped(callStub(context, popFromSharedArray(), { receiver().value() }).first);
+        missUnless(call, isNotEmpty(popped));
+        finish(call, popped);
+    } else if (isOneOf(ArrayAt, ArrayIndexOf, ArrayIncludes, ArrayConcat, ArrayShift, ArrayPop, ArraySlice, ArraySplice, ArrayUnshift, ArrayWith, ArrayToReversed, ArrayToSpliced))
         leaveToFunction(call);
     else if (builtin == ArrayPush)
         generatePush(call);
