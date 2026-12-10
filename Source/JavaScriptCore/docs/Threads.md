@@ -7,6 +7,24 @@ JavaScript JIT tiers off.
 The engine is large and was written for one thread. The design is chosen so that code which knows nothing about threads is
 right by default, and so that the places which do have to know can be found by assertions, without a race having to happen.
 
+## The API
+
+`JSTests/threads/api-*.js` test it. To run all of that directory: `run-jsc-stress-tests --jsc <jsc> JSTests/threads.yaml`.
+
+- **`Thread`.** It ends when its function has returned and its event loop has nothing left. `ThreadScheduler::Client` is how an
+  embedder supplies that loop. What the function throws, or rejects with, is for whoever joins, and is not reported if nobody does.
+- **Waiting.** Every wait is a `ThreadWaiter`. A blocking one sleeps as stopped, and a termination interrupts it. An asynchronous
+  one is a `DeferredWorkTimer` ticket of the thread that asked, so it keeps that thread alive and settles there.
+- **`Lock`.** `asyncHold()` takes the lock in a task of its own thread, never on behalf of a thread that is busy or blocked.
+  `asyncHold(fn)` keeps it until what `fn` returns has settled. A waiter that has been losing for a millisecond gets the next turn.
+- **`Atomics` on a property** load and store under the object's lock. Where plain stores do not take that lock (global variables,
+  the slots of compiled objects), the store is a compare-and-swap.
+- **`Thread.restrict`** makes the object exotic, with a method table that checks the thread. So it covers what a `Proxy` would
+  see, and not private fields or internal slots. It refuses objects that are used without their method table, such as functions,
+  typed arrays and promises.
+- **Termination.** An embedder that stops the root VM calls `ThreadScheduler::terminateThreads()`. The watchdog and the VM's
+  destructor do. A time limit (`VM::cancelTermination()`) concerns one thread, and cannot withdraw it.
+
 ## A thread is a VM
 
 Every thread has a `VM` of its own. The VMs that share objects are a `VMGroup`. `JSGlobalObject::vm()` and `HeapCell::vm()`
@@ -212,6 +230,23 @@ structures takes no lock either.
 For each pause of a collection, the collector thread stops every thread at its next poll or allocation. A thread that is blocked counts as stopped. The few changes
 that cannot be made under one cell's lock (detaching an `ArrayBuffer`, `haveABadTime()`) stop the other threads at polls only,
 where none of them is in the middle of an operation.
+
+## The instance of compiled code
+
+Compiled code addresses everything relative to an `AOT::Instance`. Each thread has its own, a *view* of the realm's *home*
+(`AOTInstanceViews.h`), so the instructions that allocate, poll, or read a variable or a cache are the same as without threads.
+
+| Part | With threads |
+| --- | --- |
+| Module variables and their cards, class guards, the cells of constants and built-ins, global bindings, the method table | The same pages, mapped into every view. Only the home visits them |
+| `struct Instance`, allocation sites, array profiles, property caches, the poll page, `VMState` | One for each thread, empty at first |
+| The parts of `State` that make strings, structures, classes, closures and modules | The home's, under a lock. Their `m_state` is the home's too, so they reach the VM and the caches through `ofCurrentThread()` |
+
+`JSGlobalObject::aotInstance()` is the calling thread's. A cell only leads to the VM that allocated it, so the stubs that enter
+compiled code or catch an exception call C++ to find the thread's.
+
+In a program that uses threads, compiled code does not start modules by itself. `AOT::Modules` does, under `ModuleLocker` and with a
+`ModuleClaim` for each module. A member of it that describes a call on the stack belongs in `Modules::OfThread`.
 
 ## Without threads
 

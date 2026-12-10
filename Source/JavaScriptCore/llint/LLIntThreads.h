@@ -40,6 +40,10 @@ public:
     JSValue get(JSGlobalObject*, JSValue base, JSValue receiver, PropertyName, GetByIdModeMetadata* site = nullptr);
     bool has(JSGlobalObject*, JSObject*, PropertyName);
 
+    // What a store to the property calls. Null if the cache does not know.
+    JSObject* tryGetSetter(JSCell* object, UniquedStringImpl*);
+    void didCallSetter(JSGlobalObject*, JSObject*, PropertyName);
+
     // A copy of the metadata of a put_by_id site.
     struct PutEntry {
         const void* key { nullptr };
@@ -64,6 +68,7 @@ private:
         PropertyOffset offset { 0 };
         uint8_t depth { 0 };
         bool fitsAtSite { false };
+        bool storeCallsSetter { false };
         std::array<StructureID, maxDepth> prototypes;
     };
 

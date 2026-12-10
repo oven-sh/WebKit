@@ -1061,8 +1061,8 @@ public:
 
     std::span<const BuiltinID> lockedObjects() const { return m_data.runtime.lockedObjects; }
     std::span<const BuiltinMarkedEntry> marked(BuiltinMark) const;
-    // With threads, the host locks such a receiver or throws if it is another thread's, whatever the row says.
-    bool hostGuardsReceiverOf(const BuiltinOverload& row) const { return row.receiver && at(row.builtin).origin == BuiltinOrigin::Host; }
+    // With threads, the host may lock an operand, or throw if it is another thread's, whatever the row says.
+    bool hostGuardsOperandsOf(const BuiltinOverload& row) const { return (row.receiver || !row.parameters.empty()) && at(row.builtin).origin == BuiltinOrigin::Host; }
     bool has(BuiltinMark mark, BuiltinID id) const { return contains(id) && m_data.builtins[id.index()].marks & bitOfMark(mark); }
     std::span<const BuiltinLoaderOfMachineCode> loadersOfMachineCode() const { return m_data.runtime.loadersOfMachineCode; }
     std::span<const BuiltinID> lockedMembers() const { return m_data.runtime.lockedMembers; }
