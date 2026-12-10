@@ -19,6 +19,7 @@
 #include "AOTStubsAllocation.h"
 #include "AOTStubsBarriers.h"
 #include "AOTStubsPropertyExtraProperties.h"
+#include "CellLockAssembler.h"
 
 namespace JSC { namespace AOT {
 
@@ -711,6 +712,73 @@ void generatePutSlotOrAdd(StubAssembler& jit)
 
     hasNoStorage.link(&jit);
     createGranuleOfField(jit, registers, ways, FirstExtension::IsAllocatedInLine);
+}
+
+StubSignature signatureOfTryPutSharedSlotOrAdd(StubKey key)
+{
+    StubSignature signature = signatureOfPutSlotOrAddAtKeyInRegister(putSlotOrAddAtKeyInRegister(representationStoredBy(key)));
+    signature.result = StubResult::GPR;
+    signature.firstResult = GPRInfo::returnValueGPR;
+    return signature;
+}
+
+void generateTryPutSharedSlotOrAdd(StubAssembler& jit)
+{
+    constexpr GPRReg stackPointer = CCallHelpers::stackPointerRegister;
+    const SlotRepresentation representation = representationStoredBy(jit.key());
+    const unsigned width = widthOf(representation);
+    const GPRReg object = jit.operand(0);
+    const GPRReg slotKey = jit.clobberOperand(2);
+    const GPRReg words = jit.allocateScratch(StubRegister::T9);
+    const GPRReg address = jit.allocateScratch(StubRegister::T10);
+    const GPRReg entry = jit.allocateScratch(StubRegister::T11);
+    const GPRReg scratch = jit.allocateScratch(StubRegister::T12);
+    const GPRReg bits = jit.allocateScratch(StubRegister::T13);
+    const GPRReg copy = jit.allocateScratch(StubRegister::T14);
+    const Address orderWord(object, offsetOfOrderWord);
+
+    JumpList failed = CellLockAssembler::tryLock(jit, object, bits, scratch);
+    JumpList failedWithLock;
+    if (placeOfSlotCreatedBy(jit.key()) == PlaceOfCreatedSlot::InCell)
+        jit.addPtr(object, slotKey, address);
+    else {
+        loadExtensionWordOffset(jit, object, address);
+        computeFieldAddress(jit, { .object = object, .slotData = slotKey, .extensionWordOffset = address, .address = address, .representation = words }, true, failedWithLock, nullptr, representation);
+    }
+    loadSlotBits(jit, width, Address(address), words);
+    Jump isAbsent = branchIfBitsEqual(jit, width, words, bitsBeforeCreation(representation));
+    storeInSlotOfCreatedField(jit, representation, Address(address), entry);
+    Label isStored = jit.label();
+    CellLockAssembler::unlock(jit, object, bits, scratch);
+    jit.move(TrustedImm32(1), jit.result());
+    jit.returnToCaller();
+
+    // The value has to be there before the order word lists it, and cannot be taken back. So the step is made on a copy of the object's first words.
+    isAbsent.link(&jit);
+    failedWithLock.append(jit.branchTest32(CCallHelpers::NonZero, orderWord, TrustedImm32(orderWordIntegrityBits | orderWordHasFieldOutsideSlot)));
+    static_assert(!(offsetOfFirstField % stackAlignmentBytes()));
+    jit.subPtr(TrustedImm32(offsetOfFirstField), stackPointer);
+    jit.move(stackPointer, copy);
+    for (uint32_t offset : { 0u, offsetOfOrderWord }) {
+        jit.load64(Address(object, offset), words);
+        jit.store64(words, Address(copy, offset));
+    }
+    JumpList hasNoTransition;
+    appendFieldToKeyOrder(jit, { copy, slotKey, entry, words, scratch }, hasNoTransition);
+    jit.load32(Address(copy, offsetOfOrderWord), words);
+    jit.addPtr(TrustedImm32(offsetOfFirstField), stackPointer);
+    storeInSlotOfCreatedField(jit, representation, Address(address), entry);
+    jit.storeFence();
+    jit.store32(words, orderWord);
+    jit.jump().linkTo(isStored, &jit);
+
+    hasNoTransition.link(&jit);
+    jit.addPtr(TrustedImm32(offsetOfFirstField), stackPointer);
+    failedWithLock.link(&jit);
+    CellLockAssembler::unlock(jit, object, bits, scratch);
+    failed.link(&jit);
+    jit.move(TrustedImm32(0), jit.result());
+    jit.returnToCaller();
 }
 
 } } // namespace JSC::AOT
