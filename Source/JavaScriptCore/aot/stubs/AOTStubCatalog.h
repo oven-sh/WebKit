@@ -44,6 +44,7 @@ struct StubOptions {
     bool checksProofs { false };
     bool checksWalk { false };
     bool methodsOfBuiltinsMayBeReplaced { false };
+    bool usesThreads { false };
     bool callsNumberOrStringByValue { true };
     bool callsArrayByValue { true };
     WTF::BitSet<numberOfBuiltinBoxedStubs> boxedCallsOutOfReach { };
