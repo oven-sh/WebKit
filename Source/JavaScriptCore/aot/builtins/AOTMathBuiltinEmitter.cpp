@@ -184,9 +184,10 @@ void MathBuiltinEmitter::generateMathHypot(const InlineCall& call)
 void MathBuiltinEmitter::generateMathRandom(const InlineCall& call)
 {
     const Machine::AbstractHeap& runtimeState = m_heaps.entire(AbstractHeap::RuntimeState);
-    LValue globalObject = loadImmutablePointer(AOT_INSTANCE_OFFSET(globalObject)).value();
-    TypedPointer lowAddress = m_out.address(runtimeState, globalObject, JSGlobalObject::weakRandomOffset() + WeakRandom::lowOffset());
-    TypedPointer highAddress = m_out.address(runtimeState, globalObject, JSGlobalObject::weakRandomOffset() + WeakRandom::highOffset());
+    LValue holder = loadImmutablePointer(m_program.usesThreads ? AOT_INSTANCE_OFFSET(thread.weakRandom) : AOT_INSTANCE_OFFSET(globalObject)).value();
+    ptrdiff_t offset = m_program.usesThreads ? 0 : JSGlobalObject::weakRandomOffset();
+    TypedPointer lowAddress = m_out.address(runtimeState, holder, offset + WeakRandom::lowOffset());
+    TypedPointer highAddress = m_out.address(runtimeState, holder, offset + WeakRandom::highOffset());
     LValue x = m_out.load64(lowAddress);
     LValue y = m_out.load64(highAddress);
     m_out.store64(y, lowAddress);
