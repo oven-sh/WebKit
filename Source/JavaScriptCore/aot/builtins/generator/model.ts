@@ -681,6 +681,7 @@ export type ModelIntrinsicMeaning =
         | "Argument"
         | "PrivateGlobal"
         | "ReplaceablePrivateGlobal"
+        | "UsesThreads"
         | "PrivateName"
         | "ModulePrivateName"
         | "Erased"
