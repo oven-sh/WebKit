@@ -780,7 +780,7 @@ private:
     {
         if (opcode() != Opcode::CallBuiltin || m_subject.builtinCallForm() != BuiltinCallForm::Whole)
             return false;
-        std::optional<uint32_t> number = BuiltinBindings::directFunctionNumberOf(m_subject.overload(), m_subject.numberOfVariadicOperands());
+        std::optional<uint32_t> number = BuiltinBindings::directFunctionNumberOf(m_subject.overload(), m_subject.numberOfVariadicOperands(), m_context.program.usesThreads);
         return number && BuiltinBindings::directFunctionAt(*number).returnsNumber;
     }
 

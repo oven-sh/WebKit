@@ -151,7 +151,7 @@ public:
     static std::optional<uint32_t> cachedValueOffsetOf(const ClassInfo*, WTF::UniquedStringImpl* getterName);
     JS_EXPORT_PRIVATE static std::optional<uint16_t> hostNumberOf(BuiltinID);
     static std::optional<uint32_t> directFunctionNumberOf(BuiltinOverloadID);
-    static std::optional<uint32_t> directFunctionNumberOf(BuiltinOverloadID, size_t argumentCount);
+    static std::optional<uint32_t> directFunctionNumberOf(BuiltinOverloadID, size_t argumentCount, bool usesThreads);
     static const BuiltinDirectFunctionBinding& directFunctionAt(uint32_t number);
     static std::span<const BuiltinDirectFunctionBinding> directFunctions();
     static std::optional<BuiltinNativeFunction> nativeFunctionOf(BuiltinID);
