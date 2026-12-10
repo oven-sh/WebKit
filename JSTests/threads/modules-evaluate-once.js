@@ -19,6 +19,7 @@ asyncTest(async () => {
     shouldBe(Object.values(runs).join(), "1,1,1,0");
 
     for (let round = 0; round < 40; ++round) {
+        const loader = $vm.createModuleLoader();
         const outcome = { };
         globalThis.body = globalThis.asyncBody = () => {
             didRun("body");
@@ -28,7 +29,7 @@ asyncTest(async () => {
         };
         const load = async () => {
             const thread = Thread.current;
-            const value = await import(`./resources/modules/${round & 2 ? "async-" : ""}body.js#${round}`).then(namespace => namespace.value, error => error);
+            const value = await $vm.moduleLoaderImport(loader, `./resources/modules/${round & 2 ? "async-" : ""}body.js`).then(namespace => namespace.value, error => error);
             shouldBe(Thread.current, thread);
             shouldBe(value, outcome);
         };
@@ -38,7 +39,7 @@ asyncTest(async () => {
         shouldBe(runs.body, round + 1);
 
         // The first read of a function declaration makes the function.
-        const leaf = await import(`./resources/modules/leaf.js#${round}`);
+        const leaf = await $vm.moduleLoaderImport(loader, "./resources/modules/leaf.js");
         const { reassign } = leaf;
         inParallel(2, index => index ? reassign(outcome) : leaf.reassigned);
         shouldBe(leaf.reassigned, outcome);

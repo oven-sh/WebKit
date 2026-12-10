@@ -1,8 +1,10 @@
 //@ requireOptions("--useJSThreads=1")
 load("./resources/harness.js", "caller relative");
 
-const importBody = name => import(`./resources/modules/body.js#${name}`);
-const importAsyncBody = name => import(`./resources/modules/async-body.js#${name}`);
+// Each name has its own instances of the modules.
+const loaders = Object.fromEntries(["started", "started-later", "older", "terminated"].map(name => [name, $vm.createModuleLoader()]));
+const importBody = name => $vm.moduleLoaderImport(loaders[name], "./resources/modules/body.js");
+const importAsyncBody = name => $vm.moduleLoaderImport(loaders[name], "./resources/modules/async-body.js");
 
 async function importUnfinished(load, name) {
     const namespace = await load(name);
