@@ -8,6 +8,7 @@
 #if ENABLE(AOT)
 
 #include "AOTStubsArrays.h"
+#include "AOTStubsBoxedCalls.h"
 
 namespace JSC { namespace AOT {
 
@@ -32,6 +33,7 @@ constexpr StubKey methodOfSharedTable(TableMethod method) { return StubKey(StubF
 // Whether its own code counts on no other thread changing one of its operands.
 bool needsUnsharedOperand(StubKey, const StubOptions&);
 bool needsUnsharedOperand(Entry, const StubOptions&);
+bool receiverMayBeShared(BoxedCallForm, const StubOptions&);
 
 // The first operand is a cell and the second an int32. They are as they were where these give up. fpRegT0, and for a read fpRegT1, are the caller's to allocate.
 void emitReturnElementOfViewOrString(StubAssembler&, CCallHelpers::JumpList& slowPath);

@@ -92,6 +92,25 @@ for (const [key, body] of reads) {
 }
 
 {
+    const holder = { set key(value) { this.seen = value; } };
+    const object = { __proto__: Object.create(holder), seen: 0 };
+    const store = () => {
+        "use strict";
+        object.seen = 0;
+        object.key = 1;
+        return object.seen;
+    };
+    shouldKeepGiving(store, 1);
+    shouldKeepGiving(() => ({ __proto__: object.__proto__, seen: 0, key: 1 }).seen, 0);
+    elsewhere(() => Object.defineProperty(holder, "key", { set(value) { this.seen = -value; } }));
+    shouldKeepGiving(store, -1);
+    elsewhere(() => Object.defineProperty(holder, "key", { set: undefined }));
+    shouldKeepGiving(() => shouldThrow(store, TypeError).name, "TypeError");
+    elsewhere(() => define(object.__proto__, "key", 0));
+    shouldKeepGiving(store, 0);
+}
+
+{
     function Constructor() { }
     const read = () => new Constructor().key;
     shouldKeepGiving(read, undefined);

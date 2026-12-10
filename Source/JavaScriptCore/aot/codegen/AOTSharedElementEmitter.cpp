@@ -14,6 +14,8 @@
 #include "AOTElementAccessEmitter.h"
 #include "AOTInlineCall.h"
 #include "AOTRuntimeCallEmitter.h"
+#include "AOTStubCatalog.h"
+#include "AOTStubDescriptor.h"
 #include "AOTStubsCollections.h"
 #include "AOTStubsSharedArrays.h"
 
@@ -27,9 +29,9 @@ static SharedBase sharedBaseOf(const ValueContext& access)
 Boxed SharedElementEmitter::positionOf(const ValueContext& value)
 {
     ValueID position = value->positionOperand();
-    if (representationOf(position) == Representation::JSValue)
-        return in<Boxed>(position);
-    return emitter<ElementAccessEmitter>().boxedPosition(position);
+    if (representationOf(position) == Representation::Double)
+        return emitter<ElementAccessEmitter>().boxedPosition(position);
+    return boxedOperand(value, position);
 }
 
 Boxed SharedElementEmitter::storedValue(const OperationContext& context, ValueID stored)
@@ -232,6 +234,37 @@ bool SharedElementEmitter::tryGenerate(const InlineCall& call)
     else
         return false;
     return true;
+}
+
+static void reportUnsafeSharedAccess([[maybe_unused]] CodeGenerator& generator, [[maybe_unused]] const OperationContext& context, [[maybe_unused]] ASCIILiteral what)
+{
+}
+
+void SharedElementEmitter::checkLoads(const OperationContext& context, unsigned firstMachineOperation)
+{
+    // The library has these for lists of its own, and behind tests that fail for a shared list.
+    static constexpr OpcodeSet accessesToOwnLists {
+        Opcode::GetOwnContiguousIndex, Opcode::GetOwnDoubleIndex, Opcode::GetOwnInt32Index, Opcode::PutOwnContiguousIndex, Opcode::PutOwnDoubleIndex, Opcode::PutOwnInt32Index,
+        Opcode::PutContiguousIndex, Opcode::PutDoubleIndex, Opcode::TryFillNewArray, Opcode::TruncateNewArray,
+    };
+    if (context.valueID() && accessesToOwnLists.contains(operationAt(context.valueID()).opcode))
+        return;
+    const Machine::Procedure& proc = generator().procedure();
+    const std::array storage { m_heaps.Butterfly_publicLength.index(), m_heaps.Butterfly_vectorLength.index(), m_heaps.elementsOfArrays.index(), m_heaps.entire(AbstractHeap::CollectionStorage).index() };
+    for (unsigned index = firstMachineOperation; index < proc.numberOfOperations(); ++index) {
+        const Machine::Operation* load = proc.operationAt(index);
+        if (!load || !Machine::isLoad(load->opcode()) || load->origin() != m_out.origin())
+            continue;
+        if (std::ranges::any_of(storage, [&](Machine::HeapIndex heap) { return proc.heapTree().isSameOrAbove(heap, load->heap()); }))
+            return reportUnsafeSharedAccess(generator(), context, proc.heapTree().nameOf(load->heap()));
+    }
+}
+
+void SharedElementEmitter::checkCall(const OperationContext& context, StubKey key, std::optional<AOT::Entry> operation)
+{
+    const StubCatalog& catalog = inputs().stubCatalog;
+    if (operation ? needsUnsharedOperand(*operation, catalog.options()) : catalog.summaryOf(key).needsUnsharedOperand)
+        reportUnsafeSharedAccess(generator(), context, operation ? nameOf(*operation) : descriptorOf(key.family()).name);
 }
 
 } } } // namespace JSC::AOT::Typed

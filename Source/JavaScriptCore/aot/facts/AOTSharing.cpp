@@ -32,6 +32,7 @@ Sharing SharingFacts::lookUpField(FieldReference) const { return Sharing::Shared
 Sharing SharingFacts::lookUpLayout(LayoutID) const { return Sharing::Shared; }
 Sharing SharingFacts::lookUpKind(SharedKind) const { return Sharing::Shared; }
 Sharing SharingFacts::lookUpCall(FunctionID) const { return Sharing::Shared; }
+Sharing SharingFacts::lookUpClosures(FunctionID) const { return Sharing::Shared; }
 bool SharingFacts::lookUpStandsForBuiltin(FunctionID) const { return false; }
 bool SharingFacts::lookUpMayChangeStorageOfSharedViews() const { return true; }
 bool SharingFacts::lookUpMayRunOffMainThread(FunctionID) const { return true; }

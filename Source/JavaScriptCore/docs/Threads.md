@@ -7,6 +7,24 @@ JavaScript JIT tiers off.
 The engine is large and was written for one thread. The design is chosen so that code which knows nothing about threads is
 right by default, and so that the places which do have to know can be found by assertions, without a race having to happen.
 
+## The API
+
+`JSTests/threads/api-*.js` test it. To run all of that directory: `run-jsc-stress-tests --jsc <jsc> JSTests/threads.yaml`.
+
+- **`Thread`.** It ends when its function has returned and its event loop has nothing left. `ThreadScheduler::Client` is how an
+  embedder supplies that loop. What the function throws, or rejects with, is for whoever joins, and is not reported if nobody does.
+- **Waiting.** Every wait is a `ThreadWaiter`. A blocking one sleeps as stopped, and a termination interrupts it. An asynchronous
+  one is a `DeferredWorkTimer` ticket of the thread that asked, so it keeps that thread alive and settles there.
+- **`Lock`.** `asyncHold()` takes the lock in a task of its own thread, never on behalf of a thread that is busy or blocked.
+  `asyncHold(fn)` keeps it until what `fn` returns has settled. A waiter that has been losing for a millisecond gets the next turn.
+- **`Atomics` on a property** load and store under the object's lock. Where plain stores do not take that lock (global variables,
+  the slots of compiled objects), the store is a compare-and-swap.
+- **`Thread.restrict`** makes the object exotic, with a method table that checks the thread. So it covers what a `Proxy` would
+  see, and not private fields or internal slots. It refuses objects that are used without their method table, such as functions,
+  typed arrays and promises.
+- **Termination.** An embedder that stops the root VM calls `ThreadScheduler::terminateThreads()`. The watchdog and the VM's
+  destructor do. A time limit (`VM::cancelTermination()`) concerns one thread, and cannot withdraw it.
+
 ## A thread is a VM
 
 Every thread has a `VM` of its own. The VMs that share objects are a `VMGroup`. `JSGlobalObject::vm()` and `HeapCell::vm()`
@@ -27,13 +45,39 @@ Every cell has a lock in its header, taken with `CellLocker`.
 - It is let go while its holder runs JavaScript, and taken again afterwards. Code already has to assume that a call to
   JavaScript changes anything, so a whole built-in function can be put under one locker.
 - Its holder does not stop for a collection, so waiting for it is not a point at which one can happen.
-- Readers that contend stop writing to the header. They announce themselves in their own VM, and a writer waits for them.
+- Readers that contend stop writing to the header. They announce themselves in a slot of their own, and a writer waits for them.
 
 Reads of named properties and of elements take no lock. They load the value and then check that the header has not changed and
 is not locked. Replaced storage stays valid until the next collection, which cannot happen in between.
 
 Things that are done once (installing a function's code, initializing a lazy property, firing a watchpoint) are done under the group's
 `EngineLocker`, which follows the same rules. It is never held while JavaScript runs.
+
+## Locks
+
+A lock is two bits of a byte: in a cell, the indexing byte. The *held* bit is set by a compare-and-swap. The *shared* bit says
+that readers may be using their slots, and stays set while the cell is unlocked, so a comparison of headers has to mask it.
+`cellLock()`, `ConcurrentJSLock`, `SharedStateLock` and the `EngineLock`s are the same mechanism. A waiter spins, then sleeps in
+a queue, and is handed the lock if it has been first for a few milliseconds.
+
+The program decides which objects are locked together, so there can be no order of locks. Instead the waiters look for a cycle
+and break it. One that wants to read a cell, or wants a lock of the engine, *borrows*: it goes ahead, and the holder stays where
+it is until that is over. One that wants to change a cell *backs off*: it lets go of all its locks and takes them again. For code
+that holds the lock of a cell X this means:
+
+1. While it takes a shared lock, a lock of the engine, or the lock of a cell that can be reached only by this thread or only
+   through X, nobody changes X. Others may read X, so it has to be readable then.
+2. While it takes `CellLocker` on any other cell, X may change. So lock the target before the sources, or lock both before reading
+   either.
+3. The same goes for a `CellLocker` of X inside a `SharedCellLocker` of X.
+4. While the holder of a lock of the engine takes any further lock, another thread may use what the first one guards, as a
+   watchpoint could. Of two `EngineLock`s in a cycle the earlier one is lent, and a `SharedStateLock` before either.
+5. A call to JavaScript, a `BlockingScope`, stopping the other threads and a synchronous collection let go of everything.
+6. The waiters do not see a plain `WTF::Lock`. Under one, take none of these locks and allocate no cell.
+
+Machine code (`CellLockAssembler.h`) tries the lock once, if neither bit is set, and otherwise calls C++. It checks the structure
+and loads the butterfly after it has the lock, makes no call and takes no second lock while it holds it, and runs the write barrier
+after it has let go.
 
 ## Named properties
 
@@ -145,6 +189,17 @@ end where JavaScript could run: at a callback, an accessor, or the conversion of
 `for`-`of`, and any function on an object that is not an array are the sequences of property accesses that the specification gives.
 Threads that share an array iterator get each index once.
 
+## Arrays and collections in compiled code
+
+An operation that the sharing analysis does not call shared has the code that it has without threads, and takes no lock. A shared one
+stands alone (`SharedElementEmitter`): it knows nothing of the kind of storage, the length or a place in a table. The stubs of
+`AOTStubsSharedArrays.cpp` read elements and lengths without the lock, and store or push under it. Everything else is left to an operation or
+to the native function, which lock. The build fails if a shared operation loads storage itself, or calls a stub or an operation for which
+`needsUnsharedOperand()` is true. The entry of a built-in function has no caller to ask, so it is the safe one if any array or collection is shared.
+
+Compiled code tests that an array is pristine and then counts on running no JavaScript. So an array gets an accessor, a `constructor`, another
+prototype or a restriction while the other threads are stopped. A restricted array keeps its cell type there, and any thread can read its `length`.
+
 ## Code
 
 A function's bytecode is generated once, by the first thread that calls it, under the lock of its `UnlinkedFunctionExecutable`.
@@ -159,11 +214,39 @@ declarations are checked and made under the global object's lock, as one step.
 An error's `stack` is made by the first thread that uses it. If that runs JavaScript (`Error.prepareStackTrace`), other threads that
 use `stack`, `line`, `column` or `sourceURL` wait for it as they do for a module that is being evaluated.
 
+## The interpreter
+
+`LowLevelInterpreterThreads.asm` replaces the handlers that use an object's storage or that write to the shared
+`UnlinkedCodeBlock`. Since no JIT takes over, it also installs those handlers of `LowLevelInterpreterAOT.asm` that need no compiled
+code. The prologue swaps in the thread's own `CodeBlock`.
+
+Its property caches have no watchpoints, so no thread has to clear another's. An entry names the structure of every object from
+the base to the holder, and they are compared at each use. That relies on an object never getting an earlier structure back.
+Behind the cache of each site is a table of the thread (`LLInt::PropertyCacheOfThread`), so that a site which sees many
+structures takes no lock either.
+
 ## Stopping threads
 
 For each pause of a collection, the collector thread stops every thread at its next poll or allocation. A thread that is blocked counts as stopped. The few changes
 that cannot be made under one cell's lock (detaching an `ArrayBuffer`, `haveABadTime()`) stop the other threads at polls only,
 where none of them is in the middle of an operation.
+
+## The instance of compiled code
+
+Compiled code addresses everything relative to an `AOT::Instance`. Each thread has its own, a *view* of the realm's *home*
+(`AOTInstanceViews.h`), so the instructions that allocate, poll, or read a variable or a cache are the same as without threads.
+
+| Part | With threads |
+| --- | --- |
+| Module variables and their cards, class guards, the cells of constants and built-ins, global bindings, the method table | The same pages, mapped into every view. Only the home visits them |
+| `struct Instance`, allocation sites, array profiles, property caches, the poll page, `VMState` | One for each thread, empty at first |
+| The parts of `State` that make strings, structures, classes, closures and modules | The home's, under a lock. Their `m_state` is the home's too, so they reach the VM and the caches through `ofCurrentThread()` |
+
+`JSGlobalObject::aotInstance()` is the calling thread's. A cell only leads to the VM that allocated it, so the stubs that enter
+compiled code or catch an exception call C++ to find the thread's.
+
+In a program that uses threads, compiled code does not start modules by itself. `AOT::Modules` does, under `ModuleLocker` and with a
+`ModuleClaim` for each module. A member of it that describes a call on the stack belongs in `Modules::OfThread`.
 
 ## Without threads
 

@@ -183,6 +183,23 @@ macro loadCodeOfFunction(function, slow)
 .haveCodeBlock:
 end
 
+# The function is in t0. Its frame lies behind this one.
+macro callAccessor(size, get, frameSize, argumentCountIncludingThis, storeArguments, slow)
+    loadCodeOfFunction(t0, slow)
+    get(m_base, t3)
+    loadConstantOrVariable(size, t3, t2)
+    storePC()
+    subp frameSize - CallerFrameAndPCSize, sp
+    storep t5, CodeBlock - CallerFrameAndPCSize[sp]
+    storep t0, Callee - CallerFrameAndPCSize[sp]
+    storei argumentCountIncludingThis, ArgumentCountIncludingThis + LowWordOffset - CallerFrameAndPCSize[sp]
+    storeq t2, ThisArgumentOffset - CallerFrameAndPCSize[sp]
+    storeArguments()
+    call t1, JSEntryPtrTag
+    restoreStackPointer()
+    loadPC()
+end
+
 # r0 has what PropertyCacheOfThread::tryGet() returns.
 macro returnValueOrCallGetter(size, get, return, slow)
     btqz r0, slow
@@ -193,18 +210,7 @@ macro returnValueOrCallGetter(size, get, return, slow)
 
 .getter:
     loadp (constexpr (GetterSetter::offsetOfGetter()))[r0], t0
-    loadCodeOfFunction(t0, slow)
-    get(m_base, t3)
-    loadConstantOrVariable(size, t3, t2)
-    storePC()
-    subp FrameSizeForGetter - CallerFrameAndPCSize, sp
-    storep t5, CodeBlock - CallerFrameAndPCSize[sp]
-    storep t0, Callee - CallerFrameAndPCSize[sp]
-    storei 1, ArgumentCountIncludingThis + LowWordOffset - CallerFrameAndPCSize[sp]
-    storeq t2, ThisArgumentOffset - CallerFrameAndPCSize[sp]
-    call t1, JSEntryPtrTag
-    restoreStackPointer()
-    loadPC()
+    callAccessor(size, get, FrameSizeForGetter, 1, macro () end, slow)
     return(r0)
 end
 
@@ -553,7 +559,7 @@ getOwnPropertyOpWithThreads(get_private_name, OpGetPrivateName, macro (size, get
 end)
 
 # For the callbacks the base is in t3 and the metadata in t5.
-macro storeOpWithThreads(opcodeName, opcodeStruct, refill, check, store)
+macro storeOpWithThreads(opcodeName, opcodeStruct, otherStructure, check, store)
     threadsOp(op_%opcodeName%, opcodeStruct, macro (size, get, dispatch, metadata, return)
     .again:
         get(m_base, t0)
@@ -584,7 +590,7 @@ macro storeOpWithThreads(opcodeName, opcodeStruct, refill, check, store)
         writeBarrierAndDispatch(dispatch)
 
     .notAtSite:
-        refill(size, .again)
+        otherStructure(size, get, dispatch, .again, .slow)
     .slow:
         callSlowPath(_llint_slow_path_%opcodeName%)
         dispatch()
@@ -604,12 +610,24 @@ macro storeCachedProperty(opcodeStruct, size, get)
     storePropertyAtVariableOffset(t1, t6, t2)
 end
 
-storeOpWithThreads(put_by_id, OpPutById, macro (size, didRefill)
+storeOpWithThreads(put_by_id, OpPutById, macro (size, get, dispatch, again, slow)
+    move 0, a1
+    getu(size, OpPutById, m_flags, t0)
+    btinz t0, constexpr PutByIdFlagsFits::s_isDirectBit, .isDirect
+    loadIdentifier(size, OpPutById, m_property, a1, t0)
+.isDirect:
     move t3, a0
-    move t5, a1
-    loadCurrentVM(a2)
-    callLeaf(_llint_refill_put_by_id_from_cache_of_thread)
-    btpnz r0, didRefill
+    move t5, a2
+    loadCurrentVM(a3)
+    callLeaf(_llint_put_by_id_from_cache_of_thread)
+    bpeq r0, 1, again
+    btpz r0, slow
+    callAccessor(size, get, FrameSizeForSetter, 2, macro ()
+        get(m_value, t3)
+        loadConstantOrVariable(size, t3, t2)
+        storeq t2, FirstArgumentOffset - CallerFrameAndPCSize[sp]
+    end, slow)
+    dispatch()
 end, macro (size, get, slow)
     btiz OpPutById::Metadata::m_newStructureID[t5], .chainIsUnchanged
     loadp OpPutById::Metadata::m_structureChain[t5], t0
@@ -628,7 +646,7 @@ end, macro (size, get)
     storeCachedProperty(OpPutById, size, get)
 end)
 
-storeOpWithThreads(put_private_name, OpPutPrivateName, macro (size, didRefill) end, macro (size, get, slow)
+storeOpWithThreads(put_private_name, OpPutPrivateName, macro (size, get, dispatch, again, slow) end, macro (size, get, slow)
     get(m_property, t0)
     loadConstantOrVariable(size, t0, t1)
     bpneq t1, OpPutPrivateName::Metadata::m_property[t5], slow
@@ -636,7 +654,7 @@ end, macro (size, get)
     storeCachedProperty(OpPutPrivateName, size, get)
 end)
 
-storeOpWithThreads(set_private_brand, OpSetPrivateBrand, macro (size, didRefill) end, macro (size, get, slow)
+storeOpWithThreads(set_private_brand, OpSetPrivateBrand, macro (size, get, dispatch, again, slow) end, macro (size, get, slow)
     get(m_brand, t0)
     loadConstantOrVariable(size, t0, t1)
     bpneq t1, OpSetPrivateBrand::Metadata::m_brand[t5], slow
@@ -927,6 +945,7 @@ threadsOp(op_enumerator_put_by_val, OpEnumeratorPutByVal, macro (size, get, disp
 end)
 
 # Like the thunks of LowLevelInterpreterAOT.asm.
+beginSigningLinkRegister
 global _llint_threads_array_push_thunk
 _llint_threads_array_push_thunk:
     bineq CalleeFrameAtEntry + ArgumentCountIncludingThis + LowWordOffset[sp], 2, .threadsPushHostFunction
@@ -949,14 +968,16 @@ _llint_threads_array_push_thunk:
     storei t1, -sizeof IndexingHeader + IndexingHeader::u.lengths.publicLength[t7]
     unlockCell(t3)
     orq t5, t1
+    btqz t2, .threadsPushedCell
     move t1, r0
-    functionPrologue()
-    btqnz t2, .threadsPushIsDone
+    ret
+
+.threadsPushedCell:
+    preserveCallerPCAndCFR()
     move t3, a0
     move t1, a1
     cCall2(_llint_write_barrier_of_current_thread)
-.threadsPushIsDone:
-    functionEpilogue()
+    restoreCallerPCAndCFR()
     ret
 
 .threadsPushIsFull:
@@ -978,6 +999,25 @@ _llint_threads_bound_function_call_thunk:
 
 .threadsBoundHostFunction:
     jumpToHostFunction()
+
+global _llint_threads_typed_array_length_thunk
+_llint_threads_typed_array_length_thunk:
+    loadq CalleeFrameAtEntry + ThisArgumentOffset[sp], t3
+    move constexpr JSValue::NotCellMask, t1
+    btqnz t3, t1, .threadsLengthHostFunction
+    loadb JSCell::m_type[t3], t1
+    subi FirstTypedArrayType, t1
+    biaeq t1, constexpr NumberOfTypedArrayTypesExcludingDataView, .threadsLengthHostFunction
+    btbnz JSArrayBufferView::m_mode[t3], (constexpr isResizableOrGrowableSharedMode), .threadsLengthHostFunction
+    loadq JSArrayBufferView::m_length[t3], t1
+    bqa t1, 0x7fffffff, .threadsLengthHostFunction
+    move constexpr JSValue::NumberTag, r0
+    orq t1, r0
+    ret
+
+.threadsLengthHostFunction:
+    jumpToHostFunction()
+endSigningLinkRegister
 
 entry(llint_threads, macro ()
     macro useHandler(origin, opcodeName)

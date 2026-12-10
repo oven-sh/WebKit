@@ -6,12 +6,13 @@ var wasmBytes = {
     //   (table (export "table") 1 funcref)
     //   (func (export "answer") (type $f) (i32.const 42))
     //   (func (export "callBack") (param i32) (result i32) (call $callback (local.get 0)))
+    //   (func (export "keep") (param externref) (result externref) (drop (call $callback (i32.const 0))) (local.get 0))
     //   (func (export "callIndirect") (result i32) (call_indirect (type $f) (i32.const 0)))
     //   (func (export "tailCallIndirect") (result i32) (return_call_indirect (type $f) (i32.const 0)))
     //   (func (export "callRef") (param (ref $f)) (result i32) (call_ref $f (local.get 0)))
     //   (func (export "tailCallRef") (param (ref $f)) (result i32) (return_call_ref $f (local.get 0)))
     //   (func (export "grow") (result i32) (memory.grow (i32.const 1))))
-    own: Uint8Array.fromBase64("AGFzbQEAAAABkICAgAADYAABf2ABfwF/YAFkAAF/ApCAgIAAAQNlbnYIY2FsbGJhY2sAAQOIgICAAAcAAQAAAgIABISAgIAAAXAAAQWEgICAAAEBAUAH54CAgAAJBm1lbW9yeQIABXRhYmxlAQAGYW5zd2VyAAEIY2FsbEJhY2sAAgxjYWxsSW5kaXJlY3QAAxB0YWlsQ2FsbEluZGlyZWN0AAQHY2FsbFJlZgAFC3RhaWxDYWxsUmVmAAYEZ3JvdwAHCs6AgIAAB4SAgIAAAEEqC4aAgIAAACAAEAALh4CAgAAAQQARAAALh4CAgAAAQQATAAALhoCAgAAAIAAUAAuGgICAAAAgABUAC4aAgIAAAEEBQAAL"),
+    own: Uint8Array.fromBase64("AGFzbQEAAAABlYCAgAAEYAABf2ABfwF/YAFvAW9gAWQAAX8CkICAgAABA2VudghjYWxsYmFjawABA4mAgIAACAABAgAAAwMABISAgIAAAXAAAQWEgICAAAEBAUAH7oCAgAAKBm1lbW9yeQIABXRhYmxlAQAGYW5zd2VyAAEIY2FsbEJhY2sAAgRrZWVwAAMMY2FsbEluZGlyZWN0AAQQdGFpbENhbGxJbmRpcmVjdAAFB2NhbGxSZWYABgt0YWlsQ2FsbFJlZgAHBGdyb3cACArcgICAAAiEgICAAABBKguGgICAAAAgABAAC4mAgIAAAEEAEAAaIAALh4CAgAAAQQARAAALh4CAgAAAQQATAAALhoCAgAAAIAAUAAuGgICAAAAgABUAC4aAgIAAAEEBQAAL"),
     // (module
     //   (import "env" "callback" (func $callback))
     //   (func (export "catches") (result i32)
