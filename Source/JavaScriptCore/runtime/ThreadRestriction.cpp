@@ -1,0 +1,175 @@
+/*
+ * Copyright (C) 2026 Oven, Inc. All rights reserved.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#include "config.h"
+#include "ThreadRestriction.h"
+
+#include "DateInstance.h"
+#include "ErrorInstance.h"
+#include "JSArrayBuffer.h"
+#include "JSCInlines.h"
+#include "JSDataView.h"
+#include "JSMap.h"
+#include "JSSet.h"
+#include "JSThread.h"
+#include "JSWeakMap.h"
+#include "JSWeakSet.h"
+#include "RegExpObject.h"
+#include <wtf/NeverDestroyed.h>
+
+namespace JSC {
+
+namespace ThreadRestriction {
+
+static constexpr unsigned structureFlags = OverridesGetOwnPropertySlot | InterceptsGetOwnPropertySlotByIndexEvenWhenLengthIsNotZero | ProhibitsPropertyCaching
+    | OverridesPut | OverridesGetPrototype | OverridesGetOwnPropertyNames | OverridesIsExtensible;
+
+// The property that has the ID of the thread.
+static PropertyName ownerName()
+{
+    static constinit SymbolImpl::StaticSymbolImpl symbol { "owningThread", SymbolImpl::s_flagIsPrivate };
+    return PropertyName(&static_cast<SymbolImpl&>(symbol));
+}
+
+static bool isOnOwningThread(VM& vm, JSCell* cell)
+{
+    SharedCellLocker locker { cell };
+    return asObject(cell)->getDirect(vm, ownerName()).asNumber() == JSThread::currentID(vm);
+}
+
+static void throwAccessError(JSGlobalObject* globalObject, ThrowScope& scope)
+{
+    throwConcurrentAccessError(globalObject, scope, "Object is restricted to another thread"_s);
+}
+
+static const MethodTable& unrestrictedMethods(JSCell* cell)
+{
+    ASSERT(isRestrictedToThread(cell));
+    return cell->classInfo()->parentClass->methodTable;
+}
+
+// Private names are the engine's internal slots, which it reads where it expects no exception.
+template<typename Argument>
+static bool isPrivateName(const Argument& argument)
+{
+    if constexpr (std::same_as<Argument, PropertyName>)
+        return argument.isPrivateName();
+    return false;
+}
+
+template<auto method, typename Result, typename Cell, typename... Arguments>
+static Result checked(Cell* cell, JSGlobalObject* globalObject, Arguments... arguments)
+{
+    VM& vm = globalObject->vm();
+    if ((isPrivateName(arguments) || ...) || isOnOwningThread(vm, cell))
+        return (unrestrictedMethods(cell).*method)(cell, globalObject, arguments...);
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    throwAccessError(globalObject, scope);
+    return Result();
+}
+
+template<auto method, typename Key>
+static bool checkedLookup(JSObject* object, JSGlobalObject* globalObject, Key key, PropertySlot& slot)
+{
+    slot.disableCaching();
+    if (slot.isVMInquiry() && !isOnOwningThread(globalObject->vm(), object)) {
+        slot.setIsTaintedByOpaqueObject();
+        return false;
+    }
+    return checked<method, bool, JSObject, Key, PropertySlot&>(object, globalObject, key, slot);
+}
+
+static bool put(JSCell* cell, JSGlobalObject* globalObject, PropertyName name, JSValue value, PutPropertySlot& slot)
+{
+    slot.disableCaching();
+    return checked<&MethodTable::put, bool, JSCell, PropertyName, JSValue, PutPropertySlot&>(cell, globalObject, name, value, slot);
+}
+
+static ClassInfo createSubclass(const ClassInfo* base)
+{
+    MethodTable methods = base->methodTable;
+    methods.getOwnPropertySlot = checkedLookup<&MethodTable::getOwnPropertySlot>;
+    methods.getOwnPropertySlotByIndex = checkedLookup<&MethodTable::getOwnPropertySlotByIndex>;
+    methods.put = put;
+    methods.putByIndex = checked<&MethodTable::putByIndex>;
+    methods.deleteProperty = checked<&MethodTable::deleteProperty>;
+    methods.deletePropertyByIndex = checked<&MethodTable::deletePropertyByIndex>;
+    methods.getOwnPropertyNames = checked<&MethodTable::getOwnPropertyNames>;
+    methods.defineOwnProperty = checked<&MethodTable::defineOwnProperty>;
+    methods.preventExtensions = checked<&MethodTable::preventExtensions>;
+    methods.isExtensible = checked<&MethodTable::isExtensible>;
+    methods.setPrototype = checked<&MethodTable::setPrototype>;
+    methods.getPrototype = checked<&MethodTable::getPrototype>;
+    return { base->className, base, nullptr, nullptr, std::nullopt, methods, base->staticClassSize, base->isResizableOrGrowableSharedTypedArray, CellVisitKind::MethodTable };
+}
+
+template<typename... Classes>
+static const ClassInfo* findSubclass(const ClassInfo* base)
+{
+    static_assert(((!std::is_final_v<Classes> || JSCastingHelpers::InheritsTraits<Classes>::typeRange) && ...), "A cast to a final class compares the ClassInfo, unless the class has a JSType");
+    static LazyNeverDestroyed<std::array<ClassInfo, sizeof...(Classes)>> subclasses;
+    static std::once_flag once;
+    std::call_once(once, [] {
+        subclasses.construct(std::array { createSubclass(Classes::info())... });
+    });
+    for (auto& subclass : subclasses.get()) {
+        if (subclass.parentClass == base)
+            return &subclass;
+    }
+    return nullptr;
+}
+
+} // namespace ThreadRestriction
+
+bool isClassOfRestrictedObjects(const ClassInfo* classInfo)
+{
+    return classInfo->methodTable.put == ThreadRestriction::put;
+}
+
+bool isRestrictedToThread(const JSCell* cell)
+{
+    return isClassOfRestrictedObjects(cell->classInfo());
+}
+
+void JSObject::restrictToCurrentThread(JSGlobalObject* globalObject)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+
+    // Before the lock, because it can run JavaScript.
+    if (auto* error = dynamicDowncast<ErrorInstance>(this); error && !isRestrictedToThread(this)) {
+        error->materializeErrorInfoIfNeeded(vm);
+        RETURN_IF_EXCEPTION(scope, void());
+    }
+
+    CellLocker locker { this };
+    if (isRestrictedToThread(this)) {
+        if (!ThreadRestriction::isOnOwningThread(vm, this))
+            ThreadRestriction::throwAccessError(globalObject, scope);
+        return;
+    }
+
+    // Not functions, typed arrays or promises: calls, elements and `await` do not go through the method table.
+    const ClassInfo* subclass = ThreadRestriction::findSubclass<JSFinalObject, JSArray, JSMap, JSSet, JSWeakMap, JSWeakSet, DateInstance, RegExpObject, ErrorInstance, JSArrayBuffer, JSDataView>(classInfo());
+    if (!subclass || structure()->mayHaveImmutableProperties()) {
+        throwTypeError(globalObject, scope, "Thread.restrict cannot restrict this kind of object"_s);
+        return;
+    }
+
+    // Elements in a vector are read by the indexing type alone. With the new flags, later ones go into the sparse map too.
+    if (structure()->hasFrozenElementsInPlace())
+        moveFrozenElementsToSparseMap(vm);
+    enterDictionaryIndexingMode(vm);
+    putDirect(vm, ThreadRestriction::ownerName(), jsNumber(JSThread::currentID(vm)), PropertyAttribute::ReadOnly | PropertyAttribute::DontEnum | PropertyAttribute::DontDelete);
+
+    Structure* oldStructure = structure();
+    TypeInfo typeInfo(type() == ArrayType ? DerivedArrayType : type(), oldStructure->typeInfo().flags() | ThreadRestriction::structureFlags);
+    DeferredStructureTransitionWatchpointFire deferred(vm, oldStructure);
+    setStructure(vm, Structure::restrictToThreadTransition(vm, oldStructure, subclass, typeInfo, &deferred));
+    if (mayBePrototype())
+        vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Prototype, this);
+}
+
+} // namespace JSC
