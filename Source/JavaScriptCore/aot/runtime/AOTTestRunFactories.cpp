@@ -685,9 +685,11 @@ bool Modules::evaluateLinkedModuleBeforeMock(ModuleID module, bool keepsOriginal
     }
     if (data(module).kind == ModuleKind::CommonJs && !data(module).isOfLibrary() && isUnevaluated(module) && !isMocked(module) && !m_modulesWithPendingMock.get(module.index())) {
         ModuleID exporting = moduleWithExportsOf(module);
-        if (exporting != module && modulesLoadedWithRunningCommonJSModule().get(exporting.index())) {
-            scope.release();
+        if (exporting != module && isUnevaluated(exporting) && modulesLoadedWithRunningCommonJSModule().get(exporting.index())) {
             evaluateSynchronously(exporting, SynchronousEvaluationReason::Require);
+            // The load throws it.
+            if (scope.exception()) [[unlikely]]
+                (void)scope.tryClearException();
             return false;
         }
     }
@@ -702,7 +704,7 @@ bool Modules::evaluateLinkedModuleBeforeMock(ModuleID module, bool keepsOriginal
         return false;
     };
     bool isInSweptGraph = m_rootWhoseLoadIsSwept && m_rootWhoseLoadIsSwept != module && staticImportClosure(*m_rootWhoseLoadIsSwept, MockTraversal::Stop).get(module.index()) && !waitsForFactories();
-    if (endsBeforeLink || (!isInSweptGraph && !isRequestedBesideCommonJSModule(module) && !isImportedByGraphUnderEvaluation(module, keepsOriginalIntact) && (keepsOriginalIntact || (!isLinkedByDeferredImport(module) && !wasLinkedBeforeLinkFailure(module) && !hasImporterLinkedBeforeFailure(module) && !(isLinkedAndUnevaluated(module) && m_linkedByFailedLoads.get(module.index()))))))
+    if (endsBeforeLink || (!isInSweptGraph && !isImportedByGraphUnderEvaluation(module, keepsOriginalIntact) && (keepsOriginalIntact || (!isLinkedByDeferredImport(module) && !wasLinkedBeforeLinkFailure(module) && !hasImporterLinkedBeforeFailure(module) && !(isLinkedAndUnevaluated(module) && m_linkedByFailedLoads.get(module.index()))))))
         return !hasRun(module) && !didCaptureExports(module);
     BitVector isSeen(m_table.size());
     Vector<ModuleID, 16> toVisit { module };
@@ -2490,36 +2492,26 @@ bool Modules::isOriginalLoadedBySweep(ModuleID mocked)
 // The loader of `bun test` runs a CommonJS module once it is fetched. What the load has requested by then is loaded as the original.
 bool Modules::isRequestedBesideCommonJSModule(ModuleID module)
 {
-    listImportersAndRequirers();
-    for (ModuleID each : { module, moduleWithExportsOf(module) }) {
-        for (uint32_t index : m_importersByStatement[each.index()]) {
-            ModuleID importer(index);
-            if (!data(importer).isESModuleOfProgram() || status(importer) > ModuleStatus::Evaluating)
-                continue;
-            for (const ModuleRequestData& request : m_table.requests(importer)) {
-                if (!request.isRequire && isCommonJSModuleOrFacade(request.targetModule()) && status(fileOf(request.targetModule())) == ModuleStatus::Evaluating)
-                    return true;
-            }
-        }
+    for (EagerLoad* load = m_innermostEagerLoad; load; load = load->outer) {
+        if (isUnevaluatedESModule(load->root) && wasRequestedByLoad(*load, fileOf(module)))
+            return true;
     }
     return false;
 }
 
+bool Modules::isUnevaluatedESModule(ModuleID module)
+{
+    return data(module).isESModuleOfProgram() && status(module) < ModuleStatus::Evaluating;
+}
+
 BitVector Modules::modulesLoadedWithRunningCommonJSModule()
 {
-    listImportersAndRequirers();
     BitVector modules;
-    for (ModuleID file : modulesOfKind(ModuleKind::CommonJs, m_commonJSModules)) {
-        if (status(file) != ModuleStatus::Evaluating)
+    for (EagerLoad* load = m_innermostEagerLoad; load; load = load->outer) {
+        if (!isUnevaluatedESModule(load->root) || !evaluatingModuleOrFacade(*load))
             continue;
-        for (ModuleID each : { file, moduleWithExportsOf(file) }) {
-            for (uint32_t importer : m_importersByStatement[each.index()]) {
-                if (data(ModuleID(importer)).isESModuleOfProgram() && status(ModuleID(importer)) < ModuleStatus::Evaluating) {
-                    modules.merge(staticImportClosure(ModuleID(importer), MockTraversal::Stop));
-                    modules.set(importer);
-                }
-            }
-        }
+        modules.merge(staticImportClosure(load->root, MockTraversal::Stop));
+        modules.set(load->root.index());
     }
     return modules;
 }
@@ -2527,6 +2519,7 @@ BitVector Modules::modulesLoadedWithRunningCommonJSModule()
 Vector<String, 2> Modules::importersLoadedWithRunningCommonJSModule(ModuleID module)
 {
     BitVector loaded = modulesLoadedWithRunningCommonJSModule();
+    listImportersAndRequirers();
     Vector<String, 2> paths;
     for (ModuleID each : { module, moduleWithExportsOf(module) }) {
         for (uint32_t importer : m_importersByStatement[each.index()]) {

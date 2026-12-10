@@ -506,6 +506,7 @@ public:
     bool isGraphRunning() const { return m_innermostEvaluation || m_rootWhoseFilesRun || m_rootAwaitingLoader || m_instance.vm->synchronousModuleQueue(); }
     bool hasUnevaluatedLinkedImporter(ModuleID, std::optional<ModuleID> askingAsHostNamesIt, bool onlyOfProject = false) const;
     bool isRequestedBesideCommonJSModule(ModuleID);
+    bool isUnevaluatedESModule(ModuleID);
     BitVector modulesLoadedWithRunningCommonJSModule();
     Vector<String, 2> importersLoadedWithRunningCommonJSModule(ModuleID);
     bool keepsStatusOfRunBeforeLoadThatRuns(ModuleID) const;
