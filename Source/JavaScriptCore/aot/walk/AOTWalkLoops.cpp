@@ -31,6 +31,7 @@
 #include "AOTWalkTextBuilders.h"
 #include "AOTWalkNumberForms.h"
 #include "AOTTypeText.h"
+#include "AOTWalkSharing.h"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -770,7 +771,7 @@ bool Walker::hasOpenTrialVisit(size_t frameIndex, BlockID inputHead) const
 
 #define FOR_EACH_FIELD_OF_WALKER_IN_TRY(macro) \
     macro(m_state) macro(m_block) macro(m_origin) macro(m_opensGuesses) macro(m_closedArmKeepsSites) macro(m_closedArmIsBoundsExit) macro(m_assignedMemberChoice) macro(m_firstFreeOpenEdge) macro(m_pendingBlocks) macro(m_numberOfClosedArms) \
-    macro(m_numberOfIterationsInFrontOfTheirLoops) macro(m_isLeadingHandlerEdge) \
+    macro(m_numberOfIterationsInFrontOfTheirLoops) macro(m_isLeadingHandlerEdge) macro(m_numberOfSharingEntries) \
     macro(m_numberOfLoopsThatMayBeLeft) macro(m_numberOfScopesWhereProofsHoldEverywhere) \
     macro(m_loopsOverGenerators) macro(m_environmentCellsOfUnit) macro(m_operationsCopiedAtWrittenCall) macro(m_closuresThatAllocationAloneTakes) macro(m_valuesDefinedBehindBirth) macro(m_valuesWrittenBehindBirth) macro(m_layoutOfBirthThatListsWhatIsBehind) macro(m_coldCopyDepth) macro(m_checksBitsOfUnknownValues) macro(m_walksCopyWhereHolderIsNoBuiltin) macro(m_walksCopyForWhatIsNoBuiltin) macro(m_holderThatIsNoBuiltin) macro(m_genericVersionsInsideSpecialized) \
     macro(m_isWalkingAccess) macro(m_hasInlineLookup) macro(m_pollInFrontOfLoopBeingEntered) macro(m_edgeOfCodeBeingLed) macro(m_negatedTest) macro(m_callCopiedByLinkOfChain) \
@@ -3012,7 +3013,7 @@ bool Walker::runTrialVisits(BlockID inputHead, std::span<const Reference> enteri
 {
     size_t frameIndex = m_frames.size() - 1;
     const BodyIndex& index = *m_frames[frameIndex].index;
-    if (hasOpenTrialVisit(frameIndex, inputHead) || m_way != WalkMode::AsBuilt)
+    if (hasOpenTrialVisit(frameIndex, inputHead) || m_way != WalkMode::AsBuilt || (hasThreads() && !SharedAccesses::mayTryLoop(*this, inputHead)))
         return false;
     if (isNestedTooDeeply()) [[unlikely]]
         return false;

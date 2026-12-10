@@ -65,6 +65,7 @@ void ModuleRegistryEntry::visitChildrenImpl(JSCell* cell, Visitor& visitor)
     Base::visitChildren(thisObject, visitor);
     visitor.append(thisObject->m_loader);
     visitor.append(thisObject->m_record);
+    visitor.append(thisObject->m_recordOfOtherThread);
     visitor.append(thisObject->m_fetchPromise);
     visitor.append(thisObject->m_modulePromise);
     visitor.append(thisObject->m_loadPromise);
@@ -268,6 +269,22 @@ void ModuleRegistryEntry::provideModule(VM& vm, AbstractModuleRecord* record)
 bool ModuleRegistryEntry::isLoaded() const
 {
     return m_isLoaded || (m_loadPromise && m_loadPromise->status() == JSPromise::Status::Fulfilled);
+}
+
+void ModuleRegistryEntry::setRecordOfOtherThread(VM& vm, AbstractModuleRecord* record)
+{
+    ASSERT(!recordOfAnyThread());
+    m_recordOfOtherThread.set(vm, this, record);
+}
+
+void ModuleRegistryEntry::provideFailure(JSGlobalObject* globalObject, JSValue error)
+{
+    ASSERT(m_status == Status::New && !m_modulePromise);
+    VM& vm = globalObject->vm();
+    JSPromise* promise = JSPromise::create(vm, globalObject->promiseStructure());
+    promise->rejectAsHandled(vm, error);
+    m_modulePromise.set(vm, this, promise);
+    setEvaluationError(globalObject, error);
 }
 
 JSPromise* ModuleRegistryEntry::loadedPromise(JSGlobalObject* globalObject)

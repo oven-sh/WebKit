@@ -131,7 +131,7 @@ static void generateConstructWithList(StraightEmitter& emitter, const BodyValue&
 {
     ValueID callee = value.calleeOperand();
     ValueID newTarget = value.newTargetOperand();
-    emitter.callStub(value, constructWithArray(ConstructSyntax::NewExpression), { callee, newTarget ? newTarget : callee, value.listOperand() }, { .constructs = true });
+    emitter.callStub(value, constructWithArray(ConstructSyntax::NewExpression, emitter.isShared(value)), { callee, newTarget ? newTarget : callee, value.listOperand() }, { .constructs = true });
     emitter.define(value);
 }
 
@@ -141,7 +141,7 @@ static void generateCallWithList(StraightEmitter& emitter, const BodyValue& valu
         requireForwardedCallCanBeMadeInStraightForm(emitter, value, { .throwSite = siteThatNamesCalleeInStraightForm(emitter, value) });
     CallPosition position = value.origin().isTailCall ? CallPosition::Tail : CallPosition::Ordinary;
     StraightArgument list(value.listOperand());
-    emitter.callByConvention(value, callWithArray(position), { &list, 1 }, StraightArgument(value.calleeOperand()), thisOrUndefinedInStraightForm(value.thisValueOperand()), { }, { .throwSite = siteThatNamesCalleeInStraightForm(emitter, value) });
+    emitter.callByConvention(value, callWithArray(position, emitter.isShared(value)), { &list, 1 }, StraightArgument(value.calleeOperand()), thisOrUndefinedInStraightForm(value.thisValueOperand()), { }, { .throwSite = siteThatNamesCalleeInStraightForm(emitter, value) });
     emitter.define(value);
 }
 
@@ -581,7 +581,7 @@ static void leaveByCallOfValue(StraightEmitter& emitter, const BodyValue& call)
 
 static void leaveByCallWithList(StraightEmitter& emitter, const BodyValue& call)
 {
-    StubKey stub = callWithArray(CallPosition::Tail);
+    StubKey stub = callWithArray(CallPosition::Tail, emitter.isShared(call));
     const StubSignature& signature = emitter.catalog().summaryOf(stub).signature;
     RELEASE_ASSERT(signature.usesCallConvention && signature.numberOfOperands == 1);
     emitter.load(call.listOperand(), signature.operands[0].gpr());

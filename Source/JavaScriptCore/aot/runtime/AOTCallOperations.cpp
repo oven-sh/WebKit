@@ -249,7 +249,7 @@ static bool appendArrayLike(JSGlobalObject* globalObject, VM& vm, MarkedArgument
     }
     JSObject* object = asObject(list);
     auto* mapped = dynamicDowncast<DirectArguments>(object);
-    if (mapped && mapped->overrodeThings())
+    if (mapped && (mapped->overrodeThings() || threadsEnabled()))
         mapped = nullptr;
     JSArrayBufferView* view = numericViewOrNull(object);
     uint64_t length;
@@ -472,6 +472,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTNewListOfArguments, JSCell*, (Instance* ins
 
 static JSArray* tryCopyUnmappedArguments(Instance* instance, JSValue arrayLike)
 {
+    CellLocker locker { objectToLock(arrayLike) };
     VM& vm = *instance->vm;
     if (!arrayLike.isCell() || arrayLike.asCell()->structure() != instance->globalObject->clonedArgumentsStructure())
         return nullptr;
@@ -497,6 +498,7 @@ static JSArray* tryCopyUnmappedArguments(Instance* instance, JSValue arrayLike)
 
 static JSArray* tryCopyMappedArguments(Instance* instance, JSValue arrayLike)
 {
+    CellLocker locker { objectToLock(arrayLike) };
     VM& vm = *instance->vm;
     auto* arguments = arrayLike.isCell() ? dynamicDowncast<DirectArguments>(arrayLike.asCell()) : nullptr;
     if (!arguments || arguments->overrodeThings() || instance->globalObject->isHavingABadTime())
@@ -754,14 +756,14 @@ static NEVER_INLINE JSValue enterWithManyArguments(VM& vm, const CallData& callD
     ProtoCallFrame protoCallFrame;
     if (args.size() <= adapterArgumentCountWithOutOfLineArguments) {
         protoCallFrame.init(nullptr, callData.compiled.realm, callee, thisSlot, context, 1 + args.size(), args.data());
-        return JSValue::decode(vmEntryToJavaScript(const_cast<void*>(callData.compiled.entrypoint), &vm, &protoCallFrame));
+        return JSValue::decode(enterVM<vmEntryToJavaScript>(const_cast<void*>(callData.compiled.entrypoint), &vm, &protoCallFrame));
     }
     std::array<EncodedJSValue, adapterArgumentCountWithOutOfLineArguments> frameArguments;
     std::copy_n(args.data(), numberOfArgumentGPRs, frameArguments.begin());
     frameArguments[numberOfArgumentGPRs] = static_cast<EncodedJSValue>(static_cast<uint64_t>(outOfLineArgumentCountTag) << outOfLineArgumentCountTagShift | args.size());
     frameArguments[numberOfArgumentGPRs + 1] = std::bit_cast<EncodedJSValue>(args.data());
     protoCallFrame.init(nullptr, callData.compiled.realm, callee, thisSlot, context, 1 + frameArguments.size(), frameArguments.data());
-    return JSValue::decode(vmEntryToJavaScript(const_cast<void*>(callData.compiled.entrypoint), &vm, &protoCallFrame));
+    return JSValue::decode(enterVM<vmEntryToJavaScript>(const_cast<void*>(callData.compiled.entrypoint), &vm, &protoCallFrame));
 }
 
 static ALWAYS_INLINE JSValue loadArgument(const ArgList& args, size_t index)

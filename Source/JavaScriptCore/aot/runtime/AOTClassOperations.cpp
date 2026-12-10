@@ -643,6 +643,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPrivateGet, EncodedJSValue, (Instance* inst
     constexpr Entry entry = Entry::operationAOTPrivateGet;
     // A lookup may make the property table of a Structure, which ends in a place where the collector may stop this thread. Compiled code counts on no collection here.
     AOT_OPERATION_BEGIN_WITHOUT_COLLECTION(instance, entry);
+    SharedCellLocker locker { cellToLock(JSValue::decode(object)) };
     JSCellButterfly* classToken = cellArgument<JSCellButterfly>(token, entry);
     if (JSValue::decode(object).isUndefinedOrNull()) [[unlikely]] {
         throwException(globalObject, scope, createPrivateNameOfNullishError(globalObject, JSValue::decode(object)));
@@ -669,6 +670,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPrivateHas, EncodedJSValue, (Instance* inst
 {
     constexpr Entry entry = Entry::operationAOTPrivateHas;
     AOT_OPERATION_BEGIN_WITHOUT_COLLECTION(instance, entry);
+    SharedCellLocker locker { cellToLock(JSValue::decode(object)) };
     JSCellButterfly* classToken = cellArgument<JSCellButterfly>(token, entry);
     JSValue base = JSValue::decode(object);
     if (!base.isObject()) {
@@ -694,6 +696,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPrivateSet, void, (Instance* instance, Enco
 {
     constexpr Entry entry = Entry::operationAOTPrivateSet;
     AOT_OPERATION_BEGIN(instance, entry);
+    CellLocker locker { cellToLock(JSValue::decode(object)) };
     JSCellButterfly* classToken = cellArgument<JSCellButterfly>(token, entry);
     if (JSValue::decode(object).isUndefinedOrNull()) [[unlikely]] {
         throwException(globalObject, scope, createPrivateNameOfNullishError(globalObject, JSValue::decode(object)));
@@ -735,6 +738,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTPrivateDefine, void, (Instance* instance, E
 {
     constexpr Entry entry = Entry::operationAOTPrivateDefine;
     AOT_OPERATION_BEGIN(instance, entry);
+    CellLocker locker { cellToLock(JSValue::decode(object)) };
     State& state = *instance->state;
     JSCellButterfly* classToken = cellArgument<JSCellButterfly>(token, entry);
     if (!JSValue::decode(object).isObject()) [[unlikely]] {

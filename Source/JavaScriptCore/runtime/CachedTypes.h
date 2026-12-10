@@ -294,7 +294,7 @@ public:
     void setAtomForOrdinal(uint32_t, AtomStringImpl&);
     // 1-3 character strings stored in their slot: length 1 hits SmallStrings, length 2 the VM's shared 65536-entry table.
     static Ref<AtomStringImpl> atomForInlineString(VM&, std::span<const uint8_t, 4> slot);
-    Ref<AtomStringImpl> atomForInlineString(std::span<const uint8_t, 4> slot) { return atomForInlineString(m_vm, slot); }
+    Ref<AtomStringImpl> atomForInlineString(std::span<const uint8_t, 4> slot) { return atomForInlineString(vm(), slot); }
     static String stringForInlineString(std::span<const uint8_t, 4> slot); // the same characters, not atomized
     // Strings stored by ordinal in the embedder's shared DecoderStringTable (externalStringTag slots): every non-empty,
     // non-symbol string when encoding against a table; EncoderStringTable::slotFor (module_info) still inlines 1-3 chars.
@@ -307,7 +307,7 @@ public:
 
     ~Decoder();
 
-    NODELETE VM& vm() { return m_vm; }
+    NODELETE VM& vm() { return vmOfCurrentThread(m_vm); }
     size_t size() const { return m_payloadSize; }
 
     ptrdiff_t offsetOf(const void* ptr) const { return static_cast<const uint8_t*>(ptr) - m_payload; }

@@ -970,14 +970,14 @@ void acceptForeignBinaryData(JSGlobalObject* realm)
 {
     Instance* instance = realm->aotInstance();
     if (instance && instance->state)
-        instance->state->acceptsForeignBinaryData = true;
+        instance->state->home.acceptsForeignBinaryData = true;
 }
 
 void disallowEvaluation(JSGlobalObject* realm)
 {
     Instance* instance = realm->aotInstance();
     if (instance && instance->state)
-        instance->state->disallowsEvaluation = true;
+        instance->state->home.disallowsEvaluation = true;
 }
 
 bool areBuiltinsLockedWithoutImage()

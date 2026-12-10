@@ -465,6 +465,7 @@ struct WasmModuleCompiler {
         policy.air.peepholes.reusesConditionFlags = true;
         policy.targetFeatures = assemblerPolicy.features;
         Wasm::CodeForImage codeForImage { pointers, typeIndices, structLayouts, jit, recorder, flavor };
+        codeForImage.usesThreads = buildContext.options().usesThreads();
         codeForImage.dependsOnFlavor = true;
         codeForImage.policy = &policy;
         codeForImage.pointerSpace = static_cast<uint32_t>(WasmRelocationSpace::Pointers);
@@ -546,6 +547,7 @@ struct WasmModuleCompiler {
 #endif
         RelocationRecorder recorder(jit, assemblerPolicy);
         Wasm::CodeForImage codeForImage { pointers, typeIndices, structLayouts, jit, recorder, flavor };
+        codeForImage.usesThreads = buildContext.options().usesThreads();
         context.codeForImage = &codeForImage;
         MemoryMode mode = flavor == Wasm::ImageCodeFlavor::Trapping ? MemoryMode::Signaling : MemoryMode::BoundsChecking;
         auto compiled = Wasm::parseAndCompileBBQ(context, profiledCallee.get(), callee.get(), info.functions[functionIndex], signature, unlinkedCalls, module.get(), group.get(), info, mode, functionIndex);
@@ -642,6 +644,11 @@ struct WasmModuleCompiler {
             jit.loadPtr(CCallHelpers::Address(GPRInfo::argumentGPR1, Wasm::ImagePointerTable::throwFromFaultHandler * sizeof(void*)), GPRInfo::argumentGPR1);
             jit.farJump(GPRInfo::argumentGPR1, CFunctionPtrTag);
         });
+        if (context.options().usesThreads()) {
+            stubOf(Wasm::ImageStub::Poll) = generate("stub"_s, 4, [](CCallHelpers& jit, RelocationRecorder&) {
+                Wasm::emitPollSlowPath(jit);
+            });
+        }
 
         for (unsigned index = 0; index < info.importFunctionCount(); ++index) {
             code.importStubs.append(generateWithoutRelocations("stub of import"_s, index, [&](CCallHelpers& jit) {
@@ -657,7 +664,7 @@ struct WasmModuleCompiler {
             const Wasm::RTT& rtt = info.rtt(Wasm::TypeSignatureIndex(jsEntrypointTypes[entry]));
             code.jsEntrypoints.append({ jsEntrypointTypes[entry], generateWithoutRelocations("entry from JavaScript"_s, entry, [&](CCallHelpers& jit) {
                 RegisterAtOffsetList registersToSpill = rtt.icEntrypointSavedRegisters();
-                bool isEmitted = rtt.emitJSToWasmICEntrypoint(jit, registersToSpill, nullptr, Wasm::RTT::ICEntrypointImagePointers { pointers.jsEntrypointCallee(entry), Wasm::ImagePointerTable::genericJSEntrypoint });
+                bool isEmitted = rtt.emitJSToWasmICEntrypoint(jit, registersToSpill, nullptr, Wasm::RTT::ICEntrypointImagePointers { pointers.jsEntrypointCallee(entry), Wasm::ImagePointerTable::genericJSEntrypoint, context.options().usesThreads() });
                 RELEASE_ASSERT(isEmitted);
             }) });
         }

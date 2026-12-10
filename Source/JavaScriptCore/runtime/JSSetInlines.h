@@ -26,6 +26,7 @@
 #pragma once
 
 #include "JSSet.h"
+#include "ThreadRestriction.h"
 
 namespace JSC {
 
@@ -46,11 +47,7 @@ ALWAYS_INLINE bool JSSet::isIteratorProtocolFastAndNonObservable()
     if (structure == globalObject->setStructure())
         return true;
 
-    if (getPrototypeDirect() != globalObject->jsSetPrototype())
-        return false;
-
-    // Thread.restrict().
-    if (structure->typeInfo().overridesGetOwnPropertySlot())
+    if (getPrototypeDirect() != globalObject->jsSetPrototype() || isRestrictedToThread(this))
         return false;
 
     SharedCellLocker threadLocker { this };

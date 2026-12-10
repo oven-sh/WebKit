@@ -28,6 +28,7 @@
 #include "JSGlobalObject.h"
 #include "JSSet.h"
 #include "SetPrototype.h"
+#include "ThreadRestriction.h"
 
 namespace JSC {
 
@@ -45,8 +46,7 @@ ALWAYS_INLINE bool setPrimordialWatchpointIsValid(VM& vm, JSSet* object)
     if (!object->hasCustomProperties())
         return true;
 
-    // Thread.restrict().
-    if (object->structure()->typeInfo().overridesGetOwnPropertySlot())
+    if (isRestrictedToThread(object))
         return false;
 
     SharedCellLocker threadLocker { object };

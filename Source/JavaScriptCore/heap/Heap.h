@@ -60,6 +60,7 @@
 #include <wtf/Lock.h>
 #include <wtf/Markable.h>
 #include <wtf/NotFound.h>
+#include <wtf/ScopedLambda.h>
 #include <wtf/SegmentedVector.h>
 #include <wtf/SentinelLinkedList.h>
 #include <wtf/Threading.h>
@@ -437,7 +438,7 @@ public:
     // The most recent collection boundary: the end of the last one, or the start of the one in progress.
     MonotonicTime lastGCBoundaryTime() const { return std::max(m_lastGCEndTime, m_currentGCStartTime); }
     // Live size of the heap (cells and extra memory) as of the last finished collection, eden or full.
-    size_t sizeAfterLastCollection() const { return m_sizeAfterLastCollect; }
+    size_t sizeAfterLastCollection() const { return rootHeap().m_sizeAfterLastCollect; }
     // Everything the mutator has allocated (cells and reported extra memory), the current cycle included. Mutator thread only.
     uint64_t totalBytesAllocated() const { return m_bytesAllocatedInPastCycles + m_nonOversizedBytesAllocatedThisCycle + m_oversizedBytesAllocatedThisCycle; }
     // How much the mutator may allocate before the heap collects by itself: what updateAllocationLimits() decided after the last
@@ -541,7 +542,7 @@ public:
 #if ENABLE(RESOURCE_USAGE)
     // Use this API to report the subset of extra memory that lives outside this process.
     JS_EXPORT_PRIVATE void reportExternalMemoryVisited(size_t);
-    size_t externalMemorySize() { return m_externalMemorySize; }
+    size_t externalMemorySize() { return rootHeap().m_externalMemorySize; }
 #endif
 
     // Use this API to report non-GC memory if you can't use the better API above.
@@ -581,10 +582,10 @@ public:
     Seconds lastFullGCLength() const { return m_lastFullGCLength; }
     Seconds lastEdenGCLength() const { return m_lastEdenGCLength; }
 
-    size_t sizeBeforeLastEdenCollection() const { return m_sizeBeforeLastEdenCollect; }
-    size_t sizeAfterLastEdenCollection() const { return m_sizeAfterLastEdenCollect; }
-    size_t sizeBeforeLastFullCollection() const { return m_sizeBeforeLastFullCollect; }
-    size_t sizeAfterLastFullCollection() const { return m_sizeAfterLastFullCollect; }
+    size_t sizeBeforeLastEdenCollection() const { return rootHeap().m_sizeBeforeLastEdenCollect; }
+    size_t sizeAfterLastEdenCollection() const { return rootHeap().m_sizeAfterLastEdenCollect; }
+    size_t sizeBeforeLastFullCollection() const { return rootHeap().m_sizeBeforeLastFullCollect; }
+    size_t sizeAfterLastFullCollection() const { return rootHeap().m_sizeAfterLastFullCollect; }
 
     void deleteAllCodeBlocks(DeleteAllCodeEffort, bool keepWhatNeedsParsing = false);
     void deleteAllUnlinkedCodeBlocks(DeleteAllCodeEffort, OptionSet<UnlinkedCodeToDelete> = UnlinkedCodeToDelete::Generated);
@@ -641,6 +642,10 @@ public:
     // buffer adopted storage that reportExtraMemoryAllocated() had reported. The first reference counts only the rest
     // as allocated. The size of the heap (extraMemorySize()) gets the whole buffer either way.
     void addReference(JSCell*, ArrayBuffer*, size_t bytesAlreadyReported = 0);
+    // Keeps the auxiliary cell that is the buffer's data alive for as long as the buffer is.
+    void addArrayBufferWithDataInHeap(Ref<ArrayBuffer>&&);
+    // Completes the incoming references of the buffers that this heap's cells refer to. The other threads must be stopped.
+    void flushReferencesToArrayBuffers();
     JS_EXPORT_PRIVATE bool tryReserveCapacityForNewArrayBuffer();
     bool tryGrowListOfArrayBuffersEarly();
     
@@ -669,7 +674,7 @@ public:
     Lock& weakBlockLock() WTF_RETURNS_LOCK(m_weakBlockLock) { return m_weakBlockLock; }
 
 #if ENABLE(RESOURCE_USAGE)
-    size_t blockBytesAllocated() const { return m_blockBytesAllocated; }
+    size_t blockBytesAllocated() const { return rootHeap().m_blockBytesAllocated; }
 #endif
 
     void didAllocateBlock(size_t capacity);
@@ -748,6 +753,10 @@ public:
     void relinquishConn() WTF_REQUIRES_SHARED_CAPABILITY(m_accessHolderRole);
     
     bool mayNeedToStop() { return m_worldState.loadRelaxed() != hasAccessBit; }
+
+    // This heap, or with useJSThreads those of all threads, which are stopped meanwhile.
+    JS_EXPORT_PRIVATE void forEachHeapOfGroup(const ScopedLambda<void(Heap&)>&);
+    JS_EXPORT_PRIVATE void forEachLiveCellOfGroup(const ScopedLambda<IterationStatus(HeapCell*, HeapCell::Kind)>&);
 
     bool isSafeToCollect() const { return m_isSafeToCollect; }
     // Whether a cell of that heap can be reached from this one.
@@ -841,9 +850,18 @@ private:
     JS_EXPORT_PRIVATE void releaseAccessInGroup();
     void setHasAccessInGroup(bool);
     void setIsStoppedInGroup(bool);
-    void runCollectionEpilogueWithThreadsStopped();
-    void runCollectionEpilogueOfOwnThread();
-    size_t proportionalSizeOfGroup(size_t);
+    void adoptStateOfRootHeap();
+    void runCollectionEpilogueWithThreadsStopped(bool mayHaveGarbage);
+    void runCollectionEpilogueOfOwnThread(bool shouldShrink);
+    void releaseMemoryOfIdleThread();
+    void releaseUnusedPagesOfCaches();
+    size_t bytesAllowedPerCycleOfGroup(size_t bytesForThreads);
+    size_t ownExtraMemorySize();
+    // The root VM's heap decides for the group when to collect, and keeps the statistics of all.
+    JS_EXPORT_PRIVATE Heap& rootHeapSlow() const;
+    Heap& rootHeap() const { return threadsEnabled() ? rootHeapSlow() : const_cast<Heap&>(*this); }
+    // Then whatever only its own thread changes is as the last collection left it, and refers to no young cell.
+    bool threadHasSleptThroughEden() const;
 
     void checkConn(GCConductor);
 
@@ -911,6 +929,8 @@ private:
     void reapWeakHandles() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
     void reconcileWeakGCHashTables() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
     void sweepArrayBuffers() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
+    bool addReferenceWithThreads(JSCell*, ArrayBuffer*);
+    size_t firstArrayBufferWithDataToMark() const { return m_collectionScope == CollectionScope::Eden ? m_numberOfOldArrayBuffersWithDataInHeap : 0; }
     void snapshotUnswept() WTF_REQUIRES_CAPABILITY(conductorWithWorldStoppedRole);
     void pruneUnusedSourceProviderCaches() WTF_REQUIRES_SHARED_CAPABILITY(m_accessHolderRole);
 
@@ -1040,6 +1060,9 @@ private:
 
     MarkedSpace m_objectSpace;
     GCIncomingRefCountedSet<ArrayBuffer> m_arrayBuffers;
+    Vector<std::pair<JSCell*, ArrayBuffer*>> m_pendingReferencesToArrayBuffers;
+    Vector<Ref<ArrayBuffer>> m_arrayBuffersWithDataInHeap;
+    size_t m_numberOfOldArrayBuffersWithDataInHeap { 0 };
     size_t m_extraMemorySize { 0 };
     size_t m_deprecatedExtraMemorySize { 0 };
     size_t m_extraMemoryBytesSinceLastCollectionCheck { 0 };
@@ -1086,6 +1109,7 @@ private:
     std::atomic<unsigned> m_weakBlockCount { 0 };
     // For what the other threads of a VMGroup change: protected values and the lists of weak tables.
     SharedStateLock m_threadLock;
+    bool m_hadAllocatedBeforeLastCollection { true };
 
 #if ASSERT_ENABLED
     // JS_EXPORT_PRIVATE matches GCOwnedDataScope.h. Heap.h does not include it, so

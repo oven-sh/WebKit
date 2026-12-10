@@ -29,6 +29,8 @@
 #include "AOTImage.h"
 #include "AOTRemovableFeature.h"
 #include "JSCInlines.h"
+#include "RegExpGlobalDataInlines.h"
+#include "VMGroup.h"
 
 namespace JSC {
 
@@ -40,6 +42,44 @@ void RegExpGlobalData::visitAggregateImpl(Visitor& visitor)
 }
 
 DEFINE_VISIT_AGGREGATE(RegExpGlobalData);
+
+void RegExpGlobalData::reset(VM& vm, JSGlobalObject* owner)
+{
+    m_cachedResult.record(vm, owner, nullptr, jsEmptyString(vm), MatchResult(0, 0), /* oneCharacterMatch */ false);
+    m_substringGlobalAtomCache.clear();
+    m_multiline = false;
+}
+
+RegExpGlobalData& RegExpGlobalDataOfThreads::ensure(VM& vm, JSGlobalObject* owner)
+{
+    unsigned index = vm.groupMember()->index();
+    RegExpGlobalData* data;
+    {
+        Locker locker { m_lock };
+        if (index >= m_data.size())
+            m_data.grow(index + 1);
+        if (m_data[index])
+            return *m_data[index];
+        m_data[index] = makeUnique<RegExpGlobalData>();
+        data = m_data[index].get();
+    }
+    data->reset(vm, owner);
+    return *data;
+}
+
+template<typename Visitor>
+void RegExpGlobalDataOfThreads::visitAggregateImpl(Visitor& visitor)
+{
+    if (!threadsEnabled())
+        return;
+    Locker locker { m_lock };
+    for (auto& data : m_data) {
+        if (data)
+            data->visitAggregate(visitor);
+    }
+}
+
+DEFINE_VISIT_AGGREGATE(RegExpGlobalDataOfThreads);
 
 void RegExpGlobalData::willReadLegacyStatics(VM& vm)
 {

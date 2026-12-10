@@ -100,8 +100,8 @@ inline void MicrotaskQueue::clearForGlobalObject(JSGlobalObject* targetGlobalObj
 
 inline MicrotaskQueue& JSGlobalObject::microtaskQueue() const
 {
-    if (threadsEnabled() && &vm() != m_vm) [[unlikely]]
-        return vm().defaultMicrotaskQueue();
+    if (VM& vm = this->vm(); &vm != m_vm) [[unlikely]]
+        return vm.defaultMicrotaskQueue();
     return m_microtaskQueue.get();
 }
 
@@ -111,12 +111,12 @@ inline void JSGlobalObject::queueMicrotask(VM& vm, QueuedTask&& task)
         queueMicrotaskSlow(vm, WTF::move(task));
         return;
     }
-    SUPPRESS_UNCOUNTED_ARG microtaskQueue().enqueue(WTF::move(task));
+    SUPPRESS_UNCOUNTED_ARG m_microtaskQueue->enqueue(WTF::move(task));
 }
 
 inline void JSGlobalObject::queueMicrotask(VM& vm, InternalMicrotask job, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2)
 {
-    SUPPRESS_UNCOUNTED_LOCAL MicrotaskQueue& queue = microtaskQueue();
+    SUPPRESS_UNCOUNTED_LOCAL MicrotaskQueue& queue = m_microtaskQueue.get();
     if (!m_canFastQueueMicrotask || vm.crossTaskToken() || !queue.canEnqueueWithoutSlowPath()) [[unlikely]] {
         queueMicrotaskSlow(vm, job, payload, argument0, argument1, argument2);
         return;
@@ -127,7 +127,7 @@ inline void JSGlobalObject::queueMicrotask(VM& vm, InternalMicrotask job, uint8_
 #if USE(BUN_JSC_ADDITIONS)
 inline void JSGlobalObject::queueMicrotask(VM& vm, InternalMicrotask job, uint8_t payload, JSValue argument0, JSValue argument1, JSValue argument2, JSValue argument3)
 {
-    SUPPRESS_UNCOUNTED_LOCAL MicrotaskQueue& queue = microtaskQueue();
+    SUPPRESS_UNCOUNTED_LOCAL MicrotaskQueue& queue = m_microtaskQueue.get();
     if (!m_canFastQueueMicrotask || vm.crossTaskToken() || !queue.canEnqueueWithoutSlowPath()) [[unlikely]] {
         queueMicrotaskSlow(vm, job, payload, argument0, argument1, argument2, argument3);
         return;

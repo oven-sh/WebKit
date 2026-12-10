@@ -575,6 +575,7 @@ void Object::willCreateField(State&, const FieldData& field)
 
 void Object::didCreateField(State& state, const FieldData& field, bool withStorage)
 {
+    publicationFence();
     if (isListedOnlyByKeyOrder(field.slot.representation()) && isInKeyOrder(state, field)) [[unlikely]]
         return;
     if (withStorage)
@@ -770,7 +771,7 @@ std::optional<std::span<const FieldAsProperty>> Object::fieldsInKeyOrderSlow() c
     State& state = this->state();
     uint32_t orderAndCount = orderWord() & orderAndCountMask;
     auto fields = state.objects->keyOrders.propertiesInOrder(*state.instance.vm, layout(), orderAndCount);
-    if (fields)
+    if (fields && !threadsEnabled())
         compiledStructure().setListedFields({ orderAndCount, static_cast<uint32_t>(fields->size()), fields->data() });
     return fields;
 }
@@ -1025,6 +1026,7 @@ static NEVER_INLINE JSCellButterfly* keysOfSharedOrderWithoutNumber(VM& vm, cons
 
 JSCellButterfly* Object::keys(VM& vm, KeyListKind kind) const
 {
+    SharedCellLocker locker { cellToLock() };
     if (!hasNumberedKeyOrder(*this))
         return keysOfSharedOrderWithoutNumber(vm, *this, kind);
     if (hasExtraProperties())
@@ -1061,6 +1063,7 @@ static bool enumerableNamesFollowFromStructureAndOrderWord(VM& vm, const Object&
 
 JSCellButterfly* Object::enumerableKeys(VM& vm) const
 {
+    SharedCellLocker locker { cellToLock() };
     if (!hasNumberedKeyOrder(*this) || !hasExtraProperties())
         return keys(vm);
     return keysOfObjectWithExtraProperties(vm, *this, HiddenKeys::LeftOut);
@@ -1209,6 +1212,7 @@ bool Object::areEnumeratedNamesFixed(JSGlobalObject* globalObject, JSObject* bas
 
 JSPropertyNameEnumerator* Object::propertyNameEnumerator(JSGlobalObject* globalObject)
 {
+    SharedCellLocker locker { cellToLock() };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     State& state = this->state();
@@ -1283,6 +1287,7 @@ JSPropertyNameEnumerator* Object::propertyNameEnumerator(JSGlobalObject* globalO
 
 JSPropertyNameEnumerator* Object::enumeratorOfFinalObject(JSGlobalObject* globalObject, JSObject* base)
 {
+    SharedCellLocker locker { base };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     ASSERT(base->type() == FinalObjectType);

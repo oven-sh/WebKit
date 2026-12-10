@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include "ThreadsEnabled.h"
 #include <wtf/Platform.h>
 
 #if USE(BUN_JSC_ADDITIONS)
@@ -180,8 +181,8 @@ public:
     void visitRoots(AbstractSlotVisitor&) final;
     void clearCachesInEpilogue() final;
 
-    StringArena& stringArena() { return m_arena; }
-    StringArena& arena() { return m_arena; }
+    StringArena& stringArena() { return arena(); }
+    StringArena& arena() { return threadsEnabled() ? arenaOfCurrentThread() : m_arena; }
 
     const UTF8CString* cachedUTF8(StringImpl&);
     const UTF8CString& cacheUTF8(StringImpl&, UTF8CString&&);
@@ -197,6 +198,8 @@ public:
     static ThreadsafeDispatchFunction threadsafeDispatch() { return s_threadsafeDispatch; }
 
 private:
+    JS_EXPORT_PRIVATE static StringArena& arenaOfCurrentThread();
+
     Vector<WriteBarrier<JSFFICallback>> m_liveCallbacks;
     JS_EXPORT_PRIVATE static ThreadsafeDispatchFunction s_threadsafeDispatch;
     struct UTF8CacheEntry {
