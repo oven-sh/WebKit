@@ -1797,13 +1797,14 @@ bool ClassTable::tryDefineAgainWithKeptStructures(JSGlobalObject* globalObject, 
 
 Closure* ClassTable::defineClassWhereItIsEvaluated(JSGlobalObject* globalObject, Closure* allocated, const LayoutData& classLayout, JSValue parent, JSValue prototypeParent)
 {
+    auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
     DefinitionScope definitionScope(*this, classLayout);
     FunctionID constructor = functionOfOwnClosure(*allocated);
     JSCell* registered = m_state.objects->closures.closureIfCreated(constructor);
     auto* only = hasOneClassObject(classLayout) ? dynamicDowncast<Closure>(registered) : nullptr;
     Closure* classObject = only ? only : allocated;
     defineClass(globalObject, classObject, classLayout, parent, prototypeParent, constructor, registered);
-    return classObject;
+    return scope.exception() ? nullptr : classObject;
 }
 
 void ClassTable::defineClass(JSGlobalObject* globalObject, Closure* classObject, const LayoutData& classLayout, JSValue parent, JSValue prototypeParent)
