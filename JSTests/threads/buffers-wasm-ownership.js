@@ -83,6 +83,19 @@ asyncTest(async () => {
     shouldBe(await new Thread(() => suspendOn(new Thread(() => (fullGC(), 7)).asyncJoin())).asyncJoin(), 7);
     await shouldReject(new Thread(() => WebAssembly.promising(main.answer)()).asyncJoin(), ConcurrentAccessError);
 
+    // Only suspended frames of another thread refer to these.
+    const objects = Array.from({ length: 50 }, (_, i) => ({ value: [i] }));
+    const weakRefs = objects.map(object => new WeakRef(object));
+    releaseWeakRefs();
+    await new Thread(async () => {
+        const { promise, resolve } = Promise.withResolvers();
+        const keep = WebAssembly.promising(instantiate(new WebAssembly.Suspending(() => promise)).keep);
+        const results = weakRefs.map(() => keep(objects.shift()));
+        fullGC();
+        resolve();
+        (await Promise.all(results)).forEach((object, i) => shouldBe(weakRefs[i].deref(), object));
+    }).asyncJoin();
+
     // The frames cannot follow the reaction to the thread that settles the promise.
     const { promise, resolve } = Promise.withResolvers();
     const outcome = suspendOn(promise).catch(error => error);

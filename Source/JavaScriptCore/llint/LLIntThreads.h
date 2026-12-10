@@ -109,6 +109,7 @@ private:
 #if ENABLE(AOT) && !CPU(ARM64E) && !ENABLE(C_LOOP)
 extern "C" void llint_threads_array_push_thunk();
 extern "C" void llint_threads_bound_function_call_thunk();
+extern "C" void llint_threads_typed_array_length_thunk();
 #endif
 
 } } // namespace JSC::LLInt

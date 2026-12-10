@@ -94,7 +94,7 @@ public:
     }
     JSCell* classObjectHeldWhileReached(FunctionID constructor) const
     {
-        if (threadsEnabled()) [[unlikely]]
+        if (m_hasOtherThreads) [[unlikely]]
             return classObjectOutsideClosureTable(constructor);
         return constructor && !m_evaluationsHeldWhileReached.isEmpty() ? m_evaluationsHeldWhileReached.get(constructor.index()).classObject : nullptr;
     }
@@ -175,6 +175,7 @@ public:
     enum class StaticFieldsOfPart : bool { MoveToProperties, StayInVariables };
     void createClassPart(JSGlobalObject*, Closure* classObject, ClassPart, StaticFieldsOfPart = StaticFieldsOfPart::MoveToProperties);
     void forgetEvaluationOf(const LayoutData&);
+    void willStartFirstThread(VM&);
     JSObject* createMethodClosure(VM&, Closure* classObject, const LayoutData&, const MethodData&);
 
     enum class HolderState : uint8_t { Unknown, AsDefinitionMadeIt, NotTouched };
@@ -657,8 +658,11 @@ private:
 
     bool isBeingDefined(const LayoutData&, ClassSide, UniquedStringImpl*) const;
 
-    // With threads, a class goes into the tables that compiled code reads only when it has its members.
+    // A lazy holder is rebuilt in place by the first read that needs its members, which no other thread could run beside.
+    // So once there are threads, a class goes into the tables that compiled code reads only when it has all its members.
     class DefinitionScope;
+    void finishLazyClass(VM&, const LayoutData&);
+    bool m_hasOtherThreads { false };
     struct UnfinishedClass {
         const LayoutData* classLayout;
         JSCell* classObject;

@@ -373,12 +373,24 @@ static NEVER_INLINE void createClassObject(Closure* classObject, ClassTable::Sta
     state.objects->classes.createClassPart(state.instance.globalObject, classObject, ClassTable::ClassPart::ClassObject, staticFields);
 }
 
+static NEVER_INLINE void moveStaticFieldsToProperties(VM& vm, Closure& classObject)
+{
+    if (!threadsEnabled() || !Object::otherThreadsMayRun(vm))
+        return StaticFields::moveToProperties(vm, classObject);
+    // Compiled code stores to a variable that it has just found filled.
+    vm.group()->runWithOtherThreadsStopped(vm, scopedLambda<void()>([&] {
+        CellLocker locker { &classObject };
+        if (classObject.hasStaticFieldsLeft())
+            StaticFields::moveToProperties(vm, classObject);
+    }));
+}
+
 void Closure::ensureClassObject(VM& vm)
 {
     if (isLazyClassObject())
         createClassObject(this, ClassTable::StaticFieldsOfPart::MoveToProperties);
     else if (hasStaticFieldsLeft()) [[unlikely]]
-        StaticFields::moveToProperties(vm, *this);
+        moveStaticFieldsToProperties(vm, *this);
 }
 
 void Closure::ensureStaticMethods(VM&)
