@@ -676,7 +676,8 @@ void VMGroup::paceAllocation(VM& vm)
     size_t bytes = std::exchange(vm.groupMember()->m_bytesNotPaced, 0);
     if (!bytes || !collectorWaitsForStragglers())
         return;
-    double excess = static_cast<double>(m_bytesAllocatedWhileOverdue.fetch_add(bytes, std::memory_order_relaxed) + bytes) / std::max<size_t>(bytesAllowedPerCycle(), 64 * MB);
+    size_t unit = std::max(bytesAllowedPerCycle(), std::min<size_t>(vm.heap.memoryLimitForGrowth() / 64, 256 * MB));
+    double excess = static_cast<double>(m_bytesAllocatedWhileOverdue.fetch_add(bytes, std::memory_order_relaxed) + bytes) / unit;
     Seconds delay = std::min(100_us * excess * excess * excess * bytes / MB, 1_s);
     if (delay < 50_us)
         return;
