@@ -172,15 +172,20 @@ private:
     bool m_wasAskedSinceIdleCheck WTF_GUARDED_BY_LOCK(*m_lock) { false };
 };
 
-CagedAlignedMemoryAllocator::CagedAlignedMemoryAllocator() = default;
+CagedAlignedMemoryAllocator::CagedAlignedMemoryAllocator(MarkedBlockCage* cageOfRootVM)
+    : m_cage(cageOfRootVM)
+    , m_isOfThreadVM(cageOfRootVM)
+{
+}
 
 CagedAlignedMemoryAllocator::~CagedAlignedMemoryAllocator() = default;
 
 void* CagedAlignedMemoryAllocator::tryAllocateBlockToFill()
 {
-    bool mayStartThread = true;
+    // A helper for each of the threads would only take their cores.
+    bool mayStartThread = !m_isOfThreadVM;
 #if ENABLE(AOT)
-    mayStartThread = !AOT::RuntimeHooks::isInNoHelperThreadsScope();
+    mayStartThread &= !AOT::RuntimeHooks::isInNoHelperThreadsScope();
 #endif
     if (mayStartThread && Options::useWarmUpMarkedBlocks() && Options::warmUpMarkedBlockCount() && !VM::isInMiniMode() && ++m_numberOfBlocksToFillRequested >= Options::warmUpMarkedBlockStartAfterBlocks()) {
         if (!m_residentBlocks) {
