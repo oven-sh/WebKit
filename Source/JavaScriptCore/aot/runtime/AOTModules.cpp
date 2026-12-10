@@ -2983,7 +2983,9 @@ bool Modules::setMockInPlaceOfLibraryModule(ModuleID module, JSObject* mock, JSV
         auto standing = m_activeMockCalls.find(module);
         std::optional<uint32_t> momentStandingMockWasLaid = stoodInPlace && standing != m_activeMockCalls.end() ? std::optional(standing->value.moment) : std::nullopt;
         noteMomentMockComesInPlace(module, mock, stoodInPlace, false);
-        if (!stoodInPlace) {
+        // The next test file begins with the preload's mock, and what the preload has loaded reads it.
+        bool isBackForNextTestFile = ensureLoaded(module).preloadMock.get() == mock && m_momentOfModuleReset <= m_instance.vm->aotState().momentOfTestFile;
+        if (!stoodInPlace && !isBackForNextTestFile) {
             displaceLibraryOriginal(module, LibraryMock::Replaces);
             RETURN_IF_EXCEPTION(scope, false);
         }
