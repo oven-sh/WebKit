@@ -56,7 +56,7 @@ ALWAYS_INLINE JSValue Structure::storedPrototype(const JSObject* object) const
     ASSERT(isCompilationThread() || Thread::mayBeGCThread() || object->structure() == this);
     if (hasMonoProto())
         return storedPrototype();
-    return object->getDirect(knownPolyProtoOffset);
+    return object->polyProtoDirect();
 }
 
 ALWAYS_INLINE JSObject* Structure::storedPrototypeObject(const JSObject* object) const
@@ -64,7 +64,7 @@ ALWAYS_INLINE JSObject* Structure::storedPrototypeObject(const JSObject* object)
     ASSERT(isCompilationThread() || Thread::mayBeGCThread() || object->structure() == this);
     if (hasMonoProto())
         return storedPrototypeObject();
-    JSValue proto = object->getDirect(knownPolyProtoOffset);
+    JSValue proto = object->polyProtoDirect();
     if (proto.isNull())
         return nullptr;
     return asObject(proto);

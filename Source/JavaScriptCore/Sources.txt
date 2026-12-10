@@ -845,6 +845,7 @@ runtime/CacheableIdentifier.cpp
 runtime/CachedBytecode.cpp
 runtime/CachedSpecialPropertyAdaptiveStructureWatchpoint.cpp
 runtime/CachedTypes.cpp
+runtime/CellLockValidation.cpp
 runtime/ImmutablePropertyNames.cpp @no-unify
 runtime/JSObjectElementsStartOffset.cpp @no-unify
 runtime/JSObjectFrozenElements.cpp @no-unify
