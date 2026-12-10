@@ -303,6 +303,8 @@ public:
     VM& rootVM() const { return *m_rootVM; }
     bool isThreadVM() const { return m_rootVM != this; }
     void createCellsThatThreadsShare();
+    void didMoveToCurrentThread() { m_slotOfMachineCode = ThreadLocks::slotOfMachineCode(); }
+    static constexpr ptrdiff_t offsetOfSlotOfMachineCode() { return OBJECT_OFFSETOF(VM, m_slotOfMachineCode); }
 
     Watchdog* watchdog() { return m_watchdog.getIfExists(); }
     Watchdog& ensureWatchdog() { return m_watchdog.get(*this); }
@@ -499,6 +501,8 @@ private:
     VM* const m_rootVM;
     const std::unique_ptr<VMGroupMember> m_groupMember;
     VMGroup* const m_group;
+    // That of the thread which has the API lock.
+    ThreadLocks::Slot* m_slotOfMachineCode { nullptr };
 
     bool hasEntryScopeServiceRequest(EntryScopeService service)
     {

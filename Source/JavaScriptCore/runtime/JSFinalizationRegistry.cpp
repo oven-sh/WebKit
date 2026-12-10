@@ -32,6 +32,7 @@
 #include "GlobalObjectMethodTable.h"
 #include "JSCInlines.h"
 #include "JSInternalFieldObjectImplInlines.h"
+#include "JSThread.h"
 
 namespace JSC {
 
@@ -49,6 +50,11 @@ JSFinalizationRegistry* JSFinalizationRegistry::create(VM& vm, Structure* struct
     return instance;
 }
 
+static uint32_t threadIDForFinalizationRegistry(VM& vm)
+{
+    return vm.isThreadVM() ? static_cast<uint32_t>(JSThread::currentID(vm)) : 0;
+}
+
 void JSFinalizationRegistry::finishCreation(VM& vm, JSGlobalObject* globalObject, JSObject* callback)
 {
     ASSERT(callback->isCallable());
@@ -56,6 +62,7 @@ void JSFinalizationRegistry::finishCreation(VM& vm, JSGlobalObject* globalObject
     for (unsigned index = 0; index < values.size(); ++index)
         Base::internalField(index).setWithoutWriteBarrier(values[index]);
     internalField(Field::Callback).setWithoutWriteBarrier(callback);
+    m_threadID = threadIDForFinalizationRegistry(vm);
     Base::finishCreation(vm);
 
     // Init the DOM wrapper for our document now: reconciliation runs during the GC flip, where no
@@ -89,7 +96,7 @@ ALWAYS_INLINE void JSFinalizationRegistry::visitChildrenImpl(JSCell* cell, Visit
     totalBufferSizesInBytes += thisObject->m_liveRegistrations.capacity() * sizeof(typename decltype(thisObject->m_deadRegistrations)::KeyValuePairType);
     totalBufferSizesInBytes += thisObject->m_noUnregistrationLive.capacity() * sizeof(decltype(thisObject->m_noUnregistrationLive.takeLast()));
     totalBufferSizesInBytes += thisObject->m_noUnregistrationDead.capacity() * sizeof(decltype(thisObject->m_noUnregistrationLive.takeLast()));
-    thisObject->vm().heap.reportExtraMemoryVisited(totalBufferSizesInBytes);
+    thisObject->heap()->reportExtraMemoryVisited(totalBufferSizesInBytes);
 }
 
 DEFINE_VISIT_CHILDREN(JSFinalizationRegistry);
@@ -161,10 +168,19 @@ void JSFinalizationRegistry::reconcileWeakReferencesAtGCEnd(VM& vm, CollectionSc
         return !bucket.value.size();
     });
 
+    if (m_threadID && m_threadID != threadIDForFinalizationRegistry(vm)) [[unlikely]] {
+        m_threadID = 0;
+        m_hasAlreadyScheduledWork = false;
+    }
+
     if (!m_hasAlreadyScheduledWork && (readiedCell || deadCount(locker))) {
-        auto weakTicket = vm.deferredWorkTimer->addPendingWork(DeferredWorkTimer::WorkType::ImminentlyScheduled, vm, this, { });
-        bool queued = vm.deferredWorkTimer->scheduleWorkSoonIfActive(weakTicket, [this](DeferredWorkTimer::Ticket&) {
+        VM& cleanupVM = m_threadID ? vm : vm.rootVM();
+        auto weakTicket = cleanupVM.deferredWorkTimer->addPendingWork(DeferredWorkTimer::WorkType::ImminentlyScheduled, cleanupVM, this, { });
+        bool queued = cleanupVM.deferredWorkTimer->scheduleWorkSoonIfActive(weakTicket, [this](DeferredWorkTimer::Ticket&) {
             JSGlobalObject* globalObject = this->realm();
+            // The Thread can have ended first, and left the task to the next one that uses its VM.
+            if (m_threadID != threadIDForFinalizationRegistry(globalObject->vm())) [[unlikely]]
+                return;
             this->m_hasAlreadyScheduledWork = false;
             this->runFinalizationCleanup(globalObject);
         });

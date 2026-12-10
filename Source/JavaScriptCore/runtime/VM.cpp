@@ -2561,6 +2561,8 @@ void VM::visitAggregateImpl(Visitor& visitor)
 {
     if (m_group) {
         visitor.appendUnbarriered(m_groupMember->thread);
+        for (JSCell* target : m_groupMember->keptWeakRefTargets.ofJob(m_currentWeakRefVersion))
+            visitor.appendUnbarriered(target);
         if (auto* state = m_groupMember->realmState.get())
             state->visitAggregate(visitor);
         if (!isThreadVM()) {

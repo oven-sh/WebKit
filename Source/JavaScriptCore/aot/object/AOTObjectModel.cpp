@@ -55,12 +55,30 @@ WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
 
 namespace JSC { namespace AOT {
 
+struct ObjectModel::SharedTables {
+    WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(SharedTables);
+
+    explicit SharedTables(State& state)
+        : keyOrders(state)
+        , closures(state)
+        , classes(state)
+    {
+    }
+
+    KeyOrderTable keyOrders;
+    ClosureTable closures;
+    ClassTable classes;
+};
+
 ObjectModel::ObjectModel(State& state)
-    : layouts(state)
-    , structures(state)
-    , keyOrders(state)
-    , closures(state)
-    , classes(state)
+    : storageOfLayouts(makeUniqueWithoutFastMallocCheck<RuntimeLayoutTable>(state))
+    , storageOfStructures(makeUniqueWithoutFastMallocCheck<StructureTable>(state))
+    , storageOfSharedTables(state.isView() ? nullptr : makeUnique<SharedTables>(state))
+    , layouts(*storageOfLayouts)
+    , structures(*storageOfStructures)
+    , keyOrders(state.isView() ? state.home.objects->keyOrders : storageOfSharedTables->keyOrders)
+    , closures(state.isView() ? state.home.objects->closures : storageOfSharedTables->closures)
+    , classes(state.isView() ? state.home.objects->classes : storageOfSharedTables->classes)
     , caches(makeUnique<ObjectModelCaches>(state))
 {
 }

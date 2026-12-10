@@ -7,6 +7,7 @@
 
 #include <JavaScriptCore/ThreadLocks.h>
 #include <wtf/Condition.h>
+#include <wtf/HashSet.h>
 #include <wtf/Lock.h>
 #include <wtf/ScopedLambda.h>
 #include <wtf/TZoneMalloc.h>
@@ -56,6 +57,22 @@ public:
     // destroy them, so one that sleeps for long calls VMGroup::sweepWhileIdle().
     bool hasGarbage() const { return m_hasGarbage.load(std::memory_order_relaxed); }
     static constexpr Seconds sleepBeforeSweeping = 50_ms;
+
+    // What this thread has got out of the WeakRefs of other threads. It stays alive until this thread's job ends.
+    class KeptWeakRefTargets {
+    public:
+        HashSet<JSCell*>& ofJob(uintptr_t weakRefVersion) LIFETIME_BOUND
+        {
+            if (std::exchange(m_weakRefVersion, weakRefVersion) != weakRefVersion)
+                m_targets.clear();
+            return m_targets;
+        }
+
+    private:
+        HashSet<JSCell*> m_targets;
+        uintptr_t m_weakRefVersion { 0 };
+    };
+    KeptWeakRefTargets keptWeakRefTargets;
 
     // The LazyProperty that this thread waits for another to initialize. Under EngineLock::Code.
     uintptr_t* awaitedLazyProperty { nullptr };
