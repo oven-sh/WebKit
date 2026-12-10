@@ -27,9 +27,9 @@ static SharedBase sharedBaseOf(const ValueContext& access)
 Boxed SharedElementEmitter::positionOf(const ValueContext& value)
 {
     ValueID position = value->positionOperand();
-    if (representationOf(position) == Representation::JSValue)
-        return in<Boxed>(position);
-    return emitter<ElementAccessEmitter>().boxedPosition(position);
+    if (representationOf(position) == Representation::Double)
+        return emitter<ElementAccessEmitter>().boxedPosition(position);
+    return boxedOperand(value, position);
 }
 
 Boxed SharedElementEmitter::storedValue(const OperationContext& context, ValueID stored)
