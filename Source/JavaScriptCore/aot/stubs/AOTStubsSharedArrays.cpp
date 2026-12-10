@@ -12,6 +12,7 @@
 #include "AOTRuntimeTable.h"
 #include "AOTStubHelpers.h"
 #include "AOTStubRegisters.h"
+#include "AOTStubsCallLists.h"
 #include "AOTStubsCollections.h"
 #include "Butterfly.h"
 #include "CellLockAssembler.h"
@@ -125,7 +126,7 @@ static Jump branchIfHasNoVector(StubAssembler& jit, GPRReg cell)
     return jit.branchTest8(CCallHelpers::Zero, Address(cell, JSCell::indexingTypeAndMiscOffset()), TrustedImm32(IndexingShapeMask));
 }
 
-static void returnConstant(StubAssembler& jit, JSValue value)
+static void returnImmediate(StubAssembler& jit, JSValue value)
 {
     jit.move(CCallHelpers::TrustedImm64(JSValue::encode(value)), jit.result());
     jit.returnToCaller();
@@ -144,7 +145,7 @@ static void generateGet(StubAssembler& jit)
     jit.and32(TrustedImm32(pristineArray), failed.header);
     slowPath.append(jit.branch32(CCallHelpers::NotEqual, failed.header, TrustedImm32(pristineArray)));
     slowPath.append(jit.branchTest32(CCallHelpers::Signed, jit.operand(1)));
-    returnConstant(jit, jsUndefined());
+    returnImmediate(jit, jsUndefined());
 
     failed.other.link(&jit);
     if (takesViews(jit))
@@ -164,7 +165,7 @@ static void generateFind(StubAssembler& jit)
     hasNoVector.link(&jit);
     failed.isNoCell.link(&jit);
     failed.isOutside.link(&jit);
-    returnConstant(jit, JSValue());
+    returnImmediate(jit, JSValue());
 }
 
 struct StoreRegisters {
@@ -378,7 +379,7 @@ static void generateFindLength(StubAssembler& jit)
     returnLength();
 
     failed.link(&jit);
-    returnConstant(jit, JSValue());
+    returnImmediate(jit, JSValue());
 }
 
 } // namespace SharedArrayStubs
@@ -416,6 +417,8 @@ bool needsUnsharedOperand(StubKey key, const StubOptions& options)
         WeakSetAdd, WeakMapGet, WeakMapHas, WeakSetHas, MapNextFrontEnd, SetNextFrontEnd, NextSetElement,
     };
     StubFamily family = key.family();
+    if ((family == CallWithArray || family == ConstructWithArray) && (key.form() & formBitOfSharedList))
+        return false;
     bool iteratesCollection = family == NewIterator && key != newIterator(IteratedClass::Array);
     return (options.usesThreads && std::ranges::contains(ofObjects, family))
         || (options.sharesArrays && std::ranges::contains(ofArrays, family))

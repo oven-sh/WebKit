@@ -13,7 +13,6 @@
 #include "AOTConversionEmitter.h"
 #include "AOTElementEmitterAllocation.h"
 #include "AOTEntryEmitter.h"
-#include "AOTSharedElementEmitter.h"
 #include "AOTStubsCallLists.h"
 #include "AOTStubsCalls.h"
 #include "AOTVector.h"
@@ -39,9 +38,9 @@ void CallEmitter::generateCallList(const ValueContext& value)
         callWithLiteralAndList(value, callee, thisValue, literal);
         return;
     }
-    LValue list = SharedElementEmitter(generator()).listToSpread(value, value->listOperand()).value();
+    LValue list = in<CellPointer>(value->listOperand()).value();
     ConventionCall call {
-        .stub = callWithArray(positionOf(value)),
+        .stub = callWithArray(positionOf(value), value.isShared()),
         .stubOperands = singleElementSpan(list),
         .callee = callee.value(),
         .thisValue = thisValue.value(),
@@ -98,7 +97,7 @@ Boxed CallEmitter::constructValue(const OperationContext& context, ConstructSynt
 
 Boxed CallEmitter::constructWithArray(const OperationContext& context, ConstructSyntax syntax, Boxed callee, Boxed newTarget, CellPointer list)
 {
-    return Boxed(callStub(context, AOT::constructWithArray(syntax), { callee.value(), newTarget.value(), list.value() }, { .constructs = true }).first);
+    return Boxed(callStub(context, AOT::constructWithArray(syntax, context.isShared()), { callee.value(), newTarget.value(), list.value() }, { .constructs = true }).first);
 }
 
 void CallEmitter::generateConstruct(const ValueContext& value)
@@ -144,7 +143,7 @@ void CallEmitter::generateConstructList(const ValueContext& value)
     RELEASE_ASSERT(!value.returnCall());
     Boxed callee = in<Boxed>(value->calleeOperand());
     Boxed newTarget = inOptional<Boxed>(value->newTargetOperand()).value_or(callee);
-    defineResultOfCallByValue(value, constructWithArray(value, ConstructSyntax::NewExpression, callee, newTarget, SharedElementEmitter(generator()).listToSpread(value, value->listOperand())));
+    defineResultOfCallByValue(value, constructWithArray(value, ConstructSyntax::NewExpression, callee, newTarget, in<CellPointer>(value->listOperand())));
 }
 
 } } } // namespace JSC::AOT::Typed

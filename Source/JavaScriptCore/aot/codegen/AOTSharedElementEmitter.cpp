@@ -52,13 +52,6 @@ Boxed SharedElementEmitter::resultInBuffer(Pointer buffer, unsigned index)
     return Boxed(m_out.load64(m_out.address(m_heaps.argumentBuffer, buffer.value(), index * sizeof(EncodedJSValue))));
 }
 
-CellPointer SharedElementEmitter::listToSpread(const ValueContext& value, ValueID list)
-{
-    if (!value->isShared() || operationAt(list).opcode == Opcode::NewArgumentList)
-        return in<CellPointer>(list);
-    return callOperation<CellPointer>(value, RuntimeOperation::NewArgumentList, { boxCell(in<CellPointer>(list)) });
-}
-
 void SharedElementEmitter::defineAnswer(const ValueContext& value, Condition answer)
 {
     if (value.isBranchCondition() || value.representation() == Representation::Boolean)
@@ -126,8 +119,6 @@ void SharedElementEmitter::generate(const ValueContext& value)
         defineAnswer(value, boolean(false));
     else if (countsThatAreZero.contains(opcode))
         define(value, emitter<ConstantEmitter>().constantOf(jsNumber(0), value.representation()));
-    else if (opcode == Opcode::HasContiguousIndex)
-        defineAnswer(value, isNotEmpty(findElement(value, value->arrayOperand())));
     else if (opcode == Opcode::GetContiguousIndex) {
         Boxed element = findElement(value, value->arrayOperand());
         defineElement(value, select(isNotEmpty(element), element, undefined()));

@@ -434,7 +434,7 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTStepSharedCollection, UGPRPair, (I
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTTableOfSharedCollection, EncodedJSValue, (Instance* instance, JSCell* collection))
 {
     auto& step = instance->vm->aotState().lastSharedStep;
-    JSCell* table = step.collection == collection ? step.table : static_cast<JSOrderedHashTable<MapTraits>*>(collection)->storage();
+    JSCell* table = step.collection == collection && step.table ? step.table : static_cast<JSOrderedHashTable<MapTraits>*>(collection)->storage();
     return JSValue::encode(table ? JSValue(table) : jsNull());
 }
 

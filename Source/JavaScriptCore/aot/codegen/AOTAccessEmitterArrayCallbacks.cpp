@@ -21,6 +21,7 @@
 #include "AOTNameClass.h"
 #include "AOTOpcodeSets.h"
 #include "AOTStubsArrayCallbacks.h"
+#include "AOTStubsPropertyKeys.h"
 #include "AOTTypeArena.h"
 #include <algorithm>
 #include <array>

@@ -16,7 +16,6 @@
 #include "AOTIRProgram.h"
 #include "AOTInstance.h"
 #include "AOTLayout.h"
-#include "AOTSharedElementEmitter.h"
 #include <wtf/Vector.h>
 
 namespace JSC { namespace AOT { namespace Typed {
@@ -190,7 +189,7 @@ void ClassEmitter::generateSuperConstructList(const ValueContext& value)
 {
     Boxed parent = in<Boxed>(value->parentOperand());
     Boxed newTarget = in<Boxed>(value->newTargetOperand());
-    CellPointer list = SharedElementEmitter(generator()).listToSpread(value, value->listOperand());
+    CellPointer list = in<CellPointer>(value->listOperand());
     define(value, emitter<CallEmitter>().constructWithArray(value, ConstructSyntax::SuperCall, parent, newTarget, list));
 }
 

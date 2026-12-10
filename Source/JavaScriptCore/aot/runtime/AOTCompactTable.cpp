@@ -951,7 +951,7 @@ bool CompactTable::add(JSGlobalObject* globalObject, JSObject* owner, JSValue ke
         RETURN_IF_EXCEPTION(scope, false);
     }
     if (key.isString() && asString(key)->isRope()) {
-        if (asString(key)->isSubstring() && !threadsEnabled())
+        if (asString(key)->isSubstring())
             table->resolveSubstringKey(uncheckedDowncast<JSRopeString>(asString(key)));
         else if (Instance* instance = Instance::of(globalObject); !instance || !tryResolveLongText(*instance, asString(key))) {
             asString(key)->value(globalObject);
@@ -1462,7 +1462,7 @@ std::optional<uint32_t> CompactTable::findString(JSGlobalObject* globalObject, J
 {
     if (isInImage())
         return findInImage(globalObject, key);
-    if (key->isSubstring() && !threadsEnabled()) {
+    if (key->isSubstring()) {
         auto characters = key->view(globalObject);
         auto entry = characters->is8Bit() ? findCharacters(characters->span8()) : findCharacters(characters->span16());
         if (entry)
@@ -2087,7 +2087,7 @@ static ALWAYS_INLINE CompactTable::Lookup tryFindRopeOfPartsQuickly(VM& vm, Comp
 static ALWAYS_INLINE CompactTable::QuickLookup tryFindSubstringQuickly(JSObject* collection, JSValue key, bool isMembershipTest, JSValue& value)
 {
     using QuickLookup = CompactTable::QuickLookup;
-    if (!key.isString() || !asString(key)->isSubstring() || threadsEnabled())
+    if (!key.isString() || !asString(key)->isSubstring())
         return QuickLookup::Unknown;
     CompactTable* table = CompactTable::tableOf(collection);
     if (!table)
@@ -2126,10 +2126,6 @@ template<Entry entry>
 static NEVER_INLINE OperationReturnType<EncodedJSValue> JIT_OPERATION_ATTRIBUTES findInCollectionGeneric(Instance* instance, JSCell* collection, EncodedJSValue lookupKey)
 {
     AOT_OPERATION_BEGIN(instance, entry);
-    if (threadsEnabled() && JSValue::decode(lookupKey).isString()) [[unlikely]] {
-        asString(JSValue::decode(lookupKey))->value(globalObject);
-        OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
-    }
     CompactTable* table = CompactTable::tableOf(asObject(collection));
     std::optional<uint32_t> found;
     bool stubComparesCellOfKey = JSValue::decode(lookupKey).isString() && !asString(JSValue::decode(lookupKey))->isRope();
