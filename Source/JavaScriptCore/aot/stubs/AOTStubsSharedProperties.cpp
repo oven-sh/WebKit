@@ -317,7 +317,7 @@ void Access::store(PutMode mode)
         Jump takesAnyValue = slot.branchIfFlag(jit, Slot::remembersOrder);
         slot.loadSecondPayloadWord(jit, payload);
         storeField(jit, { .field = field, .value = value, .type = payload, .scratch = T10, .secondScratch = header, .number = jit.allocateScratch(FPRInfo::fpRegT0) },
-            FieldStoreEnd::JoinList, FieldTypeTest::IsEmittedForSlot, &isStored, exits);
+            FieldStoreEnd::JoinList, FieldTypeTest::IsEmitted, &isStored, exits);
         failedWithLock.append(exits.wasAbsentAndIsNotAccepted);
         failedWithLock.append(exits.cannot);
         takesAnyValue.link(&jit);
