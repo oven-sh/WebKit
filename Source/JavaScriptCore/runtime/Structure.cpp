@@ -40,6 +40,7 @@
 #include <wtf/CommaPrinter.h>
 #include <wtf/NeverDestroyed.h>
 #include <wtf/RefPtr.h>
+#include <wtf/Scope.h>
 
 #include "AOTCompiledStructure.h"
 #include "AOTPropertyWalk.h"
