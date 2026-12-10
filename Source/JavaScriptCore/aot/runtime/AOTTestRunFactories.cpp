@@ -683,6 +683,14 @@ bool Modules::evaluateLinkedModuleBeforeMock(ModuleID module, bool keepsOriginal
         evaluateSynchronously(module, SynchronousEvaluationReason::Require);
         return false;
     }
+    if (data(module).kind == ModuleKind::CommonJs && !data(module).isOfLibrary() && isUnevaluated(module) && !isMocked(module) && !m_modulesWithPendingMock.get(module.index())) {
+        ModuleID exporting = moduleWithExportsOf(module);
+        if (exporting != module && modulesLoadedWithRunningCommonJSModule().get(exporting.index())) {
+            scope.release();
+            evaluateSynchronously(exporting, SynchronousEvaluationReason::Require);
+            return false;
+        }
+    }
     if (!data(module).isESModuleOfProgram() || data(module).isFacade() || !isUnevaluated(module) || isMocked(module) || m_modulesWithPendingMock.get(module.index()))
         return false;
     bool endsBeforeLink = m_table.hasLoadFailures() && loadFailure(module);
@@ -694,7 +702,7 @@ bool Modules::evaluateLinkedModuleBeforeMock(ModuleID module, bool keepsOriginal
         return false;
     };
     bool isInSweptGraph = m_rootWhoseLoadIsSwept && m_rootWhoseLoadIsSwept != module && staticImportClosure(*m_rootWhoseLoadIsSwept, MockTraversal::Stop).get(module.index()) && !waitsForFactories();
-    if (endsBeforeLink || (!isInSweptGraph && !isImportedByGraphUnderEvaluation(module, keepsOriginalIntact) && (keepsOriginalIntact || (!isLinkedByDeferredImport(module) && !wasLinkedBeforeLinkFailure(module) && !hasImporterLinkedBeforeFailure(module) && !(isLinkedAndUnevaluated(module) && m_linkedByFailedLoads.get(module.index()))))))
+    if (endsBeforeLink || (!isInSweptGraph && !isRequestedBesideCommonJSModule(module) && !isImportedByGraphUnderEvaluation(module, keepsOriginalIntact) && (keepsOriginalIntact || (!isLinkedByDeferredImport(module) && !wasLinkedBeforeLinkFailure(module) && !hasImporterLinkedBeforeFailure(module) && !(isLinkedAndUnevaluated(module) && m_linkedByFailedLoads.get(module.index()))))))
         return !hasRun(module) && !didCaptureExports(module);
     BitVector isSeen(m_table.size());
     Vector<ModuleID, 16> toVisit { module };
@@ -2479,6 +2487,57 @@ bool Modules::isOriginalLoadedBySweep(ModuleID mocked)
     return !depthOfRequirer || depth <= depthOfRequirer + 1;
 }
 
+// The loader of `bun test` runs a CommonJS module once it is fetched. What the load has requested by then is loaded as the original.
+bool Modules::isRequestedBesideCommonJSModule(ModuleID module)
+{
+    listImportersAndRequirers();
+    for (ModuleID each : { module, moduleWithExportsOf(module) }) {
+        for (uint32_t index : m_importersByStatement[each.index()]) {
+            ModuleID importer(index);
+            if (!data(importer).isESModuleOfProgram() || status(importer) > ModuleStatus::Evaluating)
+                continue;
+            for (const ModuleRequestData& request : m_table.requests(importer)) {
+                if (!request.isRequire && isCommonJSModuleOrFacade(request.targetModule()) && status(fileOf(request.targetModule())) == ModuleStatus::Evaluating)
+                    return true;
+            }
+        }
+    }
+    return false;
+}
+
+BitVector Modules::modulesLoadedWithRunningCommonJSModule()
+{
+    listImportersAndRequirers();
+    BitVector modules;
+    for (ModuleID file : modulesOfKind(ModuleKind::CommonJs, m_commonJSModules)) {
+        if (status(file) != ModuleStatus::Evaluating)
+            continue;
+        for (ModuleID each : { file, moduleWithExportsOf(file) }) {
+            for (uint32_t importer : m_importersByStatement[each.index()]) {
+                if (data(ModuleID(importer)).isESModuleOfProgram() && status(ModuleID(importer)) < ModuleStatus::Evaluating) {
+                    modules.merge(staticImportClosure(ModuleID(importer), MockTraversal::Stop));
+                    modules.set(importer);
+                }
+            }
+        }
+    }
+    return modules;
+}
+
+Vector<String, 2> Modules::importersLoadedWithRunningCommonJSModule(ModuleID module)
+{
+    BitVector loaded = modulesLoadedWithRunningCommonJSModule();
+    Vector<String, 2> paths;
+    for (ModuleID each : { module, moduleWithExportsOf(module) }) {
+        for (uint32_t importer : m_importersByStatement[each.index()]) {
+            String path = m_table.hasFilePath(ModuleID(importer)) ? m_table.fullPath(ModuleID(importer)) : String();
+            if (!path.isEmpty() && loaded.get(importer) && status(ModuleID(importer)) < ModuleStatus::Evaluating && !paths.contains(path))
+                paths.append(path);
+        }
+    }
+    return paths;
+}
+
 bool Modules::onlyRequirersBypassMock(ModuleID mocked)
 {
     listImportersAndRequirers();
@@ -3135,6 +3194,18 @@ JSPromise* pendingEvaluationInGraph(JSGlobalObject* realm, ModuleID file)
 {
     Modules* modules = modulesOf(realm);
     return modules ? modules->pendingEvaluationInGraph(file) : nullptr;
+}
+
+bool isRequestedBesideCommonJSModule(JSGlobalObject* realm, ModuleID module)
+{
+    Modules* modules = modulesOf(realm);
+    return modules && modules->isRequestedBesideCommonJSModule(module);
+}
+
+Vector<String, 2> importersLoadedWithRunningCommonJSModule(JSGlobalObject* realm, ModuleID module)
+{
+    Modules* modules = modulesOf(realm);
+    return modules ? modules->importersLoadedWithRunningCommonJSModule(module) : Vector<String, 2> { };
 }
 
 bool evaluateLinkedModuleBeforeMock(JSGlobalObject* realm, ModuleID module, bool displacesEarlierMock, bool displacesModule, bool keepsOriginalIntact)

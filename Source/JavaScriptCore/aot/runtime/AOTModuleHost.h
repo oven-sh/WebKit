@@ -406,6 +406,8 @@ JS_EXPORT_PRIVATE bool wasLoadedByPreloadHook(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE bool wasRunByPreloadHook(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE void setNeedsMockReinstall(JSGlobalObject*, ModuleID, bool waits = true);
 JS_EXPORT_PRIVATE bool evaluateLinkedModuleBeforeMock(JSGlobalObject*, ModuleID, bool displacesEarlierMock, bool displacesModule, bool keepsOriginalIntact);
+JS_EXPORT_PRIVATE bool isRequestedBesideCommonJSModule(JSGlobalObject*, ModuleID);
+JS_EXPORT_PRIVATE Vector<String, 2> importersLoadedWithRunningCommonJSModule(JSGlobalObject*, ModuleID);
 JS_EXPORT_PRIVATE JSPromise* pendingEvaluation(JSGlobalObject*, ModuleID, bool hasAlreadyWaited);
 JS_EXPORT_PRIVATE JSPromise* pendingEvaluationInGraph(JSGlobalObject*, ModuleID file);
 JS_EXPORT_PRIVATE void countMockCall(JSGlobalObject*, std::optional<ModuleID>, ASCIILiteral otherwise, ASCIILiteral call, ASCIILiteral factory);

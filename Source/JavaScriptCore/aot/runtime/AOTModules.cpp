@@ -3719,9 +3719,10 @@ bool Modules::tryKeepOriginalIntact(ModuleID module, bool onlyIfLoadedInPreload,
         return false;
     if (onlyIfLoadedInPreload && !ranInPreload && !wasEvaluatedUnderMock && !m_loadedInPreload.get(withExports.index()))
         return false;
-    if ((isGraphRunning() || hasFailed) && hasUnevaluatedLinkedImporter(module, asking))
+    bool isAskedForByLoad = isRequestedBesideCommonJSModule(module);
+    if (!isAskedForByLoad && (isGraphRunning() || hasFailed) && hasUnevaluatedLinkedImporter(module, asking))
         return false;
-    if (wasRunByThisMockCall && hasUnevaluatedLinkedImporter(module, asking, true))
+    if (!isAskedForByLoad && wasRunByThisMockCall && hasUnevaluatedLinkedImporter(module, asking, true))
         return false;
     bool isOfThisTestFile = wasFileLoadedByTest(module);
     if (!isOfThisTestFile && !isAwaitedByDetachedLoad(module)) {
