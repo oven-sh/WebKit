@@ -424,6 +424,7 @@ void generatePutKnownField(StubAssembler& jit)
         goesByName.append(jit.branch32(CCallHelpers::NotEqual, member(OBJECT_OFFSETOF(FieldReturn, orderWord)), scratch));
         Jump leavesFieldOutsideSlot = jit.branchTest8(CCallHelpers::Zero, member(OBJECT_OFFSETOF(FieldReturn, leavesNoFieldOutsideSlot)));
         goesByName.append(jit.branchTest8(CCallHelpers::Zero, member(OBJECT_OFFSETOF(FieldReturn, clearsMark))));
+        goesByName.append(jit.branchIfOther(value, scratch));
         leavesFieldOutsideSlot.link(&jit);
         goesByName.append(branchIfBarrierIsNeeded(jit, object, scratch));
         goesByName.append(branchIfOwnerIsInFrame(jit, scratch));
