@@ -14,6 +14,7 @@
 namespace JSC { namespace AOT {
 
 class StubAssembler;
+enum class Entry : uint16_t;
 
 constexpr StubKey enterClosure() { return StubKey(StubFamily::EnterClosure); }
 constexpr StubKey enterSlimClosure() { return StubKey(StubFamily::EnterSlimClosure); }

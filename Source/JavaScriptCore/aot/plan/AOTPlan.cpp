@@ -1220,7 +1220,8 @@ static void markSlotsFilledAtBirthInPlan(Program& program, const Facts& facts, c
                     && declared.key && !linked.fieldsStoredNullish.names(program, declaringField.layout, declared.key);
                 if (!traitsOf(slot.representation).hasUndefined || !slot.type || (!holdsPositions && !isWrittenWithoutNullish && !isExpectedWithoutNullish)
                     || cell.isOnlyGivenUndefinedByMakers || cell.isLeftUndefinedByMakers || cell.isGivenByNoMaker || cell.isGivenUndefinedOrNullInSight || held.recordsThatSpreadsFill.get(index)
-                    || (slot.provenType && program.types.at(slot.provenType).mayBeUndefinedOrNull()))
+                    || (slot.provenType && program.types.at(slot.provenType).mayBeUndefinedOrNull())
+                    || facts.sharing().ofField({ LayoutID(index), field }) == Sharing::Shared)
                     say(declaration, mayHoldMarkInSomeLayout);
             }
         }

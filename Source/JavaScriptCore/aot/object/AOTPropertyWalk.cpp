@@ -306,6 +306,7 @@ bool convertsToOrdinaryObject(const ClassInfo* from, const ClassInfo* to)
 
 Result forEachOwnProperty(VM& vm, JSObject* object, Filter filter, const Visitor& visitor, Elements elements)
 {
+    SharedCellLocker locker { cellToLock(object) };
     Object* typed = compiledObjectOrNull(object);
     if (!typed || (filter == Filter::StringsAndSymbols && hasFieldPreparedBeforeLookups(vm, *typed)))
         return Result::NeedsGenericPath;
@@ -323,6 +324,7 @@ Result forEachOwnProperty(VM& vm, JSObject* object, Filter filter, const Visitor
 
 Result forEachOwnDescriptor(VM& vm, JSObject* object, const Visitor& visitor)
 {
+    SharedCellLocker locker { cellToLock(object) };
     Object* typed = compiledObjectOrNull(object);
     if (!typed || hasFieldPreparedBeforeLookups(vm, *typed))
         return Result::NeedsGenericPath;
@@ -346,6 +348,7 @@ Result forEachOwnDescriptor(VM& vm, JSObject* object, const Visitor& visitor)
 
 Result forEachOwnPropertyAsCreated(VM& vm, JSObject* object, const Visitor& visitor, Elements elements, Preparations preparations)
 {
+    SharedCellLocker locker { cellToLock(object) };
     Object* typed = compiledObjectOrNull(object);
     if (!typed || (preparations == Preparations::NeedGenericPath && hasFieldPreparedBeforeLookups(vm, *typed)))
         return Result::NeedsGenericPath;
@@ -404,6 +407,8 @@ bool structureGuaranteesAbsence(Structure* structure, UniquedStringImpl* name)
 
 bool appendDifferingValues(JSObject* first, JSObject* second, IdenticalValues identicalValues, MarkedArgumentBuffer& pairs)
 {
+    SharedCellLocker firstLocker { cellToLock(first) };
+    SharedCellLocker secondLocker { cellToLock(second) };
     if (!isCompiledObject(first) || !isCompiledObject(second) || !haveSameFieldsInKeyOrder(first, second) || hasExtraProperties(first))
         return false;
     const Object& left = *uncheckedDowncast<Object>(first);
@@ -430,6 +435,7 @@ bool appendDifferingValues(JSObject* first, JSObject* second, IdenticalValues id
 
 bool hasGetterToCall(JSObject* object)
 {
+    SharedCellLocker locker { cellToLock(object) };
     const Object& typed = *uncheckedDowncast<Object>(object);
     if (!typed.compiledStructure().isCopiedByWords() && std::ranges::any_of(typed.layout().fields(), &FieldData::isAccessor))
         return true;
@@ -532,6 +538,7 @@ static Result readFieldsCallingGetters(JSGlobalObject* globalObject, Object& typ
 
 Result readOwnPropertiesCallingGetters(JSGlobalObject* globalObject, JSObject* object, Vector<RefPtr<UniquedStringImpl>, 32>& heldNames, Vector<UniquedStringImpl*, 8>& names, MarkedArgumentBuffer& values, GetterWalkHooks hooks)
 {
+    SharedCellLocker locker { cellToLock(object) };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     Object* typed = compiledObjectOrNull(object);
@@ -754,6 +761,7 @@ static JSObject* copyCallingGetters(JSGlobalObject* globalObject, Object& typed,
 
 bool tryListCallingGetters(JSGlobalObject* globalObject, JSObject* object, MarkedArgumentBuffer* keys, MarkedArgumentBuffer& values)
 {
+    SharedCellLocker locker { cellToLock(object) };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     Object& typed = *uncheckedDowncast<Object>(object);
@@ -802,6 +810,7 @@ bool tryListCallingGetters(JSGlobalObject* globalObject, JSObject* object, Marke
 
 JSObject* tryCopyWithGetters(JSGlobalObject* globalObject, JSObject* object, uint32_t excludedRunNumberPlusOne, std::span<UniquedStringImpl* const> excludedNames)
 {
+    SharedCellLocker locker { cellToLock(object) };
     VM& vm = globalObject->vm();
     Object& typed = *uncheckedDowncast<Object>(object);
     PlacesOfProperties places(typed);
@@ -828,6 +837,7 @@ JSObject* tryCopyWithGetters(JSGlobalObject* globalObject, JSObject* object, uin
 
 JSObject* tryCopyCallingGetters(JSGlobalObject* globalObject, JSObject* object, NewObjectTakes takes, const ScopedLambda<bool(UniquedStringImpl*)>* isLeftOut, JSObject* unseenTarget)
 {
+    SharedCellLocker locker { cellToLock(object) };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     Object& typed = *uncheckedDowncast<Object>(object);
@@ -859,6 +869,7 @@ JSObject* tryCopyCallingGetters(JSGlobalObject* globalObject, JSObject* object, 
 
 bool hasOwnEnumerableProperty(JSGlobalObject* globalObject, JSObject* object)
 {
+    SharedCellLocker locker { cellToLock(object) };
     PropertyNameArrayBuilder keys(globalObject->vm(), PropertyNameMode::StringsAndSymbols, PrivateSymbolMode::Exclude);
     object->methodTable()->getOwnPropertyNames(object, globalObject, keys, DontEnumPropertiesMode::Exclude);
     return keys.size();
@@ -890,6 +901,7 @@ void materializeLazyProperties(VM& vm, JSObject* object)
 
 JSCellButterfly* tryGetCachedOwnKeys(VM& vm, JSObject* object, Filter filter)
 {
+    SharedCellLocker locker { cellToLock(object) };
     Object* typed = compiledObjectOrNull(object);
     if (!typed)
         return nullptr;
@@ -911,6 +923,7 @@ bool keepsSymbolsInExtraProperties(JSObject* object, JSObject*& extraProperties)
 
 Presence hasOwnProperty(JSObject* object, UniquedStringImpl* name)
 {
+    SharedCellLocker locker { cellToLock(object) };
     if (PropertyName(name).isPrivateName())
         return Presence::Unknown;
     if (Object* typed = compiledObjectOrNull(object))
@@ -965,6 +978,7 @@ bool isOrdinaryPrototypeChain(JSObject* first, JSObject* last)
 
 bool ordinaryGetOwnPropertySlot(JSGlobalObject* globalObject, JSObject* object, PropertyName name, PropertySlot& slot)
 {
+    SharedCellLocker locker { cellToLock(object) };
     ASSERT(slot.isVMInquiry());
     VM& vm = globalObject->vm();
     if (isCompiledObject(object)) {
@@ -991,6 +1005,7 @@ bool ordinaryGetOwnPropertySlot(JSGlobalObject* globalObject, JSObject* object, 
 
 Presence tryGetOwnValue(JSObject* object, UniquedStringImpl* name, JSValue& value)
 {
+    SharedCellLocker locker { cellToLock(object) };
     ASSERT(isCompiledObject(object));
     const Object& typed = *uncheckedDowncast<Object>(object);
     State& state = typed.state();
@@ -1017,6 +1032,7 @@ static void findDescriptorFields(VM& vm, RuntimeLayoutTable& layouts, const Layo
 
 bool tryReadDescriptorMembers(JSObject* object, DescriptorMembers& members)
 {
+    SharedCellLocker locker { cellToLock(object) };
     ASSERT(isCompiledObject(object));
     const Object& typed = *uncheckedDowncast<Object>(object);
     State& state = typed.state();
@@ -1231,6 +1247,10 @@ static void storeInOrder(JSGlobalObject* globalObject, JSObject* target, Vector<
 
 bool tryAssignCallingGetters(JSGlobalObject* globalObject, JSObject* target, JSObject* source)
 {
+    if (takesPropertiesOneByOne(globalObject->vm(), target)) [[unlikely]]
+        return false;
+    CellLocker targetLocker { cellToLock(target) };
+    SharedCellLocker sourceLocker { cellToLock(source) };
     VM& vm = globalObject->vm();
     if (source == target || !isCompiledObject(source) || !hasGetterToCall(source) || !takesStoresWithoutCode(vm, target))
         return false;
@@ -1261,6 +1281,9 @@ bool tryAssignCallingGetters(JSGlobalObject* globalObject, JSObject* target, JSO
 
 bool tryAssign(VM& vm, JSObject* compiledTarget, JSObject* source, bool& goesOnKeyByKey)
 {
+    if (takesPropertiesOneByOne(vm, compiledTarget)) [[unlikely]]
+        return false;
+    SharedCellLocker locker { cellToLock(source) };
     Object* typed = compiledObjectOrNull(compiledTarget);
     if (typed && isAskedByCodeThatInspectorBrought(vm, *typed))
         return false;
@@ -1275,6 +1298,8 @@ bool tryAssign(VM& vm, JSObject* compiledTarget, JSObject* source)
 
 bool tryAssignThroughCaches(JSGlobalObject* globalObject, JSObject* target, JSObject* source)
 {
+    CellLocker targetLocker { cellToLock(target) };
+    SharedCellLocker sourceLocker { cellToLock(source) };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     Instance* instance = Instance::of(globalObject);
@@ -1323,6 +1348,7 @@ bool tryAssignThroughCaches(JSGlobalObject* globalObject, JSObject* target, JSOb
 
 void didBecomePrototype(VM& vm, JSObject* object)
 {
+    CellLocker locker { cellToLock(object) };
     Object* typed = uncheckedDowncast<Object>(object);
     if (typed->structure()->mayBePrototype())
         return;
@@ -1332,6 +1358,7 @@ void didBecomePrototype(VM& vm, JSObject* object)
 
 bool hasIndexedProperties(JSObject* object)
 {
+    SharedCellLocker locker { cellToLock(object) };
     JSObject* holder = objectHoldingIndexedProperties(object);
     return holder && JSC::hasIndexedProperties(holder->indexingType());
 }
@@ -1344,6 +1371,7 @@ JSObject* objectHoldingIndexedProperties(const JSObject* object)
 
 bool wouldHaveArrayStorage(JSObject* object)
 {
+    SharedCellLocker locker { cellToLock(object) };
     JSObject* extra = objectHoldingIndexedProperties(object);
     if (!extra || !JSC::hasIndexedProperties(extra->indexingType()))
         return false;

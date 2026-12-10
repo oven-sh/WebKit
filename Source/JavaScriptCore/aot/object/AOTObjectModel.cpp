@@ -68,13 +68,11 @@ struct ObjectModel::SharedTables {
     WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(SharedTables);
 
     explicit SharedTables(State& state)
-        : keyOrders(state)
-        , closures(state)
+        : closures(state)
         , classes(state)
     {
     }
 
-    KeyOrderTable keyOrders;
     ClosureTable closures;
     ClassTable classes;
 };
@@ -82,10 +80,11 @@ struct ObjectModel::SharedTables {
 ObjectModel::ObjectModel(State& state)
     : storageOfLayouts(makeUniqueWithoutFastMallocCheck<RuntimeLayoutTable>(state))
     , storageOfStructures(makeUniqueWithoutFastMallocCheck<StructureTable>(state))
+    , storageOfKeyOrders(makeUniqueWithoutFastMallocCheck<KeyOrderTable>(state))
     , storageOfSharedTables(state.isView() ? nullptr : makeUnique<SharedTables>(state))
     , layouts(*storageOfLayouts)
     , structures(*storageOfStructures)
-    , keyOrders(state.isView() ? state.home.objects->keyOrders : storageOfSharedTables->keyOrders)
+    , keyOrders(*storageOfKeyOrders)
     , closures(state.isView() ? state.home.objects->closures : storageOfSharedTables->closures)
     , classes(state.isView() ? state.home.objects->classes : storageOfSharedTables->classes)
     , caches(makeUnique<ObjectModelCaches>(state))
@@ -696,7 +695,7 @@ StructureTable::StructureTable(State& state)
 {
     m_environmentShapes.tables = &m_tables;
     if (threadsEnabled() && !state.isView()) [[unlikely]]
-        m_environmentShapes.structuresByPage.fill(nullptr, ((m_tables.firstEnvironmentShape + m_tables.environments().size()) >> environmentShapesPerPageShift) + 1);
+        m_environmentShapes.structuresByPage.fill(nullptr, (m_tables.layouts().size() >> environmentShapesPerPageShift) + 1);
     m_shapesThatLiveWhilePrototypesLive.ensureSize(m_tables.firstEnvironmentShape);
     m_weakShapes.ensureSize(m_tables.firstEnvironmentShape);
     m_allocationsThatMadeObjects.ensureSize(m_tables.allocations().size());
@@ -1561,7 +1560,8 @@ void StructureTable::forgetStructuresOf(const LayoutData& classLayout)
         otherThreadsRemember |= classes.cachesOf(state).numberOfInstancesBelowPrototypes || std::ranges::any_of(recordsOf(state), isOfClass);
     });
     if (otherThreadsRemember) {
-        runWithOtherThreadsStopped(*own.instance.vm, [&] {
+        VM& vm = *own.instance.vm;
+        vm.group()->runWithOtherThreadsStopped(vm, [&] {
             forEachThreadState(own, forgetIn);
         });
     }
