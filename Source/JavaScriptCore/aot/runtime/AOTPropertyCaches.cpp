@@ -841,8 +841,12 @@ NEVER_INLINE void HashedSlotTable::forgetPlacesCopiedFromSlotForStores(const Slo
 
 NEVER_INLINE void HashedSlotTable::forgetOrdinaryConstructorsWith(StructureID structureID)
 {
-    for (Instance* instance : m_vm.aotState().instances)
-        instance->headersOfPrototypeSlotsOfOrdinaryConstructors()[PlaceOfOrdinaryConstructor::indexFor(structureID.bits())] = 0;
+    unsigned place = PlaceOfOrdinaryConstructor::indexFor(structureID.bits());
+    for (Instance* instance : m_vm.aotState().instances) {
+        auto headers = instance->headersOfPrototypeSlotsOfOrdinaryConstructors();
+        headers[place] = 0;
+        headers[PlaceOfOrdinaryConstructor::otherWayOf(place)] = 0;
+    }
 }
 
 ALWAYS_INLINE_INTO_OTHER_FILES void HashedSlotTable::forgetPlacesCopiedFrom(const HashedSlot& filed)

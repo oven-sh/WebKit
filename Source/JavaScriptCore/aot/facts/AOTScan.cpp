@@ -10490,7 +10490,11 @@ void ScanOfBody::listNamesSpelled()
     const BuiltinTable& builtins = m_program.builtins();
     PropertyKeyID definesGetter = m_program.keyOf(builtins.at(builtins.canonicalID(Builtins::ObjectPrototype__defineGetter__)).name);
     PropertyKeyID definesSetter = m_program.keyOf(builtins.at(builtins.canonicalID(Builtins::ObjectPrototype__defineSetter__)).name);
+    PropertyKeyID keyOfCall = m_program.keyOf(BuiltinNames::call);
+    PropertyKeyID keyOfApply = m_program.keyOf(BuiltinNames::apply);
     for (const SummaryCall& call : m_summary.calls) {
+        if (call.continuesConstruction || (call.key && (call.key == keyOfCall || call.key == keyOfApply)))
+            m_summary.traits.add(SummaryTrait::MayCallBaseConstructor);
         if (call.callee == SummaryCall::Callee::Name && call.key) {
             m_summary.namesCalled.append(call.key);
             if (call.key == definesGetter || call.key == definesSetter)

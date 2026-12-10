@@ -552,17 +552,23 @@ static void emitStringTrim(StubAssembler& jit, GPRReg scratch, JumpList& callsHo
         mayChange.append(jit.branch32(CCallHelpers::Above, character, TrustedImm32(lastKeptCharacter - firstKeptCharacter)));
     };
     jit.loadPtr(Address(thisGPR, JSString::offsetOfValue()), characters);
-    mayChange.append(jit.branchIfRopeStringImpl(characters));
+    Jump isRope = jit.branchIfRopeStringImpl(characters);
     mayChange.append(jit.branchTest32(CCallHelpers::Zero, Address(characters, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIs8Bit())));
     jit.load32(Address(characters, StringImpl::lengthMemoryOffset()), length);
     mayChange.append(jit.branchTest32(CCallHelpers::Zero, length));
     jit.loadPtr(Address(characters, StringImpl::dataOffset()), characters);
+    Label hasCharacters = jit.label();
     jit.load8(BaseIndex(characters, length, CCallHelpers::TimesOne, -1), lastCharacter);
     leaveUnlessKept(lastCharacter);
     jit.load8(Address(characters), firstCharacter);
     leaveUnlessKept(firstCharacter);
     jit.move(thisGPR, jit.result());
     jit.returnToCaller();
+
+    isRope.link(&jit);
+    load8BitCharactersOfSubstring(jit, thisGPR, characters, length, mayChange);
+    jit.load32(Address(thisGPR, JSRopeString::offsetOfLength()), length);
+    jit.jump().linkTo(hasCharacters, &jit);
 
     mayChange.link(&jit);
     checkCalleeRealm(jit, scratch, callsHostFunction);

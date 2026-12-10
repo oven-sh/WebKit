@@ -502,9 +502,14 @@ public:
     Vector<ImportCalledByBodySetAside, 2> m_importsCalledByBodiesSetAside;
     size_t m_settledImportsReleaseThreshold { 0 };
     std::optional<std::pair<ModuleID, ModuleID>> m_importThatBodySetAsideCallsNow;
-    bool tryKeepOriginalIntact(ModuleID, bool onlyIfLoadedInPreload, std::optional<ModuleID> askingAsHostNamesIt, bool evenIfEvaluationFailed);
+    bool tryKeepOriginalIntact(ModuleID, bool onlyIfLoadedInPreload, std::optional<ModuleID> askingAsHostNamesIt, bool evenIfEvaluationFailed, bool isPatchedByPreload = false);
     bool isGraphRunning() const { return m_innermostEvaluation || m_rootWhoseFilesRun || m_rootAwaitingLoader || m_instance.vm->synchronousModuleQueue(); }
     bool hasUnevaluatedLinkedImporter(ModuleID, std::optional<ModuleID> askingAsHostNamesIt, bool onlyOfProject = false) const;
+    bool isRequestedBesideCommonJSModule(ModuleID);
+    bool isInLoadThatRunsCommonJSModule(ModuleID);
+    void giveMockToLinkedImporters(ModuleID file, JSValue exports, bool keepsEarlierMockForImporters);
+    bool isUnevaluatedESModule(ModuleID);
+    Vector<String, 2> importersLoadedWithRunningCommonJSModule(ModuleID);
     bool keepsStatusOfRunBeforeLoadThatRuns(ModuleID) const;
     BitVector modulesThatWerePassedWithoutStatus() const;
     uint32_t momentOfFirstMockInTestFile(ModuleID);
@@ -1028,6 +1033,10 @@ public:
     bool wasLoadedBeforeReset(ModuleID) const;
     void noteLibraryModuleLoaded(ModuleID);
     void separateReloadedNamespace(ModuleID);
+    void showStoresToReloadedImporters(ModuleID);
+    void loadImportersFromDisk(ModuleID);
+    void showStoreInVariable(ModuleID, const Identifier& name, JSValue);
+    void hideStoresFromReloadedImporters(ModuleID);
     bool hasSeparateNamespace(ModuleID) const;
     void restoreLibraryOriginal(ModuleID, LibraryMock);
     bool doesMockReplaceLibraryModule(ModuleID module) const { return m_libraryModulesThatMockReplaces.get(module.index()); }
@@ -2828,6 +2837,11 @@ private:
     std::optional<ModuleID> evaluatingModuleOrFacade(const EagerLoad&) const;
     bool isBegunForStatement(ModuleID moduleOrFacade) const;
     bool wasRequestedByLoad(EagerLoad&, ModuleID file);
+    struct RequestOfLoad {
+        ModuleID importer;
+        ModuleID file;
+    };
+    Vector<RequestOfLoad> requestsBeforeRunningCommonJSModule(const EagerLoad&);
     void collectOuterRequests(EagerLoad&);
     bool hasSynchronousLoadFetched(ModuleID file);
     bool tryDiscardFailureDuringFetch(ModuleID file);
@@ -2983,6 +2997,9 @@ private:
     BitVector m_libraryModulesWithMock;
     BitVector m_libraryModulesThatMockReplaces;
     BitVector m_displacedLibraryModules;
+    BitVector m_libraryModulesWithStoresShown;
+    HashMap<ModuleID, Vector<Identifier, 1>> m_storesShownInVariables;
+    HashMap<ModuleID, uint32_t> m_resetsWhoseStoresWereShown;
     HashMap<ModuleID, uint32_t> m_momentsMocksInPlaceOfLibraryModulesEnded;
     HashMap<ModuleID, uint32_t> m_lastLinksOfReleasedImporters;
     uint32_t m_momentOfModuleReset { 0 };
@@ -3702,6 +3719,10 @@ private:
     BitVector m_modulesOwedToImportersThatRan;
     bool m_isDueModuleBlocked { false };
     std::optional<ModuleID> m_moduleWhoseBodyMockCallRan;
+    std::optional<ModuleID> m_moduleThatRanBeforeMockCall;
+    BitVector m_filesMockedWhileBeingLoaded;
+    BitVector m_filesWhoseMockLinkedImportersRead;
+    BitVector m_filesWhoseLinkedImportersKeepMock;
     std::optional<ModuleID> m_moduleWithSettledFactory;
     BitVector m_modulesWithNothingOwedBelow;
     Vector<ModuleID, 4> m_mockedModulesPassedOverByWalks;
