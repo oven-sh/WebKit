@@ -169,6 +169,7 @@ set(JavaScriptCore_AOT_EXPORTED_HEADERS
     aot/stubs/AOTStubsCallFamilies.def
     aot/stubs/AOTStubsCoroutineFamilies.def
     aot/stubs/AOTStubsPropertyFamilies.def
+    aot/stubs/AOTStubsSharedFamilies.def
     aot/stubs/AOTStubsStringFamilies.def
     aot/support/AOTCompileOptionWords.h
     aot/support/AOTCompileOptions.h

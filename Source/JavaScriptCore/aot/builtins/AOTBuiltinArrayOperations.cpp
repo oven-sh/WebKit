@@ -63,6 +63,7 @@ static JSArray* trySpliceFast(JSGlobalObject*, VM&, JSArray*, JSValue start, JSV
 JSC_DEFINE_JIT_OPERATION(operationAOTArraySplice, EncodedJSValue, (Instance* instance, JSCell* cell, int32_t start, int32_t deleteCount, uint32_t count, const EncodedJSValue* items))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTArraySplice);
+    CellLocker locker { cell };
     JSArray* array = cellArgument<JSArray>(cell, Entry::operationAOTArraySplice);
     if (!arraySpeciesWatchpointIsValid(vm, array)) [[unlikely]]
         OPERATION_RETURN(scope, encodedJSValue());
@@ -83,6 +84,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArraySplice, EncodedJSValue, (Instance* ins
 JSC_DEFINE_JIT_OPERATION(operationAOTArraySpliceDiscarding, size_t, (Instance* instance, JSCell* cell, int32_t start, int32_t deleteCount, uint32_t count, const EncodedJSValue* items))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTArraySpliceDiscarding);
+    CellLocker locker { cell };
     JSArray* array = cellArgument<JSArray>(cell, Entry::operationAOTArraySpliceDiscarding);
     if (!arraySpeciesWatchpointIsValid(vm, array)) [[unlikely]]
         OPERATION_RETURN(scope, false);
@@ -321,7 +323,8 @@ static bool holdsOnlyHoles(JSArray* array)
 
 static ALWAYS_INLINE bool canJoinNestedList(JSArray* outer, JSValue element)
 {
-    if (!isJSArray(element) || element == outer)
+    // Only the outer list is locked.
+    if (!isJSArray(element) || element == outer || threadsEnabled())
         return false;
     JSArray* list = asArray(element);
     IndexingType type = list->indexingType();
@@ -656,7 +659,7 @@ static NEVER_INLINE bool elementConversionsRunNoCode(JSArray* array)
 {
     return std::ranges::all_of(boxedElementsOf(array), [&](const WriteBarrier<Unknown>& element) {
         JSValue value = element.get();
-        return value && (!value.isCell() || value.isString() || (isJSArray(value) && value != array && asArray(value)->isToPrimitiveFastAndNonObservable()));
+        return value && (!value.isCell() || value.isString() || (isJSArray(value) && value != array && !threadsEnabled() && asArray(value)->isToPrimitiveFastAndNonObservable()));
     });
 }
 
@@ -758,6 +761,7 @@ static NEVER_INLINE JSString* tryJoinOneByOne(JSGlobalObject* globalObject, JSAr
 
 static ALWAYS_INLINE JSString* tryJoin(JSGlobalObject* globalObject, JSArray* array, JSString* separatorOrNull)
 {
+    CellLocker locker { array };
     auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
     JSString* joined = tryJoinAtOnce(globalObject, array, separatorOrNull);
     RETURN_IF_EXCEPTION(scope, nullptr);
@@ -768,6 +772,7 @@ static ALWAYS_INLINE JSString* tryJoin(JSGlobalObject* globalObject, JSArray* ar
 
 static bool holdsCompiledObjects(JSArray* array)
 {
+    CellLocker locker { array };
     if (!hasContiguous(array->indexingType()))
         return false;
     bool holdsSome = false;
@@ -794,10 +799,10 @@ static NEVER_INLINE JSString* joinConvertedElements(Instance* instance, JSGlobal
         RETURN_IF_EXCEPTION(scope, nullptr);
         return asString(earlyReturnValue);
     }
-    const unsigned length = array->butterfly()->publicLength();
+    const unsigned length = array->length();
     MarkedArgumentBuffer texts;
     for (unsigned index = 0; index < length; ++index) {
-        JSValue element = hasContiguous(array->indexingType()) && index < array->butterfly()->publicLength() ? boxedElementsOf(array)[index].get() : JSValue();
+        JSValue element = !threadsEnabled() && hasContiguous(array->indexingType()) && index < array->butterfly()->publicLength() ? boxedElementsOf(array)[index].get() : JSValue();
         if (!element) [[unlikely]] {
             element = array->get(globalObject, index);
             RETURN_IF_EXCEPTION(scope, nullptr);
@@ -979,6 +984,7 @@ SortedStorage& SortedStorage::ensure(State& state)
 
 static bool trySortStrings(JSGlobalObject* globalObject, State& state, JSArray* array)
 {
+    CellLocker locker { array };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     if (!hasContiguous(array->indexingType()) || array->structure()->hasImmutableProperties())
@@ -1134,7 +1140,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArrayIndexOfString, size_t, (Instance* inst
     const WriteBarrier<Unknown>* elements = hasContiguous(array->indexingType()) ? array->butterfly()->contiguous().data() : nullptr;
     if (!elements && !hasAnyArrayStorage(array->indexingType()))
         OPERATION_RETURN(scope, notFound);
-    if (elements && isCopyOnWrite(array->indexingMode()) && JSCellButterfly::isOnlyAtomStringsStructure(vm, array->butterfly())) {
+    if (elements && isCopyOnWrite(array->indexingMode()) && !threadsEnabled() && JSCellButterfly::isOnlyAtomStringsStructure(vm, array->butterfly())) {
         auto searched = searchString->toExistingAtomString(globalObject);
         OPERATION_RETURN_IF_EXCEPTION(scope, notFound);
         AtomStringImpl* atom = searched.data;
@@ -1169,6 +1175,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArraySearchOfAnyValue, EncodedJSValue, (Ins
     JSValue receiver = JSValue::decode(encodedReceiver);
     JSValue searched = JSValue::decode(encodedSearched);
     JSValue fromIndex = JSValue::decode(encodedFromIndex);
+    SharedCellLocker locker { objectToLock(receiver) };
     bool startsInArray = fromIndex.isUndefined() || (fromIndex.isInt32() && fromIndex.asInt32() >= 0);
     if (searched.isString() && startsInArray && isJSArray(receiver) && hasContiguous(asArray(receiver)->indexingType())) {
         JSArray* array = asArray(receiver);
@@ -1218,7 +1225,7 @@ static bool tryUnshiftItemFast(VM& vm, JSArray* array, JSValue item)
         return false;
     butterfly->setPublicLength(length + 1);
     WriteBarrier<Unknown>* elements = butterfly->contiguous().data();
-    if (mode == ArrayWithContiguous && vm.heap.mutatorShouldBeFenced())
+    if ((mode == ArrayWithContiguous && vm.heap.mutatorShouldBeFenced()) || threadsEnabled())
         gcSafeMemmove(elements + 1, elements, length * sizeof(JSValue));
     else
         memmove(static_cast<void*>(elements + 1), static_cast<const void*>(elements), length * sizeof(JSValue));
@@ -1316,6 +1323,7 @@ static JSValue unshiftItems(JSGlobalObject* globalObject, VM& vm, JSArray* array
 
 static EncodedJSValue unshiftSeveral(Instance* instance, JSArray* array, std::span<const EncodedJSValue> items)
 {
+    CellLocker locker { array };
     JSGlobalObject* globalObject = instance->globalObject;
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -1335,6 +1343,7 @@ bool movesElementsWholeBeforeTermination(Instance& instance, TaggedNativeFunctio
     if (!address || (!isSplice && address != instance.stubs.arrayUnshift) || !isJSArray(receiver))
         return false;
     JSArray* array = asArray(receiver);
+    SharedCellLocker locker { array };
     if (!movesElementsWithoutCode(array) || !movesElementsInOneStep(array))
         return false;
     return !isSplice || (first.isInt32() && second.isInt32() && arraySpeciesWatchpointIsValid(instance.globalObject->vm(), array));
@@ -1358,6 +1367,7 @@ static std::span<const EncodedJSValue> argumentsOf(CallFrame* callFrame)
 JSC_DEFINE_HOST_FUNCTION(hostFunctionAOTUnshiftWhole, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     JSValue receiver = callFrame->thisValue();
+    CellLocker locker { objectToLock(receiver) };
     if (isJSArray(receiver) && callFrame->argumentCount() && movesElementsWithoutCode(asArray(receiver)) && tryInsertInPlace(globalObject, globalObject->vm(), asArray(receiver), 0, 0, argumentsOf(callFrame))) [[likely]]
         return JSValue::encode(jsNumber(asArray(receiver)->length()));
     return moveElementsWholeInHostFunction(globalObject, callFrame);
@@ -1366,6 +1376,7 @@ JSC_DEFINE_HOST_FUNCTION(hostFunctionAOTUnshiftWhole, (JSGlobalObject* globalObj
 JSC_DEFINE_HOST_FUNCTION(hostFunctionAOTSpliceWhole, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     JSValue receiver = callFrame->thisValue();
+    CellLocker locker { objectToLock(receiver) };
     if (isJSArray(receiver) && callFrame->argumentCount() >= 2 && movesElementsWithoutCode(asArray(receiver))) [[likely]] {
         std::span<const EncodedJSValue> arguments = argumentsOf(callFrame);
         JSArray* removed = trySpliceInPlace(globalObject, asArray(receiver), JSValue::decode(arguments[0]), JSValue::decode(arguments[1]), arguments.subspan(2));
@@ -1388,6 +1399,7 @@ static NEVER_INLINE EncodedJSValue unshiftOne(JSGlobalObject* globalObject, VM& 
 JSC_DEFINE_JIT_OPERATION(operationAOTArrayUnshift, EncodedJSValue, (Instance* instance, JSCell* cell, EncodedJSValue item))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTArrayUnshift);
+    CellLocker locker { cell };
     JSArray* array = cellArgument<JSArray>(cell, Entry::operationAOTArrayUnshift);
     if (!movesElementsWithoutCode(array)) [[unlikely]]
         OPERATION_RETURN(scope, encodedJSValue());
@@ -1405,6 +1417,7 @@ static bool tryMoveStartForward(VM& vm, JSArray* array)
     Structure* newStructure = structure->hasElementsStartOffset() ? nullptr : Structure::nonPropertyTransition(vm, structure, TransitionKind::AllocateElementsStartOffset, &deferred);
     if (vm.heap.mutatorShouldBeFenced()) [[unlikely]]
         return false;
+    array->willMoveElements();
     Butterfly* butterfly = array->butterfly();
     unsigned publicLength = butterfly->publicLength() - 1;
     unsigned vectorLength = butterfly->vectorLength() - 1;
@@ -1422,6 +1435,7 @@ static bool tryMoveStartForward(VM& vm, JSArray* array)
 JSC_DEFINE_JIT_OPERATION(operationAOTShiftArrayStart, void, (Instance* instance, JSCell* cell))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTShiftArrayStart);
+    CellLocker locker { cell };
     JSArray* array = cellArgument<JSArray>(cell, Entry::operationAOTShiftArrayStart);
     StructureID before = array->structureID();
     if (tryMoveStartForward(vm, array)) {
@@ -1737,6 +1751,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArrayAtGeneric, EncodedJSValue, (Instance* 
 JSC_DEFINE_JIT_OPERATION(operationAOTArrayPopGeneric, EncodedJSValue, (Instance* instance, JSCell* cell))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTArrayPopGeneric);
+    CellLocker locker { cell };
     JSArray* array = cellArgument<JSArray>(cell, Entry::operationAOTArrayPopGeneric);
     unsigned length = array->length();
     bool canPopDirectly = length ? array->canGetIndexQuickly(length - 1) : hasIndexedProperties(array->indexingType()) && !hasAnyArrayStorage(array->indexingType());
@@ -1764,6 +1779,8 @@ static JSArray* tryConcatFast(VM& vm, JSGlobalObject* globalObject, JSArray* fir
         return array->isPristine() && array->structure()->realm() == globalObject;
     };
     JSArray* second = argument.isCell() && argument.asCell()->type() == ArrayType ? asArray(argument) : nullptr;
+    CellLocker firstLocker { first };
+    CellLocker secondLocker { second };
     if (!isPlain(first) || (second && !isPlain(second)) || globalObject->isHavingABadTime() || globalObject->arrayIsConcatSpreadableWatchpointSet().state() != IsWatched)
         return nullptr;
     if (!second && argument.isObject() && !isConcatenatedAsElement(vm, globalObject, asObject(argument)))
@@ -1851,6 +1868,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArrayShiftGeneric, EncodedJSValue, (Instanc
 JSC_DEFINE_JIT_OPERATION(operationAOTArrayUnshiftGeneric, EncodedJSValue, (Instance* instance, JSCell* cell, EncodedJSValue item))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTArrayUnshiftGeneric);
+    CellLocker locker { cell };
     JSArray* array = cellArgument<JSArray>(cell, Entry::operationAOTArrayUnshiftGeneric);
     if (movesElementsWithoutCode(array) && tryUnshiftItemFast(vm, array, JSValue::decode(item))) [[likely]]
         OPERATION_RETURN(scope, JSValue::encode(jsNumber(array->length())));
@@ -1962,7 +1980,7 @@ static JSArray* trySpliceInPlace(JSGlobalObject* globalObject, JSArray* array, J
     if (numberOfMoved && numberOfItems != numberOfRemoved) {
         WriteBarrier<Unknown>* target = elements + from + numberOfItems;
         WriteBarrier<Unknown>* source = elements + from + numberOfRemoved;
-        if (mode == ArrayWithContiguous)
+        if (mode == ArrayWithContiguous || threadsEnabled())
             gcSafeMemmove(target, source, numberOfMoved * sizeof(JSValue));
         else
             memmove(static_cast<void*>(target), static_cast<const void*>(source), numberOfMoved * sizeof(JSValue));
@@ -2002,6 +2020,7 @@ static EncodedJSValue spliceInEngine(Instance* instance, JSArray* array, Encoded
 JSC_DEFINE_JIT_OPERATION(operationAOTArraySpliceGeneric, EncodedJSValue, (Instance* instance, JSCell* cell, EncodedJSValue start, EncodedJSValue deleteCount))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTArraySpliceGeneric);
+    CellLocker locker { cell };
     JSArray* array = cellArgument<JSArray>(cell, Entry::operationAOTArraySpliceGeneric);
     if (JSArray* removed = trySpliceInPlace(globalObject, array, JSValue::decode(start), JSValue::decode(deleteCount), { })) [[likely]]
         OPERATION_RETURN(scope, JSValue::encode(removed));
@@ -2015,6 +2034,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArraySpliceGeneric, EncodedJSValue, (Instan
 JSC_DEFINE_JIT_OPERATION(operationAOTArraySpliceItemGeneric, EncodedJSValue, (Instance* instance, JSCell* cell, EncodedJSValue start, EncodedJSValue deleteCount, EncodedJSValue item))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTArraySpliceItemGeneric);
+    CellLocker locker { cell };
     JSArray* array = cellArgument<JSArray>(cell, Entry::operationAOTArraySpliceItemGeneric);
     if (JSArray* removed = trySpliceInPlace(globalObject, array, JSValue::decode(start), JSValue::decode(deleteCount), singleElementSpan(item))) [[likely]]
         OPERATION_RETURN(scope, JSValue::encode(removed));
@@ -2028,6 +2048,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArraySpliceItemGeneric, EncodedJSValue, (In
 JSC_DEFINE_JIT_OPERATION(operationAOTArraySpliceTwoItemsGeneric, EncodedJSValue, (Instance* instance, JSCell* cell, EncodedJSValue start, EncodedJSValue deleteCount, EncodedJSValue first, EncodedJSValue second))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTArraySpliceTwoItemsGeneric);
+    CellLocker locker { cell };
     JSArray* array = cellArgument<JSArray>(cell, Entry::operationAOTArraySpliceTwoItemsGeneric);
     std::array items { first, second };
     if (JSArray* removed = trySpliceInPlace(globalObject, array, JSValue::decode(start), JSValue::decode(deleteCount), items)) [[likely]]

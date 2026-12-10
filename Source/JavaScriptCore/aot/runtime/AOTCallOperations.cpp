@@ -249,7 +249,7 @@ static bool appendArrayLike(JSGlobalObject* globalObject, VM& vm, MarkedArgument
     }
     JSObject* object = asObject(list);
     auto* mapped = dynamicDowncast<DirectArguments>(object);
-    if (mapped && mapped->overrodeThings())
+    if (mapped && (mapped->overrodeThings() || threadsEnabled()))
         mapped = nullptr;
     JSArrayBufferView* view = numericViewOrNull(object);
     uint64_t length;
@@ -472,6 +472,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTNewListOfArguments, JSCell*, (Instance* ins
 
 static JSArray* tryCopyUnmappedArguments(Instance* instance, JSValue arrayLike)
 {
+    CellLocker locker { objectToLock(arrayLike) };
     VM& vm = *instance->vm;
     if (!arrayLike.isCell() || arrayLike.asCell()->structure() != instance->globalObject->clonedArgumentsStructure())
         return nullptr;
@@ -497,6 +498,7 @@ static JSArray* tryCopyUnmappedArguments(Instance* instance, JSValue arrayLike)
 
 static JSArray* tryCopyMappedArguments(Instance* instance, JSValue arrayLike)
 {
+    CellLocker locker { objectToLock(arrayLike) };
     VM& vm = *instance->vm;
     auto* arguments = arrayLike.isCell() ? dynamicDowncast<DirectArguments>(arrayLike.asCell()) : nullptr;
     if (!arguments || arguments->overrodeThings() || instance->globalObject->isHavingABadTime())

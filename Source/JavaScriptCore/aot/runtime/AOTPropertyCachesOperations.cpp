@@ -621,6 +621,8 @@ static JSValue getByVal(Instance* instance, JSValue base, JSValue property)
             JSObject* object = asObject(base);
             if (JSValue result = object->tryGetIndexQuickly(*index))
                 return result;
+            if (threadsEnabled()) [[unlikely]]
+                RELEASE_AND_RETURN(scope, base.get(globalObject, *index));
             Structure* structure = object->structure();
             if (structure->realm() == globalObject && globalObject->isOriginalArrayStructure(structure) && !hasAnyArrayStorage(structure->indexingType()) && globalObject->arrayPrototypeChainIsSane())
                 return jsUndefined();
@@ -960,7 +962,7 @@ static void putByVal(Instance* instance, JSValue base, JSValue property, JSValue
         if (base.isCell() && base.asCell()->type() == ProxyObjectType && *index < NumericStrings::cacheSize)
             vm.numericStrings.addJSString(vm, static_cast<int>(*index));
         scope.release();
-        if (base.isCell() && base.asCell()->type() == FinalObjectType && !hasIndexedProperties(asObject(base)->indexingType())) {
+        if (base.isCell() && base.asCell()->type() == FinalObjectType && !hasIndexedProperties(asObject(base)->indexingType()) && !threadsEnabled()) {
             if (!tryStoreFirstElement(instance, asObject(base), *index, value))
                 putFirstElement(instance, asObject(base), *index, value, isStrict);
             return;

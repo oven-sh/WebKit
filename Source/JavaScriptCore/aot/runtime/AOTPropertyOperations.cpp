@@ -483,7 +483,7 @@ static void putToArray(JSGlobalObject* globalObject, JSArray* array, JSValue key
     auto scope = DECLARE_THROW_SCOPE(vm);
     if (std::optional<uint32_t> index = key.tryGetAsUint32Index()) {
         IndexingType shape = array->indexingType() & IndexingShapeMask;
-        bool isPush = (shape == Int32Shape || shape == DoubleShape || shape == ContiguousShape) && *index == array->butterfly()->publicLength();
+        bool isPush = !threadsEnabled() && (shape == Int32Shape || shape == DoubleShape || shape == ContiguousShape) && *index == array->butterfly()->publicLength();
         if (isPush && pushToFullVector(vm, array, value))
             return;
         scope.release();
@@ -518,8 +518,10 @@ JSC_DEFINE_JIT_OPERATION(operationAOTArrayPutNumberAtIndex, void, (Instance* ins
     constexpr Entry entry = Entry::operationAOTArrayPutNumberAtIndex;
     AOT_OPERATION_BEGIN(instance, entry);
     JSArray* array = cellArgument<JSArray>(cell, entry);
-    if (JSValue number = JSValue::decode(value); number.isNumber() && !std::isnan(number.asNumber()) && hasInt32(array->indexingType()))
+    if (JSValue number = JSValue::decode(value); number.isNumber() && !std::isnan(number.asNumber()) && hasInt32(array->indexingType())) {
+        CellLocker locker { array };
         array->tryMakeWritableDouble(vm);
+    }
     putToArray(globalObject, array, jsNumber(static_cast<double>(static_cast<int64_t>(position))), JSValue::decode(value));
     OPERATION_RETURN(scope);
 }
