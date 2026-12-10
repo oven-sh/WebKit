@@ -81,25 +81,52 @@ static JSCell*& prototypeCellOf(State& state, const LayoutData& classLayout)
     return state.instance.classes.classPrototypes[state.tables.rankOfClass(classLayout.index)];
 }
 
+ClassTable::Caches::Caches(State& state)
+    : instance(state.instance)
+{
+    instance.classes.placesOfPrototypeProperties = placesOfPrototypeProperties.data();
+    instance.classes.prototypesOfClassObjects = prototypesOfClassObjects.data();
+    instance.classes.privateFieldPlaces = privateFieldPlaces.data();
+    instance.classes.heirTemplates = heirTemplates.data();
+    state.caches->addClearedEachCollection("places of prototype properties"_s, asWritableBytes(std::span { placesOfPrototypeProperties }));
+    state.caches->addClearedEachCollection("prototypes of class objects"_s, asWritableBytes(std::span { prototypesOfClassObjects }));
+    state.caches->addClearedEachCollection("this beside callees"_s, asWritableBytes(std::span { thisBesideCallees }));
+    state.caches->addClearedEachCollection("callees constructed once"_s, asWritableBytes(std::span { calleesConstructedOnce }));
+    state.caches->addClearedEachCollection("instances below Object"_s, asWritableBytes(std::span { instancesBelowObject }));
+    state.caches->addClearedEachCollection("the last evaluation of a class"_s, asWritableBytes(singleElementSpan(lastEvaluation)));
+    state.caches->addClearedEachCollection("structures with brands of heirs"_s, asWritableBytes(std::span { structuresWithBrandsOfHeirs }));
+    state.caches->addClearedEachCollection("templates of heirs"_s, asWritableBytes(std::span { heirTemplates }));
+    if (state.isView())
+        state.caches->add(CacheKind::WeakByKey, "caches of classes"_s, *this);
+}
+
+size_t ClassTable::Caches::removeDeadEntries(VM&, CollectionScope)
+{
+    forgetInstancesBelowPrototypes();
+    forgetStructuresOfHeirs();
+    structuresWithBrandsOfHeirs.fill({ });
+    heirTemplates.fill({ });
+    return 0;
+}
+
+ClassTable::Caches& ClassTable::cachesOf(State& state) const
+{
+    return state.isView() ? *state.objects->classCachesOfView : m_caches;
+}
+
+ClassTable::Caches& ClassTable::cachesOfCurrentThread() const
+{
+    return cachesOf(m_state.ofCurrentThread());
+}
+
 ClassTable::ClassTable(State& state)
     : m_state(state)
     , m_tables(state.tables)
+    , m_caches(state)
 {
     state.instance.classes.classPrototypes = state.tableArena.allocate<JSCell*>(m_tables.numberOfClasses());
-    state.instance.classes.placesOfPrototypeProperties = m_placesOfPrototypeProperties.data();
-    state.instance.classes.prototypesOfClassObjects = m_prototypesOfClassObjects.data();
-    state.instance.classes.privateFieldPlaces = m_privateFieldPlaces.data();
-    state.instance.classes.heirTemplates = m_heirTemplates.data();
     state.caches->add(CacheKind::WeakByKey, "class sides by holder"_s, *this);
     state.caches->add(CacheKind::StrongRoots, "prototype objects of class objects that are reached"_s, *this);
-    state.caches->addClearedEachCollection("places of prototype properties"_s, asWritableBytes(std::span { m_placesOfPrototypeProperties }));
-    state.caches->addClearedEachCollection("prototypes of class objects"_s, asWritableBytes(std::span { m_prototypesOfClassObjects }));
-    state.caches->addClearedEachCollection("this beside callees"_s, asWritableBytes(std::span { m_thisBesideCallees }));
-    state.caches->addClearedEachCollection("callees constructed once"_s, asWritableBytes(std::span { m_calleesConstructedOnce }));
-    state.caches->addClearedEachCollection("instances below Object"_s, asWritableBytes(std::span { m_instancesBelowObject }));
-    state.caches->addClearedEachCollection("the last evaluation of a class"_s, asWritableBytes(singleElementSpan(m_lastEvaluation)));
-    state.caches->addClearedEachCollection("structures with brands of heirs"_s, asWritableBytes(std::span { m_structuresWithBrandsOfHeirs }));
-    state.caches->addClearedEachCollection("templates of heirs"_s, asWritableBytes(std::span { m_heirTemplates }));
     m_brandsOfHeirs.fill(nullptr, m_tables.numberOfClasses());
 }
 
@@ -143,7 +170,7 @@ static bool constructsCellsOf(JSCell* constructor, Structure* structure)
 
 Structure* ClassTable::structureWithBrandOfHeirs(VM& vm, JSCell* parent, JSCell* newTarget, Structure* structure)
 {
-    StructureWithBrandOfHeirs& last = m_structuresWithBrandsOfHeirs[indexOfStructureWithBrandOfHeirs(newTarget)];
+    StructureWithBrandOfHeirs& last = caches().structuresWithBrandsOfHeirs[indexOfStructureWithBrandOfHeirs(newTarget)];
     if (last.withoutBrand == structure && last.newTarget == newTarget && last.parent == parent) [[likely]]
         return last.withBrand;
     Symbol* brand = brandOfHeirsFor(vm, parent, newTarget);
@@ -162,7 +189,7 @@ void ClassTable::rememberTemplateOfViews(JSCell* parent, JSCell* newTarget, Stru
 {
     TypedArrayType type = typedArrayType(structure->typeInfo().type());
     prepareTypedArrayAllocation(&m_state.instance, type);
-    HeirTemplate& made = m_heirTemplates[subclassTemplateIndex(newTarget)];
+    HeirTemplate& made = caches().heirTemplates[subclassTemplateIndex(newTarget)];
     made = { newTarget, parent, nullptr, 0, 0, withoutBrand->id().bits(), HeirTemplate::isOfViews, { } };
     made.headerOfViews = cellHeaderFor(structure);
     made.typedArrayType = type;
@@ -175,7 +202,7 @@ void ClassTable::cacheEmptyCollectionTemplate(VM& vm, JSCell* parent, JSCell* ne
     Allocator allocator = isMap ? allocatorForConcurrently<JSMap>(vm, sizeof(JSMap), AllocatorForMode::EnsureAllocator) : allocatorForConcurrently<JSSet>(vm, sizeof(JSSet), AllocatorForMode::EnsureAllocator);
     if (!allocator)
         return;
-    HeirTemplate& made = m_heirTemplates[subclassTemplateIndex(newTarget)];
+    HeirTemplate& made = caches().heirTemplates[subclassTemplateIndex(newTarget)];
     made = { newTarget, parent, std::bit_cast<const uint8_t*>(allocator.localAllocator()), 0, 0, withoutBrand->id().bits(), static_cast<uint32_t>(sizeof(JSMap) / sizeof(uint64_t)) | HeirTemplate::takesNoArguments, { } };
     std::ranges::fill(made.words, 0);
     made.words[0] = cellHeaderFor(structure);
@@ -191,7 +218,7 @@ static Structure* structureOfShape(VM& vm, Structure* structure, IndexingType sh
 
 JSArray* ClassTable::tryCreateArrayOfHeir(VM& vm, JSCell* newTarget, Structure* structure, unsigned length)
 {
-    StructureWithBrandOfHeirs& last = m_structuresWithBrandsOfHeirs[indexOfStructureWithBrandOfHeirs(newTarget)];
+    StructureWithBrandOfHeirs& last = caches().structuresWithBrandsOfHeirs[indexOfStructureWithBrandOfHeirs(newTarget)];
     if (structure->indexingType() != ArrayWithUndecided || last.withBrand != structure || last.newTarget != newTarget)
         return JSArray::tryCreate(vm, structure, length);
     if (JSArray* newest = std::exchange(last.newestArray, nullptr)) {
@@ -219,14 +246,14 @@ JSArray* ClassTable::tryCreateArrayOfHeir(VM& vm, JSCell* newTarget, Structure* 
         static_assert(!(propertyRoomOfArray % MarkedSpace::sizeStep) && sizeof(JSArray) == MarkedSpace::sizeStep);
         uint64_t hole = last.learnedShape == DoubleShape ? std::bit_cast<uint64_t>(PNaN) : JSValue::encode(JSValue());
         const uint8_t* allocators = std::bit_cast<const uint8_t*>(&vm.cellSpace()) + CompleteSubspace::offsetOfAllocatorForSizeStep() + (2 + propertyRoom / MarkedSpace::sizeStep) * sizeof(Allocator);
-        m_heirTemplates[subclassTemplateIndex(newTarget)] = { newTarget, last.parent, allocators, propertyRoom, allocationsBetweenReviews, last.withoutBrand->id().bits(), 0, { { cellHeaderFor(last.ofNewArrays), hole } } };
+        caches().heirTemplates[subclassTemplateIndex(newTarget)] = { newTarget, last.parent, allocators, propertyRoom, allocationsBetweenReviews, last.withoutBrand->id().bits(), 0, { { cellHeaderFor(last.ofNewArrays), hole } } };
     }
     return array;
 }
 
 JSArray* ClassTable::tryCreateRememberedHeir(VM& vm, JSCell* parent, JSCell* newTarget, unsigned length)
 {
-    const StructureWithBrandOfHeirs& last = m_structuresWithBrandsOfHeirs[indexOfStructureWithBrandOfHeirs(newTarget)];
+    const StructureWithBrandOfHeirs& last = caches().structuresWithBrandsOfHeirs[indexOfStructureWithBrandOfHeirs(newTarget)];
     if (last.newTarget != newTarget || last.parent != parent || !last.isOfClass || !last.learnedShape)
         return nullptr;
     FunctionRareData* rareData = uncheckedDowncast<JSFunction>(newTarget)->rareData();
@@ -534,15 +561,15 @@ bool ClassTable::rememberStructureOfInstances(VM& vm, JSCell* cell, const Layout
     RELEASE_ASSERT(offsetOfProperties);
     size_t numberOfFields = m_tables.at<PropertiesOfHeirsData>(offsetOfProperties)->numberOfNames;
     RELEASE_ASSERT(!(offsetOfStructures % alignof(StructuresOfHeir)) && offsetOfStructures + StructuresOfHeir::sizeWithDisplacementsOfFields(numberOfFields) <= m_tables.instanceSizes.sizeOfStatics);
-    auto& structures = *reinterpret_cast<StructuresOfHeir*>(m_state.instance.statics() + offsetOfStructures);
+    auto& structures = *reinterpret_cast<StructuresOfHeir*>(caches().instance.statics() + offsetOfStructures);
     uint32_t structureID = cell->structureID().bits();
-    VerdictOnStructureOfHeir& verdict = m_newestVerdictsOnStructuresOfHeirs[indexOfVerdictOnStructureOfHeir(structureID, offsetOfStructures)];
+    VerdictOnStructureOfHeir& verdict = caches().newestVerdictsOnStructuresOfHeirs[indexOfVerdictOnStructureOfHeir(structureID, offsetOfStructures)];
     if (verdict.speaksOf(structureID, offsetOfStructures)) {
         structures.layAtBack(structureID, verdict.passes());
         return verdict.passes();
     }
     uint64_t keyOfVerdict = static_cast<uint64_t>(structureID) << 32 | offsetOfStructures;
-    if (auto earlier = m_verdictsOnStructuresOfHeirs.find(keyOfVerdict); earlier != m_verdictsOnStructuresOfHeirs.end()) {
+    if (auto earlier = caches().verdictsOnStructuresOfHeirs.find(keyOfVerdict); earlier != caches().verdictsOnStructuresOfHeirs.end()) {
         verdict = { structureID, static_cast<uint32_t>(*earlier) };
         structures.layAtBack(structureID, verdict.passes());
         return verdict.passes();
@@ -550,9 +577,9 @@ bool ClassTable::rememberStructureOfInstances(VM& vm, JSCell* cell, const Layout
     countEvent(vm, RuntimeCounterID::BuiltinSubclassStructuresExamined);
     bool tells = structureTellsInstancesOf(classLayout, cell, structures.displacementsOfFields(numberOfFields));
     verdict = { structureID, offsetOfStructures | (tells ? VerdictOnStructureOfHeir::passesBit : 0) };
-    m_verdictsOnStructuresOfHeirs.add(keyOfVerdict | (tells ? VerdictOnStructureOfHeir::passesBit : 0));
+    caches().verdictsOnStructuresOfHeirs.add(keyOfVerdict | (tells ? VerdictOnStructureOfHeir::passesBit : 0));
     if (structures.holdsNoStructure())
-        m_offsetsOfStructuresOfHeirsInUse.append(offsetOfStructures);
+        caches().offsetsOfStructuresOfHeirsInUse.append(offsetOfStructures);
     structures.layInFront(structureID, tells);
     return tells;
 }
@@ -572,19 +599,19 @@ bool ClassTable::rememberPrototypeWithoutElements(VM&, JSCell* cell, uint32_t of
     });
     if (namesElement)
         return false;
-    reinterpret_cast<StructuresOfHeir*>(m_state.instance.statics() + offsetOfStructures)->prototypeWithoutElements = structure->id().bits();
+    reinterpret_cast<StructuresOfHeir*>(caches().instance.statics() + offsetOfStructures)->prototypeWithoutElements = structure->id().bits();
     return true;
 }
 
-void ClassTable::forgetStructuresOfHeirs()
+void ClassTable::Caches::forgetStructuresOfHeirs()
 {
-    if (m_offsetsOfStructuresOfHeirsInUse.isEmpty())
+    if (offsetsOfStructuresOfHeirsInUse.isEmpty())
         return;
-    for (uint32_t offset : m_offsetsOfStructuresOfHeirsInUse)
-        *reinterpret_cast<StructuresOfHeir*>(m_state.instance.statics() + offset) = { };
-    m_offsetsOfStructuresOfHeirsInUse.shrink(0);
-    m_newestVerdictsOnStructuresOfHeirs.fill({ });
-    m_verdictsOnStructuresOfHeirs.clear();
+    for (uint32_t offset : offsetsOfStructuresOfHeirsInUse)
+        *reinterpret_cast<StructuresOfHeir*>(instance.statics() + offset) = { };
+    offsetsOfStructuresOfHeirsInUse.shrink(0);
+    newestVerdictsOnStructuresOfHeirs.fill({ });
+    verdictsOnStructuresOfHeirs.clear();
 }
 
 JSObject* ClassTable::classPrototypeOfInstances(VM& vm, const LayoutData& classLayout)
@@ -808,10 +835,7 @@ bool ClassTable::keepsStructuresForNextEvaluation(const Closure& classObject, co
 
 size_t ClassTable::removeDeadEntries(VM& vm, CollectionScope scope)
 {
-    forgetInstancesBelowPrototypes();
-    forgetStructuresOfHeirs();
-    m_structuresWithBrandsOfHeirs.fill({ });
-    m_heirTemplates.fill({ });
+    m_caches.removeDeadEntries(vm, scope);
     endEvaluationsThatDied(vm, scope);
     clearDeadAssignedMembers(vm, scope);
     size_t sizeBefore = m_classSidesByHolder.size();

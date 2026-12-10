@@ -166,7 +166,7 @@ inline JSValue Structure::prototypeForLookup(JSGlobalObject* globalObject) const
 
 inline JSValue Structure::prototypeForLookup(JSGlobalObject* globalObject, JSCell* base) const
 {
-    ASSERT(base->structure() == this);
+    ASSERT(threadsEnabled() || base->structure() == this);
     if (isObject())
         return storedPrototype(asObject(base));
     return prototypeForLookupPrimitiveImpl(globalObject, this);
@@ -174,7 +174,7 @@ inline JSValue Structure::prototypeForLookup(JSGlobalObject* globalObject, JSCel
 
 inline StructureChain* Structure::prototypeChain(VM& vm, JSGlobalObject* globalObject, JSObject* base) const
 {
-    ASSERT(base->structure() == this);
+    ASSERT(threadsEnabled() || base->structure() == this);
     // We cache our prototype chain so our clients can share it.
     StructureChain* chain = m_cachedPrototypeChain.get();
     if (!isValid(globalObject, chain, base)) {
@@ -248,6 +248,9 @@ inline unsigned Structure::dictionaryPropertyCount() const
 
 ALWAYS_INLINE void Structure::didAddProperty(VM& vm, PropertyName propertyName, unsigned attributes)
 {
+    // Other threads can see the property before the caller has set these flags.
+    if (attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue && threadsEnabled()) [[unlikely]]
+        setHasAnyKindOfGetterSetterPropertiesWithProtoCheck(propertyName == vm.propertyNames->underscoreProto);
     if (attributes & PropertyAttribute::DontEnum || propertyName.isSymbol())
         setIsQuickPropertyAccessAllowedForEnumeration(false);
     if (attributes & PropertyAttribute::ReadOnly)
@@ -374,6 +377,8 @@ inline PropertyOffset Structure::attributeChange(VM& vm, PropertyName propertyNa
     if (offset == invalidOffset)
         return offset;
 
+    if (attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue && threadsEnabled()) [[unlikely]]
+        setHasAnyKindOfGetterSetterPropertiesWithProtoCheck(propertyName == vm.propertyNames->underscoreProto);
     if (attributes & PropertyAttribute::DontEnum) {
         setHasNonEnumerableProperties(true);
         setIsQuickPropertyAccessAllowedForEnumeration(false);

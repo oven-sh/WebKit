@@ -102,6 +102,7 @@
 #include "JSToWasm.h"
 #include "LLIntData.h"
 #include "LLIntExceptions.h"
+#include "LLIntThreads.h"
 #include "LLIntThunks.h"
 #include "MarkedBlockInlines.h"
 #include "MegamorphicCache.h"
@@ -744,6 +745,13 @@ void VM::takeInitialCellsOfRootVM()
     memcpySpan(asMutableByteSpan(smallStrings), asByteSpan(root.smallStrings));
     numericStrings.initializeSmallIntCache(*this);
     propertyNames = root.propertyNames;
+#if ENABLE(AOT)
+    if (root.hasCompiledCode())
+        m_aotState.attachImage(*this);
+    else if (AOT::Image::current())
+        AOT::Image::disableOnThisThread();
+    m_aotState.mayLockBuiltins = root.m_aotState.mayLockBuiltins;
+#endif
 }
 
 Ref<VM> VM::createForThread(VMGroup& group)
@@ -883,6 +891,8 @@ VM::~VM()
     delete m_neverExecutedCallSiteData;
     delete m_executedOnceCallSiteData;
     delete m_notExecutedTailCallSiteData;
+    if (m_groupMember)
+        m_groupMember->propertyCacheOfInterpreter = nullptr;
     delete emptyList;
 
     if (m_cachedBytecodeTwoCharacterAtoms) {
@@ -1230,7 +1240,7 @@ static void (*thunkBesideCompiledCode(Intrinsic intrinsic))()
 static Ref<NativeJITCode> jitCodeForCallTrampoline(Intrinsic intrinsic)
 {
 #if ENABLE(AOT) && !ENABLE(C_LOOP)
-    if (auto* thunk = Options::runsCompiledImage() ? thunkBesideCompiledCode(intrinsic) : nullptr)
+    if (auto* thunk = Options::runsCompiledImage() && !threadsEnabled() ? thunkBesideCompiledCode(intrinsic) : nullptr)
         return adoptRef(*new NativeJITCode(MacroAssemblerCodeRef<JSEntryPtrTag>::createSelfManagedCodeRef(CodePtr<JSEntryPtrTag>::fromUntaggedPtr(reinterpret_cast<void*>(thunk))), JITType::HostCallThunk, NoIntrinsic));
 #endif
     switch (intrinsic) {
@@ -2396,6 +2406,21 @@ NativeExecutable* VM::proxyRevokeExecutableSlow()
     return executable;
 }
 
+// A thread may never leave JavaScript, and any of them can have filled the cache of a Date in any heap.
+static void clearThreadsForTimeZoneChange(VM& vm)
+{
+    vm.group()->runWithOtherThreadsStopped(vm, [&] {
+        vm.group()->actAsEachVM([](VM& each) {
+            each.intlCache().clearForTimeZoneChange();
+            each.dateCache.clearForTimeZoneChange();
+            HeapIterationScope iterationScope(each.heap);
+            each.heap.dateInstanceSpace.forEachLiveCell([](HeapCell* cell, HeapCell::Kind) {
+                SUPPRESS_MEMORY_UNSAFE_CAST static_cast<DateInstance*>(cell)->invalidateCachedLocalGregorianDateTime();
+            });
+        });
+    });
+}
+
 bool VM::hasLanguageChange()
 {
     return m_intlCache->hasLanguageChange();
@@ -2404,6 +2429,8 @@ bool VM::hasLanguageChange()
 #if USE(BUN_JSC_ADDITIONS)
 void VM::clearForTimeZoneChange()
 {
+    if (m_group && m_group->hasThreads()) [[unlikely]]
+        return clearThreadsForTimeZoneChange(*this);
     intlCache().clearForTimeZoneChange();
     dateCache.clearForTimeZoneChange();
 }
@@ -2415,6 +2442,9 @@ void VM::executeEntryScopeServicesOnEntry()
         m_primitiveGigacageEnabled.fireAll(*this, "Primitive gigacage disabled asynchronously");
         clearEntryScopeService(EntryScopeService::FirePrimitiveGigacageEnabled);
     }
+
+    if (m_group && m_group->hasThreads() && rootVM().hasTimeZoneChange()) [[unlikely]]
+        clearThreadsForTimeZoneChange(*this);
 
     if (dateCache.hasTimeZoneChange()) [[unlikely]] {
         intlCache().clearForTimeZoneChange();
@@ -2549,6 +2579,8 @@ void VM::reconcileWeakReferencesAtGCEnd()
 {
     m_syncResumeCallCache->reconcileWeakReferencesAtGCEnd(*this);
     m_jsonCache->reconcileTransitionsAtGCEnd();
+    if (auto* cache = m_groupMember ? m_groupMember->propertyCacheOfInterpreter.get() : nullptr)
+        cache->reconcileWeakReferencesAtGCEnd(*this);
     if (m_retainedStrings)
         m_retainedStrings->removeDeadOwners(heap);
 }

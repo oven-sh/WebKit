@@ -497,7 +497,8 @@ bool CodeBlock::finishCreation(VM& vm, ScriptExecutable* ownerExecutable, Unlink
     }
 
 #if ENABLE(AOT)
-    const bool runsCompiledImage = Options::runsCompiledImage();
+    // With threads, the handlers that read these forms of metadata are not used.
+    const bool runsCompiledImage = Options::runsCompiledImage() && !threadsEnabled();
     Vector<const JSInstruction*, 32> variableResolutions;
 #endif
 
@@ -1978,6 +1979,9 @@ NEVER_INLINE void CodeBlock::reconcileLLIntInlineCachesAtGCEnd()
             if (modeMetadata.mode != GetByIdMode::Default)
                 return;
             StructureID oldStructureID = modeMetadata.defaultMode.structureID;
+            // See LLInt::PropertyCacheOfThread.
+            if (threadsEnabled() && oldStructureID && modeMetadata.defaultMode.padding1 && vm.heap.isMarked(oldStructureID.decode())) [[unlikely]]
+                oldStructureID = std::bit_cast<StructureID>(modeMetadata.defaultMode.padding1);
             if (!oldStructureID || vm.heap.isMarked(oldStructureID.decode()))
                 return;
             dataLogLnIf(Options::verboseOSR(), "Clearing ", opName, " LLInt property access.");

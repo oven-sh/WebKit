@@ -32,6 +32,7 @@
 #include "ModuleGraphLoadingState.h"
 #include "ModuleLoaderPayload.h"
 #include "ModuleMap.h"
+#include "ModuleThreads.h"
 #include <wtf/BitVector.h>
 #include <wtf/OptionSet.h>
 
@@ -190,6 +191,7 @@ public:
     static ErrorInstance* maybeDuplicateFetchError(JSGlobalObject*, ErrorInstance*);
     static ModuleFailure getErrorInfo(JSGlobalObject*, ErrorInstance*);
     static bool isFetchError(JSGlobalObject*, ErrorInstance*);
+    static bool isAllowedType(JSGlobalObject*, ScriptFetchParameters::Type);
     static bool attachErrorInfo(JSGlobalObject*, Exception*, AbstractModuleRecord* source, const Identifier& key, ScriptFetchParameters::Type, ModuleFailure::Kind);
     static bool attachErrorInfo(JSGlobalObject*, ThrowScope&, AbstractModuleRecord* source, const Identifier& key, ScriptFetchParameters::Type, ModuleFailure::Kind);
     static void attachErrorInfo(JSGlobalObject*, ErrorInstance*, AbstractModuleRecord* source, const Identifier& key, ScriptFetchParameters::Type, ModuleFailure::Kind);
@@ -199,6 +201,7 @@ public:
 #if USE(BUN_JSC_ADDITIONS)
     ModuleRegistryEntry* registryEntry(const Identifier& key)
     {
+        ModuleLocker moduleLocker;
         // Bun's old JS loader keyed the registry by specifier alone. Almost
         // every entry uses the JavaScript type, so try that O(1) bucket first
         // before falling back to a full scan for json/HostDefined variants.
@@ -218,6 +221,7 @@ public:
     const ModuleMap<WriteBarrier<ModuleRegistryEntry>>& moduleMap() const { return m_moduleMap; }
     bool removeEntry(const Identifier& key)
     {
+        ModuleLocker moduleLocker;
         // Bun's registry is conceptually flat (one entry per specifier), so
         // delete every (specifier, type) variant — text/json/HostDefined etc.
         auto* impl = key.impl();
@@ -235,6 +239,7 @@ public:
     }
     void clearAll()
     {
+        ModuleLocker moduleLocker;
         Locker locker { cellLock() };
         forgetPrelinkedRecordsWithKey(nullptr);
         m_loadedModules.clear();

@@ -44,6 +44,7 @@
 #include "Options.h"
 #include "StructureAlignedMemoryAllocator.h"
 #include "SuperSampler.h"
+#include "ThreadsEnabled.h"
 #include "VMManager.h"
 #include "VMTraps.h"
 #include "WasmCapabilities.h"
@@ -79,6 +80,14 @@ static_assert(sizeof(bool) == 1, "LLInt and JIT assume sizeof(bool) is always 1 
 
 enum class JSCProfileTag { };
 
+#if COMPILER(CLANG)
+// The definition of g_threadsEnabled, alone in its cache line. What writes it must not be inlined where it is a constant.
+struct alignas(128) ThreadsEnabledStorage {
+    volatile bool value;
+};
+JS_EXPORT_PRIVATE ThreadsEnabledStorage g_threadsEnabledStorage __asm__("g_jscThreadsEnabled");
+#endif
+
 void initialize()
 {
     initialize([] {
@@ -86,13 +95,16 @@ void initialize()
     });
 }
 
-void initializeWithOptionsCustomization(NOESCAPE const ScopedLambda<void()>& optionsCustomizationCallback)
+NEVER_INLINE void initializeWithOptionsCustomization(NOESCAPE const ScopedLambda<void()>& optionsCustomizationCallback)
 {
     static std::once_flag onceFlag;
 
     std::call_once(onceFlag, [&] {
         WTF::initialize();
         Options::initialize(optionsCustomizationCallback);
+#if COMPILER(CLANG)
+        g_threadsEnabledStorage.value = g_jscConfig.options.useJSThreads;
+#endif
 
         initializePtrTagLookup();
 

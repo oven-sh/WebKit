@@ -700,6 +700,8 @@ public:
 
     PropertyOffset get(VM&, PropertyName);
     PropertyOffset get(VM&, PropertyName, unsigned& attributes);
+    // Quicker than get() with threads. If this is a dictionary, the caller holds the lock of its object.
+    PropertyOffset getForLockedObject(VM&, PropertyName, unsigned& attributes);
     PropertyOffset getWithoutReadingName(VM&, UniquedStringImpl*, unsigned hash, unsigned& attributes);
     JS_EXPORT_PRIVATE std::optional<PropertyOffset> getWithoutMaterializing(UniquedStringImpl*, unsigned& attributes) const;
 
@@ -874,8 +876,16 @@ public:
         return dfgMayWatchIfPossible() && transitionWatchpointSetIsStillValid();
     }
 
+    // With threads a transition takes EngineLock::Watchpoints only once this has been called. So it comes before the test of the set.
+    void prepareToWatchTransitions() const
+    {
+        if (threadsEnabled() && transitionWatchpointSetIsStillValid()) [[unlikely]]
+            m_transitionWatchpointSet.inflate();
+    }
+
     bool propertyNameEnumeratorMayWatch() const
     {
+        prepareToWatchTransitions();
         return dfgMayWatch() && !hasPolyProto();
     }
         
@@ -959,6 +969,10 @@ public:
     {\
         if (threadsEnabled()) [[unlikely]]\
             return setBitsAtomically(s_##lowerName##Bits, (static_cast<uint32_t>(newValue) & s_##lowerName##Mask) << offset);\
+        initialize##upperName(newValue);\
+    }\
+    void initialize##upperName(type newValue) \
+    {\
         m_bitField &= ~(s_##lowerName##Mask << offset);\
         m_bitField |= (static_cast<uint32_t>(newValue) & s_##lowerName##Mask) << offset;\
     }
@@ -1149,6 +1163,17 @@ private:
     PropertyTable* copyPropertyTableForPinning(VM&);
 
     void setPreviousID(VM&, Structure*);
+
+    // The table of any other structure stays as it is once an object that other threads can reach has the structure.
+    bool tableMayChangeConcurrently() const
+    {
+        if (!threadsEnabled()) [[likely]]
+            return false;
+        bool result = isDictionary();
+        subscriptionFence();
+        return result;
+    }
+    JS_EXPORT_PRIVATE std::tuple<PropertyOffset, unsigned> getFromDictionaryWithLock(UniquedStringImpl*) const;
 
     void clearPreviousID()
     {

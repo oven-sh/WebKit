@@ -258,7 +258,7 @@ ALWAYS_INLINE JSCellButterfly* trySpreadFast(JSGlobalObject* globalObject, JSCel
 ALWAYS_INLINE JSValue getByValObject(JSGlobalObject* globalObject, VM& vm, JSObject* base, PropertyName propertyName)
 {
     Structure& structure = *base->structure();
-    if (JSCell::canUseFastGetOwnProperty(structure)) {
+    if (!threadsEnabled() && JSCell::canUseFastGetOwnProperty(structure)) {
         if (JSValue result = base->fastGetOwnProperty(vm, structure, propertyName))
             return result;
         if (structure.hasMonoProto() && structure.storedPrototype().isNull() && structure.typeInfo().isFinalObject()) {

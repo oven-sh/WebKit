@@ -70,6 +70,7 @@
 #include "LLIntEntrypoint.h"
 #include "LLIntExceptions.h"
 #include "LLIntPrototypeLoadAdaptiveStructureWatchpoint.h"
+#include "LLIntThreads.h"
 #include "LLIntThunks.h"
 #include "MaxFrameExtentForSlowPathCall.h"
 #include "ObjectConstructor.h"
@@ -923,7 +924,7 @@ LLINT_SLOW_PATH_DECL(slow_path_create_cloned_arguments)
     auto result = ClonedArguments::createWithMachineFrame(globalObject, callFrame, ArgumentsMode::Cloned);
     EXCEPTION_ASSERT(throwScope.exception() || result);
 #if ENABLE(AOT)
-    if (vm.hasCompiledCode())
+    if (vm.hasCompiledCode() && !threadsEnabled())
         AOT::Interpreter::didCreateClonedArguments(globalObject);
 #endif
     LLINT_RETURN(result);
@@ -1014,8 +1015,6 @@ static void setupGetByIdPrototypeCache(JSGlobalObject* globalObject, VM& vm, Cod
 
     prepareChainForCaching(globalObject, baseCell, ident.impl(), slot);
 
-    EngineLocker watchpointsLocker { EngineLock::Watchpoints };
-
     ObjectPropertyConditionSet conditions;
     if (slot.isUnset())
         conditions = generateConditionsForPropertyMiss(vm, codeBlock, globalObject, structure, ident.impl());
@@ -1033,12 +1032,8 @@ static void setupGetByIdPrototypeCache(JSGlobalObject* globalObject, VM& vm, Cod
         auto& watchpoint = watchpoints[index++];
         if (!condition.isWatchable(PropertyCondition::MakeNoChanges))
             return;
-        if (condition.condition().kind() == PropertyCondition::Presence) {
-            // Another thread can have redefined the property since the slot was filled.
-            if (condition.condition().attributes() & PropertyAttribute::AccessorOrCustomAccessorOrValue)
-                return;
+        if (condition.condition().kind() == PropertyCondition::Presence)
             offset = condition.condition().offset();
-        }
         watchpoint.initialize(codeBlock, condition, bytecodeIndex);
         watchpoint.install(vm);
     }
@@ -1095,8 +1090,6 @@ static bool cacheServesOtherStructures(const GetByIdModeMetadata& metadata)
 template<bool hasCompiledCode>
 static ALWAYS_INLINE JSValue performLLIntGetByIDImpl(BytecodeIndex bytecodeIndex, CodeBlock* codeBlock, JSGlobalObject* globalObject, JSValue baseValue, const Identifier& ident, GetByIdModeMetadata& metadata, [[maybe_unused]] bool handlerReadsTable = false, [[maybe_unused]] bool isAbsentFromTable = false)
 {
-    // The structure that is cached has to be the one that the slot was filled from.
-    SharedCellLocker threadLocker { objectToLock(baseValue) };
     VM& vm = globalObject->vm();
     auto throwScope = DECLARE_THROW_SCOPE(vm);
 #if ENABLE(AOT)
@@ -1204,6 +1197,8 @@ static NEVER_INLINE JSValue performLLIntGetByIDWithCompiledCode(BytecodeIndex by
 
 static JSValue performLLIntGetByID(BytecodeIndex bytecodeIndex, CodeBlock* codeBlock, JSGlobalObject* globalObject, JSValue baseValue, const Identifier& ident, GetByIdModeMetadata& metadata)
 {
+    if (threadsEnabled()) [[unlikely]]
+        return PropertyCacheOfThread::of(codeBlock->vmThatRunsIt()).get(globalObject, baseValue, ident, metadata);
 #if ENABLE(AOT)
     if (globalObject->vm().hasCompiledCode()) [[unlikely]]
         return performLLIntGetByIDWithCompiledCode(bytecodeIndex, codeBlock, globalObject, baseValue, ident, metadata);
@@ -1246,7 +1241,7 @@ LLINT_SLOW_PATH_DECL(slow_path_get_by_id)
     const Identifier& ident = codeBlock->identifier(bytecode.m_property);
     JSValue baseValue = getOperand(callFrame, bytecode.m_base);
 #if ENABLE(AOT)
-    if (vm.hasCompiledCode()) [[unlikely]] {
+    if (vm.hasCompiledCode() && !threadsEnabled()) [[unlikely]] {
         bool isCompiledObject = baseValue.isCell() && baseValue.asCell()->type() == CompiledObjectType;
         Structure* structure = isCompiledObject ? WTF::opaque(baseValue.asCell()->structure()) : nullptr;
         JSValue result = performLLIntGetByIDWithCompiledCode(codeBlock->bytecodeIndex(pc), codeBlock, globalObject, baseValue, ident, metadata.m_modeMetadata, true);
@@ -1478,6 +1473,22 @@ LLINT_SLOW_PATH_DECL(slow_path_instanceof)
     LLINT_RETURN(jsBoolean(result));
 }
 
+// The chain is recorded after the store. Another thread may have put a setter or a read-only property on it in between.
+static bool chainHasNoSetEffect(StructureChain* chain, UniquedStringImpl* uid, VM& vm)
+{
+    for (StructureID* id = chain->head(); *id; ++id) {
+        Structure* structure = id->decode();
+        if (structure->isDictionary() || structure->isProxy() || structure->hasPolyProto() || structure->isCompiledStructure())
+            return false;
+        unsigned attributes;
+        if (isValidOffset(structure->get(vm, uid, attributes)))
+            return !(attributes & PropertyAttribute::ReadOnlyOrAccessorOrCustomAccessor);
+        if (!PropertyCondition::absenceOfSetEffectWithoutBarrier(uid, structure->storedPrototypeObject()).isStillValid(Concurrency::MainThread, structure))
+            return false;
+    }
+    return true;
+}
+
 LLINT_SLOW_PATH_DECL(slow_path_put_by_id)
 {
     LLINT_BEGIN();
@@ -1487,8 +1498,9 @@ LLINT_SLOW_PATH_DECL(slow_path_put_by_id)
     
     JSValue baseValue = getOperand(callFrame, bytecode.m_base);
     CellLocker threadLocker { objectToLock(baseValue) };
+    bool siteHasSeenOtherStructure = !!metadata.m_oldStructureID;
 #if ENABLE(AOT)
-    if (baseValue.isCell() && baseValue.asCell()->type() == CompiledObjectType && !bytecode.m_flags.isDirect()) {
+    if (baseValue.isCell() && baseValue.asCell()->type() == CompiledObjectType && !bytecode.m_flags.isDirect() && !threadsEnabled()) {
         if (AOT::Interpreter::tryPutById(globalObject, baseValue.asCell(), ident, getOperand(callFrame, bytecode.m_value), bytecode.m_flags.ecmaMode().isStrict()))
             LLINT_END();
     }
@@ -1503,10 +1515,13 @@ LLINT_SLOW_PATH_DECL(slow_path_put_by_id)
         baseValue.putInline(globalObject, ident, getOperand(callFrame, bytecode.m_value), slot);
     bool didEnterVM = std::exchange(vm.didEnterVM, true);
     LLINT_CHECK_EXCEPTION();
+    // A prototype with a put() of its own can let other threads at the base.
+    if (threadsEnabled() && slot.type() == PutPropertySlot::ExistingProperty && baseValue.isCell() && baseValue.asCell()->structure() != oldStructure) [[unlikely]]
+        slot.disableCaching();
     if (didEnterVM && slot.isCacheablePut())
         slot.disableCaching();
 #if ENABLE(AOT)
-    if (vm.hasCompiledCode() && baseValue.isObject() && !bytecode.m_flags.isDirect()
+    if (vm.hasCompiledCode() && !threadsEnabled() && baseValue.isObject() && !bytecode.m_flags.isDirect()
         && ((metadata.m_oldStructureID && metadata.m_oldStructureID != oldStructure->id()) || slot.isCacheableSetter() || baseValue.asCell()->structure()->outOfLineCapacity() != oldStructure->outOfLineCapacity())) [[unlikely]]
         AOT::Interpreter::didPutById(globalObject, asObject(baseValue), oldStructure, ident, slot);
 #endif
@@ -1554,6 +1569,8 @@ LLINT_SLOW_PATH_DECL(slow_path_put_by_id)
                         if (!(bytecode.m_flags.isDirect())) {
                             chain = newStructure->prototypeChain(vm, globalObject, asObject(baseCell));
                             ASSERT(chain);
+                            if (threadsEnabled() && !chainHasNoSetEffect(chain, ident.impl(), vm)) [[unlikely]]
+                                LLINT_END();
                         }
 
                         ConcurrentJSLocker locker(codeBlock->m_lock);
@@ -1563,7 +1580,7 @@ LLINT_SLOW_PATH_DECL(slow_path_put_by_id)
                         if (chain)
                             metadata.m_structureChain.set(vm, codeBlock, chain);
 #if ENABLE(AOT)
-                        if (Options::runsCompiledImage())
+                        if (Options::runsCompiledImage() && !threadsEnabled())
                             metadata.m_offset = AOT::Interpreter::storeSiteOffset(slot.cachedOffset(), chain ? AOT::Interpreter::StoreSiteKind::AddsWithChain : AOT::Interpreter::StoreSiteKind::Adds);
 #endif
                         vm.writeBarrier(codeBlock);
@@ -1583,7 +1600,7 @@ LLINT_SLOW_PATH_DECL(slow_path_put_by_id)
                     metadata.m_oldStructureID = newStructure->id();
                     metadata.m_offset = slot.cachedOffset();
 #if ENABLE(AOT)
-                    if (Options::runsCompiledImage())
+                    if (Options::runsCompiledImage() && !threadsEnabled())
                         metadata.m_offset = AOT::Interpreter::storeSiteOffset(slot.cachedOffset(), AOT::Interpreter::StoreSiteKind::Replaces);
 #endif
                 }
@@ -1592,6 +1609,9 @@ LLINT_SLOW_PATH_DECL(slow_path_put_by_id)
         }
     }
     
+    if (threadsEnabled() && siteHasSeenOtherStructure && metadata.m_oldStructureID) [[unlikely]]
+        PropertyCacheOfThread::of(vm).addPut({ &metadata, codeBlock, metadata.m_structureChain.get(), metadata.m_oldStructureID, metadata.m_newStructureID, static_cast<PropertyOffset>(metadata.m_offset) });
+
     LLINT_END();
 }
 
@@ -1613,7 +1633,7 @@ static ALWAYS_INLINE JSValue getByVal(VM& vm, JSGlobalObject* globalObject, Code
     auto scope = DECLARE_THROW_SCOPE(vm);
 
 #if ENABLE(AOT)
-    if (baseValue.isCell() && baseValue.asCell()->type() == CompiledObjectType) {
+    if (baseValue.isCell() && baseValue.asCell()->type() == CompiledObjectType && !threadsEnabled()) {
         if (std::optional<JSValue> result = AOT::Interpreter::tryGetByVal(globalObject, baseValue.asCell(), subscript))
             RELEASE_AND_RETURN(scope, *result);
     }
@@ -1765,7 +1785,7 @@ LLINT_SLOW_PATH_DECL(slow_path_put_by_val)
     }
 
 #if ENABLE(AOT)
-    if (baseValue.isCell() && baseValue.asCell()->type() == CompiledObjectType) {
+    if (baseValue.isCell() && baseValue.asCell()->type() == CompiledObjectType && !threadsEnabled()) {
         if (AOT::Interpreter::tryPutByVal(globalObject, baseValue.asCell(), subscript, value, isStrictMode))
             LLINT_END();
     }
@@ -2579,7 +2599,7 @@ LLINT_SLOW_PATH_DECL(slow_path_new_func)
     FunctionExecutable* executable = codeBlock->functionDecl(bytecode.m_functionDecl);
     JSFunction* function = JSFunction::create(vm, globalObject, executable, scope);
 #if ENABLE(AOT)
-    if (vm.hasCompiledCode())
+    if (vm.hasCompiledCode() && !threadsEnabled())
         AOT::Interpreter::didCreateFunction(globalObject, executable, function);
 #endif
     LLINT_RETURN(function);
@@ -2627,7 +2647,8 @@ LLINT_SLOW_PATH_DECL(slow_path_new_func_exp)
     // WebKit/WebKit@22542a3def.
     if (vm.hasCompiledCode()) {
         JSFunction* function = JSFunction::create(vm, globalObject, executable, scope);
-        AOT::Interpreter::didCreateFunction(globalObject, executable, function);
+        if (!threadsEnabled())
+            AOT::Interpreter::didCreateFunction(globalObject, executable, function);
         LLINT_RETURN(function);
     }
 #endif
@@ -3093,7 +3114,7 @@ LLINT_SLOW_PATH_DECL(slow_path_get_from_scope)
         LLINT_RETURN_PROFILED(JSModuleEnvironment::readLazyClosureVar(vm, scope, ScopeOffset(metadata.m_operand)));
 
 #if ENABLE(AOT)
-    if (vm.hasCompiledCode() && scope == globalObject) {
+    if (vm.hasCompiledCode() && !threadsEnabled() && scope == globalObject) {
         std::optional<JSValue> value = AOT::Interpreter::tryGetFromContext(globalObject, ident);
         LLINT_CHECK_EXCEPTION();
         if (value)
@@ -3147,7 +3168,7 @@ LLINT_SLOW_PATH_DECL(slow_path_put_to_scope)
     }
 
 #if ENABLE(AOT)
-    if (vm.hasCompiledCode() && scope == globalObject && !isInitialization(metadata.m_getPutInfo.initializationMode())) {
+    if (vm.hasCompiledCode() && !threadsEnabled() && scope == globalObject && !isInitialization(metadata.m_getPutInfo.initializationMode())) {
         PutPropertySlot slot(globalObject, metadata.m_getPutInfo.ecmaMode().isStrict());
         if (AOT::Interpreter::tryPutToContext(globalObject, ident, value, slot))
             LLINT_END();

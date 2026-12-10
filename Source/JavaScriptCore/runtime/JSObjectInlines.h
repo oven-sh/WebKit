@@ -386,6 +386,7 @@ inline bool JSObject::noSideEffectMayHaveNonIndexProperty(VM& vm, PropertyName p
     ASSERT(!parseIndex(propertyName));
     ASSERT(propertyName != vm.propertyNames->length);
     for (auto* object = this; object; object = object->getPrototypeDirect().getObject()) {
+        SharedCellLocker threadLocker { object };
         auto inlineTypeFlags = object->inlineTypeFlags();
         if (TypeInfo::overridesGetOwnPropertySlot(inlineTypeFlags) && object->classInfo() != ArrayPrototype::info()) [[unlikely]]
             return true;
@@ -452,10 +453,17 @@ ALWAYS_INLINE PropertyOffset JSObject::prepareToPutDirectWithoutTransition(VM& v
     return result;
 }
 
+// [[Set]] only reads the object that it starts at, which may be a prototype that all threads use.
+ALWAYS_INLINE const JSCell* receiverToLock(const PutPropertySlot& slot, JSObject* base)
+{
+    if (!threadsEnabled()) [[likely]]
+        return nullptr;
+    return isThisValueAltered(slot, base) ? objectToLock(slot.thisValue()) : base;
+}
+
 // https://tc39.es/ecma262/#sec-ordinaryset
 ALWAYS_INLINE bool JSObject::putInlineForJSObject(JSCell* cell, JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
 {
-    CellLocker threadLocker { cell };
     VM& vm = getVM(globalObject);
 
     JSObject* thisObject = uncheckedDowncast<JSObject>(cell);
@@ -470,6 +478,7 @@ ALWAYS_INLINE bool JSObject::putInlineForJSObject(JSCell* cell, JSGlobalObject* 
         return thisObject->methodTable()->putByIndex(thisObject, globalObject, index.value(), value, slot.isStrictMode());
     }
 
+    CellLocker threadLocker { receiverToLock(slot, thisObject) };
     if (!thisObject->canPerformFastPutInline(vm, propertyName))
         return thisObject->putInlineSlow(globalObject, propertyName, value, slot);
     if (isThisValueAltered(slot, thisObject)) [[unlikely]]
@@ -660,6 +669,11 @@ ALWAYS_INLINE ASCIILiteral JSObject::putDirectInternal(VM& vm, PropertyName prop
                     return ReadonlyPropertyChangeError;
             }
 
+            if (mode != PutModePut && newAttributes != attributes && threadsEnabled()) [[unlikely]] {
+                replaceValueAndAttributesAtomically(vm, propertyName, offset, value, newAttributes);
+                return { };
+            }
+
             putDirectOffset(vm, offset, value);
             structure->didReplaceProperty(offset);
 
@@ -716,10 +730,15 @@ ALWAYS_INLINE ASCIILiteral JSObject::putDirectInternal(VM& vm, PropertyName prop
     }
 
     unsigned currentAttributes;
-    PropertyOffset offset = structure->get(vm, propertyName, currentAttributes);
+    PropertyOffset offset = structure->getForLockedObject(vm, propertyName, currentAttributes);
     if (offset != invalidOffset) {
         if (mode == PutModePut && (currentAttributes & PropertyAttribute::ReadOnlyOrAccessorOrCustomAccessor))
             return ReadonlyPropertyChangeError;
+
+        if (mode != PutModePut && newAttributes != currentAttributes && threadsEnabled()) [[unlikely]] {
+            replaceValueAndAttributesAtomically(vm, propertyName, offset, value, newAttributes);
+            return { };
+        }
 
         structure->didReplaceProperty(offset);
         putDirectOffset(vm, offset, value);
@@ -1876,7 +1895,13 @@ ALWAYS_INLINE bool JSObject::putByIndexInline(JSGlobalObject* globalObject, uint
 
 inline bool JSObject::putDirectIndex(JSGlobalObject* globalObject, unsigned propertyName, JSValue value, unsigned attributes, PutDirectIndexMode mode)
 {
-    CellLocker threadLocker { this };
+    if (threadsEnabled()) [[unlikely]]
+        return putDirectIndexWithThreads(globalObject, propertyName, value, attributes, mode);
+    return putDirectIndexImpl(globalObject, propertyName, value, attributes, mode);
+}
+
+ALWAYS_INLINE bool JSObject::putDirectIndexImpl(JSGlobalObject* globalObject, unsigned propertyName, JSValue value, unsigned attributes, PutDirectIndexMode mode)
+{
     ASSERT(!value.isCustomGetterSetterSlow());
     auto canSetIndexQuicklyForPutDirect = [&] () -> bool {
         switch (indexingMode()) {

@@ -300,6 +300,9 @@ inline bool JSFunction::canUseAllocationProfiles()
         JSValue prototype = getDirect(vm, vm.propertyNames->prototype, attributes);
         if (!prototype || (attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue))
             return false;
+        // Another thread could make it an accessor before the caller reads it.
+        if (!(attributes & PropertyAttribute::DontDelete) && threadsEnabled()) [[unlikely]]
+            return false;
     }
 
     // If we don't have a prototype property, we're not guaranteed it's

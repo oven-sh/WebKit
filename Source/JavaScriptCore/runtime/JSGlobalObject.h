@@ -245,14 +245,14 @@ private:
     Debugger* m_debugger { nullptr };
     QueuedTaskResult m_microtaskRunnability { QueuedTaskResult::Executed };
     bool m_associatedContextIsFullyActive { true };
-    bool m_canFastQueueMicrotask { true };
+    bool m_canFastQueueMicrotask { !threadsEnabled() }; // The slow path finds the queue of the calling thread.
     bool m_typedArraysInterceptIndexedStores { false };
     bool m_prototypesThatCanChangeInterceptIndexedAccesses { false };
     Ref<MicrotaskQueue> m_microtaskQueue;
 
     ALWAYS_INLINE void updateCanFastQueueMicrotask()
     {
-        m_canFastQueueMicrotask = m_associatedContextIsFullyActive && !m_debugger;
+        m_canFastQueueMicrotask = m_associatedContextIsFullyActive && !m_debugger && !threadsEnabled();
 #if ENABLE(AOT)
         if (m_vm->hasCompiledCode())
             didChangeMicrotaskQueueing();
@@ -1176,7 +1176,7 @@ public:
     static constexpr ptrdiff_t offsetOfVM() { return OBJECT_OFFSETOF(JSGlobalObject, m_vm); }
 #if ENABLE(AOT)
     // Compiled code runs some jobs without queueing them: true if the queue would run one right away.
-    bool canFastQueueMicrotask() const { return m_canFastQueueMicrotask && m_microtaskRunnability == QueuedTaskResult::Executed; }
+    bool canFastQueueMicrotask() const { return m_associatedContextIsFullyActive && !m_debugger && m_microtaskRunnability == QueuedTaskResult::Executed; }
     AOT::Instance* aotInstance() const { return aotInstanceOfCurrentThread(m_aotInstance); }
     // With useJSThreads, the instance that the other threads have views of.
     AOT::Instance* aotHomeInstance() const { return m_aotInstance; }

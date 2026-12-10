@@ -136,6 +136,9 @@ inline void StructureRareData::giveUpOnSpecialPropertyCache(CachedSpecialPropert
 
 void StructureRareData::cacheSpecialPropertySlow(JSGlobalObject* globalObject, VM& vm, Structure* ownStructure, JSValue value, CachedSpecialPropertyKey key, const PropertySlot& slot)
 {
+    // Every conversion gets here if its method is of a kind that is not cached.
+    if (threadsEnabled() && !slot.isUnset() && (!slot.isCacheableValue() || slot.slotBase()->structure() == ownStructure)) [[unlikely]]
+        return;
     EngineLocker watchpointsLocker { EngineLock::Watchpoints };
     UniquedStringImpl* uid = nullptr;
     switch (key) {
@@ -224,6 +227,13 @@ void StructureRareData::cacheSpecialPropertySlow(JSGlobalObject* globalObject, V
         return;
     }
 
+    SharedCellLocker holderLocker { slot.isValue() ? slot.slotBase() : nullptr };
+    if (threadsEnabled()) [[unlikely]] {
+        bool wasReplaced = slot.isValue() && slot.slotBase()->getDirect(vm, uid) != slot.getPureResult();
+        if (wasReplaced || cachedSpecialProperty(key) || !conditionSet.structuresEnsureValidity() || (slot.isValue() && slot.slotBase()->structure()->isDictionary()))
+            return;
+    }
+
     ObjectPropertyCondition equivCondition;
     for (const ObjectPropertyCondition& condition : conditionSet) {
         if (condition.condition().kind() == PropertyCondition::Presence) {
@@ -251,6 +261,7 @@ void StructureRareData::cacheSpecialPropertySlow(JSGlobalObject* globalObject, V
         } else
             cache.m_missWatchpoints.add(condition, this)->install(vm);
     }
+    publicationFence();
     cache.m_value.set(vm, this, value);
 }
 

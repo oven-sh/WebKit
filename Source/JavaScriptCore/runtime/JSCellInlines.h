@@ -299,6 +299,8 @@ inline const MethodTable* JSCell::methodTable() const
 
 ALWAYS_INLINE JSValue JSCell::fastGetOwnProperty(VM& vm, Structure& structure, PropertyName name)
 {
+    if (threadsEnabled()) [[unlikely]]
+        return fastGetOwnPropertyWithThreads(vm, name);
     ASSERT(canUseFastGetOwnProperty(structure));
     PropertyOffset offset = structure.get(vm, name);
     if (offset != invalidOffset)

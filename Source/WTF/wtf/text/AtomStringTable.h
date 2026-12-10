@@ -24,7 +24,6 @@
 
 #include <atomic>
 #include <wtf/CompactPtr.h>
-#include <wtf/FixedVector.h>
 #include <wtf/HashSet.h>
 #include <wtf/Lock.h>
 #include <wtf/Packed.h>
@@ -55,8 +54,12 @@ public:
     // no thread can find one that another is destroying.
     WTF_EXPORT_PRIVATE void startSharing();
     WTF_EXPORT_PRIVATE void stopSharing();
-    // No other thread may be using an atom that it holds no reference to.
+    // At any time, on any thread. The table also does it by itself as it grows.
     WTF_EXPORT_PRIVATE void removeUnusedSharedAtoms(bool evenIfFewWereAdded);
+    // The names of a program, which are the first atoms, and the atoms that are looked up most become immortal from here on.
+    WTF_EXPORT_PRIVATE void willBeUsedInParallel();
+
+    WTF_EXPORT_PRIVATE unsigned lengthOfLongestAtom();
     void holdAtomOfStaticString(StringImpl& atom)
     {
         Locker locker { m_atomsOfStaticStringsLock };
@@ -79,19 +82,36 @@ private:
 
     friend class AtomStringTableLocker;
 
+    static constexpr size_t minimumBytesBetweenRemovals = 8 * KB;
+    static size_t approximateSizeOf(const StringImpl&);
+
     struct Shard {
+        // The caller drops them when it has unlocked.
+        Vector<Ref<StringImpl>> takeUnusedAtoms();
+
         StringTableImpl table;
-        unsigned sizeAfterLastRemoval { 0 };
+        ptrdiff_t bytesUntilRemoval { minimumBytesBetweenRemovals };
+        const void* lastSampledAtom { nullptr };
+        uint8_t numberOfHits { 0 };
         Lock lock;
-        std::array<uint8_t, 48> padding;
+        std::array<uint8_t, 64> padding;
     };
-    static constexpr unsigned numberOfShards = 256;
-    // A string's hash has 24 bits, and a table uses the low ones.
-    Shard& shardFor(unsigned hash) { return m_shards[(hash >> 16) % numberOfShards]; }
+    struct Shared {
+        WTF_DEPRECATED_MAKE_STRUCT_FAST_ALLOCATED(Shared);
+
+        // A string's hash has 24 bits, and a table uses the low ones.
+        Shard& shardFor(unsigned hash) { return shards[(hash >> 16) % shards.size()]; }
+
+        std::array<Shard, 256> shards;
+        // Read without a lock. An atom is at the index of its hash, or at the other one of that pair.
+        std::array<std::atomic<StringImpl*>, 8192> immortalAtoms { };
+        std::atomic<size_t> bytesOfNewLargeAtoms { 0 };
+        unsigned numberOfSharers { 0 };
+        std::atomic<bool> isUsedInParallel { false };
+    };
 
     StringTableImpl m_table;
-    FixedVector<Shard> m_shards;
-    unsigned m_numberOfSharers { 0 };
+    std::unique_ptr<Shared> m_shared;
     Lock m_atomsOfStaticStringsLock;
     Vector<Ref<StringImpl>> m_atomsOfStaticStrings;
 };

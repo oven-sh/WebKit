@@ -25,6 +25,10 @@ class VMGroup;
 struct CurrentThreadState;
 struct ThreadRealmState;
 
+namespace LLInt {
+class PropertyCacheOfThread;
+}
+
 // What other threads may do while this one does not use the heap.
 enum class WhileBlocked : uint8_t {
     // Like an allocation. Nothing is detached or moved, and the caller keeps its locks.
@@ -49,6 +53,7 @@ public:
     JSThread* thread { nullptr };
     // Null in the root VM.
     std::unique_ptr<ThreadRealmState> realmState;
+    std::unique_ptr<LLInt::PropertyCacheOfThread> propertyCacheOfInterpreter;
 
     // Set for good by ThreadScheduler::terminateThreads().
     std::atomic<bool> isTerminated { false };
@@ -76,6 +81,9 @@ public:
         uintptr_t m_weakRefVersion { 0 };
     };
     KeptWeakRefTargets keptWeakRefTargets;
+
+    // For Symbol.for, by the hash of the key. The registry keeps them alive.
+    std::array<WTF::SymbolImpl*, 64> recentRegisteredSymbols { };
 
     // The LazyProperty that this thread waits for another to initialize. Under EngineLock::Code.
     uintptr_t* awaitedLazyProperty { nullptr };

@@ -4608,14 +4608,14 @@ JSC_DEFINE_HOST_FUNCTION(functionGlobalObjectForObject, (JSGlobalObject*, CallFr
 JSC_DEFINE_HOST_FUNCTION(functionAsyncContext, (JSGlobalObject* globalObject, CallFrame*))
 {
     DollarVMAssertScope assertScope;
-    return JSValue::encode(globalObject->m_asyncContextData.get()->getInternalField(0));
+    return JSValue::encode(globalObject->asyncContextData()->getInternalField(0));
 }
 
 JSC_DEFINE_HOST_FUNCTION(functionSetAsyncContext, (JSGlobalObject* globalObject, CallFrame* callFrame))
 {
     DollarVMAssertScope assertScope;
     globalObject->vm().setAsyncContextTrackingEnabled();
-    globalObject->m_asyncContextData.get()->putInternalField(globalObject->vm(), 0, callFrame->argument(0));
+    globalObject->asyncContextData()->putInternalField(globalObject->vm(), 0, callFrame->argument(0));
     return JSValue::encode(jsUndefined());
 }
 #endif
@@ -5482,8 +5482,10 @@ JSC_DEFINE_HOST_FUNCTION(functionEnsureArrayStorage, (JSGlobalObject* globalObje
     VM& vm = globalObject->vm();
 
     JSValue arg = callFrame->argument(0);
-    if (auto* object = dynamicDowncast<JSObjectWithButterfly>(arg))
+    if (auto* object = dynamicDowncast<JSObjectWithButterfly>(arg)) {
+        CellLocker threadLocker { object };
         object->ensureArrayStorage(vm);
+    }
     return JSValue::encode(jsUndefined());
 }
 

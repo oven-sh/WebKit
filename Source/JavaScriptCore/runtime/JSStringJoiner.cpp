@@ -39,6 +39,16 @@ namespace JSC {
 
 JSStringJoiner::~JSStringJoiner() = default;
 
+// Another thread can give a JSString an atom's characters after the view of its own was taken. Those die with the JSString.
+void JSStringJoiner::copyViewIfOutsideUnderlyingString(StringViewWithUnderlyingString& string)
+{
+    StringView underlying = string.underlyingString;
+    if (std::bit_cast<uintptr_t>(string.view.rawCharacters()) - std::bit_cast<uintptr_t>(underlying.rawCharacters()) < underlying.sizeInBytes()) [[likely]]
+        return;
+    String copy = string.view.toString();
+    string = { copy, copy };
+}
+
 template<typename CharacterType>
 static inline void appendStringToData(std::span<CharacterType>& data, StringView string)
 {

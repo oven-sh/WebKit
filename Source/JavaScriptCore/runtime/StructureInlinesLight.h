@@ -53,7 +53,7 @@ inline Structure* Structure::storedPrototypeStructure() const
 
 ALWAYS_INLINE JSValue Structure::storedPrototype(const JSObject* object) const
 {
-    ASSERT(isCompilationThread() || Thread::mayBeGCThread() || object->structure() == this);
+    ASSERT(isCompilationThread() || Thread::mayBeGCThread() || threadsEnabled() || object->structure() == this);
     if (hasMonoProto())
         return storedPrototype();
     return object->polyProtoDirect();
@@ -61,7 +61,7 @@ ALWAYS_INLINE JSValue Structure::storedPrototype(const JSObject* object) const
 
 ALWAYS_INLINE JSObject* Structure::storedPrototypeObject(const JSObject* object) const
 {
-    ASSERT(isCompilationThread() || Thread::mayBeGCThread() || object->structure() == this);
+    ASSERT(isCompilationThread() || Thread::mayBeGCThread() || threadsEnabled() || object->structure() == this);
     if (hasMonoProto())
         return storedPrototypeObject();
     JSValue proto = object->polyProtoDirect();
@@ -85,6 +85,17 @@ ALWAYS_INLINE PropertyOffset Structure::get(VM& vm, PropertyName propertyName)
 
 ALWAYS_INLINE PropertyOffset Structure::get(VM& vm, PropertyName propertyName, unsigned& attributes)
 {
+    if (tableMayChangeConcurrently()) [[unlikely]] {
+        auto [offset, entryAttributes] = getFromDictionaryWithLock(propertyName.uid());
+        if (offset != invalidOffset)
+            attributes = entryAttributes;
+        return offset;
+    }
+    return getForLockedObject(vm, propertyName, attributes);
+}
+
+ALWAYS_INLINE PropertyOffset Structure::getForLockedObject(VM& vm, PropertyName propertyName, unsigned& attributes)
+{
     ASSERT(!isCompilationThread());
     ASSERT(structure()->classInfoForCells() == info());
 
@@ -105,6 +116,9 @@ ALWAYS_INLINE PropertyOffset Structure::getWithoutReadingName(VM& vm, UniquedStr
 {
     ASSERT(!isCompilationThread());
     ASSERT(structure()->classInfoForCells() == info());
+
+    if (tableMayChangeConcurrently()) [[unlikely]]
+        return get(vm, uid, attributes);
 
     if (m_seenProperties.ruleOut(CompactPtr<UniquedStringImpl>::encode(uid)))
         return invalidOffset;
@@ -133,6 +147,7 @@ inline bool Structure::hasIndexingHeader(const JSCell* cell) const
 
 inline void Structure::addTransitionWatchpoint(Watchpoint* watchpoint) const
 {
+    ASSERT_WITH_MESSAGE(!threadsEnabled() || m_transitionWatchpointSet.inflatedSetConcurrently(), "See prepareToWatchTransitions()");
     ASSERT(transitionWatchpointSetIsStillValid());
     m_transitionWatchpointSet.add(watchpoint);
 }

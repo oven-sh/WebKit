@@ -39,6 +39,7 @@ const ClassInfo ClonedArguments::s_info = { "Arguments"_s, &Base::s_info, nullpt
 
 uint64_t ClonedArguments::length(JSGlobalObject* globalObject) const
 {
+    SharedCellLocker threadLocker { this };
     VM& vm = getVM(globalObject);
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -217,6 +218,7 @@ static bool hidesCallee(JSFunction* callee)
 
 bool ClonedArguments::getOwnPropertySlot(JSObject* object, JSGlobalObject* globalObject, PropertyName ident, PropertySlot& slot)
 {
+    SharedCellLocker threadLocker { object };
     ClonedArguments* thisObject = uncheckedDowncast<ClonedArguments>(object);
     VM& vm = globalObject->vm();
 
@@ -307,6 +309,7 @@ void ClonedArguments::materializeSpecials(JSGlobalObject* globalObject)
 
 void ClonedArguments::materializeSpecialsIfNecessary(JSGlobalObject* globalObject)
 {
+    CellLocker threadLocker { this };
     if (!specialsMaterialized())
         materializeSpecials(globalObject);
 }
@@ -324,6 +327,7 @@ DEFINE_VISIT_CHILDREN(ClonedArguments);
 
 void ClonedArguments::copyToArguments(JSGlobalObject* globalObject, JSValue* firstElementDest, unsigned offset, unsigned length)
 {
+    SharedCellLocker threadLocker { this };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -336,6 +340,8 @@ void ClonedArguments::copyToArguments(JSGlobalObject* globalObject, JSValue* fir
         for (i = offset; i < limit; ++i) {
             JSValue value = data[i].get();
             if (!value) [[unlikely]] {
+                if (threadsEnabled())
+                    break; // A getter lets go of the lock.
                 value = get(globalObject, i);
                 RETURN_IF_EXCEPTION(scope, void());
             }

@@ -32,6 +32,7 @@
 #include "ProxyObject.h"
 #include "TopExceptionScope.h"
 #include "TypeError.h"
+#include "VMGroup.h"
 #include <wtf/Scope.h>
 
 namespace JSC { namespace AOT {
@@ -49,8 +50,93 @@ static constexpr RuntimeCounterID counterFor(SlotExitReason reason)
     RELEASE_ASSERT_NOT_REACHED_UNDER_CONSTEXPR_CONTEXT();
 }
 
+bool Object::otherThreadsMayRun(VM& vm)
+{
+    return vm.group()->hasThreads() && !vm.group()->currentThreadHasStoppedOthers();
+}
+
+bool Object::startOverWithOtherThreadsStopped(VM& vm, const FieldData& field, const ScopedLambda<bool()>& operation)
+{
+    std::optional<bool> result;
+    vm.group()->runWithOtherThreadsStopped(vm, scopedLambda<void()>([&] {
+        CellLocker locker { this };
+        if (isInSlot(field))
+            result = operation();
+    }));
+    // A property outside its slot may have a setter.
+    return result ? *result : operation();
+}
+
+bool Object::extraPropertiesAreRestricted() const
+{
+    subscriptionFence();
+    JSObject* extra = extraPropertiesIfCreated(*this);
+    return extra && extra->structure()->typeInfo().overridesIsExtensible();
+}
+
+// No field of a restricted object is in its slot, so every access to one comes to the method table.
+void Object::restrictToCurrentThread(JSGlobalObject* globalObject)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    CellLocker locker { cellToLock() };
+    if (isRestricted())
+        RELEASE_AND_RETURN(scope, extraProperties()->restrictToCurrentThread(globalObject));
+    if (isOpenToRunningThreads(vm)) {
+        scope.release();
+        vm.group()->runWithOtherThreadsStopped(vm, scopedLambda<void()>([&] { restrictToCurrentThread(globalObject); }));
+        return;
+    }
+
+    auto staysInSlot = [](const FieldData& field) {
+        return !field.isPrivate() && !field.isBrand() && (!field.canLeaveSlot() || field.flags & fieldIsNeverRedefined || field.getterIsProven || field.setterIsProven);
+    };
+    if (layout().impossibleMutations().containsAny({ ObjectMutation::AddProperty, ObjectMutation::RedefineProperty }) || std::ranges::any_of(layout().fields(), staysInSlot)) {
+        throwTypeError(globalObject, scope, "Thread.restrict cannot restrict this kind of object"_s);
+        return;
+    }
+    for (const FieldData& field : layout().fields()) {
+        if (field.isPrivate() || field.isBrand())
+            continue;
+        if (FieldProperty current = findFieldProperty(vm, *this, field); current.isInSlot) {
+            moveFieldToExtraProperties(vm, field, { current.valueOrAccessor, current.attributes }, SlotExitReason::Redefinition);
+            RETURN_IF_EXCEPTION(scope, void());
+        }
+    }
+    bool interceptedIndexedAccesses = interceptsIndexedAccesses(*this);
+    ensureExtraProperties(vm)->restrictToCurrentThread(globalObject);
+    RETURN_IF_EXCEPTION(scope, void());
+    at<uint32_t>(offsetOfOrderWord) |= orderWordHasFieldOutsideSlot;
+    setBearsMark(true);
+    didChangeExtraProperties(vm);
+    didChangeOwnProperties(vm, *this, VM::StructureChainIntegrityEvent::Change, nullptr);
+    didChangeIndexedProperties(vm, *this, interceptedIndexedAccesses);
+}
+
+static NEVER_INLINE bool throwIfRestrictedToOtherThread(JSGlobalObject* globalObject, const Object& object)
+{
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(globalObject->vm());
+    object.extraProperties()->isExtensible(globalObject);
+    return scope.exception();
+}
+
+static ALWAYS_INLINE bool refusesCurrentThread(JSGlobalObject* globalObject, const JSCell* cell)
+{
+    const Object& object = *uncheckedDowncast<Object>(cell);
+    return object.isRestricted() && throwIfRestrictedToOtherThread(globalObject, object);
+}
+
 void Object::moveFieldToExtraProperties(VM& vm, const FieldData& field, LeavingProperty leaving, SlotExitReason reason)
 {
+    if (isOpenToRunningThreads(vm) && isInSlot(field)) [[unlikely]] {
+        startOverWithOtherThreadsStopped(vm, field, scopedLambda<bool()>([&] {
+            if (!isInSlot(field))
+                return putDirectFromNativeCode(vm, propertyNameOf(vm, *this, field), leaving.valueOrAccessor, leaving.attributes);
+            moveFieldToExtraProperties(vm, field, leaving, reason);
+            return true;
+        }));
+        return;
+    }
     if ((field.getterIsProven || field.setterIsProven) && !vm.aotState().nativeTestChangesObjectsUnseen) [[unlikely]] {
         if (refusesMutation(vm, *this, mutationOf(reason)))
             return;
@@ -117,7 +203,7 @@ bool Object::tryRepeat(VM& vm, const FieldExit& exit, JSValue value)
     const FieldData& field = *exit.field;
     const bool holdsBoxedValueInCell = field.slot.representation() == SlotRepresentation::JSValue && !field.isOutOfLine();
     const bool isInItsSlot = holdsBoxedValueInCell ? !!at<EncodedJSValue>(field.slot.offset) : isInSlot(field);
-    if (structureID() != exit.structureBefore || orderWord() != exit.orderWordBefore || isInFrame() || isInItsSlot != exit.wasInSlot)
+    if (structureID() != exit.structureBefore || orderWord() != exit.orderWordBefore || isInFrame() || isInItsSlot != exit.wasInSlot || (isInItsSlot && isOpenToRunningThreads(vm)))
         return false;
     if (!exit.isDefinition && state().objects->layouts.slotAdmits(field, value))
         return false;
@@ -173,6 +259,9 @@ static bool tryUndoAdditionOfLastProperty(VM& vm, JSObject* extra, UniquedString
 
 bool Object::tryMoveFieldBackToSlot(VM& vm, const FieldData& field)
 {
+    // Leaving the slot again would stop the other threads again.
+    if (mayBeShared() || isRestricted())
+        return false;
     JSObject* extra = extraProperties();
     if (!extra)
         return false;
@@ -283,6 +372,7 @@ bool Object::hasAccessorAmongExtraProperties() const
 
 void Object::tryFinishBirth()
 {
+    CellLocker locker { cellToLock() };
     if (!bearsMark())
         return;
     KeyOrderTable& keyOrders = state().objects->keyOrders;
@@ -315,6 +405,7 @@ void Object::tryFinishBirth()
 
 void Object::deleteField(VM& vm, const FieldData& field)
 {
+    ASSERT(!isOpenToRunningThreads(vm) || !isInSlot(field));
     if (!admitsMutation(vm, *this, field, ObjectMutation::DeleteField))
         return;
     RELEASE_ASSERT(field.canLeaveSlot());
@@ -479,17 +570,26 @@ static bool defineFieldProperty(Object* object, JSGlobalObject* globalObject, co
             return true;
         }
     }
+    auto startOver = [&] {
+        return object->startOverWithOtherThreadsStopped(vm, field, scopedLambda<bool()>([&] {
+            return defineFieldProperty(object, globalObject, field, name, descriptor, shouldThrow);
+        }));
+    };
     bool replacesAccessor = descriptor.isAccessorDescriptor() || (field.isAccessor() && descriptor.isDataDescriptor());
     if (!replacesAccessor && attributes == object->attributesOf(field)) {
         constexpr unsigned attributesOfFixedValue = PropertyAttribute::ReadOnly | PropertyAttribute::DontDelete;
         bool keepsValue = !descriptor.value() || (attributes & attributesOfFixedValue) == attributesOfFixedValue;
         if (keepsValue || object->tryStore(vm, field, descriptor.value()))
             return true;
+        if (object->isOpenToRunningThreads(vm) && object->isInSlot(field)) [[unlikely]]
+            RELEASE_AND_RETURN(scope, startOver());
         object->moveFieldToExtraProperties(vm, field, { descriptor.value(), attributes }, SlotExitReason::StoreOfOtherType);
         RETURN_IF_EXCEPTION(scope, false);
         return true;
     }
 
+    if (object->isOpenToRunningThreads(vm) && object->isInSlot(field)) [[unlikely]]
+        RELEASE_AND_RETURN(scope, startOver());
     object->moveFieldToExtraProperties(vm, field, redefinedProperty(globalObject, currentDescriptor, descriptor), SlotExitReason::Redefinition);
     RETURN_IF_EXCEPTION(scope, false);
     return true;
@@ -497,6 +597,9 @@ static bool defineFieldProperty(Object* object, JSGlobalObject* globalObject, co
 
 bool Object::defineOwnProperty(JSObject* cell, JSGlobalObject* globalObject, PropertyName name, const PropertyDescriptor& descriptor, bool shouldThrow)
 {
+    CellLocker locker { uncheckedDowncast<Object>(cell)->cellToLock() };
+    if (refusesCurrentThread(globalObject, cell)) [[unlikely]]
+        return false;
     Object* object = uncheckedDowncast<Object>(cell);
     if (object->tryDefineAsOnTheLastObject(globalObject->vm(), name, descriptor))
         return true;
@@ -517,6 +620,7 @@ bool Object::defineOwnProperty(JSObject* cell, JSGlobalObject* globalObject, Pro
 
 JSValue Object::getDirectFromNativeCode(VM& vm, PropertyName name, unsigned* attributes)
 {
+    SharedCellLocker locker { cellToLock() };
     if (const FieldData* field = fieldNamed(state(), name)) {
         FieldProperty property = findFieldProperty(vm, *this, *field);
         if (property && attributes)
@@ -570,11 +674,13 @@ static bool putOwnProperty(VM& vm, Object& object, PropertyName name, Object::Le
 
 bool Object::putDirectFromNativeCode(VM& vm, PropertyName name, JSValue value, unsigned attributes)
 {
+    CellLocker locker { cellToLock() };
     return putOwnProperty(vm, *this, name, { value, attributes }, CurrentAttributes::AreReplaced);
 }
 
 bool Object::storeDirectFromNativeCode(VM& vm, PropertyName name, JSValue value)
 {
+    CellLocker locker { cellToLock() };
     return putOwnProperty(vm, *this, name, { value, 0 }, CurrentAttributes::AreKept);
 }
 
@@ -884,6 +990,9 @@ static bool indexedPropertiesHaveIntegrity(JSGlobalObject* realm, JSObject* ordi
 
 void Object::setIntegrity(JSGlobalObject* globalObject, Integrity integrity)
 {
+    CellLocker locker { cellToLock() };
+    if (refusesCurrentThread(globalObject, this)) [[unlikely]]
+        return;
     VM& vm = globalObject->vm();
     uint32_t bits = orderWordIsNotExtensible;
     if (integrity != Integrity::NotExtensible)
@@ -892,6 +1001,10 @@ void Object::setIntegrity(JSGlobalObject* globalObject, Integrity integrity)
         bits |= orderWordIsFrozen;
     if (testIntegrity(vm, integrity))
         return;
+    if (integrity == Integrity::Frozen && isOpenToRunningThreads(vm) && layout().hasSharedStoresInCode) [[unlikely]] {
+        vm.group()->runWithOtherThreadsStopped(vm, scopedLambda<void()>([&] { setIntegrity(globalObject, integrity); }));
+        return;
+    }
     if (!admitsMutation(vm, *this, ObjectMutation::ChangeIntegrity))
         return;
     bool interceptedIndexedAccesses = interceptsIndexedAccesses(*this);
@@ -909,6 +1022,9 @@ void Object::setIntegrity(JSGlobalObject* globalObject, Integrity integrity)
 
 bool Object::tryFreezeFields(VM& vm)
 {
+    CellLocker locker { cellToLock() };
+    if (isOpenToRunningThreads(vm) && this->layout().hasSharedStoresInCode) [[unlikely]]
+        return false;
     const LayoutData& layout = this->layout();
     if (orderWord() & (orderWordHasExtraProperties | orderWordIntegrityBits) || mayBePrototype() || layout.hasFieldsWithSymbolKeys || layout.impossibleMutations().contains(ObjectMutation::ChangeIntegrity))
         return false;
@@ -921,6 +1037,7 @@ bool Object::tryFreezeFields(VM& vm)
 
 bool Object::testIntegrity(VM& vm, Integrity integrity) const
 {
+    SharedCellLocker locker { cellToLock() };
     if (!isNotExtensible())
         return false;
     if (integrity == Integrity::NotExtensible)
@@ -953,17 +1070,23 @@ bool Object::testIntegrity(VM& vm, Integrity integrity) const
 
 bool Object::preventExtensions(JSObject* cell, JSGlobalObject* globalObject)
 {
+    CellLocker locker { uncheckedDowncast<Object>(cell)->cellToLock() };
+    if (refusesCurrentThread(globalObject, cell)) [[unlikely]]
+        return false;
     uncheckedDowncast<Object>(cell)->setIntegrity(globalObject, Integrity::NotExtensible);
     return true;
 }
 
-bool Object::isExtensible(JSObject* cell, JSGlobalObject*)
+bool Object::isExtensible(JSObject* cell, JSGlobalObject* globalObject)
 {
+    if (refusesCurrentThread(globalObject, cell)) [[unlikely]]
+        return false;
     return !uncheckedDowncast<Object>(cell)->isNotExtensible();
 }
 
 void Object::setPrototypeKeepingShape(VM& vm, JSValue prototype)
 {
+    CellLocker locker { cellToLock() };
     if (!admitsMutation(vm, *this, ObjectMutation::ChangePrototype))
         return;
     if (prototype.isObject())
@@ -986,6 +1109,9 @@ void Object::setPrototypeAtCreation(VM& vm, JSValue prototype)
 
 bool Object::setPrototype(JSObject* cell, JSGlobalObject* globalObject, JSValue prototype, bool shouldThrow)
 {
+    CellLocker locker { uncheckedDowncast<Object>(cell)->cellToLock() };
+    if (refusesCurrentThread(globalObject, cell)) [[unlikely]]
+        return false;
     Object* object = uncheckedDowncast<Object>(cell);
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -993,6 +1119,13 @@ bool Object::setPrototype(JSObject* cell, JSGlobalObject* globalObject, JSValue 
         return true;
     if (object->isNotExtensible())
         return typeError(globalObject, scope, shouldThrow, ReadonlyPropertyWriteError);
+    // Keeps two threads from closing a cycle, as in JSObject::setPrototypeWithCycleCheck().
+    std::optional<EngineLocker> chainsLocker;
+    if (object->mayBeShared() && prototype.isObject()) [[unlikely]] {
+        asObject(prototype)->didBecomePrototype(vm);
+        if (object->mayBePrototype())
+            chainsLocker.emplace(EngineLock::Watchpoints);
+    }
     for (JSValue next = prototype; next.isObject() && asObject(next)->type() != ProxyObjectType; next = asObject(next)->getPrototypeDirect()) {
         if (next == JSValue(object))
             return typeError(globalObject, scope, shouldThrow, "cyclic __proto__ value"_s);
@@ -1011,6 +1144,7 @@ static void finishSlotOfExtraProperty(Object* object, PropertySlot& slot, bool f
 
 bool Object::getOwnPropertySlot(JSObject* cell, JSGlobalObject* globalObject, PropertyName name, PropertySlot& slot)
 {
+    SharedCellLocker locker { uncheckedDowncast<Object>(cell)->cellToLock() };
     Object* object = uncheckedDowncast<Object>(cell);
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -1065,6 +1199,7 @@ bool Object::getOwnPropertySlot(JSObject* cell, JSGlobalObject* globalObject, Pr
 
 bool Object::getOwnPropertySlotByIndex(JSObject* cell, JSGlobalObject* globalObject, unsigned index, PropertySlot& slot)
 {
+    SharedCellLocker locker { uncheckedDowncast<Object>(cell)->cellToLock() };
     JSObject* extra = extraPropertiesIfCreated(*uncheckedDowncast<Object>(cell));
     if (!extra)
         return false;
@@ -1075,6 +1210,9 @@ bool Object::getOwnPropertySlotByIndex(JSObject* cell, JSGlobalObject* globalObj
 
 void Object::getOwnPropertyNames(JSObject* cell, JSGlobalObject* globalObject, PropertyNameArrayBuilder& names, DontEnumPropertiesMode mode)
 {
+    SharedCellLocker locker { uncheckedDowncast<Object>(cell)->cellToLock() };
+    if (refusesCurrentThread(globalObject, cell)) [[unlikely]]
+        return;
     Object* object = uncheckedDowncast<Object>(cell);
     VM& vm = globalObject->vm();
     State& state = object->state();
@@ -1188,6 +1326,7 @@ static bool putOutsideDataSlot(JSGlobalObject* globalObject, Object* object, Pro
 
 static bool hasNoTraps(VM& vm, State& state, JSObject* handler, std::initializer_list<const Identifier*> traps)
 {
+    SharedCellLocker locker { cellToLock(handler) };
     auto scope = DECLARE_THROW_SCOPE(vm);
     Object* compiledWithFieldsAlone = compiledObjectOrNull(handler);
     if (compiledWithFieldsAlone && !compiledWithFieldsAlone->hasFlagsInOrderWord()) {
@@ -1233,9 +1372,9 @@ JSObject* RuntimeHooks::proxyDefinePropertyTarget(VM& vm, JSValue receiver)
     if (!receiver.isCell() || receiver.asCell()->type() != ProxyObjectType)
         return nullptr;
     ProxyObject* proxy = uncheckedDowncast<ProxyObject>(receiver.asCell());
-    if (!proxy->handler().isObject())
+    JSObject* handler = proxy->handler().getObject();
+    if (!handler)
         return nullptr;
-    JSObject* handler = asObject(proxy->handler());
     Object* compiledHandler = compiledObjectOrNull(handler);
     Object* compiled = compiledHandler ? compiledHandler : compiledObjectOrNull(proxy->target());
     if (!compiled)
@@ -1246,7 +1385,7 @@ JSObject* RuntimeHooks::proxyDefinePropertyTarget(VM& vm, JSValue receiver)
 JSObject* RuntimeHooks::proxyOwnKeysTarget(VM& vm, JSObject* object, bool asksDescriptors)
 {
     ProxyObject* proxy = uncheckedDowncast<ProxyObject>(object);
-    Object* handler = proxy->handler().isObject() ? compiledObjectOrNull(asObject(proxy->handler())) : nullptr;
+    Object* handler = compiledObjectOrNull(proxy->handler());
     JSObject* target = proxy->target();
     if (!handler || !(compiledObjectOrNull(target) || target->type() == FinalObjectType || target->type() == ArrayType))
         return nullptr;
@@ -1283,6 +1422,9 @@ static NEVER_INLINE bool trySetElementUnderIndexName(Object* object, PropertyNam
 
 bool Object::putWithKnownField(JSCell* cell, JSGlobalObject* globalObject, PropertyName name, JSValue value, PutPropertySlot& slot, const FieldData* field, bool chainLetsStoresPass)
 {
+    CellLocker locker { uncheckedDowncast<Object>(cell)->cellToLock() };
+    if (refusesCurrentThread(globalObject, cell)) [[unlikely]]
+        return false;
     ASSERT(!field || !field->isPrivate());
     Object* object = uncheckedDowncast<Object>(cell);
     VM& vm = globalObject->vm();
@@ -1318,6 +1460,11 @@ bool Object::putWithKnownField(JSCell* cell, JSGlobalObject* globalObject, Prope
                 return typeError(globalObject, scope, slot.isStrictMode(), ReadonlyPropertyWriteError);
             if (object->tryStore(vm, *field, value))
                 return true;
+            if (object->isOpenToRunningThreads(vm) && object->isInSlot(*field)) [[unlikely]] {
+                RELEASE_AND_RETURN(scope, object->startOverWithOtherThreadsStopped(vm, *field, scopedLambda<bool()>([&] {
+                    return putWithKnownField(cell, globalObject, name, value, slot, field, false);
+                })));
+            }
             object->moveFieldToExtraProperties(vm, *field, { value, current.attributes }, SlotExitReason::StoreOfOtherType);
             RETURN_IF_EXCEPTION(scope, false);
             return true;
@@ -1356,6 +1503,9 @@ bool Object::putWithKnownField(JSCell* cell, JSGlobalObject* globalObject, Prope
             RELEASE_AND_RETURN(scope, asObject(prototype)->methodTable()->put(asObject(prototype), globalObject, name, value, slot));
         }
     }
+    // The walk up the chain can have let go of the lock.
+    if (field && object->mayBeShared() && findFieldProperty(vm, *object, *field)) [[unlikely]]
+        RELEASE_AND_RETURN(scope, putWithKnownField(cell, globalObject, name, value, slot, field, chainLetsStoresPass));
     if (field && !(object->orderWord() & orderWordIntegrityBits)) {
         bool fitsSlot = !field->attributes();
         if (fitsSlot && tryCreateField(vm, object->state(), *object, *field, value))
@@ -1369,6 +1519,9 @@ bool Object::putWithKnownField(JSCell* cell, JSGlobalObject* globalObject, Prope
 
 bool Object::putByIndex(JSCell* cell, JSGlobalObject* globalObject, unsigned index, JSValue value, bool shouldThrow)
 {
+    CellLocker locker { uncheckedDowncast<Object>(cell)->cellToLock() };
+    if (refusesCurrentThread(globalObject, cell)) [[unlikely]]
+        return false;
     Object* object = uncheckedDowncast<Object>(cell);
     if (index <= MAX_ARRAY_INDEX) {
         Instance* instance = &object->state().instance;
@@ -1382,6 +1535,9 @@ bool Object::putByIndex(JSCell* cell, JSGlobalObject* globalObject, unsigned ind
 
 bool Object::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, PropertyName name, DeletePropertySlot& slot)
 {
+    CellLocker locker { uncheckedDowncast<Object>(cell)->cellToLock() };
+    if (refusesCurrentThread(globalObject, cell)) [[unlikely]]
+        return false;
     Object* object = uncheckedDowncast<Object>(cell);
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -1399,6 +1555,11 @@ bool Object::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, Property
             return true;
         if (current.attributes & PropertyAttribute::DontDelete)
             return false;
+        if (object->isOpenToRunningThreads(vm) && object->isInSlot(*field)) [[unlikely]] {
+            RELEASE_AND_RETURN(scope, object->startOverWithOtherThreadsStopped(vm, *field, scopedLambda<bool()>([&] {
+                return deleteProperty(cell, globalObject, name, slot);
+            })));
+        }
         if (current.isInSlot) {
             if (!field->isAccessor()) {
                 object->deleteField(vm, *field);
@@ -1436,6 +1597,9 @@ bool Object::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, Property
 
 bool Object::deletePropertyByIndex(JSCell* cell, JSGlobalObject* globalObject, unsigned index)
 {
+    CellLocker locker { uncheckedDowncast<Object>(cell)->cellToLock() };
+    if (refusesCurrentThread(globalObject, cell)) [[unlikely]]
+        return false;
     if (index > MAX_ARRAY_INDEX) [[unlikely]]
         return JSCell::deleteProperty(cell, globalObject, Identifier::from(globalObject->vm(), index));
     Object* object = uncheckedDowncast<Object>(cell);
