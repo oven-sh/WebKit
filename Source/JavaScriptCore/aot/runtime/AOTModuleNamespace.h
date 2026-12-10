@@ -115,7 +115,8 @@ public:
 private:
     ModuleNamespace(VM&, Structure*, ModuleID, ModulePhase, const DynamicExports&);
 
-    Modules& modules() const;
+    // Locked until the end of the expression.
+    Modules& modules(const EngineLocker& = EngineLocker(EngineLock::Modules)) const;
     std::span<const ModuleExportData> exports() const;
     bool isHiddenExport(unsigned index) const;
     void didChangeMock();

@@ -213,6 +213,7 @@ static JSValue readModuleNamespaceExport(Instance* instance, ModuleNamespace* na
 {
     if (Instance::owning(namespaceObject) != instance || namespaceObject->isAnsweredByMock() || namespaceObject->needsModuleInstance())
         return { };
+    ModuleLocker moduleLocker;
     const Modules& modules = *instance->state->modules;
     ModuleID module = namespaceObject->module();
     if (modules.status(module) != ModuleStatus::Evaluated)

@@ -137,12 +137,11 @@ static uint32_t numberOfBasesAtStart(uint32_t limitOfBases)
 }
 
 // A structure has another row on each thread that uses it. VMs that share no structures can use the same words.
-StructureRows& StructureRows::singleton()
+StructureRows& StructureRows::of(VM& vm)
 {
     static Lock lock;
     static NeverDestroyed<Vector<std::unique_ptr<StructureRows>, 1>> rowsByIndexInGroup;
-    VM* vm = VMGroup::currentVM();
-    unsigned index = vm ? vm->groupMember()->index() : 0;
+    unsigned index = threadsEnabled() ? vm.groupMember()->index() : 0;
     Locker locker { lock };
     while (rowsByIndexInGroup->size() <= index)
         rowsByIndexInGroup->append(std::unique_ptr<StructureRows>(new StructureRows));
@@ -177,7 +176,7 @@ size_t RowDisplacementTable::sizeOfPagesAtStart(uint64_t valueOfLimitOfBases)
 RowDisplacementTable::RowDisplacementTable(VM& vm, CacheRegistry& registry, const CustomAccessorTable& customAccessors)
     : m_vm(vm)
     , m_customAccessors(customAccessors)
-    , m_structureRows(StructureRows::singleton())
+    , m_structureRows(StructureRows::of(vm))
     , m_cageBase(vm.heap.cage().base())
 {
     static_assert(limitOfBasesInFrontTable > firstBase);
@@ -1291,7 +1290,7 @@ size_t VMPropertyCaches::maxSizeOfPagesAtStart(const Image&)
 void VMPropertyCaches::publishWords(Instance& instance) const
 {
     PropertyCacheWords& words = instance.propertyCaches;
-    const uint32_t* rowsForStructureIDZero = StructureRows::singleton().rowsForStructureIDZero();
+    const uint32_t* rowsForStructureIDZero = StructureRows::of(m_vm).rowsForStructureIDZero();
     for (SlotAccess access : allSlotAccesses)
         words.front[static_cast<unsigned>(access)] = { rowsForStructureIDZero, m_front.plane(access) };
     words.hashedSlots = m_hashedTable.entries();
