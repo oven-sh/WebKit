@@ -172,7 +172,7 @@ bool isConvertedToNumber(Walker& walker, const BodyValue& read, ValueID& askedIn
     if (index.opcodeOf(user) != Opcode::Add)
         return false;
     ValueID beside = index.value(user).operand(index.value(user).operand(0) == value ? 1 : 0);
-    if (Reference built = walker.referenceOf(beside); built && built.isRecord())
+    if (Reference built = beside < read.id() ? walker.referenceOf(beside) : Reference(); built && built.isRecord())
         return walker.types().at(walker.typeOf(built)).isNumber();
     ValueID other = index.stripCasts(beside);
     if (!other || index.isParameter(other) || index.opcodeOf(other) != Opcode::PropGet || index.blockOf(other) != index.blockOf(read.id()))

@@ -1917,6 +1917,7 @@ NEVER_INLINE bool VM::enableTypeProfiler()
 bool VM::disableTypeProfiler()
 {
     auto disableTypeProfiler = [this] () {
+        heap.completeAllJITPlans();
         this->m_typeProfiler.reset(nullptr);
         this->m_typeProfilerLog.reset(nullptr);
     };
@@ -1937,6 +1938,7 @@ NEVER_INLINE bool VM::enableControlFlowProfiler()
 bool VM::disableControlFlowProfiler()
 {
     auto disableControlFlowProfiler = [this] () {
+        heap.completeAllJITPlans();
         this->m_controlFlowProfiler.reset(nullptr);
     };
 

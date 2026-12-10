@@ -64,7 +64,11 @@ private:
     bool checkReturnInPlaceOfJump(const Block*);
     bool checkStepsAtHeadOfFramedPart();
     bool checkStep(const Step&, bool frameIsSetUp, bool resultIsStoredBehindIt);
-    bool noteLocation(Location, const Operation* blamed, bool& needsFrame);
+    ALWAYS_INLINE bool noteLocation(Location location, const Operation* blamed, bool& needsFrame)
+    {
+        return !location || location.isRegister() || noteLocationSlow(location, blamed, needsFrame);
+    }
+    bool noteLocationSlow(Location, const Operation* blamed, bool& needsFrame);
     bool isStoredBehindDefinition(const Operation*) const;
     static bool namesFrame(const Operation*);
     static RegisterMask registerMaskOf(Location);
@@ -332,7 +336,7 @@ RegisterMask FrameChecker::registerMaskOf(Location location)
     return maskOf(location.reg());
 }
 
-bool FrameChecker::noteLocation(Location location, const Operation* blamed, bool& needsFrame)
+bool FrameChecker::noteLocationSlow(Location location, const Operation* blamed, bool& needsFrame)
 {
     switch (location.kind()) {
     case Location::Spill:
@@ -373,11 +377,11 @@ bool FrameChecker::checkStep(const Step& step, bool frameIsSetUp, bool resultIsS
 
     switch (step.kind) {
     case StepKind::Execute: {
-        needsFrame |= resultIsStoredBehindIt && isStoredBehindDefinition(operation);
+        needsFrame |= !frameIsSetUp && resultIsStoredBehindIt && isStoredBehindDefinition(operation);
 
         const PatchOperation* patch = operation->as<PatchOperation>();
         bool emitsCode = !patch || !patch->onlyKeepsChildrenAlive;
-        if (emitsCode) {
+        if (emitsCode && !frameIsSetUp) {
             forEachLeaf(m_liveness, operation, [&](const Operation*, unsigned, const Operation* leaf) {
                 needsFrame |= namesFrame(leaf);
             });
@@ -405,7 +409,7 @@ bool FrameChecker::checkStep(const Step& step, bool frameIsSetUp, bool resultIsS
         break;
     }
     case StepKind::Materialize:
-        needsFrame |= namesFrame(operation);
+        needsFrame |= !frameIsSetUp && namesFrame(operation);
         break;
     case StepKind::Swap:
         written |= registerMaskOf(step.sources[0]);

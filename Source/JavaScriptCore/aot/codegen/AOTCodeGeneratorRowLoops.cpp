@@ -3359,7 +3359,7 @@ bool ArrayAllocationLoopFinder::add(ValueID value)
     static constexpr OpcodeSet names { Opcode::Narrowed, Opcode::Unbox, Opcode::Box, Opcode::WidenInteger, Opcode::NarrowInteger, Opcode::Increment };
     const Operation& operation = at(value);
     if (names.contains(operation.opcode))
-        return true;
+        return operation.opcode != Opcode::Increment || operation.traits().isPure();
     if (operation.opcode == Opcode::NewArrayOfGiven) {
         Representation given = at(operation.givenOperand()).representation;
         if (m_found.allocation || (given != Representation::JSValue && given != Representation::Int32) || !isAvailableBefore(operation.givenOperand()))

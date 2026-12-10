@@ -2381,13 +2381,18 @@ static JSArray* trySplitAtPlainText(JSGlobalObject* globalObject, VM& vm, JSStri
             return findCharacter(subject->span8().data(), subject->length(), sought[0], position);
         };
         while ((found = findSeparator()) != notFound) {
-            ends.append(static_cast<unsigned>(found));
+            if (!ends.tryAppend(static_cast<unsigned>(found))) [[unlikely]] {
+                throwOutOfMemoryError(globalObject, scope);
+                return nullptr;
+            }
             if (ends.size() == limit || ends.size() >= MIN_SPARSE_ARRAY_INDEX)
                 break;
             position = static_cast<unsigned>(found) + separatorLength;
         }
-        if (found == notFound)
-            ends.append(subject->length());
+        if (found == notFound && !ends.tryAppend(subject->length())) [[unlikely]] {
+            throwOutOfMemoryError(globalObject, scope);
+            return nullptr;
+        }
     }
     if (ends.size() >= MIN_SPARSE_ARRAY_INDEX)
         return nullptr;

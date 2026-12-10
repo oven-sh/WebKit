@@ -55,6 +55,9 @@ void barrierInstructionCacheOnAllThreads()
 {
 #if CPU(X86_64)
     return;
+#elif OS(WINDOWS)
+    // Documented to interrupt each processor in the process's affinity; the return from an interrupt is context-synchronizing.
+    FlushProcessWriteBuffers();
 #else
     Locker locker { wasmThreads().getLock() };
     Thread& currentThread = Thread::currentSingleton();

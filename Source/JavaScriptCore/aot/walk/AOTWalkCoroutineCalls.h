@@ -33,6 +33,8 @@ inline constexpr OpcodeSet opcodesThatAnswerFromStepWrittenByHandTakes { Opcode:
 AOT_LINK_OF_WALK(answerFromStepWrittenByHand, opcodesThatAnswerFromStepWrittenByHandTakes)
 inline constexpr OpcodeSet opcodesThatLeaveNextToStepTakes { Opcode::PropGet };
 AOT_LINK_OF_WALK(leaveNextToStep, opcodesThatLeaveNextToStepTakes)
+inline constexpr OpcodeSet opcodesThatLeaveCheckToStepTakes { Opcode::CheckInitialized };
+AOT_LINK_OF_WALK(leaveCheckToStep, opcodesThatLeaveCheckToStepTakes)
 inline constexpr OpcodeSet opcodesThatCallStepsGeneratorTakes { Opcode::Call };
 AOT_LINK_OF_WALK(callStepsGenerator, opcodesThatCallStepsGeneratorTakes)
 

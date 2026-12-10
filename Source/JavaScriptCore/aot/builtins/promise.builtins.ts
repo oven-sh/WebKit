@@ -77,6 +77,19 @@ const combinator = (feature: string, contents: Contents, ...iterableUses: readon
     otherReceiver,
   ] satisfies readonly b.FunctionField[];
 
+// A keyed combinator reads the own enumerable properties of its operand, and takes each value as the others take an element.
+const keyedCombinator = [
+  {
+    ...operandCodeEffects,
+    args: { promises: b.any },
+    returns: newPromiseHolding({ value: b.object }),
+    uses: { this: b.inspected, promises: [b.everything] },
+    requiresHolderAsThis: true,
+    implementation: b.hostCall,
+  },
+  otherReceiver,
+] satisfies readonly b.FunctionField[];
+
 const disposalOf = (...disposed: readonly b.TableType[]) => [
   b.retained,
   b.called({ afterwards: "TouchesOnlyWhatRowNames", times: "Later", this: b.undefined, args: disposed, result: "Escapes" }),
@@ -123,11 +136,13 @@ export default b.declarations(
         implementation: b.hostCall,
       },
       all: combinator("PromiseAll", { value: newArrayOf(b.settled("iterable")) }),
+      allKeyed: keyedCombinator,
       allSettled: combinator(
         "PromiseAllSettled",
         { value: newArrayOf(settlementRecord) },
         b.settledValuesStoredIn(b.nativeMemory),
       ),
+      allSettledKeyed: keyedCombinator,
       any: combinator("PromiseAny", { value: adoptedElement }),
       race: combinator("PromiseRace", { value: adoptedElement }),
       reject: [
@@ -357,5 +372,9 @@ export default b.declarations(
   }),
   b.same("AsyncDisposableStack.prototype.@@asyncDispose", "AsyncDisposableStack.prototype.disposeAsync"),
 
-  b.replacedByPackages("Promise.try"),
+  // JSPromiseConstructor::finishCreation makes the two under useAwaitDictionary.
+  ["Promise.allKeyed", "Promise.allSettledKeyed"].flatMap(path =>
+    b.extend(path, { marks: ["IsAddedByOption", "MayBeAbsent"] }),
+  ),
+  b.replacedByPackages("Promise.allKeyed", "Promise.allSettledKeyed", "Promise.try"),
 );

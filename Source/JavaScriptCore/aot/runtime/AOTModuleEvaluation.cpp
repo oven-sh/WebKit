@@ -5484,6 +5484,8 @@ JSValue Modules::loadEvictedFile(ModuleID file, ModuleID referrer)
     m_filesToLoadAgain.clear(file.index());
     if (storesStatus)
         setStoredStatus(file, StoredModuleStatus::Evaluating);
+    bool isFile = data(file).kind == ModuleKind::CommonJs;
+    JSValue exportsBefore = isFile ? exportsGivenBackToCompiledCode(file) : JSValue();
     JSString* path = pathString(file);
     if (String text = m_table.fullPath(file); text.contains('?')) [[unlikely]]
         path = jsString(*m_instance.vm, text.left(text.reverseFind('?')));
@@ -5499,7 +5501,8 @@ JSValue Modules::loadEvictedFile(ModuleID file, ModuleID referrer)
     }
     if (storesStatus)
         setStoredStatus(file, StoredModuleStatus::Evaluated);
-    if (storesExports) {
+    if (storesExports && (!isFile || exportsGivenBackToCompiledCode(file) != exportsBefore)) {
+        m_filesCapturedAfterLoadingAgain.set(file.index());
         recaptureExports(file);
         RETURN_IF_EXCEPTION(scope, { });
     }

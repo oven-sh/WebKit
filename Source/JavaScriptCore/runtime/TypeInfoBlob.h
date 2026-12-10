@@ -48,10 +48,6 @@ public:
     void operator=(const TypeInfoBlob& other) { u.word = other.u.word; }
 
     IndexingType indexingModeIncludingHistory() const { return u.fields.indexingModeIncludingHistory; }
-    Dependency fencedIndexingModeIncludingHistory(IndexingType& indexingType)
-    {
-        return Dependency::loadAndFence(&u.fields.indexingModeIncludingHistory, indexingType);
-    }
     void setIndexingModeIncludingHistory(IndexingType indexingModeIncludingHistory) { u.fields.indexingModeIncludingHistory = indexingModeIncludingHistory; }
     JSType type() const { return u.fields.type; }
     TypeInfo::InlineTypeFlags inlineTypeFlags() const { return u.fields.inlineTypeFlags; }
