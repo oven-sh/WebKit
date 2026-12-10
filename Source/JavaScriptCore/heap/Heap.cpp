@@ -962,7 +962,7 @@ void Heap::gatherStackRoots(ConservativeRoots& roots)
         // The root heap's scan finds the cells of all heaps.
         bool isNeeded = !vm().isThreadVM();
 #if ENABLE(WEBASSEMBLY)
-        isNeeded |= !!m_boxedWasmCalleeFilter.bits();
+        isNeeded |= m_webAssemblyInstanceSpace && m_boxedWasmCalleeFilter.bits();
 #endif
         if (!isNeeded)
             return;

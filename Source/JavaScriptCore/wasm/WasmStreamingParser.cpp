@@ -28,6 +28,7 @@
 
 #if ENABLE(WEBASSEMBLY)
 
+#include "ThreadsEnabled.h"
 #include "WasmCodeInImage.h"
 #include "WasmModuleInformation.h"
 #include "WasmOps.h"
@@ -393,7 +394,8 @@ auto StreamingParser::addBytes(std::span<const uint8_t> bytes, IsEndOfStream isE
         }
 
         case State::SectionPayload: {
-            if (auto payload = consumeInPlace(bytes, offsetInBytes, m_sectionLength)) {
+            // Another thread can change the bytes of a chunk.
+            if (auto payload = threadsEnabled() ? std::nullopt : consumeInPlace(bytes, offsetInBytes, m_sectionLength)) {
                 m_state = parseSectionPayload(*payload);
                 break;
             }
