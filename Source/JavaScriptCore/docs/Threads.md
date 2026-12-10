@@ -281,6 +281,14 @@ compiled code or catch an exception call C++ to find the thread's.
 In a program that uses threads, compiled code does not start modules by itself. `AOT::Modules` does, under `ModuleLocker` and with a
 `ModuleClaim` for each module. A member of it that describes a call on the stack belongs in `Modules::OfThread`.
 
+## Which compiled programs have threads
+
+One bit decides, `AdmittedCode::Threads`. The front end sets it if the code that it keeps uses the API. The image records it, the host sets the option from the image, and an image is refused if the two differ. The compiler asks `Program::usesThreads` or `StubOptions::usesThreads`, never `threadsEnabled()`, which speaks of the compiling process.
+
+`aot/builtins/thread.builtins.ts` describes the API, and `buffer.builtins.ts` Atomics on properties. Those entries and overloads are marked `NeedsThreads`, and the table of a build without the bit does not have them. The front end resolves a file before the bit is known, so it emits plain reads of globals for these names.
+
+To compile any program with the bit, pass `admit=Threads` to `testaot` or `--aot-testing=Threads` to Bun.
+
 ## Without threads
 
 Code that runs finds out about the option through `threadsEnabled()`, or through a locker, and in no other way.
