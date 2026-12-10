@@ -1488,6 +1488,7 @@ inline bool JSObject::canHaveExistingOwnIndexedGetterSetterProperties()
     if (!hasIndexedProperties(indexingType()))
         return false;
 
+    SharedCellLocker threadLocker { this };
     switch (indexingType()) {
     case ALL_BLANK_INDEXING_TYPES:
     case ALL_UNDECIDED_INDEXING_TYPES:
@@ -1511,6 +1512,7 @@ inline unsigned JSObject::canHaveExistingOwnIndexedProperties() const
     if (!hasIndexedProperties(indexingType()))
         return false;
 
+    SharedCellLocker threadLocker { this };
     switch (indexingType()) {
     case ALL_BLANK_INDEXING_TYPES:
     case ALL_UNDECIDED_INDEXING_TYPES:
@@ -1570,6 +1572,7 @@ inline ContiguousJSValues JSObject::tryMakeWritableContiguous(VM& vm)
 
 inline bool JSObject::ensureLength(VM& vm, unsigned length)
 {
+    CellLockValidation::willWrite(this);
     RELEASE_ASSERT(length <= MAX_STORAGE_VECTOR_LENGTH);
     ASSERT(hasContiguous(indexingType()) || hasInt32(indexingType()) || hasDouble(indexingType()) || hasUndecided(indexingType()));
 
@@ -1585,6 +1588,9 @@ inline bool JSObject::ensureLength(VM& vm, unsigned length)
 
 inline bool JSObject::canGetIndexQuickly(unsigned i) const
 {
+    if (threadsEnabled()) [[unlikely]]
+        return !!tryGetIndexQuicklyWithThreads(i, nullptr);
+
     const Butterfly* butterfly = this->butterfly();
     switch (indexingType()) {
     case ALL_BLANK_INDEXING_TYPES:
@@ -1620,6 +1626,12 @@ inline bool JSObject::canGetIndexQuickly(uint64_t i) const
 
 inline JSValue JSObject::getIndexQuickly(unsigned i) const
 {
+    if (threadsEnabled()) [[unlikely]] {
+        // Another thread can have removed it since canGetIndexQuickly().
+        JSValue value = tryGetIndexQuicklyWithThreads(i, nullptr);
+        return value ? value : jsUndefined();
+    }
+
     const Butterfly* butterfly = this->butterfly();
     switch (indexingType()) {
     case ALL_INT32_INDEXING_TYPES:
@@ -1640,7 +1652,13 @@ inline JSValue JSObject::getIndexQuickly(unsigned i) const
 
 inline JSValue JSObject::tryGetIndexQuickly(unsigned i, ArrayProfile* arrayProfile) const
 {
-    SharedCellLocker threadLocker { this };
+    if (threadsEnabled()) [[unlikely]]
+        return tryGetIndexQuicklyWithThreads(i, arrayProfile);
+    return tryGetIndexQuicklyImpl(i, arrayProfile);
+}
+
+ALWAYS_INLINE JSValue JSObject::tryGetIndexQuicklyImpl(unsigned i, ArrayProfile* arrayProfile) const
+{
     const Butterfly* butterfly = this->butterfly();
     switch (indexingType()) {
     case ALL_BLANK_INDEXING_TYPES:
@@ -1681,7 +1699,6 @@ inline JSValue JSObject::tryGetIndexQuickly(unsigned i, ArrayProfile* arrayProfi
 
 inline JSValue JSObject::tryGetIndexQuickly(uint64_t i) const
 {
-    SharedCellLocker threadLocker { this };
     ASSERT(i <= maxSafeInteger());
     if (i <= MAX_ARRAY_INDEX) [[likely]]
         return tryGetIndexQuickly(static_cast<uint32_t>(i));
@@ -1707,7 +1724,13 @@ inline JSValue JSObject::getIndex(JSGlobalObject* globalObject, uint64_t i) cons
 
 inline bool JSObject::trySetIndexQuickly(VM& vm, unsigned i, JSValue v, ArrayProfile* arrayProfile)
 {
-    CellLocker threadLocker { this };
+    if (threadsEnabled()) [[unlikely]]
+        return trySetIndexQuicklyWithThreads(vm, i, v, arrayProfile);
+    return trySetIndexQuicklyImpl(vm, i, v, arrayProfile);
+}
+
+ALWAYS_INLINE bool JSObject::trySetIndexQuicklyImpl(VM& vm, unsigned i, JSValue v, ArrayProfile* arrayProfile)
+{
     Butterfly* butterfly = this->butterfly();
     switch (indexingMode()) {
     case ALL_BLANK_INDEXING_TYPES:
@@ -1785,6 +1808,7 @@ inline bool JSObject::trySetIndexQuickly(VM& vm, unsigned i, JSValue v, ArrayPro
 
 inline void JSObject::setIndexQuickly(VM& vm, unsigned i, JSValue v)
 {
+    CellLockValidation::willWrite(this);
     Butterfly* butterfly = this->butterfly();
     ASSERT(!isCopyOnWrite(indexingMode()));
     switch (indexingType()) {
@@ -1881,13 +1905,11 @@ inline bool JSObject::putDirectIndex(JSGlobalObject* globalObject, unsigned prop
 
 inline bool JSObject::putDirectIndex(JSGlobalObject* globalObject, unsigned propertyName, JSValue value)
 {
-    CellLocker threadLocker { this };
     return putDirectIndex(globalObject, propertyName, value, 0, PutDirectIndexLikePutDirect);
 }
 
 ALWAYS_INLINE bool JSObject::putDirectIndex(JSGlobalObject* globalObject, uint64_t propertyName, JSValue value, unsigned attributes, PutDirectIndexMode mode)
 {
-    CellLocker threadLocker { this };
     if (propertyName <= MAX_ARRAY_INDEX) [[likely]]
         return putDirectIndex(globalObject, static_cast<uint32_t>(propertyName), value, attributes, mode);
     return putDirect(getVM(globalObject), Identifier::from(getVM(globalObject), propertyName), value, attributes);

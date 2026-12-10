@@ -1,0 +1,178 @@
+/*
+ * Copyright (C) 2026 Oven, Inc. All rights reserved.
+ * SPDX-License-Identifier: BSD-2-Clause
+ */
+
+#include "config.h"
+#include "JSObject.h"
+
+#include "JSCInlines.h"
+
+WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
+
+namespace JSC {
+
+namespace {
+
+// An object's indexing byte, type and flags at one instant. "Elements" in docs/Threads.md says why comparing two is enough.
+class ElementsHeader {
+public:
+    ALWAYS_INLINE explicit ElementsHeader(const JSObject* object)
+        : m_object(object)
+        , m_bits(load())
+    {
+    }
+
+    IndexingType shape() const { return m_bits & IndexingShapeMask; }
+
+    // Null if it takes the lock to use it.
+    ALWAYS_INLINE const Butterfly* tryLoadButterfly() const
+    {
+        if ((m_bits & (ThreadLocks::heldBit | elementsMayMoveBit)) || shape() == NoIndexingShape || shape() > ContiguousShape)
+            return nullptr;
+        WTF::loadLoadFence();
+        const Butterfly* butterfly = const_cast<JSObject*>(m_object)->butterflyWithoutLock();
+        return isCurrent() ? butterfly : nullptr;
+    }
+
+    ALWAYS_INLINE bool isCurrent() const
+    {
+        WTF::loadLoadFence();
+        return load() == m_bits;
+    }
+
+private:
+    static_assert(JSCell::typeInfoFlagsOffset() == JSCell::indexingTypeAndMiscOffset() + 2 && JSCell::cellStateOffset() == JSCell::indexingTypeAndMiscOffset() + 3);
+    static constexpr uint32_t elementsMayMoveBit = TypeInfoPerCellBit << 16;
+    static constexpr uint32_t ignoredBits = 0xffu << 24 | ThreadLocks::sharedBit;
+
+    ALWAYS_INLINE uint32_t load() const
+    {
+        return WTF::atomicLoad<MemoryOrder::Relaxed>(std::bit_cast<uint32_t*>(&ThreadLocks::wordOf(m_object))) & ~ignoredBits;
+    }
+
+    const JSObject* m_object;
+    uint32_t m_bits;
+};
+
+ALWAYS_INLINE unsigned loadPublicLength(const Butterfly* butterfly)
+{
+    return WTF::atomicLoad<MemoryOrder::Relaxed>(std::bit_cast<uint32_t*>(std::bit_cast<uintptr_t>(butterfly) + Butterfly::offsetOfPublicLength()));
+}
+
+ALWAYS_INLINE std::optional<JSValue> tryLoadElement(const JSObject* object, unsigned index)
+{
+    ElementsHeader header(object);
+    if (header.shape() <= UndecidedShape)
+        return JSValue();
+    const Butterfly* butterfly = header.tryLoadButterfly();
+    if (!butterfly || index >= loadPublicLength(butterfly))
+        return std::nullopt;
+    WTF::loadLoadFence();
+    EncodedJSValue bits = WTF::atomicLoad<MemoryOrder::Relaxed>(std::bit_cast<EncodedJSValue*>(butterfly) + index);
+    if (!header.isCurrent())
+        return std::nullopt;
+
+    // A hole can be from the middle of another thread's operation, and so can a number that memmove() has half written.
+    if (header.shape() == DoubleShape) {
+        double number = std::bit_cast<double>(bits);
+        if (number != number)
+            return std::nullopt;
+        return JSValue(JSValue::EncodeAsDouble, number);
+    }
+    JSValue value = JSValue::decode(bits);
+    if (header.shape() == Int32Shape ? !value.isInt32() : !value)
+        return std::nullopt;
+    return value;
+}
+
+} // anonymous namespace
+
+void JSObject::willMoveElements()
+{
+    if (threadsEnabled()) [[unlikely]]
+        setPerCellBit(true);
+}
+
+unsigned JSObject::getArrayLengthWithThreads() const
+{
+    ElementsHeader header(this);
+    if (header.shape() == NoIndexingShape)
+        return 0;
+    if (const Butterfly* butterfly = header.tryLoadButterfly()) [[likely]]
+        return loadPublicLength(butterfly);
+    SharedCellLocker locker { this };
+    return butterfly()->publicLength();
+}
+
+std::optional<JSValue> JSObject::tryGetElementWithoutLock(unsigned index) const
+{
+    return tryLoadElement(this, index);
+}
+
+JSValue JSObject::tryGetIndexQuicklyWithThreads(unsigned index, ArrayProfile* arrayProfile) const
+{
+    if (isTypedArrayType(type()))
+        return canGetIndexQuicklyForTypedArray(index) ? getIndexQuicklyForTypedArray(index, arrayProfile) : JSValue();
+    if (auto element = tryLoadElement(this, index)) [[likely]]
+        return *element;
+    SharedCellLocker locker { this };
+    return tryGetIndexQuicklyImpl(index, arrayProfile);
+}
+
+bool JSObject::tryOverwriteElement(VM& vm, unsigned index, JSValue value)
+{
+    SharedCellLocker locker { this };
+    IndexingType mode = indexingMode();
+    if (!hasIndexedProperties(mode) || isCopyOnWrite(mode))
+        return false;
+    Butterfly* butterfly = this->butterfly();
+    if (index >= butterfly->publicLength())
+        return false;
+
+    EncodedJSValue bits = JSValue::encode(value);
+    EncodedJSValue* elements = butterfly->indexingPayload<EncodedJSValue>();
+    switch (mode & IndexingShapeMask) {
+    case UndecidedShape:
+        return false;
+    case Int32Shape:
+        if (!value.isInt32())
+            return false;
+        break;
+    case DoubleShape:
+        if (!value.isNumber() || std::isnan(value.asNumber()))
+            return false;
+        bits = std::bit_cast<EncodedJSValue>(value.asNumber());
+        break;
+    case ContiguousShape:
+        break;
+    default:
+        // An ArrayStorage counts its values.
+        elements = std::bit_cast<EncodedJSValue*>(&butterfly->arrayStorage()->m_vector[0]);
+        if (index >= butterfly->vectorLength() || !WTF::atomicLoad<MemoryOrder::Relaxed>(elements + index))
+            return false;
+        break;
+    }
+    WTF::atomicStore<MemoryOrder::Release>(elements + index, bits);
+    locker.unlockEarly();
+    vm.writeBarrier(this, value);
+    return true;
+}
+
+bool JSObject::trySetIndexQuicklyWithThreads(VM& vm, unsigned index, JSValue value, ArrayProfile* arrayProfile)
+{
+    ElementsHeader header(this);
+    if (header.shape() == NoIndexingShape)
+        return trySetIndexQuicklyForTypedArray(index, value, arrayProfile);
+
+    const Butterfly* butterfly = header.tryLoadButterfly();
+    bool appends = butterfly && index >= loadPublicLength(butterfly);
+    if (!appends && tryOverwriteElement(vm, index, value))
+        return true;
+    CellLocker locker { this };
+    return trySetIndexQuicklyImpl(vm, index, value, arrayProfile);
+}
+
+} // namespace JSC
+
+WTF_ALLOW_UNSAFE_BUFFER_USAGE_END
