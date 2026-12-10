@@ -2046,6 +2046,9 @@ bool LinkFlow::PrototypeHelperReader::takeStoresOfSurrogate(Operand child, Funct
         step.object = child;
         step.key = access.key;
         const SummaryNode& stored = summary.nodes[access.value];
+        // `this` is the prototype being laid. `new.target` and the callee hold the parent's.
+        if (stored.kind == SummaryNode::Kind::Parameter || isThis(access.value))
+            return false;
         if (stored.kind == SummaryNode::Kind::Capture && !stored.second) {
             auto captured = m_captures.find({ surrogate.index(), stored.first });
             if (captured != m_captures.end())
