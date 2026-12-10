@@ -1031,6 +1031,7 @@ public:
     bool wasLoadedBeforeReset(ModuleID) const;
     void noteLibraryModuleLoaded(ModuleID);
     void separateReloadedNamespace(ModuleID);
+    void showStoresToReloadedImporters(ModuleID);
     bool hasSeparateNamespace(ModuleID) const;
     void restoreLibraryOriginal(ModuleID, LibraryMock);
     bool doesMockReplaceLibraryModule(ModuleID module) const { return m_libraryModulesThatMockReplaces.get(module.index()); }
@@ -2991,6 +2992,8 @@ private:
     BitVector m_libraryModulesWithMock;
     BitVector m_libraryModulesThatMockReplaces;
     BitVector m_displacedLibraryModules;
+    BitVector m_libraryModulesWithStoresShown;
+    HashMap<ModuleID, uint32_t> m_resetsWhoseStoresWereShown;
     HashMap<ModuleID, uint32_t> m_momentsMocksInPlaceOfLibraryModulesEnded;
     HashMap<ModuleID, uint32_t> m_lastLinksOfReleasedImporters;
     uint32_t m_momentOfModuleReset { 0 };

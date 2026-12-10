@@ -2160,6 +2160,64 @@ void Modules::separateReloadedNamespace(ModuleID module)
     setNamespace(module, ModulePhase::Evaluation, nullptr);
 }
 
+// A module that is loaded again after a reset reads what the program has stored on the module's default export by then.
+void Modules::showStoresToReloadedImporters(ModuleID module)
+{
+    if (m_momentOfModuleReset <= m_instance.vm->aotState().momentOfTestFile || status(module) != ModuleStatus::Evaluated)
+        return;
+    if (isLibraryOriginalDisplaced(module) || isMocked(module) || activeMock(module) || m_modulesWithPendingMock.get(module.index()))
+        return;
+    if (std::exchange(m_resetsWhoseStoresWereShown.add(module, 0).iterator->value, m_momentOfModuleReset) == m_momentOfModuleReset)
+        return;
+    VM& vm = *m_instance.vm;
+    JSGlobalObject* realm = m_instance.globalObject;
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    captureExports(module);
+    RETURN_IF_EXCEPTION(scope, void());
+    JSObject* captured = capturedExports(module);
+    RETURN_IF_EXCEPTION(scope, void());
+    JSValue defaultExport = captured ? storedValue(realm, captured, vm.propertyNames->defaultKeyword) : JSValue();
+    JSObject* object = defaultExport ? defaultExport.getObject() : nullptr;
+    if (!object || object == captured || object->type() == ProxyObjectType)
+        return;
+    PropertyNameArrayBuilder names(vm, PropertyNameMode::Strings, PrivateSymbolMode::Exclude);
+    JSObject::getOwnPropertyNames(captured, realm, names, DontEnumPropertiesMode::Include);
+    RETURN_IF_EXCEPTION(scope, void());
+    Vector<Identifier, 4> changed;
+    MarkedArgumentBuffer values;
+    for (const Identifier& name : names) {
+        JSValue value = name == vm.propertyNames->defaultKeyword ? JSValue() : storedValue(realm, captured, name);
+        JSValue stored = value && value != JSValue(captured) ? object->getDirect(vm, name) : JSValue();
+        if (!stored || stored == value || stored.isGetterSetter() || stored.isCustomGetterSetter())
+            continue;
+        changed.append(name);
+        values.append(stored);
+    }
+    if (changed.isEmpty())
+        return;
+    if (values.hasOverflowed()) [[unlikely]] {
+        throwOutOfMemoryError(realm, scope);
+        return;
+    }
+    // Whatever the program stored it on was loaded before the reset.
+    ensureLoaded(module).momentFirstLoaded = 1;
+    separateReloadedNamespace(module);
+    displaceLibraryOriginal(module, LibraryMock::Patches);
+    RETURN_IF_EXCEPTION(scope, void());
+    if (!isLibraryOriginalDisplaced(module))
+        return;
+    m_libraryModulesWithStoresShown.set(module.index());
+    LoadedModule& loaded = ensureLoaded(module);
+    for (size_t index = 0; index < changed.size(); ++index) {
+        loaded.capturedExports->putDirectMayBeIndex(realm, changed[index], values.at(index));
+        RETURN_IF_EXCEPTION(scope, void());
+        tryReplaceExport(module, changed[index].impl(), values.at(index));
+        RETURN_IF_EXCEPTION(scope, void());
+    }
+    setNamespace(module, ModulePhase::Evaluation, nullptr);
+    showPatchToReloadedImporters(module);
+}
+
 bool Modules::hasSeparateNamespace(ModuleID module) const
 {
     LoadedModule* loaded = isReloadedLibraryModule(module) ? loadedIfExists(module) : nullptr;
@@ -5010,6 +5068,14 @@ JSPromise* Modules::import(ModuleID module, ModuleID referrer, JSValue options)
     SetForScope isCurrentImportFromDependency(m_isCurrentImportFromDependency, isCallFromDependency);
     removeUnusedLingeringMocks(module);
     RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
+    if (m_momentOfModuleReset > m_instance.vm->aotState().momentOfTestFile) [[unlikely]] {
+        for (size_t index : staticImportClosure(module, MockTraversal::Continue)) {
+            if (!data(ModuleID(index)).isOfLibrary())
+                continue;
+            showStoresToReloadedImporters(ModuleID(index));
+            RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
+        }
+    }
     if (isMockLingering(module) && m_modulesWithPendingMock.get(module.index()) && !isEvaluatedByLoader(module) && isResolvedForInFlightLoads(module)) [[unlikely]] {
         removeLingeringMock(module);
         RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
@@ -7073,6 +7139,8 @@ ModuleRecord* Modules::exposeRecord(ModuleID module, RecordHolder holder)
         if (moment < m_momentOfModuleReset) {
             moment = vm.aotState().momentOfLoads;
             separateReloadedNamespace(module);
+            showStoresToReloadedImporters(module);
+            RETURN_IF_EXCEPTION(scope, nullptr);
         }
     }
     if (holder == RecordHolder::Anyone)
@@ -8748,6 +8816,10 @@ BitVector Modules::evaluatingModuleDependencies(Vector<ModuleID>& topmost) const
 void Modules::resetModulesAfterEvaluation(const WTF::Function<bool(const String&)>& isKept)
 {
     m_momentOfModuleReset = ++m_instance.vm->aotState().momentOfLoads;
+    for (size_t index : std::exchange(m_libraryModulesWithStoresShown, BitVector())) {
+        if (ModuleID module(index); isLibraryOriginalDisplaced(module) && !isMocked(module) && !activeMock(module))
+            restoreLibraryOriginal(module, LibraryMock::Patches);
+    }
     for (size_t index : m_filesWithCompiledOriginal) {
         ModuleID file(index);
         ModuleRegistryEntry* entry = data(file).hasTopLevelAwait() ? loader()->registryEntry(actualKey(file)) : nullptr;
