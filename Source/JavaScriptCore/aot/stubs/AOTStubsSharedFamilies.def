@@ -6,6 +6,8 @@
 v(GetSharedElement, CalledByCode, (OfAnyValue, OfArray), FormAxis | SlowPathRecurs, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, GetSharedElement)
 v(PutSharedElement, CalledByCode, (OfAnyValue, OfArray, OfAnyValueInSloppyCode, OfArrayInSloppyCode), FormAxis | SlowPathRecurs, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, PutSharedElement)
 v(PushToSharedArray, CalledByCode, (), NoAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, PushToSharedArray)
+v(PopFromSharedArray, CalledByCode, (), NoAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, Leaf, ClobbersOnlyScratch, AsOperation, PopFromSharedArray)
+v(TryPutSharedElement, CalledByCode, (), NoAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, TryPutSharedElement)
 v(GetSharedArrayLength, CalledByCode, (), SlowPathRecurs, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, GetSharedArrayLength)
 v(FindSharedElement, CalledByCode, (), SlowPathRecurs, 0, 0, AllISAs, NoISA, NoChoice, Never, MayCall, ClobbersOnlyScratch, AsOperation, FindSharedElement)
 v(FindSharedLength, CalledByCode, (), NoAxis, 0, 0, AllISAs, NoISA, NoChoice, Never, Leaf, ClobbersOnlyScratch, AsOperation, FindSharedLength)

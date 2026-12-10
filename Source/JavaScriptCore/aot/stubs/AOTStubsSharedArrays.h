@@ -27,6 +27,9 @@ constexpr StubKey findSharedElement() { return StubKey(StubFamily::FindSharedEle
 // The boxed length of an array, a string or a view. The empty value leaves it to a read of the property.
 constexpr StubKey findSharedLength() { return StubKey(StubFamily::FindSharedLength); }
 constexpr StubKey pushToSharedArray() { return StubKey(StubFamily::PushToSharedArray); }
+// These two do nothing where they answer with the empty value or with zero.
+constexpr StubKey popFromSharedArray() { return StubKey(StubFamily::PopFromSharedArray); }
+constexpr StubKey tryPutSharedElement() { return StubKey(StubFamily::TryPutSharedElement); }
 constexpr StubKey getSharedArrayLength() { return StubKey(StubFamily::GetSharedArrayLength); }
 constexpr StubKey methodOfSharedTable(TableMethod method) { return StubKey(StubFamily::MethodOfSharedTable).withForm(static_cast<uint8_t>(method)); }
 
@@ -34,6 +37,10 @@ constexpr StubKey methodOfSharedTable(TableMethod method) { return StubKey(StubF
 bool needsUnsharedOperand(StubKey, const StubOptions&);
 bool needsUnsharedOperand(Entry, const StubOptions&);
 bool receiverMayBeShared(BoxedCallForm, const StubOptions&);
+
+// Takes the lock in whichever way it can be had at once. Leaves the indexing byte in `bits`.
+void emitLockForReading(StubAssembler&, GPRReg cell, GPRReg bits, GPRReg scratch, CCallHelpers::JumpList& isHeld);
+void emitUnlockAfterReading(StubAssembler&, GPRReg cell, GPRReg scratch);
 
 // The first operand is a cell and the second an int32. They are as they were where these give up. fpRegT0, and for a read fpRegT1, are the caller's to allocate.
 void emitReturnElementOfViewOrString(StubAssembler&, CCallHelpers::JumpList& slowPath);

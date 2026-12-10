@@ -10540,6 +10540,8 @@ static bool onlyKeepsValue(const BodyValue& user, ValueID value)
 
 bool openGuessAtElementOfNumbersOfItsOpcodes(Walker& walker, const BodyValue& read)
 {
+    if (walker.accessesShared(AbstractHeap::ArrayStorage))
+        return false;
     if (read.opcode() == Opcode::ElemGet && walker.has(Mechanism::TypedOperations) && walker.has(Mechanism::UnboxedNumbers))
         retestArrayForInt32s(walker, read);
     if (read.opcode() == Opcode::ElemGet && walker.has(Mechanism::TypedOperations) && walker.has(Mechanism::UnboxedNumbers) && walker.has(Mechanism::Folding) && guardArrayForReads(walker, read))
@@ -12798,7 +12800,7 @@ bool askRowOnceWhereStretchStoresIntoItOfItsOpcodes(Walker& walker, const BodyVa
         nameRowOfStretchAgainForGuesses(walker, read);
         return false;
     }
-    if (read.opcode() != Opcode::ElemGet || walker.standsInArmOfRowOfShapeTests() || !walker.isInLoop() || !walker.has(Mechanism::TypedOperations) || !walker.has(Mechanism::Folding))
+    if (read.opcode() != Opcode::ElemGet || walker.accessesSharedState() || walker.standsInArmOfRowOfShapeTests() || !walker.isInLoop() || !walker.has(Mechanism::TypedOperations) || !walker.has(Mechanism::Folding))
         return false;
     const BodyIndex& index = walker.currentBodyIndex();
     ValueID source = index.stripCasts(read.objectOperand());

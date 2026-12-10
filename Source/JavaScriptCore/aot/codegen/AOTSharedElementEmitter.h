@@ -18,8 +18,7 @@ public:
 
     // What these tests find out would not last. The code behind their other outcome needs nothing from them.
     static constexpr OpcodeSet testsThatFail {
-        Opcode::HasArrayStorage, Opcode::HasContiguousIndex, Opcode::TryPutByValDirect, Opcode::TryPutIndex,
-        Opcode::TryCopyFilledElements, Opcode::TryPutElements, Opcode::SortNumbers, Opcode::SortByKeys,
+        Opcode::HasArrayStorage, Opcode::HasContiguousIndex, Opcode::TryCopyFilledElements, Opcode::TryPutElements, Opcode::SortNumbers, Opcode::SortByKeys,
     };
     static constexpr OpcodeSet countsThatAreZero {
         Opcode::ArrayStorageKind, Opcode::GetObjectStorageLength, Opcode::CopyElements, Opcode::CopyElementsDown, Opcode::CountCopyableElements, Opcode::FillElements,
@@ -27,7 +26,7 @@ public:
     static constexpr OpcodeSet hints { Opcode::PrefetchElements, Opcode::ReserveArrayCapacity, Opcode::ReserveTableCapacity, Opcode::ConvertToDoubleStorage };
     static constexpr OpcodeSet opcodes = testsThatFail | countsThatAreZero | hints | OpcodeSet {
         Opcode::GetArrayLength, Opcode::SetArrayLength, Opcode::GetArrayElement, Opcode::PutArrayElement, Opcode::HasArrayElement,
-        Opcode::IsElementInStorage, Opcode::GetElementInStorageOrAbsent, Opcode::GetContiguousIndex, Opcode::GetDoubleIndex,
+        Opcode::IsElementInStorage, Opcode::GetElementInStorageOrAbsent, Opcode::GetContiguousIndex, Opcode::GetDoubleIndex, Opcode::TryPutByValDirect, Opcode::TryPutIndex,
         Opcode::AppendElement, Opcode::AppendElements, Opcode::AppendMembers, Opcode::AppendValuesOfMap, Opcode::AppendIterable, Opcode::DestructureIterable,
         Opcode::CollectionTable, Opcode::MapNext, Opcode::SetNext, Opcode::NextSetElement,
     };

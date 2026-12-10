@@ -42,12 +42,19 @@ JSArrayBuffer::JSArrayBuffer(VM& vm, Structure* structure, RefPtr<ArrayBuffer>&&
 {
 }
 
+static NEVER_INLINE void registerArrayBufferWrapperWithThreads(VM& vm, JSGlobalObject* globalObject, JSArrayBuffer& wrapper)
+{
+    SharedStateLocker locker { wrapper.impl()->threadLock() };
+    vm.m_typedArrayController->registerWrapper(globalObject, *wrapper.impl(), wrapper);
+}
+
 void JSArrayBuffer::finishCreation(VM& vm, JSGlobalObject* globalObject, size_t bytesAlreadyReported)
 {
     Base::finishCreation(vm);
     // This probably causes GCs in the various VMs to overcount the impact of the array buffer.
     vm.heap.addReference(this, impl(), bytesAlreadyReported);
-    SharedStateLocker locker { impl()->threadLock() };
+    if (threadsEnabled()) [[unlikely]]
+        return registerArrayBufferWrapperWithThreads(vm, globalObject, *this);
     vm.m_typedArrayController->registerWrapper(globalObject, *impl(), *this);
 }
 

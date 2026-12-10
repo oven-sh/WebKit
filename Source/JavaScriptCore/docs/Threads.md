@@ -21,7 +21,8 @@ right by default, and so that the places which do have to know can be found by a
   the slots of compiled objects), the store is a compare-and-swap.
 - **`Thread.restrict`** makes the object exotic, with a method table that checks the thread. So it covers what a `Proxy` would
   see, and not private fields or internal slots. It refuses objects that are used without their method table, such as functions,
-  typed arrays and promises.
+  typed arrays and promises. With compiled code, any thread can still read the prototype of an object and the length of an
+  array.
 - **Termination.** An embedder that stops the root VM calls `ThreadScheduler::terminateThreads()`. The watchdog and the VM's
   destructor do. A time limit (`VM::cancelTermination()`) concerns one thread, and cannot withdraw it.
 
@@ -260,9 +261,35 @@ Property caches belong to one thread, and test nothing above the receiver (`aot/
 
 ## Stopping threads
 
-For each pause of a collection, the collector thread stops every thread at its next poll or allocation. A thread that is blocked counts as stopped. The few changes
-that cannot be made under one cell's lock (detaching an `ArrayBuffer`, `haveABadTime()`) stop the other threads at polls only,
-where none of them is in the middle of an operation.
+A thread says what may be done while it is stopped, and it is held only by whoever wants no more than that (`VMGroup.cpp`).
+
+| Where the thread is | A pause of the collector | Any change |
+| --- | --- | --- |
+| At a poll, in a `BlockingScope`, or without its API lock | yes | yes |
+| In an allocation, waiting for a collection, or blocked with `WhileBlocked::Collect` | yes | no |
+| At a poll or blocked, with collections deferred | no | yes |
+| Holding a lock, in a destructor, or anywhere else | no | no |
+
+"Any change" is `runWithOtherThreadsStopped()`, for the few changes that cannot be made under one cell's lock (detaching an
+`ArrayBuffer`, `haveABadTime()`) and for walks of the heaps.
+
+A thread in native code that does not say so is a straggler. It may be waiting for another thread, so no thread waits for it:
+the others are let go, the stragglers are gathered first, and the stop is tried again. Nothing is collected meanwhile. Threads
+that allocate are slowed down more and more, and a synchronous collection gives up after three seconds.
+
+## Collection
+
+The collector thread conducts every phase. The root's heap decides when, from what all heaps have allocated, and answers for all
+of them when asked for a size. Each heap scans its thread's stack, against the blocks of all heaps. A new VM joins a collection that is
+under way as if all its cells had been allocated since that began.
+
+Destructors and weak finalizers run on the thread of the cell's heap, while the others run. The exceptions run in the last pause,
+because they unlink things that threads share: structures, their rare data, code blocks, executables and symbol tables. A thread
+that sleeps is woken to free its dead cells. An eden collection skips the roots and caches in the `VM` of a thread that has not run
+since the last collection, so no other thread may store a cell there, except in `actAsEachVM()`. Cells are never
+allocated in the heap of another thread, not even there: an allocation can run finalizers.
+
+The debugger and the sampling profiler see one thread. Heap snapshots and the control flow profiler see all. There is no type profiler.
 
 ## The instance of compiled code
 
@@ -280,6 +307,14 @@ compiled code or catch an exception call C++ to find the thread's.
 
 In a program that uses threads, compiled code does not start modules by itself. `AOT::Modules` does, under `ModuleLocker` and with a
 `ModuleClaim` for each module. A member of it that describes a call on the stack belongs in `Modules::OfThread`.
+
+## Which compiled programs have threads
+
+One bit decides, `AdmittedCode::Threads`. The front end sets it if the code that it keeps uses the API. The image records it, the host sets the option from the image, and an image is refused if the two differ. The compiler asks `Program::usesThreads` or `StubOptions::usesThreads`, never `threadsEnabled()`, which speaks of the compiling process.
+
+`aot/builtins/thread.builtins.ts` describes the API, and `buffer.builtins.ts` Atomics on properties. Those entries and overloads are marked `NeedsThreads`, and the table of a build without the bit does not have them. The front end resolves a file before the bit is known, so it emits plain reads of globals for these names.
+
+To compile any program with the bit, pass `admit=Threads` to `testaot` or `--aot-testing=Threads` to Bun.
 
 ## Without threads
 

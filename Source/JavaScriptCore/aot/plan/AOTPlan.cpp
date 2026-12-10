@@ -1217,6 +1217,7 @@ static void markSlotsFilledAtBirthInPlan(Program& program, const Facts& facts, c
                 bool isPosition = declared.key && linked.fieldsOfPositions.contains(declaringField.layout, declared.key);
                 bool isFlag = declared.key && linked.fieldsStoredBooleansAlone.contains(declaringField.layout, declared.key);
                 bool holdsPositions = slot.type && ((program.types.at(slot.type).isInt32OrNullish() && (isPosition || held.holdsSteppedIntegers({ id, field }))) || isFlag);
+                holdsPositions = holdsPositions && !cell.isLeftUndefinedByItsClass;
                 bool isWrittenWithoutNullish = written && !program.types.at(written).isAnything() && !program.types.at(written).mayBeUndefinedOrNull();
                 bool isExpectedWithoutNullish = written && origin.declared.isExpected() && origin.declared.writtenFlags().contains(PositionFlags::IsFromCompiler) && program.layouts[index].kind == LayoutKind::Instance && program.layouts[index].constructor && !isLibraryCode(program, program.at(program.layouts[index].constructor))
                     && declared.key && !linked.fieldsStoredNullish.names(program, declaringField.layout, declared.key);
