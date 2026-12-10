@@ -573,7 +573,7 @@ bool RowLoopFinder::isImpliedInnerTest(const Body& body, ValueID test) const
 bool RowLoopFinder::hasImpliedTests(Body& body) const
 {
     auto isOfLists = [&](ValueID list) {
-        return std::ranges::any_of(body.reads, [&](const ElementRead& read) { return representative(read.list) == representative(list); })
+        return std::ranges::any_of(body.reads, [&](const ElementRead& read) { return !read.isColumn && representative(read.list) == representative(list); })
             || std::ranges::any_of(body.stores, [&](const ElementStore& store) { return representative(store.list) == representative(list); });
     };
     return std::ranges::all_of(body.impliedTests, [&](ValueID condition) {
@@ -583,7 +583,7 @@ bool RowLoopFinder::hasImpliedTests(Body& body) const
         if (operation.opcode == Opcode::StrictEq)
             return std::ranges::any_of(body.stores, [&](const ElementStore& store) { return passed(store.number) == passed(operation.leftOperand()); });
         size_t read = operation.opcode == Opcode::TypeTest ? body.reads.findIf([&](const ElementRead& found) { return found.access == operation.valueOperand(); })
-            : body.reads.findIf([&](const ElementRead& found) { return representative(found.list) == representative(operation.arrayOperand()); });
+            : body.reads.findIf([&](const ElementRead& found) { return representative(found.list) == representative(operation.arrayOperand()) && passed(at(found.access).positionOperand()) == passed(operation.positionOperand()); });
         if (read != notFound)
             body.checkedReads.append(body.reads[read].access);
         return read != notFound;
