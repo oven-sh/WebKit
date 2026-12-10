@@ -43,6 +43,14 @@ PureDouble PureDouble::branchIfNaN(StubAssembler& jit, FPRReg number, Jump& isNa
 
 PureDouble PureDouble::purify(StubAssembler& jit, FPRReg number, FPRReg result)
 {
+#if CPU(X86_64)
+    if (number == result) {
+        Jump isNumber = jit.branchIfNotNaN(number);
+        jit.purifyNaN(number, result);
+        isNumber.link(&jit);
+        return PureDouble(result);
+    }
+#endif
     jit.purifyNaN(number, result);
     return PureDouble(result);
 }
