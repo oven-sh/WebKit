@@ -27,6 +27,7 @@
 #include <array>
 #include <errno.h>
 #include <signal.h>
+#include <stdlib.h>
 #include <sys/mman.h>
 #if OS(DARWIN)
 #include <crt_externs.h>
@@ -129,8 +130,14 @@ using WTF::isAddressRandomizationDisabled;
 static bool isAddressRandomizationDisabled()
 {
     static const bool result = [] {
-        int persona = personality(0xffffffff);
-        return persona != -1 && persona & ADDR_NO_RANDOMIZE;
+        // Some seccomp filters kill a process that calls personality().
+        int file = open("/proc/self/personality", O_RDONLY | O_CLOEXEC);
+        if (file == -1)
+            return false;
+        std::array<char, 16> digits { };
+        ssize_t length = read(file, digits.data(), digits.size() - 1);
+        close(file);
+        return length > 0 && strtoul(digits.data(), nullptr, 16) & ADDR_NO_RANDOMIZE;
     }();
     return result;
 }

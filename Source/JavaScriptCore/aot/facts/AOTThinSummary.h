@@ -442,6 +442,7 @@ enum class SummaryTrait : uint16_t {
     NeverReturns = 1 << 10,
     SuspendsAfterStart = 1 << 11,
     CallsAccessorDefiner = 1 << 12,
+    MayCallBaseConstructor = 1 << 13,
 };
 
 struct OtherNameOfObjectBeingMade {
