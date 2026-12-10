@@ -1904,6 +1904,7 @@ public:
     std::optional<uint32_t> roundKept(RoundKeptByWalker, LayoutSetID, uint32_t second) const;
     void keepRound(RoundKeptByWalker, LayoutSetID, uint32_t second, uint32_t answer);
     uint32_t numberOfListOfNames(std::span<const PropertyKeyID>);
+    std::optional<uint32_t> numberOfLongListOfNames(uint32_t key, std::span<const PropertyKeyID>);
     std::optional<uint32_t> numberOfLongListOfNamesUsedOff(ValueID, std::span<const PropertyKeyID>);
     bool everyNameOfLongListIsPlainFieldOf(uint32_t numberOfList, LayoutID, NOESCAPE const ScopedLambda<bool()>& ask);
     std::span<const LayoutID> fewInstancesInSightWithAllNames(std::span<const PropertyKeyID>);

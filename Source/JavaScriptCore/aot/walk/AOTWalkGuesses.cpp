@@ -867,6 +867,14 @@ struct BodySpeculationCache final : KeptWithBodyIndex {
         BodyValue read = index.value(ValueID(root));
         return static_cast<uint64_t>(rootOf(read.operand(0).index())) << 32 | rootOf(read.propertyOperand().index());
     }
+    Vector<uint64_t> rowsWithNamesInLoops;
+    Vector<uint32_t> endsOfNamesOfRows;
+    Vector<PropertyKeyID> namesOfRows;
+    std::span<const PropertyKeyID> namesOfRow(size_t row) const
+    {
+        uint32_t first = row ? endsOfNamesOfRows[row - 1] : 0;
+        return namesOfRows.span().subspan(first, endsOfNamesOfRows[row] - first);
+    }
     Vector<uint32_t> rootsFromInFrontThatLoopsReckonWith;
     Vector<uint32_t> rootsMadeInTurnsThatLoopsReckonWith;
     Vector<uint32_t> rootsThatOperatorsOutsideLoopsReckonWith;
@@ -1188,6 +1196,34 @@ static bool isNameOfStoredLeaf(Walker& walker, PropertyKeyID name, size_t number
 static std::array<PropertyKeyID, 3> keysOfSlicingMethods(const Program& program)
 {
     return { program.keyOf(BuiltinNames::slice), program.keyOf(BuiltinNames::substring), program.keyOf(BuiltinNames::substr) };
+}
+
+static void collectNamesOfRowsInLoops(const BodyIndex& index, BodySpeculationCache& kept)
+{
+    Vector<std::pair<uint64_t, uint32_t>> rootsOfRows;
+    uint32_t rootSeenLast = UINT32_MAX;
+    for (uint32_t root : kept.rootsAskedForNames) {
+        if (root == rootSeenLast)
+            continue;
+        rootSeenLast = root;
+        if (std::optional<uint64_t> row = kept.holderAndKeyOfRow(index, root); row && index.loopOf(index.blockOf(ValueID(root))))
+            rootsOfRows.append({ *row, root });
+    }
+    std::ranges::sort(rootsOfRows);
+    Vector<PropertyKeyID> names;
+    for (size_t first = 0, end = 0; first < rootsOfRows.size(); first = end) {
+        for (; end < rootsOfRows.size() && rootsOfRows[end].first == rootsOfRows[first].first; ++end) { }
+        if (end - first < 2)
+            continue;
+        names.shrink(0);
+        for (size_t place = first; place < end; ++place)
+            names.append(kept.ownNamesOf(rootsOfRows[place].second));
+        std::ranges::sort(names, { }, &PropertyKeyID::index);
+        names.shrink(std::ranges::unique(names).begin() - names.begin());
+        kept.rowsWithNamesInLoops.append(rootsOfRows[first].first);
+        kept.namesOfRows.append(names.span());
+        kept.endsOfNamesOfRows.append(kept.namesOfRows.size());
+    }
 }
 
 template<bool hasLoops>
@@ -1776,6 +1812,8 @@ static void collectValueUsesOfBody(Walker& walker, const BodyIndex& index, BodyS
             kept.rowsReckonedWithAtWrittenPlacesInLoops.append(*row);
     }
     std::ranges::sort(kept.rowsReckonedWithAtWrittenPlacesInLoops);
+    if constexpr (hasLoops)
+        collectNamesOfRowsInLoops(index, kept);
     auto mark = [&](uint32_t root) {
         kept.rootsOfValuesWithMarks[root] |= BodySpeculationCache::markOfRootThatTextSpeaksOf;
     };
@@ -2273,17 +2311,23 @@ uint32_t Walker::numberOfListOfNames(std::span<const PropertyKeyID> names)
     return numbers.last();
 }
 
-std::optional<uint32_t> Walker::numberOfLongListOfNamesUsedOff(ValueID value, std::span<const PropertyKeyID> names)
+static constexpr size_t namesGoneThroughAtEveryAsk = 16;
+
+std::optional<uint32_t> Walker::numberOfLongListOfNames(uint32_t key, std::span<const PropertyKeyID> names)
 {
-    static constexpr size_t namesGoneThroughAtEveryAsk = 16;
     if (names.size() <= namesGoneThroughAtEveryAsk) [[likely]]
         return std::nullopt;
-    Frame& frame = m_frames.last();
-    const BodySpeculationCache& kept = usesOfValues(*this, *frame.index);
-    auto added = frame.numbersOfLongListsOfNamesOfRoots.add(kept.rootOf(value.index()), 0);
+    auto added = m_frames.last().numbersOfLongListsOfNamesOfRoots.add(key, 0);
     if (added.isNewEntry)
         added.iterator->value = numberOfListOfNames(names);
     return added.iterator->value;
+}
+
+std::optional<uint32_t> Walker::numberOfLongListOfNamesUsedOff(ValueID value, std::span<const PropertyKeyID> names)
+{
+    if (names.size() <= namesGoneThroughAtEveryAsk) [[likely]]
+        return std::nullopt;
+    return numberOfLongListOfNames(usesOfValues(*this, *m_frames.last().index).rootOf(value.index()), names);
 }
 
 bool Walker::everyNameOfLongListIsPlainFieldOf(uint32_t numberOfList, LayoutID layout, NOESCAPE const ScopedLambda<bool()>& ask)
@@ -2812,6 +2856,25 @@ static DetailedExpectation expectationByNamesUsedForGuesses(Walker& walker, Valu
     return found;
 }
 
+struct NamesOfRow {
+    uint32_t row { 0 };
+    std::span<const PropertyKeyID> names;
+};
+
+static NamesOfRow namesUsedOffSameRowInLoops(Walker& walker, ValueID read)
+{
+    const BodyIndex& index = walker.currentBodyIndex();
+    const BodySpeculationCache& kept = usesOfValues(walker, index);
+    std::optional<uint64_t> row = kept.rowsWithNamesInLoops.isEmpty() ? std::nullopt : kept.holderAndKeyOfRow(index, kept.rootOf(read.index()));
+    if (!row)
+        return { };
+    auto found = std::ranges::lower_bound(kept.rowsWithNamesInLoops, *row);
+    if (found == kept.rowsWithNamesInLoops.end() || *found != *row)
+        return { };
+    uint32_t number = found - kept.rowsWithNamesInLoops.begin();
+    return { number, kept.namesOfRow(number) };
+}
+
 static DetailedExpectation expectationOfClassesByNames(Walker& walker, ValueID input, PropertyKeyID firstUsed)
 {
     const LayoutsByNames& layouts = walker.facts().layoutsByNames();
@@ -2845,6 +2908,16 @@ static DetailedExpectation expectationOfClassesByNames(Walker& walker, ValueID i
             numberOfLongList = std::nullopt;
             names = namesUsedElsewhere.span();
             only = walker.onlyLayoutInSightWithAllNames(names, true);
+        }
+    }
+    if (ValueID read = index.stripCasts(input); !only && isInLoop && !names.empty() && read && !index.isParameter(read) && index.opcodeOf(read) == Opcode::ElemGet) {
+        if (NamesOfRow ofRow = namesUsedOffSameRowInLoops(walker, read); ofRow.names.size() > names.size()) {
+            std::optional<uint32_t> numberOfList = walker.numberOfLongListOfNames(index.numberOfValues() + ofRow.row, ofRow.names);
+            only = walker.onlyLayoutInSightWithAllNames(ofRow.names, true, { }, numberOfList);
+            if (only) {
+                names = ofRow.names;
+                numberOfLongList = numberOfList;
+            }
         }
     }
     bool lacksSomeName = !only && isLongList;
