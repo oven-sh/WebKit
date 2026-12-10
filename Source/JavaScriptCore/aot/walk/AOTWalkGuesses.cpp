@@ -882,6 +882,7 @@ struct BodySpeculationCache final : KeptWithBodyIndex {
     Vector<uint32_t> rootsFromInFrontThatLoopsMakeWholeNumbersOf;
     static constexpr uint32_t arrayMadeHere = UINT32_MAX - 1;
     Vector<uint64_t> layoutsPutIntoListsMadeHere;
+    static constexpr size_t mostClassesExpectedOfList = 4;
     Vector<uint64_t> literalsMadeHere;
     Vector<uint32_t> loopsWithElementArithmetic;
     Vector<uint32_t> loopsWithElementComparisons;
@@ -1296,6 +1297,7 @@ static void collectValueUsesOfBody(Walker& walker, const BodyIndex& index, BodyS
         }
         return made.opcode() == Opcode::NewArray || (made.opcode() == Opcode::Data && walker.program().at(made.as<Opcode::Data>().data()).root.tryAs<DataNode::Array>());
     };
+    Vector<uint64_t> classesPutIntoLists;
     auto putIntoList = [&](ValueID list, ValueID element) {
         ValueID made = list ? ValueID(roots[list.index()]) : ValueID();
         if (!made || index.isParameter(made) || !makersOfLists.contains(index.opcodeOf(made)))
@@ -1308,7 +1310,14 @@ static void collectValueUsesOfBody(Walker& walker, const BodyIndex& index, BodyS
         }
         if (object && !index.isParameter(object) && index.opcodeOf(object) == Opcode::NewObject)
             layout = index.value(object).layout();
-        else if (const auto* record = object && !index.isParameter(object) && index.opcodeOf(object) == Opcode::Data ? walker.program().at(index.value(object).as<Opcode::Data>().data()).root.tryAs<DataNode::Object>() : nullptr)
+        else if (object && !index.isParameter(object) && index.opcodeOf(object) == Opcode::Construct && !index.value(object).as<Opcode::Construct>().newTargetOperand()) {
+            FunctionID constructor = walker.facts().linked().calleeAt(walker.currentFunction(), object);
+            LayoutID constructed = constructor ? walker.program().at(constructor).constructedClass : LayoutID();
+            if (constructed && walker.plan().isInUse(constructed)) {
+                classesPutIntoLists.append(static_cast<uint64_t>(made.index()) << 32 | constructed.index());
+                return;
+            }
+        } else if (const auto* record = object && !index.isParameter(object) && index.opcodeOf(object) == Opcode::Data ? walker.program().at(index.value(object).as<Opcode::Data>().data()).root.tryAs<DataNode::Object>() : nullptr)
             layout = record->layout;
         kept.layoutsPutIntoListsMadeHere.append(static_cast<uint64_t>(made.index()) << 32 | (layout ? layout.index() : UINT32_MAX));
     };
@@ -1651,6 +1660,15 @@ static void collectValueUsesOfBody(Walker& walker, const BodyIndex& index, BodyS
     sortWithoutRepeats(uses);
     std::ranges::sort(kept.rootsThatOperatorsOutsideLoopsReckonWith);
     if constexpr (hasLoops) {
+        sortWithoutRepeats(classesPutIntoLists);
+        for (size_t first = 0, end = 0; first < classesPutIntoLists.size(); first = end) {
+            uint64_t list = classesPutIntoLists[first] >> 32;
+            for (; end < classesPutIntoLists.size() && classesPutIntoLists[end] >> 32 == list; ++end) { }
+            if (end - first <= BodySpeculationCache::mostClassesExpectedOfList)
+                kept.layoutsPutIntoListsMadeHere.append(classesPutIntoLists.span().subspan(first, end - first));
+            else
+                kept.layoutsPutIntoListsMadeHere.append(list << 32 | UINT32_MAX);
+        }
         sortWithoutRepeats(kept.layoutsPutIntoListsMadeHere);
         sortWithoutRepeats(kept.literalsMadeHere);
         std::ranges::sort(kept.rootsWhoseElementsAreAskedInLoops);
@@ -2599,6 +2617,26 @@ static TypeID layoutsPutIntoListMadeHereThatHandsOutForGuesses(Walker& walker, V
     for (uint64_t listed : std::ranges::equal_range(kept.layoutsPutIntoListsMadeHere, static_cast<uint64_t>(kept.rootOf(list.index())), { }, [](uint64_t listed) { return listed >> 32; })) {
         if (static_cast<uint32_t>(listed) >= BodySpeculationCache::arrayMadeHere)
             continue;
+        TypeID layout = types.forLayout(LayoutID(static_cast<uint32_t>(listed)));
+        layouts = layouts ? types.unionOf(layouts, layout) : layout;
+    }
+    return layouts;
+}
+
+static TypeID typeOfPoppedElementForGuesses(Walker& walker, const BodyValue& call)
+{
+    if (call.opcode() != Opcode::Call || !walker.isInLoop() || call.as<Opcode::Call>().calleeKey() != walker.program().keyOf(BuiltinNames::pop))
+        return { };
+    ValueID list = call.as<Opcode::Call>().thisValueOperand();
+    const BodySpeculationCache& kept = usesOfValues(walker, walker.currentBodyIndex());
+    if (!list || kept.rootsOfValuesWithMarks.isEmpty())
+        return { };
+    auto puts = std::ranges::equal_range(kept.layoutsPutIntoListsMadeHere, static_cast<uint64_t>(kept.rootOf(list.index())), { }, [](uint64_t listed) { return listed >> 32; });
+    if (puts.empty() || puts.size() > BodySpeculationCache::mostClassesExpectedOfList || static_cast<uint32_t>(puts.back()) >= BodySpeculationCache::arrayMadeHere)
+        return { };
+    TypeArena& types = walker.types();
+    TypeID layouts;
+    for (uint64_t listed : puts) {
         TypeID layout = types.forLayout(LayoutID(static_cast<uint32_t>(listed)));
         layouts = layouts ? types.unionOf(layouts, layout) : layout;
     }
@@ -5373,6 +5411,8 @@ static DetailedExpectation findExpectationAnewForGuesses(Walker& walker, ValueID
             expectation = { typeHeldOfResultOfCallForGuesses(walker, definition), true, true };
         if (types.isUninformative(expectation.type))
             expectation = { typeThatMapIsExpectedToGive(walker, definition), true, true };
+        if (types.isUninformative(expectation.type))
+            expectation = { typeOfPoppedElementForGuesses(walker, definition), false };
         if (types.isUninformative(expectation.type))
             expectation = { typeExpectedOfResultOfCall(walker, definition), false };
     } else if (opcode == Opcode::CallDirect)
