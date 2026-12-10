@@ -39,6 +39,7 @@
 #include "ResourceExhaustion.h"
 #include "StructureAlignedMemoryAllocator.h"
 #include "SuperSampler.h"
+#include "ThreadLocks.h"
 
 namespace JSC {
 
@@ -330,7 +331,7 @@ void LocalAllocator::doTestCollectionsIfNeeded(JSC::Heap& heap, GCDeferralContex
 
     static unsigned allocationCount = 0;
     if (!allocationCount) {
-        if (!heap.isDeferred()) {
+        if (!heap.isDeferred() && !ThreadLocks::holdsAny()) {
             if (deferralContext)
                 deferralContext->m_shouldGC = true;
             else
