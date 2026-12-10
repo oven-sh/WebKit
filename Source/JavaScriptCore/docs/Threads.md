@@ -55,6 +55,18 @@ shape. That is enough because of these rules:
 - Every slot of any other published butterfly is a hole or a value of its shape at all times, and the butterfly is not freed or
   reallocated in place before the next collection.
 
+## Promises and generators
+
+A promise changes under its lock. Whoever settles it, or adds a reaction when it is settled, puts the jobs into its own
+microtask queue. A fulfilled promise is read without the lock. Combinators count their elements atomically.
+
+An async function has saved its frame when its reaction is added, so any thread can resume it. The driver of a `for await` is
+queued before that, so with threads the loop awaits a promise instead.
+
+The state of a generator does not say who may resume it, because a `yield` stores it before it saves the frame. A generator is
+resumed by the thread that exchanges its body for null, and is "executing" to the others. An async generator is resumed by the
+thread that puts a request into its empty queue, and the others only add to the queue until it is idle again.
+
 ## Stopping threads
 
 For each pause of a collection, the collector thread stops every thread at its next poll or allocation. A thread that is blocked counts as stopped. The few changes

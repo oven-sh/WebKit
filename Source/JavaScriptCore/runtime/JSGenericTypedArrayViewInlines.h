@@ -104,7 +104,7 @@ JSGenericTypedArrayView<Adaptor>* JSGenericTypedArrayView<Adaptor>::createUninit
 }
 
 template<typename Adaptor>
-JSGenericTypedArrayView<Adaptor>* JSGenericTypedArrayView<Adaptor>::create(JSGlobalObject* globalObject, Structure* structure, RefPtr<ArrayBuffer>&& buffer, size_t byteOffset, std::optional<size_t> length)
+JSGenericTypedArrayView<Adaptor>* JSGenericTypedArrayView<Adaptor>::createOnLiveBuffer(JSGlobalObject* globalObject, Structure* structure, ArrayBuffer* buffer, size_t byteOffset, std::optional<size_t> length)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -127,7 +127,7 @@ JSGenericTypedArrayView<Adaptor>* JSGenericTypedArrayView<Adaptor>::create(JSGlo
         return nullptr;
     }
 
-    ConstructionContext context(vm, structure, WTF::move(buffer), byteOffset, length);
+    ConstructionContext context(vm, structure, buffer, byteOffset, length);
     ASSERT(context);
     JSGenericTypedArrayView* result =
         new (NotNull, allocateCell<JSGenericTypedArrayView>(vm))
@@ -139,7 +139,7 @@ JSGenericTypedArrayView<Adaptor>* JSGenericTypedArrayView<Adaptor>::create(JSGlo
 template<typename Adaptor>
 JSGenericTypedArrayView<Adaptor>* JSGenericTypedArrayView<Adaptor>::create(VM& vm, Structure* structure, RefPtr<typename Adaptor::ViewType>&& impl)
 {
-    ConstructionContext context(vm, structure, impl->possiblySharedBuffer(), impl->byteOffsetRaw(), impl->isAutoLength() ? std::nullopt : std::optional { impl->lengthRaw() });
+    ConstructionContext context(vm, structure, impl->possiblySharedBuffer().get(), impl->byteOffsetRaw(), impl->isAutoLength() ? std::nullopt : std::optional { impl->lengthRaw() });
     ASSERT(context);
     JSGenericTypedArrayView* result =
         new (NotNull, allocateCell<JSGenericTypedArrayView>(vm))
@@ -380,7 +380,7 @@ void JSGenericTypedArrayView<Adaptor>::copyFromInt32ShapeArray(size_t offset, JS
     ASSERT((array->indexingType() & IndexingShapeMask) == Int32Shape);
     ASSERT(Adaptor::typeValue != TypeBigInt64 && Adaptor::typeValue != TypeBigUint64);
     ASSERT((length + objectOffset) <= array->length());
-    ASSERT(array->isIteratorProtocolFastAndNonObservable());
+    ASSERT(threadsEnabled() || array->isIteratorProtocolFastAndNonObservable());
 
     // If the destination is uint32_t or int32_t, we can use copyElements.
     // 1. int32_t -> uint32_t conversion does not change any bit representation. So we can simply copy them.
@@ -413,7 +413,7 @@ void JSGenericTypedArrayView<Adaptor>::copyFromDoubleShapeArray(size_t offset, J
     ASSERT((array->indexingType() & IndexingShapeMask) == DoubleShape);
     ASSERT(Adaptor::typeValue != TypeBigInt64 && Adaptor::typeValue != TypeBigUint64);
     ASSERT((length + objectOffset) <= array->length());
-    ASSERT(array->isIteratorProtocolFastAndNonObservable());
+    ASSERT(threadsEnabled() || array->isIteratorProtocolFastAndNonObservable());
 
     if constexpr (Adaptor::typeValue == TypeFloat64 || Adaptor::typeValue == TypeFloat32) {
         WTF::copyElements(typedSpan().subspan(offset), std::span<const double> { array->butterfly()->contiguousDouble().data() + objectOffset, length });
@@ -444,6 +444,7 @@ bool JSGenericTypedArrayView<Adaptor>::setFromArrayLike(JSGlobalObject* globalOb
 
     if constexpr (TypedArrayStorageType != TypeBigInt64 && TypedArrayStorageType != TypeBigUint64) {
         if (JSArray* array = dynamicDowncast<JSArray>(object); array && isJSArray(array)) [[likely]] {
+            SharedCellLocker threadLocker { array };
             if (safeLength == length && (safeLength + objectOffset) <= array->length() && array->isIteratorProtocolFastAndNonObservable()) {
                 IndexingType indexingType = array->indexingType() & IndexingShapeMask;
                 if (indexingType == Int32Shape) {
@@ -938,7 +939,7 @@ template<typename Adaptor> inline auto JSGenericTypedArrayView<Adaptor>::sort() 
 
     auto array = originalSpan.data();
     Vector<ElementType, 16> forShared;
-    if (isShared()) {
+    if (isShared() || threadsEnabled()) {
         if (!forShared.tryGrow(length)) [[unlikely]]
             return SortResult::OutOfMemory;
         WTF::copyElements(forShared.mutableSpan(), spanConstCast<const typename Adaptor::Type>(originalSpan.first(length)));
@@ -960,7 +961,7 @@ template<typename Adaptor> inline auto JSGenericTypedArrayView<Adaptor>::sort() 
         break;
     }
 
-    if (isShared())
+    if (isShared() || threadsEnabled())
         WTF::copyElements(originalSpan, forShared.span().first(length));
 
     return SortResult::Success;
@@ -1250,7 +1251,7 @@ inline bool JSGenericTypedArrayView<Adaptor>::radixSortWithCounters(std::span<El
     auto source = elements;
 
     Vector<ElementType, 0> snapshot;
-    if (isShared()) {
+    if (isShared() || threadsEnabled()) {
         if (!snapshot.tryGrow(length)) [[unlikely]]
             return false;
         WTF::copyElements(snapshot.mutableSpan(), spanConstCast<const ElementType>(elements));

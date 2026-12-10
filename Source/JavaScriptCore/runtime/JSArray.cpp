@@ -601,6 +601,17 @@ void moveWholeElementsWithThreads(void* destination, const void* source, size_t 
     gcSafeMemmove(static_cast<EncodedJSValue*>(destination), static_cast<const EncodedJSValue*>(source), count * sizeof(EncodedJSValue));
 }
 
+template<typename T>
+static ALWAYS_INLINE void fillWholeElements(T* data, size_t count, T pattern)
+{
+#if OS(DARWIN)
+    // It may store less than an element at a time.
+    if (!threadsEnabled()) [[likely]]
+        return memset_pattern8(data, &pattern, sizeof(T) * count);
+#endif
+    std::fill_n(data, count, pattern);
+}
+
 bool JSArray::fastFill(VM& vm, unsigned startIndex, unsigned endIndex, JSValue value)
 {
     if (!tryMakeWritable(vm)) [[unlikely]]
@@ -623,19 +634,11 @@ bool JSArray::fastFill(VM& vm, unsigned startIndex, unsigned endIndex, JSValue v
     if (nextType == ArrayWithDouble) {
         auto* data = butterfly()->contiguousDouble().data();
         double pattern = value.asNumber();
-#if OS(DARWIN)
-        memset_pattern8(data + startIndex, &pattern, sizeof(double) * (endIndex - startIndex));
-#else
-        std::fill(data + startIndex, data + endIndex, pattern);
-#endif
+        fillWholeElements(data + startIndex, endIndex - startIndex, pattern);
     } else if (nextType == ArrayWithInt32) {
         auto* data = butterfly()->contiguous().data();
         auto pattern = std::bit_cast<const WriteBarrier<Unknown>>(JSValue::encode(value));
-#if OS(DARWIN)
-        memset_pattern8(data + startIndex, &pattern, sizeof(JSValue) * (endIndex - startIndex));
-#else
-        std::fill(data + startIndex, data + endIndex, pattern);
-#endif
+        fillWholeElements(data + startIndex, endIndex - startIndex, pattern);
         vm.writeBarrier(this);
     } else {
         // FIXME: https://bugs.webkit.org/show_bug.cgi?id=283786
@@ -2645,7 +2648,7 @@ void clearElement(double& element)
 template<ArrayFillMode fillMode>
 JSArray* tryCloneArrayFromFast(JSGlobalObject* globalObject, JSValue arrayValue)
 {
-    ASSERT(isJSArray(arrayValue));
+    ASSERT(wasJSArray(arrayValue));
 
     VM& vm = globalObject->vm();
 

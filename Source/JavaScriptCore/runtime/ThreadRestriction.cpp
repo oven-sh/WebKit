@@ -128,7 +128,7 @@ bool isClassOfRestrictedObjects(const ClassInfo* classInfo)
     return classInfo->methodTable.put == ThreadRestriction::put;
 }
 
-bool isRestrictedToThread(const JSCell* cell)
+bool isRestrictedToThreadSlow(const JSCell* cell)
 {
     return isClassOfRestrictedObjects(cell->classInfo());
 }

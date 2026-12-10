@@ -715,6 +715,7 @@ static StoreToLockedProto classifyStoreToLockedProto(VM& vm, JSObject* object, P
     if (propertyName.uid() != vm.propertyNames->underscoreProto.impl())
         return StoreToLockedProto::ChangesReceiver;
     for (JSObject* current = object;;) {
+        SharedCellLocker threadLocker { current };
         Structure* structure = current->structure();
         if ((current != object && !putsAsOrdinaryObjectAboveReceiver(current)) || structure->typeInfo().overridesGetPrototype())
             return StoreToLockedProto::ChangesReceiver;
@@ -950,7 +951,7 @@ bool JSObject::definePropertyOnReceiver(JSGlobalObject* globalObject, PropertyNa
     scope.release();
 
     if (slot.isTaintedByOpaqueObject() || receiver->methodTable()->defineOwnProperty != JSObject::defineOwnProperty) {
-        if (mightBeSpecialProperty(vm, receiver->type(), propertyName.uid()))
+        if (mightBeSpecialProperty(vm, receiver->type(), propertyName.uid()) || isRestrictedToThread(receiver))
             return definePropertyOnReceiverSlow(globalObject, propertyName, value, originalReceiver, receiver, slot.isStrictMode());
     }
 
@@ -3532,8 +3533,6 @@ void JSObject::replaceValueAndAttributesAtomically(VM& vm, PropertyName property
     structure->didReplaceProperty(offset);
     DeferredStructureTransitionWatchpointFire deferred(vm, structure);
     Structure* newStructure = Structure::attributeChangeTransition(vm, structure, propertyName, attributes, &deferred);
-    if (attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue)
-        newStructure->setHasAnyKindOfGetterSetterPropertiesWithProtoCheck(propertyName == vm.propertyNames->underscoreProto);
     putDirectOffset(vm, offset, value);
     setStructure(vm, newStructure);
     if (mayBePrototype())

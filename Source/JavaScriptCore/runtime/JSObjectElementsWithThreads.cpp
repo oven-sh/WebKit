@@ -139,7 +139,7 @@ bool JSObject::tryOverwriteElement(VM& vm, unsigned index, JSValue value)
 {
     SharedCellLocker locker { this };
     IndexingType mode = indexingMode();
-    if (!hasIndexedProperties(mode) || isCopyOnWrite(mode))
+    if (!hasIndexedProperties(mode) || isCopyOnWrite(mode) || ThreadLocks::isBorrowedForReading(ThreadLocks::wordOf(this)))
         return false;
     // The lender may have copied the elements already.
     if (cellLock().isLocked() && ThreadLocks::isBorrowedForReading(ThreadLocks::wordOf(this))) [[unlikely]]

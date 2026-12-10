@@ -328,7 +328,9 @@ struct LayoutData {
     uint32_t shape;
     uint32_t size;
     uint16_t numberOfFields;
-    uint16_t numberOfFieldOperands;
+    uint16_t numberOfFieldOperands : 14;
+    uint16_t mayBeShared : 1;
+    uint16_t hasSharedStoresInCode : 1;
     uint32_t numberOfOrders;
     int32_t referencesOffset;
     uint32_t ordersOffset;

@@ -947,6 +947,8 @@ public:
         return offsetOfTraps() + VMTraps::offsetOfTrapsBits();
     }
 
+    static constexpr ptrdiff_t offsetOfStackPointerAtVMEntry() { return OBJECT_OFFSETOF(VM, m_stackPointerAtVMEntry); }
+
     static constexpr ptrdiff_t offsetOfSoftStackLimit()
     {
         return offsetOfTraps() + VMTraps::offsetOfSoftStackLimit();
@@ -1423,7 +1425,7 @@ public:
 
     void notifyDebuggerHookInjected() { m_isDebuggerHookInjected = true; }
     bool isDebuggerHookInjected() const { return m_isDebuggerHookInjected; }
-    int64_t incrementModuleAsyncEvaluationCount() { return m_moduleAsyncEvaluationCount++; }
+    int64_t incrementModuleAsyncEvaluationCount() { return m_rootVM->m_moduleAsyncEvaluationCount++; }
 
 #if ENABLE(WEBASSEMBLY_DEBUGGER)
     Wasm::DebugState* debugStateIfExists() { return m_debugState.get(); }

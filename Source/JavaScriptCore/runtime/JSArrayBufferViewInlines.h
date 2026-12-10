@@ -70,7 +70,7 @@ bool isArrayBufferViewOutOfBounds(JSArrayBufferView* view, Getter& getter)
         return false;
 
     ASSERT(hasArrayBuffer(view->mode()) && isResizableOrGrowableShared(view->mode()));
-    RefPtr<ArrayBuffer> buffer = view->possiblySharedBuffer();
+    SUPPRESS_UNCOUNTED_LOCAL ArrayBuffer* buffer = view->possiblySharedBuffer();
     if (!buffer)
         return true;
 
@@ -103,7 +103,7 @@ std::optional<size_t> integerIndexedObjectLength(JSArrayBufferView* typedArray, 
         return typedArray->lengthRaw();
 
     ASSERT(hasArrayBuffer(typedArray->mode()) && isResizableOrGrowableShared(typedArray->mode()));
-    RefPtr<ArrayBuffer> buffer = typedArray->possiblySharedBuffer();
+    SUPPRESS_UNCOUNTED_LOCAL ArrayBuffer* buffer = typedArray->possiblySharedBuffer();
     if (!buffer)
         return std::nullopt;
 

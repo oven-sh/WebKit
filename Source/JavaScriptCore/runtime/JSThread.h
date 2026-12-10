@@ -6,6 +6,7 @@
 #pragma once
 
 #include <JavaScriptCore/JSDestructibleObject.h>
+#include <JavaScriptCore/ModuleThreads.h>
 #include <JavaScriptCore/ThreadScheduler.h>
 
 namespace JSC {
@@ -26,32 +27,45 @@ public:
 
     // The first value is the function.
     static JSThread* create(VM&, Structure*, const ArgList& functionAndArguments);
-    JS_EXPORT_PRIVATE static JSThread* current(JSGlobalObject*);
+    // Thread.current in a realm that has not started the calling thread. On the main thread that is every realm.
+    static JSThread* createStandIn(JSGlobalObject*);
     JS_EXPORT_PRIVATE static uint64_t currentID(VM&);
 
     uint64_t id() const { return m_id; }
+    // That of the module whose evaluation started the thread.
+    ModuleClaim::Record* moduleClaim() const { return m_moduleClaim.get(); }
+    // That of the async function that started the thread. A top-level await can be waiting for it.
+    JSPromise* promiseOfStarter() const { return m_promiseOfStarter.get(); }
 
     JSValue join(JSGlobalObject*);
     JSPromise* asyncJoin(JSGlobalObject*);
 
     // On its own thread.
-    JSWeakMap* locals(JSGlobalObject*);
+    JSWeakMap* locals(VM&);
     void callFunction(VM&);
-    void didFinish(bool wasTerminated);
+    enum class Ending : uint8_t { Completed, Terminated, NeverStarted };
+    // Needs no access to the heap.
+    void didFinish(Ending);
 
 private:
     JSThread(VM&, Structure*, uint64_t id);
 
     void addJoiner(Ref<ThreadWaiter>&&);
-    JSValue outcome(JSGlobalObject*);
+    JSObject* errorOfJoining(JSGlobalObject*);
+    // Empty if the function has returned.
+    JSValue thrownValue(JSGlobalObject*);
 
     const uint64_t m_id;
+    RefPtr<ModuleClaim::Record> m_moduleClaim;
+    WriteBarrier<JSPromise> m_promiseOfStarter;
     WriteBarrier<JSCellButterfly> m_functionAndArguments;
     WriteBarrier<Unknown> m_asyncContext;
     WriteBarrier<Unknown> m_result;
     WriteBarrier<JSWeakMap> m_locals;
+    bool m_isStandIn { false };
     bool m_didThrow { false };
-    bool m_wasTerminated { false };
+    Ending m_ending { Ending::Completed };
+    std::atomic<bool> m_hasAsyncJoiner { false };
     std::atomic<bool> m_isFinished { false };
     Lock m_lock;
     ThreadWaiterQueue m_joiners WTF_GUARDED_BY_LOCK(m_lock);
