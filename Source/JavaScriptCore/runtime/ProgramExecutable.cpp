@@ -136,6 +136,10 @@ JSObject* ProgramExecutable::initializeGlobalProperties(VM& vm, JSGlobalObject* 
 #endif
     
     JSGlobalLexicalEnvironment* globalLexicalEnvironment = globalObject->globalLexicalEnvironment();
+    // To other threads the checks and the declarations are one step, also to one that is linking code against them.
+    CellLocker globalObjectLocker { globalObject };
+    CellLocker environmentLocker { globalLexicalEnvironment };
+    EngineLocker codeLocker { EngineLock::Code };
     bool hasGlobalLexicalDeclarations = !globalLexicalEnvironment->isEmpty();
     const VariableEnvironment& variableDeclarations = unlinkedCodeBlock->variableDeclarations();
     const VariableEnvironment& lexicalDeclarations = unlinkedCodeBlock->lexicalDeclarations();
