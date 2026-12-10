@@ -404,6 +404,11 @@ void WaiterListManager::unregister(uint8_t* arrayPtr, size_t size)
         if (entry.key >= arrayPtr && entry.key < arrayPtr + size) {
             Ref<WaiterList> list = entry.value;
             Locker listLocker { list->lock };
+            // As below, but the waiter's own thread gives up the ticket, and finds out that it has nothing to wait for.
+            while (threadsEnabled() && list->size()) {
+                if (Ref waiter = list->takeFirst(listLocker); !waiter->hasTimer(listLocker))
+                    waiter->scheduleWorkAndClear(listLocker, [](DeferredWorkTimer::Ticket&) { });
+            }
             list->removeIf(listLocker, [&](Waiter* waiter) {
                 dataLogLnIf(WaiterListsManagerInternal::verbose,
                     "<WaiterListManager> <Thread:", Thread::currentSingleton(),
@@ -424,12 +429,7 @@ void WaiterListManager::unregister(uint8_t* arrayPtr, size_t size)
                 // case, we have to remove it since all lists associating to the SAB (about destructing)
                 // must be removed. This is because there may be a new SAB with a waiter at the same address.
                 // Therefore, we will let `clearWeakTickets` to handle this special case.
-                if (waiter->hasTimer(listLocker))
-                    return true;
-                // The waiter's own thread gives up the ticket, and finds out that it has nothing to wait for.
-                if (threadsEnabled())
-                    waiter->scheduleWorkAndClear(listLocker, [](DeferredWorkTimer::Ticket&) { });
-                else
+                if (!waiter->hasTimer(listLocker))
                     waiter->cancelAndClear(listLocker);
                 return true;
             });
