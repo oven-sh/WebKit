@@ -33,6 +33,7 @@
 #include "JSWebAssemblyArray.h"
 #include "JSWebAssemblyStruct.h"
 #include "SlotVisitorInlines.h"
+#include "VMGroup.h"
 #include "WasmFormat.h"
 
 #if ENABLE(WEBASSEMBLY)
@@ -57,12 +58,19 @@ WebAssemblyGCStructure::WebAssemblyGCStructure(VM& vm, const TypeInfo& typeInfo,
     }
 }
 
+// Casts compare structures, so all threads have the same ones.
+static auto& structuresOfTypes(VM& vm)
+{
+    return (threadsEnabled() ? vm.group()->rootVM() : vm).wasmGCStructureMap;
+}
+
 WebAssemblyGCStructure* WebAssemblyGCStructure::create(VM& vm, const TypeInfo& typeInfo, const ClassInfo* classInfo, Ref<const Wasm::RTT>&& rtt)
 {
     ASSERT(vm.structureStructure);
     const Wasm::RTT* rttPtr = rtt.ptr();
     DeferGC deferGC(vm);
-    return vm.wasmGCStructureMap.ensureValue(rttPtr, [&] {
+    EngineLocker locker { EngineLock::Code };
+    return structuresOfTypes(vm).ensureValue(rttPtr, [&] {
         WebAssemblyGCStructure* newStructure = new (NotNull, allocateCell<WebAssemblyGCStructure>(vm)) WebAssemblyGCStructure(vm, typeInfo, classInfo, WTF::move(rtt));
         newStructure->finishCreation(vm);
         ASSERT(newStructure->type() == StructureType);
@@ -89,7 +97,7 @@ void WebAssemblyGCStructure::finishCreation(VM& vm)
         RefPtr entryRTT = m_rtt->displayEntry(i);
         auto* structure = this;
         if (entryRTT != m_rtt.ptr())
-            structure = vm.wasmGCStructureMap.get(entryRTT);
+            structure = structuresOfTypes(vm).get(entryRTT);
         RELEASE_ASSERT(structure);
         m_inlinedDisplay[i].set(vm, this, structure);
     }
