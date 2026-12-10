@@ -30,6 +30,7 @@
 #include "SimpleMarkingConstraint.h"
 #include "SlotVisitorInlines.h"
 #include "VM.h"
+#include "VMGroup.h"
 #include <algorithm>
 #include <span>
 #include <type_traits>
@@ -373,8 +374,19 @@ void CacheRegistry::visitRoots(Visitor& visitor, RootVolatility volatility)
 template void CacheRegistry::visitRoots<SlotVisitor>(SlotVisitor&, RootVolatility);
 template void CacheRegistry::visitRoots<AbstractSlotVisitor>(AbstractSlotVisitor&, RootVolatility);
 
+// Only its own thread fills the caches of a view. A full collection looks at them all the same, to give their pages back.
+static bool cachesOfThreadAreStillClear(VM& vm, CollectionScope scope)
+{
+    if (!vm.isThreadVM() || scope != CollectionScope::Eden || vm.group()->hasRunSinceLastCollection(vm))
+        return false;
+    return std::ranges::all_of(vm.aotState().instances, [](Instance* instance) {
+        return instance->state->isView();
+    });
+}
+
 void CacheRegistry::finalize(VM& vm, CollectionScope scope)
 {
+    bool isStillClear = cachesOfThreadAreStillClear(vm, scope);
     for (Entry& entry : m_entries) {
         switch (entry.kind) {
         case CacheKind::StrongRoots:
@@ -384,7 +396,8 @@ void CacheRegistry::finalize(VM& vm, CollectionScope scope)
             entry.removeDeadEntries(entry, vm, scope);
             break;
         case CacheKind::ClearedEachCollection:
-            entry.clear(entry);
+            if (!isStillClear)
+                entry.clear(entry);
             break;
         }
     }
