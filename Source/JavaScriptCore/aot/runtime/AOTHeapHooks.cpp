@@ -146,10 +146,12 @@ void didChangeBarrierThreshold(VM& vm, unsigned threshold, bool mutatorShouldBeF
 void willAnalyzeHeap(VM& vm)
 {
     DeferGCForAWhile deferGC(vm);
-    VMState& state = vm.aotState();
-    state.caches->willAnalyzeHeap(vm);
-    for (Instance* instance : state.instances)
-        instance->state->caches->willAnalyzeHeap(vm);
+    vm.heap.forEachHeapOfGroup([&](JSC::Heap& heap) {
+        VMState& state = heap.vm().aotState();
+        state.caches->willAnalyzeHeap(vm);
+        for (Instance* instance : state.instances)
+            instance->state->caches->willAnalyzeHeap(vm);
+    });
 }
 
 void willCollectForExhaustedCage(VM& vm)
