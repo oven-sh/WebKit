@@ -171,6 +171,7 @@ static JSCell* tryNewSetFromIterable(JSGlobalObject* globalObject, Structure* st
     auto scope = DECLARE_THROW_SCOPE(vm);
     if (!JSSet::isAddFastAndNonObservable(structure))
         return nullptr;
+    CellLocker locker { objectToLock(iterable) };
     if (JSArray* list = asContiguousArray(iterable, 1); list && list->isIteratorProtocolFastAndNonObservable()) {
         const Butterfly* butterfly = list->butterfly();
         JSSet* set = CompactTable::tryCreateSetOfStrings(globalObject, { butterfly->contiguous().data(), butterfly->publicLength() });
@@ -205,8 +206,35 @@ static NEVER_INLINE std::pair<JSValue, JSValue> pairOfDoubles(JSGlobalObject* gl
     return { jsNumber(key), jsNumber(value) };
 }
 
+// Nothing locks the pairs, so each is read once. Giving up halfway cannot be observed.
+static NEVER_INLINE JSCell* tryNewMapFromPairsThatMayChange(JSGlobalObject* globalObject, Structure* structure, JSValue iterable)
+{
+    VM& vm = globalObject->vm();
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    if (!isJSArray(iterable) || !asArray(iterable)->isIteratorProtocolFastAndNonObservable() || !JSMap::isSetFastAndNonObservable(structure))
+        return nullptr;
+    JSArray* list = asArray(iterable);
+    JSMap* map = JSMap::create(vm, structure);
+    unsigned length = list->length();
+    for (unsigned i = 0; i < length; ++i) {
+        JSValue pair = list->tryGetIndexQuickly(i);
+        if (!pair || !isJSArray(pair))
+            return nullptr;
+        JSValue key = asArray(pair)->tryGetIndexQuickly(0u);
+        JSValue value = asArray(pair)->tryGetIndexQuickly(1u);
+        if (!key || !value)
+            return nullptr;
+        reserveForAdditionsIfFull(globalObject, map, length - i, i);
+        map->set(globalObject, key, value);
+        RETURN_IF_EXCEPTION(scope, nullptr);
+    }
+    return map;
+}
+
 static JSCell* tryNewMapFromPairs(JSGlobalObject* globalObject, Structure* structure, JSValue iterable)
 {
+    if (threadsEnabled()) [[unlikely]]
+        return tryNewMapFromPairsThatMayChange(globalObject, structure, iterable);
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSArray* list = asContiguousArray(iterable, 1);
@@ -349,6 +377,7 @@ static void moveWalkedTableToHeap(JSGlobalObject* globalObject, Collection* coll
 template<typename Collection>
 static UGPRPair nextEntry(JSGlobalObject* globalObject, Collection* collection, JSValue table, uint32_t entry, EncodedJSValue* results)
 {
+    SharedCellLocker locker { collection };
     VM& vm = globalObject->vm();
     constexpr bool hasValues = std::is_same_v<Collection, JSMap>;
     results[0] = JSValue::encode(jsUndefined());
@@ -368,7 +397,7 @@ static UGPRPair nextEntry(JSGlobalObject* globalObject, Collection* collection, 
         entry = deletedPrefix;
     DeferGCForAWhile deferGC(vm);
     auto next = Collection::Helper::transitAndNext(vm, *storage, entry);
-    if (beginsInDeletedPrefix && next.storage == storage)
+    if (beginsInDeletedPrefix && next.storage == storage && deletedPrefix != next.entry)
         deletedPrefix = next.entry;
     if (!next.storage)
         return hasEntryAndIndex(false, 0);
@@ -396,8 +425,10 @@ JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTReserveTableCapacity, void, (Insta
     JSValue source = JSValue::decode(encodedSource);
     if ((table->type() != JSMapType && table->type() != JSSetType) || !isJSArray(source))
         return;
-    if (unsigned length = asArray(source)->length(); length > CompactTable::initialCapacity)
+    if (unsigned length = asArray(source)->length(); length > CompactTable::initialCapacity) {
+        CellLocker locker { table };
         CompactTable::reserveForAdditions(globalObject, asObject(table), length, 0, 0);
+    }
 }
 
 JSC_DEFINE_NOEXCEPT_JIT_OPERATION(operationAOTNextSetElement, EncodedJSValue, (Instance* instance, EncodedJSValue encodedIterator))
@@ -501,6 +532,8 @@ static bool tryAppendMembersInPlace(VM& vm, JSArray* target, unsigned numberOfMe
 
 void appendMembersOfSet(JSGlobalObject* globalObject, JSArray* target, JSSet* source)
 {
+    CellLocker targetLocker { target };
+    SharedCellLocker sourceLocker { source };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     moveWalkedTableToHeap(globalObject, source, source->storage());
@@ -528,6 +561,8 @@ void appendMembersOfSet(JSGlobalObject* globalObject, JSArray* target, JSSet* so
 
 static void appendColumnOfMap(JSGlobalObject* globalObject, JSArray* target, JSMap* source, bool wantsKeys)
 {
+    CellLocker targetLocker { target };
+    SharedCellLocker sourceLocker { source };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     moveWalkedTableToHeap(globalObject, source, source->storage());
@@ -555,6 +590,8 @@ static void appendColumnOfMap(JSGlobalObject* globalObject, JSArray* target, JSM
 
 bool tryAppendPairsOfMap(JSGlobalObject* globalObject, JSArray* target, JSMap* source)
 {
+    CellLocker targetLocker { target };
+    SharedCellLocker sourceLocker { source };
     VM& vm = globalObject->vm();
     if (source->realm() != globalObject) [[unlikely]]
         return false;
@@ -597,6 +634,9 @@ bool tryAppendPairsOfMap(JSGlobalObject* globalObject, JSArray* target, JSMap* s
 
 bool tryAppendMembersOfIteratorNobodyStepped(JSGlobalObject* globalObject, JSArray* target, JSMapIterator* members)
 {
+    CellLocker targetLocker { target };
+    CellLocker iteratorLocker { members };
+    SharedCellLocker sourceLocker { members->iteratedObject() };
     VM& vm = globalObject->vm();
     if (members->realm() != globalObject || members->kind() == IterationKind::Entries || members->entry() || members->tryGetStorage() == vm.orderedHashTableSentinel() || !mapIteratorProtocolIsFastAndNonObservable(vm, members))
         return false;
@@ -609,6 +649,9 @@ bool tryAppendMembersOfIteratorNobodyStepped(JSGlobalObject* globalObject, JSArr
 
 bool tryAppendMembersOfIteratorNobodyStepped(JSGlobalObject* globalObject, JSArray* target, JSSetIterator* members)
 {
+    CellLocker targetLocker { target };
+    CellLocker iteratorLocker { members };
+    SharedCellLocker sourceLocker { members->iteratedObject() };
     VM& vm = globalObject->vm();
     if (members->realm() != globalObject || members->kind() == IterationKind::Entries || members->entry() || members->tryGetStorage() == vm.orderedHashTableSentinel() || !setIteratorProtocolIsFastAndNonObservable(vm, members))
         return false;
@@ -622,6 +665,8 @@ bool tryAppendMembersOfIteratorNobodyStepped(JSGlobalObject* globalObject, JSArr
 
 bool tryAppendPairsLeftIn(JSGlobalObject* globalObject, JSArray* target, JSMapIterator* entries)
 {
+    CellLocker targetLocker { target };
+    CellLocker iteratorLocker { entries };
     VM& vm = globalObject->vm();
     if (entries->realm() != globalObject || entries->kind() != IterationKind::Entries || entries->entry() || entries->tryGetStorage() == vm.orderedHashTableSentinel() || !mapIteratorProtocolIsFastAndNonObservable(vm, entries))
         return false;
@@ -633,6 +678,7 @@ bool tryAppendPairsLeftIn(JSGlobalObject* globalObject, JSArray* target, JSMapIt
 
 bool tryAppendKeysOfArray(VM& vm, JSArray* target, JSArray* source)
 {
+    CellLocker locker { target };
     uint32_t size = source->length();
     if (target->indexingMode() == ArrayWithInt32) {
         unsigned length = target->butterfly()->publicLength();
@@ -652,6 +698,8 @@ bool tryAppendKeysOfArray(VM& vm, JSArray* target, JSArray* source)
 
 bool tryAppendEntriesOfArray(JSGlobalObject* globalObject, JSArray* target, JSArray* source)
 {
+    CellLocker targetLocker { target };
+    SharedCellLocker sourceLocker { source };
     VM& vm = globalObject->vm();
     uint32_t size = source->length();
     if (globalObject->isHavingABadTime() || source == target) [[unlikely]]
@@ -741,7 +789,7 @@ static NEVER_INLINE OperationReturnType<void> JIT_OPERATION_ATTRIBUTES clearSetG
 
 JSC_DEFINE_JIT_OPERATION(operationAOTMapClear, void, (Instance* instance, JSCell* collection))
 {
-    if (CompactTable::tryClearInPlace(asObject(collection))) [[likely]]
+    if (!threadsEnabled() && CompactTable::tryClearInPlace(asObject(collection))) [[likely]]
         return { nullptr };
     [[clang::musttail]] return clearMapGeneric(instance, collection);
 }
@@ -755,7 +803,7 @@ static OperationReturnType<void> JIT_OPERATION_ATTRIBUTES clearMapGeneric(Instan
 
 JSC_DEFINE_JIT_OPERATION(operationAOTSetClear, void, (Instance* instance, JSCell* collection))
 {
-    if (CompactTable::tryClearInPlace(asObject(collection))) [[likely]]
+    if (!threadsEnabled() && CompactTable::tryClearInPlace(asObject(collection))) [[likely]]
         return { nullptr };
     [[clang::musttail]] return clearSetGeneric(instance, collection);
 }
@@ -769,7 +817,7 @@ static OperationReturnType<void> JIT_OPERATION_ATTRIBUTES clearSetGeneric(Instan
 
 JSC_DEFINE_JIT_OPERATION(operationAOTMapClearGeneric, EncodedJSValue, (Instance* instance, JSCell* collection))
 {
-    if (CompactTable::tryClearInPlace(asObject(collection))) [[likely]]
+    if (!threadsEnabled() && CompactTable::tryClearInPlace(asObject(collection))) [[likely]]
         return { JSValue::encode(jsUndefined()), nullptr };
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTMapClearGeneric);
     cellArgument<JSMap>(collection, Entry::operationAOTMapClearGeneric)->clear(globalObject);
@@ -778,7 +826,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTMapClearGeneric, EncodedJSValue, (Instance*
 
 JSC_DEFINE_JIT_OPERATION(operationAOTSetClearGeneric, EncodedJSValue, (Instance* instance, JSCell* collection))
 {
-    if (CompactTable::tryClearInPlace(asObject(collection))) [[likely]]
+    if (!threadsEnabled() && CompactTable::tryClearInPlace(asObject(collection))) [[likely]]
         return { JSValue::encode(jsUndefined()), nullptr };
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTSetClearGeneric);
     cellArgument<JSSet>(collection, Entry::operationAOTSetClearGeneric)->clear(globalObject);

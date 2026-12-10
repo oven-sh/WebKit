@@ -32,6 +32,7 @@
 #include "JSSetInlines.h"
 #include "JSWeakMapInlines.h"
 #include "JSWeakSet.h"
+#include "ResourceExhaustion.h"
 #include "TopExceptionScope.h"
 #include "WeakMapImplInlines.h"
 #include <algorithm>
@@ -950,7 +951,7 @@ bool CompactTable::add(JSGlobalObject* globalObject, JSObject* owner, JSValue ke
         RETURN_IF_EXCEPTION(scope, false);
     }
     if (key.isString() && asString(key)->isRope()) {
-        if (asString(key)->isSubstring())
+        if (asString(key)->isSubstring() && !threadsEnabled())
             table->resolveSubstringKey(uncheckedDowncast<JSRopeString>(asString(key)));
         else if (Instance* instance = Instance::of(globalObject); !instance || !tryResolveLongText(*instance, asString(key))) {
             asString(key)->value(globalObject);
@@ -1200,7 +1201,7 @@ NEVER_INLINE CompactStorage::Position CompactTable::nextBehindDeletedEntry(VM&, 
     entry = skipDeletedEntries(table->at<uint8_t>(table->offsetOfKeys()), table->m_keysShiftAndFlags & keysAreWide, entry + 1, table->m_used);
     if (entry >= table->m_used)
         return { };
-    table->m_keysShiftAndFlags |= wasWalked;
+    table->didWalk();
     return { table, entry, table->uncheckedKeyAt(entry), table->valueAt(entry) };
 }
 
@@ -1218,7 +1219,7 @@ CompactStorage::Position CompactTable::next(VM& vm, JSCell* storage, uint32_t en
             if (!key) [[unlikely]] {
                 MUST_TAIL_CALL return nextBehindDeletedEntry(vm, storage, entry);
             }
-            table->m_keysShiftAndFlags |= wasWalked;
+            table->didWalk();
             return { table, entry, key, table->valueAt(entry) };
         }
         case Status::Cleared:
@@ -1369,11 +1370,23 @@ JSValue CompactTable::valueInImage(uint32_t entry) const
     return entries.hasValues ? constantOfDataWord(stateOfTableInImage(), entries.values()[entry]) : JSValue();
 }
 
+// Reading a table in the image makes strings with the State that made the table, and walking it replaces it. Readers on other threads can do neither.
+static void moveToHeapIfThreadsCanRead(JSGlobalObject* globalObject, JSObject* owner)
+{
+    if (!threadsEnabled()) [[likely]]
+        return;
+    DeferTerminationForAWhile deferTermination(globalObject->vm());
+    auto scope = DECLARE_TOP_EXCEPTION_SCOPE(globalObject->vm());
+    CompactTable::tryMoveToHeap(globalObject, owner);
+    RELEASE_ASSERT_RESOURCE_AVAILABLE(!scope.exception(), MemoryExhaustion, "Crash intentionally because memory is exhausted.");
+}
+
 JSSet* CompactTable::createSetInImage(JSGlobalObject* globalObject, State& state, const TableInImage& entries)
 {
     VM& vm = globalObject->vm();
     JSSet* set = JSSet::create(vm, globalObject->setStructure());
     setStorage(vm, set, createInImage(vm, state, entries));
+    moveToHeapIfThreadsCanRead(globalObject, set);
     return set;
 }
 
@@ -1382,6 +1395,7 @@ JSMap* CompactTable::createMapInImage(JSGlobalObject* globalObject, State& state
     VM& vm = globalObject->vm();
     JSMap* map = JSMap::create(vm, globalObject->mapStructure());
     setStorage(vm, map, createInImage(vm, state, entries));
+    moveToHeapIfThreadsCanRead(globalObject, map);
     return map;
 }
 
@@ -1448,7 +1462,7 @@ std::optional<uint32_t> CompactTable::findString(JSGlobalObject* globalObject, J
 {
     if (isInImage())
         return findInImage(globalObject, key);
-    if (key->isSubstring()) {
+    if (key->isSubstring() && !threadsEnabled()) {
         auto characters = key->view(globalObject);
         auto entry = characters->is8Bit() ? findCharacters(characters->span8()) : findCharacters(characters->span16());
         if (entry)
@@ -1617,7 +1631,7 @@ CompactTable::KeysCopied CompactTable::tryCopyKeys(JSCell* storage, std::span<En
         return KeysCopied::None;
     uint32_t used = table->m_used;
     if (used)
-        table->m_keysShiftAndFlags |= wasWalked;
+        table->didWalk();
     EncodedJSValue* copy = copies.data();
     EncodedJSValue* const end = copy + copies.size();
     bool areInt32s = true;
@@ -2073,7 +2087,7 @@ static ALWAYS_INLINE CompactTable::Lookup tryFindRopeOfPartsQuickly(VM& vm, Comp
 static ALWAYS_INLINE CompactTable::QuickLookup tryFindSubstringQuickly(JSObject* collection, JSValue key, bool isMembershipTest, JSValue& value)
 {
     using QuickLookup = CompactTable::QuickLookup;
-    if (!key.isString() || !asString(key)->isSubstring())
+    if (!key.isString() || !asString(key)->isSubstring() || threadsEnabled())
         return QuickLookup::Unknown;
     CompactTable* table = CompactTable::tableOf(collection);
     if (!table)
@@ -2112,6 +2126,11 @@ template<Entry entry>
 static NEVER_INLINE OperationReturnType<EncodedJSValue> JIT_OPERATION_ATTRIBUTES findInCollectionGeneric(Instance* instance, JSCell* collection, EncodedJSValue lookupKey)
 {
     AOT_OPERATION_BEGIN(instance, entry);
+    if (threadsEnabled() && JSValue::decode(lookupKey).isString()) [[unlikely]] {
+        asString(JSValue::decode(lookupKey))->value(globalObject);
+        OPERATION_RETURN_IF_EXCEPTION(scope, encodedJSValue());
+    }
+    SharedCellLocker locker { collection };
     CompactTable* table = CompactTable::tableOf(asObject(collection));
     std::optional<uint32_t> found;
     bool stubComparesCellOfKey = JSValue::decode(lookupKey).isString() && !asString(JSValue::decode(lookupKey))->isRope();

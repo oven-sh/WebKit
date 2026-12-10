@@ -886,6 +886,7 @@ std::optional<Identifier> nameOfShortArray(Instance* instance, JSValue key)
     if (!key.isCell() || key.asCell()->type() != ArrayType)
         return std::nullopt;
     JSArray* array = uncheckedDowncast<JSArray>(key.asCell());
+    CellLocker locker { array };
     unsigned length = array->length();
     if (!hasInt32(array->indexingType()) || length < 2 || length > ShortArrayName::mostElements || !array->isToPrimitiveFastAndNonObservable())
         return std::nullopt;
