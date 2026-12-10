@@ -171,10 +171,11 @@ static bool tryUndoAdditionOfLastProperty(VM& vm, JSObject* extra, UniquedString
     return true;
 }
 
-static bool holdsNoNamedProperty(JSObject* extra)
+static bool hasFieldOutsideSlot(VM& vm, const Object& object)
 {
-    Structure* structure = extra->structure();
-    return structure->maxOffset() == invalidOffset && !structure->isDictionary();
+    return std::ranges::any_of(object.layout().fields(), [&](const FieldData& field) {
+        return field.canLeaveSlot() && !object.isInSlot(field) && livesInExtraProperties(vm, object, field);
+    });
 }
 
 void Object::didMoveEveryFieldBackToSlot()
@@ -213,9 +214,9 @@ bool Object::tryMoveFieldBackToSlot(VM& vm, const FieldData& field)
         if (back.leavesNoFieldOutsideSlot)
             didMoveEveryFieldBackToSlot();
     });
+    back.leavesNoFieldOutsideSlot = !hasFieldOutsideSlot(vm, *this);
     if (!isUndone)
         return true;
-    back.leavesNoFieldOutsideSlot = holdsNoNamedProperty(extra);
     if (attributes || field.isPrivate() || field.isAccessor() || structure()->mayBePrototype() || orderWord() != back.orderWord)
         return true;
     if (!compiledStructure().extraPropertiesSlot() || orderOf(orderWord()) >= layout().numberOfOrders)
