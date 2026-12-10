@@ -405,6 +405,7 @@ PropertyAnswer classifyNamespaceRead(const ReadQuery& query)
     auto* moduleNamespace = uncheckedDowncast<ModuleNamespace>(query.base.asCell());
     if (moduleNamespace->structure() != query.structureBefore)
         return uncacheableOnce(SlotAccess::Read);
+    ModuleLocker moduleLocker;
     if (!moduleNamespace->hasOwnStructure()) {
         if (query.mode == ChainWalkMode::MayAllocate)
             moduleNamespace->ensureOwnStructure(vm);

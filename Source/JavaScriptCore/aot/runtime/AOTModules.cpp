@@ -58,6 +58,7 @@
 #include "SourceProvider.h"
 #include "TopExceptionScope.h"
 #include "TypeError.h"
+#include "VMGroup.h"
 #include "VMInlines.h"
 #include <wtf/ASCIICType.h>
 #include <wtf/Lock.h>
@@ -149,7 +150,9 @@ void Modules::visitRoots(Visitor& visitor)
             visitor.appendUnbarriered(import.instance);
         }
         visitor.appendUnbarriered(m_extensibleNamespaceStructure);
-        visitor.appendUnbarriered(m_hostRequestRequirerObject);
+        visitor.appendUnbarriered(m_ofRootThread.hostRequestRequirerObject);
+    for (auto& other : m_ofOtherThreads)
+        visitor.appendUnbarriered(other->hostRequestRequirerObject);
     });
 }
 
@@ -158,7 +161,7 @@ template void Modules::visitRoots(AbstractSlotVisitor&);
 
 Modules::Modules(State& state)
     : m_state(state)
-    , m_instance(state.instance)
+    , m_instance { state.instance, { *state.instance.vm }, state.instance.globalObject }
     , m_table(state.tables)
     , m_admitsCodeOutsideImage(hasFlag(state.instance.options().admitted(), AdmittedCode::Inspector) || state.instance.vm->aotState().image->loadsCodeOutsideImage())
     , m_admitsInspector(hasFlag(state.instance.options().admitted(), AdmittedCode::Inspector))
@@ -171,11 +174,11 @@ Modules::Modules(State& state)
     , m_placesSeenByPlans(state.instance.vm->aotState().placesSeenByPlans)
     , m_mockOperations(host().mockOperations ? host().mockOperations() : nullptr)
 {
-    m_instance.modules.status = state.tableArena.allocate<uint8_t>(m_table.size());
-    m_storedStatuses = unsafeMakeSpan(m_instance.modules.status, m_table.size());
-    m_evaluationMark = static_cast<uint32_t>(StoredModuleStatus::Evaluating);
-    m_instance.modules.evaluatingMark = m_evaluationMark;
-    m_instance.modules.runsImportedFilesAlone = 0;
+    instance().modules.status = state.tableArena.allocate<uint8_t>(m_table.size());
+    m_storedStatuses = unsafeMakeSpan(instance().modules.status, m_table.size());
+    ofThread().evaluationMark = static_cast<uint32_t>(StoredModuleStatus::Evaluating);
+    instance().modules.evaluatingMark = ofThread().evaluationMark;
+    instance().modules.runsImportedFilesAlone = 0;
     m_modulesSettledForLinks.fill(0, m_table.size() / 64 + 1);
     m_loadedGroups.fill(0, m_table.size() / 64 + 1);
     m_loadsModulesIndividually = isTestRun();
@@ -246,15 +249,51 @@ void forgetUnfinishedLoadsOfRetiredRealms(VM& vm)
     }
 }
 
-Modules& modulesOf(Instance& instance)
+Modules& modulesOf(Instance& instance, const EngineLocker&)
 {
     return *instance.state->modules;
 }
 
-Modules* modulesOf(JSGlobalObject* realm)
+LockedModules modulesOf(JSGlobalObject* realm)
 {
     Instance* instance = Instance::of(realm);
     return instance ? instance->state->modules.get() : nullptr;
+}
+
+Modules::OfThread& Modules::ofThreadSlow() const
+{
+    unsigned index = m_instance.vm->groupMember()->index();
+    if (!index)
+        return m_ofRootThread;
+    ModuleLocker moduleLocker;
+    while (m_ofOtherThreads.size() < index) {
+        Locker locker { m_state.caches->lock() };
+        m_ofOtherThreads.append(makeUnique<OfThread>());
+    }
+    return *m_ofOtherThreads[index - 1];
+}
+
+std::unique_ptr<ModuleClaim> Modules::claimEvaluation(ModuleID module)
+{
+    return makeUniqueWithoutFastMallocCheck<ModuleClaim>(*m_instance.vm, &m_storedStatuses[module.index()]);
+}
+
+void Modules::waitForOtherThreads(ModuleID module)
+{
+    VM& vm = *m_instance.vm;
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    for (bool didWait = true; std::exchange(didWait, false);) {
+        for (ModuleID each : { fileOf(module), module }) {
+            didWait |= ModuleClaim::waitFor(vm, &m_storedStatuses[each.index()]);
+            RETURN_IF_EXCEPTION(scope, void());
+        }
+    }
+}
+
+// The loader's steps advance with the event loop of the thread that began them, which may be blocked in join().
+bool Modules::canLoadWithoutLoader(ModuleID module)
+{
+    return !data(module).isLoadedByLoader() && !data(module).reachesUncompiledCode() && !statementThatEndsLoad(module);
 }
 
 void Modules::noteFirstRequestFromHost(ModuleID module)
@@ -482,7 +521,7 @@ void Modules::resetEntryPointEvaluation(ModuleID module)
     ModuleStatus current = status(module);
     if (current != ModuleStatus::Evaluated && current != ModuleStatus::Failed)
         return;
-    RELEASE_ASSERT(!m_innermostEvaluation);
+    RELEASE_ASSERT(!ofThread().innermostEvaluation);
     if (moduleData.kind == ModuleKind::CommonJs && current == ModuleStatus::Evaluated && !wasEvictedFromRequireCache(module))
         return;
     if (moduleData.runsAgainAfterThrow()) {
@@ -507,7 +546,7 @@ void Modules::resetEntryPointEvaluation(ModuleID module)
         }
         return;
     }
-    if (!m_instance.program->runsEntryPointsAgain() || !moduleData.isESModuleOfProgram())
+    if (!instance().program->runsEntryPointsAgain() || !moduleData.isESModuleOfProgram())
         return;
     makeESModuleReadyToRunAgain(module);
 }
@@ -575,7 +614,7 @@ bool Modules::wouldTakeRequirersOutOfRequireCache(ModuleID testFile, BitVector& 
 // Whoever loads a test file that `bun test` has evicted runs it again.
 void Modules::resetEvictedTestFiles()
 {
-    if (m_evictedTestFiles.isEmpty() || m_innermostEvaluation) [[likely]]
+    if (m_evictedTestFiles.isEmpty() || ofThread().innermostEvaluation) [[likely]]
         return;
     for (size_t index : BitVector(m_evictedTestFiles)) {
         ModuleID file(index);
@@ -937,7 +976,7 @@ bool Modules::importsEvictedFile(ModuleID module)
     while (true) {
         WalkForEvictedFiles walk;
         isAboveEvictedFile = walkForEvictedFiles(module, walk);
-        if (m_skipsResolvePlugins || !askHostLevelByLevel(module, walk, filesAsked))
+        if (ofThread().skipsResolvePlugins || !askHostLevelByLevel(module, walk, filesAsked))
             return isAboveEvictedFile;
     }
 }
@@ -1026,7 +1065,7 @@ void Modules::forgetUnchangedFilesAbove(ModuleID mocked)
 
 bool Modules::delegatesWithoutPlugins(ModuleID module)
 {
-    SetForScope skipsResolvePlugins(m_skipsResolvePlugins, true);
+    SetForScope skipsResolvePlugins(ofThread().skipsResolvePlugins, true);
     return delegatesToHost(module);
 }
 
@@ -1211,7 +1250,7 @@ void Modules::retireRecordsOfSettledLoads()
     m_levelsOfLoads.removeIf([&](auto& entry) {
         return hasGraphRun(*entry.value);
     });
-    if (m_instance.vm->synchronousModuleQueue() || m_innermostEvaluation || m_rootWhoseFilesRun || m_rootAwaitingLoader || m_moduleWithDeferredJobs || !m_levelsOfLoads.isEmpty() || !m_queuedFetches.isEmpty())
+    if (m_instance.vm->synchronousModuleQueue() || ofThread().innermostEvaluation || ofThread().rootWhoseFilesRun || m_rootAwaitingLoader || ofThread().moduleWithDeferredJobs || !m_levelsOfLoads.isEmpty() || !m_queuedFetches.isEmpty())
         return;
     if (!m_firstModuleRequestedByHost || status(*m_firstModuleRequestedByHost) < ModuleStatus::Evaluating)
         return;
@@ -1267,7 +1306,7 @@ void Modules::keepFailedImportError(JSPromise* settled)
 void didSettleLoad(JSPromise* settled)
 {
     JSGlobalObject* realm = settled->realm();
-    if (Modules* modules = modulesOf(realm)) {
+    if (auto modules = modulesOf(realm)) {
         modules->keepFailedImportError(settled);
         modules->didSettlePromiseOfImport(settled);
         modules->resumeGraphsDeferredForImports();
@@ -1978,37 +2017,37 @@ bool Modules::requiresBesidePendingFactory(ModuleID file) const
 
 void noteRequirersBehindMock(JSGlobalObject* realm, ModuleID file)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->noteRequirersBehindMock(file);
 }
 
 void forgetRequirersBehindMock(JSGlobalObject* realm, ModuleID file)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->forgetRequirersBehindMock(file);
 }
 
 void forgetRequirersBehindMocks(JSGlobalObject* realm)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->forgetRequirersBehindMocks();
 }
 
 void tellOfFilesRunAgainBehindUnmock(JSGlobalObject* realm)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->tellOfFilesRunAgainBehindUnmock();
 }
 
 void keepRequirersLoadedSince(JSGlobalObject* realm, ModuleID file, uint32_t since)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->keepRequirersLoadedSince(file, since);
 }
 
 void releaseImportersBesideVariants(JSGlobalObject* realm, StringView path, std::optional<ModuleID> file, bool endsMockOfTestFile)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->releaseImportersBesideVariants(path, file, endsMockOfTestFile);
 }
 
@@ -3845,7 +3884,7 @@ bool Modules::tryKeepOriginalIntact(ModuleID module, bool onlyIfLoadedInPreload,
         return false;
     bool isOfThisTestFile = wasFileLoadedByTest(module);
     if (!isOfThisTestFile && !isAwaitedByDetachedLoad(module)) {
-        SetForScope isDisplacingOriginal(m_isDisplacingOriginal, true);
+        SetForScope isDisplacingOriginal(ofThread().isDisplacingOriginal, true);
         releaseImportersOf(module, isOfPackage(module) ? ReleasedImporters::AllButThoseThatThisTestFileLinkedToModule : ReleasedImporters::All);
     }
     if (isPatched)
@@ -4349,7 +4388,7 @@ JSValue Modules::capturedValue(ModuleID module, const Identifier& name, MockMode
 {
     JSGlobalObject* realm = m_instance.globalObject;
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
-    SetForScope isBypassingMocks(m_isBypassingMocks, false);
+    SetForScope isBypassingMocks(ofThread().isBypassingMocks, false);
     captureExports(module);
     RETURN_IF_EXCEPTION(scope, { });
     LoadedModule& loaded = ensureLoaded(module);
@@ -4542,13 +4581,13 @@ JSObject* Modules::createNamespace(ModuleID module, ModulePhase phase, bool shou
         RETURN_IF_EXCEPTION(scope, nullptr);
     }
     bool isRequired = phase == ModulePhase::Evaluation && m_modulesMarkedAsRequired.get(module.index());
-    if (JSObject* ofInstance = !activeMock(module) || m_moduleWhoseOwnNamespaceIsMade == module ? namespaceInInstance(module, phase) : nullptr) {
+    if (JSObject* ofInstance = !activeMock(module) || ofThread().moduleWhoseOwnNamespaceIsMade == module ? namespaceInInstance(module, phase) : nullptr) {
         setNamespace(module, phase, ofInstance);
         markAsRequired(*uncheckedDowncast<ModuleNamespace>(ofInstance), isRequired);
         return ofInstance;
     }
     ModuleNamespace* namespaceObject = nullptr;
-    if (JSObject* mock = phase == ModulePhase::Evaluation && shouldPreventExtensions && m_moduleWhoseOwnNamespaceIsMade != module ? activeMock(module) : nullptr) [[unlikely]] {
+    if (JSObject* mock = phase == ModulePhase::Evaluation && shouldPreventExtensions && ofThread().moduleWhoseOwnNamespaceIsMade != module ? activeMock(module) : nullptr) [[unlikely]] {
         LoadedModule* held = loadedIfExists(m_table.moduleBehindFacade(module).value_or(module));
         auto* word = held ? static_cast<ModuleNamespace*>(held->mockWord.get()) : nullptr;
         if (word && word->activeMock() == mock && word->module() == module)
@@ -4556,11 +4595,11 @@ JSObject* Modules::createNamespace(ModuleID module, ModulePhase phase, bool shou
     }
     if (phase == ModulePhase::Evaluation && m_modulesWithExtensibleNamespace.get(module.index()))
         shouldPreventExtensions = false;
-    if (m_mocks && phase == ModulePhase::Evaluation && shouldPreventExtensions && !namespaceObject && m_moduleWhoseOwnNamespaceIsMade != module) [[unlikely]]
+    if (m_mocks && phase == ModulePhase::Evaluation && shouldPreventExtensions && !namespaceObject && ofThread().moduleWhoseOwnNamespaceIsMade != module) [[unlikely]]
         namespaceObject = ensurePatchWord(module);
     if (LoadedModule* held = phase == ModulePhase::Evaluation && shouldPreventExtensions && !namespaceObject && isCommonJSModuleOrFacade(module) ? loadedIfExists(module) : nullptr) [[unlikely]] {
         auto* word = static_cast<ModuleNamespace*>(held->loadWord.get());
-        if (word && (!word->isFilled() || !held->bindsEarlierCapture) && (!activeMock(module) || m_moduleWhoseOwnNamespaceIsMade == module))
+        if (word && (!word->isFilled() || !held->bindsEarlierCapture) && (!activeMock(module) || ofThread().moduleWhoseOwnNamespaceIsMade == module))
             namespaceObject = word;
     }
     LoadedModule* loadedBeforeMock = phase == ModulePhase::Evaluation && !namespaceObject ? loadedIfExists(module) : nullptr;
@@ -4574,7 +4613,7 @@ JSObject* Modules::createNamespace(ModuleID module, ModulePhase phase, bool shou
     }
     if (!namespaceObject)
         namespaceObject = ModuleNamespace::create(vm, namespaceStructure(shouldPreventExtensions), module, phase, { });
-    size_t place = m_namespacesBeingMade.size();
+    size_t place = ofThread().namespacesBeingMade.size();
     size_t outermostReadBefore = std::exchange(m_outermostNamespaceReadWhileBeingMade, notFound);
     auto forgetsNamespacesThatLackNames = makeScopeExit([&] {
         m_namespacesThatLackNames.removeAllMatching([&](const NamespaceThatLacksNames& lacking) {
@@ -4588,11 +4627,11 @@ JSObject* Modules::createNamespace(ModuleID module, ModulePhase phase, bool shou
         });
     });
     if (phase == ModulePhase::Evaluation)
-        m_namespacesBeingMade.append({ module, namespaceObject });
+        ofThread().namespacesBeingMade.append({ module, namespaceObject });
     ModuleNamespace::DynamicExports exportObjects;
     createDynamicExports(module, exportObjects.names, exportObjects.capturedValues, exportObjects.liveSources);
     if (phase == ModulePhase::Evaluation)
-        m_namespacesBeingMade.removeLast();
+        ofThread().namespacesBeingMade.removeLast();
     size_t outermostRead = m_outermostNamespaceReadWhileBeingMade;
     bool lacksNames = phase == ModulePhase::Evaluation && outermostRead < place;
     m_outermostNamespaceReadWhileBeingMade = std::min(outermostReadBefore, outermostRead);
@@ -4949,7 +4988,7 @@ void runCompiledModuleImportStep(JSValue importPromise, JSValue module, JSValue 
 {
     auto* promise = uncheckedDowncast<JSPromise>(importPromise);
     if (stepsLeft == std::size(jobsOfImportOfEvaluatedModule)) {
-        if (Modules* modules = modulesOf(promise->realm())) {
+        if (auto modules = modulesOf(promise->realm())) {
             modules->didRunFirstImportStep(promise);
             if (modules->tryRestartReleasedImport(promise))
                 return;
@@ -5111,14 +5150,14 @@ JSPromise* Modules::import(ModuleID module, ModuleID referrer, JSValue options)
     JSGlobalObject* realm = m_instance.globalObject;
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
     evictLoadedModules();
-    SetForScope currentImportCallerModule(m_currentImportCallerModule, referrer);
-    SetForScope currentImportRequestedModule(m_currentImportRequestedModule, module);
+    SetForScope currentImportCallerModule(ofThread().currentImportCallerModule, referrer);
+    SetForScope currentImportRequestedModule(ofThread().currentImportRequestedModule, module);
     uint32_t callSequenceNumber = m_delayedImportSequenceNumber;
     if (m_hasRequestedPreload && m_hasBegunTestFile && m_hasReloadableModules && !m_isResumingDelayedImport) [[unlikely]]
         noteRequestByTestFile(module);
     if (auto* willLoad = m_mocks ? host().willLoad : nullptr; willLoad && referrer && !m_isResumingDelayedImport) [[unlikely]]
         callSequenceNumber = willLoad(realm, fileOf(referrer), fileOf(module), LoadKind::Import);
-    SetForScope currentImportSequenceNumber(m_currentImportSequenceNumber, callSequenceNumber);
+    SetForScope currentImportSequenceNumber(ofThread().currentImportSequenceNumber, callSequenceNumber);
 
     if (m_mocks && referrer && isMocked(fileOf(referrer)) && isMockPending(fileOf(referrer)) && status(module) < ModuleStatus::Evaluating && importsStatically(module, fileOf(referrer))) [[unlikely]]
         noteCompiledOriginal(referrer, OriginalRun::LoadsItsImporter);
@@ -5126,7 +5165,7 @@ JSPromise* Modules::import(ModuleID module, ModuleID referrer, JSValue options)
         noteOriginalsWithLoadedImporter(module, referrer);
     bool wasDelayed = std::exchange(m_isResumingDelayedImport, false);
     bool isCallFromDependency = wasDelayed ? m_isDelayedImportFromDependency : referrer && isMocked(module) && status(fileOf(referrer)) == ModuleStatus::Evaluating && importsStatically(module, fileOf(referrer));
-    SetForScope isCurrentImportFromDependency(m_isCurrentImportFromDependency, isCallFromDependency);
+    SetForScope isCurrentImportFromDependency(ofThread().isCurrentImportFromDependency, isCallFromDependency);
     removeUnusedLingeringMocks(module);
     RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
     if (m_momentOfModuleReset > m_instance.vm->aotState().momentOfTestFile) [[unlikely]] {
@@ -5153,7 +5192,7 @@ JSPromise* Modules::import(ModuleID module, ModuleID referrer, JSValue options)
             return *original;
     }
     bool hasMockToRun = (m_modulesWithPendingMock.get(module.index()) || m_modulesWithPendingMock.get(fileOf(module).index())) && activeMockUse(module) != ActiveMockUse::ByImports && !m_mocksRetriedAfterFailure.get(module.index()) && !m_mocksRetriedAfterFailure.get(fileOf(module).index()) && !m_instance.vm->synchronousModuleQueue();
-    if (!wasDelayed && (hasMockToRun || m_originalBeingEvaluated == module || (isCallFromDependency && m_modulesWithRunningFactory.get(module.index()))) && options.isUndefined()) [[unlikely]] {
+    if (!wasDelayed && (hasMockToRun || ofThread().originalBeingEvaluated == module || (isCallFromDependency && m_modulesWithRunningFactory.get(module.index()))) && options.isUndefined()) [[unlikely]] {
         JSPromise* promise = JSPromise::create(*m_instance.vm, realm->promiseStructure());
         MarkedArgumentBuffer call;
         call.append(jsNumber(3));
@@ -5186,7 +5225,7 @@ JSPromise* Modules::import(ModuleID module, ModuleID referrer, JSValue options)
         markOriginalDue(module);
         isFromOwnFactory = true;
     }
-    SetForScope importThatBodySetAsideCallsNow(m_importThatBodySetAsideCallsNow, referrer && !m_mocksWithIntactOriginal.isEmpty() ? std::optional(std::pair(referrer, module)) : std::nullopt);
+    SetForScope importThatBodySetAsideCallsNow(ofThread().importThatBodySetAsideCallsNow, referrer && !m_mocksWithIntactOriginal.isEmpty() ? std::optional(std::pair(referrer, module)) : std::nullopt);
     if (m_mocks) [[unlikely]]
         noteLoadBegunByFactories(module, LoadKind::Import);
     if (!m_facadesCapturedForMock.isEmpty()) [[unlikely]] {
@@ -5242,12 +5281,12 @@ JSPromise* Modules::import(ModuleID module, ModuleID referrer, JSValue options)
     bool isNestedInBlockedImport = wasDelayed && referrer && lastFactoryBlockedImport(module) && importsStatically(module, fileOf(referrer));
     bool runsMocksAfterSource = !isNestedInBlockedImport && shouldRunMocksAfterSource(module);
     bool isBlockedByCaller = runsMocksAfterSource && isBlockedByCallingFactory(module);
-    SetForScope importDeferringMocks(m_importDeferringMocks, runsMocksAfterSource && !isBlockedByCaller ? std::optional(module) : std::nullopt);
-    SetForScope importOfBlockingFactory(m_importOfBlockingFactory, isBlockedByCaller ? std::optional(module) : std::nullopt);
-    if (!m_importDeferringMocks && !shouldLeaveImportPending(module) && !shouldRunMocksAtFetch(module) && !hasPermanentFailureInPackage(module) && !hasPermanentFailureInProject(module)) {
-        SetForScope moduleThatProgramImportsNow(m_moduleThatProgramImportsNow, m_modulesWithRunningFactory.get(module.index()) ? std::nullopt : std::optional(module));
-        SetForScope currentImportTarget(m_currentImportTarget, module);
-        SetForScope currentImportWaitState(m_currentImportWaitState, JSValue());
+    SetForScope importDeferringMocks(ofThread().importDeferringMocks, runsMocksAfterSource && !isBlockedByCaller ? std::optional(module) : std::nullopt);
+    SetForScope importOfBlockingFactory(ofThread().importOfBlockingFactory, isBlockedByCaller ? std::optional(module) : std::nullopt);
+    if (!ofThread().importDeferringMocks && !shouldLeaveImportPending(module) && !shouldRunMocksAtFetch(module) && !hasPermanentFailureInPackage(module) && !hasPermanentFailureInProject(module)) {
+        SetForScope moduleThatProgramImportsNow(ofThread().moduleThatProgramImportsNow, m_modulesWithRunningFactory.get(module.index()) ? std::nullopt : std::optional(module));
+        SetForScope currentImportTarget(ofThread().currentImportTarget, module);
+        SetForScope currentImportWaitState(ofThread().currentImportWaitState, JSValue());
         walkStopped = runMocksInGraph(module);
     }
     if (Exception* exception = scope.exception(); exception && !m_instance.vm->isTerminationException(exception)) [[unlikely]]
@@ -5263,7 +5302,7 @@ JSPromise* Modules::import(ModuleID module, ModuleID referrer, JSValue options)
     }) && host().isInPendingFactoryChain && host().isInPendingFactoryChain(realm, fileOf(referrer), module);
     if (!delegatesToHost && ((isFromOwnFactory && hasFactoryBlockedFetch(module)) || importsBlockingMock)) [[unlikely]]
         RELEASE_AND_RETURN(scope, importModuleItselfWithoutLoader(module));
-    if (!delegatesToHost && !wasDelayed && referrer && !m_hasFactoryChainImportSource && !m_rejectedRequires.isEmpty() && isFactoryChainImport(module, referrer)) [[unlikely]]
+    if (!delegatesToHost && !wasDelayed && referrer && !ofThread().hasFactoryChainImportSource && !m_rejectedRequires.isEmpty() && isFactoryChainImport(module, referrer)) [[unlikely]]
         RELEASE_AND_RETURN(scope, deferFactoryChainImport(module, referrer));
     if (delegatesToHost || isReplacedByHost(module, LoadKind::Import)) [[unlikely]] {
         Identifier key;
@@ -5401,7 +5440,7 @@ bool Modules::hasFactoryBlockedFetch(ModuleID module)
 
 bool Modules::leadsToFactoryBlockedFetch(ModuleID module)
 {
-    if (m_factoryBlockedFetches.isEmpty() && m_rootsWhoseFactoriesAreCalled.isEmpty()) [[likely]]
+    if (m_factoryBlockedFetches.isEmpty() && ofThread().rootsWhoseFactoriesAreCalled.isEmpty()) [[likely]]
         return false;
     std::optional<BitVector> reached;
     auto isBeingFetchedBelow = [&](ModuleID fetched) {
@@ -5412,7 +5451,7 @@ bool Modules::leadsToFactoryBlockedFetch(ModuleID module)
         ModuleRegistryEntry* entry = loader()->registryEntry(moduleKey(fetched));
         return entry && !entry->record();
     };
-    return m_rootsWhoseFactoriesAreCalled.containsIf(isBeingFetchedBelow) || m_factoryBlockedFetches.containsIf([&](const auto& held) {
+    return ofThread().rootsWhoseFactoriesAreCalled.containsIf(isBeingFetchedBelow) || m_factoryBlockedFetches.containsIf([&](const auto& held) {
         return held.second->status() == JSPromise::Status::Pending && isBeingFetchedBelow(held.first);
     });
 }
@@ -5441,7 +5480,7 @@ bool Modules::isCallOfFactoryAboveItsMock(ModuleID module)
         };
         if (file == fileOf(module) || !isRequestedByFactory()) [[likely]]
             continue;
-        SetForScope withoutCallingFile(m_currentImportCallerModule, ModuleID());
+        SetForScope withoutCallingFile(ofThread().currentImportCallerModule, ModuleID());
         if (!isRequestedByFactory())
             continue;
         if (!reached)
@@ -5522,7 +5561,7 @@ bool Modules::mayFactoryCallAwaitLoader(ModuleID fetched)
 
 bool Modules::shouldRunMocksAtFetch(ModuleID module)
 {
-    if (m_modulesWithPendingMock.isEmpty() || !m_modulesWithRunningFactory.isEmpty() || m_innermostEagerLoad || m_instance.vm->synchronousModuleQueue()) [[likely]]
+    if (m_modulesWithPendingMock.isEmpty() || !m_modulesWithRunningFactory.isEmpty() || ofThread().innermostEagerLoad || m_instance.vm->synchronousModuleQueue()) [[likely]]
         return false;
     if (m_modulesWithPendingMock.get(module.index()) || m_modulesWithPendingMock.get(fileOf(module).index()) || isMocked(module) || isMocked(fileOf(module)) || data(module).isUncompiledCode() || !delegatesWithoutPlugins(module))
         return false;
@@ -5542,7 +5581,7 @@ bool Modules::shouldRunMocksAtFetch(ModuleID module)
 
 bool Modules::shouldRunMocksAfterSource(ModuleID module)
 {
-    if ((m_modulesWithPendingMock.isEmpty() && m_modulesWithDeferredMock.isEmpty()) || !m_modulesWithRunningFactory.isEmpty() || m_innermostEagerLoad || m_instance.vm->synchronousModuleQueue() || !hasUnreadSource(module)) [[likely]]
+    if ((m_modulesWithPendingMock.isEmpty() && m_modulesWithDeferredMock.isEmpty()) || !m_modulesWithRunningFactory.isEmpty() || ofThread().innermostEagerLoad || m_instance.vm->synchronousModuleQueue() || !hasUnreadSource(module)) [[likely]]
         return false;
     if ((needsOriginalBeforeFactory(module) || needsOriginalBeforeFactory(fileOf(module))) && !m_rootsOfImportsThatFailedUnderMocks.get(module.index()))
         return true;
@@ -5979,7 +6018,7 @@ bool Modules::doOtherJobsWait() const
 
 bool Modules::hasFileOfGraphBeingLoadedBegun() const
 {
-    return m_innermostEagerLoad || m_rootAwaitingLoader || m_loadsInFlight.hasModuleEvaluatedDuringLoad();
+    return ofThread().innermostEagerLoad || m_rootAwaitingLoader || m_loadsInFlight.hasModuleEvaluatedDuringLoad();
 }
 
 bool Modules::hasUnreadSource(ModuleID module)
@@ -6006,10 +6045,10 @@ void Modules::enqueueFetch(JSPromise* promise, ModuleID module, ModuleRecord* re
     VM& vm = *m_instance.vm;
     putCallsThatWaitApartInLine();
     uint64_t place = static_cast<uint64_t>(turnOfRequest) << 32 | m_numberOfTextsAskedFor++;
-    bool readsNoText = m_importDeferringMocks == module && isOriginalLoaded(module);
+    bool readsNoText = ofThread().importDeferringMocks == module && isOriginalLoaded(module);
     bool isScheduledByHost = !readsNoText && host().scheduleFetchFulfillment && isTestRun();
     uint64_t precedingDiskReads = isScheduledByHost ? host().scheduleFetchFulfillment(m_instance.globalObject) : 0;
-    m_queuedFetches.appendAndBubble(QueuedFetch { place, Strong<JSPromise>(vm, promise), module, Strong<JSCell>(vm, requested), referrerAsyncOrder, m_loaderStepCount, vm.aotState().momentOfLoads, m_importDeferringMocks == module ? Strong<Unknown>(vm, AsyncContextSwapScope::current(vm, m_instance.globalObject)) : Strong<Unknown>(), m_currentImportCallerModule, m_currentImportSequenceNumber, precedingDiskReads, isImportAwaitingSource }, [&](const QueuedFetch& inLine) {
+    m_queuedFetches.appendAndBubble(QueuedFetch { place, Strong<JSPromise>(vm, promise), module, Strong<JSCell>(vm, requested), referrerAsyncOrder, m_loaderStepCount, vm.aotState().momentOfLoads, ofThread().importDeferringMocks == module ? Strong<Unknown>(vm, AsyncContextSwapScope::current(vm, m_instance.globalObject)) : Strong<Unknown>(), ofThread().currentImportCallerModule, ofThread().currentImportSequenceNumber, precedingDiskReads, isImportAwaitingSource }, [&](const QueuedFetch& inLine) {
         return inLine.place > place;
     });
     if (readsNoText)
@@ -6018,7 +6057,7 @@ void Modules::enqueueFetch(JSPromise* promise, ModuleID module, ModuleRecord* re
         return;
     auto ticket = vm.deferredWorkTimer->addPendingWork(DeferredWorkTimer::WorkType::ImminentlyScheduled, vm, promise, { });
     vm.deferredWorkTimer->scheduleWorkSoonIfActive(ticket, [](DeferredWorkTimer::Ticket& ticket) {
-        if (Modules* modules = modulesOf(ticket.target()->realm()))
+        if (auto modules = modulesOf(ticket.target()->realm()))
             modules->fulfillFirstQueuedFetch();
     });
 }
@@ -6070,17 +6109,17 @@ void Modules::fulfillFirstQueuedFetch()
     Vector<QueuedFetch, 2> callsMadeWhileLoaderTookNoStep;
     while (!m_queuedFetches.isEmpty() && !m_queuedFetches.first().requested && m_queuedFetches.first().loaderStepsAtCall == text.loaderStepsAtCall && !runsAgainAfterRefetch(fileOf(m_queuedFetches.first().module)))
         callsMadeWhileLoaderTookNoStep.append(m_queuedFetches.takeFirst());
-    SetForScope loaderStepsAtCall(m_resumingCallLoaderSteps, text.loaderStepsAtCall);
+    SetForScope loaderStepsAtCall(ofThread().resumingCallLoaderSteps, text.loaderStepsAtCall);
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
-    SetForScope callSequenceNumber(m_resumingCallSequenceNumber, text.callSequenceNumber);
+    SetForScope callSequenceNumber(ofThread().resumingCallSequenceNumber, text.callSequenceNumber);
     auto start = [&](QueuedFetch& call) {
         std::optional<AsyncContextSwapScope> asyncContext;
         if (JSValue ofCall = call.asyncContextOfCallWhoseMocksRunNow.get())
             asyncContext.emplace(*m_instance.vm, m_instance.globalObject, ofCall);
-        SetForScope currentImportCallerModule(m_currentImportCallerModule, call.importCallerModule);
-        SetForScope currentImportRequestedModule(m_currentImportRequestedModule, call.module);
-        SetForScope currentImportSequenceNumber(m_currentImportSequenceNumber, call.importSequenceNumber);
-        SetForScope isResumingImportAwaitingSource(m_isResumingImportAwaitingSource, call.isImportAwaitingSource);
+        SetForScope currentImportCallerModule(ofThread().currentImportCallerModule, call.importCallerModule);
+        SetForScope currentImportRequestedModule(ofThread().currentImportRequestedModule, call.module);
+        SetForScope currentImportSequenceNumber(ofThread().currentImportSequenceNumber, call.importSequenceNumber);
+        SetForScope isResumingImportAwaitingSource(ofThread().isResumingImportAwaitingSource, call.isImportAwaitingSource);
         didRefetchFile(fileOf(call.module));
         startImportWhoseTextHasCome(call.promise.get(), call.module, call.referrerAsyncOrder);
     };
@@ -6088,7 +6127,7 @@ void Modules::fulfillFirstQueuedFetch()
     RETURN_IF_EXCEPTION(scope, void());
     for (QueuedFetch& call : callsMadeWhileLoaderTookNoStep) {
         noteThatTextHasCome(call.module);
-        m_resumingCallSequenceNumber = call.callSequenceNumber;
+        ofThread().resumingCallSequenceNumber = call.callSequenceNumber;
         start(call);
         RETURN_IF_EXCEPTION(scope, void());
     }
@@ -6134,7 +6173,7 @@ JSPromise* Modules::startImportInLaterTurn(ModuleID module, std::optional<int64_
 {
     JSPromise* importPromise = JSPromise::create(*m_instance.vm, m_instance.globalObject->promiseStructure());
     m_modulesOfQueuedImports.set(module.index());
-    std::optional<ModuleID> evaluatingCaller = m_innermostEagerLoad ? evaluatingModuleOrFacade(*m_innermostEagerLoad) : std::nullopt;
+    std::optional<ModuleID> evaluatingCaller = ofThread().innermostEagerLoad ? evaluatingModuleOrFacade(*ofThread().innermostEagerLoad) : std::nullopt;
     enqueueFetch(importPromise, module, nullptr, referrerAsyncOrder, evaluatingCaller ? turnInWhichTextCame(*evaluatingCaller) : m_sourceArrivalCount, isImportAwaitingSource);
     return importPromise;
 }
@@ -6231,11 +6270,23 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
     auto promiseForCaller = [&] {
         return promiseOfCaller ? promiseOfCaller : JSPromise::create(*m_instance.vm, realm->promiseStructure());
     };
+    if (threadsEnabled()) [[unlikely]] {
+        VM& vm = *m_instance.vm;
+        bool sharesLoads = vm.isThreadVM() || (vm.group()->hasThreads() && !isTestRun());
+        if (sharesLoads && text == ImportSourceState::MayArriveLater && !promiseOfCaller && canLoadWithoutLoader(module)) {
+            runDataFileAgainForImport(module, caller == ImportCaller::Host ? ImportResolver::Loader : ImportResolver::Build);
+            RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
+            JSPromise* promise = promiseForCaller();
+            noteRunWithoutLoader(module);
+            queueImportJob(realm, promise, module, referrerAsyncOrder);
+            RELEASE_AND_RETURN(scope, settleOnCurrentThread(realm, promise));
+        }
+    }
     bool hadWaited = !!importWaitState;
-    bool hasAwaitedSource = std::exchange(m_isResumingImportAwaitingSource, false);
+    bool hasAwaitedSource = std::exchange(ofThread().isResumingImportAwaitingSource, false);
     if (hadWaited && status(module) >= ModuleStatus::EvaluatingAsync && m_originalsEvaluatedUnderMock.get(module.index()) && !isMocked(module) && host().didRunOriginal) [[unlikely]]
         host().didRunOriginal(realm, m_table.fullPath(module), OriginalRun::RunsAmongLoads);
-    bool wasHeldForBody = std::exchange(m_wasHeldForBody, false);
+    bool wasHeldForBody = std::exchange(ofThread().wasHeldForBody, false);
     bool isNewCallAfterTests = isImportCallAfterTests() && text == ImportSourceState::MayArriveLater && !hadWaited;
     if (isNewCallAfterTests && shouldLeaveImportPending(module)) [[unlikely]]
         return promiseForCaller();
@@ -6248,12 +6299,12 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
     if (m_loadsModulesIndividually) [[unlikely]]
         willFetchESModules(module);
     if (m_mocks) [[unlikely]]
-        recordEntryRequest(module, m_currentImportCallerModule, LoadKind::Import);
+        recordEntryRequest(module, ofThread().currentImportCallerModule, LoadKind::Import);
     if (!m_modulesWithRunningFactory.isEmpty()) [[unlikely]]
         tellIfFactoryImportsAbsentExport(module);
     if (!m_modulesWithRunningFactory.isEmpty() && text == ImportSourceState::MayArriveLater) [[unlikely]]
         tellIfFactoryIsRunning(module, LoadKind::Import);
-    if (text == ImportSourceState::MayArriveLater && (isDeferredByCurrentSweep(module) || m_originalBeingEvaluated == module)) [[unlikely]]
+    if (text == ImportSourceState::MayArriveLater && (isDeferredByCurrentSweep(module) || ofThread().originalBeingEvaluated == module)) [[unlikely]]
         return startImportInLaterTurn(module, referrerAsyncOrder);
     runDataFileAgainForImport(module, caller == ImportCaller::Host ? ImportResolver::Loader : ImportResolver::Build);
     if (scope.exception()) [[unlikely]] {
@@ -6268,8 +6319,8 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
 
     std::optional<SetForScope<ModuleID>> currentImportTarget;
     std::optional<SetForScope<JSValue>> currentImportWaitState;
-    currentImportTarget.emplace(m_currentImportTarget, module);
-    currentImportWaitState.emplace(m_currentImportWaitState, importWaitState);
+    currentImportTarget.emplace(ofThread().currentImportTarget, module);
+    currentImportWaitState.emplace(ofThread().currentImportWaitState, importWaitState);
     EnsureStillAliveScope keepsStateOfWait(importWaitState);
     if (text == ImportSourceState::Arrived && !m_failuresOfFactories.isEmpty()) [[unlikely]] {
         if (JSValue error = takeErrorOfFactoryThatFailedWhileCallWasHeldForItsText(module)) {
@@ -6298,25 +6349,25 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
         RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
     }
     bool walkStopped = false;
-    if (m_factoryBlockedImportRoots.isEmpty() && !m_innermostFactoryCaller && !m_modulesMockedInsideLoads.isEmpty()) [[unlikely]]
+    if (m_factoryBlockedImportRoots.isEmpty() && !ofThread().innermostFactoryCaller && !m_modulesMockedInsideLoads.isEmpty()) [[unlikely]]
         m_modulesMockedInsideLoads.clearAll();
     {
-        SetForScope moduleThatProgramImportsNow(m_moduleThatProgramImportsNow, runsDeferredMocks ? std::optional(module) : m_moduleThatProgramImportsNow);
+        SetForScope moduleThatProgramImportsNow(ofThread().moduleThatProgramImportsNow, runsDeferredMocks ? std::optional(module) : ofThread().moduleThatProgramImportsNow);
         walkStopped = priorRunMocksResult ? *priorRunMocksResult : runMocksInGraph(module);
     }
     if (!m_modulesMockedInsideLoads.isEmpty() && scope.exception() && leadsToModuleMockedInsideLoad(module)) [[unlikely]]
         clearMockLoadErrors();
     RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
-    if (m_innermostEagerLoad) [[unlikely]] {
+    if (ofThread().innermostEagerLoad) [[unlikely]] {
         transferGraphsToLoader();
         RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
-        if (m_innermostEagerLoad->runsBeforeLoaderSteps) {
-            transferSynchronousLoad(*m_innermostEagerLoad);
+        if (ofThread().innermostEagerLoad->runsBeforeLoaderSteps) {
+            transferSynchronousLoad(*ofThread().innermostEagerLoad);
             RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
         }
     }
     PendingFactoryRequester askedBy = text == ImportSourceState::MayArriveLater || runsDeferredMocks || importWaitState ? PendingFactoryRequester::ImportCall : PendingFactoryRequester::ImportCallAfterSource;
-    JSPromise* factories = text == ImportSourceState::MayArriveLater && m_importDeferringMocks == module ? nullptr : pendingFactoryInGraph(module, askedBy, importWaitState);
+    JSPromise* factories = text == ImportSourceState::MayArriveLater && ofThread().importDeferringMocks == module ? nullptr : pendingFactoryInGraph(module, askedBy, importWaitState);
     RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
     while (!factories && walkStopped) [[unlikely]] {
         walkStopped = runMocksInGraph(module);
@@ -6370,7 +6421,7 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
     currentImportWaitState.reset();
     currentImportTarget.reset();
     didLoadDataFile(module, LoadKind::Import);
-    if (text == ImportSourceState::MayArriveLater && m_importOfBlockingFactory == module) [[unlikely]] {
+    if (text == ImportSourceState::MayArriveLater && ofThread().importOfBlockingFactory == module) [[unlikely]] {
         JSPromise* promise = promiseForCaller();
         noteRunWithoutLoader(module);
         queueImportJob(realm, promise, module, referrerAsyncOrder);
@@ -6384,10 +6435,10 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
     }
     if (text == ImportSourceState::MayArriveLater && isUnparsableData(module)) [[unlikely]]
         RELEASE_AND_RETURN(scope, rejectImportOfUnparsableData(promiseForCaller(), module));
-    if (text == ImportSourceState::MayArriveLater && (!m_queuedFetches.isEmpty() || hasFileOfGraphBeingLoadedBegun() || data(module).isLoadedByLoader() || m_importDeferringMocks == module) && hasUnreadSource(module)) [[unlikely]] {
+    if (text == ImportSourceState::MayArriveLater && (!m_queuedFetches.isEmpty() || hasFileOfGraphBeingLoadedBegun() || data(module).isLoadedByLoader() || ofThread().importDeferringMocks == module) && hasUnreadSource(module)) [[unlikely]] {
         if (isNewCallAfterTests)
             return promiseForCaller();
-        bool isAwaitingSource = m_importDeferringMocks == module;
+        bool isAwaitingSource = ofThread().importDeferringMocks == module;
         if (isAwaitingSource)
             addImportAwaitingSource(module);
         return startImportInLaterTurn(module, referrerAsyncOrder, isAwaitingSource);
@@ -6452,7 +6503,7 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
             if (ModuleRegistryEntry* entry = loader()->registryEntry(record->moduleKey()); entry && entry->record() == record)
                 entry->markLoaded();
         }
-        LoadInFlight* earlierLoad = isCalledByProgram && isFile && !m_innermostEagerLoad && m_queuedFetches.isEmpty() ? loadToSettleFirst(module) : nullptr;
+        LoadInFlight* earlierLoad = isCalledByProgram && isFile && !ofThread().innermostEagerLoad && m_queuedFetches.isEmpty() ? loadToSettleFirst(module) : nullptr;
         bool isFetchedByCall = isCalledByProgram && text == ImportSourceState::MayArriveLater && isNotLoaded(module) && isTestRun() && !loader()->registryEntry(moduleKey(module));
         std::optional<ModuleID> refetchedFile = isRefetchedByImport(module) ? std::optional(fileOf(module)) : std::nullopt;
         JSPromise* loaded = askLoaderForImport(module, referrerAsyncOrder, isCalledByProgram || refetchedFile ? nullptr : promiseOfCaller);
@@ -6490,7 +6541,7 @@ JSPromise* Modules::startImport(ModuleID module, std::optional<int64_t> referrer
     if (data(module).reachesUncompiledCode() && status(module) == ModuleStatus::Unlinked) {
         ModuleRecord* record = registerWithLoader(module);
         RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
-        SetForScope rootLoadedByCompiledCode(m_rootLoadedByCompiledCode, std::optional(module));
+        SetForScope rootLoadedByCompiledCode(ofThread().rootLoadedByCompiledCode, std::optional(module));
         JSPromise* promise = loader()->requestImportModuleForKey(realm, record->moduleKey(), Identifier(), nullptr, nullptr, false, referrerAsyncOrder.value_or(-1));
         RETURN_IF_EXCEPTION(scope, rejectedPromiseWithPendingException(realm, scope));
         didStartLoad(promise, module);
@@ -6672,7 +6723,7 @@ Modules::LoadInFlight* Modules::loadToEvaluateFirst(const LoadInFlight& load)
 
 std::optional<ModuleID> Modules::rootOfRunningFileThatHoldsCycleBelow(ModuleID required)
 {
-    const EagerLoad& files = *m_innermostEagerLoad;
+    const EagerLoad& files = *ofThread().innermostEagerLoad;
     if (files.moduleOrFacade == files.root || !data(files.root).isSynchronous())
         return std::nullopt;
     bool holdsCycle = modulesThatCloseCyclesBelow(required).containsIf([&](ModuleID module) {
@@ -6840,7 +6891,7 @@ JSPromise* Modules::askLoaderForImport(ModuleID module, std::optional<int64_t> r
         RELEASE_AND_RETURN(scope, loader()->requestImportModuleForKey(m_instance.globalObject, keyWithoutForm(fileOf(module)), Identifier(), nullptr, nullptr, false, referrerAsyncOrder.value_or(-1), nullptr, resultPromise));
     if (status(module) == ModuleStatus::Failed) [[unlikely]]
         reportRetainedFailure(module);
-    HostRequest requestUnderWay = std::exchange(m_currentHostRequest, HostRequest(true));
+    HostRequest requestUnderWay = std::exchange(ofThread().currentHostRequest, HostRequest(true));
     ModuleRecord* record = nullptr;
     {
         SetForScope stackPointerOfImport(m_instance.vm->aotState().stackPointerOfImport, currentStackPointer());
@@ -6849,7 +6900,7 @@ JSPromise* Modules::askLoaderForImport(ModuleID module, std::optional<int64_t> r
         record = isCommonJSModuleOrFacade(module) ? recordOfCommonJSFile(module, isBeingMadeInline ? LoadOfFile::IsAskedFor : LoadOfFile::IsRootOfImport) : exposeRecord(module, RecordHolder::Loader);
     }
     JSPromise* loaded = scope.exception() ? nullptr : loader()->requestImportModuleForKey(m_instance.globalObject, record->moduleKey(), Identifier(), nullptr, nullptr, false, referrerAsyncOrder.value_or(-1), record, resultPromise);
-    m_currentHostRequest = requestUnderWay;
+    ofThread().currentHostRequest = requestUnderWay;
     RETURN_IF_EXCEPTION(scope, nullptr);
     didStartLoad(loaded, module);
     return loaded;
@@ -6857,7 +6908,7 @@ JSPromise* Modules::askLoaderForImport(ModuleID module, std::optional<int64_t> r
 
 bool Modules::loaderOnlyHandsOverNamespace(ModuleID module) const
 {
-    if (status(module) != ModuleStatus::Evaluated || isCommonJSModuleOrFacade(module) || m_instance.vm->synchronousModuleQueue() || m_moduleWithDeferredJobs || m_rootAwaitingLoader)
+    if (status(module) != ModuleStatus::Evaluated || isCommonJSModuleOrFacade(module) || m_instance.vm->synchronousModuleQueue() || ofThread().moduleWithDeferredJobs || m_rootAwaitingLoader)
         return false;
     ModuleRecord* record = data(module).isSynchronous() ? nullptr : recordIfExists(module);
     if (!record)
@@ -6946,6 +6997,12 @@ void Modules::continueImport(JSPromise* importPromise, ModuleID module, std::opt
         return;
     }
 
+    if (threadsEnabled()) [[unlikely]] {
+        waitForOtherThreads(module);
+        RETURN_IF_EXCEPTION(scope, void());
+        if (vm.isThreadVM() && status(module) == ModuleStatus::Evaluating)
+            RELEASE_AND_RETURN(scope, resolveWithNamespace(importPromise, module));
+    }
     if (status(module) == ModuleStatus::Evaluating) {
         vm.whenIdle([realm = m_instance.globalObject, importPromise = Strong<JSPromise>(vm, importPromise), module, referrerAsyncOrder] {
             queueImportJob(realm, importPromise.get(), module, referrerAsyncOrder);
@@ -7119,7 +7176,7 @@ JSPromise* Modules::importUncompiled(const Identifier& key, ModuleID referrer, R
 
 bool Modules::moduleRejectsUncompiledCode(ModuleID module) const
 {
-    return std::ranges::binary_search(m_instance.tables().modulesRejectingUncompiledCode(), module.index());
+    return std::ranges::binary_search(m_state.tables.modulesRejectingUncompiledCode(), module.index());
 }
 
 static bool isDataURL(StringView path)
@@ -7235,7 +7292,7 @@ bool Modules::hasLoadedGraphThatIsNotRunning() const
 bool Modules::canTellHowGraphIsLoaded(ModuleID root)
 {
     VM& vm = *m_instance.vm;
-    if (data(root).isLoadedByLoader() || m_moduleWithDeferredJobs || m_rootAwaitingLoader == root || !m_queuedFetches.isEmpty())
+    if (data(root).isLoadedByLoader() || ofThread().moduleWithDeferredJobs || m_rootAwaitingLoader == root || !m_queuedFetches.isEmpty())
         return true;
     if (isEntryPointOfRealm(root))
         return false;
@@ -7791,6 +7848,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTRequireModule, EncodedJSValue, (Instance* i
 JSC_DEFINE_JIT_OPERATION(operationAOTRequireModuleWithRequirer, EncodedJSValue, (Instance* instance, uint32_t module, uint32_t referrer, EncodedJSValue requirerObject))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTRequireModuleWithRequirer);
+    ModuleLocker moduleLocker;
     Modules& modules = modulesOf(*instance);
     OPERATION_RETURN(scope, JSValue::encode(modules.require(ModuleID(module), ModuleID(referrer), Modules::RequiredBy::Referrer, modules.findStaleRequirerObject(ModuleID(referrer), JSValue::decode(requirerObject)))));
 }
@@ -7805,6 +7863,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTRecordRequire, void, (Instance* instance, u
 JSC_DEFINE_JIT_OPERATION(operationAOTRecordRequireWithRequirer, void, (Instance* instance, uint32_t module, uint32_t referrer, uint32_t fromCreatedRequire, uint32_t followsLoad, EncodedJSValue requirerObject))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTRecordRequireWithRequirer);
+    ModuleLocker moduleLocker;
     Modules& modules = modulesOf(*instance);
     modules.recordRequire<Modules::RequireResolver::CompiledCode>(ModuleID(module), ModuleID(referrer), fromCreatedRequire && !Modules::isCreatedRequireFunction(JSValue::decode(requirerObject)), modules.findStaleRequirerObject(ModuleID(referrer), JSValue::decode(requirerObject)), followsLoad);
     OPERATION_RETURN(scope);
@@ -7850,13 +7909,13 @@ std::optional<ModuleID> Modules::loadedModuleForm(ModuleID file)
 
 std::optional<ModuleID> moduleFormOf(JSGlobalObject* realm, ModuleID file)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules ? modules->moduleFormOf(file) : std::nullopt;
 }
 
 std::optional<ModuleID> loadedModuleForm(JSGlobalObject* realm, ModuleID file)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules ? modules->loadedModuleForm(file) : std::nullopt;
 }
 
@@ -7894,6 +7953,7 @@ static bool isImportedEmptyFile(const Modules& modules, ModuleID form)
 JSC_DEFINE_JIT_OPERATION(operationAOTRequireIfImported, EncodedJSValue, (Instance* instance, uint32_t module, uint32_t referrer))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTRequireIfImported);
+    ModuleLocker moduleLocker;
     Modules& modules = modulesOf(*instance);
     if (modules.data(ModuleID(module)).kind == ModuleKind::SourceText) {
         if (!modules.answersRequireOfFile(ModuleID(module)))
@@ -7978,6 +8038,7 @@ void forEachCountedFile(VM& vm, const ScopedLambda<void(const String& descriptio
 JSC_DEFINE_JIT_OPERATION(operationAOTResolveModule, EncodedJSValue, (Instance* instance, uint32_t module, uint32_t, uint32_t specifier, uint32_t isURL))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTResolveModule);
+    ModuleLocker moduleLocker;
     Modules& modules = modulesOf(*instance);
     OPERATION_RETURN(scope, JSValue::encode(modules.resolve(ModuleID(module), isURL ? ResolvedSpecifierForm::URL : ResolvedSpecifierForm::Path, ProgramStrings::viewInImage(modules.table().programTables(), StringID(specifier)))));
 }
@@ -8031,6 +8092,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTRequireDynamic, EncodedJSValue, (Instance* 
 JSC_DEFINE_JIT_OPERATION(operationAOTRequireDynamicWithRequirer, EncodedJSValue, (Instance* instance, EncodedJSValue specifier, uint32_t referrer, EncodedJSValue requirerObject))
 {
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTRequireDynamicWithRequirer);
+    ModuleLocker moduleLocker;
     Modules& modules = modulesOf(*instance);
     OPERATION_RETURN(scope, JSValue::encode(modules.requireSpecifier(JSValue::decode(specifier), ModuleID(referrer), Modules::NamedByBuild::No, modules.findStaleRequirerObject(ModuleID(referrer), JSValue::decode(requirerObject)))));
 }
@@ -8062,9 +8124,9 @@ static std::optional<ModuleTable> currentModuleTable()
     return image ? std::optional(ModuleTable(image->programTables())) : std::nullopt;
 }
 
-static Modules* modulesThatShowWaysBetweenModuleObjects(JSGlobalObject* realm)
+static LockedModules modulesThatShowWaysBetweenModuleObjects(JSGlobalObject* realm)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && Image::current()->showsWaysBetweenModuleObjects() ? modules : nullptr;
 }
 
@@ -8271,7 +8333,7 @@ String sourceProviderURL(ModuleID module)
 
 bool entryPointIsCommonJS(JSGlobalObject* realm)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->firstModuleRequestedByHost() && modules->data(*modules->firstModuleRequestedByHost()).kind == ModuleKind::CommonJs;
 }
 
@@ -8283,7 +8345,7 @@ bool isESModule(ModuleID module)
 
 bool isSynchronousESModule(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->data(module).kind == ModuleKind::SourceText && modules->data(module).isSynchronous() && !modules->importsModuleWithPendingMock(module);
 }
 
@@ -8316,25 +8378,25 @@ bool hasModuleBody(ModuleID module)
 
 bool hasBeenImported(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->hasBeenImported(module);
 }
 
 bool hasBeenImportedSinceReset(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->hasBeenImportedSinceReset(module);
 }
 
 bool isPatchedLibraryModule(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->isPatchedLibraryModule(module);
 }
 
 bool hasPendingMockAfterReset(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->hasPendingMockAfterReset(module);
 }
 
@@ -8371,7 +8433,7 @@ static bool isFoundBehindFalsyEntry(Modules& modules, ModuleID module)
 
 static void evictModule(JSGlobalObject* realm, ModuleID module, TakenOutBy takenOutBy)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     if (!modules)
         return;
     modules->noteWhetherProgramStoredFalsyEntry(module, takenOutBy == TakenOutBy::FalsyStore);
@@ -8425,14 +8487,14 @@ static void evictModule(JSGlobalObject* realm, ModuleID module, TakenOutBy taken
 
 void willReevaluateEntryPoint(JSGlobalObject* realm, ModuleID module)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->resetEntryPointEvaluation(module);
 }
 
 void didDeleteDisplacedModuleEntry(JSGlobalObject* realm, ModuleID module)
 {
     auto scope = DECLARE_THROW_SCOPE(realm->vm());
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     if (!modules)
         return;
     modules->didDeleteEntry(module);
@@ -8447,7 +8509,7 @@ void didDeleteDisplacedModuleEntry(JSGlobalObject* realm, ModuleID module)
 void didDeleteRequireCacheEntry(JSGlobalObject* realm, ModuleID module)
 {
     auto scope = DECLARE_THROW_SCOPE(realm->vm());
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     if (modules)
         modules->didDeleteEntry(module);
     if (modules && !modules->activeMock(module) && (modules->isMocked(module) || modules->hasPendingMock(module)))
@@ -8460,31 +8522,31 @@ void didDeleteRequireCacheEntry(JSGlobalObject* realm, ModuleID module)
 
 void didDeletePendingMockEntry(JSGlobalObject* realm, ModuleID module)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->settleFailedImportsUnder(module, Modules::FailedImports::MakeUnevictable);
 }
 
 void didFailMockImportRoot(JSGlobalObject* realm, ModuleID module)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->didFailMockImportRoot(module);
 }
 
 bool isLoadInFlight(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->isLoadInFlight(module);
 }
 
 bool isResolvedForInFlightLoads(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return !modules || modules->isResolvedForInFlightLoads(module);
 }
 
 void didResetModule(JSGlobalObject* realm, ModuleID module)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->willResetFileLetGoAtUnmock(module);
     evictModule(realm, module, TakenOutBy::Reset);
 }
@@ -8529,19 +8591,19 @@ void Modules::forEachFailedModule(const WTF::Function<void(ModuleID)>& functor) 
 
 bool releaseAbsentModuleImporters(JSGlobalObject* realm, const String& key, bool onlyImportersFromEarlierTestFiles)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->releaseAbsentModuleImporters(key, onlyImportersFromEarlierTestFiles ? Modules::ReleasedImporters::AllButThoseThatThisTestFileLinkedToModule : Modules::ReleasedImporters::All);
 }
 
 Vector<String> takeModulesReleasedSincePass(JSGlobalObject* realm)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules ? modules->takeModulesReleasedSincePass() : Vector<String>();
 }
 
 void evictFailedModules(JSGlobalObject* realm, std::optional<ModuleID> patched)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     if (!modules)
         return;
     modules->resetFailedEvaluations();
@@ -8577,43 +8639,43 @@ void didCacheSourceInHost(VM& vm, ModuleID module, bool isPluginSource)
 
 bool isEvicted(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->isEvicted(module);
 }
 
 void willRunPreloads(JSGlobalObject* realm)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->setIsRunningPreloads(true);
 }
 
 void didRunPreloads(JSGlobalObject* realm)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->setIsRunningPreloads(false);
 }
 
 void snapshotEvaluatedModules(JSGlobalObject* realm)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->snapshotEvaluatedModules();
 }
 
 void retainNewlyEvaluatedModules(JSGlobalObject* realm)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->retainNewlyEvaluatedModules();
 }
 
 void restoreRetainedModules(JSGlobalObject* realm, const WTF::Function<void(const String&)>& functor)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->restoreRetainedModules(functor);
 }
 
 bool rejectsReload(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && !modules->data(module).isOfLibrary() && !modules->mayBeEvicted(module) && modules->wouldBeEvicted(module);
 }
 
@@ -8629,7 +8691,7 @@ void willReplaceRequireCacheEntry(JSGlobalObject* realm, ModuleID module)
 
 bool tryDelegateModuleToHost(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     if (!modules || modules->data(module).isOfLibrary())
         return true;
     if (!modules->mayBeEvicted(module))
@@ -8786,7 +8848,7 @@ bool Modules::hasModuleObjectInRequireCache(ModuleID module) const
 
 bool hasPendingMock(JSGlobalObject* realm, ModuleID file)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->hasPendingMock(file);
 }
 
@@ -8804,13 +8866,13 @@ static bool hasRequireCacheEntry(Modules* modules, ModuleID module, bool& import
 
 bool wasRequired(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->wasRequired(module);
 }
 
 bool hasRequireCacheEntry(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     bool importsAreFollowed = false;
     return modules && hasRequireCacheEntry(modules, module, importsAreFollowed);
 }
@@ -8831,7 +8893,7 @@ void Modules::forEachTLASuspendedModule(const WTF::Function<void(int64_t, const 
 
 void forEachEvaluatingAsyncModule(JSGlobalObject* realm, const WTF::Function<void(const String&)>& functor)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     if (!modules)
         return;
     const ModuleTable& table = modules->table();
@@ -8927,13 +8989,13 @@ void Modules::resetPendingModules()
 
 void resetModulesAfterEvaluation(JSGlobalObject* realm, const WTF::Function<bool(const String&)>& isKept)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->resetModulesAfterEvaluation(isKept);
 }
 
 void forEachModuleWithProgramEntry(JSGlobalObject* realm, const WTF::Function<void(const String&)>& functor)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     if (!modules)
         return;
     const ModuleTable& table = modules->table();
@@ -8945,13 +9007,13 @@ void forEachModuleWithProgramEntry(JSGlobalObject* realm, const WTF::Function<vo
 
 void forEachTLASuspendedModule(JSGlobalObject* realm, const WTF::Function<void(int64_t, const String&)>& functor)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->forEachTLASuspendedModule(functor);
 }
 
 void forEachRequireCacheKey(JSGlobalObject* realm, const WTF::Function<void(const String&)>& functor)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     if (!modules)
         return;
     const ModuleTable& table = modules->table();
@@ -9042,7 +9104,7 @@ void forEachRequireCacheKey(JSGlobalObject* realm, const WTF::Function<void(cons
 
 void forEachLibraryModuleInRequireCache(JSGlobalObject* realm, const WTF::Function<void(const String&)>& functor)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     if (!modules)
         return;
     for (ModuleID module : modules->libraryModulesInRequireCache())
@@ -9051,7 +9113,7 @@ void forEachLibraryModuleInRequireCache(JSGlobalObject* realm, const WTF::Functi
 
 std::optional<ModuleID> findLibraryModuleInRequireCache(JSGlobalObject* realm, const String& name)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     if (!modules)
         return std::nullopt;
     std::optional<ModuleID> module = findModuleInRunningImage(name, name.hash());
@@ -9062,13 +9124,13 @@ std::optional<ModuleID> findLibraryModuleInRequireCache(JSGlobalObject* realm, c
 
 bool isReplacedByHost(JSGlobalObject* realm, ModuleID module, LoadKind way)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->isReplacedByHost(module, way);
 }
 
 void willLoadCopyFromDisk(JSGlobalObject* realm, ModuleID module, LoadKind way)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->willLoadCopyFromDisk(module, way);
 }
 
@@ -9098,7 +9160,7 @@ void recordFirstLoadFromEarlierProcess(VM& vm, const String& path, bool wasSynch
 
 bool delegatesModuleToHost(JSGlobalObject* realm, ModuleID module, StartedBy startedBy)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         return startedBy == StartedBy::Host ? modules->delegatesToStartingHost(module) : modules->delegatesToHost(module);
     std::optional<ModuleTable> table = currentModuleTable();
     return table && table->data(module).isOfLibrary();
@@ -9126,7 +9188,7 @@ void forEachFilePathWithPrefix(StringView start, const ScopedLambda<IterationSta
 
 bool rejectsUncompiledCode(JSGlobalObject* realm, StringView path)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         return modules->rejectsUncompiledCode() && !modules->isImportedDataURL(path);
     const Image* image = Image::current();
     return image && !hasFlag(image->header().options.admitted(), AdmittedCode::Inspector) && !image->loadsCodeOutsideImage();
@@ -9134,13 +9196,13 @@ bool rejectsUncompiledCode(JSGlobalObject* realm, StringView path)
 
 bool wasModifiedSinceBuild(JSGlobalObject* realm, StringView path)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->wasModifiedSinceBuild(path);
 }
 
 bool willRunCopyFromDisk(JSGlobalObject* realm)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     if (!modules)
         return true;
     if (modules->refusesOriginalsBesideMocks())
@@ -9151,7 +9213,7 @@ bool willRunCopyFromDisk(JSGlobalObject* realm)
 
 bool rejectsUncompiledHostObjects(JSGlobalObject* realm)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return rejectsUncompiledCode(realm, { }) && !(modules && modules->isInHostRequest());
 }
 
@@ -9159,7 +9221,7 @@ JSObject* mainModuleObject(JSGlobalObject* realm, ModuleID module)
 {
     if (!modulesThatShowWaysBetweenModuleObjects(realm))
         return nullptr;
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules ? modules->mainModuleObject(module) : nullptr;
 }
 
@@ -9174,27 +9236,27 @@ void willSetMainModulePath(JSGlobalObject* realm)
 
 JSObject* parentModuleObject(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesThatShowWaysBetweenModuleObjects(realm);
+    auto modules = modulesThatShowWaysBetweenModuleObjects(realm);
     return modules ? modules->parentModuleObject(module) : nullptr;
 }
 
 bool canExposeModuleObject(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesThatShowWaysBetweenModuleObjects(realm);
+    auto modules = modulesThatShowWaysBetweenModuleObjects(realm);
     return modules && modules->canExposeModuleObject(module);
 }
 
 bool forEachNewChild(JSGlobalObject* realm, ModuleID module, const ScopedLambda<void(JSObject*)>& functor)
 {
-    if (Modules* modules = modulesOf(realm); modules && modules->data(module).isOfLibrary())
+    if (auto modules = modulesOf(realm); modules && modules->data(module).isOfLibrary())
         return true;
-    Modules* modules = modulesThatShowWaysBetweenModuleObjects(realm);
+    auto modules = modulesThatShowWaysBetweenModuleObjects(realm);
     return modules && modules->forEachNewChild(module, functor);
 }
 
 void clearNewChildren(JSGlobalObject* realm, ModuleID module)
 {
-    if (Modules* modules = modulesThatShowWaysBetweenModuleObjects(realm))
+    if (auto modules = modulesThatShowWaysBetweenModuleObjects(realm))
         modules->clearNewChildren(module);
 }
 
@@ -9210,7 +9272,7 @@ void Modules::stopWhereExportsLeaveCompiledCode(ModuleID module) const
 
 JSValue moduleExports(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     if (!modules)
         return jsUndefined();
     modules->stopWhereExportsLeaveCompiledCode(module);
@@ -9220,7 +9282,7 @@ JSValue moduleExports(JSGlobalObject* realm, ModuleID module)
 
 void setModuleExports(JSGlobalObject* realm, ModuleID module, JSValue exports)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     if (!modules)
         return;
     ASSERT(modules->data(module).kind == ModuleKind::CommonJs);
@@ -9235,7 +9297,7 @@ const String& compiledCodeRequester()
 }
 
 ModuleRequesterScope::ModuleRequesterScope(JSGlobalObject* realm, const String& path)
-    : m_modules(modulesOf(realm))
+    : m_modules(modulesOf(realm).withoutLock())
     , m_previousRequester(m_modules ? m_modules->exchangeModuleRequester(&path) : nullptr)
 {
 }
@@ -9248,7 +9310,7 @@ ModuleRequesterScope::~ModuleRequesterScope()
 
 bool hasUncompiledRequester(JSGlobalObject* realm)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->hasUncompiledRequester();
 }
 
@@ -9293,85 +9355,85 @@ bool isResolvingImportCallWithoutAttributes(VM& vm)
 
 bool isCurrentRequireTarget(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && realm->vm().aotState().requireRunsMocks && modules->isCurrentRequireTarget(module);
 }
 
 bool awaitsGeneratedModule(JSGlobalObject* realm, ModuleID mocked)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->awaitsGeneratedModule(mocked);
 }
 
 void willReplaceRequiredDataFile(JSGlobalObject* realm, ModuleID file)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->willReplaceRequiredDataFile(file);
 }
 
 bool hasOnlyBeenRequired(JSGlobalObject* realm, ModuleID file)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->hasOnlyBeenRequired(file);
 }
 
 void willImportEvictedDataOriginal(JSGlobalObject* realm, ModuleID file)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->willImportEvictedDataOriginal(file);
 }
 
 bool isEvictedDataFile(JSGlobalObject* realm, ModuleID file)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->isEvictedDataFile(file);
 }
 
 void setMockedAfterEviction(JSGlobalObject* realm, ModuleID file, bool isMockedAfterEviction)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->setMockedAfterEviction(file, isMockedAfterEviction);
 }
 
 bool isRequiringAnotherModule(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && realm->vm().aotState().requireRunsMocks && modules->isRequiringAnotherModule(module);
 }
 
 bool isCurrentImportTarget(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->isCurrentImportTarget(module);
 }
 
 std::optional<ModuleID> currentLoadTarget(JSGlobalObject* realm)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules ? modules->currentLoadTarget() : std::nullopt;
 }
 
 bool isMockedForImportCall(JSGlobalObject* realm, ModuleID mocked, ModuleID importer)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return !modules || !modules->importsOriginalDespiteMock(mocked, importer, Modules::OriginalRequester::ImportCall);
 }
 
 std::optional<CurrentImportCall> currentImportCall(JSGlobalObject* realm)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules ? modules->currentImportCall() : std::nullopt;
 }
 
 BitVector modulesInLoadGraph(JSGlobalObject* realm, ModuleID root, LoadGraphMode graphMode)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules ? modules->modulesInLoadGraph(root, graphMode) : BitVector();
 }
 
 BitVector unfinishedModulesInLoadGraph(JSGlobalObject* realm, ModuleID root, LoadGraphMode graphMode, const BitVector& unsettledMocks)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     if (!modules)
         return { };
     BitVector result = modules->modulesInLoadGraph(root, graphMode);
@@ -9398,37 +9460,37 @@ BitVector unfinishedModulesInLoadGraph(JSGlobalObject* realm, ModuleID root, Loa
 
 bool isRetainedByInFlightLoads(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->isRetainedByInFlightLoads(module);
 }
 
 void retainRecordForInFlightLoads(JSGlobalObject* realm, ModuleID module)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->retainRecordForInFlightLoads(module);
 }
 
 bool mayFactoryCallAwaitLoader(JSGlobalObject* realm, ModuleID fetched)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return !modules || modules->mayFactoryCallAwaitLoader(fetched);
 }
 
 bool isInLoadGraph(JSGlobalObject* realm, ModuleID root, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->modulesInLoadGraph(root).quickGet(module.index());
 }
 
 JSValue currentImportWaitState(JSGlobalObject* realm)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules ? modules->currentImportWaitState() : JSValue();
 }
 
 bool isCurrentImportTargetAfterWait(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->isCurrentImportTargetAfterWait(module);
 }
 
@@ -9439,14 +9501,14 @@ bool requireRunsMocks(VM& vm)
 
 String requirerPath(JSGlobalObject* realm, ModuleID required)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && realm->vm().aotState().requireRunsMocks ? modules->requirerPath(required) : String();
 }
 
 void willLoadByName(JSGlobalObject* realm, JSValue specifier, LoadKind form)
 {
     auto scope = DECLARE_THROW_SCOPE(realm->vm());
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     if (modules ? modules->rejectsLoadsByName() && modules->rejectsUncompiledCode() : !Image::current()->loadsModulesByName()) {
         String name = specifier.isString() ? asString(specifier)->value(realm) : String();
         RETURN_IF_EXCEPTION(scope, void());
@@ -9457,9 +9519,9 @@ void willLoadByName(JSGlobalObject* realm, JSValue specifier, LoadKind form)
         RELEASE_AND_RETURN(scope, modules->admitCodeNamedBy(specifier));
 }
 
-static Modules* modulesOrThrow(JSGlobalObject* realm, ModuleID module, LoadKind form = LoadKind::Import)
+static LockedModules modulesOrThrow(JSGlobalObject* realm, ModuleID module, LoadKind form = LoadKind::Import)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     if (modules && !modules->refusesRequestFromHost(module)) [[likely]]
         return modules;
     if (modules) {
@@ -9486,9 +9548,9 @@ void setVerbose(bool isVerbose)
     s_logsEvaluations = isVerbose;
 }
 
-static Modules* modulesForEvaluation(JSGlobalObject* realm, ModuleID module)
+static LockedModules modulesForEvaluation(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOrThrow(realm, module);
+    auto modules = modulesOrThrow(realm, module);
     if (!modules)
         return nullptr;
     modules->didRequestFromHost(module);
@@ -9507,7 +9569,7 @@ AbstractModuleRecord* moduleRecordForNamespace(JSGlobalObject*, JSCell* cell)
 
 AbstractModuleRecord* moduleRecord(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesForEvaluation(realm, module);
+    auto modules = modulesForEvaluation(realm, module);
     if (!modules)
         return nullptr;
     auto scope = DECLARE_THROW_SCOPE(realm->vm());
@@ -9556,7 +9618,7 @@ bool ModuleRecord::isOfReleasedFile() const
 std::optional<ModuleID> compiledModuleForRecord(JSGlobalObject* realm, AbstractModuleRecord* record)
 {
     auto* compiled = dynamicDowncast<ModuleRecord>(record);
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     if (!compiled || !modules)
         return std::nullopt;
     return modules->table().moduleBehindFacade(compiled->module()).value_or(compiled->module());
@@ -9568,7 +9630,7 @@ static void rejectRefetchingImportInLaterTask(VM& vm, JSArray* call)
     vm.deferredWorkTimer->scheduleWorkSoonIfActive(ticket, [](DeferredWorkTimer::Ticket& ticket) {
         JSArray* call = asArray(ticket.target());
         auto* promise = uncheckedDowncast<JSPromise>(call->getIndexQuickly(0));
-        if (Modules* modules = modulesOf(promise->realm()))
+        if (auto modules = modulesOf(promise->realm()))
             modules->didRefetchFile(ModuleID(call->getIndexQuickly(4).asUInt32()));
         promise->reject(promise->realm()->vm(), uncheckedDowncast<JSPromise>(call->getIndexQuickly(1))->result());
     });
@@ -9675,7 +9737,7 @@ JSC_DEFINE_HOST_FUNCTION(importBehindFactories, (JSGlobalObject* realm, CallFram
     JSValue order = deferredCall->getIndexQuickly(1);
     std::optional<int64_t> referrerAsyncOrder = order.isUndefined() ? std::nullopt : std::optional(static_cast<int64_t>(order.asNumber()));
     auto caller = deferredCall->getIndexQuickly(2).asBoolean() ? Modules::ImportCaller::Host : Modules::ImportCaller::CompiledCode;
-    SetForScope wasHeldForBody(modulesOf(realm)->m_wasHeldForBody, deferredCall->getIndexQuickly(6).asBoolean());
+    SetForScope wasHeldForBody(modulesOf(realm)->ofThread().wasHeldForBody, deferredCall->getIndexQuickly(6).asBoolean());
     return JSValue::encode(modulesOf(realm)->startImport(module, referrerAsyncOrder, caller, static_cast<Modules::ImportSourceState>(deferredCall->getIndexQuickly(3).asUInt32()), nullptr, deferredCall->getIndexQuickly(4)));
 }
 
@@ -9717,7 +9779,7 @@ JSC_DEFINE_HOST_FUNCTION(continueImportWithModuleItself, (JSGlobalObject* realm,
 JSPromise* importModule(JSGlobalObject* realm, ModuleID module, std::optional<int64_t> referrerAsyncOrder)
 {
     auto scope = DECLARE_THROW_SCOPE(realm->vm());
-    Modules* modules = modulesForEvaluation(realm, module);
+    auto modules = modulesForEvaluation(realm, module);
     RETURN_IF_EXCEPTION(scope, nullptr);
     if (!modules)
         return nullptr;
@@ -9731,13 +9793,13 @@ JSPromise* importModule(JSGlobalObject* realm, ModuleID module, std::optional<in
 
 void evaluateModuleSynchronously(JSGlobalObject* realm, ModuleID module)
 {
-    if (Modules* modules = modulesForEvaluation(realm, module))
+    if (auto modules = modulesForEvaluation(realm, module))
         modules->evaluateSynchronously(module, SynchronousEvaluationReason::Require);
 }
 
 JSObject* moduleNamespace(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOrThrow(realm, module);
+    auto modules = modulesOrThrow(realm, module);
     if (!modules)
         return nullptr;
     if (modules->hasIntactOriginal(module)) [[unlikely]] {
@@ -9751,13 +9813,13 @@ JSObject* moduleNamespace(JSGlobalObject* realm, ModuleID module)
 
 bool mayExport(JSGlobalObject* realm, ModuleID module, UniquedStringImpl* name)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return !modules || modules->refusesRequestFromHost(module) || modules->mayExport(module, name);
 }
 
 JSValue requireModule(JSGlobalObject* realm, ModuleID module, std::optional<ModuleID> referrer, ReadsExports readsExports, JSObject* createdRequirerObject)
 {
-    Modules* modules = modulesForEvaluation(realm, module);
+    auto modules = modulesForEvaluation(realm, module);
     if (!modules)
         return { };
     modules->stopWhereExportsLeaveCompiledCode(module);
@@ -9767,7 +9829,7 @@ JSValue requireModule(JSGlobalObject* realm, ModuleID module, std::optional<Modu
 
 bool hasCommonJSEvaluationStarted(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->data(module).kind == ModuleKind::CommonJs && modules->status(module) > ModuleStatus::Linked;
 }
 
@@ -9782,19 +9844,19 @@ JSValue evaluateForDefaultLoader(JSGlobalObject* realm, ModuleID module)
 
 void throwCompileOverrideError(JSGlobalObject* realm, ModuleID module)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         throwLoaderChangeError(realm, LoaderChange::PassSourceToCompile, modules->table().fullPath(module));
 }
 
 bool isInRequireCache(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->isInRequireCache(module);
 }
 
 std::optional<OptionSet<ModuleObjectTrait>> newModuleObjectTraits(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules ? modules->newModuleObjectTraits(module) : std::nullopt;
 }
 
@@ -9810,7 +9872,7 @@ void releaseModuleObject(JSGlobalObject* realm, ModuleID module)
 
 JSObject* moduleObjectWithExportsVariable(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules ? modules->moduleObjectWithExportsVariable(module) : nullptr;
 }
 
@@ -9821,7 +9883,7 @@ void didBindExportsVariable(JSGlobalObject* realm, ModuleID module)
 
 void didCreateModuleObject(JSGlobalObject* realm, ModuleID module, JSObject* moduleObject)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->retainModuleObjectFromRequire(module, moduleObject);
 }
 
@@ -9833,19 +9895,19 @@ JSObject* Modules::childModuleObject(ModuleID module)
 
 JSObject* childModuleObject(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesThatShowWaysBetweenModuleObjects(realm);
+    auto modules = modulesThatShowWaysBetweenModuleObjects(realm);
     return modules ? modules->childModuleObject(module) : nullptr;
 }
 
 void willRequireFromUncompiledCode(JSGlobalObject* realm, ModuleID module, JSObject* requirerModuleObject)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->recordRequireFromUncompiledCode(module, requirerModuleObject);
 }
 
 AbstractModuleRecord* Modules::recordForRequestedModule(ModuleID requested)
 {
-    SetForScope isInHostRequest(m_currentHostRequest, m_moduleBeingTransferred ? HostRequest::forLoader() : HostRequest(true));
+    SetForScope isInHostRequest(ofThread().currentHostRequest, ofThread().moduleBeingTransferred ? HostRequest::forLoader() : HostRequest(true));
     return moduleRecord(m_instance.globalObject, requested);
 }
 
@@ -9856,7 +9918,7 @@ AbstractModuleRecord* Modules::recordForRequestInFlight(ModuleID requested)
 
 void willSetRequireCacheEntry(JSGlobalObject* realm, ModuleID module, JSValue entry)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     if (!modules || !entry.toBoolean(realm))
         return;
     String path = modules->table().fullPath(module);
@@ -9870,20 +9932,20 @@ void willSetRequireCacheEntry(JSGlobalObject* realm, ModuleID module, JSValue en
 
 void willSetBuiltinCacheEntry(JSGlobalObject* realm, ModuleID module, const String& name)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     if (modules && modules->data(module).rejectsRequireCacheOverride())
         throwLoaderChangeError(realm, LoaderChange::StoreUnderNameOfModuleInRequireCache, name);
 }
 
 void willChangeRequireOverride(JSGlobalObject* realm, RequireOverride location, bool isOverridden)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->recordRequireOverride(location, isOverridden);
 }
 
 void willSetExtensionLoader(JSGlobalObject* realm, StringView extension)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     if (!modules)
         return;
     const ModuleTable& table = modules->table();
@@ -9925,7 +9987,7 @@ JSObject* mockBehindExport(JSCell* moduleNamespace, const Identifier& name)
 
 bool tryReplaceExportOfRecord(JSGlobalObject* realm, AbstractModuleRecord* record, UniquedStringImpl* name, JSValue value)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     auto* compiled = uncheckedDowncast<ModuleRecord>(record);
     ModuleID module = modules->moduleWithNamesOf(compiled->module());
     auto* instance = module == compiled->module() && compiled->belongsToReleasedInstance() ? uncheckedDowncast<Environment>(compiled->moduleInstance()) : nullptr;
@@ -9952,13 +10014,13 @@ JSValue readDeferredExportOfRecord(AbstractModuleRecord* record, const Identifie
 
 bool mayBeMocked(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->mayBeMocked(module);
 }
 
 bool setMock(JSGlobalObject* realm, ModuleID module, JSObject* mock, JSValue requireReturnValue, bool keepsEarlierMockForImporters)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     MockDoor door(modules, module, mock ? "setMock"_s : "setMock, none"_s);
     if (modules && mock) {
         modules->evictRequiredImporters(module);
@@ -9972,13 +10034,13 @@ bool setMock(JSGlobalObject* realm, ModuleID module, JSObject* mock, JSValue req
 
 bool tryKeepOriginalIntact(JSGlobalObject* realm, ModuleID module, bool onlyIfLoadedInPreload, std::optional<ModuleID> asking, bool evenIfEvaluationFailed, bool isPatchedByPreload)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->tryKeepOriginalIntact(module, onlyIfLoadedInPreload, asking, evenIfEvaluationFailed, isPatchedByPreload);
 }
 
 bool hasIntactOriginal(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->hasIntactOriginal(module);
 }
 
@@ -9989,37 +10051,37 @@ void didDisplaceIntactOriginal(JSGlobalObject* realm, ModuleID module, bool even
 
 bool isDisplacedByMock(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->isDisplacedByMock(module);
 }
 
 bool isTestFileOutOfRequireCache(JSGlobalObject* realm, ModuleID file)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->isTestFileOutOfRequireCache(file);
 }
 
 void didEvictTestFile(JSGlobalObject* realm, ModuleID file)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->didEvictTestFile(file);
 }
 
 bool didEndMocksOfTestFile(JSGlobalObject* realm, ModuleID file)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->didEndMocksOfTestFile(file);
 }
 
 void releaseEndedTestFiles(JSGlobalObject* realm)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->releaseEndedTestFiles();
 }
 
 bool hasBegunTestFile(JSGlobalObject* realm)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->hasBegunTestFile();
 }
 
@@ -10027,7 +10089,7 @@ void didBeginTestFile(JSGlobalObject* realm)
 {
     VMState& state = realm->vm().aotState();
     state.momentOfTestFile = ++state.momentOfLoads;
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->didBeginTestFile();
 }
 
@@ -10039,7 +10101,7 @@ JSObject* activeMockForNamespace(JSCell* moduleNamespace)
 
 bool hasActiveMock(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->activeMock(module) && !modules->hasRemovedMock(module);
 }
 
@@ -10047,7 +10109,7 @@ bool hasUnevaluatedActiveMockImporter(JSGlobalObject* realm, ModuleID module, st
 {
     if (!hasActiveMock(realm, module))
         return false;
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules->isGraphRunning() && modules->hasUnevaluatedLinkedImporter(module, asking);
 }
 
@@ -10055,7 +10117,7 @@ bool tryKeepActiveMock(JSGlobalObject* realm, ModuleID module, bool remainsOrigi
 {
     if (!hasActiveMock(realm, module))
         return false;
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     if (remainsOriginal || (keepsCurrentTestFileLoads && modules->wasLoadedUnderMockInPlaceByThisTestFile(module))) {
         modules->noteCallOfMock(module, true);
         modules->releaseDisplacedMockImporters(module);
@@ -10068,55 +10130,55 @@ bool tryKeepActiveMock(JSGlobalObject* realm, ModuleID module, bool remainsOrigi
 
 ActiveMockExports retainedActiveMockExports(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules ? modules->retainedActiveMockExports(module) : ActiveMockExports { };
 }
 
 bool wasImportedUnderActiveMock(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->wasImportedUnderActiveMock(module);
 }
 
 void keepActiveMockUntilPatch(JSGlobalObject* realm, ModuleID module, ActiveMockUse use)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->keepActiveMockUntilPatch(module, use);
 }
 
 bool wasRequiredUnderActiveMock(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->wasRequiredUnderActiveMock(module);
 }
 
 bool wasRequiredUnderPreloadMock(JSGlobalObject* realm, ModuleID file)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->wasRequiredUnderPreloadMock(file);
 }
 
 bool wasImportedUnderPreloadMock(JSGlobalObject* realm, ModuleID file)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->wasImportedUnderPreloadMock(file);
 }
 
 bool hasMockSlot(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->table().mockSlot(module);
 }
 
 void mockExport(JSGlobalObject* realm, ModuleID module, UniquedStringImpl* name, JSValue value)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->tryReplaceExport(modules->moduleWithExportsOf(module), name, value);
 }
 
 bool hasImportStartedLoading(JSGlobalObject* realm, ModuleID moduleOrFacade)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     if (!modules)
         return true;
     ModuleID file = modules->table().moduleBehindFacade(moduleOrFacade).value_or(moduleOrFacade);
@@ -10125,37 +10187,37 @@ bool hasImportStartedLoading(JSGlobalObject* realm, ModuleID moduleOrFacade)
 
 bool isMockAwaitedByRefusedRequire(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && !modules->activeMock(module) && !modules->hasIntactOriginal(module) && modules->isAwaitedByDetachedLoad(module);
 }
 
 bool wasLoadedByImport(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return !modules || modules->wasLoadedByImport(module);
 }
 
 bool hasStartedLoading(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return !modules || modules->hasStartedLoading(module);
 }
 
 bool hasOnlyBeenLinked(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->hasOnlyBeenLinked(module);
 }
 
 bool isAwaitedByPendingImport(JSGlobalObject* realm, ModuleID file)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->isAwaitedByPendingImport(file);
 }
 
 std::optional<ModuleID> findVariantToMock(JSGlobalObject* realm, StringView path, std::optional<ModuleID> file)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     if (!modules)
         return file;
     modules->startLoadingModulesIndividually();
@@ -10164,21 +10226,21 @@ std::optional<ModuleID> findVariantToMock(JSGlobalObject* realm, StringView path
 
 bool isFormOfType(JSGlobalObject* realm, ModuleID module, ASCIILiteral queryOfType)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->table().isFormOfType(module, queryOfType);
 }
 
 Vector<ModuleID, 2> importAttributeVariants(JSGlobalObject* realm, StringView path)
 {
     Vector<ModuleID, 2> forms;
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         forms = modules->table().importAttributeVariants(path);
     return forms;
 }
 
 bool wasDisplacedDuringEvaluation(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     ModuleRecord* record = modules ? modules->displacedRecord(module) : nullptr;
     if (!record || record->isSCCEvaluated())
         return false;
@@ -10187,121 +10249,121 @@ bool wasDisplacedDuringEvaluation(JSGlobalObject* realm, ModuleID module)
 
 bool isBeingEvaluated(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->isBeingEvaluated(module);
 }
 
 bool wasRegisteredByFailedLoad(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->wasRegisteredByFailedLoad(module);
 }
 
 bool wasLinkedBeforeTestFile(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->wasLinkedBeforeTestFile(module);
 }
 
 bool isFailedESModule(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->isFailedESModule(module);
 }
 
 bool wasLinkedByFailedGraph(JSGlobalObject* realm, ModuleID module, bool byEarlierTestFile)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->wasLinkedByFailedGraph(module, byEarlierTestFile);
 }
 
 bool failedWithImportInEarlierTestFile(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->failedWithImportInEarlierTestFile(module);
 }
 
 bool hasImporterLinkedBeforeFailure(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->hasImporterLinkedBeforeFailure(module);
 }
 
 bool isLinkedForPendingImporter(JSGlobalObject* realm, ModuleID module, std::optional<ModuleID> asking)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->isLinkedForPendingImporter(module, asking);
 }
 
 bool wasLinkedBeforeLinkFailure(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->wasLinkedBeforeLinkFailure(module);
 }
 
 bool wasDisplacedAfterFailure(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->wasDisplacedAfterFailure(module);
 }
 
 bool isFailedLoadRoot(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->isFailedLoadRoot(module);
 }
 
 void clearLoadedBeforeTestFile(JSGlobalObject* realm, ModuleID module)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->clearLoadedBeforeTestFile(module);
 }
 
 void markEntryOwnedByTestFile(JSGlobalObject* realm, ModuleID module)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->markEntryOwnedByTestFile(module);
 }
 
 bool hasFailedESModule(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->hasFailedESModule(module);
 }
 
 void releaseFailedESModule(JSGlobalObject* realm, ModuleID module)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->releaseFailedESModule(module);
 }
 
 void markVariantEvictedByMock(JSGlobalObject* realm, ModuleID form)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->markVariantEvictedByMock(form);
 }
 
 bool wasVariantEvictedByMock(JSGlobalObject* realm, ModuleID form)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->wasVariantEvictedByMock(form);
 }
 
 bool wasVariantRegisteredByPreload(JSGlobalObject* realm, ModuleID form)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->wasVariantRegisteredByPreload(form);
 }
 
 void scheduleVariantRestore(JSGlobalObject* realm, ModuleID restoredVariant, const Vector<ModuleID, 2>& forms)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->scheduleVariantRestore(restoredVariant, forms);
 }
 
 bool wasVariantFetchedByTestFile(JSGlobalObject* realm, ModuleID form)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->wasVariantFetchedByTestFile(form);
 }
 
@@ -10350,103 +10412,103 @@ void Modules::runScheduledVariantRestores()
 
 void didEvictLibraryEntry(JSGlobalObject* realm, ModuleID module)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->didEvictLibraryEntry(module);
 }
 
 void didRemoveEntryAfterTestFile(JSGlobalObject* realm, ModuleID module)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->didRemoveEntryAfterTestFile(module);
 }
 
 void didRestoreEntryForPreload(JSGlobalObject* realm, ModuleID module)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->didRestoreEntryForPreload(module);
 }
 
 void didRemoveEntryForMock(JSGlobalObject* realm, ModuleID module)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->didRemoveEntryForMock(module);
 }
 
 void markFetchOrphaned(JSGlobalObject* realm, ModuleID module)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->markFetchOrphaned(module);
 }
 
 bool hasOrphanedFetch(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->hasOrphanedFetch(module);
 }
 
 bool isEntryOwnedByTestFile(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->isEntryOwnedByTestFile(module);
 }
 
 bool wasLoadedBeforeTestFile(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->wasLoadedBeforeTestFile(module);
 }
 
 void didFailImportOriginalFactory(JSGlobalObject* realm, ModuleID module, JSValue error)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->recordFactoryFailure(module, error);
 }
 
 bool hasInFlightOriginalRequest(JSGlobalObject* realm, ModuleID asked)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->hasInFlightOriginalRequest(asked);
 }
 
 void markMockPassthrough(JSGlobalObject* realm, ModuleID module)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->markMockPassthrough(module);
 }
 
 void markFactoryAbandoned(JSGlobalObject* realm, ModuleID module)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->markFactoryAbandoned(module);
 }
 
 void didFinishTests(JSGlobalObject* realm)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->didFinishTests();
 }
 
 void willRunTestFileAgain(JSGlobalObject* realm, ModuleID file)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->willRunTestFileAgain(file);
 }
 
 bool hasDeferredFetchToEvict(JSGlobalObject* realm)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->hasDeferredFetchToEvict();
 }
 
 bool hasMockImportsAwaitingSource(JSGlobalObject* realm)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->hasMockImportsAwaitingSource();
 }
 
 void deferMock(JSGlobalObject* realm, ModuleID module, FactoryFailurePolicy failurePolicy, bool isFromPreload)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     MockDoor door(modules, module, failurePolicy == FactoryFailurePolicy::RetryFactory ? "deferMock, asks again"_s : "deferMock"_s);
     if (!modules)
         return;
@@ -10459,26 +10521,26 @@ void deferMock(JSGlobalObject* realm, ModuleID module, FactoryFailurePolicy fail
 
 JSValue exportsBeforeMock(JSGlobalObject* realm, ModuleID module, bool evenIfEvaluationFailed, bool* didExportReadThrow)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     MockDoor door(modules, module, "exportsBeforeMock"_s);
     return modules ? modules->exportsBeforeMock(module, evenIfEvaluationFailed, Modules::OwedBelowOriginal::IsPaid, didExportReadThrow) : JSValue();
 }
 
 bool isPatchedByMock(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->isPatchedByMock(module);
 }
 
 bool wasPatchedAfterEvaluation(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->wasPatchedAfterEvaluation(module);
 }
 
 void didRemoveActiveMockEntry(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     if (!modules)
         return;
     modules->noteEntryDeletedDuringRequire(module);
@@ -10487,128 +10549,128 @@ void didRemoveActiveMockEntry(JSGlobalObject* realm, ModuleID module)
 
 bool wasActiveMockEntryRemoved(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->wasActiveMockEntryRemoved(module);
 }
 
 LoadedBy activeMockReloadedBy(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules ? modules->activeMockReloadedBy(module) : LoadedBy::Nobody;
 }
 
 LoadedBy fetchedBy(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules ? modules->fetchedBy(module) : LoadedBy::Nobody;
 }
 
 LoadedBy evaluatedBy(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules ? modules->evaluatedBy(module) : LoadedBy::Nobody;
 }
 
 JSValue exportsBeforePatch(JSGlobalObject* realm, ModuleID file)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules ? modules->exportsBeforePatch(file) : JSValue();
 }
 
 void retainOriginalExports(JSGlobalObject* realm, ModuleID file)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->retainOriginalExports(file);
 }
 
 void stashActualKeyExports(JSGlobalObject* realm, ModuleID file)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->stashActualKeyExports(file);
 }
 
 bool mayTakeRunUnderActualKey(JSGlobalObject* realm, ModuleID file)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->mayTakeRunUnderActualKey(file);
 }
 
 ActualKeyExports restoreActualKeyExports(JSGlobalObject* realm, ModuleID file, bool keepsSuperseded)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules ? modules->restoreActualKeyExports(file, keepsSuperseded) : ActualKeyExports::None;
 }
 
 JSObject* retainedOriginalModuleObject(JSGlobalObject* realm, ModuleID file)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules ? modules->retainedOriginalModuleObject(file) : nullptr;
 }
 
 void clearRetainedOriginalExports(JSGlobalObject* realm, ModuleID file)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->clearRetainedOriginalExports(file);
 }
 
 bool isUnderActualKey(JSGlobalObject* realm, ModuleID file)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->isUnderActualKey(file);
 }
 
 void setIsUnderActualKey(JSGlobalObject* realm, ModuleID file, bool ran)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->setIsUnderActualKey(file, ran);
 }
 
 bool wasOriginalRestoredToOwnKey(JSGlobalObject* realm, ModuleID file)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->wasOriginalRestoredToOwnKey(file);
 }
 
 void setHasNoTestFile(JSGlobalObject* realm, ModuleID file)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->setHasNoTestFile(file);
 }
 
 void setWasOriginalRestoredToOwnKey(JSGlobalObject* realm, ModuleID file, bool cameBack)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->setWasOriginalRestoredToOwnKey(file, cameBack);
 }
 
 JSValue revalidateRetainedOriginalExports(JSGlobalObject* realm, ModuleID file)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules ? modules->revalidateRetainedOriginalExports(file) : JSValue();
 }
 
 JSValue retainedOriginalExports(JSGlobalObject* realm, ModuleID file)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules ? modules->retainedOriginalExports(file) : JSValue();
 }
 
 JSObject* namespaceBeforeMock(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     MockDoor door(modules, module, "namespaceBeforeMock"_s);
     return modules ? modules->namespaceBeforeMock(module) : nullptr;
 }
 
 void noteHostImportCall(JSGlobalObject* realm, ModuleID imported, JSPromise* promise)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->noteHostImportCall(imported, promise);
 }
 
 void didCallHostImport(JSGlobalObject* realm, ModuleID imported, JSPromise* promise)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     if (!modules)
         return;
     modules->recordImportForOriginalBodies(imported, std::nullopt, promise);
@@ -10617,7 +10679,7 @@ void didCallHostImport(JSGlobalObject* realm, ModuleID imported, JSPromise* prom
 
 JSPromise* pendingOriginalEvaluation(JSGlobalObject* realm, ModuleID module, std::optional<ModuleID> factoryCallerLoad)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     if (modules && modules->bodySetAsideCallsImportNow(module))
         return modules->evaluationOnceBodySetAsideHasGoneOn(module, factoryCallerLoad);
     return modules && !modules->bodySetAsideWaitsForItsMock(module, factoryCallerLoad) ? modules->displacedRecordEvaluation(module) : nullptr;
@@ -10625,7 +10687,7 @@ JSPromise* pendingOriginalEvaluation(JSGlobalObject* realm, ModuleID module, std
 
 JSValue mockedModuleEvaluationError(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     if (!modules)
         return { };
     if (ModuleRecord* record = modules->displacedRecord(module); record && record->evaluationError())
@@ -10635,13 +10697,13 @@ JSValue mockedModuleEvaluationError(JSGlobalObject* realm, ModuleID module)
 
 bool runMocksInGraph(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     return modules && modules->runMocksInFetchedGraph(module);
 }
 
 void didRemoveMock(JSGlobalObject* realm, ModuleID module, RetainedOriginalPolicy original, bool wasInstalledOnPreloadMock, bool restoresDisplacedModule)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     if (!modules)
         return;
     MockDoor door(modules, module, "didRemoveMock"_s);
@@ -10758,13 +10820,13 @@ void didRemoveMock(JSGlobalObject* realm, ModuleID module, RetainedOriginalPolic
 
 void didChangePlugins(JSGlobalObject* realm)
 {
-    if (Modules* modules = modulesOf(realm))
+    if (auto modules = modulesOf(realm))
         modules->forgetWhatNamesResolvedTo();
 }
 
 void willMockModule(JSGlobalObject* realm, ModuleID module, JSValue requireReturnValue, bool hasCommonJSExports, bool hasFactory, JSObject* mock)
 {
-    Modules* found = modulesOf(realm);
+    auto found = modulesOf(realm);
     if (!found)
         return;
     MockDoor door(found, module, "willMockModule"_s);
@@ -10842,7 +10904,7 @@ void willMockModule(JSGlobalObject* realm, ModuleID module, JSValue requireRetur
 
 void didMockModule(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     if (!modules)
         return;
     auto scope = DECLARE_THROW_SCOPE(realm->vm());
@@ -10854,7 +10916,7 @@ void didMockModule(JSGlobalObject* realm, ModuleID module)
 
 void didStopInstallingMock(JSGlobalObject* realm, ModuleID module)
 {
-    Modules* modules = modulesOf(realm);
+    auto modules = modulesOf(realm);
     if (!modules)
         return;
     modules->takeWhatMockAdds(module, false);
@@ -10879,6 +10941,7 @@ bool ModuleNamespace::isDeferredMarkerReady() const
 
 void ModuleNamespace::storeESModuleMarker(bool hasMarker)
 {
+    ModuleLocker moduleLocker;
     if (m_isMarkerDeferred && isDeferredMarkerReady())
         m_isMarkerDeferred = false;
     m_hasESModuleMarker = hasMarker;
@@ -10895,7 +10958,7 @@ Structure* ModuleRecord::createStructure(VM& vm, JSGlobalObject* globalObject, J
 
 ModuleRecord::ModuleRecord(Instance& instance, Structure* structure, JSModuleLoader* loader, const Identifier& moduleKey, ModuleID module)
     : Base(*instance.vm, structure, loader, moduleKey, SourceProviderSourceType::Module)
-    , m_instance(instance)
+    , m_instance(instance.state->home.instance)
     , m_module(module)
 {
 }
@@ -10917,9 +10980,9 @@ JSGlobalObject* ModuleRecord::instanceRealm() const
     return m_instance.globalObject;
 }
 
-Modules& ModuleRecord::modules() const
+Modules& ModuleRecord::modules(const EngineLocker& locker) const
 {
-    return modulesOf(m_instance);
+    return modulesOf(m_instance, locker);
 }
 
 bool ModuleRecord::isMocked() const
@@ -11069,13 +11132,13 @@ void ModuleRecord::didFailToLoad(JSGlobalObject* globalObject, const ModuleGraph
 
 std::optional<ModuleID> ModuleRecord::findEvaluatingCommonJSModule(JSGlobalObject* globalObject, const Identifier& key)
 {
-    Modules* modules = modulesOf(globalObject);
+    auto modules = modulesOf(globalObject);
     return modules ? modules->findEvaluatingCommonJSModule(key) : std::nullopt;
 }
 
 bool ModuleRecord::wasRequestedByEnclosingLoad(JSGlobalObject* globalObject, const Identifier& key)
 {
-    Modules* modules = modulesOf(globalObject);
+    auto modules = modulesOf(globalObject);
     return modules && modules->wasRequestedByEnclosingLoad(key);
 }
 
@@ -11083,19 +11146,19 @@ bool ModuleRecord::tryDeferLinkStep(JSGlobalObject* globalObject, const VM::Sync
 {
     if (step.task != InternalMicrotask::ModuleLoadLinkEvaluateSettled && step.task != InternalMicrotask::DynamicImportLoadSettled)
         return false;
-    Modules* modules = modulesOf(globalObject);
+    auto modules = modulesOf(globalObject);
     return modules && modules->tryDeferLinkStep(step);
 }
 
 bool ModuleRecord::isModuleBeingTransferred(JSGlobalObject* globalObject, const Identifier& key)
 {
-    Modules* modules = modulesOf(globalObject);
+    auto modules = modulesOf(globalObject);
     return modules && modules->isModuleBeingTransferred(key);
 }
 
 bool ModuleRecord::isBlockedOnModuleTransfer(JSGlobalObject* globalObject, const Identifier& key, ModuleRecord* importer, bool& shouldRequeueStep)
 {
-    Modules* modules = modulesOf(globalObject);
+    auto modules = modulesOf(globalObject);
     return modules && modules->isBlockedOnModuleTransfer(key, importer, shouldRequeueStep);
 }
 
@@ -11128,19 +11191,19 @@ bool Modules::isBlockedOnModuleTransfer(const Identifier& key, ModuleRecord* imp
     if (!asked)
         return false;
     if (!isCommonJSModuleOrFacade(*asked)) {
-        ModuleRecord* record = m_moduleBeingTransferred && hasNotBegun(*asked) ? m_records.get(*asked) : nullptr;
+        ModuleRecord* record = ofThread().moduleBeingTransferred && hasNotBegun(*asked) ? m_records.get(*asked) : nullptr;
         if (!record)
             return false;
-        shouldRequeueStep = record->markStepQueued(m_activeSynchronousLoad);
+        shouldRequeueStep = record->markStepQueued(ofThread().activeSynchronousLoad);
         return true;
     }
     ModuleStatus statusOfFile = status(fileOf(*asked));
-    if (statusOfFile == ModuleStatus::Evaluated || (statusOfFile != ModuleStatus::Failed && !m_moduleBeingTransferred))
+    if (statusOfFile == ModuleStatus::Evaluated || (statusOfFile != ModuleStatus::Failed && !ofThread().moduleBeingTransferred))
         return false;
     ModuleRecord* record = m_records.get(*asked);
-    if (!record || (record->threwInUnsettledMakeStep() && !m_innermostEagerLoad && importer && requiresNameOfFile(importer->module(), fileOf(*asked))))
+    if (!record || (record->threwInUnsettledMakeStep() && !ofThread().innermostEagerLoad && importer && requiresNameOfFile(importer->module(), fileOf(*asked))))
         return false;
-    shouldRequeueStep = record->markStepQueued(m_activeSynchronousLoad);
+    shouldRequeueStep = record->markStepQueued(ofThread().activeSynchronousLoad);
     return true;
 }
 
@@ -11151,7 +11214,7 @@ JSPromise* ModuleRecord::deferRequest(JSGlobalObject* globalObject, ModuleID fil
 
 void ModuleRecord::didRequestModule(JSGlobalObject* globalObject, const Identifier& key, JSCell* payload)
 {
-    Modules* modules = modulesOf(globalObject);
+    auto modules = modulesOf(globalObject);
     if (!modules)
         return;
     modules->countLoaderStep();
@@ -11161,21 +11224,21 @@ void ModuleRecord::didRequestModule(JSGlobalObject* globalObject, const Identifi
 
 void ModuleRecord::didSettleLoad(JSGlobalObject* globalObject, const ModuleGraphLoadingState& load)
 {
-    Modules* modules = modulesOf(globalObject);
+    auto modules = modulesOf(globalObject);
     if (modules && modules->hasDeferredLoads()) [[unlikely]]
         modules->didSettleLoad(load);
 }
 
 void ModuleRecord::didFailToMakeModule(JSGlobalObject* globalObject, const Identifier& key)
 {
-    Modules* modules = modulesOf(globalObject);
+    auto modules = modulesOf(globalObject);
     if (modules && modules->hasDeferredLoads()) [[unlikely]]
         modules->didFailToMakeModule(key);
 }
 
 void ModuleRecord::didDiscardModuleError(JSGlobalObject* globalObject, const Identifier& key)
 {
-    if (Modules* modules = modulesOf(globalObject))
+    if (auto modules = modulesOf(globalObject))
         modules->didDiscardModuleError(key);
 }
 
@@ -11186,7 +11249,7 @@ bool ModuleRecord::isFailedFile()
 
 void ModuleRecord::didRejectMakeStep(JSGlobalObject* globalObject, const Identifier& key)
 {
-    if (Modules* modules = modulesOf(globalObject))
+    if (auto modules = modulesOf(globalObject))
         modules->didRejectMakeStep(key);
 }
 
@@ -11252,14 +11315,14 @@ JSPromise* ModuleRecord::evaluateMainModule(JSPromise* evaluation)
 
 void ModuleRecord::didEvaluateModulesInJob(JSGlobalObject* globalObject)
 {
-    Modules* modules = modulesOf(globalObject);
+    auto modules = modulesOf(globalObject);
     if (modules && modules->mainModuleWaitsForItsImport()) [[unlikely]]
         modules->runMainModuleThatWaited();
 }
 
 void ModuleRecord::didFailModulesInJob(JSGlobalObject* globalObject)
 {
-    Modules* modules = modulesOf(globalObject);
+    auto modules = modulesOf(globalObject);
     if (!modules)
         return;
     modules->didFailRecordsInJob();
@@ -11269,7 +11332,7 @@ void ModuleRecord::didFailModulesInJob(JSGlobalObject* globalObject)
 
 void ModuleRecord::didFailLink(JSGlobalObject* globalObject)
 {
-    if (Modules* modules = modulesOf(globalObject))
+    if (auto modules = modulesOf(globalObject))
         modules->noteFailedLoaderLink();
 }
 
@@ -11287,7 +11350,7 @@ bool ModuleRecord::isEvaluatingCommonJSModule()
 BitVector ModuleRecord::willRefetchFromHost(JSGlobalObject* globalObject)
 {
     BitVector savedHostRequests;
-    if (Modules* modules = modulesOf(globalObject)) {
+    if (auto modules = modulesOf(globalObject)) {
         modules->pushHostRequest(true);
         savedHostRequests.set(0);
     }
@@ -11319,7 +11382,7 @@ void ModuleRecord::didLoadImportedModule(uint8_t flagsBefore)
 
 uint8_t ModuleRecord::willLoadForUncompiledReferrer(JSGlobalObject* globalObject)
 {
-    Modules* modules = modulesOf(globalObject);
+    auto modules = modulesOf(globalObject);
     if (!modules)
         return 0;
     bool wasWalkingRequests = modules->setIsWalkingRequests(false);
@@ -11331,7 +11394,7 @@ uint8_t ModuleRecord::willLoadForUncompiledReferrer(JSGlobalObject* globalObject
 
 void ModuleRecord::didLoadForUncompiledReferrer(JSGlobalObject* globalObject, uint8_t flagsBefore)
 {
-    Modules* modules = modulesOf(globalObject);
+    auto modules = modulesOf(globalObject);
     if (!modules || !(flagsBefore & 1))
         return;
     modules->popHostRequest();
@@ -11341,7 +11404,7 @@ void ModuleRecord::didLoadForUncompiledReferrer(JSGlobalObject* globalObject, ui
 
 void ModuleRecord::checkAccessFromUncompiledReferrer(JSGlobalObject* globalObject, const Identifier& key, const Identifier& requesterKey)
 {
-    Modules* modules = modulesOf(globalObject);
+    auto modules = modulesOf(globalObject);
     if (!modules || key.isSymbol())
         return;
     std::optional<ModuleID> found = modules->table().findByPath(key.string());
@@ -11357,7 +11420,7 @@ void ModuleRecord::checkAccessFromUncompiledReferrer(JSGlobalObject* globalObjec
 
 void ModuleRecord::checkAccessOnRegistryHit(JSGlobalObject* globalObject, const Identifier& key, const String& requesterPath)
 {
-    Modules* modules = modulesOf(globalObject);
+    auto modules = modulesOf(globalObject);
     if (!modules || key.isSymbol())
         return;
     std::optional<ModuleID> found = modules->table().findByPath(key.string());
@@ -11497,6 +11560,7 @@ void ModuleRecord::storeResolution(UniquedStringImpl* exportName, const Resoluti
 
 void ModuleRecord::appendDynamicStarTargets(StarExportTargets& targets)
 {
+    ModuleLocker moduleLocker;
     auto scope = DECLARE_THROW_SCOPE(vm());
     Modules& modules = this->modules();
     if (!modules.data(m_module).hasDynamicStarExport() || (modules.standsForWholeModule(m_module) && !keepsToModule()))
@@ -11510,6 +11574,7 @@ void ModuleRecord::appendDynamicStarTargets(StarExportTargets& targets)
 
 void ModuleRecord::appendDynamicStarTargets(const Identifier& exportName, StarExportTargets& targets)
 {
+    ModuleLocker moduleLocker;
     auto scope = DECLARE_THROW_SCOPE(vm());
     Modules& modules = this->modules();
     if (!modules.data(m_module).hasDynamicStarExport() || (modules.standsForWholeModule(m_module) && !keepsToModule()))
@@ -11528,6 +11593,7 @@ void ModuleRecord::appendDynamicStarTargets(const Identifier& exportName, StarEx
 
 AbstractModuleRecord* ModuleRecord::recordBehindStar(ModuleID asked)
 {
+    ModuleLocker moduleLocker;
     Modules& modules = this->modules();
     for (auto& [module, original] : modules.originalsBeingAsked()) {
         if (module == asked)
@@ -11540,6 +11606,7 @@ AbstractModuleRecord* ModuleRecord::recordBehindStar(ModuleID asked)
 
 bool ModuleRecord::appendStarsThatMayProvide(const Identifier& exportName, unsigned index, StarExportTargets& targets)
 {
+    ModuleLocker moduleLocker;
     auto scope = DECLARE_THROW_SCOPE(vm());
     Modules& modules = this->modules();
     if (!modules.data(m_module).hasDynamicStarExport() || (modules.standsForWholeModule(m_module) && !keepsToModule()))
@@ -11602,6 +11669,7 @@ bool ModuleRecord::hasRemovedMockInUse() const
 
 bool ModuleRecord::isNamedByEndedMockInFrontOfItsStar(JSGlobalObject* globalObject, const Identifier& exportName, unsigned index)
 {
+    ModuleLocker moduleLocker;
     Modules& modules = this->modules();
     if (!modules.keepsSomeEndedMock()) [[likely]]
         return false;
@@ -11670,6 +11738,7 @@ static JSModuleNamespaceObject* namespaceOfOriginalFromTextInModules(JSGlobalObj
 
 bool ModuleRecord::originalShows(JSGlobalObject* globalObject, const Identifier& exportName, std::span<const Asker> askers)
 {
+    ModuleLocker moduleLocker;
     auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
     bool mayComeOfEndedMock = modules().isNamedByEndedMockBelow(m_module, exportName);
     RETURN_IF_EXCEPTION(scope, false);
@@ -11731,6 +11800,7 @@ auto ModuleRecord::claimAsOwn(const Identifier& exportName) -> Resolution
 
 auto ModuleRecord::resolveOwnExport(JSGlobalObject* globalObject, const Identifier& exportName, StarExportTargets& starTargets, ModuleRecord* reexporter, Statement& statement) -> Resolution
 {
+    ModuleLocker moduleLocker;
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     Modules& modules = this->modules();
@@ -11869,6 +11939,7 @@ bool ModuleRecord::throwIfExportWasOmitted(JSGlobalObject* globalObject, Abstrac
 
 void ModuleRecord::collectExportedNames(JSGlobalObject* globalObject, WTF::Vector<Identifier>& names, StarExportTargets& starTargets)
 {
+    ModuleLocker moduleLocker;
     auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
     Modules& modules = this->modules();
 
@@ -12039,7 +12110,7 @@ void Modules::releaseSettledImports()
 
 bool Modules::bodySetAsideCallsImportNow(ModuleID module)
 {
-    return m_importThatBodySetAsideCallsNow && displacedRecord(module) && staticImportClosure(module, MockTraversal::Continue).quickGet(m_importThatBodySetAsideCallsNow->first.index()) && staticImportClosure(m_importThatBodySetAsideCallsNow->second, MockTraversal::Stop).get(module.index());
+    return ofThread().importThatBodySetAsideCallsNow && displacedRecord(module) && staticImportClosure(module, MockTraversal::Continue).quickGet(ofThread().importThatBodySetAsideCallsNow->first.index()) && staticImportClosure(ofThread().importThatBodySetAsideCallsNow->second, MockTraversal::Stop).get(module.index());
 }
 
 static JSC_DECLARE_HOST_FUNCTION(decideWhetherBodySetAsideWaits);
@@ -12148,6 +12219,7 @@ static IdentityOfBinding identityOfBinding(const Modules& modules, const Abstrac
 
 bool ModuleRecord::isSameBinding(const Resolution& first, const Resolution& second)
 {
+    ModuleLocker moduleLocker;
     auto* firstRecord = uncheckedDowncast<ModuleRecord>(first.moduleRecord);
     if (&firstRecord->m_instance != &uncheckedDowncast<ModuleRecord>(second.moduleRecord)->m_instance)
         return false;
@@ -12199,9 +12271,9 @@ ModuleNamespace* ModuleNamespace::create(VM& vm, Structure* structure, ModuleID 
     return object;
 }
 
-Modules& ModuleNamespace::modules() const
+Modules& ModuleNamespace::modules(const EngineLocker& locker) const
 {
-    return modulesOf(*realm()->aotInstance());
+    return modulesOf(*realm()->aotInstance(), locker);
 }
 
 std::span<const ModuleExportData> ModuleNamespace::exports() const
@@ -12284,6 +12356,7 @@ bool ModuleNamespace::isHiddenExport(unsigned index) const
 
 void ModuleNamespace::ensureOwnStructure(VM& vm)
 {
+    ModuleLocker moduleLocker;
     if (hasOwnStructure() || isValidOffset(structure()->maxOffset()) || structure()->isBrandedStructure())
         return;
     setStructure(vm, createStructure(vm, realm(), structure()->storedPrototype(), !structure()->isStructureExtensible()));
@@ -12338,6 +12411,7 @@ std::optional<unsigned> ModuleNamespace::find(UniquedStringImpl* name) const
 
 bool ModuleNamespace::tryReadExports(JSGlobalObject* globalObject, Vector<UniquedStringImpl*, 8>& names, MarkedArgumentBuffer& values)
 {
+    ModuleLocker moduleLocker;
     if (m_isDeferred || m_mayNeedEvaluation || m_dynamicExportNames || isValidOffset(structure()->maxOffset()))
         return false;
     auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
@@ -12416,6 +12490,7 @@ bool ModuleNamespace::evaluateIfNeeded(JSGlobalObject* globalObject)
 
 void ModuleNamespace::replaceCapturedValue(JSGlobalObject* globalObject, const Identifier& name, JSValue value)
 {
+    ModuleLocker moduleLocker;
     if (JSObject* capturedValues = m_capturedValues.get())
         capturedValues->putDirectMayBeIndex(globalObject, name, value);
     leaveStructureThatCachesKnow(globalObject->vm());
@@ -12482,8 +12557,8 @@ JSValue Modules::readOffNamespaceThatListsName(ModuleID reader, JSObject* namesp
     auto scope = DECLARE_THROW_SCOPE(*m_instance.vm);
     std::pair<JSObject*, UniquedStringImpl*> read { namespaceOfReader, name.impl() };
     auto* readingNamespace = dynamicDowncast<ModuleNamespace>(namespaceOfReader);
-    bool readsOriginal = m_isBypassingMocks || (readingNamespace && readingNamespace->keepsToModule());
-    if (m_namesBeingReadOffListers.contains(read) && (readsOriginal || (!m_mocks && m_removedMocksInUse.isEmpty()))) [[unlikely]] {
+    bool readsOriginal = ofThread().isBypassingMocks || (readingNamespace && readingNamespace->keepsToModule());
+    if (ofThread().namesBeingReadOffListers.contains(read) && (readsOriginal || (!m_mocks && m_removedMocksInUse.isEmpty()))) [[unlikely]] {
         AbstractModuleRecord* record = readsOriginal && activeMock(reader) ? ensureDisplacedRecord(reader) : recordForResolution(reader);
         RETURN_IF_EXCEPTION(scope, { });
         AbstractModuleRecord::Resolution resolution = record->resolveExport(realm, name);
@@ -12495,12 +12570,12 @@ JSValue Modules::readOffNamespaceThatListsName(ModuleID reader, JSObject* namesp
             RELEASE_AND_RETURN(scope, namespaceOfProvider->get(realm, resolution.localName));
         }
     }
-    m_namesBeingReadOffListers.append(read);
+    ofThread().namesBeingReadOffListers.append(read);
     auto endRead = makeScopeExit([&] {
-        m_namesBeingReadOffListers.removeLast();
+        ofThread().namesBeingReadOffListers.removeLast();
     });
     auto* listingNamespace = dynamicDowncast<ModuleNamespace>(lister);
-    bool shouldBypassMocks = listingNamespace && (m_isBypassingMocks || (readingNamespace && readingNamespace->keepsToModule() && !hasInstances(reader)) || (listingNamespace->activeMock() && importsOriginalDespiteMock(listingNamespace->module(), reader)));
+    bool shouldBypassMocks = listingNamespace && (ofThread().isBypassingMocks || (readingNamespace && readingNamespace->keepsToModule() && !hasInstances(reader)) || (listingNamespace->activeMock() && importsOriginalDespiteMock(listingNamespace->module(), reader)));
     auto* hostNamespace = listingNamespace ? nullptr : dynamicDowncast<JSModuleNamespaceObject>(lister);
     JSObject* mock = hostNamespace && hostNamespace->moduleRecord()->hasLiveExports() ? hostNamespace->moduleRecord()->liveExportsSource() : listingNamespace && !shouldBypassMocks ? listingNamespace->activeMock() : nullptr;
     if (mock) {
@@ -12509,7 +12584,7 @@ JSValue Modules::readOffNamespaceThatListsName(ModuleID reader, JSObject* namesp
         if (!hasName)
             return jsUndefined();
     }
-    SetForScope isBypassingMocks(m_isBypassingMocks, shouldBypassMocks);
+    SetForScope isBypassingMocks(ofThread().isBypassingMocks, shouldBypassMocks);
     RELEASE_AND_RETURN(scope, lister->get(realm, name));
 }
 
@@ -12591,6 +12666,7 @@ void ModuleNamespace::refuseToShowExport(PropertyName name)
 
 bool ModuleNamespace::getOwnPropertySlot(JSObject* object, JSGlobalObject* globalObject, PropertyName name, PropertySlot& slot)
 {
+    ModuleLocker moduleLocker;
     using InternalMethodType = PropertySlot::InternalMethodType;
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -12647,6 +12723,7 @@ bool ModuleNamespace::getOwnPropertySlotByIndex(JSObject* object, JSGlobalObject
 
 void ModuleNamespace::getOwnPropertyNames(JSObject* object, JSGlobalObject* globalObject, PropertyNameArrayBuilder& names, DontEnumPropertiesMode mode)
 {
+    ModuleLocker moduleLocker;
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     auto* thisObject = uncheckedDowncast<ModuleNamespace>(object);
@@ -12715,6 +12792,7 @@ void ModuleNamespace::getOwnPropertyNames(JSObject* object, JSGlobalObject* glob
 
 bool ModuleNamespace::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName name, JSValue value, PutPropertySlot& slot)
 {
+    ModuleLocker moduleLocker;
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     auto* thisObject = uncheckedDowncast<ModuleNamespace>(cell);
@@ -12745,6 +12823,7 @@ bool ModuleNamespace::putByIndex(JSCell* cell, JSGlobalObject* globalObject, uns
 
 bool ModuleNamespace::deleteProperty(JSCell* cell, JSGlobalObject* globalObject, PropertyName name, DeletePropertySlot& slot)
 {
+    ModuleLocker moduleLocker;
     auto scope = DECLARE_THROW_SCOPE(globalObject->vm());
     auto* thisObject = uncheckedDowncast<ModuleNamespace>(cell);
     if (thisObject->isSymbolLikeKey(name.uid()) && name != globalObject->vm().propertyNames->toStringTagSymbol)
@@ -12766,12 +12845,14 @@ bool ModuleNamespace::deleteProperty(JSCell* cell, JSGlobalObject* globalObject,
 
 bool ModuleNamespace::deletePropertyByIndex(JSCell* cell, JSGlobalObject* globalObject, unsigned index)
 {
+    ModuleLocker moduleLocker;
     DeletePropertySlot slot;
     return deleteProperty(cell, globalObject, Identifier::from(globalObject->vm(), index), slot);
 }
 
 bool ModuleNamespace::defineOwnProperty(JSObject* object, JSGlobalObject* globalObject, PropertyName name, const PropertyDescriptor& descriptor, bool shouldThrow)
 {
+    ModuleLocker moduleLocker;
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     auto* thisObject = uncheckedDowncast<ModuleNamespace>(object);
