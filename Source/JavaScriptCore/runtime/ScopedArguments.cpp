@@ -221,7 +221,8 @@ JSArray* ScopedArguments::fastSlice(JSGlobalObject* globalObject, ScopedArgument
         return constructEmptyArray(globalObject, nullptr);
 
     // Determine the optimal indexing type based on the values being sliced
-    IndexingType indexingType = IsArray;
+    // Another thread can assign to a parameter between the two loops, for which it takes no lock.
+    IndexingType indexingType = threadsEnabled() ? ArrayWithContiguous : IsArray;
     for (uint32_t i = 0; i < resultLength; ++i) {
         JSValue value = arguments->getIndexQuickly(startIndex + i);
         indexingType = leastUpperBoundOfIndexingTypeAndValue(indexingType, value);

@@ -140,11 +140,11 @@ NEVER_INLINE UnlinkedCodeBlockType* generateUnlinkedCodeBlockImpl(VM& vm, const 
         unlinkedCodeBlock->setSourceMappingURLDirective(source.provider()->sourceMappingURLDirective());
     unlinkedCodeBlock->setLineStarts(source.provider()->lineStartsIfBuilt());
 
+    // The parser uses nothing of other threads. TDZ environments are shared with the code that they compile.
+    EngineLocker codeLocker { EngineLock::Code };
     RefPtr<TDZEnvironmentLink> parentVariablesUnderTDZ;
     if (variablesUnderTDZ)
         parentVariablesUnderTDZ = TDZEnvironmentLink::create(vm.m_compactVariableMap->get(*variablesUnderTDZ), nullptr);
-    // The parser uses nothing of another thread. The generator shares TDZ environments with code that they compile.
-    EngineLocker codeLocker { EngineLock::Code };
     error = BytecodeGenerator::generate(vm, rootNode.get(), source, unlinkedCodeBlock, codeGenerationMode, parentVariablesUnderTDZ, nullptr, privateNameEnvironment, optimize);
 
     if (error.isValid())

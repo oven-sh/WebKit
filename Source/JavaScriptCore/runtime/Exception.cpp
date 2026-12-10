@@ -139,6 +139,7 @@ void Exception::takeStackFrom(VM& vm, ErrorInstance& error)
 
 Exception* Exception::tryCreateWithStackOfErrorMadeHere(VM& vm, JSValue thrownValue)
 {
+    SharedCellLocker errorLocker { objectToLock(thrownValue) };
     ErrorInstance* error = errorToTakeStackFrom(vm, thrownValue);
     if (!error || !AOT::beginsInTopCompiledFrame(vm, *error->returnAddresses()))
         return nullptr;
@@ -155,6 +156,7 @@ Exception* Exception::tryCreateWithStackOfErrorMadeHere(VM& vm, JSValue thrownVa
 
 NEVER_INLINE bool Exception::tryRetainReturnAddresses(VM& vm, StackCaptureAction action)
 {
+    SharedCellLocker errorLocker { objectToLock(value()) };
     if (ErrorInstance* error = action == StackCaptureAction::CaptureStack ? errorToTakeStackFrom(vm, value()) : nullptr) {
         takeStackFrom(vm, *error);
         return true;

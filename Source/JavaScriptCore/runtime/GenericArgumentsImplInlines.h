@@ -124,7 +124,7 @@ void GenericArgumentsImpl<Type>::getOwnPropertyNames(JSObject* object, JSGlobalO
 template<typename Type>
 bool GenericArgumentsImpl<Type>::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName ident, JSValue value, PutPropertySlot& slot)
 {
-    CellLocker threadLocker { cell };
+    CellLocker threadLocker { receiverToLock(slot, asObject(cell)) };
     Type* thisObject = uncheckedDowncast<Type>(cell);
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -133,7 +133,7 @@ bool GenericArgumentsImpl<Type>::put(JSCell* cell, JSGlobalObject* globalObject,
         && (ident == vm.propertyNames->length
             || ident == vm.propertyNames->callee
             || ident == vm.propertyNames->iteratorSymbol)) {
-        thisObject->overrideThings(globalObject);
+        thisObject->overrideThingsIfNecessary(globalObject);
         RETURN_IF_EXCEPTION(scope, false);
         PutPropertySlot dummy = slot; // This put is not cacheable, so we shadow the slot that was given to us.
         RELEASE_AND_RETURN(scope, Base::put(thisObject, globalObject, ident, value, dummy));
