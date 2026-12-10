@@ -52,6 +52,22 @@ shape. That is enough because of these rules:
 - Every slot of any other published butterfly is a hole or a value of its shape at all times, and the butterfly is not freed or
   reallocated in place before the next collection.
 
+## Strings and symbols
+
+Strings are read without a lock. A `JSString` goes from rope to flat and from flat to atom, each time by one compare-and-swap of
+`m_fiber`. Threads that resolve one rope all do the work and the first wins, unless it is long. Code that was written for one
+thread stays right because of these rules:
+
+- The other words of a rope never change. `JSRopeString::fibers()` answers the rope itself if it has been resolved meanwhile.
+- An 8-bit string stays 8-bit, and a flat string keeps its width. So a string whose atom has the other width does not get it as
+  its `StringImpl`: use what `toAtomString()` returns.
+- `RetainedStrings` keeps a replaced `StringImpl`, and an atom of the other width, for as long as the `JSString` lives.
+
+The threads of a group have one `AtomStringTable`, in shards with a lock each. It has a reference to every atom, so that no thread
+finds one that another is destroying, and it drops those that have no other reference when it grows and after a full collection.
+A bounded number of short atoms and symbols become immortal: their references are not counted, and the atoms are found without a
+lock, so threads that use the same names write to no common memory.
+
 ## Stopping threads
 
 For each pause of a collection, the collector thread stops every thread at its next poll or allocation. A thread that is blocked counts as stopped. The few changes
