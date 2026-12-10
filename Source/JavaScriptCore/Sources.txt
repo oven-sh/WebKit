@@ -1205,6 +1205,7 @@ runtime/TemporalZonedDateTimePrototype.cpp
 runtime/TestRunnerUtils.cpp
 runtime/ThreadAPI.cpp
 runtime/ThreadLocks.cpp
+runtime/ThreadRestriction.cpp
 runtime/ThreadScheduler.cpp
 runtime/ThreadSynchronization.cpp
 runtime/ThrowScope.cpp

@@ -1265,6 +1265,28 @@ Structure* Structure::toUncacheableDictionaryTransition(VM& vm, Structure* struc
     return toDictionaryTransition(vm, structure, UncachedDictionaryKind, deferred);
 }
 
+Structure* Structure::restrictToThreadTransition(VM& vm, Structure* structure, const ClassInfo* classInfo, const TypeInfo& typeInfo, DeferredStructureTransitionWatchpointFire* deferred)
+{
+    ASSERT(classInfo->parentClass == structure->classInfoForCells());
+    DeferGC deferGC(vm);
+    Structure* transition = Structure::create(vm, structure, deferred);
+    transition->m_classInfo = classInfo;
+    transition->m_cellVisitKind = classInfo->cellVisitKind;
+    transition->m_blob = TypeInfoBlob(structure->indexingModeIncludingHistory(), typeInfo);
+    transition->m_outOfLineTypeFlags = typeInfo.outOfLineTypeFlags();
+    transition->setPristineBits({ });
+    transition->setIsQuickPropertyAccessAllowedForEnumeration(false);
+
+    PropertyTable* table = structure->copyPropertyTableForPinning(vm);
+    transition->pin(Locker { transition->m_lock }, vm, table);
+    transition->setMaxOffset(vm, structure->maxOffset());
+    transition->setDictionaryKind(UncachedDictionaryKind);
+    transition->setHasBeenDictionary(true);
+    transition->validateFlags();
+    WTF::storeStoreFence();
+    return transition;
+}
+
 Structure* Structure::sealTransition(VM& vm, Structure* structure, DeferredStructureTransitionWatchpointFire* deferred)
 {
     // (JSObject refuses before it asks for this.)
