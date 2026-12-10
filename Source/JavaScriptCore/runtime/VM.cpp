@@ -2083,6 +2083,7 @@ void VM::promiseRejected(JSPromise* promise)
 
 void VM::drainMicrotasks()
 {
+    didSynchronizeWithOtherThreads();
     if (m_drainMicrotaskDelayScopeCount) [[unlikely]]
         return;
 

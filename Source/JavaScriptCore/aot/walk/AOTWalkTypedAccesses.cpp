@@ -6468,6 +6468,9 @@ bool isBeingMadeByBodyBeingRead(const Walker& walker, ValueID object)
 
 static LayoutID findClassOfAssignedValue(const Walker& walker, const ReceiversOfTypedAccess& receivers, PropertyKeyID key)
 {
+    // Another thread can take the value out of the word between the test and the read.
+    if (walker.program().usesThreads)
+        return { };
     LayoutID only;
     for (LayoutID member : receivers.members) {
         if (walker.program().at(member).kind != LayoutKind::Instance)

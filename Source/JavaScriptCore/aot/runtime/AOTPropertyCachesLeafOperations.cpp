@@ -56,6 +56,7 @@ static ALWAYS_INLINE StructuralRead lookUpGeneric(JSObject* object, UniquedStrin
     if (object->type() == GlobalProxyType && uid->isSymbol() && object->classInfo() == JSGlobalProxy::info())
         object = uncheckedDowncast<JSGlobalProxy>(object)->target();
     for (JSObject* receiver = object;;) {
+        SharedCellLocker threadLocker { object };
         Structure* structure = object->structure();
         TypeInfo info = structure->typeInfo();
         bool hasSymbolsOnlyInStructure = uid->isSymbol() && object->type() == GlobalObjectType && object->methodTable()->getOwnPropertySlot == JSGlobalObject::getOwnPropertySlot;
@@ -994,6 +995,7 @@ std::optional<UniquedStringImpl*> findNameEqualToLongString(JSValue base, JSValu
     UniquedStringImpl* nameWithSameLength = nullptr;
     std::optional<RefPtr<AtomStringImpl>> atom;
     for (JSObject* object = asObject(base); object; object = checksPrototypes ? object->getPrototypeDirect().getObject() : nullptr) {
+        SharedCellLocker threadLocker { object };
         JSObject* holder = object;
         if (Object* compiled = compiledObjectOrNull(object)) {
             if (mayHaveFieldWithNameOfLength(*compiled, length) || hasPendingStars(*compiled))

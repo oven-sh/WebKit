@@ -307,18 +307,20 @@ size_t ChainDependents::removeDeadEntries(VM& vm, CollectionScope scope)
     size_t numberOfDependentsOfDeadObjects = 0;
     bool dropsEvictedDependents = scope == CollectionScope::Full && m_numberOfDependentsAddedSinceOwnersWereAsked >= m_numberOfDependentsLeftWhenOwnersWereAsked;
     size_t numberOfDependentsLeft = 0;
+    bool mayBeStale = m_state.instance.vm->aotState().hasPostedChainChanges;
     m_structuresWithState.removeIf([&](StructureID id) {
         return !vm.heap.isMarked(id.decode());
     });
     m_writtenSinceCollection.forEachRegionToSweep(scope, [&](size_t, size_t) {
         m_dependentsByObject.removeIf([&](auto& entry) {
+            // A holder that another thread has taken off a chain is no longer kept alive by the structure below it.
+            if (mayBeStale) [[unlikely]] {
+                entry.value.forEach([&](const ChainDependent& dependent) {
+                    ownerOf(dependent).mayHaveLostHolder(vm, dependent.subject);
+                });
+            }
             if (!vm.heap.isMarked(entry.key)) {
                 numberOfDependentsOfDeadObjects += entry.value.size();
-                if (threadsEnabled() && m_state.instance.vm->aotState().hasPostedChainChanges) [[unlikely]] {
-                    entry.value.forEach([&](const ChainDependent& dependent) {
-                        ownerOf(dependent).didLoseChainObject(vm, dependent.subject);
-                    });
-                }
                 return true;
             }
             if (!dropsEvictedDependents)

@@ -32,6 +32,7 @@
 #include "AOTRuntimeRecords.h"
 #include "AOTRuntimeReporter.h"
 #include "AOTSchemaRuntimeOperations.h"
+#include "AOTSharedTables.h"
 #include "AOTSiteAnswersOfGetters.h"
 #include "AOTStaleAnswers.h"
 #include "AOTState.h"
@@ -1786,8 +1787,20 @@ JSCell* PropertyCaches::keyForTraps(UniquedStringImpl* uid)
     return key;
 }
 
+JSObject* PropertyCaches::preparationOfAllThreadsUnder(UniquedStringImpl* uid) const
+{
+    TablesReadLocker tablesLocker { m_state };
+    return m_state.home.preparationsBeforeLookups.get(uid);
+}
+
 void PropertyCaches::prepareHoldersBeforeLookupsUnder(Symbol* symbol, JSObject* function)
 {
+    if (threadsEnabled()) [[unlikely]] {
+        m_state.immortalCells->add(symbol);
+        m_state.immortalCells->add(function);
+        TablesLocker tablesLocker { m_state };
+        m_state.home.preparationsBeforeLookups.set(&symbol->uid(), function);
+    }
     Locker locker { m_state.caches->lock() };
     m_preparationsBeforeLookups.set(&symbol->uid(), PreparationBeforeLookups { symbol, function });
     symbol->setPerCellBit(true);

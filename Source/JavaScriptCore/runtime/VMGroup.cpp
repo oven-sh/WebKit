@@ -250,6 +250,7 @@ bool VMGroup::stopAtPoll(VM& vm)
         vm.groupMember()->m_hasBeenInReach.store(true, std::memory_order_relaxed);
     if (m_stopper.load() && (m_purposeOfStop.load() & stoppedFor))
         stopUntilResumed(vm, stoppedFor);
+    vm.didSynchronizeWithOtherThreads();
     return !m_stopper.load();
 }
 
@@ -588,6 +589,7 @@ VM* BlockingScope::enter()
 void BlockingScope::leave(VM& vm)
 {
     vm.heap.acquireAccess();
+    vm.didSynchronizeWithOtherThreads();
 }
 
 bool VMGroup::isRunning(const VM& vm) const

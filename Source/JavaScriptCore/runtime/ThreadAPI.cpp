@@ -19,6 +19,7 @@
 #include "ThreadSynchronization.h"
 #include "WeakMapImplInlines.h"
 #include <wtf/RunLoop.h>
+#include <wtf/Scope.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace JSC {
@@ -460,6 +461,9 @@ static JSValue waitOnProperty(JSGlobalObject* globalObject, const AtomicProperty
 
 EncodedJSValue performPropertyAtomic(JSGlobalObject* globalObject, CallFrame* callFrame, PropertyAtomic operation)
 {
+    auto didSynchronize = makeScopeExit([&] {
+        globalObject->vm().didSynchronizeWithOtherThreads();
+    });
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSObject* object = asObject(callFrame->uncheckedArgument(0));

@@ -639,7 +639,7 @@ ALWAYS_INLINE ASCIILiteral JSObject::putDirectInternal(VM& vm, PropertyName prop
 #if ENABLE(AOT)
                 if (error.isNull() && mayBePrototype() && vm.hasCompiledCode()) {
                     slot.disableCaching();
-                    vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Change, this, propertyName.uid());
+                    vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Replace, this, propertyName.uid());
                 }
 #endif
                 return error;
@@ -688,7 +688,7 @@ ALWAYS_INLINE ASCIILiteral JSObject::putDirectInternal(VM& vm, PropertyName prop
                 ASSERT(!(attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue));
 #if ENABLE(AOT)
                 if (vm.hasCompiledCode() && mayBePrototype()) [[unlikely]]
-                    vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Change, this, propertyName.uid());
+                    vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Replace, this, propertyName.uid());
                 else
 #endif
                     slot.setExistingProperty(this, offset);
@@ -756,7 +756,7 @@ ALWAYS_INLINE ASCIILiteral JSObject::putDirectInternal(VM& vm, PropertyName prop
             ASSERT(!(currentAttributes & PropertyAttribute::AccessorOrCustomAccessorOrValue));
 #if ENABLE(AOT)
             if (vm.hasCompiledCode() && mayBePrototype()) [[unlikely]]
-                vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Change, this, propertyName.uid());
+                vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Replace, this, propertyName.uid());
             else
 #endif
                 slot.setExistingProperty(this, offset);

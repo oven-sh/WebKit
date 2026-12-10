@@ -92,7 +92,7 @@ public:
     virtual bool keepChainDependent(VM&, uint32_t, UniquedStringImpl*, [[maybe_unused]] unsigned hashOfUID, const CreatedMembers&) { return false; }
     virtual bool readsValuesInPlace() const { return false; }
     // At the end of a collection: another thread took the object off the chain, and it died before this one heard of that.
-    virtual void didLoseChainObject(VM&, uint32_t) { }
+    virtual void mayHaveLostHolder(VM&, uint32_t) { }
 };
 
 enum class ChainDependentOwnerID : uint8_t { NoOwner = UINT8_MAX };

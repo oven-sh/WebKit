@@ -190,6 +190,7 @@ JSValue JSThreadLock::hold(JSGlobalObject* globalObject, JSValue function, const
             return { };
     }
     scope.release();
+    vm.didSynchronizeWithOtherThreads();
     JSValue result = call(globalObject, function, callData, jsUndefined(), ArgList { });
     release(holder);
     return result;
@@ -271,6 +272,7 @@ void JSThreadLock::didAcquireAsync(JSGlobalObject* globalObject, const AsyncRequ
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
+    vm.didSynchronizeWithOtherThreads();
     Holder holder = request.holder;
 
     if (request.function.isUndefined()) {
@@ -344,6 +346,7 @@ void JSThreadCondition::wait(JSGlobalObject* globalObject, JSThreadLock* lock)
             m_waiters.wake(1);
         return;
     }
+    vm.didSynchronizeWithOtherThreads();
     if (vmInAsyncHold == &vm)
         lock->m_vmInAsyncHold.store(&vm);
 }

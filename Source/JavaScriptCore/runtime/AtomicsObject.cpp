@@ -219,7 +219,10 @@ EncodedJSValue atomicReadModifyWrite(JSGlobalObject* globalObject, CallFrame* ca
     JSValue args[2 + Func::numExtraArgs];
     for (unsigned i = 2 + Func::numExtraArgs; i--;)
         args[i] = callFrame->argument(i);
-    return atomicReadModifyWrite(globalObject, globalObject->vm(), args, func);
+    VM& vm = globalObject->vm();
+    EncodedJSValue result = atomicReadModifyWrite(globalObject, vm, args, func);
+    vm.didSynchronizeWithOtherThreads();
+    return result;
 }
 
 struct AddFunc {
