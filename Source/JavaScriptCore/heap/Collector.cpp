@@ -114,6 +114,9 @@ private:
         return WorkResult::Continue;
     }
 
+    // A group cannot collect without this thread, and the program may use up all that the system allows.
+    bool shouldSleep(const AbstractLocker&) final { return !m_collector.m_group; }
+
     void threadDidStart() final
     {
         Thread::registerGCThread(GCThreadType::Main);

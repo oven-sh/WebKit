@@ -162,6 +162,7 @@ public:
     // For Heap.
     void acquireAccess(VM&);
     void releaseAccess(VM&);
+    bool canWaitForCollector(const VM&) const;
     void waitForCollector(VM&, const ScopedLambda<bool()>& isDone);
     bool reportAllocation(VM&);
     void stopForCollectionIfNecessary(VM&);
@@ -178,7 +179,7 @@ public:
     void resumeAfterPause(bool endsCollection);
     size_t bytesAllowedPerCycle() const { return m_bytesAllowed.load(std::memory_order_relaxed); }
     size_t bytesAllocatedThisCycle() const { return m_bytesAllocated.load(std::memory_order_relaxed); }
-    bool collectorWaitsForStragglers() const { return m_collectorWaitsForStragglers.load(std::memory_order_relaxed); }
+    bool collectorWaitsForStragglers() const { return m_collectorWaitsForStragglers.load(); }
 
     // For LazyProperty. Under EngineLock::Code.
     struct LazyInitialization {
@@ -257,6 +258,9 @@ private:
     std::atomic<bool> m_collectorWaitsForStragglers { false };
     Atomic<unsigned> m_numberOfCollections { 0 };
     std::atomic<size_t> m_bytesAllowed { 0 };
+    // By then the collector should have stopped the threads.
+    std::atomic<size_t> m_bytesWhenPauseIsOverdue { 0 };
+    bool m_isInFirstPause { true };
     Members m_stoppedByCollector;
 
     Lock m_lock;

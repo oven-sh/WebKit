@@ -225,7 +225,8 @@ bool HeapVerifier::validateJSCell(VM* expectedVM, JSCell* cell, CellProfile* pro
     }
 
     if (expectedVM) {
-        VM* cellVM = &cell->vm();
+        expectedVM = &expectedVM->rootVM();
+        VM* cellVM = &cell->vm().rootVM();
         if (cellVM != expectedVM) {
             printHeaderAndCell();
             dataLog(" is from a different VM: expected:", RawPointer(expectedVM), " actual:", RawPointer(cellVM), "\n");
@@ -254,7 +255,7 @@ bool HeapVerifier::validateJSCell(VM* expectedVM, JSCell* cell, CellProfile* pro
             return false;
         }
 
-        VM* structureVM = &structure->vm();
+        VM* structureVM = &structure->vm().rootVM();
         if (structureVM != expectedVM) {
             printHeaderAndCell();
             dataLog(" has structure ", RawPointer(structure), " from a different VM: expected:", RawPointer(expectedVM), " actual:", RawPointer(structureVM), "\n");
@@ -304,7 +305,7 @@ bool HeapVerifier::validateJSCell(VM* expectedVM, JSCell* cell, CellProfile* pro
             return false;
         }
         
-        VM* structureStructureVM = &structureStructure->vm();
+        VM* structureStructureVM = &structureStructure->vm().rootVM();
         if (structureStructureVM != expectedVM) {
             printHeaderAndCell();
             dataLog(" has structure ", RawPointer(structure), " whose structure ", RawPointer(structureStructure), " is from a different VM: expected:", RawPointer(expectedVM), " actual:", RawPointer(structureStructureVM), "\n");

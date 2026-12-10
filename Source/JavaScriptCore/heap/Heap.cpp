@@ -2085,6 +2085,9 @@ void Heap::collect(Synchronousness synchronousness, GCRequest request)
     ASSERT(vm().currentThreadIsHoldingAPILock());
     assertIsAccessHolder();
 
+    if (VMGroup* group = vm().group(); group && !group->canWaitForCollector(vm()))
+        synchronousness = Async;
+
     // A synchronous request needs a collection that starts after it; an asynchronous one doesn't.
     if (synchronousness == Async && m_collector->isSubsumedByQueuedRequest(request))
         return;
