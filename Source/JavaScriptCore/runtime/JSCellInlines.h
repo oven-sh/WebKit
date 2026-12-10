@@ -258,6 +258,9 @@ ALWAYS_INLINE bool JSCell::isPristine() const
 
 ALWAYS_INLINE void JSCell::setStructure(VM& vm, Structure* structure)
 {
+    if (ASSERT_ENABLED && isObject())
+        CellLockValidation::willWrite(this);
+    publicationFence();
     ASSERT(m_type != CompiledEnvironmentType);
 #if ENABLE(AOT)
     ASSERT(structure->classInfoForCells() == this->structure()->classInfoForCells() || AOT::PropertyWalk::convertsToOrdinaryObject(this->structure()->classInfoForCells(), structure->classInfoForCells()));
