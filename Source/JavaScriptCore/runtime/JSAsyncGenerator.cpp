@@ -27,6 +27,7 @@
 #include "JSAsyncGenerator.h"
 
 #include "JSAsyncFunctionGenerator.h"
+#include "JSAsyncGeneratorInlines.h"
 #include "JSCInlines.h"
 #include "JSInternalFieldObjectImplInlines.h"
 #include "JSPromise.h"
@@ -79,5 +80,17 @@ void JSAsyncGenerator::visitChildrenImpl(JSCell* cell, Visitor& visitor)
 }
 
 DEFINE_VISIT_CHILDREN(JSAsyncGenerator);
+
+JSObject* JSAsyncGenerator::dequeueUnderLock(VM& vm)
+{
+    CellLocker threadLocker { this };
+    return dequeueImpl(vm);
+}
+
+bool JSAsyncGenerator::tryBecomeIdleUnderLock(int32_t state)
+{
+    CellLocker threadLocker { this };
+    return tryBecomeIdleImpl(state);
+}
 
 } // namespace JSC

@@ -102,6 +102,39 @@ static void emitSaveRegistersInAdapter(StubAssembler& jit, GPRReg instance)
 #endif
 }
 
+void emitCallWithoutInstance(StubAssembler& jit, Entry entry, GPRReg vm, GPRReg argument, GPRReg result)
+{
+    RELEASE_ASSERT(vm != GPRInfo::argumentGPR0);
+    jit.move(argument, GPRInfo::argumentGPR0);
+    jit.loadPtr(Address(vm, VM::offsetOfAOTState() + OBJECT_OFFSETOF(VMState, runtimeTable)), vm);
+    static_assert(!RuntimeTable::offsetOfEntries());
+#if defined(BUN_HARDENED)
+    jit.loadPtr(Address(vm), vm);
+#endif
+    jit.loadPtr(Address(vm, offsetInRuntimeTable(entry)), vm);
+    jit.call(vm, OperationPtrTag);
+    jit.move(GPRInfo::returnValueGPR, result);
+}
+
+static void emitLoadInstanceOfCallee(StubAssembler& jit, GPRReg vm, GPRReg callee, GPRReg instance)
+{
+    jit.loadPtr(Address(vm, VM::offsetOfAOTState() + VMState::offsetOfOnlyInstance()), instance);
+    Jump hasSeveralInstances = jit.branchTestPtr(CCallHelpers::Zero, instance);
+    Label hasInstance = jit.label();
+    jit.addOutOfLinePart([=](StubAssembler& jit) {
+        hasSeveralInstances.link(&jit);
+        jit.load64(Address(vm, VM::offsetOfAOTState() + VMState::offsetOfEntriesWithSeveralInstances()), instance);
+        jit.add64(TrustedImm32(1), instance);
+        jit.store64(instance, Address(vm, VM::offsetOfAOTState() + VMState::offsetOfEntriesWithSeveralInstances()));
+        jit.load32(Address(callee, JSCell::structureIDOffset()), instance);
+        jit.add64(Address(vm, VM::offsetOfAOTState() + VMState::offsetOfStructureIDBase()), instance);
+        jit.loadPtr(Address(instance, Structure::realmOffset()), instance);
+        jit.loadPtr(Address(instance, JSGlobalObject::offsetOfAOTInstance()), instance);
+        jit.store8(TrustedImm32(1), Address(instance, AOT_INSTANCE_OFFSET(propertyCaches.hasRunSinceClear)));
+        jit.jump().linkTo(hasInstance, &jit);
+    });
+}
+
 void emitEnterAdapter(StubAssembler& jit, unsigned extraBytes)
 {
     const GPRReg instance = jit.reuseScratch(StubRegister::EntryT12);
@@ -111,21 +144,13 @@ void emitEnterAdapter(StubAssembler& jit, unsigned extraBytes)
     jit.loadPtr(incomingFrameSlot(CallFrameSlot::callee), callee);
     jit.move(callee, scratch);
     loadCellVM(jit, scratch);
-    jit.loadPtr(Address(scratch, VM::offsetOfAOTState() + VMState::offsetOfOnlyInstance()), instance);
-    Jump hasSeveralInstances = jit.branchTestPtr(CCallHelpers::Zero, instance);
-    Label hasInstance = jit.label();
-    jit.addOutOfLinePart([=](StubAssembler& jit) {
-        hasSeveralInstances.link(&jit);
-        jit.load64(Address(scratch, VM::offsetOfAOTState() + VMState::offsetOfEntriesWithSeveralInstances()), instance);
-        jit.add64(TrustedImm32(1), instance);
-        jit.store64(instance, Address(scratch, VM::offsetOfAOTState() + VMState::offsetOfEntriesWithSeveralInstances()));
-        jit.load32(Address(callee, JSCell::structureIDOffset()), instance);
-        jit.add64(Address(scratch, VM::offsetOfAOTState() + VMState::offsetOfStructureIDBase()), instance);
-        jit.loadPtr(Address(instance, Structure::realmOffset()), instance);
-        jit.loadPtr(Address(instance, JSGlobalObject::offsetOfAOTInstance()), instance);
-        jit.store8(TrustedImm32(1), Address(instance, AOT_INSTANCE_OFFSET(propertyCaches.hasRunSinceClear)));
-        jit.jump().linkTo(hasInstance, &jit);
-    });
+    if (jit.options().usesThreads) {
+        jit.emitFunctionPrologue();
+        emitCallWithoutInstance(jit, Entry::InstanceToEnter, scratch, callee, instance);
+        jit.emitFunctionEpilogue();
+        jit.loadPtr(incomingFrameSlot(CallFrameSlot::callee), callee);
+    } else
+        emitLoadInstanceOfCallee(jit, scratch, callee, instance);
 
     jit.emitFunctionPrologue();
     static_assert(!(AdapterFrame::saveAreaSize % stackAlignmentBytes()));

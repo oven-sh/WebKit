@@ -147,6 +147,7 @@ inline bool Structure::hasIndexingHeader(const JSCell* cell) const
 
 inline void Structure::addTransitionWatchpoint(Watchpoint* watchpoint) const
 {
+    ASSERT_WITH_MESSAGE(!threadsEnabled() || m_transitionWatchpointSet.inflatedSetConcurrently(), "See prepareToWatchTransitions()");
     ASSERT(transitionWatchpointSetIsStillValid());
     m_transitionWatchpointSet.add(watchpoint);
 }
