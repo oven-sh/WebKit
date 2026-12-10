@@ -33,6 +33,7 @@ private:
     Match match(const BuiltinType&, Object) const;
     void apply(const BuiltinOverload&) const;
     bool applyTimer(const BuiltinOverload&, Node result) const;
+    void describeIfRefused(const BuiltinParameter&) const;
     void inspect(Node, const BuiltinParameter&, const BuiltinOverload&) const;
     Node make(BuiltinTypeID, unsigned depth = 0) const;
     Node makeInstance(const BuiltinTypePart&, BuiltinFreshness, unsigned depth) const;
@@ -270,6 +271,29 @@ void RowFollower::inspect(Node given, const BuiltinParameter& parameter, const B
     });
 }
 
+// The message has the name of its constructor, or else what it prints as, which a function under a symbol can decide.
+void RowFollower::describeIfRefused(const BuiltinParameter& parameter) const
+{
+    if (!parameter.roles.contains(BuiltinOperandRole::DescribedWhenRefused))
+        return;
+    Flow& flow = m_flow;
+    Step step = m_call.step;
+    Node refused = flow.newNode(step);
+    Node given = operand(parameter.operand);
+    flow.follows(given, refused);
+    flow.watch(given, [self = *this, &parameter, refused](Object object) {
+        const ObjectData& data = self.m_flow.at(object);
+        bool isAccepted = parameter.accepted && !self.m_flow.builtins.at(parameter.accepted).isAnything() && self.match(self.m_flow.builtins.at(parameter.accepted), object) == Match::Yes;
+        if (!data.isPrimitive() && data.kind != ObjectKind::Builtin && !isAccepted)
+            self.m_flow.add(refused, object);
+    });
+    flow.whenFilled(refused, [=, &flow] {
+        Node named = flow.join(step, { refused, flow.get(step, refused, flow.keyOf(BuiltinNames::constructor), Depth::WithoutBuiltinMembers) });
+        flow.convert(step, flow.get(step, named, flow.keyOf(BuiltinNames::name), Depth::WithoutBuiltinMembers));
+        flow.whenFilled(flow.get(step, refused, Key::anySymbol(), Depth::WithoutBuiltinMembers), [=, &flow] { flow.escape(step, refused); });
+    });
+}
+
 // A function of the global object that calls back later does so from the event loop of its caller.
 bool RowFollower::applyTimer(const BuiltinOverload& overload, Node result) const
 {
@@ -301,13 +325,20 @@ void RowFollower::apply(const BuiltinOverload& overload) const
     flow.flow(result, m_call.result);
     for (const BuiltinResultProperty& property : overload.result.properties)
         flow.store(step, result, flow.keyOf(property.name), make(property.type, 1));
+    if (overload.receiver)
+        describeIfRefused(*overload.receiver);
+    for (const BuiltinParameter& parameter : overload.parameters)
+        describeIfRefused(parameter);
     if (applyTimer(overload, result))
         return;
-    if (overload.effects.capability == BuiltinCapability::JS && !overload.flags.contains(BuiltinOverloadFlag::RunsOnlyOperandCode))
+    // A host that runs or keeps code may hand it any of its own objects that take part in the call.
+    auto letHostObjectsGo = [&flow, step, all = flow.join(step, { result, m_call.thisValue, flow.argumentsFrom(m_call, 0) })] {
         flow.didRunUnknownCode(step);
-    if (!overload.flow.handlerCalls.empty())
-        flow.didRunUnknownCode(step);
-    if (!overload.flow.handlerCalls.empty() || !overload.flow.callbacks.empty() )
+        flow.escape(step, flow.select(step, all, [](auto& data) { return data.isOfHost && data.isMadeByProgram(); }));
+    };
+    if (!overload.flow.handlerCalls.empty() || (overload.effects.capability == BuiltinCapability::JS && !overload.flags.contains(BuiltinOverloadFlag::RunsOnlyOperandCode)))
+        letHostObjectsGo();
+    if (!overload.flow.callbacks.empty())
         flow.escape(step, result);
 
     auto isOfBytes = [](const ObjectData& data) { return data.isView || data.is(BuiltinClasses::DataView) || data.is(BuiltinClasses::ArrayBuffer) || data.is(BuiltinClasses::SharedArrayBuffer); };
@@ -335,8 +366,6 @@ void RowFollower::apply(const BuiltinOverload& overload) const
             if (!isHolder && (!parameter.accepted || parameter.conversion != BuiltinConversion::None || self.match(self.m_flow.builtins.at(parameter.accepted), object) != Match::No))
                 self.m_flow.add(accepted, object);
         });
-        if (parameter.roles.contains(BuiltinOperandRole::DescribedWhenRefused))
-            flow.get(step, flow.get(step, node, flow.keyOf(BuiltinNames::constructor), Depth::WithoutBuiltinMembers), flow.keyOf(BuiltinNames::name), Depth::WithoutBuiltinMembers);
 
         OperandUses uses = parameter.uses - OperandUses { OperandUse::Inspects, OperandUse::ReadsContents, OperandUse::WritesContents, OperandUse::AppliesTransitively, OperandUse::AppliesToContents, OperandUse::Returns };
         bool isKept = parameter.protocols.containsAny({ Protocol::Species, Protocol::Thenable, Protocol::HasInstance }) || parameter.roles.containsAny({ BuiltinOperandRole::KeepsWhatCanBeReached, BuiltinOperandRole::PrivateFieldsAreCompared })
@@ -348,8 +377,10 @@ void RowFollower::apply(const BuiltinOverload& overload) const
             flow.initialize(step, result, Slot::Buffer, flow.join(step, { flow.select(step, bytes, [](auto& data) { return !data.isView; }), flow.load(step, bytes, Slot::Buffer, AccessKind::Hold) }));
             return flow.escape(step, flow.select(step, accepted, [=](auto& data) { return !isOfBytes(data); }));
         }
-        if (isKept || uses)
+        if (isKept || uses) {
+            flow.whenFilled(flow.select(step, accepted, [](auto& data) { return !data.isPrimitive(); }), letHostObjectsGo);
             return flow.escape(step, accepted);
+        }
         inspect(accepted, parameter, overload);
         // The result may be, or lead to, what the operand keeps for native code.
         flow.watch(result, [=, &flow](Object object) {
@@ -956,11 +987,16 @@ Node Flow::describe(Step step, Node base, Key key, Depth depth)
             add(values, found);
         else if (at(found).isMadeByProgram())
             flow(load(step, nodeOf(found), Slot::Target, AccessKind::Hold), functions);
-        else {
+        else if (at(found).builtin == Builtins::ObjectPrototype__proto__) {
+            // Any call under a computed name may find __lookupGetter__, so this is common.
+            Object function = allocate(step, ObjectKind::BoundFunction, Builtins::FunctionPrototype, tag);
+            at(function).builtin = at(found).builtin;
+            add(functions, function);
+        } else {
             add(values, unknownObject);
             add(functions, unknownObject);
-            if (at(found).builtin == Builtins::ObjectPrototype__proto__ || at(found).builtin == Builtins::ThreadCurrent)
-                add(m_escaped, objectOf(at(found).builtin == Builtins::ThreadCurrent ? Builtins::Thread : Builtins::ObjectSetPrototypeOf));
+            if (at(found).builtin == Builtins::ThreadCurrent)
+                add(m_escaped, objectOf(Builtins::Thread));
         }
     });
     store(step, descriptor, Key::anyText(), m_number);

@@ -10,6 +10,7 @@
 
 #include "AOTBuildContext.h"
 #include "AOTSharingFlow.h"
+#include <wtf/Scope.h> // DBG
 
 // The second half of the sharing analysis: where and when the steps of a Flow run, and which of their accesses can race.
 
@@ -1257,15 +1258,19 @@ void Classifier::explain(SharingTables& tables)
 
 static bool analyze(const Facts& facts, const Limits& limits, bool explains, SharingTables& tables)
 {
+    auto t0 = MonotonicTime::now(); // DBG
     Flow flow(facts, limits);
+    auto dbg = makeScopeExit([&] { if (getenv("SHDBG")) dataLogLn("DBG end work=", flow.m_work, " cannot=", flow.m_cannotFollow, " above=", flow.unknownCodeWritesToPrototypes(), " unseen=", facts.unseenCodeCanRun(), " nodes=", flow.nodes.size(), " t=", (MonotonicTime::now() - t0).milliseconds()); }); // DBG
     while (flow.solve()) {
         Classifier classifier(flow);
+        if (getenv("SHDBG")) dataLogLn("DBG solved work=", flow.m_work, " objects=", flow.objects.size(), " nodes=", flow.nodes.size(), " acts=", flow.activations.size(), " t=", (MonotonicTime::now() - t0).milliseconds()); // DBG
         if (!classifier.findWhatIsPublished())
             return false;
         if (classifier.revealEscapesToThreads())
             continue;
         classifier.findRaces();
         classifier.fill(tables);
+        if (getenv("SHDBG")) { unsigned n[3] { }; for (auto& r : tables.functions) for (auto v : r.values) ++n[(int)v.operation]; dataLogLn("DBG ops ", n[0], " ", n[1], " ", n[2]); for (unsigned i = 0; i < tables.functions.size(); ++i) { auto& f = flow.program.functions[i]; if (!tables.functions[i].body && !flow.isOfLibrary(FunctionID(i)) && facts.mayBeReached(FunctionID(i)) && facts.bodies().has(FunctionID(i))) dataLogLn("DBG unfollowed f", i, " ", String::fromUTF8(flow.program.string(flow.program.at(f.module).displayPath)), ":", flow.program.lineColumnFor(f.module, f.position).line, " ", f.position, " ", f.name ? String::fromUTF8(flow.program.string(f.name)) : String()); } } // DBG
         if (explains)
             classifier.explain(tables);
         return true;

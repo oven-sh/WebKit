@@ -521,9 +521,12 @@ Node BodyFollower::followData(const DataNode& root)
     Vector<Pending, 16> worklist { { &root, { }, { } } };
     while (!worklist.isEmpty()) {
         auto [node, holder, key] = worklist.takeLast();
-        Node value = std::holds_alternative<DataNode::String>(node->cases) ? flow.m_string : flow.m_number;
+        Node value = flow.m_number;
         constexpr unsigned mostLists = 16;
-        if (auto* array = std::get_if<DataNode::Array>(&node->cases)) {
+        if (auto* string = std::get_if<DataNode::String>(&node->cases)) {
+            flow.didSpell(flow.keyOf(string->value));
+            value = flow.m_string;
+        } else if (auto* array = std::get_if<DataNode::Array>(&node->cases)) {
             value = made.ensure(wordOf(0, key.bits()), [&] { return flow.newInstance(m_step, BuiltinClasses::Array, std::min<unsigned>(made.size(), mostLists)); }).iterator->value;
             for (const DataNode& element : array->elements)
                 worklist.append({ &element, value, Key::element() });
@@ -637,6 +640,7 @@ Node BodyFollower::followOperation(const BodyValue& value)
     case Opcode::BigInt:
         return literal(flow.m_number, Key::element());
     case Opcode::String:
+        flow.didSpell(flow.keyOf(value.string()));
         return literal(flow.m_string, flow.keyOf(value.string()));
     case Opcode::StrictEq:
     case Opcode::ToBoolean:

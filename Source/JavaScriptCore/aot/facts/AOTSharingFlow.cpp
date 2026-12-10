@@ -22,6 +22,8 @@ Flow::Flow(const Facts& facts, const Limits& limits)
     size_t next = 0;
     for (ASCIILiteral name : { "undefined"_s, "null"_s, "true"_s, "false"_s })
         m_namesOfOddPrimitives[next++] = program.strings.find(byteCast<uint8_t>(name.span()));
+    if (StringID name = program.strings.find(byteCast<uint8_t>("prepareStackTrace"_span)))
+        m_keyOfStackTraceHook = keyOf(name);
     for (ObjectKind kind : { ObjectKind::Number, ObjectKind::String, ObjectKind::Symbol, ObjectKind::Unknown, ObjectKind::UnknownProperty })
         newObject(kind);
     m_number = newConstant({ numberObject });
@@ -65,10 +67,8 @@ Flow::Flow(const Facts& facts, const Limits& limits)
     whenFilled(m_leaksWayToThreads, [this] {
         whenFilled(m_climbsFromUnknown, [this] { add(m_escaped, objectOf(Builtins::Thread)); });
     });
-    watch(foundIn(objectOf(Builtins::Error), keyNamed("prepareStackTrace"_s), Depth::WithoutBuiltinMembers), [this](Object hook) {
-        if (at(hook).isFunction() || at(hook).isAccessor() || hook == unknownObject)
-            add(m_hooksStackTraces, hook);
-    });
+    // Also filled by whatever spells the name.
+    flow(select({ }, storedIn(objectOf(Builtins::Error), Key::anyText()), [](auto& data) { return data.isFunction() || data.kind == ObjectKind::Unknown; }), m_hooksStackTraces);
     whenFilled(m_hooksStackTraces, [this] {
         everyThreadRunsUnknownCode = true;
         flow(m_errors, m_escaped);
@@ -77,6 +77,7 @@ Flow::Flow(const Facts& facts, const Limits& limits)
     whenFilled(m_readsCallers, [this] { flow(m_sloppyClosures, m_escaped); });
     if (facts.unseenScriptsCanRun() || facts.unseenCodeCanRun()) {
         m_mayListenForUncaught = true;
+        add(m_hooksStackTraces, unknownObject);
         add(m_climbsFromUnknown, unknownObject);
         add(willStoreIn(m_writesToPrototypes, Key::anyText()), unknownProperty);
         add(willStoreIn(m_writesToPrototypes, Key::anySymbol()), unknownProperty);
@@ -730,6 +731,12 @@ void Flow::didLeakBuiltin(BuiltinID id)
         store(unknownStep, m_unknown, Slot::Prototype, { });
 }
 
+void Flow::didSpell(Key key)
+{
+    if (key == m_keyOfStackTraceHook)
+        add(m_hooksStackTraces, unknownObject);
+}
+
 // For a read whose result the program gets.
 void Flow::willReadByName(Node receiver, Key key)
 {
@@ -858,6 +865,7 @@ Node Flow::load(Step step, Node base, Key key, AccessKind kind)
 
 void Flow::store(Step step, Node base, Key key, Node value, AccessKind kind)
 {
+    didSpell(key);
     access({ step, base, key, kind, false, { }, value });
     watch(base, [=, this](Object object) {
         const ObjectData& data = at(object);
@@ -881,6 +889,13 @@ void Flow::store(Step step, Node base, Key key, Node value, AccessKind kind)
         if (kind == AccessKind::Hold) {
             places[placeOf(object, key)].isThereFromBirth = true;
             return;
+        }
+        // The host may have other ways to its objects, and it may read what is added to them.
+        if (data.isOfHost && data.isMadeByProgram() && key != Slot::Target) {
+            BuiltinName name = builtinNameOf(key);
+            BuiltinID member = name ? builtins.findForInstance(data.builtinClass, name).member : BuiltinID();
+            if (kind == AccessKind::Reshape || !member || builtins.at(member).kind != BuiltinKind::Accessor)
+                add(m_escaped, object);
         }
         // set() takes its value to go to the accessor.
         if (data.is(BuiltinClasses::ThreadLocal) && (key == Slot::Prototype || key == Key::anyText() || key == keyOf(BuiltinNames::value)))
@@ -1310,6 +1325,10 @@ void Flow::callModel(Object callee, BuiltinCallMode mode, const Call& given)
     call.isOfOperation = false;
 
     const ObjectData& data = at(callee);
+    if (data.builtin && data.kind == ObjectKind::BoundFunction) {
+        callBuiltin(data.builtin, BuiltinCallMode::Get, call);
+        mode = BuiltinCallMode::Set;
+    }
     if (data.builtin)
         return callBuiltin(data.builtin, mode, call);
     Node target = load(step, nodeOf(callee), Slot::Target, AccessKind::Hold);

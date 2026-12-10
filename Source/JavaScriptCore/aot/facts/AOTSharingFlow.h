@@ -381,6 +381,7 @@ private:
     void raiseReach(Object, Reach);
     void leakContents(Object, const Place&);
     void didLeakBuiltin(BuiltinID);
+    void didSpell(Key);
     void willReadByName(Node receiver, Key);
     void didRunUnknownCode(Step);
     void escape(Step, Node);
@@ -461,6 +462,7 @@ private:
     void addPrimitivesOf(const BuiltinType&, Node);
     bool runsStatefulLibrary(BuiltinID);
 
+    public: // DBG
     Limits m_limits;
     uint64_t m_work { 0 };
     uint64_t m_copiedValues { 0 };
@@ -488,6 +490,7 @@ private:
     BitVector m_exposedModules;
     BitVector m_modulesEvaluatedAtAnyTime;
     std::array<StringID, 4> m_namesOfOddPrimitives;
+    Key m_keyOfStackTraceHook;
 
     Node m_number;
     Node m_string;
