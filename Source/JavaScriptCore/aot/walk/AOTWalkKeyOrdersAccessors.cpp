@@ -968,7 +968,8 @@ static void noteStaticField(Walker& walker, KnownNote note, VariableID variable,
 
 static void noteStaticFieldInVariable(Walker& walker, VariableID variable, PropertyKeyID key, Reference held)
 {
-    noteStaticField(walker, KnownNote::StaticFieldInVariable, variable, key, held);
+    // At any poll, another thread may move all static fields of the class out of their variables, shared or not.
+    noteStaticField(walker, walker.hasThreads() ? KnownNote::StaticFieldValue : KnownNote::StaticFieldInVariable, variable, key, held);
 }
 
 static std::optional<uint64_t> findStaticFieldValue(Walker& walker, VariableID variable)
@@ -1001,7 +1002,7 @@ static void storeStaticFieldInVariable(Walker& walker, Reference object, Variabl
 
 static void storeInArmWithStaticField(Walker& walker, Reference object, VariableID variable, PropertyKeyID key, Reference before, Reference stored, Origin origin)
 {
-    if (before && walker.canRecordUndoableStore())
+    if (before && !walker.hasThreads() && walker.canRecordUndoableStore())
         walker.recordUndoableStaticStore(variable, key, object, before);
     Draft store(Opcode::PutStaticField, origin);
     store.setVariable(variable);
@@ -1372,7 +1373,8 @@ bool accessStaticFieldInVariable(Walker& walker, const BodyValue& access)
         return true;
     }
 
-    if (!testsHeir && walker.iterationsKeepStaticFields() && walker.isInvariantInSpecializedVersion(object, purity)) {
+    auto mayMoveBetweenIterations = [&] { return walker.hasThreads() && (isStore || walker.iterationsStoreUnderKey(access.key())); };
+    if (!testsHeir && walker.iterationsKeepStaticFields() && !mayMoveBetweenIterations() && walker.isInvariantInSpecializedVersion(object, purity)) {
         Reference before;
         Reference isAbsentBefore;
         {
