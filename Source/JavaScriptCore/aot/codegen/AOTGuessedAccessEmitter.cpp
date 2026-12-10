@@ -420,8 +420,9 @@ void GuessedAccessEmitter::generateSlotStore(const ValueContext& value)
     if (emitter<ShapeTestEmitter>().lastTestIsHeldAgainstEveryShape())
         access.layoutsThatTestInCodeLetThrough = holders;
     bool mayCreate = value.opcode() == Opcode::PutSlotOrAdd;
-    bool isWrittenInLine = true;
-    if (mayCreate) {
+    const bool mayNeedLock = slotAccesses.storeMayNeedLock(value, access);
+    bool isWrittenInLine = !mayNeedLock;
+    if (mayCreate && !mayNeedLock) {
         BlockFrequency frequency = generator().code().at(value.block()).frequency;
         Place coldPlace = frequency == BlockFrequency::Rare ? Place::RareBlock : frequency == BlockFrequency::Unlikely ? Place::UnlikelyBlock : Place::Anywhere;
         StateOfKnowledge slotState = slot.isOutOfLine() ? StateOfKnowledge::FieldInExtension : StateOfKnowledge::Always;
@@ -489,6 +490,11 @@ void GuessedAccessEmitter::generateSlotStore(const ValueContext& value)
     }
     slotAccesses.askObjectWhatStandsInWayOfStore(value, cell);
     slotAccesses.markCellIfMarkerReplacesRawValue(cell, access, storedValue);
+    if (mayNeedLock) {
+        slotAccesses.storeInSharedObject(value, cell, access, inFormOfSlot, storedType);
+        finish();
+        return;
+    }
     if (overwritesLateField) {
         slotAccesses.storeIntoLateField(value, cell, access, location, inFormOfSlot, storedType, scopedLambda<void()>([&] {
             branchUnless(hasNoBits(emitter<ShapeTestEmitter>().orderWordOf(cell), orderWordIntegrityBits | orderWordHasFieldOutsideSlot), failure);

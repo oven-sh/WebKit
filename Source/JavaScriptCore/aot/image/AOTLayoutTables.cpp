@@ -733,6 +733,7 @@ static uint32_t appendObjectLayoutRecord(TableEncoder& encoder, LayoutID id, con
     record.marksOtherPrototypes = encoder.plan.layout(id).marksOtherPrototypes;
     record.isSaidNeverToReachUnseenCode = AOT::hasFlag(encoder.build.options().testing, Wire::TestingSwitch::CheckProofsAtRunTime) && !encoder.facts.linked().layout(id).reachesUnseenCode;
     record.mayBeShared = encoder.facts.sharing().ofLayout(id) != Typed::Sharing::Confined;
+    record.hasSharedStoresInCode = encoder.facts.sharing().ofLayout(id) == Typed::Sharing::Shared && !encoder.plan.layout(id).appendedKeys.isEmpty();
     for (FieldIndex field = 0; record.mayBeShared && field < encoder.program.at(id).fields.size(); ++field) {
         const auto& known = encoder.facts.linked().field({ id, field });
         record.hasSharedStoresInCode |= known.isStoredInto && known.isWrittenAfterConstruction && encoder.facts.sharing().ofField({ id, field }) == Typed::Sharing::Shared;

@@ -6,7 +6,7 @@ load("./resources/lockstep.js", "caller relative");
 const keywords = ["let", "const", "var", "let"];
 for (const [name, results] of raceOnEach(100, round => "contested" + round, (name, thread) => {
     try {
-        loadString(`${keywords[thread]} ${name} = ${thread};`);
+        loadString(`${keywords[thread]} ${name} = (${thread});`);
         return true;
     } catch (error) {
         assert(error instanceof SyntaxError, String(error));
@@ -16,6 +16,10 @@ for (const [name, results] of raceOnEach(100, round => "contested" + round, (nam
     shouldBe(results.filter(Boolean).length, 1);
     shouldBe((0, eval)(name), results.indexOf(true));
 }
+
+// These take the path for JSONP.
+for (const [name] of raceOnEach(100, round => "literal" + round, name => loadString(`var ${name} = 1;`)))
+    shouldBe(globalThis[name], 1);
 
 // A declaration does not hide a value that was stored at the same time.
 const declarations = [name => loadString(`var ${name};`), name => (0, eval)(`var ${name};`), name => { globalThis[name] = 1; }, name => globalThis[name]];

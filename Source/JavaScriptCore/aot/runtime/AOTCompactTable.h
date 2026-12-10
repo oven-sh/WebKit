@@ -504,7 +504,7 @@ public:
         }
         uint32_t used = table->m_used;
         if (entry < used)
-            table->m_keysShiftAndFlags |= wasWalked;
+            table->didWalk();
         if (table->isInImage()) {
             for (; entry < used; ++entry)
                 functor(wantsKeys ? table->keyAt(entry) : table->valueAt(entry));
@@ -651,6 +651,12 @@ private:
     template<SlotKind> uint32_t fillWithIdentities(uintptr_t cageBase, std::span<const WriteBarrier<Unknown>>);
     void append(VM&, JSValue key, unsigned hash, JSValue value);
     void resolveSubstringKey(JSRopeString*) const;
+    // Readers that share the collection's lock all set the same bit, and nothing else changes the byte meanwhile.
+    void didWalk()
+    {
+        if (!(m_keysShiftAndFlags & wasWalked))
+            m_keysShiftAndFlags |= wasWalked;
+    }
     template<SlotKind> ALWAYS_INLINE bool addNumber(VM&, JSValue normalizedNumber, JSValue);
     CompactTable* tryCopyWithWidths(JSGlobalObject*, Width key, Width value, std::optional<uint32_t> capacity = std::nullopt) const;
     std::optional<unsigned> hashIfAbsent(JSValue normalizedKey) const;

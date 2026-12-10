@@ -303,7 +303,7 @@ void BuiltinCallEmitter::generateCallBuiltin(const ValueContext& value)
         };
         bool storesUnderObject = builtin == Builtins::WeakMapPrototypeSet && overload.mode == BuiltinCallMode::Call && receiver && arguments.size() == 2 && generator().usesLoopForms(value.block())
             && types().isSubset(typeIDOf(receiver), types().builtinClass(BuiltinClasses::WeakMap)) && types().isSubset(typeIDOf(arguments[0]), TypeTable::object);
-        if (storesUnderObject) {
+        if (storesUnderObject && !value->isShared()) {
             callStub(value, weakMapSet(), { boxedReceiver->value(), boxedArguments[0].value(), boxedArguments[1].value() }, { .calledBuiltin = builtin });
             defineAs(value, *boxedReceiver, typeOf(value.id()));
             return;
@@ -336,7 +336,7 @@ void BuiltinCallEmitter::generateCallBuiltin(const ValueContext& value)
             defineResult(callOperation<Boxed>(value, RuntimeOperation::ArrayJoinOfAnyReceiver, { *boxedReceiver, argumentOrUndefined(0), calleeOf(value, overload) }));
             return;
         }
-        if (builtin == Builtins::ArrayPrototypeSlice && isCall && receiver && arguments.empty() && generator().isStoredIntoByName(value.id())) {
+        if (builtin == Builtins::ArrayPrototypeSlice && isCall && receiver && arguments.empty() && !value->isShared() && generator().isStoredIntoByName(value.id())) {
             LBasicBlock closed = newBlock();
             OperandJoin answersMeet(m_out, Representation::JSValue);
             answersMeet.add(emitter<ArrayBuiltinEmitter>().copyWithPropertyRoomInFrontOfClosedCall(value, receiver, closed));
@@ -367,7 +367,7 @@ void BuiltinCallEmitter::generateCallBuiltin(const ValueContext& value)
         BuiltinClassID constructed = overload.mode == BuiltinCallMode::Construct && arguments.size() == 1 ? m_builtins.at(builtin).instanceClass : BuiltinClassID();
         if (constructed && m_builtins.typedArrayClassOf(constructed) == constructed && types().overlap(typeIDOf(arguments[0]), types().builtinClass(BuiltinClasses::Array))) {
             TypedArrayType type = m_builtins.typedArrayTypeOf(constructed);
-            if (type != TypeInt32 && type != TypeUint32)
+            if ((type != TypeInt32 && type != TypeUint32) || value->isShared())
                 return answerOrCallFunction(RuntimeOperation::TypedArrayOfPlainArray, { boxedArguments[0], word32(type) });
             Boxed answer(callStub(value, newTypedArrayOfArray(), { boxedArguments[0].value(), word32(type).value() }, { .calledBuiltin = builtin }).first);
             defineResult(either<Boxed>(isNotEmpty(answer), [&] {

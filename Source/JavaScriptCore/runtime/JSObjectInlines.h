@@ -1130,7 +1130,7 @@ inline bool JSObject::isExtensible(JSGlobalObject* globalObject)
     if (AOT::PropertyWalk::isCompiledObject(this)) [[unlikely]]
         return methodTable()->isExtensible(this, globalObject);
 #endif
-    if (isStructureExtensible() && !isRestrictedToThread(this)) [[likely]]
+    if (isStructureExtensible() && !threadsEnabled()) [[likely]]
         return true;
     return methodTable()->isExtensible(this, globalObject);
 }

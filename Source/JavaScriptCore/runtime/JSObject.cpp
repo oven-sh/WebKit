@@ -2290,6 +2290,12 @@ void JSObject::setPrototypeDirect(VM& vm, JSValue prototype)
 
 bool JSObject::setPrototypeWithCycleCheck(VM& vm, JSGlobalObject* globalObject, JSValue prototype, bool shouldThrowIfCantSet)
 {
+    if (threadsEnabled() && otherThreadsMayTakeForPristineArray(vm, this)) [[unlikely]] {
+        bool result = false;
+        vm.group()->runWithOtherThreadsStopped(vm, [&] { result = setPrototypeWithCycleCheck(vm, globalObject, prototype, shouldThrowIfCantSet); });
+        return result;
+    }
+
     willBecomePrototypeOfLockedObject(vm, prototype);
     CellLocker threadLocker { this };
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -3523,6 +3529,8 @@ bool JSObject::preventExtensions(JSObject* object, JSGlobalObject* globalObject)
 
 bool JSObject::isExtensible(JSObject* obj, JSGlobalObject*)
 {
+    // moveFrozenElementsToSparseMap() goes by way of an extensible structure.
+    SharedCellLocker threadLocker { obj };
     return obj->isStructureExtensible();
 }
 

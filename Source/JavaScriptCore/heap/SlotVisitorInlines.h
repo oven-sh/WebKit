@@ -180,9 +180,9 @@ inline void SlotVisitor::reportExtraMemoryVisited(size_t size)
 {
     if (m_isFirstVisit) {
         m_nonCellVisitCount += size;
-        // The memory belongs to the heap of the cell being visited.
+        // The memory belongs to the heap of the cell being visited. Of the heaps of threads, only the sum is used.
         JSC::Heap* heap = m_currentCell->heap();
-        if (heap != m_extraMemoryHeap) [[unlikely]] {
+        if (heap != m_extraMemoryHeap && !(threadsEnabled() && m_extraMemoryHeap)) [[unlikely]] {
             flushExtraMemoryVisited();
             m_extraMemoryHeap = heap;
         }

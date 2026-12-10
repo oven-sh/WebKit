@@ -109,7 +109,7 @@ public:
     // The root VM's destructor does it too.
     JS_EXPORT_PRIVATE void shutDownThreads();
 
-    void didFinishFullCollection();
+    void didLeaveGarbage();
     void destroyThreads();
     void waitForDestroyedThreads();
 

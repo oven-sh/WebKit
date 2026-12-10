@@ -55,6 +55,22 @@ shape. That is enough because of these rules:
 - Every slot of any other published butterfly is a hole or a value of its shape at all times, and the butterfly is not freed or
   reallocated in place before the next collection.
 
+## Strings and symbols
+
+Strings are read without a lock. A `JSString` goes from rope to flat and from flat to atom, each time by one compare-and-swap of
+`m_fiber`. Threads that resolve one rope all do the work and the first wins, unless it is long. Code that was written for one
+thread stays right because of these rules:
+
+- The other words of a rope never change. `JSRopeString::fibers()` answers the rope itself if it has been resolved meanwhile.
+- An 8-bit string stays 8-bit, and a flat string keeps its width. So a string whose atom has the other width does not get it as
+  its `StringImpl`: use what `toAtomString()` returns.
+- `RetainedStrings` keeps a replaced `StringImpl`, and an atom of the other width, for as long as the `JSString` lives.
+
+The threads of a group have one `AtomStringTable`, in shards with a lock each. It has a reference to every atom, so that no thread
+finds one that another is destroying, and it drops those that have no other reference when it grows and after a full collection.
+A bounded number of short atoms and symbols become immortal: their references are not counted, and the atoms are found without a
+lock, so threads that use the same names write to no common memory.
+
 ## Promises and generators
 
 A promise changes under its lock. Whoever settles it, or adds a reaction when it is settled, puts the jobs into its own
@@ -66,6 +82,14 @@ queued before that, so with threads the loop awaits a promise instead.
 The state of a generator does not say who may resume it, because a `yield` stores it before it saves the frame. A generator is
 resumed by the thread that exchanges its body for null, and is "executing" to the others. An async generator is resumed by the
 thread that puts a request into its empty queue, and the others only add to the queue until it is idle again.
+
+## Array built-ins
+
+The native functions of `Array.prototype` lock an array for the whole call, and so do spread and `Array.from()`. One that changes
+the array is an atomic step. One that reads it sees no such step half done, but can see single elements being overwritten. Both
+end where JavaScript could run: at a callback, an accessor, or the conversion of an object. The functions that take a callback,
+`for`-`of`, and any function on an object that is not an array are the sequences of property accesses that the specification gives.
+Threads that share an array iterator get each index once.
 
 ## Stopping threads
 

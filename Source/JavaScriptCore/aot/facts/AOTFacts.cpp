@@ -1444,7 +1444,7 @@ static void narrowToNumberStoredOnce(Program& program, const BodyIndexTable& bod
 
 static std::unique_ptr<LinkFlow> fillBeforeEvaluation(Program& program, const BodyIndexTable& bodies, const ThinSummaries& summaries, const LinkFlow& flow, BeforeEvaluation& before)
 {
-    if (!flow.mechanisms.containsAll({ Mechanism::ParameterGuards, Mechanism::TypedOperations, Mechanism::Guesses }) || program.admitsInspector)
+    if (!flow.mechanisms.containsAll({ Mechanism::ParameterGuards, Mechanism::TypedOperations, Mechanism::Guesses }) || program.admitsInspector || program.usesThreads)
         return nullptr;
     for (uint32_t index = 0; index < program.variables.size(); ++index) {
         if (program.variables[index].flags.contains(VariableFlags::MarksEvaluation))

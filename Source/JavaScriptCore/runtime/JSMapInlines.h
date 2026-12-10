@@ -55,6 +55,7 @@ ALWAYS_INLINE bool JSMap::isIteratorProtocolFastAndNonObservable()
     if (getPrototypeDirect() != globalObject->mapPrototype() || isRestrictedToThread(this))
         return false;
 
+    SharedCellLocker threadLocker { this };
     if (getDirectOffset(vm, vm.propertyNames->iteratorSymbol) != invalidOffset)
         return false;
 

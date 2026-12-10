@@ -191,6 +191,8 @@ bool CollectorRulesChecker::isFrameAddress(const Operation* value) const
         return m_isFrameAddress.get(value->index());
     if (value->opcode() == Add)
         value = value->child(0);
+    if (m_proc.traits().mayResumeOnOtherThread && (value->opcode() == InstanceAddressOf || value->isArgumentReg(instanceGPR)))
+        return true;
     return value->opcode() == FramePointer || value->opcode() == SlotBase;
 }
 

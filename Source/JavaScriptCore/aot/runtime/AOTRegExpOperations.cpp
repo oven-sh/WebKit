@@ -536,15 +536,18 @@ JSC_DEFINE_JIT_OPERATION(operationAOTRegExpMatchInParts, EncodedJSValue, (Instan
 
 static RegExpObject* ensureSharedRegExpLiteral(VM& vm, Instance* instance, uint32_t staticsOffset, RegExp* regExp, bool countsMatches = false)
 {
+    EngineLocker locker { EngineLock::Code };
     ProgramStatics& statics = *instance->state->statics;
     if (JSCell* cell = statics.at<JSCell*>(staticsOffset)) {
         auto* shared = dynamicDowncast<RegExpObject>(cell);
-        RELEASE_ASSERT(shared && shared->regExp() == regExp);
+        // Each thread makes a RegExp of its own for a literal.
+        RELEASE_ASSERT(shared && (threadsEnabled() || shared->regExp() == regExp));
         return shared;
     }
     Structure* structure = WTF::opaque(instance->globalObject->regExpStructure());
     RegExpObject* shared = countsMatches ? RegExpObject::createSharedLiteral(vm, structure, regExp) : RegExpObject::create(vm, structure, regExp);
     vm.mutatorFence();
+    publicationFence();
     statics.setCell(staticsOffset, shared);
     return shared;
 }
@@ -554,7 +557,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTNewRegExpLiteral, JSCell*, (Instance* insta
     AOT_OPERATION_BEGIN(instance, Entry::operationAOTNewRegExpLiteral);
     RegExpLiterals& literals = *vm.aotState().regExpLiterals;
     RegExp* regExp = literals.regExpIfCreated(RegExpRecordID(regExpRecord), OptionSet<Yarr::Flags>::fromRaw(flags));
-    if (regExp && staticsOffset != noSharedRegExpOffset)
+    if (regExp && staticsOffset != noSharedRegExpOffset && !instance->state->statics->at<JSCell*>(staticsOffset))
         ensureSharedRegExpLiteral(vm, instance, staticsOffset, regExp);
     if (!regExp)
         regExp = literals.regExpFor(vm, RegExpRecordID(regExpRecord), OptionSet<Yarr::Flags>::fromRaw(flags));
@@ -595,7 +598,7 @@ static std::optional<RegExpRecordID> findRegExpRecordID(VM& vm, StringView patte
 
 static RegExpLiterals::RopeWords ropeWordsOf(const JSString& rope)
 {
-    ASSERT(rope.isRope());
+    ASSERT(rope.wasRope());
     static_assert(sizeof(JSRopeString) == JSString::offsetOfValue() + sizeof(RegExpLiterals::RopeWords));
     return WTF::unalignedLoad<RegExpLiterals::RopeWords>(std::bit_cast<const uint8_t*>(&rope) + JSString::offsetOfValue());
 }
