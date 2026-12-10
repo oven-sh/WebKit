@@ -133,6 +133,8 @@ void allocateCell(StubAssembler&, GPRReg result, GPRReg allocator, GPRReg scratc
 void emitLateRefill(StubAssembler&, const AssemblyHelpers::FreeListRefill&, JumpList& slowPath);
 void storeHeaderAndButterfly(StubAssembler&, GPRReg header, GPRReg butterfly, GPRReg array);
 void fenceAfterAllocation(StubAssembler&);
+// Compiled code fences where it stores a cell that other threads can read. C++ and the interpreter fence where they make a cell, and take it that everybody has.
+void fenceBeforeLeavingCompiledCode(StubAssembler&);
 
 constexpr unsigned maxGranulesOfExtensionFromStub = 13;
 void loadUnitsOfExtensionWith(StubAssembler&, GPRReg granuleBits, GPRReg units, GPRReg scratch);

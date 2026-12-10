@@ -1048,7 +1048,10 @@ static void loadNameOfKeyCell(StubAssembler& jit, const KeyedProbeRegisters& reg
     const GPRReg characters = registers.entry;
     const GPRReg length = registers.structureID;
     jit.loadPtr(Address(key, JSString::offsetOfValue()), uid);
-    Jump isKnownAtom = jit.branchTest8(CCallHelpers::NonZero, Address(key, JSCell::typeInfoFlagsOffset()), TrustedImm32(TypeInfoPerCellBit));
+    // Another thread can have made it an atom since the load.
+    JumpList isKnownAtom;
+    if (!jit.options().usesThreads)
+        isKnownAtom.append(jit.branchTest8(CCallHelpers::NonZero, Address(key, JSCell::typeInfoFlagsOffset()), TrustedImm32(TypeInfoPerCellBit)));
     Jump isRope = jit.branchIfRopeStringImpl(uid);
     Jump isAtom = jit.branchTest32(CCallHelpers::NonZero, Address(uid, StringImpl::flagsOffset()), TrustedImm32(StringImpl::flagIsAtom()));
     jit.load32(Address(uid, StringImpl::lengthMemoryOffset()), length);
@@ -1078,9 +1081,11 @@ static void loadNameOfKeyCell(StubAssembler& jit, const KeyedProbeRegisters& reg
     isSubstring.link(&jit);
     using Uses = UsesOfSubstringAsKey;
     static_assert(!(~JSRopeString::stringMask & (Uses::one | Uses::two)) && (~JSRopeString::stringMask | Uses::one | Uses::two) <= UINT8_MAX);
-    hasNoName.append(jit.branchTestPtr(CCallHelpers::NonZero, uid, TrustedImm32(Uses::two)));
-    jit.add64(TrustedImm32(Uses::one), uid);
-    jit.store64(uid, Address(key, JSString::offsetOfValue()));
+    if (!jit.options().usesThreads) {
+        hasNoName.append(jit.branchTestPtr(CCallHelpers::NonZero, uid, TrustedImm32(Uses::two)));
+        jit.add64(TrustedImm32(Uses::one), uid);
+        jit.store64(uid, Address(key, JSString::offsetOfValue()));
+    }
     jit.load32(Address(key, JSRopeString::offsetOfLength()), length);
     loadSubstringBaseAndOffset(jit, key, uid, characters);
     jit.loadPtr(Address(uid, JSString::offsetOfValue()), uid);

@@ -41,8 +41,10 @@ for (const collect of [edenGC, fullGC]) {
     const { promise, resolve } = Promise.withResolvers();
     const generator = async function* () {
         await promise;
-        for (;;)
-            total += (yield).list[0];
+        for (;;) {
+            const value = yield;
+            total += value.list[0];
+        }
     }();
     let total = 0;
     generator.next();

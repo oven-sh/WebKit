@@ -39,6 +39,7 @@
 #include "SparseArrayValueMap.h"
 #include "StructureCreateInlines.h"
 #include "StructureInlines.h"
+#include "ThreadRestriction.h"
 #include "TypedArrayType.h"
 #include "VM.h"
 
@@ -639,7 +640,7 @@ ALWAYS_INLINE ASCIILiteral JSObject::putDirectInternal(VM& vm, PropertyName prop
 #if ENABLE(AOT)
                 if (error.isNull() && mayBePrototype() && vm.hasCompiledCode()) {
                     slot.disableCaching();
-                    vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Change, this, propertyName.uid());
+                    vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Replace, this, propertyName.uid());
                 }
 #endif
                 return error;
@@ -688,7 +689,7 @@ ALWAYS_INLINE ASCIILiteral JSObject::putDirectInternal(VM& vm, PropertyName prop
                 ASSERT(!(attributes & PropertyAttribute::AccessorOrCustomAccessorOrValue));
 #if ENABLE(AOT)
                 if (vm.hasCompiledCode() && mayBePrototype()) [[unlikely]]
-                    vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Change, this, propertyName.uid());
+                    vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Replace, this, propertyName.uid());
                 else
 #endif
                     slot.setExistingProperty(this, offset);
@@ -756,7 +757,7 @@ ALWAYS_INLINE ASCIILiteral JSObject::putDirectInternal(VM& vm, PropertyName prop
             ASSERT(!(currentAttributes & PropertyAttribute::AccessorOrCustomAccessorOrValue));
 #if ENABLE(AOT)
             if (vm.hasCompiledCode() && mayBePrototype()) [[unlikely]]
-                vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Change, this, propertyName.uid());
+                vm.invalidateStructureChainIntegrity(VM::StructureChainIntegrityEvent::Replace, this, propertyName.uid());
             else
 #endif
                 slot.setExistingProperty(this, offset);
@@ -1129,7 +1130,7 @@ inline bool JSObject::isExtensible(JSGlobalObject* globalObject)
     if (AOT::PropertyWalk::isCompiledObject(this)) [[unlikely]]
         return methodTable()->isExtensible(this, globalObject);
 #endif
-    if (isStructureExtensible()) [[likely]]
+    if (isStructureExtensible() && !threadsEnabled()) [[likely]]
         return true;
     return methodTable()->isExtensible(this, globalObject);
 }

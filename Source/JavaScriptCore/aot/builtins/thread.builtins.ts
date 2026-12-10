@@ -34,15 +34,18 @@ const newError = {
   implementation: b.generic,
 } satisfies b.FunctionField;
 
-const threadClass = (name: string, options: b.ClassOptions) => [
-  ...b.class(name, { constructorCallee: "Function", call: requiresNew, ...options }),
-  ...b.extend(name, { marks: ["NeedsThreads", "IsAddedByOption", "MayBeAbsent"] }),
-  ...[
-    "prototype",
-    ...Object.keys(options.static ?? {}),
-    ...Object.keys(options.proto ?? {}).map(member => `prototype.${member}`),
-  ].flatMap(member => b.extend(`${name}.${member}`, { marks: ["NeedsThreads"] })),
-];
+const threadClass = (name: string, options: b.ClassOptions) => {
+  const proto = options.extends ? { ...options.proto } : { ...options.proto, "@@toStringTag": b.property(b.string) };
+  return [
+    ...b.class(name, { constructorCallee: "Function", call: requiresNew, prototypeListsAllMembers: true, ...options, proto }),
+    ...b.extend(name, { marks: ["NeedsThreads", "IsAddedByOption", "MayBeAbsent"] }),
+    ...[
+      "prototype",
+      ...Object.keys(options.static ?? {}),
+      ...Object.keys(proto).map(member => `prototype.${member}`),
+    ].flatMap(member => b.extend(`${name}.${member}`, { marks: ["NeedsThreads"] })),
+  ];
+};
 
 export default b.declarations(
   threadClass("Thread", {

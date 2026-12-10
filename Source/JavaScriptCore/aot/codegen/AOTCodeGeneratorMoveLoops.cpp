@@ -1441,7 +1441,7 @@ void MoveLoopEmitter::emit(std::span<const LValue> firsts, LBasicBlock written, 
 
 bool CodeGenerator::mayMoveElements(BlockID id)
 {
-    return code().at(id).frequency != BlockFrequency::Rare && runsRepeatedly(id) && !m_keepsValuesInHeapFrame && !m_interleaving && !m_headOfTurnsLaidOut && !m_checksEffects && !m_rows;
+    return code().at(id).frequency != BlockFrequency::Rare && runsRepeatedly(id) && !m_keepsValuesInHeapFrame && !m_interleaving && !m_headOfTurnsLaidOut && !m_checksEffects && !m_rows && !m_blocksWithSharedOperations.get(id.index());
 }
 
 std::optional<CodeGenerator::ElementMoves> CodeGenerator::findElementMoves(std::span<const ValueID> values, size_t first)

@@ -191,6 +191,7 @@ static bool tryFillWithCodePoints(Instance& instance, JSArray* target, std::span
 
 bool tryAppendCharacters(Instance& instance, JSArray* target, JSString* string)
 {
+    CellLocker locker { target };
     JSGlobalObject* globalObject = instance.globalObject;
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -215,6 +216,8 @@ bool tryAppendCharacters(Instance& instance, JSArray* target, JSString* string)
 
 static void appendElements(JSGlobalObject* globalObject, VM& vm, JSArray* target, JSArray* source)
 {
+    CellLocker targetLocker { target };
+    CellLocker sourceLocker { source };
     auto scope = DECLARE_THROW_SCOPE(vm);
     if (static_cast<uint64_t>(target->length()) + source->length() > MAX_STORAGE_VECTOR_LENGTH) [[unlikely]] {
         throwOutOfMemoryError(globalObject, scope);
@@ -1094,6 +1097,7 @@ unsigned pushToFullVector(VM& vm, JSArray* array, JSValue value)
         butterfly->contiguousDouble().at(array, length) = value.asNumber();
     else
         butterfly->contiguous().at(array, length).setWithoutWriteBarrier(value);
+    publicationFence();
     butterfly->setPublicLength(length + 1);
     vm.writeBarrier(array, value);
     return length + 1;
@@ -1101,6 +1105,7 @@ unsigned pushToFullVector(VM& vm, JSArray* array, JSValue value)
 
 static EncodedJSValue pushToArray(Instance* instance, JSArray* array, JSValue value)
 {
+    CellLocker locker { array };
     JSGlobalObject* globalObject = instance->globalObject;
     VM& vm = globalObject->vm();
     if (unsigned newLength = pushToFullVector(vm, array, value))
@@ -1192,7 +1197,7 @@ void reviewArrayAllocationProfile(ArrayAllocationProfile& profile, JSArray* last
     }
 
     IndexingType learnedShape = std::max(profile.shape(), shape);
-    unsigned length = std::min<unsigned>(lastArrayOrNull->butterfly()->publicLength(), BASE_CONTIGUOUS_VECTOR_LEN_MAX);
+    unsigned length = std::min<unsigned>(lastArrayOrNull->length(), BASE_CONTIGUOUS_VECTOR_LEN_MAX);
     unsigned inUse = capacityInUse(profile);
     uint8_t entering = static_cast<uint8_t>(length);
     for (uint8_t& kept : profile.largestLengths) {

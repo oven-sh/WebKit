@@ -317,13 +317,13 @@ private:
     static bool mayRunForAnyValue(const Block*, const Operation* loadThatMayRun = nullptr);
     static bool readsNarrowReference(const Operation* word);
     static bool bothExitToSameBlock(const Block* first, unsigned leavingSuccessor, const Block* second);
-    static ALWAYS_INLINE bool mayAskTestBehindNext(const Block* first);
-    static NEVER_INLINE void askTestBehindNextThatImpliesIt(Block* first);
+    ALWAYS_INLINE bool mayAskTestBehindNext(const Block* first);
+    NEVER_INLINE void askTestBehindNextThatImpliesIt(Block* first);
     static ALWAYS_INLINE Operation* findBitsThatBranchAsks(const Block*, unsigned& wayWhereBitIsSet);
-    static bool isReadAgainWhereNothingWasWritten(const Operation* read, const Block* first, const Operation* readAgain, const Block* second);
+    bool isReadAgainWhereNothingWasWritten(const Operation* read, const Block* first, const Operation* readAgain, const Block* second);
     static bool isAskedByBranchOfItsBlockAlone(const Operation* bits, const Block*);
     static ALWAYS_INLINE bool mayEndInTestOfBitsOf32Bits(const Block*);
-    static NEVER_INLINE void askBitsOfNextTestAtOnce(Block* first);
+    NEVER_INLINE void askBitsOfNextTestAtOnce(Block* first);
     struct TestOfBytes {
         Operation* base { nullptr };
         int64_t offsetOfWord { 0 };
@@ -1487,7 +1487,7 @@ bool JumpThreader::isReadAgainWhereNothingWasWritten(const Operation* read, cons
 {
     if (!isLoad(read->opcode()) || readAgain->opcode() != read->opcode() || readAgain->type() != read->type() || read->owner() != first || readAgain->owner() != second)
         return false;
-    if (readAgain->child(0) != read->child(0) || readAgain->offset() != read->offset() || readAgain->heap() != read->heap() || read->has(OperationFlag::ReadsElementOfView))
+    if (readAgain->child(0) != read->child(0) || readAgain->offset() != read->offset() || readAgain->heap() != read->heap() || read->has(OperationFlag::ReadsElementOfView) || m_proc.loadsMayRace())
         return false;
     for (unsigned index = read->indexInBlock() + 1, size = first->size(); index < size; ++index) {
         const Operation* operation = first->at(index);

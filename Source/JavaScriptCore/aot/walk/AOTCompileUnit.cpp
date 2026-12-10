@@ -29,6 +29,7 @@
 #include "AOTEffectsOfOperations.h"
 #include "AOTFacts.h"
 #include "AOTOpcodeSets.h"
+#include "AOTWalkSharing.h"
 #include <algorithm>
 #include <optional>
 #include <span>
@@ -1044,21 +1045,30 @@ bool CompileWorker::walkAndSweep(CodeUnit unit, WalkMode way)
     const WalkInputs& inputs = m_inputs.walk;
     CurrentWorkScope work(inputs.program, unit.function, "walk"_s);
 
-    m_types.reset();
-    if (m_walker->hasBegunUnit())
-        m_walker = makeWalker(RoomOfFormerWalker::IsTaken);
-    bool isWalked = m_walker->walk(unit, way);
-    if (isWalked && m_walker->hasLastWalksOfLoopsToWalkAlone()) {
-        WalkerInRoom first = std::exchange(m_walker, makeWalker(RoomOfFormerWalker::IsLeft));
-        isWalked = m_walker->walkLastWalksOfLoopsAlone(*first);
-    }
-    bool withdrawsSecondCounters = isWalked && m_walker->hasUnprovenSecondCounter();
-    if (withdrawsSecondCounters) {
+    bool isWalked;
+    bool withdrawsSecondCounters;
+    std::shared_ptr<SharingLedger> ledger;
+    do {
         m_types.reset();
-        m_walker = makeWalker(RoomOfFormerWalker::IsTaken);
-        m_walker->refuseSecondCounters();
+        if (m_walker->hasBegunUnit())
+            m_walker = makeWalker(RoomOfFormerWalker::IsTaken);
+        m_walker->setSharingLedger(ledger);
         isWalked = m_walker->walk(unit, way);
-    }
+        if (isWalked && m_walker->hasLastWalksOfLoopsToWalkAlone()) {
+            WalkerInRoom first = std::exchange(m_walker, makeWalker(RoomOfFormerWalker::IsLeft));
+            isWalked = m_walker->walkLastWalksOfLoopsAlone(*first);
+        }
+        withdrawsSecondCounters = isWalked && m_walker->hasUnprovenSecondCounter();
+        if (withdrawsSecondCounters) {
+            m_types.reset();
+            m_walker = makeWalker(RoomOfFormerWalker::IsTaken);
+            m_walker->setSharingLedger(ledger);
+            m_walker->refuseSecondCounters();
+            isWalked = m_walker->walk(unit, way);
+        }
+        ledger = isWalked && m_walker->hasThreads() ? SharedAccesses::ledgerForNextWalk(*m_walker, way) : nullptr;
+    } while (ledger);
+    isWalked &= !m_walker->hasFailed();
     Code& code = m_walker->code();
     if (!isWalked) {
         m_build.diagnostics().append(m_walker->takeReports());

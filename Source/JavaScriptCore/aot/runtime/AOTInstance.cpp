@@ -17,6 +17,7 @@
 #include "AOTCallSiteCache.h"
 #include "AOTCellFormat.h"
 #include "AOTChainDependents.h"
+#include "AOTChainReliance.h"
 #include "AOTCheckedSpan.h"
 #include "AOTClassGuards.h"
 #include "AOTClosure.h"
@@ -56,6 +57,7 @@
 #include "AOTRuntimeHooks.h"
 #include "AOTRuntimeReporter.h"
 #include "AOTRuntimeTable.h"
+#include "AOTSharedTables.h"
 #include "AOTSlotAccess.h"
 #include "AOTState.h"
 #include "AOTStringBuilderStorage.h"
@@ -568,6 +570,8 @@ static void finishInstanceOrView(VM& vm, Instance* instance, Instance* home)
     instance->state->caches->addClearedEachCollection("released copy"_s, asMutableByteSpan(instance->arrays.releasedCopy));
     instance->state->caches->addClearedEachCollection("sort keys"_s, asMutableByteSpan(instance->arrays.sortKeys));
     instance->state->caches->addClearedEachCollection("last lookup in a Map"_s, asMutableByteSpan(instance->arrays.lastMapLookup));
+    if (threadsEnabled()) [[unlikely]]
+        instance->state->caches->addClearedEachCollection("last step through a shared collection"_s, asMutableByteSpan(instance->vm->aotState().lastSharedStep));
     instance->state->caches->addClearedEachCollection("chains above lists without names"_s, asMutableByteSpan(instance->arrays.chainsAboveListsWithoutNames));
     instance->state->caches->addClearedEachCollection("structures of lists without names"_s, asMutableByteSpan(instance->arrays.structuresOfListsWithoutNames));
     instance->state->caches->addClearedEachCollection("structures around the first shift"_s, asMutableByteSpan(instance->arrays.structuresAroundFirstShift));
@@ -586,6 +590,7 @@ static void finishInstanceOrView(VM& vm, Instance* instance, Instance* home)
     registerStackMirror(instance, vm);
     VMState& vmState = vm.aotState();
     {
+        TablesLocker tablesLocker { vm };
         Locker locker { vmState.instancesLock };
         vmState.instances.append(instance);
         vmState.didChangeInstances();
@@ -664,6 +669,7 @@ void Instance::destroy(Instance* instance)
     VM& vm = *instance->vm;
     VMState& vmState = vm.aotState();
     {
+        TablesLocker tablesLocker { vm };
         Locker locker { vmState.instancesLock };
         vmState.instances.removeFirst(instance);
         vmState.didChangeInstances();
@@ -713,8 +719,12 @@ static constexpr int populateStateForWriting = 23;
 #endif
 #endif
 
+// The parts of a State that threads share take their pages from the VM of its home, on whichever thread they grow.
+static SharedStateLock lockOfInstancePages;
+
 void* ZeroedPages::allocate(size_t bytes, FirstUse firstUse)
 {
+    SharedStateLocker locker { lockOfInstancePages };
     size_t size = roundUpToMultipleOf(pageSize(), std::max<size_t>(bytes, 1));
     void* pages = m_pagesOfVM.allocate(size);
 #if OS(LINUX)
@@ -729,6 +739,7 @@ void* ZeroedPages::allocate(size_t bytes, FirstUse firstUse)
 
 void ZeroedPages::release(void* pages)
 {
+    SharedStateLocker locker { lockOfInstancePages };
     size_t index = m_ranges.findIf([&](const auto& range) {
         return range.first == pages;
     });
@@ -1205,6 +1216,8 @@ void VMState::attachImage(VM& vm)
     runtimeTable = makeUnique<RuntimeTable>(vm);
     callSiteCache = makeUnique<CallSiteCache>();
     caches->add(CacheKind::ClearedEachCollection, "sources of module bodies"_s, callSiteCache->sourcesOfModuleBodies());
+    if (threadsEnabled()) [[unlikely]]
+        chainReliance = makeUnique<ChainReliance>(vm);
     propertyCaches = makeUnique<VMPropertyCaches>(vm);
 #if OS(LINUX) && ENABLE(AOT_GUARDED_PAGES)
     didMapPropertyCachesOfThread();
@@ -1247,6 +1260,7 @@ void VMState::releaseImage(VM& vm)
     regExpMatchOutput = nullptr;
     sizeOfRegExpMatchOutput = 0;
     propertyCaches = nullptr;
+    chainReliance = nullptr;
     functionTables = nullptr;
     cyclesOfImports = nullptr;
     importersOfModules = nullptr;
@@ -1601,6 +1615,7 @@ PagesOfVM::~PagesOfVM()
 
 void* PagesOfVM::tryAllocate(size_t bytes)
 {
+    SharedStateLocker locker { lockOfInstancePages };
     bytes = roundUpToMultipleOf(pageSize(), bytes);
     if (bytes <= m_size - m_used)
         return m_start + std::exchange(m_used, m_used + bytes);
@@ -1612,6 +1627,7 @@ void* PagesOfVM::tryAllocate(size_t bytes)
 
 void* PagesOfVM::allocate(size_t bytes)
 {
+    SharedStateLocker locker { lockOfInstancePages };
     bytes = roundUpToMultipleOf(pageSize(), bytes);
     if (bytes <= m_size - m_used)
         return m_start + std::exchange(m_used, m_used + bytes);
@@ -1622,6 +1638,7 @@ void* PagesOfVM::allocate(size_t bytes)
 
 void PagesOfVM::release(void* pages, size_t bytes)
 {
+    SharedStateLocker locker { lockOfInstancePages };
     if (!contains(pages)) {
         releaseGuardedPages(pages, bytes);
         return;
@@ -1639,6 +1656,7 @@ void PagesOfVM::release(void* pages, size_t bytes)
 
 void PagesOfVM::didMoveAway(void* pages, size_t bytes)
 {
+    SharedStateLocker locker { lockOfInstancePages };
     if (contains(pages))
         m_gaps.append({ static_cast<uint8_t*>(pages), roundUpToMultipleOf(pageSize(), bytes) });
 }
@@ -1776,6 +1794,15 @@ JSValue ProgramStatics::readVariable(Instance& instance, SlotData slot)
         return value;
     if (std::optional<FunctionID> function = findFunctionVariable(statics.m_tables, offset)) {
         JSCell* closure = closures.closure(vm, *function);
+        // Another thread may have stored into the variable since.
+        if (!threadsEnabled()) [[likely]]
+            if (threadsEnabled()) [[unlikely]] {
+            // The program may be assigning to the variable.
+            RELEASE_ASSERT(slot.representation() == SlotRepresentation::JSValue);
+            WTF::atomicCompareExchangeStrong(&statics.at<EncodedJSValue>(offset), JSValue::encode(JSValue()), JSValue::encode(closure));
+            statics.didStoreRootInStatics(offset);
+            return closure;
+        }
         write(instance, slot, closure);
         return closure;
     }
@@ -1893,7 +1920,7 @@ bool HeapHooks::representsModuleInHeapSnapshot(JSCell* cell)
 bool HeapHooks::isBufferOfGrowingText(JSCell* cell)
 {
     const RuntimeTable* runtimeTable = cell->vm().aotState().runtimeTable.get();
-    return runtimeTable && cell->structure() == runtimeTable->textBufferStructure();
+    return runtimeTable && cell->isString() && cell->structure() != cell->vm().stringStructure.get();
 }
 
 std::span<const VariableData> ProgramStatics::namedVariablesOfModule(uint32_t module) const
@@ -2095,8 +2122,9 @@ ProgramStatics::ProgramStatics(State& state)
 
 void ProgramStatics::clearCaches()
 {
+    uint8_t* statics = instanceOfCurrentThread(m_instance).statics();
     for (const StaticsRange& range : m_tables.staticsClearedEachCollection()) {
-        for (uint64_t& word : std::span { reinterpret_cast<uint64_t*>(m_instance.statics() + range.offset), range.size / sizeof(uint64_t) }) {
+        for (uint64_t& word : std::span { reinterpret_cast<uint64_t*>(statics + range.offset), range.size / sizeof(uint64_t) }) {
             if (word)
                 word = 0;
         }

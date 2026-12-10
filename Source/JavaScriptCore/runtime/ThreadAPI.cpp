@@ -6,6 +6,7 @@
 #include "config.h"
 #include "ThreadAPI.h"
 
+#include "AOTObject.h"
 #include "ErrorInstanceInlines.h"
 #include "ErrorPrototype.h"
 #include "GetterSetter.h"
@@ -13,12 +14,11 @@
 #include "JSCInlines.h"
 #include "JSPromise.h"
 #include "JSThread.h"
-#include "JSWeakMapInlines.h"
 #include "ObjectConstructor.h"
 #include "RegExpGlobalDataInlines.h"
 #include "ThreadSynchronization.h"
-#include "WeakMapImplInlines.h"
 #include <wtf/RunLoop.h>
+#include <wtf/Scope.h>
 #include <wtf/TZoneMallocInlines.h>
 
 namespace JSC {
@@ -33,10 +33,16 @@ ThreadRealmState::ThreadRealmState(JSGlobalObject* globalObject)
     reset(globalObject);
 }
 
+void ThreadRealmState::findRegExpGlobalData(JSGlobalObject* realm)
+{
+    lastRegExpGlobalData = &realm->m_regExpGlobalDataOfThreads.ensure(realm->vm(), realm);
+    realmOfLastRegExpGlobalData = realm;
+}
+
 void ThreadRealmState::reset(JSGlobalObject* globalObject)
 {
     VM& vm = globalObject->vm();
-    regExpGlobalData.cachedResult().record(vm, globalObject, nullptr, jsEmptyString(vm), MatchResult(0, 0), false);
+    regExpGlobalDataIn(globalObject).reset(vm, globalObject);
 #if USE(BUN_JSC_ADDITIONS)
     asyncContextData->putInternalField(vm, 0, jsUndefined());
     asyncContextData->putInternalField(vm, 1, jsUndefined());
@@ -46,7 +52,7 @@ void ThreadRealmState::reset(JSGlobalObject* globalObject)
 template<typename Visitor>
 void ThreadRealmState::visitAggregateImpl(Visitor& visitor)
 {
-    regExpGlobalData.visitAggregate(visitor);
+    visitor.appendUnbarriered(realmOfLastRegExpGlobalData);
 #if USE(BUN_JSC_ADDITIONS)
     visitor.appendUnbarriered(asyncContextData);
 #endif
@@ -114,9 +120,27 @@ DEFINE_THREAD_FUNCTION(constructThread)
     return JSValue::encode(thread);
 }
 
+// Of Thread.prototype: a ThreadLocal of the realm's stand-ins. So that no realm gets hold of another through Thread.current.
+static PropertyName threadStandInsName()
+{
+    static constinit SymbolImpl::StaticSymbolImpl symbol { "threadStandIns", SymbolImpl::s_flagIsPrivate };
+    return PropertyName(&static_cast<SymbolImpl&>(symbol));
+}
+
+static JSObject* threadPrototypeOf(JSGlobalObject* globalObject)
+{
+    return globalObject->threadClassStructure(ThreadClass::Thread)->storedPrototypeObject();
+}
+
 DEFINE_THREAD_FUNCTION(threadConstructorGetterCurrent)
 {
-    return JSValue::encode(JSThread::current(globalObject));
+    VM& vm = globalObject->vm();
+    if (JSThread* thread = vm.groupMember()->thread; thread && thread->realm() == globalObject)
+        return JSValue::encode(thread);
+    auto* standIn = uncheckedDowncast<JSThreadLocal>(threadPrototypeOf(globalObject)->getDirect(vm, threadStandInsName()));
+    if (standIn->value(vm).isUndefined())
+        standIn->setValue(vm, JSThread::createStandIn(globalObject));
+    return JSValue::encode(standIn->value(vm));
 }
 
 DEFINE_THREAD_FUNCTION(threadConstructorFuncRestrict)
@@ -217,13 +241,13 @@ DEFINE_THREAD_FUNCTION(constructThreadLocal)
 DEFINE_THREAD_FUNCTION(threadLocalProtoGetterValue)
 {
     BEGIN_THREAD_METHOD(JSThreadLocal, local, "ThreadLocal.prototype.value");
-    return JSValue::encode(JSThread::current(globalObject)->locals(globalObject)->get(local));
+    return JSValue::encode(local->value(vm));
 }
 
 DEFINE_THREAD_FUNCTION(threadLocalProtoSetterValue)
 {
     BEGIN_THREAD_METHOD(JSThreadLocal, local, "ThreadLocal.prototype.value");
-    JSThread::current(globalObject)->locals(globalObject)->set(vm, local, callFrame->argument(0));
+    local->setValue(vm, callFrame->argument(0));
     return encodedJSUndefined();
 }
 
@@ -294,6 +318,7 @@ void installThreadAPI(VM& vm, JSGlobalObject* globalObject)
 
     beginClass(ThreadClass::ThreadLocal, JSThreadLocal::info(), 0, constructThreadLocal);
     accessor(prototype, "value"_s, threadLocalProtoGetterValue, threadLocalProtoSetterValue);
+    threadPrototypeOf(globalObject)->putDirect(vm, threadStandInsName(), JSThreadLocal::create(vm, globalObject->threadClassStructure(ThreadClass::ThreadLocal)), dontEnum);
 
     prototype = constructEmptyObject(globalObject, globalObject->errorPrototype());
     prototype->putDirect(vm, vm.propertyNames->name, jsNontrivialString(vm, "ConcurrentAccessError"_s), dontEnum);
@@ -307,8 +332,9 @@ namespace {
 // Takes no reference to the name, whose count every thread that uses it would be writing to. The string or symbol has one.
 class AtomicProperty {
 public:
-    AtomicProperty(JSGlobalObject* globalObject, JSObject* object)
+    AtomicProperty(JSGlobalObject* globalObject, VM& vm, JSObject* object)
         : m_globalObject(globalObject)
+        , m_vm(vm)
         , m_object(object)
     {
     }
@@ -321,7 +347,7 @@ public:
 
     void setKey(JSValue key)
     {
-        auto scope = DECLARE_THROW_SCOPE(m_globalObject->vm());
+        auto scope = DECLARE_THROW_SCOPE(m_vm);
         m_index = key.tryGetAsUint32Index();
         if (m_index)
             return;
@@ -343,9 +369,20 @@ public:
 
     // The object is locked for these.
     enum class Intent : bool { Read, Write };
-    JSValue load(Intent intent) const
+    JSValue load(Intent intent)
     {
-        auto scope = DECLARE_THROW_SCOPE(m_globalObject->vm());
+        auto scope = DECLARE_THROW_SCOPE(m_vm);
+#if ENABLE(AOT)
+        if (AOT::Object* compiled = m_index ? nullptr : AOT::compiledObjectOrNull(m_object)) {
+            m_field = compiled->writableFieldInSlot(m_name);
+            if (m_field)
+                return compiled->read(*m_field);
+        }
+#endif
+        m_offset = offsetInPlainObject();
+        if (isValidOffset(m_offset))
+            return m_object->getDirect(m_offset);
+
         PropertySlot slot(m_object, PropertySlot::InternalMethodType::GetOwnProperty);
         bool exists = m_index ? m_object->methodTable()->getOwnPropertySlotByIndex(m_object, m_globalObject, *m_index, slot) : m_object->methodTable()->getOwnPropertySlot(m_object, m_globalObject, m_name, slot);
         RETURN_IF_EXCEPTION(scope, { });
@@ -360,23 +397,85 @@ public:
         RELEASE_AND_RETURN(scope, m_index ? slot.getValue(m_globalObject, *m_index) : slot.getValue(m_globalObject, m_name));
     }
 
-    void store(JSValue value) const
+    // After load(). False if a store that takes no lock has come in between.
+    bool tryReplace(JSValue loaded, JSValue value)
     {
+#if ENABLE(AOT)
+        if (m_field)
+            return uncheckedDowncast<AOT::Object>(m_object)->tryReplaceAtomically(m_vm, *m_field, loaded, value);
+#endif
+        if (isValidOffset(m_offset)) {
+            m_object->structure()->didReplaceProperty(m_offset);
+            m_object->putDirectOffset(m_vm, m_offset, value);
+            return true;
+        }
+
         constexpr bool shouldThrow = true;
         if (m_index) {
             m_object->methodTable()->putByIndex(m_object, m_globalObject, *m_index, value, shouldThrow);
-            return;
+            return true;
+        }
+        if (WriteBarrierBase<Unknown>* variable = globalVariableToWrite()) {
+            if (WTF::atomicCompareExchangeStrong(std::bit_cast<EncodedJSValue*>(variable->slot()), JSValue::encode(loaded), JSValue::encode(value)) != JSValue::encode(loaded))
+                return false;
+            m_vm.writeBarrier(m_object, value);
+            return true;
         }
         PutPropertySlot slot(m_object, shouldThrow);
         m_object->methodTable()->put(m_object, m_globalObject, m_name, value, slot);
+        return true;
+    }
+
+    // The other properties that are stored to without the lock. Too rare for a compare-and-swap of their own.
+    bool needsOtherThreadsStopped() const
+    {
+        if (m_index)
+            return m_object->type() == DirectArgumentsType || m_object->type() == ScopedArgumentsType;
+        return m_object->type() == RegExpObjectType && m_name == m_vm.propertyNames->lastIndex.impl();
     }
 
 private:
+    PropertyOffset offsetInPlainObject() const
+    {
+        Structure* structure = m_object->structure();
+        if (m_index || structure->classInfoForCells() != JSFinalObject::info() || structure->mayBePrototype() || structure->mayHaveImmutableProperties())
+            return invalidOffset;
+        unsigned attributes = 0;
+        PropertyOffset offset = structure->getForLockedObject(m_vm, m_name, attributes);
+        return attributes & (PropertyAttribute::ReadOnly | PropertyAttribute::AccessorOrCustomAccessorOrValue) ? invalidOffset : offset;
+    }
+
+    WriteBarrierBase<Unknown>* globalVariableToWrite() const
+    {
+        auto* global = dynamicDowncast<JSGlobalObject>(m_object);
+        if (!global)
+            return nullptr;
+        WriteBarrierBase<Unknown>* variable;
+        InlineWatchpointSet* set;
+        {
+            SymbolTable& table = *global->symbolTable();
+            ConcurrentJSLocker locker(table.m_lock);
+            auto entry = table.find(locker, m_name);
+            if (entry == table.end(locker))
+                return nullptr;
+            variable = &global->variableAt(entry->value.scopeOffset());
+            set = entry->value.watchpointSet();
+        }
+        if (set)
+            set->invalidate(m_vm, StringFireDetail("Atomics wrote to the variable"));
+        return variable;
+    }
+
     JSGlobalObject* m_globalObject;
+    VM& m_vm;
     JSObject* m_object;
     JSCell* m_key { nullptr };
     UniquedStringImpl* m_name { nullptr };
     std::optional<uint32_t> m_index;
+    PropertyOffset m_offset { invalidOffset };
+#if ENABLE(AOT)
+    const AOT::FieldData* m_field { nullptr };
+#endif
 };
 
 } // anonymous namespace
@@ -388,7 +487,7 @@ static bool isSameValueZeroForAtomics(JSGlobalObject* globalObject, JSValue a, J
     return JSValue::strictEqual(globalObject, a, b);
 }
 
-static JSValue waitOnProperty(JSGlobalObject* globalObject, const AtomicProperty& property, JSValue expected, JSValue timeoutValue, bool isAsync)
+static JSValue waitOnProperty(JSGlobalObject* globalObject, AtomicProperty& property, JSValue expected, JSValue timeoutValue, bool isAsync)
 {
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -411,10 +510,13 @@ static JSValue waitOnProperty(JSGlobalObject* globalObject, const AtomicProperty
 
     ThreadScheduler& scheduler = vm.group()->scheduler();
     auto key = property.keyForWaiters();
+    auto hasExpectedValue = [&] {
+        JSValue current = property.load(AtomicProperty::Intent::Read);
+        RETURN_IF_EXCEPTION(scope, false);
+        return isSameValueZeroForAtomics(globalObject, current, expected);
+    };
     CellLocker locker { property.object() };
-    JSValue current = property.load(AtomicProperty::Intent::Read);
-    RETURN_IF_EXCEPTION(scope, { });
-    bool isExpected = isSameValueZeroForAtomics(globalObject, current, expected);
+    bool isExpected = hasExpectedValue();
     RETURN_IF_EXCEPTION(scope, { });
     if (!isExpected)
         return resultFor(vm.smallStrings.notEqualString());
@@ -445,6 +547,13 @@ static JSValue waitOnProperty(JSGlobalObject* globalObject, const AtomicProperty
         }
         promise->resolve(globalObject, vm, state->didFire ? vm.smallStrings.timedOutString() : vm.smallStrings.okString());
     });
+    // The ticket has taken the lock of the realm, for which this thread may have let go of the object.
+    isExpected = hasExpectedValue();
+    if (scope.exception() || !isExpected) [[unlikely]] {
+        waiter->wake();
+        RETURN_IF_EXCEPTION(scope, { });
+        return resultFor(vm.smallStrings.notEqualString());
+    }
     if (!timeout.isInfinity()) {
         state->timer = RunLoop::currentSingleton().scheduleTimer(timeout, [group = Ref { *vm.group() }, key, waiter, state] {
             // The run loop can outlive the VM, whose waiters are then gone.
@@ -458,8 +567,46 @@ static JSValue waitOnProperty(JSGlobalObject* globalObject, const AtomicProperty
     return resultFor(promise);
 }
 
+// Returns the value that the property had.
+static JSValue modifyPropertyAtomically(JSGlobalObject* globalObject, VM& vm, AtomicProperty& property, PropertyAtomic operation, JSValue operand, JSValue replacement)
+{
+    auto scope = DECLARE_THROW_SCOPE(vm);
+    CellLocker locker { property.object() };
+    for (;;) {
+        JSValue current = property.load(AtomicProperty::Intent::Write);
+        RETURN_IF_EXCEPTION(scope, { });
+
+        JSValue next;
+        if (operation == PropertyAtomic::Store || operation == PropertyAtomic::Exchange)
+            next = operand;
+        else if (operation == PropertyAtomic::CompareExchange)
+            next = isSameValueZeroForAtomics(globalObject, current, operand) ? replacement : JSValue();
+        else if (!current.isNumber() && !current.isBigInt())
+            throwTypeError(globalObject, scope, "Atomics arithmetic requires the property to be a number or a BigInt"_s);
+        else if (operation == PropertyAtomic::Add)
+            next = jsAdd(globalObject, current, operand);
+        else if (operation == PropertyAtomic::Sub)
+            next = jsSub(globalObject, current, operand);
+        else if (operation == PropertyAtomic::And)
+            next = jsBitwiseAnd(globalObject, current, operand);
+        else if (operation == PropertyAtomic::Or)
+            next = jsBitwiseOr(globalObject, current, operand);
+        else
+            next = jsBitwiseXor(globalObject, current, operand);
+        RETURN_IF_EXCEPTION(scope, { });
+
+        bool isDone = !next || property.tryReplace(current, next);
+        RETURN_IF_EXCEPTION(scope, { });
+        if (isDone)
+            return current;
+    }
+}
+
 EncodedJSValue performPropertyAtomic(JSGlobalObject* globalObject, CallFrame* callFrame, PropertyAtomic operation)
 {
+    auto didSynchronize = makeScopeExit([&] {
+        globalObject->vm().didSynchronizeWithOtherThreads();
+    });
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
     JSObject* object = asObject(callFrame->uncheckedArgument(0));
@@ -467,12 +614,11 @@ EncodedJSValue performPropertyAtomic(JSGlobalObject* globalObject, CallFrame* ca
         return throwVMTypeError(globalObject, scope, "Atomics operations cannot be performed on a Proxy"_s);
     if (auto* proxy = dynamicDowncast<JSGlobalProxy>(object))
         object = proxy->target();
-    AtomicProperty property(globalObject, object);
+    AtomicProperty property(globalObject, vm, object);
     property.setKey(callFrame->argument(1));
     RETURN_IF_EXCEPTION(scope, { });
     JSValue operand = callFrame->argument(2);
 
-    bool isArithmetic = false;
     switch (operation) {
     case PropertyAtomic::Load: {
         SharedCellLocker locker { object };
@@ -497,7 +643,6 @@ EncodedJSValue performPropertyAtomic(JSGlobalObject* globalObject, CallFrame* ca
     case PropertyAtomic::And:
     case PropertyAtomic::Or:
     case PropertyAtomic::Xor:
-        isArithmetic = true;
         operand = operand.toNumeric(globalObject);
         RETURN_IF_EXCEPTION(scope, { });
         break;
@@ -507,32 +652,16 @@ EncodedJSValue performPropertyAtomic(JSGlobalObject* globalObject, CallFrame* ca
         break;
     }
 
-    CellLocker locker { object };
-    JSValue current = property.load(AtomicProperty::Intent::Write);
+    JSValue previous;
+    auto modify = [&] {
+        previous = modifyPropertyAtomically(globalObject, vm, property, operation, operand, callFrame->argument(3));
+    };
+    if (property.needsOtherThreadsStopped()) [[unlikely]]
+        vm.group()->runWithOtherThreadsStopped(vm, modify);
+    else
+        modify();
     RETURN_IF_EXCEPTION(scope, { });
-    if (isArithmetic && !current.isNumber() && !current.isBigInt())
-        return throwVMTypeError(globalObject, scope, "Atomics arithmetic requires the property to be a number or a BigInt"_s);
-
-    JSValue next = operand;
-    if (operation == PropertyAtomic::Add)
-        next = jsAdd(globalObject, current, operand);
-    else if (operation == PropertyAtomic::Sub)
-        next = jsSub(globalObject, current, operand);
-    else if (operation == PropertyAtomic::And)
-        next = jsBitwiseAnd(globalObject, current, operand);
-    else if (operation == PropertyAtomic::Or)
-        next = jsBitwiseOr(globalObject, current, operand);
-    else if (operation == PropertyAtomic::Xor)
-        next = jsBitwiseXor(globalObject, current, operand);
-    else if (operation == PropertyAtomic::CompareExchange)
-        next = isSameValueZeroForAtomics(globalObject, current, operand) ? callFrame->argument(3) : JSValue();
-    RETURN_IF_EXCEPTION(scope, { });
-
-    if (next) {
-        property.store(next);
-        RETURN_IF_EXCEPTION(scope, { });
-    }
-    return JSValue::encode(operation == PropertyAtomic::Store ? operand : current);
+    return JSValue::encode(operation == PropertyAtomic::Store ? operand : previous);
 }
 
 } // namespace JSC

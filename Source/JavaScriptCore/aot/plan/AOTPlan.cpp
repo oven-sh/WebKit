@@ -307,6 +307,9 @@ static DeferredDefinitions deferredDefinitionsOfPlan(const Program& program, con
             const Variable& variable = program.at(definition.variable);
             if (definition.variable.index() >= linked.variables.size() || variablesDescribedToRunTime.quickGet(definition.variable.index()))
                 continue;
+            // Two threads that both read it first would each make the object.
+            if (facts.sharing().ofVariable(definition.variable) != Sharing::Confined)
+                continue;
             const LinkedCell& cell = linked.variable(definition.variable);
             if (!cell.everyWriterIsKnown || cell.isWrittenAfterConstruction || !cell.proven || variable.owner || variable.initialization == VariableInitialization::Function
                 || variable.flags.containsAny({ VariableFlags::HoldsMock, VariableFlags::IsReplaceable, VariableFlags::HoldsInstance }))
@@ -514,7 +517,7 @@ static Vector<PlannedVariable> variablesOfPlan(const Program& program, const Fac
             continue;
         planned.hasViewMirror = holdsNumbersRaw && declaration.initialization != VariableInitialization::Function
             && !declaration.flags.containsAny({ VariableFlags::IsReplaceable, VariableFlags::HoldsMock, VariableFlags::OriginalMayRun, VariableFlags::HoldsInstance })
-            && isViewVariable(program, facts, VariableID(index));
+            && isViewVariable(program, facts, VariableID(index)) && facts.sharing().ofVariable(VariableID(index)) != Sharing::Shared;
         if (holdsNumbersRaw && !planned.isDescribedToRunTime && declaration.initialization != VariableInitialization::Function && !filledByRunTime.get(index)
             && !declaration.flags.containsAny({ VariableFlags::IsReplaceable, VariableFlags::HoldsMock, VariableFlags::OriginalMayRun, VariableFlags::HoldsInstance }))
             planned.representation = formOfNumbersProvenOfVariableInPlan(program, facts.linked(), VariableID(index));
@@ -881,7 +884,8 @@ static Vector<ClassCreationPlan> classCreationOfPlan(const Program& program, con
         }
 
         bool basesAreEvaluatedOnce = classesBelowClassesEvaluatedOnce.quickGet(index);
-        plan.createsMembersLazily = facts.isEvaluatedAtMostOnce(id) && recordCreatesSide[static_cast<unsigned>(ClassSide::Prototype)];
+        // A lazy holder is rebuilt in place by whichever read first needs its members, which other threads could not run beside.
+        plan.createsMembersLazily = !program.usesThreads && facts.isEvaluatedAtMostOnce(id) && recordCreatesSide[static_cast<unsigned>(ClassSide::Prototype)];
         plan.createsPrototypeBeforeClassObject = plan.createsMembersLazily && basesAreEvaluatedOnce && classesWhoseRowEndsWithoutHeritage.quickGet(index);
         plan.createsClassObjectOnMutation = plan.createsMembersLazily && basesAreEvaluatedOnce && recordCreatesSide[static_cast<unsigned>(ClassSide::Static)];
         plan.guardsHoldWhileClear = classesWhoseGuardsHoldWhileClear.quickGet(index);

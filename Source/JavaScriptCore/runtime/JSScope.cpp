@@ -78,7 +78,7 @@ static inline bool abstractAccess(JSGlobalObject* globalObject, JSScope* scope, 
 
         SymbolTable* symbolTable = lexicalEnvironment->symbolTable();
         {
-            ConcurrentJSLocker locker(symbolTable->m_lock);
+            SymbolTableReadLocker locker(*symbolTable);
             auto iter = symbolTable->find(locker, ident.impl());
             if (iter != symbolTable->end(locker)) {
                 SymbolTableEntry& entry = iter->value;
@@ -120,7 +120,7 @@ static inline bool abstractAccess(JSGlobalObject* globalObject, JSScope* scope, 
 #endif
                 JSModuleEnvironment* importedEnvironment = importedRecord->moduleEnvironment();
                 SymbolTable* symbolTable = importedEnvironment->symbolTable();
-                ConcurrentJSLocker locker(symbolTable->m_lock);
+                SymbolTableReadLocker locker(*symbolTable);
                 auto iter = symbolTable->find(locker, resolution.localName.impl());
                 ASSERT(iter != symbolTable->end(locker));
                 SymbolTableEntry& entry = iter->value;
@@ -140,7 +140,7 @@ static inline bool abstractAccess(JSGlobalObject* globalObject, JSScope* scope, 
     if (scope->isGlobalLexicalEnvironment()) {
         JSGlobalLexicalEnvironment* globalLexicalEnvironment = uncheckedDowncast<JSGlobalLexicalEnvironment>(scope);
         SymbolTable* symbolTable = globalLexicalEnvironment->symbolTable();
-        ConcurrentJSLocker locker(symbolTable->m_lock);
+        SymbolTableReadLocker locker(*symbolTable);
         auto iter = symbolTable->find(locker, ident.impl());
         if (iter != symbolTable->end(locker)) {
             SymbolTableEntry& entry = iter->value;
@@ -174,7 +174,7 @@ static inline bool abstractAccess(JSGlobalObject* globalObject, JSScope* scope, 
         SharedCellLocker threadLocker { globalObject };
         {
             SymbolTable* symbolTable = globalObject->symbolTable();
-            ConcurrentJSLocker locker(symbolTable->m_lock);
+            SymbolTableReadLocker locker(*symbolTable);
             auto iter = symbolTable->find(locker, ident.impl());
             if (iter != symbolTable->end(locker)) {
                 SymbolTableEntry& entry = iter->value;

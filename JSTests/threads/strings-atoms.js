@@ -65,3 +65,32 @@ function wide(text) {
         shouldBe(array.indexOf(wide("gamma")), 2);
     }
 }
+
+// The characters that a built-in is reading stay, although another thread makes the string a key and collects.
+for (const make of [narrow, wide, text => narrow("." + text + ".").slice(1, -1)]) {
+    const text = "one, two, and " + "x".repeat(100);
+    const object = { [narrow(text)]: true };
+    const subject = make(text);
+    const result = subject.replace(/,/g, () => new Thread(() => {
+        assert(object[subject]);
+        fullGC();
+        Array.from({ length: 100 }, () => "y".repeat(text.length));
+        return ";";
+    }).join());
+    shouldBe(result, text.replaceAll(",", ";"));
+}
+
+// An 8-bit string stays one if its atom is not.
+for (const length of [20, 3000, 70000]) {
+    const text = "w".repeat(length);
+    const key = wide("<" + text.toUpperCase()).toLowerCase();
+    const object = { [key]: true };
+    assert(!is8BitString(Object.keys(object)[0]));
+    for (const make of [() => "<" + text, () => narrow("<" + text), () => narrow("<" + text + ">").slice(0, -1)]) {
+        for (const use of [string => object[string], string => string in object]) {
+            const string = make();
+            assert(use(string) && use(string));
+            assert(is8BitString(string));
+        }
+    }
+}

@@ -49,7 +49,7 @@ public:
     // Dense. The root VM has zero.
     unsigned index() const { return m_index; }
 
-    // Thread.current. The root VM makes its own at the first use.
+    // Null in the root VM, and between two threads.
     JSThread* thread { nullptr };
     // Null in the root VM.
     std::unique_ptr<ThreadRealmState> realmState;
@@ -89,6 +89,7 @@ public:
     uintptr_t* awaitedLazyProperty { nullptr };
 
 private:
+    friend class BlockingScope;
     friend class VMGroup;
 
     VM& m_vm;
@@ -184,6 +185,7 @@ public:
         uintptr_t* property;
         VM* vm;
         uintptr_t value;
+        LazyInitialization* outer;
     };
     Vector<LazyInitialization*> lazyInitializations;
 
@@ -318,6 +320,8 @@ public:
 
     // Cheaper than the scope, which has to copy the stack. Neither runs a destructor of a cell.
     JS_EXPORT_PRIVATE static void run(WhileBlocked, const ScopedLambda<void()>&);
+    // For a callback from the code that blocks. The function may use the heap.
+    JS_EXPORT_PRIVATE static void interrupt(const ScopedLambda<void()>&);
 
     JS_EXPORT_PRIVATE static VM* enter();
     JS_EXPORT_PRIVATE static void leave(VM&);

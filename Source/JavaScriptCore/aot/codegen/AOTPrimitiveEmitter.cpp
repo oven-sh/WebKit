@@ -202,6 +202,10 @@ void PrimitiveEmitter::mutatorFence()
     m_owesFenceBehindStores = false;
     if (isX86_64())
         return;
+    if (m_mayPublishNewCells) {
+        m_out.fence();
+        return;
+    }
 
     LBasicBlock fence = m_out.newBlock();
     LBasicBlock done = m_out.newBlock();

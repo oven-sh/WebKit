@@ -665,8 +665,11 @@ private:
 struct Terminator : Instruction {
     TerminatorKind kind { TerminatorKind::Unreachable };
     bool isSet { false };
+    bool sharedBit { false };
     EdgeID firstEdge;
     uint32_t numberOfEdges { 0 };
+
+    bool isShared() const { return sharedBit; }
 
     ALWAYS_INLINE OperandKind operandKind(uint32_t operandIndex) const { return operandKindOf(kind, operandIndex); }
     OperandUses operandUses(uint32_t operandIndex) const { return operandUsesOf(kind, operandIndex); }

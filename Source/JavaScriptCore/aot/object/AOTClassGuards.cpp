@@ -30,6 +30,7 @@
 #include "AOTPropertyWalk.h"
 #include "AOTRuntimeCheckFailure.h"
 #include "AOTRuntimeReporter.h"
+#include "AOTSharedTables.h"
 #include "AOTSort.h"
 #include "AOTState.h"
 #include "AOTVMState.h"
@@ -177,10 +178,12 @@ static void repointMethodTableEntries(State& state, Dependents&& dependents, boo
     const Image& image = *state.instance.program;
     std::span<const uint32_t> compiled = image.methodTable();
     std::span<const uint32_t> lookups = image.methodLookups();
-    std::span<uint32_t> table = state.instance.methodTable();
+    // Only the home has the table writable.
+    Instance& instance = state.home.instance;
+    std::span<uint32_t> table = instance.methodTable();
     ClassTable::MethodTableUpdate update(state.objects->classes);
     for (const MethodTableDependentData& dependent : dependents) {
-        size_t index = reinterpret_cast<uint32_t*>(reinterpret_cast<uint8_t*>(&state.instance) + static_cast<int32_t>(dependent.distanceToEntry)) - table.data();
+        size_t index = reinterpret_cast<uint32_t*>(reinterpret_cast<uint8_t*>(&instance) + static_cast<int32_t>(dependent.distanceToEntry)) - table.data();
         uint32_t entry = guardHolds ? checkedAt(compiled, index) : checkedAt(lookups, dependent.selector);
         uint32_t& stored = checkedAt(table, index);
         if (stored == entry)
@@ -371,7 +374,7 @@ private:
     {
         m_state.countWriteForEffectsNet(countOfChangeOfClassGuard(holds));
         if (!holds)
-            countEvent(*m_state.instance.vm, RuntimeCounterID::ClassGuardBitsInvalidated);
+            countEvent(runningVM(m_state), RuntimeCounterID::ClassGuardBitsInvalidated);
     }
 
     void store(uint32_t numberOfBit, bool holds, bool hasBegun, bool counts)
@@ -414,9 +417,17 @@ static bool bitOfClassGuardSaysThatItHolds(const LayoutData& classLayout, ClassS
     return !!(*bit.byte & bit.mask) != classLayout.classData().bitsAreClearWhileGuardsHold(side);
 }
 
+SharedStateLock& tablesLockOf(State& state)
+{
+    return state.instance.vm->rootVM().aotState().tablesLock;
+}
+
 void ClassTable::beginGuardsSlowCase(const LayoutData& classLayout)
 {
-    m_state.instance.propertyCaches.forgetReplacedMembers();
+    TablesLocker tablesLocker { m_state };
+    if (threadsEnabled() && guardsHaveBegun(classLayout)) [[unlikely]]
+        return;
+    m_state.ofCurrentThread().instance.propertyCaches.forgetReplacedMembers();
     m_classesWhoseGuardsHaveBegun.set(m_tables.rankOfClass(classLayout.index));
     if (!classPrototypeIfExists(classLayout))
         clearAssignedMembers(classLayout, ClassSide::Prototype);
@@ -424,16 +435,17 @@ void ClassTable::beginGuardsSlowCase(const LayoutData& classLayout)
         if (isDefinedByClass(*above) || isClassOfCreatedObjects(*above) || m_beginsGuardsOfFunctionsNotMadeYet)
             beginGuardsSlowCase(*above);
         else
-            classPrototypeOfInstances(*m_state.instance.vm, *above);
+            classPrototypeOfInstances(runningVM(m_state), *above);
     }
+    if (classLayout.classData().guardsOfNamesAwaitBeginning && !countsGuardsOfNamesBehindArming(classLayout))
+        countGuardsOfNamesThatDoNotHold(classLayout);
+    publicationFence();
     if (BitOfClassGuard guardOfPrototypeSide = bitOfClassGuard(m_state, classLayout, ClassSide::Prototype); guardOfPrototypeSide.byte) {
         RELEASE_ASSERT(guardOfPrototypeSide.mask != maskOfClassGuardsBegun);
         if (!m_beginsGuardsOfFunctionsNotMadeYet)
             *guardOfPrototypeSide.byte |= maskOfClassGuardsBegun;
         m_state.countWriteForEffectsNet(Typed::CountInEffectsNet::MemberGuardsArmedOrBegun);
     }
-    if (classLayout.classData().guardsOfNamesAwaitBeginning && !countsGuardsOfNamesBehindArming(classLayout))
-        countGuardsOfNamesThatDoNotHold(classLayout);
 }
 
 void ClassTable::countGuardsOfNamesThatDoNotHold(const LayoutData& classLayout)
@@ -520,6 +532,7 @@ static void storeAssignedMember(State& state, const AssignedMemberData& member, 
     if (word == JSValue::encode(found))
         return;
     bool wasLost = JSValue::decode(word).isUndefined();
+    publicationFence();
     word = JSValue::encode(found);
     if (wasLost != found.isUndefined())
         countAssignedMember(state, member.guardBit, !found.isUndefined());
@@ -527,11 +540,12 @@ static void storeAssignedMember(State& state, const AssignedMemberData& member, 
         state.objects->classes.didStoreAssignedMember(member.guardBit);
     state.countWriteForEffectsNet(countOfChangeOfClassGuard(!found.isUndefined()));
     if (found.isUndefined())
-        countEvent(*state.instance.vm, RuntimeCounterID::ClassGuardBitsInvalidated);
+        countEvent(runningVM(state), RuntimeCounterID::ClassGuardBitsInvalidated);
 }
 
 void endClassGuard(State& state, const LayoutData& classLayout, ClassSide side)
 {
+    TablesLocker tablesLocker { state };
     ClassTable& classes = state.objects->classes;
     if (classes.m_endedGuards.get(classes.indexOfGuard(classLayout, side)))
         return;
@@ -569,7 +583,7 @@ static JSObject* prototypeHolderIfMade(VM& vm, State& state, const LayoutData& c
 
 bool ClassTable::inheritsFromAbove(const LayoutData& classLayout, const LayoutData& relinkedClass, ClassSide side, uint32_t name) const
 {
-    std::optional<uint32_t> constructorKey = side == ClassSide::Prototype ? identifiersOf(m_state.instance).numberOf(m_state.instance.vm->propertyNames->constructor.impl()) : std::nullopt;
+    std::optional<uint32_t> constructorKey = side == ClassSide::Prototype ? identifiersOf(m_state.instance).numberOf(runningVM(m_state).propertyNames->constructor.impl()) : std::nullopt;
     for (const LayoutData* declaring = &classLayout;; declaring = assumedBaseOf(*declaring)) {
         RELEASE_ASSERT(declaring);
         if (declaresMember(*declaring, side, name) || (name == constructorKey && isDefinedByClass(*declaring)))
@@ -581,7 +595,7 @@ bool ClassTable::inheritsFromAbove(const LayoutData& classLayout, const LayoutDa
 
 void ClassTable::listGuardsOfPassingStores(const LayoutData& classLayout, const LayoutData& relinkedClass, GuardBits& guardBits)
 {
-    VM& vm = *m_state.instance.vm;
+    VM& vm = runningVM(m_state);
     JSGlobalObject* realm = m_state.instance.globalObject;
     if (!m_state.chainDependents || m_state.chainDependents->realm() != realm)
         return;
@@ -606,7 +620,7 @@ void ClassTable::listGuardsOfPassingStores(const LayoutData& classLayout, const 
             passes = storeThroughChain(walk) == StoreThroughChain::CreatesOwnProperty;
             if (passes) {
                 walk.changeableObjects.append(holder);
-                m_state.chainDependents->add(walk.changeableObjects.span(), ChainDependent { uid, classLayout.index, ownerOfGuardsThatHangOnChains() });
+                ChainDependents::ofAllThreads(m_state).add(walk.changeableObjects.span(), ChainDependent { uid, classLayout.index, ownerOfGuardsThatHangOnChains() });
             }
         }
         if (passes)
@@ -624,7 +638,7 @@ void endGuardsOfInheritedMembers(State& state, const LayoutData& classLayout, Cl
     classes.m_sidesWhereNamesEnded.set(classes.indexOfGuard(classLayout, side));
     ClassTable::GuardBits guardsOfPassingStores;
     if (side == ClassSide::Prototype) {
-        DeferGC deferGC(*state.instance.vm);
+        DeferGC deferGC(runningVM(state));
         Vector<uint32_t, 16> classesToAsk { classLayout.index };
         while (!classesToAsk.isEmpty()) {
             const LayoutData* current = classes.classWithIndex(classesToAsk.takeLast());
@@ -752,7 +766,7 @@ void endClassGuardsOfName(State& state, const LayoutData& classLayout, ClassSide
         listed = nullptr;
         ++entry;
     }
-    countEvent(*state.instance.vm, RuntimeCounterID::ClassesVisitedForGuardInvalidation, numberOfClassesLookedAt);
+    countEvent(runningVM(state), RuntimeCounterID::ClassesVisitedForGuardInvalidation, numberOfClassesLookedAt);
 }
 
 static bool isLazyClassHolder(JSObject* holder, ClassSide side)
@@ -844,7 +858,7 @@ static bool holdsAssignedMember(State& state, JSValue value, unsigned attributes
 
 JSValue ClassTable::findAssignedMember(const AssignedMemberData& member) const
 {
-    VM& vm = *m_state.instance.vm;
+    VM& vm = runningVM(m_state);
     const LayoutData* classLayout = classWithIndex(member.classLayout());
     if (!classLayout || hasNoGuardLeft(*classLayout, member.side()) || (!FunctionID(member.method) && !FunctionID(member.getter) && !FunctionID(member.setter) && !member.holdsValue))
         return jsUndefined();
@@ -858,6 +872,7 @@ JSValue ClassTable::findAssignedMember(const AssignedMemberData& member) const
         JSObject* holder = prototypeHolderIfMade(vm, m_state, *current);
         if (current->evaluation() == EvaluationState::SeenTwice || (below && below->getPrototypeDirect() != (holder ? JSValue(holder) : JSValue())))
             return jsUndefined();
+        SharedCellLocker threadLocker { holder };
         if (Object* compiled = holder ? compiledObjectOrNull(holder) : nullptr) {
             // `F.prototype = Object.assign(new Base, ..)`: the member may lie above it.
             unsigned attributes = 0;
@@ -1025,7 +1040,7 @@ bool ClassTable::isAccessorOfProgram(const LayoutData& classLayout, JSValue valu
 static StateOfClassHolder stateOfCompiledClassHolder(VM& vm, State& state, const LayoutData& classLayout, ClassSide side, Object& holder, NamesThatDifferOnClassHolders& namesThatDiffer)
 {
     JSObject* extraProperties = extraPropertiesIfCreated(holder);
-    if (state.objects->classes.isDefinedByClass(classLayout) || holder.isInFrame() || &holder.state() != &state || (holder.hasExtraProperties() && !extraProperties))
+    if (state.objects->classes.isDefinedByClass(classLayout) || holder.isInFrame() || &holder.state().home != &state.home || (holder.hasExtraProperties() && !extraProperties))
         return StateOfClassHolder::Differs;
     std::span<const MethodData> methods = methodsInClassRecord(classLayout, side);
     for (const MethodData& method : methods) {
@@ -1072,6 +1087,7 @@ static StateOfClassHolder stateOfCompiledClassHolder(VM& vm, State& state, const
 
 static StateOfClassHolder stateOfClassHolder(VM& vm, State& state, const LayoutData& classLayout, ClassSide side, JSObject* holder, NamesThatDifferOnClassHolders& namesThatDiffer)
 {
+    SharedCellLocker threadLocker { holder };
     if (isLazyClassHolder(holder, side))
         return StateOfClassHolder::AsDeclared;
     if (Object* compiledHolder = compiledObjectOrNull(holder))
@@ -1170,7 +1186,7 @@ const ClassTable::CheckedHolder* ClassTable::findCheckedHolder(const LayoutData&
 
 void ClassTable::addCheckedHolder(const LayoutData& classLayout, ClassSide side, CheckedHolder&& checked)
 {
-    m_state.instance.propertyCaches.forgetReplacedMembersOf(checked.holder);
+    m_state.ofCurrentThread().instance.propertyCaches.forgetReplacedMembersOf(checked.holder);
     m_checkedHolders.set(encodeSideOfClassHolder(classLayout, side), WTF::move(checked));
 }
 
@@ -1399,6 +1415,7 @@ static NameOnPrototypeHolder findNameOnPrototypeHolder(VM& vm, State& state, con
         return NameOnPrototypeHolder::AbsentForNow;
     if (isLazyClassHolder(holder, ClassSide::Prototype))
         return classes.classPrototypeIfExists(classLayout) == holder ? NameOnPrototypeHolder::AbsentUntilReported : NameOnPrototypeHolder::AbsentForNow;
+    SharedCellLocker threadLocker { holder };
     if (isCompiledObject(holder) ? !Object::structureGuaranteesAbsence(holder->structure(), uid) : isValidOffset(holder->structure()->get(vm, uid)))
         return NameOnPrototypeHolder::Found;
     ClassSide side;
@@ -1409,10 +1426,13 @@ static NameOnPrototypeHolder findNameOnPrototypeHolder(VM& vm, State& state, con
 
 void ClassTable::armMemberGuards(VM& vm, const LayoutData& layout, ClassSide side, JSObject* holder, HolderState holderState)
 {
+    CellLocker threadLocker { holder };
+    TablesLocker tablesLocker { m_state };
     ASSERT(holder);
-    m_state.instance.propertyCaches.forgetReplacedMembers();
+    m_state.ofCurrentThread().instance.propertyCaches.forgetReplacedMembers();
     removeCheckedHolder(layout, side);
-    bool countsBehindArming = side == ClassSide::Prototype && layout.classData().guardsOfNamesAwaitBeginning && !guardsHaveBegun(layout);
+    // Another thread that sees that the guards have begun trusts the count.
+    bool countsBehindArming = !threadsEnabled() && side == ClassSide::Prototype && layout.classData().guardsOfNamesAwaitBeginning && !guardsHaveBegun(layout);
     if (countsBehindArming)
         m_classesThatCountGuardsOfNamesBehindArming.set(m_tables.rankOfClass(layout.index));
     auto countWhatDoesNotHold = makeScopeExit([&] {
@@ -1514,6 +1534,7 @@ bool ClassTable::tryLeaveHoldersOut(VM& vm, const LayoutData& layout, Closure* c
 {
     if (!holdersAreLeftOut(layout) || prototype->type() != FinalObjectType)
         return false;
+    TablesLocker tablesLocker { m_state };
     if (!m_classObjectOfHolderLeftOut)
         m_classObjectOfHolderLeftOut = PrivateSymbolImpl::create(*StringImpl::create("class"_span8).ptr());
     prototype->putDirect(vm, PropertyName(m_classObjectOfHolderLeftOut.get()), classObject, PropertyAttribute::DontEnum | PropertyAttribute::DontDelete);
@@ -1532,7 +1553,7 @@ void ClassTable::nameClassObjectOnPrototypeMadeLeftOut(VM& vm, const LayoutData&
 
 const LayoutData* ClassTable::classOfHolderLeftOut(JSObject* holder, ClassSide& side) const
 {
-    VM& vm = *m_state.instance.vm;
+    VM& vm = runningVM(m_state);
     auto* classObject = dynamicDowncast<Closure>(holder);
     side = classObject ? ClassSide::Static : ClassSide::Prototype;
     if (!classObject) {
@@ -1543,7 +1564,7 @@ const LayoutData* ClassTable::classOfHolderLeftOut(JSObject* holder, ClassSide& 
         if (!classObject)
             return nullptr;
     }
-    if (&classObject->state() != &m_state)
+    if (&classObject->state().home != &m_state)
         return nullptr;
     const LayoutData* layout = classObject->classData();
     if (!layout || !isDefinedByClass(*layout) || !everyGuardHasEnded(*layout))
@@ -1556,29 +1577,39 @@ const LayoutData* ClassTable::classOfHolderLeftOut(JSObject* holder, ClassSide& 
 
 void ClassTable::disarmMemberGuards(const LayoutData& classLayout)
 {
+    if (threadsEnabled() && everyGuardHasEnded(classLayout)) [[unlikely]]
+        return;
+    TablesLocker tablesLocker { m_state };
     MethodTableUpdate update(*this);
     endClassGuard(m_state, classLayout, ClassSide::Prototype);
     endClassGuard(m_state, classLayout, ClassSide::Static);
 }
 
+bool ClassTable::isBeingDefined(const LayoutData& layout, ClassSide side, UniquedStringImpl* uid) const
+{
+    const Caches::MemberBeingDefined& member = caches().memberBeingDefined;
+    return member.classLayout && member.classLayout->index == layout.index && member.side == side && member.uid == uid;
+}
+
 void ClassTable::didChangeMember(const LayoutData& layout, ClassSide side, UniquedStringImpl* uid)
 {
+    TablesLocker tablesLocker { m_state };
     removeCheckedHolder(layout, side);
     if (hasNoGuardLeft(layout, side))
         return;
-    if (side == ClassSide::Prototype || uid == m_state.instance.vm->propertyNames->prototype.impl())
+    if (side == ClassSide::Prototype || uid == runningVM(m_state).propertyNames->prototype.impl())
         forgetWhatCreatedFieldsHide();
-    if (m_memberBeingDefined.classLayout && m_memberBeingDefined.classLayout->index == layout.index && m_memberBeingDefined.side == side && m_memberBeingDefined.uid == uid)
+    if (isBeingDefined(layout, side, uid))
         return;
     if (!layout.classData().guardsHoldWhileClear && !isDefinedByClass(layout) && !classPrototypeIfExists(layout))
         return;
-    const CommonIdentifiers& names = *m_state.instance.vm->propertyNames;
+    const CommonIdentifiers& names = *runningVM(m_state).propertyNames;
     if (side == ClassSide::Static && (uid == names.name.impl() || uid == names.length.impl()) && !hasStaticMethodNamed(layout, uid))
         return;
     std::optional<uint32_t> key = identifiersOf(m_state.instance).numberOf(uid);
     if (side == ClassSide::Static && key && m_state.objects->layouts.staticField(layout, *key) && !m_state.objects->layouts.staticMethod(layout, *key))
         return;
-    if (side == ClassSide::Prototype && key && !m_lateMembers.isEmpty() && tryArmLateMember(*m_state.instance.vm, layout, uid, *key)) [[unlikely]]
+    if (side == ClassSide::Prototype && key && !m_lateMembers.isEmpty() && tryArmLateMember(runningVM(m_state), layout, uid, *key)) [[unlikely]]
         return;
     endClassGuardsOfName(m_state, layout, side, key);
 }
@@ -1610,7 +1641,7 @@ bool ClassTable::tryArmLateMember(VM& vm, const LayoutData& layout, UniquedStrin
     if (!m_lateMembers.remove(lateMemberKey(layout, key)) || !holder || !holdsMemberOfRecordUnder(vm, layout, ClassSide::Prototype, holder, uid))
         return false;
     MethodTableUpdate update(*this);
-    m_state.instance.propertyCaches.forgetReplacedMembers();
+    m_state.ofCurrentThread().instance.propertyCaches.forgetReplacedMembers();
     for (const NamedClassGuardData& guard : guardsOfNameInClassRecord(m_tables, layout, ClassSide::Prototype, key)) {
         auto awaited = m_lateMembersOfGuards.find(guard.numberOfBit());
         if (awaited == m_lateMembersOfGuards.end() || --awaited->value)
@@ -1690,7 +1721,7 @@ static void throwChangeOfClassHolderTakenBack(VM& vm, State& state, HolderMutati
 
 static bool takeBackChangeOfMember(VM& vm, State& state, JSObject* holder, UniquedStringImpl* uid, HolderMutation mutation, const ClassTable::DeclaredMember& declared)
 {
-    if (!isAskedByCodeThatInspectorBrought(vm, state.instance))
+    if (!isAskedByCodeThatInspectorBrought(vm, instanceOfCurrentThread(state.instance)))
         return false;
     JSGlobalObject* realm = state.instance.globalObject;
     if (mutation == HolderMutation::AddName) {
@@ -1754,7 +1785,8 @@ static bool isHolderOfSideOfClass(const ClassTable& classes, JSObject* object, c
 
 bool ClassTable::nobodyHearsOfValueUnder(const LayoutData& layout, ClassSide side, UniquedStringImpl* uid) const
 {
-    const CommonIdentifiers& names = *m_state.instance.vm->propertyNames;
+    TablesReadLocker tablesLocker { m_state };
+    const CommonIdentifiers& names = *runningVM(m_state).propertyNames;
     if (uid->isSymbol() || uid == names.prototype.impl() || uid == names.name.impl() || uid == names.length.impl() || parseIndex(PropertyName(uid)))
         return false;
     if (!hasNoGuardLeft(layout, side) && !m_sidesWhereNamesEnded.get(indexOfGuard(layout, side)))
@@ -1790,7 +1822,7 @@ bool ClassTable::someGuardMayName(const LayoutData& layout, ClassSide side, uint
 
 bool ClassTable::dependsOnValueUnder(const LayoutData& layout, ClassSide side, UniquedStringImpl* uid) const
 {
-    const CommonIdentifiers& names = *m_state.instance.vm->propertyNames;
+    const CommonIdentifiers& names = *runningVM(m_state).propertyNames;
     if (uid->isSymbol() || uid == names.constructor.impl() || uid == names.underscoreProto.impl() || parseIndex(PropertyName(uid)))
         return true;
     if (side == ClassSide::Static && (uid == names.prototype.impl() || uid == names.name.impl() || uid == names.length.impl()))
@@ -1808,6 +1840,7 @@ bool ClassTable::dependsOnValueUnder(const LayoutData& layout, ClassSide side, U
 void ClassTable::reportReplacementsOnHolder(VM& vm, const LayoutData& layout, ClassSide side, JSObject* holder, UniquedStringImpl* uidOrNull)
 {
     Object* compiled = compiledObjectOrNull(holder);
+    SharedCellLocker threadLocker { compiled };
     JSObject* extra = compiled && compiled->mayBePrototype() ? extraPropertiesIfCreated(*compiled) : nullptr;
     if (!extra || compiled->compiledStructure().reportsReplacements())
         return;
@@ -1826,6 +1859,7 @@ void ClassTable::reportReplacementsOnHolder(VM& vm, const LayoutData& layout, Cl
 
 bool ClassTable::addsStaticUnobserved(VM& vm, const Closure& classObject, const LayoutData& layout, Structure* before, UniquedStringImpl* uid) const
 {
+    TablesReadLocker tablesLocker { m_state };
     if (!hasNoGuardLeft(layout, ClassSide::Static) || uid->isSymbol() || isImplicitMemberOfClassHolder(vm, ClassSide::Static, uid) || parseIndex(PropertyName(uid)) || !closureAdmitsName(vm, &classObject, uid))
         return false;
     std::optional<uint32_t> key = identifiersOf(m_state.instance).numberOf(uid);
@@ -1839,7 +1873,7 @@ bool ClassTable::addsStaticUnobserved(VM& vm, const Closure& classObject, const 
     JSObject* parent = asObject(before->storedPrototype());
     JSValue parentOfPrototype = asObject(prototype)->getPrototypeDirect();
     JSCell* parentOfPrototypeCell = parentOfPrototype.isCell() ? parentOfPrototype.asCell() : nullptr;
-    const ClassStructureCache& cache = m_state.objects->caches->classStructures;
+    const ClassStructureCache& cache = m_state.ofCurrentThread().objects->caches->classStructures;
     ClassStructures kept = cache.find(layout.index, parent, parentOfPrototypeCell);
     if (!kept && parent == m_state.instance.globalObject->functionPrototype())
         kept = cache.find(layout.index, nullptr, parentOfPrototypeCell);
@@ -1893,9 +1927,12 @@ bool ClassTable::memberMayBeOverwritten(const LayoutData& layout, ClassSide side
 
 void ClassTable::noteReplacedMember(VM& vm, const LayoutData& layout, ClassSide side, JSObject* holder, UniquedStringImpl* uid)
 {
+    // A store through a noted member tells nobody, and only this thread could take the note back.
+    if (threadsEnabled()) [[unlikely]]
+        return;
     if (side != ClassSide::Prototype || vm.aotState().instances.size() != 1 || isCompiledObject(holder) || uid->isSymbol() || parseIndex(PropertyName(uid)) || isImplicitMemberOfClassHolder(vm, side, uid) || !m_lateMembers.isEmpty())
         return;
-    if ((!hasNoGuardLeft(layout, side) && !m_sidesWhereNamesEnded.get(indexOfGuard(layout, side))) || m_memberBeingDefined.classLayout || m_classDefinedFromRecord)
+    if ((!hasNoGuardLeft(layout, side) && !m_sidesWhereNamesEnded.get(indexOfGuard(layout, side))) || caches().memberBeingDefined.classLayout || caches().classDefinedFromRecord)
         return;
     std::optional<uint32_t> key = identifiersOf(m_state.instance).numberOf(uid);
     if (!key || hasComputedMemberNames(layout) || (layout.classData().isChangedInSightAlone(side) && !memberMayBeOverwritten(layout, side, *key)))
@@ -1923,9 +1960,10 @@ void ClassTable::holdMemberToProof(VM& vm, const LayoutData& layout, ClassSide s
 {
     if (!layout.classData().isChangedInSightAlone(side) || vm.aotState().nativeTestChangesObjectsUnseen)
         return;
-    if (m_classDefinedFromRecord && m_classDefinedFromRecord->index == layout.index)
+    TablesLocker tablesLocker { m_state };
+    if (caches().classDefinedFromRecord && caches().classDefinedFromRecord->index == layout.index)
         return;
-    if (m_memberBeingDefined.classLayout && m_memberBeingDefined.classLayout->index == layout.index && m_memberBeingDefined.side == side && m_memberBeingDefined.uid == uid)
+    if (isBeingDefined(layout, side, uid))
         return;
     if ((uid->isSymbol() && static_cast<SymbolImpl*>(uid)->isPrivate()) || parseIndex(PropertyName(uid)) || isImplicitMemberOfClassHolder(vm, side, uid) || isCompiledObject(holder))
         return;
@@ -1996,7 +2034,10 @@ void ClassTable::holdMethodsStoredFirst(VM& vm, const LayoutData& instanceLayout
         return;
     const LayoutData& layout = classOfInstances(instanceLayout);
     JSObject* prototype = isDefinedByClass(layout) ? nullptr : classPrototypeIfExists(layout);
-    if (!prototype || prototypeOfInstances != JSValue(prototype) || !m_classesWithObjects.add(m_tables.rankOfClass(layout.index)))
+    if (!prototype || prototypeOfInstances != JSValue(prototype))
+        return;
+    TablesLocker tablesLocker { m_state };
+    if (!m_classesWithObjects.add(m_tables.rankOfClass(layout.index)))
         return;
     for (const MethodData& method : methodsInClassRecord(layout, ClassSide::Prototype)) {
         if (!(method.flags & methodIsStoredFirst))
@@ -2014,7 +2055,8 @@ void ClassTable::holdLinkToProof(VM& vm, const LayoutData& layout, ClassSide sid
 {
     if (!layout.classData().isChangedInSightAlone(side) || vm.aotState().nativeTestChangesObjectsUnseen)
         return;
-    if ((m_classDefinedFromRecord && m_classDefinedFromRecord->index == layout.index) || isCompiledObject(holder))
+    TablesLocker tablesLocker { m_state };
+    if ((caches().classDefinedFromRecord && caches().classDefinedFromRecord->index == layout.index) || isCompiledObject(holder))
         return;
     JSGlobalObject* realm = m_state.instance.globalObject;
     JSObject* aboveEveryClass = side == ClassSide::Prototype ? static_cast<JSObject*>(realm->objectPrototype()) : static_cast<JSObject*>(realm->functionPrototype());
@@ -2023,7 +2065,7 @@ void ClassTable::holdLinkToProof(VM& vm, const LayoutData& layout, ClassSide sid
     bool linkIsWrittenByClasses = isDefinedByClass(layout) && (above ? isDefinedByClass(*above) : layout.assumedBase() == LayoutData::noBase);
     if (linkIsWrittenByClasses && (above ? !parent || !isHolderOfSideOfClass(*this, parent, *above, side) : parent != aboveEveryClass)) {
         JSObject* written = above ? registeredHolderOf(vm, m_state, *above, side) : aboveEveryClass;
-        if (written && isAskedByCodeThatInspectorBrought(vm, m_state.instance)) {
+        if (written && isAskedByCodeThatInspectorBrought(vm, instanceOfCurrentThread(m_state.instance))) {
             holder->setPrototypeDirect(vm, written);
             throwChangeOfClassHolderTakenBack(vm, m_state, HolderMutation::ChangePrototype);
             return;
@@ -2034,6 +2076,7 @@ void ClassTable::holdLinkToProof(VM& vm, const LayoutData& layout, ClassSide sid
 
 void ClassTable::didDefineMember(VM& vm, const LayoutData& layout, ClassSide side, uint32_t index, JSObject* holder, UniquedStringImpl* uid, JSObject* function)
 {
+    TablesLocker tablesLocker { m_state };
     removeCheckedHolder(layout, side);
     if (hasNoGuardLeft(layout))
         return;
@@ -2056,6 +2099,7 @@ void ClassTable::didDefineMember(VM& vm, const LayoutData& layout, ClassSide sid
 
 void ClassTable::didChangeEveryMember(const LayoutData& layout, ClassSide side)
 {
+    TablesLocker tablesLocker { m_state };
     removeCheckedHolder(layout, side);
     if (!hasNoGuardLeft(layout, side))
         forgetWhatCreatedFieldsHide();
@@ -2064,6 +2108,8 @@ void ClassTable::didChangeEveryMember(const LayoutData& layout, ClassSide side)
 
 void ClassTable::didFreezeHolder(VM& vm, const LayoutData& layout, ClassSide side, JSObject* holder)
 {
+    SharedCellLocker threadLocker { holder };
+    TablesLocker tablesLocker { m_state };
     removeCheckedHolder(layout, side);
     if (hasNoGuardLeft(layout, side))
         return;
@@ -2089,7 +2135,8 @@ bool ClassTable::seesAccesses(VM& vm, UniquedStringImpl* uid, unsigned attribute
 
 bool ClassTable::holdsMemberOfRecordUnder(VM& vm, const LayoutData& layout, ClassSide side, JSObject* holder, UniquedStringImpl* uid) const
 {
-    if (m_memberBeingDefined.classLayout && m_memberBeingDefined.classLayout->index == layout.index && m_memberBeingDefined.side == side && m_memberBeingDefined.uid == uid)
+    TablesLocker tablesLocker { m_state };
+    if (isBeingDefined(layout, side, uid))
         return true;
     std::optional<uint32_t> key = identifiersOf(m_state.instance).numberOf(uid);
     if (!key || compiledObjectOrNull(holder))
@@ -2132,6 +2179,7 @@ void ClassTable::letGuardsBeAskedForAgain(FunctionID made)
 
 void ClassTable::beginGuardsAheadOfFirstObject(VM& vm, const LayoutData& layout)
 {
+    TablesLocker tablesLocker { m_state };
     BitOfClassGuard guardOfPrototypeSide = bitOfClassGuard(m_state, layout, ClassSide::Prototype);
     if (FunctionID awaited = functionOfRowThatIsNotMadeYet(m_state, layout)) {
         SetForScope beginsGuardsOfFunctionsNotMadeYet(m_beginsGuardsOfFunctionsNotMadeYet, true);
@@ -2148,6 +2196,7 @@ void ClassTable::beginGuardsAheadOfFirstObject(VM& vm, const LayoutData& layout)
 
 void ClassTable::beginGuardsAtEndOfModule(VM& vm, const LayoutData& layout)
 {
+    TablesLocker tablesLocker { m_state };
     if (!m_classesAtOrAboveGuardOfWordOnWhatSeesAccesses) {
         BitVector& classes = m_classesAtOrAboveGuardOfWordOnWhatSeesAccesses.emplace();
         std::optional<uint32_t> word = numberOfWordOnWhatSeesAccesses(vm, m_state);
@@ -2169,6 +2218,7 @@ void ClassTable::beginGuardsAtEndOfModule(VM& vm, const LayoutData& layout)
 
 void ClassTable::didLayWhatSeesAccesses(VM& vm, const LayoutData& layout, ClassSide side)
 {
+    TablesLocker tablesLocker { m_state };
     if (hasNoGuardLeft(layout, side))
         return;
     endClassGuardsOfName(m_state, layout, side, numberOfWordOnWhatSeesAccesses(vm, m_state));
@@ -2176,6 +2226,7 @@ void ClassTable::didLayWhatSeesAccesses(VM& vm, const LayoutData& layout, ClassS
 
 void ClassTable::didChangePrototypeLink(const LayoutData& layout, ClassSide side)
 {
+    TablesLocker tablesLocker { m_state };
     if (!hasNoGuardLeft(layout, side))
         forgetWhatCreatedFieldsHide();
     endGuardsOfInheritedMembers(m_state, layout, side);
@@ -2183,6 +2234,7 @@ void ClassTable::didChangePrototypeLink(const LayoutData& layout, ClassSide side
 
 void ClassTable::didDefineWithOtherParent(const LayoutData& layout, ClassSide side)
 {
+    TablesLocker tablesLocker { m_state };
     if (!hasNoGuardLeft(layout, side))
         forgetWhatCreatedFieldsHide();
     endGuardsOfInheritedMembers(m_state, layout, side);
@@ -2195,15 +2247,25 @@ bool ClassTable::endGuardsOfShadowedMember(const LayoutData& instanceLayout, Uni
     const LayoutData& layout = classOfInstances(instanceLayout);
     if (hasNoGuardLeft(layout, ClassSide::Prototype))
         return true;
-    VM& vm = *m_state.instance.vm;
+    VM& vm = runningVM(m_state);
     std::optional<uint32_t> key = identifiersOf(m_state.instance).numberOf(uid);
-    ++m_numberOfWalksOverPrototypeHolders;
+    TablesReadLocker readLocker { m_state };
+    if (!threadsEnabled())
+        ++m_numberOfWalksOverPrototypeHolders;
     bool everyHolderReportsNewNames = true;
     for (const LayoutData* current = &layout; current; current = assumedBaseOf(*current)) {
         switch (findNameOnPrototypeHolder(vm, m_state, *current, uid, key)) {
-        case NameOnPrototypeHolder::Found:
+        case NameOnPrototypeHolder::Found: {
+            uint64_t member = lateMemberKey(layout, key.value_or(UINT32_MAX));
+            if (threadsEnabled() && m_membersThatObjectsHide.contains(member)) [[unlikely]]
+                return true;
+            readLocker.unlockEarly();
+            TablesLocker tablesLocker { m_state };
             endClassGuardsOfName(m_state, layout, ClassSide::Prototype, key, GuardsOfNameToEnd::OneObjectHidesName);
+            if (threadsEnabled()) [[unlikely]]
+                m_membersThatObjectsHide.add(member);
             return true;
+        }
         case NameOnPrototypeHolder::AbsentUntilReported:
             break;
         case NameOnPrototypeHolder::AbsentForNow:
@@ -2216,7 +2278,7 @@ bool ClassTable::endGuardsOfShadowedMember(const LayoutData& instanceLayout, Uni
 
 bool ClassTable::mayNameMemberByIndex(const LayoutData& instanceLayout)
 {
-    if (m_classesWithoutIndexedMembers.contains(instanceLayout.index) || !instanceLayout.isClass())
+    if (TablesReadLocker tablesLocker { m_state }; m_classesWithoutIndexedMembers.contains(instanceLayout.index) || !instanceLayout.isClass())
         return false;
     const LayoutData& layout = classOfInstances(instanceLayout);
     for (const LayoutData* current = &layout; current; current = assumedBaseOf(*current)) {
@@ -2225,6 +2287,7 @@ bool ClassTable::mayNameMemberByIndex(const LayoutData& instanceLayout)
                 return true;
         }
     }
+    TablesLocker tablesLocker { m_state };
     m_classesWithoutIndexedMembers.add(instanceLayout.index);
     return false;
 }
@@ -2236,7 +2299,12 @@ void ClassTable::didShadowMember(const LayoutData& instanceLayout, UniquedString
 
 void ClassTable::didShadowMemberSlowCase(const LayoutData& instanceLayout, const FieldData& field)
 {
-    if (endGuardsOfShadowedMember(instanceLayout, m_state.objects->layouts.nameOf(*m_state.instance.vm, field)))
+    UniquedStringImpl* name = m_state.objects->layouts.nameOf(runningVM(m_state), field);
+    // Most calls that come again and again have nothing to note, and need not keep other threads out.
+    if (threadsEnabled() && !endGuardsOfShadowedMember(instanceLayout, name)) [[unlikely]]
+        return;
+    TablesLocker tablesLocker { m_state };
+    if (endGuardsOfShadowedMember(instanceLayout, name))
         m_fieldsWhoseCreationEndsNoGuard.add(numberOfFieldRecord(field));
 }
 
@@ -2280,7 +2348,7 @@ ChainDependentOwnerID ClassTable::ownerOfGuardsThatHangOnChains()
 {
     if (!m_ownerOfGuardsThatHangOnChains) {
         m_ownerOfGuardsThatHangOnChains = makeUnique<OwnerOfGuardsThatHangOnChains>(*this);
-        m_numberOfOwnerOfGuardsThatHangOnChains = m_state.chainDependents->addOwner(*m_ownerOfGuardsThatHangOnChains);
+        m_numberOfOwnerOfGuardsThatHangOnChains = ChainDependents::ofAllThreads(m_state).addOwner(*m_ownerOfGuardsThatHangOnChains);
     }
     return m_numberOfOwnerOfGuardsThatHangOnChains;
 }
@@ -2316,6 +2384,7 @@ void ClassTable::didChangeInstancePrototype(VM& vm, const LayoutData& instanceLa
     const LayoutData& layout = classOfInstances(instanceLayout);
     if (hasNoGuardLeft(layout, ClassSide::Prototype))
         return;
+    TablesLocker tablesLocker { m_state };
     JSObject* holder = registeredHolderOf(vm, m_state, layout, ClassSide::Prototype);
     if (holder && prototype == JSValue(holder))
         return;
@@ -2345,6 +2414,7 @@ bool ClassTable::takesObjectsLaidBelowPrototype(VM& vm, const LayoutData& instan
     const LayoutData& layout = classOfInstances(instanceLayout);
     if (isClassOfCreatedObjects(layout) || guardHasEnded(layout, ClassSide::Prototype))
         return false;
+    TablesLocker tablesLocker { m_state };
     JSObject* holder = registeredHolderOf(vm, m_state, layout, ClassSide::Prototype);
     if (!holder)
         return false;
@@ -2352,6 +2422,7 @@ bool ClassTable::takesObjectsLaidBelowPrototype(VM& vm, const LayoutData& instan
     firstAbove->didBecomePrototype(vm);
     ChainObjects between;
     for (JSObject* object = firstAbove; object != holder; object = object->getPrototypeDirect().getObject()) {
+        CellLocker threadLocker { object };
         if (Object* compiled = object ? compiledObjectOrNull(object) : nullptr) {
             JSObject* extra = extraPropertiesIfCreated(*compiled);
             if (compiled->isInFrame() || compiled->structure()->realm() != realm || !compiled->structure()->mayBePrototype() || (extra && (extra->structure()->isUncacheableDictionary() || !flattenOnce(vm, extra) || extra->structure()->isDictionary())))
@@ -2378,7 +2449,7 @@ bool ClassTable::takesObjectsLaidBelowPrototype(VM& vm, const LayoutData& instan
             const LayoutData* constructed = id ? classConstructedBy(*id) : nullptr;
             return id && (!constructed || !isDefinedByClass(*constructed));
         }
-        if (!classObject || Instance::owning(classObject) != &m_state.instance)
+        if (!classObject || Instance::owning(classObject) != &instanceOfCurrentThread(m_state.instance))
             return false;
         const LayoutData* evaluated = classConstructedBy(functionOfOwnClosure(*classObject));
         return !evaluated || (!isDefinedByClass(*evaluated) && !isOfLibrary) || (evaluated->hasUntypedBase && (evaluated->assumedBase() == LayoutData::noBase || evaluated->assumedBase() == layout.index));
@@ -2397,6 +2468,7 @@ bool ClassTable::takesObjectsLaidBelowPrototype(VM& vm, const LayoutData& instan
         hidesMember |= above.result != ChainWalkResult::Absent;
     };
     for (JSObject* object : between) {
+        SharedCellLocker threadLocker { object };
         JSObject* listed = object;
         if (Object* compiled = compiledObjectOrNull(object)) {
             for (const FieldData& field : compiled->layout().fields()) {
@@ -2428,7 +2500,7 @@ bool ClassTable::takesObjectsLaidBelowPrototype(VM& vm, const LayoutData& instan
             endClassGuardsOfName(m_state, *current, ClassSide::Prototype, key);
         }
     }
-    m_state.chainDependents->add(between.span(), ChainDependent { nullptr, layout.index, ownerOfGuardsThatHangOnChains() });
+    ChainDependents::ofAllThreads(m_state).add(between.span(), ChainDependent { nullptr, layout.index, ownerOfGuardsThatHangOnChains() });
     forgetWhatCreatedFieldsHide();
     return true;
 }
@@ -2452,7 +2524,7 @@ bool ClassTable::accessorAboveCreatedObjectsIsWhatRecordNames(VM& vm, const Layo
     if (!getter && !setter) {
         if (walk.result != ChainWalkResult::Absent)
             return false;
-        m_state.chainDependents->add(walk.changeableObjects.span(), ChainDependent { identifier.impl(), classLayout.index, ownerOfGuardsThatHangOnChains() });
+        ChainDependents::ofAllThreads(m_state).add(walk.changeableObjects.span(), ChainDependent { identifier.impl(), classLayout.index, ownerOfGuardsThatHangOnChains() });
         return true;
     }
     if (walk.result != ChainWalkResult::Found || !walk.holder)
@@ -2466,12 +2538,15 @@ bool ClassTable::accessorAboveCreatedObjectsIsWhatRecordNames(VM& vm, const Layo
     };
     if (!isHalfOfRecord(held->isGetterNull(), held->getter(), getter) || !isHalfOfRecord(held->isSetterNull(), held->setter(), setter))
         return false;
-    m_state.chainDependents->add(walk.changeableObjects.span(), ChainDependent { identifier.impl(), classLayout.index, ownerOfGuardsThatHangOnChains() });
+    ChainDependents::ofAllThreads(m_state).add(walk.changeableObjects.span(), ChainDependent { identifier.impl(), classLayout.index, ownerOfGuardsThatHangOnChains() });
     return true;
 }
 
 void ClassTable::defineClassOfCreatedObjects(VM& vm, const LayoutData& classLayout, JSObject* parent)
 {
+    TablesLocker tablesLocker { m_state };
+    if (threadsEnabled() && classPrototypeIfExists(classLayout)) [[unlikely]]
+        return;
     ASSERT(isClassOfCreatedObjects(classLayout) && !classPrototypeIfExists(classLayout));
     registerClassPrototype(classLayout, parent);
     m_state.objects->structures.forgetStructuresOf(classLayout);
@@ -2495,7 +2570,7 @@ void ClassTable::defineClassOfCreatedObjects(VM& vm, const LayoutData& classLayo
         if (!index || guard.name != nameAsked || !guards[index - 1].answersStoresAlone()) {
             nameAsked = guard.name;
             UniquedStringImpl* uid = identifiersOf(m_state.instance).identifier(guard.name).impl();
-            passes = storeCreatesOwnProperty(realm, structure, nullptr, uid, *m_state.chainDependents, ChainDependent { uid, classLayout.index, ownerOfGuardsThatHangOnChains() });
+            passes = storeCreatesOwnProperty(realm, structure, nullptr, uid, ChainDependents::ofAllThreads(m_state), ChainDependent { uid, classLayout.index, ownerOfGuardsThatHangOnChains() });
         }
         if (!passes)
             bitsThatDoNotBegin.add(guard.numberOfBit());
@@ -2508,6 +2583,7 @@ void ClassTable::defineClassOfCreatedObjects(VM& vm, const LayoutData& classLayo
 
 const LayoutData* ClassTable::classHeldBy(JSObject* holder, ClassSide& side) const
 {
+    TablesReadLocker tablesLocker { m_state };
     auto found = m_classSidesByHolder.find(holder);
     if (found == m_classSidesByHolder.end())
         return m_hasHoldersLeftOut ? classOfHolderLeftOut(holder, side) : nullptr;
