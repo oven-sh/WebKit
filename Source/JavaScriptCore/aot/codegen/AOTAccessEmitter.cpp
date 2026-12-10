@@ -678,7 +678,8 @@ void AccessEmitter::generateGetGlobalBinding(const ValueContext& value)
     if (isForTypeOf)
         flags.add(GlobalBindingFlags::IsForTypeOf);
 
-    if (!m_generator.takesOpenForm(value)) {
+    // Only the stub orders its loads.
+    if (!m_generator.takesOpenForm(value) || (isARM64() && m_program.usesThreads)) {
         NumberedImmediate binding { m_mentions.globalBinding(key, flags) };
         if (emitter<OperatorEmitter>().leaveOperandToInstanceOf(value, seesScriptBindings ? InstanceOfOperand::NameSeenByScripts : InstanceOfOperand::NameOfGlobalObject, binding)) {
             define(value, undefined());

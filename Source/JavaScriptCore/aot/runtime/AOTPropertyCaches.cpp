@@ -3239,7 +3239,7 @@ void PropertyCaches::keepIfBelowBuiltinClass(Structure* structure)
     JSGlobalObject* globalObject = m_state.instance.globalObject;
     const BuiltinTable& table = BuiltinTable::singleton();
     BuiltinID prototype = table.at(builtinClass).prototype;
-    JSObject* prototypeOfClass = m_state.builtinCells ? m_state.builtinCells->lockedObjects().get(prototype.index()) : nullptr;
+    JSObject* prototypeOfClass = m_state.builtinCells ? m_state.builtinCells->lockedObject(prototype) : nullptr;
     if (structure->realm() != globalObject || !prototypeOfClass)
         return;
     ChainObjects changeableObjects;

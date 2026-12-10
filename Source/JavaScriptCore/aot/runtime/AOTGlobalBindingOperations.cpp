@@ -334,8 +334,10 @@ static EncodedJSValue* filedLocationOrNull(Instance* instance, uint32_t number, 
     if (record.structureID != globalObject->structureID().bits() || (seesScriptBindings && record.lexicalBindingEpoch != globalObject->globalLexicalBindingEpoch()))
         return nullptr;
     subscriptionFence();
-    int64_t base = record.location < 0 ? std::bit_cast<int64_t>(globalObject->butterfly()) : 0;
-    return std::bit_cast<EncodedJSValue*>(base + record.location);
+    int64_t location = record.location;
+    subscriptionFence();
+    int64_t base = location < 0 ? std::bit_cast<int64_t>(globalObject->butterfly()) : 0;
+    return std::bit_cast<EncodedJSValue*>(base + location);
 }
 
 static bool tryStoreAtFiledLocation(Instance* instance, uint32_t number, bool seesScriptBindings, JSValue value)
@@ -645,6 +647,7 @@ void GlobalBindings::fileLocation(uint32_t number, Structure* structure, int64_t
     GlobalBinding& record = at(number);
     if (!record.structureID)
         m_filedLocations.append(number);
+    publicationFence();
     record.location = location;
     publicationFence();
     record.structureID = structure->id().bits();

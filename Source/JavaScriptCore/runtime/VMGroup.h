@@ -138,6 +138,7 @@ public:
         uintptr_t* property;
         VM* vm;
         uintptr_t value;
+        LazyInitialization* outer;
     };
     Vector<LazyInitialization*> lazyInitializations;
 

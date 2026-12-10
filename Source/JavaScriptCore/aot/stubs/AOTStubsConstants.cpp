@@ -377,7 +377,8 @@ static void returnStringConstant(StubAssembler& jit)
     jit.returnToCaller();
 
     isNotCreated.link(&jit);
-    if (!jit.options().useWideReferences) {
+    // Constants are told apart by their cells, so two threads must not each make one.
+    if (!jit.options().useWideReferences && !jit.options().usesThreads) {
         JumpList cannot;
         jit.loadPtr(Address(instanceGPR, AOT_INSTANCE_OFFSET(image.stringConstants)), address);
         jit.load32(BaseIndex(address, index, CCallHelpers::TimesFour), result);
@@ -634,6 +635,8 @@ void loadValueAtLocationOfGlobalBinding(StubAssembler& jit, bool seesScriptBindi
         jit.loadFence();
     jit.load64(Address(record, OBJECT_OFFSETOF(GlobalBinding, location)), record);
     Jump isAddress = jit.branch64(CCallHelpers::GreaterThanOrEqual, record, TrustedImm32(0));
+    if (jit.options().usesThreads)
+        jit.loadFence();
     jit.loadPtr(Address(global, JSObject::butterflyOffset()), global);
     jit.add64(global, record);
     isAddress.link(&jit);

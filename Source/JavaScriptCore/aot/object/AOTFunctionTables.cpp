@@ -23,6 +23,7 @@
 #include "AOTObjectModel.h"
 #include "AOTObjectWords.h"
 #include "AOTProgramStrings.h"
+#include "AOTSharedTables.h"
 #include "AOTSlimClosure.h"
 #include "AOTState.h"
 #include "AOTVMState.h"
@@ -232,8 +233,21 @@ String functionName(const FunctionDescription& description, NameForm form)
 
 static JSString* shareComputedName(VM& vm, FunctionID function, const String& name)
 {
+    auto& names = vm.rootVM().aotState().computedFunctionNames;
+    if (threadsEnabled()) [[unlikely]] {
+        TablesReadLocker tablesLocker { vm };
+        if (auto found = names.find(sourceFunctionOf(function).index()); found != names.end()) {
+            if (JSString* string = found->value.name.get(); string && string->tryGetValue().data == name)
+                return string;
+            if (found->value.isOneOfSeveral) {
+                tablesLocker.unlockEarly();
+                return jsString(vm, name);
+            }
+        }
+    }
+    TablesLocker tablesLocker { vm };
     VMState::ComputedFunctionName ownName { .hash = name.hash(), .length = name.length() };
-    VMState::ComputedFunctionName& shared = vm.aotState().computedFunctionNames.add(sourceFunctionOf(function).index(), WTF::move(ownName)).iterator->value;
+    VMState::ComputedFunctionName& shared = names.add(sourceFunctionOf(function).index(), WTF::move(ownName)).iterator->value;
     if (shared.hash != name.hash() || shared.length != name.length())
         shared.isOneOfSeveral = true;
     if (JSString* string = shared.name.get(); string && !shared.isOneOfSeveral) {
@@ -253,7 +267,8 @@ String computedNameInFrames(VM& vm, const FunctionDescription& description)
     FunctionID source = sourceFunctionOf(description.function());
     if (functionKindData(source).isGenerator)
         return emptyString();
-    const auto& names = vm.aotState().computedFunctionNames;
+    TablesReadLocker tablesLocker { vm };
+    const auto& names = vm.rootVM().aotState().computedFunctionNames;
     auto found = names.find(source.index());
     JSString* name = found == names.end() ? nullptr : found->value.name.get();
     return name ? String(name->tryGetValueWithoutGC().data) : emptyString();

@@ -551,6 +551,17 @@ static VMGroup::LazyInitialization* findLazyInitialization(VMGroup& group, uintp
     return nullptr;
 }
 
+static thread_local VMGroup::LazyInitialization* s_innermostLazyInitialization;
+
+uintptr_t valueSetByInitializerOnCurrentThread(const uintptr_t& property)
+{
+    for (auto* initialization = s_innermostLazyInitialization; initialization; initialization = initialization->outer) {
+        if (initialization->property == &property)
+            return initialization->value;
+    }
+    return 0;
+}
+
 uintptr_t initializeLazyPropertyOnce(VM& vm, const JSCell* owner, uintptr_t& property, void (*initializer)(const void*), const void* argument)
 {
     constexpr uintptr_t lazyTag = 1;
@@ -572,7 +583,8 @@ uintptr_t initializeLazyPropertyOnce(VM& vm, const JSCell* owner, uintptr_t& pro
         return property;
 
     DeferTerminationForAWhile deferTermination { vm };
-    VMGroup::LazyInitialization initialization { &property, &vm, 0 };
+    VMGroup::LazyInitialization initialization { &property, &vm, 0, s_innermostLazyInitialization };
+    SetForScope innermost { s_innermostLazyInitialization, &initialization };
     group.lazyInitializations.append(&initialization);
     WTF::atomicStore<MemoryOrder::Relaxed>(&property, property | initializingTag);
     initializer(argument);
