@@ -285,7 +285,8 @@ under way as if all its cells had been allocated since that began.
 Destructors and weak finalizers run on the thread of the cell's heap, while the others run. The exceptions run in the last pause,
 because they unlink things that threads share: structures, their rare data, code blocks, executables and symbol tables. A thread
 that sleeps is woken to free its dead cells. An eden collection skips the roots and caches in the `VM` of a thread that has not run
-since the last collection, so no other thread may store a cell there, except in `actAsEachVM()`.
+since the last collection, so no other thread may store a cell there, except in `actAsEachVM()`. Cells are never
+allocated in the heap of another thread, not even there: an allocation can run finalizers.
 
 The debugger and the sampling profiler see one thread. Heap snapshots and the control flow profiler see all. There is no type profiler.
 
