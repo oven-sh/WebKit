@@ -35,6 +35,31 @@ is not locked. Replaced storage stays valid until the next collection, which can
 Things that are done once (compiling a function, initializing a lazy property, firing a watchpoint) are done under the group's
 `EngineLocker`, which follows the same rules. It is never held while JavaScript runs.
 
+## Named properties
+
+Whatever changes an object's structure, its property storage or a value in it holds `CellLocker`. A store locks its receiver and
+reads each prototype under `SharedCellLocker`. Code that goes from a structure to an offset to the storage holds one of the two
+from the load of the structure on. `--validateCellLocks=1` reports code that does not, with a single thread.
+
+A read without the lock loads the structure, the storage and the value, and then needs the object to be unlocked and to have the
+same structure. That is enough because of these rules:
+
+- An object does not go back to a structure that has properties, and a property keeps its offset for as long as the object keeps
+  its structure. Flattening a dictionary moves nothing, and property storage never shrinks.
+- Only a dictionary's table changes, under the locks of its object and of its structure. Either one is enough for reading it. A
+  transition copies the table of any other structure instead of taking it, and `putDirectWithoutTransition()` is for objects that
+  no other thread can reach yet.
+- A transition is made without a lock and is complete when it goes into the transition table. If another thread has added an
+  equal one by then, that one is used.
+
+Every prototype has a structure of its own, so the watchpoints about it fire while it is locked, and a thread that has seen the
+change sees the caches cleared. Whoever adds a watchpoint holds `EngineLock::Watchpoints` from the test on, and for a value the
+object's lock too. The test inflates the structure's set, and only a transition from such a structure takes that lock. Changing the
+prototype of a prototype takes it as well, so two threads cannot close a cycle.
+
+The callback of a lazy static property runs under the object's lock. If it lets go of it, by running JavaScript for instance,
+another thread can run it too. The first value that is stored stands, and every thread gets that one.
+
 ## Elements
 
 Whatever changes an object's shape, butterfly, length or sparse map holds `CellLocker`. Overwriting one element below the
