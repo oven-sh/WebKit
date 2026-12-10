@@ -1982,6 +1982,9 @@ static bool disableProfilerWithRespectToCount(unsigned& counter, NOESCAPE const 
 NEVER_INLINE bool VM::enableTypeProfiler()
 {
     JSC_REMOVABLE_DEFINITION(Profilers, &VM::enableTypeProfiler);
+    // Its sets of types hang off the SymbolTables, which threads share.
+    if (threadsEnabled())
+        return false;
     auto enableTypeProfiler = [this] () {
         this->m_typeProfiler = makeUnique<TypeProfiler>();
         this->m_typeProfilerLog = makeUnique<TypeProfilerLog>(*this);
@@ -1992,6 +1995,8 @@ NEVER_INLINE bool VM::enableTypeProfiler()
 
 bool VM::disableTypeProfiler()
 {
+    if (threadsEnabled())
+        return false;
     auto disableTypeProfiler = [this] () {
         heap.completeAllJITPlans();
         this->m_typeProfiler.reset(nullptr);

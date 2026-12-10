@@ -270,7 +270,7 @@ bool ThreadScheduler::waitUntilNoThreadRuns()
     return waiter->sleep() == ThreadWaiter::Result::Woken;
 }
 
-void ThreadScheduler::didFinishFullCollection()
+void ThreadScheduler::didLeaveGarbage()
 {
     Locker locker { m_lock };
     for (Runner* runner : m_idleRunners) {

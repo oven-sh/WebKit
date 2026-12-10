@@ -69,6 +69,7 @@ public:
 
 private:
     friend class MarkingConstraintSolver;
+    class ConstraintOfThreads;
 
     bool executeConvergenceImpl(SlotVisitor&);
     
@@ -77,6 +78,7 @@ private:
     Vector<std::unique_ptr<MarkingConstraint>> m_set;
     Vector<MarkingConstraint*> m_ordered;
     Vector<MarkingConstraint*> m_outgrowths;
+    Vector<ConstraintOfThreads*> m_constraintsOfThreads;
     unsigned m_iteration { 1 };
 };
 

@@ -1080,6 +1080,10 @@ NO_RETURN_DUE_TO_CRASH void SlotVisitor::addParallelConstraintTask(RefPtr<Shared
 
 void SlotVisitor::addParallelConstraintTask(RefPtr<SharedTask<void(SlotVisitor&)>> task)
 {
+    // A thread's constraint is itself run by a parallel task.
+    if (!m_currentSolver && threadsEnabled())
+        return task->run(*this);
+
     RELEASE_ASSERT(m_currentSolver);
     RELEASE_ASSERT(m_currentConstraint);
     RELEASE_ASSERT(task);

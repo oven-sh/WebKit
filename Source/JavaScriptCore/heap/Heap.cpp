@@ -320,8 +320,8 @@ Heap::Heap(VM& vm, HeapType heapType)
     , m_jitStubRoutines(makeUnique<JITStubRoutineSet>())
     // We seed with 10ms so that GCActivityCallback::didAllocate doesn't continuously
     // schedule the timer if we've never done a collection.
-    , m_fullActivityCallback(FullGCActivityCallback::tryCreate(*this))
-    , m_edenActivityCallback(EdenGCActivityCallback::tryCreate(*this))
+    , m_fullActivityCallback(vm.isThreadVM() ? nullptr : FullGCActivityCallback::tryCreate(*this))
+    , m_edenActivityCallback(vm.isThreadVM() ? nullptr : EdenGCActivityCallback::tryCreate(*this))
     , m_sweeper(adoptRef(*new IncrementalSweeper(this)))
     , m_stopIfNecessaryTimer(adoptRef(*new StopIfNecessaryTimer(vm)))
 
@@ -919,9 +919,16 @@ void Heap::iterateExecutingAndCompilingCodeBlocksWithoutHoldingLocks(Visitor& vi
 void Heap::gatherStackRoots(ConservativeRoots& roots)
 {
     if (VMGroup* group = vm().group()) {
-        group->forEachStoppedStack([&](std::span<uintptr_t> words) {
+        // The root heap's scan finds the cells of all heaps.
+        bool isNeeded = !vm().isThreadVM();
+#if ENABLE(WEBASSEMBLY)
+        isNeeded |= !!m_boxedWasmCalleeFilter.bits();
+#endif
+        if (!isNeeded)
+            return;
+        group->forEachStoppedStack([&](void* begin, void* end) {
             m_collector->assertIsMarkerWithWorldStopped();
-            roots.add(words.data(), std::to_address(words.end()), *m_jitStubRoutines, *m_codeBlocks);
+            roots.add(begin, end, *m_jitStubRoutines, *m_codeBlocks);
         });
         return;
     }
@@ -997,9 +1004,11 @@ struct GatherExtraHeapData : MarkedBlock::CountFunctor {
 void Heap::gatherExtraHeapData(HeapProfiler& heapProfiler)
 {
     if (auto* analyzer = heapProfiler.activeHeapAnalyzer()) {
-        HeapIterationScope heapIterationScope(*this);
-        GatherExtraHeapData functor(*analyzer);
-        m_objectSpace.forEachLiveCell(heapIterationScope, functor);
+        forEachHeapOfGroup([&](Heap& heap) {
+            HeapIterationScope heapIterationScope(heap);
+            GatherExtraHeapData functor(*analyzer);
+            heap.m_objectSpace.forEachLiveCell(heapIterationScope, functor);
+        });
     }
 }
 
@@ -1022,9 +1031,11 @@ struct RemoveDeadHeapSnapshotNodes : MarkedBlock::CountFunctor {
 void Heap::removeDeadHeapSnapshotNodes(HeapProfiler& heapProfiler)
 {
     if (HeapSnapshot* snapshot = heapProfiler.mostRecentSnapshot()) {
-        HeapIterationScope heapIterationScope(*this);
-        RemoveDeadHeapSnapshotNodes functor(*snapshot);
-        m_objectSpace.forEachDeadCell(heapIterationScope, functor);
+        forEachHeapOfGroup([&](Heap& heap) {
+            HeapIterationScope heapIterationScope(heap);
+            RemoveDeadHeapSnapshotNodes functor(*snapshot);
+            heap.m_objectSpace.forEachDeadCell(heapIterationScope, functor);
+        });
         snapshot->shrinkToFit();
     }
 }
@@ -1082,7 +1093,7 @@ void Heap::verifyHeapAfterMarking()
 
 bool Heap::canSkipMarking() const
 {
-    return isEdenCollectionWithEmptyEden() && !m_verifier && !Options::verifyGC() && !m_validatesCellVisits;
+    return isEdenCollectionWithEmptyEden() && !threadsEnabled() && !m_verifier && !Options::verifyGC() && !m_validatesCellVisits;
 }
 
 void Heap::pruneDeadReferences()
@@ -1108,7 +1119,8 @@ void Heap::pruneDeadReferences()
     reapWeakHandles();
     reconcileWeakGCHashTables();
     sweepArrayBuffers();
-    snapshotUnswept();
+    if (!isEdenCollectionWithEmptyEden())
+        snapshotUnswept();
     reconcileWeakReferencesAtGCEnd();
     removeDeadCompilerWorklistEntries();
     deleteUnmarkedCompiledCode();
@@ -1148,15 +1160,28 @@ void Heap::prepareForAllocation()
 
 size_t Heap::objectCount()
 {
-    return m_objectSpace.objectCount();
+    size_t result = 0;
+    forEachHeapOfGroup([&](Heap& heap) {
+        result += heap.m_objectSpace.objectCount();
+    });
+    return result;
 }
 
 size_t Heap::arrayBufferSize()
 {
+    if (VMGroup* group = vm().group())
+        return group->sumOverHeaps([](Heap& heap) { return heap.m_arrayBuffers.size(); });
     return m_arrayBuffers.size();
 }
 
 size_t Heap::extraMemorySize()
+{
+    if (VMGroup* group = vm().group())
+        return std::min(group->sumOverHeaps([](Heap& heap) { return heap.ownExtraMemorySize(); }), std::numeric_limits<size_t>::max() / 2);
+    return ownExtraMemorySize();
+}
+
+size_t Heap::ownExtraMemorySize()
 {
     // FIXME: Change this to use SaturatingArithmetic when available.
     // https://bugs.webkit.org/show_bug.cgi?id=170411
@@ -1174,78 +1199,96 @@ size_t Heap::extraMemorySize()
 
 size_t Heap::size()
 {
+    if (VMGroup* group = vm().group(); group && group->hasThreads())
+        return group->sumOverHeaps([](Heap& heap) { return heap.m_oldGenerationCellBytes; }) + extraMemorySize();
     return m_objectSpace.size() + extraMemorySize();
 }
 
 size_t Heap::capacity()
 {
+    if (VMGroup* group = vm().group())
+        return group->sumOverHeaps([](Heap& heap) { return heap.m_objectSpace.capacity(); }) + extraMemorySize();
     return m_objectSpace.capacity() + extraMemorySize();
 }
 
 size_t Heap::protectedGlobalObjectCount()
 {
     size_t result = 0;
-    forEachProtectedCell(
-        [&] (JSCell* cell) {
-            if (cell->isObject() && asObject(cell)->isGlobalObject())
-                result++;
-        });
+    forEachHeapOfGroup([&](Heap& heap) {
+        heap.forEachProtectedCell(
+            [&] (JSCell* cell) {
+                if (cell->isObject() && asObject(cell)->isGlobalObject())
+                    result++;
+            });
+    });
     return result;
 }
 
 size_t Heap::globalObjectCount()
 {
-    HeapIterationScope iterationScope(*this);
     size_t result = 0;
-    m_objectSpace.forEachLiveCell(
-        iterationScope,
-        [&] (HeapCell* heapCell, HeapCell::Kind kind) -> IterationStatus {
-            if (!isJSCellKind(kind))
+    forEachHeapOfGroup([&](Heap& heap) {
+        HeapIterationScope iterationScope(heap);
+        heap.m_objectSpace.forEachLiveCell(
+            iterationScope,
+            [&] (HeapCell* heapCell, HeapCell::Kind kind) -> IterationStatus {
+                if (!isJSCellKind(kind))
+                    return IterationStatus::Continue;
+                JSCell* cell = static_cast<JSCell*>(heapCell);
+                if (cell->isObject() && asObject(cell)->isGlobalObject())
+                    result++;
                 return IterationStatus::Continue;
-            JSCell* cell = static_cast<JSCell*>(heapCell);
-            if (cell->isObject() && asObject(cell)->isGlobalObject())
-                result++;
-            return IterationStatus::Continue;
-        });
+            });
+    });
     return result;
 }
 
 size_t Heap::protectedObjectCount()
 {
     size_t result = 0;
-    forEachProtectedCell(
-        [&] (JSCell*) {
-            result++;
-        });
+    forEachHeapOfGroup([&](Heap& heap) {
+        heap.forEachProtectedCell(
+            [&] (JSCell*) {
+                result++;
+            });
+    });
     return result;
 }
 
 TypeCountSet Heap::protectedObjectTypeCounts()
 {
     TypeCountSet result;
-    forEachProtectedCell(
-        [&] (JSCell* cell) {
-            recordType(result, cell);
-        });
+    forEachHeapOfGroup([&](Heap& heap) {
+        heap.forEachProtectedCell(
+            [&] (JSCell* cell) {
+                recordType(result, cell);
+            });
+    });
     return result;
 }
 
 TypeCountSet Heap::objectTypeCounts()
 {
     TypeCountSet result;
-    HeapIterationScope iterationScope(*this);
-    m_objectSpace.forEachLiveCell(
-        iterationScope,
-        [&] (HeapCell* cell, HeapCell::Kind kind) -> IterationStatus {
-            if (isJSCellKind(kind))
-                recordType(result, static_cast<JSCell*>(cell));
-            return IterationStatus::Continue;
-        });
+    forEachHeapOfGroup([&](Heap& heap) {
+        HeapIterationScope iterationScope(heap);
+        heap.m_objectSpace.forEachLiveCell(
+            iterationScope,
+            [&] (HeapCell* cell, HeapCell::Kind kind) -> IterationStatus {
+                if (isJSCellKind(kind))
+                    recordType(result, static_cast<JSCell*>(cell));
+                return IterationStatus::Continue;
+            });
+    });
     return result;
 }
 
 void Heap::deleteAllCodeBlocks(DeleteAllCodeEffort effort, bool keepWhatNeedsParsing)
 {
+    // Other threads may be running it.
+    if (threadsEnabled())
+        return;
+
     if (m_collectionScope && effort == DeleteAllCodeIfNotCollecting)
         return;
 
@@ -1295,6 +1338,10 @@ void Heap::deleteAllCodeBlocks(DeleteAllCodeEffort effort, bool keepWhatNeedsPar
 
 void Heap::deleteAllUnlinkedCodeBlocks(DeleteAllCodeEffort effort, OptionSet<UnlinkedCodeToDelete> which)
 {
+    // Other threads may be running it.
+    if (threadsEnabled())
+        return;
+
     if (m_collectionScope && effort == DeleteAllCodeIfNotCollecting)
         return;
 
@@ -1648,6 +1695,8 @@ ASCIILiteral Heap::reasonNotToEvacuateAuxiliaryBlocksNow()
     VM& vm = this->vm();
     if (!Options::useGC())
         return "the collector is off"_s;
+    if (threadsEnabled())
+        return "threads share the cells"_s;
 #if ENABLE(C_LOOP)
     return "the CLoop stack is not scanned"_s;
 #endif
@@ -2476,13 +2525,9 @@ void Heap::sweepAndClearCachesInEpilogue()
     // Drop the old buffers of strings no stack refers to. No GCOwnedDataScope can be reading them, and a
     // compiler thread that read one has since stopped at a safepoint, so it no longer holds it.
     m_possiblyAccessedStringsFromConcurrentThreadsOrGCOwnedDataScope.removeAllMatching([&](const auto& iter) {
-        if (!vm().group())
-            return !m_stringsFoundOnStack.contains(iter.first);
-        return std::ranges::none_of(m_collector->m_heaps, [&](Heap* heap) {
-            return heap->m_stringsFoundOnStack.contains(iter.first);
-        });
+        return !rootHeap().m_stringsFoundOnStack.contains(iter.first);
     });
-    if (!vm().group())
+    if (!vm().group() || vm().isThreadVM())
         m_stringsFoundOnStack.clear();
 
     vm().immutableButterflyToStringCache.clear();
@@ -2520,9 +2565,10 @@ void Heap::setIsStoppedInGroup(bool isStopped)
 }
 
 // The heap's own thread may sleep through any number of collections.
-void Heap::runCollectionEpilogueWithThreadsStopped()
+void Heap::runCollectionEpilogueWithThreadsStopped(bool mayHaveGarbage)
 {
-    {
+    bool wasFull = m_lastCollectionScope == CollectionScope::Full;
+    if (wasFull || m_hadAllocatedBeforeLastCollection) {
         // The destructors of these take watchpoints off lists and drop references that threads share, without a lock.
         SweepingScope sweepingScope(*this);
         auto sweep = [](IsoSubspace* space) {
@@ -2547,12 +2593,22 @@ void Heap::runCollectionEpilogueWithThreadsStopped()
 #if ENABLE(AOT)
         sweep(m_compiledStructureSpace.get());
 #endif
+        m_objectSpace.postponeSweepOfPreciseAllocations();
     }
-    m_objectSpace.postponeSweepOfPreciseAllocations();
-    sweepAndClearCachesInEpilogue();
+    if (mayHaveGarbage)
+        m_sweeper->startSweeping(*this);
+
+    // Otherwise the caches have nothing young in them.
+    if (wasFull || !vm().isThreadVM() || vm().group()->hasRunSinceLastCollection(vm())) {
+        sweepAndClearCachesInEpilogue();
+        return;
+    }
+    m_stringsFoundOnStack.clear();
+    for (auto* observer : m_observers)
+        observer->clearCachesInEpilogue();
 }
 
-void Heap::runCollectionEpilogueOfOwnThread()
+void Heap::runCollectionEpilogueOfOwnThread(bool shouldShrink)
 {
     assertIsAccessHolder();
     {
@@ -2560,15 +2616,66 @@ void Heap::runCollectionEpilogueOfOwnThread()
         sweepEagerlyInEpilogue();
         vm().retainedStrings().releaseUnused();
     }
-    if (m_lastCollectionScope)
-        m_sweeper->startSweeping(*this);
     CollectingScope collectingScope(*this);
     runCollectionEpilogue();
+    if (shouldShrink)
+        sweepSynchronously();
 }
 
-size_t Heap::proportionalSizeOfGroup(size_t size)
+void Heap::releaseMemoryOfIdleThread()
 {
-    return proportionalHeapSize(size, memoryLimitForGrowth());
+    {
+        DeferGCForAWhile deferGC(vm());
+        sweepSynchronously();
+    }
+#if USE(MIMALLOC)
+    bmalloc::api::scavengeThisThread(/* force */ false);
+#endif
+}
+
+size_t Heap::bytesAllowedPerCycleOfGroup(size_t bytesForThreads)
+{
+    size_t result = std::max(m_maxHeapSize - m_sizeAfterLastCollect, std::min(bytesForThreads, memoryLimitForGrowth() / 8));
+    if (overCriticalMemoryThreshold())
+        result = std::min(result, m_maxEdenSizeWhenCritical);
+    if (Options::gcMaxHeapSize())
+        result = std::min<size_t>(result, Options::gcMaxHeapSize());
+    return result;
+}
+
+Heap& Heap::rootHeapSlow() const
+{
+    return vm().rootVM().heap;
+}
+
+// This heap alone if it is in no group.
+void Heap::forEachHeapOfGroup(const ScopedLambda<void(Heap&)>& function)
+{
+    VMGroup* group = vm().group();
+    if (!group)
+        return function(*this);
+    if (m_worldIsStopped)
+        return m_collector->forEachHeap(function);
+    group->runWithOtherThreadsStopped(vm(), [&] {
+        group->actAsEachVM([&](VM& each) {
+            function(each.heap);
+        });
+    });
+}
+
+// If a collection is under way, this heap takes part in it from now on, as if all its cells had been allocated since it began.
+// The collector adds the constraints at its next pause.
+void Heap::adoptStateOfRootHeap() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
+{
+    Heap& root = rootHeap();
+    m_objectSpace.adoptStateOf(root.m_objectSpace);
+    m_collectionScope = root.m_collectionScope;
+    if (!m_collectionScope)
+        return;
+    m_currentGCStartTime = root.m_currentGCStartTime;
+    if (m_verifier) [[unlikely]]
+        m_verifier->startGC();
+    setMutatorShouldBeFenced(true);
 }
 
 void Heap::runCollectionEpilogue()
@@ -2646,10 +2753,11 @@ void Heap::willStartCollection(CollectionScope scope)
     dataLogIf(Options::logGC(), "=> ");
     
     m_collectionScope = scope;
+    size_t bytesAllocated = std::max(totalBytesAllocatedThisCycle(), vm().group() ? vm().group()->bytesAllocatedThisCycle() : 0);
     if (scope == CollectionScope::Full) {
         m_shouldDoFullCollection = false;
         dataLogIf(Options::logGC(), "FullCollection, ");
-        m_sizeBeforeLastFullCollect = m_sizeAfterLastCollect + totalBytesAllocatedThisCycle();
+        m_sizeBeforeLastFullCollect = m_sizeAfterLastCollect + bytesAllocated;
         m_extraMemorySize = 0;
         m_deprecatedExtraMemorySize = 0;
 #if ENABLE(RESOURCE_USAGE)
@@ -2661,7 +2769,7 @@ void Heap::willStartCollection(CollectionScope scope)
     } else {
         ASSERT(scope == CollectionScope::Eden);
         dataLogIf(Options::logGC(), "EdenCollection, ");
-        m_sizeBeforeLastEdenCollect = m_sizeAfterLastCollect + totalBytesAllocatedThisCycle();
+        m_sizeBeforeLastEdenCollect = m_sizeAfterLastCollect + bytesAllocated;
         m_bytesAllocatedBeforeLastEdenCollect = totalBytesAllocatedThisCycle();
     }
 
@@ -2730,6 +2838,16 @@ void Heap::pruneUnusedSourceProviderCaches()
 
 void Heap::updateAllocationLimits()
 {
+    if (vm().isThreadVM()) {
+#if USE(BUN_JSC_ADDITIONS)
+        m_bytesAllocatedInPastCycles += totalBytesAllocatedThisCycle();
+#endif
+        m_nonOversizedBytesAllocatedThisCycle = 0;
+        m_oversizedBytesAllocatedThisCycle = 0;
+        m_hadAllocatedBeforeLastCollection = std::exchange(m_hasAllocatedSinceLastCollection, false);
+        return;
+    }
+
     constexpr bool verbose = false;
     
     dataLogLnIf(verbose, "\nnonOversizedBytesAllocatedThisCycle = ", m_nonOversizedBytesAllocatedThisCycle, ", oversizedBytesAllocatedThisCycle", m_oversizedBytesAllocatedThisCycle);
@@ -2746,7 +2864,10 @@ void Heap::updateAllocationLimits()
     // objects allocated rather than blocks used. This will underestimate capacity(), and in case
     // of fragmentation, this may be substantial. Fortunately, marked space rarely fragments because
     // cells usually have a narrow range of sizes. So, the underestimation is probably OK.
-    currentHeapSize += m_oldGenerationCellBytes;
+    size_t cellBytes = m_oldGenerationCellBytes;
+    if (VMGroup* group = vm().group())
+        cellBytes = group->sumOverHeaps([](Heap& heap) { return heap.m_oldGenerationCellBytes; });
+    currentHeapSize += cellBytes;
     dataLogLnIf(verbose, "oldGenerationCellBytes = ", m_oldGenerationCellBytes, ", currentHeapSize = ", currentHeapSize);
 
     // It's up to the user to ensure that extraMemorySize() ends up corresponding to allocation-time
@@ -2754,7 +2875,7 @@ void Heap::updateAllocationLimits()
     auto computedExtraMemorySize = extraMemorySize();
     currentHeapSize += computedExtraMemorySize;
     if (ASSERT_ENABLED) {
-        CheckedSize checkedCurrentHeapSize = m_oldGenerationCellBytes;
+        CheckedSize checkedCurrentHeapSize = cellBytes;
         checkedCurrentHeapSize += computedExtraMemorySize;
         ASSERT(!checkedCurrentHeapSize.hasOverflowed() && checkedCurrentHeapSize == currentHeapSize);
     }
@@ -2818,7 +2939,7 @@ void Heap::updateAllocationLimits()
 #endif
     m_nonOversizedBytesAllocatedThisCycle = 0;
     m_oversizedBytesAllocatedThisCycle = 0;
-    m_hasAllocatedSinceLastCollection = !Options::runsCompiledImage() || threadsEnabled();
+    m_hadAllocatedBeforeLastCollection = std::exchange(m_hasAllocatedSinceLastCollection, !Options::runsCompiledImage() && !threadsEnabled());
     m_lastOversizedAllocationThisCycle = 0;
 
     dataLogIf(Options::logGC(), "=> ", currentHeapSize / 1024, "kb, ");
@@ -2830,7 +2951,7 @@ void Heap::didFinishCollection()
     CollectionScope scope = *m_collectionScope;
 
 #if ENABLE(RESOURCE_USAGE)
-    ASSERT(externalMemorySize() <= extraMemorySize());
+    ASSERT(vm().isThreadVM() || externalMemorySize() <= extraMemorySize());
 #endif
 
     if (HeapProfiler* heapProfiler = vm().heapProfiler()) {
@@ -2851,7 +2972,7 @@ void Heap::didFinishCollection()
 #if USE(MIMALLOC)
     // Process retired theap pages and queue arena purges; the consumer's
     // mimalloc scavenger thread does the actual madvise off the GC thread.
-    if (scope == CollectionScope::Full)
+    if (scope == CollectionScope::Full && !vm().isThreadVM())
         bmalloc::api::scavengeThisThread(/* force */ false);
 #endif
 
@@ -2996,6 +3117,8 @@ void Heap::setInitialAllocationBudget(size_t bytes)
         return;
     m_maxEdenSize = bytes;
     m_maxHeapSize = bytes;
+    if (VMGroup* group = vm().group(); group && !vm().isThreadVM())
+        group->updateBytesAllowedPerCycle();
     // The allocation-paced timers would otherwise bring the first collection in well under the budget; they come back
     // on as soon as any collection (budget, explicit request, memory pressure) has run.
     if (m_edenActivityCallback && m_edenActivityCallback->isEnabled()) {
@@ -3223,7 +3346,7 @@ void Heap::reportExtraMemoryVisited(size_t size)
 #if ENABLE(RESOURCE_USAGE)
 void Heap::reportExternalMemoryVisited(size_t size)
 {
-    size_t* counter = &m_externalMemorySize;
+    size_t* counter = &rootHeap().m_externalMemorySize;
 
     for (;;) {
         size_t oldSize = *counter;
@@ -3373,7 +3496,10 @@ void WeakGCHashTable::addToDirtyList(VM& vm)
 void Heap::didAllocateBlock(size_t capacity)
 {
 #if ENABLE(RESOURCE_USAGE)
-    m_blockBytesAllocated += capacity;
+    if (threadsEnabled()) [[unlikely]]
+        WTF::atomicExchangeAdd<MemoryOrder::Relaxed>(&rootHeap().m_blockBytesAllocated, capacity);
+    else
+        m_blockBytesAllocated += capacity;
 #else
     UNUSED_PARAM(capacity);
 #endif
@@ -3382,7 +3508,10 @@ void Heap::didAllocateBlock(size_t capacity)
 void Heap::didFreeBlock(size_t capacity)
 {
 #if ENABLE(RESOURCE_USAGE)
-    m_blockBytesAllocated -= capacity;
+    if (!threadsEnabled()) [[likely]]
+        m_blockBytesAllocated -= capacity;
+    else if (!m_isShuttingDown)
+        WTF::atomicExchangeSub<MemoryOrder::Relaxed>(&rootHeap().m_blockBytesAllocated, capacity);
 #else
     UNUSED_PARAM(capacity);
 #endif
@@ -3709,7 +3838,10 @@ void Heap::addMarkingConstraint(std::unique_ptr<MarkingConstraint> constraint)
         return;
     ASSERT(!m_isShuttingDown);
     assertIsAccessHolder();
-    waitForMembershipChange(m_collector->requestMembershipChange({ Collector::MembershipChange::Kind::AddConstraint, this, WTF::move(constraint) }));
+    auto ticket = m_collector->requestMembershipChange({ Collector::MembershipChange::Kind::AddConstraint, this, WTF::move(constraint) });
+    // In a group it is added at the next pause, which no collection can end without.
+    if (!vm().group())
+        waitForMembershipChange(ticket);
 }
 
 void Heap::notifyIsSafeToCollect()
@@ -3725,7 +3857,7 @@ void Heap::notifyIsSafeToCollect()
     
     // Applying the join also adds this heap's core constraints.
     if (vm().isThreadVM())
-        m_objectSpace.adoptMarkingVersion(vm().rootVM().heap.m_objectSpace.markingVersion());
+        adoptStateOfRootHeap();
     m_collector->requestMembershipChange({ Collector::MembershipChange::Kind::Join, this, nullptr });
     
     m_isSafeToCollect = true;
@@ -3746,6 +3878,8 @@ void Heap::preventCollection() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
     
     // Stops the collectContinuously thread from starting a collection. Unlocked by allowCollection(),
     // see PreventCollectionScope.
+    if (VMGroup* group = vm().group())
+        group->stopOtherThreadsWhereCollectionIsPossible(vm());
     m_collector->m_collectContinuouslyLock.lock();
     
     waitForAllCollections();
@@ -3768,6 +3902,8 @@ void Heap::allowCollection() WTF_IGNORES_THREAD_SAFETY_ANALYSIS
     m_isCollectionPrevented = false;
 #endif
     m_collector->m_collectContinuouslyLock.unlock();
+    if (VMGroup* group = vm().group())
+        group->resumeOtherThreads();
 }
 
 void Heap::setMutatorShouldBeFenced(bool value)
@@ -3786,7 +3922,7 @@ void Heap::performIncrement(size_t bytes)
     if (!m_objectSpace.isMarking())
         return;
 
-    if (isDeferred() || (threadsEnabled() && ThreadLocks::holdsAny()))
+    if (isDeferred() || (threadsEnabled() && (vm().isThreadVM() || ThreadLocks::holdsAny())))
         return;
 
     m_incrementBalance += bytes * Options::gcIncrementScale();

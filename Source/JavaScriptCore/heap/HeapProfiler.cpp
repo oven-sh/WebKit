@@ -32,6 +32,7 @@
 #include "SubspaceInlines.h"
 #include "SymbolTable.h"
 #include "VM.h"
+#include "VMGroup.h"
 #include <wtf/TZoneMallocInlines.h>
 
 #if ENABLE(AOT)
@@ -80,14 +81,21 @@ static void materializeLazySymbolTablesForHeapAnalysis(VM& vm)
 void HeapProfiler::setActiveHeapAnalyzer(HeapAnalyzer* analyzer)
 {
     ASSERT(!!m_activeAnalyzer != !!analyzer);
-    if (analyzer)
-        materializeLazySymbolTablesForHeapAnalysis(m_vm);
+    auto setFor = [&](VM& vm) {
+        if (analyzer)
+            materializeLazySymbolTablesForHeapAnalysis(vm);
 #if ENABLE(AOT)
-    if (analyzer && m_vm.hasCompiledCode())
-        AOT::HeapHooks::willAnalyzeHeap(m_vm);
+        if (analyzer && vm.hasCompiledCode())
+            AOT::HeapHooks::willAnalyzeHeap(vm);
 #endif
+        vm.setActiveHeapAnalyzer(analyzer);
+    };
+    StopOtherThreadsScope stopOtherThreads { m_vm };
+    if (VMGroup* group = m_vm.group())
+        group->actAsEachVM(setFor);
+    else
+        setFor(m_vm);
     m_activeAnalyzer = analyzer;
-    m_vm.setActiveHeapAnalyzer(analyzer);
 }
 
 } // namespace JSC

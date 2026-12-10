@@ -1127,7 +1127,7 @@ public:
     void analyzeEdge(JSCell* from, JSCell* to, RootMarkReason reason) final
     {
         ASSERT(to);
-        ASSERT(to->vm().heapProfiler()->activeHeapAnalyzer() == this);
+        ASSERT(to->vm().activeHeapAnalyzer() == this);
 
         Locker locker { m_mutex };
 

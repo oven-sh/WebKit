@@ -35,10 +35,13 @@ template<typename Func>
 void Collector::forEachSlotVisitor(NOESCAPE const Func& func)
 {
     func(*m_collectorSlotVisitor);
-    forEachHeap([&](Heap& heap) {
-        ASSERT(&heap.m_mutatorSlotVisitor->collector() == this);
-        func(*heap.m_mutatorSlotVisitor);
-    });
+    for (Heap* heap : m_heaps) {
+        ASSERT(&heap->m_mutatorSlotVisitor->collector() == this);
+        func(*heap->m_mutatorSlotVisitor);
+        // Of a group, only the root VM's thread helps to mark.
+        if (m_group)
+            break;
+    }
     for (auto& visitor : m_parallelSlotVisitors)
         func(*visitor);
 }

@@ -85,7 +85,8 @@ public:
             func(*heap);
     }
 
-    bool hasHeap(Heap& heap) const { return m_heaps.contains(&heap); }
+    // A heap of a group is collected from its construction on, and is added to the list while helpers are marking.
+    bool hasHeap(Heap& heap) const { return m_group || m_heaps.contains(&heap); }
 
     SlotVisitor& collectorSlotVisitor() LIFETIME_BOUND { return *m_collectorSlotVisitor; }
 
@@ -254,6 +255,7 @@ private:
     // with the conn on a mutator. Nothing says when that is. A mutator can sleep in Atomics.wait or in a system call with
     // its heap access. For the helpers, which read it with no lock that a conductor takes: the answer can be out of date.
     bool waitsForMutatorToPoll() const;
+    void willWaitForStragglers();
     // A helper of the shared pool with nothing to do leaves the collection when waitsForMutatorToPoll() for longer than
     // gcHelpersLeaveDelayMS: its thread is one that every heap and every compiler of the process waits for
     // (SlotVisitor::drainFromShared). Every site that gives the helpers something to do asks for them again with
