@@ -45,6 +45,7 @@
 #include "JSPropertyNameEnumerator.h"
 #include "ObjectConstructor.h"
 #include "PropertyDescriptor.h"
+#include "ThreadRestriction.h"
 #include <algorithm>
 #include <array>
 #include <bit>
@@ -335,6 +336,8 @@ static ALWAYS_INLINE unsigned attributesOfDefinition(PropertyDescriptorBits bits
 
 static bool tryDefineWithoutDescriptor(JSGlobalObject* globalObject, JSObject* object, PropertyName name, JSValue valueOrGetter, JSValue setter, PropertyDescriptorBits bits)
 {
+    if (isRestrictedToThread(object)) [[unlikely]]
+        return false;
     VM& vm = globalObject->vm();
     if (isPreparedBeforeLookups(vm, name.uid()))
         return false;
@@ -460,6 +463,8 @@ static bool tryDefineOwnPropertyFromBits(JSGlobalObject* globalObject, JSObject*
 
 static ALWAYS_INLINE bool tryRepeatDefinition(JSGlobalObject* globalObject, JSObject* object, JSValue key, JSValue value, PropertyDescriptorBits bits)
 {
+    if (isRestrictedToThread(object)) [[unlikely]]
+        return false;
     Object* compiled = bits.hasGet || bits.hasSet ? nullptr : compiledObjectOrNull(object);
     if (!compiled)
         return false;
@@ -540,6 +545,8 @@ static bool tryReadDescriptor(const PropertyWalk::DescriptorMembers& members, JS
 
 static ALWAYS_INLINE bool tryRepeatAccessorDefinition(JSGlobalObject* globalObject, JSObject* object, PropertyName name, const PropertyWalk::DescriptorMembers& members)
 {
+    if (isRestrictedToThread(object)) [[unlikely]]
+        return false;
     auto [enumerable, configurable, value, writable, get, set] = members;
     Object* compiled = get || set ? compiledObjectOrNull(object) : nullptr;
     if (!compiled || value || writable || name.isSymbol() || !enumerable.isBoolean() || !configurable.isBoolean())
@@ -808,6 +815,8 @@ static std::optional<bool> isMarkedAsESModule(JSGlobalObject* globalObject, JSOb
 
 static bool tryDefineLiveBinding(JSGlobalObject* globalObject, JSObject* target, JSObject* source, UniquedStringImpl* sourceKey, UniquedStringImpl* targetKey, bool reusesDescriptors, const Invocable<JSObject*()> auto& getterOfBinding)
 {
+    if (isRestrictedToThread(target) || isRestrictedToThread(source)) [[unlikely]]
+        return false;
     VM& vm = globalObject->vm();
     if (parseIndex(*targetKey) || !descriptorObjectsInheritNoMembers(globalObject))
         return false;
@@ -910,6 +919,8 @@ static bool forEachEnumeratedName(JSGlobalObject* globalObject, JSObject* object
 
 static bool tryReExportFields(Instance* instance, JSObject* target, JSObject* source, uint32_t closureNumberOfGetter, uint32_t rule)
 {
+    if (isRestrictedToThread(target) || isRestrictedToThread(source)) [[unlikely]]
+        return false;
     VM& vm = *instance->vm;
     JSGlobalObject* globalObject = instance->globalObject;
     CaptureCounts counts = captureCountsOfClosureNumber(closureNumberOfGetter);
