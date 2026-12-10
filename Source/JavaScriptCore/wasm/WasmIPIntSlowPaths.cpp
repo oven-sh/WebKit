@@ -1480,6 +1480,7 @@ WASM_IPINT_EXTERN_CPP_DECL(check_stack_and_vm_traps, void* candidateNewStackPoin
     UNUSED_PARAM(callFrame);
 #endif
 
+    Wasm::mayStopForCollection(vm);
     if (vm.traps().handleTrapsIfNeeded()) {
         if (vm.hasPendingTerminationException())
             IPINT_THROW(Wasm::ExceptionType::Termination);

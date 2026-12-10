@@ -20,6 +20,7 @@ namespace JSC { namespace AOT { namespace Typed {
 class SharedAccesses {
 public:
     static void beginUnit(Walker&);
+    static SharingLedger* ledgerOf(const Walker& walker) { return walker.m_sharing.ledger.get(); }
     static bool walkThroughChain(Walker&, const BodyValue&);
     static void enterLoopHead(Walker&, BlockID inputHead);
 
@@ -33,7 +34,7 @@ public:
     static Reference buildAccessToPrivateList(Walker&, Draft&&);
     static void willBuild(Walker&, Draft&, const Effects&);
     static void willBuild(Walker&, TerminatorDraft&, const Effects&);
-    static void didBuild(Walker&, const Draft&, const Effects&, ValueID);
+    static void didBuild(Walker&, const Draft&, const Effects&);
 
     static bool mayTryLoop(Walker&, BlockID inputHead);
     static bool mayBuildLoopSeveralTimes(Walker&, BlockID inputHead);
@@ -42,16 +43,29 @@ public:
     static std::shared_ptr<SharingLedger> ledgerForNextWalk(Walker&, WalkMode&);
 };
 
+// Stands around reads that only ask whether a binding has had its first store. No thread can take that back.
+class TestOfFirstStore {
+    WTF_MAKE_NONCOPYABLE(TestOfFirstStore);
+public:
+    explicit TestOfFirstStore(Walker&);
+    ~TestOfFirstStore();
+
+private:
+    SharingLedger* m_ledger;
+};
+
 // For what looks ahead in the input, and acts before the operations that it has found are walked.
 bool isSharedOperation(const Walker&, ValueID input);
-bool isSharedOperation(const Walker&, FunctionID, const BodyIndex&, ValueID input);
 bool isSharedValue(const Walker&, ValueID input);
 // Whether another thread may change the list, collection or iterator under the operation that is being walked.
 bool accessesSharedContentsOf(Walker&, Reference);
 bool isSharedVariable(const Walker&, VariableID);
 bool isSharedField(const Walker&, FieldReference);
 bool callAccessesSharedState(const Walker&, FunctionID callee);
-bool blockAccessesSharedElements(const Walker&, BlockID input);
+// Whether the function being walked, or one that it calls, may meet other threads at the field.
+bool mayMeetThreadsAtSlot(Walker&, std::span<const LayoutID> receivers, PropertyKeyID);
+// By what the visits of the loops around have shown so far.
+bool wasAccessedAsSharedList(Walker&, Reference list);
 bool loopAccessesSharedElements(const Walker&, BlockID inputHead);
 
 } } } // namespace JSC::AOT::Typed
