@@ -145,6 +145,7 @@ aot/facts/AOTLinkUnions.cpp
 aot/facts/AOTLocalesPassedAtCalls.cpp
 aot/facts/AOTScan.cpp
 aot/facts/AOTScanStrings.cpp
+aot/facts/AOTSharing.cpp
 aot/image/AOTBodyFactsForTables.cpp
 aot/image/AOTCallSiteTable.cpp
 aot/image/AOTClassRecords.cpp
