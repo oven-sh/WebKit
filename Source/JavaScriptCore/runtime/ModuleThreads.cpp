@@ -8,6 +8,7 @@
 
 #if ENABLE(AOT)
 #include "AOTModuleRecord.h"
+#include "TopExceptionScope.h"
 #endif
 #include "CyclicModuleRecord.h"
 #include "ErrorInstance.h"
@@ -172,12 +173,12 @@ bool Claims::waitFor(VM& vm, const void* key, Locker<Lock>& locker, bool& isCycl
 
         Ref waiter = ThreadWaiter::createSync(vm);
         waits.append({ &vm, vm.groupMember()->thread, *awaited, waiter.ptr(), nullptr });
-        ThreadWaiter::Result result;
+        auto scope = DECLARE_TOP_EXCEPTION_SCOPE(vm);
         {
             DropLockForScope dropLock(locker);
-            result = waiter->sleep();
+            waiter->sleep();
         }
-        if (result == ThreadWaiter::Result::Terminated) {
+        if (scope.exception()) {
             waits.removeFirstMatching([&](auto& wait) {
                 return wait.vm == &vm;
             });

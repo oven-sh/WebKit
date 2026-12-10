@@ -1109,7 +1109,8 @@ void SlotAccessEmitter::generatePutSlotOrAdd(const ValueContext& value)
 
 std::optional<FieldAccess> SlotAccessEmitter::fieldCreatedByDefinition(const Operation& definition) const
 {
-    if (definition.isShared())
+    // The order is known only of an object that has not been published.
+    if (definition.isShared() && !definition.orderWordAfter())
         return std::nullopt;
     auto typeOfPart = [&](ValueID part) {
         return part ? typeIDOf(part) : TypeID();

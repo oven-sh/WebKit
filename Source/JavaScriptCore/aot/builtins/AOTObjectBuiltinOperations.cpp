@@ -901,11 +901,13 @@ private:
 
 extern "C" JS_EXPORT_PRIVATE JSC::EncodedJSValue SYSV_ABI AOT__ownEntriesFlat(JSC::JSGlobalObject* globalObject, JSC::EncodedJSValue encodedObject)
 {
+    JSC::SharedCellLocker locker { JSC::AOT::cellToLock(JSC::JSValue::decode(encodedObject)) };
     return JSC::JSValue::encode(JSC::AOT::listOwnProperties(JSC::AOT::Instance::of(globalObject), JSC::JSValue::decode(encodedObject), JSC::AOT::OwnPropertyList::FlatEntries));
 }
 
 extern "C" JS_EXPORT_PRIVATE JSC::EncodedJSValue SYSV_ABI AOT__describeUnlessOrdinary(JSC::JSGlobalObject* globalObject, JSC::EncodedJSValue encodedSource)
 {
+    JSC::SharedCellLocker locker { JSC::AOT::cellToLock(JSC::JSValue::decode(encodedSource)) };
     using namespace JSC;
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
@@ -929,11 +931,13 @@ extern "C" JS_EXPORT_PRIVATE JSC::EncodedJSValue SYSV_ABI AOT__definePropertiesF
     }
     JSObject* target = asObject(JSValue::decode(encodedTarget));
     JSObject* source = asObject(JSValue::decode(encodedDescribed));
+    CellLocker targetLocker { AOT::cellToLock(target) };
+    SharedCellLocker sourceLocker { AOT::cellToLock(source) };
     AOT::prepareForWalk(globalObject, source);
     RETURN_IF_EXCEPTION(scope, { });
 
     auto* describedElsewhere = dynamicDowncast<InternalFieldTuple>(source);
-    if (describedElsewhere || !AOT::hasOrdinaryOwnProperties(target) || AOT::mayChangeDescriptors(vm, globalObject->objectPrototype())) [[unlikely]] {
+    if (describedElsewhere || AOT::takesPropertiesOneByOne(vm, target) || !AOT::hasOrdinaryOwnProperties(target) || AOT::mayChangeDescriptors(vm, globalObject->objectPrototype())) [[unlikely]] {
         JSValue descriptors = describedElsewhere ? describedElsewhere->getInternalField(0) : objectConstructorGetOwnPropertyDescriptors(globalObject, source);
         RETURN_IF_EXCEPTION(scope, { });
         RELEASE_AND_RETURN(scope, JSValue::encode(AOT::callInEngine(AOT::Instance::of(globalObject), AOT::Builtins::ObjectDefineProperties, target, descriptors)));

@@ -1482,6 +1482,9 @@ static bool chainHasNoSetEffect(StructureChain* chain, UniquedStringImpl* uid, V
         Structure* structure = id->decode();
         if (structure->isDictionary() || structure->isProxy() || structure->hasPolyProto() || structure->isCompiledStructure())
             return false;
+    }
+    for (StructureID* id = chain->head(); *id; ++id) {
+        Structure* structure = id->decode();
         unsigned attributes;
         if (isValidOffset(structure->get(vm, uid, attributes)))
             return !(attributes & PropertyAttribute::ReadOnlyOrAccessorOrCustomAccessor);
@@ -1611,8 +1614,12 @@ LLINT_SLOW_PATH_DECL(slow_path_put_by_id)
         }
     }
     
-    if (threadsEnabled() && siteHasSeenOtherStructure && metadata.m_oldStructureID) [[unlikely]]
-        PropertyCacheOfThread::of(vm).addPut({ &metadata, codeBlock, metadata.m_structureChain.get(), metadata.m_oldStructureID, metadata.m_newStructureID, static_cast<PropertyOffset>(metadata.m_offset) });
+    if (threadsEnabled()) [[unlikely]] {
+        if (slot.isCacheableSetter() && baseValue.isObject())
+            PropertyCacheOfThread::of(vm).didCallSetter(globalObject, asObject(baseValue), ident);
+        else if (siteHasSeenOtherStructure && metadata.m_oldStructureID)
+            PropertyCacheOfThread::of(vm).addPut({ &metadata, codeBlock, metadata.m_structureChain.get(), metadata.m_oldStructureID, metadata.m_newStructureID, static_cast<PropertyOffset>(metadata.m_offset) });
+    }
 
     LLINT_END();
 }

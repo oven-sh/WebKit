@@ -7,6 +7,7 @@
 #include "ThreadAPI.h"
 
 #include "AOTObject.h"
+#include "AOTPropertyWalk.h"
 #include "ErrorInstanceInlines.h"
 #include "ErrorPrototype.h"
 #include "GetterSetter.h"
@@ -373,6 +374,9 @@ public:
     {
         auto scope = DECLARE_THROW_SCOPE(m_vm);
 #if ENABLE(AOT)
+        // Compiled code stores to a static field without the lock for as long as it lies in a variable.
+        if (intent == Intent::Write && m_object->type() == CompiledClosureType)
+            AOT::PropertyWalk::materializeLazyProperties(m_vm, m_object);
         if (AOT::Object* compiled = m_index ? nullptr : AOT::compiledObjectOrNull(m_object)) {
             m_field = compiled->writableFieldInSlot(m_name);
             if (m_field)
@@ -547,7 +551,7 @@ static JSValue waitOnProperty(JSGlobalObject* globalObject, AtomicProperty& prop
         }
         promise->resolve(globalObject, vm, state->didFire ? vm.smallStrings.timedOutString() : vm.smallStrings.okString());
     });
-    // The ticket has taken the lock of the realm, for which this thread may have let go of the object.
+    // The first ticket takes the lock of the realm, for which this thread may have let go of the object.
     isExpected = hasExpectedValue();
     if (scope.exception() || !isExpected) [[unlikely]] {
         waiter->wake();

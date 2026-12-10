@@ -40,6 +40,7 @@
 #include "ArrayConstructor.h"
 #include "ArrayPrototype.h"
 #include "DeferTermination.h"
+#include "FrameTracers.h"
 #include "FunctionPrototype.h"
 #include "FunctionRareData.h"
 #include "GetterSetter.h"
@@ -54,6 +55,7 @@
 #include "SetConstructor.h"
 #include "SlotVisitorInlines.h"
 #include "TopExceptionScope.h"
+#include "VMGroup.h"
 #include <wtf/ForbidHeapAllocation.h>
 #include <wtf/Scope.h>
 #include <wtf/SetForScope.h>
@@ -134,6 +136,7 @@ ClassTable::ClassTable(State& state)
         m_classesWhosePrototypeAwaitsFirstTouch.ensureSize(m_tables.numberOfClasses());
         m_classesWithKeptStaticFields.ensureSize(m_tables.numberOfClasses());
         m_createdStaticFieldsEnds.fill(0, m_tables.numberOfClasses());
+        m_hasOtherThreads = state.instance.vm->group()->hasThreads();
     }
 }
 
@@ -146,7 +149,7 @@ public:
     ALWAYS_INLINE DefinitionScope(ClassTable& classes, const LayoutData& classLayout)
         : m_classes(classes)
     {
-        if (threadsEnabled()) [[unlikely]]
+        if (classes.m_hasOtherThreads) [[unlikely]]
             begin(classLayout);
     }
 
@@ -173,6 +176,7 @@ private:
 
     NEVER_INLINE void publish()
     {
+        m_classes.finishLazyClass(runningVM(m_classes.m_state), *m_unfinished);
         UnfinishedClass finished = *m_classes.findUnfinishedClass(*m_unfinished);
         m_classes.m_unfinishedClasses.removeFirstMatching([&](const UnfinishedClass& each) {
             return each.classLayout == m_unfinished;
@@ -187,6 +191,41 @@ private:
     const LayoutData* m_unfinished { nullptr };
     std::optional<TablesLocker> m_locker;
 };
+
+void ClassTable::finishLazyClass(VM& vm, const LayoutData& classLayout)
+{
+    if (!classLayout.createsMembersLazily)
+        return;
+    ClosureTable& closures = m_state.objects->closures;
+    FunctionID constructor(classLayout.classData().classConstructor);
+    SuspendExceptionScope exceptionOnItsWay(vm);
+    bool makesClassObject = classPrototypeIfExists(classLayout);
+    for (const LayoutData* each = &classLayout; each && makesClassObject; each = baseOf(*each))
+        makesClassObject = hasOneClassObject(*each) || closures.closureIfCreated(FunctionID(each->classData().classConstructor));
+    JSCell* classObject = makesClassObject ? closures.closure(vm, constructor) : closures.closureIfCreated(constructor);
+    // The class has not been evaluated, so nothing inherits from its prototype yet.
+    if (!classObject)
+        return;
+    uncheckedDowncast<Closure>(classObject)->ensureStaticMethods(vm);
+    if (JSObject* prototype = classPrototypeIfExists(classLayout))
+        ClassPrototype::ensureMembers(prototype);
+}
+
+void ClassTable::willStartFirstThread(VM& vm)
+{
+    m_hasOtherThreads = true;
+    for (uint32_t offset : m_tables.classes().last(m_tables.numberOfClasses()))
+        finishLazyClass(vm, *m_tables.at<LayoutData>(offset));
+}
+
+void RuntimeHooks::willStartFirstThread(VM& vm)
+{
+    DeferGC deferGC(vm);
+    for (Instance* instance : vm.aotState().instances) {
+        if (State* state = instance->state; state && state->objects)
+            state->objects->classes.willStartFirstThread(vm);
+    }
+}
 
 ClassTable::UnfinishedClass* ClassTable::findUnfinishedClass(const LayoutData& classLayout) const
 {
@@ -525,7 +564,7 @@ JSObject* ClassTable::createClassPrototype(VM& vm, const LayoutData& classLayout
 JSObject* ClassTable::classPrototypeIfExists(const LayoutData& classLayout) const
 {
     JSCell* prototype = prototypeCellOf(m_state, classLayout);
-    if (!prototype && threadsEnabled() && classLayout.evaluation() == EvaluationState::ProvenOnce) [[unlikely]]
+    if (!prototype && m_hasOtherThreads && classLayout.evaluation() == EvaluationState::ProvenOnce) [[unlikely]]
         return prototypeOfUnfinishedClass(classLayout);
     return static_cast<JSObject*>(prototype);
 }
@@ -741,6 +780,9 @@ JSObject* ClassTable::classPrototype(VM& vm, const LayoutData& classLayout)
     if (classLayout.evaluation() != EvaluationState::ProvenOnce)
         return nullptr;
     if (classLayout.createsPrototypeBeforeClassObject) {
+        DefinitionScope definitionScope(*this, classLayout);
+        if (JSObject* madeByOtherThread = m_hasOtherThreads ? classPrototypeIfExists(classLayout) : nullptr) [[unlikely]]
+            return madeByOtherThread;
         const LayoutData* baseClass = baseOf(classLayout);
         if (baseClass && !isDefinedByClass(*baseClass))
             return nullptr;
@@ -750,6 +792,9 @@ JSObject* ClassTable::classPrototype(VM& vm, const LayoutData& classLayout)
         return createClassPrototype(vm, classLayout, parent);
     }
     if (prototypeAwaitsFirstTouch(classLayout)) {
+        TablesLocker tablesLocker { m_state };
+        if (JSObject* madeByOtherThread = m_hasOtherThreads ? classPrototypeIfExists(classLayout) : nullptr) [[unlikely]]
+            return madeByOtherThread;
         JSObject* parent = classPrototype(vm, *assumedBaseOf(classLayout));
         RELEASE_ASSERT(parent);
         parent->didBecomePrototype(vm);
@@ -1898,6 +1943,9 @@ void ClassPrototype::createMembers(JSObject* object)
     State& state = stateOf(object);
     ClassTable& classes = state.objects->classes;
     Closure* classObject = uncheckedDowncast<Closure>(uncheckedDowncast<ClassPrototype>(object)->classObject());
+    // A class object that is made once there are threads comes with all members.
+    if (threadsEnabled() && object->type() == FinalObjectType) [[unlikely]]
+        return;
     bool answersAsBefore = !object->butterfly();
     classes.createClassPart(state.instance.globalObject, classObject, ClassTable::ClassPart::PrototypeMembers);
     RELEASE_ASSERT(object->type() == FinalObjectType);

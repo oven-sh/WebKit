@@ -4443,6 +4443,13 @@ ThreadRealmState* JSGlobalObject::threadRealmStateSlow() const
 
 void JSGlobalObject::addWeakTicket(DeferredWorkTimer::Ticket& ticket)
 {
+    // The set has a lock of its own. That of the global object would slow down every other thread's use of a global.
+    if (threadsEnabled() && m_weakTickets) [[unlikely]] {
+        m_weakTickets->add(ticket);
+        vm().writeBarrier(this);
+        return;
+    }
+
     CellLocker threadLocker { this };
     Locker locker { cellLock() };
     if (!m_weakTickets) {

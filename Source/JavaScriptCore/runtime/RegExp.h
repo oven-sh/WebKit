@@ -96,6 +96,9 @@ public:
         return this;
     }
 
+    // A thread cannot be stopped in a search. With threads, match() of a subject this long lets the others collect meanwhile.
+    static constexpr unsigned minLengthOfLongSearch = 16 * KB;
+
     static constexpr ptrdiff_t offsetOfFlags() { return OBJECT_OFFSETOF(RegExp, m_flags); }
     static constexpr ptrdiff_t offsetOfMinimumSize() { return OBJECT_OFFSETOF(RegExp, m_minimumSize); }
     static constexpr ptrdiff_t offsetOfState() { return OBJECT_OFFSETOF(RegExp, m_state); }
@@ -285,6 +288,9 @@ private:
 
     JS_EXPORT_PRIVATE JSC_THREADS_CALL RegExp* forCurrentThreadSlow();
     JS_EXPORT_PRIVATE bool isOfCurrentThread() const;
+    // These search as a compiler thread does, which uses nothing of the heap.
+    int matchWhileOthersCollect(JSGlobalObject*, VM&, StringView, unsigned startOffset, std::span<int> ovector);
+    MatchResult matchWhileOthersCollect(JSGlobalObject*, VM&, StringView, unsigned startOffset);
     RegExp* addCopyForThread(VM&);
     void finishCreationAsCopyOf(VM&, RegExp&);
 

@@ -208,7 +208,6 @@ static void answerByPropertyTableAndReturn(StubAssembler& jit, ObjectLookupQuest
         // The table of a dictionary changes in place, also when another thread only reads a property that is made on demand.
         Jump isNoDictionary = jit.branchTest32(CCallHelpers::Zero, Address(r.structure, Structure::bitFieldOffset()), TrustedImm32(Structure::s_dictionaryKindBits));
         isUnknown.append(jit.branchIfNotType(r.object, FinalObjectType));
-        isUnknown.append(jit.branchTest32(CCallHelpers::NonZero, Address(r.structure, Structure::bitFieldOffset()), TrustedImm32(Structure::s_mayBePrototypeBits)));
         isNoDictionary.link(&jit);
     }
     findInPropertyTable(jit, r, isAbsentHere, isUnknown);

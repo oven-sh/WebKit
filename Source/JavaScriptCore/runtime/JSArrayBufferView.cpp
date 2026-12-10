@@ -33,7 +33,6 @@
 #include "JSTypedArrays.h"
 #include "TypedArrayController.h"
 #include "TypedArrays.h"
-#include "VMGroup.h"
 #include <wtf/FastMalloc.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -262,15 +261,8 @@ JSArrayBuffer* JSArrayBufferView::possiblySharedJSBuffer(JSGlobalObject* globalO
 void JSArrayBufferView::didMoveStorage()
 {
 #if ENABLE(AOT)
-    VM& vm = this->vm();
-    if (!vm.hasCompiledCode())
-        return;
-    if (threadsEnabled()) [[unlikely]] {
-        for (VM* each : vm.group()->vms())
-            AOT::RuntimeHooks::didMoveStorageOf(*each, this);
-        return;
-    }
-    AOT::RuntimeHooks::didMoveStorageOf(vm, this);
+    if (VM& vm = owningVM().rootVM(); vm.hasCompiledCode())
+        AOT::RuntimeHooks::didMoveStorageOf(vm, this);
 #endif
 }
 
@@ -407,6 +399,7 @@ bool JSArrayBufferView::isIteratorProtocolFastAndNonObservable()
     if (getPrototypeDirect() != globalObject->typedArrayPrototype(typedArrayType))
         return false;
 
+    SharedCellLocker locker { this };
     if (getDirectOffset(vm, vm.propertyNames->iteratorSymbol) != invalidOffset)
         return false;
 

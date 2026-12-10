@@ -811,6 +811,9 @@ static std::optional<AssignmentSource> assignmentSourceFor(JSObject* source, std
     uint32_t orderWord = compiledSource->orderWord();
     if (isOrderStoredOutOfLine(orderWord))
         return std::nullopt;
+    // A plan looks at a slot before it moves what is in it.
+    if (threadsEnabled() && compiledSource->layout().hasSharedStoresInCode) [[unlikely]]
+        return std::nullopt;
     return AssignmentSource { source, compiledSource, compiledSource->extraProperties(), orderWord, excludedNames, defines, compiledSource->extension(), &compiledSource->instance() };
 }
 

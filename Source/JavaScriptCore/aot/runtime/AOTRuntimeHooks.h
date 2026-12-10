@@ -66,6 +66,7 @@ inline void didSetPrototypeOfPrototype(VM& vm, JSObject* changed) { didSetProtot
 void didReplaceMemberOfPrototype(VM&, JSObject* changed, UniquedStringImpl*);
 // Asked under the object's lock. If so, a property may be deleted, or turn into or from an accessor, only while they are stopped.
 bool isReadInPlaceByOtherThreads(VM&, JSObject*);
+void willStartFirstThread(VM&);
 void willAddElementsToPrototype(VM&);
 bool shouldUseDictionaryForAddition(VM&, JSObject*, Structure*, UniquedStringImpl*);
 void didCreateAdditionTransition(VM&, Structure* made);

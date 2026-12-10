@@ -80,7 +80,7 @@ private:
     WTF_EXPORT_PRIVATE static std::atomic<ReadOnlyAtomLookup> s_readOnlyAtomLookup;
 #endif
 
-    friend class AtomStringTableLocker;
+    friend class SharedAtoms;
 
     static constexpr size_t minimumBytesBetweenRemovals = 8 * KB;
     static size_t approximateSizeOf(const StringImpl&);
