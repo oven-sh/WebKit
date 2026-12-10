@@ -25,6 +25,7 @@
 #include "AOTWalkCountersOfLoops.h"
 #include "AOTWalkKnown.h"
 #include "AOTWalkNumberGuesses.h"
+#include "AOTWalkSharing.h"
 #include "AOTWalkStrings.h"
 #include "AOTWalkTextBuilders.h"
 #include "JSString.h"
@@ -1208,7 +1209,7 @@ void readRowArraysInPreheader(Walker& walker, BlockID inputHead)
         if (access.opcode() != Opcode::ElemGet && access.opcode() != Opcode::ElemSet && !readsLength)
             return { };
         ValueID row = valueThatEntersLoopInListReadsInLoops(index, access.objectOperand(), firstValueOfLoop);
-        return row && row.index() >= firstValueOfLoop && !index.isParameter(row) && index.opcodeOf(row) == Opcode::ElemGet && index.loopOf(index.blockOf(row)) == loop ? row : ValueID();
+        return row && row.index() >= firstValueOfLoop && !index.isParameter(row) && index.opcodeOf(row) == Opcode::ElemGet && index.loopOf(index.blockOf(row)) == loop && !isSharedOperation(walker, row) && !isSharedOperation(walker, access.id()) ? row : ValueID();
     };
     bool storesElements = false;
     bool preservesHolders = std::ranges::all_of(index.membersOf(loop), [&](BlockID member) {
@@ -6543,6 +6544,8 @@ static ListsReadInLoop findListsReadInLoopInListReadsInLoops(Walker& walker, Blo
     }
     if (someListIsTakenForNotedKey && !rowFindsListsLeftAsTheyAreInListReadsInLoops(walker, inputHead, found.lists.span(), guesses.span(), { }, entering))
         return findListsReadInLoopInListReadsInLoops(walker, inputHead, preview, entering, guesses, false, someReadHasNotedKey, namesOfCountersAskedInFront);
+    if (walker.hasThreads())
+        found.lists.removeAllMatching([&](const HoistedArrayGuard& list) { return wasAccessedAsSharedList(walker, list.name); });
     found.lists.removeAllMatching([&](const HoistedArrayGuard& list) {
         return !isNumericStorage(list.storage) && listsTakenUnderCountersAskedInFront.contains(list.name) && !objectArraysUnderCheckedCounters.contains(list.name);
     });
