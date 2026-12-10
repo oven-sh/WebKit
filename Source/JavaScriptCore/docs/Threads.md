@@ -53,7 +53,7 @@ that holds the lock of a cell X this means:
    either.
 3. The same goes for a `CellLocker` of X inside a `SharedCellLocker` of X.
 4. While the holder of a lock of the engine takes any further lock, another thread may use what the first one guards, as a
-   watchpoint could. `EngineLock::Watchpoints` is lent only by a thread that takes `CellLocker`.
+   watchpoint could. Of two `EngineLock`s in a cycle the earlier one is lent, and a `SharedStateLock` before either.
 5. A call to JavaScript, a `BlockingScope`, stopping the other threads and a synchronous collection let go of everything.
 6. The waiters do not see a plain `WTF::Lock`. Under one, take none of these locks and allocate no cell.
 

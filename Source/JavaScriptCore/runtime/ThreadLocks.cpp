@@ -211,13 +211,11 @@ struct Waiter : DoublyLinkedListNode<Waiter> {
 
     Word& word() const { return *entry.word; }
     bool wantsToChangeCell() const { return (kind == Kind::Cell || kind == Kind::CellForCollector) && !isCollector; }
-    bool wantsCodeLock() const { return vm && &word() == &vm->group()->engineLock(EngineLock::Code).word(); }
 
     Entry& entry;
     const Kind kind;
     const Awaited awaited;
     ThreadRecord* const thread { s_current.record };
-    VM* const vm { VMGroup::currentVM() };
     const std::span<Entry> entries { entriesBelow(s_current.top) };
     const bool isCollector { Thread::mayBeGCThread() };
     bool asksToBeWoken { false };
@@ -387,7 +385,7 @@ private:
         BackOffFromCells,
         BorrowGroupLockAtChangeOfCell,
         BorrowStateAtGroupLock,
-        BorrowCodeLock,
+        BorrowEarlierGroupLock,
         BorrowGroupLock,
         BorrowState,
         BackOffFromEngine,
@@ -401,8 +399,7 @@ private:
         if (waiter.kind == Kind::Group) {
             if (blocker.wantsToChangeCell())
                 return WayOut::BorrowGroupLockAtChangeOfCell;
-            // To its holder that is as if a watchpoint had initialized a LazyProperty.
-            return waiter.wantsCodeLock() ? WayOut::BorrowCodeLock : WayOut::BorrowGroupLock;
+            return blocker.kind == Kind::Group && &waiter.word() < &blocker.word() ? WayOut::BorrowEarlierGroupLock : WayOut::BorrowGroupLock;
         }
         if (waiter.kind == Kind::Engine)
             return blocker.kind == Kind::Group ? WayOut::BorrowStateAtGroupLock : WayOut::BorrowState;
