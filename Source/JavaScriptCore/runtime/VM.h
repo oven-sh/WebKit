@@ -947,6 +947,8 @@ public:
         return offsetOfTraps() + VMTraps::offsetOfTrapsBits();
     }
 
+    static constexpr ptrdiff_t offsetOfStackPointerAtVMEntry() { return OBJECT_OFFSETOF(VM, m_stackPointerAtVMEntry); }
+
     static constexpr ptrdiff_t offsetOfSoftStackLimit()
     {
         return offsetOfTraps() + VMTraps::offsetOfSoftStackLimit();

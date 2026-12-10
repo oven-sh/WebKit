@@ -573,7 +573,7 @@ JSC_DEFINE_JIT_OPERATION(operationAOTInstanceOfAndCache, size_t, (Instance* inst
 
 static bool isAcceptedBinaryData(Instance* instance, JSValue value, JSValue prototype)
 {
-    if (!instance->state->acceptsForeignBinaryData || !value.isCell() || !prototype.isObject())
+    if (!instance->state->home.acceptsForeignBinaryData || !value.isCell() || !prototype.isObject())
         return false;
     JSGlobalObject* realm = instance->globalObject;
     JSType type = value.asCell()->type();
