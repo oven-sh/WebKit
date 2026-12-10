@@ -68,6 +68,9 @@ public:
     };
     KeptWeakRefTargets keptWeakRefTargets;
 
+    // For Symbol.for, by the hash of the key. The registry keeps them alive.
+    std::array<WTF::SymbolImpl*, 64> recentRegisteredSymbols { };
+
     // The LazyProperty that this thread waits for another to initialize. Under EngineLock::Code.
     uintptr_t* awaitedLazyProperty { nullptr };
 
