@@ -36,6 +36,8 @@ bool SharingFacts::lookUpStandsForBuiltin(FunctionID) const { return false; }
 bool SharingFacts::lookUpMayChangeStorageOfSharedViews() const { return true; }
 bool SharingFacts::lookUpMayRunOffMainThread(FunctionID) const { return true; }
 
+std::span<const Wire::SharingRemarkRecord> SharingFacts::remarks() const { return { }; }
+
 SharingFacts analyzeSharing(const Facts&, BuildContext&)
 {
     return SharingFacts(makeUnique<SharingTables>());

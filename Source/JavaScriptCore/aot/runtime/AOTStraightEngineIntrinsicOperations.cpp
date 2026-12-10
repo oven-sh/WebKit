@@ -11,7 +11,6 @@
 #include "AOTInstance.h"
 #include "AOTOperationArguments.h"
 #include "AOTOperationScope.h"
-#include "JSArrayBufferViewInlines.h"
 #include "JSArrayIterator.h"
 #include "JSCInlines.h"
 #include "JSMapIterator.h"

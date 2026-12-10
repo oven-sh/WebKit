@@ -74,6 +74,8 @@ public:
     // FIXME: remove all uses of this. This exists only so multi-heap support can be added incrementally.
     Heap& heap()
     {
+        if (m_rootHeapOfGroup)
+            return *m_rootHeapOfGroup;
         ASSERT(m_heaps.size() == 1);
         return *m_heaps.first();
     }
@@ -85,7 +87,8 @@ public:
             func(*heap);
     }
 
-    bool hasHeap(Heap& heap) const { return m_heaps.contains(&heap); }
+    // A heap of a group is collected from its construction on, and is added to the list while helpers are marking.
+    bool hasHeap(Heap& heap) const { return m_group || m_heaps.contains(&heap); }
 
     SlotVisitor& collectorSlotVisitor() LIFETIME_BOUND { return *m_collectorSlotVisitor; }
 
@@ -254,6 +257,7 @@ private:
     // with the conn on a mutator. Nothing says when that is. A mutator can sleep in Atomics.wait or in a system call with
     // its heap access. For the helpers, which read it with no lock that a conductor takes: the answer can be out of date.
     bool waitsForMutatorToPoll() const;
+    void willWaitForStragglers();
     // A helper of the shared pool with nothing to do leaves the collection when waitsForMutatorToPoll() for longer than
     // gcHelpersLeaveDelayMS: its thread is one that every heap and every compiler of the process waits for
     // (SlotVisitor::drainFromShared). Every site that gives the helpers something to do asks for them again with
@@ -296,6 +300,8 @@ private:
     Vector<Heap*, 1> m_heaps;
     // With useJSThreads, the group whose heaps they are.
     VMGroup* m_group { nullptr };
+    Heap* m_rootHeapOfGroup { nullptr };
+    MonotonicTime m_earliestEndOfPause;
 
     // Mutated by the marking threads, grouped so that marking dirties as few cache lines as possible and
     // so that fields the mutator reads are not on those lines.

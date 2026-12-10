@@ -1,6 +1,4 @@
 //@ requireOptions("--useJSThreads=1")
-//@ runDefault
-//@ run("dense", "--keepDenseArraysDense=1")
 load("./resources/harness.js", "caller relative");
 
 // Every kind of change to indexed storage at once. Whatever is read has to be something that was stored.
@@ -19,6 +17,7 @@ const makers = [
     () => new Array(200),
     () => new Array(200).fill(7),
     () => new Array(3000).fill(7),
+    () => { const array = new Array(200).fill(7); ensureArrayStorage(array); return array; },
     () => ({ __proto__: Array.prototype, length: 0 }),
 ];
 

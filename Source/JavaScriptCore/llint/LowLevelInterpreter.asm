@@ -2352,7 +2352,7 @@ if AOT
     endSigningLinkRegister
 end
 
-if X86_64 or ARM64
+if AOT and (X86_64 or ARM64)
     include LowLevelInterpreterThreads
 end
 
@@ -3095,22 +3095,12 @@ macro notSupported()
 end
 
 
-# Threads share the profile, so it is written only when it changes.
-macro setArithProfileBits(bits, profile, scratch)
-    loadh [profile], scratch
-    andi bits, scratch
-    bieq scratch, bits, .done
-    orh bits, [profile]
-.done:
-end
-
 macro updateUnaryArithProfile(size, opcodeStruct, type, scratch1, scratch2)
     getu(size, opcodeStruct, m_profileIndex, scratch1)
     loadp CodeBlock[cfr], scratch2
     loadp CodeBlock::m_unlinkedCode[scratch2], scratch2
     loadp UnlinkedCodeBlock::m_unaryArithProfiles + UnaryArithProfileFixedVector::m_storage[scratch2], scratch2
-    leap (constexpr (UnaryArithProfileFixedVector::Storage::offsetOfData())) + UnaryArithProfile::m_bits[scratch2, scratch1, 2], scratch2
-    setArithProfileBits(type, scratch2, scratch1)
+    orh type, (constexpr (UnaryArithProfileFixedVector::Storage::offsetOfData())) + UnaryArithProfile::m_bits[scratch2, scratch1, 2]
 end
 
 macro updateBinaryArithProfile(size, opcodeStruct, type, scratch1, scratch2)
@@ -3118,8 +3108,7 @@ macro updateBinaryArithProfile(size, opcodeStruct, type, scratch1, scratch2)
     loadp CodeBlock[cfr], scratch2
     loadp CodeBlock::m_unlinkedCode[scratch2], scratch2
     loadp UnlinkedCodeBlock::m_binaryArithProfiles + BinaryArithProfileFixedVector::m_storage[scratch2], scratch2
-    leap (constexpr (BinaryArithProfileFixedVector::Storage::offsetOfData())) + BinaryArithProfile::m_bits[scratch2, scratch1, 2], scratch2
-    setArithProfileBits(type, scratch2, scratch1)
+    orh type, (constexpr (BinaryArithProfileFixedVector::Storage::offsetOfData())) + BinaryArithProfile::m_bits[scratch2, scratch1, 2]
 end
 
 endSectionPart()

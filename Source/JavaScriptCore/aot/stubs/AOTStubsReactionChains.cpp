@@ -115,14 +115,16 @@ void generateStartReactionChain(StubAssembler& jit)
     GPRReg value = receiver;
     if (!isOfValue) {
         JumpList takesNoInlineReaction;
-        emitBranchUnlessHolds(jit, awaitedTakesInlineReaction, { InvalidGPRReg, receiver, word, other }, takesNoInlineReaction);
-        needsOperation.append(branchIfBarrierIsNeeded(jit, receiver, other));
+        LockedStretch locked(jit, { InvalidGPRReg, receiver, word, other }, takesNoInlineReaction, needsOperation);
+        locked.failures().append(branchIfBarrierIsNeeded(jit, receiver, other));
         jit.or64(chain, word);
         jit.or64(TrustedImm64(static_cast<int64_t>(inlineReactionBitsOf(InternalMicrotask::CompiledReactionChainStep))), word);
         jit.move(TrustedImm64(JSValue::ValueUndefined), other);
         jit.store64(other, Address(receiver, JSPromise::offsetOfSlot()));
         jit.store64(word, Address(receiver, JSPromise::offsetOfPacked()));
+        locked.unlock();
         jit.returnToCaller();
+        locked.emitFailures();
 
         takesNoInlineReaction.link(&jit);
         emitBranchUnlessHolds(jit, awaitedIsFulfilled, { InvalidGPRReg, receiver, word, other }, needsOperation);

@@ -49,6 +49,7 @@ ALWAYS_INLINE bool setPrimordialWatchpointIsValid(VM& vm, JSSet* object)
     if (isRestrictedToThread(object))
         return false;
 
+    SharedCellLocker threadLocker { object };
     return object->getDirectOffset(vm, vm.propertyNames->has) == invalidOffset && object->getDirectOffset(vm, vm.propertyNames->keys) == invalidOffset;
 }
 

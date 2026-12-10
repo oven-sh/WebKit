@@ -154,6 +154,8 @@ template<typename Functor> inline void Heap::forEachCodeBlockIgnoringJITPlans(co
 
 template<typename Functor> inline void Heap::forEachProtectedCell(NOESCAPE const Functor& functor)
 {
+    SharedStateLocker locker { m_threadLock };
+    SharedStateLocker strongSetLocker { m_strongSet.threadLock() };
     for (auto& pair : m_protectedValues)
         functor(pair.key);
     m_strongSet.forEachStrongHandle(functor, m_protectedValues);

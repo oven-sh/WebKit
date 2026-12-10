@@ -104,6 +104,8 @@ public:
     static constexpr uint8_t stateWithBytecode() { return ByteCode; }
     static constexpr ptrdiff_t offsetOfRegExpBytecode() { return OBJECT_OFFSETOF(RegExp, m_regExpBytecode); }
     static constexpr ptrdiff_t offsetOfImageRecordNumber() { return OBJECT_OFFSETOF(RegExp, m_imageRecordNumber); }
+    static constexpr ptrdiff_t offsetOfConcurrentData() { return OBJECT_OFFSETOF(RegExp, m_concurrentData); }
+    static constexpr ptrdiff_t offsetOfCopiesInConcurrentData() { return OBJECT_OFFSETOF(ConcurrentData, copiesOfThreads); }
 #endif
     static constexpr ptrdiff_t offsetOfNumSubpatterns() { return OBJECT_OFFSETOF(RegExp, m_numSubpatterns); }
     static constexpr ptrdiff_t offsetOfAtom() { return OBJECT_OFFSETOF(RegExp, m_atom); }
@@ -359,6 +361,8 @@ private:
         ThreadSafeLazyUniquePtr<const WTF::BitSet<256>> firstCharacterBitmap;
         // By VMGroupMember::index(). Changed under the cell lock.
         WriteBarrier<JSCellButterfly> copiesOfThreads;
+        // Keeps this off the cache line of the first copy's ovector, which is allocated just before.
+        [[maybe_unused]] std::array<uint8_t, 48> padding;
     };
     ConcurrentData& ensureConcurrentData();
 

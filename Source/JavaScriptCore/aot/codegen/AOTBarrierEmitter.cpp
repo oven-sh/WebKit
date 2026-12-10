@@ -244,6 +244,22 @@ void BarrierEmitter::fenceAfterLateStores()
     mutatorFence();
 }
 
+// A thread that loads the cell relies on every store that came before, not only on those of its allocation: that a field is filled, that a list has grown.
+// One fence here orders them all, and cells that stay with their thread pay nothing.
+void BarrierEmitter::fenceBeforePublication(const ValueContext& shared)
+{
+    // A compiled callee has fences of its own.
+    if (shared.opcode() == Opcode::CallDirect || shared.opcode() == Opcode::CallTable || m_generator.effectsOf(shared).mayBeRunAgainUnseen())
+        return;
+    bool mayRetainCell = false;
+    shared->forEachOperand([&](ValueID operand, uint32_t operandIndex) {
+        OperandUses uses = shared->operandUses(operandIndex);
+        mayRetainCell |= (uses.contains(OperandUse::Retains) || uses.contains(OperandUse::RetainsContents)) && typeOf(operand).hasCells();
+    });
+    if (mayRetainCell)
+        m_out.fence();
+}
+
 static bool machineOperationWritesMemory(const Machine::Operation* operation)
 {
     if (operation->opcode() == Machine::Patch)

@@ -93,9 +93,13 @@ public:
         return nullptr;
     }
 
+    // Empty if the key is not there. Otherwise, in a map, its value.
+    JS_EXPORT_PRIVATE JSValue findWithThreads(JSGlobalObject*, JSValue key);
+
     ALWAYS_INLINE bool has(JSGlobalObject* globalObject, JSValue key)
     {
-        SharedCellLocker threadLocker { this };
+        if (threadsEnabled()) [[unlikely]]
+            return !!findWithThreads(globalObject, key);
         if (m_storage) {
 #if ENABLE(AOT)
             if (Helper::isCompact(*m_storage.get())) [[unlikely]]
@@ -278,20 +282,21 @@ public:
         }
         return { };
     }
-    ALWAYS_INLINE JSValue getOrEmpty(JSGlobalObject* globalObject, JSValue key)
-    {
-        SharedCellLocker threadLocker { this };
-#if ENABLE(AOT)
-        if (hasCompactStorage()) [[unlikely]]
-            return AOT::CompactStorage::find(globalObject, m_storage.get(), key);
-#endif
-        return getImpl(globalObject, [&](Storage& storage) ALWAYS_INLINE_LAMBDA {
-            return Helper::find(globalObject, storage, key);
-        });
-    }
     ALWAYS_INLINE JSValue get(JSGlobalObject* globalObject, JSValue key)
     {
-        JSValue result = getOrEmpty(globalObject, key);
+        if (threadsEnabled()) [[unlikely]] {
+            JSValue result = findWithThreads(globalObject, key);
+            return result.isEmpty() ? jsUndefined() : result;
+        }
+#if ENABLE(AOT)
+        if (hasCompactStorage()) [[unlikely]] {
+            JSValue result = AOT::CompactStorage::find(globalObject, m_storage.get(), key);
+            return result.isEmpty() ? jsUndefined() : result;
+        }
+#endif
+        JSValue result = getImpl(globalObject, [&](Storage& storage) ALWAYS_INLINE_LAMBDA {
+            return Helper::find(globalObject, storage, key);
+        });
         return result.isEmpty() ? jsUndefined() : result;
     }
     ALWAYS_INLINE JSValue get(JSGlobalObject* globalObject, JSValue key, uint32_t hash)
@@ -315,7 +320,7 @@ public:
 
         // Threads that find their keys do not take turns.
         if (threadsEnabled()) [[unlikely]] {
-            JSValue value = getOrEmpty(globalObject, key);
+            JSValue value = findWithThreads(globalObject, key);
             RETURN_IF_EXCEPTION(scope, { });
             if (value)
                 return value;

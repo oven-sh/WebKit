@@ -49,14 +49,13 @@ JSString* RetainedStrings::formerSubstringBase(JSC::Heap& heap, const JSString* 
     MarkedBlock* block = MarkedBlock::blockFor(candidate);
     if (!block)
         return nullptr;
-    bool isLiveString = false;
-    heap.collector().forEachHeap([&](JSC::Heap& each) {
-        if (!each.objectSpace().blocks().set().contains(block))
-            return;
-        Subspace* subspace = block->handle().subspace();
-        isLiveString = (subspace == &each.stringSpace || subspace == &each.ropeStringSpace) && block->handle().isLiveCell(candidate);
-    });
-    return isLiveString ? candidate : nullptr;
+    if (!heap.objectSpace().spaceForConservativeScan().blocksForConservativeScan().set().contains(block))
+        return nullptr;
+    JSC::Heap& owner = block->vm().heap;
+    Subspace* subspace = block->handle().subspace();
+    bool isLiveString = (subspace == &owner.stringSpace || subspace == &owner.ropeStringSpace) && block->handle().isLiveCell(candidate);
+    // A shorter one was the second part of a concatenation.
+    return isLiveString && candidate->length() >= string->length() ? candidate : nullptr;
 }
 
 } // namespace JSC

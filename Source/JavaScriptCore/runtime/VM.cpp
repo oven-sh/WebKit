@@ -440,7 +440,7 @@ VM::VM(VMType vmType, HeapType heapType, WTF::RunLoop* runLoop, bool* success, V
         emptyPropertyNameEnumerator();
         ensureMegamorphicCache();
     }
-    {
+    if (!isThreadVM()) {
         auto* bigInt = JSBigInt::tryCreateFrom(*this, 1);
         if (bigInt)
             heapBigIntConstantOne.setWithoutWriteBarrier(bigInt);
@@ -451,7 +451,7 @@ VM::VM(VMType vmType, HeapType heapType, WTF::RunLoop* runLoop, bool* success, V
                 RELEASE_ASSERT_RESOURCE_AVAILABLE(bigInt, MemoryExhaustion, "Crash intentionally because memory is exhausted.");
         }
     }
-    {
+    if (!isThreadVM()) {
         auto* bigInt = JSBigInt::tryCreateWithLength(*this, 0);
         if (bigInt)
             heapBigIntConstantZero.setWithoutWriteBarrier(bigInt);
@@ -607,8 +607,12 @@ VM::VM(VMType vmType, HeapType heapType, WTF::RunLoop* runLoop, bool* success, V
     // immediately on registration sees a fully constructed VM.
     VMManager::singleton().notifyVMConstruction(*this);
 
-    if (m_group)
+    if (m_group) {
         m_group->didConstruct(*this);
+#if USE(BUN_JSC_ADDITIONS)
+        m_asyncContextTrackingEnabled = rootVM().m_asyncContextTrackingEnabled;
+#endif
+    }
 }
 
 void VM::createInitialCells()
@@ -732,11 +736,16 @@ void VM::createCellsThatThreadsShare()
 
 void VM::takeInitialCellsOfRootVM()
 {
+    heap.adoptStateOfRootHeap();
+    heap.releaseUnusedPagesOfCaches();
+
     // Every member in this range is a WriteBarrier that the root VM has set for good.
     constexpr size_t begin = OBJECT_OFFSETOF(VM, structureStructure);
     constexpr size_t size = OBJECT_OFFSETOF(VM, m_cachedSortScratch) - begin;
     VM& root = rootVM();
     memcpySpan(asMutableByteSpan(*this).subspan(begin, size), asByteSpan(root).subspan(begin, size));
+    heapBigIntConstantOne.copyFrom(root.heapBigIntConstantOne);
+    heapBigIntConstantZero.copyFrom(root.heapBigIntConstantZero);
     m_sortScratchSentinel.copyFrom(root.m_sortScratchSentinel);
     m_fastArraySentinel.copyFrom(root.m_fastArraySentinel);
     m_fastStringSentinel.copyFrom(root.m_fastStringSentinel);
@@ -1171,6 +1180,41 @@ NativeExecutable* VM::getHostFunction(NativeFunction function, ImplementationVis
 // The entry point that a call from bytecode uses instead of llint_native_call_trampoline in a process without a JIT. See llint/LowLevelInterpreterAOT.asm.
 static void (*thunkBesideCompiledCode(Intrinsic intrinsic))()
 {
+#if !CPU(ARM64E)
+    if (threadsEnabled()) {
+        switch (intrinsic) {
+        case ArrayPushIntrinsic:
+            return LLInt::llint_threads_array_push_thunk;
+        case BoundFunctionCallIntrinsic:
+            return LLInt::llint_threads_bound_function_call_thunk;
+        // The thunks that use nothing which another thread can change.
+        case AbsIntrinsic:
+        case ArrayIsArrayIntrinsic:
+        case CeilIntrinsic:
+        case CharAtIntrinsic:
+        case CharCodeAtIntrinsic:
+        case Clz32Intrinsic:
+        case FloorIntrinsic:
+        case FromCharCodeIntrinsic:
+        case GlobalIsFiniteIntrinsic:
+        case GlobalIsNaNIntrinsic:
+        case IMulIntrinsic:
+        case MaxIntrinsic:
+        case MinIntrinsic:
+        case NumberIsFiniteIntrinsic:
+        case NumberIsIntegerIntrinsic:
+        case NumberIsNaNIntrinsic:
+        case NumberIsSafeIntegerIntrinsic:
+        case RoundIntrinsic:
+        case SqrtIntrinsic:
+        case StringPrototypeIndexOfIntrinsic:
+        case TruncIntrinsic:
+            break;
+        default:
+            return nullptr;
+        }
+    }
+#endif
     switch (intrinsic) {
     case CharCodeAtIntrinsic:
         return llint_aot_char_code_at_thunk;
@@ -1240,7 +1284,7 @@ static void (*thunkBesideCompiledCode(Intrinsic intrinsic))()
 static Ref<NativeJITCode> jitCodeForCallTrampoline(Intrinsic intrinsic)
 {
 #if ENABLE(AOT) && !ENABLE(C_LOOP)
-    if (auto* thunk = Options::runsCompiledImage() && !threadsEnabled() ? thunkBesideCompiledCode(intrinsic) : nullptr)
+    if (auto* thunk = bytecodeStaysInInterpreter() ? thunkBesideCompiledCode(intrinsic) : nullptr)
         return adoptRef(*new NativeJITCode(MacroAssemblerCodeRef<JSEntryPtrTag>::createSelfManagedCodeRef(CodePtr<JSEntryPtrTag>::fromUntaggedPtr(reinterpret_cast<void*>(thunk))), JITType::HostCallThunk, NoIntrinsic));
 #endif
     switch (intrinsic) {
@@ -1473,8 +1517,6 @@ void VM::deleteAllCodeToGenerateItAgain(DeleteAllCodeEffort effort)
 
 bool VM::shrinkFootprintNow(OptionSet<ShrinkFootprint> mode)
 {
-    if (threadsEnabled())
-        return false;
     // Not under JS, and not from inside the collector (a finalizer, a heap observer): deleting code waits for a
     // collection that is under way to finish.
     if (entryScope || heap.currentThreadIsDoingGCWork())
@@ -1491,7 +1533,9 @@ bool VM::shrinkFootprintNow(OptionSet<ShrinkFootprint> mode)
     // that is about to be dropped and would then exist twice). No JS is running, so nobody is looking at it.
     clearLastException();
     bool keepCodeInUse = mode.contains(ShrinkFootprint::KeepCodeInUse);
-    if (keepCodeInUse || mode.contains(ShrinkFootprint::KeepCodeThatNeedsParsing)) {
+    if (threadsEnabled())
+        heap.reportAbandonedObjectGraph();
+    else if (keepCodeInUse || mode.contains(ShrinkFootprint::KeepCodeThatNeedsParsing)) {
         // Linked code first: that finishes the compiler threads' plans, and optimized code may call RegExp code directly.
         if (!keepCodeInUse)
             heap.deleteAllCodeBlocks(PreventCollectionAndDeleteAllCode, true);
@@ -1994,6 +2038,9 @@ static bool disableProfilerWithRespectToCount(unsigned& counter, NOESCAPE const 
 NEVER_INLINE bool VM::enableTypeProfiler()
 {
     JSC_REMOVABLE_DEFINITION(Profilers, &VM::enableTypeProfiler);
+    // Its sets of types hang off the SymbolTables, which threads share.
+    if (threadsEnabled())
+        return false;
     auto enableTypeProfiler = [this] () {
         this->m_typeProfiler = makeUnique<TypeProfiler>();
         this->m_typeProfilerLog = makeUnique<TypeProfilerLog>(*this);
@@ -2004,6 +2051,8 @@ NEVER_INLINE bool VM::enableTypeProfiler()
 
 bool VM::disableTypeProfiler()
 {
+    if (threadsEnabled())
+        return false;
     auto disableTypeProfiler = [this] () {
         heap.completeAllJITPlans();
         this->m_typeProfiler.reset(nullptr);
@@ -2083,6 +2132,7 @@ void VM::promiseRejected(JSPromise* promise)
 
 void VM::drainMicrotasks()
 {
+    didSynchronizeWithOtherThreads();
     if (m_drainMicrotaskDelayScopeCount) [[unlikely]]
         return;
 
@@ -2402,7 +2452,7 @@ NativeExecutable* VM::proxyRevokeExecutableSlow()
 }
 
 // A thread may never leave JavaScript, and any of them can have filled the cache of a Date in any heap.
-static void clearThreadsForTimeZoneChange(VM& vm)
+[[maybe_unused]] static void clearThreadsForTimeZoneChange(VM& vm)
 {
     vm.group()->runWithOtherThreadsStopped(vm, [&] {
         vm.group()->actAsEachVM([](VM& each) {
@@ -2422,6 +2472,18 @@ bool VM::hasLanguageChange()
 }
 
 #if USE(BUN_JSC_ADDITIONS)
+void VM::setAsyncContextTrackingEnabled()
+{
+    if (m_asyncContextTrackingEnabled || !m_group || !m_group->hasThreads()) [[likely]] {
+        m_asyncContextTrackingEnabled = true;
+        return;
+    }
+    m_group->runWithOtherThreadsStopped(*this, [&] {
+        for (VM* vm : m_group->vms())
+            vm->m_asyncContextTrackingEnabled = true;
+    });
+}
+
 void VM::clearForTimeZoneChange()
 {
     if (m_group && m_group->hasThreads()) [[unlikely]]
@@ -2438,10 +2500,15 @@ void VM::executeEntryScopeServicesOnEntry()
         clearEntryScopeService(EntryScopeService::FirePrimitiveGigacageEnabled);
     }
 
-    if (m_group && m_group->hasThreads() && rootVM().hasTimeZoneChange()) [[unlikely]]
+    bool hasTimeZoneChange = dateCache.hasTimeZoneChange();
+#if USE(TIME_ZONE_CHANGE_NOTIFICATIONS)
+    // The VM of a new thread has one even if the time zone is the same.
+    if (hasTimeZoneChange && m_group && m_group->hasThreads() && rootVM().hasTimeZoneChange()) [[unlikely]] {
         clearThreadsForTimeZoneChange(*this);
-
-    if (dateCache.hasTimeZoneChange()) [[unlikely]] {
+        hasTimeZoneChange = false;
+    }
+#endif
+    if (hasTimeZoneChange) [[unlikely]] {
         intlCache().clearForTimeZoneChange();
         dateCache.clearForTimeZoneChange();
         if (dateCache.takeMayHaveCachedLocalGregorianDateTime()) {
@@ -2800,6 +2867,8 @@ void VM::invalidateStructureChainIntegrity(StructureChainIntegrityEvent event, J
     if (hasCompiledCode()) {
         if (event == StructureChainIntegrityEvent::Prototype)
             AOT::RuntimeHooks::didSetPrototypeOfPrototype(*this, changed);
+        else if (threadsEnabled() && event == StructureChainIntegrityEvent::Replace) [[unlikely]]
+            AOT::RuntimeHooks::didReplaceMemberOfPrototype(*this, changed, uid);
         else
             AOT::RuntimeHooks::didChangePrototypeChain(*this, changed, uid);
     }

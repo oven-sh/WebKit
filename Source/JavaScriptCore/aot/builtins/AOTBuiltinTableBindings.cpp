@@ -251,10 +251,13 @@ std::optional<uint32_t> BuiltinBindings::directFunctionNumberOf(BuiltinOverloadI
     return static_cast<uint32_t>(binding - functions.data());
 }
 
-std::optional<uint32_t> BuiltinBindings::directFunctionNumberOf(BuiltinOverloadID id, size_t argumentCount)
+std::optional<uint32_t> BuiltinBindings::directFunctionNumberOf(BuiltinOverloadID id, size_t argumentCount, bool usesThreads)
 {
     std::optional<uint32_t> number = directFunctionNumberOf(id);
     if (!number || argumentCount < directFunctionAt(*number).minArgumentCount())
+        return std::nullopt;
+    // It is the host function that locks the receiver or tests its thread.
+    if (usesThreads && directFunctionAt(*number).takesReceiver() && !directFunctionAt(*number).takesFrame())
         return std::nullopt;
     return number;
 }

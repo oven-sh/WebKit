@@ -45,6 +45,13 @@ struct StubOptions {
     bool checksWalk { false };
     bool methodsOfBuiltinsMayBeReplaced { false };
     bool usesThreads { false };
+    // A stub that is entered with any receiver has to expect one that other threads change.
+    bool sharesArrays { false };
+    bool sharesCollections { false };
+    bool sharesObjects { false };
+    bool sharesPromises { false };
+    bool sharesAsyncGenerators { false };
+    bool sharesGenerators { false };
     bool callsNumberOrStringByValue { true };
     bool callsArrayByValue { true };
     WTF::BitSet<numberOfBuiltinBoxedStubs> boxedCallsOutOfReach { };
@@ -61,6 +68,8 @@ struct StubSummary {
     StubSignature signature;
     RegisterSet clobbered;
     RegisterSet clobberedInline;
+    // It, or a stub that it goes on in, counts on no other thread changing an operand.
+    bool needsUnsharedOperand { false };
 };
 
 class StubCatalog {

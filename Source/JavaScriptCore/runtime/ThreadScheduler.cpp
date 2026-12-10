@@ -6,6 +6,8 @@
 #include "config.h"
 #include "ThreadScheduler.h"
 
+#include "AOTInstanceViews.h"
+#include "FunctionPrototype.h"
 #include "JSCInlines.h"
 #include "JSPromise.h"
 #include "JSThread.h"
@@ -52,12 +54,22 @@ auto ThreadWaiter::sleep(MonotonicTime deadline) -> Result
     auto isInterrupted = [&] {
         return m_vm.traps().needHandling(VMTraps::NeedWatchdogCheck) || (mayTerminate && m_vm.hasPendingTermination());
     };
+    auto shouldWake = [&] {
+        return m_isWoken.load() || isInterrupted() || member.isTerminated.load();
+    };
     for (;;) {
-        {
-            BlockingScope blocking;
+        bool shouldSweep = false;
+        BlockingScope::run(WhileBlocked::ChangeAnything, [&] {
             Locker locker { member.parkingLock };
             member.parkingCondition.waitUntil(member.parkingLock, deadline, [&] {
-                return m_isWoken.load() || isInterrupted() || member.isTerminated.load();
+                return shouldWake() || member.hasGarbage();
+            });
+            MonotonicTime timeToSweep = MonotonicTime::now() + VMGroupMember::sleepBeforeSweeping;
+            shouldSweep = !member.parkingCondition.waitUntil(member.parkingLock, std::min(deadline, timeToSweep), shouldWake) && timeToSweep < deadline;
+        });
+        if (shouldSweep) {
+            member.group().sweepWhileIdle(m_vm, [&] {
+                return shouldWake() || MonotonicTime::now() >= deadline;
             });
         }
         if (m_isWoken.load())
@@ -122,8 +134,8 @@ struct ThreadScheduler::Runner {
     RefPtr<Thread> nativeThread;
     VM* vm { nullptr };
     JSThread* job { nullptr };
-    bool shouldSweep { false };
     Condition hasWork;
+    std::atomic<unsigned> requestsToResume { 0 };
 };
 
 ThreadScheduler::ThreadScheduler(VMGroup& group)
@@ -180,6 +192,7 @@ bool ThreadScheduler::tryStart(VM& vm, JSThread* thread)
 
 void ThreadScheduler::run(Runner& runner)
 {
+    VMGroup::setOriginOfCurrentStack(__builtin_frame_address(0));
     AtomStringTable* ownAtomStringTable = Thread::currentSingleton().setCurrentAtomStringTable(m_group.rootVM().atomStringTable());
     RefPtr<VM> protectedVM = VM::createForThread(m_group);
     VM& vm = *protectedVM;
@@ -196,24 +209,32 @@ void ThreadScheduler::run(Runner& runner)
         runner.vm = &vm;
     }
 
+    auto hasWork = [&] {
+        assertIsHeld(m_lock);
+        return runner.job || runner.requestsToResume || m_teardown != Teardown::None;
+    };
     for (;;) {
         m_group.forgetStack(vm);
         bool hasJob;
         {
             Locker locker { m_lock };
-            while (!runner.job && !runner.shouldSweep && m_teardown == Teardown::None)
+            while (!hasWork() && !vm.groupMember()->hasGarbage())
                 runner.hasWork.wait(m_lock);
+            runner.hasWork.waitFor(m_lock, VMGroupMember::sleepBeforeSweeping, hasWork);
             if (m_teardown != Teardown::None)
                 break;
-            runner.shouldSweep = false;
             hasJob = runner.job;
         }
         JSLockHolder apiLocker(vm);
         if (hasJob)
             runJob(runner, vm, runner.job);
-        else if (!vm.heap.objectSpace().isMarking()) {
-            DeferGCForAWhile deferGC(vm);
-            vm.heap.sweepSynchronously();
+        else if (runner.requestsToResume)
+            resume(runner, vm);
+        else {
+            m_group.sweepWhileIdle(vm, [&] {
+                Locker locker { m_lock };
+                return hasWork();
+            });
         }
     }
 
@@ -236,10 +257,44 @@ void ThreadScheduler::run(Runner& runner)
     Thread::currentSingleton().setCurrentAtomStringTable(ownAtomStringTable);
 }
 
+void ThreadScheduler::resumeThread(VM& vm)
+{
+    Locker locker { m_lock };
+    for (auto& runner : m_runners) {
+        if (runner->vm == &vm) {
+            ++runner->requestsToResume;
+            runner->hasWork.notifyOne();
+            return;
+        }
+    }
+}
+
+NEVER_INLINE void ThreadScheduler::resume(Runner& runner, VM& vm)
+{
+    --runner.requestsToResume;
+    JSGlobalObject* globalObject = m_client->realmToResumeIn(vm);
+    MarkedArgumentBuffer function;
+    function.append(globalObject->functionPrototype());
+    ASSERT(!function.hasOverflowed());
+    JSThread* thread = JSThread::create(vm, globalObject->threadClassStructure(ThreadClass::Thread), function);
+    {
+        Locker locker { m_lock };
+        if (!isTerminating() && m_idleRunners.removeLast(&runner)) {
+            runner.job = thread;
+            ++m_numberOfRunningThreads;
+            return;
+        }
+    }
+    m_client->didFinishThread(vm);
+}
+
 NEVER_INLINE void ThreadScheduler::runJob(Runner& runner, VM& vm, JSThread* thread)
 {
     VMGroupMember& member = *vm.groupMember();
     member.thread = thread;
+#if ENABLE(AOT)
+    AOT::ensureViewForCurrentThread(thread->realm());
+#endif
     if (!isTerminating()) {
         m_client->runThread(vm, thread->realm(), [&] {
             thread->callFunction(vm);
@@ -336,14 +391,12 @@ bool ThreadScheduler::waitUntilNoThreadRuns()
     return !scope.exception();
 }
 
-void ThreadScheduler::didFinishFullCollection()
+void ThreadScheduler::didLeaveGarbage()
 {
     Locker locker { m_lock };
     for (auto& runner : m_runners) {
-        if (runner->job)
-            continue;
-        runner->shouldSweep = true;
-        runner->hasWork.notifyOne();
+        if (!runner->job && runner->vm && runner->vm->groupMember()->hasGarbage())
+            runner->hasWork.notifyOne();
     }
 }
 

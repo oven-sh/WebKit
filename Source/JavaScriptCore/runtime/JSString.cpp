@@ -259,6 +259,10 @@ void JSRopeString::resolveRopeInternalNoSubstring(std::span<CharacterType> buffe
 // Threads that resolve one rope each do all of the work, and the first to be done wins.
 void JSRopeString::convertToNonRopeWithThreads(StringImpl* adoptedImpl) const
 {
+    // Another thread can be between is8Bit() and span8() of value().
+    if (adoptedImpl->isAtom() && !adoptedImpl->is8Bit() && is8Bit())
+        tryGetValueWithoutGC();
+
     for (uintptr_t word = fiberConcurrently(); word & isRopeInPointer;) {
         uintptr_t found = WTF::atomicCompareExchangeStrong(&m_fiber, word, std::bit_cast<uintptr_t>(adoptedImpl));
         if (std::exchange(word, found) != found)

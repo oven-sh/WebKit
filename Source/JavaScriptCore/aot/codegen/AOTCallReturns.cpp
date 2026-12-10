@@ -178,6 +178,7 @@ void CallEmitter::emitTailCall(const OperationContext& context, const CallTarget
     }
 
     didEmitTailCall();
+    m_records.frame.entersUnitsWithoutStub |= target.kind != TargetKind::Stub;
     if (fitsInIncomingArea) {
         if (m_records.frame.needsStackCheckForTailCalls && pollsWithoutFrame(conventions(), m_unit, target))
             emitter<HintEmitter>().pollWhereNoFrameIsSetUp(context);
