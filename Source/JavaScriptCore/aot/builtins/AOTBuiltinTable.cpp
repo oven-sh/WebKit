@@ -275,6 +275,8 @@ std::optional<BuiltinDispatchTarget> BuiltinTable::dispatchOf(BuiltinID id, Buil
     auto found = std::ranges::find(dispatches, mode, &BuiltinDispatch::mode);
     if (found == dispatches.end())
         return std::nullopt;
+    if (m_data.threads == ThreadsOfBuiltinTable::Present && found + 1 != dispatches.end() && found[1].needsThreads)
+        ++found;
     return found->root;
 }
 
@@ -316,7 +318,8 @@ BuiltinID BuiltinTable::findOwnMember(BuiltinID holder, BuiltinName name) const
         return { };
     if (!members[*position].platforms.contains(targetOfThisBuild().platform))
         return { };
-    return membersOf(holder).at(static_cast<uint32_t>(*position));
+    BuiltinID member = membersOf(holder).at(static_cast<uint32_t>(*position));
+    return isAbsentWithoutThreads(member) ? BuiltinID() : member;
 }
 
 BuiltinMemberLookup BuiltinTable::findMember(BuiltinID holder, BuiltinName name) const
@@ -474,7 +477,10 @@ std::span<const BuiltinClassID> BuiltinTable::classesWithInstanceMember(BuiltinN
     const BuiltinNameClasses* found = findRecord(keptByThisReader(m_data.names.classesByMemberName, builtinTableClassesByMemberName), &BuiltinNameClasses::name, name);
     if (!found)
         return { };
-    return found->classes;
+    std::span<const BuiltinClassID> classes = found->classes;
+    while (!classes.empty() && isAbsentWithoutThreads(at(classes.back()).prototype))
+        classes = classes.first(classes.size() - 1);
+    return classes;
 }
 
 BuiltinClassID BuiltinTable::receiverClassOf(BuiltinID id) const
