@@ -882,25 +882,13 @@ bool isSharedValue(const Walker& walker, ValueID input)
     return walker.hasThreads() && walker.facts().sharing().ofValue(walker.currentFunction(), walker.currentBodyIndex(), input) == Sharing::Shared && !SharedAccessScope::isInBuiltinCalledForOneThread(walker);
 }
 
-static bool blockAccessesSharedElements(const Walker& walker, BlockID input)
-{
-    for (BodyValue value : walker.currentBodyIndex().block(input).values()) {
-        Opcode opcode = value.opcode();
-        bool takesElements = accessesOfSharedNames.contains(opcode) ? value.key() == walker.program().keyOf(BuiltinNames::length)
-            : accessesUnderComputedKeys.contains(opcode) || opcode == Opcode::Call || opcode == Opcode::IteratorResume || opcode == Opcode::ForInStep;
-        if (takesElements && isSharedOperation(walker, value.id()))
-            return true;
-    }
-    return false;
-}
-
-bool loopAccessesSharedElements(const Walker& walker, BlockID inputHead)
+bool loopAccessesSharedState(const Walker& walker, BlockID inputHead)
 {
     const BodyIndex& index = walker.currentBodyIndex();
     if (!walker.hasThreads() || !index.isLoopHead(inputHead))
         return false;
     for (BlockID member : index.membersOf(index.loopOf(inputHead))) {
-        if (blockAccessesSharedElements(walker, member))
+        if (std::ranges::any_of(index.block(member).values(), [&](BodyValue value) { return isSharedOperation(walker, value.id()); }))
             return true;
     }
     return false;

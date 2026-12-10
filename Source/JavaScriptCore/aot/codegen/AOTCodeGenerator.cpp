@@ -173,44 +173,45 @@ GenerationResult CodeGenerator::run()
         if (!m_loopExits.isEmpty()) [[unlikely]]
             enterScopeOfLoopExit(id);
         const Block& block = code().at(id);
-        if (block.isLoopHead && !loopHoldsSharedOperation(id) && !carriesBesideParameters(id) && (!m_carriesSums || !carriesSum(id)) && (!m_keepsValuesInHeapFrame || emitter<SavedFrameEmitter>().liesInLoopInsideStretch(id))) {
-            if (std::optional<LoopDistribution> distribution = code().opcodesOfValues().contains(Opcode::PutTypedArrayElement) ? findLoopDistribution(position) : std::nullopt) [[unlikely]] {
+        if (block.isLoopHead && !carriesBesideParameters(id) && (!m_carriesSums || !carriesSum(id)) && (!m_keepsValuesInHeapFrame || emitter<SavedFrameEmitter>().liesInLoopInsideStretch(id))) {
+            const bool mayRewrite = !loopHoldsSharedOperation(id);
+            if (std::optional<LoopDistribution> distribution = mayRewrite && code().opcodesOfValues().contains(Opcode::PutTypedArrayElement) ? findLoopDistribution(position) : std::nullopt) [[unlikely]] {
                 distributeLoop(*distribution);
                 if (m_hasFailed)
                     return GenerationResult::Failed;
             }
             LBasicBlock entryOfLoop = m_blocks[id.index()];
-            if (code().opcodesOfValues().contains(Opcode::NewArrayOfGiven)) {
+            if (mayRewrite && code().opcodesOfValues().contains(Opcode::NewArrayOfGiven)) {
                 tryEmitArrayAllocationLoop(id);
                 if (m_hasFailed)
                     return GenerationResult::Failed;
             }
-            if (code().opcodesOfValues().contains(Opcode::PutDoubleIndex) || (m_rows && code().opcodesOfValues().contains(Opcode::PutArrayElement))) {
+            if (mayRewrite && (code().opcodesOfValues().contains(Opcode::PutDoubleIndex) || (m_rows && code().opcodesOfValues().contains(Opcode::PutArrayElement)))) {
                 tryEmitRowLoop(id);
                 if (m_hasFailed)
                     return GenerationResult::Failed;
             }
-            if (m_blocks[id.index()] == entryOfLoop)
+            if (mayRewrite && m_blocks[id.index()] == entryOfLoop)
                 tryEmitMoveLoop(id);
             if (m_hasFailed)
                 return GenerationResult::Failed;
-            if (code().opcodesOfValues().contains(Opcode::GetArrayElement) && (code().opcodesOfValues().contains(Opcode::StrictEq) || code().opcodesOfValues().contains(Opcode::Eq))) {
+            if (mayRewrite && code().opcodesOfValues().contains(Opcode::GetArrayElement) && (code().opcodesOfValues().contains(Opcode::StrictEq) || code().opcodesOfValues().contains(Opcode::Eq))) {
                 tryEmitSearchLoop(id);
                 if (m_hasFailed)
                     return GenerationResult::Failed;
             }
             static constexpr OpcodeSet elementReads { Opcode::GetTypedArrayElement, Opcode::GetArrayElement };
             static constexpr OpcodeSet elementStores { Opcode::PutTypedArrayElement, Opcode::PutArrayElement };
-            if (code().opcodesOfValues().intersects(elementStores) && code().opcodesOfValues().intersects(elementReads)) {
+            if (mayRewrite && code().opcodesOfValues().intersects(elementStores) && code().opcodesOfValues().intersects(elementReads)) {
                 tryEmitSumNest(id);
                 if (m_hasFailed)
                     return GenerationResult::Failed;
             }
             bool mayHoldSteppedStore = code().opcodesOfValues().contains(Opcode::PutArrayElement) || code().opcodesOfValues().contains(Opcode::PutTypedArrayElement);
-            if (std::optional<SteppedStore> stepped = mayHoldSteppedStore ? findSteppedStore(position) : std::nullopt) [[unlikely]]
+            if (std::optional<SteppedStore> stepped = mayRewrite && mayHoldSteppedStore ? findSteppedStore(position) : std::nullopt) [[unlikely]]
                 layOutSteppedStore(*stepped);
             std::optional<CountedLoop> loop = findCountedLoopAt(position);
-            bool mayRotate = (!loop || loop->isTooLongToUnroll) && code().opcodesOfValues().contains(Opcode::BitXor);
+            bool mayRotate = mayRewrite && (!loop || loop->isTooLongToUnroll) && code().opcodesOfValues().contains(Opcode::BitXor);
             if (std::optional<RotatingLoop> rotating = mayRotate ? findRotatingLoop(position) : std::nullopt) [[unlikely]] {
                 unrollRotatingLoop(*rotating);
                 if (m_hasFailed)
@@ -223,12 +224,12 @@ GenerationResult CodeGenerator::run()
             }
             if (loop && !findSharedViewKinds(*loop))
                 loop = std::nullopt;
-            if (std::optional<WideLoop> wide = loop && !loop->rowCountsAsked ? findWideLoop(*loop) : std::nullopt) {
+            if (std::optional<WideLoop> wide = loop && mayRewrite && !loop->rowCountsAsked ? findWideLoop(*loop) : std::nullopt) {
                 layOutWide(*loop, *wide);
                 if (loop->isTooLongToUnroll)
                     loop = std::nullopt;
             }
-            if (std::optional<LanePlan> lanes = loop && !loop->rowCountsAsked ? findLanes(*loop) : std::nullopt) {
+            if (std::optional<LanePlan> lanes = loop && mayRewrite && !loop->rowCountsAsked ? findLanes(*loop) : std::nullopt) {
                 layOutLanes(*loop, *lanes);
                 loop = std::nullopt;
             }
@@ -240,7 +241,7 @@ GenerationResult CodeGenerator::run()
                     }
                 }
             }
-            if (std::optional<Interleaving> nest = loop && !loop->rowCountsAsked ? findInterleaving(*loop) : std::nullopt) {
+            if (std::optional<Interleaving> nest = loop && !loop->rowCountsAsked ? findInterleaving(*loop) : std::nullopt; nest && !loopHoldsSharedOperation(nest->outerHead)) {
                 layOutInterleaved(*loop, *nest);
                 if (m_hasFailed)
                     return GenerationResult::Failed;
@@ -4308,9 +4309,8 @@ std::optional<CodeGenerator::CountedLoop> CodeGenerator::findCountedLoopAt(size_
 {
     BlockID head = m_order[positionOfHead];
     const Block& blockOfHead = code().at(head);
-    if (blockOfHead.frequency != BlockFrequency::Normal || code().handlerOf(head) || blockOfHead.subject || blockOfHead.isEntry || blockOfHead.isHandlerBlock() || loopHoldsSharedOperation(head))
+    if (blockOfHead.frequency != BlockFrequency::Normal || code().handlerOf(head) || blockOfHead.subject || blockOfHead.isEntry || blockOfHead.isHandlerBlock())
         return std::nullopt;
-
     CountedLoop loop { .positionOfHead = positionOfHead };
     BlockID asking = head;
     size_t positionOfAsking = positionOfHead;
@@ -4475,6 +4475,14 @@ std::optional<CodeGenerator::CountedLoop> CodeGenerator::findCountedLoopAt(size_
         const RowGuard* checkingGuard = findCheckingGuard(id);
         for (ValueID value : code().valuesOf(id)) {
             const Operation& operation = code().at(value);
+            if (operation.isShared()) [[unlikely]] {
+                // Each turn that is laid out makes these where they stand.
+                static constexpr OpcodeSet accessesOfSlots { Opcode::ShapeTest, Opcode::IsSlotFilled, Opcode::GetSlot, Opcode::PutSlot };
+                if (operation.opcode == Opcode::GetModuleVariable || operation.opcode == Opcode::GetEnvironmentField)
+                    continue;
+                if (!accessesOfSlots.contains(operation.opcode))
+                    return false;
+            }
             static constexpr OpcodeSet checksOfRow { Opcode::IsPristine, Opcode::HasArrayStorage, Opcode::CheckProof };
             if (checkingGuard && checksOfRow.contains(operation.opcode)) [[unlikely]]
                 continue;
@@ -5148,7 +5156,7 @@ bool CodeGenerator::findStoresOfWhatComesRound(CountedLoop& loop, const Edge& ba
     for (BlockID block : loop.storesIntoSlots ? loop.turn.span() : std::span<const BlockID>()) {
         for (ValueID value : code().valuesOf(block)) {
             const Operation& store = code().at(value);
-            if (store.opcode != Opcode::PutSlot)
+            if (store.opcode != Opcode::PutSlot || store.isShared())
                 continue;
             ValueID box = opcodeOf(store.valueOperand()) == Opcode::Box ? store.valueOperand() : ValueID();
             ValueID sum = box ? code().at(box).valueOperand() : store.valueOperand();
