@@ -30,3 +30,34 @@ function inParallel(count, func) {
     }));
     return threads.map(thread => thread.join());
 }
+
+async function shouldReject(promise, errorType) {
+    try {
+        await promise;
+    } catch (error) {
+        assert(error instanceof errorType, `expected ${errorType.name}, got ${error}`);
+        return error;
+    }
+    throw new Error(`expected ${errorType.name}, but the promise was fulfilled`);
+}
+
+// The test fails unless the promise that func returns is fulfilled.
+function asyncTest(func) {
+    asyncTestStart(1);
+    func().then(asyncTestPassed, error => {
+        setTimeout(() => { throw error; });
+    });
+}
+
+var Latch = class {
+    isOpen = false;
+
+    open() {
+        Atomics.store(this, "isOpen", true);
+        Atomics.notify(this, "isOpen");
+    }
+
+    wait() {
+        Atomics.wait(this, "isOpen", false);
+    }
+};

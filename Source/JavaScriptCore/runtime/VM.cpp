@@ -1579,6 +1579,8 @@ bool VM::cancelTermination()
         clearHasTerminationRequest();
         wasPending = true;
     }
+    if (m_groupMember && m_groupMember->isTerminated.load())
+        notifyNeedTermination();
     return wasPending;
 }
 
@@ -1601,7 +1603,7 @@ void VM::throwTerminationException()
     // doesGC assertion.
     setDoesGCExpectation(true, DoesGCCheck::Special::Termination);
     setException(terminationException());
-    if (m_executionForbiddenOnTermination)
+    if (m_executionForbiddenOnTermination || (m_groupMember && m_groupMember->isTerminated.load()))
         setExecutionForbidden();
 }
 

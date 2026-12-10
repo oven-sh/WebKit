@@ -226,6 +226,7 @@ ALWAYS_INLINE bool objectCloneFast(VM& vm, JSFinalObject* target, JSObject* sour
         target->nukeStructureAndSetButterfly(vm, targetStructure->id(), newButterfly);
     } else if (canCopyInlineStorage)
         gcSafeMemcpy(target->inlineStorage(), source->inlineStorage(), sourceStructure->inlineCapacity() * sizeof(EncodedJSValue));
+    publicationFence();
     target->setStructure(vm, sourceStructure);
 
     vm.writeBarrier(target);

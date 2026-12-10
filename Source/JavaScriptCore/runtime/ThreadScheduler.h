@@ -28,10 +28,11 @@ public:
     static Ref<ThreadWaiter> createAsync(VM&, JSPromise*, Vector<JSCell*>&&, Continuation&&);
 
     VM& vm() const { return m_vm; }
-    void wake();
+    // False if nothing is going to come of it, because the thread has been terminated or the realm is gone.
+    bool wake();
 
     enum class Result : uint8_t { Woken, TimedOut, Terminated };
-    // With Terminated, the termination exception has been thrown.
+    // With Terminated, and only then, an exception has been thrown.
     Result sleep(MonotonicTime deadline = MonotonicTime::infinity());
 
 private:
@@ -92,7 +93,7 @@ public:
     uint64_t takeThreadID() { return ++m_lastThreadID; }
     bool tryStart(VM&, JSThread*);
 
-    // From any thread. The running threads end as soon as they can, and no other starts.
+    // From any thread. The running threads end as soon as they can, and no other starts until they have.
     JS_EXPORT_PRIVATE void terminateThreads();
     bool isTerminating() const { return m_isTerminating.load(); }
     // On the root VM's thread. False if that VM has been asked to terminate.
@@ -106,8 +107,8 @@ public:
     void destroyThreads();
     void waitForDestroyedThreads();
 
-    // Atomics.wait on a property.
-    using PropertyKey = std::pair<JSCell*, RefPtr<UniquedStringImpl>>;
+    // Atomics.wait on a property: the object, and the address of the name or an odd number for an index. A waiter keeps both alive.
+    using PropertyKey = std::pair<JSCell*, uint64_t>;
     void addPropertyWaiter(const PropertyKey&, Ref<ThreadWaiter>&&);
     bool removePropertyWaiter(const PropertyKey&, ThreadWaiter&);
     unsigned wakePropertyWaiters(const PropertyKey&, unsigned count);
@@ -118,6 +119,7 @@ private:
     struct Runner;
     void run(Runner&);
     void runJob(Runner&, VM&, JSThread*);
+    bool hasRunnerWithJob() const;
 
     VMGroup& m_group;
     std::unique_ptr<Client> m_client;
@@ -130,13 +132,22 @@ private:
     Vector<std::unique_ptr<Runner>> m_runners;
     Vector<Runner*> m_idleRunners;
     unsigned m_numberOfRunningThreads { 0 };
+    // A terminated thread leaves its event loop as it was, so its runner gets no other job.
+    unsigned m_numberOfRetiredRunners { 0 };
+    bool m_isShuttingDown { false };
     enum class Teardown : uint8_t { None, Clients, VMs };
     Teardown m_teardown { Teardown::None };
     unsigned m_numberOfRunnersReadyForDestruction { 0 };
     ThreadWaiterQueue m_waitersForAllThreads;
 
-    Lock m_propertyWaitersLock;
-    HashMap<PropertyKey, ThreadWaiterQueue> m_propertyWaiters WTF_GUARDED_BY_LOCK(m_propertyWaitersLock);
+    struct PropertyWaiters {
+        // So that a notify that nobody waits for writes nothing here. Waiting and notifying are ordered by the object's lock.
+        std::atomic<bool> isEmpty { true };
+        Lock lock;
+        HashMap<PropertyKey, ThreadWaiterQueue> queues WTF_GUARDED_BY_LOCK(lock);
+    };
+    PropertyWaiters& waitersFor(const PropertyKey& key) { return m_propertyWaiters[PtrHash<JSCell*>::hash(key.first) % m_propertyWaiters.size()]; }
+    std::array<PropertyWaiters, 64> m_propertyWaiters;
 };
 
 } // namespace JSC

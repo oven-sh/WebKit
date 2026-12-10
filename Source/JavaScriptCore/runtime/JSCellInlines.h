@@ -25,6 +25,7 @@
 
 #pragma once
 
+#include "ThreadRestriction.h"
 #include <wtf/Compiler.h>
 
 WTF_ALLOW_UNSAFE_BUFFER_USAGE_BEGIN
@@ -263,9 +264,9 @@ ALWAYS_INLINE void JSCell::setStructure(VM& vm, Structure* structure)
     publicationFence();
     ASSERT(m_type != CompiledEnvironmentType);
 #if ENABLE(AOT)
-    ASSERT(structure->classInfoForCells() == this->structure()->classInfoForCells() || AOT::PropertyWalk::convertsToOrdinaryObject(this->structure()->classInfoForCells(), structure->classInfoForCells()));
+    ASSERT(structure->classInfoForCells() == this->structure()->classInfoForCells() || isClassOfRestrictedObjects(structure->classInfoForCells()) || AOT::PropertyWalk::convertsToOrdinaryObject(this->structure()->classInfoForCells(), structure->classInfoForCells()));
 #else
-    ASSERT(structure->classInfoForCells() == this->structure()->classInfoForCells());
+    ASSERT(structure->classInfoForCells() == this->structure()->classInfoForCells() || isClassOfRestrictedObjects(structure->classInfoForCells()));
 #endif
     ASSERT(!this->structure()
         || this->structure()->transitionWatchpointSetHasBeenInvalidated()
