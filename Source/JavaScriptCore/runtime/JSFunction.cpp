@@ -257,8 +257,17 @@ FunctionRareData* JSFunction::allocateAndInitializeRareData(JSGlobalObject* glob
 FunctionRareData* JSFunction::initializeRareData(JSGlobalObject* globalObject, size_t inlineCapacity)
 {
     CellLocker threadLocker { this };
-    if (threadsEnabled() && rareData()->isObjectAllocationProfileInitialized()) [[unlikely]]
-        return rareData();
+    if (threadsEnabled()) [[unlikely]] {
+        // Locking the prototype can let another thread change this function, so that is done before anything is decided.
+        VM& vm = globalObject->vm();
+        JSObject* prototype;
+        do {
+            prototype = prototypeForConstruction(vm, globalObject);
+            prototype->didBecomePrototype(vm);
+        } while (prototype != prototypeForConstruction(vm, globalObject));
+        if (rareData()->isObjectAllocationProfileInitialized())
+            return rareData();
+    }
     uintptr_t executableOrRareData = m_executableOrRareData;
     ASSERT(executableOrRareData & rareDataTag);
     ASSERT(canUseAllocationProfiles());
@@ -415,7 +424,7 @@ static inline JSObject* constructPrototypeObject(JSGlobalObject* globalObject, J
 
 bool JSFunction::getOwnPropertySlot(JSObject* object, JSGlobalObject* globalObject, PropertyName propertyName, PropertySlot& slot)
 {
-    CellLocker threadLocker { object };
+    SharedCellLocker threadLocker { object };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -425,6 +434,10 @@ bool JSFunction::getOwnPropertySlot(JSObject* object, JSGlobalObject* globalObje
         if (thisObject->mayHaveNonReifiedPrototype()) {
             unsigned attributes;
             PropertyOffset offset = thisObject->getDirectOffset(vm, propertyName, attributes);
+            if (!isValidOffset(offset) && threadsEnabled()) [[unlikely]] {
+                thisObject->reifyLazyPrototypeIfNeeded(vm, globalObject, propertyName);
+                offset = thisObject->getDirectOffset(vm, propertyName, attributes);
+            }
             if (!isValidOffset(offset)) {
                 // For class constructors, prototype object is initialized from bytecode via defineOwnProperty().
                 ASSERT(!thisObject->jsExecutable()->isClassConstructorFunction());
@@ -493,7 +506,7 @@ static NEVER_INLINE bool rejectsNewProperty(VM& vm, JSFunction* function, Proper
 
 bool JSFunction::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName propertyName, JSValue value, PutPropertySlot& slot)
 {
-    CellLocker threadLocker { cell };
+    CellLocker threadLocker { receiverToLock(slot, asObject(cell)) };
     if (!isThisValueAltered(slot, asObject(cell)) && cell->structure()->isImmutableProperty(propertyName.uid())) [[unlikely]]
         return JSObject::put(cell, globalObject, propertyName, value, slot);
     VM& vm = globalObject->vm();
@@ -502,6 +515,7 @@ bool JSFunction::put(JSCell* cell, JSGlobalObject* globalObject, PropertyName pr
     JSFunction* thisObject = uncheckedDowncast<JSFunction>(cell);
 
     if (propertyName == vm.propertyNames->prototype) {
+        CellLocker functionLocker { thisObject };
         slot.disableCaching();
         if (FunctionRareData* rareData = thisObject->rareData())
             rareData->clear("Store to prototype property of a function");
@@ -597,6 +611,7 @@ String getCalculatedDisplayName(VM& vm, JSObject* object)
     if (!is<JSFunction>(object) && !is<InternalFunction>(object) && !isSlimClosureType(object->type()))
         return emptyString();
 
+    SharedCellLocker threadLocker { object };
     Structure* structure = object->structure();
     unsigned attributes;
     // This function may be called when the mutator isn't running and we are lazily generating a stack trace.
@@ -632,6 +647,7 @@ String getCalculatedDisplayName(VM& vm, JSObject* object)
 
 void JSFunction::setFunctionName(JSGlobalObject* globalObject, JSValue value)
 {
+    CellLocker threadLocker { this };
     VM& vm = globalObject->vm();
     auto scope = DECLARE_THROW_SCOPE(vm);
 
@@ -742,6 +758,7 @@ JSFunction::PropertyStatus JSFunction::reifyLazyPropertyIfNeeded(VM& vm, JSGloba
         bool isNameProperty = propertyName == vm.propertyNames->name;
         if (!isLengthProperty && !isNameProperty)
             return status;
+        CellLocker threadLocker { this };
         FunctionRareData* rareData = ensureRareData(vm);
         if (isLengthProperty)
             rareData->setHasModifiedLengthForBoundOrNonHostFunction();
@@ -766,6 +783,9 @@ JSFunction::PropertyStatus JSFunction::reifyLazyPrototypeIfNeeded(VM& vm, JSGlob
 {
     if (propertyName == vm.propertyNames->prototype && mayHaveNonReifiedPrototype()) {
         if (!getDirect(vm, propertyName)) {
+            CellLocker threadLocker { this };
+            if (threadsEnabled() && getDirect(vm, propertyName)) [[unlikely]]
+                return PropertyStatus::Lazy;
             // For class constructors, prototype object is initialized from bytecode via defineOwnProperty().
             ASSERT(!jsExecutable()->isClassConstructorFunction());
             AllowLazyMaterializationOfImmutableProperties allowMaterialization(vm);
@@ -781,6 +801,9 @@ JSFunction::PropertyStatus JSFunction::reifyLazyLengthIfNeeded(VM& vm, JSGlobalO
 {
     if (propertyName == vm.propertyNames->length) {
         if (!hasReifiedLength()) {
+            CellLocker threadLocker { this };
+            if (threadsEnabled() && hasReifiedLength()) [[unlikely]]
+                return PropertyStatus::Lazy;
             reifyLength(vm);
             return PropertyStatus::Reified;
         }
@@ -792,8 +815,12 @@ JSFunction::PropertyStatus JSFunction::reifyLazyLengthIfNeeded(VM& vm, JSGlobalO
 JSFunction::PropertyStatus JSFunction::reifyLazyNameIfNeeded(VM& vm, JSGlobalObject* globalObject, PropertyName propertyName)
 {
     if (propertyName == vm.propertyNames->name) {
-        if (!hasReifiedName())
+        if (!hasReifiedName()) {
+            CellLocker threadLocker { this };
+            if (threadsEnabled() && hasReifiedName()) [[unlikely]]
+                return PropertyStatus::Lazy;
             return reifyName(vm, globalObject);
+        }
         return PropertyStatus::Lazy;
     }
     return PropertyStatus::Eager;
@@ -814,6 +841,10 @@ JSFunction::PropertyStatus JSFunction::reifyLazyBoundNameIfNeeded(VM& vm, JSGlob
         return PropertyStatus::Eager;
 
     if (hasReifiedName())
+        return PropertyStatus::Lazy;
+
+    CellLocker threadLocker { this };
+    if (threadsEnabled() && hasReifiedName()) [[unlikely]]
         return PropertyStatus::Lazy;
 
     if (isBuiltinFunction())
